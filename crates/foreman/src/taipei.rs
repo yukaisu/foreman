@@ -87,6 +87,21 @@ pub fn morning(text: &str) -> Option<Millis> {
     (date(at) == text).then_some(at)
 }
 
+/// `at` 是哪年哪天幾點，給要照抄、要讀回來的地方用：「2026-12-28 09:00」。
+pub fn date_clock(at: Millis) -> String {
+    let (_, _, _, _, h, min) = parts(at);
+    format!("{} {h:02}:{min:02}", date(at))
+}
+
+/// 讀 `date_clock` 那種寫法；寫法不對、沒有那個時刻回 `None`（跟 `morning` 一樣寫回字串比一次）。
+pub fn minute(text: &str) -> Option<Millis> {
+    let (day, clock) = text.split_once(' ')?;
+    let (h, min) = clock.split_once(':')?;
+    let (h, min): (u8, u8) = (h.parse().ok()?, min.parse().ok()?);
+    let at = day_start(morning(day)?) + (i64::from(h) * 60 + i64::from(min)) * 60_000;
+    (date_clock(at) == text).then_some(at)
+}
+
 /// 給資料夾名字用：「20261224-153012」（字串照字典序比就是照時間比）。
 pub fn stamp(at: Millis) -> String {
     let (y, m, d, _, h, min) = parts(at);

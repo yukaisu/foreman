@@ -70,7 +70,7 @@ fn stuck(
         .collect())
 }
 
-/// 還沒給 AI 看過的事，照結束的（編號小的在前）、停太久的、你說的、全部結束排。不是停在開著的那一格是空的。
+/// 還沒給 AI 看過的事，照結束的（編號小的在前）、停太久的、排的時間到了、你說的、全部結束排。不是停在開著的那一格是空的。
 /// 做完後又加一件、那件也做完：算又一次全部結束。
 pub(super) fn pending(
     conn: &Connection,
@@ -93,6 +93,8 @@ pub(super) fn pending(
             .filter(|(k, r)| seen.stuck.get(k).is_none_or(|s| r > s))
             .map(|(job, run)| WakeWhy::Stuck { job, run }),
     );
+    let due = job.wake.next_at.filter(|at| *at <= now);
+    why.extend(due.map(|at| WakeWhy::Due { at }));
     let upto: Option<i64> = conn.query_row(
         "SELECT max(id) FROM chat WHERE job_id = ?1 AND who = 'you' AND settled_at IS NULL AND id > ?2",
         [id, seen.said],
@@ -249,6 +251,7 @@ impl Reader {
                 said: said.last().map_or(seen.said, |c| c.id.max(seen.said)),
                 all_done,
                 stuck,
+                due: None,
             },
             under: self.all_children(id, u64::try_from(run).unwrap_or(0))?,
             said,

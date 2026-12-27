@@ -6,7 +6,7 @@ use super::message::{ChatLine, Finish, LeadBrief};
 use crate::cmd_job::text::{self, Steps};
 use crate::store::read::Reader;
 use crate::store::{JobId, Millis, Read, Readable, StoreError};
-use crate::taipei::month_day;
+use crate::taipei::{date_clock, day_start, minute, month_day};
 use foreman_core::decide::{Event, Note};
 use foreman_core::said::HANDOFF;
 use std::fmt::Write;
@@ -17,6 +17,11 @@ pub const SAID_MAX: usize = 40_000;
 const SAID_HEAD: usize = 200;
 /// 備忘最多幾個字，超過只留前面。
 pub const MEMO_MAX: usize = 1_000;
+/// 排下次再看：最早幾分鐘後、最晚幾天後。沒有量過；歷史常寫「排的時間到了」、一天超過十幾次就把 10 調大。
+const NEXT_MIN: i64 = 10;
+const NEXT_DAYS: i64 = 30;
+/// 備忘第一行這樣開頭、接冒號就是排下次。
+const NEXT_HEAD: &str = "下次再看";
 /// 底下超過幾件時，結束而且看過的只寫幾件。
 const UNDER_MAX: usize = 60;
 /// 印最近幾筆調整。
@@ -67,6 +72,8 @@ pub fn brief(
             title: row.title.clone(),
             purpose: row.purpose.clone(),
             about: row.about.clone(),
+            now,
+            next_at: row.job.wake.next_at.filter(|at| *at > now),
             why: text::wake_why(&f.why),
             under,
             changes,
@@ -149,6 +156,16 @@ pub fn push(text: &mut String, lead: &LeadBrief) {
             let _ = writeln!(text, "{name}：{body}");
         }
     }
+    if lead.now > 0 {
+        let _ = write!(text, "\n## 現在\n\n{}（台北時間）\n", date_clock(lead.now));
+        if let Some(at) = lead.next_at {
+            let _ = writeln!(
+                text,
+                "你上次排了 {} 再看。這次要留著就重寫一次，沒寫就取消。",
+                date_clock(at)
+            );
+        }
+    }
     let _ = write!(text, "\n## 這次為什麼叫你\n\n{}\n", lead.why);
     let mut list = |title: &str, all: &[String]| {
         if !all.is_empty() {
@@ -172,7 +189,41 @@ pub fn push(text: &mut String, lead: &LeadBrief) {
     }
 }
 
-/// 交回的「過」：判斷（`did`）與備忘都有才算看成。備忘寫「沒有」記成空的。
+/// 讀備忘第一行的「下次再看：2026-12-28 09:00」。回（排的時間, 沒排成的原因, 其餘備忘）；`now` 是題目上印的現在。
+/// 寫了卻排不成的一定有原因，不會無聲消失；判斷與其餘備忘照收。
+pub fn next_look(memo: &str, now: Millis) -> (Option<Millis>, Option<String>, &str) {
+    // AI 常把那行寫成清單、粗體或引用。
+    fn bare(s: &str) -> &str {
+        s.trim_matches(|c: char| c.is_whitespace() || "-*>#`_".contains(c))
+    }
+    let memo = memo.trim();
+    let (first, rest) = memo.split_once('\n').unwrap_or((memo, ""));
+    let wrote = (bare(first).strip_prefix(NEXT_HEAD))
+        .and_then(|s| bare(s).strip_prefix(['：', ':']))
+        .map(bare);
+    let Some(wrote) = wrote else {
+        let astray = memo.lines().any(|l| bare(l).starts_with(NEXT_HEAD));
+        let bad = format!("備忘裡有「{NEXT_HEAD}」，但不是第一行，或少了冒號");
+        return (None, astray.then_some(bad), memo);
+    };
+    // 題目只印到分：從那一分的開頭算，照著加 10 分鐘的才排得成。
+    let from = now.div_euclid(60_000) * 60_000;
+    // 題目的「現在」後面有這幾個字，AI 會照抄。
+    let time = bare(wrote.strip_suffix("（台北時間）").unwrap_or(wrote));
+    let bad = match minute(time) {
+        None => {
+            let sample = date_clock(day_start(now) + 33 * 3_600_000);
+            format!("讀不懂，要寫成 {sample}")
+        }
+        Some(at) if at < from + NEXT_MIN * 60_000 => format!("不到 {NEXT_MIN} 分鐘後"),
+        Some(at) if at > from + NEXT_DAYS * 86_400_000 => format!("超過 {NEXT_DAYS} 天後"),
+        Some(at) => return (Some(at), None, rest.trim()),
+    };
+    let wrote: String = wrote.chars().take(100).collect();
+    (None, Some(format!("「{wrote}」{bad}")), rest.trim())
+}
+
+/// 交回的「過」：判斷（`did`）與備忘都有才算看成。備忘寫「沒有」記成空的，排下次的那行先讀走，不占字數。
 pub fn done(run: u64, finish: &Finish, lead: &LeadBrief) -> Event {
     let judged = (finish.files_said.as_ref()).map_or("", |f| f.did.trim());
     let memo = (finish.form.as_ref())
@@ -182,6 +233,7 @@ pub fn done(run: u64, finish: &Finish, lead: &LeadBrief) -> Event {
         let reason = "沒有交判斷或備忘".to_string();
         return Event::Broken { run, reason };
     };
+    let (next_at, next_bad, memo) = next_look(memo, lead.now);
     let memo = if matches!(memo, "沒有" | "沒有。") {
         ""
     } else {
@@ -193,5 +245,7 @@ pub fn done(run: u64, finish: &Finish, lead: &LeadBrief) -> Event {
         judged: judged.to_string(),
         memo: memo.chars().take(MEMO_MAX).collect(),
         cut: memo.chars().count() > MEMO_MAX,
+        next_at,
+        next_bad,
     }
 }

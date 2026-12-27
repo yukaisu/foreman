@@ -12,8 +12,9 @@ use flow_common::{Answer, Flow, brief, flow};
 use foreman::cmd_job::text::{Steps, note};
 use foreman::cmd_run::runs_dir;
 use foreman::store::{Actor, JobId, MarkAct, Move, NewJob, Shelf};
-use foreman::worker::lead::{MEMO_MAX, shorten};
-use foreman::worker::message::{ORDER_FILE, Order, SAY_DIR, run_dir};
+use foreman::taipei::{date_clock, minute};
+use foreman::worker::lead::{MEMO_MAX, next_look, push, shorten};
+use foreman::worker::message::{LeadBrief, ORDER_FILE, Order, SAY_DIR, run_dir};
 use foreman_core::decide::{Event, Note};
 use serde_json::json;
 use std::cell::RefCell;
@@ -343,6 +344,130 @@ fn the_memo_is_required_and_kept_to_its_limit() {
     say(&f, job, "再看一次");
     rounds(&mut f, 3);
     assert!(!f.asked("run", 3).contains("你上次留的備忘"));
+}
+
+const HOUR: i64 = 3_600_000;
+
+/// 備忘第一行排的時間：題目印得出現在幾點與上次排的；那一行讀走，不出現在下次的備忘，也不占字數。
+#[test]
+fn next_look_is_read_from_the_memo_and_printed_back() {
+    let at = date_clock(NOW + 24 * HOUR);
+    let memo = "字".repeat(MEMO_MAX);
+    let body: &'static str = format!("下次再看：{at}\n{memo}").leak();
+    let (mut f, job, kids, orders) = lead("lw-next", 2, body);
+    end(&f, kids[0]);
+    rounds(&mut f, 3);
+    let now = date_clock(orders.borrow()[0].lead.as_ref().unwrap().now);
+    let first = part(&f.asked("run", 2), "現在");
+    assert_eq!(first, format!("{now}（台北時間）"));
+    let last = notes(&f, job).pop().unwrap();
+    assert!(
+        matches!(&last, Note::WakeDone { cut: false, memo: m, .. } if *m == memo),
+        "{last:?}"
+    );
+    let month = foreman::taipei::day_clock(NOW + 24 * HOUR);
+    let said = note(&last, &Steps::new(None));
+    let want = format!("AI 看完了：照題目做完了\n  {month} 再看一次\n  留給下次：{memo}");
+    assert_eq!(said, want);
+
+    say(&f, job, "再看一次");
+    rounds(&mut f, 3);
+    let second = f.asked("run", 3);
+    let line = format!("你上次排了 {at} 再看。這次要留著就重寫一次，沒寫就取消。");
+    assert!(part(&second, "現在").ends_with(&line), "{second}");
+    assert_eq!(part(&second, "你上次留的備忘"), memo);
+}
+
+/// 寫錯時判斷與其餘備忘照收，歷史寫原因。
+#[test]
+fn next_look_written_wrong_still_counts_as_seen() {
+    let (mut f, job, kids, _) = lead("lw-next-bad", 2, "下次再看：明早九點\n沒有");
+    end(&f, kids[0]);
+    rounds(&mut f, 3);
+    assert_eq!(f.row(job).job.wake.next_at, None);
+    let said = note(&notes(&f, job).pop().unwrap(), &Steps::new(None));
+    let tomorrow = date_clock(NOW + 24 * HOUR);
+    let day = tomorrow.split(' ').next().unwrap();
+    let want =
+        format!("AI 看完了：照題目做完了\n  沒有排下次：「明早九點」讀不懂，要寫成 {day} 09:00");
+    assert_eq!(said, want);
+}
+
+#[test]
+fn next_look_reads_the_ways_an_ai_writes_it() {
+    // 23:00:40；題目只印到分，照 23:00 加 10 分鐘寫的要排得成。
+    let now = minute("2026-12-27 23:00").unwrap() + 40_000;
+    let nine = minute("2026-12-28 09:00").unwrap();
+    for (memo, rest) in [
+        ("下次再看：2026-12-28 09:00", ""),
+        ("下次再看:2026-12-28 09:00\n沒有", "沒有"),
+        ("\n- 下次再看： 2026-12-28 09:00 \n\n沒有", "沒有"),
+        ("**下次再看：** 2026-12-28 09:00\n比對文字", "比對文字"),
+        ("**下次再看**：2026-12-28 09:00", ""),
+        ("> `下次再看：2026-12-28 09:00`\r\n甲\n乙", "甲\n乙"),
+        ("## 下次再看：2026-12-28 09:00（台北時間）", ""),
+        ("下次再看：`2026-12-28 09:00`（台北時間）", ""),
+    ] {
+        assert_eq!(next_look(memo, now), (Some(nine), None, rest), "{memo:?}");
+    }
+    for memo in ["", "沒有", "等 22 結束"] {
+        assert_eq!(next_look(memo, now), (None, None, memo));
+    }
+    // 寫歪的：備忘原樣留著，原因寫明。
+    for memo in [
+        "等 22 結束\n- 下次再看：2026-12-28 09:00",
+        "下次再看 2026-12-28 09:00",
+    ] {
+        let (at, bad, rest) = next_look(memo, now);
+        assert_eq!((at, rest), (None, memo));
+        assert!(bad.unwrap().contains("不是第一行，或少了冒號"), "{memo:?}");
+    }
+}
+
+#[test]
+fn next_look_keeps_to_ten_minutes_and_thirty_days() {
+    let now = minute("2026-12-27 23:00").unwrap() + 40_000;
+    let got = |time: &str| {
+        let memo = format!("下次再看：{time}\n甲");
+        let (at, bad, rest) = next_look(&memo, now);
+        assert_eq!(rest, "甲", "其餘備忘照收");
+        assert_eq!(at.is_none(), bad.is_some(), "沒排成一定有原因");
+        at.map(date_clock).or(bad).unwrap()
+    };
+    for ok in ["2026-12-27 23:10", "2027-01-26 23:00"] {
+        assert_eq!(got(ok), ok);
+    }
+    let long = "很".repeat(150);
+    let unread = "讀不懂，要寫成 2026-12-28 09:00";
+    for (time, why) in [
+        ("2026-12-27 23:09", "不到 10 分鐘後"),
+        ("2026-12-26 09:00", "不到 10 分鐘後"),
+        ("2027-01-26 23:01", "超過 30 天後"),
+        ("2027-02-30 09:00", unread),
+        ("2026-12-28 24:00", unread),
+        ("2026-12-28 9:00", unread),
+        ("12/28 09:00", unread),
+        ("明早九點", unread),
+        ("", unread),
+    ] {
+        assert_eq!(got(time), format!("「{time}」{why}"));
+    }
+    assert_eq!(got(&long), format!("「{}」{unread}", "很".repeat(100)));
+}
+
+/// 升版前寫的派工單沒有「現在」：照樣讀得進來，題目不印那段。
+#[test]
+fn next_look_leaves_an_old_order_readable() {
+    let (mut f, _, kids, orders) = lead("lw-next-old", 2, "沒有");
+    end(&f, kids[0]);
+    rounds(&mut f, 3);
+    let mut old = serde_json::to_value(orders.borrow()[0].lead.as_ref().unwrap()).unwrap();
+    assert!(old.as_object_mut().unwrap().remove("now").is_some());
+    let old: LeadBrief = serde_json::from_value(old).unwrap();
+    let mut text = String::new();
+    push(&mut text, &old);
+    assert!(!text.contains("## 現在"), "{text}");
+    assert!(text.contains("## 這次為什麼叫你"), "{text}");
 }
 
 /// 底下很多件時，結束而且看過的只寫幾件；剛結束的照樣一件一行。

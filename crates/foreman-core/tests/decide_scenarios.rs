@@ -2392,6 +2392,32 @@ fn done(run: u64, ended: &[i64]) -> Event {
         judged: "照排的走".into(),
         memo: "等 22".into(),
         cut: false,
+        next_at: None,
+        next_bad: None,
+    }
+}
+
+/// 看完、排了 `at` 再看。
+fn done_next(run: u64, at: i64) -> Event {
+    let Event::WakeDone {
+        run,
+        seen,
+        judged,
+        memo,
+        cut,
+        ..
+    } = done(run, &[21])
+    else {
+        unreachable!()
+    };
+    Event::WakeDone {
+        run,
+        seen,
+        judged,
+        memo,
+        cut,
+        next_at: Some(at),
+        next_bad: None,
     }
 }
 
@@ -2464,6 +2490,8 @@ fn wake_done_records_only_what_it_was_shown() {
         judged: "照排的走".into(),
         memo: "等 22".into(),
         cut: false,
+        next_at: None,
+        next_bad: None,
     };
     assert_eq!(d.notes, [note]);
     let seen = &w.job.wake.seen;
@@ -2561,6 +2589,60 @@ fn wake_stuck_that_failed_counts_on_until_it_stops_again() {
     assert_eq!(fail(&[stuck(21, 7)]), 1);
 }
 
+/// 排的時間只在看成時換：沒重寫就清掉；沒看成、撞額度、工人不見、移出本週都留著。
+#[test]
+fn wake_next_look_changes_only_when_it_was_seen() {
+    let mut w = lead();
+    let run = woke(&mut w, &[ended(21)]);
+    let d = w.ok(done_next(run, 900));
+    assert!(matches!(
+        d.notes[..],
+        [Note::WakeDone {
+            next_at: Some(900),
+            ..
+        }]
+    ));
+    assert_eq!(w.job.wake.next_at, Some(900));
+    let kinds: [fn(u64) -> Event; 4] = [
+        |run| Event::QuotaHit { run },
+        |run| Event::Lost { run },
+        |run| Event::Failed {
+            run,
+            reason: "x".to_string(),
+        },
+        |_| Event::Halt,
+    ];
+    for kind in kinds {
+        if w.job.wake.run.is_none() {
+            woke(&mut w, &[WakeWhy::Due { at: 900 }]);
+        }
+        let ev = kind(looking(&w));
+        w.ok(ev.clone());
+        assert_eq!(w.job.wake.next_at, Some(900), "{ev:?}");
+    }
+    let run = woke(&mut w, &[WakeWhy::Due { at: 900 }]);
+    w.ok(done_next(run, 950));
+    assert_eq!(w.job.wake.next_at, Some(950));
+    let run = woke(&mut w, &[ended(22)]);
+    w.ok(done(run, &[21, 22]));
+    assert_eq!(w.job.wake.next_at, None, "沒重寫就取消");
+}
+
+/// 為了同一個排的時間再試，次數接著數；換了時間才是新的事。
+#[test]
+fn wake_next_time_is_news_only_once() {
+    let mut w = lead();
+    let due = |at| [WakeWhy::Due { at }];
+    for n in 1..=2 {
+        let run = woke(&mut w, &due(900));
+        let reason = "x".to_string();
+        w.ok(Event::Failed { run, reason });
+        assert_eq!(w.job.wake.fails, n);
+    }
+    assert!(!w.job.wake.has_news(&due(900)));
+    assert!(w.job.wake.has_news(&due(901)));
+}
+
 /// 撞額度、工人不見：同一次叫醒換編號接著看。
 #[test]
 fn wake_goes_on_as_the_same_one_after_quota_or_a_lost_worker() {
@@ -2644,12 +2726,16 @@ fn wake_rules_hold_over_shuffled_events() {
             let reason = "x".to_string();
             let ev = match below(20) {
                 0..=6 => Event::Wake {
-                    why: vec![match below(2) {
+                    why: vec![match below(3) {
                         0 => ended(below(4) as i64),
+                        1 => WakeWhy::Due {
+                            at: below(3) as i64,
+                        },
                         _ => stuck(below(4) as i64, below(3)),
                     }],
                 },
-                7..=9 => done(run, &[below(4) as i64]),
+                7 => done_next(run, below(3) as i64),
+                8 | 9 => done(run, &[below(4) as i64]),
                 10 | 11 => Event::Failed { run, reason },
                 12 => Event::Broken { run, reason },
                 13 | 14 => Event::QuotaHit { run },
@@ -2666,6 +2752,9 @@ fn wake_rules_hold_over_shuffled_events() {
             };
             if !matches!(old.status, Status::WaitingChildren { .. }) {
                 break;
+            }
+            if !matches!(ev, Event::WakeDone { .. }) {
+                assert_eq!(w.job.wake.next_at, old.wake.next_at, "{ev:?} 動了排的時間");
             }
             let was = old.wake.run;
             let now = w.job.wake.run;

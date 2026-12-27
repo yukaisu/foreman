@@ -176,12 +176,19 @@ impl World {
     }
 
     fn done_seen(&self, lead: JobId, seen: WakeSeen) {
+        self.done_next(lead, seen, None);
+    }
+
+    /// 看完，排了 `next_at` 再看。
+    fn done_next(&self, lead: JobId, seen: WakeSeen, next_at: Option<Millis>) {
         let ev = Event::WakeDone {
             run: self.running(lead).unwrap(),
             seen,
             judged: "照排的走".to_string(),
             memo: String::new(),
             cut: false,
+            next_at,
+            next_bad: None,
         };
         send(&self.writer.handle(), lead, ev, P).unwrap();
     }
@@ -375,6 +382,8 @@ fn only_the_program_may_wake_it_or_say_it_looked() {
         judged: "x".to_string(),
         memo: String::new(),
         cut: false,
+        next_at: None,
+        next_bad: None,
     };
     not_now(send(&h, lead, looked, Actor::Cli { seen: seen(&w) }));
     assert_eq!(w.running(lead), Some(run));
@@ -742,6 +751,81 @@ fn stuck_with_a_smaller_run_is_not_a_new_stop() {
     assert_eq!(w.facts(lead).1.stuck[&kid], 3, "看過的編號只增不減");
 }
 
+fn due(at: Millis) -> Vec<WakeWhy> {
+    vec![WakeWhy::Due { at }]
+}
+
+/// 一件統籌剛看完一次、排了一小時後再看；回那個時間。
+fn planned(name: &str) -> (World, JobId, JobId, Millis) {
+    let (mut w, lead, kids) = World::new(name, LEAD, 1);
+    w.say(lead, "開始吧");
+    w.tick(0);
+    let at = w.now + 3_600_000;
+    let seen = w.facts(lead).1;
+    w.done_next(lead, seen, Some(at));
+    (w, lead, kids[0], at)
+}
+
+#[test]
+fn due_time_wakes_it_once() {
+    let (mut w, lead, _, at) = planned("due-once");
+    let reader = Reader::open(&w.db).unwrap();
+    let why = |now| reader.wake_due(now, lead, &w.job(lead)).unwrap();
+    assert!(why(at - 1).is_empty());
+    assert_eq!(why(at), due(at));
+    w.tick(59);
+    assert_eq!(w.woken(lead).len(), 1, "還沒到就叫了");
+    w.tick(1);
+    assert_eq!(w.woken(lead)[1..], [due(at)]);
+    w.looked(lead);
+    w.tick(24 * 60);
+    assert_eq!(w.woken(lead).len(), 2, "看過的時間又叫了");
+}
+
+/// 還沒到就因為別的事先看了一次：沒重寫就取消。
+#[test]
+fn due_time_not_written_again_is_dropped() {
+    let (mut w, lead, _, _) = planned("due-drop");
+    w.say(lead, "再看一次");
+    w.tick(0);
+    w.looked(lead);
+    w.tick(24 * 60);
+    assert_eq!(w.woken(lead).len(), 2);
+}
+
+#[test]
+fn due_while_out_of_this_week_waits_until_it_is_back() {
+    let (mut w, lead, _, at) = planned("due-shelf");
+    w.shelve(lead);
+    w.tick(24 * 60);
+    assert_eq!(w.woken(lead).len(), 1, "不在本週也叫了");
+    w.start(lead);
+    w.tick(0);
+    assert_eq!(w.woken(lead)[1..], [due(at)]);
+}
+
+/// 沒看成：同一個時間照間隔再試、試滿 5 次就停，時間留著；有別的事再叫時一起看。
+#[test]
+fn due_that_was_not_seen_is_kept_and_tried_again() {
+    let (mut w, lead, kid, at) = planned("due-retry");
+    w.tick(60);
+    w.broken(lead);
+    w.tick(9);
+    assert_eq!(w.woken(lead).len(), 2, "還沒到就再試");
+    w.tick(1);
+    assert_eq!(w.woken(lead)[2..], [due(at)]);
+    for _ in 0..4 {
+        w.broken(lead);
+        w.tick(24 * 60);
+    }
+    assert_eq!((w.running(lead), w.woken(lead).len()), (None, 6));
+    assert_eq!(w.job(lead).wake.next_at, Some(at));
+    w.end(kid);
+    w.tick(0);
+    let all = vec![ended(kid), WakeWhy::Due { at }, WakeWhy::AllDone];
+    assert_eq!(w.woken(lead)[6..], [all]);
+}
+
 /// 替身工人：起過哪個編號、那時印了哪些事、交回過沒，都記在自己的檔；重開後照檔接，跟真的工人一樣。
 struct Looker {
     store: DyingStore,
@@ -767,8 +851,11 @@ impl Hand for Looker {
         }
         let reader = Reader::open(&self.db).unwrap();
         let row = readable(reader.job(job).unwrap().unwrap()).row;
-        let seen = reader.wake_facts(now, &row).unwrap().seen;
-        let text = serde_json::to_string(&(job, seen)).unwrap();
+        let f = reader.wake_facts(now, &row).unwrap();
+        // 看到停太久的就排 10 分鐘後再看一次。
+        let stuck = f.why.iter().any(|w| matches!(w, WakeWhy::Stuck { .. }));
+        let next = stuck.then_some(now + 600_000);
+        let text = serde_json::to_string(&(job, f.seen, next)).unwrap();
         std::fs::write(self.file(run, "seen"), text).unwrap();
         if self.die_at_start > 0 {
             self.die_at_start -= 1;
@@ -790,13 +877,16 @@ impl Hand for Looker {
             if self.file(run, "sent").exists() {
                 continue;
             }
-            let (job, seen): (JobId, WakeSeen) = serde_json::from_str(&text).unwrap();
+            let (job, seen, next_at): (JobId, WakeSeen, Option<Millis>) =
+                serde_json::from_str(&text).unwrap();
             let ev = Event::WakeDone {
                 run,
                 seen,
                 judged: "照排的走".to_string(),
                 memo: String::new(),
                 cut: false,
+                next_at,
+                next_bad: None,
             };
             match self.store.apply(Act::new(job, ev, P)) {
                 // 重開後再送一次被拒：之前其實收下了。
@@ -810,20 +900,21 @@ impl Hand for Looker {
     }
 }
 
-/// 兩件先後結束、中間說一句，走到都看過；`at_point`、`die_at_start` 決定死在哪。回死了沒。
-fn look_through(name: &str, at_point: Option<(Point, usize)>, die_at_start: usize) -> bool {
-    let (mut w, lead, kids) = World::new(name, LEAD, 2);
+/// 砍在哪：第幾次經過 `at_point`、第幾次起了 AI 之後（0 是不砍）。
+type Kill = (Option<(Point, usize)>, usize);
+
+/// 巡 30 輪，每輪先做 `happens`；死了就丟掉整份巡查、重開一份好的，只留檔。最後查每次叫都剛好看完一次，回死了沒。
+fn run_through(
+    w: &mut World,
+    lead: JobId,
+    (at_point, die_at_start): Kill,
+    mut happens: impl FnMut(&mut World, usize),
+) -> bool {
     let crash = Crash::armed(at_point);
     let mut left = die_at_start;
-    let mut said = 0;
+    let mut died = false;
     for round in 0..30 {
-        match round {
-            2 => w.end(kids[0]),
-            3 => said = w.say(lead, "先做匯出"),
-            9 => w.end(kids[1]),
-            _ => {}
-        }
-        // 死了：丟掉整份巡查、重開一份好的，只留檔。
+        happens(w, round);
         let switch = if crash.borrow().dead {
             Crash::armed(None)
         } else {
@@ -851,44 +942,82 @@ fn look_through(name: &str, at_point: Option<(Point, usize)>, die_at_start: usiz
         let ticked = e.tick(w.now);
         assert!(ticked.is_ok() || switch.borrow().dead, "{ticked:?}");
         left = e.hand().die_at_start;
+        died |= switch.borrow().dead;
     }
-    let job = w.job(lead);
-    let want = WakeSeen {
-        ended: kids.iter().copied().collect(),
-        said,
-        all_done: true,
-        ..WakeSeen::default()
-    };
-    assert_eq!((job.wake.run, &job.wake.seen), (None, &want), "{name}");
+    assert_eq!(w.running(lead), None);
     // 看成的紀錄不重複：叫幾次就看完幾次，每次執行都收成過。
     let all = Reader::open(&w.db).unwrap().history(lead).unwrap();
     let looked = all
         .iter()
         .filter(|h| matches!(h.note, Note::WakeDone { .. }));
-    assert_eq!(looked.count(), w.woken(lead).len(), "{name}");
+    assert_eq!(looked.count(), w.woken(lead).len());
     let results = w.results(lead);
     let passed = Some("passed".to_string());
     assert!(results[1..].iter().all(|r| *r == passed), "{results:?}");
-    crash.borrow().dead
+    died
 }
 
 /// 三處各砍掉重開：決定要叫（寫進去了、還沒回報）、起了 AI（還沒標做完）、AI 交了結果（寫進去了、還沒回報）。
 /// 前後兩種都是「寫進去之後」，第 k 次剛好輪流，砍到乾淨跑一次經過的最後一次為止。
-#[test]
-fn killed_anywhere_it_still_sees_everything_once() {
-    assert!(!look_through("wake-kill-0", None, 0));
+fn kill_everywhere(look: impl Fn(&str, Kill) -> bool) {
+    assert!(!look("0", (None, 0)));
     let mut applied = 0;
-    while look_through(
-        &format!("wake-kill-a{}", applied + 1),
-        Some((Point::AfterApply, applied + 1)),
-        0,
+    while look(
+        &format!("a{}", applied + 1),
+        (Some((Point::AfterApply, applied + 1)), 0),
     ) {
         applied += 1;
     }
     assert!(applied >= 4, "叫與看完合起來只經過 {applied} 次");
     let mut started = 0;
-    while look_through(&format!("wake-kill-s{}", started + 1), None, started + 1) {
+    while look(&format!("s{}", started + 1), (None, started + 1)) {
         started += 1;
     }
     assert!(started >= 2, "只起了 {started} 次");
+}
+
+/// 兩件先後結束、中間說一句，走到都看過。
+#[test]
+fn killed_anywhere_it_still_sees_everything_once() {
+    kill_everywhere(|name, kill| {
+        let (mut w, lead, kids) = World::new(&format!("wake-kill-{name}"), LEAD, 2);
+        let mut said = 0;
+        let died = run_through(&mut w, lead, kill, |w, round| match round {
+            2 => w.end(kids[0]),
+            3 => said = w.say(lead, "先做匯出"),
+            9 => w.end(kids[1]),
+            _ => {}
+        });
+        let want = WakeSeen {
+            ended: kids.iter().copied().collect(),
+            said,
+            all_done: true,
+            ..WakeSeen::default()
+        };
+        assert_eq!(w.job(lead).wake.seen, want, "{name}");
+        died
+    });
+}
+
+/// 底下一件停太久，看完排 10 分鐘後再看：兩種都看過、各叫一次。
+#[test]
+fn timers_killed_anywhere_are_each_seen_once() {
+    kill_everywhere(|name, kill| {
+        let (mut w, lead, _) = World::new(&format!("timers-kill-{name}"), LEAD, 0);
+        let kid = w.add(lead, GATE);
+        let died = run_through(&mut w, lead, kill, |w, round| match round {
+            2 => w.now += STUCK_HOURS * 3_600_000,
+            12 => w.now += 600_000,
+            _ => {}
+        });
+        let woken = w.woken(lead);
+        assert!(
+            matches!(&woken[..], [first, second]
+                if *first == [stuck(kid, 1)] && matches!(second[..], [WakeWhy::Due { .. }])),
+            "{name}：{woken:?}"
+        );
+        let wake = w.job(lead).wake;
+        assert_eq!((wake.seen.stuck[&kid], wake.next_at), (1, None), "{name}");
+        died
+    });
 }
