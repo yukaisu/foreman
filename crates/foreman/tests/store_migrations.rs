@@ -25,6 +25,7 @@ mod store_common;
 
 use foreman::store::chat::{AiSaid, Heard, RunChat};
 use foreman::store::denials::Denied;
+use foreman::store::helpers::{HelperEnd, HelperNote};
 use foreman::store::read::Reader;
 use foreman::store::said::{CheckSaid, Gave, Image, Said, SaidOption, SaidQuestion};
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
@@ -205,6 +206,10 @@ const PINNED: &[(&str, &str)] = &[
         "040_project_keep_running",
         "8d3744c0b5a261b48d3c1691913e090b9093e7d3807ae93b1d2a4e2ec1aac908",
     ),
+    (
+        "041_helpers",
+        "44ba493a3e517a08be4eee233a97ceb8c031ef4412108d1e0596e16bfd0f64e5",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -312,6 +317,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (38, BUILT_V18),
     (39, BUILT_V18),
     (40, BUILT_V18),
+    (41, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -829,6 +835,20 @@ fn registered_projects_stay_and_wait_for_everything() {
     assert_eq!(p.checks.as_deref(), Some("scripts/check.sh"));
     assert_eq!(p.pr_title.as_deref(), Some("conventional"));
     assert_eq!(p.keep_running, None);
+}
+
+/// 第 41 版的 `denials` 多 `agent`：第 21 版起的樣本升上來，原本的擋下一筆不少，不知道是誰下的就是空的；沒有小幫手。
+#[test]
+fn old_denials_stay_and_name_no_helper() {
+    let db = temp_dir("mig-helpers").join("foreman.db");
+    load_sample_then_upgrade(&db, 21, MIGRATIONS);
+    let r = Reader::open(&db).unwrap();
+    let rows = r.denials(2).unwrap();
+    assert_eq!(rows.len(), 1);
+    let d = &rows[0].denied;
+    assert_eq!((d.n, d.what.as_str()), (2, "gh pr merge 4"));
+    assert_eq!(d.agent, None);
+    assert_eq!(r.helpers(2).unwrap(), []);
 }
 
 /// 第 15 版把 `runs` 整張重建：每份舊樣本先升到第 14 版、記下每一列每一欄，再升一號，一列不少、一欄不差，
@@ -1474,6 +1494,22 @@ fn build_sample(db: &Path) -> String {
                 by: None,
                 rule: Some("demo-merge".to_string()),
                 why: Some("合併由控制程式在使用者按〔合併〕後做".to_string()),
+                agent: Some("a1b2".to_string()),
+            }],
+            // 派過的小幫手（第 41 版起有程式寫）。
+            helpers: vec![HelperNote {
+                nth: 1,
+                kind: "Explore".to_string(),
+                what: "找誰用到匯出指令".to_string(),
+                started_at: Some(NOW),
+                end: Some(HelperEnd {
+                    at: NOW,
+                    from: "line".to_string(),
+                    status: Some("completed".to_string()),
+                    reported: Some(true),
+                    tools: Some(14),
+                    ms: Some(192_000),
+                }),
             }],
         };
         h.ledger(LedgerAct {

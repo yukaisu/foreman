@@ -66,6 +66,7 @@
 use super::collect::base_dir;
 use super::editor::{self, Editor};
 use super::gate::{self, Blocked, Gate, NO_ACCOUNT, NO_AGE_GATE_ROW, Why};
+use super::helpers::{HELPERS_FILE, HelperLine, read_helpers_each};
 use super::lessons;
 use super::message::{
     AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief, OrderChanges,
@@ -95,11 +96,14 @@ use crate::engine::program::workspace::{CLEANUP, NEEDS_WORKSPACE};
 use crate::engine::program::workspace::{cleanup, tidy};
 use crate::engine::{self, Dispatch, Hand};
 use crate::guard::prints::{Installed, Watch, before_path, watch_of};
-use crate::guard::{GuardSpec, Place, PlaceKind, home_dir, local, machine};
-use crate::read_file::{self, RUN_FILE_MAX, read_linked};
+use crate::guard::{
+    self, ASKS_FILE, GuardSpec, Place, PlaceKind, home_dir, local, machine, read_asks_each,
+};
+use crate::read_file::{self, Each, RUN_FILE_MAX, read_linked};
 use crate::store::chat::RunChat;
 use crate::store::denials::Denied;
 use crate::store::facts::explains;
+use crate::store::helpers::{self as helper_rows, HelperEnd, HelperNote};
 use crate::store::probe::{PROBE_PROJECT, next_steps, not_ready};
 use crate::store::read::Reader;
 use crate::store::risk::{self, Origin};
@@ -633,15 +637,68 @@ struct ChatKept {
     heard: BTreeSet<i64>,
     said_n: u64,
     doing: Option<String>,
-    /// `asks.jsonl` 看過的大小：一樣就不重讀（每秒一輪，AI 一格可以問上千次）。
-    asks_len: u64,
-    /// 這次讀的時候的大小；讀到新的擋下時，等寫進資料檔才搬進 `asks_len`（寫不進去下一輪再讀）。
-    asks_read: u64,
-    /// 記過的擋下最後一筆是檔裡第幾行。
+    asks: FileSeen,
+    /// 記過的擋下最後一筆是 `asks.jsonl` 裡第幾行。
     denied_n: u64,
+    helpers: FileSeen,
 }
 
-/// 擋下的紀錄每一欄最多幾個字：AI 改得到 `asks.jsonl`，不讓它塞爆資料檔。前三個是名字、動作、原因。
+/// 執行資料夾裡一個只會越接越長的檔看到哪。
+#[derive(Debug, Default)]
+struct FileSeen {
+    /// 看過的大小：一樣就不重讀（每秒一輪，AI 一格可以問上千次）。
+    len: u64,
+    /// 這次讀的時候的大小；讀到要記的，等寫進資料檔才搬進 `len`（寫不進去下一輪再讀）。
+    read: u64,
+}
+
+impl FileSeen {
+    /// 檔變了才讀，回讀得懂的每一行（帶第幾行）；沒變、讀不到是空的。變短、壞行、讀不到各寫一句進 `errors`。
+    /// 讀完沒有東西要記的由呼叫的一方叫 `done`：不叫的話每輪都再讀一次、再記一次錯。
+    fn news<T>(
+        &mut self,
+        dir: &Path,
+        name: &str,
+        read: impl Fn(&Path) -> Result<Each<T>, String>,
+        errors: &mut Vec<String>,
+    ) -> Vec<(u64, T)> {
+        // 大小在讀檔之前取：讀的途中長出來的，下一輪大小不同會再讀。
+        let len = std::fs::symlink_metadata(dir.join(name)).map_or(0, |m| {
+            // 被換成管道、連結這類的大小是 0，跟沒有檔分不出來：給一個不可能的大小，下面照樣去讀、每輪說讀不懂。
+            if m.is_file() { m.len() } else { u64::MAX }
+        });
+        if len == self.len {
+            self.read = len;
+            return Vec::new();
+        }
+        // 變短是有人刪掉或改寫過，之後的可能記不全，寫出來。
+        if len < self.len {
+            errors.push(format!(
+                "{name} 變短了（被刪掉或改寫過），之後的紀錄可能記不全"
+            ));
+        }
+        match read(dir) {
+            Ok(each) => {
+                errors.extend(each.said());
+                self.read = len;
+                each.good
+            }
+            Err(e) => {
+                errors.push(e);
+                // 沒讀成：下一輪再讀。
+                self.read = self.len;
+                Vec::new()
+            }
+        }
+    }
+
+    /// 讀到的都記進資料檔了，或沒有東西要記。
+    fn done(&mut self) {
+        self.len = self.read;
+    }
+}
+
+/// 擋下與小幫手的紀錄每一欄最多幾個字：AI 改得到那兩個檔，不讓它塞爆資料檔。前三個是名字、動作、原因。
 const DENIED_NAME: usize = 60;
 const DENIED_WHAT: usize = 300;
 const DENIED_WHY: usize = 500;
@@ -662,7 +719,6 @@ fn folder_place(p: &Project) -> Place {
 
 /// 一筆擋下從 `asks.jsonl` 的樣子換成資料檔的一列。
 fn denied_row(n: u64, a: &crate::guard::AskLine) -> Denied {
-    let cut = |s: &str, max: usize| s.chars().take(max).collect::<String>();
     let some = |s: &Option<String>, max| s.as_deref().map(|s| cut(s, max));
     Denied {
         n,
@@ -673,7 +729,32 @@ fn denied_row(n: u64, a: &crate::guard::AskLine) -> Denied {
         by: some(&a.by, DENIED_NAME),
         rule: some(&a.rule, DENIED_NAME),
         why: some(&a.why, DENIED_WHY),
+        agent: some(&a.agent, DENIED_NAME),
     }
+}
+
+/// `helpers.jsonl` 的一行換成資料檔要的樣子。數字放不進資料檔的當沒寫。
+fn helper_note(l: &HelperLine) -> HelperNote {
+    let int = |n: Option<u64>| n.and_then(|n| i64::try_from(n).ok());
+    HelperNote {
+        nth: i64::try_from(l.nth).unwrap_or(i64::MAX),
+        kind: cut(&l.kind, DENIED_NAME),
+        what: cut(&l.what, DENIED_WHAT),
+        started_at: l.end.is_none().then_some(l.at),
+        end: l.end.as_ref().map(|e| HelperEnd {
+            at: l.at,
+            from: e.from.word().to_string(),
+            status: e.status.as_deref().map(|s| cut(s, DENIED_NAME)),
+            reported: e.reported,
+            tools: int(e.tools),
+            ms: int(e.ms),
+        }),
+    }
+}
+
+/// 最多留前面 `max` 個字。
+fn cut(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
 }
 
 impl<V: Services> Watcher<V> {
@@ -3513,17 +3594,12 @@ impl<V: Services> Watcher<V> {
         }
     }
 
-    /// 工人寫的讀到（`heard.json`）、AI 說的話（`ai-said.jsonl`）、被擋下的動作（`asks.jsonl`）、回報的在做什麼，
-    /// 還沒記進資料檔的那些。`asks.jsonl` 壞一行只少那一行（AI 改得到這個檔，不讓它一行就把整份紀錄弄不見）。
+    /// 工人寫的讀到（`heard.json`）、AI 說的話（`ai-said.jsonl`）、被擋下的動作（`asks.jsonl`）、派的小幫手（`helpers.jsonl`）、
+    /// 回報的在做什麼，還沒記進資料檔的那些。擋下與小幫手壞一行只少那一行（AI 改得到這兩個檔，不讓它一行就把整份紀錄弄不見）。
+    /// 小幫手的檔一變就整份併再送，不記到第幾行：重送結果一樣，一次最多幾筆。
     /// 讀不懂記一筆錯、那一樣這一輪不記（工人整檔換掉、只接在後面寫，讀到一半的情況不會有）。
     fn chat_news(&mut self, job: JobId, run: u64, dir: &Path, doing: Option<String>) -> RunChat {
         let (heard, said) = (read_heard(dir), read_ai_said(dir));
-        // 大小在讀檔之前取：讀的途中長出來的，下一輪大小不同會再讀。
-        let asks_len =
-            std::fs::symlink_metadata(dir.join(crate::guard::ASKS_FILE)).map_or(0, |m| {
-                // 被換成管道、連結這類的大小是 0，跟沒有檔分不出來：給一個不可能的大小，下面照樣去讀、每輪說讀不懂。
-                if m.is_file() { m.len() } else { u64::MAX }
-            });
         let kept = self.chat_kept.entry((job, run)).or_default();
         let mut news = RunChat {
             run,
@@ -3543,28 +3619,18 @@ impl<V: Services> Watcher<V> {
         if doing.is_some() && doing != kept.doing {
             news.doing = doing;
         }
-        // 這個檔只會越接越長：變短是有人刪掉或改寫過，行數對不起來，之後的擋下可能記不全，寫出來。
-        if asks_len < kept.asks_len {
-            errors.push(format!(
-                "{} 變短了（被刪掉或改寫過），之後的擋下可能記不全",
-                crate::guard::ASKS_FILE
-            ));
+        let asks = (kept.asks).news(dir, ASKS_FILE, read_asks_each, &mut errors);
+        news.denied = (guard::denials(&asks).into_iter())
+            .filter(|(n, _)| *n > kept.denied_n)
+            .map(|(n, a)| denied_row(n, a))
+            .collect();
+        if news.denied.is_empty() {
+            kept.asks.done();
         }
-        if asks_len != kept.asks_len {
-            match crate::guard::read_asks_each(dir) {
-                Ok((asks, bad)) => {
-                    errors.extend(bad);
-                    news.denied = (crate::guard::denials(&asks).into_iter())
-                        .filter(|(n, _)| *n > kept.denied_n)
-                        .map(|(n, a)| denied_row(n, a))
-                        .collect();
-                    kept.asks_read = asks_len;
-                    if news.denied.is_empty() {
-                        kept.asks_len = asks_len;
-                    }
-                }
-                Err(e) => errors.push(e),
-            }
+        let lines = (kept.helpers).news(dir, HELPERS_FILE, read_helpers_each, &mut errors);
+        news.helpers = helper_rows::merge(lines.iter().map(|(_, l)| helper_note(l)));
+        if news.helpers.is_empty() {
+            kept.helpers.done();
         }
         for e in errors {
             self.error(format!("工作 {job} 執行 {run}：{e}"));
@@ -3593,7 +3659,10 @@ impl<V: Services> Watcher<V> {
                 }
                 if let Some(last) = news.denied.last() {
                     kept.denied_n = last.n;
-                    kept.asks_len = kept.asks_read;
+                    kept.asks.done();
+                }
+                if !news.helpers.is_empty() {
+                    kept.helpers.done();
                 }
                 Ok(())
             }

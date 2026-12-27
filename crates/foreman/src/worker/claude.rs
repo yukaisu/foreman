@@ -262,6 +262,12 @@ impl Launcher for ClaudeCode {
                     status: field("status").map(str::to_string),
                     tools: used("/usage/tool_uses"),
                     ms: used("/usage/duration_ms"),
+                    // 做完了但主 AI 什麼都沒收到的，Claude Code 寫 `withheld`。
+                    reported: match field("handback") {
+                        Some("send") => Some(true),
+                        Some("withheld") => Some(false),
+                        _ => None,
+                    },
                 }
             }
             // 讀到我們送的一句（題目或插話）。工具結果也是 `user` 那種行，但沒有 `isReplay`。

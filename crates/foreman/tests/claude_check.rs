@@ -1045,6 +1045,7 @@ fn helper_rules() {
             status: Some("completed".to_string()),
             tools: None,
             ms: None,
+            reported: None,
         }),
     };
     let good = Facts {

@@ -12,6 +12,7 @@ pub(crate) mod aside;
 pub mod chat;
 pub mod denials;
 pub mod facts;
+pub mod helpers;
 pub mod private;
 pub mod probe;
 pub mod read;

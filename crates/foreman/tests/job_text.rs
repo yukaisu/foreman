@@ -8,12 +8,13 @@
 
 mod store_common;
 
-use foreman::cmd_job::text::{self, DeniedItem, Steps};
+use foreman::cmd_job::text::{self, Aside, DeniedItem, Steps};
 use foreman::cmd_job::{act, code, db_path};
 use foreman::guard::model::OFF_RULE;
 use foreman::guard::{BY_AUTO_MODE, Layer};
 use foreman::inbox::door::Door;
 use foreman::store::denials::{Denied, DeniedRow};
+use foreman::store::helpers::{HelperEnd, HelperNote, HelperRow, LINE, REPLY, ROUND, RunPlace};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{Actor, By, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError, WrapUp};
@@ -1033,6 +1034,15 @@ fn denied_lines_say_what_and_who() {
         text::denied_lines(&lost, &steps)[0],
         "（執行編號 3）想讀：/a"
     );
+    // 小幫手下的寫得出是小幫手，其他字不變。
+    let helper = Denied {
+        agent: Some("a1b2".to_string()),
+        ..d("Bash", "gh pr merge 4")
+    };
+    assert_eq!(
+        first(helper),
+        format!("{place}小幫手想下指令：gh pr merge 4")
+    );
     let second = |layer: &str, by: Option<&str>, rule: Option<&str>, why: Option<&str>| {
         let row = Denied {
             layer: layer.to_string(),
@@ -1165,6 +1175,175 @@ fn denied_items_are_cut_per_run_and_sorted_by_time() {
     want.insert(5, (5, "2-1".to_string()));
     want.push((20, "1 還有 3".to_string()));
     want.push((100, "2-2".to_string()));
+    assert_eq!(got, want);
+}
+
+/// 第 2 格的執行編號 3 派的第 1 個，1 分鐘的時候開始；`result` 是那次執行的結果，空的是還在跑。
+fn helper(end: Option<HelperEnd>, result: Option<&str>) -> HelperRow {
+    HelperRow {
+        run: 3,
+        helper: HelperNote {
+            nth: 1,
+            kind: "Explore".to_string(),
+            what: "找誰用到匯出指令".to_string(),
+            started_at: Some(60_000),
+            end,
+        },
+        place: Some(RunPlace {
+            step: 1,
+            // 控制程式過了 9 小時才發現：不能拿來當小幫手做了多久。
+            ended_at: result.map(|_| 60_000 + 9 * 3_600_000),
+            result: result.map(str::to_string),
+        }),
+    }
+}
+
+/// 結束行：1 分 8 秒的時候結束，寫著花 192 秒、用了 14 次工具。
+fn helper_end(from: &str, status: Option<&str>, reported: Option<bool>) -> HelperEnd {
+    let line = from == LINE;
+    HelperEnd {
+        at: 68_000,
+        from: from.to_string(),
+        status: status.map(str::to_string),
+        reported,
+        tools: line.then_some(14),
+        ms: line.then_some(192_000),
+    }
+}
+
+/// 小幫手的第二行，每一種結果一列。
+#[test]
+fn helper_lines_say_how_each_one_ended() {
+    let table = demo_table();
+    let steps = Steps::new(Some(&table));
+    let now = 60_000 + 125_000;
+    let lines = |row: &HelperRow| text::helper_lines(row, &steps, now);
+    let done = |status, reported| Some(helper_end(LINE, status, reported));
+    let completed = Some("completed");
+    for (end, result, want) in [
+        (
+            Some(helper_end(ROUND, None, None)),
+            Some("passed"),
+            "沒做完：AI 中途重起，它跟著停了；停之前做了 8 秒",
+        ),
+        (
+            done(Some("failed"), None),
+            None,
+            "沒做完：它自己出錯；花 3 分 12 秒、用了 14 次工具",
+        ),
+        (
+            done(Some("killed\n\u{1b}[2J"), None),
+            None,
+            "沒做完：Claude Code 寫「killed  [2J」；花 3 分 12 秒、用了 14 次工具",
+        ),
+        (done(None, Some(false)), None, "沒記到它做完沒有"),
+        (done(Some(" "), None), None, "沒記到它做完沒有"),
+        (
+            done(completed, Some(false)),
+            None,
+            "做完了但沒交回報，AI 拿不到它查到的東西；花 3 分 12 秒、用了 14 次工具",
+        ),
+        (
+            done(completed, Some(true)),
+            None,
+            "做完了；花 3 分 12 秒、用了 14 次工具",
+        ),
+        // 只看到主 AI 收到回報：沒有次數，時間用結束減開始。
+        (
+            Some(helper_end(REPLY, completed, None)),
+            Some("broken"),
+            "做完了；花 8 秒",
+        ),
+        (None, None, "還在做，已經 2 分 5 秒"),
+        (None, Some("passed"), "沒記到它做完沒有"),
+        (None, Some("failed"), "沒記到它做完沒有"),
+        (None, Some("asked"), "沒記到它做完沒有"),
+        (None, Some("broken"), "沒做完：跟著 AI 一起停了"),
+        (None, Some("lost"), "沒做完：跟著 AI 一起停了"),
+        (None, Some("halted"), "沒做完：跟著 AI 一起停了"),
+        (None, Some("limited"), "沒做完：跟著 AI 一起停了"),
+        (None, Some("cancelled"), "沒做完：跟著 AI 一起停了"),
+    ] {
+        let [first, second] = lines(&helper(end.clone(), result));
+        assert_eq!(second, want, "{end:?} {result:?}");
+        let place = steps.name(1);
+        assert_eq!(
+            first,
+            format!("{place}（執行編號 3）第 1 個：找誰用到匯出指令")
+        );
+    }
+    // 找不到那次執行、沒寫做什麼。
+    let mut lost = helper(None, None);
+    lost.place = None;
+    lost.helper.what = "\n".to_string();
+    assert_eq!(
+        lines(&lost),
+        ["（執行編號 3）第 1 個", "沒記到它做完沒有"].map(str::to_string)
+    );
+    lost.helper.what = "a\nb\u{1b}c".to_string();
+    assert_eq!(lines(&lost)[0], "（執行編號 3）第 1 個：a b c");
+}
+
+/// 時間的三種寫法；開始的時間 AI 改得到，極大極小都不會爆掉，沒有就不印。
+#[test]
+fn helper_times_are_short_and_never_overflow() {
+    let steps = Steps::new(None);
+    let said = |ms: Option<i64>, started_at: Option<i64>| {
+        let mut row = helper(Some(helper_end(REPLY, Some("completed"), None)), None);
+        row.helper.started_at = started_at;
+        row.helper.end.as_mut().unwrap().ms = ms;
+        text::helper_lines(&row, &steps, 0)[1].clone()
+    };
+    for (ms, want) in [
+        (0, "0 秒"),
+        (59_999, "59 秒"),
+        (60_000, "1 分 0 秒"),
+        (3_599_999, "59 分 59 秒"),
+        (3_900_000, "1 小時 5 分"),
+        (-5_000, "0 秒"),
+    ] {
+        assert_eq!(said(Some(ms), None), format!("做完了；花 {want}"));
+    }
+    assert_eq!(said(None, None), "做完了");
+    assert_eq!(said(None, Some(i64::MAX)), "做完了；花 0 秒");
+    assert!(said(None, Some(i64::MIN)).starts_with("做完了；花 "));
+    let mut open = helper(None, None);
+    open.helper.started_at = None;
+    assert_eq!(text::helper_lines(&open, &steps, 0)[1], "還在做");
+    open.helper.started_at = Some(i64::MIN);
+    let forever = &text::helper_lines(&open, &steps, i64::MAX)[1];
+    assert!(forever.starts_with("還在做，已經 "), "{forever}");
+}
+
+/// 擋下與小幫手照時間排在一起：小幫手放在開始的時間，沒記到開始的放在結束；同一時間小幫手先。
+#[test]
+fn asides_mix_denied_and_helpers_by_time() {
+    let at = |n: u64, at: i64| {
+        let d = Denied {
+            at,
+            ..Denied::default()
+        };
+        denied_row(1, n, d)
+    };
+    let end = || Some(helper_end(LINE, None, None));
+    let mut only_end = helper(end(), None);
+    only_end.helper.started_at = None;
+    let started = helper(end(), None);
+    let rows = vec![at(1, 59_000), at(2, 60_000), at(3, 67_000), at(4, 69_000)];
+    let got: Vec<(i64, &str)> = (text::asides(rows, vec![only_end, started]).iter())
+        .map(|(at, a)| match a {
+            Aside::Helper(_) => (*at, "小幫手"),
+            Aside::Denied(_) => (*at, "擋下"),
+        })
+        .collect();
+    let want = [
+        (59_000, "擋下"),
+        (60_000, "小幫手"),
+        (60_000, "擋下"),
+        (67_000, "擋下"),
+        (68_000, "小幫手"),
+        (69_000, "擋下"),
+    ];
     assert_eq!(got, want);
 }
 

@@ -1997,6 +1997,11 @@ impl Reader {
         super::denials::of_job(&self.conn, job)
     }
 
+    /// 這件工作裡 AI 派過的每一個小幫手，照執行與第幾個（`job show` 插進歷史）。
+    pub fn helpers(&self, job: JobId) -> Result<Vec<super::helpers::HelperRow>, StoreError> {
+        super::helpers::of_job(&self.conn, job)
+    }
+
     /// 這件工作裡 AI 共被擋下幾次，與最近 `limit` 筆，新的在前（新首頁的面板）。
     pub fn denials_recent(
         &self,

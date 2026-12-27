@@ -3758,7 +3758,43 @@ fn write_take(
     Ok(())
 }
 
-/// 記一次執行讀到的、AI 說的、在做什麼、被擋下的（同一行只寫一次）。讀到只填還沒送到、是這件工作你說的那幾句
+/// 寫一個小幫手；已經有那一列就只補結束：還沒有結束，或原本的不是結束行（`line`）、這次是。
+/// 跟 `helpers::merge` 是同一套規則，改一邊要改另一邊。
+fn write_helper(
+    conn: &Connection,
+    job: JobId,
+    run: i64,
+    n: &super::helpers::HelperNote,
+) -> Result<(), StoreError> {
+    let end = n.end.as_ref();
+    conn.execute(
+        "INSERT INTO helpers \
+         (job_id, run, nth, kind, what, started_at, ended_at, end_from, status, reported, tools, ms) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+         ON CONFLICT (job_id, run, nth) DO UPDATE SET \
+         ended_at = excluded.ended_at, end_from = excluded.end_from, status = excluded.status, \
+         reported = excluded.reported, tools = excluded.tools, ms = excluded.ms \
+         WHERE excluded.ended_at IS NOT NULL AND (helpers.ended_at IS NULL \
+         OR (helpers.end_from <> 'line' AND excluded.end_from = 'line'))",
+        params![
+            job,
+            run,
+            n.nth,
+            n.kind,
+            n.what,
+            n.started_at,
+            end.map(|e| e.at),
+            end.map(|e| &e.from),
+            end.and_then(|e| e.status.as_ref()),
+            end.and_then(|e| e.reported),
+            end.and_then(|e| e.tools),
+            end.and_then(|e| e.ms),
+        ],
+    )?;
+    Ok(())
+}
+
+/// 記一次執行讀到的、AI 說的、在做什麼、被擋下的（同一行只寫一次）、派的小幫手。讀到只填還沒送到、是這件工作你說的那幾句
 /// （填過的、你說不用了的不動：先到的算數）；
 /// AI 說的同一段只寫一次；在做什麼只寫還沒結束、跟上次不同的那一列。都不碰 `jobs`。
 pub(super) fn write_run(
@@ -3793,8 +3829,8 @@ pub(super) fn write_run(
     }
     for d in &c.denied {
         conn.execute(
-            "INSERT OR IGNORE INTO denials (job_id, run, n, at, tool, what, layer, by, rule, why) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT OR IGNORE INTO denials (job_id, run, n, at, tool, what, layer, by, rule, why, agent) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 job,
                 run,
@@ -3805,9 +3841,13 @@ pub(super) fn write_run(
                 d.layer,
                 d.by,
                 d.rule,
-                d.why
+                d.why,
+                d.agent
             ],
         )?;
+    }
+    for h in &c.helpers {
+        write_helper(conn, job, run, h)?;
     }
     Ok(())
 }

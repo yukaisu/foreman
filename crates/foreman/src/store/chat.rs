@@ -14,6 +14,7 @@
 //! 「在做什麼」（`runs.doing`）跟著同一筆寫：只寫還沒結束的那一列、跟上次不同才寫。
 
 use super::denials::Denied;
+use super::helpers::HelperNote;
 use super::{JobId, Millis, StoreError};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -43,7 +44,7 @@ pub struct AiSaid {
     pub text: String,
 }
 
-/// 一次執行這一輪要記的：讀到了哪幾句、AI 說的新的幾段、在做什麼（`None` 是不動）、被擋下的新的幾筆。
+/// 一次執行這一輪要記的：讀到了哪幾句、AI 說的新的幾段、在做什麼（`None` 是不動）、被擋下的新的幾筆、派了哪幾個小幫手。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunChat {
     pub run: u64,
@@ -52,6 +53,8 @@ pub struct RunChat {
     pub doing: Option<String>,
     /// 新的幾筆擋下（`asks.jsonl` 裡 `guard::denials` 挑的），寫進 `denials` 表。
     pub denied: Vec<Denied>,
+    /// `helpers.jsonl` 有變時，每個小幫手併成的一筆，寫進 `helpers` 表。
+    pub helpers: Vec<HelperNote>,
 }
 
 impl RunChat {
@@ -60,6 +63,7 @@ impl RunChat {
             && self.said.is_empty()
             && self.doing.is_none()
             && self.denied.is_empty()
+            && self.helpers.is_empty()
     }
 }
 

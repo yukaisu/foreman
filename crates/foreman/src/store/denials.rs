@@ -21,6 +21,8 @@ pub struct Denied {
     pub by: Option<String>,
     pub rule: Option<String>,
     pub why: Option<String>,
+    /// 哪個小幫手下的；空的是主 AI 下的，或資料檔第 41 版之前記的。
+    pub agent: Option<String>,
 }
 
 /// 讀出來的一列：多了哪一次執行、第幾格（從 0 數；執行紀錄對不到是空的）。
@@ -32,11 +34,11 @@ pub struct DeniedRow {
 }
 
 /// 資料檔的整數換成從 0 起的數；負的（只有手改資料檔）當 0。
-fn count(n: i64) -> u64 {
+pub(super) fn count(n: i64) -> u64 {
     u64::try_from(n).unwrap_or(0)
 }
 
-const SELECT: &str = "SELECT d.run, r.step, d.n, d.at, d.tool, d.what, d.layer, d.by, d.rule, d.why \
+const SELECT: &str = "SELECT d.run, r.step, d.n, d.at, d.tool, d.what, d.layer, d.by, d.rule, d.why, d.agent \
      FROM denials d LEFT JOIN runs r ON r.job_id = d.job_id AND r.run = d.run \
      WHERE d.job_id = ?1";
 
@@ -56,6 +58,7 @@ fn row(r: &Row) -> rusqlite::Result<DeniedRow> {
             by: r.get(7)?,
             rule: r.get(8)?,
             why: r.get(9)?,
+            agent: r.get(10)?,
         },
     })
 }

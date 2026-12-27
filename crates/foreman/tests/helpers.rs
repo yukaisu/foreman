@@ -242,9 +242,17 @@ fn started(id: &str) -> String {
 }
 
 fn ended(id: &str) -> String {
-    json!({"type":"system","subtype":"task_notification","status":"completed","tool_use_id":id,
-        "usage":{"tool_uses":3,"duration_ms":4200}})
-    .to_string()
+    ended_as(id, "")
+}
+
+/// 結束行；`handback` 是主 AI 拿不拿得到回報，空的是沒寫。
+fn ended_as(id: &str, handback: &str) -> String {
+    let mut v = json!({"type":"system","subtype":"task_notification","status":"completed","tool_use_id":id,
+        "usage":{"tool_uses":3,"duration_ms":4200}});
+    if !handback.is_empty() {
+        v["handback"] = json!(handback);
+    }
+    v.to_string()
 }
 
 /// 主 AI 收到那次派工的結果；`status` 空的是出錯。
@@ -267,15 +275,25 @@ fn lines_are_classified() {
         got(&started("A").replace("local_agent", "local_bash")),
         Line::Output
     );
-    assert_eq!(
-        got(&ended("A")),
-        Line::HelperEnded {
-            id: "A".into(),
-            status: Some("completed".into()),
-            tools: Some(3),
-            ms: Some(4200),
-        }
-    );
+    // 沒寫有沒有交回報、或寫了不認得的字：不知道，不猜。
+    for (handback, reported) in [
+        ("", None),
+        ("send", Some(true)),
+        ("withheld", Some(false)),
+        ("later", None),
+    ] {
+        assert_eq!(
+            got(&ended_as("A", handback)),
+            Line::HelperEnded {
+                id: "A".into(),
+                status: Some("completed".into()),
+                tools: Some(3),
+                ms: Some(4200),
+                reported,
+            },
+            "{handback}"
+        );
+    }
     let done = |is_error: bool, status: Option<&str>| {
         Line::ToolDone(vec![ToolBack {
             id: "A".into(),
@@ -478,7 +496,8 @@ fn one_helper_comes_back_and_the_result_counts() {
         Some("h1"),
     );
     let form = request("S", "StructuredOutput", &json!({}), None);
-    let act = [whole("A"), handback, form, "pass".to_string()];
+    let quiet = whole("A").replace(&ended("A"), &ended_as("A", "withheld"));
+    let act = [quiet, handback, form, "pass".to_string()];
     let act = acts(&act.each_ref().map(String::as_str));
     let ran = case("one", 4, std::slice::from_ref(&act)).run();
     ran.passed();
@@ -491,6 +510,7 @@ fn one_helper_comes_back_and_the_result_counts() {
     let end = l.end.as_ref().unwrap();
     assert_eq!((end.tools, end.ms), (Some(3), Some(4200)));
     assert_eq!(end.status.as_deref(), Some("completed"));
+    assert_eq!(end.reported, Some(false), "沒交回報要記下來");
 
     let ran = case("none", 0, &[act]).run();
     ran.passed();
@@ -597,11 +617,22 @@ fn an_outage_while_a_helper_runs_is_picked_up() {
     let first = acts(&[&send("A"), &say(&started("A")), "line result-api-500"]);
     let rest: Vec<String> = ["B", "C", "D"].map(whole).into();
     let second = acts(&[&rest.join("; "), &send("E"), "pass"]);
-    let ran = case("outage", 4, &[first, second]).run();
+    let mut c = case(
+        "outage",
+        4,
+        &[first, format!("date +%s%3N > \"$D/again\"; {second}")],
+    );
+    c.order.outage_wait_ms = Some(3_000);
+    let ran = c.run();
     ran.passed();
     assert_eq!(ran.starts, "2");
     assert_eq!((ran.count(), ran.allowed()), (4, (4, 1)));
     assert_eq!(ran.log()[..2], [(1, None), (1, Some(EndFrom::Round))]);
+    // 結束的時間是 AI 斷線那時，不是等完、接回那時。
+    let again = std::fs::read_to_string(c.top.join("again")).unwrap();
+    let again: i64 = again.trim().parse().unwrap();
+    let gap = again - ran.lines[1].at;
+    assert!(gap >= 3_000, "多算了等待的時間：只差 {gap} 毫秒");
 }
 
 /// 請 AI 重交那一輪是同一次執行：上一輪用掉的接著算，不會多出名額。

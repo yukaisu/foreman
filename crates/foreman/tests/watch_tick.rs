@@ -34,6 +34,7 @@ use foreman::store::{
 };
 use foreman::worker::collect::base_dir;
 use foreman::worker::gate as watch_gate;
+use foreman::worker::helpers::{EndFrom, HELPERS_FILE, HelperEnd, HelperLine};
 use foreman::worker::message::{
     AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, HeardFile, ORDER_FILE, Order, Outcome,
     Quota, QuotaWindow, RESULT_FILE, SAY_DIR, append_ai_said, read_order, run_dir, write_beat,
@@ -3551,6 +3552,7 @@ fn a_tampered_ask_log_does_not_stop_the_result() {
     line.tool_use_id = "y".to_string();
     line.what = "長".repeat(5_000);
     line.why = Some("長".repeat(5_000));
+    line.agent = Some("長".repeat(5_000));
     append_ask(&r.dir(job, 1), &line).unwrap();
     let file = r.dir(job, 1).join(ASKS_FILE);
     let mut bytes = std::fs::read(&file).unwrap();
@@ -3564,6 +3566,177 @@ fn a_tampered_ask_log_does_not_stop_the_result() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1].denied.what.chars().count(), 300);
     assert_eq!(rows[1].denied.why.as_ref().unwrap().chars().count(), 500);
+    assert_eq!(rows[1].denied.agent.as_ref().unwrap().chars().count(), 60);
+    assert_eq!(rows[0].denied.agent, None, "主 AI 下的");
+}
+
+/// 扮演工人在 `helpers.jsonl` 接一行：第 `nth` 個開始，或（`from` 有值）結束。
+fn helper_line(r: &Rig, job: JobId, nth: usize, from: Option<EndFrom>) {
+    let line = HelperLine {
+        at: r.t,
+        id: format!("t{nth}"),
+        nth,
+        kind: "Explore".to_string(),
+        what: format!("找 {nth}"),
+        end: from.map(|from| HelperEnd {
+            from,
+            status: Some("completed".to_string()),
+            tools: Some(3),
+            ms: Some(4_200),
+            reported: Some(false),
+        }),
+    };
+    helper_bytes(r, job, serde_json::to_string(&line).unwrap() + "\n");
+}
+
+fn helper_bytes(r: &Rig, job: JobId, text: String) {
+    use std::io::Write;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(r.dir(job, 1).join(HELPERS_FILE));
+    file.unwrap().write_all(text.as_bytes()).unwrap();
+}
+
+/// 資料檔裡這件的小幫手：（第幾個, 幾點開始, 花幾毫秒；沒結束是空的）。
+fn helpers(r: &Rig, job: JobId) -> Vec<(i64, Option<Millis>, Option<i64>)> {
+    let rows = Reader::open(&r.db).unwrap().helpers(job).unwrap();
+    (rows.into_iter().map(|h| h.helper))
+        .map(|h| (h.nth, h.started_at, h.end.and_then(|e| e.ms)))
+        .collect()
+}
+
+/// 小幫手下一輪就進資料檔、不加版本號；控制程式重開後接得上後來的結束、不變兩筆；執行資料夾刪掉照樣讀得到。
+#[test]
+fn helpers_reach_the_database_and_outlive_the_folder() {
+    let mut r = rig("helpers");
+    let job = r.open(AI1);
+    r.tick();
+    let (version, _) = r.version(job);
+    let t = r.t;
+    helper_line(&r, job, 1, None);
+    helper_line(&r, job, 2, None);
+    r.tick();
+    assert_eq!(helpers(&r, job), [(1, Some(t), None), (2, Some(t), None)]);
+    r.restart();
+    helper_line(&r, job, 1, Some(EndFrom::Line));
+    r.tick();
+    let want = [(1, Some(t), Some(4_200)), (2, Some(t), None)];
+    assert_eq!(helpers(&r, job), want);
+    assert_eq!(r.version(job).0, version, "小幫手不加版本號");
+    let rows = Reader::open(&r.db).unwrap().helpers(job).unwrap();
+    assert_eq!(rows[0].helper.end.as_ref().unwrap().reported, Some(false));
+    std::fs::remove_dir_all(r.dir(job, 1)).unwrap();
+    let again = Reader::open(&r.db).unwrap().helpers(job).unwrap();
+    assert_eq!(again, rows);
+}
+
+/// 收結果那輪只有小幫手是新的：跟結果同一筆寫，不會因為沒有別的要記就漏掉。
+#[test]
+fn a_helper_ending_with_the_result_is_kept() {
+    let mut r = rig("helpers-result");
+    let job = r.open(AI1);
+    r.tick();
+    helper_line(&r, job, 1, None);
+    helper_line(&r, job, 1, Some(EndFrom::Line));
+    let t = r.t;
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.status(job), Status::Done);
+    assert_eq!(helpers(&r, job), [(1, Some(t), Some(4_200))]);
+}
+
+/// AI 改得到這個檔：編號亂寫的、超大的數字、十萬行壞的，只少那幾行、合成一句錯，好的照進，結果照收。
+#[test]
+fn a_tampered_helper_log_does_not_stop_the_result() {
+    let mut r = rig("helpers-bad");
+    let job = r.open(AI1);
+    r.tick();
+    helper_line(&r, job, 1, None);
+    for nth in [0, 7, usize::MAX] {
+        helper_line(&r, job, nth, None);
+    }
+    let huge = format!(
+        r#"{{"at":{at},"id":"x","nth":2,"kind":"k","what":"{long}","end":{{"from":"line","status":"{long}","tools":{max},"ms":{max}}}}}"#,
+        at = r.t,
+        long = "長".repeat(5_000),
+        max = u64::MAX,
+    );
+    helper_bytes(&r, job, huge + "\n" + &"{\n".repeat(100_000));
+    helper_line(&r, job, 6, None);
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.tick();
+    assert_eq!(r.status(job), Status::Done, "{:?}", r.w());
+    let rows = Reader::open(&r.db).unwrap().helpers(job).unwrap();
+    let nth: Vec<i64> = rows.iter().map(|h| h.helper.nth).collect();
+    assert_eq!(nth, [1, 2, 6]);
+    let h = &rows[1].helper;
+    let end = h.end.as_ref().unwrap();
+    assert_eq!((end.tools, end.ms), (None, None), "放不進資料檔的數當沒寫");
+    assert_eq!(h.what.chars().count(), 300);
+    assert_eq!(end.status.as_ref().unwrap().chars().count(), 60);
+    let said: Vec<String> = (r.w().errors.into_iter())
+        .filter(|e| e.contains(HELPERS_FILE))
+        .collect();
+    assert_eq!(said.len(), 1, "十萬行壞的只說一句：{}", said.len());
+    assert!(
+        said[0].contains("第 2 行讀不懂") && said[0].ends_with("，另外還有 100002 行"),
+        "{}",
+        said[0]
+    );
+}
+
+/// 寫不進資料檔的那輪不算看過：下一輪再讀、補得上；寫進去之後就不再重讀（壞的那一行不會每秒說一次）。兩個檔各一次。
+#[test]
+fn a_failed_write_is_read_again_and_a_good_one_is_not() {
+    for (table, file) in [("helpers", HELPERS_FILE), ("denials", ASKS_FILE)] {
+        let mut r = rig(&format!("write-fails-{table}"));
+        let job = r.open(AI1);
+        r.tick();
+        let sql = Connection::open(&r.db).unwrap();
+        sql.execute_batch(&format!(
+            "CREATE TRIGGER no BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'x'); END"
+        ))
+        .unwrap();
+        if table == "helpers" {
+            helper_line(&r, job, 1, None);
+        } else {
+            ask_line(&r, job, 1, "a", "deny");
+        }
+        let path = r.dir(job, 1).join(file);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend(b"{\n");
+        std::fs::write(&path, bytes).unwrap();
+        r.tick();
+        assert!(r.has_error("對話記不上"), "{table}：{:?}", r.w());
+        let rows = |r: &Rig| helpers(r, job).len() + denied(r, job).len();
+        assert_eq!(rows(&r), 0, "{table}");
+        sql.execute_batch("DROP TRIGGER no").unwrap();
+        r.tick();
+        assert_eq!(rows(&r), 1, "{table}：下一輪沒補上");
+        r.tick();
+        assert!(!r.has_error(file), "{table}：寫進去了還在重讀");
+    }
+}
+
+/// 讀完沒有東西要記的（檔只剩壞行、或被刪掉）只在變的那輪說一次，不會每秒重讀、每輪都算有錯。
+#[test]
+fn a_helper_log_with_nothing_to_keep_is_read_once() {
+    let mut r = rig("helpers-empty");
+    let job = r.open(AI1);
+    r.tick();
+    helper_bytes(&r, job, "{\n".to_string());
+    r.tick();
+    assert!(r.has_error("helpers.jsonl 第 1 行讀不懂"), "{:?}", r.w());
+    r.tick();
+    assert!(!r.has_error(HELPERS_FILE), "檔沒變卻又讀了一次");
+    std::fs::remove_file(r.dir(job, 1).join(HELPERS_FILE)).unwrap();
+    r.tick();
+    assert!(r.has_error("helpers.jsonl 變短了"), "{:?}", r.w());
+    r.tick();
+    assert!(!r.has_error(HELPERS_FILE), "{:?}", r.w());
 }
 
 /// 叫 Claude Code 那一種、本機保護清單放在暫存資料夾的 `config/guard.toml`（一開始不在）。
@@ -3913,6 +4086,7 @@ fn swapped_run_files_never_hang_the_round() {
         "heard.json",
         "ai-said.jsonl",
         ASKS_FILE,
+        HELPERS_FILE,
     ]
     .into_iter()
     .enumerate()
@@ -3961,7 +4135,7 @@ fn swapped_run_files_never_hang_the_round() {
             // 回報這裡不查：太大、內容讀不懂的照舊當這一輪沒回報、不印，不是一般的檔會印一行。其他三種都要說出是哪個檔。
             if n > 2 {
                 assert!(
-                    r.has_error(["", "", "", "讀到紀錄", "ai-said.jsonl", ASKS_FILE][n]),
+                    r.has_error(if n == 3 { "讀到紀錄" } else { name }),
                     "{name} {kind}：{:?}",
                     r.w()
                 );

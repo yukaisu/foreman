@@ -29,7 +29,7 @@ pub mod rules;
 pub mod shell;
 pub mod touch;
 
-use crate::read_file::{RUN_FILE_MAX, read_regular};
+use crate::read_file::{Each, each_line};
 /// 控制程式網頁的埠（正式、測試環境）：`control.rs` 只比對指令、不碰別的模組，從這裡拿。
 pub use crate::web::{DEFAULT_PORT, STAGE_PORT};
 use serde::{Deserialize, Serialize};
@@ -431,37 +431,16 @@ pub fn append_ask(dir: &Path, line: &AskLine) -> std::io::Result<()> {
 /// 讀 `asks.jsonl` 每一行。沒換行結尾的最後一行是還在寫的，不算；其他讀不懂的行回錯（寫明第幾行）。檔不在是空的。
 /// 同一個 `tool_use_id` 可以有好幾行，以最後一行為準（由讀的一方取）。
 pub fn read_asks(dir: &Path) -> Result<Vec<AskLine>, String> {
-    let (good, bad) = read_asks_each(dir)?;
-    match bad.into_iter().next() {
+    let read = read_asks_each(dir)?;
+    match read.first_bad {
         Some(why) => Err(why),
-        None => Ok(good.into_iter().map(|(_, a)| a).collect()),
+        None => Ok(read.good.into_iter().map(|(_, a)| a).collect()),
     }
 }
 
-/// 讀得懂的每一行（帶它是檔裡第幾行，從 1 數），與讀不懂的每一行的原因：壞一行不連累其他行（巡查用）。
-pub type EachAsk = (Vec<(u64, AskLine)>, Vec<String>);
-
-/// 同 `read_asks`，但讀不懂的行另外回、不擋其他行；整個檔讀不到才回錯。
-pub fn read_asks_each(dir: &Path) -> Result<EachAsk, String> {
-    let file = dir.join(ASKS_FILE);
-    // AI 改得到這個檔：換成管道檔（沒人寫就一直等）的話，直接讀會把整個巡查卡住。
-    let bytes = match read_regular(&file, RUN_FILE_MAX) {
-        Ok((bytes, _)) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(EachAsk::default()),
-        Err(e) => return Err(format!("讀不到 {ASKS_FILE}：{e}")),
-    };
-    let done = bytes.iter().rposition(|b| *b == b'\n').unwrap_or(0);
-    let (mut good, mut bad) = EachAsk::default();
-    for (n, line) in (1u64..).zip(bytes[..done].split(|b| *b == b'\n')) {
-        if line.trim_ascii().is_empty() {
-            continue;
-        }
-        match serde_json::from_slice(line) {
-            Ok(ask) => good.push((n, ask)),
-            Err(e) => bad.push(format!("{ASKS_FILE} 第 {n} 行讀不懂：{e}")),
-        }
-    }
-    Ok((good, bad))
+/// 同 `read_asks`，但讀不懂的行另外回、不擋其他行（巡查用）；整個檔讀不到才回錯。
+pub fn read_asks_each(dir: &Path) -> Result<Each<AskLine>, String> {
+    each_line(&dir.join(ASKS_FILE), ASKS_FILE, |_| Ok(()))
 }
 
 /// 挑出擋下的（要寫進資料檔的那幾筆），行數照給的。同一個動作（`tool_use_id` 一樣、不是空的）擋過好幾次只留第一筆：
