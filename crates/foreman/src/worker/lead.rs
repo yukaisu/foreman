@@ -5,7 +5,7 @@
 use super::message::{ChatLine, Finish, LeadBrief};
 use crate::cmd_job::text::{self, Steps};
 use crate::store::read::Reader;
-use crate::store::{JobId, Read, Readable, StoreError};
+use crate::store::{JobId, Millis, Read, Readable, StoreError};
 use crate::taipei::month_day;
 use foreman_core::decide::{Event, Note};
 use foreman_core::said::HANDOFF;
@@ -23,10 +23,14 @@ const UNDER_MAX: usize = 60;
 const CHANGES: usize = 20;
 
 /// 題目要印的，與還沒送到的話（AI 讀到題目就算讀到）。全部同一次讀取。
-pub fn brief(reader: &Reader, r: &Readable) -> Result<(LeadBrief, Vec<ChatLine>), StoreError> {
+pub fn brief(
+    reader: &Reader,
+    now: Millis,
+    r: &Readable,
+) -> Result<(LeadBrief, Vec<ChatLine>), StoreError> {
     reader.one_read(|_| {
         let row = &r.row;
-        let f = reader.wake_facts(row)?;
+        let f = reader.wake_facts(now, row)?;
         let before = &row.job.wake.seen;
         let mut under = Vec::new();
         let mut folded = 0usize;

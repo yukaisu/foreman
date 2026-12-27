@@ -14,12 +14,15 @@ use engine_common::{Crash, DyingOutside, DyingStore, Point, Switch, at, log_path
 use foreman::engine::outside::AppendLog;
 use foreman::engine::{Dispatch, Engine, Hand, NoHand, Store};
 use foreman::store::read::Reader;
+use foreman::store::said::{Gave, Said, SaidOption, SaidQuestion};
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, By, JobId, MarkAct, Millis, Move, NewJob, Opening, Rearrange, RearrangeAct, Shelf,
     StoreError, Words,
 };
-use foreman_core::decide::{Event, Job, MAX_LOST, Note, Refusal, Status, WakeSeen, WakeWhy};
+use foreman_core::decide::{
+    Event, Job, MAX_LOST, Note, Refusal, STUCK_HOURS, Status, WakeSeen, WakeWhy,
+};
 use foreman_core::snapshot::freeze;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -49,7 +52,7 @@ struct World {
 }
 
 impl World {
-    /// 一件統籌、底下開了 `n` 件，都還沒結束。
+    /// 一件統籌、底下開了 `n` 件，都還沒結束；底下的沒按過開始，放著再久也不算停太久。
     fn new(name: &str, lead: &str, n: usize) -> (World, JobId, Vec<JobId>) {
         let db = temp_dir(name).join("foreman.db");
         std::fs::create_dir_all(tables_dir(&db)).unwrap();
@@ -64,7 +67,7 @@ impl World {
         };
         let h = w.writer.handle();
         let id = h.open_job(new(lead)).unwrap();
-        let kids = (0..n).map(|_| h.open_job_under(new(GATE), Some(id)).unwrap());
+        let kids = (0..n).map(|_| h.open_job_under(idle(GATE), Some(id)).unwrap());
         let kids = kids.collect();
         (w, id, kids)
     }
@@ -148,13 +151,34 @@ impl World {
     }
 
     fn done_said(&self, lead: JobId, ended: &[JobId], said: i64, all_done: bool) {
-        let ev = Event::WakeDone {
-            run: self.running(lead).unwrap(),
-            seen: WakeSeen {
+        self.done_seen(
+            lead,
+            WakeSeen {
                 ended: ended.iter().copied().collect(),
                 said,
                 all_done,
+                ..WakeSeen::default()
             },
+        );
+    }
+
+    /// 現在組題目的話，印的原因與看成時要記的。
+    fn facts(&self, lead: JobId) -> (Vec<WakeWhy>, WakeSeen) {
+        let reader = Reader::open(&self.db).unwrap();
+        let row = readable(reader.job(lead).unwrap().unwrap()).row;
+        let f = reader.wake_facts(self.now, &row).unwrap();
+        (f.why, f.seen)
+    }
+
+    /// 照正式的題目看完。
+    fn looked(&self, lead: JobId) {
+        self.done_seen(lead, self.facts(lead).1);
+    }
+
+    fn done_seen(&self, lead: JobId, seen: WakeSeen) {
+        let ev = Event::WakeDone {
+            run: self.running(lead).unwrap(),
+            seen,
             judged: "照排的走".to_string(),
             memo: String::new(),
             cut: false,
@@ -196,6 +220,13 @@ fn new(table: &str) -> NewJob {
         opening: Opening::StartNow,
         by: By::Program,
         brief: Default::default(),
+    }
+}
+
+fn idle(table: &str) -> NewJob {
+    NewJob {
+        opening: Opening::Undecided,
+        ..new(table)
     }
 }
 
@@ -435,7 +466,7 @@ fn taking_the_last_open_one_out_counts_as_all_done() {
     w.tick(0);
     assert_eq!(w.woken(lead)[1..], [vec![WakeWhy::AllDone]]);
     w.done(lead, &kids[..1], true);
-    let more = h.open_job_under(new(GATE), Some(lead)).unwrap();
+    let more = h.open_job_under(idle(GATE), Some(lead)).unwrap();
     w.tick(600);
     assert_eq!(w.woken(lead).len(), 2, "加一件不叫");
     w.end(more);
@@ -465,6 +496,252 @@ fn an_empty_lead_is_left_alone() {
     assert!(w.woken(lead).is_empty());
 }
 
+/// 停下兩次的：核准第一格之後停在第二格。
+const TWICE: &str = "title = \"等兩次\"\nname = \"gate2\"\nformat = 1\n\n[[step]]\nid = \"a\"\nkind = \"gate\"\ntitle = \"看\"\n\n[[step]]\nid = \"b\"\nkind = \"gate\"\ntitle = \"再看\"\n";
+const MAKE: &str = "title = \"做\"\nname = \"one\"\nformat = 1\n\n[[step]]\nid = \"make\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n";
+/// 停太久差一分鐘。
+const ALMOST: i64 = STUCK_HOURS * 60 - 1;
+
+fn stuck(job: JobId, run: u64) -> WakeWhy {
+    WakeWhy::Stuck { job, run }
+}
+
+impl World {
+    /// 底下再加一件、按開始；`GATE`、`TWICE` 這一刻就停下等你。
+    fn add(&self, lead: JobId, table: &str) -> JobId {
+        let h = self.writer.handle();
+        h.open_job_under(new(table), Some(lead)).unwrap()
+    }
+
+    fn shelve(&self, job: JobId) {
+        move_to(&self.writer.handle(), job, Move::To(Shelf::Later), P).unwrap();
+    }
+
+    fn start(&self, job: JobId) {
+        bring_in_and_start(&self.writer.handle(), job);
+    }
+
+    /// 你按了核准。
+    fn approve(&self, job: JobId) {
+        let read = Reader::open(&self.db).unwrap().job(job).unwrap().unwrap();
+        let row = readable(read).row;
+        let run = row.job.status.run().unwrap();
+        let seen = row.version;
+        let ev = Event::Approve { run };
+        send(&self.writer.handle(), job, ev, Actor::Cli { seen }).unwrap();
+    }
+
+    /// 直接改底下那件存的狀態。
+    fn patch(&self, job: JobId, path: &str, json: &str) {
+        let conn = rusqlite::Connection::open(&self.db).unwrap();
+        let sql = "UPDATE jobs SET version = version + 1, state = json_set(state, ?2, json(?3)) WHERE id = ?1";
+        assert_eq!(conn.execute(sql, (job, path, json)).unwrap(), 1);
+    }
+}
+
+#[test]
+fn stuck_for_four_hours_wakes_it_once() {
+    let (mut w, lead, _) = World::new("stuck-once", LEAD, 0);
+    let kid = w.add(lead, GATE);
+    // 剛好滿的那一毫秒才算。
+    let full = at(0) + STUCK_HOURS * 3_600_000;
+    let reader = Reader::open(&w.db).unwrap();
+    let due = |now| reader.wake_due(now, lead, &w.job(lead)).unwrap();
+    assert!(due(full - 1).is_empty());
+    assert_eq!(due(full), [stuck(kid, 1)]);
+    w.tick(ALMOST);
+    assert!(w.woken(lead).is_empty(), "差一分鐘就叫了");
+    w.tick(1);
+    assert_eq!(w.woken(lead), [vec![stuck(kid, 1)]]);
+    w.looked(lead);
+    for _ in 0..3 {
+        w.tick(24 * 60);
+    }
+    assert_eq!(w.woken(lead).len(), 1, "同一次停又叫了");
+}
+
+/// AI 問了題還沒答的，從問的那一刻算；做很久但沒問的不算。
+#[test]
+fn stuck_on_a_question_counts_from_when_it_was_asked() {
+    let (mut w, lead, _) = World::new("stuck-ask", LEAD, 0);
+    let (kid, busy) = (w.add(lead, MAKE), w.add(lead, MAKE));
+    w.tick(120);
+    let option = |key: &str| SaidOption {
+        key: key.to_string(),
+        text: key.to_string(),
+        outcome: "看得到".to_string(),
+        recommended: key == "a",
+    };
+    let gave = Gave {
+        questions: vec![SaidQuestion {
+            text: "用哪一種".to_string(),
+            context: None,
+            options: vec![option("a"), option("b")],
+            default: "a".to_string(),
+            due_hours: 4,
+            undoable: false,
+        }],
+        lines: vec![("asks".to_string(), serde_json::json!("用哪一種"))],
+        ..Gave::default()
+    };
+    let run = w.job(kid).status.run().unwrap();
+    let act = Act {
+        said: Some(Said::Gave(gave)),
+        ..Act::new(kid, Event::Asked { run, count: 1 }, P)
+    };
+    w.writer.handle().apply(act).unwrap();
+    w.tick(ALMOST);
+    assert!(w.woken(lead).is_empty(), "從開始做那刻算了");
+    w.tick(1);
+    assert_eq!(w.woken(lead), [vec![stuck(kid, run)]]);
+    w.looked(lead);
+    w.tick(24 * 60);
+    assert_eq!(w.woken(lead).len(), 1);
+    assert!(matches!(w.job(busy).status, Status::Running { .. }));
+}
+
+#[test]
+fn stuck_again_after_you_pressed_is_a_new_stop() {
+    let (mut w, lead, _) = World::new("stuck-again", LEAD, 0);
+    let kid = w.add(lead, TWICE);
+    w.tick(ALMOST + 1);
+    w.looked(lead);
+    w.approve(kid);
+    w.tick(ALMOST);
+    assert_eq!(w.woken(lead).len(), 1, "第二次停沒有從頭算");
+    w.tick(1);
+    assert_eq!(w.woken(lead)[1..], [vec![stuck(kid, 2)]]);
+    w.looked(lead);
+    w.tick(24 * 60);
+    assert_eq!(w.woken(lead).len(), 2);
+}
+
+/// 移出本週不歸零、也不算新的一次；沒按開始、不在本週的時候不叫。
+#[test]
+fn stuck_time_survives_leaving_this_week() {
+    let (mut w, lead, _) = World::new("stuck-shelf", LEAD, 0);
+    let kid = w.add(lead, GATE);
+    w.tick(120);
+    w.shelve(kid);
+    w.tick(ALMOST);
+    assert!(w.woken(lead).is_empty(), "不在本週也叫了");
+    move_to(&w.writer.handle(), kid, Move::To(Shelf::ThisWeek), P).unwrap();
+    w.tick(0);
+    assert!(w.woken(lead).is_empty(), "還沒按開始就叫了");
+    move_to(&w.writer.handle(), kid, Move::Start, P).unwrap();
+    w.tick(0);
+    assert_eq!(w.woken(lead), [vec![stuck(kid, 1)]], "滿了就該叫");
+    w.looked(lead);
+    w.shelve(kid);
+    w.tick(60);
+    w.start(kid);
+    w.tick(24 * 60);
+    assert_eq!(w.woken(lead).len(), 1, "同一次停又叫了");
+}
+
+/// 停在收尾的已經合併了，當成結束，不算停太久；按過〔晚點提醒〕的照算。
+#[test]
+fn stuck_skips_wrapping_up_but_not_snoozed() {
+    let (mut w, lead, _) = World::new("stuck-which", LEAD, 0);
+    let (wrapping, snoozed) = (w.add(lead, GATE), w.add(lead, GATE));
+    w.patch(wrapping, "$.status.why", r#"{"kind":"wrap_up"}"#);
+    let (now, until) = (w.now, Some(w.now + 1_000 * 3_600_000));
+    let job = snoozed;
+    let act = MarkAct::Snooze { job, until, now };
+    w.writer.handle().mark(act).unwrap();
+    w.tick(0);
+    assert_eq!(w.woken(lead), [vec![ended(wrapping)]]);
+    w.looked(lead);
+    w.tick(24 * 60);
+    assert_eq!(w.woken(lead)[1..], [vec![stuck(snoozed, 1)]]);
+}
+
+#[test]
+fn stuck_at_the_same_time_is_one_look_and_later_ones_another() {
+    let (mut w, lead, _) = World::new("stuck-many", LEAD, 0);
+    let (a, b) = (w.add(lead, GATE), w.add(lead, GATE));
+    w.tick(60);
+    let c = w.add(lead, GATE);
+    w.tick(ALMOST - 59);
+    assert_eq!(w.woken(lead), [vec![stuck(a, 1), stuck(b, 1)]]);
+    w.looked(lead);
+    w.tick(59);
+    assert_eq!(w.woken(lead).len(), 1);
+    w.tick(1);
+    assert_eq!(w.woken(lead)[1..], [vec![stuck(c, 1)]]);
+    w.looked(lead);
+    w.tick(24 * 60);
+    assert_eq!(w.woken(lead).len(), 2);
+}
+
+/// 排隊時那件被移走：題目照叫的時候記的印，就算看過，移回來不重叫。
+#[test]
+fn stuck_and_moved_while_queued_counts_as_shown() {
+    let (mut w, lead, _) = World::new("stuck-queue", LEAD, 0);
+    let kid = w.add(lead, GATE);
+    w.tick(ALMOST + 1);
+    w.shelve(kid);
+    assert_eq!(w.facts(lead).0, [stuck(kid, 1)]);
+    w.looked(lead);
+    w.start(kid);
+    w.tick(24 * 60);
+    assert_eq!(w.woken(lead).len(), 1, "印過的又叫了");
+}
+
+/// 同時還有別的原因、停太久那件排隊時被移走：題目沒印到它，不算看過，移回來再叫。
+#[test]
+fn stuck_and_moved_but_not_shown_wakes_it_later() {
+    let (mut w, lead, kids) = World::new("stuck-unshown", LEAD, 1);
+    let kid = w.add(lead, GATE);
+    w.tick(ALMOST);
+    w.end(kids[0]);
+    w.tick(1);
+    let both = vec![ended(kids[0]), stuck(kid, 1)];
+    assert_eq!(w.woken(lead), [both]);
+    w.shelve(kid);
+    assert_eq!(w.facts(lead).0, [ended(kids[0])]);
+    w.looked(lead);
+    w.start(kid);
+    w.tick(0);
+    assert_eq!(w.woken(lead)[1..], [vec![stuck(kid, 1)]], "沒印過就漏了");
+}
+
+/// 沒看成：同一次停照間隔再試；又有一件停太久是新的事，馬上叫。
+#[test]
+fn stuck_that_was_not_seen_is_tried_again() {
+    let (mut w, lead, _) = World::new("stuck-retry", LEAD, 0);
+    let a = w.add(lead, GATE);
+    w.tick(5);
+    let b = w.add(lead, GATE);
+    w.tick(ALMOST - 4);
+    assert_eq!(w.woken(lead), [vec![stuck(a, 1)]]);
+    w.broken(lead);
+    w.tick(4);
+    assert_eq!(w.woken(lead).len(), 1, "還沒到就再試");
+    w.tick(1);
+    assert_eq!(w.woken(lead)[1..], [vec![stuck(a, 1), stuck(b, 1)]]);
+    w.broken(lead);
+    assert_eq!(w.job(lead).wake.fails, 1, "有新的事，次數從頭數");
+    w.tick(9);
+    assert_eq!(w.woken(lead).len(), 2);
+    w.tick(1);
+    assert_eq!(w.woken(lead).len(), 3, "隔 10 分鐘再試");
+}
+
+/// 換回舊版步驟表時執行編號會變小：還是同一次停，不再叫。
+#[test]
+fn stuck_with_a_smaller_run_is_not_a_new_stop() {
+    let (mut w, lead, _) = World::new("stuck-smaller", LEAD, 0);
+    let kid = w.add(lead, GATE);
+    w.tick(ALMOST + 1);
+    let (_, mut seen) = w.facts(lead);
+    seen.stuck.insert(kid, 3);
+    w.done_seen(lead, seen);
+    w.tick(24 * 60);
+    assert_eq!(w.woken(lead).len(), 1);
+    assert_eq!(w.facts(lead).1.stuck[&kid], 3, "看過的編號只增不減");
+}
+
 /// 替身工人：起過哪個編號、那時印了哪些事、交回過沒，都記在自己的檔；重開後照檔接，跟真的工人一樣。
 struct Looker {
     store: DyingStore,
@@ -481,7 +758,7 @@ impl Looker {
 }
 
 impl Hand for Looker {
-    fn start(&mut self, _: Millis, job: JobId, _: usize, run: u64, _: u32) -> Dispatch {
+    fn start(&mut self, now: Millis, job: JobId, _: usize, run: u64, _: u32) -> Dispatch {
         if self.crash.borrow().dead {
             return Dispatch::NotYet;
         }
@@ -490,7 +767,7 @@ impl Hand for Looker {
         }
         let reader = Reader::open(&self.db).unwrap();
         let row = readable(reader.job(job).unwrap().unwrap()).row;
-        let seen = reader.wake_facts(&row).unwrap().seen;
+        let seen = reader.wake_facts(now, &row).unwrap().seen;
         let text = serde_json::to_string(&(job, seen)).unwrap();
         std::fs::write(self.file(run, "seen"), text).unwrap();
         if self.die_at_start > 0 {
@@ -580,6 +857,7 @@ fn look_through(name: &str, at_point: Option<(Point, usize)>, die_at_start: usiz
         ended: kids.iter().copied().collect(),
         said,
         all_done: true,
+        ..WakeSeen::default()
     };
     assert_eq!((job.wake.run, &job.wake.seen), (None, &want), "{name}");
     // 看成的紀錄不重複：叫幾次就看完幾次，每次執行都收成過。

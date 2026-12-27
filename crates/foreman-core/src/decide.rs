@@ -84,6 +84,10 @@ pub fn wake_again_after(fails: u32) -> Option<i64> {
     }
 }
 
+/// 底下的工作停下等你滿幾小時，叫統籌工作的 AI 起來看。
+/// 沒有量過。AI 被叫醒卻多半沒事可判斷就加長，卡著的事常拖到隔天才有人看就縮短。
+pub const STUCK_HOURS: i64 = 4;
+
 /// 統籌工作叫 AI 起來看的紀錄。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -114,11 +118,12 @@ impl Wake {
             WakeWhy::Ended { job } => !self.tried.ended.contains(job),
             WakeWhy::Said { upto } => *upto > self.tried.said,
             WakeWhy::AllDone => !self.tried.all_done,
+            WakeWhy::Stuck { job, run } => self.tried.stuck.get(job).is_none_or(|r| run > r),
         })
     }
 }
 
-/// 給 AI 看過哪些事。不記時間：題目在排隊之後才組，用時間會漏掉或重複中間那段。
+/// 給 AI 看過哪些事。停下的認執行編號，不認停了多久：題目在排隊之後才組，用時間會漏掉或重複中間那段。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WakeSeen {
@@ -128,6 +133,9 @@ pub struct WakeSeen {
     pub said: i64,
     /// 那時底下全部結束了。
     pub all_done: bool,
+    /// 停下等你太久的：哪一件、停下那次的執行編號。每次停下編號都不同，同一次停只叫一次靠它。
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub stuck: BTreeMap<i64, u64>,
 }
 
 /// 為什麼叫 AI 起來看。
@@ -140,6 +148,8 @@ pub enum WakeWhy {
     Said { upto: i64 },
     /// 底下全部結束了。
     AllDone,
+    /// 底下這件停下等你滿 `STUCK_HOURS` 小時，停在第 `run` 次執行。
+    Stuck { job: i64, run: u64 },
 }
 
 /// 一件工作。全是普通資料，不指回步驟表，整份能存起來；格子一律用序號（從 0 算）。
@@ -1248,6 +1258,9 @@ impl<'a> Walk<'a> {
                 }
                 WakeWhy::Said { upto } => tried.said = tried.said.max(*upto),
                 WakeWhy::AllDone => tried.all_done = true,
+                WakeWhy::Stuck { job, run } => {
+                    tried.stuck.insert(*job, *run);
+                }
             }
         }
         let entry = self.bump(s)?;

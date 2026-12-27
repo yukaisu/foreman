@@ -14,7 +14,7 @@ use crate::store::{
 };
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
-use foreman_core::decide::{Note, Skip, Status, WakeWhy, Why, wake_again_after};
+use foreman_core::decide::{Note, STUCK_HOURS, Skip, Status, WakeWhy, Why, wake_again_after};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
 use foreman_core::table::{Body, Table, Value};
@@ -224,6 +224,9 @@ pub fn wake_why(why: &[WakeWhy]) -> String {
             WakeWhy::Ended { job } => format!("工作 {job} 結束了"),
             WakeWhy::Said { .. } => "使用者說了話".to_string(),
             WakeWhy::AllDone => "底下的工作全部結束了".to_string(),
+            WakeWhy::Stuck { job, .. } => {
+                format!("工作 {job} 停下等使用者超過 {STUCK_HOURS} 小時")
+            }
         })
         .collect();
     all.join("、")

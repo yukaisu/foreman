@@ -1,13 +1,15 @@
 //! 統籌工作底下有哪些還沒給 AI 看過的事、現在能不能叫它起來看，與那次的題目要從資料檔讀的東西。
 //!
-//! 「看過了」只認 `Job.wake.seen`（哪幾件結束了、你說到第幾句）：看成才換掉，沒看成的下次同樣的事再算一次。
+//! 「看過了」只認 `Job.wake.seen`（哪幾件結束了、停在哪一次、你說到第幾句）：看成才換掉，沒看成的下次同樣的事再算一次。
 //! 巡查、寫入（`Event::Wake`）、組題目都問 `pending`，三邊算的才會是同一批。
 
 use super::apply::{Loaded, parse_state};
 use super::chat::ChatLine;
-use super::read::{Reader, child_busy};
+use super::read::{Reader, child_busy, wrapping};
 use super::{HistoryRow, JobId, JobRow, Millis, StoreError};
-use foreman_core::decide::{Job, Note, Refusal, Status, WakeSeen, WakeWhy, wake_again_after};
+use foreman_core::decide::{
+    Job, Note, Refusal, STUCK_HOURS, Status, WakeSeen, WakeWhy, wake_again_after,
+};
 use rusqlite::{Connection, Transaction, params};
 use std::collections::BTreeSet;
 
@@ -38,9 +40,44 @@ fn under(conn: &Connection, id: JobId, run: i64) -> Result<(BTreeSet<JobId>, boo
     Ok((ended.collect(), all_done))
 }
 
-/// 還沒給 AI 看過的事，照結束的（編號小的在前）、你說的、全部結束排。不管時間；不是停在開著的那一格是空的。
+/// 底下停下等你滿 `STUCK_HOURS` 小時的，照編號排：哪一件、停下那次的執行編號。
+/// 停下等你的從停下那刻算（停在收尾的不算，已經合併了），AI 問了題還沒答的從最早問的那題算。
+/// 只看按過開始的（資料檔擋著，按過的一定在本週）；移出本週不歸零，移回來按了開始照原本那刻算。
+fn stuck(
+    conn: &Connection,
+    now: Millis,
+    id: JobId,
+    run: i64,
+) -> Result<Vec<(JobId, u64)>, StoreError> {
+    let sql = format!(
+        "SELECT id, run FROM jobs WHERE parent_job = ?1 AND parent_run = ?2 \
+         AND started = 1 AND CASE status \
+           WHEN 'waiting_you' THEN CASE WHEN NOT {} THEN waiting_since END \
+           WHEN 'running' THEN (SELECT min(q.asked_at) FROM questions q \
+             WHERE q.job_id = jobs.id AND q.run = jobs.run AND q.answer IS NULL) \
+         END <= ?3 ORDER BY id",
+        wrapping("jobs")
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let since = now.saturating_sub(STUCK_HOURS * 3_600_000);
+    let rows = stmt
+        .query_map(params![id, run, since], |r| {
+            Ok((r.get::<_, JobId>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((rows.into_iter())
+        .filter_map(|(k, run)| Some((k, u64::try_from(run).ok()?)))
+        .collect())
+}
+
+/// 還沒給 AI 看過的事，照結束的（編號小的在前）、停太久的、你說的、全部結束排。不是停在開著的那一格是空的。
 /// 做完後又加一件、那件也做完：算又一次全部結束。
-pub(super) fn pending(conn: &Connection, id: JobId, job: &Job) -> Result<Vec<WakeWhy>, StoreError> {
+pub(super) fn pending(
+    conn: &Connection,
+    now: Millis,
+    id: JobId,
+    job: &Job,
+) -> Result<Vec<WakeWhy>, StoreError> {
     let Some(run) = open_run(job) else {
         return Ok(Vec::new());
     };
@@ -50,6 +87,12 @@ pub(super) fn pending(conn: &Connection, id: JobId, job: &Job) -> Result<Vec<Wak
         .map(|k| WakeWhy::Ended { job: *k })
         .collect();
     let again = !why.is_empty() || !seen.all_done;
+    // 用大於：換回舊版步驟表時編號會變小，同一次停不再叫。
+    why.extend(
+        (stuck(conn, now, id, run)?.into_iter())
+            .filter(|(k, r)| seen.stuck.get(k).is_none_or(|s| r > s))
+            .map(|(job, run)| WakeWhy::Stuck { job, run }),
+    );
     let upto: Option<i64> = conn.query_row(
         "SELECT max(id) FROM chat WHERE job_id = ?1 AND who = 'you' AND settled_at IS NULL AND id > ?2",
         [id, seen.said],
@@ -98,7 +141,7 @@ pub(super) fn now_due(
     row: &Loaded,
 ) -> Result<Vec<WakeWhy>, StoreError> {
     let job = parse_state(row)?;
-    let why = pending(tx, row.id, &job)?;
+    let why = pending(tx, now, row.id, &job)?;
     if why.is_empty() || !ready(tx, now, row.id, &job, &why)? {
         return Err(StoreError::Refused(Refusal::NotNow));
     }
@@ -108,7 +151,7 @@ pub(super) fn now_due(
 /// 組題目要的，同一次讀取算出來的一份：印的與記成看過的才是同一批。
 pub struct WakeFacts {
     pub why: Vec<WakeWhy>,
-    /// 看成時要記的：這一刻結束了的、你說到第幾句、是不是全部結束。
+    /// 看成時要記的：這一刻結束了的、印出去的停太久的、你說到第幾句、是不是全部結束。
     pub seen: WakeSeen,
     /// 底下的每一件，照編號排。
     pub under: Vec<JobId>,
@@ -140,7 +183,7 @@ impl Reader {
 
     /// 現在該叫這件的 AI 起來看嗎、為什麼；不該是空的。寫入那邊會再算一次。
     pub fn wake_due(&self, now: Millis, id: JobId, job: &Job) -> Result<Vec<WakeWhy>, StoreError> {
-        let why = pending(self.conn(), id, job)?;
+        let why = pending(self.conn(), now, id, job)?;
         if why.is_empty() || !ready(self.conn(), now, id, job, &why)? {
             return Ok(Vec::new());
         }
@@ -160,12 +203,12 @@ impl Reader {
             .collect())
     }
 
-    /// 組題目要的那一份。要包在 `one_read` 裡叫。
-    pub fn wake_facts(&self, row: &JobRow) -> Result<WakeFacts, StoreError> {
+    /// 組題目要的那一份；`now` 是題目上印的現在。要包在 `one_read` 裡叫。
+    pub fn wake_facts(&self, now: Millis, row: &JobRow) -> Result<WakeFacts, StoreError> {
         let (id, job) = (row.id, &row.job);
         let run = open_run(job).unwrap_or(-1);
         let (ended, all_done) = under(self.conn(), id, run)?;
-        let mut why = pending(self.conn(), id, job)?;
+        let mut why = pending(self.conn(), now, id, job)?;
         // 排隊的時候那件被拿出去、那句說不用了：照叫的時候記的寫。
         if why.is_empty() {
             why.clone_from(&job.wake.why);
@@ -191,12 +234,21 @@ impl Reader {
             _ => None,
         });
         let seen = &job.wake.seen;
+        // 從印出去的原因拿，不重新算：排隊時那件被移走、題目照叫的時候記的印，也算看過，移回來才不會為同一次停再叫。
+        let mut stuck = seen.stuck.clone();
+        for w in &why {
+            if let WakeWhy::Stuck { job, run } = w {
+                let known = stuck.entry(*job).or_insert(*run);
+                *known = (*known).max(*run);
+            }
+        }
         Ok(WakeFacts {
             why,
             seen: WakeSeen {
                 ended: ended.union(&seen.ended).copied().collect(),
                 said: said.last().map_or(seen.said, |c| c.id.max(seen.said)),
                 all_done,
+                stuck,
             },
             under: self.all_children(id, u64::try_from(run).unwrap_or(0))?,
             said,

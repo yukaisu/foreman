@@ -203,18 +203,20 @@ fn a_job_with_every_field_filled() {
             seen: WakeSeen {
                 ended: [21].into(),
                 said: 4,
-                all_done: false,
+                ..WakeSeen::default()
             },
             fails: 1,
             why: vec![
                 WakeWhy::Ended { job: 22 },
                 WakeWhy::Said { upto: 5 },
                 WakeWhy::AllDone,
+                WakeWhy::Stuck { job: 23, run: 8 },
             ],
             tried: WakeSeen {
                 ended: [21, 22].into(),
                 said: 5,
                 all_done: true,
+                stuck: [(23, 8)].into(),
             },
         },
         plan_held: false,
@@ -226,8 +228,8 @@ fn a_job_with_every_field_filled() {
         r#""entries":{"0":1,"2":3},"backs":{"2":1},"#,
         r#""feedback":[{"from":3,"reason":"再改","by_you":true}],"last_run":7,"lost":{"2":2},"conflicts":{"2":1},"looked":"ab","#,
         r#""wake":{"run":9,"entry":2,"seen":{"ended":[21],"said":4,"all_done":false},"fails":1,"#,
-        r#""why":[{"kind":"ended","job":22},{"kind":"said","upto":5},{"kind":"all_done"}],"#,
-        r#""tried":{"ended":[21,22],"said":5,"all_done":true}}}"#
+        r#""why":[{"kind":"ended","job":22},{"kind":"said","upto":5},{"kind":"all_done"},{"kind":"stuck","job":23,"run":8}],"#,
+        r#""tried":{"ended":[21,22],"said":5,"all_done":true,"stuck":{"23":8}}}}"#
     );
     assert_eq!(serde_json::to_string(&job).unwrap(), want, "{CHANGED}");
     assert_eq!(serde_json::from_str::<Job>(want).unwrap(), job, "{CHANGED}");
