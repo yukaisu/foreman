@@ -80,6 +80,10 @@ pub struct ProgramOrder {
     /// 那一格改放在這次執行的資料夾裡，不會退回用真的登入。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decoy: Option<std::path::PathBuf>,
+    /// `--ai-path-prepend` 給的防護資料夾：查專案那格才有，看 PATH 有沒有指到專案裡時放過它本身（`probe.rs` 的 `own_paths`）。
+    /// 啟動時沒給、換版前派的沒有，那時一個都不放過。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_prepend: Option<std::path::PathBuf>,
     /// AI 最新一份 PR 說明的標題寫了什麼：收回改動那格、專案登記了標題格式、有交過 PR 說明才有，不合就當場退回
     /// （`github/title.rs` 的 `refuse`）。沒有就不查。
     #[serde(default, skip_serializing_if = "Option::is_none")]

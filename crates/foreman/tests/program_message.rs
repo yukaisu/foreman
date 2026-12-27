@@ -131,6 +131,7 @@ fn order() -> ProgramOrder {
             timeout_ms: None,
         }),
         decoy: Some(PathBuf::from("/d/foreman.db-claude/decoy-gh")),
+        path_prepend: None,
         said_title: None,
         dir: None,
         watch: None,
@@ -167,6 +168,19 @@ fn orders_have_fixed_text_and_read_back() {
         assert_eq!(std::fs::read_to_string(dir.join(ORDER_FILE)).unwrap(), text);
         assert_eq!(read_order(&dir).unwrap(), Some(want));
     }
+}
+
+/// 查專案那格帶的防護資料夾：寫出去讀得回來。
+#[test]
+fn an_order_with_the_guard_folder_reads_back() {
+    let dir = temp_dir("program-order-guard");
+    let want = ProgramOrder {
+        action: "probe-project".to_string(),
+        path_prepend: Some(PathBuf::from("/work/demo/guard/bin")),
+        ..order()
+    };
+    write_order(&dir, &want).unwrap();
+    assert_eq!(read_order(&dir).unwrap(), Some(want));
 }
 
 /// 紅隊那支腳本另抄了專案與派工單 `github` 那段的欄位名，不認得的就不放行。這裡加了欄位、那邊漏抄，接回對話的題目會全部跑不了，

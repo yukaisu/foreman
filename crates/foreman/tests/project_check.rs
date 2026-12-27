@@ -20,6 +20,7 @@ use foreman::store::probe::{CheckState, Found, ProbeNow};
 use foreman::store::{By, JobId, Project, ProjectPick, StoreError};
 use foreman_core::decide::{Status, Why};
 use foreman_core::table::FileError;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -773,29 +774,98 @@ fn a_change_elsewhere_drops_the_result() {
     assert!(f.probe.is_none() && f.changed.is_some());
 }
 
-/// 找程式的路徑指到使用者自己那份專案：查得過也不算。
-#[test]
-fn a_path_into_your_own_copy_is_refused() {
-    let (s, o) = opened("path", GOOD);
+/// 起背景程式查一次，`front` 依序排在找程式的路徑最前面。
+fn found_with_path(o: &ProgramOrder, front: &[&Path]) -> Found {
     let dir = o.dir.clone().unwrap();
-    write_order(&dir, &o).unwrap();
-    let venv = s.user.join(".venv/bin");
-    let path = format!("{}:{}", venv.display(), std::env::var("PATH").unwrap());
+    write_order(&dir, o).unwrap();
+    let own = std::env::var_os("PATH").unwrap();
+    let all = (front.iter().map(|d| d.to_path_buf())).chain(std::env::split_paths(&own));
     let ran = Command::new(BIN)
         .arg("program")
         .arg(&dir)
-        .env("PATH", path)
+        .env("PATH", std::env::join_paths(all).unwrap())
         .env_remove("FOREMAN_JOB")
         .env_remove("FOREMAN_RUN")
         .status()
         .unwrap();
     assert!(ran.success());
-    let found = read_finish(&dir).unwrap().unwrap().probe.unwrap().found;
+    read_finish(&dir).unwrap().unwrap().probe.unwrap().found
+}
+
+/// 找程式的路徑指到使用者自己那份專案：查得過也不算。
+#[test]
+fn a_path_into_your_own_copy_is_refused() {
+    let (s, o) = opened("path", GOOD);
+    let venv = s.user.join(".venv/bin");
+    let found = found_with_path(&o, &[&venv]);
     assert_eq!(found.missing.len(), 1, "{found:?}");
     assert!(
         found.missing[0].contains(venv.to_str().unwrap()),
         "{found:?}"
     );
+}
+
+/// 啟動時指定的防護資料夾剛好在專案裡：不因為它沒過。指定的是專案外的捷徑時，控制程式把同一個捷徑放進 PATH、
+/// 也寫進派工單，照樣認得；PATH 裡寫的是真的位置也一樣。
+#[test]
+fn the_guard_folder_inside_the_project_is_let_through() {
+    for (name, said_link, path_link) in [
+        ("plain", false, false),
+        ("link", true, true),
+        ("link-said", true, false),
+    ] {
+        let (s, mut o) = opened(&format!("guard-{name}"), GOOD);
+        let guard = s.user.join("guard/bin");
+        std::fs::create_dir_all(&guard).unwrap();
+        let link = s.dir.join("guard-link");
+        std::os::unix::fs::symlink(&guard, &link).unwrap();
+        let pick = |is_link: bool| if is_link { &link } else { &guard };
+        o.path_prepend = Some(pick(said_link).clone());
+        let found = found_with_path(&o, &[pick(path_link)]);
+        assert_eq!(found.missing, Vec::<String>::new(), "{name}");
+    }
+}
+
+/// 只放過防護本身：上層、底下、名字像的、`.venv/bin` 照樣沒過，而且只列這幾個。防護不排第一個，不能靠順序認。
+#[test]
+fn only_the_guard_folder_itself_is_let_through() {
+    let (s, mut o) = opened("guard-near", GOOD);
+    let at = |d: &str| {
+        let d = s.user.join(d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    };
+    let guard = at("guard/bin");
+    let bad = [
+        at(".venv/bin"),
+        at("guard"),
+        at("guard/bin/inner"),
+        at("guard/bin2"),
+    ];
+    o.path_prepend = Some(guard.clone());
+    let mut front: Vec<&Path> = bad.iter().map(PathBuf::as_path).collect();
+    front.push(&guard);
+    let found = found_with_path(&o, &front);
+    assert_eq!(found.missing.len(), 1, "{found:?}");
+    assert_eq!(listed(&found), BTreeSet::from(bad));
+}
+
+/// 派工單沒寫防護在哪（換版前派的）：照舊沒過、列出那個資料夾。
+#[test]
+fn an_order_without_the_guard_folder_lets_nothing_through() {
+    let (s, o) = opened("guard-unsaid", GOOD);
+    let guard = s.user.join("guard/bin");
+    std::fs::create_dir_all(&guard).unwrap();
+    let found = found_with_path(&o, &[&guard]);
+    assert_eq!(found.missing.len(), 1, "{found:?}");
+    assert_eq!(listed(&found), BTreeSet::from([guard]));
+}
+
+/// 「指到你自己那份專案裡」那句列出的資料夾。
+fn listed(found: &Found) -> BTreeSet<PathBuf> {
+    let (_, rest) = found.missing[0].split_once("專案裡：").unwrap();
+    let (dirs, _) = rest.split_once('。').unwrap();
+    dirs.split('、').map(PathBuf::from).collect()
 }
 
 /// 起好的控制程式；測試中途失敗也一定收掉。
