@@ -14,7 +14,7 @@ use crate::store::{
 };
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
-use foreman_core::decide::{Note, Skip, Status, WakeWhy, Why, wake_again_after};
+use foreman_core::decide::{Note, STUCK_HOURS, Skip, Status, WakeWhy, Why, wake_again_after};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
 use foreman_core::table::{Body, Table, Value};
@@ -224,6 +224,10 @@ pub fn wake_why(why: &[WakeWhy]) -> String {
             WakeWhy::Ended { job } => format!("工作 {job} 結束了"),
             WakeWhy::Said { .. } => "使用者說了話".to_string(),
             WakeWhy::AllDone => "底下的工作全部結束了".to_string(),
+            WakeWhy::Stuck { job, .. } => {
+                format!("工作 {job} 停下等使用者超過 {STUCK_HOURS} 小時")
+            }
+            WakeWhy::Due { .. } => "排的時間到了".to_string(),
         })
         .collect();
     all.join("、")
@@ -460,9 +464,20 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         Note::WakeStarted { why, .. } => format!("叫 AI 起來看：{}", wake_why(why)),
         Note::WakeResumed { .. } => "接著看（同一次）".to_string(),
         Note::WakeDone {
-            judged, memo, cut, ..
+            judged,
+            memo,
+            cut,
+            next_at,
+            next_bad,
+            ..
         } => {
             let mut s = format!("AI 看完了：{judged}");
+            if let Some(at) = next_at {
+                s.push_str(&format!("\n  {} 再看一次", taipei::day_clock(*at)));
+            }
+            if let Some(bad) = next_bad {
+                s.push_str(&format!("\n  沒有排下次：{bad}"));
+            }
             if !memo.is_empty() {
                 s.push_str(&format!("\n  留給下次：{memo}"));
             }

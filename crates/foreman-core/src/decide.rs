@@ -84,6 +84,11 @@ pub fn wake_again_after(fails: u32) -> Option<i64> {
     }
 }
 
+/// 底下的工作停下等你滿幾小時，叫統籌工作的 AI 起來看。
+/// 沒有量過。AI 被叫醒卻多半沒事可判斷就加長，卡著的事常拖到隔天才有人看就縮短。
+/// 改這裡，`tables/prompts/lead-wake.md`（測試會比）、`tables/lead.toml` 與 README 也要改。
+pub const STUCK_HOURS: i64 = 4;
+
 /// 統籌工作叫 AI 起來看的紀錄。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -101,6 +106,9 @@ pub struct Wake {
     pub why: Vec<WakeWhy>,
     /// 最近一次叫的那一刻有哪些事：分得出「等再試」與「有新的事」。
     pub tried: WakeSeen,
+    /// AI 上次看完時排的「幾點再看」。每次看成整個換掉，沒重排就清掉；沒看成的留著。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_at: Option<i64>,
 }
 
 impl Wake {
@@ -114,11 +122,13 @@ impl Wake {
             WakeWhy::Ended { job } => !self.tried.ended.contains(job),
             WakeWhy::Said { upto } => *upto > self.tried.said,
             WakeWhy::AllDone => !self.tried.all_done,
+            WakeWhy::Stuck { job, run } => self.tried.stuck.get(job).is_none_or(|r| run > r),
+            WakeWhy::Due { at } => self.tried.due != Some(*at),
         })
     }
 }
 
-/// 給 AI 看過哪些事。不記時間：題目在排隊之後才組，用時間會漏掉或重複中間那段。
+/// 給 AI 看過哪些事。停下的認執行編號，不認停了多久：題目在排隊之後才組，用時間會漏掉或重複中間那段。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WakeSeen {
@@ -128,6 +138,12 @@ pub struct WakeSeen {
     pub said: i64,
     /// 那時底下全部結束了。
     pub all_done: bool,
+    /// 停下等你太久的：哪一件、停下那次的執行編號。每次停下編號都不同，同一次停只叫一次靠它。
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub stuck: BTreeMap<i64, u64>,
+    /// 為了哪個排的時間叫的；只有 `Wake.tried` 會填，看成時 `Wake.next_at` 整個換掉，不必另外記看過哪個。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub due: Option<i64>,
 }
 
 /// 為什麼叫 AI 起來看。
@@ -140,6 +156,10 @@ pub enum WakeWhy {
     Said { upto: i64 },
     /// 底下全部結束了。
     AllDone,
+    /// 底下這件停下等你滿 `STUCK_HOURS` 小時，停在第 `run` 次執行。
+    Stuck { job: i64, run: u64 },
+    /// AI 上次排的時間 `at` 到了。
+    Due { at: i64 },
 }
 
 /// 一件工作。全是普通資料，不指回步驟表，整份能存起來；格子一律用序號（從 0 算）。
@@ -351,13 +371,15 @@ pub enum Event {
         why: Vec<WakeWhy>,
     },
     /// 叫起來的 AI 看完了：`judged` 是判斷、`memo` 是留給下次的備忘（沒有是空的）、`cut` 是備忘太長被截、
-    /// `seen` 是題目裡真的印給它的。只收程式送的。
+    /// `seen` 是題目裡真的印給它的，`next_at` 是它排的下次幾點再看、`next_bad` 是寫了卻沒排成的原因。只收程式送的。
     WakeDone {
         run: u64,
         seen: WakeSeen,
         judged: String,
         memo: String,
         cut: bool,
+        next_at: Option<i64>,
+        next_bad: Option<String>,
     },
 }
 
@@ -676,6 +698,10 @@ pub enum Note {
         judged: String,
         memo: String,
         cut: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_at: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_bad: Option<String>,
     },
     /// 那次沒看成，連續第 `nth` 次；隔多久再試照 `wake_again_after`。
     WakeFailed {
@@ -1254,6 +1280,10 @@ impl<'a> Walk<'a> {
                 }
                 WakeWhy::Said { upto } => tried.said = tried.said.max(*upto),
                 WakeWhy::AllDone => tried.all_done = true,
+                WakeWhy::Stuck { job, run } => {
+                    tried.stuck.insert(*job, *run);
+                }
+                WakeWhy::Due { at } => tried.due = Some(*at),
             }
         }
         let entry = self.bump(s)?;
@@ -1287,11 +1317,14 @@ impl<'a> Walk<'a> {
                 judged,
                 memo,
                 cut,
+                next_at,
+                next_bad,
                 ..
             } => {
                 self.job.lost.remove(&step);
                 self.job.wake = Wake {
                     seen: seen.clone(),
+                    next_at: *next_at,
                     ..Wake::default()
                 };
                 self.notes.push(Note::WakeDone {
@@ -1300,6 +1333,8 @@ impl<'a> Walk<'a> {
                     judged: judged.clone(),
                     memo: memo.clone(),
                     cut: *cut,
+                    next_at: *next_at,
+                    next_bad: next_bad.clone(),
                 });
             }
             Event::Failed { reason, .. }

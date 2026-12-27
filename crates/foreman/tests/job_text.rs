@@ -18,7 +18,9 @@ use foreman::store::helpers::{HelperEnd, HelperNote, HelperRow, LINE, REPLY, ROU
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{Actor, By, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError, WrapUp};
-use foreman_core::decide::{EditorPick, Event, Note, Refusal, ResolvedIn, Skip, Status, Why};
+use foreman_core::decide::{
+    EditorPick, Event, Note, Refusal, ResolvedIn, Skip, Status, WakeWhy, Why,
+};
 use foreman_core::place::Place;
 use foreman_core::table::{Table, parse};
 use std::collections::BTreeSet;
@@ -157,6 +159,13 @@ fn the_return_that_changes_the_reviewer_says_so() {
     for (id, nth) in [("code-review", 5), ("code-review", 7), ("checks", 6)] {
         assert!(!line(id, nth).contains("換一個"), "{id} 第 {nth} 次");
     }
+}
+
+#[test]
+fn a_look_says_which_one_is_stuck_or_that_the_time_came() {
+    let why = [WakeWhy::Stuck { job: 21, run: 3 }, WakeWhy::Due { at: 1 }];
+    let want = "工作 21 停下等使用者超過 4 小時、排的時間到了";
+    assert_eq!(text::wake_why(&why), want);
 }
 
 #[test]
