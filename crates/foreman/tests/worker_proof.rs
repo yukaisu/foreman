@@ -85,6 +85,9 @@ fn these_say_i_ran_it() {
         ("程式改在 a.rs。親手跑 cargo test 全過", "cargo test"),
         ("程式改在 a.rs。手動跑 cargo test 全過", "cargo test"),
         ("`cargo test` exit 0", "cargo test"),
+        ("`cargo test`：exit 0", "cargo test"),
+        ("`cargo test` (exit code: 0)", "cargo test"),
+        ("`cargo test` exit=0", "cargo test"),
         ("`pytest tests/test_a.py` rc=0", "pytest tests/test_a.py"),
         (
             "FOREMAN_CHECKS=py bash scripts/check.sh 結束碼 0",
@@ -189,6 +192,14 @@ fn these_are_left_alone() {
         "`cargo test` 由同事跑過 exit 0",
         "`npm test` 裡面呼叫 process.exit",
         "`git push || exit 1`",
+        "`git push && exit 1`",
+        "`git push; exit 1`",
+        // 指令自己的參數裡有 exit
+        "`npm test -- --exit`",
+        "`npm test -- --exit 1`",
+        "`node exit.js`",
+        "`git commit -m exit`",
+        "bash scripts/exit.sh",
         "作者跑過 bash scripts/check.sh。cargo test 全過",
         "裡面查金鑰。跑 git push",
         "工人查金鑰。跑 git push",
@@ -326,6 +337,10 @@ fn these_really_ran() {
             "bash scripts/checks.sh small",
         ),
         ("全套檢查通過。cargo test 全過", "bash scripts/check.sh"),
+        (
+            "重新執行整套，cargo test 印 30 passed",
+            "bash scripts/check.sh",
+        ),
         ("`make` 全過，cargo test 印 30 passed", "make"),
         (
             "scripts/check.sh 沒有紅，cargo test 全過",
@@ -366,6 +381,15 @@ fn these_really_ran() {
         (script, "bash scripts/chec?.sh"),
         (script, "bash scripts/chec[k].sh"),
         (script, "ls scripts/check.sh; bash scripts/*"),
+        (script, "timeout 60 bash scripts/*"),
+        (script, "timeout 60 bash pkg*/scripts/check*.sh"),
+        (script, "timeout 9 bash scripts/[!l]*"),
+        (script, "bash scripts/{check,lint}.{sh,bash}"),
+        ("自己跑 pytest tests/test_a.py", "uv run pytest tests/*"),
+        (
+            "自己跑 pytest tests/test_a.py",
+            "uv run pytest crates/a*/tests/test_*.py",
+        ),
         (script, "for s in scripts/*; do timeout 60 bash $s; done"),
         // 參數裡有變數
         (script, "S=scripts/check.sh; timeout 60 \"$S\""),
@@ -431,6 +455,7 @@ fn these_did_not_run_it() {
         "uv run pytest tests/*.py",
         "timeout 60 bash scripts/lint*.sh",
         "docker ps --format '{{.Names}}'",
+        "cargo fmt -- *",
         "python3 -c \"print(2 * 3)\"",
         "cat scripts/check.sh; cargo test > \"$OUT\"",
         "S=scripts/check.sh; echo \"$S\"",
@@ -442,6 +467,8 @@ fn these_did_not_run_it() {
         assert_eq!(got.as_deref(), Some("bash scripts/check.sh"), "{line}");
     }
     assert!(missing("跑過 cargo test", &["cargo build", "npm test"]).is_some());
+    // 一整個資料夾只對檔名，不對子指令。
+    assert!(missing("自己跑 git push", &["git add src/*"]).is_some());
 }
 
 /// 沒有完整紀錄時不比；沒達到、看不出來的也不比。

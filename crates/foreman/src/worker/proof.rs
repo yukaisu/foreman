@@ -342,7 +342,7 @@ fn claims_in(clause: &str, first: bool, heard: bool, program: bool, out: &mut Ve
                     || CODES.iter().any(|w| after.starts_with(w))
                     // 「`git push || exit 1`」是引用程式碼裡的一行。
                     || (!clause[args..end].contains(['|', '&', ';'])
-                        && CODES.iter().any(|w| clause[args..end].contains(w)));
+                        && shows_a_code(&clause[args..end]));
                 // 「`npm install` 跑完才跑…」在講程式。
                 let later =
                     after.contains(['時', '就', '後', '再', '才']) && !after.contains("最後");
@@ -365,6 +365,22 @@ fn claims_in(clause: &str, first: bool, heard: bool, program: bool, out: &mut Ve
         }
     }
     found
+}
+
+/// 跟指令寫在一起的半形字裡有沒有結束碼（`rc=0`、`exit 1`、`exit code 0`）。後面要有數字、前面要斷開：
+/// `node exit.js`、`npm test -- --exit`、`git commit -m exit` 是指令自己的參數。
+fn shows_a_code(args: &str) -> bool {
+    let joins = |c: char| c.is_ascii_alphanumeric() || "_-./".contains(c);
+    CODES.iter().any(|w| {
+        args.match_indices(w).any(|(at, _)| {
+            let rest = args[at + w.len()..].trim_start_matches([' ', '=', ':']);
+            let rest = rest.strip_prefix("code").unwrap_or(rest);
+            !args[..at].chars().next_back().is_some_and(joins)
+                && rest
+                    .trim_start_matches([' ', '=', ':'])
+                    .starts_with(|c: char| c.is_ascii_digit())
+        })
+    })
 }
 
 /// 指令前面這段字是不是「自己跑」：拿掉結尾的「跑」之後只剩說自己的字；`joins` 是另外准的連接字
@@ -585,18 +601,27 @@ fn has(text: &str, word: &str) -> bool {
     })
 }
 
-/// 有 `*`、`?`、`[a]`、`{a,b}` 的路徑（`scripts/*.sh`）對不對得到檔名 `word`；只看頭尾寫死的字，兩頭都沒有就不算
-/// （`git add *`、`docker ps --format '{{.Names}}'` 會對到所有指令）。
+/// 有 `*`、`?`、`[a]`、`{a,b}` 的路徑（`scripts/*.sh`）對不對得到檔名 `word`；只看頭尾寫死的字，兩頭都沒有、
+/// 也沒寫是哪個資料夾的就不算（`git add *`、`docker ps --format '{{.Names}}'` 會對到所有指令）。
 fn globs(token: &str, word: &str) -> bool {
     let token = token.split('>').next().unwrap_or_default();
     let token = token.trim_matches(['"', '\'']);
-    let (Some((head, _)), Some((_, tail))) = (
-        token.split_once(['*', '?', '[', '{']),
-        token.rsplit_once(['*', '?', ']', '}']),
-    ) else {
-        return false;
-    };
-    let head = head.rsplit('/').next().unwrap_or_default();
-    let fixed = head.len() + tail.len();
-    fixed > 0 && word.len() >= fixed && word.starts_with(head) && word.ends_with(tail)
+    // 整個路徑看一次、只看最後一段再看一次：`{x/check,lint}.sh` 要前者，`a*/tests/test_*.py` 要後者。
+    let name = token.rsplit('/').next().unwrap_or_default();
+    [token, name].iter().any(|t| {
+        let (Some((before, _)), Some((_, tail))) = (
+            t.split_once(['*', '?', '[', '{']),
+            t.rsplit_once(['*', '?', ']', '}']),
+        ) else {
+            return false;
+        };
+        let head = before.rsplit('/').next().unwrap_or_default();
+        let fixed = head.len() + tail.len();
+        // `tests/*` 是一整個資料夾：只對檔名，`git add src/*` 才不會對到 `push`。
+        let whole = before.contains('/') && word.contains('.');
+        (fixed > 0 || whole)
+            && word.len() >= fixed
+            && word.starts_with(head)
+            && word.ends_with(tail)
+    })
 }
