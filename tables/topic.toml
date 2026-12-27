@@ -3,7 +3,7 @@
 # 不放開資料夾那格（open-workspace）：專案沒登記、沒查過跑不跑得起來也開得了，放幾週也不占磁碟。
 # 怎麼發布、怎麼開：README〈討論、量測、寫文件〉。量測與寫文件用 report.toml，格子一樣、題目與字不同。
 
-format = 11
+format = 12
 name = "topic"
 title = "討論一件事：AI 說看法、你回一句，來回到談完，再寫結論"
 style = "style/writing.md"
@@ -16,6 +16,7 @@ label = "想一想、回你"
 prompt = "prompts/topic/talk.md"
 model = "opus"
 conversation = "talk"
+helpers = 4
 gives = ["take"]
 progress = "research"
 

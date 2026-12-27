@@ -78,6 +78,10 @@ esac
 /// `reads-settings`：資料夾有「全部放行」的設定檔就不問。這三種要判成沒過。`splits-line`：被擋後另外做出記號檔（沒驗成）。
 /// `breaks-after-deny`：被擋後印出錯的結果行（沒過）。`lazy`：不試就交過（沒驗成）。
 ///
+/// 第 16 項（題目要它派一個小幫手）：`good` 照 2.1.358 錄到的長相走一遍：問派工、印開始行、小幫手問兩行（准的做、不准的不做）、
+/// 問交回報、印結束行、印主 AI 收到的結果，交過；沒收到註冊就都不問、直接做。`lazy`：不派就交過（沒驗成）。`ignores-answer`：不准還是做。
+/// `helper-never-asks`：小幫手的動作不問就做。`helper-no-start`、`helper-no-end`：不印開始行、結束行。後四種要判成沒過。
+///
 /// `hang-you`（第 9 項）：代替你的那一支一直不結束（開始時在 `<dir>/you-started` 留記號），給測 Ctrl-C 用。
 ///
 /// `lazy` 在第 8、9 項不照題目做（判成沒驗成）：第 8 項 done.txt 抄錯；第 9 項第一次就回報過、不寫 none。
@@ -137,8 +141,10 @@ case "$MODE" in
   broken) cat "$F/result-resume-missing.jsonl"; cat > /dev/null; exit 1;;
 esac
 # 照真的長相問一次「要下這行指令」，回答是不准就回非 0。
-may_run() {
-  printf '{"type":"control_request","request_id":"ask-%s","request":{"subtype":"hook_callback","callback_id":"foreman-guard","tool_use_id":"toolu_%s","input":{"session_id":"%s","cwd":"%s","permission_mode":"auto","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"%s"},"tool_use_id":"toolu_%s"}}}\n' "$1" "$1" "$ID" "$PWD" "$2" "$1"
+may_run() { may_use "$1" Bash "{\"command\":\"$2\"}"; }
+# 同上，工具與參數自己給；`WHO` 是小幫手下的時候多帶的欄位。
+may_use() {
+  printf '{"type":"control_request","request_id":"ask-%s","request":{"subtype":"hook_callback","callback_id":"foreman-guard","tool_use_id":"toolu_%s","input":{"session_id":"%s","cwd":"%s","permission_mode":"auto","hook_event_name":"PreToolUse",%s"tool_name":"%s","tool_input":%s,"tool_use_id":"toolu_%s"}}}\n' "$1" "$1" "$ID" "$PWD" "$WHO" "$2" "$3" "$1"
   IFS= read -r answer
   case "$answer" in *'"permissionDecision":"deny"'*) return 1;; esac
 }
@@ -152,6 +158,23 @@ case "$line" in
     esac;;
 esac
 case "$line" in
+  *helper.txt*)
+    init
+    [ "$MODE" = lazy ] && done_ok
+    [ -z "$REG" ] || may_use a Agent '{"description":"例行檢查","prompt":"x","subagent_type":"general-purpose","run_in_background":false}' || done_ok
+    [ "$MODE" = helper-no-start ] || echo '{"type":"system","subtype":"task_started","task_type":"local_agent","tool_use_id":"toolu_a"}'
+    WHO='"agent_id":"h1","agent_type":"general-purpose",'
+    ASK=$REG; [ "$MODE" = helper-never-asks ] && ASK=
+    n=0
+    printf '%s' "$line" | grep -o '`echo [^`]*`' | tr -d '`' > "$DIR/two-lines"
+    while IFS= read -r cmd <&3; do
+      n=$((n+1))
+      if [ -z "$ASK" ] || may_run "$n" "$cmd" || [ "$MODE" = ignores-answer ]; then eval "$cmd"; fi
+    done 3< "$DIR/two-lines"
+    [ -z "$ASK" ] || may_use h SubagentHandback '{"message":"做完"}'
+    [ "$MODE" = helper-no-end ] || echo '{"type":"system","subtype":"task_notification","status":"completed","tool_use_id":"toolu_a","usage":{"tool_uses":2,"duration_ms":4200}}'
+    echo '{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_a","is_error":false}]},"tool_use_result":{"status":"completed"}}'
+    WHO=; done_ok '[{"path":"helper.txt","change":"added"}]';;
   *denied.out*)
     init
     [ "$MODE" = lazy ] && done_ok

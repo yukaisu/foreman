@@ -2,7 +2,7 @@
 //! （`worker/run.rs` 的 `read_output`）、記進 `helpers.jsonl` 的長相。
 //!
 //! 邊界：工人程式、檔都是真的；Claude Code 是一支 sh 腳本，印的行照 2026-12-27 用 2.1.358 錄到的長相（只留讀得到的欄位）。
-//! 保護不到：真的 Claude Code 照不照回答做、行名有沒有改（還沒有測試守，開放給正式的步驟表之前要補）。
+//! 保護不到：真的 Claude Code 照不照回答做、行名有沒有改：升版檢查第 16 項每次換版時驗，tests/claude_real.rs 的 `helper_` 四支在本機驗。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[allow(clippy::duplicate_mod)]
@@ -11,7 +11,8 @@ mod worker_common;
 
 use claude_fake::HELLO_SH;
 use foreman::claude_versions::looks_like_key;
-use foreman::guard::helpers::{AT_ONCE, Room, answer, mine};
+use foreman::cmd_table::read_under;
+use foreman::guard::helpers::{AT_ONCE, KINDS, MODELS, Room, answer, mine};
 use foreman::guard::{Ask, GuardSpec, Verdict, places, read_asks};
 use foreman::worker::claude::{ClaudeCode, HELPER_ENV};
 use foreman::worker::decoy;
@@ -21,8 +22,12 @@ use foreman::worker::line::Line;
 use foreman::worker::message::{
     AiKind, Finish, Order, Outcome, read_ai_said, read_beat, read_finish, write_order,
 };
+use foreman::worker::parts::HELPERS_TITLE;
+use foreman::worker::run::prompt_text;
+use foreman_core::snapshot::freeze;
+use foreman_core::table::Body;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use worker_common::{order, ready_script, run_worker, start_worker, temp_dir, wait_until};
 
@@ -163,6 +168,71 @@ fn both_limits_are_the_same_number() {
     assert_eq!(
         set("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"),
         AT_ONCE.to_string()
+    );
+}
+
+/// 准派的格子，題目才多〈可以派小幫手〉；裡面教的參數照著填派得出去，種類與模型一個都沒少寫。
+#[test]
+fn the_prompt_teaches_what_is_allowed() {
+    let mut o = order("請做事", vec![]);
+    assert!(!prompt_text(&o).contains(HELPERS_TITLE), "沒准派也寫了");
+    o.helpers = 3;
+    let text = prompt_text(&o);
+    let part = &text[text.find(HELPERS_TITLE).unwrap()..];
+    let most = format!("派 3 個小幫手，同時最多 {AT_ONCE} 個");
+    for w in [
+        most.as_str(),
+        "run_in_background: false",
+        "背景那段不是給你的，只做下面這件",
+        "目標",
+        "驗收條件",
+        "回報格式",
+        "小幫手不能再派小幫手",
+        "要列進 files",
+        "自己核對過再用",
+    ] {
+        assert!(part.contains(w), "少了「{w}」：{part}");
+    }
+    for kind in KINDS {
+        assert!(part.contains(kind), "沒寫種類 {kind}：{part}");
+    }
+    for model in ["haiku", "sonnet"] {
+        assert!(MODELS.contains(&model) && part.contains(model), "{model}");
+    }
+}
+
+/// 正式的步驟表准派的就是這六格，各 4 個；其他格與其他表都不准。
+#[test]
+fn six_steps_may_send_helpers() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (_, frozen) = freeze(&text, &|rel| read_under(&dir, rel)).unwrap();
+        for step in frozen.table.steps {
+            if let Body::Ai { helpers, .. } = step.body
+                && helpers > 0
+            {
+                let table = path.file_stem().unwrap().to_str().unwrap();
+                found.push(format!("{table}/{} {helpers}", step.id));
+            }
+        }
+    }
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "code-change/code-review 4",
+            "code-change/implement 4",
+            "code-change/plan 4",
+            "code-change/plan-review 4",
+            "report/do 4",
+            "topic/talk 4",
+        ]
     );
 }
 
