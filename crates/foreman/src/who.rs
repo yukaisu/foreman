@@ -1,5 +1,6 @@
 //! 是誰下的指令：你本人、編輯器裡的 AI（Claude Code 裡的對話），還是工作裡的 AI（控制程式派的工人起的）。
-//! 核准、退回、換步驟表、取配對碼這類「按下去就算數」的只收你本人；開工作、改草稿這類編輯器裡的 AI 也收；
+//! 核准、退回、換步驟表、取配對碼這類「按下去就算數」的只收你本人（例外：改版工作停在「先看 AI 怎麼判」那關的
+//! 核准、退回，編輯器裡的 AI 也收，見 `Kind::Gate`）；開工作、改草稿這類編輯器裡的 AI 也收；
 //! 工作裡的 AI 下的寫入一律不收。指令那頭（`inbox::door::Door`）與控制程式收通道那頭（`inbox::serve`）都用這裡判，
 //! 歸欄只有一份（`inbox::wire::Ask::kind`）。
 //!
@@ -52,6 +53,12 @@ pub enum Asker {
     JobAi { why: String },
 }
 
+impl Asker {
+    pub fn is_editor(&self) -> bool {
+        matches!(self, Asker::EditorAi { .. })
+    }
+}
+
 /// 指令歸哪一欄（`inbox::wire::Ask::kind`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -63,6 +70,9 @@ pub enum Kind {
     StagePair,
     /// 改完成條件：鎖了等同核准那欄（改的是「怎樣算做完」），沒鎖等同開工作那欄（改的是草稿）。
     Criteria { locked: bool },
+    /// 核准、退回：改版工作停在「先看 AI 怎麼判」那關時（`look`）等同開工作那欄（編輯器裡的 AI 替使用者看），
+    /// 其他一律等同核准那欄。
+    Gate { look: bool },
 }
 
 /// 讀程式資訊的兩個根目錄：正式是 `/proc`、`/sys`，開發版可換成假的（測試認人那段本身用）。
@@ -94,8 +104,11 @@ pub fn me() -> Asker {
 /// 收或不收；不收回給人看的一句話（`REFUSED` 開頭）。
 pub fn allowed(kind: Kind, asker: &Asker) -> Result<(), String> {
     let only_you = match kind {
-        Kind::Authority | Kind::Criteria { locked: true } => true,
-        Kind::Open | Kind::StagePair | Kind::Criteria { locked: false } => false,
+        Kind::Authority | Kind::Criteria { locked: true } | Kind::Gate { look: false } => true,
+        Kind::Open
+        | Kind::StagePair
+        | Kind::Criteria { locked: false }
+        | Kind::Gate { look: true } => false,
     };
     match asker {
         Asker::Person => Ok(()),

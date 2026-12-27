@@ -16,7 +16,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::criteria::{Criteria, Locked};
-use foreman_core::decide::{ChildSpec, Effect, Feedback, Job, Note, ResolvedIn, Skip, Status, Why};
+use foreman_core::decide::{
+    ChildSpec, EditorPick, Effect, Feedback, Job, Note, ResolvedIn, Skip, Status, Why,
+};
 use foreman_core::place::Place;
 use foreman_core::table::Value;
 use std::collections::BTreeMap;
@@ -579,6 +581,21 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"auto_started","step":3}"#,
         ),
         (
+            Note::ByEditor { step: 4 },
+            r#"{"kind":"by_editor","step":4}"#,
+        ),
+        (
+            Note::EditorPicked {
+                step: 4,
+                picks: vec![EditorPick {
+                    job: 12,
+                    choice: "b".to_string(),
+                    text: "照舊版做完".to_string(),
+                }],
+            },
+            r#"{"kind":"editor_picked","step":4,"picks":[{"job":12,"choice":"b","text":"照舊版做完"}]}"#,
+        ),
+        (
             Note::CriteriaDraftEdited {
                 items: vec!["甲".into()],
                 why: "乙不用了".into(),
@@ -685,6 +702,8 @@ fn note_index(note: &Note) -> usize {
         Note::WrapUpPassed { .. } => 34,
         Note::AutoStarted { .. } => 35,
         Note::AgreedPassed { .. } => 36,
+        Note::ByEditor { .. } => 37,
+        Note::EditorPicked { .. } => 38,
     }
 }
 
@@ -738,7 +757,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 37, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 39, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

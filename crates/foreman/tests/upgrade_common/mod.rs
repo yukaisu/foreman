@@ -622,14 +622,14 @@ impl Hundred {
         });
     }
 
-    /// 原本那件核准之後：走完；補判等在跑的停下、判、停在先看那關時叫 `approve_again`、走完；
+    /// 原本那件核准之後：走完；補判等在跑的停下、判，都判得出來所以不停、直接換完；
     /// 補判換過去的一件換回；全部（按關卡、拉回被停掉的）走到做完。回補判那件的編號。
-    pub fn finish(&mut self, approve_again: &dyn Fn(&mut Rig, JobId)) -> JobId {
+    pub fn finish(&mut self) -> JobId {
         let (up, db) = (self.up, self.r.db.clone());
         self.r
             .until("原本那件走完", &|r| status(&r.db, up) == Status::Done);
 
-        // ── 補判：等在跑的停下、判、你看過、換 ──
+        // ── 補判：等在跑的停下、判、直接換 ──
         let up2 = self.r.again_by(up).expect("原本那件要開補判");
         self.r.tick();
         self.r.tick();
@@ -641,12 +641,10 @@ impl Hundred {
         for j in self.of(Spot::Running) {
             self.ai.borrow_mut().hold.remove(&j);
         }
-        self.r
-            .until("補判停在先看那關", &|r| r.waits_at(up2, "look"));
-        assert_eq!(self.ai.borrow().judged.len(), 3, "補判判一次");
-        approve_again(&mut self.r, up2);
+        // 沒有人按：停在先看那關的話這裡巡不到走完。
         self.r
             .until("補判走完", &|r| status(&r.db, up2) == Status::Done);
+        assert_eq!(self.ai.borrow().judged.len(), 3, "補判判一次");
         assert_eq!(self.r.again_by(up2), None, "補判不再開補判");
 
         // ── 補判換過去的一件換回 ──

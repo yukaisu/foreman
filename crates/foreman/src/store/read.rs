@@ -85,18 +85,6 @@ fn report_row(r: &Row) -> rusqlite::Result<ReportRow> {
     })
 }
 
-/// 走完、而且判到過至少一件的改版工作件數，不算 `except` 那件、也不算補判（補判不吃掉前三次）。
-/// list 那格算「前三次先給你看」與發布時印「這是第幾次」共用這一句，兩邊才不會說的跟做的不一樣。
-pub(super) fn upgrades_seen(conn: &Connection, except: JobId) -> Result<i64, StoreError> {
-    Ok(conn.query_row(
-        "SELECT count(*) FROM upgrades u JOIN jobs j ON j.id = u.job_id \
-         WHERE u.job_id <> ?1 AND u.again_of IS NULL AND j.status = 'done' AND EXISTS \
-         (SELECT 1 FROM upgrade_items i WHERE i.upgrade = u.job_id AND i.verdict IS NOT NULL)",
-        [except],
-        |r| r.get(0),
-    )?)
-}
-
 /// 改版工作 `upgrade` 裡還有幾件拿不準、沒選做法的：結果還是列出、判拿不準、沒選、你沒留在舊版、那件還沒做完也沒取消。
 /// 網頁改版報告面板的〔照這樣換〕（B62）能不能按、按下去收不收都呼叫這一句，不各寫一份。
 pub fn undecided(conn: &Connection, upgrade: JobId) -> Result<i64, StoreError> {
@@ -1666,9 +1654,10 @@ impl Reader {
         Ok(rows)
     }
 
-    /// 走完、而且判到過至少一件的改版工作件數，不算 `except` 那件（算「前三次先給你看」）。
-    pub fn upgrades_seen(&self, except: JobId) -> Result<i64, StoreError> {
-        upgrades_seen(&self.conn, except)
+    /// 讀出來的這件是不是改版工作、停在「先看 AI 怎麼判」那關：只有這時編輯器裡的 AI 按得了核准、退回。
+    pub fn at_upgrade_look(&self, r: &Readable) -> Result<bool, StoreError> {
+        let at = (r.table.as_ref()).is_some_and(|t| super::upgrade_look(t, &r.row.job.status));
+        Ok(at && self.upgrade(r.row.id)?.is_some())
     }
 
     /// 改版工作 `upgrade` 裡拿不準、還沒選做法的件數（規則見 `undecided`）。
@@ -1726,7 +1715,7 @@ impl Reader {
     pub fn upgrade_items(&self, job: JobId) -> Result<Vec<ItemRow>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT target, from_version, from_fp, listed, cell, verdict, back_to, reason, choices, \
-             failed_at, problem, outcome, switch_id, picked, again, kept_by_you FROM upgrade_items \
+             failed_at, problem, outcome, switch_id, picked, again, kept_by_you, picked_by_editor FROM upgrade_items \
              WHERE upgrade = ?1 \
              ORDER BY target",
         )?;
@@ -1748,6 +1737,7 @@ impl Reader {
                         outcome: r.get(11)?,
                         switch_id: r.get(12)?,
                         picked: r.get(13)?,
+                        picked_by_editor: r.get::<_, i64>(16)? == 1,
                         again: r.get::<_, i64>(14)? == 1,
                         kept_by_you: r.get::<_, i64>(15)? == 1,
                     },

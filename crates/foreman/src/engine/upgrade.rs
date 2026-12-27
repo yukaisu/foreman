@@ -180,7 +180,6 @@ fn list<S: Store, H: Hand, O: Outside>(
             run,
             items: Vec::new(),
             skipped: Vec::new(),
-            preview: false,
             summary: Some(format!(
                 "第 {} 版已經被第 {current} 版取代，交給後面那件改版",
                 up.to
@@ -261,18 +260,12 @@ fn list<S: Store, H: Hand, O: Outside>(
             .and_then(|()| std::fs::write(dir.join("input.md"), text))
             .map_err(|err| stuck(format!("題目檔寫不進 {}：{err}", dir.display())))?;
     }
-    // 補判照原本那件（開補判時抄進來）：原本是前三次之一才停；補判不算進前三次。
-    let preview = match up.again_of {
-        Some(_) => up.preview.unwrap_or(false),
-        None => db(e.reader.upgrades_seen(job))? < 3,
-    };
     // 被砍重做走「已經記過的照原樣用」那條路時 `skipped` 是空的：寫入那邊記過就不蓋。
     Ok(UpgradeWrite::List {
         job,
         run,
         items,
         skipped,
-        preview,
         summary: None,
         judge,
     })
@@ -442,8 +435,8 @@ fn check<S: Store, H: Hand, O: Outside>(
             result: CheckResult::Fail { reason },
         },
         Settled::Pass { items, summary } => {
-            let unsure = items.iter().any(|(_, j, _)| j.verdict == Verdict::Unsure);
-            let stop = up.preview.unwrap_or(true) || unsure;
+            // 只有拿不準的才停：停下由編輯器裡的 AI 代看，換完通知使用者。
+            let stop = items.iter().any(|(_, j, _)| j.verdict == Verdict::Unsure);
             let verdicts = items
                 .into_iter()
                 .map(|(target, j, problem)| ItemVerdict {
