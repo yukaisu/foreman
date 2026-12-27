@@ -20,7 +20,8 @@
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all upgrade_judge_real:: -- --ignored --nocapture
 //! 第一次在一台機器上跑，先照 tests/claude_real.rs 檔頭只跑它的第 1 支，確認不會清掉舊對話紀錄。
 //!
-//! 邊界：控制程式、工人、Claude Code、模型、改版用的表與題目檔都是 repo 裡真的；被改版的小表與 7 件舊工作是測試寫的，
+//! 邊界：控制程式、工人、Claude Code、模型、改版用的表與題目檔都是 repo 裡真的（表只拿掉先看那關的 `when`：
+//! 平常有拿不準才停，這支要每次停下來才走得到補判；提示詞、模型、答案格式不變）；被改版的小表與 7 件舊工作是測試寫的，
 //! 舊工作的 AI 格子由測試在控制程式停著時直接交「過」，不叫 AI。
 //! 硬性條件見 `problems`（每件剛好一筆、AI 自己判、拿不準最多 2 件、停在看計畫的不退回、做過「做出來」沒看過
 //! 示意圖的要退回、第 7 件補判也要退回）；其他判斷只印出來給人看。預設 3 輪：計畫訂的「連跑 3 輪都成立」，
@@ -139,10 +140,18 @@ fn mini_snapshot(version: u32) -> Snapshot {
 
 const WHY_V2: &str = "做之前沒看示意圖，做完常要重做：已經做過「做出來」、還沒看過示意圖的也要補看";
 
-/// 改版用的表（repo 裡真的那份）。
+/// 看判斷那關什麼時候停（有拿不準才停）。這支要在換之前讓第 7 件往前走，所以拿掉它、每次都停。
+const LOOK_WHEN: &str = "when = [{ fact = \"stop\", op = \"eq\", value = true }]\n";
+
+/// 改版用的表：repo 裡真的那份，只拿掉「先看 AI 怎麼判」那關的 `when`，每次都停在那關。
 fn upgrade_snapshot() -> Snapshot {
     let dir = repo().join("tables");
-    let text = std::fs::read_to_string(dir.join("upgrade.toml")).unwrap();
+    let real = std::fs::read_to_string(dir.join("upgrade.toml")).unwrap();
+    let text = real.replace(LOOK_WHEN, "");
+    assert_ne!(
+        text, real,
+        "改版用的表裡找不到看判斷那關的 when：{LOOK_WHEN}"
+    );
     let read = |path: &str| std::fs::read_to_string(dir.join(path)).map_err(|_| FileError::Missing);
     freeze(&text, &read).unwrap().0
 }

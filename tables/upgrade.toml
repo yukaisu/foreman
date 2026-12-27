@@ -20,7 +20,7 @@ given = true
 type = "int"
 set_by = "list"
 
-# 判完要不要先停下給你看（check 算：前三次改版，或有任何一件拿不準）。
+# 判完要不要先停下（check 算：有任何一件拿不準）。停下由編輯器裡的 AI 代看、代選、代核，使用者也能自己來。
 [facts.stop]
 type = "bool"
 set_by = "check"

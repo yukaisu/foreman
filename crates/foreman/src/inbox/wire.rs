@@ -66,7 +66,8 @@ use std::collections::BTreeMap;
 /// 25：`Job` 多 `looked`（看過哪一份 `.github/` 改動），`StoreError` 多 `CiOnWeb`（推上去前看一眼用指令核准不收）。
 /// 26：登記專案多 `pr_title`（PR 標題的格式），開工作多 `issue`（對應的 GitHub 工作單）。
 /// 27：開工作多 `know`、`depth`（使用者現在懂多少、要懂到多深）。
-pub const FORMAT: u32 = 27;
+/// 28：發布的回覆（`UpgradeOpening`）少 `done_before`（改版不再看是第幾次）。
+pub const FORMAT: u32 = 28;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。

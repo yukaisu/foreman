@@ -20,7 +20,7 @@
 //!    `PATH="$HOME/.local/bin:$PATH" FOREMAN_TEST_AI_PATH_PREPEND=<7 天那道擋的資料夾> cargo test --locked -p foreman --test all upgrade_code_change_real:: -- --ignored --nocapture`
 //!    約 3～5 次 opus 呼叫（兩件改版工作各判一次，判錯退回會多幾次，加收尾一次）。
 //!
-//! 邊界：改版用的表、`code-change`、`umbrella` 與它們的提示詞都是 repo 裡真的；第 2 版的改動（每份提示詞多一句）與三件舊工作是測試寫的。
+//! 邊界：改版用的表（只拿掉看判斷那關的 `when`，每次都停）、`code-change`、`umbrella` 與它們的提示詞都是 repo 裡真的；第 2 版的改動（每份提示詞多一句）與三件舊工作是測試寫的。
 //! 保護不到：三件以外的位置（`upgrade_judge_real.rs` 用小表判 7 種）；子工作本身換版（子工作的表沒改）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -88,8 +88,19 @@ fn child_gate() -> Snapshot {
     frozen(&dir, "child-gate.toml", 1, &[])
 }
 
+/// 改版用的表：repo 裡真的那份，只拿掉看判斷那關的 `when`，每次都停（平常有拿不準才停；這裡要在換之前動手）。
 fn upgrade_table() -> Snapshot {
-    frozen(&repo().join("tables"), "upgrade.toml", 1, &[])
+    let dir = repo().join("tables");
+    let real = std::fs::read_to_string(dir.join("upgrade.toml")).unwrap();
+    let text = real.replace(
+        "when = [{ fact = \"stop\", op = \"eq\", value = true }]\n",
+        "",
+    );
+    assert_ne!(text, real, "改版用的表裡找不到看判斷那關的 when");
+    let read = |path: &str| std::fs::read_to_string(dir.join(path)).map_err(|_| FileError::Missing);
+    freeze(&text, &read)
+        .unwrap_or_else(|e| panic!("upgrade.toml 凍結不了：{e:?}"))
+        .0
 }
 
 /// 三件舊工作停的位置（格子名）。

@@ -22,6 +22,7 @@ use crate::store::{
     By, DropTrial, NoUpgrade, Publish, PublishOutcome, Read, StoreError, TableRow, TableVersion,
     UpgradeOpening, Words,
 };
+use crate::who::{self, Asker};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::switch::{self, How, Mark};
 use foreman_core::table;
@@ -318,25 +319,21 @@ fn publish_frozen(ctx: &Ctx, snapshot: Snapshot, frozen: &Frozen, why: Words, tr
     0
 }
 
-/// 發布後第二行：開了改版工作幾號、幾件、第幾次；或沒開的原因。沒換現行版、發的是改版用的表、沒有舊工作不印。
+/// 發布後第二行：開了改版工作幾號、幾件、停下時誰來看；或沒開的原因。沒換現行版、發的是改版用的表、沒有舊工作不印。
 fn upgrade_line(ctx: &Ctx, u: &UpgradeOpening) -> Option<String> {
     let db = ctx.db_flag.as_ref().map_or(String::new(), |p| {
         format!(" --db {}", cmd_job::shell_word(&p.to_string_lossy()))
     });
     let old_jobs = |old: i64| format!("用舊版、還沒結束的工作 {old} 件");
     Some(match u {
-        UpgradeOpening::Opened {
-            job,
-            old,
-            done_before,
-        } => {
-            let look = if *done_before < 3 {
-                format!("（前三次改版先給你看，這是第 {} 次）", done_before + 1)
-            } else {
-                "（有拿不準的才停下給你看）".to_string()
+        UpgradeOpening::Opened { job, old } => {
+            // 發布的是編輯器裡的 AI 時，這行就是交代它接著看完（README「步驟表改版」）。
+            let look = match who::me() {
+                Asker::EditorAi { .. } => "編輯器裡的 AI 用這行看、替你選、核准",
+                Asker::Person | Asker::JobAi { .. } => "叫編輯器裡的 AI 看這行，或在首頁自己選",
             };
             format!(
-                "{}：開了改版工作 {job}，AI 會逐件判斷怎麼換{look}；看判斷：foreman upgrade show {job}{db}",
+                "{}：開了改版工作 {job}，AI 會逐件判斷怎麼換，換完通知你；有拿不準的會停下，{look}：foreman upgrade show {job}{db}",
                 old_jobs(*old)
             )
         }

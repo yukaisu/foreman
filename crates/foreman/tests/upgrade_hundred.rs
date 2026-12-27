@@ -55,7 +55,7 @@ fn a_hundred_old_jobs_go_through_one_upgrade_as_written() {
     }
     x.move_some();
     x.r.approve(up);
-    let up2 = x.finish(&|r, up2| r.approve(up2));
+    let up2 = x.finish();
 
     // ── 對答案 ──
     x.check(up2, &|_, w| w);

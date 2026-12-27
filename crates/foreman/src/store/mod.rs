@@ -635,13 +635,8 @@ pub const UPGRADE_LOOK: &str = "look";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum UpgradeOpening {
-    /// 開了：改版工作的編號、用舊版還沒結束的件數（登記過版號的）、之前走完而且判到過的改版有幾件
-    /// （少於 3 件的話這次判完先停下給你看）。
-    Opened {
-        job: JobId,
-        old: i64,
-        done_before: i64,
-    },
+    /// 開了：改版工作的編號、用舊版還沒結束的件數（登記過版號的）。
+    Opened { job: JobId, old: i64 },
     /// 沒開，原因。
     Skipped { why: NoUpgrade },
 }
@@ -776,14 +771,13 @@ pub enum CheckResult {
 /// 改版工作那一件換了執行編號、已經結束時整筆不收（`Refused`）。規則在 `apply.rs` 的 `upgrade`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpgradeWrite {
-    /// list：記列出的每件（已經記過的不重記）、讀不出來跳過的（記過就不改）、要不要先給你看（記過就不改）、
+    /// list：記列出的每件（已經記過的不重記）、讀不出來跳過的（記過就不改）、
     /// AI 不用判時記一句話；交回 `judge`。
     List {
         job: JobId,
         run: u64,
         items: Vec<NewItem>,
         skipped: Vec<Skipped>,
-        preview: bool,
         summary: Option<String>,
         judge: i64,
     },
@@ -824,7 +818,8 @@ pub struct UpgradeRow {
     pub job: JobId,
     pub table: String,
     pub to: i64,
-    /// 判完要不要先停下給你看；list 那格還沒算是 `None`。
+    /// 不是 `None` 就是 list 那格做完了（分「沒有列出」與「還沒列出」）。值沒有別的用處：
+    /// 以前記的是要不要先停下給使用者看，現在一律記 0，停不停只看有沒有拿不準的（`engine/upgrade.rs` 的 `check`）。
     pub preview: Option<bool>,
     pub summary: Option<String>,
     /// 開這件的那一刻。補判從這一刻照時鐘算 `AGAIN_WAIT`。

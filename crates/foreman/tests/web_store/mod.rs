@@ -1880,7 +1880,6 @@ impl World {
                 title: "每週備份檢查".to_string(),
                 raw,
             }],
-            preview: true,
             summary: None,
             judge: 3,
         };

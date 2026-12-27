@@ -2482,7 +2482,6 @@ pub(super) fn upgrade(
             run,
             items,
             skipped,
-            preview,
             summary,
             judge,
         } => {
@@ -2511,9 +2510,9 @@ pub(super) fn upgrade(
             }
             let skipped = serde_json::to_string(skipped).map_err(json_error)?;
             tx.execute(
-                "UPDATE upgrades SET preview = coalesce(preview, ?2), \
-                 summary = coalesce(?3, summary), skipped = coalesce(skipped, ?4) WHERE job_id = ?1",
-                params![job, preview, summary, skipped],
+                "UPDATE upgrades SET preview = coalesce(preview, 0), \
+                 summary = coalesce(?2, summary), skipped = coalesce(skipped, ?3) WHERE job_id = ?1",
+                params![job, summary, skipped],
             )?;
             let facts = BTreeMap::from([("judge".to_string(), Value::Int(*judge))]);
             let event = Event::Passed {
@@ -2761,7 +2760,7 @@ fn current_table(tx: &Transaction, name: &str) -> Result<Option<Snapshot>, Store
 /// 2. 同一張表有編號比自己大、還沒結束的改版工作（新改版在排）：不開，交給它（報告寫）。
 /// 3. 改版用的表沒發布過、開不成工作（`BadGiven`）：不開，`summary` 後面補一句原因，換照樣算數。
 /// 4. 開：照 `open_upgrade` 的樣子（專案 foreman、事實 `table`、`to`、本週並開始、程式開的、改版用的表用現行版），
-///    `upgrades` 寫 `again_of`、`preview` 抄這件（是不是前三次之一）。
+///    `upgrades` 寫 `again_of`。
 ///
 /// 開工作那一步包在存檔點裡：`write_job` 先插 `jobs` 再寫歷史，只吞錯會留下半件。資料檔本身的錯（`Db`、`Io`）
 /// 與存的改版用的表壞掉（`BadSnapshot`）往外丟，整筆（含換）退回，巡查下一輪重做 apply（換過的不再換）。
@@ -2770,10 +2769,10 @@ fn open_again(tx: &Transaction, now: Millis, job: JobId) -> Result<Option<JobId>
     if targets.is_empty() || super::read::newer_upgrade(tx, job)?.is_some() {
         return Ok(None);
     }
-    let (name, to, preview): (String, i64, Option<i64>) = tx.query_row(
-        "SELECT table_name, to_version, preview FROM upgrades WHERE job_id = ?1",
+    let (name, to): (String, i64) = tx.query_row(
+        "SELECT table_name, to_version FROM upgrades WHERE job_id = ?1",
         [job],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let note = |why: String| {
         tx.execute(
@@ -2816,9 +2815,9 @@ fn open_again(tx: &Transaction, now: Millis, job: JobId) -> Result<Option<JobId>
     };
     tx.execute_batch("RELEASE open_again")?;
     tx.execute(
-        "INSERT INTO upgrades (job_id, table_name, to_version, preview, at, again_of) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![again, name, to, preview, now, job],
+        "INSERT INTO upgrades (job_id, table_name, to_version, at, again_of) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![again, name, to, now, job],
     )?;
     Ok(Some(again))
 }
@@ -2979,9 +2978,8 @@ pub(super) fn keep_upgrade(conn: &mut Connection, act: &KeepAct) -> Result<Appli
 /// apply 換完之後、同一筆交易：這次沒停下給你看（改版工作的事實 `stop` 是 false），而且有判過（`verdict` 有值）
 /// 或跳過的件，才寫一則系統通知（`reports`，`job_id` 空）。
 ///
-/// 只看 `stop` 不夠：check 在沒有要判的件時直接交 `stop = false`（舊工作全在跑），所以要第二樣。不另看「第幾次」：
-/// 有一件可判時 `stop = 前三次 || 拿不準`，前三次一定停；前三次不停只會是一件可判的都沒有，這時有跳過的件就寫
-/// （不然只剩終端機看得到）。在先看那關被你退回、AI 重判後全判得出來（`stop` 變 false）也寫：最後換的那份你沒看過。
+/// 只看 `stop` 不夠：check 在沒有要判的件時直接交 `stop = false`（舊工作全在跑），所以要第二樣；
+/// 一件可判的都沒有、但有跳過的件也寫（不然只剩終端機看得到）。在先看那關被你退回、AI 重判後全判得出來（`stop` 變 false）也寫：最後換的那份你沒看過。
 /// 補判照同一條。字由 `foreman_core::upgrade::notice` 組。
 fn write_notice(tx: &Transaction, now: Millis, job: JobId) -> Result<(), StoreError> {
     let me = load(tx, job)?;

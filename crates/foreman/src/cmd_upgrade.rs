@@ -536,7 +536,7 @@ fn show(ctx: &Ctx, reader: &Reader, job: i64) -> Result<Result<Vec<String>, Stri
         }
     }
     if items.is_empty() {
-        // list 那格做完才記「要不要先給你看」。
+        // list 那格做完才有值（見 `UpgradeRow::preview`）。
         out.push(match up.preview {
             Some(_) => "沒有列出舊工作".to_string(),
             None => "還沒列出舊工作".to_string(),

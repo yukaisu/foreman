@@ -85,18 +85,6 @@ fn report_row(r: &Row) -> rusqlite::Result<ReportRow> {
     })
 }
 
-/// 走完、而且判到過至少一件的改版工作件數，不算 `except` 那件、也不算補判（補判不吃掉前三次）。
-/// list 那格算「前三次先給你看」與發布時印「這是第幾次」共用這一句，兩邊才不會說的跟做的不一樣。
-pub(super) fn upgrades_seen(conn: &Connection, except: JobId) -> Result<i64, StoreError> {
-    Ok(conn.query_row(
-        "SELECT count(*) FROM upgrades u JOIN jobs j ON j.id = u.job_id \
-         WHERE u.job_id <> ?1 AND u.again_of IS NULL AND j.status = 'done' AND EXISTS \
-         (SELECT 1 FROM upgrade_items i WHERE i.upgrade = u.job_id AND i.verdict IS NOT NULL)",
-        [except],
-        |r| r.get(0),
-    )?)
-}
-
 /// 改版工作 `upgrade` 裡還有幾件拿不準、沒選做法的：結果還是列出、判拿不準、沒選、你沒留在舊版、那件還沒做完也沒取消。
 /// 網頁改版報告面板的〔照這樣換〕（B62）能不能按、按下去收不收都呼叫這一句，不各寫一份。
 pub fn undecided(conn: &Connection, upgrade: JobId) -> Result<i64, StoreError> {
@@ -1664,11 +1652,6 @@ impl Reader {
             .query_map([], upgrade_row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
-    }
-
-    /// 走完、而且判到過至少一件的改版工作件數，不算 `except` 那件（算「前三次先給你看」）。
-    pub fn upgrades_seen(&self, except: JobId) -> Result<i64, StoreError> {
-        upgrades_seen(&self.conn, except)
     }
 
     /// 改版工作 `upgrade` 裡拿不準、還沒選做法的件數（規則見 `undecided`）。
