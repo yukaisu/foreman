@@ -584,11 +584,11 @@ function testsBody(job, t, ctx) {
 const riskWhy = (risk) => str(risk?.why)?.trim().replace(/[。.]$/, '') || null;
 // 取消勾〔計畫寫好先停下給我看〕（＝改成低）按之前給你看的：會怎樣、當初為什麼標高。
 // 開工作時標低、你自己勾高又要改回的，那份理由是標低的，不能當成標高的理由。
-export function lowerSure(risk) {
+export function lowerSure(risk, but = '') {
   const why = riskWhy(risk);
   return [
-    `改低之後，計畫寫好不會停下給你看，審查過了就直接開始寫程式，${UNLESS_ASKED}。`,
-    ...(risk?.first === 'high' ? ['風險會變成低，不是回到勾之前的高。'] : []),
+    `改低之後，計畫寫好不會停下給你看，審查過了就直接開始寫程式，${UNLESS_ASKED}。${but}`,
+    ...(risk?.first === 'high' ? ['風險會變成低，不會回到開工作時標的高。'] : []),
     '上面的方向寫得不夠清楚時，改低後再按〔改方向〕叫 AI 寫完整。',
     ...(risk?.first === 'high' ? [why ? `開工作時標高的理由：${why}。` : '開工作時沒寫為什麼標高。'] : []),
   ];
@@ -603,7 +603,7 @@ function lookRow(job) {
 function lookBox(job, ctx, rs, data, wait) {
   const low = job.look?.off === 'low';
   const but = data?.criteria?.version > 0 ? CHANGED_STOPS : '';
-  const off = low ? { word: '改成低', sure: lowerSure(data?.risk), wait } : { word: '拿掉', sure: [lookOff(job, but)] };
+  const off = low ? { word: '改成低', sure: lowerSure(data?.risk, but), wait } : { word: '拿掉', sure: [lookOff(job, but)] };
   return checkbox(ctx, rs, job, 'B76', '計畫寫好先停下給我看', !!job.look, { off });
 }
 // 「風險」第一行：[粗體的高低, 後面那句]。

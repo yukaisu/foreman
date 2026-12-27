@@ -10,8 +10,8 @@ mod web_store;
 
 use foreman::store::said::{Gave, Said};
 use foreman::store::{
-    Act, Actor, By, GrantAct, GrantWhat, JobId, LookAct, Mark, Off, Publish, Readable, StoreError,
-    SwitchAct, SwitchBack, SwitchHow, Words,
+    Act, Actor, By, GrantAct, GrantWhat, JobId, LookAct, Mark, Move, MoveAct, Off, Publish,
+    Readable, Shelf, StoreError, SwitchAct, SwitchBack, SwitchHow, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Note, Refusal, Status, Why};
@@ -495,6 +495,36 @@ fn taking_it_off_does_what_the_page_said() {
         }
         assert_eq!(at(&w, id), end, "{key}");
     }
+}
+
+/// 計畫交了、審到一半才勾〔計畫審過就直接做〕：眼前這份審過照舊停，不能說會直接開始做（拿掉 `agreed_after_plan` 會紅）；
+/// 審的 AI 退回重寫的那份是勾了之後才交的，就會自己過。
+#[test]
+fn agreeing_after_the_plan_came_in_does_not_cover_it() {
+    let mut w = World::empty("look-off-after");
+    let id = open(&mut w, "a", "low", ASKS);
+    to_direction(&w, id, true);
+    give(&w, id, true, None);
+    for mv in [Move::To(Shelf::Paused), Move::To(Shelf::ThisWeek)] {
+        shelve(&w, id, mv);
+    }
+    grant(&w, id, GrantWhat::Plan);
+    shelve(&w, id, Move::Start);
+    hold(&w, id);
+    assert_eq!(shown(&w, id), (false, Off::High));
+    give(&w, id, false, Some("不用"));
+    assert_eq!(at(&w, id), "plan");
+    assert_eq!(shown(&w, id), (false, Off::Grant), "重寫的會自己過");
+}
+
+fn shelve(w: &World, id: JobId, mv: Move) {
+    let act = MoveAct {
+        job: id,
+        mv,
+        actor: web(w, id),
+        grasp: None,
+    };
+    w.h.move_job(act).unwrap();
 }
 
 /// 核准計畫那一關不看風險的表：風險還是高，拿掉之後卻整關跳過。不能說照舊會停（拿掉 `look_of` 的 `will_stop` 會紅）。

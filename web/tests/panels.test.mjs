@@ -558,8 +558,9 @@ test('〔看過了，推上去〕〔退回重改〕：面板上的改動跟按�
 
 test('改成低之前寫的：後果與「叫 AI 寫完整」一定有；標高的理由只在開工作時就標高才寫，沒寫理由的說沒寫', () => {
   const head = ['改低之後，計畫寫好不會停下給你看，審查過了就直接開始寫程式，除非審計畫的 AI 說要先給你看。', '上面的方向寫得不夠清楚時，改低後再按〔改方向〕叫 AI 寫完整。'];
-  const high = [head[0], '風險會變成低，不是回到勾之前的高。', head[1]];
+  const high = [head[0], '風險會變成低，不會回到開工作時標的高。', head[1]];
   assert.deepEqual(lowerSure({ first: 'high', why: '會改到金額。' }), [...high, '開工作時標高的理由：會改到金額。']);
   for (const why of [null, ' ']) assert.deepEqual(lowerSure({ first: 'high', why }), [...high, '開工作時沒寫為什麼標高。']);
   assert.deepEqual(lowerSure({ first: 'low', why: '只改排法' }), head, '那是標低的理由');
+  assert.equal(lowerSure({ first: 'low' }, '有變會先停下。')[0], `${head[0]}有變會先停下。`, '核准過完成條件的要補這句');
 });

@@ -809,7 +809,7 @@ test('「要你本人看」那列：誰標的、為什麼、審計畫的 AI 也�
   assert.deepEqual(look(), ['你標的', '。', []]);
   assert.deepEqual(look({ who: 'review', why: '會刪資料。' }), ['審計畫的 AI 標的', '：會刪資料。', []]);
   assert.deepEqual(look({ who: 'editor', why: '會用到正式帳號', review_why: '會刪資料', late: true }), [
-    '編輯器裡的 AI 標的', '：會用到正式帳號。', ['審計畫的 AI 也說要先給你看：會刪資料。', '這份計畫已經過了，退回重寫時才會停下給你看。'],
+    '編輯器裡的 AI 標的', '：會用到正式帳號。', ['審計畫的 AI 也標了：會刪資料。', '這份計畫已經過了，退回重寫時才會停下給你看。'],
   ]);
   assert.equal(look({ who: 'toString' })[0], '有人標的');
 });

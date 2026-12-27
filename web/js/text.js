@@ -997,7 +997,7 @@ const ended = (s) => s.trim().replace(/[。.]$/, '');
 export function lookLine(look) {
   if (!look) return null;
   const why = typeof look.why === 'string' && look.why.trim() ? `：${ended(look.why)}。` : '。';
-  const review = typeof look.review_why === 'string' && look.review_why.trim() ? `審計畫的 AI 也說要先給你看：${ended(look.review_why)}。` : null;
+  const review = typeof look.review_why === 'string' && look.review_why.trim() ? `審計畫的 AI 也標了：${ended(look.review_why)}。` : null;
   return [own(LOOK_WHO, look.who) ?? '有人標的', why, [review, look.late === true ? '這份計畫已經過了，退回重寫時才會停下給你看。' : null].filter(Boolean)];
 }
 

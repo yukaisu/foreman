@@ -113,7 +113,9 @@ pub(in crate::store) fn look_of(
             Some(_) => Off::Go,
             None => Off::Stay,
         }
-    } else if grant::plan_agreed(conn, job, table)? {
+    } else if grant::plan_agreed(conn, job, table)?
+        && !grant::agreed_after_plan(conn, job, table, step_of(&state.status))?
+    {
         Off::Grant
     } else if lowers(conn, job, table, state, By::Web)? {
         Off::Low

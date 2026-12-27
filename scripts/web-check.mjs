@@ -2184,7 +2184,7 @@ export async function checkInPlace(browser, base) {
       const cut = await page.evaluate(() => window.__place.cut());
       if (cut) no(`確認框${cut}`);
       const said = await page.textContent('#panel .pf .pop');
-      for (const want of ['計畫寫好不會停下給你看', '除非審計畫的 AI 說要先給你看', '不是回到勾之前的高', '叫 AI 寫完整', '開工作時標高的理由：會改到結帳頁的金額']) if (!said.includes(want)) no(`確認框沒寫「${want}」：${said.slice(0, 200)}`);
+      for (const want of ['計畫寫好不會停下給你看', '除非審計畫的 AI 說要先給你看', '不會回到開工作時標的高', '叫 AI 寫完整', '開工作時標高的理由：會改到結帳頁的金額']) if (!said.includes(want)) no(`確認框沒寫「${want}」：${said.slice(0, 200)}`);
       const scrolls = await page.$eval('#panel .pf .pop .sure', (e) => e.scrollHeight > e.clientHeight + 1);
       if (scrolls !== !!why) no(why ? '理由很長，那塊字卻不能捲' : '理由只有一句就要捲才看得完');
       await at.pass(700);
