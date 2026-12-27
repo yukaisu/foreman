@@ -288,6 +288,7 @@ fn changing_what_it_waits_for_is_a_rescue_only_when_it_was_stuck() {
         removed: vec![21],
         gone: vec![],
         why: "改等 23".to_string(),
+        by_ai: false,
     };
     let on_lead = Note::ChildWaitsChanged {
         job: 22,
@@ -295,6 +296,7 @@ fn changing_what_it_waits_for_is_a_rescue_only_when_it_was_stuck() {
         added: vec![23],
         removed: vec![21],
         why: "改等 23".to_string(),
+        by_ai: false,
     };
     let held = stopped(0, Why::AfterCancelled { count: 1 });
     let c = counted(&[("program", vec![held]), ("cli", vec![waits()])]);
@@ -308,6 +310,10 @@ fn changing_what_it_waits_for_is_a_rescue_only_when_it_was_stuck() {
     ]);
     assert_eq!((presses(&c), rescued(&c)), ((0, 0, 1), (0, 1)));
     let c = counted(&[("cli", vec![waits()]), ("cli", vec![on_lead])]);
+    assert_eq!((presses(&c), rescued(&c)), ((0, 0, 0), (0, 0)));
+    // 統籌工作的 AI 改的由程式寫：停下的那件排回去了，也不算誰按了一次。
+    let held = stopped(0, Why::AfterCancelled { count: 1 });
+    let c = counted(&[("program", vec![held]), ("program", vec![waits()])]);
     assert_eq!((presses(&c), rescued(&c)), ((0, 0, 0), (0, 0)));
 }
 

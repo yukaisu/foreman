@@ -113,7 +113,7 @@ fn stuck(
         .collect())
 }
 
-/// 還沒給 AI 看過的事，照結束的（編號小的在前）、停太久的、排的時間到了、上次沒加成要再試的、你說的、全部結束排。不是停在開著的那一格是空的。
+/// 還沒給 AI 看過的事，照結束的（編號小的在前）、停太久的、排的時間到了、上次的調整沒做成要再試的、你說的、全部結束排。不是停在開著的那一格是空的。
 /// 做完後又加一件、那件也做完：算又一次全部結束。
 pub(super) fn pending(
     conn: &Connection,
@@ -221,7 +221,7 @@ const AI_SAID: usize = 5;
 pub struct Judged {
     /// 看完的時間。
     pub at: Millis,
-    /// 要加的工作沒加成時，前面是程式寫的原因。已經過 `plain`，超過 `JUDGED_CHARS` 字的截掉、加「…」。
+    /// 要加的工作、要改的先後沒做成時，前面是程式寫的原因。已經過 `plain`，超過 `JUDGED_CHARS` 字的截掉、加「…」。
     pub text: String,
     /// 它排了幾點再看；沒排是空的。
     pub next_at: Option<Millis>,
@@ -270,9 +270,9 @@ impl Reader {
         let Some((at, text, next_at)) = last else {
             return Ok(None);
         };
-        // AI 寫判斷時不知道會不會加成，可能說「加了」：前面先寫沒有加。
+        // AI 寫判斷時不知道會不會做成，可能說「加了」「改了」：前面先寫沒有做。
         let text = match &row.job.wake.refused {
-            Some(why) => plain(&format!("要加的工作沒有加：{why}。{text}")),
+            Some(why) => plain(&format!("要做的調整沒有做：{why}。{text}")),
             None => plain(&text),
         };
         let mut short: String = text.chars().take(JUDGED_CHARS).collect();

@@ -297,11 +297,11 @@ fn only_a_prompt_that_teaches_it_may_add() {
                 asked_with_argus(&mut f, job)
                     .ends_with("- `topic`：討論\n\n`專案` 不寫就開在 foreman；也可以寫：argus。")
             );
-            let why = part(&asked, "上次要加的工作沒有加");
+            let why = part(&asked, "上次要做的調整沒有做");
             assert!(why.starts_with("第 1 件的種類「lead」不能加"), "{why}");
             assert_eq!(titles, ["手機看一次"]);
         } else {
-            assert!(!asked.contains("上次要加的工作沒有加"), "{asked}");
+            assert!(!asked.contains("上次要做的調整沒有做"), "{asked}");
             assert!(titles.is_empty(), "舊題目也開了：{titles:?}");
         }
     }

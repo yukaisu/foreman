@@ -471,6 +471,9 @@ fn each_rule_turns_the_whole_batch_down() {
     }
     let why = "第 1 件的「等」看不懂「工作二」，要寫底下的工作編號或 新1";
     refuses(&w, vec![ok("topic", &[("等", "工作二")])], why);
+    // 一欄有兩個錯：講寫在前面的那個。
+    let why = "第 1 件要等工作 99，它不在底下";
+    refuses(&w, vec![ok("topic", &[("等", "99、工作二")])], why);
     let mut yes = one("topic");
     yes.facts.insert("等".into(), Value::Bool(true));
     refuses(&w, vec![yes], "第 1 件的「等」要寫工作編號");
@@ -655,7 +658,7 @@ fn only_the_open_look_may_add() {
         *may_add = false;
     }
     send(&w.h, w.lead, untaught, P).unwrap();
-    assert_eq!(w.refused(), "這件統籌工作用的題目還不收加工作");
+    assert_eq!(w.refused(), "這件統籌工作用的題目還不收調整");
     assert_eq!(w.row(w.lead).job.wake.again_at, None, "再叫也是同一份題目");
     assert_eq!(w.jobs(), 1);
     // 同一次的結果再送一次不收，不會多開。
@@ -689,7 +692,7 @@ fn only_the_first_refusal_in_a_row_asks_again() {
     let now = w.clock.load(SeqCst);
     let panel = data::panel(&w.reader(), Ask::Job(w.lead), now).unwrap();
     let why = w.refused();
-    let want = format!("要加的工作沒有加：{why}。缺手機寬度，加了。");
+    let want = format!("要做的調整沒有做：{why}。缺手機寬度，加了。");
     assert_eq!(panel["panel"]["judged"]["text"], want);
     assert!(
         w.told()

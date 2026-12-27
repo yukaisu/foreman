@@ -10,7 +10,7 @@
 //!
 //! - 先後可以事後改，不會排成互相等只靠這裡的 `way_to` 擋（開工作時加在統籌工作底下的也用它）；
 //!   資料檔第 28 版寫的「照樣排不出循環」只對開工作那時成立。
-//! - 等過的那件被放棄之後，編輯器裡的 AI 改完至少要留一件還沒做完的：什麼都不等就會自己開始，等於替使用者核准。
+//! - 等過的那件被放棄之後，編輯器裡的 AI、統籌工作的 AI 改完至少要留一件還沒做完的：什麼都不等就會自己開始，等於替使用者核准。
 //!   分兩次下時第二次已經是一般排隊，所以還要查歷史（`gone`），不能只看現在的狀態。
 //!
 //! 每道檢查拿掉，`tests/store_rearrange.rs` 都有一支會紅：拿出來那邊，上面已經放棄的是
@@ -21,7 +21,9 @@ use super::{
     parse_state, sql_int, unchanged, write_waits,
 };
 use crate::store::read::{child_busy, waited_kind};
-use crate::store::{Applied, JobId, Millis, Rearrange, RearrangeAct, RearrangeWhat, StoreError};
+use crate::store::{
+    Actor, Applied, By, JobId, Millis, Rearrange, RearrangeAct, RearrangeWhat, StoreError,
+};
 use foreman_core::decide::{Note, Status, not_started};
 use foreman_core::start::Waited;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -40,6 +42,15 @@ pub(super) struct Waits {
     remove: Vec<JobId>,
 }
 
+/// 誰要改先後：等過的被放棄後能不能什麼都不等、沒收時怎麼說、歷史怎麼記都看它。
+/// `LeadAi` 只有 `wait_by_lead` 給得出來，從指令送進來的冒充不了。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asker {
+    You,
+    Editor,
+    LeadAi,
+}
+
 /// 讀出 → 照 `how` 算 → 比版本號、寫入 → 在統籌工作記一筆 → 提交。任何一步不過，整筆丟掉。
 /// 回這件寫完的樣子，與統籌工作的編號、新版本號（發通知用）。
 pub(in crate::store) fn rearrange(
@@ -52,7 +63,14 @@ pub(in crate::store) fn rearrange(
     let planned = match &act.how {
         Rearrange::Detach => plan_detach(&tx, &row, act.why.as_str()),
         Rearrange::Attach { under } => attach::plan_attach(&tx, &row, *under, act),
-        Rearrange::Wait { after, not_after } => plan_wait(&tx, &row, after, not_after, act),
+        Rearrange::Wait { after, not_after } => {
+            let asker = if act.editor {
+                Asker::Editor
+            } else {
+                Asker::You
+            };
+            plan_wait(&tx, &row, after, not_after, act.why.as_str(), asker)
+        }
     };
     let (change, lead, waits) = match planned {
         Ok(p) => (Ok(p.change), p.lead, p.waits),
@@ -73,6 +91,25 @@ pub(in crate::store) fn rearrange(
     };
     tx.commit()?;
     Ok((applied, lead))
+}
+
+/// 統籌工作的 AI 改底下一件要等誰：不提交，跟「看完了」同一筆交易。在不在底下由 `lead_waits.rs` 查過了。
+pub(super) fn wait_by_lead(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    after: &[JobId],
+    not_after: &[JobId],
+    why: &str,
+) -> Result<(), StoreError> {
+    let row = load(tx, job)?;
+    let p = plan_wait(tx, &row, after, not_after, why, Asker::LeadAi)?;
+    checked(tx, now, job, Actor::Program, &row, Ok(p.change))?;
+    write_waits(tx, job, &p.waits.add, &p.waits.remove)?;
+    if let Some((lead, note)) = p.lead {
+        note_on_lead(tx, now, lead, note, By::Program)?;
+    }
+    Ok(())
 }
 
 fn plan_detach(tx: &Transaction, row: &Loaded, why: &str) -> Result<Plan, StoreError> {
@@ -151,7 +188,8 @@ fn plan_wait(
     row: &Loaded,
     after: &[JobId],
     not_after: &[JobId],
-    act: &RearrangeAct,
+    why: &str,
+    asker: Asker,
 ) -> Result<Plan, StoreError> {
     let refuse = |why: String| {
         Err(StoreError::RearrangeRefused {
@@ -202,11 +240,15 @@ fn plan_wait(
     // 留著的話下一輪又會停下。
     let still = gone(&left);
     if !still.is_empty() {
-        let flags: Vec<String> = still.iter().map(|id| format!("--not-after {id}")).collect();
-        return refuse(format!(
-            "要等的還有已經放棄的，一起拿掉才改得了：加上 {}",
-            flags.join(" ")
-        ));
+        let each = |head: &str, sep: &str| {
+            let all: Vec<String> = still.iter().map(|id| format!("{head}{id}")).collect();
+            all.join(sep)
+        };
+        let how = match asker {
+            Asker::LeadAi => format!("「不等」要加上 {}", each("", "、")),
+            Asker::You | Asker::Editor => format!("加上 {}", each("--not-after ", " ")),
+        };
+        return refuse(format!("要等的還有已經放棄的，一起拿掉才改得了：{how}"));
     }
     // 查全部，不只新加的：停在「要等的被取消」時它原本等的不算在等，別人可能已經排到它後面。
     for id in left.keys() {
@@ -224,7 +266,7 @@ fn plan_wait(
         }
     }
     let lost = gone(&before);
-    if act.editor
+    if asker != Asker::You
         && !left.values().any(|w| *w == Waited::NotYet)
         && (!lost.is_empty() || lost_one_before(tx, row.id)?)
     {
@@ -233,7 +275,8 @@ fn plan_wait(
                 .to_string(),
         );
     }
-    let why = act.why.as_str().to_string();
+    let why = why.to_string();
+    let by_ai = asker == Asker::LeadAi;
     let (add, remove): (Vec<JobId>, Vec<JobId>) =
         (add.into_iter().collect(), remove.into_iter().collect());
     let own = Note::WaitsChanged {
@@ -241,6 +284,7 @@ fn plan_wait(
         removed: remove.clone(),
         gone: lost,
         why: why.clone(),
+        by_ai,
     };
     let lead = lead_of(tx, row.id)?.map(|lead| {
         let note = Note::ChildWaitsChanged {
@@ -249,6 +293,7 @@ fn plan_wait(
             added: add.clone(),
             removed: remove.clone(),
             why,
+            by_ai,
         };
         (lead, note)
     });

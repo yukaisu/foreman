@@ -229,7 +229,7 @@ pub fn wake_why(why: &[WakeWhy]) -> String {
                 format!("工作 {job} 停下等使用者超過 {STUCK_HOURS} 小時")
             }
             WakeWhy::Due { .. } => "排的時間到了".to_string(),
-            WakeWhy::AddAgain { .. } => "上次要加的工作沒加成".to_string(),
+            WakeWhy::AddAgain { .. } => "上次要做的調整沒做成".to_string(),
         })
         .collect();
     all.join("、")
@@ -507,15 +507,21 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         } => format!("AI 在底下加了工作 {job}「{title}」：{why}"),
         Note::AddRefused {
             count,
+            changes,
             reason,
             again_at,
         } => {
-            let all = if *count > 1 { "都" } else { "" };
+            let all = if count + changes > 1 { "都" } else { "" };
             let next = match again_at {
                 Some(_) => format!("{ADD_AGAIN_MIN} 分鐘後再叫它看一次"),
                 None => "先不自動再叫，等有新的事".to_string(),
             };
-            format!("AI 要加的 {count} 件{all}沒有加：{reason}。{next}")
+            let what = match (count, changes) {
+                (n, 0) => format!("要加的 {n} 件{all}沒有加"),
+                (0, n) => format!("要改先後的 {n} 筆{all}沒有做"),
+                (n, m) => format!("要加的 {n} 件、要改先後的 {m} 筆{all}沒有做"),
+            };
+            format!("AI {what}：{reason}。{next}")
         }
         Note::Attached { to, title, why } => format!("收到工作 {to}「{title}」底下：{why}"),
         Note::ChildAttached {
@@ -545,18 +551,27 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             added,
             removed,
             why,
+            by_ai,
             ..
-        } => format!("改了先後，{}：{why}", order_change(added, removed)),
+        } => {
+            let who = if *by_ai { "統籌工作的 AI " } else { "" };
+            format!("{who}改了先後，{}：{why}", order_change(added, removed))
+        }
         Note::ChildWaitsChanged {
             job,
             title,
             added,
             removed,
             why,
-        } => format!(
-            "底下的工作 {job}「{title}」改了先後，{}：{why}",
-            order_change(added, removed)
-        ),
+            by_ai,
+        } => {
+            let how = order_change(added, removed);
+            if *by_ai {
+                format!("AI 改了底下的工作 {job}「{title}」的先後，{how}：{why}")
+            } else {
+                format!("底下的工作 {job}「{title}」改了先後，{how}：{why}")
+            }
+        }
         Note::TableSwitched {
             from,
             to,

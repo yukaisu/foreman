@@ -349,6 +349,7 @@ fn wake_add_fields_are_pinned_and_left_out_when_empty() {
         (
             Note::AddRefused {
                 count: 1,
+                changes: 0,
                 reason: "沒有標題".into(),
                 again_at: Some(900),
             },
@@ -357,6 +358,51 @@ fn wake_add_fields_are_pinned_and_left_out_when_empty() {
     ] {
         assert_eq!(serde_json::to_string(&note).unwrap(), want, "{CHANGED}");
         assert_eq!(serde_json::from_str::<Note>(want).unwrap(), note);
+    }
+}
+
+/// 誰改的、要改先後的有幾筆：AI 的才寫出來；使用者改的、只有加工作的跟以前寫的一字不差（上面釘的那幾條），舊紀錄讀得進來。
+#[test]
+fn waits_by_ai_is_pinned_and_left_out_otherwise() {
+    for (note, want) in [
+        (
+            Note::WaitsChanged {
+                added: vec![24],
+                removed: vec![],
+                gone: vec![],
+                why: "先補資料".into(),
+                by_ai: true,
+            },
+            r#"{"kind":"waits_changed","added":[24],"removed":[],"gone":[],"why":"先補資料","by_ai":true}"#,
+        ),
+        (
+            Note::ChildWaitsChanged {
+                job: 23,
+                title: "匯出".into(),
+                added: vec![24],
+                removed: vec![],
+                why: "先補資料".into(),
+                by_ai: true,
+            },
+            r#"{"kind":"child_waits_changed","job":23,"title":"匯出","added":[24],"removed":[],"why":"先補資料","by_ai":true}"#,
+        ),
+        (
+            Note::AddRefused {
+                count: 0,
+                changes: 1,
+                reason: "它不在底下".into(),
+                again_at: None,
+            },
+            r#"{"kind":"add_refused","count":0,"changes":1,"reason":"它不在底下"}"#,
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&note).unwrap(), want, "{CHANGED}");
+        assert_eq!(serde_json::from_str::<Note>(want).unwrap(), note);
+        let old = want
+            .replace(r#","by_ai":true"#, "")
+            .replace(r#","changes":1"#, "");
+        let read: Note = serde_json::from_str(&old).unwrap();
+        assert_eq!(serde_json::to_string(&read).unwrap(), old, "舊紀錄");
     }
 }
 
@@ -652,6 +698,7 @@ fn note_cases() -> Vec<(Note, &'static str)> {
         (
             Note::AddRefused {
                 count: 2,
+                changes: 0,
                 reason: "第 2 件沒有標題".into(),
                 again_at: None,
             },
@@ -712,6 +759,7 @@ fn note_cases() -> Vec<(Note, &'static str)> {
                 removed: vec![21],
                 gone: vec![21],
                 why: "改等 23".into(),
+                by_ai: false,
             },
             r#"{"kind":"waits_changed","added":[23],"removed":[21],"gone":[21],"why":"改等 23"}"#,
         ),
@@ -722,6 +770,7 @@ fn note_cases() -> Vec<(Note, &'static str)> {
                 added: vec![23],
                 removed: vec![],
                 why: "改等 23".into(),
+                by_ai: false,
             },
             r#"{"kind":"child_waits_changed","job":22,"title":"換圖示","added":[23],"removed":[],"why":"改等 23"}"#,
         ),

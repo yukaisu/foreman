@@ -186,6 +186,8 @@ mod job_upgrade;
 mod lead_add;
 #[path = "../lead_done.rs"]
 mod lead_done;
+#[path = "../lead_waits.rs"]
+mod lead_waits;
 #[path = "../lead_wake.rs"]
 mod lead_wake;
 #[path = "../lead_wake_flow.rs"]
