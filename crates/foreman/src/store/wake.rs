@@ -49,6 +49,7 @@ fn under(conn: &Connection, id: JobId, run: i64) -> Result<(BTreeSet<JobId>, boo
 /// 換步驟表會讓一般關卡直接變成收尾、歷史不多一筆，這時用它停下的時間（`waiting_since`）。
 /// 不用 `updated_at`、`place_since`：收工、改標題會改它們。
 /// 拿出去的也看：還在做的，從拿出去那刻才算全部結束；拿出去時已經停在收尾的，照它停下那刻算，時間才不會往回跳、通知重送。
+/// 不處理的誤差（很少見，要換過步驟表版本又拿出去）：換版才變成收尾的，會改從拿出去那刻算、多通知一次；從收尾退回重做的，等的時間偏久。
 pub(super) fn all_done_since(
     conn: &Connection,
     id: JobId,

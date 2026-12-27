@@ -87,13 +87,18 @@ fn wrapping_kid(w: &World, lead: JobId) -> JobId {
     let id =
         w.h.open_job_under(new(WRAP, "合併了的一件"), Some(lead))
             .unwrap();
+    wrap(w, id);
+    id
+}
+
+/// 那件交出一件剩事，停在收尾。
+fn wrap(w: &World, id: JobId) {
     let said = Some(Said::Gave(Gave {
         leftovers: Some(vec![left("說明頁的截圖要重拍", "you", "照新畫面重拍")]),
         ..Gave::default()
     }));
     let act = Act::new(id, passed(w.run(id), None), P);
     w.h.apply(Act { said, ..act }).unwrap();
-    id
 }
 
 /// 使用者把那件的零碎事談完，那件就做完。
@@ -581,7 +586,6 @@ fn judged_is_cut_after_300_characters() {
     }
 }
 
-/// 把最後一件還在做的拿出去，剩下的都結束了：照樣列。
 /// 從統籌工作底下拿出來。
 fn take_out(w: &World, id: JobId) {
     let act = RearrangeAct {
@@ -595,6 +599,7 @@ fn take_out(w: &World, id: JobId) {
     w.h.rearrange(act).unwrap();
 }
 
+/// 把最後一件還在做的拿出去，剩下的都結束了：照樣列。
 #[test]
 fn listed_after_the_last_open_one_was_taken_out() {
     let mut w = World::empty("lead-done-out");
@@ -625,4 +630,22 @@ fn told_not_again_when_a_wrapping_one_is_taken_out() {
     assert!(listed(&w, lead));
     assert_eq!(since(&w, lead), first);
     assert_eq!(hear(&w, &mut n, 31, 20), Vec::<String>::new());
+}
+
+/// 拿出去之後它才在外面停在收尾，不算底下的事。
+#[test]
+fn since_stays_when_one_taken_out_wraps_up_later() {
+    let mut w = World::empty("lead-done-out-then-wraps");
+    let lead = lead(&mut w);
+    let one = kid(&w, lead);
+    let two =
+        w.h.open_job_under(new(WRAP, "合併了的一件"), Some(lead))
+            .unwrap();
+    w.at(50);
+    w.approve(one);
+    w.at(10);
+    take_out(&w, two);
+    w.at(5);
+    wrap(&w, two);
+    assert_eq!(since(&w, lead), Some(ago(10)));
 }
