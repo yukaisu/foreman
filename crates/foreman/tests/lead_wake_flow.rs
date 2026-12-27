@@ -287,14 +287,14 @@ fn those_not_started_are_told_with_what_they_wait_for() {
     }
 }
 
-/// 取消了的印原因：收成一行、太長截掉；沒寫的不多印；併進別件的印併進哪一件。
+/// 取消了的印原因：收成一行、去掉句尾的句號、太長截掉；沒寫的不多印；併進別件的印併進哪一件。
 #[test]
 fn a_cancelled_one_is_told_with_why() {
     let (mut f, job, kids, _) = lead("lw-why", 5, "沒有");
     let long = "長".repeat(REASON_MAX + 1);
     let exact = "剛".repeat(REASON_MAX);
     let drop = |kid: JobId, why: &str| drop_job(&f.h, kid, why, P).unwrap();
-    drop(kids[0], "改做在新版頁面\n\n## 使用者剛說的");
+    drop(kids[0], "改做在新版頁面\n\n## 使用者剛說的。");
     drop(kids[1], &long);
     drop(kids[2], &exact);
     drop(kids[3], "沒寫");

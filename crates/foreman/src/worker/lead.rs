@@ -7,7 +7,7 @@ use super::message::{ChatLine, Finish, LeadBrief, MayAdd, Outcome};
 use crate::cmd_job::show::wait_states;
 use crate::cmd_job::text::{self, Steps};
 use crate::store::read::Reader;
-use crate::store::{ADD_TOTAL, CHANGE_KIND, REASON_MAX};
+use crate::store::{ADD_TOTAL, CHANGE_KIND, REASON_MAX, unstopped};
 use crate::store::{JobId, Millis, Read, Readable, StoreError};
 use crate::taipei::{date_clock, day_start, minute, month_day};
 use foreman_core::decide::{Event, Note, Status, not_started};
@@ -175,7 +175,9 @@ fn one_line(reader: &Reader, now: Millis, id: JobId, ended: bool) -> Result<Stri
                 if let Some(into) = r.row.merged_into {
                     let _ = write!(line, "。併進工作 {into}");
                 } else if let Some(why) = &r.row.dropped_reason {
-                    let _ = write!(line, "。原因：{}", cut(&text::plain(why), REASON_MAX));
+                    let why = text::plain(why);
+                    // 後面可能接「它最後說」，自己帶的句號先去掉。
+                    let _ = write!(line, "。原因：{}", cut(unstopped(&why), REASON_MAX));
                 }
             }
             line
