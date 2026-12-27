@@ -222,6 +222,10 @@ const PINNED: &[(&str, &str)] = &[
         "044_plan_looks",
         "c3e67b9de866b961b7f6321d8ca70a4a8587e35f65a4cb70a443610cb3b185f2",
     ),
+    (
+        "045_parent_any",
+        "be5757d37431987b4ec593c1d164fc82dbc5e6c44c1b7abfea5aa783f7eaa497",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -333,6 +337,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (42, BUILT_V18),
     (43, BUILT_V18),
     (44, BUILT_V18),
+    (45, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -960,7 +965,7 @@ CREATE TABLE jobs_new (
   run           INTEGER GENERATED ALWAYS AS (json_extract(state, '$.status.run'))  VIRTUAL,
   waiting_since INTEGER,
   not_before    INTEGER,
-  parent_job    INTEGER REFERENCES jobs(id) CHECK (parent_job < id),
+  parent_job    INTEGER REFERENCES jobs(id) CHECK (parent_job <> id),
   parent_step   INTEGER,
   moved_from    TEXT,
   created_at    INTEGER NOT NULL,
@@ -1651,9 +1656,11 @@ fn build_sample(db: &Path) -> String {
     );
     // 照建表的先後（重建過的表排在重建那時）：只有指到前面的表，照這個順序塞不會被外鍵擋。
     // `blocks` 排第一個：`leftovers` 建得比它早，指它的那一欄是後來加的；它自己不指別的表。
+    // `jobs` 第 45 版整張重建、排到最後，幾乎每張表都指它：拉回 `snapshots` 後面。
     let tables: Vec<String> = conn
         .prepare(
-            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name <> 'blocks', rowid",
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+             ORDER BY CASE name WHEN 'blocks' THEN 0 WHEN 'snapshots' THEN 1 WHEN 'jobs' THEN 2 ELSE 3 END, rowid",
         )
         .unwrap()
         .query_map([], |r| r.get(0))
@@ -1747,4 +1754,110 @@ fn old_jobs_are_not_marked_for_the_user() {
     assert_eq!(count("plan_looks"), 0);
     assert!(count("jobs") > 0);
     assert_eq!(Reader::open(&db).unwrap().plan_mark(1).unwrap(), None);
+}
+
+/// 停在第 44 版、放了樣本的資料檔；號碼往後撥 7，跟最大的編號不一樣，才看得出有沒有搬過去。
+fn at_44(tag: &str) -> Connection {
+    let db = temp_dir(tag).join("foreman.db");
+    load_sample_then_upgrade(&db, 44, &MIGRATIONS[..44]);
+    let conn = Connection::open(&db).unwrap();
+    conn.execute(
+        "UPDATE sqlite_sequence SET seq = seq + 7 WHERE name = 'jobs'",
+        [],
+    )
+    .unwrap();
+    conn
+}
+
+/// 一句查詢的每一列，每一欄連型別都印出來。
+fn dump(conn: &Connection, sql: &str) -> Vec<String> {
+    let mut stmt = conn.prepare(sql).unwrap();
+    let n = stmt.column_count();
+    let rows = stmt.query_map([], |r| {
+        let cells: Result<Vec<rusqlite::types::Value>, _> = (0..n).map(|i| r.get(i)).collect();
+        Ok(format!("{:?}", cells?))
+    });
+    rows.unwrap().collect::<Result<_, _>>().unwrap()
+}
+
+const JOBS: &str = "SELECT * FROM jobs ORDER BY id";
+const REST: &str = "SELECT type, name, tbl_name, sql FROM sqlite_master \
+     WHERE NOT (type = 'table' AND name = 'jobs') ORDER BY type, name";
+const SEQ: &str = "SELECT name, seq FROM sqlite_sequence ORDER BY name";
+
+/// `jobs` 的定義，拿掉註解與空白：加欄位時接上去的跟整張寫的，排法不同、內容一樣。
+fn jobs_sql(conn: &Connection) -> String {
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let bare = sql.lines().map(|l| l.split("--").next().unwrap());
+    bare.collect::<String>()
+        .split_whitespace()
+        .collect::<String>()
+        .replacen("\"jobs\"", "jobs", 1)
+}
+
+/// 第 45 版重建 `jobs`：每件每一欄、號碼、別的表、七個觸發器與三個索引都跟原本一樣，只有「上面那件的編號」那條檢查變了。
+/// 改版檔漏建一個觸發器或索引、漏搬一欄、沒搬號碼，這支會紅。
+#[test]
+fn rebuilding_jobs_changes_one_check_only() {
+    let mut conn = at_44("mig-parent-any");
+    let (jobs, rest, seq) = (dump(&conn, JOBS), dump(&conn, REST), dump(&conn, SEQ));
+    let sql = jobs_sql(&conn);
+    assert!(jobs.len() > 10, "樣本只有 {} 件", jobs.len());
+    migrate(&mut conn, &MIGRATIONS[..45]).unwrap();
+    assert_eq!(dump(&conn, JOBS), jobs);
+    assert_eq!(dump(&conn, REST), rest);
+    assert_eq!(dump(&conn, SEQ), seq);
+    let (old, new) = ("CHECK(parent_job<id)", "CHECK(parent_job<>id)");
+    assert_eq!(sql.matches(old).count(), 1);
+    assert_eq!(jobs_sql(&conn), sql.replace(old, new));
+
+    // 上面那件的編號可以比較大，還是不能是自己。
+    let put = |parent: i64| {
+        let sql = "UPDATE jobs SET parent_job = ?1, version = version + 1 WHERE id = 1";
+        conn.execute(sql, [parent])
+    };
+    assert_eq!(put(5), Ok(1));
+    let own = put(1).unwrap_err().to_string();
+    assert!(own.contains("CHECK constraint failed"), "{own}");
+}
+
+/// 升到一半失敗（後面一號寫壞、磁碟沒有空間）：整筆退回，停在第 44 版、內容一樣。升到一半被砍由 `migrate_kill.rs` 走。
+#[test]
+fn a_failed_rebuild_of_jobs_leaves_the_file_as_it_was() {
+    let mut conn = at_44("mig-parent-any-fails");
+    let all = |conn: &Connection| [JOBS, REST, SEQ].map(|sql| dump(conn, sql));
+    let (before, sql) = (all(&conn), jobs_sql(&conn));
+
+    let mut broken = MIGRATIONS[..45].to_vec();
+    broken.push(("046_test_broken", "INSERT INTO no_such_table VALUES (1);"));
+    let said = migrate(&mut conn, &broken).unwrap_err().to_string();
+    assert!(said.contains("no_such_table"), "{said}");
+    assert_eq!(version(&conn).unwrap(), 44);
+    assert_eq!((all(&conn), jobs_sql(&conn)), (before.clone(), sql.clone()));
+
+    let pages: i64 = conn
+        .pragma_query_value(None, "page_count", |r| r.get(0))
+        .unwrap();
+    let limit = |conn: &Connection, n: i64| {
+        conn.pragma_update_and_check(None, "max_page_count", n, |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(limit(&conn, pages), pages);
+    let said = migrate(&mut conn, &MIGRATIONS[..45])
+        .unwrap_err()
+        .to_string();
+    assert!(said.contains("full"), "{said}");
+    assert_eq!(version(&conn).unwrap(), 44);
+    assert_eq!((all(&conn), jobs_sql(&conn)), (before.clone(), sql));
+
+    // 有空間了再升就成功。
+    limit(&conn, pages + 1000);
+    migrate(&mut conn, &MIGRATIONS[..45]).unwrap();
+    assert_eq!(all(&conn), before);
 }
