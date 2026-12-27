@@ -188,6 +188,9 @@ fn stops_of(table: &Table, at: usize) -> Vec<Stop> {
         }
         Body::Gate { ask, .. } if ask.as_deref() == Some(WRAP_UP) => vec![Stop::WrapUp],
         Body::Gate { .. } => vec![Stop::Gate],
+        // 開著的子工作格不收「沒做完」、底下有放棄的也不停：它停在那裡等你核准，出路就是核准
+        // （`engine_lead.rs` 查）。
+        Body::Children { open: true, .. } => vec![],
         Body::Children { .. } => vec![Stop::Broken, Stop::ChildCancelled],
     };
     if !step.when.is_empty() {
@@ -390,7 +393,7 @@ fn passes(table: &Table, job: &Job, facts: &BTreeMap<String, Fact>, last: Verdic
         }
         Body::Gate { .. } | Body::Children { .. } => panic!("{} 不會在跑", step.id),
     }
-    let feeds = |s: &foreman_core::table::Step| matches!(&s.body, Body::Children { from } if *from == step.id);
+    let feeds = |s: &foreman_core::table::Step| matches!(&s.body, Body::Children { from: Some(from), .. } if *from == step.id);
     let child = ChildSpec {
         table: "code-change".to_string(),
         title: "子工作".to_string(),
@@ -425,6 +428,9 @@ fn walk_to(table: &Table, at: usize) -> Job {
                 why: Why::Gate | Why::WrapUp,
                 ..
             } => Event::Approve { run: *run },
+            Status::WaitingChildren {
+                run, open: true, ..
+            } => Event::Approve { run: *run },
             Status::WaitingChildren { run, .. } => Event::ChildrenDone {
                 run: *run,
                 cancelled: 0,
@@ -442,7 +448,7 @@ fn walk_to(table: &Table, at: usize) -> Job {
 /// 在跑（或等子工作）的那一格用 `stop` 停下。次數先設到上限，一次就停。
 fn stopped(table: &Table, job: &Job, stop: Stop) -> Job {
     let (at, run) = match job.status {
-        Status::Running { step, run } | Status::WaitingChildren { step, run } => (step, run),
+        Status::Running { step, run } | Status::WaitingChildren { step, run, .. } => (step, run),
         _ => panic!("{:?} 不是在跑", job.status),
     };
     let mut job = job.clone();
@@ -511,7 +517,12 @@ fn cases(table: &Table) -> Vec<Case> {
     let mut out = Vec::new();
     for at in 0..table.steps.len() {
         let stops = stops_of(table, at);
-        assert!(!stops.is_empty(), "{} 沒有任何停法", table.steps[at].id);
+        let open = matches!(table.steps[at].body, Body::Children { open: true, .. });
+        assert!(
+            open || !stops.is_empty(),
+            "{} 沒有任何停法",
+            table.steps[at].id
+        );
         let ready = walk_to(table, at);
         for stop in stops {
             let jobs = match stop {

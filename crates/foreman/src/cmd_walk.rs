@@ -191,6 +191,10 @@ pub fn walk(table: &Table, script: &Script, limit: usize, out: &mut dyn FnMut(&s
                     passed(table, script, &job, *step, *run)
                 }
             }
+            // 開著的格子：當成你核准結束。
+            Status::WaitingChildren {
+                run, open: true, ..
+            } => Event::Approve { run: *run },
             Status::WaitingChildren { run, .. } => Event::ChildrenDone {
                 run: *run,
                 cancelled: 0,
@@ -265,6 +269,7 @@ fn doer(table: &Table, step: usize) -> String {
     match table.steps.get(step).map(|s| &s.body) {
         Some(Body::Ai { .. }) => "，由 AI 做".into(),
         Some(Body::Program { action, .. }) => format!("，由程式做（動作 {action}）"),
+        Some(Body::Children { open: true, .. }) => "，底下的工作隨時能加，當成你核准結束".into(),
         Some(Body::Children { .. }) => {
             format!("，開了 {FAKE_CHILDREN} 件假的子工作，當成都做完了")
         }
@@ -293,7 +298,7 @@ fn passed(table: &Table, script: &Script, job: &Job, step: usize, run: u64) -> E
     let feeds = table
         .steps
         .iter()
-        .any(|o| matches!(&o.body, Body::Children { from } if *from == s.id));
+        .any(|o| matches!(&o.body, Body::Children { from: Some(from), .. } if *from == s.id));
     let children = feeds.then(|| {
         (1..=FAKE_CHILDREN)
             .map(|i| ChildSpec {

@@ -1789,7 +1789,7 @@ fn s_cancel_everywhere() {
         w.ok(Event::Cancel);
         assert_eq!(w.job.status, Status::Cancelled, "{state}");
         let stop: Vec<Effect> = match old {
-            Status::Running { step, run } | Status::WaitingChildren { step, run } => {
+            Status::Running { step, run } | Status::WaitingChildren { step, run, .. } => {
                 vec![Effect::Stop { step, run }]
             }
             _ => vec![],
@@ -2191,13 +2191,13 @@ fn walk(
                         .collect(),
                     _ => vec![],
                 };
-                let feeds = t
-                    .steps
-                    .iter()
-                    .any(|o| matches!(&o.body, Body::Children { from } if *from == s.id));
+                let feeds = t.steps.iter().any(
+                    |o| matches!(&o.body, Body::Children { from: Some(from), .. } if *from == s.id),
+                );
                 w.pass_with(&out, feeds.then(|| vec![kid("一"), kid("二")]));
             }
             Status::WaitingYou { why: Why::Gate, .. } => w.approve(),
+            Status::WaitingChildren { open: true, .. } => w.approve(),
             Status::WaitingChildren { .. } => w.kids_done(0),
             Status::Done => {
                 return w
@@ -2248,6 +2248,96 @@ fn code_change_walks_to_done() {
             assert_eq!(got.iter().filter(|s| *s == "plan").count(), 2);
         }
     }
+}
+
+/// 開著的子工作格（後面接一格 AI）；工作已經開始、停在那一格。
+fn open_children() -> W {
+    let text = format!(
+        "format = 12\nname = \"t\"\ntitle = \"示範\"\n[[step]]\nid = \"k\"\nkind = \"children\"\nopen = true\n{}",
+        ai("z")
+    );
+    let mut w = W::new(parse(&text).unwrap(), &[]);
+    w.ok(Event::Start);
+    w.ok(Event::Next);
+    w
+}
+
+#[test]
+fn open_children_stops_there_without_opening_any() {
+    let w = open_children();
+    let run = w.run();
+    assert_eq!(
+        w.job.status,
+        Status::WaitingChildren {
+            step: 0,
+            run,
+            open: true
+        }
+    );
+    assert!(
+        w.effects.is_empty(),
+        "開著的格子不照清單開：{:?}",
+        w.effects
+    );
+    let entered = Note::Entered {
+        step: 0,
+        run,
+        entry: 1,
+    };
+    assert_eq!(w.notes.last(), Some(&entered));
+}
+
+#[test]
+fn open_children_moves_on_only_when_approved() {
+    let mut w = open_children();
+    let run = w.run();
+    let before = w.job.clone();
+    // 都結束了、有幾件被取消、沒做完、退回、再試：都不收，工作不動。
+    for ev in [
+        Event::ChildrenDone { run, cancelled: 0 },
+        Event::ChildrenDone { run, cancelled: 1 },
+        Event::Broken {
+            run,
+            reason: "x".into(),
+        },
+        Event::Reject {
+            run,
+            note: "x".into(),
+        },
+        Event::Retry { run },
+    ] {
+        assert_eq!(w.no(ev.clone()), Refusal::NotNow, "{ev:?}");
+        assert_eq!(w.job, before, "{ev:?}");
+    }
+    let old = w.no(Event::Approve { run: run + 1 });
+    assert!(matches!(old, Refusal::StaleRun { .. }), "{old:?}");
+    let d = w.ok(Event::Approve { run });
+    assert_eq!(d.notes, vec![Note::Approved { step: 0 }]);
+    assert_eq!(w.job.status, Status::Ready { step: 1 });
+}
+
+#[test]
+fn open_children_cancelled_stops_what_is_under_it() {
+    let mut w = open_children();
+    let run = w.run();
+    w.ok(Event::Cancel);
+    assert_eq!(w.job.status, Status::Cancelled);
+    assert_eq!(w.effects, vec![Effect::Stop { step: 0, run }]);
+}
+
+#[test]
+fn a_listed_children_step_still_refuses_approval() {
+    let mut w = reach("等子工作");
+    let run = w.run();
+    assert_eq!(w.no(Event::Approve { run }), Refusal::NotNow);
+}
+
+#[test]
+fn open_children_example_walks_to_done() {
+    let t = example("open-children.toml");
+    let got = walk(&t, &[], &[], None);
+    assert_eq!(got, expected(&t, &BTreeMap::new(), None));
+    assert_eq!(got.len(), t.steps.len());
 }
 
 #[test]

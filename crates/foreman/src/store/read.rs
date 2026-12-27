@@ -1171,7 +1171,7 @@ impl Reader {
         Ok(ids)
     }
 
-    /// 全部在等子工作的工作，照編號排，連同那一次執行的子工作件數、還沒結束的、取消的。
+    /// 全部在等子工作的工作（開著的格子不列：它只有核准才往下，巡查不推），照編號排，連同那一次執行的子工作件數、還沒結束的、取消的。
     /// 去處讀不懂、執行編號讀不出來的跳過（它們讀的時候會標成讀不出來）。
     pub fn waiting_parents(&self) -> Result<Vec<WaitingParent>, StoreError> {
         let sql = format!(
@@ -1179,7 +1179,8 @@ impl Reader {
              count(CASE WHEN c.id IS NOT NULL AND {open} THEN 1 END), \
              count(CASE WHEN c.status = 'cancelled' THEN 1 END) \
              FROM jobs p LEFT JOIN jobs c ON c.parent_job = p.id AND c.parent_run = p.run \
-             WHERE p.status = 'waiting_children' GROUP BY p.id ORDER BY p.id",
+             WHERE p.status = 'waiting_children' \
+             AND json_extract(p.state, '$.status.open') IS NOT 1 GROUP BY p.id ORDER BY p.id",
             open = child_busy("c")
         );
         let mut stmt = self.conn.prepare(&sql)?;

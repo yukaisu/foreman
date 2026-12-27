@@ -555,6 +555,45 @@ fn waiting_for_children_can_move_on_but_not_back() {
 // ───────────── 對外動作不重做 ─────────────
 
 #[test]
+fn a_job_on_an_open_children_step_does_not_switch() {
+    let table = |keys: &str, rest: &str| {
+        let text = format!(
+            "format = 12\nname = \"t\"\ntitle = \"示範\"\n{}[[step]]\nid = \"k\"\nkind = \"children\"\n{keys}{rest}",
+            prog("p", "fake-facts")
+        );
+        let read = |rel: &str| -> Result<String, FileError> { Ok(rel.to_string()) };
+        freeze(&text, &read).unwrap().1
+    };
+    let (open, listed) = ("open = true\n", "from = \"p\"\n");
+    let stopped = |t: &Table, children: Option<Vec<ChildSpec>>| {
+        let job = started(t);
+        let passed = Event::Passed {
+            run: run_of(&job),
+            facts: BTreeMap::new(),
+            children,
+            report: Report::default(),
+        };
+        send(t, &job, passed)
+    };
+    let one = vec![SwitchProblem::OpenStep];
+    // 停在開著的那格：往前、往後都不換，只說一句。
+    let old = table(open, "");
+    let job = stopped(&old.table, None);
+    assert!(matches!(
+        job.status,
+        Status::WaitingChildren { open: true, .. }
+    ));
+    for new in [table(open, &gate("z")), table(listed, "")] {
+        assert_eq!(refused(&job, &old, &new, &How::MoveOn), one);
+        assert_eq!(refused(&job, &old, &new, &back("p")), one);
+    }
+    // 停在照清單開的那格、新版把它改成開著的：照新版接著走會跟狀態對不上。
+    let old = table(listed, "");
+    let job = stopped(&old.table, Some(vec![kid()]));
+    assert_eq!(refused(&job, &old, &table(open, ""), &How::MoveOn), one);
+}
+
+#[test]
 fn done_outside_action_moved_after_the_stop_is_refused_both_ways() {
     // 舊 x（假對外）→ g 停在 g；新 g → x：照新版接著走、退回 g 都會再做一次 x。
     let old = frozen(&format!("{}{}", ext("x"), gate("g")));

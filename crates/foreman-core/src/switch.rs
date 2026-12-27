@@ -100,6 +100,8 @@ pub enum SwitchProblem {
     NotBehind { step: String, at: Option<String> },
     /// 等子工作時不能退回：這一批子工作還沒結束。
     ChildrenOpen,
+    /// 停在開著的子工作格（或停在照清單開的那格、新版把它改成開著的）：這一版還不能換版。
+    OpenStep,
     /// 換過去之後會再做一次只靠紀錄防重做的對外動作。
     RedoOutside { step: String, action: String },
     /// 工作已經走過做了就回不去的格子（合併），換過去的位置不在它後面（或新版沒有這種格子）。
@@ -143,6 +145,10 @@ impl fmt::Display for SwitchProblem {
             SwitchProblem::ChildrenOpen => write!(
                 f,
                 "它在等子工作，這一批還沒結束，不能退回；可以照新版接著走，或等子工作結束後再退"
+            ),
+            SwitchProblem::OpenStep => write!(
+                f,
+                "它停在開子工作的格子，這格是開著的（底下的工作隨時能加，舊版或新版這樣寫），這一版還不能換版；它照舊版走到結束"
             ),
             SwitchProblem::PastOneWay { step } => write!(
                 f,
@@ -368,8 +374,14 @@ pub fn plan(job: &Job, old: &Frozen, new: &Frozen, how: &How) -> Result<Plan, Ve
             Some(_) => {}
         },
     }
-    if matches!(how, How::MoveBack { .. }) && matches!(job.status, Status::WaitingChildren { .. }) {
-        problems.push(SwitchProblem::ChildrenOpen);
+    // 開著的格子不能照「子工作都結束了」試走；狀態裡的 `open` 是進格時定的，兩版寫的不一樣時換過去會跟新表對不上。
+    if let Status::WaitingChildren { step, open, .. } = job.status {
+        let opens = |j: &usize| matches!(nt.steps[*j].body, Body::Children { open: true, .. });
+        if open || (matches!(how, How::MoveOn) && map.get(&step).is_some_and(opens)) {
+            problems.push(SwitchProblem::OpenStep);
+        } else if matches!(how, How::MoveBack { .. }) {
+            problems.push(SwitchProblem::ChildrenOpen);
+        }
     }
     for (name, value) in &job.facts {
         if let Some(decl) = nt.facts.get(name)
@@ -573,9 +585,10 @@ fn convert(job: &Job, new: &Table, map: &BTreeMap<usize, usize>, how: &How, edge
                 other => other.clone(),
             },
         },
-        Status::WaitingChildren { step, run } => Status::WaitingChildren {
+        Status::WaitingChildren { step, run, open } => Status::WaitingChildren {
             step: at(*step),
             run: *run,
+            open: *open,
         },
         Status::Halted { step } => Status::Halted { step: at(*step) },
         other => other.clone(),

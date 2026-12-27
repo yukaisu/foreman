@@ -90,7 +90,8 @@ fn status_kind(s: &Status) -> &'static str {
         Status::Ready { .. } => "ready",
         Status::Running { .. } => "running",
         Status::WaitingYou { .. } => "waiting_you",
-        Status::WaitingChildren { .. } => "waiting_children",
+        Status::WaitingChildren { open: false, .. } => "waiting_children",
+        Status::WaitingChildren { open: true, .. } => "open_children",
         Status::Halted { .. } => "halted",
         Status::Done => "done",
         Status::Cancelled => "cancelled",
@@ -538,14 +539,26 @@ fn every_status_why_skip_and_place_reads_as_chinese() {
             "停在第 1 格 look「先看一下」等你：關卡",
         ),
         (
-            Status::WaitingChildren { step: 2, run: 1 },
+            Status::WaitingChildren {
+                step: 2,
+                run: 1,
+                open: false,
+            },
             "第 3 格 final 在等子工作做完",
+        ),
+        (
+            Status::WaitingChildren {
+                step: 2,
+                run: 1,
+                open: true,
+            },
+            "第 3 格 final 管著底下的工作",
         ),
         (Status::Halted { step: 0 }, "第 1 格 look 做到一半被停掉"),
         (Status::Done, "走完了"),
         (Status::Cancelled, "取消了"),
     ];
-    covers(&statuses, status_kind, 8);
+    covers(&statuses, status_kind, 9);
     for (s, want) in &statuses {
         let got = text::status(s, &steps);
         assert!(got.starts_with(want), "{s:?} 印成「{got}」");

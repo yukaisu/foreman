@@ -122,6 +122,22 @@ fn umbrella_opens_two_fake_children_and_finishes() {
 }
 
 #[test]
+fn an_open_children_step_is_walked_as_approved() {
+    let path = "examples/tables/open-children.toml";
+    let (code, out, err) = foreman(&["table", "walk", path]);
+    assert_eq!(code, Some(0), "{err}");
+    let entered = out
+        .lines()
+        .find(|l| l.contains("run 開始做"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        entered.ends_with("，底下的工作隨時能加，當成你核准結束"),
+        "{entered}"
+    );
+    assert_eq!(last_line(&out), "結束：走完了", "{out}");
+}
+
+#[test]
 fn criteria_demo_locks_and_checks_then_finishes() {
     // 核准計畫那關停下核准、或風險低被跳過，都鎖住；審查與交接照鎖住的那版逐條判，全達到走完。
     for (risk, locked) in [
