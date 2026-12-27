@@ -2622,6 +2622,7 @@ async function checkThrough(browser, base, out) {
 async function checkThroughChild(browser, width, base, out, say) {
   const sent = [];
   let cur = null;
+  let first = null; // 421 原本的〔做到好〕：按〔停〕之後放回來
   const under = (id, parent) => (page) => page.route('**/api/home*', async (route) => {
     const res = await refetch(route);
     if (!res) return;
@@ -2638,8 +2639,9 @@ async function checkThroughChild(browser, width, base, out, say) {
         if (body?.button !== 'B83') return route.fallback();
         sent.push(body.input);
         const on = body.input?.on === true;
-        const { B33: _, ...rest } = cur.buttons;
-        cur = { ...cur, state: 'working', version: body.version + 1, through: on ? { at: cur.changed_at, stopped: null } : null, buttons: { ...rest, B83: on ? { can: true } : { can: true, ahead: ['confirm_direction'] } } };
+        first ??= cur.buttons.B83;
+        const { B33: _, B15: __, ...rest } = cur.buttons;
+        cur = { ...cur, state: 'working', version: body.version + 1, through: on ? { at: cur.changed_at, stopped: null } : null, buttons: { ...rest, B83: on ? { can: true } : first } };
         return route.fulfill({ json: { format: 4, ok: true, job: cur } });
       });
     },
@@ -2678,8 +2680,9 @@ async function checkThroughChild(browser, width, base, out, say) {
       if (!(await appear(page, `${row} .res[data-result="ok"]`)) || (await page.textContent(b83)) !== '做到好') say('小列按〔停〕之後沒變回〔做到好〕');
       if (JSON.stringify(sent) !== '[{"on":true},{"on":false}]') say(`小列按〔做到好〕再按〔停〕，共送了 ${JSON.stringify(sent)}`);
     }
-    // 過了合併那關才停下、暫停又拉回本週、還沒按開始的。
-    cur = { ...cur, state: 'not_started', you: null, through: { at: cur.changed_at, stopped: { why: 'criteria_changed', raw: null } }, buttons: { B10: { can: true }, B33: { can: true }, B83: { can: true } } };
+    // 過了合併那關才停下、暫停又拉回本週、還沒按開始的：帶著 PR，右邊多一個 PR 標（借 trouble 465 的）。
+    const { jobs: others } = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'trouble.json'), 'utf8')).snapshot;
+    cur = { ...cur, state: 'not_started', you: null, pr: others.find((j) => j.id === 465).pr, through: { at: cur.changed_at, stopped: { why: 'criteria_changed', raw: null } }, buttons: { B10: { can: true }, B33: { can: true }, B83: { can: true } } };
     await page.reload({ waitUntil: 'load' });
     if (!(await unfold())) say('停下的小列 421 沒出現');
     else {
