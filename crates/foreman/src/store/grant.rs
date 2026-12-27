@@ -20,7 +20,7 @@
 //!   （`conflict_agreed`）：從同意的那一版起只多了主分支的內容與解衝突的那幾處，而且同意之後你沒再按過、說過什麼（`agreed`）。
 //!   過了之後、還沒合掉時也看同一支：暫停再開始時由 `Reader::approved_heads` 擋；改完成條件、取消勾，正在跑的合併當場停下。
 //! - 〔子線計畫審過就直接做〕勾在統籌工作上，底下的停在核准計畫時才看（`lead_plan`）：只看計畫審過沒有，不管勾的時間；
-//!   審計畫的 AI 沒被問過「要不要先給使用者看」、或審過之後又換過步驟表的，不代過：該停的可能沒人說。
+//!   審計畫的 AI 沒被問過「要不要先給使用者看」、或審過之後又換過步驟表、有人用指令改過完成條件草稿的，不代過：審的人看的不是現在這份。
 //!   那件自己的勾過得了就算它自己的；由統籌過的，同一筆在統籌的歷史記一筆。
 //!   勾上的同一筆也看底下已經停著的（`pass_waiting_children`），只推得動「停在核准計畫、只有統籌這個勾過得了」的：
 //!   那件自己開著〔做到好〕、換過步驟表而停在合併的，不會因為你勾了計畫的框就合進去。
@@ -637,7 +637,7 @@ pub(super) fn plan_would_pass(
     if through_on(conn, job)? {
         return Ok(Some(GrantWhat::Through));
     }
-    let by_lead = lead_plan(conn, job, frozen)? && reviewed_since_switch(conn, job, table)?;
+    let by_lead = lead_plan(conn, job, frozen)? && reviewed_as_is(conn, job, table)?;
     Ok(by_lead.then_some(GrantWhat::ChildrenPlan))
 }
 
@@ -663,15 +663,17 @@ pub(in crate::store) fn lead_plan(
     Ok(look::every_review_asks(frozen) && lead_ticked(conn, job)?.is_some())
 }
 
-/// 最後一次審過計畫之後沒有換過步驟表：換過的話，凍結的題目是新版的，審的人看到的卻是舊版。
-fn reviewed_since_switch(conn: &Connection, job: JobId, table: &Table) -> Result<bool, StoreError> {
+/// 最後一次審過計畫的就是現在這份：之後沒換過步驟表（換過的話，凍結的題目是新版的，審的人看到的卻是舊版），
+/// 也沒有人用指令改過完成條件的草稿（可能是編輯器裡的 AI 改的，審的人與使用者都沒看過）。使用者在網頁改的是他自己看著寫的，不算。
+fn reviewed_as_is(conn: &Connection, job: JobId, table: &Table) -> Result<bool, StoreError> {
     let reviewed = last_passed(conn, job, &reviews_plan(table))?;
-    let switched: Option<i64> = conn.query_row(
-        "SELECT max(seq) FROM history WHERE job_id = ?1 AND json_extract(note, '$.kind') = 'table_switched'",
+    let changed: Option<i64> = conn.query_row(
+        "SELECT max(seq) FROM history WHERE job_id = ?1 AND (json_extract(note, '$.kind') = 'table_switched' \
+         OR (json_extract(note, '$.kind') = 'criteria_draft_edited' AND actor <> 'web'))",
         [job],
         |r| r.get(0),
     )?;
-    Ok(reviewed.is_some_and(|r| switched.is_none_or(|s| s < r)))
+    Ok(reviewed.is_some_and(|r| changed.is_none_or(|c| c < r)))
 }
 
 /// 還沒走到核准計畫時：審過之後會有授權代使用者過那一關，這件自己的或統籌工作的。

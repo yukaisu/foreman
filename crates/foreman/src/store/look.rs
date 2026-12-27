@@ -347,6 +347,11 @@ pub fn plan_passed(table: &Table, state: &Job) -> bool {
         .is_some_and(|(at, gate)| at > gate)
 }
 
+/// 正停在核准計畫那一關。
+pub fn at_plan_gate(table: &Table, state: &Job) -> bool {
+    stops_at(table, state, GateKind::ApprovePlan)
+}
+
 /// 核准計畫那一關是第幾格。
 fn approve_gate(table: &Table) -> Option<usize> {
     let is = |s: &usize| gate_ask(ask_at(table, *s)) == GateAsk::Kind(GateKind::ApprovePlan);

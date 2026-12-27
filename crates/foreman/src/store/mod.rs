@@ -29,7 +29,7 @@ pub use apply::leftovers::{SMALL_FIX, skip_kind};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
     EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, asks_to_look,
-    plan_passed, review_may_hold,
+    at_plan_gate, plan_passed, review_may_hold,
 };
 
 use crate::cmd_job::shell_word;

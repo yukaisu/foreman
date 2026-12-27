@@ -361,7 +361,7 @@ fn what_must_stop_still_stops_on_both_ways_in() {
     // 走到停在核准計畫之前、`tick` 在哪裡叫由這裡決定。
     type Walk = fn(&World, JobId, &dyn Fn());
     let new = |prompt: &str, audit: bool| kid_of(TABLE, "一件", prompt, audit);
-    let cases: [(&str, NewJob, Walk); 7] = [
+    let cases: [(&str, NewJob, Walk); 10] = [
         ("標了", new(ASKS, true), |w, id, tick| {
             mark(w, id, true);
             to_plan(w, id);
@@ -388,6 +388,32 @@ fn what_must_stop_still_stops_on_both_ways_in() {
             tick();
             plan_reviewed(w, id, None);
         }),
+        // 審過第一版，重寫的那版跳過審查（直接把條件改成不成立）。
+        ("最後一版沒審過", new(ASKS, true), |w, id, tick| {
+            to_ok(w, id);
+            let sql = "UPDATE jobs SET state = json_set(state, '$.facts.audit', json('false')), version = version + 1 WHERE id = ?1";
+            w.exec(sql, [id]);
+            let (run, note) = (w.run(id), "重寫".to_string());
+            w.event(id, Event::Reject { run, note }, web(w, id));
+            tick();
+            give(w, id, None, "甲");
+        }),
+        ("只有一格問過", two_reviews(), |w, id, tick| {
+            to_plan(w, id);
+            tick();
+            plan_reviewed(w, id, NO);
+            give(w, id, None, "");
+        }),
+        (
+            "審過後用指令改完成條件",
+            new(ASKS, true),
+            |w, id, tick| {
+                to_ok(w, id);
+                edit_criteria(w, id, cli(w, id));
+                tick();
+                look_again(w, id);
+            },
+        ),
         ("完成條件變了", new(ASKS, true), |w, id, tick| {
             to_ok(w, id);
             w.approve(id);
@@ -433,6 +459,54 @@ fn what_must_stop_still_stops_on_both_ways_in() {
             assert_eq!(noted(&w, top), [], "{name}");
         }
     }
+}
+
+/// 兩格審計畫，只有第一格的題目問過。
+fn two_reviews() -> NewJob {
+    let gate = "[[step]]\nid = \"ok\"";
+    let more =
+        "[[step]]\nid = \"review-2\"\nkind = \"ai\"\nprompt = \"p/b.md\"\ngives = [\"review\"]\n\n";
+    let table = TABLE.replace(gate, &format!("{more}{gate}"));
+    let read = |path: &str| Ok(if path == "p/a.md" { ASKS } else { SILENT }.to_string());
+    let snapshot = foreman_core::snapshot::freeze(&table, &read).unwrap().0;
+    NewJob {
+        snapshot,
+        ..kid_of(TABLE, "一件", ASKS, true)
+    }
+}
+
+fn edit_criteria(w: &World, id: JobId, actor: Actor) {
+    let event = Event::SetCriteria {
+        items: vec!["審的人沒看過的".to_string()],
+        why: "想到的".to_string(),
+    };
+    w.event(id, event, actor);
+}
+
+/// 使用者自己在網頁改過完成條件的草稿：他看著改的，勾了照過。
+#[test]
+fn criteria_the_user_edited_on_the_page_go_through() {
+    let mut w = World::empty("lead-criteria");
+    let top = lead(&mut w, "lead");
+    let id = kid(&w, top, "一件");
+    to_ok(&w, id);
+    edit_criteria(&w, id, web(&w, id));
+    tick(&w, top, true);
+    assert_eq!((at(&w, id).as_str(), ids(&w, top)), ("code", vec![id]));
+}
+
+/// 統籌的狀態讀不懂：底下的照樣寫得進去，停在核准計畫。
+#[test]
+fn a_lead_that_cannot_be_read_does_not_block_its_jobs() {
+    let mut w = World::empty("lead-broken");
+    let top = lead(&mut w, "lead");
+    let id = kid(&w, top, "一件");
+    tick(&w, top, true);
+    to_plan(&w, id);
+    let sql = "UPDATE jobs SET state = json_set(state, '$.status.open', 'x'), version = version + 1 WHERE id = ?1";
+    w.exec(sql, [top]);
+    plan_reviewed(&w, id, NO);
+    assert_eq!(at(&w, id), "停 ok");
 }
 
 /// 換過步驟表之後重寫、重新審過，就照勾過。
