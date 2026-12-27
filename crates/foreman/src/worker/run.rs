@@ -921,6 +921,10 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                     "連不上 Claude 的伺服器，{OUTAGE_MIN} 分鐘後自己接著做"
                 ));
             }
+            // 上一支 AI 已經沒了，它的小幫手也是：睡之前就記，結束的時間才不會多算這段等待（`resume` 裡再叫一次不會多記）。
+            if let Some(g) = ends.guard {
+                lock(&g.state).helpers.next_round(now_ms());
+            }
             thread::sleep(outage_wait);
             // 起 AI 之前就換掉：起好之後才換會蓋掉 AI 剛說的話。
             {

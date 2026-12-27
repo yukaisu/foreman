@@ -70,6 +70,8 @@ pub enum Line {
         /// 用了幾次工具、花了幾毫秒。
         tools: Option<u64>,
         ms: Option<u64>,
+        /// 主 AI 拿不拿得到它的回報；沒寫或不認得的字是空的。
+        reported: Option<bool>,
     },
     /// 主 AI 收到工具結果（一行可能有好幾個）；小幫手收到的不算。
     ToolDone(Vec<ToolBack>),

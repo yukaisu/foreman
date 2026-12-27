@@ -53,6 +53,9 @@ pub struct HelperEnd {
     pub tools: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ms: Option<u64>,
+    /// 主 AI 拿不拿得到它的回報（`false` 是做完了但沒交回去）；不知道是空的，舊的紀錄也是。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +177,7 @@ impl Helpers {
                 status,
                 tools,
                 ms,
+                reported,
             } => {
                 if let Some(i) = self.find(id)
                     && self.list[i].1.state != State::Ended(EndFrom::Line)
@@ -183,6 +187,7 @@ impl Helpers {
                         status: status.clone(),
                         tools: *tools,
                         ms: *ms,
+                        reported: *reported,
                     };
                     self.end(i, at, end);
                 }
@@ -213,6 +218,7 @@ impl Helpers {
                 status: back.status.clone().or(failed),
                 tools: None,
                 ms: None,
+                reported: None,
             };
             self.end(i, at, end);
         } else if state == State::Waiting {
@@ -231,6 +237,7 @@ impl Helpers {
                     status: None,
                     tools: None,
                     ms: None,
+                    reported: None,
                 };
                 self.end(i, at, end);
             }
