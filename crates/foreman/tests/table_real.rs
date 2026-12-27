@@ -1129,3 +1129,41 @@ fn every_real_table_wakes_the_way_out_test() {
         "scripts/long-tests.mjs 的 always_a_way_out 那一列少了：{missing:?}"
     );
 }
+
+/// 審計畫的題目要 AI 答「開工前要不要先給使用者看」：沒有的話 AI 一件都標不上，也沒有別的測試會紅。
+/// 哪四種該標，跟 `foreman job hold-plan` 的說明（編輯器裡的 AI 看的那份）一字不差；第四種指到的那段標題用程式的常數組。
+#[test]
+fn plan_review_asks_whether_the_user_should_read_the_plan_first() {
+    let t = table();
+    let Body::Ai { prompt, .. } = &t.steps[at(&t, "plan-review")].body else {
+        panic!("審計畫不是 AI 格子");
+    };
+    let (_, text) = (prompts(&t).into_iter())
+        .find(|(p, _)| p == prompt)
+        .unwrap();
+    let ask = text
+        .split("（放進 `summary` 的 `look_first`）")
+        .nth(1)
+        .and_then(|t| t.split("\n- ").next())
+        .expect("審計畫那份沒有「要不要先給使用者看」那段");
+    let title = foreman::worker::parts::ONLY_YOU_TITLE.trim_start_matches("## ");
+    for want in [
+        "「過」或「不過」都要填".to_string(),
+        format!("剛好寫「{LOOK_FIRST_NO}」兩個字"),
+        "不是合併".to_string(),
+        format!("題目有「{title}」那段才有"),
+    ] {
+        assert!(ask.contains(&want), "沒寫「{want}」：{ask}");
+    }
+    let usage: String = (foreman::cli::USAGE.lines()).map(str::trim).collect();
+    let help = usage
+        .split("只有四種該標：")
+        .nth(1)
+        .and_then(|t| t.split("foreman job").next())
+        .expect("hold-plan 的說明沒寫哪四種該標");
+    let kinds: Vec<&str> = (ask.lines())
+        .filter_map(|l| l.strip_prefix("  - "))
+        .map(|l| l.split('（').next().unwrap())
+        .collect();
+    assert_eq!(kinds.join("、"), help);
+}

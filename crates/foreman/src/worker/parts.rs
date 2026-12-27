@@ -114,6 +114,7 @@ pub fn push(text: &mut String, order: &Order) {
                 text.push_str(&format!("\n\n## {title}\n{body}"));
             }
         }
+        push_only_you(text, &b.only_you);
     }
     push_helpers(text, order.helpers);
     if order.may_ask {
@@ -136,6 +137,22 @@ pub fn push(text: &mut String, order: &Order) {
         text.push_str(EXPLAIN_ASK);
     }
     push_gives(text, order);
+}
+
+/// 「一定要使用者本人按〔合併〕的檔」那段的標題；審計畫的題目指到它，改字要一起改。
+pub const ONLY_YOU_TITLE: &str = "## 一定要使用者本人按〔合併〕的檔";
+
+/// 審計畫的 AI 答「要不要先給使用者看」的第四種靠它認；沒登記的不印。
+fn push_only_you(text: &mut String, files: &[String]) {
+    if files.is_empty() {
+        return;
+    }
+    text.push_str(&format!(
+        "\n\n{ONLY_YOU_TITLE}\n這個專案登記的（`/` 結尾是整個資料夾，`*` 是一段裡的任何字）：\n"
+    ));
+    for f in files {
+        text.push_str(&format!("- {f}\n"));
+    }
 }
 
 /// 你說過、還沒送到的話（失敗後打一句帶著重做、停著時存的、上一次輸入關了才到的）。

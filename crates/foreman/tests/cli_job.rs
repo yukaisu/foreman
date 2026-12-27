@@ -2723,3 +2723,158 @@ fn show_puts_helpers_into_the_history() {
 ";
     assert_eq!(whole_history(&p), before);
 }
+
+/// `job hold-plan` 從指令走一遍：沒寫原因、兩個都給、舊版本號不收；編輯器裡的 AI 標得上、拿不掉，工作裡的 AI 兩樣都不收；
+/// `job show` 印誰標的、為什麼，風險改高的不再接當初標低的理由；使用者本人拿得掉。
+#[test]
+fn hold_plan_marks_shows_and_only_the_user_takes_it_off() {
+    let p = site("hold-plan");
+    std::fs::write(p.dir.join("a.md"), "寫計畫").unwrap();
+    let table = p.dir.join("planned.toml");
+    let text = PLANNED.replace(
+        "title = \"核准計畫\"\n",
+        "title = \"核准計畫\"\nask = \"approve_plan\"\n",
+    );
+    std::fs::write(&table, text).unwrap();
+    let mut new = vec!["job", "new", table.to_str().unwrap(), "--project", "demo"];
+    new.extend(["--title", "匯出待辦", "--given", "risk=low"]);
+    new.extend(["--risk-why", "只加一個新指令"]);
+    let o = p.run(&new);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let version = || {
+        readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap())
+            .row
+            .version
+    };
+    let seen = version().to_string();
+    let base = ["job", "hold-plan", "1", "--seen", &seen];
+    let with = |more: &[&'static str]| [&base[..], more].concat();
+    for (who, args, code, says) in [
+        ("person", with(&[]), 2, "給一個就好"),
+        ("person", with(&["--why", "先看", "--off"]), 2, "給一個就好"),
+        ("person", with(&["--why", " "]), 2, "--why 不能是空的"),
+        ("person", with(&["--off"]), 1, "它沒有標"),
+        ("job", with(&["--why", "先看"]), 2, "工作裡的 AI 下的指令"),
+    ] {
+        let o = p.run_by(who, &args);
+        assert_eq!(o.code, Some(code), "{who} {args:?}：{}{}", o.out, o.err);
+        let all = format!("{}{}", o.out, o.err);
+        assert!(all.contains(says), "{who} {args:?}：{all}");
+        assert_eq!(version().to_string(), seen, "{who} {args:?} 不收卻寫了");
+    }
+
+    let o = p.run_by("editor", &with(&["--why", "會用到正式帳號"]));
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let marked = version();
+    assert_eq!(
+        o.first(),
+        format!("標好了：工作 1「匯出待辦」的計畫要使用者本人看過才開始做（第 {marked} 版）")
+    );
+    let show = p.run(&["job", "show", "1"]).out;
+    for want in [
+        "要使用者本人看計畫：編輯器裡的 AI 標了：會用到正式帳號\n",
+        "風險：標了要使用者本人看，改成高\n",
+    ] {
+        assert!(show.contains(want), "少了「{want}」：{show}");
+    }
+    assert!(!show.contains("只加一個新指令"), "{show}");
+
+    let seen = marked.to_string();
+    let off = ["job", "hold-plan", "1", "--off", "--seen", &seen];
+    for who in ["editor", "job"] {
+        let o = p.run_by(who, &off);
+        assert_eq!(o.code, Some(2), "{who}：{}{}", o.out, o.err);
+        assert!(o.first_err().starts_with("不收："), "{who}：{}", o.err);
+        assert_eq!(version(), marked, "{who} 拿不掉卻寫了");
+    }
+    let o = p.run_by("person", &off);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(
+        o.first().starts_with("拿掉了：工作 1「匯出待辦」"),
+        "{}",
+        o.out
+    );
+    assert!(
+        o.first().contains("；風險還是高，計畫照舊停下等使用者核准"),
+        "{}",
+        o.out
+    );
+    let show = p.run(&["job", "show", "1"]).out;
+    assert!(!show.contains("要使用者本人看計畫："), "{show}");
+    let left = "風險：標過要使用者本人看而改成高，標記拿掉了，風險沒有改回低\n";
+    assert!(show.contains(left), "{show}");
+}
+
+/// 計畫已經過了才標：指令與 `job show` 都講明正在做的不受影響、退回重寫才停。
+#[test]
+fn hold_plan_after_the_plan_passed_says_so() {
+    use foreman::store::Act;
+    let p = site("hold-plan-late");
+    std::fs::write(p.dir.join("a.md"), "寫計畫").unwrap();
+    let table = p.dir.join("planned.toml");
+    let text = PLANNED.replace(
+        "title = \"核准計畫\"\n",
+        "title = \"核准計畫\"\nask = \"approve_plan\"\n",
+    ) + "\n[[step]]\nid = \"code\"\nkind = \"ai\"\nprompt = \"a.md\"\n";
+    std::fs::write(&table, text).unwrap();
+    let mut new = vec!["job", "new", table.to_str().unwrap(), "--project", "demo"];
+    new.extend(["--title", "匯出待辦", "--given", "risk=low", "--now"]);
+    new.extend(["--risk-why", "只加一個新指令"]);
+    let o = p.run(&new);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let row = || readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap()).row;
+    let run = row().job.status.run().unwrap();
+    with_writer(&p.db, |h| {
+        let done = store_common::passed(run, None);
+        h.apply(Act::new(1, done, foreman::store::Actor::Program))
+            .unwrap();
+    });
+    let seen = row().version.to_string();
+    let o = p.run(&["job", "hold-plan", "1", "--seen", &seen, "--why", "先看"]);
+    let late = "這份計畫已經過了，正在做的不受影響；退回重寫時才會停下給使用者看";
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(o.first().contains(late), "{}", o.out);
+    let show = p.run(&["job", "show", "1"]).out;
+    assert!(show.contains(late), "{show}");
+    let seen = row().version.to_string();
+    let o = p.run(&["job", "hold-plan", "1", "--seen", &seen, "--off"]);
+    assert!(!o.first().contains("照舊停下"), "{}", o.out);
+}
+
+/// 拿掉標記之後，勾著〔計畫審過就直接做〕的計畫審過就會往下做，不能說「照舊停下」；沒勾的才說。
+#[test]
+fn taking_the_mark_off_with_the_plan_ticked_does_not_promise_a_stop() {
+    let text = PLANNED
+        .replace(
+            "title = \"核准計畫\"\n",
+            "title = \"核准計畫\"\nask = \"approve_plan\"\n",
+        )
+        .replace(
+            "[[step]]\nid = \"approve-plan\"",
+            "[[step]]\nid = \"review\"\nkind = \"ai\"\nprompt = \"a.md\"\ngives = [\"review\"]\n\n[[step]]\nid = \"approve-plan\"",
+        );
+    for tick in [true, false] {
+        let p = site(&format!("hold-off-tick-{tick}"));
+        std::fs::write(p.dir.join("a.md"), "寫計畫").unwrap();
+        let table = p.dir.join("planned.toml");
+        std::fs::write(&table, &text).unwrap();
+        let mut new = vec!["job", "new", table.to_str().unwrap(), "--project", "demo"];
+        new.extend(["--title", "匯出待辦", "--given", "risk=high", "--now"]);
+        let o = p.run(&new);
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+        if tick {
+            let sql = "INSERT INTO grants VALUES (1, 'plan', 1, NULL, 'web', 1)";
+            let db = rusqlite::Connection::open(&p.db).unwrap();
+            db.execute(sql, []).unwrap();
+        }
+        for more in [&["--why", "先看"][..], &["--off"]] {
+            let row = readable(Reader::open(&p.db).unwrap().job(1).unwrap().unwrap()).row;
+            let seen = row.version.to_string();
+            let o = p.run(&[&["job", "hold-plan", "1", "--seen", &seen], more].concat());
+            assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+            if more == ["--off"] {
+                assert_eq!(o.first().contains("照舊停下"), !tick, "{}", o.out);
+            }
+        }
+    }
+}

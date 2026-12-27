@@ -605,6 +605,8 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
                     | Note::ChildDetached { .. }
                     | Note::WaitsChanged { .. }
                     | Note::ChildWaitsChanged { .. }
+                    | Note::PlanLookSet { .. }
+                    | Note::PlanLookCleared { .. }
                     | Note::QuestionAnswered { .. }
             )
         }) {

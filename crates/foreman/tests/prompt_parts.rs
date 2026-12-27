@@ -15,7 +15,7 @@ mod worker_common;
 use foreman::engine::Dispatch;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, Brief, JobId, NewJob, ProcId, RiskAct, Words};
+use foreman::store::{Actor, Brief, JobId, LookAct, NewJob, ProcId, RiskAct, Words};
 use foreman::worker::message::{read_order, run_dir};
 use foreman::worker::run::prompt_text;
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
@@ -126,7 +126,15 @@ fn rig(name: &str) -> Rig {
 
 impl Rig {
     fn open(&self, table: &str, risk: &str, brief: Brief) -> JobId {
-        let read = |rel: &str| Ok(format!("（{rel} 的內容）"));
+        // 檔名有 `asks` 的題目問過「要不要先給使用者看」。
+        let read = |rel: &str| {
+            let ask = if rel.contains("asks") {
+                "交 `look_first`。"
+            } else {
+                ""
+            };
+            Ok(format!("（{rel} 的內容）{ask}"))
+        };
         let (snapshot, _) = freeze(table, &read).unwrap();
         let job = NewJob {
             snapshot,
@@ -1167,5 +1175,218 @@ fn both_handoffs_ask_for_what_was_not_tried() {
         let line = text.lines().find(|l| l.contains("（`delivered`）"));
         let line = line.unwrap_or_else(|| panic!("{file} 沒有要 `delivered`"));
         assert!(line.contains("還沒試過"), "{file}：{line}");
+    }
+}
+
+/// 有審計畫的表。`prompt` 的檔名有 `asks` 就是題目問過「要不要先給使用者看」。
+fn reviewed(prompt: &str) -> String {
+    let review = format!(
+        "[[step]]\nid = \"review\"\nkind = \"ai\"\nprompt = \"{prompt}\"\ngives = [\"review\"]\n[[step]]\nid = \"count\""
+    );
+    TABLE.replace("[[step]]\nid = \"count\"", &review).replace(
+        "title = \"核准計畫\"\n",
+        "title = \"核准計畫\"\nask = \"approve_plan\"\n",
+    )
+}
+
+/// 計畫停不停照實寫：標了要使用者本人看的，開著哪種授權都寫會停；勾了〔計畫審過就直接做〕寫不會停；
+/// 不停的，審計畫的 AI 會被問要不要先給使用者看時，補一句例外（舊題目沒問的不補）。
+/// 標上時一起改高的，不接當初標低的理由。
+#[test]
+fn the_risk_line_knows_about_marks_and_the_plan_tick() {
+    let stops = "計畫寫好後會停在「核准計畫」給使用者看。\n";
+    let marked = "這份計畫標了要使用者本人看：寫好、審過後一定會停在「核准計畫」給使用者看。\n";
+    let tick = "使用者勾了〔計畫審過就直接做〕：計畫審過就往下做，不會停在「核准計畫」給使用者看";
+    let all_the_way = "使用者開了〔做到好〕：計畫審過就往下做，不會停在「核准計畫」給使用者看";
+    let skips = "這件會跳過「核准計畫」";
+    let unless = "例外：審計畫的 AI 說要先給使用者看時，會先停下。\n";
+    let raised = "風險：標了要使用者本人看，改成高\n";
+    let plain = "風險為什麼這樣標：只加一個指令\n";
+    // （名字, 開工作時的風險, 開著的授權, 標了沒, 題目, 停不停那句, 有沒有例外, 理由那句）
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        &'a [&'a str],
+        bool,
+        &'a str,
+        &'a str,
+        bool,
+        &'a str,
+    );
+    let asks = "asks.md";
+    let cases: [Case; 9] = [
+        ("high", "high", &[], false, asks, stops, false, plain),
+        (
+            "high-plan",
+            "high",
+            &["plan"],
+            false,
+            asks,
+            tick,
+            true,
+            plain,
+        ),
+        (
+            "high-plan-old",
+            "high",
+            &["plan"],
+            false,
+            "r.md",
+            tick,
+            false,
+            plain,
+        ),
+        (
+            "high-both",
+            "high",
+            &["plan", "through"],
+            false,
+            asks,
+            all_the_way,
+            true,
+            plain,
+        ),
+        ("low", "low", &[], false, asks, skips, true, plain),
+        ("low-old", "low", &[], false, "r.md", skips, false, plain),
+        ("marked-low", "low", &[], true, asks, marked, false, raised),
+        (
+            "marked-both",
+            "low",
+            &["plan", "through"],
+            true,
+            asks,
+            marked,
+            false,
+            raised,
+        ),
+        (
+            "marked-high",
+            "high",
+            &["plan"],
+            true,
+            asks,
+            marked,
+            false,
+            plain,
+        ),
+    ];
+    for (name, given, grants, mark, prompt, stop, but, why) in cases {
+        let mut r = rig(&format!("marks-{name}"));
+        let job = r.open(&reviewed(prompt), given, brief("匯出", "", "只加一個指令"));
+        for what in grants {
+            let sql = "INSERT INTO grants VALUES (?1, ?2, 1, NULL, 'web', 1)";
+            let db = rusqlite::Connection::open(&r.db).unwrap();
+            db.execute(sql, rusqlite::params![job, what]).unwrap();
+        }
+        if mark {
+            let seen = r.row(job).version;
+            r.h.look(LookAct {
+                job,
+                on: true,
+                why: Words::new("會刪資料"),
+                actor: Actor::Cli { seen },
+                editor: true,
+            })
+            .unwrap();
+        }
+        let text = r.prompt(job);
+        for other in [marked, tick, all_the_way, skips, raised, plain] {
+            let want = other == stop || other == why;
+            assert_eq!(text.contains(other), want, "{name}「{other}」：{text}");
+        }
+        assert!(text.contains(stop), "{name} 少了「{stop}」：{text}");
+        assert_eq!(text.contains(unless), but, "{name}：{text}");
+    }
+}
+
+/// 表裡沒有審計畫的格子：勾了〔計畫審過就直接做〕也過不了核准計畫，不能寫「不會停」。
+#[test]
+fn the_plan_tick_means_nothing_without_a_plan_review() {
+    let mut r = rig("tick-no-review");
+    let job = r.open(TABLE, "high", Brief::default());
+    let sql = "INSERT INTO grants VALUES (?1, 'plan', 1, NULL, 'web', 1)";
+    let db = rusqlite::Connection::open(&r.db).unwrap();
+    db.execute(sql, [job]).unwrap();
+    has(
+        &r.prompt(job),
+        &["計畫寫好後會停在「核准計畫」給使用者看。\n"],
+    );
+}
+
+/// 專案登記的「一定要使用者本人按〔合併〕的檔」只印給審計畫、題目問過要不要先看的那格；同一個 repo 的登記合起來算，沒登記的不印。
+#[test]
+fn the_plan_reviewer_sees_which_files_need_the_user_to_merge() {
+    use foreman::store::{By, Project};
+    use foreman::worker::parts::ONLY_YOU_TITLE;
+    let project = |name: &str, files: Option<&[&str]>| Project {
+        name: name.to_string(),
+        path: "/work/demo".to_string(),
+        remote: None,
+        branch: "main".to_string(),
+        checks: None,
+        pick: None,
+        ui_paths: None,
+        lessons: None,
+        pr_title: None,
+        keep_running: None,
+        only_you: files.map(|f| f.iter().map(|s| (*s).to_string()).collect()),
+    };
+    for (name, prompt, files, shown) in [
+        ("listed", "asks.md", Some(&["hooks/", "bin/wf*"][..]), true),
+        ("old-prompt", "r.md", Some(&["hooks/"][..]), false),
+        ("none", "asks.md", None, false),
+    ] {
+        let mut r = rig(&format!("only-you-{name}"));
+        let job = r.open(&reviewed(prompt), "high", Brief::default());
+        let mine = r.row(job).project;
+        r.h.set_project(project(&mine, files), By::Cli).unwrap();
+        r.h.set_project(project("again", files.map(|_| &["ci/"][..])), By::Cli)
+            .unwrap();
+        assert!(!r.prompt(job).contains(ONLY_YOU_TITLE), "{name}：方向那格");
+        r.pass(job);
+        let run = r.status(job).run().unwrap();
+        let seen = r.row(job).version;
+        send(&r.h, job, Event::Approve { run }, Actor::Web { seen }).unwrap();
+        assert!(
+            !r.prompt(job).contains(ONLY_YOU_TITLE),
+            "{name}：寫計畫那格"
+        );
+        r.pass(job);
+        let text = r.prompt(job);
+        assert_eq!(text.contains(ONLY_YOU_TITLE), shown, "{name}：{text}");
+        if shown {
+            has(&text, &["\n- ci/\n- hooks/\n- bin/wf*\n"]);
+        }
+    }
+}
+
+/// 標了的，核准計畫的條件不成立、或要看之後的資料，題目都寫一定會停。
+#[test]
+fn a_marked_plan_is_said_to_stop_whatever_the_gate_looks_at() {
+    let by = |cond: &str| {
+        reviewed("asks.md").replace("fact = \"risk\", op = \"ne\", value = \"low\"", cond)
+    };
+    for (name, table) in [
+        (
+            "skips",
+            by("fact = \"risk\", op = \"eq\", value = \"none\""),
+        ),
+        ("later", by("fact = \"lines\", op = \"gt\", value = 50")),
+    ] {
+        let mut r = rig(&format!("marked-{name}"));
+        let job = r.open(&table, "high", brief("匯出", "", "改字而已"));
+        let seen = r.row(job).version;
+        r.h.look(LookAct {
+            job,
+            on: true,
+            why: Words::new("會刪資料"),
+            actor: Actor::Cli { seen },
+            editor: false,
+        })
+        .unwrap();
+        has(
+            &r.prompt(job),
+            &["審過後一定會停在「核准計畫」給使用者看。\n"],
+        );
     }
 }

@@ -38,6 +38,7 @@ fn job(status: Status) -> Job {
         criteria: Default::default(),
         conflicts: BTreeMap::new(),
         looked: String::new(),
+        plan_held: false,
     }
 }
 
@@ -194,6 +195,7 @@ fn a_job_with_every_field_filled() {
         criteria: Default::default(),
         conflicts: BTreeMap::from([(2, 1)]),
         looked: "ab".to_string(),
+        plan_held: false,
     };
     let want = concat!(
         r#"{"status":{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"gate"}},"#,
@@ -600,6 +602,18 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"risk_set","from":"low","to":"high"}"#,
         ),
         (
+            Note::PlanLookSet {
+                who: "review".into(),
+                why: Some("會刪資料".into()),
+                risk_from: Some("low".into()),
+            },
+            r#"{"kind":"plan_look_set","who":"review","why":"會刪資料","risk_from":"low"}"#,
+        ),
+        (
+            Note::PlanLookCleared { risk_to: None },
+            r#"{"kind":"plan_look_cleared"}"#,
+        ),
+        (
             Note::Granted {
                 what: "merge".into(),
                 on: true,
@@ -763,6 +777,8 @@ fn note_index(note: &Note) -> usize {
         Note::ChildDetached { .. } => 41,
         Note::WaitsChanged { .. } => 42,
         Note::ChildWaitsChanged { .. } => 43,
+        Note::PlanLookSet { .. } => 44,
+        Note::PlanLookCleared { .. } => 45,
     }
 }
 
@@ -816,7 +832,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 44, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 46, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

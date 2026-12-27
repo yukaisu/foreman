@@ -19,8 +19,8 @@ use super::wire::{self, Ask, AskWaiting, LIMIT, NewAsk, Reply, Request, Waiting}
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, By, DropTrial, Dropped, EditAct, JobId,
-    MoveAct, NewJob, PickAct, Project, Publish, Published, RearrangeAct, SettleAct, Settled,
-    StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
+    LookAct, MoveAct, NewJob, PickAct, Project, Publish, Published, RearrangeAct, SettleAct,
+    Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
 };
 use crate::web::pair::PairCode;
 use crate::who::{self, Kind};
@@ -283,6 +283,26 @@ impl Door {
         match self {
             Door::Own(w) => w.handle().rearrange(act),
             Door::Daemon { .. } => self.ask(Some(act.job), ask),
+        }
+    }
+
+    /// 標上、拿掉「計畫要使用者本人看」。走通道時一律記成指令。
+    pub fn look(&self, mut act: LookAct) -> Result<Applied, StoreError> {
+        let seen = act.actor.seen();
+        let job = act.job;
+        let ask = Ask::HoldPlan {
+            job,
+            on: act.on,
+            why: act.why.clone(),
+            seen: seen.unwrap_or_default(),
+        };
+        act.editor = self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().look(act),
+            Door::Daemon { .. } => {
+                human(seen)?;
+                self.ask(Some(job), ask)
+            }
         }
     }
 

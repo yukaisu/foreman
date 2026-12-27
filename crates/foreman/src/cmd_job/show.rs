@@ -118,15 +118,29 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     if let Some(n) = row.issue {
         say(&format!("工作單：#{n}（合併後自動關）"));
     }
+    let mark = match reader.plan_mark(job) {
+        Ok(mark) => mark,
+        Err(e) => return report(ctx, &e),
+    };
     if let Some(why) = &row.risk_why {
-        let head = match risk::origin(&history, &row.job) {
+        match risk::origin(&history, &row.job) {
             Origin {
                 first: Some(first),
                 by_you: true,
-            } => risk::why_at_first(first),
-            _ => "風險的理由：",
-        };
-        say(&format!("{head}{why}"));
+            } => say(&format!("{}{why}", risk::why_at_first(first))),
+            o if risk::raised_by_mark(&o, &row.job) => {
+                say(&format!("風險：{}", risk::raised_text(mark.is_some())));
+            }
+            _ => say(&format!("風險的理由：{why}")),
+        }
+    }
+    if let Some(mark) = &mark {
+        say(&text::plan_mark(mark));
+        match reader.plan_look(&read) {
+            Ok(Some(look)) if look.late => say(text::PLAN_LATE),
+            Ok(_) => {}
+            Err(e) => return report(ctx, &e),
+        }
     }
     match reader.not_alone(job) {
         Ok(Some(why)) => say(&format!("AI 看過，說不該自己做：{}", text::plain(&why))),

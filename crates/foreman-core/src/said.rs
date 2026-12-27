@@ -76,8 +76,9 @@ pub const LINE_NAMES: &[&str] = &[
 
 /// 審程式的 AI 答「合併前要不要先給使用者看」的那句短句（`lines.name`），與「不用」的寫法。
 /// 〔做到好〕開著時，每一輪審程式都要剛好答這兩個字才自己合（`foreman` 的 `store/grant.rs`）。
-/// 不放進 `LINES_FOR`：放了，審計畫那格也要交，漏答還會請 AI 補一次，補問容易得到順手的「不用」；漏答就停在合併。
-/// 收結果時交 `review` 的格子一律留下這句（`foreman` 的 `worker/watch.rs`）。
+/// 審計畫的 AI 答「開工前要不要先給使用者看這份計畫」也交這一句：答的不是剛好這兩個字、或漏答，計畫就標成要使用者本人看（`store/look.rs`）。
+/// 不放進 `LINES_FOR`：漏答還會請 AI 補一次，補問容易得到順手的「不用」；漏答就停下給使用者看。
+/// 收結果時交 `review`、題目有問的格子才留下這句（`foreman` 的 `worker/watch.rs`）。
 pub const LOOK_FIRST: &str = "look_first";
 pub const LOOK_FIRST_NO: &str = "不用";
 

@@ -2,6 +2,7 @@
 //!
 //! 兩個地方問同一份：寫入那一筆交易（`apply.rs` 的 `set_risk`，從哪個入口送都擋）與網頁組按鈕時
 //! 〔計畫寫好先停下給我看〕（B76）列不列、能不能按（`web/press/table.rs`）。
+//! 標上「計畫要使用者本人看」一起改高的走 `look.rs`，不問這裡的 `risk_may`。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 改成低等於跳過你核准計畫那一步，所以只收網頁送的（要配對過，AI 拿不到配對碼）：按之前畫面寫明後果與當初標高的理由。
@@ -11,6 +12,7 @@
 //!   改了沒用的（表本來就會停、條件不看風險）一律不收，畫面也就不出現勾選。
 //! - 改高收人送的（網頁、指令）；程式送的一律不收。
 
+use super::apply::look::YOU;
 use super::{By, HistoryRow};
 use foreman_core::decide::{Job, Note, Refusal, Status, Why};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
@@ -40,10 +42,33 @@ pub struct Origin {
     pub by_you: bool,
 }
 
+/// 風險跟開工作時標的不同、卻不是使用者改的：標了要使用者本人看，一起改高的。
+/// 當初標低的理由不能接在「高」後面，改寫 `raised_text` 那句。
+pub fn raised_text(marked: bool) -> &'static str {
+    if marked {
+        "標了要使用者本人看，改成高"
+    } else {
+        "標過要使用者本人看而改成高，標記拿掉了，風險沒有改回低"
+    }
+}
+
+pub fn raised_by_mark(origin: &Origin, job: &Job) -> bool {
+    !origin.by_you && origin.first.is_some() && value(job) != origin.first
+}
+
 /// 從整份歷史（舊的在前）與現在的值算。
 pub fn origin(history: &[HistoryRow], job: &Job) -> Origin {
+    let person = |h: &HistoryRow| By::parse(&h.actor).is_some_and(|b| b != By::Program);
     let mut sets = history.iter().filter_map(|h| match &h.note {
-        Note::RiskSet { from, .. } => Some((h.actor.as_str(), from.as_str())),
+        Note::RiskSet { from, .. } => Some((person(h), from.as_str())),
+        // 標上「計畫要使用者本人看」時一起改高的：AI 標的不算使用者改的。
+        Note::PlanLookSet {
+            who,
+            risk_from: Some(from),
+            ..
+        } => Some((who == YOU, from.as_str())),
+        // 只有使用者拿得掉。
+        Note::PlanLookCleared { risk_to: Some(_) } => Some((true, HIGH)),
         _ => None,
     });
     let first = sets.next();
@@ -54,7 +79,7 @@ pub fn origin(history: &[HistoryRow], job: &Job) -> Origin {
             Some(HIGH) => Some(HIGH),
             _ => None,
         },
-        by_you: last.is_some_and(|(actor, _)| By::parse(actor).is_some_and(|b| b != By::Program)),
+        by_you: last.is_some_and(|(by_you, _)| by_you),
     }
 }
 

@@ -23,10 +23,10 @@ use foreman::engine::{Dispatch, Engine, Hand};
 use foreman::store::read::Reader;
 use foreman::store::writer::{DiskHooks, Handle, Writer};
 use foreman::store::{
-    Act, Actor, Applied, By, Changed, CheckResult, Edit, EditAct, ItemRow, ItemVerdict, JobId,
-    JobRow, KeepAct, Millis, Move, MoveAct, NewItem, NewJob, NoUpgrade, Opening, PickAct, Publish,
-    PublishOutcome, Published, Read, ReportRow, Shelf, Skipped, StoreError, SwitchAct, SwitchHow,
-    UndoAct, UpgradeOpening, UpgradeWrite, Words,
+    Act, Actor, Applied, Brief, By, Changed, CheckResult, Edit, EditAct, ItemRow, ItemVerdict,
+    JobId, JobRow, KeepAct, LookAct, Millis, Move, MoveAct, NewItem, NewJob, NoUpgrade, Opening,
+    PickAct, Publish, PublishOutcome, Published, Read, ReportRow, Shelf, Skipped, StoreError,
+    SwitchAct, SwitchHow, UndoAct, UpgradeOpening, UpgradeWrite, Words,
 };
 use foreman::worker::collect::base_dir;
 use foreman::worker::talks::talks_path;
@@ -3749,4 +3749,88 @@ fn the_report_ends_with_the_follow_up_until_it_is_done() {
     (ai.borrow_mut().answers).push_back(answer(vec![one(busy, "move_on", None)]));
     r.drive(&ai, Crash::armed(None), &|r| finished(r, up2));
     assert!(!r.show(up).contains(&line), "{}", r.show(up));
+}
+
+/// 改版換過去之後才標「計畫要使用者本人看」的，換回舊版時風險不跟著變回低：變回低會整關跳過，標了卻沒停。
+/// 拿掉 `undo_upgrade` 的 `keep_high` 會紅。
+#[test]
+fn undoing_an_upgrade_keeps_a_marked_plan_stopping() {
+    let table = |title: &str| {
+        format!(
+            r#"title = "要不要看計畫"
+name = "risky"
+format = 4
+
+[facts.risk]
+type = "string"
+given = true
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "{title}"
+
+[[step]]
+id = "draft"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["plan"]
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+reject_to = "draft"
+when = [{{ fact = "risk", op = "ne", value = "low" }}]
+
+[[step]]
+id = "final"
+kind = "gate"
+title = "最後確認"
+"#
+        )
+    };
+    let r = rig("undo-marked");
+    r.publish_snap(upgrade_snapshot(None), false);
+    r.publish(&table("先看"), false);
+    let open = |marked: bool| {
+        let id =
+            r.h.open_job(NewJob {
+                snapshot: snapshot_of(&table("先看"), "做一件事"),
+                given: BTreeMap::from([("risk".to_string(), Value::Str("low".to_string()))]),
+                opening: Opening::StartNow,
+                brief: Brief {
+                    risk_why: Words::new("改字而已"),
+                    ..Brief::default()
+                },
+                ..store_common::new_job("舊工作")
+            })
+            .unwrap();
+        (id, marked)
+    };
+    let jobs = [open(true), open(false)];
+    let (up, _) = opened(&r.publish(&table("先看（改）"), false));
+    judged_now(&r, up, &jobs.map(|(j, _)| v(j, "move_on", None)), false);
+    apply_now(&r, up);
+    for (job, marked) in jobs {
+        if marked {
+            r.h.look(LookAct {
+                job,
+                on: true,
+                why: Some(words("會刪資料")),
+                actor: Actor::Cli {
+                    seen: r.row(job).version,
+                },
+                editor: false,
+            })
+            .unwrap();
+        }
+        undo(&r, up, job).unwrap();
+        r.approve(job);
+        pass_ai(&r, job);
+        // 標了的停在核准計畫；沒標的照低風險跳過。
+        let want = if marked { 2 } else { 3 };
+        assert_eq!(step_of(&status(&r.db, job)), Some(want), "標了：{marked}");
+    }
 }

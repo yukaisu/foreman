@@ -4,7 +4,7 @@
 //! - 寫只走 `writer`：要寫的程式先在資料檔旁邊的鎖檔掛上記號，同一時間只有一支掛得上；
 //!   寫入由一條專門的執行緒一次做一件。整個 repo 只有 `writer.rs` 開「可寫」的連線，
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
-//!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）六個檔，後五個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
+//!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）七個檔，後六個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 
 mod apply;
@@ -26,6 +26,11 @@ pub mod writer;
 pub use apply::grant::{ThroughStop, through_stop};
 /// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
 pub use apply::leftovers::{SMALL_FIX, skip_kind};
+/// 「計畫要使用者本人看」的標記。
+pub use apply::look::{
+    EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, asks_to_look,
+    plan_passed, review_may_hold,
+};
 
 use crate::cmd_job::shell_word;
 use foreman_core::decide::{Effect, Event, Job, Note, Refusal, ResolvedIn};
@@ -277,6 +282,18 @@ pub struct RiskAct {
     pub job: JobId,
     pub raise: bool,
     pub actor: Actor,
+}
+
+/// 標上（`on`）或拿掉「這件的計畫要使用者本人看」。准不准、風險跟著怎麼改都在 `store/look.rs`，跟寫入同一筆交易。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LookAct {
+    pub job: JobId,
+    pub on: bool,
+    /// 為什麼要使用者本人看；只有網頁標的可以沒有。
+    pub why: Option<Words>,
+    pub actor: Actor,
+    /// 編輯器裡的 AI 下的（同 `Act::editor`）：標得上、拿不掉。
+    pub editor: bool,
 }
 
 /// 授權那幾格裡接上的三格（資料檔 `grants.what` 的字）。
@@ -2029,6 +2046,11 @@ pub enum StoreError {
         what: RearrangeWhat,
         why: String,
     },
+    /// 標不上、拿不掉「計畫要使用者本人看」（`job hold-plan`）。`why` 是原因。這次確定沒寫。
+    LookRefused {
+        job: JobId,
+        why: String,
+    },
     /// 專案登記過、還沒查過跑不跑得起來（或查過沒過）：不開會碰程式碼的工作。`why` 是現在怎樣，怎麼辦由印的一方接（`probe::next_steps`）。
     ProjectNotReady {
         project: String,
@@ -2209,6 +2231,9 @@ impl fmt::Display for StoreError {
                     write!(f, "工作 {job} 的先後不能這樣改：{why}；什麼都沒改")
                 }
             },
+            StoreError::LookRefused { job, why } => {
+                write!(f, "工作 {job} 不能這樣標：{why}；什麼都沒改")
+            }
             StoreError::MergeOnWeb { job, pr } => write!(
                 f,
                 "合併只在網頁收，請到新首頁打開工作 {job} 按〔合併〕（PR #{pr}）。\

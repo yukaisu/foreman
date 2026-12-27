@@ -33,12 +33,12 @@ use super::schema;
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
     BlockWrite, Brief, By, Changed, DigestOpened, DropTrial, Dropped, EditAct, EffectId, GrantAct,
-    HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, MarkAct,
-    Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PickAct,
-    Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RearrangeAct,
-    RiskAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct,
-    TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening,
-    UpgradeWrite, Words, apply, probe,
+    HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, LookAct,
+    MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened, Opening,
+    PickAct, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite,
+    RearrangeAct, RiskAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal,
+    TakeBackAct, TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone,
+    UpgradeOpening, UpgradeWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -109,6 +109,8 @@ enum Request {
     Edit(Box<EditAct>, SyncSender<Result<Applied, StoreError>>),
     /// 方向確認那一關改風險（規則在 `store/risk.rs`，寫入在 `apply.rs` 的 `set_risk`）。
     Risk(Box<RiskAct>, SyncSender<Result<Applied, StoreError>>),
+    /// 標上、拿掉「計畫要使用者本人看」（規則在 `look.rs`）。
+    Look(Box<LookAct>, SyncSender<Result<Applied, StoreError>>),
     /// 勾或取消勾授權（規則與照授權過關在 `grant.rs`）。
     Grant(Box<GrantAct>, SyncSender<Result<Applied, StoreError>>),
     /// 收掉一件剩下的事（規則在 `leftovers.rs`）。
@@ -453,6 +455,12 @@ impl Handle {
         self.ask(|reply| Request::Risk(Box::new(act), reply))
     }
 
+    /// 標上、拿掉「這件的計畫要使用者本人看」。人按的帶他看到的版本號，對不上回 `Stale`；不收的，指令回 `LookRefused`、
+    /// 網頁與程式回 `Refused(NotNow)`。被拒絕時什麼都沒寫、不發通知。
+    pub fn look(&self, act: LookAct) -> Result<Applied, StoreError> {
+        self.ask(|reply| Request::Look(Box::new(act), reply))
+    }
+
     /// 勾或取消勾一格授權；停在那格授權管的關卡、照勾過得了的，同一筆過關。不收回 `Refused`，比對值對不上回 `Stale`；
     /// 被拒絕時什麼都沒寫、不發通知。
     pub fn grant(&self, act: GrantAct) -> Result<Applied, StoreError> {
@@ -754,6 +762,10 @@ fn serve(
             }
             Request::Risk(act, reply) => {
                 let result = apply::set_risk(&mut conn, clock(), &act);
+                out.answer(reply, result, job_of(act.job));
+            }
+            Request::Look(act, reply) => {
+                let result = apply::look::write_look(&mut conn, clock(), &act);
                 out.answer(reply, result, job_of(act.job));
             }
             Request::Grant(act, reply) => {
@@ -1195,6 +1207,7 @@ impl Request {
             Request::Move(a, _) => a.actor.by(),
             Request::Edit(a, _) => a.actor.by(),
             Request::Risk(a, _) => a.actor.by(),
+            Request::Look(a, _) => a.actor.by(),
             Request::Grant(a, _) => a.actor.by(),
             Request::Settle(a, _) => a.by,
             Request::TakeBack(a, _) => a.by,
@@ -1261,6 +1274,7 @@ impl Request {
             | Request::Move(..)
             | Request::Edit(..)
             | Request::Risk(..)
+            | Request::Look(..)
             | Request::Grant(..)
             | Request::Settle(..)
             | Request::OpenDigest(..)

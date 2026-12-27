@@ -628,6 +628,7 @@ fn convert(job: &Job, new: &Table, map: &BTreeMap<usize, usize>, how: &How, edge
         criteria: job.criteria.clone(),
         conflicts: keys(&job.conflicts),
         looked: job.looked.clone(),
+        plan_held: job.plan_held,
     };
     if let How::MoveBack { to, why } = how
         && let Some(t) = index_of(new, to)

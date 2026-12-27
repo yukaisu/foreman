@@ -106,6 +106,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::SwitchBack { db, .. }
         | Cmd::Detach { db, .. }
         | Cmd::Wait { db, .. }
+        | Cmd::HoldPlan { db, .. }
         | Cmd::Settle { db, .. }
         | Cmd::TakeBack { db, .. }
         | Cmd::Block { db, .. }
@@ -168,6 +169,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             why,
             ..
         } => act::wait(&ctx, job, seen, Rearrange::Wait { after, not_after }, why),
+        Cmd::HoldPlan { job, seen, why, .. } => act::hold_plan(&ctx, job, seen, why),
         Cmd::Settle {
             item, how, said, ..
         } => leftover::settle(&ctx, item, how, said),
@@ -276,6 +278,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::NoRiskWhy { .. }
         | StoreError::BadUnder { .. }
         | StoreError::RearrangeRefused { .. }
+        | StoreError::LookRefused { .. }
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
         | StoreError::CiOnWeb { .. }

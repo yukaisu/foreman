@@ -63,6 +63,12 @@ pub const USAGE: &str = "用法：
   foreman job wait <編號> --seen <版本號> [--after <編號>]… [--not-after <編號>]… --why <原因>
                                       還沒開始的改要等誰：--after 多等哪件、--not-after 不等哪件，至少給一個，
                                       都可以給好幾次；排成互相等的不收
+  foreman job hold-plan <編號> --seen <版本號> --why <原因>
+                                      這件的計畫一定停下等使用者本人看過：〔計畫審過就直接做〕〔做到好〕都過不了，
+                                      風險低的一起改成高。只有四種該標：計畫有拿不準又會整段重做的取捨、
+                                      超出目標或碰到說過不做的、會動到退不掉的東西、要改專案登記成一定要本人按合併的檔
+  foreman job hold-plan <編號> --seen <版本號> --off
+                                      拿掉；只有使用者本人能拿掉
   foreman job show <編號>             看工作放在哪、停在哪、每一步的經過、AI 被擋下過什麼
   foreman job criteria <編號> [--set <檔> --why <理由> --seen <版本號>]
                                       看完成條件現在第幾版與每一版的全文；帶 --set 附理由改成檔裡那份

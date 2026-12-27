@@ -66,6 +66,8 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Judged { .. } => "judged",
         Note::QuotaHit { .. } => "quota_hit",
         Note::RiskSet { .. } => "risk_set",
+        Note::PlanLookSet { .. } => "plan_look_set",
+        Note::PlanLookCleared { .. } => "plan_look_cleared",
         Note::Granted { .. } => "granted",
         Note::GrantPassed { .. } => "grant_passed",
         Note::AgreedPassed { .. } => "agreed_passed",
@@ -365,6 +367,20 @@ fn every_history_note_reads_as_a_chinese_line() {
             "風險從低改成高",
         ),
         (
+            Note::PlanLookSet {
+                who: "review".into(),
+                why: Some("會刪資料".into()),
+                risk_from: Some("low".into()),
+            },
+            "審計畫的 AI 標了，計畫要使用者本人看：會刪資料（風險從低改成高）",
+        ),
+        (
+            Note::PlanLookCleared {
+                risk_to: Some("low".into()),
+            },
+            "拿掉了「計畫要使用者本人看」，風險改成低",
+        ),
+        (
             Note::Granted {
                 what: "plan".into(),
                 on: true,
@@ -452,7 +468,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
     ];
-    covers(&samples, note_kind, 44);
+    covers(&samples, note_kind, 46);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
