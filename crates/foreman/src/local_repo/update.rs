@@ -22,6 +22,9 @@
 //! 只用來分清楚「我們做到一半」與「你改的」；不見了最多是原因寫成別種，讀不懂當成沒有。
 //! 檔案已經全是新版、只差分支沒往前的，下一次自己補完：一個檔都不會變。
 //!
+//! 有 python 或 uv 在跑裡面的程式就等它跑完，登記過的（`Project::keep_running`）不等：一直開著的永遠跑不完，等下去就永遠不更新。
+//! 代價是那支之後才讀的檔是新版、前面讀進去的是舊版，所以換好後印一行。靠登記、不猜：跑三小時的量測看起來也像一直開著。
+//!
 //! 刻意不處理：
 //! - git 正在換檔案的那一下（多半不到一秒），你剛好存了一個它還沒換到、新版也有改的檔：會被新版蓋掉，跟你自己 `git pull` 一樣。
 //! - 最後一次查完到 git 上鎖之間的幾毫秒，你剛好切到一條沒有自己提交的舊分支：那條會被往前推到主分支。
@@ -290,6 +293,21 @@ fn overlap<'e>(mine: impl IntoIterator<Item = &'e Entry>, theirs: &[Entry]) -> V
 
 fn shown(path: &[u8]) -> String {
     String::from_utf8_lossy(path).into_owned()
+}
+
+/// python 或 uv 在跑的是哪一支，從程式名與後面的參數認：`python3 <檔>`（前面只准有不帶值的那幾個選項）、`uv run <檔>`。
+/// 其他寫法一律回 `None`：`-m`、`-c`、`-` 後面的檔只是參數，認錯會在別人跑到一半時換檔。
+fn program<'a>(name: &str, args: &[&'a [u8]]) -> Option<&'a [u8]> {
+    const PLAIN: [&[u8]; 8] = [b"-u", b"-B", b"-E", b"-s", b"-S", b"-I", b"-O", b"-OO"];
+    let file = if name == "uv" {
+        let [b"run", file, ..] = args else {
+            return None;
+        };
+        *file
+    } else {
+        *args.iter().find(|a| !PLAIN.contains(*a))?
+    };
+    (!file.is_empty() && !file.starts_with(b"-")).then_some(file)
 }
 
 fn names(files: &[PathBuf]) -> String {
@@ -635,7 +653,8 @@ impl<'a> Repo<'a> {
 
     /// 有沒有 python 或 uv 正在跑這份裡的程式：換了檔它會前半用舊版、後半用新版。工作目錄在這份裡、又帶著這份裡的一個檔才算；
     /// 這份底下別的工作樹不算。單一支讀不到（別的帳號、剛結束）跳過，整個列不出來才當成有。
-    fn unused(&self, proc: &Path) -> Result<(), Miss> {
+    /// 被跑的那支是登記過不用等的就放行，回放行了哪幾支（相對路徑、不重複）；要看完全部才算，別支可能沒登記。
+    fn unused(&self, proc: &Path) -> Result<Vec<String>, Miss> {
         let list = read(&self.root, &["worktree", "list", "--porcelain", "-z"])?;
         let trees: Vec<PathBuf> = (list.nul_split().iter())
             .filter_map(|l| l.strip_prefix(b"worktree "))
@@ -645,7 +664,7 @@ impl<'a> Repo<'a> {
             .collect();
         let inside =
             |f: &Path| f.starts_with(&self.root) && !trees.iter().any(|t| f.starts_with(t));
-        let runs = |dir: &Path| -> Option<String> {
+        let runs = |dir: &Path| -> Option<Result<String, String>> {
             let name = std::fs::read_to_string(dir.join("comm")).ok()?;
             let name = name.trim_end();
             if !name.starts_with("python") && name != "uv" {
@@ -659,21 +678,40 @@ impl<'a> Repo<'a> {
                     && !a.starts_with(b"-")
                     && file.is_ok_and(|f| f.is_file() && inside(&f))
             };
-            let hit = inside(&cwd) && args.split(|b| *b == 0).skip(1).any(ours);
-            hit.then(|| format!("{name}（{}）", dir.display()))
+            let args: Vec<&[u8]> = args.split(|b| *b == 0).skip(1).collect();
+            let hit = inside(&cwd) && args.iter().any(|a| ours(a));
+            hit.then(|| {
+                program(name, &args)
+                    .and_then(|file| self.kept(&cwd, file, &inside))
+                    .ok_or_else(|| format!("{name}（{}）", dir.display()))
+            })
         };
         let all = std::fs::read_dir(proc)
             .map_err(|e| (Why::Running, format!("{} 列不出來：{e}", proc.display())))?;
+        let mut kept = BTreeSet::new();
         for entry in all.flatten() {
             let name = entry.file_name();
             if !name.as_bytes().iter().all(u8::is_ascii_digit) {
                 continue;
             }
-            if let Some(who) = runs(&entry.path()) {
-                return Err((Why::Running, who));
+            match runs(&entry.path()) {
+                Some(Ok(file)) => drop(kept.insert(file)),
+                Some(Err(who)) => return Err((Why::Running, who)),
+                None => {}
             }
         }
-        Ok(())
+        Ok(kept.into_iter().collect())
+    }
+
+    /// 在 `cwd` 跑的這支是不是登記過不用等的，是就回它的相對路徑。比的是走到底的真正位置，以整段資料夾名比（`bin` 不含 `bin2/`）。
+    fn kept(&self, cwd: &Path, file: &[u8], inside: &dyn Fn(&Path) -> bool) -> Option<String> {
+        let file = cwd.join(std::ffi::OsStr::from_bytes(file));
+        let file = file.canonicalize().ok().filter(|f| inside(f))?;
+        let at = file.strip_prefix(&self.root).ok()?;
+        let mut listed = self.p.keep_running.iter().flatten();
+        listed
+            .any(|k| at.starts_with(k))
+            .then(|| at.to_string_lossy().into_owned())
     }
 
     /// 真的往前換到 `to`。寫了小檔才動手；確定沒動到檔或換好了才拿掉。
@@ -840,7 +878,7 @@ pub fn once(
         }
     }
     repo.ready(&tip, finish.as_ref())?;
-    repo.unused(proc)?;
+    let kept = repo.unused(proc)?;
     repo.ready(&tip, finish.as_ref())?;
     let head = repo.head()?;
     let to = finish.map_or_else(|| tip.clone(), |step| step.to);
@@ -850,6 +888,13 @@ pub fn once(
     let done = repo.merge(head, &to, &note);
     door.leave();
     done?;
+    if !kept.is_empty() {
+        say(format!(
+            "{} 的 {} 還在跑：換檔前讀進去的部分是舊版，重開才全新",
+            p.name,
+            some(&kept)
+        ));
+    }
     if to != tip {
         // 補完上次那一版之後，GitHub 又往前了：接著跟到最新的。小檔已經拿掉，最多再走一次。
         return once(p, proc, note.file, door, say).map(|(at, _)| (at, true));

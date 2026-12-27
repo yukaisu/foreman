@@ -78,6 +78,7 @@ impl T {
             lessons: None,
             pick: None,
             pr_title: None,
+            keep_running: None,
         };
         w.handle().set_project(project, By::Cli).unwrap();
         drop(w);

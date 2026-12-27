@@ -562,6 +562,9 @@ pub struct Project {
     /// PR 標題用哪種格式（`engine/program/github/title.rs` 的名字，登記指令查過認得）；`None` 是沒登記，標題就是工作標題。
     #[serde(default)]
     pub pr_title: Option<String>,
+    /// 換檔時不用等的程式（一直開著的；寫法同 `ui_paths`）；`None` 是沒登記，不會有空清單。用法見 `local_repo/update.rs` 的 `unused`。
+    #[serde(default)]
+    pub keep_running: Option<Vec<String>>,
 }
 
 impl Project {
@@ -599,6 +602,10 @@ impl Project {
         if let Some(rule) = &self.pr_title {
             words.push("--pr-title".to_string());
             words.push(shell_word(rule));
+        }
+        if let Some(keep) = &self.keep_running {
+            words.push("--keep-running".to_string());
+            words.push(shell_word(&keep.join(",")));
         }
         if self.remote.is_none() {
             words.push("--local".to_string());

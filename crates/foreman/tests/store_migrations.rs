@@ -201,6 +201,10 @@ const PINNED: &[(&str, &str)] = &[
         "039_upgrade_picked_by",
         "b7873ba49b3299a38b522ca1b604558d93d2ebbead93213520eb9f7445e29cc9",
     ),
+    (
+        "040_project_keep_running",
+        "8d3744c0b5a261b48d3c1691913e090b9093e7d3807ae93b1d2a4e2ec1aac908",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -307,6 +311,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (37, BUILT_V18),
     (38, BUILT_V18),
     (39, BUILT_V18),
+    (40, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -814,6 +819,18 @@ fn prs_keep_their_columns_and_are_not_latest_yet() {
     }
 }
 
+/// 第 40 版的 `projects` 多 `keep_running`：第 39 版登記的專案升上來都還在、原本的欄位照舊，這一項是沒登記。
+#[test]
+fn registered_projects_stay_and_wait_for_everything() {
+    let db = temp_dir("mig-keep-running").join("foreman.db");
+    load_sample_then_upgrade(&db, 39, MIGRATIONS);
+    let p = Reader::open(&db).unwrap().project("p").unwrap().unwrap();
+    assert_eq!(p.path, "/work/p");
+    assert_eq!(p.checks.as_deref(), Some("scripts/check.sh"));
+    assert_eq!(p.pr_title.as_deref(), Some("conventional"));
+    assert_eq!(p.keep_running, None);
+}
+
 /// 第 15 版把 `runs` 整張重建：每份舊樣本先升到第 14 版、記下每一列每一欄，再升一號，一列不少、一欄不差，
 /// 只多一個空的 `doing`。搬資料那句漏抄一欄（例如 `worker_pid`）這裡就紅。
 #[test]
@@ -1172,7 +1189,7 @@ const FILL_UNWRITTEN: &str = "
 UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令', issue = 412,
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
 INSERT INTO projects VALUES ('p', '/work/p', 'https://github.com/o/p', 'main', 'scripts/check.sh', 1,
-  '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2, '[\"web/\"]', 1, '/work/p-lessons.md', 'conventional');
+  '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2, '[\"web/\"]', 1, '/work/p-lessons.md', 'conventional', '[\"bin/\"]');
 INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
 INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO seen VALUES (3, 2);

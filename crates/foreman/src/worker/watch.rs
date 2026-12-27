@@ -2802,6 +2802,7 @@ impl<V: Services> Watcher<V> {
                     ui_paths: None,
                     lessons: None,
                     pr_title: None,
+                    keep_running: None,
                 },
                 ai: places.ai(t.job),
                 control: places.control(t.job),
