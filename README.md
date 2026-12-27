@@ -1240,7 +1240,7 @@ foreman project set demo --path ~/demo --keep-running bin/,hooks/
 應該印出 `換檔時不用等的程式：bin/、hooks/`。之後它開著也照樣更新，紀錄多一行 `demo 的 bin/now 還在跑：換檔前讀進去的部分是舊版，重開才全新`。foreman 不替你重開它；沒重開之前它可能一半舊、一半新，出錯就重開。只有被跑的那支是登記的才不等，看不懂的起法照舊等：
 
 - 認得 `python3 bin/now`（前面可以帶 `-u`、`-B`、`-E`、`-s`、`-S`、`-I`、`-O`、`-OO`，要分開寫）、`uv run bin/now`，與第一行是 `#!/usr/bin/env python3` 的檔直接執行。
-- 照舊等的：登記的檔只是參數（`python3 -m pytest bin/now`）、前面帶了別的選項（`python3 -X dev bin/now`、`uv run --script bin/now`，第一行寫 `uv run --script` 的檔直接執行也是）、`uv run` 後面是命令名。
+- 照舊等的：登記的檔只是參數（`python3 -m pytest bin/now`）、前面帶了別的選項（`python3 -X dev bin/now`、`uv run --script bin/now`，第一行寫 `uv run --script` 的檔直接執行也是）、`uv run` 後面是命令名、跑的是整個資料夾（`python3 srv`）。
 - 登記的檔是捷徑時，要登記它指到的那個檔。
 - 第一行直接寫 `#!/usr/bin/python3` 的檔直接執行、或工作目錄在專案外面的，本來就認不出來：沒登記也不會等，也不會有「還在跑」那一行。
 
