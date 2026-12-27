@@ -16,7 +16,8 @@
 //! - 寫入走 `inbox::door::Door`：拿得到寫入權自己寫，拿不到（控制程式開著）交給控制程式寫，挑字的程式同一份。
 //! - 什麼狀態收核准、退回、再試、補資料只由照表算下一步的那段（`foreman_core::decide`）與資料檔那層
 //!   （不在本週或沒按過開始時不准叫 AI）判斷，這裡不另寫一份；被拒時印讀出來那一列的狀態（拒的時候
-//!   什麼都沒寫，那就是現在的狀態）。再試、補資料收下但工作還不會動、或因為不在本週被拒時，只照讀到的
+//!   什麼都沒寫，那就是現在的狀態）。統籌工作的核准另外重查底下那幾件來挑字（`refused_under`）：
+//!   它們自己結束不會動到統籌工作那一列。再試、補資料收下但工作還不會動、或因為不在本週被拒時，只照讀到的
 //!   去處挑一句告訴人下一步（`not_going`、`fail_back_to` 是照表那段與 `place::may_go` 的第二份說法，
 //!   只拿來挑字）。
 //! - 停在合併那關、有 PR 的，`approve` 不收（資料檔那層回 `MergeOnWeb`）：指令帶不了「你看到的是 PR 哪一版」，
@@ -198,7 +199,16 @@ fn gate(ctx: &Ctx, job: JobId, seen: i64, note: Option<&Words>) -> u8 {
         Ok(applied) => applied,
         Err(StoreError::Refused(
             Refusal::Finished | Refusal::NotNow | Refusal::StaleRun { .. },
-        )) => return refused_here(&read, &steps, what),
+        )) => {
+            // 停在開著的子工作格：講得出為什麼就講，講不出來照舊。
+            if note.is_none()
+                && let Some(line) = refused_under(ctx, &read)
+            {
+                say(&line);
+                return 1;
+            }
+            return refused_here(&read, &steps, what);
+        }
         Err(e) => return report(ctx, &e),
     };
     let version = applied.version;
@@ -289,6 +299,36 @@ fn refused_here(read: &Readable, steps: &Steps, what: &str) -> u8 {
         row.id, row.version
     ));
     1
+}
+
+/// 統籌工作停在開著的那一格、核准不收時的那句：底下還有哪幾件沒結束，或它自己要先按開始。
+/// 兩個都有時先講沒結束的。只拿來挑字，擋不擋由資料檔那層決定；講不出來（別的原因、查的時候出錯）是 `None`。
+fn refused_under(ctx: &Ctx, read: &Readable) -> Option<String> {
+    let row = &read.row;
+    let Status::WaitingChildren {
+        run, open: true, ..
+    } = row.job.status
+    else {
+        return None;
+    };
+    let (job, version) = (row.id, row.version);
+    let left = open_reader(&ctx.db).ok()??.children(job, run).ok()?;
+    if !left.is_empty() {
+        let ids: Vec<String> = left.iter().map(ToString::to_string).collect();
+        return Some(format!(
+            "沒有照做：工作 {job} 底下還有 {} 件沒結束（{}），都結束才能核准（第 {version} 版）",
+            left.len(),
+            ids.join("、")
+        ));
+    }
+    if place::may_go(row.place, row.started) {
+        return None;
+    }
+    let start = ctx.cmd(&format!("start {job} --seen {version}"));
+    Some(format!(
+        "沒有照做：工作 {job} {}，不收核准；先 {start}，再照它印的版本號核准",
+        not_going(row.place, row.started)
+    ))
 }
 
 /// 讀出來那一列（比過版本號），與這次送的事要帶的執行編號。

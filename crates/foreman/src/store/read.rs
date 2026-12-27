@@ -1166,9 +1166,18 @@ impl Reader {
 
     /// 這件工作第 `run` 次執行開的、還要等的子工作（沒結束、不是停在收尾），照編號排。
     pub fn children(&self, job: JobId, run: u64) -> Result<Vec<JobId>, StoreError> {
+        self.child_ids(job, run, &format!("AND {}", child_busy("jobs")))
+    }
+
+    /// 這件工作第 `run` 次執行底下的每一件，含做完、放棄、停在收尾、讀不出來的，照編號排。
+    pub fn all_children(&self, job: JobId, run: u64) -> Result<Vec<JobId>, StoreError> {
+        self.child_ids(job, run, "")
+    }
+
+    /// `only` 是接在後面的條件，空字串就是全部。
+    fn child_ids(&self, job: JobId, run: u64, only: &str) -> Result<Vec<JobId>, StoreError> {
         let sql = format!(
-            "SELECT id FROM jobs WHERE parent_job = ?1 AND parent_run = ?2 AND {} ORDER BY id",
-            child_busy("jobs")
+            "SELECT id FROM jobs WHERE parent_job = ?1 AND parent_run = ?2 {only} ORDER BY id"
         );
         let run = run_int(run)?;
         let mut stmt = self.conn.prepare(&sql)?;

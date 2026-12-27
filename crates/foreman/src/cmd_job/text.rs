@@ -7,7 +7,7 @@ use crate::guard::BY_AUTO_MODE;
 use crate::inbox::wire::Waiting;
 use crate::store::denials::DeniedRow;
 use crate::store::snap::AccountRow;
-use crate::store::{By, JobId, LeftoverRow, Millis, Read, RunRow, StoreError, WrapUp};
+use crate::store::{By, JobId, LeftoverRow, Millis, Read, Readable, RunRow, StoreError, WrapUp};
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
 use foreman_core::decide::{Note, Skip, Status, Why};
@@ -151,7 +151,7 @@ pub fn status(s: &Status, steps: &Steps) -> String {
     }
 }
 
-/// 一件工作在哪一步，`job show` 第一行與 `job list` 共用：按過開始、還在等開始的寫「按過開始、在等」，
+/// 一件工作在哪一步（不看在等什麼，那個見 `where_at`）：按過開始、還在等開始的寫「按過開始、在等」，
 /// 其他照 `status`。
 /// 停在收尾的（`wrap_up` 有值）寫剩幾件，不寫等你。
 pub fn row_status(
@@ -192,6 +192,20 @@ pub fn waiting_status(s: &Status, w: &Waiting, steps: &Steps) -> Option<String> 
         plain(&w.label),
         plain(&w.raw)
     ))
+}
+
+/// 一件工作停在哪：`job list`、`job show` 第一行、統籌工作底下的清單共用。
+/// `w` 是控制程式說它在等什麼；沒有（沒在等、控制程式沒開）就照狀態寫。
+pub fn where_at(r: &Readable, w: Option<&Waiting>, steps: &Steps) -> String {
+    let row = &r.row;
+    let status = &row.job.status;
+    w.and_then(|w| waiting_status(status, w, steps))
+        .unwrap_or_else(|| row_status(status, r.wrap_up, row.place, row.started, steps))
+}
+
+/// 統籌工作底下的一件：編號（右對齊 4 格）、停在哪、標題。換行換成空格，一件只佔一行。
+pub fn child_line(id: JobId, status: &str, title: &str) -> String {
+    format!("{id:>4}  {status} · {title}").replace(['\r', '\n'], " ")
 }
 
 /// 誰收的。
