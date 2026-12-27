@@ -109,10 +109,10 @@ pub struct Wake {
     /// AI 上次看完時排的「幾點再看」。每次看成整個換掉，沒重排就清掉；沒看成的留著。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_at: Option<i64>,
-    /// 上次看完時要加的工作沒有加，為什麼。下次看成就清掉，沒看成的留著。
+    /// 上次看完時要加的工作、要改的先後沒有做，為什麼。下次看成就清掉，沒看成的留著。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
-    /// 沒加成的，幾點自動再叫一次讓它改；空的是不自動叫。跟 `next_at` 分開記，AI 自己排的才不會被蓋掉。
+    /// 沒做成的，幾點自動再叫一次讓它改；空的是不自動叫。跟 `next_at` 分開記，AI 自己排的才不會被蓋掉。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub again_at: Option<i64>,
 }
@@ -168,7 +168,7 @@ pub enum WakeWhy {
     Stuck { job: i64, run: u64 },
     /// AI 上次排的時間 `at` 到了。
     Due { at: i64 },
-    /// 上次要加的工作沒加成，`at` 到了再叫它看一次。
+    /// 上次要加的工作、要改的先後沒做成，`at` 到了再叫它看一次。
     AddAgain { at: i64 },
 }
 
@@ -533,10 +533,12 @@ pub enum Note {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
     },
-    /// 統籌工作的 AI 要加的 `count` 件整批都沒有加；`again_at` 是幾點自動再叫它看，空的是不自動叫。
+    /// 統籌工作的 AI 要加的 `count` 件、要改先後的 `changes` 筆整批都沒有做；`again_at` 是幾點自動再叫它看，空的是不自動叫。
     /// 資料檔那層記的，`decide` 不發。
     AddRefused {
         count: u32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        changes: u32,
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         again_at: Option<i64>,
@@ -560,12 +562,15 @@ pub enum Note {
         title: String,
     },
     /// 還沒開始時改了要等哪幾件做完：`added` 多等的、`removed` 不等的；`gone` 是 `removed` 裡當時已經放棄的
-    /// （之後編輯器裡的 AI 再改時要查，見 `store/rearrange.rs`）。資料檔那層記的，`decide` 不發。
+    /// （之後編輯器裡的 AI、統籌工作的 AI 再改時要查，見 `store/rearrange.rs`）。資料檔那層記的，`decide` 不發。
     WaitsChanged {
         added: Vec<i64>,
         removed: Vec<i64>,
         gone: Vec<i64>,
         why: String,
+        /// 統籌工作的 AI 改的；使用者或編輯器裡的 AI 下的是假、不寫出來。
+        #[serde(default, skip_serializing_if = "is_false")]
+        by_ai: bool,
     },
     /// 同一次，記在統籌工作這邊：底下的 `job` 改了先後。資料檔那層記的，`decide` 不發。
     ChildWaitsChanged {
@@ -574,6 +579,9 @@ pub enum Note {
         added: Vec<i64>,
         removed: Vec<i64>,
         why: String,
+        /// 同上。
+        #[serde(default, skip_serializing_if = "is_false")]
+        by_ai: bool,
     },
     /// 換了步驟表的版本。`from`、`to` 是兩份凍結內容的指紋；`how` 是 `move_on`、`move_back`、`undo`
     /// （資料檔 `job_switches.how` 那三個字）；`step` 是退回到的格子（新版的序號），其他是 `None`。
@@ -1037,6 +1045,10 @@ struct Walk<'a> {
 
 fn is_false(b: &bool) -> bool {
     !b
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn broken(detail: String) -> Refusal {

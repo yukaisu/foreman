@@ -217,7 +217,7 @@ pub fn push(text: &mut String, lead: &LeadBrief) {
         return;
     };
     if let Some(why) = &add.refused {
-        let _ = write!(text, "\n## 上次要加的工作沒有加\n\n{why}\n");
+        let _ = write!(text, "\n## 上次要做的調整沒有做\n\n{why}\n");
     }
     let _ = write!(text, "\n## 可以加的工作\n\n");
     let _ = if add.tables.is_empty() {
