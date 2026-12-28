@@ -218,6 +218,14 @@ fn with_ids(args: &[OsString]) -> Result<Vec<OsString>, u8> {
         match found.map_err(|e| report(&ctx, &e))? {
             Some(id) => out[at] = id.to_string().into(),
             None => {
+                // 別的字也打錯時先講那個：編號那格換成隨便一個數字，參數還是不對就交給 `run` 照原本的說法講。
+                let mut rest = args.to_vec();
+                for (at, _) in args::code_spots(args).0 {
+                    rest[at] = "1".into();
+                }
+                if args::parse(&rest).is_err() {
+                    return Ok(rest);
+                }
                 say(&format!("沒有照做：工作 {}{} 不存在", code.0, code.1));
                 return Err(1);
             }

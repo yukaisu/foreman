@@ -102,7 +102,18 @@ fn jobs_are_numbered_only_when_the_old_board_is_known() {
         let mut run = Running::start(&dir, &args);
         run.wait_for("開場", |ls| ls.iter().any(|l| l.starts_with("指令通道")));
         if new {
-            new_job(&dir, db);
+            // 開好的那句印編號；沒在編的印數字。
+            let said = new_job(&dir, db);
+            let id = codes(db).pop().unwrap().unwrap_or("2".to_string());
+            assert!(said.starts_with(&format!("開好了：工作 {id}「")), "{said}");
+            let table = t.join("demo-program.toml");
+            let later = ["--project", "foreman", "--title", "之後", "--db"];
+            let mut args = vec!["job", "new", table.to_str().unwrap()];
+            args.extend(later);
+            args.push(db.to_str().unwrap());
+            let (_, said, _) = once(&dir, &args);
+            let id = codes(db).pop().unwrap().unwrap_or("3".to_string());
+            assert!(said.starts_with(&format!("開好了：工作 {id}「")), "{said}");
         }
         run.signal("TERM");
         assert_eq!(run.wait().code(), Some(0));
@@ -113,14 +124,14 @@ fn jobs_are_numbered_only_when_the_old_board_is_known() {
         new_job(&dir, db);
     }
     assert!(warned(&go(&usual, &[], true)));
-    assert_eq!(codes(&usual), [None, None]);
+    assert_eq!(codes(&usual), [None, None, None]);
     assert!(!warned(&go(&other, &[], false)));
     assert_eq!(codes(&other), [Some("C1".to_string())]);
     let at = board.to_str().unwrap();
     assert!(!warned(&go(&usual, &["--board", at], true)));
-    let want = ["C6", "C7", "C8"].map(|c| Some(c.to_string()));
+    let want = ["C6", "C7", "C8", "C9", "C10"].map(|c| Some(c.to_string()));
     assert_eq!(codes(&usual), want);
-    assert!(board.join("C8").is_dir());
+    assert!(board.join("C10").is_dir());
     let relative = ["run", "--web-port", "0", "--tables", at, "--board", "board"];
     let (code, _, err) = once(&dir, &relative);
     assert_eq!(code, Some(2));
@@ -194,7 +205,7 @@ fn without_cswap_nothing_starts_by_itself() {
 }
 
 /// 用示範表開一件開好就開始的工作。
-fn new_job(dir: &Path, db: &Path) {
+fn new_job(dir: &Path, db: &Path) -> String {
     let table = tables().join("demo-program.toml");
     let (code, out, err) = once(
         dir,
@@ -212,6 +223,7 @@ fn new_job(dir: &Path, db: &Path) {
         ],
     );
     assert_eq!(code, Some(0), "{out}{err}");
+    out
 }
 
 /// 一支跑著的 `foreman run`：標準輸出一行一行收進來；丟掉時一定收掉，不留孤兒行程。
@@ -990,8 +1002,10 @@ fn readme_walkthrough_runs_as_written() {
     running.signal("INT");
     assert_eq!(running.wait().code(), Some(0), "{:#?}", running.lines());
     let (_, show, _) = once(&dir, &["job", "show", "1", "--db", db.to_str().unwrap()]);
+    let want = "工作 C1「跑巡查」：本週，走完了（第 4 版）";
+    assert!(readme_section().contains(want), "README 沒寫「{want}」");
     assert!(
-        show.starts_with("工作 C1「跑巡查」：本週，走完了（第 4 版）"),
+        show.starts_with(want),
         "README 寫的 job show 第一行對不上：{show}"
     );
     assert_eq!(std::fs::read_to_string(&ledger).unwrap().lines().count(), 3);

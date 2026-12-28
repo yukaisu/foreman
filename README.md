@@ -3045,7 +3045,7 @@ systemctl --user kill --signal=SIGKILL "$(systemctl --user list-units 'foreman-*
 "$FOREMAN" job show 1 --db "$D/demo.db"
 ```
 
-第一行應該是 `工作 1「會被砍」：本週，走完了（第 3 版）`，歷史裡有 `第 1 格 x 的工人不見了（連續第 1 次，最多重派 3 次）`，下一筆是 `第 1 格 x 開始做（第 1 次進這一格，執行編號 2），模型沒寫`（假 AI 不報模型）。每次執行的資料夾在 `$D/demo.db-runs/`（`j1-r1`、`j1-r2`）。
+第一行應該是 `工作 C1「會被砍」：本週，走完了（第 3 版）`，歷史裡有 `第 1 格 x 的工人不見了（連續第 1 次，最多重派 3 次）`，下一筆是 `第 1 格 x 開始做（第 1 次進這一格，執行編號 2），模型沒寫`（假 AI 不報模型）。每次執行的資料夾在 `$D/demo.db-runs/`（`j1-r1`、`j1-r2`）。
 
 上面是手動砍一次。真的砍很多次的測試是 `crates/foreman/tests/worker_kill.rs`（要有使用者層 systemd，本機約 11 秒、GitHub 上約 16 秒）：開 30 件三格 AI 的工作，隨機砍工人 30 次、凍住 10 次，查每件工作做完或照規則停下、同一件工作從頭到尾沒有同時兩個 AI；另外兩個固定劇本守「舊工人還在系統裡收尾時不起新的」與「系統正在收的工人算活著」。在 repo 根目錄跑：
 
@@ -3276,7 +3276,7 @@ cargo run -q --locked -p foreman -- job new examples/tables/demo-program.toml --
 cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tables --db "$DB"
 ```
 
-應該看到開場九行（第九行是沒給 `--cswap` 時的 `沒設定 cswap…`） `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work`、`GitHub：假的（PR 記在 /tmp/foreman-run-demo.db-github.json，專案的遠端要是本機資料夾）；要真的推上 GitHub 加 --github gh`、`指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）`、`少了推上 GitHub 前查金鑰，…`（沒給 `--gitleaks` 才有）、`網頁：http://127.0.0.1:7341/`（見〈新首頁〉）、`通知：沒設定；要停下等你時送到 Google Chat，把收訊網址貼進 …`（見〈停下時送通知到 Google Chat〉）與 `沒設定備份放哪，…`（沒給 `--backups` 才有；這裡只是示範，後面三行都不用管），接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印（電腦擠起來或閒下來時會多印一行）。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒；最慢那輪：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒。`，結束碼 0。哪一輪花了 1 秒以上會當場多印一行 `慢：第 N 輪花了 N 毫秒：處理待辦 N 毫秒、收工人結果 N 毫秒、其他 N 毫秒；系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒、留到下一輪的待辦 N 件`，平常不會出現；一輪處理要做的事最多花 0.3 秒，做不完的留到下一輪接著做。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
+應該看到開場九行（第九行是沒給 `--cswap` 時的 `沒設定 cswap…`） `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work`、`GitHub：假的（PR 記在 /tmp/foreman-run-demo.db-github.json，專案的遠端要是本機資料夾）；要真的推上 GitHub 加 --github gh`、`指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）`、`少了推上 GitHub 前查金鑰，…`（沒給 `--gitleaks` 才有）、`網頁：http://127.0.0.1:7341/`（見〈新首頁〉）、`通知：沒設定；要停下等你時送到 Google Chat，把收訊網址貼進 …`（見〈停下時送通知到 Google Chat〉）與 `沒設定備份放哪，…`（沒給 `--backups` 才有；這裡只是示範，後面三行都不用管），接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印（電腦擠起來或閒下來時會多印一行）。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒；最慢那輪：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒。`，結束碼 0。哪一輪花了 1 秒以上會當場多印一行 `慢：第 N 輪花了 N 毫秒：處理待辦 N 毫秒、收工人結果 N 毫秒、其他 N 毫秒；系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒、留到下一輪的待辦 N 件`，平常不會出現；一輪處理要做的事最多花 0.3 秒，做不完的留到下一輪接著做。這時 `job show 1` 的第一行是 `工作 C1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
 
 - `--cswap <絕對路徑>`：每分鐘用這支讀一次現在登入的帳號 7 天用了幾 %。選填：沒給照開，但等到條件的工作不會自己開始，要你按〔不再等待〕，或在面板打開「不管每天額度」。
 - `--board <絕對路徑>`：舊看板的資料夾，工作編號接著它現在最大的號往下編（見「工作的編號」）。選填：資料檔在預設位置卻沒給時不編號、開場印一行提醒；資料檔在別處的（試跑、測試環境）從自己的 `C1` 編起，不碰任何資料夾。
@@ -3360,7 +3360,7 @@ TABLES="$PWD/examples/tables"
 |---|---|---|
 | 看它在做什麼 | `journalctl --user -u foreman -f` | 巡查每輪印的那幾行，按 Ctrl-C 離開（服務照跑） |
 | 看它還在不在 | `systemctl --user status foreman` | `Active: active (running)` |
-| 下 `job new`、`job start` 這類改資料的指令 | 照常下，不用停服務（從指令通道交給服務裡的控制程式寫，見〈在前景跑〉） | 跟沒開服務時一樣的字與結束碼；紀錄裡多一行 `指令：…` |
+| 下 `job new`、`job start` 這類改資料的指令 | 照常下，不用停服務（從指令通道交給服務裡的控制程式寫，見〈在前景跑〉） | 跟沒開服務時一樣的字與結束碼，只有新開的那件印編號（`工作 C1004`）、不印內部的數字；紀錄裡多一行 `指令：…` |
 | 換新版程式 | 照〈換新版之前先試跑〉做：先編、真瀏覽器檢查、驗 Claude Code、試跑、備份，都過了才 `cargo install` 與 `systemctl --user restart foreman` | 試跑印 `過了：可以換成這一版`；重啟後紀錄有 `第 1 輪：接回工人 N 個` |
 | 換流水帳、步驟表、資料檔的位置 | 換掉參數再跑一次 `service install` | 第一行變成 `換好服務檔：…`，控制程式換一支 |
 

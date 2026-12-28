@@ -137,6 +137,8 @@ fn numbers_go_on_from_the_old_board() {
     let dir = temp_dir("codes-go-on");
     let board = board(&dir, &["C5", "C989", "T414", "P3", "M2"], &["C990", "M200"]);
     std::fs::create_dir(board.join("C991.bak")).unwrap();
+    // 大得離譜的不算：接著往下編會加到爆。
+    std::fs::create_dir(board.join(format!("C{}", i64::MAX))).unwrap();
     std::fs::write(board.join("C5000"), "活的這邊只算資料夾").unwrap();
     std::fs::write(board.join("archive/P9.txt"), "封存那邊一般檔案也算").unwrap();
     let before = folders(&board);
@@ -471,6 +473,11 @@ fn without_a_board_no_folder_is_made() {
     let huge = format!("C{}", i64::MAX);
     w.handle().open_job(moved("打錯的", &huge)).unwrap();
     assert_eq!(codes(&dir)[3..], some(&["C3"]));
+    // 用到認得的最大號就停：發出去的每一號，指令都要認得。
+    w.handle().open_job(moved("最大", "C999999999")).unwrap();
+    w.handle().open_job(typed("用完了", "fix")).unwrap();
+    let last = [Some("C999999999".to_string()), None];
+    assert_eq!(codes(&dir)[4..], last);
     assert_eq!(folders(&dir), before);
 }
 
@@ -514,6 +521,14 @@ fn commands_take_and_print_the_number() {
     // 旗標寫在子指令前面也認得；不收編號的指令、旗標的值（標題）裡寫的編號不換。
     let (code, text) = run(&["--seen", "1", "show", "C1005"]);
     assert!(code == 2 && !text.contains("收到「C1005」"), "{text}");
+    // 別的字打錯時講那個字，不怪編號。
+    for (args, want) in [
+        (&["lsit", "C77"][..], "job 底下沒有「lsit」這個指令"),
+        (&["show", "C77", "--bogus"], "不認得 --bogus"),
+    ] {
+        let (code, text) = run(args);
+        assert!(code == 2 && text.contains(want), "{text}");
+    }
     let (_, text) = run(&["list", "C1005"]);
     assert!(text.contains("收到「C1005」"), "{text}");
     let (_, text) = run(&["--title", "C77", "new", "/nonexistent.toml"]);

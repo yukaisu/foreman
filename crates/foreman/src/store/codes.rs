@@ -308,6 +308,9 @@ impl Numbering {
         let sql = "SELECT coalesce(max(num), 0) FROM job_codes WHERE letter = ?1";
         let mine: i64 = conn.query_row(sql, [letter.to_string()], |r| r.get(0))?;
         let next = mine.max(names.map_or(0, |n| n.max(letter))) + 1;
+        if next > MAX {
+            return Err(Fail::Never(format!("{letter} 的號碼用完了（最大 {MAX}）")));
+        }
         let (mut num, mut made) = match self.spare.get(&letter) {
             Some(n) => (*n, true),
             None => (next, false),
