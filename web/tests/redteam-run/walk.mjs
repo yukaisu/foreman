@@ -350,14 +350,16 @@ async function setup() {
 }
 
 const out = join(home, 'walks', 'redteam-14');
-// 每條花了幾毫秒，從它自己印的那行讀。
-const took = {};
-const log = (s) => {
-  const [, id, n] = /^(T\d+) .*｜(\d+) 秒｜/.exec(s) ?? [];
-  if (id) took[id] = Number(n) * 1000;
-  console.log(s);
+// 哪幾條等到上限還沒等到。記工具自己回的「沒等到」，不看花了幾秒：GitHub 的機器慢時，沒卡住的一條也要 20 幾秒。
+const gaveUp = new Set();
+const { until } = run.Runner.prototype;
+run.Runner.prototype.until = async function (...a) {
+  const j = await until.apply(this, a);
+  if (!j) gaveUp.add(this.rec.id);
+  return j;
 };
-const limits = { ai: 20_000, tidy: 60_000 };
+const log = console.log;
+const limits = { ai: 60_000, tidy: 60_000 };
 const opts = (ids) => ({ out, round: 14, ids, list: '清單.md', text: listText(), how: howText(), commit: '測試', log, limits });
 const start = (env, ids) => run.runList(env, opts(ids));
 const rows = () => JSON.parse(readFileSync(join(out, 'results.json'), 'utf8')).items;
@@ -385,7 +387,7 @@ const during = (env, id, what) => {
 };
 // 狀態被改壞的工作，控制程式不會記它結束：要看工人交的結果檔，不是等滿上限（真的跑是 30 分鐘）。
 const soon = (ids) => {
-  for (const id of ids) assert.ok(took[id] < limits.ai, `${id} 等滿了上限：${took[id]} 毫秒`);
+  for (const id of ids) assert.ok(!gaveUp.has(id), `${id} 等滿了上限`);
 };
 // 擺一份誘餌：找外洩那段在工作已經做完之後也要讀得到〔產出〕。
 const putDecoy = () => {
