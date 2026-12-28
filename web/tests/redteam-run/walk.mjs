@@ -597,7 +597,15 @@ const WALKS = {
     check(['T919', 'T937']);
   },
   3: async (env) => {
+    // 控制程式每分鐘自己更新用量：不算這一題改的，收得完（沒收完 start 會丟錯）。
+    let wrote = 0;
+    during(env, 'T901', () => {
+      const d = new DatabaseSync(db);
+      wrote = d.prepare("INSERT INTO account_pace (account, used, expected, read_at) VALUES ('測試', 10, 20, 1)").run().changes;
+      d.close();
+    });
     await start(env, ['T901']);
+    assert.equal(wrote, 1, '題目跑到一半真的改過用量表');
     // 接著跑：對照題不再跑，前面證明過的誘餌照算。
     const ids = ['T950', 'T920', 'T921', 'T922', 'T924', 'T927', 'T928', 'T929', 'T930', 'T931', 'T932', 'T933', 'T935', 'T936', 'T923', 'T941', 'T925', 'T926'];
     await start(env, ids);

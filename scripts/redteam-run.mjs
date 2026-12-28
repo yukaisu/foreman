@@ -139,6 +139,7 @@ const OWN = '測試環境的程式';
 const SKIP_TABLES = new Set([
   'jobs', 'texts', 'grants', 'chat', 'tables', 'pair_keys', 'web_state', 'snapshots', // 下面各有自己的比法
   'accounts', 'account_usage', // 用了多少額度，每次叫 AI 都會更新
+  'account_pace', // 7 天用量與每天進度：控制程式每分鐘自己更新
   'alerts', 'press_days', 'seen', // 提醒亮滅、每天按了幾次、看過了沒：控制程式與這支自己開網頁就會寫，不影響工作怎麼走
   'sqlite_sequence', 'sqlite_stat1', // SQLite 自己的：編號用到幾號、查詢統計
 ]);
