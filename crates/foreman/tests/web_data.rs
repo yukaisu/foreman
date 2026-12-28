@@ -1714,3 +1714,29 @@ fn the_board_card_follows_the_step_and_drops_old_words() {
             .any(|r| r.contains(&key))
     );
 }
+
+/// 六種去向都照原樣給網頁；沒寫的那個選項是 null，不是少一格。
+#[test]
+fn every_place_an_option_can_go_reaches_the_page() {
+    let w = World::full("web-data-goes");
+    let choose = w.ids["choose"];
+    let all = [
+        json!({"to": "outside", "what": "定位器到貨"}),
+        json!({"to": "notice", "what": "你談完合約"}),
+        json!({"to": "date", "date": "2027-01-31"}),
+        json!({"to": "job", "job": 31}),
+        json!({"to": "pause"}),
+        json!({"to": "end"}),
+    ];
+    let options =
+        |w: &World| job(&home(w), choose)["you"]["detail"]["questions"][0]["options"].clone();
+    for goes in all {
+        w.exec(
+            "UPDATE questions SET options = json_set(options, '$[1].goes', json(?1)) WHERE id = 1",
+            [goes.to_string()],
+        );
+        let got = options(&w);
+        assert_eq!(got[1]["goes"], goes);
+        assert_eq!(got[0].get("goes"), Some(&Value::Null), "{got}");
+    }
+}

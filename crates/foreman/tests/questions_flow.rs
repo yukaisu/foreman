@@ -7,6 +7,7 @@
 //! 3. 到期照預設：巡查自己答，AI 收到「使用者沒回，到期照預設」。
 //! 4. 移出本週再回來：沒答的題不再出現（AI 重新做那一格），已答的照樣帶給 AI。
 //! 5. 關卡退回、同一格重新進格：上一次進格答過的題不帶給 AI（答案只跟著同一次進格）。
+//! 6. 選項寫了選完去哪裡：存得住、網頁拿得到；沒寫的照舊。選了之後真的換地方不在這裡驗。
 //!
 //! 保護不到：真的 Claude Code 會不會問（`claude_real.rs` 的 `asks_when_ambiguous`，本機跑）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -252,4 +253,41 @@ fn a_rejected_step_starts_over_without_the_old_answers() {
         !again.contains("## 你問過的題"),
         "重新進格帶了上一次進格的答案：\n{again}"
     );
+}
+
+/// 選項寫了選完去哪裡：照原樣存得住、網頁拿得到；同一次問的另一題沒寫，網頁拿到 null，照舊能答。
+#[test]
+fn where_an_option_goes_is_kept_and_reaches_the_page() {
+    let goes = serde_json::json!({"to": "outside", "what": "定位器到貨"});
+    let put = goes.clone();
+    let mut f = flow("q-goes", move |o: &Order| {
+        if !o.answers.is_empty() {
+            return Answer::passed(serde_json::json!({}));
+        }
+        let mut form = questions();
+        form["questions"][0]["options"][1]["goes"] = put.clone();
+        Answer::asking(form)
+    });
+    let job = open(&f);
+    f.tick_after(1_000);
+    f.tick_after(1_000);
+    let kept = f.sql("SELECT json_extract(options, '$[1].goes') FROM questions WHERE id = 1");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&kept[0]).unwrap(),
+        goes
+    );
+    // 沒寫的不多存一格：跟以前存的題目長得一樣。
+    let bare = f.sql("SELECT count(*) FROM questions WHERE options LIKE '%goes%'");
+    assert_eq!(bare, ["1"]);
+    let home = foreman::web::data::home(&f.reader(), f.now()).unwrap();
+    let asked = &home["jobs"][0]["you"]["detail"]["questions"];
+    let at = |q: usize, o: usize| asked[q]["options"][o]["goes"].clone();
+    assert_eq!(at(0, 1), goes);
+    for (q, o) in [(0, 0), (1, 0), (1, 1)] {
+        assert!(asked[q]["options"][o]["key"].is_string(), "{asked}");
+        assert_eq!(at(q, o), serde_json::Value::Null);
+    }
+    choose(&f, job, 1, "csv", FORMAT_Q);
+    choose(&f, job, 2, "all", DONE_Q);
+    f.until_gate(job, "ok");
 }

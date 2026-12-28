@@ -107,13 +107,19 @@ pub enum Cmd {
         runtime: bool,
         digest: PathBuf,
     },
+    /// 服務檔啟動參數補上或換掉 `--cswap`（`add_cswap`）。
+    AddCswap {
+        name: String,
+        runtime: bool,
+        cswap: PathBuf,
+    },
 }
 
 /// 讀 `service` 後面的參數。旗標接一個值（`--runtime` 不接）、給兩次算打錯；全部錯一起回。
 pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
     let Some((what, rest)) = args.split_first() else {
         return Err(vec![
-            "service 後面要接 install、remove、add-gitleaks、add-backups、add-digest 或 add-down-notice"
+            "service 後面要接 install、remove、add-gitleaks、add-backups、add-digest、add-cswap 或 add-down-notice"
                 .to_string(),
         ]);
     };
@@ -125,10 +131,11 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
         "add-backups",
         "add-digest",
         "add-down-notice",
+        "add-cswap",
     ];
     if !known.contains(&what.as_ref()) {
         return Err(vec![format!(
-            "service 後面要接 install、remove、add-gitleaks、add-backups、add-digest 或 add-down-notice，給的是 {what}"
+            "service 後面要接 install、remove、add-gitleaks、add-backups、add-digest、add-cswap 或 add-down-notice，給的是 {what}"
         )]);
     }
     let install = what == "install";
@@ -136,6 +143,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
     let (mut web_port, mut outputs, mut github) = (None, None, None);
     let (mut ai, mut prepend, mut gitleaks, mut backups, mut digest) =
         (None, None, None, None, None);
+    let mut cswap = None;
     let mut runtime = false;
     let mut errors = Vec::new();
     let mut it = rest.iter().peekable();
@@ -161,6 +169,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             ("--gitleaks", _) if install || what == "add-gitleaks" => &mut gitleaks,
             ("--backups", _) if install || what == "add-backups" => &mut backups,
             ("--digest", _) if install || what == "add-digest" => &mut digest,
+            ("--cswap", _) if what == "add-cswap" => &mut cswap,
             (other, _) => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -208,6 +217,21 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
                     errors.push(
                         "add-digest 要給 --digest <放每日整理的資料夾的完整路徑>".to_string(),
                     );
+                }
+                Err(errors)
+            }
+        };
+    }
+    if what == "add-cswap" {
+        return match cswap {
+            Some(c) if errors.is_empty() => Ok(Cmd::AddCswap {
+                name,
+                runtime,
+                cswap: c.into(),
+            }),
+            c => {
+                if c.is_none() {
+                    errors.push("add-cswap 要給 --cswap <cswap 的絕對路徑>".to_string());
                 }
                 Err(errors)
             }
@@ -399,6 +423,8 @@ pub struct Unit {
     pub backups: Option<String>,
     /// 每日整理放在哪（`--digest`，完整路徑），`new` 之後再填；空的不寫進服務檔。
     pub digest: Option<String>,
+    /// 讀 7 天用量的 cswap（`--cswap`，完整路徑），`new` 之後再填；空的不寫進服務檔。
+    pub cswap: Option<String>,
 }
 
 /// 服務叫真的 Claude Code：7 天那道擋的資料夾（`--ai-path-prepend`）與抄進服務檔的 PATH（`path_text` 驗過）。
@@ -479,6 +505,7 @@ impl Unit {
             gitleaks: None,
             backups: None,
             digest: None,
+            cswap: None,
         };
         if unit.exe.contains(['\\', '"', '\'']) {
             errors.push(format!(
@@ -511,7 +538,7 @@ StartLimitBurst={START_LIMIT_BURST}
 [Service]
 Type=exec
 {DIRECT}
-ExecStart={} run{}{}{}{} --tables {} --db {}{}{}{}{}
+ExecStart={} run{}{}{}{}{} --tables {} --db {}{}{}{}{}
 {}Restart=always
 RestartSec=1
 RestartPreventExitStatus={} {} {}
@@ -524,6 +551,7 @@ WantedBy=default.target
         backups_arg(u.backups.as_deref()),
         gitleaks_arg(u.gitleaks.as_deref()),
         digest_arg(u.digest.as_deref()),
+        cswap_arg(u.cswap.as_deref()),
         if u.ledger.is_empty() {
             String::new()
         } else {
@@ -577,8 +605,8 @@ ExecStart={exe} notify down --db {db} --name {name}
     format!("{MARK_HEAD}{}{MARK_TAIL}\n{body}", mark_of(&body))
 }
 
-/// 緊接在 ` run` 後面的 ` --backups <資料夾>`，再來 ` --gitleaks <路徑>`、` --digest <資料夾>`：`unit_text` 與補參數的那三支
-/// （`with_backups`、`with_gitleaks`、`with_digest`）寫同一個位置、同一種跳脫，補過的服務檔跟用同樣參數重裝的一字不差。沒給是空的。
+/// 緊接在 ` run` 後面的 ` --backups <資料夾>`，再來 ` --gitleaks <路徑>`、` --digest <資料夾>`、` --cswap <路徑>`：
+/// `unit_text` 與補參數的那四支（`with_backups`、`with_gitleaks`、`with_digest`、`with_cswap`）寫同一個位置、同一種跳脫，補過的服務檔跟用同樣參數重裝的一字不差。沒給是空的。
 fn backups_arg(b: Option<&str>) -> String {
     b.map_or_else(String::new, |b| format!(" --backups {}", quote(b)))
 }
@@ -589,6 +617,10 @@ fn gitleaks_arg(g: Option<&str>) -> String {
 
 fn digest_arg(d: Option<&str>) -> String {
     d.map_or_else(String::new, |d| format!(" --digest {}", quote(d)))
+}
+
+fn cswap_arg(c: Option<&str>) -> String {
+    c.map_or_else(String::new, |c| format!(" --cswap {}", quote(c)))
 }
 
 /// 標記行裡的指紋：其餘內容的 SHA-256 前 16 個十六進位字。
@@ -895,6 +927,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             runtime,
             digest,
         } => add_digest(&name, runtime, &digest, &Places::process(), &sys),
+        Cmd::AddCswap {
+            name,
+            runtime,
+            cswap,
+        } => add_cswap(&name, runtime, &cswap, &Places::process(), &sys),
         Cmd::AddDownNotice { name, runtime } => {
             add_down_notice(&name, runtime, &Places::process(), &sys)
         }
@@ -1282,6 +1319,11 @@ fn digest_text(p: &Path) -> Result<String, String> {
     absolute_text("--digest", "放每日整理的資料夾", p)
 }
 
+/// 讀用量的 cswap 轉成寫進服務檔的字。
+fn cswap_text(p: &Path) -> Result<String, String> {
+    absolute_text("--cswap", "cswap ", p)
+}
+
 /// 要是絕對路徑、UTF-8、沒有換行或控制字元。
 fn absolute_text(flag: &str, what: &str, p: &Path) -> Result<String, String> {
     match p.to_str() {
@@ -1365,6 +1407,30 @@ pub fn add_digest(
                 did: match old {
                     None => format!("的啟動參數補上 --digest {path}"),
                     Some(old) => format!("的 --digest 從 {old} 換成 {path}"),
+                },
+                then: None,
+            },
+        })
+    })
+}
+
+/// 在服務檔的啟動參數補上 `--cswap <路徑>`，規矩同 `add_backups`；不是能執行的檔就不寫：
+/// 寫進去也讀不到用量，等到條件的工作會一直停著。
+pub fn add_cswap(name: &str, runtime: bool, cswap: &Path, places: &Places, sys: &Systemctl) -> u8 {
+    use std::os::unix::fs::PermissionsExt;
+    let path = cswap_text(cswap).and_then(|p| match std::fs::metadata(cswap) {
+        Ok(m) if m.is_file() && m.permissions().mode() & 0o111 != 0 => Ok(p),
+        Ok(_) => Err(format!("cswap 不是能執行的檔：{p}")),
+        Err(e) => Err(format!("讀不到 cswap {p}：{e}")),
+    });
+    edit_unit(name, runtime, places, sys, path, |text, path| {
+        Ok(match with_cswap(text, path)? {
+            None => Edit::Same(format!("的 --cswap 已經是 {path}，不動")),
+            Some((new, old)) => Edit::New {
+                text: new,
+                did: match old {
+                    None => format!("的啟動參數補上 --cswap {path}"),
+                    Some(old) => format!("的 --cswap 從 {old} 換成 {path}"),
                 },
                 then: None,
             },
@@ -1598,19 +1664,42 @@ pub fn with_digest(text: &str, path: &str) -> Result<Option<(String, Option<Stri
     }
 }
 
+/// 服務檔全文補上或換掉 `--cswap`，回的同 `with_backups`。位置固定在 `--digest` 之後（`unit_text` 只寫在那裡）：
+/// `split_digest` 要 `--gitleaks`、`--digest` 連著，插在它們中間的話，下次 `add-digest` 會寫出兩個 `--digest`。
+pub fn with_cswap(text: &str, path: &str) -> Result<Option<(String, Option<String>)>, String> {
+    let (mut old, mut bad) = (None, None);
+    let new = with_args(text, |backups, rest| {
+        let split = split_digest(rest).and_then(|(_, _, tail)| {
+            let (value, after) = split_flag(tail, " --cswap \"")?;
+            Ok((&rest[..rest.len() - tail.len()], value, after))
+        });
+        let (before, value, after) = split.map_err(|why| bad = Some(why)).ok()?;
+        old = value.map(unquoted);
+        let kept = backups.map_or_else(String::new, |b| format!(" --backups \"{b}\""));
+        let new = cswap_arg(Some(path));
+        (old.as_deref() != Some(path)).then(|| format!("{kept}{before}{new}{after}"))
+    })?;
+    match bad {
+        Some(why) => Err(why),
+        None => Ok(new.map(|text| (text, old))),
+    }
+}
+
+/// 開頭是 `flag`（連同左引號，像 ` --digest "`）的話拆成（引號裡的原文, 其餘）；不是就整段都是其餘。
+fn split_flag<'a>(at: &'a str, flag: &str) -> Result<(Option<&'a str>, &'a str), String> {
+    let Some(value) = at.strip_prefix(flag) else {
+        return Ok((None, at));
+    };
+    let q = closing_quote(value)
+        .ok_or_else(|| format!("ExecStart 的{}沒有收尾的雙引號", flag.trim_end_matches('"')))?;
+    Ok((Some(&value[..q]), &value[q + 1..]))
+}
+
 /// ` --backups` 後面的參數拆成（` --gitleaks` 那段, ` --digest` 引號裡的原文, 其餘）。
 fn split_digest(rest: &str) -> Result<(&str, Option<&str>, &str), String> {
-    // 開頭是這個旗標的話，它的值到哪結束（收尾引號之後）。
-    let end = |at: &str, flag: &str| match at.strip_prefix(flag) {
-        None => Ok(0),
-        Some(value) => closing_quote(value)
-            .map(|q| flag.len() + q + 1)
-            .ok_or_else(|| format!("ExecStart 的{}沒有收尾的雙引號", flag.trim_end_matches('"'))),
-    };
-    let (before, at) = rest.split_at(end(rest, " --gitleaks \"")?);
-    let flag = " --digest \"";
-    let (mine, after) = at.split_at(end(at, flag)?);
-    let value = mine.strip_prefix(flag).and_then(|v| v.strip_suffix('"'));
+    let (_, at) = split_flag(rest, " --gitleaks \"")?;
+    let before = &rest[..rest.len() - at.len()];
+    let (value, after) = split_flag(at, " --digest \"")?;
     Ok((before, value, after))
 }
 

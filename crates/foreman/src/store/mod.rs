@@ -4,7 +4,8 @@
 //! - 寫只走 `writer`：要寫的程式先在資料檔旁邊的鎖檔掛上記號，同一時間只有一支掛得上；
 //!   寫入由一條專門的執行緒一次做一件。整個 repo 只有 `writer.rs` 開「可寫」的連線，
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
-//!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）七個檔，後六個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
+//!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）、
+//!   `reopen.rs`（已結束的重新開啟）八個檔，後七個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 //! - `wake`：統籌工作底下有哪些還沒給 AI 看過的事、現在能不能叫；只讀，寫入前後都問它。
 
@@ -26,6 +27,10 @@ pub mod writer;
 
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
 pub use apply::grant::{ThroughStop, through_stop};
+pub use apply::lane::{
+    LaneChoices, LaneProject, PURPOSE_MAX as LANE_PURPOSE_MAX, SAME_MS as LANE_SAME_MS,
+    TABLES as LANE_TABLES, TITLE_MAX as LANE_TITLE_MAX,
+};
 pub use apply::lead_add::{
     ABOUT_MAX, ADD_AGAIN_MIN, ADD_EACH, ADD_TOTAL, FIELDS, GOAL_MAX, Kinds, MAY_OPEN, REASON_MAX,
     Room, TITLE_MAX,
@@ -119,6 +124,9 @@ pub struct Brief {
     /// 是哪一種工作（`foreman_core::card::WORK_TYPES`）；沒給用步驟表寫的（`writer.rs` 的 `write_job`）。
     #[serde(default)]
     pub work_type: Option<String>,
+    /// 從哪件開出來的；不是就空著。
+    #[serde(default)]
+    pub came_from: Option<JobId>,
 }
 
 /// 開一批子工作：大工作第 `run` 次執行那一格照清單開出來的。子工作的表由送要求的一方讀好、凍結好。
@@ -150,6 +158,46 @@ pub struct OpenDigest {
     pub brief: crate::digest::Brief,
 }
 
+/// 從新面板開一件工作（`store/lane.rs`）。字照使用者打的，寫法對不對由那裡判。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneNew {
+    pub title: String,
+    pub purpose: String,
+    pub project: String,
+    /// `foreman_core::card::WORK_TYPES` 的代號。
+    pub work_type: String,
+    /// 放進哪個子專案。
+    pub parent: Option<JobId>,
+    /// 馬上開始；不是的話先放著。
+    pub start: bool,
+}
+
+/// 開好的、或剛才就開過的那件。`lead` 是它上面那件與新的版本號。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneOpened {
+    pub job: JobId,
+    pub version: i64,
+    pub new: bool,
+    pub lead: Option<(JobId, i64)>,
+}
+
+/// 把一件工作升級成子專案：另開一件統籌、把它收進去（`store/lane.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneWrap {
+    pub job: JobId,
+    /// 子專案的名字。
+    pub title: String,
+    pub seen: i64,
+}
+
+/// 升級好了：原本那件的版本號，新開的統籌與它的版本號。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneWrapped {
+    pub version: i64,
+    pub lane: JobId,
+    pub lane_version: i64,
+}
+
 /// 開好的、或本來就開過的那件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DigestOpened {
@@ -177,6 +225,31 @@ pub enum Opening {
     Undecided,
     /// 使用者明說要做：去處本週、算按過開始，開工作的同一筆寫入裡就開始走。
     StartNow,
+    /// 去處本週、還沒開始：按〔開始〕才會動。
+    ThisWeek,
+}
+
+/// 把已結束的一件重新開啟（`store/reopen.rs`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReopenAct {
+    pub job: JobId,
+    pub actor: Actor,
+}
+
+/// 重新開啟的結果。`Refused` 是不收的原因，給人看；什麼都沒寫。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reopening {
+    Done(Reopened),
+    Refused(String),
+}
+
+/// `job` 是接下來要顯示的那件：接回的是原本那件，不然是另開的（或先前已經另開、還沒開始的）那件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reopened {
+    pub job: JobId,
+    pub version: i64,
+    /// 這次寫到的每一件與它的新版本號，發通知用；回先前另開的那件時是空的。
+    pub wrote: Vec<(JobId, i64)>,
 }
 
 /// 人能直接移到的四個去處。做完由週回顧收工寫、放棄走 `Move::Drop`／`Move::MergeInto`，不在這裡。
@@ -1273,6 +1346,8 @@ pub struct Unreadable {
     pub depth: Option<String>,
     /// 是哪一種工作（`foreman_core::card::WORK_TYPES`）；沒標是 `None`。
     pub work_type: Option<String>,
+    /// 從哪件開出來的。
+    pub came_from: Option<JobId>,
     /// `BadState`、`BadSnapshot`、`NoSuchSnapshot` 三種之一；畫面的錯誤原文是它印出來的那句。
     #[serde(skip)]
     pub error: StoreError,
@@ -2127,6 +2202,8 @@ pub enum StoreError {
         job: JobId,
         why: String,
     },
+    /// 新面板的〔新增工作〕〔升級成子專案〕不收；字串是給使用者看的整句原因。這次確定沒寫。
+    LaneRefused(String),
     /// 專案登記過、還沒查過跑不跑得起來（或查過沒過）：不開會碰程式碼的工作。`why` 是現在怎樣，怎麼辦由印的一方接（`probe::next_steps`）。
     ProjectNotReady {
         project: String,
@@ -2314,6 +2391,7 @@ impl fmt::Display for StoreError {
             StoreError::LookRefused { job, why } => {
                 write!(f, "工作 {job} 不能這樣標：{why}；什麼都沒改")
             }
+            StoreError::LaneRefused(why) => write!(f, "{why}"),
             StoreError::MergeOnWeb { job, pr } => write!(
                 f,
                 "合併只在網頁收，請到新首頁打開工作 {job} 按〔合併〕（PR #{pr}）。\

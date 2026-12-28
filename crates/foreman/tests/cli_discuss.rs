@@ -279,6 +279,7 @@ fn ask(t: &T, job: JobId) {
         text: key.to_string(),
         outcome: "看得到".to_string(),
         recommended: key == "a",
+        goes: None,
     };
     let question = SaidQuestion {
         text: "用哪一種".to_string(),

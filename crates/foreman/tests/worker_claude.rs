@@ -19,10 +19,11 @@ use foreman::worker::decoy;
 use foreman::worker::launch::{Launcher, Talk};
 use foreman::worker::line::Line;
 use foreman::worker::message::{
-    AiError, AiKind, Change, DeletedTest, FormSaid, Note, Order, OrderCriteria, Outcome, Quota,
-    QuotaWindow, RESULT_FILE, SaidFile, SaidLeftover, SaidOption, SaidQuestion, SaidText,
+    AiError, AiKind, Change, DeletedTest, FormSaid, Goes, Note, Order, OrderCriteria, Outcome,
+    Quota, QuotaWindow, RESULT_FILE, SaidFile, SaidLeftover, SaidOption, SaidQuestion, SaidText,
     StartCheck, Summary, read_finish, write_order,
 };
+use foreman_core::card::{Card, FIELDS};
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
 use foreman_core::said::{
@@ -797,15 +798,20 @@ fn the_form_matches_the_shared_lists() {
         .map(String::as_str)
         .collect();
     // 另外兩句在表格的別處：`did`、`deleted_tests` 是最上層的欄位。
-    // 說明卡 AI 還沒得交；表格加了它，這支會紅，把它從這裡拿掉。
     let elsewhere = ["did", "deleted_tests"];
     assert!(elsewhere.iter().all(|n| !schema["properties"][n].is_null()));
     let want: BTreeSet<&str> = LINE_NAMES
         .iter()
         .copied()
-        .filter(|n| !elsewhere.contains(n) && *n != foreman_core::said::CARD)
+        .filter(|n| !elsewhere.contains(n))
         .collect();
     assert_eq!(summary, want, "summary 的欄位跟 LINE_NAMES 對不上");
+    let card = &schema["properties"]["summary"]["properties"]["card"]["properties"];
+    let card: BTreeSet<&str> = (card.as_object().unwrap().keys())
+        .map(String::as_str)
+        .collect();
+    let fields: BTreeSet<&str> = FIELDS.iter().map(|(key, ..)| *key).collect();
+    assert_eq!(card, fields, "說明卡的欄位跟 card::FIELDS 對不上");
 
     let (mut all, mut filled) = (BTreeSet::new(), BTreeSet::new());
     schema_paths(&schema, "", &mut all);
@@ -855,6 +861,13 @@ fn a_broken_explanation_never_spoils_the_review() {
 #[test]
 fn every_form_field_is_read_and_reaches_the_result_file() {
     let text = |s: &str| Some(s.to_string());
+    let goes = |key: &str, text: &str, outcome: &str, goes: Goes| SaidOption {
+        key: key.to_string(),
+        text: text.to_string(),
+        outcome: outcome.to_string(),
+        recommended: false,
+        goes: Some(goes),
+    };
     let want = FormSaid {
         texts: vec![
             SaidText {
@@ -883,6 +896,17 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             changes: text("新增 export"),
             checks: text("12 個測試全過"),
             delivered: text("匯出指令做好了"),
+            card: Some(Card {
+                name: text("待辦清單｜匯出"),
+                change: text("清單帶得走"),
+                origin: text("換電腦時清單帶不走。"),
+                progress: text("匯出指令寫好了。"),
+                stuck: text("要你選檔案格式。"),
+                todo: text("選一種格式"),
+                after: text("選好就接著做。"),
+                note: text("舊的清單不受影響。"),
+                ..Card::default()
+            }),
         },
         mockups: vec!["mock/home-1000.png".to_string()],
         deleted_tests: vec![DeletedTest {
@@ -917,13 +941,47 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
                     text: "CSV".to_string(),
                     outcome: "Excel 打得開".to_string(),
                     recommended: true,
+                    goes: None,
                 },
                 SaidOption {
                     key: "json".to_string(),
                     text: "JSON".to_string(),
                     outcome: "程式好讀".to_string(),
                     recommended: false,
+                    goes: None,
                 },
+                goes(
+                    "vendor",
+                    "等廠商",
+                    "等廠商回覆再做",
+                    Goes::Outside {
+                        what: "廠商回覆".to_string(),
+                    },
+                ),
+                goes(
+                    "tell",
+                    "等你說",
+                    "你說好了再做",
+                    Goes::Notice {
+                        what: "格式定了".to_string(),
+                    },
+                ),
+                goes(
+                    "later",
+                    "延後",
+                    "過年後再做",
+                    Goes::Date {
+                        date: "2027-02-15".to_string(),
+                    },
+                ),
+                goes(
+                    "after",
+                    "等改檔名那件",
+                    "那件做完再做",
+                    Goes::Job { job: 7 },
+                ),
+                goes("hold", "先停著", "你恢復才做", Goes::Pause),
+                goes("drop", "不做", "移到已結束", Goes::End),
             ],
             default: "csv".to_string(),
             due_hours: 24,
@@ -983,6 +1041,22 @@ fn malformed_form_fields_are_not_taken_silently() {
         serde_json::json!({ "questions": [q] })
     };
     let good = question(&|_| {});
+    let goes = |to: Value| question(&move |q| q["options"][1]["goes"] = to.clone());
+    // 剛好 60 字、退不掉的題的預設帶去向，都收。
+    for ok in [
+        goes(serde_json::json!({"to": "outside", "what": format!(" {} ", "等".repeat(60))})),
+        goes(serde_json::json!({"to": "end"})),
+        question(&|q| {
+            q["undoable"] = false.into();
+            q["options"][0]["goes"] = serde_json::json!({"to": "pause"});
+        }),
+    ] {
+        let got = with("asking", ok.clone());
+        assert!(
+            matches!(got, Line::Result(Outcome::Asking, ..)),
+            "{ok}：{got:?}"
+        );
+    }
     let take = |key: &'static str| {
         question(&move |q| {
             q.as_object_mut().unwrap().remove(key);
@@ -1054,6 +1128,30 @@ fn malformed_form_fields_are_not_taken_silently() {
         ),
         ("預設不在選項裡", question(&|q| q["default"] = "c".into())),
         ("期限不到一小時", question(&|q| q["due_hours"] = 0.into())),
+        ("去向：等誰沒寫", goes(serde_json::json!({"to": "outside"}))),
+        (
+            "去向：等到什麼時候是空白",
+            goes(serde_json::json!({"to": "notice", "what": " "})),
+        ),
+        (
+            "去向：日期讀不懂",
+            goes(serde_json::json!({"to": "date", "date": "2027-02-30"})),
+        ),
+        ("去向：沒寫日期", goes(serde_json::json!({"to": "date"}))),
+        ("去向：沒寫哪件工作", goes(serde_json::json!({"to": "job"}))),
+        ("去向：去向不認得", goes(serde_json::json!({"to": "moon"}))),
+        (
+            "去向：等什麼換行",
+            goes(serde_json::json!({"to": "outside", "what": "廠商\n回覆"})),
+        ),
+        (
+            "去向：等什麼超過 60 字",
+            goes(serde_json::json!({"to": "outside", "what": "等".repeat(61)})),
+        ),
+        (
+            "去向：到期會自己照做的預設帶了去向",
+            question(&|q| q["options"][0]["goes"] = serde_json::json!({"to": "pause"})),
+        ),
     ];
     for (what, extra) in bad {
         for outcome in ["passed", "asking"] {

@@ -1,7 +1,7 @@
 // 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，把送按鈕、重畫、重抓整包交給 act.js 與面板。
 import { later, setupHold } from './hold.js';
 import { act, load, merged, nowMs, pair, viewNow, watch, webVersionChanged } from './source.js';
-import { AGO, answerLeft, hasHeld, heldText, nextDue } from './text.js';
+import { AGO, answerLeft, dueDelay, hasHeld, heldText, nextDue } from './text.js';
 import { bindTop, openPair, renderBroken, renderToday, renderTop, tickSys } from './topbar.js';
 import { openMenu, renderSide, setGoalFilter, setPlanEntry } from './side.js';
 import { holdRow, currentOnly, flashLine, onOnly, refreshTable, renderTable, setOnly } from './table.js';
@@ -9,7 +9,7 @@ import { boxUp, fitBoxes } from './rows.js';
 import { dropStale, setupAct } from './act.js';
 import { panelKey, redrawPanel, setupPanel } from './panel.js';
 import { forgetRevealed } from './quiz.js';
-import { setupViews } from './views.js';
+import { openJobPanel, setupViews } from './views.js';
 import { openPicker, setupPicker } from './picker.js';
 import { openList, setupLists } from './lists.js';
 
@@ -63,13 +63,12 @@ async function catchUp() {
 
 // 到時才會變的事（〔併進〕等的 10 秒、晚點提醒選的時間）：在最早那個時間過後一下補抓一次整包。
 // 〔併進〕到時後端會發通知，這裡是保險；晚點提醒到期沒有寫入、不會通知，靠這裡才不會晚 2 分鐘才回到等你區。
-const DUE_SLACK_MS = 1_000;
 let dueTimer = null;
 function armDue() {
   clearTimeout(dueTimer);
   dueTimer = null;
   const at = nextDue(view.snapshot, view.now);
-  if (at !== null) dueTimer = setTimeout(catchUp, at - view.now + DUE_SLACK_MS);
+  if (at !== null) dueTimer = setTimeout(catchUp, dueDelay(at, view.now));
   armCountdown();
 }
 
@@ -146,6 +145,13 @@ export function redraw() {
   armDue();
 }
 
+// 從新面板連過來（?job=編號）：整包有那件就直接打開；沒帶、不是編號、找不到都當沒這回事。
+function openAsked(search) {
+  const id = Number(new URLSearchParams(search).get('job') || NaN);
+  const job = view.snapshot.jobs?.find((j) => j?.id === id);
+  if (job) openJobPanel(job);
+}
+
 setupHold(document, window);
 setupAct({ send: act, redraw, reload, now: nowMs, getView: () => view, openPair });
 // 面板開關：總表選中那列的框、左欄打開的那類加框都跟著變。
@@ -182,6 +188,7 @@ try {
     setupPicker(view, TIME_ZONE);
     setPlanEntry(() => openPicker());
     openPicker({ auto: true });
+    openAsked(location.search);
     armDue();
     watch(catchUp);
     setInterval(tick, TICK_MS);

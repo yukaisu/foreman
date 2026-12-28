@@ -69,7 +69,7 @@ cargo test --locked -p foreman --test all store_open::
 `scripts/checks.sh` 還有第三種跑法，給 foreman 在自己的工作裡叫：不帶模式、有環境變數 `FOREMAN_REPORT` 時，每一步都跑一次，照〈檢查腳本怎麼回報〉寫回報。登記一次就能在 foreman 裡開「改 foreman 自己」的工作（`--only-you` 列的是把關的核心：決定檢查過不過的、擋 AI 指令的、認是誰下指令的、合併與換正式版前那幾道）：
 
 ```
-foreman project set foreman --path ~/workspace/foreman --branch main --checks scripts/checks.sh --pr-title conventional --ui-paths web/css/,web/js/,web/assets/,web/index.html --only-you 'scripts/checks.sh,scripts/test-parallel.sh,scripts/own-systemd.sh,scripts/checks-leave.txt,scripts/control-lines.sh,scripts/stage.sh,CLAUDE.md,crates/foreman/src/guard/,crates/foreman/src/who.rs,crates/foreman/src/only_you.rs,crates/foreman/src/access.rs,crates/foreman/src/inbox/peer.rs,crates/foreman/src/web/pair.rs,crates/foreman/src/engine/program/github/merge.rs,crates/foreman/src/engine/program/github/since_agreed.rs,crates/foreman/src/engine/program/github/others.rs,crates/foreman/src/engine/program/github/local_pass.rs,crates/foreman/src/outbound/,crates/foreman/src/engine/program/pen.rs,crates/foreman-core/src/check_run.rs,crates/foreman/src/worker/decoy.rs'
+foreman project set foreman --path ~/workspace/foreman --branch main --checks scripts/checks.sh --pr-title conventional --ui-paths web/css/,web/js/,web/assets/,web/index.html,web/work.html --only-you 'scripts/checks.sh,scripts/test-parallel.sh,scripts/own-systemd.sh,scripts/checks-leave.txt,scripts/control-lines.sh,scripts/stage.sh,CLAUDE.md,crates/foreman/src/guard/,crates/foreman/src/who.rs,crates/foreman/src/only_you.rs,crates/foreman/src/access.rs,crates/foreman/src/inbox/peer.rs,crates/foreman/src/web/pair.rs,crates/foreman/src/engine/program/github/merge.rs,crates/foreman/src/engine/program/github/since_agreed.rs,crates/foreman/src/engine/program/github/others.rs,crates/foreman/src/engine/program/github/local_pass.rs,crates/foreman/src/outbound/,crates/foreman/src/engine/program/pen.rs,crates/foreman-core/src/check_run.rs,crates/foreman/src/worker/decoy.rs'
 ```
 
 應該印出 `登記好了：foreman　repo …`，接著自己查跑不跑得起來；查完 `foreman project list foreman` 寫 `可以開工作`。
@@ -2164,7 +2164,7 @@ foreman project check demo
 |---|---|---|---|
 | `order.json` | 控制程式（起工人之前） | 工人 | 派工單：哪件工作、第幾格、題目、AI 怎麼啟動、多久報一次平安 |
 | `beat.json` | 工人（每隔一段時間整檔換掉） | 控制程式 | 回報：第幾次、AI 還在不在、AI 最後一次有輸出是幾點、起 AI 前讀到的訂閱帳號（讀不到就沒有這欄）、AI 開場時報的模型 `model` 與步驟表寫的 `model_asked`（還沒報、沒寫就沒有這兩欄） |
-| `result.json` | 工人（只寫一次） | 控制程式 | 結果：過、不過（帶原因）、沒做完（帶原因）；AI 報過對話編號就帶 `conversation_id`，讀到帳號就帶 `account`、AI 報了模型就帶 `model` 與 `model_asked`（都跟回報的同一個）；盯著的檔比過就帶 `compared`，有變另帶 `changed`（頁頂那一句）；AI 交了「做了什麼、改了哪些檔」就帶 `files_said`，跟取回的清單對照的結果在 `files_check`（見「AI 交的改檔清單」）；AI 交了文字、短句、示意圖、刪掉的測試或題目就帶 `form`（見「AI 交的文字與題目」） |
+| `result.json` | 工人（只寫一次） | 控制程式 | 結果：過、不過（帶原因）、沒做完（帶原因）；AI 報過對話編號就帶 `conversation_id`，讀到帳號就帶 `account`、AI 報了模型就帶 `model` 與 `model_asked`（都跟回報的同一個）；盯著的檔比過就帶 `compared`，有變另帶 `changed`（頁頂那一句）；AI 交了「做了什麼、改了哪些檔」就帶 `files_said`，跟取回的清單對照的結果在 `files_check`（見「AI 交的改檔清單」）；AI 交了文字、短句、示意圖、刪掉的測試或題目就帶 `form`（見「AI 交的文字與題目」）；說明卡也在 `form` 裡 |
 | `ai-stderr.log` | AI 的錯誤輸出 | 人 | 查問題用，接在後面寫 |
 | `changes.json` | 工人（AI 結束後、寫結果之前） | 人 | 這一格 AI 新增、改過、刪掉了哪些檔；派工單有 `"collect":"copy"` 或 `"git"` 才有 |
 | `changes/` | 工人 | 人 | 新增與改過的檔各一份，照原本的路徑放；只有 `"collect":"copy"` 有 |
@@ -2236,6 +2236,7 @@ cat "$RUN/result.json"
 | 寫作風格 | 步驟表 `style` 那個檔的全文 | 開工作時凍結的 |
 | 風險 | 計畫會不會停下來給你看、現在有的資料、風險的理由；只有交方向確認（`direction`）的格子有。標了「計畫要你本人看」的寫一定會停；勾了〔計畫審過就直接做〕、開著〔做到好〕、統籌工作勾了〔子線計畫審過就直接做〕的寫不會停；審計畫的 AI 會被問要不要先給你看的，補一句它說要就會停。你在方向確認頁改過風險時，寫明是你改成高還是低，理由寫成「開工作時標高（或標低）的理由」 | 照步驟表算，加 `--risk-why` |
 | 一定要使用者本人按〔合併〕的檔 | 專案登記的那份清單，合到同一個 repo 的每一份登記合起來。只有審計畫、題目問過「要不要先給使用者看」的格子有；沒登記不印 | `foreman project set --only-you` |
+| 說明卡 | 看板點開這件工作先看到的那幾句：要寫哪幾格、各最多幾個字、一個例子，有上一張就附沒變不用重寫的三格。只有步驟表寫了 `card` 的格子有 | 步驟表的 `card`、`foreman-core` 的 `card::FIELDS`、資料檔的 `lines` |
 | 結果是「過」時，多交一份講解 | 先審完再寫、四段標題、1,000 字以內；只有標了懂透的工作、審程式那格有 | 派工單的 `explain`（`jobs.depth` 是 `deep`） |
 | 這一格要交的 | 哪幾種文字、跟著要交哪幾句短句（`foreman-core` 的 `said::LINES_FOR`）；後面有查詞的格子時，列出不能用的詞；專案登記了 PR 標題的格式、這一格交 PR 說明（`pr`）時，多寫標題怎麼寫（見〈PR 標題〉） | 步驟表 `gives`、查詞那格的詞表、專案登記的 `--pr-title` |
 
@@ -2313,12 +2314,12 @@ AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼�
 | 欄位 | 放什麼 |
 |---|---|
 | `texts` | 整份文字，每份寫是哪一種：方向確認（`direction`）、計畫（`plan`）、審查（`review`）、PR 說明（`pr`）、交接（`handoff`）、看法（`take`：討論的回覆，量測與寫文件的說明；〔對話〕也留一列）、講解（`explain`：標了懂透的工作才有，見下面） |
-| `summary` | 給你看的短句：在問什麼、你要的、原本想做、怎麼做、不做、審查一句、要不要先給你看（`look_first`，審程式與審計畫兩格要交：什麼都不用先看就剛好寫「不用」；漏答不請它補，審程式的開著〔做到好〕時停在合併，審計畫的停在核准計畫；為了別的東西補交時改口成「不用」不算，題目沒問就填的也不算）、做完會看到什麼、改了什麼、檢查結果、做出了什麼 |
+| `summary` | 給你看的短句：在問什麼、你要的、原本想做、怎麼做、不做、審查一句、要不要先給你看（`look_first`，審程式與審計畫兩格要交：什麼都不用先看就剛好寫「不用」；漏答不請它補，審程式的開著〔做到好〕時停在合併，審計畫的停在核准計畫；為了別的東西補交時改口成「不用」不算，題目沒問就填的也不算）、做完會看到什麼、改了什麼、檢查結果、做出了什麼；說明卡也放這裡（`card`，見下面） |
 | `mockups` | 示意圖或改完的畫面的檔 |
 | `deleted_tests` | 刪掉或關掉了哪些測試、為什麼 |
 | `leftovers` | 剩下的事，一件一筆：是什麼、為什麼要處理、哪一種、為什麼是這一種、建議；時候沒到的另寫等哪件工作（`wait_job`）或哪天再看（`look_on`）；要放哪一塊寫塊名（`block`）、為什麼（`block_why`）、併進哪一塊舊的（`join_block`），這三樣沒寫不請它補；沒有剩事就交空陣列（`leftovers`，見〈剩下的事與收尾〉） |
 | `start_check` | 能不能自己做（`go`）與原因（`why`）；在等的事還沒發生時另寫下次哪天再看（`look_on`）。只有程式自動開的小修、寫要改什麼那一格要交（見〈剩下的事與收尾〉） |
-| `questions` | 要問你的題目，一題一筆：問題、背景、選項（每個寫選了會怎樣、建不建議）、預設、幾小時內不回就照預設、做了退不退得掉 |
+| `questions` | 要問你的題目，一題一筆：問題、背景、選項（每個寫選了會怎樣、建不建議）、預設、幾小時內不回就照預設、做了退不退得掉；選項另可寫選了之後工作去哪裡（`goes`，見〈AI 問你一題〉） |
 
 - **交了但不合格**（文字種類不認得、同一種文字交兩份、內容空白（講解例外，見下面〈AI 交的文字與題目〉講解那幾條）、示意圖路徑空白、刪掉的測試沒寫名字或理由、題目沒寫問什麼、少於兩個選項、選項沒寫字或選了會怎樣、選項代號空白或重複、預設不在選項裡、期限不到 1 小時），或該填的欄位沒填、型別不對、沒附結果表：AI 說「過」或「要問你」時整份結果算讀不懂，接回同一段對話、寫明哪一格為什麼，請 AI 整張重交一次；還是讀不懂才停下等你，原因逐條寫哪一格。說「不過」時照步驟表走，只有不合格的那一樣不記。請 AI 重交過的，那次執行的 `result.json` 有一欄 `again` 記著。
 - **AI 說「要問你」**（`outcome` 填 `asking`）：題目記進資料檔，那一格停著等你在新首頁選（見〈AI 問你一題〉）；全部答完，AI 接回同一段對話接著做。
@@ -2349,6 +2350,13 @@ AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼�
 - 它不影響審查：漏交、空白、交兩份（留第一份）都照樣算過，不請 AI 補。審不過的那次交了也不存，退回重改會再審、再寫一份。
 - 合併卡「另一個 AI 看過的」多一列〔看講解〕。只給跟卡上那份審查同一次交的：再審過卻漏交就寫「這次沒有寫成，不影響合併」，不拿舊的頂；改了程式還沒重審時寫「講的是改之前的那一版」。
 - 不給後面的格子看：交接的題目沒有它，查用詞也不查它。
+
+**說明卡**：步驟表寫了 `card` 的格子，AI 說「過」時要一起交（`summary` 的 `card`）：名稱、完成後的改變、起因、目前進度、卡在哪裡、你要做的、完成之後、備註。`card = "progress"` 的格子不寫「卡在哪裡」與「你要做的」。名稱、改變、起因沒寫就沿用上一張。
+
+- **不合格**（少寫、超過字數、換行、用了不能用的詞、名稱不是「前半｜事項」）：工人接回同一段對話，逐條寫哪裡不合格請它改，最多兩次、每次最多 3 分鐘。這跟上面補正那一輪分開算。
+- **那幾分鐘 AI 只交得了結果**，用別的工具都會被擋，也不記進擋下的紀錄與對話。你這時說的話不送給它，下一次叫 AI 才帶。
+- **改不好照樣算過**：不合格的那幾格留空，網頁拿到 `incomplete: true`；做完的成果用退回之前存好的，不受影響。撞額度、AI 起不來、超過時間、AI 改口說不過、離這一格的時限不到 4 分鐘、沒有對話編號，都是這樣往下走。原因記在 `result.json` 的 `again`。
+- 查用詞那一格不查說明卡，所以卡裡的詞不會讓整格重做。
 
 改這份表格的任何一個字，這台機器驗過的 Claude Code 版本就要全部重驗一次（約 17 次最便宜模型的呼叫），所以幾塊要用的欄位一次加齊。
 
@@ -2416,6 +2424,7 @@ AI 做到一半拿不準、選錯要整段重做時，交 `asking` 帶題目（�
 - **期限**：AI 寫幾小時內不回就照預設；最少算 12 小時、最多 7 天（AI 寫 1 小時，記成 12 小時後）。
 - **退得掉、退不掉由 AI 每題標**（照錯了能不能改回來），控制程式照它標的走：退得掉的到期照預設答，歷史寫「沒回，照預設選了 CSV」；退不掉的到期不自己答、一直等你。退不掉的題過期時，若你在期限之前按了〔晚點提醒〕，卡拿回等你清單一次（之後再按不會再被拿回）。
 - **〔選項〕**：按了先等 10 秒才真的答（後端收得回，畫面的〔復原〕還沒畫），同一位置馬上換成下一題。收回、或那筆到時送不出去之後，那題 1 分鐘內不照預設答，給你改選。
+- **選了之後去哪裡**：選項可以多寫 `goes`，六種：等外部（`outside`，`what` 寫等誰）、等你通知（`notice`，`what` 寫等到什麼時候）、等到某日（`date`）、等另一件工作（`job`）、暫停（`pause`）、不做（`end`）。沒寫就是交回 AI 接著做。`what` 空白、超過 60 字、換行，日期讀不懂，或退得掉的題（到期會自己照預設答）預設那個選項寫了 `goes`，整份請 AI 重交。
 - **〔再討論〕**：這題到期不自己答，選項照樣能按；同一次問的其他題也跟著等，全部答完 AI 才接著做。
 - **全部答完才叫 AI**：同一格換新的執行編號、接回同一段對話；派工單多一段「你問過的題，使用者的答案」，每題寫你選了什麼、是你選的還是照預設。每答一題版本號加一、歷史記一筆；資料檔 `answered_as` 記 `chosen`（你選的）或 `default`（照預設到期），給之後算「被問幾次、改選預設以外的比例」。
 - **移出本週或放棄**：沒答的題作廢。回本週按開始，AI 接回同一段對話，已答的照樣帶給它，沒答的它要再問一次。
@@ -3323,6 +3332,7 @@ TABLES="$PWD/examples/tables"
 - `--gitleaks <絕對路徑>`：推上 GitHub 前查金鑰用的 gitleaks（〈推上 GitHub 前查什麼〉）。給了 `--github gh` 卻沒給它就不裝。之後換版由 `scripts/stage.sh` 用 `foreman service add-gitleaks` 補進舊的服務檔（只加這一項、其餘原樣，補完照樣認得是這裡寫的）。
 - `--backups <資料夾>`：跟 `run` 一樣，選填。之後要補或要換位置用 `foreman service add-backups`，不必重裝。
 - `--digest <資料夾>`：跟 `run` 一樣，選填。之後要補或要換位置用 `foreman service add-digest`，不必重裝。
+- `--cswap <絕對路徑>`：跟 `run` 一樣，選填：讀 7 天用量用的 cswap。沒給照裝，但等到條件的工作不會自己開始，裝的時候會印一行說。之後換版由 `scripts/stage.sh` 用 `foreman service add-cswap` 補進舊的服務檔。
 - `--outputs <資料夾>`：給你看的產出放哪；不給放 `~/workspace/foreman-outputs/`（裝的當下展開成完整路徑寫進去，在 VSCode 好點開）。
 - `--name <名字>`：換服務名字，預設 `foreman`；只准英數字、`-`、`_`。不准 `foreman-` 開頭：工人的名字都是 `foreman-` 開頭，〈系統裡的工人〉教的收掉所有工人會連它一起收。下面的指令把 `foreman` 換成你給的名字。
 - `--ai claude`、`--ai-path-prepend <資料夾>`：服務叫真的 Claude Code（不給是測試用的假 AI）。兩個要一起給：`--ai-path-prepend` 放你「新版套件上傳滿 7 天才准裝」那道擋的資料夾，沒給的話裝之前就擋下（不然 AI 一格都不會起）。系統起的服務拿不到你終端機的 PATH，所以裝的當下把終端機那串 PATH（只留完整路徑、去掉重複）抄進服務檔；之後新裝的工具放在新的資料夾，要再跑一次 `service install`。這個資料檔還沒有驗過的 Claude Code 時不裝，印 `還沒有驗過的 Claude Code：先跑 <這支 foreman 的完整路徑> claude-check --candidate <claude 的路徑> --db <資料檔> --ai-path-prepend <資料夾>（約 3 分鐘），過了再裝`；PATH 找不到 `claude` 也擋下。裝好時多印一行 `AI：真的 Claude Code，驗過的 <版本>；PATH 照你現在的終端機（N 個資料夾）…`。
@@ -3626,13 +3636,14 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    promote 換到一半被中斷，照原指令再跑一次就接得完。上次已經裝好新程式的話，這次的備份只有資料檔，並印舊程式在哪一份：`正式的程式已經是上次換版裝的那份：…`。
 
-6. 備份好了，先記下要裝的是哪一份，再裝、記下裝的是哪一筆、補上查金鑰與每天備份的啟動參數、停了時送通知的設定（舊版不認得，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`、`的 --backups 已經是 …，不動`、`已經會在停了時送通知，不動`）、重啟：
+6. 備份好了，先記下要裝的是哪一份，再裝、記下裝的是哪一筆、補上查金鑰、讀用量與每天備份的啟動參數、停了時送通知的設定（舊版不認得，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`、`的 --cswap 已經是 …，不動`、`的 --backups 已經是 …，不動`、`已經會在停了時送通知，不動`）、重啟：
 
    ```
    sha256sum target/release/foreman > ~/.local/share/foreman/foreman.db.installed-sha256
    cargo install --locked --path crates/foreman
    git rev-parse HEAD > ~/.local/share/foreman/installed-commit
    ~/.cargo/bin/foreman service add-gitleaks --name foreman --gitleaks "$(command -v gitleaks)"
+   ~/.cargo/bin/foreman service add-cswap --name foreman --cswap "$(command -v cswap)"
    ~/.cargo/bin/foreman service add-backups --name foreman --backups /mnt/omo12t/ivan/foreman-backups
    ~/.cargo/bin/foreman service add-down-notice --name foreman
    systemctl --user restart foreman
@@ -3648,7 +3659,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    應該看到 `… 的啟動參數補上 --digest …，已重新載入；還沒重起，重起後生效`。它只在服務檔的啟動參數加這一項，補一次就一直在。沒跑也不會壞，那一項照舊寫「還沒接上」。要拿掉就照原本的參數重裝服務、不帶 `--digest`（見〈裝成常駐服務〉）。
 
-   `add-gitleaks`、`add-backups`、`add-digest`、`add-down-notice` 真的改到服務檔時（換備份位置、第一次補），當時在跑的工作會停一次，寫 `foreman.service` 變了：確認是這次換版改的，按〔重試〕。
+   `add-gitleaks`、`add-backups`、`add-digest`、`add-cswap`、`add-down-notice` 真的改到服務檔時（換備份位置、第一次補），當時在跑的工作會停一次，寫 `foreman.service` 變了：確認是這次換版改的，按〔重試〕。
 
 7. 看新版有沒有接回還在跑的工人：
 
@@ -3744,7 +3755,7 @@ scripts/stage.sh setup
 scripts/stage.sh deploy
 ```
 
-資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）、找不到 gitleaks（正式服務檔寫的 → `FOREMAN_STAGE_GITLEAKS` → PATH 上的）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、編執行檔並記下要裝哪一份執行檔與步驟表（資料檔旁的 `.installed-sha256`、`.installed-tables-sha256`，沒記成就停、什麼都沒換）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、用新版 `service add-gitleaks` 把 gitleaks 補進 `stage-foreman` 的服務檔（已經有就不動）、同樣用 `service add-backups` 補上每天的備份放測試環境自己的 `backups/`、用 `service add-down-notice` 補上停了時送通知、重起 `stage-foreman`、等這次啟動印出 `巡查開始`、AI 起得來（最後一句不是 `AI 沒在跑：…`），再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。換版當下正在跑的工作不用管：它交件時對得上上面那兩份紀錄就照常往下走。仍會停一次的三種：派它的那一版還不認得步驟表清單（這次換版動到步驟表時）、這次換版改了某個步驟表檔能不能執行、服務檔這次真的被補了東西；看原因列的檔確認是換版改的，按〔重試〕。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
+資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）、找不到 gitleaks（正式服務檔寫的 → `FOREMAN_STAGE_GITLEAKS` → PATH 上的）或 cswap（正式服務檔寫的那支還能執行就用它 → `FOREMAN_STAGE_CSWAP` → PATH 上的）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、編執行檔並記下要裝哪一份執行檔與步驟表（資料檔旁的 `.installed-sha256`、`.installed-tables-sha256`，沒記成就停、什麼都沒換）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、用新版 `service add-gitleaks` 把 gitleaks 補進 `stage-foreman` 的服務檔（已經有就不動）、用 `service add-cswap` 補上讀用量的 cswap、同樣用 `service add-backups` 補上每天的備份放測試環境自己的 `backups/`、用 `service add-down-notice` 補上停了時送通知、重起 `stage-foreman`、等這次啟動印出 `巡查開始`、AI 起得來（最後一句不是 `AI 沒在跑：…`），再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。換版當下正在跑的工作不用管：它交件時對得上上面那兩份紀錄就照常往下走。仍會停一次的三種：派它的那一版還不認得步驟表清單（這次換版動到步驟表時）、這次換版改了某個步驟表檔能不能執行、服務檔這次真的被補了東西；看原因列的檔確認是換版改的，按〔重試〕。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
 
 ```
 ~/.local/share/foreman-stage/bin/foreman table publish --shipped code-change --why "測試環境換新版步驟表" --db ~/.local/share/foreman-stage/foreman.db
@@ -4000,6 +4011,8 @@ foreman job new small-fix --project foreman --title "出錯時首頁看得到" -
 
 應該看到 `開好了：工作 21「出錯時首頁看得到」，在工作 20 底下，…`。工作 20 的歷史多一筆 `底下加了工作 21「…」`，版本加一。
 
+新面板（`work.html`）右上角的〔新增工作〕也做得到：在「子專案」選工作 20。那裡的「子專案」就是統籌工作。
+
 要看底下有哪幾件、各走到哪：
 
 ```
@@ -4055,6 +4068,8 @@ foreman job attach 21 --under 30 --seen 4 --why "跟首頁改版是同一件事"
 ```
 
 應該看到 `收進去了：工作 21「出錯時首頁看得到」在工作 30「首頁改版」底下了，照樣接著做，現在第 2 格 implement 正在做（執行編號 2）（第 5 版）`。兩件的歷史各多一筆，統籌工作也多一版；統籌工作的 AI 下次起來看時看得到這次調整。收進來本身不會叫它；收進來時已經停在收尾、或停下等你滿 4 小時的，下一輪就會叫。
+
+還沒有統籌工作時，在新面板那件的說明裡按〔更多〕，填子專案的名字、按〔升級成子專案〕：會另開一件統籌工作，同時把這件收進去。
 
 - 正在跑、停下等你、排著隊、暫停的都收得進來。跑到一半的不會被打斷；它在等誰、誰在等它、〔做到好〕、先前按過的〔合併〕都不變。
 - 收進來之後就跟一開始加在底下的一樣：放棄統籌工作，它會跟著放棄（不想就先拿出來）；它沒結束，統籌工作就不能結束；它是別的專案的，統籌工作的 AI 之後也能在那個專案加工作。

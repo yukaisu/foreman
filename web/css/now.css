@@ -50,6 +50,7 @@ html{scrollbar-color:var(--edge) var(--bg)}
 
 /* 按鈕（所有元件共用）：主要實心藍、深色字；其他灰底細框 */
 .btn{background:var(--blue);color:var(--ink);border:1px solid var(--blue);border-radius:6px;padding:4px 12px;font-weight:600;white-space:nowrap;line-height:1.45}
+a.btn{text-decoration:none}
 .btn:hover{background:#8bbbee}
 .btn.ghost,.btn.line{background:var(--raise);border-color:var(--edge);color:var(--fg)}
 .btn.ghost:hover,.btn.line:hover{background:#3e4451}

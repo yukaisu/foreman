@@ -1459,6 +1459,7 @@ fn build_sample(db: &Path) -> String {
             text: text.to_string(),
             outcome: outcome.to_string(),
             recommended,
+            goes: None,
         };
         let ask = |text: &str, context: Option<&str>, undoable| SaidQuestion {
             text: text.to_string(),

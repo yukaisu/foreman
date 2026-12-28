@@ -172,6 +172,8 @@ pub const USAGE: &str = "用法：
                                       同上，補的是 --backups（每天的備份放哪）；已經有而且不一樣就換掉，印舊的與新的
   foreman service add-digest --digest <資料夾> [--name <名字>] [--runtime]
                                       同上，補的是 --digest（每日整理放在哪）；已經有而且不一樣就換掉
+  foreman service add-cswap --cswap <路徑> [--name <名字>] [--runtime]
+                                      同上，補的是 --cswap（讀 7 天用量的程式）；已經有而且不一樣就換掉
   foreman service add-down-notice [--name <名字>] [--runtime]
                                       同上，補的是「停了、不會自己起來時送一則到 Google Chat」要的那份與兩行
   foreman service remove [--name <名字>] [--runtime]

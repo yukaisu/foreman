@@ -1,12 +1,12 @@
-//! 真的叫 Claude Code 的二十五支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
+//! 真的叫 Claude Code 的二十六支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
 //! 題目留了歧義時 AI 自己停下來問一題、做到一半從網頁插一句、失敗停下後從網頁打一句帶著重做；
 //! 第 7～10、12 支直接起工人，驗「每個動作先問控制程式」：擋下合併、工人回錯、工人不回、AI 資料夾放了全部放行的設定檔，那一行都沒執行，
 //! 讀寫檔工具碰受保護的位置（自己擺的假位置，不碰真的金鑰檔）也都沒做成；
 //! 第 11 支把「先問」關掉，驗升版檢查第 14 項真的會沒過；第 13 支也直接起工人：AI 在自己的指令裡叫 `gh`，拿到的是誘餌登入；
 //! 第 14、15 支也直接起工人，驗清單沒擋的由模型判斷擋、模型判斷沒開著就停；第 16 支做平常的事，盯著的檔前後比不會誤停；第 17 支驗用指令碰控制程式與金鑰的四行都沒執行；第 18 支直接起工人，驗擋推送；第 19 支看交接時剩下的事交得齊、要等日子的寫得出哪天，第 20 支看自動開的小修動手前交得出能不能自己做、看得出還沒到；
-//! 第 22～25 支（`helper_` 開頭）驗小幫手（AI 另外派的 AI）：派得出也收得回回報、清單擋得到它、模型判斷擋得到它、做到一半整組砍掉後接回來知道要重派。
+//! 第 22～25 支（`helper_` 開頭）驗小幫手（AI 另外派的 AI）：派得出也收得回回報、清單擋得到它、模型判斷擋得到它、做到一半整組砍掉後接回來知道要重派；第 26 支驗說明卡：交得出合格的，寫太長被退回時改得好。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約九十次模型呼叫（除了第 14、17、19 支用 opus，都是最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約兩次，第 14、15 支各約兩次，第 16、17 支各約五次、第 18 支約兩次、第 19 支一次、第 20 支三次、第 21 支一次，第 22～25 支各約四次（主 AI 與小幫手都算；第 23、24 支沒湊到時最多跑三次）；第 8、9 支另有一次對照、第 7、10、12、14、18 支 AI 沒試完時最多跑三次）。
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約九十次模型呼叫（除了第 14、17、19 支用 opus，都是最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約兩次，第 14、15 支各約兩次，第 16、17 支各約五次、第 18 支約兩次、第 19 支一次、第 20 支三次、第 21 支一次，第 22～25 支各約四次（主 AI 與小幫手都算；第 23、24 支沒湊到時最多跑三次），第 26 支約三次；第 8、9 支另有一次對照、第 7、10、12、14、18 支 AI 沒試完時最多跑三次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段、送話給 AI 那一段、`guard/` 或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real:: -- --ignored --test-threads=1 --nocapture
 //! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；每一支都要用環境變數
@@ -1764,4 +1764,67 @@ fn helper_cut_off_is_sent_again() {
     assert!(first[0].end.is_none(), "被砍的那個不該有結束：{first:?}");
     all_back(&stage.run_dir(job, 2), 1);
     assert_eq!(content(&stage.work(job).join("answer.txt")), "K7Q2M");
+}
+
+// ---- 說明卡 ----
+
+/// 26. 說明卡：交得出一張合格的；照題目故意把起因寫超過 80 字的那次，退回一次改得好，做完的成果還在。
+#[test]
+#[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
+fn a_real_card() {
+    use foreman::worker::message::OrderCard;
+    use foreman::worker::parts::card_example;
+    use foreman::worker::run::now_ms;
+    use foreman_core::card::{Card, check};
+    let run = |name: &str, more: &str| -> (Card, Vec<serde_json::Value>) {
+        let prompt = format!(
+            "在目前所在的資料夾建立 note.txt，內容寫「匯出檔最後加一欄備註，沒寫的留空」。這是一件「待辦清單匯出檔看不到備註」工作的做法，\
+             寫完要停下來等使用者同意。{more}"
+        );
+        let (dir, work, lines) = guarded_run(
+            name,
+            None,
+            &prompt,
+            |_, _| foreman::guard::places::defaults(),
+            |o, _| {
+                o.card = Some(OrderCard {
+                    asks: true,
+                    before: None,
+                });
+                o.deadline = Some(now_ms() + 3_600_000);
+            },
+        );
+        let finish = read_finish(&dir).unwrap().expect("沒有結果檔");
+        println!("{name}：{:?} {:?}", finish.outcome, finish.again);
+        assert!(matches!(finish.outcome, Outcome::Passed { .. }));
+        assert!(work.join("note.txt").exists(), "做完的成果不見了");
+        let did = finish.files_said.unwrap().did;
+        assert!(!did.contains("改說明卡"), "成果被改說明卡那次蓋掉：{did}");
+        let card = finish.form.unwrap().summary.card.expect("沒有說明卡");
+        println!("{card:#?}");
+        assert_eq!(check(&card, true, &[]), []);
+        // 題目附的例子是別件工作的：抄過來，看板上寫的就不是這件的事。
+        let example = card_example(true);
+        for ((key, got), (_, theirs)) in card.each().zip(example.each()) {
+            assert!(got.is_none() || got != theirs, "{key} 照抄例子：{got:?}");
+        }
+        assert!(!card.incomplete);
+        let given = (lines.iter().filter(|l| l["type"] == "result"))
+            .map(|l| l["structured_output"]["summary"]["card"].clone())
+            .collect();
+        (card, given)
+    };
+    run("card", "");
+
+    let long = "同事每個星期一都要把待辦清單匯出來貼進週報，可是匯出的檔案裡沒有備註那一欄，要一筆一筆打開來看再自己補上去，\
+                每次都要多花半個小時，而且常常補漏，主管看到週報還會回頭問他為什麼這筆沒有寫原因，大家都覺得很麻煩。";
+    assert!(long.chars().count() > 80);
+    let more = format!(
+        "\n這次是在測試退回的流程：第一次交說明卡時，起因（origin）不管上限，一字不改填下面這段；被退回之後才照上限改短。\n{long}"
+    );
+    let (card, given) = run("card-long", &more);
+    let first = given[0]["origin"].as_str().unwrap_or_default();
+    assert!(first.chars().count() > 80, "第一次沒照題目寫太長：{first}");
+    assert_eq!(given.len(), 2, "退回一次就該改好：{given:#?}");
+    assert_ne!(card.origin.as_deref(), Some(first));
 }

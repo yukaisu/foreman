@@ -653,6 +653,13 @@ const DROPPED: T = Obj(&[
 const NESTED: &[(&str, T)] = &[
     ("snapshot.discuss", Obj(&[("exe", Str), ("db", Opt(&Str))])),
     (
+        "snapshot.new_job",
+        Obj(&[
+            ("projects", Arr(&Obj(&[("name", Str), ("why", Opt(&Str))]))),
+            ("types", Arr(&Str)),
+        ]),
+    ),
+    (
         "snapshot.wrap_up",
         Obj(&[
             (
@@ -876,6 +883,8 @@ const DETAILS: &[(&str, T)] = &[
                         ("text", Str),
                         ("outcome", Opt(&Str)),
                         ("recommended", Bool),
+                        // 六種去向的欄位各不相同，長相由 worker_claude 對。
+                        ("goes", Opt(&AnyObj)),
                     ])),
                 ),
                 (
@@ -2556,7 +2565,7 @@ fn broken_cases_are_caught() {
 fn only_the_listed_columns_can_be_left_out() {
     let spec = Spec::from_doc(&doc());
     let all: BTreeSet<String> = spec.snapshot.iter().map(|f| f.name.clone()).collect();
-    assert_eq!(spec.optional.len(), 11, "{:?}", spec.optional);
+    assert_eq!(spec.optional.len(), 12, "{:?}", spec.optional);
     assert!(spec.optional.is_subset(&all), "{:?}", spec.optional);
     let partial = fixture("partial");
     let given: BTreeSet<String> = partial["snapshot"]

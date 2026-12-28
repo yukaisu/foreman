@@ -1,6 +1,6 @@
 //! 題目在提示詞後面多的幾段：這件工作（交看法的格子多一行專案在哪；有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支；使用者中途說過的話也在這段，寫計畫、實作、審查、交接的格子才有）、使用者跟你說的話（還沒送到的；審查的格子換成「說過、還沒有人照做的話」，只給它看）、你問過的題與使用者的答案、前面的格子交的、換人接手審時的說明（前一個審的 AI 一直不過才有）、
 //! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、專案以前踩過的坑（登記過教訓檔的專案，`lessons.rs` 列的格子才有）、寫作風格、風險、可以派小幫手（步驟表准派的格子）、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子，審查與拍圖除外：話不送給它；交接的換一種說法）、
-//! 給使用者看的檔（設了產出資料夾才有）、標了「懂透」的工作審程式時多交的講解、這一格要交的。
+//! 給使用者看的檔（設了產出資料夾才有）、標了「懂透」的工作審程式時多交的講解、說明卡（步驟表要它交的格子）、這一格要交的。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
 //! 最前面是「不歸你做的事」（派工單的 `rules_note`，舊版控制程式寫的派工單讀成要印）。
 //! 派工單沒有的段不印。例外是「做到一半收到使用者的話時」那段：派工單有「這件工作」、這一格又不是審查就印，所以舊版控制程式寫的派工單
@@ -11,14 +11,15 @@
 
 use super::gave::{DESKTOP, DESKTOP_MIN, PHONE};
 use super::message::{
-    Answered, ChatLine, Order, OrderBrief, OrderChanges, OrderGiven, OrderLessons, OrderMockup,
-    OrderRead, TookOver,
+    Answered, ChatLine, Order, OrderBrief, OrderCard, OrderChanges, OrderGiven, OrderLessons,
+    OrderMockup, OrderRead, TookOver,
 };
 use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SHOTS_DIR, TO_USER};
 use crate::engine::program::github::title;
 use crate::guard::helpers::AT_ONCE;
 use crate::taipei::month_day;
+use foreman_core::card::{self, Card};
 use foreman_core::said::{
     HANDOFF, LEFTOVERS, MOCKUP, PLAN, PR, REVIEW, SHOTS, TAKE, label, reviews,
 };
@@ -35,6 +36,9 @@ pub const CHAT_TITLE: &str = "## 使用者跟你說的話";
 
 /// 審查的格子看的：你說過、還沒有人照做的話。
 pub const WAITING_TITLE: &str = "## 使用者說過、還沒有人照做的話";
+
+/// 說明卡那段的標題。假 AI 看到它就交一張（`fake_ai.rs`）。
+pub const CARD_TITLE: &str = "## 說明卡";
 
 /// 「這次的改動」那段的標題。
 pub const CHANGES_TITLE: &str = "## 這次的改動";
@@ -579,12 +583,70 @@ const CHECK_FIRST: &str = "\n\n## 先看這件是不是真的能自己做
 上面的說明寫了「時候沒到」的，先查它在等的事發生了沒。還沒發生：go 填 false，why 寫你看到什麼，look_on 寫下次哪一天再看；這件會先收起來，那天再看一次。不是在等事情的不要填 look_on。
 ";
 
+/// 題目裡的例子，也是假 AI 交的那張；要過得了 `card::check`（tests/prompt_parts.rs 守）。
+pub fn card_example(asks: bool) -> Card {
+    let text = |s: &str| Some(s.to_string());
+    Card {
+        name: text("搜尋結果｜錯字提示"),
+        change: text("書名打錯一個字也找得到書"),
+        origin: text("顧客打錯一個字就找不到書，以為店裡沒有。"),
+        progress: text("做法已寫好，也由另一個 AI 審過。"),
+        stuck: text("要你同意做法，才能開始寫程式。"),
+        todo: text("看計畫，決定要不要照做"),
+        after: text("你核准後 AI 開始寫，完成會附前後畫面。"),
+        ..Card::default()
+    }
+    .tidy(asks, None)
+}
+
+/// 說明卡那段：要寫哪幾格、各幾個字照 `card::FIELDS`，這裡不另抄。
+fn push_card(text: &mut String, want: &OrderCard) {
+    text.push_str(&format!(
+        "\n\n{CARD_TITLE}\n說「過」時一起交，放進 summary 的 card。使用者在看板點開這件工作，先看到的就是它：\
+         寫給沒參與過的人看，用白話，每格一句、不換行。\n"
+    ));
+    for (key, name, max) in card::FIELDS {
+        if !want.asks && card::ASKING.contains(key) {
+            continue;
+        }
+        let more = match *key {
+            "name" => "，寫成「前半｜事項」，中間剛好一個「｜」",
+            "note" => "，沒有就不寫",
+            _ => "",
+        };
+        text.push_str(&format!("- {key} {name}：最多 {max} 字{more}\n"));
+    }
+    if want.asks {
+        text.push_str("這一格做完會停下等使用者：stuck 寫為什麼停、todo 寫他要做的那一個動作。\n");
+    } else {
+        text.push_str("這一格做完會接著往下走，不會停下等使用者：不要寫他要做什麼。\n");
+    }
+    let example: serde_json::Map<String, serde_json::Value> = (card_example(want.asks).each())
+        .filter_map(|(key, v)| Some((key.to_string(), v?.into())))
+        .collect();
+    text.push_str(&format!(
+        "例子（別件工作的，不要照抄）：{}\n",
+        serde_json::Value::Object(example)
+    ));
+    let kept: Vec<String> = (want.before.iter().flat_map(Card::each))
+        .filter(|(key, _)| card::CARRIED.contains(key))
+        .filter_map(|(key, v)| Some(format!("- {key}：{}\n", v?)))
+        .collect();
+    if !kept.is_empty() {
+        text.push_str("上一張寫的，沒變的不用寫，程式會沿用：\n");
+        text.extend(kept);
+    }
+}
+
 fn push_gives(text: &mut String, order: &Order) {
     // 設了產出資料夾（派工單有暫存處）才收 `foreman-to-user/`，沒設就不提。
     if order.staging.is_some() {
         text.push_str(&format!(
             "\n\n## 給使用者看的檔\n截圖、報告這類要給使用者看的檔，放進目前所在資料夾最上層的 {TO_USER}/（只放檔，不放資料夾），不用列進改檔清單。\n"
         ));
+    }
+    if let Some(card) = &order.card {
+        push_card(text, card);
     }
     if order.gives.is_empty() {
         return;

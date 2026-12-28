@@ -32,21 +32,21 @@ test('只有 source.js 碰得到真的時鐘', () => {
   assert.deepEqual(offenders(/\bDate\.now\s*\(|\bnew Date\s*\(\s*\)|\bperformance\.now\s*\(/, ['source.js']), []);
 });
 
-test('純函式那四支不碰畫面、也不引畫畫面的檔', () => {
-  for (const f of ['text.js', 'rules.js', 'board.js', 'week.js']) {
+test('純函式那五支不碰畫面、也不引畫畫面的檔', () => {
+  for (const f of ['text.js', 'rules.js', 'board.js', 'week.js', 'work-data.js']) {
     assert.doesNotMatch(code(f), /\b(document|window|location|navigator)\b/, f);
-    assert.doesNotMatch(code(f), /from\s+['"]\.\/(dom|topbar|main|source|rows|table|side|summary|picker|panel|act)\.js['"]/, f);
+    assert.doesNotMatch(code(f), /from\s+['"]\.\/(dom|topbar|main|source|rows|table|side|summary|picker|panel|act|wrap|work|work-view)\.js['"]/, f);
   }
 });
 
-// 會改東西的按鈕只能經 act.js 的 press() 送出：向後端要東西只在 source.js，送按鈕那個函式只交給 main.js。
+// 會改東西的按鈕只能經 act.js 的 press() 送出：向後端要東西只在 source.js，送按鈕那個函式只交給兩頁的進入點 main.js、work.js。
 test('fetch 只出現在 source.js', () => {
   assert.deepEqual(offenders(/\bfetch\s*\(/, ['source.js']), []);
 });
 
-test('source.js 的 act 只有 main.js 引（交給 setupAct）', () => {
+test('source.js 的 act 只有兩頁的進入點引（交給 setupAct）', () => {
   const importsAct = (f) => /import\s*\{[^}]*\bact\b[^}]*\}\s*from\s*['"]\.\/source\.js['"]/.test(code(f));
-  assert.deepEqual(files.filter(importsAct), ['main.js']);
+  assert.deepEqual(files.filter(importsAct), ['main.js', 'work.js']);
 });
 
 test('act.js 不引 main.js、source.js，也不碰畫面（node 測得起來）', () => {

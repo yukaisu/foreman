@@ -1,0 +1,268 @@
+// 新面板的進入點：拿資料、記住畫面現在的樣子、接事件、重畫。按鈕怎麼送在 act.js，放哪裡在 work-act.js。
+import { later, setupHold } from './hold.js';
+import { dropStale, markSeen, setupAct } from './act.js';
+import { act, load, merged, nowMs, pair, scenarioOf, viewNow, watch, webVersionChanged } from './source.js';
+import { answerLeft, dueDelay, hasHeld, heldText, nextDue, sysLines } from './text.js';
+import { bindPair, openPair, renderPairOnly } from './topbar.js';
+import { jobView, loadJob, setupViews } from './views.js';
+import { closePop, forgetJob } from './work-act.js';
+import { detailOf, footOf, lanesOf, modelOf } from './work-data.js';
+import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFoot, renderNone, renderTop } from './work-view.js';
+import { wrapOf } from './wrap.js';
+import { renderNew, wrapForm } from './work-new.js';
+
+const TZ = 'Asia/Taipei';
+// 跟原本的首頁同一組數字：30 秒換一次「已等多久」，2 分鐘補拿一次整包（有些變化沒有寫入、不會通知）。
+const TICK_MS = 30_000;
+const TOP_UP_MS = 120_000;
+
+const $ = (id) => document.getElementById(id);
+const view = { transport: 'down', now: 0, snapshot: null, error: null, versionChanged: false };
+const fake = new URLSearchParams(location.search).get('f') === null ? null : scenarioOf(location.search);
+const search = $('search');
+
+// 回原本的首頁；給編號就直接打開那件。開發時的假資料名一起帶。
+function home(job = null) {
+  const q = new URLSearchParams();
+  if (job !== null) q.set('job', job);
+  if (fake) q.set('f', fake);
+  return `./${q.size ? `?${q}` : ''}`;
+}
+
+const env = {
+  layout: '1', pick: { project: null, lanes: new Set(), need: false }, query: '', folds: new Set(), openId: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, home,
+  // 〔升級成子專案〕的輸入框與按鈕：(job, ctx, rs) => 元素；沒接上時那一格是空的。
+  wrapForm,
+  reopen: (id, draw) => draw(jobOf(id), { up: view.transport === 'up', snapshot: view.snapshot }, env),
+  on: {
+    // 剛打開時焦點放〔關閉〕；上下一件時留在那顆按鈕上，連按才會一直往下走（到底了那顆按不動，才回〔關閉〕）。
+    open: (id) => {
+      const enter = env.openId === null;
+      if (enter) moved = true;
+      const job = jobOf(id);
+      if (!job) return;
+      if (env.openId !== id) { env.tab = 'sum'; forgetJob(); }
+      env.openId = id;
+      env.ended.open = false;
+      draw({ enter });
+      // 每次打開都重抓內容；打開就記成看過這件。
+      loadJob(job);
+      markSeen(job);
+      if (enter || !$('drawer').contains(document.activeElement)) $('drawer').querySelector('[data-k="bar:close"]')?.focus({ preventScroll: true });
+    },
+    close: () => { moved = true; const id = env.openId; env.openId = null; forgetJob(); draw(); find(`job:${id}`)?.focus({ preventScroll: true }); },
+    wide: () => { moved = true; env.wide = !env.wide; draw(); },
+    moved: () => { moved = true; },
+    fold: (key) => { if (!env.folds.delete(key)) env.folds.add(key); draw(); },
+    project: (name) => { env.pick = { project: name, lanes: new Set(), need: false }; draw(); },
+    lane: (id) => { env.pick.need = false; if (!env.pick.lanes.delete(id)) env.pick.lanes.add(id); draw(); },
+    need: () => { env.pick.need = !env.pick.need; draw(); },
+    // 換一件展開時，舊的那件收起來的通知可能後到，不能把新的洗掉。
+    ended: (id, open) => { if (open) env.ended.id = id; else if (env.ended.id === id) env.ended.id = null; },
+    reload: () => location.reload(),
+    redraw: () => draw(),
+    tab: (key) => { env.tab = key; draw(); find(`tab:${key}`)?.focus({ preventScroll: true }); },
+    auto: () => { env.auto = !env.auto; draw(); },
+    focus: (key) => findDraft(key)?.focus(),
+    pair: () => { env.on.close(); openPair(); draw(); scrollTo(0, 0); document.querySelector('#pairbar input')?.focus(); },
+  },
+};
+// 這一下把說明打開、關掉或換了大小：連點兩下時，第二下會落在剛換上來的東西上（遮罩、下一件、連結、底下的卡），不算數。
+let moved = false;
+const find = (k) => [...document.querySelectorAll('[data-k]')].find((e) => e.dataset.k === k);
+
+const jobOf = (id) => view.snapshot?.jobs?.find((j) => j?.id === id);
+const findDraft = (key) => [...document.querySelectorAll('[data-draft]')].find((e) => e.dataset.draft === key);
+
+// 重畫前焦點在哪：打字格連游標一起記；按鈕照 data-k，或照按鈕編號加選項。
+function remember() {
+  const el = document.activeElement;
+  const d = el?.dataset;
+  if (!d) return () => {};
+  if (d.draft) {
+    const at = [el.selectionStart ?? null, el.selectionEnd ?? null];
+    return () => {
+      const now = findDraft(d.draft);
+      if (!now || now === document.activeElement || now.disabled) return;
+      now.focus({ preventScroll: true });
+      if (at[0] !== null) try { now.setSelectionRange(...at); } catch {}
+    };
+  }
+  const near = (e) => e.closest('#drawer, #ended, #auto')?.id;
+  const box = near(el);
+  const back = () => (d.k ? find(d.k) : d.button ? [...document.querySelectorAll('[data-button]')].find((e) => e.dataset.button === d.button && e.dataset.option === d.option && e.dataset.item === d.item && e.type === el.type && near(e) === box) : null);
+  return () => { if (document.activeElement === document.body || !document.activeElement) back()?.focus({ preventScroll: true }); };
+}
+
+// 上一件、下一件：照畫面上看得到的順序（收合起來的不算）。
+function around(id) {
+  const ids = [...document.querySelectorAll('#main [data-id]')].map((e) => Number(e.dataset.id));
+  const i = ids.indexOf(id);
+  return i < 0 ? { next: ids[0] } : { prev: ids[i - 1], next: ids[i + 1] };
+}
+
+// 重畫：算好要畫的那份跟上次一樣就不動畫面（AI 每次有輸出整包都會變，比整包會一直重畫）。
+let last = '';
+function draw({ enter = false, auto = false } = {}) {
+  view.now = viewNow();
+  const s = view.snapshot;
+  const wrap = wrapOf(s);
+  const foot = footOf(view, wrap ? wrap.count - wrap.jobs.size : 0, TZ);
+  const model = s ? modelOf(s, { now: view.now, tz: TZ }) : null;
+  renderNew(view, model, env);
+  // 篩選的對象已經不在（那個專案、那個統籌全結束了，或子專案那排已經沒有那個名稱）：回到看得到東西的樣子，不停在空的一頁。
+  if (model && env.pick.project !== null && !model.projects.some((p) => p.name === env.pick.project)) env.pick = { ...env.pick, project: null, lanes: new Set() };
+  if (model && env.pick.lanes.size) {
+    const named = lanesOf(model, env.pick.project);
+    for (const id of env.pick.lanes) if (!named.some((l) => l.id === id)) env.pick.lanes.delete(id);
+  }
+  const job = env.openId === null ? null : s?.jobs?.find((j) => j?.id === env.openId) ?? null;
+  if (!job) env.openId = null;
+  const detail = job && detailOf(job, { now: view.now, tz: TZ, stalled: Number.isFinite(s.stalled_since) });
+  const none = s ? null : sysLines(view, TZ)[0];
+  // 說明開著時，那件的按鈕、題目、授權變了也要重畫；AI 每次輸出都會變的那幾欄不算。
+  const inside = job && [job.version, job.buttons, job.held, job.you, job.grants, job.look, job.through, job.children, job.pr];
+  const looks = JSON.stringify([model, foot, detail, none, inside, view.transport, s?.paired, s?.buttons_open, s?.when_met]);
+  if (auto && looks === last) return;
+  last = looks;
+  dropStale();
+  const refocus = remember();
+  document.body.dataset.l = env.layout;
+  if (model) {
+    renderTop(model, env);
+    renderBoard(model, env);
+    renderEnded(model, env);
+    renderAuto(view, env);
+    renderPairOnly(view);
+  } else renderNone(none, env);
+  renderFoot(model, foot, env);
+  const content = job && jobView(job.id);
+  if (content && !content.tabs.some((t) => t.key === env.tab)) env.tab = 'sum';
+  renderDrawer(detail, content && { job, view: content, tab: env.tab }, job ? around(job.id) : {}, env, enter);
+  refocus();
+  armCountdown();
+}
+
+// 等 10 秒才送出的，倒數的字每秒換一次。
+let countdown = null;
+function armCountdown() {
+  const waiting = (view.snapshot?.jobs ?? []).some((j) => j && hasHeld(j));
+  if (waiting && countdown === null) countdown = setInterval(tickHeld, 1_000);
+  if (!waiting && countdown !== null) { clearInterval(countdown); countdown = null; }
+}
+function tickHeld() {
+  const now = viewNow();
+  for (const el of document.querySelectorAll('[data-until]')) {
+    const until = Number(el.dataset.until);
+    el.textContent = el.dataset.held === 'answer' ? answerLeft(until, now) : heldText(until, now, el.dataset.into ?? '');
+  }
+}
+
+// 不是使用者點出來的重畫都走這裡：正按著東西時先記下，放開才畫。
+function redraw() {
+  if (later('work', redraw)) return;
+  draw({ auto: true });
+}
+
+// 按鈕有了結果、內容讀到了：一律重畫，不看「跟上次一樣就跳過」。
+function repaint() {
+  if (!later('work', repaint)) draw();
+}
+
+// 同一時間只抓一次：抓到一半又有人要，抓完再抓一次。抓不到時留著手上那包，頁尾寫資料停在什麼時候。
+let running = null;
+let again = false;
+function reload() {
+  again = true;
+  running ??= (async () => {
+    try {
+      while (again) {
+        again = false;
+        const v = await load(location.search).catch(() => ({ transport: 'down', snapshot: null, error: { kind: 'unreachable' } }));
+        Object.assign(view, merged(view, v), v.snapshot ? { versionChanged: webVersionChanged(v.snapshot) } : {});
+      }
+    } finally {
+      running = null;
+    }
+  })();
+  return running;
+}
+let due = null;
+async function catchUp() {
+  await reload();
+  redraw();
+  clearTimeout(due);
+  const at = nextDue(view.snapshot, view.now);
+  due = at === null ? null : setTimeout(catchUp, dueDelay(at, view.now));
+}
+
+function toggleEnded(open = !env.ended.open) {
+  env.ended.open = open;
+  draw();
+}
+function setQuery(text) {
+  env.query = text;
+  draw();
+}
+
+setupHold(document, window);
+setupAct({ send: act, redraw: repaint, reload, now: nowMs, getView: () => view, openPair });
+setupViews({
+  getView: () => view, tz: TZ, reload, catchUp,
+  host: {
+    key: () => (env.openId === null ? null : `job:${env.openId}`), redraw: repaint, close: () => env.on.close(), snoozed: repaint, picks: true,
+    show: (tab) => { env.tab = tab; repaint(); },
+  },
+});
+bindPair({ pair, refresh: async () => { await reload(); repaint(); } });
+// 按鈕列按下去常會換位置：同一串連點的第二下不算。隔開的另一下（兩次確認）不受影響。
+$('drawer').addEventListener('click', (e) => { if (e.target.closest('.dfoot button, .tabs button')) moved = true; });
+for (const b of document.querySelectorAll('[data-go]')) b.addEventListener('click', () => { env.layout = b.dataset.go; draw(); });
+search.addEventListener('input', () => setQuery(search.value));
+$('scrim').addEventListener('click', env.on.close);
+document.addEventListener('click', (e) => {
+  if (e.detail < 2) moved = false;
+  else if (moved) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
+$('corner').addEventListener('click', () => toggleEnded());
+// 點清單外面就收：先記下來（點到的按鈕處理完就被重畫換掉了，那時才問會問不到），那一下沒有重畫到才自己畫。
+document.addEventListener('click', (e) => { if (!e.target.closest('#ended, #corner')) env.ended.open = false; }, true);
+document.addEventListener('click', (e) => {
+  if (!env.ended.open && !$('ended').hidden) draw();
+  if (!e.target.closest('.dfoot') && closePop()) draw();
+  if (env.auto && !e.target.closest('#auto')) { env.auto = false; draw(); }
+});
+addEventListener('keydown', (e) => {
+  if (e.key === '/' && !e.target.closest('input, textarea, select')) {
+    e.preventDefault();
+    if (env.openId === null) search.focus();
+  }
+  // 圖放大時 Esc 只關那張圖；輸入法選字中的不算。
+  if (e.key !== 'Escape' || e.isComposing || document.querySelector('dialog[open]')) return;
+  if (closePop()) draw();
+  else if (env.auto) env.on.auto();
+  else if (env.ended.open) toggleEnded(false);
+  else if (env.openId !== null) env.on.close();
+  else {
+    search.value = '';
+    search.blur();
+    setQuery('');
+  }
+});
+addEventListener('resize', placeThumb);
+// 流光：新出現的卡片也對齊同一個時間軸，全部一起閃。
+addEventListener('animationstart', (e) => {
+  if (e.animationName === 'blink') for (const a of document.getAnimations()) if (a.animationName === 'blink') a.startTime = 0;
+});
+// 頁尾字多時會變成兩三行：頁面底部留白與已結束清單的位置跟著它的高度走。
+new ResizeObserver(() => document.documentElement.style.setProperty('--footh', `${$('foot').offsetHeight}px`)).observe($('foot'));
+
+try {
+  await catchUp();
+} catch (e) {
+  renderNone({ bold: '畫面出錯。', text: String(e?.message ?? e) }, env);
+}
+watch(catchUp);
+setInterval(redraw, TICK_MS);
+setInterval(catchUp, TOP_UP_MS);
+document.body.dataset.ready = 'yes';

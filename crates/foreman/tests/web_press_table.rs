@@ -32,11 +32,11 @@ use std::path::{Path, PathBuf};
 use store_common::{NOW, clock};
 use web_store::{DIR_RISK, World, left};
 
-/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77、B82、B83、B85；標 13 的 B12、B13、B74；標 14 的 B37）。B16 要有統籌工作，另在 `a_lead_gets_its_own_tick` 按。
+/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77、B82、B83、B85；標 13 的 B12、B13、B74；標 14 的 B37；B90）。B16 要有統籌工作，另在 `a_lead_gets_its_own_tick` 按。
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
     "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77", "B15",
-    "B25", "B71", "B12", "B13", "B74", "B37", "B82", "B83", "B85",
+    "B25", "B71", "B12", "B13", "B74", "B37", "B82", "B83", "B85", "B90", "B91",
 ];
 
 /// 每件一定要能按的（件名 → 按鈕）。
@@ -98,6 +98,11 @@ const MUST: &[(&str, &[&str])] = &[
     ("snoozed", &["B11"]),
     ("snoozed_news", &["B11"]),
     ("through_merge", &["B83", "B24", "B26"]),
+    // 沒結束、不在別件底下的都升級得了。
+    ("working", &["B91"]),
+    ("undecided", &["B91"]),
+    ("finished", &["B90"]),
+    ("dropped", &["B90"]),
 ];
 
 /// 每件一定要畫成不能按、而且是這個原因的。
@@ -137,6 +142,9 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     // 沒有〔放棄〕的：停在收尾的還有剩事（放不掉）、核准計畫、確認方向。
     ("wrap_up", "B23", "absent"),
     ("approve_plan", "B23", "absent"),
+    // 自己就是子專案、已經結束的不升級。
+    ("lead_done", "B91", "absent"),
+    ("finished", "B91", "absent"),
     ("confirm_direction", "B23", "absent"),
     // 表裡沒有核准計畫那一關：標了也沒有用，不畫〔計畫寫好先停下給我看〕。
     ("confirm_direction", "B76", "absent"),
@@ -183,6 +191,11 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("later", "B83", "absent"),
     ("child", "B83", "absent"),
     ("finished", "B83", "absent"),
+    // 〔重新開啟〕只給已經結束的，併進別件的、讀不出來的不給。統籌工作在 `store_reopen.rs`。
+    ("working", "B90", "absent"),
+    ("paused", "B90", "absent"),
+    ("merged", "B90", "absent"),
+    ("unreadable", "B90", "absent"),
 ];
 
 fn home(w: &World) -> Value {
@@ -217,6 +230,7 @@ fn input(row: &table::Row, into: JobId, job: &Value, check: &Value) -> Value {
     let mut out = serde_json::Map::new();
     for f in row.input {
         let v = match *f {
+            "title" => json!("首頁改版"),
             "text" | "reason" => json!("改一下：先別動結帳頁"),
             "know" => json!("some"),
             "depth" => json!("gist"),
@@ -390,6 +404,60 @@ fn written(db: &Path, row: &table::Row, all: &Value, what: &str) {
     }
 }
 
+/// 〔重新開啟〕另開的那件用步驟表現在的版本：把 `job` 用的那張表登記成發布過。
+fn publish_table_of(db: &Path, job: JobId) {
+    let r = Reader::open(db).unwrap();
+    let foreman::store::Read::Ok(read) = r.job(job).unwrap().unwrap() else {
+        panic!("工作 {job} 讀不出來");
+    };
+    let fingerprint = &read.row.fingerprint;
+    let name = r.frozen(fingerprint).unwrap().table.name;
+    let c = rusqlite::Connection::open(db).unwrap();
+    for sql in [
+        "INSERT OR IGNORE INTO table_versions (name, version, fingerprint, at) VALUES (?1, 1, ?2, 1)",
+        "INSERT OR IGNORE INTO tables (name, current) SELECT ?1, 1 WHERE ?2 <> ''",
+    ] {
+        c.execute(sql, [&name, fingerprint]).unwrap();
+    }
+}
+
+/// 〔重新開啟〕：表沒發布過的說得出原因、什麼都沒寫；發布了就成功。接回的那件版本加一；
+/// 另開的回新的那件（畫面靠 `id` 不一樣認），原本那件的版本不動。回是不是另開的。
+fn reopened(db: &Path, all: &Value, what: &str) -> bool {
+    let (id, version) = (
+        all["job"].as_i64().unwrap(),
+        all["version"].as_i64().unwrap(),
+    );
+    let (reply, after, _) = press_on(db, all);
+    let (reply, after) = if reply["ok"] == true {
+        (reply, after)
+    } else {
+        assert_eq!(
+            (&reply["error"], &reply["reason"]),
+            (&json!("refused"), &json!("failed")),
+            "{what}：{reply}"
+        );
+        assert!(reply["raw"].as_str().unwrap().contains("步驟表"), "{reply}");
+        assert_eq!(after, version, "{what} 不收的不能寫");
+        publish_table_of(db, id);
+        let (reply, after, _) = press_on(db, all);
+        assert_eq!(reply["ok"], true, "{what} 畫成能按，按了沒成功：{reply}");
+        (reply, after)
+    };
+    let job = &reply["job"];
+    assert_eq!(job["buttons"]["B90"], Value::Null, "{what}");
+    if job["id"] == all["job"] {
+        assert_eq!((after, &job["version"]), (version + 1, &json!(version + 1)));
+        return false;
+    }
+    assert_eq!((after, &job["version"]), (version, &json!(1)), "{what}");
+    assert_eq!(job["state"], "not_started", "{what}");
+    assert_eq!(job["buttons"]["B33"]["can"], true, "{what}：按得到〔開始〕");
+    let (again, _, _) = press_on(db, all);
+    assert_eq!(again["job"]["id"], job["id"], "{what} 再送一次不能多一件");
+    true
+}
+
 /// 件名 → 編號、反查。
 fn names(w: &World) -> BTreeMap<JobId, &'static str> {
     w.ids.iter().map(|(k, v)| (*v, *k)).collect()
@@ -405,7 +473,7 @@ fn every_listed_button_does_what_it_shows() {
     let mut pressed_ok: BTreeSet<&str> = BTreeSet::new();
     let mut stale_probed: BTreeSet<&str> = BTreeSet::new();
     let probe = copy(&w, "odd");
-    let mut n = 0;
+    let (mut n, mut copies) = (0, BTreeSet::new());
     for job in home["jobs"].as_array().unwrap() {
         let id = job["id"].as_i64().unwrap();
         let name = names.get(&id).copied().unwrap_or("?");
@@ -438,6 +506,11 @@ fn every_listed_button_does_what_it_shows() {
                     assert_eq!(after, version, "{what} 比對值不對不能寫");
                 }
                 stale_probed.insert(row.button);
+            }
+            if row.action == "job_reopen" {
+                copies.insert(reopened(&db, &all, &what));
+                pressed_ok.insert(row.button);
+                continue;
             }
             let (reply, after, last) = press_on(&db, &all);
             if b["can"] == true {
@@ -483,6 +556,7 @@ fn every_listed_button_does_what_it_shows() {
             assert_ne!(b["why"], "not_wired", "{name} 的 {button} 還標還沒接上");
         }
     }
+    assert_eq!(copies.len(), 2, "〔重新開啟〕接回與另開都要按到");
     assert!(n >= 40, "按了 {n} 次，World::full 少了幾種情況？");
     let missing: Vec<_> = MINE.iter().filter(|b| !pressed_ok.contains(*b)).collect();
     let checked: Vec<_> = table::ROWS

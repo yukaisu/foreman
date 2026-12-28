@@ -19,7 +19,7 @@
 | 拿假資料畫畫面 | 假資料 |
 | 改這份格式 | 改這份格式時 |
 
-名詞照 now 新版規格（《版面規格》《資料欄位清單》）：**工作**、**去處**、**狀態**、**等你**、**指揮線**、**討論線**的意思都跟那兩份一樣。按鈕用規格第 9 節的編號 B01～B85 稱呼；B68〔週規劃〕、B69〔週回顧〕與 B70～B85 是格式先編的，規格第 9 節還沒有。
+名詞照 now 新版規格（《版面規格》《資料欄位清單》）：**工作**、**去處**、**狀態**、**等你**、**指揮線**、**討論線**的意思都跟那兩份一樣。按鈕用規格第 9 節的編號 B01～B92 稱呼；B68〔週規劃〕、B69〔週回顧〕與 B70～B85 是格式先編的，規格第 9 節還沒有。
 
 ## 共同寫法
 
@@ -68,9 +68,10 @@
 | `courses` | 陣列 | 可以上的課，每門一筆，見「可以上的課」；沒有是空陣列 |
 | `standups_past` | 陣列 | 過去每天的早會稿，每份一筆，見「過去的早會稿」；沒有是空陣列 |
 | `wrap_up` | 物件 | 合併後剩下的事與剛做完的工作，見「收尾」：`{blocks: [{id, project, name, why, alone, talk, items: [{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note}]}], dropped: [{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note, buttons}], done: [{job, at, left, blocks}]}`，`talk` 是 `{note, at}`，`from`、`job` 是 `{id, title}`，`buttons` 是 `{B81}`、那格是 `{can, check}`、`check` 是 `{leftover}` |
+| `new_job` | 物件或 null | 〔新增工作〕（B92）那張表能選什麼：`{projects: [{name, why}], types}`。`projects` 是登記過的每個專案，`why` 是現在不能開改程式的工作（`feature`、`fix`）的原因、能開是 null；其他類型不受它限制，也可以選「不分專案」。`types` 是開得了的工作類型。一種都開不了時整欄是 null，畫面不放入口 |
 | `discuss` | 物件 | 〔帶我討論〕〔討論結果〕複製的那句要寫的兩個位置 `{exe, db}`：`exe` 控制程式在哪、`db` 資料檔的完整路徑，就是平常那個位置時是 null（那句不帶 `--db`） |
 
-**可以整欄不給的**：`week`、`standup`、`notes`、`checks`、`reports`、`digest`、`quizzes`、`courses`、`standups_past`、`wrap_up`、`discuss`。整包沒有那一欄＝那件事後端還沒接上，畫面寫「還沒接上」：左欄那一項不寫數、早會稿那行與頁頂〔記下〕寫「還沒接上」。有那一欄、值是 null 或空陣列＝接上了，真的沒有。還沒接上卻給空值，畫面會寫成「今天的還沒寫好」或 0，使用者會以為真的沒有。`discuss` 沒給時畫面不寫「還沒接上」，〔帶我討論〕〔討論結果〕複製的那句改用 `foreman` 這個名字。這十一欄與下一段那一欄以外的欄位少了都不合格式。
+**可以整欄不給的**：`week`、`standup`、`notes`、`checks`、`reports`、`digest`、`quizzes`、`courses`、`standups_past`、`wrap_up`、`new_job`、`discuss`。整包沒有那一欄＝那件事後端還沒接上，畫面寫「還沒接上」：左欄那一項不寫數、早會稿那行與頁頂〔記下〕寫「還沒接上」。有那一欄、值是 null 或空陣列＝接上了，真的沒有。還沒接上卻給空值，畫面會寫成「今天的還沒寫好」或 0，使用者會以為真的沒有。`discuss` 沒給時畫面不寫「還沒接上」，〔帶我討論〕〔討論結果〕複製的那句改用 `foreman` 這個名字。這十一欄與下一段那一欄以外的欄位少了都不合格式。
 
 **平常整欄不給的**：`stalled_since`。整包沒有那一欄＝控制程式有在走，畫面什麼都不寫（不是還沒接上）。它超過 2 分鐘沒走完一輪才給，值是上一輪走完的時間、停住期間不變；畫面燈變黃、頁頂寫從幾點起沒動，不給〔收起〕。`transport` 是 `down` 時不看它，只寫連不上。
 
@@ -109,7 +110,7 @@
 
 **會改東西的按鈕什麼時候能按**：連得上後端、而且 `paired` 是 true、而且 `buttons_open` 是 true、而且那顆按鈕的 `can` 是 true，四樣都要。前三樣是全域的，後端不逐顆重寫；`buttons_open` 缺了或不是 true 都當關著。
 
-**只在畫面上動、不送後端的按鈕**：B02 重新整理、B03 輸入配對碼、B04 選單、B05 展開收起、B07 換分組、B09 全部攤開、B10 看摘要、B30 攤開收起、B36 選單、B50 關閉面板、B64 複製路徑、B75 複製原文（讀不出來那件的錯誤原文，不列在 `buttons` 裡，`you.kind` 是 `unreadable` 就畫）、B79 帶我討論、B80 討論結果、B84 複製給編輯器的 AI（面板的 `paused_work.state` 是 `ready` 就畫，不列在 `buttons` 裡）。B79（收尾的每一塊）、B80（剛做完的每一件）複製一句給使用者貼到新對話，不列在 `buttons` 裡，有那一塊、那一件就畫。這幾顆不受連線、配對、按鈕開關影響；B10、B36 照樣列在工作的 `buttons` 裡（表示這件有這顆），`can` 一律是 true。其他按鈕都算會改東西的。B65 打開是讀檔、不改東西，網址與回應跟面板內容一起寫。B32（懂多少、要懂到多深）不單獨送，跟 B31 一起放在 `input` 的 `know`、`depth`，送哪些代號見「每顆按鈕的動作」的「懂多少、要懂到多深」。B06 的〔複製〕只在畫面上。B03 輸入配對碼只打開或收起頁頂的配對列，配對本身走「送出與回應」底下「配對」那節的網址，不走按鈕送出這條路。
+**只在畫面上動、不送後端的按鈕**：B02 重新整理、B03 輸入配對碼、B04 選單、B05 展開收起、B07 換分組、B09 全部攤開、B10 看摘要、B30 攤開收起、B36 選單、B50 關閉面板、B64 複製路徑、B75 複製原文（讀不出來那件的錯誤原文，不列在 `buttons` 裡，`you.kind` 是 `unreadable` 就畫）、B79 帶我討論、B80 討論結果、B84 複製給編輯器的 AI（面板的 `paused_work.state` 是 `ready` 就畫，不列在 `buttons` 裡）。B79（收尾的每一塊）、B80（剛做完的每一件）複製一句給使用者貼到新對話，不列在 `buttons` 裡，有那一塊、那一件就畫。這幾顆不受連線、配對、按鈕開關影響；B10、B36 照樣列在工作的 `buttons` 裡（表示這件有這顆），`can` 一律是 true。其他按鈕都算會改東西的。B65 打開是讀檔、不改東西，網址與回應跟面板內容一起寫。B32（懂多少、要懂到多深）不單獨送，跟 B31 一起放在 `input` 的 `know`、`depth`，送哪些代號見「每顆按鈕的動作」的「懂多少、要懂到多深」。B06 的〔複製〕只在畫面上。B86 沒有用到（編號跳過）。B03 輸入配對碼只打開或收起頁頂的配對列，配對本身走「送出與回應」底下「配對」那節的網址，不走按鈕送出這條路。
 
 **連不上**：後端整個資料檔讀不了的時候，後端回不出整包（503），畫面照「連不上」處理、頁頂寫的是讀不到資料檔，見「送出與回應」的斷線；哪幾種錯算這種見「資料檔出錯時」。
 
@@ -140,7 +141,7 @@
 | `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`，`blocked` 是 `{why, until, raw}` 或 null，`retry` 是 `{action, after_you, attempt, since, next_at, give_up_at, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked`、`chat_mode`、`retry` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
-| `card` | 看板上那張卡：`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete}`，見下面「`card`」；步驟表或狀態讀不回來的工作是 null | 物件 | 可 | 會 | `type`、`column`、`guessed` 有；說明的字有欄位可讀，AI 開始交時就出現，現在都是 null、`incomplete` 是 false |
+| `card` | 看板上那張卡：`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete}`，見下面「`card`」；步驟表或狀態讀不回來的工作是 null | 物件 | 可 | 會 | `type`、`column`、`guessed` 有；說明的字與 `incomplete` 有，AI 還沒交過的是 null 與 false |
 | `pr` | PR：`{number, state, url, others: [{sha, title, seen}], local_only}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`others` 是 PR 裡不是控制程式推的提交（舊的在前），沒有就空陣列；`title` 是外面來的文字，只能當純文字顯示；`seen` 是真代表已經收進來、另一個 AI 審過，其他一律當沒審過（資料檔裡沒記的，後端送假）；畫面在按得到〔合併〕或〔檢查過了就自己合〕的卡上分兩格：沒審過的寫「沒審過」（黃字，附按下去會怎樣），審過的寫「別人推的」（一般字），各數各的，`local_only` 是真代表 GitHub 上沒有這一版完整的檢查結果（沒開機器跑、或專案沒有自動檢查）、靠跑 foreman 那台電腦的結果判過，畫面在按得到〔合併〕的卡上寫明，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
 | `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值（沒勾過 `children_plan` 給 false），其他是 null；`merge` 勾的那一版已經不是 PR 現在那一版（AI 推了新的）時給 false | 物件 | 否 | 會 | 有（沒勾過的那格是 null） |
 | `through` | 〔做到好〕：開著是 `{at, stopped}`，`stopped` 是 `{why, raw}` 或 null，見下面「`through`」；沒開、工作結束了、PR 已經合掉是 null | 物件 | 可 | 會 | 有 |
@@ -246,7 +247,7 @@
 
 | `kind` | `detail` |
 |---|---|
-| `choose` | `{questions: [{id, text, context, options: [{key, text, outcome, recommended}], due}]}`：只放還沒答的題（選了、還在等 10 秒的也還沒答），照 AI 問的順序，答掉就拿走；`context` 是這題的背景（AI 寫，沒有是 null）；`outcome` 是選了會怎樣（AI 寫，沒有是 null）、`recommended` 真假；`due` 是 `{at, default, undoable}` 或 null：`at` 時間前不回，`undoable` 為 true 就照 `default`（選項的 `key`）做，false 只提醒、等到使用者回為止 |
+| `choose` | `{questions: [{id, text, context, options: [{key, text, outcome, recommended, goes}], due}]}`：只放還沒答的題（選了、還在等 10 秒的也還沒答），照 AI 問的順序，答掉就拿走；`context` 是這題的背景（AI 寫，沒有是 null）；`outcome` 是選了會怎樣（AI 寫，沒有是 null）、`recommended` 真假；`goes` 是選了之後工作去哪裡，null 是交回 AI 接著做（以前的題都是 null），有的話是這六種之一：`{to: "outside", what}` 等外部、`{to: "notice", what}` 等使用者通知、`{to: "date", date}` 等到某日（YYYY-MM-DD）、`{to: "job", job}` 等另一件工作（編號，那件可能已經不在）、`{to: "pause"}` 暫停、`{to: "end"}` 不做；`due` 是 `{at, default, undoable}` 或 null：`at` 時間前不回，`undoable` 為 true 就照 `default`（選項的 `key`）做，false 只提醒、等到使用者回為止 |
 | `failed` | `{how, raw, pr_draft, send_back_to, at_merge, why_stopped, step, retry_from, count, skip, judged, merge_doubt}`；`how` 是 `not_passed`（這一格不過、沒得退）或 `not_finished`（這一格沒做完：逾時、出錯）；`raw` 是原文，審查退回次數用完、步驟表又寫了退回幾次就換人時，程式在後面空一行接「中途換過沒參與的 AI 重新審，還是沒過。」（真的換過才有）與〔重試〕、放棄、〔對話〕三條路；`pr_draft` 是 PR 草稿號或 null；`send_back_to` 是能〔送回去修〕（B77）時退到哪一格（「第 3 格 code」；`words` 不是空的時候是寫程式那格，直接交給 AI），不能送回去修是 null；`at_merge` 是停在合併那格：是真、又沒給 B24，而且 `pr.others` 有還沒審過的、或停在沒做完（`why_stopped` 寫 `not_finished`）而 `pr.others` 不是空的（審過的合併前也會再查一次金鑰）時，畫面把〔放行重跑〕（B21）當主要按鈕，說明寫「從頭再查一次」；「AI 改不到別人推的」只在有還沒審過的時候寫；`why_stopped` 是真正的原因：`cant_tell` 逐條判只有看不出來的、`used_up` 退回次數用完、`no_way_back` 步驟表沒寫不過要退回哪裡、`not_finished` 沒做完、`not_pressed` 只差你按〔合併〕；`step` 是停在哪一步、`retry_from` 是〔重試〕會從哪一步重來（都是畫面用的步驟名）；`count` 在 `cant_tell` 是幾條看不出來、在 `used_up` 是退回過幾次，其他是 null；`skip` 是有〔跳過〕（B82）時跳的是哪種：`handoff` 交接、`cleanup` 清資料夾、`other` 其他，沒有是 null；`judged` 是停下的那次執行有沒有交逐條結果：不是真時，面板 `criteria` 的判定是更早那次的，畫面只列條件、不寫判定（停在合併那格的例外，照列審程式那次的判定）；拿不到步驟表時這六欄都是 null，畫面照 `how` 寫；`merge_doubt` 是清資料夾那格刪東西前問 GitHub 的結果：`not_merged` 說還沒合併、`unseen` 問不到，其他停下是 null。有值時畫面不寫「程式已經合併」（資料檔的 `pr.state` 這時可能還寫 `merged`） |
 | `unreadable` | `{raw}`：讀到的錯誤原文 |
 | `missing_fact` | `{fact, type, why}`：`fact` 是缺的資料名；`type` 是值的種類 `bool`、`int`、`string`（取步驟表那項資料的種類，字跟 foreman 的一樣）；`why` 是為什麼要問（AI 寫），null 時畫面只寫「要你補一項：<fact>」。問句本身照舊放 `you.asks` |
@@ -668,6 +669,9 @@
 | B83 做到好 | `job_through` | 不可 | 是 | 送 `{on: true}`。示意圖、計畫、合併都不再問你，方向與小修的〔開始〕照樣問；還沒開始的同一筆一起開始，停在示意圖、核准計畫的當場過（過一關版本號再加一）。只收網頁按的。什麼時候有見下面 | 加一 | — | `{on}` | 有 |
 | B83 停 | `job_through` | 可 | 否 | 送 `{on: false}`；再按一次〔做到好〕。AI 不會停下，之後每一關照舊問你；〔檢查過了就自己合〕與按過的〔合併〕一起收回 | 加一 | — | `{on}` | 有 |
 | B85 結束這件（規格沒編號，格式先編） | `lead_finish` | 不可 | 否 | 統籌工作底下全部結束（`all_done`）時才有。按了統籌工作就做完，不能重開，要再做就另開一件；正在看的 AI 會停掉，底下的工作都不動。按下去之前剛好又加了一件，回畫面過期、什麼都不寫 | 加一 | — | — | 有 |
+| B90 重新開啟（規格沒編號，格式先編） | `job_reopen` | 可 | 否 | 已經結束的才有；被併進別件的、統籌工作、步驟表改版的工作、讀不出來的不列。從沒開始過就放棄的接回原本那件，放回原來的去處；其他的照原本的標題、目的、專案另開一件，放在本週、還沒開始，原本那件不動。回應的 `job` 是接下來要顯示的那件，`id` 跟送出的不一樣就是另開的。先前另開過、還沒開始的，回那件、不再開。開不回來時 `reason` 是 `failed`，`raw` 寫原因。不要了就放棄那件 | 看情況（接回的加一；另開的，原本那件不變） | — | — | 等畫面那邊加例子 |
+| B91 升級成子專案（規格沒編號，格式先編） | `lane_wrap` | 難 | 否 | 沒結束、不在別件底下、自己不是子專案（統籌工作）時才有。另開一件統籌工作（標題是 `title`，最多 100 字），把這件收到它底下，同一筆寫入；這件的狀態、授權、在等什麼都不變，回應的 `job` 是這件。之後底下有變化、停太久時會叫 AI 起來看一次 | 加一 | — | `{title}` | 等新面板的說明接上時一起補 |
+| B92 新增並開始／先放等待中（規格沒編號，格式先編） | `job_new` | 難 | 否 | 頁面層，不列在 `buttons` 裡：整包的 `new_job` 有值才畫入口。`type` 是工作類型代號；`parent` 是子專案的工作編號，沒選是 null；`start` 真是馬上開始、假是先放著。`title` 最多 100 字、`purpose` 最多 2,000 字，都必填。回應的 `job` 是新開的那件；10 分鐘內標題、原因、類型、專案都一樣的再送一次不多開，回原本那件 | — | — | `{title, purpose, project, type, parent, start}` | 等新面板接上時一起補 |
 
 「版本號」寫「加一」的，都是「版本號」那節會讓它加一的改動之一（狀態、去處、授權、問一題或答掉一題、完成條件、標題或主線、回顧選的去處）；「看情況」的，畫面照回來的 `job` 換掉那列就好，不要自己算。`check` 的值畫面不解讀；B61、B62、B67 的 `revision` 是整包 `revisions` 那份報告的 `id`、`version` 是那份報告面板裡的 `version`（改版那件工作的修改次數）。B71 的 `criteria` 是面板 `criteria.version`（完成條件第幾版），`items` 是改完的整份條件、一條一個字串。B74 用 `input.held` 指哪一筆，不放 `check`：一件工作每個按鈕編號只有一格，兩題同時在等時放不下兩筆。
 
@@ -782,7 +786,7 @@ foreman 內部怎麼做，以控制程式那邊的定案為準；定案跟這張
 
 ### 做不了
 
-`reason` 五種：
+`reason` 六種：
 
 | `reason` | 意思 |
 |---|---|
@@ -791,6 +795,7 @@ foreman 內部怎麼做，以控制程式那邊的定案為準；定案跟這張
 | `in_progress` | 這件有別的動作還在做 |
 | `buttons_off` | 後端的網頁按鈕沒開 |
 | `failed` | foreman 照步驟表算出來做不了，原因在 `raw`。每日整理的三個動作（B49、B54）例外：那一則已經不在最近 7 天、之前研究過的回 `stale`（`current_version` 是 null）；〔變成工作〕遇到資料檔的錯照下一節那張表；其他沒成功的回 `server` |
+| `told` | 〔新增工作〕〔升級成子專案〕不收；`raw` 整句就是給使用者看的原因，畫面只寫「沒成功：」加 `raw` |
 
 foreman 拒絕一個動作時的原因怎麼對（資料檔本身的錯見下一節）：
 
@@ -822,9 +827,10 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `UpgradeRefused` | 改版報告裡選拿不準的做法（B67）、核准前把一件留在舊版（B61）、把改版換過的那件換回不收：改版工作沒停在先看那關、那件不是拿不準（選做法）或不是判換新版（留在舊版）、已經留在舊版、沒有這個代號、判斷後動過；換回時已經做完、開過子工作、做過只能做一次的對外動作、之後又換過別版、已經換回、這次沒換過它 | `refused`，`reason` 是 `failed`，`raw` 寫原文（換回現在只有指令 `foreman upgrade undo`） |
 | `ReportRefused` | 系統通知的〔看完了〕（B27 `notice_seen`）不收：沒有這則、那則有所屬工作、已經看過 | `refused`，`reason` 是 `not_now`，`raw` 寫原文 |
 | `NoRiskWhy` | 開新工作時就算得出會跳過核准計畫，卻沒寫風險的理由；子工作沒有地方寫理由，會跳過的一律開不了 | 畫面收不到：網頁開工作有兩處：每日整理開「討論」（沒有核准計畫可以跳過）、〔拿回來〕另開的小修（開不成時回 `BadLeftover`）；其他開新工作只有指令（`--risk-why`），子工作開不成時開它的那件停下等你、原因寫是第幾件 |
-| `BadUnder` | 新工作不能加在那件統籌工作底下（`foreman job new --under`）：沒有那件、它沒停在能加的那一格，或兩邊會互相等 | 畫面收不到：這一版只有指令能加 |
+| `BadUnder` | 新工作不能加在那件統籌工作底下（`foreman job new --under`）：沒有那件、它沒停在能加的那一格，或兩邊會互相等 | 畫面收不到：網頁〔新增工作〕選了子專案時換成 `LaneRefused` |
 | `LookRefused` | 指令標不上、拿不掉「計畫要使用者本人看」（`foreman job hold-plan`）：已經標過、沒有標、步驟表沒有核准計畫那一關這類 | 畫面收不到：網頁那個框不收時回 `not_now` |
-| `RearrangeRefused` | 這件不能從統籌工作底下拿出來（`foreman job detach`）：已經結束、不在誰底下、是照清單一次開好的，或上面那件沒停在管著它的那一格；或收不進統籌工作底下（`foreman job attach`）；或不能這樣改要等誰（`foreman job wait`）：已經開始做、會互相等這類 | 畫面收不到：這一版只有指令能做 |
+| `LaneRefused` | 〔新增工作〕（B92）、〔升級成子專案〕（B91）不收：字沒寫或太長、標題會關掉別張單、專案沒登記或還不能改程式、步驟表還沒發布、子專案已經結束、這件已經在別件底下這類 | 做不了：`refused`＋`told`，`raw` 寫原因 |
+| `RearrangeRefused` | 這件不能從統籌工作底下拿出來（`foreman job detach`）：已經結束、不在誰底下、是照清單一次開好的，或上面那件沒停在管著它的那一格；或收不進統籌工作底下（`foreman job attach`）；或不能這樣改要等誰（`foreman job wait`）：已經開始做、會互相等這類 | 畫面收不到：網頁〔升級成子專案〕換成 `LaneRefused`，其他只有指令能做 |
 | `MergeOnWeb` | 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（`foreman job approve`） | 畫面收不到：網頁的〔合併〕（B24）一定帶 |
 | `StartOnWeb` | 停在小修的〔開始〕，核准卻沒帶你看到的是哪一份（`foreman job approve`） | 畫面收不到：網頁的〔開始〕（B57）一定帶 |
 | `CiOnWeb` | 停在推上去前看一眼，核准卻沒帶你看到的是哪一份改動（`foreman job approve`） | 畫面收不到：網頁的〔看過了，推上去〕（B73）一定帶 |

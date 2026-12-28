@@ -149,6 +149,7 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "health": health,
             "accounts": accounts,
             "wrap_up": wrap::wrap_up(s, now)?,
+            "new_job": s.new_job()?,
         });
         // 平常整欄不給。給「上一輪幾點」的話每秒都在變，整頁會一直重畫；這個值停住期間不變。
         if let Some(since) = gate.stalled_since(now) {

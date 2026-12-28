@@ -89,7 +89,7 @@ export function idleLine({ item, job }, tz) {
   if (slot === 'not_started') return job.approved_waiting_start === true ? '等你按〔開始寫程式〕，在下面總表按' : '還沒按〔開始〕，在下面總表按';
   if (job?.state === 'ai_gone') return 'AI 沒在跑，在下面總表按〔重新開始〕';
   if (slot === 'working' && job?.ai?.blocked) return `${blockedLabel(job.ai.blocked.why)}，原因看下面總表`;
-  const say = slot === 'snoozed' ? snoozeText(job.snooze, tz) : slot === 'waiting' ? waitsText(job.waits_for, tz) : 'AI 在做';
+  const say = slot === 'snoozed' ? snoozeText(job.snooze, tz) : slot === 'waiting' ? waitsText(job.waits_for, tz, job.card?.wait) : 'AI 在做';
   return say.replace(/。$/, '');
 }
 

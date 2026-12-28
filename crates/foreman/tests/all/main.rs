@@ -30,6 +30,8 @@ mod backup_work;
 mod batch_watch;
 #[path = "../board_plan.rs"]
 mod board_plan;
+#[path = "../card_rounds.rs"]
+mod card_rounds;
 #[path = "../chat_flow.rs"]
 mod chat_flow;
 #[path = "../check_alongside.rs"]
@@ -358,6 +360,8 @@ mod store_grant_pass;
 mod store_held;
 #[path = "../store_helpers.rs"]
 mod store_helpers;
+#[path = "../store_lane.rs"]
+mod store_lane;
 #[path = "../store_lead_grant.rs"]
 mod store_lead_grant;
 #[path = "../store_leftovers.rs"]
@@ -384,6 +388,8 @@ mod store_questions;
 mod store_read_each;
 #[path = "../store_rearrange.rs"]
 mod store_rearrange;
+#[path = "../store_reopen.rs"]
+mod store_reopen;
 #[path = "../store_reserved.rs"]
 mod store_reserved;
 #[path = "../store_runs.rs"]
@@ -438,6 +444,8 @@ mod web_fixtures_shape;
 mod web_fixtures_store;
 #[path = "../web_format.rs"]
 mod web_format;
+#[path = "../web_lane.rs"]
+mod web_lane;
 #[path = "../web_pair.rs"]
 mod web_pair;
 #[path = "../web_press_dedupe.rs"]

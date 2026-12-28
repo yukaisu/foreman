@@ -22,6 +22,7 @@
 //   每件一條，每條截一張 tryout-<英文短名>.png。
 // 結尾印一行總數；任一項不是 0 就結束碼 1。
 //
+// 新面板（work.html，寬 845、1200、1920）：另一支 web-check-work.mjs，這裡一起叫。
 //   node scripts/web-check.mjs                     全部情境，截圖寫到 target/web-shots/
 //   node scripts/web-check.mjs --out <資料夾>       截圖改寫到別處
 //   node scripts/web-check.mjs --mockups <資料夾>   另把資料夾裡的示意圖各跟實作截圖左右並排，寫到 --out 的資料夾「並排-<組>-<寬>.png」：
@@ -60,6 +61,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { start, fixtureNames, PAIR_BAD, PAIR_CODE, WEB_ROOT } from './web-dev.mjs';
+import { workCheck } from './web-check-work.mjs';
 import { LOCAL_ONLY, pressable } from '../web/js/rules.js';
 import { CONFIRM_GAP_MS, NEXT_QUESTION_MS, TWICE } from '../web/js/act.js';
 import { stoppedBecause } from '../web/js/text.js';
@@ -276,7 +278,7 @@ function measureInPage({ minPx, minRatio }) {
 
 // expectNet：這一頁故意讓請求失敗（中斷送出、要不存在的面板），瀏覽器自己印的「Failed to load resource」不算主控台錯誤。
 // before：開網址之前要先裝的（攔請求、換掉頁面裡的東西）。
-async function openPage(browser, width, url, { expectNet = false, touch = false, before = async () => {} } = {}) {
+export async function openPage(browser, width, url, { expectNet = false, touch = false, before = async () => {} } = {}) {
   const page = closeQuietly(await browser.newPage({ viewport: { width, height: HEIGHT }, hasTouch: touch }));
   const consoleErrors = [];
   page.on('console', (m) => m.type() === 'error' && !(expectNet && m.text().startsWith('Failed to load resource')) && consoleErrors.push(m.text()));
@@ -318,10 +320,10 @@ const refetch = async (r) => {
 // 等一個選擇器出現：出現回 true，逾時回 false（逾時就是對不上，由呼叫端寫原因）。
 const appear = (page, sel, timeout = 3000) => page.waitForSelector(sel, { timeout, state: 'attached' }).then(() => true, () => false);
 
-async function measure(page) {
+export async function measure(page, minPx = MIN_PX) {
   const hscroll = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
   const csp = await page.evaluate(() => window.__cspHits ?? []);
-  const { findings, checked } = await page.evaluate(measureInPage, { minPx: MIN_PX, minRatio: MIN_RATIO });
+  const { findings, checked } = await page.evaluate(measureInPage, { minPx, minRatio: MIN_RATIO });
   return { hscroll, csp, findings, checked };
 }
 
@@ -496,7 +498,7 @@ async function countBoard(page, want, label) {
 // 剛打開時：分頁標題、總表件數、左欄件數與黃點、〔選單〕黃點、等你組順序、模式標示。
 // 各項比了幾筆，印在結尾那行：數字是 0 就代表那項檢查空轉。
 // 「這一份情境有沒有比到」不能拿它的前後差來看：好幾份同時跑，別份比到的也會加進來。要看單獨一份的，像 week、pick 那樣各份自己數再加進來。
-const seen = { lists: 0, listJumps: 0, listPresses: 0, menu: 0, week: 0, pick: 0, youRows: 0, jobs: 0, buttons: 0, panels: 0, panelButtons: 0, panelCats: new Set(), replies: 0, replyKinds: new Set(), typing: 0, held: 0, placed: 0, placedOf: '' };
+const seen = { work: 0, lists: 0, listJumps: 0, listPresses: 0, menu: 0, week: 0, pick: 0, youRows: 0, jobs: 0, buttons: 0, panels: 0, panelButtons: 0, panelCats: new Set(), replies: 0, replyKinds: new Set(), typing: 0, held: 0, placed: 0, placedOf: '' };
 
 async function checkFresh(page, want, width, order) {
   const got = await page.evaluate(() => ({
@@ -624,7 +626,7 @@ async function checkSearch(page, fx, before) {
   return bad;
 }
 
-// 按鈕送出後旁邊該寫的字：從格式說明「送出與回應」表的「畫面」欄讀「」括起來的那句，「### 做不了」表讀五種原因的「意思」。
+// 按鈕送出後旁邊該寫的字：從格式說明「送出與回應」表的「畫面」欄讀「」括起來的那句，「### 做不了」表讀六種原因的「意思」。
 async function replyTextsFromDoc() {
   const doc = await readFile(join(WEB_ROOT, 'format', 'README.md'), 'utf8');
   const sec = doc.split('## 送出與回應')[1]?.split('\n## ')[0] ?? '';
@@ -633,11 +635,11 @@ async function replyTextsFromDoc() {
     return row?.split('|').map((c) => c.trim())[3]?.match(/「(.+?)」/)?.[1] ?? null;
   };
   // 表頭兩行（欄名、分隔線）不算。
-  const table = (sec.split('### 做不了')[1]?.split('`reason` 五種：')[1]?.split('\n\n')[1] ?? '').split('\n').slice(2).join('\n');
+  const table = (sec.split('### 做不了')[1]?.split('`reason` 六種：')[1]?.split('\n\n')[1] ?? '').split('\n').slice(2).join('\n');
   const reasons = Object.fromEntries([...table.matchAll(/^\| `([a-z_]+)` \| (.+?) \|$/gm)].map((m) => [m[1], m[2]]));
   const out = { ok: quoted('成功'), stale: quoted('畫面過期'), unpaired: quoted('沒配對'), refused: quoted('做不了'), server: quoted('後端出錯'), down: quoted('斷線'), reasons };
   for (const [k, v] of Object.entries(out)) if (!v) throw new Error(`格式說明「送出與回應」表讀不到 ${k} 那句`);
-  if (Object.keys(reasons).length !== 5) throw new Error(`格式說明「### 做不了」表只讀到 ${Object.keys(reasons).length} 種原因`);
+  if (Object.keys(reasons).length !== 6) throw new Error(`格式說明「### 做不了」表只讀到 ${Object.keys(reasons).length} 種原因`);
   return out;
 }
 
@@ -647,6 +649,7 @@ function expectedReplyText(reply, doc) {
   if (reply.ok === true) return doc.ok;
   if (reply.error === 'stale') return doc.stale;
   if (reply.error === 'not_paired') return doc.unpaired;
+  if (reply.error === 'refused' && reply.reason === 'told') return `${doc.refused}${raw}`;
   if (reply.error === 'refused') return reply.reason === 'failed' ? `${doc.refused}照步驟表算出來做不了：${raw}` : `${doc.refused}${doc.reasons[reply.reason]}`;
   if (reply.error === 'server') return `${doc.server}：${raw}`;
   throw new Error(`act-replies 有格式外的回應：${JSON.stringify(reply)}`);
@@ -6775,7 +6778,7 @@ async function runFixtures(chromium) {
   const srv = await start({ port: 0 });
   const quick = await start({ port: 0, delay: 0 }); // 「原地按兩下」要開幾百次面板，不等假後端那 0.25 秒
   const names = await fixtureNames();
-  const total = { hscroll: 0, console: 0, csp: 0, small: 0, contrast: 0, top: 0, board: 0, panel: 0, lists: 0, press: 0, typing: 0, week: 0, pick: 0, fixes: 0, tryout: 0 };
+  const total = { hscroll: 0, console: 0, csp: 0, small: 0, contrast: 0, top: 0, board: 0, panel: 0, lists: 0, press: 0, typing: 0, week: 0, pick: 0, fixes: 0, tryout: 0, work: 0 };
   const order = [...(await kindOrderFromDoc())];
   const doc = await replyTextsFromDoc();
   const mockups = arg('--mockups');
@@ -6948,6 +6951,7 @@ async function runFixtures(chromium) {
       { kind: 'lists', name: '回顧中的〔看摘要〕', go: (b) => checkReviewLinks(b, `${srv.url}?f=review`) },
       { kind: 'fixes', name: '試用時找到的畫面錯誤', go: (b) => checkFixes(b, srv.url, doc) },
       { kind: 'tryout', name: '試用後的修正', go: (b) => checkTryout(b, srv.url) },
+      ...workCheck({ openPage, measure, snap, base: srv.url, out }).map((t) => ({ kind: 'work', ...t })),
     ].map((f) => ({ ...f, run: async (b) => (f.got = await f.go(b)), result: () => f.got }));
     // 最久的三段先起，才不會最後只剩它們在跑。
     const long = flows.filter((f) => f.kind === 'fixes' || f.kind === 'tryout' || f.name === '原地按兩下');
@@ -6978,10 +6982,11 @@ async function runFixtures(chromium) {
       if (kind === 'fixes') fixesRun = r;
       if (kind === 'tryout') tryoutRun = r;
       total[kind] += r.bad.length;
+      if (kind === 'work') seen.work += r.n;
       total.console += r.consoleErrors.length;
       if (r.bad.length || r.consoleErrors.length) {
-        console.log(`${title}（寬 ${WIDTHS[0]}）：`);
-        report([...r.consoleErrors.map((e) => `主控台錯誤：${e}`), ...r.bad.map((b) => `${{ press: '按鈕回應', typing: '打字', lists: '左欄清單', fixes: '修過的錯誤', tryout: '試用修正' }[kind]}對不上：${b}`)]);
+        console.log(kind === 'work' ? `${title}：` : `${title}（寬 ${WIDTHS[0]}）：`);
+        report([...r.consoleErrors.map((e) => `主控台錯誤：${e}`), ...r.bad.map((b) => `${{ press: '按鈕回應', typing: '打字', lists: '左欄清單', fixes: '修過的錯誤', tryout: '試用修正', work: '新面板' }[kind]}對不上：${b}`)]);
       }
     }
     throwFailed(failed);
@@ -7007,12 +7012,13 @@ async function runFixtures(chromium) {
   if (!seen.typing) total.typing++;
   if (!fixesRun?.n) total.fixes++;
   if (!tryoutRun?.n) total.tryout++;
+  if (!seen.work) total.work++;
   console.log(
     `${names.length} 份情境 × 寬 ${WIDTHS.join('、')}（剛打開、全部攤開、每類面板各量一次）：橫向捲動 ${total.hscroll}、主控台錯誤 ${total.console}、安全設定攔截 ${total.csp}、` +
       `小於 ${MIN_PX}px 的字 ${total.small}、對比不夠 ${total.contrast}、頁頂對不上 ${total.top}、總表對不上 ${total.board}、` +
       `面板對不上 ${total.panel}、左欄清單對不上 ${total.lists}（比了 ${seen.lists} 項、選單裡 ${seen.menu} 項、點進去再回來 ${seen.listJumps} 次、按了 ${seen.listPresses} 顆，打開最慢 ${Math.round(slowest.ms)} 毫秒在 ${slowest.name}）、按鈕回應對不上 ${total.press}、打字對不上 ${total.typing}、` +
       `每週內容對不上 ${total.week}（比了 ${seen.week} 項）、挑選欄對不上 ${total.pick}（比了 ${seen.pick} 件）、修過的錯誤對不上 ${total.fixes}（查了 ${fixesRun?.n ?? 0} 條）、` +
-      `試用修正對不上 ${total.tryout}（查了 ${tryoutRun?.n ?? 0} 條）` +
+      `試用修正對不上 ${total.tryout}（查了 ${tryoutRun?.n ?? 0} 條）、新面板對不上 ${total.work}（查了 ${seen.work} 項）` +
       `（數了 ${seen.jobs} 列工作、比了 ${seen.youRows} 列等你的類別、${seen.buttons} 顆會改東西的按鈕、` +
       `${seen.panels} 個面板（${seen.panelCats.size} 種類別）與裡面 ${seen.panelButtons} 顆按鈕、${seen.replies} 筆回應與 ${seen.replyKinds.size} 種送出情況、${seen.typing} 種打字情況、原地按兩下 ${seen.placed} 次（${seen.placedOf}）；` +
       `共 ${Math.round((Date.now() - started) / 1000)} 秒）；截圖在 ${rel}`,

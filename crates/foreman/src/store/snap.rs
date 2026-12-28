@@ -233,6 +233,8 @@ pub struct Side {
     pub look: Option<Look>,
     /// 你在〔對話〕說過、還沒有 AI 照做的話，舊的在前（`store/chat.rs` 的 `UNSENT`）。
     pub words: Vec<ChatLine>,
+    /// 已經結束、而且是能重新開啟的那種（`store/reopen.rs` 的 `offered`）。
+    pub reopen: bool,
 }
 
 /// 別件工作的標題，與它結束了沒（做完、取消都算；狀態讀不出來算沒有）。
@@ -481,6 +483,11 @@ impl<'a> Snap<'a> {
         super::apply::digest::taken(&self.reader.conn, date, key, url)
     }
 
+    /// 〔新增工作〕能選什麼（規則在 `store/lane.rs`）。
+    pub fn new_job(&self) -> Result<Option<super::LaneChoices>, StoreError> {
+        super::apply::lane::choices(&self.reader.conn)
+    }
+
     /// 放棄後的收尾連不上、正在每隔一段時間重試的那幾件（`retry` 或重派途中的 `running`，次數大於 0），照工作編號排。
     pub fn tidies_failing(&self) -> Result<Vec<TidyFailing>, StoreError> {
         let mut stmt = self.reader.conn.prepare(
@@ -676,6 +683,9 @@ impl<'a> Snap<'a> {
             if let Some(pr) = all.entry(id).or_default().pr.as_mut() {
                 pr.agreed = super::apply::grant::agreed(&self.reader.conn, id, false)?;
             }
+        }
+        for id in super::apply::reopen::offered(&self.reader.conn, ids)? {
+            all.entry(id).or_default().reopen = true;
         }
         let mut put = |sql: &str, f: &dyn Fn(&mut Side, &Row) -> rusqlite::Result<()>| {
             self.each(sql, ids, |r| f(all.entry(r.get(0)?).or_default(), r))

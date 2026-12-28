@@ -40,6 +40,9 @@ use std::path::{Component, Path, PathBuf};
 /// 執行資料夾裡記每一次詢問的檔：一行一筆、只接在後面。
 pub const ASKS_FILE: &str = "asks.jsonl";
 
+/// AI 交結果表用的工具（`--json-schema` 帶出來的）；擋了就交不出結果。
+pub const RESULT_TOOL: &str = "StructuredOutput";
+
 /// `what` 最多記幾個字（Bash 指令）。
 const WHAT_CHARS: usize = 300;
 

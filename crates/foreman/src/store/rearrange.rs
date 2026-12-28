@@ -60,43 +60,53 @@ pub(in crate::store) fn rearrange(
     act: &RearrangeAct,
 ) -> Result<(Applied, Option<(JobId, i64)>), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let row = load(&tx, act.job)?;
+    let done = rearrange_in(&tx, now, act)?;
+    tx.commit()?;
+    Ok(done)
+}
+
+/// 同 `rearrange`，不提交：升級成子專案（`lane.rs`）跟「開一件統籌」同一筆。
+pub(super) fn rearrange_in(
+    tx: &Transaction,
+    now: Millis,
+    act: &RearrangeAct,
+) -> Result<(Applied, Option<(JobId, i64)>), StoreError> {
+    let row = load(tx, act.job)?;
     let planned = match &act.how {
-        Rearrange::Detach => plan_detach(&tx, &row, act.why.as_str()),
-        Rearrange::Attach { under } => attach::plan_attach(&tx, &row, *under, act),
+        Rearrange::Detach => plan_detach(tx, &row, act.why.as_str()),
+        Rearrange::Attach { under } => attach::plan_attach(tx, &row, *under, act),
         Rearrange::Wait { after, not_after } => {
             let asker = if act.editor {
                 Asker::Editor
             } else {
                 Asker::You
             };
-            plan_wait(&tx, &row, after, not_after, act.why.as_str(), asker)
+            plan_wait(tx, &row, after, not_after, act.why.as_str(), asker)
         }
     };
     let (change, lead, waits) = match planned {
         Ok(p) => (Ok(p.change), p.lead, p.waits),
         Err(e) => (Err(e), None, Waits::default()),
     };
-    let applied = checked(&tx, now, act.job, actor_of(act.by, act.seen), &row, change)?;
-    write_waits(&tx, act.job, &waits.add, &waits.remove)?;
+    let applied = checked(tx, now, act.job, actor_of(act.by, act.seen), &row, change)?;
+    write_waits(tx, act.job, &waits.add, &waits.remove)?;
     let tell = match act.how {
         Rearrange::Attach { .. } => more_under,
         Rearrange::Detach | Rearrange::Wait { .. } => note_on_lead,
     };
     let lead = lead
-        .map(|(id, note)| tell(&tx, now, id, note, act.by).map(|v| (id, v)))
+        .map(|(id, note)| tell(tx, now, id, note, act.by).map(|v| (id, v)))
         .transpose()?;
     let (applied, lead) = match act.how {
-        Rearrange::Attach { under } => attach::pass_now(&tx, now, act.job, under, applied)?,
+        Rearrange::Attach { under } => attach::pass_now(tx, now, act.job, under, applied)?,
         // 使用者親手拿掉最後一件要等的，等於按了開始：不看每天額度，不然它停著，畫面又說不出在等什麼。
         // AI 改的照舊由巡查開始、照看額度。拿掉 tests/store_waits.rs「親手拿掉最後一件」會紅。
         Rearrange::Wait { .. } if !act.editor => {
-            let started = waits::start_if_free(&tx, now, act.job, act.by)?;
+            let started = waits::start_if_free(tx, now, act.job, act.by)?;
             (started.unwrap_or(applied), lead)
         }
         Rearrange::Detach | Rearrange::Wait { .. } => (applied, lead),
     };
-    tx.commit()?;
     Ok((applied, lead))
 }
 

@@ -114,9 +114,10 @@ fn only_screen_ids() -> BTreeSet<String> {
 const LIST_END: &str = "其他按鈕都算會改東西的";
 
 /// 不在動作表、也不只在畫面上動的按鈕，各要在「只在畫面上動」那段有一句交代。
-const NOT_SENT_ALONE: [(&str, &str); 2] = [
+const NOT_SENT_ALONE: [(&str, &str); 3] = [
     ("B32", "B32（懂多少、要懂到多深）不單獨送"),
     ("B65", "B65 打開是讀檔"),
+    ("B86", "B86 沒有用到"),
 ];
 
 fn only_screen_paragraph() -> String {
