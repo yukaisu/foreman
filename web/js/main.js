@@ -9,7 +9,7 @@ import { boxUp, fitBoxes } from './rows.js';
 import { dropStale, setupAct } from './act.js';
 import { panelKey, redrawPanel, setupPanel } from './panel.js';
 import { forgetRevealed } from './quiz.js';
-import { setupViews } from './views.js';
+import { openJobPanel, setupViews } from './views.js';
 import { openPicker, setupPicker } from './picker.js';
 import { openList, setupLists } from './lists.js';
 
@@ -146,6 +146,13 @@ export function redraw() {
   armDue();
 }
 
+// 從新面板連過來（?job=編號）：整包有那件就直接打開；沒帶、不是編號、找不到都當沒這回事。
+function openAsked(search) {
+  const id = Number(new URLSearchParams(search).get('job') || NaN);
+  const job = view.snapshot.jobs?.find((j) => j?.id === id);
+  if (job) openJobPanel(job);
+}
+
 setupHold(document, window);
 setupAct({ send: act, redraw, reload, now: nowMs, getView: () => view, openPair });
 // 面板開關：總表選中那列的框、左欄打開的那類加框都跟著變。
@@ -182,6 +189,7 @@ try {
     setupPicker(view, TIME_ZONE);
     setPlanEntry(() => openPicker());
     openPicker({ auto: true });
+    openAsked(location.search);
     armDue();
     watch(catchUp);
     setInterval(tick, TICK_MS);
