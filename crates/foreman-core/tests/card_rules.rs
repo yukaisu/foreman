@@ -328,3 +328,18 @@ fn what_to_do_only_shows_at_the_gate() {
     assert_eq!((broken.stuck, broken.todo), (None, None));
     assert_eq!(broken.progress, good().progress);
 }
+
+/// 統籌工作（新面板的子專案）的卡要使用者處理時才出現，放「看結果」；還沒開始的也是。
+#[test]
+fn a_lead_sits_under_results() {
+    let lead = real("lead");
+    let waiting = Status::WaitingChildren {
+        step: 0,
+        run: 1,
+        open: true,
+    };
+    for (status, not_begun) in [(waiting, false), (Status::Pending, true)] {
+        let got = column(&lead, &job(&lead, status), None, not_begun);
+        assert_eq!(got, Some(("result", true)));
+    }
+}

@@ -36,7 +36,7 @@ use web_store::{DIR_RISK, World, left};
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
     "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77", "B15",
-    "B25", "B71", "B12", "B13", "B74", "B37", "B82", "B83", "B85",
+    "B25", "B71", "B12", "B13", "B74", "B37", "B82", "B83", "B85", "B91",
 ];
 
 /// 每件一定要能按的（件名 → 按鈕）。
@@ -98,6 +98,9 @@ const MUST: &[(&str, &[&str])] = &[
     ("snoozed", &["B11"]),
     ("snoozed_news", &["B11"]),
     ("through_merge", &["B83", "B24", "B26"]),
+    // 沒結束、不在別件底下的都升級得了。
+    ("working", &["B91"]),
+    ("undecided", &["B91"]),
 ];
 
 /// 每件一定要畫成不能按、而且是這個原因的。
@@ -137,6 +140,9 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     // 沒有〔放棄〕的：停在收尾的還有剩事（放不掉）、核准計畫、確認方向。
     ("wrap_up", "B23", "absent"),
     ("approve_plan", "B23", "absent"),
+    // 自己就是子專案、已經結束的不升級。
+    ("lead_done", "B91", "absent"),
+    ("finished", "B91", "absent"),
     ("confirm_direction", "B23", "absent"),
     // 表裡沒有核准計畫那一關：標了也沒有用，不畫〔計畫寫好先停下給我看〕。
     ("confirm_direction", "B76", "absent"),
@@ -217,6 +223,7 @@ fn input(row: &table::Row, into: JobId, job: &Value, check: &Value) -> Value {
     let mut out = serde_json::Map::new();
     for f in row.input {
         let v = match *f {
+            "title" => json!("首頁改版"),
             "text" | "reason" => json!("改一下：先別動結帳頁"),
             "know" => json!("some"),
             "depth" => json!("gist"),

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>工作面板</title>
 <link rel="stylesheet" href="css/work.css">
+<link rel="stylesheet" href="css/work-new.css">
 <script type="module" src="js/work.js"></script>
 </head>
 <body data-l="1">
@@ -13,6 +14,7 @@
   <nav class="scope" id="scope" aria-label="專案切換"></nav>
   <div class="tools">
     <label class="search"><svg class="ic" aria-hidden="true"><use href="assets/icons.svg#i-w-search"/></svg><input type="search" id="search" autocomplete="off" placeholder="搜尋編號或名稱" aria-label="搜尋編號或名稱"><kbd>/</kbd></label>
+    <button type="button" id="new-open" hidden><svg class="ic" aria-hidden="true"><use href="assets/icons.svg#i-w-plus"/></svg>新增工作</button>
   </div>
 </header>
 <div class="bar2"><div class="mock" role="group" aria-label="排法切換">
@@ -25,5 +27,6 @@
 <section id="ended" aria-label="已結束" hidden></section>
 <div id="scrim" hidden></div>
 <div id="drawer"></div>
+<div id="new-work"></div>
 </body>
 </html>

@@ -33,12 +33,12 @@ use super::schema;
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
     BlockWrite, Brief, By, Changed, DigestOpened, DropTrial, Dropped, EditAct, EffectId, GrantAct,
-    HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, LookAct,
-    MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened, Opening,
-    PickAct, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite,
-    RearrangeAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct,
-    TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening,
-    UpgradeWrite, Words, apply, probe,
+    HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened, LaneWrap, LaneWrapped, Ledger,
+    LedgerAct, LeftoverDone, LeftoverWrite, LookAct, MarkAct, Marked, Millis, MoveAct, NewJob,
+    NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PickAct, Project, Publish,
+    PublishOutcome, Published, QuestionDone, QuestionWrite, RearrangeAct, SettleAct, Settled,
+    StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack,
+    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -119,6 +119,9 @@ enum Request {
         Box<OpenDigest>,
         SyncSender<Result<Option<DigestOpened>, StoreError>>,
     ),
+    /// 新面板開一件工作、把一件升級成子專案（規則在 `lane.rs`）。
+    LaneNew(Box<LaneNew>, SyncSender<Result<LaneOpened, StoreError>>),
+    LaneWrap(Box<LaneWrap>, SyncSender<Result<LaneWrapped, StoreError>>),
     /// 把處理過的一件拿回來（規則在 `leftovers.rs`）。
     TakeBack(Box<TakeBackAct>, SyncSender<Result<TookBack, StoreError>>),
     Block(BlockWrite, SyncSender<Result<BlockDone, StoreError>>),
@@ -472,6 +475,16 @@ impl Handle {
         self.ask(|reply| Request::OpenDigest(Box::new(act), reply))
     }
 
+    /// 新面板開一件工作；剛開過一樣的回那件、不再開。不收回 `LaneRefused`。新開的發那件與它上面那件的通知。
+    pub fn open_lane_job(&self, act: LaneNew) -> Result<LaneOpened, StoreError> {
+        self.ask(|reply| Request::LaneNew(Box::new(act), reply))
+    }
+
+    /// 把一件升級成子專案。修改次數對不上回 `Stale`，不收回 `LaneRefused`，都什麼都沒寫。成功發兩件的通知。
+    pub fn wrap_lane(&self, act: LaneWrap) -> Result<LaneWrapped, StoreError> {
+        self.ask(|reply| Request::LaneWrap(Box::new(act), reply))
+    }
+
     /// 把處理過的一件剩下的事拿回來；原本那件已經結束時另開一件小修。成功發兩件的通知（另開的那件有才發）。
     pub fn take_back(&self, act: TakeBackAct) -> Result<TookBack, StoreError> {
         self.ask(|reply| Request::TakeBack(Box::new(act), reply))
@@ -777,6 +790,24 @@ fn serve(
                     (d.iter().filter(|d| d.new))
                         .map(|d| job_changed(d.job, d.version))
                         .collect()
+                });
+            }
+            Request::LaneNew(act, reply) => {
+                let result = apply::lane::open_new(&mut conn, clock(), &act);
+                out.answer(reply, result, |o| {
+                    let own = o.new.then(|| job_changed(o.job, o.version));
+                    let lead = o.lead.map(|(id, version)| job_changed(id, version));
+                    own.into_iter().chain(lead).collect()
+                });
+            }
+            Request::LaneWrap(act, reply) => {
+                let result = apply::lane::wrap(&mut conn, clock(), &act);
+                out.answer(reply, result, |l| {
+                    vec![
+                        job_changed(l.lane, 1),
+                        job_changed(l.lane, l.lane_version),
+                        job_changed(act.job, l.version),
+                    ]
                 });
             }
             Request::TakeBack(act, reply) => {
@@ -1269,7 +1300,10 @@ impl Request {
             | Request::WebOff(..)
             | Request::AddKey(..)
             | Request::AutoStartOff(..) => By::Cli,
-            Request::NoticeSeen(..) | Request::OpenDigest(..) => By::Web,
+            Request::NoticeSeen(..)
+            | Request::OpenDigest(..)
+            | Request::LaneNew(..)
+            | Request::LaneWrap(..) => By::Web,
             // 看過、計數不等磁碟：掉了只是「新的」亮底多亮一次、少算一次，不值得每打開一次面板都等。
             Request::Mark(m, _) => match **m {
                 MarkAct::Seen { .. } | MarkAct::CountPress { .. } => By::Program,
@@ -1316,6 +1350,8 @@ impl Request {
             | Request::Grant(..)
             | Request::Settle(..)
             | Request::OpenDigest(..)
+            | Request::LaneNew(..)
+            | Request::LaneWrap(..)
             | Request::TakeBack(..)
             | Request::Block(..)
             | Request::Leftover(..)

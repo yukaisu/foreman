@@ -5,6 +5,7 @@ import { nextDue, sysLines } from './text.js';
 import { detailOf, footOf, lanesOf, modelOf } from './work-data.js';
 import { placeThumb, renderBoard, renderDrawer, renderEnded, renderFoot, renderNone, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
+import { renderNew } from './work-new.js';
 
 const TZ = 'Asia/Taipei';
 // 跟原本的首頁同一組數字：30 秒換一次「已等多久」，2 分鐘補拿一次整包（有些變化沒有寫入、不會通知）。
@@ -38,6 +39,7 @@ const env = {
     },
     close: () => { moved = true; const id = env.openId; env.openId = null; draw(); find(`job:${id}`)?.focus({ preventScroll: true }); },
     wide: () => { moved = true; env.wide = !env.wide; draw(); },
+    moved: () => { moved = true; },
     fold: (key) => { if (!env.folds.delete(key)) env.folds.add(key); draw(); },
     project: (name) => { env.pick = { project: name, lanes: new Set(), need: false }; draw(); },
     lane: (id) => { env.pick.need = false; if (!env.pick.lanes.delete(id)) env.pick.lanes.add(id); draw(); },
@@ -66,6 +68,7 @@ function draw({ enter = false, auto = false } = {}) {
   const wrap = wrapOf(s);
   const foot = footOf(view, wrap ? wrap.count - wrap.jobs.size : 0, TZ);
   const model = s ? modelOf(s, { now: view.now, tz: TZ }) : null;
+  renderNew(view, model, env);
   // 篩選的對象已經不在（那個專案、那個統籌全結束了，或子專案那排已經沒有那個名稱）：回到看得到東西的樣子，不停在空的一頁。
   if (model && env.pick.project !== null && !model.projects.some((p) => p.name === env.pick.project)) env.pick = { ...env.pick, project: null, lanes: new Set() };
   if (model && env.pick.lanes.size) {

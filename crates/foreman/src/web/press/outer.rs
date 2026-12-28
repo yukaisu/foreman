@@ -1,5 +1,6 @@
 //! 沒有所屬工作的按鈕：改版報告的〔判錯了，退回〕（B61）、〔照這樣換〕（B62）、拿不準時的做法（B67），
 //! 系統通知的〔看完了〕（B27 `notice_seen`）、「收尾」裡劃掉的剩事的〔拿回來〕（B81），
+//! 新面板的〔新增工作〕（B92 `job_new`，內容放在 `input`，規則在 `store/lane.rs`），
 //! 與每日整理的反應、看過、〔變成工作〕（B49、B54；是哪一則放在 `input`）。
 //! 格式說明「按鈕放在哪」：這幾顆送出時 `job`、`version` 是 null，改版報告那三顆的「哪一份、第幾版」放在
 //! `check {revision, version}`，通知放在 `check {report}`，剩事放在 `check {leftover}`。
@@ -23,7 +24,8 @@ use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, By, JobId, KeepAct, Millis, OpenDigest, PickAct, StoreError, TakeBackAct, Words,
+    Act, Actor, By, JobId, KeepAct, LaneNew, Millis, OpenDigest, PickAct, StoreError, TakeBackAct,
+    Words,
 };
 use crate::web::data::{self, RevisionNow};
 use crate::worker::gate::Gate;
@@ -88,6 +90,12 @@ pub const OUTER_ROWS: &[Outer] = &[
         action: "digest_to_job",
         check_fields: &[],
         input: &["item"],
+    },
+    Outer {
+        button: "B92",
+        action: "job_new",
+        check_fields: &[],
+        input: &["title", "purpose", "project", "type", "parent", "start"],
     },
 ];
 
@@ -219,6 +227,29 @@ pub fn press(
         };
         h.notice_seen(report).map_err(|e| reply::of_store(&e))?;
         return Ok((reply::ok(Value::Null), None));
+    }
+    if row.action == "job_new" {
+        let input = &all["input"];
+        let text = |k: &str| input[k].as_str().unwrap_or_default().to_string();
+        let (parent, start) = (&input["parent"], input["start"].as_bool());
+        let (true, Some(start)) = (parent.is_null() || parent.is_i64(), start) else {
+            return Err(reply::refused(
+                "failed",
+                "送出的內容沒寫要不要馬上開始，或子專案寫的不是編號",
+            ));
+        };
+        let act = LaneNew {
+            title: text("title"),
+            purpose: text("purpose"),
+            project: text("project"),
+            work_type: text("type"),
+            parent: parent.as_i64(),
+            start,
+        };
+        let reader = Reader::open(db).map_err(reply::server)?;
+        let o = h.open_lane_job(act).map_err(|e| reply::of_store(&e))?;
+        // 回開好的那件，畫面靠它打開說明。
+        return super::back(&reader, o.job, o.version, now, gate).map(|(reply, _)| (reply, None));
     }
     if row.action == "leftover_take_back" {
         let Some(item) = check["leftover"].as_i64() else {
