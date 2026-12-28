@@ -949,6 +949,23 @@ fn the_leftover_moves_to_the_one_opened_again() {
     }
 }
 
+/// 以前另開時不改指，舊資料裡剩事還指著放棄的那件：從另開的那件再開，一樣改指到新的。
+#[test]
+fn a_leftover_left_on_the_dropped_one_moves_too() {
+    let mut t = t("reopen-copy-old");
+    let (_, job, item) = begun_fix(&mut t);
+    give_up_by_command(&t, job);
+    let copy = done(&t, job).job;
+    let conn = Connection::open(&t.db).unwrap();
+    let sql = "UPDATE leftovers SET became_job = ?1 WHERE id = ?2";
+    assert_eq!(conn.execute(sql, [job, item]).unwrap(), 1);
+    move_to(&t.h, copy, Move::Start, Actor::Program).unwrap();
+    give_up(&t, copy);
+    let again = done(&t, copy).job;
+    assert_ne!(again, copy);
+    assert_eq!(left_at(&t, item).1, Some(again));
+}
+
 /// 好幾件剩事都交給它的一次全部改指，誰收的照各自原本的；來源因此沒有剩的就結束。做完的重新開啟，剩事不動。
 #[test]
 fn every_leftover_it_was_doing_moves_and_keeps_who_settled_it() {

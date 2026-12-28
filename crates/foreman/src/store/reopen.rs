@@ -387,7 +387,8 @@ fn came_from_items(
     };
     let line = opened_from(tx, job)?;
     // 前面那件做完了、重新開啟才有這件：那件事算那件做過的，跟重新開啟做完的一樣不動它。
-    if !gave_up && became.is_some_and(|id| id != job && line.contains(&id)) {
+    // 前面那件是放棄的不算（`gave_up`）：以前另開時不改指，舊資料裡剩事還指著它，這次要改指過來。
+    if !gave_up && became.is_some_and(|id| line.contains(&id)) {
         return Ok(items);
     }
     // 跟著這件一起記成不用做的，原因是同一句（`web/press` 的 `settle_dropped`）；跟著從它另開的那件的也算。
