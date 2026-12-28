@@ -414,6 +414,8 @@ fn each_answer_lands_where_it_should() {
         1,
         &["小事清單第 2 件已經交給你處理（工作 2 交給使用者了）：乙"],
     );
+    let no = t.no_take_back(1, 1);
+    assert!(no.ends_with("；在那件工作處理就好"), "{no}");
 
     let mut t = batch("list-both");
     t.begin(2);
@@ -554,6 +556,7 @@ fn what_is_on_the_list_cannot_be_taken_back() {
     let no = t.no_take_back(1, 1);
     let want = "第 2 件已經清掉了（工作 2 做完了），不用拿回來";
     assert!(no.contains(want), "{no}");
+    assert!(no.ends_with("；還要做就另開一件"), "{no}");
 }
 
 /// 說明逐件寫號、內容與哪幾件工作碰到；`foreman small list` 照專案印。

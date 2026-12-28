@@ -669,6 +669,13 @@ fn a_fix_round_keeps_only_what_the_batch_owes() {
     form.fill_from(read(&[Some(5), None]), &batch);
     let left = form.leftovers.unwrap();
     assert_eq!((left.len(), left[0].same_as), (1, None));
+    // 上一輪同一號兩邊都寫、這一輪只交別的：沒做成的那件留著，不會變成做完。
+    let mut first = read(&[Some(5)]);
+    first.chores_done = vec![5];
+    let mut form = read(&[None]);
+    form.fill_from(first, &batch);
+    let left = form.leftovers.unwrap();
+    assert_eq!((left.len(), left[1].same_as), (2, Some(5)));
 }
 
 /// 抄錯與改檔清單合在同一輪補正：每一列是（第一輪、補正那一輪、預期結果的種類、原因要有的字）。
