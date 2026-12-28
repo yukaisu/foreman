@@ -341,6 +341,7 @@ fn ask(text: &str) -> SaidQuestion {
         text: key.to_string(),
         outcome: "照做".to_string(),
         recommended: key == "a",
+        goes: None,
     };
     SaidQuestion {
         text: text.to_string(),
