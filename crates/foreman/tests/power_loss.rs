@@ -387,6 +387,9 @@ impl Store for Sneaky {
     ) -> Result<foreman::store::QuestionDone, StoreError> {
         self.h.question(w)
     }
+    fn wait(&self, w: foreman::store::WaitWrite) -> Result<foreman::store::WaitDone, StoreError> {
+        self.h.wait(w)
+    }
     fn leftover(
         &self,
         w: foreman::store::LeftoverWrite,

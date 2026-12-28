@@ -522,6 +522,10 @@ fn every_error() -> Vec<StoreError> {
             what: RearrangeWhat::Wait,
             why: "不能等自己".to_string(),
         },
+        StoreError::WaitRefused {
+            job: 21,
+            why: "那一天已經到了，不用等".to_string(),
+        },
         StoreError::LookRefused {
             job: 21,
             why: "它沒有標".to_string(),
@@ -551,7 +555,7 @@ fn every_error() -> Vec<StoreError> {
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 48];
+    let mut seen = [false; 49];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -606,6 +610,7 @@ fn every_error() -> Vec<StoreError> {
             StoreError::BadUnder { .. } => 45,
             StoreError::RearrangeRefused { .. } => 46,
             StoreError::LookRefused { .. } => 47,
+            StoreError::WaitRefused { .. } => 48,
         };
         seen[i] = true;
     }
@@ -860,6 +865,7 @@ const SAMPLES: &str = r#"
 {"err":{"rearrange_refused":{"job":21,"what":"detach","why":"它已經結束了"}}}
 {"err":{"rearrange_refused":{"job":21,"what":"attach","why":"沒有工作 30"}}}
 {"err":{"rearrange_refused":{"job":22,"what":"wait","why":"不能等自己"}}}
+{"err":{"wait_refused":{"job":21,"why":"那一天已經到了，不用等"}}}
 {"err":{"look_refused":{"job":21,"why":"它沒有標"}}}
 {"err":{"missing":"/srv/f/foremna.db"}}
 {"err":{"report_refused":{"report":5,"why":"這則已經看過了"}}}
@@ -890,8 +896,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 36 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 36, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 37 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 37, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

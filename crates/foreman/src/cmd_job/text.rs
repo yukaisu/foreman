@@ -318,7 +318,7 @@ pub fn why_text(w: &Why) -> String {
         Why::Broken { reason } => format!("沒做完：{reason}"),
         Why::MissingFact { fact } => format!("缺資料 {fact}"),
         Why::ChildCancelled { count } => format!("{count} 件子工作被取消"),
-        Why::AfterCancelled { count } => format!("要等的工作有 {count} 件被取消"),
+        Why::AfterCancelled { count, .. } => format!("要等的工作有 {count} 件被取消"),
     }
 }
 
@@ -557,6 +557,31 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             let who = if *by_ai { "統籌工作的 AI " } else { "" };
             format!("{who}改了先後，{}：{why}", order_change(added, removed))
         }
+        Note::WaitSet {
+            on,
+            what,
+            until,
+            job,
+            picked,
+        } => {
+            let what = what.as_deref().unwrap_or_default();
+            let on = match (on.as_str(), until, job) {
+                (_, Some(at), _) => format!("等到 {}", crate::taipei::day(*at)),
+                (_, _, Some(job)) => format!("等工作 {job} 做完"),
+                ("notice", ..) => format!("等你通知：{what}"),
+                _ => format!("等外部：{what}"),
+            };
+            match picked {
+                Some(p) => format!("照你選的「{p}」先放著，{on}"),
+                None => format!("先放著，{on}"),
+            }
+        }
+        Note::WaitOver { why, job } => match (why.as_str(), job) {
+            ("cancelled", Some(job)) => format!("在等的工作 {job} 被放棄了，停下等你"),
+            ("met", Some(job)) => format!("在等的工作 {job} 做完了"),
+            ("met", None) => "等到那一天了".into(),
+            _ => "不再等待".into(),
+        },
         Note::ChildWaitsChanged {
             job,
             title,

@@ -264,7 +264,10 @@ fn getting_a_stuck_job_moving_is_a_rescue() {
             fact: "ui".to_string(),
         },
         Why::ChildCancelled { count: 1 },
-        Why::AfterCancelled { count: 1 },
+        Why::AfterCancelled {
+            count: 1,
+            was: None,
+        },
     ];
     for why in whys {
         let c = counted(&[
@@ -298,11 +301,23 @@ fn changing_what_it_waits_for_is_a_rescue_only_when_it_was_stuck() {
         why: "改等 23".to_string(),
         by_ai: false,
     };
-    let held = stopped(0, Why::AfterCancelled { count: 1 });
+    let held = stopped(
+        0,
+        Why::AfterCancelled {
+            count: 1,
+            was: None,
+        },
+    );
     let c = counted(&[("program", vec![held]), ("cli", vec![waits()])]);
     assert_eq!((presses(&c), rescued(&c)), ((0, 0, 1), (0, 1)));
     // 已經回去排隊，再改不算。
-    let held = stopped(0, Why::AfterCancelled { count: 1 });
+    let held = stopped(
+        0,
+        Why::AfterCancelled {
+            count: 1,
+            was: None,
+        },
+    );
     let c = counted(&[
         ("program", vec![held]),
         ("cli", vec![waits()]),
@@ -312,7 +327,13 @@ fn changing_what_it_waits_for_is_a_rescue_only_when_it_was_stuck() {
     let c = counted(&[("cli", vec![waits()]), ("cli", vec![on_lead])]);
     assert_eq!((presses(&c), rescued(&c)), ((0, 0, 0), (0, 0)));
     // 統籌工作的 AI 改的由程式寫：停下的那件排回去了，也不算誰按了一次。
-    let held = stopped(0, Why::AfterCancelled { count: 1 });
+    let held = stopped(
+        0,
+        Why::AfterCancelled {
+            count: 1,
+            was: None,
+        },
+    );
     let c = counted(&[("program", vec![held]), ("program", vec![waits()])]);
     assert_eq!((presses(&c), rescued(&c)), ((0, 0, 0), (0, 0)));
 }

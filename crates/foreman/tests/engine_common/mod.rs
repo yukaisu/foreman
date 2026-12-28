@@ -355,6 +355,9 @@ pub enum Point {
     AfterDue,
     /// 挑好一件剩下的事要開成工作、還沒送：`Store::leftover` 被叫、還沒寫之前。
     BeforeLeftover,
+    /// 放著等的條件到了、寫進去之前與之後。
+    BeforeWait,
+    AfterWait,
     /// 開成工作寫進去了，巡查還沒收到結果：`Store::leftover` 寫進去之後。
     AfterLeftover,
 }
@@ -488,6 +491,17 @@ impl Store for DyingStore {
             return Err(died());
         }
         Ok(r)
+    }
+    fn wait(&self, w: foreman::store::WaitWrite) -> Result<foreman::store::WaitDone, StoreError> {
+        let dead = self.crash.borrow().dead;
+        if dead || self.crash.borrow_mut().pass(Point::BeforeWait) {
+            return Err(died());
+        }
+        let r = self.inner.wait(w);
+        if self.crash.borrow_mut().pass(Point::AfterWait) {
+            return Err(died());
+        }
+        r
     }
     fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
         let dead = self.crash.borrow().dead;

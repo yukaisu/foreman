@@ -486,7 +486,10 @@ fn waiting_after_cancelled_has_not_entered_any_step() {
     let waiting = Status::WaitingYou {
         step: 0,
         run: run_of(&job),
-        why: Why::AfterCancelled { count: 1 },
+        why: Why::AfterCancelled {
+            count: 1,
+            was: None,
+        },
     };
     assert_eq!(job.status, waiting);
     let p = plan(&job, &old, &new, &How::MoveOn).unwrap();

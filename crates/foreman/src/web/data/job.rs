@@ -602,7 +602,7 @@ fn waits_for(r: &Readable, heads: &BTreeMap<JobId, Head>, now: Millis) -> Value 
         r.row.job.status,
         Status::Pending
             | Status::WaitingYou {
-                why: Why::AfterCancelled { .. },
+                why: Why::AfterCancelled { was: None, .. },
                 ..
             }
     );

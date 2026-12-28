@@ -1742,7 +1742,13 @@ fn s_after_cancelled() {
     // 要等的被取消：停在第 0 格等你、發新編號、還沒進過任何一格；不叫停任何東西。
     let mut w = W::of(&format!("{}{}", ai("a"), ai("b")));
     w.ok(Event::AfterCancelled { count: 2 });
-    assert_eq!(w.why(), &Why::AfterCancelled { count: 2 });
+    assert_eq!(
+        w.why(),
+        &Why::AfterCancelled {
+            count: 2,
+            was: None
+        }
+    );
     assert_eq!(w.at(), "a");
     assert_eq!(w.run(), 1);
     assert!(w.effects.is_empty(), "還沒開始，沒有東西要叫停");

@@ -278,7 +278,10 @@ fn t5_after_cancelled_stops_and_approve_starts_now() {
         Status::WaitingYou {
             step: 0,
             run,
-            why: Why::AfterCancelled { count: 1 }
+            why: Why::AfterCancelled {
+                count: 1,
+                was: None
+            }
         }
     );
     // 核准：就算 b 還沒做完、時間還沒到，也從第 0 格開始走。

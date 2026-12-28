@@ -18,7 +18,7 @@
 use foreman_core::criteria::{Criteria, Locked};
 use foreman_core::decide::{
     ChildSpec, EditorPick, Effect, Feedback, Job, Note, ResolvedIn, Skip, Status, Wake, WakeSeen,
-    WakeWhy, Why,
+    WakeWhy, Was, Why,
 };
 use foreman_core::place::Place;
 use foreman_core::table::Value;
@@ -95,8 +95,25 @@ fn cases() -> Vec<(Status, &'static str)> {
             r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"child_cancelled","count":2}}"#,
         ),
         (
-            wait(Why::AfterCancelled { count: 1 }),
+            wait(Why::AfterCancelled {
+                count: 1,
+                was: None,
+            }),
             r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"after_cancelled","count":1}}"#,
+        ),
+        (
+            wait(Why::AfterCancelled {
+                count: 1,
+                was: Some(Was::Halted),
+            }),
+            r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"after_cancelled","count":1,"was":"halted"}}"#,
+        ),
+        (
+            wait(Why::AfterCancelled {
+                count: 1,
+                was: Some(Was::Ready),
+            }),
+            r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"after_cancelled","count":1,"was":"ready"}}"#,
         ),
         (
             Status::WaitingChildren {
@@ -775,6 +792,33 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"child_waits_changed","job":22,"title":"換圖示","added":[23],"removed":[],"why":"改等 23"}"#,
         ),
         (
+            Note::WaitSet {
+                on: "outside".into(),
+                what: Some("設備到貨".into()),
+                until: None,
+                job: None,
+                picked: Some("延後".into()),
+            },
+            r#"{"kind":"wait_set","on":"outside","what":"設備到貨","picked":"延後"}"#,
+        ),
+        (
+            Note::WaitSet {
+                on: "job".into(),
+                what: None,
+                until: None,
+                job: Some(31),
+                picked: None,
+            },
+            r#"{"kind":"wait_set","on":"job","job":31}"#,
+        ),
+        (
+            Note::WaitOver {
+                why: "cancelled".into(),
+                job: Some(31),
+            },
+            r#"{"kind":"wait_over","why":"cancelled","job":31}"#,
+        ),
+        (
             Note::TableSwitched {
                 from: "aa".into(),
                 to: "bb".into(),
@@ -1056,6 +1100,8 @@ fn note_index(note: &Note) -> usize {
         Note::AddRefused { .. } => 51,
         Note::Attached { .. } => 52,
         Note::ChildAttached { .. } => 53,
+        Note::WaitSet { .. } => 54,
+        Note::WaitOver { .. } => 55,
     }
 }
 

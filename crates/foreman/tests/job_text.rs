@@ -63,6 +63,8 @@ fn note_kind(n: &Note) -> &'static str {
         Note::ChildDetached { .. } => "child_detached",
         Note::WaitsChanged { .. } => "waits_changed",
         Note::ChildWaitsChanged { .. } => "child_waits_changed",
+        Note::WaitSet { .. } => "wait_set",
+        Note::WaitOver { .. } => "wait_over",
         Note::ChildPlanPassed { .. } => "child_plan_passed",
         Note::TableSwitched { .. } => "table_switched",
         Note::CriteriaGiven { .. } => "criteria_given",
@@ -671,7 +673,13 @@ fn every_status_why_skip_and_place_reads_as_chinese() {
         ),
         (Why::MissingFact { fact: "m".into() }, "缺資料 m"),
         (Why::ChildCancelled { count: 2 }, "2 件子工作被取消"),
-        (Why::AfterCancelled { count: 1 }, "要等的工作有 1 件被取消"),
+        (
+            Why::AfterCancelled {
+                count: 1,
+                was: None,
+            },
+            "要等的工作有 1 件被取消",
+        ),
     ];
     covers(&whys, why_kind, 7);
     for (w, want) in &whys {

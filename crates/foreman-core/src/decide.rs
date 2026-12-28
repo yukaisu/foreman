@@ -30,6 +30,7 @@
 //! - 要等的工作被取消（`AfterCancelled`）停在第 0 格等你，這時還沒進過任何一格；核准＝現在就從第 0 格開始，
 //!   其餘還在等的、最早時間沒到的一併不等（不走 `after`，不會跳過第 0 格）。這裡不知道要等誰：
 //!   能不能送由資料檔那層照 `start::gate` 判。
+//!   做到一半放著等別件、那件被取消時也停在這裡（`was` 記停下前的樣子），停在原本那一格；核准從那一格接，前面做好的不重做。
 //! - 完成條件（`Job.criteria`）：交條件的格子過了只記成草稿；鎖的關卡核准或被條件跳過時，還沒鎖就拿草稿鎖成第 1 版。
 //!   已經鎖了、計畫重寫後又走回那一關：草稿跟鎖住的不同（`replaces_locked`）一定停下等人核准，核准才換成下一版；
 //!   一樣就清掉草稿、照平常走。程式與 AI 不能替人換掉核准過的條件，風險低會跳過的關卡也不例外。
@@ -258,11 +259,27 @@ pub enum Why {
     MissingFact { fact: String },
     /// 有子工作被取消。能做：核准。
     ChildCancelled { count: u32 },
-    /// 開始前要等的工作有 `count` 件被取消，還沒開始（停在第 0 格）。能做：核准（＝現在開始）。
-    AfterCancelled { count: u32 },
+    /// 要等的工作有 `count` 件被取消。能做：核准（＝現在就做）。`was` 是空的：還沒開始，停在第 0 格；
+    /// 有值：做到一半放著等別件的，停在原本那一格，從哪一格接看 `WaitingYou.step`（換版會跟著對）。
+    /// 舊資料沒有 `was`；空的時候不寫出來。
+    AfterCancelled {
+        count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        was: Option<Was>,
+    },
     /// 停在收尾關卡（`ask = "wrap_up"`）：程式已合併，等剩下的事都處理完。能做：核准；還有沒處理的由資料檔那層擋。
     /// 不寫成 `Gate`：資料檔要不讀表就查得出「停在收尾」（放行等它的工作），而且它不算等你。
     WrapUp,
+}
+
+/// 做到一半的工作停下之前是哪一種（`Why::AfterCancelled`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Was {
+    /// 那一格做到一半被停掉：核准重做那一格。
+    Halted,
+    /// 前一格做完、該走下一格：核准接著那一格。
+    Ready,
 }
 
 /// 一件子工作：走哪份表、一句標題、開工作時給的資料。表名與資料對不對這裡不驗（這裡只有自己這份表）。
@@ -597,6 +614,26 @@ pub enum Note {
         /// 同上。
         #[serde(default, skip_serializing_if = "is_false")]
         by_ai: bool,
+    },
+    /// 放著等。`on` 是 `outside`、`notice`、`date`、`job`（資料檔 `waits.kind` 的字）；`what` 是等誰、等到什麼時候的字，
+    /// `until` 是等到那天的時間，`job` 是等的那件；`picked` 有值是選了帶去向的選項，那個選項的字。資料檔那層記的，`decide` 不發。
+    WaitSet {
+        on: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        what: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picked: Option<String>,
+    },
+    /// 不再等。`why` 是 `you`（使用者按的）、`met`（條件到了）、`cancelled`（等的那件 `job` 被放棄）。
+    /// 編輯器裡的 AI、統籌工作的 AI 之後改先後時要查 `cancelled`（`store/rearrange.rs`）。資料檔那層記的，`decide` 不發。
+    WaitOver {
+        why: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<i64>,
     },
     /// 換了步驟表的版本。`from`、`to` 是兩份凍結內容的指紋；`how` 是 `move_on`、`move_back`、`undo`
     /// （資料檔 `job_switches.how` 那三個字）；`step` 是退回到的格子（新版的序號），其他是 `None`。
@@ -969,7 +1006,7 @@ pub fn not_started(job: &Job) -> Option<Job> {
     match job.status {
         Status::Pending => Some(job.clone()),
         Status::WaitingYou {
-            why: Why::AfterCancelled { .. },
+            why: Why::AfterCancelled { was: None, .. },
             ..
         } => Some(Job {
             status: Status::Pending,
@@ -1095,9 +1132,28 @@ impl<'a> Walk<'a> {
                 self.notes.push(Note::Started);
                 self.job.status = S::Ready { step: 0 };
             }
-            (S::Pending, Event::AfterCancelled { count }) if *count > 0 => {
-                self.stop(0, Why::AfterCancelled { count: *count })?
-            }
+            (S::Pending, Event::AfterCancelled { count }) if *count > 0 => self.stop(
+                0,
+                Why::AfterCancelled {
+                    count: *count,
+                    was: None,
+                },
+            )?,
+            // 做到一半放著等別件，那件被取消：停在原本那一格。
+            (S::Halted { step }, Event::AfterCancelled { count }) if *count > 0 => self.stop(
+                step,
+                Why::AfterCancelled {
+                    count: *count,
+                    was: Some(Was::Halted),
+                },
+            )?,
+            (S::Ready { step }, Event::AfterCancelled { count }) if *count > 0 => self.stop(
+                step,
+                Why::AfterCancelled {
+                    count: *count,
+                    was: Some(Was::Ready),
+                },
+            )?,
             (S::Ready { step }, Event::Next) => self.next(step)?,
             (
                 S::Running { step, run },
@@ -1220,17 +1276,21 @@ impl<'a> Walk<'a> {
                 self.lock(step, true)?;
                 self.after(step);
             }
-            // 核准＝現在就從第 0 格開始，不走 `after`（第 0 格還沒做過）。
+            // 核准＝現在就從停的那一格開始（還沒開始的是第 0 格），不走 `after`：那一格還沒做完。
             (
                 S::WaitingYou {
-                    why: Why::AfterCancelled { .. },
+                    step,
+                    why: Why::AfterCancelled { was, .. },
                     ..
                 },
                 Event::Approve { .. },
             ) => {
-                self.notes.push(Note::Approved { step: 0 });
+                self.notes.push(Note::Approved { step });
                 self.notes.push(Note::Started);
-                self.job.status = S::Ready { step: 0 };
+                match was {
+                    Some(Was::Halted) => self.rerun(step)?,
+                    Some(Was::Ready) | None => self.job.status = S::Ready { step },
+                }
             }
             (
                 S::WaitingYou {

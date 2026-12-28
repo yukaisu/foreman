@@ -390,6 +390,8 @@ mod store_stage_four;
 mod store_start;
 #[path = "../store_through.rs"]
 mod store_through;
+#[path = "../store_waits.rs"]
+mod store_waits;
 #[path = "../store_web_marks.rs"]
 mod store_web_marks;
 #[path = "../store_words.rs"]

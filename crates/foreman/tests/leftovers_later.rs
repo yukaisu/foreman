@@ -128,7 +128,10 @@ impl T {
 
     /// 被要等的那件取消而停下。
     fn stuck_after(&self, job: JobId) -> bool {
-        let why = Why::AfterCancelled { count: 1 };
+        let why = Why::AfterCancelled {
+            count: 1,
+            was: None,
+        };
         matches!(self.status(job), Status::WaitingYou { why: w, .. } if w == why)
     }
 
