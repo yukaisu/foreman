@@ -69,6 +69,7 @@ import { LOCAL_ONLY, pressable } from '../web/js/rules.js';
 import { CONFIRM_GAP_MS, NEXT_QUESTION_MS, TWICE } from '../web/js/act.js';
 import { stoppedBecause } from '../web/js/text.js';
 import { NEEDS_PANEL } from '../web/js/views.js';
+import { openedJob } from './job-id.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // 寬度：已點頭的示意圖量的就是桌機 1000、手機 500（版面在 640 換排法），兩邊各開一次。
@@ -7231,7 +7232,7 @@ async function walkFlow(browser, f, out, look) {
   }
   const run = promisify(execFile);
   const { stdout } = await run(f.exe, ['job', 'new', join(dir, 'table.toml'), '--project', 'shop', '--title', '購物車改排法', '--now', '--given', 'risk=high', '--db', f.db]);
-  const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
+  const id = openedJob(stdout, f.db);
   if (!Number.isInteger(id)) return [`走流程：開工作沒印出編號：${stdout}`];
   const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${f.url}index.html`);
   try {
@@ -7412,7 +7413,7 @@ async function walkUpgrade(browser, f, look) {
     const ids = [];
     for (const title of ['拿不準的那件', '退回的那件', '照換的那件']) {
       const { stdout } = await run(f.exe, ['job', 'new', join(dir, 'table-1.toml'), '--project', 'shop', '--title', title, '--now', '--db', f.db]);
-      const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
+      const id = openedJob(stdout, f.db);
       if (!Number.isInteger(id)) return [`改版：開工作沒印出編號：${stdout}`];
       ids.push(id);
     }
@@ -7609,7 +7610,7 @@ async function walkMore(browser, f, look) {
     await writeFile(join(dir, 'broken.json'), '{ 不是 JSON');
     await writeFile(join(dir, 'table.toml'), BACK_TABLE);
     const { stdout } = await run(f.exe, ['job', 'new', join(dir, 'table.toml'), '--project', 'shop', '--title', '書單匯出加上排序', '--now', '--db', f.db]);
-    const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
+    const id = openedJob(stdout, f.db);
     const r = `#board [data-job="${id}"]`;
     const stopped = await page.waitForFunction((s) => document.querySelector(`${s} .l1 .hd`)?.textContent.startsWith('停下了：'), r, { timeout: 30_000 }).then(() => true, () => false);
     if (!stopped) return [...bad, `再走一段：等不到 ${id} 停下、列上寫「停下了：」`];
@@ -7705,7 +7706,7 @@ async function walkDrop(browser, f, look) {
       const tell = (s) => bad.push(`放棄再拿回來（${n}）：${s}`);
       const left = whats.map((what) => ({ what, why: '看不清楚', kind: 'you', kind_why: '要你選', advice: '改掉' }));
       await writeFile(join(dir, 'prompts', 'handoff.md'), `交剩下的事。\nfake: form ${JSON.stringify({ leftovers: left })}\n`);
-      const no = (s) => Number(/工作 (\d+)/.exec(s)?.[1]);
+      const no = (s) => openedJob(s, f.db);
       const source = no(await cli('job', 'new', join(dir, 'table.toml'), '--project', project, '--title', `大改版${n}`, '--now'));
       const row = `#wrap [data-block] li:has-text("${whats[0]}")`;
       if (!(await appear(page, row, 30_000))) { tell('等不到剩下的事'); continue; }
@@ -7778,7 +7779,7 @@ async function walkWrap(browser, f, look) {
     await writeFile(join(dir, 'prompts', 'handoff.md'), `交剩下的事。\nfake: form ${JSON.stringify({ leftovers: [left] })}\n`);
     await writeFile(join(dir, 'table.toml'), WRAP_TABLE);
     const { stdout } = await run(f.exe, ['job', 'new', join(dir, 'table.toml'), '--project', 'shop', '--title', '地圖能放大', '--now', '--db', f.db]);
-    const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
+    const id = openedJob(stdout, f.db);
     for (const [btn, what, wants] of [
       ['[data-block] button[data-button="B79"]', '〔帶我討論〕', [left.what, left.advice, '現在：要他決定']],
       [`[data-done="${id}"] button[data-button="B80"]`, '〔討論結果〕', ['地圖能放大', '交接全文']],
@@ -7811,7 +7812,7 @@ async function walkAsk(browser, f, look) {
   const dir = join(dirname(f.db), 'ask');
   await cp(join(REPO, 'crates', 'foreman', 'tests', 'fixtures', 'web-ask'), dir, { recursive: true });
   const { stdout } = await run(f.exe, ['job', 'new', join(dir, 'table.toml'), '--project', 'shop', '--title', '待辦清單匯出', '--now', '--db', f.db]);
-  const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
+  const id = openedJob(stdout, f.db);
   if (!Number.isInteger(id)) return [`答題：開工作沒印出編號：${stdout}`];
   const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${f.url}index.html`);
   const job = () => page.evaluate(async (i) => (await (await fetch('api/home', { cache: 'no-store' })).json()).jobs.find((j) => j.id === i), id);
@@ -7923,7 +7924,7 @@ async function walkChat(browser, f, look) {
   const dir = join(dirname(f.db), 'chat');
   await cp(join(REPO, 'crates', 'foreman', 'tests', 'fixtures', 'web-chat'), dir, { recursive: true });
   const { stdout } = await run(f.exe, ['job', 'new', join(dir, 'table.toml'), '--project', 'shop', '--title', '匯出的日期改台北時間', '--now', '--db', f.db]);
-  const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
+  const id = openedJob(stdout, f.db);
   if (!Number.isInteger(id)) return [`對話：開工作沒印出編號：${stdout}`];
   const { DatabaseSync } = await import('node:sqlite');
   const chat = () => {
@@ -7992,7 +7993,7 @@ async function walkPause(browser, f, look) {
   const run = promisify(execFile);
   const table = join(dirname(f.db), 'chat', 'table.toml');
   const { stdout } = await run(f.exe, ['job', 'new', table, '--project', 'shop', '--title', '匯出的檔名加上日期', '--now', '--db', f.db]);
-  const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
+  const id = openedJob(stdout, f.db);
   const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${f.url}index.html`);
   const job = () => page.evaluate(async (i) => (await (await fetch('api/home', { cache: 'no-store' })).json()).jobs.find((j) => j.id === i), id);
   const until = async (what, ok) => {
@@ -8192,7 +8193,7 @@ async function walkStageFour(browser, exe, out) {
         await writeFile(p, `${(await readFile(p, 'utf8')).replace(/^fake: .*\n?/gm, '')}\nfake: result broken 交接寫到一半出錯\n`);
       }
       const { stdout } = await run(exe, ['job', 'new', table, '--project', `demo-${sub}`, '--title', `書單頁依出版年排（${sub}）`, '--purpose', '書單能照出版年看', '--given', `touches_ui=${ui}`, '--given', `risk=${risk}`, '--risk-why', '只改書單頁', ...(now ? ['--now'] : []), '--db', db]);
-      return Number(/工作 (\d+)/.exec(stdout)?.[1]);
+      return openedJob(stdout, db);
     };
     const { DatabaseSync } = await import('node:sqlite');
     const { createHash } = await import('node:crypto');

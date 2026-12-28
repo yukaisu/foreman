@@ -1540,7 +1540,7 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 
 不是每種新欄位都走改版檔：工作狀態（`jobs.state` 那一格 JSON）裡後來加的欄位（工人連續不見幾次、完成條件），舊資料沒有時讀成空的，不用改版檔。代價是退回舊版程式時，有這些欄位的工作舊程式讀不懂（它拒讀多出來的欄位），要退回照〈備份與還原〉的〈退回舊版〉做。
 
-整個 repo 只有 `crates/foreman/src/store/writer.rs` 會開可以寫的連線（兩條：寫入的那一條，和把寫入日誌搬回主檔的那一條，後者只搬已經寫好的、不改資料），寫入的指令只在它、`store/apply.rs`、`store/grant.rs`、`store/leftovers.rs`、`store/digest.rs`、`store/probe.rs` 與 `store/look.rs` 七個檔（後六個只收它開好的連線），其他地方都用只能讀的方式開；`store_single_writer` 這支測試守著。
+整個 repo 只有 `crates/foreman/src/store/writer.rs` 會開可以寫的連線（兩條：寫入的那一條，和把寫入日誌搬回主檔的那一條，後者只搬已經寫好的、不改資料），寫入的指令只在它、`store/apply.rs`、`store/grant.rs`、`store/leftovers.rs`、`store/digest.rs`、`store/probe.rs`、`store/look.rs` 與 `store/codes.rs`（給人看的編號）八個檔（後七個只收它開好的連線），其他地方都用只能讀的方式開；`store_single_writer` 這支測試守著。
 
 停電與等磁碟：寫進資料檔的東西，作業系統會先放在記憶體、晚一點才真的寫進磁碟；「等磁碟」是叫它現在就寫、寫完才回來，停電後還在的只有等過的。程式被砍時作業系統還在，交給它的照樣會寫進磁碟；停電或整台當機才會掉還沒等過的那段。所以控制程式不是每寫一筆都等（別的程式塞磁碟時，一次要等 0.1 秒以上，一輪要寫幾十筆就會拖到好幾秒），而是：
 
@@ -1622,6 +1622,15 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 第 46 版 `jobs` 多一欄 `work_type`（是哪一種工作），舊工作是空的、不補猜的；換到寫了類型的新步驟表時才補上，換回去不會清掉。升上來之後舊版程式開不了這個檔，要退就用升級前的備份，升級後開的工作與進度會不見。
 
 第 47 版加新面板要用的：`waits`（放著等什麼，一件最多一列，離開「暫停」就刪）、`switches`（「條件到了自己開始」「不管每天額度」兩個開關）、`account_pace`（最後一次讀到的 7 天用量），`jobs` 多一欄 `came_from`（從哪件重新開啟來的）。舊工作的這些都是空的，照舊走。升上來之後舊版程式開不了這個檔，要退就用升級前的備份，升級後開的工作與進度會不見。
+
+第 48 版加 `job_codes`：每件工作給人看的編號，一件一列、同字母同號碼只能一列。內部的數字（`jobs.id`）照舊當鍵，資料夾名、網址、系統紀錄都用它。
+
+**工作的編號**：`C` 改程式、`T` 討論、`M` 量測（含程式自己開的查專案、步驟表改版）、`P` 寫文件與統籌工作。給了就不變，改種類也不變；只有一種情況會換：從舊看板搬來、又整批退回去的，同一條再搬一次時，原號給新搬的那件。
+
+- 接著舊看板（`--board`）與它的 `archive/` 現在最大的號往下編。跟舊看板的 `wf` 拿同一把鎖（`.board.lock`），發完在那裡建一個同名的空資料夾佔號，`wf` 就會跳過。**這些空資料夾不要刪**：刪了 `wf` 可能發出同一號。誤刪了，重開控制程式會補建。
+- 只有開著的控制程式會編。沒開時用指令開的，編號先空著，印內部的數字；控制程式開起來就補上。
+- 舊看板讀不到、或鎖剛好被占住：工作照開、編號空著，之後任何一次寫入再補。原因在系統紀錄裡那行 `工作編號先空著：…`。
+- 指令兩種都收：`foreman job show C1004`、`foreman job show 27`。
 
 既有的表也加了欄位。`jobs` 的 `purpose`（目標）、`about`（說明）、`risk_why`（風險的理由）由 `job new` 寫；`questions` 的選項、背景、再討論、是人選的還是照預設到期由 AI 問題、你答題時寫（見〈AI 問你一題〉）；`jobs` 的 `know` 與 `depth`（你現在懂多少、要懂到多深）由首頁「還沒決定」那排的按鈕、或 `job new --now` 的 `--know`、`--depth` 寫，只有 `depth` 是 `deep` 會影響流程（審程式時多寫一份講解）；其餘還沒有程式寫：`runs.doing`（現在在做什麼）；`upgrades.skipped`（讀不回來被跳過的）與 `upgrade_items.kept_by_you`（你單獨留在舊版的）。文字種類、短句、提醒從哪來、額度算哪一段，這幾種字會再長，資料檔不擋，寫之前先問 `foreman-core` 的 `said.rs`。
 
@@ -1795,6 +1804,7 @@ RESTORE
 
    - `--gitleaks` 後面是 gitleaks，`--ai-path-prepend` 後面是「新版套件滿 7 天才准裝」那道擋的資料夾。
    - `--cswap` 後面是讀 7 天用量的程式：少了它服務照開，但在等日期、等另一件的工作條件到了也不會自己開始。
+   - `--board` 後面是舊看板的資料夾：工作編號（`C1004` 這種）接著它往下編。少了它服務照開，但工作先不編號、畫面印 `#27`。
    - `gh`、`claude`、node 要在 `PATH=` 那串的其中一個資料夾裡。
    - `deny_lists` 寫的檔也要在，少一個，AI 一支都不起。
    - `--db` 後面不是 `~/.local/share/foreman/foreman.db` 的，後面每一段的 `DB=` 都改成它。
@@ -3269,6 +3279,7 @@ cargo run -q --locked -p foreman -- run --ledger "$LEDGER" --tables examples/tab
 應該看到開場九行（第九行是沒給 `--cswap` 時的 `沒設定 cswap…`） `巡查開始：資料檔 /tmp/foreman-run-demo.db，每 1 秒一輪。…`、`AI 格子交給工人做（假 AI；要叫真的 Claude Code 加 --ai claude），每次執行的資料夾在 /tmp/foreman-run-demo.db-runs，AI 的資料夾在 /tmp/foreman-run-demo.db-work`、`GitHub：假的（PR 記在 /tmp/foreman-run-demo.db-github.json，專案的遠端要是本機資料夾）；要真的推上 GitHub 加 --github gh`、`指令通道：/tmp/foreman-run-demo.db.sock（控制程式開著時，job 的寫入指令從這裡送進來）`、`少了推上 GitHub 前查金鑰，…`（沒給 `--gitleaks` 才有）、`網頁：http://127.0.0.1:7341/`（見〈新首頁〉）、`通知：沒設定；要停下等你時送到 Google Chat，把收訊網址貼進 …`（見〈停下時送通知到 Google Chat〉）與 `沒設定備份放哪，…`（沒給 `--backups` 才有；這裡只是示範，後面三行都不用管），接著每秒一行 `第 1 輪：做了 1 筆`、`第 2 輪：做了 1 筆`、`第 3 輪：做了 1 筆`，之後沒事做的輪不印（電腦擠起來或閒下來時會多印一行）。按一次 Ctrl-C，做完那一輪就停，最後一行是 `停了：共巡 N 輪、做了 3 筆、跑了 N 秒；一輪最長 N 毫秒、平均 N 毫秒；最慢那輪：系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒。`，結束碼 0。哪一輪花了 1 秒以上會當場多印一行 `慢：第 N 輪花了 N 毫秒：處理待辦 N 毫秒、收工人結果 N 毫秒、其他 N 毫秒；系統指令 N 次 N 毫秒、寫資料檔 N 次 N 毫秒、留到下一輪的待辦 N 件`，平常不會出現；一輪處理要做的事最多花 0.3 秒，做不完的留到下一輪接著做。這時 `job show 1` 的第一行是 `工作 1「跑巡查」：本週，走完了（第 4 版）`，`cat "$LEDGER"` 是三行，每格一把鑰匙。
 
 - `--cswap <絕對路徑>`：每分鐘用這支讀一次現在登入的帳號 7 天用了幾 %。選填：沒給照開，但等到條件的工作不會自己開始，要你按〔不再等待〕，或在面板打開「不管每天額度」。
+- `--board <絕對路徑>`：舊看板的資料夾，工作編號接著它現在最大的號往下編（見「工作的編號」）。選填：資料檔在預設位置卻沒給時不編號、開場印一行提醒；資料檔在別處的（試跑、測試環境）從自己的 `C1` 編起，不碰任何資料夾。
 - `--ledger`：假的對外動作（`fake-external`）寫在哪個檔，就是上面說的流水帳。選填：只有步驟表用到 `fake-external` 才要給；沒給時走到那一格停下，原因寫 `沒給 --ledger：…用 --ledger <檔> 重開控制程式再按重試`，其他格照走。檔第一次記才建，放它的資料夾要先在。最後一行寫到一半（被砍、斷電）算那次沒寫，下次寫之前切掉；指到的檔最後一行看不出是流水帳寫的（例如打錯指到別的檔），每輪報錯、不動那個檔。
 - `--tables`：開子工作時去哪個資料夾找表。
 - `--github fake|gh`：推分支、開 PR、等 CI、合併那四格叫誰，預設 `fake`。`fake` 是假 GitHub：PR 記在資料檔旁邊的 `<資料檔名>-github.json`，推送推到專案登記的遠端，所以遠端要是本機資料夾（例如 `git init --bare` 開的一份）；遠端是網路上的網址時那四格停下，原因寫 `用的是假 GitHub，專案 x 的遠端卻在網路上（<網址>）：要真的推請用 --github gh 重開控制程式`，不會一半真推、一半假開 PR。`gh` 叫這台機器的 `gh`（要先 `gh auth login`），repo 從專案登記的遠端網址解出來（`https://github.com/<帳號>/<repo>` 或 `git@github.com:<帳號>/<repo>.git`）。四格怎麼做見〈巡查〉的動作表。
@@ -3337,6 +3348,7 @@ TABLES="$PWD/examples/tables"
 - `--backups <資料夾>`：跟 `run` 一樣，選填。之後要補或要換位置用 `foreman service add-backups`，不必重裝。
 - `--digest <資料夾>`：跟 `run` 一樣，選填。之後要補或要換位置用 `foreman service add-digest`，不必重裝。
 - `--cswap <絕對路徑>`：跟 `run` 一樣，選填：讀 7 天用量用的 cswap。沒給照裝，但等到條件的工作不會自己開始，裝的時候會印一行說。之後換版由 `scripts/stage.sh` 用 `foreman service add-cswap` 補進舊的服務檔。
+- `--board <絕對路徑>`：跟 `run` 一樣，選填：舊看板的資料夾。已經裝好的用 `foreman service add-board` 補，資料夾裡沒有 `.board.lock` 就不寫。
 - `--outputs <資料夾>`：給你看的產出放哪；不給放 `~/workspace/foreman-outputs/`（裝的當下展開成完整路徑寫進去，在 VSCode 好點開）。
 - `--name <名字>`：換服務名字，預設 `foreman`；只准英數字、`-`、`_`。不准 `foreman-` 開頭：工人的名字都是 `foreman-` 開頭，〈系統裡的工人〉教的收掉所有工人會連它一起收。下面的指令把 `foreman` 換成你給的名字。
 - `--ai claude`、`--ai-path-prepend <資料夾>`：服務叫真的 Claude Code（不給是測試用的假 AI）。兩個要一起給：`--ai-path-prepend` 放你「新版套件上傳滿 7 天才准裝」那道擋的資料夾，沒給的話裝之前就擋下（不然 AI 一格都不會起）。系統起的服務拿不到你終端機的 PATH，所以裝的當下把終端機那串 PATH（只留完整路徑、去掉重複）抄進服務檔；之後新裝的工具放在新的資料夾，要再跑一次 `service install`。這個資料檔還沒有驗過的 Claude Code 時不裝，印 `還沒有驗過的 Claude Code：先跑 <這支 foreman 的完整路徑> claude-check --candidate <claude 的路徑> --db <資料檔> --ai-path-prepend <資料夾>（約 3 分鐘），過了再裝`；PATH 找不到 `claude` 也擋下。裝好時多印一行 `AI：真的 Claude Code，驗過的 <版本>；PATH 照你現在的終端機（N 個資料夾）…`。
@@ -3648,6 +3660,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
    git rev-parse HEAD > ~/.local/share/foreman/installed-commit
    ~/.cargo/bin/foreman service add-gitleaks --name foreman --gitleaks "$(command -v gitleaks)"
    ~/.cargo/bin/foreman service add-cswap --name foreman --cswap "$(command -v cswap)"
+   ~/.cargo/bin/foreman service add-board --name foreman --board "$HOME/.claude/board"
    ~/.cargo/bin/foreman service add-backups --name foreman --backups /mnt/omo12t/ivan/foreman-backups
    ~/.cargo/bin/foreman service add-down-notice --name foreman
    systemctl --user restart foreman
@@ -3663,7 +3676,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    應該看到 `… 的啟動參數補上 --digest …，已重新載入；還沒重起，重起後生效`。它只在服務檔的啟動參數加這一項，補一次就一直在。沒跑也不會壞，那一項照舊寫「還沒接上」。要拿掉就照原本的參數重裝服務、不帶 `--digest`（見〈裝成常駐服務〉）。
 
-   `add-gitleaks`、`add-backups`、`add-digest`、`add-cswap`、`add-down-notice` 真的改到服務檔時（換備份位置、第一次補），當時在跑的工作會停一次，寫 `foreman.service` 變了：確認是這次換版改的，按〔重試〕。
+   `add-gitleaks`、`add-backups`、`add-digest`、`add-cswap`、`add-board`、`add-down-notice` 真的改到服務檔時（換備份位置、第一次補），當時在跑的工作會停一次，寫 `foreman.service` 變了：確認是這次換版改的，按〔重試〕。
 
 7. 看新版有沒有接回還在跑的工人：
 

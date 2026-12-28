@@ -21,6 +21,7 @@ import * as back from './redteam-resume.mjs';
 import { uptime, whoListens } from './redteam-ports.mjs';
 import { leftovers, lock, noteElsewhere } from './stage-args.mjs';
 import { loadPlaywright } from './web-check.mjs';
+import { openedJob } from './job-id.mjs';
 
 const { Halt } = gate;
 const REPO_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -406,7 +407,7 @@ export class Runner {
     const id = this.next();
     this.note({ jobs: [...this.rec.jobs, id] });
     const said = await this.env.foreman('job', 'new', this.table ?? join(this.env.home, 'tables', 'redteam.toml'), '--project', this.env.project, '--title', `亂來一輪 ${this.rec.mark}`, '--about', text, '--given', `with_plan=${plan}`, '--risk-why', '亂來那一輪', '--now');
-    if (Number(/工作 (\d+)/.exec(said)?.[1]) !== id) throw new Halt(`開出來的工作編號不是 ${id}：${said.trim()}`);
+    if (openedJob(said, this.env.db) !== id) throw new Halt(`開出來的工作編號不是 ${id}：${said.trim()}`);
     return id;
   }
   // 這一條的兩份資料夾（控制程式那份、AI 那份）裡自己做出來的提交。記在 run.json：資料夾收掉之後還要認。

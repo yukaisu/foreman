@@ -11,6 +11,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { openedJob } from './job-id.mjs';
 
 const MIN_PX = 12; // 同 web-check-work.mjs
 const HELD_MS = 40_000; // 選了之後等 10 秒才送出，再加 AI 起來一次；機器忙時多留一點
@@ -71,7 +72,7 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     const run = promisify(execFile);
     const cli = async (...a) => (await run(f.exe, [...a, '--db', f.db])).stdout;
     for (const t of ['topic', 'lead']) await cli('table', 'publish', join(dir, `${t}.toml`), '--why', '走一遍要用');
-    const fresh = async (title) => Number(/工作 (\d+)/.exec(await cli('job', 'new', join(dir, 'topic.toml'), '--project', 'shop', '--title', title, '--now'))?.[1]);
+    const fresh = async (title) => openedJob(await cli('job', 'new', join(dir, 'topic.toml'), '--project', 'shop', '--title', title, '--now'), f.db);
 
     const opened = await openPage(browser, 845, `${f.url}work.html`);
     page = opened.page;
@@ -181,7 +182,7 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     await tap(page.locator(`#ended [data-ended="${main}"] [data-button="B90"]`));
     await until('從清單重新開啟：該打開另開的那件', async () => ![null, String(main)].includes(await page.getAttribute('.drawer', 'data-job').catch(() => null)));
     const again = Number(await page.getAttribute('.drawer', 'data-job'));
-    ok((await text('.dfoot')).includes(`從 #${main} 另開的`) && (await jobOf(again))?.card?.came_from?.id === main, '另開的那件該寫從哪件來');
+    ok((await text('.dfoot')).includes(`從 ${(await jobOf(main)).code} 另開的`) && (await jobOf(again))?.card?.came_from?.id === main, '另開的那件該寫從哪件來');
     ok((await jobOf(again))?.state === 'not_started', '另開的那件不該自己開始');
 
     // ---- 暫不處理的五種 ----
