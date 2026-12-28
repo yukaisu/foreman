@@ -44,6 +44,7 @@ pub mod local_repo;
 pub mod notify;
 pub mod only_you;
 pub mod outbound;
+pub mod pace_watch;
 pub mod paused_work;
 pub mod read_file;
 pub mod run_limited;

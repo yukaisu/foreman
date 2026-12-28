@@ -112,6 +112,8 @@ mod engine_facts;
 mod engine_lead;
 #[path = "../engine_start.rs"]
 mod engine_start;
+#[path = "../engine_waits.rs"]
+mod engine_waits;
 #[path = "../every_test_file_is_listed.rs"]
 mod every_test_file_is_listed;
 #[path = "../exec_file_only.rs"]
@@ -250,6 +252,8 @@ mod outbound_scan;
 mod outbound_squash;
 #[path = "../own_systemd.rs"]
 mod own_systemd;
+#[path = "../pace_watch.rs"]
+mod pace_watch;
 #[path = "../paused_work.rs"]
 mod paused_work;
 #[path = "../power_loss.rs"]
@@ -366,6 +370,8 @@ mod store_look;
 mod store_migrations;
 #[path = "../store_open.rs"]
 mod store_open;
+#[path = "../store_pace.rs"]
+mod store_pace;
 #[path = "../store_place.rs"]
 mod store_place;
 #[path = "../store_press_check.rs"]

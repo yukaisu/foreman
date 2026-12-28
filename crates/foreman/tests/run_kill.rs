@@ -21,7 +21,7 @@ use foreman::cmd_table::read_under;
 use foreman::engine::outside::AppendLog;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
-use foreman::store::{By, JobId, NewJob, Opening, Read};
+use foreman::store::{By, JobId, NewJob, Opening, PaceWrite, Read};
 use foreman_core::decide::{Effect, Status, Why};
 use foreman_core::snapshot::{Snapshot, freeze};
 use std::collections::{BTreeMap, BTreeSet};
@@ -162,6 +162,8 @@ fn new_job(snapshot: &Snapshot, title: String, after: Vec<JobId>) -> NewJob {
 fn open_batch(p: &Place, batch: usize) {
     let writer = Writer::open(&p.db, foreman::cmd_job::clock()).unwrap();
     let h = writer.handle();
+    // 這裡驗的是砍不壞，不是額度：不管每天額度，等到條件的才會自己開始。
+    h.pace(PaceWrite::IgnorePace(true)).unwrap();
     let (line, gate, big) = (
         snapshot(p, LINE4),
         snapshot(p, GATE2),

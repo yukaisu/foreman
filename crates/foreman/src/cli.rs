@@ -134,7 +134,7 @@ pub const USAGE: &str = "用法：
   foreman run --tables <步驟表資料夾> [--ledger <流水帳>] [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
               [--github fake|gh] [--ai-path-prepend <資料夾>] [--claude-every <毫秒>] [--web-port <埠>] [--outputs <資料夾>]
               [--github-poll-ms <毫秒>] [--gitleaks <路徑>] [--backups <資料夾>] [--digest <資料夾>]
-              [--model-rules off]
+              [--cswap <路徑>] [--model-rules off]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
                                       --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI），
                                       只用在這台機器驗過的版本，一個都沒有時網頁照開、AI 先不起，在背景驗（約 3 分半），過了自己接著做。
@@ -152,6 +152,8 @@ pub const USAGE: &str = "用法：
                                       沒給照開，但不會備份、首頁會提醒
                                       --digest：每天早上那份 AI 日報放在哪個資料夾（完整路徑），首頁的「每日整理」讀它、把按的反應寫回去；
                                       沒給照開，那一項寫「還沒接上」
+                                      --cswap：每分鐘用這支 cswap（完整路徑）讀 7 天用量，超過每天進度時，等到條件的工作先不自己開始；
+                                      沒給照開，但讀不到用量，等到條件的工作都不會自己開始，要你按
                                       --model-rules off：不把控制程式自己寫的規則給 AI 的模型判斷看（只准用在測試環境的資料檔）
                                       --ledger：假的對外動作（fake-external）記在哪；沒給時走到那一格停下說要給
   foreman service install --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
