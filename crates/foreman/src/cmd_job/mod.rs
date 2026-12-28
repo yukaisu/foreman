@@ -206,6 +206,14 @@ fn with_ids(args: &[OsString]) -> Result<Vec<OsString>, u8> {
     if spots.is_empty() {
         return Ok(out);
     }
+    // 別的字也打錯時先講那個：編號換成隨便幾個不同的數字，參數不對就交給 `run` 照原本的說法講。
+    let mut plain = args.to_vec();
+    for (n, (at, _)) in (1..).zip(&spots) {
+        plain[*at] = n.to_string().into();
+    }
+    if args::parse(&plain).is_err() {
+        return Ok(plain);
+    }
     let home = std::env::var_os("HOME");
     // 找不到資料檔該放哪：不換，往下由 `run` 照原本的說法講。
     let Some(db) = db_path(flag.as_deref(), std::env::var_os("XDG_DATA_HOME"), home) else {
@@ -218,15 +226,12 @@ fn with_ids(args: &[OsString]) -> Result<Vec<OsString>, u8> {
         match found.map_err(|e| report(&ctx, &e))? {
             Some(id) => out[at] = id.to_string().into(),
             None => {
-                // 別的字也打錯時先講那個：編號那格換成隨便一個數字，參數還是不對就交給 `run` 照原本的說法講。
-                let mut rest = args.to_vec();
-                for (at, _) in args::code_spots(args).0 {
-                    rest[at] = "1".into();
-                }
-                if args::parse(&rest).is_err() {
-                    return Ok(rest);
-                }
-                say(&format!("沒有照做：工作 {}{} 不存在", code.0, code.1));
+                let why = if reader.is_none() {
+                    "（資料檔還沒建）"
+                } else {
+                    ""
+                };
+                say(&format!("沒有照做：工作 {}{} 不存在{why}", code.0, code.1));
                 return Err(1);
             }
         }

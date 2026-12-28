@@ -687,7 +687,7 @@ cargo run -q --locked -p foreman -- run --ledger "$D/ledger.log" --tables "$D/ta
 cargo run -q --locked -p foreman -- job show 2 --db "$D/demo.db"
 ```
 
-第一行應該是 `工作 2「示範再試」：本週，停在第 1 格 write 等你：不過，沒得退了：少了測試（第 2 版）`。「沒得退了」是表裡沒寫不過要退回哪一格（`on_fail`），或退回次數用完了。按再試：
+第一行應該是 `工作 C2「示範再試」：本週，停在第 1 格 write 等你：不過，沒得退了：少了測試（第 2 版）`。「沒得退了」是表裡沒寫不過要退回哪一格（`on_fail`），或退回次數用完了。按再試：
 
 ```
 cargo run -q --locked -p foreman -- job retry 2 --seen 2 --db "$D/demo.db"
@@ -4028,7 +4028,7 @@ foreman job new lead --project foreman --title "把基礎功能補齊" --now
 foreman job new small-fix --project foreman --title "出錯時首頁看得到" --under 20 --now
 ```
 
-應該看到 `開好了：工作 21「出錯時首頁看得到」，在工作 20 底下，…`。工作 20 的歷史多一筆 `底下加了工作 21「…」`，版本加一。
+應該看到 `開好了：工作 21「出錯時首頁看得到」，在工作 20 底下，…`。工作 20 的歷史多一筆 `底下加了工作 21「…」`，版本加一。服務開著時，新開的那件印的是編號（`工作 P988`、`工作 C1004`），`--under` 填編號或數字都行。
 
 新面板右上角的〔新增工作〕也做得到：在「子專案」選工作 20。那裡的「子專案」就是統籌工作。
 

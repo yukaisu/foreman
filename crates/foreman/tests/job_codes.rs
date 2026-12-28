@@ -297,6 +297,20 @@ fn a_job_moved_again_takes_the_number_back() {
     assert!(board.join("C7").is_dir());
 }
 
+/// 最大號被同名的一般檔案占著：不越過去發指令認不得的號，編號空著、不建資料夾。
+#[test]
+fn a_number_past_the_last_one_is_never_given() {
+    let dir = temp_dir("codes-last");
+    let board = board(&dir, &["C999999998"], &[]);
+    std::fs::write(board.join("C999999999"), "").unwrap();
+    let before = folders(&board);
+    let w = open_writer(&dir);
+    w.handle().number_jobs(Some(board.clone())).unwrap();
+    w.handle().open_job(typed("a", "fix")).unwrap();
+    assert_eq!(codes(&dir), [None]);
+    assert_eq!(folders(&board), before);
+}
+
 /// 自己放棄的（不是整批退回舊看板）不讓號：同一條再搬一次拿新號。
 #[test]
 fn a_dropped_job_keeps_its_number() {
@@ -528,6 +542,27 @@ fn commands_take_and_print_the_number() {
     ] {
         let (code, text) = run(args);
         assert!(code == 2 && text.contains(want), "{text}");
+    }
+    // 資料檔壞了、還沒建，也跟給數字時同一句。
+    std::fs::write(dir.join("bad.db"), "不是資料檔").unwrap();
+    for (db, args, want) in [
+        (
+            "bad.db",
+            &["lsit", "C77"][..],
+            "job 底下沒有「lsit」這個指令",
+        ),
+        (
+            "none.db",
+            &["show", "C77"],
+            "工作 C77 不存在（資料檔還沒建）",
+        ),
+    ] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
+        c.arg("job").args(args).arg("--db").arg(dir.join(db));
+        let out = c.output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        let text = String::from_utf8_lossy(&text);
+        assert!(text.contains(want), "{text}");
     }
     let (_, text) = run(&["list", "C1005"]);
     assert!(text.contains("收到「C1005」"), "{text}");

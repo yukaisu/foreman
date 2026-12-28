@@ -145,7 +145,7 @@ impl From<rusqlite::Error> for Fail {
             Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
                 Fail::Later(format!("資料庫忙：{e}"))
             }
-            _ => Fail::Never(format!("寫不進資料檔：{e}")),
+            _ => Fail::Never(format!("寫不進資料檔：{e}；重開控制程式再補")),
         }
     }
 }
@@ -237,7 +237,7 @@ impl Numbering {
                 }
                 Err(Fail::Never(why)) => {
                     self.owed.remove(&id);
-                    return Err(Fail::Never(format!("{why}；重開控制程式再補")));
+                    return Err(Fail::Never(why));
                 }
                 Err(later) => return Err(later),
             }
@@ -308,14 +308,15 @@ impl Numbering {
         let sql = "SELECT coalesce(max(num), 0) FROM job_codes WHERE letter = ?1";
         let mine: i64 = conn.query_row(sql, [letter.to_string()], |r| r.get(0))?;
         let next = mine.max(names.map_or(0, |n| n.max(letter))) + 1;
-        if next > MAX {
-            return Err(Fail::Never(format!("{letter} 的號碼用完了（最大 {MAX}）")));
-        }
         let (mut num, mut made) = match self.spare.get(&letter) {
             Some(n) => (*n, true),
             None => (next, false),
         };
         loop {
+            if num > MAX {
+                let why = format!("{letter} 的號碼用完了：看是不是有打錯的 {letter}{MAX}");
+                return Err(Fail::Never(why));
+            }
             let tx = conn.transaction()?;
             match put(&tx, job.id, (letter, num)) {
                 // 這個號已經有人用：換下一號，資料夾也要另外建。
@@ -342,7 +343,8 @@ impl Numbering {
                         continue;
                     }
                     Err(e) => {
-                        return Err(Fail::Never(format!("建不了 {}：{e}", dir.display())));
+                        let why = format!("建不了 {}：{e}；重開控制程式再補", dir.display());
+                        return Err(Fail::Never(why));
                     }
                 }
             }
