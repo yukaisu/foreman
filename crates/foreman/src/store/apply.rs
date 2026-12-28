@@ -69,6 +69,8 @@ pub(super) mod leftovers;
 pub(super) mod look;
 #[path = "rearrange.rs"]
 pub(super) mod rearrange;
+#[path = "reopen.rs"]
+pub(super) mod reopen;
 
 use super::said::{Said, checks_words_of};
 use super::wake;
@@ -970,7 +972,7 @@ fn thaw(tx: &Transaction, row: &Loaded) -> Result<(Table, Job), StoreError> {
 }
 
 /// 讀回一份凍結內容。只讀。
-fn frozen(tx: &Transaction, fingerprint: &str) -> Result<Frozen, StoreError> {
+fn frozen(tx: &Connection, fingerprint: &str) -> Result<Frozen, StoreError> {
     let body: Option<Vec<u8>> = tx
         .query_row(
             "SELECT body FROM snapshots WHERE fingerprint = ?1",

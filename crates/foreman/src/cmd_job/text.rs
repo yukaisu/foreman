@@ -442,6 +442,19 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             merged_into: None,
             ..
         } => format!("放棄了：{reason}"),
+        Note::Reopened { from: Some(n), .. } => {
+            format!("從工作 {n} 重新開啟，另開的這件，按〔開始〕才會動")
+        }
+        Note::Reopened {
+            to,
+            from: None,
+            left,
+        } => {
+            let left = left
+                .map(|n| format!("；工作 {n} 已經不管它了，從那件底下拿掉"))
+                .unwrap_or_default();
+            format!("重新開啟，放回「{}」{left}", place(*to))
+        }
         Note::WorkerLost { step, nth, max, .. } => format!(
             "{} 的工人不見了（連續第 {nth} 次，最多重派 {max} 次）",
             steps.name(*step)

@@ -233,6 +233,8 @@ pub struct Side {
     pub look: Option<Look>,
     /// 你在〔對話〕說過、還沒有 AI 照做的話，舊的在前（`store/chat.rs` 的 `UNSENT`）。
     pub words: Vec<ChatLine>,
+    /// 已經結束、而且是能重新開啟的那種（`store/reopen.rs` 的 `offered`）。
+    pub reopen: bool,
 }
 
 /// 別件工作的標題，與它結束了沒（做完、取消都算；狀態讀不出來算沒有）。
@@ -676,6 +678,9 @@ impl<'a> Snap<'a> {
             if let Some(pr) = all.entry(id).or_default().pr.as_mut() {
                 pr.agreed = super::apply::grant::agreed(&self.reader.conn, id, false)?;
             }
+        }
+        for id in super::apply::reopen::offered(&self.reader.conn, ids)? {
+            all.entry(id).or_default().reopen = true;
         }
         let mut put = |sql: &str, f: &dyn Fn(&mut Side, &Row) -> rusqlite::Result<()>| {
             self.each(sql, ids, |r| f(all.entry(r.get(0)?).or_default(), r))

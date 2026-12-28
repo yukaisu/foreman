@@ -53,6 +53,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::StartPressed => "start_pressed",
         Note::WorkerLost { .. } => "worker_lost",
         Note::Dropped { .. } => "dropped",
+        Note::Reopened { .. } => "reopened",
         Note::Retitled { .. } => "retitled",
         Note::StreamChanged { .. } => "stream_changed",
         Note::ChildAdded { .. } => "child_added",
@@ -268,6 +269,14 @@ fn every_history_note_reads_as_a_chinese_line() {
                 was: Status::Pending,
             },
             "放棄了，併進工作 7：重複了",
+        ),
+        (
+            Note::Reopened {
+                to: Place::Later,
+                from: None,
+                left: None,
+            },
+            "重新開啟，放回「以後」",
         ),
         (
             Note::Retitled {
@@ -521,7 +530,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
     ];
-    covers(&samples, note_kind, 50);
+    covers(&samples, note_kind, 51);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -536,6 +545,20 @@ fn every_history_note_reads_as_a_chinese_line() {
         was: Status::Pending,
     };
     assert_eq!(text::note(&dropped, &steps), "放棄了：不做了");
+    // 重新開啟：從上面那件底下拿掉、另開的，各有自己的說法。
+    let reopened = |from, left| Note::Reopened {
+        to: Place::ThisWeek,
+        from,
+        left,
+    };
+    assert_eq!(
+        text::note(&reopened(None, Some(30)), &steps),
+        "重新開啟，放回「本週」；工作 30 已經不管它了，從那件底下拿掉"
+    );
+    assert_eq!(
+        text::note(&reopened(Some(12), None), &steps),
+        "從工作 12 重新開啟，另開的這件，按〔開始〕才會動"
+    );
     // 答題是人選的、照預設到期，各有自己的說法。
     let chosen = Note::QuestionAnswered {
         question: 3,

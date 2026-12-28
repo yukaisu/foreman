@@ -51,7 +51,7 @@ pub(super) const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ende
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
      started, stream, dropped_reason, merged_into, parent_run, parent_index, purpose, about, risk_why, \
-     issue, depth, work_type";
+     issue, depth, work_type, came_from";
 
 const UPGRADE_COLUMNS: &str =
     "job_id, table_name, to_version, preview, summary, at, again_of, skipped";
@@ -2347,6 +2347,7 @@ struct RawRow {
     issue: Option<i64>,
     depth: Option<String>,
     work_type: Option<String>,
+    came_from: Option<JobId>,
 }
 
 impl RawRow {
@@ -2378,6 +2379,7 @@ impl RawRow {
             issue: self.issue,
             depth: self.depth,
             work_type: self.work_type,
+            came_from: self.came_from,
             error,
         }
     }
@@ -2413,6 +2415,7 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         issue: r.get(24)?,
         depth: r.get(25)?,
         work_type: r.get(26)?,
+        came_from: r.get(27)?,
     })
 }
 

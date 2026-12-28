@@ -514,6 +514,15 @@ pub enum Note {
         from: Place,
         was: Status,
     },
+    /// 已結束的重新開啟。`from` 是空的：接回這件，去處回 `to`；有值：這件是從工作 `from` 另開的。
+    /// `left` 只有接回時會有：上面那件已經不管它了，從那件底下拿掉。資料檔那層記的，`decide` 不發。
+    Reopened {
+        to: Place,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<i64>,
+    },
     /// 標題改了。資料檔那層記的，`decide` 不發。
     Retitled {
         from: String,

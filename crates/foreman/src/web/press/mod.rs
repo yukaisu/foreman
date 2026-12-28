@@ -26,7 +26,8 @@ use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{
     Act, Actor, By, Check, GrantAct, Grasp, HeldDone, HeldWrite, JobId, LookAct, MarkAct, Millis,
-    Move, MoveAct, QuestionDone, QuestionWrite, Read, SettleAct, SettleHow, StoreError, Words,
+    Move, MoveAct, QuestionDone, QuestionWrite, Read, ReopenAct, Reopening, SettleAct, SettleHow,
+    StoreError, Words,
 };
 use crate::web::data;
 use crate::worker::gate::Gate;
@@ -469,6 +470,17 @@ fn press(
                 ..act(job, event, actor, check)
             })
             .map(ver)
+        }
+        // 回接下來要顯示的那件；另開時原本那件沒動，防連按記的是它現在的版本號。
+        Go::Reopen => {
+            let done = h.reopen(ReopenAct { job, actor });
+            let to = match done.map_err(|e| reply::of_store(&e))? {
+                Reopening::Done(to) => to,
+                Reopening::Refused(why) => return Err(reply::refused("failed", &why)),
+            };
+            let (reply, _) = back(&reader, to.job, to.version, now, gate)?;
+            let own = if to.job == job { to.version } else { current };
+            return Ok((reply, Some(own)));
         }
         Go::Restart => return back(&reader, job, current, now, gate),
         Go::NotWired(raw) => return Err(reply::refused("failed", raw)),
