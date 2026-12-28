@@ -163,6 +163,7 @@ fn put(
 /// 重新開啟、回到「暫停」的（`reopen.rs`，去處已經改好）：放棄時還在等的，等待放回去；回要跟著記的那一筆，沒在等是 `None`。
 /// 條件已經到了、等的那件已經放棄的不放回，只記原因：接回的當下就自己開跑會嚇到人，由使用者按〔開始〕。
 /// 放棄時還在不在等只有歷史知道（放棄會刪掉那一列）：最後一次設的之後沒有移走、不再等、重新開啟，才算還在等。
+/// `reopened` 是給舊歷史的：以前接回來不放回等待、也不記，少看它會冒出更早的那次。
 /// 會不會互相等由 `reopen.rs` 查。字照原本的放回，不重查：規矩後來變嚴時，不該讓舊的工作接不回來。
 pub(super) fn put_back(
     tx: &Transaction,
@@ -187,21 +188,38 @@ pub(super) fn put_back(
     else {
         return Ok(None);
     };
-    let Some(on) = WaitOn::read(code, what.clone(), *until, *other) else {
+    let other = other.map(|id| put_off_to(tx, id)).transpose()?;
+    let Some(on) = WaitOn::read(code, what.clone(), *until, other) else {
         return Ok(None);
     };
     let why = match met(tx, now, &on)? {
         Waited::NotYet => {
             put(tx, now, job, &on, picked.as_deref())?;
-            return Ok(Some(note));
+            return Ok(Some(Note::WaitSet {
+                on: code.clone(),
+                what: what.clone(),
+                until: *until,
+                job: other,
+                picked: picked.clone(),
+            }));
         }
         Waited::Done => "met",
         Waited::Cancelled => "cancelled",
     };
     Ok(Some(Note::WaitOver {
         why: why.to_string(),
-        job: *other,
+        job: other,
     }))
+}
+
+/// 要等的那件是「時候沒到」、程式往後排成另一件的（`leftovers.rs` 的 `look_again`）：現在接著做的那件。
+/// 那時只改了 `waits` 那一列、歷史沒記，所以接回時從這裡追。使用者自己併的不追：還在等的也是當成放棄了。
+fn put_off_to(tx: &Transaction, job: JobId) -> Result<JobId, StoreError> {
+    let sql = "WITH RECURSIVE line(id) AS (SELECT ?1 UNION SELECT j.merged_into FROM jobs j JOIN line ON j.id = line.id \
+           JOIN history h ON h.job_id = j.id AND h.kind = 'dropped' AND h.actor = 'program' \
+           WHERE j.merged_into IS NOT NULL) \
+         SELECT max(id) FROM line";
+    Ok(tx.query_row(sql, [job], |r| r.get(0))?)
 }
 
 /// 還有題沒答完時先看：答完之後，這件等不等得了 `on`；等不了回原因。條件已經到了的算可以（到時交回 AI）。

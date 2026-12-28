@@ -15,7 +15,7 @@
 //! - 放棄時還在等的，等待一起放回（`waits.rs` 的 `put_back`）；條件已經過了就只回「暫停」，不當場自己開始。
 //! - 每日整理開的，同一則只留一件（`digest.rs` 的 `elsewhere`、`carry`）。
 //!
-//! 每道檢查拿掉，`tests/store_reopen.rs` 都有一支會紅。
+//! 每道檢查拿掉都有測試會紅：等待的在 `tests/store_waits.rs`，每日整理的在 `tests/digest.rs`，其他在 `tests/store_reopen.rs`。
 
 use super::leftovers::{GAVE_UP, settle_in};
 use super::rearrange::{Hop, lead_of, way_to};
@@ -349,13 +349,12 @@ fn came_from_items(
     let still = stmt
         .query_map([job], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)))?
         .collect::<Result<Vec<(i64, Option<String>)>, _>>()?;
-    if !still.is_empty() {
-        if job == to {
-            return Ok(Vec::new());
-        }
-        let by = |a: Option<String>| a.as_deref().and_then(By::parse).unwrap_or(By::Web);
-        return Ok(still.into_iter().map(|(id, a)| (id, by(a))).collect());
-    }
+    let by = |a: &Option<String>| a.as_deref().and_then(By::parse).unwrap_or(By::Web);
+    let mut items: Vec<(i64, By)> = match job == to {
+        true => Vec::new(),
+        false => still.iter().map(|(id, a)| (*id, by(a))).collect(),
+    };
+    // 它原本那件剩事：不在上面的話（交給別件、做完、不用做了）另外查，只看還指著它的會漏掉、又變兩份。
     let sql = format!(
         "SELECT l.id, l.what, l.state, l.how, l.became_job, l.id IN (SELECT id FROM leftovers WHERE {GAVE_UP}) \
          FROM leftovers l WHERE instr(?1, '工作 ' || l.job_id || '「') = 1 AND {LATEST} ORDER BY l.id DESC"
@@ -375,12 +374,16 @@ fn came_from_items(
             ))
         })?
         .collect::<Result<Vec<Found>, _>>()?;
-    let mine = all.into_iter().find(|(_, what, ..)| {
+    let same = |(_, what, ..): &Found| {
         let what = Words::new(what);
         what.is_some() && what.as_ref().map(Words::as_str) == kept.purpose.as_deref()
-    });
-    let Some((item, _, state, how, became, gave_up)) = mine else {
-        return Ok(Vec::new());
+    };
+    let all: Vec<Found> = all.into_iter().filter(same).collect();
+    if (all.iter()).any(|(id, ..)| still.iter().any(|(s, _)| s == id)) {
+        return Ok(items);
+    }
+    let Some((item, _, state, how, became, gave_up)) = all.into_iter().next() else {
+        return Ok(items);
     };
     // 跟著這件一起記成不用做的，原因是同一句（`web/press` 的 `settle_dropped`）；跟著從它另開的那件的也算。
     let with_it = state == "dropped"
@@ -394,10 +397,14 @@ fn came_from_items(
         };
         return Err(Stop::No(format!("它是剩下的事變來的，那件事{now_is}")));
     }
-    // 網頁放棄時那一列的 `actor` 改成網頁了，所以照這件當初是誰開的。
-    let sql = "SELECT actor FROM history WHERE job_id = ?1 AND seq = 1";
+    // 網頁放棄時那一列的 `actor` 改成網頁了，所以照當初是誰開的。這件若是重新開啟另開的，它的第一筆是按的人，
+    // 要一路往上找到最原本那件。只認歷史記著從哪件重新開啟的：剩下的事開成的小修，`came_from` 是來源那件。
+    let sql = "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT j.came_from FROM jobs j JOIN up ON j.id = up.id \
+           JOIN history h ON h.job_id = j.id AND h.kind = 'reopened' AND json_extract(h.note, '$.from') = j.came_from) \
+         SELECT actor FROM history WHERE job_id = (SELECT min(id) FROM up) AND seq = 1";
     let actor: String = tx.query_row(sql, [job], |r| r.get(0))?;
-    Ok(vec![(item, By::parse(&actor).unwrap_or(By::Web))])
+    items.push((item, By::parse(&actor).unwrap_or(By::Web)));
+    Ok(items)
 }
 
 /// 從 `job` 一路另開又放棄的那幾件，有沒有一件的放棄原因是這句。少看它們，另開的再放棄之後，從原本那件就開不回來。

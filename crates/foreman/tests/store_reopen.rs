@@ -931,6 +931,11 @@ fn the_leftover_moves_to_the_one_opened_again() {
         assert!(again != job && again != copy);
         assert_eq!(left_at(&t, item), theirs(again));
 
+        // 從另開的那件再開也一樣，還是記成程式收的（之後才會自己換日子）。
+        give_up_saying(&t, again, "再等等");
+        assert_eq!(done(&t, again).job, again);
+        assert_eq!(left_at(&t, item), theirs(again));
+
         // 新的那件開始做了：同一件事不再多一件。
         move_to(&t.h, again, Move::Start, Actor::Program).unwrap();
         let before = dump(&t.db);
@@ -966,6 +971,32 @@ fn every_leftover_it_was_doing_moves_and_keeps_who_settled_it() {
     };
     assert_eq!(at(item), (Some(copy), "program".to_string()));
     assert_eq!(at(mine), (Some(copy), "cli".to_string()));
+
+    // 還有別件指著它，但它原本那件已經交給別件在做：不另開，不然同一件事兩份。
+    let mut t = self::t("reopen-copy-elsewhere");
+    let (from, job, item) = begun_fix(&mut t);
+    let settle = |t: &T, item, id| {
+        let act = SettleAct {
+            item,
+            how: SettleHow::Job { id },
+            said: None,
+            by: By::Cli,
+        };
+        t.h.settle(act).unwrap();
+    };
+    let rest = t.reader().leftovers(from).unwrap();
+    settle(&t, rest.iter().find(|l| l.id != item).unwrap().id, job);
+    give_up_by_command(&t, job);
+    let other = t.busy_in("foreman");
+    settle(&t, item, other);
+    let before = dump(&t.db);
+    let got = reopen(&t.h, job, t.row(job).version).unwrap();
+    let want = format!("已經交給工作 {other} 了");
+    assert!(
+        matches!(&got, Reopening::Refused(why) if why.contains(&want)),
+        "{got:?}"
+    );
+    assert_eq!(dump(&t.db), before);
 
     let mut t = self::t("reopen-copy-done");
     let (_, job, item) = begun_fix(&mut t);

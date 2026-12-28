@@ -814,4 +814,15 @@ fn reopening_one_from_the_digest_never_makes_two() {
     assert_ne!(third, second);
     assert_eq!(taken(), Some(third));
     assert_eq!(p.to_job(TODAY, "a")["job"], Value::Null, "又多開一件");
+
+    // 開始過、放棄期間同一則又開了一件：原本那件不另開。
+    p.w.mv(third, Move::Start);
+    give_up(third);
+    let fourth = id(p.to_job(TODAY, "a"));
+    let got = reopen(third);
+    let want = format!("已經另外開成工作 {fourth}");
+    assert!(
+        matches!(&got, Reopening::Refused(why) if why.contains(&want)),
+        "{got:?}"
+    );
 }

@@ -13,7 +13,8 @@
 use crate::cmd_job::args::days_from_civil;
 use crate::run_limited::{self, Ran};
 use crate::store::writer::Handle;
-use crate::store::{Millis, PaceWrite, StoreError};
+use crate::store::{Millis, PaceWrite, StoreError, too_new};
+use crate::worker::run::now_ms;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -171,6 +172,26 @@ pub fn read(cswap: &Path, limit: Duration) -> Result<Reading, String> {
     }
 }
 
+/// 這次讀到的要存什麼；第二個是讀不到的原因（要印的），讀得到是 `None`。時間在未來的也算讀不到，跟存的那邊同一個判斷。
+pub fn to_write(now: Millis, got: Result<Reading, String>) -> (PaceWrite, Option<String>) {
+    let got = got.and_then(|r| match too_new(now, r.read_at) {
+        Some(why) => Err(why.to_string()),
+        None => Ok(r),
+    });
+    match got {
+        Ok(r) => {
+            let write = PaceWrite::Read {
+                account: r.account,
+                used: r.used,
+                expected: r.expected,
+                read_at: r.read_at,
+            };
+            (write, None)
+        }
+        Err(why) => (PaceWrite::Missed { why: why.clone() }, Some(why)),
+    }
+}
+
 /// 開場先記「還沒讀到」，回要印的那行。寫不進去就不能開始巡。
 pub fn opening(cswap: Option<&Path>, h: &Handle) -> Result<String, StoreError> {
     let (why, line) = match cswap {
@@ -201,18 +222,8 @@ pub fn start(cswap: PathBuf, h: Handle, say: fn(&str)) -> std::io::Result<Watch>
         .spawn(move || {
             let mut said = None;
             loop {
-                let (write, why) = match read(&cswap, LIMIT) {
-                    Ok(r) => {
-                        let write = PaceWrite::Read {
-                            account: r.account,
-                            used: r.used,
-                            expected: r.expected,
-                            read_at: r.read_at,
-                        };
-                        (write, None)
-                    }
-                    Err(why) => (PaceWrite::Missed { why: why.clone() }, Some(why)),
-                };
+                let got = read(&cswap, LIMIT);
+                let (write, why) = to_write(now_ms(), got);
                 if h.pace(write) == Err(StoreError::Closed) {
                     return;
                 }

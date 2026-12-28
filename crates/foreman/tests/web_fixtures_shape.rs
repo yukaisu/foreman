@@ -1828,6 +1828,17 @@ impl Checker<'_> {
                 format!("被併走了，去處是 {place:?}"),
             );
         }
+        let set = |k: &str| job.pointer(&format!("/card/wait/{k}"));
+        if matches!(set("kind").and_then(Value::as_str), Some("job" | "date"))
+            && set("met_at").is_some_and(Value::is_null)
+            && job.get("waits_for").is_some_and(Value::is_null)
+        {
+            self.push(
+                &format!("{at}.waits_for"),
+                ProblemKind::WaitsFor,
+                "放著等別件、等日期的，等的東西也要填在這裡",
+            );
+        }
         if let Some(w) = job.get("waits_for").filter(|w| w.is_object()) {
             let no_jobs = w
                 .get("jobs")

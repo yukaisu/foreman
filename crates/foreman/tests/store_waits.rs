@@ -975,6 +975,17 @@ fn a_wait_that_is_over_does_not_come_back() {
     t.back(job);
     assert_eq!(t.waits_on(job), None);
 
+    // 等的那件被使用者併進別件：當成放棄了，不追過去。
+    let (job, other, into) = (t.pending(), t.pending(), t.pending());
+    t.set(job, WaitOn::Job(other)).unwrap();
+    t.drop_it(job);
+    let seen = t.row(other).version;
+    let h = t.w.handle();
+    move_to(&h, other, Move::MergeInto { into }, Actor::Web { seen }).unwrap();
+    t.back(job);
+    assert_eq!(t.waits_on(job), None);
+    assert_eq!(t.last_note(job), over("cancelled", Some(other)));
+
     let moved = t.pending();
     t.set(moved, WaitOn::Notice("好了".into())).unwrap();
     t.shelve(moved, Shelf::Later);
@@ -982,6 +993,21 @@ fn a_wait_that_is_over_does_not_come_back() {
     t.drop_it(moved);
     t.back(moved);
     assert_eq!(t.waits_on(moved), None);
+
+    // 舊的歷史：以前接回來不放回等待，也沒有記。
+    let old = t.pending();
+    t.set(old, WaitOn::Notice("好了".into())).unwrap();
+    t.drop_it(old);
+    t.back(old);
+    let conn = rusqlite::Connection::open(&t.db).unwrap();
+    conn.execute("DELETE FROM waits WHERE job_id = ?1", [old])
+        .unwrap();
+    let sql = "DELETE FROM history WHERE job_id = ?1 AND kind = 'wait_set' \
+         AND seq > (SELECT max(seq) FROM history WHERE job_id = ?1 AND kind = 'reopened')";
+    assert_eq!(conn.execute(sql, [old]).unwrap(), 1);
+    t.drop_it(old);
+    t.back(old);
+    assert_eq!(t.waits_on(old), None);
 }
 
 /// 放棄的期間，等的那件（隔著別件）變成在等它：接回來會互相等，不收、什麼都不寫。

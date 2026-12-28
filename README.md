@@ -2802,7 +2802,7 @@ PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_r
 PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_long:: -- --ignored --nocapture
 ```
 
-約 2 小時 20 分、約 15 次最便宜模型的呼叫。AI 用前景的 `timeout 590 tail -f /dev/null` 等 14 次、每次記一行時間（Claude Code 會擋單獨一行的長 `sleep`）；最後應該看到 `一格連跑 2 小時 N 分：只有一次執行、沒有因為沒回報被收掉、沒有重派，結果是過` 與 `test result: ok. 1 passed`。這台機器還沒有驗過的版本時，它開場會先跑一輪 `claude-check`（同一份版本紀錄），沒過的話 AI 一直不起、這支空等到 3 個半小時才失敗：開跑幾分鐘後看 `/dev/shm/foreman-worker-*-claude-real-long/run.out`（有設 `TMPDIR` 就在它指的資料夾底下）有沒有 `過了`，沒有就停掉、先照上面跑 `claude_real` 修好再跑。失敗訊息寫「沒驗成、重跑」是 AI 沒照題目做，不是控制程式的錯；中途撞額度會停下等你，等額度回來再跑。
+約 2 小時 20 分、約 15 次最便宜模型的呼叫。AI 用前景的 `timeout 590 tail -f /dev/null` 等 14 次、每次記一行時間（Claude Code 會擋單獨一行的長 `sleep`）；最後應該看到 `一格連跑 2 小時 N 分：只有一次執行、沒有因為沒回報被收掉、沒有重派，結果是過` 與 `test result: ok. 1 passed`。這台機器還沒有驗過的版本時，它開場會先跑一輪 `claude-check`（同一份版本紀錄），沒過的話馬上失敗、寫「Claude Code 驗不過，不用等了」與原因，先照上面跑 `claude_real` 修好再跑。失敗訊息寫「沒驗成、重跑」是 AI 沒照題目做，不是控制程式的錯；中途撞額度會停下等你，等額度回來再跑。
 
 ### AI 沒在跑時怎麼辦
 

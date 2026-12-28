@@ -33,6 +33,11 @@ const STALE: Millis = 3_600_000;
 /// 什麼時候放寬：兩邊時鐘都對，卻常常說「用量的時間比現在還晚」。
 const AHEAD: Millis = 5 * 60_000;
 
+/// 這份讀數的時間晚到不能用的原因；能用是 `None`。讀的那支（`pace_watch.rs`）也問，印的才跟存的一致。
+pub fn too_new(now: Millis, read_at: Millis) -> Option<&'static str> {
+    (read_at > now.saturating_add(AHEAD)).then_some("用量的時間比現在還晚，先不用")
+}
+
 /// 不能自己開始的原因；代號就是網頁 `held_by`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Held {
@@ -161,12 +166,14 @@ pub(in crate::store) fn write(
 ) -> Result<bool, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // 未來的時間照收的話，`took` 會記住它，之後每一份都比它舊，就一直等不到下一份。
-    let ahead =
-        matches!(w, PaceWrite::Read { read_at, .. } if *read_at > now.saturating_add(AHEAD));
-    let missed = PaceWrite::Missed {
-        why: "用量的時間比現在還晚，先不用".to_string(),
+    let ahead = match w {
+        PaceWrite::Read { read_at, .. } => too_new(now, *read_at),
+        _ => None,
     };
-    let changed = match if ahead { &missed } else { w } {
+    let missed = ahead.map(|why| PaceWrite::Missed {
+        why: why.to_string(),
+    });
+    let changed = match missed.as_ref().unwrap_or(w) {
         PaceWrite::StartWhenMet(on) => flip(&tx, now, START_WHEN_MET, *on)?,
         PaceWrite::IgnorePace(on) => flip(&tx, now, IGNORE_PACE, *on)?,
         // 同一份快取讀十次也只算一次讀數：帳號與時間都一樣就不寫。
