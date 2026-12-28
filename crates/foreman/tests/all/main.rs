@@ -256,6 +256,8 @@ mod outbound_squash;
 mod own_systemd;
 #[path = "../pace_watch.rs"]
 mod pace_watch;
+#[path = "../panel_together.rs"]
+mod panel_together;
 #[path = "../paused_work.rs"]
 mod paused_work;
 #[path = "../power_loss.rs"]

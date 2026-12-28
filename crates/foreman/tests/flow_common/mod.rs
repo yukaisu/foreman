@@ -10,7 +10,7 @@ use foreman::engine::outside::AppendLog;
 use foreman::store::chat::Heard;
 use foreman::store::read::Reader;
 use foreman::store::said::Image;
-use foreman::store::writer::{Handle, Writer};
+use foreman::store::writer::{Clock, Handle, Writer};
 use foreman::store::{Actor, Brief, JobId, JobRow, NewJob, ProcId, Words};
 use foreman::worker::message::{
     FORMAT, FilesSaid, Finish, FormSaid, HeardFile, Order, Outcome, SaidCheck, read_order,
@@ -27,6 +27,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use super::store_common::{self, NOW, clock, send, temp_dir};
 
@@ -264,11 +266,21 @@ pub struct Flow {
     pub sys: FakeSystem,
     engine: Engine<Handle, Watcher<FakeSystem>, AppendLog>,
     now: i64,
+    /// 寫入那邊看的時間：只有 `flow_moving` 起的會跟著 `now` 走，其他的固定在 `NOW`、不看它。
+    time: Arc<AtomicI64>,
     _writer: Writer,
 }
 
 pub fn flow(name: &str, ai: impl FnMut(&Order) -> Answer + 'static) -> Flow {
     flow_with(name, ai, |_| {})
+}
+
+/// 同 `flow`，寫入那邊的時間跟著巡查走：等日期、10 秒後送出這類看時間的才用。
+pub fn flow_moving(name: &str, ai: impl FnMut(&Order) -> Answer + 'static) -> Flow {
+    let time = Arc::new(AtomicI64::new(NOW));
+    let at = Arc::clone(&time);
+    let clock = Box::new(move || at.load(Ordering::SeqCst));
+    build(name, ai, |_| {}, clock, time)
 }
 
 /// 同 `flow`，起巡查前先讓測試改設定。
@@ -277,10 +289,20 @@ pub fn flow_with(
     ai: impl FnMut(&Order) -> Answer + 'static,
     set: impl FnOnce(&mut Config),
 ) -> Flow {
+    build(name, ai, set, clock(), Arc::default())
+}
+
+fn build(
+    name: &str,
+    ai: impl FnMut(&Order) -> Answer + 'static,
+    set: impl FnOnce(&mut Config),
+    clock: Clock,
+    time: Arc<AtomicI64>,
+) -> Flow {
     let root = temp_dir(&format!("flow-{name}"));
     let db = root.join("foreman.db");
     std::fs::create_dir_all(root.join("runs")).unwrap();
-    let writer = Writer::open(&db, clock()).unwrap();
+    let writer = Writer::open(&db, clock).unwrap();
     let h = writer.handle();
     let sys = FakeSystem::new(ai);
     let config = Config::new(
@@ -309,6 +331,7 @@ pub fn flow_with(
         sys,
         engine,
         now: NOW,
+        time,
         _writer: writer,
     }
 }
@@ -373,7 +396,7 @@ impl Flow {
             if !matches!(now, Status::Running { .. }) {
                 return now;
             }
-            self.now += 1_000;
+            self.pass(1_000);
             let report = self.engine.tick(self.now).unwrap();
             assert!(report.errors.is_empty(), "{:?}", report.errors);
         }
@@ -388,8 +411,14 @@ impl Flow {
 
     /// 同 `tick_after`，那一輪該有錯時用：回印出來的錯。
     pub fn tick_errors(&mut self, ms: i64) -> Vec<String> {
-        self.now += ms;
+        self.pass(ms);
         self.engine.tick(self.now).unwrap().errors
+    }
+
+    /// 時間往前撥，不巡。
+    pub fn pass(&mut self, ms: i64) {
+        self.now += ms;
+        self.time.store(self.now, Ordering::SeqCst);
     }
 
     pub fn now(&self) -> i64 {
