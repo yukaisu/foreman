@@ -222,8 +222,11 @@ fn rest(mut f: Finish) -> Finish {
     f
 }
 
-/// 交完成條件的格子、逐條判的格子：這一格要的與第一輪交的。
-fn kinds() -> [(&'static str, fn(&mut Order), String); 2] {
+/// 一種格子：名字、這一格要的、第一輪交的。
+type Kind = (&'static str, fn(&mut Order), String);
+
+/// 交完成條件的格子、逐條判的格子。
+fn kinds() -> [Kind; 2] {
     let check = json!([SaidCheck {
         quote: "a.txt 在".to_string(),
         verdict: foreman_core::criteria::Verdict::Met,
