@@ -198,7 +198,7 @@ fn known(reader: Option<&Reader>) -> Result<Known, StoreError> {
         return Ok(out);
     };
     for (kind, trivial) in plan::KINDS {
-        let Some((name, _)) = plan::table_for(kind, trivial) else {
+        let Some((name, ..)) = plan::table_for(kind, trivial) else {
             continue;
         };
         if let Some((snap, frozen, _)) = reader.published(name, false)? {

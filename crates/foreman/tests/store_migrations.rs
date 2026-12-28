@@ -226,6 +226,10 @@ const PINNED: &[(&str, &str)] = &[
         "045_parent_any",
         "be5757d37431987b4ec593c1d164fc82dbc5e6c44c1b7abfea5aa783f7eaa497",
     ),
+    (
+        "046_work_type",
+        "e95850d05a307f42b434cf35c9a185f1150d8eb7acb2100ae717f0e6461eae9f",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -338,6 +342,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (43, BUILT_V18),
     (44, BUILT_V18),
     (45, BUILT_V18),
+    (46, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1754,6 +1759,43 @@ fn old_jobs_are_not_marked_for_the_user() {
     assert_eq!(count("plan_looks"), 0);
     assert!(count("jobs") > 0);
     assert_eq!(Reader::open(&db).unwrap().plan_mark(1).unwrap(), None);
+}
+
+/// 第 46 版多一欄工作類型：第 45 版的工作每件每一欄照舊、讀得回來，類型是空的（不補猜的）。
+#[test]
+fn old_jobs_keep_everything_and_have_no_type() {
+    let db = temp_dir("mig-work-type").join("foreman.db");
+    load_sample_then_upgrade(&db, 45, &MIGRATIONS[..45]);
+    let mut conn = Connection::open(&db).unwrap();
+    let (jobs, rest) = (dump(&conn, JOBS), dump(&conn, REST));
+    migrate(&mut conn, MIGRATIONS).unwrap();
+    let after = dump(&conn, JOBS);
+    assert_eq!(after.len(), jobs.len());
+    for (new, old) in after.iter().zip(&jobs) {
+        let old = old.strip_suffix(']').unwrap();
+        assert_eq!(*new, format!("{old}, Null]"));
+    }
+    assert_eq!(dump(&conn, REST), rest);
+    drop(conn);
+    let mut status = std::collections::BTreeSet::new();
+    for read in Reader::open(&db).unwrap().jobs().unwrap() {
+        if let foreman::store::Read::Ok(r) = read {
+            assert_eq!(r.row.work_type, None);
+            status.insert(
+                format!("{:?}", r.row.job.status)
+                    .chars()
+                    .take(7)
+                    .collect::<String>(),
+            );
+        }
+    }
+    // 在跑、停著、做完的都在樣本裡。
+    assert!(
+        ["Running", "Waiting", "Done"]
+            .iter()
+            .all(|s| status.contains(*s)),
+        "{status:?}"
+    );
 }
 
 /// 停在第 44 版、放了樣本的資料檔；號碼往後撥 7，跟最大的編號不一樣，才看得出有沒有搬過去。

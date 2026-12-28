@@ -7,6 +7,7 @@
 
 use crate::engine::program::github::issue;
 use crate::store::{BlockWrite, JobId, Millis, SettleHow, Words};
+use foreman_core::card::WORK_TYPES;
 use foreman_core::said::{DEPTH, DEPTH_NAMES, KNOW, KNOW_NAMES};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -194,6 +195,8 @@ pub struct NewCmd {
     /// `--know`、`--depth`：只會是 `said::KNOW`、`said::DEPTH` 裡的字，而且只跟 `--now` 一起給。
     pub know: Option<String>,
     pub depth: Option<String>,
+    /// `--type`：只會是 `card::WORK_TYPES` 裡的字。
+    pub work_type: Option<String>,
     pub issue: IssueSaid,
 }
 
@@ -242,6 +245,7 @@ struct Raw {
     risk_why: Option<String>,
     know: Option<String>,
     depth: Option<String>,
+    work_type: Option<String>,
     issue: Option<String>,
     /// `--no-issue` 給了沒（不接值）。
     no_issue: Option<()>,
@@ -265,7 +269,7 @@ struct Raw {
 const SWITCHES: [&str; 4] = ["--now", "--trial", "--no-issue", "--off"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 28] = [
+const FLAGS: [&str; 29] = [
     "--db",
     "--project",
     "--title",
@@ -287,6 +291,7 @@ const FLAGS: [&str; 28] = [
     "--risk-why",
     "--know",
     "--depth",
+    "--type",
     "--issue",
     "--send-back",
     "--done",
@@ -322,6 +327,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--risk-why",
             "--know",
             "--depth",
+            "--type",
             "--issue",
             "--no-issue",
         ],
@@ -375,6 +381,8 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             };
             one_of("--know", raw.know.as_deref(), KNOW, KNOW_NAMES)?;
             one_of("--depth", raw.depth.as_deref(), DEPTH, DEPTH_NAMES)?;
+            let (types, names): (Vec<&str>, Vec<&str>) = WORK_TYPES.iter().copied().unzip();
+            one_of("--type", raw.work_type.as_deref(), &types, &names)?;
             // 沒帶 `--now` 的停在首頁等人決定，那裡的按鈕一定連這兩格一起送、會蓋掉這裡標的。
             if raw.now.is_none() && (raw.know.is_some() || raw.depth.is_some()) {
                 return Err(GRASP_NEEDS_NOW.to_string());
@@ -397,6 +405,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     risk_why: raw.risk_why,
                     know: raw.know,
                     depth: raw.depth,
+                    work_type: raw.work_type,
                     issue,
                 }),
                 db: raw.db.map(PathBuf::from),
@@ -751,6 +760,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--risk-why" => once(&mut raw.risk_why, lossy()).ok_or_else(twice)?,
             "--know" => once(&mut raw.know, lossy()).ok_or_else(twice)?,
             "--depth" => once(&mut raw.depth, lossy()).ok_or_else(twice)?,
+            "--type" => once(&mut raw.work_type, lossy()).ok_or_else(twice)?,
             "--issue" => once(&mut raw.issue, lossy()).ok_or_else(twice)?,
             "--send-back" => once(&mut raw.send_back, lossy()).ok_or_else(twice)?,
             "--done" => once(&mut raw.done, lossy()).ok_or_else(twice)?,

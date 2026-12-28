@@ -355,6 +355,9 @@ fn import_writes_every_field_the_same_with_the_daemon_on_or_off() {
         assert_eq!(all["C903"].job.facts["risk"], Value::Str("high".into()));
         assert_eq!(all["C903"].job.facts["touches_ui"], Value::Bool(true));
         assert!(all["C903"].risk_why.is_some() && all["T902"].risk_why.is_none());
+        // 量測與文件共用一張表，類型照舊看板的種類；這份測試自己寫的表沒標類型，其他兩件是空的。
+        let kinds = ["M904", "P905", "T902", "C903"].map(|id| all[id].work_type.as_deref());
+        assert_eq!(kinds, [Some("measure"), Some("document"), None, None]);
         let here = s.dir.to_str().unwrap();
         let about = |id: &str| all[id].about.clone().unwrap().replace(here, "<場地>");
         assert!(
@@ -563,6 +566,7 @@ fn half(s: &Site, rows: &[JobRow], last_is_half: bool) {
                 issue: None,
                 know: None,
                 depth: None,
+                work_type: r.work_type.clone(),
             },
         };
         let job = s.with(|w| w.handle().open_job(new).unwrap());
