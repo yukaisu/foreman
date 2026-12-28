@@ -140,6 +140,7 @@ export function button(ctx, rs, job, code, label, opts = {}) {
       box.append(rs.res);
       rs.res = h('span', { class: 'res bad', 'data-room': room });
     }
+    box.forCode = code; // 新面板照它決定原因框跟著哪顆
     rs.below.push(box);
   }
   const red = armed && needsConfirm(me);
@@ -531,7 +532,11 @@ export function throughArea(job, ctx, rs) {
     return [job.through.stopped ? null : h('span', { class: 'thru' }, `做到好中（${since}）`), stop];
   }
   const go = button(ctx, rs, job, 'B83', '做到好', { cls: 'line', variant: '做到好', input: { on: true } });
-  if (go?.classList.contains('confirm')) rs.below.push(h('div', { class: 'due pop' }, throughSure(job)));
+  if (go?.classList.contains('confirm')) {
+    const say = h('div', { class: 'due pop' }, throughSure(job));
+    say.forCode = 'B83';
+    rs.below.push(say);
+  }
   return [go];
 }
 

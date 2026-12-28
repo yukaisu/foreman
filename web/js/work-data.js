@@ -75,7 +75,7 @@ export function statusOf(job, { tz, stalled = false } = {}) {
   if (job.ai?.blocked) {
     const why = job.ai.blocked.why;
     const say = blockedLabel(why);
-    const todo = FIX_BLOCKED.includes(why) ? `要你處理：${say}` : SELF_BLOCKED.includes(why) ? NONE : '到原本的首頁看原因';
+    const todo = FIX_BLOCKED.includes(why) ? `要你處理：${say}` : SELF_BLOCKED.includes(why) ? NONE : '看下面的原因';
     return { kind: 'run', off: true, say, val: null, todo };
   }
   return { kind: 'run', spin: true, say: 'AI 執行中', val: null, todo: NONE };
@@ -196,8 +196,8 @@ export const SYS_MAX = 40;
 export function footOf(view, wrapLeft = 0, tz = undefined) {
   const s = view.snapshot;
   const other = objects(s?.revisions).length + objects(s?.reports).filter(isOpenNotice).length + wrapLeft;
-  // 「網頁按鈕沒開」不算：這頁沒有會改東西的按鈕。換新版那則獨立一段，不排進來。
-  const lines = sysLines(view, tz).filter((l) => !['buttons_off', 'web_version'].includes(l.kind));
+  // 換新版那則獨立一段，不排進來。
+  const lines = sysLines(view, tz).filter((l) => l.kind !== 'web_version');
   const [first] = lines;
   const chars = Array.from(first?.text ?? '');
   const why = first && ['health', 'upgrade'].includes(first.kind) ? `${chars.slice(0, SYS_MAX).join('')}${chars.length > SYS_MAX ? '…' : ''}` : '';

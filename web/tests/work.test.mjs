@@ -79,7 +79,7 @@ test('沒叫 AI 的九種原因：四種要人處理，五種會自己好；不�
     const s = st({ ai: { blocked: { why } } });
     assert.deepEqual([s.kind, s.say, s.spin, s.todo], ['run', BLOCKED_LABEL[why], undefined, you ? `要你處理：${BLOCKED_LABEL[why]}` : '目前不需要處理'], why);
   }
-  assert.equal(st({ ai: { blocked: { why: 'toString' } } }).todo, '到原本的首頁看原因');
+  assert.equal(st({ ai: { blocked: { why: 'toString' } } }).todo, '看下面的原因');
 });
 
 test('在哪一欄：後端給的優先，沒給才照進度估', () => {
@@ -184,11 +184,12 @@ test('右側說明：沒有的整列不出現，補了資料照補的寫', () =>
   assert.deepEqual(rowsOf(over), { out: '做好了' });
 });
 
-test('頁尾：系統提醒寫得出原因，按鈕沒開不寫，換新版不會被別的提醒擋住', () => {
+test('頁尾：系統提醒寫得出原因，按鈕沒開也寫，換新版不會被別的提醒擋住', () => {
   const base = { at: now, buttons_open: false, buttons_off_raw: '沒開', upgrade_raw: null, health: [], jobs: [] };
   const foot = (o, v = {}) => footOf({ transport: 'up', now, snapshot: { ...base, ...o }, ...v }, 0, tz);
-  assert.deepEqual(foot({}), { other: 0, sys: null, fresh: false });
-  const f = foot({ health: [{ raw: '備份沒做成'.repeat(20), since: now }, { raw: '乙', since: now }] }, { versionChanged: true });
+  assert.deepEqual(foot({ buttons_open: true, buttons_off_raw: null }), { other: 0, sys: null, fresh: false });
+  assert.match(foot({}).sys.bold, /按鈕/);
+  const f = foot({ buttons_open: true, buttons_off_raw: null, health: [{ raw: '備份沒做成'.repeat(20), since: now }, { raw: '乙', since: now }] }, { versionChanged: true });
   assert.equal(f.sys.text, `${'備份沒做成'.repeat(SYS_MAX / 5)}…`);
   assert.deepEqual([f.sys.bold, f.sys.more, f.fresh], ['系統提醒：', '等 2 則', true]);
   assert.match(foot({}, { transport: 'down' }).sys.bold, /^連不上，資料停在/);
