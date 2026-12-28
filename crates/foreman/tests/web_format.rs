@@ -703,6 +703,13 @@ fn shared_codes_match_the_program() {
     }
     assert_eq!(after("| `usage` |", "是哪一段："), SPANS);
     assert_eq!(after("| `health` |", "十四種事產生："), ALERT_KINDS);
+    use foreman_core::card::{COLUMNS, WORK_TYPES};
+    let types: Vec<&str> = WORK_TYPES.iter().map(|(code, _)| *code).collect();
+    assert_eq!(after("`type` 是哪一種工作：", "哪一種工作："), types);
+    for (code, name) in WORK_TYPES {
+        assert!(doc.contains(&format!("`{code}` {name}")), "{code} {name}");
+    }
+    assert_eq!(after("`column` 是看板哪一欄：", "哪一欄："), COLUMNS);
     let verdicts = after("| `criteria` |", "`verdict` 是");
     assert_eq!(verdicts.len(), 3, "{verdicts:?}");
     for v in &verdicts {

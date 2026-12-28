@@ -10,6 +10,7 @@ pub mod backup_daily;
 pub mod backup_put_back;
 pub mod backup_work;
 pub mod batch_watch;
+pub mod card_view;
 pub mod claude_keeper;
 pub mod claude_versions;
 pub mod cli;

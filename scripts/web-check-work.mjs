@@ -131,6 +131,8 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     const zh = '這是一個非常長的標題用來確認卡片與名稱都不會被切掉'.repeat(3).slice(0, 60);
     const box = {
       edit(s) {
+        // 有說明卡名稱的寫名稱、不寫標題，長標題就量不到：這裡都當成還沒有說明卡。
+        for (const j of s.jobs) j.card = null;
         const [first] = s.jobs;
         s.jobs.forEach((j, i) => { j.title = i % 2 ? zh : `feat(${'verylongunbrokenword'.repeat(4)}): ${j.title}`; });
         for (let i = 0; i < 12; i++) s.jobs.push({ ...first, id: 9001 + i, kind: 'umbrella', state: 'working', you: null, title: i ? zh : 'x'.repeat(90) });
@@ -351,7 +353,8 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     const at = await cardOf(merge.id).boundingBox();
     await page.mouse.move(at.x + 40, at.y + 12);
     await page.mouse.down();
-    box.edit = (s) => { for (const j of s.jobs) j.title += '＋更新'; };
+    // 有說明卡名稱的卡寫名稱、不寫標題，兩個都要變。
+    box.edit = (s) => { for (const j of s.jobs) { j.title += '＋更新'; if (j.card?.name) j.card.name += '＋更新'; } };
     await changed(page, box);
     ok(!(await cardOf(merge.id).innerText()).includes('＋更新'), '按住時不該重畫');
     await page.mouse.up();
