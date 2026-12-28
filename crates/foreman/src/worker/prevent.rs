@@ -160,6 +160,21 @@ pub fn check(order: &Order, said: Option<&PreventSaid>, work: &Path, out: &mut G
             .extend(bad.into_iter().map(|b| format!("以後怎麼防第 {n} 筆：{b}")));
         done.items.push(one);
     }
+    // 同一件工作的同一種事只算一次，兩筆分開寫也不會多算；請它併成一筆，使用者才看得到完整的一份。
+    for (n, b) in (1..).zip(&said.items) {
+        for (m, a) in (1..n).zip(&said.items) {
+            let same = match (a.same_as, b.same_as) {
+                (Some(x), Some(y)) if x == y => format!(" same_as 都是 {x}"),
+                _ if !a.title.trim().is_empty() && a.title.trim() == b.title.trim() => {
+                    "標題一樣".to_string()
+                }
+                _ => continue,
+            };
+            out.short.push(format!(
+                "以後怎麼防：第 {m} 筆與第 {n} 筆的{same}，是同一種事就併成一筆寫，發生的事與證據都放進那一筆"
+            ));
+        }
+    }
     if said.items.is_empty() {
         let why = said.none_why.as_deref().unwrap_or_default().trim();
         if empty_talk(why) {
@@ -488,7 +503,7 @@ pub fn push(text: &mut String, ask: &OrderPrevent) {
         "file（目前資料夾裡的檔，會另存一份；文字檔太長時用 line 寫第幾行；圖或文字才收，不收捷徑）。"
     };
     text.push_str(&format!(
-        "- 有值得變成檢查或規則的，寫進 items，最多 {ITEMS_MAX} 筆，寧可少、要具體。每筆：\n\
+        "- 有值得變成檢查或規則的，寫進 items，最多 {ITEMS_MAX} 筆，寧可少、要具體。同一種事併成一筆寫，不要拆成兩筆。每筆：\n\
          \u{20}\u{20}title 是哪一種事，最多 {TITLE_MAX} 字，講那種錯，不要寫這件工作的名字。\n\
          \u{20}\u{20}happened 這次真的發生了什麼、again 以後會在哪裡再犯、proposal 建議怎麼防：各一兩句，至少 {PART_MIN} 個字，講得出檔案、指令或畫面。「要更小心」「多注意」不算。\n\
          \u{20}\u{20}make 寫 check（程式判得出來的，做成檢查）或 rule（判不出來的，寫成規則）。能做成檢查的優先做成檢查。寫 rule 時 proposal 就是要加的那一句，一行、最多 {RULE_MAX} 字。\n\

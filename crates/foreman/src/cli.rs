@@ -101,8 +101,8 @@ pub const USAGE: &str = "用法：
                                       編輯器裡的 AI 代你記的一定要附 --said；工作裡的 AI 下的一律不收
   foreman prevent back <筆號> [--said <使用者的原話>]
                                       把「不要」或每個專案都用得到的規則拿回來重新決定；還在做的，放棄那件工作就會回來
-  foreman prevent merge <筆號> --into <筆號>
-                                      漏併的併起來
+  foreman prevent merge <筆號> --into <筆號> [--said <使用者的原話>]
+                                      漏併的併起來；編輯器裡的 AI 要併進已經決定過的那筆，一定要附 --said
   foreman prevent split <那一次的編號>
                                       併錯的拆開：那一次自己變成一筆；編號看 show 印的
   foreman prevent again <工作編號> | waive <工作編號> [--said <使用者的原話>]

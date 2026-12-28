@@ -26,7 +26,7 @@ use foreman_core::table::Table;
 use leftovers_common::T;
 use prevent_common::*;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use store_common::{no_lesson, send};
 use worker_common::{order, run_worker, sh};
 
@@ -305,10 +305,20 @@ fn good() -> Value {
     })
 }
 
-/// 照這份答案查一次：（缺什麼, 合格的話存下來的樣子）。
+/// 照這份答案查一次：（缺什麼, 合格的話存下來的樣子）。設了產出資料夾。
 fn checked(ask: &OrderPrevent, said: &Value, work: &Path) -> (Vec<String>, Option<Prevented>) {
+    checked_in(ask, said, work, Some(work.join("staging")))
+}
+
+fn checked_in(
+    ask: &OrderPrevent,
+    said: &Value,
+    work: &Path,
+    staging: Option<PathBuf>,
+) -> (Vec<String>, Option<Prevented>) {
     let mut o: Order = order("寫交接", Vec::new());
     o.prevent = Some(ask.clone());
+    o.staging = staging;
     let form = json!({"prevent": said});
     let (form, bad) = FormSaid::read(Some(&form));
     assert!(bad.is_empty(), "{bad:?}");
@@ -339,6 +349,23 @@ fn empty_words_are_sent_back() {
     let mut four = good();
     let item = four["items"][0].clone();
     four["items"] = json!(vec![item; ITEMS_MAX + 1]);
+    // 第二筆換掉標題、same_as；`None` 是標題照抄、不寫 same_as。
+    let two = |title: Option<&str>, same_as: Option<i64>| {
+        let mut said = good();
+        let mut item = said["items"][0].clone();
+        item["same_as"] = json!(same_as);
+        if let Some(title) = title {
+            item["title"] = json!(title);
+        }
+        said["items"].as_array_mut().unwrap().push(item);
+        said
+    };
+    let (short, kept) = checked(&asking(), &two(Some("字被切掉"), None), &work);
+    assert_eq!(
+        (short.len(), kept.unwrap().items.len()),
+        (0, 2),
+        "兩種事照收"
+    );
     let rows: Vec<(&str, Value, &str)> = vec![
         ("只寫無", none("無"), "none_why 要寫為什麼沒有"),
         (
@@ -379,7 +406,7 @@ fn empty_words_are_sent_back() {
         (
             "證據指到沒有的檔",
             one("evidence", json!([{"file": "沒有.log"}])),
-            "沒設產出資料夾",
+            "沒有 沒有.log 這個檔",
         ),
         (
             "證據指到沒列的事",
@@ -402,6 +429,16 @@ fn empty_words_are_sent_back() {
             "same_as 寫的 9 不在題目列的清單裡",
         ),
         ("一次太多", four, "一次交了 4 筆，最多 3 筆"),
+        (
+            "兩筆說是清單上同一筆",
+            two(Some("字被切掉"), Some(4)),
+            "第 1 筆與第 2 筆的 same_as 都是 4",
+        ),
+        (
+            "兩筆標題一樣",
+            two(None, None),
+            "第 1 筆與第 2 筆的標題一樣",
+        ),
         ("格式不對", json!({"items": "無"}), "prevent）的格式不對"),
         ("null", Value::Null, "以後怎麼防同樣的錯（放進 prevent"),
     ];
@@ -410,6 +447,9 @@ fn empty_words_are_sent_back() {
         assert!(short.iter().any(|s| s.contains(want)), "{name}：{short:?}");
         assert_eq!(kept, None, "{name}：不合格的不能存");
     }
+    let file = one("evidence", json!([{"file": "沒有.log"}]));
+    let (short, _) = checked_in(&asking(), &file, &work, None);
+    assert!(short[0].contains("沒設產出資料夾"), "{short:?}");
     assert!(!empty_talk("只改了一行說明文字，沒有動到程式。"));
 }
 

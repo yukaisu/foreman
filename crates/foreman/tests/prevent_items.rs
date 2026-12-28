@@ -12,7 +12,7 @@ mod take_common;
 mod workspace_common;
 
 use foreman::store::prevent_rows::{Evidence, SeenNew};
-use foreman::store::{JobId, PreventWrite, RuleAt};
+use foreman::store::{By, JobId, PreventAct, PreventWrite, RuleAt};
 use foreman::web::data;
 use prevent_common::*;
 use serde_json::{Value, json};
@@ -158,6 +158,94 @@ fn split_and_merge_put_things_right() {
         matches!(gone, Err(foreman::store::StoreError::PreventStale(_))),
         "{gone:?}"
     );
+}
+
+/// 併起來不會讓使用者的決定、還沒決定的事不見：還附給每個 AI 的規則不能被併掉；編輯器裡的 AI 併進決定過的要附原話。
+#[test]
+fn merging_never_loses_a_decision() {
+    let mut t = rig("merge-keep");
+    for n in ["沒跑過卻說跑過", "字被切掉", "說不要的"] {
+        t.done_with(n, vec![seen(n)]);
+    }
+    let id = |t: &leftovers_common::T, n: &str| t.items().iter().find(|i| i.title == n).unwrap().id;
+    let (rule, other, no) = (
+        id(&t, "沒跑過卻說跑過"),
+        id(&t, "字被切掉"),
+        id(&t, "說不要的"),
+    );
+    let line = "沒跑過就寫沒跑過。";
+    t.rule(rule, line, RuleAt::All).unwrap();
+    t.no(no, "只有我一個人用").unwrap();
+    t.tick_after(DAY);
+    t.done_with("又一件", vec![same(rule, "又沒跑就說過了")]);
+    assert_eq!(t.item(rule).state, "open", "又發生，回到等你決定");
+    let rules = || t.reader().shared_rules().unwrap();
+    assert_eq!(rules(), [line]);
+    let why = refused(t.act(PreventWrite::Merge {
+        from: rule,
+        into: other,
+    }));
+    assert!(
+        why.contains("還附給每個 AI") && why.contains("反過來"),
+        "{why}"
+    );
+    assert_eq!((rules(), t.items().len()), (vec![line.to_string()], 3));
+    // 編輯器裡的 AI：兩筆都在等的不用原話；併進「不要」的沒附原話不收，等決定的還在。
+    let merge = |from, into, said: Option<&str>| {
+        t.h.prevent(PreventAct {
+            what: PreventWrite::Merge { from, into },
+            said: said.map(prevent_common::said),
+            by: By::Cli,
+            editor: true,
+        })
+    };
+    let why = refused(merge(other, no, None));
+    assert!(why.contains("--said"), "{why}");
+    assert_eq!(
+        (t.item(other).state.as_str(), t.item(no).times()),
+        ("open", 1)
+    );
+    merge(other, rule, None).unwrap();
+    assert_eq!((rules(), t.item(rule).times()), (vec![line.to_string()], 3));
+    let late = t.done_with("再一件", vec![seen("另一種")]);
+    assert!(t.answer(late).is_some());
+    merge(id(&t, "另一種"), no, Some("那個也不要")).unwrap();
+    assert_eq!((t.item(no).state.as_str(), t.item(no).times()), ("no", 2));
+}
+
+/// 同一次交的兩筆，派工之後那兩種剛好被併起來：各留一列，說明與證據都在，次數還是一次；重交時各換各的。
+#[test]
+fn two_answers_landing_on_one_item_keep_both() {
+    let t = rig("both");
+    t.done_with("甲", vec![seen("第一種")]);
+    t.done_with("乙", vec![seen("第二種")]);
+    let id = |n: &str| t.items().iter().find(|i| i.title == n).unwrap().id;
+    let (a, b) = (id("第一種"), id("第二種"));
+    t.act(PreventWrite::Merge { from: b, into: a }).unwrap();
+    let job = t.open(FLOW, "丙");
+    t.to_handoff(job);
+    let give = |x: &str, y: &str| {
+        let one = |id, happened: &str| SeenNew {
+            happened: happened.to_string(),
+            ..same(id, "又一次")
+        };
+        let gave = foreman::store::said::Gave {
+            leftovers: Some(vec![leftovers_common::item("要你選", "you")]),
+            prevent: Some(answers(vec![one(a, x), one(b, y)])),
+            ..Default::default()
+        };
+        t.pass(job, gave).unwrap();
+        let mut told: Vec<String> = (t.item(a).seen.iter())
+            .filter(|s| s.job.as_ref().unwrap().0 == job)
+            .map(|s| s.happened.clone())
+            .collect();
+        told.sort();
+        assert_eq!(told, [x, y]);
+        assert_eq!(t.item(a).times(), 3);
+    };
+    give("AAAA 這一次的說明在這裡", "BBBB 這一次的說明在這裡");
+    back_to_handoff(&t, job);
+    give("CCCC 重交之後的說明在這", "DDDD 重交之後的說明在這");
 }
 
 /// 決定過又發生：四種各一列。

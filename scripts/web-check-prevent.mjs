@@ -1,6 +1,7 @@
 // 「避免再犯」那一頁（web/prevent.html）的真瀏覽器檢查。由 web-check.mjs 的 runFixtures 叫，開頁與量字級、對比的工具由它交進來。
 //   桌機 1280、手機 390 各走一遍：等你決定（件數、排序、三段內容、每一次）、專案篩選、搜尋（按 / 跳過去、打字只留對得上的）、
 //   三顆按下去（做成檢查、寫成規則打換行時按不動與那句、不要沒寫理由按不動）、已決定、沒有東西時、當證據的檔打得開、
+//   用中文輸入法組字（兩個打字格：組字途中收到新資料也不換掉那一格、組到一半就按送出送的是最後的字）、
 //   首頁的入口與頁尾那句提醒連得過去。每一種樣子都量橫向捲動、字級、對比、切到的字。
 //   截圖 prevent-desktop.png、prevent-phone.png，其他幾張在後面加 -rule、-check、-no、-decided、-empty、-home。
 import { readFile } from 'node:fs/promises';
@@ -133,6 +134,52 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     const { consoleErrors } = p;
     r.consoleErrors.push(...consoleErrors);
     await page.close();
+
+    // 輸入法組字：keyboard.type 與 fill 不經過輸入法，要用瀏覽器給輸入法的那條路打。
+    let turn = 0;
+    const ime = await openPage(b, width, `${base}prevent.html?f=prevent`, { before: async (pg) => {
+      await pg.addInitScript(() => {
+        const Real = window.EventSource;
+        window.EventSource = class extends Real { constructor(...a) { super(...a); window.__events = this; } };
+      });
+      await pg.route('**/api/panel?*', async (route) => {
+        const res = await route.fetch();
+        const got = await res.json();
+        got.prevent.items.find((i) => i.id === 1).note = `第 ${turn} 版`;
+        await route.fulfill({ response: res, json: got });
+      });
+    } });
+    await ready(ime.page);
+    const cdp = await ime.page.context().newCDPSession(ime.page);
+    const compose = (text) => cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+    if (!(await ime.page.locator('.three').count())) await ime.page.click('.list .pick'); // 手機上一開始可能是收著的
+    for (const [which, key, start] of [['不要', 'no', ''], ['寫成規則', 'rule', open[0].proposal]]) {
+      const cell = ime.page.locator(`[data-draft="${key}:1"]`);
+      await ime.page.click(`[data-k="how:${key}"]`);
+      await cell.focus();
+      await cell.evaluate((el) => { el.__mine = true; el.setSelectionRange(el.value.length, el.value.length); });
+      for (const text of ['ㄋ', 'ㄋㄧ', 'ㄋㄧˇ']) await compose(text);
+      // 組到一半，別件工作剛好結束、頁面自己重抓。
+      turn++;
+      const fetched = ime.page.waitForResponse((r) => r.url().includes('api/panel'));
+      await ime.page.evaluate(() => window.__events.dispatchEvent(new Event('changed')));
+      await (await fetched).finished();
+      await ime.page.waitForTimeout(200); // 等的是不該發生的重畫，沒有訊號可以等
+      eq(`${which}：組字途中收到新資料，還是原本那一格`, await cell.evaluate((el) => el.__mine === true && el === document.activeElement), true);
+      await compose('你');
+      await cdp.send('Input.insertText', { text: '你' });
+      eq(`${which}：組完字，格子裡`, await cell.inputValue(), `${start}你`);
+      await ime.page.waitForFunction((v) => document.querySelector('.detail .note')?.textContent === v, `第 ${turn} 版`, { timeout: 10_000 })
+        .catch(() => r.bad.push(`${name} ${which}：組完字沒補畫收到的新資料`));
+      eq(`${which}：補畫後游標還在`, await cell.evaluate((el) => el === document.activeElement && el.selectionEnd === el.value.length), true);
+    }
+    // 組到一半直接按送出：瀏覽器這時才把字定下來，送的要是最後的字，不是上次畫的。
+    await compose('好');
+    const sent = ime.page.waitForRequest((q) => q.method() === 'POST' && q.url().includes('api/press'));
+    await ime.page.click('[data-button="B96"]');
+    eq('組到一半就按〔寫進去〕，送出的字', (await sent).postDataJSON().input.text, `${open[0].proposal}你好`);
+    r.consoleErrors.push(...ime.consoleErrors);
+    await ime.page.close();
 
     // 沒有東西時。
     const bare = await openPage(b, width, `${base}prevent.html?f=prevent`, { before: async (pg) => {

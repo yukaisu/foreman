@@ -284,7 +284,7 @@ fn parse(args: &[OsString]) -> Result<(Cmd, Option<PathBuf>), String> {
         "add" => &["--file"],
         "decide" => &["--check", "--project", "--rule", "--at", "--no", "--said"],
         "back" | "waive" => &["--said"],
-        "merge" => &["--into"],
+        "merge" => &["--into", "--said"],
         "show" | "discuss" | "split" | "again" => &[],
         _ => return Err(format!("prevent 沒有「{sub}」這個子指令")),
     };

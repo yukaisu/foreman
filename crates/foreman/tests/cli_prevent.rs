@@ -61,6 +61,13 @@ fn filled(name: &str) -> PathBuf {
     t.db.clone()
 }
 
+/// 拆出來、還在等決定的那一筆。
+fn item_apart(db: &Path) -> String {
+    let all = Reader::open(db).unwrap().prevent_items().unwrap();
+    let one = all.iter().find(|i| i.state == "open").unwrap();
+    one.id.to_string()
+}
+
 /// 說明裡的指令（反引號包著、從這支程式開始的），照出現的順序。
 fn commands(said: &str) -> Vec<String> {
     let parts = said.split('`').skip(1).step_by(2);
@@ -107,6 +114,10 @@ fn discuss_prints_everything_and_its_commands_run() {
             .replace("<專案>", "foreman");
         run = run.replace("<工作編號>", "4");
         run = match sub {
+            // 先教的是兩筆都在等的；後面那道併進決定過的，要附原話。用到時第 2 筆已經決定了。
+            "merge" if run.contains("<決定過的筆號>") => run
+                .replace("<決定過的筆號>", "2")
+                .replace("<筆號>", &item_apart(&db)),
             "merge" => run.replacen("<筆號>", "1", 1).replacen("<筆號>", "2", 1),
             "split" => run.replace("<那一次的編號>", &seen_of(&db, 2)),
             "back" => run.replace("<筆號>", "5"),

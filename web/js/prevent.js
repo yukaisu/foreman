@@ -47,7 +47,9 @@ function button(code, label, o) {
   const me = { code, action: o.action, job: null, check: o.check, input: o.input ?? null, scope: o.scope, key: o.key ?? null, draftKeys: o.draftKeys, onOk: o.onOk };
   const can = pressable({ up: view.transport === 'up', snapshot: view.snapshot, button: { can: true } });
   const off = !can.can || isPending(me) || o.off === true;
-  return h('button', { class: `go${o.pri ? ' pri' : ''}`, type: 'button', 'data-button': code, 'data-k': `${code}:${o.scope}:${o.key ?? ''}`, title: can.can ? null : GLOBAL_WHY[can.why], disabled: off, on: { click: () => press(me) } }, label);
+  // 要送的字按下去那一刻才拿：輸入法組字到一半就按，字是這時才定下來的，畫面還沒重畫。
+  const send = () => press(typeof o.input === 'function' ? { ...me, input: o.input() } : me);
+  return h('button', { class: `go${o.pri ? ' pri' : ''}`, type: 'button', 'data-button': code, 'data-k': `${code}:${o.scope}:${o.key ?? ''}`, title: can.can ? null : GLOBAL_WHY[can.why], disabled: off, on: { click: send } }, label);
 }
 function result(scope) {
   const r = resultFor(scope);
@@ -74,8 +76,15 @@ function projectPick(i, label) {
 }
 const projectOf = (i) => (needsProject(i) ? project.get(i.id) || null : i.projects[0]);
 
+// 正在用輸入法組字的那一格（注音打到一半）。這時換掉它，組到一半的字會變成好幾份留在格子裡，所以 draw 先不畫，組完再補。
+let composing = null;
 function box(key, rows, max = null) {
-  return h('textarea', { rows, id: key, 'data-draft': key, 'aria-describedby': `${key}-why`, maxlength: max, on: { input: (e) => { setDraft(key, e.target.value); draw(); } } });
+  const keep = (e) => setDraft(key, e.target.value);
+  return h('textarea', { rows, id: key, 'data-draft': key, 'aria-describedby': `${key}-why`, maxlength: max, on: {
+    compositionstart: (e) => { composing = e.target; },
+    input: (e) => { keep(e); draw(); },
+    compositionend: (e) => { composing = null; keep(e); repaint(); },
+  } });
 }
 // 打字格的值要另外放：textarea 沒有 value 屬性。
 function typed(key, rows, start = '') {
@@ -116,7 +125,7 @@ function choose(i) {
       at.rule === 'project' ? projectPick(i, '哪個專案') : null,
       h('div', { class: 'acts' }, button('B96', '寫進去', {
         pri: true, scope, check, off: !!bad || needs, draftKeys: [key],
-        input: { text: draft(key), at: at.rule, project: at.rule === 'project' ? where : null },
+        input: () => ({ text: draft(key), at: at.rule, project: at.rule === 'project' ? where : null }),
         onOk: () => { started.delete(key); decided(i, at.rule === 'all' ? '寫好了，之後派的每一個 AI 都會收到。' : '開了一件小修把那一句加進去，合進去之後才算寫好。')(); },
       }), cancel));
   }
@@ -125,7 +134,7 @@ function choose(i) {
     const text = typed(key, 3);
     return h('div', { class: 'ask' },
       h('label', { class: 'lead', for: key }, '為什麼不要（一定要寫，之後查得到）'), text,
-      h('div', { class: 'acts' }, button('B97', '不要，留下理由', { pri: true, scope, check, off: !/[\p{L}\p{N}]/u.test(draft(key)), draftKeys: [key], input: { why: draft(key) }, onOk: decided(i, '理由留在「已決定」，之後查得到。') }), cancel));
+      h('div', { class: 'acts' }, button('B97', '不要，留下理由', { pri: true, scope, check, off: !/[\p{L}\p{N}]/u.test(draft(key)), draftKeys: [key], input: () => ({ why: draft(key) }), onOk: decided(i, '理由留在「已決定」，之後查得到。') }), cancel));
   }
   return null;
 }
@@ -284,6 +293,7 @@ const opened = () => new Set([...document.querySelectorAll('[data-seen] details[
 
 let last = '';
 function draw({ auto = false } = {}) {
+  if (composing?.isConnected) return;
   view.now = viewNow();
   // 自己重抓回來的內容跟上次一樣就不動畫面：正在選字、捲到一半不會被打斷。
   const looks = JSON.stringify([page, missed, view.transport, view.snapshot?.paired, view.snapshot?.buttons_open, view.versionChanged, Math.floor(view.now / 86_400_000)]);

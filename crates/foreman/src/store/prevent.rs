@@ -102,7 +102,7 @@ pub enum PreventWrite {
 }
 
 impl PreventWrite {
-    /// 是不是在替使用者決定：編輯器裡的 AI 要附他的原話。
+    /// 是不是在替使用者決定：編輯器裡的 AI 要附他的原話。併起來要看併進哪一筆，在 `write` 裡判。
     fn decides(&self) -> bool {
         match self {
             PreventWrite::Check { .. }
@@ -226,6 +226,7 @@ pub(super) fn save(
     };
     let project: String =
         tx.query_row("SELECT project FROM jobs WHERE id = ?1", [of], |r| r.get(0))?;
+    let mut written = Vec::new();
     for one in &said.items {
         let one = SeenNew {
             project: Some(project.clone()),
@@ -233,7 +234,7 @@ pub(super) fn save(
             at: None,
             ..one.clone()
         };
-        see(tx, now, Some(of), &one)?;
+        see(tx, now, Some(of), &one, &mut written)?;
     }
     let over = (!said.passed_over.is_empty())
         .then(|| json(&said.passed_over))
@@ -453,11 +454,13 @@ fn picked_item(tx: &Transaction, id: i64, rev: Option<i64>) -> Result<Item, Stor
 }
 
 /// 記一次發生：併進同一種的那筆，沒有就開新的一筆。同一件工作重交的換掉原本那次，次數不變。
+/// `written` 是這一次交的、已經寫好的那幾列：同一次交的兩筆指到同一筆時（派工之後那兩種剛好被併起來）各留一列，不互相蓋掉。
 fn see(
     tx: &Transaction,
     now: Millis,
     job: Option<JobId>,
     s: &SeenNew,
+    written: &mut Vec<i64>,
 ) -> Result<Added, StoreError> {
     let mut into = match s.same_as {
         Some(id) => item(tx, id)?,
@@ -483,8 +486,11 @@ fn see(
     };
     let before: Option<i64> = match job {
         Some(job) => {
-            let sql = "SELECT id FROM prevent_seen WHERE item_id = ?1 AND job_id = ?2 LIMIT 1";
-            tx.query_row(sql, [to, job], |r| r.get(0)).optional()?
+            let sql = "SELECT id FROM prevent_seen WHERE item_id = ?1 AND job_id = ?2 ORDER BY id";
+            let mut stmt = tx.prepare(sql)?;
+            let mine = stmt.query_map([to, job], |r| r.get(0))?;
+            let mine = mine.collect::<Result<Vec<i64>, _>>()?;
+            mine.into_iter().find(|id| !written.contains(id))
         }
         None => None,
     };
@@ -495,6 +501,7 @@ fn see(
              evidence = ?7 WHERE id = ?8",
             params![s.title, s.happened, s.again, s.proposal, s.make, s.scope, evidence, id],
         )?;
+        written.push(id);
     } else {
         tx.execute(
             "INSERT INTO prevent_seen (item_id, job_id, from_code, project, at, title, happened, again, proposal, \
@@ -503,6 +510,7 @@ fn see(
                 to, job, s.from, s.project, at, s.title, s.happened, s.again, s.proposal, s.make, s.scope, evidence
             ],
         )?;
+        written.push(tx.last_insert_rowid());
         if let Some(i) = &into {
             happened_again(tx, now, i, at)?;
         }
@@ -775,6 +783,20 @@ pub(in crate::store) fn write(
                     from.id
                 ));
             }
+            // 又發生、等使用者重新決定的規則照舊附給每個 AI；併掉就悄悄沒了。拿掉 tests/prevent_items.rs 的 `merging_never_loses_a_decision` 會紅。
+            if from.rule_at.as_deref() == Some("all") {
+                return no(format!(
+                    "第 {} 筆的規則還附給每個 AI，併掉就沒有了：反過來把第 {} 筆併進第 {} 筆；第 {} 筆不能併的話，先請使用者重新決定第 {} 筆",
+                    from.id, into.id, from.id, into.id, from.id
+                ));
+            }
+            // 併進決定過的，等決定的那筆就跟著算決定了：等於替使用者決定。拿掉同一支測試會紅。
+            if into.state != "open" && act.editor && act.said.is_none() {
+                return no(format!(
+                    "第 {} 筆已經決定過了，併進去就不再等使用者決定：先跟他談，用 --said 附他的原話",
+                    into.id
+                ));
+            }
             let last: Millis = tx.query_row(
                 "SELECT max(at) FROM prevent_seen WHERE item_id = ?1",
                 [from.id],
@@ -790,9 +812,11 @@ pub(in crate::store) fn write(
                  (SELECT waiting_since FROM prevent_items WHERE id = ?2)) WHERE id = ?1 AND state = 'open'",
                 [into.id, from.id],
             )?;
+            let said = act.said.as_ref().map(Words::as_str);
+            let by_editor = act.editor && said.is_some();
             tx.execute(
-                "UPDATE prevent_items SET merged_into = ?1, rev = rev + 1 WHERE id = ?2",
-                [into.id, from.id],
+                "UPDATE prevent_items SET merged_into = ?1, said = ?3, by_editor = ?4, rev = rev + 1 WHERE id = ?2",
+                params![into.id, from.id, said, by_editor],
             )?;
             happened_again(&tx, now, &into, last)?;
             refresh(&tx, into.id)?;
@@ -1108,7 +1132,7 @@ fn add(tx: &Transaction, now: Millis, all: &[SeenNew]) -> Result<Vec<Added>, Sto
             });
             continue;
         }
-        out.push(see(tx, now, None, s)?);
+        out.push(see(tx, now, None, s, &mut Vec::new())?);
     }
     Ok(out)
 }
