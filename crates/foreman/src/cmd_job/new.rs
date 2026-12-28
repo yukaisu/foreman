@@ -97,9 +97,13 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
     let kind = work_type.as_ref().or(frozen.table.work_type.as_ref());
     // 舊格式的表不擋：那時還沒有類型，擋了會讓還沒改版的表一件都開不了。
     if kind.is_none() && frozen.table.format >= 16 && !frozen.table.leads() {
-        eprintln!(
-            "沒有開：看不出這件是哪一種工作，加 --type measure（量測與實驗）或 --type document（文件與視覺產出）"
-        );
+        // 正式的 report 只會是這兩種；自己寫的表可能是任何一種。
+        let may =
+            |code: &str| frozen.table.name != "report" || ["measure", "document"].contains(&code);
+        let ways: Vec<String> = (card::WORK_TYPES.iter().filter(|(code, _)| may(code)))
+            .map(|(code, name)| format!("--type {code}（{name}）"))
+            .collect();
+        eprintln!("沒有開：看不出這件是哪一種工作，加 {}", ways.join("或 "));
         return 2;
     }
     let kind = kind.map(|k| card::type_name(k).to_string());

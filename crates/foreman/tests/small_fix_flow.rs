@@ -449,6 +449,36 @@ fn a_small_fix_waits_for_two_presses_and_is_always_reviewed() {
     assert!(!r.site.control(job).exists(), "資料夾沒收");
 }
 
+/// 沒記類型、沒標欄的舊小修停在〔開始〕，換到新的表接著走：類型一起補上，不會從「找答案」跳回「定目標」。
+#[test]
+fn an_old_small_fix_gets_its_type_when_it_moves_to_the_new_table() {
+    let mut r = rig("typed-on-switch", Some(&["web/"]), ai(|_, _| {}));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
+    let text = std::fs::read_to_string(dir.join("small-fix.toml")).unwrap();
+    let text = no_board_marks(&text).replace("\nformat = 16", "\nformat = 14");
+    let old = freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0;
+    r.publish_this(old.clone());
+    let job = r.open_as(old, Default::default());
+    r.until_gate(job, "start-ok");
+    let card = |r: &Rig| {
+        let c = r.on_web(job)["card"].clone();
+        (c["type"].clone(), c["column"].clone(), c["guessed"].clone())
+    };
+    let guessed = card(&r).2;
+    assert_eq!((card(&r).0, guessed), (Value::Null, json!(true)));
+    let to = r.publish("小修");
+    r.h.switch_table(SwitchAct {
+        job,
+        to,
+        how: SwitchHow::MoveOn,
+        why: Words::new("換版").unwrap(),
+        seen: r.read(job).row.version,
+        by: By::Cli,
+    })
+    .unwrap();
+    assert_eq!(card(&r), (json!("fix"), json!("answer"), json!(false)));
+}
+
 /// 按〔做到好〕：〔開始〕照樣等你按這一次，之後審過程式就自己合、自己結束。沒按的停在合併，GitHub 收到 0 次合併。
 #[test]
 fn a_small_fix_with_through_merges_by_itself() {

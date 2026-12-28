@@ -105,6 +105,9 @@ fn a_name_needs_one_bar_and_words_on_both_sides() {
         );
     }
     assert_eq!(bad(&with("after", Some("一\n二".into())), true), ["after"]);
+    for text in ["前\u{200b}", "前\u{2028}後"] {
+        assert_eq!(bad(&with("after", Some(text.into())), true), ["after"]);
+    }
     let card = with("after", Some("重跑也冪等".into()));
     let why = check(&card, true, &["冪等".to_string()]);
     assert_eq!(why.len(), 1);
@@ -144,15 +147,17 @@ fn only_what_stays_true_is_carried_over() {
         after: Some("字".repeat(61)),
         ..good()
     };
-    let kept = long
-        .clone()
-        .keep_good(&check(&long, true, &[]), Some(&before));
+    let kept = long.clone().keep_good(Some(&before), true, &[]);
     assert_eq!(kept.name, before.name);
     assert_eq!(kept.after, None);
     assert_eq!(kept.progress, long.progress);
     assert!(kept.incomplete);
-    // 改過的那份蓋上去，沒重寫的留原本的。
+    // 上一張的名稱自己就不合格：不拿來補。
+    let kept = Card::default().keep_good(Some(&long), true, &[]);
+    assert_eq!((kept.name, kept.change), (None, long.change));
+    // 改過的那份蓋上去，沒重寫（只有空白也算）的留原本的。
     let patched = good().patched(Card {
+        origin: Some("  ".into()),
         after: Some("新的".into()),
         ..Card::default()
     });

@@ -130,6 +130,8 @@ struct Change {
     close: Vec<Close>,
     /// 換版時改成的凍結內容指紋；`None` 不改。
     fingerprint: Option<String>,
+    /// 換到的那一版寫的工作類型：工作還沒有類型才補上，已經有的不動；`None` 不補。
+    work_type: Option<String>,
     /// 換版時「從何時開始等你」照給的寫；`None` 照狀態算（停下等你寫現在，其他清掉）。
     waiting_since: Option<Option<Millis>>,
     /// 懂多少、要懂到多深；`None` 不改。
@@ -646,6 +648,7 @@ fn change_of(row: &Loaded, (d, close): (Decision, Vec<Close>)) -> Change {
         effects: d.effects,
         close,
         fingerprint: None,
+        work_type: None,
         waiting_since: None,
         grasp: None,
         seat: Seat::Keep,
@@ -764,6 +767,7 @@ fn plan_edit(row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
         effects: Vec::new(),
         close: Vec::new(),
         fingerprint: None,
+        work_type: None,
         waiting_since: None,
         grasp: None,
         seat: Seat::Keep,
@@ -794,6 +798,7 @@ fn unchanged(row: &Loaded, note: Note) -> Change {
         effects: Vec::new(),
         close: Vec::new(),
         fingerprint: None,
+        work_type: None,
         waiting_since: None,
         grasp: None,
         seat: Seat::Keep,
@@ -1250,6 +1255,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 effects: Vec::new(),
                 close: Vec::new(),
                 fingerprint: None,
+                work_type: None,
                 waiting_since: None,
                 grasp: None,
                 seat: Seat::Keep,
@@ -1286,6 +1292,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 // 開始只從等開始、被停掉、該走下一格走，都沒有還沒結束的執行。
                 close: Vec::new(),
                 fingerprint: None,
+                work_type: None,
                 waiting_since: None,
                 grasp: None,
                 seat: Seat::Keep,
@@ -1357,6 +1364,7 @@ fn drop_change(
         effects: d.effects,
         close,
         fingerprint: None,
+        work_type: None,
         waiting_since: None,
         grasp: None,
         seat: Seat::Keep,
@@ -1461,7 +1469,8 @@ fn write(
          place = ?3, place_since = ?4, started = ?5, version = version + 1, updated_at = ?6, \
          dropped_reason = coalesce(?9, dropped_reason), merged_into = coalesce(?10, merged_into), \
          title = coalesce(?11, title), stream = CASE WHEN ?12 THEN ?13 ELSE stream END, \
-         {set_seat}know = coalesce(?15, know), depth = coalesce(?16, depth) \
+         {set_seat}know = coalesce(?15, know), depth = coalesce(?16, depth), \
+         work_type = coalesce(work_type, ?17) \
          WHERE id = ?7 AND version = ?8{no_fp}"
     );
     // 舊去處：從別的去處變成放棄的那一筆才排進收尾（下面）。不用 `c.place` 判：對已經放棄的工作改標題，它也是放棄。
@@ -1486,7 +1495,8 @@ fn write(
             c.stream.flatten(),
             c.fingerprint,
             c.grasp.as_ref().map(Grasp::know),
-            c.grasp.as_ref().map(Grasp::depth)
+            c.grasp.as_ref().map(Grasp::depth),
+            c.work_type
         ],
     )?;
     if changed != 1 {
@@ -1947,6 +1957,7 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
             effects: Vec::new(),
             close: Vec::new(),
             fingerprint: None,
+            work_type: None,
             waiting_since: None,
             grasp: None,
             seat: Seat::Keep,
@@ -2251,6 +2262,7 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
         effects: d.effects,
         close: Vec::new(),
         fingerprint: Some(to_fp.clone()),
+        work_type: new.table.work_type.clone(),
         waiting_since: keep_waiting,
         grasp: None,
         seat: Seat::Keep,
@@ -2588,6 +2600,7 @@ fn put_back(
         effects: p.d.effects,
         close: p.close,
         fingerprint: Some(p.from_fp.to_string()),
+        work_type: None,
         waiting_since: Some(p.waiting_since),
         grasp: None,
         seat: Seat::Keep,

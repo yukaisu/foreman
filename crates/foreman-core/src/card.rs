@@ -1,6 +1,7 @@
 //! 看板上一張卡的規則：這件是哪一種工作、放哪一欄、AI 寫的說明合不合格、現在還給不給看。
 //!
-//! 類型、欄、說明每一格的名字與字數只有這一份；步驟表、網頁說明各抄一份，由測試對回這裡（`table_real`、`web_format`）。
+//! 類型、欄、說明每一格的名字與字數只有這一份；步驟表、網頁說明各抄一份，由測試對回這裡（類型與欄：`table_real`、`web_format`；
+//! 八格的名字：`web_fixtures_shape` 拿程式組出來的 `card` 對說明，字數沒有寫在別處）。
 //! AI 交件的表格還沒有這張說明，步驟表寫了要交的現在也沒人交：工作照常走，網頁拿到空的字。
 //! 說明寫壞也不該讓工作失敗：它是給人看的摘要，不值得為它重做一格，改不好就 `keep_good`。
 
@@ -134,24 +135,38 @@ impl Card {
         self
     }
 
-    /// 改過的那份蓋上去：這次有寫的用新的，沒寫的留原本的。
+    /// 改過的那份蓋上去：這次有寫的用新的，沒寫（只有空白也算）的留原本的。
     pub fn patched(&self, newer: Card) -> Card {
-        let mut out = newer;
+        let mut out = newer.tidy(true, None);
         let all: Vec<&str> = FIELDS.iter().map(|(key, ..)| *key).collect();
         out.fill(&all, self);
         out
     }
 
-    /// 還是不合格：有問題的那幾格清空，名稱、改變、起因有上一張的就用上一張的。
-    pub fn keep_good(mut self, problems: &[(&str, String)], before: Option<&Card>) -> Card {
-        let bad: Vec<&str> = problems.iter().map(|(key, _)| *key).collect();
-        self.clear(&bad);
+    /// 還是不合格：有問題的那幾格清空，名稱、改變、起因在上一張合格的就用上一張的。`asks`、`avoid` 同 `check`。
+    pub fn keep_good(mut self, before: Option<&Card>, asks: bool, avoid: &[String]) -> Card {
+        let bad = |card: &Card| -> Vec<&str> {
+            (check(card, asks, avoid).iter().map(|(key, _)| *key)).collect()
+        };
+        self.clear(&bad(&self));
         if let Some(before) = before {
-            self.fill(CARRIED, before);
+            let mut good = before.clone();
+            good.clear(&bad(before));
+            self.fill(CARRIED, &good);
         }
         self.incomplete = true;
         self
     }
+}
+
+/// 看不見的字：換行（含 Unicode 的兩個）、零寬字、改變文字方向的字。表情符號用來接字的 U+200D 不算。
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200b}' | '\u{200c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'
+                ..='\u{202e}' | '\u{2060}' | '\u{feff}'
+        )
 }
 
 /// 整理過（`Card::tidy`）的一張哪裡不合格：（哪一格, 給 AI 看的原因）；合格是空的。
@@ -170,8 +185,8 @@ pub fn check(card: &Card, asks: bool, avoid: &[String]) -> Vec<(&'static str, St
         if n > *max {
             add(format!("{n} 字，上限 {max}"));
         }
-        if text.chars().any(char::is_control) {
-            add("不能換行".to_string());
+        if text.chars().any(unseen) {
+            add("不能換行，也不能有看不見的字".to_string());
         }
         let used: Vec<&str> = (avoid.iter().map(String::as_str))
             .filter(|w| text.contains(w))
