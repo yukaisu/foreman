@@ -200,3 +200,27 @@ pub const DEPTH_NAMES: &[&str] = &["不用管", "抓重點", "要能自己改", 
 
 /// 懂透：標了它的工作，審程式過了要附一份講解（`EXPLAIN`）。
 pub const DEEP: &str = "deep";
+
+/// 控制字元、看不見的字元與會改左右方向的字元。
+pub fn odd_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{feff}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
+}
+
+/// 別人寫的字給人看之前（終端機、新首頁的面板）：控制字元（含換行、Esc）與看不見的方向字元換成空白。
+pub fn plain(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let picture = |c: Option<&char>| {
+        c.is_some_and(
+            |c| matches!(c, '\u{fe0f}' | '\u{2190}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}'),
+        )
+    };
+    // 兩個圖案中間的 U+200D 是把它們接成一個表情（一家人、職業）用的，留著。
+    let joins = |i: usize| {
+        chars[i] == '\u{200d}' && picture(chars[..i].last()) && picture(chars.get(i + 1))
+    };
+    let clean: String = (chars.iter().enumerate())
+        .map(|(i, c)| if odd_char(*c) && !joins(i) { ' ' } else { *c })
+        .collect();
+    clean.trim().to_string()
+}

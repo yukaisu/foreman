@@ -208,8 +208,8 @@ pub fn diff(old: &Frozen, new: &Frozen) -> Diff {
 }
 
 /// 兩格一樣：中文名與看板欄（`label`、`column`）以外的欄位全同，指到的檔內容也同。
-/// 要不要寫說明卡（`card`）照樣算改了：那格的 AI 要交的東西不一樣。
 /// 這兩樣只給人看、不影響怎麼走，補上或改字不算改了：不然替表補一次中文名，每件舊工作都要重判一次。
+/// 要不要寫說明卡（`card`）照樣算改了：那格的 AI 要交的東西不一樣。
 fn same_step(a: &Step, fa: &Frozen, b: &Step, fb: &Frozen) -> bool {
     let unnamed = |s: &Step| Step {
         label: None,

@@ -2404,6 +2404,16 @@ fn new_keeps_which_kind_of_work_it_is() {
         "沒有開：看不出這件是哪一種工作，加 --type measure（量測與實驗）或 --type document（文件與視覺產出）"
     );
     assert!(!p.db.exists(), "沒開成不該建資料檔");
+    // 自己寫的表可能是任何一種：五種都列。
+    let own = p.db.with_file_name("own.toml");
+    let text = "format = 16\nname = \"own\"\ntitle = \"x\"\n\n[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"看\"\n";
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, text).unwrap();
+    let o = new(&own.display().to_string(), &[]);
+    assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
+    for code in ["feature", "fix", "topic", "measure", "document"] {
+        assert!(o.err.contains(&format!("--type {code}（")), "{}", o.err);
+    }
     let o = new(&topic, &["--type", "bug"]);
     assert_eq!(o.code, Some(2));
     assert!(

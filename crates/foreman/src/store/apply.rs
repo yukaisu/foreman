@@ -2600,6 +2600,7 @@ fn put_back(
         effects: p.d.effects,
         close: p.close,
         fingerprint: Some(p.from_fp.to_string()),
+        // 換版時補上的類型刻意留著：工作是哪一種不會因為換回舊版而變，只有看板看它。
         work_type: None,
         waiting_since: Some(p.waiting_since),
         grasp: None,

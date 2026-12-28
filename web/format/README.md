@@ -318,7 +318,7 @@
 
 `{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete}`：
 
-- `type` 是哪一種工作：`feature` 功能開發、`fix` 修正錯誤、`topic` 討論與選型、`measure` 量測與實驗、`document` 文件與視覺產出。以前開的工作、步驟表沒寫又沒給的是 null。
+- `type` 是哪一種工作：`feature` 功能開發、`fix` 修正錯誤、`topic` 討論與選型、`measure` 量測與實驗、`document` 文件與視覺產出。以前開的工作、步驟表沒寫又沒給的是 null；以前開的換到寫了類型的新步驟表就有。
 - `column` 是看板哪一欄：`goal` 定目標、`answer` 找答案、`make` 做出來、`result` 看結果。做完、放棄的是 null。
 - `guessed` 是真代表這一欄是估的：開工時的步驟表沒寫欄，照進度段與去處估。
 - 後面八格是 AI 寫的說明，都是字串或 null：`name` 名稱（「前半｜事項」）、`change` 完成後的改變、`origin` 起因、`progress` 目前進度、`stuck` 卡在哪裡、`todo` 你要做的、`after` 完成之後、`note` 備註。沒交過的都是 null，畫面改用別的欄位寫，不要空著一塊。

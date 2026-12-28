@@ -458,6 +458,12 @@ fn an_old_small_fix_gets_its_type_when_it_moves_to_the_new_table() {
     let text = no_board_marks(&text).replace("\nformat = 16", "\nformat = 14");
     let old = freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0;
     r.publish_this(old.clone());
+    let feature = Brief {
+        work_type: Some("feature".to_string()),
+        ..Brief::default()
+    };
+    let chosen = r.open_with(old.clone(), Default::default(), feature);
+    r.until_gate(chosen, "start-ok");
     let job = r.open_as(old, Default::default());
     r.until_gate(job, "start-ok");
     let card = |r: &Rig| {
@@ -467,16 +473,20 @@ fn an_old_small_fix_gets_its_type_when_it_moves_to_the_new_table() {
     let guessed = card(&r).2;
     assert_eq!((card(&r).0, guessed), (Value::Null, json!(true)));
     let to = r.publish("小修");
-    r.h.switch_table(SwitchAct {
-        job,
-        to,
-        how: SwitchHow::MoveOn,
-        why: Words::new("換版").unwrap(),
-        seen: r.read(job).row.version,
-        by: By::Cli,
-    })
-    .unwrap();
+    for job in [job, chosen] {
+        r.h.switch_table(SwitchAct {
+            job,
+            to,
+            how: SwitchHow::MoveOn,
+            why: Words::new("換版").unwrap(),
+            seen: r.read(job).row.version,
+            by: By::Cli,
+        })
+        .unwrap();
+    }
     assert_eq!(card(&r), (json!("fix"), json!("answer"), json!(false)));
+    // 開的時候自己講過的不蓋掉。
+    assert_eq!(r.on_web(chosen)["card"]["type"], "feature");
 }
 
 /// 按〔做到好〕：〔開始〕照樣等你按這一次，之後審過程式就自己合、自己結束。沒按的停在合併，GitHub 收到 0 次合併。

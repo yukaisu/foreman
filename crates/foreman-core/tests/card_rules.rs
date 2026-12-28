@@ -105,9 +105,12 @@ fn a_name_needs_one_bar_and_words_on_both_sides() {
         );
     }
     assert_eq!(bad(&with("after", Some("一\n二".into())), true), ["after"]);
-    for text in ["前\u{200b}", "前\u{2028}後"] {
+    for text in ["前\u{200b}", "前\u{2028}後", "前\u{2066}後", "\u{200d}"] {
         assert_eq!(bad(&with("after", Some(text.into())), true), ["after"]);
     }
+    // 接成一個表情符號用的那個字不算看不見的字。
+    let family = with("after", Some("👨\u{200d}👩 都看得到".into()));
+    assert_eq!(bad(&family, true), Vec::<&str>::new());
     let card = with("after", Some("重跑也冪等".into()));
     let why = check(&card, true, &["冪等".to_string()]);
     assert_eq!(why.len(), 1);
@@ -156,13 +159,19 @@ fn only_what_stays_true_is_carried_over() {
     let kept = Card::default().keep_good(Some(&long), true, &[]);
     assert_eq!((kept.name, kept.change), (None, long.change));
     // 改過的那份蓋上去，沒重寫（只有空白也算）的留原本的。
-    let patched = good().patched(Card {
-        origin: Some("  ".into()),
-        after: Some("新的".into()),
-        ..Card::default()
-    });
+    let patched = good().patched(
+        Card {
+            origin: Some("  ".into()),
+            after: Some("新的".into()),
+            ..Card::default()
+        },
+        true,
+    );
     assert_eq!(patched.after.as_deref(), Some("新的"));
     assert_eq!(patched.origin, good().origin);
+    // 接著往下走的格子，改的時候多寫的一樣拿掉。
+    let goes_on = good().tidy(false, None).patched(good(), false);
+    assert_eq!((goes_on.stuck, goes_on.todo), (None, None));
 }
 
 #[test]

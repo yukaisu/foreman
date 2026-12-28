@@ -7,6 +7,7 @@
 
 use crate::decide::{Job, Status, Why};
 use crate::progress::{Track, progress};
+use crate::said::plain;
 use crate::table::{Body, CARD_ASK, Table};
 use serde::{Deserialize, Serialize};
 
@@ -135,9 +136,9 @@ impl Card {
         self
     }
 
-    /// 改過的那份蓋上去：這次有寫的用新的，沒寫（只有空白也算）的留原本的。
-    pub fn patched(&self, newer: Card) -> Card {
-        let mut out = newer.tidy(true, None);
+    /// 改過的那份蓋上去：這次有寫的用新的，沒寫（只有空白也算）的留原本的。`asks` 同 `check`。
+    pub fn patched(&self, newer: Card, asks: bool) -> Card {
+        let mut out = newer.tidy(asks, None);
         let all: Vec<&str> = FIELDS.iter().map(|(key, ..)| *key).collect();
         out.fill(&all, self);
         out
@@ -159,16 +160,6 @@ impl Card {
     }
 }
 
-/// 看不見的字：換行（含 Unicode 的兩個）、零寬字、改變文字方向的字。表情符號用來接字的 U+200D 不算。
-fn unseen(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{200b}' | '\u{200c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'
-                ..='\u{202e}' | '\u{2060}' | '\u{feff}'
-        )
-}
-
 /// 整理過（`Card::tidy`）的一張哪裡不合格：（哪一格, 給 AI 看的原因）；合格是空的。
 /// `asks`：這一格做完會停下等使用者。`avoid`：不能用的詞。
 pub fn check(card: &Card, asks: bool, avoid: &[String]) -> Vec<(&'static str, String)> {
@@ -185,7 +176,7 @@ pub fn check(card: &Card, asks: bool, avoid: &[String]) -> Vec<(&'static str, St
         if n > *max {
             add(format!("{n} 字，上限 {max}"));
         }
-        if text.chars().any(unseen) {
+        if plain(text) != text.trim() {
             add("不能換行，也不能有看不見的字".to_string());
         }
         let used: Vec<&str> = (avoid.iter().map(String::as_str))
