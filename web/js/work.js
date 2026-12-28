@@ -5,7 +5,7 @@ import { act, load, merged, nowMs, pair, scenarioOf, viewNow, watch, webVersionC
 import { answerLeft, dueDelay, hasHeld, heldText, nextDue, sysLines } from './text.js';
 import { bindPair, openPair, renderPairOnly } from './topbar.js';
 import { jobView, loadJob, setupViews } from './views.js';
-import { closePop, forgetJob } from './work-act.js';
+import { closePop, forgetJob, WAITS } from './work-act.js';
 import { detailOf, footOf, lanesOf, modelOf } from './work-data.js';
 import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFoot, renderNone, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
@@ -237,7 +237,7 @@ setupAct({ send: act, redraw: repaint, reload, now: nowMs, getView: () => view, 
 setupViews({
   getView: () => view, tz: TZ, reload, catchUp,
   host: {
-    key: () => (env.openId === null ? env.other : `job:${env.openId}`), redraw: repaint, close: () => env.on.close(), snoozed: repaint, picks: true,
+    key: () => (env.openId === null ? env.other : `job:${env.openId}`), redraw: repaint, close: () => env.on.close(), snoozed: repaint, picks: true, waits: WAITS,
     show: (tab) => { env.tab = tab; repaint(); },
   },
 });

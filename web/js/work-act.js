@@ -22,6 +22,9 @@ export const NOT_DRAWN = new Map([
   ['B91', '升級成子專案：畫在〔更多〕最後的 data-slot="wrap"'],
 ]);
 
+// 內容沒讀到（或抓不到）時也按不動的：併回 main、這次照樣審完合併。這裡打開就看得到按鈕，手快會沒看就送出。
+export const WAITS = new Set(['B51', 'B73']);
+
 // 每種停下的主要那顆：由左到右第一個有的。出錯停下的照 footParts 標成主要的那顆，單選題自己畫。
 const MAIN = {
   approve_plan: ['B14'], mockup: ['B17'], confirm_direction: ['B57'], confirm_start: ['B57'], first_take: ['B19'],

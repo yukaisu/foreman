@@ -97,8 +97,15 @@ function ageOf(since, now) {
 
 const order = (a, b) => (a.kind === 'need' ? 0 : 1) - (b.kind === 'need' ? 0 : 1) || (a.kind === 'need' ? (a.since ?? Infinity) - (b.since ?? Infinity) || a.id - b.id : a.id - b.id);
 
+// 統籌工作現在不用出卡：AI 照常在走，或在等底下的工作。要使用者處理、設了等待、暫停、晚點提醒、還沒開始、AI 沒在跑的都要出卡，不然沒地方按。
+function quietLead(job, st) {
+  if (job.kind !== 'umbrella') return false;
+  if (st.kind === 'run') return st.todo === NONE;
+  return job.state === 'waiting' && !job.card?.wait && !['paused', 'undecided', 'later'].includes(job.place);
+}
+
 // 整包 → {cards, lanes, projects, need, open, ended}。
-//   cards：每件沒結束的一張；統籌工作只有需要你處理時才出卡，其他時候只當子專案的名字
+//   cards：每件沒結束的一張；統籌工作平常執行中（含等底下的做完）只當子專案的名字，其他時候照樣出卡（見 quietLead）
 //   lanes：[{id, name, project, done}]，id 是統籌工作的編號
 export function modelOf(snapshot, { now, tz }) {
   const stalled = Number.isFinite(snapshot?.stalled_since);
@@ -115,7 +122,7 @@ export function modelOf(snapshot, { now, tz }) {
       ended.push(endedOf(job, tz));
       continue;
     }
-    if (job.kind === 'umbrella' && st.kind !== 'need') continue;
+    if (quietLead(job, st)) continue;
     const since = st.kind === 'need' && Number.isFinite(job.you?.since) ? job.you.since : null;
     const track = trackOf(job);
     cards.push({

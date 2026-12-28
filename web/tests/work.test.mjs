@@ -128,6 +128,21 @@ test('統籌工作只當子專案的名字；等你時才出一張卡，歸在�
   assert.equal(asks.open, 4);
 });
 
+test('統籌工作停著沒在走時也出卡，不然沒地方按〔不再等待〕這類；平常在走、等底下做完的不出', () => {
+  const lead = (o) => model({ ...team[0], ...o }, ...team.slice(1)).cards.some((c) => c.id === 9);
+  const wait = { kind: 'outside', what: 'DevOps', until: null, job: null, held_by: null };
+  const ai = (o) => ({ running: false, doing: null, blocked: null, ...o });
+  for (const [what, o] of Object.entries({
+    等待: { place: 'paused', state: 'waiting', card: { wait } }, 等使用者答題時設的等待: { state: 'waiting', card: { wait } }, 暫停: { place: 'paused', state: 'not_started' },
+    晚點提醒: { state: 'snoozed', snooze: { until: now + 24 * HOUR } }, 沒在跑: { state: 'ai_gone' }, 還沒開始: { state: 'not_started' }, 還沒決定: { place: 'undecided', state: 'not_started' }, 以後: { place: 'later', state: 'not_started' },
+    要人修才走得動: { state: 'working', ai: ai({ blocked: { why: 'bad_guard' } }) },
+  })) assert.ok(lead(o), what);
+  for (const [what, o] of Object.entries({
+    執行中: { state: 'working', ai: ai({ running: true }) }, 等底下做完: { state: 'waiting', waits_for: { jobs: [{ id: 10, title: '甲' }], until: null, leftovers: null } },
+    排隊: { state: 'working', ai: ai({ blocked: { why: 'queued' } }) }, 做完: { state: 'finished' },
+  })) assert.ok(!lead(o), what);
+});
+
 test('篩選：專案、子專案疊加；只看需要處理時跨專案；分組清單不套子專案', () => {
   const m = model(...team);
   const ids = (p, layout) => visible(m.cards, pick(p), layout).map((c) => c.id);

@@ -55,7 +55,7 @@ const { answerWaits } = await import('../js/rows.js');
 const { resetAct, resultFor, setDraft, setupAct } = await import('../js/act.js');
 const { dueDelay, HELD_BY, resultText, waitText } = await import('../js/text.js');
 const { jobView, loadJob, setupViews } = await import('../js/views.js');
-const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, NOT_DRAWN, renderAct, reopenRow, sessionText, waitInput, WHAT_MAX } = await import('../js/work-act.js');
+const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, NOT_DRAWN, renderAct, reopenRow, sessionText, waitInput, WAITS, WHAT_MAX } = await import('../js/work-act.js');
 
 const DAY = 86_400_000;
 const dir = new URL('../fixtures/', import.meta.url);
@@ -82,7 +82,7 @@ beforeEach(() => {
   opened = [];
   reply = (b) => ({ format: 4, ok: true, job: view.snapshot.jobs.find((j) => j.id === b.job) });
   setupAct({ getView: () => view, redraw() {}, reload: async () => {}, openPair() {}, now: () => view.now, later() {}, send: async (b) => { sent.push(structuredClone(b)); return reply(b); } });
-  setupViews({ getView: () => view, tz: 'Asia/Taipei', host: { key: () => null, redraw() {}, close() {}, show() {}, snoozed() {}, picks: true } });
+  setupViews({ getView: () => view, tz: 'Asia/Taipei', host: { key: () => null, redraw() {}, close() {}, show() {}, snoozed() {}, picks: true, waits: WAITS } });
 });
 const jobOf = (id) => view.snapshot.jobs.find((j) => j.id === id);
 const foot = (id, tab = 'sum') => renderAct(jobOf(id), jobView(id), tab, env);
@@ -130,12 +130,17 @@ test('做到好直接看得到，不收在選單裡', () => {
   assert.ok(codes(foot(414)).includes('B83'));
 });
 
-test('內容還沒讀到：核准、合併、示意圖可以都按不下去', () => {
+test('內容還沒讀到或抓不到：核准、合併、示意圖可以、併回 main、這次照樣審完合併都按不下去，讀到了才行', async () => {
   show(normal());
-  for (const [id, code] of [[412, 'B14'], [416, 'B24'], [414, 'B17']]) {
-    const el = foot(id).querySelector(`[data-button="${code}"]`);
-    assert.equal(el.disabled, true, code);
-  }
+  const all = [[412, 'B14'], [416, 'B24'], [414, 'B17'], [433, 'B51'], [471, 'B73']];
+  const off = () => all.map(([id, code]) => foot(id).querySelector(`[data-button="${code}"]`).disabled);
+  assert.deepEqual(off(), all.map(() => true), '還沒讀到');
+  globalThis.fetch = async () => { throw new Error('斷線'); };
+  for (const [id] of all) await loadJob(jobOf(id));
+  assert.deepEqual(off(), all.map(() => true), '抓不到');
+  globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: {} }) });
+  for (const [id] of all) await loadJob(jobOf(id));
+  assert.deepEqual(off(), all.map(() => false), '讀到了');
 });
 
 // 停在〔對話〕時換了一版、之後又抓不到：那一版沒在這裡畫給他看過，切回來不能按。
