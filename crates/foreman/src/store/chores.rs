@@ -146,7 +146,8 @@ fn copies(
 /// 第 `same` 件先前已經換到別的專案的清單：回那邊的號。重寫交接、另一件工作又報一次，不認回來就兩份；
 /// 那邊做完的也算，做過了。`to`：這次說在哪個專案；空的是沒說，換到哪都算。
 /// 沒說的，那個號要是自己專案的才算：寫了別的專案的號多半是打錯，掛上去等於默默吞掉。
-/// 這次交接已經有一件掛上去、或另一件的內容跟它一樣（`what` 是這一件的）的不算：同一號說了兩件事，不然有一件沒有人看得到。
+/// 這次交接已經有一件掛上去、或另一件也寫同一號而這件（`what`）的內容跟它不一樣的不算：同一號說了兩件事，不然有一件沒有人看得到。
+/// 原本那件換了說法、分不出是哪一件時兩件都另開：多一份看得到，比少一份好。
 pub(super) fn moved_before(
     tx: &Transaction,
     (job, run): (JobId, i64),
@@ -160,7 +161,7 @@ pub(super) fn moved_before(
         return Ok(None);
     }
     let sql = "SELECT EXISTS (SELECT 1 FROM leftovers l JOIN chores c ON c.id = ?3 WHERE l.job_id = ?1 AND l.run = ?2 \
-         AND (l.chore_id = c.id OR (l.same_as = ?4 AND l.what = c.what AND c.what <> ?5)))";
+         AND (l.chore_id = c.id OR (l.same_as = ?4 AND l.what <> ?5 AND c.what <> ?5)))";
     for (id, project) in copies(tx, same, (job, run))? {
         let taken: bool = tx.query_row(sql, params![job, run, id, same, what], |r| r.get(0))?;
         if !taken && to.is_none_or(|to| to == project) {
@@ -601,7 +602,7 @@ pub(super) fn account(
     let sql = format!("SELECT EXISTS (SELECT 1 FROM chores WHERE id = ?1 AND {CALLED_BACK})");
     for id in &every {
         if tx.query_row(&sql, [*id], |r| r.get(0))? {
-            gone.push((*id, "已經收回原本的專案了"));
+            gone.push((*id, "已經從這個專案收回了"));
         } else if removed(tx, *id)? {
             gone.push((*id, "已經拿掉了"));
         }

@@ -227,24 +227,40 @@ const LONG: [&str; 9] = [
     "年",
 ];
 
+/// 接在多久後面還是在說多久的字。「17 年度報表」「17 天氣元件」接的不是這些，照編號擋。
+const GOES_ON: &str = "就了內後前可能才夠左以的做";
+
+/// 「工作：2 個檔各改一句」在數東西，不是編號。
+const COUNTED: &str = "個處件份支行條項次張頁句";
+
 /// 「工作 C9001」「工作17」這種；`text` 已經是小寫。「工作 3 天」說的是多久，不算。
 fn job_named(text: &str) -> Option<String> {
     text.match_indices("工作").find_map(|(at, word)| {
-        let rest = text[at + word.len()..]
-            .trim_start_matches("編號")
-            .trim_start_matches([' ', '#', '＃', '「', '【', '（', '(', '`', '：', ':']);
+        let next = text[at + word.len()..].trim_start_matches("編號");
+        let rest = next.trim_start_matches([' ', '#', '＃', '「', '【', '（', '(', '`', '：', ':']);
+        let between = &next[..next.len() - rest.len()];
         let digits = rest.strip_prefix(|c: char| c.is_ascii_lowercase());
         let digits = digits.unwrap_or(rest);
         let n = digits.find(|c: char| !c.is_ascii_digit());
         let n = n.unwrap_or(digits.len());
         let len = rest.len() - digits.len() + n;
         let after = digits[n..].trim_start();
-        let long = len == n
-            && LONG.iter().any(|unit| after.starts_with(unit))
-            && !after.starts_with("天數");
-        // 「工作（1）改標題（2）改內文」是在列點；括號裡有英文字母開頭的才是編號。
-        let listed = len == n && text[at + word.len()..].starts_with(['（', '(']);
-        (n > 0 && !long && !listed).then(|| format!("工作 {}", rest[..len].to_uppercase()))
+        let long = LONG.iter().any(|unit| {
+            (after.strip_prefix(unit)).is_some_and(|more| {
+                !more.starts_with(|c| in_a_name(c) || c.is_alphanumeric())
+                    || more.starts_with(|c| GOES_ON.contains(c))
+            })
+        });
+        // 「工作（1）改標題（2）改內文」「工作：1. 改標題 2. 改內文」是在列點：後面要真的有第 2 點。
+        let listed = between.contains(['（', '(', '：', ':'])
+            && &rest[..len] == "1"
+            && (digits[n..].chars().next()).is_some_and(|mark| {
+                !mark.is_alphanumeric() && mark != ' ' && digits[n..].contains(&format!("2{mark}"))
+            });
+        let counted = between.contains(['：', ':']) && after.starts_with(|c| COUNTED.contains(c));
+        // 有英文字母開頭的一定是編號。
+        let not_a_job = len == n && (long || listed || counted);
+        (n > 0 && !not_a_job).then(|| format!("工作 {}", rest[..len].to_uppercase()))
     })
 }
 

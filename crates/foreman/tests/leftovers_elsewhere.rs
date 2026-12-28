@@ -171,6 +171,11 @@ fn what_mentions_where_it_came_from_is_left_to_you() {
         ("工作 17 週報的標題", "工作 17"),
         ("工作【C9001】", "工作 C9001"),
         ("工作編號：C9001", "工作 C9001"),
+        ("工作 17 年度報表那段", "工作 17"),
+        ("工作１７年度報表", "工作 17"),
+        ("工作 17 天氣元件的寫法", "工作 17"),
+        ("工作（17）留下的", "工作 17"),
+        ("工作：17 留下的", "工作 17"),
         ("改 /home/me/work/shop/.., 看", "/home/me/work/shop/..,"),
         (
             "抄 /home/me/work/shop.bak/a.md",
@@ -207,6 +212,11 @@ fn what_mentions_where_it_came_from_is_left_to_you() {
         "這份工作 3 個工作天就好",
         "要做的工作（1）改標題（2）改內文",
         "這份工作 3 年了",
+        "要做的工作：1. 改標題 2. 改內文",
+        "剩下的工作：\n1. 改標題\n2. 改內文",
+        "要做的工作 (1) 改標題 (2) 改內文",
+        "這份工作：2 個檔各改一句",
+        "剩下的工作:3 處改名",
         "改 /home/me/work/shop/...底下那幾個檔",
         "改 src/home/index.vue 與 web/~x",
         "foremanship、my-foreman 都不是",
@@ -647,6 +657,15 @@ fn a_second_thing_added_in_a_rewrite_is_listed() {
     t.ticks(3);
     assert_eq!(t.lists(), ["shop 4 店名錯字", "shop 5 價錢沒對齊"]);
 
+    // 原本那件換了說法：分不出是哪一件，兩件都另開，不能有一件看不到。
+    let mut t = moved_away("else-pair-reworded");
+    let list = vec![x("價錢沒對齊"), x("店名有錯字"), item("要選", "you")];
+    t.again(2, 2, list, &[2, 3], &[]);
+    t.ticks(3);
+    let lists = t.lists();
+    assert!(lists.iter().any(|l| l.ends_with("價錢沒對齊")), "{lists:?}");
+    assert!(lists.iter().any(|l| l.ends_with("店名有錯字")), "{lists:?}");
+
     // 新的那件寫在前面也一樣。
     let mut t = moved_away("else-pair-first");
     let list = vec![x("價錢沒對齊"), x("店名錯字"), item("要選", "you")];
@@ -667,7 +686,7 @@ fn what_was_called_back_stays_back() {
     t.again(2, 2, failed(1), &[2, 3], &[]);
     assert_eq!(t.states(), "open done done dropped");
     t.again(3, 3, failed(4), &[], &[]);
-    t.shows(3, &["小事清單第 4 件已經收回原本的專案了"]);
+    t.shows(3, &["小事清單第 4 件已經從這個專案收回了"]);
     t.ticks(1);
     assert_eq!(t.states(), "open done done dropped");
 
@@ -680,6 +699,21 @@ fn what_was_called_back_stays_back() {
     t.again(2, 2, vec![you()], &[1, 2, 3], &[]);
     t.ticks(2);
     assert_eq!(t.lists(), ["shop 4 店名錯字"], "別件也報過，不收回");
+
+    // AI 說不用做的理由剛好同樣開頭，不是收回：改口說沒做成，照樣放回清單。
+    let mut t = bare("else-back-reason");
+    t.publish(&merging());
+    t.wrapped(&THREE);
+    assert_eq!(t.ticks(4), [2]);
+    t.begin(2);
+    let x = SaidLeftover {
+        kind_why: "收回了：不用改了".to_string(),
+        ..same("不用做", "drop", 1)
+    };
+    t.accounts(2, t.run(2), vec![x, you()], &[2, 3], &[]);
+    assert_eq!(t.states(), "dropped done done");
+    t.again(2, 2, failed(1), &[2, 3], &[]);
+    assert_eq!(t.states(), "open done done");
 
     // 你拿掉的理由剛好一樣，也還是拿掉的。
     let mut t = moved_away("else-back-words");
