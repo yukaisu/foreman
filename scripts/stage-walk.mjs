@@ -215,7 +215,7 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: WIDTHS[0], height: HEIGHT } });
 let quota = false;
 try {
-  await page.goto(URL, { waitUntil: 'load' });
+  await page.goto(`${URL}index.html`, { waitUntil: 'load' });
   await page.waitForSelector('body[data-ready="yes"]', { timeout: UI_WAIT });
   const job = () => page.evaluate(async (i) => (await (await fetch('api/home', { cache: 'no-store' })).json()).jobs.find((j) => j.id === i), id).catch(() => null);
   // 等到 ok(工作)；撞額度停著的時間照算進整輪上限，但不在 ms 裡扣（額度回來後照樣有 ms 可以等）。

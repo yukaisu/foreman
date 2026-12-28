@@ -55,7 +55,7 @@ function layoutFaults() {
 }
 
 export function workCheck({ openPage, measure, snap, base, out }) {
-  const openWork = (b, width, f, opts = {}) => openPage(b, width, `${base}work.html?f=${f}`, opts);
+  const openWork = (b, width, f, opts = {}) => openPage(b, width, `${base}?f=${f}`, opts);
   // 攔下整包換成 tweak 過的；之後改 box.edit 再叫 catchUp 就是「資料更新了」。
   const serve = (box) => async (page) => {
     await page.addInitScript(() => {
@@ -258,7 +258,7 @@ export function workCheck({ openPage, measure, snap, base, out }) {
 
     // 搜尋後去原本的首頁再按上一頁：搜尋框的字跟畫面要一致。
     await page.fill('#search', `#${merge.id}`);
-    ok((await page.getAttribute('#other', 'href')) === './?f=normal' && (await page.getAttribute('#other', 'target')) === null, '頁尾那句該連回原本的首頁、不另開分頁');
+    ok((await page.getAttribute('#other', 'href')) === './index.html?f=normal' && (await page.getAttribute('#other', 'target')) === null, '頁尾那句該連回原本的首頁、不另開分頁');
     await page.click('#other');
     await page.waitForSelector('#board');
     await page.goBack();
@@ -407,17 +407,30 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     await finish(q, r);
 
     // 原本的首頁：有入口；帶編號打開就是那件；亂帶的不出錯。
-    const h = await openPage(b, 1200, `${base}?f=normal&job=${merge.id}`);
+    const h = await openPage(b, 1200, `${base}index.html?f=normal&job=${merge.id}`);
     await ready(h.page);
-    ok((await h.page.locator('#to-work').getAttribute('href')) === 'work.html', '原本的首頁該有〔新面板〕');
+    ok((await h.page.locator('#to-work').getAttribute('href')) === './', '原本的首頁該有〔新面板〕');
     ok((await h.page.waitForSelector('#panel:not([hidden])', { timeout: 5000 }).then(() => true, () => false)) && (await h.page.locator('#panel').innerText()).includes(merge.title), '帶編號打開原本的首頁該直接打開那件');
     await finish(h, r);
     for (const job of ['999999', 'abc', '']) {
-      const x = await openPage(b, 1200, `${base}?f=normal&job=${job}`);
+      const x = await openPage(b, 1200, `${base}index.html?f=normal&job=${job}`);
       await ready(x.page);
       ok(await x.page.locator('#panel').isHidden(), `編號是「${job}」時不該打開面板`);
       await finish(x, r);
+      const y = await openWork(b, 1200, `normal&job=${job}`);
+      await ready(y.page);
+      ok((await y.page.locator('.drawer').count()) === 0 && (await y.page.locator('.tray').count()) === 4, `新面板：編號是「${job}」時不該打開說明`);
+      await finish(y, r);
     }
+    // 舊書籤 /?job=編號：新面板直接打開那件；關掉之後資料更新不會又跳出來。
+    const mark = {};
+    const z = await openWork(b, 1200, `normal&job=${merge.id}`, { before: serve(mark) });
+    await ready(z.page);
+    ok((await z.page.locator(`.drawer[data-job="${merge.id}"]`).count()) === 1, '新面板：帶編號打開網址該直接打開那件');
+    await z.page.click('[data-k="bar:close"]');
+    await changed(z.page, mark);
+    ok((await z.page.locator('.drawer').count()) === 0, '新面板：帶編號打開的那件關掉後不該又打開');
+    await finish(z, r);
     return r;
   }
 

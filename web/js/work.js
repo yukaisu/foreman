@@ -26,7 +26,7 @@ function home(job = null) {
   const q = new URLSearchParams();
   if (job !== null) q.set('job', job);
   if (fake) q.set('f', fake);
-  return `./${q.size ? `?${q}` : ''}`;
+  return `./index.html${q.size ? `?${q}` : ''}`;
 }
 
 const env = {
@@ -192,9 +192,12 @@ function reload() {
   })();
   return running;
 }
+// 網址帶 ?job=編號（舊書籤、別處連過來）：第一次拿到整包就打開那件；不是編號、找不到都當沒帶。
+let asked = Number(new URLSearchParams(location.search).get('job') || NaN);
 let due = null;
 async function catchUp() {
   await reload();
+  if (view.snapshot && Number.isFinite(asked)) { const id = asked; asked = NaN; env.on.open(id); }
   redraw();
   clearTimeout(due);
   const at = nextDue(view.snapshot, view.now);

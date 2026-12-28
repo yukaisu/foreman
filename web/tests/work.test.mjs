@@ -196,9 +196,9 @@ test('頁尾：系統提醒寫得出原因，按鈕沒開也寫，換新版不�
   assert.equal(foot({ revisions: [{ id: 1 }], reports: [{ id: 1, job: null, seen: false }, { id: 2, job: null, seen: true }] }).other, 2);
 });
 
-test('同站連結只收原本的首頁', () => {
-  for (const v of ['./', './?job=412', './?job=412&f=normal']) assert.ok(okHere(v), v);
-  for (const v of ['//evil.com', '../', './work.html', './?a=<b>', '/api/home', 'javascript:alert(1)', './\n', null]) assert.ok(!okHere(v), String(v));
+test('同站連結只收新面板與原本的首頁', () => {
+  for (const v of ['./', './?job=412', './index.html', './index.html?job=412&f=normal']) assert.ok(okHere(v), v);
+  for (const v of ['//evil.com', '../', './work.html', './index.html/x', './index.htmlx', './?a=<b>', '/api/home', 'javascript:alert(1)', './\n', null]) assert.ok(!okHere(v), String(v));
 });
 
 test('設了等待的先看等待，不寫成暫停；條件到了還沒開始寫被什麼擋著', () => {

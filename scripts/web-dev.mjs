@@ -60,7 +60,8 @@ export function resolvePath(root, rawPath) {
     return null;
   }
   if (p.includes('\0') || p.includes('\\')) return null;
-  if (p.endsWith('/')) p += 'index.html';
+  // 跟控制程式一樣：打開網址是新面板，原本的首頁在 /index.html。
+  if (p === '/') p += 'work.html';
   const full = normalize(join(root, p));
   if (!full.startsWith(root + sep)) return null;
   return full;
