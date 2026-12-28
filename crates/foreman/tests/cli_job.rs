@@ -594,7 +594,10 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
         (&["job", "lsit"], "job 底下沒有「lsit」這個指令"),
         (&["job", "list", "1"], "job list 不收參數，收到「1」"),
         (&["job", "show"], "job show 後面要接工作編號"),
-        (&["job", "show", "x"], "工作編號要是正整數，收到「x」"),
+        (
+            &["job", "show", "x"],
+            "工作編號要是 C1004 這種或正整數，收到「x」",
+        ),
         (&["job", "show", "1", "2"], "多給了參數"),
         (&["job", "start", "1"], "job start 要給 --seen"),
         (

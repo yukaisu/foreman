@@ -537,7 +537,7 @@ fn attach_wants_a_lead_and_a_reason() {
         (&["--why", "x"][..], "job attach 要給 --under"),
         (
             &["--under", "0", "--why", "x"],
-            "--under 要接工作編號（正整數），收到「0」",
+            "--under 要接工作編號（C1004 這種或正整數），收到「0」",
         ),
         (&["--under", "1"], "job attach 要給 --why"),
     ] {
@@ -606,7 +606,7 @@ fn wait_wants_a_change_and_a_reason() {
         (&["--after", "2", "--why", " "], "job wait 要給 --why"),
         (
             &["--not-after", "0", "--why", "x"],
-            "--not-after 要接工作編號（正整數），收到「0」",
+            "--not-after 要接工作編號（C1004 這種或正整數），收到「0」",
         ),
     ] {
         let err = args(more);
@@ -653,7 +653,7 @@ fn what_cannot_be_added_says_why_and_writes_nothing() {
         (&["--under", "1", "--under", "1"][..], "--under 給了兩次"),
         (
             &["--under", "0"],
-            "--under 要接工作編號（正整數），收到「0」",
+            "--under 要接工作編號（C1004 這種或正整數），收到「0」",
         ),
     ] {
         let (code, _, err) = new(more);

@@ -2,7 +2,7 @@
 //!
 //! 邊界：真的開資料檔、真的在暫存資料夾做一個假的舊看板（有鎖檔、編號資料夾、`archive/`）。舊看板那一側的發號
 //! 用這裡照 `wf` 規則寫的一小段代替（`old_board_takes`：拿同一把鎖、掃資料夾名取最大加一、建資料夾放 `item.json`）；
-//! 真的 `wf` 跟它一不一樣這裡看不出來。真的看板（`~/.claude/board`）一律不碰。
+//! 真的 `wf` 跟它一不一樣這裡看不出來。真的舊看板一律不碰。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -279,7 +279,6 @@ fn a_job_moved_again_takes_the_number_back() {
     let h = w.handle();
     h.number_jobs(Some(board.clone())).unwrap();
     let first = h.open_job(moved("第一次", "C5")).unwrap();
-    // 自己放棄的（不是整批退回）不讓號。
     let other = h.open_job(moved("也寫 C5", "C5")).unwrap();
     store_common::drop_job(&h, first, UNDONE, Actor::Cli { seen: 1 }).unwrap();
     store_common::drop_job(&h, other, "不做了", Actor::Cli { seen: 1 }).unwrap();
@@ -294,6 +293,57 @@ fn a_job_moved_again_takes_the_number_back() {
         .collect();
     assert_eq!(told, BTreeSet::from([first, again]));
     assert!(board.join("C7").is_dir());
+}
+
+/// 自己放棄的（不是整批退回舊看板）不讓號：同一條再搬一次拿新號。
+#[test]
+fn a_dropped_job_keeps_its_number() {
+    let dir = temp_dir("codes-dropped");
+    let board = board(&dir, &["C5"], &[]);
+    let w = open_writer(&dir);
+    let h = w.handle();
+    h.number_jobs(Some(board)).unwrap();
+    let first = h.open_job(moved("第一次", "C5")).unwrap();
+    store_common::drop_job(&h, first, "不做了", Actor::Cli { seen: 1 }).unwrap();
+    h.open_job(moved("第二次", "C5")).unwrap();
+    assert_eq!(codes(&dir), some(&["C5", "C6"]));
+}
+
+/// 資料夾建好了、提交才失敗：記住那個號，中間又有一件寫不進去也還記得，下一件先用它，不會多出資料夾。
+/// 那個號後來被別件用原號拿走時，跳到舊看板現在最大的號後面，不踩到舊看板這段期間發的。
+#[test]
+fn a_number_whose_commit_failed_is_used_next() {
+    for taken in [false, true] {
+        let dir = temp_dir(&format!("codes-commit-{taken}"));
+        let board = board(&dir, &["C5"], &[]);
+        drop(open_writer(&dir));
+        // 第 1 件到提交那一刻才失敗（外鍵延到提交才查），第 2 件寫列就失敗。
+        let sql =
+            "CREATE TABLE late (job INTEGER REFERENCES jobs(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER late_one AFTER INSERT ON job_codes WHEN NEW.job_id = 1
+             BEGIN INSERT INTO late VALUES (999999); END;
+             CREATE TRIGGER broken BEFORE INSERT ON job_codes WHEN NEW.job_id = 2
+             BEGIN SELECT RAISE(ABORT, '寫不進去'); END;";
+        let conn = rusqlite::Connection::open(dir.join("foreman.db")).unwrap();
+        conn.execute_batch(sql).unwrap();
+        drop(conn);
+        let w = open_writer(&dir);
+        w.handle().number_jobs(Some(board.clone())).unwrap();
+        for title in ["一", "二"] {
+            w.handle().open_job(typed(title, "fix")).unwrap();
+        }
+        assert_eq!(codes(&dir), [None, None]);
+        assert!(board.join("C6").is_dir());
+        if taken {
+            std::fs::create_dir(board.join("archive/C7")).unwrap();
+            w.handle().open_job(moved("搬來的", "C6")).unwrap();
+        }
+        w.handle().open_job(typed("三", "fix")).unwrap();
+        let got = codes(&dir).split_off(2);
+        let want: &[&str] = if taken { &["C6", "C8"] } else { &["C6"] };
+        assert_eq!(got, some(want));
+        assert!(!board.join("C7").exists());
+    }
 }
 
 /// 寫不進 `job_codes`：開工作照樣成功，資料夾一個都不多，開關幾次也一樣；好了之後重開就補上。
@@ -417,6 +467,10 @@ fn without_a_board_no_folder_is_made() {
         w.handle().open_job(typed(kind, kind)).unwrap();
     }
     assert_eq!(codes(&dir), some(&["C1", "T1", "C2"]));
+    // 大得離譜的原號不照用，也不會讓後面的加到爆。
+    let huge = format!("C{}", i64::MAX);
+    w.handle().open_job(moved("打錯的", &huge)).unwrap();
+    assert_eq!(codes(&dir)[3..], some(&["C3"]));
     assert_eq!(folders(&dir), before);
 }
 
@@ -457,6 +511,13 @@ fn commands_take_and_print_the_number() {
     assert_eq!(heads, ["C1004", "C1005", "3"], "{list}");
     let (code, text) = run(&["show", "C9"]);
     assert_eq!((code, text.trim()), (1, "沒有照做：工作 C9 不存在"));
+    // 旗標寫在子指令前面也認得；不收編號的指令、旗標的值（標題）裡寫的編號不換。
+    let (code, text) = run(&["--seen", "1", "show", "C1005"]);
+    assert!(code == 2 && !text.contains("收到「C1005」"), "{text}");
+    let (_, text) = run(&["list", "C1005"]);
+    assert!(text.contains("收到「C1005」"), "{text}");
+    let (_, text) = run(&["--title", "C77", "new", "/nonexistent.toml"]);
+    assert!(!text.contains("C77 不存在"), "{text}");
     let wait = [
         "wait",
         "C1005",

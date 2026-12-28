@@ -48,7 +48,10 @@ pub fn letter(work_type: Option<&str>, table: Option<&str>) -> char {
     }
 }
 
-/// 一個編號：字母與號碼。只收大小寫字母接正整數（`C1004`、`c1004`），開頭不能是 0；其他回 `None`。
+/// 認得的最大號碼。再大的只會是手打錯的，照著往下編會加到爆。
+const MAX: i64 = 999_999_999;
+
+/// 一個編號：字母與號碼。只收大小寫字母接正整數（`C1004`、`c1004`），開頭不能是 0、不能大過 `MAX`；其他回 `None`。
 pub fn parse(text: &str) -> Option<Code> {
     let letter = text.chars().next()?.to_ascii_uppercase();
     let digits = text.get(1..)?;
@@ -56,7 +59,8 @@ pub fn parse(text: &str) -> Option<Code> {
     if !"CTMP".contains(letter) || !plain {
         return None;
     }
-    Some((letter, digits.parse().ok()?))
+    let num = digits.parse().ok().filter(|n| *n <= MAX)?;
+    Some((letter, num))
 }
 
 /// 指令印的：有編號印編號，還沒編到印內部的數字。
@@ -121,6 +125,7 @@ impl Names {
             .filter_map(|n| n.strip_prefix(letter)?.split('.').next())
             .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
             .filter_map(|n| n.parse().ok())
+            .filter(|n| *n <= MAX)
             .max()
             .unwrap_or(0)
     }
@@ -303,8 +308,8 @@ impl Numbering {
         let sql = "SELECT coalesce(max(num), 0) FROM job_codes WHERE letter = ?1";
         let mine: i64 = conn.query_row(sql, [letter.to_string()], |r| r.get(0))?;
         let next = mine.max(names.map_or(0, |n| n.max(letter))) + 1;
-        let (mut num, mut made) = match self.spare.remove(&letter) {
-            Some(n) => (n, true),
+        let (mut num, mut made) = match self.spare.get(&letter) {
+            Some(n) => (*n, true),
             None => (next, false),
         };
         loop {
@@ -313,7 +318,9 @@ impl Numbering {
                 // 這個號已經有人用：換下一號，資料夾也要另外建。
                 Err(e) if taken(&e) => {
                     drop(tx);
-                    (num, made) = (num + 1, false);
+                    self.spare.remove(&letter);
+                    // 留著的號比現在最大的小，加一可能踩到舊看板後來發的。
+                    (num, made) = (next.max(num + 1), false);
                     continue;
                 }
                 other => other?,
@@ -337,7 +344,10 @@ impl Numbering {
                 }
             }
             return match tx.commit() {
-                Ok(()) => Ok(()),
+                Ok(()) => {
+                    self.spare.remove(&letter);
+                    Ok(())
+                }
                 Err(e) => {
                     if made {
                         self.spare.insert(letter, num);

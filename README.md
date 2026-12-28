@@ -1540,7 +1540,7 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 
 不是每種新欄位都走改版檔：工作狀態（`jobs.state` 那一格 JSON）裡後來加的欄位（工人連續不見幾次、完成條件），舊資料沒有時讀成空的，不用改版檔。代價是退回舊版程式時，有這些欄位的工作舊程式讀不懂（它拒讀多出來的欄位），要退回照〈備份與還原〉的〈退回舊版〉做。
 
-整個 repo 只有 `crates/foreman/src/store/writer.rs` 會開可以寫的連線（兩條：寫入的那一條，和把寫入日誌搬回主檔的那一條，後者只搬已經寫好的、不改資料），寫入的指令只在它、`store/apply.rs`、`store/grant.rs`、`store/leftovers.rs`、`store/digest.rs`、`store/probe.rs`、`store/look.rs` 與 `store/codes.rs`（給人看的編號）八個檔（後七個只收它開好的連線），其他地方都用只能讀的方式開；`store_single_writer` 這支測試守著。
+整個 repo 只有 `crates/foreman/src/store/writer.rs` 會開可以寫的連線（兩條：寫入的那一條，和把寫入日誌搬回主檔的那一條，後者只搬已經寫好的、不改資料），寫入的指令只在它與 `store/apply.rs`、`store/grant.rs`、`store/leftovers.rs`、`store/digest.rs`、`store/probe.rs`、`store/waits.rs`、`store/pace.rs`、`store/look.rs`、`store/reopen.rs`、`store/codes.rs`（給人看的編號）十一個檔（後十個只收它開好的連線），其他地方都用只能讀的方式開；`store_single_writer` 這支測試守著。
 
 停電與等磁碟：寫進資料檔的東西，作業系統會先放在記憶體、晚一點才真的寫進磁碟；「等磁碟」是叫它現在就寫、寫完才回來，停電後還在的只有等過的。程式被砍時作業系統還在，交給它的照樣會寫進磁碟；停電或整台當機才會掉還沒等過的那段。所以控制程式不是每寫一筆都等（別的程式塞磁碟時，一次要等 0.1 秒以上，一輪要寫幾十筆就會拖到好幾秒），而是：
 
@@ -3660,11 +3660,13 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
    git rev-parse HEAD > ~/.local/share/foreman/installed-commit
    ~/.cargo/bin/foreman service add-gitleaks --name foreman --gitleaks "$(command -v gitleaks)"
    ~/.cargo/bin/foreman service add-cswap --name foreman --cswap "$(command -v cswap)"
-   ~/.cargo/bin/foreman service add-board --name foreman --board "$HOME/.claude/board"
+   ~/.cargo/bin/foreman service add-board --name foreman --board "$HOME/<舊看板的資料夾>"
    ~/.cargo/bin/foreman service add-backups --name foreman --backups /mnt/omo12t/ivan/foreman-backups
    ~/.cargo/bin/foreman service add-down-notice --name foreman
    systemctl --user restart foreman
    ```
+
+   `add-board` 那行 promote 不會做：舊看板在哪只有你知道，自己跑一次，補過就一直在。漏了，工作照開、編號空著印數字，開場會印一行提醒；補上再重啟就會編。
 
    第一行一定要在裝之前。正在跑的工作每做完一格，會比 foreman 的執行檔有沒有被換過；跟這行記下的是同一份就知道是換版，照常往下走。漏了這行、或之後又自己下 `cargo install` 裝了別份，當時在跑的工作會各停一次，寫 `~/.cargo/bin/foreman（內容變了）`：確認是你換的，按〔重試〕。這行沒寫成，promote 印 `停下：不換：要裝哪一份沒記成（原因在上面），正式那套沒動`。
 

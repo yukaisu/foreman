@@ -693,9 +693,10 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
     }
 }
 
-/// 第一個參數不是工作編號的指令：後面接的是步驟表、件號、塊號，長得像編號也不換。
-const NOT_JOBS: [&str; 7] = [
+/// 第一個參數不是工作編號的指令：後面不接東西，或接的是步驟表、件號、塊號，長得像編號也不換。
+const NOT_JOBS: [&str; 8] = [
     "new",
+    "list",
     "settle",
     "take-back",
     "split",
@@ -707,11 +708,9 @@ const NOT_JOBS: [&str; 7] = [
 /// 參數裡哪幾個位置要的是工作編號、給的又是 `C1004` 這種：（第幾個, 拆好的編號），與 `--db` 給的資料檔。
 /// 只看收工作編號的位置，標題、理由裡寫的編號不動。寫錯的參數這裡不管，由 `parse` 說。
 pub fn code_spots(args: &[OsString]) -> (Vec<(usize, Code)>, Option<PathBuf>) {
-    let job_first = args
-        .first()
-        .is_some_and(|sub| !NOT_JOBS.iter().any(|n| sub == n));
+    // 跟 `read_flags` 一樣，第一個不是旗標、也不是旗標的值的字才是子指令：旗標可以寫在它前面。
     let (mut spots, mut db, mut positional) = (Vec::new(), None, 0);
-    let mut at = 1;
+    let (mut at, mut job_first) = (0, false);
     while let Some(arg) = args.get(at) {
         let text = arg.to_string_lossy();
         // 要的是編號的那個值在哪一格；其他旗標的值跳過。
@@ -725,7 +724,10 @@ pub fn code_spots(args: &[OsString]) -> (Vec<(usize, Code)>, Option<PathBuf>) {
             false
         } else {
             positional += 1;
-            job_first && positional == 1
+            if positional == 1 {
+                job_first = !NOT_JOBS.contains(&text.as_ref());
+            }
+            job_first && positional == 2
         };
         let code = (args.get(at).filter(|_| spot)).and_then(|v| codes::parse(v.to_str()?));
         spots.extend(code.map(|c| (at, c)));
@@ -846,7 +848,9 @@ fn numbers(flag: &str, all: &[String]) -> Result<Vec<JobId>, String> {
 fn number(flag: &str, text: &str) -> Result<JobId, String> {
     (text.parse::<JobId>().ok())
         .filter(|n| *n > 0)
-        .ok_or(format!("{flag} 要接工作編號（正整數），收到「{text}」"))
+        .ok_or(format!(
+            "{flag} 要接工作編號（C1004 這種或正整數），收到「{text}」"
+        ))
 }
 
 /// `--seen`：要有、要是正整數。`sub` 是哪個指令，寫進錯誤訊息。
@@ -994,5 +998,5 @@ fn job_id(raw: &OsString) -> Result<JobId, String> {
     text.parse::<JobId>()
         .ok()
         .filter(|n| *n > 0)
-        .ok_or(format!("工作編號要是正整數，收到「{text}」"))
+        .ok_or(format!("工作編號要是 C1004 這種或正整數，收到「{text}」"))
 }
