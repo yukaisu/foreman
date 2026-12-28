@@ -1,7 +1,7 @@
 // 新面板（web/work.html）的真瀏覽器檢查。由 web-check.mjs 的 runFixtures 叫，開頁與量字級、對比的工具由它交進來。
 //   每份假資料 × 寬 845（VSCode 側邊瀏覽器）、1200、1920 × 三種排法：每件剛好一張卡、件數、橫向捲動、切到的字、字級、對比、主控台錯誤；截圖 work-*.png
 //   塞長字：60 字標題、很長的英文字、12 個子專案、最長的頁尾，同樣的寬度與排法都量
-//   新增工作：沒填、填好、沒成功各截一張，填到一半關掉再開、送出成功打開那件
+//   新增工作：沒填、填好、沒成功各截一張，填到一半關掉再開、送出成功打開那件；說明裡的升級成子專案
 //   操作：點開、上下一件、展開、Esc、篩選、搜尋、已結束、連回原本的首頁、重抓後都還在、按住時不重畫、連不上
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -429,14 +429,14 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     const lead = snapshot.jobs.find((j) => j.kind === 'umbrella' && j.project === 'findmybook');
     const made = { ...snapshot.jobs.find((j) => j.kind !== 'umbrella' && j.state === 'working'), id: 9500, title: '搜尋結果加上庫存' };
     const box = { edit: (s) => { s.new_job = null; } };
-    const p = await openWork(b, width, 'normal', { before: serve(box) });
+    const p = await openWork(b, width, 'normal', { expectNet: true, before: serve(box) }); // 新的那件是檢查造的，假後端沒有它的內容
     const { page } = p;
     const sent = [];
     let reply = { format: 4, ok: false, error: 'refused', reason: 'told', raw: '子專案「門市庫存上線」已經結束了，加不進去，換一個或不選' };
     let gate = null;
-    await page.route('**/api/press', async (route) => {
+    await page.route('**/api/press*', async (route) => {
       const body = route.request().postDataJSON();
-      if (body.button !== 'B92') return route.continue();
+      if (!['B91', 'B92'].includes(body.button)) return route.continue();
       sent.push(body);
       await gate;
       await route.fulfill({ json: reply });
@@ -446,12 +446,18 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     box.edit = (s) => { s.new_job = new_job; };
     await changed(page, box);
     const count = (sel) => page.locator(sel).count();
+    await snap(page, { path: join(out, `work-new-入口-${width}.png`) });
     // 連點兩下：第二下不能落在剛滑出來的表上、把它關掉。
     await page.dblclick('#new-open');
     await page.waitForTimeout(400);
-    ok((await count('dialog.nw[open]')) === 1 && (await page.evaluate(() => document.activeElement.id)) === 'nw-title', '連點兩下該打開、游標在第一格');
+    ok((await count('dialog.nw[open]')) === 1, '連點兩下該打開、不會又關掉');
+    await page.keyboard.press('Escape');
+    await page.click('#new-open');
+    ok((await page.evaluate(() => document.activeElement.id)) === 'nw-title', '打開時游標該在第一格');
+    await page.waitForTimeout(300);
 
     const look = async (what) => {
+      await page.waitForTimeout(300); // 滑進來的過場做完再量
       const { hscroll, csp, findings } = await measure(page, MIN_PX);
       if (hscroll) r.bad.push(`${at} ${what}：橫向捲動`);
       for (const c of csp) r.bad.push(`${at} ${what}：安全設定攔截 ${c}`);
@@ -512,6 +518,27 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     await page.keyboard.press('Escape');
     await page.click('#new-open');
     ok((await page.inputValue('#nw-title')) === '' && (await count('.nw-said')) === 0, '成功後再打開該是空的');
+    await page.keyboard.press('Escape');
+
+    // 升級成子專案：在右側說明的〔更多〕裡。名字沒寫不送；資料更新後字還在；送出的是那件與名字。
+    const one = snapshot.jobs.find((j) => j.kind !== 'umbrella' && !j.parent && j.you?.kind === 'merge');
+    const more = (s) => { for (const j of s.jobs) if (j.id === one.id) j.buttons = { ...j.buttons, B91: { can: true } }; };
+    box.edit = more;
+    await changed(page, box);
+    sent.length = 0;
+    await page.locator(`#main [data-id="${one.id}"]`).click();
+    await page.click('[data-k="pop:more"]');
+    await page.click('[data-button="B91"]');
+    ok(sent.length === 0 && (await page.locator('#drawer').innerText()).includes('先寫子專案的名字'), '沒寫名字就按，不該送出、要寫原因');
+    await page.fill(`#wrap-${one.id}`, '結帳改版');
+    box.edit = (s) => { more(s); for (const j of s.jobs) if (j.id === one.id) j.title += '改'; };
+    await changed(page, box);
+    ok((await page.inputValue(`#wrap-${one.id}`)) === '結帳改版', '資料更新後子專案的名字該還在');
+    await look('升級');
+    reply = { format: 4, ok: true, job: { ...one, version: one.version + 1 } };
+    await page.click('[data-button="B91"]');
+    await page.waitForFunction(() => document.querySelector('#drawer')?.innerText.includes('「結帳改版」了'), null, { timeout: 5000 }).catch(() => {});
+    ok((await page.locator('#drawer').innerText()).includes('完成：這件放進子專案「結帳改版」了') && JSON.stringify(sent.map((x) => [x.action, x.job, x.input])) === JSON.stringify([['lane_wrap', one.id, { title: '結帳改版' }]]), `升級該送出那件與名字、寫完成：${JSON.stringify(sent)}`);
     await finish(p, r);
     return r;
   }

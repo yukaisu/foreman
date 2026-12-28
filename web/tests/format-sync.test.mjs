@@ -149,12 +149,12 @@ test('要按兩下的跟表裡「兩次」是「是」的列一樣；同一顆�
   assert.deepEqual([...TWICE].sort(), [...want].sort());
 });
 
-test('做不了的原因代號跟「### 做不了」表一樣，前四種的字照抄「意思」欄', () => {
+test('做不了的原因代號跟「### 做不了」表一樣，前四種的字照抄「意思」欄；told 只寫後端的原文，沒有自己的字', () => {
   const sec = doc.split('### 做不了')[1].split('\n### ')[0];
   const rows = [...sec.split('foreman 拒絕一個動作時')[0].matchAll(/^\| `([a-z_]+)` \| ([^|]+) \|$/gm)].map((m) => [m[1], m[2].trim()]).filter(([c]) => c !== 'reason');
-  assert.equal(rows.length, 5);
-  assert.deepEqual(Object.keys(REFUSED).sort(), rows.map((r) => r[0]).sort());
-  for (const [code, mean] of rows) if (code !== 'failed') assert.equal(REFUSED[code], mean, code);
+  assert.equal(rows.length, 6);
+  assert.deepEqual([...Object.keys(REFUSED), 'told'].sort(), rows.map((r) => r[0]).sort());
+  for (const [code, mean] of rows) if (!['failed', 'told'].includes(code)) assert.equal(REFUSED[code], mean, code);
 });
 
 test('面板摘要的欄位名跟「面板的摘要」表一樣', () => {

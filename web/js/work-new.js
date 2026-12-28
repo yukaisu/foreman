@@ -91,7 +91,15 @@ function show() {
 }
 function hide() {
   now.env.on.moved();
-  open.box.close();
+  gone();
+}
+// 自己拿掉，不等瀏覽器晚一拍才來的 close 事件：不然那一拍裡再按入口會沒反應。
+function gone() {
+  if (!open) return;
+  const { box } = open;
+  open = null;
+  box.close();
+  box.remove();
 }
 
 const FIELDS = ['title', 'purpose', 'project'];
@@ -129,9 +137,15 @@ function build() {
   let from = false;
   box.addEventListener('pointerdown', (e) => { from = outside(e); });
   box.addEventListener('click', (e) => { if (from && outside(e)) hide(); });
-  // 表開著時，頁面的 `/` 搜尋與 Esc 清搜尋不要一起動。
-  box.addEventListener('keydown', (e) => e.stopPropagation());
-  box.addEventListener('close', () => { open = null; box.remove(); });
+  // 表開著時，頁面的 `/` 搜尋與 Esc 清搜尋不要一起動。輸入法選字中的 Esc 不算。
+  box.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key !== 'Escape' || e.isComposing) return;
+    e.preventDefault();
+    hide();
+  });
+  // 不經過上面那幾條的關法（例如手機的返回）。
+  box.addEventListener('close', () => { if (open?.box === box) gone(); });
   open = { box, parts, seen: resultFor(SCOPE), keys: {}, last: null };
   $('new-work').append(box);
   paint();
@@ -190,7 +204,7 @@ function foot(view, env) {
       list: { B92: { can: true } }, scope: SCOPE, key, input: read(start), attrs: { 'data-k': `new:${key}` },
       onOk: (reply) => {
         form = { ...emptyForm(), type: form.type };
-        open?.box.close();
+        gone();
         if (Number.isFinite(reply.job?.id)) env.on.open(reply.job.id);
       },
     });

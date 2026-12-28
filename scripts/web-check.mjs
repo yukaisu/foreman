@@ -626,7 +626,7 @@ async function checkSearch(page, fx, before) {
   return bad;
 }
 
-// 按鈕送出後旁邊該寫的字：從格式說明「送出與回應」表的「畫面」欄讀「」括起來的那句，「### 做不了」表讀五種原因的「意思」。
+// 按鈕送出後旁邊該寫的字：從格式說明「送出與回應」表的「畫面」欄讀「」括起來的那句，「### 做不了」表讀六種原因的「意思」。
 async function replyTextsFromDoc() {
   const doc = await readFile(join(WEB_ROOT, 'format', 'README.md'), 'utf8');
   const sec = doc.split('## 送出與回應')[1]?.split('\n## ')[0] ?? '';
@@ -635,11 +635,11 @@ async function replyTextsFromDoc() {
     return row?.split('|').map((c) => c.trim())[3]?.match(/「(.+?)」/)?.[1] ?? null;
   };
   // 表頭兩行（欄名、分隔線）不算。
-  const table = (sec.split('### 做不了')[1]?.split('`reason` 五種：')[1]?.split('\n\n')[1] ?? '').split('\n').slice(2).join('\n');
+  const table = (sec.split('### 做不了')[1]?.split('`reason` 六種：')[1]?.split('\n\n')[1] ?? '').split('\n').slice(2).join('\n');
   const reasons = Object.fromEntries([...table.matchAll(/^\| `([a-z_]+)` \| (.+?) \|$/gm)].map((m) => [m[1], m[2]]));
   const out = { ok: quoted('成功'), stale: quoted('畫面過期'), unpaired: quoted('沒配對'), refused: quoted('做不了'), server: quoted('後端出錯'), down: quoted('斷線'), reasons };
   for (const [k, v] of Object.entries(out)) if (!v) throw new Error(`格式說明「送出與回應」表讀不到 ${k} 那句`);
-  if (Object.keys(reasons).length !== 5) throw new Error(`格式說明「### 做不了」表只讀到 ${Object.keys(reasons).length} 種原因`);
+  if (Object.keys(reasons).length !== 6) throw new Error(`格式說明「### 做不了」表只讀到 ${Object.keys(reasons).length} 種原因`);
   return out;
 }
 
@@ -649,6 +649,7 @@ function expectedReplyText(reply, doc) {
   if (reply.ok === true) return doc.ok;
   if (reply.error === 'stale') return doc.stale;
   if (reply.error === 'not_paired') return doc.unpaired;
+  if (reply.error === 'refused' && reply.reason === 'told') return `${doc.refused}${raw}`;
   if (reply.error === 'refused') return reply.reason === 'failed' ? `${doc.refused}照步驟表算出來做不了：${raw}` : `${doc.refused}${doc.reasons[reply.reason]}`;
   if (reply.error === 'server') return `${doc.server}：${raw}`;
   throw new Error(`act-replies 有格式外的回應：${JSON.stringify(reply)}`);

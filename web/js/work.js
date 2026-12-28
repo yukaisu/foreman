@@ -3,9 +3,9 @@ import { later, setupHold } from './hold.js';
 import { load, merged, scenarioOf, viewNow, watch, webVersionChanged } from './source.js';
 import { nextDue, sysLines } from './text.js';
 import { detailOf, footOf, lanesOf, modelOf } from './work-data.js';
-import { renderNew } from './work-new.js';
 import { placeThumb, renderBoard, renderDrawer, renderEnded, renderFoot, renderNone, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
+import { renderNew } from './work-new.js';
 
 const TZ = 'Asia/Taipei';
 // 跟原本的首頁同一組數字：30 秒換一次「已等多久」，2 分鐘補拿一次整包（有些變化沒有寫入、不會通知）。
