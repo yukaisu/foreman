@@ -289,6 +289,7 @@ fn whatever_happens_while_fixing_the_finished_work_stays() {
             "",
         ),
         ("spawn", "", format!("{spawn}\n{fixed}"), ""),
+        ("unknown", "", format!("fake: ask-unknown\n{fixed}"), ""),
     ];
     let build = |name: &str, set: fn(&mut Order), first: String, then: &str| {
         let mut c = case(name, &[]);
@@ -381,17 +382,21 @@ cat > /dev/null
 }
 
 /// 退回那幾分鐘你說的話不送給那個 AI、不算讀過：下一次叫 AI 才帶得到。
+/// 同一輪順便看：工人照常回報；AI 做得比「交完結果最多再等多久」還久也不會被當成上一輪拖著不走而收掉。
 #[test]
 fn what_you_say_meanwhile_is_left_for_the_next_ai() {
     let fix = form(&json!({"origin": "找不到書。"}));
     // 送話執行緒半秒看一次，做 2 秒一定看得到。
-    let c = case(
+    let mut c = case(
         "say",
         &[
             form(&too_long()),
-            format!("fake: hear\nfake: sh mv SAY/9.json RUN/say/9.json\nfake: work 2000\n{fix}"),
+            format!(
+                "fake: hear\nfake: sh cp RUN/beat.json RUN/before.json\nfake: sh mv SAY/9.json RUN/say/9.json\nfake: work 2000\n{fix}"
+            ),
         ],
     );
+    c.order.wait_after_result_ms = Some(1_000);
     let aside = c.top.join("aside");
     std::fs::create_dir_all(&aside).unwrap();
     let line = ChatLine {
@@ -406,6 +411,16 @@ fn what_you_say_meanwhile_is_left_for_the_next_ai() {
     std::fs::write(c.top.join("turns"), turns).unwrap();
     let f = c.run();
     assert_eq!(card(&f).origin, text("找不到書。"));
+    let seq = |name: &str| -> u64 {
+        let text = std::fs::read_to_string(c.dir.join(name)).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["seq"]
+            .as_u64()
+            .unwrap()
+    };
+    assert!(
+        seq("beat.json") > seq("before.json"),
+        "改說明卡時沒再回報，控制程式會當它卡住"
+    );
     assert!(c.dir.join("say/9.json").exists());
     let heard = read_heard(&c.dir).unwrap().unwrap_or_default().heard;
     assert!(heard.iter().all(|h| h.id != 9), "{heard:?}");
