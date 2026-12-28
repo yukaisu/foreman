@@ -136,7 +136,7 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     const box = {
       edit(s) {
         // 有說明卡名稱的寫名稱、不寫標題，長標題就量不到：這裡都當成還沒有說明卡。
-        for (const j of s.jobs) j.card = null;
+        for (const j of s.jobs) if (j.card) j.card.name = null;
         const [first] = s.jobs;
         s.jobs.forEach((j, i) => { j.title = i % 2 ? zh : `feat(${'verylongunbrokenword'.repeat(4)}): ${j.title}`; });
         for (let i = 0; i < 12; i++) s.jobs.push({ ...first, id: 9001 + i, kind: 'umbrella', state: 'working', you: null, title: i ? zh : 'x'.repeat(90) });

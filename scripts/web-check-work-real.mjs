@@ -167,7 +167,7 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     // ---- 要求修改：退回去重做，又問一次；選不做就結束 ----
     await pop('revise');
     await page.locator('.pop.p-revise textarea').first().fill('先講清楚要測幾家店');
-    await tap(btn('B58'), true);
+    await tap(btn('B58'));
     await until('要求修改：AI 該重做、再問一次', async () => (await jobOf(main))?.you?.kind === 'choose', HELD_MS);
     await asked(main, '要求修改');
     await pick(main, '不做');
