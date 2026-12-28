@@ -225,12 +225,13 @@ export const reopenButton = (job, ctx, rs, env, opts = {}) => button(ctx, rs, jo
   },
 });
 
-// 原本在子專案底下的，重新開啟不會放進去（沒開始過就放棄的除外：接回原本那件，還在底下）。子專案也結束了的不用講。
+// 原本在子專案底下的，重新開啟不會放進去。放棄的有些會接回原本那件、還在底下（store/reopen.rs 的 `never_began`），
+// 網頁分不出是哪種，所以只講另開的會怎樣。子專案也結束了的不用講。
 export function laneNote(job, snapshot) {
   if (!job.buttons?.B90 || !Number.isFinite(job.parent?.id)) return null;
   const lane = objects(snapshot?.jobs).find((j) => j.id === job.parent.id);
   if (lane?.kind !== 'umbrella' || ['done', 'dropped'].includes(lane.place) || lane.state === 'finished') return null;
-  const again = job.place === 'dropped' ? '沒開始過的會放回去，開始過的另開一件，不會放進子專案' : '重新開啟會另開一件，不會放進子專案';
+  const again = job.place === 'dropped' ? '重新開啟後如果是另開一件，就不會放進子專案' : '重新開啟會另開一件，不會放進子專案';
   return `原本在子專案「${lane.card?.name || lane.title || jobCode(lane)}」底下；${again}。`;
 }
 

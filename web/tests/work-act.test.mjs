@@ -466,7 +466,7 @@ test('原本在子專案底下的，重新開啟會去哪說得對；子專案�
   const job = (o) => ({ id: 5, place: 'done', parent: { id: 9 }, buttons: { B90: { can: true } }, ...o });
   const say = (o, l = {}) => laneNote(job(o), { jobs: [{ ...lane, ...l }] });
   assert.equal(say(), '原本在子專案「門市庫存上線」底下；重新開啟會另開一件，不會放進子專案。');
-  assert.equal(say({ place: 'dropped' }), '原本在子專案「門市庫存上線」底下；沒開始過的會放回去，開始過的另開一件，不會放進子專案。');
+  assert.equal(say({ place: 'dropped' }), '原本在子專案「門市庫存上線」底下；重新開啟後如果是另開一件，就不會放進子專案。');
   for (const none of [say({ parent: null }), say({ buttons: {} }), say({}, { state: 'finished' }), say({}, { place: 'dropped' }), say({}, { kind: 'normal' }), laneNote(job(), { jobs: [] })]) assert.equal(none, null);
   // 右側說明與已結束清單都寫。
   const s = show(normal());
