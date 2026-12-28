@@ -1,6 +1,7 @@
 // 新面板（web/work.html）的真瀏覽器檢查。由 web-check.mjs 的 runFixtures 叫，開頁與量字級、對比的工具由它交進來。
 //   每份假資料 × 寬 845（VSCode 側邊瀏覽器）、1200、1920 × 三種排法：每件剛好一張卡、件數、橫向捲動、切到的字、字級、對比、主控台錯誤；截圖 work-*.png
 //   塞長字：60 字標題、很長的英文字、12 個子專案、最長的頁尾，同樣的寬度與排法都量
+//   新增工作：沒填、填好、沒成功各截一張，填到一半關掉再開、送出成功打開那件
 //   操作：點開、上下一件、展開、Esc、篩選、搜尋、已結束、連回原本的首頁、重抓後都還在、按住時不重畫、連不上
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -417,8 +418,106 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     return r;
   }
 
+  // 〔新增工作〕：三種寬度量版面，寬 1200 再走一遍填、關掉再開、送出沒成功、送出成功。送出用攔下來的回應，後端收不收由 tests/web_lane.rs 守。
+  async function adding(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const at = `新增工作 寬 ${width}`;
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
+    const why = '專案 vfa 還沒查過跑不跑得起來';
+    const new_job = { projects: [{ name: 'findmybook', why: null }, { name: 'vfa', why }], types: ['feature', 'fix', 'topic', 'measure', 'document'] };
+    const { snapshot } = await loadFx('normal');
+    const lead = snapshot.jobs.find((j) => j.kind === 'umbrella' && j.project === 'findmybook');
+    const made = { ...snapshot.jobs.find((j) => j.kind !== 'umbrella' && j.state === 'working'), id: 9500, title: '搜尋結果加上庫存' };
+    const box = { edit: (s) => { s.new_job = null; } };
+    const p = await openWork(b, width, 'normal', { before: serve(box) });
+    const { page } = p;
+    const sent = [];
+    let reply = { format: 4, ok: false, error: 'refused', reason: 'told', raw: '子專案「門市庫存上線」已經結束了，加不進去，換一個或不選' };
+    let gate = null;
+    await page.route('**/api/press', async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.button !== 'B92') return route.continue();
+      sent.push(body);
+      await gate;
+      await route.fulfill({ json: reply });
+    });
+    await ready(page);
+    ok(!(await page.locator('#new-open').isVisible()), '一種都開不了時不該有入口');
+    box.edit = (s) => { s.new_job = new_job; };
+    await changed(page, box);
+    const count = (sel) => page.locator(sel).count();
+    // 連點兩下：第二下不能落在剛滑出來的表上、把它關掉。
+    await page.dblclick('#new-open');
+    await page.waitForTimeout(400);
+    ok((await count('dialog.nw[open]')) === 1 && (await page.evaluate(() => document.activeElement.id)) === 'nw-title', '連點兩下該打開、游標在第一格');
+
+    const look = async (what) => {
+      const { hscroll, csp, findings } = await measure(page, MIN_PX);
+      if (hscroll) r.bad.push(`${at} ${what}：橫向捲動`);
+      for (const c of csp) r.bad.push(`${at} ${what}：安全設定攔截 ${c}`);
+      for (const f of findings.slice(0, 5)) r.bad.push(`${at} ${what}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
+      const over = await page.$$eval('.nw *', (els) => els.filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > innerWidth + 1).map((e) => e.className));
+      if (over.length) r.bad.push(`${at} ${what}：超出畫面 ${over}`);
+      r.n++;
+      await snap(page, { path: join(out, `work-new-${what}-${width}.png`) });
+    };
+    // 什麼都沒填就按：不送，每格寫原因。
+    await page.click('[data-k="new:start"]');
+    ok(sent.length === 0 && (await page.$$eval('.nw-bad', (e) => e.filter((x) => x.textContent).length)) === 3, '沒填就按，不該送出、三格都要寫原因');
+    await look('沒填');
+    ok(await page.locator('#nw-project option[value="vfa"]').evaluate((e) => e.disabled) && (await page.locator('.nw-whys').innerText()).includes(why), '不能開工作的專案該選不到、寫原因');
+    await page.locator('.nw-type', { hasText: '量測' }).click();
+    ok(!(await page.locator('#nw-project option[value="vfa"]').evaluate((e) => e.disabled)) && (await count('#nw-project option[value="不分專案"]')) === 1, '量測該每個專案都選得到，也能不分專案');
+    await page.locator('.nw-type', { hasText: '功能開發' }).click();
+    await page.fill('#nw-title', '搜尋結果加上庫存');
+    await page.fill('#nw-purpose', '顧客搜到書，還要再點進去才知道這家店有沒有。');
+    await page.selectOption('#nw-parent', String(lead.id));
+    ok((await page.inputValue('#nw-project')) === 'findmybook', '選了子專案，專案該帶成它的');
+    await look('填好');
+    // 打到一半資料更新、關掉再打開：字與選的都還在。
+    const filled = () => page.evaluate(() => ['title', 'purpose', 'project', 'parent'].map((k) => document.getElementById(`nw-${k}`).value).join('|'));
+    const was = await filled();
+    await page.focus('#nw-title');
+    box.edit = (s) => { s.new_job = new_job; for (const j of s.jobs) j.title += '改'; };
+    await changed(page, box);
+    ok((await filled()) === was && (await page.evaluate(() => document.activeElement.id)) === 'nw-title', '資料更新後字、選的與游標都該還在');
+    await page.keyboard.press('Escape');
+    ok((await count('dialog.nw')) === 0, 'Esc 該關掉');
+    await page.click('#new-open');
+    ok((await filled()) === was, '關掉再打開，填的該還在');
+    // 點表外面也關；連點兩下，第二下不能打開底下的卡。
+    await page.waitForTimeout(400);
+    await page.mouse.dblclick(60, 300);
+    ok((await count('dialog.nw')) === 0 && (await count('.drawer')) === 0, '點外面該只關掉這張表');
+    await page.click('#new-open');
+
+    // 沒成功：原因寫在按鈕上面，字還在。送出中兩顆都不能按。
+    let free;
+    gate = new Promise((go) => { free = go; });
+    await page.click('[data-k="new:hold"]');
+    ok(await page.$$eval('[data-k^="new:"]', (e) => e.length === 2 && e.every((x) => x.disabled)), '送出中兩顆都不該能按');
+    free();
+    await page.waitForFunction(() => document.querySelector('.nw-said')?.textContent.includes('沒成功'), null, { timeout: 5000 }).catch(() => {});
+    ok((await page.locator('.nw-said').allInnerTexts()).join() === `沒成功：${reply.raw}` && (await filled()) === was, '沒成功該寫後端的原因、填的還在');
+    await look('沒成功');
+    // 成功：關掉表、打開新的那件；再開一張是空的，也沒有上一件的結果。
+    gate = null;
+    reply = { format: 4, ok: true, job: made };
+    box.edit = (s) => { s.new_job = new_job; s.jobs.push(made); };
+    await page.click('[data-k="new:start"]');
+    await page.waitForSelector('.drawer[data-job="9500"]', { timeout: 5000 }).catch(() => {});
+    ok((await count('dialog.nw')) === 0 && (await count('.drawer[data-job="9500"]')) === 1, '成功該關掉表、打開新的那件');
+    const want = { title: '搜尋結果加上庫存', purpose: '顧客搜到書，還要再點進去才知道這家店有沒有。', project: 'findmybook', type: 'feature', parent: lead.id };
+    ok(JSON.stringify(sent.map((x) => [x.action, x.job, x.input])) === JSON.stringify([['job_new', null, { ...want, start: false }], ['job_new', null, { ...want, start: true }]]), `送出的內容不對：${JSON.stringify(sent)}`);
+    await page.keyboard.press('Escape');
+    await page.click('#new-open');
+    ok((await page.inputValue('#nw-title')) === '' && (await count('.nw-said')) === 0, '成功後再打開該是空的');
+    await finish(p, r);
+    return r;
+  }
+
   return [
     { name: '新面板的操作', go: walk },
-    ...WIDTHS.flatMap((w) => [...['normal', 'trouble', 'many', 'offline'].map((f) => ({ name: `新面板 ${f} 寬 ${w}`, go: (b) => fixture(b, f, w) })), { name: `新面板長字 寬 ${w}`, go: (b) => long(b, w) }]),
+    ...WIDTHS.flatMap((w) => [...['normal', 'trouble', 'many', 'offline'].map((f) => ({ name: `新面板 ${f} 寬 ${w}`, go: (b) => fixture(b, f, w) })), { name: `新面板長字 寬 ${w}`, go: (b) => long(b, w) }, { name: `新面板新增工作 寬 ${w}`, go: (b) => adding(b, w) }]),
   ];
 }
