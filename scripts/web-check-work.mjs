@@ -5,6 +5,7 @@
 //   按鈕：選一個、暫不處理五種、核准與合併按兩下、要求修改、重新開啟、開關、沒配對，查送出的內容與按完的樣子；截圖 work-act-*.png
 //   新增工作：沒填、填好、沒成功各截一張，填到一半關掉再開、送出成功打開那件；說明裡的升級成子專案
 //   操作：點開、上下一件、展開、Esc、篩選、搜尋、已結束、連回原本的首頁、重抓後都還在、按住時不重畫、連不上
+import { NEXT_QUESTION_MS } from '../web/js/act.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { NOT_DRAWN } from '../web/js/work-act.js';
@@ -603,8 +604,8 @@ export function workCheck({ openPage, measure, snap, base, out }) {
         pop: (k) => page.click(`[data-k="pop:${k}"]`),
         need: async () => Number(await page.locator('.needbtn .n').innerText()),
         ended: async () => Number(await page.locator('#corner .n').innerText()),
-        // 送完：結果那行出現才往下。
-        done: async (n) => { for (let i = 0; i < 100 && (box.sent.length < n || (await page.locator('#drawer .res', { hasText: '處理中' }).count())); i++) await page.waitForTimeout(30); await page.waitForTimeout(80); },
+        // 送完：結果那行出現才往下；按的可能是右側說明，也可能是已結束清單，整頁都看。
+        done: async (n) => { for (let i = 0; i < 100 && (box.sent.length < n || (await page.locator('.res', { hasText: '處理中' }).count())); i++) await page.waitForTimeout(30); await page.waitForTimeout(80); },
       };
       try { await go(at, p); } catch (e) { r.bad.push(`按鈕：走到一半停下：${String(e?.message ?? e).split('\n').slice(0, 3).join(' ')}`); }
       await finish(p, r);
@@ -654,6 +655,8 @@ export function workCheck({ openPage, measure, snap, base, out }) {
       await at.btn('B90').click();
       await at.done(4);
       ok((await at.need()) === N && (await at.text('.now-h')).includes('需要你處理'), '從說明重新開啟，該回到原本的位置');
+      // 選成功之後 0.6 秒內同一件不收第二個答案（防連點答到下一題）：這裡按得比人快，等過了再選。
+      await page.waitForTimeout(NEXT_QUESTION_MS + 100);
       box.answer = () => back({ ...gone, version: held.version + 4 });
       await page.locator('.op').nth(2).click();
       await page.click('.dfoot .go.pri');
