@@ -14,7 +14,8 @@ mod web_store;
 
 use foreman::store::read::Reader;
 use foreman::store::{
-    Act, Actor, Check, GrantAct, GrantWhat, JobId, Move, PrSaid, Read, Readable, Shelf, StoreError,
+    Act, Actor, Check, GrantAct, GrantWhat, JobId, Move, PaceWrite, PrSaid, Read, Readable, Shelf,
+    StoreError, WaitDone, WaitOn, WaitWrite,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Effect, Event, Note, Refusal, Status, Why};
@@ -686,6 +687,41 @@ fn pressing_start_into_the_merge_gate_passes_by_the_tick() {
     );
     w.shelve(id, Shelf::ThisWeek);
     w.mv(id, Move::Start);
+    running(&w, id, LOOK_THEN_MERGE, "land");
+    assert_eq!(passed_by_grant(&w, id).len(), 1);
+}
+
+/// 放著等的時候你核准了第一關、也先同意合併：條件到了接著走，合併那關照先前的同意過；
+/// 額度不准時整段退掉，關卡沒過、什麼都沒開始。拿掉 `waits.rs` 的 `finish`、或先做後問那段會紅。
+#[test]
+fn a_job_that_waited_passes_by_the_tick_or_not_at_all() {
+    let mut w = World::empty("grant_merge_waited");
+    let id = open(&mut w, "look", LOOK_THEN_MERGE, false);
+    pass(&w, id, None);
+    w.put(
+        "prs",
+        serde_json::json!({"job_id": id, "number": 7, "url": "https://github.com/example/shop/pull/7",
+            "head": "a1", "state": "mergeable", "updated_at": 1}),
+    );
+    grant(&w, id, GrantWhat::Merge, true, Some("a1")).unwrap();
+    let set = WaitWrite::Set {
+        job: id,
+        seen: version(&w, id),
+        on: WaitOn::Date(web_store::ago(2_900)),
+    };
+    w.h.wait(set).unwrap();
+    w.approve(id);
+    let before = at(&w, id);
+    assert!(matches!(before, Status::Ready { .. }), "{before:?}");
+    w.at(2_800);
+    let why = "讀不到".to_string();
+    w.h.pace(PaceWrite::Missed { why }).unwrap();
+    let held = w.h.wait(WaitWrite::Arrive { job: id }).unwrap();
+    assert_eq!(held, WaitDone::Held { noted: true });
+    assert_eq!(at(&w, id), before);
+    assert!(passed_by_grant(&w, id).is_empty());
+    w.h.pace(PaceWrite::IgnorePace(true)).unwrap();
+    w.h.wait(WaitWrite::Arrive { job: id }).unwrap();
     running(&w, id, LOOK_THEN_MERGE, "land");
     assert_eq!(passed_by_grant(&w, id).len(), 1);
 }

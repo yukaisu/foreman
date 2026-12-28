@@ -17,7 +17,7 @@ use foreman::engine::Store;
 use foreman::store::said::{Gave, Said, SaidLeftover, StartCheck};
 use foreman::store::{
     Act, Actor, Brief, By, JobId, Move, NewJob, Opening, Publish, Rearrange, RearrangeAct,
-    SettleAct, SettleHow, Shelf, Words,
+    SettleAct, SettleHow, Shelf, WaitOn, WaitWrite, Words,
 };
 use foreman::taipei::{date, morning};
 use foreman_core::decide::{Event, Note, Status, Why};
@@ -345,6 +345,17 @@ fn whatever_points_at_the_old_one_follows() {
         ..store_common::new_job("等它的")
     };
     let waiting = t.h.open_job(waiting).unwrap();
+    // 做到一半放著等它的。
+    let mut halfway = store_common::new_job("放著等它的");
+    (halfway.snapshot, halfway.opening) = (snapshot_of(WRAP, "做一件事"), Opening::StartNow);
+    halfway.given.clear();
+    let halfway = t.h.open_job(halfway).unwrap();
+    let set = WaitWrite::Set {
+        job: halfway,
+        seen: t.row(halfway).version,
+        on: WaitOn::Job(job),
+    };
+    t.h.wait(set).unwrap();
     let shelved = t.left(vec![later("等它", Some(job), None)]);
     move_to(&t.h, shelved, Move::To(Shelf::Later), Actor::Program).unwrap();
     let wraps = t.left(vec![
@@ -377,6 +388,8 @@ fn whatever_points_at_the_old_one_follows() {
     for id in [waiting, opened[0]] {
         assert_eq!(t.status(id), Status::Pending, "{id} 該照常等新的那件");
     }
+    let wait = t.reader().wait_of(halfway).unwrap().unwrap();
+    assert_eq!(wait.on, WaitOn::Job(new));
 }
 
 /// 收到統籌工作底下的：接手的那件也在它底下，統籌照樣結束不了；是編輯器裡的 AI 收的，接手的也照樣記著。

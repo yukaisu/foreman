@@ -14,7 +14,7 @@
 use foreman_core::criteria::Report;
 use foreman_core::decide::{
     ChildSpec, Decision, Effect, Event, Feedback, Job, MAX_LOST, MERGE_UNSEEN, MergeDoubt,
-    NOT_MERGED, Note, Refusal, Skip, Status, WakeSeen, WakeWhy, Why, can_skip, cancel, decide,
+    NOT_MERGED, Note, Refusal, Skip, Status, WakeSeen, WakeWhy, Was, Why, can_skip, cancel, decide,
     merge_doubt, new_job, retry_to, wake_again_after,
 };
 use foreman_core::table::{Body, FileError, Op, Table, Value, parse, parse_with_files};
@@ -459,7 +459,7 @@ fn reach(state: &str) -> W {
 
 /// 每一列：狀態、十九種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
 /// 「停下」「工人不見」只有在跑的收：等子工作、等你、等開始的都沒有 AI 在這件工作上跑。
-/// 「要等的被取消」（倒數第二欄、最後一列）是後來加的：只有等開始收；停下後只收核准與取消。
+/// 「要等的被取消」（倒數第二欄、最後一列）是後來加的：等開始、做到一半放著的（該走下一格、被停掉）收；停下後只收核准與取消。
 /// 「撞額度」（倒數第三欄）跟「工人不見」一樣只有在跑的收。
 /// 「問了題」「題答完」（最後兩欄）也只有在跑的收：問題那次結束後工作照樣算在跑，答完才換編號。
 /// 「改完成條件」（倒數第二欄）也是後來加的：這裡的表都沒有鎖住的條件，所以哪種狀態都不收；
@@ -469,10 +469,10 @@ fn reach(state: &str) -> W {
 const ACCEPTS: [(&str, [u8; 19]); 14] = [
     //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost AftC SetC Quota Ask Ans Skip
     ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0,   0,   0,   0]),
-    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
+    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0,   0,   0,   0]),
     ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1,   1,   0,   0,   1,   1,   1,   0]),
     ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
-    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
+    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0,   0,   0,   0]),
     ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0,   0,   0,   0]),
     ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0,   0,   0,   0]),
     ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
@@ -1781,6 +1781,39 @@ fn s_after_cancelled() {
     assert_eq!(w.job.status, Status::Cancelled);
 }
 
+/// 做到一半放著等別件、那件被取消：停在原本那一格。核准後，被停掉的重做那一格、該走下一格的接著那一格，前面做好的都不重做。
+fn s_after_cancelled_halfway() {
+    let line = || {
+        let mut w = W::of(&format!("{}{}", ai("a"), ai("b")));
+        w.start();
+        w.next();
+        w.pass();
+        w
+    };
+    let stopped = |w: &mut W, was| {
+        w.ok(Event::AfterCancelled { count: 1 });
+        let want = Why::AfterCancelled {
+            count: 1,
+            was: Some(was),
+        };
+        assert_eq!(w.why(), &want);
+        assert_eq!(w.at(), "b");
+        w.approve();
+        assert_eq!(w.job.entries.get(&0), Some(&1), "第 0 格重做了");
+    };
+    let mut w = line();
+    stopped(&mut w, Was::Ready);
+    assert_eq!(w.job.status, Status::Ready { step: 1 });
+
+    let mut w = line();
+    w.next();
+    let run = w.run();
+    w.ok(Event::Halt);
+    assert_eq!(w.job.status, Status::Halted { step: 1 });
+    stopped(&mut w, Was::Halted);
+    assert!(matches!(w.job.status, Status::Running { step: 1, run: r } if r > run));
+}
+
 fn s_cancel_everywhere() {
     for state in [
         "等開始",
@@ -2047,6 +2080,10 @@ const SCENARIOS: &[(&str, fn())] = &[
     (
         "要等的被取消：停在第 0 格，核准從第 0 格開始",
         s_after_cancelled,
+    ),
+    (
+        "做到一半放著等的那件被取消：停在那一格，核准從那一格接",
+        s_after_cancelled_halfway,
     ),
     ("每種非終點狀態取消", s_cancel_everywhere),
     ("退回原因跟著退回路上走", s_feedback_follows_the_way_back),

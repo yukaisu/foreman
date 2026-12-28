@@ -32,8 +32,8 @@ use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, MarkAct, Move, NewChild,
-    NewJob, OpenChildren, Opened, Opening, ProcId, Publish, QuestionWrite, Shelf, StoreError,
-    Words,
+    NewJob, OpenChildren, Opened, Opening, PaceWrite, ProcId, Publish, QuestionWrite, Shelf,
+    StoreError, WaitOn, WaitWrite, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -230,6 +230,10 @@ const PINNED: &[(&str, &str)] = &[
         "046_work_type",
         "e95850d05a307f42b434cf35c9a185f1150d8eb7acb2100ae717f0e6461eae9f",
     ),
+    (
+        "047_work_panel",
+        "9ef32eade038a1f842f527c2257c1e40eec9307c55d70f16d01f357490861812",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -343,6 +347,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (44, BUILT_V18),
     (45, BUILT_V18),
     (46, BUILT_V18),
+    (47, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1294,6 +1299,7 @@ INSERT INTO upgrade_items (upgrade, target, from_version, from_fp, listed, outco
   SELECT 5, 8, 1, fingerprint, state, 'kept', 1 FROM jobs WHERE id = 8;
 INSERT INTO digest_jobs VALUES (1, '2026-12-09', 'a', 'https://example.com/plugin');
 INSERT INTO plan_looks VALUES (2, 'review', '會刪資料', NULL, 2);
+UPDATE jobs SET version = version + 1, came_from = 5 WHERE id = 14;
 UPDATE runs SET doing = '跑測試' WHERE job_id = 2 AND run = 1;
 UPDATE runs SET retry = '{\"format\":1,\"action\":\"merge\",\"attempt\":2,\"since\":1,\"next_at\":2,\"give_up_at\":3,\"raw\":\"gh: HTTP 502\"}' WHERE job_id = 2 AND run = 1;
 UPDATE tidies SET state = 'retry', detail = '連不上', tries = 2, failing_since = 1, next_at = 4 WHERE job_id = 6;
@@ -1575,6 +1581,24 @@ fn build_sample(db: &Path) -> String {
             write: Ledger::Chat(chat),
         })
         .unwrap();
+        // 放著等、自己開始的開關、7 天用量（第 47 版）：暫停那件等外部。
+        let seen = readable(Reader::open(db).unwrap().job(9).unwrap().unwrap())
+            .row
+            .version;
+        h.wait(WaitWrite::Set {
+            job: 9,
+            seen,
+            on: WaitOn::Outside("設備到貨".to_string()),
+        })
+        .unwrap();
+        h.pace(PaceWrite::IgnorePace(true)).unwrap();
+        h.pace(PaceWrite::Read {
+            account: "a@example.com".to_string(),
+            used: 30.0,
+            expected: Some(41.6),
+            read_at: NOW,
+        })
+        .unwrap();
         // 實際用的模型（第 22 版起有）：在跑那件記一次。
         let write = Ledger::Model {
             model: "claude-opus-5-6".to_string(),
@@ -1768,7 +1792,7 @@ fn old_jobs_keep_everything_and_have_no_type() {
     load_sample_then_upgrade(&db, 45, &MIGRATIONS[..45]);
     let mut conn = Connection::open(&db).unwrap();
     let (jobs, rest) = (dump(&conn, JOBS), dump(&conn, REST));
-    migrate(&mut conn, MIGRATIONS).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..46]).unwrap();
     let after = dump(&conn, JOBS);
     assert_eq!(after.len(), jobs.len());
     for (new, old) in after.iter().zip(&jobs) {
@@ -1776,6 +1800,7 @@ fn old_jobs_keep_everything_and_have_no_type() {
         assert_eq!(*new, format!("{old}, Null]"));
     }
     assert_eq!(dump(&conn, REST), rest);
+    migrate(&mut conn, MIGRATIONS).unwrap();
     drop(conn);
     let mut status = std::collections::BTreeSet::new();
     for read in Reader::open(&db).unwrap().jobs().unwrap() {
@@ -1796,6 +1821,28 @@ fn old_jobs_keep_everything_and_have_no_type() {
             .all(|s| status.contains(*s)),
         "{status:?}"
     );
+}
+
+/// 第 47 版（在等什麼、開關、用量、從哪件來）：第 46 版的工作每件每一欄照舊，來源是空的，三張新表都是空的；
+/// 原本的表、索引、觸發器一個不變。
+#[test]
+fn old_jobs_wait_for_nothing_and_came_from_nowhere() {
+    let db = temp_dir("mig-work-panel").join("foreman.db");
+    load_sample_then_upgrade(&db, 46, &MIGRATIONS[..46]);
+    let mut conn = Connection::open(&db).unwrap();
+    let (jobs, rest) = (dump(&conn, JOBS), dump(&conn, REST));
+    migrate(&mut conn, &MIGRATIONS[..47]).unwrap();
+    let after = dump(&conn, JOBS);
+    assert_eq!(after.len(), jobs.len());
+    for (new, old) in after.iter().zip(&jobs) {
+        let old = old.strip_suffix(']').unwrap();
+        assert_eq!(*new, format!("{old}, Null]"));
+    }
+    let now = dump(&conn, REST);
+    assert!(rest.iter().all(|r| now.contains(r)), "原本的結構被動了");
+    for table in ["waits", "switches", "account_pace"] {
+        assert!(dump(&conn, &format!("SELECT * FROM {table}")).is_empty());
+    }
 }
 
 /// 停在第 44 版、放了樣本的資料檔；號碼往後撥 7，跟最大的編號不一樣，才看得出有沒有搬過去。

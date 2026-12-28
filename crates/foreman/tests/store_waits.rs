@@ -8,15 +8,17 @@ mod store_common;
 
 use engine_common::{AI1, FakeClock, started};
 use foreman::store::read::Reader;
+use foreman::store::said::{Gave, Said, SaidLeftover, SaidOption, SaidQuestion};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Actor, Applied, By, JobId, Millis, Move, Opening, Rearrange, RearrangeAct, Shelf, StoreError,
-    WaitDone, WaitOn, WaitWrite, Words,
+    Act, Actor, Answer, AnswerHow, Applied, By, HeldWrite, JobId, Millis, Move, Opening, PaceHeld,
+    PaceWrite, QuestionDone, QuestionWrite, Rearrange, RearrangeAct, Shelf, StoreError, WaitDone,
+    WaitOn, WaitWrite, Words,
 };
 use foreman_core::decide::{Event, Note, Status, Was, Why};
 use foreman_core::place::Place;
 use std::path::PathBuf;
-use store_common::{drop_job, dump, move_to, passed, readable, send, temp_dir};
+use store_common::{drop_job, dump, move_to, passed, readable, send, temp_dir, to_children};
 
 const T0: Millis = 1_798_434_000_000;
 const DAY: Millis = 86_400_000;
@@ -330,4 +332,252 @@ fn only_you_may_start_it_after_that() {
     let notes = Reader::open(&t.db).unwrap().history(job).unwrap();
     let gone = |n: &Note| matches!(n, Note::WaitOver { why, job: Some(j) } if why == "cancelled" && *j == other);
     assert!(notes.iter().any(|h| gone(&h.note)));
+}
+
+/// 照 `questions` 的格式問一題，24 小時後到期照預設。
+fn ask(text: &str) -> SaidQuestion {
+    let option = |key: &str| SaidOption {
+        key: key.to_string(),
+        text: key.to_string(),
+        outcome: "照做".to_string(),
+        recommended: key == "a",
+    };
+    SaidQuestion {
+        text: text.to_string(),
+        context: None,
+        options: vec![option("a"), option("b")],
+        default: "a".to_string(),
+        due_hours: 24,
+        undoable: true,
+    }
+}
+
+impl T {
+    /// AI 問了一題、停著等人答的。
+    fn asked(&self) -> JobId {
+        let job = self.open(AI1);
+        let run = self.status(job).run().unwrap();
+        let said = Said::Gave(Gave {
+            questions: vec![ask("用哪一種？")],
+            ..Gave::default()
+        });
+        let act = Act {
+            said: Some(said),
+            ..Act::new(job, Event::Asked { run, count: 1 }, Actor::Program)
+        };
+        self.w.handle().apply(act).unwrap();
+        job
+    }
+
+    /// 第 1 題的（答案, 期限）。
+    fn question(&self, job: JobId) -> (Option<String>, Option<Millis>) {
+        let conn = rusqlite::Connection::open(&self.db).unwrap();
+        let sql = "SELECT answer, due_at FROM questions WHERE job_id = ?1";
+        conn.query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+    }
+
+    fn overdue(&self, now: Millis) -> usize {
+        let r = Reader::open(&self.db).unwrap();
+        r.questions_due(now).unwrap().len()
+    }
+}
+
+/// 停著等答題的：題目、狀態、執行都不動，等待期間到期不照預設；回來期限往後推等了多久，照樣答得了，AI 沒有先開工。
+#[test]
+fn a_question_waits_with_its_clock_stopped() {
+    let t = T::new("waits_question");
+    let h = t.w.handle();
+    let job = t.asked();
+    let (was, asked) = (t.row(job), t.question(job));
+    t.clock.set(T0 + DAY / 2);
+    t.set(job, WaitOn::Date(T0 + 3 * DAY)).unwrap();
+    let now = t.row(job);
+    assert_eq!(
+        (now.job.status.clone(), now.place, now.started),
+        (was.job.status.clone(), Place::ThisWeek, true)
+    );
+    // 期限過了也不算，直接送到期也不收。
+    t.clock.set(T0 + 2 * DAY);
+    assert_eq!(t.overdue(T0 + 2 * DAY), 0);
+    let due = QuestionWrite::Due {
+        job,
+        question: 1,
+        now: T0 + 2 * DAY,
+    };
+    assert_eq!(h.question(due.clone()).unwrap(), QuestionDone::Nothing);
+    assert_eq!(t.question(job), asked);
+
+    t.clock.set(T0 + 3 * DAY);
+    let a = applied(t.arrive(job).unwrap());
+    assert_eq!(a.job.status, was.job.status, "AI 不該先開工");
+    assert!(!t.waiting(job));
+    assert_eq!(t.question(job), (None, asked.1.map(|at| at + 5 * DAY / 2)));
+    assert_eq!(t.overdue(T0 + 3 * DAY), 0);
+    let answer = Answer {
+        job,
+        question: 1,
+        key: "b".to_string(),
+        how: AnswerHow::Chosen(By::Web),
+        text: None,
+    };
+    h.question(QuestionWrite::Answer(answer)).unwrap();
+    assert!(
+        matches!(t.status(job), Status::Running { run, .. } if Some(run) != was.job.status.run())
+    );
+}
+
+/// 還在等的時候就答了題：接著做，不再等。
+#[test]
+fn answering_while_it_waits_ends_the_wait() {
+    let t = T::new("waits_answered");
+    let job = t.asked();
+    t.set(job, WaitOn::Notice("好了".into())).unwrap();
+    let answer = Answer {
+        job,
+        question: 1,
+        key: "a".to_string(),
+        how: AnswerHow::Chosen(By::Web),
+        text: None,
+    };
+    t.w.handle()
+        .question(QuestionWrite::Answer(answer))
+        .unwrap();
+    assert!(!t.waiting(job));
+}
+
+/// 剛選了答案、10 秒內會送出：不收等待，不然答案照送、等待就沒了。
+#[test]
+fn a_choice_about_to_be_sent_blocks_the_wait() {
+    let t = T::new("waits_held");
+    let job = t.asked();
+    let press = serde_json::json!({ "button": "B12" }).to_string();
+    let hold = HeldWrite::Hold {
+        job,
+        slot: "question:1".to_string(),
+        press,
+        seen: t.row(job).version,
+        now: T0,
+        due_at: T0 + 10_000,
+        into: None,
+    };
+    t.w.handle().held(hold).unwrap();
+    t.refused(job, WaitOn::Notice("好了".into()), "10 秒內會送出");
+}
+
+/// 條件到了、額度不准：只記到了的時間（那一天，不是現在），再送一次什麼都沒寫；使用者按〔不再等待〕照樣開始。
+#[test]
+fn held_back_by_the_pace_only_notes_when_it_was_met() {
+    let t = T::new("waits_pace");
+    let h = t.w.handle();
+    h.pace(PaceWrite::Missed {
+        why: "壞了".into()
+    })
+    .unwrap();
+    let job = t.open(AI1);
+    t.set(job, WaitOn::Date(T0 + DAY)).unwrap();
+    let was = t.row(job);
+    t.clock.set(T0 + DAY + 5_000);
+    assert_eq!(t.arrive(job).unwrap(), WaitDone::Held { noted: true });
+    let r = Reader::open(&t.db).unwrap();
+    assert_eq!(r.wait_of(job).unwrap().unwrap().met_at, Some(T0 + DAY));
+    assert_eq!(r.may_start(T0 + DAY).unwrap(), Err(PaceHeld::PaceUnknown));
+    assert_eq!(t.row(job), was);
+    let before = dump(&t.db);
+    assert_eq!(t.arrive(job).unwrap(), WaitDone::Held { noted: false });
+    assert_eq!(dump(&t.db), before);
+    let a = t.clear(job);
+    assert!(matches!(a.job.status, Status::Running { step: 0, .. }));
+}
+
+/// 按過開始、在等日期的（沒有 `waits` 那一列）：到了卻被額度擋著時，〔不再等待〕按得動；還沒到的不收。
+#[test]
+fn clearing_starts_one_that_waited_since_it_was_opened() {
+    let t = T::new("waits_opened");
+    let h = t.w.handle();
+    let mut new = started(AI1, "那天再做");
+    new.not_before = Some(T0 + DAY);
+    let job = h.open_job(new).unwrap();
+    let seen = t.row(job).version;
+    let early = h.wait(WaitWrite::Clear { job, seen });
+    assert!(matches!(early, Err(StoreError::Refused(_))));
+    t.clock.set(T0 + DAY);
+    h.pace(PaceWrite::Missed {
+        why: "壞了".into()
+    })
+    .unwrap();
+    let by_program = send(&h, job, Event::Start, Actor::Program);
+    assert!(matches!(by_program, Err(StoreError::Refused(_))));
+    let a = t.clear(job);
+    assert!(matches!(a.job.status, Status::Running { step: 0, .. }));
+}
+
+/// 停在收尾的、放在以後的也能等；回來一律在本週，收尾還是收尾。
+#[test]
+fn wrap_up_and_later_can_wait_too() {
+    let t = T::new("waits_wrap");
+    let h = t.w.handle();
+    let table = GATED
+        .replace("format = 12", "format = 7")
+        .replace("kind = \"ai\"\nprompt = \"p/a.md\"\n\n[[step]]\nid = \"look\"", "kind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"leftovers\"]\n\n[[step]]\nid = \"look\"")
+        .replace("approve_plan", "wrap_up");
+    let table = table.split("\n[[step]]\nid = \"two\"").next().unwrap();
+    let job = t.open(table);
+    let run = t.status(job).run().unwrap();
+    let left = SaidLeftover {
+        what: "還要換圖".into(),
+        why: "舊的".into(),
+        kind: "you".into(),
+        kind_why: "要選".into(),
+        advice: "換".into(),
+        drop_as: None,
+        by_job: None,
+        wait_job: None,
+        look_on: None,
+        block: None,
+        block_why: None,
+        join_block: None,
+    };
+    let act = Act {
+        said: Some(Said::Gave(Gave {
+            leftovers: Some(vec![left]),
+            ..Gave::default()
+        })),
+        ..Act::new(job, passed(run, None), Actor::Program)
+    };
+    h.apply(act).unwrap();
+    let was = t.status(job);
+    assert!(matches!(
+        &was,
+        Status::WaitingYou {
+            why: Why::WrapUp,
+            ..
+        }
+    ));
+    t.set(job, WaitOn::Notice("好了".into())).unwrap();
+    assert_eq!(t.clear(job).job.status, was);
+
+    let later = t.pending();
+    let actor = Actor::Web {
+        seen: t.row(later).version,
+    };
+    move_to(&h, later, Move::To(Shelf::Later), actor).unwrap();
+    t.set(later, WaitOn::Date(T0 + DAY)).unwrap();
+    assert_eq!(t.row(later).place, Place::Paused);
+    t.clock.set(T0 + DAY);
+    let a = applied(t.arrive(later).unwrap());
+    assert_eq!((a.place, a.started), (Place::ThisWeek, true));
+}
+
+/// 正在等子工作的：不收「等另一件」，其他三種照收，回來還在等同一批子工作。
+#[test]
+fn a_job_with_children_cannot_wait_for_another() {
+    let t = T::new("waits_kids");
+    let (job, _, _) = to_children(&t.w.handle(), &t.db, "大工作");
+    let other = t.pending();
+    t.refused(job, WaitOn::Job(other), "正在管底下的工作");
+    let was = t.status(job);
+    t.set(job, WaitOn::Date(T0 + DAY)).unwrap();
+    t.clock.set(T0 + DAY);
+    assert_eq!(applied(t.arrive(job).unwrap()).job.status, was);
 }

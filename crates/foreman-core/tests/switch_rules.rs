@@ -509,6 +509,34 @@ fn waiting_after_cancelled_has_not_entered_any_step() {
 }
 
 #[test]
+fn waiting_after_cancelled_halfway_stays_on_its_step() {
+    // 做到一半放著等別件、那件被取消：停在 b。換版後 b 變第 2 格，照樣停在 b，核准後從 b 接，不從第 0 格重來。
+    let old = frozen(&format!("{}{}", ai("a"), ai("b")));
+    let new = frozen(&format!("{}{}{}", ai("a"), ai("n"), ai("b")));
+    let t = &old.table;
+    let job = started(t);
+    let run = run_of(&job);
+    let passed = Event::Passed {
+        run,
+        facts: BTreeMap::new(),
+        children: None,
+        report: Report::default(),
+    };
+    let ready = decide(t, &job, &passed).unwrap().job;
+    assert_eq!(ready.status, Status::Ready { step: 1 });
+    let job = decide(t, &ready, &Event::AfterCancelled { count: 1 })
+        .unwrap()
+        .job;
+    let p = plan(&job, &old, &new, &How::MoveOn).unwrap();
+    assert_eq!(step_name(&new.table, &p.job), "b");
+    let run = run_of(&p.job);
+    let ok = decide(&new.table, &p.job, &Event::Approve { run })
+        .unwrap()
+        .job;
+    assert_eq!(ok.status, Status::Ready { step: 2 });
+}
+
+#[test]
 fn move_back_when_the_stopped_step_was_removed_uses_the_next_surviving_step() {
     // 舊 a → r → c 停在 r；新 a → c → d：r 拿掉了，界線是 c（舊版排在 r 後面、新版也有的第一格）。
     let old = frozen(&format!("{}{}{}", gate("a"), gate("r"), gate("c")));
