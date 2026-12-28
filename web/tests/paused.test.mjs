@@ -52,6 +52,7 @@ test('沒推的：全推了、只剩改到一半的、看不出來、沒有 GitH
 test('正在停下、看不出來：寫原因與資料夾，不給複製', () => {
   const stopping = data({ state: 'stopping', branch: null, at: null, fetch: null });
   assert.deepEqual(pausedRows(job(), stopping).at(-1), ['改到一半的', 'AI 正在停下，約半分鐘後重開這張卡']);
+  assert.deepEqual(pausedRows(job(), stopping, true).at(-1), ['改到一半的', 'AI 正在停下，約半分鐘，停好後這裡會自己換成怎麼把程式抓回你的電腦'], '會自己重抓的那頁不叫人重開');
   const unknown = data({ state: 'unknown', branch: null, fetch: null, why: '超過 10 秒還沒讀完' });
   assert.deepEqual(pausedRows(job(), unknown).at(-1), ['改到一半的', '看不出來怎麼抓回來：超過 10 秒還沒讀完。程式在 /srv/repos/j412']);
   for (const d of [stopping, unknown]) assert.equal(pausedText(job(), d), null);
