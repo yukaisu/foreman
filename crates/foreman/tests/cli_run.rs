@@ -79,6 +79,53 @@ fn cmd(home: &Path, args: &[&str]) -> Command {
     c
 }
 
+/// 資料檔在預設位置卻沒給 `--board`：不編號、開場說怎麼補；資料檔在別處的照自己的表編，一個資料夾都不建。
+/// 給了 `--board`：先前開的補上，開著時用指令新開的當場就有號。拿掉 `cmd_run.rs` 看 `is_usual` 那段，第一段會紅。
+#[test]
+fn jobs_are_numbered_only_when_the_old_board_is_known() {
+    let dir = temp_dir("run-board");
+    let usual = dir.join(".local/share/foreman/foreman.db");
+    let other = dir.join("other.db");
+    std::fs::create_dir_all(usual.parent().unwrap()).unwrap();
+    let board = dir.join("board");
+    std::fs::create_dir_all(board.join("C5")).unwrap();
+    std::fs::write(board.join(".board.lock"), "").unwrap();
+    let t = tables();
+    let codes = |db: &Path| -> Vec<Option<String>> {
+        let jobs = Reader::open(db).unwrap().jobs().unwrap().into_iter();
+        jobs.map(|r| store_common::readable(r).row.code).collect()
+    };
+    let go = |db: &Path, more: &[&str], new: bool| -> Vec<String> {
+        let mut args = run_args(db.to_str().unwrap(), "", t.to_str().unwrap());
+        args.drain(3..5);
+        args.extend(more);
+        let mut run = Running::start(&dir, &args);
+        run.wait_for("開場", |ls| ls.iter().any(|l| l.starts_with("指令通道")));
+        if new {
+            new_job(&dir, db);
+        }
+        run.signal("TERM");
+        assert_eq!(run.wait().code(), Some(0));
+        run.lines()
+    };
+    let warned = |ls: &[String]| ls.iter().any(|l| l.contains("add-board --board"));
+    for db in [&usual, &other] {
+        new_job(&dir, db);
+    }
+    assert!(warned(&go(&usual, &[], true)));
+    assert_eq!(codes(&usual), [None, None]);
+    assert!(!warned(&go(&other, &[], false)));
+    assert_eq!(codes(&other), [Some("C1".to_string())]);
+    let at = board.to_str().unwrap();
+    assert!(!warned(&go(&usual, &["--board", at], true)));
+    let want = ["C6", "C7", "C8"].map(|c| Some(c.to_string()));
+    assert_eq!(codes(&usual), want);
+    assert!(board.join("C8").is_dir());
+    let (code, _, err) = once(&dir, &["run", "--tables", at, "--board", "board"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("--board 要給完整路徑"), "{err}");
+}
+
 /// 跑完一個指令：結束碼、標準輸出、錯誤輸出。
 fn once(home: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let out = cmd(home, args).output().unwrap();

@@ -209,6 +209,13 @@ test('暫不處理四種送出的內容，與不收的', () => {
   const job = { id: 5 };
   const jobs = [job, { id: 6, place: 'this_week', state: 'working' }, { id: 7, place: 'done' }, { id: 8, place: 'this_week', state: 'finished' }];
   const go = (kind, text) => waitInput(kind, text, { job, jobs, now });
+  jobs[1].code = 'C1004';
+  jobs[2].code = 'C1005';
+  job.code = 'C1003';
+  for (const text of ['C1004', 'c1004', ' 6 ', '#6']) assert.equal(go('job', text).input?.job, 6, text);
+  assert.equal(go('job', 'C1003').why, '不能等自己');
+  assert.equal(go('job', 'c9').why, '找不到 C9');
+  assert.equal(go('job', '7').why, 'C1005 已經結束了');
   const base = { what: null, until: null, job: null };
   assert.deepEqual(go('outside', '  DevOps \n 回覆 '), { input: { ...base, kind: 'outside', what: 'DevOps 回覆' } });
   assert.deepEqual(go('notice', '主管看過'), { input: { ...base, kind: 'notice', what: '主管看過' } });

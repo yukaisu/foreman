@@ -30,6 +30,9 @@ pub(crate) const LOCK: &str = ".board.lock";
 /// 調短恢復得快一點、壞掉時多掃幾次。
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
+/// 拆好的編號：字母與號碼。
+pub type Code = (char, i64);
+
 /// 編號的字母：C 改程式、T 討論、M 量測、P 規劃與寫文件（含管著好幾件的統籌工作）。先看工作類型，沒寫的看步驟表名。
 /// 程式自己開的（查專案跑不跑得起來、步驟表改版、紅隊）放 M：性質是查一查、量一量，而且件數多，放 C 會很快吃掉號碼。
 pub fn letter(work_type: Option<&str>, table: Option<&str>) -> char {
@@ -46,7 +49,7 @@ pub fn letter(work_type: Option<&str>, table: Option<&str>) -> char {
 }
 
 /// 一個編號：字母與號碼。只收大小寫字母接正整數（`C1004`、`c1004`），開頭不能是 0；其他回 `None`。
-pub fn parse(text: &str) -> Option<(char, i64)> {
+pub fn parse(text: &str) -> Option<Code> {
     let letter = text.chars().next()?.to_ascii_uppercase();
     let digits = text.get(1..)?;
     let plain = !digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit());
@@ -62,10 +65,7 @@ pub fn label(id: JobId, code: Option<&str>) -> String {
 }
 
 /// 這個編號是哪件工作；沒有是 `None`。
-pub(super) fn job_of(
-    conn: &Connection,
-    (letter, num): (char, i64),
-) -> Result<Option<JobId>, StoreError> {
+pub(super) fn job_of(conn: &Connection, (letter, num): Code) -> Result<Option<JobId>, StoreError> {
     let sql = "SELECT job_id FROM job_codes WHERE letter = ?1 AND num = ?2";
     let found = conn.query_row(sql, params![letter.to_string(), num], |r| r.get(0));
     Ok(found.optional()?)
@@ -296,7 +296,7 @@ impl Numbering {
         &mut self,
         conn: &mut Connection,
         job: &Job,
-        then: Option<(JobId, (char, i64))>,
+        then: Option<(JobId, Code)>,
         names: Option<&Names>,
     ) -> Result<(), Fail> {
         let letter = job.letter;
@@ -415,14 +415,14 @@ fn job(conn: &Connection, id: JobId) -> Result<Job, Fail> {
 
 /// 從舊看板搬來的原號。舊看板真的有完全同名的資料夾才算：手打的 `--moved-from C99999` 照用的話，
 /// 之後的號全從十萬往下編。沒給舊看板時沒得查，格式對就算。
-fn original(job: &Job, names: Option<&Names>) -> Option<(char, i64)> {
+fn original(job: &Job, names: Option<&Names>) -> Option<Code> {
     let from = job.moved_from.as_deref()?;
     let code = parse(from).filter(|_| from.starts_with(|c: char| c.is_ascii_uppercase()))?;
     names.is_none_or(|n| n.all.contains(from)).then_some(code)
 }
 
 /// 這個號現在是哪件拿著，那件是不是整批退回舊看板的。
-fn holder(conn: &Connection, (letter, num): (char, i64)) -> Result<Option<(JobId, bool)>, Fail> {
+fn holder(conn: &Connection, (letter, num): Code) -> Result<Option<(JobId, bool)>, Fail> {
     let sql = "SELECT j.id, j.place = 'dropped' AND j.dropped_reason IS ?3 FROM job_codes c \
                JOIN jobs j ON j.id = c.job_id WHERE c.letter = ?1 AND c.num = ?2";
     let found = conn.query_row(sql, params![letter.to_string(), num, UNDONE], |r| {
@@ -431,7 +431,7 @@ fn holder(conn: &Connection, (letter, num): (char, i64)) -> Result<Option<(JobId
     Ok(found.optional()?)
 }
 
-fn put(tx: &Transaction, id: JobId, (letter, num): (char, i64)) -> rusqlite::Result<()> {
+fn put(tx: &Transaction, id: JobId, (letter, num): Code) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO job_codes (job_id, letter, num) VALUES (?1, ?2, ?3) \
          ON CONFLICT (job_id) DO UPDATE SET letter = excluded.letter, num = excluded.num",

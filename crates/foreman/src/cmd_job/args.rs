@@ -6,6 +6,7 @@
 //! `--not-before` 只在這裡認格式；「+2h」從現在算幾點，由開工作那一段用它的時鐘算。
 
 use crate::engine::program::github::issue;
+use crate::store::codes::{self, Code};
 use crate::store::{BlockWrite, JobId, Millis, SettleHow, Words};
 use foreman_core::card::WORK_TYPES;
 use foreman_core::said::{DEPTH, DEPTH_NAMES, KNOW, KNOW_NAMES};
@@ -705,7 +706,7 @@ const NOT_JOBS: [&str; 7] = [
 
 /// 參數裡哪幾個位置要的是工作編號、給的又是 `C1004` 這種：（第幾個, 拆好的編號），與 `--db` 給的資料檔。
 /// 只看收工作編號的位置，標題、理由裡寫的編號不動。寫錯的參數這裡不管，由 `parse` 說。
-pub fn code_spots(args: &[OsString]) -> (Vec<(usize, (char, i64))>, Option<PathBuf>) {
+pub fn code_spots(args: &[OsString]) -> (Vec<(usize, Code)>, Option<PathBuf>) {
     let job_first = args
         .first()
         .is_some_and(|sub| !NOT_JOBS.iter().any(|n| sub == n));
@@ -726,8 +727,7 @@ pub fn code_spots(args: &[OsString]) -> (Vec<(usize, (char, i64))>, Option<PathB
             positional += 1;
             job_first && positional == 1
         };
-        let code =
-            (args.get(at).filter(|_| spot)).and_then(|v| crate::store::codes::parse(v.to_str()?));
+        let code = (args.get(at).filter(|_| spot)).and_then(|v| codes::parse(v.to_str()?));
         spots.extend(code.map(|c| (at, c)));
         at += 1;
     }

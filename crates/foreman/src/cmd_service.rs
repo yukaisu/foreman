@@ -63,8 +63,9 @@ const WATCH_EVERY: Duration = Duration::from_millis(200);
 const MARK_HEAD: &str = "# 由 foreman service install 寫的（指紋 ";
 const MARK_TAIL: &str = "）；手改過的話重裝與移除都不會動它";
 
-/// 讀好的參數。
+/// 讀好的參數。一次指令只有一個，大小差多少不影響什麼，不為它裝箱。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Cmd {
     Install {
         ledger: Option<PathBuf>,

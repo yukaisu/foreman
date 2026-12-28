@@ -1806,7 +1806,7 @@ impl Reader {
     }
 
     /// 給人看的編號（`C1004`，拆好的，見 `codes::parse`）是哪件工作；沒有是 `None`。
-    pub fn job_of_code(&self, code: (char, i64)) -> Result<Option<JobId>, StoreError> {
+    pub fn job_of_code(&self, code: super::codes::Code) -> Result<Option<JobId>, StoreError> {
         super::codes::job_of(&self.conn, code)
     }
 
