@@ -267,7 +267,8 @@ fn the_binary_serves_exactly_what_is_in_web() {
             }
         }
         assert!(served > 15, "只送了 {served} 個檔");
-        assert_eq!(get(at, "/").body, get(at, "/index.html").body);
+        assert_eq!(get(at, "/").body, get(at, "/work.html").body);
+        assert_ne!(get(at, "/").body, get(at, "/index.html").body);
         assert_eq!(get(at, "/../Cargo.toml").code, 404);
         assert_eq!(get(at, "/%2e%2e/Cargo.toml").code, 404);
         let kind = |p: &str| get(at, p).header("content-type").unwrap().to_string();

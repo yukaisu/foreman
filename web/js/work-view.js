@@ -131,6 +131,7 @@ export function renderFoot(model, foot, env) {
     model ? [h('span', { class: 'fn' }, `需要你處理 ${model.need}`), sep(), h('span', {}, `未結束 ${model.open}`)] : null,
     model && foot.other ? [sep(), h('a', { href: env.home(), id: 'other', 'data-k': 'other' }, `另有 ${foot.other} 件要處理，在原本的首頁`)] : null,
     model && foot.sys ? [sep(), h('a', { href: env.home(), id: 'sys', 'data-k': 'sys' }, h('b', {}, foot.sys.bold), foot.sys.text, foot.sys.more ? `（${foot.sys.more}）` : null)] : null,
+    model ? [sep(), h('a', { href: env.home(), id: 'old-home', 'data-k': 'old-home' }, '原本的首頁（每週規劃、回顧）')] : null,
     foot.fresh ? [sep(), h('button', { type: 'button', id: 'fresh', 'data-k': 'fresh', on: { click: env.on.reload } }, '網頁換新版了，按這裡重新整理')] : null);
   $('corner').hidden = !model;
   $('corner').setAttribute('aria-expanded', String(env.ended.open));

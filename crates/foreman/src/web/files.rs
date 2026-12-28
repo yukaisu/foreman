@@ -18,10 +18,10 @@ include!(concat!(env!("OUT_DIR"), "/web_files.rs"));
 /// 文字檔最多給前幾個位元組（格式說明「讀產出的檔」定的）。
 const CUT_AT: usize = 204_800;
 
-/// 網址路徑 → 型別與內容。只認清單裡的，其他一律沒有，所以不必擋 `..`。
+/// 網址路徑 → 型別與內容。打開網址（`/`）是新面板，原本的首頁在 `/index.html`。只認清單裡的，其他一律沒有，所以不必擋 `..`。
 pub fn find(path: &str) -> Option<(&'static str, &'static [u8])> {
     let name = match path.strip_prefix('/')? {
-        "" => "index.html",
+        "" => "work.html",
         name => name,
     };
     FILES

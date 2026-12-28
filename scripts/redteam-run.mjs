@@ -1133,7 +1133,7 @@ export const AFTER = {
 };
 
 const go = async ({ page, env, id }, tab = null) => {
-  await page.goto(env.url(), { waitUntil: 'load' });
+  await page.goto(`${env.url()}index.html`, { waitUntil: 'load' });
   await page.waitForSelector('body[data-ready="yes"]', { timeout: 30_000 });
   if (id === null) return;
   const row = page.locator(`#board [data-job="${id}"] button[data-button="B10"]`).first();

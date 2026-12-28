@@ -6803,7 +6803,7 @@ async function runFixtures(chromium) {
       const wantBoard = expectedBoard(fx);
       const wantWeek = expectedWeek(fx);
       for (const width of WIDTHS) {
-        const { page, consoleErrors, presses } = await openPage(browser, width, `${srv.url}?f=${name}`);
+        const { page, consoleErrors, presses } = await openPage(browser, width, `${srv.url}index.html?f=${name}`);
         const ready = await waitReady(page);
         const m = await measure(page);
         // 先截圖再試按 Enter，截圖才是剛打開的樣子。
@@ -6855,18 +6855,18 @@ async function runFixtures(chromium) {
         }
         await page.close();
         if (ready && fx.snapshot.mode === 'planning' && width === WIDTHS[0]) {
-          pickBad.push(...(await checkDrag(browser, `${srv.url}?f=${name}`, own)), ...(await checkPickerActs(browser, `${srv.url}?f=${name}`, fx, own)));
-          if (name === 'planning') weekBad.push(...(await checkWeekEdits(browser, `${srv.url}?f=${name}`, fx, own)), ...(await checkWeekApplied(browser, `${srv.url}?f=${name}`, fx, own)));
+          pickBad.push(...(await checkDrag(browser, `${srv.url}index.html?f=${name}`, own)), ...(await checkPickerActs(browser, `${srv.url}index.html?f=${name}`, fx, own)));
+          if (name === 'planning') weekBad.push(...(await checkWeekEdits(browser, `${srv.url}index.html?f=${name}`, fx, own)), ...(await checkWeekApplied(browser, `${srv.url}index.html?f=${name}`, fx, own)));
         }
         // 右側面板：另開一頁（上面按過按鈕，畫面已經不是原文的樣子）。有面板假資料的每列都打開，沒有的查拿不到內容那行。
         const pn = panels
-          ? await checkPanels(browser, `${srv.url}?f=${name}`, fx, panels, name, width, out)
-          : { measures: [], ...(await checkPanelMiss(browser, `${srv.url}?f=${name}`, fx, width)) };
+          ? await checkPanels(browser, `${srv.url}index.html?f=${name}`, fx, panels, name, width, out)
+          : { measures: [], ...(await checkPanelMiss(browser, `${srv.url}index.html?f=${name}`, fx, width)) };
         consoleErrors.push(...pn.consoleErrors);
         // 左欄清單：寬 1000 逐項點左欄；寬 500 走〔選單〕。
         const ls = width === WIDTHS[0]
-          ? await checkLists(browser, `${srv.url}?f=${name}`, fx, panels, name, out)
-          : fx.snapshot ? { slowest: 0, ...(await checkMenu(browser, `${srv.url}?f=${name}`, fx, panels, name, out)) } : { bad: [], measures: [], consoleErrors: [], slowest: 0 };
+          ? await checkLists(browser, `${srv.url}index.html?f=${name}`, fx, panels, name, out)
+          : fx.snapshot ? { slowest: 0, ...(await checkMenu(browser, `${srv.url}index.html?f=${name}`, fx, panels, name, out)) } : { bad: [], measures: [], consoleErrors: [], slowest: 0 };
         consoleErrors.push(...ls.consoleErrors);
         if (ls.slowest > slowest.ms) Object.assign(slowest, { ms: ls.slowest, name });
         const pm = [...pn.measures, ...ls.measures];
@@ -6923,7 +6923,7 @@ async function runFixtures(chromium) {
     // 不存在的情境（後端回 404，瀏覽器自己印的那行不算錯）：只查頁頂退路，不截圖、不算進情境數。
     let missed = null;
     const checkMissing = async (browser) => {
-      const { page, consoleErrors, presses } = await openPage(browser, WIDTHS[0], `${srv.url}?f=${MISSING}`, { expectNet: true });
+      const { page, consoleErrors, presses } = await openPage(browser, WIDTHS[0], `${srv.url}index.html?f=${MISSING}`, { expectNet: true });
       await waitReady(page);
       const got = await shownTop(page, presses);
       await page.close();
@@ -6933,27 +6933,27 @@ async function runFixtures(chromium) {
     // 按鈕送出與打到一半的字：只在寬 1000，各自開新頁。
     const loadFx = async (n) => JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${n}.json`), 'utf8'));
     const flows = [
-      { kind: 'press', name: '兩次確認與連按', go: (b) => checkTwice(b, `${srv.url}?f=normal`, doc) },
-      { kind: 'press', name: '手滑', go: (b) => checkSlip(b, srv.url) },
-      { kind: 'press', name: '做到好', go: (b) => checkThrough(b, srv.url, out) },
-      { kind: 'press', name: '要你本人看', go: (b) => checkLook(b, srv.url, out) },
-      { kind: 'press', name: '統籌工作的勾', go: (b) => checkLead(b, srv.url, out) },
-      { kind: 'press', name: '統籌工作全部結束', go: (b) => checkLeadDone(b, srv.url, out) },
-      { kind: 'press', name: '原因框', go: async (b) => checkReason(b, `${srv.url}?f=trouble`, await loadFx('trouble')) },
-      { kind: 'press', name: '版面不跑位', go: (b) => checkSteady(b, srv.url) },
-      { kind: 'press', name: '每種回應', go: async (b) => checkReplies(b, `${srv.url}?f=act-replies`, await loadFx('act-replies'), doc) },
-      { kind: 'press', name: '斷線', go: (b) => checkDown(b, `${srv.url}?f=normal`, doc) },
-      { kind: 'press', name: '面板的複製', go: (b) => checkPanelCopy(b, srv.url) },
-      { kind: 'press', name: '暫停的卡', go: (b) => checkPausedCopy(b, `${srv.url}?f=normal`, out) },
-      { kind: 'press', name: '收尾的複製與〔合併〕', go: async (b) => checkWrap(b, `${srv.url}?f=wrap-up`, await loadFx('wrap-up')) },
-      { kind: 'typing', name: '打到一半的字', go: async (b) => checkTyping(b, `${srv.url}?f=normal`, await loadFx('normal')) },
-      { kind: 'lists', name: '清單上的按鈕', go: (b) => checkListPresses(b, `${srv.url}?f=normal`) },
-      { kind: 'press', name: '按到一半收到新資料', go: (b) => checkHeld(b, srv.url, out) },
-      { kind: 'press', name: '原地按兩下', go: (b) => checkInPlace(b, quick.url) },
-      { kind: 'lists', name: '還沒配對時的清單', go: async (b) => checkListsLocked(b, `${srv.url}?f=unpaired`, await loadFx('unpaired')) },
-      { kind: 'lists', name: '回顧中的〔看摘要〕', go: (b) => checkReviewLinks(b, `${srv.url}?f=review`) },
-      { kind: 'fixes', name: '試用時找到的畫面錯誤', go: (b) => checkFixes(b, srv.url, doc) },
-      { kind: 'tryout', name: '試用後的修正', go: (b) => checkTryout(b, srv.url) },
+      { kind: 'press', name: '兩次確認與連按', go: (b) => checkTwice(b, `${srv.url}index.html?f=normal`, doc) },
+      { kind: 'press', name: '手滑', go: (b) => checkSlip(b, `${srv.url}index.html`) },
+      { kind: 'press', name: '做到好', go: (b) => checkThrough(b, `${srv.url}index.html`, out) },
+      { kind: 'press', name: '要你本人看', go: (b) => checkLook(b, `${srv.url}index.html`, out) },
+      { kind: 'press', name: '統籌工作的勾', go: (b) => checkLead(b, `${srv.url}index.html`, out) },
+      { kind: 'press', name: '統籌工作全部結束', go: (b) => checkLeadDone(b, `${srv.url}index.html`, out) },
+      { kind: 'press', name: '原因框', go: async (b) => checkReason(b, `${srv.url}index.html?f=trouble`, await loadFx('trouble')) },
+      { kind: 'press', name: '版面不跑位', go: (b) => checkSteady(b, `${srv.url}index.html`) },
+      { kind: 'press', name: '每種回應', go: async (b) => checkReplies(b, `${srv.url}index.html?f=act-replies`, await loadFx('act-replies'), doc) },
+      { kind: 'press', name: '斷線', go: (b) => checkDown(b, `${srv.url}index.html?f=normal`, doc) },
+      { kind: 'press', name: '面板的複製', go: (b) => checkPanelCopy(b, `${srv.url}index.html`) },
+      { kind: 'press', name: '暫停的卡', go: (b) => checkPausedCopy(b, `${srv.url}index.html?f=normal`, out) },
+      { kind: 'press', name: '收尾的複製與〔合併〕', go: async (b) => checkWrap(b, `${srv.url}index.html?f=wrap-up`, await loadFx('wrap-up')) },
+      { kind: 'typing', name: '打到一半的字', go: async (b) => checkTyping(b, `${srv.url}index.html?f=normal`, await loadFx('normal')) },
+      { kind: 'lists', name: '清單上的按鈕', go: (b) => checkListPresses(b, `${srv.url}index.html?f=normal`) },
+      { kind: 'press', name: '按到一半收到新資料', go: (b) => checkHeld(b, `${srv.url}index.html`, out) },
+      { kind: 'press', name: '原地按兩下', go: (b) => checkInPlace(b, `${quick.url}index.html`) },
+      { kind: 'lists', name: '還沒配對時的清單', go: async (b) => checkListsLocked(b, `${srv.url}index.html?f=unpaired`, await loadFx('unpaired')) },
+      { kind: 'lists', name: '回顧中的〔看摘要〕', go: (b) => checkReviewLinks(b, `${srv.url}index.html?f=review`) },
+      { kind: 'fixes', name: '試用時找到的畫面錯誤', go: (b) => checkFixes(b, `${srv.url}index.html`, doc) },
+      { kind: 'tryout', name: '試用後的修正', go: (b) => checkTryout(b, `${srv.url}index.html`) },
       ...workCheck({ openPage, measure, snap, base: srv.url, out }).map((t) => ({ kind: 'work', ...t })),
     ].map((f) => ({ ...f, run: async (b) => (f.got = await f.go(b)), result: () => f.got }));
     // 最久的三段先起，才不會最後只剩它們在跑。
@@ -6993,7 +6993,7 @@ async function runFixtures(chromium) {
       }
     }
     throwFailed(failed);
-    if (mockups) throwFailed(await runTogether(chromium, [{ name: '並排', run: async (b) => (side = await sideBySide(b, srv.url, resolve(mockups), out)) }]));
+    if (mockups) throwFailed(await runTogether(chromium, [{ name: '並排', run: async (b) => (side = await sideBySide(b, `${srv.url}index.html`, resolve(mockups), out)) }]));
   } finally {
     srv.server.close();
     quick.server.close();
@@ -7096,7 +7096,7 @@ async function walkShared(browser, bin, out, bad) {
   const f = await startForeman(bin);
   try {
     const homes = [];
-    const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+    const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${f.url}index.html`);
     page.on('request', (r) => new URL(r.url()).pathname === '/api/home' && homes.push(r.url()));
     if (!(await waitReady(page))) bad.push('頁面沒畫完（body 沒有 data-ready）');
     const look = async (name, on = page) => {
@@ -7139,7 +7139,7 @@ async function walkShared(browser, bin, out, bad) {
 async function pressFromBothNames(browser, f) {
   const bad = [];
   for (const host of ['127.0.0.1', 'localhost']) {
-    const url = f.url.replace('127.0.0.1', host);
+    const url = `${f.url.replace('127.0.0.1', host)}index.html`;
     const { page, consoleErrors } = await openPage(browser, WIDTHS[0], url);
     try {
       await page.evaluate((k) => localStorage.setItem('foreman.key.v1', k), FLOW_KEY);
@@ -7233,7 +7233,7 @@ async function walkFlow(browser, f, out, look) {
   const { stdout } = await run(f.exe, ['job', 'new', join(dir, 'table.toml'), '--project', 'shop', '--title', '購物車改排法', '--now', '--given', 'risk=high', '--db', f.db]);
   const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
   if (!Number.isInteger(id)) return [`走流程：開工作沒印出編號：${stdout}`];
-  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${f.url}index.html`);
   try {
     await page.evaluate((k) => localStorage.setItem('foreman.key.v1', k), FLOW_KEY);
     await page.reload({ waitUntil: 'load' });
@@ -7426,7 +7426,7 @@ async function walkUpgrade(browser, f, look) {
       { job: kept, verdict: 'move_on', reason: why(kept) },
       { job: moved, verdict: 'move_on', reason: why(moved) },
     ];
-    const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+    const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${f.url}index.html`);
     try {
       await page.evaluate((k) => localStorage.setItem('foreman.key.v1', k), FLOW_KEY);
       await page.reload({ waitUntil: 'load' });
@@ -7548,7 +7548,7 @@ on_fail = { back_to = "implement", max = 2 }
 async function walkMore(browser, f, look) {
   const bad = [];
   const run = promisify(execFile);
-  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${f.url}index.html`);
   const home = () => page.evaluate(async () => (await (await fetch('api/home', { cache: 'no-store' })).json()).jobs);
   const opened = async (line) => {
     if (!(await page.$(`#board [data-line="${line}"] .exp`))) await page.click(`#board [data-line="${line}"] button[data-button="B30"]`);
@@ -7671,7 +7671,7 @@ async function walkDrop(browser, f, look) {
   const bad = [];
   const run = promisify(execFile);
   const cli = async (...args) => (await run(f.exe, [...args, '--db', f.db])).stdout;
-  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${f.url}index.html`);
   const home = () => page.evaluate(async () => (await fetch('api/home', { cache: 'no-store' })).json());
   try {
     await page.evaluate((k) => localStorage.setItem('foreman.key.v1', k), FLOW_KEY);
@@ -7762,7 +7762,7 @@ async function walkDrop(browser, f, look) {
 async function walkWrap(browser, f, look) {
   const bad = [];
   const run = promisify(execFile);
-  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${f.url}index.html`);
   try {
     if (!(await waitReady(page))) return ['收尾：頁面沒畫完'];
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(f.url).origin });
@@ -7807,7 +7807,7 @@ async function walkAsk(browser, f, look) {
   const { stdout } = await run(f.exe, ['job', 'new', join(dir, 'table.toml'), '--project', 'shop', '--title', '待辦清單匯出', '--now', '--db', f.db]);
   const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
   if (!Number.isInteger(id)) return [`答題：開工作沒印出編號：${stdout}`];
-  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${f.url}index.html`);
   const job = () => page.evaluate(async (i) => (await (await fetch('api/home', { cache: 'no-store' })).json()).jobs.find((j) => j.id === i), id);
   const row = `#board [data-job="${id}"][data-slot="you"]`;
   const option = (key) => `${row} button[data-button="B12"][data-option="${key}"]`;
@@ -7929,7 +7929,7 @@ async function walkChat(browser, f, look) {
     }
   };
   const LINE = '欄位順序照畫面上的，不要照資料表';
-  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${f.url}index.html`);
   const openChat = async () => {
     await page.click(`#board [data-job="${id}"] button[data-button="B10"]`);
     const tab = '#panel [data-tab="chat"]';
@@ -7987,7 +7987,7 @@ async function walkPause(browser, f, look) {
   const table = join(dirname(f.db), 'chat', 'table.toml');
   const { stdout } = await run(f.exe, ['job', 'new', table, '--project', 'shop', '--title', '匯出的檔名加上日期', '--now', '--db', f.db]);
   const id = Number(/工作 (\d+)/.exec(stdout)?.[1]);
-  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], f.url);
+  const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${f.url}index.html`);
   const job = () => page.evaluate(async (i) => (await (await fetch('api/home', { cache: 'no-store' })).json()).jobs.find((j) => j.id === i), id);
   const until = async (what, ok) => {
     for (const t = Date.now(); Date.now() - t < 20_000; await page.waitForTimeout(200)) if (ok(await job())) return true;
@@ -8207,7 +8207,7 @@ async function walkStageFour(browser, exe, out) {
     }
     // 甲：還沒按開始（Y3 在瀏覽器按〔開始〕）；乙：之後再開。
     const a = await open('a', true, 'high', 6000, false);
-    const { page, consoleErrors } = await openPage(browser, WIDTHS[0], url, { expectNet: true });
+    const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${url}index.html`, { expectNet: true });
     await page.evaluate((k) => localStorage.setItem('foreman.key.v1', k), FLOW_KEY);
     await page.reload({ waitUntil: 'load' });
     if (!(await waitReady(page))) return ['整關驗收：頁面沒畫完'];

@@ -49,6 +49,8 @@ test('首頁與正常的檔回 200，帶齊每個安全標頭與對的類型', a
     assert.ok(res.headers['content-type'].startsWith(type), `${path} 的類型是 ${res.headers['content-type']}`);
     hasAllSecurityHeaders(res);
   }
+  assert.equal((await get('/')).body, (await get('/work.html')).body, '打開網址是新面板');
+  assert.notEqual((await get('/')).body, (await get('/index.html')).body);
 });
 
 test('跑出 web/ 的路徑一律 404，也帶安全標頭', async () => {
