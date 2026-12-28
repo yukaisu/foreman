@@ -742,6 +742,7 @@ impl<'a> Bench<'a> {
             "title" => json!("一起管的"),
             "kind" => json!("outside"),
             "what" => json!("設備到貨"),
+            "type" => json!("document"),
             "job" => Value::Null,
             "until" => json!(NOW + 3_600_000),
             "on_news" => json!(false),

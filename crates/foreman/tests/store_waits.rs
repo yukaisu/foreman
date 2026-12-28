@@ -822,3 +822,28 @@ fn a_default_that_moves_the_job_never_runs_by_itself() {
     assert_eq!(t.w.handle().question(due).unwrap(), QuestionDone::Nothing);
     assert_eq!(t.open_questions(job).len(), 1);
 }
+
+/// 兩題：第一題選的去向做不成，當場不收、題目留著；收下之後才變成做不成的，答完最後一題交回 AI，不會永遠答不了。
+#[test]
+fn an_earlier_choice_that_cannot_be_done_never_blocks_the_last_one() {
+    let t = T::new("waits_goes_two");
+    let two = |on: JobId| {
+        t.asking(vec![
+            ask_to("先做嗎？", Goes::Job { job: on }),
+            ask("哪一種？"),
+        ])
+    };
+    let job = two(999);
+    let err = t.choose(job, "a").unwrap_err();
+    assert!(matches!(err, StoreError::WaitRefused { .. }), "{err:?}");
+    assert_eq!(t.open_questions(job).len(), 2);
+
+    let other = t.pending();
+    let job = two(other);
+    let was = t.status(job).run();
+    t.choose(job, "a").unwrap();
+    drop_job(&t.w.handle(), other, "不做了", Actor::Program).unwrap();
+    t.choose(job, "a").unwrap();
+    assert!(matches!(t.status(job), Status::Running { run, .. } if Some(run) != was));
+    assert!(!t.waiting(job));
+}

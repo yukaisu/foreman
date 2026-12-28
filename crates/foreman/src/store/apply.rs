@@ -2029,23 +2029,46 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
     };
     let applied = checked(tx, now, a.job, actor, &row, computed)?;
     if left > 0 {
+        // 還有題沒答，去向先不做；做不成的現在就不收。留到最後一題才說，那時這題已經改不了。
+        let goes = (options_of(&q.options)?.into_iter()).find(|o| o.key == a.key);
+        if let Some(on) = goes.and_then(|o| o.goes).map(|g| wait_on(a.job, g)) {
+            if let Some(on) = on? {
+                waits::possible(tx, a.job, &on)?;
+            }
+        }
         return Ok(applied);
     }
-    go_where(tx, now, a.job, q.run, applied)
+    go_where(tx, now, (a.job, q.run, a.question), applied)
+}
+
+/// 去向是等待的，換成在等什麼；暫停、不做是 `None`。
+fn wait_on(job: JobId, goes: Goes) -> Result<Option<WaitOn>, StoreError> {
+    Ok(Some(match goes {
+        Goes::End | Goes::Pause => return Ok(None),
+        Goes::Outside { what } => WaitOn::Outside(what),
+        Goes::Notice { what } => WaitOn::Notice(what),
+        Goes::Job { job } => WaitOn::Job(job),
+        Goes::Date { date } => match crate::taipei::midnight(&date) {
+            Some(at) => WaitOn::Date(at),
+            None => {
+                let why = format!("日期「{date}」讀不懂");
+                return Err(StoreError::WaitRefused { job, why });
+            }
+        },
+    }))
 }
 
 fn options_of(json: &str) -> Result<Vec<SaidOption>, StoreError> {
     serde_json::from_str(json).map_err(json_error)
 }
 
-/// 這次執行的題都答完了：選的選項寫了去向（等待、暫停、不做）就照做，跟寫答案同一筆；做不成整筆退掉，答案也不存。
+/// 這次執行的題都答完了（`last` 是剛答的那題）：選的選項寫了去向（等待、暫停、不做）就照做，跟寫答案同一筆；做不成整筆退掉，答案也不存。
 /// 好幾題都寫了：不做先於暫停、暫停先於等待，同一種取先問的那題。都沒寫就照 `applied` 交回 AI。
 /// 剛排好的那次叫 AI 不用收：停下之後執行編號對不上，巡查會丟掉。
 fn go_where(
     tx: &Transaction,
     now: Millis,
-    job: JobId,
-    run: u64,
+    (job, run, last): (JobId, u64, i64),
     applied: Applied,
 ) -> Result<Applied, StoreError> {
     let sql = "SELECT id, coalesce(options, '[]'), answer, answered_by FROM questions \
@@ -2073,7 +2096,7 @@ fn go_where(
     let row = load(tx, job)?;
     // 記成選那個答案的人做的：最後一題可能是到期由程式照預設答的。
     let actor = actor_of(By::parse(&by).unwrap_or(By::Program), row.version);
-    let on = match goes {
+    match goes {
         Goes::End => {
             // 先標成送出：放棄會把還在等 10 秒的選擇記成被復原，可是這個就是照它做的。
             tx.execute(
@@ -2087,22 +2110,20 @@ fn go_where(
             let change = plan_move(tx, now, &row, &Move::To(super::Shelf::Paused));
             return checked(tx, now, job, actor, &row, change);
         }
-        Goes::Outside { what } => WaitOn::Outside(what),
-        Goes::Notice { what } => WaitOn::Notice(what),
-        Goes::Job { job } => WaitOn::Job(job),
-        Goes::Date { date } => match crate::taipei::midnight(&date) {
-            Some(at) => WaitOn::Date(at),
-            None => {
-                let why = format!("日期「{date}」讀不懂");
-                return Err(StoreError::WaitRefused { job, why });
-            }
-        },
+        _ => {}
+    }
+    let Some(on) = wait_on(job, goes)? else {
+        return Ok(applied);
     };
     // 他選之前條件就到了：不用等，交回 AI。
     if waits::met(tx, now, &on)? == Waited::Done {
         return Ok(applied);
     }
-    waits::set(tx, now, job, actor, &on, Some(&picked))
+    match waits::set(tx, now, job, actor, &on, Some(&picked)) {
+        // 早先答的那題收下之後才變成等不了（例如等的那件被放棄）：它改不了了，拒收最後這題會永遠卡著，交回 AI。
+        Err(StoreError::WaitRefused { .. }) if question != last => Ok(applied),
+        other => other,
+    }
 }
 
 /// 這題有沒有還在等 10 秒的〔選項〕，或剛被〔復原〕、送不出去（給人改選的那 1 分鐘內）。

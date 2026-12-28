@@ -136,6 +136,20 @@ pub(super) fn set(
     Ok(applied)
 }
 
+/// 這件等不等得了 `on`；等不了回原因。條件已經到了的算可以（到時交回 AI）。
+pub(super) fn possible(tx: &Transaction, job: JobId, on: &WaitOn) -> Result<(), StoreError> {
+    let row = load(tx, job)?;
+    if let WaitOn::Date(_) = on {
+        return Ok(());
+    }
+    if let WaitOn::Job(_) = on
+        && met(tx, 0, on)? == Waited::Done
+    {
+        return Ok(());
+    }
+    plan_set(tx, 0, &row, on, Some("")).map(|_| ())
+}
+
 fn plan_set(
     tx: &Transaction,
     now: Millis,
