@@ -217,7 +217,7 @@ fn with_ids(args: &[OsString]) -> Result<Vec<OsString>, u8> {
     let home = std::env::var_os("HOME");
     // 找不到資料檔該放哪：不換，往下由 `run` 照原本的說法講。
     let Some(db) = db_path(flag.as_deref(), std::env::var_os("XDG_DATA_HOME"), home) else {
-        return Ok(out);
+        return Ok(plain);
     };
     let ctx = Ctx { db, db_flag: flag };
     let reader = open_reader(&ctx.db).map_err(|e| report(&ctx, &e))?;

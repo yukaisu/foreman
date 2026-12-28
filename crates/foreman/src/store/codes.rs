@@ -145,7 +145,7 @@ impl From<rusqlite::Error> for Fail {
             Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
                 Fail::Later(format!("資料庫忙：{e}"))
             }
-            _ => Fail::Never(format!("寫不進資料檔：{e}；重開控制程式再補")),
+            _ => Fail::Never(format!("寫不進資料檔：{e}")),
         }
     }
 }
@@ -237,7 +237,7 @@ impl Numbering {
                 }
                 Err(Fail::Never(why)) => {
                     self.owed.remove(&id);
-                    return Err(Fail::Never(why));
+                    return Err(Fail::Never(format!("{why}；重開控制程式再補")));
                 }
                 Err(later) => return Err(later),
             }
@@ -314,7 +314,7 @@ impl Numbering {
         };
         loop {
             if num > MAX {
-                let why = format!("{letter} 的號碼用完了：看是不是有打錯的 {letter}{MAX}");
+                let why = format!("{letter} 的號碼用完了：有打錯的 {letter}{MAX} 就拿掉");
                 return Err(Fail::Never(why));
             }
             let tx = conn.transaction()?;
@@ -343,7 +343,7 @@ impl Numbering {
                         continue;
                     }
                     Err(e) => {
-                        let why = format!("建不了 {}：{e}；重開控制程式再補", dir.display());
+                        let why = format!("建不了 {}：{e}", dir.display());
                         return Err(Fail::Never(why));
                     }
                 }
