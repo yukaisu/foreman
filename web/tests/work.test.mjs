@@ -1,4 +1,5 @@
 // 新面板（work.html）的資料怎麼算。預期的件數從假資料原文另算，不經過 work-data.js。
+// 守不到：畫上畫面的樣子、點擊與鍵盤、重畫後的還原（web-check-work.mjs 守）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';

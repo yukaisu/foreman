@@ -2,7 +2,7 @@
 import { later, setupHold } from './hold.js';
 import { load, merged, scenarioOf, viewNow, watch, webVersionChanged } from './source.js';
 import { nextDue, sysLines } from './text.js';
-import { detailOf, footOf, modelOf } from './work-data.js';
+import { detailOf, footOf, lanesOf, modelOf } from './work-data.js';
 import { placeThumb, renderBoard, renderDrawer, renderEnded, renderFoot, renderNone, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
 
@@ -28,7 +28,13 @@ function home(job = null) {
 const env = {
   layout: '1', pick: { project: null, lanes: new Set(), need: false }, query: '', folds: new Set(), openId: null, wide: false, ended: { open: false, id: null }, home,
   on: {
-    open: (id) => { const enter = env.openId === null; env.openId = id; draw({ enter }); $('drawer').querySelector('[data-k="bar:close"]')?.focus({ preventScroll: true }); },
+    // 剛打開時焦點放〔關閉〕；上下一件時留在那顆按鈕上，連按才會一直往下走（到底了那顆按不動，才回〔關閉〕）。
+    open: (id) => {
+      const enter = env.openId === null;
+      env.openId = id;
+      draw({ enter });
+      if (enter || !$('drawer').contains(document.activeElement)) $('drawer').querySelector('[data-k="bar:close"]')?.focus({ preventScroll: true });
+    },
     close: () => { const id = env.openId; env.openId = null; draw(); find(`job:${id}`)?.focus({ preventScroll: true }); },
     wide: () => { env.wide = !env.wide; draw(); },
     fold: (key) => { if (!env.folds.delete(key)) env.folds.add(key); draw(); },
@@ -57,9 +63,12 @@ function draw({ enter = false, auto = false } = {}) {
   const wrap = wrapOf(s);
   const foot = footOf(view, wrap ? wrap.count - wrap.jobs.size : 0, TZ);
   const model = s ? modelOf(s, { now: view.now, tz: TZ }) : null;
-  // 篩選的對象已經不在（那個專案、那個統籌全結束了）：回到看得到東西的樣子，不停在空的一頁。
+  // 篩選的對象已經不在（那個專案、那個統籌全結束了，或子專案那排已經沒有那個名稱）：回到看得到東西的樣子，不停在空的一頁。
   if (model && env.pick.project !== null && !model.projects.some((p) => p.name === env.pick.project)) env.pick = { ...env.pick, project: null, lanes: new Set() };
-  if (model) for (const id of env.pick.lanes) if (id !== null && !model.lanes.some((l) => l.id === id)) env.pick.lanes.delete(id);
+  if (model && env.pick.lanes.size) {
+    const named = lanesOf(model, env.pick.project);
+    for (const id of env.pick.lanes) if (!named.some((l) => l.id === id)) env.pick.lanes.delete(id);
+  }
   const job = env.openId === null ? null : s?.jobs?.find((j) => j?.id === env.openId) ?? null;
   if (!job) env.openId = null;
   const detail = job && detailOf(job, { now: view.now, tz: TZ, stalled: Number.isFinite(s.stalled_since) });
@@ -124,9 +133,12 @@ function setQuery(text) {
 setupHold(document, window);
 for (const b of document.querySelectorAll('[data-go]')) b.addEventListener('click', () => { env.layout = b.dataset.go; draw(); });
 search.addEventListener('input', () => setQuery(search.value));
-$('scrim').addEventListener('click', env.on.close);
+// 連點兩下卡片時，第二下會落在剛出現的遮罩上：不算要關。
+$('scrim').addEventListener('click', (e) => { if (e.detail < 2) env.on.close(); });
 $('corner').addEventListener('click', () => toggleEnded());
-document.addEventListener('click', (e) => { if (env.ended.open && e.target.isConnected && !e.target.closest('#ended, #corner')) toggleEnded(false); });
+// 點清單外面就收：先記下來（點到的按鈕處理完就被重畫換掉了，那時才問會問不到），那一下沒有重畫到才自己畫。
+document.addEventListener('click', (e) => { if (!e.target.closest('#ended, #corner')) env.ended.open = false; }, true);
+document.addEventListener('click', () => { if (!env.ended.open && !$('ended').hidden) draw(); });
 addEventListener('keydown', (e) => {
   if (e.key === '/' && !e.target.closest('input')) {
     e.preventDefault();

@@ -181,6 +181,7 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     ok((await text('.dh .id')) === `#${merge.id}`, '點開的說明該是那一件、寫編號');
     ok((await page.$$eval('.drawer [data-row]', (e) => e.map((x) => x.dataset.row).join())) === 'todo', '沒有資料的列不該出現');
     ok((await page.getAttribute('.go', 'href')) === `./?job=${merge.id}&f=normal` && (await text('.go')).includes('到原本的首頁處理'), '〔到原本的首頁處理〕該連到那一件');
+    ok((await page.getAttribute('.go', 'target')) === null, '回原本的首頁不該另開分頁');
     const order = await page.$$eval('#main [data-id]', (e) => e.map((x) => x.dataset.id));
     await page.click('[data-k="bar:next"]');
     ok((await page.getAttribute('.drawer', 'data-job')) === order[order.indexOf(String(merge.id)) + 1], '〔下一件〕該照畫面順序');
@@ -222,6 +223,21 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     ok((await shown()) === want.need.length && (await count('.lchip.on')) === 0, '按需要你處理時該蓋過子專案的選擇');
     await page.click('[data-k="project:null"]');
 
+    // 選著的專案、子專案不見了：退回看得到卡的樣子，不停在空的一頁。
+    const gone = async (what, k, edit) => {
+      await page.click(k);
+      ok((await shown()) > 0, `${what}：一開始該有卡`);
+      box.edit = edit;
+      await changed(page, box);
+      ok((await shown()) > 0 && (await count('.lchip.on')) === 0, `${what}不見了，該退回看得到卡的樣子`);
+      box.edit = null;
+      await changed(page, box);
+      await page.click('[data-k="project:null"]');
+    };
+    await gone('選著的專案', '[data-k="project:findmybook"]', (s) => { s.jobs = s.jobs.filter((j) => j.project !== 'findmybook'); });
+    await gone('選著的子專案', `.lchip[data-lane="${lead.id}"]`, (s) => { s.jobs = s.jobs.filter((j) => j.id !== lead.id); });
+    await gone('未歸屬子專案', '.lchip[data-lane="none"]', (s) => { for (const j of s.jobs) if (j.kind !== 'umbrella') j.parent = { id: lead.id, title: '' }; });
+
     // 搜尋：符合的留亮，其餘變淡；收著的自動打開；重抓後字還在。
     const later = want.open.find((j) => j.place === 'later' || j.place === 'undecided');
     while (await count('.fold-h[aria-expanded="true"]')) await page.locator('.fold-h[aria-expanded="true"]').first().click();
@@ -236,7 +252,45 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     await page.keyboard.press('Escape');
     ok((await page.inputValue('#search')) === '' && (await count('.keep')) === 0, 'Esc 該清掉搜尋');
 
+    // 搜尋後去原本的首頁再按上一頁：搜尋框的字跟畫面要一致。
+    await page.fill('#search', `#${merge.id}`);
+    await cardOf(merge.id).click();
+    await page.click('.go');
+    await page.waitForURL(/job=/);
+    await page.goBack();
+    await ready(page);
+    await page.waitForTimeout(300);
+    ok(((await page.inputValue('#search')) === '') === ((await count('.keep')) === 0), '按上一頁回來，搜尋框有字就該有變淡的，沒字就都亮著');
+    if (await count('.drawer')) await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await unfold();
+
+    // 連點兩下卡片照樣打開；鍵盤連按〔下一件〕一直往下走。
+    // 點最左邊那欄的：第二下要落在遮罩上，不是說明上，才試得到。
+    const row = await page.$$eval('#main [data-id]', (e) => e.map((x) => x.dataset.id));
+    await cardOf(row[0]).dblclick();
+    ok((await count('.drawer')) === 1, '連點兩下卡片，說明該開著');
+    await page.keyboard.press('Escape');
+    await cardOf(row[0]).click();
+    await page.focus('[data-k="bar:next"]');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    ok((await count('.drawer')) === 1 && (await page.getAttribute('.drawer', 'data-job')) === row[2], '鍵盤按兩次〔下一件〕該往下走兩件');
+    await page.keyboard.press('Escape');
+
+    // 開著已結束時點別的地方：清單收起來，點到的照樣做；按一次 Esc 就關掉說明。
+    await page.click('#corner');
+    await cardOf(merge.id).click();
+    ok(!(await page.locator('#ended').isVisible()) && (await count('.drawer')) === 1, '開著已結束時點卡，該收起清單、打開說明');
+    await page.keyboard.press('Escape');
+    ok((await count('.drawer')) === 0, '那時按一次 Esc 該關掉說明');
+    await page.click('#corner');
+    await page.click('[data-k="project:null"]');
+    ok(!(await page.locator('#ended').isVisible()), '開著已結束時點專案，清單該收起來');
+
     // 按住卡片時剛好更新：放開後說明照樣打開。
+    await page.evaluate(() => scrollTo(0, 0));
+    await cardOf(merge.id).evaluate((e) => e.scrollIntoView({ block: 'center' }));
     const at = await cardOf(merge.id).boundingBox();
     await page.mouse.move(at.x + 40, at.y + 12);
     await page.mouse.down();
