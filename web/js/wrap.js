@@ -79,16 +79,17 @@ export function youLine({ item, job, same }) {
   return `修好了，等你合併${others ? `；有 ${others} 個提交沒審過` : ''}`;
 }
 
-// 不用你的一件接在後面的那句。
-export function idleLine({ item, job }, tz) {
+// 不用你的一件接在後面的那句。here 是「到哪裡按」的三種寫法：預設是原本首頁的總表，新面板交自己的。
+const BELOW = { pick: '在總表「新工作」選', at: '在下面總表', why: '原因看下面總表' };
+export function idleLine({ item, job }, tz, here = BELOW) {
   if (!item.job) return str(item.note) || 'AI 會自己開始';
-  if (job && !onBoard(job) && job.place === 'undecided') return '還沒決定哪週做，在總表「新工作」選';
+  if (job && !onBoard(job) && job.place === 'undecided') return `還沒決定哪週做，${here.pick}`;
   if (job && !onBoard(job) && Object.hasOwn(REVIEW_PICK, job.place)) return `你移到「${REVIEW_PICK[job.place]}」了，要接著做就拉回本週、再按〔開始〕`;
-  if (job?.you?.kind === 'unreadable') return '這件讀不出來，在下面總表處理';
+  if (job?.you?.kind === 'unreadable') return `這件讀不出來，${here.at}處理`;
   const slot = job ? slotOf(job) : 'working';
-  if (slot === 'not_started') return job.approved_waiting_start === true ? '等你按〔開始寫程式〕，在下面總表按' : '還沒按〔開始〕，在下面總表按';
-  if (job?.state === 'ai_gone') return 'AI 沒在跑，在下面總表按〔重新開始〕';
-  if (slot === 'working' && job?.ai?.blocked) return `${blockedLabel(job.ai.blocked.why)}，原因看下面總表`;
+  if (slot === 'not_started') return job.approved_waiting_start === true ? `等你按〔開始寫程式〕，${here.at}按` : `還沒按〔開始〕，${here.at}按`;
+  if (job?.state === 'ai_gone') return `AI 沒在跑，${here.at}按〔重新開始〕`;
+  if (slot === 'working' && job?.ai?.blocked) return `${blockedLabel(job.ai.blocked.why)}，${here.why}`;
   const say = slot === 'snoozed' ? snoozeText(job.snooze, tz) : slot === 'waiting' ? waitsText(job.waits_for, tz, job.card?.wait) : 'AI 在做';
   return say.replace(/。$/, '');
 }
@@ -122,7 +123,7 @@ function itemRow(x, cx) {
 function idleRow(x, cx) {
   const what = str(x.item.what);
   const open = x.job?.buttons?.B10 ? h('button', { class: 'crumb', type: 'button', on: { click: () => cx.openJob(x.job) } }, what) : what;
-  return h('li', { 'data-item': x.item.id }, open, ` —— ${idleLine(x, cx.tz)}`);
+  return h('li', { 'data-item': x.item.id }, open, ` —— ${idleLine(x, cx.tz, cx.here)}`);
 }
 
 // 最後拿回來的是第幾件：成功之後它就不在「最近劃掉的」了，那句結果改寫在「收尾」標題下面。

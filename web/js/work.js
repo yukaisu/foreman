@@ -10,6 +10,7 @@ import { detailOf, footOf, lanesOf, modelOf } from './work-data.js';
 import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFoot, renderNone, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
 import { renderNew, wrapForm } from './work-new.js';
+import { openOther, otherView, renderOther, wrapLeft } from './work-other.js';
 
 const TZ = 'Asia/Taipei';
 // 跟原本的首頁同一組數字：30 秒換一次「已等多久」，2 分鐘補拿一次整包（有些變化沒有寫入、不會通知）。
@@ -30,19 +31,20 @@ function home(job = null) {
 }
 
 const env = {
-  layout: '1', pick: { project: null, lanes: new Set(), need: false }, query: '', folds: new Set(), openId: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, home,
+  layout: '1', pick: { project: null, lanes: new Set(), need: false }, query: '', folds: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, home,
   // 〔升級成子專案〕的輸入框與按鈕：(job, ctx, rs) => 元素；沒接上時那一格是空的。
   wrapForm,
   reopen: (id, draw) => draw(jobOf(id), { up: view.transport === 'up', snapshot: view.snapshot }, env),
   on: {
     // 剛打開時焦點放〔關閉〕；上下一件時留在那顆按鈕上，連按才會一直往下走（到底了那顆按不動，才回〔關閉〕）。
     open: (id) => {
-      const enter = env.openId === null;
+      const enter = env.openId === null && env.other === null;
       if (enter) moved = true;
       const job = jobOf(id);
       if (!job) return;
       if (env.openId !== id) { env.tab = 'sum'; forgetJob(); }
       env.openId = id;
+      env.other = null;
       env.ended.open = false;
       draw({ enter });
       // 每次打開都重抓內容；打開就記成看過這件。
@@ -50,7 +52,18 @@ const env = {
       markSeen(job);
       if (enter || !$('drawer').contains(document.activeElement)) $('drawer').querySelector('[data-k="bar:close"]')?.focus({ preventScroll: true });
     },
-    close: () => { moved = true; const id = env.openId; env.openId = null; forgetJob(); draw(); find(`job:${id}`)?.focus({ preventScroll: true }); },
+    close: () => { moved = true; const k = env.other === null ? `job:${env.openId}` : 'other'; env.openId = null; env.other = null; forgetJob(); draw(); find(k)?.focus({ preventScroll: true }); },
+    // 不是工作的那幾件：list 是清單，rev:編號、report:編號 是其中一份的內容（每次打開都重抓）。
+    other: (key) => {
+      moved = true;
+      const enter = env.openId === null && env.other === null;
+      forgetJob();
+      Object.assign(env, { openId: null, other: key, tab: 'sum' });
+      env.ended.open = false;
+      openOther(key);
+      draw({ enter });
+      $('drawer').querySelector('[data-k="bar:prev"], [data-k="bar:close"]')?.focus({ preventScroll: true });
+    },
     wide: () => { moved = true; env.wide = !env.wide; draw(); },
     moved: () => { moved = true; },
     fold: (key) => { if (!env.folds.delete(key)) env.folds.add(key); draw(); },
@@ -112,7 +125,7 @@ function draw({ enter = false, auto = false } = {}) {
   view.now = viewNow();
   const s = view.snapshot;
   const wrap = wrapOf(s);
-  const foot = footOf(view, wrap ? wrap.count - wrap.jobs.size : 0, TZ);
+  const foot = { ...footOf(view, wrap ? wrap.count - wrap.jobs.size : 0, TZ), rest: wrapLeft(s) };
   const model = s ? modelOf(s, { now: view.now, tz: TZ }) : null;
   renderNew(view, model, env);
   // 篩選的對象已經不在（那個專案、那個統籌全結束了，或子專案那排已經沒有那個名稱）：回到看得到東西的樣子，不停在空的一頁。
@@ -127,7 +140,8 @@ function draw({ enter = false, auto = false } = {}) {
   const none = s ? null : sysLines(view, TZ)[0];
   // 說明開著時，那件的按鈕、題目、授權變了也要重畫；AI 每次輸出都會變的那幾欄不算。
   const inside = job && [job.version, job.buttons, job.held, job.you, job.grants, job.look, job.through, job.children, job.pr];
-  const looks = JSON.stringify([model, foot, detail, none, inside, view.transport, s?.paired, s?.buttons_open, s?.when_met]);
+  const beside = env.other && [env.other, s?.revisions, s?.reports, s?.wrap_up];
+  const looks = JSON.stringify([beside, model, foot, detail, none, inside, view.transport, s?.paired, s?.buttons_open, s?.when_met]);
   if (auto && looks === last) return;
   last = looks;
   dropStale();
@@ -143,7 +157,12 @@ function draw({ enter = false, auto = false } = {}) {
   renderFoot(model, foot, env);
   const content = job && jobView(job.id);
   if (content && !content.tabs.some((t) => t.key === env.tab)) env.tab = 'sum';
-  renderDrawer(detail, content && { job, view: content, tab: env.tab }, job ? around(job.id) : {}, env, enter);
+  // 開著的那份按完就不在了：退回清單，那裡寫得出剛才的結果。
+  let other = s && env.other ? otherView(env.other, view, TZ, env) : null;
+  if (s && env.other && !other) { env.other = 'list'; env.tab = 'sum'; other = otherView('list', view, TZ, env); }
+  if (other && !other.tabs.some((t) => t.key === env.tab)) env.tab = 'sum';
+  if (other) renderOther(other, env.other, env.tab, view, env, enter);
+  else renderDrawer(detail, content && { job, view: content, tab: env.tab }, job ? around(job.id) : {}, env, enter);
   refocus();
   armCountdown();
 }
@@ -218,7 +237,7 @@ setupAct({ send: act, redraw: repaint, reload, now: nowMs, getView: () => view, 
 setupViews({
   getView: () => view, tz: TZ, reload, catchUp,
   host: {
-    key: () => (env.openId === null ? null : `job:${env.openId}`), redraw: repaint, close: () => env.on.close(), snoozed: repaint, picks: true,
+    key: () => (env.openId === null ? env.other : `job:${env.openId}`), redraw: repaint, close: () => env.on.close(), snoozed: repaint, picks: true,
     show: (tab) => { env.tab = tab; repaint(); },
   },
 });
@@ -244,14 +263,14 @@ document.addEventListener('click', (e) => {
 addEventListener('keydown', (e) => {
   if (e.key === '/' && !e.target.closest('input, textarea, select')) {
     e.preventDefault();
-    if (env.openId === null) search.focus();
+    if (env.openId === null && env.other === null) search.focus();
   }
   // 圖放大時 Esc 只關那張圖；輸入法選字中的不算。
   if (e.key !== 'Escape' || e.isComposing || document.querySelector('dialog[open]')) return;
   if (closePop()) draw();
   else if (env.auto) env.on.auto();
   else if (env.ended.open) toggleEnded(false);
-  else if (env.openId !== null) env.on.close();
+  else if (env.openId !== null || env.other !== null) env.on.close();
   else {
     search.value = '';
     search.blur();

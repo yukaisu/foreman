@@ -199,7 +199,7 @@ body.dim [data-id]:not(.keep){opacity:.26}
 /* 頁尾：字多時換行，右邊留給〔已結束〕 */
 .foot{position:fixed;inset:auto 0 0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;height:auto;min-height:36px;padding:8px 120px 8px 24px;border-top:1px solid rgba(200,220,240,.12);background:rgba(12,17,23,.94);backdrop-filter:blur(14px);font-size:13px;color:var(--ink-2)}
 #counts{text-align:center;overflow-wrap:anywhere}
-.foot :is(a,#fresh){color:var(--ink);text-decoration:underline;text-decoration-color:var(--edge-3);text-underline-offset:3px}
+.foot :is(a,#fresh,#other){color:var(--ink);text-decoration:underline;text-decoration-color:var(--edge-3);text-underline-offset:3px}
 .fn{color:var(--gold);font-weight:600}
 .corner{position:absolute;right:24px;top:0;height:100%;padding:0 2px;white-space:nowrap}
 .corner .n{font-variant-numeric:tabular-nums}
@@ -433,3 +433,41 @@ input[type="checkbox"]{width:16px;height:16px;flex:none;margin:0;accent-color:va
 .sys{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 24px;border-bottom:1px solid var(--gold-line);background:rgba(226,183,100,.1);font-size:14px}
 .pairin{display:grid;gap:8px;flex-basis:100%}
 .pairf{display:flex;gap:8px}
+
+/* 不是工作的那幾件：步驟表換新版、系統通知、合併後剩下的事 */
+.sb h4{margin:0;font-size:15px;font-weight:650}
+.oth{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.oth .row{display:grid;grid-template-columns:16px minmax(0,1fr);gap:0 10px;padding:12px;border:1px solid rgba(170,198,224,.26);border-radius:9px;background:rgba(40,54,66,.45)}
+.oth .row>.ic{margin-top:5px;color:var(--gold)}
+.oth .l1{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px}
+.oth .kind{color:var(--gold);font-weight:600}
+.oth .hd{flex:1 1 240px;min-width:0;font-weight:600}
+.sb :is(.acts,.talk){display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.oth .acts{margin-top:8px}
+:is(.sb .acts,.sb .talk,.drawer.other .dfoot) .btn:not(.ghost,.line,.confirm){border-color:transparent;background:#D49F4B;color:var(--gold-ink);font-weight:700}
+.drawer.other .dfoot .hint{margin-top:8px}
+.sb .grp{overflow:visible;border:0;border-radius:0;background:none;box-shadow:none}
+.gh{display:flex;align-items:baseline;gap:10px}
+.gh h3{font-size:15px;font-weight:650}
+.wb{margin-top:10px;padding:12px;border:1px solid rgba(170,198,224,.26);border-radius:9px;background:rgba(40,54,66,.45)}
+.wh{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.wh h4{flex:0 1 auto;min-width:0}
+.wh .talk{margin-left:auto}
+.wb .why{display:block;font-size:14px}
+.sb ul.it{list-style:none;margin-top:8px;padding:0}
+.it li{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:8px 0;border-top:1px solid var(--line)}
+.wt{flex:1 1 220px;min-width:0}
+.wt b{display:block}
+.raw{font-family:ui-monospace,Menlo,Consolas,monospace}
+.wb .raw:not([hidden]){display:block;margin-top:8px;user-select:all}
+.auto{margin-top:12px}
+.auto summary{cursor:pointer}
+.auto ul{margin-top:8px}
+.auto .gone{margin-top:12px;font-weight:600}
+.auto .gl{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+.auto .gl .tx{flex:1 1 220px;min-width:0}
+button.crumb{text-decoration:underline;text-decoration-color:var(--edge-3);text-underline-offset:3px}
+.cells{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.mk.changed{color:var(--gold-hi)}
+.mk.added{color:#7FE0B8}
+.mk.removed{text-decoration:line-through}

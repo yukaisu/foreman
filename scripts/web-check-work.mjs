@@ -258,8 +258,8 @@ export function workCheck({ openPage, measure, snap, base, out }) {
 
     // 搜尋後去原本的首頁再按上一頁：搜尋框的字跟畫面要一致。
     await page.fill('#search', `#${merge.id}`);
-    ok((await page.getAttribute('#other', 'href')) === './index.html?f=normal' && (await page.getAttribute('#other', 'target')) === null, '頁尾那句該連回原本的首頁、不另開分頁');
-    await page.click('#other');
+    ok((await page.getAttribute('#old-home', 'href')) === './index.html?f=normal' && (await page.getAttribute('#old-home', 'target')) === null, '頁尾該連回原本的首頁、不另開分頁');
+    await page.click('#old-home');
     await page.waitForSelector('#board');
     await page.goBack();
     await ready(page);
@@ -937,8 +937,101 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     return r;
   }
 
+  // 不是工作的那幾件：頁尾打開清單，步驟表換新版、系統通知、剩下的事都在說明裡看完、按完。
+  async function others(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const at = `其他要處理的事 寬 ${width}`;
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
+    const look = async (page, what) => {
+      const { hscroll, csp, findings } = await measure(page, MIN_PX);
+      if (hscroll) r.bad.push(`${at} ${what}：橫向捲動`);
+      for (const c of csp) r.bad.push(`${at} ${what}：安全設定攔截 ${c}`);
+      for (const f of findings.slice(0, 5)) r.bad.push(`${at} ${what}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
+      const wide = await page.evaluate(() => [...document.querySelectorAll('.drawer, .cards, .sb, .dfoot, .sb .row, .wb, .sb .btn')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className));
+      ok(!wide.length, `${what}：字超出框 ${wide}`);
+      await snap(page, { path: join(out, `work-other-${what}-${width}.png`) });
+    };
+    const start = async (f) => {
+      const box = {};
+      const p = await openWork(b, width, f, { before: serve(box) });
+      const sent = [];
+      p.page.on('request', (q) => { if (q.url().includes('/api/press') && q.postDataJSON()?.action !== 'job_seen') sent.push(q.postDataJSON()); });
+      await ready(p.page);
+      const text = (sel) => p.page.locator(sel).first().innerText().catch(() => '');
+      const press = async (sel) => { const n = sent.length; await p.page.locator(sel).first().click(); for (let i = 0; i < 60 && sent.length === n; i++) await p.page.waitForTimeout(50); await p.page.waitForTimeout(600); return sent[n]; };
+      return { p, page: p.page, box, sent, text, press };
+    };
+
+    const a = await start('normal');
+    ok((await a.text('#other')) === '另有 2 件要處理', '頁尾該寫另有 2 件');
+    await a.page.click('#other');
+    await a.page.waitForTimeout(400);
+    ok((await a.page.locator('[data-rev]').count()) === 1 && (await a.page.locator('[data-report]').count()) === 1, '清單該有一份改版、一則通知');
+    await look(a.page, '清單');
+    // 改版報告：沒選完按不動、選做法、退回、新舊對照。
+    await a.page.locator('[data-rev] [data-button="B10"]').click();
+    await a.page.waitForSelector('[data-rev-job]');
+    ok((await a.page.locator('.dfoot [data-button="B62"]').isDisabled()) && (await a.text('.dfoot')).includes('沒選做法'), '拿不準的還沒選，〔照這樣換〕該按不動、寫原因');
+    await look(a.page, '改版');
+    const pick = await a.press('[data-rev-job="422"] [data-button="B67"]');
+    ok(pick?.action === 'upgrade_pick' && pick.input.job === 422 && pick.check.revision === 3, `選做法送的不對：${JSON.stringify(pick)}`);
+    const back = await a.press('[data-rev-job="418"] [data-button="B61"]');
+    ok(back?.action === 'upgrade_keep_old' && back.input.job === 418, `退回送的不對：${JSON.stringify(back)}`);
+    await a.page.click('[data-k="tab:cells"]');
+    ok((await a.page.locator('.cells ol').count()) === 2, '〔新舊對照〕該有兩欄');
+    // 那份在別處處理掉了：退回清單，不留空白的說明。
+    a.box.edit = (s) => { s.revisions = []; };
+    await changed(a.page, a.box);
+    ok((await a.text('.dh')) === '其他要處理的事' && (await a.page.locator('[data-rev]').count()) === 0, '那份不在了該退回清單');
+    // 系統通知：看全文、按看完了，退回清單寫得出剛才那則做完了。
+    await a.page.locator('[data-report] button').first().click();
+    await a.page.waitForTimeout(400);
+    ok((await a.text('.sb')).includes('兩條都已改用新的分支名重推'), '〔看全文〕該看得到全文');
+    await look(a.page, '通知');
+    a.box.edit = (s) => { s.revisions = []; s.reports = s.reports.map((x) => (x.job === null ? { ...x, seen: true } : x)); };
+    const seen = await a.press('.dfoot [data-button="B27"]');
+    ok(seen?.action === 'notice_seen' && seen.check.report === 32, `看完了送的不對：${JSON.stringify(seen)}`);
+    await changed(a.page, a.box);
+    ok((await a.text('[data-told="report:32"]')).includes('完成') && (await a.text('.sb')).includes('都處理完了'), '按完該退回清單、寫那則完成了');
+    await a.page.keyboard.press('Escape');
+    ok((await a.page.locator('.drawer').count()) === 0 && (await a.page.locator('#other').count()) === 0, 'Esc 該關掉；沒有要處理的，頁尾那句該不見');
+    await finish(a.p, r);
+
+    const w = await start('wrap-up');
+    await w.page.click('#other');
+    await w.page.waitForTimeout(400);
+    ok((await w.page.locator('[data-block]').count()) === 6 && (await w.page.locator('[data-done]').count()) === 0, '剩下的事該有 6 塊，不列剛做完');
+    await w.page.locator('.auto summary').click();
+    await look(w.page, '收尾');
+    ok(!(await w.text('.auto')).includes('總表'), '這頁沒有總表，不該叫人去總表按');
+    // 合併收不回來：第一下只問，第二下才送。
+    await w.page.locator('.it [data-button="B24"]').click();
+    await w.page.waitForTimeout(700);
+    ok(w.sent.length === 0 && (await w.text('.it [data-button="B24"]')).includes('確定'), '合併第一下該只問');
+    const merge = await w.press('.it [data-button="B24"]');
+    ok(merge?.job === 611 && merge.button === 'B24', `合併送的不對：${JSON.stringify(merge)}`);
+    const took = await w.press('.gl [data-button="B81"]');
+    ok(took?.action === 'leftover_take_back' && took.check.leftover === 17, `拿回來送的不對：${JSON.stringify(took)}`);
+    await w.page.locator('.auto button.crumb').first().click();
+    await w.page.waitForTimeout(400);
+    ok((await w.page.locator('.drawer[data-job]').count()) === 1, '點名字該打開那件的說明');
+    await w.page.keyboard.press('Escape');
+    await w.page.click('#other');
+    await w.page.keyboard.press('Escape');
+    ok((await w.page.evaluate(() => document.activeElement?.id)) === 'other', '關掉後焦點該回頁尾那句');
+    await finish(w.p, r);
+    // 沒配對：按不動、有地方輸入配對碼。
+    const u = await start('unpaired');
+    await u.page.click('#other');
+    await u.page.waitForTimeout(300);
+    ok((await u.page.locator('[data-report] [data-button="B27"]').isDisabled()) && (await u.page.locator('.drawer [data-k="to-pair"]').count()) === 1, '沒配對該按不動、有〔輸入配對碼〕');
+    await finish(u.p, r);
+    return r;
+  }
+
   return [
     { name: '新面板的操作', go: walk },
+    ...WIDTHS.map((w) => ({ name: `新面板其他要處理的事 寬 ${w}`, go: (b) => others(b, w) })),
     ...WIDTHS.flatMap((w) => [...['normal', 'trouble', 'many', 'offline'].map((f) => ({ name: `新面板 ${f} 寬 ${w}`, go: (b) => fixture(b, f, w) })), { name: `新面板長字 寬 ${w}`, go: (b) => long(b, w) }, { name: `新面板新增工作 寬 ${w}`, go: (b) => adding(b, w) }]),
   ];
 }
