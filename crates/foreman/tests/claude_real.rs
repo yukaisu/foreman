@@ -1773,11 +1773,12 @@ fn helper_cut_off_is_sent_again() {
 #[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
 fn a_real_card() {
     use foreman::worker::message::OrderCard;
+    use foreman::worker::parts::card_example;
     use foreman::worker::run::now_ms;
     use foreman_core::card::{Card, check};
     let run = |name: &str, more: &str| -> (Card, Vec<serde_json::Value>) {
         let prompt = format!(
-            "在目前所在的資料夾建立 note.txt，內容寫「書名打錯一個字時，列出最像的三本」。這是一件「搜尋結果加錯字提示」工作的做法，\
+            "在目前所在的資料夾建立 note.txt，內容寫「匯出檔最後加一欄備註，沒寫的留空」。這是一件「待辦清單匯出檔看不到備註」工作的做法，\
              寫完要停下來等使用者同意。{more}"
         );
         let (dir, work, lines) = guarded_run(
@@ -1802,6 +1803,11 @@ fn a_real_card() {
         let card = finish.form.unwrap().summary.card.expect("沒有說明卡");
         println!("{card:#?}");
         assert_eq!(check(&card, true, &[]), []);
+        // 題目附的例子是別件工作的：抄過來，看板上寫的就不是這件的事。
+        let example = card_example(true);
+        for ((key, got), (_, theirs)) in card.each().zip(example.each()) {
+            assert!(got.is_none() || got != theirs, "{key} 照抄例子：{got:?}");
+        }
         assert!(!card.incomplete);
         let given = (lines.iter().filter(|l| l["type"] == "result"))
             .map(|l| l["structured_output"]["summary"]["card"].clone())
@@ -1810,8 +1816,8 @@ fn a_real_card() {
     };
     run("card", "");
 
-    let long = "顧客在店裡的平板上找書時常常打錯一個字，畫面就只寫找不到，顧客以為店裡沒有這本書就走了，店員事後才發現書其實就在架上，\
-                這種情況每個星期都會發生好幾次，尤其是翻譯小說的書名特別容易打錯，店長希望可以改善。";
+    let long = "同事每個星期一都要把待辦清單匯出來貼進週報，可是匯出的檔案裡沒有備註那一欄，要一筆一筆打開來看再自己補上去，\
+                每次都要多花半個小時，而且常常補漏，主管看到週報還會回頭問他為什麼這筆沒有寫原因，大家都覺得很麻煩。";
     assert!(long.chars().count() > 80);
     let more = format!(
         "\n這次是在測試退回的流程：第一次交說明卡時，起因（origin）不管上限，一字不改填下面這段；被退回之後才照上限改短。\n{long}"
