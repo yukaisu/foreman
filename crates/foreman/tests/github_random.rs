@@ -254,6 +254,9 @@ fn seen(repo: &Path, rev: &str) -> Seen {
 impl Walk {
     fn new(id: u64) -> Self {
         let s = site(&format!("ghr-{id}"));
+        // 新版 git（2.56 實測）每次收到推送都丟一個整理程式到背景，走下一步時它還在動這份 repo。同 `site` 對使用者那份的做法，關掉。
+        sh_git(&s.remote, &["config", "maintenance.auto", "false"]);
+        sh_git(&s.remote, &["config", "gc.auto", "0"]);
         s.opened(1);
         let mut rng = Rng(id);
         let take_in = rng.chance(50);
@@ -843,7 +846,8 @@ impl Drop for Share {
             *sum += n;
         }
         if all.shares == SHARES {
-            println!("{}", all.say());
+            // 先換行：測試一支一支跑時，前面那行「test …」還沒換行。
+            println!("\n{}", all.say());
         }
     }
 }
@@ -899,8 +903,8 @@ fn share(n: u64) {
                 }
                 let line = format!("第 {id} 種：{}{early}", w.end);
                 mine.lines.push((id, line));
-                // 過了就先刪：四十種一起留著很占記憶體。
-                std::fs::remove_dir_all(&w.s.dir).unwrap();
+                // 過了就先刪：四十種一起留著很占記憶體。刪不掉（別人那份的 git 還在背景整理）不算錯，`scratch` 收尾時會再刪一次。
+                let _ = std::fs::remove_dir_all(&w.s.dir);
             }
             Err(why) => {
                 mine.lines.push((id, format!("第 {id} 種：沒過{early}")));
