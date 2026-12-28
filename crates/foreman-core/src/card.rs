@@ -56,11 +56,15 @@ pub fn type_for<'a>(
 fn by_title(title: &str) -> Option<&'static str> {
     BY_TITLE.iter().find_map(|(word, kind)| {
         let rest = title.trim_start().strip_prefix(word)?;
-        let rest = match rest.strip_prefix(['(', '（']) {
-            Some(scope) => scope.split_once([')', '）'])?.1,
+        // 開頭是哪種括號就配哪種：範圍裡面可能有另一種。
+        let scope = [('(', ')'), ('（', '）')]
+            .into_iter()
+            .find_map(|(open, shut)| Some((rest.strip_prefix(open)?, shut)));
+        let rest = match scope {
+            Some((scope, shut)) => scope.split_once(shut)?.1,
             None => rest,
         };
-        let rest = rest.strip_prefix('!').unwrap_or(rest);
+        let rest = rest.strip_prefix(['!', '！']).unwrap_or(rest);
         rest.starts_with([':', '：']).then_some(*kind)
     })
 }

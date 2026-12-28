@@ -262,3 +262,15 @@ fn a_reason_that_looks_like_giving_up_is_not_taken_back() {
     assert_eq!(t.told(copy), [3]);
     assert_eq!(t.states(), "dropped dropped batch");
 }
+
+/// 放棄的時候還沒有編號、之後才補上：照樣接得回來。
+#[test]
+fn a_code_given_after_giving_up_does_not_matter() {
+    let t = batch("again-code");
+    t.drop_it(2);
+    let conn = rusqlite::Connection::open(&t.db).unwrap();
+    let sql = "INSERT INTO job_codes (job_id, letter, num) VALUES (2, 'C', 9031)";
+    conn.execute(sql, []).unwrap();
+    let copy = t.opened(2);
+    assert_eq!(t.told(copy), [1, 2, 3]);
+}

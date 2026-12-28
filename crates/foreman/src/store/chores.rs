@@ -49,8 +49,8 @@ const TAKEN_OFF: [&str; 2] = ["你用指令拿掉：", "編輯器裡的 AI 拿�
 const NOT_BEGUN: &str = "還沒開始就放棄了";
 const GAVE_UP_TWICE: &str = "放棄了兩次";
 
-/// 換到別的專案、後來又收回來的那一筆，`how` 最後寫的字。
-const CALLED_BACK: &str = "後來說不是改這個專案的檔";
+/// 換到別的專案、後來又收回來的那一筆（`chores` 的欄位），`how` 開頭是 `call_back` 寫的這幾個字。
+const CALLED_BACK: &str = "(state = 'dropped' AND instr(how, '收回了：') = 1)";
 
 /// 用指令拿掉的（`chores` 的欄位）。
 const REMOVED: &str = "(state = 'dropped' AND (instr(how, '你用指令拿掉：') = 1 OR instr(how, '編輯器裡的 AI 拿掉：') = 1))";
@@ -58,8 +58,11 @@ const REMOVED: &str = "(state = 'dropped' AND (instr(how, '你用指令拿掉：
 /// 拿掉過的再列給寫交接的 AI 看幾天：只為了題目不要越來越長。更久的又被報進來、變成新的一件時就調長。
 const TELL_REMOVED: Millis = 30 * 86_400_000;
 
+/// 用指令拿掉、或換過來又收回去的：裝過它的那一批重做交接、放棄，都不能再寫回清單。
 fn removed(tx: &Transaction, chore: i64) -> Result<bool, StoreError> {
-    let sql = format!("SELECT EXISTS (SELECT 1 FROM chores WHERE id = ?1 AND {REMOVED})");
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM chores WHERE id = ?1 AND ({REMOVED} OR {CALLED_BACK}))"
+    );
     Ok(tx.query_row(&sql, [chore], |r| r.get(0))?)
 }
 
@@ -106,14 +109,15 @@ fn times(tx: &Transaction, chore: i64, result: &str) -> Result<i64, StoreError> 
 
 // ---- 進清單 ----
 
-/// AI 說是清單第 `same` 件：真的在這個專案的清單上、還沒清掉（或用指令拿掉過），回它的號。
+/// AI 說是清單第 `same` 件：真的在這個專案的清單上、還沒清掉（或用指令拿掉過、
+/// 收回去了：那件事記在原本那件上），回它的號。
 pub(super) fn on_list(
     tx: &Transaction,
     project: &str,
     same: Option<i64>,
 ) -> Result<Option<i64>, StoreError> {
     let sql = format!(
-        "SELECT id FROM chores WHERE id = ?1 AND project = ?2 AND (state IN ('open', 'batch') OR {REMOVED})"
+        "SELECT id FROM chores WHERE id = ?1 AND project = ?2 AND (state IN ('open', 'batch') OR {REMOVED} OR {CALLED_BACK})"
     );
     Ok(tx
         .query_row(&sql, params![same, project], |r| r.get(0))
@@ -130,24 +134,39 @@ fn copies(
     let sql = format!(
         "SELECT DISTINCT c.id, c.project FROM leftovers l JOIN chores c ON c.id = l.chore_id JOIN chores o ON o.id = l.same_as \
          WHERE l.same_as = ?1 AND l.other_project = c.project AND c.project <> o.project \
-         AND NOT (l.job_id = ?2 AND l.run = ?3) AND coalesce(c.how, '') NOT LIKE '%{CALLED_BACK}' ORDER BY c.id DESC"
+         AND NOT (l.job_id = ?2 AND l.run = ?3) \
+         AND c.id NOT IN (SELECT id FROM chores WHERE {CALLED_BACK}) ORDER BY c.id DESC"
     );
     let mut stmt = tx.prepare(&sql)?;
     let all = stmt.query_map(params![chore, but.0, but.1], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(all.collect::<Result<_, _>>()?)
 }
 
-/// 第 `same` 件先前已經換到專案 `to` 的清單：回那邊的號。重寫交接、另一件工作又報一次，不認回來就兩份；
-/// 那邊做完的也算，做過了。
+/// 第 `same` 件先前已經換到別的專案的清單：回那邊的號。重寫交接、另一件工作又報一次，不認回來就兩份；
+/// 那邊做完的也算，做過了。`to`：這次說在哪個專案；空的是沒說，換到哪都算。
+/// 這次交接已經有一件掛上去的不算：同一號說了兩件事，第二件要另開，不然它的內容沒有人看得到。
 pub(super) fn moved_before(
     tx: &Transaction,
     (job, run): (JobId, i64),
-    to: &str,
+    to: Option<&str>,
     same: Option<i64>,
 ) -> Result<Option<i64>, StoreError> {
     let Some(same) = same else { return Ok(None) };
-    let all = copies(tx, same, (job, run))?.into_iter();
-    Ok(all.filter(|(_, p)| p == to).map(|(id, _)| id).next())
+    let sql =
+        "SELECT EXISTS (SELECT 1 FROM leftovers WHERE job_id = ?1 AND run = ?2 AND chore_id = ?3)";
+    for (id, project) in copies(tx, same, (job, run))? {
+        let taken: bool = tx.query_row(sql, [job, run, id], |r| r.get(0))?;
+        if !taken && to.is_none_or(|to| to == project) {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+/// 第 `same` 件在哪個專案的清單上；清掉了、沒這個號的是空的。
+pub(super) fn listed_at(tx: &Transaction, same: Option<i64>) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT project FROM chores WHERE id = ?1 AND state IN ('open', 'batch')";
+    Ok(tx.query_row(sql, [same], |r| r.get(0)).optional()?)
 }
 
 /// 這一批的第 `chore` 件換過去了，後來改口說不是：那邊還沒動、也只有這件工作報過的收回來，回 `true`；
@@ -167,7 +186,7 @@ fn call_back(
             return Ok(false);
         }
     }
-    let how = format!("{} {CALLED_BACK}", named(tx, job)?);
+    let how = format!("收回了：{} 後來說不是改這個專案的檔", named(tx, job)?);
     for (id, _) in all {
         set(tx, now, id, "dropped", Some(&how))?;
     }
@@ -717,7 +736,10 @@ pub(super) fn again(
         let given_up = state == "dropped"
             && match how.as_deref() {
                 Some(GAVE_UP_TWICE) => result.as_deref() == Some("abandoned"),
-                Some(how) => how == format!("{at} {NOT_BEGUN}"),
+                // 編號可能是放棄之後才補上的，兩種寫法都認。
+                Some(how) => [at.clone(), format!("工作 {last}")]
+                    .iter()
+                    .any(|at| how == format!("{at} {NOT_BEGUN}")),
                 None => false,
             };
         let can = state == "open" || given_up;

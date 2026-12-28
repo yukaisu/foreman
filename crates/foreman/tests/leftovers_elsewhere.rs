@@ -163,6 +163,10 @@ fn what_mentions_where_it_came_from_is_left_to_you() {
         ("工作 C9001 留下的", "工作 C9001"),
         ("工作「C9001」留下的", "工作 C9001"),
         ("工作１７ 留下的", "工作 17"),
+        ("工作＃17 留下的", "工作 17"),
+        ("工作（C9001）留下的", "工作 C9001"),
+        ("工作 17 小修時看到的", "工作 17"),
+        ("工作 17 分支上的寫法", "工作 17"),
         (
             "抄 /home/me/work/shop.bak/a.md",
             "/home/me/work/shop.bak/a.md",
@@ -195,6 +199,7 @@ fn what_mentions_where_it_came_from_is_left_to_you() {
         "改 ~/work/shop/README.md 那句",
         "改 /home/me/work/shop。",
         "這份工作 3 天就做得完",
+        "改 /home/me/work/shop/...底下那幾個檔",
         "改 src/home/index.vue 與 web/~x",
         "foremanship、my-foreman 都不是",
     ] {
@@ -554,4 +559,108 @@ fn an_older_batch_cannot_move_what_a_newer_one_holds() {
     t.again(2, 2, vec![x, item("要選", "you")], &[2, 3], &[]);
     t.ticks(2);
     assert_eq!(t.states(), "batch done done");
+}
+
+/// 標題用全形字寫的、登記在家目錄外面的專案旁邊的資料夾，也認得出來。
+#[test]
+fn odd_titles_and_places_are_still_recognized() {
+    let mut t = t("else-odd");
+    t.register("foreman", "/srv/tower-src", None);
+    t.register("shop", "/home/me/work/shop", None);
+    t.kept(
+        to("shop", "抄 /srv/tower-src.bak/a.md"),
+        "原本專案的事（/srv/tower-src.bak/a.md）",
+    );
+    let conn = rusqlite::Connection::open(&t.db).unwrap();
+    let job = t.busy_in("foreman");
+    let sql = "UPDATE jobs SET title = '修第１季報表', version = version + 1 WHERE id = ?1";
+    conn.execute(sql, [job]).unwrap();
+    t.gave(job, 1, vec![to("shop", "做修第１季報表時看到的")]);
+    t.shows(job, &["原本專案的事（標題「修第１季報表」）"]);
+}
+
+/// 兩件工作幾乎同時報同一件：先的那件把它換到別的專案，後的只寫了原本的號，掛到換過去的那筆。
+/// 號是第三個專案的，兩邊對不上，交給使用者。
+#[test]
+fn a_number_that_just_moved_is_followed() {
+    let mut t = two("else-race");
+    t.register("blog", "/home/me/work/blog", None);
+    t.wrapped(&[("甲", "ai")]);
+    t.ticks(1);
+    let late = t.busy_in("foreman");
+    let x = SaidLeftover {
+        same_as: Some(1),
+        ..to("shop", "店名錯字")
+    };
+    t.left(vec![x.clone()]);
+    t.ticks(1);
+    t.gave(late, 1, vec![same("也是甲", "ai", 1)]);
+    t.ticks(1);
+    assert_eq!(t.lists(), ["shop 2 店名錯字"]);
+    assert_eq!(t.status(late), Status::Done);
+    let third = t.busy_in("blog");
+    let x = SaidLeftover {
+        same_as: Some(2),
+        ..to("foreman", "店名")
+    };
+    t.gave(third, 1, vec![x]);
+    t.ticks(1);
+    t.shows(third, &["（foreman），寫的號卻是 shop 清單上的，交給你看"]);
+    assert_eq!(t.lists(), ["shop 2 店名錯字"]);
+}
+
+/// 重寫交接時同一號多說了一件事：那邊兩件都看得到。
+#[test]
+fn a_second_thing_added_in_a_rewrite_is_listed() {
+    let mut t = moved_away("else-pair-late");
+    let x = |what| SaidLeftover {
+        same_as: Some(1),
+        ..to("shop", what)
+    };
+    let list = vec![x("店名錯字"), x("價錢沒對齊"), item("要選", "you")];
+    t.again(2, 2, list, &[2, 3], &[]);
+    t.ticks(3);
+    assert_eq!(t.lists(), ["shop 4 店名錯字", "shop 5 價錢沒對齊"]);
+}
+
+/// 收回來之後，那邊裝過它的一批重寫交接、別件工作晚一步又報它：都不會再冒出第二份。
+#[test]
+fn what_was_called_back_stays_back() {
+    let you = || item("要選", "you");
+    let failed = |n| vec![same("沒做成", "ai", n), you()];
+    let mut t = moved_away("else-back-batch");
+    assert_eq!(t.tick_after(3 * 86_400_000).opened, [3]);
+    t.begin(3);
+    t.accounts(3, t.run(3), failed(4), &[], &[]);
+    t.again(2, 2, failed(1), &[2, 3], &[]);
+    assert_eq!(t.states(), "open done done dropped");
+    t.again(3, 3, failed(4), &[], &[]);
+    t.ticks(1);
+    assert_eq!(t.states(), "open done done dropped");
+
+    let mut t = moved_away("else-back-late");
+    let x = SaidLeftover {
+        same_as: Some(4),
+        ..to("shop", "也看到店名")
+    };
+    t.left(vec![x]);
+    t.again(2, 2, failed(1), &[2, 3], &[]);
+    t.ticks(2);
+    assert_eq!(t.states(), "open done done dropped");
+
+    // 你拿掉的理由剛好一樣，也還是拿掉的。
+    let mut t = moved_away("else-back-words");
+    let act = foreman::store::ChoreDrop {
+        chore: 4,
+        why: words("收回了：後來說不是改這個專案的檔"),
+        editor: false,
+    };
+    t.h.drop_chore(act).unwrap();
+    let x = SaidLeftover {
+        same_as: Some(1),
+        ..to("shop", "店名錯字")
+    };
+    t.again(2, 2, vec![x, you()], &[2, 3], &[]);
+    t.ticks(1);
+    assert!(t.lists().is_empty(), "{:?}", t.lists());
 }

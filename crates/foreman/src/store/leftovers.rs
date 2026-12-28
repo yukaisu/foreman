@@ -167,7 +167,11 @@ pub(super) fn save(
             Some(why.clone())
         } else if fate.is_some() || place.is_some() {
             None
-        } else if too_deep && work && (later || chores::on_list(tx, &project, x.same_as)?.is_none())
+        } else if too_deep
+            && work
+            && (later
+                || (chores::on_list(tx, &project, x.same_as)?.is_none()
+                    && chores::moved_before(tx, (job, run), None, x.same_as)?.is_none()))
         {
             Some(deep_note())
         } else if blind {
@@ -239,7 +243,7 @@ fn goes_to(
 ) -> Result<Result<Landing, String>, StoreError> {
     let there = match chores::on_list(tx, to, same)? {
         Some(chore) => Some(chore),
-        None => chores::moved_before(tx, (job, run), to, same)?,
+        None => chores::moved_before(tx, (job, run), Some(to), same)?,
     };
     // 寫的是自己專案清單的號（不是在交代這一批）：同一件已經在這邊，另開一筆就兩邊各一份。
     let sql = "SELECT project FROM jobs WHERE id = ?1";
@@ -252,6 +256,10 @@ fn goes_to(
     if there.is_some() {
         let shut = chore_home::home(tx, job, to, None)?.err();
         return Ok(shut.map_or(Ok(stay(there)), |why| Err(chore_home::for_you(to, &why))));
+    }
+    if let Some(at) = chores::listed_at(tx, same)?.filter(|at| *at != project) {
+        let why = format!("寫的號卻是 {at} 清單上的");
+        return Ok(Err(chore_home::for_you(to, &why)));
     }
     let shut = chore_home::home(tx, job, to, Some(text))?.err();
     if let Some(chore) = here {
@@ -613,7 +621,11 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
     // 清單上本來就有的不是新冒出來的事：掛上去就好，不看層數。
     let same = match later {
         true => None,
-        false => chores::on_list(tx, &project, same)?,
+        // 交接的時候，那件剛被別件工作換到別的專案：掛到換過去的那筆。
+        false => match chores::on_list(tx, &project, same)? {
+            None => chores::moved_before(tx, (from, run), None, same)?,
+            on => on,
+        },
     };
     if same.is_none() && layers(tx, from)? >= AUTO_LAYERS {
         yours(deep_note())?;

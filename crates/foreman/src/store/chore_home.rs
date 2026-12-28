@@ -155,16 +155,15 @@ impl Traces {
 
     /// `text` 要送去專案 `to`，寫到了哪一樣；沒有是空的。英文不分大小寫。
     fn leaked(&self, to: &Spot, text: &str) -> Option<String> {
-        let text: String = one_line(text).chars().map(half).collect();
-        let text = text.to_lowercase();
-        if text.contains(&self.title.to_lowercase()) {
+        let text = plain(text);
+        if text.contains(&plain(&self.title)) {
             return Some(format!("標題「{}」", self.title));
         }
         // 兩個專案的 repo 名一樣時，那個字說的是要去的那個。
         let names = self.at.names.iter().filter(|n| !to.names.contains(n));
         let code = self.code.iter().map(|c| c.to_lowercase());
         for word in names.cloned().chain(code) {
-            if has_word(&text, &word) {
+            if has_word(&text, &plain(&word)) {
                 return Some(word);
             }
         }
@@ -180,9 +179,12 @@ impl Traces {
             let end = here.find(|c: char| c.is_whitespace() || "，。、；：（）「」`".contains(c));
             let shown = &here[..end.unwrap_or(here.len())];
             // 用 `..` 繞出去的看不出是誰的，當成不是那邊的。
-            let theirs = to.holds(here) && !shown.contains("/..");
+            let theirs = to.holds(here) && !shown.split('/').any(|part| part == "..");
             // 一個專案放在另一個底下時，算比較裡面的那個的。
-            let ours = self.at.holds(here) && !(theirs && to.deep() > self.at.deep());
+            let near = (self.at.path.as_deref()).and_then(|p| here.strip_prefix(p));
+            // 原本專案旁邊的備份（`foo.bak`）也算說到它。
+            let near = near.is_some_and(|rest| !rest.starts_with(in_a_name));
+            let ours = (near || self.at.holds(here)) && !(theirs && to.deep() > self.at.deep());
             let local = here.starts_with("/home/") || here.starts_with("~/");
             if ours || (local && !theirs) {
                 return Some(shown.to_string());
@@ -192,7 +194,12 @@ impl Traces {
     }
 }
 
-/// 全形的英文與數字當半形看。
+/// 比對用的樣子：一行、小寫、全形的英文與數字當半形。要比的兩邊都要過這一道。
+fn plain(text: &str) -> String {
+    let text: String = one_line(text).chars().map(half).collect();
+    text.to_lowercase()
+}
+
 fn half(c: char) -> char {
     let ascii = u32::from(c).checked_sub(0xFEE0).and_then(char::from_u32);
     ascii.filter(char::is_ascii_alphanumeric).unwrap_or(c)
@@ -204,17 +211,21 @@ fn has_word(text: &str, word: &str) -> bool {
     })
 }
 
+/// 接在數字後面，說的是多久。要整個詞：「工作 17 小修」說的是那件工作。
+const LONG: [&str; 7] = ["天", "週", "小時", "分鐘", "個月", "個小時", "個禮拜"];
+
 /// 「工作 C9001」「工作17」這種；`text` 已經是小寫。「工作 3 天」說的是多久，不算。
 fn job_named(text: &str) -> Option<String> {
     text.match_indices("工作").find_map(|(at, word)| {
-        let rest = text[at + word.len()..].trim_start_matches([' ', '#', '「', '`']);
+        let rest =
+            text[at + word.len()..].trim_start_matches([' ', '#', '＃', '「', '（', '(', '`']);
         let digits = rest.strip_prefix(|c: char| c.is_ascii_lowercase());
         let digits = digits.unwrap_or(rest);
         let n = digits.find(|c: char| !c.is_ascii_digit());
         let n = n.unwrap_or(digits.len());
         let len = rest.len() - digits.len() + n;
         let after = digits[n..].trim_start();
-        let long = len == n && after.starts_with(['天', '週', '個', '小', '分', '年', '次']);
+        let long = len == n && LONG.iter().any(|unit| after.starts_with(unit));
         (n > 0 && !long).then(|| format!("工作 {}", rest[..len].to_uppercase()))
     })
 }
