@@ -67,7 +67,7 @@ const MUST: &[(&str, &[&str])] = &[
     ("paused", &["B38", "B37", "B23"]),
     ("undecided", &["B31"]),
     ("merge_held", &["B31", "B66"]),
-    ("choose", &["B12", "B13", "B11", "B37", "B23"]),
+    ("choose", &["B12", "B13", "B11", "B22", "B37", "B23"]),
     ("choose_held", &["B12", "B13", "B74", "B23"]),
     // 沒停下等你、還沒合併的都停得掉：在等日子、等別件，在做，AI 不見了。
     ("waiting", &["B22", "B23"]),
@@ -162,6 +162,8 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("undecided", "B23", "absent"),
     ("undecided", "B22", "absent"),
     ("merge_held", "B23", "absent"),
+    // 剛選了答案、10 秒內會送出：先按〔復原〕才停得掉。
+    ("choose_held", "B22", "absent"),
     ("waiting_children", "B22", "absent"),
     ("later", "B22", "absent"),
     ("paused", "B22", "absent"),

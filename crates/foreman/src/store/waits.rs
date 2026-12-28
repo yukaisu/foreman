@@ -20,15 +20,16 @@ use super::{
     plan_move, program_gate, unchanged, walk,
 };
 use crate::store::{
-    Actor, Applied, BLANK, By, JobId, Millis, Move, Shelf, StoreError, WaitDone, WaitOn, WaitWrite,
+    Actor, Applied, By, JobId, Millis, Move, Shelf, StoreError, WaitDone, WaitOn, WaitWrite,
 };
 use foreman_core::decide::{Event, Note, Refusal, Status};
 use foreman_core::place::Place;
+use foreman_core::said::plain;
 use foreman_core::start::{Gate, Waited};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-/// 「等誰」「等到什麼時候」最多幾個字：卡片上印一行。跟 AI 交題時的檢查同一個數，常常寫不下再加長。
-pub const WHAT_MAX: usize = 60;
+/// 「等誰」「等到什麼時候」最多幾個字：卡片上印一行。跟 AI 交題時同一個數，常常寫不下再加長。
+pub use crate::store::said::WHAT_MAX;
 
 /// `waits` 的一列。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +43,22 @@ pub struct WaitRow {
 }
 
 impl WaitOn {
+    /// 從資料檔或歷史記的字組回來；時間、哪一件少了是 `None`。
+    fn read(
+        code: &str,
+        what: Option<String>,
+        until: Option<Millis>,
+        job: Option<JobId>,
+    ) -> Option<WaitOn> {
+        let what = what.unwrap_or_default();
+        Some(match code {
+            "outside" => WaitOn::Outside(what),
+            "notice" => WaitOn::Notice(what),
+            "date" => WaitOn::Date(until?),
+            _ => WaitOn::Job(job?),
+        })
+    }
+
     /// 資料檔 `waits.kind`、網頁 `wait.kind` 的字。
     pub fn code(&self) -> &'static str {
         match self {
@@ -71,15 +88,11 @@ pub(in crate::store) fn wait_of(
     let row = conn
         .prepare_cached(sql)?
         .query_row([job], |r| {
-            let (kind, what): (String, Option<String>) = (r.get(0)?, r.get(1)?);
-            let what = what.unwrap_or_default();
+            let kind: String = r.get(0)?;
             Ok(WaitRow {
-                on: match kind.as_str() {
-                    "outside" => WaitOn::Outside(what),
-                    "notice" => WaitOn::Notice(what),
-                    "date" => WaitOn::Date(r.get(2)?),
-                    _ => WaitOn::Job(r.get(3)?),
-                },
+                // 資料檔的 CHECK 保證該有的那格有值。
+                on: WaitOn::read(&kind, r.get(1)?, r.get(2)?, r.get(3)?)
+                    .ok_or(rusqlite::Error::InvalidQuery)?,
                 picked: r.get(4)?,
                 at: r.get(5)?,
                 met_at: r.get(6)?,
@@ -126,6 +139,17 @@ pub(super) fn set(
         Err(e) => (on.clone(), Err(e)),
     };
     let applied = checked(tx, now, job, actor, &row, computed)?;
+    put(tx, now, job, &on, picked)?;
+    Ok(applied)
+}
+
+fn put(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    on: &WaitOn,
+    picked: Option<&str>,
+) -> Result<(), StoreError> {
     let (what, until, on_job) = on.parts();
     let by = if picked.is_some() { "option" } else { "you" };
     tx.execute(
@@ -133,7 +157,70 @@ pub(super) fn set(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![job, on.code(), what, until, on_job, by, picked, now],
     )?;
-    Ok(applied)
+    Ok(())
+}
+
+/// 重新開啟、回到「暫停」的（`reopen.rs`，去處已經改好）：放棄時還在等的，等待放回去；回要跟著記的那一筆，沒在等是 `None`。
+/// 條件已經到了、等的那件已經放棄的不放回，只記原因：接回的當下就自己開跑會嚇到人，由使用者按〔開始〕。
+/// 放棄時還在不在等只有歷史知道（放棄會刪掉那一列）：最後一次設的之後沒有移走、不再等、重新開啟，才算還在等。
+/// `reopened` 是給舊歷史的：以前接回來不放回等待、也不記，少看它會冒出更早的那次。
+/// 會不會互相等由 `reopen.rs` 查。字照原本的放回，不重查：規矩後來變嚴時，不該讓舊的工作接不回來。
+pub(super) fn put_back(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+) -> Result<Option<Note>, StoreError> {
+    let sql = "SELECT note FROM history h WHERE job_id = ?1 AND kind = 'wait_set' AND NOT EXISTS \
+         (SELECT 1 FROM history l WHERE l.job_id = h.job_id AND l.seq > h.seq \
+            AND l.kind IN ('moved', 'wait_over', 'reopened')) ORDER BY seq DESC LIMIT 1";
+    let note: Option<String> = tx.query_row(sql, [job], |r| r.get(0)).optional()?;
+    let Some(note) = note else {
+        return Ok(None);
+    };
+    let note: Note = serde_json::from_str(&note).map_err(super::json_error)?;
+    let Note::WaitSet {
+        on: code,
+        what,
+        until,
+        job: other,
+        picked,
+    } = &note
+    else {
+        return Ok(None);
+    };
+    let other = other.map(|id| put_off_to(tx, id)).transpose()?;
+    let Some(on) = WaitOn::read(code, what.clone(), *until, other) else {
+        return Ok(None);
+    };
+    let why = match met(tx, now, &on)? {
+        Waited::NotYet => {
+            put(tx, now, job, &on, picked.as_deref())?;
+            return Ok(Some(Note::WaitSet {
+                on: code.clone(),
+                what: what.clone(),
+                until: *until,
+                job: other,
+                picked: picked.clone(),
+            }));
+        }
+        Waited::Done => "met",
+        Waited::Cancelled => "cancelled",
+    };
+    Ok(Some(Note::WaitOver {
+        why: why.to_string(),
+        job: other,
+    }))
+}
+
+/// 要等的那件是「時候沒到」、程式往後排成另一件的（`leftovers.rs` 的 `look_again`）：現在接著做的那件。
+/// 那時只改了 `waits` 那一列、歷史沒記，所以接回時從這裡追。看最後一次放棄（併走的那筆）是誰寫的，使用者自己併的不追：還在等的也是當成放棄了。
+fn put_off_to(tx: &Transaction, job: JobId) -> Result<JobId, StoreError> {
+    let sql = "WITH RECURSIVE line(id) AS (SELECT ?1 UNION SELECT j.merged_into FROM jobs j JOIN line ON j.id = line.id \
+           JOIN history h ON h.job_id = j.id AND h.actor = 'program' \
+           AND h.seq = (SELECT max(seq) FROM history WHERE job_id = j.id AND kind = 'dropped') \
+           WHERE j.merged_into IS NOT NULL) \
+         SELECT max(id) FROM line";
+    Ok(tx.query_row(sql, [job], |r| r.get(0))?)
 }
 
 /// 還有題沒答完時先看：答完之後，這件等不等得了 `on`；等不了回原因。條件已經到了的算可以（到時交回 AI）。
@@ -226,13 +313,15 @@ fn plan_set(
     Ok((on, change))
 }
 
+/// 收不收跟 AI 交題時同一個規則（`said.rs` 的 `Goes::trouble`）：不一樣的話，交得出來的選項選了會做不成。
+/// `tests/store_waits.rs` 拿同一組字問兩邊。
 fn words(w: &str) -> Result<String, String> {
-    let w = w.trim_matches(BLANK);
-    if w.is_empty() {
+    let w = w.trim();
+    if !w.chars().any(char::is_alphanumeric) {
         return Err("要寫在等什麼".to_string());
     }
-    if w.contains(['\n', '\r']) {
-        return Err("在等什麼要寫成一行".to_string());
+    if plain(w) != w {
+        return Err("在等什麼要寫成一行，也不能有看不見的字".to_string());
     }
     let n = w.chars().count();
     if n > WHAT_MAX {

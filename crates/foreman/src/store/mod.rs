@@ -46,7 +46,7 @@ pub use apply::look::{
     at_plan_gate, page_may_mark, plan_passed, review_may_hold,
 };
 
-pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET};
+pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET, too_new};
 pub use apply::waits::{WHAT_MAX as WAIT_WHAT_MAX, WaitRow};
 
 use crate::cmd_job::shell_word;

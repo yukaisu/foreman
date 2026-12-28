@@ -781,3 +781,54 @@ fn real_tables_say_which_step_merges() {
         );
     }
 }
+
+fn wait_set() -> Note {
+    Note::WaitSet {
+        on: "notice".to_string(),
+        what: Some("設備到貨".to_string()),
+        until: None,
+        job: None,
+        picked: None,
+    }
+}
+
+fn wait_over() -> Note {
+    Note::WaitOver {
+        why: "you".to_string(),
+        job: None,
+    }
+}
+
+/// 停在關卡時設過等待：還停在同一關，回來後的核准照算核准；停在〔合併〕時按〔不再等待〕不是同意合併。
+#[test]
+fn waiting_at_a_gate_does_not_leave_it() {
+    let approved = Note::Approved { step: GATE };
+    let c = counted(&[
+        ("program", vec![stopped(GATE, Why::Gate)]),
+        ("web", vec![wait_set()]),
+        ("web", vec![wait_over()]),
+        ("web", vec![approved]),
+    ]);
+    assert_eq!(presses(&c), (1, 2, 0));
+    let reason = format!("{NOT_PRESSED}：先不合");
+    let c = counted(&[
+        ("program", vec![stopped(MERGE, Why::Broken { reason })]),
+        ("web", vec![wait_set()]),
+        ("web", vec![wait_over()]),
+    ]);
+    assert_eq!(presses(&c), (0, 2, 0));
+}
+
+/// 重新開啟不算按；跟著放回去的等待也不算。
+#[test]
+fn a_wait_put_back_on_reopening_is_not_another_press() {
+    let reopened = || Note::Reopened {
+        to: foreman_core::place::Place::Paused,
+        from: None,
+        left: None,
+    };
+    for more in [vec![], vec![wait_set()], vec![wait_over()]] {
+        let c = counted(&[("web", [vec![reopened()], more].concat())]);
+        assert_eq!(presses(&c), (0, 0, 0));
+    }
+}

@@ -356,3 +356,34 @@ echo '{"type":"result","outcome":{"kind":"passed"}}'; cat > /dev/null"#;
         .collect();
     assert_eq!(why, ["one", "two"]);
 }
+
+/// 改說明卡那一輪的時限比確認的時限先到：「沒回」寫的是實際等的秒數，不是設定的那個數。
+#[test]
+fn the_seconds_waited_are_the_real_ones() {
+    use foreman::worker::message::OrderCard;
+    let mut argv = fake_ai();
+    let hello = worker_common::temp_dir("guard-hello-from").join("hello");
+    argv.extend(["--hello-from".to_string(), hello.display().to_string()]);
+    let bad = serde_json::json!({"summary": {"card": {"origin": "長".repeat(96)}}});
+    let first = format!(
+        "fake: sh echo silent > '{}'\nfake: form {bad}",
+        hello.display()
+    );
+    let mut o = guarded(&first, argv);
+    o.card = Some(OrderCard {
+        asks: true,
+        before: None,
+    });
+    o.deadline = Some(foreman::worker::run::now_ms() + 3_600_000);
+    o.card_wait_ms = Some(800);
+    let dir = prepared("guard-hello-seconds", &o);
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let again = read_finish(&dir)
+        .unwrap()
+        .expect("沒有結果檔")
+        .again
+        .join("");
+    assert!(again.contains("秒沒回"), "{again}");
+    assert!(!again.contains("5.0 秒"), "印了設定的上限：{again}");
+}

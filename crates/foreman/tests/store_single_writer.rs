@@ -41,6 +41,10 @@ const CODES: &str = "store/codes.rs";
 /// 小事清單：同 `GRANT`，也是 `apply.rs` 的子模組。
 const CHORES: &str = "store/chores.rs";
 const READER: &str = "store/read.rs";
+/// 准寫入的檔就這些；加一個檔只改這裡，錯誤訊息跟著變。
+const MAY_WRITE: [&str; 12] = [
+    WRITER, APPLY, GRANT, LEFTOVERS, DIGEST, PROBE, LOOK, WAITS, PACE, REOPEN, CODES, CHORES,
+];
 /// 會改資料或結構的 SQL 開頭的字。
 const WRITES: [&str; 7] = [
     "INSERT", "UPDATE", "DELETE", "REPLACE", "DROP", "CREATE", "ALTER",
@@ -85,15 +89,10 @@ fn violations(files: &[(String, String)]) -> Vec<String> {
                 }
             }
             for word in WRITES {
-                if ![
-                    WRITER, APPLY, GRANT, LEFTOVERS, DIGEST, PROBE, LOOK, WAITS, PACE, REOPEN,
-                    CODES, CHORES,
-                ]
-                .contains(&path.as_str())
-                    && has_sql(line, word)
-                {
+                if !MAY_WRITE.contains(&path.as_str()) && has_sql(line, word) {
                     found.push(format!(
-                        "{at} 有 {word} 開頭的 SQL，寫入只准在 {WRITER}、{APPLY}、{GRANT}、{LEFTOVERS}、{DIGEST}、{PROBE}、{WAITS}、{PACE}、{CODES} 與 {CHORES}"
+                        "{at} 有 {word} 開頭的 SQL，寫入只准在 {}",
+                        MAY_WRITE.join("、")
                     ));
                 }
             }

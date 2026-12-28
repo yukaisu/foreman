@@ -7,6 +7,7 @@
 //! - 從這裡開的「功能開發」一律當成風險高（`risk::cautious`），所以一定停下給使用者看計畫。
 //! - 同樣的內容 10 分鐘內再送一次，回原本那件（`same_as_before`）：斷線後重按不會多開。防連按（`web/press/dedupe.rs`）只記 5 秒。
 //!   只比標題、為什麼、類型、專案。按的是另一顆（開始、先放著）也回原本那件，不替使用者改它。
+//!   這次選了子專案、原本那件不在它底下的不收並說明：回原本那件的話，使用者會以為放進去了。
 //! - 升級是另開一件統籌、把原本那件收進去，不改原本那件的步驟表：改了會打斷正在跑的 AI。
 //!
 //! 每道檢查拿掉，`tests/store_lane.rs` 都有一支會紅。
@@ -19,6 +20,7 @@ use crate::store::{
     LaneNew, LaneOpened, LaneWrap, LaneWrapped, Project, Rearrange, RearrangeAct, probe, risk,
 };
 use foreman_core::card::WORK_TYPES;
+use foreman_core::said::plain;
 use serde::Serialize;
 
 /// 標題、子專案名字與「為什麼要做」最多幾個字。畫面抄一份（`web/js/work-new.js`），由前端測試對回這裡。
@@ -57,7 +59,7 @@ fn no<T>(why: impl Into<String>) -> Result<T, StoreError> {
     Err(StoreError::LaneRefused(why.into()))
 }
 
-/// 必填、不超過 `max` 個字的一段。
+/// 必填、不超過 `max` 個字的一段；可以有好幾行。
 fn short(what: &str, raw: &str, max: usize) -> Result<Words, StoreError> {
     let Some(words) = Words::new(raw) else {
         return no(format!("{what}還沒寫"));
@@ -65,6 +67,19 @@ fn short(what: &str, raw: &str, max: usize) -> Result<Words, StoreError> {
     let n = words.as_str().chars().count();
     if n > max {
         return no(format!("{what}最多 {max} 個字，現在 {n} 個"));
+    }
+    // 只有標點、看不見的字的，畫面上等於空白。
+    if !words.as_str().chars().any(char::is_alphanumeric) {
+        return no(format!("{what}還沒寫"));
+    }
+    Ok(words)
+}
+
+/// 同 `short`，只能一行、不能有看不見的字：標題、子專案名字、專案。
+fn one_line(what: &str, raw: &str, max: usize) -> Result<Words, StoreError> {
+    let words = short(what, raw.trim(), max)?;
+    if plain(words.as_str()) != words.as_str() {
+        return no(format!("{what}要寫成一行，也不能有看不見的字"));
     }
     Ok(words)
 }
@@ -99,21 +114,27 @@ pub(in crate::store) fn open_new(
     act: &LaneNew,
 ) -> Result<LaneOpened, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let title = short("要做什麼", &act.title, TITLE_MAX)?;
+    let title = one_line("要做什麼", &act.title, TITLE_MAX)?;
     let purpose = short("為什麼要做", &act.purpose, PURPOSE_MAX)?;
     let (snapshot, frozen) = table_for(&tx, &act.work_type)?;
     if act.project.trim().is_empty() {
         return no("沒選專案");
     }
-    let project = project_in(&tx, &act.project)?;
+    let named = one_line("專案", &act.project, TITLE_MAX)?;
+    let named = named.as_str();
+    let project = project_in(&tx, named)?;
     if project.is_none() && probe::opens_workspace(&frozen.table) {
-        return no(format!(
-            "專案「{}」沒有登記，不能開改程式的工作",
-            act.project
-        ));
+        return no(format!("專案「{named}」沒有登記，不能開改程式的工作"));
     }
     title_is_safe(&title, &frozen.table, project.as_ref())?;
-    if let Some(job) = same_as_before(&tx, now, act, &title, &purpose)? {
+    if let Some(job) = same_as_before(&tx, now, act, named, &title, &purpose)? {
+        if let Some(lane) = act.parent
+            && rearrange::parent_of(&tx, job)?.0 != Some(lane)
+        {
+            return no(format!(
+                "剛剛開過一樣的工作 {job}，它不在你選的子專案底下，所以沒有另開；真的要再開一件，把標題改一下"
+            ));
+        }
         let version = load(&tx, job)?.version;
         return Ok(LaneOpened {
             job,
@@ -123,7 +144,7 @@ pub(in crate::store) fn open_new(
         });
     }
     let new = NewJob {
-        project: act.project.clone(),
+        project: named.to_string(),
         title: title.as_str().to_string(),
         given: risk::cautious(&frozen.table, project.as_ref()),
         snapshot,
@@ -180,6 +201,7 @@ fn same_as_before(
     tx: &Transaction,
     now: Millis,
     act: &LaneNew,
+    project: &str,
     title: &Words,
     purpose: &Words,
 ) -> Result<Option<JobId>, StoreError> {
@@ -190,7 +212,7 @@ fn same_as_before(
         title.as_str(),
         purpose.as_str(),
         act.work_type,
-        act.project
+        project
     ];
     Ok(tx.query_row(sql, key, |r| r.get(0)).optional()?)
 }
@@ -217,7 +239,7 @@ pub(in crate::store) fn wrap(
     act: &LaneWrap,
 ) -> Result<LaneWrapped, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let title = short("子專案的名字", &act.title, TITLE_MAX)?;
+    let title = one_line("子專案的名字", &act.title, TITLE_MAX)?;
     let Some((snapshot, _)) = current(&tx, LEAD)? else {
         return no("子專案的步驟表還沒發布，現在升級不了");
     };
