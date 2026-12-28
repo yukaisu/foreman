@@ -9,6 +9,7 @@
 //!   唯一例外是停在「GitHub 上還沒合併」時放棄：清單是照「已經合併」列的，沒合併就不成立，同一筆記成不用做（`drop_unmerged`）。
 //! - 沒有清單紀錄的（換版過來才會）不自己過：不知道有沒有剩，要人看過再核准。
 //! - 「AI 做得了」的由巡查收進小事清單、湊成一批才開（`chores.rs`），名額 `AUTO_AT_ONCE` 在開批那裡查。
+//!   要改別的專案的檔的進那個專案的清單，歸不過去的交給使用者（`chore_home.rs`）。
 //!   只接 `AUTO_LAYERS` 層：修一件又冒出好幾件時停得下來。
 //! - 「時候沒到」的由 `open_one` 開成小修，開出來先等著（等哪件工作做完，或哪天早上九點），等著的不占名額。
 //!   開工作跟記剩事同一筆寫入，條件含「還沒處理」，砍掉重開也只會開一件。
@@ -102,7 +103,7 @@ pub(super) fn save(
          WHERE job_id = ?3 AND state = 'open'",
         params![REPLACED, now, job],
     )?;
-    // 寫了要改別的專案的檔：不能開在這個專案，交給使用者。填成自己的專案當沒填。
+    // 寫了要改別的專案的檔：能歸過去的進那個專案的清單，不能的交給使用者（`chore_home.rs`）。填成自己的專案當沒填。
     let sql = "SELECT project FROM jobs WHERE id = ?1";
     let project: String = tx.query_row(sql, [job], |r| r.get(0))?;
     let elsewhere = |x: &SaidLeftover| {
@@ -116,18 +117,38 @@ pub(super) fn save(
             _ => None,
         });
     }
-    // 要在判層數之前：在說這一批裡那幾件的不是新冒出來的事。
-    let about: Vec<_> = (list.iter().zip(&doubts))
-        .map(|(x, d)| (x, x.kind != "drop" && elsewhere(x).is_some(), d.is_some()))
+    // 存的當下就判層數，不等輪到它收：那時移出本週的輪不到，`job show` 不會寫是層數到了。
+    let too_deep = layers(tx, job)? >= AUTO_LAYERS;
+    // 別的專案那幾件（與只寫了別的專案清單的號的）各歸不歸得過去；說不收的，原因就是要寫給使用者看的那句。
+    let mut places = Vec::new();
+    for x in list {
+        let to = elsewhere(x).filter(|_| x.kind != "drop");
+        places.push(match to {
+            Some(to) if x.kind == "ai" => {
+                let text = [&x.what, &x.why, &x.advice].map(String::as_str);
+                Some(goes_to(tx, job, &to, x.same_as, text)?.map(|_| to))
+            }
+            Some(to) => Some(Err(chore_home::for_you(&to, "要等時間的排不進清單"))),
+            None if x.kind == "ai" => chore_home::unnamed(tx, &project, x)?.map(Err),
+            None => None,
+        });
+    }
+    let about: Vec<_> = (list.iter().zip(&doubts).zip(&places))
+        .map(|((x, d), place)| {
+            let theirs = match place {
+                None => chores::Theirs::No,
+                Some(Ok(to)) => chores::Theirs::Moves(to.clone()),
+                Some(Err(_)) => chores::Theirs::Yours,
+            };
+            (x, theirs, d.is_some())
+        })
         .collect();
     let said = (gave.chores_done.as_slice(), gave.chores_skipped.as_slice());
     let fates = chores::account(tx, now, job, &about, said)?;
-    // 存的當下就判層數，不等輪到它收：那時移出本週的輪不到，`job show` 不會寫是層數到了。
-    let too_deep = layers(tx, job)? >= AUTO_LAYERS;
     let blocks = blocks_for(tx, job, list)?;
-    for (((n, x), block), (fate, doubt)) in (1i64..)
+    for (((n, x), (block, place)), (fate, doubt)) in (1i64..)
         .zip(list)
-        .zip(blocks)
+        .zip(blocks.into_iter().zip(places))
         .zip(fates.into_iter().zip(doubts))
     {
         let later = x.kind == "later";
@@ -142,9 +163,9 @@ pub(super) fn save(
         let work = later || x.kind == "ai";
         let note = if let Some(chores::Fate::Yours(why)) = fate {
             Some(why.to_string())
-        } else if let Some(to) = elsewhere(x).filter(|_| work) {
-            Some(format!("要改的檔在別的專案（{to}），交給你看"))
-        } else if fate.is_some() {
+        } else if let Some(Err(why)) = place.as_ref().filter(|_| work && fate.is_none()) {
+            Some(why.clone())
+        } else if fate.is_some() || place.is_some() {
             None
         } else if too_deep && work && (later || chores::on_list(tx, &project, x.same_as)?.is_none())
         {
@@ -197,6 +218,29 @@ pub(super) fn save(
         )?;
     }
     Ok(())
+}
+
+/// 工作 `job` 碰到、要改專案 `to` 的檔的一件：能收就回要掛在那邊清單的哪一件（空的是開新的一筆），不能回寫給使用者看的那句。
+/// 那邊清單上本來就有的不是新冒出來的事：不看層數，也不看這次寫了什麼。
+fn goes_to(
+    tx: &Transaction,
+    job: JobId,
+    to: &str,
+    same: Option<i64>,
+    text: [&str; 3],
+) -> Result<Result<Option<i64>, String>, StoreError> {
+    let same = match chores::on_list(tx, to, same)? {
+        Some(chore) => Some(chore),
+        None => chores::moved_before(tx, job, to, same)?,
+    };
+    let text = same.is_none().then_some(text);
+    if let Err(why) = chore_home::home(tx, job, to, text)? {
+        return Ok(Err(chore_home::for_you(to, &why)));
+    }
+    if same.is_none() && layers(tx, job)? >= AUTO_LAYERS {
+        return Ok(Err(deep_note()));
+    }
+    Ok(Ok(same))
 }
 
 /// 合併後的格子分三種：〔跳過〕那顆的字、留下的那件剩事寫什麼都照它（格式說明 `detail.skip`）。
@@ -510,17 +554,34 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
         return Ok(LeftoverDone::NotNow);
     };
     let held = LeftoverDone::Held { from, version };
-    let sql = "SELECT j.project, l.same_as FROM leftovers l JOIN jobs j ON j.id = l.job_id WHERE l.id = ?1";
-    let (project, same): (String, Option<i64>) =
-        tx.query_row(sql, [item], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let yours = |note: String| {
+        let sql = "UPDATE leftovers SET yours = 1, note = ?1 WHERE id = ?2";
+        tx.execute(sql, params![note, item])
+    };
+    let sql = "SELECT j.project, l.same_as, l.other_project, l.what, l.why, l.advice \
+         FROM leftovers l JOIN jobs j ON j.id = l.job_id WHERE l.id = ?1";
+    type Row = (String, Option<i64>, Option<String>, [String; 3]);
+    let (project, same, other, text): Row = tx.query_row(sql, [item], |r| {
+        let text = [r.get(3)?, r.get(4)?, r.get(5)?];
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, text))
+    })?;
+    // 存完到現在，那個專案可能取消登記或改了登記：再查一次。
+    if let Some(to) = other {
+        return match goes_to(tx, from, &to, same, text.each_ref().map(String::as_str))? {
+            Ok(same) => chores::collect(tx, now, item, &to, same),
+            Err(why) => {
+                yours(why)?;
+                Ok(held)
+            }
+        };
+    }
     // 清單上本來就有的不是新冒出來的事：掛上去就好，不看層數。
     let same = match later {
         true => None,
         false => chores::on_list(tx, &project, same)?,
     };
     if same.is_none() && layers(tx, from)? >= AUTO_LAYERS {
-        let sql = "UPDATE leftovers SET yours = 1, note = ?1 WHERE id = ?2";
-        tx.execute(sql, params![deep_note(), item])?;
+        yours(deep_note())?;
         return Ok(held);
     }
     // AI 做得了的不各開一件：收進清單，湊成一批才開。專案沒登記的（例如「不分專案」的報告）不收：
@@ -530,7 +591,7 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
     } else {
         match unregistered(tx, &project)? {
             Some(why) => Err(why),
-            None => return chores::collect(tx, now, item, same),
+            None => return chores::collect(tx, now, item, &project, same),
         }
     };
     let job = match made {

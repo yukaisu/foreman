@@ -402,6 +402,9 @@ pub struct OrderBrief {
     /// 同專案小事清單上還沒清掉的（號, 內容），不含這一批的：同上的格子才有，報同一件時寫它的號。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chores: Option<Vec<(i64, String)>>,
+    /// 要改的檔在別的專案時能歸到哪幾個、那邊清單上有什麼、哪些字不能寫：交剩下的事、又收改檔的格子才有；沒有能歸的是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elsewhere: Option<crate::store::Elsewhere>,
     /// 這件是小事湊成的一批時，裡面的每一件（清單的號, 內容）：交方向確認、交剩下的事的格子才有；不是一批就是空的。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub batch: Vec<(i64, String)>,

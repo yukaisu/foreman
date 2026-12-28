@@ -1575,6 +1575,12 @@ impl<V: Services> Watcher<V> {
             chores: (wraps.then(|| self.reader.chores_to_match(now, job, &r.row.project)))
                 .transpose()
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
+            elsewhere: if wraps && !table.no_changes {
+                (self.reader.chores_elsewhere(now, job, &r.row.project))
+                    .map_err(|e| NoOrder::Later(e.to_string()))?
+            } else {
+                None
+            },
             batch: if wraps || gives.iter().any(|g| g == DIRECTION) {
                 (self.reader.chores_in(job)).map_err(|e| NoOrder::Later(e.to_string()))?
             } else {

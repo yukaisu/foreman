@@ -23,26 +23,6 @@ use store_common::{NOW, drop_job, move_to, send};
 const DAY: i64 = 86_400_000;
 
 impl T {
-    /// 停在收尾的那件退回交接重做、再交一次。`to` 是剛發布的第幾版。
-    fn again(&self, job: JobId, to: i64, list: Vec<SaidLeftover>, done: &[i64], skipped: &[i64]) {
-        self.publish(&merging().replace(
-            "title = \"收尾\"\nask",
-            &format!("title = \"收尾{to}\"\nask"),
-        ));
-        let act = SwitchAct {
-            job,
-            to,
-            how: SwitchHow::MoveBack {
-                to: "handoff".to_string(),
-            },
-            why: words("重寫交接"),
-            seen: self.row(job).version,
-            by: By::Cli,
-        };
-        self.h.switch_table(act).unwrap();
-        self.accounts(job, self.run(job), list, done, skipped);
-    }
-
     fn done(&self, item: i64) {
         let how = SettleHow::Done {
             how: words("好了")
@@ -86,7 +66,10 @@ fn three_make_one_batch_that_waits_for_you() {
     };
     let from = t.left(vec![item("丙", "ai"), other]);
     assert_eq!(t.ticks(3), [3], "給使用者的那件不擋");
-    t.shows(from, &["要改的檔在別的專案（別的），交給你看"]);
+    t.shows(
+        from,
+        &["要改的檔在別的專案（別的），沒有登記叫 別的 的專案，交給你看"],
+    );
     assert_eq!(t.row(3).title, "一次清掉 3 件小事");
     assert_eq!(t.states(), "batch batch batch");
     t.written(3);
@@ -241,24 +224,7 @@ fn not_merged_means_nothing_was_done() {
     t.begin(2);
     t.accounts(2, t.run(2), vec![same("丁", "you", 4)], &[1, 2], &[3]);
     assert_eq!(t.states(), "done done open yours");
-    // 收尾問過 GitHub 才知道沒合：直接把狀態寫成停在那裡。
-    let tidy = "[[step]]\nid = \"cleanup\"\nkind = \"program\"\naction = \"cleanup\"\n";
-    let wrap = "[[step]]\nid = \"wrap-up\"";
-    t.publish(&merging().replacen(wrap, &format!("{tidy}{wrap}"), 1));
-    let how = SwitchHow::MoveBack {
-        to: "cleanup".to_string(),
-    };
-    let act = SwitchAct {
-        job: 2,
-        to: 2,
-        how,
-        why: words("再收一次"),
-        seen: t.row(2).version,
-        by: By::Cli,
-    };
-    t.h.switch_table(act).unwrap();
-    let (run, reason) = (t.run(2), format!("{NOT_MERGED}：PR #1 還開著"));
-    send(&t.h, 2, Event::Broken { run, reason }, Actor::Program).unwrap();
+    t.unmerged(2);
     t.drop_it(2);
     assert_eq!(
         t.states(),
@@ -340,7 +306,13 @@ fn each_answer_lands_where_it_should() {
     t.accounts(2, t.run(2), list, &[1, 2, 3], &[1, 2, 3]);
     assert_eq!(t.states(), "dropped yours yours");
     assert_eq!(t.results(), ["2/1 dropped", "2/2 yours", "2/3 yours"]);
-    t.shows(2, &["要你決定：乙", "要改的檔在別的專案（別的），交給你看"]);
+    t.shows(
+        2,
+        &[
+            "要你決定：乙",
+            "要改的檔在別的專案（別的），沒有登記叫 別的 的專案，交給你看",
+        ],
+    );
     assert!(t.ticks(3).is_empty() && t.list().is_empty());
     // 交給使用者的還沒了結，來源那邊不寫清掉了。
     t.shows(

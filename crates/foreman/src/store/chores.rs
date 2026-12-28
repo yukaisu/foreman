@@ -9,6 +9,7 @@
 //! - 一批自己沒做成的那件，剩事不記 `chore_id`：記了這一批會變成那件的來源，層數（`leftovers.rs` 的 `layers`）多算一層。
 //! - 用指令拿掉的（`REMOVED`）不再動：那一批重做交接、放棄都從頭算，不跳過就會寫回清單。又被報進來掛回那一筆，不變新的一件。
 //! - 重新開啟一批時接回來的，跟開那件工作同一筆從清單上拿走（`taken_up`）：分兩筆的話，巡查會在中間又開一批裝同一件。
+//! - 一件小事開在它要改的檔所在的專案，不一定是來源的（`chore_home.rs`）：湊批、等誰收完、列給 AI 的都看清單那件的專案。
 //! - 沒交代的不算修好：這一批結束時還空著的放回清單（`ended`），〔跳過〕交接不經過 `account`，靠它接住。
 
 use super::leftovers::{
@@ -116,12 +117,27 @@ pub(super) fn on_list(
         .optional()?)
 }
 
+/// 工作 `job` 這一批裡的第 `same` 件先前說過要改專案 `to` 的檔、已經換到那邊的清單：回那邊的號。
+/// 重寫交接會再說一次，不認回來就兩份；那邊做完的也算，做過了。
+pub(super) fn moved_before(
+    tx: &Transaction,
+    job: JobId,
+    to: &str,
+    same: Option<i64>,
+) -> Result<Option<i64>, StoreError> {
+    let sql = "SELECT c.id FROM leftovers l JOIN chores c ON c.id = l.chore_id \
+         WHERE l.job_id = ?1 AND l.same_as = ?2 AND l.other_project = ?3 AND c.project = ?3 ORDER BY l.id DESC LIMIT 1";
+    let found = tx.query_row(sql, params![job, same, to], |r| r.get(0));
+    Ok(found.optional()?)
+}
+
 /// 把一件「AI 做得了」的剩事收進清單，同一筆記成處理好了；是最後一件的話，來源同一筆結束。
-/// `same`：AI 標了同一件、`on_list` 查過的，掛上去；沒有的當新的一筆。
+/// `same`：AI 標了同一件、`on_list` 查過的，掛上去；沒有的在專案 `project`（不一定是來源的）開新的一筆。
 pub(super) fn collect(
     tx: &Transaction,
     now: Millis,
     item: i64,
+    project: &str,
     same: Option<i64>,
 ) -> Result<LeftoverDone, StoreError> {
     let chore = match same {
@@ -129,9 +145,8 @@ pub(super) fn collect(
         None => {
             tx.execute(
                 "INSERT INTO chores (project, what, why, advice, at, since, state) \
-                 SELECT j.project, l.what, l.why, l.advice, ?2, ?2, 'open' \
-                 FROM leftovers l JOIN jobs j ON j.id = l.job_id WHERE l.id = ?1",
-                [item, now],
+                 SELECT ?3, what, why, advice, ?2, ?2, 'open' FROM leftovers WHERE id = ?1",
+                params![item, now, project],
             )?;
             tx.last_insert_rowid()
         }
@@ -214,7 +229,7 @@ pub(in crate::store) fn why_not(
     // 差幾分鐘交接的兩件工作常報同一件事：等它們都收進來，才會在同一批裡只修一次。
     let coming = first(format!(
         "SELECT s.id FROM leftovers l JOIN jobs s ON s.id = l.job_id \
-         WHERE s.project = ?1 AND l.kind = 'ai' AND {} ORDER BY s.id LIMIT 1",
+         WHERE coalesce(l.other_project, s.project) = ?1 AND l.kind = 'ai' AND {} ORDER BY s.id LIMIT 1",
         opening_sql("l", "s")
     ))?;
     if let Some(job) = coming {
@@ -362,8 +377,27 @@ fn story(conn: &Connection, chore: i64) -> Result<String, StoreError> {
         unstopped(&what),
         unstopped(&why),
         unstopped(&advice),
-        sources(conn, chore)?
+        sources_told(conn, chore)?
     ))
+}
+
+/// 寫進一批說明的來源：說明會寫進這個專案的 PR，別的專案的工作不寫是哪件（`small list` 只有本機看得到，照寫）。
+fn sources_told(conn: &Connection, chore: i64) -> Result<String, StoreError> {
+    let from = |same: &str| {
+        let sql = format!(
+            "SELECT DISTINCT j.id FROM leftovers l JOIN jobs j ON j.id = l.job_id JOIN chores c ON c.id = l.chore_id \
+             WHERE c.id = ?1 AND j.project {same} c.project ORDER BY j.id"
+        );
+        ids(conn, &sql, [chore])
+    };
+    let mut all = Vec::new();
+    for job in from("=")? {
+        all.push(named(conn, job)?);
+    }
+    if !from("<>")?.is_empty() {
+        all.push("別的專案的工作".to_string());
+    }
+    Ok(all.join("、"))
 }
 
 /// 哪幾件工作碰到：「工作 17、工作 18」。
@@ -375,6 +409,17 @@ fn sources(conn: &Connection, chore: i64) -> Result<String, StoreError> {
 }
 
 // ---- 一批的交代 ----
+
+/// 一件剩事要改的檔在哪。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Theirs {
+    /// 這個專案。
+    No,
+    /// 在這個別的專案，會收進那邊的清單。
+    Moves(String),
+    /// 在別的專案，歸不過去、交給使用者。
+    Yours,
+}
 
 /// 交的一件剩事，是在說這一批裡的某一件：怎麼存。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,13 +433,13 @@ pub(super) enum Fate {
 }
 
 /// 這一批交回來的，逐件記成做完、沒做成、不用做、交給使用者、這次沒動手；回每件剩事（照 `list` 的順序）怎麼存，
-/// 沒有的照一般剩事存。`theirs`：那件剩事要改的檔在別的專案；`doubted`：說有人在做、程式查不過的。
+/// 沒有的照一般剩事存。每件帶著：要改的檔在別的專案時怎麼辦；說有人在做、程式查不過。
 /// 每次都從頭算：交接會重做，照上一次的加下去會多算一次沒做成。
 pub(super) fn account(
     tx: &Transaction,
     now: Millis,
     job: JobId,
-    list: &[(&SaidLeftover, bool, bool)],
+    list: &[(&SaidLeftover, Theirs, bool)],
     (done, skipped): (&[i64], &[i64]),
 ) -> Result<Vec<Option<Fate>>, StoreError> {
     let every = ids(
@@ -404,7 +449,8 @@ pub(super) fn account(
     )?;
     let sql = format!("SELECT b.chore_id FROM chore_batches b WHERE {OWNED}");
     let mut twice = Vec::new();
-    for id in ids(tx, &sql, [job])? {
+    let owned = ids(tx, &sql, [job])?;
+    for id in owned.iter().copied() {
         if removed(tx, id)? {
             continue;
         }
@@ -414,9 +460,19 @@ pub(super) fn account(
         let drop = about().find(|(x, ..)| x.kind == "drop");
         let how = named(tx, job)?;
         // 好幾件說同一號時，最需要人看的那種算數。
-        if about().any(|(x, theirs, doubted)| x.kind == "you" || *theirs || *doubted) {
+        if about()
+            .any(|(x, theirs, doubted)| x.kind == "you" || *theirs == Theirs::Yours || *doubted)
+        {
             mark(tx, job, id, "yours")?;
             set(tx, now, id, "yours", Some(&format!("{how} 交給使用者了")))?;
+        } else if let Some(to) = about().find_map(|(_, theirs, _)| match theirs {
+            Theirs::Moves(to) => Some(to),
+            _ => None,
+        }) {
+            // 那件剩事照一般的收進那邊的清單，這邊不留第二份。
+            mark(tx, job, id, "dropped")?;
+            let how = format!("要改的檔在 {to}，換到那邊的清單");
+            set(tx, now, id, "dropped", Some(&how))?;
         } else if about().any(|(x, ..)| x.kind != "drop") {
             mark(tx, job, id, "failed")?;
             if times(tx, id, "failed")? >= TWICE {
@@ -449,7 +505,11 @@ pub(super) fn account(
             let id = x.same_as.filter(|id| every.contains(id))?;
             match x.kind.as_str() {
                 "ai" | "later" if gone.contains(&id) => Some(Fate::Gone(id)),
-                "ai" | "later" if *theirs => None,
+                // 已經進了更新的一批：那邊還在處理，再收進別的專案就兩份。
+                "ai" if matches!(theirs, Theirs::Moves(_)) && !owned.contains(&id) => {
+                    Some(Fate::Back(id))
+                }
+                "ai" | "later" if *theirs != Theirs::No => None,
                 "ai" | "later" if twice.contains(&id) => {
                     Some(Fate::Yours("試了兩次沒做成，交給你看"))
                 }

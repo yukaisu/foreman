@@ -12,8 +12,9 @@ use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
     Act, Actor, By, Check, ChoreRow, JobId, NewJob, Opening, Project, Publish, Words,
 };
+use foreman::store::{SwitchAct, SwitchHow};
 use foreman_core::criteria;
-use foreman_core::decide::{Event, Status, Why};
+use foreman_core::decide::{Event, NOT_MERGED, Status, Why};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -253,6 +254,54 @@ impl T {
     pub fn states(&self) -> String {
         self.column("SELECT state FROM chores ORDER BY id")
             .join(" ")
+    }
+
+    /// 停在收尾的那件退回交接重做、再交一次。`to` 是剛發布的第幾版。
+    pub fn again(
+        &self,
+        job: JobId,
+        to: i64,
+        list: Vec<SaidLeftover>,
+        done: &[i64],
+        skipped: &[i64],
+    ) {
+        self.publish(&merging().replace(
+            "title = \"收尾\"\nask",
+            &format!("title = \"收尾{to}\"\nask"),
+        ));
+        let act = SwitchAct {
+            job,
+            to,
+            how: SwitchHow::MoveBack {
+                to: "handoff".to_string(),
+            },
+            why: words("重寫交接"),
+            seen: self.row(job).version,
+            by: By::Cli,
+        };
+        self.h.switch_table(act).unwrap();
+        self.accounts(job, self.run(job), list, done, skipped);
+    }
+
+    /// 停在收尾的那件其實沒合併：收尾問過 GitHub 才知道，直接把狀態寫成停在那裡。
+    pub fn unmerged(&self, job: JobId) {
+        let tidy = "[[step]]\nid = \"cleanup\"\nkind = \"program\"\naction = \"cleanup\"\n";
+        let wrap = "[[step]]\nid = \"wrap-up\"";
+        self.publish(&merging().replacen(wrap, &format!("{tidy}{wrap}"), 1));
+        let how = SwitchHow::MoveBack {
+            to: "cleanup".to_string(),
+        };
+        let act = SwitchAct {
+            job,
+            to: 2,
+            how,
+            why: words("再收一次"),
+            seen: self.row(job).version,
+            by: By::Cli,
+        };
+        self.h.switch_table(act).unwrap();
+        let (run, reason) = (self.run(job), format!("{NOT_MERGED}：PR #1 還開著"));
+        send(&self.h, job, Event::Broken { run, reason }, Actor::Program).unwrap();
     }
 
     pub fn publish(&self, table: &str) {

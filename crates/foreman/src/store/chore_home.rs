@@ -1,0 +1,238 @@
+//! 一件「AI 做得了」、要改別的專案的檔的小事：能不能自動歸到那個專案的清單，不能的話為什麼。
+//! 是 `apply.rs` 的子模組；存的當下（`leftovers.rs` 的 `save`）與收進清單那一刻（`open_one`）都問 `home`，中間登記可能變了。
+//!
+//! 刻意這樣，改之前先讀：
+//! - 有的專案是公開的：`what`、`why`、`advice` 會寫進那邊的 PR，帶到原本專案的事（`Traces`）就不自動歸過去、交給使用者。
+//!   換句話說的、原本專案裡的檔名認不出來，靠題目叫 AI 不要寫，與〔開始〕〔合併〕那兩眼。
+//! - 給 AI 看的「不要寫的字」（`Traces::told`）跟這裡查的是同一份：兩邊各寫一份的話，照著題目寫也會被退。
+//! - 不請 AI 重寫：重交會整份換掉（`worker/message.rs` 的 `fill_from`），同一次交的其他小事可能不見。
+//! - 專案名要一模一樣，不猜大小寫：題目列得出能選的，猜錯會改到別的專案。
+
+use super::leftovers::{SMALL_FIX, one_line};
+use super::*;
+use crate::store::codes::code_of;
+use crate::store::probe;
+use crate::store::said::SaidLeftover;
+
+/// 要別的專案的檔、又不能自動歸過去的，寫給使用者看的那句。
+pub(super) fn for_you(to: &str, why: &str) -> String {
+    format!("要改的檔在別的專案（{to}），{why}，交給你看")
+}
+
+/// 工作 `from` 碰到的一件小事能不能歸到專案 `to`；不能就回原因。`text` 是空的就不查寫了什麼：
+/// 那是清單上本來就有的一件，掛上去時用的是原本那筆的內容。
+pub(super) fn home(
+    tx: &Transaction,
+    from: JobId,
+    to: &str,
+    text: Option<[&str; 3]>,
+) -> Result<Result<(), String>, StoreError> {
+    if let Some(why) = shut(tx, to)? {
+        return Ok(Err(why));
+    }
+    let Some(text) = text else { return Ok(Ok(())) };
+    let found = Traces::of(tx, from)?.leaked(&Spot::of(tx, to)?, &text.join("\n"));
+    Ok(match found {
+        Some(what) => Err(format!("內容寫到了原本專案的事（{what}）")),
+        None => Ok(()),
+    })
+}
+
+/// 這個專案現在為什麼不收小修；收就是空的。小修還沒發布的當收：開成一批時清單上會寫原因。
+fn shut(conn: &Connection, to: &str) -> Result<Option<String>, StoreError> {
+    let Some(check) = probe::read(conn, to)? else {
+        // 沒登記跟寫錯名字分不出來。
+        return Ok(Some(format!("沒有登記叫 {to} 的專案")));
+    };
+    let Some(snapshot) = current_table(conn, SMALL_FIX)? else {
+        return Ok(None);
+    };
+    let table = frozen(conn, &snapshot.fingerprint)?.table;
+    Ok(probe::not_ready(to, &check, &table))
+}
+
+/// 沒寫 `other_project`，`same_as` 卻是某個別的專案清單上的號：回寫給使用者看的那句。
+/// 全部專案共用一套號：當新的一筆會開在錯的專案，直接掛上去的話，打錯號等於默默吞掉。
+pub(super) fn unnamed(
+    tx: &Transaction,
+    project: &str,
+    x: &SaidLeftover,
+) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT project FROM chores WHERE id = ?1 AND project <> ?2";
+    let at: Option<String> = tx
+        .query_row(sql, params![x.same_as, project], |r| r.get(0))
+        .optional()?;
+    let Some(at) = at else { return Ok(None) };
+    let listed = chores::on_list(tx, &at, x.same_as)?.is_some();
+    let n = x.same_as.unwrap_or_default();
+    Ok(listed.then(|| format!("寫了 {at} 清單第 {n} 件的號，沒寫要改的是哪個專案，交給你看")))
+}
+
+/// 一個專案登記的名字、repo 名（遠端網址最後一段）與位置，都是小寫。沒登記的只有名字。
+#[derive(Debug, Default)]
+struct Spot {
+    names: Vec<String>,
+    path: Option<String>,
+}
+
+impl Spot {
+    fn of(conn: &Connection, project: &str) -> Result<Spot, StoreError> {
+        let sql = "SELECT path, remote FROM projects WHERE name = ?1";
+        let found: Option<(String, Option<String>)> = conn
+            .query_row(sql, [project], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let (path, remote) = found.unzip();
+        let repo = remote.flatten().and_then(|url| {
+            let last = url.trim_end_matches('/').rsplit(['/', ':']).next()?;
+            Some(last.trim_end_matches(".git").to_lowercase())
+        });
+        let mut names = vec![project.to_lowercase()];
+        names.extend(repo.filter(|r| !r.is_empty() && *r != names[0]));
+        let path = path.map(|p| p.trim_end_matches('/').to_lowercase());
+        Ok(Spot {
+            names,
+            path: path.filter(|p| !p.is_empty()),
+        })
+    }
+
+    fn deep(&self) -> usize {
+        self.path.as_ref().map_or(0, String::len)
+    }
+
+    /// `text` 是不是從這個專案的位置（或它底下）寫起，比到資料夾邊界：`/a/foo` 不涵蓋 `/a/foo-bar`。
+    fn holds(&self, text: &str) -> bool {
+        let Some(path) = &self.path else { return false };
+        let short = |p: &str| {
+            let (_, rest) = p.strip_prefix("/home/")?.split_once('/')?;
+            Some(format!("~/{rest}"))
+        };
+        [Some(path.clone()), short(path)]
+            .into_iter()
+            .flatten()
+            .any(|p| {
+                (text.strip_prefix(p.as_str())).is_some_and(|rest| !rest.starts_with(in_a_name))
+            })
+    }
+}
+
+/// 名字中間的字：前後接著它們的，是別的名字。
+fn in_a_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+
+/// 認得出是從哪個專案、哪件工作來的字：專案名、repo 名、登記的位置、工作的標題與編號。
+#[derive(Debug)]
+pub(in crate::store) struct Traces {
+    at: Spot,
+    title: String,
+    code: Option<String>,
+}
+
+impl Traces {
+    pub(in crate::store) fn of(conn: &Connection, job: JobId) -> Result<Traces, StoreError> {
+        let sql = "SELECT project, title FROM jobs WHERE id = ?1";
+        let (project, title): (String, String) =
+            conn.query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(Traces {
+            at: Spot::of(conn, &project)?,
+            title: one_line(&title),
+            code: code_of(conn, job)?,
+        })
+    }
+
+    /// 列給 AI 看的，一行一樣。
+    pub(in crate::store) fn told(&self) -> Vec<String> {
+        let mut out = self.at.names.clone();
+        out.extend(self.at.path.clone());
+        out.extend(self.code.clone());
+        out.push(self.title.clone());
+        out
+    }
+
+    /// `text` 要送去專案 `to`，寫到了哪一樣；沒有是空的。英文不分大小寫。
+    fn leaked(&self, to: &Spot, text: &str) -> Option<String> {
+        let text = one_line(text).to_lowercase();
+        if text.contains(&self.title.to_lowercase()) {
+            return Some(format!("標題「{}」", self.title));
+        }
+        // 兩個專案的 repo 名一樣時，那個字說的是要去的那個。
+        let names = self.at.names.iter().filter(|n| !to.names.contains(n));
+        let code = self.code.iter().map(|c| c.to_lowercase());
+        for word in names.cloned().chain(code) {
+            if has_word(&text, &word) {
+                return Some(word);
+            }
+        }
+        if let Some(job) = job_named(&text) {
+            return Some(job);
+        }
+        // 路徑：這台電腦的都不行，除非說的就是要去的那個專案自己的檔。
+        let paths = text.char_indices().filter(|(at, c)| {
+            matches!(c, '/' | '~') && !text[..*at].ends_with(|c| in_a_name(c) || c == '.')
+        });
+        for (at, _) in paths {
+            let here = &text[at..];
+            let theirs = to.holds(here);
+            // 一個專案放在另一個底下時，算比較裡面的那個的。
+            let ours = self.at.holds(here) && !(theirs && to.deep() > self.at.deep());
+            let local = here.starts_with("/home/") || here.starts_with("~/");
+            if ours || (local && !theirs) {
+                let end =
+                    here.find(|c: char| c.is_whitespace() || "，。、；：（）「」`".contains(c));
+                return Some(here[..end.unwrap_or(here.len())].to_string());
+            }
+        }
+        None
+    }
+}
+
+fn has_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| {
+        !text[..at].ends_with(in_a_name) && !text[at + word.len()..].starts_with(in_a_name)
+    })
+}
+
+/// 「工作 C998」「工作17」這種；`text` 已經是小寫。
+fn job_named(text: &str) -> Option<String> {
+    text.match_indices("工作").find_map(|(at, word)| {
+        let rest = text[at + word.len()..].trim_start_matches([' ', '#']);
+        let digits = rest.strip_prefix(|c: char| c.is_ascii_lowercase());
+        let digits = digits.unwrap_or(rest);
+        let n = digits.find(|c: char| !c.is_ascii_digit());
+        let n = n.unwrap_or(digits.len());
+        let len = rest.len() - digits.len() + n;
+        (n > 0).then(|| format!("工作 {}", rest[..len].to_uppercase()))
+    })
+}
+
+/// 給寫交接的 AI 看的：能自動歸過去的每個別的專案與它清單上的（號, 內容），與不能寫進去的字。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Elsewhere {
+    pub projects: Vec<(String, Vec<(i64, String)>)>,
+    pub avoid: Vec<String>,
+}
+
+/// 沒有別的專案能收就是空的。
+pub(in crate::store) fn elsewhere(
+    conn: &Connection,
+    now: Millis,
+    job: JobId,
+    project: &str,
+) -> Result<Option<Elsewhere>, StoreError> {
+    let mut stmt = conn.prepare("SELECT name FROM projects WHERE name <> ?1 ORDER BY name")?;
+    let all = stmt
+        .query_map([project], |r| r.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    let mut projects = Vec::new();
+    for name in all {
+        if shut(conn, &name)?.is_none() {
+            let list = chores::told(conn, now, job, &name, false)?;
+            projects.push((name, list));
+        }
+    }
+    if projects.is_empty() {
+        return Ok(None);
+    }
+    let avoid = Traces::of(conn, job)?.told();
+    Ok(Some(Elsewhere { projects, avoid }))
+}
