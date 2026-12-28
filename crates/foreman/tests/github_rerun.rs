@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use workspace_common::no_machine::{Desk, Scene};
-use workspace_common::unit::{self, CAPPED, ESCAPE_UP};
+use workspace_common::unit::{self, CAPPED, EAT, ESCAPE_UP};
 use workspace_common::{Site, assert_passed, broken, failed, now_ms, pr_of, sh_git, site};
 
 const BRANCH: &str = "foreman/1217-1";
@@ -1096,7 +1096,7 @@ fn eating_all_the_memory_in_the_rerun_is_said_first() {
                     "在 GitHub 上被關掉了",
                 ),
             };
-            r.plan(&[&format!("{CAPPED}\ntail /dev/zero; {then}")]);
+            r.plan(&[&format!("{CAPPED}\n{EAT}; {then}")]);
             let mut order = r.order();
             order.watch = Some(r.watch());
             let home = r.runs().display().to_string();

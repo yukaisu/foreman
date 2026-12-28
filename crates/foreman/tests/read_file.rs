@@ -21,6 +21,13 @@ fn soon<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     rx.recv_timeout(Duration::from_secs(5)).expect("卡住了")
 }
 
+/// 這條執行緒到現在總共讀了幾個位元組（含讀這份紀錄自己）。
+fn bytes_read() -> u64 {
+    let io = std::fs::read_to_string("/proc/thread-self/io").unwrap();
+    let n = io.lines().find_map(|l| l.strip_prefix("rchar: "));
+    n.unwrap().parse().unwrap()
+}
+
 fn pipe(at: &Path) {
     let made = std::process::Command::new("mkfifo").arg(at).status();
     assert!(made.unwrap().success());
@@ -44,14 +51,20 @@ fn only_a_plain_file_within_the_limit_is_read() {
         read_regular(&at("none"), 5).unwrap_err().kind(),
         ErrorKind::NotFound
     );
-    // 只讀到上限就停，不是整份讀進來再量：1 TB 的空洞檔要馬上回。
+    // 只讀到上限就停，不是整份讀進來再量：看這條執行緒真的讀了多少。不開到 1 TB 靠「讀不完」來判：
+    // foreman 跑自己的檢查時單一個檔最多 10 GB（`worker/service.rs` 的 `LIMITS`），開更大的整支測試會被系統停掉。
     let huge = at("huge");
     std::fs::File::create(&huge)
         .unwrap()
-        .set_len(1 << 40)
+        .set_len(3 << 30)
         .unwrap();
-    let got = soon(move || read_regular(&huge, 5));
+    let (got, bytes) = soon(move || {
+        let before = bytes_read();
+        let got = read_regular(&huge, 5);
+        (got, bytes_read() - before)
+    });
     assert_eq!(got.unwrap_err().kind(), ErrorKind::InvalidData);
+    assert!(bytes < 1 << 20, "讀了 {bytes} 位元組");
     for odd in ["link", "folder", "pipe"] {
         let file = at(odd);
         assert!(

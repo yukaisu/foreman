@@ -157,7 +157,21 @@ fn a_started_worker_has_its_limits() {
         .unwrap();
     let share = show("MemoryMax").parse::<f64>().unwrap() / (total * 1024.0);
     assert!((share - 0.15).abs() < 0.005, "記憶體上限是整台的 {share}");
-    let group = Path::new("/sys/fs/cgroup").join(show("ControlGroup").trim_start_matches('/'));
+}
+
+/// 上限不只寫在單位上，系統真的替它分了處理器與記憶體。私用的 systemd 分不了，所以跟上面那支分開。
+#[test]
+fn the_limits_are_really_applied() {
+    let scene = Scene::new("limits-applied", "fake: work 60000");
+    assert_eq!(scene.start(), Started::Started);
+    let out = std::process::Command::new("systemctl")
+        .args(["--user", "show", "--value", "-p", "ControlGroup"])
+        .arg(scene.unit())
+        .output()
+        .unwrap();
+    let group = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(!group.is_empty(), "問不到單位在哪一組");
+    let group = Path::new("/sys/fs/cgroup").join(group.trim_start_matches('/'));
     for file in ["cpu.weight", "memory.max"] {
         assert!(group.join(file).exists(), "{} 沒有 {file}", group.display());
     }

@@ -26,6 +26,11 @@ until [ "$(cat /proc/$left/comm)" = sleep ]; do sleep 0.02; done
 pub const CAPPED: &str = r#"max="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/memory.max"
 for i in $(seq 250); do [ "$(cat "$max")" = max ] || break; sleep 0.02; done"#;
 
+/// 一支程式一口氣吃 300 MB 記憶體，比用到它的每個單位上限都大，照理吃到一半就被停。有自己的盡頭：foreman 跑自己的檢查時，
+/// 單位的上限套不上（`scripts/own-systemd.sh`），一直吃的寫法會吃到整個檢查的上限（約 19 GB），連別的測試一起被停。
+/// 只能有一支程式在要記憶體：寫成 `head … | tail` 時，`tail` 被停了、記憶體還沒還完，`head` 又來要，系統會再停一支，偶爾停到 foreman。
+pub const EAT: &str = "dd if=/dev/zero of=/dev/null bs=300000000 count=1";
+
 /// 起 `foreman program <dir>`，等它結束。`dir` 裡要先寫好派工單。
 /// `before` 是起 foreman 之前在同一個單位裡先做的一段 sh（可空），`$U` 是單位那一層的路徑；做完 `exec` 成 foreman，
 /// 所以還是系統直接起的那一支。寫成檔再起：直接放在 `systemd-run` 的參數裡，它會把 `$$` 換成 `$`。

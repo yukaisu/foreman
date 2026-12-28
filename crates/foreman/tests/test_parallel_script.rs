@@ -5,6 +5,7 @@
 //! 併成一支的 `all` 照原檔名拆開跑：名字互相包含的不會混，少回報一支、中途被砍、跟 `tests/*.rs` 對不上都算紅。
 //! 只砍腳本那個程序時，正在跑的跟著停、後面的不再起。
 //! 照名單少跑或只跑（`--skip`、`--only`）：沒跑的說得出幾個，名單不對就停下；紅的檔名寫出來給大檢查重跑用。
+//! 照名單拿掉幾支測試（`--leave`）、一個檔跑太久就停掉、跑完寫下跑了幾個檔。
 //! 一次一套：同一把鎖被別套拿著就等；外面已經拿著時不等自己；測試起的常駐程式不會把鎖帶走。
 //!
 //! 邊界：把 repo 裡那支腳本複製到這支測試自己的暫存資料夾再跑（整套正在跑時，才不會寫到外面那次的
@@ -62,6 +63,7 @@ fn scratch(test: &str) -> PathBuf {
 fn clean(program: &str) -> Command {
     let mut cmd = Command::new(program);
     cmd.env_remove("FOREMAN_TEST_LOCK")
+        .env_remove("FOREMAN_TEST_FILE_MAX")
         .env("FOREMAN_TEST_JOBS", JOBS.to_string());
     cmd
 }
@@ -1034,4 +1036,168 @@ fn a_red_without_a_file_name_is_marked() {
     let ran = run_fakes("tp-red-missing", &fakes, &[]);
     let red = std::fs::read_to_string(ran.dir.join("target/checks/red-tests.txt")).unwrap();
     assert_eq!(red, "fake/k\n");
+}
+
+/// 兩個檔、`worker_kill` 有兩支的 `all`，帶 `leave` 這份名單（與 `extra`）跑。
+fn run_leaving(test: &str, leave: &str, extra: &[(&str, &str)]) -> Ran {
+    let dir = scratch(test);
+    std::fs::create_dir_all(dir.join("crates/fake/tests/all")).unwrap();
+    for f in ["worker_kill", "run_and_worker_kill", "own"] {
+        std::fs::write(dir.join(format!("crates/fake/tests/{f}.rs")), "").unwrap();
+    }
+    let all = fake_all(
+        "worker_kill::a worker_kill::ab run_and_worker_kill::a",
+        REPORT_ALL,
+    );
+    let list = write_fakes(&dir, &[fake("all", &all), fake("own", "exit 0")]);
+    std::fs::write(dir.join("leave"), leave).unwrap();
+    std::fs::create_dir_all(dir.join("target/checks")).unwrap();
+    std::fs::write(dir.join("target/checks/ran.txt"), "99\n").unwrap();
+    let mut args = vec!["--list".to_string(), list.display().to_string()];
+    args.extend([
+        "--leave".to_string(),
+        dir.join("leave").display().to_string(),
+    ]);
+    for (flag, names) in extra {
+        std::fs::write(dir.join("names"), names).unwrap();
+        args.extend([flag.to_string(), dir.join("names").display().to_string()]);
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_script(&dir, &args)
+}
+
+fn files_ran(ran: &Ran) -> Option<String> {
+    std::fs::read_to_string(ran.dir.join("target/checks/ran.txt")).ok()
+}
+
+/// 名單上的那支不跑，名字像的照跑，支數照拿掉之後的核對；可以跟 `--only`、`--skip` 一起用。
+#[test]
+fn tests_on_the_leave_list_are_not_run() {
+    let leave = "# 原因\n\nfake/worker_kill::a\n";
+    for (test, extra, files) in [
+        ("tp-leave", None, "3\n"),
+        (
+            "tp-leave-only",
+            Some(("--only", "fake/worker_kill\n")),
+            "1\n",
+        ),
+        ("tp-leave-skip", Some(("--skip", "fake/own\n")), "2\n"),
+        // 這次沒要跑那個檔：不算不認得。
+        ("tp-leave-other", Some(("--only", "fake/own\n")), "1\n"),
+    ] {
+        let ran = run_leaving(test, leave, extra.as_slice());
+        assert_eq!(ran.code, Some(0), "{test}：{}", ran.all);
+        assert_eq!(files_ran(&ran).as_deref(), Some(files), "{test}");
+        let got = |f: &str| std::fs::read_to_string(ran.marks().join(f)).ok();
+        if test == "tp-leave-other" {
+            assert_eq!(got("worker_kill"), None);
+            continue;
+        }
+        assert_eq!(
+            got("worker_kill").as_deref(),
+            Some("worker_kill::ab\n"),
+            "{test}"
+        );
+        let other = (test != "tp-leave-only").then_some("run_and_worker_kill::a\n");
+        assert_eq!(got("run_and_worker_kill").as_deref(), other, "{test}");
+    }
+    let ran = run_leaving("tp-leave-none", "# 只有原因\n", &[]);
+    assert_eq!(ran.code, Some(0), "空的等於全跑：{}", ran.all);
+}
+
+/// 不認得的名字、整個檔都被拿掉：停下，不跑，不留著上一次的數字。
+#[test]
+fn a_wrong_leave_list_stops_before_running() {
+    for (leave, says) in [
+        (
+            "fake/worker_kill::gone\n",
+            "不認得的測試：fake/worker_kill::gone",
+        ),
+        ("worker_kill::a\n", "不認得的測試"),
+        // 自己編成一支的檔列不出裡面有哪些測試。
+        ("fake/own::a\n", "不認得的測試"),
+        ("fake/run_and_worker_kill::a\n", "一支測試都不剩"),
+    ] {
+        let ran = run_leaving("tp-leave-wrong", leave, &[]);
+        assert_eq!(ran.code, Some(2), "{leave}：{}", ran.all);
+        assert!(ran.all.contains(says), "{leave}：{}", ran.all);
+        assert_eq!(files_ran(&ran), None, "{leave}");
+        assert_eq!(
+            std::fs::read_dir(ran.marks()).unwrap().count(),
+            0,
+            "{leave}"
+        );
+    }
+}
+
+/// 有檔不過也寫下跑了幾個；停在參數時沒有這份檔。
+#[test]
+fn how_many_files_ran_is_written_even_when_one_fails() {
+    let ran = run_fakes("tp-ran", &[fake("a", "exit 1"), fake("b", "exit 0")], &[]);
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    assert_eq!(files_ran(&ran).as_deref(), Some("2\n"));
+    assert_eq!(run_script(&ran.dir, &["--bogus"]).code, Some(2));
+    assert_eq!(files_ran(&ran), None, "留著上一次的數字");
+}
+
+/// 永遠不結束的那個到時限停掉、算不過，它開的子程式也停（不理 TERM 的也一樣）；別的照跑，鎖放得開。
+#[test]
+fn a_file_that_never_ends_is_stopped_and_fails() {
+    let dir = scratch("tp-late");
+    let forever = "echo $$ > \"$M/$N.top\"; sh -c 'trap \"\" TERM; echo $$ > \"$0\"; while :; do sleep 1; done' \"$M/$N.child\" & wait";
+    // 被停掉時用 0 結束的也不能當成過。
+    let polite = "trap 'exit 0' TERM; while :; do sleep 0.1; done";
+    let list = write_fakes(
+        &dir,
+        &[
+            fake("forever", forever),
+            fake("polite", polite),
+            fake("quick", "touch \"$M/$N\""),
+        ],
+    );
+    let lock = dir.join("lock");
+    let mut cmd = queued(&dir, &lock, &list, PLAIN);
+    cmd.env("FOREMAN_TEST_FILE_MAX", "2");
+    let start = Instant::now();
+    let ran = finish(&dir, cmd);
+    assert!(start.elapsed() < Duration::from_secs(60), "停太久");
+    assert_eq!(ran.code, Some(1), "{}", ran.all);
+    for name in ["forever", "polite"] {
+        let says = format!("超過 2 秒，停掉了：fake/{name}");
+        assert!(ran.all.contains(&says), "{}", ran.all);
+    }
+    assert!(
+        ran.last_line().starts_with("3 個測試檔：1 過、2 不過"),
+        "{}",
+        ran.all
+    );
+    assert!(ran.marks().join("quick").exists());
+    for who in ["forever.top", "forever.child"] {
+        let pid = std::fs::read_to_string(ran.marks().join(who)).unwrap();
+        let alive = Path::new("/proc").join(pid.trim()).exists();
+        assert!(!alive, "{who} 還活著");
+    }
+    let free = Command::new("flock")
+        .arg("-n")
+        .arg(&lock)
+        .arg("true")
+        .status();
+    assert!(free.unwrap().success(), "鎖沒放開");
+}
+
+#[test]
+fn a_bad_time_limit_exits_two() {
+    for bad in ["0", "-1", "5m", "１０", ""] {
+        let dir = scratch("tp-bad-limit");
+        let list = write_fakes(&dir, &[fake("a", "touch \"$M/ran\"")]);
+        let mut cmd = clean("bash");
+        cmd.env("FOREMAN_TEST_FILE_MAX", bad)
+            .arg(dir.join("scripts/test-parallel.sh"))
+            .arg("--list")
+            .arg(list);
+        let ran = finish(&dir, cmd);
+        // 空的等於沒設。
+        let want = if bad.is_empty() { 0 } else { 2 };
+        assert_eq!(ran.code, Some(want), "{bad}：{}", ran.all);
+    }
 }

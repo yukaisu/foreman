@@ -1,0 +1,16 @@
+# foreman 跑自己的檢查時不跑的測試（scripts/checks.sh 沒帶模式那種）。一行一支，回報會逐支列成跳過；合併後的大檢查照樣跑。
+# 只收「檢查那個環境裡一定跑不了」的，每一組寫原因。偶爾才紅的、還沒查出為什麼紅的，都不能放。
+# 只能放編進 all 的測試檔裡的；自己編成一支的（crates/foreman/Cargo.toml 列的那幾個）放了會停下來。
+
+# 要系統替測試開的程式各自限記憶體、分處理器。檢查時用的是私用的 systemd（scripts/own-systemd.sh），它分不了。
+foreman/worker_limits::a_full_first_run_does_not_take_foreman_down_in_the_second
+foreman/worker_limits::small_programs_filling_memory_do_not_take_foreman_down
+foreman/worker_limits::the_share_kept_for_foreman_survives_a_reload
+foreman/worker_limits::eating_all_the_memory_is_the_first_thing_said
+foreman/worker_limits::memory_running_out_outside_is_not_its_own_limit
+foreman/github_rerun::eating_all_the_memory_in_the_rerun_is_said_first
+foreman/checks_leftovers::a_pen_filled_last_time_still_works
+foreman/worker_systemd::the_limits_are_really_applied
+
+# 驗的是「檢查環境裡開不出服務」，私用的 systemd 開得出來。
+foreman/claude_check::escaped_service_fails_item_4
