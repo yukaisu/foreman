@@ -55,6 +55,8 @@ const { answerWaits } = await import('../js/rows.js');
 const { resetAct, resultFor, setDraft, setupAct } = await import('../js/act.js');
 const { dueDelay, HELD_BY, resultText, waitText } = await import('../js/text.js');
 const { jobView, loadJob, setupViews } = await import('../js/views.js');
+const { h } = await import('../js/dom.js');
+const { openOther, otherView } = await import('../js/work-other.js');
 const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, NOT_DRAWN, renderAct, reopenRow, sessionText, waitInput, WAITS, WHAT_MAX } = await import('../js/work-act.js');
 
 const DAY = 86_400_000;
@@ -338,4 +340,26 @@ test('後端寫好整句原因的照原文，別種照舊有前綴', () => {
 test('開啟 session 複製的句子：平常寫怎麼看這件，暫停而且準備好的用交回那段', () => {
   assert.equal(sessionText({ id: 412, place: 'this_week' }), '看 foreman 工作 412：先跑 foreman job show 412');
   assert.equal(sessionText({ id: 412, place: 'paused' }), '看 foreman 工作 412：先跑 foreman job show 412');
+});
+
+// 重畫後照「按鈕編號＋data-item」找回焦點：少了 data-item 或重複，第二件按到一半焦點會跳到第一件，再按就合到別件。
+test('清單與改版報告裡，好幾件都有的同一顆按鈕認得出是哪一件', async () => {
+  const one = (root, want) => {
+    const all = root.querySelectorAll('[data-button]').map((e) => [e.attrs['data-button'], e.attrs['data-item']]);
+    for (const code of want) assert.ok(all.filter(([c]) => c === code).length > 1, `${code} 要有兩顆以上才驗得到`);
+    assert.deepEqual(all.filter(([, item]) => !item), [], '沒寫是哪一件');
+    assert.equal(new Set(all.map(String)).size, all.length, '有兩顆分不出來');
+  };
+  const draw = (key) => h('div', {}, otherView(key, view, 'Asia/Taipei', env).body('sum'));
+  const s = show(structuredClone(fixtures.find(([n]) => n === 'wrap-up')[1]));
+  one(draw('list'), ['B79', 'B10']);
+  s.revisions = [{ id: 9, table: 'demo', title: '小表', from: 1, to: 2 }];
+  const on = s.jobs.find((j) => j.buttons?.B24)?.buttons.B24;
+  const it = (job, more) => ({ job, title: `工作 ${job}`, state: 'needs_you', verdict: 'move_on', old_cell: '甲', new_cell: '乙', ai: '沒變', ...more });
+  const choices = [{ key: 'a', verdict: 'move_on', text: '換' }, { key: 'b', verdict: 'keep_old', text: '不換' }];
+  const items = [it(1), it(2), it(3, { verdict: 'unsure', choices }), it(4, { verdict: 'unsure', choices })].map((x) => ({ ...x, buttons: { B61: on, B67: on } }));
+  globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, revision_panel: { items } }) });
+  openOther('rev:9');
+  await new Promise((ok) => setTimeout(ok, 0));
+  one(draw('rev:9'), ['B61', 'B67']);
 });
