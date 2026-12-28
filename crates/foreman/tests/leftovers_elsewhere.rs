@@ -205,6 +205,8 @@ fn what_mentions_where_it_came_from_is_left_to_you() {
         "改 /home/me/work/shop。",
         "這份工作 3 天就做得完",
         "這份工作 3 個工作天就好",
+        "要做的工作（1）改標題（2）改內文",
+        "這份工作 3 年了",
         "改 /home/me/work/shop/...底下那幾個檔",
         "改 src/home/index.vue 與 web/~x",
         "foremanship、my-foreman 都不是",

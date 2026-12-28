@@ -215,7 +215,7 @@ fn has_word(text: &str, word: &str) -> bool {
 }
 
 /// 接在數字後面，說的是多久。只列分得清楚的：「工作 17 小修」「工作 17 週報」說的是那件工作，拿不準就當編號、交給使用者。
-const LONG: [&str; 8] = [
+const LONG: [&str; 9] = [
     "天",
     "小時",
     "分鐘",
@@ -241,7 +241,9 @@ fn job_named(text: &str) -> Option<String> {
         let long = len == n
             && LONG.iter().any(|unit| after.starts_with(unit))
             && !after.starts_with("天數");
-        (n > 0 && !long).then(|| format!("工作 {}", rest[..len].to_uppercase()))
+        // 「工作（1）改標題（2）改內文」是在列點；括號裡有英文字母開頭的才是編號。
+        let listed = len == n && text[at + word.len()..].starts_with(['（', '(']);
+        (n > 0 && !long && !listed).then(|| format!("工作 {}", rest[..len].to_uppercase()))
     })
 }
 
