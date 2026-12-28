@@ -11,7 +11,8 @@
 //! - 推完、`hand.tick` 之後再做兩件：按過開始、在等開始的工作，照 `foreman_core::start::gate` 送開始或
 //!   「要等的被取消」（`push_starts`）；做超過時限的格子送沒做完（`check_timeouts`）。
 //!   放在 `hand.tick` 後面：同一輪工人剛交回的結果先收，不會先被判逾時。
-//! - 停在收尾的工作，「AI 做得了」與「時候沒到」的剩事一輪開一件成小修（`open_leftovers`；規則在 `store/leftovers.rs`）。
+//! - 停在收尾的工作，「AI 做得了」的剩事收進小事清單、「時候沒到」的開成小修，一輪一件（`open_leftovers`；規則在 `store/leftovers.rs`）；
+//!   清單湊滿一批就開成一件小修，一輪最多一批（`open_batch`；規則在 `store/chores.rs`）。
 //!   「時候沒到」的開出來先等著，到了由上面那個 `push_starts` 送開始。
 //!
 //! 刻意這樣，改之前先讀：
@@ -297,6 +298,8 @@ pub struct Engine<S: Store, H: Hand, O: Outside> {
     no_timeout: BTreeSet<(JobId, u64)>,
     /// 開不成工作的剩事，幾點之後再試。只記在記憶體裡：重開程式馬上再試一次。
     leftover_wait: BTreeMap<i64, Millis>,
+    /// 小事湊成的一批開不成的專案，到什麼時候再試。
+    batch_wait: BTreeMap<String, Millis>,
     /// AI 做事的資料夾（`<資料檔名>-work/`）與工人的執行資料夾（跟巡查派工同一個）：改版工作的題目檔、答案檔
     /// 放前者；後者只用來搬開別的資料檔留下的對話紀錄與底（`claim_work`）。沒設時改版那幾格停下等你。
     work: Option<(PathBuf, PathBuf)>,
@@ -329,6 +332,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             no_start: BTreeSet::new(),
             no_timeout: BTreeSet::new(),
             leftover_wait: BTreeMap::new(),
+            batch_wait: BTreeMap::new(),
             work: None,
             last_tick: None,
             back_at: Millis::MIN,
@@ -480,8 +484,9 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         self.hand.tick(now);
         report.hand_ms = millis(handing.elapsed());
         self.hand.report_into(&mut report);
-        // 停在收尾的：AI 做得了的剩事開成工作，一輪最多一件。
+        // 停在收尾的：AI 做得了的剩事收進小事清單、時候沒到的開成工作，一輪最多一件；清單湊滿就開一批。
         self.open_leftovers(now, &mut report)?;
+        self.open_batch(now, &mut report)?;
         // 統籌工作有還沒看過的事就叫一次 AI。放在收結果後面：剛看完的先記成看過，才不會重叫。
         self.wake_leads(now, &mut report)?;
         // 工人剛交回的先收，再判開始與逾時。
@@ -677,7 +682,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         Ok(())
     }
 
-    /// 挑一件「AI 做得了」或「時候沒到」、現在開得成的剩事開成小修。一輪最多送一次寫入：一次剩很多件時不拖長這一輪，下一輪接著開。
+    /// 挑一件程式現在可以接手的剩事，收進小事清單或開成小修。一輪最多送一次寫入：一次剩很多件時不拖長這一輪，下一輪接著開。
     /// 開不成的那件隔 `LEFTOVER_AGAIN` 再試，先輪後面的。
     fn open_leftovers(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
         let items = match self.reader.leftovers_to_open() {
@@ -700,12 +705,49 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             Ok(LeftoverDone::Held { .. }) => {
                 self.leftover_wait.insert(item, now + LEFTOVER_AGAIN);
             }
-            Ok(LeftoverDone::NotNow) => {}
+            // 其他的不會從這個要求回。
+            Ok(_) => {}
             Err(StoreError::Closed) => return Err(StoreError::Closed),
             Err(e) => {
                 self.leftover_wait.insert(item, now + LEFTOVER_AGAIN);
                 let why = format!("剩下的事 {item} 開不成工作：{e}");
                 report.errors.push(why);
+            }
+        }
+        Ok(())
+    }
+
+    /// 小事清單湊滿一批的，挑一個專案開成一件小修。開不成的專案隔 `LEFTOVER_AGAIN` 再試，先輪別的。
+    fn open_batch(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
+        let ready = match self.reader.chores_ready(now) {
+            Ok(ready) => ready,
+            Err(e) => {
+                report
+                    .errors
+                    .push(format!("看不出小事清單要不要開一批：{e}"));
+                return Ok(());
+            }
+        };
+        self.batch_wait.retain(|_, until| now < *until);
+        let next = (ready.into_iter()).find(|p| !self.batch_wait.contains_key(p));
+        let Some(project) = next else {
+            return Ok(());
+        };
+        let again = now + LEFTOVER_AGAIN;
+        let write = LeftoverWrite::Batch {
+            project: project.clone(),
+        };
+        match self.store.leftover(write) {
+            Ok(LeftoverDone::Batched { job }) => report.opened.push(job),
+            Ok(LeftoverDone::Stuck) => {
+                self.batch_wait.insert(project, again);
+            }
+            Ok(_) => {}
+            Err(StoreError::Closed) => return Err(StoreError::Closed),
+            Err(e) => {
+                let why = format!("專案 {project} 的小事湊不成一批：{e}");
+                report.errors.push(why);
+                self.batch_wait.insert(project, again);
             }
         }
         Ok(())

@@ -55,6 +55,8 @@
 
 #[path = "attach.rs"]
 mod attach;
+#[path = "chores.rs"]
+pub(super) mod chores;
 #[path = "digest.rs"]
 pub(super) mod digest;
 #[path = "grant.rs"]
@@ -1562,6 +1564,10 @@ fn write(
     if unmerged {
         leftovers::drop_unmerged(tx, now, job, actor.by())?;
     }
+    // 小事湊成的一批做完了：沒交代的放回清單。拿掉 tests/leftovers_list.rs「跳過交接」那支會紅。
+    if (c.state.as_ref()).is_some_and(|j| matches!(j.status, Status::Done)) {
+        chores::ended(tx, now, job)?;
+    }
     // 放棄（放棄、併進、關卡退回變取消、上層放棄時子工作跟著取消都走這裡）同一筆排進收尾：巡查下一輪關 PR、推沒推的、
     // 刪兩份資料夾（`worker/watch.rs` 的 `tidy_round`）。排進收尾跟改去處放在一起，拿掉這句 `store_drop` 紅。
     if c.place == Place::Dropped && was.is_some_and(|s| s.0 != Place::Dropped.as_str()) {
@@ -1572,6 +1578,7 @@ fn write(
             params![job, now],
         )?;
         leftovers::give_back(tx, job, c.merged_into)?;
+        chores::given_up(tx, now, job, c.merged_into, unmerged)?;
         // 選了選項、還在等 10 秒：工作放棄了，那個選擇一起取消，不然到時送不出去、頁頂跳一則提醒。
         // 只收選項那種：到時的〔併進〕自己就走這裡變成放棄，收掉的話標不成「送出」。
         tx.execute(
@@ -1809,8 +1816,7 @@ fn write_said(
     }
     // 不過的也存：合併之後才交接，不過的那次列的剩事一樣是真的。
     if at.gives_leftovers() {
-        let list = gave.leftovers.as_deref();
-        leftovers::save(tx, now, (job, run), result == "passed", list)?;
+        leftovers::save(tx, now, (job, run), result == "passed", gave)?;
     }
     if result == "passed" && leftovers::first_ai(&table) == usize::try_from(step).ok() {
         leftovers::save_check(tx, job, entry == 1, gave.start_check.as_ref())?;

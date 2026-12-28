@@ -992,10 +992,51 @@ fn an_order_without_changes_never_talks_about_files_or_merging() {
     assert!(!left.contains("later"), "{left}");
     let old = told("leftovers", serde_json::json!({"title": "t"}));
     has(&old, &["kind 四種：ai（AI 做得了", "later 要寫在等什麼"]);
+    // 要使用者決定的只有五種；拿不準不再全推給他。
+    let five = "you（只有五種：改目標或範圍、花錢、退不掉或對外公開、碰到登入權限核准合併、只有使用者本人做得到）";
+    let rest = "拿不準時，做錯退得掉就填 ai、照你的建議做；退不掉填 you。還沒實際試過的不是一件事，寫進 delivered。";
+    has(&old, &[five, rest, "other_project 寫那個專案"]);
     has(
         &told("pr", serde_json::json!({"title": "t"})),
         &["files 與文字照整格交"],
     );
+}
+
+/// 小事清單：交剩下的事的格子列出同專案還沒做的，認得出同一件；湊成的一批，方向與交接兩格各多一段，別格沒有。
+#[test]
+fn a_batch_and_the_list_reach_the_right_steps() {
+    let brief = |batch: bool| {
+        let mut b = serde_json::json!({"title": "t", "chores": [[4, "提示的錯字（會看錯）"]]});
+        if batch {
+            b["batch"] = serde_json::json!([[7, "舊圖（難看）"]]);
+        }
+        b
+    };
+    let plain = told("leftovers", brief(false));
+    has(
+        &plain,
+        &[
+            "照樣填 ai，same_as 寫那件的號",
+            "還沒做的：\n    - 清單 4：提示的錯字（會看錯）\n",
+        ],
+    );
+    assert!(!plain.contains("chores_done"), "{plain}");
+    let mine = told("leftovers", brief(true));
+    has(
+        &mine,
+        &[
+            "每一件都要交代",
+            "    - 清單 7：舊圖（難看）\n",
+            "做完的寫進 chores_done",
+        ],
+    );
+    let title = "## 這件是一批小事";
+    has(
+        &told("direction", brief(true)),
+        &[title, "合起來要在 150 行內"],
+    );
+    assert!(!told("direction", brief(false)).contains(title));
+    assert!(!told("review", brief(true)).contains(title));
 }
 
 /// 看結果的格子（審程式、交接）：派工單帶了「這次的改動」才印那段，PR 已合併、還開著、還沒開各一種寫法；

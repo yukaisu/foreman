@@ -132,7 +132,9 @@ fn a_list_is_kept_shown_and_holds_the_job() {
     );
     for want in [
         "- 剩下的事：放進 leftovers，一件一筆，沒有就交空陣列 []",
-        "拿不準就填 you",
+        "you（只有五種：改目標或範圍、花錢、退不掉或對外公開、碰到登入權限核准合併、只有使用者本人做得到）",
+        "還沒實際試過的不是一件事，寫進 delivered",
+        "同專案小事清單上還沒做的：\n",
         "- 工作 1：匯出待辦",
     ] {
         assert!(all.contains(want), "題目少了「{want}」：{all}");
@@ -242,7 +244,7 @@ fn a_failed_handoff_still_hands_over_its_list() {
 #[test]
 fn refusals_at_wrap_up_say_how_many_are_left() {
     let mut f = flow("leftovers-refused", |_| {
-        Answer::passed(json!({"leftovers": [item("示意圖", "you"), item("提示", "ai")]}))
+        Answer::passed(json!({"leftovers": [item("示意圖", "you"), item("提示", "you")]}))
     });
     let id = open(&f, WRAP);
     assert!(wraps(&f.until_it_stops(id)));

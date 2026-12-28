@@ -208,6 +208,8 @@ mod leftovers_blocks;
 mod leftovers_flow;
 #[path = "../leftovers_later.rs"]
 mod leftovers_later;
+#[path = "../leftovers_list.rs"]
+mod leftovers_list;
 #[path = "../leftovers_settle.rs"]
 mod leftovers_settle;
 #[path = "../lessons.rs"]

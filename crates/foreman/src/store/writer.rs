@@ -505,7 +505,7 @@ impl Handle {
         self.ask(|reply| Request::Block(w, reply))
     }
 
-    /// 巡查把一件「AI 做得了」的剩事開成小修。開成了發兩件的通知；寫了原因的發原本那件的。
+    /// 巡查接手一件剩事（收進小事清單或開成小修），或把清單湊成一批。動到哪幾件就發哪幾件的通知。
     pub fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
         self.ask(|reply| Request::Leftover(Box::new(w), reply))
     }
@@ -867,8 +867,12 @@ fn serve(
                     LeftoverDone::Opened { from, version, job } => {
                         vec![job_changed(*from, *version), job_changed(*job, 1)]
                     }
-                    LeftoverDone::Held { from, version } => vec![job_changed(*from, *version)],
-                    LeftoverDone::NotNow => Vec::new(),
+                    LeftoverDone::Held { from, version }
+                    | LeftoverDone::Listed { from, version } => {
+                        vec![job_changed(*from, *version)]
+                    }
+                    LeftoverDone::Batched { job } => vec![job_changed(*job, 1)],
+                    LeftoverDone::Stuck | LeftoverDone::NotNow => Vec::new(),
                 });
             }
             Request::Switch(act, reply) => {

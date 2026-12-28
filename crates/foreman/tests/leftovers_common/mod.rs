@@ -7,9 +7,10 @@ use super::store_common::{self, NOW, passed, readable, snapshot_of, temp_dir};
 use foreman::engine::outside::AppendLog;
 use foreman::engine::{Engine, NoHand, Report};
 use foreman::store::read::Reader;
-use foreman::store::said::{Gave, Said, SaidLeftover};
+use foreman::store::said::{Gave, Said, SaidLeftover, StartCheck};
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Act, Actor, By, Check, JobId, NewJob, Opening, Project, Publish, Words};
+use foreman_core::criteria;
 use foreman_core::decide::{Event, Status, Why};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -57,6 +58,21 @@ kind = "gate"
 title = "收尾"
 ask = "wrap_up"
 "#;
+
+/// 小修的縮小版，另外交完成條件、按〔開始〕時鎖住（停著等你時改得了條件）。
+pub fn small_with_criteria() -> String {
+    SMALL
+        .replacen(
+            "[\"direction\"]\n",
+            "[\"direction\"]\ngives_criteria = true\n",
+            1,
+        )
+        .replacen(
+            "reject_to = \"brief\"\n",
+            "reject_to = \"brief\"\nlocks_criteria = true\n",
+            1,
+        )
+}
 
 pub const MINUTE: i64 = 60_000;
 
@@ -155,6 +171,16 @@ pub fn item(what: &str, kind: &str) -> SaidLeftover {
         block: None,
         block_why: None,
         join_block: None,
+        same_as: None,
+        other_project: None,
+    }
+}
+
+/// 「時候沒到」、在等工作 `after` 的一件。
+pub fn due(what: &str, after: JobId) -> SaidLeftover {
+    SaidLeftover {
+        wait_job: Some(after),
+        ..item(what, "later")
     }
 }
 
@@ -180,6 +206,50 @@ impl T {
     /// 同 `wrapped`，每件怎麼填由測試自己寫。
     pub fn left(&self, list: Vec<SaidLeftover>) -> JobId {
         self.left_in("foreman", list)
+    }
+
+    /// 交「時候沒到」的，要等的那件已經做完：巡查一件開成一件小修、馬上開始（「AI 做得了」的是收進小事清單）。
+    /// 先開一件做完的給它們等，所以來源的號是下一號，開出來的從再下一號起。
+    pub fn soon(&self, list: &[&str]) -> JobId {
+        let over = self.wrapped(&[]);
+        assert_eq!(self.status(over), Status::Done);
+        self.left((list.iter()).map(|what| due(what, over)).collect())
+    }
+
+    /// 小事湊成的一批按〔開始〕、走到交接，交 `list` 與做完、這次沒動手的號。
+    pub fn hand_over(
+        &self,
+        job: JobId,
+        list: Vec<SaidLeftover>,
+        chores_done: &[i64],
+        chores_skipped: &[i64],
+    ) {
+        self.written(job);
+        self.start(job);
+        let Status::Running { run, .. } = self.status(job) else {
+            panic!("{:?}", self.status(job));
+        };
+        self.accounts(job, run, list, chores_done, chores_skipped);
+    }
+
+    /// 交接的第 `run` 次執行說過了，交 `list` 與逐件的交代。
+    pub fn accounts(
+        &self,
+        job: JobId,
+        run: u64,
+        list: Vec<SaidLeftover>,
+        chores_done: &[i64],
+        chores_skipped: &[i64],
+    ) {
+        let gave = Gave {
+            leftovers: Some(list),
+            chores_done: chores_done.to_vec(),
+            chores_skipped: chores_skipped.to_vec(),
+            ..Gave::default()
+        };
+        let act = Act::new(job, passed(run, None), Actor::Program);
+        let said = Some(Said::Gave(gave));
+        self.h.apply(Act { said, ..act }).unwrap();
     }
 
     fn left_in(&self, project: &str, list: impl IntoIterator<Item = SaidLeftover>) -> JobId {
@@ -272,6 +342,32 @@ impl T {
         let said = Some(Said::Gave(gave));
         self.h.apply(Act { said, ..act }).unwrap();
         assert!(self.at_start(job), "{:?}", self.status(job));
+    }
+
+    /// 寫要改什麼那格的第 `run` 次執行說過了；`go` 是能不能自己做（`None` 是沒交）。
+    pub fn checked(&self, job: JobId, run: u64, go: Option<bool>) {
+        let gave = Gave {
+            texts: vec![("direction".to_string(), "把提示改對".to_string())],
+            start_check: go.map(|go| StartCheck {
+                go,
+                why: "要使用者選".to_string(),
+                look_on: None,
+            }),
+            ..Gave::default()
+        };
+        let report = criteria::Report {
+            criteria: Some(vec!["提示是對的".to_string()]),
+            judged: None,
+        };
+        let event = Event::Passed {
+            run,
+            facts: BTreeMap::new(),
+            children: None,
+            report,
+        };
+        let said = Some(Said::Gave(gave));
+        let act = Act::new(job, event, Actor::Program);
+        self.h.apply(Act { said, ..act }).unwrap();
     }
 
     /// 替使用者在網頁按〔開始〕：帶著看到的是哪一份。

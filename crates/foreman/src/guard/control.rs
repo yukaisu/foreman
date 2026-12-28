@@ -168,6 +168,7 @@ pub const READS: &[(&str, &str)] = &[
     ("project", " list "),
     ("board", " show "),
     ("stage", " check "),
+    ("small", " list "),
     ("stats", "*"),
 ];
 

@@ -1006,7 +1006,8 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
             first_form.questions.clear();
         }
         let sent_now = form.mockups.clone();
-        form.fill_from(std::mem::take(&mut first_form));
+        let batch = order.brief.as_ref().map_or(&[][..], |b| &b.batch);
+        form.fill_from(std::mem::take(&mut first_form), batch);
         // 改完的畫面兩輪照檔名合：先交桌機、補的時候只交手機也算交齊。上一輪沒收的不帶；同名用新的。
         // 拿掉這段 tests/said_texts.rs 的 `ui_shots_from_both_rounds_count` 會紅。
         if gives_shots && round2 {
