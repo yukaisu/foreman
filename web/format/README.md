@@ -25,7 +25,7 @@
 
 - **時間**：一律是 UTC、從 1970 起算的毫秒數（整數），跟 foreman 資料檔一樣。畫面自己換成當地時間、自己算「等了 3 小時」「40 分鐘沒動」。
 - **句子誰組**：後端只給原始值（時間、數字、種類代號、原文）；給人看的句子由畫面組。例外是 AI 寫的句子（它在問什麼、現在在做什麼、原本想做、做出了），後端整句給，畫面原樣顯示。
-- **欄位一定在**：一件工作的每個欄位都一定出現，沒有值就寫 `null`。例外四種：`buttons` 沒列的按鈕就不畫；面板 `facts.only_you` 的 `pressed` 只有真的時候才給；整包有十一欄可以整欄不給，見「一包首頁資料」的「可以整欄不給的」；另有一欄平常不給，見同一節的「平常整欄不給的」。
+- **欄位一定在**：一件工作的每個欄位都一定出現，沒有值就寫 `null`。例外四種：`buttons` 沒列的按鈕就不畫；面板 `facts.only_you` 的 `pressed` 只有真的時候才給；整包有十四欄可以整欄不給，見「一包首頁資料」的「可以整欄不給的」；另有一欄平常不給，見同一節的「平常整欄不給的」。
 - **代號**：種類代號一律小寫英文加底線（`this_week`、`needs_you`）。畫面遇到不認得的代號不當掉：照通用的寫法畫（例如狀態不認得就放進「在做」組、按鈕原因不認得就寫「現在不能按」加代號）。
 - **純文字**：所有字串都當純文字顯示，不當 HTML。
 
@@ -68,11 +68,12 @@
 | `courses` | 陣列 | 可以上的課，每門一筆，見「可以上的課」；沒有是空陣列 |
 | `standups_past` | 陣列 | 過去每天的早會稿，每份一筆，見「過去的早會稿」；沒有是空陣列 |
 | `wrap_up` | 物件 | 合併後剩下的事與剛做完的工作，見「收尾」：`{blocks: [{id, project, name, why, alone, talk, items: [{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note}]}], dropped: [{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note, buttons}], done: [{job, at, left, blocks}]}`，`talk` 是 `{note, at}`，`from`、`job` 是 `{id, title}`，`buttons` 是 `{B81}`、那格是 `{can, check}`、`check` 是 `{leftover}` |
+| `chores` | 陣列 | 小事清單：AI 做完工作時順便發現、還沒做掉的小事，照專案、號碼排，每件 `{id, project, what, from: [{id, code, title}], job, waits}`。`from` 是哪幾件工作發現的；`job` 是現在在哪一件裡一起做 `{id, code, title}`，還沒開成、放回清單的是 null；`waits` 是在等什麼、整句給人看，`job` 有值時是 null。沒有是空陣列 |
 | `new_job` | 物件或 null | 〔新增工作〕（B92）那張表能選什麼：`{projects: [{name, why}], types}`。`projects` 是登記過的每個專案，`why` 是現在不能開改程式的工作（`feature`、`fix`）的原因、能開是 null；其他類型不受它限制，也可以選「不分專案」。`types` 是開得了的工作類型。一種都開不了時整欄是 null，畫面不放入口 |
 | `when_met` | 物件 | 等到條件的工作怎麼開始：`{on, ignore_pace, held, pace}`。`on` 是〔條件到了自己開始〕（B93）、`ignore_pace` 是〔不管每天額度〕（B94），都是開關現在的樣子；`held` 是條件到了、還被擋著的件數；`pace` 是最後一次讀到的 7 天用量 `{account, used, expected, read_at, why}`，還沒讀過是 null。`used`、`expected` 是百分比、讀不到是 null，`expected` 是照天數平均現在該用到多少；`why` 有值代表這次讀不到（讀到的時間比現在晚 5 分鐘以上也算）、寫原因，前面幾格留著上一次的 |
 | `discuss` | 物件 | 〔帶我討論〕〔討論結果〕複製的那句要寫的兩個位置 `{exe, db}`：`exe` 控制程式在哪、`db` 資料檔的完整路徑，就是平常那個位置時是 null（那句不帶 `--db`） |
 
-**可以整欄不給的**：`week`、`standup`、`notes`、`checks`、`reports`、`digest`、`quizzes`、`courses`、`standups_past`、`wrap_up`、`new_job`、`when_met`、`discuss`。整包沒有那一欄＝那件事後端還沒接上，畫面寫「還沒接上」：左欄那一項不寫數、早會稿那行與頁頂〔記下〕寫「還沒接上」。有那一欄、值是 null 或空陣列＝接上了，真的沒有。還沒接上卻給空值，畫面會寫成「今天的還沒寫好」或 0，使用者會以為真的沒有。`discuss` 沒給時畫面不寫「還沒接上」，〔帶我討論〕〔討論結果〕複製的那句改用 `foreman` 這個名字。這十二欄與下一段那一欄以外的欄位少了都不合格式。
+**可以整欄不給的**：`week`、`standup`、`notes`、`checks`、`reports`、`digest`、`quizzes`、`courses`、`standups_past`、`wrap_up`、`chores`、`new_job`、`when_met`、`discuss`。整包沒有那一欄＝那件事後端還沒接上，畫面寫「還沒接上」：左欄那一項不寫數、早會稿那行與頁頂〔記下〕寫「還沒接上」。有那一欄、值是 null 或空陣列＝接上了，真的沒有。還沒接上卻給空值，畫面會寫成「今天的還沒寫好」或 0，使用者會以為真的沒有。`discuss` 沒給時畫面不寫「還沒接上」，〔帶我討論〕〔討論結果〕複製的那句改用 `foreman` 這個名字。`chores` 沒給時也不寫，畫面不放〔小事清單〕。這十四欄與下一段那一欄以外的欄位少了都不合格式。
 
 **平常整欄不給的**：`stalled_since`。整包沒有那一欄＝控制程式有在走，畫面什麼都不寫（不是還沒接上）。它超過 2 分鐘沒走完一輪才給，值是上一輪走完的時間、停住期間不變；畫面燈變黃、頁頂寫從幾點起沒動，不給〔收起〕。`transport` 是 `down` 時不看它，只寫連不上。
 

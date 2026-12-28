@@ -551,6 +551,11 @@ impl<'a> Snap<'a> {
         self.reader.leftovers_dropped(since)
     }
 
+    /// 小事清單上還沒清掉的，與每件在哪一批、或在等什麼。
+    pub fn chores(&self, now: Millis) -> Result<Vec<super::ChoreRow>, StoreError> {
+        self.reader.chores(now)
+    }
+
     /// `since` 之後交接過了的工作（編號、標題、什麼時候），新的在前。交接說不過的不算。
     pub fn handed_over(&self, since: Millis) -> Result<Vec<(JobId, String, Millis)>, StoreError> {
         let mut stmt = self.reader.conn.prepare(

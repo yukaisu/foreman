@@ -135,7 +135,11 @@ pub(in crate::store) fn why_not(
         return Ok(Some("清單上沒有還沒開的".to_string()));
     };
     if fresh < ENOUGH && now < full {
-        return Ok(Some(format!("等湊滿三件，或放滿三天（{}）", day(full))));
+        return Ok(Some(format!(
+            "還差 {} 件湊滿三件，或放滿三天（{}）就開成一件工作",
+            ENOUGH - fresh,
+            day(full)
+        )));
     }
     let first = |sql: String| -> Result<Option<String>, StoreError> {
         let job = conn.query_row(&sql, [project], |r| r.get(0)).optional()?;
@@ -289,10 +293,15 @@ fn story(conn: &Connection, chore: i64) -> Result<String, StoreError> {
     ))
 }
 
+/// 哪幾件工作碰到。
+fn found_by(conn: &Connection, chore: i64) -> Result<Vec<JobId>, StoreError> {
+    let sql = "SELECT DISTINCT job_id FROM leftovers WHERE chore_id = ?1 ORDER BY job_id";
+    ids(conn, sql, [chore])
+}
+
 /// 哪幾件工作碰到：「工作 17、工作 18」。
 fn sources(conn: &Connection, chore: i64) -> Result<String, StoreError> {
-    let sql = "SELECT DISTINCT job_id FROM leftovers WHERE chore_id = ?1 ORDER BY job_id";
-    let all = ids(conn, sql, [chore])?;
+    let all = found_by(conn, chore)?;
     let all = all.into_iter().map(|job| named(conn, job));
     Ok(all.collect::<Result<Vec<_>, _>>()?.join("、"))
 }
@@ -473,6 +482,8 @@ pub(in crate::store) fn list(conn: &Connection, now: Millis) -> Result<Vec<Chore
         out.push(ChoreRow {
             id,
             from: sources(conn, id)?,
+            sources: found_by(conn, id)?,
+            job: job.filter(|_| batched),
             project,
             what,
             status,

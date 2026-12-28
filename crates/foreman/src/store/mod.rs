@@ -554,6 +554,10 @@ pub struct ChoreRow {
     pub what: String,
     /// 哪幾件工作碰到：「工作 17、工作 18」。
     pub from: String,
+    /// 同 `from`，給網頁點的編號。
+    pub sources: Vec<JobId>,
+    /// 現在在哪一批裡做；放回清單的不算，是空的。
+    pub job: Option<JobId>,
     /// 在哪一批，或在等什麼。
     pub status: String,
 }
