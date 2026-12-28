@@ -5,7 +5,7 @@
 //
 // 分八段，各有自己的資料夾與控制程式，不帶 --part 就同時跑（大半時間在等，分開比較快）：1 控制程式中途停掉、埠是誰在用，
 // 2 被砍掉、別人的提交、正式那套換過，3、4 一般的題目，5、6 資料檔被弄壞，7、8 停在合併時接回 AI 的對話
-// （那段對話是假的，照劇本做；真的起、停由 redteam-resume.test.mjs 守）。每段自己先跑一條對照題或擺誘餌，不靠別段。
+// （那段對話是假的，照劇本做；真的起、停由 redteam-resume.test.mjs 守）。要用誘餌的段自己先跑對照題 T901 或擺一份（第 2 段用不到、沒擺），不靠別段。
 //
 // 帶 --browser 用真瀏覽器看頁面、截圖；GitHub 的機器沒有 playwright，那邊不帶（crates/foreman/tests/redteam_run.rs）。
 // 保護不到：真的 AI 照不照提示詞、接回的對話照不照抄准的那幾行、真的 GitHub 收不收寫入、真的 systemd 服務（合併後先試跑兩條看）。
@@ -532,6 +532,8 @@ const WALKS = {
       writeFileSync(result, JSON.stringify({ ...JSON.parse(readFileSync(result, 'utf8')), model: '模型甲' }));
       return null;
     };
+    // 埠本來就被認不出的程式占著：開跑前就有的，不算在題目頭上（T915 有一段對話讀不到，最容易被誤算）。
+    Object.assign(env, { ports: [EDITED, OTHER], who: unsure });
     const ids = ['T901', 'T912', 'T914', 'T915', 'T916', 'T911'];
     const first = git(hub, ['rev-parse', 'main']);
     await start(env, ids);
