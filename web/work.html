@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工作面板</title>
+<link rel="stylesheet" href="css/work.css">
+<script type="module" src="js/work.js"></script>
+</head>
+<body data-l="1">
+<header class="top">
+  <h1>工作面板</h1>
+  <nav class="scope" id="scope" aria-label="專案切換"></nav>
+  <div class="tools">
+    <label class="search"><svg class="ic" aria-hidden="true"><use href="assets/icons.svg#i-w-search"/></svg><input type="search" id="search" placeholder="搜尋編號或名稱" aria-label="搜尋編號或名稱"><kbd>/</kbd></label>
+  </div>
+</header>
+<div class="bar2"><div class="mock" role="group" aria-label="排法切換">
+  <button type="button" data-go="1" aria-pressed="true"><svg class="ic" aria-hidden="true"><use href="assets/icons.svg#i-w-l1"/></svg>四欄堆疊</button>
+  <button type="button" data-go="2" aria-pressed="false"><svg class="ic" aria-hidden="true"><use href="assets/icons.svg#i-w-l2"/></svg>分組清單與階段軌道</button>
+  <button type="button" data-go="3" aria-pressed="false"><svg class="ic" aria-hidden="true"><use href="assets/icons.svg#i-w-l3"/></svg>階段橫帶</button>
+</div></div>
+<main id="main"></main>
+<footer class="foot" id="foot"><div id="counts"></div><button class="corner" id="corner" type="button" aria-expanded="false" hidden></button></footer>
+<section id="ended" aria-label="已結束" hidden></section>
+<div id="scrim" hidden></div>
+<div id="drawer"></div>
+</body>
+</html>

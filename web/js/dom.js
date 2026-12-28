@@ -21,6 +21,11 @@ export function okLink(v) {
   return typeof v === 'string' && v.startsWith('https://github.com/');
 }
 
+// 同站只收原本的首頁：./ 或 ./?參數，別的路徑、別的網域都不收。
+export function okHere(v) {
+  return typeof v === 'string' && /^\.\/(\?[\w=&%.~+-]*)?$/.test(v);
+}
+
 export function h(tag, attrs = {}, ...children) {
   const svg = SVG_TAGS.has(tag);
   const el = svg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
@@ -29,10 +34,11 @@ export function h(tag, attrs = {}, ...children) {
     if (k === 'on') {
       for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
     } else if (k === 'href') {
-      // <use> 引自家的圖示檔；<a> 只收 GitHub 的網址，一律在新分頁開、不把這頁的網址與視窗交給對方。
-      if (tag === 'a' ? !okLink(v) : tag !== 'use' || !String(v).startsWith('assets/')) throw new Error(`不收這個 href：${v}`);
+      // <use> 引自家的圖示檔；<a> 收同站首頁（原分頁開）與 GitHub 的網址（在新分頁開、不把這頁的網址與視窗交給對方）。
+      const here = tag === 'a' && okHere(v);
+      if (tag === 'a' ? !here && !okLink(v) : tag !== 'use' || !String(v).startsWith('assets/')) throw new Error(`不收這個 href：${v}`);
       el.setAttribute('href', String(v));
-      if (tag === 'a') {
+      if (tag === 'a' && !here) {
         el.setAttribute('target', '_blank');
         el.setAttribute('rel', 'noopener noreferrer');
       }
