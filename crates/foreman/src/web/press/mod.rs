@@ -490,7 +490,7 @@ fn press(
             let done = h.reopen(ReopenAct { job, actor });
             let to = match done.map_err(|e| reply::of_store(&e))? {
                 Reopening::Done(to) => to,
-                Reopening::Refused(why) => return Err(reply::refused("failed", &why)),
+                Reopening::Refused(why) => return Err(reply::refused("told", &why)),
             };
             let (reply, _) = back(&reader, to.job, to.version, now, gate)?;
             let own = if to.job == job { to.version } else { current };

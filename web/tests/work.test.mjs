@@ -200,3 +200,16 @@ test('同站連結只收原本的首頁', () => {
   for (const v of ['./', './?job=412', './?job=412&f=normal']) assert.ok(okHere(v), v);
   for (const v of ['//evil.com', '../', './work.html', './?a=<b>', '/api/home', 'javascript:alert(1)', './\n', null]) assert.ok(!okHere(v), String(v));
 });
+
+test('設了等待的先看等待，不寫成暫停；條件到了還沒開始寫被什麼擋著', () => {
+  const w = (o) => ({ place: 'paused', state: 'waiting', card: { wait: { kind: 'outside', what: 'DevOps', until: null, job: null, held_by: null, ...o } } });
+  const day = now + 48 * HOUR;
+  const rows = [
+    [w({}), '等待外部・DevOps'], [w({ kind: 'notice', what: '主管看過' }), '等你通知・主管看過'], [w({ kind: 'date', until: day }), '等到某日・12/11'], [w({ kind: 'job', job: { id: 12, title: '乙' } }), '等另一件・#12'],
+    [w({ held_by: 'pace' }), '條件到了・等每天額度'], [w({ held_by: 'pace_turn' }), '條件到了・排隊中'], [w({ held_by: 'pace_unknown' }), '條件到了・讀不到用量'], [w({ held_by: 'switch' }), '條件到了・等你按開始'],
+  ];
+  for (const [o, text] of rows) assert.deepEqual(said(st(o)), ['wait', text]);
+  // 停著等你答題時設的等待，去處與狀態都不動：一樣算等待中，不能還留在需要你處理。
+  assert.equal(st({ ...w({}), place: 'this_week', state: 'needs_you', you: you('choose') }).kind, 'wait');
+  assert.equal(detailOf(job({ card: { came_from: { id: 9, title: '丙' } } }), { now, tz }).from.id, 9);
+});

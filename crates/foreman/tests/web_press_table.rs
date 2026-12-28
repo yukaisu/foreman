@@ -434,7 +434,7 @@ fn reopened(db: &Path, all: &Value, what: &str) -> bool {
     } else {
         assert_eq!(
             (&reply["error"], &reply["reason"]),
-            (&json!("refused"), &json!("failed")),
+            (&json!("refused"), &json!("told")),
             "{what}：{reply}"
         );
         assert!(reply["raw"].as_str().unwrap().contains("步驟表"), "{reply}");
