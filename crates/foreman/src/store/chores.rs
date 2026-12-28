@@ -10,8 +10,8 @@
 //! - 沒交代的不算修好：這一批結束時還空著的放回清單（`ended`），〔跳過〕交接不經過 `account`，靠它接住。
 
 use super::leftovers::{
-    AUTO_AT_ONCE, SMALL_FIX, auto_running_sql, insert_fix, list_it, one_line, opening_sql,
-    unstopped,
+    AUTO_AT_ONCE, SMALL_FIX, UNMERGED, auto_running_sql, insert_fix, list_it, one_line,
+    opening_sql, unstopped,
 };
 use super::*;
 use crate::store::codes::{code_of, label};
@@ -75,16 +75,27 @@ fn times(tx: &Transaction, chore: i64, result: &str) -> Result<i64, StoreError> 
 
 // ---- 進清單 ----
 
+/// AI 說是清單第 `same` 件：真的在這個專案的清單上、還沒清掉，回它的號。
+pub(super) fn on_list(
+    tx: &Transaction,
+    project: &str,
+    same: Option<i64>,
+) -> Result<Option<i64>, StoreError> {
+    let sql = "SELECT id FROM chores WHERE id = ?1 AND project = ?2 AND state IN ('open', 'batch')";
+    Ok(tx
+        .query_row(sql, params![same, project], |r| r.get(0))
+        .optional()?)
+}
+
 /// 把一件「AI 做得了」的剩事收進清單，同一筆記成處理好了；是最後一件的話，來源同一筆結束。
-/// AI 標了同一件、那件是同專案而且還沒清掉，就掛上去；標錯的當新的一筆。
+/// `same`：AI 標了同一件、`on_list` 查過的，掛上去；沒有的當新的一筆。
 pub(super) fn collect(
     tx: &Transaction,
     now: Millis,
     item: i64,
+    same: Option<i64>,
 ) -> Result<LeftoverDone, StoreError> {
-    let sql = "SELECT c.id FROM leftovers l JOIN jobs j ON j.id = l.job_id JOIN chores c ON c.id = l.same_as \
-         WHERE l.id = ?1 AND c.project = j.project AND c.state IN ('open', 'batch')";
-    let chore = match tx.query_row(sql, [item], |r| r.get(0)).optional()? {
+    let chore = match same {
         Some(chore) => chore,
         None => {
             tx.execute(
@@ -202,9 +213,10 @@ pub(super) fn open_batch(
     if why_not(tx, now, project)?.is_some() {
         return Ok(LeftoverDone::NotNow);
     }
-    let sql =
-        "SELECT id FROM chores WHERE project = ?1 AND state = 'open' ORDER BY since, id LIMIT ?2";
-    let picked = ids(tx, sql, params![project, AT_MOST])?;
+    // 剛放回清單的也要放滿三天：拿來補滿五件的話，卡住的那件馬上又拖住這一批，使用者再放棄一次就永遠不做了。
+    let sql = "SELECT id FROM chores c WHERE project = ?1 AND state = 'open' AND (since <= ?3 \
+         OR NOT EXISTS (SELECT 1 FROM chore_batches b WHERE b.chore_id = c.id)) ORDER BY since, id LIMIT ?2";
+    let picked = ids(tx, sql, params![project, AT_MOST, now - FULL_AFTER])?;
     let made = match current_table(tx, SMALL_FIX)? {
         None => Err(format!("小修的步驟表（{SMALL_FIX}）還沒發布")),
         Some(snapshot) => {
@@ -366,7 +378,8 @@ pub(super) fn ended(tx: &Transaction, now: Millis, job: JobId) -> Result<(), Sto
 }
 
 /// 這一批放棄了（`into` 是併進哪件），只動還沒交代的。沒按過〔開始〕的：裡面的都不做。開工之後的：多半是其中一件卡住，
-/// 放回清單；同一件第二次就不再做。`unmerged`：其實沒合併，交接說做完的也不算數。
+/// 放回清單；同一件第二次就不再做。`unmerged`：其實沒合併，交接說做完的不算數；交給使用者、他還沒處理的也放回來，
+/// 因為那件剩事同一筆被 `drop_unmerged` 記成不用做，不放回來就兩邊都沒有人管。
 pub(super) fn given_up(
     tx: &Transaction,
     now: Millis,
@@ -376,9 +389,10 @@ pub(super) fn given_up(
 ) -> Result<(), StoreError> {
     let sql = format!(
         "SELECT b.chore_id FROM chore_batches b \
-         WHERE (b.result IS NULL OR (?2 AND b.result = 'done')) AND {OWNED}"
+         WHERE (b.result IS NULL OR (?2 AND (b.result = 'done' OR EXISTS (SELECT 1 FROM leftovers l \
+         WHERE l.job_id = b.job_id AND l.same_as = b.chore_id AND l.how = ?3)))) AND {OWNED}"
     );
-    let all = ids(tx, &sql, params![job, unmerged])?;
+    let all = ids(tx, &sql, params![job, unmerged, UNMERGED])?;
     if all.is_empty() {
         return Ok(());
     }

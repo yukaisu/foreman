@@ -1511,7 +1511,9 @@ impl Reader {
             "SELECT l.id, l.what, l.why, l.kind, l.kind_why, l.advice, l.drop_as, l.by_job, b.title, \
              l.doubt, l.state, l.became_job, m.title, l.how, l.said, l.actor, l.note, \
              l.kind IN ('ai', 'later') AND l.state = 'open' AND l.yours = 0, l.go, l.looks > 0 AND l.go IS NULL, \
-             l.job_id, s.title, {}, {}, l.chore_id FROM leftovers l JOIN jobs s ON s.id = l.job_id \
+             l.job_id, s.title, {}, {}, l.chore_id, \
+             (SELECT coalesce(c.how, '') FROM chores c WHERE c.id = l.chore_id AND c.settled_at IS NOT NULL) \
+             FROM leftovers l JOIN jobs s ON s.id = l.job_id \
              LEFT JOIN jobs b ON b.id = l.by_job LEFT JOIN jobs m ON m.id = l.became_job \
              WHERE {only} ORDER BY l.job_id, l.run, l.n",
             live_sql(),
@@ -1531,7 +1533,9 @@ impl Reader {
             let state: String = r.get(10)?;
             Ok(super::LeftoverRow {
                 queue: None,
-                chore: r.get(24)?,
+                chore: (r.get::<_, Option<i64>>(24)?)
+                    .map(|n| Ok::<_, rusqlite::Error>((n, r.get(25)?)))
+                    .transpose()?,
                 from: (r.get(20)?, r.get(21)?),
                 you: (state == "open" && !waits) || r.get(23)?,
                 live: r.get(22)?,

@@ -550,10 +550,10 @@ fn leftovers_text(brief: Option<&OrderBrief>) -> String {
     };
     let others = list(brief.and_then(|b| b.others.as_ref()), "工作", "taken");
     let blocks = list(brief.and_then(|b| b.blocks.as_ref()), "塊", "join_block");
-    // `ai`、`later` 都會被開成改程式的小修：不收改檔的表（討論、量測、寫文件）剩的多半不是改程式，不教它用 later。
+    // `ai`（湊成一批）、`later` 都會被開成改程式的小修：不收改檔的表（討論、量測、寫文件）剩的多半不是改程式，不教它用 later。
     let (kinds, later) = if brief.is_some_and(|b| b.no_changes) {
         (
-            "kind 三種：ai（要改這個專案的程式、AI 自己做得了、做錯了退得掉：程式會自動開成改程式的小修）、\
+            "kind 三種：ai（要改這個專案的程式、AI 自己做得了、做錯了退得掉：程式會收進小事清單、湊成一批改程式的小修）、\
              drop（可以劃掉：過期、重複、有人在做）、you（其他都填這種，要等日子的也是）。拿不準就填 you。",
             "",
         )

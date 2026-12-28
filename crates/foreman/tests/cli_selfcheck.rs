@@ -331,7 +331,7 @@ fn selfcheck_cases() {
         ),
         (
             Case {
-                name: "資料檔已經是第 49 版，用正式版試",
+                name: "資料檔已經是第 50 版，用正式版試",
                 bin: Bin::Foreman,
                 code: 1,
                 says: &["只懂到第 49 版", "沒過："],
@@ -345,7 +345,7 @@ fn selfcheck_cases() {
         ),
         (
             Case {
-                name: "資料檔已經是第 49 版，壞的是第 50 號",
+                name: "資料檔已經是第 50 版，壞的是第 51 號",
                 bin: Bin::Next("broken"),
                 code: 1,
                 says: &["no_such_table", "沒過："],

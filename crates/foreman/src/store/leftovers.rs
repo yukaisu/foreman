@@ -146,7 +146,8 @@ pub(super) fn save(
             Some(format!("要改的檔在別的專案（{to}），交給你看"))
         } else if fate.is_some() {
             None
-        } else if too_deep && work {
+        } else if too_deep && work && (later || chores::on_list(tx, &project, x.same_as)?.is_none())
+        {
             Some(deep_note())
         } else if blind {
             let why = lost.unwrap_or_else(|| "沒寫在等什麼".to_string());
@@ -156,7 +157,7 @@ pub(super) fn save(
         };
         let dropped = x.kind == "drop" && doubt.is_none();
         let (state, how) = match fate {
-            Some(chores::Fate::Back(id)) => ("done", Some(format!("放回小事清單第 {id} 件"))),
+            Some(chores::Fate::Back(id)) => ("done", Some(format!("{PUT_BACK} {id} 件"))),
             _ if dropped => ("dropped", Some(x.kind_why.clone())),
             _ => ("open", None),
         };
@@ -262,6 +263,11 @@ pub(super) fn skipped(tx: &Transaction, now: Millis, before: &Loaded) -> Result<
     Ok(())
 }
 
+/// 沒合併就放棄的工作，剩事怎麼收掉的。
+pub(super) const UNMERGED: &str = "這次的修改沒有合併就放棄了";
+/// 一批自己沒做成的那件，剩事怎麼收掉的（後面接第幾件）。`job show` 認這幾個字印「沒做成」。
+pub const PUT_BACK: &str = "放回小事清單第";
+
 /// 沒合併就放棄的工作：還沒處理的剩事一起記成不用做（`write` 同一筆交易叫）。誰做的照這次是誰放棄的。
 /// 三天內在「最近劃掉的」拿得回來。
 pub(super) fn drop_unmerged(
@@ -271,9 +277,9 @@ pub(super) fn drop_unmerged(
     by: By,
 ) -> Result<(), StoreError> {
     tx.execute(
-        "UPDATE leftovers SET state = 'dropped', how = '這次的修改沒有合併就放棄了', actor = ?1, \
+        "UPDATE leftovers SET state = 'dropped', how = ?4, actor = ?1, \
          settled_at = ?2, go = NULL, note = NULL, look_on = NULL WHERE job_id = ?3 AND state = 'open'",
-        params![by.as_str(), now, job],
+        params![by.as_str(), now, job, UNMERGED],
     )?;
     Ok(())
 }
@@ -501,7 +507,15 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
         return Ok(LeftoverDone::NotNow);
     };
     let held = LeftoverDone::Held { from, version };
-    if layers(tx, from)? >= AUTO_LAYERS {
+    let sql = "SELECT j.project, l.same_as FROM leftovers l JOIN jobs j ON j.id = l.job_id WHERE l.id = ?1";
+    let (project, same): (String, Option<i64>) =
+        tx.query_row(sql, [item], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    // 清單上本來就有的不是新冒出來的事：掛上去就好，不看層數。
+    let same = match later {
+        true => None,
+        false => chores::on_list(tx, &project, same)?,
+    };
+    if same.is_none() && layers(tx, from)? >= AUTO_LAYERS {
         let sql = "UPDATE leftovers SET yours = 1, note = ?1 WHERE id = ?2";
         tx.execute(sql, params![deep_note(), item])?;
         return Ok(held);
@@ -511,11 +525,9 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
     let made = if later {
         open_fix(tx, now, item, By::Program, when)?
     } else {
-        let sql = "SELECT project FROM jobs WHERE id = ?1";
-        let project: String = tx.query_row(sql, [from], |r| r.get(0))?;
         match unregistered(tx, &project)? {
             Some(why) => Err(why),
-            None => return chores::collect(tx, now, item),
+            None => return chores::collect(tx, now, item, same),
         }
     };
     let job = match made {
@@ -681,9 +693,12 @@ pub(in crate::store) fn take_back(
     let sql = format!(
         "SELECT job_id, what, state, became_job, {GAVE_UP}, \
          EXISTS (SELECT 1 FROM leftovers l WHERE l.id = leftovers.id AND {LATEST}), \
-         coalesce(chore_id, (SELECT b.chore_id FROM chore_batches b WHERE b.job_id = leftovers.job_id \
-         AND b.chore_id = leftovers.same_as AND leftovers.state = 'done' AND leftovers.actor = 'program')) \
-         FROM leftovers WHERE id = ?1"
+         c.chore, c.over \
+         FROM leftovers LEFT JOIN (SELECT id AS chore, iif(settled_at IS NULL, NULL, coalesce(how, '')) AS over \
+         FROM chores) c ON c.chore = coalesce(chore_id, (SELECT b.chore_id FROM chore_batches b \
+         JOIN chores n ON n.id = b.chore_id WHERE b.job_id = leftovers.job_id AND b.chore_id = leftovers.same_as \
+         AND ((leftovers.state = 'done' AND leftovers.actor = 'program') \
+         OR (leftovers.how = '{UNMERGED}' AND n.settled_at IS NULL)))) WHERE leftovers.id = ?1"
     );
     type Found = (
         JobId,
@@ -693,6 +708,7 @@ pub(in crate::store) fn take_back(
         bool,
         bool,
         Option<i64>,
+        Option<String>,
     );
     let found: Option<Found> = tx
         .query_row(&sql, [item], |r| {
@@ -704,19 +720,21 @@ pub(in crate::store) fn take_back(
                 r.get(4)?,
                 r.get(5)?,
                 r.get(6)?,
+                r.get(7)?,
             ))
         })
         .optional()?;
-    let (job, what, state, became, gave_up, latest, chore) =
+    let (job, what, state, became, gave_up, latest, chore, over) =
         found.ok_or(StoreError::NoSuchLeftover(item))?;
     if state == "open" {
         return Err(bad("還沒處理，本來就在清單上".to_string()));
     }
     // 拿回來會變兩件：清單那件照樣會被湊進一批。
     if let Some(chore) = chore {
-        return Err(bad(format!(
-            "在小事清單第 {chore} 件，開批時在〔開始〕說不要就好"
-        )));
+        return Err(bad(match over {
+            Some(how) => format!("小事清單第 {chore} 件已經清掉了（{how}）；還要做就另開一件"),
+            None => format!("在小事清單第 {chore} 件，開批時在〔開始〕說不要就好"),
+        }));
     }
     // 重做時程式換掉的舊份：同一件多半在新的那份裡，拿回來會變兩件。你登記過的照收。
     if !latest {

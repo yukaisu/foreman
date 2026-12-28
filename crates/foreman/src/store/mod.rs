@@ -39,7 +39,7 @@ pub use apply::lead_add::{
 };
 pub use apply::lead_waits::{CHANGE_EACH, CHANGE_FIELDS, CHANGE_KIND};
 /// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
-pub use apply::leftovers::{SMALL_FIX, skip_kind, unstopped};
+pub use apply::leftovers::{PUT_BACK, SMALL_FIX, skip_kind, unstopped};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
     EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, asks_to_look,
@@ -586,8 +586,8 @@ pub struct LeftoverRow {
     pub actor: Option<String>,
     /// 寫給人看的一句：為什麼還沒自動開、拿回來的理由。
     pub note: Option<String>,
-    /// 收進小事清單的第幾件。
-    pub chore: Option<i64>,
+    /// 收進小事清單的第幾件；已經清掉的，後面是怎麼清掉的。
+    pub chore: Option<(i64, Option<String>)>,
     /// 程式會接手、現在卻沒去做的原因：原本那件不在本週。讀的時候現算，不存。
     pub queue: Option<String>,
     /// 變成的那件工作動手前，AI 說不該自己做的原因。

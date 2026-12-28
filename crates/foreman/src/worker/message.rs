@@ -783,8 +783,8 @@ impl FormSaid {
 
     /// 補正過一輪時：這一輪沒交的沿用上一輪的（補正那輪多半只重交改檔清單）。空的清單當沒交。
     /// 文字一種一種看、短句一句一句看、刪掉的測試一個一個看（少記一個，之後 PR 說明就會漏報）；
-    /// 示意圖、剩下的事與題目是一整組，這一輪有交就整組換；剩下的事裡在交代小事清單哪一號、這一輪沒講到那號的留著（要交改完的畫面的格子另外照檔名合，見 `run.rs`）。
-    pub fn fill_from(&mut self, before: FormSaid) {
+    /// 示意圖、剩下的事與題目是一整組，這一輪有交就整組換；剩下的事裡在交代這一批（`batch`）哪一號、這一輪沒講到那號的留著（要交改完的畫面的格子另外照檔名合，見 `run.rs`）。
+    pub fn fill_from(&mut self, before: FormSaid, batch: &[(i64, String)]) {
         /// 上一輪有、這一輪沒再交的排在前面，接這一輪交的；`same` 說哪兩筆是同一個。
         fn add_missing<T>(now: &mut Vec<T>, before: Vec<T>, same: impl Fn(&T, &T) -> bool) {
             let mut all: Vec<T> = before;
@@ -814,7 +814,9 @@ impl FormSaid {
         now.extend(&self.chores_skipped);
         match (&mut self.leftovers, before.leftovers) {
             (Some(list), Some(old)) => {
-                let told = |x: &SaidLeftover| x.same_as.is_none_or(|n| now.contains(&n));
+                let mine = |n: i64| batch.iter().any(|(id, _)| *id == n);
+                let told =
+                    |x: &SaidLeftover| x.same_as.is_none_or(|n| !mine(n) || now.contains(&n));
                 list.extend(old.into_iter().filter(|x| !told(x)));
             }
             (now, old) => *now = now.take().or(old),

@@ -631,9 +631,37 @@ fn a_fix_round_cannot_take_back_look_first() {
             FormSaid::read(Some(&serde_json::json!({"summary": {"look_first": said}}))).0
         };
         let mut form = read(again);
-        form.fill_from(read(first));
+        form.fill_from(read(first), &[]);
         let got = form.summary.look_first;
         assert_eq!(got.as_deref(), want, "{first:?} 之後 {again:?}");
+    }
+}
+
+/// 補正那輪重交剩下的事是整組換：寫了 `same_as` 的，只有在交代這一批的那幾號才留著沒講到的。
+#[test]
+fn a_fix_round_keeps_only_what_the_batch_owes() {
+    let read = |same: &[Option<i64>]| {
+        let one = |n: &Option<i64>| {
+            serde_json::json!({"what": "甲", "why": "錯", "kind": "ai",
+                "kind_why": "改字", "advice": "改", "same_as": n})
+        };
+        let list: Vec<_> = same.iter().map(one).collect();
+        FormSaid::read(Some(&serde_json::json!({"leftovers": list}))).0
+    };
+    let batch = [(5, "舊圖".to_string())];
+    for (batch, again, want) in [
+        (&[][..], vec![Some(6)], vec![Some(6)]),
+        (&[][..], vec![None], vec![None]),
+        (&[][..], vec![], vec![]),
+        (&batch[..], vec![Some(6)], vec![Some(6), Some(5)]),
+        (&batch[..], vec![Some(5)], vec![Some(5)]),
+    ] {
+        let mut form = read(&again);
+        form.fill_from(read(&[Some(5), None]), batch);
+        let got: Vec<_> = (form.leftovers.iter().flatten())
+            .map(|x| x.same_as)
+            .collect();
+        assert_eq!(got, want, "{batch:?} {again:?}");
     }
 }
 

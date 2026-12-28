@@ -97,6 +97,16 @@ impl T {
         self.h.settle(act).unwrap();
     }
 
+    /// 工作 `job` 的第 `n` 件拿不回來，回不收的原因。
+    fn no_take_back(&self, job: JobId, n: usize) -> String {
+        let act = TakeBackAct {
+            item: self.reader().leftovers(job).unwrap()[n].id,
+            why: words("還是要"),
+            by: By::Cli,
+        };
+        self.h.take_back(act).unwrap_err().to_string()
+    }
+
     fn drop_it(&self, job: JobId) {
         let seen = self.row(job).version;
         drop_job(&self.h, job, "不做", Actor::Cli { seen }).unwrap();
@@ -252,6 +262,29 @@ fn dropped_after_it_starts_comes_back_once() {
     assert!(t.tick_after(4 * DAY).opened.is_empty());
 }
 
+/// 清單上另有三件新的時，開工後放棄一批：剛放回來的不會被拿去補滿下一批，放滿三天才再開。
+#[test]
+fn what_just_came_back_does_not_fill_the_next_batch() {
+    let mut t = batch("list-refill");
+    t.begin(2);
+    t.wrapped(&[("丁", "ai"), ("戊", "ai"), ("己", "ai")]);
+    assert!(t.ticks(4).is_empty(), "前一批還沒合併");
+    t.drop_it(2);
+    assert_eq!(t.ticks(5), [4]);
+    assert_eq!(t.states(), "open open open batch batch batch");
+}
+
+/// 一次交四件：還沒收完就不開，四件進同一批。
+#[test]
+fn it_waits_until_everything_is_collected() {
+    let mut t = t("list-four");
+    t.wrapped(&[THREE[0], THREE[1], THREE[2], ("丁", "ai")]);
+    assert!(t.ticks(3).is_empty());
+    assert_eq!(t.list()[0].status, "等工作 1 的小事都收進來");
+    assert_eq!(t.ticks(1), [2]);
+    assert_eq!(t.states(), "batch batch batch batch");
+}
+
 /// 併進別件：裡面的跟著那件走，不放回清單。
 #[test]
 fn merged_into_another_job_leaves_the_list() {
@@ -265,11 +298,13 @@ fn merged_into_another_job_leaves_the_list() {
 /// 交接說做完了、GitHub 上其實沒合併而放棄：說做完的不算數，一起放回清單。
 #[test]
 fn not_merged_means_nothing_was_done() {
-    let t = batch("list-unmerged");
+    let mut t = bare("list-unmerged");
+    t.publish(&merging());
+    t.wrapped(&[THREE[0], THREE[1], THREE[2], ("丁", "ai")]);
+    assert_eq!(t.ticks(5), [2]);
     t.begin(2);
-    let run = t.run(2);
-    t.accounts(2, run, vec![item("要選", "you")], &[1, 2], &[3]);
-    assert_eq!(t.states(), "done done open");
+    t.accounts(2, t.run(2), vec![same("丁", "you", 4)], &[1, 2], &[3]);
+    assert_eq!(t.states(), "done done open yours");
     // 收尾問過 GitHub 才知道沒合：直接把狀態寫成停在那裡。
     let tidy = "[[step]]\nid = \"cleanup\"\nkind = \"program\"\naction = \"cleanup\"\n";
     let wrap = "[[step]]\nid = \"wrap-up\"";
@@ -289,11 +324,20 @@ fn not_merged_means_nothing_was_done() {
     let (run, reason) = (t.run(2), format!("{NOT_MERGED}：PR #1 還開著"));
     send(&t.h, 2, Event::Broken { run, reason }, Actor::Program).unwrap();
     t.drop_it(2);
-    assert_eq!(t.states(), "open open open");
     assert_eq!(
-        t.results(),
-        ["2/1 abandoned", "2/2 abandoned", "2/3 skipped"]
+        t.states(),
+        "open open open open",
+        "交給使用者、還沒處理的也放回"
     );
+    let want = [
+        "2/1 abandoned",
+        "2/2 abandoned",
+        "2/3 skipped",
+        "2/4 abandoned",
+    ];
+    assert_eq!(t.results(), want);
+    // 已經在清單上了，劃掉的那件再拿回來會變兩件。
+    assert!(t.no_take_back(2, 0).contains("在小事清單第 4 件"));
 }
 
 /// 〔跳過〕交接：沒有人交代過，工作結束時全部放回清單，不算試過。
@@ -378,12 +422,20 @@ fn a_second_layer_batch_still_puts_back_what_it_could_not_do() {
     t.accounts(2, t.run(2), list, &[1, 2, 3], &[]);
     assert_eq!(t.ticks(4), [3]);
     t.begin(3);
-    let list = vec![same("甲", "ai", 4), item("又冒出來的", "ai")];
+    // 別件報的一件，這一批也看到：不是新的事，掛上去就好。
+    t.wrapped_in("foreman", &[("早就在清單上的", "ai")]);
+    t.ticks(2);
+    let list = vec![
+        same("甲", "ai", 4),
+        item("又冒出來的", "ai"),
+        same("也看到了", "ai", 7),
+    ];
     t.accounts(3, t.run(3), list, &[5, 6], &[]);
     for _ in 0..3 {
-        assert_eq!(t.states(), "done done done open done done");
-        t.shows(3, &["已經是自動接著做的第 2 層，交給你看"]);
         assert!(t.ticks(3).is_empty());
+        assert_eq!(t.states(), "done done done open done done open");
+        let said = t.shows(3, &["在小事清單第 7 件：也看到了", "AI 做得了：又冒出來的"]);
+        assert_eq!(said.matches("第 2 層，交給你看").count(), 1, "{said}");
     }
 }
 
@@ -480,7 +532,12 @@ fn what_is_on_the_list_cannot_be_taken_back() {
             "{no}"
         );
     }
-    t.shows(2, &["放回小事清單第 1 件"]);
+    t.shows(2, &["沒做成：甲（放回小事清單第 1 件"]);
+    // 清掉了的，說怎麼清掉的，不叫人等它開成一批。
+    t.shows(1, &["小事清單第 2 件，清掉了（工作 2 做完了）：乙"]);
+    let no = t.no_take_back(1, 1);
+    let want = "第 2 件已經清掉了（工作 2 做完了）；還要做就另開一件";
+    assert!(no.contains(want), "{no}");
 }
 
 /// 說明逐件寫號、內容與哪幾件工作碰到；`foreman small list` 照專案印。

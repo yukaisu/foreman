@@ -484,7 +484,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         self.hand.tick(now);
         report.hand_ms = millis(handing.elapsed());
         self.hand.report_into(&mut report);
-        // 停在收尾的：AI 做得了的剩事開成工作，一輪最多一件。
+        // 停在收尾的：AI 做得了的剩事收進小事清單、時候沒到的開成工作，一輪最多一件；清單湊滿就開一批。
         self.open_leftovers(now, &mut report)?;
         self.open_batch(now, &mut report)?;
         // 統籌工作有還沒看過的事就叫一次 AI。放在收結果後面：剛看完的先記成看過，才不會重叫。
