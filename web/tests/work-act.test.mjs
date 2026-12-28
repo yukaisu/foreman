@@ -371,7 +371,7 @@ test('〔開啟 session〕按下去：暫停的帶得到交接那段；帶不到
   const ready = { state: 'ready', branch: 'feat/pause', at: '/r', fetch: 'git fetch /r feat/pause:feat/pause', on_github: false, unsaved: false };
   let clip;
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async (t) => { clip = t; } } } });
-  const go = async () => { clip = null; await press(byK(foot(443), 'session')); await press({ click() {} }); return [clip, foot(443).textContent]; };
+  const go = async () => { clip = null; await press(byK(foot(443), 'session')); await new Promise((ok) => setTimeout(ok, 5)); return [clip, foot(443).textContent]; };
   const panel = (paused_work) => { globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: { paused_work } }) }); };
   const start = async (paused_work) => { show(normal()); panel(paused_work); await loadJob(jobOf(443)); };
 
@@ -394,22 +394,30 @@ test('〔開啟 session〕按下去：暫停的帶得到交接那段；帶不到
   assert.equal(got[0], short);
   assert.match(got[1], /已複製，貼到編輯器的新對話/, '沒開過分支的本來就沒有這段');
 
-  // 正在停下：停好了不會有通知，按的那一下要順手重抓，再按才拿得到。
+  // 剪貼簿寫不進去：交接那段很長，不整段印在按鈕上面。
+  await start(ready);
+  navigator.clipboard.writeText = async () => { throw new Error('不准'); };
+  got = await go();
+  assert.match(got[1], /複製不了：把「抓回來」那行自己選起來複製/);
+  assert.ok(!got[1].includes('接著做這件工作'));
+  navigator.clipboard.writeText = async (t) => { clip = t; };
+
+  // 正在停下：後端這時怎麼抓都還是正在停下；停好了不會有通知，停好後第一次按就要拿得到。
   await start({ state: 'stopping' });
-  panel(ready);
   got = await go();
   assert.equal(got[0], short);
   assert.match(got[1], /已複製怎麼看這件；AI 正在停下，約半分鐘後再按一次/);
+  panel(ready);
   assert.match((await go())[0], /接著做這件工作/);
 
-  // 抓不到：手上有上次的也不拿來用（可能是舊的）；連得上了再按就有。
+  // 抓不到：手上有上次的也不拿來用（可能是舊的）；連得上了第一次按就有。
   const up = globalThis.fetch;
   globalThis.fetch = async () => { throw new Error('斷線'); };
   await loadJob(jobOf(443));
-  globalThis.fetch = up;
   got = await go();
   assert.equal(got[0], short);
   assert.match(got[1], /接手要用的那段拿不到，重新整理再按/);
+  globalThis.fetch = up;
   assert.match((await go())[0], /接著做這件工作/);
 
   // 還在讀。

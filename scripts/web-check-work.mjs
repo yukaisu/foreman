@@ -971,20 +971,18 @@ export function workCheck({ openPage, measure, snap, base, out }) {
       ok((await page.locator('.nw-said').count()) === 0, '看過的那次再打開不該重複寫');
     });
 
-    // 開啟 session：正在停下時寫原因、順手重抓；準備好了再按，複製到的是交接那段。
+    // 開啟 session：正在停下時寫原因；停好後第一次按，複製到的就是交接那段。
     await open('normal', async ({ page, has, see, look }) => {
       const clip = () => page.evaluate(() => navigator.clipboard.readText());
       box.paused = { state: 'stopping' };
       await see(443);
       await page.waitForFunction(() => !document.querySelector('#sheet-body')?.textContent.includes('讀取中'));
-      box.paused = { state: 'ready', branch: 'feat/shelf', at: '/repo', fetch: 'git fetch /repo feat/shelf:feat/shelf', on_github: false, unsaved: false };
-      const again = page.waitForResponse('**/api/panel?*job=443*');
       await page.click('[data-k="session"]');
       ok(await has('.dfoot', '已複製怎麼看這件；AI 正在停下，約半分鐘後再按一次'), '正在停下該寫原因');
       ok((await clip()) === '看 foreman 工作 443：先跑 foreman job show 443', '正在停下時複製短句');
       await look('正在停下');
-      await again;
-      await page.waitForTimeout(200);
+      // 停好了不會有通知：停好後第一次按就要拿得到。
+      box.paused = { state: 'ready', branch: 'feat/shelf', at: '/repo', fetch: 'git fetch /repo feat/shelf:feat/shelf', on_github: false, unsaved: false };
       await page.click('[data-k="session"]');
       ok(await has('.dfoot', '已複製，貼到編輯器的新對話'), '準備好後再按該寫已複製');
       ok(/暫停中[^]*git fetch \/repo feat\/shelf/.test(await clip()), '準備好後複製到的該有分支與抓回來的指令');
