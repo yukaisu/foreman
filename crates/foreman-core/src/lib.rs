@@ -11,6 +11,7 @@
 //! `plan_gate` 算計畫會不會停下來給使用者看；
 //! `said` 是好幾個地方共用的代號清單（AI 交哪幾種文字、哪幾句短句、提醒從哪來……）；
 //! `progress` 算一件工作在進度條上走到哪一段；
+//! `card` 是看板上一張卡的規則（類型、放哪一欄、AI 寫的說明合不合格）；
 //! `place` 是一件工作放在哪（本週、以後……）；
 //! `start` 算按過開始的工作能不能真的開始（要等的、最早時間）；
 //! `snapshot` 把一份表連同它用到的檔凍結成一份帶指紋的內容、讀回來驗；
@@ -18,6 +19,7 @@
 //! `upgrade` 是改版工作：給 AI 的題目檔、AI 交的判斷過不過。
 
 pub mod actions;
+pub mod card;
 pub mod check_report;
 pub mod check_run;
 pub mod criteria;

@@ -164,7 +164,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 16\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 17\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
@@ -1017,13 +1017,52 @@ fn an_open_children_step_may_name_a_prompt_from_format_15() {
     assert!(old[0].detail.contains("把 format 改成 15"), "{old:#?}");
 }
 
+/// 看板要的三個欄位：格式 16 才收，字只有固定那幾個，說明卡只有 AI 格子能寫。
+#[test]
+fn board_fields_are_from_format_16() {
+    let table = |format: u32, head: &str, step: &str| {
+        format!("format = {format}\nname = \"t\"\ntitle = \"x\"\n{head}{A}{step}")
+    };
+    let codes = |text: String| -> Vec<(ProblemCode, String)> {
+        let problems = check(&text).unwrap_err();
+        problems.into_iter().map(|p| (p.code, p.field)).collect()
+    };
+    let (kind, marks) = (
+        "work_type = \"fix\"\n",
+        "column = \"make\"\ncard = \"ask\"\n",
+    );
+    let t = check(&table(16, kind, marks)).unwrap();
+    assert_eq!(t.work_type.as_deref(), Some("fix"));
+    assert_eq!(t.steps[0].column.as_deref(), Some("make"));
+    assert_eq!(t.steps[0].card(), Some("ask"));
+    let bare = check(&table(16, "", "")).unwrap();
+    assert_eq!(
+        (bare.work_type.as_ref(), bare.steps[0].card()),
+        (None, None)
+    );
+
+    let old = check(&table(15, kind, marks)).unwrap_err();
+    assert_eq!(old.len(), 3, "{old:#?}");
+    for p in &old {
+        assert_eq!(p.code, FieldNotAllowed);
+        assert!(p.detail.contains("把 format 改成 16"), "{p:?}");
+    }
+    let words = "column = \"todo\"\ncard = \"yes\"\n";
+    let wrong = codes(table(16, "work_type = \"bug\"\n", words));
+    let want = ["work_type", "column", "card"].map(|f| (BadValue, f.to_string()));
+    assert_eq!(wrong, want);
+    let gate = "\n[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"看\"\ncolumn = \"make\"\ncard = \"ask\"\n";
+    let on_gate = codes(table(16, "", gate));
+    assert_eq!(on_gate, [(FieldNotAllowed, "card".to_string())]);
+}
+
 #[test]
 fn unknown_format_says_which_formats_are_known() {
-    let problems = check(&format!("format = 16\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    let problems = check(&format!("format = 17\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
         problems[0]
             .detail
-            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9、10、11、12、13、14、15"),
+            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9、10、11、12、13、14、15、16"),
         "{problems:#?}"
     );
 }

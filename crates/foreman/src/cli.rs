@@ -24,6 +24,7 @@ pub const USAGE: &str = "用法：
                   [--under <統籌工作的編號>]
                   [--purpose <目標>] [--about <說明>] [--risk-why <風險為什麼這樣標>]
                   [--know <none|some|full>] [--depth <skip|gist|edit|deep>]
+                  [--type <feature|fix|topic|measure|document>]
                   [--issue <GitHub 工作單的號碼或網址> | --no-issue]
                                       開一件工作；開出來停著，還沒決定哪週做；帶 --now 直接放本週並開始。
                                       給表名用登記的現行版，加 --trial 用試用版；表發布過之後，給檔案時內容要跟
@@ -35,6 +36,9 @@ pub const USAGE: &str = "用法：
                                       多深：skip 不用管、gist 抓重點、edit 要能自己改、deep 懂透。都要跟 --now
                                       一起給。標 deep 的改程式工作，合併卡會附一份白話講解；不合併的工作
                                       （討論、量測、寫文件）只記下來，不會有講解
+                                      --type 是哪一種工作：feature 功能開發、fix 修正錯誤、topic 討論與選型、
+                                      measure 量測與實驗、document 文件與視覺產出；沒給用步驟表寫的，表沒寫
+                                      （量測與寫文件共用的 report）就一定要給。開好之後不能改
                                       --issue 是對應的工作單，PR 合併後自動關；標題、目標、說明提到單號卻
                                       不用關時加 --no-issue，兩個都沒給就先不開；標題寫 Fix #12 這種會關單的字，
                                       關的又不是 --issue 那張，也不開。不會開 PR 的工作（討論、量測、寫文件）
