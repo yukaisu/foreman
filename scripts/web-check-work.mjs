@@ -1,5 +1,6 @@
 // 新面板（web/work.html）的真瀏覽器檢查。由 web-check.mjs 的 runFixtures 叫，開頁與量字級、對比的工具由它交進來。
 //   每份假資料 × 寬 845（VSCode 側邊瀏覽器）、1200、1920 × 三種排法：每件剛好一張卡、件數、橫向捲動、切到的字、字級、對比、主控台錯誤；截圖 work-*.png
+//   〔做到好〕：開著、停下來的卡有圖示加字，沒按過的沒有；寬 1920 四欄的底框一樣長
 //   塞長字：60 字標題、很長的英文字、12 個子專案、最長的頁尾，同樣的寬度與排法都量
 //   每件點開：每個分頁與浮框都量一次，後端給的每顆按鈕都要有地方按；截圖 work-in-*.png
 //   按鈕：選一個、暫不處理五種、核准與合併按兩下、要求修改、重新開啟、開關、沒配對，查送出的內容與按完的樣子；截圖 work-act-*.png
@@ -37,7 +38,7 @@ function expected(s) {
 function layoutFaults() {
   const bad = [];
   const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
-  for (const el of document.querySelectorAll('.ttl, .lc-n, .lc-m, .g-n, .need, .why, .age, .tag, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en')) {
+  for (const el of document.querySelectorAll('.ttl, .lc-n, .lc-m, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en')) {
     if (!el.getClientRects().length) continue;
     const r = el.getBoundingClientRect();
     const holder = el.closest('.card, .mini, .lrow, .lchip, .tray, .band, .grp, .drawer, .foot, #ended, .scope') ?? document.body;
@@ -121,6 +122,18 @@ export function workCheck({ openPage, measure, snap, base, out }) {
         const got = await page.$$eval('#main [data-id]', (els) => els.map((e) => [Number(e.dataset.id), e.querySelector('.id')?.textContent]));
         if (got.map((g) => g[0]).sort((x, y) => x - y).join() !== ids) r.bad.push(`${at}：該有 ${want.open.length} 張卡、每件剛好一張，現在 ${got.length} 張`);
         if (got.some(([id, text]) => text !== `#${id}`)) r.bad.push(`${at}：有卡沒寫編號`);
+        // 〔做到好〕的標示：每張卡寫的字與圖示，跟假資料原文對。
+        const marks = await page.$$eval('#main [data-id]', (els) => els.filter((e) => e.textContent.includes('做到好') || e.querySelector('.through, [href$="#i-w-through"]'))
+          .map((e) => `${e.dataset.id} ${e.querySelector('.through')?.textContent} ${e.querySelector('.through use')?.getAttribute('href').split('#')[1]}`));
+        const due = want.open.filter((j) => j.through).map((j) => `${j.id} ${j.through.stopped ? '做到好，停下來了 i-w-pause' : '做到好 i-w-through'}`);
+        if (marks.sort().join() !== due.sort().join()) r.bad.push(`${at}：〔做到好〕的標示該是「${due}」，現在「${marks}」`);
+        if (l === '1' && width === 1920) {
+          const trays = await page.$$eval('.tray', (els) => els.map((e) => { const b = e.getBoundingClientRect(); return { bottom: b.bottom, height: b.height }; }));
+          const ends = trays.map((t) => t.bottom);
+          if (trays.length !== 4 || Math.max(...ends) - Math.min(...ends) >= 1) r.bad.push(`${at}：四欄底框該一樣長，現在底邊在 ${ends.map(Math.round)}`);
+          // 沒有一欄超過一個畫面時，最低高度會讓四欄本來就一樣長，等於沒量到。
+          if (name === 'many' && Math.max(...trays.map((t) => t.height)) <= page.viewportSize().height) r.bad.push(`${at}：沒有一欄超過一個畫面，量不到底框`);
+        }
       },
     });
     const counts = await page.evaluate(() => [document.querySelector('.needbtn .n').textContent, document.querySelector('.seg .n').textContent, document.querySelector('#corner .n').textContent].map(Number));
@@ -142,6 +155,8 @@ export function workCheck({ openPage, measure, snap, base, out }) {
         // 有說明卡名稱的寫名稱、不寫標題，長標題就量不到：這裡都當成還沒有說明卡。
         for (const j of s.jobs) if (j.card) j.card.name = null;
         const [first] = s.jobs;
+        // 〔做到好〕的標示也一起擠：開著、停下來、沒按過輪著來。
+        s.jobs.forEach((j, i) => { j.through = [null, { at: s.at, stopped: null }, { at: s.at, stopped: { why: 'other', raw: null } }][i % 3]; });
         s.jobs.forEach((j, i) => { j.title = i % 2 ? zh : `feat(${'verylongunbrokenword'.repeat(4)}): ${j.title}`; });
         for (let i = 0; i < 12; i++) s.jobs.push({ ...first, id: 9001 + i, kind: 'umbrella', state: 'working', you: null, title: i ? zh : 'x'.repeat(90) });
         s.jobs.forEach((j, i) => { if (j.id < 9000 && i % 3 === 0) j.parent = { id: 9001 + (i % 12), title: '' }; });

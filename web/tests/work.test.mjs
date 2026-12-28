@@ -180,6 +180,16 @@ test('需要處理的排最前、等越久越前；七天以上標最重', () =>
   assert.deepEqual(m.cards.map((c) => c.age && [c.age.text, c.age.level]), [['已等 8 天', 3], ['已等 3 天', 2], ['已等 2 小時', 1], null, null]);
 });
 
+test('做到好：開著、停下來、沒按過，帶到卡片上的各不一樣', () => {
+  const through = (o) => model(job(o)).cards[0].through;
+  assert.equal(through({ through: { at: now, stopped: null } }), 'on');
+  assert.equal(through({ state: 'needs_you', you: you('merge'), through: { at: now, stopped: { why: 'criteria_changed', raw: null } } }), 'stopped');
+  for (const o of [{}, { through: null }]) assert.equal(through(o), null);
+  // 停在要使用者處理的卡、但〔做到好〕本身沒停；收進暫停的：照樣算開著。
+  assert.equal(through({ state: 'needs_you', you: you('choose'), through: { at: now, stopped: null } }), 'on');
+  assert.equal(through({ place: 'paused', state: null, through: { at: now, stopped: null } }), 'on');
+});
+
 test('已結束照結束時間新的在上；本週做完的看最後有變的時間；結論、放棄原因、併進都寫', () => {
   const m = model(
     job({ id: 1, place: 'done', state: null, place_since: now - 9 * HOUR, delivered: '做好了' }),

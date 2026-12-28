@@ -1,7 +1,7 @@
 // 新面板（work.html）的資料：整包首頁資料進、要畫的結構出。純函式，不碰畫面、不讀真的時鐘；時間與時區由呼叫端給。
 // 每件多一包 `card`（類型、在哪一欄、說明各列）時用它；沒有時只寫現有欄位說得出來的，說不出來的不給、畫面就不畫。
 import { isOpenNotice } from './board.js';
-import { blockedLabel, headline, HELD_BY, KIND_LABEL, monthDay, sysLines, TRACKS, waited, waitsText, waitText } from './text.js';
+import { blockedLabel, headline, HELD_BY, KIND_LABEL, monthDay, sysLines, throughSince, TRACKS, waited, waitsText, waitText } from './text.js';
 
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -89,6 +89,9 @@ function trackOf(job) {
   return names?.[job.progress.at] ? { names, at: job.progress.at, columns: names.map((_, i) => (i === job.progress.at ? columnOf(job) : job.progress.track === 'topic' ? 'answer' : BY_WORK[i])) } : null;
 }
 
+// 〔做到好〕：on 開著、stopped 按過但停下來等使用者、null 沒按過。有沒有開跟右側說明用同一個判斷（throughSince）。
+const throughOf = (job, tz) => (throughSince(job, tz) ? (job.through.stopped ? 'stopped' : 'on') : null);
+
 // 等你多久：「已等 3 天」，level 2 是三天以上、3 是七天以上（顏色一級比一級重）。
 function ageOf(since, now) {
   const text = waited(since, now)?.replace('等了', '已等');
@@ -127,7 +130,7 @@ export function modelOf(snapshot, { now, tz }) {
     const track = trackOf(job);
     cards.push({
       id: job.id, code: jobCode(job), kind: st.kind, say: st.say, val: st.val, spin: st.spin === true, off: st.off === true, icon: st.icon ?? null, since, age: since === null ? null : ageOf(since, now),
-      name: nameOf(job), type: str(job.card?.type), step: track ? track.names[track.at] : null, column: columnOf(job),
+      name: nameOf(job), type: str(job.card?.type), step: track ? track.names[track.at] : null, through: throughOf(job, tz), column: columnOf(job),
       lane, laneName: lane === null ? null : lanes.get(lane).name, project: str(job.project) ?? '沒寫專案', title: str(job.title) ?? '',
     });
   }
