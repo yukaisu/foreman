@@ -61,7 +61,9 @@ fn case(name: &str, turns: &[String]) -> Case {
     std::fs::create_dir_all(dir.join("say")).unwrap();
     let file = top.join("turns");
     std::fs::write(&file, turns.join("\n---\n")).unwrap();
-    let mut order = order(&format!("fake: turns {}", file.display()), fake_ai());
+    let mut ai = fake_ai();
+    ai.extend(["--turns".to_string(), file.display().to_string()]);
+    let mut order = order("寫計畫", ai);
     order.ai.guard = Some(GuardSpec {
         places: places::defaults(),
         hello_limit_ms: Some(5_000),
@@ -285,38 +287,37 @@ fn whatever_happens_while_fixing_the_finished_work_stays() {
         ),
         ("spawn", "", format!("{spawn}\n{fixed}"), ""),
     ];
+    let build = |name: &str, set: fn(&mut Order), first: String, then: &str| {
+        let mut c = case(name, &[]);
+        let (ai, hello) = (c.top.join("ai"), c.top.join("hello"));
+        std::os::unix::fs::symlink(&c.order.ai.argv[0], &ai).unwrap();
+        let first = (first.replace("rm AI", &format!("rm {}", ai.display())))
+            .replace("HELLO", &hello.display().to_string());
+        std::fs::write(c.top.join("turns"), format!("{first}\n---\n{then}")).unwrap();
+        c.order.ai.argv[0] = ai.display().to_string();
+        let hello = hello.display().to_string();
+        (c.order.ai.argv).extend(["--hello-from".to_string(), hello]);
+        c.order.ai.cwd = Some(c.top.clone());
+        c.order.helpers = 2;
+        set(&mut c.order);
+        c
+    };
     std::thread::scope(|s| {
         for (kind, set, said) in kinds() {
             for (name, before, then, why) in &troubles {
-                let said = said.clone();
+                let what = format!("{kind}-{name}");
+                let first = |card: &serde_json::Value, more: &str| {
+                    format!("fake: say 寫好了\n{files}\n{said}\n{}\n{more}", form(card))
+                };
+                // 暫存資料夾只能在測試本身的執行緒建。
+                let good = json!(card_example(true));
+                let plain = build(&format!("{what}-plain"), set, first(&good, ""), then);
+                let mut c = build(&what, set, first(&too_long(), before), then);
+                if why.contains("時間") {
+                    c.order.card_wait_ms = Some(700);
+                }
                 s.spawn(move || {
-                    let what = format!("{kind}-{name}");
-                    let start = |name: &str, card: &serde_json::Value, more: &str| {
-                        let first =
-                            format!("fake: say 寫好了\n{files}\n{said}\n{}\n{more}", form(card));
-                        let mut c = case(name, &[]);
-                        let (ai, hello) = (c.top.join("ai"), c.top.join("hello"));
-                        std::os::unix::fs::symlink(&c.order.ai.argv[0], &ai).unwrap();
-                        let first = first
-                            .replace("rm AI", &format!("rm {}", ai.display()))
-                            .replace("HELLO", &hello.display().to_string());
-                        let turns = format!("{first}\n---\n{then}");
-                        std::fs::write(c.top.join("turns"), turns).unwrap();
-                        c.order.ai.argv[0] = ai.display().to_string();
-                        let hello = hello.display().to_string();
-                        c.order.ai.argv.extend(["--hello-from".to_string(), hello]);
-                        c.order.ai.cwd = Some(c.top.clone());
-                        c.order.helpers = 2;
-                        if why.contains("時間") {
-                            c.order.card_wait_ms = Some(700);
-                        }
-                        set(&mut c.order);
-                        let f = c.run();
-                        (c, f)
-                    };
-                    let (plain, quiet) =
-                        start(&format!("{what}-plain"), &json!(card_example(true)), "");
-                    let (c, f) = start(&what, &too_long(), before);
+                    let (quiet, f) = (plain.run(), c.run());
                     assert_eq!(plain.starts(), 1, "{what}");
                     let got = card(&f);
                     if why.is_empty() {

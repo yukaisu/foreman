@@ -44,6 +44,8 @@
 //! 等回答時讀到的插話照樣印「讀到了」（學 Claude Code 加 `--replay-user-messages`）。
 //! `fake: tool`、`fake: ask-unknown` 不能跟 `hear`、`hear-after`、`ignore-term` 一起用（都要讀輸入，一起給算錯）。
 //!
+//! 參數 `--turns <檔>`：跟題目裡寫 `fake: turns <檔>` 一樣，給題目裡放不進 `fake:` 行的那幾輪用（補正、改說明卡的題目是工人寫的）。
+//!
 //! 參數 `raw-ask <通道> <一行>`：不讀輸入、不演，學 AI 不經指令、自己連控制程式的指令通道（`<資料檔>.sock`）：
 //! 送那一行（後面補換行）、讀回一行照印，結束碼 0；連不上、送不出、讀不到結束碼 2。測試拿它驗控制程式那頭認得出是誰連進來
 //! （`tests/inbox_who.rs`）。
@@ -153,6 +155,8 @@ struct Opts {
     hello: Hello,
     /// `--hello-from`：收到註冊時才讀的檔。
     hello_from: Option<PathBuf>,
+    /// `--turns`：每一輪的題目都補一行 `fake: turns <檔>`。
+    turns: Option<String>,
 }
 
 pub fn main(args: &[OsString]) -> u8 {
@@ -187,7 +191,10 @@ pub fn main(args: &[OsString]) -> u8 {
     let (script, prompt_id) = match &opts.term_ignored {
         Some(text) => (parse_script(text), None),
         None => match read_first_line(&mut input, &opts) {
-            Ok((text, id)) => (parse_script(&text), id),
+            Ok((text, id)) => match &opts.turns {
+                Some(file) => (parse_script(&format!("{text}\nfake: turns {file}")), id),
+                None => (parse_script(&text), id),
+            },
             Err(why) => (Err(why), None),
         },
     };
@@ -484,6 +491,10 @@ fn parse_args(args: &[OsString]) -> Result<Opts, String> {
                 opts.session = Some(id);
             }
             Some("account") => opts.account = true,
+            Some("--turns") => {
+                let file = value("--turns")?.into_string();
+                opts.turns = Some(file.map_err(|_| "--turns 的檔名不是 UTF-8".to_string())?);
+            }
             Some("--hello") => opts.hello = hello_of(value("--hello")?.to_str())?,
             Some("--hello-from") => opts.hello_from = Some(PathBuf::from(value("--hello-from")?)),
             _ => return Err(format!("不認得的參數：{}", arg.to_string_lossy())),
