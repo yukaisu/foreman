@@ -907,6 +907,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 gitleaks,
                 backups,
                 digest,
+                cswap: None,
             };
             install(&opts, &name, runtime, &Places::process(), &sys)
         }

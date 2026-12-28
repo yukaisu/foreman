@@ -785,6 +785,7 @@ impl Scratch {
             gitleaks: None,
             backups: None,
             digest: None,
+            cswap: None,
         };
         Scratch { dir, places, opts }
     }

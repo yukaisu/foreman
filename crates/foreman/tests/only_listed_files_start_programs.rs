@@ -20,6 +20,10 @@ const LISTED: &[(&str, &str)] = &[
     ("github/gh.rs", "走 run_limited 不設時限，在背景的格子裡"),
     ("notify/chat.rs", "叫 curl 送通知，走 run_limited"),
     ("outbound/gitleaks.rs", "查金鑰，走 run_limited"),
+    (
+        "pace_watch.rs",
+        "叫 cswap 讀用量，走 run_limited、自己一條執行緒",
+    ),
     ("worker/fake_ai.rs", "假 AI 自己，在工人裡"),
     (
         "worker/run.rs",
