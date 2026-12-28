@@ -69,6 +69,7 @@ const LONG = {
   github_crash: GITHUB,
   github_flow: [...GITHUB, `${SRC}paused_work.rs`, `${SRC}only_you.rs`], // 改到一定要本人按的檔真的停下；暫停、打開卡、拉回本週接著做時 PR 與分支不動，只有它驗
   github_others: GITHUB,
+  github_random: [...GITHUB, `${SRC}engine/program/workspace`, `${SRC}workspace/`, `${SRC}worker/collect`, `${SRC}outbound/`],
   github_actions: GITHUB,
   project_check: [`${SRC}cmd_project.rs`, `${SRC}engine/program/probe.rs`, 'tables/project-check.toml'],
   guard_github: GUARD,

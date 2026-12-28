@@ -140,6 +140,8 @@ mod github_no_checks;
 mod github_no_machine;
 #[path = "../github_others.rs"]
 mod github_others;
+#[path = "../github_random.rs"]
+mod github_random;
 #[path = "../github_refused.rs"]
 mod github_refused;
 #[path = "../github_rerun.rs"]
