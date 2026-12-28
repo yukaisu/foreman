@@ -37,6 +37,8 @@ fn grouped(what: &str, block: &str, why: &str) -> SaidLeftover {
 fn joining(what: &str, to: i64, why: &str) -> SaidLeftover {
     SaidLeftover {
         join_block: Some(to),
+        same_as: None,
+        other_project: None,
         ..grouped(what, "", why)
     }
 }

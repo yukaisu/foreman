@@ -1,0 +1,478 @@
+//! 小事清單：「AI 做得了」的剩事先收進來，同一件只留一筆，湊成一批才開一件小修。
+//!
+//! 刻意這樣，改之前先讀：
+//! - 收進清單就算那件剩事有著落，來源照樣可以結束（`collect`）。名額滿了也收：不收的話來源走不完。
+//! - 能不能開一批只看 `why_not`：巡查、寫入那一刻、`foreman small list` 印的原因都用它。
+//! - 一批一定停在〔開始〕：`leftovers.rs` 的 `opened_alone`、`start_by_itself` 只認剩事開的，不認這裡開的。
+//! - 一件只歸裝過它、編號最大的那一批（`OWNED`）：舊的那批重做交接時，不能動到已經進了新一批的。
+//! - `chore_batches` 一列都不刪：沒做成、放棄各幾次從列數來，存成另一個數字的話交接重做會重複加。
+//! - 一批自己沒做成的那件，剩事不記 `chore_id`：記了這一批會變成那件的來源，層數（`leftovers.rs` 的 `layers`）多算一層。
+//! - 沒交代的不算修好：這一批結束時還空著的放回清單（`ended`），〔跳過〕交接不經過 `account`，靠它接住。
+
+use super::leftovers::{
+    AUTO_AT_ONCE, SMALL_FIX, auto_running_sql, insert_fix, list_it, one_line, opening_sql,
+    unstopped,
+};
+use super::*;
+use crate::store::codes::{code_of, label};
+use crate::store::read::{busy_sql, child_busy};
+use crate::store::said::SaidLeftover;
+use crate::store::{Brief, ChoreRow, LeftoverDone};
+use crate::taipei::day;
+use foreman_core::table::Step;
+
+/// 沒試過的滿幾件就開一批；放滿幾天也開（只有一件也開）。常常一批只有一件就調長天數。
+const ENOUGH: i64 = 3;
+const FULL_AFTER: Millis = 3 * 86_400_000;
+/// 一批最多幾件：小修的完成條件最多五條，一件一條。
+const AT_MOST: i64 = 5;
+/// 沒做成、或開工後放棄，滿幾次就不再試。
+const TWICE: i64 = 2;
+
+/// 這一批（`?1`）還歸它管的那幾件（`b` 是 `chore_batches`）。
+const OWNED: &str = "b.job_id = ?1 AND b.job_id = (SELECT max(job_id) FROM chore_batches n WHERE n.chore_id = b.chore_id)";
+
+fn named(conn: &Connection, job: JobId) -> Result<String, StoreError> {
+    Ok(format!(
+        "工作 {}",
+        label(job, code_of(conn, job)?.as_deref())
+    ))
+}
+
+fn ids(conn: &Connection, sql: &str, by: impl rusqlite::Params) -> Result<Vec<i64>, StoreError> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(by, |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// 換一件的狀態。放回清單（`open`）從現在重算三天：不然滿三天的馬上又開出一樣的一批。
+fn set(
+    tx: &Transaction,
+    now: Millis,
+    chore: i64,
+    state: &str,
+    how: Option<&str>,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE chores SET state = ?1, how = ?2, note = NULL, since = iif(?1 = 'open', ?3, since), \
+         settled_at = iif(?1 IN ('open', 'batch'), NULL, ?3) WHERE id = ?4",
+        params![state, how, now, chore],
+    )?;
+    Ok(())
+}
+
+fn mark(tx: &Transaction, job: JobId, chore: i64, result: &str) -> Result<(), StoreError> {
+    let sql = "UPDATE chore_batches SET result = ?1 WHERE job_id = ?2 AND chore_id = ?3";
+    tx.execute(sql, params![result, job, chore])?;
+    Ok(())
+}
+
+/// 這件有幾批是這個結果。
+fn times(tx: &Transaction, chore: i64, result: &str) -> Result<i64, StoreError> {
+    let sql = "SELECT count(*) FROM chore_batches WHERE chore_id = ?1 AND result = ?2";
+    Ok(tx.query_row(sql, params![chore, result], |r| r.get(0))?)
+}
+
+// ---- 進清單 ----
+
+/// 把一件「AI 做得了」的剩事收進清單，同一筆記成處理好了；是最後一件的話，來源同一筆結束。
+/// AI 標了同一件、那件是同專案而且還沒清掉，就掛上去；標錯的當新的一筆。
+pub(super) fn collect(
+    tx: &Transaction,
+    now: Millis,
+    item: i64,
+) -> Result<LeftoverDone, StoreError> {
+    let sql = "SELECT c.id FROM leftovers l JOIN jobs j ON j.id = l.job_id JOIN chores c ON c.id = l.same_as \
+         WHERE l.id = ?1 AND c.project = j.project AND c.state IN ('open', 'batch')";
+    let chore = match tx.query_row(sql, [item], |r| r.get(0)).optional()? {
+        Some(chore) => chore,
+        None => {
+            tx.execute(
+                "INSERT INTO chores (project, what, why, advice, at, since, state) \
+                 SELECT j.project, l.what, l.why, l.advice, ?2, ?2, 'open' \
+                 FROM leftovers l JOIN jobs j ON j.id = l.job_id WHERE l.id = ?1",
+                [item, now],
+            )?;
+            tx.last_insert_rowid()
+        }
+    };
+    let (from, version) = list_it(tx, now, item, chore)?;
+    Ok(LeftoverDone::Listed { from, version })
+}
+
+// ---- 開一批 ----
+
+/// 這個專案現在為什麼不開一批；可以開回 `None`。
+pub(in crate::store) fn why_not(
+    conn: &Connection,
+    now: Millis,
+    project: &str,
+) -> Result<Option<String>, StoreError> {
+    // 裝進過哪一批的（放回來的）不算進三件：不然下一輪馬上又開出一樣的一批。
+    let sql = "SELECT count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM chore_batches b WHERE b.chore_id = c.id)), \
+         min(c.since) FROM chores c WHERE c.project = ?1 AND c.state = 'open'";
+    let (fresh, since): (i64, Option<Millis>) =
+        conn.query_row(sql, [project], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let Some(full) = since.map(|at| at + FULL_AFTER) else {
+        return Ok(Some("清單上沒有還沒開的".to_string()));
+    };
+    if fresh < ENOUGH && now < full {
+        return Ok(Some(format!("等湊滿三件，或放滿三天（{}）", day(full))));
+    }
+    let first = |sql: String| -> Result<Option<String>, StoreError> {
+        let job = conn.query_row(&sql, [project], |r| r.get(0)).optional()?;
+        job.map(|job| named(conn, job)).transpose()
+    };
+    // 停在收尾的那批算合併了：它可能在等使用者，算進來清單就整個停住。
+    let batch = first(format!(
+        "SELECT j.id FROM jobs j WHERE j.project = ?1 AND {} \
+         AND EXISTS (SELECT 1 FROM chore_batches b WHERE b.job_id = j.id) ORDER BY j.id LIMIT 1",
+        child_busy("j")
+    ))?;
+    if let Some(job) = batch {
+        return Ok(Some(format!("等前一批合併：{job}")));
+    }
+    // 差幾分鐘交接的兩件工作常報同一件事：等它們都收進來，才會在同一批裡只修一次。
+    let coming = first(format!(
+        "SELECT s.id FROM leftovers l JOIN jobs s ON s.id = l.job_id \
+         WHERE s.project = ?1 AND l.kind = 'ai' AND {} ORDER BY s.id LIMIT 1",
+        opening_sql("l", "s")
+    ))?;
+    if let Some(job) = coming {
+        return Ok(Some(format!("等{job}的小事都收進來")));
+    }
+    if let Some(job) = handing_over(conn, project)? {
+        return Ok(Some(format!("等{}交接完", named(conn, job)?)));
+    }
+    let running: i64 =
+        conn.query_row(&format!("SELECT {}", auto_running_sql()), [], |r| r.get(0))?;
+    Ok((running >= AUTO_AT_ONCE).then(|| format!("在排隊：自動開的已經有 {running} 件在做")))
+}
+
+/// 這個專案有沒有工作正在做、或停在交剩下的事那一格。
+fn handing_over(conn: &Connection, project: &str) -> Result<Option<JobId>, StoreError> {
+    let sql = format!(
+        "SELECT id, fingerprint, step FROM jobs WHERE project = ?1 AND {} \
+         AND status IN ('running', 'waiting_you') AND step IS NOT NULL ORDER BY id",
+        busy_sql("jobs")
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([project], |r| {
+        Ok((r.get(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+    })?;
+    for row in rows {
+        let (job, fingerprint, step) = row?;
+        let table = match frozen(conn, &fingerprint) {
+            Ok(f) => f.table,
+            Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
+            // 表讀不回來的那件走不動，不為了它一直等。
+            Err(_) => continue,
+        };
+        let step = usize::try_from(step).ok().and_then(|n| table.steps.get(n));
+        if step.is_some_and(Step::gives_leftovers) {
+            return Ok(Some(job));
+        }
+    }
+    Ok(None)
+}
+
+/// 現在可以開一批的專案。
+pub(in crate::store) fn ready(conn: &Connection, now: Millis) -> Result<Vec<String>, StoreError> {
+    let mut stmt =
+        conn.prepare("SELECT DISTINCT project FROM chores WHERE state = 'open' ORDER BY project")?;
+    let all: Vec<String> = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut out = Vec::new();
+    for project in all {
+        if why_not(conn, now, &project)?.is_none() {
+            out.push(project);
+        }
+    }
+    Ok(out)
+}
+
+/// 拿最舊的幾件開一件小修，同一筆記下它裝了哪幾件：砍在前後都只會有一批。
+/// 開不成的把原因寫在那幾件上、過一陣子再試。
+pub(super) fn open_batch(
+    tx: &Transaction,
+    now: Millis,
+    project: &str,
+) -> Result<LeftoverDone, StoreError> {
+    if why_not(tx, now, project)?.is_some() {
+        return Ok(LeftoverDone::NotNow);
+    }
+    let sql =
+        "SELECT id FROM chores WHERE project = ?1 AND state = 'open' ORDER BY since, id LIMIT ?2";
+    let picked = ids(tx, sql, params![project, AT_MOST])?;
+    let made = match current_table(tx, SMALL_FIX)? {
+        None => Err(format!("小修的步驟表（{SMALL_FIX}）還沒發布")),
+        Some(snapshot) => {
+            let title = format!("一次清掉 {} 件小事", picked.len());
+            let mut about =
+                "AI 做完別的工作時順便發現的小事，湊成一批。逐件看，每件前面的號是小事清單的號："
+                    .to_string();
+            for id in &picked {
+                about.push_str(&format!("\n- 清單 {id}：{}", story(tx, *id)?));
+            }
+            let new = NewJob {
+                project: project.to_string(),
+                title: title.clone(),
+                snapshot,
+                given: BTreeMap::new(),
+                after: Vec::new(),
+                not_before: None,
+                moved_from: None,
+                opening: Opening::StartNow,
+                stream: None,
+                by: By::Program,
+                brief: Brief {
+                    purpose: Words::new(&title),
+                    about: Words::new(&about),
+                    ..Brief::default()
+                },
+            };
+            insert_fix(tx, now, &new)?
+        }
+    };
+    let (job, note) = match made {
+        Ok(job) => (Some(job), None),
+        Err(why) => (None, Some(format!("還沒開成一批：{why}"))),
+    };
+    for id in picked {
+        if let Some(job) = job {
+            let sql = "INSERT INTO chore_batches (job_id, chore_id) VALUES (?1, ?2)";
+            tx.execute(sql, [job, id])?;
+            set(tx, now, id, "batch", None)?;
+        } else {
+            tx.execute(
+                "UPDATE chores SET note = ?1 WHERE id = ?2",
+                params![note, id],
+            )?;
+        }
+    }
+    Ok(job.map_or(LeftoverDone::Stuck, |job| LeftoverDone::Batched { job }))
+}
+
+/// 一件寫成一行：是什麼、為什麼、建議、哪幾件工作碰到。
+fn story(conn: &Connection, chore: i64) -> Result<String, StoreError> {
+    let sql = "SELECT what, why, advice FROM chores WHERE id = ?1";
+    let text = |r: &rusqlite::Row, n: usize| r.get(n).map(|t: String| one_line(&t));
+    let (what, why, advice) = conn.query_row(sql, [chore], |r| {
+        Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))
+    })?;
+    Ok(format!(
+        "{}。為什麼要處理：{}。建議：{}。碰到的：{}",
+        unstopped(&what),
+        unstopped(&why),
+        unstopped(&advice),
+        sources(conn, chore)?
+    ))
+}
+
+/// 哪幾件工作碰到：「工作 17、工作 18」。
+fn sources(conn: &Connection, chore: i64) -> Result<String, StoreError> {
+    let sql = "SELECT DISTINCT job_id FROM leftovers WHERE chore_id = ?1 ORDER BY job_id";
+    let all = ids(conn, sql, [chore])?;
+    let all = all.into_iter().map(|job| named(conn, job));
+    Ok(all.collect::<Result<Vec<_>, _>>()?.join("、"))
+}
+
+// ---- 一批的交代 ----
+
+/// 交的一件剩事，是在說這一批裡的某一件：怎麼存。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fate {
+    /// 沒做成，放回清單第幾件：剩事當場收掉。
+    Back(i64),
+    /// 交給使用者的原因。
+    Yours(&'static str),
+}
+
+/// 這一批交回來的，逐件記成做完、沒做成、不用做、交給使用者、這次沒動手；回每件剩事（照 `list` 的順序）怎麼存，
+/// 沒有的照一般剩事存。`theirs`：那件剩事要改的檔在別的專案；`doubted`：說有人在做、程式查不過的。
+/// 每次都從頭算：交接會重做，照上一次的加下去會多算一次沒做成。
+pub(super) fn account(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    list: &[(&SaidLeftover, bool, bool)],
+    (done, skipped): (&[i64], &[i64]),
+) -> Result<Vec<Option<Fate>>, StoreError> {
+    let every = ids(
+        tx,
+        "SELECT chore_id FROM chore_batches WHERE job_id = ?1",
+        [job],
+    )?;
+    let sql = format!("SELECT b.chore_id FROM chore_batches b WHERE {OWNED}");
+    let mut twice = Vec::new();
+    for id in ids(tx, &sql, [job])? {
+        let sql = "UPDATE chore_batches SET result = NULL WHERE job_id = ?1 AND chore_id = ?2";
+        tx.execute(sql, [job, id])?;
+        let about = || (list.iter()).filter(|(x, ..)| x.same_as == Some(id));
+        let drop = about().find(|(x, ..)| x.kind == "drop");
+        let how = named(tx, job)?;
+        // 好幾件說同一號時，最需要人看的那種算數。
+        if about().any(|(x, theirs, doubted)| x.kind == "you" || *theirs || *doubted) {
+            mark(tx, job, id, "yours")?;
+            set(tx, now, id, "yours", Some(&format!("{how}交給使用者了")))?;
+        } else if about().any(|(x, ..)| x.kind != "drop") {
+            mark(tx, job, id, "failed")?;
+            if times(tx, id, "failed")? >= TWICE {
+                twice.push(id);
+                set(tx, now, id, "yours", Some("試了兩次沒做成"))?;
+            } else {
+                set(tx, now, id, "open", None)?;
+            }
+        } else if let Some((x, ..)) = drop {
+            mark(tx, job, id, "dropped")?;
+            set(tx, now, id, "dropped", Some(&x.kind_why))?;
+        } else if skipped.contains(&id) {
+            mark(tx, job, id, "skipped")?;
+            set(tx, now, id, "open", None)?;
+        } else if done.contains(&id) {
+            mark(tx, job, id, "done")?;
+            set(tx, now, id, "done", Some(&format!("{how}做完了")))?;
+        } else {
+            set(tx, now, id, "batch", None)?;
+        }
+    }
+    Ok((list.iter())
+        .map(|(x, theirs, _)| {
+            let id = x.same_as.filter(|id| every.contains(id))?;
+            match x.kind.as_str() {
+                "ai" | "later" if *theirs => None,
+                "ai" | "later" if twice.contains(&id) => {
+                    Some(Fate::Yours("試了兩次沒做成，交給你看"))
+                }
+                "ai" | "later" => Some(Fate::Back(id)),
+                _ => None,
+            }
+        })
+        .collect())
+}
+
+/// 這一批結束了：還沒交代的放回清單，不算試過。
+pub(super) fn ended(tx: &Transaction, now: Millis, job: JobId) -> Result<(), StoreError> {
+    let sql = format!(
+        "SELECT b.chore_id FROM chore_batches b JOIN chores c ON c.id = b.chore_id \
+         WHERE b.result IS NULL AND c.state = 'batch' AND {OWNED}"
+    );
+    for id in ids(tx, &sql, [job])? {
+        mark(tx, job, id, "skipped")?;
+        set(tx, now, id, "open", None)?;
+    }
+    Ok(())
+}
+
+/// 這一批放棄了（`into` 是併進哪件），只動還沒交代的。沒按過〔開始〕的：裡面的都不做。開工之後的：多半是其中一件卡住，
+/// 放回清單；同一件第二次就不再做。`unmerged`：其實沒合併，交接說做完的也不算數。
+pub(super) fn given_up(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    into: Option<JobId>,
+    unmerged: bool,
+) -> Result<(), StoreError> {
+    let sql = format!(
+        "SELECT b.chore_id FROM chore_batches b \
+         WHERE (b.result IS NULL OR (?2 AND b.result = 'done')) AND {OWNED}"
+    );
+    let all = ids(tx, &sql, params![job, unmerged])?;
+    if all.is_empty() {
+        return Ok(());
+    }
+    // 狀態讀不出來的當成開工了：放回清單，不默默丟掉。
+    let locked = parse_state(&load(tx, job)?).map_or(true, |j| j.criteria.locked.is_some());
+    let how = match into {
+        Some(into) => Some(format!("併進{}", named(tx, into)?)),
+        None => {
+            (!locked).then(|| format!("{}還沒開始就放棄了", named(tx, job).unwrap_or_default()))
+        }
+    };
+    for id in all {
+        if let Some(how) = &how {
+            mark(tx, job, id, "dropped")?;
+            set(tx, now, id, "dropped", Some(how))?;
+            continue;
+        }
+        mark(tx, job, id, "abandoned")?;
+        if times(tx, id, "abandoned")? >= TWICE {
+            set(tx, now, id, "dropped", Some("放棄了兩次"))?;
+        } else {
+            set(tx, now, id, "open", None)?;
+        }
+    }
+    Ok(())
+}
+
+// ---- 讀 ----
+
+/// 清單上還沒清掉的，照專案、號碼排。
+pub(in crate::store) fn list(conn: &Connection, now: Millis) -> Result<Vec<ChoreRow>, StoreError> {
+    let sql = "SELECT id, project, what, note, state = 'batch', \
+         (SELECT max(job_id) FROM chore_batches b WHERE b.chore_id = chores.id) \
+         FROM chores WHERE state IN ('open', 'batch') ORDER BY project, id";
+    let mut stmt = conn.prepare(sql)?;
+    type Found = (i64, String, String, Option<String>, bool, Option<JobId>);
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+        ))
+    })?;
+    let mut why: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, project, what, note, batched, job): Found = row?;
+        let status = if let (true, Some(job)) = (batched, job) {
+            format!("這一批，{}", named(conn, job)?)
+        } else {
+            if !why.contains_key(&project) {
+                why.insert(project.clone(), why_not(conn, now, &project)?);
+            }
+            let waits = why.get(&project).cloned().flatten();
+            waits.or(note).unwrap_or_else(|| "馬上開成一批".to_string())
+        };
+        out.push(ChoreRow {
+            id,
+            from: sources(conn, id)?,
+            project,
+            what,
+            status,
+        });
+    }
+    Ok(out)
+}
+
+/// 給 AI 看的：（號, 內容）。`mine` 是真的列這一批的，否則列同專案清單上還沒清掉、不在這一批的。
+pub(in crate::store) fn told(
+    conn: &Connection,
+    job: JobId,
+    project: &str,
+    mine: bool,
+) -> Result<Vec<(i64, String)>, StoreError> {
+    let sql = if mine {
+        format!(
+            "SELECT b.chore_id FROM chore_batches b WHERE {OWNED} AND ?2 <> '' ORDER BY b.chore_id"
+        )
+    } else {
+        "SELECT id FROM chores WHERE project = ?2 AND state IN ('open', 'batch') \
+         AND id NOT IN (SELECT chore_id FROM chore_batches WHERE job_id = ?1) ORDER BY id"
+            .to_string()
+    };
+    let all = ids(conn, &sql, params![job, project])?.into_iter();
+    all.map(|id| {
+        let sql = "SELECT what, why FROM chores WHERE id = ?1";
+        let text = conn.query_row(sql, [id], |r| {
+            let (what, why): (String, String) = (r.get(0)?, r.get(1)?);
+            Ok(format!("{}（{}）", one_line(&what), one_line(&why)))
+        })?;
+        Ok((id, text))
+    })
+    .collect()
+}

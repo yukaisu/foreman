@@ -283,6 +283,8 @@ fn leftover(item: &str, gap: &Gap) -> SaidLeftover {
         block: None,
         block_why: None,
         join_block: None,
+        same_as: None,
+        other_project: None,
     }
 }
 

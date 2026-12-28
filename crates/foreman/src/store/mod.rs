@@ -518,8 +518,10 @@ pub struct BlockRow {
 /// 巡查對剩下的事的寫入（規則在 `leftovers.rs`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeftoverWrite {
-    /// 把這一件「AI 做得了」的開成一件小修。
+    /// 把這一件「AI 做得了」的收進小事清單，或「時候沒到」的開成一件小修。
     Open { item: i64 },
+    /// 把這個專案清單上最舊的幾件湊成一批，開成一件小修（規則在 `chores.rs`）。
+    Batch { project: String },
 }
 
 /// `LeftoverWrite` 之後。
@@ -531,10 +533,28 @@ pub enum LeftoverDone {
         version: i64,
         job: JobId,
     },
+    /// 收進小事清單了；`from`、`version` 同上。
+    Listed { from: JobId, version: i64 },
+    /// 清單湊成的一批開成了 `job`。
+    Batched { job: JobId },
+    /// 這一批現在開不成，原因寫在清單那幾件上：過一陣子再試。
+    Stuck,
     /// 現在開不成，原因寫在那一件上：過一陣子再試，或已經改成交給使用者。
     Held { from: JobId, version: i64 },
     /// 寫入前又變了（處理過了、移出本週、名額滿了）：什麼都沒寫。
     NotNow,
+}
+
+/// 小事清單的一件（還沒清掉的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoreRow {
+    pub id: i64,
+    pub project: String,
+    pub what: String,
+    /// 哪幾件工作碰到：「工作 17、工作 18」。
+    pub from: String,
+    /// 在哪一批，或在等什麼。
+    pub status: String,
 }
 
 /// 一件剩下的事（`leftovers` 一列，加上它指到的工作的標題）。
@@ -565,7 +585,9 @@ pub struct LeftoverRow {
     pub actor: Option<String>,
     /// 寫給人看的一句：為什麼還沒自動開、拿回來的理由。
     pub note: Option<String>,
-    /// AI 做得了、現在沒去開的原因：在排隊，或原本那件不在本週。讀的時候現算，不存。
+    /// 收進小事清單的第幾件。
+    pub chore: Option<i64>,
+    /// 程式會接手、現在卻沒去做的原因：原本那件不在本週。讀的時候現算，不存。
     pub queue: Option<String>,
     /// 變成的那件工作動手前，AI 說不該自己做的原因。
     pub not_alone: Option<String>,

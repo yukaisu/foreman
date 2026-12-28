@@ -143,6 +143,10 @@ pub fn push(text: &mut String, order: &Order) {
     if order.check_first {
         text.push_str(CHECK_FIRST);
     }
+    let batch = order.brief.as_ref().is_some_and(|b| !b.batch.is_empty());
+    if batch && order.gives.iter().any(|g| g == "direction") {
+        text.push_str(BATCH);
+    }
     if order.explain {
         text.push_str(EXPLAIN_ASK);
     }
@@ -556,10 +560,14 @@ fn leftovers_text(brief: Option<&OrderBrief>) -> String {
     } else {
         (
             "kind 四種：ai（AI 做得了：不用等人、不用等時間、做錯了退得掉）、later（時候沒到：要等日子、等某件事發生）、\
-             drop（可以劃掉：過期、重複、有人在做）、you（要使用者決定或親手做）。拿不準就填 you。",
+             drop（可以劃掉：過期、重複、有人在做）、you（只有五種：改目標或範圍、花錢、退不掉或對外公開、\
+             碰到登入權限核准合併、只有使用者本人做得到）。要改別的專案的檔，other_project 寫那個專案。\
+             拿不準時，做錯退得掉就填 ai、照你的建議做；退不掉填 you。還沒實際試過的不是一件事，寫進 delivered。",
             "\u{20}\u{20}later 要寫在等什麼：等某件工作做完就用 wait_job 寫是哪件，也從下面挑；等別的事就用 look_on 寫哪一天再看一次。到了程式會自己開工。\n",
         )
     };
+    let chores = list(brief.and_then(|b| b.chores.as_ref()), "清單", "same_as");
+    let batch = brief.map_or_else(String::new, |b| batch_text(&b.batch));
     format!(
         "- 剩下的事：放進 leftovers，一件一筆，沒有就交空陣列 []。結果填不過時也要交；重做這一格時，把還沒處理的完整再列一次。\n\
          \u{20}\u{20}{kinds}\n\
@@ -571,9 +579,33 @@ fn leftovers_text(brief: Option<&OrderBrief>) -> String {
          \u{20}\u{20}block 寫塊的名字，用白話，沒參與過的人看得懂。要放一起的幾件寫一模一樣的名字。\
          跟下面「還沒談完的塊」其中一塊相關，就用 join_block 寫那塊的編號。\n\
          \u{20}\u{20}跟別件放一起、或併進舊的塊，都要用 block_why 寫一句為什麼，講得出是哪一個決定、或哪一份東西；寫不出來就分開。\n\
-         \u{20}\u{20}同專案還沒談完的塊：\n{blocks}"
+         \u{20}\u{20}同專案還沒談完的塊：\n{blocks}\
+         \u{20}\u{20}填 ai 的程式會收進小事清單、湊成一批去做。每一件先跟下面清單上的逐件對，修好那件就等於修好這件的是同一件事：照樣填 ai，same_as 寫那件的號，不要填 drop。\n\
+         \u{20}\u{20}同專案小事清單上還沒做的：\n{chores}{batch}"
     )
 }
+
+/// 小事湊成的一批，交接時逐件怎麼交代；不是一批就是空的。
+fn batch_text(batch: &[(i64, String)]) -> String {
+    if batch.is_empty() {
+        return String::new();
+    }
+    let all: String = (batch.iter())
+        .map(|(n, what)| format!("    - 清單 {n}：{what}\n"))
+        .collect();
+    format!(
+        "\u{20}\u{20}這件工作是小事清單湊成的一批，下面每一件都要交代，漏一件會請你補：\n{all}\
+         \u{20}\u{20}做完的寫進 chores_done。這次沒動手的（150 行裝不下）寫進 chores_skipped。其他的各列成一件剩下的事，same_as 寫它的號：\
+         試過沒做成填 ai；不用做了填 drop；要使用者決定的、要改 .github/ 或檢查腳本的、單獨一件就裝不下的填 you（裝不下的建議寫「先拆小」）。\n"
+    )
+}
+
+/// 小事湊成的一批，寫要改什麼那格多這一段。
+const BATCH: &str = "\n\n## 這件是一批小事
+說明裡每一件前面的號是小事清單的號。每件寫一條完成條件；其實是同一件事的合成一條，寫明是哪幾號。
+合起來要在 150 行內。裝不下的、要改 .github/ 或專案登記的檢查腳本的、已經不成立的，寫進「不做」，寫號與原因，交接的 AI 會照它交代。
+整批都做不了時，全文第一句寫為什麼，完成條件寫一條「使用者看過原因、放棄這一批」，照樣填 passed：會停在〔開始〕給使用者看。
+";
 
 /// 程式從剩下的事開的，第一個 AI 格多這一段。原因要寫兩處：〔開始〕那張卡先印短句（`want`）再印全文，實作與審程式的 AI 拿全文。
 const CHECK_FIRST: &str = "\n\n## 先看這件是不是真的能自己做

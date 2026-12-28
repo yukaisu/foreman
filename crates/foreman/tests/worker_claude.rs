@@ -926,7 +926,11 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             block: text("匯出的檔"),
             block_why: text("都在改匯出的檔名"),
             join_block: Some(5),
+            same_as: None,
+            other_project: None,
         }]),
+        chores_done: vec![1],
+        chores_skipped: vec![2],
         start_check: Some(StartCheck {
             go: false,
             why: "檔名要使用者選".to_string(),

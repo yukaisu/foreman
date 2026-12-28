@@ -258,7 +258,9 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
     let mut out = vec![format!("剩下的事（{} 件）：", all.len())];
     for l in all {
         let how = plain(l.how.as_deref().unwrap_or_default());
+        let listed = l.chore.map(|n| format!("在小事清單第 {n} 件"));
         let kind = match (l.state.as_str(), l.kind.as_str()) {
+            ("done", _) if listed.is_some() => listed.as_deref().unwrap_or_default(),
             ("done", _) => "做完了",
             ("dropped", _) => "劃掉了",
             ("job", _) => "變成工作",
@@ -282,6 +284,7 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
                 .as_ref()
                 .map(|j| format!("（{}）", named(j)))
                 .unwrap_or_default(),
+            "done" if l.chore.is_some() => String::new(),
             "done" | "dropped" => format!("（{how}；{}）", who(l.actor.as_deref())),
             _ => String::new(),
         };

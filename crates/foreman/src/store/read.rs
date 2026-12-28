@@ -4,7 +4,7 @@
 //! 其他件照常；每件順便算好要不要你出手（`foreman_core::needs_you`），網頁與指令都拿這份。
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
-use super::apply::{GONE_STEP, grant, leftovers};
+use super::apply::{GONE_STEP, chores, grant, leftovers};
 use super::probe::{PROBE_TABLE, ProjectCheck};
 use super::said::{LineRow, TextRow};
 use super::schema;
@@ -1396,40 +1396,51 @@ impl Reader {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// 現在可以自動開成小修的剩事，照編號排；同時在跑的已經滿了只剩「時候沒到」的（開出來先等著，不占名額）。
+    /// 程式現在可以接手的剩事（收進小事清單、或開成小修等著），照編號排。
     pub fn leftovers_to_open(&self) -> Result<Vec<i64>, StoreError> {
         let sql = format!(
             "SELECT l.id FROM leftovers l JOIN jobs s ON s.id = l.job_id \
-             WHERE l.state = 'open' AND l.yours = 0 AND {} \
-             AND (l.kind = 'later' OR (l.kind = 'ai' AND {} < ?1)) ORDER BY l.id",
-            leftovers::can_open_from("s"),
-            leftovers::auto_running_sql(),
+             WHERE {} AND l.kind IN ('later', 'ai') ORDER BY l.id",
+            leftovers::opening_sql("l", "s"),
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map([leftovers::AUTO_AT_ONCE], |r| r.get(0))?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// 停在收尾的這件，會自動開的剩事現在為什麼沒去開；沒什麼擋著回 `None`。前一個值：連「時候沒到」的也擋著
-    /// （名額滿了只擋「AI 做得了」的）。
-    fn why_not_opening(&self, job: JobId) -> Result<Option<(bool, String)>, StoreError> {
+    /// 小事清單現在可以開一批的專案。
+    pub fn chores_ready(&self, now: Millis) -> Result<Vec<String>, StoreError> {
+        chores::ready(&self.conn, now)
+    }
+
+    /// 小事清單上還沒清掉的，照專案、號碼排。
+    pub fn chores(&self, now: Millis) -> Result<Vec<super::ChoreRow>, StoreError> {
+        chores::list(&self.conn, now)
+    }
+
+    /// 給寫交接的 AI 認同一件用：同專案清單上還沒清掉、不在工作 `job` 這一批的（號, 內容）。
+    pub fn chores_to_match(
+        &self,
+        job: JobId,
+        project: &str,
+    ) -> Result<Vec<(i64, String)>, StoreError> {
+        chores::told(&self.conn, job, project, false)
+    }
+
+    /// 工作 `job` 是小事湊成的一批時，還歸它管的每一件（號, 內容）；不是就是空的。
+    pub fn chores_in(&self, job: JobId) -> Result<Vec<(i64, String)>, StoreError> {
+        chores::told(&self.conn, job, "-", true)
+    }
+
+    /// 停在收尾的這件，程式會接手的剩事現在為什麼沒去做；沒什麼擋著回 `None`。
+    fn why_not_opening(&self, job: JobId) -> Result<Option<String>, StoreError> {
         let sql = format!(
-            "SELECT {}, {} FROM jobs s WHERE s.id = ?1 AND {}",
+            "SELECT {} FROM jobs s WHERE s.id = ?1 AND {}",
             leftovers::can_open_from("s"),
-            leftovers::auto_running_sql(),
             wrapping("s"),
         );
-        let found: Option<(bool, i64)> = self
-            .conn
-            .query_row(&sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        Ok(match found {
-            Some((false, _)) => Some((true, format!("工作 {job} 放回本週、按開始之後才會開"))),
-            Some((true, n)) if n >= leftovers::AUTO_AT_ONCE => {
-                Some((false, format!("在排隊：自動開的已經有 {n} 件在做")))
-            }
-            _ => None,
-        })
+        let ready: Option<bool> = (self.conn.query_row(&sql, [job], |r| r.get(0))).optional()?;
+        Ok((ready == Some(false)).then(|| format!("工作 {job} 放回本週、按開始之後才會開")))
     }
 
     /// 一件工作剩下的事，照交的先後，處理過的也在。
@@ -1500,7 +1511,7 @@ impl Reader {
             "SELECT l.id, l.what, l.why, l.kind, l.kind_why, l.advice, l.drop_as, l.by_job, b.title, \
              l.doubt, l.state, l.became_job, m.title, l.how, l.said, l.actor, l.note, \
              l.kind IN ('ai', 'later') AND l.state = 'open' AND l.yours = 0, l.go, l.looks > 0 AND l.go IS NULL, \
-             l.job_id, s.title, {}, {} FROM leftovers l JOIN jobs s ON s.id = l.job_id \
+             l.job_id, s.title, {}, {}, l.chore_id FROM leftovers l JOIN jobs s ON s.id = l.job_id \
              LEFT JOIN jobs b ON b.id = l.by_job LEFT JOIN jobs m ON m.id = l.became_job \
              WHERE {only} ORDER BY l.job_id, l.run, l.n",
             live_sql(),
@@ -1520,6 +1531,7 @@ impl Reader {
             let state: String = r.get(10)?;
             Ok(super::LeftoverRow {
                 queue: None,
+                chore: r.get(24)?,
                 from: (r.get(20)?, r.get(21)?),
                 you: (state == "open" && !waits) || r.get(23)?,
                 live: r.get(22)?,
@@ -1544,10 +1556,7 @@ impl Reader {
         })?;
         let mut rows: Vec<super::LeftoverRow> = rows.collect::<Result<_, _>>()?;
         for l in rows.iter_mut().filter(|l| l.state == "open" && !l.you) {
-            let queue = self.why_not_opening(l.from.0)?;
-            l.queue = queue
-                .filter(|(later, _)| *later || l.kind == "ai")
-                .map(|(_, why)| why);
+            l.queue = self.why_not_opening(l.from.0)?;
         }
         Ok(rows)
     }

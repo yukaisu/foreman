@@ -1350,6 +1350,8 @@ fn build_sample(db: &Path) -> String {
             }],
             mockup_n: None,
             leftovers: None,
+            chores_done: Vec::new(),
+            chores_skipped: Vec::new(),
             start_check: None,
             questions: Vec::new(),
             judged: None,

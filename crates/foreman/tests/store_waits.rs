@@ -543,6 +543,8 @@ fn wrap_up_and_later_can_wait_too() {
         block: None,
         block_why: None,
         join_block: None,
+        same_as: None,
+        other_project: None,
     };
     let act = Act {
         said: Some(Said::Gave(Gave {
