@@ -1349,7 +1349,8 @@ export function workCheck({ openPage, measure, snap, base, out }) {
       ok(!(await page.locator(title).first().innerText()).includes('＋新'), `${where}：選到一半不該重畫`);
       await compose('ㄋㄧˇ');
       await cdp.send('Input.insertText', { text: '你' });
-      await page.waitForTimeout(300);
+      // 等到補上更新才比字；10 秒只防卡死，沒等到下面那句會報。
+      await page.waitForFunction((t) => document.querySelector(t)?.innerText.includes('＋新'), title, { timeout: 10_000 }).catch(() => {});
       const got = await page.locator(sel).first().inputValue();
       ok(got === 'abc你', `${where}：該是「abc你」，現在「${got}」`);
       ok((await page.locator(title).first().innerText()).includes('＋新'), `${where}：選完該補上更新`);

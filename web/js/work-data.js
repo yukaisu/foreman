@@ -217,7 +217,7 @@ export function detailOf(job, { now, tz, stalled = false, left = null }) {
 }
 
 // 頁尾：另有幾件不是工作的要處理（改版報告、系統通知、收尾剩下的事），與系統狀況的第一則。
-// wrapLeft 是收尾那區「要你、但不是工作」的件數，由呼叫端算好給。
+// wrapLeft 是收尾那區「要你、但不是工作」的件數，已經算在卡片上的（leftOf）扣掉，由呼叫端算好給。
 export const SYS_MAX = 40;
 export function footOf(view, wrapLeft = 0, tz = undefined) {
   const s = view.snapshot;
