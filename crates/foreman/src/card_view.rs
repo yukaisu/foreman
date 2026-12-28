@@ -1,16 +1,25 @@
 //! 一件工作在看板上那張卡：是哪一種、放哪一欄、AI 寫的說明。給網頁的 `card`（格式說明「`card`」那節）。
 //! 規則在 `foreman_core::card`，這裡只把資料檔讀出來的東西交給它。
 
+use crate::store::JobId;
 use crate::store::Read;
-use crate::store::snap::Side;
+use crate::store::snap::{Head, Side, WaitNow};
+use crate::web::data::named;
 use foreman_core::card::{self, Card};
 use foreman_core::place::Place;
 use foreman_core::said::CARD;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// `written` 是 AI 最後一次寫的說明；沒寫過就只有類型與欄，字都是空的。
 /// `state` 是畫面落在哪一組（`web/data/sort.rs`）。讀不出來的工作是 null。
-pub fn of(read: &Read, side: &Side, written: Option<&Card>, state: Option<&str>) -> Value {
+pub fn of(
+    read: &Read,
+    side: &Side,
+    written: Option<&Card>,
+    state: Option<&str>,
+    heads: &BTreeMap<JobId, Head>,
+) -> Value {
     let Read::Ok(r) = read else {
         return Value::Null;
     };
@@ -31,9 +40,27 @@ pub fn of(read: &Read, side: &Side, written: Option<&Card>, state: Option<&str>)
         "column": column.map(|(c, _)| c),
         "guessed": column.is_some_and(|(_, guessed)| guessed),
         "incomplete": words.incomplete,
+        "wait": side.wait.as_ref().map(|w| wait(w, heads)),
+        "came_from": row.came_from.and_then(|id| named(id, heads)),
     });
     for (key, text) in words.each() {
         out[key] = json!(text);
     }
     out
+}
+
+/// 在等什麼（格式說明「`card`」那節的 `wait`）。
+fn wait(w: &WaitNow, heads: &BTreeMap<JobId, Head>) -> Value {
+    let (what, until, job) = w.on.parts();
+    json!({
+        "kind": w.on.code(),
+        "what": what,
+        "until": until,
+        "job": job.and_then(|id| named(id, heads)),
+        "set_by": if w.picked.is_some() { "option" } else { "you" },
+        "picked": w.picked,
+        "since": w.since,
+        "met_at": w.met_at,
+        "held_by": w.held_by,
+    })
 }

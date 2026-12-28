@@ -1179,6 +1179,27 @@ impl Reader {
         Ok(self.conn.query_row(&sql, [job], |r| r.get(0))?)
     }
 
+    /// 開工時就寫好要等什麼、都到了的這件，最晚到的是哪一個、什麼時候到；本來就沒有要等的是 `None`。
+    pub fn last_met(&self, job: JobId) -> Result<Option<(super::WaitOn, Millis)>, StoreError> {
+        let due = self.start_due_at(job)?;
+        if due == 0 {
+            return Ok(None);
+        }
+        let sql = format!(
+            "SELECT w.waits_for, {} AS ended FROM job_waits w JOIN jobs k ON k.id = w.waits_for \
+             WHERE w.job_id = ?1 ORDER BY ended DESC, w.waits_for DESC LIMIT 1",
+            ended_at("k")
+        );
+        let last: Option<(JobId, Millis)> = self
+            .conn
+            .query_row(&sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(Some(match last {
+            Some((id, at)) if at == due => (super::WaitOn::Job(id), due),
+            _ => (super::WaitOn::Date(due), due),
+        }))
+    }
+
     /// 放著等、條件已經到了的：日期到了、等的那件做完或被放棄。
     /// `noted` 是先前就記過到了（在等額度或開關），`gone` 是等的那件被放棄。
     pub fn waits_met(&self, now: Millis) -> Result<Vec<MetWait>, StoreError> {
@@ -2012,6 +2033,7 @@ impl Reader {
             issue: raw.issue,
             depth: raw.depth.clone(),
             work_type: raw.work_type.clone(),
+            came_from: raw.came_from,
         };
         // 判等你不讀回表：做完、取消的不會再等你，讀回壞掉的表只會讓早就收掉的工作一起冒出讀不出來。
         // 做完的只為進度格另讀一次，讀壞了進度格空著、那件照樣讀得出來；讀了也不放進 `table`

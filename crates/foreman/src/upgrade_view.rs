@@ -194,7 +194,7 @@ pub fn revision_panel(s: &Snap, id: JobId, now: Millis) -> Result<Result<Value, 
         }
     }
     let targets: Vec<JobId> = items.iter().map(|i| i.target).collect();
-    let mut sides = s.sides(&targets)?;
+    let mut sides = s.sides(&targets, now)?;
     let mut rows = Vec::new();
     for i in &items {
         let read = s.job(i.target)?;

@@ -452,6 +452,8 @@ mod web_press_table;
 mod web_server;
 #[path = "../web_upgrade.rs"]
 mod web_upgrade;
+#[path = "../web_waits.rs"]
+mod web_waits;
 #[path = "../who_asks.rs"]
 mod who_asks;
 #[path = "../who_default.rs"]

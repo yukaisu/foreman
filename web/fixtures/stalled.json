@@ -19,6 +19,7 @@
     "web_version": "w-20261209-01",
     "upgrade_raw": null,
     "health": [],
+    "when_met": {"on": true, "ignore_pace": false, "held": 0, "pace": null}, "new_job": null,
     "accounts": [],
     "week": null,
     "standup": null,

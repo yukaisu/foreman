@@ -14,7 +14,7 @@ mod worker_common;
 
 use foreman::digest::{Digest, State, brief};
 use foreman::store::writer::Writer;
-use foreman::store::{By, JobId, Move, Publish, Read, Words};
+use foreman::store::{By, IGNORE_PACE, JobId, Move, Publish, Read, START_WHEN_MET, Words};
 use foreman::web::source::Ask;
 use foreman::web::{data, press};
 use foreman::worker::gate::Gate;
@@ -742,8 +742,25 @@ fn on_off_on_within_five_seconds_ends_on() {
         assert_eq!(p.desk.state(TODAY, "a").reaction, want, "送 {on} 之後");
     }
     assert_eq!(p.jobs(), 1);
+    // 新面板的兩個開關也一樣：開、關、再開三次都要做到（`press` 的 `TOGGLES`）。
+    for (button, action, name) in [
+        ("B93", "start_when_met_set", START_WHEN_MET),
+        ("B94", "pace_ignore_set", IGNORE_PACE),
+    ] {
+        for on in [false, true, false] {
+            let body = json!({"format": 4, "button": button, "action": action, "job": null,
+                "version": null, "check": null, "input": {"on": on}});
+            let got = http_common::post(at, "/api/press", Some(KEY), &body).json();
+            assert_eq!(got["ok"], true, "{action}：{got}");
+            assert_eq!(
+                p.w.reader.switch_on(name).unwrap(),
+                on,
+                "{action} 送 {on} 之後"
+            );
+        }
+    }
     drop(running);
     let sql = "SELECT sum(total) FROM press_days";
     let n = p.w.sql.query_row(sql, [], |r| r.get::<_, i64>(0));
-    assert_eq!(n.unwrap(), 3, "看過不算");
+    assert_eq!(n.unwrap(), 9, "看過不算");
 }

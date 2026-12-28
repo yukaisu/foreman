@@ -27,7 +27,7 @@ use crate::store::writer::Handle;
 use crate::store::{
     Act, Actor, By, Check, GrantAct, Grasp, HeldDone, HeldWrite, JobId, LaneWrap, LookAct, MarkAct,
     Millis, Move, MoveAct, QuestionDone, QuestionWrite, Read, ReopenAct, Reopening, SettleAct,
-    SettleHow, StoreError, Words,
+    SettleHow, StoreError, WaitDone, WaitOn, WaitWrite, Words,
 };
 use crate::web::data;
 use crate::worker::gate::Gate;
@@ -41,6 +41,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 use table::{CheckOf, Go, Row, Why};
+
+/// 開、關、再開要算三次的：第三次跟第一次一字不差，成功不記進防連按。
+const TOGGLES: [&str; 3] = ["B49", "B93", "B94"];
 
 /// 收一筆送出（已經過了門）。
 pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
@@ -67,8 +70,8 @@ pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
                 let reply = tokio::task::spawn_blocking(move || {
                     let gate = a.source.gate().unwrap_or_else(|| Gate::new(true));
                     let (reply, ok) = once_gated(&a.db, &a.handle, &gate, &sent, now);
-                    // 反應鈕 5 秒內開、關、再開，第三次跟第一次一字不差：成功不記，才會真的做；重送一次結果一樣。
-                    let ok = ok.filter(|_| sent["button"] != "B49");
+                    // 反應鈕、兩個開關 5 秒內開、關、再開，第三次跟第一次一字不差：成功不記，才會真的做；重送一次結果一樣。
+                    let ok = ok.filter(|_| !TOGGLES.iter().any(|b| sent["button"] == *b));
                     count(&a.handle, &sent, &reply, now);
                     // 在這條執行緒裡交結果：瀏覽器中途斷線時外面那層會被丟掉，寫入照樣生效，記錄也要跟著清。
                     a.dedupe.finish(ticket, &reply, ok, (a.clock)());
@@ -228,7 +231,8 @@ fn press(
         return Err(reply::refused("failed", "送出的內容沒帶版本號"));
     };
     let reader = Reader::open(db).map_err(reply::server)?;
-    let Some((read, side)) = data::for_press(&reader, job).map_err(|e| reply::server(&e))? else {
+    let Some((read, side)) = data::for_press(&reader, job, now).map_err(|e| reply::server(&e))?
+    else {
         return Err(reply::of_store(&StoreError::NoSuchJob(job)));
     };
     let current = match &read {
@@ -259,6 +263,11 @@ fn press(
         HeldDone::Kept { version } => version,
         // 按下、復原只回 Kept；其他種類到不了這裡，照現在的版本號回。
         _ => current,
+    };
+    let waited = |d: WaitDone| match d {
+        WaitDone::Applied(a) => a.version,
+        // 按鈕送的只回 Applied；照現在的版本號回。
+        WaitDone::Held { .. } => current,
     };
     let written: Result<i64, StoreError> = match go {
         Go::Approve { run } => h
@@ -485,6 +494,11 @@ fn press(
             h.wrap_lane(LaneWrap { job, title, seen })
                 .map(|l| l.version)
         }
+        Go::Wait => {
+            let (on, seen) = (wait_on(input)?, version);
+            h.wait(WaitWrite::Set { job, seen, on }).map(waited)
+        }
+        Go::Unwait => h.wait(WaitWrite::Clear { job, seen: version }).map(waited),
         // 回接下來要顯示的那件；另開時原本那件沒動，防連按記的是它現在的版本號。
         Go::Reopen => {
             let done = h.reopen(ReopenAct { job, actor });
@@ -687,4 +701,21 @@ fn fact_value(v: &Value, ty: FactType) -> Result<Fact, Value> {
         };
         reply::refused("failed", &format!("補的資料不對：這一項只收{want}"))
     })
+}
+
+/// 〔暫不處理〕選的等什麼；字的長短、日期過了沒、那件能不能等由寫入那筆判（`store/waits.rs`）。
+fn wait_on(input: &Value) -> Result<WaitOn, Value> {
+    let what = || input["what"].as_str().unwrap_or_default().to_string();
+    let missing = |what: &str| reply::refused("told", what);
+    match input["kind"].as_str() {
+        Some("outside") => Ok(WaitOn::Outside(what())),
+        Some("notice") => Ok(WaitOn::Notice(what())),
+        Some("date") => {
+            (input["until"].as_i64().map(WaitOn::Date)).ok_or_else(|| missing("沒選要等到哪天"))
+        }
+        Some("job") => {
+            (input["job"].as_i64().map(WaitOn::Job)).ok_or_else(|| missing("沒選要等哪一件"))
+        }
+        _ => Err(missing("送出的內容沒寫是哪一種等待")),
+    }
 }

@@ -8,8 +8,16 @@ use foreman_core::needs_you::YouKind;
 use foreman_core::place::Place;
 
 /// `ai_running` 是 AI 現在在不在（不知道是 `None`），`snoozed` 是晚點提醒還算不算數。
-/// 不在本週回 `None`。
-pub fn state(r: &Readable, ai_running: Option<bool>, snoozed: bool) -> Option<&'static str> {
+/// `parked` 是放著等（有 `waits` 那一列），停在哪一關都算在等。不在本週、也沒在等的回 `None`。
+pub fn state(
+    r: &Readable,
+    ai_running: Option<bool>,
+    snoozed: bool,
+    parked: bool,
+) -> Option<&'static str> {
+    if parked {
+        return Some("waiting");
+    }
     if r.row.place != Place::ThisWeek {
         return None;
     }

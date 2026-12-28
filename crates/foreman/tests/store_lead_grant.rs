@@ -832,7 +832,10 @@ fn a_paused_one_is_approved_but_waits() {
 
 /// 給畫面的 `lead_plan`：真的寫「審過就往下做，除非審計畫的 AI 說要先給你看」。
 fn says_pass(w: &World, id: JobId) -> bool {
-    let side = w.reader.one_read(|s| s.sides(&[id])).unwrap();
+    let side = w
+        .reader
+        .one_read(|s| s.sides(&[id], store_common::NOW))
+        .unwrap();
     let says = side.get(&id).is_some_and(|s| s.lead_plan);
     let gate = foreman::worker::gate::Gate::new(true);
     let page = foreman::web::data::one_job(&w.reader, id, 0, &gate).unwrap();
@@ -842,7 +845,10 @@ fn says_pass(w: &World, id: JobId) -> bool {
 
 /// 拿掉標記會怎樣、由誰放行。
 fn off_by(w: &World, id: JobId) -> (Off, Option<&'static str>) {
-    let side = w.reader.one_read(|s| s.sides(&[id])).unwrap();
+    let side = w
+        .reader
+        .one_read(|s| s.sides(&[id], store_common::NOW))
+        .unwrap();
     let look = side[&id].look.clone().unwrap();
     (look.off, look.by)
 }

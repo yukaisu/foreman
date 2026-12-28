@@ -14,7 +14,7 @@ use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
     Act, Actor, By, CheckResult, Edit, EditAct, GrantAct, GrantWhat, ItemVerdict, JobId, Ledger,
     LedgerAct, Millis, Move, MoveAct, NewChild, NewItem, NewJob, OpenChildren, Opening, Publish,
-    Read, Shelf, Skipped, UpgradeOpening, UpgradeWrite, Words,
+    Read, Shelf, Skipped, UpgradeOpening, UpgradeWrite, WaitOn, WaitWrite, Words,
 };
 use foreman_core::criteria::{Check, Judged, Report, Verdict};
 use foreman_core::decide::{Effect, Event, Status};
@@ -861,6 +861,7 @@ impl World {
         w.look_at_ci();
         w.leads();
         w.publish_lead();
+        w.waiting_outside();
         w
     }
 
@@ -1718,6 +1719,22 @@ impl World {
     }
 
     /// 沒在走的：還沒按開始、還沒決定、以後、暫停、併進別件。
+    /// 使用者放著等外部的：按〔不再等待〕才回來。
+    fn waiting_outside(&mut self) {
+        self.at(30);
+        let id = self.open("waits_outside", "換一種定位器", FLOW, true);
+        let on = WaitOn::Outside("設備到貨".to_string());
+        let seen = self.version_of(id);
+        self.h.wait(WaitWrite::Set { job: id, seen, on }).unwrap();
+    }
+
+    fn version_of(&self, id: JobId) -> i64 {
+        match self.reader.job(id).unwrap().unwrap() {
+            Read::Ok(r) => r.row.version,
+            Read::Unreadable(u) => u.version,
+        }
+    }
+
     fn resting(&mut self) {
         self.at(660);
         let id = self.open(

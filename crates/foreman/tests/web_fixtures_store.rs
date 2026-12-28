@@ -253,6 +253,7 @@ fn each_situation_lands_where_it_should() {
         ("merge_held", "undecided", "-", "-", "-"),
         ("later", "later", "-", "-", "-"),
         ("paused", "paused", "-", "-", "-"),
+        ("waits_outside", "paused", "waiting", "-", "-"),
         ("merged", "dropped", "-", "-", "-"),
         ("risk_low", "this_week", "needs_you", "confirm_direction", "-"),
         ("risk_high", "this_week", "needs_you", "confirm_direction", "-"),

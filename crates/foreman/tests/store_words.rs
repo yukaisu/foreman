@@ -425,7 +425,10 @@ fn send_back(w: &World, id: JobId) {
 }
 
 fn through(w: &World, id: JobId) -> bool {
-    let sides = w.reader.one_read(|s| s.sides(&[id])).unwrap();
+    let sides = w
+        .reader
+        .one_read(|s| s.sides(&[id], store_common::NOW))
+        .unwrap();
     let on = |g: &foreman::store::snap::GrantRow| g.what == "through" && g.given;
     sides[&id].grants.iter().any(on)
 }

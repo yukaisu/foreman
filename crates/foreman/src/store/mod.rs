@@ -1259,6 +1259,8 @@ pub struct JobRow {
     pub issue: Option<i64>,
     /// 要懂到多深（`foreman_core::said::DEPTH`）；沒標是 `None`。
     pub depth: Option<String>,
+    /// 從哪件開出來的（重新開啟時另開的那件）。
+    pub came_from: Option<JobId>,
     /// 是哪一種工作（`foreman_core::card::WORK_TYPES`）；第 46 版以前開的、表沒寫又沒給的是 `None`。
     pub work_type: Option<String>,
 }

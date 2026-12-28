@@ -22,12 +22,12 @@ mod wrap;
 pub use crate::upgrade_view::{RevisionNow, looking};
 pub use extra::LABELS;
 pub use files::mockup_dir;
-pub use job::seen;
+pub use job::{named, seen};
 
 use crate::paused_work::Asked;
 use crate::store::read::Reader;
 use crate::store::snap::{Head, Side, Snap, TidyFailing};
-use crate::store::{JobId, Millis, Read, StoreError};
+use crate::store::{IGNORE_PACE, JobId, Millis, Read, START_WHEN_MET, StoreError};
 use crate::upgrade_view as upgrade;
 use crate::worker::gate::Gate;
 use extra::{Bad, Extra};
@@ -135,13 +135,14 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
                 json!({"account": a.account, "stopped": stopped, "usage": usage, "read_at": a.read_at})
             })
             .collect();
+        let when_met = when_met(s, &jobs)?;
         let mut all = json!({
             "format": FORMAT,
             "at": now,
             "mode": "normal",
             "last_seen_all_at": s.seen_all_at()?,
             // 頁面層只接了〔全部看過〕（`web/press/mod.rs`）。
-            "buttons": {"B08": {"can": true}},
+            "buttons": {"B08": {"can": true}, "B93": {"can": true}, "B94": {"can": true}},
             "revisions": revisions,
             "jobs": jobs,
             "reports": upgrade::reports(s, now)?,
@@ -150,6 +151,7 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "accounts": accounts,
             "wrap_up": wrap::wrap_up(s, now)?,
             "new_job": s.new_job()?,
+            "when_met": when_met,
         });
         // 平常整欄不給。給「上一輪幾點」的話每秒都在變，整頁會一直重畫；這個值停住期間不變。
         if let Some(since) = gate.stalled_since(now) {
@@ -160,6 +162,20 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
         }
         Ok(all)
     })
+}
+
+/// 條件到了自己開始的兩個開關、被擋著幾件、最後一次讀到的 7 天用量（還沒讀過是 null）。
+fn when_met(s: &Snap, jobs: &[Value]) -> Result<Value, StoreError> {
+    let held = |j: &&Value| !j["card"]["wait"]["held_by"].is_null();
+    let pace = s.pace()?.map(|p| {
+        json!({"account": p.account, "used": p.used, "expected": p.expected, "read_at": p.read_at, "why": p.why})
+    });
+    Ok(json!({
+        "on": s.switch_on(START_WHEN_MET)?,
+        "ignore_pace": s.switch_on(IGNORE_PACE)?,
+        "held": jobs.iter().filter(held).count(),
+        "pace": pace,
+    }))
 }
 
 /// 收尾還沒收完那則：「放棄的工作 #N「標題」收尾還沒收完（從 HH:MM 起試了 N 次，下次 HH:MM）：<收尾程式那句>」；
@@ -209,8 +225,10 @@ fn jobs(
     gate: &Gate,
 ) -> Result<(Vec<Value>, Vec<Bad>), StoreError> {
     let ids: Vec<JobId> = reads.iter().map(job::id_of).collect();
-    let mut sides = s.sides(&ids)?;
-    let heads: BTreeMap<JobId, Head> = s.heads(&job::mentioned(reads))?;
+    let mut sides = s.sides(&ids, now)?;
+    let mut named = job::mentioned(reads);
+    named.extend(sides.values().filter_map(|s| s.wait.as_ref()?.on.parts().2));
+    let heads: BTreeMap<JobId, Head> = s.heads(&named)?;
     let mut bad = Vec::new();
     let mut out = Vec::new();
     for read in reads {
@@ -245,12 +263,16 @@ fn jobs(
 }
 
 /// 按鈕送出時要看的這一件：讀到的樣子與附帶的資料（跟組整包同一份）；沒有這件回 `None`。
-pub fn for_press(reader: &Reader, id: JobId) -> Result<Option<(Read, Side)>, StoreError> {
+pub fn for_press(
+    reader: &Reader,
+    id: JobId,
+    now: Millis,
+) -> Result<Option<(Read, Side)>, StoreError> {
     reader.one_read(|s| {
         let Some(read) = s.job(id)? else {
             return Ok(None);
         };
-        let side = s.sides(&[id])?.remove(&id).unwrap_or_default();
+        let side = s.sides(&[id], now)?.remove(&id).unwrap_or_default();
         Ok(Some((read, side)))
     })
 }

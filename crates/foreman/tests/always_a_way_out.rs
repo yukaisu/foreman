@@ -699,7 +699,7 @@ impl<'a> Bench<'a> {
 
     /// 這個樣子畫面上能按的每一列。
     fn pressable(&self, job: JobId) -> Vec<&'static buttons::Row> {
-        let (read, side) = data::for_press(&self.w.reader, job).unwrap().unwrap();
+        let (read, side) = data::for_press(&self.w.reader, job, NOW).unwrap().unwrap();
         let seen = data::seen(&read, &side, NOW);
         buttons::ROWS
             .iter()
@@ -709,7 +709,7 @@ impl<'a> Bench<'a> {
 
     /// 按這一列，照整包給的比對值送；〔選項〕把 10 秒撥過去。做不了回原因。
     fn press(&self, job: JobId, row: &buttons::Row) -> Result<(), String> {
-        let (read, side) = data::for_press(&self.w.reader, job).unwrap().unwrap();
+        let (read, side) = data::for_press(&self.w.reader, job, NOW).unwrap().unwrap();
         let seen = data::seen(&read, &side, NOW);
         let Read::Ok(now) = &read else {
             panic!("工作 {job} 讀不出來");
@@ -739,6 +739,10 @@ impl<'a> Bench<'a> {
             "know" => json!("some"),
             "depth" => json!("gist"),
             "into" => json!(job - 1),
+            "title" => json!("一起管的"),
+            "kind" => json!("outside"),
+            "what" => json!("設備到貨"),
+            "job" => Value::Null,
             "until" => json!(NOW + 3_600_000),
             "on_news" => json!(false),
             "on" => json!(true),

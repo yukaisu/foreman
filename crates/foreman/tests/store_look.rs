@@ -217,7 +217,10 @@ fn risk(w: &World, id: JobId) -> String {
 
 /// 畫面拿到的：計畫過了沒、拿掉會怎樣。
 fn shown(w: &World, id: JobId) -> (bool, Off) {
-    let side = w.reader.one_read(|s| s.sides(&[id])).unwrap();
+    let side = w
+        .reader
+        .one_read(|s| s.sides(&[id], store_common::NOW))
+        .unwrap();
     let look = side[&id].look.clone().expect("畫面沒拿到標記");
     (look.late, look.off)
 }

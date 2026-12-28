@@ -19,6 +19,7 @@
     "upgrade_raw": "試跑沒過：新版開不起來（資料檔結構比程式新）",
     "health": [{"raw": "Claude Code 2.1.352 升版檢查沒過，先用 2.1.351", "since": 1796779800000},
       {"raw": "第 466 件工作做到一半，盯著的檔被改了：…資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層/資料夾名字很長的一層//home/me/.local/bin/git（現在找 git 會先找到這支，原本是 /usr/bin/git）、…very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-folder-name/very-long-fo.claude/settings.local.json（多出來的）、…hookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshookshook.git/hooks/pre-push（內容變了），另有 2 處", "since": 1796780700000}],
+    "when_met": {"on": true, "ignore_pace": false, "held": 0, "pace": null}, "new_job": null,
     "accounts": [],
     "week": {"start": 1796572800000, "end": 1796918400000, "goals": [], "done_before": [], "summary": null, "leftover": [], "nudge": null},
     "standup": null,

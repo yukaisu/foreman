@@ -11,11 +11,12 @@ use super::said::{LineRow, TextRow};
 use super::wake::Judged;
 use super::{
     HistoryRow, ItemRow, JobId, Look, Millis, Read, Readable, ReportRow, RunRow, StoreError,
-    ThroughStop, UpgradeRow,
+    ThroughStop, UpgradeRow, WaitOn,
 };
 use foreman_core::decide::{Status, Why};
 use foreman_core::said::{MOCKUP, SHOTS};
 use foreman_core::snapshot::Frozen;
+use foreman_core::start::{Gate, gate};
 use foreman_core::table::Table;
 use rusqlite::{OptionalExtension, Row};
 use std::collections::BTreeMap;
@@ -185,6 +186,19 @@ pub struct MergedRow {
     pub about: Option<String>,
 }
 
+/// 這件在等什麼，與條件到了卻還沒開始是被什麼擋著。給網頁的 `card.wait`、按鈕〔不再等待〕。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitNow {
+    pub on: WaitOn,
+    /// 有 `waits` 那一列（放著等）。沒有的是開工時就排了日期或等別件、條件到了卻被擋著的。
+    pub parked: bool,
+    pub picked: Option<String>,
+    pub since: Millis,
+    pub met_at: Option<Millis>,
+    /// `pace.rs` 的 `Held` 代號；沒被擋是 `None`。
+    pub held_by: Option<&'static str>,
+}
+
 /// 一件工作附帶的東西，都是最新那份。沒有的空著。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Side {
@@ -235,6 +249,14 @@ pub struct Side {
     pub words: Vec<ChatLine>,
     /// 已經結束、而且是能重新開啟的那種（`store/reopen.rs` 的 `offered`）。
     pub reopen: bool,
+    pub wait: Option<WaitNow>,
+}
+
+impl Side {
+    /// 放著等的那一筆；開工時就寫好要等什麼的不算。
+    pub fn parked(&self) -> Option<&WaitNow> {
+        self.wait.as_ref().filter(|w| w.parked)
+    }
 }
 
 /// 別件工作的標題，與它結束了沒（做完、取消都算；狀態讀不出來算沒有）。
@@ -483,6 +505,14 @@ impl<'a> Snap<'a> {
         super::apply::digest::taken(&self.reader.conn, date, key, url)
     }
 
+    pub fn switch_on(&self, name: &str) -> Result<bool, StoreError> {
+        self.reader.switch_on(name)
+    }
+
+    pub fn pace(&self) -> Result<Option<super::PaceRow>, StoreError> {
+        self.reader.pace()
+    }
+
     /// 〔新增工作〕能選什麼（規則在 `store/lane.rs`）。
     pub fn new_job(&self) -> Result<Option<super::LaneChoices>, StoreError> {
         super::apply::lane::choices(&self.reader.conn)
@@ -579,7 +609,8 @@ impl<'a> Snap<'a> {
     }
 
     /// 這幾件工作附帶的東西，每件一份（什麼都沒有的也有一份空的）。
-    pub fn sides(&self, ids: &[JobId]) -> Result<BTreeMap<JobId, Side>, StoreError> {
+    /// `now` 給 `wait` 用：條件到了的現在能不能自己開始，跟寫入那筆交易問同一支（`pace.rs` 的 `may_start`）。
+    pub fn sides(&self, ids: &[JobId], now: Millis) -> Result<BTreeMap<JobId, Side>, StoreError> {
         let mut all: BTreeMap<JobId, Side> = ids.iter().map(|id| (*id, Side::default())).collect();
         for (id, lines) in self.reader.lines_shown(ids)? {
             all.entry(id).or_default().lines = lines;
@@ -885,6 +916,45 @@ impl<'a> Snap<'a> {
                 Ok(())
             },
         )?;
+        let held = self.reader.may_start(now)?.err().map(|h| h.code());
+        let waiting = std::cell::RefCell::new(Vec::new());
+        self.each(
+            &format!("SELECT job_id FROM waits WHERE job_id {THESE}"),
+            ids,
+            |r| {
+                waiting.borrow_mut().push(r.get(0)?);
+                Ok(())
+            },
+        )?;
+        for id in waiting.into_inner() {
+            all.entry(id).or_default().wait = self.reader.wait_of(id)?.map(|w| WaitNow {
+                on: w.on,
+                parked: true,
+                picked: w.picked,
+                since: w.at,
+                met_at: w.met_at,
+                held_by: held.filter(|_| w.met_at.is_some()),
+            });
+        }
+        // 開工時就寫好要等什麼的沒有那一列；條件到了又被擋著時才有得說，平常由 `waits_for` 寫。
+        if held.is_some() {
+            for c in self.reader.start_candidates()? {
+                let Some(side) = all.get_mut(&c.job) else {
+                    continue;
+                };
+                if gate(&c.waits, c.not_before, now) != Gate::Go {
+                    continue;
+                }
+                side.wait = self.reader.last_met(c.job)?.map(|(on, at)| WaitNow {
+                    on,
+                    parked: false,
+                    picked: None,
+                    since: at,
+                    met_at: Some(at),
+                    held_by: held,
+                });
+            }
+        }
         Ok(all)
     }
 
