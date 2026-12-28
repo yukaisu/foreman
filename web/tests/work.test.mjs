@@ -1,0 +1,201 @@
+// 新面板（work.html）的資料怎麼算。預期的件數從假資料原文另算，不經過 work-data.js。
+// 守不到：畫上畫面的樣子、點擊與鍵盤、重畫後的還原（web-check-work.mjs 守）。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { classify, tabCount } from '../js/board.js';
+import { okHere } from '../js/dom.js';
+import { BLOCKED_LABEL, KIND_LABEL } from '../js/text.js';
+import { columnOf, detailOf, footOf, hits, lanesOf, modelOf, statusOf, SYS_MAX, visible } from '../js/work-data.js';
+import { wrapOf } from '../js/wrap.js';
+
+const tz = 'Asia/Taipei';
+const now = 1796781600000;
+const HOUR = 3_600_000;
+const job = (o = {}) => ({ id: 1, title: '甲', project: 'foreman', kind: 'work', parent: null, place: 'this_week', state: 'working', you: null, waits_for: null, ai: { running: true, doing: null, blocked: null }, snooze: null, progress: null, changed_at: now, place_since: now, ...o });
+const you = (kind, o = {}) => ({ kind, since: now - HOUR, asks: null, other: null, detail: null, ...o });
+const st = (o, more = {}) => statusOf(job(o), { tz, ...more });
+const model = (...jobs) => modelOf({ jobs }, { now, tz });
+const pick = (o = {}) => ({ project: null, lanes: new Set(), need: false, ...o });
+const said = (s) => [s.kind, [s.say, s.val].filter(Boolean).join('・')];
+
+const dir = new URL('../fixtures/', import.meta.url);
+const fixtures = [];
+for (const f of (await readdir(dir)).filter((x) => x.endsWith('.json'))) {
+  const fx = JSON.parse(await readFile(new URL(f, dir), 'utf8'));
+  if (Array.isArray(fx.snapshot?.jobs)) fixtures.push([f, fx]);
+}
+
+// 工作停在任何一種關卡等使用者，一定要算需要你處理。按〔開始〕與〔合併〕點名：漏掉的話工作會停著沒人知道。
+test('停在關卡等使用者的，每一種都算需要你處理', () => {
+  assert.ok('confirm_start' in KIND_LABEL && 'merge' in KIND_LABEL);
+  for (const kind of [...Object.keys(KIND_LABEL), 'brand_new_gate']) {
+    const m = model(job({ state: kind === 'failed' ? 'failed' : 'needs_you', you: you(kind), progress: { track: 'work', at: 4 } }));
+    assert.equal(m.need, 1, kind);
+    assert.equal(m.cards[0].val, KIND_LABEL[kind] ?? '等你處理', kind);
+  }
+  for (const [kind, word] of [['confirm_start', '等你開始'], ['merge', '合併']]) assert.deepEqual(said(st({ state: 'needs_you', you: you(kind) })), ['need', `需要你處理・${word}`]);
+});
+
+test('每種狀態算成什麼、卡上寫什麼、你要做的寫什麼', () => {
+  const none = '目前不需要處理';
+  const day = now + 48 * HOUR;
+  const rows = [
+    [{ place: 'later', state: 'failed', you: you('unreadable') }, 'need', '需要你處理・讀不出來', '這條讀不出來'],
+    [{ place: 'done', state: null }, 'done', '已結束', none],
+    [{ place: 'dropped', state: null }, 'done', '已結束', none],
+    [{ state: 'finished' }, 'done', '已結束', none],
+    [{ place: 'paused', state: null }, 'paused', '暫停', '想繼續時移回本週'],
+    [{ place: 'undecided', state: null }, 'wait', '等你通知・還沒決定要不要做', '決定要不要做'],
+    [{ place: 'later', state: null }, 'wait', '等你通知・以後再做', '想做的時候移回本週'],
+    [{ state: 'needs_you', you: you('approve_plan') }, 'need', '需要你處理・核准計畫', '計畫寫好了，等你核准'],
+    [{ state: 'not_started' }, 'wait', '等你通知・按開始', '按開始，AI 才會動手'],
+    [{ state: 'not_started', approved_waiting_start: true }, 'wait', '等你通知・按開始寫程式', '按開始寫程式，AI 才會動手'],
+    [{ state: 'snoozed', you: you('merge'), snooze: { until: day } }, 'wait', '等到某日・12/11', '做完了，等你決定要不要合併'],
+    [{ state: 'snoozed', you: you('merge'), snooze: { on_news: true } }, 'wait', '等你通知・有新動靜', '做完了，等你決定要不要合併'],
+    [{ state: 'waiting' }, 'run', '馬上接著走', none],
+    [{ state: 'waiting', waits_for: { jobs: [{ id: 12, title: '乙' }], until: day, leftovers: null } }, 'wait', '等另一件・#12', none],
+    [{ state: 'waiting', waits_for: { jobs: [{ id: 12 }, { id: 13 }, { id: 14 }], until: null } }, 'wait', '等另一件・#12 等 3 件', none],
+    [{ state: 'waiting', waits_for: { jobs: [], until: day } }, 'wait', '等到某日・12/11', none],
+    [{ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: 2 } }, 'wait', '等你通知・剩 2 件事沒處理', '處理剩下的 2 件事'],
+    [{ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: -1 } }, 'wait', '等你通知・看過剩下的事', '看過剩下的事再核准'],
+    [{ state: 'ai_gone' }, 'run', 'AI 沒在跑', '按重新開始'],
+    [{ state: 'working' }, 'run', 'AI 執行中', none],
+    [{ state: 'constructor' }, 'run', 'AI 執行中', none],
+    [{ state: 'needs_you', you: null }, 'run', 'AI 執行中', none],
+  ];
+  const at = new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'numeric', day: 'numeric' }).format(day);
+  for (const [o, kind, text, todo] of rows) {
+    const s = st(o);
+    assert.deepEqual([...said(s), s.todo], [kind, text.replace('12/11', at), todo], JSON.stringify(o));
+  }
+  assert.equal(st({ state: 'ai_gone' }, { stalled: true }).todo, '等控制程式恢復');
+});
+
+test('沒叫 AI 的九種原因：四種要人處理，五種會自己好；不認得的請你去看', () => {
+  const todo = { quota: 0, quota_unknown: 0, quota_near: 0, busy: 0, queued: 0, no_age_gate: 1, claude_unverified: 1, editor_open: 1, bad_guard: 1 };
+  assert.deepEqual(Object.keys(todo).sort(), Object.keys(BLOCKED_LABEL).sort());
+  for (const [why, you] of Object.entries(todo)) {
+    const s = st({ ai: { blocked: { why } } });
+    assert.deepEqual([s.kind, s.say, s.spin, s.todo], ['run', BLOCKED_LABEL[why], undefined, you ? `要你處理：${BLOCKED_LABEL[why]}` : '目前不需要處理'], why);
+  }
+  assert.equal(st({ ai: { blocked: { why: 'toString' } } }).todo, '到原本的首頁看原因');
+});
+
+test('在哪一欄：後端給的優先，沒給才照進度估', () => {
+  const work = ['goal', 'answer', 'make', 'result', 'result'];
+  work.forEach((c, at) => assert.equal(columnOf(job({ progress: { track: 'work', at } })), c, `工作第 ${at} 格`));
+  for (const at of [0, 1, 2]) assert.equal(columnOf(job({ progress: { track: 'topic', at } })), 'answer');
+  for (const o of [{ place: 'undecided', state: null }, { place: 'later', state: null }, { state: 'not_started' }]) assert.equal(columnOf(job(o)), 'goal');
+  for (const o of [{}, { place: 'paused', state: null }, { progress: { track: 'constructor', at: 0 } }, { progress: { track: 'work', at: 9 } }]) assert.equal(columnOf(job(o)), 'make');
+  const progress = { track: 'work', at: 0 };
+  assert.equal(columnOf(job({ progress, card: { column: 'result' } })), 'result');
+  for (const card of [null, { column: null }, { column: 'constructor' }]) assert.equal(columnOf(job({ progress, card })), 'goal');
+});
+
+test('每份假資料：沒結束的每件剛好一張卡，需要處理加頁尾另有幾件等於原本首頁的件數', () => {
+  assert.ok(fixtures.length > 8);
+  for (const [f, fx] of fixtures) {
+    const s = fx.snapshot;
+    const m = modelOf(s, { now: fx.now, tz });
+    const unreadable = (j) => j.state === 'failed' && j.you?.kind === 'unreadable';
+    const over = (j) => !unreadable(j) && (['done', 'dropped'].includes(j.place) || j.state === 'finished');
+    const quiet = (j) => j.kind === 'umbrella' && !(['needs_you', 'failed'].includes(j.state) && j.you);
+    const want = s.jobs.filter((j) => !over(j) && !quiet(j)).map((j) => j.id).sort((a, b) => a - b);
+    assert.deepEqual(m.cards.map((c) => c.id).sort((a, b) => a - b), want, f);
+    assert.equal(m.open, want.length, f);
+    assert.equal(m.ended.length, s.jobs.filter(over).length, f);
+    for (const layout of ['1', '2', '3']) assert.equal(visible(m.cards, pick(), layout).length, want.length, f);
+    const wrap = wrapOf(s);
+    const left = wrap ? wrap.count - wrap.jobs.size : 0;
+    assert.equal(m.need + footOf({ transport: 'up', now: fx.now, snapshot: s }, left, tz).other, tabCount(classify(s), left), f);
+    for (const p of m.projects) assert.equal(visible(m.cards, pick({ project: p.name })).length, s.jobs.filter((j) => want.includes(j.id) && j.project === p.name).length, `${f} ${p.name}`);
+    assert.equal(lanesOf(m, null).reduce((n, l) => n + l.open, 0), want.length, f);
+  }
+});
+
+const team = [
+  job({ id: 9, title: '後台改版', kind: 'umbrella' }),
+  job({ id: 10, parent: { id: 9 } }), job({ id: 11, parent: { id: 9 }, state: 'finished' }), job({ id: 12, parent: { id: 9 }, place: 'dropped', state: null }),
+  job({ id: 13, parent: { id: 99 } }), job({ id: 14, project: 'vfa', state: 'needs_you', you: you('merge') }),
+];
+test('統籌工作只當子專案的名字；等你時才出一張卡，歸在自己那個子專案', () => {
+  const m = model(...team);
+  assert.deepEqual(m.cards.map((c) => c.id), [14, 10, 13]);
+  assert.deepEqual(lanesOf(m, null), [{ id: 9, name: '後台改版', open: 1, done: 1 }, { id: null, name: '未歸屬子專案', open: 2, done: null }]);
+  const asks = model({ ...team[0], state: 'needs_you', you: you('all_done') }, ...team.slice(1));
+  assert.equal(asks.cards.find((c) => c.id === 9)?.lane, 9);
+  assert.equal(asks.open, 4);
+});
+
+test('篩選：專案、子專案疊加；只看需要處理時跨專案；分組清單不套子專案', () => {
+  const m = model(...team);
+  const ids = (p, layout) => visible(m.cards, pick(p), layout).map((c) => c.id);
+  assert.deepEqual(ids({ project: 'foreman' }), [10, 13]);
+  assert.deepEqual(ids({ project: 'foreman', lanes: new Set([9]) }), [10]);
+  assert.deepEqual(ids({ lanes: new Set([9, null]) }), [14, 10, 13]);
+  assert.deepEqual(ids({ project: 'foreman', lanes: new Set([9]) }, '2'), [10, 13]);
+  assert.deepEqual(ids({ project: 'foreman', lanes: new Set([9]), need: true }), [14]);
+  assert.deepEqual(m.projects, [{ name: 'foreman', n: 2 }, { name: 'vfa', n: 1 }]);
+});
+
+test('搜尋比編號、標題、名稱、子專案名；空白不算', () => {
+  const [c] = model(team[0], job({ id: 10, title: '開店清單 ABC', parent: { id: 9 }, card: { name: '後台｜清單' } })).cards;
+  for (const q of ['10', '#10', 'abc', '後台｜', '後台改版 ']) assert.ok(hits(c, q), q);
+  for (const q of ['', '  ', '找不到']) assert.ok(!hits(c, q), q);
+});
+
+test('需要處理的排最前、等越久越前；七天以上標最重', () => {
+  const need = (id, hours) => job({ id, state: 'needs_you', you: you('merge', { since: now - hours * HOUR }) });
+  const m = model(job({ id: 1 }), need(5, 2), need(3, 24 * 8), need(4, 24 * 3), job({ id: 6, state: 'needs_you', you: you('merge', { since: null }) }));
+  assert.deepEqual(m.cards.map((c) => c.id), [3, 4, 5, 6, 1]);
+  assert.deepEqual(m.cards.map((c) => c.age && [c.age.text, c.age.level]), [['已等 8 天', 3], ['已等 3 天', 2], ['已等 2 小時', 1], null, null]);
+});
+
+test('已結束照結束時間新的在上；本週做完的看最後有變的時間；結論、放棄原因、併進都寫', () => {
+  const m = model(
+    job({ id: 1, place: 'done', state: null, place_since: now - 9 * HOUR, delivered: '做好了' }),
+    job({ id: 2, state: 'finished', place_since: now - 99 * HOUR, changed_at: now }),
+    job({ id: 3, place: 'dropped', state: null, place_since: now - 5 * HOUR, dropped_reason: '不需要了' }),
+    job({ id: 4, place: 'dropped', state: null, place_since: null, merged_into: { id: 1, title: '甲' }, dropped_reason: '併進：甲' }),
+  );
+  assert.deepEqual(m.ended.map((e) => [e.id, e.out]), [[2, '沒有寫結論'], [3, '放棄：不需要了'], [1, '做好了'], [4, '併進「甲」']]);
+});
+
+const detail = (o) => detailOf(job(o), { now, tz });
+const rowsOf = (d) => Object.fromEntries(d.rows.map((r) => [r.key, r.text]));
+test('右側說明：沒有的整列不出現，補了資料照補的寫', () => {
+  const need = { state: 'needs_you', you: you('approve_plan') };
+  for (const card of [undefined, null]) {
+    const d = detail({ ...need, card });
+    assert.deepEqual(rowsOf(d), { todo: '計畫寫好了，等你核准' });
+    assert.deepEqual([d.type, d.change, d.note, d.incomplete, d.act], [null, null, null, false, true]);
+  }
+  const card = { type: 'fix', name: '短名', change: '變快', origin: '起', progress: '進', stuck: '卡', todo: '做', after: '後', note: '註', incomplete: true };
+  const d = detail({ ...need, card });
+  assert.deepEqual(d.rows.map((r) => [r.label, r.text]), [['起因', '起'], ['目前進度', '進'], ['卡在哪裡', '卡'], ['你要做的', '做'], ['完成之後', '後']]);
+  assert.deepEqual([d.name, d.change, d.type, d.note, d.incomplete], ['短名', '變快', 'fix', '註', true]);
+  assert.deepEqual(rowsOf(detail({ ai: { doing: '正在改測試' } })), { progress: '正在改測試', stuck: '無', todo: '目前不需要處理' });
+  assert.deepEqual(rowsOf(detail({ state: 'not_started' })), { stuck: '等你通知・按開始', todo: '按開始，AI 才會動手' });
+  assert.equal(rowsOf(detail({ state: 'waiting', waits_for: { jobs: [{ id: 2, title: '乙' }] } })).stuck, '等「乙」做完。');
+  assert.equal(rowsOf(detail({ state: 'ai_gone' })).stuck, 'AI 沒在跑');
+  assert.equal(rowsOf(detail({ place: 'paused', state: null })).stuck, '暫停');
+  const over = detail({ state: 'finished', delivered: '做好了' });
+  assert.deepEqual([rowsOf(over), over.act], [{ out: '做好了' }, false]);
+});
+
+test('頁尾：系統提醒寫得出原因，按鈕沒開不寫，換新版不會被別的提醒擋住', () => {
+  const base = { at: now, buttons_open: false, buttons_off_raw: '沒開', upgrade_raw: null, health: [], jobs: [] };
+  const foot = (o, v = {}) => footOf({ transport: 'up', now, snapshot: { ...base, ...o }, ...v }, 0, tz);
+  assert.deepEqual(foot({}), { other: 0, sys: null, fresh: false });
+  const f = foot({ health: [{ raw: '備份沒做成'.repeat(20), since: now }, { raw: '乙', since: now }] }, { versionChanged: true });
+  assert.equal(f.sys.text, `${'備份沒做成'.repeat(SYS_MAX / 5)}…`);
+  assert.deepEqual([f.sys.bold, f.sys.more, f.fresh], ['系統提醒：', '等 2 則', true]);
+  assert.match(foot({}, { transport: 'down' }).sys.bold, /^連不上，資料停在/);
+  assert.equal(foot({ revisions: [{ id: 1 }], reports: [{ id: 1, job: null, seen: false }, { id: 2, job: null, seen: true }] }).other, 2);
+});
+
+test('同站連結只收原本的首頁', () => {
+  for (const v of ['./', './?job=412', './?job=412&f=normal']) assert.ok(okHere(v), v);
+  for (const v of ['//evil.com', '../', './work.html', './?a=<b>', '/api/home', 'javascript:alert(1)', './\n', null]) assert.ok(!okHere(v), String(v));
+});
