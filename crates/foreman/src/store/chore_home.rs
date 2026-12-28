@@ -179,7 +179,10 @@ impl Traces {
             let end = here.find(|c: char| c.is_whitespace() || "，。、；：（）「」`".contains(c));
             let shown = &here[..end.unwrap_or(here.len())];
             // 用 `..` 繞出去的看不出是誰的，當成不是那邊的。
-            let theirs = to.holds(here) && !shown.split('/').any(|part| part == "..");
+            let theirs = to.holds(here)
+                && !shown
+                    .split('/')
+                    .any(|part| part.starts_with("..") && !part.starts_with("..."));
             // 一個專案放在另一個底下時，算比較裡面的那個的。
             let near = (self.at.path.as_deref()).and_then(|p| here.strip_prefix(p));
             // 原本專案旁邊的備份（`foo.bak`）也算說到它。
@@ -211,21 +214,33 @@ fn has_word(text: &str, word: &str) -> bool {
     })
 }
 
-/// 接在數字後面，說的是多久。要整個詞：「工作 17 小修」說的是那件工作。
-const LONG: [&str; 7] = ["天", "週", "小時", "分鐘", "個月", "個小時", "個禮拜"];
+/// 接在數字後面，說的是多久。只列分得清楚的：「工作 17 小修」「工作 17 週報」說的是那件工作，拿不準就當編號、交給使用者。
+const LONG: [&str; 8] = [
+    "天",
+    "小時",
+    "分鐘",
+    "個月",
+    "個小時",
+    "個禮拜",
+    "個星期",
+    "個工作天",
+];
 
 /// 「工作 C9001」「工作17」這種；`text` 已經是小寫。「工作 3 天」說的是多久，不算。
 fn job_named(text: &str) -> Option<String> {
     text.match_indices("工作").find_map(|(at, word)| {
-        let rest =
-            text[at + word.len()..].trim_start_matches([' ', '#', '＃', '「', '（', '(', '`']);
+        let rest = text[at + word.len()..]
+            .trim_start_matches("編號")
+            .trim_start_matches([' ', '#', '＃', '「', '【', '（', '(', '`', '：', ':']);
         let digits = rest.strip_prefix(|c: char| c.is_ascii_lowercase());
         let digits = digits.unwrap_or(rest);
         let n = digits.find(|c: char| !c.is_ascii_digit());
         let n = n.unwrap_or(digits.len());
         let len = rest.len() - digits.len() + n;
         let after = digits[n..].trim_start();
-        let long = len == n && LONG.iter().any(|unit| after.starts_with(unit));
+        let long = len == n
+            && LONG.iter().any(|unit| after.starts_with(unit))
+            && !after.starts_with("天數");
         (n > 0 && !long).then(|| format!("工作 {}", rest[..len].to_uppercase()))
     })
 }

@@ -49,8 +49,9 @@ const TAKEN_OFF: [&str; 2] = ["你用指令拿掉：", "編輯器裡的 AI 拿�
 const NOT_BEGUN: &str = "還沒開始就放棄了";
 const GAVE_UP_TWICE: &str = "放棄了兩次";
 
-/// 換到別的專案、後來又收回來的那一筆（`chores` 的欄位），`how` 開頭是 `call_back` 寫的這幾個字。
-const CALLED_BACK: &str = "(state = 'dropped' AND instr(how, '收回了：') = 1)";
+/// 換到別的專案、後來又收回來的那一筆（`chores` 的欄位），`how` 是 `call_back` 寫的那句。
+const CALLED_BACK: &str =
+    "(state = 'dropped' AND how LIKE '收回了：工作 %後來說不是改這個專案的檔')";
 
 /// 用指令拿掉的（`chores` 的欄位）。
 const REMOVED: &str = "(state = 'dropped' AND (instr(how, '你用指令拿掉：') = 1 OR instr(how, '編輯器裡的 AI 拿掉：') = 1))";
@@ -144,18 +145,24 @@ fn copies(
 
 /// 第 `same` 件先前已經換到別的專案的清單：回那邊的號。重寫交接、另一件工作又報一次，不認回來就兩份；
 /// 那邊做完的也算，做過了。`to`：這次說在哪個專案；空的是沒說，換到哪都算。
-/// 這次交接已經有一件掛上去的不算：同一號說了兩件事，第二件要另開，不然它的內容沒有人看得到。
+/// 沒說的，那個號要是自己專案的才算：寫了別的專案的號多半是打錯，掛上去等於默默吞掉。
+/// 這次交接已經有一件掛上去、或另一件的內容跟它一樣（`what` 是這一件的）的不算：同一號說了兩件事，不然有一件沒有人看得到。
 pub(super) fn moved_before(
     tx: &Transaction,
     (job, run): (JobId, i64),
     to: Option<&str>,
     same: Option<i64>,
+    what: &str,
 ) -> Result<Option<i64>, StoreError> {
     let Some(same) = same else { return Ok(None) };
-    let sql =
-        "SELECT EXISTS (SELECT 1 FROM leftovers WHERE job_id = ?1 AND run = ?2 AND chore_id = ?3)";
+    let sql = "SELECT EXISTS (SELECT 1 FROM chores c JOIN jobs j ON j.project = c.project WHERE c.id = ?1 AND j.id = ?2)";
+    if to.is_none() && !tx.query_row(sql, [same, job], |r| r.get::<_, bool>(0))? {
+        return Ok(None);
+    }
+    let sql = "SELECT EXISTS (SELECT 1 FROM leftovers l JOIN chores c ON c.id = ?3 WHERE l.job_id = ?1 AND l.run = ?2 \
+         AND (l.chore_id = c.id OR (l.same_as = ?4 AND l.what = c.what AND c.what <> ?5)))";
     for (id, project) in copies(tx, same, (job, run))? {
-        let taken: bool = tx.query_row(sql, [job, run, id], |r| r.get(0))?;
+        let taken: bool = tx.query_row(sql, params![job, run, id, same, what], |r| r.get(0))?;
         if !taken && to.is_none_or(|to| to == project) {
             return Ok(Some(id));
         }
@@ -170,7 +177,7 @@ pub(super) fn listed_at(tx: &Transaction, same: Option<i64>) -> Result<Option<St
 }
 
 /// 這一批的第 `chore` 件換過去了，後來改口說不是：那邊還沒動、也只有這件工作報過的收回來，回 `true`；
-/// 已經在一批裡、做完、別件也報過的收不回來，回 `false`。沒換過也是 `true`。`to`：這次說在哪個專案，那邊的留著。
+/// 已經在一批裡、做完、別件也報過（含還沒收進清單）的收不回來，回 `false`。沒換過也是 `true`。`to`：這次說在哪個專案，那邊的留著。
 fn call_back(
     tx: &Transaction,
     now: Millis,
@@ -179,7 +186,8 @@ fn call_back(
 ) -> Result<bool, StoreError> {
     let mut all = copies(tx, chore, (job, 0))?;
     all.retain(|(_, p)| Some(p.as_str()) != to);
-    let sql = "SELECT state = 'open' AND NOT EXISTS (SELECT 1 FROM leftovers l WHERE l.chore_id = chores.id AND l.job_id <> ?2) \
+    let sql = "SELECT state = 'open' AND NOT EXISTS (SELECT 1 FROM leftovers l WHERE l.job_id <> ?2 \
+         AND (l.chore_id = chores.id OR (l.same_as = chores.id AND l.state = 'open'))) \
          FROM chores WHERE id = ?1";
     for (id, _) in &all {
         if !tx.query_row(sql, [*id, job], |r| r.get(0))? {
@@ -511,7 +519,7 @@ pub(super) enum Theirs {
 pub(super) enum Fate {
     /// 沒做成，放回清單第幾件：剩事當場收掉。
     Back(i64),
-    /// 不放回去（用指令拿掉過，或已經換到別的專案、收不回來）：剩事當場劃掉，後面是那件怎麼了。
+    /// 不放回去（用指令拿掉過、收回原本的專案了，或已經換到別的專案、收不回來）：剩事當場劃掉，後面是那件怎麼了。
     Gone(i64, &'static str),
     /// 交給使用者的原因。
     Yours(&'static str),
@@ -590,16 +598,20 @@ pub(super) fn account(
         }
     }
     let mut gone = Vec::new();
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM chores WHERE id = ?1 AND {CALLED_BACK})");
     for id in &every {
-        if removed(tx, *id)? {
-            gone.push(*id);
+        if tx.query_row(&sql, [*id], |r| r.get(0))? {
+            gone.push((*id, "已經收回原本的專案了"));
+        } else if removed(tx, *id)? {
+            gone.push((*id, "已經拿掉了"));
         }
     }
+    let over = |id| gone.iter().find(|(g, _)| *g == id).map(|(_, over)| *over);
     Ok((list.iter())
         .map(|(x, theirs, _)| {
             let id = x.same_as.filter(|id| every.contains(id))?;
             match x.kind.as_str() {
-                "ai" | "later" if gone.contains(&id) => Some(Fate::Gone(id, "已經拿掉了")),
+                "ai" | "later" if over(id).is_some() => over(id).map(|over| Fate::Gone(id, over)),
                 "ai" | "later" if stays.contains(&id) => {
                     Some(Fate::Gone(id, "已經換到別的專案的清單"))
                 }

@@ -167,6 +167,11 @@ fn what_mentions_where_it_came_from_is_left_to_you() {
         ("工作（C9001）留下的", "工作 C9001"),
         ("工作 17 小修時看到的", "工作 17"),
         ("工作 17 分支上的寫法", "工作 17"),
+        ("工作 17 天數算錯那件", "工作 17"),
+        ("工作 17 週報的標題", "工作 17"),
+        ("工作【C9001】", "工作 C9001"),
+        ("工作編號：C9001", "工作 C9001"),
+        ("改 /home/me/work/shop/.., 看", "/home/me/work/shop/..,"),
         (
             "抄 /home/me/work/shop.bak/a.md",
             "/home/me/work/shop.bak/a.md",
@@ -199,6 +204,7 @@ fn what_mentions_where_it_came_from_is_left_to_you() {
         "改 ~/work/shop/README.md 那句",
         "改 /home/me/work/shop。",
         "這份工作 3 天就做得完",
+        "這份工作 3 個工作天就好",
         "改 /home/me/work/shop/...底下那幾個檔",
         "改 src/home/index.vue 與 web/~x",
         "foremanship、my-foreman 都不是",
@@ -314,6 +320,16 @@ fn layers_count_across_projects() {
     t.begin(3);
     t.wrapped(&[("早就有", "ai")]);
     t.ticks(1);
+    // 店面清單的第 8 件剛被別件換走、成了第 9 件：第 3 件工作還寫舊的號，也不是新的事。
+    t.wrapped_in("shop", &[("換走的", "ai")]);
+    t.ticks(1);
+    let mover = t.busy_in("shop");
+    let x = SaidLeftover {
+        same_as: Some(8),
+        ..to("foreman", "換走的")
+    };
+    t.gave(mover, 1, vec![x]);
+    t.ticks(1);
     let old = SaidLeftover {
         same_as: Some(7),
         ..to("foreman", "也看到")
@@ -321,12 +337,12 @@ fn layers_count_across_projects() {
     t.accounts(
         3,
         t.run(3),
-        vec![to("foreman", "新的"), old],
+        vec![to("foreman", "新的"), old, same("也是換走的", "ai", 8)],
         &[4, 5, 6],
         &[],
     );
     t.ticks(3);
-    assert_eq!(t.lists(), ["foreman 7 早就有"]);
+    assert_eq!(t.lists(), ["foreman 7 早就有", "foreman 9 換走的"]);
     let said = t.shows(3, &["第 2 層，交給你看", "在小事清單第 7 件：也看到"]);
     assert_eq!(said.matches("交給你看").count(), 1, "{said}");
 }
@@ -565,12 +581,14 @@ fn an_older_batch_cannot_move_what_a_newer_one_holds() {
 #[test]
 fn odd_titles_and_places_are_still_recognized() {
     let mut t = t("else-odd");
-    t.register("foreman", "/srv/tower-src", None);
+    let remote = Some("https://git.test/me/ＴＯＷＥＲ.git");
+    t.register("foreman", "/srv/tower-src", remote);
     t.register("shop", "/home/me/work/shop", None);
     t.kept(
         to("shop", "抄 /srv/tower-src.bak/a.md"),
         "原本專案的事（/srv/tower-src.bak/a.md）",
     );
+    t.kept(to("shop", "照 tower 的寫法"), "原本專案的事（ｔｏｗｅｒ）");
     let conn = rusqlite::Connection::open(&t.db).unwrap();
     let job = t.busy_in("foreman");
     let sql = "UPDATE jobs SET title = '修第１季報表', version = version + 1 WHERE id = ?1";
@@ -598,6 +616,11 @@ fn a_number_that_just_moved_is_followed() {
     t.ticks(1);
     assert_eq!(t.lists(), ["shop 2 店名錯字"]);
     assert_eq!(t.status(late), Status::Done);
+    // 別的專案的號、沒寫是哪個專案：不跟過去，內容看得到。
+    let typo = t.busy_in("blog");
+    t.gave(typo, 1, vec![same("文章的圖太大", "ai", 1)]);
+    t.ticks(1);
+    assert_eq!(t.lists(), ["blog 3 文章的圖太大", "shop 2 店名錯字"]);
     let third = t.busy_in("blog");
     let x = SaidLeftover {
         same_as: Some(2),
@@ -606,7 +629,7 @@ fn a_number_that_just_moved_is_followed() {
     t.gave(third, 1, vec![x]);
     t.ticks(1);
     t.shows(third, &["（foreman），寫的號卻是 shop 清單上的，交給你看"]);
-    assert_eq!(t.lists(), ["shop 2 店名錯字"]);
+    assert_eq!(t.lists().len(), 2);
 }
 
 /// 重寫交接時同一號多說了一件事：那邊兩件都看得到。
@@ -618,6 +641,13 @@ fn a_second_thing_added_in_a_rewrite_is_listed() {
         ..to("shop", what)
     };
     let list = vec![x("店名錯字"), x("價錢沒對齊"), item("要選", "you")];
+    t.again(2, 2, list, &[2, 3], &[]);
+    t.ticks(3);
+    assert_eq!(t.lists(), ["shop 4 店名錯字", "shop 5 價錢沒對齊"]);
+
+    // 新的那件寫在前面也一樣。
+    let mut t = moved_away("else-pair-first");
+    let list = vec![x("價錢沒對齊"), x("店名錯字"), item("要選", "you")];
     t.again(2, 2, list, &[2, 3], &[]);
     t.ticks(3);
     assert_eq!(t.lists(), ["shop 4 店名錯字", "shop 5 價錢沒對齊"]);
@@ -635,6 +665,7 @@ fn what_was_called_back_stays_back() {
     t.again(2, 2, failed(1), &[2, 3], &[]);
     assert_eq!(t.states(), "open done done dropped");
     t.again(3, 3, failed(4), &[], &[]);
+    t.shows(3, &["小事清單第 4 件已經收回原本的專案了"]);
     t.ticks(1);
     assert_eq!(t.states(), "open done done dropped");
 
@@ -644,9 +675,9 @@ fn what_was_called_back_stays_back() {
         ..to("shop", "也看到店名")
     };
     t.left(vec![x]);
-    t.again(2, 2, failed(1), &[2, 3], &[]);
+    t.again(2, 2, vec![you()], &[1, 2, 3], &[]);
     t.ticks(2);
-    assert_eq!(t.states(), "open done done dropped");
+    assert_eq!(t.lists(), ["shop 4 店名錯字"], "別件也報過，不收回");
 
     // 你拿掉的理由剛好一樣，也還是拿掉的。
     let mut t = moved_away("else-back-words");

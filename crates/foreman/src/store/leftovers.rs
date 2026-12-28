@@ -171,7 +171,7 @@ pub(super) fn save(
             && work
             && (later
                 || (chores::on_list(tx, &project, x.same_as)?.is_none()
-                    && chores::moved_before(tx, (job, run), None, x.same_as)?.is_none()))
+                    && chores::moved_before(tx, (job, run), None, x.same_as, &x.what)?.is_none()))
         {
             Some(deep_note())
         } else if blind {
@@ -243,7 +243,7 @@ fn goes_to(
 ) -> Result<Result<Landing, String>, StoreError> {
     let there = match chores::on_list(tx, to, same)? {
         Some(chore) => Some(chore),
-        None => chores::moved_before(tx, (job, run), Some(to), same)?,
+        None => chores::moved_before(tx, (job, run), Some(to), same, text[0])?,
     };
     // 寫的是自己專案清單的號（不是在交代這一批）：同一件已經在這邊，另開一筆就兩邊各一份。
     let sql = "SELECT project FROM jobs WHERE id = ?1";
@@ -623,7 +623,7 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
         true => None,
         // 交接的時候，那件剛被別件工作換到別的專案：掛到換過去的那筆。
         false => match chores::on_list(tx, &project, same)? {
-            None => chores::moved_before(tx, (from, run), None, same)?,
+            None => chores::moved_before(tx, (from, run), None, same, &text[0])?,
             on => on,
         },
     };
