@@ -150,7 +150,8 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     const [main, ways, first] = [await fresh('室內定位'), await fresh('換地圖'), await fresh('先做的那件')];
     await until('三件都該停下來問', async () => (await Promise.all([main, ways, first].map(jobOf))).every((j) => j?.you?.kind === 'choose'), HELD_MS);
     await see(main);
-    ok((await count('.op')) === 3 && (await text('.dfoot .go.pri')) === '確定，交回 AI', '題目該有三個選項，預選「開始」');
+    // 後端先知道它停下來問，網頁晚一點才收到：等畫面換好再量。
+    await until('題目該有三個選項，預選「開始」', async () => (await count('.op')) === 3 && (await text('.dfoot .go.pri')) === '確定，交回 AI');
     await shot('845-題目');
     await pick(main, '延後');
     await until('選延後：該有倒數與〔復原〕', async () => (await btn('B74').count()) === 1);
