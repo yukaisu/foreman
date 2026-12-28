@@ -6,6 +6,7 @@
 use super::engine_common;
 use super::store_common::snapshot_of;
 use super::worker_common::{Running, temp_dir};
+use foreman::claude_keeper::{IDLE_HEAD, READY_HEAD};
 use foreman::cmd_run::{runs_dir, work_dir};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
@@ -24,6 +25,9 @@ pub const MODEL: &str = "claude-haiku-5-5";
 
 /// 每支等 AI 做完的上限。
 pub const LIMIT: Duration = Duration::from_secs(180);
+
+/// 等 Claude Code 重驗完的上限：平常約 3 分半。
+const VERIFY_LIMIT: Duration = Duration::from_secs(600);
 
 pub fn model() -> String {
     std::env::var("FOREMAN_TEST_MODEL").unwrap_or_else(|_| MODEL.to_string())
@@ -48,7 +52,8 @@ pub fn claude() -> String {
 /// `foreman run --ai claude`，沒有驗過的版本時會先在背景跑一輪 `claude-check`、過了才起 AI；共用之後整輪只驗一次（照名字排第 4 支最前面，
 /// 它開場那輪驗過之後，第 2 支再整套跑一次）。
 /// 紀錄裡驗過的那份記的是經過這支捷徑的路徑，所以這支測試的資料夾過了也不刪（`scratch::keep`）：
-/// 刪了的話下一支看到「複製的那份不見了」又從頭驗一輪（約 3 分半），超過等工作走完的 3 分鐘。
+/// 刪了的話下一支看到「複製的那份不見了」又從頭驗一輪（約 3 分半）。留著也會不見：上一輪測試留下的資料夾一小時後會被
+/// 別的測試程式清掉，所以 `Stage::run` 遇到重驗會等它驗完。
 pub fn share_versions(db: &Path) {
     let shared = Path::new(env!("CARGO_TARGET_TMPDIR")).join("claude-real-versions");
     std::fs::create_dir_all(&shared).unwrap();
@@ -158,7 +163,25 @@ impl Stage {
     }
 
     /// 控制程式要 7 天那道擋才肯起 AI，所以真的跑時一定要給。
+    /// 起好、AI 可以跑了才回：正在重驗 Claude Code 時等它驗完，那段時間不算進各支等 AI 的上限。
     pub fn run(&self) -> Running {
+        let running = self.start();
+        let said = || std::fs::read_to_string(self.dir.join("run.out")).unwrap_or_default();
+        let why = || {
+            let err = std::fs::read_to_string(self.dir.join("run.err")).unwrap_or_default();
+            format!("foreman run 印的：\n{}{err}", said())
+        };
+        // 「AI 沒在跑」印在「巡查開始」那行之前（見 `cmd_run`）：等到那行就知道這次要不要重驗。
+        let up = || said().contains("巡查開始：");
+        wait_within("控制程式起好", LIMIT, up, why);
+        if said().contains(IDLE_HEAD) {
+            let ready = || said().contains(READY_HEAD);
+            wait_within("Claude Code 重驗完", VERIFY_LIMIT, ready, why);
+        }
+        running
+    }
+
+    fn start(&self) -> Running {
         let out = std::fs::File::create(self.dir.join("run.out")).unwrap();
         let err = std::fs::File::create(self.dir.join("run.err")).unwrap();
         Command::new(env!("CARGO_BIN_EXE_foreman"))
