@@ -56,7 +56,12 @@ const env = {
     lane: (id) => { env.pick.need = false; if (!env.pick.lanes.delete(id)) env.pick.lanes.add(id); draw(); },
     need: () => { env.pick.need = !env.pick.need; draw(); },
     // 換一件展開時，舊的那件收起來的通知可能後到，不能把新的洗掉。
-    ended: (id, open) => { if (open) env.ended.id = id; else if (env.ended.id === id) env.ended.id = null; },
+    ended: (id, open) => {
+      if (!open) { if (env.ended.id === id) env.ended.id = null; return; }
+      if (env.ended.id === id) return; // 重畫後自己又打開的那次
+      env.ended.id = id;
+      draw(); // 〔重新開啟〕只畫在展開的那件
+    },
     reload: () => location.reload(),
     redraw: () => draw(),
     tab: (key) => { env.tab = key; draw(); find(`tab:${key}`)?.focus({ preventScroll: true }); },
@@ -227,7 +232,8 @@ document.addEventListener('click', (e) => { if (!e.target.closest('#ended, #corn
 document.addEventListener('click', (e) => {
   if (!env.ended.open && !$('ended').hidden) draw();
   if (!e.target.closest('.dfoot') && closePop()) draw();
-  if (env.auto && !e.target.closest('#auto')) { env.auto = false; draw(); }
+  // 按的那顆可能已經被重畫換掉：照按下當時在哪裡算。
+  if (env.auto && !e.composedPath().includes($('auto'))) { env.auto = false; draw(); }
 });
 addEventListener('keydown', (e) => {
   if (e.key === '/' && !e.target.closest('input, textarea, select')) {
