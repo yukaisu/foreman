@@ -1,7 +1,7 @@
 //! 看板上一張卡的規則（`card`）：說明卡的字數與必填、放哪一欄、過期的字還給不給看。
 //!
 //! 邊界：拿 repo 裡四張正式的步驟表，狀態是手填的（停在哪一格、為什麼停），不經資料檔。
-//! 保護不到：AI 真的交得出來（`foreman` 的 `claude_real.rs`）、退回改說明那一輪（`card_rounds.rs`）。
+//! 保護不到：AI 真的交得出來、退回改說明那一輪：這兩樣還沒做。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::card::{Card, FIELDS, check, column, fresh, shown};

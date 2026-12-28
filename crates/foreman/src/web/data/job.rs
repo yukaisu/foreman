@@ -181,6 +181,7 @@ pub fn one(
         "ai": live.ai,
         "snooze": live.snooze,
         "progress": live.progress,
+        "card": crate::card_view::of(read, side, extra.card.as_ref(), live.state),
         "pr": side.pr.as_ref().map(|p| {
             // 讀不懂（只有手改的資料）給空的：合併那格讀同一欄會停下，不會因此漏查就合。
             let others: Vec<OtherCommit> = serde_json::from_str(&p.others).unwrap_or_default();

@@ -73,13 +73,20 @@ fn old_small_fix() -> Snapshot {
     let mut facts: Vec<&str> = text.split("[facts.").collect();
     facts.retain(|f| !f.starts_with("needs_mockup]") && !f.starts_with("ui_changed]"));
     let joined = facts.join("[facts.");
-    let text = joined.replace("format = 14", "format = 8");
+    let text = no_board_marks(&joined).replace("format = 16", "format = 8");
     assert_ne!(text, joined, "沒換到格式號的話，測的會是新表");
     let text = text
         .replace("\nfresh_after = 6\n", "\n")
         .replace("sets = [\"needs_mockup\"]\n", "")
         .replace(", \"ui_changed\"]", "]");
     freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0
+}
+
+/// 拿掉格式 16 才有的三個看板用的欄位。
+fn no_board_marks(text: &str) -> String {
+    let marks = ["work_type = ", "column = ", "card = "];
+    let kept = (text.lines()).filter(|l| !marks.iter().any(|m| l.starts_with(m)));
+    kept.map(|l| format!("{l}\n")).collect()
 }
 
 /// 每格照要求交；`change` 是實作那格做的事（AI 那份的資料夾、第幾次進格）。
@@ -427,6 +434,17 @@ fn a_small_fix_waits_for_two_presses_and_is_always_reviewed() {
     assert_eq!(r.times("plan"), 0);
     r.measured(job, 1, true);
     r.press(job, "B24", Value::Null);
+    // 步驟表寫了要交說明卡、AI 沒交：不退回、不多做一次，照樣走到結束；看板拿得到類型與欄，字是空的。
+    let card = r.on_web(job)["card"].clone();
+    assert_eq!(
+        (&card["type"], &card["column"], &card["guessed"]),
+        (&json!("fix"), &json!("result"), &json!(false))
+    );
+    assert_eq!(
+        (&card["name"], &card["incomplete"]),
+        (&Value::Null, &json!(false))
+    );
+    assert_eq!(["brief", "implement"].map(|s| r.times(s)), [1, 1]);
     assert_eq!(r.stop(job), None, "沒有剩下的事要自己結束");
     assert!(!r.site.control(job).exists(), "資料夾沒收");
 }
@@ -1077,7 +1095,7 @@ fn general_without(gone: &[(&str, &str)]) -> Snapshot {
         assert!(!text.contains(&format!("\"{fact}\"")), "{text}");
         if *step == "ci-ok" {
             // 格式 9 還沒有小幫手、換人審那兩欄。
-            let old = text.replace("format = 14", "format = 9");
+            let old = no_board_marks(&text).replace("format = 16", "format = 9");
             assert_ne!(old, text);
             let lines = old
                 .lines()

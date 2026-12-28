@@ -216,6 +216,8 @@ pub struct Side {
     pub judged: Option<(String, Millis, i64)>,
     /// 你最後一次回應它（核准、退回、再試、補資料）的時間。
     pub answered_at: Option<Millis>,
+    /// 最後一次有關卡被核准（人按的、程式照授權過的都算）是歷史第幾筆；看板說明過期沒靠它。
+    pub approved: Option<i64>,
     /// 被條件跳過的格子（第幾格, 歷史第幾筆）。跟問句同一次寫入，時間一樣，所以比筆數不比時間。
     pub skipped: Vec<(usize, i64)>,
     /// 每次執行開始那筆歷史是第幾筆（執行編號 → 第幾筆）。
@@ -770,6 +772,15 @@ impl<'a> Snap<'a> {
             ),
             &|s, r| {
                 s.answered_at = r.get(1)?;
+                Ok(())
+            },
+        )?;
+        put(
+            &format!(
+                "SELECT job_id, max(seq) FROM history WHERE kind = 'approved' AND job_id {THESE} GROUP BY job_id"
+            ),
+            &|s, r| {
+                s.approved = r.get(1)?;
                 Ok(())
             },
         )?;
