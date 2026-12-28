@@ -108,7 +108,8 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
       await unfold();
       await page.locator(`#main [data-id="${id}"]`).click();
     };
-    const unfold = async () => { while (await count('.fold-h[aria-expanded="false"]')) await page.locator('.fold-h[aria-expanded="false"]').first().click(); };
+    // 說明開著時看板蓋著點不到，這裡只是要看卡片在哪，直接叫它的點擊。
+    const unfold = () => page.evaluate(() => { for (let el; (el = document.querySelector('.fold-h[aria-expanded="false"]')); ) el.click(); });
     const shot = async (name) => {
       const m = await measure(page, MIN_PX);
       ok(!m.hscroll, `${name}：有橫向捲動`);
