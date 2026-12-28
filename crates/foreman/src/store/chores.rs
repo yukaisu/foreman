@@ -32,6 +32,9 @@ const TWICE: i64 = 2;
 /// 這一批（`?1`）還歸它管的那幾件（`b` 是 `chore_batches`）。
 const OWNED: &str = "b.job_id = ?1 AND b.job_id = (SELECT max(job_id) FROM chore_batches n WHERE n.chore_id = b.chore_id)";
 
+/// `OVER` 裡交給使用者的那種，開頭的字。
+pub(super) const TO_YOU: &str = "已經交給你處理";
+
 /// 不在清單上了的一件，去了哪裡的一句（接在「小事清單第 N 件」後面）；還在的是空的。交給使用者的還沒了結，不能說清掉了。
 pub(in crate::store) const OVER: &str = "CASE WHEN settled_at IS NULL THEN NULL WHEN state = 'yours' \
      THEN '已經交給你處理（' || coalesce(how, '') || '）' ELSE '已經清掉了（' || coalesce(how, '') || '）' END";

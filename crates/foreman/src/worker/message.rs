@@ -804,20 +804,17 @@ impl FormSaid {
         }
         // 一批的交代一號一號合：補正那輪常只補漏的那幾號，前面交過的要留著；同一號這一輪說過的，照這一輪。
         let this = self.chores_told();
-        let mut now = this.clone();
         for (old, to) in [
             (before.chores_done, &mut self.chores_done),
             (before.chores_skipped, &mut self.chores_skipped),
         ] {
-            to.extend(old.into_iter().filter(|n| !now.contains(n)));
+            to.extend(old.into_iter().filter(|n| !this.contains(n)));
         }
-        now.extend(&self.chores_done);
-        now.extend(&self.chores_skipped);
         let mine = |n: i64| batch.iter().any(|(id, _)| *id == n);
         match (&mut self.leftovers, before.leftovers) {
             (Some(list), Some(old)) => {
                 let told =
-                    |x: &SaidLeftover| x.same_as.is_none_or(|n| !mine(n) || now.contains(&n));
+                    |x: &SaidLeftover| x.same_as.is_none_or(|n| !mine(n) || this.contains(&n));
                 list.extend(old.into_iter().filter(|x| !told(x)));
             }
             // 這一輪沒重交剩下的事，但在別處說了某一號：照這一輪，舊的那件不留。

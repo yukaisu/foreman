@@ -733,7 +733,13 @@ pub(in crate::store) fn take_back(
     // 拿回來會變兩件：清單那件照樣會被湊進一批。
     if let Some(chore) = chore {
         return Err(bad(match over {
-            Some(over) => format!("小事清單第 {chore} 件{over}，不用拿回來"),
+            Some(over) => {
+                let next = match over.starts_with(chores::TO_YOU) {
+                    true => "在那件工作處理就好",
+                    false => "還要做就另開一件",
+                };
+                format!("小事清單第 {chore} 件{over}，不用拿回來；{next}")
+            }
             None => format!("在小事清單第 {chore} 件，開批時在〔開始〕說不要就好"),
         }));
     }
