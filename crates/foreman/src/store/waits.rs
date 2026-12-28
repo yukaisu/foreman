@@ -213,10 +213,11 @@ pub(super) fn put_back(
 }
 
 /// 要等的那件是「時候沒到」、程式往後排成另一件的（`leftovers.rs` 的 `look_again`）：現在接著做的那件。
-/// 那時只改了 `waits` 那一列、歷史沒記，所以接回時從這裡追。使用者自己併的不追：還在等的也是當成放棄了。
+/// 那時只改了 `waits` 那一列、歷史沒記，所以接回時從這裡追。看最後一次放棄（併走的那筆）是誰寫的，使用者自己併的不追：還在等的也是當成放棄了。
 fn put_off_to(tx: &Transaction, job: JobId) -> Result<JobId, StoreError> {
     let sql = "WITH RECURSIVE line(id) AS (SELECT ?1 UNION SELECT j.merged_into FROM jobs j JOIN line ON j.id = line.id \
-           JOIN history h ON h.job_id = j.id AND h.kind = 'dropped' AND h.actor = 'program' \
+           JOIN history h ON h.job_id = j.id AND h.actor = 'program' \
+           AND h.seq = (SELECT max(seq) FROM history WHERE job_id = j.id AND kind = 'dropped') \
            WHERE j.merged_into IS NOT NULL) \
          SELECT max(id) FROM line";
     Ok(tx.query_row(sql, [job], |r| r.get(0))?)

@@ -1004,6 +1004,12 @@ fn every_leftover_it_was_doing_moves_and_keeps_who_settled_it() {
     let run = t.status(job).run().unwrap();
     t.give(job, run, &[]);
     assert_eq!(t.status(job), Status::Done);
-    assert_ne!(done(&t, job).job, job);
+    let copy = done(&t, job).job;
+    assert_ne!(copy, job);
     assert_eq!(left_at(&t, item).1, Some(job), "做過的那件事不再列出來");
+    // 另開的那件開始過又放棄：再開一件，那件事還是算原本做完的那件。
+    move_to(&t.h, copy, Move::Start, Actor::Program).unwrap();
+    give_up(&t, copy);
+    assert_ne!(done(&t, copy).job, copy);
+    assert_eq!(left_at(&t, item).1, Some(job));
 }

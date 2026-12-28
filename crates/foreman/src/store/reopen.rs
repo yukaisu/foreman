@@ -7,11 +7,11 @@
 //!   去處、狀態、原因對不對得上，資料檔的觸發器照樣擋。
 //! - 收尾那一列（`tidies`）不動：巡查看到這件不再是放棄，自己標 `skipped`。沒開始過的本來就沒有東西可收。
 //! - 連按兩下：接回的靠版本號；另開的那種原本那件版本不變，靠 `opened_before` 找先前另開、還沒開始的那件。
-//!   只認歷史記著 `Reopened` 的：`came_from` 也會用在別種開法（例如剩下的事開成的小修）。
+//!   只認歷史記著 `Reopened` 的：`came_from` 是開工作時收得到的一格，之後別種開法也可能填。
 //! - 從剩下的事變來的，那件剩事要改指到現在做它的這件（接回的是自己，另開的是新的那件），不然同一件事兩份。
 //!   網頁放棄時那件剩事會記成不用做、跟這件斷開，資料檔沒有另存一份關係，所以照 `open_fix` 寫進說明的那句認回來。
 //!   使用者自己登記成這件的（說明不是那句）這時認不回來，那件剩事照舊留著「不用做」。
-//! - 重新開啟做完的不動剩下的事：那件事做過了，不在清單上。
+//! - 重新開啟做完的不動剩下的事：那件事做過了，不在清單上。從它另開的那件放棄了再開，也一樣照開。
 //! - 放棄時還在等的，等待一起放回（`waits.rs` 的 `put_back`）；條件已經過了就只回「暫停」，不當場自己開始。
 //! - 每日整理開的，同一則只留一件（`digest.rs` 的 `elsewhere`、`carry`）。
 //!
@@ -385,6 +385,11 @@ fn came_from_items(
     let Some((item, _, state, how, became, gave_up)) = all.into_iter().next() else {
         return Ok(items);
     };
+    let line = opened_from(tx, job)?;
+    // 前面那件做完了、重新開啟才有這件：那件事算那件做過的，跟重新開啟做完的一樣不動它。
+    if !gave_up && became.is_some_and(|id| id != job && line.contains(&id)) {
+        return Ok(items);
+    }
     // 跟著這件一起記成不用做的，原因是同一句（`web/press` 的 `settle_dropped`）；跟著從它另開的那件的也算。
     let with_it = state == "dropped"
         && (how == kept.dropped_reason || dropped_with_copy(tx, job, how.as_deref())?);
@@ -398,13 +403,21 @@ fn came_from_items(
         return Err(Stop::No(format!("它是剩下的事變來的，那件事{now_is}")));
     }
     // 網頁放棄時那一列的 `actor` 改成網頁了，所以照當初是誰開的。這件若是重新開啟另開的，它的第一筆是按的人，
-    // 要一路往上找到最原本那件。只認歷史記著從哪件重新開啟的：剩下的事開成的小修，`came_from` 是來源那件。
-    let sql = "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT j.came_from FROM jobs j JOIN up ON j.id = up.id \
-           JOIN history h ON h.job_id = j.id AND h.kind = 'reopened' AND json_extract(h.note, '$.from') = j.came_from) \
-         SELECT actor FROM history WHERE job_id = (SELECT min(id) FROM up) AND seq = 1";
-    let actor: String = tx.query_row(sql, [job], |r| r.get(0))?;
+    // 要看最原本那件的。
+    let first = line.last().copied().unwrap_or(job);
+    let sql = "SELECT actor FROM history WHERE job_id = ?1 AND seq = 1";
+    let actor: String = tx.query_row(sql, [first], |r| r.get(0))?;
     items.push((item, By::parse(&actor).unwrap_or(By::Web)));
     Ok(items)
+}
+
+/// `job` 自己，與它一路是從哪幾件重新開啟來的；最後一個是最原本那件。
+fn opened_from(tx: &Transaction, job: JobId) -> Result<Vec<JobId>, StoreError> {
+    let sql = "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT j.came_from FROM jobs j JOIN up ON j.id = up.id \
+           WHERE j.came_from IS NOT NULL) SELECT id FROM up ORDER BY id DESC";
+    let mut stmt = tx.prepare(sql)?;
+    let ids = stmt.query_map([job], |r| r.get(0))?;
+    Ok(ids.collect::<Result<_, _>>()?)
 }
 
 /// 從 `job` 一路另開又放棄的那幾件，有沒有一件的放棄原因是這句。少看它們，另開的再放棄之後，從原本那件就開不回來。

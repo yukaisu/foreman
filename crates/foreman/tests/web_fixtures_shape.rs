@@ -1186,7 +1186,7 @@ problem_kinds![
     WaitingStart,
     // 被併走（`merged_into` 有值）卻不在放棄
     MergedNotDropped,
-    // `waits_for` 有值卻沒在等任何東西，或排定時間已經過了
+    // `waits_for` 有值卻沒在等任何東西，或排定時間已經過了；放著等別件、等日期的卻是 null
     WaitsFor,
     // 按鈕編號不是 B01～Bnn 範圍內的
     ButtonUnknown,
@@ -1828,6 +1828,7 @@ impl Checker<'_> {
                 format!("被併走了，去處是 {place:?}"),
             );
         }
+        // 要等的都好了、還沒被推下一步的那一小段也是 null，範例裡沒有這種。
         let set = |k: &str| job.pointer(&format!("/card/wait/{k}"));
         if matches!(set("kind").and_then(Value::as_str), Some("job" | "date"))
             && set("met_at").is_some_and(Value::is_null)
@@ -2391,6 +2392,11 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             b("normal", Some(423), |j| j["waits_for"]["until"] = json!(1)),
             b("normal", Some(434), |j| {
                 j["waits_for"]["leftovers"] = json!(0)
+            }),
+            b("act-replies", None, |f| {
+                let all = f["replies"].as_array_mut().unwrap();
+                let it = all.iter_mut().find(|r| r["button"] == "B87").unwrap();
+                it["reply"]["job"]["waits_for"] = json!(null);
             }),
         ],
         ButtonUnknown => vec![

@@ -976,11 +976,14 @@ fn a_wait_that_is_over_does_not_come_back() {
     assert_eq!(t.waits_on(job), None);
 
     // 等的那件被使用者併進別件：當成放棄了，不追過去。
+    // 更早被程式放棄過、又接回來的也一樣，看的是併走那一次。
     let (job, other, into) = (t.pending(), t.pending(), t.pending());
     t.set(job, WaitOn::Job(other)).unwrap();
     t.drop_it(job);
-    let seen = t.row(other).version;
     let h = t.w.handle();
+    drop_job(&h, other, "跟著上面那件放棄", Actor::Program).unwrap();
+    t.back(other);
+    let seen = t.row(other).version;
     move_to(&h, other, Move::MergeInto { into }, Actor::Web { seen }).unwrap();
     t.back(job);
     assert_eq!(t.waits_on(job), None);
