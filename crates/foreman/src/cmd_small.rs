@@ -11,7 +11,7 @@ use crate::store::{StoreError, Words};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// 哪一種、給沒給資料檔。
+/// 要做哪一種。
 enum Cmd {
     List,
     Drop { chore: i64, why: Words },

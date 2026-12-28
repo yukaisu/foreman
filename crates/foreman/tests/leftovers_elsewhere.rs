@@ -54,7 +54,7 @@ fn two(name: &str) -> T {
     let t = t(name);
     t.register(
         "foreman",
-        "/srv/tower-src",
+        "/home/me/work/shop/tower",
         Some("git@github.com:me/Control-Tower.git"),
     );
     t.register("shop", "/home/me/work/shop", None);
@@ -160,9 +160,23 @@ fn what_mentions_where_it_came_from_is_left_to_you() {
         ("照 Foreman 的寫法", "foreman"),
         ("跟control-tower那邊一樣", "control-tower"),
         ("做「改存檔失敗的提示」時看到的", "標題「改存檔失敗的提示」"),
-        ("工作 C998 留下的", "工作 C998"),
+        ("工作 C9001 留下的", "工作 C9001"),
+        ("工作「C9001」留下的", "工作 C9001"),
+        ("工作１７ 留下的", "工作 17"),
+        (
+            "抄 /home/me/work/shop.bak/a.md",
+            "/home/me/work/shop.bak/a.md",
+        ),
+        (
+            "抄 /home/me/work/shop/../x/a.md",
+            "/home/me/work/shop/../x/a.md",
+        ),
+        (
+            "抄 /home/me/work/shop/tower/a.md",
+            "/home/me/work/shop/tower/a.md",
+        ),
         ("見工作12", "工作 12"),
-        ("抄 `/srv/tower-src/a.md`", "/srv/tower-src/a.md"),
+        ("抄 `~/work/shop/tower/b.md`", "~/work/shop/tower/b.md"),
         ("放在 /home/you/x", "/home/you/x"),
         ("看 ~/work/shop-old/a.md", "~/work/shop-old/a.md"),
     ] {
@@ -179,6 +193,8 @@ fn what_mentions_where_it_came_from_is_left_to_you() {
     for text in [
         "改 /home/me/work/shop/README.md",
         "改 ~/work/shop/README.md 那句",
+        "改 /home/me/work/shop。",
+        "這份工作 3 天就做得完",
         "改 src/home/index.vue 與 web/~x",
         "foremanship、my-foreman 都不是",
     ] {
@@ -326,7 +342,7 @@ fn the_ai_is_told_where_it_can_go() {
     let want = [
         "foreman",
         "control-tower",
-        "/srv/tower-src",
+        "/home/me/work/shop/tower",
         "改存檔失敗的提示",
     ];
     assert_eq!(e.avoid, want);
@@ -346,4 +362,196 @@ fn the_ai_is_told_where_it_can_go() {
     let alone = self::t("else-told-alone");
     let job = alone.busy_in("foreman");
     assert!(told(&alone, job, "foreman").is_none());
+}
+
+/// 兩個專案的 repo 名一樣：那個字說的是要去的那個，照收。
+#[test]
+fn a_repo_name_they_share_is_fine() {
+    let mut t = t("else-shared");
+    t.register(
+        "foreman",
+        "/home/me/a",
+        Some("https://git.test/me/mono.git"),
+    );
+    t.register("shop", "/home/me/b", Some("https://git.test/me/mono"));
+    let from = t.left(vec![to("shop", "mono 的說明少一句")]);
+    t.ticks(1);
+    assert_eq!(t.status(from), Status::Done);
+}
+
+/// 一批，第 1 件已經換到店面的清單（第 4 件）。
+fn moved_away(name: &str) -> T {
+    let mut t = bare(name);
+    t.publish(&merging());
+    t.register("shop", "/home/me/work/shop", None);
+    t.wrapped(&THREE);
+    assert_eq!(t.ticks(4), [2]);
+    t.begin(2);
+    let x = SaidLeftover {
+        same_as: Some(1),
+        ..to("shop", "店名錯字")
+    };
+    t.accounts(2, t.run(2), vec![x, item("要選", "you")], &[2, 3], &[]);
+    t.ticks(1);
+    assert_eq!(t.states(), "dropped done done open");
+    t
+}
+
+/// 換過去之後，重寫交接改口：那邊還沒動的收回來；已經在一批裡的不收回，這邊維持換過去。都只有一份。
+#[test]
+fn changing_its_mind_leaves_one_copy() {
+    let you = || item("要選", "you");
+    let failed = || vec![same("甲", "ai", 1), you()];
+    let mut t = moved_away("else-mind-failed");
+    t.again(2, 2, failed(), &[2, 3], &[]);
+    t.ticks(2);
+    assert_eq!(t.states(), "open done done dropped");
+    // 又改回來：那邊開新的一筆，不掛在收回來的那筆上。
+    let x = SaidLeftover {
+        same_as: Some(1),
+        ..to("shop", "店名錯字")
+    };
+    t.again(2, 3, vec![x, you()], &[2, 3], &[]);
+    t.ticks(1);
+    assert_eq!(t.states(), "dropped done done dropped open");
+
+    let mut t = moved_away("else-mind-done");
+    t.again(2, 2, vec![you()], &[1, 2, 3], &[]);
+    t.ticks(1);
+    assert_eq!(t.states(), "done done done dropped");
+
+    // 改口說在另一個專案：前一個專案的收回來。
+    let mut t = moved_away("else-mind-third");
+    t.register("blog", "/home/me/work/blog", None);
+    let x = SaidLeftover {
+        same_as: Some(1),
+        ..to("blog", "店名錯字")
+    };
+    t.again(2, 2, vec![x, you()], &[2, 3], &[]);
+    t.ticks(1);
+    assert_eq!(t.lists(), ["blog 5 店名錯字"]);
+
+    let mut t = moved_away("else-mind-late");
+    t.wrapped_in("shop", &[("一", "ai"), ("二", "ai")]);
+    assert_eq!(t.ticks(3).len(), 1);
+    t.again(2, 2, failed(), &[2, 3], &[]);
+    t.ticks(1);
+    assert_eq!(t.states(), "dropped done done batch batch batch");
+    t.shows(2, &["小事清單第 1 件已經換到別的專案的清單"]);
+
+    // 別件工作也報過那邊那件的，也不收回。
+    let mut t = moved_away("else-mind-shared");
+    t.wrapped_in("shop", &[]);
+    let x = SaidLeftover {
+        same_as: Some(4),
+        ..to("shop", "也看到")
+    };
+    t.left(vec![x]);
+    t.ticks(1);
+    t.again(2, 2, failed(), &[2, 3], &[]);
+    t.ticks(1);
+    assert_eq!(t.states(), "dropped done done open");
+}
+
+/// 換過去、又重寫一次交接，還沒收進來就發現沒合併而放棄：那邊已經有了，不放回這邊。
+#[test]
+fn a_move_told_twice_then_not_merged_leaves_one_copy() {
+    let mut t = moved_away("else-twice");
+    let x = SaidLeftover {
+        same_as: Some(1),
+        ..to("shop", "店名錯字")
+    };
+    t.again(2, 2, vec![x, item("要選", "you")], &[2, 3], &[]);
+    t.unmerged_at(2, 3);
+    t.drop_it(2);
+    t.ticks(2);
+    assert_eq!(t.states(), "dropped open open open");
+    assert_eq!(t.lists().last().unwrap(), "shop 4 店名錯字");
+}
+
+/// 一次交兩件不同的事、寫了同一號：那邊兩件都看得到，不疊成一件。
+#[test]
+fn two_things_with_one_number_are_both_listed() {
+    let mut t = bare("else-pair");
+    t.publish(&merging());
+    t.register("shop", "/home/me/work/shop", None);
+    t.wrapped(&THREE);
+    t.ticks(4);
+    t.begin(2);
+    let x = |what| SaidLeftover {
+        same_as: Some(1),
+        ..to("shop", what)
+    };
+    t.accounts(
+        2,
+        t.run(2),
+        vec![x("店名錯字"), x("價錢沒對齊")],
+        &[2, 3],
+        &[],
+    );
+    t.ticks(2);
+    assert_eq!(t.lists(), ["shop 4 店名錯字", "shop 5 價錢沒對齊"]);
+}
+
+/// 寫自己專案清單的號、又寫要改別的專案：那件換過去，這邊不留；再報一次也認得。
+/// 已經在一批裡的、拿掉過的、歸不過去的，掛回這邊那件。
+#[test]
+fn one_already_on_its_own_list_moves_over() {
+    let x = |n, what: &str| SaidLeftover {
+        same_as: Some(n),
+        ..to("shop", what)
+    };
+    let mut t = two("else-own");
+    t.wrapped(&[("甲", "ai"), ("乙", "ai")]);
+    t.ticks(2);
+    for _ in 0..2 {
+        let from = t.left(vec![x(1, "店名錯字")]);
+        t.ticks(1);
+        assert_eq!(t.status(from), Status::Done);
+        assert_eq!(t.lists(), ["foreman 2 乙", "shop 3 店名錯字"]);
+    }
+    t.shows(1, &["第 1 件已經清掉了（要改的檔在 shop，換到那邊的清單）"]);
+    // 內容帶到原本專案的事，歸不過去：這邊那件還在，不另外交給使用者。
+    let from = t.left(vec![x(2, "foreman 的乙")]);
+    t.ticks(1);
+    assert_eq!(t.status(from), Status::Done);
+    assert_eq!(t.list()[0].from, format!("工作 1、工作 {from}"));
+    let act = foreman::store::ChoreDrop {
+        chore: 2,
+        why: words("不用做"),
+        editor: false,
+    };
+    t.h.drop_chore(act).unwrap();
+    t.left(vec![x(2, "又是乙")]);
+    t.ticks(1);
+    assert_eq!(t.lists(), ["shop 3 店名錯字"], "拿掉的不再做");
+
+    let mut t = batch("else-own-batched");
+    t.register("shop", "/home/me/work/shop", None);
+    t.left(vec![x(1, "店名錯字")]);
+    t.ticks(2);
+    assert_eq!(t.states(), "batch batch batch");
+}
+
+/// 舊的那批重寫交接說要換過去，那件已經進了更新的一批：由新的那批處理，不另外收一份。
+#[test]
+fn an_older_batch_cannot_move_what_a_newer_one_holds() {
+    let mut t = batch("else-newer");
+    t.register("shop", "/home/me/work/shop", None);
+    t.begin(2);
+    t.accounts(
+        2,
+        t.run(2),
+        vec![same("甲", "ai", 1), item("要選", "you")],
+        &[2, 3],
+        &[],
+    );
+    assert_eq!(t.tick_after(3 * 86_400_000).opened, [3]);
+    let x = SaidLeftover {
+        same_as: Some(1),
+        ..to("shop", "店名錯字")
+    };
+    t.again(2, 2, vec![x, item("要選", "you")], &[2, 3], &[]);
+    t.ticks(2);
+    assert_eq!(t.states(), "batch done done");
 }

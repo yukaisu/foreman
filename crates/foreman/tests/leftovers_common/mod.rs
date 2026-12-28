@@ -285,6 +285,11 @@ impl T {
 
     /// 停在收尾的那件其實沒合併：收尾問過 GitHub 才知道，直接把狀態寫成停在那裡。
     pub fn unmerged(&self, job: JobId) {
+        self.unmerged_at(job, 2);
+    }
+
+    /// 同上；`to` 是這次發布會變成第幾版。
+    pub fn unmerged_at(&self, job: JobId, to: i64) {
         let tidy = "[[step]]\nid = \"cleanup\"\nkind = \"program\"\naction = \"cleanup\"\n";
         let wrap = "[[step]]\nid = \"wrap-up\"";
         self.publish(&merging().replacen(wrap, &format!("{tidy}{wrap}"), 1));
@@ -293,7 +298,7 @@ impl T {
         };
         let act = SwitchAct {
             job,
-            to: 2,
+            to,
             how,
             why: words("再收一次"),
             seen: self.row(job).version,

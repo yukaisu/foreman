@@ -126,7 +126,7 @@ pub(super) fn save(
         places.push(match to {
             Some(to) if x.kind == "ai" => {
                 let text = [&x.what, &x.why, &x.advice].map(String::as_str);
-                Some(goes_to(tx, job, &to, x.same_as, text)?.map(|_| to))
+                Some(goes_to(tx, (job, run), &to, x.same_as, text)?.map(|_| to))
             }
             Some(to) => Some(Err(chore_home::for_you(&to, "要等時間的排不進清單"))),
             None if x.kind == "ai" => chore_home::unnamed(tx, &project, x)?.map(Err),
@@ -179,8 +179,8 @@ pub(super) fn save(
         let dropped = x.kind == "drop" && doubt.is_none();
         let (state, how) = match fate {
             Some(chores::Fate::Back(id)) => ("done", Some(format!("{PUT_BACK} {id} 件"))),
-            Some(chores::Fate::Gone(id)) => {
-                ("dropped", Some(format!("小事清單第 {id} 件已經拿掉了")))
+            Some(chores::Fate::Gone(id, over)) => {
+                ("dropped", Some(format!("小事清單第 {id} 件{over}")))
             }
             _ if dropped => ("dropped", Some(x.kind_why.clone())),
             _ => ("open", None),
@@ -220,27 +220,56 @@ pub(super) fn save(
     Ok(())
 }
 
-/// 工作 `job` 碰到、要改專案 `to` 的檔的一件：能收就回要掛在那邊清單的哪一件（空的是開新的一筆），不能回寫給使用者看的那句。
-/// 那邊清單上本來就有的不是新冒出來的事：不看層數，也不看這次寫了什麼。
+/// 要改別的專案的檔的一件收進哪裡。
+struct Landing {
+    /// 掛在清單的哪一件；空的是在那個專案開新的一筆。
+    same: Option<i64>,
+    /// 自己專案清單上同一件、還沒開成一批的：換過去之後這邊不留。
+    leaves: Option<i64>,
+}
+
+/// 工作 `job` 第 `run` 次交的、要改專案 `to` 的檔的一件：能收就回收進哪裡，不能回寫給使用者看的那句。
+/// 清單上本來就有的不是新冒出來的事：不看層數，也不看這次寫了什麼。
 fn goes_to(
     tx: &Transaction,
-    job: JobId,
+    (job, run): (JobId, i64),
     to: &str,
     same: Option<i64>,
     text: [&str; 3],
-) -> Result<Result<Option<i64>, String>, StoreError> {
-    let same = match chores::on_list(tx, to, same)? {
+) -> Result<Result<Landing, String>, StoreError> {
+    let there = match chores::on_list(tx, to, same)? {
         Some(chore) => Some(chore),
-        None => chores::moved_before(tx, job, to, same)?,
+        None => chores::moved_before(tx, (job, run), to, same)?,
     };
-    let text = same.is_none().then_some(text);
-    if let Err(why) = chore_home::home(tx, job, to, text)? {
-        return Ok(Err(chore_home::for_you(to, &why)));
+    // 寫的是自己專案清單的號（不是在交代這一批）：同一件已經在這邊，另開一筆就兩邊各一份。
+    let sql = "SELECT project FROM jobs WHERE id = ?1";
+    let project: String = tx.query_row(sql, [job], |r| r.get(0))?;
+    let here = match chores::on_list(tx, &project, same)? {
+        Some(chore) if !chores::held_by(tx, job, chore)? => Some(chore),
+        _ => None,
+    };
+    let stay = |same| Landing { same, leaves: None };
+    if there.is_some() {
+        let shut = chore_home::home(tx, job, to, None)?.err();
+        return Ok(shut.map_or(Ok(stay(there)), |why| Err(chore_home::for_you(to, &why))));
     }
-    if same.is_none() && layers(tx, job)? >= AUTO_LAYERS {
-        return Ok(Err(deep_note()));
+    let shut = chore_home::home(tx, job, to, Some(text))?.err();
+    if let Some(chore) = here {
+        // 已經在一批裡、拿掉過、或歸不過去的：掛回這邊那件，由裝它的那一批發現要換過去。
+        return Ok(Ok(if shut.is_none() && chores::waiting(tx, chore)? {
+            Landing {
+                same: None,
+                leaves: here,
+            }
+        } else {
+            stay(here)
+        }));
     }
-    Ok(Ok(same))
+    Ok(match shut {
+        Some(why) => Err(chore_home::for_you(to, &why)),
+        None if layers(tx, job)? >= AUTO_LAYERS => Err(deep_note()),
+        None => Ok(stay(None)),
+    })
 }
 
 /// 合併後的格子分三種：〔跳過〕那顆的字、留下的那件剩事寫什麼都照它（格式說明 `detail.skip`）。
@@ -558,17 +587,23 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
         let sql = "UPDATE leftovers SET yours = 1, note = ?1 WHERE id = ?2";
         tx.execute(sql, params![note, item])
     };
-    let sql = "SELECT j.project, l.same_as, l.other_project, l.what, l.why, l.advice \
+    let sql = "SELECT j.project, l.same_as, l.other_project, l.what, l.why, l.advice, l.run \
          FROM leftovers l JOIN jobs j ON j.id = l.job_id WHERE l.id = ?1";
-    type Row = (String, Option<i64>, Option<String>, [String; 3]);
-    let (project, same, other, text): Row = tx.query_row(sql, [item], |r| {
+    type Row = (String, Option<i64>, Option<String>, [String; 3], i64);
+    let (project, same, other, text, run): Row = tx.query_row(sql, [item], |r| {
         let text = [r.get(3)?, r.get(4)?, r.get(5)?];
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?, text))
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, text, r.get(6)?))
     })?;
     // 存完到現在，那個專案可能取消登記或改了登記：再查一次。
     if let Some(to) = other {
-        return match goes_to(tx, from, &to, same, text.each_ref().map(String::as_str))? {
-            Ok(same) => chores::collect(tx, now, item, &to, same),
+        let text = text.each_ref().map(String::as_str);
+        return match goes_to(tx, (from, run), &to, same, text)? {
+            Ok(Landing { same, leaves }) => {
+                if let Some(chore) = leaves {
+                    chores::leave_for(tx, now, chore, &to)?;
+                }
+                chores::collect(tx, now, item, &to, same)
+            }
             Err(why) => {
                 yours(why)?;
                 Ok(held)

@@ -49,6 +49,9 @@ const TAKEN_OFF: [&str; 2] = ["你用指令拿掉：", "編輯器裡的 AI 拿�
 const NOT_BEGUN: &str = "還沒開始就放棄了";
 const GAVE_UP_TWICE: &str = "放棄了兩次";
 
+/// 換到別的專案、後來又收回來的那一筆，`how` 最後寫的字。
+const CALLED_BACK: &str = "後來說不是改這個專案的檔";
+
 /// 用指令拿掉的（`chores` 的欄位）。
 const REMOVED: &str = "(state = 'dropped' AND (instr(how, '你用指令拿掉：') = 1 OR instr(how, '編輯器裡的 AI 拿掉：') = 1))";
 
@@ -117,18 +120,81 @@ pub(super) fn on_list(
         .optional()?)
 }
 
-/// 工作 `job` 這一批裡的第 `same` 件先前說過要改專案 `to` 的檔、已經換到那邊的清單：回那邊的號。
-/// 重寫交接會再說一次，不認回來就兩份；那邊做完的也算，做過了。
+/// 清單第 `chore` 件換到別的專案之後，在那邊的清單是第幾件、哪個專案；沒換過、後來改口收回的（`CALLED_BACK`）不算。
+/// `but`：不看哪件工作的哪一次交接（同一次交的兩件寫同一號，是兩件不同的事，不能疊成一件）。
+fn copies(
+    tx: &Transaction,
+    chore: i64,
+    but: (JobId, i64),
+) -> Result<Vec<(i64, String)>, StoreError> {
+    let sql = format!(
+        "SELECT DISTINCT c.id, c.project FROM leftovers l JOIN chores c ON c.id = l.chore_id JOIN chores o ON o.id = l.same_as \
+         WHERE l.same_as = ?1 AND l.other_project = c.project AND c.project <> o.project \
+         AND NOT (l.job_id = ?2 AND l.run = ?3) AND coalesce(c.how, '') NOT LIKE '%{CALLED_BACK}' ORDER BY c.id DESC"
+    );
+    let mut stmt = tx.prepare(&sql)?;
+    let all = stmt.query_map(params![chore, but.0, but.1], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(all.collect::<Result<_, _>>()?)
+}
+
+/// 第 `same` 件先前已經換到專案 `to` 的清單：回那邊的號。重寫交接、另一件工作又報一次，不認回來就兩份；
+/// 那邊做完的也算，做過了。
 pub(super) fn moved_before(
     tx: &Transaction,
-    job: JobId,
+    (job, run): (JobId, i64),
     to: &str,
     same: Option<i64>,
 ) -> Result<Option<i64>, StoreError> {
-    let sql = "SELECT c.id FROM leftovers l JOIN chores c ON c.id = l.chore_id \
-         WHERE l.job_id = ?1 AND l.same_as = ?2 AND l.other_project = ?3 AND c.project = ?3 ORDER BY l.id DESC LIMIT 1";
-    let found = tx.query_row(sql, params![job, same, to], |r| r.get(0));
-    Ok(found.optional()?)
+    let Some(same) = same else { return Ok(None) };
+    let all = copies(tx, same, (job, run))?.into_iter();
+    Ok(all.filter(|(_, p)| p == to).map(|(id, _)| id).next())
+}
+
+/// 這一批的第 `chore` 件換過去了，後來改口說不是：那邊還沒動、也只有這件工作報過的收回來，回 `true`；
+/// 已經在一批裡、做完、別件也報過的收不回來，回 `false`。沒換過也是 `true`。`to`：這次說在哪個專案，那邊的留著。
+fn call_back(
+    tx: &Transaction,
+    now: Millis,
+    (job, chore): (JobId, i64),
+    to: Option<&str>,
+) -> Result<bool, StoreError> {
+    let mut all = copies(tx, chore, (job, 0))?;
+    all.retain(|(_, p)| Some(p.as_str()) != to);
+    let sql = "SELECT state = 'open' AND NOT EXISTS (SELECT 1 FROM leftovers l WHERE l.chore_id = chores.id AND l.job_id <> ?2) \
+         FROM chores WHERE id = ?1";
+    for (id, _) in &all {
+        if !tx.query_row(sql, [*id, job], |r| r.get(0))? {
+            return Ok(false);
+        }
+    }
+    let how = format!("{} {CALLED_BACK}", named(tx, job)?);
+    for (id, _) in all {
+        set(tx, now, id, "dropped", Some(&how))?;
+    }
+    Ok(true)
+}
+
+/// 這個專案清單上的第 `chore` 件，要改的檔其實在專案 `to`：這邊不留，記著去了哪裡。
+pub(super) fn leave_for(
+    tx: &Transaction,
+    now: Millis,
+    chore: i64,
+    to: &str,
+) -> Result<(), StoreError> {
+    let how = format!("要改的檔在 {to}，換到那邊的清單");
+    set(tx, now, chore, "dropped", Some(&how))
+}
+
+/// 還在清單上等著、沒開成一批的。
+pub(super) fn waiting(tx: &Transaction, chore: i64) -> Result<bool, StoreError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM chores WHERE id = ?1 AND state = 'open')";
+    Ok(tx.query_row(sql, [chore], |r| r.get(0))?)
+}
+
+/// 第 `chore` 件裝進過工作 `job` 這一批：寫它的號是在交代這一批。
+pub(super) fn held_by(tx: &Transaction, job: JobId, chore: i64) -> Result<bool, StoreError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM chore_batches WHERE job_id = ?1 AND chore_id = ?2)";
+    Ok(tx.query_row(sql, [job, chore], |r| r.get(0))?)
 }
 
 /// 把一件「AI 做得了」的剩事收進清單，同一筆記成處理好了；是最後一件的話，來源同一筆結束。
@@ -426,8 +492,8 @@ pub(super) enum Theirs {
 pub(super) enum Fate {
     /// 沒做成，放回清單第幾件：剩事當場收掉。
     Back(i64),
-    /// 用指令拿掉過的，不放回去：剩事當場劃掉。
-    Gone(i64),
+    /// 不放回去（用指令拿掉過，或已經換到別的專案、收不回來）：剩事當場劃掉，後面是那件怎麼了。
+    Gone(i64, &'static str),
     /// 交給使用者的原因。
     Yours(&'static str),
 }
@@ -450,6 +516,7 @@ pub(super) fn account(
     let sql = format!("SELECT b.chore_id FROM chore_batches b WHERE {OWNED}");
     let mut twice = Vec::new();
     let owned = ids(tx, &sql, [job])?;
+    let mut stays = Vec::new();
     for id in owned.iter().copied() {
         if removed(tx, id)? {
             continue;
@@ -458,6 +525,19 @@ pub(super) fn account(
         tx.execute(sql, [job, id])?;
         let about = || (list.iter()).filter(|(x, ..)| x.same_as == Some(id));
         let drop = about().find(|(x, ..)| x.kind == "drop");
+        // 先前那次交接說要換到別的專案、已經收進那邊了，這次沒再這樣說：不處理就兩邊各一份。
+        let moving = about().find_map(|(_, theirs, _)| match theirs {
+            Theirs::Moves(to) => Some(to.as_str()),
+            _ => None,
+        });
+        if !call_back(tx, now, (job, id), moving)? {
+            mark(tx, job, id, "dropped")?;
+            if let Some((_, to)) = copies(tx, id, (job, 0))?.first() {
+                leave_for(tx, now, id, to)?;
+            }
+            stays.push(id);
+            continue;
+        }
         let how = named(tx, job)?;
         // 好幾件說同一號時，最需要人看的那種算數。
         if about()
@@ -465,14 +545,10 @@ pub(super) fn account(
         {
             mark(tx, job, id, "yours")?;
             set(tx, now, id, "yours", Some(&format!("{how} 交給使用者了")))?;
-        } else if let Some(to) = about().find_map(|(_, theirs, _)| match theirs {
-            Theirs::Moves(to) => Some(to),
-            _ => None,
-        }) {
+        } else if let Some(to) = moving {
             // 那件剩事照一般的收進那邊的清單，這邊不留第二份。
             mark(tx, job, id, "dropped")?;
-            let how = format!("要改的檔在 {to}，換到那邊的清單");
-            set(tx, now, id, "dropped", Some(&how))?;
+            leave_for(tx, now, id, to)?;
         } else if about().any(|(x, ..)| x.kind != "drop") {
             mark(tx, job, id, "failed")?;
             if times(tx, id, "failed")? >= TWICE {
@@ -504,7 +580,10 @@ pub(super) fn account(
         .map(|(x, theirs, _)| {
             let id = x.same_as.filter(|id| every.contains(id))?;
             match x.kind.as_str() {
-                "ai" | "later" if gone.contains(&id) => Some(Fate::Gone(id)),
+                "ai" | "later" if gone.contains(&id) => Some(Fate::Gone(id, "已經拿掉了")),
+                "ai" | "later" if stays.contains(&id) => {
+                    Some(Fate::Gone(id, "已經換到別的專案的清單"))
+                }
                 // 已經進了更新的一批：那邊還在處理，再收進別的專案就兩份。
                 "ai" if matches!(theirs, Theirs::Moves(_)) && !owned.contains(&id) => {
                     Some(Fate::Back(id))
@@ -562,6 +641,12 @@ pub(super) fn given_up(
         if removed(tx, id)? {
             continue;
         }
+        // 先前那次交接已經換到別的專案的：那邊會做，放回來就兩份。
+        if let Some((_, to)) = copies(tx, id, (job, 0))?.first() {
+            mark(tx, job, id, "dropped")?;
+            leave_for(tx, now, id, to)?;
+            continue;
+        }
         if let Some(how) = &how {
             mark(tx, job, id, "dropped")?;
             set(tx, now, id, "dropped", Some(how))?;
@@ -599,24 +684,46 @@ pub(super) fn again(
     whole: bool,
 ) -> Result<Result<Again, String>, StoreError> {
     let sql = format!(
-        "SELECT c.id, c.state, {OVER}, \
-         c.state = 'open' OR (c.state = 'dropped' AND (c.how = ?2 OR substr(c.how, -length(?3)) = ?3)), \
-         (SELECT max(n.job_id) FROM chore_batches n WHERE n.chore_id = c.id) \
-         FROM chore_batches b JOIN chores c ON c.id = b.chore_id WHERE b.job_id = ?1 ORDER BY c.id"
+        "SELECT c.id, c.state, {OVER}, c.how, n.job_id, n.result FROM chore_batches b JOIN chores c ON c.id = b.chore_id \
+         JOIN chore_batches n ON n.chore_id = c.id \
+         AND n.job_id = (SELECT max(m.job_id) FROM chore_batches m WHERE m.chore_id = c.id) \
+         WHERE b.job_id = ?1 ORDER BY c.id"
     );
-    type Found = (i64, String, Option<String>, bool, JobId);
+    type Found = (
+        i64,
+        String,
+        Option<String>,
+        Option<String>,
+        JobId,
+        Option<String>,
+    );
     let mut stmt = tx.prepare(&sql)?;
     let all = stmt
-        .query_map(params![job, GAVE_UP_TWICE, NOT_BEGUN], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        .query_map([job], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?
         .collect::<Result<Vec<Found>, _>>()?;
     let (mut picked, mut gone) = (Vec::new(), Vec::new());
-    for (id, state, over, can, last) in &all {
+    for (id, state, over, how, last, result) in &all {
         let at = named(tx, *last)?;
+        // 整句比對：AI 說不用做、你用指令拿掉的理由，也可能用同樣幾個字收尾。
+        let given_up = state == "dropped"
+            && match how.as_deref() {
+                Some(GAVE_UP_TWICE) => result.as_deref() == Some("abandoned"),
+                Some(how) => how == format!("{at} {NOT_BEGUN}"),
+                None => false,
+            };
+        let can = state == "open" || given_up;
         match over {
-            _ if *can && (!itself || *last == job) => picked.push(*id),
-            _ if *can => gone.push(format!("清單 {id} 在{at} 那一批，從那件重新開啟")),
+            _ if can && (!itself || *last == job) => picked.push(*id),
+            _ if can => gone.push(format!("清單 {id} 在{at} 那一批，從那件重新開啟")),
             Some(over) if state != "batch" => gone.push(format!("清單 {id} {over}")),
             _ => gone.push(format!("清單 {id} 在{at} 那一批裡")),
         }

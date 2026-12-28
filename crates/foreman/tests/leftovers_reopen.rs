@@ -241,3 +241,24 @@ fn it_is_all_or_nothing() {
     conn.execute_batch("DROP TRIGGER stop").unwrap();
     assert_eq!(t.opened(2), 3);
 }
+
+/// 拿掉的理由、AI 說不用做的理由，剛好跟放棄時寫的字一樣：不會被當成放棄的接回來。
+#[test]
+fn a_reason_that_looks_like_giving_up_is_not_taken_back() {
+    let t = batch("again-words");
+    t.begin(2);
+    let mut drop = same("乙", "drop", 2);
+    drop.kind_why = "放棄了兩次".to_string();
+    t.accounts(2, t.run(2), vec![drop, item("要選", "you")], &[], &[1, 3]);
+    let act = ChoreDrop {
+        chore: 1,
+        why: words("那件工作 2 還沒開始就放棄了"),
+        editor: false,
+    };
+    t.h.drop_chore(act).unwrap();
+    t.unmerged(2);
+    t.drop_it(2);
+    let copy = t.opened(2);
+    assert_eq!(t.told(copy), [3]);
+    assert_eq!(t.states(), "dropped dropped batch");
+}

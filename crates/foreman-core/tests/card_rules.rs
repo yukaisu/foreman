@@ -208,6 +208,7 @@ fn a_fix_never_sits_in_the_goal_column() {
 fn the_title_says_which_kind_only_for_code() {
     for (title, small, change) in [
         ("docs(review): 拿怪輸入試一次", "document", "document"),
+        ("docs（範圍）：少一句", "document", "document"),
         ("docs: 改說明", "document", "document"),
         ("feat(web)!: 多一顆按鈕", "feature", "feature"),
         ("feat：多一顆按鈕", "feature", "feature"),

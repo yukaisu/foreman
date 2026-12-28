@@ -56,8 +56,8 @@ pub fn type_for<'a>(
 fn by_title(title: &str) -> Option<&'static str> {
     BY_TITLE.iter().find_map(|(word, kind)| {
         let rest = title.trim_start().strip_prefix(word)?;
-        let rest = match rest.strip_prefix('(') {
-            Some(scope) => scope.split_once(')')?.1,
+        let rest = match rest.strip_prefix(['(', '（']) {
+            Some(scope) => scope.split_once([')', '）'])?.1,
             None => rest,
         };
         let rest = rest.strip_prefix('!').unwrap_or(rest);
