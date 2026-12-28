@@ -12,57 +12,17 @@ use engine_common::Point;
 use foreman::store::read::Reader;
 use foreman::store::said::SaidLeftover;
 use foreman::store::{
-    Actor, By, ChoreDrop, ChoreRow, JobId, LeftoverDone, LeftoverWrite, Move, SettleAct, SettleHow,
+    Actor, By, ChoreDrop, JobId, LeftoverDone, LeftoverWrite, Move, SettleAct, SettleHow,
     StoreError, SwitchAct, SwitchHow, TakeBackAct,
 };
 use foreman_core::decide::{Event, NOT_MERGED, Status};
 use leftovers_common::*;
 use std::process::Command;
-use store_common::{NOW, drop_job, move_to, passed, send};
+use store_common::{NOW, drop_job, move_to, send};
 
 const DAY: i64 = 86_400_000;
 
-fn same(what: &str, kind: &str, chore: i64) -> SaidLeftover {
-    SaidLeftover {
-        same_as: Some(chore),
-        ..item(what, kind)
-    }
-}
-
 impl T {
-    fn list(&self) -> Vec<ChoreRow> {
-        self.reader().chores(self.now).unwrap()
-    }
-
-    fn sql(&self, sql: &str) -> Vec<String> {
-        let conn = rusqlite::Connection::open(&self.db).unwrap();
-        let mut stmt = conn.prepare(sql).unwrap();
-        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
-        rows.collect::<Result<_, _>>().unwrap()
-    }
-
-    /// 每一批每一件怎麼交代的：「2/1 failed」。
-    fn results(&self) -> Vec<String> {
-        self.sql(
-            "SELECT job_id || '/' || chore_id || ' ' || coalesce(result, '-') FROM chore_batches ORDER BY 1",
-        )
-    }
-
-    /// 按過〔開始〕、合併了，正在交接。
-    fn begin(&self, job: JobId) {
-        self.checked(job, 1, None);
-        self.start(job);
-        let Status::Running { run, .. } = self.status(job) else {
-            panic!("{:?}", self.status(job));
-        };
-        send(&self.h, job, passed(run, None), Actor::Program).unwrap();
-        assert!(matches!(self.status(job), Status::Running { step: 3, .. }));
-    }
-
-    fn run(&self, job: JobId) -> u64 {
-        self.status(job).run().unwrap()
-    }
-
     /// 停在收尾的那件退回交接重做、再交一次。`to` 是剛發布的第幾版。
     fn again(&self, job: JobId, to: i64, list: Vec<SaidLeftover>, done: &[i64], skipped: &[i64]) {
         self.publish(&merging().replace(
@@ -106,33 +66,6 @@ impl T {
         };
         self.h.take_back(act).unwrap_err().to_string()
     }
-
-    fn drop_it(&self, job: JobId) {
-        let seen = self.row(job).version;
-        drop_job(&self.h, job, "不做", Actor::Cli { seen }).unwrap();
-    }
-
-    fn states(&self) -> String {
-        self.sql("SELECT state FROM chores ORDER BY id").join(" ")
-    }
-}
-
-/// 小修的縮小版，按〔開始〕鎖住完成條件、交接之前有合併那格。
-fn merging() -> String {
-    let handoff = "[[step]]\nid = \"handoff\"";
-    let merge = "[[step]]\nid = \"merge\"\nkind = \"program\"\naction = \"merge\"\n";
-    small_with_criteria().replacen(handoff, &format!("{merge}{handoff}"), 1)
-}
-
-const THREE: [(&str, &str); 3] = [("甲", "ai"), ("乙", "ai"), ("丙", "ai")];
-
-/// 工作 1 交了三件，湊成一批是工作 2，停在第一格。
-fn batch(name: &str) -> T {
-    let mut t = bare(name);
-    t.publish(&merging());
-    t.wrapped(&THREE);
-    assert_eq!(t.ticks(4), [2]);
-    t
 }
 
 /// 兩件不開、來源照樣結束；第三件進來才開一批，停在〔開始〕、專案設了不用等也停。
@@ -258,7 +191,7 @@ fn dropped_after_it_starts_comes_back_once() {
     t.begin(4);
     t.drop_it(4);
     assert_eq!(t.states(), "dropped dropped dropped");
-    assert_eq!(t.sql("SELECT DISTINCT how FROM chores"), ["放棄了兩次"]);
+    assert_eq!(t.column("SELECT DISTINCT how FROM chores"), ["放棄了兩次"]);
     assert!(t.tick_after(4 * DAY).opened.is_empty());
 }
 
@@ -295,7 +228,7 @@ fn merged_into_another_job_leaves_the_list() {
     t.begin(2);
     move_to(&t.h, 2, Move::MergeInto { into: 1 }, Actor::Program).unwrap();
     assert_eq!(t.states(), "dropped dropped dropped");
-    assert_eq!(t.sql("SELECT DISTINCT how FROM chores"), ["併進工作 1"]);
+    assert_eq!(t.column("SELECT DISTINCT how FROM chores"), ["併進工作 1"]);
 }
 
 /// 交接說做完了、GitHub 上其實沒合併而放棄：說做完的不算數，一起放回清單。
@@ -668,13 +601,13 @@ fn the_drop_command_says_what_it_took_and_refuses_a_job_ai() {
     let (code, said) = small(&t, &drop, "editor");
     let want = "拿掉了：清單 1「甲」（工作 1 碰到的）\n";
     assert_eq!((code, said.as_str()), (Some(0), want));
-    let how = t.sql("SELECT how FROM chores WHERE id = 1");
+    let how = t.column("SELECT how FROM chores WHERE id = 1");
     assert_eq!(how, ["編輯器裡的 AI 拿掉：不用做"]);
     let (code, said) = small(&t, &drop, "person");
     let want = "沒有拿掉：清單 1 已經清掉了（編輯器裡的 AI 拿掉：不用做）\n";
     assert_eq!((code, said.as_str()), (Some(1), want));
     small(&t, &["drop", "--why", "也不用", "2"], "person");
-    let how = t.sql("SELECT how FROM chores WHERE id = 2");
+    let how = t.column("SELECT how FROM chores WHERE id = 2");
     assert_eq!(how, ["你用指令拿掉：也不用"]);
     for bad in [
         &["drop", "1"][..],
@@ -720,7 +653,7 @@ fn what_was_taken_off_stays_off_when_its_batch_is_redone() {
     t.take_off(3, "不用做", false).unwrap();
     t.again(2, 2, failed(), &[2], &[3]);
     assert_eq!(t.states(), "dropped done dropped");
-    let how = t.sql("SELECT DISTINCT how FROM chores WHERE id <> 2");
+    let how = t.column("SELECT DISTINCT how FROM chores WHERE id <> 2");
     assert_eq!(how, ["你用指令拿掉：不用做"]);
     let said = t.shows(2, &["劃掉了：甲（小事清單第 1 件已經拿掉了；程式收的）"]);
     // 只有拿掉之前交的那份舊清單說過放回。

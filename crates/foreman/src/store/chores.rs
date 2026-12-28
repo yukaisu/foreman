@@ -8,6 +8,7 @@
 //! - `chore_batches` 一列都不刪：沒做成、放棄各幾次從列數來，存成另一個數字的話交接重做會重複加。
 //! - 一批自己沒做成的那件，剩事不記 `chore_id`：記了這一批會變成那件的來源，層數（`leftovers.rs` 的 `layers`）多算一層。
 //! - 用指令拿掉的（`REMOVED`）不再動：那一批重做交接、放棄都從頭算，不跳過就會寫回清單。又被報進來掛回那一筆，不變新的一件。
+//! - 重新開啟一批時接回來的，跟開那件工作同一筆從清單上拿走（`taken_up`）：分兩筆的話，巡查會在中間又開一批裝同一件。
 //! - 沒交代的不算修好：這一批結束時還空著的放回清單（`ended`），〔跳過〕交接不經過 `account`，靠它接住。
 
 use super::leftovers::{
@@ -42,6 +43,10 @@ pub(in crate::store) const OVER: &str = "CASE WHEN settled_at IS NULL THEN NULL 
 
 /// 用指令拿掉的一件，`how` 開頭的字（後面接理由）；第一個是使用者下的，第二個是編輯器裡的 AI。`REMOVED` 認這兩句。
 const TAKEN_OFF: [&str; 2] = ["你用指令拿掉：", "編輯器裡的 AI 拿掉："];
+
+/// 放棄一批時不再做的兩種，`how` 寫的字（第一種前面接哪件工作）。只有這兩種，重新開啟時接得回來。
+const NOT_BEGUN: &str = "還沒開始就放棄了";
+const GAVE_UP_TWICE: &str = "放棄了兩次";
 
 /// 用指令拿掉的（`chores` 的欄位）。
 const REMOVED: &str = "(state = 'dropped' AND (instr(how, '你用指令拿掉：') = 1 OR instr(how, '編輯器裡的 AI 拿掉：') = 1))";
@@ -283,13 +288,7 @@ pub(super) fn open_batch(
     let made = match current_table(tx, SMALL_FIX)? {
         None => Err(format!("小修的步驟表（{SMALL_FIX}）還沒發布")),
         Some(snapshot) => {
-            let title = format!("一次清掉 {} 件小事", picked.len());
-            let mut about =
-                "AI 做完別的工作時順便發現的小事，湊成一批。逐件看，每件前面的號是小事清單的號："
-                    .to_string();
-            for id in &picked {
-                about.push_str(&format!("\n- 清單 {id}：{}", story(tx, *id)?));
-            }
+            let (title, about) = batch_words(tx, &picked)?;
             let new = NewJob {
                 project: project.to_string(),
                 title: title.clone(),
@@ -316,9 +315,7 @@ pub(super) fn open_batch(
     };
     for id in picked {
         if let Some(job) = job {
-            let sql = "INSERT INTO chore_batches (job_id, chore_id) VALUES (?1, ?2)";
-            tx.execute(sql, [job, id])?;
-            set(tx, now, id, "batch", None)?;
+            put_in(tx, now, job, id)?;
         } else {
             tx.execute(
                 "UPDATE chores SET note = ?1 WHERE id = ?2",
@@ -327,6 +324,30 @@ pub(super) fn open_batch(
         }
     }
     Ok(job.map_or(LeftoverDone::Stuck, |job| LeftoverDone::Batched { job }))
+}
+
+/// 裝這幾件的一批：標題與說明。
+fn batch_words(conn: &Connection, picked: &[i64]) -> Result<(String, String), StoreError> {
+    let title = batch_title(picked.len());
+    let mut about =
+        "AI 做完別的工作時順便發現的小事，湊成一批。逐件看，每件前面的號是小事清單的號："
+            .to_string();
+    for id in picked {
+        about.push_str(&format!("\n- 清單 {id}：{}", story(conn, *id)?));
+    }
+    Ok((title, about))
+}
+
+fn batch_title(n: usize) -> String {
+    format!("一次清掉 {n} 件小事")
+}
+
+/// 第 `chore` 件裝進工作 `job` 這一批；本來就裝著的（接回自己）從還沒交代算起。
+fn put_in(tx: &Transaction, now: Millis, job: JobId, chore: i64) -> Result<(), StoreError> {
+    let sql = "INSERT INTO chore_batches (job_id, chore_id) VALUES (?1, ?2) \
+         ON CONFLICT (job_id, chore_id) DO UPDATE SET result = NULL";
+    tx.execute(sql, [job, chore])?;
+    set(tx, now, chore, "batch", None)
 }
 
 /// 一件寫成一行：是什麼、為什麼、建議、哪幾件工作碰到。
@@ -475,9 +496,7 @@ pub(super) fn given_up(
     let locked = parse_state(&load(tx, job)?).map_or(true, |j| j.criteria.locked.is_some());
     let how = match into {
         Some(into) => Some(format!("併進{}", named(tx, into)?)),
-        None => {
-            (!locked).then(|| format!("{} 還沒開始就放棄了", named(tx, job).unwrap_or_default()))
-        }
+        None => (!locked).then(|| format!("{} {NOT_BEGUN}", named(tx, job).unwrap_or_default())),
     };
     for id in all {
         if removed(tx, id)? {
@@ -490,10 +509,88 @@ pub(super) fn given_up(
         }
         mark(tx, job, id, "abandoned")?;
         if times(tx, id, "abandoned")? >= TWICE {
-            set(tx, now, id, "dropped", Some("放棄了兩次"))?;
+            set(tx, now, id, "dropped", Some(GAVE_UP_TWICE))?;
         } else {
             set(tx, now, id, "open", None)?;
         }
+    }
+    Ok(())
+}
+
+// ---- 重新開啟一批 ----
+
+/// 一批重新開啟時：接回哪幾件、標題、目的與說明換成什麼（空的是照原本的）。
+#[derive(Debug, Default)]
+pub(super) struct Again {
+    picked: Vec<i64>,
+    pub(super) title: Option<String>,
+    pub(super) purpose: Option<String>,
+    pub(super) about: Option<String>,
+}
+
+/// 工作 `job` 是一批的話，重新開啟時裡面哪幾件還要做；只讀。一件都沒有就回給人看的原因。不是一批的什麼都不換。
+/// `itself`：接回自己，只收還歸它的（歸了更新一批的，它交代不到）；另開一件的，最後在哪一批放棄的都收。
+/// `whole`：它或它從哪裡重新開啟來的有一件是做完的：使用者要的是整批重來，說明照抄，沒有可接的也照樣開。
+pub(super) fn again(
+    tx: &Transaction,
+    job: JobId,
+    title: &str,
+    itself: bool,
+    whole: bool,
+) -> Result<Result<Again, String>, StoreError> {
+    let sql = format!(
+        "SELECT c.id, c.state, {OVER}, \
+         c.state = 'open' OR (c.state = 'dropped' AND (c.how = ?2 OR substr(c.how, -length(?3)) = ?3)), \
+         (SELECT max(n.job_id) FROM chore_batches n WHERE n.chore_id = c.id) \
+         FROM chore_batches b JOIN chores c ON c.id = b.chore_id WHERE b.job_id = ?1 ORDER BY c.id"
+    );
+    type Found = (i64, String, Option<String>, bool, JobId);
+    let mut stmt = tx.prepare(&sql)?;
+    let all = stmt
+        .query_map(params![job, GAVE_UP_TWICE, NOT_BEGUN], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<Result<Vec<Found>, _>>()?;
+    let (mut picked, mut gone) = (Vec::new(), Vec::new());
+    for (id, state, over, can, last) in &all {
+        let at = named(tx, *last)?;
+        match over {
+            _ if *can && (!itself || *last == job) => picked.push(*id),
+            _ if *can => gone.push(format!("清單 {id} 在{at} 那一批，從那件重新開啟")),
+            Some(over) if state != "batch" => gone.push(format!("清單 {id} {over}")),
+            _ => gone.push(format!("清單 {id} 在{at} 那一批裡")),
+        }
+    }
+    if all.is_empty() || whole {
+        return Ok(Ok(Again {
+            picked,
+            ..Again::default()
+        }));
+    }
+    if picked.is_empty() {
+        let gone = gone.join("、");
+        return Ok(Err(format!("裡面的都不用這件做了：{gone}")));
+    }
+    let (new, about) = batch_words(tx, &picked)?;
+    // 使用者改過的標題留著。
+    let ours = (1..=all.len()).any(|n| title == batch_title(n));
+    Ok(Ok(Again {
+        picked,
+        title: ours.then(|| new.clone()),
+        purpose: Some(new),
+        about: Some(about),
+    }))
+}
+
+/// `again` 挑出來的接到工作 `to`（自己，或另開的那件）：從清單上拿走，不會又被湊進別批。舊那幾批的列不動。
+pub(super) fn taken_up(
+    tx: &Transaction,
+    now: Millis,
+    to: JobId,
+    again: &Again,
+) -> Result<(), StoreError> {
+    for id in &again.picked {
+        put_in(tx, now, to, *id)?;
     }
     Ok(())
 }
