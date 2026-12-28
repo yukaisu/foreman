@@ -81,10 +81,10 @@ export function statusOf(job, { tz, stalled = false } = {}) {
   return { kind: 'run', spin: true, say: 'AI 執行中', val: null, todo: NONE };
 }
 
-// 停在哪一格：{names, at}；沒有進度、格式外的回 null。
+// 停在哪一格（現在那格的顏色跟欄名同一欄）：{names, at}；沒有進度、格式外的回 null。
 function trackOf(job) {
   const names = own(TRACKS, job.progress?.track);
-  return names?.[job.progress.at] ? { names, at: job.progress.at, columns: names.map((_, i) => (job.progress.track === 'topic' ? 'answer' : BY_WORK[i])) } : null;
+  return names?.[job.progress.at] ? { names, at: job.progress.at, columns: names.map((_, i) => (i === job.progress.at ? columnOf(job) : job.progress.track === 'topic' ? 'answer' : BY_WORK[i])) } : null;
 }
 
 // 等你多久：「已等 3 天」，level 2 是三天以上、3 是七天以上（顏色一級比一級重）。
