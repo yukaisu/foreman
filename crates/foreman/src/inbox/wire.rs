@@ -12,7 +12,7 @@
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、`Brief`、
 //! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、`Project`、`ProjectPick`、
 //! `Published`、`PublishOutcome`、`UpgradeOpening`、`NoUpgrade`、`DropTrial`、`Dropped`、`TableRefusal`、
-//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
+//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
 //! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。下指令的是誰不信要求裡寫的，
@@ -77,7 +77,8 @@ use std::collections::BTreeMap;
 /// 36：開工作的要求多一項工作類型（`Brief::work_type`）。
 /// 37：`StoreError` 多 `WaitRefused`、`LaneRefused`（新面板開工作、升級成子專案不收），歷史與停下的原因多了放著等的幾種；
 /// 開工作多從哪件開出來的（`Brief::came_from`），`Opening` 多 `this_week`；改工作多一種改類型（`Edit::Type`）。
-pub const FORMAT: u32 = 37;
+/// 38：多了從小事清單拿掉一件的要求（回 `ChoreDropped`），`StoreError` 多 `ChoreRefused`。
+pub const FORMAT: u32 = 38;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -246,6 +247,11 @@ pub enum Ask {
         why: Words,
     },
     Block(BlockWrite),
+    /// 從小事清單拿掉一件：`chore` 是清單的號，沒有版本號可比。誰拿的由收的一方認，不寫在要求裡。
+    SmallDrop {
+        chore: i64,
+        why: Words,
+    },
     /// 專案自動開的小修改回要等你按〔開始〕。只有關、沒有開：打開等於先替之後每一件按〔開始〕，指令通道不收先同意類的。
     AutoStartOff {
         project: String,
@@ -267,6 +273,7 @@ impl Ask {
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
             | Ask::Block(_)
+            | Ask::SmallDrop { .. }
             | Ask::ReleaseAccount { .. } => None,
             Ask::Move { job, .. }
             | Ask::Approve { job, .. }
@@ -330,6 +337,7 @@ impl Ask {
             Ask::TakeBack { .. } => "拿回剩下的事",
             Ask::Block(BlockWrite::Split { .. }) => "拿出剩下的事",
             Ask::Block(BlockWrite::Talk { .. }) => "記下談到哪",
+            Ask::SmallDrop { .. } => "拿掉小事清單的一件",
             Ask::AutoStartOff { .. } => "改回要等你按〔開始〕",
         }
     }
@@ -352,6 +360,7 @@ impl Ask {
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
             | Ask::Block(_)
+            | Ask::SmallDrop { .. }
             | Ask::Rearrange { .. }
             | Ask::AutoStartOff { .. }
             | Ask::WebOff => is(Kind::Open),

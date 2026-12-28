@@ -55,6 +55,8 @@
 
 #[path = "attach.rs"]
 mod attach;
+#[path = "chore_home.rs"]
+pub(super) mod chore_home;
 #[path = "chores.rs"]
 pub(super) mod chores;
 #[path = "digest.rs"]

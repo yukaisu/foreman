@@ -12,10 +12,12 @@
 //!   網頁放棄時那件剩事會記成不用做、跟這件斷開，資料檔沒有另存一份關係，所以照 `open_fix` 寫進說明的那句認回來。
 //!   使用者自己登記成這件的（說明不是那句）這時認不回來，那件剩事照舊留著「不用做」。
 //! - 重新開啟做完的不動剩下的事：那件事做過了，不在清單上。從它另開的那件放棄了再開，也一樣照開。
+//! - 小事湊成的一批：放棄時裡面的放回清單了，重新開啟只接還沒人做的，說明跟著重寫（`chores.rs` 的 `again`）；
+//!   做完的一批重開是整批重來，說明照抄。
 //! - 放棄時還在等的，等待一起放回（`waits.rs` 的 `put_back`）；條件已經過了就只回「暫停」，不當場自己開始。
 //! - 每日整理開的，同一則只留一件（`digest.rs` 的 `elsewhere`、`carry`）。
 //!
-//! 每道檢查拿掉都有測試會紅：等待的在 `tests/store_waits.rs`，每日整理的在 `tests/digest.rs`，其他在 `tests/store_reopen.rs`。
+//! 每道檢查拿掉都有測試會紅：等待的在 `tests/store_waits.rs`，每日整理的在 `tests/digest.rs`，小事湊成一批的在 `tests/leftovers_reopen.rs`，其他在 `tests/store_reopen.rs`。
 
 use super::leftovers::{GAVE_UP, settle_in};
 use super::rearrange::{Hop, lead_of, way_to};
@@ -202,6 +204,8 @@ fn take_up(
 ) -> Result<Reopened, Stop> {
     let by = act.actor.by();
     one_per_item(tx, row.id)?;
+    let whole = redone(tx, row.id)?;
+    let again = chores::again(tx, row.id, &row.title, true, whole)?.map_err(Stop::No)?;
     job.status = Status::Pending;
     let left = let_go(tx, row.id)?;
     let seat = match left {
@@ -212,10 +216,24 @@ fn take_up(
     };
     let sql = format!(
         "UPDATE jobs SET state = ?1, waiting_since = NULL, place = ?2, place_since = ?3, started = 0, \
-         dropped_reason = NULL, {seat}version = version + 1, updated_at = ?3 WHERE id = ?4 AND version = ?5"
+         dropped_reason = NULL, title = coalesce(?6, title), purpose = coalesce(?8, purpose), \
+         about = coalesce(?7, about), {seat}version = version + 1, updated_at = ?3 WHERE id = ?4 AND version = ?5"
     );
     let state = serde_json::to_string(&job).map_err(json_error)?;
-    tx.execute(&sql, params![state, to.as_str(), now, row.id, row.version])?;
+    tx.execute(
+        &sql,
+        params![
+            state,
+            to.as_str(),
+            now,
+            row.id,
+            row.version,
+            again.title,
+            again.about,
+            again.purpose
+        ],
+    )?;
+    chores::taken_up(tx, now, row.id, &again)?;
     let version = row.version + 1;
     let mut notes = vec![Note::Reopened {
         to,
@@ -421,6 +439,17 @@ fn opened_from(tx: &Transaction, job: JobId) -> Result<Vec<JobId>, StoreError> {
     Ok(ids.collect::<Result<_, _>>()?)
 }
 
+/// `job` 或它一路重新開啟來的那幾件裡，有沒有一件是做完的：有就是要整件重做。
+fn redone(tx: &Transaction, job: JobId) -> Result<bool, StoreError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM jobs WHERE id = ?1 AND status = 'done')";
+    for id in opened_from(tx, job)? {
+        if tx.query_row(sql, [id], |r| r.get(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// 從 `job` 一路另開又放棄的那幾件，有沒有一件的放棄原因是這句。少看它們，另開的再放棄之後，從原本那件就開不回來。
 fn dropped_with_copy(tx: &Transaction, job: JobId, how: Option<&str>) -> Result<bool, StoreError> {
     let sql = "WITH RECURSIVE line(id) AS (SELECT id FROM jobs WHERE came_from = ?1 UNION SELECT j.id FROM jobs j JOIN line ON j.came_from = line.id) \
@@ -476,9 +505,12 @@ fn open_copy(
         )));
     }
     let words = |s: &Option<String>| s.as_deref().and_then(Words::new);
+    // 小事湊成的一批只剩還要做的那幾件，說明跟著重寫；不是一批就照抄。
+    let whole = redone(tx, row.id)?;
+    let again = chores::again(tx, row.id, &row.title, false, whole)?.map_err(Stop::No)?;
     let mut new = NewJob {
         project: kept.project.clone(),
-        title: row.title.clone(),
+        title: again.title.clone().unwrap_or_else(|| row.title.clone()),
         snapshot,
         given,
         after: Vec::new(),
@@ -488,8 +520,8 @@ fn open_copy(
         stream: words(&row.stream),
         by: act.actor.by(),
         brief: Brief {
-            purpose: words(&kept.purpose),
-            about: words(&kept.about),
+            purpose: words(&again.purpose).or_else(|| words(&kept.purpose)),
+            about: words(&again.about).or_else(|| words(&kept.about)),
             risk_why: words(&kept.risk_why),
             issue: None,
             know: kept.know.clone(),
@@ -506,6 +538,7 @@ fn open_copy(
         }
         done => done?,
     };
+    chores::taken_up(tx, now, id, &again)?;
     let note = Note::Reopened {
         to: Place::ThisWeek,
         from: Some(row.id),

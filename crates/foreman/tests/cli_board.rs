@@ -388,6 +388,24 @@ fn import_writes_every_field_the_same_with_the_daemon_on_or_off() {
     assert_eq!(seen[0], seen[1]);
 }
 
+/// 搬來的小修沒寫類型：照標題判，編號仍是原號。
+#[test]
+fn a_moved_docs_line_is_a_document_and_keeps_its_number() {
+    let s = site("docs");
+    let at = s.dir.join("t/small-fix.toml");
+    let text = table("small-fix").replace("format = 9", "format = 16\nwork_type = \"fix\"");
+    std::fs::write(&at, text).unwrap();
+    let o = s.run(&["table", "publish", at.to_str().unwrap(), "--why", "試"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    s.line(&json!({"id": "C910", "kind": "code", "state": "planned", "trivial": true, "repo": "shop", "title": "docs(shop): 改說明"}));
+    s.import();
+    std::fs::write(s.board.join(".board.lock"), "").unwrap();
+    s.with(|w| w.handle().number_jobs(Some(s.board.clone())).unwrap());
+    let row = &s.live()["C910"];
+    assert_eq!(row.work_type.as_deref(), Some("document"));
+    assert_eq!(row.code.as_deref(), Some("C910"));
+}
+
 /// 看板上寫了 GitHub 工作單的：會開 PR 的才帶著號碼搬，合併後那張單自動關。
 #[test]
 fn an_issue_number_comes_along_only_when_there_will_be_a_pr() {

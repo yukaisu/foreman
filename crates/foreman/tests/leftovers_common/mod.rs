@@ -3,15 +3,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use super::engine_common::{Crash, DyingStore, FakeClock, Point, log_path, tables_dir};
-use super::store_common::{self, NOW, passed, readable, snapshot_of, temp_dir};
+use super::store_common::{self, NOW, drop_job, passed, readable, send, snapshot_of, temp_dir};
 use foreman::engine::outside::AppendLog;
 use foreman::engine::{Engine, NoHand, Report};
 use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said, SaidLeftover, StartCheck};
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Act, Actor, By, Check, JobId, NewJob, Opening, Project, Publish, Words};
+use foreman::store::{
+    Act, Actor, By, Check, ChoreRow, JobId, NewJob, Opening, Project, Publish, Words,
+};
+use foreman::store::{SwitchAct, SwitchHow};
 use foreman_core::criteria;
-use foreman_core::decide::{Event, Status, Why};
+use foreman_core::decide::{Event, NOT_MERGED, Status, Why};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -176,6 +179,31 @@ pub fn item(what: &str, kind: &str) -> SaidLeftover {
     }
 }
 
+pub fn same(what: &str, kind: &str, chore: i64) -> SaidLeftover {
+    SaidLeftover {
+        same_as: Some(chore),
+        ..item(what, kind)
+    }
+}
+
+/// 小修的縮小版，按〔開始〕鎖住完成條件、交接之前有合併那格。
+pub fn merging() -> String {
+    let handoff = "[[step]]\nid = \"handoff\"";
+    let merge = "[[step]]\nid = \"merge\"\nkind = \"program\"\naction = \"merge\"\n";
+    small_with_criteria().replacen(handoff, &format!("{merge}{handoff}"), 1)
+}
+
+pub const THREE: [(&str, &str); 3] = [("甲", "ai"), ("乙", "ai"), ("丙", "ai")];
+
+/// 工作 1 交了三件，湊成一批是工作 2，停在第一格。
+pub fn batch(name: &str) -> T {
+    let mut t = bare(name);
+    t.publish(&merging());
+    t.wrapped(&THREE);
+    assert_eq!(t.ticks(4), [2]);
+    t
+}
+
 /// 「時候沒到」、在等工作 `after` 的一件。
 pub fn due(what: &str, after: JobId) -> SaidLeftover {
     SaidLeftover {
@@ -185,6 +213,102 @@ pub fn due(what: &str, after: JobId) -> SaidLeftover {
 }
 
 impl T {
+    pub fn list(&self) -> Vec<ChoreRow> {
+        self.reader().chores(self.now).unwrap()
+    }
+
+    pub fn column(&self, sql: &str) -> Vec<String> {
+        let conn = rusqlite::Connection::open(&self.db).unwrap();
+        let mut stmt = conn.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    }
+
+    /// 每一批每一件怎麼交代的：「2/1 failed」。
+    pub fn results(&self) -> Vec<String> {
+        self.column(
+            "SELECT job_id || '/' || chore_id || ' ' || coalesce(result, '-') FROM chore_batches ORDER BY 1",
+        )
+    }
+
+    /// 按過〔開始〕、合併了，正在交接。
+    pub fn begin(&self, job: JobId) {
+        self.checked(job, 1, None);
+        self.start(job);
+        let Status::Running { run, .. } = self.status(job) else {
+            panic!("{:?}", self.status(job));
+        };
+        send(&self.h, job, passed(run, None), Actor::Program).unwrap();
+        assert!(matches!(self.status(job), Status::Running { step: 3, .. }));
+    }
+
+    pub fn run(&self, job: JobId) -> u64 {
+        self.status(job).run().unwrap()
+    }
+
+    pub fn drop_it(&self, job: JobId) {
+        let seen = self.row(job).version;
+        drop_job(&self.h, job, "不做", Actor::Cli { seen }).unwrap();
+    }
+
+    pub fn states(&self) -> String {
+        self.column("SELECT state FROM chores ORDER BY id")
+            .join(" ")
+    }
+
+    /// 停在收尾的那件退回交接重做、再交一次。`to` 是剛發布的第幾版。
+    pub fn again(
+        &self,
+        job: JobId,
+        to: i64,
+        list: Vec<SaidLeftover>,
+        done: &[i64],
+        skipped: &[i64],
+    ) {
+        self.publish(&merging().replace(
+            "title = \"收尾\"\nask",
+            &format!("title = \"收尾{to}\"\nask"),
+        ));
+        let act = SwitchAct {
+            job,
+            to,
+            how: SwitchHow::MoveBack {
+                to: "handoff".to_string(),
+            },
+            why: words("重寫交接"),
+            seen: self.row(job).version,
+            by: By::Cli,
+        };
+        self.h.switch_table(act).unwrap();
+        self.accounts(job, self.run(job), list, done, skipped);
+    }
+
+    /// 停在收尾的那件其實沒合併：收尾問過 GitHub 才知道，直接把狀態寫成停在那裡。
+    pub fn unmerged(&self, job: JobId) {
+        self.unmerged_at(job, 2);
+    }
+
+    /// 同上；`to` 是這次發布會變成第幾版。
+    pub fn unmerged_at(&self, job: JobId, to: i64) {
+        let tidy = "[[step]]\nid = \"cleanup\"\nkind = \"program\"\naction = \"cleanup\"\n";
+        let wrap = "[[step]]\nid = \"wrap-up\"";
+        self.publish(&merging().replacen(wrap, &format!("{tidy}{wrap}"), 1));
+        let how = SwitchHow::MoveBack {
+            to: "cleanup".to_string(),
+        };
+        let act = SwitchAct {
+            job,
+            to,
+            how,
+            why: words("再收一次"),
+            seen: self.row(job).version,
+            by: By::Cli,
+        };
+        self.h.switch_table(act).unwrap();
+        let (run, reason) = (self.run(job), format!("{NOT_MERGED}：PR #1 還開著"));
+        send(&self.h, job, Event::Broken { run, reason }, Actor::Program).unwrap();
+    }
+
     pub fn publish(&self, table: &str) {
         let publish = Publish {
             snapshot: snapshot_of(table, "做一件事"),

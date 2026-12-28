@@ -1417,7 +1417,7 @@ impl<V: Services> Watcher<V> {
             step,
             run,
             entry,
-            ..
+            now,
         } = t;
         let table = r.table.as_ref().ok_or("讀不到步驟表")?;
         // 所有 AI 都從這裡派出去，只擋這一處就夠。拿掉的話 tests/redteam_table.rs 會紅。
@@ -1572,9 +1572,15 @@ impl<V: Services> Watcher<V> {
             blocks: (wraps.then(|| self.reader.blocks_to_join(&r.row.project)))
                 .transpose()
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
-            chores: (wraps.then(|| self.reader.chores_to_match(job, &r.row.project)))
+            chores: (wraps.then(|| self.reader.chores_to_match(now, job, &r.row.project)))
                 .transpose()
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
+            elsewhere: if wraps && !table.no_changes {
+                (self.reader.chores_elsewhere(now, job, &r.row.project))
+                    .map_err(|e| NoOrder::Later(e.to_string()))?
+            } else {
+                None
+            },
             batch: if wraps || gives.iter().any(|g| g == DIRECTION) {
                 (self.reader.chores_in(job)).map_err(|e| NoOrder::Later(e.to_string()))?
             } else {

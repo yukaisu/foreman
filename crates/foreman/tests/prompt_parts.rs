@@ -1039,6 +1039,28 @@ fn a_batch_and_the_list_reach_the_right_steps() {
     assert!(!told("review", brief(true)).contains(title));
 }
 
+/// 要改的檔在別的專案：列出能歸過去的、那邊的清單、不能寫的字；沒有能歸的整段不印。
+#[test]
+fn other_projects_are_listed_with_what_not_to_write() {
+    let brief = serde_json::json!({"title": "t", "elsewhere": {
+        "projects": [["shop", [[6, "店名錯字（會看錯）"]]], ["blog", []]],
+        "avoid": ["tower", "改首頁"],
+    }});
+    has(
+        &told("leftovers", brief),
+        &[
+            "other_project 照抄名字；跟它清單上的是同一件，same_as 寫那件的號，other_project 也要填。\n\
+             \u{20}   - 專案 shop\n      - 清單 6：店名錯字（會看錯）\n    - 專案 blog\n",
+            "只用來認同一件，不要寫進給這個專案的小事或交接",
+            "寫給只看得到那個專案的人：不提這個專案、這件工作與任何工作編號",
+            "也不寫這個專案裡的檔名、腳本名、指令，和這台電腦的路徑",
+            "要使用者處理：\n    - tower\n    - 改首頁\n",
+        ],
+    );
+    let plain = told("leftovers", serde_json::json!({"title": "t"}));
+    assert!(!plain.contains("照抄名字"), "{plain}");
+}
+
 /// 看結果的格子（審程式、交接）：派工單帶了「這次的改動」才印那段，PR 已合併、還開著、還沒開各一種寫法；
 /// 帶了前面幾格的檔（工人填了檔名）才印那段，檔名照工人給的順序。都沒帶時題目跟改前一字不差。
 #[test]

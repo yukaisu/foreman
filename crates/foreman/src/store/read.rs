@@ -4,7 +4,7 @@
 //! 其他件照常；每件順便算好要不要你出手（`foreman_core::needs_you`），網頁與指令都拿這份。
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
-use super::apply::{GONE_STEP, chores, grant, leftovers};
+use super::apply::{GONE_STEP, chore_home, chores, grant, leftovers};
 use super::probe::{PROBE_TABLE, ProjectCheck};
 use super::said::{LineRow, TextRow};
 use super::schema;
@@ -1418,18 +1418,29 @@ impl Reader {
         chores::list(&self.conn, now)
     }
 
-    /// 給寫交接的 AI 認同一件用：同專案清單上還沒清掉、不在工作 `job` 這一批的（號, 內容）。
+    /// 給寫交接的 AI 認同一件用：同專案清單上還沒清掉（與最近用指令拿掉）、不在工作 `job` 這一批的（號, 內容）。
     pub fn chores_to_match(
         &self,
+        now: Millis,
         job: JobId,
         project: &str,
     ) -> Result<Vec<(i64, String)>, StoreError> {
-        chores::told(&self.conn, job, project, false)
+        chores::told(&self.conn, now, job, project, false)
+    }
+
+    /// 給寫交接的 AI 看的：要改的檔在別的專案時能歸到哪幾個、那邊清單上有什麼、哪些字不能寫；沒有能歸的是空的。
+    pub fn chores_elsewhere(
+        &self,
+        now: Millis,
+        job: JobId,
+        project: &str,
+    ) -> Result<Option<super::Elsewhere>, StoreError> {
+        chore_home::elsewhere(&self.conn, now, job, project)
     }
 
     /// 工作 `job` 是小事湊成的一批時，還歸它管的每一件（號, 內容）；不是就是空的。
     pub fn chores_in(&self, job: JobId) -> Result<Vec<(i64, String)>, StoreError> {
-        chores::told(&self.conn, job, "-", true)
+        chores::told(&self.conn, Millis::MAX, job, "-", true)
     }
 
     /// 停在收尾的這件，程式會接手的剩事現在為什麼沒去做；沒什麼擋著回 `None`。

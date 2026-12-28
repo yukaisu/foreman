@@ -27,6 +27,8 @@ pub mod snap;
 mod wake;
 pub mod writer;
 
+/// 給寫交接的 AI 看的：要改別的專案的檔的小事能歸到哪裡。
+pub use apply::chore_home::Elsewhere;
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
 pub use apply::grant::{ThroughStop, through_stop};
 pub use apply::lane::{
@@ -544,6 +546,23 @@ pub enum LeftoverDone {
     Held { from: JobId, version: i64 },
     /// 寫入前又變了（處理過了、移出本週、名額滿了）：什麼都沒寫。
     NotNow,
+}
+
+/// 用指令從小事清單拿掉一件（規則在 `chores.rs`）。`editor`：編輯器裡的 AI 下的，要記下是誰拿的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoreDrop {
+    pub chore: i64,
+    pub why: Words,
+    pub editor: bool,
+}
+
+/// 拿掉之後：是什麼、哪幾件工作碰到的（「工作 17、工作 18」），印回去讓人看得出號打錯。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChoreDropped {
+    pub chore: i64,
+    pub what: String,
+    pub from: String,
 }
 
 /// 小事清單的一件（還沒清掉的）。
@@ -2277,6 +2296,11 @@ pub enum StoreError {
         item: i64,
         detail: String,
     },
+    /// 小事清單的這一件現在拿不掉（在一批裡、已經清掉、沒有這個號）。這次確定沒寫。
+    ChoreRefused {
+        chore: i64,
+        why: String,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -2405,6 +2429,7 @@ impl fmt::Display for StoreError {
                     "第 {item} 件剩下的事不能這樣處理：{detail}；資料檔沒有改"
                 )
             }
+            StoreError::ChoreRefused { chore, why } => write!(f, "清單 {chore} {why}"),
             StoreError::ProjectNotReady { project, why } => {
                 let cmd = |rest: &str| format!("foreman project {rest}");
                 write!(f, "{why}。{}", probe::next_steps(project, cmd))

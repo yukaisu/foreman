@@ -18,6 +18,7 @@ use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SHOTS_DIR, TO_USER};
 use crate::engine::program::github::title;
 use crate::guard::helpers::AT_ONCE;
+use crate::store::Elsewhere;
 use crate::taipei::month_day;
 use foreman_core::card::{self, Card};
 use foreman_core::said::{
@@ -574,6 +575,8 @@ fn leftovers_text(brief: Option<&OrderBrief>) -> String {
     };
     let chores = list(brief.and_then(|b| b.chores.as_ref()), "清單", "same_as");
     let batch = brief.map_or_else(String::new, |b| batch_text(&b.batch));
+    let elsewhere = brief.and_then(|b| b.elsewhere.as_ref());
+    let elsewhere = elsewhere.map_or_else(String::new, elsewhere_text);
     format!(
         "- 剩下的事：放進 leftovers，一件一筆，沒有就交空陣列 []。結果填不過時也要交；重做這一格時，把還沒處理的完整再列一次。\n\
          \u{20}\u{20}{kinds}\n\
@@ -587,7 +590,26 @@ fn leftovers_text(brief: Option<&OrderBrief>) -> String {
          \u{20}\u{20}跟別件放一起、或併進舊的塊，都要用 block_why 寫一句為什麼，講得出是哪一個決定、或哪一份東西；寫不出來就分開。\n\
          \u{20}\u{20}同專案還沒談完的塊：\n{blocks}\
          \u{20}\u{20}填 ai 的程式會收進小事清單、湊成一批去做。每一件先跟下面清單上的逐件對，修好那件就等於修好這件的是同一件事：照樣填 ai，same_as 寫那件的號，不要填 drop。\n\
-         \u{20}\u{20}同專案小事清單上還沒做的：\n{chores}{batch}"
+         \u{20}\u{20}同專案小事清單上還沒做的：\n{chores}{elsewhere}{batch}"
+    )
+}
+
+/// 要改的檔在別的專案時怎麼寫：能歸到哪幾個、那邊清單上有什麼、哪些字不能出現（程式查同一份，`store/chore_home.rs`）。
+fn elsewhere_text(e: &Elsewhere) -> String {
+    let mut all = String::new();
+    for (name, list) in &e.projects {
+        all.push_str(&format!("    - 專案 {name}\n"));
+        for (id, what) in list {
+            all.push_str(&format!("      - 清單 {id}：{what}\n"));
+        }
+    }
+    let avoid: String = (e.avoid.iter()).map(|w| format!("    - {w}\n")).collect();
+    format!(
+        "\u{20}\u{20}要改的檔在下面這幾個專案的，程式會收進那個專案的小事清單。other_project 照抄名字；跟它清單上的是同一件，same_as 寫那件的號，other_project 也要填。\n{all}\
+         \u{20}\u{20}這些名字與清單只用來認同一件，不要寫進給這個專案的小事或交接。\n\
+         \u{20}\u{20}填了 other_project 的，what、why、advice 寫給只看得到那個專案的人：不提這個專案、這件工作與任何工作編號，\
+         也不寫這個專案裡的檔名、腳本名、指令，和這台電腦的路徑。要指那個專案的檔，寫從它最上層算起的相對路徑。\
+         下面這幾樣出現一個，就不會自動去做、要使用者處理：\n{avoid}"
     )
 }
 

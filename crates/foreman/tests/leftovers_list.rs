@@ -12,77 +12,17 @@ use engine_common::Point;
 use foreman::store::read::Reader;
 use foreman::store::said::SaidLeftover;
 use foreman::store::{
-    Actor, By, ChoreRow, JobId, LeftoverDone, LeftoverWrite, Move, SettleAct, SettleHow,
+    Actor, By, ChoreDrop, JobId, LeftoverDone, LeftoverWrite, Move, SettleAct, SettleHow,
     StoreError, SwitchAct, SwitchHow, TakeBackAct,
 };
 use foreman_core::decide::{Event, NOT_MERGED, Status};
 use leftovers_common::*;
 use std::process::Command;
-use store_common::{NOW, drop_job, move_to, passed, send};
+use store_common::{NOW, drop_job, move_to, send};
 
 const DAY: i64 = 86_400_000;
 
-fn same(what: &str, kind: &str, chore: i64) -> SaidLeftover {
-    SaidLeftover {
-        same_as: Some(chore),
-        ..item(what, kind)
-    }
-}
-
 impl T {
-    fn list(&self) -> Vec<ChoreRow> {
-        self.reader().chores(self.now).unwrap()
-    }
-
-    fn sql(&self, sql: &str) -> Vec<String> {
-        let conn = rusqlite::Connection::open(&self.db).unwrap();
-        let mut stmt = conn.prepare(sql).unwrap();
-        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
-        rows.collect::<Result<_, _>>().unwrap()
-    }
-
-    /// 每一批每一件怎麼交代的：「2/1 failed」。
-    fn results(&self) -> Vec<String> {
-        self.sql(
-            "SELECT job_id || '/' || chore_id || ' ' || coalesce(result, '-') FROM chore_batches ORDER BY 1",
-        )
-    }
-
-    /// 按過〔開始〕、合併了，正在交接。
-    fn begin(&self, job: JobId) {
-        self.checked(job, 1, None);
-        self.start(job);
-        let Status::Running { run, .. } = self.status(job) else {
-            panic!("{:?}", self.status(job));
-        };
-        send(&self.h, job, passed(run, None), Actor::Program).unwrap();
-        assert!(matches!(self.status(job), Status::Running { step: 3, .. }));
-    }
-
-    fn run(&self, job: JobId) -> u64 {
-        self.status(job).run().unwrap()
-    }
-
-    /// 停在收尾的那件退回交接重做、再交一次。`to` 是剛發布的第幾版。
-    fn again(&self, job: JobId, to: i64, list: Vec<SaidLeftover>, done: &[i64], skipped: &[i64]) {
-        self.publish(&merging().replace(
-            "title = \"收尾\"\nask",
-            &format!("title = \"收尾{to}\"\nask"),
-        ));
-        let act = SwitchAct {
-            job,
-            to,
-            how: SwitchHow::MoveBack {
-                to: "handoff".to_string(),
-            },
-            why: words("重寫交接"),
-            seen: self.row(job).version,
-            by: By::Cli,
-        };
-        self.h.switch_table(act).unwrap();
-        self.accounts(job, self.run(job), list, done, skipped);
-    }
-
     fn done(&self, item: i64) {
         let how = SettleHow::Done {
             how: words("好了")
@@ -106,33 +46,6 @@ impl T {
         };
         self.h.take_back(act).unwrap_err().to_string()
     }
-
-    fn drop_it(&self, job: JobId) {
-        let seen = self.row(job).version;
-        drop_job(&self.h, job, "不做", Actor::Cli { seen }).unwrap();
-    }
-
-    fn states(&self) -> String {
-        self.sql("SELECT state FROM chores ORDER BY id").join(" ")
-    }
-}
-
-/// 小修的縮小版，按〔開始〕鎖住完成條件、交接之前有合併那格。
-fn merging() -> String {
-    let handoff = "[[step]]\nid = \"handoff\"";
-    let merge = "[[step]]\nid = \"merge\"\nkind = \"program\"\naction = \"merge\"\n";
-    small_with_criteria().replacen(handoff, &format!("{merge}{handoff}"), 1)
-}
-
-const THREE: [(&str, &str); 3] = [("甲", "ai"), ("乙", "ai"), ("丙", "ai")];
-
-/// 工作 1 交了三件，湊成一批是工作 2，停在第一格。
-fn batch(name: &str) -> T {
-    let mut t = bare(name);
-    t.publish(&merging());
-    t.wrapped(&THREE);
-    assert_eq!(t.ticks(4), [2]);
-    t
 }
 
 /// 兩件不開、來源照樣結束；第三件進來才開一批，停在〔開始〕、專案設了不用等也停。
@@ -153,7 +66,10 @@ fn three_make_one_batch_that_waits_for_you() {
     };
     let from = t.left(vec![item("丙", "ai"), other]);
     assert_eq!(t.ticks(3), [3], "給使用者的那件不擋");
-    t.shows(from, &["要改的檔在別的專案（別的），交給你看"]);
+    t.shows(
+        from,
+        &["要改的檔在別的專案（別的），沒有登記叫 別的 的專案，交給你看"],
+    );
     assert_eq!(t.row(3).title, "一次清掉 3 件小事");
     assert_eq!(t.states(), "batch batch batch");
     t.written(3);
@@ -258,7 +174,7 @@ fn dropped_after_it_starts_comes_back_once() {
     t.begin(4);
     t.drop_it(4);
     assert_eq!(t.states(), "dropped dropped dropped");
-    assert_eq!(t.sql("SELECT DISTINCT how FROM chores"), ["放棄了兩次"]);
+    assert_eq!(t.column("SELECT DISTINCT how FROM chores"), ["放棄了兩次"]);
     assert!(t.tick_after(4 * DAY).opened.is_empty());
 }
 
@@ -295,7 +211,7 @@ fn merged_into_another_job_leaves_the_list() {
     t.begin(2);
     move_to(&t.h, 2, Move::MergeInto { into: 1 }, Actor::Program).unwrap();
     assert_eq!(t.states(), "dropped dropped dropped");
-    assert_eq!(t.sql("SELECT DISTINCT how FROM chores"), ["併進工作 1"]);
+    assert_eq!(t.column("SELECT DISTINCT how FROM chores"), ["併進工作 1"]);
 }
 
 /// 交接說做完了、GitHub 上其實沒合併而放棄：說做完的不算數，一起放回清單。
@@ -308,24 +224,7 @@ fn not_merged_means_nothing_was_done() {
     t.begin(2);
     t.accounts(2, t.run(2), vec![same("丁", "you", 4)], &[1, 2], &[3]);
     assert_eq!(t.states(), "done done open yours");
-    // 收尾問過 GitHub 才知道沒合：直接把狀態寫成停在那裡。
-    let tidy = "[[step]]\nid = \"cleanup\"\nkind = \"program\"\naction = \"cleanup\"\n";
-    let wrap = "[[step]]\nid = \"wrap-up\"";
-    t.publish(&merging().replacen(wrap, &format!("{tidy}{wrap}"), 1));
-    let how = SwitchHow::MoveBack {
-        to: "cleanup".to_string(),
-    };
-    let act = SwitchAct {
-        job: 2,
-        to: 2,
-        how,
-        why: words("再收一次"),
-        seen: t.row(2).version,
-        by: By::Cli,
-    };
-    t.h.switch_table(act).unwrap();
-    let (run, reason) = (t.run(2), format!("{NOT_MERGED}：PR #1 還開著"));
-    send(&t.h, 2, Event::Broken { run, reason }, Actor::Program).unwrap();
+    t.unmerged(2);
     t.drop_it(2);
     assert_eq!(
         t.states(),
@@ -407,7 +306,13 @@ fn each_answer_lands_where_it_should() {
     t.accounts(2, t.run(2), list, &[1, 2, 3], &[1, 2, 3]);
     assert_eq!(t.states(), "dropped yours yours");
     assert_eq!(t.results(), ["2/1 dropped", "2/2 yours", "2/3 yours"]);
-    t.shows(2, &["要你決定：乙", "要改的檔在別的專案（別的），交給你看"]);
+    t.shows(
+        2,
+        &[
+            "要你決定：乙",
+            "要改的檔在別的專案（別的），沒有登記叫 別的 的專案，交給你看",
+        ],
+    );
     assert!(t.ticks(3).is_empty() && t.list().is_empty());
     // 交給使用者的還沒了結，來源那邊不寫清掉了。
     t.shows(
@@ -587,9 +492,163 @@ fn the_story_and_the_command_name_every_item() {
     .to_string();
     assert_eq!(list(&t), want);
     let read = Reader::open(&t.db).unwrap();
-    let told = read.chores_to_match(1, "foreman").unwrap();
+    let told = read.chores_to_match(t.now, 1, "foreman").unwrap();
     assert_eq!(told[0], (2, "甲（會看錯）".to_string()));
-    assert!(read.chores_to_match(4, "foreman").unwrap().is_empty());
+    assert!(
+        read.chores_to_match(t.now, 4, "foreman")
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(read.chores_in(4).unwrap().len(), 3);
     assert!(read.chores_in(1).unwrap().is_empty());
+}
+
+/// 下 `foreman small …`：（結束碼, 印的）。`who` 是誰下的。
+fn small(t: &T, args: &[&str], who: &str) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .arg("small")
+        .args(args)
+        .arg("--db")
+        .arg(&t.db)
+        .env("FOREMAN_TEST_AS", who)
+        .output()
+        .unwrap();
+    let text = [out.stdout, out.stderr].concat();
+    (out.status.code(), String::from_utf8(text).unwrap())
+}
+
+impl T {
+    /// 測試自己拿著寫入權，指令寫不進去，所以直接叫寫入那層。
+    fn take_off(&self, chore: i64, why: &str, editor: bool) -> Result<String, String> {
+        let why = words(why);
+        let act = ChoreDrop { chore, why, editor };
+        (self.h.drop_chore(act).map(|d| d.what)).map_err(|e| e.to_string())
+    }
+}
+
+/// 拿掉清單上的一件：留原因與誰拿的；在一批裡的、清掉了的、沒這個號的不收，什麼都沒改。
+#[test]
+fn one_can_be_taken_off_the_list() {
+    let mut t = batch("list-off");
+    t.wrapped(&[("丁", "ai"), ("戊", "ai")]);
+    t.ticks(2);
+    assert_eq!(t.take_off(4, "下週\n就刪了", true).unwrap(), "丁");
+    assert_eq!(t.take_off(5, "不用做", false).unwrap(), "戊");
+    assert_eq!(t.states(), "batch batch batch dropped dropped");
+    t.shows(
+        3,
+        &[
+            "小事清單第 4 件已經清掉了（編輯器裡的 AI 拿掉：下週 就刪了）：丁",
+            "小事清單第 5 件已經清掉了（你用指令拿掉：不用做）：戊",
+        ],
+    );
+    let no = |chore| t.take_off(chore, "不用做", false).unwrap_err();
+    let want = "清單 1 在工作 2 那一批裡，在那件的〔開始〕說不要，或等它做完";
+    assert_eq!(no(1), want);
+    assert_eq!(
+        no(4),
+        "清單 4 已經清掉了（編輯器裡的 AI 拿掉：下週 就刪了）"
+    );
+    assert_eq!(no(99), "清單 99 不存在");
+    assert_eq!(t.states(), "batch batch batch dropped dropped");
+    assert!(t.tick_after(4 * DAY).opened.is_empty());
+}
+
+/// 指令：印什麼、誰下的收不收、打錯怎麼說。工作裡的 AI 下的什麼都沒寫。
+#[test]
+fn the_drop_command_says_what_it_took_and_refuses_a_job_ai() {
+    let mut t = t("list-off-cli");
+    t.wrapped(&[("甲", "ai"), ("乙", "ai")]);
+    t.ticks(2);
+    let db = t.dir.join("copy.db");
+    let conn = rusqlite::Connection::open(&t.db).unwrap();
+    conn.execute("VACUUM INTO ?1", [db.to_str().unwrap()])
+        .unwrap();
+    t.db = db;
+    let drop = ["drop", "1", "--why", "不用做"];
+    let (code, said) = small(&t, &drop, "job");
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("工作裡的 AI"), "{said}");
+    assert_eq!(t.states(), "open open");
+    let (code, said) = small(&t, &drop, "editor");
+    let want = "拿掉了：清單 1「甲」（工作 1 碰到的）\n";
+    assert_eq!((code, said.as_str()), (Some(0), want));
+    let how = t.column("SELECT how FROM chores WHERE id = 1");
+    assert_eq!(how, ["編輯器裡的 AI 拿掉：不用做"]);
+    let (code, said) = small(&t, &drop, "person");
+    let want = "沒有拿掉：清單 1 已經清掉了（編輯器裡的 AI 拿掉：不用做）\n";
+    assert_eq!((code, said.as_str()), (Some(1), want));
+    small(&t, &["drop", "--why", "也不用", "2"], "person");
+    let how = t.column("SELECT how FROM chores WHERE id = 2");
+    assert_eq!(how, ["你用指令拿掉：也不用"]);
+    for bad in [
+        &["drop", "1"][..],
+        &["drop", "1", "--why", " "],
+        &["drop", "甲", "--why", "x"],
+        &["drop", "--why", "x"],
+        &["list", "--why", "x"],
+    ] {
+        assert_eq!(small(&t, bad, "person").0, Some(2), "{bad:?}");
+    }
+}
+
+/// 拿掉之後又報同一件：掛回那一筆、清單不多一筆；題目列得出拿掉過與原因，放久了不再列。
+#[test]
+fn what_was_taken_off_is_not_done_when_reported_again() {
+    let mut t = t("list-off-again");
+    t.wrapped(&[("甲", "ai")]);
+    t.ticks(1);
+    t.take_off(1, "不用做。", false).unwrap();
+    let from = t.left(vec![same("也是甲", "ai", 1)]);
+    t.ticks(2);
+    assert_eq!(t.states(), "dropped");
+    assert_eq!(t.status(from), Status::Done);
+    t.shows(
+        from,
+        &["小事清單第 1 件已經清掉了（你用指令拿掉：不用做。）"],
+    );
+    let told = |now| t.reader().chores_to_match(now, 9, "foreman").unwrap();
+    let want = "甲（會看錯）。拿掉過：不用做。又碰到照樣寫這個號，不會再做";
+    assert_eq!(told(t.now), [(1, want.to_string())]);
+    assert!(told(t.now + 31 * DAY).is_empty());
+}
+
+/// 沒做成放回清單、又拿掉的：那一批重寫交接、其實沒合併而放棄，都不會放回清單。
+#[test]
+fn what_was_taken_off_stays_off_when_its_batch_is_redone() {
+    let t = batch("list-off-redo");
+    t.begin(2);
+    let failed = || vec![same("甲", "ai", 1), item("要選", "you")];
+    t.accounts(2, t.run(2), failed(), &[2], &[3]);
+    assert_eq!(t.states(), "open done open");
+    t.take_off(1, "不用做", false).unwrap();
+    t.take_off(3, "不用做", false).unwrap();
+    t.again(2, 2, failed(), &[2], &[3]);
+    assert_eq!(t.states(), "dropped done dropped");
+    let how = t.column("SELECT DISTINCT how FROM chores WHERE id <> 2");
+    assert_eq!(how, ["你用指令拿掉：不用做"]);
+    let said = t.shows(2, &["劃掉了：甲（小事清單第 1 件已經拿掉了；程式收的）"]);
+    // 只有拿掉之前交的那份舊清單說過放回。
+    assert_eq!(said.matches("放回小事清單第 1 件").count(), 1, "{said}");
+    // 改說要使用者決定，之後又說其實沒合併：拿掉的不會被放回來。
+    t.again(2, 3, vec![same("甲", "you", 1)], &[2], &[3]);
+    let tidy = "[[step]]\nid = \"cleanup\"\nkind = \"program\"\naction = \"cleanup\"\n";
+    let wrap = "[[step]]\nid = \"wrap-up\"";
+    t.publish(&merging().replacen(wrap, &format!("{tidy}{wrap}"), 1));
+    let how = SwitchHow::MoveBack {
+        to: "cleanup".to_string(),
+    };
+    let act = SwitchAct {
+        job: 2,
+        to: 4,
+        how,
+        why: words("再收一次"),
+        seen: t.row(2).version,
+        by: By::Cli,
+    };
+    t.h.switch_table(act).unwrap();
+    let (run, reason) = (t.run(2), format!("{NOT_MERGED}：PR #1 還開著"));
+    send(&t.h, 2, Event::Broken { run, reason }, Actor::Program).unwrap();
+    t.drop_it(2);
+    assert_eq!(t.states(), "dropped open dropped");
 }

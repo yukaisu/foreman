@@ -95,7 +95,8 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
             Err(code) => return code,
         },
     };
-    let kind = work_type.as_ref().or(frozen.table.work_type.as_ref());
+    let of_table = frozen.table.work_type.as_deref();
+    let kind = card::type_for(work_type.as_deref(), &title, of_table);
     // 舊格式的表不擋：那時還沒有類型，擋了會讓還沒改版的表一件都開不了。
     if kind.is_none() && frozen.table.format >= 16 && !frozen.table.leads() {
         // 正式的 report 只會是這兩種；自己寫的表可能是任何一種。
