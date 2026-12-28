@@ -43,6 +43,9 @@ pub use apply::look::{
     at_plan_gate, page_may_mark, plan_passed, review_may_hold,
 };
 
+pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET};
+pub use apply::waits::{WHAT_MAX as WAIT_WHAT_MAX, WaitRow};
+
 use crate::cmd_job::shell_word;
 use foreman_core::decide::{Effect, Event, Job, Note, Refusal, ResolvedIn};
 use foreman_core::needs_you::YouNeed;
@@ -1094,6 +1097,62 @@ pub enum RearrangeWhat {
     Wait,
 }
 
+/// 放著等什麼。前兩種要使用者說不等了，後兩種程式看得出來。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitOn {
+    /// 等外部：等誰。
+    Outside(String),
+    /// 等使用者通知：等到什麼時候。
+    Notice(String),
+    Date(Millis),
+    Job(JobId),
+}
+
+/// 放著等、不再等、條件到了（規則在 `waits.rs`）。`seen` 是那件的修改次數。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitWrite {
+    Set {
+        job: JobId,
+        seen: i64,
+        on: WaitOn,
+    },
+    Clear {
+        job: JobId,
+        seen: i64,
+    },
+    /// 巡查看到條件到了；寫入那筆再驗一次。
+    Arrive {
+        job: JobId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitDone {
+    Applied(Box<Applied>),
+    /// 條件到了，額度或開關不准自己開始；`noted` 是這次才記下到了的時間。
+    Held {
+        noted: bool,
+    },
+}
+
+/// 「條件到了自己開始」的兩個開關與 7 天用量的讀數（規則在 `pace.rs`）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum PaceWrite {
+    StartWhenMet(bool),
+    IgnorePace(bool),
+    /// 讀到一份；`read_at` 是那份讀數自己的時間，不是現在。
+    Read {
+        account: String,
+        used: f64,
+        expected: Option<f64>,
+        read_at: Millis,
+    },
+    /// 這次讀不到。
+    Missed {
+        why: String,
+    },
+}
+
 /// `job_switches.how` 的三種寫法：照新版接著走、退回重做、換回。資料檔 011 的 CHECK 收同一組字
 /// （`tests/store_open.rs` 從升級後的資料檔讀出來逐字比）。
 pub const SWITCH_HOWS: [&str; 3] = ["move_on", "move_back", "undo"];
@@ -2102,6 +2161,11 @@ pub enum StoreError {
         what: RearrangeWhat,
         why: String,
     },
+    /// 不能這樣放著等（日期已過、互相等、那件已經放棄）。`why` 是原因。這次確定沒寫。
+    WaitRefused {
+        job: JobId,
+        why: String,
+    },
     /// 標不上、拿不掉「計畫要使用者本人看」（`job hold-plan`）。`why` 是原因。這次確定沒寫。
     LookRefused {
         job: JobId,
@@ -2290,6 +2354,9 @@ impl fmt::Display for StoreError {
                     write!(f, "工作 {job} 的先後不能這樣改：{why}；什麼都沒改")
                 }
             },
+            StoreError::WaitRefused { job, why } => {
+                write!(f, "工作 {job} 不能這樣等：{why}；什麼都沒改")
+            }
             StoreError::LookRefused { job, why } => {
                 write!(f, "工作 {job} 不能這樣標：{why}；什麼都沒改")
             }

@@ -94,7 +94,7 @@ fn stuck(
 ) -> Result<Vec<(JobId, u64)>, StoreError> {
     let sql = format!(
         "SELECT id, run FROM jobs WHERE parent_job = ?1 AND parent_run = ?2 \
-         AND started = 1 AND CASE status \
+         AND started = 1 AND NOT EXISTS (SELECT 1 FROM waits w WHERE w.job_id = jobs.id) AND CASE status \
            WHEN 'waiting_you' THEN CASE WHEN NOT {} THEN waiting_since END \
            WHEN 'running' THEN (SELECT min(q.asked_at) FROM questions q \
              WHERE q.job_id = jobs.id AND q.run = jobs.run AND q.answer IS NULL) \

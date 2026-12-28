@@ -417,7 +417,13 @@ fn stopped(w: &World) -> (JobId, JobId) {
         Status::WaitingYou { why, .. } => why,
         other => panic!("應該停下：{other:?}"),
     };
-    assert_eq!(why, Why::AfterCancelled { count: 1 });
+    assert_eq!(
+        why,
+        Why::AfterCancelled {
+            count: 1,
+            was: None
+        }
+    );
     (job, gone)
 }
 

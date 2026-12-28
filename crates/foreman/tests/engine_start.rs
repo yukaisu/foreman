@@ -171,7 +171,11 @@ fn cancelled_wait_holds_then_approve_starts_from_the_first_step() {
         Status::WaitingYou {
             step: 0,
             run,
-            why: Why::AfterCancelled { count: 1 },
+            why:
+                Why::AfterCancelled {
+                    count: 1,
+                    was: None,
+                },
         } => run,
         other => panic!("工作 {c} 應該停在第 0 格等你、原因是 1 件被取消，拿到 {other:?}"),
     };
@@ -514,6 +518,12 @@ impl Store for Counting {
         w: foreman::store::QuestionWrite,
     ) -> Result<foreman::store::QuestionDone, StoreError> {
         self.inner.question(w)
+    }
+    fn wait(
+        &self,
+        w: foreman::store::WaitWrite,
+    ) -> Result<foreman::store::WaitDone, foreman::store::StoreError> {
+        self.inner.wait(w)
     }
     fn leftover(
         &self,

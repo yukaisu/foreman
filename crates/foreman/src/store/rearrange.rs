@@ -11,14 +11,15 @@
 //! - 先後可以事後改，不會排成互相等只靠這裡的 `way_to` 擋（開工作時加在統籌工作底下的也用它）；
 //!   資料檔第 28 版寫的「照樣排不出循環」只對開工作那時成立。
 //! - 等過的那件被放棄之後，編輯器裡的 AI、統籌工作的 AI 改完至少要留一件還沒做完的：什麼都不等就會自己開始，等於替使用者核准。
-//!   分兩次下時第二次已經是一般排隊，所以還要查歷史（`gone`），不能只看現在的狀態。
+//!   分兩次下時第二次已經是一般排隊，所以還要查歷史（`gone`），不能只看現在的狀態。放著等的那件被放棄的（`waits.rs`）
+//!   也查歷史：那一列在停下時就刪了，`job_waits` 裡沒有它。
 //!
 //! 每道檢查拿掉，`tests/store_rearrange.rs` 都有一支會紅：拿出來那邊，上面已經放棄的是
 //! `dropping_the_lead_leaves_it_alone`，其他是 `what_cannot_be_taken_out_says_why`；改要等誰的都叫 `wait_` 開頭。
 
 use super::{
     Change, Loaded, Seat, actor_of, attach, checked, is_upgrade, load, more_under, note_on_lead,
-    parse_state, sql_int, unchanged, write_waits,
+    parse_state, sql_int, unchanged, waits, write_waits,
 };
 use crate::store::read::{child_busy, waited_kind};
 use crate::store::{
@@ -98,6 +99,12 @@ pub(super) fn rearrange_in(
         .transpose()?;
     let (applied, lead) = match act.how {
         Rearrange::Attach { under } => attach::pass_now(tx, now, act.job, under, applied)?,
+        // 使用者親手拿掉最後一件要等的，等於按了開始：不看每天額度，不然它停著，畫面又說不出在等什麼。
+        // AI 改的照舊由巡查開始、照看額度。拿掉 tests/store_waits.rs「親手拿掉最後一件」會紅。
+        Rearrange::Wait { .. } if !act.editor => {
+            let started = waits::start_if_free(tx, now, act.job, act.by)?;
+            (started.unwrap_or(applied), lead)
+        }
         Rearrange::Detach | Rearrange::Wait { .. } => (applied, lead),
     };
     Ok((applied, lead))
@@ -354,10 +361,11 @@ fn waiting_for(tx: &Transaction, job: JobId) -> Result<BTreeMap<JobId, Waited>, 
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// 之前改先後時拿掉過已經放棄的。
+/// 之前改先後時拿掉過已經放棄的，或放著等的那件被放棄過。
 fn lost_one_before(tx: &Transaction, job: JobId) -> Result<bool, StoreError> {
     let sql = "SELECT EXISTS (SELECT 1 FROM history WHERE job_id = ?1 \
-         AND json_extract(note, '$.kind') = 'waits_changed' AND json_array_length(note, '$.gone') > 0)";
+         AND ((kind = 'waits_changed' AND json_array_length(note, '$.gone') > 0) \
+           OR (kind = 'wait_over' AND json_extract(note, '$.why') = 'cancelled')))";
     Ok(tx.query_row(sql, [job], |r| r.get(0))?)
 }
 
@@ -381,7 +389,7 @@ impl Hop {
 }
 
 /// `from` 會不會等到 `target`：會的話回最短的那條路（同一件是空的一路），不會是 `None`。
-/// 往外找的兩種邊：還沒開始的等它要等的；停在子工作格的等這一次執行底下還沒結束的
+/// 往外找的三種邊：還沒開始的等它要等的；放著等另一件的（不管做到哪）等那件；停在子工作格的等這一次執行底下還沒結束的
 /// （所以從 `target` 的上層往下就會走到 `target`）。走過的不再走，繞圈也跑得完。
 pub(in crate::store) fn way_to(
     tx: &Transaction,
@@ -391,6 +399,7 @@ pub(in crate::store) fn way_to(
     let sql = format!(
         "SELECT w.waits_for, 0 FROM jobs j JOIN job_waits w ON w.job_id = j.id \
            WHERE j.id = ?1 AND j.status = 'pending' UNION ALL \
+         SELECT on_job, 0 FROM waits WHERE job_id = ?1 AND on_job IS NOT NULL UNION ALL \
          SELECT c.id, 1 FROM jobs p JOIN jobs c ON c.parent_job = p.id AND c.parent_run = p.run AND {} \
            WHERE p.id = ?1 AND p.status = 'waiting_children' ORDER BY 1",
         child_busy("c")

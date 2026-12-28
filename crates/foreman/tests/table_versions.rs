@@ -463,6 +463,9 @@ impl Store for Racing {
     ) -> Result<foreman::store::QuestionDone, StoreError> {
         self.inner.question(w)
     }
+    fn wait(&self, w: foreman::store::WaitWrite) -> Result<foreman::store::WaitDone, StoreError> {
+        self.inner.wait(w)
+    }
     fn leftover(
         &self,
         w: foreman::store::LeftoverWrite,

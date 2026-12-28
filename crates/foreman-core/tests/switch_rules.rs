@@ -486,7 +486,10 @@ fn waiting_after_cancelled_has_not_entered_any_step() {
     let waiting = Status::WaitingYou {
         step: 0,
         run: run_of(&job),
-        why: Why::AfterCancelled { count: 1 },
+        why: Why::AfterCancelled {
+            count: 1,
+            was: None,
+        },
     };
     assert_eq!(job.status, waiting);
     let p = plan(&job, &old, &new, &How::MoveOn).unwrap();
@@ -503,6 +506,34 @@ fn waiting_after_cancelled_has_not_entered_any_step() {
             at: None
         }]
     );
+}
+
+#[test]
+fn waiting_after_cancelled_halfway_stays_on_its_step() {
+    // 做到一半放著等別件、那件被取消：停在 b。換版後 b 變第 2 格，照樣停在 b，核准後從 b 接，不從第 0 格重來。
+    let old = frozen(&format!("{}{}", ai("a"), ai("b")));
+    let new = frozen(&format!("{}{}{}", ai("a"), ai("n"), ai("b")));
+    let t = &old.table;
+    let job = started(t);
+    let run = run_of(&job);
+    let passed = Event::Passed {
+        run,
+        facts: BTreeMap::new(),
+        children: None,
+        report: Report::default(),
+    };
+    let ready = decide(t, &job, &passed).unwrap().job;
+    assert_eq!(ready.status, Status::Ready { step: 1 });
+    let job = decide(t, &ready, &Event::AfterCancelled { count: 1 })
+        .unwrap()
+        .job;
+    let p = plan(&job, &old, &new, &How::MoveOn).unwrap();
+    assert_eq!(step_name(&new.table, &p.job), "b");
+    let run = run_of(&p.job);
+    let ok = decide(&new.table, &p.job, &Event::Approve { run })
+        .unwrap()
+        .job;
+    assert_eq!(ok.status, Status::Ready { step: 2 });
 }
 
 #[test]

@@ -897,8 +897,14 @@ pub(super) fn look_again(
     tx.execute(sql, params![looks, story, item])?;
     // 指著這件的都改指新的那件：在等它的、還沒開成工作的剩事在等它的、因為它在做而劃掉的、人登記成它的。
     // 要在併掉這件之前改：不改的話，會被當成要等的放棄了、或沒人在做了。
+    // 新的那件本來就在等這件的話，變成等自己：改成單純暫停。
+    tx.execute(
+        "DELETE FROM waits WHERE job_id = ?1 AND on_job = ?2",
+        [id, job],
+    )?;
     for sql in [
         "UPDATE job_waits SET waits_for = ?1 WHERE waits_for = ?2",
+        "UPDATE waits SET on_job = ?1 WHERE on_job = ?2",
         "UPDATE leftovers SET wait_job = ?1 WHERE wait_job = ?2 AND state = 'open'",
         "UPDATE leftovers SET by_job = ?1 WHERE by_job = ?2",
         "UPDATE leftovers SET became_job = ?1 WHERE became_job = ?2",

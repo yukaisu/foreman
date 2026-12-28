@@ -69,8 +69,12 @@ pub(super) mod lead_waits;
 pub(super) mod leftovers;
 #[path = "look.rs"]
 pub(super) mod look;
+#[path = "pace.rs"]
+pub(super) mod pace;
 #[path = "rearrange.rs"]
 pub(super) mod rearrange;
+#[path = "waits.rs"]
+pub(super) mod waits;
 
 use super::said::{Said, checks_words_of};
 use super::wake;
@@ -224,7 +228,11 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             // 巡查送的開始：等開始、能往下走、要等的都好了才收；檢查跟寫入同一筆交易。
             Event::Start if act.actor == Actor::Program => {
                 program_gate(tx, &row, now).and_then(|gate| match gate {
-                    Gate::Go => walk(tx, &row, &event).map(|w| change_of(&row, w)),
+                    // 等到條件、由程式自己開始的：開關、每天額度准了才收。拿掉 tests/engine_waits.rs「開關關著」會紅。
+                    Gate::Go => match pace::may_start(tx, now)? {
+                        Ok(()) => walk(tx, &row, &event).map(|w| change_of(&row, w)),
+                        Err(_) => Err(StoreError::Refused(Refusal::NotNow)),
+                    },
                     Gate::Wait | Gate::Cancelled { .. } => {
                         Err(StoreError::Refused(Refusal::NotNow))
                     }
@@ -384,6 +392,10 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     // 走到授權管的關卡、照勾過得了就同一筆過（`grant.rs`）。放在寫 PR 之後：比的是這一筆剛交回的那一版，
     // 不是推之前的舊版（拿掉順序 tests/store_grant_pass.rs「走進合併關卡那一筆帶新的一版」會紅）。
     let applied = grant::pass_by_grant(tx, now, act.job)?.unwrap_or(applied);
+    // 真的開始做了才算用掉這份讀數（`pace.rs`）。
+    if event == Event::Start && pace::begins(&Status::Pending, &applied.job.status) {
+        pace::took(tx)?;
+    }
     // 走到收尾、剩下的事都處理完了就同一筆過。放在存清單（`write_said`）之後：看的是這一筆剛存的那份。
     let applied = leftovers::pass_if_settled(tx, now, act.job)?.unwrap_or(applied);
     // 時候還沒到的換到下一個日子：要在 `write_said` 之後，同下。
@@ -1476,9 +1488,7 @@ fn write(
          WHERE id = ?7 AND version = ?8{no_fp}"
     );
     // 舊去處：從別的去處變成放棄的那一筆才排進收尾（下面）。不用 `c.place` 判：對已經放棄的工作改標題，它也是放棄。
-    let was: Option<String> = tx
-        .query_row("SELECT place FROM jobs WHERE id = ?1", [job], |r| r.get(0))
-        .optional()?;
+    let was = seat_of(tx, job)?;
     let changed = tx.execute(
         &sql,
         params![
@@ -1504,12 +1514,19 @@ fn write(
     if changed != 1 {
         return Ok(None);
     }
+    // 不再放著了就不再等：離開「暫停」，或停著等你答題的往下走了。每條改去處、改狀態的路都經過這裡，不必各自記得。
+    // 拿掉 tests/store_waits.rs「離開暫停就沒有那一列」會紅。
+    let here = seat_of(tx, job)?;
+    let paused = |s: &Option<Seat3>| s.as_ref().is_some_and(|s| s.0 == Place::Paused.as_str());
+    if here != was && !(paused(&was) && paused(&here)) {
+        tx.execute("DELETE FROM waits WHERE job_id = ?1", [job])?;
+    }
     if unmerged {
         leftovers::drop_unmerged(tx, now, job, actor.by())?;
     }
     // 放棄（放棄、併進、關卡退回變取消、上層放棄時子工作跟著取消都走這裡）同一筆排進收尾：巡查下一輪關 PR、推沒推的、
     // 刪兩份資料夾（`worker/watch.rs` 的 `tidy_round`）。排進收尾跟改去處放在一起，拿掉這句 `store_drop` 紅。
-    if c.place == Place::Dropped && was.as_deref() != Some(Place::Dropped.as_str()) {
+    if c.place == Place::Dropped && was.is_some_and(|s| s.0 != Place::Dropped.as_str()) {
         tx.execute(
             "INSERT INTO tidies (job_id, state, at) VALUES (?1, 'todo', ?2) \
              ON CONFLICT(job_id) DO UPDATE SET state = 'todo', detail = NULL, at = ?2, \
@@ -1546,6 +1563,15 @@ fn write(
     };
     record(tx, job, version, now, actor.by(), &trail)?;
     Ok(Some((version, c.place, c.started)))
+}
+
+/// 去處、狀態種類、執行編號：分得出「真的往下走了」與「只改了標題、完成條件」。
+type Seat3 = (String, Option<String>, Option<i64>);
+
+fn seat_of(tx: &Transaction, job: JobId) -> Result<Option<Seat3>, StoreError> {
+    let sql = "SELECT place, status, run FROM jobs WHERE id = ?1";
+    let row = tx.query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+    Ok(row.optional()?)
 }
 
 /// 把這次寫入的歷史、要做的事、每次執行的開列與收尾寫進去。`apply`、`move_job`、開工作三處共用。
@@ -2020,7 +2046,9 @@ pub(super) fn question(
             let Ok((q, row)) = open_now(&tx, *job, *question) else {
                 return Ok(QuestionDone::Nothing);
             };
-            let due = q.due_at.is_some_and(|at| at <= now) && !q.rediscuss;
+            // 放著等的時候期限不走：回來時才往後推（`waits.rs`）。
+            let waiting = waits::wait_of(&tx, *job)?.is_some();
+            let due = q.due_at.is_some_and(|at| at <= now) && !q.rediscuss && !waiting;
             if !due {
                 QuestionDone::Nothing
             } else if q.undoable {

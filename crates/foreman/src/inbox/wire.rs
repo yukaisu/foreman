@@ -75,7 +75,8 @@ use std::collections::BTreeMap;
 /// 34：多了標計畫要使用者本人看的要求（`HoldPlan`），`StoreError` 多 `LookRefused`。
 /// 35：改安排的要求多一種「收到統籌工作底下」（`Rearrange::Attach`、`RearrangeWhat::Attach`）。
 /// 36：開工作的要求多一項工作類型（`Brief::work_type`）。
-/// 37：`StoreError` 多 `LaneRefused`（新面板開工作、升級成子專案不收）。
+/// 37：`StoreError` 多 `WaitRefused`、`LaneRefused`（新面板開工作、升級成子專案不收），歷史與停下的原因多了放著等的幾種；
+/// 開工作多從哪件開出來的（`Brief::came_from`）。
 pub const FORMAT: u32 = 37;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。

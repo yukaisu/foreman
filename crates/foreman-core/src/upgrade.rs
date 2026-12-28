@@ -587,7 +587,7 @@ fn status_words(status: &Status, name: &dyn Fn(&usize) -> String) -> String {
                 Why::Broken { reason } => format!("沒做完：{reason}"),
                 Why::MissingFact { fact } => format!("缺資料 {fact}"),
                 Why::ChildCancelled { count } => format!("子工作有 {count} 件被取消"),
-                Why::AfterCancelled { count } => format!("要等的有 {count} 件被取消"),
+                Why::AfterCancelled { count, .. } => format!("要等的有 {count} 件被取消"),
             };
             format!("停在 {} 等人：{why}", name(step))
         }

@@ -65,11 +65,11 @@ use crate::store::writer::Handle;
 use crate::store::{
     Act, Actor, Applied, EffectId, EffectRow, HeldDone, HeldWrite, JobId, LeftoverDone,
     LeftoverWrite, Millis, Move, MoveAct, NewChild, OpenChildren, Opened, QuestionDone,
-    QuestionWrite, Read, StoreError, UpgradeDone, UpgradeWrite, Words,
+    QuestionWrite, Read, StoreError, UpgradeDone, UpgradeWrite, WaitDone, WaitWrite, Words,
 };
 use foreman_core::actions;
-use foreman_core::decide::{self, ChildSpec, Effect, Event, Refusal, Status};
-use foreman_core::place;
+use foreman_core::decide::{self, ChildSpec, Effect, Event, Refusal, Status, Why};
+use foreman_core::place::{self, Place};
 use foreman_core::snapshot;
 use foreman_core::start::{Gate, gate};
 use foreman_core::table::{self, Body, CHECK_WORDS, FileError, WakeSpec};
@@ -126,6 +126,8 @@ pub trait Store {
     fn question(&self, w: QuestionWrite) -> Result<QuestionDone, StoreError>;
     /// 把一件剩下的事開成工作（`open_leftovers`）。不給預設，理由同上。
     fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError>;
+    /// 放著等的條件到了（`push_starts`）。不給預設，理由同上。
+    fn wait(&self, w: WaitWrite) -> Result<WaitDone, StoreError>;
     /// 到現在為止等寫入回覆的次數與累計時間（給印「慢的那一輪時間花在哪」用）。沒有在記的回 0。
     fn spent(&self) -> (u64, Duration) {
         (0, Duration::ZERO)
@@ -162,6 +164,9 @@ impl Store for Handle {
     }
     fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
         Handle::leftover(self, w)
+    }
+    fn wait(&self, w: WaitWrite) -> Result<WaitDone, StoreError> {
+        Handle::wait(self, w)
     }
     fn spent(&self) -> (u64, Duration) {
         Handle::spent(self)
@@ -250,6 +255,17 @@ pub struct Report {
 
 fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// `push_starts` 要送的一件。
+#[derive(Clone, Copy)]
+enum Turn {
+    Start,
+    Stop(u32),
+    /// `quiet`：先前就記過條件到了，額度沒放開就不用再送。
+    Arrive {
+        quiet: bool,
+    },
 }
 
 /// 一筆處理完的去向。
@@ -519,7 +535,9 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         Ok(())
     }
 
-    /// 按過開始、在等開始的每件問 `gate`：可以就送開始，要等的被取消就送停下，其餘跳過。
+    /// 按過開始、在等開始的每件問 `gate`：可以就送開始，要等的被取消就送停下，其餘跳過；放著等的（`waits`）條件到了送 `Arrive`。
+    /// 兩種一起照條件到的時間、再照編號排：一份讀數只放一件時，等最久的先開始。
+    /// 額度或開關不准時，已經記過「到了」的不送，省掉每秒一次被拒的寫入；准不准真正算數的是寫入那邊的重驗。
     /// 寫入那邊再驗一次；被拒不算錯（條件剛好變了），下一輪再看；表跟工作對不上的記一次錯、之後不再送。
     fn push_starts(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
         let candidates = match self.reader.start_candidates() {
@@ -529,28 +547,88 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                 return Ok(());
             }
         };
+        let met = match self.reader.waits_met(now) {
+            Ok(m) => m,
+            Err(e) => {
+                report.errors.push(format!("列不出條件到了的工作：{e}"));
+                Vec::new()
+            }
+        };
+        let mut free = self.free_to_start(now, report);
+        let mut turns: Vec<(Millis, JobId, Turn)> = Vec::new();
         for c in candidates {
-            if self.no_start.contains(&c.job) {
+            match gate(&c.waits, c.not_before, now) {
+                Gate::Go if free => match self.reader.start_due_at(c.job) {
+                    Ok(at) => turns.push((at, c.job, Turn::Start)),
+                    Err(e) => report.errors.push(format!("工作 {}：{e}", c.job)),
+                },
+                Gate::Cancelled { count } => turns.push((0, c.job, Turn::Stop(count))),
+                Gate::Go | Gate::Wait => {}
+            }
+        }
+        turns.extend(met.iter().map(|m| {
+            let quiet = m.noted && !m.gone;
+            (m.at, m.job, Turn::Arrive { quiet })
+        }));
+        turns.sort_by_key(|(at, job, _)| (*at, *job));
+        for (_, job, turn) in turns {
+            let needs_free = matches!(turn, Turn::Start | Turn::Arrive { quiet: true });
+            if self.no_start.contains(&job) || (needs_free && !free) {
                 continue;
             }
-            let event = match gate(&c.waits, c.not_before, now) {
-                Gate::Go => Event::Start,
-                Gate::Cancelled { count } => Event::AfterCancelled { count },
-                Gate::Wait => continue,
+            let sent = match turn {
+                Turn::Arrive { .. } => match self.store.wait(WaitWrite::Arrive { job }) {
+                    Ok(WaitDone::Applied(a)) => Ok(Some(*a)),
+                    Ok(WaitDone::Held { .. }) => Ok(None),
+                    Err(e) => Err(e),
+                },
+                Turn::Start => {
+                    let act = Act::new(job, Event::Start, Actor::Program);
+                    self.store.apply(act).map(Some)
+                }
+                Turn::Stop(count) => {
+                    let event = Event::AfterCancelled { count };
+                    let act = Act::new(job, event, Actor::Program);
+                    self.store.apply(act).map(Some)
+                }
             };
-            let start = event == Event::Start;
-            let act = Act::new(c.job, event, Actor::Program);
-            match self.store.apply(act) {
-                Ok(_) if start => report.started.push(c.job),
-                Ok(_) => report.held.push(c.job),
+            match sent {
+                Ok(None) => {}
+                Ok(Some(a)) => {
+                    match a.job.status {
+                        Status::WaitingYou {
+                            why: Why::AfterCancelled { .. },
+                            ..
+                        } => report.held.push(job),
+                        _ if matches!(turn, Turn::Start) => report.started.push(job),
+                        Status::Running { .. } if a.place == Place::ThisWeek => {
+                            report.started.push(job);
+                        }
+                        _ => report
+                            .fired
+                            .push(format!("工作 {job} 在等的條件到了，回到本週")),
+                    }
+                    free = self.free_to_start(now, report);
+                }
                 Err(e) => {
-                    if self.note_refusal(c.job, e, report)? {
-                        self.no_start.insert(c.job);
+                    if self.note_refusal(job, e, report)? {
+                        self.no_start.insert(job);
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// 現在能不能由程式自己開始一件（`store/pace.rs`）；讀不出來當不能，記一次錯。
+    fn free_to_start(&self, now: Millis, report: &mut Report) -> bool {
+        match self.reader.may_start(now) {
+            Ok(r) => r.is_ok(),
+            Err(e) => {
+                report.errors.push(format!("查不出現在能不能自己開始：{e}"));
+                false
+            }
+        }
     }
 
     /// 停在開著的子工作格、底下有還沒給 AI 看過的事的，叫 AI 起來看（`store/wake.rs`；寫入那邊同一筆交易再算一次）。

@@ -522,6 +522,10 @@ fn every_error() -> Vec<StoreError> {
             what: RearrangeWhat::Wait,
             why: "不能等自己".to_string(),
         },
+        StoreError::WaitRefused {
+            job: 21,
+            why: "那一天已經到了，不用等".to_string(),
+        },
         StoreError::LookRefused {
             job: 21,
             why: "它沒有標".to_string(),
@@ -552,7 +556,7 @@ fn every_error() -> Vec<StoreError> {
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 49];
+    let mut seen = [false; 50];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -608,6 +612,7 @@ fn every_error() -> Vec<StoreError> {
             StoreError::RearrangeRefused { .. } => 46,
             StoreError::LookRefused { .. } => 47,
             StoreError::LaneRefused(_) => 48,
+            StoreError::WaitRefused { .. } => 49,
         };
         seen[i] = true;
     }
@@ -862,6 +867,7 @@ const SAMPLES: &str = r#"
 {"err":{"rearrange_refused":{"job":21,"what":"detach","why":"它已經結束了"}}}
 {"err":{"rearrange_refused":{"job":21,"what":"attach","why":"沒有工作 30"}}}
 {"err":{"rearrange_refused":{"job":22,"what":"wait","why":"不能等自己"}}}
+{"err":{"wait_refused":{"job":21,"why":"那一天已經到了，不用等"}}}
 {"err":{"look_refused":{"job":21,"why":"它沒有標"}}}
 {"err":{"lane_refused":"要做什麼還沒寫"}}
 {"err":{"missing":"/srv/f/foremna.db"}}

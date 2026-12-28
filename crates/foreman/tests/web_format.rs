@@ -86,7 +86,10 @@ fn every_why() -> Vec<Why> {
             fact: String::new(),
         },
         Why::ChildCancelled { count: 1 },
-        Why::AfterCancelled { count: 1 },
+        Why::AfterCancelled {
+            count: 1,
+            was: None,
+        },
     ];
     let seen: BTreeSet<usize> = all
         .iter()
@@ -181,6 +184,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::RearrangeRefused { .. } => "RearrangeRefused",
         StoreError::LookRefused { .. } => "LookRefused",
         StoreError::LaneRefused(_) => "LaneRefused",
+        StoreError::WaitRefused { .. } => "WaitRefused",
         StoreError::OldTable(_) => "OldTable",
         StoreError::Missing(_) => "Missing",
         StoreError::ReportRefused { .. } => "ReportRefused",
@@ -277,6 +281,10 @@ fn store_section_names_every_store_error() {
         StoreError::RearrangeRefused {
             job: 1,
             what: RearrangeWhat::Detach,
+            why: String::new(),
+        },
+        StoreError::WaitRefused {
+            job: 1,
             why: String::new(),
         },
         StoreError::LookRefused {

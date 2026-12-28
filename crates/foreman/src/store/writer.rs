@@ -35,10 +35,11 @@ use super::{
     BlockWrite, Brief, By, Changed, DigestOpened, DropTrial, Dropped, EditAct, EffectId, GrantAct,
     HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened, LaneWrap, LaneWrapped, Ledger,
     LedgerAct, LeftoverDone, LeftoverWrite, LookAct, MarkAct, Marked, Millis, MoveAct, NewJob,
-    NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PickAct, Project, Publish,
+    NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PaceWrite, PickAct, Project, Publish,
     PublishOutcome, Published, QuestionDone, QuestionWrite, RearrangeAct, SettleAct, Settled,
     StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, Words, apply, probe,
+    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words,
+    apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -135,6 +136,10 @@ enum Request {
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
     /// 收到統籌工作底下（規則在 `attach.rs`）、從底下拿出來、改要等誰（`rearrange.rs`）。
     Rearrange(Box<RearrangeAct>, SyncSender<Result<Applied, StoreError>>),
+    /// 放著等、不再等、條件到了（規則在 `waits.rs`）。
+    Wait(Box<WaitWrite>, SyncSender<Result<WaitDone, StoreError>>),
+    /// 自己開始的兩個開關、7 天用量的讀數（規則在 `pace.rs`）；回有沒有變。
+    Pace(Box<PaceWrite>, SyncSender<Result<bool, StoreError>>),
     /// 改版工作拿不準的那件選做法（規則在 `apply.rs` 的 `pick_upgrade`）。
     PickUpgrade(Box<PickAct>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作核准前把一件留在舊版（規則在 `apply.rs` 的 `keep_upgrade`）。
@@ -622,6 +627,16 @@ impl Handle {
         self.ask(|reply| Request::Question(Box::new(w), reply))
     }
 
+    /// 放著等什麼、不再等、條件到了。不收回 `WaitRefused`（帶原因）、`Refused`、`Stale`，都沒寫。
+    pub fn wait(&self, w: WaitWrite) -> Result<WaitDone, StoreError> {
+        self.ask(|reply| Request::Wait(Box::new(w), reply))
+    }
+
+    /// 自己開始的兩個開關、7 天用量的讀數；回有沒有變。
+    pub fn pace(&self, w: PaceWrite) -> Result<bool, StoreError> {
+        self.ask(|reply| Request::Pace(Box::new(w), reply))
+    }
+
     /// 到現在為止（所有複本合計）等寫入回覆的次數與累計時間。
     pub fn spent(&self) -> (u64, Duration) {
         (
@@ -851,6 +866,24 @@ fn serve(
                     let lead = lead.map(|(id, version)| job_changed(id, version));
                     let own = job_changed(act.job, a.version);
                     std::iter::once(own).chain(lead).collect()
+                });
+            }
+            Request::Wait(w, reply) => {
+                let (WaitWrite::Set { job, .. }
+                | WaitWrite::Clear { job, .. }
+                | WaitWrite::Arrive { job }) = *w;
+                let (result, kin) =
+                    with_kin(&mut conn, job, |c| apply::waits::write(c, clock(), &w));
+                out.answer(reply, result, |done| match done {
+                    WaitDone::Applied(a) => told_kin(job, kin)(a),
+                    // 只記下條件到了：版本號沒變，叫網頁重拿。
+                    WaitDone::Held { noted } => Vec::from_iter(noted.then_some(Changed::Page)),
+                });
+            }
+            Request::Pace(w, reply) => {
+                let result = apply::pace::write(&mut conn, clock(), &w);
+                out.answer(reply, result, |changed| {
+                    Vec::from_iter(changed.then_some(Changed::Page))
                 });
             }
             Request::PickUpgrade(act, reply) => {
@@ -1284,6 +1317,14 @@ impl Request {
             Request::Switch(a, _) => a.by,
             Request::SwitchBack(a, _) => a.by,
             Request::Rearrange(a, _) => a.by,
+            Request::Wait(w, _) => match **w {
+                WaitWrite::Set { .. } | WaitWrite::Clear { .. } => By::Web,
+                WaitWrite::Arrive { .. } => By::Program,
+            },
+            Request::Pace(w, _) => match **w {
+                PaceWrite::StartWhenMet(_) | PaceWrite::IgnorePace(_) => By::Web,
+                PaceWrite::Read { .. } | PaceWrite::Missed { .. } => By::Program,
+            },
             Request::PickUpgrade(a, _) => a.by,
             Request::KeepUpgrade(a, _) => a.by,
             Request::UndoUpgrade(a, _) => a.by,
@@ -1358,6 +1399,8 @@ impl Request {
             | Request::Switch(..)
             | Request::SwitchBack(..)
             | Request::Rearrange(..)
+            | Request::Wait(..)
+            | Request::Pace(..)
             | Request::PickUpgrade(..)
             | Request::KeepUpgrade(..)
             | Request::NoticeSeen(..)

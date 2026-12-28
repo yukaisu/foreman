@@ -247,7 +247,7 @@ fn stopped_at(status: &Status) -> Option<usize> {
         | Status::WaitingChildren { step, .. }
         | Status::Halted { step } => Some(*step),
         Status::WaitingYou {
-            why: Why::AfterCancelled { .. },
+            why: Why::AfterCancelled { was: None, .. },
             ..
         } => None,
         Status::WaitingYou { step, .. } => Some(*step),
@@ -580,7 +580,7 @@ fn convert(job: &Job, new: &Table, map: &BTreeMap<usize, usize>, how: &How, edge
             run: *run,
         },
         Status::WaitingYou { step, run, why } => Status::WaitingYou {
-            step: if matches!(why, Why::AfterCancelled { .. }) {
+            step: if matches!(why, Why::AfterCancelled { was: None, .. }) {
                 0
             } else {
                 at(*step)

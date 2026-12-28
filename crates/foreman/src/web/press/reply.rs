@@ -51,6 +51,8 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::UpgradeRefused { .. }
         // 還有剩下的事沒處理就放棄、併進別件：原文寫還有幾件。
         | StoreError::LeftoversOpen { .. }
+        // 不能這樣放著等：原文寫是哪件、為什麼。
+        | StoreError::WaitRefused { .. }
         | StoreError::NoSuchLeftover(_)
         | StoreError::NoSuchBlock(_)
         | StoreError::LeftoverSettled(_)
