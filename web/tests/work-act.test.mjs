@@ -406,7 +406,7 @@ test('〔開啟 session〕按下去：暫停的帶得到交接那段；帶不到
   got = await go();
   assert.equal(got[0], short);
   assert.match(got[1], /已複製怎麼看這件；AI 正在停下，約半分鐘後再按一次/);
-  panel(ready);
+  await start(ready);
 
   // 抓不到：手上有上次的也不拿來用（可能是舊的）；按的那一下順手重抓，連得上了再按就有。
   const up = globalThis.fetch;
@@ -416,7 +416,7 @@ test('〔開啟 session〕按下去：暫停的帶得到交接那段；帶不到
   assert.equal(got[0], short);
   assert.match(got[1], /接手要用的那段拿不到，重新整理再按/);
   globalThis.fetch = up;
-  await go();
+  assert.match((await go())[1], /已複製怎麼看這件；接手要用的那段現在拿得到了，再按一次/, '順手抓到了，不再叫人重新整理');
   assert.match((await go())[0], /接著做這件工作/);
 
   // 還在讀。
@@ -446,8 +446,22 @@ test('正在停下的說明開著：隔一會兒自己重抓，停好後第一�
   foot(443);
   await wait();
   assert.equal(asked, 2, '重畫好幾次也只排一次');
+  byK(foot(443), 'session').click();
+  await settled();
+  assert.match(foot(443).textContent, /AI 正在停下，約半分鐘後再按一次/);
+  // 後端很慢：上一次還沒回來就不再送。
+  const quick = globalThis.fetch;
+  let free;
+  globalThis.fetch = () => { asked++; return new Promise((ok) => { free = ok; }); };
+  for (let i = 0; i < 3; i++) await wait();
+  assert.equal(asked, 3, '同一時間只有一個在路上');
+  globalThis.fetch = quick;
+  free(await quick());
+  await settled();
+  asked = 2;
   now = { state: 'ready', branch: 'b', at: '/r', fetch: 'git fetch /r b:b', on_github: false, unsaved: false };
   await wait();
+  assert.match(foot(443).textContent, /接手要用的那段現在拿得到了，再按一次/, '不留「正在停下」');
   byK(foot(443), 'session').click();
   assert.match(clip, /接著做這件工作/, '停好後第一次按');
   await wait();

@@ -251,21 +251,30 @@ function noHandover(job, { state, data }) {
   return p?.state === 'unknown' ? `看不出來怎麼把程式抓回來：${p.why || '後端沒說原因'}` : null;
 }
 // 停好了不會有通知：說明開著、手上那份還是「正在停下」時，隔一會兒自己重抓，停好後第一次按就拿得到。
-// 不在按下去時才等重抓：等的時候換到別件，剪貼簿會被前一件蓋掉。後端按了暫停後 40 秒內都回正在停下（paused_work.rs 的 SETTLING），10 秒是最多晚這麼久。
+// 不在按下去時才等重抓：等的時候換到別件，剪貼簿會被前一件蓋掉。後端按了暫停後 40 秒內都回正在停下（paused_work.rs 的 SETTLING），10 秒是最多晚這麼久；SETTLING 改了、或嫌重抓太密時再調。
 export const SETTLE_MS = 10_000;
 let settle = null;
 function watchSettle(job, view) {
   if (!handsOver(job) || view.data?.paused_work?.state !== 'stopping') {
     clearTimeout(settle);
     settle = null;
-  } else settle ??= setTimeout(() => { settle = null; loadJob(job); }, SETTLE_MS);
+  } else if (view.state !== 'loading') {
+    // 還在抓的不再排：後端慢時請求才不會疊起來。
+    settle ??= setTimeout(() => { settle = null; loadJob(job); }, SETTLE_MS);
+  }
+}
+// 按完之後內容自己換新了，少了什麼跟著換，不留已經不成立的原因。
+function copiedText(job, view) {
+  if (!copied.why) return copied.text;
+  const why = view.state === 'loading' ? copied.why : noHandover(job, view) ?? (handsOver(job) && pausedText(job, view.data) ? '接手要用的那段現在拿得到了，再按一次' : null);
+  return `已複製怎麼看這件${why ? `；${why}` : ''}`;
 }
 async function openSession(job, view, env) {
   const text = sessionText(job, view.state === 'ok' ? view.data : null);
   const why = noHandover(job, view);
   try {
     await navigator.clipboard.writeText(text);
-    copied = { id: job.id, text: why ? `已複製怎麼看這件；${why}` : '已複製，貼到編輯器的新對話' };
+    copied = { id: job.id, text: '已複製，貼到編輯器的新對話', why };
   } catch {
     // 交接那段很長（含計畫全文），不整段印在這裡：〔摘要〕裡有「抓回來」那行可以選。
     const long = handsOver(job) && pausedText(job, view.state === 'ok' ? view.data : null);
@@ -353,7 +362,7 @@ export function renderAct(job, view, tab, env) {
     from !== undefined ? note(`從 ${from} 另開的${job.state === 'not_started' ? '，按〔開始〕才會動' : ''}。`) : null,
     lane ? note(lane) : null,
     row(said, back), parts.tip?.text ? row(resultSpan(parts.tip)) : null,
-    copied?.id === job.id ? note(copied.text) : null,
+    copied?.id === job.id ? note(copiedText(job, view)) : null,
   ];
   const has1 = flat(above).length;
   return h('div', { class: 'dfoot' },
