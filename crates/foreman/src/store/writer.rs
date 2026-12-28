@@ -44,7 +44,7 @@ use super::{
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
-use foreman_core::card::WORK_TYPES;
+use foreman_core::card::{WORK_TYPES, type_for};
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
@@ -2358,8 +2358,9 @@ fn write_job(
         "INSERT OR IGNORE INTO snapshots (fingerprint, body, created_at) VALUES (?1, ?2, ?3)",
         params![f.snapshot.fingerprint, f.snapshot.body.as_bytes(), now],
     )?;
-    // 沒給用表寫的。放在這裡，子工作、剩下的事自動開的、統籌加的才都會有；都沒寫是空的，面板不標類型。
-    let work_type = f.brief.work_type.as_ref().or(p.table.work_type.as_ref());
+    // 沒給就看標題、再用表寫的。放在這裡，子工作、剩下的事自動開的、統籌加的才都會有；都沒寫是空的，面板不標類型。
+    let (said, of_table) = (f.brief.work_type.as_deref(), p.table.work_type.as_deref());
+    let work_type = type_for(said, f.title, of_table);
     if let Some(t) = work_type.filter(|t| !WORK_TYPES.iter().any(|(code, _)| code == t)) {
         return Err(StoreError::BadGiven(format!("工作類型「{t}」不認得")));
     }

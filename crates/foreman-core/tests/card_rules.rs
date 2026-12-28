@@ -4,7 +4,7 @@
 //! 保護不到：AI 真的交得出來、退回改說明那一輪：這兩樣還沒做。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use foreman_core::card::{Card, FIELDS, check, column, fresh, shown};
+use foreman_core::card::{Card, FIELDS, check, column, fresh, shown, type_for};
 use foreman_core::decide::{Job, Status, Why, new_job};
 use foreman_core::table::{FactSource, FactType, Table, Value, parse};
 use std::collections::BTreeMap;
@@ -201,6 +201,59 @@ fn a_fix_never_sits_in_the_goal_column() {
     assert_eq!(col(Status::Halted { step: 6 }), Some(("answer", false)));
     assert_eq!(col(Status::Done), None);
     assert_eq!(col(Status::Cancelled), None);
+}
+
+/// 沒指定類型：改程式的表看標題開頭，看不出來、或不是改程式的表照步驟表。指定的永遠優先。
+#[test]
+fn the_title_says_which_kind_only_for_code() {
+    for (title, small, change) in [
+        ("docs(review): 拿怪輸入試一次", "document", "document"),
+        ("docs: 改說明", "document", "document"),
+        ("feat(web)!: 多一顆按鈕", "feature", "feature"),
+        ("feat：多一顆按鈕", "feature", "feature"),
+        ("fix(cli): 只印那一個", "fix", "fix"),
+        ("chore(ci): 換一版", "fix", "feature"),
+        ("ci: 少跑一次", "fix", "feature"),
+        ("一次清掉 3 件小事", "fix", "feature"),
+        ("feature 這個字不算開頭", "fix", "feature"),
+        ("docs 沒有冒號", "fix", "feature"),
+        ("feat(沒關: 括號", "fix", "feature"),
+    ] {
+        let of = |name: &str| real(name).work_type.unwrap();
+        assert_eq!(
+            type_for(None, title, Some(&of("small-fix"))),
+            Some(small),
+            "{title}"
+        );
+        assert_eq!(
+            type_for(None, title, Some(&of("code-change"))),
+            Some(change),
+            "{title}"
+        );
+        assert_eq!(
+            type_for(Some("measure"), title, Some("fix")),
+            Some("measure")
+        );
+        assert_eq!(
+            type_for(None, title, Some("topic")),
+            Some("topic"),
+            "{title}"
+        );
+        assert_eq!(type_for(None, title, None), None, "{title}");
+    }
+    // `docs`、`feat` 開頭的小修，開工前那幾步放「定目標」；`fix` 開頭的改程式放「找答案」。
+    for (name, title, want) in [
+        ("small-fix", "docs: 改說明", "goal"),
+        ("small-fix", "feat: 多一顆按鈕", "goal"),
+        ("small-fix", "改錯字", "answer"),
+        ("code-change", "fix: 算錯", "answer"),
+        ("code-change", "改版", "goal"),
+    ] {
+        let t = real(name);
+        let ty = type_for(None, title, t.work_type.as_deref());
+        let at = column(&t, &job(&t, Status::Pending), ty, true);
+        assert_eq!(at, Some((want, false)), "{name} {title}");
+    }
 }
 
 /// 以前開的工作（表上沒寫欄）照進度段估。新首頁那邊沒拿到資料時也照這張估，那邊的測試寫死同一張。
