@@ -7429,7 +7429,13 @@ async function walkUpgrade(browser, f, look) {
     const { page, consoleErrors } = await openPage(browser, WIDTHS[0], `${f.url}index.html`);
     try {
       await page.evaluate((k) => localStorage.setItem('foreman.key.v1', k), FLOW_KEY);
-      await page.reload({ waitUntil: 'load' });
+      // 第二次起的改版要等前一次做完才由程式自己開始，照規則先看 7 天用量；這裡沒有用量可讀，先在新面板打開「不管每天額度」。
+      await page.goto(f.url, { waitUntil: 'load' });
+      await page.click('#auto-btn');
+      const anyPace = '.autop [data-button="B94"]';
+      await page.click(anyPace);
+      if (!(await page.waitForFunction((q) => document.querySelector(q)?.getAttribute('aria-checked') === 'true', anyPace, { timeout: 10_000 }).then(() => true, () => false))) return ['改版：〔不管每天額度〕打不開'];
+      await page.goto(`${f.url}index.html`, { waitUntil: 'load' });
       if (!(await waitReady(page))) return ['改版：頁面沒畫完'];
       let navs = 0;
       page.on('framenavigated', (fr) => fr === page.mainFrame() && navs++);
