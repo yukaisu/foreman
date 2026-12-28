@@ -984,7 +984,7 @@ fn a_lead_counts_what_was_added_under_it() {
     let all = home(&w);
     let want = json!({"done": 0, "cancelled": 1, "total": 2});
     assert_eq!(job(&all, lead)["children"], want);
-    let parent = json!({"id": lead, "title": "統籌"});
+    let parent = json!({"id": lead, "code": null, "title": "統籌"});
     assert_eq!(job(&all, one)["parent"], parent);
     // 畫面照 `kind` 決定列不列〔子線計畫審過就直接做〕。
     assert_eq!(

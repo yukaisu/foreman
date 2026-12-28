@@ -121,7 +121,8 @@ fn jobs_are_numbered_only_when_the_old_board_is_known() {
     let want = ["C6", "C7", "C8"].map(|c| Some(c.to_string()));
     assert_eq!(codes(&usual), want);
     assert!(board.join("C8").is_dir());
-    let (code, _, err) = once(&dir, &["run", "--tables", at, "--board", "board"]);
+    let relative = ["run", "--web-port", "0", "--tables", at, "--board", "board"];
+    let (code, _, err) = once(&dir, &relative);
     assert_eq!(code, Some(2));
     assert!(err.contains("--board 要給完整路徑"), "{err}");
 }
@@ -406,7 +407,7 @@ fn demo_job_prints_only_busy_rounds_and_stops_after_the_round() {
         let keys = std::fs::read_to_string(&ledger).unwrap();
         assert_eq!(keys.lines().count(), 3, "{keys}");
         let (_, show, _) = once(&dir, &["job", "show", "1", "--db", db.to_str().unwrap()]);
-        assert!(show.starts_with("工作 1「示範」：本週，走完了"), "{show}");
+        assert!(show.starts_with("工作 C1「示範」：本週，走完了"), "{show}");
     }
 }
 
@@ -990,7 +991,7 @@ fn readme_walkthrough_runs_as_written() {
     assert_eq!(running.wait().code(), Some(0), "{:#?}", running.lines());
     let (_, show, _) = once(&dir, &["job", "show", "1", "--db", db.to_str().unwrap()]);
     assert!(
-        show.starts_with("工作 1「跑巡查」：本週，走完了（第 4 版）"),
+        show.starts_with("工作 C1「跑巡查」：本週，走完了（第 4 版）"),
         "README 寫的 job show 第一行對不上：{show}"
     );
     assert_eq!(std::fs::read_to_string(&ledger).unwrap().lines().count(), 3);

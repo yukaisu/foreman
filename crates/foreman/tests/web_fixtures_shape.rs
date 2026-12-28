@@ -628,6 +628,8 @@ enum T {
 use T::{Any, AnyObj, Arr, Bool, Code, Int, Num, Obj, Opt, Str, Time};
 
 const ID_TITLE: T = Obj(&[("id", Int), ("title", Str)]);
+/// 畫面會印編號的別件工作：多一欄 `code`（`C1004`），還沒編到是 null。
+const NAMED: T = Obj(&[("id", Int), ("code", Opt(&Str)), ("title", Str)]);
 /// 「收尾」的一件剩下的事。
 const LEFTOVER: T = Obj(&[
     ("id", Int),
@@ -724,7 +726,7 @@ const NESTED: &[(&str, T)] = &[
             ),
         ]),
     ),
-    ("job.parent", ID_TITLE),
+    ("job.parent", NAMED),
     (
         "job.children",
         Obj(&[("done", Int), ("cancelled", Int), ("total", Int)]),
@@ -732,7 +734,7 @@ const NESTED: &[(&str, T)] = &[
     (
         "job.waits_for",
         Obj(&[
-            ("jobs", Arr(&ID_TITLE)),
+            ("jobs", Arr(&NAMED)),
             ("until", Opt(&Time)),
             ("leftovers", Opt(&Int)),
         ]),
@@ -796,7 +798,7 @@ const NESTED: &[(&str, T)] = &[
                     ("kind", Code("wait.kind")),
                     ("what", Opt(&Str)),
                     ("until", Opt(&Time)),
-                    ("job", Opt(&ID_TITLE)),
+                    ("job", Opt(&NAMED)),
                     ("set_by", Code("wait.set_by")),
                     ("picked", Opt(&Str)),
                     ("since", Time),
@@ -804,7 +806,7 @@ const NESTED: &[(&str, T)] = &[
                     ("held_by", Opt(&Code("wait.held_by"))),
                 ])),
             ),
-            ("came_from", Opt(&ID_TITLE)),
+            ("came_from", Opt(&NAMED)),
         ]),
     ),
     (
@@ -876,7 +878,12 @@ const NESTED: &[(&str, T)] = &[
     ),
     (
         "job.merged_into",
-        Obj(&[("id", Int), ("title", Str), ("at", Time)]),
+        Obj(&[
+            ("id", Int),
+            ("code", Opt(&Str)),
+            ("title", Str),
+            ("at", Time),
+        ]),
     ),
     (
         "job.merged_in",

@@ -15,6 +15,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod http_common;
+mod job_code;
 mod store_common;
 mod web_store;
 
@@ -151,13 +152,7 @@ impl Site {
             "{text}{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let at = text.find("工作 ").unwrap() + "工作 ".len();
-        text[at..]
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>()
-            .parse()
-            .unwrap()
+        job_code::opened(&text, &self.db)
     }
 
     fn job(&self, id: i64) -> Value {

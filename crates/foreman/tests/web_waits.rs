@@ -97,7 +97,7 @@ fn a_job_at_a_gate_shows_what_it_waits_for_and_comes_back() {
     let other = t.w.handle().open_job(started(AI1, "先做的那件")).unwrap();
     let job = t.at_gate("approve_plan");
     let until = T0 + DAY;
-    let named = json!({"id": other, "title": "先做的那件"});
+    let named = json!({"id": other, "code": null, "title": "先做的那件"});
     let before = t.job(job);
     assert!(can(&before, "B87") && can(&before, "B14") && can(&before, "B22"));
     let none = Value::Null;
@@ -313,7 +313,7 @@ fn a_reopened_job_says_where_it_came_from() {
     assert_ne!(back["job"]["id"], job);
     assert_eq!(
         back["job"]["card"]["came_from"],
-        json!({"id": job, "title": "放棄過的"})
+        json!({"id": job, "code": null, "title": "放棄過的"})
     );
 }
 

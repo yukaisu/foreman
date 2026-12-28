@@ -69,7 +69,7 @@
     ],
     "jobs": [
       {
-        "id": 412, "version": 7, "changed_at": 1796770800000,
+        "id": 412, "code": null, "version": 7, "changed_at": 1796770800000,
         "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -84,9 +84,9 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B35": {"can": true}, "B70": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B71": {"can": true, "check": {"criteria": 1}}}
       },
       {
-        "id": 431, "version": 7, "changed_at": 1796770800000,
+        "id": 431, "code": null, "version": 7, "changed_at": 1796770800000,
         "title": "首頁卡片換新樣式", "project": "foreman", "stream": "工具與流程", "moved_from": null,
-        "kind": "work", "parent": {"id": 430, "title": "新首頁分七件做完"}, "children": null, "created_at": 1796522400000,
+        "kind": "work", "parent": {"id": 430, "code": null, "title": "新首頁分七件做完"}, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：卡片改深色底、字級不變，要核准嗎？", "other": null, "more": [], "detail": null},
         "waits_for": null, "ai": {"running": false, "last_output_at": 1796770680000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
@@ -99,7 +99,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B76": {"can": true, "check": {"risk": "high", "off": "stay"}}, "B35": {"can": true}}
       },
       {
-        "id": 413, "version": 9, "changed_at": 1796778600000,
+        "id": 413, "code": null, "version": 9, "changed_at": 1796778600000,
         "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -114,7 +114,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B23": {"can": true, "settles": true}, "B37": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
       },
       {
-        "id": 414, "version": 5, "changed_at": 1796763600000,
+        "id": 414, "code": null, "version": 5, "changed_at": 1796763600000,
         "title": "書單分享頁", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -129,13 +129,13 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B83": {"can": true, "ahead": ["mockup", "approve_plan"]}, "B11": {"can": true}, "B36": {"can": true}, "B17": {"can": true, "check": {"mockup": "v2"}}, "B18": {"can": true, "check": {"mockup": "v2"}}, "B35": {"can": true}}
       },
       {
-        "id": 416, "version": 18, "changed_at": 1796774400000,
+        "id": 416, "code": null, "version": 18, "changed_at": 1796774400000,
         "title": "商品照去背換新模型", "project": "vfa", "stream": "商品辨識", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796176800000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "merge", "blocks_ai": false, "since": 1796774400000, "asks": "改好了，檢查都通過，可以合併", "other": null, "more": [], "detail": null},
         "waits_for": null, "ai": {"running": false, "last_output_at": 1796774400000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
-        "snooze": null, "progress": {"track": "work", "at": 4}, "card": {"type": "fix", "column": "result", "guessed": false, "name": "商品照｜去背毛邊", "change": "商品照的邊緣毛邊少一半", "origin": null, "progress": "改好了，檢查都通過。", "stuck": "合併之後正式站才會用新模型。", "todo": "看對照圖，決定要不要合併", "after": null, "note": null, "incomplete": true, "wait": null, "came_from": {"id": 405, "title": "書目頁圖片延遲載入"}}, "pr": {"number": 233, "state": "mergeable", "url": "https://github.com/example/vfa/pull/233", "others": [{"sha": "41c7f0d86be2953a7f1b04dce6a8370259bf1e6c", "title": "去背前先縮圖", "seen": true}, {"sha": "8e41b07c2d95f3a6b1e04c78d2f59ab36c7e1d40", "title": "透明包裝的去背門檻改成 0.4", "seen": false}, {"sha": "f29a6c1b7e3d48059ac2f61e8b04d73c59a1e862", "title": "補抽查用的商品照清單", "seen": false}], "local_only": false},
+        "snooze": null, "progress": {"track": "work", "at": 4}, "card": {"type": "fix", "column": "result", "guessed": false, "name": "商品照｜去背毛邊", "change": "商品照的邊緣毛邊少一半", "origin": null, "progress": "改好了，檢查都通過。", "stuck": "合併之後正式站才會用新模型。", "todo": "看對照圖，決定要不要合併", "after": null, "note": null, "incomplete": true, "wait": null, "came_from": {"id": 405, "code": null, "title": "書目頁圖片延遲載入"}}, "pr": {"number": 233, "state": "mergeable", "url": "https://github.com/example/vfa/pull/233", "others": [{"sha": "41c7f0d86be2953a7f1b04dce6a8370259bf1e6c", "title": "去背前先縮圖", "seen": true}, {"sha": "8e41b07c2d95f3a6b1e04c78d2f59ab36c7e1d40", "title": "透明包裝的去背門檻改成 0.4", "seen": false}, {"sha": "f29a6c1b7e3d48059ac2f61e8b04d73c59a1e862", "title": "補抽查用的商品照清單", "seen": false}], "local_only": false},
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
         "intended": "去背改用新模型，邊緣毛邊少一半", "delivered": null,
         "dropped_reason": null, "seen_at": null,
@@ -144,7 +144,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B24": {"can": true, "check": {"pr": 233, "head": "c3d9e1a2"}}, "B26": {"can": true, "check": {"pr": 233}}, "B35": {"can": true}}
       },
       {
-        "id": 433, "version": 9, "changed_at": 1796774400000,
+        "id": 433, "code": null, "version": 9, "changed_at": 1796774400000,
         "title": "回覆檢查多擋一種寫法", "project": "claude-config", "stream": "工具與流程", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -159,7 +159,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B51": {"can": true, "check": {"head": "8e21f0b7"}}, "B35": {"can": true}}
       },
       {
-        "id": 417, "version": 6, "changed_at": 1796709600000,
+        "id": 417, "code": null, "version": 6, "changed_at": 1796709600000,
         "title": "搜尋紀錄保留 30 天", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -174,7 +174,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B27": {"can": true, "check": {"report": 31}}, "B28": {"can": true, "check": {"quiz": 31}}, "B35": {"can": true}}
       },
       {
-        "id": 419, "version": 4, "changed_at": 1796702400000,
+        "id": 419, "code": null, "version": 4, "changed_at": 1796702400000,
         "title": "設定雲端金鑰", "project": "vfa", "stream": "商品辨識", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -189,7 +189,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B11": {"can": true}, "B29": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
-        "id": 420, "version": 8, "changed_at": 1796673600000,
+        "id": 420, "code": null, "version": 8, "changed_at": 1796673600000,
         "title": "退貨流程加上照片", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "snoozed",
@@ -204,7 +204,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "51aa0c3e", "review": "77d2b019"}}, "B35": {"can": true}}
       },
       {
-        "id": 418, "version": 12, "changed_at": 1796780100000,
+        "id": 418, "code": null, "version": 12, "changed_at": 1796780100000,
         "title": "書目頁的作者連結改成可點", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -219,7 +219,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}, "B35": {"can": true}}
       },
       {
-        "id": 460, "version": 9, "changed_at": 1796781240000,
+        "id": 460, "code": null, "version": 9, "changed_at": 1796781240000,
         "title": "書目頁的出版社改成可點", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -234,7 +234,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
-        "id": 461, "version": 9, "changed_at": 1796781240000,
+        "id": 461, "code": null, "version": 9, "changed_at": 1796781240000,
         "title": "搜尋頁的書名太長時斷行", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -249,7 +249,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
-        "id": 430, "version": 21, "changed_at": 1796779200000,
+        "id": 430, "code": null, "version": 21, "changed_at": 1796779200000,
         "title": "新首頁分七件做完", "project": "foreman", "stream": "工具與流程", "moved_from": null,
         "kind": "umbrella", "parent": null, "children": {"done": 1, "cancelled": 0, "total": 3}, "created_at": 1796090400000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -264,7 +264,7 @@
         "buttons": {"B87": {"can": true}, "B10": {"can": true}, "B36": {"can": true}, "B16": {"can": true}, "B55": {"can": true}, "B35": {"can": true}}
       },
       {
-        "id": 435, "version": 14, "changed_at": 1796774520000,
+        "id": 435, "code": null, "version": 14, "changed_at": 1796774520000,
         "title": "門市庫存上線", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "umbrella", "parent": null, "children": {"done": 3, "cancelled": 1, "total": 4}, "created_at": 1796090400000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -279,12 +279,12 @@
         "buttons": {"B87": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B23": {"can": true}, "B36": {"can": true}, "B37": {"can": true}, "B85": {"can": true}, "B35": {"can": true}}
       },
       {
-        "id": 422, "version": 3, "changed_at": 1796770800000,
+        "id": 422, "code": null, "version": 3, "changed_at": 1796770800000,
         "title": "搜尋頁加上庫存篩選", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "waiting",
         "you": null,
-        "waits_for": {"jobs": [{"id": 412, "title": "搜尋結果加上庫存"}], "until": null, "leftovers": null}, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
+        "waits_for": {"jobs": [{"id": 412, "code": null, "title": "搜尋結果加上庫存"}], "until": null, "leftovers": null}, "ai": {"running": false, "last_output_at": null, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
         "snooze": null, "progress": {"track": "work", "at": 0}, "card": null, "pr": null,
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
         "intended": null, "delivered": null,
@@ -294,7 +294,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B23": {"can": true, "settles": true}, "B22": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
-        "id": 423, "version": 4, "changed_at": 1796716800000,
+        "id": 423, "code": null, "version": 4, "changed_at": 1796716800000,
         "title": "每週備份檢查", "project": "foreman", "stream": "工具與流程", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796608800000, "state": "waiting",
@@ -309,7 +309,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
-        "id": 434, "version": 21, "changed_at": 1796716800000,
+        "id": 434, "code": null, "version": 21, "changed_at": 1796716800000,
         "title": "後台店內配置頁改版", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796608800000, "state": "waiting",
@@ -324,7 +324,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
-        "id": 421, "version": 2, "changed_at": 1796709600000,
+        "id": 421, "code": null, "version": 2, "changed_at": 1796709600000,
         "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796709600000, "state": "not_started",
@@ -339,7 +339,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B83": {"can": true, "ahead": ["confirm_direction", "mockup", "approve_plan"]}, "B33": {"can": true}, "B15": {"can": true}, "B22": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
-        "id": 432, "version": 6, "changed_at": 1796752800000,
+        "id": 432, "code": null, "version": 6, "changed_at": 1796752800000,
         "title": "書目頁加上同作者的其他書", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "not_started",
@@ -354,7 +354,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B63": {"can": true}, "B22": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
-        "id": 405, "version": 15, "changed_at": 1796688000000,
+        "id": 405, "code": null, "version": 15, "changed_at": 1796688000000,
         "title": "書目頁圖片延遲載入", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796004000000,
         "place": "this_week", "place_since": 1796349600000, "state": "finished",
@@ -369,7 +369,7 @@
         "buttons": {"B90": {"can": true}, "B10": {"can": true}}
       },
       {
-        "id": 440, "version": 1, "changed_at": 1796688000000,
+        "id": 440, "code": null, "version": 1, "changed_at": 1796688000000,
         "title": "會員登入改用信箱連結", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796688000000,
         "place": "undecided", "place_since": 1796688000000, "state": null,
@@ -384,7 +384,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B31": {"can": true}}
       },
       {
-        "id": 441, "version": 1, "changed_at": 1796770800000,
+        "id": 441, "code": null, "version": 1, "changed_at": 1796770800000,
         "title": "書目頁加上相似書", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796770800000,
         "place": "undecided", "place_since": 1796770800000, "state": null,
@@ -399,7 +399,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B31": {"can": true}}
       },
       {
-        "id": 442, "version": 2, "changed_at": 1796004000000,
+        "id": 442, "code": null, "version": 2, "changed_at": 1796004000000,
         "title": "影像辨識換 GPU 版", "project": "vfa", "stream": "商品辨識", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1795744800000,
         "place": "later", "place_since": 1796004000000, "state": null,
@@ -414,7 +414,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B39": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}}
       },
       {
-        "id": 443, "version": 11, "changed_at": 1796436000000,
+        "id": 443, "code": null, "version": 11, "changed_at": 1796436000000,
         "title": "訂單匯出 CSV", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1795917600000,
         "place": "paused", "place_since": 1796436000000, "state": null,
@@ -429,7 +429,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B38": {"can": true}, "B36": {"can": true}}
       },
       {
-        "id": 444, "version": 6, "changed_at": 1796522400000,
+        "id": 444, "code": null, "version": 6, "changed_at": 1796522400000,
         "title": "首頁輪播", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1795831200000,
         "place": "dropped", "place_since": 1796522400000, "state": null,
@@ -444,7 +444,7 @@
         "buttons": {"B90": {"can": true}, "B10": {"can": true}}
       },
       {
-        "id": 448, "version": 2, "changed_at": 1796695200000,
+        "id": 448, "code": null, "version": 2, "changed_at": 1796695200000,
         "title": "作者名字在手機上點不到", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "dropped", "place_since": 1796695200000, "state": null,
@@ -454,12 +454,12 @@
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": "併進：書目頁的作者連結改成可點", "seen_at": null,
-        "touches_ui": null, "approved_waiting_start": false, "merged_into": {"id": 418, "title": "書目頁的作者連結改成可點", "at": 1796695200000}, "merged_in": [],
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": {"id": 418, "code": null, "title": "書目頁的作者連結改成可點", "at": 1796695200000}, "merged_in": [],
         "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}}
       },
       {
-        "id": 449, "version": 2, "changed_at": 1796781596000,
+        "id": 449, "code": null, "version": 2, "changed_at": 1796781596000,
         "title": "書目頁作者名字加粗", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796778000000,
         "place": "undecided", "place_since": 1796778000000, "state": null,
@@ -474,7 +474,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B31": {"can": true}, "B66": {"can": true}}
       },
       {
-        "id": 450, "version": 14, "changed_at": 1796464800000,
+        "id": 450, "code": null, "version": 14, "changed_at": 1796464800000,
         "title": "門市取貨通知改成簡訊", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1795510800000,
         "place": "done", "place_since": 1796464800000, "state": null,
@@ -489,7 +489,7 @@
         "buttons": {"B90": {"can": true}, "B10": {"can": true}}
       },
       {
-        "id": 451, "version": 9, "changed_at": 1795773600000,
+        "id": 451, "code": null, "version": 9, "changed_at": 1795773600000,
         "title": "書目頁載入改成先出文字", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1795510800000,
         "place": "done", "place_since": 1795773600000, "state": null,
@@ -504,7 +504,7 @@
         "buttons": {"B90": {"can": true}, "B10": {"can": true}}
       },
       {
-        "id": 470, "version": 3, "changed_at": 1796778000000,
+        "id": 470, "code": null, "version": 3, "changed_at": 1796778000000,
         "title": "匯出的欄名寫錯", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796736600000,
         "place": "this_week", "place_since": 1796736600000, "state": "needs_you",
@@ -519,7 +519,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B83": {"can": true, "ahead": ["confirm_start"]}, "B11": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "5e0a77c1"}}, "B58": {"can": true, "check": {"direction": "5e0a77c1"}}}
       },
       {
-        "id": 471, "version": 8, "changed_at": 1796777400000,
+        "id": 471, "code": null, "version": 8, "changed_at": 1796777400000,
         "title": "訂單匯出加上門市電話", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796736600000,
         "place": "this_week", "place_since": 1796736600000, "state": "needs_you",
@@ -534,7 +534,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B73": {"can": true}, "B22": {"can": true}, "B23": {"can": true}}
       },
       {
-        "id": 472, "version": 8, "changed_at": 1796776800000,
+        "id": 472, "code": null, "version": 8, "changed_at": 1796776800000,
         "title": "搜尋沒結果時的那句話改清楚", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796736600000,
         "place": "this_week", "place_since": 1796736600000, "state": "needs_you",
@@ -549,7 +549,7 @@
         "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B22": {"can": true}, "B23": {"can": true}}
       },
       {
-        "id": 473, "version": 21, "changed_at": 1796776500000,
+        "id": 473, "code": null, "version": 21, "changed_at": 1796776500000,
         "title": "測試沒過時通知群組", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796736600000,
         "place": "this_week", "place_since": 1796736600000, "state": "needs_you",
@@ -574,7 +574,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 412, "version": 7, "changed_at": 1796770800000,
+          "id": 412, "code": null, "version": 7, "changed_at": 1796770800000,
           "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -604,7 +604,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 412, "version": 7, "changed_at": 1796770800000,
+          "id": 412, "code": null, "version": 7, "changed_at": 1796770800000,
           "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "snoozed",
@@ -628,7 +628,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 420, "version": 8, "changed_at": 1796673600000,
+          "id": 420, "code": null, "version": 8, "changed_at": 1796673600000,
           "title": "退貨流程加上照片", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -652,7 +652,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 413, "version": 9, "changed_at": 1796778600000,
+          "id": 413, "code": null, "version": 9, "changed_at": 1796778600000,
           "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -676,7 +676,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 413, "version": 9, "changed_at": 1796778600000,
+          "id": 413, "code": null, "version": 9, "changed_at": 1796778600000,
           "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -700,7 +700,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 412, "version": 8, "changed_at": 1796781602000,
+          "id": 412, "code": null, "version": 8, "changed_at": 1796781602000,
           "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -724,7 +724,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 421, "version": 3, "changed_at": 1796781602000,
+          "id": 421, "code": null, "version": 3, "changed_at": 1796781602000,
           "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796709600000, "state": "not_started",
@@ -748,7 +748,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 430, "version": 22, "changed_at": 1796781602000,
+          "id": 430, "code": null, "version": 22, "changed_at": 1796781602000,
           "title": "新首頁分七件做完", "project": "foreman", "stream": "工具與流程", "moved_from": null,
           "kind": "umbrella", "parent": null, "children": {"done": 1, "cancelled": 0, "total": 3}, "created_at": 1796090400000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -772,7 +772,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 414, "version": 6, "changed_at": 1796781602000,
+          "id": 414, "code": null, "version": 6, "changed_at": 1796781602000,
           "title": "書單分享頁", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -796,7 +796,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 414, "version": 6, "changed_at": 1796781602000,
+          "id": 414, "code": null, "version": 6, "changed_at": 1796781602000,
           "title": "書單分享頁", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -820,7 +820,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 416, "version": 19, "changed_at": 1796781602000,
+          "id": 416, "code": null, "version": 19, "changed_at": 1796781602000,
           "title": "商品照去背換新模型", "project": "vfa", "stream": "商品辨識", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796176800000,
           "place": "this_week", "place_since": 1796608800000, "state": "finished",
@@ -844,7 +844,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 416, "version": 19, "changed_at": 1796781602000,
+          "id": 416, "code": null, "version": 19, "changed_at": 1796781602000,
           "title": "商品照去背換新模型", "project": "vfa", "stream": "商品辨識", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796176800000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -868,7 +868,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 417, "version": 7, "changed_at": 1796781602000,
+          "id": 417, "code": null, "version": 7, "changed_at": 1796781602000,
           "title": "搜尋紀錄保留 30 天", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "finished",
@@ -892,7 +892,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 419, "version": 5, "changed_at": 1796781602000,
+          "id": 419, "code": null, "version": 5, "changed_at": 1796781602000,
           "title": "設定雲端金鑰", "project": "vfa", "stream": "商品辨識", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796608800000, "state": "finished",
@@ -916,7 +916,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 440, "version": 2, "changed_at": 1796781602000,
+          "id": 440, "code": null, "version": 2, "changed_at": 1796781602000,
           "title": "會員登入改用信箱連結", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796688000000,
           "place": "this_week", "place_since": 1796781602000, "state": "not_started",
@@ -940,7 +940,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 441, "version": 2, "changed_at": 1796781602000,
+          "id": 441, "code": null, "version": 2, "changed_at": 1796781602000,
           "title": "書目頁加上相似書", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796770800000,
           "place": "later", "place_since": 1796781602000, "state": null,
@@ -964,7 +964,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 440, "version": 1, "changed_at": 1796688000000,
+          "id": 440, "code": null, "version": 1, "changed_at": 1796688000000,
           "title": "會員登入改用信箱連結", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796688000000,
           "place": "undecided", "place_since": 1796688000000, "state": null,
@@ -988,7 +988,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 441, "version": 2, "changed_at": 1796781602000,
+          "id": 441, "code": null, "version": 2, "changed_at": 1796781602000,
           "title": "書目頁加上相似書", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796770800000,
           "place": "dropped", "place_since": 1796781602000, "state": null,
@@ -1012,7 +1012,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 418, "version": 12, "changed_at": 1796780100000,
+          "id": 418, "code": null, "version": 12, "changed_at": 1796780100000,
           "title": "書目頁的作者連結改成可點", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -1036,7 +1036,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 443, "version": 12, "changed_at": 1796781602000,
+          "id": 443, "code": null, "version": 12, "changed_at": 1796781602000,
           "title": "訂單匯出 CSV", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1795917600000,
           "place": "this_week", "place_since": 1796781602000, "state": "not_started",
@@ -1060,7 +1060,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 442, "version": 3, "changed_at": 1796781602000,
+          "id": 442, "code": null, "version": 3, "changed_at": 1796781602000,
           "title": "影像辨識換 GPU 版", "project": "vfa", "stream": "商品辨識", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1795744800000,
           "place": "this_week", "place_since": 1796781602000, "state": "not_started",
@@ -1084,7 +1084,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 417, "version": 7, "changed_at": 1796781602000,
+          "id": 417, "code": null, "version": 7, "changed_at": 1796781602000,
           "title": "搜尋紀錄保留 30 天", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -1108,7 +1108,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 417, "version": 7, "changed_at": 1796781602000,
+          "id": 417, "code": null, "version": 7, "changed_at": 1796781602000,
           "title": "搜尋紀錄保留 30 天", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -1132,7 +1132,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 417, "version": 7, "changed_at": 1796781602000,
+          "id": 417, "code": null, "version": 7, "changed_at": 1796781602000,
           "title": "搜尋紀錄保留 30 天", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -1156,7 +1156,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 450, "version": 15, "changed_at": 1796781602000,
+          "id": 450, "code": null, "version": 15, "changed_at": 1796781602000,
           "title": "門市取貨通知改成簡訊", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1795510800000,
           "place": "done", "place_since": 1796464800000, "state": null,
@@ -1234,7 +1234,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 433, "version": 10, "changed_at": 1796781602000,
+          "id": 433, "code": null, "version": 10, "changed_at": 1796781602000,
           "title": "回覆檢查多擋一種寫法", "project": "claude-config", "stream": "工具與流程", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -1258,7 +1258,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 430, "version": 22, "changed_at": 1796781602000,
+          "id": 430, "code": null, "version": 22, "changed_at": 1796781602000,
           "title": "新首頁分七件做完", "project": "foreman", "stream": "工具與流程", "moved_from": null,
           "kind": "umbrella", "parent": null, "children": {"done": 1, "cancelled": 0, "total": 3}, "created_at": 1796090400000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -1282,7 +1282,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 432, "version": 7, "changed_at": 1796781602000,
+          "id": 432, "code": null, "version": 7, "changed_at": 1796781602000,
           "title": "書目頁加上同作者的其他書", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -1306,7 +1306,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 449, "version": 2, "changed_at": 1796781596000,
+          "id": 449, "code": null, "version": 2, "changed_at": 1796781596000,
           "title": "書目頁作者名字加粗", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796778000000,
           "place": "undecided", "place_since": 1796778000000, "state": null,
@@ -1354,7 +1354,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 421, "version": 2, "changed_at": 1796709600000,
+          "id": 421, "code": null, "version": 2, "changed_at": 1796709600000,
           "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796709600000, "state": "not_started",
@@ -1432,7 +1432,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 421, "version": 3, "changed_at": 1796781602000,
+          "id": 421, "code": null, "version": 3, "changed_at": 1796781602000,
           "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796709600000, "state": "working",
@@ -1456,7 +1456,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 412, "version": 8, "changed_at": 1796781602000,
+          "id": 412, "code": null, "version": 8, "changed_at": 1796781602000,
           "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -1480,7 +1480,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 412, "version": 8, "changed_at": 1796781602000,
+          "id": 412, "code": null, "version": 8, "changed_at": 1796781602000,
           "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -1504,7 +1504,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 413, "version": 9, "changed_at": 1796778600000,
+          "id": 413, "code": null, "version": 9, "changed_at": 1796778600000,
           "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -1528,7 +1528,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 413, "version": 9, "changed_at": 1796778600000,
+          "id": 413, "code": null, "version": 9, "changed_at": 1796778600000,
           "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -1563,6 +1563,7 @@
         "ok": true,
         "job": {
           "id": 473,
+          "code": null,
           "version": 22,
           "changed_at": 1796781602000,
           "title": "測試沒過時通知群組",
@@ -1644,6 +1645,7 @@
         "ok": true,
         "job": {
           "id": 473,
+          "code": null,
           "version": 22,
           "changed_at": 1796781602000,
           "title": "測試沒過時通知群組",
@@ -1712,7 +1714,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 435, "version": 15, "changed_at": 1796781602000,
+          "id": 435, "code": null, "version": 15, "changed_at": 1796781602000,
           "title": "門市庫存上線", "project": "findmybook", "stream": "找書", "moved_from": null,
           "kind": "work", "parent": null, "children": {"done": 3, "cancelled": 1, "total": 4}, "created_at": 1796090400000,
           "place": "this_week", "place_since": 1796608800000, "state": "finished",

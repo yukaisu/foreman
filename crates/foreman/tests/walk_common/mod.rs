@@ -3,6 +3,10 @@
 //! 用的一方自己引 `exec_file`、`fake_gitleaks`、`http_common`、`kill_common`、`store_common`、`worker_common`。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
+#[allow(clippy::duplicate_mod)]
+#[path = "../job_code/mod.rs"]
+mod job_code;
+
 use super::kill_common::Stage;
 use super::{exec_file, fake_gitleaks, http_common};
 use foreman::store::Read;
@@ -282,10 +286,7 @@ impl Walk {
             "--db",
             &db,
         ]);
-        let job = (said.split_once("工作 "))
-            .and_then(|(_, t)| t.split(|c: char| !c.is_ascii_digit()).next())
-            .and_then(|n| n.parse().ok())
-            .unwrap_or_else(|| panic!("開工作沒印出編號：{said}"));
+        let job = job_code::opened(&said, Path::new(&db));
         Walk {
             stage,
             remote,

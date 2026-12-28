@@ -13,6 +13,7 @@
 //! （結束碼 4 的句子由假通道驗）；控制程式收了問等什麼卻不回時，指令 2 秒就放手、照原本印。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod job_code;
 mod store_common;
 
 use foreman::cmd_run::runs_dir;
@@ -198,10 +199,15 @@ impl Site {
     fn run_plain(&self, args: &[&str]) -> Out {
         let o = self.run(args);
         let here = self.dir.to_str().unwrap();
+        // 開著的控制程式會編 `C1`，沒開的印數字：編號以外要一樣，所以先換回數字再比。
+        let plain = |text: &str| match self.db.exists() {
+            true => job_code::with_ids(&text.replace(here, "<場地>"), &self.db),
+            false => text.replace(here, "<場地>"),
+        };
         Out {
             code: o.code,
-            out: o.out.replace(here, "<場地>"),
-            err: o.err.replace(here, "<場地>"),
+            out: plain(&o.out),
+            err: plain(&o.err),
         }
     }
 

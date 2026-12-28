@@ -287,7 +287,7 @@ fn generate() -> String {
             let mut c = child_templates[child_n % child_templates.len()].clone();
             child_n += 1;
             m.identity(&mut c);
-            c["parent"] = json!({"id": uid, "title": u["title"]});
+            c["parent"] = json!({"id": uid, "code": null, "title": u["title"]});
             kids.push(c);
         }
         let done = kids.iter().filter(|c| c["state"] == "finished").count();
@@ -305,7 +305,7 @@ fn generate() -> String {
     let target = jobs[week_start..]
         .iter()
         .find(|j| j["state"] == "working" && j["kind"] == "work")
-        .map(|j| json!({"id": j["id"], "title": j["title"]}))
+        .map(|j| json!({"id": j["id"], "code": null, "title": j["title"]}))
         .expect("本週沒有在做的一般工作可以讓別件等");
     for j in &mut jobs {
         // 用 get_mut、不用 j["waits_for"]["jobs"]：後者在 null 上會插出一個空物件。

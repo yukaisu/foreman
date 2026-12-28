@@ -21,7 +21,7 @@
     "accounts": [{"account": "main", "stopped": {"since": 1796781000000, "until": 1796792400000, "raw": "five-hour limit reached"}, "usage": [{"span": "five_hour", "used": 100, "resets_at": 1796792400000}, {"span": "seven_day", "used": 41, "resets_at": 1797206400000}], "read_at": 1796781300000}, {"account": "second", "stopped": {"since": 1796778000000, "until": 1796796000000, "raw": "You've hit your limit · resets 2pm"}, "usage": [{"span": "five_hour", "used": 100, "resets_at": 1796796000000}, {"span": "seven_day", "used": 88, "resets_at": null}], "read_at": 1796778000000}],
     "jobs": [
       {
-        "id": 470, "version": 6, "changed_at": 1796780100000,
+        "id": 470, "code": null, "version": 6, "changed_at": 1796780100000,
         "title": "門市地圖加上停車資訊", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -36,7 +36,7 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}}
       },
       {
-        "id": 471, "version": 6, "changed_at": 1796780100000,
+        "id": 471, "code": null, "version": 6, "changed_at": 1796780100000,
         "title": "門市頁寫出最近的公車站", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -51,7 +51,7 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}}
       },
       {
-        "id": 472, "version": 6, "changed_at": 1796780100000,
+        "id": 472, "code": null, "version": 6, "changed_at": 1796780100000,
         "title": "補上搜尋的測試", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -66,7 +66,7 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}}
       },
       {
-        "id": 473, "version": 6, "changed_at": 1796780100000,
+        "id": 473, "code": null, "version": 6, "changed_at": 1796780100000,
         "title": "把匯出按鈕搬到右上角", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -81,7 +81,7 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}}
       },
       {
-        "id": 474, "version": 6, "changed_at": 1796780100000,
+        "id": 474, "code": null, "version": 6, "changed_at": 1796780100000,
         "title": "修正日期格式", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -96,7 +96,7 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}}
       },
       {
-        "id": 418, "version": 12, "changed_at": 1796780100000,
+        "id": 418, "code": null, "version": 12, "changed_at": 1796780100000,
         "title": "書目頁的作者連結改成可點", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -111,7 +111,7 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}}
       },
       {
-        "id": 412, "version": 7, "changed_at": 1796770800000,
+        "id": 412, "code": null, "version": 7, "changed_at": 1796770800000,
         "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -126,7 +126,7 @@
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B70": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B71": {"can": true, "check": {"criteria": 1}}}
       },
       {
-        "id": 440, "version": 1, "changed_at": 1796688000000,
+        "id": 440, "code": null, "version": 1, "changed_at": 1796688000000,
         "title": "會員登入改用信箱連結", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796688000000,
         "place": "undecided", "place_since": 1796688000000, "state": null,
@@ -141,7 +141,7 @@
         "buttons": {"B10": {"can": true}, "B31": {"can": true}}
       },
       {
-        "id": 405, "version": 15, "changed_at": 1796688000000,
+        "id": 405, "code": null, "version": 15, "changed_at": 1796688000000,
         "title": "書目頁圖片延遲載入", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796004000000,
         "place": "this_week", "place_since": 1796349600000, "state": "finished",
