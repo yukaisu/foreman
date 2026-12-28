@@ -13,7 +13,9 @@
     "buttons_off_raw": null,
     "mode": "normal",
     "last_seen_all_at": 1796731200000,
-    "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B06": {"can": true}, "B68": {"can": true}, "B69": {"can": true}},
+    "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B06": {"can": true}, "B68": {"can": true}, "B69": {"can": true}, "B92": {"can": true}, "B93": {"can": true}, "B94": {"can": true}},
+    "when_met": {"on": true, "ignore_pace": false, "held": 0, "pace": {"account": "main", "used": 30.0, "expected": 41.6, "read_at": 1796781600000, "why": null}},
+    "new_job": {"projects": ["claude-config", "findmybook", "foreman", "vfa"], "types": ["feature", "fix", "topic", "measure", "document"]},
     "revisions": [{"id": 3, "table": "code-change", "title": "改一段程式", "from": 4, "to": 5, "summary": "審查改成兩輪：第一輪只看計畫有沒有漏，第二輪才看程式碼", "count": 3, "since": 1796767200000}],
     "web_version": "w-20261209-01",
     "upgrade_raw": null,
@@ -73,13 +75,13 @@
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？", "other": null, "more": [], "detail": null},
         "waits_for": null, "ai": {"running": false, "last_output_at": 1796770680000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
-        "snooze": null, "progress": {"track": "work", "at": 1}, "card": {"type": "feature", "column": "answer", "guessed": false, "name": "搜尋結果｜加上庫存", "change": "搜尋結果直接看得到哪間門市有書", "origin": "顧客查到書之後還要打電話問門市有沒有貨。", "progress": "計畫寫好了，也由另一個 AI 審過。", "stuck": "要你同意每小時抓一次庫存，才能開始寫程式。", "todo": "看計畫，決定要不要照做", "after": "你核准後 AI 開始寫，完成會附前後畫面。", "note": null, "incomplete": false}, "pr": null,
+        "snooze": null, "progress": {"track": "work", "at": 1}, "card": {"type": "feature", "column": "answer", "guessed": false, "name": "搜尋結果｜加上庫存", "change": "搜尋結果直接看得到哪間門市有書", "origin": "顧客查到書之後還要打電話問門市有沒有貨。", "progress": "計畫寫好了，也由另一個 AI 審過。", "stuck": "要你同意每小時抓一次庫存，才能開始寫程式。", "todo": "看計畫，決定要不要照做", "after": "你核准後 AI 開始寫，完成會附前後畫面。", "note": null, "incomplete": false, "wait": null, "came_from": null}, "pr": null,
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 1, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B35": {"can": true}, "B70": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B71": {"can": true, "check": {"criteria": 1}}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}, "B35": {"can": true}, "B70": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B71": {"can": true, "check": {"criteria": 1}}}
       },
       {
         "id": 431, "version": 7, "changed_at": 1796770800000,
@@ -94,14 +96,14 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 3, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B76": {"can": true, "check": {"risk": "high", "off": "stay"}}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B76": {"can": true, "check": {"risk": "high", "off": "stay"}}, "B35": {"can": true}}
       },
       {
         "id": 413, "version": 9, "changed_at": 1796778600000,
         "title": "價格比對要不要含運費", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
-        "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "context": "比價頁現在只比書價。運費各家算法不同：有的滿額免運、有的看重量，要抓三家運費表才算得準。", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "context": null, "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "context": null, "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true}], "due": null}]}},
+        "you": {"kind": "choose", "blocks_ai": true, "since": 1796778600000, "asks": "價格比對要含運費嗎？", "other": null, "more": [], "detail": {"questions": [{"id": 88, "text": "價格比對要含運費嗎？", "context": "比價頁現在只比書價。運費各家算法不同：有的滿額免運、有的看重量，要抓三家運費表才算得準。", "options": [{"key": "a", "text": "含運費", "outcome": "比對結果比較接近實際付的錢，但要多抓三家的運費表", "recommended": true, "goes": null}, {"key": "b", "text": "不含運費", "outcome": "照現在的資料就能做，兩天內完成", "recommended": false, "goes": null}], "due": {"at": 1796810400000, "default": "a", "undoable": true}}, {"id": 89, "text": "比對結果要留多久？", "context": null, "options": [{"key": "week", "text": "留七天", "outcome": "看得到這週的價格變化，資料多一點", "recommended": true, "goes": null}, {"key": "day", "text": "只留今天", "outcome": "最省空間，看不到變化", "recommended": false, "goes": null}], "due": {"at": 1796810400000, "default": "week", "undoable": true}}, {"id": 90, "text": "缺貨的店要不要列出來？", "context": null, "options": [{"key": "show", "text": "列出來，標缺貨", "outcome": "看得到全部的店", "recommended": false, "goes": null}, {"key": "hide", "text": "不列", "outcome": "清單短，只剩買得到的", "recommended": true, "goes": null}], "due": null}]}},
         "waits_for": null, "ai": {"running": true, "last_output_at": 1796778540000, "run_started_at": 1796776740000, "doing": null, "blocked": null, "chat_mode": "asked", "retry": null},
         "snooze": null, "progress": {"track": "work", "at": 2}, "card": null, "pr": null,
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [{"id": 7, "button": "B12", "action": "question_answer", "question": 89, "input": {"key": "week"}, "until": 1796781606000}, {"id": 8, "button": "B12", "action": "question_answer", "question": 90, "input": {"key": "hide"}, "until": 1796781609000}],
@@ -109,7 +111,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 1, "review_pick": null,
-        "buttons": {"B23": {"can": true, "settles": true}, "B37": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B23": {"can": true, "settles": true}, "B37": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B13": {"can": true, "check": {"question": 88}}, "B12": {"can": true, "check": {"question": 88, "text": "價格比對要含運費嗎？"}}, "B35": {"can": true}, "B74": {"can": true}}
       },
       {
         "id": 414, "version": 5, "changed_at": 1796763600000,
@@ -124,7 +126,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 1, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B83": {"can": true, "ahead": ["mockup", "approve_plan"]}, "B11": {"can": true}, "B36": {"can": true}, "B17": {"can": true, "check": {"mockup": "v2"}}, "B18": {"can": true, "check": {"mockup": "v2"}}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B83": {"can": true, "ahead": ["mockup", "approve_plan"]}, "B11": {"can": true}, "B36": {"can": true}, "B17": {"can": true, "check": {"mockup": "v2"}}, "B18": {"can": true, "check": {"mockup": "v2"}}, "B35": {"can": true}}
       },
       {
         "id": 416, "version": 18, "changed_at": 1796774400000,
@@ -133,13 +135,13 @@
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "merge", "blocks_ai": false, "since": 1796774400000, "asks": "改好了，檢查都通過，可以合併", "other": null, "more": [], "detail": null},
         "waits_for": null, "ai": {"running": false, "last_output_at": 1796774400000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
-        "snooze": null, "progress": {"track": "work", "at": 4}, "card": {"type": "fix", "column": "result", "guessed": false, "name": "商品照｜去背毛邊", "change": "商品照的邊緣毛邊少一半", "origin": null, "progress": "改好了，檢查都通過。", "stuck": "合併之後正式站才會用新模型。", "todo": "看對照圖，決定要不要合併", "after": null, "note": null, "incomplete": true}, "pr": {"number": 233, "state": "mergeable", "url": "https://github.com/example/vfa/pull/233", "others": [{"sha": "41c7f0d86be2953a7f1b04dce6a8370259bf1e6c", "title": "去背前先縮圖", "seen": true}, {"sha": "8e41b07c2d95f3a6b1e04c78d2f59ab36c7e1d40", "title": "透明包裝的去背門檻改成 0.4", "seen": false}, {"sha": "f29a6c1b7e3d48059ac2f61e8b04d73c59a1e862", "title": "補抽查用的商品照清單", "seen": false}], "local_only": false},
+        "snooze": null, "progress": {"track": "work", "at": 4}, "card": {"type": "fix", "column": "result", "guessed": false, "name": "商品照｜去背毛邊", "change": "商品照的邊緣毛邊少一半", "origin": null, "progress": "改好了，檢查都通過。", "stuck": "合併之後正式站才會用新模型。", "todo": "看對照圖，決定要不要合併", "after": null, "note": null, "incomplete": true, "wait": null, "came_from": {"id": 405, "title": "書目頁圖片延遲載入"}}, "pr": {"number": 233, "state": "mergeable", "url": "https://github.com/example/vfa/pull/233", "others": [{"sha": "41c7f0d86be2953a7f1b04dce6a8370259bf1e6c", "title": "去背前先縮圖", "seen": true}, {"sha": "8e41b07c2d95f3a6b1e04c78d2f59ab36c7e1d40", "title": "透明包裝的去背門檻改成 0.4", "seen": false}, {"sha": "f29a6c1b7e3d48059ac2f61e8b04d73c59a1e862", "title": "補抽查用的商品照清單", "seen": false}], "local_only": false},
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
         "intended": "去背改用新模型，邊緣毛邊少一半", "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 2, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B24": {"can": true, "check": {"pr": 233, "head": "c3d9e1a2"}}, "B26": {"can": true, "check": {"pr": 233}}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B24": {"can": true, "check": {"pr": 233, "head": "c3d9e1a2"}}, "B26": {"can": true, "check": {"pr": 233}}, "B35": {"can": true}}
       },
       {
         "id": 433, "version": 9, "changed_at": 1796774400000,
@@ -154,7 +156,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B51": {"can": true, "check": {"head": "8e21f0b7"}}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B51": {"can": true, "check": {"head": "8e21f0b7"}}, "B35": {"can": true}}
       },
       {
         "id": 417, "version": 6, "changed_at": 1796709600000,
@@ -169,7 +171,7 @@
         "dropped_reason": null, "seen_at": 1796745600000,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B27": {"can": true, "check": {"report": 31}}, "B28": {"can": true, "check": {"quiz": 31}}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B27": {"can": true, "check": {"report": 31}}, "B28": {"can": true, "check": {"quiz": 31}}, "B35": {"can": true}}
       },
       {
         "id": 419, "version": 4, "changed_at": 1796702400000,
@@ -184,7 +186,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 2, "review_pick": null,
-        "buttons": {"B11": {"can": true}, "B29": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B11": {"can": true}, "B29": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 420, "version": 8, "changed_at": 1796673600000,
@@ -199,7 +201,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 1, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "51aa0c3e", "review": "77d2b019"}}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "51aa0c3e", "review": "77d2b019"}}, "B35": {"can": true}}
       },
       {
         "id": 418, "version": 12, "changed_at": 1796780100000,
@@ -208,13 +210,13 @@
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
         "waits_for": null, "ai": {"running": true, "last_output_at": 1796781420000, "run_started_at": 1796779620000, "doing": "正在補作者頁的測試，剩兩個案例", "blocked": null, "chat_mode": "live", "retry": null},
-        "snooze": null, "progress": {"track": "work", "at": 2}, "card": {"type": null, "column": "make", "guessed": true, "name": null, "change": null, "origin": null, "progress": null, "stuck": null, "todo": null, "after": null, "note": null, "incomplete": false}, "pr": null,
+        "snooze": null, "progress": {"track": "work", "at": 2}, "card": {"type": null, "column": "make", "guessed": true, "name": null, "change": null, "origin": null, "progress": null, "stuck": null, "todo": null, "after": null, "note": null, "incomplete": false, "wait": null, "came_from": null}, "pr": null,
         "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [{"id": 448, "title": "作者名字在手機上點不到", "at": 1796695200000, "original": "作者名字在手機上點不到：書目頁手機版作者那行字太小，常按到旁邊的出版社"}],
         "goal": 1, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 460, "version": 9, "changed_at": 1796781240000,
@@ -229,7 +231,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 461, "version": 9, "changed_at": 1796781240000,
@@ -244,7 +246,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 430, "version": 21, "changed_at": 1796779200000,
@@ -259,7 +261,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 3, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B16": {"can": true}, "B55": {"can": true}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B10": {"can": true}, "B36": {"can": true}, "B16": {"can": true}, "B55": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 435, "version": 14, "changed_at": 1796774520000,
@@ -274,7 +276,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B23": {"can": true}, "B36": {"can": true}, "B37": {"can": true}, "B85": {"can": true}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B23": {"can": true}, "B36": {"can": true}, "B37": {"can": true}, "B85": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 422, "version": 3, "changed_at": 1796770800000,
@@ -289,7 +291,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 1, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B23": {"can": true, "settles": true}, "B22": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B23": {"can": true, "settles": true}, "B22": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 423, "version": 4, "changed_at": 1796716800000,
@@ -304,7 +306,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 3, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 434, "version": 21, "changed_at": 1796716800000,
@@ -319,7 +321,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 1, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 421, "version": 2, "changed_at": 1796709600000,
@@ -334,7 +336,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 3, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B83": {"can": true, "ahead": ["confirm_direction", "mockup", "approve_plan"]}, "B33": {"can": true}, "B15": {"can": true}, "B22": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B83": {"can": true, "ahead": ["confirm_direction", "mockup", "approve_plan"]}, "B33": {"can": true}, "B15": {"can": true}, "B22": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 432, "version": 6, "changed_at": 1796752800000,
@@ -349,7 +351,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": true, "approved_waiting_start": true, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B63": {"can": true}, "B22": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B35": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B63": {"can": true}, "B22": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 405, "version": 15, "changed_at": 1796688000000,
@@ -364,7 +366,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 1, "review_pick": null,
-        "buttons": {"B10": {"can": true}}
+        "buttons": {"B90": {"can": true}, "B10": {"can": true}}
       },
       {
         "id": 440, "version": 1, "changed_at": 1796688000000,
@@ -379,7 +381,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B31": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B31": {"can": true}}
       },
       {
         "id": 441, "version": 1, "changed_at": 1796770800000,
@@ -394,7 +396,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B31": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B31": {"can": true}}
       },
       {
         "id": 442, "version": 2, "changed_at": 1796004000000,
@@ -409,7 +411,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B39": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B39": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}}
       },
       {
         "id": 443, "version": 11, "changed_at": 1796436000000,
@@ -424,7 +426,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B38": {"can": true}, "B36": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B38": {"can": true}, "B36": {"can": true}}
       },
       {
         "id": 444, "version": 6, "changed_at": 1796522400000,
@@ -439,7 +441,7 @@
         "dropped_reason": "新首頁不放輪播了", "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}}
+        "buttons": {"B90": {"can": true}, "B10": {"can": true}}
       },
       {
         "id": 448, "version": 2, "changed_at": 1796695200000,
@@ -469,7 +471,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B31": {"can": true}, "B66": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B31": {"can": true}, "B66": {"can": true}}
       },
       {
         "id": 450, "version": 14, "changed_at": 1796464800000,
@@ -484,7 +486,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}}
+        "buttons": {"B90": {"can": true}, "B10": {"can": true}}
       },
       {
         "id": 451, "version": 9, "changed_at": 1795773600000,
@@ -499,7 +501,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}}
+        "buttons": {"B90": {"can": true}, "B10": {"can": true}}
       },
       {
         "id": 470, "version": 3, "changed_at": 1796778000000,
@@ -514,7 +516,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B83": {"can": true, "ahead": ["confirm_start"]}, "B11": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "5e0a77c1"}}, "B58": {"can": true, "check": {"direction": "5e0a77c1"}}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B83": {"can": true, "ahead": ["confirm_start"]}, "B11": {"can": true}, "B23": {"can": true, "settles": true}, "B36": {"can": true}, "B57": {"can": true, "check": {"direction": "5e0a77c1"}}, "B58": {"can": true, "check": {"direction": "5e0a77c1"}}}
       },
       {
         "id": 471, "version": 8, "changed_at": 1796777400000,
@@ -529,7 +531,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B73": {"can": true}, "B22": {"can": true}, "B23": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B73": {"can": true}, "B22": {"can": true}, "B23": {"can": true}}
       },
       {
         "id": 472, "version": 8, "changed_at": 1796776800000,
@@ -544,7 +546,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B22": {"can": true}, "B23": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B22": {"can": true}, "B23": {"can": true}}
       },
       {
         "id": 473, "version": 21, "changed_at": 1796776500000,
@@ -559,7 +561,7 @@
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B73": {"can": true, "check": {"ci_files": "c1f11e50"}}, "B77": {"can": true, "check": {"ci_files": "c1f11e50"}}, "B23": {"can": true}}
+        "buttons": {"B87": {"can": true}, "B89": {"can": true}, "B91": {"can": true}, "B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B73": {"can": true, "check": {"ci_files": "c1f11e50"}}, "B77": {"can": true, "check": {"ci_files": "c1f11e50"}}, "B23": {"can": true}}
       }
     ]
   },

@@ -1,7 +1,7 @@
 // 新面板（work.html）的資料：整包首頁資料進、要畫的結構出。純函式，不碰畫面、不讀真的時鐘；時間與時區由呼叫端給。
 // 每件多一包 `card`（類型、在哪一欄、說明各列）時用它；沒有時只寫現有欄位說得出來的，說不出來的不給、畫面就不畫。
 import { isOpenNotice } from './board.js';
-import { blockedLabel, headline, KIND_LABEL, monthDay, sysLines, TRACKS, waited, waitsText } from './text.js';
+import { blockedLabel, headline, HELD_BY, KIND_LABEL, monthDay, sysLines, TRACKS, waited, waitsText, waitText } from './text.js';
 
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -25,6 +25,14 @@ const NONE = '目前不需要處理';
 const FIX_BLOCKED = ['no_age_gate', 'bad_guard', 'claude_unverified', 'editor_open'];
 const SELF_BLOCKED = ['quota', 'quota_unknown', 'quota_near', 'busy', 'queued'];
 
+const WAIT_SAY = {
+  outside: (w) => ['ext', '等待外部', str(w.what)],
+  notice: (w) => ['bell', '等你通知', str(w.what)],
+  date: (w, tz) => ['cal', '等到某日', Number.isFinite(w.until) ? monthDay(w.until, tz) : null],
+  job: (w) => ['link', '等另一件', w.job ? `#${w.job.id}` : null],
+};
+const HELD_SAY = { pace: '等每天額度', pace_turn: '排隊中', pace_unknown: '讀不到用量', switch: '等你按開始' };
+
 // 這件現在算什麼、卡上寫什麼、要使用者做什麼。由上往下第一個符合的。
 //   kind：need 需要你處理、run 執行中那區、wait 等待中、paused 暫停、done 已結束
 //   say 主要的字、val 接在後面的；todo 說明裡「你要做的」；spin 有沒有轉圈；icon 等待那種的圖示
@@ -34,6 +42,13 @@ export function statusOf(job, { tz, stalled = false } = {}) {
   const wait = (icon, say, val, todo = NONE) => ({ kind: 'wait', icon, say, val, todo });
   if (job.state === 'failed' && you === 'unreadable') return need(KIND_LABEL.unreadable);
   if (['done', 'dropped'].includes(job.place) || job.state === 'finished') return { kind: 'done', say: '已結束', val: null, todo: NONE };
+  // 使用者設的等待：設了的那件去處存成 paused，所以要先看它，不然會寫成暫停。
+  const w = job.card?.wait;
+  if (w && typeof w === 'object') {
+    if (own(HELD_BY, w.held_by)) return wait('clock', '條件到了', HELD_SAY[w.held_by], w.held_by === 'switch' ? '想現在開始就按〔不再等待〕' : NONE);
+    const [icon, say, val] = own(WAIT_SAY, w.kind)?.(w, tz) ?? ['bell', '等待中', null];
+    return wait(icon, say, val, w.kind === 'outside' || w.kind === 'notice' ? '等到了就按〔不再等待〕' : NONE);
+  }
   if (job.place === 'paused') return { kind: 'paused', icon: 'pause', say: '暫停', val: null, todo: '想繼續時移回本週' };
   if (job.place === 'undecided') return wait('bell', '等你通知', '還沒決定要不要做', '決定要不要做');
   if (job.place === 'later') return wait('bell', '等你通知', '以後再做', '想做的時候移回本週');
@@ -155,6 +170,7 @@ export function detailOf(job, { now, tz, stalled = false }) {
   const stuck = () => {
     if (st.kind === 'need' || ended) return null;
     if (st.kind === 'run') return st.off ? reason : '無';
+    if (job.card?.wait) return waitText(job.card.wait, tz);
     return st.kind === 'wait' && job.waits_for ? waitsText(job.waits_for, tz) : reason;
   };
   const rows = ended ? [
@@ -170,7 +186,7 @@ export function detailOf(job, { now, tz, stalled = false }) {
     id: job.id, name: nameOf(job), change: str(c.change) ?? str(job.intended), project: str(job.project), type: str(c.type), column: columnOf(job), track: trackOf(job),
     status: st, age: st.kind === 'need' && Number.isFinite(job.you?.since) ? ageOf(job.you.since, now) : null, incomplete: c.incomplete === true,
     rows: rows.filter((r) => r[2]).map(([key, label, text]) => ({ key, label, text })), note: str(c.note),
-    act: !ended && st.todo !== NONE,
+    from: Number.isFinite(c.came_from?.id) ? { id: c.came_from.id, title: str(c.came_from.title) } : null,
   };
 }
 

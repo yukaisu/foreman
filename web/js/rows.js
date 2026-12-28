@@ -161,7 +161,8 @@ export function whyLine(rs) {
 // 〔取消〕按完就不見了：焦點放回同一個勾選框，用鍵盤的人不用從頁首重找。
 function cancelOff(me) {
   disarm(me);
-  document.querySelector(`#panel input[data-button="${me.code}"]`)?.focus({ preventScroll: true });
+  // 原本首頁在 #panel，新面板在 #drawer；總表列上的同一顆不算。
+  document.querySelector(`:is(#panel, #drawer) input[data-button="${me.code}"]`)?.focus({ preventScroll: true });
 }
 
 // 授權的勾選框：勾不勾照後端給的；按了先彈回原樣再送 {on: 相反}，成功後照回來的那件重畫。
@@ -235,7 +236,7 @@ function pickRow(job, ctx, rs) {
 }
 
 // 下拉：值存在 act.js 的打字格（鍵 key），重畫時照選回；first 是沒選時那一項。
-function draftSelect(key, label, choices, { first = null, disabled = false, onPick = null, def = null } = {}) {
+export function draftSelect(key, label, choices, { first = null, disabled = false, onPick = null, def = null } = {}) {
   const cur = draft(key) || def || '';
   return h('select', {
     class: 'sel', 'aria-label': label, 'data-draft': key, disabled,
@@ -369,7 +370,7 @@ export function sentence(job, slot, ctx) {
   if (slot === 'working' && typeof job.ai?.blocked?.raw === 'string') return job.ai.blocked.raw;
   // 控制程式自己那格一直回錯、正在重試：寫做哪件事卡住、試了幾次、下次幾點（格式說明「### `ai`」的 `retry`）。
   if (slot === 'working' && retryOf(job)) return retrySentence(job.ai.retry, ctx.now, ctx.tz);
-  if (slot === 'waiting') return waitsText(job.waits_for, ctx.tz);
+  if (slot === 'waiting') return waitsText(job.waits_for, ctx.tz, job.card?.wait);
   if (slot === 'not_started') return job.approved_waiting_start === true ? '計畫已經核准，要你按〔開始寫程式〕才動手。' : '';
   if (slot === 'finished') return '';
   // 統籌工作：件數在旁邊的小條，標題已經在第一行，都不重寫。
@@ -485,13 +486,14 @@ export function snoozeArea(job, ctx, rs, { fromChange = false, onSet = null } = 
 // 〔⋯〕攤開：〔對話〕打開面板的對話分頁；還沒指定模型的多〔補模型〕（下拉＋〔送出〕）。
 function moreArea(job, ctx, rs) {
   const chat = h('button', { class: 'btn ghost sm', type: 'button', on: { click: () => ctx.openJob(job, 'chat') } }, '對話');
-  let model = null;
-  if (job.buttons?.B56) {
-    const key = `model:${job.id}`;
-    const send = button(ctx, rs, job, 'B56', '送出', { cls: '', input: () => (draft(key) ? { model: draft(key) } : null), draftKeys: [key] });
-    model = [h('span', { class: 'n' }, '補模型'), draftSelect(key, '補哪個模型', [['sonnet', 'sonnet'], ['opus', 'opus']], { first: '選一個', disabled: send?.disabled }), send];
-  }
-  return h('div', { class: 'exp pick' }, chat, model);
+  return h('div', { class: 'exp pick' }, chat, modelPick(job, ctx, rs));
+}
+// 〔補模型〕：下拉加〔送出〕；沒列 B56 回 null。
+export function modelPick(job, ctx, rs) {
+  if (!job.buttons?.B56) return null;
+  const key = `model:${job.id}`;
+  const send = button(ctx, rs, job, 'B56', '送出', { cls: '', input: () => (draft(key) ? { model: draft(key) } : null), draftKeys: [key] });
+  return [h('span', { class: 'n' }, '補模型'), draftSelect(key, '補哪個模型', [['sonnet', 'sonnet'], ['opus', 'opus']], { first: '選一個', disabled: send?.disabled }), send];
 }
 
 // 指揮線攤開處：子工作小列，最後寫幾件在上面等你、在晚點提醒。
@@ -522,7 +524,7 @@ export function workButtons(job, slot, ctx, rs) {
 
 // 〔做到好〕（B83）：沒開時一顆，按第一下跳出一句寫會發生什麼（浮在按鈕排下面，不推動下一列）；開著時換成「做到好中」與〔停〕。
 // 〔停〕排在那段字後面：送出後原位置變成字，手滑再點一下不會按到它。停下的原因由 throughHeld 寫在按鈕排上面。
-function throughArea(job, ctx, rs) {
+export function throughArea(job, ctx, rs) {
   const since = throughSince(job, ctx.tz);
   if (since) {
     const stop = button(ctx, rs, job, 'B83', '停', { cls: 'line', variant: '停', input: { on: false }, okText: () => '停了：工作照做，之後每一關照舊問你' });
@@ -534,7 +536,7 @@ function throughArea(job, ctx, rs) {
 }
 
 // 做到好停下來的原因：一般列與子工作的小列都用這一句；沒停下回 null。
-function throughHeld(job) {
+export function throughHeld(job) {
   return job.through?.stopped ? h('div', { class: 'due' }, h('span', { class: 'thru' }, `做到好，停下來了：${throughStopText(job.through.stopped)}`)) : null;
 }
 

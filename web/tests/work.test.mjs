@@ -169,7 +169,7 @@ test('右側說明：沒有的整列不出現，補了資料照補的寫', () =>
   for (const card of [undefined, null]) {
     const d = detail({ ...need, card });
     assert.deepEqual(rowsOf(d), { todo: '計畫寫好了，等你核准' });
-    assert.deepEqual([d.type, d.change, d.note, d.incomplete, d.act], [null, null, null, false, true]);
+    assert.deepEqual([d.type, d.change, d.note, d.incomplete, d.from], [null, null, null, false, null]);
   }
   const card = { type: 'fix', name: '短名', change: '變快', origin: '起', progress: '進', stuck: '卡', todo: '做', after: '後', note: '註', incomplete: true };
   const d = detail({ ...need, card });
@@ -181,7 +181,7 @@ test('右側說明：沒有的整列不出現，補了資料照補的寫', () =>
   assert.equal(rowsOf(detail({ state: 'ai_gone' })).stuck, 'AI 沒在跑');
   assert.equal(rowsOf(detail({ place: 'paused', state: null })).stuck, '暫停');
   const over = detail({ state: 'finished', delivered: '做好了' });
-  assert.deepEqual([rowsOf(over), over.act], [{ out: '做好了' }, false]);
+  assert.deepEqual(rowsOf(over), { out: '做好了' });
 });
 
 test('頁尾：系統提醒寫得出原因，按鈕沒開不寫，換新版不會被別的提醒擋住', () => {

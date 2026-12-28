@@ -6,7 +6,7 @@ import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
 import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
-import { closePanel, openPanel, panelKey, redrawPanel, showTab } from './panel.js';
+import * as homePanel from './panel.js';
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
 import {
   answerWaits, button, byHandList, checkbox, directionLabel, DROP_SETTLES, factInputs, handItems, kidsBar, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
@@ -21,7 +21,20 @@ export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome
 
 // openList：打開左欄某一類清單（lists.js 的 openList；由 main.js 交進來，這支不 import lists.js，免得兩支互相 import）。
 // flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。
-let deps = { getView: () => null, tz: 'Asia/Taipei', reload: async () => {}, catchUp: async () => {}, openList: null, flashLine: null };
+// host：這些內容畫在哪個外框裡。預設是原本首頁的右側面板；新面板（work.js）交自己的一份。
+//   key() 現在開著哪個、redraw() 重畫、show(分頁)、close()、snoozed() 選好晚點提醒之後、picks 選項由外框自己畫
+const HOME = {
+  key: homePanel.panelKey, redraw: homePanel.redrawPanel, show: homePanel.showTab, close: homePanel.closePanel,
+  // 面板關掉、總表「晚點提醒 N 件」那行亮一下，看得到那件去了哪。
+  snoozed: () => { homePanel.closePanel(); deps.flashLine?.('snoozed'); },
+  picks: false,
+};
+let deps = { getView: () => null, tz: 'Asia/Taipei', reload: async () => {}, catchUp: async () => {}, openList: null, flashLine: null, host: HOME };
+const { openPanel } = homePanel;
+const panelKey = () => deps.host.key();
+const redrawPanel = () => deps.host.redraw();
+const showTab = (tab) => deps.host.show(tab);
+const closePanel = () => deps.host.close();
 export function setupViews(d) {
   deps = { ...deps, ...d };
 }
@@ -150,6 +163,23 @@ export function openJobPanel(job, tab = null, from = null) {
   openPanel({ ...jobSpec(job.id, back), key, tab: tab ?? 'sum', back: pickerBack(), origin: from?.key ?? null, refresh: () => jobSpec(job.id, back) });
   // 打開就記成看過這件（B78）：列上「新的」亮底消失。只在配對過、按鈕開著時送，見 act.js 的 markSeen。
   markSeen(job);
+}
+
+// 新面板用：同一件的分頁、內容、按鈕區，外框與標題自己畫。parts() 是還沒排版的按鈕區；停在〔對話〕時不要叫它，
+// 叫了就會記成「這一版畫給他看過了」。沒有這件回 null。
+export function jobView(id) {
+  const view = deps.getView();
+  const spec = jobSpec(id);
+  if (!spec) return null;
+  const job = view.snapshot.jobs.find((j) => j?.id === id);
+  const ctx = ctxOf(view);
+  return { tabs: spec.tabs, body: spec.body, foot: spec.foot, ctx, parts: () => footParts(job, ctx, cache.get(`job:${id}`)) };
+}
+// 打開一件時叫：抓面板內容（每次打開都重抓），上次的提醒不留。
+export function loadJob(job) {
+  dropHint(job);
+  copied = null;
+  return loadEntry(`job:${job.id}`, { job: job.id });
 }
 
 // 標題第一段：那件現在在哪（總表的組名，或左欄的去處名）。點了回到那裡：在總表上的關掉面板，在左欄清單的打開那份清單。
@@ -373,7 +403,7 @@ function summaryBody(job, data, ctx) {
       const q = askedQuestion(job);
       // 全部都在等 10 秒時，「在問什麼」寫最後選的那題（跟列上標題同一句），不退回 asks。
       rows.push(kv('在問什麼', str(shownQuestion(job)?.text) ?? asks), kv('背景', q?.context));
-      for (const o of objects(q?.options)) rows.push(kv(o.recommended ? `${o.text}（建議）` : o.text, o.outcome ?? '選了會怎樣，AI 沒寫'));
+      for (const o of deps.host.picks ? [] : objects(q?.options)) rows.push(kv(o.recommended ? `${o.text}（建議）` : o.text, o.outcome ?? '選了會怎樣，AI 沒寫'));
       if (q?.due && Number.isFinite(q.due.at)) {
         const def = objects(q.options).find((o) => o.key === q.due.default)?.text;
         rows.push(kv('等到', q.due.undoable === true && def ? `${clock(q.due.at, ctx.tz)} 前不回，就照「${def}」做。` : `${clock(q.due.at, ctx.tz)} 前沒回會再提醒，一直等你。`));
@@ -767,7 +797,7 @@ function generalRows(job, S, data, ctx) {
     kv('現在在做', retry ? retryDoing(job, retry) : job.state === 'working' || job.state === 'ai_gone' ? str(job.ai?.doing) ?? (kidsBar(job) ? null : childLine(job.children)) : null),
     ...leadRows(job, data, ctx),
     kv('卡在哪', retry ? retryBox(retry, ctx) : null),
-    kv('在等什麼', slot === 'waiting' && job.place === 'this_week' ? waitsText(job.waits_for, ctx.tz) : null),
+    kv('在等什麼', slot === 'waiting' && (job.place === 'this_week' || job.card?.wait) ? waitsText(job.waits_for, ctx.tz, job.card?.wait) : null),
     kv('做出了', job.delivered),
     ...(job.buttons?.B25 ? sourceBlocks(job, data, ctx, 'ahead') : []),
     kv('PR', prLine(job)),
@@ -1029,9 +1059,11 @@ function copyRaw(jobId, raw, rs) {
   return h('button', { class: 'btn sm ghost', type: 'button', 'data-button': 'B75', on: { click: copy } }, '複製原文');
 }
 
-// 底部按鈕區：照類別放會改東西的按鈕；結果字、停用原因、原因框都在這裡，按鈕按完不見了也看得到「完成」。
+// 底部按鈕區分兩步：footParts 算有哪些按鈕、說明、什麼時候按不動；actionFoot 排成原本首頁的樣子（新面板的排法在 work-act.js）。
+//   line 按鈕排、more 按鈕上面的（打字格、勾選框）、notes 說明句、rs 結果字與停用原因、tip 沒送出的提醒、kind 停在哪一種
+// 照類別放會改東西的按鈕；結果字、停用原因、原因框都在這裡，按鈕按完不見了也看得到「完成」。
 // entry 是這件面板內容的快取（見 loadEntry）：還沒抓好時 NEEDS_PANEL 那幾顆按不動。
-function actionFoot(job, ctx, entry = null) {
+export function footParts(job, ctx, entry = null) {
   const rs = { ...rowState(job.id), job };
   const tip = hintFor(job);
   const slot = slotOf(job);
@@ -1249,16 +1281,17 @@ function actionFoot(job, ctx, entry = null) {
     const back = snoozed ? b('B11', '拿回來', { cls: 'end', action: 'snooze_clear', key: 'clear', okText: () => '完成：拿回來了' }) : null;
     const s = b('B11', snoozed ? '改時間' : '晚點提醒', { cls: snoozed ? 'line' : 'line end', attrs: { 'aria-expanded': String(ctx.isOpen(sk)) }, local: () => ctx.toggle(sk) });
     line.push(back, s);
-    // 選好時間：面板關掉、總表「晚點提醒 N 件」那行亮一下，看得到那件去了哪。
     const onSet = () => {
       opened.delete(sk);
-      closePanel();
-      deps.flashLine?.('snoozed');
+      deps.host.snoozed();
     };
     if (s && !s.disabled && ctx.isOpen(sk)) more.push(snoozeArea(job, { ...ctx, toggle: (k) => ctx.toggle(k) }, rs, { fromChange: snoozed, onSet }));
   }
-  const btns = line.filter(Boolean);
-  const extra = more.filter(Boolean);
+  return { line: line.filter(Boolean), more: more.filter(Boolean), notes, rs, tip, kind };
+}
+
+function actionFoot(job, ctx, entry = null) {
+  const { line: btns, more: extra, notes, rs, tip } = footParts(job, ctx, entry);
   if (!btns.length && !extra.length && !rs.res.textContent && !rs.whys.size) return null;
   const why = whyLine(rs);
   return [
