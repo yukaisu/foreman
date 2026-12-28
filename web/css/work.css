@@ -24,7 +24,8 @@ b{font-weight:600}
 i{font-style:normal}
 h1,h2,h3,p{margin:0}
 .ic{width:14px;height:14px;flex:none}
-.sep{margin:0 .42em}
+/* 中文字型的間隔點佔一整個字寬，改用西文字型的 */
+.sep{margin:0 .42em;font-family:Inter,Arial,"Liberation Sans",sans-serif}
 .dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
 .ic.spin{width:13px;height:13px;animation:spin 1.1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -60,7 +61,7 @@ kbd{font-family:inherit;font-size:12px;font-weight:600;line-height:1;padding:4px
 .mock{display:flex;gap:2px;padding:2px;border-radius:9px;box-shadow:inset 0 1px 3px rgba(0,0,0,.5)}
 .mock button{display:flex;align-items:center;gap:7px;height:28px;padding:0 12px 0 10px;border-radius:6px;font-size:13px;font-weight:550;color:var(--ink-2);white-space:nowrap}
 .mock button:hover{color:var(--ink);background:#1D2832}
-.mock [aria-pressed="true"]{color:var(--gold-hi);font-weight:650;background:linear-gradient(180deg,rgba(226,183,100,.25),rgba(226,183,100,.15));box-shadow:inset 0 0 0 1px var(--gold-line),0 2px 5px rgba(0,0,0,.35)}
+.mock button[aria-pressed="true"]{color:var(--gold-hi);font-weight:650;background:linear-gradient(180deg,rgba(226,183,100,.25),rgba(226,183,100,.15));box-shadow:inset 0 0 0 1px var(--gold-line),0 2px 5px rgba(0,0,0,.35)}
 
 /* 子專案：名字就是統籌工作的標題，可能很長、很多，所以可以換行 */
 .subbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:50px;padding:11px 24px;border-bottom:1px solid rgba(200,220,240,.09);background:rgba(255,255,255,.012)}

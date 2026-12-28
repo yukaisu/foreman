@@ -1,0 +1,313 @@
+// 新面板（web/work.html）的真瀏覽器檢查。由 web-check.mjs 的 runFixtures 叫，開頁與量字級、對比的工具由它交進來。
+//   每份假資料 × 寬 845（VSCode 側邊瀏覽器）、1200、1920 × 三種排法：每件剛好一張卡、件數、橫向捲動、切到的字、字級、對比、主控台錯誤；截圖 work-*.png
+//   塞長字：60 字標題、很長的英文字、12 個子專案、最長的頁尾，同樣的寬度與排法都量
+//   操作：點開、上下一件、展開、Esc、篩選、搜尋、已結束、連回原本的首頁、重抓後都還在、按住時不重畫、連不上
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { WEB_ROOT } from './web-dev.mjs';
+
+const WIDTHS = [845, 1200, 1920];
+const LAYOUTS = ['1', '2', '3'];
+// 測試介面最小的字是 12px。
+const MIN_PX = 12;
+// 一千多件的那份重畫一次最多多久（毫秒）：超過這個數，打字搜尋就跟不上。
+const DRAW_MS = 200;
+
+const ready = (page) => page.waitForSelector('body[data-ready="yes"]', { timeout: 20_000 });
+const loadFx = async (name) => JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${name}.json`), 'utf8'));
+
+// 期望值從假資料原文算，不經過 work-data.js。
+function expected(s) {
+  const unreadable = (j) => j.state === 'failed' && j.you?.kind === 'unreadable';
+  const need = (j) => unreadable(j) || (['needs_you', 'failed'].includes(j.state) && !!j.you);
+  const over = (j) => !unreadable(j) && (['done', 'dropped'].includes(j.place) || j.state === 'finished');
+  const open = s.jobs.filter((j) => !over(j) && (j.kind !== 'umbrella' || need(j)));
+  return { open, need: open.filter(need), ended: s.jobs.filter(over) };
+}
+
+// 切到的字、疊到〔已結束〕的頁尾、被頁尾蓋住的最後一張卡、壓到頁尾的已結束清單。
+function layoutFaults() {
+  const bad = [];
+  const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+  for (const el of document.querySelectorAll('.ttl, .lc-n, .lc-m, .g-n, .need, .why, .age, .tag, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en')) {
+    if (!el.getClientRects().length) continue;
+    const r = el.getBoundingClientRect();
+    const holder = el.closest('.card, .mini, .lrow, .lchip, .tray, .band, .grp, .drawer, .foot, #ended, .scope') ?? document.body;
+    const h = holder.getBoundingClientRect();
+    if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline') bad.push(`字超出自己的框：${el.className}「${el.textContent.slice(0, 16)}」`);
+    if (r.right > h.right + 1 || r.left < h.left - 1) bad.push(`字超出外面的框：${el.className}「${el.textContent.slice(0, 16)}」`);
+  }
+  const text = document.createRange();
+  text.selectNodeContents(document.getElementById('counts'));
+  const corner = box('#corner');
+  for (const r of text.getClientRects()) if (r.right > corner.left && r.bottom > corner.top) bad.push('頁尾的字疊到〔已結束〕');
+  if (box('#counts').bottom > box('#foot').bottom + 1) bad.push('頁尾的字超出頁尾');
+  if (!document.getElementById('ended').hidden && box('#ended').bottom > box('#foot').top + 1) bad.push('已結束清單壓到頁尾');
+  const y = scrollY;
+  scrollTo(0, document.documentElement.scrollHeight);
+  if (Math.max(0, ...[...document.querySelectorAll('.tray, .band, .grp')].map((e) => e.getBoundingClientRect().bottom)) > box('#foot').top + 1) bad.push('最下面的卡被頁尾蓋住');
+  scrollTo(0, y);
+  return [...new Set(bad)].slice(0, 6);
+}
+
+export function workCheck({ openPage, measure, snap, base, out }) {
+  const openWork = (b, width, f, opts = {}) => openPage(b, width, `${base}work.html?f=${f}`, opts);
+  // 攔下整包換成 tweak 過的；之後改 box.edit 再叫 catchUp 就是「資料更新了」。
+  const serve = (box) => async (page) => {
+    await page.addInitScript(() => {
+      const Real = window.EventSource;
+      window.EventSource = class extends Real { constructor(...a) { super(...a); window.__line = this; } };
+    });
+    await page.route('**/api/home?*', async (route) => {
+      if (box.down) return route.abort();
+      const res = await route.fetch();
+      const s = await res.json();
+      box.edit?.(s);
+      box.sent = (box.sent ?? 0) + 1;
+      await route.fulfill({ response: res, json: s });
+    });
+  };
+  const changed = async (page, box) => {
+    const n = box.sent;
+    await page.evaluate(() => window.__line.dispatchEvent(new Event('changed')));
+    for (let i = 0; i < 100 && box.sent === n && !box.down; i++) await page.waitForTimeout(50);
+    await page.waitForTimeout(150);
+  };
+  const finish = async ({ page, consoleErrors }, r) => {
+    r.consoleErrors.push(...consoleErrors);
+    await page.close();
+  };
+
+  // 一頁三種排法各量一次；each(排法) 是那種排法另外要對的。
+  async function measureAll(page, where, r, { shot = null, each = async () => {} } = {}) {
+    for (const l of LAYOUTS) {
+      await page.click(`[data-go="${l}"]`);
+      while (await page.locator('.fold-h[aria-expanded="false"]').count()) await page.locator('.fold-h[aria-expanded="false"]').first().click();
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(200); // 顏色與位置的過場做完再量
+      const at = `${where} 排法 ${l}`;
+      const { hscroll, csp, findings } = await measure(page, MIN_PX);
+      if (hscroll) r.bad.push(`${at}：橫向捲動`);
+      for (const c of csp) r.bad.push(`${at}：安全設定攔截 ${c}`);
+      for (const f of findings.slice(0, 5)) r.bad.push(`${at}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
+      for (const f of await page.evaluate(layoutFaults)) r.bad.push(`${at}：${f}`);
+      await each(l, at);
+      r.n++;
+      if (shot) await snap(page, { path: join(out, `work-${shot}-${l}.png`) });
+    }
+    await page.click('[data-go="1"]');
+  }
+
+  async function fixture(b, name, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const { snapshot } = await loadFx(name);
+    const want = expected(snapshot);
+    const p = await openWork(b, width, name);
+    const { page } = p;
+    await ready(page);
+    const where = `${name} 寬 ${width}`;
+    const ids = want.open.map((j) => j.id).sort((x, y) => x - y).join();
+    await measureAll(page, where, r, {
+      shot: name === 'many' ? null : `${name}-${width}`,
+      each: async (l, at) => {
+        const got = await page.$$eval('#main [data-id]', (els) => els.map((e) => [Number(e.dataset.id), e.querySelector('.id')?.textContent]));
+        if (got.map((g) => g[0]).sort((x, y) => x - y).join() !== ids) r.bad.push(`${at}：該有 ${want.open.length} 張卡、每件剛好一張，現在 ${got.length} 張`);
+        if (got.some(([id, text]) => text !== `#${id}`)) r.bad.push(`${at}：有卡沒寫編號`);
+      },
+    });
+    const counts = await page.evaluate(() => [document.querySelector('.needbtn .n').textContent, document.querySelector('.seg .n').textContent, document.querySelector('#corner .n').textContent].map(Number));
+    if (counts.join() !== [want.need.length, want.open.length, want.ended.length].join()) r.bad.push(`${where}：需要處理、未結束、已結束該是 ${[want.need.length, want.open.length, want.ended.length]}，現在 ${counts}`);
+    if (name === 'many' && width === 1200) {
+      const ms = await page.evaluate(() => { const t = performance.now(); document.querySelector('[data-go="1"]').click(); void document.body.offsetHeight; return performance.now() - t; });
+      if (ms > DRAW_MS) r.bad.push(`${where}：重畫一次 ${Math.round(ms)} 毫秒，超過 ${DRAW_MS}`);
+    }
+    await finish(p, r);
+    return r;
+  }
+
+  // 真的資料標題比測試介面長很多：塞最壞的情況量版面。
+  async function long(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const zh = '這是一個非常長的標題用來確認卡片與名稱都不會被切掉'.repeat(3).slice(0, 60);
+    const box = {
+      edit(s) {
+        const [first] = s.jobs;
+        s.jobs.forEach((j, i) => { j.title = i % 2 ? zh : `feat(${'verylongunbrokenword'.repeat(4)}): ${j.title}`; });
+        for (let i = 0; i < 12; i++) s.jobs.push({ ...first, id: 9001 + i, kind: 'umbrella', state: 'working', you: null, title: i ? zh : 'x'.repeat(90) });
+        s.jobs.forEach((j, i) => { if (j.id < 9000 && i % 3 === 0) j.parent = { id: 9001 + (i % 12), title: '' }; });
+        s.health = [1, 2, 3].map((n) => ({ raw: `${n}${'備份沒做成要你看'.repeat(8)}`, since: s.at }));
+        if (box.fresh) s.web_version = 'next';
+      },
+    };
+    const p = await openWork(b, width, 'normal', { before: serve(box) });
+    const { page } = p;
+    await ready(page);
+    box.fresh = true; // 第二包換了版本碼：頁尾三段一起出現，是最長的樣子
+    await changed(page, box);
+    if (!(await page.locator('#other').count()) || !(await page.locator('#sys').count()) || !(await page.locator('#fresh').count())) r.bad.push(`長字 寬 ${width}：頁尾該同時有另有幾件、系統狀況、換新版`);
+    await measureAll(page, `長字 寬 ${width}`, r, { shot: `long-${width}` });
+    await page.click('#corner');
+    for (const f of await page.evaluate(layoutFaults)) r.bad.push(`長字 寬 ${width} 開著已結束：${f}`);
+    await page.keyboard.press('Escape');
+    await page.locator('#main [data-id]').first().click();
+    await page.waitForTimeout(400);
+    for (const f of await page.evaluate(layoutFaults)) r.bad.push(`長字 寬 ${width} 開著說明：${f}`);
+    await finish(p, r);
+    return r;
+  }
+
+  async function walk(b) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`操作：${what}`); };
+    const card = { type: 'document', column: 'goal', name: '補好的短名', change: '改完會更快', origin: '起因那句', progress: '進度那句', stuck: '卡住那句', todo: '要做那句\n'.repeat(60), after: '之後那句', note: '備註那句', incomplete: true };
+    const { snapshot } = await loadFx('normal');
+    const want = expected(snapshot);
+    const merge = want.need.find((j) => j.you.kind === 'merge');
+    const lead = snapshot.jobs.find((j) => j.kind === 'umbrella' && snapshot.jobs.some((k) => k.parent?.id === j.id));
+    const box = { edit: (s) => { for (const j of s.jobs) j.card = null; } };
+    const p = await openWork(b, 1200, 'normal', { before: serve(box) });
+    const { page } = p;
+    await ready(page);
+    const cardOf = (id) => page.locator(`#main [data-id="${id}"]`);
+    const count = (sel) => page.locator(sel).count();
+    const text = async (sel) => ((await count(sel)) ? page.locator(sel).first().innerText() : null);
+    const unfold = async () => { while (await count('.fold-h[aria-expanded="false"]')) await page.locator('.fold-h[aria-expanded="false"]').first().click(); };
+
+    ok((await count('.fold-h')) > 0 && (await count('.fold-h[aria-expanded="true"]')) === 0, '等待中、暫停平常該收著');
+    await unfold();
+
+    // 點開、連結、上下一件、展開、Esc。沒有補資料的列不出現。
+    await cardOf(merge.id).click();
+    ok((await text('.dh .id')) === `#${merge.id}`, '點開的說明該是那一件、寫編號');
+    ok((await page.$$eval('.drawer [data-row]', (e) => e.map((x) => x.dataset.row).join())) === 'todo', '沒有資料的列不該出現');
+    ok((await page.getAttribute('.go', 'href')) === `./?job=${merge.id}&f=normal` && (await text('.go')).includes('到原本的首頁處理'), '〔到原本的首頁處理〕該連到那一件');
+    const order = await page.$$eval('#main [data-id]', (e) => e.map((x) => x.dataset.id));
+    await page.click('[data-k="bar:next"]');
+    ok((await page.getAttribute('.drawer', 'data-job')) === order[order.indexOf(String(merge.id)) + 1], '〔下一件〕該照畫面順序');
+    await page.click('[data-k="bar:prev"]');
+    ok((await page.getAttribute('.drawer', 'data-job')) === String(merge.id), '〔上一件〕該回到剛才那件');
+
+    // 補了資料：照補的顯示，所在的欄以補的為準。重抓之後：說明（展開、捲到哪）、收合、搜尋的字都還在。
+    box.edit = (s) => { for (const j of s.jobs) j.card = j.id === merge.id ? card : null; };
+    await page.click('[data-k="bar:big"]');
+    await changed(page, box);
+    ok((await page.$$eval('.drawer [data-row]', (e) => e.map((x) => x.dataset.row).join())) === 'origin,progress,stuck,todo,after,note', '補了資料該每列都出現');
+    ok((await text('.dh h3')) === card.name && (await text('.drawer .m')).includes('資料不完整') && (await text('.drawer .tag')) === '文件', '名稱、類型、資料不完整該照補的寫');
+    ok(await page.locator(`[data-col="goal"] [data-id="${merge.id}"]`).count(), '所在的欄該以補的為準');
+    ok((await count('.drawer.wide')) === 1, '重抓後說明該還是放大的');
+    await page.evaluate(() => { document.querySelector('.cards').scrollTop = 200; });
+    box.edit = (s) => { for (const j of s.jobs) { j.card = j.id === merge.id ? card : null; if (j.id === merge.id) j.title = '換過'; if (j.id !== merge.id) j.title += '改'; } };
+    await changed(page, box);
+    ok((await page.evaluate(() => document.querySelector('.cards').scrollTop)) === 200, '重抓後說明該停在原本捲到的地方');
+    ok((await count('.fold-h[aria-expanded="false"]')) === 0, '重抓後展開的等待中該還開著');
+    await snap(page, { path: join(out, 'work-detail-wide.png') });
+    await page.click('[data-k="bar:big"]');
+    await page.waitForTimeout(300);
+    await snap(page, { path: join(out, 'work-detail.png') });
+    await page.keyboard.press('Escape');
+    ok((await count('.drawer')) === 0 && (await page.evaluate(() => document.activeElement.dataset.id)) === String(merge.id), 'Esc 該關掉說明、焦點回到那張卡');
+
+    // 篩選。
+    const shown = async () => { await unfold(); return count('#main [data-id]'); };
+    await page.click('#only-need');
+    ok((await shown()) === want.need.length, '只看需要你處理的件數');
+    await page.click('#only-need');
+    ok((await shown()) === want.open.length, '再按一次該回到全部');
+    await page.click('[data-k="project:findmybook"]');
+    ok((await shown()) === want.open.filter((j) => j.project === 'findmybook').length, '點專案後的件數');
+    await page.click('[data-k="project:null"]');
+    await page.click(`.lchip[data-lane="${lead.id}"]`);
+    ok((await shown()) === want.open.filter((j) => j.id === lead.id || j.parent?.id === lead.id).length, '點子專案後的件數');
+    await page.click('#only-need');
+    ok((await shown()) === want.need.length && (await count('.lchip.on')) === 0, '按需要你處理時該蓋過子專案的選擇');
+    await page.click('[data-k="project:null"]');
+
+    // 搜尋：符合的留亮，其餘變淡；收著的自動打開；重抓後字還在。
+    const later = want.open.find((j) => j.place === 'later' || j.place === 'undecided');
+    while (await count('.fold-h[aria-expanded="true"]')) await page.locator('.fold-h[aria-expanded="true"]').first().click();
+    await page.keyboard.press('/');
+    await page.keyboard.type(`#${later.id}`);
+    ok((await count('.keep')) === 1 && (await cardOf(later.id).isVisible()), '搜尋編號該只亮那一件，收著的也打開');
+    await page.waitForTimeout(300);
+    ok(Number(await cardOf(merge.id).evaluate((e) => getComputedStyle(e).opacity)) < 0.5, '不符合的該變淡');
+    box.edit = null;
+    await changed(page, box);
+    ok((await page.inputValue('#search')) === `#${later.id}` && (await page.evaluate(() => document.activeElement.id)) === 'search', '重抓後搜尋的字與游標該還在');
+    await page.keyboard.press('Escape');
+    ok((await page.inputValue('#search')) === '' && (await count('.keep')) === 0, 'Esc 該清掉搜尋');
+
+    // 按住卡片時剛好更新：放開後說明照樣打開。
+    const at = await cardOf(merge.id).boundingBox();
+    await page.mouse.move(at.x + 40, at.y + 12);
+    await page.mouse.down();
+    box.edit = (s) => { for (const j of s.jobs) j.title += '＋更新'; };
+    await changed(page, box);
+    ok(!(await cardOf(merge.id).innerText()).includes('＋更新'), '按住時不該重畫');
+    await page.mouse.up();
+    ok((await page.locator(`.drawer[data-job="${merge.id}"]`).count()) === 1, '按住時剛好更新，放開後說明該照樣打開');
+    await page.waitForTimeout(100);
+    ok((await cardOf(merge.id).innerText()).includes('＋更新'), '放開後該補畫新的內容');
+    // 打開的那件做完了：說明留著、寫已結束；整包沒有那件了就關掉。
+    box.edit = (s) => { for (const j of s.jobs) if (j.id === merge.id) Object.assign(j, { state: 'finished', you: null }); };
+    await changed(page, box);
+    ok((await text('.now-h'))?.includes('已結束'), '打開的那件結束了，說明該留著、寫已結束');
+    box.edit = (s) => { s.jobs = s.jobs.filter((j) => j.id !== merge.id); };
+    await changed(page, box);
+    ok((await count('.drawer')) === 0, '整包沒有那件了，說明該關掉');
+
+    // 已結束：新的在上、展開看得到結論、重抓後還開著。
+    box.edit = null;
+    await changed(page, box);
+    await page.click('#corner');
+    const when = (j) => (j.place === 'this_week' ? j.changed_at : j.place_since);
+    const ended = [...want.ended].sort((x, y) => when(y) - when(x) || y.id - x.id);
+    ok((await page.$$eval('[data-ended]', (e) => e.map((x) => x.dataset.ended).join())) === ended.map((j) => j.id).join(), '已結束該照結束時間、新的在上');
+    const told = ended.find((j) => j.delivered);
+    await page.click(`[data-ended="${told.id}"] summary`);
+    ok((await text(`[data-ended="${told.id}"] p`)) === told.delivered, '展開已結束該看得到結論');
+    box.edit = (s) => { for (const j of s.jobs) j.title += '改'; };
+    await changed(page, box);
+    ok((await count(`[data-ended="${told.id}"][open]`)) === 1, '重抓後已結束清單與展開的那件該還開著');
+    await page.keyboard.press('Escape');
+    ok(!(await page.locator('#ended').isVisible()), 'Esc 該關掉已結束');
+
+    // 連不上：手上的還在，頁尾寫明。
+    p.consoleErrors.length = 0;
+    box.down = true;
+    await changed(page, box);
+    await page.waitForTimeout(300);
+    ok((await text('#sys'))?.includes('連不上') && (await shown()) === want.open.length, '連不上時卡片該還在、頁尾寫連不上');
+    p.consoleErrors.length = 0; // 故意斷線，瀏覽器自己會印一行
+    await finish(p, r);
+
+    // 第一次就拿不到資料：寫原因，連上後自己畫出來。
+    const cold = { down: true };
+    const q = await openWork(b, 845, 'normal', { expectNet: true, before: serve(cold) });
+    await ready(q.page);
+    ok((await q.page.locator('#main').innerText()).includes('拿不到資料') && (await q.page.locator('.tray').count()) === 0, '第一次就拿不到資料該寫原因、不畫空的四欄');
+    await snap(q.page, { path: join(out, 'work-no-data.png') });
+    cold.down = false;
+    await changed(q.page, cold);
+    ok((await q.page.locator('.tray').count()) === 4, '連上後該自己畫出來');
+    await finish(q, r);
+
+    // 原本的首頁：有入口；帶編號打開就是那件；亂帶的不出錯。
+    const h = await openPage(b, 1200, `${base}?f=normal&job=${merge.id}`);
+    await ready(h.page);
+    ok((await h.page.locator('#to-work').getAttribute('href')) === 'work.html', '原本的首頁該有〔新面板〕');
+    ok((await h.page.waitForSelector('#panel:not([hidden])', { timeout: 5000 }).then(() => true, () => false)) && (await h.page.locator('#panel').innerText()).includes(merge.title), '帶編號打開原本的首頁該直接打開那件');
+    await finish(h, r);
+    for (const job of ['999999', 'abc', '']) {
+      const x = await openPage(b, 1200, `${base}?f=normal&job=${job}`);
+      await ready(x.page);
+      ok(await x.page.locator('#panel').isHidden(), `編號是「${job}」時不該打開面板`);
+      await finish(x, r);
+    }
+    return r;
+  }
+
+  return [
+    { name: '新面板的操作', go: walk },
+    ...WIDTHS.flatMap((w) => [...['normal', 'trouble', 'many', 'offline'].map((f) => ({ name: `新面板 ${f} 寬 ${w}`, go: (b) => fixture(b, f, w) })), { name: `新面板長字 寬 ${w}`, go: (b) => long(b, w) }]),
+  ];
+}
