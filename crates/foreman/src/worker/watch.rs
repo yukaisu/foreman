@@ -1443,6 +1443,7 @@ impl<V: Services> Watcher<V> {
         else {
             return Err("這一格不是 AI 格子".to_string().into());
         };
+        let limit = timeout_min.unwrap_or(engine::DEFAULT_AI_MIN);
         // 歷史讀不回來就停下，不默默接回前一個 AI：再來一次還是一樣。資料檔其他的錯下一輪再試。
         let (talk, took_over) = self.talk_now(r, s).map_err(|e| match e {
             StoreError::BadState { .. } => NoOrder::Stop(e.to_string()),
@@ -1714,9 +1715,8 @@ impl<V: Services> Watcher<V> {
                 None => None,
             },
             // 從派工這一刻算：等額度、排隊的時間不算在時限裡（`engine/mod.rs`）。
-            deadline: Some(
-                t.now + Millis::from(timeout_min.unwrap_or(engine::DEFAULT_AI_MIN)) * 60_000,
-            ),
+            deadline: Some(t.now + Millis::from(limit) * 60_000),
+            limit_min: Some(limit),
             card_wait_ms: None,
         })
     }
@@ -1794,6 +1794,7 @@ impl<V: Services> Watcher<V> {
             lead: Some(lead),
             card: None,
             deadline: None,
+            limit_min: Some(w.timeout_min.unwrap_or(engine::DEFAULT_AI_MIN)),
             card_wait_ms: None,
         })
     }

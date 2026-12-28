@@ -1465,3 +1465,54 @@ fn the_card_part_lists_the_same_fields_and_limits_as_the_check() {
         }
     }
 }
+
+/// 題目裡講時限的那一句。
+fn limit_line(limit: u32) -> String {
+    format!("\n這一步最多做 {limit} 分鐘，時間到了會停下等使用者。先做最重要的。\n")
+}
+
+/// 數字跟著步驟表那一格的 `timeout_min` 變；沒寫的是巡查判「做太久」用的預設。舊派工單沒有這一欄，題目不提。
+#[test]
+fn the_time_limit_follows_the_step() {
+    let mut r = rig("limit");
+    let default = foreman::engine::DEFAULT_AI_MIN;
+    assert_eq!(default, 120);
+    for (set, limit) in [(Some(37), 37), (Some(52), 52), (None, default)] {
+        let line = set.map_or(String::new(), |m| format!("timeout_min = {m}\n"));
+        let gives = "gives = [\"direction\"]\n";
+        let table = TABLE.replacen(gives, &format!("{gives}{line}"), 1);
+        let job = r.open(&table, "high", Brief::default());
+        let text = r.prompt(job);
+        has(&text, &[&limit_line(limit)]);
+        assert_eq!(text.matches("這一步最多做").count(), 1, "{text}");
+    }
+    let old = worker_common::order("照下面做。", Vec::new());
+    assert!(!prompt_text(&old).contains("這一步最多做"));
+}
+
+/// 叫統籌工作的 AI 起來看那一步也寫，數字是它自己的時限，沒寫的一樣用預設。
+#[test]
+fn the_time_limit_is_told_to_the_lead_too() {
+    let table = "format = 15\nname = \"lead\"\ntitle = \"t\"\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\nprompt = \"wake.md\"\n";
+    let default = foreman::engine::DEFAULT_AI_MIN;
+    for (name, set, limit) in [
+        ("set", "timeout_min = 41\n", 41),
+        ("other", "timeout_min = 8\n", 8),
+        ("default", "", default),
+    ] {
+        let mut f = flow_common::flow(&format!("limit-lead-{name}"), |_| {
+            flow_common::Answer::passed(
+                serde_json::json!({"texts": [{"kind": "handoff", "body": "看過了"}]}),
+            )
+        });
+        let read = |_: &str| Ok("看一下底下的工作".to_string());
+        let job = f.open(&format!("{table}{set}"), &read, &[], Brief::default());
+        let (text, now) = ("先做匯出".to_string(), NOW);
+        f.h.mark(foreman::store::MarkAct::Say { job, text, now })
+            .unwrap();
+        for _ in 0..3 {
+            f.tick_after(1_000);
+        }
+        has(&f.asked("run", 2), &[&limit_line(limit)]);
+    }
+}
