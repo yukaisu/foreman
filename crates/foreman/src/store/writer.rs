@@ -33,15 +33,17 @@ use super::schema;
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
     BlockWrite, Brief, By, Changed, DigestOpened, DropTrial, Dropped, EditAct, EffectId, GrantAct,
-    HeldDone, HeldWrite, JobId, KeepAct, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, LookAct,
-    MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened, Opening,
-    PickAct, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite,
-    RearrangeAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct,
-    TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening,
-    UpgradeWrite, Words, apply, probe,
+    HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened, LaneWrap, LaneWrapped, Ledger,
+    LedgerAct, LeftoverDone, LeftoverWrite, LookAct, MarkAct, Marked, Millis, MoveAct, NewJob,
+    NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PaceWrite, PickAct, Project, Publish,
+    PublishOutcome, Published, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct, Reopening,
+    SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState,
+    TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite,
+    WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
+use foreman_core::card::WORK_TYPES;
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
@@ -118,6 +120,9 @@ enum Request {
         Box<OpenDigest>,
         SyncSender<Result<Option<DigestOpened>, StoreError>>,
     ),
+    /// 新面板開一件工作、把一件升級成子專案（規則在 `lane.rs`）。
+    LaneNew(Box<LaneNew>, SyncSender<Result<LaneOpened, StoreError>>),
+    LaneWrap(Box<LaneWrap>, SyncSender<Result<LaneWrapped, StoreError>>),
     /// 把處理過的一件拿回來（規則在 `leftovers.rs`）。
     TakeBack(Box<TakeBackAct>, SyncSender<Result<TookBack, StoreError>>),
     Block(BlockWrite, SyncSender<Result<BlockDone, StoreError>>),
@@ -131,6 +136,12 @@ enum Request {
     SwitchBack(Box<SwitchBack>, SyncSender<Result<Applied, StoreError>>),
     /// 收到統籌工作底下（規則在 `attach.rs`）、從底下拿出來、改要等誰（`rearrange.rs`）。
     Rearrange(Box<RearrangeAct>, SyncSender<Result<Applied, StoreError>>),
+    /// 放著等、不再等、條件到了（規則在 `waits.rs`）。
+    Wait(Box<WaitWrite>, SyncSender<Result<WaitDone, StoreError>>),
+    /// 自己開始的兩個開關、7 天用量的讀數（規則在 `pace.rs`）；回有沒有變。
+    Pace(Box<PaceWrite>, SyncSender<Result<bool, StoreError>>),
+    /// 已結束的重新開啟（規則在 `reopen.rs`）。
+    Reopen(ReopenAct, SyncSender<Result<Reopening, StoreError>>),
     /// 改版工作拿不準的那件選做法（規則在 `apply.rs` 的 `pick_upgrade`）。
     PickUpgrade(Box<PickAct>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作核准前把一件留在舊版（規則在 `apply.rs` 的 `keep_upgrade`）。
@@ -441,7 +452,7 @@ impl Handle {
         self.ask(|reply| Request::Move(Box::new(act), reply))
     }
 
-    /// 改標題或主線。人按的帶他看到的版本號，對不上回 `Stale`；改成跟現在一樣回 `Refused(NotNow)`；
+    /// 改標題、主線或類型。人按的帶他看到的版本號，對不上回 `Stale`；改成跟現在一樣回 `Refused(NotNow)`；
     /// 狀態讀不回來回 `BadState`。被拒絕時什麼都沒寫、不發通知。
     pub fn edit_job(&self, act: EditAct) -> Result<Applied, StoreError> {
         self.ask(|reply| Request::Edit(Box::new(act), reply))
@@ -469,6 +480,16 @@ impl Handle {
     /// 新開的發那件的通知。
     pub fn open_digest(&self, act: OpenDigest) -> Result<Option<DigestOpened>, StoreError> {
         self.ask(|reply| Request::OpenDigest(Box::new(act), reply))
+    }
+
+    /// 新面板開一件工作；剛開過一樣的回那件、不再開。不收回 `LaneRefused`。新開的發那件與它上面那件的通知。
+    pub fn open_lane_job(&self, act: LaneNew) -> Result<LaneOpened, StoreError> {
+        self.ask(|reply| Request::LaneNew(Box::new(act), reply))
+    }
+
+    /// 把一件升級成子專案。修改次數對不上回 `Stale`，不收回 `LaneRefused`，都什麼都沒寫。成功發兩件的通知。
+    pub fn wrap_lane(&self, act: LaneWrap) -> Result<LaneWrapped, StoreError> {
+        self.ask(|reply| Request::LaneWrap(Box::new(act), reply))
     }
 
     /// 把處理過的一件剩下的事拿回來；原本那件已經結束時另開一件小修。成功發兩件的通知（另開的那件有才發）。
@@ -510,6 +531,12 @@ impl Handle {
     /// 在統籌工作底下的，統籌工作同一筆多一筆歷史、版本加一；兩件都發通知。
     pub fn rearrange(&self, act: RearrangeAct) -> Result<Applied, StoreError> {
         self.ask(|reply| Request::Rearrange(Box::new(act), reply))
+    }
+
+    /// 重新開啟已結束的一件：從沒開始過就放棄的接回原本那件，其他的另開一件。回接下來要顯示的那件。
+    /// 版本號對不上回 `Stale`、還沒結束回 `Refused(NotNow)`、開不回來回 `Reopening::Refused`，都什麼都沒寫、不發通知。
+    pub fn reopen(&self, act: ReopenAct) -> Result<Reopening, StoreError> {
+        self.ask(|reply| Request::Reopen(act, reply))
     }
 
     /// 改版工作停在「先看 AI 怎麼判」時，替一件拿不準的舊工作選做法；核准時才照它換。改版工作的修改次數
@@ -606,6 +633,16 @@ impl Handle {
     /// AI 問的題：答一題、〔再討論〕、到期照預設或拿回晚點提醒的卡。
     pub fn question(&self, w: QuestionWrite) -> Result<QuestionDone, StoreError> {
         self.ask(|reply| Request::Question(Box::new(w), reply))
+    }
+
+    /// 放著等什麼、不再等、條件到了。不收回 `WaitRefused`（帶原因）、`Refused`、`Stale`，都沒寫。
+    pub fn wait(&self, w: WaitWrite) -> Result<WaitDone, StoreError> {
+        self.ask(|reply| Request::Wait(Box::new(w), reply))
+    }
+
+    /// 自己開始的兩個開關、7 天用量的讀數；回有沒有變。
+    pub fn pace(&self, w: PaceWrite) -> Result<bool, StoreError> {
+        self.ask(|reply| Request::Pace(Box::new(w), reply))
     }
 
     /// 到現在為止（所有複本合計）等寫入回覆的次數與累計時間。
@@ -778,6 +815,24 @@ fn serve(
                         .collect()
                 });
             }
+            Request::LaneNew(act, reply) => {
+                let result = apply::lane::open_new(&mut conn, clock(), &act);
+                out.answer(reply, result, |o| {
+                    let own = o.new.then(|| job_changed(o.job, o.version));
+                    let lead = o.lead.map(|(id, version)| job_changed(id, version));
+                    own.into_iter().chain(lead).collect()
+                });
+            }
+            Request::LaneWrap(act, reply) => {
+                let result = apply::lane::wrap(&mut conn, clock(), &act);
+                out.answer(reply, result, |l| {
+                    vec![
+                        job_changed(l.lane, 1),
+                        job_changed(l.lane, l.lane_version),
+                        job_changed(act.job, l.version),
+                    ]
+                });
+            }
             Request::TakeBack(act, reply) => {
                 let result = apply::leftovers::take_back(&mut conn, clock(), &act);
                 out.answer(reply, result, |t| {
@@ -819,6 +874,33 @@ fn serve(
                     let lead = lead.map(|(id, version)| job_changed(id, version));
                     let own = job_changed(act.job, a.version);
                     std::iter::once(own).chain(lead).collect()
+                });
+            }
+            Request::Wait(w, reply) => {
+                let (WaitWrite::Set { job, .. }
+                | WaitWrite::Clear { job, .. }
+                | WaitWrite::Arrive { job }) = *w;
+                let (result, kin) =
+                    with_kin(&mut conn, job, |c| apply::waits::write(c, clock(), &w));
+                out.answer(reply, result, |done| match done {
+                    WaitDone::Applied(a) => told_kin(job, kin)(a),
+                    // 只記下條件到了：版本號沒變，叫網頁重拿。
+                    WaitDone::Held { noted } => Vec::from_iter(noted.then_some(Changed::Page)),
+                });
+            }
+            Request::Pace(w, reply) => {
+                let result = apply::pace::write(&mut conn, clock(), &w);
+                out.answer(reply, result, |changed| {
+                    Vec::from_iter(changed.then_some(Changed::Page))
+                });
+            }
+            Request::Reopen(act, reply) => {
+                let result = apply::reopen::reopen(&mut conn, clock(), &act);
+                out.answer(reply, result, |r| match r {
+                    Reopening::Done(d) => {
+                        d.wrote.iter().map(|(id, v)| job_changed(*id, *v)).collect()
+                    }
+                    Reopening::Refused(_) => Vec::new(),
                 });
             }
             Request::PickUpgrade(act, reply) => {
@@ -1252,6 +1334,15 @@ impl Request {
             Request::Switch(a, _) => a.by,
             Request::SwitchBack(a, _) => a.by,
             Request::Rearrange(a, _) => a.by,
+            Request::Wait(w, _) => match **w {
+                WaitWrite::Set { .. } | WaitWrite::Clear { .. } => By::Web,
+                WaitWrite::Arrive { .. } => By::Program,
+            },
+            Request::Pace(w, _) => match **w {
+                PaceWrite::StartWhenMet(_) | PaceWrite::IgnorePace(_) => By::Web,
+                PaceWrite::Read { .. } | PaceWrite::Missed { .. } => By::Program,
+            },
+            Request::Reopen(a, _) => a.actor.by(),
             Request::PickUpgrade(a, _) => a.by,
             Request::KeepUpgrade(a, _) => a.by,
             Request::UndoUpgrade(a, _) => a.by,
@@ -1268,7 +1359,10 @@ impl Request {
             | Request::WebOff(..)
             | Request::AddKey(..)
             | Request::AutoStartOff(..) => By::Cli,
-            Request::NoticeSeen(..) | Request::OpenDigest(..) => By::Web,
+            Request::NoticeSeen(..)
+            | Request::OpenDigest(..)
+            | Request::LaneNew(..)
+            | Request::LaneWrap(..) => By::Web,
             // 看過、計數不等磁碟：掉了只是「新的」亮底多亮一次、少算一次，不值得每打開一次面板都等。
             Request::Mark(m, _) => match **m {
                 MarkAct::Seen { .. } | MarkAct::CountPress { .. } => By::Program,
@@ -1315,12 +1409,17 @@ impl Request {
             | Request::Grant(..)
             | Request::Settle(..)
             | Request::OpenDigest(..)
+            | Request::LaneNew(..)
+            | Request::LaneWrap(..)
             | Request::TakeBack(..)
             | Request::Block(..)
             | Request::Leftover(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)
             | Request::Rearrange(..)
+            | Request::Wait(..)
+            | Request::Pace(..)
+            | Request::Reopen(..)
             | Request::PickUpgrade(..)
             | Request::KeepUpgrade(..)
             | Request::NoticeSeen(..)
@@ -2150,6 +2249,7 @@ fn prepare_job(
     // 還要等（或要等的有被取消）只記按過開始，由巡查等到了再送開始或停下。
     let (job, notes, effects, place, started) = match opening {
         Opening::Undecided => (job, Vec::new(), Vec::new(), Place::Undecided, false),
+        Opening::ThisWeek => (job, Vec::new(), Vec::new(), Place::ThisWeek, false),
         Opening::StartNow if hold => (
             job,
             vec![Note::StartPressed],
@@ -2223,6 +2323,11 @@ fn write_job(
         "INSERT OR IGNORE INTO snapshots (fingerprint, body, created_at) VALUES (?1, ?2, ?3)",
         params![f.snapshot.fingerprint, f.snapshot.body.as_bytes(), now],
     )?;
+    // 沒給用表寫的。放在這裡，子工作、剩下的事自動開的、統籌加的才都會有；都沒寫是空的，面板不標類型。
+    let work_type = f.brief.work_type.as_ref().or(p.table.work_type.as_ref());
+    if let Some(t) = work_type.filter(|t| !WORK_TYPES.iter().any(|(code, _)| code == t)) {
+        return Err(StoreError::BadGiven(format!("工作類型「{t}」不認得")));
+    }
     let (parent_job, parent_step, parent_run, parent_index) = match &f.parent {
         None => (None, None, None, None),
         Some(x) => (
@@ -2235,8 +2340,8 @@ fn write_job(
     tx.execute(
         "INSERT INTO jobs (version, project, title, fingerprint, state, not_before, moved_from, \
          waiting_since, place, place_since, started, created_at, updated_at, stream, \
-         parent_job, parent_step, parent_run, parent_index, purpose, about, risk_why, issue, know, depth) \
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+         parent_job, parent_step, parent_run, parent_index, purpose, about, risk_why, issue, know, depth, work_type, came_from) \
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
         params![
             f.project,
             title,
@@ -2258,7 +2363,9 @@ fn write_job(
             f.brief.risk_why.as_ref().map(Words::as_str),
             f.brief.issue,
             f.brief.know,
-            f.brief.depth
+            f.brief.depth,
+            work_type,
+            f.brief.came_from
         ],
     )?;
     let id = tx.last_insert_rowid();

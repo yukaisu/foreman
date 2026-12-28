@@ -287,6 +287,8 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::BadUnder { .. }
         | StoreError::RearrangeRefused { .. }
         | StoreError::LookRefused { .. }
+        | StoreError::LaneRefused(_)
+        | StoreError::WaitRefused { .. }
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
         | StoreError::CiOnWeb { .. }

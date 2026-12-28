@@ -51,7 +51,7 @@ pub(super) const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ende
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
      started, stream, dropped_reason, merged_into, parent_run, parent_index, purpose, about, risk_why, \
-     issue, depth";
+     issue, depth, work_type, came_from";
 
 const UPGRADE_COLUMNS: &str =
     "job_id, table_name, to_version, preview, summary, at, again_of, skipped";
@@ -192,12 +192,33 @@ pub(super) fn waited_kind(t: &str) -> String {
     format!("CASE WHEN {} THEN 'done' ELSE {t}.status END", wrapping(t))
 }
 
+/// 一件拿來等的工作是什麼時候結束的：停在收尾那刻就算（之後談完變成做完，時間不變），沒停過的看做完、放棄那刻。
+/// 還沒結束的算出來沒有意義，先用 `waited_kind` 擋。
+fn ended_at(t: &str) -> String {
+    format!(
+        "coalesce((SELECT max(h.at) FROM history h WHERE h.job_id = {t}.id AND h.kind = 'stopped' \
+           AND json_extract(h.note, '$.why.kind') = 'wrap_up'), \
+         (SELECT max(h.at) FROM history h WHERE h.job_id = {t}.id AND h.kind IN ('finished', 'cancelled')), \
+         {t}.updated_at)"
+    )
+}
+
 /// 真的有人在做：在本週、按過開始、還沒結束、不是停在收尾。題目列的「還在做的工作」與查 AI 說的「有人在做」同一句。
 pub(super) fn busy_sql(t: &str) -> String {
     format!(
         "({t}.place = 'this_week' AND {t}.started = 1 AND {})",
         child_busy(t)
     )
+}
+
+/// 放著等、條件到了的一件（`Reader::waits_met`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MetWait {
+    pub job: JobId,
+    /// 條件什麼時候到的。
+    pub at: Millis,
+    pub noted: bool,
+    pub gone: bool,
 }
 
 /// 一件在等子工作的大工作，加上那一次執行開的子工作數字（給巡查判斷要不要推它往下走）。
@@ -1147,6 +1168,82 @@ impl Reader {
             .collect()
     }
 
+    /// 按過開始、條件都到了的這件，是什麼時候到的：最早時間與要等的各件結束那刻裡最晚的；都沒有是 0。
+    /// 只給排先後與畫面用，准不准開始照舊問 `start::gate`。
+    pub fn start_due_at(&self, job: JobId) -> Result<Millis, StoreError> {
+        let sql = format!(
+            "SELECT max(coalesce(j.not_before, 0), coalesce((SELECT max({}) FROM job_waits w \
+             JOIN jobs k ON k.id = w.waits_for WHERE w.job_id = j.id), 0)) FROM jobs j WHERE j.id = ?1",
+            ended_at("k")
+        );
+        Ok(self.conn.query_row(&sql, [job], |r| r.get(0))?)
+    }
+
+    /// 開工時就寫好要等什麼、都到了的這件，最晚到的是哪一個、什麼時候到；本來就沒有要等的是 `None`。
+    pub fn last_met(&self, job: JobId) -> Result<Option<(super::WaitOn, Millis)>, StoreError> {
+        let due = self.start_due_at(job)?;
+        if due == 0 {
+            return Ok(None);
+        }
+        let sql = format!(
+            "SELECT w.waits_for, {} AS ended FROM job_waits w JOIN jobs k ON k.id = w.waits_for \
+             WHERE w.job_id = ?1 ORDER BY ended DESC, w.waits_for DESC LIMIT 1",
+            ended_at("k")
+        );
+        let last: Option<(JobId, Millis)> = self
+            .conn
+            .query_row(&sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(Some(match last {
+            Some((id, at)) if at == due => (super::WaitOn::Job(id), due),
+            _ => (super::WaitOn::Date(due), due),
+        }))
+    }
+
+    /// 放著等、條件已經到了的：日期到了、等的那件做完或被放棄。
+    /// `noted` 是先前就記過到了（在等額度或開關），`gone` 是等的那件被放棄。
+    pub fn waits_met(&self, now: Millis) -> Result<Vec<MetWait>, StoreError> {
+        let sql = format!(
+            "SELECT w.job_id, coalesce(w.met_at, w.until, {}), w.met_at IS NOT NULL, \
+               coalesce({} = 'cancelled', 0) \
+             FROM waits w LEFT JOIN jobs k ON k.id = w.on_job \
+             WHERE w.until <= ?1 OR {} IN ('done', 'cancelled') ORDER BY w.job_id",
+            ended_at("k"),
+            waited_kind("k"),
+            waited_kind("k"),
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map([now], |r| {
+            Ok(MetWait {
+                job: r.get(0)?,
+                at: r.get(1)?,
+                noted: r.get(2)?,
+                gone: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 這件在等什麼（`waits.rs`）；沒在等是 `None`。
+    pub fn wait_of(&self, job: JobId) -> Result<Option<super::WaitRow>, StoreError> {
+        super::apply::waits::wait_of(&self.conn, job)
+    }
+
+    /// 現在能不能由程式自己開始一件（`pace.rs`，跟寫入那筆交易同一支）。
+    pub fn may_start(&self, now: Millis) -> Result<Result<(), super::PaceHeld>, StoreError> {
+        super::apply::pace::may_start(&self.conn, now)
+    }
+
+    /// 開關（`START_WHEN_MET`、`IGNORE_PACE`）開著沒。
+    pub fn switch_on(&self, name: &str) -> Result<bool, StoreError> {
+        super::apply::pace::switch_on(&self.conn, name)
+    }
+
+    /// 最後一次讀到的 7 天用量；還沒讀過是 `None`。
+    pub fn pace(&self) -> Result<Option<super::PaceRow>, StoreError> {
+        super::apply::pace::reading(&self.conn)
+    }
+
     /// 還沒結束的每次執行，叫 AI 做那一格的那筆要做的事是什麼時候交給工人的（那筆標做完的時間）。
     /// 還沒交出去的不在裡面。鍵是（工作, 執行編號）。一句查完，巡查每輪查一次。
     pub fn handed_times(&self) -> Result<BTreeMap<(JobId, u64), Millis>, StoreError> {
@@ -1935,6 +2032,8 @@ impl Reader {
             risk_why: raw.risk_why.clone(),
             issue: raw.issue,
             depth: raw.depth.clone(),
+            work_type: raw.work_type.clone(),
+            came_from: raw.came_from,
         };
         // 判等你不讀回表：做完、取消的不會再等你，讀回壞掉的表只會讓早就收掉的工作一起冒出讀不出來。
         // 做完的只為進度格另讀一次，讀壞了進度格空著、那件照樣讀得出來；讀了也不放進 `table`
@@ -2032,6 +2131,7 @@ impl Reader {
         let mut stmt = self.conn.prepare(
             "SELECT q.job_id, q.id FROM questions q JOIN jobs j ON j.id = q.job_id AND j.run = q.run \
              WHERE q.answer IS NULL AND q.rediscuss_at IS NULL AND q.due_at <= ?1 \
+             AND NOT EXISTS (SELECT 1 FROM waits w WHERE w.job_id = q.job_id) \
              AND ((q.undoable = 1 AND NOT EXISTS (SELECT 1 FROM held h WHERE h.slot = 'question:' || q.id \
                    AND (h.ended IS NULL OR (h.ended IN ('undone', 'refused') AND h.ended_at > ?2)))) \
                OR (q.undoable = 0 AND EXISTS (SELECT 1 FROM snoozes s WHERE s.job_id = q.job_id \
@@ -2345,6 +2445,8 @@ struct RawRow {
     risk_why: Option<String>,
     issue: Option<i64>,
     depth: Option<String>,
+    work_type: Option<String>,
+    came_from: Option<JobId>,
 }
 
 impl RawRow {
@@ -2375,6 +2477,8 @@ impl RawRow {
             risk_why: self.risk_why,
             issue: self.issue,
             depth: self.depth,
+            work_type: self.work_type,
+            came_from: self.came_from,
             error,
         }
     }
@@ -2409,6 +2513,8 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         risk_why: r.get(23)?,
         issue: r.get(24)?,
         depth: r.get(25)?,
+        work_type: r.get(26)?,
+        came_from: r.get(27)?,
     })
 }
 

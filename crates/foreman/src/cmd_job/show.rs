@@ -173,7 +173,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         say(&text::waits_line(&waits, row.not_before, now));
         // 步驟表改版的工作，先後由程式排，改不了。
         if let Status::WaitingYou {
-            why: Why::AfterCancelled { .. },
+            why: Why::AfterCancelled { was: None, .. },
             ..
         } = &row.job.status
             && name != UPGRADE_TABLE

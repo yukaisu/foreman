@@ -29,6 +29,8 @@ const SPAWNS: &[(&str, usize)] = &[
     // 叫 `curl` 送通知，只送到 Google Chat（或這台電腦自己），內容只有固定的字、時間與工作編號（tests/notify.rs 守）。
     ("crates/foreman/src/notify/chat.rs", 1),
     ("crates/foreman/src/outbound/gitleaks.rs", 1),
+    // 叫 `cswap list --json` 讀這台帳號的 7 天用量：只讀，參數寫死。
+    ("crates/foreman/src/pace_watch.rs", 1),
     ("crates/foreman/src/worker/fake_ai.rs", 3),
     ("crates/foreman/src/worker/run.rs", 2),
     ("crates/foreman/src/worker/service.rs", 1),
@@ -194,5 +196,5 @@ fn programs_are_started_only_in_the_listed_files() {
         found, want,
         "起程式的地方變了：新加的要確定不會把東西送上 GitHub（會的話改走 outbound），再登記進 SPAWNS"
     );
-    assert_eq!(SPAWNS.len(), 12, "清單長度跟審過的不一樣");
+    assert_eq!(SPAWNS.len(), 13, "清單長度跟審過的不一樣");
 }

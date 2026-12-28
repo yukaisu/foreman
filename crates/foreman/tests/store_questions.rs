@@ -71,6 +71,7 @@ fn option(key: &str, text: &str) -> SaidOption {
         text: text.to_string(),
         outcome: format!("選了做 {text}"),
         recommended: key == "csv",
+        goes: None,
     }
 }
 

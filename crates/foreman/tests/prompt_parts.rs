@@ -201,6 +201,8 @@ fn brief(purpose: &str, about: &str, why: &str) -> Brief {
         issue: None,
         know: None,
         depth: None,
+        work_type: None,
+        came_from: None,
     }
 }
 
@@ -1429,5 +1431,37 @@ fn a_marked_plan_is_said_to_stop_whatever_the_gate_looks_at() {
             &r.prompt(job),
             &["審過後一定會停在「核准計畫」給使用者看。\n"],
         );
+    }
+}
+
+/// 說明卡那段：步驟表要它交才印；要寫哪幾格、最多幾個字跟 `card::FIELDS` 同一份；例子自己過得了檢查；有上一張就附沒變不用寫的那三格。
+#[test]
+fn the_card_part_lists_the_same_fields_and_limits_as_the_check() {
+    use foreman::worker::message::OrderCard;
+    use foreman::worker::parts::{CARD_TITLE, card_example};
+    use foreman_core::card::{ASKING, CARRIED, FIELDS, check};
+    let mut order = worker_common::order("寫計畫", vec!["ai".to_string()]);
+    assert!(!prompt_text(&order).contains(CARD_TITLE));
+    const KEPT: &str = "上一張寫的，沒變的不用寫";
+    for asks in [true, false] {
+        assert_eq!(check(&card_example(asks), asks, &[]), [], "例子不合格");
+        order.card = Some(OrderCard { asks, before: None });
+        let text = prompt_text(&order);
+        for (key, name, max) in FIELDS {
+            let line = format!("- {key} {name}：最多 {max} 字");
+            let want = asks || !ASKING.contains(key);
+            assert_eq!(text.contains(&line), want, "{key}：\n{text}");
+        }
+        assert!(!text.contains(KEPT), "{text}");
+        order.card = Some(OrderCard {
+            asks,
+            before: Some(card_example(true)),
+        });
+        let text = prompt_text(&order);
+        let kept = text.split(KEPT).nth(1).expect("沒附上一張");
+        for (key, value) in card_example(true).each() {
+            let line = format!("- {key}：{}\n", value.unwrap_or_default());
+            assert_eq!(kept.contains(&line), CARRIED.contains(&key), "{kept}");
+        }
     }
 }

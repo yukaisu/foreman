@@ -15,6 +15,7 @@ use crate::store::{
 };
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
+use foreman_core::card::type_name;
 use foreman_core::decide::{Note, STUCK_HOURS, Skip, Status, WakeWhy, Why, wake_again_after};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
@@ -318,7 +319,7 @@ pub fn why_text(w: &Why) -> String {
         Why::Broken { reason } => format!("沒做完：{reason}"),
         Why::MissingFact { fact } => format!("缺資料 {fact}"),
         Why::ChildCancelled { count } => format!("{count} 件子工作被取消"),
-        Why::AfterCancelled { count } => format!("要等的工作有 {count} 件被取消"),
+        Why::AfterCancelled { count, .. } => format!("要等的工作有 {count} 件被取消"),
     }
 }
 
@@ -442,6 +443,19 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             merged_into: None,
             ..
         } => format!("放棄了：{reason}"),
+        Note::Reopened { from: Some(n), .. } => {
+            format!("從工作 {n} 重新開啟，另開的這件，按〔開始〕才會動")
+        }
+        Note::Reopened {
+            to,
+            from: None,
+            left,
+        } => {
+            let left = left
+                .map(|n| format!("；工作 {n} 已經不管它了，從那件底下拿掉"))
+                .unwrap_or_default();
+            format!("重新開啟，放回「{}」{left}", place(*to))
+        }
         Note::WorkerLost { step, nth, max, .. } => format!(
             "{} 的工人不見了（連續第 {nth} 次，最多重派 {max} 次）",
             steps.name(*step)
@@ -450,6 +464,11 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             "{} 的 AI 撞到額度、先收掉，帳號放開後接著做（不算失敗）",
             steps.name(*step)
         ),
+        Note::TypeChanged { from: None, to } => format!("類型設成「{}」", type_name(to)),
+        Note::TypeChanged {
+            from: Some(from),
+            to,
+        } => format!("類型從「{}」改成「{}」", type_name(from), type_name(to)),
         Note::Retitled { from, to } => format!("標題從「{from}」改成「{to}」"),
         Note::StreamChanged {
             from: None,
@@ -557,6 +576,31 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             let who = if *by_ai { "統籌工作的 AI " } else { "" };
             format!("{who}改了先後，{}：{why}", order_change(added, removed))
         }
+        Note::WaitSet {
+            on,
+            what,
+            until,
+            job,
+            picked,
+        } => {
+            let what = what.as_deref().unwrap_or_default();
+            let on = match (on.as_str(), until, job) {
+                (_, Some(at), _) => format!("等到 {}", crate::taipei::day(*at)),
+                (_, _, Some(job)) => format!("等工作 {job} 做完"),
+                ("notice", ..) => format!("等你通知：{what}"),
+                _ => format!("等外部：{what}"),
+            };
+            match picked {
+                Some(p) => format!("照你選的「{p}」先放著，{on}"),
+                None => format!("先放著，{on}"),
+            }
+        }
+        Note::WaitOver { why, job } => match (why.as_str(), job) {
+            ("cancelled", Some(job)) => format!("在等的工作 {job} 被放棄了，停下等你"),
+            ("met", Some(job)) => format!("在等的工作 {job} 做完了"),
+            ("met", None) => "等到那一天了".into(),
+            _ => "不再等待".into(),
+        },
         Note::ChildWaitsChanged {
             job,
             title,
@@ -1240,29 +1284,8 @@ pub fn switched_tail(run: Option<&RunRow>, switched: &[AccountSwitch], now: Mill
     text
 }
 
-/// 控制字元、看不見的字元與會改左右方向的字元。
-pub(crate) fn odd_char(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{61c}' | '\u{feff}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
-}
-
-/// 別人寫的字給人看之前（終端機、新首頁的面板）：控制字元（含換行、Esc）與看不見的方向字元換成空白。
-pub fn plain(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let picture = |c: Option<&char>| {
-        c.is_some_and(
-            |c| matches!(c, '\u{fe0f}' | '\u{2190}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}'),
-        )
-    };
-    // 兩個圖案中間的 U+200D 是把它們接成一個表情（一家人、職業）用的，留著。
-    let joins = |i: usize| {
-        chars[i] == '\u{200d}' && picture(chars[..i].last()) && picture(chars.get(i + 1))
-    };
-    let clean: String = (chars.iter().enumerate())
-        .map(|(i, c)| if odd_char(*c) && !joins(i) { ' ' } else { *c })
-        .collect();
-    clean.trim().to_string()
-}
+pub(crate) use foreman_core::said::odd_char;
+pub use foreman_core::said::plain;
 
 /// 每次執行在歷史裡最多印幾筆擋下（最早的）；其餘只寫還有幾筆，全部都在資料檔與 `asks.jsonl`。
 pub const DENIED_SHOWN: usize = 20;

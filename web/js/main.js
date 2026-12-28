@@ -1,7 +1,7 @@
 // 新首頁的進入點：讀資料、畫頁頂、左欄、本週總表，把送按鈕、重畫、重抓整包交給 act.js 與面板。
 import { later, setupHold } from './hold.js';
 import { act, load, merged, nowMs, pair, viewNow, watch, webVersionChanged } from './source.js';
-import { AGO, answerLeft, hasHeld, heldText, nextDue } from './text.js';
+import { AGO, answerLeft, dueDelay, hasHeld, heldText, nextDue } from './text.js';
 import { bindTop, openPair, renderBroken, renderToday, renderTop, tickSys } from './topbar.js';
 import { openMenu, renderSide, setGoalFilter, setPlanEntry } from './side.js';
 import { holdRow, currentOnly, flashLine, onOnly, refreshTable, renderTable, setOnly } from './table.js';
@@ -63,13 +63,12 @@ async function catchUp() {
 
 // 到時才會變的事（〔併進〕等的 10 秒、晚點提醒選的時間）：在最早那個時間過後一下補抓一次整包。
 // 〔併進〕到時後端會發通知，這裡是保險；晚點提醒到期沒有寫入、不會通知，靠這裡才不會晚 2 分鐘才回到等你區。
-const DUE_SLACK_MS = 1_000;
 let dueTimer = null;
 function armDue() {
   clearTimeout(dueTimer);
   dueTimer = null;
   const at = nextDue(view.snapshot, view.now);
-  if (at !== null) dueTimer = setTimeout(catchUp, at - view.now + DUE_SLACK_MS);
+  if (at !== null) dueTimer = setTimeout(catchUp, dueDelay(at, view.now));
   armCountdown();
 }
 

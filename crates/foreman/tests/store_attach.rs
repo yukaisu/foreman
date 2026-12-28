@@ -197,7 +197,13 @@ fn what_was_already_open_goes_under_a_later_lead_unchanged() {
         Status::WaitingYou { why, .. } => why,
         other => panic!("應該停下：{other:?}"),
     };
-    assert_eq!(why, Why::AfterCancelled { count: 1 });
+    assert_eq!(
+        why,
+        Why::AfterCancelled {
+            count: 1,
+            was: None
+        }
+    );
     w.sql(&format!(
         "INSERT INTO grants (job_id, what, given, actor, at) VALUES ({running}, 'through', 1, 'web', 1)"
     ));

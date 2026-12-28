@@ -87,6 +87,7 @@ fn at_most_three_run_and_whatever_stops_frees_a_slot() {
                 text: key.to_string(),
                 outcome: key.to_string(),
                 recommended: key == "a",
+                goes: None,
             };
             let question = SaidQuestion {
                 text: "哪一個".to_string(),

@@ -54,6 +54,7 @@ fn describe(p: Point) -> &'static str {
         }
         Point::BeforeFire | Point::AfterFire => unreachable!("等 10 秒的交界在 held_crash"),
         Point::BeforeDue | Point::AfterDue => unreachable!("題目到期的交界在 question_crash"),
+        Point::BeforeWait | Point::AfterWait => unreachable!("放著等的交界在 engine_waits"),
         Point::BeforeLeftover | Point::AfterLeftover => {
             unreachable!("開成工作的交界在 leftovers_auto")
         }
@@ -299,6 +300,7 @@ fn question_scenario(
         text: text.to_string(),
         outcome: format!("做成 {text}"),
         recommended: key == "csv",
+        goes: None,
     };
     let text = "待辦清單要匯出成哪種格式？";
     let said = Said::Gave(Gave {

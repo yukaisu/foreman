@@ -48,7 +48,7 @@ mod worker_common;
 use engine_common::AI1;
 use foreman::cmd_job;
 use foreman::store::writer::Writer;
-use foreman::store::{JobId, Read};
+use foreman::store::{JobId, PaceWrite, Read};
 use foreman::worker::fake_ai::{RecordEvent, read_record};
 use foreman::worker::service::STOP_GRACE;
 use foreman_core::decide::{MAX_LOST, Status, Why};
@@ -116,6 +116,8 @@ enum Act {
 fn open_all(stage: &Stage, rng: &mut Rng) -> Vec<(JobId, usize)> {
     let writer = Writer::open(&stage.db, cmd_job::clock()).unwrap();
     let h = writer.handle();
+    // 這裡驗的是砍不壞，不是額度：不管每天額度，等到條件的才會自己開始。
+    h.pace(PaceWrite::IgnorePace(true)).unwrap();
     let record = stage.record.to_str().unwrap();
     let mut jobs = Vec::new();
     for i in 0..JOBS {
@@ -141,6 +143,8 @@ fn open_all(stage: &Stage, rng: &mut Rng) -> Vec<(JobId, usize)> {
 fn open_held(stage: &Stage, gate: &Path) -> Vec<JobId> {
     let writer = Writer::open(&stage.db, cmd_job::clock()).unwrap();
     let h = writer.handle();
+    // 這裡驗的是砍不壞，不是額度：不管每天額度，等到條件的才會自己開始。
+    h.pace(PaceWrite::IgnorePace(true)).unwrap();
     let prompt = format!(
         "fake: sh while [ -e '{}' ]; do sleep 0.5; done\nfake: work {HELD_WORK_MS}\nfake: record {}",
         gate.display(),

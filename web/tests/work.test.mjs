@@ -79,7 +79,7 @@ test('沒叫 AI 的九種原因：四種要人處理，五種會自己好；不�
     const s = st({ ai: { blocked: { why } } });
     assert.deepEqual([s.kind, s.say, s.spin, s.todo], ['run', BLOCKED_LABEL[why], undefined, you ? `要你處理：${BLOCKED_LABEL[why]}` : '目前不需要處理'], why);
   }
-  assert.equal(st({ ai: { blocked: { why: 'toString' } } }).todo, '到原本的首頁看原因');
+  assert.equal(st({ ai: { blocked: { why: 'toString' } } }).todo, '看下面的原因');
 });
 
 test('在哪一欄：後端給的優先，沒給才照進度估', () => {
@@ -128,6 +128,22 @@ test('統籌工作只當子專案的名字；等你時才出一張卡，歸在�
   assert.equal(asks.open, 4);
 });
 
+test('統籌工作停著沒在走時也出卡，不然沒地方按〔不再等待〕這類；平常在走、等底下做完的不出', () => {
+  const lead = (o) => model({ ...team[0], ...o }, ...team.slice(1)).cards.some((c) => c.id === 9);
+  const wait = { kind: 'outside', what: 'DevOps', until: null, job: null, held_by: null };
+  const ai = (o) => ({ running: false, doing: null, blocked: null, ...o });
+  for (const [what, o] of Object.entries({
+    等待: { place: 'paused', state: 'waiting', card: { wait } }, 等使用者答題時設的等待: { state: 'waiting', card: { wait } }, 暫停: { place: 'paused', state: 'not_started' },
+    晚點提醒: { state: 'snoozed', snooze: { until: now + 24 * HOUR } }, 沒在跑: { state: 'ai_gone' }, 還沒開始: { state: 'not_started' }, 還沒決定: { place: 'undecided', state: 'not_started' }, 以後: { place: 'later', state: 'not_started' },
+    開始前要等另一件: { state: 'waiting', waits_for: { jobs: [{ id: 14, title: '甲' }], until: null, leftovers: null } }, 剩下的事沒談完: { state: 'waiting', waits_for: { jobs: [], until: null, leftovers: 2 } },
+    要人修才走得動: { state: 'working', ai: ai({ blocked: { why: 'bad_guard' } }) },
+  })) assert.ok(lead(o), what);
+  for (const [what, o] of Object.entries({
+    執行中: { state: 'working', ai: ai({ running: true }) }, 等底下做完: { state: 'working', waits_for: null, ai: ai() },
+    排隊: { state: 'working', ai: ai({ blocked: { why: 'queued' } }) }, 做完: { state: 'finished' },
+  })) assert.ok(!lead(o), what);
+});
+
 test('篩選：專案、子專案疊加；只看需要處理時跨專案；分組清單不套子專案', () => {
   const m = model(...team);
   const ids = (p, layout) => visible(m.cards, pick(p), layout).map((c) => c.id);
@@ -169,7 +185,7 @@ test('右側說明：沒有的整列不出現，補了資料照補的寫', () =>
   for (const card of [undefined, null]) {
     const d = detail({ ...need, card });
     assert.deepEqual(rowsOf(d), { todo: '計畫寫好了，等你核准' });
-    assert.deepEqual([d.type, d.change, d.note, d.incomplete, d.act], [null, null, null, false, true]);
+    assert.deepEqual([d.type, d.change, d.note, d.incomplete, d.from], [null, null, null, false, null]);
   }
   const card = { type: 'fix', name: '短名', change: '變快', origin: '起', progress: '進', stuck: '卡', todo: '做', after: '後', note: '註', incomplete: true };
   const d = detail({ ...need, card });
@@ -181,21 +197,35 @@ test('右側說明：沒有的整列不出現，補了資料照補的寫', () =>
   assert.equal(rowsOf(detail({ state: 'ai_gone' })).stuck, 'AI 沒在跑');
   assert.equal(rowsOf(detail({ place: 'paused', state: null })).stuck, '暫停');
   const over = detail({ state: 'finished', delivered: '做好了' });
-  assert.deepEqual([rowsOf(over), over.act], [{ out: '做好了' }, false]);
+  assert.deepEqual(rowsOf(over), { out: '做好了' });
 });
 
-test('頁尾：系統提醒寫得出原因，按鈕沒開不寫，換新版不會被別的提醒擋住', () => {
+test('頁尾：系統提醒寫得出原因，按鈕沒開也寫，換新版不會被別的提醒擋住', () => {
   const base = { at: now, buttons_open: false, buttons_off_raw: '沒開', upgrade_raw: null, health: [], jobs: [] };
   const foot = (o, v = {}) => footOf({ transport: 'up', now, snapshot: { ...base, ...o }, ...v }, 0, tz);
-  assert.deepEqual(foot({}), { other: 0, sys: null, fresh: false });
-  const f = foot({ health: [{ raw: '備份沒做成'.repeat(20), since: now }, { raw: '乙', since: now }] }, { versionChanged: true });
+  assert.deepEqual(foot({ buttons_open: true, buttons_off_raw: null }), { other: 0, sys: null, fresh: false });
+  assert.match(foot({}).sys.bold, /按鈕/);
+  const f = foot({ buttons_open: true, buttons_off_raw: null, health: [{ raw: '備份沒做成'.repeat(20), since: now }, { raw: '乙', since: now }] }, { versionChanged: true });
   assert.equal(f.sys.text, `${'備份沒做成'.repeat(SYS_MAX / 5)}…`);
   assert.deepEqual([f.sys.bold, f.sys.more, f.fresh], ['系統提醒：', '等 2 則', true]);
   assert.match(foot({}, { transport: 'down' }).sys.bold, /^連不上，資料停在/);
   assert.equal(foot({ revisions: [{ id: 1 }], reports: [{ id: 1, job: null, seen: false }, { id: 2, job: null, seen: true }] }).other, 2);
 });
 
-test('同站連結只收原本的首頁', () => {
-  for (const v of ['./', './?job=412', './?job=412&f=normal']) assert.ok(okHere(v), v);
-  for (const v of ['//evil.com', '../', './work.html', './?a=<b>', '/api/home', 'javascript:alert(1)', './\n', null]) assert.ok(!okHere(v), String(v));
+test('同站連結只收新面板與原本的首頁', () => {
+  for (const v of ['./', './?job=412', './index.html', './index.html?job=412&f=normal']) assert.ok(okHere(v), v);
+  for (const v of ['//evil.com', '../', './work.html', './index.html/x', './index.htmlx', './?a=<b>', '/api/home', 'javascript:alert(1)', './\n', null]) assert.ok(!okHere(v), String(v));
+});
+
+test('設了等待的先看等待，不寫成暫停；條件到了還沒開始寫被什麼擋著', () => {
+  const w = (o) => ({ place: 'paused', state: 'waiting', card: { wait: { kind: 'outside', what: 'DevOps', until: null, job: null, held_by: null, ...o } } });
+  const day = now + 48 * HOUR;
+  const rows = [
+    [w({}), '等待外部・DevOps'], [w({ kind: 'notice', what: '主管看過' }), '等你通知・主管看過'], [w({ kind: 'date', until: day }), '等到某日・12/11'], [w({ kind: 'job', job: { id: 12, title: '乙' } }), '等另一件・#12'],
+    [w({ held_by: 'pace' }), '條件到了・等每天額度'], [w({ held_by: 'pace_turn' }), '條件到了・排隊中'], [w({ held_by: 'pace_unknown' }), '條件到了・讀不到用量'], [w({ held_by: 'switch' }), '條件到了・等你按開始'],
+  ];
+  for (const [o, text] of rows) assert.deepEqual(said(st(o)), ['wait', text]);
+  // 停著等你答題時設的等待，去處與狀態都不動：一樣算等待中，不能還留在需要你處理。
+  assert.equal(st({ ...w({}), place: 'this_week', state: 'needs_you', you: you('choose') }).kind, 'wait');
+  assert.equal(detailOf(job({ card: { came_from: { id: 9, title: '丙' } } }), { now, tz }).from.id, 9);
 });

@@ -302,3 +302,24 @@ fn copying_what_you_locked_is_not_jargon() {
     .unwrap();
     f.until_gate(job, "ok");
 }
+
+/// 說明卡裡有不能用的詞不退回整格：卡寫壞由工人請 AI 改，改不好留空，不為它重寫計畫。
+#[test]
+fn jargon_in_the_board_card_does_not_send_the_step_back() {
+    let table = TABLE.replace("format = 4", "format = 16").replace(
+        "gives = [\"plan\"]",
+        "gives = [\"plan\"]\ncard = \"progress\"",
+    );
+    let mut f = flow("card", |o| {
+        assert!(o.card.is_some());
+        let mut form = full(o);
+        form["summary"]["card"] = serde_json::json!({"progress": "重跑也冪等"});
+        Answer::passed(form)
+    });
+    let job = f.open(&table, &files, &[], brief("", "", ""));
+    f.until_gate(job, "ok");
+    assert_eq!(f.times("plan"), 1);
+    let kept =
+        f.sql("SELECT words, json_extract(value, '$.progress') FROM lines WHERE name = 'card'");
+    assert_eq!(kept, ["passed|重跑也冪等"]);
+}

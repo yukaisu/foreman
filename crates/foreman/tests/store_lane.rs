@@ -1,0 +1,429 @@
+//! 新面板的〔新增工作〕與〔升級成子專案〕（`store/lane.rs`）：每種工作開成哪張步驟表、哪些不收、斷線重按不多開；
+//! 升級後原本那件不變、上面多一件子專案，哪一步不過兩件都不留下。
+//!
+//! 邊界：真的在暫存資料夾開資料檔、起寫入的執行緒，步驟表用 `tables/` 那幾張正本。
+//! 網頁怎麼送、回什麼在 `web_lane.rs`；收進子專案的規則本身在 `store_attach.rs`。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+
+use foreman::store::read::Reader;
+use foreman::store::writer::Writer;
+use foreman::store::{
+    Actor, By, Changed, JobId, LANE_PURPOSE_MAX, LANE_SAME_MS, LANE_TABLES, LANE_TITLE_MAX,
+    LaneNew, LaneWrap, Move, Project, Publish, Readable, Shelf, StoreError, Words, risk,
+};
+use foreman_core::card::WORK_TYPES;
+use foreman_core::decide::Status;
+use foreman_core::place::Place;
+use foreman_core::snapshot;
+use foreman_core::table::Value;
+use rusqlite::Connection;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use store_common::{NOW, drop_job, dump, mark_checked, move_to, new_job, readable, temp_dir};
+
+struct World {
+    db: PathBuf,
+    w: Writer,
+    now: Arc<AtomicI64>,
+}
+
+impl World {
+    /// 正本的步驟表都發布；`demo` 查過、改得了程式，`raw` 登記了還沒查。
+    fn new(name: &str) -> World {
+        let w = World::bare(name);
+        for table in ["code-change", "small-fix", "topic", "report", "lead"] {
+            w.publish(table);
+        }
+        w
+    }
+
+    fn bare(name: &str) -> World {
+        let db = temp_dir(name).join("foreman.db");
+        let now = Arc::new(AtomicI64::new(NOW));
+        let at = Arc::clone(&now);
+        let clock = Box::new(move || at.load(Ordering::SeqCst));
+        let w = World {
+            w: Writer::open(&db, clock).unwrap(),
+            db,
+            now,
+        };
+        w.register("demo");
+        w.register("raw");
+        mark_checked(&w.db, "demo");
+        w
+    }
+
+    fn publish(&self, table: &str) {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
+        let text = std::fs::read_to_string(dir.join(format!("{table}.toml"))).unwrap();
+        let read = |rel: &str| foreman::cmd_table::read_under(&dir, rel);
+        let (snapshot, _) = snapshot::freeze(&text, &read).unwrap();
+        let p = Publish {
+            snapshot,
+            trial: false,
+            why: Words::new("第一版").unwrap(),
+        };
+        self.w.handle().publish_table(p, By::Cli).unwrap();
+    }
+
+    fn register(&self, name: &str) {
+        let project = Project {
+            name: name.to_string(),
+            path: format!("/work/{name}"),
+            remote: Some("git@github.com:me/demo.git".to_string()),
+            branch: "main".to_string(),
+            checks: Some("checks.sh".to_string()),
+            ui_paths: None,
+            lessons: None,
+            pick: None,
+            pr_title: None,
+            keep_running: None,
+            only_you: None,
+        };
+        self.w.handle().set_project(project, By::Cli).unwrap();
+    }
+
+    fn open(&self, new: LaneNew) -> JobId {
+        let o = self.w.handle().open_lane_job(new).unwrap();
+        assert!(o.new);
+        o.job
+    }
+
+    fn wrap(&self, job: JobId, title: &str) -> Result<JobId, StoreError> {
+        let seen = self.job(job).row.version;
+        let title = title.to_string();
+        let act = LaneWrap { job, title, seen };
+        self.w.handle().wrap_lane(act).map(|l| l.lane)
+    }
+
+    fn job(&self, id: JobId) -> Readable {
+        readable(Reader::open(&self.db).unwrap().job(id).unwrap().unwrap())
+    }
+
+    fn table_of(&self, id: JobId) -> String {
+        self.job(id).table.unwrap().name
+    }
+
+    fn sql(&self, sql: &str) {
+        let conn = Connection::open(&self.db).unwrap();
+        conn.execute_batch(sql).unwrap();
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        let conn = Connection::open(&self.db).unwrap();
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// 不收、原因是這句、什麼都沒寫；句子給使用者看，不帶指令。
+    fn refused<T: std::fmt::Debug>(&self, act: impl Fn() -> Result<T, StoreError>, want: &str) {
+        let before = dump(&self.db);
+        let Err(StoreError::LaneRefused(why)) = act() else {
+            panic!("應該不收：{want}");
+        };
+        assert_eq!(why, want);
+        assert!(!why.contains("foreman ") && !why.contains("--"), "{why}");
+        assert_eq!(dump(&self.db), before, "「{want}」被拒卻寫了東西");
+    }
+
+    fn no_new(&self, new: LaneNew, want: &str) {
+        self.refused(|| self.w.handle().open_lane_job(new.clone()), want);
+    }
+
+    fn no_wrap(&self, job: JobId, title: &str, want: &str) {
+        self.refused(|| self.wrap(job, title), want);
+    }
+}
+
+fn new(work_type: &str) -> LaneNew {
+    LaneNew {
+        title: "書目頁加上封面".to_string(),
+        purpose: "讀者認封面比認書名快".to_string(),
+        project: "demo".to_string(),
+        work_type: work_type.to_string(),
+        parent: None,
+        start: true,
+    }
+}
+
+#[test]
+fn every_work_type_has_a_table() {
+    let codes = |all: &[(&'static str, &str)]| all.iter().map(|(c, _)| *c).collect::<Vec<_>>();
+    assert_eq!(codes(LANE_TABLES), codes(WORK_TYPES));
+}
+
+/// 功能開發一定停下給使用者看計畫；`risk::cautious` 拿掉會開不成或跳過那關。
+#[test]
+fn each_type_opens_on_its_own_table() {
+    let w = World::new("lane-types");
+    for (code, table) in LANE_TABLES {
+        let id = w.open(new(code));
+        let r = w.job(id);
+        assert_eq!(w.table_of(id), *table, "{code}");
+        assert_eq!(r.row.work_type.as_deref(), Some(*code));
+        assert_eq!(r.row.purpose.as_deref(), Some("讀者認封面比認書名快"));
+        assert_eq!((r.row.place, r.row.started), (Place::ThisWeek, true));
+        assert_ne!(r.row.job.status, Status::Pending, "{code} 沒有馬上開始");
+        if *code == "feature" {
+            assert_eq!(
+                r.row.job.facts.get("risk"),
+                Some(&Value::Str("high".into()))
+            );
+            assert_eq!(
+                risk::will_stop(r.table.as_ref().unwrap(), &r.row.job),
+                Some(true)
+            );
+        }
+        let later = LaneNew {
+            title: "先記著".to_string(),
+            start: false,
+            ..new(code)
+        };
+        let r = w.job(w.open(later));
+        assert_eq!((r.row.place, r.row.started), (Place::Undecided, false));
+        assert_eq!(r.row.job.status, Status::Pending, "{code} 不該動");
+    }
+}
+
+/// 一列拿掉一道檢查會紅。
+#[test]
+fn what_cannot_be_opened_says_why() {
+    let w = World::new("lane-no");
+    let title = |t: &str| LaneNew {
+        title: t.to_string(),
+        ..new("fix")
+    };
+    let project = |p: &str, code: &str| LaneNew {
+        project: p.to_string(),
+        ..new(code)
+    };
+    w.no_new(title(" \n"), "要做什麼還沒寫");
+    let long = "字".repeat(LANE_TITLE_MAX + 1);
+    w.no_new(title(&long), "要做什麼最多 100 個字，現在 101 個");
+    w.open(title(&long[..LANE_TITLE_MAX * "字".len()]));
+    let why = |n| LaneNew {
+        purpose: "字".repeat(n),
+        ..new("fix")
+    };
+    w.no_new(why(0), "為什麼要做還沒寫");
+    let long = "為什麼要做最多 2000 個字，現在 2001 個";
+    w.no_new(why(LANE_PURPOSE_MAX + 1), long);
+    w.no_new(new("chore"), "沒選是哪一種工作");
+    let closes = "標題寫了「Fix #12」，合併時 GitHub 會關掉那張單，換個寫法";
+    w.no_new(title("Fix #12 的封面"), closes);
+    w.open(title("接著 #12 做封面"));
+    w.no_new(project(" ", "fix"), "沒選專案");
+    let unknown = "專案「nope」沒有登記，不能開改程式的工作";
+    w.no_new(project("nope", "fix"), unknown);
+    w.no_new(project("raw", "feature"), "專案 raw 還沒查過跑不跑得起來");
+    // 不改程式的不受專案限制，標題也不會進提交訊息。
+    w.open(project("raw", "measure"));
+    w.open(project("不分專案", "document"));
+    w.open(LaneNew {
+        title: "Fix #12 該怎麼做".to_string(),
+        ..new("topic")
+    });
+
+    let bare = World::bare("lane-no-table");
+    let none = "「討論與選型」的步驟表還沒發布，現在開不了";
+    bare.no_new(new("topic"), none);
+    let job = bare.w.handle().open_job(new_job("一件")).unwrap();
+    bare.no_wrap(job, "改版", "子專案的步驟表還沒發布，現在升級不了");
+}
+
+/// 斷線後重按不多開；真的要開第二件（改了字、過了 10 分鐘、前一件放棄了）照開。
+#[test]
+fn sending_the_same_again_gives_back_the_first() {
+    let w = World::new("lane-same");
+    let h = w.w.handle();
+    let first = w.open(new("fix"));
+    let changes = h.subscribe().unwrap();
+    // 按的是另一顆也一樣，不替使用者改它。
+    for start in [true, false] {
+        let again = LaneNew {
+            start,
+            ..new("fix")
+        };
+        w.now.store(NOW + LANE_SAME_MS - 1, Ordering::SeqCst);
+        let before = dump(&w.db);
+        let o = h.open_lane_job(again).unwrap();
+        assert_eq!((o.job, o.new), (first, false));
+        assert_eq!(dump(&w.db), before);
+    }
+    assert_eq!(changes.try_iter().count(), 0);
+    let mut others = vec![new("topic")];
+    others.push(LaneNew {
+        purpose: "別的原因".to_string(),
+        ..new("fix")
+    });
+    others.push(LaneNew {
+        title: "別的標題".to_string(),
+        ..new("fix")
+    });
+    others.push(LaneNew {
+        project: "不分專案".to_string(),
+        ..new("topic")
+    });
+    for other in others {
+        w.open(other);
+    }
+    drop_job(&h, first, "不做了", Actor::Program).unwrap();
+    let second = w.open(new("fix"));
+    w.now.store(NOW + 3 * LANE_SAME_MS, Ordering::SeqCst);
+    assert_ne!(w.open(new("fix")), second);
+}
+
+/// 開在子專案底下：掛上去、兩件都發通知。結束的、還沒開始的、不是子專案的不收。
+#[test]
+fn a_new_one_goes_under_the_lane_you_picked() {
+    let w = World::new("lane-under");
+    let h = w.w.handle();
+    let lane = w.wrap(w.open(new("topic")), "首頁改版").unwrap();
+    let under = |parent, title: &str| LaneNew {
+        parent: Some(parent),
+        title: title.to_string(),
+        ..new("fix")
+    };
+    let above = w.job(lane).row.version;
+    let changes = h.subscribe().unwrap();
+    let kid = w.open(under(lane, "底下的"));
+    assert_eq!(w.job(kid).row.parent.map(|(p, _)| p), Some(lane));
+    let told: Vec<Changed> = changes.try_iter().collect();
+    let changed = |job, version| Changed::Job { job, version };
+    assert_eq!(told, [changed(kid, 1), changed(lane, above + 1)]);
+
+    w.no_new(under(999, "二"), "選的子專案不在了，換一個");
+    let not = "「底下的」現在還不能加工作：它還沒開始，或不是子專案";
+    w.no_new(under(kid, "二"), not);
+    drop_job(&h, lane, "不做了", Actor::Program).unwrap();
+    let ended = "子專案「首頁改版」已經結束了，加不進去，換一個或不選";
+    w.no_new(under(lane, "二"), ended);
+}
+
+/// 那件自己的樣子，不含版本號與掛在誰底下。
+fn itself(w: &World, job: JobId) -> String {
+    let sql = "SELECT json_array(state, place, place_since, started, waiting_since, not_before, title, fingerprint, \
+         (SELECT json_group_array(json_array(run, step, started_at, ended_at)) FROM runs WHERE job_id = j.id), \
+         (SELECT json_group_array(json_array(what, given, head, actor, at)) FROM grants WHERE job_id = j.id), \
+         (SELECT json_group_array(json_array(job_id, waits_for)) FROM job_waits WHERE j.id IN (job_id, waits_for))) \
+         FROM jobs j WHERE id = ?1";
+    let conn = Connection::open(&w.db).unwrap();
+    conn.query_row(sql, [job], |r| r.get(0)).unwrap()
+}
+
+/// 在跑的、排著的、停在關卡的、暫停的，升級後自己都不變；新的子專案沒有任何授權，停在關卡的不會被放過。
+#[test]
+fn wrapping_leaves_the_job_as_it_was() {
+    let w = World::new("lane-wrap");
+    let h = w.w.handle();
+    let titled = |title: &str| LaneNew {
+        title: title.to_string(),
+        ..new("feature")
+    };
+    let running = w.open(titled("在跑"));
+    let queued = h
+        .open_job(foreman::store::NewJob {
+            after: vec![running],
+            stream: Words::new("主線"),
+            ..store_common::started_walk_job("排著", true)
+        })
+        .unwrap();
+    let gate = h.open_job(store_common::started_walk_job("停著", true));
+    let gate = gate.unwrap();
+    let paused = w.open(titled("暫停"));
+    move_to(&h, paused, Move::To(Shelf::Paused), Actor::Program).unwrap();
+    w.sql(&format!(
+        "INSERT INTO grants (job_id, what, given, actor, at) VALUES ({running}, 'through', 1, 'web', 1)"
+    ));
+    let changes = h.subscribe().unwrap();
+    for job in [running, queued, gate, paused] {
+        let (before, old) = (itself(&w, job), w.job(job).row);
+        let lane = w.wrap(job, "  首頁改版 ").unwrap();
+        assert_eq!(itself(&w, job), before);
+        let now = w.job(job).row;
+        assert_eq!(now.version, old.version + 1);
+        assert_eq!(now.parent.map(|(p, _)| p), Some(lane));
+        let l = w.job(lane);
+        assert!(l.table.unwrap().leads());
+        assert_eq!(l.row.title, "首頁改版");
+        assert_eq!(
+            (l.row.project, l.row.stream, l.row.purpose),
+            (old.project, old.stream, old.purpose)
+        );
+        assert_eq!((l.row.place, l.row.started), (Place::ThisWeek, true));
+        let open = matches!(l.row.job.status, Status::WaitingChildren { open: true, .. });
+        assert!(open, "{:?}", l.row.job.status);
+        let grants = format!("SELECT count(*) FROM grants WHERE job_id = {lane}");
+        assert_eq!(w.count(&grants), 0);
+        let told: Vec<Changed> = changes.try_iter().collect();
+        let changed = |job, version| Changed::Job { job, version };
+        let want = [
+            changed(lane, 1),
+            changed(lane, l.row.version),
+            changed(job, now.version),
+        ];
+        assert_eq!(told, want);
+    }
+}
+
+/// 版本號對不上、寫到一半出錯：原本那件沒動，也沒有多一件空的子專案。
+#[test]
+fn wrapping_is_all_or_nothing() {
+    let w = World::new("lane-atomic");
+    let job = w.open(new("topic"));
+    let seen = w.job(job).row.version + 1;
+    let title = "改版".to_string();
+    let before = dump(&w.db);
+    let got = w.w.handle().wrap_lane(LaneWrap { job, title, seen });
+    assert!(matches!(got, Err(StoreError::Stale { .. })), "{got:?}");
+    assert_eq!(dump(&w.db), before);
+    w.sql(
+        "CREATE TRIGGER no_note BEFORE INSERT ON history \
+         WHEN json_extract(NEW.note, '$.kind') = 'child_attached' \
+         BEGIN SELECT RAISE(ABORT, '寫不進去'); END",
+    );
+    let before = dump(&w.db);
+    let got = w.wrap(job, "改版");
+    assert!(matches!(got, Err(StoreError::Db(_))), "{got:?}");
+    assert_eq!(dump(&w.db), before);
+}
+
+#[test]
+fn what_cannot_be_wrapped_says_why() {
+    let w = World::new("lane-no-wrap");
+    let h = w.w.handle();
+    let job = w.open(new("topic"));
+    w.no_wrap(job, "", "子專案的名字還沒寫");
+    let long = "字".repeat(LANE_TITLE_MAX + 1);
+    w.no_wrap(job, &long, "子專案的名字最多 100 個字，現在 101 個");
+    let lane = w.wrap(job, "首頁改版").unwrap();
+    w.no_wrap(job, "再一層", "這件已經在「首頁改版」底下，不能再升級");
+    w.no_wrap(lane, "再一層", "這件自己就是子專案");
+    let ended = h.open_job(new_job("結束的")).unwrap();
+    drop_job(&h, ended, "不做了", Actor::Program).unwrap();
+    w.no_wrap(ended, "改版", "這件已經結束了，不能升級");
+}
+
+/// 〔新增工作〕的選項：登記過的專案全列，不能改程式的寫原因；只列步驟表發布了的類型。
+#[test]
+fn the_form_lists_every_project_and_the_types_that_open() {
+    let w = World::bare("lane-choices");
+    let choices = || {
+        let r = Reader::open(&w.db).unwrap();
+        r.one_read(|s| s.new_job()).unwrap()
+    };
+    assert_eq!(choices(), None);
+    w.publish("report");
+    let got = choices().unwrap();
+    assert_eq!(got.types, ["measure", "document"]);
+    w.publish("small-fix");
+    let got = choices().unwrap();
+    assert_eq!(got.types, ["fix", "measure", "document"]);
+    let projects: Vec<(&str, Option<&str>)> = (got.projects.iter())
+        .map(|p| (p.name.as_str(), p.why.as_deref()))
+        .collect();
+    let raw = "專案 raw 還沒查過跑不跑得起來";
+    assert_eq!(projects, [("demo", None), ("raw", Some(raw))]);
+}

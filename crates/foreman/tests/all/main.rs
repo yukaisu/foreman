@@ -30,6 +30,8 @@ mod backup_work;
 mod batch_watch;
 #[path = "../board_plan.rs"]
 mod board_plan;
+#[path = "../card_rounds.rs"]
+mod card_rounds;
 #[path = "../chat_flow.rs"]
 mod chat_flow;
 #[path = "../check_alongside.rs"]
@@ -112,6 +114,8 @@ mod engine_facts;
 mod engine_lead;
 #[path = "../engine_start.rs"]
 mod engine_start;
+#[path = "../engine_waits.rs"]
+mod engine_waits;
 #[path = "../every_test_file_is_listed.rs"]
 mod every_test_file_is_listed;
 #[path = "../exec_file_only.rs"]
@@ -250,6 +254,10 @@ mod outbound_scan;
 mod outbound_squash;
 #[path = "../own_systemd.rs"]
 mod own_systemd;
+#[path = "../pace_watch.rs"]
+mod pace_watch;
+#[path = "../panel_together.rs"]
+mod panel_together;
 #[path = "../paused_work.rs"]
 mod paused_work;
 #[path = "../power_loss.rs"]
@@ -354,6 +362,8 @@ mod store_grant_pass;
 mod store_held;
 #[path = "../store_helpers.rs"]
 mod store_helpers;
+#[path = "../store_lane.rs"]
+mod store_lane;
 #[path = "../store_lead_grant.rs"]
 mod store_lead_grant;
 #[path = "../store_leftovers.rs"]
@@ -366,6 +376,8 @@ mod store_look;
 mod store_migrations;
 #[path = "../store_open.rs"]
 mod store_open;
+#[path = "../store_pace.rs"]
+mod store_pace;
 #[path = "../store_place.rs"]
 mod store_place;
 #[path = "../store_press_check.rs"]
@@ -378,6 +390,8 @@ mod store_questions;
 mod store_read_each;
 #[path = "../store_rearrange.rs"]
 mod store_rearrange;
+#[path = "../store_reopen.rs"]
+mod store_reopen;
 #[path = "../store_reserved.rs"]
 mod store_reserved;
 #[path = "../store_runs.rs"]
@@ -390,6 +404,8 @@ mod store_stage_four;
 mod store_start;
 #[path = "../store_through.rs"]
 mod store_through;
+#[path = "../store_waits.rs"]
+mod store_waits;
 #[path = "../store_web_marks.rs"]
 mod store_web_marks;
 #[path = "../store_words.rs"]
@@ -430,6 +446,8 @@ mod web_fixtures_shape;
 mod web_fixtures_store;
 #[path = "../web_format.rs"]
 mod web_format;
+#[path = "../web_lane.rs"]
+mod web_lane;
 #[path = "../web_pair.rs"]
 mod web_pair;
 #[path = "../web_press_dedupe.rs"]
@@ -442,6 +460,8 @@ mod web_press_table;
 mod web_server;
 #[path = "../web_upgrade.rs"]
 mod web_upgrade;
+#[path = "../web_waits.rs"]
+mod web_waits;
 #[path = "../who_asks.rs"]
 mod who_asks;
 #[path = "../who_default.rs"]

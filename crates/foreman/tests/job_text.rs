@@ -53,8 +53,10 @@ fn note_kind(n: &Note) -> &'static str {
         Note::StartPressed => "start_pressed",
         Note::WorkerLost { .. } => "worker_lost",
         Note::Dropped { .. } => "dropped",
+        Note::Reopened { .. } => "reopened",
         Note::Retitled { .. } => "retitled",
         Note::StreamChanged { .. } => "stream_changed",
+        Note::TypeChanged { .. } => "type_changed",
         Note::ChildAdded { .. } => "child_added",
         Note::AddRefused { .. } => "add_refused",
         Note::Attached { .. } => "attached",
@@ -63,6 +65,8 @@ fn note_kind(n: &Note) -> &'static str {
         Note::ChildDetached { .. } => "child_detached",
         Note::WaitsChanged { .. } => "waits_changed",
         Note::ChildWaitsChanged { .. } => "child_waits_changed",
+        Note::WaitSet { .. } => "wait_set",
+        Note::WaitOver { .. } => "wait_over",
         Note::ChildPlanPassed { .. } => "child_plan_passed",
         Note::TableSwitched { .. } => "table_switched",
         Note::CriteriaGiven { .. } => "criteria_given",
@@ -270,11 +274,26 @@ fn every_history_note_reads_as_a_chinese_line() {
             "放棄了，併進工作 7：重複了",
         ),
         (
+            Note::Reopened {
+                to: Place::Later,
+                from: None,
+                left: None,
+            },
+            "重新開啟，放回「以後」",
+        ),
+        (
             Note::Retitled {
                 from: "搜尋結果加上庫存".into(),
                 to: "搜尋結果顯示庫存".into(),
             },
             "標題從「搜尋結果加上庫存」改成「搜尋結果顯示庫存」",
+        ),
+        (
+            Note::TypeChanged {
+                from: Some("topic".into()),
+                to: "measure".into(),
+            },
+            "類型從「討論與選型」改成「量測與實驗」",
         ),
         (
             Note::StreamChanged {
@@ -521,7 +540,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
     ];
-    covers(&samples, note_kind, 50);
+    covers(&samples, note_kind, 52);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -536,6 +555,20 @@ fn every_history_note_reads_as_a_chinese_line() {
         was: Status::Pending,
     };
     assert_eq!(text::note(&dropped, &steps), "放棄了：不做了");
+    // 重新開啟：從上面那件底下拿掉、另開的，各有自己的說法。
+    let reopened = |from, left| Note::Reopened {
+        to: Place::ThisWeek,
+        from,
+        left,
+    };
+    assert_eq!(
+        text::note(&reopened(None, Some(30)), &steps),
+        "重新開啟，放回「本週」；工作 30 已經不管它了，從那件底下拿掉"
+    );
+    assert_eq!(
+        text::note(&reopened(Some(12), None), &steps),
+        "從工作 12 重新開啟，另開的這件，按〔開始〕才會動"
+    );
     // 答題是人選的、照預設到期，各有自己的說法。
     let chosen = Note::QuestionAnswered {
         question: 3,
@@ -605,6 +638,13 @@ fn every_history_note_reads_as_a_chinese_line() {
             "主線從「找書」改成「vfa」",
         ),
         (stream(None, None), "主線改成沒有"),
+        (
+            Note::TypeChanged {
+                from: None,
+                to: "fix".into(),
+            },
+            "類型設成「修正錯誤」",
+        ),
     ];
     for (n, want) in &lines {
         assert_eq!(text::note(n, &steps), *want);
@@ -671,7 +711,13 @@ fn every_status_why_skip_and_place_reads_as_chinese() {
         ),
         (Why::MissingFact { fact: "m".into() }, "缺資料 m"),
         (Why::ChildCancelled { count: 2 }, "2 件子工作被取消"),
-        (Why::AfterCancelled { count: 1 }, "要等的工作有 1 件被取消"),
+        (
+            Why::AfterCancelled {
+                count: 1,
+                was: None,
+            },
+            "要等的工作有 1 件被取消",
+        ),
     ];
     covers(&whys, why_kind, 7);
     for (w, want) in &whys {

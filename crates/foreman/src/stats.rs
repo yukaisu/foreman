@@ -172,6 +172,7 @@ fn press(note: &Note) -> Press {
         Note::QuestionAnswered { how, .. } if how == "chosen" => Press::Only,
         Note::TableSwitched { .. } => Press::Switch,
         Note::WaitsChanged { .. } => Press::Unsticks,
+        Note::WaitSet { .. } | Note::WaitOver { .. } => Press::Only,
         Note::Granted { .. }
         | Note::QuestionAnswered { .. }
         | Note::Skipped {
@@ -191,8 +192,10 @@ fn press(note: &Note) -> Press {
         | Note::WorkerLost { .. }
         | Note::QuotaHit { .. }
         | Note::Dropped { .. }
+        | Note::Reopened { .. }
         | Note::Retitled { .. }
         | Note::StreamChanged { .. }
+        | Note::TypeChanged { .. }
         | Note::ChildAdded { .. }
         | Note::AddRefused { .. }
         | Note::Attached { .. }
@@ -344,6 +347,7 @@ pub fn count(
                 | Note::Rejected { .. }
                 | Note::FactGiven { .. }
                 | Note::WaitsChanged { .. }
+                | Note::WaitSet { .. }
                 | Note::Halted { .. } => (now, left) = (None, true),
                 _ => {}
             }

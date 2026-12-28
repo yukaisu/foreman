@@ -46,7 +46,8 @@ const ALLOWED: [(&str, &[&str]); 8] = [
     ("在跑", &["該走下一格", "等你", "做完", "取消", "被停掉"]),
     ("等你", &["該走下一格", "在跑", "等子工作", "做完", "取消"]),
     ("等子工作", &["該走下一格", "等你", "做完", "取消"]),
-    ("被停掉", &["在跑", "取消"]),
+    // 做到一半放著等別件、那件被取消：停下等你；核准從那一格接。
+    ("被停掉", &["在跑", "取消", "等你"]),
     ("做完", &[]),
     ("取消", &[]),
 ];
@@ -598,8 +599,10 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
                     | Note::Opened
                     | Note::StartPressed
                     | Note::Dropped { .. }
+                    | Note::Reopened { .. }
                     | Note::Retitled { .. }
                     | Note::StreamChanged { .. }
+                    | Note::TypeChanged { .. }
                     | Note::ChildAdded { .. }
                     | Note::AddRefused { .. }
                     | Note::Attached { .. }
@@ -608,6 +611,8 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
                     | Note::ChildDetached { .. }
                     | Note::WaitsChanged { .. }
                     | Note::ChildWaitsChanged { .. }
+                    | Note::WaitSet { .. }
+                    | Note::WaitOver { .. }
                     | Note::ChildPlanPassed { .. }
                     | Note::PlanLookSet { .. }
                     | Note::PlanLookCleared { .. }

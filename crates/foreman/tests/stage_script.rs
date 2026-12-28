@@ -263,6 +263,7 @@ impl Site {
         exec_file::write(&dir.join("prod/bin/foreman"), "#!/bin/sh\n# 正式那支\n");
         // 假 gitleaks 不放在 PATH 上（`FOREMAN_STAGE_GITLEAKS` 指過去）：找不到的那列拿掉這個變數就找不到。
         exec_file::write(&dir.join("tools/gitleaks"), "#!/bin/sh\nexit 0\n");
+        exec_file::write(&dir.join("tools/cswap"), "#!/bin/sh\nexit 0\n");
         // 正式服務的 PATH 上才有的 claude：照別的 PATH 找會找不到。
         exec_file::write(&dir.join("ai/claude"), "#!/bin/sh\nexit 0\n");
         // 測試環境上一次裝的那支（deploy 開頭拿它查資料檔帶不帶記號）。
@@ -448,6 +449,10 @@ impl Site {
         self.dir.join("tools/gitleaks")
     }
 
+    fn cswap(&self) -> PathBuf {
+        self.dir.join("tools/cswap")
+    }
+
     /// 放備份的資料夾：上一層在、它自己還沒建。
     fn backups(&self) -> PathBuf {
         self.dir.join("disk/backups")
@@ -494,6 +499,7 @@ impl Site {
             .env("FAKE_FOREMAN", self.dir.join("fake/foreman"))
             .env("JOURNAL", "new")
             .env("FOREMAN_STAGE_GITLEAKS", self.gitleaks())
+            .env("FOREMAN_STAGE_CSWAP", self.cswap())
             .env("FOREMAN_STAGE_BACKUPS", self.backups())
             .env_remove("NO_BACKUP")
             .env_remove("CLAUDE_BAD")
@@ -1221,6 +1227,10 @@ fn promote_runs_the_steps_in_order() {
         format!(
             "foreman service add-gitleaks --name foreman --gitleaks {}",
             s.gitleaks().display()
+        ),
+        format!(
+            "foreman service add-cswap --name foreman --cswap {}",
+            s.cswap().display()
         ),
         format!(
             "foreman service add-backups --name foreman --backups {}",
@@ -2204,6 +2214,42 @@ fn gitleaks_is_found_first_and_added_after_install_before_restart() {
     );
 }
 
+/// 找不到 cswap：deploy、promote 一開始就停、什麼都沒裝。找得到：裝好新版之後、重起之前叫新版補進服務檔；
+/// 正式服務檔寫的那支還能執行就用它，不能了改用環境變數的。拿掉補那一步、或不看能不能執行，這支會紅。
+#[test]
+fn cswap_is_found_first_and_a_dead_one_in_the_unit_is_replaced() {
+    let s = Site::new("cswap");
+    s.passed(&s.head());
+    for what in ["deploy", "promote"] {
+        let r = s.run(what, &[("FOREMAN_STAGE_CSWAP", "")]);
+        assert_eq!(r.code, Some(1), "{what}：{}", r.all);
+        assert!(r.all.contains("找不到 cswap"), "{what}：{}", r.all);
+        assert!(touched_nothing(&r), "{what}：{}", r.log);
+    }
+    let added = |r: &Ran| {
+        assert_eq!(r.code, Some(0), "{}", r.all);
+        let at = |p: &str| {
+            (r.log.lines().position(|l| l.starts_with(p)))
+                .unwrap_or_else(|| panic!("沒叫 {p}：{}", r.log))
+        };
+        let head = "foreman service add-cswap --name stage-foreman --cswap ";
+        let add = at(head);
+        assert!(at("cargo install") < add, "{}", r.log);
+        let restart = at("systemctl --user restart stage-foreman");
+        assert!(add < restart, "{}", r.log);
+        PathBuf::from(&r.log.lines().nth(add).unwrap()[head.len()..])
+    };
+    assert_eq!(added(&s.run("deploy", &[])), s.cswap());
+    let unit = s.dir.join("prod/foreman.service");
+    let text = std::fs::read_to_string(&unit).unwrap();
+    let mine = s.dir.join("tools/cswap-prod");
+    let with = format!(" run --cswap \"{}\" ", mine.display());
+    std::fs::write(&unit, text.replacen(" run ", &with, 1)).unwrap();
+    assert_eq!(added(&s.run("deploy", &[])), s.cswap(), "那支已經不在");
+    exec_file::write(&mine, "#!/bin/sh\nexit 0\n");
+    assert_eq!(added(&s.run("deploy", &[])), mine);
+}
+
 /// 放備份的位置：沒給就用正式服務檔記著的；給了新的就用新的，但本機保護清單還寫著舊的就先停、什麼都沒動。
 /// 測試環境裝新版：重起之前寫進它自己的資料夾。拿掉任一步這支紅。
 #[test]
@@ -2262,6 +2308,8 @@ fn the_backup_place_is_remembered_and_moved_with_the_list() {
     let setup = script.split("cmd_setup() {").nth(1).unwrap();
     let setup = setup.split("\n}\n").next().unwrap();
     assert!(setup.contains("--backups \"$STAGE_HOME/backups\""));
+    // 少了它，剛裝好的測試環境讀不到用量，條件到了的工作都不會自己開始。
+    assert!(setup.contains("--cswap \"$CSWAP\""));
 }
 
 /// 測試環境練習用的 repo 要在程式的名單上，不在的話 setup 登記不了它。

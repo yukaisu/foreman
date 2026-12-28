@@ -97,7 +97,7 @@ fn one_read_sees_one_moment_even_when_someone_writes() {
             .unwrap();
             w.say(id, 1, json!({"want": "寫到一半加的"}));
             assert!(
-                s.sides(&[id])?[&id].lines.is_empty(),
+                s.sides(&[id], NOW)?[&id].lines.is_empty(),
                 "看到了後來才寫的那句"
             );
             Ok((before, title(s)?))
@@ -701,7 +701,7 @@ fn asks_from_an_earlier_stop_are_not_shown() {
     for kind in ["approved", "rejected", "retried", "fact_given"] {
         w.exec("DELETE FROM history WHERE job_id = ?1 AND seq > 2", [id]);
         w.put("history", json!({"job_id": id, "seq": 3, "at": ago(1), "version": 1, "actor": "web", "note": json!({"kind": kind}).to_string()}));
-        let side = w.reader.one_read(|s| s.sides(&[id])).unwrap();
+        let side = w.reader.one_read(|s| s.sides(&[id], NOW)).unwrap();
         assert_eq!(side[&id].answered_at, Some(ago(1)), "{kind}");
     }
     let w = World::full("web-data-asks-gate");
@@ -1629,4 +1629,123 @@ fn others_say_if_reviewed() {
         job(&home(&w), id)["pr"]["others"],
         json!([{"sha": "f0", "title": "別人推的", "seen": true}, {"sha": "f1", "title": "舊的", "seen": false}])
     );
+}
+
+/// 看板那張卡：舊表的欄是估的、字全空；步驟表有寫的照它放。AI 交了說明的，只有停在那一關時給「目前進度」那幾格，
+/// 按過就收回；讀不出來的工作整張是 null，存壞的那句空著並提醒。
+#[test]
+fn the_board_card_follows_the_step_and_drops_old_words() {
+    let mut w = World::full("web-data-card");
+    let h = home(&w);
+    for (key, column) in [
+        ("approve_plan", json!("answer")),
+        ("merge", json!("result")),
+        ("undecided", json!("goal")),
+        ("finished", Value::Null),
+    ] {
+        let card = job(&h, w.ids[key])["card"].clone();
+        let mut want = json!({"type": null, "column": column, "guessed": !column.is_null(), "incomplete": false});
+        for k in [
+            "name",
+            "change",
+            "origin",
+            "progress",
+            "stuck",
+            "todo",
+            "after",
+            "note",
+            "wait",
+            "came_from",
+        ] {
+            want[k] = Value::Null;
+        }
+        assert_eq!(card, want, "{key}");
+    }
+    assert_eq!(job(&h, w.ids["unreadable"])["card"], Value::Null);
+    // 表上連進度段都沒有：還沒決定要不要做的放定目標，開始做了放做出來。
+    let bare = "format = 4\nname = \"bare\"\ntitle = \"x\"\n\n[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n";
+    for (key, start, column) in [("bare_new", false, "goal"), ("bare_on", true, "make")] {
+        let id = w.open(key, "沒標進度的", bare, start);
+        let card = job(&home(&w), id)["card"].clone();
+        assert_eq!(
+            (&card["column"], &card["guessed"]),
+            (&json!(column), &json!(true)),
+            "{key}"
+        );
+    }
+
+    let table = "format = 16\nname = \"card\"\ntitle = \"x\"\nwork_type = \"feature\"\n\n\
+        [[step]]\nid = \"say\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ncolumn = \"goal\"\ncard = \"ask\"\n\n\
+        [[step]]\nid = \"ok\"\nkind = \"gate\"\ntitle = \"方向\"\ncolumn = \"goal\"\nreject_to = \"say\"\n\n\
+        [[step]]\nid = \"code\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ncolumn = \"make\"\ncard = \"ask\"\n\n\
+        [[step]]\nid = \"again\"\nkind = \"gate\"\ntitle = \"合併\"\ncolumn = \"result\"\nreject_to = \"say\"\n";
+    let id = w.open("card", "搜尋加庫存", table, true);
+    let card = |w: &World| job(&home(w), id)["card"].clone();
+    let at = |w: &World| {
+        let c = card(w);
+        let shown = ["progress", "stuck", "todo", "after"].map(|k| c[k].is_string());
+        (c["column"].clone(), c["name"].is_string(), shown)
+    };
+    let written = |step: &str| {
+        json!({"card": {
+            "name": "搜尋｜庫存", "change": "看得到庫存", "origin": "要打電話問", "progress": "寫好了",
+            "stuck": "要你同意", "todo": "看一眼", "after": "開始寫", "step": step,
+        }})
+    };
+    assert_eq!(at(&w), (json!("goal"), false, [false; 4]));
+    w.pass(id, Report::default(), written("say"));
+    assert_eq!(at(&w), (json!("goal"), true, [true; 4]));
+    assert_eq!(
+        (&card(&w)["type"], &card(&w)["guessed"]),
+        (&json!("feature"), &json!(false))
+    );
+    // 核准過：下一格 AI 在跑，舊的進度收回，名稱留著。
+    w.approve(id);
+    assert_eq!(at(&w), (json!("make"), true, [false; 4]));
+    // 核准之後才開始的那次寫的是現在的事：同一刻的核准比它早一筆，不算過期。
+    w.pass(id, Report::default(), written("code"));
+    assert_eq!(at(&w), (json!("result"), true, [true; 4]));
+    // 停在同一關、寫卡之後又有關卡核准過（合併沒過退回來就是這樣）：收回。
+    let approved = json!({"kind": "approved", "step": 3}).to_string();
+    w.put("history", json!({"job_id": id, "seq": 90, "at": ago(1), "version": 1, "actor": "web", "note": approved}));
+    assert_eq!(at(&w), (json!("result"), true, [false; 4]));
+
+    w.exec(
+        "UPDATE lines SET value = '{\"name\":1}' WHERE job_id = ?1",
+        [id],
+    );
+    let h = home(&w);
+    assert_eq!(job(&h, id)["card"]["name"], Value::Null);
+    let key = format!("工作 {id} 的「說明卡」讀不出來");
+    let told = h["health"].as_array().unwrap().iter();
+    assert!(
+        told.map(|x| x["raw"].as_str().unwrap())
+            .any(|r| r.contains(&key))
+    );
+}
+
+/// 六種去向都照原樣給網頁；沒寫的那個選項是 null，不是少一格。
+#[test]
+fn every_place_an_option_can_go_reaches_the_page() {
+    let w = World::full("web-data-goes");
+    let choose = w.ids["choose"];
+    let all = [
+        json!({"to": "outside", "what": "定位器到貨"}),
+        json!({"to": "notice", "what": "你談完合約"}),
+        json!({"to": "date", "date": "2027-01-31"}),
+        json!({"to": "job", "job": 31}),
+        json!({"to": "pause"}),
+        json!({"to": "end"}),
+    ];
+    let options =
+        |w: &World| job(&home(w), choose)["you"]["detail"]["questions"][0]["options"].clone();
+    for goes in all {
+        w.exec(
+            "UPDATE questions SET options = json_set(options, '$[1].goes', json(?1)) WHERE id = 1",
+            [goes.to_string()],
+        );
+        let got = options(&w);
+        assert_eq!(got[1]["goes"], goes);
+        assert_eq!(got[0].get("goes"), Some(&Value::Null), "{got}");
+    }
 }

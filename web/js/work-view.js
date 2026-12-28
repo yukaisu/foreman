@@ -1,6 +1,7 @@
 // 新面板的畫法：頂部、三種排法、右側說明、已結束清單。資料怎麼算在 work-data.js，狀態與事件在 work.js。
 // 每個會重畫的按鈕帶 data-k：重畫後靠它把鍵盤焦點還回去。
 import { fill, h, icon } from './dom.js';
+import { autoArea, choices, renderAct, reopenRow } from './work-act.js';
 import { COLUMNS, hits, lanesOf, visible } from './work-data.js';
 
 const $ = (id) => document.getElementById(id);
@@ -128,8 +129,9 @@ export function placeThumb() {
 export function renderFoot(model, foot, env) {
   fill($('counts'),
     model ? [h('span', { class: 'fn' }, `需要你處理 ${model.need}`), sep(), h('span', {}, `未結束 ${model.open}`)] : null,
-    model && foot.other ? [sep(), h('a', { href: env.home(), id: 'other', 'data-k': 'other' }, `另有 ${foot.other} 件要處理，在原本的首頁`)] : null,
+    model && (foot.other || foot.rest) ? [sep(), h('button', { type: 'button', id: 'other', 'data-k': 'other', on: { click: () => env.on.other('list') } }, foot.other ? `另有 ${foot.other} 件要處理` : '合併後剩下的事')] : null,
     model && foot.sys ? [sep(), h('a', { href: env.home(), id: 'sys', 'data-k': 'sys' }, h('b', {}, foot.sys.bold), foot.sys.text, foot.sys.more ? `（${foot.sys.more}）` : null)] : null,
+    model ? [sep(), h('a', { href: env.home(), id: 'old-home', 'data-k': 'old-home' }, '原本的首頁（每日整理、每週規劃、早會稿、回報等）')] : null,
     foot.fresh ? [sep(), h('button', { type: 'button', id: 'fresh', 'data-k': 'fresh', on: { click: env.on.reload } }, '網頁換新版了，按這裡重新整理')] : null);
   $('corner').hidden = !model;
   $('corner').setAttribute('aria-expanded', String(env.ended.open));
@@ -149,15 +151,33 @@ export function renderEnded(model, env) {
   if (!env.ended.open) return fill(box);
   fill(box, h('header', {}, h('b', {}, '已結束'), h('span', {}, `最近 ${Math.min(ENDED_SHOWN, model.ended.length)} 件`)), model.ended.slice(0, ENDED_SHOWN).map((e) => {
     const d = h('details', { name: 'ended', 'data-ended': e.id, on: { toggle: () => env.on.ended(e.id, d.open) } },
-      h('summary', { 'data-k': `ended:${e.id}` }, h('span', { class: 'en' }, e.name), h('span', {}, e.day), h('span', {}, `#${e.id}`)), h('p', {}, e.out));
+      h('summary', { 'data-k': `ended:${e.id}` }, h('span', { class: 'en' }, e.name), h('span', {}, e.day), h('span', {}, `#${e.id}`)), h('p', {}, e.out), env.ended.id === e.id ? env.reopen(e.id, reopenRow) : null);
     d.open = env.ended.id === e.id;
     return d;
   }));
   box.scrollTop = top;
 }
 
-// 右側說明。d 是 detailOf 的結果；nav 是 {prev, next}（上一件、下一件的編號或 undefined）；enter 是剛打開（滑進來）。
-export function renderDrawer(d, nav, env, enter) {
+export const renderAuto = (view, env) => fill($('auto'), autoArea(view, env.auto, env));
+
+// 內容分頁：分頁列與現在那頁；左右鍵換頁。內容畫壞（後端給了格式外的值）只壞這一塊。
+export function sheet(view, tab, env) {
+  const keys = view.tabs.map((t) => t.key);
+  const go = (e) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    env.on.tab(keys[(keys.indexOf(tab) + step + keys.length) % keys.length]);
+  };
+  let body;
+  try { body = view.body(tab); } catch (e) { body = h('p', {}, `這一頁畫不出來：${String(e?.message ?? e)}`); }
+  return h('section', { class: 'sheet' },
+    keys.length > 1 ? h('div', { class: 'tabs', role: 'tablist', 'aria-label': '內容分頁', on: { keydown: go } }, view.tabs.map((t) => h('button', { type: 'button', role: 'tab', id: `wtab-${t.key}`, 'aria-selected': String(t.key === tab), 'aria-controls': 'sheet-body', tabindex: t.key === tab ? 0 : -1, 'data-k': `tab:${t.key}`, on: { click: () => env.on.tab(t.key) } }, t.label))) : null,
+    h('div', { class: `sb t-${tab}`, id: 'sheet-body', role: keys.length > 1 ? 'tabpanel' : null, 'aria-labelledby': keys.length > 1 ? `wtab-${tab}` : null }, body));
+}
+
+// 右側說明。d 是 detailOf 的結果；it 是 {job, view, tab}（那件、views.js 的內容、現在的分頁）；nav 是 {prev, next}（上一件、下一件的編號或 undefined）；enter 是剛打開（滑進來）。
+export function renderDrawer(d, it, nav, env, enter) {
   const box = $('drawer');
   const top = box.querySelector('.cards')?.scrollTop ?? 0;
   const old = box.querySelector('.drawer')?.dataset.job;
@@ -171,11 +191,12 @@ export function renderDrawer(d, nav, env, enter) {
       ib('big', '展開', ' sp', env.on.wide, env.wide ? '還原' : '展開'), ib('close', '關閉', '', env.on.close)),
     h('div', { class: 'dh' }, h('h3', {}, d.name), h('span', { class: 'id' }, `#${d.id}`)),
     h('div', { class: 'brief' }, d.change ? h('p', {}, d.change) : null,
-      h('div', { class: 'm' }, d.project ? h('span', {}, d.project) : null, tag(d.type), h('span', { class: `ph2 ${tone(d.column)}` }, icon(`w-${d.column}`, 'ph'), COLUMN[d.column]), d.incomplete ? h('span', {}, '資料不完整') : null),
+      h('div', { class: 'm' }, d.project ? h('span', {}, d.project) : null, tag(d.type), h('span', { class: `ph2 ${tone(d.column)}` }, icon(`w-${d.column}`, 'ph'), COLUMN[d.column]), d.incomplete ? h('span', {}, '資料不完整') : null,
+        d.from ? h('button', { class: 'from', type: 'button', title: d.from.title, 'data-k': 'from', on: { click: () => env.on.open(d.from.id) } }, `從 #${d.from.id} 來`) : null),
       d.track ? h('div', { class: 'sts' }, d.track.names.map((n, i) => h('span', { class: `${tone(d.track.columns[i])} ${i < d.track.at ? 'past' : i === d.track.at ? 'cur' : ''}` }, n))) : null),
     h('div', { class: 'cards' }, h('section', { class: `story${need ? ' mine' : ''}` },
-      h('div', { class: 'now-h' }, state(d.status), age(d.age)), h('dl', {}, d.rows.map(line)),
-      d.note ? h('div', { class: 'memo', 'data-row': 'note' }, h('span', {}, '備註'), h('p', {}, d.note)) : null)),
-    h('div', { class: 'dfoot' }, h('a', { class: `go${need ? ' pri' : ''}`, href: env.home(d.id), 'data-k': 'go' }, d.act ? '到原本的首頁處理' : '在原本的首頁看', icon('w-out', '')))));
+      h('div', { class: 'now-h' }, state(d.status), age(d.age)), h('dl', {}, d.rows.map(line)), choices(it.job, env),
+      d.note ? h('div', { class: 'memo', 'data-row': 'note' }, h('span', {}, '備註'), h('p', {}, d.note)) : null), sheet(it.view, it.tab, env)),
+    renderAct(it.job, it.view, it.tab, env)));
   if (old === String(d.id)) box.querySelector('.cards').scrollTop = top;
 }

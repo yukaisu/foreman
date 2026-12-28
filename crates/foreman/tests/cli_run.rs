@@ -46,6 +46,7 @@ use foreman::store::{By, JobId, Millis, Project};
 use foreman::web::data::home_gated;
 use foreman::worker::gate::{Gate, STALL_AFTER};
 use foreman::worker::watch::Config;
+use foreman_core::decide::Status;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -86,6 +87,62 @@ fn once(home: &Path, args: &[&str]) -> (Option<i32>, String, String) {
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+/// 沒給 `--cswap`：按過開始、在等日期與等別件的，條件到了都不自己開始，開場說得出原因；給了就接著開始，而且讀數真的存進去。
+/// 拿掉 `cmd_run.rs` 開場先記「還沒讀到」那段（`pace_watch::opening`）會紅。
+#[test]
+fn without_cswap_nothing_starts_by_itself() {
+    let dir = temp_dir("run-cswap");
+    let db = dir.join("demo.db");
+    let (dated, after) = {
+        // 開的時候日子還沒到、等的那件還沒做完；控制程式起來時兩樣都到了。
+        let w = Writer::open(&db, clock()).unwrap();
+        let h = w.handle();
+        let mut new = engine_common::started(engine_common::AI1, "那天再做");
+        new.not_before = Some(store_common::NOW + 1);
+        let dated = h.open_job(new.clone()).unwrap();
+        let first = engine_common::started(engine_common::AI1, "先做");
+        let first = h.open_job(first).unwrap();
+        (new.not_before, new.after) = (None, vec![first]);
+        let after = h.open_job(new).unwrap();
+        let done = store_common::passed(1, None);
+        store_common::send(&h, first, done, foreman::store::Actor::Program).unwrap();
+        (dated, after)
+    };
+    let pending = |job| engine_common::status(&db, job) == Status::Pending;
+    let t = tables();
+    let mut args = run_args(db.to_str().unwrap(), "", t.to_str().unwrap());
+    args.drain(3..5);
+    // 巡過幾輪：示範表那件做完就是巡過了。
+    new_job(&dir, &db);
+    let mut run = Running::start(&dir, &args);
+    run.wait_for("巡過了", |ls| ls.iter().any(|l| l.starts_with("第 ")));
+    run.wait_for("說沒設定", |ls| {
+        ls.iter().any(|l| l.contains("沒設定 cswap"))
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    run.signal("TERM");
+    assert_eq!(run.wait().code(), Some(0));
+    assert!(pending(dated) && pending(after), "{:#?}", run.lines());
+    let r = Reader::open(&db).unwrap();
+    let why = r.pace().unwrap().unwrap().why.unwrap();
+    assert!(why.contains("沒設定 cswap"), "{why}");
+
+    let cswap = dir.join("cswap");
+    let script = "#!/bin/sh\nnow=$(date -u +%Y-%m-%dT%H:%M:%SZ)\necho '{\"schemaVersion\":1,\"accounts\":[{\"email\":\"a@example.com\",\"active\":true,\"usageStatus\":\"ok\",\"usage\":{\"sevenDay\":{\"pct\":10.0,\"expectedPct\":50.0}},\"usageFetchedAt\":\"'$now'\"}]}'\n";
+    claude_fake::exec_file::write(&cswap, script);
+    args.extend(["--cswap", cswap.to_str().unwrap()]);
+    let mut run = Running::start(&dir, &args);
+    let until = Instant::now() + Duration::from_secs(10);
+    while pending(dated) && pending(after) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    run.signal("TERM");
+    run.wait();
+    let left = [dated, after].into_iter().filter(|j| pending(*j)).count();
+    assert_eq!(left, 1, "一份讀數放一件：{:#?}", run.lines());
+    assert_eq!(r.pace().unwrap().unwrap().used, Some(10.0));
 }
 
 /// 用示範表開一件開好就開始的工作。

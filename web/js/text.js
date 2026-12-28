@@ -398,14 +398,36 @@ export function heldText(until, now, into) {
 export function nextDue(snapshot, now) {
   let at = null;
   for (const j of listOf(snapshot?.jobs)) {
-    const times = [...listOf(j.held).map((x) => x.until), j.snooze?.until];
+    const times = [...listOf(j.held).map((x) => x.until), j.snooze?.until, j.card?.wait?.until];
     for (const t of times) if (Number.isFinite(t) && t > now && (at === null || t < at)) at = t;
   }
   return at;
 }
 
-// 在等什麼：「等「A」做完，等到 12/11 09:00。」；null 是「馬上接著走。」
-export function waitsText(w, timeZone) {
+// 那個時間到了要重抓一次整包，還要等幾毫秒。setTimeout 超過約 24.8 天會變成馬上到點、一直重抓，所以最多先等一天，到了再算一次。
+const DUE_SLACK_MS = 1_000;
+export const dueDelay = (at, now) => Math.min(at - now + DUE_SLACK_MS, 86_400_000);
+
+// 使用者設的等待（`card.wait`）寫成一句。條件到了卻還沒開始的，接著寫被什麼擋著。
+export const HELD_BY = {
+  pace: '用量超過每天進度，降下來就自己開始',
+  pace_turn: '剛開始了別件，下一次讀到用量就輪到它',
+  pace_unknown: '讀不到用量，先不自己開始',
+  switch: '自動開始關著，要你按〔不再等待〕',
+};
+export function waitText(w, timeZone) {
+  const what = typeof w.what === 'string' && w.what.trim() ? w.what.trim() : '';
+  const base = {
+    outside: `等${what || '外部回覆'}`, notice: `等到${what || '你通知'}`, date: isTime(w.until) ? `等到 ${monthDay(w.until, timeZone)}` : '等到指定的日期',
+    job: `等「${w.job?.title ?? (w.job ? `#${w.job.id}` : '另一件')}」做完`,
+  }[w.kind] ?? '等條件到';
+  const held = own(HELD_BY, w.held_by);
+  return `${typeof w.picked === 'string' && w.picked ? `你選了「${w.picked}」，` : ''}${base}。${held ? `條件到了，${held}。` : ''}`;
+}
+
+// 在等什麼：「等「A」做完，等到 12/11 09:00。」；null 是「馬上接著走。」。使用者設了等待的（wait 有值）照那一筆寫。
+export function waitsText(w, timeZone, wait = null) {
+  if (wait) return waitText(wait, timeZone);
   if (!w) return '馬上接著走。';
   if (w.leftovers > 0) return `還有 ${w.leftovers} 件剩下的事沒處理。`;
   if (w.leftovers === -1) return '沒有交過剩下的事清單，要你看過再核准。';
@@ -637,6 +659,8 @@ export function resultText(reply) {
       return { phase: 'unpaired', text: UNPAIRED_TEXT };
     case 'refused': {
       if (reply.reason === 'failed') return { phase: 'bad', text: raw ? `沒成功：${REFUSED.failed}${raw}` : `沒成功：${REFUSED.failed.replace(/：$/, '')}` };
+      // 後端已經把原因寫成一句話的：照原文，前面不加別的。
+      if (reply.reason === 'told' && raw) return { phase: 'bad', text: `沒成功：${raw}` };
       const why = own(REFUSED, reply.reason);
       if (why) return { phase: 'bad', text: `沒成功：${why}` };
       const code = typeof reply.reason === 'string' ? `（${reply.reason}）` : '';

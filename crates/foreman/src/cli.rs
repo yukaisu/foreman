@@ -24,6 +24,7 @@ pub const USAGE: &str = "用法：
                   [--under <統籌工作的編號>]
                   [--purpose <目標>] [--about <說明>] [--risk-why <風險為什麼這樣標>]
                   [--know <none|some|full>] [--depth <skip|gist|edit|deep>]
+                  [--type <feature|fix|topic|measure|document>]
                   [--issue <GitHub 工作單的號碼或網址> | --no-issue]
                                       開一件工作；開出來停著，還沒決定哪週做；帶 --now 直接放本週並開始。
                                       給表名用登記的現行版，加 --trial 用試用版；表發布過之後，給檔案時內容要跟
@@ -35,6 +36,9 @@ pub const USAGE: &str = "用法：
                                       多深：skip 不用管、gist 抓重點、edit 要能自己改、deep 懂透。都要跟 --now
                                       一起給。標 deep 的改程式工作，合併卡會附一份白話講解；不合併的工作
                                       （討論、量測、寫文件）只記下來，不會有講解
+                                      --type 是哪一種工作：feature 功能開發、fix 修正錯誤、topic 討論與選型、
+                                      measure 量測與實驗、document 文件與視覺產出；沒給用步驟表寫的，表沒寫
+                                      （量測與寫文件共用的 report）就一定要給。開好之後不能改
                                       --issue 是對應的工作單，PR 合併後自動關；標題、目標、說明提到單號卻
                                       不用關時加 --no-issue，兩個都沒給就先不開；標題寫 Fix #12 這種會關單的字，
                                       關的又不是 --issue 那張，也不開。不會開 PR 的工作（討論、量測、寫文件）
@@ -130,14 +134,14 @@ pub const USAGE: &str = "用法：
   foreman run --tables <步驟表資料夾> [--ledger <流水帳>] [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
               [--github fake|gh] [--ai-path-prepend <資料夾>] [--claude-every <毫秒>] [--web-port <埠>] [--outputs <資料夾>]
               [--github-poll-ms <毫秒>] [--gitleaks <路徑>] [--backups <資料夾>] [--digest <資料夾>]
-              [--model-rules off]
+              [--cswap <路徑>] [--model-rules off]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
                                       --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI），
                                       只用在這台機器驗過的版本，一個都沒有時網頁照開、AI 先不起，在背景驗（約 3 分半），過了自己接著做。
                                       開著時每 10 分鐘看一次版本，新版在背景驗、過了才換
                                       --ai-path-prepend：把這個資料夾排到 AI 找程式的最前面
                                       --claude-every：開著時每幾毫秒看一次版本（測試用，預設與上限都是 600000）
-                                      開著時新首頁在 http://127.0.0.1:7341/；--web-port 換一個埠，給 0 隨便挑空的
+                                      開著時新面板在 http://127.0.0.1:7341/；--web-port 換一個埠，給 0 隨便挑空的
                                       --outputs：每件工作給你看的產出（截圖、報告、示意圖）放在這個資料夾底下，
                                       沒給放資料檔旁邊的 <資料檔名>-outputs/；起來時寫不進去就不啟動
                                       --github gh：推分支、開 PR、合併叫這台的 gh；預設 fake 是假 GitHub（遠端要是本機資料夾）
@@ -148,12 +152,14 @@ pub const USAGE: &str = "用法：
                                       沒給照開，但不會備份、首頁會提醒
                                       --digest：每天早上那份 AI 日報放在哪個資料夾（完整路徑），首頁的「每日整理」讀它、把按的反應寫回去；
                                       沒給照開，那一項寫「還沒接上」
+                                      --cswap：每分鐘用這支 cswap（完整路徑）讀 7 天用量，超過每天進度時，等到條件的工作先不自己開始；
+                                      沒給照開，但讀不到用量，等到條件的工作都不會自己開始，要你按
                                       --model-rules off：不把控制程式自己寫的規則給 AI 的模型判斷看（只准用在測試環境的資料檔）
                                       --ledger：假的對外動作（fake-external）記在哪；沒給時走到那一格停下說要給
   foreman service install --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
                           [--web-port <埠>] [--outputs <資料夾>] [--github fake|gh] [--ledger <流水帳>]
                           [--ai fake|claude] [--ai-path-prepend <資料夾>] [--gitleaks <路徑>]
-                          [--backups <資料夾>] [--digest <資料夾>]
+                          [--backups <資料夾>] [--digest <資料夾>] [--cswap <路徑>]
                                       把巡查裝成使用者層的常駐服務：開機自己起，被砍掉 1 秒後系統自己起回來；
                                       --outputs 沒給時產出放 ~/workspace/foreman-outputs/
                                       --ai claude：服務叫真的 Claude Code，要給 --ai-path-prepend、這個資料檔要有驗過的版本；
@@ -166,6 +172,8 @@ pub const USAGE: &str = "用法：
                                       同上，補的是 --backups（每天的備份放哪）；已經有而且不一樣就換掉，印舊的與新的
   foreman service add-digest --digest <資料夾> [--name <名字>] [--runtime]
                                       同上，補的是 --digest（每日整理放在哪）；已經有而且不一樣就換掉
+  foreman service add-cswap --cswap <路徑> [--name <名字>] [--runtime]
+                                      同上，補的是 --cswap（讀 7 天用量的程式）；已經有而且不一樣就換掉
   foreman service add-down-notice [--name <名字>] [--runtime]
                                       同上，補的是「停了、不會自己起來時送一則到 Google Chat」要的那份與兩行
   foreman service remove [--name <名字>] [--runtime]

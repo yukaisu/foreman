@@ -59,7 +59,7 @@ const LONG = {
   job_upgrade: [...UPGRADE, ...UPGRADE_TABLE],
   web_upgrade: [`${SRC}web/`, `${SRC}cmd_upgrade.rs`, ...UPGRADE_TABLE],
   web_press_table: WEB,
-  web_data: [...WEB, CORE],
+  web_data: [...WEB, `${SRC}card_view.rs`, `${SRC}upgrade_view.rs`, CORE],
   // 步驟表逐份寫，不寫整個資料夾：那樣之後新加的檔都會算有人認領。有沒有漏寫哪一份，由 table_real 查。
   always_a_way_out: [
     'tables/code-change.toml', 'tables/lead.toml', 'tables/project-check.toml', 'tables/redteam.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml',
@@ -110,6 +110,7 @@ const FAST_ONLY = {
   [`${SRC}backup`]: 'backup、backup_daily、backup_work、backup_put_back、cli_backup',
   [`${SRC}batch_watch.rs`]: 'batch_watch',
   [`${SRC}timer_watch.rs`]: 'timer_watch',
+  [`${SRC}pace_watch.rs`]: 'pace_watch',
   [`${SRC}cmd_backup.rs`]: 'cli_backup',
   [`${SRC}cmd_board/`]: 'board_plan、cli_board',
   [`${SRC}cmd_job/`]: 'cli_job、cli_job_fix、cli_job_inbox、cli_discuss、job_text、leftovers_*',

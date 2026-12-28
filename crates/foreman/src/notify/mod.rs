@@ -180,7 +180,7 @@ pub fn waits(reader: &Reader, now: Millis) -> Result<Vec<Wait>, StoreError> {
             Read::Unreadable(u) => u.id,
         };
         let ids: Vec<JobId> = all.iter().map(id).collect();
-        let mut sides = s.sides(&ids)?;
+        let mut sides = s.sides(&ids, now)?;
         let mut out = Vec::new();
         for read in &all {
             let job = id(read);

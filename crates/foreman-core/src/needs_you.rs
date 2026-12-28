@@ -430,7 +430,7 @@ pub fn needs_you(
                     ty: table.facts.get(fact).map(|f| f.ty),
                 },
                 Why::ChildCancelled { count } => Waiting::ChildCancelled { count: *count },
-                Why::AfterCancelled { count } => Waiting::AfterCancelled { count: *count },
+                Why::AfterCancelled { count, .. } => Waiting::AfterCancelled { count: *count },
             };
             (*step, *run, waiting)
         }

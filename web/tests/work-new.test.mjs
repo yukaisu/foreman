@@ -1,0 +1,57 @@
+// 新面板〔新增工作〕那張表怎麼判斷：選得到哪些專案、換類型與子專案之後選著什麼、缺什麼不送。
+// 守不到：畫上畫面的樣子、送出與關掉再打開（web-check-work.mjs 守）、後端收不收（tests/store_lane.rs 守）。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { emptyForm, NO_PROJECT, prefill, projectNow, projectsOf, PURPOSE_MAX, readForm, TITLE_MAX, typesOf, withLane } from '../js/work-new.js';
+
+const choices = { projects: [{ name: 'findmybook', why: null }, { name: 'vfa', why: '專案 vfa 還沒查過跑不跑得起來' }], types: ['feature', 'fix', 'topic', 'measure', 'document'] };
+const lanes = [{ id: 9, name: '門市庫存上線', project: 'findmybook' }, { id: 10, name: '辨識加速', project: 'vfa' }];
+const filled = (o = {}) => ({ ...emptyForm(), title: '搜尋結果加上庫存', purpose: '不用再點進去', type: 'feature', project: 'findmybook', ...o });
+
+test('改程式的兩種選不到還不能開工作的專案，也沒有不分專案；其他三種都選得到', () => {
+  for (const type of ['feature', 'fix']) {
+    assert.deepEqual(projectsOf(choices, type), choices.projects, type);
+    assert.equal(projectNow(filled({ type, project: 'vfa' }), choices), '', type);
+    assert.equal(projectNow(filled({ type, project: NO_PROJECT }), choices), '', type);
+  }
+  for (const type of ['topic', 'measure', 'document']) for (const project of ['findmybook', 'vfa', NO_PROJECT]) assert.equal(projectNow(filled({ type, project }), choices), project, `${type} ${project}`);
+});
+
+test('選子專案就帶成它的專案；那個選不到就留空，不留著原本選的', () => {
+  assert.deepEqual([withLane(filled({ project: '' }), lanes[0], choices)].map((f) => [f.parent, f.project]), [[9, 'findmybook']]);
+  assert.deepEqual([withLane(filled(), lanes[1], choices)].map((f) => [f.parent, f.project]), [[10, '']]);
+  assert.deepEqual([withLane(filled({ parent: 9 }), undefined, choices)].map((f) => [f.parent, f.project]), [[null, 'findmybook']]);
+});
+
+test('缺字、太長、沒選專案都不送，原因寫在那一格', () => {
+  assert.deepEqual(Object.keys(readForm({ ...emptyForm(), type: 'feature', title: '  ' }, choices).bad), ['title', 'purpose', 'project']);
+  // 後端照字算，不照位元組，也不照 UTF-16：表情符號算一個字。
+  assert.ok(readForm(filled({ title: '😀'.repeat(TITLE_MAX), purpose: '字'.repeat(PURPOSE_MAX) }), choices).input);
+  assert.deepEqual(readForm(filled({ title: '字'.repeat(TITLE_MAX + 1), purpose: '字'.repeat(PURPOSE_MAX + 1) }), choices).bad, { title: '最多 100 個字，現在 101 個', purpose: '最多 2000 個字，現在 2001 個' });
+  assert.deepEqual(readForm(filled({ project: 'vfa' }), choices), { bad: { project: '選一個專案' } });
+});
+
+test('送出的那包：頭尾空白拿掉、沒選子專案是 null', () => {
+  assert.deepEqual(readForm(filled({ title: ' 甲 ', purpose: '乙\n' }), choices).input, { title: '甲', purpose: '乙', project: 'findmybook', type: 'feature', parent: null });
+  assert.equal(readForm(filled({ parent: 9 }), choices).input.parent, 9);
+});
+
+test('剛打開照看板正在看的帶；填過的再打開不動', () => {
+  const pick = { project: 'findmybook', lanes: new Set([9]) };
+  assert.deepEqual(prefill(emptyForm(), choices, lanes, pick), { ...emptyForm(), type: 'feature', project: 'findmybook', parent: 9 });
+  assert.equal(prefill(emptyForm(), choices, lanes, { project: 'vfa', lanes: new Set() }).project, '');
+  const half = filled({ type: 'topic', project: NO_PROJECT });
+  assert.deepEqual(prefill(half, choices, lanes, pick), half);
+});
+
+test('只列開得了的類型；一種都沒有就不放入口', () => {
+  assert.deepEqual(typesOf({ types: ['topic', 'brand_new'] }), [['topic', '討論與選型']]);
+  for (const none of [null, undefined, {}, { types: [] }]) assert.deepEqual(typesOf(none), []);
+});
+
+test('字數上限跟後端一樣', async () => {
+  const src = await readFile(new URL('../../crates/foreman/src/store/lane.rs', import.meta.url), 'utf8');
+  const max = (name) => Number(new RegExp(`${name}: usize = ([\\d_]+);`).exec(src)?.[1].replaceAll('_', ''));
+  assert.deepEqual([max('TITLE_MAX'), max('PURPOSE_MAX')], [TITLE_MAX, PURPOSE_MAX]);
+});

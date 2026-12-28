@@ -26,6 +26,7 @@
 #   FOREMAN_STAGE_CHECK_WAIT_S 這次啟動 AI 還沒起來、在驗 Claude Code 時最多等幾秒（預設 2000，比上一項小就用上一項）
 #   FOREMAN_STAGE_SETTLE_S    看到之後再等幾秒，確認還活著、沒有「對不上收掉」（預設 3）
 #   FOREMAN_STAGE_GITLEAKS    推上 GitHub 前查金鑰用的 gitleaks（正式服務檔沒寫時才看；再沒有就找 PATH 上的）
+#   FOREMAN_STAGE_CSWAP       讀 7 天用量用的 cswap（正式服務檔寫的那支還能執行就用它；再沒有就找 PATH 上的）
 set -euo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -70,6 +71,7 @@ prod_db() { sed -n 's/^ExecStart=.* --db "\([^"]*\)".*/\1/p' "$PROD_UNIT" | head
 prod_path() { sed -n 's/^Environment="PATH=\(.*\)"$/\1/p' "$PROD_UNIT" | head -1; }
 prod_prepend() { sed -n 's/^ExecStart=.* --ai-path-prepend "\([^"]*\)".*/\1/p' "$PROD_UNIT" | head -1; }
 prod_gitleaks() { sed -n 's/^ExecStart=.* --gitleaks "\([^"]*\)".*/\1/p' "$PROD_UNIT" 2>/dev/null | head -1; }
+prod_cswap() { sed -n 's/^ExecStart=.* --cswap "\([^"]*\)".*/\1/p' "$PROD_UNIT" 2>/dev/null | head -1; }
 prod_backups() { sed -n 's/^ExecStart=.* --backups "\([^"]*\)".*/\1/p' "$PROD_UNIT" 2>/dev/null | head -1; }
 
 # 推上 GitHub 前查金鑰用的 gitleaks 在哪：正式服務檔已有的 → FOREMAN_STAGE_GITLEAKS → PATH 上的。
@@ -84,6 +86,19 @@ pick_gitleaks() {
 	[[ -n $g && $g == /* && -f $g && -x $g ]] ||
 		stop "找不到 gitleaks（推上 GitHub 前查金鑰要用）：用 FOREMAN_STAGE_GITLEAKS=<路徑> 指給我，或先裝"
 	GITLEAKS=$g
+}
+
+# 讀 7 天用量用的 cswap 在哪：正式服務檔已有的（還能執行才算）→ FOREMAN_STAGE_CSWAP → PATH 上的。
+# 沒有它讀不到用量，等到條件的工作會全部停著，所以找不到也是一開始就停。
+CSWAP=
+pick_cswap() {
+	local c
+	c=$(prod_cswap || true)
+	[[ -n $c && -f $c && -x $c ]] || c=${FOREMAN_STAGE_CSWAP:-}
+	[[ -n $c ]] || c=$(command -v cswap || true)
+	[[ -n $c && $c == /* && -f $c && -x $c ]] ||
+		stop "找不到 cswap（讀 7 天用量要用）：用 FOREMAN_STAGE_CSWAP=<路徑> 指給我，或先裝"
+	CSWAP=$c
 }
 
 fingerprint() {
@@ -361,6 +376,7 @@ cmd_setup() {
 	[[ -n $path && -n $prepend ]] || stop "正式服務檔讀不到 PATH 或 --ai-path-prepend：$PROD_UNIT"
 	claude=$(PATH=$path command -v claude) || stop "照正式服務的 PATH 找不到 claude"
 	pick_gitleaks
+	pick_cswap
 	clean_tree
 	local head
 	head=$(head_commit)
@@ -394,7 +410,7 @@ cmd_setup() {
 	PATH=$path "$BIN" service install --name "$NAME" --db "$DB" --tables "$STAGE_HOME/tables" \
 		--web-port "$WEB_PORT" --outputs "$STAGE_HOME/outputs" --ledger "$STAGE_HOME/outside.log" \
 		--github gh --ai claude --ai-path-prepend "$prepend" --gitleaks "$GITLEAKS" \
-		--backups "$STAGE_HOME/backups"
+		--backups "$STAGE_HOME/backups" --cswap "$CSWAP"
 	wait_up "$NAME" ""
 	head_commit >"$STAGE_HOME/deployed"
 	guard_done
@@ -406,6 +422,7 @@ cmd_deploy() {
 	# FOREMAN_STAGE_HOME 指錯（例如指到正式那份的資料夾）時不裝：資料檔要帶測試環境記號。
 	"$BIN" stage check --db "$DB" >/dev/null || stop "$DB 不是測試環境的資料檔，不裝"
 	pick_gitleaks
+	pick_cswap
 	clean_tree
 	local head old
 	head=$(head_commit)
@@ -424,6 +441,7 @@ cmd_deploy() {
 	ON_FAIL=
 	# 新版才認得 --gitleaks：裝完新版、重起之前由新版自己補進服務檔（已經有就不動；位置在開頭已定好）。
 	"$BIN" service add-gitleaks --name "$NAME" --gitleaks "$GITLEAKS"
+	"$BIN" service add-cswap --name "$NAME" --cswap "$CSWAP"
 	# 測試環境也每天備份（放它自己的資料夾）：不帶的話，換正式版之前沒有真的走過這段程式。
 	"$BIN" service add-backups --name "$NAME" --backups "$STAGE_HOME/backups"
 	"$BIN" service add-down-notice --name "$NAME"
@@ -585,6 +603,7 @@ cmd_promote() {
 	[[ -n $path && -n $prepend ]] || stop "不換：正式服務檔讀不到 PATH 或 --ai-path-prepend：$PROD_UNIT"
 	claude=$(PATH=$path command -v claude) || stop "不換：照正式服務的 PATH 找不到 claude"
 	pick_gitleaks
+	pick_cswap
 	say "測試環境的過關紀錄：$(cat "$STAGE_HOME/passed/$head")"
 	cd "$REPO"
 	# 下面這幾步就是 README「換新版之前先試跑」的步驟，一邊改另一邊要跟著改。
@@ -655,6 +674,7 @@ cmd_promote() {
 		say "裝上去的跟編好的不一樣，新的紀錄沒寫成：正在跑的工作會各停一次，看過按〔重試〕"
 	# 新版才認得 --gitleaks：裝完新版、重起之前由新版自己補進服務檔（位置在開頭已定好，找不到早就停了）。
 	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-gitleaks --name foreman --gitleaks "$GITLEAKS"
+	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-cswap --name foreman --cswap "$CSWAP"
 	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-backups --name foreman --backups "$backups"
 	"${CARGO_HOME:-$HOME/.cargo}/bin/foreman" service add-down-notice --name foreman
 	local old

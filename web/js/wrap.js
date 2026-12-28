@@ -79,17 +79,18 @@ export function youLine({ item, job, same }) {
   return `修好了，等你合併${others ? `；有 ${others} 個提交沒審過` : ''}`;
 }
 
-// 不用你的一件接在後面的那句。
-export function idleLine({ item, job }, tz) {
+// 不用你的一件接在後面的那句。here 是「到哪裡按」的三種寫法：預設是原本首頁的總表，新面板交自己的。
+const BELOW = { pick: '在總表「新工作」選', at: '在下面總表', why: '原因看下面總表' };
+export function idleLine({ item, job }, tz, here = BELOW) {
   if (!item.job) return str(item.note) || 'AI 會自己開始';
-  if (job && !onBoard(job) && job.place === 'undecided') return '還沒決定哪週做，在總表「新工作」選';
+  if (job && !onBoard(job) && job.place === 'undecided') return `還沒決定哪週做，${here.pick}`;
   if (job && !onBoard(job) && Object.hasOwn(REVIEW_PICK, job.place)) return `你移到「${REVIEW_PICK[job.place]}」了，要接著做就拉回本週、再按〔開始〕`;
-  if (job?.you?.kind === 'unreadable') return '這件讀不出來，在下面總表處理';
+  if (job?.you?.kind === 'unreadable') return `這件讀不出來，${here.at}處理`;
   const slot = job ? slotOf(job) : 'working';
-  if (slot === 'not_started') return job.approved_waiting_start === true ? '等你按〔開始寫程式〕，在下面總表按' : '還沒按〔開始〕，在下面總表按';
-  if (job?.state === 'ai_gone') return 'AI 沒在跑，在下面總表按〔重新開始〕';
-  if (slot === 'working' && job?.ai?.blocked) return `${blockedLabel(job.ai.blocked.why)}，原因看下面總表`;
-  const say = slot === 'snoozed' ? snoozeText(job.snooze, tz) : slot === 'waiting' ? waitsText(job.waits_for, tz) : 'AI 在做';
+  if (slot === 'not_started') return job.approved_waiting_start === true ? `等你按〔開始寫程式〕，${here.at}按` : `還沒按〔開始〕，${here.at}按`;
+  if (job?.state === 'ai_gone') return `AI 沒在跑，${here.at}按〔重新開始〕`;
+  if (slot === 'working' && job?.ai?.blocked) return `${blockedLabel(job.ai.blocked.why)}，${here.why}`;
+  const say = slot === 'snoozed' ? snoozeText(job.snooze, tz) : slot === 'waiting' ? waitsText(job.waits_for, tz, job.card?.wait) : 'AI 在做';
   return say.replace(/。$/, '');
 }
 
@@ -109,11 +110,12 @@ export function buttonsOf({ item, job, same }) {
   return [['B10', '看摘要', 'ghost'], ['B24', '合併', '']];
 }
 
+// 按鈕上的 data-item：清單裡好幾件都有同一顆，重畫後焦點才找得回同一件的，不會跳到第一件。
 function itemRow(x, cx) {
   const { item, job, same } = x;
   const mine = job && !same && job.place !== 'dropped' ? job.id : null;
   const rs = rowState(mine);
-  const acts = buttonsOf(x).map(([code, label, cls]) => button(cx, rs, job, code, label, code === 'B10' ? { cls, onClick: () => cx.openJob(job) } : { cls })).filter(Boolean);
+  const acts = buttonsOf(x).map(([code, label, cls]) => button(cx, rs, job, code, label, { cls, attrs: { 'data-item': String(item.id) }, ...(code === 'B10' ? { onClick: () => cx.openJob(job) } : {}) })).filter(Boolean);
   return h('li', { class: mine !== null && cx.sel === `job:${mine}` ? 'on' : null, 'data-item': item.id, 'data-job': mine },
     h('div', { class: 'wt' }, h('b', {}, str(item.what)), h('span', {}, youLine(x))),
     acts.length ? h('div', { class: 'acts' }, whyLine(rs), rs.res, acts) : null);
@@ -122,7 +124,7 @@ function itemRow(x, cx) {
 function idleRow(x, cx) {
   const what = str(x.item.what);
   const open = x.job?.buttons?.B10 ? h('button', { class: 'crumb', type: 'button', on: { click: () => cx.openJob(x.job) } }, what) : what;
-  return h('li', { 'data-item': x.item.id }, open, ` —— ${idleLine(x, cx.tz)}`);
+  return h('li', { 'data-item': x.item.id }, open, ` —— ${idleLine(x, cx.tz, cx.here)}`);
 }
 
 // 最後拿回來的是第幾件：成功之後它就不在「最近劃掉的」了，那句結果改寫在「收尾」標題下面。
@@ -138,7 +140,7 @@ export function backText(from, job) {
 function goneRow(x, cx) {
   const rs = rowState(`back:${x.id}`);
   const back = button(cx, rs, null, 'B81', '拿回來', {
-    list: x.buttons ?? {}, scope: `back:${x.id}`, okText: (reply) => backText(x.from, reply.job), onOk: () => { tookBack = x.id; },
+    list: x.buttons ?? {}, scope: `back:${x.id}`, attrs: { 'data-item': String(x.id) }, okText: (reply) => backText(x.from, reply.job), onOk: () => { tookBack = x.id; },
   });
   return h('li', { 'data-item': x.id }, h('div', { class: 'gl' },
     h('span', { class: 'tx' }, `${str(x.what)} —— ${str(x.how) || '沒寫原因'}`),
@@ -218,7 +220,7 @@ function talk(cx, code, label, what, cls) {
     showCopied(document);
   };
   return {
-    acts: h('div', { class: 'talk' }, h('span', { 'aria-live': 'polite', 'data-copied': key }), button(cx, null, null, code, label, { cls, always: true, onClick })),
+    acts: h('div', { class: 'talk' }, h('span', { 'aria-live': 'polite', 'data-copied': key }), button(cx, null, null, code, label, { cls, always: true, attrs: { 'data-item': key }, onClick })),
     raw: h('code', { class: 'raw', 'data-copied': key }),
   };
 }

@@ -18,7 +18,7 @@
 use foreman_core::criteria::{Criteria, Locked};
 use foreman_core::decide::{
     ChildSpec, EditorPick, Effect, Feedback, Job, Note, ResolvedIn, Skip, Status, Wake, WakeSeen,
-    WakeWhy, Why,
+    WakeWhy, Was, Why,
 };
 use foreman_core::place::Place;
 use foreman_core::table::Value;
@@ -95,8 +95,25 @@ fn cases() -> Vec<(Status, &'static str)> {
             r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"child_cancelled","count":2}}"#,
         ),
         (
-            wait(Why::AfterCancelled { count: 1 }),
+            wait(Why::AfterCancelled {
+                count: 1,
+                was: None,
+            }),
             r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"after_cancelled","count":1}}"#,
+        ),
+        (
+            wait(Why::AfterCancelled {
+                count: 1,
+                was: Some(Was::Halted),
+            }),
+            r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"after_cancelled","count":1,"was":"halted"}}"#,
+        ),
+        (
+            wait(Why::AfterCancelled {
+                count: 1,
+                was: Some(Was::Ready),
+            }),
+            r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"after_cancelled","count":1,"was":"ready"}}"#,
         ),
         (
             Status::WaitingChildren {
@@ -674,6 +691,20 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"retitled","from":"搜尋結果加上庫存","to":"搜尋結果顯示庫存"}"#,
         ),
         (
+            Note::TypeChanged {
+                from: None,
+                to: "fix".into(),
+            },
+            r#"{"kind":"type_changed","to":"fix"}"#,
+        ),
+        (
+            Note::TypeChanged {
+                from: Some("topic".into()),
+                to: "fix".into(),
+            },
+            r#"{"kind":"type_changed","from":"topic","to":"fix"}"#,
+        ),
+        (
             Note::StreamChanged {
                 from: None,
                 to: Some("找書".into()),
@@ -703,6 +734,22 @@ fn note_cases() -> Vec<(Note, &'static str)> {
                 again_at: None,
             },
             r#"{"kind":"add_refused","count":2,"reason":"第 2 件沒有標題"}"#,
+        ),
+        (
+            Note::Reopened {
+                to: Place::Later,
+                from: None,
+                left: None,
+            },
+            r#"{"kind":"reopened","to":"later"}"#,
+        ),
+        (
+            Note::Reopened {
+                to: Place::ThisWeek,
+                from: Some(12),
+                left: Some(30),
+            },
+            r#"{"kind":"reopened","to":"this_week","from":12,"left":30}"#,
         ),
         (
             Note::Attached {
@@ -773,6 +820,33 @@ fn note_cases() -> Vec<(Note, &'static str)> {
                 by_ai: false,
             },
             r#"{"kind":"child_waits_changed","job":22,"title":"換圖示","added":[23],"removed":[],"why":"改等 23"}"#,
+        ),
+        (
+            Note::WaitSet {
+                on: "outside".into(),
+                what: Some("設備到貨".into()),
+                until: None,
+                job: None,
+                picked: Some("延後".into()),
+            },
+            r#"{"kind":"wait_set","on":"outside","what":"設備到貨","picked":"延後"}"#,
+        ),
+        (
+            Note::WaitSet {
+                on: "job".into(),
+                what: None,
+                until: None,
+                job: Some(31),
+                picked: None,
+            },
+            r#"{"kind":"wait_set","on":"job","job":31}"#,
+        ),
+        (
+            Note::WaitOver {
+                why: "cancelled".into(),
+                job: Some(31),
+            },
+            r#"{"kind":"wait_over","why":"cancelled","job":31}"#,
         ),
         (
             Note::TableSwitched {
@@ -1056,6 +1130,10 @@ fn note_index(note: &Note) -> usize {
         Note::AddRefused { .. } => 51,
         Note::Attached { .. } => 52,
         Note::ChildAttached { .. } => 53,
+        Note::WaitSet { .. } => 54,
+        Note::WaitOver { .. } => 55,
+        Note::Reopened { .. } => 56,
+        Note::TypeChanged { .. } => 57,
     }
 }
 
@@ -1109,7 +1187,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 54, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 58, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

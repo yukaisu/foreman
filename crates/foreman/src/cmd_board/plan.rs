@@ -33,14 +33,18 @@ pub const KINDS: [(&str, bool); 5] = [
     ("plan", false),
 ];
 
-/// 種類對步驟表：（表名、對照表上的字）。種類與表的對應只寫在這裡。
-pub fn table_for(kind: &str, trivial: bool) -> Option<(&'static str, &'static str)> {
+/// 種類對步驟表：（表名、對照表上的字、工作類型）。種類與表的對應只寫在這裡。
+/// 類型只有量測與文件要寫：兩種共用一張表，從表看不出來；其他用表寫的。
+pub fn table_for(
+    kind: &str,
+    trivial: bool,
+) -> Option<(&'static str, &'static str, Option<&'static str>)> {
     Some(match (kind, trivial) {
-        ("code", true) => ("small-fix", "小修"),
-        ("code", false) => ("code-change", "程式"),
-        ("topic", _) => ("topic", "討論"),
-        ("measure", _) => ("report", "量測"),
-        ("plan", _) => ("report", "文件"),
+        ("code", true) => ("small-fix", "小修", None),
+        ("code", false) => ("code-change", "程式", None),
+        ("topic", _) => ("topic", "討論", None),
+        ("measure", _) => ("report", "量測", Some("measure")),
+        ("plan", _) => ("report", "文件", Some("document")),
         _ => return None,
     })
 }
@@ -140,6 +144,8 @@ pub struct Row {
     pub table: &'static str,
     /// 對照表上的種類。
     pub word: &'static str,
+    /// 開好要標哪一種工作；`None` 用步驟表寫的。
+    pub work_type: Option<&'static str>,
     pub project: String,
     pub stream: Option<String>,
     pub given: BTreeMap<String, Value>,
@@ -269,6 +275,7 @@ fn check_keep(board: &Board, known: &Known, keep: &BTreeSet<String>) -> Result<(
 struct Ready {
     table: &'static str,
     word: &'static str,
+    work_type: Option<&'static str>,
     project: String,
     given: BTreeMap<String, Value>,
 }
@@ -286,7 +293,7 @@ fn ready(line: &Line, board: &Board, known: &Known, want: &Want) -> Result<Optio
     if state_word(state).is_none() {
         return Err(Stay::Odd(format!("狀態「{state}」不認得")));
     }
-    let Some((name, word)) = table_for(kind, line.trivial == Some(true)) else {
+    let Some((name, word, work_type)) = table_for(kind, line.trivial == Some(true)) else {
         return Err(Stay::Odd(format!("種類「{kind}」不認得")));
     };
     if line.title().is_empty() {
@@ -316,6 +323,7 @@ fn ready(line: &Line, board: &Board, known: &Known, want: &Want) -> Result<Optio
     Ok(Some(Ready {
         table: name,
         word,
+        work_type,
         project: project.to_string(),
         given,
     }))
@@ -508,6 +516,7 @@ fn row(
         title: line.title().to_string(),
         table: ready.table,
         word: ready.word,
+        work_type: ready.work_type,
         project: ready.project,
         stream: top.and_then(label),
         given: ready.given,

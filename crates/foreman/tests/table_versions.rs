@@ -463,6 +463,9 @@ impl Store for Racing {
     ) -> Result<foreman::store::QuestionDone, StoreError> {
         self.inner.question(w)
     }
+    fn wait(&self, w: foreman::store::WaitWrite) -> Result<foreman::store::WaitDone, StoreError> {
+        self.inner.wait(w)
+    }
     fn leftover(
         &self,
         w: foreman::store::LeftoverWrite,
@@ -788,7 +791,7 @@ fn table_commands_refuse_bad_arguments() {
     }
     // 表本身不合格：列問題、結束碼 1，資料檔沒建。
     let bad = c.home.join("bad.toml");
-    std::fs::write(&bad, "format = 16\nname = \"x\"\ntitle = \"x\"\n").unwrap();
+    std::fs::write(&bad, "format = 17\nname = \"x\"\ntitle = \"x\"\n").unwrap();
     let (code, out, _) = c.run(&["table", "publish", bad.to_str().unwrap(), "--why", "x"]);
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("只讀得懂格式 1、2、3、4、5、6、7、8"), "{out}");

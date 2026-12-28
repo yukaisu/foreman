@@ -122,7 +122,7 @@ function focusKey(el) {
   if (d.crumb) return `[data-crumb="${CSS.escape(d.crumb)}"]`;
   if (d.denied) return `[data-denied="${d.denied}"]`;
   if (!d.button) return null;
-  return `[data-button="${d.button}"]${d.option ? `[data-option="${d.option}"]` : ''}${d.item ? `[data-item="${d.item}"]` : ''}`;
+  return `[data-button="${d.button}"]${d.option ? `[data-option="${CSS.escape(d.option)}"]` : ''}${d.item ? `[data-item="${CSS.escape(d.item)}"]` : ''}`;
 }
 
 // 按下的那顆送出中會停用，焦點掉到頁面最外層：記著是哪顆，送完重畫時那顆能按了再還回去。

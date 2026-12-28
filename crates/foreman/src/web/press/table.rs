@@ -20,7 +20,9 @@ use crate::engine::program::github::{
 use crate::store::chat::ChatLine;
 use crate::store::risk;
 use crate::store::snap::{GrantRow, HeldRow, QuestionRow, Side};
-use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You, page_may_mark};
+use crate::store::{
+    GrantWhat, Millis, Read, Readable, Shelf, StoreError, UPGRADE_TABLE, You, page_may_mark,
+};
 use crate::web::press::held;
 use foreman_core::decide::{Status, can_skip, locks_criteria, retry_to, shown_criteria};
 use foreman_core::needs_you::{
@@ -446,6 +448,15 @@ pub enum Go {
     Reply {
         run: u64,
     },
+    /// 放著等什麼（內容在 `input`）、不再等（`store/waits.rs`）。
+    Wait,
+    Unwait,
+    /// 升級成子專案（`input.title` 是子專案的名字）。
+    Wrap,
+    /// 改類型（`input.type`）。
+    Type,
+    /// 重新開啟已結束的（`store/reopen.rs`）；回的那件可能是另開的。
+    Reopen,
     /// 這個選擇還沒接上：回做不了，`raw` 是這句。
     NotWired(&'static str),
 }
@@ -474,7 +485,8 @@ impl Row {
 
     /// 能不能按、按了寫什麼。卡不畫這顆的回 `not_now`；做完或放棄回 `finished`。
     pub fn judge(&self, s: &Seen) -> Result<Go, Why> {
-        if s.finished() {
+        // 〔重新開啟〕只給已經結束的，其他每一顆都相反。
+        if s.finished() && self.button != "B90" {
             return Err(Why::Finished);
         }
         if !(self.shows)(s) {
@@ -660,10 +672,24 @@ fn on_its_way(s: &Seen) -> bool {
     )
 }
 
-/// 沒停下等你時的〔暫停〕：等子工作的不給，暫停只停得了自己，子工作會照跑。
+/// 〔暫停〕：沒停下等你的，與停在方向、示意圖、核准計畫、合併的（移回來還停在原本那關）。
+/// 等子工作的不給，暫停只停得了自己，子工作會照跑；已經放著等的也不給。
 fn pause_shows(s: &Seen) -> bool {
     let children = |st: &Status| matches!(st, Status::WaitingChildren { .. });
-    on_its_way(s) && not_merged_yet(s) && !s.ok().is_some_and(|r| children(&r.row.job.status))
+    let at_gate = matches!(
+        s.kind(),
+        Some(
+            YouKind::ConfirmDirection
+                | YouKind::ConfirmStart
+                | YouKind::Mockup
+                | YouKind::ApprovePlan
+                | YouKind::Merge
+        )
+    );
+    (on_its_way(s) || at_gate)
+        && s.side.parked().is_none()
+        && not_merged_yet(s)
+        && !s.ok().is_some_and(|r| children(&r.row.job.status))
 }
 
 /// 沒停下等你時的〔放棄〕：本週那四組，加上收在「以後」「暫停」的。還沒決定去處的有自己那顆（B31）。
@@ -780,6 +806,24 @@ fn undo_held(s: &Seen) -> Result<Go, Why> {
 fn managing(s: &Seen) -> bool {
     let open = |st: &Status| matches!(st, Status::WaitingChildren { open: true, .. });
     !kind_is(s, YouKind::AllDone) && s.ok().is_some_and(|r| open(&r.row.job.status))
+}
+
+/// 〔暫不處理〕的四種等待：沒結束、沒在等；步驟表改版的工作先後由程式排，不列。
+/// 收不收以 `store/waits.rs` 的 `plan_set` 為準。
+fn wait_shows(s: &Seen) -> bool {
+    let may = |t: &Table| t.name != UPGRADE_TABLE;
+    !s.finished()
+        && s.side.wait.is_none()
+        // 剛選了答案、10 秒內會送出的不收，先按〔復原〕。
+        && s.question_held().next().is_none()
+        && (s.ok()).is_some_and(|r| r.table.as_ref().is_some_and(may))
+}
+
+/// 〔升級成子專案〕：沒結束、自己不是子專案、不在別件底下。收不收以 `store/attach.rs` 的 `plan_attach` 為準。
+fn wrap_shows(s: &Seen) -> bool {
+    let may = |t: &Table| !t.leads() && t.name != UPGRADE_TABLE;
+    !s.finished()
+        && (s.ok()).is_some_and(|r| r.row.parent.is_none() && r.table.as_ref().is_some_and(may))
 }
 
 fn not_started(s: &Seen) -> bool {
@@ -1357,6 +1401,64 @@ pub static ROWS: &[Row] = &[
         only_if_can: false,
         shows: |s| kind_is(s, YouKind::AllDone),
         judge: approve,
+    },
+    Row {
+        button: "B87",
+        action: "wait_set",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["kind", "what", "until", "job"],
+        bumps: true,
+        only_if_can: false,
+        shows: wait_shows,
+        judge: |_| Ok(Go::Wait),
+    },
+    Row {
+        button: "B88",
+        action: "wait_clear",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| s.side.wait.is_some(),
+        judge: |_| Ok(Go::Unwait),
+    },
+    Row {
+        button: "B89",
+        action: "type_set",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["type"],
+        bumps: true,
+        only_if_can: false,
+        shows: |s| {
+            !s.finished() && (s.ok()).is_some_and(|r| r.table.as_ref().is_some_and(|t| !t.leads()))
+        },
+        judge: |_| Ok(Go::Type),
+    },
+    Row {
+        button: "B90",
+        action: "job_reopen",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        // 看情況：接回原本那件的加一；另開一件的，原本那件不動。
+        bumps: false,
+        only_if_can: true,
+        shows: |s| s.side.reopen && s.ok().is_some(),
+        judge: |_| Ok(Go::Reopen),
+    },
+    Row {
+        button: "B91",
+        action: "lane_wrap",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["title"],
+        bumps: true,
+        only_if_can: false,
+        shows: wrap_shows,
+        judge: |_| Ok(Go::Wrap),
     },
 ];
 

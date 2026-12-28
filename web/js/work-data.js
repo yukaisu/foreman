@@ -1,7 +1,7 @@
 // 新面板（work.html）的資料：整包首頁資料進、要畫的結構出。純函式，不碰畫面、不讀真的時鐘；時間與時區由呼叫端給。
 // 每件多一包 `card`（類型、在哪一欄、說明各列）時用它；沒有時只寫現有欄位說得出來的，說不出來的不給、畫面就不畫。
 import { isOpenNotice } from './board.js';
-import { blockedLabel, headline, KIND_LABEL, monthDay, sysLines, TRACKS, waited, waitsText } from './text.js';
+import { blockedLabel, headline, HELD_BY, KIND_LABEL, monthDay, sysLines, TRACKS, waited, waitsText, waitText } from './text.js';
 
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -25,6 +25,14 @@ const NONE = '目前不需要處理';
 const FIX_BLOCKED = ['no_age_gate', 'bad_guard', 'claude_unverified', 'editor_open'];
 const SELF_BLOCKED = ['quota', 'quota_unknown', 'quota_near', 'busy', 'queued'];
 
+const WAIT_SAY = {
+  outside: (w) => ['ext', '等待外部', str(w.what)],
+  notice: (w) => ['bell', '等你通知', str(w.what)],
+  date: (w, tz) => ['cal', '等到某日', Number.isFinite(w.until) ? monthDay(w.until, tz) : null],
+  job: (w) => ['link', '等另一件', w.job ? `#${w.job.id}` : null],
+};
+const HELD_SAY = { pace: '等每天額度', pace_turn: '排隊中', pace_unknown: '讀不到用量', switch: '等你按開始' };
+
 // 這件現在算什麼、卡上寫什麼、要使用者做什麼。由上往下第一個符合的。
 //   kind：need 需要你處理、run 執行中那區、wait 等待中、paused 暫停、done 已結束
 //   say 主要的字、val 接在後面的；todo 說明裡「你要做的」；spin 有沒有轉圈；icon 等待那種的圖示
@@ -34,6 +42,13 @@ export function statusOf(job, { tz, stalled = false } = {}) {
   const wait = (icon, say, val, todo = NONE) => ({ kind: 'wait', icon, say, val, todo });
   if (job.state === 'failed' && you === 'unreadable') return need(KIND_LABEL.unreadable);
   if (['done', 'dropped'].includes(job.place) || job.state === 'finished') return { kind: 'done', say: '已結束', val: null, todo: NONE };
+  // 使用者設的等待：設了的那件去處存成 paused，所以要先看它，不然會寫成暫停。
+  const w = job.card?.wait;
+  if (w && typeof w === 'object') {
+    if (own(HELD_BY, w.held_by)) return wait('clock', '條件到了', HELD_SAY[w.held_by], w.held_by === 'switch' ? '想現在開始就按〔不再等待〕' : NONE);
+    const [icon, say, val] = own(WAIT_SAY, w.kind)?.(w, tz) ?? ['bell', '等待中', null];
+    return wait(icon, say, val, w.kind === 'outside' || w.kind === 'notice' ? '等到了就按〔不再等待〕' : NONE);
+  }
   if (job.place === 'paused') return { kind: 'paused', icon: 'pause', say: '暫停', val: null, todo: '想繼續時移回本週' };
   if (job.place === 'undecided') return wait('bell', '等你通知', '還沒決定要不要做', '決定要不要做');
   if (job.place === 'later') return wait('bell', '等你通知', '以後再做', '想做的時候移回本週');
@@ -60,16 +75,16 @@ export function statusOf(job, { tz, stalled = false } = {}) {
   if (job.ai?.blocked) {
     const why = job.ai.blocked.why;
     const say = blockedLabel(why);
-    const todo = FIX_BLOCKED.includes(why) ? `要你處理：${say}` : SELF_BLOCKED.includes(why) ? NONE : '到原本的首頁看原因';
+    const todo = FIX_BLOCKED.includes(why) ? `要你處理：${say}` : SELF_BLOCKED.includes(why) ? NONE : '看下面的原因';
     return { kind: 'run', off: true, say, val: null, todo };
   }
   return { kind: 'run', spin: true, say: 'AI 執行中', val: null, todo: NONE };
 }
 
-// 停在哪一格：{names, at}；沒有進度、格式外的回 null。
+// 停在哪一格（現在那格的顏色跟欄名同一欄）：{names, at}；沒有進度、格式外的回 null。
 function trackOf(job) {
   const names = own(TRACKS, job.progress?.track);
-  return names?.[job.progress.at] ? { names, at: job.progress.at, columns: names.map((_, i) => (job.progress.track === 'topic' ? 'answer' : BY_WORK[i])) } : null;
+  return names?.[job.progress.at] ? { names, at: job.progress.at, columns: names.map((_, i) => (i === job.progress.at ? columnOf(job) : job.progress.track === 'topic' ? 'answer' : BY_WORK[i])) } : null;
 }
 
 // 等你多久：「已等 3 天」，level 2 是三天以上、3 是七天以上（顏色一級比一級重）。
@@ -82,8 +97,13 @@ function ageOf(since, now) {
 
 const order = (a, b) => (a.kind === 'need' ? 0 : 1) - (b.kind === 'need' ? 0 : 1) || (a.kind === 'need' ? (a.since ?? Infinity) - (b.since ?? Infinity) || a.id - b.id : a.id - b.id);
 
+// 統籌工作現在不用出卡：AI 照常在走，或在等底下的工作（後端都給 `working`）。其他都要出卡，不然沒地方按。
+function quietLead(job, st) {
+  return job.kind === 'umbrella' && st.kind === 'run' && st.todo === NONE;
+}
+
 // 整包 → {cards, lanes, projects, need, open, ended}。
-//   cards：每件沒結束的一張；統籌工作只有需要你處理時才出卡，其他時候只當子專案的名字
+//   cards：每件沒結束的一張；統籌工作平常執行中（含等底下的做完）只當子專案的名字，其他時候照樣出卡（見 quietLead）
 //   lanes：[{id, name, project, done}]，id 是統籌工作的編號
 export function modelOf(snapshot, { now, tz }) {
   const stalled = Number.isFinite(snapshot?.stalled_since);
@@ -100,7 +120,7 @@ export function modelOf(snapshot, { now, tz }) {
       ended.push(endedOf(job, tz));
       continue;
     }
-    if (job.kind === 'umbrella' && st.kind !== 'need') continue;
+    if (quietLead(job, st)) continue;
     const since = st.kind === 'need' && Number.isFinite(job.you?.since) ? job.you.since : null;
     const track = trackOf(job);
     cards.push({
@@ -155,6 +175,7 @@ export function detailOf(job, { now, tz, stalled = false }) {
   const stuck = () => {
     if (st.kind === 'need' || ended) return null;
     if (st.kind === 'run') return st.off ? reason : '無';
+    if (job.card?.wait) return waitText(job.card.wait, tz);
     return st.kind === 'wait' && job.waits_for ? waitsText(job.waits_for, tz) : reason;
   };
   const rows = ended ? [
@@ -170,7 +191,7 @@ export function detailOf(job, { now, tz, stalled = false }) {
     id: job.id, name: nameOf(job), change: str(c.change) ?? str(job.intended), project: str(job.project), type: str(c.type), column: columnOf(job), track: trackOf(job),
     status: st, age: st.kind === 'need' && Number.isFinite(job.you?.since) ? ageOf(job.you.since, now) : null, incomplete: c.incomplete === true,
     rows: rows.filter((r) => r[2]).map(([key, label, text]) => ({ key, label, text })), note: str(c.note),
-    act: !ended && st.todo !== NONE,
+    from: Number.isFinite(c.came_from?.id) ? { id: c.came_from.id, title: str(c.came_from.title) } : null,
   };
 }
 
@@ -180,8 +201,8 @@ export const SYS_MAX = 40;
 export function footOf(view, wrapLeft = 0, tz = undefined) {
   const s = view.snapshot;
   const other = objects(s?.revisions).length + objects(s?.reports).filter(isOpenNotice).length + wrapLeft;
-  // 「網頁按鈕沒開」不算：這頁沒有會改東西的按鈕。換新版那則獨立一段，不排進來。
-  const lines = sysLines(view, tz).filter((l) => !['buttons_off', 'web_version'].includes(l.kind));
+  // 換新版那則獨立一段，不排進來。
+  const lines = sysLines(view, tz).filter((l) => l.kind !== 'web_version');
   const [first] = lines;
   const chars = Array.from(first?.text ?? '');
   const why = first && ['health', 'upgrade'].includes(first.kind) ? `${chars.slice(0, SYS_MAX).join('')}${chars.length > SYS_MAX ? '…' : ''}` : '';

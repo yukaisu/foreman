@@ -156,6 +156,8 @@ fn new_job(r: &Row, known: &Known, jobs: &BTreeMap<&str, JobId>) -> Result<NewJo
             issue,
             know: None,
             depth: None,
+            work_type: r.work_type.map(str::to_string),
+            came_from: None,
         },
     })
 }

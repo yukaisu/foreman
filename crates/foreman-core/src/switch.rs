@@ -176,7 +176,7 @@ pub struct Plan {
     pub steps: BTreeMap<usize, usize>,
 }
 
-/// 照格子名比兩版。「改了」＝格子本身中文名（`label`）以外的欄位不同，或它指到的提示詞、腳本檔內容不同。
+/// 照格子名比兩版。「改了」＝格子本身中文名與看板欄（`label`、`column`）以外的欄位不同，或它指到的提示詞、腳本檔內容不同。
 pub fn diff(old: &Frozen, new: &Frozen) -> Diff {
     let mark_of = |step: &Step| match new.table.steps.iter().find(|s| s.id == step.id) {
         None => Mark::Removed,
@@ -207,11 +207,13 @@ pub fn diff(old: &Frozen, new: &Frozen) -> Diff {
     }
 }
 
-/// 兩格一樣：中文名（`label`）以外的欄位全同，指到的檔內容也同。
-/// 中文名只給人看、不影響怎麼走，補上或改字不算改了：不然替表補一次中文名，每件舊工作都要重判一次。
+/// 兩格一樣：中文名與看板欄（`label`、`column`）以外的欄位全同，指到的檔內容也同。
+/// 這兩樣只給人看、不影響怎麼走，補上或改字不算改了：不然替表補一次中文名，每件舊工作都要重判一次。
+/// 要不要寫說明卡（`card`）照樣算改了：那格的 AI 要交的東西不一樣。
 fn same_step(a: &Step, fa: &Frozen, b: &Step, fb: &Frozen) -> bool {
     let unnamed = |s: &Step| Step {
         label: None,
+        column: None,
         ..s.clone()
     };
     unnamed(a) == unnamed(b)
@@ -245,7 +247,7 @@ fn stopped_at(status: &Status) -> Option<usize> {
         | Status::WaitingChildren { step, .. }
         | Status::Halted { step } => Some(*step),
         Status::WaitingYou {
-            why: Why::AfterCancelled { .. },
+            why: Why::AfterCancelled { was: None, .. },
             ..
         } => None,
         Status::WaitingYou { step, .. } => Some(*step),
@@ -578,7 +580,7 @@ fn convert(job: &Job, new: &Table, map: &BTreeMap<usize, usize>, how: &How, edge
             run: *run,
         },
         Status::WaitingYou { step, run, why } => Status::WaitingYou {
-            step: if matches!(why, Why::AfterCancelled { .. }) {
+            step: if matches!(why, Why::AfterCancelled { was: None, .. }) {
                 0
             } else {
                 at(*step)

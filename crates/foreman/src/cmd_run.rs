@@ -11,6 +11,7 @@
 //! - 印的規則：這一輪有做事、出了上一輪沒有的錯、多了上一輪沒有的讀不回來的工作，才印；
 //!   錯誤只印這一輪新出現的。同一個錯每秒都會再遇到一次，每秒印會把畫面洗掉。
 //! - 資料檔每天自動備份一份到 `--backups`（`backup_daily.rs`）；沒給照開，頁頂亮提醒。
+//! - 每分鐘用 `--cswap` 那支讀一次 7 天用量（`pace_watch.rs`）；沒給照開，但等到條件的工作不會自己開始。
 //! - 工作合進主分支之後，你電腦上那份專案跟著更新（`local_repo/`）；更新不了頁頂亮提醒，工作照做。
 //! - 這一版附的步驟表還沒發布時頁頂亮提醒（`shipped.rs`），不自動發布。
 //! - 大檢查沒過、或它的定時停了，頁頂亮提醒（`batch_watch.rs`）；只有資料檔在預設位置時看。
@@ -18,7 +19,7 @@
 //! - 這台電腦多了你沒認過的登入鑰匙、開機自動執行，頁頂亮提醒（`access.rs`，另一條執行緒看）；也只有資料檔在預設位置時看。
 //! - 工作停下等你、這支停過、卡住時送一則到 Google Chat（`notify/`，另一條執行緒）；沒貼收訊網址就不送。
 //! - 重試：每一輪本身就是重試，哪些錯會停見 `engine/mod.rs` 檔頭（只有寫入的那一支停了才停）。
-//! - 新首頁跟著開（`web/`，預設 `http://127.0.0.1:7341/`，`--web-port` 換）。起不來（埠被佔）印一行「網頁開不了」，巡查照跑。
+//! - 網頁跟著開（`web/`，預設 `http://127.0.0.1:7341/`，`--web-port` 換）。起不來（埠被佔）印一行「網頁開不了」，巡查照跑。
 //!
 //! 刻意不處理：
 //! - 被第二次訊號或強制砍收掉時不印總結（跟被砍一樣）。
@@ -56,6 +57,7 @@ use crate::load::{self, Load};
 use crate::local_repo::LocalRepos;
 use crate::notify;
 use crate::outbound::OutboundSpec;
+use crate::pace_watch;
 use crate::shipped::Shipped;
 use crate::store::read::Reader;
 use crate::store::writer::Writer;
@@ -123,6 +125,8 @@ pub struct Opts {
     pub backups: Option<PathBuf>,
     /// 每日整理放在哪個資料夾（`--digest`，完整路徑）。沒給照開，首頁那一項寫「還沒接上」。
     pub digest: Option<PathBuf>,
+    /// 讀 7 天用量的 cswap（`--cswap`，完整路徑；`pace_watch.rs`）。沒給照開，但等到條件的工作不會自己開始。
+    pub cswap: Option<PathBuf>,
     /// `--model-rules off`：不把自己寫的規則給模型判斷看。要經過 `no_model_rules` 才算數。
     pub model_rules_off: bool,
 }
@@ -175,6 +179,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
         (None, None, None, None, None, None, None);
     let (mut web_port, mut outputs, mut github, mut github_poll) = (None, None, None, None);
     let (mut gitleaks, mut backups, mut digest, mut model_rules) = (None, None, None, None);
+    let mut cswap = None;
     let mut errors = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
@@ -194,6 +199,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             "--gitleaks" => &mut gitleaks, // 絕對路徑；開場算指紋（outbound/gitleaks.rs）
             "--backups" => &mut backups,
             "--digest" => &mut digest,
+            "--cswap" => &mut cswap,
             "--model-rules" => &mut model_rules,
             other => {
                 errors.push(format!("不認得的參數：{other}"));
@@ -320,6 +326,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
                 gitleaks: gitleaks.map(PathBuf::from),
                 backups: backups.map(PathBuf::from),
                 digest: digest.map(PathBuf::from),
+                cswap: cswap.map(PathBuf::from),
                 model_rules_off: model_rules.is_some(),
             })
         }
@@ -522,6 +529,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             return exit::BAD_INPUT;
         }
     };
+    // 巡查開始之前先記「還沒讀到用量」：沒有這一筆，`store/pace.rs` 會當成可以、等到條件的工作全部開始。
+    // 拿掉 tests/cli_run.rs「沒給 cswap」會紅。
+    let pace_line = match pace_watch::opening(opts.cswap.as_deref(), &writer.handle()) {
+        Ok(l) => l,
+        Err(e) => return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT),
+    };
     let pressure = pressure_dir();
     let mut engine = Engine::new(
         writer.handle(),
@@ -580,6 +593,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         )),
         None => say(gate::NO_GITLEAKS_HEALTH),
     }
+    say(&pace_line);
+    let _pace = opts.cswap.and_then(|p| {
+        pace_watch::start(p, writer.handle(), say)
+            .map_err(|e| say(&format!("讀不了 7 天用量，重開控制程式才會再試：{e}")))
+            .ok()
+    });
     // 網頁起不來不讓控制程式停：少了網頁，巡查、指令都照常。
     let page = listener.and_then(|l| {
         let setup = web::Setup {
@@ -808,6 +827,10 @@ pub fn check(opts: &Opts) -> Result<PathBuf, Vec<String>> {
     // 不在不擋啟動：首頁那一項自己寫找不到。
     if let Some(from) = opts.digest.as_ref().filter(|p| !p.is_absolute()) {
         errors.push(format!("--digest 要給完整路徑，給的是 {}", from.display()));
+    }
+    // 不在不擋啟動：讀不到會寫出原因、等到條件的工作先不開始。
+    if let Some(p) = opts.cswap.as_ref().filter(|p| !p.is_absolute()) {
+        errors.push(format!("--cswap 要給完整路徑，給的是 {}", p.display()));
     }
     match db {
         Some(db) if errors.is_empty() => Ok(db),

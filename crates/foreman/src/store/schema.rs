@@ -179,6 +179,14 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "045_parent_any",
         include_str!("../../migrations/045_parent_any.sql"),
     ),
+    (
+        "046_work_type",
+        include_str!("../../migrations/046_work_type.sql"),
+    ),
+    (
+        "047_work_panel",
+        include_str!("../../migrations/047_work_panel.sql"),
+    ),
 ];
 
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。

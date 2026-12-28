@@ -2,9 +2,10 @@
 //! 整包與面板都從這裡拿，所以面板才看得到的那幾格壞了，頁頂一樣有提醒。
 
 use crate::engine::program::message::RetryNote;
-use crate::store::said::LineRow;
+use crate::store::said::{Goes, LineRow};
 use crate::store::snap::{QuestionRow, Side};
 use crate::store::{JobId, Millis};
+use foreman_core::card::Card;
 use foreman_core::criteria::Verdict;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -30,6 +31,7 @@ pub struct Choice {
     pub text: String,
     pub outcome: Option<String>,
     pub recommended: bool,
+    pub goes: Option<Goes>,
 }
 
 /// 逐條判的結果：照第幾版條件、每條一筆。
@@ -60,6 +62,7 @@ pub struct Extra {
     /// 一句話的那幾句，鍵是 `lines.name`。
     said: BTreeMap<String, String>,
     pub how: Option<Vec<String>>,
+    pub card: Option<Card>,
     pub mockup: Option<(i64, Vec<Image>)>,
     /// 最近一次拍的改完的畫面。
     pub shots: Option<(i64, Vec<Image>)>,
@@ -87,6 +90,7 @@ pub const LABELS: &[(&str, &str)] = &[
     ("changes", "改了什麼"),
     ("delivered", "做出了"),
     ("did", "做了什麼"),
+    ("card", "說明卡"),
 ];
 
 impl Extra {
@@ -109,6 +113,8 @@ impl Extra {
             };
             let read = if name == "how" {
                 json(value).map(|how| x.how = how)
+            } else if name == "card" {
+                json(value).map(|card| x.card = card)
             } else {
                 json(value).map(|s: Option<String>| {
                     x.said.extend(s.map(|s| (name.clone(), s)));

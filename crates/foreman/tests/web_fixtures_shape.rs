@@ -155,6 +155,36 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
         "`{track, at}`",
         "`track` 是",
     ),
+    (
+        "card.type",
+        "### `card`",
+        "`type` 是哪一種工作：",
+        "`type` 是哪一種工作：",
+    ),
+    (
+        "wait.kind",
+        "### `card`",
+        "`kind` 是哪一種等待：",
+        "`kind` 是哪一種等待：",
+    ),
+    (
+        "wait.set_by",
+        "### `card`",
+        "`set_by` 是誰設的：",
+        "`set_by` 是誰設的：",
+    ),
+    (
+        "wait.held_by",
+        "### `card`",
+        "`held_by` 是條件到了卻被什麼擋著：",
+        "`held_by` 是條件到了卻被什麼擋著：",
+    ),
+    (
+        "card.column",
+        "### `card`",
+        "`column` 是看板哪一欄：",
+        "`column` 是看板哪一欄：",
+    ),
     ("failed.how", "### `you`", "| `failed` |", "`how` 是"),
     (
         "failed.why_stopped",
@@ -571,6 +601,8 @@ enum T {
     Opt(&'static T),
     /// 物件，內層不查（後端放的比對值，畫面原樣送回）。
     AnyObj,
+    /// 數字，可以有小數（百分比）。
+    Num,
     /// 什麼都可以（使用者填的東西）。
     Any,
     /// 照說明欄位表查的：一件工作、一包首頁資料、等你、改版報告、一筆按鈕回應。
@@ -593,7 +625,7 @@ enum T {
     Detail,
 }
 
-use T::{Any, AnyObj, Arr, Bool, Code, Int, Obj, Opt, Str, Time};
+use T::{Any, AnyObj, Arr, Bool, Code, Int, Num, Obj, Opt, Str, Time};
 
 const ID_TITLE: T = Obj(&[("id", Int), ("title", Str)]);
 /// 「收尾」的一件剩下的事。
@@ -640,6 +672,31 @@ const DROPPED: T = Obj(&[
 /// 欄位表型別是物件或陣列、內層寫在句子裡的欄位。
 const NESTED: &[(&str, T)] = &[
     ("snapshot.discuss", Obj(&[("exe", Str), ("db", Opt(&Str))])),
+    (
+        "snapshot.new_job",
+        Obj(&[
+            ("projects", Arr(&Obj(&[("name", Str), ("why", Opt(&Str))]))),
+            ("types", Arr(&Str)),
+        ]),
+    ),
+    (
+        "snapshot.when_met",
+        Obj(&[
+            ("on", Bool),
+            ("ignore_pace", Bool),
+            ("held", Int),
+            (
+                "pace",
+                Opt(&Obj(&[
+                    ("account", Str),
+                    ("used", Opt(&Num)),
+                    ("expected", Opt(&Num)),
+                    ("read_at", Time),
+                    ("why", Opt(&Str)),
+                ])),
+            ),
+        ]),
+    ),
     (
         "snapshot.wrap_up",
         Obj(&[
@@ -717,6 +774,38 @@ const NESTED: &[(&str, T)] = &[
     (
         "job.progress",
         Obj(&[("track", Code("progress.track")), ("at", Int)]),
+    ),
+    (
+        "job.card",
+        Obj(&[
+            ("type", Opt(&Code("card.type"))),
+            ("column", Opt(&Code("card.column"))),
+            ("guessed", Bool),
+            ("name", Opt(&Str)),
+            ("change", Opt(&Str)),
+            ("origin", Opt(&Str)),
+            ("progress", Opt(&Str)),
+            ("stuck", Opt(&Str)),
+            ("todo", Opt(&Str)),
+            ("after", Opt(&Str)),
+            ("note", Opt(&Str)),
+            ("incomplete", Bool),
+            (
+                "wait",
+                Opt(&Obj(&[
+                    ("kind", Code("wait.kind")),
+                    ("what", Opt(&Str)),
+                    ("until", Opt(&Time)),
+                    ("job", Opt(&ID_TITLE)),
+                    ("set_by", Code("wait.set_by")),
+                    ("picked", Opt(&Str)),
+                    ("since", Time),
+                    ("met_at", Opt(&Time)),
+                    ("held_by", Opt(&Code("wait.held_by"))),
+                ])),
+            ),
+            ("came_from", Opt(&ID_TITLE)),
+        ]),
     ),
     (
         "job.pr",
@@ -847,6 +936,8 @@ const DETAILS: &[(&str, T)] = &[
                         ("text", Str),
                         ("outcome", Opt(&Str)),
                         ("recommended", Bool),
+                        // 六種去向的欄位各不相同，長相由 worker_claude 對。
+                        ("goes", Opt(&AnyObj)),
                     ])),
                 ),
                 (
@@ -1188,6 +1279,7 @@ impl Checker<'_> {
             Time => is_time(v),
             Str => v.is_string(),
             Bool => v.is_boolean(),
+            Num => v.is_number(),
             Code(_) => v.is_string(),
             Arr(_) => v.is_array(),
             _ => v.is_object(),
@@ -1528,7 +1620,13 @@ impl Checker<'_> {
         let unreadable = ykind == Some("unreadable");
         let null = |k: &str| job.get(k).is_none_or(Value::is_null);
 
-        if place != Some("this_week") && !unreadable && (!null("state") || you.is_some()) {
+        // 放著等的（`card.wait` 有值）不管去處都是 `waiting`，一樣沒有 `you`。
+        let parked =
+            (job.pointer("/card/wait")).is_some_and(|w| !w.is_null()) && state == Some("waiting");
+        if place != Some("this_week")
+            && !unreadable
+            && ((!null("state") && !parked) || you.is_some())
+        {
             self.push(
                 at,
                 ProblemKind::OutsideWeek,
@@ -1561,10 +1659,11 @@ impl Checker<'_> {
             if state != Some("failed")
                 || in_you("blocks_ai").is_some_and(|b| !b.is_null())
                 || !null("progress")
+                || !null("card")
                 || !null("waits_for")
                 || !ai_null
             {
-                self.push(at, ProblemKind::Unreadable, "讀不出來的那件：state 要是 failed、blocks_ai、progress、waits_for 與 ai 裡的值要是 null");
+                self.push(at, ProblemKind::Unreadable, "讀不出來的那件：state 要是 failed、blocks_ai、progress、card、waits_for 與 ai 裡的值要是 null");
             }
         }
         if (ykind == Some("other")) != in_you("other").is_some_and(|o| !o.is_null()) {
@@ -2164,6 +2263,8 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
                 j["you"]["kind"] = json!("revision")
             }),
             b("trouble", Some(453), |j| j["pr"]["state"] = json!("open")),
+            b("normal", Some(412), |j| j["card"]["type"] = json!("chore")),
+            b("normal", Some(412), |j| j["card"]["column"] = json!("plan")),
             b("review", Some(418), |j| j["review_pick"] = json!("someday")),
             b("normal", None, |f| {
                 f["snapshot"]["checks"][1]["actions"] = json!(["rule_fly"]);
@@ -2195,6 +2296,9 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
         Unreadable => vec![
             b("trouble", Some(450), |j| {
                 j["progress"] = json!({"track": "work", "at": 1});
+            }),
+            b("trouble", Some(450), |j| {
+                j["card"] = fixture("normal")["snapshot"]["jobs"][0]["card"].clone();
             }),
             b("trouble", Some(450), |j| j["state"] = json!("needs_you")),
             b("trouble", Some(450), |j| {
@@ -2521,7 +2625,7 @@ fn broken_cases_are_caught() {
 fn only_the_listed_columns_can_be_left_out() {
     let spec = Spec::from_doc(&doc());
     let all: BTreeSet<String> = spec.snapshot.iter().map(|f| f.name.clone()).collect();
-    assert_eq!(spec.optional.len(), 11, "{:?}", spec.optional);
+    assert_eq!(spec.optional.len(), 13, "{:?}", spec.optional);
     assert!(spec.optional.is_subset(&all), "{:?}", spec.optional);
     let partial = fixture("partial");
     let given: BTreeSet<String> = partial["snapshot"]

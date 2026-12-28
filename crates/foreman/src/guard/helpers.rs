@@ -49,7 +49,7 @@ pub struct Room {
 pub fn mine(ask: &Ask) -> bool {
     match ask.tool.as_str() {
         SPAWN | HANDBACK => true,
-        "StructuredOutput" => ask.agent.is_some(),
+        super::RESULT_TOOL => ask.agent.is_some(),
         _ => false,
     }
 }

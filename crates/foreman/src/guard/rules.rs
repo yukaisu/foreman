@@ -4,7 +4,7 @@
 use super::{Ask, Context, Rule, control, files, shell};
 
 /// 清單上的工具。`StructuredOutput` 是 `--json-schema` 交結果表用的，擋了就交不出結果（2026-12-21 實測）。
-pub const LISTED_TOOLS: &[&str] = &["Bash", "Read", "Write", "Edit", "StructuredOutput"];
+pub const LISTED_TOOLS: &[&str] = &["Bash", "Read", "Write", "Edit", super::RESULT_TOOL];
 
 pub const RULES: &[Rule] = &[
     Rule {

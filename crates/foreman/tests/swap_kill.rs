@@ -402,6 +402,8 @@ fn new_job(table: &str, files: &[(&str, String)], kind: Kind, at: Option<i64>) -
 fn open_all(stage: &Stage, scale: &Scale, rng: &mut Rng) -> Vec<(JobId, Kind)> {
     let writer = Writer::open(&stage.db, cmd_job::clock()).unwrap();
     let h = writer.handle();
+    // 這裡驗的是換版砍不壞，不是額度：不管每天額度，等到條件的才會自己開始。
+    h.pace(foreman::store::PaceWrite::IgnorePace(true)).unwrap();
     let rec = &stage.record;
     let mut at_rng = Rng((rng.0 ^ 0x5bd1_e995).max(1));
     let mut at = || Some(cmd_job::now() + i64::try_from(at_rng.below(scale.spread_ms)).unwrap());
