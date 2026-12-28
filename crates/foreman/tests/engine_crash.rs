@@ -299,6 +299,7 @@ fn question_scenario(
         text: text.to_string(),
         outcome: format!("做成 {text}"),
         recommended: key == "csv",
+        goes: None,
     };
     let text = "待辦清單要匯出成哪種格式？";
     let said = Said::Gave(Gave {

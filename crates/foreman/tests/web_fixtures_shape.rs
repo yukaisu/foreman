@@ -876,6 +876,8 @@ const DETAILS: &[(&str, T)] = &[
                         ("text", Str),
                         ("outcome", Opt(&Str)),
                         ("recommended", Bool),
+                        // 六種去向的欄位各不相同，長相由 worker_claude 對。
+                        ("goes", Opt(&AnyObj)),
                     ])),
                 ),
                 (

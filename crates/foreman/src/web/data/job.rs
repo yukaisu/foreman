@@ -467,7 +467,7 @@ fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
                         .map(|c| {
                             json!({
                                 "key": c.key, "text": c.text, "outcome": c.outcome,
-                                "recommended": c.recommended,
+                                "recommended": c.recommended, "goes": c.goes,
                             })
                         })
                         .collect();

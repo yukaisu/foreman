@@ -70,11 +70,11 @@ use super::helpers::{HELPERS_FILE, HelperLine, read_helpers_each};
 use super::lead;
 use super::lessons;
 use super::message::{
-    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief, OrderChanges,
-    OrderChangesPr, OrderCriteria, OrderGiven, OrderLessons, OrderMockup, OrderRead, OrderShots,
-    OrderTitle, Outcome, Quota, RESULT_FILE, ReadError, SaidText, TookOver, read_ai_said,
-    read_beat, read_finish, read_heard, read_json, read_order, run_dir, write_json, write_order,
-    write_say,
+    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief, OrderCard,
+    OrderChanges, OrderChangesPr, OrderCriteria, OrderGiven, OrderLessons, OrderMockup, OrderRead,
+    OrderShots, OrderTitle, Outcome, Quota, RESULT_FILE, ReadError, SaidText, TookOver,
+    read_ai_said, read_beat, read_finish, read_heard, read_json, read_order, run_dir, write_json,
+    write_order, write_say,
 };
 use super::name::Names;
 use super::outputs;
@@ -128,16 +128,19 @@ const COLLECT_CHANGES: &str = "collect-changes";
 /// 開資料夾、開分支兩個動作的名字（`branch_opened` 認它們）。
 const OPEN_WORKSPACE: &str = "open-workspace";
 const OPEN_BRANCH: &str = "open-branch";
+use foreman_core::card::Card;
 use foreman_core::criteria::{Check, Judged, Report as AiReport};
 use foreman_core::decide::{Event, Refusal};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
-    EXPLAIN, HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, PR, REVIEW, SHOTS, TAKE,
-    lines_for, reviews,
+    CARD, EXPLAIN, HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, PR, REVIEW, SHOTS,
+    TAKE, lines_for, reviews,
 };
 use foreman_core::switch::passed_one_way;
-use foreman_core::table::{Body, CI_FILES, RUN_CHECKS, Step, Table, Value, WakeSpec, talk_name};
+use foreman_core::table::{
+    Body, CARD_ASK, CI_FILES, RUN_CHECKS, Step, Table, Value, WakeSpec, talk_name,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -1434,6 +1437,7 @@ impl<V: Services> Watcher<V> {
             reads,
             keeps_changes,
             helpers,
+            timeout_min,
             ..
         } = &s.body
         else {
@@ -1702,6 +1706,18 @@ impl<V: Services> Watcher<V> {
             pr_title,
             took_over,
             lead: None,
+            card: match s.card() {
+                Some(card) => Some(OrderCard {
+                    asks: card == CARD_ASK,
+                    before: self.last_card(job)?,
+                }),
+                None => None,
+            },
+            // 從派工這一刻算：等額度、排隊的時間不算在時限裡（`engine/mod.rs`）。
+            deadline: Some(
+                t.now + Millis::from(timeout_min.unwrap_or(engine::DEFAULT_AI_MIN)) * 60_000,
+            ),
+            card_wait_ms: None,
         })
     }
 
@@ -1776,7 +1792,21 @@ impl<V: Services> Watcher<V> {
             pr_title: None,
             took_over: None,
             lead: Some(lead),
+            card: None,
+            deadline: None,
+            card_wait_ms: None,
         })
+    }
+
+    /// 這件工作上一張說明卡；沒交過、讀不懂（印一行）都是空的：最多是 AI 要多寫幾格，不擋派工。
+    fn last_card(&self, job: JobId) -> Result<Option<Card>, NoOrder> {
+        let lines = (self.reader.lines_shown(&[job])).map_err(|e| NoOrder::Later(e.to_string()))?;
+        let Some(line) = (lines.get(&job).into_iter().flatten()).find(|l| l.name == CARD) else {
+            return Ok(None);
+        };
+        Ok(serde_json::from_str(&line.value)
+            .inspect_err(|e| eprintln!("工作 {job} 上一張說明卡讀不懂，當沒有：{e}"))
+            .ok())
     }
 
     /// 這一格現在要接哪段對話；換過人的多帶一段說明。派工單與「你在編輯器開著這段對話」都看這裡，不各算一次。
@@ -4518,6 +4548,15 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
                 out.lines.push(asks);
             }
         }
+    }
+    // 說明卡：這一格要交、而且說過才留；哪一格寫的由程式填，過期沒靠它判（`card::fresh`）。
+    if order.card.is_some()
+        && matches!(finish.outcome, Outcome::Passed { .. })
+        && let Some(card) = finish.form.as_ref().and_then(|f| f.summary.card.clone())
+    {
+        let step = Some(order.step_name.clone());
+        let card = serde_json::json!(Card { step, ..card });
+        out.lines.push((CARD.to_string(), card));
     }
     let did = finish.files_said.as_ref().map(|f| f.did.trim());
     if let Some(did) = did.filter(|d| !d.is_empty()) {

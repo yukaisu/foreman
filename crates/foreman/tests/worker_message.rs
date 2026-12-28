@@ -80,6 +80,9 @@ fn an_order() -> Order {
         pr_title: None,
         took_over: None,
         lead: None,
+        card: None,
+        deadline: None,
+        card_wait_ms: None,
     }
 }
 

@@ -14,10 +14,11 @@ use crate::guard::prints::Watch;
 use crate::read_file::{self, RUN_FILE_MAX, is_odd, read_regular};
 pub use crate::store::chat::{AiSaid, ChatLine, Heard};
 use crate::store::said::Image;
-pub use crate::store::said::{Answered, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
+pub use crate::store::said::{Answered, Goes, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
 use crate::store::{JobId, Millis};
+use foreman_core::card::Card;
 use foreman_core::decide::ChildSpec;
-use foreman_core::said::{EXPLAIN, LOOK_FIRST_NO, TEXT_KINDS};
+use foreman_core::said::{CARD, EXPLAIN, LOOK_FIRST_NO, TEXT_KINDS};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -215,6 +216,26 @@ pub struct Order {
     /// 叫統籌工作的 AI 起來看才有（`lead.rs`）：題目改印這一份，結果是過時記成看過 `seen`。舊工人讀到沒有這欄照舊。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<LeadBrief>,
+    /// 這一格說「過」時要交說明卡（步驟表 `card`）；沒寫（舊版控制程式寫的）不要、題目不提。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<OrderCard>,
+    /// 這一格的時限到幾點（從 1970 起算的毫秒）：工人靠它決定還來不來得及請 AI 改說明卡，逾時照舊由控制程式判。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<Millis>,
+    /// 請 AI 改說明卡，一次最多等多久（毫秒）；沒寫用工人的預設（`polish.rs` 的 `WAIT`）。只有測試會寫。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_wait_ms: Option<u64>,
+}
+
+/// 派工單帶的說明卡要求。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OrderCard {
+    /// 這一格做完會停下等使用者：要多寫「卡在哪裡」「你要做的」。
+    #[serde(default)]
+    pub asks: bool,
+    /// 這件工作上一張說明卡：沒變的幾格程式拿它補。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Card>,
 }
 
 /// 叫統籌工作的 AI 起來看的題目要印的，都排成文字了；`seen` 不印，看成時照它記。
@@ -560,6 +581,9 @@ pub struct Summary {
     pub checks: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered: Option<String>,
+    /// 看板上的說明卡（`said::CARD`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<Card>,
 }
 
 impl Summary {
@@ -593,6 +617,7 @@ impl Summary {
             changes: line(self.changes),
             checks: line(self.checks),
             delivered: line(self.delivered),
+            card: self.card,
         }
     }
 
@@ -618,6 +643,7 @@ impl Summary {
             changes,
             checks,
             delivered,
+            card,
         } = before;
         keep(&mut self.asks, asks);
         keep(&mut self.want, want);
@@ -638,6 +664,11 @@ impl Summary {
         keep(&mut self.changes, changes);
         keep(&mut self.checks, checks);
         keep(&mut self.delivered, delivered);
+        // 說明卡一格一格補：補正那輪常只重交改過的幾格。會不會停下等使用者這裡不知道，多寫的兩格留到 `polish.rs` 再拿掉。
+        self.card = match (self.card.take(), card) {
+            (Some(now), Some(old)) => Some(old.patched(now, true)),
+            (now, old) => now.or(old),
+        };
     }
 }
 
@@ -696,7 +727,9 @@ impl FormSaid {
             &mut bad,
             SaidQuestion::trouble,
         );
-        let summary = match get("summary").map(|v| serde_json::from_value::<Summary>(v.clone())) {
+        let mut summary = get("summary").cloned();
+        let card = summary.as_mut().and_then(take_card);
+        let mut summary = match summary.map(serde_json::from_value::<Summary>) {
             None => Summary::default(),
             Some(Ok(summary)) => summary.without_blanks(),
             Some(Err(e)) => {
@@ -704,6 +737,7 @@ impl FormSaid {
                 Summary::default()
             }
         };
+        summary.card = card;
         let leftovers = get("leftovers")
             .and_then(|v| serde_json::from_value::<Vec<SaidLeftover>>(v.clone()).ok())
             .filter(|list| list.iter().all(SaidLeftover::complete));
@@ -751,6 +785,18 @@ impl FormSaid {
         }
         self.summary.fill_from(before.summary);
     }
+}
+
+/// 把說明卡從 `summary` 拿出來單獨讀：形狀不對當沒交，不能讓整份結果跟著讀不懂。程式填的兩格 AI 寫了也不收。
+fn take_card(summary: &mut serde_json::Value) -> Option<Card> {
+    let raw = summary.as_object_mut()?.remove(CARD)?;
+    let card = serde_json::from_value::<Card>(raw).ok()?;
+    let card = Card {
+        step: None,
+        incomplete: false,
+        ..card
+    };
+    (card != Card::default()).then_some(card)
 }
 
 /// 表格裡的一個清單，一筆一筆讀：回讀得懂的（帶第幾筆，從 1 算），讀不懂的寫進 `bad`；沒填是空的。

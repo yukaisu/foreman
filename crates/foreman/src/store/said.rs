@@ -9,7 +9,7 @@ use crate::taipei::morning;
 use foreman_core::criteria::{BLANK, Judged};
 use foreman_core::decide::{Note, Skip};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
-use foreman_core::said::{DROP_AS, EXPLAIN, LEFTOVER_KINDS, MOCKUP, SHOTS, lines_for};
+use foreman_core::said::{DROP_AS, EXPLAIN, LEFTOVER_KINDS, MOCKUP, SHOTS, lines_for, plain};
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, CHECK_WORDS, Table};
 use rusqlite::{OptionalExtension, params};
@@ -150,11 +150,68 @@ pub struct SaidOption {
     /// 選了會怎樣。
     pub outcome: String,
     pub recommended: bool,
+    /// 選了之後工作去哪裡；沒寫是交回 AI 接著做。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goes: Option<Goes>,
+}
+
+/// 選了一個選項之後工作去哪裡：等外部、等使用者通知、等到某日、等另一件、暫停、不做（移到已結束）。
+/// 少寫的那格讀成空的，由 `trouble` 說白話的原因。那件工作存不存在這裡不查：使用者選的時候才算數。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "to", rename_all = "snake_case")]
+pub enum Goes {
+    Outside {
+        #[serde(default)]
+        what: String,
+    },
+    Notice {
+        #[serde(default)]
+        what: String,
+    },
+    /// YYYY-MM-DD。
+    Date {
+        #[serde(default)]
+        date: String,
+    },
+    Job {
+        #[serde(default)]
+        job: JobId,
+    },
+    Pause,
+    End,
+}
+
+/// 「在等什麼」最多幾個字：跟記等待的那一側同一個上限，超過的使用者選了也記不進去。
+pub const WHAT_MAX: usize = 60;
+
+impl Goes {
+    /// 哪裡讓這個去向做不了；做得了回 `None`。
+    fn trouble(&self) -> Option<&'static str> {
+        match self {
+            Goes::Outside { what } | Goes::Notice { what } => {
+                let what = what.trim();
+                if !what.chars().any(char::is_alphanumeric) {
+                    Some("goes 的 what 是空的，要寫在等什麼")
+                } else if what.chars().count() > WHAT_MAX {
+                    Some("goes 的 what 超過 60 字")
+                } else if plain(what) != what {
+                    Some("goes 的 what 不能換行，也不能有看不見的字")
+                } else {
+                    None
+                }
+            }
+            Goes::Date { date } if morning(date).is_none() => {
+                Some("goes 的 date 讀不懂，要寫成 2027-01-31 這樣")
+            }
+            Goes::Job { job } if *job < 1 => Some("goes 的 job 要寫那件工作的編號"),
+            Goes::Date { .. } | Goes::Job { .. } | Goes::Pause | Goes::End => None,
+        }
+    }
 }
 
 impl SaidQuestion {
     /// 哪裡讓這一題答不了；答得了回 `None`。答得了：有問題、至少兩個選項、選項的字與後果都有寫、代號不空也不重複、
-    /// 預設是其中一個、期限至少一小時。
+    /// 預設是其中一個、期限至少一小時、寫了去向的寫得完整，而且到期會自己照做的那個不帶去向。
     pub fn trouble(&self) -> Option<&'static str> {
         let keys: Vec<&str> = self.options.iter().map(|o| o.key.trim()).collect();
         let once = |k: &&str| !k.is_empty() && keys.iter().filter(|other| *other == k).count() == 1;
@@ -171,8 +228,13 @@ impl SaidQuestion {
             Some("default 不是任何一個選項的 key")
         } else if self.due_hours < 1 {
             Some("due_hours 不到 1")
+        } else if self.undoable
+            && (self.options.iter()).any(|o| o.key == self.default && o.goes.is_some())
+        {
+            // 沒人按，工作就自己結束或收進等待。
+            Some("undoable 是 true 時到期會自己照 default 做，default 那個選項不能寫 goes")
         } else {
-            None
+            (self.options.iter()).find_map(|o| o.goes.as_ref().and_then(Goes::trouble))
         }
     }
 }

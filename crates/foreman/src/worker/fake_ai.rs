@@ -15,7 +15,7 @@
 //! | `fake: files <JSON>` | 結果行一起交的「做了什麼、改了哪些檔」（`FilesSaid` 的長相，例 `{"did":"…","files":[{"path":"a.txt","change":"added"}]}`） | 不交 |
 //! | `fake: criteria <JSON>` | 結果行一起交的完成條件（字串陣列） | 不交 |
 //! | `fake: check <JSON>` | 結果行一起交的逐條結果（`SaidCheck` 的陣列，例 `[{"quote":"…","verdict":"met","evidence":"…"}]`） | 不交 |
-//! | `fake: form <JSON>` | 結果行一起交的文字、短句、示意圖、刪掉的測試、題目（`FormSaid` 的長相，例 `{"texts":[{"kind":"plan","body":"…"}]}`）；內容不合格照樣印，學 AI 交錯 | 不交 |
+//! | `fake: form <JSON>` | 結果行一起交的文字、短句、示意圖、刪掉的測試、題目（`FormSaid` 的長相，例 `{"texts":[{"kind":"plan","body":"…"}]}`）；內容不合格照樣印，學 AI 交錯。題目要說明卡、這裡沒寫 `summary.card` 時自己補一張合格的，不然每一格都會被請回來改；要演沒交就寫 `"card":{}` | 不交 |
 //! | `fake: exit <結束碼>` | 最後的結束碼 | 0 |
 //! | `fake: linger <毫秒>` | 輸入被關之後再留多久才結束 | 0 |
 //! | `fake: background <毫秒>` | 開始做事時另開一個活這麼久的背景程式（學 AI 自己開的背景工作），不等它、不收它 | 不開 |
@@ -628,6 +628,22 @@ fn parse_script(text: &str) -> Result<Script, String> {
     parse_lines(&format!("{}\n{}", merged.join("\n"), rest.join("\n")))
 }
 
+/// 沒寫說明卡就補一張合格的；`form`、`summary` 故意寫成別的形狀時不動。
+fn add_card(form: &mut Option<serde_json::Value>) {
+    let form = form.get_or_insert_with(|| serde_json::json!({}));
+    let Some(form) = form.as_object_mut() else {
+        return;
+    };
+    let summary = form
+        .entry("summary")
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(summary) = summary.as_object_mut() {
+        summary
+            .entry("card")
+            .or_insert_with(|| serde_json::json!(super::parts::card_example(true)));
+    }
+}
+
 /// 鎖住 `<檔>.lock`，讀 `<檔>.n`（沒有是 0）拿那一段、寫回加一。段用完了一直拿最後一段。
 fn take_turn(path: &Path) -> Result<String, String> {
     if !path.is_absolute() {
@@ -749,6 +765,11 @@ fn parse_lines(text: &str) -> Result<Script, String> {
     // 答完接回時題目多了答案那段：照答案做完，不再問。
     if script.result == Some(Outcome::Asking) && text.contains(super::parts::ANSWERS_TITLE) {
         script.result = Some(Outcome::Passed { children: None });
+    }
+    if text.contains(super::parts::CARD_TITLE)
+        && matches!(script.result, Some(Outcome::Passed { .. }))
+    {
+        add_card(&mut script.form);
     }
     Ok(script)
 }
