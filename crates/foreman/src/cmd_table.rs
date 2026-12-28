@@ -132,6 +132,7 @@ fn describe(step: &Step) -> String {
             keeps_changes,
             helpers,
             fresh_after,
+            card,
             prompt: _,
         } => {
             if *conversation != step.id {
@@ -158,6 +159,7 @@ fn describe(step: &Step) -> String {
             if *helpers > 0 {
                 parts.push(format!("小幫手最多 {helpers} 個"));
             }
+            parts.extend(card.as_ref().map(|c| format!("寫說明卡 {c}")));
         }
         Body::Program {
             action,
@@ -222,6 +224,7 @@ fn describe(step: &Step) -> String {
         }
     }
     parts.extend(step.progress.as_ref().map(|p| format!("進度段 {p}")));
+    parts.extend(step.column.as_ref().map(|c| format!("看板欄 {c}")));
     if !when.is_empty() {
         let verb = if matches!(step.body, Body::Gate { .. }) {
             "才停"

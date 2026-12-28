@@ -140,6 +140,7 @@
 | `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`，`blocked` 是 `{why, until, raw}` 或 null，`retry` 是 `{action, after_you, attempt, since, next_at, give_up_at, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked`、`chat_mode`、`retry` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
+| `card` | 看板上那張卡：`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete}`，見下面「`card`」；步驟表或狀態讀不回來的工作是 null | 物件 | 可 | 會 | `type`、`column`、`guessed` 有；說明的字有欄位可讀，AI 開始交時就出現，現在都是 null、`incomplete` 是 false |
 | `pr` | PR：`{number, state, url, others: [{sha, title, seen}], local_only}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`others` 是 PR 裡不是控制程式推的提交（舊的在前），沒有就空陣列；`title` 是外面來的文字，只能當純文字顯示；`seen` 是真代表已經收進來、另一個 AI 審過，其他一律當沒審過（資料檔裡沒記的，後端送假）；畫面在按得到〔合併〕或〔檢查過了就自己合〕的卡上分兩格：沒審過的寫「沒審過」（黃字，附按下去會怎樣），審過的寫「別人推的」（一般字），各數各的，`local_only` 是真代表 GitHub 上沒有這一版完整的檢查結果（沒開機器跑、或專案沒有自動檢查）、靠跑 foreman 那台電腦的結果判過，畫面在按得到〔合併〕的卡上寫明，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
 | `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值（沒勾過 `children_plan` 給 false），其他是 null；`merge` 勾的那一版已經不是 PR 現在那一版（AI 推了新的）時給 false | 物件 | 否 | 會 | 有（沒勾過的那格是 null） |
 | `through` | 〔做到好〕：開著是 `{at, stopped}`，`stopped` 是 `{why, raw}` 或 null，見下面「`through`」；沒開、工作結束了、PR 已經合掉是 null | 物件 | 可 | 會 | 有 |
@@ -313,6 +314,17 @@
 
 後端照工作現在停在步驟表的哪一格算（格式 2 每一格可以標算進度條哪一段）：那格沒標就往前找最近有標的一格，前面都沒有才往後找；還沒開始算第一格那段。做完的畫全滿（`work` 是 4、`topic` 是 2），取消的、用格式 1 步驟表開的、整張表都沒標的是 null。
 
+### `card`
+
+`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete}`：
+
+- `type` 是哪一種工作：`feature` 功能開發、`fix` 修正錯誤、`topic` 討論與選型、`measure` 量測與實驗、`document` 文件與視覺產出。以前開的工作、步驟表沒寫又沒給的是 null；以前開的換到寫了類型的新步驟表就有。
+- `column` 是看板哪一欄：`goal` 定目標、`answer` 找答案、`make` 做出來、`result` 看結果。做完、放棄的是 null。
+- `guessed` 是真代表這一欄是估的：開工時的步驟表沒寫欄，照進度段與去處估。
+- 後面八格是 AI 寫的說明，都是字串或 null：`name` 名稱（「前半｜事項」）、`change` 完成後的改變、`origin` 起因、`progress` 目前進度、`stuck` 卡在哪裡、`todo` 你要做的、`after` 完成之後、`note` 備註。沒交過的都是 null，畫面改用別的欄位寫，不要空著一塊。
+- `progress`、`stuck`、`todo`、`after` 只在還是現在的事時給：你按過那一關、工作退回重做、或已經走過那一關，就變回 null，等 AI 交下一次。`stuck`、`todo` 另外要工作現在停在關卡等你才給；AI 在跑、出錯停下、AI 問你題目時是 null，畫面看 `you`。
+- `incomplete` 是真代表 AI 改過還是不合格，有幾格留空，畫面寫「資料不完整」。
+
 ### 例子
 
 ```json
@@ -325,7 +337,7 @@
            "other": null, "more": [], "detail": null },
   "waits_for": null,
   "ai": { "running": false, "last_output_at": 1796770700000, "run_started_at": null, "doing": null, "blocked": null, "retry": null },
-  "snooze": null, "progress": { "track": "work", "at": 1 }, "pr": null,
+  "snooze": null, "progress": { "track": "work", "at": 1 }, "card": null, "pr": null,
   "grants": { "plan": false, "merge": false, "children_plan": null, "children_merge": null }, "look": null, "lead_plan": false, "held": [],
   "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null,
   "touches_ui": false, "approved_waiting_start": false, "merged_into": null, "merged_in": [],

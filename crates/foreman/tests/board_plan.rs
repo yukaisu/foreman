@@ -636,11 +636,15 @@ fn a_line_already_moved_is_not_listed_again() {
 fn every_table_name_has_a_real_table() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tables");
     for (kind, trivial) in KINDS {
-        let (name, _) = table_for(kind, trivial).unwrap();
+        let (name, _, work_type) = table_for(kind, trivial).unwrap();
         let exists = std::path::Path::new(dir)
             .join(format!("{name}.toml"))
             .is_file();
         assert!(exists, "{name}.toml 不在：table_for 寫錯了");
+        // 表沒寫類型的（量測與文件共用一張）這裡一定要給，不然搬進來的那件在看板上沒有類型。
+        let text = std::fs::read_to_string(format!("{dir}/{name}.toml")).unwrap();
+        let written = foreman_core::table::parse(&text).unwrap().work_type;
+        assert_ne!(written.is_some(), work_type.is_some(), "{kind} {name}");
     }
 }
 

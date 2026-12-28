@@ -8,10 +8,11 @@
 # 怎麼發布、怎麼在練習專案走一遍：README「正式的改程式步驟表」。
 # 提示詞裡「副本開始…副本結束」圈起來的段落是從手冊原樣複製的，不在這裡改（README 同一節）。
 
-format = 14
+format = 16
 name = "code-change"
 title = "改一段程式：確認方向、寫計畫、實作、審查、合併"
 style = "style/writing.md"
+work_type = "feature"
 
 [facts.touches_ui]
 type = "bool"
@@ -43,6 +44,7 @@ kind = "program"
 label = "開資料夾"
 action = "open-workspace"
 progress = "plan"
+column = "goal"
 
 [[step]]
 id = "confirm"
@@ -52,6 +54,8 @@ prompt = "prompts/confirm.md"
 model = "opus"
 gives = ["direction"]
 progress = "plan"
+column = "goal"
+card = "ask"
 
 [[step]]
 id = "check-direction-words"
@@ -62,6 +66,7 @@ script = "style/jargon.txt"
 reads = ["confirm"]
 on_fail = { back_to = "confirm", max = 2 }
 progress = "plan"
+column = "goal"
 
 [[step]]
 id = "confirm-ok"
@@ -71,6 +76,7 @@ label = "方向對嗎"
 ask = "confirm_direction"
 reject_to = "confirm"
 progress = "plan"
+column = "goal"
 
 [[step]]
 id = "mockup"
@@ -82,6 +88,8 @@ reads = ["confirm"]
 gives = ["mockup"]
 when = [{ fact = "touches_ui", op = "eq", value = true }]
 progress = "plan"
+column = "goal"
+card = "ask"
 
 [[step]]
 id = "approve-mockup"
@@ -92,6 +100,7 @@ ask = "mockup"
 when = [{ fact = "touches_ui", op = "eq", value = true }]
 reject_to = "mockup"
 progress = "plan"
+column = "goal"
 
 [[step]]
 id = "plan"
@@ -104,6 +113,8 @@ reads = ["confirm"]
 gives = ["plan"]
 gives_criteria = true
 progress = "plan"
+column = "answer"
+card = "progress"
 
 [[step]]
 id = "check-plan-words"
@@ -114,6 +125,7 @@ script = "style/jargon.txt"
 reads = ["plan"]
 on_fail = { back_to = "plan", max = 2 }
 progress = "plan"
+column = "answer"
 
 [[step]]
 id = "plan-review"
@@ -129,6 +141,8 @@ gives = ["review"]
 on_fail = { back_to = "plan", max = 7 }
 fresh_after = 4
 progress = "plan"
+column = "answer"
+card = "ask"
 
 [[step]]
 id = "approve-plan"
@@ -140,6 +154,7 @@ when = [{ fact = "risk", op = "ne", value = "low" }]   # 風險低的不停，�
 reject_to = "plan"
 locks_criteria = true
 progress = "approve"
+column = "answer"
 
 [[step]]
 id = "open-branch"
@@ -147,6 +162,7 @@ kind = "program"
 label = "開分支"
 action = "open-branch"
 progress = "implement"
+column = "make"
 
 [[step]]
 id = "implement"
@@ -163,6 +179,8 @@ keeps_changes = true
 # 常常停在這裡、按〔重試〕第二次就寫對時再放寬。
 on_fail = { back_to = "plan", max = 1 }
 progress = "implement"
+column = "make"
+card = "progress"
 
 [[step]]
 id = "collect"
@@ -172,6 +190,7 @@ action = "collect-changes"
 sets = ["changed_lines", "guarded", "ci_files", "ui_changed"]
 on_fail = { back_to = "implement", max = 2 }
 progress = "implement"
+column = "make"
 
 [[step]]
 id = "checks"
@@ -183,6 +202,7 @@ timeout_min = 30
 on_fail = { back_to = "implement", max = 5 }
 # 改了哪裡先跑哪幾種，看專案登記的（foreman project set --pick）；沒登記就全跑。
 progress = "implement"
+column = "make"
 
 # 跟小修同一格、同一份題目（改那份題目，兩份表都要重新發布）。排在 ci-ok 前面：使用者按了「推上去」就真的推。
 # 每次重新收回改動都會再走到這格，舊圖不會留著過關。
@@ -197,6 +217,7 @@ gives = ["shots"]
 when = [{ fact = "ui_changed", op = "eq", value = true }]
 on_fail = { back_to = "implement", max = 2 }   # 次數的理由見 small-fix.toml 同一格
 progress = "implement"
+column = "make"
 
 # 不寫 when：舊工作換過來時資料可能還沒有值，寫了會停成「補一項資料」。沒改到 .github/、或看過的內容沒變，程式自己跳過。
 [[step]]
@@ -207,6 +228,7 @@ label = "推上去前看一眼"
 ask = "ci_files"
 reject_to = "implement"
 progress = "implement"
+column = "make"
 
 [[step]]
 id = "push"
@@ -215,6 +237,7 @@ label = "推上去"
 action = "push-branch"
 on_fail = { back_to = "implement", max = 2 }   # 查到金鑰、家目錄路徑或 email：退回 AI 拿掉，第三次還有就停下等你。2 次：拿掉一行字 AI 一次就該做到，再錯多半是誤擋，早點交給你看；AI 常要第三次才改乾淨時再放寬
 progress = "review"
+column = "result"
 
 [[step]]
 id = "open-pr"
@@ -223,6 +246,7 @@ label = "開 PR"
 action = "open-pr"
 on_fail = { back_to = "implement", max = 2 }   # AI 寫的 PR 說明裡查到金鑰、家目錄路徑或 email：退回重寫
 progress = "review"
+column = "result"
 
 [[step]]
 id = "code-review"
@@ -241,6 +265,8 @@ checks_criteria = true
 on_fail = { back_to = "implement", max = 9 }
 fresh_after = 6
 progress = "review"
+column = "result"
+card = "ask"
 
 [[step]]
 id = "wait-ci"
@@ -253,6 +279,7 @@ timeout_min = 90
 on_fail = { back_to = "implement", max = 3 }
 on_conflict = { back_to = "implement", max = 2 }   # 主分支改了同一段字，GitHub 不會跑檢查：交給 AI 解，次數同合併那格
 progress = "review"
+column = "result"
 
 [[step]]
 id = "approve-merge"
@@ -262,6 +289,7 @@ label = "合併"
 ask = "merge"
 reject_to = "implement"
 progress = "merge"
+column = "result"
 
 [[step]]
 id = "merge"
@@ -273,6 +301,7 @@ timeout_min = 180
 on_fail = { back_to = "wait-ci", max = 3 }
 on_conflict = { back_to = "implement", max = 2 }
 progress = "merge"
+column = "result"
 
 [[step]]
 id = "handoff"
@@ -284,6 +313,8 @@ reads = ["plan", "implement", "code-review"]
 gives = ["handoff", "leftovers"]
 checks_criteria = true          # 已經合併、退不回去：這格也交剩事，判出沒達到照樣過，AI 把它列成一件剩事
 progress = "merge"
+column = "result"
+card = "progress"
 
 [[step]]
 id = "cleanup"
@@ -291,6 +322,7 @@ kind = "program"
 label = "清資料夾"
 action = "cleanup"
 progress = "merge"
+column = "result"
 
 [[step]]
 id = "wrap-up"
@@ -299,3 +331,4 @@ title = "收尾"
 label = "收尾"
 ask = "wrap_up"      # 剩下的事都處理完由程式自己過；交空的就直接結束
 progress = "merge"
+column = "result"

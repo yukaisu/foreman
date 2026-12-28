@@ -797,12 +797,13 @@ fn the_form_matches_the_shared_lists() {
         .map(String::as_str)
         .collect();
     // 另外兩句在表格的別處：`did`、`deleted_tests` 是最上層的欄位。
+    // 說明卡 AI 還沒得交；表格加了它，這支會紅，把它從這裡拿掉。
     let elsewhere = ["did", "deleted_tests"];
     assert!(elsewhere.iter().all(|n| !schema["properties"][n].is_null()));
     let want: BTreeSet<&str> = LINE_NAMES
         .iter()
         .copied()
-        .filter(|n| !elsewhere.contains(n))
+        .filter(|n| !elsewhere.contains(n) && *n != foreman_core::said::CARD)
         .collect();
     assert_eq!(summary, want, "summary 的欄位跟 LINE_NAMES 對不上");
 

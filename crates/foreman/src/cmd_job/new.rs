@@ -1,6 +1,6 @@
 //! `foreman job new <步驟表檔或表名> [--trial] --project … --title … [--stream 主線] [--moved-from 舊線代號] [--now]
 //! [--given 名字=值]… [--after 編號]… [--under 編號] [--not-before 時間] [--purpose 目標] [--about 說明] [--risk-why 理由]
-//! [--know 懂多少] [--depth 要懂到多深] [--issue 單號 | --no-issue]`：開一件工作。
+//! [--know 懂多少] [--depth 要懂到多深] [--type 哪一種] [--issue 單號 | --no-issue]`：開一件工作。
 //! 目標、說明、理由是寫給後面的 AI 看的，都選填；會跳過核准計畫的工作沒寫理由開不了（`writer.rs` 的 `prepare_job` 擋）。
 //!
 //! 給表名（只有小寫英文、數字、`-`）就拿登記的現行版，加 `--trial` 拿試用版；給檔案就現讀現凍結。
@@ -20,6 +20,7 @@ use crate::engine::program::github::issue;
 use crate::inbox::door::Door;
 use crate::store::read::Reader;
 use crate::store::{Brief, By, JobId, Millis, NewJob, Opening, Words};
+use foreman_core::card;
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::table::{self, FactType, Table, Value};
 use std::collections::BTreeMap;
@@ -43,6 +44,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         risk_why,
         know,
         depth,
+        work_type,
         issue,
     } = cmd;
     let table_path = table.as_path();
@@ -92,6 +94,19 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
             Err(code) => return code,
         },
     };
+    let kind = work_type.as_ref().or(frozen.table.work_type.as_ref());
+    // 舊格式的表不擋：那時還沒有類型，擋了會讓還沒改版的表一件都開不了。
+    if kind.is_none() && frozen.table.format >= 16 && !frozen.table.leads() {
+        // 正式的 report 只會是這兩種；自己寫的表可能是任何一種。
+        let may =
+            |code: &str| frozen.table.name != "report" || ["measure", "document"].contains(&code);
+        let ways: Vec<String> = (card::WORK_TYPES.iter().filter(|(code, _)| may(code)))
+            .map(|(code, name)| format!("--type {code}（{name}）"))
+            .collect();
+        eprintln!("沒有開：看不出這件是哪一種工作，加 {}", ways.join("或 "));
+        return 2;
+    }
+    let kind = kind.map(|k| card::type_name(k).to_string());
     let texts = [
         purpose.as_ref().map_or("", Words::as_str),
         about.as_ref().map_or("", Words::as_str),
@@ -132,6 +147,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
             issue,
             know,
             depth,
+            work_type,
         },
     };
     let fingerprint = new.snapshot.fingerprint.clone();
@@ -139,7 +155,12 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
     let wait = waits(&after, not_before, at);
     // 先放掉寫入的那一支再讀回：讀的那一層開的是另一條只能讀的連線。
     drop(door);
-    let used = || used_version(ctx, &fingerprint, name.is_some());
+    // 類型寫在這句裡，選錯當場看得到。
+    let used = || {
+        let used = used_version(ctx, &fingerprint, name.is_some());
+        let both: Vec<String> = kind.iter().cloned().chain(used).collect();
+        (!both.is_empty()).then(|| both.join("，"))
+    };
     match opened {
         Ok(id) if now => {
             let back = open_reader(&ctx.db).and_then(|r| match r {

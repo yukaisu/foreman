@@ -1,4 +1,4 @@
-# 正式用的小修步驟表（格式 14）：改 150 行以內、不改 .github/ 與專案登記的檢查腳本的小事走這份。沒有計畫，使用者順利時只按兩次：〔開始〕與〔合併〕；
+# 正式用的小修步驟表（格式 16）：改 150 行以內、不改 .github/ 與專案登記的檢查腳本的小事走這份。沒有計畫，使用者順利時只按兩次：〔開始〕與〔合併〕；
 # 會動到版面的多按一次〔示意圖可以〕。改到畫面的都由另一個 AI 拍改完的樣子，合併那張卡看得到。
 # 欄位的意思見 examples/tables/code-change.toml；格式 4～7 多的欄位見同資料夾的 format4-demo.toml、leftovers-demo.toml。
 # 格式 14 用到 fresh_after（審不過累計退回幾次就換一個 AI 審），見 code-change.toml 檔頭。
@@ -10,10 +10,11 @@
 # 跟 code-change.toml 同名的格子寫法一樣，改那邊時看這邊要不要一起改；提示詞是自己一份（prompts/small/），
 # 裡面「副本開始…副本結束」圈起來的段落從手冊原樣複製，不在這裡改。
 
-format = 14
+format = 16
 name = "small-fix"
 title = "小修：說清楚要改什麼、實作、審查、合併"
 style = "style/writing.md"
+work_type = "fix"
 
 # 都由程式格子算，所以開工作時不用給資料。
 [facts.needs_mockup] # 要不要先畫示意圖：寫要改什麼的 AI 剛好答「不用」才不畫，漏答、答別的都畫
@@ -42,6 +43,7 @@ kind = "program"
 label = "開資料夾"
 action = "open-workspace"
 progress = "plan"
+column = "goal"
 
 [[step]]
 id = "brief"
@@ -52,6 +54,8 @@ model = "opus"
 gives = ["direction"]
 gives_criteria = true
 progress = "plan"
+column = "goal"
+card = "ask"
 
 [[step]]
 id = "check-brief-words"
@@ -63,6 +67,7 @@ reads = ["brief"]
 sets = ["needs_mockup"]
 on_fail = { back_to = "brief", max = 2 }
 progress = "plan"
+column = "goal"
 
 [[step]]
 id = "start-ok"
@@ -73,6 +78,7 @@ ask = "confirm_start"
 reject_to = "brief"
 locks_criteria = true
 progress = "approve"
+column = "goal"
 
 # 示意圖排在〔開始〕之後：多數小修不用畫，而且〔開始〕是使用者第一次看到 AI 的讀法，讀錯了就不必畫。
 # 完成條件在〔開始〕就鎖了，看圖時改主意的，那張卡也能改完成條件。
@@ -86,6 +92,8 @@ reads = ["brief"]
 gives = ["mockup"]
 when = [{ fact = "needs_mockup", op = "eq", value = true }]
 progress = "approve"
+column = "goal"
+card = "ask"
 
 [[step]]
 id = "mockup-ok"
@@ -96,6 +104,7 @@ ask = "mockup"
 when = [{ fact = "needs_mockup", op = "eq", value = true }]
 reject_to = "mockup"
 progress = "approve"
+column = "goal"
 
 [[step]]
 id = "open-branch"
@@ -103,6 +112,7 @@ kind = "program"
 label = "開分支"
 action = "open-branch"
 progress = "implement"
+column = "make"
 
 [[step]]
 id = "implement"
@@ -115,6 +125,8 @@ reads = ["brief"]
 gives = ["pr"]
 keeps_changes = true
 progress = "implement"
+column = "make"
+card = "progress"
 
 [[step]]
 id = "collect"
@@ -124,6 +136,7 @@ action = "collect-changes"
 sets = ["changed_lines", "outside", "scope_note", "ui_changed"]
 on_fail = { back_to = "implement", max = 2 }
 progress = "implement"
+column = "make"
 
 # 下面兩個關卡要在收回改動之後、推上去之前：退回實作再改也會再經過收回改動，所以每次推之前都查過。
 # outside 排在前面：兩樣都中時只能停。`.github/` 推上去 GitHub 就可能照新的內容跑；檢查腳本合進去之後每一件都照新的判。
@@ -135,6 +148,7 @@ label = "改到小修不能改的地方"
 ask = "outside"
 when = [{ fact = "outside", op = "eq", value = true }]
 progress = "implement"
+column = "make"
 
 [[step]]
 id = "over-size"
@@ -145,6 +159,7 @@ label = "改超過 150 行"
 ask = "over_size"
 when = [{ fact = "changed_lines", op = "gt", value = 150 }]
 progress = "implement"
+column = "make"
 
 [[step]]
 id = "checks"
@@ -156,6 +171,7 @@ timeout_min = 30
 on_fail = { back_to = "implement", max = 5 }
 # 改了哪裡先跑哪幾種，看專案登記的（foreman project set --pick）；沒登記就全跑。
 progress = "implement"
+column = "make"
 
 # 排在跑檢查之後，紅的程式不浪費一次拍圖；排在推上去之前，少了圖就不會有 PR、合不了。
 # 每次重新收回改動都會再走到這格，舊圖不會留著過關。
@@ -170,6 +186,7 @@ gives = ["shots"]
 when = [{ fact = "ui_changed", op = "eq", value = true }]
 on_fail = { back_to = "implement", max = 2 }   # 拍的 AI 說畫面壞了才退回；只是少圖會停在這格。2 次：同一個畫面改兩次還壞，換人看比較快
 progress = "implement"
+column = "make"
 
 [[step]]
 id = "push"
@@ -178,6 +195,7 @@ label = "推上去"
 action = "push-branch"
 on_fail = { back_to = "implement", max = 2 }   # 查到金鑰、家目錄路徑或 email：退回 AI 拿掉，第三次還有就停下等你。2 次：拿掉一行字 AI 一次就該做到，再錯多半是誤擋，早點交給你看；AI 常要第三次才改乾淨時再放寬
 progress = "review"
+column = "result"
 
 [[step]]
 id = "open-pr"
@@ -186,6 +204,7 @@ label = "開 PR"
 action = "open-pr"
 on_fail = { back_to = "implement", max = 2 }   # AI 寫的 PR 說明裡查到金鑰、家目錄路徑或 email：退回重寫
 progress = "review"
+column = "result"
 
 [[step]]
 id = "code-review"
@@ -202,6 +221,8 @@ checks_criteria = true
 on_fail = { back_to = "implement", max = 9 }
 fresh_after = 6
 progress = "review"
+column = "result"
+card = "ask"
 
 [[step]]
 id = "wait-ci"
@@ -214,6 +235,7 @@ timeout_min = 90
 on_fail = { back_to = "implement", max = 3 }
 on_conflict = { back_to = "implement", max = 2 }   # 主分支改了同一段字，GitHub 不會跑檢查：交給 AI 解，次數同合併那格
 progress = "review"
+column = "result"
 
 [[step]]
 id = "approve-merge"
@@ -223,6 +245,7 @@ label = "合併"
 ask = "merge"
 reject_to = "implement"
 progress = "merge"
+column = "result"
 
 [[step]]
 id = "merge"
@@ -234,6 +257,7 @@ timeout_min = 180
 on_fail = { back_to = "wait-ci", max = 3 }
 on_conflict = { back_to = "implement", max = 2 }
 progress = "merge"
+column = "result"
 
 [[step]]
 id = "handoff"
@@ -244,6 +268,8 @@ model = "opus"
 reads = ["brief", "implement", "code-review"]
 gives = ["handoff", "leftovers"]   # 不逐條判：沒達到的直接列成一件剩下的事
 progress = "merge"
+column = "result"
+card = "progress"
 
 [[step]]
 id = "cleanup"
@@ -251,6 +277,7 @@ kind = "program"
 label = "清資料夾"
 action = "cleanup"
 progress = "merge"
+column = "result"
 
 [[step]]
 id = "wrap-up"
@@ -259,3 +286,4 @@ title = "收尾"
 label = "收尾"
 ask = "wrap_up"      # 剩下的事都處理完由程式自己過；交空的就直接結束
 progress = "merge"
+column = "result"
