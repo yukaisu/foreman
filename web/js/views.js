@@ -22,12 +22,14 @@ export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome
 // openList：打開左欄某一類清單（lists.js 的 openList；由 main.js 交進來，這支不 import lists.js，免得兩支互相 import）。
 // flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。
 // host：這些內容畫在哪個外框裡。預設是原本首頁的右側面板；新面板（work.js）交自己的一份。
-//   key() 現在開著哪個、redraw() 重畫、show(分頁)、close()、snoozed() 選好晚點提醒之後、picks 選項由外框自己畫
+//   key() 現在開著哪個、redraw() 重畫、show(分頁)、close()、snoozed() 選好晚點提醒之後、picks 選項由外框自己畫、
+//   waits 這幾顆也要等內容讀到才按得動（NEEDS_PANEL 以外的）
 const HOME = {
   key: homePanel.panelKey, redraw: homePanel.redrawPanel, show: homePanel.showTab, close: homePanel.closePanel,
   // 面板關掉、總表「晚點提醒 N 件」那行亮一下，看得到那件去了哪。
   snoozed: () => { homePanel.closePanel(); deps.flashLine?.('snoozed'); },
   picks: false,
+  waits: new Set(),
 };
 let deps = { getView: () => null, tz: 'Asia/Taipei', reload: async () => {}, catchUp: async () => {}, openList: null, flashLine: null, host: HOME };
 const { openPanel } = homePanel;
@@ -1085,7 +1087,7 @@ export function footParts(job, ctx, entry = null) {
   const notYet = entry?.state === 'bad' ? PANEL_BAD : PANEL_LOADING;
   const b = (code, label, opts) => {
     const el = button(ctx, rs, job, code, label, { ...opts, swapped });
-    const wait = kind === 'ci_files' && (code === 'B73' || code === 'B77') ? !seenCi(job, code, entry?.data) : (NEEDS_PANEL.has(code) && !fresh) || (NOT_ON_OLD.has(code) && old);
+    const wait = kind === 'ci_files' && (code === 'B73' || code === 'B77') ? !seenCi(job, code, entry?.data) : ((NEEDS_PANEL.has(code) || deps.host.waits?.has(code)) && !fresh) || (NOT_ON_OLD.has(code) && old);
     if (el && wait && !el.disabled) {
       el.disabled = true;
       rs.whys.add(notYet);

@@ -748,6 +748,22 @@ export function workCheck({ openPage, measure, snap, base, out }) {
       });
     }
 
+    // 併回 main、這次照樣審完合併：內容一直沒讀到就按不動，隔開按兩下也送不出去；讀到了才按得動。
+    await open(1200, async (at) => {
+      const { page } = at;
+      let free;
+      const hold = new Promise((go) => { free = go; });
+      await page.route('**/api/panel?*', async (x) => { await hold; await x.fallback(); });
+      for (const [id, code] of [[471, 'B73'], [433, 'B51']]) {
+        await at.see(id);
+        for (const _ of [1, 2]) { await at.btn(code).click({ force: true }); await page.waitForTimeout(700); }
+        ok((await at.btn(code).isDisabled()) && box.sent.length === 0, `內容還沒讀到，#${id} 的 ${code} 該按不動、送不出去`);
+        if (id === 471) await page.keyboard.press('Escape');
+      }
+      free();
+      await page.waitForFunction(() => document.querySelector('#drawer [data-button="B51"]')?.disabled === false);
+    });
+
     // 核准：內容沒讀到按不動；連點兩下不送，隔開按兩下才送；換了一版、停在〔對話〕時換版，都要重看過。
     await open(1200, async (at) => {
       const { page } = at;
