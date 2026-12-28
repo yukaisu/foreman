@@ -118,7 +118,7 @@ async function loadEntry(key, q) {
     cache.set(key, { state: 'bad', why: '拿不到這件的內容：連不上', data: prev?.data ?? null, down: true });
     return redrawIf(key);
   }
-  const data = q.job !== undefined ? reply?.panel : reply?.revision_panel;
+  const data = q.job !== undefined ? reply?.panel : q.report !== undefined ? reply?.report_panel : reply?.revision_panel;
   // 記下抓的時候這件是第幾版：之後整包裡它變新了，jobSpec 會重抓（見那裡）。
   if (reply?.ok === true && data && typeof data === 'object') cache.set(key, { state: 'ok', data, version: asked });
   else cache.set(key, { state: 'bad', why: `拿不到這件的內容：${reply?.error === 'not_found' ? '後端沒有這件的面板' : str(reply?.raw) ?? '回應看不懂'}`, data: prev?.data ?? null });
@@ -1524,6 +1524,34 @@ function revSpec(id) {
         hint(`沒退回的 ${open.length} 件換到新版${kept ? `，退回的 ${kept} 件留在舊版走完` : ''}。`),
       ];
     },
+  };
+}
+
+// 新面板用：改版報告與系統通知的內容，外框自己畫（{title, tabs, body, foot}）；沒有這份回 null。打開時叫 loadOther。
+export function revisionView(id) {
+  const spec = revSpec(id);
+  return spec && { ...spec, title: spec.crumbs.at(-1) };
+}
+export function loadOther(key) {
+  const [kind, id] = key.split(':');
+  return loadEntry(key, { [kind === 'rev' ? 'revision' : 'report']: Number(id) });
+}
+export function noticeView(id) {
+  const view = deps.getView();
+  const note = objects(view?.snapshot?.reports).find((r) => r.id === id && r.job === null);
+  if (!note || note.seen === true) return null;
+  const key = `report:${id}`;
+  const entry = cache.get(key) ?? { state: 'loading' };
+  const rs = rowState(key);
+  return {
+    title: str(note.title) ?? `通知 ${id}`,
+    tabs: [{ key: 'sum', label: '內容' }],
+    body: () => [
+      entry.state === 'bad' ? failLine(entry, () => retry(key, { report: id })) : loadingNow(entry) ? hint('讀取中…') : null,
+      kv('時間', clock(note.at, deps.tz)),
+      str(entry.data?.text) ? doc(entry.data.text) : str(note.gist) ? doc(note.gist) : null,
+    ],
+    foot: () => h('div', { class: 'r' }, button(ctxOf(view), rs, null, 'B27', '看完了', { cls: '', list: note.buttons ?? {}, scope: key, action: 'notice_seen' }), whyLine(rs), rs.res),
   };
 }
 
