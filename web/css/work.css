@@ -354,7 +354,8 @@ dt::before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;
 .zb{display:flex;align-items:center;gap:10px;height:52px;padding:0 16px}
 .zs{height:calc(100vh - 52px);overflow:auto;padding:0 16px 16px}
 .zp img{display:block;margin:auto}
-.sp{flex:1}
+.sp:not(.ib){flex:1}
+.undo{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px}
 .msg{display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px}
 .msg .ic{margin-top:5px}
 .msg .l1{display:flex;justify-content:space-between;font-weight:600}
