@@ -7,7 +7,8 @@
 mod exec_file;
 mod store_common;
 
-use foreman::pace_watch::{Reading, read, reading};
+use foreman::pace_watch::{Reading, read, reading, to_write};
+use foreman::store::PaceWrite;
 use serde_json::{Value, json};
 use std::time::Duration;
 use store_common::temp_dir;
@@ -44,6 +45,18 @@ fn me(change: impl FnOnce(&mut Value)) -> Result<Reading, String> {
     let mut all = sample();
     change(&mut all["accounts"][1]);
     reading(all.to_string().as_bytes())
+}
+
+/// 時間在未來的那份：存的跟印的都是讀不到，不會一邊說讀得到、一邊不自己開始。
+#[test]
+fn one_from_the_future_is_said_to_be_unreadable() {
+    let (write, why) = to_write(READ_AT, me(|_| {}));
+    assert!(matches!(write, PaceWrite::Read { .. }));
+    assert_eq!(why, None);
+    let (write, why) = to_write(READ_AT - 3_600_000, me(|_| {}));
+    let why = why.unwrap();
+    assert!(why.contains("比現在還晚"), "{why}");
+    assert_eq!(write, PaceWrite::Missed { why });
 }
 
 /// 取登入中的那個帳號、時間用抓到用量的那一刻；台北、紐約寫法是同一刻。

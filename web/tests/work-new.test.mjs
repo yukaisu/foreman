@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { emptyForm, NO_PROJECT, prefill, projectNow, projectsOf, PURPOSE_MAX, readForm, TITLE_MAX, typesOf, withLane } from '../js/work-new.js';
+import { emptyForm, NO_PROJECT, oldResult, prefill, projectNow, projectsOf, PURPOSE_MAX, readForm, TITLE_MAX, typesOf, withLane } from '../js/work-new.js';
 
 const choices = { projects: [{ name: 'findmybook', why: null }, { name: 'vfa', why: '專案 vfa 還沒查過跑不跑得起來' }], types: ['feature', 'fix', 'topic', 'measure', 'document'] };
 const lanes = [{ id: 9, name: '門市庫存上線', project: 'findmybook' }, { id: 10, name: '辨識加速', project: 'vfa' }];
@@ -54,4 +54,14 @@ test('字數上限跟後端一樣', async () => {
   const src = await readFile(new URL('../../crates/foreman/src/store/lane.rs', import.meta.url), 'utf8');
   const max = (name) => Number(new RegExp(`${name}: usize = ([\\d_]+);`).exec(src)?.[1].replaceAll('_', ''));
   assert.deepEqual([max('TITLE_MAX'), max('PURPOSE_MAX')], [TITLE_MAX, PURPOSE_MAX]);
+});
+
+test('再打開時，關著才到的沒成功要寫；看過的與成功的不重複寫；送出中的照寫', () => {
+  const [bad, ok, pending] = ['bad', 'ok', 'pending'].map((phase) => ({ code: 'B92', phase, text: phase }));
+  assert.equal(oldResult(null, null), null);
+  assert.equal(oldResult(bad, null), null, '關著時才到的');
+  assert.equal(oldResult(bad, pending), null, '只看過「處理中」');
+  assert.equal(oldResult(bad, bad), bad, '看過了');
+  assert.equal(oldResult(ok, null), ok, '成功的不留到下一張');
+  assert.equal(oldResult(pending, pending), null, '還在送');
 });

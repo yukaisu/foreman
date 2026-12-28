@@ -4,6 +4,7 @@
 //! 邊界：真的資料檔、寫入、巡查、派工單與題目，AI 換成測試的函式，時間由測試撥，7 天用量的讀數由測試直接寫；按鈕直接叫 `press::once`，不起 HTTP。
 //! 已經在別支守著、這裡不重寫的：
 //! - 一份讀數最多放一件、三件同時等到、砍在開始前後：`engine_waits.rs`、`store_pace.rs`。
+//! - 7 天用量超過每天進度就不自己開始（差一點點、剛好相等）：`store_pace.rs`。
 //! - 四種等待各自的規則、互相等、好幾題的先後：`store_waits.rs`；網頁寫得出被什麼擋：`web_waits.rs`。
 //! - 升級成子專案後，原本那件的狀態與授權一個字不變：`store_lane.rs`；重新開啟的各種來歷：`store_reopen.rs`。
 //!
@@ -238,8 +239,9 @@ fn when_the_awaited_job_is_dropped_you_are_told() {
     let mut f = easy("together-dropped");
     let other = open(&f, &gated("approve_plan"));
     f.until_gate(other, "look");
-    let fresh = open(&f, AI2);
-    wait(&f, fresh, "job", None, Some(other));
+    // 開出來就按過開始，第一格的 AI 已經在做；設等待會請它停。
+    let first_step = open(&f, AI2);
+    wait(&f, first_step, "job", None, Some(other));
     // 過了關、第二格的 AI 正在做的時候設等待。
     let half = open(&f, &gated("approve_plan"));
     f.until_gate(half, "look");
@@ -255,7 +257,7 @@ fn when_the_awaited_job_is_dropped_you_are_told() {
     let made = f.times("make");
     drop_job(&f.h, other, "不做了", Actor::Program).unwrap();
     rounds(&mut f, 4);
-    for id in [fresh, half] {
+    for id in [first_step, half] {
         let j = job(&f, id);
         assert_eq!(
             (&j["state"], &j["you"]["other"], &j["card"]["wait"]),
@@ -271,8 +273,8 @@ fn when_the_awaited_job_is_dropped_you_are_told() {
         (made, 2),
         "做到一半的從停下那格接，前一格不重做"
     );
-    press(&f, fresh, "B72", "start_anyway", Value::Null);
-    f.until_it_stops(fresh);
+    press(&f, first_step, "B72", "start_anyway", Value::Null);
+    f.until_it_stops(first_step);
     assert_eq!(f.times("make"), made + 1);
 }
 

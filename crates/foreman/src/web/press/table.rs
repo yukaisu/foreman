@@ -672,7 +672,8 @@ fn on_its_way(s: &Seen) -> bool {
     )
 }
 
-/// 〔暫停〕：沒停下等你的，與停在方向、示意圖、核准計畫、合併的（移回來還停在原本那關）。
+/// 〔暫停〕：沒停下等你的，與停在方向、示意圖、核准計畫、合併的（移回來還停在原本那關）；
+/// 停在答題的也給，但那題不留：移回本週再開始時，AI 從那一步重做。
 /// 等子工作的不給，暫停只停得了自己，子工作會照跑；已經放著等的也不給。
 fn pause_shows(s: &Seen) -> bool {
     let children = |st: &Status| matches!(st, Status::WaitingChildren { .. });
@@ -684,9 +685,12 @@ fn pause_shows(s: &Seen) -> bool {
                 | YouKind::Mockup
                 | YouKind::ApprovePlan
                 | YouKind::Merge
+                | YouKind::Choose
         )
     );
     (on_its_way(s) || at_gate)
+        // 剛選了答案、10 秒內會送出的不給，先按〔復原〕（同 `wait_shows`）。
+        && s.question_held().next().is_none()
         && s.side.parked().is_none()
         && not_merged_yet(s)
         && !s.ok().is_some_and(|r| children(&r.row.job.status))

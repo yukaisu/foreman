@@ -350,8 +350,8 @@ fn pair(stage: &Stage) {
     .unwrap();
 }
 
-/// 控制程式印的網頁位址（`run.out` 的「網頁：http://…/」那行）。這台機器還沒驗過的 Claude Code 時，控制程式開場先在前景
-/// 驗一輪（約 3 分半）才起網頁，所以等到 7 分鐘。
+/// 控制程式印的網頁位址（`run.out` 的「網頁：http://…/」那行）。驗 Claude Code 在背景做、
+/// 不擋網頁，而且 `Stage::run` 已經等它驗完，所以平常馬上就有；7 分鐘是還在前景驗的時候訂的，只防卡死，沒有縮短。
 fn web_at(stage: &Stage) -> SocketAddr {
     let until = Instant::now() + Duration::from_secs(420);
     loop {
@@ -1733,7 +1733,7 @@ fn helper_cut_off_is_sent_again() {
     let job = stage.open_with_helpers(&prompt, 4);
     let run = stage.run();
     let unit = stage.names.unit(job, 1);
-    // 單獨跑 `helper_` 那四支時這支最前面，要先等控制程式把 Claude Code 驗過一輪（約 4 分鐘）。
+    // 驗 Claude Code 那一輪 `Stage::run` 已經等過，這裡只等 AI 派出小幫手。15 分鐘是以前連驗的時間一起算的，只防卡死，沒有縮短。
     wait_within(
         "小幫手那道 tail 出現在單位裡、對話編號記下",
         Duration::from_secs(900),

@@ -3,6 +3,8 @@
 //! 用它的測試檔要在最上層宣告 `mod engine_common; mod store_common; mod worker_common;`。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
+pub mod idle;
+
 use super::engine_common;
 use super::store_common::snapshot_of;
 use super::worker_common::{Running, temp_dir};
@@ -26,7 +28,8 @@ pub const MODEL: &str = "claude-haiku-5-5";
 /// 每支等 AI 做完的上限。
 pub const LIMIT: Duration = Duration::from_secs(180);
 
-/// 等 Claude Code 重驗完的上限：平常約 3 分半。
+/// 等 Claude Code 重驗完的上限。平常約 3 分半（210 秒），留將近三倍給機器忙的時候；確定驗不過的不等滿（`idle::gave_up`）。
+/// 什麼時候放寬：機器忙時常等滿，看控制程式印的卻還在驗。
 const VERIFY_LIMIT: Duration = Duration::from_secs(600);
 
 pub fn model() -> String {
@@ -175,7 +178,13 @@ impl Stage {
         let up = || said().contains("巡查開始：");
         wait_within("控制程式起好", LIMIT, up, why);
         if said().contains(IDLE_HEAD) {
-            let ready = || said().contains(READY_HEAD);
+            let ready = || {
+                let said = said();
+                if let Some(line) = idle::gave_up(&said) {
+                    panic!("Claude Code 驗不過，不用等了：{line}\n{}", why());
+                }
+                said.contains(READY_HEAD)
+            };
             wait_within("Claude Code 重驗完", VERIFY_LIMIT, ready, why);
         }
         running

@@ -4,6 +4,9 @@
 //! 1. 做完的成果先存好才問，之後只從回答拿說明卡，別的一律不看。
 //! 2. 最多問 `ROUNDS` 次，每次之前都看離這一格的時限還夠不夠；問不成、問完還是不合格，都照過，標成不完整。
 //! 3. 回答裡讀得到說明卡就用，不管那次怎麼結束；AI 撞額度、起不來、超過時間、改口說不過這類（`Reply::stop`）就不再問。
+//!
+//! 「說明卡寫壞不重做這一格」有兩個例外，都不是這裡決定的：改到一半工人被砍掉，結果還沒寫出去，整格重做；
+//! 改的時候動到盯著的檔，這一格算沒做完，停下等人（`run.rs` 的 `resume`）。
 
 use super::message::Order;
 use super::run::now_ms;
@@ -11,14 +14,19 @@ use crate::store::Millis;
 use foreman_core::card::{Card, check};
 use std::time::Duration;
 
-/// 最多請它改幾次。
+/// 最多請它改幾次。兩次沒有量過：第一次多半是沒看懂哪裡不合格，再給一次；還不行就是題目講不清楚，多問只多花時間。
+/// 什麼時候改：結果檔常出現「說明卡退回 2 次還不合格」、看起來再一次就會好。
 const ROUNDS: u32 = 2;
 
-/// 一次最多等多久，從叫 AI 那一刻算。只改幾句字，正常不到一分鐘；測試用派工單的 `card_wait_ms` 調短。
+/// 一次最多等多久，從叫 AI 那一刻算。只改幾句字，正常不到一分鐘，留三倍給機器忙的時候（沒有量過）；測試用派工單的
+/// `card_wait_ms` 調短。什麼時候放寬：常常等滿了 AI 還在寫。放寬要連 `ROOM` 一起加。
 pub(super) const WAIT: Duration = Duration::from_secs(180);
 
 /// 離這一格的時限至少還有這麼久才問：等滿一次，再留一分鐘寫結果。少了會被控制程式當成逾時，做完的也不算。
 const ROOM: Millis = 240_000;
+
+/// 備註那一格在 `card::check` 回的欄位名。
+const NOTE: &str = "note";
 
 /// 問一次的結果。
 pub(super) struct Reply {
@@ -50,7 +58,12 @@ pub(super) fn card(
         asked += 1;
         let reply = ask(&prompt(&bad));
         if let Some(newer) = reply.card {
+            let gone = newer.note.as_deref().is_none_or(|n| n.trim().is_empty());
             card = card.patched(newer, want.asks);
+            // 備註可以不寫：說它不合格、這次沒交，就是拿掉了，不補舊的回來。
+            if gone && bad.iter().any(|(key, _)| *key == NOTE) {
+                card.note = None;
+            }
             bad = check(&card, want.asks, &order.avoid);
         }
         stop = reply.stop;
@@ -88,6 +101,9 @@ fn prompt(bad: &[(&'static str, String)]) -> String {
         .to_string();
     for (key, why) in bad {
         text.push_str(&format!("- {why}（欄位 {key}）\n"));
+    }
+    if bad.iter().any(|(key, _)| *key == NOTE) {
+        text.push_str("備註可以不寫：想拿掉就把 note 交成空字串。\n");
     }
     text.push_str(
         "card 只寫上面這幾格，其他的程式會沿用。表格別的欄照這樣填：outcome 填 passed、did 寫「改說明卡」、files 給空陣列。\n",
