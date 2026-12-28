@@ -506,11 +506,19 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
         tx.execute(sql, params![deep_note(), item])?;
         return Ok(held);
     }
-    // AI 做得了的不各開一件：收進清單，湊成一批才開。
-    if !later {
-        return chores::collect(tx, now, item);
-    }
-    let job = match open_fix(tx, now, item, By::Program, when)? {
+    // AI 做得了的不各開一件：收進清單，湊成一批才開。專案沒登記的（例如「不分專案」的報告）不收：
+    // 永遠湊不成一批，原本那件又結束了，就沒有人看得到。拿掉 tests/report_flow.rs「專案沒登記」那支會紅。
+    let made = if later {
+        open_fix(tx, now, item, By::Program, when)?
+    } else {
+        let sql = "SELECT project FROM jobs WHERE id = ?1";
+        let project: String = tx.query_row(sql, [from], |r| r.get(0))?;
+        match unregistered(tx, &project)? {
+            Some(why) => Err(why),
+            None => return chores::collect(tx, now, item),
+        }
+    };
+    let job = match made {
         Ok(job) => job,
         Err(why) => {
             let why = format!("還沒自動開：{why}");
@@ -842,6 +850,12 @@ fn open_fix(
     insert_fix(tx, now, &new)
 }
 
+/// 專案沒登記就回為什麼開不了小修。
+fn unregistered(tx: &Transaction, project: &str) -> Result<Option<String>, StoreError> {
+    let found = crate::store::probe::read(tx, project)?;
+    Ok((found.is_none()).then(|| format!("專案 {project} 還沒登記，開不了小修")))
+}
+
 /// 開一件小修、不提交；開不成回原因，什麼都沒留下。
 pub(super) fn insert_fix(
     tx: &Transaction,
@@ -850,8 +864,8 @@ pub(super) fn insert_fix(
 ) -> Result<Result<JobId, String>, StoreError> {
     // 沒登記的專案開了也停在第一格（不知道 repo 在哪）：留在清單上寫明原因，登記之後巡查會自己再開。
     // 拿掉 tests/leftovers_auto.rs「專案沒登記」那支會紅。
-    if crate::store::probe::read(tx, &new.project)?.is_none() {
-        return Ok(Err(format!("專案 {} 還沒登記，開不了小修", new.project)));
+    if let Some(why) = unregistered(tx, &new.project)? {
+        return Ok(Err(why));
     }
     tx.execute_batch("SAVEPOINT open_fix")?;
     match crate::store::writer::insert_job_in(tx, now, new) {
