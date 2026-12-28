@@ -31,11 +31,12 @@ const env = {
     // 剛打開時焦點放〔關閉〕；上下一件時留在那顆按鈕上，連按才會一直往下走（到底了那顆按不動，才回〔關閉〕）。
     open: (id) => {
       const enter = env.openId === null;
+      if (enter) moved = true;
       env.openId = id;
       draw({ enter });
       if (enter || !$('drawer').contains(document.activeElement)) $('drawer').querySelector('[data-k="bar:close"]')?.focus({ preventScroll: true });
     },
-    close: () => { const id = env.openId; env.openId = null; draw(); find(`job:${id}`)?.focus({ preventScroll: true }); },
+    close: () => { moved = true; const id = env.openId; env.openId = null; draw(); find(`job:${id}`)?.focus({ preventScroll: true }); },
     wide: () => { env.wide = !env.wide; draw(); },
     fold: (key) => { if (!env.folds.delete(key)) env.folds.add(key); draw(); },
     project: (name) => { env.pick = { project: name, lanes: new Set(), need: false }; draw(); },
@@ -46,6 +47,8 @@ const env = {
     reload: () => location.reload(),
   },
 };
+// 這一下把說明打開或關掉了：連點兩下時，第二下會落在剛換上來的東西上（遮罩、下一件、連結、底下的卡），不算數。
+let moved = false;
 const find = (k) => [...document.querySelectorAll('[data-k]')].find((e) => e.dataset.k === k);
 
 // 上一件、下一件：照畫面上看得到的順序（收合起來的不算）。
@@ -133,8 +136,11 @@ function setQuery(text) {
 setupHold(document, window);
 for (const b of document.querySelectorAll('[data-go]')) b.addEventListener('click', () => { env.layout = b.dataset.go; draw(); });
 search.addEventListener('input', () => setQuery(search.value));
-// 連點兩下卡片時，第二下會落在剛出現的遮罩上：不算要關。
-$('scrim').addEventListener('click', (e) => { if (e.detail < 2) env.on.close(); });
+$('scrim').addEventListener('click', env.on.close);
+document.addEventListener('click', (e) => {
+  if (e.detail < 2) moved = false;
+  else if (moved) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
 $('corner').addEventListener('click', () => toggleEnded());
 // 點清單外面就收：先記下來（點到的按鈕處理完就被重畫換掉了，那時才問會問不到），那一下沒有重畫到才自己畫。
 document.addEventListener('click', (e) => { if (!e.target.closest('#ended, #corner')) env.ended.open = false; }, true);

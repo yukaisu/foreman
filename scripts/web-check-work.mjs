@@ -270,7 +270,44 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     const row = await page.$$eval('#main [data-id]', (e) => e.map((x) => x.dataset.id));
     await cardOf(row[0]).dblclick();
     ok((await count('.drawer')) === 1, '連點兩下卡片，說明該開著');
-    await page.keyboard.press('Escape');
+    await page.waitForTimeout(400);
+    // 說明開著時連點兩下外面：關掉就好，第二下不能又打開底下那張卡。
+    const under = await cardOf(row[0]).boundingBox();
+    await page.mouse.dblclick(under.x + 20, under.y + 12);
+    ok((await count('.drawer')) === 0, '連點兩下說明外面，說明該關著');
+    if (await count('.drawer')) await page.keyboard.press('Escape');
+    // 窄的時候說明幾乎蓋滿：第二下會落在說明的按鈕或連結上，不能變成別件、也不能離開這頁。
+    await page.setViewportSize({ width: 845, height: 900 });
+    for (const [k, what] of [['bar:next', '〔下一件〕'], ['go', '〔到原本的首頁處理〕']]) {
+      // 先開一次問那顆在哪，再把一張卡捲到同一個位置。
+      await cardOf(merge.id).click();
+      await page.waitForTimeout(400);
+      const over = await page.locator(k === 'go' ? '.go' : `[data-k="${k}"]`).boundingBox();
+      await page.keyboard.press('Escape');
+      // 卡片點得到的最下面是頁尾上緣：連結比頁尾高一點，就點露出來的那幾像素。
+      const [x, y] = [over.x + over.width / 2, Math.min(over.y + over.height / 2, (await page.locator('#foot').boundingBox()).y - 2)];
+      const id = await page.evaluate(([px, py]) => {
+        for (let top = 0; top < document.documentElement.scrollHeight; top += 20) {
+          scrollTo(0, top);
+          const hit = document.elementFromPoint(px, py)?.closest('#main [data-id]');
+          if (hit) return hit.dataset.id;
+        }
+        return null;
+      }, [x, y]);
+      ok(id !== null && y > over.y, `寬 845：${what}的位置該捲得到一張卡`);
+      await page.mouse.move(x, y);
+      for (const clickCount of [1, 2]) {
+        await page.mouse.down({ clickCount });
+        await page.mouse.up({ clickCount });
+        await page.waitForTimeout(250); // 人連點兩下的間隔：說明這時已經滑出來
+      }
+      ok(!page.url().includes('job=') && (await page.locator(`.drawer[data-job="${id}"]`).count()) === 1, `寬 845 連點兩下，第二下落在${what}上，該還是打開那一件`);
+      if (page.url().includes('job=')) {
+        await page.goBack();
+        await ready(page);
+      } else await page.keyboard.press('Escape');
+    }
+    await page.setViewportSize({ width: 1200, height: 900 });
     await cardOf(row[0]).click();
     await page.focus('[data-k="bar:next"]');
     await page.keyboard.press('Enter');
@@ -287,6 +324,9 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     await page.click('#corner');
     await page.click('[data-k="project:null"]');
     ok(!(await page.locator('#ended').isVisible()), '開著已結束時點專案，清單該收起來');
+    await page.click('#corner');
+    await page.click('h1');
+    ok(!(await page.locator('#ended').isVisible()), '開著已結束時點空白的地方，清單該收起來');
 
     // 按住卡片時剛好更新：放開後說明照樣打開。
     await page.evaluate(() => scrollTo(0, 0));
