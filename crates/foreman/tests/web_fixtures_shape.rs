@@ -2115,8 +2115,11 @@ impl Checker<'_> {
         }
         if reply.get("ok") == Some(&Value::Bool(true)) {
             let same = reply.pointer("/job/id") == sent.get("job");
-            // 〔拿回來〕例外：是頁面層，但要回另開的、或剩下它的那件。
-            let gives = item.get("button").and_then(Value::as_str) == Some("B81");
+            // 〔拿回來〕〔新增工作〕例外：是頁面層，但要回另開的、剩下它的或新開的那件。
+            let gives = matches!(
+                item.get("button").and_then(Value::as_str),
+                Some("B81" | "B92")
+            );
             if (page_level && null_at(reply, "job") == gives) || (!page_level && !same) {
                 self.push(
                     at,

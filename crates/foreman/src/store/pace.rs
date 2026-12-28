@@ -25,8 +25,13 @@ pub const IGNORE_PACE: &str = "ignore_pace";
 /// 上次放出去一件時用的是哪一份讀數（時間在 `at`）。不是開關，借同一張表放。
 const TURN: &str = "pace_turn";
 
-/// 讀數超過這麼久就當讀不到。`cswap` 正常幾分鐘換一份；讀的那邊壞掉一陣子就會碰到。
+/// 讀數超過這麼久就當讀不到。`cswap` 正常幾分鐘換一份；讀的那邊壞掉一陣子就會碰到。一小時沒有量過。
+/// 什麼時候放寬：`cswap` 好好的、卻常常因為這個說讀不到（例如它改成更久才換一份）。
 const STALE: Millis = 3_600_000;
+
+/// 讀數的時間最多比現在晚多久還收：只為容許兩支程式取時間的先後差，沒有量過。
+/// 什麼時候放寬：兩邊時鐘都對，卻常常說「用量的時間比現在還晚」。
+const AHEAD: Millis = 5 * 60_000;
 
 /// 不能自己開始的原因；代號就是網頁 `held_by`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,7 +116,8 @@ pub(in crate::store) fn may_start(
     }
     let sql = "SELECT at FROM switches WHERE name = ?1";
     let turn: Option<Millis> = conn.query_row(sql, [TURN], |r| r.get(0)).optional()?;
-    if turn.is_some_and(|at| p.read_at <= at) {
+    // 記的是未來的時間（`write` 還沒擋的時候記下的）當沒記過，不然要一直等到那個時間。
+    if turn.is_some_and(|at| at <= now.saturating_add(AHEAD) && p.read_at <= at) {
         return Ok(Err(Held::Turn));
     }
     Ok(Ok(()))
@@ -154,7 +160,13 @@ pub(in crate::store) fn write(
     w: &PaceWrite,
 ) -> Result<bool, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let changed = match w {
+    // 未來的時間照收的話，`took` 會記住它，之後每一份都比它舊，就一直等不到下一份。
+    let ahead =
+        matches!(w, PaceWrite::Read { read_at, .. } if *read_at > now.saturating_add(AHEAD));
+    let missed = PaceWrite::Missed {
+        why: "用量的時間比現在還晚，先不用".to_string(),
+    };
+    let changed = match if ahead { &missed } else { w } {
         PaceWrite::StartWhenMet(on) => flip(&tx, now, START_WHEN_MET, *on)?,
         PaceWrite::IgnorePace(on) => flip(&tx, now, IGNORE_PACE, *on)?,
         // 同一份快取讀十次也只算一次讀數：帳號與時間都一樣就不寫。

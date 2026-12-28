@@ -20,9 +20,11 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-/// 隔多久讀一次。`cswap` 自己幾分鐘才真的問一次外面，叫得勤不會多問。
+/// 隔多久讀一次。`cswap` 自己幾分鐘才真的問一次外面，叫得勤不會多問。一分鐘沒有量過；
+/// 什麼時候放寬：`cswap` 改成每次都真的去問外面，或起它開始拖慢這台電腦。
 const EVERY: Duration = Duration::from_secs(60);
-/// 一次最多等多久；有快取時 0.1 秒內回來，要問外面時幾秒。
+/// 一次最多等多久；有快取時 0.1 秒內回來，要問外面時幾秒。20 秒沒有量過；
+/// 什麼時候放寬：紀錄裡常出現「cswap 20 秒沒回來」，手動跑卻跑得完。
 const LIMIT: Duration = Duration::from_secs(20);
 const DAY: Millis = 86_400_000;
 const WEEK: Millis = 7 * DAY;

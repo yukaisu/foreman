@@ -8,8 +8,12 @@
 //! - 收尾那一列（`tidies`）不動：巡查看到這件不再是放棄，自己標 `skipped`。沒開始過的本來就沒有東西可收。
 //! - 連按兩下：接回的靠版本號；另開的那種原本那件版本不變，靠 `opened_before` 找先前另開、還沒開始的那件。
 //!   只認歷史記著 `Reopened` 的：`came_from` 也會用在別種開法（例如剩下的事開成的小修）。
-//! - 從剩下的事變來的，網頁放棄時那件剩事會記成不用做、跟這件斷開，資料檔沒有另存一份關係，
-//!   所以照 `open_fix` 寫進說明的那句認回來。使用者自己登記成這件的（說明不是那句）認不回來，那件剩事照舊留著「不用做」。
+//! - 從剩下的事變來的，那件剩事要改指到現在做它的這件（接回的是自己，另開的是新的那件），不然同一件事兩份。
+//!   網頁放棄時那件剩事會記成不用做、跟這件斷開，資料檔沒有另存一份關係，所以照 `open_fix` 寫進說明的那句認回來。
+//!   使用者自己登記成這件的（說明不是那句）這時認不回來，那件剩事照舊留著「不用做」。
+//! - 重新開啟做完的不動剩下的事：那件事做過了，不在清單上。
+//! - 放棄時還在等的，等待一起放回（`waits.rs` 的 `put_back`）；條件已經過了就只回「暫停」，不當場自己開始。
+//! - 每日整理開的，同一則只留一件（`digest.rs` 的 `elsewhere`、`carry`）。
 //!
 //! 每道檢查拿掉，`tests/store_reopen.rs` 都有一支會紅。
 
@@ -157,13 +161,14 @@ fn reopen_in(tx: &Transaction, now: Millis, act: &ReopenAct) -> Result<Reopened,
     }
     match never_began(tx, row.id, &job)? {
         Some(from) => take_up(tx, now, act, &row, job, from, &kept),
-        None => open_copy(tx, now, act, &row, &job, &table.name, kept),
+        None => open_copy(tx, now, act, &row, &job, &table.name, &kept),
     }
 }
 
-/// 從沒開始過就放棄的：回放棄前的去處。看最後一次放棄記的狀態，加上一格都沒進過、編號一個都沒發過。
+/// 從沒開始過就放棄的：回放棄前的去處。看最後一次放棄記的狀態，加上一格都沒進過。
+/// 要等的那件被放棄而停下等你的也算：停下時發過一個執行編號，所以不看 `last_run`，也不歸零，編號才不會重用。
 fn never_began(tx: &Transaction, id: JobId, job: &Job) -> Result<Option<Place>, StoreError> {
-    if job.status != Status::Cancelled || job.last_run != 0 || !job.entries.is_empty() {
+    if job.status != Status::Cancelled || !job.entries.is_empty() {
         return Ok(None);
     }
     let sql =
@@ -173,7 +178,12 @@ fn never_began(tx: &Transaction, id: JobId, job: &Job) -> Result<Option<Place>, 
     Ok(match note.map_err(json_error)? {
         Some(Note::Dropped {
             from,
-            was: Status::Pending,
+            was:
+                Status::Pending
+                | Status::WaitingYou {
+                    why: Why::AfterCancelled { was: None, .. },
+                    ..
+                },
             ..
         }) => Some(from),
         _ => None,
@@ -191,6 +201,7 @@ fn take_up(
     kept: &Kept,
 ) -> Result<Reopened, Stop> {
     let by = act.actor.by();
+    one_per_item(tx, row.id)?;
     job.status = Status::Pending;
     let left = let_go(tx, row.id)?;
     let seat = match left {
@@ -206,23 +217,28 @@ fn take_up(
     let state = serde_json::to_string(&job).map_err(json_error)?;
     tx.execute(&sql, params![state, to.as_str(), now, row.id, row.version])?;
     let version = row.version + 1;
-    let note = Note::Reopened {
+    let mut notes = vec![Note::Reopened {
         to,
         from: None,
         left,
-    };
+    }];
+    // 寫在 `Reopened` 後面：再放棄、再接回時才認得這次放回的，不會認成更早的。
+    if to == Place::Paused {
+        notes.extend(waits::put_back(tx, now, row.id)?);
+    }
     let trail = Trail {
-        notes: &[note],
+        notes: &notes,
         effects: &[],
         close: &[],
     };
     record(tx, row.id, version, now, by, &trail)?;
     // 放棄的期間它等的那幾件可能改成在等它了（那時不算在等，所以改得成）。
     let mut stmt = tx.prepare("SELECT waits_for FROM job_waits WHERE job_id = ?1")?;
-    let waits = stmt
+    let mut after = stmt
         .query_map([row.id], |r| r.get(0))?
         .collect::<Result<Vec<JobId>, _>>()?;
-    for id in waits {
+    after.extend(waits::wait_of(tx, row.id)?.and_then(|w| w.on.parts().2));
+    for id in after {
         if let Some(way) = way_to(tx, id, row.id)? {
             let hops: Vec<String> = way.iter().map(Hop::shown).collect();
             return Err(Stop::No(format!(
@@ -232,7 +248,7 @@ fn take_up(
         }
     }
     let mut wrote = vec![(row.id, version)];
-    wrote.extend(point_back(tx, now, row.id, kept)?);
+    wrote.extend(point_back(tx, now, row.id, row.id, kept)?);
     if let Some(lead) = lead_of(tx, row.id)? {
         wrote.push((lead, tell_lead(tx, now, lead, row, by)?));
     }
@@ -287,17 +303,58 @@ fn tell_lead(
     Ok(version)
 }
 
-/// 從剩下的事變來的：那件剩事改回指到這件，不然清單上一份、這裡一份。已經被別的處理掉就不收。
-/// 回剩下它的那件工作與版本號；不是這樣來的、還指著這件的是 `None`。
+/// 每日整理的同一則已經另外開了一件，就不再多一件。
+fn one_per_item(tx: &Transaction, job: JobId) -> Result<(), Stop> {
+    match digest::elsewhere(tx, job)? {
+        Some((id, title)) => Err(Stop::No(format!(
+            "它是每日整理的一則開的，這一則已經另外開成工作 {id}「{title}」了"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// 從剩下的事變來的 `job`：那幾件剩事改指到 `to`（接回的是自己，另開的是新的那件），不然清單上一份、這裡一份。
+/// 已經被別的處理掉就不收。回剩下它的那幾件工作與版本號；不是這樣來的、已經指著 `to` 的是空的。
 fn point_back(
     tx: &Transaction,
     now: Millis,
     job: JobId,
+    to: JobId,
     kept: &Kept,
-) -> Result<Option<(JobId, i64)>, Stop> {
-    let sql = "SELECT EXISTS (SELECT 1 FROM leftovers WHERE became_job = ?1)";
-    if tx.query_row(sql, [job], |r| r.get(0))? {
-        return Ok(None);
+) -> Result<Vec<(JobId, i64)>, Stop> {
+    let mut wrote = BTreeMap::new();
+    for (item, by) in came_from_items(tx, job, to, kept)? {
+        let act = SettleAct {
+            item,
+            how: SettleHow::Job { id: to },
+            said: None,
+            by,
+        };
+        let settled = settle_in(tx, now, &act, "state <> 'done'")?;
+        wrote.insert(settled.job, settled.version);
+    }
+    Ok(wrote.into_iter().collect())
+}
+
+/// 要改指的剩事，與改指時記成誰收的：程式收的那種，之後還要自動換日子、免按〔開始〕（`leftovers.rs`）。
+fn came_from_items(
+    tx: &Transaction,
+    job: JobId,
+    to: JobId,
+    kept: &Kept,
+) -> Result<Vec<(i64, By)>, Stop> {
+    // 還指著它的：誰收的照那一列自己的，使用者登記的不能變成程式收的。
+    let mut stmt =
+        tx.prepare("SELECT id, actor FROM leftovers WHERE became_job = ?1 ORDER BY id")?;
+    let still = stmt
+        .query_map([job], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)))?
+        .collect::<Result<Vec<(i64, Option<String>)>, _>>()?;
+    if !still.is_empty() {
+        if job == to {
+            return Ok(Vec::new());
+        }
+        let by = |a: Option<String>| a.as_deref().and_then(By::parse).unwrap_or(By::Web);
+        return Ok(still.into_iter().map(|(id, a)| (id, by(a))).collect());
     }
     let sql = format!(
         "SELECT l.id, l.what, l.state, l.how, l.became_job, l.id IN (SELECT id FROM leftovers WHERE {GAVE_UP}) \
@@ -323,10 +380,11 @@ fn point_back(
         what.is_some() && what.as_ref().map(Words::as_str) == kept.purpose.as_deref()
     });
     let Some((item, _, state, how, became, gave_up)) = mine else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    // 跟著這件一起記成不用做的，原因是同一句（`web/press` 的 `settle_dropped`）。
-    let with_it = state == "dropped" && how == kept.dropped_reason;
+    // 跟著這件一起記成不用做的，原因是同一句（`web/press` 的 `settle_dropped`）；跟著從它另開的那件的也算。
+    let with_it = state == "dropped"
+        && (how == kept.dropped_reason || dropped_with_copy(tx, job, how.as_deref())?);
     if !(state == "open" || gave_up || with_it) {
         let how = how.unwrap_or_default();
         let now_is = match (state.as_str(), became) {
@@ -336,17 +394,17 @@ fn point_back(
         };
         return Err(Stop::No(format!("它是剩下的事變來的，那件事{now_is}")));
     }
-    // 誰開的照原本的：程式開的那種，之後還要自動換日子、免按〔開始〕（`leftovers.rs`）。
+    // 網頁放棄時那一列的 `actor` 改成網頁了，所以照這件當初是誰開的。
     let sql = "SELECT actor FROM history WHERE job_id = ?1 AND seq = 1";
     let actor: String = tx.query_row(sql, [job], |r| r.get(0))?;
-    let act = SettleAct {
-        item,
-        how: SettleHow::Job { id: job },
-        said: None,
-        by: By::parse(&actor).unwrap_or(By::Web),
-    };
-    let settled = settle_in(tx, now, &act, "state <> 'done'")?;
-    Ok(Some((settled.job, settled.version)))
+    Ok(vec![(item, By::parse(&actor).unwrap_or(By::Web))])
+}
+
+/// 從 `job` 一路另開又放棄的那幾件，有沒有一件的放棄原因是這句。少看它們，另開的再放棄之後，從原本那件就開不回來。
+fn dropped_with_copy(tx: &Transaction, job: JobId, how: Option<&str>) -> Result<bool, StoreError> {
+    let sql = "WITH RECURSIVE line(id) AS (SELECT id FROM jobs WHERE came_from = ?1 UNION SELECT j.id FROM jobs j JOIN line ON j.came_from = line.id) \
+         SELECT EXISTS (SELECT 1 FROM jobs WHERE id IN line AND place = 'dropped' AND dropped_reason = ?2)";
+    Ok(tx.query_row(sql, params![job, how], |r| r.get(0))?)
 }
 
 /// 照原本那件另開一件，放在本週、還沒開始。原本那件不動。
@@ -358,7 +416,7 @@ fn open_copy(
     row: &Loaded,
     job: &Job,
     table: &str,
-    kept: Kept,
+    kept: &Kept,
 ) -> Result<Reopened, Stop> {
     if let Some((job, version)) = opened_before(tx, row.id)? {
         return Ok(Reopened {
@@ -366,6 +424,10 @@ fn open_copy(
             version,
             wrote: Vec::new(),
         });
+    }
+    let dropped = job.status == Status::Cancelled;
+    if dropped {
+        one_per_item(tx, row.id)?;
     }
     let Some(snapshot) = current_table(tx, table)? else {
         return Err(Stop::No(format!(
@@ -392,9 +454,9 @@ fn open_copy(
             missing.join("、")
         )));
     }
-    let words = |s: Option<String>| s.as_deref().and_then(Words::new);
+    let words = |s: &Option<String>| s.as_deref().and_then(Words::new);
     let mut new = NewJob {
-        project: kept.project,
+        project: kept.project.clone(),
         title: row.title.clone(),
         snapshot,
         given,
@@ -402,16 +464,16 @@ fn open_copy(
         not_before: None,
         moved_from: None,
         opening: Opening::ThisWeek,
-        stream: words(row.stream.clone()),
+        stream: words(&row.stream),
         by: act.actor.by(),
         brief: Brief {
-            purpose: words(kept.purpose),
-            about: words(kept.about),
-            risk_why: words(kept.risk_why),
+            purpose: words(&kept.purpose),
+            about: words(&kept.about),
+            risk_why: words(&kept.risk_why),
             issue: None,
-            know: kept.know,
-            depth: kept.depth,
-            work_type: kept.work_type,
+            know: kept.know.clone(),
+            depth: kept.depth.clone(),
+            work_type: kept.work_type.clone(),
             came_from: Some(row.id),
         },
     };
@@ -434,10 +496,15 @@ fn open_copy(
         close: &[],
     };
     record(tx, id, 1, now, act.actor.by(), &trail)?;
+    let mut wrote = vec![(id, 1)];
+    if dropped {
+        digest::carry(tx, row.id, id)?;
+        wrote.extend(point_back(tx, now, row.id, id, kept)?);
+    }
     Ok(Reopened {
         job: id,
         version: 1,
-        wrote: vec![(id, 1)],
+        wrote,
     })
 }
 
