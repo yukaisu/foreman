@@ -13,16 +13,19 @@
 use crate::cmd_job::args::days_from_civil;
 use crate::run_limited::{self, Ran};
 use crate::store::writer::Handle;
-use crate::store::{Millis, PaceWrite, StoreError};
+use crate::store::{Millis, PaceWrite, StoreError, too_new};
+use crate::worker::run::now_ms;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-/// 隔多久讀一次。`cswap` 自己幾分鐘才真的問一次外面，叫得勤不會多問。
+/// 隔多久讀一次。`cswap` 自己幾分鐘才真的問一次外面，叫得勤不會多問。一分鐘沒有量過；
+/// 什麼時候放寬：`cswap` 改成每次都真的去問外面，或起它開始拖慢這台電腦。
 const EVERY: Duration = Duration::from_secs(60);
-/// 一次最多等多久；有快取時 0.1 秒內回來，要問外面時幾秒。
+/// 一次最多等多久；有快取時 0.1 秒內回來，要問外面時幾秒。20 秒沒有量過；
+/// 什麼時候放寬：紀錄裡常出現「cswap 20 秒沒回來」，手動跑卻跑得完。
 const LIMIT: Duration = Duration::from_secs(20);
 const DAY: Millis = 86_400_000;
 const WEEK: Millis = 7 * DAY;
@@ -169,6 +172,26 @@ pub fn read(cswap: &Path, limit: Duration) -> Result<Reading, String> {
     }
 }
 
+/// 這次讀到的要存什麼；第二個是讀不到的原因（要印的），讀得到是 `None`。時間在未來的也算讀不到，跟存的那邊同一個判斷。
+pub fn to_write(now: Millis, got: Result<Reading, String>) -> (PaceWrite, Option<String>) {
+    let got = got.and_then(|r| match too_new(now, r.read_at) {
+        Some(why) => Err(why.to_string()),
+        None => Ok(r),
+    });
+    match got {
+        Ok(r) => {
+            let write = PaceWrite::Read {
+                account: r.account,
+                used: r.used,
+                expected: r.expected,
+                read_at: r.read_at,
+            };
+            (write, None)
+        }
+        Err(why) => (PaceWrite::Missed { why: why.clone() }, Some(why)),
+    }
+}
+
 /// 開場先記「還沒讀到」，回要印的那行。寫不進去就不能開始巡。
 pub fn opening(cswap: Option<&Path>, h: &Handle) -> Result<String, StoreError> {
     let (why, line) = match cswap {
@@ -199,18 +222,8 @@ pub fn start(cswap: PathBuf, h: Handle, say: fn(&str)) -> std::io::Result<Watch>
         .spawn(move || {
             let mut said = None;
             loop {
-                let (write, why) = match read(&cswap, LIMIT) {
-                    Ok(r) => {
-                        let write = PaceWrite::Read {
-                            account: r.account,
-                            used: r.used,
-                            expected: r.expected,
-                            read_at: r.read_at,
-                        };
-                        (write, None)
-                    }
-                    Err(why) => (PaceWrite::Missed { why: why.clone() }, Some(why)),
-                };
+                let got = read(&cswap, LIMIT);
+                let (write, why) = to_write(now_ms(), got);
                 if h.pace(write) == Err(StoreError::Closed) {
                     return;
                 }

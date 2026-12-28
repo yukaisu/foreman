@@ -17,7 +17,7 @@ use foreman::engine::Store;
 use foreman::store::said::{Gave, Said, SaidLeftover, StartCheck};
 use foreman::store::{
     Act, Actor, Brief, By, JobId, Move, NewJob, Opening, Publish, Rearrange, RearrangeAct,
-    SettleAct, SettleHow, Shelf, WaitOn, WaitWrite, Words,
+    ReopenAct, Reopening, SettleAct, SettleHow, Shelf, WaitOn, WaitWrite, Words,
 };
 use foreman::taipei::{date, morning};
 use foreman_core::decide::{Event, Note, Status, Why};
@@ -720,4 +720,44 @@ fn the_real_path_puts_it_off_without_starting_the_next_step() {
     assert_eq!(briefs.len(), 2);
     let text = &briefs[1].2;
     assert!(text.contains("\n- （12/8 說的）英文的也改\n"), "{text}");
+}
+
+/// 等的那件「時候沒到」被程式往後排成另一件：在等它的放棄再接回，等的是新的那件，不會說它放棄了。
+#[test]
+fn a_wait_on_one_put_off_comes_back_on_the_new_one() {
+    let mut t = t("later-wait-back");
+    let job = t.due();
+    let new = NewJob {
+        project: "foreman".to_string(),
+        snapshot: snapshot_of(WRAP, "做一件事"),
+        given: Default::default(),
+        opening: Opening::ThisWeek,
+        ..store_common::new_job("上線後改首頁")
+    };
+    let waiting = t.h.open_job(new).unwrap();
+    let seen = t.row(waiting).version;
+    let set = WaitWrite::Set {
+        job: waiting,
+        on: WaitOn::Job(job),
+        seen,
+    };
+    t.h.wait(set).unwrap();
+    t.looked(job, false, Some(&on(9)));
+    let new = t.row(job).merged_into.unwrap();
+    let on_now = |t: &T| t.reader().wait_of(waiting).unwrap().map(|w| w.on);
+    assert_eq!(on_now(&t), Some(WaitOn::Job(new)));
+    t.drop(waiting);
+    let actor = Actor::Web {
+        seen: t.row(waiting).version,
+    };
+    let act = ReopenAct {
+        job: waiting,
+        actor,
+    };
+    let got = t.h.reopen(act).unwrap();
+    assert!(
+        matches!(&got, Reopening::Done(d) if d.job == waiting),
+        "{got:?}"
+    );
+    assert_eq!(on_now(&t), Some(WaitOn::Job(new)));
 }
