@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1～15 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～16 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -6,6 +6,7 @@
 //! `examples/tables/code-change.toml` 的註解裡，不另寫一份格式文件。
 
 use crate::actions;
+use crate::card::{COLUMNS, WORK_TYPES};
 use crate::said::{LEFTOVERS, MOCKUP, REVIEW, SHOTS, TAKE, TEXT_KINDS, reviews};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -14,7 +15,7 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -68,6 +69,19 @@ pub const MAX_HELPERS: i64 = 6;
 /// 格式 14 起，AI 格子多准的欄位：審查這一格不過、累計第幾次退回之後，下一次換一段新對話（換一個沒參與的 AI 審）。
 /// 為什麼要加：現有欄位只能「一直同一段對話」或「一直換」，表達不出「先讓同一個 AI 跟，講不攏才換人」。
 pub const FORMAT14_AI_KEYS: &[&str] = &["fresh_after"];
+/// 格式 16 起，最上層多准的欄位：用這份表開的工作預設是哪一種（`card::WORK_TYPES`）；沒寫的表開工作時要自己講。
+/// 為什麼要加：看板的卡要標類型，量測與寫文件共用一份表，從表名猜不出來。
+pub const FORMAT16_TABLE_KEYS: &[&str] = &["work_type"];
+/// 格式 16 起，每一格都多准的欄位：這一格放看板哪一欄（`card::COLUMNS`）。
+/// 為什麼要加：進度段跟四欄對不起來（「計畫」那段同時有定目標與找答案），只能估。
+pub const FORMAT16_STEP_KEYS: &[&str] = &["column"];
+/// 格式 16 起，AI 格子多准的欄位：交件時要寫說明卡，寫 `CARD_ASK` 或 `CARD_PROGRESS`。
+/// 為什麼要加：有哪些格子做完會停下、要多寫「卡在哪裡」與「你要做的」，從現有欄位看不出來（中間可能隔著查用詞的格子）。
+pub const FORMAT16_AI_KEYS: &[&str] = &["card"];
+/// 做完會停下等使用者：說明卡每一格都要寫。
+pub const CARD_ASK: &str = "ask";
+/// 做完接著往下走：不寫「卡在哪裡」與「你要做的」。
+pub const CARD_PROGRESS: &str = "progress";
 /// 換過人的對話名：第 `n` 個 AI 用 `<表裡的名字>#<n>`，第一個用原名。查表時擋別格取這種名字（`Checker::fresh_after`）。
 pub fn talk_name(conversation: &str, swaps: u32) -> String {
     match swaps {
@@ -137,6 +151,8 @@ pub struct Table {
     pub redteam: bool,
     /// 這份表不收 AI 改的檔（格式 11 起；之前一律 false）。
     pub no_changes: bool,
+    /// 用這份表開的工作預設是哪一種（格式 16 起，選填；之前一律 `None`）。
+    pub work_type: Option<String>,
     pub steps: Vec<Step>,
 }
 
@@ -172,6 +188,8 @@ pub struct Step {
     pub progress: Option<String>,
     /// 給人看的中文名（格式 4 起，選填）；格式 4 之前一律 `None`。
     pub label: Option<String>,
+    /// 這一格放看板哪一欄（格式 16 起，選填）；之前一律 `None`。
+    pub column: Option<String>,
     pub body: Body,
 }
 
@@ -204,6 +222,14 @@ impl Step {
     pub fn fresh_after(&self) -> Option<u32> {
         match &self.body {
             Body::Ai { fresh_after, .. } => *fresh_after,
+            _ => None,
+        }
+    }
+
+    /// 這一格交件時要寫哪種說明卡（`CARD_ASK`、`CARD_PROGRESS`）；不用寫、不是 AI 格子是空的。
+    pub fn card(&self) -> Option<&str> {
+        match &self.body {
+            Body::Ai { card, .. } => card.as_deref(),
             _ => None,
         }
     }
@@ -269,6 +295,8 @@ pub enum Body {
         helpers: u32,
         /// 這一格不過、第幾次退回之後換一段新對話（格式 14 起；之前與沒寫一律 `None`，不換）。
         fresh_after: Option<u32>,
+        /// 交件時要寫哪種說明卡（格式 16 起；之前與沒寫一律 `None`，不用寫）。
+        card: Option<String>,
     },
     Program {
         action: String,
@@ -662,6 +690,7 @@ pub(crate) fn check(
         (4, FORMAT4_TABLE_KEYS),
         (6, FORMAT6_TABLE_KEYS),
         (11, FORMAT11_TABLE_KEYS),
+        (16, FORMAT16_TABLE_KEYS),
     ];
     let mut known = TABLE_KEYS.to_vec();
     known.extend(since.iter().flat_map(|(_, keys)| *keys));
@@ -687,6 +716,8 @@ pub(crate) fn check(
     let redteam = c.flag(root, "redteam", 6);
     c.redteam = redteam;
     let no_changes = c.flag(root, "no_changes", 11);
+    let types: Vec<&str> = WORK_TYPES.iter().map(|(code, _)| *code).collect();
+    let work_type = c.word16(root, "work_type", &types);
     for (fact, v) in c.table(root, "", "facts", false).into_iter().flatten() {
         c.fact(fact, v);
     }
@@ -730,6 +761,7 @@ pub(crate) fn check(
             style,
             redteam,
             no_changes,
+            work_type,
             steps,
         };
         return Ok((table, c.files));
@@ -1113,6 +1145,8 @@ impl Checker<'_> {
                 Some(14)
             } else if is_children && FORMAT15_CHILDREN_KEYS.contains(&key) {
                 Some(15)
+            } else if FORMAT16_STEP_KEYS.contains(&key) || FORMAT16_AI_KEYS.contains(&key) {
+                Some(16)
             } else {
                 None
             };
@@ -1125,12 +1159,14 @@ impl Checker<'_> {
             let is_program = known.is_some_and(|(name, _)| *name == "program");
             if FORMAT2_STEP_KEYS.contains(&key)
                 || FORMAT4_STEP_KEYS.contains(&key)
+                || FORMAT16_STEP_KEYS.contains(&key)
                 || (is_gate && FORMAT2_GATE_KEYS.contains(&key))
                 || (is_gate && FORMAT3_GATE_KEYS.contains(&key))
                 || (is_ai && FORMAT3_AI_KEYS.contains(&key))
                 || (is_ai && FORMAT4_AI_KEYS.contains(&key))
                 || (is_ai && FORMAT13_AI_KEYS.contains(&key))
                 || (is_ai && FORMAT14_AI_KEYS.contains(&key))
+                || (is_ai && FORMAT16_AI_KEYS.contains(&key))
                 || (is_program && FORMAT4_PROGRAM_KEYS.contains(&key))
                 || (is_program && FORMAT5_PROGRAM_KEYS.contains(&key))
                 || (is_children && FORMAT12_CHILDREN_KEYS.contains(&key))
@@ -1164,6 +1200,7 @@ impl Checker<'_> {
             };
             self.progress.push((label, p.clone()));
         }
+        let column = self.word16(t, "column", COLUMNS);
         let body = match known.map(|(name, _)| *name) {
             Some("ai") => self.ai(i, t, id.as_deref()),
             Some("program") => self.program(i, t, id.as_deref()),
@@ -1176,6 +1213,7 @@ impl Checker<'_> {
             when,
             progress,
             label,
+            column,
             body: body?,
         })
     }
@@ -1203,6 +1241,14 @@ impl Checker<'_> {
         let detail = format!("{key} 寫 \"{w}\"，只能是 {}", allowed.join("、"));
         self.add(ProblemCode::BadValue, key, detail);
         None
+    }
+
+    /// 格式 16 才有、只能寫幾個固定字的欄位。之前的格式一律 `None`：寫了的那一筆在查欄位時已經報過。
+    fn word16(&mut self, t: &toml::Table, key: &str, allowed: &[&str]) -> Option<String> {
+        if self.format < 16 {
+            return None;
+        }
+        self.word(t, key, allowed)
     }
 
     /// 格式 `since` 才有的 true／false 欄位；沒寫、格式比它舊（寫了已經報過）、型別不對（記一筆）都當 false。
@@ -1655,6 +1701,7 @@ impl Checker<'_> {
         let keeps_changes = self.flag(t, "keeps_changes", 4);
         let helpers = self.helpers(t);
         let fresh_after = self.fresh_after(i, t, on_fail.as_ref(), &gives);
+        let card = self.word16(t, "card", &[CARD_ASK, CARD_PROGRESS]);
         let conversation = conversation.or(id.map(str::to_string))?;
         Some(Body::Ai {
             prompt: prompt?,
@@ -1669,6 +1716,7 @@ impl Checker<'_> {
             keeps_changes,
             helpers,
             fresh_after,
+            card,
         })
     }
 

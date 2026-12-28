@@ -1167,3 +1167,60 @@ fn plan_review_asks_whether_the_user_should_read_the_plan_first() {
         .collect();
     assert_eq!(kinds.join("、"), help);
 }
+
+/// 正式的四張表，每一格放看板哪一欄、交件時寫哪種說明卡（`-` 是不用寫）。標錯一格，那件工作在面板上就放錯欄，
+/// 或停下來等你時沒有「你要做的」。
+#[test]
+fn every_step_says_its_column_and_which_card_to_write() {
+    let want = [
+        (
+            "code-change",
+            Some("feature"),
+            "open-workspace goal -, confirm goal ask, check-direction-words goal -, confirm-ok goal -, \
+             mockup goal ask, approve-mockup goal -, plan answer progress, check-plan-words answer -, \
+             plan-review answer ask, approve-plan answer -, open-branch make -, implement make progress, \
+             collect make -, checks make -, shots make -, ci-ok make -, push result -, open-pr result -, \
+             code-review result ask, wait-ci result -, approve-merge result -, merge result -, \
+             handoff result progress, cleanup result -, wrap-up result -",
+        ),
+        (
+            "small-fix",
+            Some("fix"),
+            "open-workspace goal -, brief goal ask, check-brief-words goal -, start-ok goal -, \
+             mockup goal ask, mockup-ok goal -, open-branch make -, implement make progress, \
+             collect make -, outside make -, over-size make -, checks make -, shots make -, \
+             push result -, open-pr result -, code-review result ask, wait-ci result -, \
+             approve-merge result -, merge result -, handoff result progress, cleanup result -, \
+             wrap-up result -",
+        ),
+        (
+            "topic",
+            Some("topic"),
+            "talk answer ask, look answer -, conclude answer progress, wrap-up answer -",
+        ),
+        (
+            "report",
+            None,
+            "do make ask, look result -, conclude result progress, wrap-up result -",
+        ),
+    ];
+    for (name, kind, steps) in want {
+        let t = table_at(&format!("tables/{name}.toml"));
+        let got: Vec<String> = (t.steps.iter())
+            .map(|s| {
+                let column = s.column.as_deref().unwrap_or("-");
+                format!("{} {column} {}", s.id, s.card().unwrap_or("-"))
+            })
+            .collect();
+        assert_eq!(got.join(", "), steps, "{name}");
+        // AI 還沒有地方交說明卡：列進一定要交的短句，每一格都會變成少交、走不下去。
+        for s in &t.steps {
+            let Body::Ai { gives, .. } = &s.body else {
+                continue;
+            };
+            let must = foreman_core::said::lines_for(gives.iter().map(String::as_str));
+            assert!(!must.contains(&foreman_core::said::CARD), "{name} {}", s.id);
+        }
+        assert_eq!(t.work_type.as_deref(), kind, "{name}");
+    }
+}

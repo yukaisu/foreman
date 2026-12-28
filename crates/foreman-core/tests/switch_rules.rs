@@ -220,6 +220,25 @@ fn diff_ignores_a_change_of_label_only() {
     );
 }
 
+/// 看板欄（`column`）也只給人看：補上、改掉都不算格子改了；要不要寫說明卡（`card`）會多一件要交的，算改了。
+#[test]
+fn diff_ignores_the_board_column_but_not_the_card() {
+    let t16 = |a: &str, b: &str| {
+        let text = format!(
+            "format = 16\nname = \"t\"\ntitle = \"示範\"\n{}{a}\n{}{b}\n",
+            ai("a"),
+            ai("b")
+        );
+        freeze(&text, &|rel: &str| Ok(format!("{rel} 的內容")))
+            .unwrap()
+            .1
+    };
+    let old = t16("", "");
+    let new = t16("column = \"goal\"", "card = \"ask\"");
+    let want = vec![(s("a"), Mark::Same), (s("b"), Mark::Changed)];
+    assert_eq!(diff(&old, &new).old, want);
+}
+
 // ───────────── 位置 ─────────────
 
 #[test]

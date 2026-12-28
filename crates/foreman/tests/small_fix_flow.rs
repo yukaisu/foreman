@@ -73,13 +73,20 @@ fn old_small_fix() -> Snapshot {
     let mut facts: Vec<&str> = text.split("[facts.").collect();
     facts.retain(|f| !f.starts_with("needs_mockup]") && !f.starts_with("ui_changed]"));
     let joined = facts.join("[facts.");
-    let text = joined.replace("format = 14", "format = 8");
+    let text = no_board_marks(&joined).replace("format = 16", "format = 8");
     assert_ne!(text, joined, "沒換到格式號的話，測的會是新表");
     let text = text
         .replace("\nfresh_after = 6\n", "\n")
         .replace("sets = [\"needs_mockup\"]\n", "")
         .replace(", \"ui_changed\"]", "]");
     freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0
+}
+
+/// 拿掉格式 16 才有的三個看板用的欄位。
+fn no_board_marks(text: &str) -> String {
+    let marks = ["work_type = ", "column = ", "card = "];
+    let kept = (text.lines()).filter(|l| !marks.iter().any(|m| l.starts_with(m)));
+    kept.map(|l| format!("{l}\n")).collect()
 }
 
 /// 每格照要求交；`change` 是實作那格做的事（AI 那份的資料夾、第幾次進格）。
@@ -427,8 +434,59 @@ fn a_small_fix_waits_for_two_presses_and_is_always_reviewed() {
     assert_eq!(r.times("plan"), 0);
     r.measured(job, 1, true);
     r.press(job, "B24", Value::Null);
+    // 步驟表寫了要交說明卡、AI 沒交：不退回、不多做一次，照樣走到結束；看板拿得到類型與欄，字是空的。
+    let card = r.on_web(job)["card"].clone();
+    assert_eq!(
+        (&card["type"], &card["column"], &card["guessed"]),
+        (&json!("fix"), &json!("result"), &json!(false))
+    );
+    assert_eq!(
+        (&card["name"], &card["incomplete"]),
+        (&Value::Null, &json!(false))
+    );
+    assert_eq!(["brief", "implement"].map(|s| r.times(s)), [1, 1]);
     assert_eq!(r.stop(job), None, "沒有剩下的事要自己結束");
     assert!(!r.site.control(job).exists(), "資料夾沒收");
+}
+
+/// 沒記類型、沒標欄的舊小修停在〔開始〕，換到新的表接著走：類型一起補上，不會從「找答案」跳回「定目標」。
+#[test]
+fn an_old_small_fix_gets_its_type_when_it_moves_to_the_new_table() {
+    let mut r = rig("typed-on-switch", Some(&["web/"]), ai(|_, _| {}));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
+    let text = std::fs::read_to_string(dir.join("small-fix.toml")).unwrap();
+    let text = no_board_marks(&text).replace("\nformat = 16", "\nformat = 14");
+    let old = freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0;
+    r.publish_this(old.clone());
+    let feature = Brief {
+        work_type: Some("feature".to_string()),
+        ..Brief::default()
+    };
+    let chosen = r.open_with(old.clone(), Default::default(), feature);
+    r.until_gate(chosen, "start-ok");
+    let job = r.open_as(old, Default::default());
+    r.until_gate(job, "start-ok");
+    let card = |r: &Rig| {
+        let c = r.on_web(job)["card"].clone();
+        (c["type"].clone(), c["column"].clone(), c["guessed"].clone())
+    };
+    let guessed = card(&r).2;
+    assert_eq!((card(&r).0, guessed), (Value::Null, json!(true)));
+    let to = r.publish("小修");
+    for job in [job, chosen] {
+        r.h.switch_table(SwitchAct {
+            job,
+            to,
+            how: SwitchHow::MoveOn,
+            why: Words::new("換版").unwrap(),
+            seen: r.read(job).row.version,
+            by: By::Cli,
+        })
+        .unwrap();
+    }
+    assert_eq!(card(&r), (json!("fix"), json!("answer"), json!(false)));
+    // 開的時候自己講過的不蓋掉。
+    assert_eq!(r.on_web(chosen)["card"]["type"], "feature");
 }
 
 /// 按〔做到好〕：〔開始〕照樣等你按這一次，之後審過程式就自己合、自己結束。沒按的停在合併，GitHub 收到 0 次合併。
@@ -1077,7 +1135,7 @@ fn general_without(gone: &[(&str, &str)]) -> Snapshot {
         assert!(!text.contains(&format!("\"{fact}\"")), "{text}");
         if *step == "ci-ok" {
             // 格式 9 還沒有小幫手、換人審那兩欄。
-            let old = text.replace("format = 14", "format = 9");
+            let old = no_board_marks(&text).replace("format = 16", "format = 9");
             assert_ne!(old, text);
             let lines = old
                 .lines()

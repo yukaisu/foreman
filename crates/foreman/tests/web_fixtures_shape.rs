@@ -155,6 +155,18 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
         "`{track, at}`",
         "`track` 是",
     ),
+    (
+        "card.type",
+        "### `card`",
+        "`type` 是哪一種工作：",
+        "`type` 是哪一種工作：",
+    ),
+    (
+        "card.column",
+        "### `card`",
+        "`column` 是看板哪一欄：",
+        "`column` 是看板哪一欄：",
+    ),
     ("failed.how", "### `you`", "| `failed` |", "`how` 是"),
     (
         "failed.why_stopped",
@@ -717,6 +729,23 @@ const NESTED: &[(&str, T)] = &[
     (
         "job.progress",
         Obj(&[("track", Code("progress.track")), ("at", Int)]),
+    ),
+    (
+        "job.card",
+        Obj(&[
+            ("type", Opt(&Code("card.type"))),
+            ("column", Opt(&Code("card.column"))),
+            ("guessed", Bool),
+            ("name", Opt(&Str)),
+            ("change", Opt(&Str)),
+            ("origin", Opt(&Str)),
+            ("progress", Opt(&Str)),
+            ("stuck", Opt(&Str)),
+            ("todo", Opt(&Str)),
+            ("after", Opt(&Str)),
+            ("note", Opt(&Str)),
+            ("incomplete", Bool),
+        ]),
     ),
     (
         "job.pr",
@@ -1561,10 +1590,11 @@ impl Checker<'_> {
             if state != Some("failed")
                 || in_you("blocks_ai").is_some_and(|b| !b.is_null())
                 || !null("progress")
+                || !null("card")
                 || !null("waits_for")
                 || !ai_null
             {
-                self.push(at, ProblemKind::Unreadable, "讀不出來的那件：state 要是 failed、blocks_ai、progress、waits_for 與 ai 裡的值要是 null");
+                self.push(at, ProblemKind::Unreadable, "讀不出來的那件：state 要是 failed、blocks_ai、progress、card、waits_for 與 ai 裡的值要是 null");
             }
         }
         if (ykind == Some("other")) != in_you("other").is_some_and(|o| !o.is_null()) {
@@ -2164,6 +2194,8 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
                 j["you"]["kind"] = json!("revision")
             }),
             b("trouble", Some(453), |j| j["pr"]["state"] = json!("open")),
+            b("normal", Some(412), |j| j["card"]["type"] = json!("chore")),
+            b("normal", Some(412), |j| j["card"]["column"] = json!("plan")),
             b("review", Some(418), |j| j["review_pick"] = json!("someday")),
             b("normal", None, |f| {
                 f["snapshot"]["checks"][1]["actions"] = json!(["rule_fly"]);
@@ -2195,6 +2227,9 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
         Unreadable => vec![
             b("trouble", Some(450), |j| {
                 j["progress"] = json!({"track": "work", "at": 1});
+            }),
+            b("trouble", Some(450), |j| {
+                j["card"] = fixture("normal")["snapshot"]["jobs"][0]["card"].clone();
             }),
             b("trouble", Some(450), |j| j["state"] = json!("needs_you")),
             b("trouble", Some(450), |j| {

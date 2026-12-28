@@ -113,6 +113,9 @@ pub struct Brief {
     pub know: Option<String>,
     #[serde(default)]
     pub depth: Option<String>,
+    /// 是哪一種工作（`foreman_core::card::WORK_TYPES`）；沒給用步驟表寫的（`writer.rs` 的 `write_job`）。
+    #[serde(default)]
+    pub work_type: Option<String>,
 }
 
 /// 開一批子工作：大工作第 `run` 次執行那一格照清單開出來的。子工作的表由送要求的一方讀好、凍結好。
@@ -1124,6 +1127,8 @@ pub struct JobRow {
     pub issue: Option<i64>,
     /// 要懂到多深（`foreman_core::said::DEPTH`）；沒標是 `None`。
     pub depth: Option<String>,
+    /// 是哪一種工作（`foreman_core::card::WORK_TYPES`）；第 46 版以前開的、表沒寫又沒給的是 `None`。
+    pub work_type: Option<String>,
 }
 
 impl JobRow {
@@ -1207,6 +1212,8 @@ pub struct Unreadable {
     pub issue: Option<i64>,
     /// 要懂到多深（`foreman_core::said::DEPTH`）；沒標是 `None`。
     pub depth: Option<String>,
+    /// 是哪一種工作（`foreman_core::card::WORK_TYPES`）；沒標是 `None`。
+    pub work_type: Option<String>,
     /// `BadState`、`BadSnapshot`、`NoSuchSnapshot` 三種之一；畫面的錯誤原文是它印出來的那句。
     #[serde(skip)]
     pub error: StoreError,
