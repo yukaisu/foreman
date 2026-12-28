@@ -235,7 +235,7 @@ export function laneNote(job, snapshot) {
   return `原本在子專案「${lane.card?.name || lane.title || jobCode(lane)}」底下；${again}。`;
 }
 
-let copied = null; // {id, text}
+let copied = null; // {id, text, why}；有 why（複製到的是短句）時，text 後面接的原因照現在的內容重寫，見 copiedText
 // 暫停、沒設等待的才是要在編輯器接手的；設了等待的，條件到了由 foreman 接著做。
 const handsOver = (job) => job.place === 'paused' && !job.card?.wait;
 export function sessionText(job, data = null) {
@@ -255,30 +255,30 @@ function noHandover(job, { state, data }) {
 export const SETTLE_MS = 10_000;
 let settle = null;
 function watchSettle(job, view) {
-  if (!handsOver(job) || view.data?.paused_work?.state !== 'stopping') {
+  // 還在抓的不排、排好的也收掉：後端慢時請求才不會疊起來。抓完會重畫，那時再排。
+  if (!handsOver(job) || view.state === 'loading' || view.data?.paused_work?.state !== 'stopping') {
     clearTimeout(settle);
     settle = null;
-  } else if (view.state !== 'loading') {
-    // 還在抓的不再排：後端慢時請求才不會疊起來。
-    settle ??= setTimeout(() => { settle = null; loadJob(job); }, SETTLE_MS);
-  }
+  } else settle ??= setTimeout(() => { settle = null; loadJob(job); }, SETTLE_MS);
 }
 // 按完之後內容自己換新了，少了什麼跟著換，不留已經不成立的原因。
 function copiedText(job, view) {
   if (!copied.why) return copied.text;
-  const why = view.state === 'loading' ? copied.why : noHandover(job, view) ?? (handsOver(job) && pausedText(job, view.data) ? '接手要用的那段現在拿得到了，再按一次' : null);
-  return `已複製怎麼看這件${why ? `；${why}` : ''}`;
+  // 重抓的途中先留著上一句。
+  if (view.state !== 'loading') copied.now = noHandover(job, view) ?? (handsOver(job) && pausedText(job, view.data) ? '接手要用的那段現在拿得到了，再按一次' : '');
+  const why = copied.now ?? copied.why;
+  return `${copied.text}${why ? `；${why}` : ''}`;
 }
 async function openSession(job, view, env) {
   const text = sessionText(job, view.state === 'ok' ? view.data : null);
   const why = noHandover(job, view);
   try {
     await navigator.clipboard.writeText(text);
-    copied = { id: job.id, text: '已複製，貼到編輯器的新對話', why };
+    copied = { id: job.id, text: why ? '已複製怎麼看這件' : '已複製，貼到編輯器的新對話', why };
   } catch {
     // 交接那段很長（含計畫全文），不整段印在這裡：〔摘要〕裡有「抓回來」那行可以選。
     const long = handsOver(job) && pausedText(job, view.state === 'ok' ? view.data : null);
-    copied = { id: job.id, text: long ? '複製不了：到〔摘要〕把「抓回來」那行自己選起來複製' : `複製不了，請自己選起來：${text}${why ? `（${why}）` : ''}` };
+    copied = { id: job.id, text: long ? '複製不了：到〔摘要〕把「抓回來」那行自己選起來複製' : `複製不了，請自己選起來：${text}`, why };
   }
   env.on.redraw();
   if (why && view.state === 'bad') loadJob(job); // 又連得上了也不會有通知：順手重抓，再按就有

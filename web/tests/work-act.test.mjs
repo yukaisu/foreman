@@ -475,6 +475,40 @@ test('正在停下的說明開著：隔一會兒自己重抓，停好後第一�
   assert.equal(asked, 4, '關掉說明就不再抓');
 });
 
+test('按完之後同一件又重抓、剪貼簿寫不進去、計時途中另有一次慢的重抓：那句與請求數都對', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settled = () => new Promise((ok) => setImmediate(ok));
+  const ready = { state: 'ready', branch: 'b', at: '/r', fetch: 'git fetch /r b:b', on_github: false, unsaved: false };
+  const reply = (paused_work) => ({ ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: { paused_work } }) });
+  const load = (p) => { globalThis.fetch = async () => reply(p); return loadJob(jobOf(443)); };
+  for (const allowed of [true, false]) {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async () => { if (!allowed) throw new Error('不准'); } } } });
+    show(normal());
+    await load({ state: 'stopping' });
+    byK(foot(443), 'session').click();
+    await settled();
+    assert.match(foot(443).textContent, /；AI 正在停下/);
+    await load(ready);
+    assert.match(foot(443).textContent, /；接手要用的那段現在拿得到了，再按一次/);
+    let free;
+    globalThis.fetch = () => new Promise((ok) => { free = ok; });
+    const again = loadJob(jobOf(443));
+    assert.doesNotMatch(foot(443).textContent, /正在停下/, '重抓途中不退回舊的原因');
+    free(reply(ready));
+    await again;
+  }
+  await load({ state: 'stopping' });
+  foot(443);
+  t.mock.timers.tick(SETTLE_MS / 2);
+  let asked = 0;
+  globalThis.fetch = () => { asked++; return new Promise(() => {}); };
+  loadJob(jobOf(443));
+  foot(443);
+  t.mock.timers.tick(SETTLE_MS);
+  await settled();
+  assert.equal(asked, 1, '同一時間只有一個在路上');
+});
+
 test('停在答題也能暫停：選項上寫明那題不留、留得住的是哪個', () => {
   show(normal());
   const j = jobOf(413);
