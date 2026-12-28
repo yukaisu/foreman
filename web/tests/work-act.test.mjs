@@ -54,7 +54,7 @@ globalThis.window = { matchMedia: () => ({ matches: false }), addEventListener()
 const { answerWaits } = await import('../js/rows.js');
 const { resetAct, resultFor, setDraft, setupAct } = await import('../js/act.js');
 const { dueDelay, HELD_BY, resultText, waitText } = await import('../js/text.js');
-const { jobView, setupViews } = await import('../js/views.js');
+const { jobView, loadJob, setupViews } = await import('../js/views.js');
 const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, NOT_DRAWN, renderAct, reopenRow, sessionText, waitInput, WHAT_MAX } = await import('../js/work-act.js');
 
 const DAY = 86_400_000;
@@ -136,6 +136,27 @@ test('內容還沒讀到：核准、合併、示意圖可以都按不下去', ()
     const el = foot(id).querySelector(`[data-button="${code}"]`);
     assert.equal(el.disabled, true, code);
   }
+});
+
+// 停在〔對話〕時換了一版、之後又抓不到：那一版沒在這裡畫給他看過，切回來不能按。
+test('停在對話時才換的版，切回來抓不到內容就按不動', async () => {
+  const fx = normal();
+  const s = show(fx);
+  let up = true;
+  globalThis.fetch = async () => { if (!up) throw new Error('斷線'); return { ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: {} }) }; };
+  const off = (tab) => foot(433, tab).querySelector('[data-button="B51"]')?.disabled;
+  await loadJob(jobOf(433));
+  assert.equal(off('sum'), false);
+  s.jobs = s.jobs.map((j) => (j.id === 433 ? { ...j, version: j.version + 1 } : j));
+  foot(433, 'chat');
+  await loadJob(jobOf(433)); // 新的一版讀到了，但他停在〔對話〕
+  foot(433, 'chat');
+  up = false;
+  await loadJob(jobOf(433));
+  assert.equal(off('sum'), true);
+  up = true;
+  await loadJob(jobOf(433));
+  assert.equal(off('sum'), false);
 });
 
 test('單選題：確定的字跟著去向，預選建議的，送出只帶選了哪個', async () => {
