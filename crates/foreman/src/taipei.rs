@@ -78,12 +78,17 @@ pub fn date(at: Millis) -> String {
 
 /// 「2026-12-17」那天早上九點；寫法不對、沒有那一天回 `None`。算完再寫回字串比一次，二月三十日這種就對不上。
 pub fn morning(text: &str) -> Option<Millis> {
+    Some(midnight(text)? + 9 * 3_600_000)
+}
+
+/// 「2027-01-31」那天 00:00；讀不懂、沒有那一天是 `None`。
+pub fn midnight(text: &str) -> Option<Millis> {
     let mut nums = text.splitn(3, '-').map(|p| p.parse::<i64>().ok());
     let (y, m, d) = (nums.next()??, nums.next()??, nums.next()??);
     if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return None;
     }
-    let at = days_from_civil(y, m, d) * DAY - OFFSET + 9 * 3_600_000;
+    let at = days_from_civil(y, m, d) * DAY - OFFSET;
     (date(at) == text).then_some(at)
 }
 

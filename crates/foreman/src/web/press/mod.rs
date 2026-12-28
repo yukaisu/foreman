@@ -25,9 +25,9 @@ use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, By, Check, GrantAct, Grasp, HeldDone, HeldWrite, JobId, LaneWrap, LookAct, MarkAct,
-    Millis, Move, MoveAct, QuestionDone, QuestionWrite, Read, ReopenAct, Reopening, SettleAct,
-    SettleHow, StoreError, WaitDone, WaitOn, WaitWrite, Words,
+    Act, Actor, By, Check, Edit, EditAct, GrantAct, Grasp, HeldDone, HeldWrite, JobId, LaneWrap,
+    LookAct, MarkAct, Millis, Move, MoveAct, QuestionDone, QuestionWrite, Read, ReopenAct,
+    Reopening, SettleAct, SettleHow, StoreError, WaitDone, WaitOn, WaitWrite, Words,
 };
 use crate::web::data;
 use crate::worker::gate::Gate;
@@ -487,6 +487,10 @@ fn press(
                 ..act(job, event, actor, check)
             })
             .map(ver)
+        }
+        Go::Type => {
+            let edit = Edit::Type(input["type"].as_str().unwrap_or_default().to_string());
+            h.edit_job(EditAct { job, edit, actor }).map(ver)
         }
         Go::Wrap => {
             let title = input["title"].as_str().unwrap_or_default().to_string();

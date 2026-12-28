@@ -453,6 +453,8 @@ pub enum Go {
     Unwait,
     /// 升級成子專案（`input.title` 是子專案的名字）。
     Wrap,
+    /// 改類型（`input.type`）。
+    Type,
     /// 重新開啟已結束的（`store/reopen.rs`）；回的那件可能是另開的。
     Reopen,
     /// 這個選擇還沒接上：回做不了，`raw` 是這句。
@@ -1421,6 +1423,19 @@ pub static ROWS: &[Row] = &[
         only_if_can: false,
         shows: |s| s.side.wait.is_some(),
         judge: |_| Ok(Go::Unwait),
+    },
+    Row {
+        button: "B89",
+        action: "type_set",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["type"],
+        bumps: true,
+        only_if_can: false,
+        shows: |s| {
+            !s.finished() && (s.ok()).is_some_and(|r| r.table.as_ref().is_some_and(|t| !t.leads()))
+        },
+        judge: |_| Ok(Go::Type),
     },
     Row {
         button: "B90",

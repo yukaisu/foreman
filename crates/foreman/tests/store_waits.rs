@@ -8,12 +8,12 @@ mod store_common;
 
 use engine_common::{AI1, FakeClock, started};
 use foreman::store::read::Reader;
-use foreman::store::said::{Gave, Said, SaidLeftover, SaidOption, SaidQuestion};
+use foreman::store::said::{Gave, Goes, Said, SaidLeftover, SaidOption, SaidQuestion};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Act, Actor, Answer, AnswerHow, Applied, By, HeldWrite, JobId, Millis, Move, Opening, PaceHeld,
-    PaceWrite, QuestionDone, QuestionWrite, Rearrange, RearrangeAct, Shelf, StoreError, WaitDone,
-    WaitOn, WaitWrite, Words,
+    Act, Actor, Answer, AnswerHow, Applied, By, FireAct, HeldDone, HeldWrite, JobId, Millis, Move,
+    Opening, PaceHeld, PaceWrite, QuestionDone, QuestionWrite, Rearrange, RearrangeAct, Shelf,
+    StoreError, WaitDone, WaitOn, WaitWrite, Words,
 };
 use foreman_core::decide::{Event, Note, Status, Was, Why};
 use foreman_core::place::Place;
@@ -356,15 +356,20 @@ fn ask(text: &str) -> SaidQuestion {
 impl T {
     /// AI 問了一題、停著等人答的。
     fn asked(&self) -> JobId {
+        self.asking(vec![ask("用哪一種？")])
+    }
+
+    fn asking(&self, questions: Vec<SaidQuestion>) -> JobId {
         let job = self.open(AI1);
         let run = self.status(job).run().unwrap();
+        let count = u32::try_from(questions.len()).unwrap();
         let said = Said::Gave(Gave {
-            questions: vec![ask("用哪一種？")],
+            questions,
             ..Gave::default()
         });
         let act = Act {
             said: Some(said),
-            ..Act::new(job, Event::Asked { run, count: 1 }, Actor::Program)
+            ..Act::new(job, Event::Asked { run, count }, Actor::Program)
         };
         self.w.handle().apply(act).unwrap();
         job
@@ -581,4 +586,239 @@ fn a_job_with_children_cannot_wait_for_another() {
     t.set(job, WaitOn::Date(T0 + DAY)).unwrap();
     t.clock.set(T0 + DAY);
     assert_eq!(applied(t.arrive(job).unwrap()).job.status, was);
+}
+
+/// 選項 `a` 帶去向 `goes`、`b` 交回 AI；到期照 `b`。
+fn ask_to(text: &str, goes: Goes) -> SaidQuestion {
+    let mut q = ask(text);
+    q.options[0].goes = Some(goes);
+    q.default = "b".to_string();
+    q
+}
+
+fn notice() -> Goes {
+    let what = "驗收過了".to_string();
+    Goes::Notice { what }
+}
+
+impl T {
+    /// `job` 還沒答的題，照問的順序。
+    fn open_questions(&self, job: JobId) -> Vec<i64> {
+        let conn = rusqlite::Connection::open(&self.db).unwrap();
+        let sql = "SELECT id FROM questions WHERE job_id = ?1 AND answer IS NULL ORDER BY id";
+        let mut stmt = conn.prepare(sql).unwrap();
+        let ids = stmt.query_map([job], |r| r.get(0)).unwrap();
+        ids.map(Result::unwrap).collect()
+    }
+
+    /// 第一題還沒答的選 `key`。
+    fn pick(&self, job: JobId, key: &str) -> Answer {
+        Answer {
+            job,
+            question: self.open_questions(job)[0],
+            key: key.to_string(),
+            how: AnswerHow::Chosen(By::Web),
+            text: None,
+        }
+    }
+
+    fn choose(&self, job: JobId, key: &str) -> Result<QuestionDone, StoreError> {
+        let a = self.pick(job, key);
+        self.w.handle().question(QuestionWrite::Answer(a))
+    }
+}
+
+/// 選了帶去向的選項：答案先存好、放著等；不等了 AI 接著做，拿得到那個答案。
+#[test]
+fn a_chosen_wait_is_kept_and_the_ai_still_gets_the_answer() {
+    let t = T::new("waits_goes");
+    let other = t.pending();
+    let r = Reader::open(&t.db).unwrap();
+    // 2027-01-31 台北 00:00。
+    let day = 1_801_324_800_000;
+    for (goes, on) in [
+        (notice(), WaitOn::Notice("驗收過了".into())),
+        (
+            Goes::Outside {
+                what: "設備".into(),
+            },
+            WaitOn::Outside("設備".into()),
+        ),
+        (
+            Goes::Date {
+                date: "2027-01-31".into(),
+            },
+            WaitOn::Date(day),
+        ),
+        (Goes::Job { job: other }, WaitOn::Job(other)),
+    ] {
+        let job = t.asking(vec![ask_to("先做嗎？", goes)]);
+        t.choose(job, "a").unwrap();
+        let row = t.row(job);
+        assert_eq!((row.place, row.started), (Place::Paused, false), "{on:?}");
+        assert!(matches!(row.job.status, Status::Halted { step: 0 }));
+        let kept = r.wait_of(job).unwrap().unwrap();
+        assert_eq!((kept.on, kept.picked.as_deref()), (on, Some("a")));
+        let a = t.clear(job);
+        assert!(matches!(a.job.status, Status::Running { step: 0, .. }));
+        let entry = a.job.entries[&0];
+        let told = r.answered_in(job, 0, entry).unwrap();
+        assert_eq!((told.len(), told[0].picked.as_str()), (1, "a"));
+    }
+}
+
+/// 好幾題：全答完才照做；不做先於暫停、暫停先於等待，都是等待就照先問的那題。
+#[test]
+fn with_many_questions_the_strongest_choice_wins_once_all_are_answered() {
+    let t = T::new("waits_goes_many");
+    let outside = || Goes::Outside {
+        what: "設備".into(),
+    };
+    let r = Reader::open(&t.db).unwrap();
+    let all = |goes: Vec<Goes>| {
+        let job = t.asking(goes.into_iter().map(|g| ask_to("做嗎？", g)).collect());
+        let was = t.status(job);
+        while t.open_questions(job).len() > 1 {
+            t.choose(job, "a").unwrap();
+            assert_eq!((t.status(job), t.waiting(job)), (was.clone(), false));
+        }
+        t.choose(job, "a").unwrap();
+        job
+    };
+    let ended = all(vec![notice(), Goes::Pause, Goes::End]);
+    let row = t.row(ended);
+    assert_eq!(
+        (row.place, row.dropped_reason.as_deref(), t.waiting(ended)),
+        (Place::Dropped, Some("a"), false)
+    );
+    let paused = all(vec![notice(), Goes::Pause]);
+    assert_eq!(
+        (t.row(paused).place, t.waiting(paused)),
+        (Place::Paused, false)
+    );
+    let first = all(vec![outside(), notice()]);
+    let kept = r.wait_of(first).unwrap().unwrap();
+    assert_eq!(kept.on, WaitOn::Outside("設備".into()));
+    // 選了沒帶去向的：照舊交回 AI。
+    let job = t.asking(vec![ask_to("做嗎？", Goes::End)]);
+    let was = t.status(job).run();
+    t.choose(job, "b").unwrap();
+    assert!(matches!(t.status(job), Status::Running { run, .. } if Some(run) != was));
+}
+
+/// 選之前條件就到了：不用等，交回 AI。
+#[test]
+fn a_wait_already_over_goes_straight_back_to_the_ai() {
+    let t = T::new("waits_goes_over");
+    let done = t.open(AI1);
+    let run = t.status(done).run().unwrap();
+    send(&t.w.handle(), done, passed(run, None), Actor::Program).unwrap();
+    let date = "2026-01-01".to_string();
+    for goes in [Goes::Date { date }, Goes::Job { job: done }] {
+        let job = t.asking(vec![ask_to("先做嗎？", goes)]);
+        let was = t.status(job).run();
+        t.choose(job, "a").unwrap();
+        assert!(matches!(t.status(job), Status::Running { run, .. } if Some(run) != was));
+        assert!(!t.waiting(job));
+    }
+}
+
+/// 照做不成（要等的那件放棄了、沒有那件）：答案也不存，題目留著，提醒寫真的原因。
+#[test]
+fn when_it_cannot_be_done_the_question_stays_and_says_why() {
+    let t = T::new("waits_goes_refused");
+    let h = t.w.handle();
+    let gone = t.pending();
+    let actor = Actor::Web {
+        seen: t.row(gone).version,
+    };
+    drop_job(&h, gone, "不做了", actor).unwrap();
+    for (n, (target, want)) in [(gone, "已經放棄了"), (999, "沒有工作 999")]
+        .into_iter()
+        .enumerate()
+    {
+        let job = t.asking(vec![ask_to("先做嗎？", Goes::Job { job: target })]);
+        let before = dump(&t.db);
+        match t.choose(job, "a") {
+            Err(StoreError::WaitRefused { why, .. }) => assert!(why.contains(want), "{why}"),
+            other => panic!("該不收：{other:?}"),
+        }
+        assert_eq!(dump(&t.db), before);
+        let id = i64::try_from(n).unwrap() + 1;
+        match t.fire(job, id) {
+            HeldDone::Refused { why, .. } => assert!(why.contains(want), "{why}"),
+            other => panic!("該送不出去：{other:?}"),
+        }
+        assert_eq!(t.open_questions(job).len(), 1);
+    }
+}
+
+impl T {
+    /// 選第一題的 `a`，等 10 秒送出；`id` 是這個資料檔的第幾筆。
+    fn fire(&self, job: JobId, id: i64) -> HeldDone {
+        let a = self.pick(job, "a");
+        let hold = HeldWrite::Hold {
+            job,
+            slot: format!("question:{}", a.question),
+            press: serde_json::json!({ "button": "B12" }).to_string(),
+            seen: self.row(job).version,
+            now: T0,
+            due_at: T0 + 10_000,
+            into: None,
+        };
+        let h = self.w.handle();
+        h.held(hold).unwrap();
+        h.held(HeldWrite::Fire {
+            held: id,
+            act: FireAct::Answer(a),
+            say: "選項".to_string(),
+        })
+        .unwrap()
+    }
+}
+
+/// 最後一題是到期由程式照預設答的：放棄仍記成選「不做」的那個人做的。
+#[test]
+fn ending_it_is_recorded_as_the_one_who_chose_it() {
+    let t = T::new("waits_goes_actor");
+    let job = t.asking(vec![ask_to("做嗎？", Goes::End), ask("用哪一種？")]);
+    t.choose(job, "a").unwrap();
+    let now = T0 + 2 * DAY;
+    t.clock.set(now);
+    let question = t.open_questions(job)[0];
+    let due = QuestionWrite::Due { job, question, now };
+    t.w.handle().question(due).unwrap();
+    let r = Reader::open(&t.db).unwrap();
+    let all = r.history(job).unwrap();
+    let dropped = |n: &Note| matches!(n, Note::Dropped { .. });
+    let one = all.iter().find(|h| dropped(&h.note)).unwrap();
+    assert_eq!(one.actor, "web");
+}
+
+/// 選「不做」等 10 秒送出：那一筆記成送出，不是被復原。
+#[test]
+fn choosing_to_end_it_counts_as_sent() {
+    let t = T::new("waits_goes_end");
+    let job = t.asking(vec![ask_to("做嗎？", Goes::End)]);
+    assert!(matches!(t.fire(job, 1), HeldDone::Sent(_)));
+    assert_eq!(t.row(job).place, Place::Dropped);
+    let conn = rusqlite::Connection::open(&t.db).unwrap();
+    let sql = "SELECT ended FROM held WHERE id = 1";
+    let how: String = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(how, "sent");
+}
+
+/// 預設的選項帶去向（交題時會退，這裡是手改的）：到期不照做，留著等人。
+#[test]
+fn a_default_that_moves_the_job_never_runs_by_itself() {
+    let t = T::new("waits_goes_default");
+    let mut q = ask_to("做嗎？", Goes::End);
+    q.default = "a".to_string();
+    let job = t.asking(vec![q]);
+    let now = T0 + 2 * DAY;
+    t.clock.set(now);
+    let question = t.open_questions(job)[0];
+    let due = QuestionWrite::Due { job, question, now };
+    assert_eq!(t.w.handle().question(due).unwrap(), QuestionDone::Nothing);
+    assert_eq!(t.open_questions(job).len(), 1);
 }
