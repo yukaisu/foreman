@@ -2,7 +2,7 @@
 //! 整包與面板都從這裡拿，所以面板才看得到的那幾格壞了，頁頂一樣有提醒。
 
 use crate::engine::program::message::RetryNote;
-use crate::store::said::LineRow;
+use crate::store::said::{Goes, LineRow};
 use crate::store::snap::{QuestionRow, Side};
 use crate::store::{JobId, Millis};
 use foreman_core::card::Card;
@@ -31,6 +31,7 @@ pub struct Choice {
     pub text: String,
     pub outcome: Option<String>,
     pub recommended: bool,
+    pub goes: Option<Goes>,
 }
 
 /// 逐條判的結果：照第幾版條件、每條一筆。

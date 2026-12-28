@@ -2,7 +2,7 @@
 //!
 //! 類型、欄、說明每一格的名字與字數只有這一份；步驟表、網頁說明各抄一份，由測試對回這裡（類型與欄：`table_real`、`web_format`；
 //! 八格的名字：`web_fixtures_shape` 拿程式組出來的 `card` 對說明，字數沒有寫在別處）。
-//! AI 交件的表格還沒有這張說明，步驟表寫了要交的現在也沒人交：工作照常走，網頁拿到空的字。
+//! AI 交件時一起交（交件表格 `summary.card`），不合格由工人請它改（`foreman` 的 `worker/polish.rs`）。
 //! 說明寫壞也不該讓工作失敗：它是給人看的摘要，不值得為它重做一格，改不好就 `keep_good`。
 
 use crate::decide::{Job, Status, Why};

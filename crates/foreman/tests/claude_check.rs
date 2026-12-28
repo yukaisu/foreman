@@ -629,6 +629,7 @@ fn judge_asked_cases() {
         text: key.to_string(),
         outcome: String::new(),
         recommended: key == "csv",
+        goes: None,
     };
     let question = |keys: &[&str], default: &str| SaidQuestion {
         text: "匯出檔要用哪一種格式？".to_string(),

@@ -33,6 +33,9 @@
 //! AI 交了結果卻不結束（多半是在等它自己開的背景程式）：最多再等 `WAIT_AFTER_RESULT`，工人把 AI 那一支強制砍掉、
 //! 照它交的結果寫；它開的背景程式隨工人結束被系統整組收掉。
 //!
+//! 說明卡（派工單帶 `card`，`polish.rs`）：算過、結果都定了之後才查，不合格就接回同一段對話請 AI 改，最多兩次、不算在補正那一輪裡。
+//! 那幾分鐘（`Seen::quiet`）AI 只准交結果，問的、說的都不記；你說的話也不送給它，留給下一次叫 AI。改不好照樣算過。
+//!
 //! 你說的話（插話，`chat.rs`）：控制程式把一句寫成執行資料夾的 `say/<編號>.json`，工人的「送話」執行緒照編號順序
 //! 寫進 AI 的輸入、每句帶固定 uuid；AI 讀到時回報同一個 uuid，工人記進 `heard.json`。送了還沒讀到的話會讓交的結果不算
 //! （AI 讀到那句會再做一輪、再交一次），輸入關了之後才到的話不送、留給下一次叫 AI。AI 說的話一段一行接在 `ai-said.jsonl`，
@@ -81,6 +84,7 @@ use super::message::{
     Verdict, head, prompt_uuid, read_beat, read_order, write_beat, write_finish,
 };
 use super::parts;
+use super::polish;
 use super::proof;
 use super::quote;
 use super::talks::{read_talks, remember};
@@ -179,6 +183,9 @@ pub(super) struct Seen {
     hello: Option<Result<(), String>>,
     /// AI 來問時模型判斷沒開著（第一次的原因）：當場收掉 AI（`wait_ai`）、這次算沒做完。換輪不清。
     model_off: Option<String>,
+    /// 請 AI 改說明卡的時候：除了交結果一律不准，問的不記進 `asks.jsonl`、說的不記進 `ai-said.jsonl`。
+    /// 開了就不關：後面沒有別的 AI，關了晚到的輸出反而會記進去。
+    quiet: bool,
 }
 
 /// 結果檔照抄、工人自己不判的原值（給 `claude-check` 看，見 `message::Finish`）。
@@ -711,6 +718,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
         &seen,
         &prompt_text(&order),
         &prompt_uuid(order.run, 0),
+        None,
     ) {
         beats.stop();
         return unconfirmed(dir, &order, &keeper, &seen, &why, started);
@@ -743,26 +751,30 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
     // 這次執行已經起過幾次 AI：題目的編號接著數，不會跟前面那幾次重複。
     let mut nth = 0;
     // 接回同一段對話 `id`、送 `text`：同一份回報、同一個 `Collector`，只換一個 AI。
-    let mut resume = |id: &str, text: &str| -> Result<Running, NotResumed> {
-        lock(&seen).next_round();
-        if let Some(g) = ends.guard {
-            lock(&g.state).helpers.next_round(now_ms());
-        }
-        alive.store(true, Ordering::SeqCst);
-        keeper.started();
-        let talk = Talk::Resume(id.to_string());
-        let mut running =
-            start_ai(dir, &order, &launcher, &talk, &root, &ends).map_err(NotResumed::Start)?;
-        // 送話換到這一輪的輸入；上一輪送了沒讀到的當成沒送過，這一輪重送。
-        lock(&chat).next_round(&running.slot);
-        nth += 1;
-        let uuid = prompt_uuid(order.run, nth);
-        (running.send(launcher.as_ref(), &order, &seen, text, &uuid))
-            .map_err(NotResumed::Unconfirmed)?;
-        Ok(running)
-    };
+    // `until` 有值是請它改說明卡：到那個時間還沒確認「會先問」就不等，也不把你說的話換到這一輪（送了它也不會照做，卻算讀過）。
+    let mut resume =
+        |id: &str, text: &str, until: Option<Instant>| -> Result<Running, NotResumed> {
+            lock(&seen).next_round();
+            if let Some(g) = ends.guard {
+                lock(&g.state).helpers.next_round(now_ms());
+            }
+            alive.store(true, Ordering::SeqCst);
+            keeper.started();
+            let talk = Talk::Resume(id.to_string());
+            let mut running =
+                start_ai(dir, &order, &launcher, &talk, &root, &ends).map_err(NotResumed::Start)?;
+            // 送話換到這一輪的輸入；上一輪送了沒讀到的當成沒送過，這一輪重送。
+            if until.is_none() {
+                lock(&chat).next_round(&running.slot);
+            }
+            nth += 1;
+            let uuid = prompt_uuid(order.run, nth);
+            (running.send(launcher.as_ref(), &order, &seen, text, &uuid, until))
+                .map_err(NotResumed::Unconfirmed)?;
+            Ok(running)
+        };
     loop {
-        let (status, gave_up) = running.wait(&seen, &alive, limit);
+        let (status, gave_up) = running.wait(&seen, &alive, limit, None);
         // 回報還不停：收回改動、對照完才停（補正那一輪也照常回報）。提早離開的兩條路各自在離開前停。
         let session = lock(&seen).session.clone();
         let status = match status {
@@ -932,7 +944,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 seen.doing.now = Some("接著做".to_string());
                 seen.doing.spoke = false;
             }
-            running = match resume(id, OUTAGE_PROMPT) {
+            running = match resume(id, OUTAGE_PROMPT, None) {
                 Ok(running) => running,
                 Err(NotResumed::Start(why)) => {
                     beats.stop();
@@ -1087,7 +1099,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
             }
             let heard = lock(&chat).heard_count();
             let text = fix_prompt(&check, &quote, &proof, &gave, &pinned, &problems);
-            running = match resume(id, &text) {
+            running = match resume(id, &text, None) {
                 Ok(running) => running,
                 Err(NotResumed::Start(why)) => {
                     beats.stop();
@@ -1143,8 +1155,6 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
             first_crit = crit;
             continue;
         }
-        // 收回 → 停回報 → 寫結果，順序不能換（理由見 `wrap_up`）。
-        beats.stop();
         // 最後還是讀不懂：清單與逐條結果不寫進結果檔。寫了的話 `claude-check` 第 10、11 項會當成 AI 有交好、只是列錯抄錯。
         if unread {
             files_said = None;
@@ -1219,6 +1229,29 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
             .filter(|_| order.checks_criteria)
             .map(|c| c.version);
         said.quote_first_gaps = first_quote;
+        // 說明卡不合格就請 AI 改（`polish.rs`）：成果已經存在 `said`，這裡只會換掉說明卡、多記一句、更新額度數字。
+        if let (Outcome::Passed { .. }, id) = (&outcome, session.as_deref()) {
+            let mut asked = false;
+            let note = polish::card(&order, id.is_some(), &mut said.form.summary.card, |text| {
+                asked = true;
+                step(dir, "請 AI 改說明卡");
+                lock(&seen).quiet = true;
+                let wait = (order.card_wait_ms).map_or(polish::WAIT, Duration::from_millis);
+                let until = Instant::now() + wait;
+                let again = resume(id.unwrap_or_default(), text, Some(until));
+                let reply = card_reply(again, &seen, &alive, limit, until, launcher.as_ref());
+                alive.store(false, Ordering::SeqCst);
+                reply
+            });
+            said.again.extend(note);
+            // 舊的數字蓋回去，下一格會白起一個 AI 再撞一次額度。
+            if asked {
+                let now = lock(&seen).said.clone();
+                said.quota = now.hit.or(now.quota);
+            }
+        }
+        // 收回 → 停回報 → 寫結果，順序不能換（理由見 `wrap_up`）。
+        beats.stop();
         return deliver(
             dir,
             Some(&order),
@@ -1229,6 +1262,58 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
             started,
             said,
         );
+    }
+}
+
+/// 等請它改說明卡的那個 AI 結束，看它交了什麼、還能不能再問。
+fn card_reply(
+    again: Result<Running, NotResumed>,
+    seen: &Mutex<Seen>,
+    alive: &AtomicBool,
+    limit: Duration,
+    until: Instant,
+    launcher: &dyn Launcher,
+) -> polish::Reply {
+    let stopped = |why: String| polish::Reply {
+        card: None,
+        stop: Some(why),
+    };
+    let running = match again {
+        Ok(running) => running,
+        Err(NotResumed::Start(why)) => return stopped(format!("AI 起不來：{why}")),
+        Err(NotResumed::Unconfirmed(why)) => {
+            return stopped(format!("AI 沒確認會先問控制程式：{why}"));
+        }
+    };
+    let (status, gave_up) = running.wait(seen, alive, limit, Some(until));
+    let mut seen = lock(seen);
+    let (card, failed) = match seen.result.take().or(seen.uncounted.take()) {
+        Some(Line::Result(outcome, _, _, form)) => {
+            let failed = matches!(outcome, Outcome::Failed { .. });
+            (form.summary.card, failed)
+        }
+        Some(Line::BadResult(bad)) => (bad.form.summary.card, false),
+        _ => (None, false),
+    };
+    let killed = !gave_up && status.is_ok_and(|s| launcher.killed(s));
+    let stop = if seen.said.hit.is_some() {
+        Some("撞額度")
+    } else if seen.model_off.is_some() {
+        Some("模型判斷沒開著")
+    } else if gave_up && Instant::now() >= until {
+        Some("超過時間")
+    } else if killed {
+        Some("AI 被砍掉")
+    } else if failed {
+        Some("AI 改口說不過")
+    } else if card.is_none() {
+        Some("AI 沒交說明卡")
+    } else {
+        None
+    };
+    polish::Reply {
+        card,
+        stop: stop.map(str::to_string),
     }
 }
 
@@ -1335,6 +1420,7 @@ impl Running {
         launcher: &dyn Launcher,
         order: &Order,
         seen: &Mutex<Seen>,
+        until: Option<Instant>,
     ) -> Result<(), String> {
         let Some(hello) = launcher.hello(order) else {
             return Ok(());
@@ -1352,6 +1438,7 @@ impl Running {
         };
         let got = wrote.and_then(|()| {
             let deadline = Instant::now() + limit;
+            let deadline = until.map_or(deadline, |u| u.min(deadline));
             loop {
                 if let Some(r) = lock(seen).hello.clone() {
                     return r;
@@ -1384,8 +1471,9 @@ impl Running {
         seen: &Mutex<Seen>,
         text: &str,
         id: &str,
+        until: Option<Instant>,
     ) -> Result<(), String> {
-        self.confirm(launcher, order, seen)?;
+        self.confirm(launcher, order, seen, until)?;
         if let Some(stdin) = self.child.stdin.take() {
             let (line, slot) = (launcher.prompt_line(text, id), Arc::clone(&self.slot));
             thread::spawn(move || send_prompt(stdin, &line, &slot));
@@ -1399,8 +1487,9 @@ impl Running {
         seen: &Mutex<Seen>,
         alive: &AtomicBool,
         limit: Duration,
+        until: Option<Instant>,
     ) -> (std::io::Result<ExitStatus>, bool) {
-        let waited = wait_ai(&mut self.child, seen, limit);
+        let waited = wait_ai(&mut self.child, seen, limit, until);
         alive.store(false, Ordering::SeqCst);
         // AI 沒交結果就自己結束時，輸入還在這裡，跟著收掉；記成關了，送話執行緒之後到的話就不送（留給下一次叫 AI）。
         {
@@ -2205,6 +2294,8 @@ fn read_output(
         }
         let text = String::from_utf8_lossy(&buf);
         let line = launcher.classify(&text);
+        let quiet = lock(seen).quiet;
+        let logs = to.guard.filter(|_| !quiet);
         let notes = launcher.notes(&text);
         // 對話開了：AI 印了才記。起 AI 之前就記的話，AI 還沒真的開對話就被砍時，下一次會去接一段不存在的對話
         // （tests/worker_launch.rs 第 3 列守）。只記第一次報的。
@@ -2213,6 +2304,7 @@ fn read_output(
         }
         match &line {
             Line::Heard(id) => chat::note_heard(to.chat, slot, id),
+            Line::Said { .. } if quiet => {}
             Line::Said { text, doing } => chat::note_said(&log.dir, seen, text, doing.as_deref()),
             Line::Hello(r) => {
                 lock(seen).hello.get_or_insert_with(|| r.clone());
@@ -2221,13 +2313,13 @@ fn read_output(
                 answer_ask(launcher, slot, to.guard, seen, id, ask, off.as_deref());
             }
             Line::Denied { id, tool, by, why } => {
-                if let Some(g) = to.guard {
+                if let Some(g) = logs {
                     log_denied_now(g, id, tool, by.clone(), why);
                 }
             }
             Line::Unknown { id } => {
                 reply(slot, &launcher.error_line(id, UNKNOWN_ASK));
-                if let Some(g) = to.guard {
+                if let Some(g) = logs {
                     g.log(guard::AskLine {
                         n: 0,
                         at: 0,
@@ -2244,7 +2336,7 @@ fn read_output(
                 }
             }
             Line::Result(..) | Line::BadResult(_) => {
-                if let Some(g) = to.guard {
+                if let Some(g) = logs {
                     log_denied(g, launcher.denied(&text));
                 }
             }
@@ -2310,6 +2402,7 @@ fn answer_ask(
         );
         return;
     };
+    let quiet = lock(seen).quiet;
     // 模型判斷沒開著：清單以外的動作沒有人判，一律不准並收掉 AI（`wait_ai` 看 `Seen::model_off`）。
     let verdict = match off {
         Some(mode) => {
@@ -2321,6 +2414,8 @@ fn answer_ask(
                 why,
             }
         }
+        // 排在小幫手前面：這時也不准派。
+        None if quiet => only_result(ask),
         None if guard::helpers::mine(ask) => lock(&g.state).helpers.answer(ask),
         None => guard::answer(guard::rules::RULES, ask, &g.ctx),
     };
@@ -2341,7 +2436,9 @@ fn answer_ask(
         line.layer = Some(guard::Layer::List);
         line.rule = Some(rule.to_string());
         line.why = Some("開發建置的故障".to_string());
-        g.log(line);
+        if !quiet {
+            g.log(line);
+        }
         return;
     }
     if reply(slot, &launcher.answer_line(id, &verdict)) {
@@ -2354,7 +2451,21 @@ fn answer_ask(
             "工人：詢問 {id} 沒回成（AI 的輸入關了或一直被占著），由 AI 那邊逾時擋"
         );
     }
-    g.log(line);
+    if !quiet {
+        g.log(line);
+    }
+}
+
+/// 請 AI 改說明卡時（`Seen::quiet`）：只准主 AI 交結果。這一格的改動已經收好、對過，再改到檔就對不上了。
+fn only_result(ask: &guard::Ask) -> guard::Verdict {
+    if ask.tool == guard::RESULT_TOOL && ask.agent.is_none() {
+        return guard::Verdict::Pass;
+    }
+    guard::Verdict::Deny {
+        layer: guard::Layer::List,
+        rule: "card-only".to_string(),
+        why: "現在只改說明卡，不做別的動作；直接交結果".to_string(),
+    }
 }
 
 /// 我們放行之後 AI 那邊當場擋下：同一個編號再寫一行 `deny`，標是它的哪一層擋的。指令照放行那行抄；沒有放行過的只寫工具名。
@@ -2471,10 +2582,12 @@ fn note_session(log: &TalkLog, seen: &Mutex<Seen>, id: &str) {
 /// 等 AI 結束。已經收到結果行、又過了 `limit` 還沒結束：工人自己強制砍，第二個值回 `true`。
 /// 「已經收到結果行」跟「砍」放同一個函式；拿掉這個條件 tests/worker_launch.rs 第 12 列會紅。
 /// 模型判斷沒開著（`Seen::model_off`）：當場砍。撞額度而且派工單要收（`Seen::pause`）：也當場砍、不等（Claude Code 可能原地等重算，最多 6 小時，那段會算進格子的時限）。
+/// `until` 到了也當場砍：請 AI 改說明卡時不能一直等。
 fn wait_ai(
     child: &mut Child,
     seen: &Mutex<Seen>,
     limit: Duration,
+    until: Option<Instant>,
 ) -> (std::io::Result<ExitStatus>, bool) {
     let mut gave_up = false;
     loop {
@@ -2489,6 +2602,7 @@ fn wait_ai(
             let hit = seen.pause && seen.said.hit.is_some();
             (overdue, hit || seen.model_off.is_some())
         };
+        let stop = stop || until.is_some_and(|u| Instant::now() >= u);
         if (overdue || stop) && !gave_up {
             let _ = child.kill();
             gave_up = true;

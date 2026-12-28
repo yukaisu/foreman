@@ -15,7 +15,7 @@
 //! | `fake: files <JSON>` | 結果行一起交的「做了什麼、改了哪些檔」（`FilesSaid` 的長相，例 `{"did":"…","files":[{"path":"a.txt","change":"added"}]}`） | 不交 |
 //! | `fake: criteria <JSON>` | 結果行一起交的完成條件（字串陣列） | 不交 |
 //! | `fake: check <JSON>` | 結果行一起交的逐條結果（`SaidCheck` 的陣列，例 `[{"quote":"…","verdict":"met","evidence":"…"}]`） | 不交 |
-//! | `fake: form <JSON>` | 結果行一起交的文字、短句、示意圖、刪掉的測試、題目（`FormSaid` 的長相，例 `{"texts":[{"kind":"plan","body":"…"}]}`）；內容不合格照樣印，學 AI 交錯 | 不交 |
+//! | `fake: form <JSON>` | 結果行一起交的文字、短句、示意圖、刪掉的測試、題目（`FormSaid` 的長相，例 `{"texts":[{"kind":"plan","body":"…"}]}`）；內容不合格照樣印，學 AI 交錯。題目要說明卡、這裡沒寫 `summary.card` 時自己補一張合格的，不然每一格都會被請回來改；要演沒交就寫 `"card":{}` | 不交 |
 //! | `fake: exit <結束碼>` | 最後的結束碼 | 0 |
 //! | `fake: linger <毫秒>` | 輸入被關之後再留多久才結束 | 0 |
 //! | `fake: background <毫秒>` | 開始做事時另開一個活這麼久的背景程式（學 AI 自己開的背景工作），不等它、不收它 | 不開 |
@@ -43,6 +43,8 @@
 //! `--hello-from <檔>`：每次收到註冊時才讀這個檔的內容當 `--hello` 的值（檔不在照 `ok`），演「第一輪確認、補正那一輪不確認」。
 //! 等回答時讀到的插話照樣印「讀到了」（學 Claude Code 加 `--replay-user-messages`）。
 //! `fake: tool`、`fake: ask-unknown` 不能跟 `hear`、`hear-after`、`ignore-term` 一起用（都要讀輸入，一起給算錯）。
+//!
+//! 參數 `--turns <檔>`：跟題目裡寫 `fake: turns <檔>` 一樣，給題目裡放不進 `fake:` 行的那幾輪用（補正、改說明卡的題目是工人寫的）。
 //!
 //! 參數 `raw-ask <通道> <一行>`：不讀輸入、不演，學 AI 不經指令、自己連控制程式的指令通道（`<資料檔>.sock`）：
 //! 送那一行（後面補換行）、讀回一行照印，結束碼 0；連不上、送不出、讀不到結束碼 2。測試拿它驗控制程式那頭認得出是誰連進來
@@ -153,6 +155,8 @@ struct Opts {
     hello: Hello,
     /// `--hello-from`：收到註冊時才讀的檔。
     hello_from: Option<PathBuf>,
+    /// `--turns`：每一輪的題目都補一行 `fake: turns <檔>`。
+    turns: Option<String>,
 }
 
 pub fn main(args: &[OsString]) -> u8 {
@@ -187,7 +191,10 @@ pub fn main(args: &[OsString]) -> u8 {
     let (script, prompt_id) = match &opts.term_ignored {
         Some(text) => (parse_script(text), None),
         None => match read_first_line(&mut input, &opts) {
-            Ok((text, id)) => (parse_script(&text), id),
+            Ok((text, id)) => match &opts.turns {
+                Some(file) => (parse_script(&format!("{text}\nfake: turns {file}")), id),
+                None => (parse_script(&text), id),
+            },
             Err(why) => (Err(why), None),
         },
     };
@@ -484,6 +491,10 @@ fn parse_args(args: &[OsString]) -> Result<Opts, String> {
                 opts.session = Some(id);
             }
             Some("account") => opts.account = true,
+            Some("--turns") => {
+                let file = value("--turns")?.into_string();
+                opts.turns = Some(file.map_err(|_| "--turns 的檔名不是 UTF-8".to_string())?);
+            }
             Some("--hello") => opts.hello = hello_of(value("--hello")?.to_str())?,
             Some("--hello-from") => opts.hello_from = Some(PathBuf::from(value("--hello-from")?)),
             _ => return Err(format!("不認得的參數：{}", arg.to_string_lossy())),
@@ -628,6 +639,22 @@ fn parse_script(text: &str) -> Result<Script, String> {
     parse_lines(&format!("{}\n{}", merged.join("\n"), rest.join("\n")))
 }
 
+/// 沒寫說明卡就補一張合格的；`form`、`summary` 故意寫成別的形狀時不動。
+fn add_card(form: &mut Option<serde_json::Value>) {
+    let form = form.get_or_insert_with(|| serde_json::json!({}));
+    let Some(form) = form.as_object_mut() else {
+        return;
+    };
+    let summary = form
+        .entry("summary")
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(summary) = summary.as_object_mut() {
+        summary
+            .entry("card")
+            .or_insert_with(|| serde_json::json!(super::parts::card_example(true)));
+    }
+}
+
 /// 鎖住 `<檔>.lock`，讀 `<檔>.n`（沒有是 0）拿那一段、寫回加一。段用完了一直拿最後一段。
 fn take_turn(path: &Path) -> Result<String, String> {
     if !path.is_absolute() {
@@ -749,6 +776,11 @@ fn parse_lines(text: &str) -> Result<Script, String> {
     // 答完接回時題目多了答案那段：照答案做完，不再問。
     if script.result == Some(Outcome::Asking) && text.contains(super::parts::ANSWERS_TITLE) {
         script.result = Some(Outcome::Passed { children: None });
+    }
+    if text.contains(super::parts::CARD_TITLE)
+        && matches!(script.result, Some(Outcome::Passed { .. }))
+    {
+        add_card(&mut script.form);
     }
     Ok(script)
 }

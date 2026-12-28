@@ -476,6 +476,7 @@ fn a_fix_that_asks_needs_you() {
         text: key.to_string(),
         outcome: "看得到".to_string(),
         recommended: key == "a",
+        goes: None,
     };
     let question = SaidQuestion {
         text: "用哪一種".to_string(),

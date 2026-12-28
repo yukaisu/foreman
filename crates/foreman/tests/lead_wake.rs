@@ -575,6 +575,7 @@ impl World {
             text: key.to_string(),
             outcome: "看得到".to_string(),
             recommended: key == "a",
+            goes: None,
         };
         let gave = Gave {
             questions: vec![SaidQuestion {
