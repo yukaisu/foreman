@@ -586,7 +586,7 @@ pub struct LeftoverRow {
     pub actor: Option<String>,
     /// 寫給人看的一句：為什麼還沒自動開、拿回來的理由。
     pub note: Option<String>,
-    /// 收進小事清單的第幾件；已經清掉的，後面是怎麼清掉的。
+    /// 收進小事清單的第幾件；不在清單上了的，後面是一句去了哪裡。
     pub chore: Option<(i64, Option<String>)>,
     /// 程式會接手、現在卻沒去做的原因：原本那件不在本週。讀的時候現算，不存。
     pub queue: Option<String>,

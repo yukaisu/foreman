@@ -270,6 +270,9 @@ fn what_just_came_back_does_not_fill_the_next_batch() {
     t.wrapped(&[("丁", "ai"), ("戊", "ai"), ("己", "ai")]);
     assert!(t.ticks(4).is_empty(), "前一批還沒合併");
     t.drop_it(2);
+    let day = foreman::taipei::day(t.now + 3 * DAY);
+    let waits = format!("放回來的，放滿三天（{day}）再開");
+    assert_eq!(t.list()[0].status, waits);
     assert_eq!(t.ticks(5), [4]);
     assert_eq!(t.states(), "open open open batch batch batch");
 }
@@ -338,6 +341,14 @@ fn not_merged_means_nothing_was_done() {
     assert_eq!(t.results(), want);
     // 已經在清單上了，劃掉的那件再拿回來會變兩件。
     assert!(t.no_take_back(2, 0).contains("在小事清單第 4 件"));
+    // 下一批做完了，一樣拿不回來：會再做一次做完的事。
+    assert_eq!(t.tick_after(3 * DAY).opened, [3]);
+    t.begin(3);
+    t.accounts(3, t.run(3), Vec::new(), &[1, 2, 3, 4], &[]);
+    assert!(
+        t.no_take_back(2, 0)
+            .contains("第 4 件已經清掉了（工作 3 做完了）")
+    );
 }
 
 /// 〔跳過〕交接：沒有人交代過，工作結束時全部放回清單，不算試過。
@@ -398,6 +409,11 @@ fn each_answer_lands_where_it_should() {
     assert_eq!(t.results(), ["2/1 dropped", "2/2 yours", "2/3 yours"]);
     t.shows(2, &["要你決定：乙", "要改的檔在別的專案（別的），交給你看"]);
     assert!(t.ticks(3).is_empty() && t.list().is_empty());
+    // 交給使用者的還沒了結，來源那邊不寫清掉了。
+    t.shows(
+        1,
+        &["小事清單第 2 件已經交給你處理（工作 2 交給使用者了）：乙"],
+    );
 
     let mut t = batch("list-both");
     t.begin(2);
@@ -534,9 +550,9 @@ fn what_is_on_the_list_cannot_be_taken_back() {
     }
     t.shows(2, &["沒做成：甲（放回小事清單第 1 件"]);
     // 清掉了的，說怎麼清掉的，不叫人等它開成一批。
-    t.shows(1, &["小事清單第 2 件，清掉了（工作 2 做完了）：乙"]);
+    t.shows(1, &["小事清單第 2 件已經清掉了（工作 2 做完了）：乙"]);
     let no = t.no_take_back(1, 1);
-    let want = "第 2 件已經清掉了（工作 2 做完了）；還要做就另開一件";
+    let want = "第 2 件已經清掉了（工作 2 做完了），不用拿回來";
     assert!(no.contains(want), "{no}");
 }
 

@@ -260,7 +260,7 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
     for l in all {
         let how = plain(l.how.as_deref().unwrap_or_default());
         let listed = l.chore.as_ref().map(|(n, over)| match over {
-            Some(how) => format!("小事清單第 {n} 件，清掉了（{}）", plain(how)),
+            Some(over) => format!("小事清單第 {n} 件{}", plain(over)),
             None => format!("在小事清單第 {n} 件"),
         });
         let kind = match (l.state.as_str(), l.kind.as_str()) {

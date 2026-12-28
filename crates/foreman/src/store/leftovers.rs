@@ -690,15 +690,16 @@ pub(in crate::store) fn take_back(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let item = act.item;
     let bad = |detail: String| StoreError::BadLeftover { item, detail };
+    let over_sql = chores::OVER;
     let sql = format!(
         "SELECT job_id, what, state, became_job, {GAVE_UP}, \
          EXISTS (SELECT 1 FROM leftovers l WHERE l.id = leftovers.id AND {LATEST}), \
          c.chore, c.over \
-         FROM leftovers LEFT JOIN (SELECT id AS chore, iif(settled_at IS NULL, NULL, coalesce(how, '')) AS over \
+         FROM leftovers LEFT JOIN (SELECT id AS chore, {over_sql} AS over \
          FROM chores) c ON c.chore = coalesce(chore_id, (SELECT b.chore_id FROM chore_batches b \
          JOIN chores n ON n.id = b.chore_id WHERE b.job_id = leftovers.job_id AND b.chore_id = leftovers.same_as \
          AND ((leftovers.state = 'done' AND leftovers.actor = 'program') \
-         OR (leftovers.how = '{UNMERGED}' AND n.settled_at IS NULL)))) WHERE leftovers.id = ?1"
+         OR (leftovers.how = '{UNMERGED}' AND n.state <> 'dropped')))) WHERE leftovers.id = ?1"
     );
     type Found = (
         JobId,
@@ -732,7 +733,7 @@ pub(in crate::store) fn take_back(
     // 拿回來會變兩件：清單那件照樣會被湊進一批。
     if let Some(chore) = chore {
         return Err(bad(match over {
-            Some(how) => format!("小事清單第 {chore} 件已經清掉了（{how}）；還要做就另開一件"),
+            Some(over) => format!("小事清單第 {chore} 件{over}，不用拿回來"),
             None => format!("在小事清單第 {chore} 件，開批時在〔開始〕說不要就好"),
         }));
     }

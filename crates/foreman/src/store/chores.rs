@@ -32,6 +32,10 @@ const TWICE: i64 = 2;
 /// 這一批（`?1`）還歸它管的那幾件（`b` 是 `chore_batches`）。
 const OWNED: &str = "b.job_id = ?1 AND b.job_id = (SELECT max(job_id) FROM chore_batches n WHERE n.chore_id = b.chore_id)";
 
+/// 不在清單上了的一件，去了哪裡的一句（接在「小事清單第 N 件」後面）；還在的是空的。交給使用者的還沒了結，不能說清掉了。
+pub(in crate::store) const OVER: &str = "CASE WHEN settled_at IS NULL THEN NULL WHEN state = 'yours' \
+     THEN '已經交給你處理（' || coalesce(how, '') || '）' ELSE '已經清掉了（' || coalesce(how, '') || '）' END";
+
 fn named(conn: &Connection, job: JobId) -> Result<String, StoreError> {
     Ok(format!(
         "工作 {}",
@@ -332,7 +336,7 @@ pub(super) fn account(
             mark(tx, job, id, "failed")?;
             if times(tx, id, "failed")? >= TWICE {
                 twice.push(id);
-                set(tx, now, id, "yours", Some("試了兩次沒做成"))?;
+                set(tx, now, id, "yours", Some(&format!("{how} 是第二次沒做成")))?;
             } else {
                 set(tx, now, id, "open", None)?;
             }
@@ -425,10 +429,18 @@ pub(super) fn given_up(
 /// 清單上還沒清掉的，照專案、號碼排。
 pub(in crate::store) fn list(conn: &Connection, now: Millis) -> Result<Vec<ChoreRow>, StoreError> {
     let sql = "SELECT id, project, what, note, state = 'batch', \
-         (SELECT max(job_id) FROM chore_batches b WHERE b.chore_id = chores.id) \
+         (SELECT max(job_id) FROM chore_batches b WHERE b.chore_id = chores.id), since \
          FROM chores WHERE state IN ('open', 'batch') ORDER BY project, id";
     let mut stmt = conn.prepare(sql)?;
-    type Found = (i64, String, String, Option<String>, bool, Option<JobId>);
+    type Found = (
+        i64,
+        String,
+        String,
+        Option<String>,
+        bool,
+        Option<JobId>,
+        Millis,
+    );
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get(0)?,
@@ -437,14 +449,17 @@ pub(in crate::store) fn list(conn: &Connection, now: Millis) -> Result<Vec<Chore
             r.get(3)?,
             r.get(4)?,
             r.get(5)?,
+            r.get(6)?,
         ))
     })?;
     let mut why: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut out = Vec::new();
     for row in rows {
-        let (id, project, what, note, batched, job): Found = row?;
+        let (id, project, what, note, batched, job, since): Found = row?;
         let status = if let (true, Some(job)) = (batched, job) {
             format!("這一批，{}", named(conn, job)?)
+        } else if job.is_some() && now < since + FULL_AFTER {
+            format!("放回來的，放滿三天（{}）再開", day(since + FULL_AFTER))
         } else {
             if !why.contains_key(&project) {
                 why.insert(project.clone(), why_not(conn, now, &project)?);

@@ -663,6 +663,12 @@ fn a_fix_round_keeps_only_what_the_batch_owes() {
             .collect();
         assert_eq!(got, want, "{batch:?} {again:?}");
     }
+    // 這一輪沒重交剩下的事、只說 5 做完了：上一輪說沒做成的那件不留，別的照舊。
+    let done = serde_json::json!({"chores_done": [5]});
+    let mut form = FormSaid::read(Some(&done)).0;
+    form.fill_from(read(&[Some(5), None]), &batch);
+    let left = form.leftovers.unwrap();
+    assert_eq!((left.len(), left[0].same_as), (1, None));
 }
 
 /// 抄錯與改檔清單合在同一輪補正：每一列是（第一輪、補正那一輪、預期結果的種類、原因要有的字）。

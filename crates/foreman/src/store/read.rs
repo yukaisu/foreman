@@ -1512,12 +1512,13 @@ impl Reader {
              l.doubt, l.state, l.became_job, m.title, l.how, l.said, l.actor, l.note, \
              l.kind IN ('ai', 'later') AND l.state = 'open' AND l.yours = 0, l.go, l.looks > 0 AND l.go IS NULL, \
              l.job_id, s.title, {}, {}, l.chore_id, \
-             (SELECT coalesce(c.how, '') FROM chores c WHERE c.id = l.chore_id AND c.settled_at IS NOT NULL) \
+             (SELECT {} FROM chores WHERE chores.id = l.chore_id) \
              FROM leftovers l JOIN jobs s ON s.id = l.job_id \
              LEFT JOIN jobs b ON b.id = l.by_job LEFT JOIN jobs m ON m.id = l.became_job \
              WHERE {only} ORDER BY l.job_id, l.run, l.n",
             live_sql(),
-            stuck_sql()
+            stuck_sql(),
+            chores::OVER
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let named = |r: &Row, at: usize| -> rusqlite::Result<Option<(JobId, Option<String>)>> {
