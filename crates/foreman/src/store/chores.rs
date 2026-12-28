@@ -147,7 +147,7 @@ fn copies(
 /// 那邊做完的也算，做過了。`to`：這次說在哪個專案；空的是沒說，換到哪都算。
 /// 沒說的，那個號要是自己專案的才算：寫了別的專案的號多半是打錯，掛上去等於默默吞掉。
 /// 這次交接已經有一件掛上去、或另一件也寫同一號而這件（`what`）的內容跟它不一樣的不算：同一號說了兩件事，不然有一件沒有人看得到。
-/// 原本那件換了說法、分不出是哪一件時兩件都另開：多一份看得到，比少一份好。
+/// 原本那件換了說法、兩件又要去同一個專案，分不出是哪一件：兩件都另開，多一份看得到，比少一份好。
 pub(super) fn moved_before(
     tx: &Transaction,
     (job, run): (JobId, i64),
@@ -161,9 +161,10 @@ pub(super) fn moved_before(
         return Ok(None);
     }
     let sql = "SELECT EXISTS (SELECT 1 FROM leftovers l JOIN chores c ON c.id = ?3 WHERE l.job_id = ?1 AND l.run = ?2 \
-         AND (l.chore_id = c.id OR (l.same_as = ?4 AND l.what <> ?5 AND c.what <> ?5)))";
+         AND (l.chore_id = c.id OR (l.same_as = ?4 AND c.what <> ?5 \
+         AND (l.what = c.what OR (l.what <> ?5 AND l.kind = 'ai' AND l.other_project IS ?6)))))";
     for (id, project) in copies(tx, same, (job, run))? {
-        let taken: bool = tx.query_row(sql, params![job, run, id, same, what], |r| r.get(0))?;
+        let taken: bool = tx.query_row(sql, params![job, run, id, same, what, to], |r| r.get(0))?;
         if !taken && to.is_none_or(|to| to == project) {
             return Ok(Some(id));
         }
@@ -520,7 +521,7 @@ pub(super) enum Theirs {
 pub(super) enum Fate {
     /// 沒做成，放回清單第幾件：剩事當場收掉。
     Back(i64),
-    /// 不放回去（用指令拿掉過、收回原本的專案了，或已經換到別的專案、收不回來）：剩事當場劃掉，後面是那件怎麼了。
+    /// 不放回去（用指令拿掉過、從這個專案收回了，或已經換到別的專案、收不回來）：剩事當場劃掉，後面是那件怎麼了。
     Gone(i64, &'static str),
     /// 交給使用者的原因。
     Yours(&'static str),

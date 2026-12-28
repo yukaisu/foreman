@@ -176,6 +176,12 @@ fn what_mentions_where_it_came_from_is_left_to_you() {
         ("工作 17 天氣元件的寫法", "工作 17"),
         ("工作（17）留下的", "工作 17"),
         ("工作：17 留下的", "工作 17"),
+        ("工作：17 處理掉的那段", "工作 17"),
+        ("工作編號：17 個人資料頁", "工作 17"),
+        ("工作 17 個檔案的寫法", "工作 17"),
+        ("工作（1）留下的", "工作 1"),
+        ("工作：1. 留下的，間距改 12.5", "工作 1"),
+        ("工作：1. 留下的，改成 2.0 版", "工作 1"),
         ("改 /home/me/work/shop/.., 看", "/home/me/work/shop/..,"),
         (
             "抄 /home/me/work/shop.bak/a.md",
@@ -217,6 +223,10 @@ fn what_mentions_where_it_came_from_is_left_to_you() {
         "要做的工作 (1) 改標題 (2) 改內文",
         "這份工作：2 個檔各改一句",
         "剩下的工作:3 處改名",
+        "剩下的工作（3 個檔）改名",
+        "這份工作 3 天完成",
+        "這份工作 3 天沒做完",
+        "這份工作 30 分鐘改完",
         "改 /home/me/work/shop/...底下那幾個檔",
         "改 src/home/index.vue 與 web/~x",
         "foremanship、my-foreman 都不是",
@@ -665,6 +675,21 @@ fn a_second_thing_added_in_a_rewrite_is_listed() {
     let lists = t.lists();
     assert!(lists.iter().any(|l| l.ends_with("價錢沒對齊")), "{lists:?}");
     assert!(lists.iter().any(|l| l.ends_with("店名有錯字")), "{lists:?}");
+
+    // 換了說法、同一號的另一件不是要去那邊的：不會搶，那邊還是一份。
+    for (n, kind) in ["drop", "you", "ai"].into_iter().enumerate() {
+        let mut t = moved_away(&format!("else-pair-other-{n}"));
+        let list = vec![
+            x("店名有錯字"),
+            same("這邊的那半", kind, 1),
+            item("要選", "you"),
+        ];
+        t.again(2, 2, list, &[2, 3], &[]);
+        t.ticks(3);
+        let lists = t.lists();
+        let there = lists.iter().filter(|l| l.starts_with("shop"));
+        assert_eq!(there.collect::<Vec<_>>(), ["shop 4 店名錯字"], "{kind}");
+    }
 
     // 新的那件寫在前面也一樣。
     let mut t = moved_away("else-pair-first");

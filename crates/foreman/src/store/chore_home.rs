@@ -227,11 +227,11 @@ const LONG: [&str; 9] = [
     "年",
 ];
 
-/// 接在多久後面還是在說多久的字。「17 年度報表」「17 天氣元件」接的不是這些，照編號擋。
-const GOES_ON: &str = "就了內後前可能才夠左以的做";
+/// 接在「天」「年」後面還是在說多久的字。「17 年度報表」「17 天氣元件」接的不是這些，照編號擋。
+const GOES_ON: &str = "就了內後前可能才夠左以的做完沒搞多之還也改都不要";
 
-/// 「工作：2 個檔各改一句」在數東西，不是編號。
-const COUNTED: &str = "個處件份支行條項次張頁句";
+/// 「工作：2 個檔各改一句」在數東西，不是編號。只列整個詞：「17 個人資料頁」「17 處理掉的」說的是那件工作。
+const COUNTED: [&str; 7] = ["個檔", "個地方", "個步驟", "處改", "處要", "處都", "件小事"];
 
 /// 「工作 C9001」「工作17」這種；`text` 已經是小寫。「工作 3 天」說的是多久，不算。
 fn job_named(text: &str) -> Option<String> {
@@ -247,21 +247,33 @@ fn job_named(text: &str) -> Option<String> {
         let after = digits[n..].trim_start();
         let long = LONG.iter().any(|unit| {
             (after.strip_prefix(unit)).is_some_and(|more| {
-                !more.starts_with(|c| in_a_name(c) || c.is_alphanumeric())
+                !matches!(*unit, "天" | "年")
+                    || !more.starts_with(|c| in_a_name(c) || c.is_alphanumeric())
                     || more.starts_with(|c| GOES_ON.contains(c))
             })
         });
         // 「工作（1）改標題（2）改內文」「工作：1. 改標題 2. 改內文」是在列點：後面要真的有第 2 點。
-        let listed = between.contains(['（', '(', '：', ':'])
-            && &rest[..len] == "1"
-            && (digits[n..].chars().next()).is_some_and(|mark| {
-                !mark.is_alphanumeric() && mark != ' ' && digits[n..].contains(&format!("2{mark}"))
-            });
-        let counted = between.contains(['：', ':']) && after.starts_with(|c| COUNTED.contains(c));
+        let opened = between.contains(['（', '(', '：', ':']);
+        let listed = opened && &rest[..len] == "1" && second_point(&digits[n..]);
+        let counted = opened && COUNTED.iter().any(|thing| after.starts_with(thing));
         // 有英文字母開頭的一定是編號。
         let not_a_job = len == n && (long || listed || counted);
         (n > 0 && !not_a_job).then(|| format!("工作 {}", rest[..len].to_uppercase()))
     })
+}
+
+/// `rest` 是「1」後面的字：用同一個符號寫了第 2 點。「12.5」「2.0」不是。
+fn second_point(rest: &str) -> bool {
+    let Some(mark) = rest.chars().next() else {
+        return false;
+    };
+    let point = format!("2{mark}");
+    let digit = |c: char| c.is_ascii_digit();
+    !mark.is_alphanumeric()
+        && mark != ' '
+        && rest.match_indices(&point).any(|(at, _)| {
+            !rest[..at].ends_with(digit) && !rest[at + point.len()..].starts_with(digit)
+        })
 }
 
 /// 給寫交接的 AI 看的：能自動歸過去的每個別的專案與它清單上的（號, 內容），與不能寫進去的字。
