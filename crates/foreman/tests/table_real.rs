@@ -1213,6 +1213,14 @@ fn every_step_says_its_column_and_which_card_to_write() {
             })
             .collect();
         assert_eq!(got.join(", "), steps, "{name}");
+        // AI 還沒有地方交說明卡：列進一定要交的短句，每一格都會變成少交、走不下去。
+        for s in &t.steps {
+            let Body::Ai { gives, .. } = &s.body else {
+                continue;
+            };
+            let must = foreman_core::said::lines_for(gives.iter().map(String::as_str));
+            assert!(!must.contains(&foreman_core::said::CARD), "{name} {}", s.id);
+        }
         assert_eq!(t.work_type.as_deref(), kind, "{name}");
     }
 }

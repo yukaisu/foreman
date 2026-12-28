@@ -1653,11 +1653,22 @@ fn the_board_card_follows_the_step_and_drops_old_words() {
         assert_eq!(card, want, "{key}");
     }
     assert_eq!(job(&h, w.ids["unreadable"])["card"], Value::Null);
+    // 表上連進度段都沒有：還沒決定要不要做的放定目標，開始做了放做出來。
+    let bare = "format = 4\nname = \"bare\"\ntitle = \"x\"\n\n[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n";
+    for (key, start, column) in [("bare_new", false, "goal"), ("bare_on", true, "make")] {
+        let id = w.open(key, "沒標進度的", bare, start);
+        let card = job(&home(&w), id)["card"].clone();
+        assert_eq!(
+            (&card["column"], &card["guessed"]),
+            (&json!(column), &json!(true)),
+            "{key}"
+        );
+    }
 
     let table = "format = 16\nname = \"card\"\ntitle = \"x\"\nwork_type = \"feature\"\n\n\
         [[step]]\nid = \"say\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ncolumn = \"goal\"\ncard = \"ask\"\n\n\
         [[step]]\nid = \"ok\"\nkind = \"gate\"\ntitle = \"方向\"\ncolumn = \"goal\"\nreject_to = \"say\"\n\n\
-        [[step]]\nid = \"code\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ncolumn = \"make\"\ncard = \"progress\"\n\n\
+        [[step]]\nid = \"code\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ncolumn = \"make\"\ncard = \"ask\"\n\n\
         [[step]]\nid = \"again\"\nkind = \"gate\"\ntitle = \"合併\"\ncolumn = \"result\"\nreject_to = \"say\"\n";
     let id = w.open("card", "搜尋加庫存", table, true);
     let card = |w: &World| job(&home(w), id)["card"].clone();
@@ -1685,10 +1696,9 @@ fn the_board_card_follows_the_step_and_drops_old_words() {
     // 核准之後才開始的那次寫的是現在的事：同一刻的核准比它早一筆，不算過期。
     w.pass(id, Report::default(), written("code"));
     assert_eq!(at(&w), (json!("result"), true, [true; 4]));
-    // 人在同一關、寫卡之後又有關卡核准過（合併沒過退回來就是這樣）：收回。
-    let run = w.run(id);
-    w.exec("DELETE FROM lines WHERE job_id = ?1", [id]);
-    w.say(id, run, written("say"));
+    // 停在同一關、寫卡之後又有關卡核准過（合併沒過退回來就是這樣）：收回。
+    let approved = json!({"kind": "approved", "step": 3}).to_string();
+    w.put("history", json!({"job_id": id, "seq": 90, "at": ago(1), "version": 1, "actor": "web", "note": approved}));
     assert_eq!(at(&w), (json!("result"), true, [false; 4]));
 
     w.exec(
