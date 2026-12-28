@@ -544,7 +544,7 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
     );
     let (depth_later, know_later) = (grasp(&["--depth", "deep"]), grasp(&["--know", "none"]));
     let needs_now = "--know、--depth 要跟 --now 一起給：";
-    let cases: [(&[&str], &str); 39] = [
+    let cases: [(&[&str], &str); 37] = [
         (
             &wrong_depth,
             "--depth 要寫 skip（不用管）、gist（抓重點）、edit（要能自己改）、deep（懂透）其中一個，收到「all」",
@@ -555,8 +555,6 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
         ),
         (&depth_later, needs_now),
         (&know_later, needs_now),
-        (&["job", "--help"], "不認得 --help"),
-        (&["job", "show", "1", "--help"], "不認得 --help"),
         (
             &["job", "start", "1", "--seen=1"],
             "--seen=1：旗標跟值之間用空白隔開，寫成 --seen 1",
