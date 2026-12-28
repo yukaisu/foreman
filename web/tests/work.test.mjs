@@ -135,10 +135,11 @@ test('統籌工作停著沒在走時也出卡，不然沒地方按〔不再等�
   for (const [what, o] of Object.entries({
     等待: { place: 'paused', state: 'waiting', card: { wait } }, 等使用者答題時設的等待: { state: 'waiting', card: { wait } }, 暫停: { place: 'paused', state: 'not_started' },
     晚點提醒: { state: 'snoozed', snooze: { until: now + 24 * HOUR } }, 沒在跑: { state: 'ai_gone' }, 還沒開始: { state: 'not_started' }, 還沒決定: { place: 'undecided', state: 'not_started' }, 以後: { place: 'later', state: 'not_started' },
+    開始前要等另一件: { state: 'waiting', waits_for: { jobs: [{ id: 14, title: '甲' }], until: null, leftovers: null } }, 剩下的事沒談完: { state: 'waiting', waits_for: { jobs: [], until: null, leftovers: 2 } },
     要人修才走得動: { state: 'working', ai: ai({ blocked: { why: 'bad_guard' } }) },
   })) assert.ok(lead(o), what);
   for (const [what, o] of Object.entries({
-    執行中: { state: 'working', ai: ai({ running: true }) }, 等底下做完: { state: 'waiting', waits_for: { jobs: [{ id: 10, title: '甲' }], until: null, leftovers: null } },
+    執行中: { state: 'working', ai: ai({ running: true }) }, 等底下做完: { state: 'working', waits_for: null, ai: ai() },
     排隊: { state: 'working', ai: ai({ blocked: { why: 'queued' } }) }, 做完: { state: 'finished' },
   })) assert.ok(!lead(o), what);
 });

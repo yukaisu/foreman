@@ -1579,8 +1579,8 @@ function revCard(it, ctx, rs, key, refetch) {
   if (it.settled) acts = h('span', { class: 'n' }, '已在舊版走完，不用換');
   else if (it.kept_old) acts = h('b', { class: 'ok-y' }, '已退回：留在舊版走完');
   else if (it.verdict === 'unsure') {
-    acts = objects(it.choices).map((c) => button(ctx, rs, null, 'B67', c.text, { cls: it.picked === c.key ? 'rec' : 'line', list, scope: key, key: `${it.job}:${c.key}`, input: { job: it.job, choice: c.key }, onOk: refetch }));
-  } else acts = button(ctx, rs, null, 'B61', '判錯了，退回', { list, scope: key, key: String(it.job), input: { job: it.job }, onOk: refetch });
+    acts = objects(it.choices).map((c) => button(ctx, rs, null, 'B67', c.text, { cls: it.picked === c.key ? 'rec' : 'line', list, scope: key, attrs: { 'data-item': `${it.job}-${c.key}` }, key: `${it.job}:${c.key}`, input: { job: it.job, choice: c.key }, onOk: refetch }));
+  } else acts = button(ctx, rs, null, 'B61', '判錯了，退回', { list, scope: key, attrs: { 'data-item': String(it.job) }, key: String(it.job), input: { job: it.job }, onOk: refetch });
   return h('div', { class: 'card rev', 'data-rev-job': it.job },
     stateIcon(fake, slotOf(fake)),
     h('div', {},

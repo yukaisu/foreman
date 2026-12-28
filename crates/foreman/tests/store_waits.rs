@@ -847,3 +847,32 @@ fn an_earlier_choice_that_cannot_be_done_never_blocks_the_last_one() {
     assert!(matches!(t.status(job), Status::Running { run, .. } if Some(run) != was));
     assert!(!t.waiting(job));
 }
+
+/// 在網頁答題都先等 10 秒才送：一次問兩題、兩題都選了等待，照樣一題一題送得出去，照先問的那題等。
+/// 正在送的那筆還沒標成結束，把它當成「另一個還沒送的答案」就會擋到自己。
+#[test]
+fn chosen_waits_on_two_questions_are_both_sent_from_the_web() {
+    let t = T::new("waits_goes_two_web");
+    let what = "設備".to_string();
+    let second = ask_to("用哪一種？", Goes::Outside { what });
+    let job = t.asking(vec![ask_to("先做嗎？", notice()), second]);
+    for id in [1, 2] {
+        let got = t.fire(job, id);
+        assert!(matches!(got, HeldDone::Sent(_)), "第 {id} 題：{got:?}");
+    }
+    assert!(t.open_questions(job).is_empty());
+    let kept = Reader::open(&t.db).unwrap().wait_of(job).unwrap().unwrap();
+    assert_eq!(kept.on, WaitOn::Notice("驗收過了".into()));
+}
+
+/// 答題前先設了等待：答第一題、選了等待的選項，照樣收下。
+#[test]
+fn a_wait_set_before_answering_does_not_block_the_first_of_two() {
+    let t = T::new("waits_goes_two_set");
+    let job = t.asking(vec![ask_to("先做嗎？", notice()), ask("用哪一種？")]);
+    t.set(job, WaitOn::Outside("設備".into())).unwrap();
+    t.choose(job, "a").unwrap();
+    assert_eq!(t.open_questions(job).len(), 1);
+    t.choose(job, "a").unwrap();
+    assert!(t.open_questions(job).is_empty());
+}

@@ -97,11 +97,9 @@ function ageOf(since, now) {
 
 const order = (a, b) => (a.kind === 'need' ? 0 : 1) - (b.kind === 'need' ? 0 : 1) || (a.kind === 'need' ? (a.since ?? Infinity) - (b.since ?? Infinity) || a.id - b.id : a.id - b.id);
 
-// 統籌工作現在不用出卡：AI 照常在走，或在等底下的工作。要使用者處理、設了等待、暫停、晚點提醒、還沒開始、AI 沒在跑的都要出卡，不然沒地方按。
+// 統籌工作現在不用出卡：AI 照常在走，或在等底下的工作（後端都給 `working`）。其他都要出卡，不然沒地方按。
 function quietLead(job, st) {
-  if (job.kind !== 'umbrella') return false;
-  if (st.kind === 'run') return st.todo === NONE;
-  return job.state === 'waiting' && !job.card?.wait && !['paused', 'undecided', 'later'].includes(job.place);
+  return job.kind === 'umbrella' && st.kind === 'run' && st.todo === NONE;
 }
 
 // 整包 → {cards, lanes, projects, need, open, ended}。

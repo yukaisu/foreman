@@ -136,7 +136,9 @@ pub(super) fn set(
     Ok(applied)
 }
 
-/// 這件等不等得了 `on`；等不了回原因。條件已經到了的算可以（到時交回 AI）。
+/// 還有題沒答完時先看：答完之後，這件等不等得了 `on`；等不了回原因。條件已經到了的算可以（到時交回 AI）。
+/// 只看要等的東西本身。不看現在是不是設著等待（答完那一筆會刪掉），也不看有沒有答案在等 10 秒：
+/// 正在送的就是那一筆，看了會擋到自己，這題永遠送不出去。
 pub(super) fn possible(tx: &Transaction, job: JobId, on: &WaitOn) -> Result<(), StoreError> {
     let row = load(tx, job)?;
     if let WaitOn::Date(_) = on {
@@ -147,7 +149,39 @@ pub(super) fn possible(tx: &Transaction, job: JobId, on: &WaitOn) -> Result<(), 
     {
         return Ok(());
     }
-    plan_set(tx, 0, &row, on, Some("")).map(|_| ())
+    can_wait(tx, 0, &row, &parse_state(&row)?.status, on).map(|_| ())
+}
+
+/// 要等的東西寫得對、等得了：回整理過的 `on`。
+fn can_wait(
+    tx: &Transaction,
+    now: Millis,
+    row: &Loaded,
+    status: &Status,
+    on: &WaitOn,
+) -> Result<WaitOn, StoreError> {
+    let refuse = |why: String| Err(StoreError::WaitRefused { job: row.id, why });
+    if is_upgrade(tx, row.id)? {
+        return refuse("它是步驟表改版的工作，先後由程式排".to_string());
+    }
+    Ok(match on {
+        WaitOn::Outside(w) => WaitOn::Outside(match words(w) {
+            Ok(w) => w,
+            Err(why) => return refuse(why),
+        }),
+        WaitOn::Notice(w) => WaitOn::Notice(match words(w) {
+            Ok(w) => w,
+            Err(why) => return refuse(why),
+        }),
+        WaitOn::Date(at) if *at <= now => return refuse("那一天已經到了，不用等".to_string()),
+        WaitOn::Date(at) => WaitOn::Date(*at),
+        WaitOn::Job(id) => {
+            if let Some(why) = bad_target(tx, row, status, *id)? {
+                return refuse(why);
+            }
+            WaitOn::Job(*id)
+        }
+    })
 }
 
 fn plan_set(
@@ -165,27 +199,7 @@ fn plan_set(
     if wait_of(tx, row.id)?.is_some() {
         return refuse("它已經在等了，要改等別的，先按〔不再等待〕".to_string());
     }
-    if is_upgrade(tx, row.id)? {
-        return refuse("它是步驟表改版的工作，先後由程式排".to_string());
-    }
-    let on = match on {
-        WaitOn::Outside(w) => WaitOn::Outside(match words(w) {
-            Ok(w) => w,
-            Err(why) => return refuse(why),
-        }),
-        WaitOn::Notice(w) => WaitOn::Notice(match words(w) {
-            Ok(w) => w,
-            Err(why) => return refuse(why),
-        }),
-        WaitOn::Date(at) if *at <= now => return refuse("那一天已經到了，不用等".to_string()),
-        WaitOn::Date(at) => WaitOn::Date(*at),
-        WaitOn::Job(id) => {
-            if let Some(why) = bad_target(tx, row, &job.status, *id)? {
-                return refuse(why);
-            }
-            WaitOn::Job(*id)
-        }
-    };
+    let on = can_wait(tx, now, row, &job.status, on)?;
     let (what, until, on_job) = on.parts();
     let note = Note::WaitSet {
         on: on.code().to_string(),

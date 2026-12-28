@@ -110,11 +110,12 @@ export function buttonsOf({ item, job, same }) {
   return [['B10', '看摘要', 'ghost'], ['B24', '合併', '']];
 }
 
+// 按鈕上的 data-item：清單裡好幾件都有同一顆，重畫後焦點才找得回同一件的，不會跳到第一件。
 function itemRow(x, cx) {
   const { item, job, same } = x;
   const mine = job && !same && job.place !== 'dropped' ? job.id : null;
   const rs = rowState(mine);
-  const acts = buttonsOf(x).map(([code, label, cls]) => button(cx, rs, job, code, label, code === 'B10' ? { cls, onClick: () => cx.openJob(job) } : { cls })).filter(Boolean);
+  const acts = buttonsOf(x).map(([code, label, cls]) => button(cx, rs, job, code, label, { cls, attrs: { 'data-item': String(item.id) }, ...(code === 'B10' ? { onClick: () => cx.openJob(job) } : {}) })).filter(Boolean);
   return h('li', { class: mine !== null && cx.sel === `job:${mine}` ? 'on' : null, 'data-item': item.id, 'data-job': mine },
     h('div', { class: 'wt' }, h('b', {}, str(item.what)), h('span', {}, youLine(x))),
     acts.length ? h('div', { class: 'acts' }, whyLine(rs), rs.res, acts) : null);
@@ -139,7 +140,7 @@ export function backText(from, job) {
 function goneRow(x, cx) {
   const rs = rowState(`back:${x.id}`);
   const back = button(cx, rs, null, 'B81', '拿回來', {
-    list: x.buttons ?? {}, scope: `back:${x.id}`, okText: (reply) => backText(x.from, reply.job), onOk: () => { tookBack = x.id; },
+    list: x.buttons ?? {}, scope: `back:${x.id}`, attrs: { 'data-item': String(x.id) }, okText: (reply) => backText(x.from, reply.job), onOk: () => { tookBack = x.id; },
   });
   return h('li', { 'data-item': x.id }, h('div', { class: 'gl' },
     h('span', { class: 'tx' }, `${str(x.what)} —— ${str(x.how) || '沒寫原因'}`),
@@ -219,7 +220,7 @@ function talk(cx, code, label, what, cls) {
     showCopied(document);
   };
   return {
-    acts: h('div', { class: 'talk' }, h('span', { 'aria-live': 'polite', 'data-copied': key }), button(cx, null, null, code, label, { cls, always: true, onClick })),
+    acts: h('div', { class: 'talk' }, h('span', { 'aria-live': 'polite', 'data-copied': key }), button(cx, null, null, code, label, { cls, always: true, attrs: { 'data-item': key }, onClick })),
     raw: h('code', { class: 'raw', 'data-copied': key }),
   };
 }
