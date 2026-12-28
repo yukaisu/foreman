@@ -222,6 +222,10 @@ pub struct Order {
     /// 這一格的時限到幾點（從 1970 起算的毫秒）：工人靠它決定還來不來得及請 AI 改說明卡，逾時照舊由控制程式判。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<Millis>,
+    /// 這一格最多做幾分鐘，跟巡查判「做太久」同一個數（`engine/mod.rs`）：題目寫明這個數字（`parts.rs`）。
+    /// 沒寫（舊版控制程式寫的）題目不提。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_min: Option<u32>,
     /// 請 AI 改說明卡，一次最多等多久（毫秒）；沒寫用工人的預設（`polish.rs` 的 `WAIT`）。只有測試會寫。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_wait_ms: Option<u64>,
