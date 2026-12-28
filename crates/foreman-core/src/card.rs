@@ -243,6 +243,8 @@ fn guess(table: &Table, job: &Job, not_begun: bool) -> &'static str {
             Some("implement") => MAKE,
             _ => RESULT,
         },
+        // 統籌的卡要使用者處理時才出現，多半是問要不要結束。
+        None if table.leads() => RESULT,
         None if not_begun => GOAL,
         None => MAKE,
     }

@@ -20,7 +20,9 @@ use crate::engine::program::github::{
 use crate::store::chat::ChatLine;
 use crate::store::risk;
 use crate::store::snap::{GrantRow, HeldRow, QuestionRow, Side};
-use crate::store::{GrantWhat, Millis, Read, Readable, Shelf, StoreError, You, page_may_mark};
+use crate::store::{
+    GrantWhat, Millis, Read, Readable, Shelf, StoreError, UPGRADE_TABLE, You, page_may_mark,
+};
 use crate::web::press::held;
 use foreman_core::decide::{Status, can_skip, locks_criteria, retry_to, shown_criteria};
 use foreman_core::needs_you::{
@@ -446,6 +448,8 @@ pub enum Go {
     Reply {
         run: u64,
     },
+    /// 升級成子專案（`input.title` 是子專案的名字）。
+    Wrap,
     /// 這個選擇還沒接上：回做不了，`raw` 是這句。
     NotWired(&'static str),
 }
@@ -780,6 +784,13 @@ fn undo_held(s: &Seen) -> Result<Go, Why> {
 fn managing(s: &Seen) -> bool {
     let open = |st: &Status| matches!(st, Status::WaitingChildren { open: true, .. });
     !kind_is(s, YouKind::AllDone) && s.ok().is_some_and(|r| open(&r.row.job.status))
+}
+
+/// 〔升級成子專案〕：沒結束、自己不是子專案、不在別件底下。收不收以 `store/attach.rs` 的 `plan_attach` 為準。
+fn wrap_shows(s: &Seen) -> bool {
+    let may = |t: &Table| !t.leads() && t.name != UPGRADE_TABLE;
+    !s.finished()
+        && (s.ok()).is_some_and(|r| r.row.parent.is_none() && r.table.as_ref().is_some_and(may))
 }
 
 fn not_started(s: &Seen) -> bool {
@@ -1357,6 +1368,17 @@ pub static ROWS: &[Row] = &[
         only_if_can: false,
         shows: |s| kind_is(s, YouKind::AllDone),
         judge: approve,
+    },
+    Row {
+        button: "B91",
+        action: "lane_wrap",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["title"],
+        bumps: true,
+        only_if_can: false,
+        shows: wrap_shows,
+        judge: |_| Ok(Go::Wrap),
     },
 ];
 

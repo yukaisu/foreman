@@ -481,6 +481,11 @@ impl<'a> Snap<'a> {
         super::apply::digest::taken(&self.reader.conn, date, key, url)
     }
 
+    /// 〔新增工作〕能選什麼（規則在 `store/lane.rs`）。
+    pub fn new_job(&self) -> Result<Option<super::LaneChoices>, StoreError> {
+        super::apply::lane::choices(&self.reader.conn)
+    }
+
     /// 放棄後的收尾連不上、正在每隔一段時間重試的那幾件（`retry` 或重派途中的 `running`，次數大於 0），照工作編號排。
     pub fn tidies_failing(&self) -> Result<Vec<TidyFailing>, StoreError> {
         let mut stmt = self.reader.conn.prepare(

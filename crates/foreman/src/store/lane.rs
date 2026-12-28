@@ -1,0 +1,313 @@
+//! 新面板的〔新增工作〕與〔升級成子專案〕，各自整件同一筆寫入。是 `apply.rs` 的子模組，自己不下寫入的 SQL。
+//! 「子專案」在資料上就是一件統籌工作（`tables/lead.toml`），底下的掛在它的那一格。
+//!
+//! 刻意這樣，改之前先讀：
+//! - 不收的一律回 `StoreError::LaneRefused`，句子直接給使用者看，所以不帶指令、不用內部的講法。
+//!   規則本身還是別處那一份（`insert_job_under`、`attach.rs` 的 `plan_attach`），這裡只換句子。
+//! - 從這裡開的「功能開發」一律當成風險高（`risk::cautious`），所以一定停下給使用者看計畫。
+//! - 同樣的內容 10 分鐘內再送一次，回原本那件（`same_as_before`）：斷線後重按不會多開。防連按（`web/press/dedupe.rs`）只記 5 秒。
+//!   只比標題、為什麼、類型、專案。按的是另一顆（開始、先放著）也回原本那件，不替使用者改它。
+//! - 升級是另開一件統籌、把原本那件收進去，不改原本那件的步驟表：改了會打斷正在跑的 AI。
+//!
+//! 每道檢查拿掉，`tests/store_lane.rs` 都有一支會紅。
+
+use super::*;
+use crate::engine::program::github::issue;
+use crate::store::read::{project_in, projects_in};
+use crate::store::writer::insert_job_under;
+use crate::store::{
+    LaneNew, LaneOpened, LaneWrap, LaneWrapped, Project, Rearrange, RearrangeAct, probe, risk,
+};
+use foreman_core::card::WORK_TYPES;
+use serde::Serialize;
+
+/// 標題、子專案名字與「為什麼要做」最多幾個字。畫面抄一份（`web/js/work-new.js`），由前端測試對回這裡。
+pub const TITLE_MAX: usize = 100;
+pub const PURPOSE_MAX: usize = 2_000;
+/// 同樣的內容多久內算重送。沒有量過：夠使用者看到「沒成功」再按一次；有人抱怨故意開兩件開不成就調短。
+pub const SAME_MS: Millis = 10 * 60 * 1_000;
+
+/// 統籌的步驟表。
+const LEAD: &str = "lead";
+/// 哪一種工作用哪張步驟表；測試對回 `card::WORK_TYPES`，多一種類型會紅。
+pub const TABLES: &[(&str, &str)] = &[
+    ("feature", "code-change"),
+    ("fix", "small-fix"),
+    ("topic", "topic"),
+    ("measure", "report"),
+    ("document", "report"),
+];
+
+/// 〔新增工作〕那張表的選項（整包的 `new_job`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LaneChoices {
+    pub projects: Vec<LaneProject>,
+    /// 步驟表發布了、開得了的類型。
+    pub types: Vec<&'static str>,
+}
+
+/// 登記過的專案；`why` 是現在不能開改程式的工作的原因，能開是空的。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LaneProject {
+    pub name: String,
+    pub why: Option<String>,
+}
+
+fn no<T>(why: impl Into<String>) -> Result<T, StoreError> {
+    Err(StoreError::LaneRefused(why.into()))
+}
+
+/// 必填、不超過 `max` 個字的一段。
+fn short(what: &str, raw: &str, max: usize) -> Result<Words, StoreError> {
+    let Some(words) = Words::new(raw) else {
+        return no(format!("{what}還沒寫"));
+    };
+    let n = words.as_str().chars().count();
+    if n > max {
+        return no(format!("{what}最多 {max} 個字，現在 {n} 個"));
+    }
+    Ok(words)
+}
+
+/// 這種工作用的那張步驟表；還沒發布不收。
+fn table_for(tx: &Connection, work_type: &str) -> Result<(Snapshot, Frozen), StoreError> {
+    let (Some((_, table)), Some((_, name))) = (
+        TABLES.iter().find(|(code, _)| *code == work_type),
+        WORK_TYPES.iter().find(|(code, _)| *code == work_type),
+    ) else {
+        return no("沒選是哪一種工作");
+    };
+    match current(tx, table)? {
+        Some(found) => Ok(found),
+        None => no(format!("「{name}」的步驟表還沒發布，現在開不了")),
+    }
+}
+
+fn current(tx: &Connection, table: &str) -> Result<Option<(Snapshot, Frozen)>, StoreError> {
+    let Some(snapshot) = current_table(tx, table)? else {
+        return Ok(None);
+    };
+    let frozen = snapshot::thaw(&snapshot.fingerprint, snapshot.body.as_bytes())
+        .map_err(StoreError::BadSnapshot)?;
+    Ok(Some((snapshot, frozen)))
+}
+
+/// 從網頁開一件。檢查與寫入同一筆交易，任何一項不過什麼都沒寫。
+pub(in crate::store) fn open_new(
+    conn: &mut Connection,
+    now: Millis,
+    act: &LaneNew,
+) -> Result<LaneOpened, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let title = short("要做什麼", &act.title, TITLE_MAX)?;
+    let purpose = short("為什麼要做", &act.purpose, PURPOSE_MAX)?;
+    let (snapshot, frozen) = table_for(&tx, &act.work_type)?;
+    if act.project.trim().is_empty() {
+        return no("沒選專案");
+    }
+    let project = project_in(&tx, &act.project)?;
+    if project.is_none() && probe::opens_workspace(&frozen.table) {
+        return no(format!(
+            "專案「{}」沒有登記，不能開改程式的工作",
+            act.project
+        ));
+    }
+    title_is_safe(&title, &frozen.table, project.as_ref())?;
+    if let Some(job) = same_as_before(&tx, now, act, &title, &purpose)? {
+        let version = load(&tx, job)?.version;
+        return Ok(LaneOpened {
+            job,
+            version,
+            new: false,
+            lead: None,
+        });
+    }
+    let new = NewJob {
+        project: act.project.clone(),
+        title: title.as_str().to_string(),
+        given: risk::cautious(&frozen.table, project.as_ref()),
+        snapshot,
+        after: Vec::new(),
+        not_before: None,
+        moved_from: None,
+        opening: if act.start {
+            Opening::StartNow
+        } else {
+            Opening::Undecided
+        },
+        stream: None,
+        by: By::Web,
+        brief: Brief {
+            purpose: Some(purpose),
+            work_type: Some(act.work_type.clone()),
+            ..Brief::default()
+        },
+    };
+    let (job, lead) = match insert_job_under(&tx, now, &new, act.parent, None) {
+        Err(StoreError::BadUnder { under, .. }) => return no(closed_lane(&tx, under)?),
+        Err(StoreError::ProjectNotReady { why, .. }) => return no(why),
+        other => other?,
+    };
+    tx.commit()?;
+    Ok(LaneOpened {
+        job,
+        version: 1,
+        new: true,
+        lead: act.parent.zip(lead),
+    })
+}
+
+/// 標題會進主分支的提交訊息，GitHub 照著關單。提到單號、不會關的照收。
+fn title_is_safe(
+    title: &Words,
+    table: &Table,
+    project: Option<&Project>,
+) -> Result<(), StoreError> {
+    if !issue::opens_pr(table, project) {
+        return Ok(());
+    }
+    let repo = issue::repo_on_github(project);
+    match issue::title_closes(title.as_str(), None, repo.as_deref()) {
+        Some((said, _)) => no(format!(
+            "標題寫了「{said}」，合併時 GitHub 會關掉那張單，換個寫法"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// 剛開過一樣的、沒放棄的那件。
+fn same_as_before(
+    tx: &Transaction,
+    now: Millis,
+    act: &LaneNew,
+    title: &Words,
+    purpose: &Words,
+) -> Result<Option<JobId>, StoreError> {
+    let sql = "SELECT id FROM jobs WHERE created_at > ?1 AND title = ?2 AND purpose = ?3 \
+         AND work_type = ?4 AND project = ?5 AND place <> 'dropped' ORDER BY id DESC LIMIT 1";
+    let key = params![
+        now - SAME_MS,
+        title.as_str(),
+        purpose.as_str(),
+        act.work_type,
+        act.project
+    ];
+    Ok(tx.query_row(sql, key, |r| r.get(0)).optional()?)
+}
+
+/// 為什麼加不進這個子專案。
+fn closed_lane(tx: &Transaction, lane: JobId) -> Result<String, StoreError> {
+    let row = match load(tx, lane) {
+        Err(StoreError::NoSuchJob(_)) => return Ok("選的子專案不在了，換一個".to_string()),
+        other => other?,
+    };
+    let title = &row.title;
+    Ok(match parse_state(&row)?.status {
+        Status::Done | Status::Cancelled => {
+            format!("子專案「{title}」已經結束了，加不進去，換一個或不選")
+        }
+        _ => format!("「{title}」現在還不能加工作：它還沒開始，或不是子專案"),
+    })
+}
+
+/// 另開一件子專案，把這件收進去。哪一步不過兩件都不留下改動。
+pub(in crate::store) fn wrap(
+    conn: &mut Connection,
+    now: Millis,
+    act: &LaneWrap,
+) -> Result<LaneWrapped, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let title = short("子專案的名字", &act.title, TITLE_MAX)?;
+    let Some((snapshot, _)) = current(&tx, LEAD)? else {
+        return no("子專案的步驟表還沒發布，現在升級不了");
+    };
+    let row = load(&tx, act.job)?;
+    let (project, purpose): (String, Option<String>) = tx.query_row(
+        "SELECT project, purpose FROM jobs WHERE id = ?1",
+        [act.job],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let new = NewJob {
+        project,
+        title: title.as_str().to_string(),
+        snapshot,
+        given: BTreeMap::new(),
+        after: Vec::new(),
+        not_before: None,
+        moved_from: None,
+        // 開始之後才停在收得了工作的那一格；沒有勾任何授權，所以不會替使用者核准計畫。
+        opening: Opening::StartNow,
+        stream: row.stream.as_deref().and_then(Words::new),
+        by: By::Web,
+        brief: Brief {
+            purpose: purpose.as_deref().and_then(Words::new),
+            ..Brief::default()
+        },
+    };
+    let lane = super::super::writer::insert_job_in(&tx, now, &new)?;
+    let Some(why) = Words::new("升級成子專案") else {
+        return no("原因是空的");
+    };
+    let attach = RearrangeAct {
+        job: act.job,
+        how: Rearrange::Attach { under: lane },
+        why,
+        seen: act.seen,
+        by: By::Web,
+        editor: false,
+    };
+    // 版本號在這裡比（`checked`）：對不上回 `Stale`，上面開的那件跟著整筆丟掉。
+    let (applied, lead) = match rearrange::rearrange_in(&tx, now, &attach) {
+        Err(StoreError::RearrangeRefused { why, .. }) => return no(cannot_wrap(&tx, &row, why)?),
+        other => other?,
+    };
+    tx.commit()?;
+    Ok(LaneWrapped {
+        version: applied.version,
+        lane,
+        lane_version: lead.map_or(1, |(_, version)| version),
+    })
+}
+
+/// 收不進去的原因換成畫面上的講法；不在這幾種裡的照原文。
+fn cannot_wrap(tx: &Transaction, row: &Loaded, why: String) -> Result<String, StoreError> {
+    if matches!(parse_state(row)?.status, Status::Done | Status::Cancelled) {
+        return Ok("這件已經結束了，不能升級".to_string());
+    }
+    if let (Some(above), _) = rearrange::parent_of(tx, row.id)? {
+        let title = load(tx, above)?.title;
+        return Ok(format!("這件已經在「{title}」底下，不能再升級"));
+    }
+    if thaw(tx, row)?.0.leads() {
+        return Ok("這件自己就是子專案".to_string());
+    }
+    Ok(format!("這件不能升級：{why}"))
+}
+
+/// 〔新增工作〕的表能選什麼；一種都開不了回 `None`，畫面不放入口。
+pub(in crate::store) fn choices(conn: &Connection) -> Result<Option<LaneChoices>, StoreError> {
+    let mut types = Vec::new();
+    // 會改程式的那幾張都一樣擋，拿到一張就夠問。
+    let mut coding = None;
+    for (code, name) in TABLES {
+        // 讀不回來的當沒發布：一張表壞了不該讓整頁打不開，真的去開時會說原因。
+        let Ok(Some((_, frozen))) = current(conn, name) else {
+            continue;
+        };
+        types.push(*code);
+        if coding.is_none() && probe::opens_workspace(&frozen.table) {
+            coding = Some(frozen.table);
+        }
+    }
+    if types.is_empty() {
+        return Ok(None);
+    }
+    let mut projects = Vec::new();
+    for p in projects_in(conn)? {
+        let check = probe::read(conn, &p.name)?;
+        let why = (check.zip(coding.as_ref()))
+            .and_then(|(check, table)| probe::not_ready(&p.name, &check, table));
+        projects.push(LaneProject { name: p.name, why });
+    }
+    Ok(Some(LaneChoices { projects, types }))
+}

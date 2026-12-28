@@ -25,8 +25,9 @@ use crate::cmd_table::say;
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, By, Check, GrantAct, Grasp, HeldDone, HeldWrite, JobId, LookAct, MarkAct, Millis,
-    Move, MoveAct, QuestionDone, QuestionWrite, Read, SettleAct, SettleHow, StoreError, Words,
+    Act, Actor, By, Check, GrantAct, Grasp, HeldDone, HeldWrite, JobId, LaneWrap, LookAct, MarkAct,
+    Millis, Move, MoveAct, QuestionDone, QuestionWrite, Read, SettleAct, SettleHow, StoreError,
+    Words,
 };
 use crate::web::data;
 use crate::worker::gate::Gate;
@@ -109,7 +110,8 @@ pub fn count(h: &Handle, all: &Value, reply: &Value, now: Millis) {
 }
 
 /// 摘要行開頭：「B14 plan_approve 工作 12 第 7 版」；改版報告「B62 upgrade_apply 改版報告 41 第 7 版」、
-/// 系統通知「B27 notice_seen 回報 5」、拿回剩事「B81 leftover_take_back 剩事 7」。
+/// 系統通知「B27 notice_seen 回報 5」、拿回剩事「B81 leftover_take_back 剩事 7」、
+/// 新增工作「B92 job_new「標題」」。
 fn label(all: &Value) -> String {
     let s = |k: &str| all[k].as_str().unwrap_or("?").to_string();
     let n = |v: &Value| v.as_i64().map_or("?".to_string(), |v| v.to_string());
@@ -131,6 +133,13 @@ fn label(all: &Value) -> String {
                 .as_str()
                 .map_or(n(&which["item"]), str::to_string);
             format!("{} {} 每日整理 {on}", o.button, o.action)
+        } else if o.action == "job_new" {
+            format!(
+                "{} {}「{}」",
+                o.button,
+                o.action,
+                all["input"]["title"].as_str().unwrap_or("?")
+            )
         } else {
             format!("{} {} 回報 {}", o.button, o.action, n(&check["report"]))
         };
@@ -469,6 +478,12 @@ fn press(
                 ..act(job, event, actor, check)
             })
             .map(ver)
+        }
+        Go::Wrap => {
+            let title = input["title"].as_str().unwrap_or_default().to_string();
+            let seen = version;
+            h.wrap_lane(LaneWrap { job, title, seen })
+                .map(|l| l.version)
         }
         Go::Restart => return back(&reader, job, current, now, gate),
         Go::NotWired(raw) => return Err(reply::refused("failed", raw)),

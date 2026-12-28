@@ -59,6 +59,8 @@ mod attach;
 pub(super) mod digest;
 #[path = "grant.rs"]
 pub(super) mod grant;
+#[path = "lane.rs"]
+pub(super) mod lane;
 #[path = "lead_add.rs"]
 pub(super) mod lead_add;
 #[path = "lead_waits.rs"]

@@ -26,6 +26,10 @@ pub mod writer;
 
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
 pub use apply::grant::{ThroughStop, through_stop};
+pub use apply::lane::{
+    LaneChoices, LaneProject, PURPOSE_MAX as LANE_PURPOSE_MAX, SAME_MS as LANE_SAME_MS,
+    TABLES as LANE_TABLES, TITLE_MAX as LANE_TITLE_MAX,
+};
 pub use apply::lead_add::{
     ABOUT_MAX, ADD_AGAIN_MIN, ADD_EACH, ADD_TOTAL, FIELDS, GOAL_MAX, Kinds, MAY_OPEN, REASON_MAX,
     Room, TITLE_MAX,
@@ -145,6 +149,46 @@ pub struct OpenDigest {
     /// 沒有是空字串。
     pub url: String,
     pub brief: crate::digest::Brief,
+}
+
+/// 從新面板開一件工作（`store/lane.rs`）。字照使用者打的，寫法對不對由那裡判。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneNew {
+    pub title: String,
+    pub purpose: String,
+    pub project: String,
+    /// `foreman_core::card::WORK_TYPES` 的代號。
+    pub work_type: String,
+    /// 放進哪個子專案。
+    pub parent: Option<JobId>,
+    /// 馬上開始；不是的話先放著。
+    pub start: bool,
+}
+
+/// 開好的、或剛才就開過的那件。`lead` 是它上面那件與新的版本號。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneOpened {
+    pub job: JobId,
+    pub version: i64,
+    pub new: bool,
+    pub lead: Option<(JobId, i64)>,
+}
+
+/// 把一件工作升級成子專案：另開一件統籌、把它收進去（`store/lane.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneWrap {
+    pub job: JobId,
+    /// 子專案的名字。
+    pub title: String,
+    pub seen: i64,
+}
+
+/// 升級好了：原本那件的版本號，新開的統籌與它的版本號。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneWrapped {
+    pub version: i64,
+    pub lane: JobId,
+    pub lane_version: i64,
 }
 
 /// 開好的、或本來就開過的那件。
@@ -2063,6 +2107,8 @@ pub enum StoreError {
         job: JobId,
         why: String,
     },
+    /// 新面板的〔新增工作〕〔升級成子專案〕不收；字串是給使用者看的整句原因。這次確定沒寫。
+    LaneRefused(String),
     /// 專案登記過、還沒查過跑不跑得起來（或查過沒過）：不開會碰程式碼的工作。`why` 是現在怎樣，怎麼辦由印的一方接（`probe::next_steps`）。
     ProjectNotReady {
         project: String,
@@ -2247,6 +2293,7 @@ impl fmt::Display for StoreError {
             StoreError::LookRefused { job, why } => {
                 write!(f, "工作 {job} 不能這樣標：{why}；什麼都沒改")
             }
+            StoreError::LaneRefused(why) => write!(f, "{why}"),
             StoreError::MergeOnWeb { job, pr } => write!(
                 f,
                 "合併只在網頁收，請到新首頁打開工作 {job} 按〔合併〕（PR #{pr}）。\

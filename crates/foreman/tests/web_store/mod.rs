@@ -860,7 +860,14 @@ impl World {
         w.through();
         w.look_at_ci();
         w.leads();
+        w.publish_lead();
         w
+    }
+
+    /// 統籌的步驟表：〔升級成子專案〕另開的那件照它走。
+    fn publish_lead(&self) {
+        let table = "format = 12\nname = \"lead\"\ntitle = \"統籌\"\n\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\n";
+        self.publish(snapshot_of(table, "做一件事"));
     }
 
     /// 按過〔做到好〕的一件，停在合併：審的 AI 說要先給你看。跟 `merging` 一樣開在最後面。

@@ -59,37 +59,47 @@ pub(in crate::store) fn rearrange(
     act: &RearrangeAct,
 ) -> Result<(Applied, Option<(JobId, i64)>), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let row = load(&tx, act.job)?;
+    let done = rearrange_in(&tx, now, act)?;
+    tx.commit()?;
+    Ok(done)
+}
+
+/// 同 `rearrange`，不提交：升級成子專案（`lane.rs`）跟「開一件統籌」同一筆。
+pub(super) fn rearrange_in(
+    tx: &Transaction,
+    now: Millis,
+    act: &RearrangeAct,
+) -> Result<(Applied, Option<(JobId, i64)>), StoreError> {
+    let row = load(tx, act.job)?;
     let planned = match &act.how {
-        Rearrange::Detach => plan_detach(&tx, &row, act.why.as_str()),
-        Rearrange::Attach { under } => attach::plan_attach(&tx, &row, *under, act),
+        Rearrange::Detach => plan_detach(tx, &row, act.why.as_str()),
+        Rearrange::Attach { under } => attach::plan_attach(tx, &row, *under, act),
         Rearrange::Wait { after, not_after } => {
             let asker = if act.editor {
                 Asker::Editor
             } else {
                 Asker::You
             };
-            plan_wait(&tx, &row, after, not_after, act.why.as_str(), asker)
+            plan_wait(tx, &row, after, not_after, act.why.as_str(), asker)
         }
     };
     let (change, lead, waits) = match planned {
         Ok(p) => (Ok(p.change), p.lead, p.waits),
         Err(e) => (Err(e), None, Waits::default()),
     };
-    let applied = checked(&tx, now, act.job, actor_of(act.by, act.seen), &row, change)?;
-    write_waits(&tx, act.job, &waits.add, &waits.remove)?;
+    let applied = checked(tx, now, act.job, actor_of(act.by, act.seen), &row, change)?;
+    write_waits(tx, act.job, &waits.add, &waits.remove)?;
     let tell = match act.how {
         Rearrange::Attach { .. } => more_under,
         Rearrange::Detach | Rearrange::Wait { .. } => note_on_lead,
     };
     let lead = lead
-        .map(|(id, note)| tell(&tx, now, id, note, act.by).map(|v| (id, v)))
+        .map(|(id, note)| tell(tx, now, id, note, act.by).map(|v| (id, v)))
         .transpose()?;
     let (applied, lead) = match act.how {
-        Rearrange::Attach { under } => attach::pass_now(&tx, now, act.job, under, applied)?,
+        Rearrange::Attach { under } => attach::pass_now(tx, now, act.job, under, applied)?,
         Rearrange::Detach | Rearrange::Wait { .. } => (applied, lead),
     };
-    tx.commit()?;
     Ok((applied, lead))
 }
 
