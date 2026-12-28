@@ -2030,11 +2030,11 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
     let applied = checked(tx, now, a.job, actor, &row, computed)?;
     if left > 0 {
         // 還有題沒答，去向先不做；做不成的現在就不收。留到最後一題才說，那時這題已經改不了。
-        let goes = (options_of(&q.options)?.into_iter()).find(|o| o.key == a.key);
-        if let Some(on) = goes.and_then(|o| o.goes).map(|g| wait_on(a.job, g)) {
-            if let Some(on) = on? {
-                waits::possible(tx, a.job, &on)?;
-            }
+        let picked = (options_of(&q.options)?.into_iter()).find(|o| o.key == a.key);
+        if let Some(goes) = picked.and_then(|o| o.goes)
+            && let Some(on) = wait_on(a.job, goes)?
+        {
+            waits::possible(tx, a.job, &on)?;
         }
         return Ok(applied);
     }

@@ -23,7 +23,11 @@ use std::collections::BTreeMap;
 use web_common::{blocks_matches, cell_matches, doc, mapping_rows, table};
 
 /// 對照表寫「有」、但不歸這支函式管的列，各附理由。
-const NOT_MINE: [(&str, &str); 8] = [
+const NOT_MINE: [(&str, &str); 9] = [
+    (
+        "放著等（`card.wait` 有值，任何還沒結束的狀態）",
+        "看的是有沒有 `waits` 那一列，函式只看狀態；web_waits.rs 驗",
+    ),
     (
         "讀不回來：`BadSnapshot`、`NoSuchSnapshot`、`BadState`",
         "由讀資料檔那層產生（函式拿不到讀不回來的工作），store_read_each.rs 驗",

@@ -2308,6 +2308,8 @@ fn the_backup_place_is_remembered_and_moved_with_the_list() {
     let setup = script.split("cmd_setup() {").nth(1).unwrap();
     let setup = setup.split("\n}\n").next().unwrap();
     assert!(setup.contains("--backups \"$STAGE_HOME/backups\""));
+    // 少了它，剛裝好的測試環境讀不到用量，條件到了的工作都不會自己開始。
+    assert!(setup.contains("--cswap \"$CSWAP\""));
 }
 
 /// 測試環境練習用的 repo 要在程式的名單上，不在的話 setup 登記不了它。
