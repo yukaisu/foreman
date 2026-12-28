@@ -139,10 +139,10 @@ pub(in crate::store) fn why_not(
         opening_sql("l", "s")
     ))?;
     if let Some(job) = coming {
-        return Ok(Some(format!("等{job}的小事都收進來")));
+        return Ok(Some(format!("等{job} 的小事都收進來")));
     }
     if let Some(job) = handing_over(conn, project)? {
-        return Ok(Some(format!("等{}交接完", named(conn, job)?)));
+        return Ok(Some(format!("等{} 交接完", named(conn, job)?)));
     }
     let running: i64 =
         conn.query_row(&format!("SELECT {}", auto_running_sql()), [], |r| r.get(0))?;
@@ -315,7 +315,7 @@ pub(super) fn account(
         // 好幾件說同一號時，最需要人看的那種算數。
         if about().any(|(x, theirs, doubted)| x.kind == "you" || *theirs || *doubted) {
             mark(tx, job, id, "yours")?;
-            set(tx, now, id, "yours", Some(&format!("{how}交給使用者了")))?;
+            set(tx, now, id, "yours", Some(&format!("{how} 交給使用者了")))?;
         } else if about().any(|(x, ..)| x.kind != "drop") {
             mark(tx, job, id, "failed")?;
             if times(tx, id, "failed")? >= TWICE {
@@ -332,7 +332,7 @@ pub(super) fn account(
             set(tx, now, id, "open", None)?;
         } else if done.contains(&id) {
             mark(tx, job, id, "done")?;
-            set(tx, now, id, "done", Some(&format!("{how}做完了")))?;
+            set(tx, now, id, "done", Some(&format!("{how} 做完了")))?;
         } else {
             set(tx, now, id, "batch", None)?;
         }
@@ -387,7 +387,7 @@ pub(super) fn given_up(
     let how = match into {
         Some(into) => Some(format!("併進{}", named(tx, into)?)),
         None => {
-            (!locked).then(|| format!("{}還沒開始就放棄了", named(tx, job).unwrap_or_default()))
+            (!locked).then(|| format!("{} 還沒開始就放棄了", named(tx, job).unwrap_or_default()))
         }
     };
     for id in all {

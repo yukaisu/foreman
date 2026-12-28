@@ -377,7 +377,8 @@ fn putting_it_off_stays_in_the_block() {
     t.left(vec![
         later,
         SaidLeftover {
-            kind: "ai".to_string(),
+            look_on: Some(date(NOW + DAY)),
+            kind: "later".to_string(),
             ..grouped("改英文店名", "店名", "")
         },
     ]);
@@ -411,8 +412,8 @@ fn putting_it_off_stays_in_the_block() {
 #[test]
 fn the_fix_decides_when_a_block_is_over() {
     let mut t = t("blocks-over");
-    t.left(vec![item("改提示", "ai")]);
-    t.left(vec![item("改顏色", "ai")]);
+    t.soon(&["改提示"]);
+    t.soon(&["改顏色"]);
     let fixes = t.ticks(4);
     assert_eq!(fixes.len(), 2);
     let you = |t: &T, id| (t.one(id).items[0].live, t.one(id).items[0].you);
@@ -446,7 +447,8 @@ fn the_fix_decides_when_a_block_is_over() {
 fn a_fix_already_opened_survives_a_redo() {
     let mut t = t("blocks-moveback");
     t.publish(WRAP);
-    let job = t.left(vec![item("改提示", "ai"), item("定版面", "you")]);
+    let over = t.wrapped(&[]);
+    let job = t.left(vec![due("改提示", over), item("定版面", "you")]);
     assert_eq!(t.ticks(2).len(), 1);
     t.publish(&WRAP.replace("title = \"收尾\"\nask", "title = \"收尾了\"\nask"));
     let to = "handoff".to_string();
@@ -471,7 +473,7 @@ fn a_fix_already_opened_survives_a_redo() {
 #[test]
 fn a_fix_that_asks_needs_you() {
     let mut t = t("blocks-asks");
-    t.left(vec![item("改提示", "ai")]);
+    t.soon(&["改提示"]);
     let job = t.ticks(2)[0];
     let option = |key: &str| SaidOption {
         key: key.to_string(),
@@ -522,7 +524,8 @@ fn a_fix_that_asks_needs_you() {
 fn home_says_which_ones_need_you() {
     let mut t = t("blocks-home");
     let ai = SaidLeftover {
-        kind: "ai".to_string(),
+        look_on: Some(date(NOW - DAY)),
+        kind: "later".to_string(),
         ..grouped("改提示", "配置頁", "同一頁")
     };
     let from = t.left(vec![
