@@ -3322,6 +3322,7 @@ TABLES="$PWD/examples/tables"
 - `--gitleaks <絕對路徑>`：推上 GitHub 前查金鑰用的 gitleaks（〈推上 GitHub 前查什麼〉）。給了 `--github gh` 卻沒給它就不裝。之後換版由 `scripts/stage.sh` 用 `foreman service add-gitleaks` 補進舊的服務檔（只加這一項、其餘原樣，補完照樣認得是這裡寫的）。
 - `--backups <資料夾>`：跟 `run` 一樣，選填。之後要補或要換位置用 `foreman service add-backups`，不必重裝。
 - `--digest <資料夾>`：跟 `run` 一樣，選填。之後要補或要換位置用 `foreman service add-digest`，不必重裝。
+- `--cswap <絕對路徑>`：跟 `run` 一樣，選填：讀 7 天用量用的 cswap。沒給照裝，但等到條件的工作不會自己開始，裝的時候會印一行說。之後換版由 `scripts/stage.sh` 用 `foreman service add-cswap` 補進舊的服務檔。
 - `--outputs <資料夾>`：給你看的產出放哪；不給放 `~/workspace/foreman-outputs/`（裝的當下展開成完整路徑寫進去，在 VSCode 好點開）。
 - `--name <名字>`：換服務名字，預設 `foreman`；只准英數字、`-`、`_`。不准 `foreman-` 開頭：工人的名字都是 `foreman-` 開頭，〈系統裡的工人〉教的收掉所有工人會連它一起收。下面的指令把 `foreman` 換成你給的名字。
 - `--ai claude`、`--ai-path-prepend <資料夾>`：服務叫真的 Claude Code（不給是測試用的假 AI）。兩個要一起給：`--ai-path-prepend` 放你「新版套件上傳滿 7 天才准裝」那道擋的資料夾，沒給的話裝之前就擋下（不然 AI 一格都不會起）。系統起的服務拿不到你終端機的 PATH，所以裝的當下把終端機那串 PATH（只留完整路徑、去掉重複）抄進服務檔；之後新裝的工具放在新的資料夾，要再跑一次 `service install`。這個資料檔還沒有驗過的 Claude Code 時不裝，印 `還沒有驗過的 Claude Code：先跑 <這支 foreman 的完整路徑> claude-check --candidate <claude 的路徑> --db <資料檔> --ai-path-prepend <資料夾>（約 3 分鐘），過了再裝`；PATH 找不到 `claude` 也擋下。裝好時多印一行 `AI：真的 Claude Code，驗過的 <版本>；PATH 照你現在的終端機（N 個資料夾）…`。
@@ -3625,13 +3626,14 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    promote 換到一半被中斷，照原指令再跑一次就接得完。上次已經裝好新程式的話，這次的備份只有資料檔，並印舊程式在哪一份：`正式的程式已經是上次換版裝的那份：…`。
 
-6. 備份好了，先記下要裝的是哪一份，再裝、記下裝的是哪一筆、補上查金鑰與每天備份的啟動參數、停了時送通知的設定（舊版不認得，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`、`的 --backups 已經是 …，不動`、`已經會在停了時送通知，不動`）、重啟：
+6. 備份好了，先記下要裝的是哪一份，再裝、記下裝的是哪一筆、補上查金鑰、讀用量與每天備份的啟動參數、停了時送通知的設定（舊版不認得，所以一定在裝好新版之後；已經有了就印 `已經有 --gitleaks，不動`、`的 --cswap 已經是 …，不動`、`的 --backups 已經是 …，不動`、`已經會在停了時送通知，不動`）、重啟：
 
    ```
    sha256sum target/release/foreman > ~/.local/share/foreman/foreman.db.installed-sha256
    cargo install --locked --path crates/foreman
    git rev-parse HEAD > ~/.local/share/foreman/installed-commit
    ~/.cargo/bin/foreman service add-gitleaks --name foreman --gitleaks "$(command -v gitleaks)"
+   ~/.cargo/bin/foreman service add-cswap --name foreman --cswap "$(command -v cswap)"
    ~/.cargo/bin/foreman service add-backups --name foreman --backups /mnt/omo12t/ivan/foreman-backups
    ~/.cargo/bin/foreman service add-down-notice --name foreman
    systemctl --user restart foreman
@@ -3647,7 +3649,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    應該看到 `… 的啟動參數補上 --digest …，已重新載入；還沒重起，重起後生效`。它只在服務檔的啟動參數加這一項，補一次就一直在。沒跑也不會壞，那一項照舊寫「還沒接上」。要拿掉就照原本的參數重裝服務、不帶 `--digest`（見〈裝成常駐服務〉）。
 
-   `add-gitleaks`、`add-backups`、`add-digest`、`add-down-notice` 真的改到服務檔時（換備份位置、第一次補），當時在跑的工作會停一次，寫 `foreman.service` 變了：確認是這次換版改的，按〔重試〕。
+   `add-gitleaks`、`add-backups`、`add-digest`、`add-cswap`、`add-down-notice` 真的改到服務檔時（換備份位置、第一次補），當時在跑的工作會停一次，寫 `foreman.service` 變了：確認是這次換版改的，按〔重試〕。
 
 7. 看新版有沒有接回還在跑的工人：
 
@@ -3743,7 +3745,7 @@ scripts/stage.sh setup
 scripts/stage.sh deploy
 ```
 
-資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）、找不到 gitleaks（正式服務檔寫的 → `FOREMAN_STAGE_GITLEAKS` → PATH 上的）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、編執行檔並記下要裝哪一份執行檔與步驟表（資料檔旁的 `.installed-sha256`、`.installed-tables-sha256`，沒記成就停、什麼都沒換）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、用新版 `service add-gitleaks` 把 gitleaks 補進 `stage-foreman` 的服務檔（已經有就不動）、同樣用 `service add-backups` 補上每天的備份放測試環境自己的 `backups/`、用 `service add-down-notice` 補上停了時送通知、重起 `stage-foreman`、等這次啟動印出 `巡查開始`、AI 起得來（最後一句不是 `AI 沒在跑：…`），再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。換版當下正在跑的工作不用管：它交件時對得上上面那兩份紀錄就照常往下走。仍會停一次的三種：派它的那一版還不認得步驟表清單（這次換版動到步驟表時）、這次換版改了某個步驟表檔能不能執行、服務檔這次真的被補了東西；看原因列的檔確認是換版改的，按〔重試〕。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
+資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）、找不到 gitleaks（正式服務檔寫的 → `FOREMAN_STAGE_GITLEAKS` → PATH 上的）或 cswap（正式服務檔寫的那支還能執行就用它 → `FOREMAN_STAGE_CSWAP` → PATH 上的）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、編執行檔並記下要裝哪一份執行檔與步驟表（資料檔旁的 `.installed-sha256`、`.installed-tables-sha256`，沒記成就停、什麼都沒換）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、用新版 `service add-gitleaks` 把 gitleaks 補進 `stage-foreman` 的服務檔（已經有就不動）、用 `service add-cswap` 補上讀用量的 cswap、同樣用 `service add-backups` 補上每天的備份放測試環境自己的 `backups/`、用 `service add-down-notice` 補上停了時送通知、重起 `stage-foreman`、等這次啟動印出 `巡查開始`、AI 起得來（最後一句不是 `AI 沒在跑：…`），再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。換版當下正在跑的工作不用管：它交件時對得上上面那兩份紀錄就照常往下走。仍會停一次的三種：派它的那一版還不認得步驟表清單（這次換版動到步驟表時）、這次換版改了某個步驟表檔能不能執行、服務檔這次真的被補了東西；看原因列的檔確認是換版改的，按〔重試〕。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
 
 ```
 ~/.local/share/foreman-stage/bin/foreman table publish --shipped code-change --why "測試環境換新版步驟表" --db ~/.local/share/foreman-stage/foreman.db

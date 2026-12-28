@@ -252,6 +252,20 @@ fn parse_reads_flags_and_reports_every_mistake() {
         })
     );
     assert_eq!(
+        parse(&os(&[
+            "add-cswap",
+            "--name",
+            "stage",
+            "--cswap",
+            "/t/cswap"
+        ])),
+        Ok(Cmd::AddCswap {
+            name: "stage".to_string(),
+            runtime: false,
+            cswap: "/t/cswap".into(),
+        })
+    );
+    assert_eq!(
         parse(&os(&["add-down-notice", "--name", "stage", "--runtime"])),
         Ok(Cmd::AddDownNotice {
             name: "stage".to_string(),
@@ -286,12 +300,13 @@ fn parse_reads_flags_and_reports_every_mistake() {
         (
             vec![],
             vec![
-                "service 後面要接 install、remove、add-gitleaks、add-backups、add-digest 或 add-down-notice",
+                "service 後面要接 install、remove、add-gitleaks、add-backups、add-digest、add-cswap 或 add-down-notice",
             ],
         ),
         (vec!["status"], vec!["給的是 status"]),
         (vec!["add-backups"], vec!["add-backups 要給 --backups"]),
         (vec!["add-digest"], vec!["add-digest 要給 --digest"]),
+        (vec!["add-cswap"], vec!["add-cswap 要給 --cswap"]),
         (
             vec!["remove", "--backups", "/disk/b"],
             vec!["不認得的參數：--backups", "不認得的參數：/disk/b"],
