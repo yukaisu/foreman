@@ -11,7 +11,7 @@ mod store_common;
 mod web_store;
 
 use foreman::store::{AccountWrite, StopAccount, Usage};
-use foreman::store::{Actor, Edit, EditAct, JobId, Millis, Words};
+use foreman::store::{Actor, Edit, EditAct, JobId, Millis, Move, Words};
 use foreman::web::data::{self, mockup_dir};
 use foreman::web::source::{Ask, FileKind, Miss};
 use foreman::worker::gate::{Blocked, Gate, NO_AGE_GATE_HEALTH, Why};
@@ -984,7 +984,17 @@ fn a_lead_counts_what_was_added_under_it() {
     let all = home(&w);
     let want = json!({"done": 0, "cancelled": 1, "total": 2});
     assert_eq!(job(&all, lead)["children"], want);
-    let parent = json!({"id": lead, "title": "統籌"});
+    let parent = json!({"id": lead, "code": null, "title": "統籌"});
+    assert_eq!(job(&all, one)["parent"], parent);
+    // 發過號之後，這件自己與它提到的別件都帶編號。
+    w.h.number_jobs(None).unwrap();
+    let three = w.h.open_job(walk_job("三", false)).unwrap();
+    let into = Move::MergeInto { into: one };
+    store_common::move_to(&w.h, three, into, Actor::Program).unwrap();
+    let all = home(&w);
+    assert_eq!(job(&all, three)["merged_into"]["code"], "C2");
+    assert_eq!(job(&all, one)["code"], "C2");
+    let parent = json!({"id": lead, "code": "C1", "title": "統籌"});
     assert_eq!(job(&all, one)["parent"], parent);
     // 畫面照 `kind` 決定列不列〔子線計畫審過就直接做〕。
     assert_eq!(

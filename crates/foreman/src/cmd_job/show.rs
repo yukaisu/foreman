@@ -8,6 +8,7 @@ use crate::engine::program::github::{merges_next, needs_merge_press};
 use crate::engine::program::workspace::{ci, collect::SCOPE_NOTE};
 use crate::guard::ASKS_FILE;
 use crate::store::RunRow;
+use crate::store::codes::label;
 use crate::store::read::Reader;
 use crate::store::risk::{self, Origin};
 use crate::store::{
@@ -64,7 +65,8 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     let waiting = super::waiting(&ctx.db, &reader, &[&read]);
     let status = text::where_at(&read, waiting.get(&job), &steps);
     say(&format!(
-        "工作 {job}「{}」：{}，{status}（第 {} 版）",
+        "工作 {}「{}」：{}，{status}（第 {} 版）",
+        label(job, row.code.as_deref()),
         row.title,
         text::place_with_reason(row.place, row.dropped_reason.as_deref()),
         row.version
@@ -465,7 +467,9 @@ fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
     let place = text::stored_place(&u.place, u.dropped_reason.as_deref());
     say(&format!(
         "工作 {}「{}」：{place}，讀不出來（第 {} 版）",
-        u.id, u.title, u.version
+        label(u.id, u.code.as_deref()),
+        u.title,
+        u.version
     ));
     if let Some(into) = u.merged_into {
         match merged_line(reader, into) {

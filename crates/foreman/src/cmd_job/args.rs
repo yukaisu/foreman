@@ -6,6 +6,7 @@
 //! `--not-before` 只在這裡認格式；「+2h」從現在算幾點，由開工作那一段用它的時鐘算。
 
 use crate::engine::program::github::issue;
+use crate::store::codes::{self, Code};
 use crate::store::{BlockWrite, JobId, Millis, SettleHow, Words};
 use foreman_core::card::WORK_TYPES;
 use foreman_core::said::{DEPTH, DEPTH_NAMES, KNOW, KNOW_NAMES};
@@ -692,6 +693,49 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
     }
 }
 
+/// 第一個參數不是工作編號的指令：後面不接東西，或接的是步驟表、件號、塊號，長得像編號也不換。
+const NOT_JOBS: [&str; 8] = [
+    "new",
+    "list",
+    "settle",
+    "take-back",
+    "split",
+    "talk",
+    "discuss",
+    "blocks",
+];
+
+/// 參數裡哪幾個位置要的是工作編號、給的又是 `C1004` 這種：（第幾個, 拆好的編號），與 `--db` 給的資料檔。
+/// 只看收工作編號的位置，標題、理由裡寫的編號不動。寫錯的參數這裡不管，由 `parse` 說。
+pub fn code_spots(args: &[OsString]) -> (Vec<(usize, Code)>, Option<PathBuf>) {
+    // 跟 `read_flags` 一樣，第一個不是旗標、也不是旗標的值的字才是子指令：旗標可以寫在它前面。
+    let (mut spots, mut db, mut positional) = (Vec::new(), None, 0);
+    let (mut at, mut job_first) = (0, false);
+    while let Some(arg) = args.get(at) {
+        let text = arg.to_string_lossy();
+        // 要的是編號的那個值在哪一格；其他旗標的值跳過。
+        let spot = if FLAGS.contains(&text.as_ref()) {
+            at += 1;
+            if text == "--db" {
+                db = args.get(at).map(PathBuf::from);
+            }
+            ["--after", "--not-after", "--under", "--job"].contains(&text.as_ref())
+        } else if text.starts_with("--") {
+            false
+        } else {
+            positional += 1;
+            if positional == 1 {
+                job_first = !NOT_JOBS.contains(&text.as_ref());
+            }
+            job_first && positional == 2
+        };
+        let code = (args.get(at).filter(|_| spot)).and_then(|v| codes::parse(v.to_str()?));
+        spots.extend(code.map(|c| (at, c)));
+        at += 1;
+    }
+    (spots, db)
+}
+
 fn read_flags(args: &[OsString]) -> Result<Raw, String> {
     let mut raw = Raw::default();
     let mut it = args.iter();
@@ -804,7 +848,9 @@ fn numbers(flag: &str, all: &[String]) -> Result<Vec<JobId>, String> {
 fn number(flag: &str, text: &str) -> Result<JobId, String> {
     (text.parse::<JobId>().ok())
         .filter(|n| *n > 0)
-        .ok_or(format!("{flag} 要接工作編號（正整數），收到「{text}」"))
+        .ok_or(format!(
+            "{flag} 要接工作編號（C1004 這種或正整數），收到「{text}」"
+        ))
 }
 
 /// `--seen`：要有、要是正整數。`sub` 是哪個指令，寫進錯誤訊息。
@@ -952,5 +998,5 @@ fn job_id(raw: &OsString) -> Result<JobId, String> {
     text.parse::<JobId>()
         .ok()
         .filter(|n| *n > 0)
-        .ok_or(format!("工作編號要是正整數，收到「{text}」"))
+        .ok_or(format!("工作編號要是 C1004 這種或正整數，收到「{text}」"))
 }

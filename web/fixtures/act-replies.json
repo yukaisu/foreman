@@ -31,7 +31,7 @@
     "standups_past": [],
     "jobs": [
       {
-        "id": 412, "version": 7, "changed_at": 1796770800000,
+        "id": 412, "code": null, "version": 7, "changed_at": 1796770800000,
         "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
@@ -46,7 +46,7 @@
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "9f2c41d0", "review": "a01b77e3"}}, "B15": {"can": true}}
       },
       {
-        "id": 421, "version": 2, "changed_at": 1796709600000,
+        "id": 421, "code": null, "version": 2, "changed_at": 1796709600000,
         "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796709600000, "state": "not_started",
@@ -61,7 +61,7 @@
         "buttons": {"B10": {"can": true}, "B83": {"can": true, "ahead": ["confirm_direction", "mockup", "approve_plan"]}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}}
       },
       {
-        "id": 405, "version": 15, "changed_at": 1796688000000,
+        "id": 405, "code": null, "version": 15, "changed_at": 1796688000000,
         "title": "書目頁圖片延遲載入", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796004000000,
         "place": "this_week", "place_since": 1796349600000, "state": "finished",
@@ -86,7 +86,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 421, "version": 3, "changed_at": 1796781602000,
+          "id": 421, "code": null, "version": 3, "changed_at": 1796781602000,
           "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796709600000, "state": "working",
@@ -170,7 +170,7 @@
         "format": 4,
         "ok": true,
         "job": {
-          "id": 421, "version": 3, "changed_at": 1796781602000,
+          "id": 421, "code": null, "version": 3, "changed_at": 1796781602000,
           "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
           "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
           "place": "this_week", "place_since": 1796709600000, "state": "working",

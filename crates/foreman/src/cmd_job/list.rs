@@ -7,6 +7,7 @@ use super::text::{self, Steps};
 use super::{Ctx, open_reader, report};
 use crate::cmd_table::say;
 use crate::store::Read;
+use crate::store::codes::label;
 
 pub fn run(ctx: &Ctx) -> u8 {
     let reader = match open_reader(&ctx.db) {
@@ -41,7 +42,7 @@ pub fn run(ctx: &Ctx) -> u8 {
                 let steps = Steps::new(r.table.as_ref());
                 let status = text::where_at(r, waiting.get(&row.id), &steps);
                 line(
-                    row.id,
+                    &label(row.id, row.code.as_deref()),
                     text::place(row.place).to_string(),
                     status,
                     &row.project,
@@ -51,7 +52,7 @@ pub fn run(ctx: &Ctx) -> u8 {
                 )
             }
             Read::Unreadable(u) => line(
-                u.id,
+                &label(u.id, u.code.as_deref()),
                 text::stored_place(&u.place, None),
                 format!("讀不出來：{}", u.error),
                 &u.project,
@@ -65,9 +66,9 @@ pub fn run(ctx: &Ctx) -> u8 {
     0
 }
 
-/// 一件一行：編號（右對齊 4 格）· 去處 · 狀態 · 專案 · 標題 · 第幾版 · 多久前改過。
+/// 一件一行：編號（`C1004`，還沒編到是內部數字；右對齊 4 格）· 去處 · 狀態 · 專案 · 標題 · 第幾版 · 多久前改過。
 fn line(
-    id: i64,
+    label: &str,
     place: String,
     status: String,
     project: &str,
@@ -76,6 +77,6 @@ fn line(
     ago: String,
 ) -> String {
     // 整行的換行換成空格（標題、專案、讀不出來的原因都可能有）：一件工作只佔一行。
-    format!("{id:>4}  {place} · {status} · {project} · {title} · 第 {version} 版 · {ago}")
+    format!("{label:>4}  {place} · {status} · {project} · {title} · 第 {version} 版 · {ago}")
         .replace(['\r', '\n'], " ")
 }

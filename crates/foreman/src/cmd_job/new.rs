@@ -18,6 +18,7 @@ use super::{Ctx, open_reader, report, text};
 use crate::cmd_table::{print_problems, read_under, say};
 use crate::engine::program::github::issue;
 use crate::inbox::door::Door;
+use crate::store::codes::label;
 use crate::store::read::Reader;
 use crate::store::{Brief, By, JobId, Millis, NewJob, Opening, Words};
 use foreman_core::card;
@@ -180,6 +181,9 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
             0
         }
         Ok(id) => {
+            // 讀不到編號就印數字：工作已經開好了，兩種指令都收。
+            let code = (open_reader(&ctx.db).ok().flatten()).and_then(|r| r.code(id).ok()?);
+            let id = label(id, code.as_deref());
             let wait = wait.map(|w| format!("；開始前{w}")).unwrap_or_default();
             let used = used().map(|u| format!("，{u}")).unwrap_or_default();
             let under = text::under(under);

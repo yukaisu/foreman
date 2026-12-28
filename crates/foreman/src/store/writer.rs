@@ -29,6 +29,7 @@
 //! - 搬寫入日誌（WAL 檔裡的新頁抄回主檔）：交給旁邊的 `Mover`，滿 1,000 頁才搬，寫入的這條不自己搬
 //!   （搬的時候要等磁碟，在這條做會讓那一輪卡住）。`Mover` 另開一條可寫連線，但只搬頁、不寫資料。
 
+use super::codes::Numbering;
 use super::schema;
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
@@ -157,6 +158,8 @@ enum Request {
     ),
     /// 標一筆要做的事做完了。記帳類：只改 effects，不動 jobs、不發通知。
     MarkDone(EffectId, SyncSender<Result<(), StoreError>>),
+    /// 打開發號，參數是舊看板的資料夾（規則在 `codes.rs`）。只有常駐的 `foreman run` 送。
+    NumberJobs(Option<PathBuf>, SyncSender<Result<(), StoreError>>),
     Subscribe(Sender<Changed>),
     /// 等到這個要求之前寫的都真的進磁碟（巡查每輪列完要做的事之後送）。
     Flush(SyncSender<Result<(), StoreError>>),
@@ -715,6 +718,12 @@ impl Handle {
         self.stopped.lock().ok().and_then(|g| g.clone())
     }
 
+    /// 從現在起替工作編號（`C1004`）：先補還沒有的，之後每次寫成功接著補。`board` 是舊看板的資料夾，
+    /// 沒給就只看自己發過的、不碰任何資料夾。編不到不算錯，編號先空著（見 `codes.rs`）。
+    pub fn number_jobs(&self, board: Option<PathBuf>) -> Result<(), StoreError> {
+        self.ask(|reply| Request::NumberJobs(board, reply))
+    }
+
     /// 之後每次寫成功都收到一則通知。
     pub fn subscribe(&self) -> Result<Receiver<Changed>, StoreError> {
         let (tx, rx) = mpsc::channel();
@@ -748,12 +757,14 @@ fn serve(
     mover: Mover,
 ) {
     let mut subscribers: Vec<Sender<Changed>> = Vec::new();
+    let mut codes: Option<Numbering> = None;
     while let Ok(request) = rx.recv() {
         let person = request.by_person();
         disk.dirty |= request.writes();
         let mut out = Out {
             disk: &mut disk,
             subscribers: &mut subscribers,
+            codes: &mut codes,
             person,
         };
         let job_of = |job| move |a: &Applied| vec![job_changed(job, a.version)];
@@ -763,7 +774,7 @@ fn serve(
                     Ok((job, lead)) => (Ok(job), lead),
                     Err(e) => (Err(e), None),
                 };
-                out.answer(reply, result, |job| {
+                out.answer(&mut conn, reply, result, |job| {
                     let lead = under
                         .zip(lead)
                         .map(|(id, version)| job_changed(id, version));
@@ -772,7 +783,7 @@ fn serve(
             }
             Request::OpenChildren(req, reply) => {
                 let result = open_children(&mut conn, clock(), &req);
-                out.answer(reply, result, |opened| match opened {
+                out.answer(&mut conn, reply, result, |opened| match opened {
                     Opened::Opened(ids) => ids.iter().map(|id| job_changed(*id, 1)).collect(),
                     _ => Vec::new(),
                 });
@@ -780,36 +791,38 @@ fn serve(
             Request::Apply(act, reply) => {
                 let (result, kin) =
                     with_kin(&mut conn, act.job, |c| apply::apply(c, clock(), &act));
-                out.answer(reply, result, told_kin(act.job, kin));
+                out.answer(&mut conn, reply, result, told_kin(act.job, kin));
             }
             Request::Move(act, reply) => {
                 let (result, kin) =
                     with_kin(&mut conn, act.job, |c| apply::move_job(c, clock(), &act));
-                out.answer(reply, result, told_kin(act.job, kin));
+                out.answer(&mut conn, reply, result, told_kin(act.job, kin));
             }
             Request::Edit(act, reply) => {
                 let result = apply::edit_job(&mut conn, clock(), &act);
-                out.answer(reply, result, job_of(act.job));
+                out.answer(&mut conn, reply, result, job_of(act.job));
             }
             Request::Look(act, reply) => {
                 let (result, kin) = with_kin(&mut conn, act.job, |c| {
                     apply::look::write_look(c, clock(), &act)
                 });
-                out.answer(reply, result, told_kin(act.job, kin));
+                out.answer(&mut conn, reply, result, told_kin(act.job, kin));
             }
             Request::Grant(act, reply) => {
                 let (result, kin) = with_kin(&mut conn, act.job, |c| {
                     apply::grant::write_grant(c, clock(), &act)
                 });
-                out.answer(reply, result, told_kin(act.job, kin));
+                out.answer(&mut conn, reply, result, told_kin(act.job, kin));
             }
             Request::Settle(act, reply) => {
                 let result = apply::leftovers::settle(&mut conn, clock(), &act);
-                out.answer(reply, result, |s| vec![job_changed(s.job, s.version)]);
+                out.answer(&mut conn, reply, result, |s| {
+                    vec![job_changed(s.job, s.version)]
+                });
             }
             Request::OpenDigest(act, reply) => {
                 let result = apply::digest::open(&mut conn, clock(), &act);
-                out.answer(reply, result, |d| {
+                out.answer(&mut conn, reply, result, |d| {
                     (d.iter().filter(|d| d.new))
                         .map(|d| job_changed(d.job, d.version))
                         .collect()
@@ -817,7 +830,7 @@ fn serve(
             }
             Request::LaneNew(act, reply) => {
                 let result = apply::lane::open_new(&mut conn, clock(), &act);
-                out.answer(reply, result, |o| {
+                out.answer(&mut conn, reply, result, |o| {
                     let own = o.new.then(|| job_changed(o.job, o.version));
                     let lead = o.lead.map(|(id, version)| job_changed(id, version));
                     own.into_iter().chain(lead).collect()
@@ -825,7 +838,7 @@ fn serve(
             }
             Request::LaneWrap(act, reply) => {
                 let result = apply::lane::wrap(&mut conn, clock(), &act);
-                out.answer(reply, result, |l| {
+                out.answer(&mut conn, reply, result, |l| {
                     vec![
                         job_changed(l.lane, 1),
                         job_changed(l.lane, l.lane_version),
@@ -835,7 +848,7 @@ fn serve(
             }
             Request::TakeBack(act, reply) => {
                 let result = apply::leftovers::take_back(&mut conn, clock(), &act);
-                out.answer(reply, result, |t| {
+                out.answer(&mut conn, reply, result, |t| {
                     let opened = t.opened.map(|id| job_changed(id, 1));
                     std::iter::once(job_changed(t.job, t.version))
                         .chain(opened)
@@ -844,11 +857,13 @@ fn serve(
             }
             Request::Block(w, reply) => {
                 let result = apply::leftovers::block(&mut conn, clock(), &w);
-                out.answer(reply, result, |b| vec![job_changed(b.job, b.version)]);
+                out.answer(&mut conn, reply, result, |b| {
+                    vec![job_changed(b.job, b.version)]
+                });
             }
             Request::Leftover(w, reply) => {
                 let result = apply::leftovers::write(&mut conn, clock(), &w);
-                out.answer(reply, result, |d| match d {
+                out.answer(&mut conn, reply, result, |d| match d {
                     LeftoverDone::Opened { from, version, job } => {
                         vec![job_changed(*from, *version), job_changed(*job, 1)]
                     }
@@ -858,11 +873,11 @@ fn serve(
             }
             Request::Switch(act, reply) => {
                 let result = apply::switch_table(&mut conn, clock(), &act);
-                out.answer(reply, result, job_of(act.job));
+                out.answer(&mut conn, reply, result, job_of(act.job));
             }
             Request::SwitchBack(act, reply) => {
                 let result = apply::switch_back(&mut conn, clock(), &act);
-                out.answer(reply, result, job_of(act.job));
+                out.answer(&mut conn, reply, result, job_of(act.job));
             }
             Request::Rearrange(act, reply) => {
                 let done = apply::rearrange::rearrange(&mut conn, clock(), &act);
@@ -870,7 +885,7 @@ fn serve(
                     Ok((applied, lead)) => (Ok(applied), lead),
                     Err(e) => (Err(e), None),
                 };
-                out.answer(reply, result, |a| {
+                out.answer(&mut conn, reply, result, |a| {
                     let lead = lead.map(|(id, version)| job_changed(id, version));
                     let own = job_changed(act.job, a.version);
                     std::iter::once(own).chain(lead).collect()
@@ -882,7 +897,7 @@ fn serve(
                 | WaitWrite::Arrive { job }) = *w;
                 let (result, kin) =
                     with_kin(&mut conn, job, |c| apply::waits::write(c, clock(), &w));
-                out.answer(reply, result, |done| match done {
+                out.answer(&mut conn, reply, result, |done| match done {
                     WaitDone::Applied(a) => told_kin(job, kin)(a),
                     // 只記下條件到了：版本號沒變，叫網頁重拿。
                     WaitDone::Held { noted } => Vec::from_iter(noted.then_some(Changed::Page)),
@@ -890,13 +905,13 @@ fn serve(
             }
             Request::Pace(w, reply) => {
                 let result = apply::pace::write(&mut conn, clock(), &w);
-                out.answer(reply, result, |changed| {
+                out.answer(&mut conn, reply, result, |changed| {
                     Vec::from_iter(changed.then_some(Changed::Page))
                 });
             }
             Request::Reopen(act, reply) => {
                 let result = apply::reopen::reopen(&mut conn, clock(), &act);
-                out.answer(reply, result, |r| match r {
+                out.answer(&mut conn, reply, result, |r| match r {
                     Reopening::Done(d) => {
                         d.wrote.iter().map(|(id, v)| job_changed(*id, *v)).collect()
                     }
@@ -905,24 +920,24 @@ fn serve(
             }
             Request::PickUpgrade(act, reply) => {
                 let result = apply::pick_upgrade(&mut conn, &act);
-                out.answer(reply, result, job_of(act.upgrade));
+                out.answer(&mut conn, reply, result, job_of(act.upgrade));
             }
             Request::KeepUpgrade(act, reply) => {
                 let result = apply::keep_upgrade(&mut conn, &act);
-                out.answer(reply, result, job_of(act.upgrade));
+                out.answer(&mut conn, reply, result, job_of(act.upgrade));
             }
             // 回報不屬於哪件工作：發整頁的，畫面重抓整包。
             Request::NoticeSeen(report, reply) => {
                 let result = apply::notice_seen(&conn, clock(), report);
-                out.answer(reply, result, |()| vec![Changed::Page]);
+                out.answer(&mut conn, reply, result, |()| vec![Changed::Page]);
             }
             Request::UndoUpgrade(act, reply) => {
                 let result = apply::undo_upgrade(&mut conn, clock(), &act);
-                out.answer(reply, result, job_of(act.job));
+                out.answer(&mut conn, reply, result, job_of(act.job));
             }
             Request::Upgrade(w, reply) => {
                 let result = apply::upgrade(&mut conn, clock(), &w);
-                out.answer(reply, result, |done| {
+                out.answer(&mut conn, reply, result, |done| {
                     let mut told = vec![job_changed(w.job(), done.applied.version)];
                     told.extend(&done.switched);
                     told
@@ -930,7 +945,8 @@ fn serve(
             }
             // 只標要做的事做完了，畫面看不到，不發。
             Request::MarkDone(id, reply) => {
-                out.answer(reply, apply::mark_done(&conn, clock(), id), |()| Vec::new());
+                let result = apply::mark_done(&conn, clock(), id);
+                out.answer(&mut conn, reply, result, |()| Vec::new());
             }
             // 記帳：「在不在」翻面的那幾筆發那件（畫面上「AI 在做」那格會變），開了頁頂提醒的發整頁；續期每幾秒一次，不發。
             Request::Ledger(act, reply) => {
@@ -940,7 +956,7 @@ fn serve(
                     .as_ref()
                     .map_or_else(|_| Vec::new(), |all| told_of(all));
                 let hit = result.map(|all| all.iter().any(|b| b.hit));
-                out.answer(reply, hit, |_| told);
+                out.answer(&mut conn, reply, hit, |_| told);
             }
             Request::LedgerMany(acts, reply) => {
                 let result = ledger_many(&mut conn, clock(), &acts);
@@ -948,13 +964,13 @@ fn serve(
                     .as_ref()
                     .map_or_else(|_| Vec::new(), |all| told_of(all));
                 let hits = result.map(|all| all.iter().map(|b| b.hit).collect());
-                out.answer(reply, hits, |_| told);
+                out.answer(&mut conn, reply, hits, |_| told);
             }
             // 發布本身不動工作；開了改版工作才發那件的通知。
             Request::Publish(p, reply) => {
                 let (p, by) = *p;
                 let result = publish_table(&mut conn, clock(), &p, by);
-                out.answer(reply, result, |p| match p.upgrade {
+                out.answer(&mut conn, reply, result, |p| match p.upgrade {
                     UpgradeOpening::Opened { job, .. } => vec![job_changed(job, 1)],
                     _ => Vec::new(),
                 });
@@ -962,43 +978,43 @@ fn serve(
             Request::DropTrial(d, reply) => {
                 let (d, by) = *d;
                 let result = drop_trial(&mut conn, clock(), &d, by);
-                out.answer(reply, result, |_| Vec::new());
+                out.answer(&mut conn, reply, result, |_| Vec::new());
             }
             Request::WebOpen(reply) => {
                 let result = web_open(&conn, clock());
-                out.answer(reply, result, |()| vec![Changed::Page]);
+                out.answer(&mut conn, reply, result, |()| vec![Changed::Page]);
             }
             Request::WebOff(reply) => {
                 let result = web_off(&mut conn, clock());
-                out.answer(reply, result, |_| vec![Changed::Page]);
+                out.answer(&mut conn, reply, result, |_| vec![Changed::Page]);
             }
             Request::AddKey(sha, reply) => {
                 let result = add_key(&conn, clock(), &sha);
-                out.answer(reply, result, |added| {
+                out.answer(&mut conn, reply, result, |added| {
                     Vec::from_iter(added.then_some(Changed::Page))
                 });
             }
             // 網頁左欄的額度與頁頂提醒會變：有動到帳號才發。
             Request::Account(w, reply) => {
                 let result = account_write(&mut conn, clock(), &w);
-                out.answer(reply, result, |hit| {
+                out.answer(&mut conn, reply, result, |hit| {
                     Vec::from_iter((!hit.is_empty()).then_some(Changed::Page))
                 });
             }
             // 頁頂提醒會變：有變才發，同一則每輪重寫一次不吵網頁。
             Request::Alert(w, reply) => {
                 let result = alert_write(&mut conn, clock(), &w);
-                out.answer(reply, result, |changed| {
+                out.answer(&mut conn, reply, result, |changed| {
                     Vec::from_iter(changed.then_some(Changed::Page))
                 });
             }
             Request::Mark(act, reply) => {
                 let result = mark(&mut conn, &act);
-                out.answer(reply, result, |v| marked(&act, *v));
+                out.answer(&mut conn, reply, result, |v| marked(&act, *v));
             }
             Request::Held(w, reply) => {
                 let result = apply::held(&mut conn, clock(), &w);
-                out.answer(reply, result, |done| held_told(&w, done));
+                out.answer(&mut conn, reply, result, |done| held_told(&w, done));
             }
             Request::Question(w, reply) => {
                 let result = apply::question(&mut conn, clock(), &w);
@@ -1006,7 +1022,7 @@ fn serve(
                     QuestionWrite::Answer(a) => a.job,
                     QuestionWrite::Rediscuss { job, .. } | QuestionWrite::Due { job, .. } => *job,
                 };
-                out.answer(reply, result, |done| match done {
+                out.answer(&mut conn, reply, result, |done| match done {
                     QuestionDone::Answered(a) => vec![job_changed(job, a.version)],
                     QuestionDone::Kept { version } => vec![job_changed(job, *version)],
                     QuestionDone::Nothing => Vec::new(),
@@ -1016,7 +1032,7 @@ fn serve(
             // （狀態或次數變了）發整頁的：頁頂那則「收尾還沒收完」是每次組整包現算的。
             Request::Tidy(w, reply) => {
                 let result = tidy_write(&mut conn, &w);
-                out.answer(reply, result, |(v, page)| {
+                out.answer(&mut conn, reply, result, |(v, page)| {
                     let mut told = Vec::from_iter(v.map(|version| Changed::Job {
                         job: w.job,
                         version,
@@ -1029,13 +1045,18 @@ fn serve(
                 let (p, _, person) = *p;
                 // 不動工作、不發通知：首頁的內容裡沒有專案登記。
                 let result = set_project(&mut conn, clock(), &p, person);
-                out.answer(reply, result, |()| Vec::new());
+                out.answer(&mut conn, reply, result, |()| Vec::new());
             }
             Request::AutoStartOff(project, reply) => {
                 let sql = "UPDATE projects SET auto_start = 0 WHERE name = ?1";
                 let hit = conn.execute(sql, [project]);
                 let result = hit.map(|n| n == 1).map_err(StoreError::from);
-                out.answer(reply, result, |_| Vec::new());
+                out.answer(&mut conn, reply, result, |_| Vec::new());
+            }
+            // 真的補號在 `answer` 裡，跟之後每次寫入走同一段。
+            Request::NumberJobs(board, reply) => {
+                *out.codes = Some(Numbering::new(board));
+                out.answer(&mut conn, reply, Ok(()), |()| Vec::new());
             }
             Request::Subscribe(tx) => subscribers.push(tx),
             Request::Flush(reply) => {
@@ -1138,6 +1159,8 @@ impl Disk {
 struct Out<'a> {
     disk: &'a mut Disk,
     subscribers: &'a mut Vec<Sender<Changed>>,
+    /// 打開發號之後才有。
+    codes: &'a mut Option<Numbering>,
     person: bool,
 }
 
@@ -1149,14 +1172,20 @@ impl Out<'_> {
     /// （寫進去了但不保證在磁碟上，對人說沒成功；他重按會被版本號擋或照表拒絕）。
     /// 已知後果：開工作沒有版本號可擋，那一件可能已經在資料檔裡，人重下一次會多開一件
     /// （跟 `inbox/door.rs` 檔頭「重送 job new 會開出第二件」同一類）。磁碟出錯時整支程式跟著停，很少碰到。
+    ///
+    /// 寫成功之後、發通知之前，替還沒有編號的工作編號（`codes.rs`；編不到不影響這次的回覆）：
+    /// 每一種會開出工作的寫入都經過這裡，不必各自記得。編到的那幾件也發通知。
     fn answer<T>(
         &mut self,
+        conn: &mut Connection,
         reply: SyncSender<Result<T, StoreError>>,
         mut result: Result<T, StoreError>,
         told: impl FnOnce(&T) -> Vec<Changed>,
     ) {
         if let Ok(v) = &result {
-            for changed in told(v) {
+            let coded = (self.codes.as_mut()).map_or_else(Vec::new, |c| c.fill(conn));
+            self.disk.dirty |= !coded.is_empty();
+            for changed in told(v).into_iter().chain(coded) {
                 self.subscribers.retain(|s| s.send(changed).is_ok());
             }
         }
@@ -1388,6 +1417,7 @@ impl Request {
             | Request::Tidy(..)
             | Request::Ledger(..)
             | Request::LedgerMany(..)
+            | Request::NumberJobs(..)
             | Request::Subscribe(..)
             | Request::Flush(..)
             | Request::FlushSoon
@@ -1440,6 +1470,7 @@ impl Request {
             | Request::Mark(..)
             | Request::Held(..)
             | Request::Question(..)
+            | Request::NumberJobs(..)
             | Request::Tidy(..) => true,
             Request::Subscribe(..)
             | Request::Flush(..)

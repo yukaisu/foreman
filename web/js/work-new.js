@@ -5,6 +5,7 @@ import { fill, h, icon } from './dom.js';
 import { draft, isPending, resultFor, setDraft } from './act.js';
 import { button, isEnter, rowState, tell, whyLine } from './rows.js';
 import { GLOBAL_WHY } from './text.js';
+import { jobCode } from './work-data.js';
 
 // store/lane.rs 的 TITLE_MAX、PURPOSE_MAX 的第二份（work-new.test.mjs 比）。
 export const TITLE_MAX = 100;
@@ -172,7 +173,7 @@ function paint() {
   });
   parts.project.value = projectNow(form, choices);
   // 選好的子專案後來結束了：留著寫明，不默默變成沒選。
-  const gone = form.parent !== null && !lanes.some((l) => l.id === form.parent) ? [{ id: form.parent, name: `#${form.parent}（已經結束，換一個）` }] : [];
+  const gone = form.parent !== null && !lanes.some((l) => l.id === form.parent) ? [{ id: form.parent, name: `${jobCode(view.snapshot?.jobs?.find((j) => j.id === form.parent) ?? { id: form.parent })}（已經結束，換一個）` }] : [];
   once('lanes', [...lanes.map((l) => [l.id, l.name]), gone], () => fill(parts.parent, h('option', { value: '' }, '不放進子專案'), [...lanes, ...gone].map((l) => h('option', { value: l.id }, l.name))));
   parts.parent.value = form.parent ?? '';
   for (const key of FIELDS) {

@@ -8,6 +8,7 @@
 //! 保護不到：從真的 AI 裡下（用開發版的「當成誰」開關代替，認人那段見 `who_asks.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod job_code;
 mod store_common;
 
 use foreman::store::writer::Writer;
@@ -101,12 +102,18 @@ impl Site {
         c
     }
 
-    /// （結束碼, 標準輸出, 錯誤輸出）。
+    /// （結束碼, 標準輸出, 錯誤輸出）。控制程式開著時印的 `C1` 換回內部的數字，開著關著比同一句。
     fn run_as(&self, who: &str, args: &[&str]) -> (Option<i32>, String, String) {
         let o = (self.command(args).env("FOREMAN_TEST_AS", who))
             .output()
             .unwrap();
-        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        let text = |b: Vec<u8>| {
+            let text = String::from_utf8(b).unwrap();
+            match self.db.exists() {
+                true => job_code::with_ids(&text, &self.db),
+                false => text,
+            }
+        };
         (o.status.code(), text(o.stdout), text(o.stderr))
     }
 
@@ -530,7 +537,7 @@ fn attach_wants_a_lead_and_a_reason() {
         (&["--why", "x"][..], "job attach 要給 --under"),
         (
             &["--under", "0", "--why", "x"],
-            "--under 要接工作編號（正整數），收到「0」",
+            "--under 要接工作編號（C1004 這種或正整數），收到「0」",
         ),
         (&["--under", "1"], "job attach 要給 --why"),
     ] {
@@ -599,7 +606,7 @@ fn wait_wants_a_change_and_a_reason() {
         (&["--after", "2", "--why", " "], "job wait 要給 --why"),
         (
             &["--not-after", "0", "--why", "x"],
-            "--not-after 要接工作編號（正整數），收到「0」",
+            "--not-after 要接工作編號（C1004 這種或正整數），收到「0」",
         ),
     ] {
         let err = args(more);
@@ -646,7 +653,7 @@ fn what_cannot_be_added_says_why_and_writes_nothing() {
         (&["--under", "1", "--under", "1"][..], "--under 給了兩次"),
         (
             &["--under", "0"],
-            "--under 要接工作編號（正整數），收到「0」",
+            "--under 要接工作編號（C1004 這種或正整數），收到「0」",
         ),
     ] {
         let (code, _, err) = new(more);

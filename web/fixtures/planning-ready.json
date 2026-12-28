@@ -53,7 +53,7 @@
     "standups_past": [],
     "jobs": [
       {
-        "id": 421, "version": 2, "changed_at": 1796709600000,
+        "id": 421, "code": null, "version": 2, "changed_at": 1796709600000,
         "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796709600000, "state": "not_started",
@@ -68,7 +68,7 @@
         "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
-        "id": 418, "version": 12, "changed_at": 1796780100000,
+        "id": 418, "code": null, "version": 12, "changed_at": 1796780100000,
         "title": "書目頁的作者連結改成可點", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
@@ -83,7 +83,7 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}}
       },
       {
-        "id": 424, "version": 2, "changed_at": 1796779800000,
+        "id": 424, "code": null, "version": 2, "changed_at": 1796779800000,
         "title": "書單頁排序", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796349600000,
         "place": "this_week", "place_since": 1796779800000, "state": "not_started",
@@ -98,7 +98,7 @@
         "buttons": {"B10": {"can": true}, "B33": {"can": true}, "B15": {"can": true}, "B36": {"can": true}, "B56": {"can": true}, "B35": {"can": true}}
       },
       {
-        "id": 470, "version": 9, "changed_at": 1796695200000,
+        "id": 470, "code": null, "version": 9, "changed_at": 1796695200000,
         "title": "量測腳本支援多支影片", "project": "vfa", "stream": "商品辨識", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1795708800000,
         "place": "this_week", "place_since": 1795968000000, "state": "working",
@@ -113,7 +113,7 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B35": {"can": true}, "B44": {"can": true}}
       },
       {
-        "id": 471, "version": 6, "changed_at": 1796695200000,
+        "id": 471, "code": null, "version": 6, "changed_at": 1796695200000,
         "title": "通知改成一天彙整一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1795536000000,
         "place": "this_week", "place_since": 1795968000000, "state": "waiting",
@@ -128,7 +128,7 @@
         "buttons": {"B10": {"can": true}, "B23": {"can": true}, "B36": {"can": true}, "B35": {"can": true}, "B44": {"can": true}}
       },
       {
-        "id": 472, "version": 5, "changed_at": 1796779200000,
+        "id": 472, "code": null, "version": 5, "changed_at": 1796779200000,
         "title": "搜尋紀錄保留 30 天", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1795795200000,
         "place": "this_week", "place_since": 1795968000000, "state": "needs_you",
@@ -143,7 +143,7 @@
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B14": {"can": true, "check": {"plan": "5c1e7a90", "review": "9c42b818"}}, "B35": {"can": true}, "B44": {"can": true}}
       },
       {
-        "id": 440, "version": 1, "changed_at": 1796688000000,
+        "id": 440, "code": null, "version": 1, "changed_at": 1796688000000,
         "title": "會員登入改用信箱連結", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796688000000,
         "place": "undecided", "place_since": 1796688000000, "state": null,
@@ -158,7 +158,7 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B39": {"can": true}}
       },
       {
-        "id": 441, "version": 1, "changed_at": 1796770800000,
+        "id": 441, "code": null, "version": 1, "changed_at": 1796770800000,
         "title": "書目頁加上相似書", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796770800000,
         "place": "undecided", "place_since": 1796770800000, "state": null,
@@ -173,7 +173,7 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B39": {"can": true}}
       },
       {
-        "id": 445, "version": 1, "changed_at": 1796608800000,
+        "id": 445, "code": null, "version": 1, "changed_at": 1796608800000,
         "title": "庫存不足時通知", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "undecided", "place_since": 1796608800000, "state": null,
@@ -188,7 +188,7 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B39": {"can": true}}
       },
       {
-        "id": 442, "version": 1, "changed_at": 1796004000000,
+        "id": 442, "code": null, "version": 1, "changed_at": 1796004000000,
         "title": "影像辨識換 GPU 版", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796004000000,
         "place": "later", "place_since": 1796004000000, "state": null,
@@ -203,7 +203,7 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B39": {"can": true}}
       },
       {
-        "id": 446, "version": 1, "changed_at": 1795485600000,
+        "id": 446, "code": null, "version": 1, "changed_at": 1795485600000,
         "title": "後台匯出報表", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1795485600000,
         "place": "later", "place_since": 1795485600000, "state": null,
@@ -218,7 +218,7 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B39": {"can": true}}
       },
       {
-        "id": 447, "version": 1, "changed_at": 1794189600000,
+        "id": 447, "code": null, "version": 1, "changed_at": 1794189600000,
         "title": "舊的優惠碼清掉", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1794189600000,
         "place": "later", "place_since": 1794189600000, "state": null,

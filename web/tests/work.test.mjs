@@ -161,6 +161,18 @@ test('搜尋比編號、標題、名稱、子專案名；空白不算', () => {
   for (const q of ['', '  ', '找不到']) assert.ok(!hits(c, q), q);
 });
 
+test('編好的編號印編號，還沒編到的印內部數字；兩種都找得到', () => {
+  const [old, coded] = model(job({ id: 27 }), job({ id: 28, code: 'C1004' })).cards;
+  assert.deepEqual([old.code, coded.code], ['#27', 'C1004']);
+  for (const q of ['C1004', 'c1004', '28', '#28']) assert.ok(hits(coded, q), q);
+  assert.ok(hits(old, '27'));
+  assert.equal(detailOf(job({ id: 28, code: 'C1004' }), { now, tz }).code, 'C1004');
+  const from = detailOf(job({ card: { came_from: { id: 9, code: 'T3', title: '丙' } } }), { now, tz }).from;
+  assert.equal(from.code, 'T3');
+  const waits = statusOf(job({ card: { wait: { kind: 'job', job: { id: 9, code: 'M7', title: '丙' } } } }), { tz });
+  assert.equal(waits.val, 'M7');
+});
+
 test('需要處理的排最前、等越久越前；七天以上標最重', () => {
   const need = (id, hours) => job({ id, state: 'needs_you', you: you('merge', { since: now - hours * HOUR }) });
   const m = model(job({ id: 1 }), need(5, 2), need(3, 24 * 8), need(4, 24 * 3), job({ id: 6, state: 'needs_you', you: you('merge', { since: null }) }));

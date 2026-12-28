@@ -30,7 +30,7 @@ function shell(c, base, env, ...children) {
   const cls = [base, `is-${c.kind}`, env.openId === c.id ? 'pin' : '', hits(c, env.query) ? 'keep' : ''].filter(Boolean).join(' ');
   return h('button', { class: cls, type: 'button', 'data-id': c.id, 'data-k': `job:${c.id}`, on: { click: () => env.on.open(c.id) } }, ...children);
 }
-const head = (c) => h('span', { class: 'c1' }, h('span', { class: 'ttl' }, c.name), h('span', { class: 'id' }, `#${c.id}`));
+const head = (c) => h('span', { class: 'c1' }, h('span', { class: 'ttl' }, c.name), h('span', { class: 'id' }, c.code));
 function card(c, env) {
   const foot = c.age || typeOf(c.type) || c.step;
   return shell(c, 'card', env, head(c), h('span', { class: 'c2' }, state(c)),
@@ -44,7 +44,7 @@ function row(c, env) {
   const at = COLUMNS.indexOf(c.column);
   const chain = COLUMNS.map((name, i) => h('span', { class: `stg s${i + 1} ${i < at ? 'past' : i === at ? 'now' : 'next'}` },
     h('span', { class: 'pill' }, h('i', { class: 'dot' }), COLUMN[name], i === at && c.step ? [sep(), c.step] : null), i < 3 ? h('i', { class: 'arr' }) : null));
-  return shell(c, 'lrow', env, h('span', { class: 'id' }, `#${c.id}`), h('span', { class: 'nmc' }, h('span', { class: 'ttl' }, c.name), tag(c.type)),
+  return shell(c, 'lrow', env, h('span', { class: 'id' }, c.code), h('span', { class: 'nmc' }, h('span', { class: 'ttl' }, c.name), tag(c.type)),
     h('span', { class: 'chain' }, chain), h('span', { class: 'stc' }, state(c), c.age ? h('span', { class: `waited d${c.age.level}` }, c.age.text) : null));
 }
 
@@ -151,7 +151,7 @@ export function renderEnded(model, env) {
   if (!env.ended.open) return fill(box);
   fill(box, h('header', {}, h('b', {}, '已結束'), h('span', {}, `最近 ${Math.min(ENDED_SHOWN, model.ended.length)} 件`)), model.ended.slice(0, ENDED_SHOWN).map((e) => {
     const d = h('details', { name: 'ended', 'data-ended': e.id, on: { toggle: () => env.on.ended(e.id, d.open) } },
-      h('summary', { 'data-k': `ended:${e.id}` }, h('span', { class: 'en' }, e.name), h('span', {}, e.day), h('span', {}, `#${e.id}`)), h('p', {}, e.out), env.ended.id === e.id ? env.reopen(e.id, reopenRow) : null);
+      h('summary', { 'data-k': `ended:${e.id}` }, h('span', { class: 'en' }, e.name), h('span', {}, e.day), h('span', {}, e.code)), h('p', {}, e.out), env.ended.id === e.id ? env.reopen(e.id, reopenRow) : null);
     d.open = env.ended.id === e.id;
     return d;
   }));
@@ -189,10 +189,10 @@ export function renderDrawer(d, it, nav, env, enter) {
   fill(box, h('aside', { class: `drawer${env.wide ? ' wide' : ''}${enter ? ' enter' : ''}`, role: 'dialog', 'aria-label': d.name, 'data-job': d.id },
     h('div', { class: 'dbar' }, ib('prev', '上一件', '', () => env.on.open(nav.prev), null, nav.prev === undefined), ib('next', '下一件', '', () => env.on.open(nav.next), null, nav.next === undefined),
       ib('big', '展開', ' sp', env.on.wide, env.wide ? '還原' : '展開'), ib('close', '關閉', '', env.on.close)),
-    h('div', { class: 'dh' }, h('h3', {}, d.name), h('span', { class: 'id' }, `#${d.id}`)),
+    h('div', { class: 'dh' }, h('h3', {}, d.name), h('span', { class: 'id' }, d.code)),
     h('div', { class: 'brief' }, d.change ? h('p', {}, d.change) : null,
       h('div', { class: 'm' }, d.project ? h('span', {}, d.project) : null, tag(d.type), h('span', { class: `ph2 ${tone(d.column)}` }, icon(`w-${d.column}`, 'ph'), COLUMN[d.column]), d.incomplete ? h('span', {}, '資料不完整') : null,
-        d.from ? h('button', { class: 'from', type: 'button', title: d.from.title, 'data-k': 'from', on: { click: () => env.on.open(d.from.id) } }, `從 #${d.from.id} 來`) : null),
+        d.from ? h('button', { class: 'from', type: 'button', title: d.from.title, 'data-k': 'from', on: { click: () => env.on.open(d.from.id) } }, `從 ${d.from.code} 來`) : null),
       d.track ? h('div', { class: 'sts' }, d.track.names.map((n, i) => h('span', { class: `${tone(d.track.columns[i])} ${i < d.track.at ? 'past' : i === d.track.at ? 'cur' : ''}` }, n))) : null),
     h('div', { class: 'cards' }, h('section', { class: `story${need ? ' mine' : ''}` },
       h('div', { class: 'now-h' }, state(d.status), age(d.age)), h('dl', {}, d.rows.map(line)), choices(it.job, env),

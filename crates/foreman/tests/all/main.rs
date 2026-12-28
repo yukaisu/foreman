@@ -176,6 +176,8 @@ mod helpers;
 mod inbox_who;
 #[path = "../inbox_wire.rs"]
 mod inbox_wire;
+#[path = "../job_codes.rs"]
+mod job_codes;
 #[path = "../job_criteria.rs"]
 mod job_criteria;
 #[path = "../job_outputs.rs"]

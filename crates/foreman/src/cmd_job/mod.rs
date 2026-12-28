@@ -85,7 +85,11 @@ impl Ctx {
 
 /// `args` 是 `job` 後面的參數。
 pub fn run(args: &[OsString], usage: &str) -> u8 {
-    let cmd = match args::parse(args) {
+    let args = match with_ids(args) {
+        Ok(args) => args,
+        Err(code) => return code,
+    };
+    let cmd = match args::parse(&args) {
         Ok(cmd) => cmd,
         Err(msg) => {
             eprintln!("{msg}\n{usage}");
@@ -192,6 +196,47 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             ..
         } => criteria::set(&ctx, job, &set),
     }
+}
+
+/// 參數裡的編號（`C1004`）換成內部的數字，後面全部只認數字。沒有編號就原樣回、不開資料檔。
+/// 找不到那件、資料檔讀不了的印原因、回結束碼。
+fn with_ids(args: &[OsString]) -> Result<Vec<OsString>, u8> {
+    let (spots, flag) = args::code_spots(args);
+    let mut out = args.to_vec();
+    if spots.is_empty() {
+        return Ok(out);
+    }
+    // 別的字也打錯時先講那個：編號換成隨便幾個不同的數字，參數不對就交給 `run` 照原本的說法講。
+    let mut plain = args.to_vec();
+    for (n, (at, _)) in (1..).zip(&spots) {
+        plain[*at] = n.to_string().into();
+    }
+    if args::parse(&plain).is_err() {
+        return Ok(plain);
+    }
+    let home = std::env::var_os("HOME");
+    // 找不到資料檔該放哪：不換，往下由 `run` 照原本的說法講。
+    let Some(db) = db_path(flag.as_deref(), std::env::var_os("XDG_DATA_HOME"), home) else {
+        return Ok(plain);
+    };
+    let ctx = Ctx { db, db_flag: flag };
+    let reader = open_reader(&ctx.db).map_err(|e| report(&ctx, &e))?;
+    for (at, code) in spots {
+        let found = (reader.as_ref()).map_or(Ok(None), |r| r.job_of_code(code));
+        match found.map_err(|e| report(&ctx, &e))? {
+            Some(id) => out[at] = id.to_string().into(),
+            None => {
+                let why = if reader.is_none() {
+                    "（資料檔還沒建）"
+                } else {
+                    ""
+                };
+                say(&format!("沒有照做：工作 {}{} 不存在{why}", code.0, code.1));
+                return Err(1);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// 資料檔放哪：`--db` → `$XDG_DATA_HOME/foreman/foreman.db` → `$HOME/.local/share/foreman/foreman.db`。

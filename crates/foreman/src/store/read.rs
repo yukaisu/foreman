@@ -1805,6 +1805,16 @@ impl Reader {
             .collect()
     }
 
+    /// 給人看的編號（`C1004`，拆好的，見 `codes::parse`）是哪件工作；沒有是 `None`。
+    pub fn job_of_code(&self, code: super::codes::Code) -> Result<Option<JobId>, StoreError> {
+        super::codes::job_of(&self.conn, code)
+    }
+
+    /// 這件給人看的編號；還沒編到是 `None`。
+    pub fn code(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        super::codes::code_of(&self.conn, job)
+    }
+
     /// 這張表每次發布的（第幾版, 做了什麼, 原因），照發布順序。
     pub fn publishes(&self, name: &str) -> Result<Vec<(i64, String, String)>, StoreError> {
         let mut stmt = self.conn.prepare(
@@ -1979,7 +1989,8 @@ impl Reader {
     /// 只為進度格，讀壞不連累）→ 讀回凍結的表 → 讀沒答的題 → 算要不要你出手、進度格、等不等你按開始。
     /// 這件自己的錯（`BadState`、`BadSnapshot`、`NoSuchSnapshot`）放進 `Read::Unreadable`；
     /// 資料庫本身的錯往外回，那是後端壞了，不是這一件壞了。
-    fn read_one(&self, raw: RawRow) -> Result<Read, StoreError> {
+    fn read_one(&self, mut raw: RawRow) -> Result<Read, StoreError> {
+        raw.code = super::codes::code_of(&self.conn, raw.id)?;
         match self.readable(&raw) {
             Ok(r) => Ok(Read::Ok(Box::new(r))),
             Err(
@@ -2034,6 +2045,7 @@ impl Reader {
             depth: raw.depth.clone(),
             work_type: raw.work_type.clone(),
             came_from: raw.came_from,
+            code: raw.code.clone(),
         };
         // 判等你不讀回表：做完、取消的不會再等你，讀回壞掉的表只會讓早就收掉的工作一起冒出讀不出來。
         // 做完的只為進度格另讀一次，讀壞了進度格空著、那件照樣讀得出來；讀了也不放進 `table`
@@ -2447,6 +2459,7 @@ struct RawRow {
     depth: Option<String>,
     work_type: Option<String>,
     came_from: Option<JobId>,
+    code: Option<String>,
 }
 
 impl RawRow {
@@ -2479,6 +2492,7 @@ impl RawRow {
             depth: self.depth,
             work_type: self.work_type,
             came_from: self.came_from,
+            code: self.code,
             error,
         }
     }
@@ -2515,6 +2529,7 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         depth: r.get(25)?,
         work_type: r.get(26)?,
         came_from: r.get(27)?,
+        code: None, // 在 `job_codes`，由 `read_one` 補
     })
 }
 

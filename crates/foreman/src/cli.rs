@@ -134,7 +134,7 @@ pub const USAGE: &str = "用法：
   foreman run --tables <步驟表資料夾> [--ledger <流水帳>] [--db <資料檔>] [--every <毫秒>] [--ai fake|claude]
               [--github fake|gh] [--ai-path-prepend <資料夾>] [--claude-every <毫秒>] [--web-port <埠>] [--outputs <資料夾>]
               [--github-poll-ms <毫秒>] [--gitleaks <路徑>] [--backups <資料夾>] [--digest <資料夾>]
-              [--cswap <路徑>] [--model-rules off]
+              [--cswap <路徑>] [--board <資料夾>] [--model-rules off]
                                       在前景每秒巡一輪，有做事才印一行；Ctrl-C 做完這一輪就停
                                       --ai claude：AI 格子叫真的 Claude Code（要先登入；預設 fake 是測試用的假 AI），
                                       只用在這台機器驗過的版本，一個都沒有時網頁照開、AI 先不起，在背景驗（約 3 分半），過了自己接著做。
@@ -154,12 +154,14 @@ pub const USAGE: &str = "用法：
                                       沒給照開，那一項寫「還沒接上」
                                       --cswap：每分鐘用這支 cswap（完整路徑）讀 7 天用量，超過每天進度時，等到條件的工作先不自己開始；
                                       沒給照開，但讀不到用量，等到條件的工作都不會自己開始，要你按
+                                      --board：舊看板的資料夾（完整路徑）。工作編號（C1004 這種）接著它現在最大的號往下編，每發一號在那裡
+                                      建一個同名的空資料夾佔號；資料檔在預設位置卻沒給時不編號，先用數字
                                       --model-rules off：不把控制程式自己寫的規則給 AI 的模型判斷看（只准用在測試環境的資料檔）
                                       --ledger：假的對外動作（fake-external）記在哪；沒給時走到那一格停下說要給
   foreman service install --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
                           [--web-port <埠>] [--outputs <資料夾>] [--github fake|gh] [--ledger <流水帳>]
                           [--ai fake|claude] [--ai-path-prepend <資料夾>] [--gitleaks <路徑>]
-                          [--backups <資料夾>] [--digest <資料夾>] [--cswap <路徑>]
+                          [--backups <資料夾>] [--digest <資料夾>] [--cswap <路徑>] [--board <資料夾>]
                                       把巡查裝成使用者層的常駐服務：開機自己起，被砍掉 1 秒後系統自己起回來；
                                       --outputs 沒給時產出放 ~/workspace/foreman-outputs/
                                       --ai claude：服務叫真的 Claude Code，要給 --ai-path-prepend、這個資料檔要有驗過的版本；
@@ -174,6 +176,8 @@ pub const USAGE: &str = "用法：
                                       同上，補的是 --digest（每日整理放在哪）；已經有而且不一樣就換掉
   foreman service add-cswap --cswap <路徑> [--name <名字>] [--runtime]
                                       同上，補的是 --cswap（讀 7 天用量的程式）；已經有而且不一樣就換掉
+  foreman service add-board --board <資料夾> [--name <名字>] [--runtime]
+                                      同上，補的是 --board（舊看板的資料夾，工作編號接著它往下編）；已經有而且不一樣就換掉
   foreman service add-down-notice [--name <名字>] [--runtime]
                                       同上，補的是「停了、不會自己起來時送一則到 Google Chat」要的那份與兩行
   foreman service remove [--name <名字>] [--runtime]

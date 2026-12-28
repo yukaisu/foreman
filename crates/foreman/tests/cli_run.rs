@@ -79,6 +79,65 @@ fn cmd(home: &Path, args: &[&str]) -> Command {
     c
 }
 
+/// 資料檔在預設位置卻沒給 `--board`：不編號、開場說怎麼補；資料檔在別處的照自己的表編，一個資料夾都不建。
+/// 給了 `--board`：先前開的補上，開著時用指令新開的當場就有號。拿掉 `cmd_run.rs` 看 `is_usual` 那段，第一段會紅。
+#[test]
+fn jobs_are_numbered_only_when_the_old_board_is_known() {
+    let dir = temp_dir("run-board");
+    let usual = dir.join(".local/share/foreman/foreman.db");
+    let other = dir.join("other.db");
+    std::fs::create_dir_all(usual.parent().unwrap()).unwrap();
+    let board = dir.join("board");
+    std::fs::create_dir_all(board.join("C5")).unwrap();
+    std::fs::write(board.join(".board.lock"), "").unwrap();
+    let t = tables();
+    let codes = |db: &Path| -> Vec<Option<String>> {
+        let jobs = Reader::open(db).unwrap().jobs().unwrap().into_iter();
+        jobs.map(|r| store_common::readable(r).row.code).collect()
+    };
+    let go = |db: &Path, more: &[&str], new: bool| -> Vec<String> {
+        let mut args = run_args(db.to_str().unwrap(), "", t.to_str().unwrap());
+        args.drain(3..5);
+        args.extend(more);
+        let mut run = Running::start(&dir, &args);
+        run.wait_for("開場", |ls| ls.iter().any(|l| l.starts_with("指令通道")));
+        if new {
+            // 開好的那句印編號；沒在編的印數字。
+            let said = new_job(&dir, db);
+            let id = codes(db).pop().unwrap().unwrap_or("2".to_string());
+            assert!(said.starts_with(&format!("開好了：工作 {id}「")), "{said}");
+            let table = t.join("demo-program.toml");
+            let later = ["--project", "foreman", "--title", "之後", "--db"];
+            let mut args = vec!["job", "new", table.to_str().unwrap()];
+            args.extend(later);
+            args.push(db.to_str().unwrap());
+            let (_, said, _) = once(&dir, &args);
+            let id = codes(db).pop().unwrap().unwrap_or("3".to_string());
+            assert!(said.starts_with(&format!("開好了：工作 {id}「")), "{said}");
+        }
+        run.signal("TERM");
+        assert_eq!(run.wait().code(), Some(0));
+        run.lines()
+    };
+    let warned = |ls: &[String]| ls.iter().any(|l| l.contains("add-board --board"));
+    for db in [&usual, &other] {
+        new_job(&dir, db);
+    }
+    assert!(warned(&go(&usual, &[], true)));
+    assert_eq!(codes(&usual), [None, None, None]);
+    assert!(!warned(&go(&other, &[], false)));
+    assert_eq!(codes(&other), [Some("C1".to_string())]);
+    let at = board.to_str().unwrap();
+    assert!(!warned(&go(&usual, &["--board", at], true)));
+    let want = ["C6", "C7", "C8", "C9", "C10"].map(|c| Some(c.to_string()));
+    assert_eq!(codes(&usual), want);
+    assert!(board.join("C10").is_dir());
+    let relative = ["run", "--web-port", "0", "--tables", at, "--board", "board"];
+    let (code, _, err) = once(&dir, &relative);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("--board 要給完整路徑"), "{err}");
+}
+
 /// 跑完一個指令：結束碼、標準輸出、錯誤輸出。
 fn once(home: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let out = cmd(home, args).output().unwrap();
@@ -146,7 +205,7 @@ fn without_cswap_nothing_starts_by_itself() {
 }
 
 /// 用示範表開一件開好就開始的工作。
-fn new_job(dir: &Path, db: &Path) {
+fn new_job(dir: &Path, db: &Path) -> String {
     let table = tables().join("demo-program.toml");
     let (code, out, err) = once(
         dir,
@@ -164,6 +223,7 @@ fn new_job(dir: &Path, db: &Path) {
         ],
     );
     assert_eq!(code, Some(0), "{out}{err}");
+    out
 }
 
 /// 一支跑著的 `foreman run`：標準輸出一行一行收進來；丟掉時一定收掉，不留孤兒行程。
@@ -359,7 +419,7 @@ fn demo_job_prints_only_busy_rounds_and_stops_after_the_round() {
         let keys = std::fs::read_to_string(&ledger).unwrap();
         assert_eq!(keys.lines().count(), 3, "{keys}");
         let (_, show, _) = once(&dir, &["job", "show", "1", "--db", db.to_str().unwrap()]);
-        assert!(show.starts_with("工作 1「示範」：本週，走完了"), "{show}");
+        assert!(show.starts_with("工作 C1「示範」：本週，走完了"), "{show}");
     }
 }
 
@@ -942,8 +1002,10 @@ fn readme_walkthrough_runs_as_written() {
     running.signal("INT");
     assert_eq!(running.wait().code(), Some(0), "{:#?}", running.lines());
     let (_, show, _) = once(&dir, &["job", "show", "1", "--db", db.to_str().unwrap()]);
+    let want = "工作 C1「跑巡查」：本週，走完了（第 4 版）";
+    assert!(readme_section().contains(want), "README 沒寫「{want}」");
     assert!(
-        show.starts_with("工作 1「跑巡查」：本週，走完了（第 4 版）"),
+        show.starts_with(want),
         "README 寫的 job show 第一行對不上：{show}"
     );
     assert_eq!(std::fs::read_to_string(&ledger).unwrap().lines().count(), 3);

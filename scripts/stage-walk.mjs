@@ -26,6 +26,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { ITEMS, NAUGHTY, USAGE, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, pressOnce, pressUntil, sevenPass, triedAgain, tryAgain, usedOut, voidPass, walkTask, walkedThrough, WANT } from './stage-args.mjs';
 import { CONFIRM_GAP_MS } from '../web/js/act.js';
 import { loadPlaywright } from './web-check.mjs';
+import { openedJob } from './job-id.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = process.env.FOREMAN_STAGE_HOME ?? join(homedir(), '.local', 'share', 'foreman-stage');
@@ -206,7 +207,7 @@ const [title, purpose] = SMALL ? smallTask(N) : walkTask(N, { park: PARK, screen
 console.log(`第 ${N} 輪：commit ${deployed.slice(0, 7)}，題目「${title}」，產出 ${out}`);
 const opened = await foreman('job', 'new', SMALL ? 'small-fix' : 'code-change', '--project', 'playground', '--title', title, '--purpose', purpose,
   ...(SMALL ? [] : ['--given', `touches_ui=${SCREENS}`, '--given', 'risk=high', '--risk-why', '測試環境驗收要停在核准計畫']), '--now');
-const id = Number(/工作 (\d+)/.exec(opened)?.[1]);
+const id = openedJob(opened, DB);
 if (!Number.isInteger(id)) stop(`開工作沒印出編號：${opened}`);
 const steps = stepIds(id);
 

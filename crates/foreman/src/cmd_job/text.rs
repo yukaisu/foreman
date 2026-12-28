@@ -6,6 +6,7 @@
 use crate::guard::BY_AUTO_MODE;
 use crate::inbox::wire::Waiting;
 use crate::store::ADD_AGAIN_MIN;
+use crate::store::codes::label;
 use crate::store::denials::DeniedRow;
 use crate::store::helpers::{HelperRow, ROUND};
 use crate::store::snap::AccountRow;
@@ -1025,7 +1026,13 @@ pub fn opened_now(
 ) -> String {
     // 「工作 7「試新版」，用 demo-gates 表第 2 版（試用版）」：用表名開、或用到試用版時多那一段。
     let used = used.map(|u| format!("，{u}")).unwrap_or_default();
-    let named = format!("工作 {id}「{title}」{}{used}", self::under(under));
+    let code = match &back {
+        Ok(Some(Read::Ok(r))) => r.row.code.as_deref(),
+        Ok(Some(Read::Unreadable(u))) => u.code.as_deref(),
+        _ => None,
+    };
+    let label = label(id, code);
+    let named = format!("工作 {label}「{title}」{}{used}", self::under(under));
     let why = match back {
         Ok(Some(Read::Ok(r))) => {
             if r.row.job.status == Status::Pending {
