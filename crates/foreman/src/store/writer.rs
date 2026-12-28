@@ -33,14 +33,14 @@ use super::codes::Numbering;
 use super::schema;
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
-    BlockWrite, Brief, By, Changed, DigestOpened, DropTrial, Dropped, EditAct, EffectId, GrantAct,
-    HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened, LaneWrap, LaneWrapped, Ledger,
-    LedgerAct, LeftoverDone, LeftoverWrite, LookAct, MarkAct, Marked, Millis, MoveAct, NewJob,
-    NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PaceWrite, PickAct, Project, Publish,
-    PublishOutcome, Published, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct, Reopening,
-    SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState,
-    TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite,
-    WaitDone, WaitWrite, Words, apply, probe,
+    BlockWrite, Brief, By, Changed, ChoreDrop, ChoreDropped, DigestOpened, DropTrial, Dropped,
+    EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened,
+    LaneWrap, LaneWrapped, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, LookAct, MarkAct,
+    Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened, Opening,
+    PaceWrite, PickAct, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite,
+    RearrangeAct, ReopenAct, Reopening, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
+    TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone,
+    UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -126,6 +126,8 @@ enum Request {
     LaneWrap(Box<LaneWrap>, SyncSender<Result<LaneWrapped, StoreError>>),
     /// 把處理過的一件拿回來（規則在 `leftovers.rs`）。
     TakeBack(Box<TakeBackAct>, SyncSender<Result<TookBack, StoreError>>),
+    /// 從小事清單拿掉一件（規則在 `chores.rs`）。
+    DropChore(ChoreDrop, SyncSender<Result<ChoreDropped, StoreError>>),
     Block(BlockWrite, SyncSender<Result<BlockDone, StoreError>>),
     /// 巡查把一件剩下的事開成工作（規則在 `leftovers.rs`）。
     Leftover(
@@ -495,6 +497,11 @@ impl Handle {
         self.ask(|reply| Request::LaneWrap(Box::new(act), reply))
     }
 
+    /// 從小事清單拿掉一件；拿不掉回 `ChoreRefused`。成功發整頁的通知：碰到它的工作，剩事那一行會變。
+    pub fn drop_chore(&self, act: ChoreDrop) -> Result<ChoreDropped, StoreError> {
+        self.ask(|reply| Request::DropChore(act, reply))
+    }
+
     /// 把處理過的一件剩下的事拿回來；原本那件已經結束時另開一件小修。成功發兩件的通知（另開的那件有才發）。
     pub fn take_back(&self, act: TakeBackAct) -> Result<TookBack, StoreError> {
         self.ask(|reply| Request::TakeBack(Box::new(act), reply))
@@ -845,6 +852,10 @@ fn serve(
                         job_changed(act.job, l.version),
                     ]
                 });
+            }
+            Request::DropChore(act, reply) => {
+                let result = apply::chores::remove(&mut conn, clock(), &act);
+                out.answer(&mut conn, reply, result, |_| vec![Changed::Page]);
             }
             Request::TakeBack(act, reply) => {
                 let result = apply::leftovers::take_back(&mut conn, clock(), &act);
@@ -1388,6 +1399,7 @@ impl Request {
             },
             // 只有人會做：終端機的指令、網頁的配對列、網頁的〔看完了〕。
             Request::Block(..)
+            | Request::DropChore(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
             | Request::AddKey(..)
@@ -1446,6 +1458,7 @@ impl Request {
             | Request::LaneNew(..)
             | Request::LaneWrap(..)
             | Request::TakeBack(..)
+            | Request::DropChore(..)
             | Request::Block(..)
             | Request::Leftover(..)
             | Request::Switch(..)

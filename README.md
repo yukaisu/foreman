@@ -814,7 +814,7 @@ foreman board undo
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
 | `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
@@ -2411,6 +2411,7 @@ AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼�
   ```
 
   - **同一件只留一筆**：寫交接的 AI 看得到同專案清單上還沒做的，報的是同一件就寫它的號（`same_as`），清單那件多一個來源。寫了不存在、已經清掉、或別的專案的號，當新的一筆。
+  - **不想做的拿掉**：`foreman small drop 7 --why "手冊那段下週就刪了"`，7 是清單的號。應該看到 `拿掉了：清單 7「…」（工作 C998 碰到的）`；來源那件的 `job show` 寫得出是誰拿的、為什麼。已經開成一批的、清掉了的、沒有這個號的不收，印 `沒有拿掉：` 加原因，結束碼 1。你本人與編輯器裡的 AI 能下，工作裡的 AI 不能。拿掉之後同一件又被報進來、AI 寫了它的號的，記在原本那件上，不會再做；沒認出來的當新的一筆。
   - **什麼時候開一批**：同一個專案有三件沒開過的，或最舊的放滿三天。一批最多五件，開成一件小修（`small-fix` 登記的現行版），標題「一次清掉 N 件小事」，一批一個 PR。一批一定停在〔開始〕等你，專案設了「不用等你按」也一樣。
   - **先不開**：同專案有工作正在交接或還沒收完（它們可能報同一件事）、前一批還沒合併、自動開的已經有三件在跑。停下等你、問了你一題在等答案、放棄、移到以後的都讓出名額；你自己按下去的不算，照〈同時做幾件〉。
   - 專案還沒登記的（例如不屬於哪個專案的報告）不收，留在原本那件，下面寫「還沒自動開：」加原因，每十分鐘再試，登記好就收。
@@ -2432,7 +2433,7 @@ AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼�
   - 指令只能關：`foreman project auto-start demo --off`，應該看到 `記好了：demo 自動開的小修要等你按〔開始〕`，編輯器裡的 AI 也能下。`foreman project list` 看得到現在是哪一種。
   - 打開了也只管程式自動開的那種、第一次走到〔開始〕的那一刻。打開之前就停著的、你按過〔改方向〕的、你自己開的、拿回來另開的，都照舊等你按。
 - **登記**：`foreman job settle 31 --done "怎麼做完的"`、`--drop "為什麼不用做"`、`--job 14`（變成工作 14）三選一，`--said` 可以帶你的原話。31 是件號，`job show` 每件最前面的數字，跟工作編號是兩套號；印回來的句子帶那件的內容，打錯看得出來。應該看到 `記好了：31「…」不用做。工作 12 還有 1 件沒處理`；最後一件印 `…工作 12 沒有剩下的事了，走完了`。同一件登記第二次不收；變成的那件工作放棄了，可以再登記一次。
-- **拿回來**：登記錯、或 AI 自己劃錯的，三天內的在網頁「收尾」點開「現在不用你的」（沒有這種件時，那行寫「最近劃掉的」），按那件旁邊的〔拿回來〕；更早的用 `foreman job take-back 33 --why "工作 9 沒有包含這件"`。原本那件還沒結束就放回清單，留給你處理；已經結束的不重新打開，另開一件小修（`small-fix`）、停在〔開始〕等你，小修的步驟表沒發布就不收。重做交接時換掉的舊份、變成的工作還沒放棄的、原本那件換到沒有收尾那關的步驟表版本又還沒做完的，都不收。收進小事清單、或放回清單的也不收（拿回來會變兩件）：還在清單上、不想做，等它開成一批，在〔開始〕說那件不要；已經清掉、又想做，另開一件。
+- **拿回來**：登記錯、或 AI 自己劃錯的，三天內的在網頁「收尾」點開「現在不用你的」（沒有這種件時，那行寫「最近劃掉的」），按那件旁邊的〔拿回來〕；更早的用 `foreman job take-back 33 --why "工作 9 沒有包含這件"`。原本那件還沒結束就放回清單，留給你處理；已經結束的不重新打開，另開一件小修（`small-fix`）、停在〔開始〕等你，小修的步驟表沒發布就不收。重做交接時換掉的舊份、變成的工作還沒放棄的、原本那件換到沒有收尾那關的步驟表版本又還沒做完的，都不收。收進小事清單、或放回清單的也不收（拿回來會變兩件）：還在清單上、不想做，下 `foreman small drop 7 --why "為什麼不用做"`，已經開成一批的在〔開始〕說那件不要；已經清掉、又想做，另開一件。
 - **相關的放同一塊**：`foreman job blocks` 列還沒談完的塊，`foreman job blocks 5` 印那一塊每件的前因後果與建議。寫交接的 AI 說幾件要放一起、又寫了為什麼才放一起，沒寫的一件一塊；跟同專案還沒談完的某一塊相關，也可以併進去。不同專案的不放一塊。
   - 「幾件要你」算的是還沒處理、程式也不會自動開的，加上變成的小修停下來等你按、問了你一題、出錯停住、或被放棄了的。AI 正在做的、在等日子的不算。一塊裡每一件都有結果了就不再列。
   - 分錯了：`foreman job split 31` 把那件拿出來自己一塊，之後新的剩事不會再放進去。

@@ -50,11 +50,11 @@ const WRITES: [&str; 7] = [
     "INSERT", "UPDATE", "DELETE", "REPLACE", "DROP", "CREATE", "ALTER",
 ];
 
-/// 一行裡有沒有以這個字開頭的字串（不分大小寫，前面可以有空白）。
+/// 一行裡有沒有以這個字開頭的字串（不分大小寫，前面可以有空白）。只有這個字的不算：那是子指令的名字。
 fn has_sql(line: &str, word: &str) -> bool {
     line.split('"').skip(1).step_by(2).any(|inside| {
         inside
-            .trim_start()
+            .trim()
             .to_ascii_uppercase()
             .starts_with(&format!("{word} "))
     })

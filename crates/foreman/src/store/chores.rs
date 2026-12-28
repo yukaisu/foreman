@@ -7,6 +7,7 @@
 //! - 一件只歸裝過它、編號最大的那一批（`OWNED`）：舊的那批重做交接時，不能動到已經進了新一批的。
 //! - `chore_batches` 一列都不刪：沒做成、放棄各幾次從列數來，存成另一個數字的話交接重做會重複加。
 //! - 一批自己沒做成的那件，剩事不記 `chore_id`：記了這一批會變成那件的來源，層數（`leftovers.rs` 的 `layers`）多算一層。
+//! - 用指令拿掉的（`REMOVED`）不再動：那一批重做交接、放棄都從頭算，不跳過就會寫回清單。又被報進來掛回那一筆，不變新的一件。
 //! - 沒交代的不算修好：這一批結束時還空著的放回清單（`ended`），〔跳過〕交接不經過 `account`，靠它接住。
 
 use super::leftovers::{
@@ -17,7 +18,7 @@ use super::*;
 use crate::store::codes::{code_of, label};
 use crate::store::read::{busy_sql, child_busy};
 use crate::store::said::SaidLeftover;
-use crate::store::{Brief, ChoreRow, LeftoverDone};
+use crate::store::{Brief, ChoreDrop, ChoreDropped, ChoreRow, LeftoverDone};
 use crate::taipei::day;
 use foreman_core::table::Step;
 
@@ -38,6 +39,20 @@ pub(super) const TO_YOU: &str = "已經交給你處理";
 /// 不在清單上了的一件，去了哪裡的一句（接在「小事清單第 N 件」後面）；還在的是空的。交給使用者的還沒了結，不能說清掉了。
 pub(in crate::store) const OVER: &str = "CASE WHEN settled_at IS NULL THEN NULL WHEN state = 'yours' \
      THEN '已經交給你處理（' || coalesce(how, '') || '）' ELSE '已經清掉了（' || coalesce(how, '') || '）' END";
+
+/// 用指令拿掉的一件，`how` 開頭的字（後面接理由）；第一個是使用者下的，第二個是編輯器裡的 AI。`REMOVED` 認這兩句。
+const TAKEN_OFF: [&str; 2] = ["你用指令拿掉：", "編輯器裡的 AI 拿掉："];
+
+/// 用指令拿掉的（`chores` 的欄位）。
+const REMOVED: &str = "(state = 'dropped' AND (instr(how, '你用指令拿掉：') = 1 OR instr(how, '編輯器裡的 AI 拿掉：') = 1))";
+
+/// 拿掉過的再列給寫交接的 AI 看幾天：只為了題目不要越來越長。更久的又被報進來、變成新的一件時就調長。
+const TELL_REMOVED: Millis = 30 * 86_400_000;
+
+fn removed(tx: &Transaction, chore: i64) -> Result<bool, StoreError> {
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM chores WHERE id = ?1 AND {REMOVED})");
+    Ok(tx.query_row(&sql, [chore], |r| r.get(0))?)
+}
 
 fn named(conn: &Connection, job: JobId) -> Result<String, StoreError> {
     Ok(format!(
@@ -82,15 +97,17 @@ fn times(tx: &Transaction, chore: i64, result: &str) -> Result<i64, StoreError> 
 
 // ---- 進清單 ----
 
-/// AI 說是清單第 `same` 件：真的在這個專案的清單上、還沒清掉，回它的號。
+/// AI 說是清單第 `same` 件：真的在這個專案的清單上、還沒清掉（或用指令拿掉過），回它的號。
 pub(super) fn on_list(
     tx: &Transaction,
     project: &str,
     same: Option<i64>,
 ) -> Result<Option<i64>, StoreError> {
-    let sql = "SELECT id FROM chores WHERE id = ?1 AND project = ?2 AND state IN ('open', 'batch')";
+    let sql = format!(
+        "SELECT id FROM chores WHERE id = ?1 AND project = ?2 AND (state IN ('open', 'batch') OR {REMOVED})"
+    );
     Ok(tx
-        .query_row(sql, params![same, project], |r| r.get(0))
+        .query_row(&sql, params![same, project], |r| r.get(0))
         .optional()?)
 }
 
@@ -116,6 +133,45 @@ pub(super) fn collect(
     };
     let (from, version) = list_it(tx, now, item, chore)?;
     Ok(LeftoverDone::Listed { from, version })
+}
+
+/// 用指令拿掉一件：還在清單上、沒開成一批的才收。檢查與寫入同一筆，跟 `open_batch` 不會撞。
+pub(in crate::store) fn remove(
+    conn: &mut Connection,
+    now: Millis,
+    act: &ChoreDrop,
+) -> Result<ChoreDropped, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let chore = act.chore;
+    let no = |why: String| Err(StoreError::ChoreRefused { chore, why });
+    let sql = format!(
+        "SELECT what, state, {OVER}, (SELECT max(job_id) FROM chore_batches b WHERE b.chore_id = chores.id) \
+         FROM chores WHERE id = ?1"
+    );
+    type Found = (String, String, Option<String>, Option<JobId>);
+    let found: Option<Found> = tx
+        .query_row(&sql, [chore], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .optional()?;
+    let Some((what, state, over, job)) = found else {
+        return no("不存在".to_string());
+    };
+    if let Some(over) = over {
+        return no(over);
+    }
+    if let ("batch", Some(job)) = (state.as_str(), job) {
+        let job = named(&tx, job)?;
+        return no(format!(
+            "在{job} 那一批裡，在那件的〔開始〕說不要，或等它做完"
+        ));
+    }
+    let who = TAKEN_OFF[usize::from(act.editor)];
+    let how = format!("{who}{}", one_line(act.why.as_str()));
+    set(&tx, now, chore, "dropped", Some(&how))?;
+    let from = sources(&tx, chore)?;
+    tx.commit()?;
+    Ok(ChoreDropped { chore, what, from })
 }
 
 // ---- 開一批 ----
@@ -304,6 +360,8 @@ fn sources(conn: &Connection, chore: i64) -> Result<String, StoreError> {
 pub(super) enum Fate {
     /// 沒做成，放回清單第幾件：剩事當場收掉。
     Back(i64),
+    /// 用指令拿掉過的，不放回去：剩事當場劃掉。
+    Gone(i64),
     /// 交給使用者的原因。
     Yours(&'static str),
 }
@@ -326,6 +384,9 @@ pub(super) fn account(
     let sql = format!("SELECT b.chore_id FROM chore_batches b WHERE {OWNED}");
     let mut twice = Vec::new();
     for id in ids(tx, &sql, [job])? {
+        if removed(tx, id)? {
+            continue;
+        }
         let sql = "UPDATE chore_batches SET result = NULL WHERE job_id = ?1 AND chore_id = ?2";
         tx.execute(sql, [job, id])?;
         let about = || (list.iter()).filter(|(x, ..)| x.same_as == Some(id));
@@ -356,10 +417,17 @@ pub(super) fn account(
             set(tx, now, id, "batch", None)?;
         }
     }
+    let mut gone = Vec::new();
+    for id in &every {
+        if removed(tx, *id)? {
+            gone.push(*id);
+        }
+    }
     Ok((list.iter())
         .map(|(x, theirs, _)| {
             let id = x.same_as.filter(|id| every.contains(id))?;
             match x.kind.as_str() {
+                "ai" | "later" if gone.contains(&id) => Some(Fate::Gone(id)),
                 "ai" | "later" if *theirs => None,
                 "ai" | "later" if twice.contains(&id) => {
                     Some(Fate::Yours("試了兩次沒做成，交給你看"))
@@ -412,6 +480,9 @@ pub(super) fn given_up(
         }
     };
     for id in all {
+        if removed(tx, id)? {
+            continue;
+        }
         if let Some(how) = &how {
             mark(tx, job, id, "dropped")?;
             set(tx, now, id, "dropped", Some(how))?;
@@ -481,28 +552,42 @@ pub(in crate::store) fn list(conn: &Connection, now: Millis) -> Result<Vec<Chore
     Ok(out)
 }
 
-/// 給 AI 看的：（號, 內容）。`mine` 是真的列這一批的，否則列同專案清單上還沒清掉、不在這一批的。
+/// 給 AI 看的：（號, 內容）。`mine` 是真的列這一批的，否則列同專案清單上還沒清掉、不在這一批的，
+/// 加上最近用指令拿掉的：不列的話，又碰到時會當成新的一件。
 pub(in crate::store) fn told(
     conn: &Connection,
+    now: Millis,
     job: JobId,
     project: &str,
     mine: bool,
 ) -> Result<Vec<(i64, String)>, StoreError> {
     let sql = if mine {
         format!(
-            "SELECT b.chore_id FROM chore_batches b WHERE {OWNED} AND ?2 <> '' ORDER BY b.chore_id"
+            "SELECT b.chore_id FROM chore_batches b WHERE {OWNED} AND ?2 <> '' AND ?3 > 0 ORDER BY b.chore_id"
         )
     } else {
-        "SELECT id FROM chores WHERE project = ?2 AND state IN ('open', 'batch') \
-         AND id NOT IN (SELECT chore_id FROM chore_batches WHERE job_id = ?1) ORDER BY id"
-            .to_string()
+        format!(
+            "SELECT id FROM chores WHERE project = ?2 AND (state IN ('open', 'batch') OR ({REMOVED} AND settled_at > ?3)) \
+             AND id NOT IN (SELECT chore_id FROM chore_batches WHERE job_id = ?1) ORDER BY id"
+        )
     };
-    let all = ids(conn, &sql, params![job, project])?.into_iter();
+    let all = ids(conn, &sql, params![job, project, now - TELL_REMOVED])?.into_iter();
     all.map(|id| {
-        let sql = "SELECT what, why FROM chores WHERE id = ?1";
-        let text = conn.query_row(sql, [id], |r| {
+        let sql = format!("SELECT what, why, iif({REMOVED}, how, NULL) FROM chores WHERE id = ?1");
+        let text = conn.query_row(&sql, [id], |r| {
             let (what, why): (String, String) = (r.get(0)?, r.get(1)?);
-            Ok(format!("{}（{}）", one_line(&what), one_line(&why)))
+            let text = format!("{}（{}）", one_line(&what), one_line(&why));
+            let how: Option<String> = r.get(2)?;
+            let why = how
+                .as_deref()
+                .and_then(|h| TAKEN_OFF.iter().find_map(|t| h.strip_prefix(t)));
+            Ok(match why.filter(|_| !mine) {
+                Some(why) => format!(
+                    "{text}。拿掉過：{}。又碰到照樣寫這個號，不會再做",
+                    unstopped(why)
+                ),
+                None => text,
+            })
         })?;
         Ok((id, text))
     })

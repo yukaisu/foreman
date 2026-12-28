@@ -179,6 +179,7 @@ pub const CHANGES: &[(&str, &str)] = &[
         "job",
         " new start approve reject retry give drop switch switch-back criteria settle take-back split talk attach detach wait hold-plan ",
     ),
+    ("small", " drop "),
     ("upgrade", " pick undo "),
     ("project", " set check auto-start "),
     ("board", " import undo "),

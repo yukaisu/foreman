@@ -343,6 +343,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::NoSuchBlock(_)
         | StoreError::LeftoverSettled(_)
         | StoreError::BadLeftover { .. }
+        | StoreError::ChoreRefused { .. }
         | StoreError::ProjectNotReady { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }
@@ -369,6 +370,7 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
             "沒有照做：工作 {job} 現在是第 {current} 版，你帶的是第 {seen} 版，你看到的已經是舊的；先 {} 再決定",
             ctx.cmd(&format!("show {job}"))
         ),
+        StoreError::ChoreRefused { .. } => format!("沒有拿掉：{e}"),
         StoreError::NoSuchJob(job) => format!("沒有照做：工作 {job} 不存在"),
         StoreError::Locked { lock_file } => format!(
             "有人在寫這個資料檔，這次沒寫；等它結束再試（鎖檔 {}）",

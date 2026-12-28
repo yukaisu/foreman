@@ -1418,18 +1418,19 @@ impl Reader {
         chores::list(&self.conn, now)
     }
 
-    /// 給寫交接的 AI 認同一件用：同專案清單上還沒清掉、不在工作 `job` 這一批的（號, 內容）。
+    /// 給寫交接的 AI 認同一件用：同專案清單上還沒清掉（與最近用指令拿掉）、不在工作 `job` 這一批的（號, 內容）。
     pub fn chores_to_match(
         &self,
+        now: Millis,
         job: JobId,
         project: &str,
     ) -> Result<Vec<(i64, String)>, StoreError> {
-        chores::told(&self.conn, job, project, false)
+        chores::told(&self.conn, now, job, project, false)
     }
 
     /// 工作 `job` 是小事湊成的一批時，還歸它管的每一件（號, 內容）；不是就是空的。
     pub fn chores_in(&self, job: JobId) -> Result<Vec<(i64, String)>, StoreError> {
-        chores::told(&self.conn, job, "-", true)
+        chores::told(&self.conn, Millis::MAX, job, "-", true)
     }
 
     /// 停在收尾的這件，程式會接手的剩事現在為什麼沒去做；沒什麼擋著回 `None`。

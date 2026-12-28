@@ -158,6 +158,9 @@ pub(super) fn save(
         let dropped = x.kind == "drop" && doubt.is_none();
         let (state, how) = match fate {
             Some(chores::Fate::Back(id)) => ("done", Some(format!("{PUT_BACK} {id} 件"))),
+            Some(chores::Fate::Gone(id)) => {
+                ("dropped", Some(format!("小事清單第 {id} 件已經拿掉了")))
+            }
             _ if dropped => ("dropped", Some(x.kind_why.clone())),
             _ => ("open", None),
         };
@@ -740,7 +743,9 @@ pub(in crate::store) fn take_back(
                 };
                 format!("小事清單第 {chore} 件{over}，不用拿回來；{next}")
             }
-            None => format!("在小事清單第 {chore} 件，開批時在〔開始〕說不要就好"),
+            None => {
+                format!("在小事清單第 {chore} 件，不想做就 foreman small drop {chore} --why <原因>")
+            }
         }));
     }
     // 重做時程式換掉的舊份：同一件多半在新的那份裡，拿回來會變兩件。你登記過的照收。
