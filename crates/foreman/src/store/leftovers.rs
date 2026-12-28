@@ -159,9 +159,11 @@ pub(super) fn save(
     Ok(())
 }
 
-/// 合併後的格子分三種：〔跳過〕那顆的字、留下的那件剩事寫什麼都照它（格式說明 `detail.skip`）。
-pub fn skip_kind(step: &Step) -> &'static str {
+/// 跳得過去的格子分四種：〔跳過〕那顆的字、留下的那件剩事寫什麼都照它（格式說明 `detail.skip`）。
+/// `conclude` 是討論、量測、寫文件的結論（表不收改檔）：沒有合併過程式，字不能跟交接一樣。
+pub fn skip_kind(table: &Table, step: &Step) -> &'static str {
     match &step.body {
+        _ if step.gives_leftovers() && table.no_changes => "conclude",
         _ if step.gives_leftovers() => "handoff",
         Body::Program { action, .. } if action == CLEANUP => "cleanup",
         _ => "other",
@@ -183,7 +185,11 @@ pub(super) fn skipped(tx: &Transaction, now: Millis, before: &Loaded) -> Result<
     let Some(step) = table.steps.get(*step) else {
         return Err(StoreError::Refused(Refusal::NotNow));
     };
-    let (what, advice) = match skip_kind(step) {
+    let (what, advice) = match skip_kind(&table, step) {
+        "conclude" => (
+            "結論沒寫成：談到哪、還剩什麼事沒有人整理".to_string(),
+            "請 AI 看過〔對話〕與看法，把結論與還沒做完的事補寫出來；都清楚了就登記成做完了",
+        ),
         "handoff" => (
             "交接沒寫成：還剩什麼事沒有人整理".to_string(),
             "請 AI 看過這次的改動，把還沒做完的事列出來；都做完了就登記成做完了",

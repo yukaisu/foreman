@@ -343,6 +343,9 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::NoSuchBlock(_)
         | StoreError::LeftoverSettled(_)
         | StoreError::BadLeftover { .. }
+        | StoreError::NoSuchPrevent(_)
+        | StoreError::PreventStale(_)
+        | StoreError::PreventRefused(_)
         | StoreError::ProjectNotReady { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }

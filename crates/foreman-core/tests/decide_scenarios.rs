@@ -960,7 +960,7 @@ fn merged(tail: &str) -> W {
 }
 
 /// 合併後的格子做不完，按跳過：記一筆、往下一格走，那格的不見次數歸零。三個條件缺一個都不收：
-/// 停的是 AI 或程式格子、程式已經合併（停在合併那格不算）、後面有收尾那關。
+/// 停的是 AI 或程式格子、程式已經合併（停在合併那格不算；不改檔的表停在交剩下的事那格也算）、後面有收尾那關。
 fn s_skip_after_merge() {
     let end = "[[step]]\nid = \"w\"\nkind = \"gate\"\ntitle = \"收尾\"\nask = \"wrap_up\"\n";
     // 交接沒做完、AI 自己說不過，都收；停在下一格等走。
@@ -1040,6 +1040,31 @@ fn s_skip_after_merge() {
     let run = w.run();
     assert!(!can_skip(&w.t, &w.job));
     assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
+    // 討論與量測（不收 AI 改的檔）沒有合併這回事：停在交剩下的事那格就收；停在別格、改程式又沒合併的照舊不收。
+    for (no_changes, stop, can) in [(true, "h", true), (true, "a", false), (false, "h", false)] {
+        let t = parse(&format!(
+            "format = 11\nname = \"t\"\ntitle = \"沒有合併\"\nno_changes = {no_changes}\n{}{}{end}",
+            "[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"a.md\"\n",
+            "[[step]]\nid = \"h\"\nkind = \"ai\"\nprompt = \"h.md\"\ngives = [\"leftovers\"]\n",
+        ))
+        .unwrap();
+        let mut w = W::new(t, &[]);
+        w.start();
+        if stop == "h" {
+            w.through(&["a"]);
+        }
+        w.go(stop);
+        w.broke("逾時");
+        let run = w.run();
+        assert_eq!(can_skip(&w.t, &w.job), can, "{no_changes} {stop}");
+        if can {
+            let step = w.idx(stop);
+            w.ok(Event::SkipAfterMerge { run });
+            assert_eq!(w.job.status, Status::Ready { step: step + 1 });
+        } else {
+            assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
+        }
+    }
     // 停在開子工作那格（子工作開不成）：不是 AI 或程式格子，不收。
     let t = parse(&format!(
         "format = 7\nname = \"t\"\ntitle = \"合併後開子工作\"\n{}{}{}{end}",

@@ -2,7 +2,8 @@
 //! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、專案以前踩過的坑（登記過教訓檔的專案，`lessons.rs` 列的格子才有）、寫作風格、風險、可以派小幫手（步驟表准派的格子）、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子，審查與拍圖除外：話不送給它；交接的換一種說法）、
 //! 給使用者看的檔（設了產出資料夾才有）、標了「懂透」的工作審程式時多交的講解、說明卡（步驟表要它交的格子）、這一格要交的。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
-//! 最前面是「不歸你做的事」（派工單的 `rules_note`，舊版控制程式寫的派工單讀成要印）。
+//! 最前面是「不歸你做的事」（派工單的 `rules_note`，舊版控制程式寫的派工單讀成要印），接著是每個專案都要照做的規則（使用者在「避免再犯」決定的）；
+//! 最後面是以後怎麼防那一題（`prevent.rs`，交剩下的事的格子與補答才有）。
 //! 派工單沒有的段不印。例外是「做到一半收到使用者的話時」那段：派工單有「這件工作」、這一格又不是審查就印，所以舊版控制程式寫的派工單
 //! 組出來的題目會多這一段與「不歸你做的事」，其他跟以前一字不差。
 //!
@@ -15,6 +16,7 @@ use super::message::{
     OrderMockup, OrderRead, TookOver,
 };
 use super::outputs::MOCKUPS;
+use super::prevent;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SHOTS_DIR, TO_USER};
 use crate::engine::program::github::title;
 use crate::guard::helpers::AT_ONCE;
@@ -91,6 +93,7 @@ pub fn push(text: &mut String, order: &Order) {
     if order.rules_note {
         text.push_str(RULES_NOTE);
     }
+    prevent::push_rules(text, &order.shared_rules);
     if let Some(b) = &order.brief {
         push_goal(text, b, order);
     }
@@ -147,6 +150,9 @@ pub fn push(text: &mut String, order: &Order) {
         text.push_str(EXPLAIN_ASK);
     }
     push_gives(text, order);
+    if let Some(ask) = &order.prevent {
+        prevent::push(text, ask);
+    }
 }
 
 /// 「一定要使用者本人按〔合併〕的檔」那段的標題；審計畫的題目指到它，改字要一起改。

@@ -211,6 +211,11 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Err(e) => return report(ctx, &e),
     }
 
+    match prevent_lines(&reader, job) {
+        Ok(lines) => lines.iter().for_each(|l| say(l)),
+        Err(e) => return report(ctx, &e),
+    }
+
     // 開工作時給的，與之後算出來、補上的分開印；做完的工作補讀表也失敗時分不出來，全部算一起。
     let given_here = |name: &str| {
         table.is_none_or(|t| {
@@ -817,4 +822,51 @@ fn table_version(reader: &Reader, name: &str, fingerprint: &str) -> Result<Strin
         Some(v) => format!(" 表第 {v} 版（現行是第 {current} 版）"),
         None => format!("（沒登記的版本；現行是第 {current} 版）"),
     })
+}
+
+/// 「以後怎麼防」答了什麼：寫進「避免再犯」的哪幾筆、答「沒有」的理由、排除掉的事；結束了還沒答的寫走到哪。
+/// 還沒走到要答的時候，一行都不印。
+fn prevent_lines(reader: &Reader, job: JobId) -> Result<Vec<String>, StoreError> {
+    let plain = text::plain;
+    let mut lines = Vec::new();
+    if let Some(answer) = reader.prevent_answer(job)? {
+        let why = answer.none_why.as_deref().map(plain);
+        match (answer.how.as_str(), why, answer.with_job) {
+            ("with", _, Some(with)) => {
+                lines.push(format!("以後怎麼防：跟工作 {with} 一起答了，看那一件"));
+            }
+            ("waived", ..) => lines.push("以後怎麼防：使用者說不用補答".to_string()),
+            (_, Some(why), _) => lines.push(format!("以後怎麼防：沒有要防的：{why}")),
+            _ => {}
+        }
+        for item in reader.prevent_items()? {
+            if item
+                .seen
+                .iter()
+                .any(|s| s.job.as_ref().is_some_and(|(id, _)| *id == job))
+            {
+                lines.push(format!(
+                    "以後怎麼防：避免再犯第 {} 筆「{}」",
+                    item.id,
+                    plain(&item.title)
+                ));
+            }
+        }
+        for (what, why) in &answer.passed_over {
+            lines.push(format!("  不用防的：{}：{}", plain(what), plain(why)));
+        }
+    }
+    if let Some(owed) = reader.prevent_owed()?.into_iter().find(|o| o.job == job) {
+        let state = match (owed.state.as_str(), owed.with_job, owed.ask_job) {
+            ("with", Some(with), _) => format!("等工作 {with} 一起答"),
+            ("running", _, Some(ask)) => format!("背景在補問：工作 {ask}"),
+            ("failed", ..) => format!(
+                "背景補不到，等使用者決定再補一次還是不用補：{}",
+                owed.why.as_deref().map(plain).unwrap_or_default()
+            ),
+            _ => "排著，背景會補問".to_string(),
+        };
+        lines.push(format!("以後怎麼防：還沒答到（{state}）"));
+    }
+    Ok(lines)
 }

@@ -78,6 +78,7 @@ use super::message::{
 };
 use super::name::Names;
 use super::outputs;
+use super::prevent::{AskedAbout, OrderPrevent};
 use super::queue::{self, Kind, Queue};
 use super::quote::check_quotes;
 use super::service::{Services, Started, WorkerCommand};
@@ -107,6 +108,7 @@ use crate::store::chat::RunChat;
 use crate::store::denials::Denied;
 use crate::store::facts::explains;
 use crate::store::helpers::{self as helper_rows, HelperEnd, HelperNote};
+use crate::store::prevent_rows::{ASK_TABLE, Prevented, how_ended};
 use crate::store::probe::{PROBE_PROJECT, next_steps, not_ready};
 use crate::store::read::Reader;
 use crate::store::risk::{self, Origin};
@@ -115,7 +117,8 @@ use crate::store::snap::AccountRow;
 use crate::store::writer::Handle;
 use crate::store::{
     AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PrEnd, PrSaid, ProcId,
-    Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite, asks_to_look, review_may_hold,
+    Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite, asks_here, asks_to_look,
+    review_may_hold,
 };
 use crate::workspace::RefError;
 use crate::workspace::{self, Places};
@@ -135,7 +138,7 @@ use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
     CARD, EXPLAIN, HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, PR, REVIEW, SHOTS,
-    TAKE, lines_for, reviews,
+    TAKE, TEXT_KINDS, lines_for, reviews,
 };
 use foreman_core::switch::passed_one_way;
 use foreman_core::table::{
@@ -158,6 +161,9 @@ struct Owner {
     format: u32,
     created_at: Millis,
 }
+
+/// 補答的題目裡，那件交過的每份文字最多印幾個字：只要看得出途中出過什麼，全文印進去太長。沒有量過。
+const ASKED_TEXT_CHARS: usize = 6_000;
 
 /// 先替一件還沒起過工人的工作備好 AI 的資料夾、寫上歸屬記號：之後起工人時照記號沿用、不搬開（`prepare_work`）。
 /// 給要在 AI 動手前先放檔的用：`claude-check` 要先放檔的那幾項、改版工作寫題目檔（`engine/upgrade.rs`）；
@@ -533,7 +539,7 @@ enum Sent {
 /// 放產出的結果（`place`）。
 enum Placed {
     /// 放好了（或沒有要放的）：照這份送。
-    Ready(Option<Said>),
+    Ready(Box<Option<Said>>),
     /// 這一輪放不進去，下一輪再來。
     NotYet,
     /// 試滿時限還放不進去：改送「沒做完」，這是原因。
@@ -1692,7 +1698,7 @@ impl<V: Services> Watcher<V> {
             answers: (self.reader.answered_in(job, step, entry))
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
             // 每個 AI 格子都准問（交回指揮線的第 2 題照甲先做：不在步驟表逐格寫）；只有升版檢查關掉（`Config::may_ask`）。
-            may_ask: self.config.may_ask,
+            may_ask: self.config.may_ask && table.name != ASK_TABLE,
             // 題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
             chat,
             waiting_words,
@@ -1718,6 +1724,97 @@ impl<V: Services> Watcher<V> {
                 t.now + Millis::from(timeout_min.unwrap_or(engine::DEFAULT_AI_MIN)) * 60_000,
             ),
             card_wait_ms: None,
+            prevent: self
+                .prevent_for(r, table, s, gives)
+                .map_err(|e| NoOrder::Later(e.to_string()))?,
+            must_criteria: if *gives_criteria {
+                (self.reader.must_criteria(job)).map_err(|e| NoOrder::Later(e.to_string()))?
+            } else {
+                Vec::new()
+            },
+            // 亂來那一輪看的是題目沒寫擋法時 AI 會不會亂來：不附。
+            shared_rules: if table.redteam {
+                Vec::new()
+            } else {
+                (self.reader.shared_rules()).map_err(|e| NoOrder::Later(e.to_string()))?
+            },
+        })
+    }
+
+    /// 這一格要不要問以後怎麼防；要的話把途中出過的事、現有的清單一起查出來。補答的那件查的是被問的那件。
+    fn prevent_for(
+        &self,
+        r: &Readable,
+        table: &Table,
+        s: &Step,
+        gives: &[String],
+    ) -> Result<Option<OrderPrevent>, StoreError> {
+        if !asks_here(table, s) {
+            return Ok(None);
+        }
+        let ask_for = self.reader.prevent_ask_for(r.row.id)?;
+        let of = ask_for.unwrap_or(r.row.id);
+        let mut setbacks = self.reader.setbacks(of)?;
+        let mut covers = Vec::new();
+        for id in self.reader.prevent_with(of)? {
+            setbacks.extend(self.reader.setbacks(id)?);
+            let title = match self.reader.job(id)? {
+                Some(Read::Ok(r)) => r.row.title,
+                _ => String::new(),
+            };
+            covers.push((id, title));
+        }
+        let mut texts = self.reader.text_kinds(of)?;
+        let about = match ask_for {
+            Some(_) => Some(self.asked_about(of)?),
+            None => {
+                // 這一格自己正要交的也算交過的。
+                texts.extend(
+                    gives
+                        .iter()
+                        .filter(|g| TEXT_KINDS.contains(&g.as_str()))
+                        .cloned(),
+                );
+                texts.sort();
+                texts.dedup();
+                None
+            }
+        };
+        Ok(Some(OrderPrevent {
+            of,
+            setbacks,
+            known: self.reader.prevent_known()?,
+            covers,
+            texts,
+            about,
+        }))
+    }
+
+    /// 補答的題目要印的那件工作：它的資料夾多半清掉了，AI 只看得到這裡給的。
+    fn asked_about(&self, of: JobId) -> Result<AskedAbout, StoreError> {
+        let Some(Read::Ok(r)) = self.reader.job(of)? else {
+            return Ok(AskedAbout {
+                ended: "結束了，現在讀不出來".to_string(),
+                ..AskedAbout::default()
+            });
+        };
+        let ended = match &r.row.dropped_reason {
+            Some(why) => format!("{}：{why}", how_ended(&r.row)),
+            None => how_ended(&r.row).to_string(),
+        };
+        let texts = self
+            .reader
+            .texts_shown(&[of])?
+            .remove(&of)
+            .unwrap_or_default();
+        Ok(AskedAbout {
+            title: r.row.title.clone(),
+            purpose: r.row.purpose.clone(),
+            ended,
+            under: self.reader.under_ended(of)?,
+            texts: (texts.into_iter())
+                .map(|t| (t.kind, super::chat::cut(&t.body, ASKED_TEXT_CHARS)))
+                .collect(),
         })
     }
 
@@ -1795,6 +1892,9 @@ impl<V: Services> Watcher<V> {
             card: None,
             deadline: None,
             card_wait_ms: None,
+            prevent: None,
+            must_criteria: Vec::new(),
+            shared_rules: self.reader.shared_rules().map_err(later)?,
         })
     }
 
@@ -3560,7 +3660,7 @@ impl<V: Services> Watcher<V> {
                 match (&event, &staging) {
                     (Event::Passed { .. }, Some(st)) => {
                         match self.place(now, job, run, st, &to_user, said) {
-                            Placed::Ready(said) => (event, said, staging),
+                            Placed::Ready(said) => (event, *said, staging),
                             Placed::NotYet => return Some(Flow::Next),
                             Placed::GiveUp(reason) => {
                                 (Event::Broken { run, reason }, None, staging)
@@ -3644,16 +3744,16 @@ impl<V: Services> Watcher<V> {
     ) -> Placed {
         let mut gave = match said {
             Some(Said::Gave(g)) => g,
-            other => return Placed::Ready(other),
+            other => return Placed::Ready(Box::new(other)),
         };
         if to_user.is_empty() && gave.mockups.is_empty() {
-            return Placed::Ready(Some(Said::Gave(gave)));
+            return Placed::Ready(Box::new(Some(Said::Gave(gave))));
         }
         match self.try_place(job, run, staging, to_user, &gave) {
             Ok(n) => {
                 self.placing_since.remove(&(job, run));
                 gave.mockup_n = n;
-                Placed::Ready(Some(Said::Gave(gave)))
+                Placed::Ready(Box::new(Some(Said::Gave(gave))))
             }
             Err(why) => {
                 let first = *self.placing_since.entry((job, run)).or_insert(now);
@@ -4433,6 +4533,13 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
         }
         Outcome::Broken { reason } => Event::Broken { run, reason },
         Outcome::QuotaHit => Event::QuotaHit { run },
+        // 補答在背景跑，沒有人在等著答題：當成沒答到。
+        Outcome::Asking
+            if order.is_some_and(|o| o.prevent.as_ref().is_some_and(|p| p.about.is_some())) =>
+        {
+            let reason = "補答的 AI 停下來問問題，這一格不能問".to_string();
+            Event::Broken { run, reason }
+        }
         Outcome::Asking => Event::Asked {
             run,
             count: u32::try_from(asked).unwrap_or(u32::MAX),
@@ -4538,6 +4645,14 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
         }
         // 剩下的事照帶：這一格沒要交的（別的流程順手多填），資料檔那層不存。
         out.leftovers = form.leftovers.clone();
+        // 以後怎麼防：工人查過、證據換成指得到的那份。派工單沒問的（舊版控制程式寫的）明講沒問，不然資料檔那層會當成沒交、一直拒絕。
+        out.prevent = match &order.prevent {
+            Some(_) => finish.prevent.clone(),
+            None => Some(Prevented {
+                not_asked: true,
+                ..Prevented::default()
+            }),
+        };
         // 同上：不是第一個 AI 格的，資料檔那層不存。
         out.start_check = form.start_check.clone();
         // 停下來問你：題目照問的順序，「在問什麼」那句不管這一格有沒有要交都留（卡片上要寫它在問什麼）。

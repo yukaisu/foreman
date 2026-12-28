@@ -390,6 +390,13 @@ impl Store for Sneaky {
     fn wait(&self, w: foreman::store::WaitWrite) -> Result<foreman::store::WaitDone, StoreError> {
         self.h.wait(w)
     }
+    fn open_ask(
+        &self,
+        job: JobId,
+        table: foreman_core::snapshot::Snapshot,
+    ) -> Result<Option<JobId>, StoreError> {
+        self.h.open_ask(job, table)
+    }
     fn leftover(
         &self,
         w: foreman::store::LeftoverWrite,

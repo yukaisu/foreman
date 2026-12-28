@@ -540,10 +540,12 @@ fn small_opens_the_browser_only_for_screen_changes() {
         "web/css/中文.css",
         "web/index.html",
         "web/work.html",
+        "web/prevent.html",
         "web/fixtures/a.json",
         "web/assets/a.svg",
         "scripts/web-check.mjs",
         "scripts/web-check-work.mjs",
+        "scripts/web-check-prevent.mjs",
         "web/security-headers.json",
         "scripts/web-dev.mjs",
     ] {

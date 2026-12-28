@@ -2,6 +2,7 @@
 //! 系統通知的〔看完了〕（B27 `notice_seen`）、「收尾」裡劃掉的剩事的〔拿回來〕（B81），
 //! 新面板的〔新增工作〕（B92 `job_new`，內容放在 `input`，規則在 `store/lane.rs`），
 //! 新面板的兩個開關〔條件到了自己開始〕〔不管每天額度〕（B93、B94，規則在 `store/pace.rs`），
+//! 「避免再犯」那一頁的六顆（B95～B99，內容在 `prevent_press.rs`、規則在 `store/prevent.rs`），
 //! 與每日整理的反應、看過、〔變成工作〕（B49、B54；是哪一則放在 `input`）。
 //! 格式說明「按鈕放在哪」：這幾顆送出時 `job`、`version` 是 null，改版報告那三顆的「哪一份、第幾版」放在
 //! `check {revision, version}`，通知放在 `check {report}`，剩事放在 `check {leftover}`。
@@ -22,6 +23,7 @@
 
 use super::reply;
 use crate::cmd_table::say;
+use crate::prevent_press::{self, Bad};
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{
@@ -109,6 +111,42 @@ pub const OUTER_ROWS: &[Outer] = &[
         action: "pace_ignore_set",
         check_fields: &[],
         input: &["on"],
+    },
+    Outer {
+        button: "B95",
+        action: "prevent_check",
+        check_fields: &["item", "rev"],
+        input: &["project"],
+    },
+    Outer {
+        button: "B96",
+        action: "prevent_rule",
+        check_fields: &["item", "rev"],
+        input: &["text", "at", "project"],
+    },
+    Outer {
+        button: "B97",
+        action: "prevent_no",
+        check_fields: &["item", "rev"],
+        input: &["why"],
+    },
+    Outer {
+        button: "B98",
+        action: "prevent_back",
+        check_fields: &["item", "rev"],
+        input: &[],
+    },
+    Outer {
+        button: "B99",
+        action: "prevent_again",
+        check_fields: &["owed"],
+        input: &[],
+    },
+    Outer {
+        button: "B99",
+        action: "prevent_waive",
+        check_fields: &["owed"],
+        input: &[],
     },
 ];
 
@@ -233,6 +271,14 @@ pub fn press(
     let check = &all["check"];
     if row.action.starts_with("digest_") {
         return digest_press(db, h, row, &all["input"], now, gate).map(|reply| (reply, None));
+    }
+    if row.action.starts_with("prevent_") {
+        // 成功不回那件工作：這一頁自己重抓。
+        return match prevent_press::press(h, row.action, check, &all["input"]) {
+            Ok(_) => Ok((reply::ok(Value::Null), None)),
+            Err(Bad::Sent(why)) => Err(reply::refused("failed", why)),
+            Err(Bad::Store(e)) => Err(reply::of_store(&e)),
+        };
     }
     if row.action == "notice_seen" {
         let Some(report) = check["report"].as_i64() else {

@@ -136,6 +136,9 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         card: None,
         deadline: None,
         card_wait_ms: None,
+        prevent: None,
+        must_criteria: Vec::new(),
+        shared_rules: Vec::new(),
     }
 }
 

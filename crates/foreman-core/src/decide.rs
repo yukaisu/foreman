@@ -1080,7 +1080,8 @@ pub fn merge_doubt(status: &Status) -> Option<MergeDoubt> {
 }
 
 /// 停下的那一格能不能跳過往下走，三樣都要成立：停在 AI 或程式格子；程式已經合併（`passed_one_way`，停在合併那格不算；
-/// 收尾問過 GitHub 說沒合的也不算）；
+/// 收尾問過 GitHub 說沒合的也不算），或這份表不收 AI 改的檔（討論、量測、寫文件）而且停在交剩下的事那一格：
+/// 那種沒有合併這回事，只剩結論沒寫成；
 /// 後面還有收尾那關，跳過留下的那件剩事才有地方處理。網頁畫不畫〔跳過〕、`decide` 收不收都問這裡。
 pub fn can_skip(table: &Table, job: &Job) -> bool {
     let Status::WaitingYou {
@@ -1098,7 +1099,8 @@ pub fn can_skip(table: &Table, job: &Job) -> bool {
     let works = |s: &Step| matches!(s.body, Body::Ai { .. } | Body::Program { .. });
     let wraps = |k| crate::needs_you::ask_at(table, k) == Some(WRAP_UP);
     table.steps.get(step).is_some_and(works)
-        && crate::switch::passed_one_way(job, table).is_some()
+        && (crate::switch::passed_one_way(job, table).is_some()
+            || (table.no_changes && table.steps[step].gives_leftovers()))
         && (step + 1..table.steps.len()).any(wraps)
 }
 

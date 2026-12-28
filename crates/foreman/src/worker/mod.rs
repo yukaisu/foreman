@@ -66,6 +66,7 @@ pub mod name;
 pub mod outputs;
 pub mod parts;
 mod polish;
+pub mod prevent;
 pub mod proof;
 pub mod queue;
 pub mod quote;

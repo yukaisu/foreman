@@ -1,0 +1,97 @@
+/* 「避免再犯」那一頁（prevent.html）。頂列、按鈕（.go）、小牌子的底沿用 work.css。金色只給要你決定的。 */
+main{max-width:1440px;margin:0 auto;padding:16px 24px 48px;font-size:15px;line-height:1.65}
+#pairbar:empty{display:none}
+.seg.on{background:linear-gradient(180deg,#34434F,#2A3743);box-shadow:inset 0 0 0 1px var(--edge-3),0 2px 5px rgba(0,0,0,.4)}
+.intro{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 24px}
+.warn,.said,.copied{margin:0 0 12px;padding:10px 14px;border:1px solid var(--edge-2);border-radius:9px;background:#151D25;overflow-wrap:anywhere}
+.said,.copied{margin:12px 0 0}
+.copied.bad,.bad{color:#FFB0A8}
+.copied code{display:block;margin-top:6px;color:var(--ink);user-select:all}
+.tabs2{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+.tabs2 .lc-m{color:var(--ink)}
+
+.panel{border:1px solid var(--edge);border-radius:12px;background:rgba(17,24,31,.88);overflow:hidden}
+.panel>h2{padding:11px 14px;border-bottom:1px solid var(--line);font-size:14px;font-weight:650}
+.panel ul{margin:0;padding:0;list-style:none}
+.panel li+li{border-top:1px solid var(--line)}
+.area.open{display:grid;grid-template-columns:minmax(0,470fr) minmax(0,746fr);gap:16px;align-items:start}
+.area.open>.nothing{grid-column:1/-1}
+.left{display:grid;gap:14px;min-width:0}
+.nothing{display:grid;justify-items:center;gap:6px;padding:48px 20px;border:1px solid var(--edge);border-radius:12px;background:rgba(17,24,31,.88);text-align:center;overflow-wrap:anywhere}
+.nothing h2{font-size:18px;font-weight:650}
+
+.pick{display:flex;gap:13px;width:100%;padding:13px 14px;text-align:left}
+.pick:hover{background:rgba(255,255,255,.03)}
+.list li.on{box-shadow:inset 3px 0 0 var(--gold);background:rgba(226,183,100,.13)}
+.pick:focus-visible{outline-offset:-3px}
+.times{display:grid;flex:none;align-content:center;justify-items:center;width:50px;height:47px;border:1px solid #4A6072;border-radius:7px;background:#182129;font-size:12px;font-weight:600;line-height:1.25}
+.times b{font-size:18px;line-height:1.2}
+.list .times.many{border-color:#A07D3F;background:rgba(226,183,100,.13);color:var(--gold-hi)}
+.txt{display:grid;flex:1;gap:4px;min-width:0;overflow-wrap:anywhere}
+.txt .ttl{font-size:15px;font-weight:650}
+.meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-size:14px;color:var(--ink-3)}
+.mk{display:inline-block;padding:0 8px;border:1px solid var(--edge-3);border-radius:4px;font-size:13px;font-weight:650;line-height:21px;white-space:nowrap}
+.mk-check{border-color:#2F6B55;background:#12302A;color:#86E3C0}
+.mk-rule{border-color:#5B4A86;background:#261F3D;color:#D3BEFF}
+
+.detail .body{display:grid;gap:16px;padding:18px 20px}
+.detail header{display:grid;gap:6px}
+.detail header h2{font-size:20px;font-weight:650;line-height:1.4;overflow-wrap:anywhere}
+.detail h3{font-size:14px;font-weight:650;color:var(--gold-hi)}
+.detail section p,.note{overflow-wrap:anywhere}
+.note{padding:8px 12px;border:1px solid #7A6236;border-radius:8px;background:rgba(226,183,100,.1);color:var(--gold-hi)}
+.detail footer{padding:14px 20px 16px;border-top:1px solid var(--line);background:rgba(8,12,17,.45)}
+.seen{margin-top:6px!important;border:1px solid var(--line);border-radius:9px}
+.seen li{display:grid;grid-template-columns:52px 104px minmax(0,1fr);gap:0 12px;padding:9px 12px;font-size:14px}
+.seen summary{cursor:pointer;overflow-wrap:anywhere}
+.seen details p{margin-top:6px;padding-left:14px;border-left:2px solid var(--edge-2)}
+.who{overflow-wrap:anywhere}
+main :is(a,.link){color:#A9CDFF;text-decoration:underline;text-underline-offset:3px}
+.link{font:inherit}
+
+.three,.acts{display:flex;flex-wrap:wrap;gap:10px}
+main .go{height:auto;min-height:38px;font-size:14px;text-decoration:none}
+.go.on{border-color:var(--gold);background:none;color:var(--gold-hi)}
+.ask{display:grid;gap:10px;margin-top:12px;padding:14px;border:1px solid var(--edge-2);border-radius:10px;background:#1B252E}
+.ask p{overflow-wrap:anywhere}
+.lead{font-weight:650}
+.radio{display:flex;gap:10px;align-items:flex-start;padding:5px 0;cursor:pointer}
+.radio input{flex:none;width:16px;height:16px;margin:5px 0 0;accent-color:var(--gold)}
+.fld-row{display:grid;gap:6px;justify-items:start}
+.res{margin-top:10px}
+.ask .bad:empty{display:none}
+
+.groups{display:grid;gap:16px}
+.groups li{display:flex;gap:14px;align-items:flex-start;padding:12px 14px}
+.groups .acts{margin-top:4px}
+.badge{flex:none;padding:0 9px;border:1px solid;border-radius:5px;font-size:14px;font-weight:650;line-height:24px}
+.b-run{border-color:#3C5E93;background:#162540;color:#A9CDFF}
+.b-ok{border-color:#2F6B55;background:#12302A;color:#86E3C0}
+.b-no{border-color:var(--edge-3);color:var(--ink)}
+.owed li{padding:12px 14px}
+.owed .acts{margin-top:8px}
+
+.reader{width:min(900px,calc(100vw - 32px));max-height:calc(100vh - 48px);padding:0;border:1px solid var(--edge-3);border-radius:12px;background:var(--panel);color:var(--ink)}
+.reader::backdrop{background:rgba(5,8,12,.7)}
+.reader header{position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--panel);overflow-wrap:anywhere}
+.reader pre{margin:0;padding:16px;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
+.reader p{padding:0 16px 16px}
+.zoom{width:100vw;max-width:none;height:100vh;max-height:none;padding:0;border:0;background:rgba(5,8,12,.94);color:var(--ink)}
+.zoom .zb{display:flex;align-items:center;gap:12px;padding:12px 16px}
+.zoom .sp{flex:1}
+.zoom .zs{height:calc(100vh - 62px);overflow:auto;padding:0 16px 16px}
+
+@media (max-width:720px){
+  main{padding:16px 14px 40px}
+  .area.open{grid-template-columns:minmax(0,1fr)}
+  #talk{width:100%;justify-content:center}
+  .detail .body{padding:4px 14px 16px}
+  .detail footer{padding:12px 14px}
+  .three,.ask .acts{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+  .three .go,.ask .go{justify-content:center;padding:0 8px;white-space:normal;text-align:center}
+  .seen li{grid-template-columns:52px minmax(0,1fr)}
+  .seen details{grid-column:1/-1}
+  .groups li{flex-wrap:wrap}
+  .groups .txt{flex-basis:calc(100% - 64px)}
+  .badge{margin-left:64px}
+}

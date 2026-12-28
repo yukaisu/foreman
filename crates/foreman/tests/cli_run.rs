@@ -350,14 +350,19 @@ fn demo_run(sig: &str, idle: Duration) -> (PathBuf, Vec<String>) {
     let (db, ledger) = (dir.join("demo.db"), dir.join("ledger.log"));
     new_job(&dir, &db);
     let t = tables();
-    let mut run = Running::start(
-        &dir,
-        &run_args(
-            db.to_str().unwrap(),
-            ledger.to_str().unwrap(),
-            t.to_str().unwrap(),
-        ),
+    let args = run_args(
+        db.to_str().unwrap(),
+        ledger.to_str().unwrap(),
+        t.to_str().unwrap(),
     );
+    // 看的是「只有做事的輪才印」：走完之後開的補答也會做事、也印，這裡不讓它開。
+    let child = cmd(&dir, &args)
+        .env("FOREMAN_TEST_NO_ASK", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut run = Running::from(child);
     run.wait_for("三格都做完", |ls| {
         ls.iter().filter(|l| l.contains("做了 1 筆")).count() == 3
     });

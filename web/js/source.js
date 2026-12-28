@@ -174,9 +174,9 @@ function overlay(snapshot, name) {
   return { ...snapshot, jobs };
 }
 
-// 面板內容：q 是 {job}、{revision}、{report}、{digest: 日期}、{standup} 其中一個；給了好幾個照這個順序取第一個。
+// 面板內容：q 是 {job}、{revision}、{report}、{digest: 日期}、{standup}、{prevent: 1}（避免再犯那一整頁）其中一個；給了好幾個照這個順序取第一個。
 export async function panel(q) {
-  const k = ['job', 'revision', 'report', 'digest', 'standup'].find((x) => x in q);
+  const k = ['job', 'revision', 'report', 'digest', 'standup', 'prevent'].find((x) => x in q);
   const reply = await call(`api/panel?${k}=${encodeURIComponent(q[k])}`);
   // 開發用：每日整理那天疊上按過的反應（見 applyLists）。
   if (fake && k === 'digest' && reply?.ok === true && reply.digest_panel && typeof reply.digest_panel === 'object') {

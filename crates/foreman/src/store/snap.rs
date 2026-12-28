@@ -310,6 +310,18 @@ impl<'a> Snap<'a> {
     }
 
     /// 一件工作剩下的事，處理過的也在。
+    pub fn prevent_items(&self) -> Result<Vec<super::prevent_rows::ItemRow>, StoreError> {
+        self.reader.prevent_items()
+    }
+
+    pub fn prevent_failed(&self) -> Result<Vec<super::prevent_rows::OwedRow>, StoreError> {
+        self.reader.prevent_failed()
+    }
+
+    pub fn prevent_waiting(&self) -> Result<(i64, Option<Millis>), StoreError> {
+        self.reader.prevent_waiting()
+    }
+
     pub fn leftovers(&self, id: JobId) -> Result<Vec<super::LeftoverRow>, StoreError> {
         self.reader.leftovers(id)
     }

@@ -72,6 +72,8 @@ mod cli_job_inbox;
 mod cli_job_lead;
 #[path = "../cli_notify.rs"]
 mod cli_notify;
+#[path = "../cli_prevent.rs"]
+mod cli_prevent;
 #[path = "../cli_project.rs"]
 mod cli_project;
 #[path = "../cli_run.rs"]
@@ -270,6 +272,14 @@ mod pr_issue;
 mod pr_title;
 #[path = "../practice_only.rs"]
 mod practice_only;
+#[path = "../prevent_answer.rs"]
+mod prevent_answer;
+#[path = "../prevent_decide.rs"]
+mod prevent_decide;
+#[path = "../prevent_items.rs"]
+mod prevent_items;
+#[path = "../prevent_owed.rs"]
+mod prevent_owed;
 #[path = "../program_background.rs"]
 mod program_background;
 #[path = "../program_message.rs"]

@@ -84,6 +84,11 @@ export const ACTIONS = {
   B92: ['job_new'],
   B93: ['start_when_met_set'],
   B94: ['pace_ignore_set'],
+  B95: ['prevent_check'],
+  B96: ['prevent_rule'],
+  B97: ['prevent_no'],
+  B98: ['prevent_back'],
+  B99: ['prevent_again', 'prevent_waive'],
 };
 
 // 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列、B25 只有勾上、B83 只有〔做到好〕、B76 只有取消勾要兩下：紅色那顆寫〔改成低〕或〔拿掉〕）。

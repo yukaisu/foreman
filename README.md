@@ -69,7 +69,7 @@ cargo test --locked -p foreman --test all store_open::
 `scripts/checks.sh` 還有第三種跑法，給 foreman 在自己的工作裡叫：不帶模式、有環境變數 `FOREMAN_REPORT` 時，每一步都跑一次，照〈檢查腳本怎麼回報〉寫回報。登記一次就能在 foreman 裡開「改 foreman 自己」的工作（`--only-you` 列的是把關的核心：決定檢查過不過的、擋 AI 指令的、認是誰下指令的、合併與換正式版前那幾道）：
 
 ```
-foreman project set foreman --path ~/workspace/foreman --branch main --checks scripts/checks.sh --pr-title conventional --ui-paths web/css/,web/js/,web/assets/,web/index.html,web/work.html --only-you 'scripts/checks.sh,scripts/test-parallel.sh,scripts/own-systemd.sh,scripts/checks-leave.txt,scripts/control-lines.sh,scripts/stage.sh,CLAUDE.md,crates/foreman/src/guard/,crates/foreman/src/who.rs,crates/foreman/src/only_you.rs,crates/foreman/src/access.rs,crates/foreman/src/inbox/peer.rs,crates/foreman/src/web/pair.rs,crates/foreman/src/engine/program/github/merge.rs,crates/foreman/src/engine/program/github/since_agreed.rs,crates/foreman/src/engine/program/github/others.rs,crates/foreman/src/engine/program/github/local_pass.rs,crates/foreman/src/outbound/,crates/foreman/src/engine/program/pen.rs,crates/foreman-core/src/check_run.rs,crates/foreman/src/worker/decoy.rs'
+foreman project set foreman --path ~/workspace/foreman --branch main --checks scripts/checks.sh --pr-title conventional --ui-paths web/css/,web/js/,web/assets/,web/index.html,web/work.html,web/prevent.html --only-you 'scripts/checks.sh,scripts/test-parallel.sh,scripts/own-systemd.sh,scripts/checks-leave.txt,scripts/control-lines.sh,scripts/stage.sh,CLAUDE.md,crates/foreman/src/guard/,crates/foreman/src/who.rs,crates/foreman/src/only_you.rs,crates/foreman/src/access.rs,crates/foreman/src/inbox/peer.rs,crates/foreman/src/web/pair.rs,crates/foreman/src/engine/program/github/merge.rs,crates/foreman/src/engine/program/github/since_agreed.rs,crates/foreman/src/engine/program/github/others.rs,crates/foreman/src/engine/program/github/local_pass.rs,crates/foreman/src/outbound/,crates/foreman/src/engine/program/pen.rs,crates/foreman-core/src/check_run.rs,crates/foreman/src/worker/decoy.rs'
 ```
 
 應該印出 `登記好了：foreman　repo …`，接著自己查跑不跑得起來；查完 `foreman project list foreman` 寫 `可以開工作`。
@@ -814,7 +814,7 @@ foreman board undo
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import`、`prevent add`、`prevent decide`、`prevent back`、`prevent merge`、`prevent split`、`prevent again`、`prevent waive` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
 | `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
@@ -823,7 +823,9 @@ foreman board undo
 
 〔子線計畫審過就直接做〕、〔做到好〕沒有指令，只收你在網頁按的。
 
-只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`upgrade show`、`table list`、`board show`、`stats` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
+只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`prevent list`、`prevent show`、`prevent discuss`、`upgrade show`、`table list`、`board show`、`stats` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
+
+`prevent decide`、`prevent back`、`prevent waive` 是你在做決定：編輯器裡的 AI 只能代你記，一定要用 `--said` 附你的原話，沒附就不收、什麼都沒寫（見〈避免再犯〉）。
 
 `project set` 編輯器裡的 AI 下的也收，但不能讓「改到就要你本人按〔合併〕」的檔（`--only-you`）變少：改短、換成別的寫法、清掉、把專案換到別的 repo（只用本機的專案換資料夾、接上遠端也算），都印 `不收：這樣登記之後，改到 bin/wf* 就不會等使用者按〔合併〕了…`，結束碼 2，什麼都沒寫。加長它收。
 
@@ -1625,6 +1627,8 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 
 第 48 版加 `job_codes`：每件工作給人看的編號，一件一列、同字母同號碼只能一列。內部的數字（`jobs.id`）照舊當鍵，資料夾名、網址、系統紀錄都用它。
 
+第 49 版加「避免再犯」的四張表：`prevent_items`（一種事一筆與你的決定）、`prevent_seen`（每一次在哪件工作發生）、`prevent_answers`（每件工作答了沒、「沒有」的理由）、`prevent_owed`（結束了還沒答到的）。升級時不補問已經結束的工作。升上來之後舊版程式開不了這個檔，要退就用升級前的備份。
+
 **工作的編號**：`C` 改程式、`T` 討論、`M` 量測（含程式自己開的查專案、步驟表改版）、`P` 寫文件與統籌工作。給了就不變，改種類也不變；只有一種情況會換：從舊看板搬來、又整批退回去的，同一條再搬一次時，原號給新搬的那件。
 
 - 接著舊看板（`--board`）與它的 `archive/` 現在最大的號往下編。跟舊看板的 `wf` 拿同一把鎖（`.board.lock`），發完在那裡建一個同名的空資料夾佔號，`wf` 就會跳過。**這些空資料夾不要刪**：刪了 `wf` 可能發出同一號。誤刪了，重開控制程式會補建。
@@ -2246,10 +2250,12 @@ cat "$RUN/result.json"
 | 你是接手審的 AI | 審查累計退回好幾次、換人之後才有：前一個 AI 退回幾次、怎麼交代它最後列的問題（只印給換來後的第一次）、不過時寫一句「卡在哪、建議」給你看 | 步驟表的 `fresh_after` 與資料檔的 `history` |
 | 這個 repo 的 CLAUDE.md | 全文；沒有就寫沒有 | AI 資料夾最上層那一份，每次派工重讀。讀不到或不是文字，那一格停在沒做完、不重試 |
 | 這個專案以前踩過的坑 | 檔在 `foreman-from-user/lessons.md`、幾行、怎麼找，不放內容。只有登記過教訓檔的專案、交方向確認（`direction`）、計畫（`plan`）、PR 說明（`pr`）、審查（`review`）的格子有 | `foreman project set --lessons` 那份檔，每次派工重抄 |
+| 每個專案都要照做的規則 | 你在「避免再犯」寫成規則、選「每個專案」的那幾句，一句一行；一句都沒有就不印 | 資料檔的 `prevent_items`，每次派工重讀 |
 | 寫作風格 | 步驟表 `style` 那個檔的全文 | 開工作時凍結的 |
 | 風險 | 計畫會不會停下來給你看、現在有的資料、風險的理由；只有交方向確認（`direction`）的格子有。標了「計畫要你本人看」的寫一定會停；勾了〔計畫審過就直接做〕、開著〔做到好〕、統籌工作勾了〔子線計畫審過就直接做〕的寫不會停；審計畫的 AI 會被問要不要先給你看的，補一句它說要就會停。你在方向確認頁改過風險時，寫明是你改成高還是低，理由寫成「開工作時標高（或標低）的理由」 | 照步驟表算，加 `--risk-why` |
 | 一定要使用者本人按〔合併〕的檔 | 專案登記的那份清單，合到同一個 repo 的每一份登記合起來。只有審計畫、題目問過「要不要先給使用者看」的格子有；沒登記不印 | `foreman project set --only-you` |
 | 說明卡 | 看板點開這件工作先看到的那幾句：要寫哪幾格、各最多幾個字、一個例子，有上一張就附沒變不用重寫的三格。只有步驟表寫了 `card` 的格子有 | 步驟表的 `card`、`foreman-core` 的 `card::FIELDS`、資料檔的 `lines` |
+| 以後怎麼防同樣的錯 | 要交什麼、途中出過哪些事（退回、你講過的話，每一項都要交代）、清單上已經有的每一筆；交剩下的事的那格、補答那格才有 | 資料檔的 `history`、`chat`、`prevent_items` |
 | 結果是「過」時，多交一份講解 | 先審完再寫、四段標題、1,000 字以內；只有標了懂透的工作、審程式那格有 | 派工單的 `explain`（`jobs.depth` 是 `deep`） |
 | 這一格要交的 | 哪幾種文字、跟著要交哪幾句短句（`foreman-core` 的 `said::LINES_FOR`）；後面有查詞的格子時，列出不能用的詞；專案登記了 PR 標題的格式、這一格交 PR 說明（`pr`）時，多寫標題怎麼寫（見〈PR 標題〉） | 步驟表 `gives`、查詞那格的詞表、專案登記的 `--pr-title` |
 
@@ -2322,7 +2328,7 @@ AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼�
 
 ### AI 交的文字與題目
 
-交件表格（`crates/foreman/src/worker/claude.rs` 的 `RESULT_SCHEMA`）另外有六樣選填，題目要 AI 交它才交，記在 `result.json` 的 `form`：
+交件表格（`crates/foreman/src/worker/claude.rs` 的 `RESULT_SCHEMA`）另外有八樣選填，題目要 AI 交它才交，記在 `result.json` 的 `form`：
 
 | 欄位 | 放什麼 |
 |---|---|
@@ -2332,12 +2338,13 @@ AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼�
 | `deleted_tests` | 刪掉或關掉了哪些測試、為什麼 |
 | `leftovers` | 剩下的事，一件一筆：是什麼、為什麼要處理、哪一種、為什麼是這一種、建議；時候沒到的另寫等哪件工作（`wait_job`）或哪天再看（`look_on`）；要放哪一塊寫塊名（`block`）、為什麼（`block_why`）、併進哪一塊舊的（`join_block`），這三樣沒寫不請它補；沒有剩事就交空陣列（`leftovers`，見〈剩下的事與收尾〉） |
 | `start_check` | 能不能自己做（`go`）與原因（`why`）；在等的事還沒發生時另寫下次哪天再看（`look_on`）。只有程式自動開的小修、寫要改什麼那一格要交（見〈剩下的事與收尾〉） |
+| `prevent` | 以後怎麼防同樣的錯：`items` 一種事一筆（這次發生了什麼、證據、以後哪裡會再犯、建議怎麼防），沒有就寫 `none_why`；途中出過、不用防的寫在 `passed_over`（見〈避免再犯〉） |
 | `questions` | 要問你的題目，一題一筆：問題、背景、選項（每個寫選了會怎樣、建不建議）、預設、幾小時內不回就照預設、做了退不退得掉；選項另可寫選了之後工作去哪裡（`goes`，見〈AI 問你一題〉） |
 
 - **交了但不合格**（文字種類不認得、同一種文字交兩份、內容空白（講解例外，見下面〈AI 交的文字與題目〉講解那幾條）、示意圖路徑空白、刪掉的測試沒寫名字或理由、題目沒寫問什麼、少於兩個選項、選項沒寫字或選了會怎樣、選項代號空白或重複、預設不在選項裡、期限不到 1 小時），或該填的欄位沒填、型別不對、沒附結果表：AI 說「過」或「要問你」時整份結果算讀不懂，接回同一段對話、寫明哪一格為什麼，請 AI 整張重交一次；還是讀不懂才停下等你，原因逐條寫哪一格。說「不過」時照步驟表走，只有不合格的那一樣不記。請 AI 重交過的，那次執行的 `result.json` 有一欄 `again` 記著。
 - **AI 說「要問你」**（`outcome` 填 `asking`）：題目記進資料檔，那一格停著等你在新首頁選（見〈AI 問你一題〉）；全部答完，AI 接回同一段對話接著做。
 - **補正過一輪的**（改檔清單、完成條件對不上，完成條件寫了提交編號，逐條結果的證據站不住，少交，或上面那種重交，一次執行合起來只有一輪）：補正那輪沒再交的沿用第一輪的。文字一種一種看、短句一句一句看、刪掉的測試一個一個看；示意圖、剩下的事、能不能自己做與題目有再交就整組換。空白的短句當沒交。
-- 假 AI 用 `fake: form <JSON>` 交這七樣。
+- 假 AI 用 `fake: form <JSON>` 交這八樣。
 
 哪一格要交什麼寫在步驟表的 `gives`；跟著要交哪幾句短句由交的文字決定：
 
@@ -2353,6 +2360,7 @@ AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼�
 | 改完的畫面（`shots`） | 不用 |
 | 剩下的事（`leftovers`） | 不用 |
 
+- **交剩下的事的那格，還要交「以後怎麼防」**（`prevent`）：四份平常用的步驟表都有這一格，不用在表裡另外寫。
 - **少交**：AI 說「過」卻少了哪一樣，工人在同一段對話請它補一次（跟改檔清單對不上的補正合在同一輪）；補完還少算不過，原因寫「請 AI 補過一次還是少了：計畫全文、怎麼做」，照步驟表的 `on_fail` 走。
 - **示意圖**：只收 AI 資料夾裡的 PNG，同一版檔名不能重複；工人量每張的指紋與長寬記在 `mockup_files`。「過」的那次才佔一個版號。
 - **存進資料檔**：控制程式收下「過」或「不過」的同一筆寫入，把要交的全文、短句、示意圖存進 `texts`、`lines`、`mockups`，每格另外都存 `did` 與 `deleted_tests`。審查說不過時，全文也存；算沒做完、事件沒被收下的不存。沒被要求卻多交的只留在 `result.json`；例外是換人接手審的 AI 說不過時寫的 `asks`（卡在哪、建議），會存下來給你看，不會傳給去修的 AI。
@@ -2424,10 +2432,78 @@ AI 說「過」時不只聽它說：它交結果時要一起交「做了什麼�
   - 收尾問過 GitHub、說其實還沒合併的不一樣：沒有〔先不清〕，有〔放棄〕。
   - 有這顆的卡沒有〔放棄〕：程式已經合進去了，記成放棄是錯的。照沒有收尾那關的步驟表走的工作沒有這顆，照舊用〔放棄〕收掉。
   - 按了〔先不清〕，程式之後不會自己再清一次：在收尾按〔帶我討論〕，由 AI 確認改動都在 GitHub 上再刪資料夾與分支。
+  - 討論、量測、寫文件的工作停在寫結論那格沒做完時，也有〔跳過交接，記成剩下的事〕：沒有程式要合併，跳過之後照樣留下清單。這種卡上〔放棄〕也還在。
 - **移出本週後才處理完最後一件**：工作先留在收尾，拉回本週、按開始才結束。
 - **等它做完的別件工作、開它的大工作不等收尾**：一停在收尾就放行。大工作放棄時，停在收尾的子工作不跟著放棄；停在交接「不過」又有剩事的子工作放不掉，大工作的叫停會擱著，要你自己處理那件。
 - **交接那格重做時**，前一份還沒處理的整份換成新交的，舊的寫「這一格重做，換成新的一份」。
 - **沒交**：請 AI 補一次，還是沒有就停在交接那格；結果填「不過」時也收清單。換版過來、從沒交過清單的工作不會自己結束，看過再核准。
+
+### 避免再犯
+
+每件工作結束前，AI 要回答一題：「這次出了什麼錯，以後怎麼防？」答了值得防的，進新首頁的「避免再犯」等你決定；答「沒有」的，理由留在那件工作上（`foreman job show <編號>` 看得到）。這樣同一種錯不會每次都只修那一次。
+
+**怎麼看**：新首頁頁頂按「避免再犯」，後面的數字是等你決定幾筆；或直接開 `http://127.0.0.1:7341/prevent.html`。同一種事併成一筆、寫發生過幾次，次數多的在前。點開一筆看得到這次發生了什麼、證據、以後哪裡會再犯、建議怎麼防、每一次是哪件工作。上面可以搜尋（按 `/` 直接打字）。
+
+**怎麼決定**：每一筆只有你決定了才會離開，三種選一種。沒決定的不會到期，最久的一筆放滿 7 天，首頁頁尾會有一句提醒，審完就不見。
+
+| 你按的 | 之後會怎樣 |
+|---|---|
+| 〔做成檢查〕 | 開一件改程式的工作，停在〔開始〕，會先給你看方向與計畫。完成條件一定有一條「故意放一個會犯這種錯的例子，檢查會紅」：審程式的 AI 判這條達到、也寫了看到什麼，這筆才寫「擋得住，已結案」；沒做完、放棄、沒有證明，都回到等你決定並寫原因 |
+| 〔寫成規則〕「只有這個專案」 | 開一件小修，把那一句加進那個專案的 `CLAUDE.md`；合併之後才算寫好 |
+| 〔寫成規則〕「每個專案」 | 馬上生效：之後派的每一個 AI，題目裡都有這一句。你自己開的 AI 對話讀不到 |
+| 〔不要〕 | 一定要寫理由，之後查得到。又發生只加次數，不再問你 |
+
+規則一筆只有一行、最多 200 字：每個 AI 每次都要讀，長了就沒有人照做。
+
+**怎麼拿回來**：點上面的「已決定」，展開那一筆，按〔拿回來〕。「不要」與「每個專案」的規則可以拿回來。還在做的，去放棄那件工作，它自己回來；已經寫進 `CLAUDE.md` 的，要改程式才拿得掉。做過檢查或規則之後又發生，表示沒擋住，會自己回到等你決定。
+
+**一次審完**：按〔帶我討論這幾筆〕，會複製一句話，貼到新對話，AI 先查現況、列出每筆的建議，你只講要改的，其他它照建議代你記。它代記一定要附你的原話，畫面上標「AI 代你記的」。
+
+**沒補答到的**：你按〔放棄〕、〔跳過〕結束的工作，不會卡著你；背景另派一個 AI 看紀錄補答（用的步驟表 `tables/prevent-ask.toml` 編在執行檔裡，不用發布，也不要發布）。補不出來的列在頁面最下面，〔再補答一次〕或〔不用補〕。從來沒開始過的、查專案、步驟表換版、亂來一輪、補答本身都不問；併進別件的，跟那一件一起答；換到這一版之前就結束的不補問。
+
+指令也做得到（`<筆號>` 是清單最前面的數字，跟工作編號不同套）：
+
+```
+foreman prevent list
+foreman prevent list --decided
+foreman prevent show 3
+foreman prevent decide 3 --check
+foreman prevent decide 3 --rule "沒跑過的測試要寫沒跑過。" --at all
+foreman prevent decide 3 --rule "付款頁的字先給我看過再改。" --at project
+foreman prevent decide 3 --no "那一塊下個月整批換掉"
+foreman prevent back 3
+```
+
+- 不是只在一個專案發生的，〔做成檢查〕與「只有這個專案」要加 `--project <專案>` 說做在哪。
+- 併錯、分錯：`foreman prevent merge 4 --into 3` 把第 4 筆併進第 3 筆；`foreman prevent split 9` 把某一次拿出來自己一筆，9 是 `show` 印的那一次的編號。
+- 沒補答到的：`foreman prevent again C1004`、`foreman prevent waive C1004`。
+- 編輯器裡的 AI 下 `decide`、`back`、`waive` 要加 `--said "你的原話"`，沒加不收。工作裡的 AI 都不收。
+
+**舊看板怎麼送過來**：舊看板的線收線時，把學到的寫成一個檔，送一次。同一份再送不會多一筆；缺一樣就整份不收、逐條寫缺什麼。
+
+```
+foreman prevent add --file lessons.json
+```
+
+應該看到每筆一行，例如 `第 3 筆「測試拿秒數判斷對錯」：收下了，等使用者決定`；同一份再送一次是 `已經有了，次數不變`。檔案長這樣，`project` 是登記過的專案名，跨專案的寫 `null`，`make` 是 `check`（檢查）或 `rule`（規則），`scope` 是 `project`（只有這個專案）或 `all`（每個專案），`from` 是舊看板的編號（沒有就不寫），跟哪一筆是同一種事就寫 `"same_as": 3`：
+
+```json
+[
+  {
+    "project": "foreman",
+    "from": "C987",
+    "title": "測試拿秒數判斷對錯",
+    "happened": "機器一忙，同一支測試就紅，當天重跑了三次。",
+    "evidence": ["https://github.com/<帳號>/<repo>/pull/1", "舊看板的紀錄"],
+    "again": "每次新寫的測試要等一件事發生的時候。",
+    "make": "check",
+    "proposal": "測試裡寫了固定秒數就紅，並印出是哪一行。",
+    "scope": "project"
+  }
+]
+```
+
+**AI 答得不好會怎樣**：空話、少一樣、證據指不到、途中退回過或你講過的事沒交代，都請它在同一段對話補一次；補完還是不行，停在那一格等你看。你可以按〔再試〕，或跳過（那就由背景補問）。一次最多三筆，每筆標題最多 40 字。證據檔會另存一份，工作資料夾清掉之後照樣打得開。
 
 ### AI 問你一題
 
@@ -4229,6 +4305,7 @@ bash scripts/control-lines.sh --detail
 - **〔更多〕**：改類型、升級成子專案（另開一件統籌工作，把這件收進去）。
 - **「自動開始」**（看板右上）：「條件到了自己開始」預設開，關著時等到了也停著；「不管每天額度」預設關，打開後超過每天進度也照樣開始，5 小時與 7 天的上限照擋。
 - **〔新增工作〕**：選類型與專案，馬上開始或先放著。
+- **「避免再犯」**（頁頂，標題旁邊）：每件工作學到的、等你決定的（見〈避免再犯〉）。
 
 ### 打開按鈕、配對瀏覽器
 

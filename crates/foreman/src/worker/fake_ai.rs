@@ -655,6 +655,25 @@ fn add_card(form: &mut Option<serde_json::Value>) {
     }
 }
 
+/// 題目問了以後怎麼防、腳本沒寫時補一份合格的「沒有」，途中出過的每一項都交代。要演沒交就寫 `"prevent":null`。
+fn add_prevent(form: &mut Option<serde_json::Value>, text: &str) {
+    let form = form.get_or_insert_with(|| serde_json::json!({}));
+    let Some(form) = form.as_object_mut() else {
+        return;
+    };
+    let head = format!("- {}", super::prevent::SETBACK_HEAD);
+    let items = text.lines().filter(|l| l.starts_with(&head)).count();
+    let over: Vec<serde_json::Value> = (1..=items)
+        .map(|n| serde_json::json!({"n": n, "why": "假的 AI 演的，不會真的再發生一次"}))
+        .collect();
+    form.entry("prevent").or_insert_with(|| {
+        serde_json::json!({
+            "none_why": "這是測試用的假工作，步驟照腳本走，沒有真的寫程式，所以沒有會再犯的錯。",
+            "passed_over": over,
+        })
+    });
+}
+
 /// 鎖住 `<檔>.lock`，讀 `<檔>.n`（沒有是 0）拿那一段、寫回加一。段用完了一直拿最後一段。
 fn take_turn(path: &Path) -> Result<String, String> {
     if !path.is_absolute() {
@@ -781,6 +800,11 @@ fn parse_lines(text: &str) -> Result<Script, String> {
         && matches!(script.result, Some(Outcome::Passed { .. }))
     {
         add_card(&mut script.form);
+    }
+    if text.contains(super::prevent::ASK_TITLE)
+        && matches!(script.result, Some(Outcome::Passed { .. }))
+    {
+        add_prevent(&mut script.form, text);
     }
     Ok(script)
 }

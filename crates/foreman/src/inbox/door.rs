@@ -19,8 +19,9 @@ use super::wire::{self, Ask, AskWaiting, LIMIT, NewAsk, Reply, Request, Waiting}
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, By, DropTrial, Dropped, EditAct, JobId,
-    LookAct, MoveAct, NewJob, PickAct, Project, Publish, Published, RearrangeAct, SettleAct,
-    Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
+    LookAct, MoveAct, NewJob, PickAct, PreventAct, PreventDone, Project, Publish, Published,
+    RearrangeAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack,
+    UndoAct,
 };
 use crate::web::pair::PairCode;
 use crate::who::{self, Kind};
@@ -438,6 +439,19 @@ impl Door {
         self.gate(&ask, None)?;
         match self {
             Door::Own(own) => own.handle().block(w),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 對「避免再犯」做一件事。走通道時一律記成指令；是不是編輯器裡的 AI 由收的一方認。
+    pub fn prevent(&self, act: PreventAct) -> Result<PreventDone, StoreError> {
+        let ask = Ask::Prevent {
+            what: act.what.clone(),
+            said: act.said.clone(),
+        };
+        let editor = self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().prevent(PreventAct { editor, ..act }),
             Door::Daemon { .. } => self.ask(None, ask),
         }
     }

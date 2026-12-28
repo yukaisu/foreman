@@ -36,11 +36,11 @@ use super::{
     BlockWrite, Brief, By, Changed, DigestOpened, DropTrial, Dropped, EditAct, EffectId, GrantAct,
     HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened, LaneWrap, LaneWrapped, Ledger,
     LedgerAct, LeftoverDone, LeftoverWrite, LookAct, MarkAct, Marked, Millis, MoveAct, NewJob,
-    NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PaceWrite, PickAct, Project, Publish,
-    PublishOutcome, Published, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct, Reopening,
-    SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState,
-    TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite,
-    WaitDone, WaitWrite, Words, apply, probe,
+    NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PaceWrite, PickAct, PreventAct,
+    PreventDone, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite,
+    RearrangeAct, ReopenAct, Reopening, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
+    TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone,
+    UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -131,6 +131,12 @@ enum Request {
     Leftover(
         Box<LeftoverWrite>,
         SyncSender<Result<LeftoverDone, StoreError>>,
+    ),
+    /// 避免再犯：人決定、併與拆、從檔案送進來；巡查替一件欠答的開補答（規則在 `prevent.rs`）。
+    Prevent(Box<PreventAct>, SyncSender<Result<PreventDone, StoreError>>),
+    OpenAsk(
+        Box<(JobId, Snapshot)>,
+        SyncSender<Result<Option<JobId>, StoreError>>,
     ),
     /// 換到步驟表另一版、換回（規則在 `apply.rs` 的 `switch_table`、`switch_back`）。
     Switch(Box<SwitchAct>, SyncSender<Result<Applied, StoreError>>),
@@ -510,6 +516,17 @@ impl Handle {
         self.ask(|reply| Request::Leftover(Box::new(w), reply))
     }
 
+    /// 對「避免再犯」做一件事。不收回 `PreventRefused`、`PreventStale`、`NoSuchPrevent`，都什麼都沒寫。
+    /// 成功發整頁的通知，另開了工作的多發那件的。
+    pub fn prevent(&self, act: PreventAct) -> Result<PreventDone, StoreError> {
+        self.ask(|reply| Request::Prevent(Box::new(act), reply))
+    }
+
+    /// 巡查替一件結束了還沒答到的開補答工作；已經有一件在跑、那件不欠了回 `None`。
+    pub fn open_ask(&self, job: JobId, table: Snapshot) -> Result<Option<JobId>, StoreError> {
+        self.ask(|reply| Request::OpenAsk(Box::new((job, table)), reply))
+    }
+
     /// 把工作換到同一張表的另一版。修改次數對不上回 `Stale`；沒這一版回 `NoSuchVersion`；
     /// 換法做不到回 `SwitchRefused`。被拒絕時什麼都沒寫、不發通知。
     pub fn switch_table(&self, act: SwitchAct) -> Result<Applied, StoreError> {
@@ -869,6 +886,20 @@ fn serve(
                     }
                     LeftoverDone::Held { from, version } => vec![job_changed(*from, *version)],
                     LeftoverDone::NotNow => Vec::new(),
+                });
+            }
+            Request::Prevent(act, reply) => {
+                let result = apply::prevent::write(&mut conn, clock(), &act);
+                out.answer(&mut conn, reply, result, |d| {
+                    let opened = d.opened.map(|id| job_changed(id, 1));
+                    std::iter::once(Changed::Page).chain(opened).collect()
+                });
+            }
+            Request::OpenAsk(ask, reply) => {
+                let (job, table) = *ask;
+                let result = apply::prevent::open_ask(&mut conn, clock(), job, table);
+                out.answer(&mut conn, reply, result, |d| {
+                    d.iter().map(|id| job_changed(*id, 1)).collect()
                 });
             }
             Request::Switch(act, reply) => {
@@ -1360,6 +1391,7 @@ impl Request {
             Request::Grant(a, _) => a.actor.by(),
             Request::Settle(a, _) => a.by,
             Request::TakeBack(a, _) => a.by,
+            Request::Prevent(a, _) => a.by,
             Request::Switch(a, _) => a.by,
             Request::SwitchBack(a, _) => a.by,
             Request::Rearrange(a, _) => a.by,
@@ -1412,6 +1444,7 @@ impl Request {
             Request::OpenChildren(..)
             | Request::Upgrade(..)
             | Request::Leftover(..)
+            | Request::OpenAsk(..)
             | Request::MarkDone(..)
             | Request::Alert(..)
             | Request::Tidy(..)
@@ -1444,6 +1477,8 @@ impl Request {
             | Request::TakeBack(..)
             | Request::Block(..)
             | Request::Leftover(..)
+            | Request::Prevent(..)
+            | Request::OpenAsk(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)
             | Request::Rearrange(..)

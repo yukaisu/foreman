@@ -126,7 +126,7 @@ test('只在畫面動的按鈕跟格式說明那段第一句一樣', () => {
 // 「每顆按鈕的動作」那張大表：[{code, label, action, twice}]。
 function actionRows() {
   const sec = doc.split('## 每顆按鈕的動作')[1].split('\n## ')[0];
-  const rows = [...sec.matchAll(/^\| (B\d\d)([^|]*)\| `([a-z_]+)` \| [^|]+ \| ([^|]+) \|/gm)].map((m) => ({ code: m[1], label: m[2].trim(), action: m[3], twice: m[4].trim() }));
+  const rows = [...sec.matchAll(/^\| (B\d+)([^|]*)\| `([a-z_]+)` \| [^|]+ \| ([^|]+) \|/gm)].map((m) => ({ code: m[1], label: m[2].trim(), action: m[3], twice: m[4].trim() }));
   assert.ok(rows.length >= 70, `動作表只讀到 ${rows.length} 列`);
   return rows;
 }

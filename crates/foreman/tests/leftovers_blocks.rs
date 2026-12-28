@@ -223,6 +223,7 @@ fn handing_over_again_can_keep_the_block() {
     let job = t.busy_in("foreman");
     let gave = Gave {
         leftovers: Some(vec![item("甲", "you"), item("乙", "you")]),
+        prevent: Some(store_common::no_lesson()),
         ..Gave::default()
     };
     let failed = foreman_core::decide::Event::Failed {

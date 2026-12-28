@@ -96,7 +96,7 @@ export function sysLines(view, timeZone = 'Asia/Taipei') {
   // 格式外的那筆（不是物件、沒有 raw 原文）略過，不讓整排橫條畫不出來。
   const health = (Array.isArray(s.health) ? s.health : []).filter((x) => typeof x?.raw === 'string');
   for (const item of health) {
-    lines.push({ kind: 'health', bold: '系統提醒：', text: `${item.raw}（${ago(item.since, now).replace('前', '前開始')}）`, refresh: false, key: `health:${item.raw}` });
+    lines.push({ kind: 'health', bold: '系統提醒：', text: item.link ? item.raw : `${item.raw}（${ago(item.since, now).replace('前', '前開始')}）`, refresh: false, key: `health:${item.raw}`, ...(item.link ? { link: item.link } : {}) });
   }
   if (versionChanged) {
     lines.push({ kind: 'web_version', bold: '網頁換新版了。', text: '重新整理才會用新的。', refresh: true });

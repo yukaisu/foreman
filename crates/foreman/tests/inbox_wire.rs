@@ -10,10 +10,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, RESTART, Reply, Request};
+use foreman::store::prevent_rows::{Evidence, SeenNew};
 use foreman::store::{
-    Applied, BlockWrite, DropTrial, Dropped, Edit, Move, NoUpgrade, Opening, Publish,
-    PublishOutcome, Published, Rearrange, RearrangeWhat, SettleHow, Settled, Shelf, StoreError,
-    SwitchHow, TableRefusal, TookBack, UpgradeOpening, Words,
+    Added, AddedHow, Applied, BlockWrite, DropTrial, Dropped, Edit, Move, NoUpgrade, Opening,
+    PreventDone, PreventWrite, Publish, PublishOutcome, Published, Rearrange, RearrangeWhat,
+    RuleAt, SettleHow, Settled, Shelf, StoreError, SwitchHow, TableRefusal, TookBack,
+    UpgradeOpening, Words,
 };
 use foreman::web::pair::PairCode;
 use foreman_core::decide::{Job, Refusal, Status};
@@ -304,12 +306,92 @@ fn every_ask() -> Vec<Ask> {
             block: 5,
             note: words("先看圖"),
         }),
+        Ask::Prevent {
+            what: PreventWrite::Check {
+                item: 3,
+                rev: Some(2),
+                project: Some("demo".to_string()),
+            },
+            said: Some(words("做成檢查")),
+        },
+        Ask::Prevent {
+            what: PreventWrite::Rule {
+                item: 3,
+                rev: None,
+                text: "沒跑過就寫沒跑過。".to_string(),
+                at: RuleAt::All,
+            },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::Rule {
+                item: 3,
+                rev: None,
+                text: "付款頁的字先給使用者看過再改。".to_string(),
+                at: RuleAt::Project(None),
+            },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::No {
+                item: 3,
+                rev: None,
+                why: "之後會整批換掉".to_string(),
+            },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::Back { item: 3, rev: None },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::Merge { from: 4, into: 3 },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::Split { seen: 9 },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::Add {
+                seen: vec![SeenNew {
+                    title: "測試拿秒數判斷".to_string(),
+                    happened: "機器一忙就紅".to_string(),
+                    again: "新寫的測試".to_string(),
+                    proposal: "寫了就紅".to_string(),
+                    make: "check".to_string(),
+                    scope: "project".to_string(),
+                    evidence: vec![
+                        Evidence::Link {
+                            url: "https://github.com/a/b/pull/1".to_string(),
+                            say: "PR".to_string(),
+                        },
+                        Evidence::Words {
+                            say: "舊看板的紀錄".to_string(),
+                        },
+                    ],
+                    same_as: None,
+                    project: Some("demo".to_string()),
+                    from: Some("C987".to_string()),
+                    at: Some(5),
+                }],
+            },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::Again { job: 12 },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::Waive { job: 12 },
+            said: None,
+        },
         Ask::AutoStartOff {
             project: "demo".to_string(),
         },
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 34];
+    let mut seen = [false; 35];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -348,6 +430,7 @@ fn every_ask() -> Vec<Ask> {
             Ask::TakeBack { .. } => 26,
             Ask::AutoStartOff { .. } => 27,
             Ask::Block(_) => 28,
+            Ask::Prevent { .. } => 34,
             Ask::Rearrange { how, .. } => match how {
                 Rearrange::Detach => 29,
                 Rearrange::Wait { .. } => 30,
@@ -555,6 +638,9 @@ fn every_error() -> Vec<StoreError> {
             item: 31,
             detail: "工作 4 已經放棄了".to_string(),
         },
+        StoreError::NoSuchPrevent(3),
+        StoreError::PreventStale(3),
+        StoreError::PreventRefused("規則是空的，要寫一句".to_string()),
         StoreError::ProjectNotReady {
             project: "demo".to_string(),
             why: "還沒查過".to_string(),
@@ -563,7 +649,7 @@ fn every_error() -> Vec<StoreError> {
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 50];
+    let mut seen = [false; 53];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -620,6 +706,9 @@ fn every_error() -> Vec<StoreError> {
             StoreError::LookRefused { .. } => 47,
             StoreError::LaneRefused(_) => 48,
             StoreError::WaitRefused { .. } => 49,
+            StoreError::NoSuchPrevent(_) => 50,
+            StoreError::PreventStale(_) => 51,
+            StoreError::PreventRefused(_) => 52,
         };
         seen[i] = true;
     }
@@ -732,7 +821,7 @@ fn all_lines() -> Vec<String> {
     let mut out = Vec::new();
     for a in every_ask() {
         out.push(text(&Request {
-            format: 37,
+            format: 38,
             schema: 13,
             ask: a,
         }));
@@ -765,6 +854,16 @@ fn all_lines() -> Vec<String> {
         left: 0,
         opened: Some(15),
     })));
+    out.push(text(&Reply::Ok(PreventDone {
+        item: Some(3),
+        title: "測試拿秒數判斷".to_string(),
+        opened: Some(15),
+        added: vec![Added {
+            item: 3,
+            title: "測試拿秒數判斷".to_string(),
+            how: AddedHow::Had,
+        }],
+    })));
     out.push(text(&Reply::<()>::Refused(RESTART.to_string())));
     for e in every_error() {
         out.push(text(&Reply::<()>::Err(e)));
@@ -774,50 +873,60 @@ fn all_lines() -> Vec<String> {
 
 /// 寫死的原文。紅了先把 `wire::FORMAT` 加一，再換成紅的訊息裡印的那份。
 const SAMPLES: &str = r#"
-{"format":37,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書","brief":{"purpose":"目標","about":"說明","risk_why":"理由","issue":412,"know":"some","depth":"deep","work_type":"measure","came_from":410},"under":20}}}
-{"format":37,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null,"brief":{"purpose":null,"about":null,"risk_why":null,"issue":null,"know":null,"depth":null,"work_type":null,"came_from":null},"under":null}}}
-{"format":37,"schema":13,"ask":{"move":{"job":1,"mv":"start","seen":2}}}
-{"format":37,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"undecided"},"seen":2}}}
-{"format":37,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"later"},"seen":2}}}
-{"format":37,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"this_week"},"seen":2}}}
-{"format":37,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"paused"},"seen":2}}}
-{"format":37,"schema":13,"ask":{"move":{"job":1,"mv":{"drop":{"reason":"不要了"}},"seen":2}}}
-{"format":37,"schema":13,"ask":{"move":{"job":1,"mv":{"merge_into":{"into":3}},"seen":2}}}
-{"format":37,"schema":13,"ask":{"approve":{"job":1,"run":4,"seen":2}}}
-{"format":37,"schema":13,"ask":{"reject":{"job":1,"run":4,"note":"再看","seen":2}}}
-{"format":37,"schema":13,"ask":{"retry":{"job":1,"run":4,"seen":2}}}
-{"format":37,"schema":13,"ask":{"send_back":{"job":1,"run":4,"note":"把去背修穩","seen":2}}}
-{"format":37,"schema":13,"ask":{"give":{"job":1,"run":4,"fact":"size","value":5,"seen":2}}}
-{"format":37,"schema":13,"ask":{"edit":{"job":1,"edit":{"title":"新標題"},"seen":2}}}
-{"format":37,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"seen":2}}}
-{"format":37,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":null},"seen":2}}}
-{"format":37,"schema":13,"ask":{"edit":{"job":1,"edit":{"type":"fix"},"seen":2}}}
-{"format":37,"schema":13,"ask":{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試新版"}}}
-{"format":37,"schema":13,"ask":{"drop_trial":{"name":"demo","why":"不試了"}}}
-{"format":37,"schema":13,"ask":{"switch_table":{"job":1,"to":2,"how":"move_on","why":"照新版","seen":2}}}
-{"format":37,"schema":13,"ask":{"switch_table":{"job":1,"to":2,"how":{"move_back":{"to":"mockup"}},"why":"補看","seen":2}}}
-{"format":37,"schema":13,"ask":{"switch_back":{"job":1,"why":"判錯了","seen":3}}}
-{"format":37,"schema":13,"ask":{"set_criteria":{"job":1,"items":["甲","乙"],"why":"乙寫清楚","seen":4}}}
-{"format":37,"schema":13,"ask":{"rearrange":{"job":21,"how":"detach","why":"無關","seen":4}}}
-{"format":37,"schema":13,"ask":{"rearrange":{"job":21,"how":{"attach":{"under":30}},"why":"同一件事","seen":4}}}
-{"format":37,"schema":13,"ask":{"rearrange":{"job":22,"how":{"wait":{"after":[23],"not_after":[21]}},"why":"23 先做才有資料","seen":1}}}
-{"format":37,"schema":13,"ask":{"hold_plan":{"job":21,"on":true,"why":"會用到正式帳號","seen":3}}}
-{"format":37,"schema":13,"ask":{"hold_plan":{"job":21,"on":false,"why":null,"seen":4}}}
-{"format":37,"schema":13,"ask":{"pick_upgrade":{"upgrade":4,"job":3,"choice":"a","seen":4}}}
-{"format":37,"schema":13,"ask":{"undo_upgrade":{"upgrade":4,"job":2,"why":"不用補看","seen":5}}}
-{"format":37,"schema":13,"ask":{"set_project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":null,"pick":null,"ui_paths":null,"lessons":null,"pr_title":null,"keep_running":null,"only_you":null}}}
-{"format":37,"schema":13,"ask":{"set_project":{"name":"demo","path":"/work/demo","remote":null,"branch":"main","checks":"check.sh","pick":[{"paths":["web/"],"run":["web"]}],"ui_paths":["web/"],"lessons":"/work/lessons.md","pr_title":null,"keep_running":["bin/"],"only_you":["hooks/","bin/wf*"]}}}
-{"format":37,"schema":13,"ask":"web_pair"}
-{"format":37,"schema":13,"ask":"web_pair_stage"}
-{"format":37,"schema":13,"ask":"web_off"}
-{"format":37,"schema":13,"ask":{"release_account":{"account":"a@x.com"}}}
-{"format":37,"schema":13,"ask":{"settle":{"item":31,"how":{"done":{"how":"換好了"}},"said":"換吧"}}}
-{"format":37,"schema":13,"ask":{"settle":{"item":31,"how":{"dropped":{"why":"過期"}},"said":null}}}
-{"format":37,"schema":13,"ask":{"settle":{"item":31,"how":{"job":{"id":14}},"said":null}}}
-{"format":37,"schema":13,"ask":{"take_back":{"item":33,"why":"劃錯了"}}}
-{"format":37,"schema":13,"ask":{"block":{"split":{"item":31}}}}
-{"format":37,"schema":13,"ask":{"block":{"talk":{"block":5,"note":"先看圖"}}}}
-{"format":37,"schema":13,"ask":{"auto_start_off":{"project":"demo"}}}
+{"format":38,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書","brief":{"purpose":"目標","about":"說明","risk_why":"理由","issue":412,"know":"some","depth":"deep","work_type":"measure","came_from":410},"under":20}}}
+{"format":38,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null,"brief":{"purpose":null,"about":null,"risk_why":null,"issue":null,"know":null,"depth":null,"work_type":null,"came_from":null},"under":null}}}
+{"format":38,"schema":13,"ask":{"move":{"job":1,"mv":"start","seen":2}}}
+{"format":38,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"undecided"},"seen":2}}}
+{"format":38,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"later"},"seen":2}}}
+{"format":38,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"this_week"},"seen":2}}}
+{"format":38,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"paused"},"seen":2}}}
+{"format":38,"schema":13,"ask":{"move":{"job":1,"mv":{"drop":{"reason":"不要了"}},"seen":2}}}
+{"format":38,"schema":13,"ask":{"move":{"job":1,"mv":{"merge_into":{"into":3}},"seen":2}}}
+{"format":38,"schema":13,"ask":{"approve":{"job":1,"run":4,"seen":2}}}
+{"format":38,"schema":13,"ask":{"reject":{"job":1,"run":4,"note":"再看","seen":2}}}
+{"format":38,"schema":13,"ask":{"retry":{"job":1,"run":4,"seen":2}}}
+{"format":38,"schema":13,"ask":{"send_back":{"job":1,"run":4,"note":"把去背修穩","seen":2}}}
+{"format":38,"schema":13,"ask":{"give":{"job":1,"run":4,"fact":"size","value":5,"seen":2}}}
+{"format":38,"schema":13,"ask":{"edit":{"job":1,"edit":{"title":"新標題"},"seen":2}}}
+{"format":38,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"seen":2}}}
+{"format":38,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":null},"seen":2}}}
+{"format":38,"schema":13,"ask":{"edit":{"job":1,"edit":{"type":"fix"},"seen":2}}}
+{"format":38,"schema":13,"ask":{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試新版"}}}
+{"format":38,"schema":13,"ask":{"drop_trial":{"name":"demo","why":"不試了"}}}
+{"format":38,"schema":13,"ask":{"switch_table":{"job":1,"to":2,"how":"move_on","why":"照新版","seen":2}}}
+{"format":38,"schema":13,"ask":{"switch_table":{"job":1,"to":2,"how":{"move_back":{"to":"mockup"}},"why":"補看","seen":2}}}
+{"format":38,"schema":13,"ask":{"switch_back":{"job":1,"why":"判錯了","seen":3}}}
+{"format":38,"schema":13,"ask":{"set_criteria":{"job":1,"items":["甲","乙"],"why":"乙寫清楚","seen":4}}}
+{"format":38,"schema":13,"ask":{"rearrange":{"job":21,"how":"detach","why":"無關","seen":4}}}
+{"format":38,"schema":13,"ask":{"rearrange":{"job":21,"how":{"attach":{"under":30}},"why":"同一件事","seen":4}}}
+{"format":38,"schema":13,"ask":{"rearrange":{"job":22,"how":{"wait":{"after":[23],"not_after":[21]}},"why":"23 先做才有資料","seen":1}}}
+{"format":38,"schema":13,"ask":{"hold_plan":{"job":21,"on":true,"why":"會用到正式帳號","seen":3}}}
+{"format":38,"schema":13,"ask":{"hold_plan":{"job":21,"on":false,"why":null,"seen":4}}}
+{"format":38,"schema":13,"ask":{"pick_upgrade":{"upgrade":4,"job":3,"choice":"a","seen":4}}}
+{"format":38,"schema":13,"ask":{"undo_upgrade":{"upgrade":4,"job":2,"why":"不用補看","seen":5}}}
+{"format":38,"schema":13,"ask":{"set_project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":null,"pick":null,"ui_paths":null,"lessons":null,"pr_title":null,"keep_running":null,"only_you":null}}}
+{"format":38,"schema":13,"ask":{"set_project":{"name":"demo","path":"/work/demo","remote":null,"branch":"main","checks":"check.sh","pick":[{"paths":["web/"],"run":["web"]}],"ui_paths":["web/"],"lessons":"/work/lessons.md","pr_title":null,"keep_running":["bin/"],"only_you":["hooks/","bin/wf*"]}}}
+{"format":38,"schema":13,"ask":"web_pair"}
+{"format":38,"schema":13,"ask":"web_pair_stage"}
+{"format":38,"schema":13,"ask":"web_off"}
+{"format":38,"schema":13,"ask":{"release_account":{"account":"a@x.com"}}}
+{"format":38,"schema":13,"ask":{"settle":{"item":31,"how":{"done":{"how":"換好了"}},"said":"換吧"}}}
+{"format":38,"schema":13,"ask":{"settle":{"item":31,"how":{"dropped":{"why":"過期"}},"said":null}}}
+{"format":38,"schema":13,"ask":{"settle":{"item":31,"how":{"job":{"id":14}},"said":null}}}
+{"format":38,"schema":13,"ask":{"take_back":{"item":33,"why":"劃錯了"}}}
+{"format":38,"schema":13,"ask":{"block":{"split":{"item":31}}}}
+{"format":38,"schema":13,"ask":{"block":{"talk":{"block":5,"note":"先看圖"}}}}
+{"format":38,"schema":13,"ask":{"prevent":{"what":{"check":{"item":3,"rev":2,"project":"demo"}},"said":"做成檢查"}}}
+{"format":38,"schema":13,"ask":{"prevent":{"what":{"rule":{"item":3,"rev":null,"text":"沒跑過就寫沒跑過。","at":"all"}},"said":null}}}
+{"format":38,"schema":13,"ask":{"prevent":{"what":{"rule":{"item":3,"rev":null,"text":"付款頁的字先給使用者看過再改。","at":{"project":null}}},"said":null}}}
+{"format":38,"schema":13,"ask":{"prevent":{"what":{"no":{"item":3,"rev":null,"why":"之後會整批換掉"}},"said":null}}}
+{"format":38,"schema":13,"ask":{"prevent":{"what":{"back":{"item":3,"rev":null}},"said":null}}}
+{"format":38,"schema":13,"ask":{"prevent":{"what":{"merge":{"from":4,"into":3}},"said":null}}}
+{"format":38,"schema":13,"ask":{"prevent":{"what":{"split":{"seen":9}},"said":null}}}
+{"format":38,"schema":13,"ask":{"prevent":{"what":{"add":{"seen":[{"title":"測試拿秒數判斷","happened":"機器一忙就紅","again":"新寫的測試","proposal":"寫了就紅","make":"check","scope":"project","evidence":[{"kind":"link","url":"https://github.com/a/b/pull/1","say":"PR"},{"kind":"words","say":"舊看板的紀錄"}],"same_as":null,"project":"demo","from":"C987","at":5}]}},"said":null}}}
+{"format":38,"schema":13,"ask":{"prevent":{"what":{"again":{"job":12}},"said":null}}}
+{"format":38,"schema":13,"ask":{"prevent":{"what":{"waive":{"job":12}},"said":null}}}
+{"format":38,"schema":13,"ask":{"auto_start_off":{"project":"demo"}}}
 {"ok":7}
 {"ok":{"version":4,"job":{"status":{"kind":"done"},"facts":{"n":1},"lists":{},"entries":{"0":1},"backs":{},"feedback":[],"last_run":2,"conflicts":{"0":1},"looked":"ab"},"place":"this_week","started":true}}
 {"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":null}},"upgrade":{"skipped":{"why":"not_current"}}}}
@@ -835,6 +944,7 @@ const SAMPLES: &str = r#"
 {"ok":{"code":"00012345","url":"http://127.0.0.1:7341/"}}
 {"ok":{"job":12,"version":9,"what":"示意圖","left":1,"applied":null}}
 {"ok":{"job":12,"version":9,"what":"示意圖","left":0,"opened":15}}
+{"ok":{"item":3,"title":"測試拿秒數判斷","opened":15,"added":[{"item":3,"title":"測試拿秒數判斷","how":"had"}]}}
 {"refused":"控制程式的版本跟這支指令不一樣，先重啟控制程式"}
 {"err":{"locked":{"lock_file":"/x/foreman.db.lock"}}}
 {"err":{"too_new":{"file":10,"program":9}}}
@@ -889,6 +999,9 @@ const SAMPLES: &str = r#"
 {"err":{"no_such_block":5}}
 {"err":{"leftover_settled":31}}
 {"err":{"bad_leftover":{"item":31,"detail":"工作 4 已經放棄了"}}}
+{"err":{"no_such_prevent":3}}
+{"err":{"prevent_stale":3}}
+{"err":{"prevent_refused":"規則是空的，要寫一句"}}
 {"err":{"project_not_ready":{"project":"demo","why":"還沒查過"}}}
 {"err":{"refused":"finished"}}
 {"err":{"refused":"not_now"}}
@@ -907,8 +1020,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 37 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 37, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 38 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 38, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

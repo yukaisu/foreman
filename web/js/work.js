@@ -7,7 +7,7 @@ import { bindPair, openPair, renderPairOnly } from './topbar.js';
 import { jobView, loadJob, setupViews } from './views.js';
 import { closePop, forgetJob, WAITS } from './work-act.js';
 import { detailOf, footOf, lanesOf, modelOf } from './work-data.js';
-import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFoot, renderNone, renderTop } from './work-view.js';
+import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFoot, renderNone, renderPrevent, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
 import { renderNew, wrapForm } from './work-new.js';
 import { openOther, otherView, renderOther, wrapLeft } from './work-other.js';
@@ -31,6 +31,7 @@ function home(job = null) {
 }
 
 const env = {
+  prevent: () => `./prevent.html${fake ? `?f=${encodeURIComponent(fake)}` : ''}`,
   layout: '1', pick: { project: null, lanes: new Set(), need: false }, query: '', folds: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, home,
   // 〔升級成子專案〕的輸入框與按鈕：(job, ctx, rs) => 元素；沒接上時那一格是空的。
   wrapForm,
@@ -141,12 +142,13 @@ function draw({ enter = false, auto = false } = {}) {
   // 說明開著時，那件的按鈕、題目、授權變了也要重畫；AI 每次輸出都會變的那幾欄不算。
   const inside = job && [job.version, job.buttons, job.held, job.you, job.grants, job.look, job.through, job.children, job.pr];
   const beside = env.other && [env.other, s?.revisions, s?.reports, s?.wrap_up];
-  const looks = JSON.stringify([beside, model, foot, detail, none, inside, view.transport, s?.paired, s?.buttons_open, s?.when_met]);
+  const looks = JSON.stringify([beside, model, foot, detail, none, inside, view.transport, s?.paired, s?.buttons_open, s?.when_met, s?.prevent]);
   if (auto && looks === last) return;
   last = looks;
   dropStale();
   const refocus = remember();
   document.body.dataset.l = env.layout;
+  renderPrevent(s, env);
   if (model) {
     renderTop(model, env);
     renderBoard(model, env);

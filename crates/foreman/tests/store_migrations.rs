@@ -238,6 +238,10 @@ const PINNED: &[(&str, &str)] = &[
         "048_job_codes",
         "c79547ed7acb281e8b94117616b01092117ce9e3393f20e3aee18ec59bf22554",
     ),
+    (
+        "049_prevent",
+        "db5a6b71bc4625ae9e3ad1b590d99a8dc1ec57773097c706833f08175ff7b5ed",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -353,6 +357,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (46, BUILT_V18),
     (47, BUILT_V18),
     (48, BUILT_V18),
+    (49, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1304,6 +1309,13 @@ INSERT INTO upgrade_items (upgrade, target, from_version, from_fp, listed, outco
   SELECT 5, 8, 1, fingerprint, state, 'kept', 1 FROM jobs WHERE id = 8;
 INSERT INTO digest_jobs VALUES (1, '2026-12-09', 'a', 'https://example.com/plugin');
 INSERT INTO plan_looks VALUES (2, 'review', '會刪資料', NULL, 2);
+INSERT INTO prevent_items (title, make, scope, again, proposal, state, rev, decided_at, actor, by_editor, said, text, rule_at, project, became_job, must, proof)
+  VALUES ('測試拿秒數判斷', 'check', 'project', '新寫的測試', '寫了就紅', 'closed', 4, 5, 'cli', 1, '做成檢查', NULL, NULL, 'p', 5, '放壞例子會紅', '放了，紅了');
+INSERT INTO prevent_items (title, make, scope, again, proposal, state, waiting_since, note, text, rule_at, merged_into)
+  VALUES ('沒跑過就說過', 'rule', 'all', '每次交結果', '沒跑過就寫沒跑過', 'open', 6, '做過之後又發生', '沒跑過就寫沒跑過', 'all', 1);
+INSERT INTO prevent_seen (item_id, job_id, from_code, project, at, title, happened, again, proposal, make, scope, evidence)
+  VALUES (1, 5, NULL, 'p', 4, '測試拿秒數判斷', '機器一忙就紅', '新寫的測試', '寫了就紅', 'check', 'project', '[{\"kind\":\"words\",\"say\":\"那次的紀錄\"}]'),
+  (1, NULL, 'C987', NULL, 3, '測試拿秒數判斷', '等 5 秒寫死', '新寫的測試', '寫了就紅', 'check', 'project', '[]');
 UPDATE jobs SET version = version + 1, came_from = 5 WHERE id = 14;
 UPDATE runs SET doing = '跑測試' WHERE job_id = 2 AND run = 1;
 UPDATE runs SET retry = '{\"format\":1,\"action\":\"merge\",\"attempt\":2,\"since\":1,\"next_at\":2,\"give_up_at\":3,\"raw\":\"gh: HTTP 502\"}' WHERE job_id = 2 AND run = 1;
@@ -1350,6 +1362,7 @@ fn build_sample(db: &Path) -> String {
             }],
             mockup_n: None,
             leftovers: None,
+            prevent: None,
             start_check: None,
             questions: Vec::new(),
             judged: None,

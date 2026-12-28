@@ -10,12 +10,15 @@
 //! 派工單有暫存處（`staging`，設了產出資料夾才有）時，量指紋那次讀進來的圖順便寫進暫存處 `mockups/`，
 //! `foreman-to-user/` 最上層的一般檔複製進 `files/`（巡查再放進產出資料夾，`outputs.rs`）。開始前先清空暫存處：
 //! 補正那一輪重交、同一次執行被重起都從乾淨的開始。寫不進暫存處（磁碟滿、權限）算沒做完，原因寫路徑與系統的錯誤。
+//! 以後怎麼防那一題的證據檔也放進 `files/`（`prevent.rs`）。
 //! `foreman-to-user/` 的規矩：只收最上層的一般檔；子資料夾、捷徑、特殊檔、超過 `TO_USER_MAX_BYTES` 的、名字是 `mockups`、
 //! 點開頭、網頁開不了的檔名，各列一條請 AI 改。資料夾不在或空的不算少交（給你看的檔是選填）。
 
 use super::message::{CriteriaSaid, FormSaid, Order, Outcome};
 use super::outputs::{FILES, MOCKUPS};
+use super::prevent;
 use super::{FROM_USER, TO_USER};
+use crate::store::prevent_rows::Prevented;
 use crate::store::said::Image;
 use crate::workspace::remove_tree;
 use foreman_core::criteria::Verdict;
@@ -55,6 +58,8 @@ pub struct Gave {
     pub notes: Vec<String>,
     /// 因為跟示意圖是同一張而沒收的那幾張的指紋：補拍那一輪還是同一張就收。
     pub same_as_drawn: Vec<String>,
+    /// 以後怎麼防的答案，查過的；沒問、沒交齊是空的。
+    pub prevent: Option<Prevented>,
 }
 
 impl Gave {
@@ -102,6 +107,7 @@ pub fn check(
             Some(_) => {}
         }
     }
+    prevent::check(order, form.prevent.as_ref(), work, &mut out);
     if order.check_first && form.start_check.is_none() {
         out.short.push(
             "能不能自己做（放進 start_check：go 與 why 都要寫，填了 look_on 就要是真的有的日子）"

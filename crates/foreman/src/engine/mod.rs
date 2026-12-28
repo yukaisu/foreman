@@ -13,6 +13,8 @@
 //!   放在 `hand.tick` 後面：同一輪工人剛交回的結果先收，不會先被判逾時。
 //! - 停在收尾的工作，「AI 做得了」與「時候沒到」的剩事一輪開一件成小修（`open_leftovers`；規則在 `store/leftovers.rs`）。
 //!   「時候沒到」的開出來先等著，到了由上面那個 `push_starts` 送開始。
+//! - 結束了還沒回答「以後怎麼防」的工作，一輪最多替一件開補答、同時最多一件在跑（`ask_owed`；規則在 `store/prevent.rs`）。
+//!   預設關，由 `foreman run` 打開（`with_asking`）：直接用巡查的測試不會多出工作。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 領之前比執行編號：表裡的列是「當時算出來該做的」，工作之後被取消、換了執行編號，舊的那列還在。
@@ -70,7 +72,7 @@ use crate::store::{
 use foreman_core::actions;
 use foreman_core::decide::{self, ChildSpec, Effect, Event, Refusal, Status, Why};
 use foreman_core::place::{self, Place};
-use foreman_core::snapshot;
+use foreman_core::snapshot::{self, Snapshot};
 use foreman_core::start::{Gate, gate};
 use foreman_core::table::{self, Body, CHECK_WORDS, FileError, WakeSpec};
 use outside::Outside;
@@ -107,6 +109,9 @@ pub const DEFAULT_AI_MIN: u32 = 120;
 /// 什麼時候調：補好之後常常嫌等太久就縮短；開不成的一次積很多件、拖慢巡查（印「慢：」那行）就加長。
 const LEFTOVER_AGAIN: Millis = 10 * 60_000;
 
+/// 補答工作開不成，隔多久再試；理由與什麼時候調同 `LEFTOVER_AGAIN`。
+const ASK_AGAIN: Millis = 10 * 60_000;
+
 /// 資料檔的寫入（正式是 `store::writer::Handle`；測試包一層，讓它在某一刻「死掉」）。
 pub trait Store {
     fn apply(&self, act: Act) -> Result<Applied, StoreError>;
@@ -126,6 +131,8 @@ pub trait Store {
     fn question(&self, w: QuestionWrite) -> Result<QuestionDone, StoreError>;
     /// 把一件剩下的事開成工作（`open_leftovers`）。不給預設，理由同上。
     fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError>;
+    /// 替一件欠答的開補答工作（`ask_owed`）。不給預設，理由同上。
+    fn open_ask(&self, job: JobId, table: Snapshot) -> Result<Option<JobId>, StoreError>;
     /// 放著等的條件到了（`push_starts`）。不給預設，理由同上。
     fn wait(&self, w: WaitWrite) -> Result<WaitDone, StoreError>;
     /// 到現在為止等寫入回覆的次數與累計時間（給印「慢的那一輪時間花在哪」用）。沒有在記的回 0。
@@ -164,6 +171,9 @@ impl Store for Handle {
     }
     fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
         Handle::leftover(self, w)
+    }
+    fn open_ask(&self, job: JobId, table: Snapshot) -> Result<Option<JobId>, StoreError> {
+        Handle::open_ask(self, job, table)
     }
     fn wait(&self, w: WaitWrite) -> Result<WaitDone, StoreError> {
         Handle::wait(self, w)
@@ -297,6 +307,10 @@ pub struct Engine<S: Store, H: Hand, O: Outside> {
     no_timeout: BTreeSet<(JobId, u64)>,
     /// 開不成工作的剩事，幾點之後再試。只記在記憶體裡：重開程式馬上再試一次。
     leftover_wait: BTreeMap<i64, Millis>,
+    /// 補問以後怎麼防用的步驟表，凍結好的；`None` 是不開補答。
+    asking: Option<Snapshot>,
+    /// 開不成補答的工作，幾點之後再試。只記在記憶體裡。
+    ask_wait: BTreeMap<JobId, Millis>,
     /// AI 做事的資料夾（`<資料檔名>-work/`）與工人的執行資料夾（跟巡查派工同一個）：改版工作的題目檔、答案檔
     /// 放前者；後者只用來搬開別的資料檔留下的對話紀錄與底（`claim_work`）。沒設時改版那幾格停下等你。
     work: Option<(PathBuf, PathBuf)>,
@@ -329,6 +343,8 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             no_start: BTreeSet::new(),
             no_timeout: BTreeSet::new(),
             leftover_wait: BTreeMap::new(),
+            asking: None,
+            ask_wait: BTreeMap::new(),
             work: None,
             last_tick: None,
             back_at: Millis::MIN,
@@ -343,6 +359,12 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
     /// 設怎麼看電腦擠不擠，每輪看一次。
     pub fn with_crowd(mut self, look: impl Fn() -> Load + Send + 'static) -> Self {
         self.look = Box::new(look);
+        self
+    }
+
+    /// 打開背景補答。只有 `foreman run` 叫。
+    pub fn with_asking(mut self, table: Snapshot) -> Self {
+        self.asking = Some(table);
         self
     }
 
@@ -482,6 +504,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
         self.hand.report_into(&mut report);
         // 停在收尾的：AI 做得了的剩事開成工作，一輪最多一件。
         self.open_leftovers(now, &mut report)?;
+        self.ask_owed(now, &mut report)?;
         // 統籌工作有還沒看過的事就叫一次 AI。放在收結果後面：剛看完的先記成看過，才不會重叫。
         self.wake_leads(now, &mut report)?;
         // 工人剛交回的先收，再判開始與逾時。
@@ -706,6 +729,36 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
                 self.leftover_wait.insert(item, now + LEFTOVER_AGAIN);
                 let why = format!("剩下的事 {item} 開不成工作：{e}");
                 report.errors.push(why);
+            }
+        }
+        Ok(())
+    }
+
+    /// 挑一件結束了還沒回答以後怎麼防的，開一件補答工作。開不成的隔 `ASK_AGAIN` 再試，先輪後面的。
+    fn ask_owed(&mut self, now: Millis, report: &mut Report) -> Result<(), StoreError> {
+        let Some(table) = &self.asking else {
+            return Ok(());
+        };
+        let owed = match self.reader.prevent_to_ask() {
+            Ok(owed) => owed,
+            Err(e) => {
+                report
+                    .errors
+                    .push(format!("列不出要補問以後怎麼防的工作：{e}"));
+                return Ok(());
+            }
+        };
+        self.ask_wait.retain(|_, until| now < *until);
+        let Some(job) = owed.into_iter().find(|j| !self.ask_wait.contains_key(j)) else {
+            return Ok(());
+        };
+        match self.store.open_ask(job, table.clone()) {
+            Ok(Some(ask)) => report.opened.push(ask),
+            Ok(None) => {}
+            Err(StoreError::Closed) => return Err(StoreError::Closed),
+            Err(e) => {
+                self.ask_wait.insert(job, now + ASK_AGAIN);
+                report.errors.push(format!("工作 {job} 開不成補答：{e}"));
             }
         }
         Ok(())

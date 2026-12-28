@@ -127,7 +127,7 @@ wanted() {
 }
 
 # 改到這些要看畫面有沒有壞。
-UI='^(web/(js|css|assets|fixtures)/|web/((index|work)\.html|security-headers\.json)$|scripts/web-(check|check-work|dev)\.mjs$)'
+UI='^(web/(js|css|assets|fixtures)/|web/((index|work|prevent)\.html|security-headers\.json)$|scripts/web-(check|check-work|check-prevent|dev)\.mjs$)'
 
 # 這次改到的檔寫進 $tmp/changed（用 NUL 隔開，中文檔名、空白都不會走樣），還沒提交的也算。
 # 一步一步看結束碼：包成一句 `git diff $(git merge-base …)` 時，裡面失敗了整句照樣是 0，會以為什麼都沒改。

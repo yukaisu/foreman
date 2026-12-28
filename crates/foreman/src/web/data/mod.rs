@@ -25,6 +25,7 @@ pub use files::mockup_dir;
 pub use job::{named, seen};
 
 use crate::paused_work::Asked;
+use crate::prevent_view;
 use crate::store::read::Reader;
 use crate::store::snap::{Head, Side, Snap, TidyFailing};
 use crate::store::{IGNORE_PACE, JobId, Millis, Read, START_WHEN_MET, StoreError};
@@ -120,6 +121,7 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
         if let Some(raw) = stale_rate(total, stale) {
             health.push(json!({"raw": raw, "since": from}));
         }
+        health.extend(prevent_view::reminder(s, now)?);
         let accounts: Vec<Value> = s
             .accounts()?
             .into_iter()
@@ -152,6 +154,7 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "wrap_up": wrap::wrap_up(s, now)?,
             "new_job": s.new_job()?,
             "when_met": when_met,
+            "prevent": prevent_view::count(s)?,
         });
         // 平常整欄不給。給「上一輪幾點」的話每秒都在變，整頁會一直重畫；這個值停住期間不變。
         if let Some(since) = gate.stalled_since(now) {
@@ -326,6 +329,10 @@ pub fn panel_gated(
             let panel = reader.one_read(|s| upgrade::report_panel(s, id))??;
             let all = json!({"format": FORMAT, "ok": true, "report_panel": panel});
             return Ok((all, None));
+        }
+        Ask::Prevent => {
+            let page = reader.one_read(prevent_view::page)?;
+            return Ok((json!({"format": FORMAT, "ok": true, "prevent": page}), None));
         }
         // 不寫 `_`：多一種面板時這裡編不過，逼著想清楚這一關給不給。
         Ask::Digest(date) => return Ok((digest_panel(reader, gate, &date)?, None)),

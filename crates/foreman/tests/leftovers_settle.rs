@@ -197,6 +197,7 @@ fn give(h: &Handle, job: JobId, run: u64, list: &[(&str, &str)]) {
     });
     let gave = Gave {
         leftovers: Some(leftovers.collect()),
+        prevent: Some(store_common::no_lesson()),
         ..Gave::default()
     };
     h.apply(Act {
@@ -358,6 +359,7 @@ fn an_item_from_a_replaced_list_stays_put() {
         }];
         let gave = Gave {
             leftovers: Some(list),
+            prevent: Some(store_common::no_lesson()),
             ..Gave::default()
         };
         let stopped = h

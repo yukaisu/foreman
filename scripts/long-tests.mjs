@@ -58,11 +58,11 @@ const LONG = {
   upgrade_hundred: [...UPGRADE, ...UPGRADE_TABLE, CORE],
   job_upgrade: [...UPGRADE, ...UPGRADE_TABLE],
   web_upgrade: [`${SRC}web/`, `${SRC}cmd_upgrade.rs`, ...UPGRADE_TABLE],
-  web_press_table: WEB,
-  web_data: [...WEB, `${SRC}card_view.rs`, `${SRC}upgrade_view.rs`, CORE],
+  web_press_table: [...WEB, `${SRC}prevent_press.rs`],
+  web_data: [...WEB, `${SRC}card_view.rs`, `${SRC}upgrade_view.rs`, `${SRC}prevent_view.rs`, CORE],
   // 步驟表逐份寫，不寫整個資料夾：那樣之後新加的檔都會算有人認領。有沒有漏寫哪一份，由 table_real 查。
   always_a_way_out: [
-    'tables/code-change.toml', 'tables/lead.toml', 'tables/project-check.toml', 'tables/redteam.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml',
+    'tables/code-change.toml', 'tables/lead.toml', 'tables/prevent-ask.toml', 'tables/project-check.toml', 'tables/redteam.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml',
     ...WEB, `${SRC}store/`, `${SRC}engine/program/github`, CORE,
   ],
   github_catch_up: GITHUB,
@@ -114,6 +114,7 @@ const FAST_ONLY = {
   [`${SRC}cmd_backup.rs`]: 'cli_backup',
   [`${SRC}cmd_board/`]: 'board_plan、cli_board',
   [`${SRC}cmd_job/`]: 'cli_job、cli_job_fix、cli_job_inbox、cli_discuss、job_text、leftovers_*',
+  [`${SRC}cmd_prevent/`]: 'cli_prevent',
   [`${SRC}cmd_selfcheck.rs`]: 'cli_selfcheck',
   [`${SRC}cmd_stage.rs`]: 'stage_mark、practice_only',
   [`${SRC}cmd_stats.rs`]: 'cli_stats',

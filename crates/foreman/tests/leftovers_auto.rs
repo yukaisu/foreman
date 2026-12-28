@@ -492,6 +492,7 @@ fn a_later_step_cannot_change_the_check() {
     };
     let gave = Gave {
         leftovers: Some(Vec::new()),
+        prevent: Some(store_common::no_lesson()),
         start_check: Some(StartCheck {
             go: true,
             why: "做完了".to_string(),

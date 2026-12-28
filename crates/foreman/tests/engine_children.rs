@@ -623,6 +623,7 @@ fn a_child_with_leftovers_is_not_dropped_with_its_parent() {
     h.apply(Act {
         said: Some(Said::Gave(Gave {
             leftovers: Some(vec![item]),
+            prevent: Some(store_common::no_lesson()),
             ..Gave::default()
         })),
         ..Act::new(ks[0], failed, P)

@@ -5,7 +5,7 @@
 //!   寫入由一條專門的執行緒一次做一件。整個 repo 只有 `writer.rs` 開「可寫」的連線，
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
 //!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）、
-//!   `reopen.rs`（已結束的重新開啟）、`codes.rs`（給人看的編號）九個檔，後八個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
+//!   `reopen.rs`（已結束的重新開啟）、`prevent.rs`（避免再犯）、`codes.rs`（給人看的編號）十個檔，後九個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 //! - `wake`：統籌工作底下有哪些還沒給 AI 看過的事、現在能不能叫；只讀，寫入前後都問它。
 
@@ -16,6 +16,7 @@ pub mod codes;
 pub mod denials;
 pub mod facts;
 pub mod helpers;
+pub mod prevent_rows;
 pub mod private;
 pub mod probe;
 pub mod read;
@@ -46,6 +47,11 @@ pub use apply::look::{
 };
 
 pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET};
+pub use apply::prevent::asks_here;
+pub use apply::prevent::{
+    Added, AddedHow, CHECK_MUST, CHECK_TABLE, PreventAct, PreventDone, PreventWrite, RuleAt,
+    rule_must,
+};
 pub use apply::waits::{WHAT_MAX as WAIT_WHAT_MAX, WaitRow};
 
 use crate::cmd_job::shell_word;
@@ -2254,6 +2260,12 @@ pub enum StoreError {
         item: i64,
         detail: String,
     },
+    /// 「避免再犯」沒有這一筆。
+    NoSuchPrevent(i64),
+    /// 「避免再犯」這一筆在你看過之後改過了。這次確定沒寫。
+    PreventStale(i64),
+    /// 「避免再犯」不收，字串是給人看的整句原因。這次確定沒寫。
+    PreventRefused(String),
 }
 
 impl fmt::Display for StoreError {
@@ -2382,6 +2394,12 @@ impl fmt::Display for StoreError {
                     "第 {item} 件剩下的事不能這樣處理：{detail}；資料檔沒有改"
                 )
             }
+            StoreError::NoSuchPrevent(id) => write!(f, "「避免再犯」沒有第 {id} 筆"),
+            StoreError::PreventStale(id) => write!(
+                f,
+                "「避免再犯」第 {id} 筆在你看過之後改過了，畫面上看到的已經是舊的，這次沒有照做"
+            ),
+            StoreError::PreventRefused(why) => write!(f, "{why}；什麼都沒改"),
             StoreError::ProjectNotReady { project, why } => {
                 let cmd = |rest: &str| format!("foreman project {rest}");
                 write!(f, "{why}。{}", probe::next_steps(project, cmd))

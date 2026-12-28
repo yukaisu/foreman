@@ -29,8 +29,8 @@ use crate::cmd_table::say;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
     ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, By, Dropped, EditAct,
-    JobId, LookAct, MoveAct, PickAct, Published, RearrangeAct, SettleAct, Settled, StoreError,
-    SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
+    JobId, LookAct, MoveAct, PickAct, PreventAct, PreventDone, Published, RearrangeAct, SettleAct,
+    Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
 };
 use crate::web::pair::{PairCode, Pairing};
 use crate::who::{self, Asker, Kind};
@@ -284,6 +284,15 @@ fn serve_one(
             format!("照做了（第 {} 塊）", b.block),
             wire::line(&Reply::Ok(b)),
         ),
+        Ok(Answer::Prevented(d)) => {
+            let said = match (d.item, d.opened) {
+                (Some(id), Some(job)) => format!("照做了（第 {id} 筆，開了工作 {job}）"),
+                (Some(id), None) => format!("照做了（第 {id} 筆）"),
+                (None, _) if d.added.is_empty() => "照做了".to_string(),
+                (None, _) => format!("照做了（{} 筆）", d.added.len()),
+            };
+            (said, wire::line(&Reply::Ok(d)))
+        }
         Ok(Answer::Released(account, was)) => (
             if was {
                 format!("照做了（帳號 {account} 放開）")
@@ -444,13 +453,15 @@ enum Answer {
     Settled(Box<Settled>),
     TookBack(TookBack),
     Block(BlockDone),
+    Prevented(PreventDone),
     /// 放開的帳號、它原本有沒有停著。
     Released(String, bool),
 }
 
 /// 通道的要求轉成寫入的唯一一處。身分一律寫成指令：通道的格式裡沒有「是誰」，由這裡填。
 /// `stage`：這支控制程式的資料檔帶測試環境記號（`cmd_stage::is_stage`）。
-/// `editor`：連進來的是編輯器裡的 AI（`admitted` 認的），改版那關的核准、退回、選做法要記，改要等誰不能跳過核准，計畫要使用者本人看的標記拿不掉，登記專案不能讓一定要本人按合併的檔變少。
+/// `editor`：連進來的是編輯器裡的 AI（`admitted` 認的），改版那關的核准、退回、選做法要記，改要等誰不能跳過核准，計畫要使用者本人看的標記拿不掉，登記專案不能讓一定要本人按合併的檔變少，
+/// 代記「避免再犯」的決定要附使用者的原話。
 fn to_store(
     ask: Ask,
     h: &Handle,
@@ -494,6 +505,15 @@ fn to_store(
                 .map(Answer::TookBack);
         }
         Ask::Block(w) => return h.block(w).map(Answer::Block),
+        Ask::Prevent { what, said } => {
+            let act = PreventAct {
+                what,
+                said,
+                by: By::Cli,
+                editor,
+            };
+            return h.prevent(act).map(Answer::Prevented);
+        }
         Ask::WebPair => return pairing.issue(h).map(Answer::Code),
         // 指令那一側因為資料檔帶記號而沒查「是不是人」：通道可能被接到別支控制程式（捷徑、換路徑），
         // 所以由給碼的這一端再看自己的資料檔，不帶記號就不給。拿掉這道 tests/web_pair.rs 會紅。

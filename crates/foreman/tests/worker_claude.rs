@@ -23,6 +23,7 @@ use foreman::worker::message::{
     Quota, QuotaWindow, RESULT_FILE, SaidFile, SaidLeftover, SaidOption, SaidQuestion, SaidText,
     StartCheck, Summary, read_finish, write_order,
 };
+use foreman::worker::prevent::{EvidenceSaid, ItemSaid, OverSaid, PreventSaid};
 use foreman_core::card::{Card, FIELDS};
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
@@ -931,6 +932,32 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             go: false,
             why: "檔名要使用者選".to_string(),
             look_on: text("2026-02-28"),
+        }),
+        prevent: Some(PreventSaid {
+            items: vec![ItemSaid {
+                title: "匯出沒先問格式".to_string(),
+                happened: "做完才發現使用者要的是 CSV".to_string(),
+                evidence: vec![EvidenceSaid {
+                    setback: Some(1),
+                    text: text("review"),
+                    link: text("https://github.com/a/b/pull/1"),
+                    file: text("log.txt"),
+                    line: Some(3),
+                    say: text("退回的那一次"),
+                }],
+                again: "任何要產出檔案的工作".to_string(),
+                make: "rule".to_string(),
+                proposal: "產出檔案前先問格式。".to_string(),
+                scope: "all".to_string(),
+                same_as: Some(4),
+                setbacks: vec![1],
+            }],
+            none_why: text("沒有值得防的"),
+            passed_over: vec![OverSaid {
+                n: 2,
+                why: "機器剛好重開".to_string(),
+            }],
+            bad: None,
         }),
         questions: vec![SaidQuestion {
             text: "匯出成哪種格式？".to_string(),

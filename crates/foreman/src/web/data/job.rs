@@ -569,7 +569,7 @@ fn stopped<'a>(r: &'a Readable, side: &Side, extra: &Extra) -> Option<Stopped<'a
         step: Some(step.shown_name()),
         retry_from: table.steps.get(to).map(|s| s.shown_name()),
         count,
-        skip: can_skip(table, &r.row.job).then(|| skip_kind(step)),
+        skip: can_skip(table, &r.row.job).then(|| skip_kind(table, step)),
         judged: Some(fresh),
     })
 }

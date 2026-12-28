@@ -525,6 +525,13 @@ impl Store for Counting {
     ) -> Result<foreman::store::WaitDone, foreman::store::StoreError> {
         self.inner.wait(w)
     }
+    fn open_ask(
+        &self,
+        job: JobId,
+        table: foreman_core::snapshot::Snapshot,
+    ) -> Result<Option<JobId>, StoreError> {
+        self.inner.open_ask(job, table)
+    }
     fn leftover(
         &self,
         w: foreman::store::LeftoverWrite,

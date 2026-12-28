@@ -215,7 +215,12 @@ test('右側說明：沒有的整列不出現，補了資料照補的寫', () =>
 test('頁尾：系統提醒寫得出原因，按鈕沒開也寫，換新版不會被別的提醒擋住', () => {
   const base = { at: now, buttons_open: false, buttons_off_raw: '沒開', upgrade_raw: null, health: [], jobs: [] };
   const foot = (o, v = {}) => footOf({ transport: 'up', now, snapshot: { ...base, ...o }, ...v }, 0, tz);
-  assert.deepEqual(foot({ buttons_open: true, buttons_off_raw: null }), { other: 0, sys: null, fresh: false });
+  assert.deepEqual(foot({ buttons_open: true, buttons_off_raw: null }), { other: 0, sys: null, late: null, fresh: false });
+  // 避免再犯放太久那則自成一段、連到那一頁：排在別則後面也看得到，不算進「等幾則」。
+  const late = { raw: '避免再犯有 6 筆等你決定，最久的放了 9 天', since: now - 9 * 24 * HOUR, link: 'prevent.html' };
+  const both = foot({ buttons_open: true, buttons_off_raw: null, health: [{ raw: '備份沒做成', since: now }, late] });
+  assert.deepEqual([both.late, both.sys.more], [late.raw, '']);
+  assert.match(both.sys.text, /^備份沒做成/);
   assert.match(foot({}).sys.bold, /按鈕/);
   const f = foot({ buttons_open: true, buttons_off_raw: null, health: [{ raw: '備份沒做成'.repeat(20), since: now }, { raw: '乙', since: now }] }, { versionChanged: true });
   assert.equal(f.sys.text, `${'備份沒做成'.repeat(SYS_MAX / 5)}…`);
@@ -224,9 +229,9 @@ test('頁尾：系統提醒寫得出原因，按鈕沒開也寫，換新版不�
   assert.equal(foot({ revisions: [{ id: 1 }], reports: [{ id: 1, job: null, seen: false }, { id: 2, job: null, seen: true }] }).other, 2);
 });
 
-test('同站連結只收新面板與原本的首頁', () => {
-  for (const v of ['./', './?job=412', './index.html', './index.html?job=412&f=normal']) assert.ok(okHere(v), v);
-  for (const v of ['//evil.com', '../', './work.html', './index.html/x', './index.htmlx', './?a=<b>', '/api/home', 'javascript:alert(1)', './\n', null]) assert.ok(!okHere(v), String(v));
+test('同站連結只收新面板、避免再犯與原本的首頁', () => {
+  for (const v of ['./', './?job=412', './index.html', './index.html?job=412&f=normal', './prevent.html', './prevent.html?f=prevent']) assert.ok(okHere(v), v);
+  for (const v of ['//evil.com', '../', './work.html', './index.html/x', './index.htmlx', './prevent.htmlx', './prevent/', './?a=<b>', '/api/home', 'javascript:alert(1)', './\n', null]) assert.ok(!okHere(v), String(v));
 });
 
 test('設了等待的先看等待，不寫成暫停；條件到了還沒開始寫被什麼擋著', () => {

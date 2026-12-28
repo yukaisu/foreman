@@ -256,6 +256,8 @@ impl Site {
             .arg(&self.db)
             .env("HOME", &self.dir)
             .env("XDG_DATA_HOME", &self.dir)
+            // 工作一結束就開的補答會搶走下一個編號，這裡比的是指令印的每一個字。
+            .env("FOREMAN_TEST_NO_ASK", "1")
             .stdout(Stdio::from(std::fs::File::create(&out).unwrap()))
             .stderr(Stdio::from(
                 std::fs::File::create(self.dir.join("run.err")).unwrap(),

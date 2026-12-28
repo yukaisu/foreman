@@ -162,7 +162,11 @@ fn reopen_in(tx: &Transaction, now: Millis, act: &ReopenAct) -> Result<Reopened,
 }
 
 /// 從沒開始過就放棄的：回放棄前的去處。看最後一次放棄記的狀態，加上一格都沒進過、編號一個都沒發過。
-fn never_began(tx: &Transaction, id: JobId, job: &Job) -> Result<Option<Place>, StoreError> {
+pub(super) fn never_began(
+    tx: &Transaction,
+    id: JobId,
+    job: &Job,
+) -> Result<Option<Place>, StoreError> {
     if job.status != Status::Cancelled || job.last_run != 0 || !job.entries.is_empty() {
         return Ok(None);
     }
@@ -217,6 +221,7 @@ fn take_up(
         close: &[],
     };
     record(tx, row.id, version, now, by, &trail)?;
+    prevent::taken_up(tx, row.id)?;
     // 放棄的期間它等的那幾件可能改成在等它了（那時不算在等，所以改得成）。
     let mut stmt = tx.prepare("SELECT waits_for FROM job_waits WHERE job_id = ?1")?;
     let waits = stmt

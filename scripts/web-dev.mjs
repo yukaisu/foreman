@@ -20,7 +20,7 @@
 //   POST api/pair   配對：碼固定 00000000（起伺服器時印在終端機），對了回一把固定的鑰匙與那份情境的開機編號，錯了回 bad_code；
 //                   另有三組固定的碼演沒成功：11111111 回「這組用過了」、22222222 回「猜錯太多次」、33333333 回「按鈕沒開」。
 //                   刻意不做的：不檢查之後送來的鑰匙、不真的記次數——開發用，伺服器只聽本機，真的擋由接上控制程式的後端做。
-//   GET  api/panel  ?job=、?revision=、?report=、?digest=<日期>、?standup=：從 web/fixtures/panels/<情境>.json 拿面板。
+//   GET  api/panel  ?job=、?revision=、?report=、?digest=<日期>、?standup=、?prevent=1：從 web/fixtures/panels/<情境>.json 拿面板。
 //   GET  api/file   ?job=&name=：同一份的 files；檔名帶 / 或 .. 的一律找不到。
 import { createServer } from 'node:http';
 import { readFile, readdir, stat } from 'node:fs/promises';
@@ -153,13 +153,14 @@ async function api(req, root, delay) {
   }
   const own = (o, k) => (o && Object.hasOwn(o, k) ? o[k] : undefined);
   if (url.pathname === '/api/panel') {
-    // 五種查法，給了好幾個照這個順序取第一個：[網址參數, 面板假資料裡的哪一欄, 回應裡的欄名, 找不到時寫什麼]。
+    // 六種查法，給了好幾個照這個順序取第一個：[網址參數, 面板假資料裡的哪一欄, 回應裡的欄名, 找不到時寫什麼]。
     const KINDS = [
       ['job', 'jobs', 'panel', (v) => `找不到 #${v} 的面板`],
       ['revision', 'revisions', 'revision_panel', (v) => `找不到改版報告 ${v} 的面板`],
       ['report', 'reports', 'report_panel', (v) => `找不到回報 ${v} 的全文`],
       ['digest', 'digests', 'digest_panel', (v) => `找不到 ${v} 的每日整理`],
       ['standup', 'standups', 'standup', (v) => `找不到早會稿 ${v}`],
+      ['prevent', 'prevents', 'prevent', () => '這份情境沒有避免再犯的內容'],
     ];
     const kind = KINDS.find(([q]) => url.searchParams.get(q) !== null);
     if (!kind) return { code: 404, body: notFoundReply('沒說要哪件工作、哪份改版報告、哪則回報、哪天的每日整理或哪份早會稿') };

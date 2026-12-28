@@ -10,9 +10,11 @@
 //! 改了既有欄位的意思才把 `FORMAT` 加一。
 //! 結果裡的子工作清單直接用 core 的 `ChildSpec`，照舊拒讀多出的欄位：清單跟步驟表一起改，改時換格式號。
 
+use super::prevent::{OrderPrevent, PreventSaid};
 use crate::guard::prints::Watch;
 use crate::read_file::{self, RUN_FILE_MAX, is_odd, read_regular};
 pub use crate::store::chat::{AiSaid, ChatLine, Heard};
+use crate::store::prevent_rows::Prevented;
 use crate::store::said::Image;
 pub use crate::store::said::{Answered, Goes, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
 use crate::store::{JobId, Millis};
@@ -225,6 +227,15 @@ pub struct Order {
     /// 請 AI 改說明卡，一次最多等多久（毫秒）；沒寫用工人的預設（`polish.rs` 的 `WAIT`）。只有測試會寫。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_wait_ms: Option<u64>,
+    /// 這一格說「過」時要回答以後怎麼防同樣的錯（`prevent.rs`）。沒寫（舊版控制程式寫的）不問，那件結束後在背景補問。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prevent: Option<OrderPrevent>,
+    /// 交完成條件的格子一定要有的幾條，一字不差：從「避免再犯」開成的工作才有，少了請 AI 補（`run.rs` 的 `missing_must`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub must_criteria: Vec<String>,
+    /// 使用者決定每個專案都要照做的規則：每一格題目都印。沒有（舊版控制程式寫的）是空的，那一段不印。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_rules: Vec<String>,
 }
 
 /// 派工單帶的說明卡要求。
@@ -524,7 +535,7 @@ pub struct SaidCheck {
     pub evidence: String,
 }
 
-/// AI 交結果時一起交的另外七樣：整份文字、給你看的短句、示意圖、刪掉的測試、剩下的事、能不能自己做、要問你的題目。
+/// AI 交結果時一起交的另外八樣：整份文字、給你看的短句、示意圖、刪掉的測試、剩下的事、能不能自己做、以後怎麼防、要問你的題目。
 /// 題目（提示詞）要它交才會有；沒被要求卻多交的只留在結果檔，不影響過不過。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FormSaid {
@@ -543,6 +554,9 @@ pub struct FormSaid {
     /// 能不能自己做；`None` 是沒交或交得不合格（原因沒寫字）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_check: Option<StartCheck>,
+    /// 以後怎麼防同樣的錯；`None` 是沒交。缺哪一格由 `prevent.rs` 的 `check` 說。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prevent: Option<PreventSaid>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<SaidQuestion>,
 }
@@ -680,12 +694,13 @@ pub struct DeletedTest {
 }
 
 impl FormSaid {
-    /// 從 AI 交的表格讀這七樣。每一樣各自讀，第二個值逐條寫哪一格為什麼不合格（給 AI 照著改、也給人看）；
+    /// 從 AI 交的表格讀這八樣。每一樣各自讀，第二個值逐條寫哪一格為什麼不合格（給 AI 照著改、也給人看）；
     /// AI 說「過」時有任何一條，呼叫的一方要當整行讀不懂（不然漏掉的東西沒人知道）。
     /// 文字與刪掉的測試一筆一筆看：好的留、壞的不收；示意圖與題目是一整組，有一筆壞就整組不收。
     /// 不合格的意思：文字的種類不認得、同一種交兩份、內容空白（資料檔每次執行每種只收一份、不收空的）；
     /// 講解例外：空白的當沒交、交兩份留第一份，都不算不合格（它不能影響審查）；
     /// 示意圖的路徑、刪掉的測試或理由是空白；題目見 `SaidQuestion::trouble`。短句空白的當沒交，不算不合格。
+    /// 以後怎麼防也不列進去：缺什麼由 `prevent.rs` 說，請 AI 補那一樣就好。
     /// 能不能自己做，與剩下的事（有一件不合格，`SaidLeftover::complete`，就整樣）不合格當沒交，不列進第二個值：這裡不知道這一格要不要交，
     /// 列進去的話別的流程順手多填、填壞的，整格會被判成讀不懂。該交的那格由 `gave.rs` 請 AI 補。
     pub fn read(form: Option<&serde_json::Value>) -> (FormSaid, Vec<String>) {
@@ -751,6 +766,7 @@ impl FormSaid {
             deleted_tests,
             leftovers,
             start_check,
+            prevent: PreventSaid::read(get("prevent")),
             questions,
         };
         (said, bad)
@@ -782,6 +798,9 @@ impl FormSaid {
         }
         if self.start_check.is_none() {
             self.start_check = before.start_check;
+        }
+        if self.prevent.is_none() {
+            self.prevent = before.prevent;
         }
         self.summary.fill_from(before.summary);
     }
@@ -1020,6 +1039,9 @@ pub struct Finish {
     /// 要交示意圖的格子：每張的檔名、指紋、長寬，工人量的（`gave.rs`）。沒交齊、不要交的格子是空的。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mockup_files: Vec<Image>,
+    /// 以後怎麼防的答案，工人查過、證據檔也放好了（`worker/prevent.rs`）；沒問、沒交齊是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prevent: Option<Prevented>,
     /// AI 放進 `foreman-to-user/`、工人已經複製到暫存處 `files/` 的檔名（`gave.rs`）。巡查放進產出資料夾。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub to_user: Vec<String>,

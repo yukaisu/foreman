@@ -92,6 +92,21 @@ pub const USAGE: &str = "用法：
   foreman job discuss <塊號> | --job <工作編號>
                                       給 AI 看的：怎麼帶你把那一塊剩下的事（或那件剛做完的工作）談完，接著印內容。
                                       首頁〔帶我討論〕〔討論結果〕複製的就是這一句
+  foreman prevent list [--decided]    避免再犯：等你決定的每一筆與沒補答到的，次數多的在前；--decided 看已決定的
+  foreman prevent show <筆號>         一筆的全文：這次發生了什麼與證據、以後哪裡會再犯、建議、每一次在哪裡發生
+  foreman prevent discuss             給 AI 看的：怎麼帶你把整區一次審完，接著印每一筆。首頁〔帶我討論這幾筆〕複製的就是這一句
+  foreman prevent add --file <檔>     把檔裡的每一筆送進來（舊看板的線收線時也走這裡）；同一份送第二次不會多，缺一樣就整份不收
+  foreman prevent decide <筆號> --check [--project <專案>] | --rule <那一句> --at <project|all> [--project <專案>] | --no <理由> [--said <使用者的原話>]
+                                      決定一筆：做成檢查（開一件工作）、寫成規則（一行、最多 200 字）、不要。
+                                      編輯器裡的 AI 代你記的一定要附 --said；工作裡的 AI 下的一律不收
+  foreman prevent back <筆號> [--said <使用者的原話>]
+                                      把「不要」或每個專案都用得到的規則拿回來重新決定；還在做的，放棄那件工作就會回來
+  foreman prevent merge <筆號> --into <筆號>
+                                      漏併的併起來
+  foreman prevent split <那一次的編號>
+                                      併錯的拆開：那一次自己變成一筆；編號看 show 印的
+  foreman prevent again <工作編號> | waive <工作編號> [--said <使用者的原話>]
+                                      沒補答到的那件：再補答一次，或不用補
   foreman upgrade show <改版工作編號> 看改版工作：AI 對每件舊工作的判斷與理由、換了沒、手動處理的現成指令
   foreman upgrade list                每件改版工作一行：表、換到第幾版、停在哪、各種結果幾件
   foreman upgrade pick <改版工作編號> <工作編號> <代號> --seen <改版工作的版本號>
@@ -209,7 +224,7 @@ pub const USAGE: &str = "用法：
   foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|view|merge> …
                                       測試用的假 GitHub：照 gh 的參數演一次，狀態記在 --state 那個檔
   foreman --version
-job、upgrade、project、board、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job、prevent、upgrade、project、board、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
@@ -232,6 +247,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
             crate::cmd_versions::main(&raw[1..], USAGE)
         }
         ["job", ..] => crate::cmd_job::run(&raw[1..], USAGE),
+        ["prevent", ..] => crate::cmd_prevent::main(&raw[1..], USAGE),
         ["upgrade", ..] => crate::cmd_upgrade::main(&raw[1..], USAGE),
         ["run", ..] => crate::cmd_run::main(&raw[1..], USAGE),
         ["service", ..] => crate::cmd_service::main(&raw[1..], USAGE),

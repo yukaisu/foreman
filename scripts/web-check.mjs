@@ -23,6 +23,7 @@
 // 結尾印一行總數；任一項不是 0 就結束碼 1。
 //
 // 新面板（work.html，寬 845、1200、1920）：另一支 web-check-work.mjs，這裡一起叫。
+// 避免再犯（prevent.html，桌機 1280、手機 390）：另一支 web-check-prevent.mjs，也在這裡一起叫，截圖 prevent-*.png。
 //   node scripts/web-check.mjs                     全部情境，截圖寫到 target/web-shots/
 //   node scripts/web-check.mjs --out <資料夾>       截圖改寫到別處
 //   node scripts/web-check.mjs --mockups <資料夾>   另把資料夾裡的示意圖各跟實作截圖左右並排，寫到 --out 的資料夾「並排-<組>-<寬>.png」：
@@ -64,6 +65,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { start, fixtureNames, PAIR_BAD, PAIR_CODE, WEB_ROOT } from './web-dev.mjs';
 import { workCheck } from './web-check-work.mjs';
+import { preventCheck } from './web-check-prevent.mjs';
 import { walkWork } from './web-check-work-real.mjs';
 import { LOCAL_ONLY, pressable } from '../web/js/rules.js';
 import { CONFIRM_GAP_MS, NEXT_QUESTION_MS, TWICE } from '../web/js/act.js';
@@ -774,7 +776,8 @@ async function checkPanels(browser, url, fx, panels, name, width, out) {
       if (n !== 1) bad.push(`${w.key} 的〔看摘要〕出現 ${n} 次，該是 1 次`);
     }
     for (const k of new Set(shown)) if (!want.some((w) => w.key === k)) bad.push(`${k} 不該有〔看摘要〕`);
-    if (!want.length) bad.push('一列有〔看摘要〕的都沒有');
+    // 只有 prevent 那份一件工作都沒有：它是給「避免再犯」那一頁看的。
+    if (!want.length && fx.snapshot.jobs.length) bad.push('一列有〔看摘要〕的都沒有');
     const cats = new Set();
     for (const w of want) {
       if (!shown.includes(w.key)) continue;
@@ -6956,6 +6959,7 @@ async function runFixtures(chromium) {
       { kind: 'fixes', name: '試用時找到的畫面錯誤', go: (b) => checkFixes(b, `${srv.url}index.html`, doc) },
       { kind: 'tryout', name: '試用後的修正', go: (b) => checkTryout(b, `${srv.url}index.html`) },
       ...workCheck({ openPage, measure, snap, base: srv.url, out }).map((t) => ({ kind: 'work', ...t })),
+      ...preventCheck({ openPage, measure, snap, base: srv.url, out }).map((t) => ({ kind: 'work', ...t })),
     ].map((f) => ({ ...f, run: async (b) => (f.got = await f.go(b)), result: () => f.got }));
     // 最久的三段先起，才不會最後只剩它們在跑。
     const long = flows.filter((f) => f.kind === 'fixes' || f.kind === 'tryout' || f.name === '原地按兩下');
