@@ -46,7 +46,9 @@
 //                                                   每個停下等你的地方寬 1000、500 各截一張 stage4-*.png，乙類 25 件結果寫 stage4-乙類25件.md）
 //                                                   暫存資料放 /dev/shm（沒有那個資料夾才放系統暫存區），硬碟忙不忙不影響
 //                                                   PR 上不跑這一種（要先編出執行檔、起真的控制程式），合併後的大檢查才跑：改到網頁後端的線標可合併前在本機跑，換正式版時 promote 也跑
+//                                                   同時走的還有新面板那段（web-check-work-real.mjs，自己另起一支）：從選延後按到自己開始，截圖 work-real-*.png
 //   node scripts/web-check.mjs --stage-four <執行檔>  只走整關驗收那段（截圖寫到 --out 或 target/web-shots-real/）
+//   node scripts/web-check.mjs --work-real <執行檔>   只走新面板那段
 //   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來；另查請求還沒回來時不再攔、關頁不會讓整支當掉
 //
 // 要 playwright：先找一般 import 找得到的，再找環境變數 FOREMAN_PLAYWRIGHT（playwright 套件資料夾），
@@ -62,6 +64,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { start, fixtureNames, PAIR_BAD, PAIR_CODE, WEB_ROOT } from './web-dev.mjs';
 import { workCheck } from './web-check-work.mjs';
+import { walkWork } from './web-check-work-real.mjs';
 import { LOCAL_ONLY, pressable } from '../web/js/rules.js';
 import { CONFIRM_GAP_MS, NEXT_QUESTION_MS, TWICE } from '../web/js/act.js';
 import { stoppedBecause } from '../web/js/text.js';
@@ -7027,7 +7030,8 @@ async function runFixtures(chromium) {
 }
 
 // 起一支控制程式打真的：資料檔、流水帳都在暫存資料夾，埠隨便挑。回 {url, child, dir, stop}。web-idle-cpu.mjs 也用。
-export async function startForeman(bin) {
+// more(暫存資料夾) 回另外要帶的參數。
+export async function startForeman(bin, more = async () => []) {
   const { dir, own, drop } = tempHome('foreman-web-');
   const db = join(dir, 'foreman.db');
   const run = promisify(execFile);
@@ -7038,7 +7042,7 @@ export async function startForeman(bin) {
     return got;
   };
   await job('網頁檢查');
-  const child = own(spawn(exe, ['run', '--ledger', join(dir, 'ledger'), '--tables', join(REPO, 'examples', 'tables'), '--db', db, '--web-port', '0', '--ai', 'fake'], { stdio: ['ignore', 'pipe', 'inherit'] }));
+  const child = own(spawn(exe, ['run', '--ledger', join(dir, 'ledger'), '--tables', join(REPO, 'examples', 'tables'), '--db', db, '--web-port', '0', '--ai', 'fake', ...(await more(dir))], { stdio: ['ignore', 'pipe', 'inherit'] }));
   const stop = async () => {
     if (alive(child)) {
       const gone = once(child, 'exit');
@@ -7073,11 +7077,13 @@ async function runForeman(chromium, bin) {
   await mkdir(out, { recursive: true });
   const bad = [];
   const four = [];
+  const work = [];
   const failed = await runTogether(chromium, [
     { name: '共用一支控制程式的那幾段', run: (b) => walkShared(b, bin, out, bad) },
+    { name: '新面板', run: async (b) => work.push(...(await walkWork(b, { bin, out, startForeman, openButtons, openPage, measure, snap, key: FLOW_KEY }))) },
     { name: '整關驗收', run: async (b) => four.push(...(await walkStageFour(b, resolve(bin), out))) },
   ]);
-  bad.push(...four);
+  bad.push(...four, ...work);
   // 走到一半丟錯時，前面找到的問題也要先印出來：不然只看得到最後那句錯。
   report(bad);
   throwFailed(failed);
@@ -7202,16 +7208,21 @@ async function editCriteria(page, id, lines, why, where, bad, opened = async () 
   return closed;
 }
 
-async function walkFlow(browser, f, out, look) {
-  const bad = [];
+// 在暫存資料檔寫那把鑰匙、打開按鈕。
+async function openButtons(file) {
   const { DatabaseSync } = await import('node:sqlite');
   const { createHash } = await import('node:crypto');
   // 控制程式開著同一個資料檔：撞到它在寫時等一下，不要直接丟錯。
-  const db = new DatabaseSync(f.db);
+  const db = new DatabaseSync(file);
   db.exec('PRAGMA busy_timeout = 5000');
   db.prepare('INSERT INTO pair_keys (sha, at) VALUES (?, ?)').run(createHash('sha256').update(FLOW_KEY).digest('hex'), Date.now());
   db.prepare('INSERT INTO web_state (id, buttons_open, buttons_at, seen_all_at) VALUES (1, 1, ?, NULL) ON CONFLICT(id) DO UPDATE SET buttons_open = 1, buttons_at = excluded.buttons_at').run(Date.now());
   db.close();
+}
+
+async function walkFlow(browser, f, out, look) {
+  const bad = [];
+  await openButtons(f.db);
   const dir = join(dirname(f.db), 'flow');
   await cp(join(REPO, 'crates', 'foreman', 'tests', 'fixtures', 'web-flow'), dir, { recursive: true });
   for (const n of await readdir(join(dir, 'prompts'))) {
@@ -8554,11 +8565,19 @@ async function main() {
   catchSignals();
   // 打真程式的兩種跑法把暫存資料（資料檔、練習 repo）放記憶體：硬碟很忙時控制程式寫一筆要好幾秒，超過按鈕的
   // 10 秒倒數，〔併進〕〔複製路徑〕那幾步就誤報。這支查的是畫面，不是硬碟快慢。沒有 /dev/shm 的機器照舊。
-  if ((arg('--foreman') || arg('--stage-four')) && existsSync('/dev/shm')) process.env.TMPDIR = '/dev/shm';
+  if ((arg('--foreman') || arg('--stage-four') || arg('--work-real')) && existsSync('/dev/shm')) process.env.TMPDIR = '/dev/shm';
   const { chromium } = await loadPlaywright();
   let ok;
   if (process.argv.includes('--self-test')) ok = await selfTest(chromium);
-  else if (arg('--foreman')) ok = await runForeman(chromium, arg('--foreman'));
+  else if (arg('--work-real')) {
+    const out = resolve(arg('--out') ?? join(REPO, 'target', 'web-shots-real'));
+    await mkdir(out, { recursive: true });
+    const bad = [];
+    throwFailed(await runTogether(chromium, [{ name: '新面板', run: async (b) => bad.push(...(await walkWork(b, { bin: arg('--work-real'), out, startForeman, openButtons, openPage, measure, snap, key: FLOW_KEY }))) }]));
+    report(bad);
+    console.log(`新面板配真的控制程式：${bad.length} 處；截圖在 ${out}`);
+    ok = bad.length === 0;
+  } else if (arg('--foreman')) ok = await runForeman(chromium, arg('--foreman'));
   else if (arg('--stage-four')) {
     const out = resolve(arg('--out') ?? join(REPO, 'target', 'web-shots-real'));
     await mkdir(out, { recursive: true });
