@@ -448,6 +448,9 @@ pub enum Go {
     Reply {
         run: u64,
     },
+    /// 放著等什麼（內容在 `input`）、不再等（`store/waits.rs`）。
+    Wait,
+    Unwait,
     /// 升級成子專案（`input.title` 是子專案的名字）。
     Wrap,
     /// 改類型（`input.type`）。
@@ -669,10 +672,24 @@ fn on_its_way(s: &Seen) -> bool {
     )
 }
 
-/// 沒停下等你時的〔暫停〕：等子工作的不給，暫停只停得了自己，子工作會照跑。
+/// 〔暫停〕：沒停下等你的，與停在方向、示意圖、核准計畫、合併的（移回來還停在原本那關）。
+/// 等子工作的不給，暫停只停得了自己，子工作會照跑；已經放著等的也不給。
 fn pause_shows(s: &Seen) -> bool {
     let children = |st: &Status| matches!(st, Status::WaitingChildren { .. });
-    on_its_way(s) && not_merged_yet(s) && !s.ok().is_some_and(|r| children(&r.row.job.status))
+    let at_gate = matches!(
+        s.kind(),
+        Some(
+            YouKind::ConfirmDirection
+                | YouKind::ConfirmStart
+                | YouKind::Mockup
+                | YouKind::ApprovePlan
+                | YouKind::Merge
+        )
+    );
+    (on_its_way(s) || at_gate)
+        && s.side.parked().is_none()
+        && not_merged_yet(s)
+        && !s.ok().is_some_and(|r| children(&r.row.job.status))
 }
 
 /// 沒停下等你時的〔放棄〕：本週那四組，加上收在「以後」「暫停」的。還沒決定去處的有自己那顆（B31）。
@@ -789,6 +806,17 @@ fn undo_held(s: &Seen) -> Result<Go, Why> {
 fn managing(s: &Seen) -> bool {
     let open = |st: &Status| matches!(st, Status::WaitingChildren { open: true, .. });
     !kind_is(s, YouKind::AllDone) && s.ok().is_some_and(|r| open(&r.row.job.status))
+}
+
+/// 〔暫不處理〕的四種等待：沒結束、沒在等；步驟表改版的工作先後由程式排，不列。
+/// 收不收以 `store/waits.rs` 的 `plan_set` 為準。
+fn wait_shows(s: &Seen) -> bool {
+    let may = |t: &Table| t.name != UPGRADE_TABLE;
+    !s.finished()
+        && s.side.wait.is_none()
+        // 剛選了答案、10 秒內會送出的不收，先按〔復原〕。
+        && s.question_held().next().is_none()
+        && (s.ok()).is_some_and(|r| r.table.as_ref().is_some_and(may))
 }
 
 /// 〔升級成子專案〕：沒結束、自己不是子專案、不在別件底下。收不收以 `store/attach.rs` 的 `plan_attach` 為準。
@@ -1373,6 +1401,28 @@ pub static ROWS: &[Row] = &[
         only_if_can: false,
         shows: |s| kind_is(s, YouKind::AllDone),
         judge: approve,
+    },
+    Row {
+        button: "B87",
+        action: "wait_set",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["kind", "what", "until", "job"],
+        bumps: true,
+        only_if_can: false,
+        shows: wait_shows,
+        judge: |_| Ok(Go::Wait),
+    },
+    Row {
+        button: "B88",
+        action: "wait_clear",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        bumps: true,
+        only_if_can: false,
+        shows: |s| s.side.wait.is_some(),
+        judge: |_| Ok(Go::Unwait),
     },
     Row {
         button: "B89",

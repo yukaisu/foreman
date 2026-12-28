@@ -18,6 +18,7 @@
     "web_version": "w-20261209-01",
     "upgrade_raw": null,
     "health": [],
+    "when_met": {"on": true, "ignore_pace": false, "held": 0, "pace": null}, "new_job": null,
     "accounts": [],
     "week": {"start": 1796572800000, "end": 1796918400000, "goals": [{"id": 1, "text": "找書：新版搜尋週四上正式站"}, {"id": 2, "text": "商品辨識：前處理快一倍"}, {"id": 3, "text": "工具與流程：新首頁打得開"}], "done_before": [5, 4, 6], "summary": null, "leftover": [470, 471, 472], "nudge": null},
     "standup": {

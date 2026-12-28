@@ -97,7 +97,7 @@ fn one_read_sees_one_moment_even_when_someone_writes() {
             .unwrap();
             w.say(id, 1, json!({"want": "寫到一半加的"}));
             assert!(
-                s.sides(&[id])?[&id].lines.is_empty(),
+                s.sides(&[id], NOW)?[&id].lines.is_empty(),
                 "看到了後來才寫的那句"
             );
             Ok((before, title(s)?))
@@ -701,7 +701,7 @@ fn asks_from_an_earlier_stop_are_not_shown() {
     for kind in ["approved", "rejected", "retried", "fact_given"] {
         w.exec("DELETE FROM history WHERE job_id = ?1 AND seq > 2", [id]);
         w.put("history", json!({"job_id": id, "seq": 3, "at": ago(1), "version": 1, "actor": "web", "note": json!({"kind": kind}).to_string()}));
-        let side = w.reader.one_read(|s| s.sides(&[id])).unwrap();
+        let side = w.reader.one_read(|s| s.sides(&[id], NOW)).unwrap();
         assert_eq!(side[&id].answered_at, Some(ago(1)), "{kind}");
     }
     let w = World::full("web-data-asks-gate");
@@ -1646,7 +1646,16 @@ fn the_board_card_follows_the_step_and_drops_old_words() {
         let card = job(&h, w.ids[key])["card"].clone();
         let mut want = json!({"type": null, "column": column, "guessed": !column.is_null(), "incomplete": false});
         for k in [
-            "name", "change", "origin", "progress", "stuck", "todo", "after", "note",
+            "name",
+            "change",
+            "origin",
+            "progress",
+            "stuck",
+            "todo",
+            "after",
+            "note",
+            "wait",
+            "came_from",
         ] {
             want[k] = Value::Null;
         }

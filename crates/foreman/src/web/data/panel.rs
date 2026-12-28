@@ -30,7 +30,7 @@ pub fn read(
         Some(Read::Unreadable(u)) => return Ok(Err(Miss::Server(u.error.to_string()))),
         Some(Read::Ok(r)) => r,
     };
-    let side = s.sides(&[id])?.remove(&id).unwrap_or_default();
+    let side = s.sides(&[id], now)?.remove(&id).unwrap_or_default();
     // 讀壞的那幾格頁頂已經有提醒（組整包時記的），這裡只空著。
     let extra = Extra::new(id, &side, &mut Vec::new());
     let texts = s.texts(id)?;

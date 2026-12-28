@@ -559,7 +559,9 @@ fn ui_shots_do_not_replace_the_drawing_you_agree_to() {
     assert_eq!(r.latest_mockup(job).unwrap().unwrap().0, 1);
     assert_eq!(r.latest_shots(job).unwrap().unwrap().0, 2);
     assert_eq!(r.next_mockup_n(job).unwrap(), 3);
-    let (_, side) = foreman::web::data::for_press(&r, job).unwrap().unwrap();
+    let (_, side) = foreman::web::data::for_press(&r, job, store_common::NOW)
+        .unwrap()
+        .unwrap();
     assert_eq!(side.mockup.unwrap().n, 1);
     assert_eq!(side.shots.unwrap().n, 2);
 

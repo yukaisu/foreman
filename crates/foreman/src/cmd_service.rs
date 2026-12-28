@@ -79,6 +79,7 @@ pub enum Cmd {
         gitleaks: Option<PathBuf>,
         backups: Option<PathBuf>,
         digest: Option<PathBuf>,
+        cswap: Option<PathBuf>,
     },
     Remove {
         name: String,
@@ -169,7 +170,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             ("--gitleaks", _) if install || what == "add-gitleaks" => &mut gitleaks,
             ("--backups", _) if install || what == "add-backups" => &mut backups,
             ("--digest", _) if install || what == "add-digest" => &mut digest,
-            ("--cswap", _) if what == "add-cswap" => &mut cswap,
+            ("--cswap", _) if install || what == "add-cswap" => &mut cswap,
             (other, _) => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -304,6 +305,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             gitleaks: gitleaks.map(PathBuf::from),
             backups: backups.map(PathBuf::from),
             digest: digest.map(PathBuf::from),
+            cswap: cswap.map(PathBuf::from),
         }),
         _ => Err(errors),
     }
@@ -884,6 +886,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             gitleaks,
             backups,
             digest,
+            cswap,
         } => {
             if let Some(why) = refuse_dev_build() {
                 eprintln!("{why}");
@@ -907,7 +910,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 gitleaks,
                 backups,
                 digest,
-                cswap: None,
+                cswap,
             };
             install(&opts, &name, runtime, &Places::process(), &sys)
         }
@@ -1050,6 +1053,13 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
             None
         }
     };
+    let cswap = match absolute(&opts.cswap).as_deref().map(cswap_text).transpose() {
+        Ok(c) => c,
+        Err(why) => {
+            problems.push((exit::BAD_INPUT, why));
+            None
+        }
+    };
     let digest = match absolute(&opts.digest)
         .as_deref()
         .map(digest_text)
@@ -1087,6 +1097,7 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
                     gitleaks: gitleaks.clone(),
                     backups: backups.clone(),
                     digest: digest.clone(),
+                    cswap: cswap.clone(),
                     ..u
                 }),
                 Err(errors) => {
@@ -1157,6 +1168,9 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
         unit.outputs.as_deref().unwrap_or("資料檔旁邊"),
         (unit.backups.as_deref()).unwrap_or("沒給（不會自動備份，首頁會提醒）")
     ));
+    if opts.cswap.is_none() {
+        say("沒給 --cswap：條件到了的工作不會自己開始");
+    }
     say(&match &ai {
         None => "  AI：假的（測試用，不花額度）；要叫真的 Claude Code 加 --ai claude".to_string(),
         Some(a) => format!(

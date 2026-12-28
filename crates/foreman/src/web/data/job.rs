@@ -37,6 +37,7 @@ pub fn mentioned(reads: &[Read]) -> Vec<JobId> {
             Read::Ok(r) => {
                 ids.extend(r.row.parent.map(|(id, _)| id));
                 ids.extend(r.row.merged_into);
+                ids.extend(r.row.came_from);
                 ids.extend(&r.row.waits);
             }
             Read::Unreadable(u) => ids.extend([u.parent_job, u.merged_into].into_iter().flatten()),
@@ -181,7 +182,7 @@ pub fn one(
         "ai": live.ai,
         "snooze": live.snooze,
         "progress": live.progress,
-        "card": crate::card_view::of(read, side, extra.card.as_ref(), live.state),
+        "card": crate::card_view::of(read, side, extra.card.as_ref(), live.state, heads),
         "pr": side.pr.as_ref().map(|p| {
             // 讀不懂（只有手改的資料）給空的：合併那格讀同一欄會停下，不會因此漏查就合。
             let others: Vec<OtherCommit> = serde_json::from_str(&p.others).unwrap_or_default();
@@ -239,7 +240,7 @@ fn through(s: &Seen, stop: Option<&ThroughStop>) -> Value {
     json!({"at": on.at, "stopped": stopped})
 }
 
-fn named(id: JobId, heads: &BTreeMap<JobId, Head>) -> Option<Value> {
+pub fn named(id: JobId, heads: &BTreeMap<JobId, Head>) -> Option<Value> {
     Some(json!({"id": id, "title": heads.get(&id)?.title}))
 }
 
@@ -288,7 +289,7 @@ fn view<'a>(r: &'a Readable, side: &Side, now: Millis) -> View<'a> {
     let ai = ai_of(r, side.open_run.as_ref(), now);
     let changed_at = r.row.updated_at.max(ai.since.unwrap_or(0));
     let snooze = snooze(side, changed_at, now);
-    let state = sort::state(r, ai.running, !snooze.is_null());
+    let state = sort::state(r, ai.running, !snooze.is_null(), side.parked().is_some());
     let you = r
         .you
         .as_ref()
@@ -392,7 +393,7 @@ fn readable(
                 "detail": detail(&y.need, &seen, r, extra),
             })
         }),
-        waits_for: waits_for(r, heads, now),
+        waits_for: waits_for(r, side, heads, now),
         ai: json!({
             // 排隊中的程式格子算在跑，被擋就不寫在跑。
             "running": ai.running.filter(|on| blocked.is_null() || !on),
@@ -589,7 +590,12 @@ fn send_back_name(s: &Seen, r: &Readable) -> Option<String> {
 
 /// 在等什麼：只有還沒開始走的才算在等（按過〔照樣開始〕的就不等了，等的那幾件可能還沒結束）。
 /// 停在收尾的寫剩下的事還有幾件（沒交過清單是 -1）；都處理完還停著的不在本週或沒按開始，那兩組有自己的字。
-fn waits_for(r: &Readable, heads: &BTreeMap<JobId, Head>, now: Millis) -> Value {
+/// 放著等日期、等別件的照那一筆寫；等外部、等通知的字在 `card.wait`，這裡是空的。
+fn waits_for(r: &Readable, side: &Side, heads: &BTreeMap<JobId, Head>, now: Millis) -> Value {
+    if let Some(w) = side.parked() {
+        let (_, until, job) = w.on.parts();
+        return waiting_on(job.as_slice(), until, heads, now);
+    }
     let leftovers = match r.wrap_up {
         Some(WrapUp::NoList) => Some(-1),
         Some(WrapUp::Open(n)) if n > 0 => Some(n),
@@ -609,14 +615,22 @@ fn waits_for(r: &Readable, heads: &BTreeMap<JobId, Head>, now: Millis) -> Value 
     if !before_start {
         return Value::Null;
     }
-    let jobs: Vec<Value> = r
-        .row
-        .waits
+    waiting_on(&r.row.waits, r.row.not_before, heads, now)
+}
+
+/// 只列還沒結束的那幾件、還沒到的時間；都到了是 null。
+fn waiting_on(
+    jobs: &[JobId],
+    until: Option<Millis>,
+    heads: &BTreeMap<JobId, Head>,
+    now: Millis,
+) -> Value {
+    let jobs: Vec<Value> = jobs
         .iter()
         .filter(|id| heads.get(id).is_some_and(|h| h.open))
         .filter_map(|id| named(*id, heads))
         .collect();
-    let until = r.row.not_before.filter(|at| *at > now);
+    let until = until.filter(|at| *at > now);
     if jobs.is_empty() && until.is_none() {
         return Value::Null;
     }

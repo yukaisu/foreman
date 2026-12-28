@@ -36,17 +36,22 @@ use web_store::{DIR_RISK, World, left};
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
     "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77", "B15",
-    "B25", "B71", "B12", "B13", "B74", "B37", "B82", "B83", "B85", "B89", "B90", "B91",
+    "B25", "B71", "B12", "B13", "B74", "B37", "B82", "B83", "B85", "B87", "B88", "B89", "B90",
+    "B91",
 ];
 
 /// 每件一定要能按的（件名 → 按鈕）。
 const MUST: &[(&str, &[&str])] = &[
-    ("approve_plan", &["B14", "B70", "B11", "B15", "B71", "B37"]),
+    // 停在關卡的也停得掉、也能放著等：回來還是停在那一關。
+    (
+        "approve_plan",
+        &["B22", "B87", "B14", "B70", "B11", "B15", "B71", "B37"],
+    ),
     ("mockup", &["B17", "B18"]),
     ("confirm_direction", &["B57", "B58"]),
     ("risk_low", &["B57", "B58", "B76"]),
     ("risk_high", &["B57", "B58", "B76"]),
-    ("merge", &["B24", "B26", "B71", "B23"]),
+    ("merge", &["B22", "B87", "B24", "B26", "B71", "B23"]),
     ("merge_edited", &["B24", "B26", "B71", "B23"]),
     ("going_pr", &["B25"]),
     ("failed", &["B21", "B71", "B22", "B23", "B37"]),
@@ -58,6 +63,7 @@ const MUST: &[(&str, &[&str])] = &[
     ("start", &["B63", "B22", "B23"]),
     ("halted", &["B33", "B22", "B23"]),
     ("later", &["B39", "B23"]),
+    ("waits_outside", &["B88", "B23"]),
     ("paused", &["B38", "B37", "B23"]),
     ("undecided", &["B31"]),
     ("merge_held", &["B31", "B66"]),
@@ -160,7 +166,8 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     ("later", "B22", "absent"),
     ("paused", "B22", "absent"),
     ("wrap_up", "B22", "absent"),
-    ("approve_plan", "B22", "absent"),
+    ("waiting", "B88", "absent"),
+    ("finished", "B87", "absent"),
     ("finished", "B22", "absent"),
     ("finished", "B23", "absent"),
     // 正在合、合併後正在做的：程式已經（或馬上）合進去了，停下或記成放棄都是錯的。
@@ -240,6 +247,9 @@ fn input(row: &table::Row, into: JobId, job: &Value, check: &Value) -> Value {
             "know" => json!("some"),
             "depth" => json!("gist"),
             "into" => json!(into),
+            "kind" => json!("outside"),
+            "what" => json!("設備到貨"),
+            "job" => Value::Null,
             "until" => json!(NOW + 3_600_000),
             "on_news" => json!(false),
             "value" => json!(true),
@@ -439,7 +449,7 @@ fn reopened(db: &Path, all: &Value, what: &str) -> bool {
     } else {
         assert_eq!(
             (&reply["error"], &reply["reason"]),
-            (&json!("refused"), &json!("failed")),
+            (&json!("refused"), &json!("told")),
             "{what}：{reply}"
         );
         assert!(reply["raw"].as_str().unwrap().contains("步驟表"), "{reply}");
@@ -483,7 +493,7 @@ fn every_listed_button_does_what_it_shows() {
         let id = job["id"].as_i64().unwrap();
         let name = names.get(&id).copied().unwrap_or("?");
         let version = job["version"].as_i64().unwrap();
-        let (read, side) = data::for_press(&w.reader, id).unwrap().unwrap();
+        let (read, side) = data::for_press(&w.reader, id, NOW).unwrap().unwrap();
         let seen = data::seen(&read, &side, NOW);
         for row in table::ROWS {
             let Some(b) = job["buttons"].get(row.button) else {
@@ -1771,7 +1781,7 @@ fn the_panel_shows_what_the_button_checks() {
     let mut compared: BTreeSet<String> = BTreeSet::new();
     for job in home["jobs"].as_array().unwrap() {
         let id = job["id"].as_i64().unwrap();
-        let (read, side) = data::for_press(&w.reader, id).unwrap().unwrap();
+        let (read, side) = data::for_press(&w.reader, id, NOW).unwrap().unwrap();
         let seen = data::seen(&read, &side, NOW);
         for row in table::ROWS {
             let Some(b) = job["buttons"].get(row.button) else {

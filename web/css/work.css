@@ -328,7 +328,14 @@ dt::before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;
 .mdt{overflow-x:auto}
 .mdt table{border-collapse:collapse;font-size:13.5px}
 .mdt :is(th,td){padding:6px 10px;border:1px solid var(--edge);text-align:left;vertical-align:top}
-.crit{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px}
+.crit{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;align-items:start;margin-top:6px}
+.vd.none{margin:0;padding:0;font-size:inherit;line-height:inherit}   /* 跟「拿不到資料」那塊的 .none 同名，蓋回來 */
+.miss{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:10px}
+.exp{display:grid;gap:8px}
+.exp>.xi{display:grid;grid-template-columns:16px minmax(0,1fr);gap:10px}
+.exp>.xi>.ic{margin-top:5px}
+.exp .l2{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.exp .l2 .tx{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
 .vd{font-weight:600;white-space:nowrap}
 .vd:is(.not_met,.cant_tell){color:var(--gold-hi)}
 .vd.met{color:#7FE0B8}

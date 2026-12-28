@@ -269,6 +269,8 @@ export function renderAct(job, view, tab, env) {
   if (job.buttons?.B90) parts.line.push(reopenButton(job, ctx, rs, env));
   const through = flat(throughArea(job, ctx, rs));
   const cut = splitParts(parts, job, dropNotes(job, ctx));
+  // 停在方向、示意圖、核准計畫、合併的也停得掉；原本的首頁那幾種卡沒有這顆，這裡自己畫。
+  if (!cut.pause && job.buttons?.B22) cut.pause = button(ctx, rs, job, 'B22', '暫停', { okText: () => '完成：移到「暫停」' });
   const main = parts.kind === 'choose' ? confirmPick(job, ctx, rs) : cut.main;
   const dress = (el, pri) => { el.className = `go${pri ? ' pri' : ''}${has(el, 'confirm') ? ' confirm' : ''}`; return el; };
   if (main) dress(main, true);

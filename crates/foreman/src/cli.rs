@@ -159,7 +159,7 @@ pub const USAGE: &str = "用法：
   foreman service install --tables <步驟表資料夾> [--db <資料檔>] [--name <名字>] [--runtime]
                           [--web-port <埠>] [--outputs <資料夾>] [--github fake|gh] [--ledger <流水帳>]
                           [--ai fake|claude] [--ai-path-prepend <資料夾>] [--gitleaks <路徑>]
-                          [--backups <資料夾>] [--digest <資料夾>]
+                          [--backups <資料夾>] [--digest <資料夾>] [--cswap <路徑>]
                                       把巡查裝成使用者層的常駐服務：開機自己起，被砍掉 1 秒後系統自己起回來；
                                       --outputs 沒給時產出放 ~/workspace/foreman-outputs/
                                       --ai claude：服務叫真的 Claude Code，要給 --ai-path-prepend、這個資料檔要有驗過的版本；

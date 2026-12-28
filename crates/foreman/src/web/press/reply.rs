@@ -51,14 +51,12 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::UpgradeRefused { .. }
         // 還有剩下的事沒處理就放棄、併進別件：原文寫還有幾件。
         | StoreError::LeftoversOpen { .. }
-        // 不能這樣放著等：原文寫是哪件、為什麼。
-        | StoreError::WaitRefused { .. }
         | StoreError::NoSuchLeftover(_)
         | StoreError::NoSuchBlock(_)
         | StoreError::LeftoverSettled(_)
         | StoreError::BadLeftover { .. } => failed(),
-        // 〔新增工作〕〔升級成子專案〕不收：整句就是給使用者看的，畫面照寫。
-        StoreError::LaneRefused(why) => refused("told", why),
+        // 不能這樣放著等、〔新增工作〕〔升級成子專案〕不收：整句就是給使用者看的，畫面照寫。
+        StoreError::WaitRefused { why, .. } | StoreError::LaneRefused(why) => refused("told", why),
         // 系統通知已經看過、不是系統通知、沒有這則：這則現在不收〔看完了〕。
         StoreError::ReportRefused { .. } => refused("not_now", &e.to_string()),
         StoreError::Closed | StoreError::Db(_) | StoreError::Io(_) => server(e),

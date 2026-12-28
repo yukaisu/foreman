@@ -196,6 +196,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
             gitleaks: None,
             backups: None,
             digest: None,
+            cswap: None,
         })
     );
     assert_eq!(
@@ -222,6 +223,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
             gitleaks: None,
             backups: None,
             digest: None,
+            cswap: None,
         })
     );
     assert_eq!(
@@ -272,6 +274,10 @@ fn parse_reads_flags_and_reports_every_mistake() {
             runtime: true,
         })
     );
+    match parse(&os(&["install", "--tables", "t", "--cswap", "/b/cswap"])) {
+        Ok(Cmd::Install { cswap, .. }) => assert_eq!(cswap, Some("/b/cswap".into())),
+        other => panic!("{other:?}"),
+    }
     match parse(&os(&["install", "--tables", "t", "--digest", "/d/days"])) {
         Ok(Cmd::Install { digest, .. }) => assert_eq!(digest, Some("/d/days".into())),
         other => panic!("{other:?}"),
