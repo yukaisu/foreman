@@ -3,7 +3,7 @@
 // 守不到：真的瀏覽器按下與放開之間換掉按鈕會怎樣、手指與空白鍵實際發哪些事件（web-check 在真瀏覽器按）。
 import { test, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { later, LONGEST_MS, NO_CLICK_MS, setupHold } from '../js/hold.js';
+import { later, LONGEST_MS, NO_CLICK_MS, painters, setupHold } from '../js/hold.js';
 
 const doc = new EventTarget();
 const win = new EventTarget();
@@ -231,4 +231,21 @@ test('欠著的同一種只補一次，不同種各補一次，照先後', () =>
   redraw('all');
   fire(doc, 'pointercancel');
   assert.deepEqual(drawn, ['all', 'panel']);
+});
+
+// 畫面照真的寫法：資料來的那種（auto）跟上次一樣就跳過，看不到按鈕的結果；按鈕的結果那種一律畫。
+test('按住時按鈕的結果與新資料都到了：不論誰先到，放開後結果都畫得出來', () => {
+  for (const order of [['repaint', 'redraw'], ['redraw', 'repaint']]) {
+    let result = '處理中';
+    let shown = result;
+    const paint = painters('work', ({ auto = false } = {}) => { if (!auto) shown = result; });
+    down();
+    result = '沒成功';
+    for (const how of order) paint[how]();
+    assert.equal(shown, '處理中', '按著時不畫');
+    up();
+    click();
+    mock.timers.tick(0);
+    assert.equal(shown, '沒成功', order.join('、'));
+  }
 });

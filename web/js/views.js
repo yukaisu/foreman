@@ -168,14 +168,16 @@ export function openJobPanel(job, tab = null, from = null) {
 }
 
 // 新面板用：同一件的分頁、內容、按鈕區，外框與標題自己畫。parts() 是還沒排版的按鈕區；停在〔對話〕時不要叫它，
-// 叫了就會記成「這一版畫給他看過了」。沒有這件回 null。
+// 叫了就會記成「這一版畫給他看過了」。
+// data、state 是抓到的面板內容與抓得怎樣（loading、ok、bad）；重抓時 data 是上次的。沒有這件回 null。
 export function jobView(id) {
   const view = deps.getView();
   const spec = jobSpec(id);
   if (!spec) return null;
   const job = view.snapshot.jobs.find((j) => j?.id === id);
   const ctx = ctxOf(view);
-  return { tabs: spec.tabs, body: spec.body, foot: spec.foot, ctx, parts: () => footParts(job, ctx, cache.get(`job:${id}`)) };
+  const entry = cache.get(`job:${id}`);
+  return { tabs: spec.tabs, body: spec.body, foot: spec.foot, ctx, data: entry?.data ?? null, state: entry?.state ?? 'loading', parts: () => footParts(job, ctx, cache.get(`job:${id}`)) };
 }
 // 打開一件時叫：抓面板內容（每次打開都重抓），上次的提醒不留。
 export function loadJob(job) {
