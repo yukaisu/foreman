@@ -2372,6 +2372,77 @@ fn new_now_keeps_how_deep_you_want_to_understand() {
     }
 }
 
+/// 工作類型：給了用給的，沒給用步驟表寫的，開好那句印得出是哪種；表沒寫又沒給就不開、講要加什麼。
+/// 以前格式的表不擋；字打錯先擋。
+#[test]
+fn new_keeps_which_kind_of_work_it_is() {
+    let p = site("new-type");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
+    let table = |name: &str| root.join(format!("{name}.toml")).display().to_string();
+    let new = |table: &str, flags: &[&str]| {
+        let base = [
+            "job",
+            "new",
+            table,
+            "--project",
+            "demo",
+            "--title",
+            "量一次",
+        ];
+        p.run(&[&base[..], flags].concat())
+    };
+    let kind = || -> String {
+        let sql = "SELECT coalesce(work_type, '-') FROM jobs ORDER BY id DESC LIMIT 1";
+        let db = rusqlite::Connection::open(&p.db).unwrap();
+        db.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let (report, topic) = (table("report"), table("topic"));
+    let o = new(&report, &["--now"]);
+    assert_eq!(o.code, Some(2), "{}{}", o.out, o.err);
+    assert_eq!(
+        o.err.trim(),
+        "沒有開：看不出這件是哪一種工作，加 --type measure（量測與實驗）或 --type document（文件與視覺產出）"
+    );
+    assert!(!p.db.exists(), "沒開成不該建資料檔");
+    let o = new(&topic, &["--type", "bug"]);
+    assert_eq!(o.code, Some(2));
+    assert!(
+        o.err.contains("--type 要寫 feature（功能開發）"),
+        "{}",
+        o.err
+    );
+
+    let demo = demo();
+    for (table, flags, want, said) in [
+        (
+            &report,
+            &["--type", "measure", "--now"][..],
+            "measure",
+            "，量測與實驗",
+        ),
+        (
+            &report,
+            &["--type", "document"][..],
+            "document",
+            "，文件與視覺產出",
+        ),
+        (&topic, &[][..], "topic", "，討論與選型"),
+        (&topic, &["--type", "fix"][..], "fix", "，修正錯誤"),
+        (&topic, &["--type", "feature"][..], "feature", "，功能開發"),
+        (
+            &demo.display().to_string(),
+            &["--given", "extra=false"][..],
+            "-",
+            "",
+        ),
+    ] {
+        let o = new(table, flags);
+        assert_eq!(o.code, Some(0), "{flags:?}：{}{}", o.out, o.err);
+        assert_eq!(kind(), want, "{flags:?}");
+        assert!(o.out.contains(&format!("「量一次」{said}")), "{}", o.out);
+    }
+}
+
 /// 目標、說明、理由存得住、`job show` 看得到；沒給的不印，給空白打錯、什麼都不建。
 #[test]
 fn new_keeps_purpose_about_and_risk_reason() {

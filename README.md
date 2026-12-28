@@ -284,8 +284,8 @@ code-change：22 格，收進 10 個檔，指紋 101cd7434c8f
 - `examples/tables/criteria-demo.toml`（格式 3）：計畫交完成條件、核准計畫時鎖住、審查與交接逐條判，格式 3 多的三個欄位說明在它的註解。
 - `examples/tables/format4-demo.toml`（格式 4）：一格交計畫與示意圖、後面的格讀它、改了哪些檔就跑哪些檢查，格式 4 多的四個欄位說明在它的註解。`pick` 現在只查寫法、不照做：先跑哪幾種看專案登記的，見下面「檢查腳本怎麼回報」；其他三個都有程式照著做。
 - `examples/tables/leftovers-demo.toml`（格式 7）：交接時交剩下的事，都處理完才結束。
-- `tables/small-fix.toml`（格式 14）：小修正式用的那份。格式 8 沒有新欄位，關卡的 `ask` 多三個值（`confirm_start`、`over_size`、`outside`），意思在它開頭的註解。格式 9 也沒有新欄位，`gives` 多一個值 `shots`（交改完的畫面，手機與桌機寬度各至少一張）；寫在格式 1～8 會被指出要把 `format` 改成 9，跟 `mockup` 不能寫在同一格。
-- `tables/code-change.toml`（格式 14）：一般工作正式用的那份。格式 10 沒有新欄位，關卡的 `ask` 多一個值 `ci_files`（推上去前看 `.github/` 的改動），要跟收回改動那格的 `sets` 裡的 `ci_files` 一起用；寫在格式 1～9 會被指出要把 `format` 改成 10。
+- `tables/small-fix.toml`（格式 16）：小修正式用的那份。格式 8 沒有新欄位，關卡的 `ask` 多三個值（`confirm_start`、`over_size`、`outside`），意思在它開頭的註解。格式 9 也沒有新欄位，`gives` 多一個值 `shots`（交改完的畫面，手機與桌機寬度各至少一張）；寫在格式 1～8 會被指出要把 `format` 改成 9，跟 `mockup` 不能寫在同一格。
+- `tables/code-change.toml`（格式 16）：一般工作正式用的那份。格式 10 沒有新欄位，關卡的 `ask` 多一個值 `ci_files`（推上去前看 `.github/` 的改動），要跟收回改動那格的 `sets` 裡的 `ci_files` 一起用；寫在格式 1～9 會被指出要把 `format` 改成 10。
 
 - `tables/topic.toml`、`tables/report.toml`（格式 13）：討論，與量測、寫文件正式用的兩份。格式 11 多兩樣：`gives` 多一個值 `take`（回給你看的那段話），最上層多一欄 `no_changes = true`（這份表不收 AI 改的檔，它資料夾裡的都是草稿）；寫了 `no_changes` 就不能有開資料夾那格（`open-workspace`）與 `keeps_changes`。寫在格式 1～10 會被指出要把 `format` 改成 11。
 - `tables/lead.toml`（格式 15）：統籌正式用的那份，只有一格開著的子工作格，底下有事時叫 AI 起來看（見「開子工作」）。
@@ -295,6 +295,7 @@ code-change：22 格，收進 10 個檔，指紋 101cd7434c8f
   - 換過人看得到的地方：`foreman job show` 的歷史、合併卡與核准計畫那張卡的「審查」那句。都沒過而停下時，卡上寫卡在哪（審的 AI 寫的）、換過人、接下來能怎麼做；不為了換人另外送通知。
   - 合併前的規矩不變：最後一次改完之後一定要審過，換人之前那個 AI 說過「要先給你看」的照樣停在合併。
 - 格式 15 多三個選填欄位，只有開著的子工作格（`open = true`）能寫：`prompt`、`model`、`timeout_min`，寫法跟 AI 格子一樣。寫了 `prompt`，底下有事時就叫一次 AI 起來看（見「開子工作」的「底下有事就叫 AI 起來看」）；沒寫就不叫，這時另外兩個也不能寫。
+- 格式 16 多三個選填欄位，都是給看板用的、不影響怎麼走。最上層 `work_type`：用這份表開的工作是哪一種（`feature` 功能開發、`fix` 修正錯誤、`topic` 討論與選型、`measure` 量測與實驗、`document` 文件與視覺產出）。每一格 `column`：放看板哪一欄（`goal` 定目標、`answer` 找答案、`make` 做出來、`result` 看結果）。AI 格子 `card`：交件時要寫說明卡，`ask` 是做完會停下等你、每一格都要寫，`progress` 是接著往下走、不寫「卡在哪裡」與「你要做的」。
 
 抄一份範例去改，改完照上一節查。表裡寫的提示詞檔與腳本檔，路徑是從表所在的資料夾算起，所以表要跟它用到的 `prompts/`、`checks/` 放在一起；只把表複製到別處，查表會說找不到那些檔。提示詞與腳本要是表的資料夾底下的文字檔；用連結指到資料夾外面會被擋（`FileOutside`）。
 
@@ -501,7 +502,7 @@ foreman table publish tables/report.toml --why "量測與寫文件用" --db "$DB
 
 ```
 foreman job new topic --project shop --title "搜尋要不要換一套" --purpose "決定下一季做不做" --about "舊的討論在 /home/me/notes/搜尋/" --now --db "$DB"
-foreman job new report --project shop --title "量搜尋一次要幾秒" --about "量三次取中位數" --now --db "$DB"
+foreman job new report --type measure --project shop --title "量搜尋一次要幾秒" --about "量三次取中位數" --now --db "$DB"
 ```
 
 應該看到 `開好了：工作 …`。AI 做完會停下，首頁「等你」出現〔看 AI 的回覆〕。
@@ -920,6 +921,7 @@ foreman job new small-fix --project <專案> --title "<一句話>" --depth deep 
 
 - `--know` 你現在懂多少：`none` 不太懂、`some` 懂一些、`full` 懂。只記下來。
 - `--depth` 要懂到多深：`skip` 不用管、`gist` 抓重點、`edit` 要能自己改、`deep` 懂透。只有 `deep` 會多做事：合併卡附一份白話講解（見〈AI 交的文字與題目〉）。討論、量測、寫文件的工作不審程式也不合併，標了照記，不會有講解。
+- `--type` 是哪一種工作：`feature` 功能開發、`fix` 修正錯誤、`topic` 討論與選型、`measure` 量測與實驗、`document` 文件與視覺產出。沒給用步驟表寫的（`code-change` 是功能開發、`small-fix` 是修正錯誤、`topic` 是討論與選型）；`report` 量測與寫文件共用、看不出是哪種，一定要給。印「開好了」那句寫得出是哪種，開好之後不能改。標成修正錯誤的，看板上沒有「定目標」那一欄，那幾步放「找答案」。
 - 沒帶 `--now` 給這兩個會被擋（結束碼 2）：那種工作停在首頁等你決定，按〔本週做〕時會連那兩格選單一起送、蓋掉指令標的。用 `job start` 開始的不會再問，要標就帶 `--now` 開。
 
 ### 對應的 GitHub 工作單
@@ -1616,6 +1618,8 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 第 43 版在 `prs` 加 `only_you`（PR 現在那一版改到哪幾個要你本人按〔合併〕的檔、你按過的那一下蓋不蓋得到這一版），等檢查那格判過時寫，合併那關與合併卡讀它。升上來時是空的：已經停在合併卡的照舊由合併那一步擋。升上來之後舊版程式開不了這個檔，要退就用升級前的備份。
 
 第 45 版重建 `jobs`：上面那件（`parent_job`）的編號原本一定要比自己小，放寬成不能是自己，先開的工作才收得進後開的統籌工作底下。其他欄位、檢查、觸發器、索引都照舊，每件工作原樣搬過去。上下關係會不會繞成一圈，資料檔不擋，由程式在收進來那一刻擋。升上來之後舊版程式開不了這個檔，要退就用升級前的備份。
+
+第 46 版 `jobs` 多一欄 `work_type`（是哪一種工作），舊工作是空的、不補猜的。升上來之後舊版程式開不了這個檔，要退就用升級前的備份，升級後開的工作與進度會不見。
 
 既有的表也加了欄位。`jobs` 的 `purpose`（目標）、`about`（說明）、`risk_why`（風險的理由）由 `job new` 寫；`questions` 的選項、背景、再討論、是人選的還是照預設到期由 AI 問題、你答題時寫（見〈AI 問你一題〉）；`jobs` 的 `know` 與 `depth`（你現在懂多少、要懂到多深）由首頁「還沒決定」那排的按鈕、或 `job new --now` 的 `--know`、`--depth` 寫，只有 `depth` 是 `deep` 會影響流程（審程式時多寫一份講解）；其餘還沒有程式寫：`runs.doing`（現在在做什麼）；`upgrades.skipped`（讀不回來被跳過的）與 `upgrade_items.kept_by_you`（你單獨留在舊版的）。文字種類、短句、提醒從哪來、額度算哪一段，這幾種字會再長，資料檔不擋，寫之前先問 `foreman-core` 的 `said.rs`。
 

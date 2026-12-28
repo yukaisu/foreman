@@ -55,6 +55,10 @@ pub const LEFTOVER_KINDS: &[&str] = &["ai", "later", "drop", "you"];
 /// 劃掉的三種理由：過期、重複、有人在做。
 pub const DROP_AS: &[&str] = &["stale", "duplicate", "taken"];
 
+/// 看板上那張說明卡（`lines.name`；值是 `card::Card` 的 JSON 物件）。不放進 `LINES_FOR`：放了的話補過一輪還不合格會算不過，
+/// 說明寫壞不該讓做完的成果重做。
+pub const CARD: &str = "card";
+
 /// 給人看的短句有哪幾句（`lines.name`）。`did` 是交件表格的「做了什麼」，`deleted_tests` 是刪掉的測試，
 /// 其餘是交件表格 `summary` 裡的欄位。
 pub const LINE_NAMES: &[&str] = &[
@@ -72,6 +76,7 @@ pub const LINE_NAMES: &[&str] = &[
     "delivered",
     "did",
     "deleted_tests",
+    CARD,
 ];
 
 /// 審程式的 AI 答「合併前要不要先給使用者看」的那句短句（`lines.name`），與「不用」的寫法。
@@ -144,6 +149,7 @@ pub fn label(code: &str) -> &str {
         "did" => "做了什麼",
         "deleted_tests" => "刪掉的測試",
         "criteria" => "完成條件",
+        CARD => "說明卡",
         other => other,
     }
 }
