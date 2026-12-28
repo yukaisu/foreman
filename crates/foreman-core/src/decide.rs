@@ -550,6 +550,12 @@ pub enum Note {
         from: Option<String>,
         to: Option<String>,
     },
+    /// 工作類型改了（代號）；`from` 是 `None` 是原本沒標。資料檔那層記的，`decide` 不發。
+    TypeChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        to: String,
+    },
     /// 有人用指令、或統籌工作的 AI 在這件（停在開著的子工作格）底下加了工作 `job`；`title` 是它開的時候的標題。
     /// `why` 只有 AI 加的有，累計加了幾件靠它數。
     /// 照清單一次開完的不記這筆，每週數字靠它分辨兩種。資料檔那層記的，`decide` 不發。

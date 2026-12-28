@@ -152,6 +152,11 @@ fn every_ask() -> Vec<Ask> {
             edit: Edit::Stream(None),
             seen: 2,
         },
+        Ask::Edit {
+            job: 1,
+            edit: Edit::Type("fix".to_string()),
+            seen: 2,
+        },
         Ask::PublishTable(Publish {
             snapshot: Snapshot {
                 fingerprint: "cd".to_string(),
@@ -304,7 +309,7 @@ fn every_ask() -> Vec<Ask> {
         },
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 33];
+    let mut seen = [false; 34];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -321,6 +326,7 @@ fn every_ask() -> Vec<Ask> {
             Ask::Edit { edit, .. } => match edit {
                 Edit::Title(_) => 9,
                 Edit::Stream(_) => 10,
+                Edit::Type(_) => 33,
             },
             Ask::PublishTable(_) => 11,
             Ask::DropTrial(_) => 12,
@@ -785,6 +791,7 @@ const SAMPLES: &str = r#"
 {"format":37,"schema":13,"ask":{"edit":{"job":1,"edit":{"title":"新標題"},"seen":2}}}
 {"format":37,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"seen":2}}}
 {"format":37,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":null},"seen":2}}}
+{"format":37,"schema":13,"ask":{"edit":{"job":1,"edit":{"type":"fix"},"seen":2}}}
 {"format":37,"schema":13,"ask":{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試新版"}}}
 {"format":37,"schema":13,"ask":{"drop_trial":{"name":"demo","why":"不試了"}}}
 {"format":37,"schema":13,"ask":{"switch_table":{"job":1,"to":2,"how":"move_on","why":"照新版","seen":2}}}

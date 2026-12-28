@@ -56,6 +56,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Reopened { .. } => "reopened",
         Note::Retitled { .. } => "retitled",
         Note::StreamChanged { .. } => "stream_changed",
+        Note::TypeChanged { .. } => "type_changed",
         Note::ChildAdded { .. } => "child_added",
         Note::AddRefused { .. } => "add_refused",
         Note::Attached { .. } => "attached",
@@ -286,6 +287,13 @@ fn every_history_note_reads_as_a_chinese_line() {
                 to: "搜尋結果顯示庫存".into(),
             },
             "標題從「搜尋結果加上庫存」改成「搜尋結果顯示庫存」",
+        ),
+        (
+            Note::TypeChanged {
+                from: Some("topic".into()),
+                to: "measure".into(),
+            },
+            "類型從「討論與選型」改成「量測與實驗」",
         ),
         (
             Note::StreamChanged {
@@ -532,7 +540,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
     ];
-    covers(&samples, note_kind, 51);
+    covers(&samples, note_kind, 52);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -630,6 +638,13 @@ fn every_history_note_reads_as_a_chinese_line() {
             "主線從「找書」改成「vfa」",
         ),
         (stream(None, None), "主線改成沒有"),
+        (
+            Note::TypeChanged {
+                from: None,
+                to: "fix".into(),
+            },
+            "類型設成「修正錯誤」",
+        ),
     ];
     for (n, want) in &lines {
         assert_eq!(text::note(n, &steps), *want);

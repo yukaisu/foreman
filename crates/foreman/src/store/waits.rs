@@ -355,7 +355,7 @@ fn resume_questions(
 }
 
 /// 條件怎樣了。「等外部」「等你通知」程式看不出來，一律還沒到。
-fn met(tx: &Transaction, now: Millis, on: &WaitOn) -> Result<Waited, StoreError> {
+pub(super) fn met(tx: &Transaction, now: Millis, on: &WaitOn) -> Result<Waited, StoreError> {
     Ok(match on {
         WaitOn::Outside(_) | WaitOn::Notice(_) => Waited::NotYet,
         WaitOn::Date(at) if *at <= now => Waited::Done,

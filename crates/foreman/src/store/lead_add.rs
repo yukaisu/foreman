@@ -19,6 +19,7 @@ use crate::store::writer::insert_job_under;
 use crate::store::{
     Actor, Brief, By, JobId, JobRow, Millis, NewJob, Opening, StoreError, Words, probe, risk,
 };
+use foreman_core::card::WORK_TYPES;
 use foreman_core::decide::{ChildSpec, Note};
 use foreman_core::snapshot;
 use foreman_core::table::Value;
@@ -52,7 +53,8 @@ pub(super) const REASON: &str = "為什麼";
 const ABOUT: &str = "說明";
 pub(super) const WAITS: &str = "等";
 const PROJECT: &str = "專案";
-pub const FIELDS: [&str; 5] = [GOAL, REASON, ABOUT, WAITS, PROJECT];
+const TYPE: &str = "類型";
+pub const FIELDS: [&str; 6] = [GOAL, REASON, ABOUT, WAITS, PROJECT, TYPE];
 
 /// 字數上限：標題夠寫一句、為什麼兩三句、目標一段、說明一頁，擋的是把整份對話貼進來。沒有量過；歷史常寫「超過」而內容真的需要，就放寬。
 pub const TITLE_MAX: usize = 100;
@@ -216,6 +218,16 @@ fn add_one(
     };
     let why = reason(&spec.facts)?;
     let more = text(&spec.facts, ABOUT, ABOUT_MAX)?;
+    // 沒寫的照步驟表；表也沒寫就留空，不退：舊題目沒教過這欄，退了那些統籌工作會加不了。
+    let work_type = text(&spec.facts, TYPE, usize::MAX)?.map(|t| t.as_str().to_string());
+    if let Some(t) = (work_type.as_ref()).filter(|t| !WORK_TYPES.iter().any(|(c, _)| c == t)) {
+        let all: Vec<&str> = WORK_TYPES.iter().map(|(code, _)| *code).collect();
+        return no(format!(
+            "的「{TYPE}」不認得「{}」，只能寫 {}",
+            quote(t),
+            all.join("、")
+        ));
+    }
     let Some(snapshot) = current_table(tx, kind)? else {
         return no(format!("的種類 {kind} 還沒發布步驟表"));
     };
@@ -263,6 +275,7 @@ fn add_one(
         brief: Brief {
             purpose: Some(goal),
             about: Words::new(&about),
+            work_type,
             ..Brief::default()
         },
     };

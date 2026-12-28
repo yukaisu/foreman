@@ -15,6 +15,7 @@ use crate::store::{
 };
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
+use foreman_core::card::type_name;
 use foreman_core::decide::{Note, STUCK_HOURS, Skip, Status, WakeWhy, Why, wake_again_after};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
@@ -463,6 +464,11 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             "{} 的 AI 撞到額度、先收掉，帳號放開後接著做（不算失敗）",
             steps.name(*step)
         ),
+        Note::TypeChanged { from: None, to } => format!("類型設成「{}」", type_name(to)),
+        Note::TypeChanged {
+            from: Some(from),
+            to,
+        } => format!("類型從「{}」改成「{}」", type_name(from), type_name(to)),
         Note::Retitled { from, to } => format!("標題從「{from}」改成「{to}」"),
         Note::StreamChanged {
             from: None,

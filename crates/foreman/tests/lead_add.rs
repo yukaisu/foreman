@@ -451,7 +451,7 @@ fn each_rule_turns_the_whole_batch_down() {
         refuses(&w, vec![number], &format!("第 1 件的「{name}」要寫成文字"));
     }
     // 風險、授權、要不要本人看，AI 都寫不了。
-    let all = "只收 目標、為什麼、說明、等、專案";
+    let all = "只收 目標、為什麼、說明、等、專案、類型";
     for name in ["risk", "touches_ui", "grant", "plan_look"] {
         let why = format!("第 1 件寫了不收的欄位「{name}」，{all}");
         refuses(&w, vec![ok("code-change", &[(name, "low")])], &why);
@@ -482,6 +482,24 @@ fn each_rule_turns_the_whole_batch_down() {
     let n = ADD_EACH + 1;
     let why = format!("一次最多加 {ADD_EACH} 件，這次 {n} 件");
     refuses(&w, vec![one("topic"); n], &why);
+}
+
+/// 類型：寫了照寫的，沒寫照步驟表，表也沒寫就留空（舊題目沒教過，不能退）；不認得的整批不加。
+#[test]
+fn the_type_it_writes_is_kept_and_may_be_left_out() {
+    let w = world("type");
+    w.add(vec![
+        ok("report", &[("類型", "document")]),
+        ok("report", &[]),
+        ok("topic", &[]),
+    ]);
+    let kinds = [2, 3, 4].map(|id| w.row(id).work_type);
+    assert_eq!(
+        kinds,
+        [Some("document"), None, Some("topic")].map(|t| t.map(str::to_string))
+    );
+    let why = "第 1 件的「類型」不認得「文件」，只能寫 feature、fix、topic、measure、document";
+    refuses(&w, vec![ok("report", &[("類型", "文件")])], why);
 }
 
 /// 為什麼有換行：收成一行，不能在下次的題目裡裝成使用者說的話；種類前後的空白不算錯。只有句號算沒寫。
@@ -726,7 +744,7 @@ fn taught() -> &'static str {
 #[test]
 fn the_numbers_taught_match_the_code() {
     let text = taught();
-    let [goal, reason, about, waits, project] = FIELDS;
+    let [goal, reason, about, waits, project, kind] = FIELDS;
     for want in [
         format!("- 一次最多 {ADD_EACH} 件；使用者沒再說話時，累計最多 {ADD_TOTAL} 件。"),
         format!("整批都不加，{ADD_AGAIN_MIN} 分鐘後再叫你一次"),
@@ -736,6 +754,7 @@ fn the_numbers_taught_match_the_code() {
         format!("  - `{about}`：背景，最多 {ABOUT_MAX} 字。"),
         format!("  - `{waits}`："),
         format!("  - `{project}`："),
+        format!("  - `{kind}`："),
     ] {
         assert!(text.contains(&want), "題目檔沒有「{want}」");
     }
@@ -804,6 +823,8 @@ fn the_example_in_the_prompt_really_opens() {
     *waits = waits.replace("22", &kid.to_string());
     w.add(specs);
     assert_eq!(w.jobs(), kid + 2, "{:#?}", w.told());
+    let kinds = [kid + 1, kid + 2].map(|id| w.row(id).work_type);
+    assert_eq!(kinds, ["fix", "measure"].map(|t| Some(t.to_string())));
     let waits = "SELECT group_concat(waits_for) FROM \
          (SELECT waits_for FROM job_waits WHERE job_id = (SELECT max(id) FROM jobs) ORDER BY 1)";
     let conn = rusqlite::Connection::open(&w.db).unwrap();
