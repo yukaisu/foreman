@@ -1503,12 +1503,13 @@ fn broken_characters_do_not_hide_the_reason() {
 }
 
 /// 紅的那一步留下一直印字的背景程式、或機器忙到抄得很慢：最後那幾行照樣看得到真正的原因。
+/// 背景程式印 500 次（約 20 秒）就自己停：抄輸出那段壞掉時，這支很快就紅，不會一直等。
 #[test]
 fn the_reason_survives_noise_left_behind_and_a_slow_copy() {
     let s = Site::for_job("job-reason");
     s.write(
         "scripts/control-lines.sh",
-        "echo 真正的原因\nprintf 沒換行的結尾\n[ -z \"$NOISE\" ] || { while :; do sleep 0.04; echo 背景; done & echo $! > \"$LOG.left\"; }\nexit 1\n",
+        "echo 真正的原因\nprintf 沒換行的結尾\n[ -z \"$NOISE\" ] || { for i in $(seq 500); do sleep 0.04; echo 背景; done & echo $! > \"$LOG.left\"; }\nexit 1\n",
     );
     let slow =
         "#!/bin/sh\ncase \"$1\" in *said-控制程式行數) sleep 2 ;; esac\nexec /usr/bin/tee \"$@\"\n";
@@ -1519,10 +1520,10 @@ fn the_reason_survives_noise_left_behind_and_a_slow_copy() {
             let _ = Command::new("kill").arg(left.trim()).output();
         }
         assert_eq!(job.red(), ["控制程式行數"]);
-        assert_eq!(
-            job.ran.all.matches("真正的原因").count(),
-            2,
-            "{}",
+        let seen = job.ran.all.matches("真正的原因").count();
+        assert!(
+            seen == 2,
+            "{}\n「真正的原因」該出現 2 次，實際出現 {seen} 次",
             job.ran.all
         );
         let tail = check_run::tail(&job.ran.all);
