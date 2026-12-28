@@ -450,6 +450,8 @@ pub enum Go {
     },
     /// 升級成子專案（`input.title` 是子專案的名字）。
     Wrap,
+    /// 重新開啟已結束的（`store/reopen.rs`）；回的那件可能是另開的。
+    Reopen,
     /// 這個選擇還沒接上：回做不了，`raw` 是這句。
     NotWired(&'static str),
 }
@@ -478,7 +480,8 @@ impl Row {
 
     /// 能不能按、按了寫什麼。卡不畫這顆的回 `not_now`；做完或放棄回 `finished`。
     pub fn judge(&self, s: &Seen) -> Result<Go, Why> {
-        if s.finished() {
+        // 〔重新開啟〕只給已經結束的，其他每一顆都相反。
+        if s.finished() && self.button != "B90" {
             return Err(Why::Finished);
         }
         if !(self.shows)(s) {
@@ -1368,6 +1371,18 @@ pub static ROWS: &[Row] = &[
         only_if_can: false,
         shows: |s| kind_is(s, YouKind::AllDone),
         judge: approve,
+    },
+    Row {
+        button: "B90",
+        action: "job_reopen",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: NONE,
+        // 看情況：接回原本那件的加一；另開一件的，原本那件不動。
+        bumps: false,
+        only_if_can: true,
+        shows: |s| s.side.reopen && s.ok().is_some(),
+        judge: |_| Ok(Go::Reopen),
     },
     Row {
         button: "B91",

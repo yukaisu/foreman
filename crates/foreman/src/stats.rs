@@ -192,6 +192,7 @@ fn press(note: &Note) -> Press {
         | Note::WorkerLost { .. }
         | Note::QuotaHit { .. }
         | Note::Dropped { .. }
+        | Note::Reopened { .. }
         | Note::Retitled { .. }
         | Note::StreamChanged { .. }
         | Note::ChildAdded { .. }

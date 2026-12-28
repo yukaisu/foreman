@@ -148,6 +148,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
             know,
             depth,
             work_type,
+            came_from: None,
         },
     };
     let fingerprint = new.snapshot.fingerprint.clone();

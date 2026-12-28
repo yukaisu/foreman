@@ -382,6 +382,8 @@ mod store_questions;
 mod store_read_each;
 #[path = "../store_rearrange.rs"]
 mod store_rearrange;
+#[path = "../store_reopen.rs"]
+mod store_reopen;
 #[path = "../store_reserved.rs"]
 mod store_reserved;
 #[path = "../store_runs.rs"]

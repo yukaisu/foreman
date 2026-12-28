@@ -148,6 +148,15 @@ function renderPair(view) {
   fill($('pairbar'), show ? pairStrip() : null);
 }
 
+// 新面板只用配對這一條（頁頂別的東西它沒有）：重畫時叫 renderPairOnly，開頁時叫一次 bindPair。
+export function renderPairOnly(view) {
+  last = { view, tz: null, pairOnly: true };
+  renderPair(view);
+}
+export function bindPair({ pair, refresh }) {
+  deps = { pair, refresh };
+}
+
 function renderConn(view) {
   const up = view.transport === 'up';
   const conn = $('conn');
@@ -171,7 +180,9 @@ function togglePair() {
 }
 
 function renderAgain() {
-  if (last.view && !later('top', renderAgain)) renderTop(last.view, last.tz);
+  if (!last.view || later('top', renderAgain)) return;
+  if (last.pairOnly) renderPair(last.view);
+  else renderTop(last.view, last.tz);
 }
 
 // 〔記下〕送出時的那筆：輸入框的字在按下那刻讀。

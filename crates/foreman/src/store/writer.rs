@@ -36,10 +36,10 @@ use super::{
     HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened, LaneWrap, LaneWrapped, Ledger,
     LedgerAct, LeftoverDone, LeftoverWrite, LookAct, MarkAct, Marked, Millis, MoveAct, NewJob,
     NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PaceWrite, PickAct, Project, Publish,
-    PublishOutcome, Published, QuestionDone, QuestionWrite, RearrangeAct, SettleAct, Settled,
-    StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words,
-    apply, probe,
+    PublishOutcome, Published, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct, Reopening,
+    SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState,
+    TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite,
+    WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -140,6 +140,8 @@ enum Request {
     Wait(Box<WaitWrite>, SyncSender<Result<WaitDone, StoreError>>),
     /// 自己開始的兩個開關、7 天用量的讀數（規則在 `pace.rs`）；回有沒有變。
     Pace(Box<PaceWrite>, SyncSender<Result<bool, StoreError>>),
+    /// 已結束的重新開啟（規則在 `reopen.rs`）。
+    Reopen(ReopenAct, SyncSender<Result<Reopening, StoreError>>),
     /// 改版工作拿不準的那件選做法（規則在 `apply.rs` 的 `pick_upgrade`）。
     PickUpgrade(Box<PickAct>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作核准前把一件留在舊版（規則在 `apply.rs` 的 `keep_upgrade`）。
@@ -531,6 +533,12 @@ impl Handle {
         self.ask(|reply| Request::Rearrange(Box::new(act), reply))
     }
 
+    /// 重新開啟已結束的一件：從沒開始過就放棄的接回原本那件，其他的另開一件。回接下來要顯示的那件。
+    /// 版本號對不上回 `Stale`、還沒結束回 `Refused(NotNow)`、開不回來回 `Reopening::Refused`，都什麼都沒寫、不發通知。
+    pub fn reopen(&self, act: ReopenAct) -> Result<Reopening, StoreError> {
+        self.ask(|reply| Request::Reopen(act, reply))
+    }
+
     /// 改版工作停在「先看 AI 怎麼判」時，替一件拿不準的舊工作選做法；核准時才照它換。改版工作的修改次數
     /// 對不上回 `Stale`；不能選回 `UpgradeRefused`。選了不加修改次數；成功發改版工作那件的通知。
     pub fn pick_upgrade(&self, act: PickAct) -> Result<Applied, StoreError> {
@@ -884,6 +892,15 @@ fn serve(
                 let result = apply::pace::write(&mut conn, clock(), &w);
                 out.answer(reply, result, |changed| {
                     Vec::from_iter(changed.then_some(Changed::Page))
+                });
+            }
+            Request::Reopen(act, reply) => {
+                let result = apply::reopen::reopen(&mut conn, clock(), &act);
+                out.answer(reply, result, |r| match r {
+                    Reopening::Done(d) => {
+                        d.wrote.iter().map(|(id, v)| job_changed(*id, *v)).collect()
+                    }
+                    Reopening::Refused(_) => Vec::new(),
                 });
             }
             Request::PickUpgrade(act, reply) => {
@@ -1325,6 +1342,7 @@ impl Request {
                 PaceWrite::StartWhenMet(_) | PaceWrite::IgnorePace(_) => By::Web,
                 PaceWrite::Read { .. } | PaceWrite::Missed { .. } => By::Program,
             },
+            Request::Reopen(a, _) => a.actor.by(),
             Request::PickUpgrade(a, _) => a.by,
             Request::KeepUpgrade(a, _) => a.by,
             Request::UndoUpgrade(a, _) => a.by,
@@ -1401,6 +1419,7 @@ impl Request {
             | Request::Rearrange(..)
             | Request::Wait(..)
             | Request::Pace(..)
+            | Request::Reopen(..)
             | Request::PickUpgrade(..)
             | Request::KeepUpgrade(..)
             | Request::NoticeSeen(..)
@@ -2230,6 +2249,7 @@ fn prepare_job(
     // 還要等（或要等的有被取消）只記按過開始，由巡查等到了再送開始或停下。
     let (job, notes, effects, place, started) = match opening {
         Opening::Undecided => (job, Vec::new(), Vec::new(), Place::Undecided, false),
+        Opening::ThisWeek => (job, Vec::new(), Vec::new(), Place::ThisWeek, false),
         Opening::StartNow if hold => (
             job,
             vec![Note::StartPressed],
@@ -2320,8 +2340,8 @@ fn write_job(
     tx.execute(
         "INSERT INTO jobs (version, project, title, fingerprint, state, not_before, moved_from, \
          waiting_since, place, place_since, started, created_at, updated_at, stream, \
-         parent_job, parent_step, parent_run, parent_index, purpose, about, risk_why, issue, know, depth, work_type) \
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+         parent_job, parent_step, parent_run, parent_index, purpose, about, risk_why, issue, know, depth, work_type, came_from) \
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
         params![
             f.project,
             title,
@@ -2344,7 +2364,8 @@ fn write_job(
             f.brief.issue,
             f.brief.know,
             f.brief.depth,
-            work_type
+            work_type,
+            f.brief.came_from
         ],
     )?;
     let id = tx.last_insert_rowid();

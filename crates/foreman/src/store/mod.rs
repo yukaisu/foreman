@@ -4,7 +4,8 @@
 //! - 寫只走 `writer`：要寫的程式先在資料檔旁邊的鎖檔掛上記號，同一時間只有一支掛得上；
 //!   寫入由一條專門的執行緒一次做一件。整個 repo 只有 `writer.rs` 開「可寫」的連線，
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
-//!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）七個檔，後六個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
+//!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）、
+//!   `reopen.rs`（已結束的重新開啟）八個檔，後七個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 //! - `wake`：統籌工作底下有哪些還沒給 AI 看過的事、現在能不能叫；只讀，寫入前後都問它。
 
@@ -123,6 +124,9 @@ pub struct Brief {
     /// 是哪一種工作（`foreman_core::card::WORK_TYPES`）；沒給用步驟表寫的（`writer.rs` 的 `write_job`）。
     #[serde(default)]
     pub work_type: Option<String>,
+    /// 從哪件開出來的；不是就空著。
+    #[serde(default)]
+    pub came_from: Option<JobId>,
 }
 
 /// 開一批子工作：大工作第 `run` 次執行那一格照清單開出來的。子工作的表由送要求的一方讀好、凍結好。
@@ -221,6 +225,31 @@ pub enum Opening {
     Undecided,
     /// 使用者明說要做：去處本週、算按過開始，開工作的同一筆寫入裡就開始走。
     StartNow,
+    /// 去處本週、還沒開始：按〔開始〕才會動。
+    ThisWeek,
+}
+
+/// 把已結束的一件重新開啟（`store/reopen.rs`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReopenAct {
+    pub job: JobId,
+    pub actor: Actor,
+}
+
+/// 重新開啟的結果。`Refused` 是不收的原因，給人看；什麼都沒寫。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reopening {
+    Done(Reopened),
+    Refused(String),
+}
+
+/// `job` 是接下來要顯示的那件：接回的是原本那件，不然是另開的（或先前已經另開、還沒開始的）那件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reopened {
+    pub job: JobId,
+    pub version: i64,
+    /// 這次寫到的每一件與它的新版本號，發通知用；回先前另開的那件時是空的。
+    pub wrote: Vec<(JobId, i64)>,
 }
 
 /// 人能直接移到的四個去處。做完由週回顧收工寫、放棄走 `Move::Drop`／`Move::MergeInto`，不在這裡。
@@ -1317,6 +1346,8 @@ pub struct Unreadable {
     pub depth: Option<String>,
     /// 是哪一種工作（`foreman_core::card::WORK_TYPES`）；沒標是 `None`。
     pub work_type: Option<String>,
+    /// 從哪件開出來的。
+    pub came_from: Option<JobId>,
     /// `BadState`、`BadSnapshot`、`NoSuchSnapshot` 三種之一；畫面的錯誤原文是它印出來的那句。
     #[serde(skip)]
     pub error: StoreError,
