@@ -598,16 +598,19 @@ pub enum Check {
     },
 }
 
-/// 改工作的標題或主線。不動狀態、去處；做完、放棄了的也改得了。改成跟現在一樣的不收。
+/// 改工作的標題、主線或類型。不動狀態、去處。改成跟現在一樣的不收。標題與主線做完、放棄了的也改得了。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Edit {
     Title(Words),
     /// `None` 是拿掉主線。
     Stream(Option<Words>),
+    /// 是哪一種工作（`foreman_core::card::WORK_TYPES` 的代號）。只改類型與看板放哪一欄，不換步驟表；
+    /// 結束了的、統籌工作不收。
+    Type(String),
 }
 
-/// 一次「改這件工作的標題或主線」。
+/// 一次「改這件工作的標題、主線或類型」。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditAct {
     pub job: JobId,

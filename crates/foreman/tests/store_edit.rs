@@ -290,3 +290,48 @@ fn t6_retitling_a_dropped_job_keeps_its_reason_and_merge_target() {
         (Some("併進：留下的那件"), Some(into), Place::Dropped)
     );
 }
+
+/// 改類型：蓋得掉原本的；一樣的、不認得的、結束了的、統籌工作都不收，什麼都沒寫。
+#[test]
+fn the_type_can_be_changed_until_it_ends_and_never_on_a_lead() {
+    let (db, writer) = setup("edit-type");
+    let h = writer.handle();
+    let job = h.open_job(walk_job("改類型", true)).unwrap();
+    let reader = Reader::open(&db).unwrap();
+    let to = |t: &str| Edit::Type(t.to_string());
+    for (seen, from, now) in [(1, None, "topic"), (2, Some("topic"), "fix")] {
+        edit(&h, job, to(now), seen).unwrap();
+        let row = readable(reader.job(job).unwrap().unwrap()).row;
+        assert_eq!(row.work_type.as_deref(), Some(now));
+        let last = reader.history(job).unwrap().pop().unwrap().note;
+        let from = from.map(str::to_string);
+        let to = now.to_string();
+        assert_eq!(last, Note::TypeChanged { from, to });
+    }
+    let lead = "format = 12\nname = \"lead\"\ntitle = \"統籌\"\n\n[[step]]\nid = \"run\"\n\
+                kind = \"children\"\nopen = true\n";
+    let lead = h
+        .open_job(NewJob {
+            snapshot: snapshot_of(lead, "統籌"),
+            given: Default::default(),
+            ..walk_job("統籌", true)
+        })
+        .unwrap();
+    let ended = done(&h, "做完了");
+    let conn = Connection::open(&db).unwrap();
+    let before = dump(&db);
+    for (job, t, want) in [
+        (job, "fix", StoreError::Refused(Refusal::NotNow)),
+        (lead, "fix", StoreError::Refused(Refusal::NotNow)),
+        (ended, "fix", StoreError::Refused(Refusal::Finished)),
+        (
+            job,
+            "bug",
+            StoreError::BadGiven("工作類型「bug」不認得".to_string()),
+        ),
+    ] {
+        let seen = version_of(&conn, job);
+        assert_eq!(edit(&h, job, to(t), seen).unwrap_err(), want);
+    }
+    assert_eq!(dump(&db), before);
+}

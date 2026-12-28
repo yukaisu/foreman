@@ -945,14 +945,18 @@ impl<'a> Snap<'a> {
                 if gate(&c.waits, c.not_before, now) != Gate::Go {
                     continue;
                 }
-                side.wait = self.reader.last_met(c.job)?.map(|(on, at)| WaitNow {
-                    on,
-                    parked: false,
-                    picked: None,
-                    since: at,
-                    met_at: Some(at),
-                    held_by: held,
-                });
+                // 沒有要等的了、卻還沒開始：AI 拿掉最後一件要等的（使用者拿掉的當場就開始）。照樣寫出被什麼擋、按得到〔不再等待〕。
+                let last = self.reader.last_met(c.job)?;
+                side.wait = last
+                    .or(Some((WaitOn::Date(now), now)))
+                    .map(|(on, at)| WaitNow {
+                        on,
+                        parked: false,
+                        picked: None,
+                        since: at,
+                        met_at: Some(at),
+                        held_by: held,
+                    });
             }
         }
         Ok(all)

@@ -136,6 +136,20 @@ pub(super) fn set(
     Ok(applied)
 }
 
+/// 這件等不等得了 `on`；等不了回原因。條件已經到了的算可以（到時交回 AI）。
+pub(super) fn possible(tx: &Transaction, job: JobId, on: &WaitOn) -> Result<(), StoreError> {
+    let row = load(tx, job)?;
+    if let WaitOn::Date(_) = on {
+        return Ok(());
+    }
+    if let WaitOn::Job(_) = on
+        && met(tx, 0, on)? == Waited::Done
+    {
+        return Ok(());
+    }
+    plan_set(tx, 0, &row, on, Some("")).map(|_| ())
+}
+
 fn plan_set(
     tx: &Transaction,
     now: Millis,
@@ -355,7 +369,7 @@ fn resume_questions(
 }
 
 /// 條件怎樣了。「等外部」「等你通知」程式看不出來，一律還沒到。
-fn met(tx: &Transaction, now: Millis, on: &WaitOn) -> Result<Waited, StoreError> {
+pub(super) fn met(tx: &Transaction, now: Millis, on: &WaitOn) -> Result<Waited, StoreError> {
     Ok(match on {
         WaitOn::Outside(_) | WaitOn::Notice(_) => Waited::NotYet,
         WaitOn::Date(at) if *at <= now => Waited::Done,

@@ -410,7 +410,7 @@ cmd_setup() {
 	PATH=$path "$BIN" service install --name "$NAME" --db "$DB" --tables "$STAGE_HOME/tables" \
 		--web-port "$WEB_PORT" --outputs "$STAGE_HOME/outputs" --ledger "$STAGE_HOME/outside.log" \
 		--github gh --ai claude --ai-path-prepend "$prepend" --gitleaks "$GITLEAKS" \
-		--backups "$STAGE_HOME/backups"
+		--backups "$STAGE_HOME/backups" --cswap "$CSWAP"
 	wait_up "$NAME" ""
 	head_commit >"$STAGE_HOME/deployed"
 	guard_done

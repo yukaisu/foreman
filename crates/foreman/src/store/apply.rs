@@ -78,7 +78,7 @@ pub(super) mod reopen;
 #[path = "waits.rs"]
 pub(super) mod waits;
 
-use super::said::{Said, checks_words_of};
+use super::said::{Goes, Said, SaidOption, checks_words_of};
 use super::wake;
 use super::writer::Parent;
 use super::{
@@ -86,9 +86,10 @@ use super::{
     Applied, BLANK, Brief, By, Changed, Check, CheckResult, Edit, EditAct, EffectId, FireAct,
     Grasp, HeldDone, HeldWrite, ITEM_OUTCOMES, JobId, KeepAct, Millis, Move, MoveAct, NewJob,
     Opening, PickAct, QuestionDone, QuestionWrite, RECHOOSE_MS, SWITCH_HOWS, StoreError, SwitchAct,
-    SwitchBack, SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, Words,
+    SwitchBack, SwitchHow, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeWrite, WaitOn, Words,
 };
 use crate::engine::program::github::{fix_from_merge, merges_next};
+use foreman_core::card::WORK_TYPES;
 use foreman_core::criteria::{Judged, Report};
 use foreman_core::decide::{
     self, Decision, EditorPick, Effect, Event, Job, Note, Refusal, Status, Why,
@@ -97,7 +98,7 @@ use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask,
 use foreman_core::place::{self, Place};
 use foreman_core::said::{CI_FILES, EXPLAIN, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
-use foreman_core::start::{self, Gate};
+use foreman_core::start::{self, Gate, Waited};
 use foreman_core::switch::{self, How};
 use foreman_core::table::{Table, Value};
 use foreman_core::upgrade::{self, Ended, Looked, NoticeItem, NoticeOf, NoticeSkip, Verdict};
@@ -138,14 +139,21 @@ struct Change {
     close: Vec<Close>,
     /// 換版時改成的凍結內容指紋；`None` 不改。
     fingerprint: Option<String>,
-    /// 換到的那一版寫的工作類型：工作還沒有類型才補上，已經有的不動；`None` 不補。
-    work_type: Option<String>,
+    work_type: Option<NewType>,
     /// 換版時「從何時開始等你」照給的寫；`None` 照狀態算（停下等你寫現在，其他清掉）。
     waiting_since: Option<Option<Millis>>,
     /// 懂多少、要懂到多深；`None` 不改。
     grasp: Option<Grasp>,
     /// 掛在誰底下。只有 `rearrange.rs`、`attach.rs` 會改。
     seat: Seat,
+}
+
+/// 工作類型怎麼寫。分兩種：換版帶來的只能補空的，不能蓋掉使用者講過的。
+enum NewType {
+    /// 換到的那一版寫的：還沒有類型才補上。
+    Fill(String),
+    /// 使用者改的。
+    Set(String),
 }
 
 /// 四個 `parent_` 欄這次怎麼寫：不動、清空（拿出來）、寫成這一件底下（收進來）。
@@ -733,7 +741,7 @@ pub(super) fn move_job(
     Ok(applied)
 }
 
-/// 改標題、主線。跟 `move_job` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易；狀態讀不回來的在 `commit` 回 `BadState`。
+/// 改標題、主線、類型。跟 `move_job` 一樣：讀出 → 算 → 比版本號 → 寫，一筆交易；狀態讀不回來的在 `commit` 回 `BadState`。
 pub(super) fn edit_job(
     conn: &mut Connection,
     now: Millis,
@@ -741,12 +749,12 @@ pub(super) fn edit_job(
 ) -> Result<Applied, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = load(&tx, act.job)?;
-    let computed = plan_edit(&row, &act.edit);
+    let computed = plan_edit(&tx, &row, &act.edit);
     commit(tx, now, act.job, act.actor, &row, computed)
 }
 
-/// 改成跟現在一樣的不收（白白加版本號會讓別人的畫面過期）。不讀表、不看狀態：做完、放棄了的都改得了。
-fn plan_edit(row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
+/// 改成跟現在一樣的不收（白白加版本號會讓別人的畫面過期）。標題、主線不讀表、不看狀態：做完、放棄了的都改得了。
+fn plan_edit(tx: &Transaction, row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
     let (title, stream, note) = match edit {
         Edit::Title(to) => {
             if to.as_str() == row.title {
@@ -769,6 +777,7 @@ fn plan_edit(row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
             };
             (None, Some(to), note)
         }
+        Edit::Type(to) => return plan_type(tx, row, to),
     };
     Ok(Change {
         state: None,
@@ -787,6 +796,30 @@ fn plan_edit(row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
         waiting_since: None,
         grasp: None,
         seat: Seat::Keep,
+    })
+}
+
+/// 改類型：只收還沒結束、不是統籌工作的（統籌工作在看板上不分類型）。
+fn plan_type(tx: &Transaction, row: &Loaded, to: &str) -> Result<Change, StoreError> {
+    if !WORK_TYPES.iter().any(|(code, _)| *code == to) {
+        return Err(StoreError::BadGiven(format!("工作類型「{to}」不認得")));
+    }
+    let (table, job) = thaw(tx, row)?;
+    if matches!(job.status, Status::Done | Status::Cancelled) {
+        return Err(StoreError::Refused(Refusal::Finished));
+    }
+    let sql = "SELECT work_type FROM jobs WHERE id = ?1";
+    let from: Option<String> = tx.query_row(sql, [row.id], |r| r.get(0))?;
+    if table.leads() || from.as_deref() == Some(to) {
+        return Err(StoreError::Refused(Refusal::NotNow));
+    }
+    let note = Note::TypeChanged {
+        from,
+        to: to.to_string(),
+    };
+    Ok(Change {
+        work_type: Some(NewType::Set(to.to_string())),
+        ..unchanged(row, note)
     })
 }
 
@@ -1486,7 +1519,7 @@ fn write(
          dropped_reason = coalesce(?9, dropped_reason), merged_into = coalesce(?10, merged_into), \
          title = coalesce(?11, title), stream = CASE WHEN ?12 THEN ?13 ELSE stream END, \
          {set_seat}know = coalesce(?15, know), depth = coalesce(?16, depth), \
-         work_type = coalesce(work_type, ?17) \
+         work_type = CASE WHEN ?18 THEN ?17 ELSE coalesce(work_type, ?17) END \
          WHERE id = ?7 AND version = ?8{no_fp}"
     );
     // 舊去處：從別的去處變成放棄的那一筆才排進收尾（下面）。不用 `c.place` 判：對已經放棄的工作改標題，它也是放棄。
@@ -1510,7 +1543,10 @@ fn write(
             c.fingerprint,
             c.grasp.as_ref().map(Grasp::know),
             c.grasp.as_ref().map(Grasp::depth),
-            c.work_type
+            c.work_type.as_ref().map(|t| match t {
+                NewType::Fill(t) | NewType::Set(t) => t,
+            }),
+            matches!(c.work_type, Some(NewType::Set(_)))
         ],
     )?;
     if changed != 1 {
@@ -1931,9 +1967,7 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
     if a.text.as_ref().is_some_and(|t| *t != q.text) {
         return Err(not_now());
     }
-    let options: Vec<super::said::SaidOption> =
-        serde_json::from_str(&q.options).map_err(json_error)?;
-    let picked = options
+    let picked = options_of(&q.options)?
         .iter()
         .find(|o| o.key == a.key)
         .map(|o| o.text.clone())
@@ -1993,7 +2027,103 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
             seat: Seat::Keep,
         })
     };
-    checked(tx, now, a.job, actor, &row, computed)
+    let applied = checked(tx, now, a.job, actor, &row, computed)?;
+    if left > 0 {
+        // 還有題沒答，去向先不做；做不成的現在就不收。留到最後一題才說，那時這題已經改不了。
+        let goes = (options_of(&q.options)?.into_iter()).find(|o| o.key == a.key);
+        if let Some(on) = goes.and_then(|o| o.goes).map(|g| wait_on(a.job, g)) {
+            if let Some(on) = on? {
+                waits::possible(tx, a.job, &on)?;
+            }
+        }
+        return Ok(applied);
+    }
+    go_where(tx, now, (a.job, q.run, a.question), applied)
+}
+
+/// 去向是等待的，換成在等什麼；暫停、不做是 `None`。
+fn wait_on(job: JobId, goes: Goes) -> Result<Option<WaitOn>, StoreError> {
+    Ok(Some(match goes {
+        Goes::End | Goes::Pause => return Ok(None),
+        Goes::Outside { what } => WaitOn::Outside(what),
+        Goes::Notice { what } => WaitOn::Notice(what),
+        Goes::Job { job } => WaitOn::Job(job),
+        Goes::Date { date } => match crate::taipei::midnight(&date) {
+            Some(at) => WaitOn::Date(at),
+            None => {
+                let why = format!("日期「{date}」讀不懂");
+                return Err(StoreError::WaitRefused { job, why });
+            }
+        },
+    }))
+}
+
+fn options_of(json: &str) -> Result<Vec<SaidOption>, StoreError> {
+    serde_json::from_str(json).map_err(json_error)
+}
+
+/// 這次執行的題都答完了（`last` 是剛答的那題）：選的選項寫了去向（等待、暫停、不做）就照做，跟寫答案同一筆；做不成整筆退掉，答案也不存。
+/// 好幾題都寫了：不做先於暫停、暫停先於等待，同一種取先問的那題。都沒寫就照 `applied` 交回 AI。
+/// 剛排好的那次叫 AI 不用收：停下之後執行編號對不上，巡查會丟掉。
+fn go_where(
+    tx: &Transaction,
+    now: Millis,
+    (job, run, last): (JobId, u64, i64),
+    applied: Applied,
+) -> Result<Applied, StoreError> {
+    let sql = "SELECT id, coalesce(options, '[]'), answer, answered_by FROM questions \
+         WHERE job_id = ?1 AND run = ?2 AND answer IS NOT NULL ORDER BY id";
+    let mut stmt = tx.prepare_cached(sql)?;
+    let rows = stmt.query_map(params![job, sql_int(run)?], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    })?;
+    let mut all = Vec::new();
+    for row in rows {
+        let (id, options, key, by): (i64, String, String, String) = row?;
+        let picked = options_of(&options)?.into_iter().find(|o| o.key == key);
+        if let Some((goes, text)) = picked.and_then(|o| Some((o.goes?, o.text))) {
+            all.push((id, goes, text, by));
+        }
+    }
+    let first = all.into_iter().min_by_key(|(_, goes, ..)| match goes {
+        Goes::End => 0,
+        Goes::Pause => 1,
+        Goes::Outside { .. } | Goes::Notice { .. } | Goes::Date { .. } | Goes::Job { .. } => 2,
+    });
+    let Some((question, goes, picked, by)) = first else {
+        return Ok(applied);
+    };
+    let row = load(tx, job)?;
+    // 記成選那個答案的人做的：最後一題可能是到期由程式照預設答的。
+    let actor = actor_of(By::parse(&by).unwrap_or(By::Program), row.version);
+    match goes {
+        Goes::End => {
+            // 先標成送出：放棄會把還在等 10 秒的選擇記成被復原，可是這個就是照它做的。
+            tx.execute(
+                "UPDATE held SET ended = 'sent', ended_at = ?2 WHERE slot = ?1 AND ended IS NULL",
+                params![format!("question:{question}"), now],
+            )?;
+            let change = drop_change(now, &row, &parse_state(&row)?, picked, None);
+            return checked(tx, now, job, actor, &row, change);
+        }
+        Goes::Pause => {
+            let change = plan_move(tx, now, &row, &Move::To(super::Shelf::Paused));
+            return checked(tx, now, job, actor, &row, change);
+        }
+        _ => {}
+    }
+    let Some(on) = wait_on(job, goes)? else {
+        return Ok(applied);
+    };
+    // 他選之前條件就到了：不用等，交回 AI。
+    if waits::met(tx, now, &on)? == Waited::Done {
+        return Ok(applied);
+    }
+    match waits::set(tx, now, job, actor, &on, Some(&picked)) {
+        // 早先答的那題收下之後才變成等不了（例如等的那件被放棄）：它改不了了，拒收最後這題會永遠卡著，交回 AI。
+        Err(StoreError::WaitRefused { .. }) if question != last => Ok(applied),
+        other => other,
+    }
 }
 
 /// 這題有沒有還在等 10 秒的〔選項〕，或剛被〔復原〕、送不出去（給人改選的那 1 分鐘內）。
@@ -2050,7 +2180,10 @@ pub(super) fn question(
             };
             // 放著等的時候期限不走：回來時才往後推（`waits.rs`）。
             let waiting = waits::wait_of(&tx, *job)?.is_some();
-            let due = q.due_at.is_some_and(|at| at <= now) && !q.rediscuss && !waiting;
+            // 預設的選項寫了去向：沒人按，不能自己結束或收起來，留著等人（AI 交題時就會退，這裡擋手改的）。
+            let moves =
+                (options_of(&q.options)?.iter()).any(|o| o.key == q.default && o.goes.is_some());
+            let due = q.due_at.is_some_and(|at| at <= now) && !q.rediscuss && !waiting && !moves;
             if !due {
                 QuestionDone::Nothing
             } else if q.undoable {
@@ -2294,7 +2427,7 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
         effects: d.effects,
         close: Vec::new(),
         fingerprint: Some(to_fp.clone()),
-        work_type: new.table.work_type.clone(),
+        work_type: new.table.work_type.clone().map(NewType::Fill),
         waiting_since: keep_waiting,
         grasp: None,
         seat: Seat::Keep,

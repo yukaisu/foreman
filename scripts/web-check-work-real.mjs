@@ -108,7 +108,8 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
       await unfold();
       await page.locator(`#main [data-id="${id}"]`).click();
     };
-    const unfold = async () => { while (await count('.fold-h[aria-expanded="false"]')) await page.locator('.fold-h[aria-expanded="false"]').first().click(); };
+    // 說明開著時看板蓋著點不到，這裡只是要看卡片在哪，直接叫它的點擊。
+    const unfold = () => page.evaluate(() => { for (let el; (el = document.querySelector('.fold-h[aria-expanded="false"]')); ) el.click(); });
     const shot = async (name) => {
       const m = await measure(page, MIN_PX);
       ok(!m.hscroll, `${name}：有橫向捲動`);
@@ -166,7 +167,7 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     // ---- 要求修改：退回去重做，又問一次；選不做就結束 ----
     await pop('revise');
     await page.locator('.pop.p-revise textarea').first().fill('先講清楚要測幾家店');
-    await tap(btn('B58'), true);
+    await tap(btn('B58'));
     await until('要求修改：AI 該重做、再問一次', async () => (await jobOf(main))?.you?.kind === 'choose', HELD_MS);
     await asked(main, '要求修改');
     await pick(main, '不做');
@@ -185,6 +186,11 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     // ---- 暫不處理的五種 ----
     const day = new Date(Date.now() + 40 * 86_400_000).toISOString().slice(0, 10);
     for (const [kind, value, says] of [['outside', '線上團隊', '等待外部'], ['notice', '主管看過', '等你通知'], ['date', day, '等到某日'], ['job', String(first), '等另一件'], ['pause', null, '暫停']]) {
+      // 停在答題時後端不給〔暫停〕：先答完，停在方向確認再試。
+      if (kind === 'pause') {
+        await pick(ways, '開始');
+        await until('換地圖那件該停在方向確認', async () => (await jobOf(ways))?.you?.kind === 'confirm_direction' && (await btn('B57').count()) === 1, HELD_MS);
+      }
       await see(ways);
       await pop('wait');
       if (kind === 'outside') await shot('845-暫不處理');
@@ -213,7 +219,7 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
       return Number(await page.getAttribute('.drawer', 'data-job'));
     };
     const parked = await add('晚點再說的', 'hold');
-    ok((await jobOf(parked))?.state === 'not_started', '先放等待中的不該開始');
+    ok((await jobOf(parked))?.place === 'undecided', `先放等待中的該還沒決定要不要做：${(await jobOf(parked))?.place}`);
     const quick = await add('馬上做的', 'start');
     await asked(quick, '新增並開始');
 
@@ -227,13 +233,16 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
 
     // ---- 重新開啟：沒開始過就放棄的，從說明接回原本那件 ----
     await see(parked);
-    await pop('more');
-    await tap(btn('B23'));
-    await page.locator('.pop .reason input, .pop .reason textarea').first().fill('先不做');
-    await tap(btn('B23'));
+    const drop = page.locator('.dfoot .fresh button', { hasText: '放棄' });
+    await tap(drop);
+    const reason = page.locator('.dfoot .reason input, .dfoot .reason textarea').first();
+    if (await reason.count()) {
+      await reason.fill('先不做');
+      await tap(page.locator('.dfoot button', { hasText: '放棄' }).last());
+    }
     await until('放棄：說明該寫已結束', async () => (await text('.now-h')).includes('已結束'));
     await tap(btn('B90'));
-    await until('從說明重新開啟：該回到原本那件', async () => (await jobOf(parked))?.state === 'not_started' && (await page.getAttribute('.drawer', 'data-job')) === String(parked));
+    await until('從說明重新開啟：該回到原本那件', async () => (await jobOf(parked))?.place === 'undecided' && (await page.getAttribute('.drawer', 'data-job')) === String(parked));
 
     // ---- 自動開始：等的那件做完，開關、額度一關一關放 ----
     await pop('wait');

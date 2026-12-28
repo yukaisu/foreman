@@ -12,7 +12,8 @@ use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said, SaidOption, SaidQuestion};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Act, Actor, By, JobId, Millis, Opening, PaceWrite, Publish, WaitWrite, Words,
+    Act, Actor, By, JobId, Millis, Opening, PaceWrite, Publish, Rearrange, RearrangeAct, WaitWrite,
+    Words,
 };
 use foreman::web::{data, press};
 use foreman_core::decide::Event;
@@ -313,5 +314,37 @@ fn a_reopened_job_says_where_it_came_from() {
     assert_eq!(
         back["job"]["card"]["came_from"],
         json!({"id": job, "title": "放棄過的"})
+    );
+}
+
+/// AI 拿掉最後一件要等的、又被開關擋著：沒有條件可寫也要說得出被什麼擋，按得到〔不再等待〕。
+#[test]
+fn nothing_left_to_wait_for_but_held_still_shows_why() {
+    let t = T::new("web_waits_nothing_left");
+    let h = t.w.handle();
+    let other = h.open_job(started(AI1, "先做的那件")).unwrap();
+    let mut after = started(AI1, "等著的");
+    after.after = vec![other];
+    let job = h.open_job(after).unwrap();
+    h.pace(PaceWrite::StartWhenMet(false)).unwrap();
+    h.rearrange(RearrangeAct {
+        job,
+        how: Rearrange::Wait {
+            after: vec![],
+            not_after: vec![other],
+        },
+        why: Words::new("不用等了").unwrap(),
+        seen: t.version(job),
+        by: By::Cli,
+        editor: true,
+    })
+    .unwrap();
+    let j = t.job(job);
+    assert_eq!(j["card"]["wait"]["held_by"], "switch", "{j}");
+    assert_eq!(t.home()["when_met"]["held"], 1);
+    let back = t.press("B88", "wait_clear", Some(job), Value::Null);
+    assert_eq!(
+        (&back["ok"], &back["job"]["state"]),
+        (&json!(true), &json!("working"))
     );
 }

@@ -452,7 +452,7 @@ impl Handle {
         self.ask(|reply| Request::Move(Box::new(act), reply))
     }
 
-    /// 改標題或主線。人按的帶他看到的版本號，對不上回 `Stale`；改成跟現在一樣回 `Refused(NotNow)`；
+    /// 改標題、主線或類型。人按的帶他看到的版本號，對不上回 `Stale`；改成跟現在一樣回 `Refused(NotNow)`；
     /// 狀態讀不回來回 `BadState`。被拒絕時什麼都沒寫、不發通知。
     pub fn edit_job(&self, act: EditAct) -> Result<Applied, StoreError> {
         self.ask(|reply| Request::Edit(Box::new(act), reply))

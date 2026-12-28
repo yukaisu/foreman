@@ -76,7 +76,7 @@ use std::collections::BTreeMap;
 /// 35：改安排的要求多一種「收到統籌工作底下」（`Rearrange::Attach`、`RearrangeWhat::Attach`）。
 /// 36：開工作的要求多一項工作類型（`Brief::work_type`）。
 /// 37：`StoreError` 多 `WaitRefused`、`LaneRefused`（新面板開工作、升級成子專案不收），歷史與停下的原因多了放著等的幾種；
-/// 開工作多從哪件開出來的（`Brief::came_from`），`Opening` 多 `this_week`。
+/// 開工作多從哪件開出來的（`Brief::came_from`），`Opening` 多 `this_week`；改工作多一種改類型（`Edit::Type`）。
 pub const FORMAT: u32 = 37;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
@@ -303,6 +303,7 @@ impl Ask {
             Ask::Edit { edit, .. } => match edit {
                 Edit::Title(_) => "改標題",
                 Edit::Stream(_) => "改主線",
+                Edit::Type(_) => "改類型",
             },
             Ask::PublishTable(_) => "發布步驟表",
             Ask::DropTrial(_) => "取消試用",
