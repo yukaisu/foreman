@@ -197,6 +197,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
             backups: None,
             digest: None,
             cswap: None,
+            board: None,
         })
     );
     assert_eq!(
@@ -224,6 +225,7 @@ fn parse_reads_flags_and_reports_every_mistake() {
             backups: None,
             digest: None,
             cswap: None,
+            board: None,
         })
     );
     assert_eq!(
@@ -274,6 +276,18 @@ fn parse_reads_flags_and_reports_every_mistake() {
             runtime: true,
         })
     );
+    assert_eq!(
+        parse(&os(&["add-board", "--board", "/t/board"])),
+        Ok(Cmd::AddBoard {
+            name: "foreman".to_string(),
+            runtime: false,
+            board: "/t/board".into(),
+        })
+    );
+    match parse(&os(&["install", "--tables", "t", "--board", "/b/board"])) {
+        Ok(Cmd::Install { board, .. }) => assert_eq!(board, Some("/b/board".into())),
+        other => panic!("{other:?}"),
+    }
     match parse(&os(&["install", "--tables", "t", "--cswap", "/b/cswap"])) {
         Ok(Cmd::Install { cswap, .. }) => assert_eq!(cswap, Some("/b/cswap".into())),
         other => panic!("{other:?}"),
@@ -306,13 +320,14 @@ fn parse_reads_flags_and_reports_every_mistake() {
         (
             vec![],
             vec![
-                "service 後面要接 install、remove、add-gitleaks、add-backups、add-digest、add-cswap 或 add-down-notice",
+                "service 後面要接 install、remove、add-gitleaks、add-backups、add-digest、add-cswap、add-board 或 add-down-notice",
             ],
         ),
         (vec!["status"], vec!["給的是 status"]),
         (vec!["add-backups"], vec!["add-backups 要給 --backups"]),
         (vec!["add-digest"], vec!["add-digest 要給 --digest"]),
         (vec!["add-cswap"], vec!["add-cswap 要給 --cswap"]),
+        (vec!["add-board"], vec!["add-board 要給 --board"]),
         (
             vec!["remove", "--backups", "/disk/b"],
             vec!["不認得的參數：--backups", "不認得的參數：/disk/b"],
@@ -792,6 +807,7 @@ impl Scratch {
             backups: None,
             digest: None,
             cswap: None,
+            board: None,
         };
         Scratch { dir, places, opts }
     }

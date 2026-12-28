@@ -49,6 +49,7 @@ pub fn mentioned(reads: &[Read]) -> Vec<JobId> {
 /// 讀不讀得出來都有的那幾欄（直接存在 `jobs` 表上）。
 struct Stored<'a> {
     id: JobId,
+    code: &'a Option<String>,
     version: i64,
     title: &'a str,
     project: &'a str,
@@ -69,6 +70,7 @@ impl<'a> Stored<'a> {
                 let r = &r.row;
                 Stored {
                     id: r.id,
+                    code: &r.code,
                     version: r.version,
                     title: &r.title,
                     project: &r.project,
@@ -84,6 +86,7 @@ impl<'a> Stored<'a> {
             }
             Read::Unreadable(u) => Stored {
                 id: u.id,
+                code: &u.code,
                 version: u.version,
                 title: &u.title,
                 project: &u.project,
@@ -164,6 +167,7 @@ pub fn one(
     });
     json!({
         "id": s.id,
+        "code": s.code,
         "version": s.version,
         "changed_at": live.changed_at,
         "title": s.title,
@@ -218,7 +222,7 @@ pub fn one(
         "approved_waiting_start": live.waiting_start,
         "merged_into": s.merged_into.and_then(|id| {
             let head = heads.get(&id)?;
-            Some(json!({"id": id, "title": head.title, "at": s.place_since}))
+            Some(json!({"id": id, "code": head.code, "title": head.title, "at": s.place_since}))
         }),
         "merged_in": merged_in,
         "goal": null,
@@ -241,7 +245,8 @@ fn through(s: &Seen, stop: Option<&ThroughStop>) -> Value {
 }
 
 pub fn named(id: JobId, heads: &BTreeMap<JobId, Head>) -> Option<Value> {
-    Some(json!({"id": id, "title": heads.get(&id)?.title}))
+    let head = heads.get(&id)?;
+    Some(json!({"id": id, "code": head.code, "title": head.title}))
 }
 
 fn snooze(side: &Side, changed_at: Millis, now: Millis) -> Value {

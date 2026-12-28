@@ -967,13 +967,13 @@ fn add_backups_matches_a_fresh_install_and_replaces_the_old_place() {
     assert_eq!(now(), edited, "手改過的被動了");
 }
 
-/// `--digest`、`--cswap` 補進服務檔（`service add-digest`、`add-cswap`）：四種參數不管先補哪個，都跟用同樣參數重裝的一字不差；
+/// `--digest`、`--cswap`、`--board` 補進服務檔（`service add-digest`、`add-cswap`、`add-board`）：五種參數不管先補哪個，都跟用同樣參數重裝的一字不差；
 /// 再補一次不變、不一樣就換掉並回舊的；手改過的不動。
 #[test]
 fn add_digest_matches_a_fresh_install_whichever_comes_first() {
     use foreman::cmd_service::{
-        Owned, Places, Unit, add_cswap, add_digest, owned, unit_text, with_backups, with_cswap,
-        with_digest, with_gitleaks,
+        Owned, Places, Unit, add_board, add_cswap, add_digest, owned, unit_text, with_backups,
+        with_board, with_cswap, with_digest, with_gitleaks,
     };
     let base = Unit::new(
         Path::new("/opt/run foreman/bin/foreman"),
@@ -986,33 +986,37 @@ fn add_digest_matches_a_fresh_install_whichever_comes_first() {
     let odd =
         |flag: &str| format!(r#"/a b/%h $X/x --digest "y" --gitleaks "z" --backups "w" {flag}\"#);
     let (b, g) = (odd("b"), odd("g"));
-    // 每日整理與 cswap 那兩格不夾 ` --gitleaks `：`with_gitleaks` 看到這幾個字就當成補過了，真的路徑不會有。
+    // 每日整理、cswap、舊看板那三格不夾 ` --gitleaks `：`with_gitleaks` 看到這幾個字就當成補過了，真的路徑不會有。
     let d = r#"/a b/%h $X/x --digest "y" --backups "w"\"#.to_string();
     let c = r#"/a b/%h $X/x --cswap "y" --digest "z"\"#.to_string();
-    let unit = |has: [bool; 4], digest: &str, cswap: &str| {
+    let o = r#"/a b/%h $X/x --board "y" --cswap "z"\"#.to_string();
+    let with_o = |has: [bool; 5], digest: &str, cswap: &str, board: &str| {
         unit_text(&Unit {
             backups: has[0].then(|| b.clone()),
             gitleaks: has[1].then(|| g.clone()),
             digest: has[2].then(|| digest.to_string()),
             cswap: has[3].then(|| cswap.to_string()),
+            board: has[4].then(|| board.to_string()),
             ..base.clone()
         })
     };
-    // 四個旗標的每一種先後。
-    let orders = (0..256)
-        .map(|n| [n & 3, n >> 2 & 3, n >> 4 & 3, n >> 6])
-        .filter(|o| (0..4).all(|w| o.contains(&w)));
+    let unit = |has: [bool; 5], digest: &str, cswap: &str| with_o(has, digest, cswap, &o);
+    // 五個旗標的每一種先後。
+    let orders = (0..3125)
+        .map(|n| [n % 5, n / 5 % 5, n / 25 % 5, n / 125 % 5, n / 625])
+        .filter(|o| (0..5).all(|w| o.contains(&w)));
     let mut tried = 0;
     for order in orders {
         tried += 1;
-        let mut has = [false; 4];
+        let mut has = [false; 5];
         let mut text = unit(has, &d, &c);
         for which in order {
             text = match which {
                 0 => with_backups(&text, &b).unwrap().unwrap().0,
                 1 => with_gitleaks(&text, &g).unwrap().unwrap(),
                 2 => with_digest(&text, &d).unwrap().unwrap().0,
-                _ => with_cswap(&text, &c).unwrap().unwrap().0,
+                3 => with_cswap(&text, &c).unwrap().unwrap().0,
+                _ => with_board(&text, &o).unwrap().unwrap().0,
             };
             has[which] = true;
             assert_eq!(text, unit(has, &d, &c), "照 {order:?} 補到 {which}");
@@ -1020,12 +1024,15 @@ fn add_digest_matches_a_fresh_install_whichever_comes_first() {
         assert_eq!(owned(&text), Owned::Ours);
         assert_eq!(with_digest(&text, &d).unwrap(), None, "再補一次該不變");
         assert_eq!(with_cswap(&text, &c).unwrap(), None, "再補一次該不變");
+        assert_eq!(with_board(&text, &o).unwrap(), None, "再補一次該不變");
+        let (moved, old) = with_board(&text, "/new").unwrap().unwrap();
+        assert_eq!((moved, old), (with_o(has, &d, &c, "/new"), Some(o.clone())));
         let (moved, old) = with_digest(&text, "/new").unwrap().unwrap();
         assert_eq!((moved, old), (unit(has, "/new", &c), Some(d.clone())));
         let (moved, old) = with_cswap(&text, "/new").unwrap().unwrap();
         assert_eq!((moved, old), (unit(has, &d, "/new"), Some(c.clone())));
     }
-    assert_eq!(tried, 24);
+    assert_eq!(tried, 120);
 
     let dir = temp_dir("add-digest");
     let units = dir.join("config/systemd/user");
@@ -1040,7 +1047,7 @@ fn add_digest_matches_a_fresh_install_whichever_comes_first() {
     let file = units.join("fmsvc-x.service");
     let add = |to: &str| add_digest("fmsvc-x", false, Path::new(to), &places, &sys);
     let now = || std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, unit([false; 4], "", "")).unwrap();
+    std::fs::write(&file, unit([false; 5], "", "")).unwrap();
     // 資料夾現在不在也收：首頁會自己寫找不到。
     for (to, code, want) in [
         ("/days", 0, "/days"),
@@ -1048,7 +1055,11 @@ fn add_digest_matches_a_fresh_install_whichever_comes_first() {
         ("days", 2, "/new"),
     ] {
         assert_eq!(add(to), code, "{to}");
-        assert_eq!(now(), unit([false, false, true, false], want, ""), "{to}");
+        assert_eq!(
+            now(),
+            unit([false, false, true, false, false], want, ""),
+            "{to}"
+        );
     }
     // cswap 要是能執行的檔才寫：不在、不能執行、相對路徑都不動。
     let (ok, plain) = (dir.join("cswap"), dir.join("plain"));
@@ -1061,11 +1072,29 @@ fn add_digest_matches_a_fresh_install_whichever_comes_first() {
         assert_eq!(now(), before, "{}", bad.display());
     }
     assert_eq!(add_c(&ok), 0);
-    let with_both = unit([false, false, true, true], "/new", ok.to_str().unwrap());
+    let with_both = unit(
+        [false, false, true, true, false],
+        "/new",
+        ok.to_str().unwrap(),
+    );
     assert_eq!(now(), with_both);
+    // 舊看板的資料夾裡要有鎖檔才寫：指錯的話編號會一直空著。
+    let board = dir.join("board");
+    std::fs::create_dir(&board).unwrap();
+    let add_b = |to: &Path| add_board("fmsvc-x", false, to, &places, &sys);
+    for bad in [&board, Path::new("board")] {
+        assert_eq!(add_b(bad), 2, "{}", bad.display());
+        assert_eq!(now(), with_both, "{}", bad.display());
+    }
+    std::fs::write(board.join(".board.lock"), "").unwrap();
+    assert_eq!(add_b(&board), 0);
+    let (c_now, b_now) = (ok.to_str().unwrap(), board.to_str().unwrap());
+    let with_all = with_o([false, false, true, true, true], "/new", c_now, b_now);
+    assert_eq!(now(), with_all);
     let edited = now().replace("RestartSec=1", "RestartSec=5");
     std::fs::write(&file, &edited).unwrap();
     assert_eq!(add("/days"), 1);
+    assert_eq!(add_b(&board), 1);
     assert_eq!(add_c(&ok), 1);
     assert_eq!(now(), edited, "手改過的被動了");
 }

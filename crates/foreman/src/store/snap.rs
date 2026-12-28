@@ -259,11 +259,12 @@ impl Side {
     }
 }
 
-/// 別件工作的標題，與它結束了沒（做完、取消都算；狀態讀不出來算沒有）。
+/// 別件工作的標題與編號，與它結束了沒（做完、取消都算；狀態讀不出來算沒有）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Head {
     pub title: String,
     pub open: bool,
+    pub code: Option<String>,
 }
 
 /// 一則開著的系統提醒。
@@ -466,12 +467,14 @@ impl<'a> Snap<'a> {
         let open = super::read::child_busy("jobs");
         let mut out = BTreeMap::new();
         self.each(
-            &format!("SELECT id, title, {open} FROM jobs WHERE id {THESE}"),
+            &format!("SELECT id, title, {open}, (SELECT letter || num FROM job_codes WHERE job_id = jobs.id) \
+                 FROM jobs WHERE id {THESE}"),
             ids,
             |r| {
                 let head = Head {
                     title: r.get(1)?,
                     open: r.get(2)?,
+                    code: r.get(3)?,
                 };
                 out.insert(r.get(0)?, head);
                 Ok(())

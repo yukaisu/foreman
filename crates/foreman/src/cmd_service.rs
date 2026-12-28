@@ -35,6 +35,7 @@ use crate::claude_versions::{self, Action, Detector, Paths};
 use crate::cmd_run::{self, Ai, DEFAULT_EVERY, Github, Opts};
 use crate::cmd_table::say;
 use crate::exit;
+use crate::store::codes::LOCK as BOARD_LOCK;
 use foreman_core::snapshot::fingerprint;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -80,6 +81,7 @@ pub enum Cmd {
         backups: Option<PathBuf>,
         digest: Option<PathBuf>,
         cswap: Option<PathBuf>,
+        board: Option<PathBuf>,
     },
     Remove {
         name: String,
@@ -114,13 +116,19 @@ pub enum Cmd {
         runtime: bool,
         cswap: PathBuf,
     },
+    /// 服務檔啟動參數補上或換掉 `--board`（`add_board`）。
+    AddBoard {
+        name: String,
+        runtime: bool,
+        board: PathBuf,
+    },
 }
 
 /// 讀 `service` 後面的參數。旗標接一個值（`--runtime` 不接）、給兩次算打錯；全部錯一起回。
 pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
     let Some((what, rest)) = args.split_first() else {
         return Err(vec![
-            "service 後面要接 install、remove、add-gitleaks、add-backups、add-digest、add-cswap 或 add-down-notice"
+            "service 後面要接 install、remove、add-gitleaks、add-backups、add-digest、add-cswap、add-board 或 add-down-notice"
                 .to_string(),
         ]);
     };
@@ -133,10 +141,11 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
         "add-digest",
         "add-down-notice",
         "add-cswap",
+        "add-board",
     ];
     if !known.contains(&what.as_ref()) {
         return Err(vec![format!(
-            "service 後面要接 install、remove、add-gitleaks、add-backups、add-digest、add-cswap 或 add-down-notice，給的是 {what}"
+            "service 後面要接 install、remove、add-gitleaks、add-backups、add-digest、add-cswap、add-board 或 add-down-notice，給的是 {what}"
         )]);
     }
     let install = what == "install";
@@ -144,7 +153,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
     let (mut web_port, mut outputs, mut github) = (None, None, None);
     let (mut ai, mut prepend, mut gitleaks, mut backups, mut digest) =
         (None, None, None, None, None);
-    let mut cswap = None;
+    let (mut cswap, mut board) = (None, None);
     let mut runtime = false;
     let mut errors = Vec::new();
     let mut it = rest.iter().peekable();
@@ -171,6 +180,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             ("--backups", _) if install || what == "add-backups" => &mut backups,
             ("--digest", _) if install || what == "add-digest" => &mut digest,
             ("--cswap", _) if install || what == "add-cswap" => &mut cswap,
+            ("--board", _) if install || what == "add-board" => &mut board,
             (other, _) => {
                 errors.push(format!("不認得的參數：{other}"));
                 continue;
@@ -233,6 +243,21 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             c => {
                 if c.is_none() {
                     errors.push("add-cswap 要給 --cswap <cswap 的絕對路徑>".to_string());
+                }
+                Err(errors)
+            }
+        };
+    }
+    if what == "add-board" {
+        return match board {
+            Some(b) if errors.is_empty() => Ok(Cmd::AddBoard {
+                name,
+                runtime,
+                board: b.into(),
+            }),
+            b => {
+                if b.is_none() {
+                    errors.push("add-board 要給 --board <舊看板資料夾的完整路徑>".to_string());
                 }
                 Err(errors)
             }
@@ -306,6 +331,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
             backups: backups.map(PathBuf::from),
             digest: digest.map(PathBuf::from),
             cswap: cswap.map(PathBuf::from),
+            board: board.map(PathBuf::from),
         }),
         _ => Err(errors),
     }
@@ -427,6 +453,8 @@ pub struct Unit {
     pub digest: Option<String>,
     /// 讀 7 天用量的 cswap（`--cswap`，完整路徑），`new` 之後再填；空的不寫進服務檔。
     pub cswap: Option<String>,
+    /// 舊看板的資料夾（`--board`，完整路徑），`new` 之後再填；空的不寫進服務檔。
+    pub board: Option<String>,
 }
 
 /// 服務叫真的 Claude Code：7 天那道擋的資料夾（`--ai-path-prepend`）與抄進服務檔的 PATH（`path_text` 驗過）。
@@ -508,6 +536,7 @@ impl Unit {
             backups: None,
             digest: None,
             cswap: None,
+            board: None,
         };
         if unit.exe.contains(['\\', '"', '\'']) {
             errors.push(format!(
@@ -540,7 +569,7 @@ StartLimitBurst={START_LIMIT_BURST}
 [Service]
 Type=exec
 {DIRECT}
-ExecStart={} run{}{}{}{}{} --tables {} --db {}{}{}{}{}
+ExecStart={} run{}{}{}{}{}{} --tables {} --db {}{}{}{}{}
 {}Restart=always
 RestartSec=1
 RestartPreventExitStatus={} {} {}
@@ -554,6 +583,7 @@ WantedBy=default.target
         gitleaks_arg(u.gitleaks.as_deref()),
         digest_arg(u.digest.as_deref()),
         cswap_arg(u.cswap.as_deref()),
+        board_arg(u.board.as_deref()),
         if u.ledger.is_empty() {
             String::new()
         } else {
@@ -607,8 +637,8 @@ ExecStart={exe} notify down --db {db} --name {name}
     format!("{MARK_HEAD}{}{MARK_TAIL}\n{body}", mark_of(&body))
 }
 
-/// 緊接在 ` run` 後面的 ` --backups <資料夾>`，再來 ` --gitleaks <路徑>`、` --digest <資料夾>`、` --cswap <路徑>`：
-/// `unit_text` 與補參數的那四支（`with_backups`、`with_gitleaks`、`with_digest`、`with_cswap`）寫同一個位置、同一種跳脫，補過的服務檔跟用同樣參數重裝的一字不差。沒給是空的。
+/// 緊接在 ` run` 後面的 ` --backups <資料夾>`，再來 ` --gitleaks <路徑>`、` --digest <資料夾>`、` --cswap <路徑>`、` --board <資料夾>`：
+/// `unit_text` 與補參數的那五支（`with_backups`、`with_gitleaks`、`with_digest`、`with_cswap`、`with_board`）寫同一個位置、同一種跳脫，補過的服務檔跟用同樣參數重裝的一字不差。沒給是空的。
 fn backups_arg(b: Option<&str>) -> String {
     b.map_or_else(String::new, |b| format!(" --backups {}", quote(b)))
 }
@@ -623,6 +653,10 @@ fn digest_arg(d: Option<&str>) -> String {
 
 fn cswap_arg(c: Option<&str>) -> String {
     c.map_or_else(String::new, |c| format!(" --cswap {}", quote(c)))
+}
+
+fn board_arg(b: Option<&str>) -> String {
+    b.map_or_else(String::new, |b| format!(" --board {}", quote(b)))
 }
 
 /// 標記行裡的指紋：其餘內容的 SHA-256 前 16 個十六進位字。
@@ -887,6 +921,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             backups,
             digest,
             cswap,
+            board,
         } => {
             if let Some(why) = refuse_dev_build() {
                 eprintln!("{why}");
@@ -911,6 +946,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 backups,
                 digest,
                 cswap,
+                board,
             };
             install(&opts, &name, runtime, &Places::process(), &sys)
         }
@@ -935,6 +971,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             runtime,
             cswap,
         } => add_cswap(&name, runtime, &cswap, &Places::process(), &sys),
+        Cmd::AddBoard {
+            name,
+            runtime,
+            board,
+        } => add_board(&name, runtime, &board, &Places::process(), &sys),
         Cmd::AddDownNotice { name, runtime } => {
             add_down_notice(&name, runtime, &Places::process(), &sys)
         }
@@ -1060,6 +1101,13 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
             None
         }
     };
+    let board = match absolute(&opts.board).as_deref().map(board_text).transpose() {
+        Ok(b) => b,
+        Err(why) => {
+            problems.push((exit::BAD_INPUT, why));
+            None
+        }
+    };
     let digest = match absolute(&opts.digest)
         .as_deref()
         .map(digest_text)
@@ -1098,6 +1146,7 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
                     backups: backups.clone(),
                     digest: digest.clone(),
                     cswap: cswap.clone(),
+                    board: board.clone(),
                     ..u
                 }),
                 Err(errors) => {
@@ -1170,6 +1219,9 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
     ));
     if opts.cswap.is_none() {
         say("沒給 --cswap：條件到了的工作不會自己開始");
+    }
+    if opts.board.is_none() {
+        say("沒給 --board：資料檔在預設位置時，工作不會有 C1004 這種編號，先用數字");
     }
     say(&match &ai {
         None => "  AI：假的（測試用，不花額度）；要叫真的 Claude Code 加 --ai claude".to_string(),
@@ -1338,6 +1390,11 @@ fn cswap_text(p: &Path) -> Result<String, String> {
     absolute_text("--cswap", "cswap ", p)
 }
 
+/// 舊看板的資料夾轉成寫進服務檔的字。
+fn board_text(p: &Path) -> Result<String, String> {
+    absolute_text("--board", "舊看板的資料夾", p)
+}
+
 /// 要是絕對路徑、UTF-8、沒有換行或控制字元。
 fn absolute_text(flag: &str, what: &str, p: &Path) -> Result<String, String> {
     match p.to_str() {
@@ -1445,6 +1502,31 @@ pub fn add_cswap(name: &str, runtime: bool, cswap: &Path, places: &Places, sys: 
                 did: match old {
                     None => format!("的啟動參數補上 --cswap {path}"),
                     Some(old) => format!("的 --cswap 從 {old} 換成 {path}"),
+                },
+                then: None,
+            },
+        })
+    })
+}
+
+/// 在服務檔的啟動參數補上 `--board <資料夾>`，規矩同 `add_backups`；裡面沒有舊看板的鎖檔就不寫：
+/// 指錯資料夾的話，每件工作的編號會一直空著。
+pub fn add_board(name: &str, runtime: bool, board: &Path, places: &Places, sys: &Systemctl) -> u8 {
+    let path = board_text(board).and_then(|p| {
+        if board.join(BOARD_LOCK).is_file() {
+            Ok(p)
+        } else {
+            Err(format!("{p} 不像舊看板：裡面沒有 {BOARD_LOCK}"))
+        }
+    });
+    edit_unit(name, runtime, places, sys, path, |text, path| {
+        Ok(match with_board(text, path)? {
+            None => Edit::Same(format!("的 --board 已經是 {path}，不動")),
+            Some((new, old)) => Edit::New {
+                text: new,
+                did: match old {
+                    None => format!("的啟動參數補上 --board {path}"),
+                    Some(old) => format!("的 --board 從 {old} 換成 {path}"),
                 },
                 then: None,
             },
@@ -1691,6 +1773,27 @@ pub fn with_cswap(text: &str, path: &str) -> Result<Option<(String, Option<Strin
         old = value.map(unquoted);
         let kept = backups.map_or_else(String::new, |b| format!(" --backups \"{b}\""));
         let new = cswap_arg(Some(path));
+        (old.as_deref() != Some(path)).then(|| format!("{kept}{before}{new}{after}"))
+    })?;
+    match bad {
+        Some(why) => Err(why),
+        None => Ok(new.map(|text| (text, old))),
+    }
+}
+
+/// 服務檔全文補上或換掉 `--board`，回的同 `with_backups`。位置固定在 `--cswap` 之後（`unit_text` 只寫在那裡）。
+pub fn with_board(text: &str, path: &str) -> Result<Option<(String, Option<String>)>, String> {
+    let (mut old, mut bad) = (None, None);
+    let new = with_args(text, |backups, rest| {
+        let split = split_digest(rest).and_then(|(_, _, tail)| {
+            let (_, tail) = split_flag(tail, " --cswap \"")?;
+            let (value, after) = split_flag(tail, " --board \"")?;
+            Ok((&rest[..rest.len() - tail.len()], value, after))
+        });
+        let (before, value, after) = split.map_err(|why| bad = Some(why)).ok()?;
+        old = value.map(unquoted);
+        let kept = backups.map_or_else(String::new, |b| format!(" --backups \"{b}\""));
+        let new = board_arg(Some(path));
         (old.as_deref() != Some(path)).then(|| format!("{kept}{before}{new}{after}"))
     })?;
     match bad {

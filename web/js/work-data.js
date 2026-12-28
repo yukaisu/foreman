@@ -19,7 +19,9 @@ export function columnOf(job) {
   return ['undecided', 'later'].includes(job.place) || job.state === 'not_started' ? 'goal' : 'make';
 }
 
-const nameOf = (job) => str(job.card?.name) ?? str(job.title) ?? `#${job.id}`;
+// 給人看的編號：後端編好的（C1004）；還沒編到的用內部數字（#27）。job 是一件工作，或它提到的別件 {id, code}。
+export const jobCode = (job) => str(job?.code) ?? `#${job?.id}`;
+const nameOf = (job) => str(job.card?.name) ?? str(job.title) ?? jobCode(job);
 const NONE = '目前不需要處理';
 // 這幾種沒叫 AI 的原因要人處理；其他認得的（額度、排隊、電腦忙）會自己恢復。
 const FIX_BLOCKED = ['no_age_gate', 'bad_guard', 'claude_unverified', 'editor_open'];
@@ -29,7 +31,7 @@ const WAIT_SAY = {
   outside: (w) => ['ext', '等待外部', str(w.what)],
   notice: (w) => ['bell', '等你通知', str(w.what)],
   date: (w, tz) => ['cal', '等到某日', Number.isFinite(w.until) ? monthDay(w.until, tz) : null],
-  job: (w) => ['link', '等另一件', w.job ? `#${w.job.id}` : null],
+  job: (w) => ['link', '等另一件', w.job ? jobCode(w.job) : null],
 };
 const HELD_SAY = { pace: '等每天額度', pace_turn: '排隊中', pace_unknown: '讀不到用量', switch: '等你按開始' };
 
@@ -65,7 +67,7 @@ export function statusOf(job, { tz, stalled = false } = {}) {
   if (job.state === 'waiting') {
     const w = job.waits_for;
     const jobs = objects(w?.jobs);
-    if (jobs.length) return wait('link', '等另一件', jobs.length > 1 ? `#${jobs[0].id} 等 ${jobs.length} 件` : `#${jobs[0].id}`);
+    if (jobs.length) return wait('link', '等另一件', jobs.length > 1 ? `${jobCode(jobs[0])} 等 ${jobs.length} 件` : jobCode(jobs[0]));
     if (Number.isFinite(w?.until)) return wait('cal', '等到某日', monthDay(w.until, tz));
     if (w?.leftovers > 0) return wait('bell', '等你通知', `剩 ${w.leftovers} 件事沒處理`, `處理剩下的 ${w.leftovers} 件事`);
     if (w?.leftovers === -1) return wait('bell', '等你通知', '看過剩下的事', '看過剩下的事再核准');
@@ -124,7 +126,7 @@ export function modelOf(snapshot, { now, tz }) {
     const since = st.kind === 'need' && Number.isFinite(job.you?.since) ? job.you.since : null;
     const track = trackOf(job);
     cards.push({
-      id: job.id, kind: st.kind, say: st.say, val: st.val, spin: st.spin === true, off: st.off === true, icon: st.icon ?? null, since, age: since === null ? null : ageOf(since, now),
+      id: job.id, code: jobCode(job), kind: st.kind, say: st.say, val: st.val, spin: st.spin === true, off: st.off === true, icon: st.icon ?? null, since, age: since === null ? null : ageOf(since, now),
       name: nameOf(job), type: str(job.card?.type), step: track ? track.names[track.at] : null, column: columnOf(job),
       lane, laneName: lane === null ? null : lanes.get(lane).name, project: str(job.project) ?? '沒寫專案', title: str(job.title) ?? '',
     });
@@ -141,9 +143,9 @@ export function modelOf(snapshot, { now, tz }) {
 // 已結束的一列。本週剛做完的，`place_since` 是放進本週的時間，所以看 `changed_at`。
 function endedOf(job, tz) {
   const at = job.place === 'this_week' ? job.changed_at : job.place_since;
-  const into = job.merged_into && typeof job.merged_into === 'object' ? `併進「${str(job.merged_into.title) ?? `#${job.merged_into.id}`}」` : null;
+  const into = job.merged_into && typeof job.merged_into === 'object' ? `併進「${str(job.merged_into.title) ?? jobCode(job.merged_into)}」` : null;
   const why = str(job.dropped_reason);
-  return { id: job.id, name: nameOf(job), at: Number.isFinite(at) ? at : null, day: Number.isFinite(at) ? monthDay(at, tz) : '', out: str(job.delivered) ?? into ?? (why ? `放棄：${why}` : '沒有寫結論') };
+  return { id: job.id, code: jobCode(job), name: nameOf(job), at: Number.isFinite(at) ? at : null, day: Number.isFinite(at) ? monthDay(at, tz) : '', out: str(job.delivered) ?? into ?? (why ? `放棄：${why}` : '沒有寫結論') };
 }
 
 // 現在要畫哪幾張。pick：{project: 名字或 null（全部）, lanes: Set, need: 只看需要你處理}；layout '2' 本來就照子專案分，不套子專案的選擇。
@@ -160,10 +162,10 @@ export function lanesOf(model, project) {
   return open(null) ? [...out, { id: null, name: '未歸屬子專案', open: open(null), done: null }] : out;
 }
 
-// 搜尋：編號（帶不帶 # 都行）、標題、名稱、子專案名。
+// 搜尋：編號（C1004，大小寫都行；內部數字也行，帶不帶 # 都行）、標題、名稱、子專案名。
 export function hits(card, query) {
   const q = query.trim().toLowerCase();
-  return !!q && [`#${card.id}`, card.title, card.name, card.laneName ?? ''].some((s) => s.toLowerCase().includes(q));
+  return !!q && [card.code, `#${card.id}`, card.title, card.name, card.laneName ?? ''].some((s) => s.toLowerCase().includes(q));
 }
 
 // 右側說明。rows：[{key, label, text}]，沒有字的列不給。
@@ -188,10 +190,10 @@ export function detailOf(job, { now, tz, stalled = false }) {
     ['after', st.kind === 'need' ? '完成之後' : '接下來', str(c.after)],
   ];
   return {
-    id: job.id, name: nameOf(job), change: str(c.change) ?? str(job.intended), project: str(job.project), type: str(c.type), column: columnOf(job), track: trackOf(job),
+    id: job.id, code: jobCode(job), name: nameOf(job), change: str(c.change) ?? str(job.intended), project: str(job.project), type: str(c.type), column: columnOf(job), track: trackOf(job),
     status: st, age: st.kind === 'need' && Number.isFinite(job.you?.since) ? ageOf(job.you.since, now) : null, incomplete: c.incomplete === true,
     rows: rows.filter((r) => r[2]).map(([key, label, text]) => ({ key, label, text })), note: str(c.note),
-    from: Number.isFinite(c.came_from?.id) ? { id: c.came_from.id, title: str(c.came_from.title) } : null,
+    from: Number.isFinite(c.came_from?.id) ? { id: c.came_from.id, code: jobCode(c.came_from), title: str(c.came_from.title) } : null,
   };
 }
 

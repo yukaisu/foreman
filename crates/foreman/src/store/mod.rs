@@ -5,13 +5,14 @@
 //!   寫入由一條專門的執行緒一次做一件。整個 repo 只有 `writer.rs` 開「可寫」的連線，
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
 //!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）、
-//!   `reopen.rs`（已結束的重新開啟）八個檔，後七個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
+//!   `reopen.rs`（已結束的重新開啟）、`codes.rs`（給人看的編號）九個檔，後八個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 //! - `wake`：統籌工作底下有哪些還沒給 AI 看過的事、現在能不能叫；只讀，寫入前後都問它。
 
 mod apply;
 pub(crate) mod aside;
 pub mod chat;
+pub mod codes;
 pub mod denials;
 pub mod facts;
 pub mod helpers;
@@ -1266,6 +1267,8 @@ pub struct JobRow {
     pub came_from: Option<JobId>,
     /// 是哪一種工作（`foreman_core::card::WORK_TYPES`）；第 46 版以前開的、表沒寫又沒給的是 `None`。
     pub work_type: Option<String>,
+    /// 給人看的編號（`C1004`，見 `codes.rs`）；還沒編到是 `None`，印的時候用 `id`。
+    pub code: Option<String>,
 }
 
 impl JobRow {
@@ -1353,6 +1356,9 @@ pub struct Unreadable {
     pub work_type: Option<String>,
     /// 從哪件開出來的。
     pub came_from: Option<JobId>,
+    /// 給人看的編號；還沒編到是 `None`。存在 `job_codes`，不是 `jobs` 的欄位。
+    #[serde(skip)]
+    pub code: Option<String>,
     /// `BadState`、`BadSnapshot`、`NoSuchSnapshot` 三種之一；畫面的錯誤原文是它印出來的那句。
     #[serde(skip)]
     pub error: StoreError,

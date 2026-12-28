@@ -692,6 +692,48 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
     }
 }
 
+/// 第一個參數不是工作編號的指令：後面接的是步驟表、件號、塊號，長得像編號也不換。
+const NOT_JOBS: [&str; 7] = [
+    "new",
+    "settle",
+    "take-back",
+    "split",
+    "talk",
+    "discuss",
+    "blocks",
+];
+
+/// 參數裡哪幾個位置要的是工作編號、給的又是 `C1004` 這種：（第幾個, 拆好的編號），與 `--db` 給的資料檔。
+/// 只看收工作編號的位置，標題、理由裡寫的編號不動。寫錯的參數這裡不管，由 `parse` 說。
+pub fn code_spots(args: &[OsString]) -> (Vec<(usize, (char, i64))>, Option<PathBuf>) {
+    let job_first = args
+        .first()
+        .is_some_and(|sub| !NOT_JOBS.iter().any(|n| sub == n));
+    let (mut spots, mut db, mut positional) = (Vec::new(), None, 0);
+    let mut at = 1;
+    while let Some(arg) = args.get(at) {
+        let text = arg.to_string_lossy();
+        // 要的是編號的那個值在哪一格；其他旗標的值跳過。
+        let spot = if FLAGS.contains(&text.as_ref()) {
+            at += 1;
+            if text == "--db" {
+                db = args.get(at).map(PathBuf::from);
+            }
+            ["--after", "--not-after", "--under", "--job"].contains(&text.as_ref())
+        } else if text.starts_with("--") {
+            false
+        } else {
+            positional += 1;
+            job_first && positional == 1
+        };
+        let code =
+            (args.get(at).filter(|_| spot)).and_then(|v| crate::store::codes::parse(v.to_str()?));
+        spots.extend(code.map(|c| (at, c)));
+        at += 1;
+    }
+    (spots, db)
+}
+
 fn read_flags(args: &[OsString]) -> Result<Raw, String> {
     let mut raw = Raw::default();
     let mut it = args.iter();

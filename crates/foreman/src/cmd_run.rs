@@ -127,6 +127,8 @@ pub struct Opts {
     pub digest: Option<PathBuf>,
     /// 讀 7 天用量的 cswap（`--cswap`，完整路徑；`pace_watch.rs`）。沒給照開，但等到條件的工作不會自己開始。
     pub cswap: Option<PathBuf>,
+    /// 舊看板的資料夾（`--board`，完整路徑；`store/codes.rs`）。沒給時只照自己發過的號編；資料檔在預設位置卻沒給就不編號。
+    pub board: Option<PathBuf>,
     /// `--model-rules off`：不把自己寫的規則給模型判斷看。要經過 `no_model_rules` 才算數。
     pub model_rules_off: bool,
 }
@@ -179,7 +181,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
         (None, None, None, None, None, None, None);
     let (mut web_port, mut outputs, mut github, mut github_poll) = (None, None, None, None);
     let (mut gitleaks, mut backups, mut digest, mut model_rules) = (None, None, None, None);
-    let mut cswap = None;
+    let (mut cswap, mut board) = (None, None);
     let mut errors = Vec::new();
     let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
@@ -200,6 +202,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
             "--backups" => &mut backups,
             "--digest" => &mut digest,
             "--cswap" => &mut cswap,
+            "--board" => &mut board,
             "--model-rules" => &mut model_rules,
             other => {
                 errors.push(format!("不認得的參數：{other}"));
@@ -327,6 +330,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
                 backups: backups.map(PathBuf::from),
                 digest: digest.map(PathBuf::from),
                 cswap: cswap.map(PathBuf::from),
+                board: board.map(PathBuf::from),
                 model_rules_off: model_rules.is_some(),
             })
         }
@@ -345,6 +349,17 @@ fn no_model_rules(opts: &Opts, db: &Path) -> Result<bool, String> {
         ));
     }
     Ok(opts.model_rules_off)
+}
+
+/// 資料檔在預設位置卻沒給 `--board`：多半是服務檔漏帶。照自己的表編會把已經開的從 C1 編起，跟舊看板撞號，
+/// 編號給了又不變，所以寧可先不編。
+const NO_BOARD: &str = "沒給 --board（舊看板的資料夾）：工作先不編 C1004 這種號，用數字；\
+     裝成服務的用 foreman service add-board --board <資料夾> 補上再重起";
+
+/// 資料檔是不是預設位置那份；換一種寫法、經過連結指到的也算。
+fn is_usual(db: &Path, usual: Option<&Path>) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    usual.is_some_and(|u| u == db || real(u).is_some_and(|u| real(db) == Some(u)))
 }
 
 /// `--web-port` 的值；`service install` 也用。
@@ -439,6 +454,11 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Ok(r) => r,
         Err(e) => return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT),
     };
+    if opts.board.is_none() && is_usual(&db, usual.as_deref()) {
+        say(NO_BOARD);
+    } else if let Err(e) = writer.handle().number_jobs(opts.board.clone()) {
+        return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT);
+    }
     let runs = runs_dir(&full);
     let work = work_dir(&full);
     let outputs = match outputs_dir(&full, opts.outputs.as_deref()) {
@@ -831,6 +851,10 @@ pub fn check(opts: &Opts) -> Result<PathBuf, Vec<String>> {
     // 不在不擋啟動：讀不到會寫出原因、等到條件的工作先不開始。
     if let Some(p) = opts.cswap.as_ref().filter(|p| !p.is_absolute()) {
         errors.push(format!("--cswap 要給完整路徑，給的是 {}", p.display()));
+    }
+    // 不在不擋啟動：編號先空著，讀得到之後自己補。
+    if let Some(p) = opts.board.as_ref().filter(|p| !p.is_absolute()) {
+        errors.push(format!("--board 要給完整路徑，給的是 {}", p.display()));
     }
     match db {
         Some(db) if errors.is_empty() => Ok(db),

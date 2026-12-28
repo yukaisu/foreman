@@ -234,6 +234,10 @@ const PINNED: &[(&str, &str)] = &[
         "047_work_panel",
         "9ef32eade038a1f842f527c2257c1e40eec9307c55d70f16d01f357490861812",
     ),
+    (
+        "048_job_codes",
+        "c79547ed7acb281e8b94117616b01092117ce9e3393f20e3aee18ec59bf22554",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -348,6 +352,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (45, BUILT_V18),
     (46, BUILT_V18),
     (47, BUILT_V18),
+    (48, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1611,6 +1616,8 @@ fn build_sample(db: &Path) -> String {
             write,
         })
         .unwrap();
+        // 編號（第 48 版）：常駐程式打開發號，沒有舊看板時從 1 編起。
+        h.number_jobs(None).unwrap();
     }
     let conn = Connection::open(db).unwrap();
     conn.execute_batch(FILL_UNWRITTEN).unwrap();

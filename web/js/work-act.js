@@ -7,6 +7,7 @@ import { draft, resultFor, setDraft } from './act.js';
 import { answerWaits, button, draftSelect, isEnter, modelPick, resultSpan, rowState, tell, throughArea, throughHeld, whyLine } from './rows.js';
 import { dropNotes } from './views.js';
 import { pausedText } from './paused.js';
+import { jobCode } from './work-data.js';
 
 const DAY = 86_400_000;
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -131,7 +132,7 @@ const WAYS = [
   ['outside', 'ext', '等待外部', '等其他人或外部單位', '等誰，例如 DevOps'],
   ['notice', 'bell', '等你通知', '你說一聲才繼續', '等到什麼時候，例如：主管看過'],
   ['date', 'cal', '等到某日', '到了那天自己恢復', ''],
-  ['job', 'link', '等另一件', '另一件做完就恢復', '工作編號，例如 412'],
+  ['job', 'link', '等另一件', '另一件做完就恢復', '工作編號，例如 C1004'],
 ];
 const waitKey = (job, kind) => `wait:${kind}:${job.id}`;
 // 台北那天的 0 點（毫秒）；格式不對是 NaN。
@@ -151,15 +152,17 @@ export function waitInput(kind, text, { job, jobs, now }) {
     if (!Number.isFinite(at)) return { why: '先選一天' };
     return at < midnight(dayOf(now + DAY)) ? { why: '最早只能選明天' } : { input: { ...base, until: at } };
   }
+  // 編號（C1004）或內部數字（27、#27）都收。
+  const code = /^[a-z][1-9]\d*$/i.test(v) ? v.toUpperCase() : null;
   const id = Number(/^#?(\d+)$/.exec(v)?.[1] ?? NaN);
-  if (!Number.isFinite(id)) return { why: '寫工作編號，例如 412' };
-  if (id === job.id) return { why: '不能等自己' };
-  const other = objects(jobs).find((j) => j.id === id);
-  if (!other) return { why: `找不到 #${id}` };
-  if (['done', 'dropped'].includes(other.place) || other.state === 'finished') return { why: `#${id} 已經結束了` };
-  return { input: { ...base, job: id } };
+  if (!code && !Number.isFinite(id)) return { why: '寫工作編號，例如 C1004' };
+  const other = objects(jobs).find((j) => (code ? j.code === code : j.id === id));
+  if ((other?.id ?? id) === job.id) return { why: '不能等自己' };
+  if (!other) return { why: `找不到 ${code ?? `#${id}`}` };
+  if (['done', 'dropped'].includes(other.place) || other.state === 'finished') return { why: `${jobCode(other)} 已經結束了` };
+  return { input: { ...base, job: other.id } };
 }
-const waitSaid = (i, tz) => `完成：收進等待中，${{ outside: `等${i.what}`, notice: `等到${i.what}`, date: `等到 ${monthDay(i.until, tz)}`, job: `等 #${i.job}` }[i.kind]}`;
+const waitSaid = (i, tz, jobs) => `完成：收進等待中，${{ outside: `等${i.what}`, notice: `等到${i.what}`, date: `等到 ${monthDay(i.until, tz)}`, job: `等 ${jobCode(objects(jobs).find((j) => j.id === i.job) ?? { id: i.job })}` }[i.kind]}`;
 
 function waitMenu(job, ctx, rs, pause, says, env) {
   const state = pressable({ up: ctx.up, snapshot: ctx.snapshot, button: job.buttons?.B87 });
@@ -181,7 +184,7 @@ function waitMenu(job, ctx, rs, pause, says, env) {
       if (got.why) tell(rs, got.why, key);
       return got.input ?? null;
     };
-    const send = button(ctx, rs, job, 'B87', '確定', { cls: '', key: kind, input: read, draftKeys: [key], okText: (_r, i) => waitSaid(i, ctx.tz), attrs: { 'data-option': kind } });
+    const send = button(ctx, rs, job, 'B87', '確定', { cls: '', key: kind, input: read, draftKeys: [key], okText: (_r, i) => waitSaid(i, ctx.tz, ctx.snapshot.jobs), attrs: { 'data-option': kind } });
     const field = h('input', {
       class: 'fld', type: kind === 'date' ? 'date' : 'text', 'aria-label': `${name}：${hint || '哪一天'}`, placeholder: hint || null, value: draft(key), 'data-draft': key, maxlength: kind === 'date' ? null : WHAT_MAX,
       on: { input: (e) => setDraft(key, e.target.value), change: (e) => setDraft(key, e.target.value), keydown: (e) => { if (isEnter(e) && !e.repeat) { e.preventDefault(); send.click(); } } },
@@ -210,12 +213,12 @@ function typePick(job, ctx, rs) {
   return [h('span', { class: 'n' }, '類型'), draftSelect(key, '工作類型', TYPES, { first: now ? null : '選一個', def: now, disabled: off, onPick: () => { send.disabled = off || idle(); } }), send];
 }
 // 重新開啟：接回原本那件，或另開一件；回來的那件就是接下來要看的。
-const carried = new Map(); // 新的那件 → 從哪件另開的
+const carried = new Map(); // 新的那件 → 從哪件另開的（給人看的編號）
 export const reopenButton = (job, ctx, rs, env, opts = {}) => button(ctx, rs, job, 'B90', '重新開啟', {
-  cls: '', okText: (r) => (r.job?.id === job.id ? '完成：重新開啟了，回到原本的位置' : `完成：另開了 #${r.job?.id}`), ...opts,
+  cls: '', okText: (r) => (r.job?.id === job.id ? '完成：重新開啟了，回到原本的位置' : `完成：另開了 ${jobCode(r.job)}`), ...opts,
   onOk: (r) => {
     if (!Number.isFinite(r.job?.id)) return;
-    if (r.job.id !== job.id) carried.set(r.job.id, job.id);
+    if (r.job.id !== job.id) carried.set(r.job.id, jobCode(job));
     env.on.open(r.job.id);
   },
 });
@@ -305,7 +308,7 @@ export function renderAct(job, view, tab, env) {
     cut.says.above.map(note),
     all && any ? row(h('span', { class: 'res why' }, whyText(all)), all === 'unpaired' ? h('button', { class: 'btn sm line', type: 'button', 'data-k': 'to-pair', on: { click: env.on.pair } }, '輸入配對碼') : null) : null,
     row(whyLine(rs)),
-    from !== undefined ? note(`從 #${from} 另開的，按〔開始〕才會動。`) : null,
+    from !== undefined ? note(`從 ${from} 另開的，按〔開始〕才會動。`) : null,
     row(said, back), parts.tip?.text ? row(resultSpan(parts.tip)) : null,
     copied?.id === job.id ? note(copied.text) : null,
   ];
