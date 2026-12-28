@@ -95,11 +95,11 @@ fn shows_what_the_record_says_and_clears_it_when_gone() {
     assert_eq!(r.look(&mut s, NOW, at), Vec::<String>::new());
     assert_eq!(r.open(), []);
 
-    let all: serde_json::Map<String, Value> = KEYS[..6]
+    let all: serde_json::Map<String, Value> = KEYS[..7]
         .iter()
         .map(|k| ((*k).to_string(), json!(format!("{k} 出事"))))
         .collect();
-    r.record(&json!({"at": NOW, "alerts": all}));
+    r.record(&json!({"at": NOW, "alerts": &all}));
     // 不到 `LOOK` 不看。
     r.look(&mut s, NOW, at + LOOK / 2);
     assert_eq!(r.open(), []);
@@ -111,14 +111,29 @@ fn shows_what_the_record_says_and_clears_it_when_gone() {
             ("minutes", "minutes 出事"),
             ("offline", "offline 出事"),
             ("result", "result 出事"),
+            ("slow", "slow 出事"),
             ("stuck", "stuck 出事"),
             ("untested", "untested 出事"),
         ])
     );
 
+    // 只有「小檢查變慢」好了：收它自己，其他六則照舊。
+    let rest: serde_json::Map<String, Value> = (all
+        .iter()
+        .filter(|(k, _)| *k != "slow")
+        .map(|(k, v)| (k.clone(), v.clone())))
+    .collect();
+    r.record(&json!({"at": NOW, "alerts": rest}));
+    r.look(&mut s, NOW, at + LOOK * 2);
+    let left: Vec<String> = r.open().into_iter().map(|(which, _)| which).collect();
+    assert_eq!(
+        left,
+        ["late", "minutes", "offline", "result", "stuck", "untested"]
+    );
+
     // 剩一則：別的收掉。空的當沒有。
     r.record(&json!({"at": NOW, "alerts": {"result": "紅", "late": " "}}));
-    r.look(&mut s, NOW, at + LOOK * 2);
+    r.look(&mut s, NOW, at + LOOK * 3);
     assert_eq!(r.open(), pairs(&[("result", "紅")]));
     let before = open_alerts(&r.db);
 
@@ -132,7 +147,7 @@ fn shows_what_the_record_says_and_clears_it_when_gone() {
     assert_eq!(r.open(), []);
 }
 
-/// 沒裝定時（沒有檔）、拿掉定時（檔裡沒有 `at`）：七則都收，過多久都不亮「沒動靜」。
+/// 沒裝定時（沒有檔）、拿掉定時（檔裡沒有 `at`）：八則都收，過多久都不亮「沒動靜」。
 #[test]
 fn nothing_is_shown_without_the_timer() {
     let r = Rig::new("batch-off");
@@ -258,7 +273,7 @@ fn unknown_keys_and_failed_writes_are_said_once() {
     );
     assert_eq!(said[1], "寫不進去");
     assert_eq!(s.patrol(NOW, at + LOOK, &mut refuse), Vec::<String>::new());
-    assert_eq!(tried, 14, "七則各交兩次");
+    assert_eq!(tried, 16, "八則各交兩次");
     r.look(&mut s, NOW, at + LOOK * 2);
     assert_eq!(r.open(), pairs(&[("result", "紅")]));
 }
@@ -281,8 +296,8 @@ fn names_and_minutes_match_the_scripts() {
         .split(',')
         .map(|w| w.trim().trim_matches('\''))
         .collect();
-    assert_eq!(names, KEYS[..6]);
-    assert_eq!(KEYS[6], "quiet");
+    assert_eq!(names, KEYS[..7]);
+    assert_eq!(KEYS[7], "quiet");
     assert!(script("batch.mjs").contains(&format!("export const STALE_MIN = {STALE_MIN};")));
 }
 

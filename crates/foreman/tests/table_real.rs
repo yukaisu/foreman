@@ -563,6 +563,19 @@ fn every_prompt_knows_which_half_you_approved() {
     }
 }
 
+/// 寫計畫的題目要說同一個功能放同一件。守在自己寫的那段，不在手冊副本裡：副本重新複製時會整段換掉。
+#[test]
+fn the_plan_prompt_keeps_one_feature_in_one_job() {
+    let text = own_prompt("plan.md");
+    let part = text.split("## 這一格做什麼、不做什麼\n").nth(1).unwrap();
+    let part = part.split("\n## ").next().unwrap();
+    let rule = part.lines().find(|l| l.contains("同一個功能預設放同一件"));
+    let rule = rule.expect("沒寫同一個功能預設放同一件");
+    for want in ["要分頭寫", "同一件裡的幾段", "最後一起審、一起測"] {
+        assert!(rule.contains(want), "少了「{want}」：{rule}");
+    }
+}
+
 /// 審計畫的 AI 只讀上半要答的五題，寫計畫的 AI 都先知道：審的多問一題、寫的少講一題，計畫每次都會被退。
 #[test]
 fn the_plan_prompt_covers_every_question_the_review_asks() {

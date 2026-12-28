@@ -8,7 +8,7 @@
 #   scripts/stage.sh hotfix <提交>…  急修：從正式版那一筆另開 rc 分支與工作樹，只把主分支上那幾筆修正挑過去（README〈急修〉）
 #   scripts/stage.sh promote   換正式版：只換綠點（在 GitHub 上也要全過）、在測試環境全部過、工作樹乾淨、已經進主分支（或是合規矩的急修）、真瀏覽器檢查也過的 commit；先驗 Claude Code、備份才裝，換好開 releases 分支
 #
-# 換正式版的步驟正本在 promote（README「換新版之前先試跑」的步驟照這裡寫，tests/stage_script.rs 把兩邊釘在一起）。
+# 換正式版的步驟正本在 promote（README「換新版之前先試跑」的步驟照這裡寫，tests/stage_script_readme.rs 把兩邊釘在一起）。
 # 換正式版走 promote 是約定。直接下 cargo install，只有控制程式叫起來的 AI 會被擋（README〈AI 擋得住與擋不住的〉）；
 # 你自己、編輯器裡的 AI 下照樣會裝，但沒有記下裝的是哪一份，當時在跑的工作會各停一次。
 #
@@ -548,7 +548,7 @@ web_passed() {
 	say "$3沒過：" >&2
 	# 同一條會重複上百次（真程式那份每行前面還帶截圖名或段名）：同一個問題只留一次，別種問題才不會被擠掉。
 	# 這四種後面帶得出是哪個元素、哪句錯，從那個詞起比對；其他（橫向捲動這類只有前面寫得出哪個畫面）整行比對。
-	# 四個詞抄自 scripts/web-check.mjs，tests/stage_script.rs 確認那邊還有。
+	# 四個詞抄自 scripts/web-check.mjs，tests/stage_script_readme.rs 確認那邊還有。
 	awk '/^  / { k = $0; if (match($0, /(字太小|對比不夠|安全設定攔截|主控台錯誤)/)) k = substr($0, RSTART); if (!seen[k]++) print }' "$out.txt" | tail -n 20 >&2
 	# 最後一行平常是總數；中途丟錯時是問題行，上面印過了。
 	tail -n 1 "$out.txt" | grep -v '^  ' >&2 || true

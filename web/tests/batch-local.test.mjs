@@ -11,8 +11,8 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { billed, busy, note } from '../../scripts/batch-local.mjs';
-import { STALE_MIN } from '../../scripts/batch.mjs';
+import { billed, busy, judge, note, slowText } from '../../scripts/batch-local.mjs';
+import { LOOKS, STALE_MIN } from '../../scripts/batch.mjs';
 
 const script = (name) => fileURLToPath(new URL(`../../scripts/${name}`, import.meta.url));
 const top = mkdtempSync(join(tmpdir(), 'foreman-batch-local-'));
@@ -23,7 +23,7 @@ const QUIET = { io: 1, cpu: 10, mem: 80, shm: 40 };
 const crowded = (what) => ({ BATCH_MEASURED: JSON.stringify({ ...QUIET, ...what }) });
 const nap = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-// 假的 gh。w.down 是連不上；w.noMark 是標不上狀態；w.cutAfter 是標完結果後斷一次；w.where 是開關；w.private 是不是私人；w.each 是每天那一個工作跑幾分鐘。
+// 假的 gh。w.ci 是合併前的小檢查最近成功的幾輪（id 從 1000 起，at 是開工時間、min 是幾分鐘、kind 是哪一種，沒給就是讀不出來），w.ciDown 是只有它查不到，w.prTests 是變數 PR_TESTS；w.down 是連不上；w.noMark 是標不上狀態；w.cutAfter 是標完結果後斷一次；w.where 是開關；w.private 是不是私人；w.each 是每天那一個工作跑幾分鐘。
 const GH = `#!${process.execPath}
 const fs = require('node:fs');
 const file = process.env.FAKE + '/world.json';
@@ -44,7 +44,16 @@ if (path.includes('/statuses/')) {
   if (w.cut) { fs.writeFileSync(file, JSON.stringify({ ...w, cut: false, cutAfter: false })); console.error('HTTP 502'); process.exit(1); }
   const sha = field('sha');
   say({ data: { repository: sha ? { object: w.commits.find((c) => c.oid === sha) ?? null } : { ref: { target: { history: { nodes: w.commits } } } } } });
-} else if (path.includes('/variables')) say({ variables: w.where ? [{ name: 'OTHER', value: 'x' }, { name: 'BATCH_WHERE', value: w.where }] : [] });
+} else if (path.includes('/variables')) say({ variables: [...(w.where ? [{ name: 'OTHER', value: 'x' }, { name: 'BATCH_WHERE', value: w.where }] : []), ...(w.prTests ? [{ name: 'PR_TESTS', value: w.prTests }] : [])] });
+else if (path.includes('/workflows/ci.yml/runs')) {
+  if (w.ciDown) { console.error('HTTP 502'); process.exit(1); }
+  say({ workflow_runs: (w.ci ?? []).map((r) => ({ id: r.id, run_started_at: new Date(r.at).toISOString(), html_url: 'u' })) });
+} else if (/\\/(runs|jobs)\\/1\\d{3}\\//.test(path)) {
+  const r = w.ci.find((x) => path.includes('/' + x.id + '/'));
+  fs.appendFileSync(process.env.FAKE + '/read', path + '\\n');
+  if (path.endsWith('/logs')) console.log(r.kind ? '這次算：' + r.kind + '\\n過    62.0 秒  foreman/checks_script\\n3 個測試檔：3 過、0 不過；跑了 200 秒\\n---- 測試：過，210 秒' : '舊的');
+  else say({ jobs: [{ id: r.id, name: 'rust (1)', conclusion: 'success', started_at: new Date(r.at).toISOString(), completed_at: new Date(r.at + r.min * 60000).toISOString() }] });
+}
 else if (path.includes('/runs/2/')) say({ conclusion: 'success', started_at: '2027-01-01T00:00:00Z', completed_at: '2027-01-01T09:00:00Z' });
 else if (path.includes('/jobs')) say({ conclusion: 'success', started_at: '2027-01-01T00:00:00Z', completed_at: '2027-01-01T00:' + (w.each ?? 10) + ':00Z' });
 else if (path.includes('/actions/runs?')) { say({ id: 1, conclusion: 'success' }); say({ id: 2, conclusion: 'skipped' }); }
@@ -185,6 +194,36 @@ test('首頁那句「超過一天沒有新結果」：從看到沒測過的改�
   assert.ok(see([commit('c'), commit('b', 'SUCCESS', 34), old], 59));
   assert.equal(see([commit('c', 'FAILURE', 60), old], 60), undefined);
   assert.equal(state.untested, undefined);
+});
+
+test('小檢查變慢：同一類連續 5 輪超過才亮、有一輪回到目標內就收；字不變；讀不出時間也會說', () => {
+  const now = Date.parse('2026-12-30T02:20:00Z');
+  const web = (...mins) => mins.map((min) => ({ kind: '只改網頁', min, slow: '測試：checks_script 62 秒、stage_script_readme 48 秒' }));
+  const rest = (...mins) => mins.map((min) => ({ kind: '一般改動', min, slow: 'clippy（90 秒）' }));
+  const lost = (n) => Array(n).fill({ kind: null });
+  const say = (rounds, lit) => slowText(judge(rounds, lit, now));
+  const WEB = '只改網頁的最近 5 輪都超過目標 3 分鐘（12/30 10:20 量到中位數 4.2 分鐘），主要慢在測試：checks_script 62 秒、stage_script_readme 48 秒。';
+  const LOOK = '請編輯器裡的 AI 在 foreman 資料夾跑 node scripts/batch.mjs ci 看每一輪。';
+  const five = web(4.2, 3.9, 9, 4.1, 5);
+  assert.equal(say(five), `合併前的小檢查變慢了：${WEB}${LOOK}`);
+  assert.equal(say(web(1, 4, 4, 4, 4)), undefined); // 才 4 輪
+  assert.equal(say(web(4, 4, 4, 4)), undefined);
+  assert.equal(say(web(4, 4, 4, 3, 4, 4)), undefined); // 剛好等於目標算回到目標內，前後不能連起來算
+  assert.equal(say([...web(4, 4), ...rest(1), ...web(4, 4, 4)]).includes('只改網頁'), true); // 中間夾別類的不打斷
+  assert.equal(say(rest(5.9, 6, 5, 4, 3)), undefined); // 一般改動看自己的目標
+  // 亮著時分鐘數不跟著變；有一輪回到目標內就收。
+  const lit = judge(five, {}, now);
+  assert.deepEqual(judge([...five, ...web(8, 8)], lit, now + 9 * HOUR), lit);
+  assert.equal(say([...five, ...web(2.9)], lit), undefined);
+  assert.equal(say([...five, ...rest(2)], lit), `合併前的小檢查變慢了：${WEB}${LOOK}`); // 別類變快不算它的
+  // 兩類都亮接成一則。
+  const both = say([...five, ...rest(7, 7, 7, 7, 7)]);
+  assert.equal(both, `合併前的小檢查變慢了：${WEB}一般改動的最近 5 輪都超過目標 6 分鐘（12/30 10:20 量到中位數 7.0 分鐘），主要慢在clippy（90 秒）。${LOOK}`);
+  // 讀不出時間。
+  assert.equal(say(lost(4)), undefined);
+  assert.match(say([...five, ...lost(5)], lit), /^讀不到合併前的小檢查花多久：最近 5 輪都讀不出時間/);
+  const blind = judge(lost(5), {}, now);
+  assert.equal(say([...lost(5), ...web(2)], blind), undefined);
 });
 
 // 每支測試各有自己的暫存 repo，同時跑不會互相影響。
@@ -776,6 +815,51 @@ describe('起真的那支', { concurrency: 4 }, () => {
     }
     assert.equal((await s.run(['off'])).code, 0);
     assert.deepEqual(readdirSync(units), []);
+  });
+
+  test('小檢查變慢：定時那支每小時看一次、寫好整句；私人、PR_TESTS 是 no 時收掉重數；查不到不影響紅綠', async () => {
+    const s = site();
+    const at = (n) => Date.now() + n * 1000; // 啟用之後才開工的才算
+    const rounds = (min, kind = '只改網頁', from = 1000, count = 5) => Array.from({ length: count }, (_, i) => ({ id: from + i, at: at(from - 999 + i), min, kind }));
+    const look = async (more) => { s.world('SUCCESS', more); s.patch({ small: { ...s.saved().small, at: 0 } }); return s.run(['tick']); };
+    s.world('SUCCESS', { ci: rounds(9).map((r) => ({ ...r, at: Date.now() - HOUR })) });
+    await s.run(['tick']);
+    assert.equal(s.saved().alerts.slow, undefined); // 啟用之前的不算
+    assert.deepEqual(s.saved().small.rounds, []);
+
+    const five = rounds(4.2);
+    s.world('SUCCESS', { ci: five });
+    await s.run(['tick']); // 不到一小時不看
+    assert.deepEqual(s.saved().small.rounds, []);
+    await look({ ci: five });
+    const text = s.saved().alerts.slow;
+    assert.match(text, /^合併前的小檢查變慢了：只改網頁的最近 5 輪都超過目標 3 分鐘（\d\d\/\d\d \d\d:\d\d 量到中位數 4\.2 分鐘），主要慢在測試：checks_script 62 秒。請編輯器裡的 AI .*batch\.mjs ci 看每一輪。$/);
+    const read = () => readFileSync(join(s.dir, 'read'), 'utf8').trim().split('\n').length;
+    assert.equal(read(), 10); // 每輪各問一次有哪幾台、一次紀錄
+    // 查不到：印一行，亮著的不動，紅綠照看、不算定時沒做完。
+    const r = await look({ ci: five, ciDown: true });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /這次沒看成合併前的小檢查花多久，下次再看：.*HTTP 502/);
+    assert.deepEqual([s.saved().alerts.slow, s.saved().errors], [text, undefined]);
+    // 讀過的不重讀；有一輪回到目標內就收。
+    await look({ ci: [...rounds(2.8, '只改網頁', 1005, 1), ...five] });
+    assert.equal(read(), 12);
+    assert.equal(s.saved().alerts.slow, undefined);
+
+    for (const more of [{ private: true }, { prTests: 'NO' }]) {
+      s.patch({ alerts: { slow: '亮著的' }, small: { since: 0, rounds: [] } });
+      await look({ ci: five, ...more });
+      assert.equal(s.saved().alerts.slow, undefined, JSON.stringify(more));
+      await look({ ci: five.map((x) => ({ ...x, at: Date.now() - 5000 })) }); // 換回來之後才開工的才算
+      assert.deepEqual([s.saved().alerts.slow, s.saved().small.rounds], [undefined, []]);
+    }
+    // 讀不出時間的連續 5 輪也會說；狀態檔最多記 40 輪。
+    s.patch({ small: { since: 0, rounds: [] } });
+    await look({ ci: rounds(3, null, 1100) });
+    assert.match(s.saved().alerts.slow, /^讀不到合併前的小檢查花多久/);
+    s.patch({ small: { since: 0, rounds: Array.from({ length: LOOKS }, (_, i) => ({ id: 2000 + i, at: i, kind: '一般改動', min: 1, slow: 'x' })) } });
+    await look({ ci: rounds(3, '一般改動', 1200) });
+    assert.equal(s.saved().small.rounds.length, LOOKS);
   });
 
   test('參數寫錯印用法、結束碼 2', async () => {
