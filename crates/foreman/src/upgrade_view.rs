@@ -8,12 +8,12 @@
 //! - 按鈕畫不畫、能不能按跟寫入那邊問同一個函式：B61 問 `store::keepable`、B62 問 `undecided`；
 //!   不各寫一份，免得畫成能按、按下去卻不收。
 
-use super::job;
 use crate::store::snap::Snap;
 use crate::store::{
     ITEM_OUTCOMES, ItemRow, JobId, Millis, Read, Readable, StoreError, UpgradeRow, keepable,
     upgrade_look,
 };
+use crate::web::data::seen;
 use crate::web::source::Miss;
 use foreman_core::decide::{Job, Status};
 use foreman_core::snapshot::Frozen;
@@ -202,7 +202,7 @@ pub fn revision_panel(s: &Snap, id: JobId, now: Millis) -> Result<Result<Value, 
         let (title, state, settled) = match &read {
             Some(read @ Read::Ok(r)) => {
                 let done = matches!(r.row.job.status, Status::Done | Status::Cancelled);
-                let state = job::seen(read, &side, now).state.unwrap_or(if done {
+                let state = seen(read, &side, now).state.unwrap_or(if done {
                     "finished"
                 } else {
                     "waiting"

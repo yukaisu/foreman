@@ -9,7 +9,7 @@
 //! - 「要不要你出手」只用讀工作時算好的 `Readable.you`，這裡只換成網頁的寫法。
 //! - 一件工作附帶的資料壞了（例如摘要那句存成數字）只空那一格，工作照常顯示，整包的 `health` 多一則
 //!   寫哪一件哪一格；使用者選的，理由是一句摘要壞了不該讓整件停擺。
-//! - 停在先看那關的改版工作只出改版報告（`revisions`），不列進 `jobs`（`upgrade.rs`）。
+//! - 停在先看那關的改版工作只出改版報告（`revisions`），不列進 `jobs`（`src/upgrade_view.rs`）。
 //! - 還沒接上的那幾欄（沒給 `--digest` 時含每日整理）整欄不放（見格式說明「可以整欄不給的」），不給空值：空值會被畫成「真的沒有」。
 
 mod extra;
@@ -17,18 +17,18 @@ pub(crate) mod files;
 mod job;
 mod panel;
 mod sort;
-mod upgrade;
 mod wrap;
 
+pub use crate::upgrade_view::{RevisionNow, looking};
 pub use extra::LABELS;
 pub use files::mockup_dir;
 pub use job::seen;
-pub use upgrade::{RevisionNow, looking};
 
 use crate::paused_work::Asked;
 use crate::store::read::Reader;
 use crate::store::snap::{Head, Side, Snap, TidyFailing};
 use crate::store::{JobId, Millis, Read, StoreError};
+use crate::upgrade_view as upgrade;
 use crate::worker::gate::Gate;
 use extra::{Bad, Extra};
 use serde_json::{Value, json};
