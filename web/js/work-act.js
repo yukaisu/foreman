@@ -2,10 +2,10 @@
 // 有哪些按鈕、什麼時候按不動、說明句都由 views.js 的 footParts 算（跟原本的首頁同一份），這裡只決定放在哪一堆。
 import { h, icon } from './dom.js';
 import { pressable } from './rules.js';
-import { askedQuestion, GLOBAL_WHY, monthDay, waitingWords, whyText } from './text.js';
+import { askedQuestion, GLOBAL_WHY, HELD_BY, monthDay, waitingWords, whyText } from './text.js';
 import { draft, resultFor, setDraft } from './act.js';
 import { answerWaits, button, draftSelect, isEnter, modelPick, resultSpan, rowState, tell, throughArea, throughHeld, whyLine } from './rows.js';
-import { dropNotes } from './views.js';
+import { dropNotes, loadJob } from './views.js';
 import { pausedText } from './paused.js';
 import { jobCode } from './work-data.js';
 
@@ -194,7 +194,9 @@ function waitMenu(job, ctx, rs, pause, says, env) {
   }
   if (pause) {
     const label = pause.textContent;
-    rows.push(item(pause, 'pause', label, label === '暫停' ? '沒有恢復時間' : '移到暫停，在編輯器裡接著做'));
+    const asking = job.you?.kind === 'choose';
+    rows.push(item(pause, 'pause', label, asking ? '這題不留，回來時 AI 從這一步重做' : label === '暫停' ? '沒有恢復時間' : '移到暫停，在編輯器裡接著做'));
+    if (asking && state) says = [...says, '要留著這題，選〔等你通知〕。'];
   }
   return rows.length ? [rows, says.map((t) => h('p', { class: 'foot-note' }, t))] : null;
 }
@@ -223,19 +225,63 @@ export const reopenButton = (job, ctx, rs, env, opts = {}) => button(ctx, rs, jo
   },
 });
 
-let copied = null; // {id, text}
-export function sessionText(job, data = null) {
-  return (job.place === 'paused' && pausedText(job, data)) || `看 foreman 工作 ${job.id}：先跑 foreman job show ${job.id}`;
+// 原本在子專案底下的，重新開啟不會放進去。放棄的有些會接回原本那件、還在底下（store/reopen.rs 的 `never_began`），
+// 網頁分不出是哪種，所以只講另開的會怎樣。子專案也結束了的不用講。
+export function laneNote(job, snapshot) {
+  if (!job.buttons?.B90 || !Number.isFinite(job.parent?.id)) return null;
+  const lane = objects(snapshot?.jobs).find((j) => j.id === job.parent.id);
+  if (lane?.kind !== 'umbrella' || ['done', 'dropped'].includes(lane.place) || lane.state === 'finished') return null;
+  const again = job.place === 'dropped' ? '重新開啟後如果是另開一件，就不會放進子專案' : '重新開啟會另開一件，不會放進子專案';
+  return `原本在子專案「${lane.card?.name || lane.title || jobCode(lane)}」底下；${again}。`;
 }
-async function openSession(job, env) {
-  const text = sessionText(job, env.dataOf?.(job.id));
+
+let copied = null; // {id, text, why}；有 why（複製到的是短句）時，text 後面接的原因照現在的內容重寫，見 copiedText
+// 暫停、沒設等待的才是要在編輯器接手的；設了等待的，條件到了由 foreman 接著做。
+const handsOver = (job) => job.place === 'paused' && !job.card?.wait;
+export function sessionText(job, data = null) {
+  return (handsOver(job) && pausedText(job, data)) || `看 foreman 工作 ${job.id}：先跑 foreman job show ${job.id}`;
+}
+// 該有接手那段卻拿不到的原因；拿得到、或本來就沒有（沒開過分支）是 null。
+function noHandover(job, { state, data }) {
+  if (!handsOver(job)) return null;
+  if (state === 'loading') return '接手要用的那段還在讀，等一下再按一次';
+  if (state !== 'ok') return '接手要用的那段拿不到，重新整理再按';
+  const p = data?.paused_work;
+  if (p?.state === 'stopping') return 'AI 正在停下，約半分鐘後再按一次';
+  return p?.state === 'unknown' ? `看不出來怎麼把程式抓回來：${p.why || '後端沒說原因'}` : null;
+}
+// 停好了不會有通知：說明開著、手上那份還是「正在停下」時，隔一會兒自己重抓，停好後第一次按就拿得到。
+// 不在按下去時才等重抓：等的時候換到別件，剪貼簿會被前一件蓋掉。後端按了暫停後 40 秒內都回正在停下（paused_work.rs 的 SETTLING），10 秒是最多晚這麼久；SETTLING 改了、或嫌重抓太密時再調。
+export const SETTLE_MS = 10_000;
+let settle = null;
+function watchSettle(job, view) {
+  // 還在抓的不排、排好的也收掉：後端慢時請求才不會疊起來。抓完會重畫，那時再排。
+  if (!handsOver(job) || view.state === 'loading' || view.data?.paused_work?.state !== 'stopping') {
+    clearTimeout(settle);
+    settle = null;
+  } else settle ??= setTimeout(() => { settle = null; loadJob(job); }, SETTLE_MS);
+}
+// 按完之後內容自己換新了，少了什麼跟著換，不留已經不成立的原因。
+function copiedText(job, view) {
+  if (!copied.why) return copied.text;
+  // 重抓的途中先留著上一句。
+  if (view.state !== 'loading') copied.now = noHandover(job, view) ?? (handsOver(job) && pausedText(job, view.data) ? '接手要用的那段現在拿得到了，再按一次' : '');
+  const why = copied.now ?? copied.why;
+  return `${copied.text}${why ? `；${why}` : ''}`;
+}
+async function openSession(job, view, env) {
+  const text = sessionText(job, view.state === 'ok' ? view.data : null);
+  const why = noHandover(job, view);
   try {
     await navigator.clipboard.writeText(text);
-    copied = { id: job.id, text: '已複製，貼到編輯器的新對話' };
+    copied = { id: job.id, text: why ? '已複製怎麼看這件' : '已複製，貼到編輯器的新對話', why };
   } catch {
-    copied = { id: job.id, text: `複製不了，請自己選起來：${text}` };
+    // 交接那段很長（含計畫全文），不整段印在這裡：〔摘要〕裡有「抓回來」那行可以選。
+    const long = handsOver(job) && pausedText(job, view.state === 'ok' ? view.data : null);
+    copied = { id: job.id, text: long ? '複製不了：到〔摘要〕把「抓回來」那行自己選起來複製' : `複製不了，請自己選起來：${text}`, why };
   }
   env.on.redraw();
+  if (why && view.state === 'bad') loadJob(job); // 又連得上了也不會有通知：順手重抓，再按就有
 }
 
 // ---- 整塊按鈕區 ----
@@ -251,6 +297,8 @@ export function closePop() {
 // 換一件或關掉說明：上一件的浮框與複製的字不留。
 export function forgetJob() {
   closePop();
+  clearTimeout(settle);
+  settle = null;
   ui.job = null;
   copied = null;
 }
@@ -266,6 +314,7 @@ export function renderAct(job, view, tab, env) {
   const r = resultFor(job.id);
   if (r?.phase === 'ok' && r !== ui.seen) closePop();
   ui.seen = r;
+  watchSettle(job, view);
   if (tab === 'chat') return h('div', { class: 'dfoot' }, h('div', { class: 'fa' }, view.foot('chat') ?? h('p', { class: 'foot-note' }, '這件現在不收對話。')));
   const { ctx } = view;
   const parts = view.parts();
@@ -279,7 +328,8 @@ export function renderAct(job, view, tab, env) {
   if (!cut.pause && job.buttons?.B22) cut.pause = button(ctx, rs, job, 'B22', '暫停', { okText: () => '完成：移到「暫停」' });
   const main = parts.kind === 'choose' ? confirmPick(job, ctx, rs) : cut.main;
   const dress = (el, pri) => { el.className = `go${pri ? ' pri' : ''}${has(el, 'confirm') ? ' confirm' : ''}`; return el; };
-  if (main) dress(main, true);
+  // 改完成條件的框開著時，先把條件存好：主要那顆照樣按得到，但不搶眼。
+  if (main) dress(main, !cut.above.some((el) => has(el, 'crit-edit')));
   const pops = {
     revise: cut.revise.some((el) => codeOf(el)) ? [flat(cut.revise).filter((el) => !has(el, 'btn')), row(cut.revise.filter((el) => has(el, 'btn'))), cut.says.revise.map(note)] : null,
     wait: job.buttons?.B87 || cut.pause ? waitMenu(job, ctx, rs, cut.pause, cut.says.pause, env) : null,
@@ -301,6 +351,7 @@ export function renderAct(job, view, tab, env) {
   const back = r?.phase === 'ok' && Object.hasOwn(BACK, r.code) ? button(ctx, rs, job, BACK[r.code][0], BACK[r.code][1], { cls: 'line', attrs: { 'data-option': 'back' } }) : null;
   const said = rs.res.textContent ? rs.res : null;
   const from = carried.get(job.id);
+  const lane = laneNote(job, ctx.snapshot);
   const all = !ctx.up ? 'offline' : ctx.snapshot.paired !== true ? 'unpaired' : ctx.snapshot.buttons_open !== true ? 'buttons_off' : null;
   const any = main || cut.fields.length || through.length || Object.values(pops).some(Boolean);
   const above = [
@@ -308,16 +359,17 @@ export function renderAct(job, view, tab, env) {
     cut.says.above.map(note),
     all && any ? row(h('span', { class: 'res why' }, whyText(all)), all === 'unpaired' ? h('button', { class: 'btn sm line', type: 'button', 'data-k': 'to-pair', on: { click: env.on.pair } }, '輸入配對碼') : null) : null,
     row(whyLine(rs)),
-    from !== undefined ? note(`從 ${from} 另開的，按〔開始〕才會動。`) : null,
+    from !== undefined ? note(`從 ${from} 另開的${job.state === 'not_started' ? '，按〔開始〕才會動' : ''}。`) : null,
+    lane ? note(lane) : null,
     row(said, back), parts.tip?.text ? row(resultSpan(parts.tip)) : null,
-    copied?.id === job.id ? note(copied.text) : null,
+    copied?.id === job.id ? note(copiedText(job, view)) : null,
   ];
   const has1 = flat(above).length;
   return h('div', { class: 'dfoot' },
     has1 ? h('div', { class: 'fa' }, above) : null,
     ui.pop ? h('div', { class: `pop p-${ui.pop}`, role: 'group', 'aria-label': { revise: '要求修改', wait: '暫不處理', more: '更多' }[ui.pop] }, pops[ui.pop]) : null,
     h('div', { class: 'acts' }, main, cut.fields, toggle('revise', '要求修改'), through.map((el) => (codeOf(el) ? dress(el, false) : el)), toggle('wait', '暫不處理'), toggle('more', '更多'),
-      h('button', { class: 'go end', type: 'button', 'data-k': 'session', on: { click: () => openSession(job, env) } }, icon('w-term', ''), '開啟 session')));
+      h('button', { class: 'go end', type: 'button', 'data-k': 'session', on: { click: () => openSession(job, view, env) } }, icon('w-term', ''), '開啟 session')));
 }
 
 // ---- 已結束清單裡的〔重新開啟〕----
@@ -326,10 +378,21 @@ export function reopenRow(job, ctx, env) {
   const rs = rowState(job.id);
   const el = reopenButton(job, ctx, rs, env, { cls: 'line', attrs: { 'data-option': 'ended' } });
   const all = Object.keys(GLOBAL_WHY).find((k) => el.title === GLOBAL_WHY[k]);
-  return h('div', { class: 'r' }, el, all ? h('span', { class: 'res why' }, whyText(all)) : whyLine(rs), rs.res);
+  const lane = laneNote(job, ctx.snapshot);
+  return h('div', {}, lane ? h('p', {}, lane) : null, h('div', { class: 'r' }, el, all ? h('span', { class: 'res why' }, whyText(all)) : whyLine(rs), rs.res));
 }
 
 // ---- 自動開始的兩個開關（頁面層）----
+// 條件到了被擋著的是哪幾件、被什麼擋。擋著的原因控制程式只算一次、每件都一樣，取第一件的。
+// blind 是下面另外寫了「讀不到用量」那行：這裡就不再講一次。
+function heldLine(jobs, blind) {
+  const held = objects(jobs).filter((j) => j.card?.wait?.held_by);
+  if (!held.length) return null;
+  const by = held[0].card.wait.held_by;
+  const known = Object.hasOwn(HELD_BY, by) && !(by === 'pace_unknown' && blind) ? HELD_BY[by] : null;
+  const why = by === 'pace_turn' && held.length > 1 ? known.replace('就輪到它', '就接著輪') : known;
+  return h('p', {}, `有 ${held.length} 件條件到了、還沒開始：${held.map(jobCode).join('、')}。${why ? `${why}。` : ''}`);
+}
 export function autoArea(view, open, env) {
   const s = view.snapshot;
   const w = s?.when_met;
@@ -352,7 +415,7 @@ export function autoArea(view, open, env) {
     open ? h('div', { class: 'autop', role: 'group', 'aria-label': '自動開始' },
       sw('B93', w.on === true, '條件到了自己開始', '關掉後，等到了也會停著，由你按〔不再等待〕'),
       sw('B94', w.ignore_pace === true, '不管每天額度', '打開後，超過每天進度也照樣開始'),
-      w.held > 0 ? h('p', {}, `有 ${w.held} 件條件到了、還沒開始。`) : null,
+      heldLine(s.jobs, blind),
       blind ? h('p', {}, `讀不到用量：${blind}`) : null,
       all ? h('p', {}, whyText(all)) : row(whyLine(rs), rs.res.textContent ? rs.res : null)) : null,
   ];

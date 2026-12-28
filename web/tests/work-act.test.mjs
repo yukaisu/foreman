@@ -57,7 +57,7 @@ const { dueDelay, HELD_BY, resultText, waitText } = await import('../js/text.js'
 const { jobView, loadJob, setupViews } = await import('../js/views.js');
 const { h } = await import('../js/dom.js');
 const { openOther, otherView } = await import('../js/work-other.js');
-const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, NOT_DRAWN, renderAct, reopenRow, sessionText, waitInput, WAITS, WHAT_MAX } = await import('../js/work-act.js');
+const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, laneNote, NOT_DRAWN, renderAct, reopenRow, sessionText, SETTLE_MS, waitInput, WAITS, WHAT_MAX } = await import('../js/work-act.js');
 
 const DAY = 86_400_000;
 const dir = new URL('../fixtures/', import.meta.url);
@@ -269,7 +269,9 @@ test('重新開啟：另開一件就打開那件、寫從哪件來；不收時�
   assert.deepEqual([sent[0].action, sent[0].job, sent[0].input], ['job_reopen', 405, null]);
   assert.deepEqual(opened, [900]);
   assert.ok(s.jobs.some((j) => j.id === 900));
-  assert.match(foot(900).textContent, /從 #405 另開的，按〔開始〕才會動/);
+  const from = (state) => { Object.assign(jobOf(900), { state }); return /從 #405 另開的[^。]*。/.exec(foot(900).textContent)[0]; };
+  assert.equal(from('not_started'), '從 #405 另開的，按〔開始〕才會動。');
+  assert.equal(from('working'), '從 #405 另開的。', '開始之後不能還叫他按〔開始〕');
   reply = () => ({ format: 4, ok: false, error: 'refused', reason: 'told', raw: '已經併進 #12' });
   await press(reopenRow(jobOf(450), { up: true, snapshot: s }, env).querySelector('[data-button="B90"]'));
   assert.equal(resultFor(450).text, '沒成功：已經併進 #12');
@@ -316,8 +318,23 @@ test('自動開始的兩個開關：送相反的值；被擋著的件數與讀�
   await press(area().querySelector('[data-button="B93"]'));
   await press(area().querySelector('[data-button="B94"]'));
   assert.deepEqual(sent.map((b) => [b.action, b.job, b.input]), [['start_when_met_set', null, { on: false }], ['pace_ignore_set', null, { on: true }]]);
-  s.when_met = { ...s.when_met, held: 2, pace: { ...s.when_met.pace, why: 'cswap 沒回' } };
-  assert.match(area().textContent, /有 2 件條件到了、還沒開始。讀不到用量：cswap 沒回/);
+  // 擋著的是哪幾件、為什麼；件數照列出來的算，不會寫 3 件卻只列兩件。
+  const hold = (ids, by) => { for (const j of s.jobs) j.card = { ...j.card, wait: ids.includes(j.id) ? { kind: 'notice', what: '甲', held_by: by } : null }; };
+  s.when_met = { ...s.when_met, held: 3 };
+  hold([421, 412], 'pace');
+  assert.match(area().textContent, /有 2 件條件到了、還沒開始：#412、#421。用量超過每天進度，降下來就自己開始。/);
+  hold([421], 'pace_turn');
+  assert.match(area().textContent, /有 1 件條件到了、還沒開始：#421。.*下一次讀到用量就輪到它。/);
+  hold([421, 412], 'pace_turn');
+  assert.match(area().textContent, /下一次讀到用量就接著輪。/);
+  hold([421], 'brand_new');
+  assert.match(area().textContent, /還沒開始：#421。完成$/, '認不得的不寫原因');
+  hold([], null);
+  assert.ok(!area().textContent.includes('件條件到了'), '一件都沒有就不寫');
+  hold([421], 'pace_unknown');
+  assert.match(area().textContent, /還沒開始：#421。讀不到用量，先不自己開始。/);
+  s.when_met.pace = { ...s.when_met.pace, why: 'cswap 沒回' };
+  assert.match(area().textContent, /還沒開始：#421。讀不到用量：cswap 沒回/, '讀不到用量只講一次');
   s.when_met = null;
   assert.equal(autoArea(view, true, env), null);
 });
@@ -347,6 +364,193 @@ test('後端寫好整句原因的照原文，別種照舊有前綴', () => {
 test('開啟 session 複製的句子：平常寫怎麼看這件，暫停而且準備好的用交回那段', () => {
   assert.equal(sessionText({ id: 412, place: 'this_week' }), '看 foreman 工作 412：先跑 foreman job show 412');
   assert.equal(sessionText({ id: 412, place: 'paused' }), '看 foreman 工作 412：先跑 foreman job show 412');
+});
+
+test('〔開啟 session〕按下去：暫停的帶得到交接那段；帶不到時寫原因，準備好了再按就有', async () => {
+  const short = '看 foreman 工作 443：先跑 foreman job show 443';
+  const ready = { state: 'ready', branch: 'feat/pause', at: '/r', fetch: 'git fetch /r feat/pause:feat/pause', on_github: false, unsaved: false };
+  let clip;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async (t) => { clip = t; } } } });
+  const go = async () => { clip = null; await press(byK(foot(443), 'session')); await new Promise((ok) => setTimeout(ok, 5)); return [clip, foot(443).textContent]; };
+  const panel = (paused_work) => { globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: { paused_work } }) }); };
+  const start = async (paused_work) => { show(normal()); panel(paused_work); await loadJob(jobOf(443)); };
+
+  await start(ready);
+  const [long, said] = await go();
+  assert.match(long, /接著做這件工作.*foreman 的工作 443，暫停中/);
+  assert.ok(long.includes(ready.fetch));
+  assert.match(said, /已複製，貼到編輯器的新對話/);
+  // 設了等待的，條件到了由 foreman 接著做：不叫編輯器接手，也不寫少了什麼。
+  jobOf(443).card = { ...jobOf(443).card, wait: { kind: 'notice', what: '主管看過', held_by: null } };
+  assert.deepEqual((await go()).map((t) => (t === short ? t : /已複製[^。]*對話/.exec(t)?.[0])), [short, '已複製，貼到編輯器的新對話']);
+
+  await start({ state: 'unknown', why: '這個專案現在沒有登記', at: null });
+  let got = await go();
+  assert.equal(got[0], short);
+  assert.match(got[1], /已複製怎麼看這件；看不出來怎麼把程式抓回來：這個專案現在沒有登記/);
+
+  await start(null);
+  got = await go();
+  assert.equal(got[0], short);
+  assert.match(got[1], /已複製，貼到編輯器的新對話/, '沒開過分支的本來就沒有這段');
+
+  // 剪貼簿寫不進去：交接那段很長，不整段印在按鈕上面。
+  await start(ready);
+  navigator.clipboard.writeText = async () => { throw new Error('不准'); };
+  got = await go();
+  assert.match(got[1], /複製不了：到〔摘要〕把「抓回來」那行自己選起來複製/);
+  assert.ok(!got[1].includes('接著做這件工作'));
+  navigator.clipboard.writeText = async (t) => { clip = t; };
+
+  await start({ state: 'stopping' });
+  got = await go();
+  assert.equal(got[0], short);
+  assert.match(got[1], /已複製怎麼看這件；AI 正在停下，約半分鐘後再按一次/);
+  await start(ready);
+
+  // 抓不到：手上有上次的也不拿來用（可能是舊的）；按的那一下順手重抓，連得上了再按就有。
+  const up = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('斷線'); };
+  await loadJob(jobOf(443));
+  got = await go();
+  assert.equal(got[0], short);
+  assert.match(got[1], /接手要用的那段拿不到，重新整理再按/);
+  globalThis.fetch = up;
+  assert.match((await go())[1], /已複製怎麼看這件；接手要用的那段現在拿得到了，再按一次/, '順手抓到了，不再叫人重新整理');
+  assert.match((await go())[0], /接著做這件工作/);
+
+  // 還在讀。
+  let free;
+  globalThis.fetch = () => new Promise((ok) => { free = ok; });
+  const reading = loadJob(jobOf(443));
+  got = await go();
+  assert.equal(got[0], short);
+  assert.match(got[1], /接手要用的那段還在讀，等一下再按一次/);
+  panel(ready);
+  free(await globalThis.fetch());
+  await reading;
+});
+
+test('正在停下的說明開著：隔一會兒自己重抓，停好後第一次按就拿得到；關掉說明就不再抓', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settled = () => new Promise((ok) => setImmediate(ok));
+  let clip;
+  let asked = 0;
+  let now = { state: 'stopping' };
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async (x) => { clip = x; } } } });
+  globalThis.fetch = async () => { asked++; return { ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: { paused_work: now } }) }; };
+  const wait = async () => { foot(443); t.mock.timers.tick(SETTLE_MS); await settled(); };
+  show(normal());
+  await loadJob(jobOf(443));
+  foot(443);
+  foot(443);
+  await wait();
+  assert.equal(asked, 2, '重畫好幾次也只排一次');
+  byK(foot(443), 'session').click();
+  await settled();
+  assert.match(foot(443).textContent, /AI 正在停下，約半分鐘後再按一次/);
+  // 後端很慢：上一次還沒回來就不再送。
+  const quick = globalThis.fetch;
+  let free;
+  globalThis.fetch = () => { asked++; return new Promise((ok) => { free = ok; }); };
+  for (let i = 0; i < 3; i++) await wait();
+  assert.equal(asked, 3, '同一時間只有一個在路上');
+  globalThis.fetch = quick;
+  free(await quick());
+  await settled();
+  asked = 2;
+  now = { state: 'ready', branch: 'b', at: '/r', fetch: 'git fetch /r b:b', on_github: false, unsaved: false };
+  await wait();
+  assert.match(foot(443).textContent, /接手要用的那段現在拿得到了，再按一次/, '不留「正在停下」');
+  byK(foot(443), 'session').click();
+  assert.match(clip, /接著做這件工作/, '停好後第一次按');
+  await wait();
+  assert.equal(asked, 3, '準備好了就不再抓');
+  now = { state: 'stopping' };
+  await loadJob(jobOf(443));
+  foot(443);
+  forgetJob();
+  t.mock.timers.tick(SETTLE_MS);
+  await settled();
+  assert.equal(asked, 4, '關掉說明就不再抓');
+});
+
+test('按完之後同一件又重抓、剪貼簿寫不進去、計時途中另有一次慢的重抓：那句與請求數都對', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settled = () => new Promise((ok) => setImmediate(ok));
+  const ready = { state: 'ready', branch: 'b', at: '/r', fetch: 'git fetch /r b:b', on_github: false, unsaved: false };
+  const reply = (paused_work) => ({ ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: { paused_work } }) });
+  const load = (p) => { globalThis.fetch = async () => reply(p); return loadJob(jobOf(443)); };
+  for (const allowed of [true, false]) {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async () => { if (!allowed) throw new Error('不准'); } } } });
+    show(normal());
+    await load({ state: 'stopping' });
+    byK(foot(443), 'session').click();
+    await settled();
+    assert.match(foot(443).textContent, /；AI 正在停下/);
+    await load(ready);
+    assert.match(foot(443).textContent, /；接手要用的那段現在拿得到了，再按一次/);
+    let free;
+    globalThis.fetch = () => new Promise((ok) => { free = ok; });
+    const again = loadJob(jobOf(443));
+    assert.doesNotMatch(foot(443).textContent, /正在停下/, '重抓途中不退回舊的原因');
+    free(reply(ready));
+    await again;
+  }
+  await load({ state: 'stopping' });
+  foot(443);
+  t.mock.timers.tick(SETTLE_MS / 2);
+  let asked = 0;
+  globalThis.fetch = () => { asked++; return new Promise(() => {}); };
+  loadJob(jobOf(443));
+  foot(443);
+  t.mock.timers.tick(SETTLE_MS);
+  await settled();
+  assert.equal(asked, 1, '同一時間只有一個在路上');
+});
+
+test('停在答題也能暫停：選項上寫明那題不留、留得住的是哪個', () => {
+  show(normal());
+  const j = jobOf(413);
+  assert.equal(popped(413, 'wait')?.querySelector('[data-button="B22"]') ?? null, null, '後端沒給就不畫');
+  j.buttons.B87 = { can: true };
+  j.buttons.B22 = { can: true };
+  const pop = () => popped(413, 'wait').querySelector('.pop').textContent;
+  assert.match(pop(), /暫停這題不留，回來時 AI 從這一步重做/);
+  assert.match(pop(), /要留著這題，選〔等你通知〕。$/);
+  delete j.buttons.B87;
+  assert.doesNotMatch(pop(), /等你通知/, '沒有那個選項就不叫他選');
+  assert.doesNotMatch(popped(421, 'wait').textContent, /這題/, '不是停在答題的照舊');
+});
+
+test('改完成條件的框開著時，主要那顆變成一般樣子、照樣按得到', () => {
+  const j = structuredClone(show(normal()).jobs.find((x) => x.id === 412));
+  const draw = (above) => {
+    const v = jobView(412);
+    const parts = v.parts();
+    if (above) parts.more.push(h('div', { class: 'crit-edit' }));
+    return renderAct(jobOf(412), { ...v, parts: () => parts }, 'sum', env);
+  };
+  assert.ok(j.buttons.B14);
+  assert.deepEqual(pri(draw(false)).map(codeOf), ['B14']);
+  const open = draw(true);
+  assert.deepEqual(pri(open), []);
+  assert.ok(open.querySelector('[data-button="B14"]').classList.contains('go'));
+});
+
+test('原本在子專案底下的，重新開啟會去哪說得對；子專案結束了、不在底下的不寫', () => {
+  const lane = { id: 9, kind: 'umbrella', place: 'this_week', state: 'working', title: '門市庫存上線' };
+  const job = (o) => ({ id: 5, place: 'done', parent: { id: 9 }, buttons: { B90: { can: true } }, ...o });
+  const say = (o, l = {}) => laneNote(job(o), { jobs: [{ ...lane, ...l }] });
+  assert.equal(say(), '原本在子專案「門市庫存上線」底下；重新開啟會另開一件，不會放進子專案。');
+  assert.equal(say({ place: 'dropped' }), '原本在子專案「門市庫存上線」底下；重新開啟後如果是另開一件，就不會放進子專案。');
+  for (const none of [say({ parent: null }), say({ buttons: {} }), say({}, { state: 'finished' }), say({}, { place: 'dropped' }), say({}, { kind: 'normal' }), laneNote(job(), { jobs: [] })]) assert.equal(none, null);
+  // 右側說明與已結束清單都寫。
+  const s = show(normal());
+  s.jobs.push({ ...lane, id: 9001 });
+  jobOf(405).parent = { id: 9001, title: '' };
+  assert.match(foot(405).textContent, /原本在子專案「門市庫存上線」底下/);
+  assert.match(reopenRow(jobOf(405), { up: true, snapshot: s }, env).textContent, /原本在子專案「門市庫存上線」底下/);
 });
 
 // 重畫後照「按鈕編號＋data-item」找回焦點：少了 data-item 或重複，第二件按到一半焦點會跳到第一件，再按就合到別件。

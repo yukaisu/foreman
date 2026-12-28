@@ -188,7 +188,7 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     // ---- 暫不處理的五種 ----
     const day = new Date(Date.now() + 40 * 86_400_000).toISOString().slice(0, 10);
     for (const [kind, value, says] of [['outside', '線上團隊', '等待外部'], ['notice', '主管看過', '等你通知'], ['date', day, '等到某日'], ['job', String(first), '等另一件'], ['pause', null, '暫停']]) {
-      // 停在答題時後端不給〔暫停〕：先答完，停在方向確認再試。
+      // 停在答題時按〔暫停〕，那題就沒了：先答完，停在方向確認再試。
       if (kind === 'pause') {
         await pick(ways, '開始');
         await until('換地圖那件該停在方向確認', async () => (await jobOf(ways))?.you?.kind === 'confirm_direction' && (await btn('B57').count()) === 1, HELD_MS);

@@ -18,6 +18,13 @@ export function later(key, draw) {
   owed.set(key, draw);
   return true;
 }
+// 一張畫面的兩種重畫：redraw 是資料來了（可能跟上次一樣就跳過），repaint 是按鈕有了結果（一定要畫）。
+// 兩種各記各的：共用一個鍵的話，後到的 redraw 會蓋掉欠著的 repaint，結果就畫不出來、停在「處理中」。
+export function painters(key, draw) {
+  const redraw = () => { if (!later(`${key}:auto`, redraw)) draw({ auto: true }); };
+  const repaint = () => { if (!later(key, repaint)) draw(); };
+  return { redraw, repaint };
+}
 function letGo() {
   held = null;
   clearTimeout(cap);
