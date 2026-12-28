@@ -15,8 +15,10 @@ const WIDTHS = [845, 1200, 1920];
 const LAYOUTS = ['1', '2', '3'];
 // 測試介面最小的字是 12px。
 const MIN_PX = 12;
-// 一千多件的那份重畫一次最多多久（毫秒）：超過這個數，打字搜尋就跟不上。
-const DRAW_MS = 200;
+// 一千多件的那份重畫最多多久（毫秒），量五次取最快的那次：防的是改壞之後慢非常多、打字搜尋跟不上。
+// 一般電腦約 45 毫秒，要慢約九倍才會紅；GitHub 的共用機器同時開好幾頁，單量一次量到過 271，所以上限留到 400。
+// GitHub 上最快那次穩定低於 200 時調回 200。
+const DRAW_MS = 400;
 
 const ready = (page) => page.waitForSelector('body[data-ready="yes"]', { timeout: 20_000 });
 const loadFx = async (name) => JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${name}.json`), 'utf8'));
@@ -123,8 +125,8 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     const counts = await page.evaluate(() => [document.querySelector('.needbtn .n').textContent, document.querySelector('.seg .n').textContent, document.querySelector('#corner .n').textContent].map(Number));
     if (counts.join() !== [want.need.length, want.open.length, want.ended.length].join()) r.bad.push(`${where}：需要處理、未結束、已結束該是 ${[want.need.length, want.open.length, want.ended.length]}，現在 ${counts}`);
     if (name === 'many' && width === 1200) {
-      const ms = await page.evaluate(() => { const t = performance.now(); document.querySelector('[data-go="1"]').click(); void document.body.offsetHeight; return performance.now() - t; });
-      if (ms > DRAW_MS) r.bad.push(`${where}：重畫一次 ${Math.round(ms)} 毫秒，超過 ${DRAW_MS}`);
+      const ms = await page.evaluate(() => Math.min(...Array.from({ length: 5 }, () => { const t = performance.now(); document.querySelector('[data-go="1"]').click(); void document.body.offsetHeight; return performance.now() - t; })));
+      if (ms > DRAW_MS) r.bad.push(`${where}：重畫最快 ${Math.round(ms)} 毫秒，超過 ${DRAW_MS}`);
     }
     await finish(p, r);
     return r;
