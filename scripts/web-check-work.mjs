@@ -307,6 +307,23 @@ export function workCheck({ openPage, measure, snap, base, out }) {
         await ready(page);
       } else await page.keyboard.press('Escape');
     }
+    // 〔展開〕〔還原〕會讓整排按鈕移位：第二下不能按到移過來的那顆。
+    for (const [width, big] of [[1040, false], [1920, true]]) {
+      await page.setViewportSize({ width, height: 900 });
+      await cardOf(row[1]).click();
+      if (big) await page.click('[data-k="bar:big"]');
+      await page.waitForTimeout(400);
+      const b = await page.locator('[data-k="bar:big"]').boundingBox();
+      await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+      for (const clickCount of [1, 2]) {
+        await page.mouse.down({ clickCount });
+        await page.mouse.up({ clickCount });
+        await page.waitForTimeout(250);
+      }
+      ok((await page.locator(`.drawer[data-job="${row[1]}"]`).count()) === 1 && (await count('.drawer.wide')) === (big ? 0 : 1), `寬 ${width} 連點兩下〔${big ? '還原' : '展開'}〕，說明該還開著同一件`);
+      if (await count('.drawer.wide')) await page.click('[data-k="bar:big"]');
+      if (await count('.drawer')) await page.keyboard.press('Escape');
+    }
     await page.setViewportSize({ width: 1200, height: 900 });
     await cardOf(row[0]).click();
     await page.focus('[data-k="bar:next"]');

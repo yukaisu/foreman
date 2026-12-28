@@ -37,7 +37,7 @@ const env = {
       if (enter || !$('drawer').contains(document.activeElement)) $('drawer').querySelector('[data-k="bar:close"]')?.focus({ preventScroll: true });
     },
     close: () => { moved = true; const id = env.openId; env.openId = null; draw(); find(`job:${id}`)?.focus({ preventScroll: true }); },
-    wide: () => { env.wide = !env.wide; draw(); },
+    wide: () => { moved = true; env.wide = !env.wide; draw(); },
     fold: (key) => { if (!env.folds.delete(key)) env.folds.add(key); draw(); },
     project: (name) => { env.pick = { project: name, lanes: new Set(), need: false }; draw(); },
     lane: (id) => { env.pick.need = false; if (!env.pick.lanes.delete(id)) env.pick.lanes.add(id); draw(); },
@@ -47,7 +47,7 @@ const env = {
     reload: () => location.reload(),
   },
 };
-// 這一下把說明打開或關掉了：連點兩下時，第二下會落在剛換上來的東西上（遮罩、下一件、連結、底下的卡），不算數。
+// 這一下把說明打開、關掉或換了大小：連點兩下時，第二下會落在剛換上來的東西上（遮罩、下一件、連結、底下的卡），不算數。
 let moved = false;
 const find = (k) => [...document.querySelectorAll('[data-k]')].find((e) => e.dataset.k === k);
 
