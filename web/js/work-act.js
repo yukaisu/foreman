@@ -5,7 +5,7 @@ import { pressable } from './rules.js';
 import { askedQuestion, GLOBAL_WHY, HELD_BY, monthDay, waitingWords, whyText } from './text.js';
 import { draft, resultFor, setDraft } from './act.js';
 import { answerWaits, button, draftSelect, isEnter, modelPick, resultSpan, rowState, tell, throughArea, throughHeld, whyLine } from './rows.js';
-import { dropNotes, jobView, loadJob } from './views.js';
+import { dropNotes, loadJob } from './views.js';
 import { pausedText } from './paused.js';
 import { jobCode } from './work-data.js';
 
@@ -250,25 +250,29 @@ function noHandover(job, { state, data }) {
   if (p?.state === 'stopping') return 'AI 正在停下，約半分鐘後再按一次';
   return p?.state === 'unknown' ? `看不出來怎麼把程式抓回來：${p.why || '後端沒說原因'}` : null;
 }
-async function openSession(job, was, env) {
-  let view = was;
-  // 停好了、又連得上了都不會有通知，手上那份是舊的：先重抓，等到了才組字，不然停好後第一次按還是短句。
-  if (handsOver(job) && (view.state === 'bad' || view.data?.paused_work?.state === 'stopping')) {
-    await loadJob(job);
-    view = jobView(job.id);
-    if (!view) return;
-  }
+// 停好了不會有通知：說明開著、手上那份還是「正在停下」時，隔一會兒自己重抓，停好後第一次按就拿得到。
+// 不在按下去時才等重抓：等的時候換到別件，剪貼簿會被前一件蓋掉。後端按了暫停後 40 秒內都回正在停下（paused_work.rs 的 SETTLING），10 秒是最多晚這麼久。
+export const SETTLE_MS = 10_000;
+let settle = null;
+function watchSettle(job, view) {
+  if (!handsOver(job) || view.data?.paused_work?.state !== 'stopping') {
+    clearTimeout(settle);
+    settle = null;
+  } else settle ??= setTimeout(() => { settle = null; loadJob(job); }, SETTLE_MS);
+}
+async function openSession(job, view, env) {
   const text = sessionText(job, view.state === 'ok' ? view.data : null);
   const why = noHandover(job, view);
   try {
     await navigator.clipboard.writeText(text);
     copied = { id: job.id, text: why ? `已複製怎麼看這件；${why}` : '已複製，貼到編輯器的新對話' };
   } catch {
-    // 交接那段很長（含計畫全文），不整段印在這裡：上面的內容有「抓回來」那行可以選。
+    // 交接那段很長（含計畫全文），不整段印在這裡：〔摘要〕裡有「抓回來」那行可以選。
     const long = handsOver(job) && pausedText(job, view.state === 'ok' ? view.data : null);
-    copied = { id: job.id, text: long ? '複製不了：把「抓回來」那行自己選起來複製' : `複製不了，請自己選起來：${text}${why ? `（${why}）` : ''}` };
+    copied = { id: job.id, text: long ? '複製不了：到〔摘要〕把「抓回來」那行自己選起來複製' : `複製不了，請自己選起來：${text}${why ? `（${why}）` : ''}` };
   }
   env.on.redraw();
+  if (why && view.state === 'bad') loadJob(job); // 又連得上了也不會有通知：順手重抓，再按就有
 }
 
 // ---- 整塊按鈕區 ----
@@ -284,6 +288,8 @@ export function closePop() {
 // 換一件或關掉說明：上一件的浮框與複製的字不留。
 export function forgetJob() {
   closePop();
+  clearTimeout(settle);
+  settle = null;
   ui.job = null;
   copied = null;
 }
@@ -299,6 +305,7 @@ export function renderAct(job, view, tab, env) {
   const r = resultFor(job.id);
   if (r?.phase === 'ok' && r !== ui.seen) closePop();
   ui.seen = r;
+  watchSettle(job, view);
   if (tab === 'chat') return h('div', { class: 'dfoot' }, h('div', { class: 'fa' }, view.foot('chat') ?? h('p', { class: 'foot-note' }, '這件現在不收對話。')));
   const { ctx } = view;
   const parts = view.parts();

@@ -9,7 +9,7 @@
 import { NEXT_QUESTION_MS } from '../web/js/act.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { NOT_DRAWN } from '../web/js/work-act.js';
+import { NOT_DRAWN, SETTLE_MS } from '../web/js/work-act.js';
 import { WEB_ROOT } from './web-dev.mjs';
 
 const WIDTHS = [845, 1200, 1920];
@@ -981,8 +981,9 @@ export function workCheck({ openPage, measure, snap, base, out }) {
       ok(await has('.dfoot', '已複製怎麼看這件；AI 正在停下，約半分鐘後再按一次'), '正在停下該寫原因');
       ok((await clip()) === '看 foreman 工作 443：先跑 foreman job show 443', '正在停下時複製短句');
       await look('正在停下');
-      // 停好了不會有通知：停好後第一次按就要拿得到。
+      // 停好了不會有通知：說明開著會自己重抓，停好後第一次按就要拿得到。
       box.paused = { state: 'ready', branch: 'feat/shelf', at: '/repo', fetch: 'git fetch /repo feat/shelf:feat/shelf', on_github: false, unsaved: false };
+      ok(await page.waitForFunction(() => document.querySelector('#sheet-body')?.textContent.includes('git fetch'), null, { timeout: SETTLE_MS + 5000 }).then(() => true, () => false), '停好後說明該自己換成抓得回來的樣子');
       await page.click('[data-k="session"]');
       ok(await has('.dfoot', '已複製，貼到編輯器的新對話'), '準備好後再按該寫已複製');
       ok(/暫停中[^]*git fetch \/repo feat\/shelf/.test(await clip()), '準備好後複製到的該有分支與抓回來的指令');

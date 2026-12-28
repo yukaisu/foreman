@@ -57,7 +57,7 @@ const { dueDelay, HELD_BY, resultText, waitText } = await import('../js/text.js'
 const { jobView, loadJob, setupViews } = await import('../js/views.js');
 const { h } = await import('../js/dom.js');
 const { openOther, otherView } = await import('../js/work-other.js');
-const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, laneNote, NOT_DRAWN, renderAct, reopenRow, sessionText, waitInput, WAITS, WHAT_MAX } = await import('../js/work-act.js');
+const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, laneNote, NOT_DRAWN, renderAct, reopenRow, sessionText, SETTLE_MS, waitInput, WAITS, WHAT_MAX } = await import('../js/work-act.js');
 
 const DAY = 86_400_000;
 const dir = new URL('../fixtures/', import.meta.url);
@@ -398,19 +398,17 @@ test('〔開啟 session〕按下去：暫停的帶得到交接那段；帶不到
   await start(ready);
   navigator.clipboard.writeText = async () => { throw new Error('不准'); };
   got = await go();
-  assert.match(got[1], /複製不了：把「抓回來」那行自己選起來複製/);
+  assert.match(got[1], /複製不了：到〔摘要〕把「抓回來」那行自己選起來複製/);
   assert.ok(!got[1].includes('接著做這件工作'));
   navigator.clipboard.writeText = async (t) => { clip = t; };
 
-  // 正在停下：後端這時怎麼抓都還是正在停下；停好了不會有通知，停好後第一次按就要拿得到。
   await start({ state: 'stopping' });
   got = await go();
   assert.equal(got[0], short);
   assert.match(got[1], /已複製怎麼看這件；AI 正在停下，約半分鐘後再按一次/);
   panel(ready);
-  assert.match((await go())[0], /接著做這件工作/);
 
-  // 抓不到：手上有上次的也不拿來用（可能是舊的）；連得上了第一次按就有。
+  // 抓不到：手上有上次的也不拿來用（可能是舊的）；按的那一下順手重抓，連得上了再按就有。
   const up = globalThis.fetch;
   globalThis.fetch = async () => { throw new Error('斷線'); };
   await loadJob(jobOf(443));
@@ -418,6 +416,7 @@ test('〔開啟 session〕按下去：暫停的帶得到交接那段；帶不到
   assert.equal(got[0], short);
   assert.match(got[1], /接手要用的那段拿不到，重新整理再按/);
   globalThis.fetch = up;
+  await go();
   assert.match((await go())[0], /接著做這件工作/);
 
   // 還在讀。
@@ -430,6 +429,36 @@ test('〔開啟 session〕按下去：暫停的帶得到交接那段；帶不到
   panel(ready);
   free(await globalThis.fetch());
   await reading;
+});
+
+test('正在停下的說明開著：隔一會兒自己重抓，停好後第一次按就拿得到；關掉說明就不再抓', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settled = () => new Promise((ok) => setImmediate(ok));
+  let clip;
+  let asked = 0;
+  let now = { state: 'stopping' };
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async (x) => { clip = x; } } } });
+  globalThis.fetch = async () => { asked++; return { ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: { paused_work: now } }) }; };
+  const wait = async () => { foot(443); t.mock.timers.tick(SETTLE_MS); await settled(); };
+  show(normal());
+  await loadJob(jobOf(443));
+  foot(443);
+  foot(443);
+  await wait();
+  assert.equal(asked, 2, '重畫好幾次也只排一次');
+  now = { state: 'ready', branch: 'b', at: '/r', fetch: 'git fetch /r b:b', on_github: false, unsaved: false };
+  await wait();
+  byK(foot(443), 'session').click();
+  assert.match(clip, /接著做這件工作/, '停好後第一次按');
+  await wait();
+  assert.equal(asked, 3, '準備好了就不再抓');
+  now = { state: 'stopping' };
+  await loadJob(jobOf(443));
+  foot(443);
+  forgetJob();
+  t.mock.timers.tick(SETTLE_MS);
+  await settled();
+  assert.equal(asked, 4, '關掉說明就不再抓');
 });
 
 test('停在答題也能暫停：選項上寫明那題不留、留得住的是哪個', () => {
