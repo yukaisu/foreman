@@ -105,7 +105,15 @@ fn a_name_needs_one_bar_and_words_on_both_sides() {
         );
     }
     assert_eq!(bad(&with("after", Some("一\n二".into())), true), ["after"]);
-    for text in ["前\u{200b}", "前\u{2028}後", "前\u{2066}後", "\u{200d}"] {
+    for text in [
+        "前\u{200b}",
+        "前\u{2028}後",
+        "前\u{2066}後",
+        "\u{200d}",
+        "\u{ad}",
+        "\u{3164}",
+        "\u{2800}",
+    ] {
         assert_eq!(bad(&with("after", Some(text.into())), true), ["after"]);
     }
     // 接成一個表情符號用的那個字不算看不見的字。
