@@ -8,7 +8,7 @@ mod store_common;
 mod web_common;
 mod web_store;
 
-use foreman::store::Actor;
+use foreman::store::{Actor, Shelf};
 use foreman_core::decide::{Event, Status, Why};
 use std::path::Path;
 use std::process::Command;
@@ -241,6 +241,7 @@ fn the_same_button_is_called_what_the_card_calls_it() {
             w.you_said(job, "標題改短一點");
         }
     }
+    w.shelve(w.ids["outside_paused"], Shelf::ThisWeek);
     for key in ["no_reject_to", "confirm_start"] {
         w.exec(
             "UPDATE jobs SET place = 'paused', started = 0, version = version + 1 WHERE id = ?1",
@@ -269,6 +270,12 @@ fn the_same_button_is_called_what_the_card_calls_it() {
         ),
         ("over_size", "請他先按〔交回 wf〕", "〔暫停〕"),
         ("working", "請他先按〔暫停〕", "〔交回 wf〕"),
+        // 移到「暫停」又拉回本週、還沒開始：那張卡不在了，那顆叫回〔暫停〕。
+        ("outside_paused", "請他先按〔暫停〕", "〔交回 wf〕"),
+        // 合掉的、正在合併的：不叫他拿回編輯器改。
+        ("paused_merged", "要改請另開一件", "要在編輯器裡改程式"),
+        ("n_broken_merged", "要改請另開一件", "要在編輯器裡改程式"),
+        ("merging_now", "不要直接改這件的程式", "要在編輯器裡改程式"),
         // 暫停中的：拿回編輯器的那顆在「暫停」的卡上；退不回去的關卡，開始之後也沒有那顆。
         (
             "no_reject_to",
@@ -661,7 +668,7 @@ fn a_merge_that_failed_points_at_a_way_that_exists() {
     w.exec(sql, [paused]);
     let chat = "只存筆記不會改，請他先在〔對話〕說，";
     let then =
-        "按〔重試〕（PR 裡有別人推的提交時，那顆叫〔放行重跑〕），再停到合併那關時按〔退回去修〕。";
+        "按〔重試〕（有的時候那顆叫〔放行重跑〕，看卡上寫哪個），再停到合併那關時按〔退回去修〕。";
     for (job, want) in [
         (failed, format!("{chat}{then}")),
         (paused, format!("{chat}開始這件之後{then}")),

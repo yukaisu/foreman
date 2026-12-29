@@ -356,9 +356,11 @@ fn guide(
         parts.push("live");
         // 正在合併這類停不下來的時候沒有〔暫停〕。
         let pauses = panel.can("B22");
-        if pauses {
+        // 已經在 GitHub 上合掉的，拿回去改也是白做：那句「要改請另開一件」在最後。
+        let fixable = pr != Some(MERGED);
+        if pauses && fixable {
             parts.push("edit-here");
-        } else if row.place == Place::Paused {
+        } else if row.place == Place::Paused && fixable {
             parts.push("edit-paused");
         }
         if is_lead(table) {
@@ -436,8 +438,8 @@ fn guide(
                             (true, true) => {
                                 "要照他在〔對話〕說的改按〔送回去修〕，那幾句不用了才按〔這幾句不用了，放行重跑〕"
                             }
-                            (false, false) => "再試按〔重試〕（PR 裡有別人推的提交時，那顆叫〔放行重跑〕）",
-                            (false, true) => "他在〔對話〕說的那幾句不用了，才按〔這幾句不用了，重試〕",
+                            (false, false) => "再試按〔重試〕（有的時候那顆叫〔放行重跑〕，看卡上寫哪個）",
+                            (false, true) => "他在〔對話〕說的那幾句不用了，才按〔這幾句不用了，重試〕（有的時候那顆叫〔這幾句不用了，放行重跑〕，看卡上寫哪個）",
                         }
                         .to_string();
                     } else {
@@ -459,7 +461,7 @@ fn guide(
             _ => {}
         }
     }
-    // 停在小修的「改太多」「改到不能改的」時，〔暫停〕那顆叫〔交回 wf〕。
+    // 停在小修的「改太多」「改到不能改的」、卡還在時，〔暫停〕那顆叫〔交回 wf〕。
     let pause = match (status, table) {
         (
             Status::WaitingYou {
@@ -468,10 +470,11 @@ fn guide(
                 ..
             },
             Some(t),
-        ) if matches!(
-            gate_ask(ask_at(t, *step)),
-            GateAsk::Kind(GateKind::OverSize | GateKind::Outside)
-        ) =>
+        ) if may_go(row.place, row.started)
+            && matches!(
+                gate_ask(ask_at(t, *step)),
+                GateAsk::Kind(GateKind::OverSize | GateKind::Outside)
+            ) =>
         {
             "〔交回 wf〕"
         }
