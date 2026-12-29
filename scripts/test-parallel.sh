@@ -110,12 +110,14 @@ export TEST_PARALLEL_FILE_MAX
 # stuck_hundred 單獨跑只要 16 秒，但吃 CPU，在 GitHub 上跟別人一起跑要 30～75 秒；太晚起的話最後只剩它在跑。
 # claude_check 真的等滿一次 60 秒，所以也排前面。
 # redteam_run 在 GitHub 上最久（同時 8 個時 100 秒），照字母排要到第 101 秒才起，最後 24 秒只剩它在跑；store_open、web_press_table 也是排在後面的久的。
-first=(stuck_hundred redteam_run claude_check stage_four_walk run_and_worker_kill swap_kill store_open web_press_table cli_run_claude check_alongside run_kill service_install claude_versions worker_kill worker_systemd)
+first=(stuck_hundred redteam_run claude_check stage_four_walk run_and_worker_kill swap_kill store_open web_press_table cli_run_claude check_alongside run_kill service_install claude_versions worker_kill)
 # 等其他都跑完才一個一個單獨跑；名字也在 first 裡時以這裡為準。單獨跑還是紅，是它本身的問題，另外查，不要調這支腳本。
 # guard_control 量「判一行很長的指令不能超過 20 秒」，很吃 CPU：在 GitHub 上同時 8 個、機器慢時被擠到 20.6 秒，自己跑只要幾秒。
-# 以前放過 run_restart（鎖被剛起的子程式短暫帶走）與 worker_systemd（問系統時偶爾回連不上），測試都改好了（#115），
-# 單獨放最後在 GitHub 上多花約 16 秒，所以拿掉了。哪個檔同時跑才會紅、又一時修不好，再放進來。
-alone=(guard_control)
+# worker_systemd 看叫停的工人有沒有準時消失：foreman 跑檢查時，私用的 systemd（own-systemd.sh）跟同時在跑的測試搶同一份 CPU，
+# 收一個工人從幾十毫秒變成好幾秒（限五顆核心、旁邊 14 支，交替各 3 輪：一起跑都紅，排最後都過）。單獨跑約 11 秒。
+# 它以前也放過，那時紅的是另一個原因（問系統時偶爾回連不上），修好（#115）後拿掉（#128）；檢查改用私用的 systemd（#546）後變成最常紅的，再放回來。
+# 以前也放過 run_restart（鎖被剛起的子程式短暫帶走），測試改好了就拿掉了。哪個檔同時跑才會紅、又一時修不好，再放進來。
+alone=(guard_control worker_systemd)
 
 # 程序 $1 有沒有拿著鎖。只看「檔開著、而且系統記它拿到了」，還在排隊的不算；不看程式叫什麼名字，哪種寫法拿的都認得。
 holds_lock() {

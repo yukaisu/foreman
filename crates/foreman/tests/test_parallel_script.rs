@@ -313,6 +313,25 @@ fn alone_one_starts_after_all_others_end() {
     }
 }
 
+/// `worker_systemd` 在腳本真正的名單上是單獨跑的：跟別的擠在一起時系統收工人變慢，會冤枉變紅。
+/// 用腳本原本的名單（不換成假的），從名單拿掉這支就紅。
+#[test]
+fn worker_systemd_waits_for_all_others() {
+    let ran = run_fakes(
+        "tp-alone-real",
+        &[
+            fake(
+                "worker_systemd",
+                "[ -e \"$M/a.end\" ] && [ -e \"$M/b.end\" ]",
+            ),
+            fake("a", "sleep 0.3; : > \"$M/$N.end\""),
+            fake("b", "sleep 0.3; : > \"$M/$N.end\""),
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, Some(0), "別的還沒跑完就起了：{}", ran.all);
+}
+
 /// 單獨跑的那個連包著它的那層都被砍（記憶體不夠時）：照樣走到總結，說出是哪個檔沒回報。
 #[test]
 fn alone_one_whose_wrapper_is_killed_still_gets_a_summary() {
