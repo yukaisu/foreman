@@ -794,6 +794,21 @@ fn shipped_lead(name: &str) -> World {
     w
 }
 
+/// 同一個功能不拆成好幾件：各自審、各自等一輪檢查，使用者要等好幾倍的時間。
+#[test]
+fn the_prompt_keeps_one_feature_in_one_job() {
+    let text = taught();
+    let rule = text
+        .split("\n\n")
+        .find(|p| p.contains("同一個功能預設放同一件"))
+        .expect("〈在底下加工作〉沒寫同一個功能預設放同一件");
+    for want in ["要分頭寫", "同一件裡的幾段", "最後一起審、一起測"] {
+        assert!(rule.contains(want), "少了「{want}」：{rule}");
+    }
+    // 要在教怎麼寫 `children` 之前看到：先想要不要拆，再寫。
+    assert!(text.find(rule) < text.find("要加的寫在 `children`"));
+}
+
 /// 用正式的表開的：題目會印可以加的工作、交的也收。題目檔拿掉 `children` 那個字會紅。
 #[test]
 fn the_shipped_lead_teaches_how_to_add() {

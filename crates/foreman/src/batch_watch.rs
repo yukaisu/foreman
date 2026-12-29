@@ -1,13 +1,13 @@
-//! 大檢查出錯時首頁看得到：讀定時那支（`scripts/batch-local.mjs`）的紀錄檔，有事就開提醒（`ALERT_BATCH`）。
+//! 大檢查出錯、合併前的小檢查變慢時首頁看得到：讀定時那支（`scripts/batch-local.mjs`）的紀錄檔，有事就開提醒（`ALERT_BATCH`）。
 //!
 //! 由控制程式去讀、不等那支來通知：它整個停掉時沒有人會來通知，讀檔才看得出來。要顯示的整句多半由那支寫好放在
 //! 紀錄檔的 `alerts`，這裡只多判一則「定時很久沒動靜」（`quiet`）。沒有紀錄檔、檔裡沒有 `at`（沒裝過定時、拿掉了）
-//! 七則都收。
+//! 八則都收。
 //!
 //! 直接在巡查那條執行緒讀：本機小檔、跟資料檔同一顆硬碟，資料檔每輪都在讀，它卡住時巡查本來就停了。
 //!
 //! 重試：讀不了紀錄檔、提醒寫不進去都當成暫時的，`LOOK` 後再試、不設次數上限。只讀一個小檔、寫一列，重做沒有副作用。
-//! 讀不了、讀不懂時另外六則不動，連續 `GRACE` 還是這樣才在 `quiet` 那則說。
+//! 讀不了、讀不懂時另外七則不動，連續 `GRACE` 還是這樣才在 `quiet` 那則說。
 
 use crate::read_file::read_regular;
 use crate::shipped::Tell;
@@ -18,9 +18,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// 這種提醒的 `subject`。前六個是紀錄檔 `alerts` 的鍵（跟 `batch-local.mjs` 的 `ALERTS` 同一份），最後一個是這裡判的。
-pub const KEYS: [&str; 7] = [
-    "result", "untested", "late", "stuck", "offline", "minutes", "quiet",
+/// 這種提醒的 `subject`。前七個是紀錄檔 `alerts` 的鍵（跟 `batch-local.mjs` 的 `ALERTS` 同一份），最後一個是這裡判的。
+pub const KEYS: [&str; 8] = [
+    "result", "untested", "late", "stuck", "offline", "minutes", "slow", "quiet",
 ];
 /// 定時超過這麼久沒動就算停了。跟 `batch.mjs` 的 `STALE_MIN` 同一個數字。
 pub const STALE_MIN: i64 = 90;
@@ -28,16 +28,16 @@ pub const STALE_MIN: i64 = 90;
 pub const LOOK: Duration = Duration::from_secs(30);
 /// 過期或讀不懂要連續看到這麼久才說：剛開機、剛睡醒時定時還沒來得及跑。定時每 10 分鐘一次，20 分鐘夠它跑到。
 pub const GRACE: Duration = Duration::from_secs(20 * 60);
-/// 紀錄檔最多讀多大。平常不到 4 KB。
+/// 紀錄檔最多讀多大。平常不到 20 KB，多半是小檢查最近 40 輪各花幾分鐘。
 const MAX_BYTES: u64 = 64 << 10;
 
 /// 紀錄檔現在的樣子。
 enum Record {
-    /// 沒裝定時：七則都收。
+    /// 沒裝定時：八則都收。
     Off,
     Seen {
         at: Millis,
-        alerts: [Option<String>; 6],
+        alerts: [Option<String>; 7],
         unknown: Vec<String>,
     },
 }
@@ -52,8 +52,8 @@ pub struct BatchWatch {
     next: Option<Instant>,
     /// 從什麼時候起一直是過期或讀不懂的。
     bad_since: Option<Instant>,
-    /// 上次交出去的七則，照 `KEYS`；`None` 是這次開著還沒交過（關著時好了的，舊的那則要收）。
-    told: [Want; 7],
+    /// 上次交出去的八則，照 `KEYS`；`None` 是這次開著還沒交過（關著時好了的，舊的那則要收）。
+    told: [Want; 8],
     /// 上次印的行，一樣就不再印。
     said: Vec<String>,
 }
@@ -79,7 +79,7 @@ impl BatchWatch {
         };
         self.next = Some(at + LOOK);
         let mut lines = Vec::new();
-        let want: [Want; 7] = match read(&file) {
+        let want: [Want; 8] = match read(&file) {
             Ok(Record::Off) => {
                 self.bad_since = None;
                 std::array::from_fn(|_| Some(None))
@@ -109,8 +109,8 @@ impl BatchWatch {
             }
             Err(why) => {
                 lines.push(format!("讀不了大檢查的紀錄檔：{why}"));
-                let mut want: [Want; 7] = Default::default();
-                want[6] = self.lasted(at).then(|| Some(unreadable(&file)));
+                let mut want: [Want; 8] = Default::default();
+                want[7] = self.lasted(at).then(|| Some(unreadable(&file)));
                 want
             }
         };
@@ -169,7 +169,7 @@ fn read(file: &Path) -> Result<Record, String> {
         return Ok(Record::Off);
     };
     let at = at.as_i64().ok_or("at 不是整數")?;
-    let (mut alerts, mut unknown) = (<[Option<String>; 6]>::default(), Vec::new());
+    let (mut alerts, mut unknown) = (<[Option<String>; 7]>::default(), Vec::new());
     if let Some(all) = top.get("alerts") {
         for (key, text) in all.as_object().ok_or("alerts 不是物件")? {
             let Some((slot, _)) = alerts.iter_mut().zip(KEYS).find(|(_, k)| k == key) else {

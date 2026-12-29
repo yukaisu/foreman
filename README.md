@@ -50,7 +50,18 @@ cargo test --workspace --locked
 
 測試用的暫存資料夾放在 `/dev/shm`（在記憶體裡，不在磁碟上），名字是 `foreman-<種類>-<程序編號>-<測試名>`：過了就刪；沒過留著，路徑印在失敗訊息的「留著給查：…」那行，一小時後下一次跑測試時自動清掉。放記憶體是因為測試裡的程式每寫一筆都要等磁碟確認，好幾支一起放磁碟時要排隊，機器忙時整套會被拖慢到紅。要放別處就設 `TMPDIR`（例如 `TMPDIR=/tmp cargo test …`）。
 
-推上去之前跑 `bash scripts/checks.sh small`（要先裝 `jq` 與 `node`，只在 Linux 上跑過）：排版、程式寫法檢查、測試、網頁測試一次跑完，最後一行是「全過」或「紅：…」。跑得久的測試檔只挑跟這次改動有關的，會跑哪些加 `--list` 看。GitHub 上跑的是同一支，但 repo 是私人時那邊不跑 Rust 測試（每月的免費分鐘數不夠），所以推之前本機這次省不得。
+推上去之前跑 `bash scripts/checks.sh near`（要先裝 `jq` 與 `node`，只在 Linux 上跑過）：排版、程式寫法檢查，加上跟「上次推上去之後的改動」有關的測試；改到畫面時照樣開瀏覽器檢查。repo 是公開的時候這樣就夠，完整的那一輪由 GitHub 跑，最後一行是「有關的都過（完整的那輪在 GitHub 跑）」。repo 是私人的、變數 `PR_TESTS` 設成 `no`、或查不到時，GitHub 不會跑後端測試，它自己改跑完整的小檢查（就是 `bash scripts/checks.sh small`）並印原因，最後一行是「全過」或「紅：…」。會跑哪些加 `--list` 看。
+
+完整的小檢查也不是每次都全跑，看這次改到哪些檔（`scripts/long-tests.mjs` 挑），開頭會印是哪一種：
+
+| 這次改到的 | 後端測試跑哪些 | 印什麼 |
+|---|---|---|
+| 網頁檔（可以連同 README、測試檔、只改名單的檢查腳本） | 只跑會讀到那些檔的 | `這次算：只改網頁` |
+| 只有 README、測試檔、檢查腳本的名單 | 一樣只跑有關的 | `這次算：一般改動` |
+| 其他 | 短的全跑，跑得久的只挑有關的 | `這次算：一般改動` |
+| 編譯設定、檢查腳本的做法、GitHub 設定 | 全部 | 多一行 `全跑，因為改到 Cargo.toml` |
+
+下一行印跑幾個、留給大檢查幾個，例如 `後端測試跑 40 個、留給大檢查 220 個`。合併後的大檢查照樣一支都不少。
 
 它底下用 `bash scripts/test-parallel.sh` 跑測試：好幾個測試檔同時跑（幾個看這台有幾顆核心，寫在腳本開頭），比 `cargo test` 快很多；成功時最後一行是「N 個測試檔：N 過、0 不過；…」。要跑全部的測試就直接用它。它一台電腦一次只跑一套：印「前面還有一套在跑…，等它」是在排隊，不用另外處理。一個測試檔最多跑 5 分鐘，到了會停掉、算不過，寫「超過 300 秒，停掉了」；要改長短設 `FOREMAN_TEST_FILE_MAX`（秒）。
 
@@ -62,7 +73,7 @@ cargo test --locked -p foreman --test all store_open::
 
 應該看到 `test result: ok.`，前面的測試名都是 `store_open::` 開頭。名字是別的檔名結尾的要另外排掉，例如只跑 `worker_kill` 要在最後加 `-- --skip run_and_worker_kill::`，不然 `run_and_worker_kill` 也會跑。有 6 個檔照舊各自一支（列在 `crates/foreman/Cargo.toml`），用 `--test <檔名>`。
 
-加測試檔：檔案放 `crates/foreman/tests/`，再到 `crates/foreman/tests/all/main.rs` 照字母順序登記兩行。沒登記的檔不會編、不會跑，自動檢查會紅並寫出檔名。會改環境變數這類整個程式共用東西的檔要自己一支，寫法在那支檔的開頭。單獨一檔要跑超過 10 秒的，再加進 `scripts/long-tests.mjs`，寫明改到哪些檔才要跑它；忘了加只會每次都跑，比較慢。新的程式檔沒有任何久的測試認領時，自動檢查會紅，並寫要補在哪。
+加測試檔：檔案放 `crates/foreman/tests/`，再到 `crates/foreman/tests/all/main.rs` 照字母順序登記兩行。沒登記的檔不會編、不會跑，自動檢查會紅並寫出檔名。會改環境變數這類整個程式共用東西的檔要自己一支，寫法在那支檔的開頭。單獨一檔要跑超過 10 秒的，再加進 `scripts/long-tests.mjs` 的 `LONG`，寫明改到哪些檔才要跑它，秒數寫進 `SECONDS`（分台跑時照它分）；忘了加只會每次都跑，比較慢。會讀網頁檔的不用登記，程式從原始碼看得出來；看不出讀哪個檔的當成全部都讀，想在只改網頁時不跑它，要在 `READS_ANYWAY` 寫理由。新的程式檔沒有任何久的測試認領時，自動檢查會紅，並寫要補在哪。
 
 **新測試不能拿秒數判斷過不過。** 電腦一忙什麼都變慢，「3 秒內要做完」「睡 0.3 秒再看」這種測試就會紅，但程式沒壞。「網頁測試」那步會掃 `crates/*/tests` 的 `.rs`，與 `web/tests`、`scripts` 的 `.mjs`、`.js`、`.sh`，新寫的會紅，印出哪個檔第幾行。只想跑這一項：
 
@@ -113,9 +124,35 @@ foreman project set foreman --path ~/workspace/foreman --branch main --checks sc
 - **跳過的那幾支**列在 `scripts/checks-leave.txt`，合併後的大檢查會跑到。只收在那個環境裡一定跑不了的（要系統替測試開的程式各自限記憶體、分處理器，或驗的就是「開不出服務」），寫明原因才加；偶爾才紅的不能放。自己編成一支的測試檔（`crates/foreman/Cargo.toml` 列的，例如 `swap_kill`）裡的加不了，會停在「不認得的測試」。
 - **編譯失敗時**名字是 `測試（說不出是哪個檔）`，foreman 會整步重跑一次。重跑時編得過、換成某個測試檔紅的，這一輪的原因裡只看得到這個名字與第一次的編譯錯誤，下一輪才看得到是哪個檔。
 
-PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑。所以開 PR 請先開成草稿（`gh pr create --draft`），草稿期間改在本機跑 `bash scripts/checks.sh small`，改好要送審再標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕）。repo 是私人時那一輪不跑 Rust 測試，結果會寫「沒跑：Rust 測試」，綠的不代表測試過了。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
+PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑。所以開 PR 請先開成草稿（`gh pr create --draft`），每次推之前在本機跑 `bash scripts/checks.sh near`。repo 是公開的時候，送審的同時就標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕），讓 GitHub 那輪跟審查一起跑。repo 是私人時，審查沒剩問題才標：那一輪要扣分鐘數，也不跑後端測試（那 4 台顯示跳過），綠的不代表測試過了，靠推之前本機那次。兩種都要最後一版審過、檢查綠了才合。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
+
+標成可以審之後，PR 頁會列 5 個檢查：`test` 跑排版、語法檢查、行數、網頁測試，`rust (1)` 到 `rust (4)` 各跑一份後端測試；任何一個紅，這一輪就是紅的。
 
 同一個 PR 推了新的，還在跑的舊那輪會停掉。別人先合進 main 時，自己的 PR 不用跟著更新，沒有文字衝突就照合。目標不是 main、也不是 `rc/`（急修，見〈急修：只把一個修正換上正式版〉）的 PR 不跑檢查；目標改成 main 之後，還是草稿的標成可以審就會跑，已經標成可以審的要再推一次。
+
+### 小檢查花多久
+
+目標是中位數：只改網頁的 3 分鐘內，一般改動 6 分鐘內。看最近每一輪：
+
+```
+node scripts/batch.mjs ci
+```
+
+印的樣子（一般改動那幾行一樣）：
+
+```
+只改網頁：量了 5 輪，中位數 2.7 分鐘（目標 3 分鐘，達到）
+  最近一輪主要慢在測試：checks_script 31 秒、stage_script_readme 28 秒、web_server 9 秒
+  12/30 10:20  2.7 分鐘　慢在測試：checks_script 31 秒、stage_script_readme 28 秒、web_server 9 秒　https://github.com/…/runs/1
+```
+
+時間從第一台開工算到最後一台結束，只算綠的那幾輪。結束碼：0 沒有超過、或還不到 5 輪；1 有一類的中位數超過；2 查不到 GitHub。裝了〈大檢查〉那支定時的電腦會每小時看一次，同一類連續 5 輪超過，首頁就會寫。
+
+超過時照這個順序，不要先放寬目標：
+
+1. 慢在測試：把最久的那個測試檔拆成兩個，登記到 `tests/all/main.rs`；秒數跟 `scripts/long-tests.mjs` 的 `SECONDS` 差很多時一起改，分台才分得勻。
+2. 慢在編譯測試：看那一台「拿編好的外部套件」那步有沒有拿到。沒拿到就看 `外部套件` 那份設定（`packages.yml`）最近一次有沒有成功。它在 main 上把外部套件編好存起來，套件有變時存新的，另外每天看一次還在不在；PR 只拿不存，拿不到就從零編，多二、三十秒。
+3. 兩樣都做了還是超過：停下來跟使用者講差多少、慢在哪。
 
 ### 大檢查：合進 main 之後攢一批跑
 
@@ -192,6 +229,7 @@ PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁�
 - **輪到這台就跑一輪**：最新那一筆還不知道好壞、離這台上一輪滿 4 小時（用 `round` 跑的也算）、電腦有空。硬碟、處理器、記憶體、`/dev/shm` 任一樣吃緊就 10 分鐘後再看（門檻在 `batch-local.mjs` 的 `busy`），等滿 12 小時還沒空就叫人，不硬跑。
 - **沒跑起來就下次再試**：專用資料夾有沒提交的改動、少工具、抓不到程式時什麼都不標；連續 3 次叫一次人。看原因：`journalctl --user -u foreman-batch -n 50`。
 - **repo 是私人時，每天記一行 GitHub 用了幾分鐘**：在 `~/.local/share/foreman-batch/minutes.tsv`，三欄是日期（UTC）、當天、這個月累計，到 1,600 分叫一次人。照每個工作的時間加的，不是帳單；同一個帳號別的私人 repo 也吃同一份額度，這裡算不到。
+- **每小時看一次合併前的小檢查花多久**：同一類連續 5 輪超過目標就寫進紀錄檔，有一輪回到目標內就收。repo 是私人的、或 `PR_TESTS` 設成 `no` 時不看。查不到 GitHub 只印一行，下次再看。
 - **要讓你看到的寫進紀錄檔，首頁會亮**（系統提醒，跟 `batch-tell` 叫不叫得到無關，好了自己收）。裝了這支定時才有；只有資料檔在預設位置的那一套看，測試環境不看。
 
 | 首頁寫什麼 | 什麼時候亮 | 怎麼辦 |
@@ -203,6 +241,7 @@ PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁�
 | 定時連續出錯 | 每 10 分鐘那支連 6 次沒做完 | 同上 |
 | 定時沒動靜 | 超過 90 分鐘沒動（控制程式連看 20 分鐘才亮）；紀錄檔讀不懂時也在這一行說 | `systemctl --user status foreman-batch.timer`；讀不懂就刪掉它寫的那個檔 |
 | 免費分鐘用了八成以上 | 專案是私人的；換月或改公開後最慢隔天收 | 照〈改在自己的電腦跑〉 |
+| 合併前的小檢查變慢了 | 同一類連續 5 輪超過目標；連續 5 輪讀不出時間時改寫讀不到 | `node scripts/batch.mjs ci` 看每一輪，照〈小檢查花多久〉 |
 
 這台自己的兩道指令，沒有就當沒設定。都是可執行的檔，放在 repo 外面，因為每台不一樣：
 
@@ -219,15 +258,15 @@ exec systemd-run --user --wait --pipe --collect -q -p KillMode=process --setenv=
   notify-send "foreman 大檢查" "$1"
 ```
 
-**合併前 GitHub 那輪要不要跑 Rust 測試**：平常不用管，repo 是公開的就跑，是私人的就不跑。要蓋過它，設 repo 變數 `PR_TESTS`，對之後每個 PR 的檢查生效：
+**合併前 GitHub 那輪要不要跑後端測試**：平常不用管，repo 是公開的就跑（4 台），是私人的那 4 台整個不開。要蓋過它，設 repo 變數 `PR_TESTS`，對之後每個 PR 的檢查生效：
 
 | 想要 | 指令 |
 |---|---|
-| 私人時也跑（分鐘數有剩；估一輪從 3 分鐘變 10 分鐘） | `gh variable set PR_TESTS --body yes` |
+| 私人時也跑（分鐘數有剩；一輪會多開 4 台，估共扣 30 到 40 分鐘） | `gh variable set PR_TESTS --body yes` |
 | 一律不跑 | `gh variable set PR_TESTS --body no` |
 | 回到看公開還是私人 | `gh variable delete PR_TESTS` |
 
-改完用 `gh variable list` 看得到現在的值；寫成別的字等於沒設。
+改完用 `gh variable list` 看得到現在的值；寫成別的字等於沒設。設成 `no` 時，推之前的 `checks.sh near` 會自己改跑完整的小檢查。
 
 **GitHub 的分鐘數用完時**：大檢查照樣在自己的電腦跑，測試環境裝得上；換正式版要等下個月，因為那一筆要在 GitHub 上也全過，急修也一樣。PR 的小檢查跑不了，在本機跑 `bash scripts/checks.sh small`，在 PR 留言寫測的是哪一筆與結果，請有權限的人在 GitHub 頁面上按合併。
 
@@ -3658,7 +3697,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
 整個約 4 分鐘（編譯加真瀏覽器檢查）；新版檢查 Claude Code 的方式改過時，裝之前先驗一輪，再加約 3 分半。在 Claude Code 裡要用背景指令跑：前景指令最多 10 分鐘，撞到上限會停在裝到一半。
 
-換新版的步驟（promote 照這裡做，`crates/foreman/tests/stage_script.rs` 把這裡的指令跟 `scripts/stage.sh` 釘在一起，一邊改了另一邊沒改會紅；試跑與 `cargo install` 之間不要換 commit：`cargo install` 會照當下的程式碼再編一次，換了 commit 試的跟裝的就不是同一份程式）：
+換新版的步驟（promote 照這裡做，`crates/foreman/tests/stage_script_readme.rs` 把這裡的指令跟 `scripts/stage.sh` 釘在一起，一邊改了另一邊沒改會紅；試跑與 `cargo install` 之間不要換 commit：`cargo install` 會照當下的程式碼再編一次，換了 commit 試的跟裝的就不是同一份程式）：
 
 1. 先編、還不裝：
 

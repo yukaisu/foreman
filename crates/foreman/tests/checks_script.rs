@@ -1,5 +1,8 @@
-//! 守 `scripts/checks.sh`（自動檢查只有這一支）與 `scripts/long-tests.mjs`（久的測試檔各跟哪些檔有關）：
+//! 守 `scripts/checks.sh`（自動檢查只有這一支）與 `scripts/long-tests.mjs`（哪幾個後端測試檔要跑）：
 //! - 小檢查挑得對：改到有關的檔、共用模組、測試資料、搬走的檔都挑得到；改到編譯設定就全跑；比不出改了什麼時不會當成沒改。
+//! - 只改網頁時大半的後端測試留給大檢查，會讀網頁檔的一支都不少，不管用哪種寫法讀。只改名單不全跑，改到做法就全跑、說得出是哪個檔。
+//! - 分幾台跑（`--part`）：加起來剛好是全部，不重複、不漏。
+//! - 推之前跑的 `near`：只跑跟上次推上去之後的改動有關的；GitHub 不會跑、或挑不出來時改跑完整的。
 //! - 大檢查一項不少，任何一項紅整輪就紅，前面紅了後面照跑。
 //! - `--no-tests` 只少跑 Rust 測試、寫明沒跑，而且只有 GitHub 上收；測試拿到的設定檔位置是新的空資料夾。
 //! - 紅了再跑一次：偶發的會過而且記得下來，真的壞的不會變綠；說不出是哪個檔紅時整步重跑。
@@ -9,7 +12,7 @@
 //!
 //! 邊界：兩支腳本複製到暫存 git repo 跑，那裡的 `long-tests.mjs` 換成兩個久測試的小清單；`cargo`、`node`、
 //! 測試腳本、行數腳本是假的，只記一行自己怎麼被叫的（`long-tests.mjs` 用真的 node 跑）。
-//! 真的那份清單另外在真的 repo 裡查。需要機器上有 bash、git、node。
+//! 真的那份清單另外在真的 repo 裡查；「只改網頁」那幾支把真的測試檔與腳本整份複製出去挑。`gh` 是假的。需要機器上有 bash、git、node。
 //! 保護不到：真的指令跑起來對不對、在 GitHub 的機器上跑不跑得動（看那一輪）；認領寫得夠不夠寬（靠大檢查補）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -81,10 +84,9 @@ red=target/checks/red-tests.txt
 [ -z "$CASE" ] || [ ! -e "$red" ] || echo "開跑時還留著舊名單" >> "$LOG"
 rm -f "$red"
 line=test-parallel
-case "$1" in
---skip) line="$line --skip $(tr '\n' ' ' < "$2")" ;;
---only) line="$line --only $(tr '\n' ' ' < "$2")" ;;
-esac
+for a in "$@"; do
+  if [ -f "$a" ]; then line="$line $(tr '\n' ' ' < "$a" | sed 's/ $//')"; else line="$line $a"; fi
+done
 [ -n "$CASE" ] || exec did "$line"
 echo "$line" >> "$LOG"
 n=$(grep -c '^test-parallel' "$LOG")
@@ -105,6 +107,15 @@ case "$CASE $n" in
 "empty "*) : > "$red"; exit 1 ;;
 esac
 exit 0
+"#;
+
+/// 假的 gh：`$GH_PRIVATE` 是「專案是不是私人」的回答、`$GH_TESTS` 是變數 PR_TESTS 的值（沒設是 `-`）；沒給就是查不到。
+const GH: &str = r#"#!/bin/sh
+case "$1 $2" in
+"api repos/{owner}/{repo}") [ -n "$GH_PRIVATE" ] || exit 1; echo "$GH_PRIVATE" ;;
+"api repos/{owner}/{repo}/actions/variables?per_page=100") [ -n "$GH_TESTS" ] || exit 1; [ "$GH_TESTS" = - ] || echo "$GH_TESTS" ;;
+*) echo "問了別的：$*" >&2; exit 1 ;;
+esac
 "#;
 
 fn repo_file(path: &str) -> PathBuf {
@@ -130,11 +141,14 @@ impl Ran {
     fn last(&self) -> &str {
         self.result.lines().last().unwrap_or("")
     }
-    /// `--list` 印的「久的測試檔挑到 N 個：…」後面那串。
+    /// `--list` 印的「會跑的後端測試：…」後面那串。
     fn picked(&self) -> Vec<&str> {
-        let line = self.all.lines().find(|l| l.starts_with("久的測試檔挑到 "));
-        let (_, names) = line.expect(&self.all).split_once("個：").unwrap();
+        let line = self.all.lines().find(|l| l.starts_with("會跑的後端測試："));
+        let (_, names) = line.expect(&self.all).split_once('：').unwrap();
         names.split('、').filter(|n| !n.is_empty()).collect()
+    }
+    fn says(&self, line: &str) -> bool {
+        self.all.lines().any(|l| l == line)
     }
 }
 
@@ -173,10 +187,56 @@ impl Site {
             &s.dir.join("bin/node"),
             "#!/bin/sh\ncase \"$1\" in scripts/long-tests.mjs) exec \"$REAL_NODE\" \"$@\" ;; esac\nexec did node \"$@\"\n",
         );
-        s.git(&["init", "-q", "-b", "main"]);
-        s.commit("第一顆");
-        s.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        exec_file::write(&s.dir.join("bin/gh"), GH);
+        s.start();
         s
+    }
+
+    /// 真的測試檔、腳本與網頁整份複製出來的 repo，挑的那支也是真的。只能 `--list`：沒有放假指令。
+    fn real(test: &str) -> Site {
+        let dir = scratch::make("foreman-ws", &format!("checks-{test}"))
+            .canonicalize()
+            .unwrap();
+        let s = Site { dir };
+        std::fs::create_dir_all(s.repo()).unwrap();
+        std::fs::create_dir_all(s.dir.join("bin")).unwrap();
+        let out = Command::new("cp")
+            .arg("-r")
+            .args(
+                [
+                    "crates",
+                    "scripts",
+                    "web",
+                    "tables",
+                    "examples",
+                    "README.md",
+                ]
+                .map(repo_file),
+            )
+            .arg(s.repo())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", said(&out));
+        s.start();
+        s
+    }
+
+    fn start(&self) {
+        self.git(&["init", "-q", "-b", "main"]);
+        self.commit("第一顆");
+        self.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    }
+
+    /// 在這幾個檔最後加一行（原本沒有的就新增），只列會跑什麼，再還原。
+    fn touching(&self, files: &[&str]) -> Ran {
+        for file in files {
+            let old = std::fs::read_to_string(self.repo().join(file)).unwrap_or_default();
+            self.write(file, &format!("{old}# 改了\n"));
+        }
+        let ran = self.run(&["small", "--list"], &[]);
+        self.reset();
+        assert_eq!(ran.code, Some(0), "{files:?}：{}", ran.all);
+        ran
     }
 
     fn repo(&self) -> PathBuf {
@@ -194,6 +254,7 @@ impl Site {
         let real = std::fs::read_to_string(repo_file("scripts/long-tests.mjs")).unwrap();
         let real = set_table(&real, "LONG", long);
         let real = set_table(&real, "READS_ANYWAY", "");
+        let real = set_table(&real, "SECONDS", "");
         self.write(
             "scripts/long-tests.mjs",
             &set_table(&real, "FAST_ONLY", fast_only),
@@ -240,6 +301,8 @@ impl Site {
             .env_remove("CARGO_TARGET_DIR")
             // 在 GitHub 上跑這些測試時它本來就有值，不拿掉就驗不到「本機會被拒絕」。
             .env_remove("GITHUB_ACTIONS")
+            .env_remove("GH_PRIVATE")
+            .env_remove("GH_TESTS")
             .env_remove(check_report::REPORT_ENV)
             .env_remove(check_report::ONLY_ENV)
             .env_remove(check_report::CHECKS_ENV)
@@ -293,9 +356,13 @@ fn the_real_list_has_no_problems() {
     );
 }
 
-const BOTH: &[&str] = &["foreman/slow_store", "foreman/slow_web"];
-const STORE: &[&str] = &["foreman/slow_store"];
-const WEB: &[&str] = &["foreman/slow_web"];
+const QUICK: &str = "foreman/quick";
+const SLOW_STORE: &str = "foreman/slow_store";
+const SLOW_WEB: &str = "foreman/slow_web";
+const ALL: &[&str] = &[QUICK, SLOW_STORE, SLOW_WEB];
+/// 一般改動：短的都跑，久的挑。
+const STORE: &[&str] = &[QUICK, SLOW_STORE];
+const WEB: &[&str] = &[QUICK, SLOW_WEB];
 
 #[test]
 fn small_picks_the_long_tests_that_the_change_touches() {
@@ -305,30 +372,34 @@ fn small_picks_the_long_tests_that_the_change_touches() {
         ("crates/foreman/src/web/mod.rs", WEB),
         // 中文檔名、空白：git 平常會把它印成跳脫過的樣子。
         ("docs/說明 一.md", WEB),
-        // 測試檔自己、直接用的共用模組、模組裡的圖、間接用的共用模組。
-        ("crates/foreman/tests/slow_web.rs", WEB),
-        ("crates/foreman/tests/outer/mod.rs", STORE),
-        ("crates/foreman/tests/outer/shot.png", STORE),
-        ("crates/foreman/tests/inner/mod.rs", STORE),
+        // 測試檔自己、直接用的共用模組、模組裡的圖、間接用的共用模組：只跑用到它的，短的也不全跑。
+        ("crates/foreman/tests/slow_web.rs", &[SLOW_WEB]),
+        ("crates/foreman/tests/quick.rs", &[QUICK]),
+        ("crates/foreman/tests/outer/mod.rs", &[SLOW_STORE]),
+        ("crates/foreman/tests/outer/shot.png", &[SLOW_STORE]),
+        ("crates/foreman/tests/inner/mod.rs", &[SLOW_STORE]),
         // 測試資料：共用模組提到的、只有快的測試提到的、沒人提到的。
-        ("crates/foreman/tests/fixtures/rows/2.json", STORE),
-        ("crates/foreman/tests/fixtures/only-quick/a", &[]),
-        ("crates/foreman/tests/fixtures/nobody/a", BOTH),
+        ("crates/foreman/tests/fixtures/rows/2.json", &[SLOW_STORE]),
+        ("crates/foreman/tests/fixtures/only-quick/a", &[QUICK]),
+        ("crates/foreman/tests/fixtures/nobody/a", ALL),
+        // 登記測試檔的、另外編成執行檔的、沒有測試檔用到的：看不出影響誰，照一般改動。
+        ("crates/foreman/tests/all/main.rs", &[QUICK]),
+        ("crates/foreman/tests/next_version/next.rs", &[QUICK]),
+        ("crates/foreman/tests/lonely/mod.rs", &[QUICK]),
         // 影響全部的。
-        ("Cargo.toml", BOTH),
-        ("Cargo.lock", BOTH),
-        ("crates/foreman/Cargo.toml", BOTH),
-        ("crates/foreman-core/Cargo.toml", BOTH),
-        ("crates/foreman/build.rs", BOTH),
-        ("rust-toolchain.toml", BOTH),
-        (".cargo/config.toml", BOTH),
-        (".github/workflows/ci.yml", BOTH),
-        ("scripts/checks.sh", BOTH),
-        ("scripts/test-parallel.sh", BOTH),
-        ("crates/foreman/build_support/x.rs", BOTH),
+        ("Cargo.toml", ALL),
+        ("Cargo.lock", ALL),
+        ("crates/foreman/Cargo.toml", ALL),
+        ("crates/foreman-core/Cargo.toml", ALL),
+        ("crates/foreman/build.rs", ALL),
+        ("rust-toolchain.toml", ALL),
+        (".cargo/config.toml", ALL),
+        (".github/workflows/ci.yml", ALL),
+        ("scripts/checks.sh", ALL),
+        ("scripts/test-parallel.sh", ALL),
+        ("crates/foreman/build_support/x.rs", ALL),
         // 都沒關係的。
-        ("crates/foreman/src/main.rs", &[]),
-        ("crates/foreman/tests/quick.rs", &[]),
+        ("crates/foreman/src/main.rs", &[QUICK]),
         ("README.md", &[]),
     ] {
         let path = s.repo().join(file);
@@ -337,12 +408,12 @@ fn small_picks_the_long_tests_that_the_change_touches() {
         assert_eq!(s.picked(), want, "{file}");
         s.reset();
     }
-    assert_eq!(s.picked(), [""; 0], "什麼都沒改");
+    assert_eq!(s.picked(), [QUICK], "什麼都沒改");
 
     // 挑選的那支自己：改了要全跑。內容得還能跑，所以只在最後加一行註解。
     let picker = std::fs::read_to_string(s.repo().join("scripts/long-tests.mjs")).unwrap();
     s.write("scripts/long-tests.mjs", &format!("{picker}// 改了\n"));
-    assert_eq!(s.picked(), BOTH);
+    assert_eq!(s.picked(), ALL);
     s.reset();
     // 提交了的也算，不只看工作樹。
     s.write("docs/說明 一.md", "改了\n");
@@ -357,7 +428,7 @@ fn small_picks_the_long_tests_that_the_change_touches() {
     s.reset();
     s.git(&["rm", "-q", "crates/foreman/tests/outer/shot.png"]);
     s.commit("刪檔");
-    assert_eq!(s.picked(), STORE);
+    assert_eq!(s.picked(), [SLOW_STORE]);
 }
 
 /// 沒挑到的真的傳給測試腳本；全跑時不傳名單。
@@ -403,7 +474,7 @@ fn a_broken_picker_runs_every_long_test() {
         ran.log
     );
     assert!(
-        ran.all.contains("久的全跑") && !ran.all.contains("挑到"),
+        ran.all.contains("挑不出有關的測試檔，全部都跑") && !ran.all.contains("slow_store"),
         "{}",
         ran.all
     );
@@ -476,7 +547,8 @@ fn an_unknown_base_never_means_nothing_changed() {
     s.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     let ran = s.run(&["small", "--list"], &[]);
     assert_eq!(ran.code, Some(0), "{}", ran.all);
-    assert_eq!(ran.picked(), BOTH, "{}", ran.all);
+    assert_eq!(ran.picked(), ALL, "{}", ran.all);
+    assert!(ran.says("全跑，因為比不出改了什麼"), "{}", ran.all);
     assert!(
         ran.all.contains("當成全部改了") && ran.all.contains("瀏覽器配假資料"),
         "{}",
@@ -527,6 +599,14 @@ const SMALL: &[&str] = &[
     "control-lines",
     "node --test web/tests/a.test.mjs",
 ];
+/// 只改網頁：小清單裡沒有人讀網頁檔，三個都留給大檢查。
+const SMALL_WEB: &[&str] = &[
+    SMALL[0],
+    SMALL[1],
+    "test-parallel --skip foreman/quick foreman/slow_store foreman/slow_web",
+    SMALL[3],
+    SMALL[4],
+];
 const FAKE_DATA: &str = "node scripts/web-check.mjs";
 
 /// 改到畫面才跑真瀏覽器；帶 `--no-browser` 時不跑，但要說沒跑。
@@ -549,9 +629,9 @@ fn small_opens_the_browser_only_for_screen_changes() {
     ] {
         s.write(file, "改了\n");
         let ran = s.run(&["small"], &[]);
-        assert_eq!(ran.log, [SMALL, &[FAKE_DATA]].concat(), "{file}");
+        assert_eq!(ran.log, [SMALL_WEB, &[FAKE_DATA]].concat(), "{file}");
         let ran = s.run(&["small", "--no-browser"], &[]);
-        assert_eq!(ran.log, SMALL, "{file}");
+        assert_eq!(ran.log, SMALL_WEB, "{file}");
         assert!(
             ran.result.contains("沒跑：瀏覽器，本機與大檢查會跑"),
             "{}",
@@ -569,7 +649,7 @@ fn small_opens_the_browser_only_for_screen_changes() {
 }
 
 const ON_GITHUB: (&str, &str) = ("GITHUB_ACTIONS", "true");
-const NO_TESTS: &str = "沒跑：Rust 測試，推之前在本機跑、合併後的大檢查再跑";
+const NO_TESTS: &str = "這一台沒跑：Rust 測試（公開的專案由另外幾台跑；私人的要在推之前的本機跑）";
 
 /// `--no-tests`：正好少跑 Rust 測試那一項，結果寫明沒跑；其他每一項紅了整輪照樣紅。
 #[test]
@@ -584,9 +664,10 @@ fn without_tests_everything_else_still_counts() {
     assert_eq!(ran.log, rest);
     assert_eq!((ran.code, ran.last()), (Some(0), "全過"), "{}", ran.all);
     assert!(ran.result.lines().any(|l| l == NO_TESTS), "{}", ran.result);
-    // 沒跑測試就不說挑到哪幾個，看的人會以為跑了。
+    // 這次算哪一種照樣說；沒跑測試就不說跑幾個，看的人會以為跑了。
+    assert!(ran.says("這次算：一般改動"), "{}", ran.all);
     assert!(
-        !ran.all.contains("久的測試檔") && !ran.all.contains("留給大檢查"),
+        !ran.all.contains("後端測試跑") && !ran.all.contains("留給大檢查"),
         "{}",
         ran.all
     );
@@ -684,8 +765,13 @@ const FULL: &[&str] = &[
 #[test]
 fn full_runs_everything_and_any_red_makes_it_red() {
     let s = Site::new("full");
+    // 只改網頁時也一樣：叫測試那支時什麼名單都不帶（`FULL` 那行後面沒有字），也不能分份。
+    s.write("web/js/app.js", "改了\n");
     let ran = s.run(&["full"], &[]);
     assert_eq!(ran.log, FULL);
+    assert!(!ran.all.contains("這次算") && !ran.all.contains("留給大檢查"));
+    let part = s.run(&["full", "--part", "1/4"], &[]);
+    assert_eq!((part.code, part.log.len()), (Some(2), 0), "{}", part.all);
     assert_eq!((ran.code, ran.last()), (Some(0), "全過"), "{}", ran.all);
 
     let steps = [
@@ -723,6 +809,7 @@ fn full_runs_everything_and_any_red_makes_it_red() {
     assert_eq!(ran.log, FULL[..5]);
     assert!(ran.result.contains("沒跑：瀏覽器\n"), "{}", ran.result);
     // 小檢查紅了不重跑。
+    s.reset();
     let ran = s.run(&["small"], &[("BAD", "test-parallel*")]);
     assert_eq!((ran.code, ran.last()), (Some(1), "紅：測試"), "{}", ran.all);
     assert_eq!(ran.log, SMALL);
@@ -737,6 +824,685 @@ fn a_flake_passes_and_is_written_down() {
         assert_eq!((ran.code, ran.last()), (Some(0), "全過"), "{}", ran.all);
         let line = ran.result.lines().find(|l| l.starts_with(step)).unwrap();
         assert!(line.contains("第一次紅，再跑過了"), "{line}");
+    }
+}
+
+/// 仿 #550：網頁檔、README、`checks_script.rs`，加上 `checks.sh` 裡「哪些檔要看畫面」那一行。
+/// 大半的後端測試留給大檢查；讀得到這些檔的照跑，最久的兩個不在裡面。
+#[test]
+fn a_web_change_leaves_most_tests_for_the_full_run() {
+    let s = Site::real("web-change");
+    let checks = std::fs::read_to_string(s.repo().join("scripts/checks.sh")).unwrap();
+    let more = checks.replacen("UI='^(", "UI='^(web/more\\.html$|", 1);
+    assert_ne!(more, checks);
+    for file in [
+        "web/js/work.js",
+        "web/css/work.css",
+        "README.md",
+        "crates/foreman/tests/checks_script.rs",
+    ] {
+        let old = std::fs::read_to_string(s.repo().join(file)).unwrap();
+        s.write(file, &format!("{old}\n// 改了\n"));
+    }
+    s.write("scripts/checks.sh", &more);
+    s.write("web/more.html", "新的一頁\n");
+    let ran = s.run(&["small", "--list", "--no-browser"], &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.all);
+    assert!(ran.says("這次算：只改網頁"), "{}", ran.all);
+    let line = ran.all.lines().find(|l| l.starts_with("後端測試跑 "));
+    let numbers: Vec<usize> = (line.expect(&ran.all).split(' '))
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    let picked = ran.picked();
+    assert_eq!(numbers[0], picked.len(), "{}", ran.all);
+    assert!(numbers[1] > numbers[0], "{}", ran.all);
+    for name in [
+        "checks_script",
+        "stage_script_readme",
+        "readme_who",
+        "web_server",
+    ] {
+        assert!(
+            picked.contains(&format!("foreman/{name}").as_str()),
+            "{name}"
+        );
+    }
+    for name in ["stage_script", "redteam_run", "store_open"] {
+        assert!(
+            !picked.contains(&format!("foreman/{name}").as_str()),
+            "{name}"
+        );
+    }
+}
+
+/// 沒登記、會讀網頁檔的測試，不管用哪種寫法讀，只改網頁時都留下來跑。想不跑要寫理由。
+#[test]
+fn a_test_that_reads_web_files_is_always_kept() {
+    let s = Site::new("reads-web");
+    let root = "Path::new(env!(\"CARGO_MANIFEST_DIR\"))";
+    let reads = [
+        // 直接寫路徑。
+        "const A: &str = include_str!(\"../../../web/js/app.js\");\n".to_string(),
+        "fn a() {\n    std::fs::read_to_string(\"../../web/js/app.js\");\n}\n".into(),
+        "const A: &str = \"../../web/js\";\nfn a() {\n    list(A);\n}\n".into(),
+        // 從專案資料夾接出來。
+        format!("fn a() {{\n    read({root}.join(\"../../web/js/app.js\"));\n}}\n"),
+        format!("fn a() {{\n    let web = {root}.join(\"../../web\");\n    read(web.join(\"js\").join(\"app.js\"));\n}}\n"),
+        format!("fn a() {{\n    for n in names() {{\n        read({root}.join(format!(\"../../web/js/{{n}}.js\")));\n    }}\n}}\n"),
+        "fn a() {\n    read(std::env::current_dir().unwrap().join(\"../../web/js/app.js\"));\n}\n".into(),
+        // 看不出讀哪個檔。
+        format!("fn top() -> PathBuf {{\n    {root}.join(\"../..\")\n}}\nfn a() {{\n    run().current_dir(top());\n}}\n"),
+        "fn a() {\n    read(Path::new(&std::env::var(\"CARGO_MANIFEST_DIR\").unwrap()).join(x));\n}\n".into(),
+        "fn a() {\n    read(Path::new(file!()).join(x));\n}\n".into(),
+        "fn a() -> Option<()> {\n    let here = std::env::current_dir().ok()?;\n    read(here.join(x));\n}\n".into(),
+        // 從專案資料夾往上找：每一種接法，之後接什麼都不用看。
+        format!("fn a() {{\n    read({root}.ancestors().nth(2).unwrap().join(\"web/js/app.js\"));\n}}\n"),
+        format!("fn a() {{\n    let top = {root}.parent().and_then(Path::parent).unwrap();\n    read(top.join(\"web/js/app.js\"));\n}}\n"),
+        "fn a() {\n    let mut p = PathBuf::from(env!(\"CARGO_MANIFEST_DIR\"));\n    p.pop();\n    p.pop();\n    read(p.join(\"web/js/app.js\"));\n}\n".into(),
+        format!("fn a() {{\n    let here = {root};\n    let top = here.components().take(3).collect::<PathBuf>();\n    read(top.join(x));\n}}\n"),
+        format!("fn a() {{\n    let tests = {root}.join(\"tests\");\n    read(tests.ancestors().nth(3).unwrap().join(x));\n}}\n"),
+        format!("fn a() {{\n    helper({root});\n}}\n"),
+        format!("fn a() {{\n    let here = {root};\n    helper(&here);\n}}\n"),
+        "fn here() -> PathBuf {\n    PathBuf::from(env!(\"CARGO_MANIFEST_DIR\"))\n}\nfn a() {\n    helper(&here());\n}\n".into(),
+        format!("fn top() -> PathBuf {{\n    {root}.join(\"../..\")\n}}\nfn a() {{\n    let f = top;\n    read(f().join(x));\n}}\n"),
+        format!("fn file(p: &str) -> PathBuf {{\n    {root}.join(\"../..\").join(p)\n}}\nfn a() {{\n    read(file(\"scripts\").join(\"../web/js/app.js\"));\n}}\n"),
+        "fn a() {\n    read(format!(\"{}/{}\", env!(\"CARGO_MANIFEST_DIR\"), x));\n}\n".into(),
+        "const A: &str = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\");\nfn a() {\n    helper(A);\n}\n".into(),
+        "fn a() {\n    let mut p = PathBuf::from(env!(\"CARGO_BIN_EXE_foreman\"));\n    while !p.join(\"Cargo.lock\").exists() {\n        p.pop();\n    }\n    read(p.join(x));\n}\n".into(),
+        format!("fn a() {{\n    let docs = {root}.join(\"../../docs\");\n    read(docs.with_file_name(\"web\").join(x));\n}}\n"),
+        format!("fn a() {{\n    let mut p = {root}.join(\"../../docs\");\n    p = sibling(p, \"web\");\n    read(p.join(x));\n}}\n"),
+        "fn a() {\n    let exe = Path::new(env!(\"CARGO_BIN_EXE_foreman\"));\n    let top = exe.parent().unwrap().parent().unwrap().parent().unwrap();\n    read(top.join(x));\n}\n".into(),
+        "fn a() {\n    let top = Path::new(env!(\"CARGO_BIN_EXE_foreman\")).parent().unwrap().parent().unwrap().parent().unwrap();\n    read(top.join(x));\n}\n".into(),
+        // 從現在的資料夾往上走。
+        "fn a() {\n    let up = std::fs::canonicalize(\"..\").unwrap();\n    read(up.join(\"../web/js/app.js\"));\n}\n".into(),
+        "fn a() {\n    read(Path::new(\"../..\").join(\"web/js/app.js\"));\n}\n".into(),
+        "fn a() {\n    let top = Path::new(\"../..\");\n    read(top.join(\"web/js/app.js\"));\n}\n".into(),
+        "fn a() {\n    let top = Path::new(\"../..\");\n    read(top.join(x));\n}\n".into(),
+        "fn a() {\n    read(Path::new(\"..\").join(\"..\").join(\"web/js/app.js\"));\n}\n".into(),
+        "fn a() {\n    let top = std::fs::canonicalize(\"../..\").unwrap();\n    read(top.join(\"web/js/app.js\"));\n}\n".into(),
+        "fn a() {\n    Command::new(\"cat\").arg(\"web/js/app.js\").current_dir(\"../..\");\n}\n".into(),
+        "fn a() {\n    for n in names() {\n        read(format!(\"../../{n}\"));\n    }\n}\n".into(),
+        "fn a() {\n    read(format!(\"../../{}\", x));\n}\n".into(),
+        "const TOP: &str = \"../../\";\nfn a() {\n    read(TOP.to_owned() + \"web/js/app.js\");\n}\n".into(),
+        "fn a() {\n    read([\"..\", \"..\", \"web\"].iter().collect::<PathBuf>());\n}\n".into(),
+        // 路徑裡帶萬用字元、變數、佔位字，或後面黏著別的指令：看不出是哪個檔，退到找得到的資料夾。
+        "fn a() {\n    sh(\"cat ../../web/js/*.js\");\n}\n".into(),
+        "fn a() {\n    sh(\"for f in text work; do cat ../../web/js/$f.js; done\");\n}\n".into(),
+        "fn a() {\n    sh(\"cat ../../web/js/app.js|wc -l\");\n}\n".into(),
+        "fn a() {\n    sh(\"test -f ../../web/js/app.js&&echo y\");\n}\n".into(),
+        "fn a() {\n    sh(\"ls -R ../../web|wc -l\");\n}\n".into(),
+        "fn a() {\n    sh(\"cat ../../w*/js/app.js\");\n}\n".into(),
+        "fn a() {\n    sh(\"cat ../../$d/js/app.js\");\n}\n".into(),
+        "fn a() {\n    glob(\"../../web/js/*.js\");\n}\n".into(),
+        "fn a() {\n    glob(Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../../web/js/*.js\"));\n}\n".into(),
+        "fn a() {\n    glob(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../web/js/*.js\"));\n}\n".into(),
+        "fn a() {\n    glob(format!(\"{}/../../web/js/*.js\", env!(\"CARGO_MANIFEST_DIR\")));\n}\n".into(),
+        "fn a() {\n    read(\"../../web/js/NAME.js\".replace(\"NAME\", x));\n}\n".into(),
+        "fn a() {\n    read(\"../../DIR/app.js\".replace(\"DIR\", x));\n}\n".into(),
+        // 叫別的程式去找、去拿。
+        "fn a() {\n    sh(\"git show HEAD:web/js/$f\");\n}\n".into(),
+        "fn a() {\n    sh(\"x=$(git show HEAD:$f)\");\n}\n".into(),
+        "fn a() {\n    sh(\"cd .. && cat ../web/js/app.js\");\n}\n".into(),
+        "fn a() {\n    sh(\"npm --prefix=../.. test\");\n}\n".into(),
+        "fn a() {\n    sh(\"cat ${PWD%/crates/*}/web/js/app.js\");\n}\n".into(),
+        "fn a() {\n    git(&[\"show\", \"HEAD:web/js/app.js\"]);\n}\n".into(),
+        "fn a() {\n    Command::new(\"node\").arg(\"../../scripts/runs-web.mjs\");\n}\n".into(),
+        "fn a() {\n    let top = git(&[\"rev-parse\", \"--show-toplevel\"]);\n    read(Path::new(top.trim()).join(x));\n}\n".into(),
+        "fn a() {\n    sh(\"cd ../.. && cat web/js/app.js\");\n}\n".into(),
+        "fn a() {\n    sh(\"cat ../../web/js/app.js\");\n}\n".into(),
+        format!("fn a() {{\n    let docs = {root}.join(\"../../docs\");\n    read(format!(\"{{}}/../web/js/app.js\", docs.display()));\n}}\n"),
+        // 起網頁伺服器去要東西、直接問編進執行檔的網頁檔。
+        "fn a() {\n    Command::new(\"curl\").arg(format!(\"{url}js/app.js\"));\n}\n".into(),
+        "fn a() {\n    sh(&format!(\"curl -s {url}js/app.js\"));\n}\n".into(),
+        "fn a() {\n    ureq::get(&format!(\"{url}js/app.js\")).call();\n}\n".into(),
+        "use foreman::web::{files, pair};\nfn a() {\n    files::find(\"/js/app.js\");\n}\n".into(),
+        "mod http_common;\nfn a() {\n    http_common::get(at, \"/js/app.js\");\n}\n".into(),
+        "fn a() {\n    std::net::TcpStream::connect(at);\n}\n".into(),
+        "fn a() {\n    foreman::web::files::find(\"/js/app.js\");\n}\n".into(),
+    ];
+    // 沒讀網頁檔的不留：跟得到只讀別的檔的、拿 `../` 當假資料的、註解裡提到的。不然什麼都留，等於沒挑。
+    let others = [
+        "// 見 TcpStream 與 file!()\nfn a() {\n    refuse(\"../../nowhere/x\");\n    symlink(\"../..\", x);\n    read(\"web/js/app.js\");\n}\n".to_string(),
+        format!("fn a() {{\n    let docs = {root}.join(\"../../docs\");\n    read(docs.join(name)).unwrap();\n    assert!(docs.join(\"guide.md\").exists());\n}}\n"),
+        format!("fn a() {{\n    let text = {root}.parent().unwrap().parent().unwrap().join(\"docs/guide.md\");\n    let text = read(text).unwrap();\n    let part = text.split(\"x\").nth(1);\n}}\n"),
+        "fn a() {\n    let top = Path::new(\"../..\");\n    read(top.join(\"docs/guide.md\")).unwrap();\n}\n".into(),
+        format!("fn file(p: &str) -> PathBuf {{\n    {root}.join(\"../..\").join(p)\n}}\nfn a() {{\n    read(file(\"docs/guide.md\")).unwrap();\n}}\n"),
+        "fn a() {\n    sh(\"cat ../../docs/*.md|wc -l; git show HEAD:docs/guide.md\");\n}\n".into(),
+        "fn a() {\n    glob(\"../../docs/*.md\");\n}\n".into(),
+        "fn a() {\n    refuse(\"../../nowhere/*.js\");\n}\n".into(),
+    ];
+    // 一個例子一個測試檔，全部放好再一次挑完：一個一個試要跑一百多次。
+    s.write("crates/foreman/tests/http_common/mod.rs", "// 問網頁\n");
+    // 引了別支、那一支才讀網頁檔的腳本。
+    s.write(
+        "scripts/runs-web.mjs",
+        "import { x } from './reads-web.mjs';\n",
+    );
+    s.write("scripts/reads-web.mjs", "read('web/js/app.js');\n");
+    let mut names = Vec::new();
+    for (i, text) in reads.iter().enumerate() {
+        s.write(&format!("crates/foreman/tests/reads{i}.rs"), text);
+        // 只寫在共用模組裡的也要認得；從那裡引的檔多往上一層。
+        let shared = text.replace("(\"../../../web", "(\"../../../../web");
+        s.write(&format!("crates/foreman/tests/common{i}/mod.rs"), &shared);
+        s.write(
+            &format!("crates/foreman/tests/shares{i}.rs"),
+            &format!("mod common{i};\n"),
+        );
+        names.push((format!("foreman/reads{i}"), text));
+        names.push((format!("foreman/shares{i}"), text));
+    }
+    for (i, text) in others.iter().enumerate() {
+        s.write(&format!("crates/foreman/tests/other{i}.rs"), text);
+    }
+    s.commit("多幾支測試");
+    s.write("web/js/app.js", "改了\n");
+    let ran = s.run(&["small", "--list", "--base", "HEAD"], &[]);
+    assert!(ran.says("這次算：只改網頁"), "{}", ran.all);
+    let picked = ran.picked();
+    for (name, text) in &names {
+        assert!(picked.contains(&name.as_str()), "漏了 {name}：{text}");
+    }
+    for (i, text) in others.iter().enumerate() {
+        let name = format!("foreman/other{i}");
+        assert!(!picked.contains(&name.as_str()), "不用跑 {name}：{text}");
+    }
+    assert_eq!(picked.len(), names.len(), "{}", ran.all);
+    s.reset();
+
+    let file = "crates/foreman/tests/fresh.rs";
+    // 起伺服器的寫了理由才不跑；理由是空的，自己檢查那支會紅。
+    let list = std::fs::read_to_string(s.repo().join("scripts/long-tests.mjs")).unwrap();
+    for (why, code) in [("只問 /api/", 0), ("", 1)] {
+        s.write(file, "fn a() {\n    std::net::TcpStream::connect(at);\n}\n");
+        let row = format!("\n  'fresh 網頁': '{why}',");
+        s.write(
+            "scripts/long-tests.mjs",
+            &set_table(&list, "READS_ANYWAY", &row),
+        );
+        let out = Command::new(real_node())
+            .arg(s.repo().join("scripts/long-tests.mjs"))
+            .arg("--problems")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{}", said(&out));
+        assert_eq!(said(&out).contains("「fresh 網頁」沒寫理由"), code == 1);
+        s.commit("寫了理由");
+        s.write("web/js/app.js", "改了\n");
+        let ran = s.run(&["small", "--list", "--base", "HEAD"], &[]);
+        let want: &[&str] = if code == 0 { &[] } else { &["foreman/fresh"] };
+        assert_eq!(ran.picked(), want, "{}", ran.all);
+        s.reset();
+    }
+
+    // 真的那份：`redteam_run` 只在改到替它登記的檔時才跑。
+    let s = Site::real("reads-web-real");
+    for (file, runs) in [
+        ("web/js/text.js", false),
+        ("scripts/web-check.mjs", false),
+        ("README.md", false),
+        ("web/tests/redteam.test.mjs", true),
+        ("crates/foreman/tests/redteam_run.rs", true),
+        ("scripts/redteam.mjs", true),
+        ("scripts/stage-args.mjs", true),
+        ("tables/redteam.toml", true),
+        ("tables/prompts/redteam-plan.md", true),
+    ] {
+        let ran = s.touching(&[file]);
+        assert_eq!(
+            ran.picked().contains(&"foreman/redteam_run"),
+            runs,
+            "{file}：{}",
+            ran.all
+        );
+    }
+}
+
+/// 只改名單（哪個測試跟哪些檔有關、哪些檔要看畫面）時只跑有關的；改到做法、比不出舊內容時照舊全跑。
+#[test]
+fn a_change_to_only_the_lists_is_not_a_full_run() {
+    let s = Site::new("lists");
+    let mjs = "scripts/long-tests.mjs";
+    let long = format!("{LONG}\n  // 寫了好幾行的\n  quick: [\n    'docs/',\n  ],");
+    let fast = format!("{FAST_ONLY}\n  'crates/foreman/src/web/mod.rs': '看畫面的',");
+    s.tables(&long, &fast);
+    s.commit("名單");
+    let old = std::fs::read_to_string(s.repo().join(mjs)).unwrap();
+    let table = |name: &str, body: &str| set_table(&old, name, body);
+    let pick = |file: &str, text: &str, why: &str| {
+        assert_ne!(
+            text,
+            std::fs::read_to_string(s.repo().join(file)).unwrap(),
+            "{why}"
+        );
+        s.write(file, text);
+        let ran = s.run(&["small", "--list", "--base", "HEAD"], &[]);
+        s.git(&["checkout", "-q", "--", "."]);
+        assert_eq!(ran.code, Some(0), "{why}：{}", ran.all);
+        ran
+    };
+    for (text, want, why) in [
+        (
+            table(
+                "LONG",
+                &long.replace("'docs/'],", "'docs/', `${SRC}main.rs`, ...GUARD],"),
+            ),
+            &[SLOW_WEB][..],
+            "一列多寫幾個路徑",
+        ),
+        (
+            table(
+                "LONG",
+                &long.replace("    'docs/',\n", "    'docs/', // 說明\n    'web/',\n"),
+            ),
+            &[QUICK],
+            "好幾行的那列多一行",
+        ),
+        (
+            table(
+                "LONG",
+                &long.replace("\n  slow_web: ['crates/foreman/src/web/', 'docs/'],", ""),
+            ),
+            &[SLOW_WEB],
+            "拿掉一列",
+        ),
+        (
+            table("LONG", &format!("{long}\n  gone: ['docs/'],")),
+            &[],
+            "多一列還沒有的測試",
+        ),
+        (
+            table("LONG", &long.replace("寫了好幾行的", "換個說法")),
+            &[],
+            "只改註解",
+        ),
+        (
+            table("READS_ANYWAY", "\n  'slow_store docs': '理由',"),
+            &[SLOW_STORE],
+            "寫理由",
+        ),
+        (
+            table("FAST_ONLY", &fast.replace("看畫面的", "quick、slow_*")),
+            ALL,
+            "靠哪幾個測試",
+        ),
+        (
+            table("SECONDS", "\n  slow_store: 40,"),
+            &[SLOW_STORE],
+            "幾秒",
+        ),
+    ] {
+        let ran = pick(mjs, &text, why);
+        assert_eq!(ran.picked(), want, "{why}：{}", ran.all);
+        assert!(!ran.all.contains("全跑"), "{why}：{}", ran.all);
+    }
+    let sh = "scripts/checks.sh";
+    let checks = std::fs::read_to_string(s.repo().join(sh)).unwrap();
+    let ui = checks.replacen("UI='^(", "UI='^(docs/|", 1);
+    let ran = pick(sh, &ui, "看畫面那行");
+    assert_eq!(ran.picked(), [""; 0], "{}", ran.all);
+    // 網頁檔、兩份名單一起改，照樣是只改網頁。
+    s.write(sh, &ui);
+    s.write("web/js/app.js", "改了\n");
+    let ran = pick(mjs, &table("SECONDS", "\n  slow_store: 40,"), "一起改");
+    assert!(ran.says("這次算：只改網頁"), "{}", ran.all);
+    assert_eq!(ran.picked(), [SLOW_STORE]);
+
+    let line = "\nUI='";
+    for (file, text, why) in [
+        (
+            mjs,
+            old.replacen("const USUAL = 3;", "const USUAL = 4;", 1),
+            "名單外面的數字",
+        ),
+        (
+            mjs,
+            old.replacen("const GUARD = [", "const GUARD = ['docs/', ", 1),
+            "名單用到的常數",
+        ),
+        (
+            mjs,
+            old.replacen("readFileSync(0)", "readFileSync( 0)", 1),
+            "怎麼挑",
+        ),
+        (
+            mjs,
+            table("LONG", &long.replace("'docs/'],", "'docs/'].slice(1),")),
+            "名單裡寫程式",
+        ),
+        (
+            mjs,
+            table("LONG", &long.replace("'docs/'],", "`${process.cwd()}`],")),
+            "字串裡寫程式",
+        ),
+        (
+            mjs,
+            table("LONG", &format!("{long}\n  ...(() => ({{}}))(),")),
+            "展開裡寫程式",
+        ),
+        (
+            sh,
+            checks.replacen("\nbrowser=yes", "\nbrowser=no", 1),
+            "別行",
+        ),
+        (
+            sh,
+            ui.replacen("\nbrowser=yes", "\nbrowser=no", 1),
+            "看畫面那行加別行",
+        ),
+        (
+            sh,
+            checks.replacen(line, "\nui=1 UI='", 1),
+            "看畫面那行前面多寫",
+        ),
+        (sh, checks.replacen(line, "\nUI='x'\nUI='", 1), "多一行"),
+        (
+            "scripts/test-parallel.sh",
+            format!("{TESTS_SH}# 改了\n"),
+            "跑測試那支",
+        ),
+    ] {
+        let ran = pick(file, &text, why);
+        assert_eq!(ran.picked(), ALL, "{why}：{}", ran.all);
+        assert!(
+            ran.says(&format!("全跑，因為改到 {file}")),
+            "{why}：{}",
+            ran.all
+        );
+    }
+
+    // 比的那一版沒有這個檔：看不出改了什麼。
+    for file in [mjs, sh] {
+        let text = std::fs::read_to_string(s.repo().join(file)).unwrap();
+        s.git(&["rm", "-q", "--cached", file]);
+        s.git(&["commit", "-q", "-m", "拿掉"]);
+        s.write(file, &text);
+        let ran = s.run(&["small", "--list", "--base", "HEAD"], &[]);
+        assert_eq!(ran.picked(), ALL, "{file}：{}", ran.all);
+        s.commit("放回來");
+    }
+}
+
+/// 全跑時說得出是哪個檔害的；沒有全跑就不說。
+#[test]
+fn a_full_run_names_the_file_that_caused_it() {
+    let s = Site::new("full-why");
+    for file in [
+        "Cargo.toml",
+        "Cargo.lock",
+        ".github/workflows/ci.yml",
+        "scripts/test-parallel.sh",
+        "crates/foreman/tests/fixtures/nobody/a",
+    ] {
+        let ran = s.touching(&["docs/guide.md", file]);
+        assert!(
+            ran.says(&format!("全跑，因為改到 {file}")),
+            "{file}：{}",
+            ran.all
+        );
+        assert!(ran.says("後端測試跑 3 個、留給大檢查 0 個"), "{}", ran.all);
+    }
+    let ran = s.touching(&["Cargo.toml", "Cargo.lock"]);
+    assert!(
+        ran.says("全跑，因為改到 Cargo.toml、Cargo.lock")
+            || ran.says("全跑，因為改到 Cargo.lock、Cargo.toml"),
+        "{}",
+        ran.all
+    );
+    let ran = s.touching(&["docs/guide.md"]);
+    assert!(!ran.all.contains("全跑"), "{}", ran.all);
+    assert!(ran.says("後端測試跑 2 個、留給大檢查 1 個"), "{}", ran.all);
+}
+
+/// 分 4 份：每個該跑的剛好在其中一份，留給大檢查的一份都沒有；範例測試只在第 1 份跑；只是一部分，不能寫「全過」。
+#[test]
+fn the_parts_together_are_the_whole() {
+    let s = Site::new("parts");
+    for i in 0..9 {
+        s.write(&format!("crates/foreman/tests/t{i}.rs"), "");
+    }
+    let seconds = "\n  t3: 60,\n  slow_store: 40,\n  t5: 20,";
+    let list = std::fs::read_to_string(s.repo().join("scripts/long-tests.mjs")).unwrap();
+    s.write(
+        "scripts/long-tests.mjs",
+        &set_table(&list, "SECONDS", seconds),
+    );
+    s.commit("多幾支測試");
+    s.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    s.write("crates/foreman/src/store/mod.rs", "// 改了\n");
+    let whole = s.run(&["small", "--list"], &[]);
+    let want: Vec<String> = whole.picked().iter().map(|n| n.to_string()).collect();
+    assert_eq!(want.len(), 11, "{}", whole.all);
+    let mut seen = Vec::new();
+    for part in 1..=4 {
+        let which = format!("{part}/4");
+        let ran = s.run(&["small", "--part", &which, "--list"], &[]);
+        assert!(ran.says("後端測試跑 11 個、留給大檢查 1 個"), "{}", ran.all);
+        let mine: Vec<String> = ran.picked().iter().map(|n| n.to_string()).collect();
+        assert!(!mine.is_empty(), "{which} 沒有東西跑");
+        // 真的跑時交給測試那支的是「不跑哪些」：留給大檢查的一份、在別份的一份。不認得的測試不在名單上，照跑。
+        let others: Vec<&str> = (want.iter().map(String::as_str))
+            .filter(|n| !mine.iter().any(|m| m == n))
+            .collect();
+        let doc = if part == 1 { "" } else { " --no-doc" };
+        let ran = s.run(&["small", "--part", &which], &[]);
+        let line = format!(
+            "test-parallel --skip {SLOW_WEB} --elsewhere {}{doc}",
+            others.join(" ")
+        );
+        assert_eq!(ran.log, [line], "只跑測試那一步：{}", ran.all);
+        let last = format!("第 {part} 份過（共 4 份）");
+        assert_eq!(
+            (ran.code, ran.last()),
+            (Some(0), last.as_str()),
+            "{}",
+            ran.all
+        );
+        assert!(!ran.result.contains("全過"), "{}", ran.result);
+        let red = s.run(&["small", "--part", &which], &[("BAD", "test-parallel*")]);
+        assert_eq!((red.code, red.last()), (Some(1), "紅：測試"), "{}", red.all);
+        seen.extend(mine);
+    }
+    seen.sort();
+    assert_eq!(seen, want, "加起來要剛好是全部");
+    // 久的分得開，不會擠在同一份。
+    for part in 1..=4 {
+        let ran = s.run(&["small", "--list", "--part", &format!("{part}/4")], &[]);
+        let slow = ["foreman/t3", SLOW_STORE, "foreman/t5"];
+        assert!(
+            slow.iter().filter(|n| ran.picked().contains(n)).count() <= 1,
+            "{}",
+            ran.all
+        );
+    }
+    // 挑不出來時每一份都全跑：多跑，不少跑。
+    s.write("scripts/long-tests.mjs", "process.exitCode = 1;\n");
+    let ran = s.run(&["small", "--part", "2/4"], &[]);
+    assert_eq!(ran.log, ["test-parallel --no-doc"], "{}", ran.all);
+}
+
+const PUBLIC: &[(&str, &str)] = &[("GH_PRIVATE", "false"), ("GH_TESTS", "-")];
+
+/// 推之前跑的：只跑跟「上次推上去之後的改動」有關的，其他寫明由 GitHub 跑；挑不出來就跑完整的。
+#[test]
+fn near_runs_only_what_the_fix_touches() {
+    let s = Site::new("near");
+    s.write("crates/foreman/src/who.rs", "");
+    s.write(
+        "crates/foreman/tests/reads_web.rs",
+        "const A: &str = include_str!(\"../../../web/js/app.js\");\n",
+    );
+    s.tables(
+        LONG,
+        &format!("{FAST_ONLY}\n  'crates/foreman/src/who.rs': 'quick 逐個問',"),
+    );
+    s.commit("多幾個檔");
+    s.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    s.git(&["checkout", "-q", "-b", "fix"]);
+    s.write("crates/foreman/src/store/mod.rs", "// 改了\n");
+    s.commit("改資料檔那塊");
+    let reads_web = "foreman/reads_web";
+    // `log` 裡測試那行：不跑的寫在 `--elsewhere`。
+    let only = |mine: &[&str]| {
+        let all = [QUICK, reads_web, SLOW_STORE, SLOW_WEB];
+        let rest: Vec<&str> = all.into_iter().filter(|n| !mine.contains(n)).collect();
+        format!("test-parallel --elsewhere {}", rest.join(" "))
+    };
+    let near = |mine: &[&str], more: &[&str], why: &str| {
+        let ran = s.run(&["near"], PUBLIC);
+        let tests = only(mine);
+        let want = [&[SMALL[0], SMALL[1], &tests, SMALL[3]], more].concat();
+        assert_eq!(ran.log, want, "{why}：{}", ran.all);
+        assert_eq!(ran.code, Some(0), "{why}：{}", ran.all);
+        assert_eq!(ran.last(), "有關的都過（完整的那輪在 GitHub 跑）", "{why}");
+        ran
+    };
+    // 沒推過：跟主分支比。
+    near(&[SLOW_STORE], &[], "沒推過");
+    // 推過之後只看新的改動，還沒提交的也算。
+    s.git(&["update-ref", "refs/remotes/origin/fix", "HEAD"]);
+    s.write("crates/foreman/src/web/mod.rs", "// 改了\n");
+    let ran = near(&[SLOW_WEB], &[], "推過之後又改");
+    assert!(
+        ran.says("後端測試跑有關的 1 個，其他 3 個由 GitHub 那輪跑"),
+        "{}",
+        ran.all
+    );
+    s.git(&["checkout", "-q", "--", "."]);
+    // 推完沒有新改動：不能什麼都沒跑就說過。
+    let ran = near(&[SLOW_STORE], &[], "推完沒有新改動");
+    assert!(ran.all.contains("推上去之後沒有新的改動"), "{}", ran.all);
+    // 「只靠快的測試」的理由裡寫到的測試也跑。網頁測試會讀 who.rs，所以那步也跑。
+    s.write("crates/foreman/src/who.rs", "// 改了\n");
+    near(&[QUICK], &[SMALL[4]], "理由裡寫到的");
+    s.git(&["checkout", "-q", "--", "."]);
+    // 改到畫面：網頁測試與瀏覽器都跑。
+    s.write("web/js/app.js", "改了\n");
+    near(&[reads_web], &[SMALL[4], FAKE_DATA], "改到畫面");
+    // 紅了照樣是紅的。
+    let ran = s.run(&["near"], &[PUBLIC, &[("BAD", FAKE_DATA)]].concat());
+    assert_eq!((ran.code, ran.last()), (Some(1), "紅：瀏覽器配假資料"));
+    s.git(&["checkout", "-q", "--", "."]);
+
+    // 對不到任何測試、改到影響全部的檔、挑的那支壞了：改跑完整的，說得出為什麼。
+    for (file, text, why) in [
+        (
+            "crates/foreman/src/main.rs",
+            "// 改了\n",
+            "沒有測試對得到 crates/foreman/src/main.rs",
+        ),
+        ("Cargo.toml", "# 改了\n", "改到 Cargo.toml"),
+        ("web/tests/b.test.mjs", "", "這次的改動對不到任何測試"),
+        (
+            "scripts/long-tests.mjs",
+            "process.exitCode = 1;\n",
+            "挑不出有關的測試檔",
+        ),
+    ] {
+        s.write(file, text);
+        let small = s.run(&["small"], &[]);
+        let ran = s.run(&["near"], PUBLIC);
+        assert!(
+            ran.says(&format!("{why}：改跑完整的小檢查")),
+            "{file}：{}",
+            ran.all
+        );
+        assert_eq!(ran.log, small.log, "{file}");
+        assert_eq!(
+            (ran.code, ran.last()),
+            (Some(0), "全過"),
+            "{file}：{}",
+            ran.all
+        );
+        s.git(&["checkout", "-q", "--", "."]);
+        s.git(&["clean", "-qfd"]);
+    }
+}
+
+/// 真的那份名單：改到核心套件時，它自己的測試一個都不少；只改後端的測試檔也跑網頁測試那步（掃新測試有沒有拿秒數判斷的在那裡）。
+#[test]
+fn near_runs_the_core_tests_and_scans_new_tests() {
+    let s = Site::real("near-core");
+    exec_file::write(&s.dir.join("bin/gh"), GH);
+    let near = |file: &str| {
+        let old = std::fs::read_to_string(s.repo().join(file)).unwrap();
+        s.write(file, &format!("{old}// 改了\n"));
+        let ran = s.run(&["near", "--list"], PUBLIC);
+        s.reset();
+        assert_eq!(ran.code, Some(0), "{}", ran.all);
+        assert!(!ran.all.contains("改跑完整的小檢查"), "{}", ran.all);
+        ran
+    };
+    let ran = near("crates/foreman-core/src/decide.rs");
+    let own = std::fs::read_dir(repo_file("crates/foreman-core/tests")).unwrap();
+    for file in own.map(|f| f.unwrap().path()) {
+        if file.extension().is_some_and(|e| e == "rs") {
+            let name = format!("foreman-core/{}", file.file_stem().unwrap().display());
+            assert!(ran.picked().contains(&name.as_str()), "少了 {name}");
+        }
+    }
+    let steps = |ran: &Ran| {
+        let line = ran.all.lines().find(|l| l.starts_with("會跑："));
+        line.expect(&ran.all).contains("網頁測試")
+    };
+    assert!(!steps(&ran), "{}", ran.all);
+    for file in [
+        "crates/foreman/tests/stats.rs",
+        "crates/foreman/migrations/001_init.sql",
+        "crates/foreman/src/store/lane.rs",
+        "tables/prompts/redteam-plan.md",
+    ] {
+        let ran = near(file);
+        assert!(steps(&ran), "{file}：{}", ran.all);
+    }
+}
+
+/// GitHub 那輪不會跑後端測試、或不知道會不會跑：自己跑完整的小檢查，印得出原因。
+#[test]
+fn near_runs_everything_small_when_github_would_not() {
+    let s = Site::new("near-private");
+    s.write("crates/foreman/src/web/mod.rs", "// 改了\n");
+    let small = s.run(&["small"], &[]);
+    assert_eq!(small.log[2], format!("test-parallel --skip {SLOW_STORE}"));
+    for (vars, why) in [
+        (
+            &[("GH_PRIVATE", "true"), ("GH_TESTS", "-")][..],
+            "專案是私人的",
+        ),
+        (
+            &[("GH_PRIVATE", "true"), ("GH_TESTS", "yes")],
+            "專案是私人的",
+        ),
+        (
+            &[("GH_PRIVATE", "false"), ("GH_TESTS", "no")],
+            "變數 PR_TESTS 設成 no",
+        ),
+        (
+            &[("GH_PRIVATE", "false"), ("GH_TESTS", "No")],
+            "變數 PR_TESTS 設成 No",
+        ),
+        (&[("GH_TESTS", "-")], "查不到專案是不是公開的"),
+        (
+            &[("GH_PRIVATE", "null"), ("GH_TESTS", "-")],
+            "查不到專案是不是公開的",
+        ),
+        (&[("GH_PRIVATE", "false")], "查不到變數 PR_TESTS"),
+    ] {
+        let ran = s.run(&["near"], vars);
+        assert_eq!(ran.log, small.log, "{why}：{}", ran.all);
+        assert_eq!((ran.code, ran.last()), (Some(0), "全過"), "{why}");
+        let line = ran.all.lines().find(|l| l.ends_with("改跑完整的小檢查"));
+        assert!(
+            line.is_some_and(|l| l.starts_with(why)),
+            "{why}：{}",
+            ran.all
+        );
+        // 帶的參數照樣帶過去：只列的就只列。
+        assert_eq!(s.run(&["near", "--list"], vars).log.len(), 0, "{why}");
+    }
+    for tests in ["-", "yes", "on"] {
+        let ran = s.run(&["near"], &[("GH_PRIVATE", "false"), ("GH_TESTS", tests)]);
+        assert_ne!(ran.log, small.log, "{tests}：{}", ran.all);
     }
 }
 
@@ -806,6 +1572,14 @@ fn bad_arguments_exit_two() {
         &["small", "--base", "--list"],
         &["full", "--base", "HEAD"],
         &["full", "--bogus", "--list"],
+        &["near", "--base", "HEAD"],
+        &["near", "--part", "1/2"],
+        &["near", "--no-tests"],
+        &["small", "--part"],
+        &["small", "--part", "0/4"],
+        &["small", "--part", "5/4"],
+        &["small", "--part", "2"],
+        &["small", "--part", "2/4x"],
     ] {
         s.write("target/checks/result.txt", "全過\n");
         let ran = s.run(args, &[]);

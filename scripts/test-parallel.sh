@@ -20,6 +20,9 @@
 # 兩種跑法都能再帶其中一個（scripts/checks.sh 用），檔裡一行一個顯示名（foreman/store_open）；名字不認得就結束碼 2：
 #   --skip 檔   這幾個不跑，總結多寫「N 個留給大檢查」。空的檔等於全跑。
 #   --only 檔   只跑這幾個，文件裡的範例測試也不跑。空的檔結束碼 2，不當成過。
+# 分好幾台跑時（checks.sh 的 --part）再帶這兩個。編的還是全部：每台都跑得到「直接執行別的執行檔」的測試。不能跟 --only 一起。
+#   --elsewhere 檔   這幾個別的地方會跑，這裡不跑，總結多寫「N 個別處跑」。寫法同 --skip，兩個可以一起帶。
+#   --no-doc         文件裡的範例測試不跑（只有第一台跑）。
 # 都能再帶 --leave 檔：這幾支測試不跑（scripts/checks-leave.txt），一行一支「foreman/<測試檔>::<測試名>」，# 開頭是註解。
 #   只能寫編進 all 的測試檔裡的；名字不認得、或一個檔全部被拿掉，結束碼 2。這次沒要跑的檔（--only 沒點到）寫了沒關係。
 # 有測試檔不過時，名字寫進 target/checks/red-tests.txt（一行一個，跑完才一次換上去，開跑先刪舊的）；
@@ -45,7 +48,7 @@ ran_file=${red%/*}/ran.txt
 usage() {
   rm -f "$red" "$ran_file"
   echo "$1" >&2
-  echo "用法：bash scripts/test-parallel.sh [--list 檔 [--expect 數字]] [--skip 檔 | --only 檔] [--leave 檔]" >&2
+  echo "用法：bash scripts/test-parallel.sh [--list 檔 [--expect 數字]] [--skip 檔 | --only 檔] [--elsewhere 檔] [--no-doc] [--leave 檔]" >&2
   exit 2
 }
 list_file=""
@@ -53,6 +56,8 @@ expect=""
 skip_file=""
 only_file=""
 leave_file=""
+elsewhere_file=""
+want_doc=yes
 while [ $# -gt 0 ]; do
   case "$1" in
     --list)
@@ -67,13 +72,15 @@ while [ $# -gt 0 ]; do
       expect=$2
       shift 2
       ;;
-    --skip | --only | --leave)
+    --no-doc) want_doc=no; shift ;;
+    --skip | --only | --leave | --elsewhere)
       [ $# -ge 2 ] || usage "$1 後面要接名單檔"
       [ -f "$2" ] || usage "找不到名單檔：$2"
       case "$1" in
         --skip) skip_file=$(realpath "$2") ;;
         --only) only_file=$(realpath "$2") ;;
         --leave) leave_file=$(realpath "$2") ;;
+        --elsewhere) elsewhere_file=$(realpath "$2") ;;
       esac
       shift 2
       ;;
@@ -84,9 +91,19 @@ if [ -n "$expect" ] && [ -z "$list_file" ]; then
   usage "--expect 只能跟 --list 一起用"
 fi
 if [ -n "$skip_file" ] && [ -n "$only_file" ]; then usage "--skip 與 --only 只能擇一"; fi
+if [ -n "$only_file" ] && { [ -n "$elsewhere_file" ] || [ "$want_doc" = no ]; }; then usage "--elsewhere、--no-doc 不能跟 --only 一起用"; fi
 if [ -n "$only_file" ] && ! grep -q . "$only_file"; then usage "--only 的名單是空的：$only_file"; fi
 named=""
 if [ -n "$skip_file$only_file" ]; then named=$(grep . "${skip_file:-$only_file}" || true); fi
+other=0
+if [ -n "$elsewhere_file" ]; then
+  # 兩份名單都寫了的算留給大檢查：別處也不跑它。
+  away=$(grep . "$elsewhere_file" | sort -u | grep -vxF -f <(printf '%s\n' "$named" | grep .) || true)
+  if [ -n "$away" ]; then
+    other=$(printf '%s\n' "$away" | wc -l)
+    named+="${named:+$'\n'}$away"
+  fi
+fi
 if grep -qx '\*' <<< "$named"; then usage "上次有說不出是哪個檔的紅（名單裡的 *），要整套重跑"; fi
 # 刪上一次的紅名單：這次停在參數、編譯或哪裡，都不會被當成這次紅的。名單先讀進來才刪，拿紅名單當 --only 也行。
 rm -f "$red" "$ran_file"
@@ -257,7 +274,7 @@ if [ -n "$named" ]; then
     echo "照名單拿掉之後一個測試檔都不剩" >&2
     exit 2
   fi
-  if [ -n "$skip_file" ]; then later=$(sort -u "$run/named" | grep -c . || true); else echo "只跑名單上的 $(printf '%s\n' "$list" | wc -l) 個測試檔"; fi
+  if [ -z "$only_file" ]; then later=$(($(sort -u "$run/named" | grep -c .) - other)); else echo "只跑名單上的 $(printf '%s\n' "$list" | wc -l) 個測試檔"; fi
 fi
 total=$(printf '%s\n' "$list" | wc -l)
 
@@ -420,7 +437,7 @@ fi
 
 doc=""
 doc_ok=yes
-if [ -z "$list_file" ] && [ -z "$only_file" ]; then
+if [ -z "$list_file" ] && [ -z "$only_file" ] && [ "$want_doc" = yes ]; then
   # 文件裡的範例測試，cargo test 原本最後會跑的那段。
   # 只把 cargo 的輸出收進檔案；連 together 一起轉的話，被叫停時那句話也會跑進檔案裡。
   if together bash -c 'exec cargo test --workspace --locked --doc > "$1" 2>&1' _ "$logs/doc.log"; then doc="過"; else doc="不過"; doc_ok=no; fi
@@ -449,6 +466,7 @@ echo "標了 ignore、這次沒直接跑：$(awk -F'\t' '{ n += $5 } END { print
 summary="$total 個測試檔：$((total - fail)) 過、$fail 不過；"
 if [ -n "$doc" ]; then summary+="文件裡的範例測試：$doc；"; fi
 if [ "$later" -gt 0 ]; then summary+="$later 個留給大檢查；"; fi
+if [ "$other" -gt 0 ]; then summary+="$other 個別處跑；"; fi
 echo "${summary}跑了 $secs 秒（最多同時 $jobs 個）"
 mkdir -p "${red%/*}"
 echo "$total" > "$ran_file"
