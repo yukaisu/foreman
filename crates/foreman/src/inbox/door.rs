@@ -18,9 +18,10 @@ use super::serve::sock_path;
 use super::wire::{self, Ask, AskWaiting, LIMIT, NewAsk, Reply, Request, Waiting};
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
-    AccountWrite, Act, Applied, BlockDone, BlockWrite, By, DropTrial, Dropped, EditAct, JobId,
-    LookAct, MoveAct, NewJob, PickAct, Project, Publish, Published, RearrangeAct, SettleAct,
-    Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
+    AccountWrite, Act, Applied, BlockDone, BlockWrite, By, ChoreDrop, ChoreDropped, DropTrial,
+    Dropped, EditAct, JobId, LookAct, MoveAct, NewJob, PickAct, Project, Publish, Published,
+    RearrangeAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack,
+    UndoAct, Words,
 };
 use crate::web::pair::PairCode;
 use crate::who::{self, Kind};
@@ -428,6 +429,19 @@ impl Door {
         self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().take_back(act),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 從小事清單拿掉一件。誰拿的用認出來的，呼叫的一方不能自己說。
+    pub fn small_drop(&self, chore: i64, why: Words) -> Result<ChoreDropped, StoreError> {
+        let ask = Ask::SmallDrop {
+            chore,
+            why: why.clone(),
+        };
+        let editor = self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().drop_chore(ChoreDrop { chore, why, editor }),
             Door::Daemon { .. } => self.ask(None, ask),
         }
     }

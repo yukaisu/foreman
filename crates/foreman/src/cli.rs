@@ -37,8 +37,9 @@ pub const USAGE: &str = "用法：
                                       一起給。標 deep 的改程式工作，合併卡會附一份白話講解；不合併的工作
                                       （討論、量測、寫文件）只記下來，不會有講解
                                       --type 是哪一種工作：feature 功能開發、fix 修正錯誤、topic 討論與選型、
-                                      measure 量測與實驗、document 文件與視覺產出；沒給用步驟表寫的，表沒寫
-                                      （量測與寫文件共用的 report）就一定要給。開好之後不能改
+                                      measure 量測與實驗、document 文件與視覺產出；沒給時，改程式的兩張表先看
+                                      標題開頭（docs、feat、fix），看不出來才用步驟表寫的，表沒寫（量測與寫文件
+                                      共用的 report）就一定要給。開好之後要改，到網頁改
                                       --issue 是對應的工作單，PR 合併後自動關；標題、目標、說明提到單號卻
                                       不用關時加 --no-issue，兩個都沒給就先不開；標題寫 Fix #12 這種會關單的字，
                                       關的又不是 --issue 那張，也不開。不會開 PR 的工作（討論、量測、寫文件）
@@ -191,6 +192,9 @@ pub const USAGE: &str = "用法：
   foreman stage init --db <資料檔>    建一份帶「測試環境」記號的新資料檔：只有它在編輯器裡的 AI 也取得到配對碼；
                                       路徑上已經有檔、或是沒給 --db 時用的那份的位置，都不建
   foreman stage check --db <資料檔>   看資料檔是不是測試環境那種（是回 0，不是回 1）
+  foreman small list [--db <資料檔>]   小事清單：AI 做完工作後順便發現、還沒清掉的小事，在哪一批或在等什麼
+  foreman small drop <清單的號> --why <為什麼不用做> [--db <資料檔>]
+                                      從小事清單拿掉一件；已經開成一批的不收，在那件的〔開始〕說不要
   foreman selfcheck [--db <資料檔>]   換新版之前，用這一版拿資料檔的副本試一遍改版與讀回；原本的資料檔不動
   foreman backup --to <放備份的資料夾> [--db <資料檔>] [--keep <檔>]…
                                       把資料檔備份一份到那個資料夾（完整路徑，要在另一顆硬碟才有用），控制程式開著也能做；
@@ -209,7 +213,7 @@ pub const USAGE: &str = "用法：
   foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|view|merge> …
                                       測試用的假 GitHub：照 gh 的參數演一次，狀態記在 --state 那個檔
   foreman --version
-job、upgrade、project、board、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job、upgrade、project、board、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、small、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
@@ -245,6 +249,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         ["board", ..] => crate::cmd_board::main(&raw[1..], USAGE),
         ["access", ..] => crate::cmd_access::main(&raw[1..], USAGE),
         ["account", ..] => crate::cmd_account::main(&raw[1..], USAGE),
+        ["small", ..] => crate::cmd_small::main(&raw[1..], USAGE),
         ["stats", ..] => crate::cmd_stats::main(&raw[1..], USAGE),
         ["worker", _] => crate::worker::run::main(raw[1].as_ref()),
         ["program", _] => crate::cmd_program::main(raw[1].as_ref()),

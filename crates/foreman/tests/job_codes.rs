@@ -108,6 +108,95 @@ fn each_kind_gets_its_letter() {
     assert_eq!(letter(None, None), 'C');
 }
 
+/// 沒指定類型的，類型與編號開頭照標題：每種步驟表各一件。之前發的編號一個都不變。
+#[test]
+fn the_title_decides_the_letter_only_for_code() {
+    let dir = temp_dir("codes-by-title");
+    let board = board(&dir, &["C10", "P10", "T10", "M10"], &[]);
+    let w = open_writer(&dir);
+    let h = w.handle();
+    let of = |table: &str, kind: &str, title: &str, said: Option<&str>| {
+        let kind = match kind {
+            "" => String::new(),
+            kind => format!("work_type = \"{kind}\"\n"),
+        };
+        let text = format!(
+            "format = 16\nname = \"{table}\"\ntitle = \"x\"\n{kind}\n[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"看\"\n"
+        );
+        let mut job = new_job(title);
+        job.snapshot = store_common::snapshot_of(&text, "");
+        job.given.clear();
+        job.brief.work_type = said.map(str::to_string);
+        h.open_job(job).unwrap()
+    };
+    // 以前開的：標題寫 docs，類型是步驟表的 fix。
+    of("small-fix", "fix", "docs(x): 舊的", Some("fix"));
+    h.number_jobs(Some(board)).unwrap();
+    assert_eq!(codes(&dir), some(&["C11"]));
+    let all = [
+        ("small-fix", "fix", "docs(x): 說明", None, "document", "P11"),
+        (
+            "code-change",
+            "feature",
+            "docs(x): 說明",
+            None,
+            "document",
+            "P12",
+        ),
+        (
+            "small-fix",
+            "fix",
+            "feat(x): 多一格",
+            None,
+            "feature",
+            "C12",
+        ),
+        ("code-change", "feature", "fix(x): 算錯", None, "fix", "C13"),
+        ("small-fix", "fix", "chore(x): 整理", None, "fix", "C14"),
+        ("code-change", "feature", "沒有開頭", None, "feature", "C15"),
+        ("topic", "topic", "feat(x): 要不要做", None, "topic", "T11"),
+        (
+            "report",
+            "",
+            "feat(x): 量",
+            Some("measure"),
+            "measure",
+            "M11",
+        ),
+        (
+            "report",
+            "",
+            "feat(x): 寫",
+            Some("document"),
+            "document",
+            "P13",
+        ),
+        ("lead", "", "docs(x): 統籌", None, "-", "P14"),
+        ("project-check", "", "docs(x): 查", None, "-", "M12"),
+        ("upgrade", "", "docs(x): 改版", None, "-", "M13"),
+        (
+            "small-fix",
+            "fix",
+            "docs(x): 指定的優先",
+            Some("fix"),
+            "fix",
+            "C16",
+        ),
+    ];
+    for (table, kind, title, said, want, code) in all {
+        let id = of(table, kind, title, said);
+        let row = Reader::open(&dir.join("foreman.db")).unwrap().job(id);
+        let row = store_common::readable(row.unwrap().unwrap()).row;
+        assert_eq!(
+            row.work_type.as_deref().unwrap_or("-"),
+            want,
+            "{table} {title}"
+        );
+        assert_eq!(row.code.as_deref(), Some(code), "{table} {title}");
+    }
+    assert_eq!(codes(&dir)[0].as_deref(), Some("C11"), "已經發的不變");
+}
+
 #[test]
 fn only_letter_and_number_is_a_code() {
     assert_eq!(parse("C1004"), Some(('C', 1004)));

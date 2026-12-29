@@ -1234,3 +1234,26 @@ fn killed_anywhere_what_it_changes_is_changed_once() {
         died
     });
 }
+
+/// AI 問了題、你設了放著等的，不算卡住：再久也不叫統籌的 AI。沒設等待的那件照樣叫。
+/// 用問題題測：停在關卡的設了等待就不算按過開始，本來就排除了，測不到這道。
+#[test]
+fn one_put_aside_to_wait_is_not_stuck() {
+    use foreman::store::{WaitOn, WaitWrite};
+    let (mut w, lead, _) = World::new("stuck-waits", LEAD, 0);
+    let (aside, asked) = (w.add(lead, MAKE), w.add(lead, MAKE));
+    w.tick(0);
+    w.ask(aside);
+    let run = w.ask(asked);
+    let read = Reader::open(&w.db).unwrap().job(aside).unwrap().unwrap();
+    let seen = readable(read).row.version;
+    let on = WaitOn::Notice("設備到貨".to_string());
+    let set = WaitWrite::Set {
+        job: aside,
+        seen,
+        on,
+    };
+    w.writer.handle().wait(set).unwrap();
+    w.tick(24 * 60);
+    assert_eq!(w.woken(lead), [vec![stuck(asked, run)]]);
+}

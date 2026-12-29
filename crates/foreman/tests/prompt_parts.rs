@@ -992,10 +992,73 @@ fn an_order_without_changes_never_talks_about_files_or_merging() {
     assert!(!left.contains("later"), "{left}");
     let old = told("leftovers", serde_json::json!({"title": "t"}));
     has(&old, &["kind 四種：ai（AI 做得了", "later 要寫在等什麼"]);
+    // 要使用者決定的只有五種；拿不準不再全推給他。
+    let five = "you（只有五種：改目標或範圍、花錢、退不掉或對外公開、碰到登入權限核准合併、只有使用者本人做得到）";
+    let rest = "拿不準時，做錯退得掉就填 ai、照你的建議做；退不掉填 you。還沒實際試過的不是一件事，寫進 delivered。";
+    has(&old, &[five, rest, "other_project 寫那個專案"]);
     has(
         &told("pr", serde_json::json!({"title": "t"})),
         &["files 與文字照整格交"],
     );
+}
+
+/// 小事清單：交剩下的事的格子列出同專案還沒做的，認得出同一件；湊成的一批，方向與交接兩格各多一段，別格沒有。
+#[test]
+fn a_batch_and_the_list_reach_the_right_steps() {
+    let brief = |batch: bool| {
+        let mut b = serde_json::json!({"title": "t", "chores": [[4, "提示的錯字（會看錯）"]]});
+        if batch {
+            b["batch"] = serde_json::json!([[7, "舊圖（難看）"]]);
+        }
+        b
+    };
+    let plain = told("leftovers", brief(false));
+    has(
+        &plain,
+        &[
+            "照樣填 ai，same_as 寫那件的號",
+            "還沒做的：\n    - 清單 4：提示的錯字（會看錯）\n",
+        ],
+    );
+    assert!(!plain.contains("chores_done"), "{plain}");
+    let mine = told("leftovers", brief(true));
+    has(
+        &mine,
+        &[
+            "每一件都要交代",
+            "    - 清單 7：舊圖（難看）\n",
+            "做完的寫進 chores_done",
+        ],
+    );
+    let title = "## 這件是一批小事";
+    has(
+        &told("direction", brief(true)),
+        &[title, "合起來要在 150 行內"],
+    );
+    assert!(!told("direction", brief(false)).contains(title));
+    assert!(!told("review", brief(true)).contains(title));
+}
+
+/// 要改的檔在別的專案：列出能歸過去的、那邊的清單、不能寫的字；沒有能歸的整段不印。
+#[test]
+fn other_projects_are_listed_with_what_not_to_write() {
+    let brief = serde_json::json!({"title": "t", "elsewhere": {
+        "projects": [["shop", [[6, "店名錯字（會看錯）"]]], ["blog", []]],
+        "avoid": ["tower", "改首頁"],
+    }});
+    has(
+        &told("leftovers", brief),
+        &[
+            "other_project 照抄名字；跟它清單上的是同一件，same_as 寫那件的號，other_project 也要填。\n\
+             \u{20}   - 專案 shop\n      - 清單 6：店名錯字（會看錯）\n    - 專案 blog\n",
+            "只用來認同一件，不要寫進給這個專案的小事或交接",
+            "寫給只看得到那個專案的人：不提這個專案、這件工作與任何工作編號",
+            "也不寫這個專案裡的檔名、腳本名、指令，和這台電腦的路徑",
+            "要使用者處理：\n    - tower\n    - 改首頁\n",
+        ],
+    );
+    let plain = told("leftovers", serde_json::json!({"title": "t"}));
+    assert!(!plain.contains("照抄名字"), "{plain}");
 }
 
 /// 看結果的格子（審程式、交接）：派工單帶了「這次的改動」才印那段，PR 已合併、還開著、還沒開各一種寫法；
@@ -1463,5 +1526,56 @@ fn the_card_part_lists_the_same_fields_and_limits_as_the_check() {
             let line = format!("- {key}：{}\n", value.unwrap_or_default());
             assert_eq!(kept.contains(&line), CARRIED.contains(&key), "{kept}");
         }
+    }
+}
+
+/// 題目裡講時限的那一句。
+fn limit_line(limit: u32) -> String {
+    format!("\n這一步最多做 {limit} 分鐘，時間到了會停下等使用者。先做最重要的。\n")
+}
+
+/// 數字跟著步驟表那一格的 `timeout_min` 變；沒寫的是巡查判「做太久」用的預設。舊派工單沒有這一欄，題目不提。
+#[test]
+fn the_time_limit_follows_the_step() {
+    let mut r = rig("limit");
+    let default = foreman::engine::DEFAULT_AI_MIN;
+    assert_eq!(default, 120);
+    for (set, limit) in [(Some(37), 37), (Some(52), 52), (None, default)] {
+        let line = set.map_or(String::new(), |m| format!("timeout_min = {m}\n"));
+        let gives = "gives = [\"direction\"]\n";
+        let table = TABLE.replacen(gives, &format!("{gives}{line}"), 1);
+        let job = r.open(&table, "high", Brief::default());
+        let text = r.prompt(job);
+        has(&text, &[&limit_line(limit)]);
+        assert_eq!(text.matches("這一步最多做").count(), 1, "{text}");
+    }
+    let old = worker_common::order("照下面做。", Vec::new());
+    assert!(!prompt_text(&old).contains("這一步最多做"));
+}
+
+/// 叫統籌工作的 AI 起來看那一步也寫，數字是它自己的時限，沒寫的一樣用預設。
+#[test]
+fn the_time_limit_is_told_to_the_lead_too() {
+    let table = "format = 15\nname = \"lead\"\ntitle = \"t\"\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\nprompt = \"wake.md\"\n";
+    let default = foreman::engine::DEFAULT_AI_MIN;
+    for (name, set, limit) in [
+        ("set", "timeout_min = 41\n", 41),
+        ("other", "timeout_min = 8\n", 8),
+        ("default", "", default),
+    ] {
+        let mut f = flow_common::flow(&format!("limit-lead-{name}"), |_| {
+            flow_common::Answer::passed(
+                serde_json::json!({"texts": [{"kind": "handoff", "body": "看過了"}]}),
+            )
+        });
+        let read = |_: &str| Ok("看一下底下的工作".to_string());
+        let job = f.open(&format!("{table}{set}"), &read, &[], Brief::default());
+        let (text, now) = ("先做匯出".to_string(), NOW);
+        f.h.mark(foreman::store::MarkAct::Say { job, text, now })
+            .unwrap();
+        for _ in 0..3 {
+            f.tick_after(1_000);
+        }
+        has(&f.asked("run", 2), &[&limit_line(limit)]);
     }
 }

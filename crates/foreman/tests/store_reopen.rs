@@ -399,21 +399,22 @@ fn one_that_began_is_opened_again_as_a_new_one() {
 }
 
 /// 進過格子、但放棄時記的狀態看起來像沒開始的不接回（手改的資料）；放棄時沒記狀態的（關卡退回變取消）也不接回。
+/// 只發過執行編號、一格都沒進過的照樣接回：等的那件被放棄而停下就會發一個。
 #[test]
 fn only_a_plain_drop_before_the_start_is_taken_up() {
     let w = World::new("began");
     let h = w.h();
     w.publish(snapshot_of(WALK, "做一件事"));
-    for change in [
-        "json_set(state, '$.last_run', 1)",
-        "json_set(state, '$.entries', json('{\"0\":1}'))",
+    for (change, back) in [
+        ("json_set(state, '$.last_run', 1)", true),
+        ("json_set(state, '$.entries', json('{\"0\":1}'))", false),
     ] {
         let job = h.open_job(walk_job("一件", true)).unwrap();
         w.drop_it(job);
         w.sql(&format!(
             "UPDATE jobs SET state = {change}, version = version + 1 WHERE id = {job}"
         ));
-        assert_ne!(w.done(job).job, job, "{change}");
+        assert_eq!(w.done(job).job == job, back, "{change}");
     }
     let job = h.open_job(walk_job("一件", true)).unwrap();
     w.drop_it(job);
@@ -724,9 +725,13 @@ fn waiting_fix(t: &mut T, more: bool) -> (JobId, JobId, i64) {
 
 /// 照網頁〔放棄〕按：還沒動工的，那件剩事一起記成不用做。
 fn give_up(t: &T, job: JobId) {
+    give_up_saying(t, job, "先不做");
+}
+
+fn give_up_saying(t: &T, job: JobId, why: &str) {
     let all = json!({
         "format": 4, "button": "B23", "action": "place_drop", "job": job, "version": t.row(job).version,
-        "check": null, "input": {"reason": "先不做"},
+        "check": null, "input": {"reason": why},
     });
     let (reply, _) = press::once(&t.db, &t.h, &all, t.now);
     assert_eq!(reply["ok"], true, "{reply}");
@@ -879,4 +884,149 @@ fn coming_back_while_the_cleanup_is_running() {
     store_common::bring_in_and_start(&f.h, job);
     assert_eq!(f.until_it_stops(job), Status::Done);
     assert_eq!(status(&f.db, job), Status::Done);
+}
+
+/// 照指令放棄：那件剩事還指著它。
+fn give_up_by_command(t: &T, job: JobId) {
+    drop_job(&t.h, job, "先不做", Actor::Program).unwrap();
+}
+
+fn done(t: &T, job: JobId) -> Reopened {
+    match reopen(&t.h, job, t.row(job).version).unwrap() {
+        Reopening::Done(d) => d,
+        Reopening::Refused(why) => panic!("{why}"),
+    }
+}
+
+/// 自動開的小修做到停在〔開始〕那一關（開始過了，重新開啟會另開一件）。
+fn begun_fix(t: &mut T) -> (JobId, JobId, i64) {
+    let (from, job, item) = waiting_fix(t, true);
+    t.tick_after(6 * 24 * 60 * leftovers_common::MINUTE);
+    t.written(job);
+    (from, job, item)
+}
+
+/// 開始過才放棄的另開一件：那件剩事改指到新的那件，清單上沒有第二份；連按兩下、另開的又放棄再開，都只有一件在做。
+#[test]
+fn the_leftover_moves_to_the_one_opened_again() {
+    let theirs = |job| ("job".to_string(), Some(job), Some("program".to_string()));
+    for (i, drop_it) in [give_up, give_up_by_command].into_iter().enumerate() {
+        let mut t = t(&format!("reopen-copy-{i}"));
+        let (from, job, item) = begun_fix(&mut t);
+        let list = t.reader().leftovers(from).unwrap().len();
+        drop_it(&t, job);
+        let got = done(&t, job);
+        let copy = got.job;
+        assert_ne!(copy, job);
+        assert_eq!(left_at(&t, item), theirs(copy));
+        assert_eq!(t.reader().leftovers(from).unwrap().len(), list);
+        let told: Vec<JobId> = got.wrote.iter().map(|(job, _)| *job).collect();
+        assert_eq!(told, [copy, from], "清單變了，來源那件要通知");
+        assert_eq!(done(&t, job).job, copy, "再按一次還是那件");
+
+        // 另開的還沒開始就放棄，原因跟原本那件不同：從原本那件照樣開得回來，剩事跟著走。
+        give_up_saying(&t, copy, "改天再說");
+        assert_eq!(left_at(&t, item).0, "dropped");
+        let again = done(&t, job).job;
+        assert!(again != job && again != copy);
+        assert_eq!(left_at(&t, item), theirs(again));
+
+        // 從另開的那件再開也一樣，還是記成程式收的（之後才會自己換日子）。
+        give_up_saying(&t, again, "再等等");
+        assert_eq!(done(&t, again).job, again);
+        assert_eq!(left_at(&t, item), theirs(again));
+
+        // 新的那件開始做了：同一件事不再多一件。
+        move_to(&t.h, again, Move::Start, Actor::Program).unwrap();
+        let before = dump(&t.db);
+        let got = reopen(&t.h, job, t.row(job).version).unwrap();
+        let want = format!("已經交給工作 {again} 了");
+        assert!(
+            matches!(&got, Reopening::Refused(why) if why.contains(&want)),
+            "{got:?}"
+        );
+        assert_eq!(dump(&t.db), before);
+    }
+}
+
+/// 以前另開時不改指，舊資料裡剩事還指著放棄的那件：從另開的那件再開，一樣改指到新的。
+#[test]
+fn a_leftover_left_on_the_dropped_one_moves_too() {
+    let mut t = t("reopen-copy-old");
+    let (_, job, item) = begun_fix(&mut t);
+    give_up_by_command(&t, job);
+    let copy = done(&t, job).job;
+    let conn = Connection::open(&t.db).unwrap();
+    let sql = "UPDATE leftovers SET became_job = ?1 WHERE id = ?2";
+    assert_eq!(conn.execute(sql, [job, item]).unwrap(), 1);
+    move_to(&t.h, copy, Move::Start, Actor::Program).unwrap();
+    give_up(&t, copy);
+    let again = done(&t, copy).job;
+    assert_ne!(again, copy);
+    assert_eq!(left_at(&t, item).1, Some(again));
+}
+
+/// 好幾件剩事都交給它的一次全部改指，誰收的照各自原本的；來源因此沒有剩的就結束。做完的重新開啟，剩事不動。
+#[test]
+fn every_leftover_it_was_doing_moves_and_keeps_who_settled_it() {
+    let mut t = t("reopen-copy-many");
+    let (from, job, item) = begun_fix(&mut t);
+    let rest = t.reader().leftovers(from).unwrap();
+    let mine = rest.iter().find(|l| l.id != item).unwrap().id;
+    let act = SettleAct {
+        item: mine,
+        how: SettleHow::Job { id: job },
+        said: None,
+        by: By::Cli,
+    };
+    t.h.settle(act).unwrap();
+    give_up_by_command(&t, job);
+    let copy = done(&t, job).job;
+    let at = |item| {
+        let (_, job, who) = left_at(&t, item);
+        (job, who.unwrap())
+    };
+    assert_eq!(at(item), (Some(copy), "program".to_string()));
+    assert_eq!(at(mine), (Some(copy), "cli".to_string()));
+
+    // 還有別件指著它，但它原本那件已經交給別件在做：不另開，不然同一件事兩份。
+    let mut t = self::t("reopen-copy-elsewhere");
+    let (from, job, item) = begun_fix(&mut t);
+    let settle = |t: &T, item, id| {
+        let act = SettleAct {
+            item,
+            how: SettleHow::Job { id },
+            said: None,
+            by: By::Cli,
+        };
+        t.h.settle(act).unwrap();
+    };
+    let rest = t.reader().leftovers(from).unwrap();
+    settle(&t, rest.iter().find(|l| l.id != item).unwrap().id, job);
+    give_up_by_command(&t, job);
+    let other = t.busy_in("foreman");
+    settle(&t, item, other);
+    let before = dump(&t.db);
+    let got = reopen(&t.h, job, t.row(job).version).unwrap();
+    let want = format!("已經交給工作 {other} 了");
+    assert!(
+        matches!(&got, Reopening::Refused(why) if why.contains(&want)),
+        "{got:?}"
+    );
+    assert_eq!(dump(&t.db), before);
+
+    let mut t = self::t("reopen-copy-done");
+    let (_, job, item) = begun_fix(&mut t);
+    t.start(job);
+    let run = t.status(job).run().unwrap();
+    t.give(job, run, &[]);
+    assert_eq!(t.status(job), Status::Done);
+    let copy = done(&t, job).job;
+    assert_ne!(copy, job);
+    assert_eq!(left_at(&t, item).1, Some(job), "做過的那件事不再列出來");
+    // 另開的那件開始過又放棄：再開一件，那件事還是算原本做完的那件。
+    move_to(&t.h, copy, Move::Start, Actor::Program).unwrap();
+    give_up(&t, copy);
+    assert_ne!(done(&t, copy).job, copy);
+    assert_eq!(left_at(&t, item).1, Some(job));
 }

@@ -926,7 +926,11 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             block: text("匯出的檔"),
             block_why: text("都在改匯出的檔名"),
             join_block: Some(5),
+            same_as: Some(3),
+            other_project: text("findmybook"),
         }]),
+        chores_done: vec![1],
+        chores_skipped: vec![2],
         start_check: Some(StartCheck {
             go: false,
             why: "檔名要使用者選".to_string(),
@@ -1005,7 +1009,7 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
         read_finish(&dir).unwrap().unwrap()
     };
     assert_eq!(run("result-form-full-handmade").form, Some(want));
-    // 五樣都沒交：結果檔沒有這一欄。
+    // 都沒交：結果檔沒有這一欄。
     assert_eq!(run("result-passed").form, None);
     // 停下來問的：結果是「問你」（不算沒做完），兩題照問的順序都在結果檔。
     let asked = run("result-asking");

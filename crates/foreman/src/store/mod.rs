@@ -5,7 +5,8 @@
 //!   寫入由一條專門的執行緒一次做一件。整個 repo 只有 `writer.rs` 開「可寫」的連線，
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
 //!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）、
-//!   `reopen.rs`（已結束的重新開啟）、`codes.rs`（給人看的編號）九個檔，後八個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
+//!   `reopen.rs`（已結束的重新開啟）、`codes.rs`（給人看的編號）、`chores.rs`（小事清單）、
+//!   `waits.rs`（放著等什麼）、`pace.rs`（每天額度與開關）十二個檔，後十一個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 //! - `wake`：統籌工作底下有哪些還沒給 AI 看過的事、現在能不能叫；只讀，寫入前後都問它。
 
@@ -26,6 +27,8 @@ pub mod snap;
 mod wake;
 pub mod writer;
 
+/// 給寫交接的 AI 看的：要改別的專案的檔的小事能歸到哪裡。
+pub use apply::chore_home::Elsewhere;
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
 pub use apply::grant::{ThroughStop, through_stop};
 pub use apply::lane::{
@@ -38,14 +41,14 @@ pub use apply::lead_add::{
 };
 pub use apply::lead_waits::{CHANGE_EACH, CHANGE_FIELDS, CHANGE_KIND};
 /// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
-pub use apply::leftovers::{SMALL_FIX, skip_kind, unstopped};
+pub use apply::leftovers::{PUT_BACK, SMALL_FIX, skip_kind, unstopped};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
     EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, asks_to_look,
     at_plan_gate, page_may_mark, plan_passed, review_may_hold,
 };
 
-pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET};
+pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET, too_new};
 pub use apply::waits::{WHAT_MAX as WAIT_WHAT_MAX, WaitRow};
 
 use crate::cmd_job::shell_word;
@@ -518,8 +521,10 @@ pub struct BlockRow {
 /// 巡查對剩下的事的寫入（規則在 `leftovers.rs`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeftoverWrite {
-    /// 把這一件「AI 做得了」的開成一件小修。
+    /// 把這一件「AI 做得了」的收進小事清單，或「時候沒到」的開成一件小修。
     Open { item: i64 },
+    /// 把這個專案清單上最舊的幾件湊成一批，開成一件小修（規則在 `chores.rs`）。
+    Batch { project: String },
 }
 
 /// `LeftoverWrite` 之後。
@@ -531,10 +536,45 @@ pub enum LeftoverDone {
         version: i64,
         job: JobId,
     },
+    /// 收進小事清單了；`from`、`version` 同上。
+    Listed { from: JobId, version: i64 },
+    /// 清單湊成的一批開成了 `job`。
+    Batched { job: JobId },
+    /// 這一批現在開不成，原因寫在清單那幾件上：過一陣子再試。
+    Stuck,
     /// 現在開不成，原因寫在那一件上：過一陣子再試，或已經改成交給使用者。
     Held { from: JobId, version: i64 },
     /// 寫入前又變了（處理過了、移出本週、名額滿了）：什麼都沒寫。
     NotNow,
+}
+
+/// 用指令從小事清單拿掉一件（規則在 `chores.rs`）。`editor`：編輯器裡的 AI 下的，要記下是誰拿的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoreDrop {
+    pub chore: i64,
+    pub why: Words,
+    pub editor: bool,
+}
+
+/// 拿掉之後：是什麼、哪幾件工作碰到的（「工作 17、工作 18」），印回去讓人看得出號打錯。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChoreDropped {
+    pub chore: i64,
+    pub what: String,
+    pub from: String,
+}
+
+/// 小事清單的一件（還沒清掉的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoreRow {
+    pub id: i64,
+    pub project: String,
+    pub what: String,
+    /// 哪幾件工作碰到：「工作 17、工作 18」。
+    pub from: String,
+    /// 在哪一批，或在等什麼。
+    pub status: String,
 }
 
 /// 一件剩下的事（`leftovers` 一列，加上它指到的工作的標題）。
@@ -565,7 +605,9 @@ pub struct LeftoverRow {
     pub actor: Option<String>,
     /// 寫給人看的一句：為什麼還沒自動開、拿回來的理由。
     pub note: Option<String>,
-    /// AI 做得了、現在沒去開的原因：在排隊，或原本那件不在本週。讀的時候現算，不存。
+    /// 收進小事清單的第幾件；不在清單上了的，後面是一句去了哪裡。
+    pub chore: Option<(i64, Option<String>)>,
+    /// 程式會接手、現在卻沒去做的原因：原本那件不在本週。讀的時候現算，不存。
     pub queue: Option<String>,
     /// 變成的那件工作動手前，AI 說不該自己做的原因。
     pub not_alone: Option<String>,
@@ -2254,6 +2296,11 @@ pub enum StoreError {
         item: i64,
         detail: String,
     },
+    /// 小事清單的這一件現在拿不掉（在一批裡、已經清掉、沒有這個號）。這次確定沒寫。
+    ChoreRefused {
+        chore: i64,
+        why: String,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -2382,6 +2429,7 @@ impl fmt::Display for StoreError {
                     "第 {item} 件剩下的事不能這樣處理：{detail}；資料檔沒有改"
                 )
             }
+            StoreError::ChoreRefused { chore, why } => write!(f, "清單 {chore} {why}"),
             StoreError::ProjectNotReady { project, why } => {
                 let cmd = |rest: &str| format!("foreman project {rest}");
                 write!(f, "{why}。{}", probe::next_steps(project, cmd))

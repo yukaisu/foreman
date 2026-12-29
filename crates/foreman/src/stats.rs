@@ -347,7 +347,6 @@ pub fn count(
                 | Note::Rejected { .. }
                 | Note::FactGiven { .. }
                 | Note::WaitsChanged { .. }
-                | Note::WaitSet { .. }
                 | Note::Halted { .. } => (now, left) = (None, true),
                 _ => {}
             }
@@ -358,6 +357,10 @@ pub fn count(
         let has = |f: &dyn Fn(&Note) -> bool| write.iter().any(|h| f(&h.note));
         let unsticks = was == Some(Held::Stuck) && has(&|n| press(n) == Press::Unsticks);
         if !unsticks && !has(&|n| !matches!(press(n), Press::No | Press::Unsticks)) {
+            continue;
+        }
+        // 重新開啟不算；放回的等待跟它同一次寫入，不是另外按的。
+        if has(&|n| matches!(n, Note::Reopened { .. })) {
             continue;
         }
         // 編輯器裡的 AI 代按的不算你按；只有代選（`EditorPicked`）而核准的是你，照算你按。

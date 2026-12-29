@@ -582,11 +582,11 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
             }
             let digest;
             let btn = if page_level {
-                // 〔拿回來〕例外：回另開的、或剩下它的那件，畫面靠它分得出是哪一種。
-                let gives_job = action == "leftover_take_back";
+                // 〔拿回來〕〔新增工作〕例外：回另開的、剩下它的或新開的那件。
+                let gives_job = ["leftover_take_back", "job_new"].contains(&action);
                 if !sent["version"].is_null() || r["reply"]["job"].is_null() == gives_job {
                     wrong.push(format!(
-                        "{at}：頁面層的送出 version 要是 null，回應 job 也是（〔拿回來〕要給）"
+                        "{at}：頁面層的送出 version 要是 null，回應 job 也是（〔拿回來〕〔新增工作〕要給）"
                     ));
                 }
                 if action.starts_with("upgrade_") {
@@ -597,6 +597,10 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
                             continue;
                         }
                     }
+                    &digest
+                } else if action == "job_new" {
+                    // 不列在 `buttons` 裡：整包的 `new_job` 有值才畫入口。
+                    digest = serde_json::json!({"can": !f["snapshot"]["new_job"].is_null()});
                     &digest
                 } else if action == "digest_seen" {
                     // 自動送的，不是哪一則的按鈕：日期要是面板假資料裡有的那天，借那天第一則的 B49 查。

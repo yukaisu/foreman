@@ -171,9 +171,8 @@ fn without_db_the_commands_do_not_carry_it() {
 #[test]
 fn every_item_says_where_it_stands() {
     let mut t = t("discuss-now");
-    // 自動開的同時最多三件在跑，停下來的不占：開一件就讓它停到要的地方，再開下一件。
     let fixed = |t: &mut T, what: &str| -> (i64, JobId) {
-        t.left(vec![item(what, "ai")]);
+        t.soon(&[what]);
         let job = *t.ticks(2).first().unwrap();
         (t.reader().blocks(None).unwrap().last().unwrap().id, job)
     };

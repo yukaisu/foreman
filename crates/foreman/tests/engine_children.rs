@@ -615,6 +615,8 @@ fn a_child_with_leftovers_is_not_dropped_with_its_parent() {
         block: None,
         block_why: None,
         join_block: None,
+        same_as: None,
+        other_project: None,
     };
     let failed = Event::Failed {
         run,

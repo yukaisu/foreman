@@ -222,6 +222,10 @@ pub struct Order {
     /// 這一格的時限到幾點（從 1970 起算的毫秒）：工人靠它決定還來不來得及請 AI 改說明卡，逾時照舊由控制程式判。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<Millis>,
+    /// 這一格最多做幾分鐘，跟巡查判「做太久」同一個數（`engine/mod.rs`）：題目寫明這個數字（`parts.rs`）。
+    /// 沒寫（舊版控制程式寫的）題目不提。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_min: Option<u32>,
     /// 請 AI 改說明卡，一次最多等多久（毫秒）；沒寫用工人的預設（`polish.rs` 的 `WAIT`）。只有測試會寫。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_wait_ms: Option<u64>,
@@ -395,6 +399,15 @@ pub struct OrderBrief {
     /// 同專案還沒談完的塊（塊號，名字、為什麼放一起、還沒有結果的每一件）：同上的格子才有，新的剩事可以併進去。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocks: Option<Vec<(i64, String)>>,
+    /// 同專案小事清單上還沒清掉的（號, 內容），不含這一批的：同上的格子才有，報同一件時寫它的號。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chores: Option<Vec<(i64, String)>>,
+    /// 要改的檔在別的專案時能歸到哪幾個、那邊清單上有什麼、哪些字不能寫：交剩下的事、又收改檔的格子才有；沒有能歸的是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elsewhere: Option<crate::store::Elsewhere>,
+    /// 這件是小事湊成的一批時，裡面的每一件（清單的號, 內容）：交方向確認、交剩下的事的格子才有；不是一批就是空的。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batch: Vec<(i64, String)>,
     /// 專案登記的檢查腳本在 repo 的哪裡：只有會查「超出小修範圍」的步驟表有（改到它會停），題目多一行（`parts.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
@@ -540,6 +553,11 @@ pub struct FormSaid {
     /// 剩下的事；`None` 是沒交或交得不合格，`Some([])` 是沒有剩下的，兩個不能混。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leftovers: Option<Vec<SaidLeftover>>,
+    /// 小事湊成的一批：做完的、這次沒動手的，寫清單的號。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chores_done: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chores_skipped: Vec<i64>,
     /// 能不能自己做；`None` 是沒交或交得不合格（原因沒寫字）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_check: Option<StartCheck>,
@@ -741,6 +759,11 @@ impl FormSaid {
         let leftovers = get("leftovers")
             .and_then(|v| serde_json::from_value::<Vec<SaidLeftover>>(v.clone()).ok())
             .filter(|list| list.iter().all(SaidLeftover::complete));
+        // 讀不懂的當沒交：少了哪幾件由 `gave.rs` 請 AI 補，理由同剩下的事。
+        let numbers = |key: &str| {
+            let list = get(key).and_then(|v| serde_json::from_value::<Vec<i64>>(v.clone()).ok());
+            list.unwrap_or_default()
+        };
         let start_check = get("start_check")
             .and_then(|v| serde_json::from_value::<StartCheck>(v.clone()).ok())
             .filter(StartCheck::complete);
@@ -750,16 +773,25 @@ impl FormSaid {
             mockups,
             deleted_tests,
             leftovers,
+            chores_done: numbers("chores_done"),
+            chores_skipped: numbers("chores_skipped"),
             start_check,
             questions,
         };
         (said, bad)
     }
 
+    /// 這張表格講到小事清單的哪幾號。
+    pub fn chores_told(&self) -> Vec<i64> {
+        let same = self.leftovers.iter().flatten().filter_map(|x| x.same_as);
+        let listed = self.chores_done.iter().chain(&self.chores_skipped);
+        same.chain(listed.copied()).collect()
+    }
+
     /// 補正過一輪時：這一輪沒交的沿用上一輪的（補正那輪多半只重交改檔清單）。空的清單當沒交。
     /// 文字一種一種看、短句一句一句看、刪掉的測試一個一個看（少記一個，之後 PR 說明就會漏報）；
-    /// 示意圖、剩下的事與題目是一整組，這一輪有交就整組換（要交改完的畫面的格子另外照檔名合，見 `run.rs`）。
-    pub fn fill_from(&mut self, before: FormSaid) {
+    /// 示意圖、剩下的事與題目是一整組，這一輪有交就整組換；剩下的事裡在交代這一批（`batch`）哪一號、這一輪沒講到那號的留著（要交改完的畫面的格子另外照檔名合，見 `run.rs`）。
+    pub fn fill_from(&mut self, before: FormSaid, batch: &[(i64, String)]) {
         /// 上一輪有、這一輪沒再交的排在前面，接這一輪交的；`same` 說哪兩筆是同一個。
         fn add_missing<T>(now: &mut Vec<T>, before: Vec<T>, same: impl Fn(&T, &T) -> bool) {
             let mut all: Vec<T> = before;
@@ -777,8 +809,27 @@ impl FormSaid {
         if self.questions.is_empty() {
             self.questions = before.questions;
         }
-        if self.leftovers.is_none() {
-            self.leftovers = before.leftovers;
+        // 一批的交代一號一號合：補正那輪常只補漏的那幾號，前面交過的要留著；同一號這一輪說過的，照這一輪。
+        let this = self.chores_told();
+        for (old, to) in [
+            (before.chores_done, &mut self.chores_done),
+            (before.chores_skipped, &mut self.chores_skipped),
+        ] {
+            to.extend(old.into_iter().filter(|n| !this.contains(n)));
+        }
+        let mine = |n: i64| batch.iter().any(|(id, _)| *id == n);
+        match (&mut self.leftovers, before.leftovers) {
+            (Some(list), Some(old)) => {
+                let told =
+                    |x: &SaidLeftover| x.same_as.is_none_or(|n| !mine(n) || this.contains(&n));
+                list.extend(old.into_iter().filter(|x| !told(x)));
+            }
+            // 這一輪沒重交剩下的事，但在別處說了某一號：照這一輪，舊的那件不留。
+            (none @ None, Some(mut old)) => {
+                old.retain(|x| x.same_as.is_none_or(|n| !mine(n) || !this.contains(&n)));
+                *none = Some(old);
+            }
+            (_, None) => {}
         }
         if self.start_check.is_none() {
             self.start_check = before.start_check;

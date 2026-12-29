@@ -551,6 +551,8 @@ pub fn left(what: &str, kind: &str, advice: &str) -> SaidLeftover {
         block: None,
         block_why: None,
         join_block: None,
+        same_as: None,
+        other_project: None,
     }
 }
 

@@ -17,7 +17,7 @@ use foreman::engine::Store;
 use foreman::store::said::{Gave, Said, SaidLeftover, StartCheck};
 use foreman::store::{
     Act, Actor, Brief, By, JobId, Move, NewJob, Opening, Publish, Rearrange, RearrangeAct,
-    SettleAct, SettleHow, Shelf, WaitOn, WaitWrite, Words,
+    ReopenAct, Reopening, SettleAct, SettleHow, Shelf, WaitOn, WaitWrite, Words,
 };
 use foreman::taipei::{date, morning};
 use foreman_core::decide::{Event, Note, Status, Why};
@@ -143,12 +143,13 @@ impl T {
     }
 }
 
-/// 寫了日子的：原本那件自己走完，新的等到那天早上九點；等著的不占三件的名額，名額滿了也照開。
+/// 寫了日子的：原本那件自己走完，新的等到那天早上九點；等著的不占三件的名額，小事清單照樣開得出一批。
 #[test]
 fn a_dated_one_waits_until_that_morning_without_a_slot() {
     let mut t = t("later-day");
-    let from = t.left(vec![later("改店名", None, Some(&on(3)))]);
-    assert_eq!(t.ticks(3), [2]);
+    let dated = |what: &str| later(what, None, Some(&on(3)));
+    let from = t.left(vec![dated("改店名"), dated("改地址"), dated("改電話")]);
+    assert_eq!(t.ticks(5), [2, 3, 4]);
     assert_eq!(t.status(from), Status::Done);
     assert_eq!(
         (t.status(2), t.row(2).not_before),
@@ -157,12 +158,14 @@ fn a_dated_one_waits_until_that_morning_without_a_slot() {
     t.shows(2, &["時候沒到，在等：後台還沒上線", "最早"]);
 
     t.wrapped(&[("甲", "ai"), ("乙", "ai"), ("丙", "ai")]);
-    assert_eq!(t.ticks(5), [4, 5, 6], "等著的不占名額");
+    assert_eq!(t.ticks(5), [6], "等著的不占名額");
     t.left(vec![later("另一件", None, Some(&on(9)))]);
-    assert_eq!(t.ticks(2), [8], "名額滿了也開得出來等著");
+    assert_eq!(t.ticks(2), [8]);
 
     assert!(t.until(nine(3) - 1).is_empty(), "還差一毫秒");
-    assert_eq!(t.until(nine(3)), [2]);
+    let mut started = t.until(nine(3));
+    started.sort_unstable();
+    assert_eq!(started, [2, 3, 4]);
 }
 
 /// 等別件工作的：那件的程式合併完（只剩收尾也算）才開始；早就合併完的馬上開始；那件放棄了就停下等你。
@@ -227,7 +230,7 @@ fn one_with_nothing_to_wait_for_is_left_to_you() {
     assert_eq!(at(&t, 0), nine(5));
     assert!(at(&t, 1) > t.now + 364 * DAY && at(&t, 1) <= t.now + 365 * DAY);
 
-    // 只有「時候沒到」的會等：別種順手填了也不管。
+    // 只有「時候沒到」的會等：「AI 做得了」的順手填了也不管，照樣收進小事清單。
     let ai = SaidLeftover {
         wait_job: Some(other),
         look_on: Some(on(5)),
@@ -239,22 +242,15 @@ fn one_with_nothing_to_wait_for_is_left_to_you() {
         ..ai.clone()
     };
     t.left(vec![ai, dated]);
-    for id in t.ticks(3) {
-        assert!(t.runs_first_step(id), "{:?}", t.status(id));
-        t.written(id);
-    }
+    assert!(t.ticks(3).is_empty());
+    assert_eq!(t.reader().chores(t.now).unwrap().len(), 2);
 
     // 第二層做完又剩下的不再自動接。
-    t.wrapped(&[("一", "ai")]);
+    let over = t.soon(&["一"]) - 1;
     let one = t.ticks(2)[0];
-    t.finish(one, &[("二", "ai")]);
+    t.hand_over(one, vec![due("二", over)], &[], &[]);
     let two = t.ticks(2)[0];
-    t.written(two);
-    t.start(two);
-    let Status::Running { run, .. } = t.status(two) else {
-        panic!("{:?}", t.status(two));
-    };
-    t.gave(two, run, [later("三", None, Some(&on(5)))]);
+    t.hand_over(two, vec![later("三", None, Some(&on(5)))], &[], &[]);
     t.shows(two, &["已經是自動接著做的第 2 層，交給你看"]);
     assert!(t.ticks(3).is_empty());
 }
@@ -456,12 +452,16 @@ fn only_an_unseen_later_one_is_put_off() {
     assert!(t.at_start(job), "{:?}", t.status(job));
     // 之後按〔開始〕照常開工。
     t.start(job);
-    assert!(matches!(t.status(job), Status::Running { step: 2, .. }));
+    let Status::Running { step: 2, run, .. } = t.status(job) else {
+        panic!("{:?}", t.status(job));
+    };
+    t.give(job, run, &[]);
 
-    t.wrapped(&[("提示", "ai")]);
-    let ai = t.ticks(2)[0];
-    t.looked(ai, false, Some(&on(9)));
-    assert!(t.at_start(ai), "{:?}", t.status(ai));
+    // 小事湊成的一批也不換日子。
+    t.wrapped(&[("甲", "ai"), ("乙", "ai"), ("丙", "ai")]);
+    let batch = t.ticks(4)[0];
+    t.looked(batch, false, Some(&on(9)));
+    assert!(t.at_start(batch), "{:?}", t.status(batch));
 }
 
 /// 新的那件開不成：不換日子、停在〔開始〕；之後流程恢復，按〔開始〕照常開工、按〔改方向〕照常重寫。
@@ -720,4 +720,44 @@ fn the_real_path_puts_it_off_without_starting_the_next_step() {
     assert_eq!(briefs.len(), 2);
     let text = &briefs[1].2;
     assert!(text.contains("\n- （12/8 說的）英文的也改\n"), "{text}");
+}
+
+/// 等的那件「時候沒到」被程式往後排成另一件：在等它的放棄再接回，等的是新的那件，不會說它放棄了。
+#[test]
+fn a_wait_on_one_put_off_comes_back_on_the_new_one() {
+    let mut t = t("later-wait-back");
+    let job = t.due();
+    let new = NewJob {
+        project: "foreman".to_string(),
+        snapshot: snapshot_of(WRAP, "做一件事"),
+        given: Default::default(),
+        opening: Opening::ThisWeek,
+        ..store_common::new_job("上線後改首頁")
+    };
+    let waiting = t.h.open_job(new).unwrap();
+    let seen = t.row(waiting).version;
+    let set = WaitWrite::Set {
+        job: waiting,
+        on: WaitOn::Job(job),
+        seen,
+    };
+    t.h.wait(set).unwrap();
+    t.looked(job, false, Some(&on(9)));
+    let new = t.row(job).merged_into.unwrap();
+    let on_now = |t: &T| t.reader().wait_of(waiting).unwrap().map(|w| w.on);
+    assert_eq!(on_now(&t), Some(WaitOn::Job(new)));
+    t.drop(waiting);
+    let actor = Actor::Web {
+        seen: t.row(waiting).version,
+    };
+    let act = ReopenAct {
+        job: waiting,
+        actor,
+    };
+    let got = t.h.reopen(act).unwrap();
+    assert!(
+        matches!(&got, Reopening::Done(d) if d.job == waiting),
+        "{got:?}"
+    );
+    assert_eq!(on_now(&t), Some(WaitOn::Job(new)));
 }
