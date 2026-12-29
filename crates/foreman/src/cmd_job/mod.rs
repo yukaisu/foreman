@@ -17,6 +17,7 @@ pub mod leftover;
 pub mod list;
 pub mod new;
 pub mod show;
+pub mod takeover;
 pub mod text;
 
 use crate::cmd_table::say;
@@ -101,6 +102,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Start { db, .. }
         | Cmd::Drop { db, .. }
         | Cmd::Show { db, .. }
+        | Cmd::Takeover { db, .. }
         | Cmd::List { db }
         | Cmd::Approve { db, .. }
         | Cmd::Reject { db, .. }
@@ -132,6 +134,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             job, seen, reason, ..
         } => act::drop(&ctx, job, seen, &reason),
         Cmd::Show { job, .. } => show::run(&ctx, job),
+        Cmd::Takeover { job, .. } => takeover::run(&ctx, job),
         Cmd::List { .. } => list::run(&ctx),
         Cmd::Approve { job, seen, .. } => act::approve(&ctx, job, seen),
         Cmd::Reject {

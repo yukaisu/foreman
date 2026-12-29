@@ -37,6 +37,11 @@ pub enum Cmd {
         job: JobId,
         db: Option<PathBuf>,
     },
+    /// 編輯器裡的 AI 接手一件工作要讀的全部內容。
+    Takeover {
+        job: JobId,
+        db: Option<PathBuf>,
+    },
     List {
         db: Option<PathBuf>,
     },
@@ -336,7 +341,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "retry" => &["--db", "--seen", "--send-back"],
         "reject" => &["--db", "--seen", "--note"],
         "drop" => &["--db", "--seen", "--reason"],
-        "show" | "list" | "split" | "blocks" => &["--db"],
+        "show" | "takeover" | "list" | "split" | "blocks" => &["--db"],
         "talk" => &["--db", "--note"],
         "discuss" => &["--db", "--job"],
         "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
@@ -685,6 +690,13 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "show" => {
             let [job] = take(raw.positional, "job show 後面要接工作編號")?;
             Ok(Cmd::Show {
+                job: job_id(&job)?,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "takeover" => {
+            let [job] = take(raw.positional, "job takeover 後面要接工作編號")?;
+            Ok(Cmd::Takeover {
                 job: job_id(&job)?,
                 db: raw.db.map(PathBuf::from),
             })

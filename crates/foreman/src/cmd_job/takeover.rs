@@ -1,0 +1,373 @@
+//! `foreman job takeover <編號>`：編輯器裡的 AI 接手一件工作時讀這一份，印完就能帶使用者談。只讀，正在做的 AI 不會停。
+//!
+//! 輸出長的話編輯器會整份收進檔案、AI 只看到開頭，所以最要緊的排最前面，最後一行固定是 `END`。
+//! 說明的正本是 `takeover.md`：第一段每次都印，其餘用 `---- 名字` 分段、照這件的狀態挑（`parts`）。
+//! 刻意不處理：不另外記誰接手過；`job show` 印的每一步經過這裡不重印。
+
+use super::discuss::{exe, lines_plain, made};
+use super::show::{finished_table, first_line, titled, unreadable_line, unreadable_rest};
+use super::text::{self, Steps, plain};
+use super::{Ctx, no_db, open_reader, report, shell_word};
+use crate::cmd_table::say;
+use crate::engine::program::github::merges_next;
+use crate::store::codes::label;
+use crate::store::read::Reader;
+use crate::store::said::SaidOption;
+use crate::store::snap::QuestionRow;
+use crate::store::{JobId, Read, Readable, StoreError, Unreadable};
+use crate::taipei::month_day;
+use foreman_core::decide::{Status, Why};
+use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
+use foreman_core::place::{Place, may_go};
+use foreman_core::table::{Body, MERGE, Table, send_back_to};
+
+const GUIDE: &str = include_str!("takeover.md");
+
+/// 最後一行。沒看到就是輸出被收進檔案、或中途斷了。
+pub const END: &str = "（接手內容到這裡結束）";
+const READ_ALL: &str = "沒看到最後一行「（接手內容到這裡結束）」，就先把存下來的檔讀完再開口。";
+
+pub fn run(ctx: &Ctx, job: JobId) -> u8 {
+    let reader = match open_reader(&ctx.db) {
+        Ok(Some(r)) => r,
+        Ok(None) => return no_db(job),
+        Err(e) => return report(ctx, &e),
+    };
+    // 同一次讀取：控制程式剛好在寫，也不會前半是舊的、後半是新的。
+    let made = reader.one_read(|snap| match reader.job(job)? {
+        None => Err(StoreError::NoSuchJob(job)),
+        Some(Read::Unreadable(u)) => Ok(Err(u)),
+        Some(Read::Ok(r)) => {
+            let side = snap.sides(&[job], super::now())?.remove(&job);
+            let questions = side.map(|s| s.questions).unwrap_or_default();
+            readable(ctx, &reader, &r, &questions).map(Ok)
+        }
+    });
+    match made {
+        Ok(Ok(lines)) => {
+            lines.iter().for_each(|l| say(l));
+            0
+        }
+        Ok(Err(u)) => unreadable(ctx, &reader, &u),
+        Err(e) => report(ctx, &e),
+    }
+}
+
+/// 狀態讀不出來的：只印得出存著的那幾欄，結束碼 1。
+fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
+    say(&plain(&format!("接手{}", unreadable_line(u))));
+    say(READ_ALL);
+    say("\n## 怎麼帶使用者談\n這件的狀態讀不出來，請他到面板處理。\n\n## 這件工作");
+    let code = unreadable_rest(ctx, reader, u);
+    say(END);
+    code
+}
+
+fn readable(
+    ctx: &Ctx,
+    reader: &Reader,
+    r: &Readable,
+    questions: &[QuestionRow],
+) -> Result<Vec<String>, StoreError> {
+    let (row, job) = (&r.row, r.row.id);
+    let (finished, _) = finished_table(reader, r)?;
+    let table = r.table.as_ref().or(finished.as_ref());
+    let steps = Steps::new(table);
+    let waiting = super::waiting(&ctx.db, reader, &[r]);
+    let status = text::where_at(r, waiting.get(&job), &steps);
+    let ai = reader.ai(job, super::now())?;
+    let running = !waiting.contains_key(&job) && ai.is_some_and(|(a, _)| a.running == Some(true));
+
+    let mut out = vec![plain(&format!("接手{}", first_line(row, &status)))];
+    if running {
+        out.push("AI 正在做，不會因為接手停下。".to_string());
+    }
+    out.push(READ_ALL.to_string());
+    let mut section = |title: &str, lines: Vec<String>| {
+        if !lines.is_empty() {
+            out.push(format!("\n## {title}"));
+            out.extend(lines);
+        }
+    };
+    let pr = reader.pr_row(job)?;
+    let state = pr.as_ref().map(|p| p.state.as_str());
+    section(
+        "怎麼帶使用者談",
+        guide(ctx, r, table, state, !questions.is_empty(), running),
+    );
+
+    let mut about = vec![format!("專案：{}", plain(&row.project))];
+    about.extend((row.purpose.iter()).map(|p| format!("目標：{}", plain(p))));
+    if let Some(a) = &row.about {
+        about.push("說明：".to_string());
+        about.extend(lines_plain(a));
+    }
+    about.extend(pr.iter().map(text::pr_line));
+    if let Some((parent, _)) = row.parent {
+        about.push(plain(&format!("在{}底下", titled(reader, parent)?)));
+    }
+    if let Status::WaitingYou { why, .. } = &row.job.status
+        && !matches!(why, Why::Gate)
+    {
+        about.push("停下的原因：".to_string());
+        about.extend(lines_plain(&text::why_text(why)));
+    }
+    for q in questions {
+        about.push(format!("AI 在問：{}", plain(&q.question)));
+        about.extend((q.context.iter()).map(|c| format!("  背景：{}", plain(c))));
+        let options = q.options.as_deref().unwrap_or("[]");
+        for o in serde_json::from_str::<Vec<SaidOption>>(options).unwrap_or_default() {
+            let pick = if o.recommended { "（AI 建議）" } else { "" };
+            let (what, then) = (plain(&o.text), plain(&o.outcome));
+            about.push(format!("  - {what}{pick}：{then}"));
+        }
+    }
+    if matches!(row.place, Place::Done | Place::Dropped) {
+        about.extend(made(reader, job)?);
+    }
+    about.push(format!(
+        "每一步的經過：`{}`",
+        command(ctx, &format!("show {job}"))
+    ));
+    section("這件工作", about);
+
+    if is_lead(table) {
+        let facts = reader.wake_facts(super::now(), row)?;
+        let mut under = Vec::new();
+        for id in facts.under {
+            under.push(child(reader, id)?);
+        }
+        if under.is_empty() {
+            under.push("還沒有。".to_string());
+        }
+        section("底下的工作", under);
+        let mut last = Vec::new();
+        for (name, body) in [
+            ("判斷", facts.ai_said.last()),
+            ("備忘", facts.memo.as_ref()),
+        ] {
+            if let Some(body) = body {
+                last.push(format!("{name}："));
+                last.extend(lines_plain(body));
+            }
+        }
+        section("它的 AI 上次的判斷與備忘", last);
+    }
+
+    let said = reader.all_said(job)?;
+    let list = |by_cli: bool| -> Vec<String> {
+        let mine = said.iter().filter(|s| s.by_cli == by_cli);
+        mine.flat_map(|s| {
+            let mark = match (s.unsent, s.settled) {
+                (true, _) => "（還沒有 AI 讀到）",
+                (_, true) => "（他按過不用了）",
+                _ => "",
+            };
+            let mut lines = vec![format!("- {}{mark}", month_day(s.at))];
+            lines.extend(lines_plain(&s.text));
+            lines
+        })
+        .collect()
+    };
+    let (mut words, by_cli) = (list(false), list(true));
+    if words.is_empty() {
+        words.push("還沒說過。".to_string());
+    }
+    if !by_cli.is_empty() {
+        words.push("### 用指令下的（可能是編輯器裡的 AI 代下）".to_string());
+        words.extend(by_cli);
+    }
+    section("使用者說過的話", words);
+
+    let c = &row.job.criteria;
+    let (head, items) = match (&c.locked, &c.draft) {
+        (Some(l), _) => (format!("第 {} 版，他核准過：", l.version), &l.items[..]),
+        (None, Some(d)) => ("草稿，還沒核准：".to_string(), &d[..]),
+        (None, None) => (String::new(), &[][..]),
+    };
+    if !items.is_empty() {
+        let numbered = items
+            .iter()
+            .zip(1..)
+            .map(|(i, n)| format!("{n}. {}", plain(i)));
+        section(
+            "怎樣算做完",
+            std::iter::once(head).chain(numbered).collect(),
+        );
+    }
+
+    let texts = reader.texts_shown(&[job])?.remove(&job).unwrap_or_default();
+    let full = |kind: &str| {
+        let found = texts.iter().find(|t| t.kind == kind);
+        found.map_or_else(Vec::new, |t| lines_plain(&t.body))
+    };
+    let mut review = full("review");
+    if let Some(c) = reader.latest_checks(job)? {
+        review.extend((text::checks_lines(&c, super::now()).iter()).flat_map(|l| lines_plain(l)));
+    }
+    section("最近一次審查與檢查", review);
+    section("方向全文", full("direction"));
+    section("計畫全文", full("plan"));
+    section("AI 的看法全文", full("take"));
+    out.push(END.to_string());
+    Ok(out)
+}
+
+/// 整行可以照抄的指令：編輯器裡直接打 `foreman` 找不到，要寫完整路徑。
+fn command(ctx: &Ctx, rest: &str) -> String {
+    // `--db` 放在 `job` 後面，跟 `discuss.rs` 一樣：後面接什麼都帶得到。
+    let db = ctx.db_flag.as_ref().map_or(String::new(), |p| {
+        format!(" --db {}", shell_word(&p.to_string_lossy()))
+    });
+    format!("{} job{db} {rest}", shell_word(&exe()))
+}
+
+/// 指揮線：有一格開著、管底下工作的。
+fn is_lead(table: Option<&Table>) -> bool {
+    let open = |b: &Body| matches!(b, Body::Children { open: true, .. });
+    table.is_some_and(|t| t.steps.iter().any(|s| open(&s.body)))
+}
+
+/// 底下的一件：給人看的編號、停在哪、標題。
+fn child(reader: &Reader, id: JobId) -> Result<String, StoreError> {
+    let line = match reader.job(id)? {
+        None => format!("{id} 不見了"),
+        Some(Read::Unreadable(u)) => {
+            let name = label(id, u.code.as_deref());
+            format!("{name}  讀不出來 · {}", u.title)
+        }
+        Some(Read::Ok(r)) => {
+            let at = text::where_at(&r, None, &Steps::new(r.table.as_ref()));
+            let at = match r.row.place {
+                Place::ThisWeek | Place::Done | Place::Dropped => at,
+                p => format!("{}，{at}", text::place(p)),
+            };
+            let name = label(id, r.row.code.as_deref());
+            format!("{name}  {at} · {}", r.row.title)
+        }
+    };
+    Ok(format!("- {}", plain(&line)))
+}
+
+/// 照這件現在的樣子挑說明。
+fn guide(
+    ctx: &Ctx,
+    r: &Readable,
+    table: Option<&Table>,
+    pr: Option<&str>,
+    asked: bool,
+    running: bool,
+) -> Vec<String> {
+    let row = &r.row;
+    let status = &row.job.status;
+    let (mut parts, mut gate, mut fact) = (Vec::new(), String::new(), "");
+    let mut buttons = "";
+    let goes = may_go(row.place, row.started);
+    if matches!(row.place, Place::Done | Place::Dropped) {
+        parts.push("ended");
+    } else {
+        if is_lead(table) {
+            parts.push("lead");
+        }
+        if !goes {
+            parts.push("shelved");
+        }
+        match status {
+            _ if asked => parts.push("choose"),
+            Status::WaitingYou { step, why, .. } => match why {
+                Why::WrapUp => parts.push("wrap"),
+                Why::Gate => {
+                    parts.push("gate");
+                    gate = Steps::new(table).titled(*step);
+                    let ask = table.and_then(|t| ask_at(t, *step));
+                    buttons = gate_buttons(gate_ask(ask), table.is_some_and(talks));
+                    let body = table.and_then(|t| t.steps.get(*step)).map(|s| &s.body);
+                    let locks = matches!(
+                        body,
+                        Some(Body::Gate {
+                            locks_criteria: true,
+                            ..
+                        })
+                    );
+                    let c = &row.job.criteria;
+                    if locks && c.locked.is_none() && c.draft.is_some() {
+                        parts.push("criteria");
+                    }
+                }
+                Why::MissingFact { fact: f } => {
+                    parts.push("give");
+                    fact = f;
+                }
+                Why::Failed { .. } | Why::Broken { .. } => {
+                    parts.push("stopped");
+                    let broken = matches!(why, Why::Broken { .. });
+                    let body = table.and_then(|t| t.steps.get(*step)).map(|s| &s.body);
+                    let merge = matches!(body, Some(Body::Program { action, .. }) if action == MERGE)
+                        || table.is_some_and(|t| merges_next(status, t, pr));
+                    // 按下去會合進去的只請使用者按；沒做完的不在本週再試不收。
+                    if merge {
+                        parts.push("merge");
+                    } else if goes || !broken {
+                        parts.push("retry");
+                        if broken && table.is_some_and(|t| send_back_to(t, *step).is_some()) {
+                            parts.push("send-back");
+                        }
+                    }
+                }
+                Why::ChildCancelled { .. } | Why::AfterCancelled { .. } => parts.push("stopped"),
+            },
+            _ if running => parts.push("running"),
+            _ => {}
+        }
+    }
+    let mut text = GUIDE
+        .split("\n---- ")
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    for want in parts {
+        let found = GUIDE
+            .split("\n---- ")
+            .skip(1)
+            .filter_map(|p| p.split_once('\n'));
+        if let Some((_, body)) = { found }.find(|(name, _)| *name == want) {
+            text.push('\n');
+            text.push_str(body.trim_end());
+        }
+    }
+    let job = command(ctx, "");
+    text.replace("{job}", job.trim_end())
+        .replace("{id}", &label(row.id, row.code.as_deref()))
+        .replace("{seen}", &row.version.to_string())
+        .replace("{fact}", fact)
+        .replace("{buttons}", buttons)
+        .replace("{gate}", &plain(&gate))
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// 討論的看法那關按鈕叫〔回一句〕，量測與寫文件的叫〔退回重做〕：不收改檔、交看法的格子又跟寫結論的同一段對話時分不出來，照工作類型認。
+fn talks(table: &Table) -> bool {
+    table.work_type.as_deref() == Some("topic")
+}
+
+/// 停在這種關卡時面板上的兩顆按鈕。正本在 `web/js/views.js`、`web/js/text.js`，改名這裡要跟著改。
+fn gate_buttons(ask: GateAsk, topic: bool) -> &'static str {
+    match ask {
+        GateAsk::Kind(kind) => match kind {
+            GateKind::ConfirmDirection => "同意按最前面那顆，要改按〔改方向〕",
+            GateKind::ConfirmStart => "同意按〔開始〕，要改按〔改方向〕",
+            GateKind::ApprovePlan => "同意按〔核准〕，要改按〔退回重寫〕",
+            GateKind::Mockup => "同意按〔示意圖可以，往下做〕，要改按〔送意見〕",
+            GateKind::FirstTake if topic => "談完按〔談完了〕，還要談按〔回一句〕",
+            GateKind::FirstTake => "同意按〔可以〕，要改按〔退回重做〕",
+            GateKind::Merge => "同意按〔合併〕，要改按〔退回去修〕",
+            GateKind::CiFiles => "同意按〔看過了，推上去〕，要改按〔退回重改〕",
+            GateKind::OverSize => "接受按〔這次照樣審完合併〕，不要了按〔放棄〕",
+            GateKind::Outside => "這關不能往下走，照面板上寫的處理",
+        },
+        GateAsk::Start => "同意按〔開始〕那顆",
+        GateAsk::WrapUp | GateAsk::Unknown => "照面板上那件的按鈕",
+    }
+}

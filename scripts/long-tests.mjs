@@ -66,6 +66,7 @@ const TESTS = {
   claude_versions: [`${SRC}claude_`, `${SRC}cmd_claude_check.rs`, `${SRC}guard/model.rs`, `${SRC}worker/claude`],
   cli_backup: ['README.md', `${SRC}backup`, `${SRC}cmd_backup.rs`, `${SRC}cmd_run.rs`, `${SRC}store/aside.rs`, `${SRC}worker/talks.rs`, 'scripts/stage.sh', `${SRC}cli.rs`, `${SRC}exit.rs`, `${SRC}taipei.rs`],
   cli_board: [`${SRC}cmd_board/`, `${SRC}engine/program/github/issue.rs`, `${SRC}store/apply.rs`, `${SRC}store/chore`, `${SRC}store/codes.rs`, `${SRC}cli.rs`, `${SRC}exit.rs`, `${SRC}taipei.rs`],
+  cli_takeover: ['README.md', `${SRC}cmd_job/`, `${SRC}store/said.rs`, `${SRC}cli.rs`, 'web/js/views.js', 'web/js/text.js'],
   cli_discuss: ['README.md', `${SRC}cmd_job/`, `${SRC}store/leftovers`, 'tables/code-change.toml', 'tables/small-fix.toml', `${SRC}cli.rs`],
   cli_help: [`${SRC}cli.rs`, `${SRC}cmd_job/args.rs`, 'examples/tables/demo-gates.toml'],
   cli_job: [

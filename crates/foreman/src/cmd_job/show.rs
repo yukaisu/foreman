@@ -47,15 +47,9 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     // 做完、取消的工作讀的那一層判等你不讀回步驟表（做完的只為進度格讀，讀壞不連累，也不放進 `table`）；
     // 這裡要印格子名，自己補讀一次（只讀）。
     // 讀不回來（凍結的內容壞了、不見了）照印其他欄、格子只印序號並寫原因；資料檔本身出錯照常回報。
-    let (finished_table, table_error) = match &read.table {
-        Some(_) => (None, None),
-        None => match reader.frozen(&row.fingerprint) {
-            Ok(f) => (Some(f.table), None),
-            Err(e @ (StoreError::BadSnapshot(_) | StoreError::NoSuchSnapshot(_))) => {
-                (None, Some(e))
-            }
-            Err(e) => return report(ctx, &e),
-        },
+    let (finished_table, table_error) = match finished_table(&reader, &read) {
+        Ok(found) => found,
+        Err(e) => return report(ctx, &e),
     };
     let table = read.table.as_ref().or(finished_table.as_ref());
     let steps = Steps::new(table);
@@ -64,13 +58,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     // 按過開始、還在等開始的，是在等要等的（下面那行印在等什麼）。
     let waiting = super::waiting(&ctx.db, &reader, &[&read]);
     let status = text::where_at(&read, waiting.get(&job), &steps);
-    say(&format!(
-        "工作 {}「{}」：{}，{status}（第 {} 版）",
-        label(job, row.code.as_deref()),
-        row.title,
-        text::place_with_reason(row.place, row.dropped_reason.as_deref()),
-        row.version
-    ));
+    say(&first_line(row, &status));
     if let Some(into) = row.merged_into {
         match merged_line(&reader, into) {
             Ok(line) => say(&line),
@@ -332,6 +320,34 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     0
 }
 
+/// 第一行：編號、標題、放在哪、停在哪、第幾版。`job takeover` 的第一行也是這句。
+pub fn first_line(row: &JobRow, status: &str) -> String {
+    format!(
+        "工作 {}「{}」：{}，{status}（第 {} 版）",
+        label(row.id, row.code.as_deref()),
+        row.title,
+        text::place_with_reason(row.place, row.dropped_reason.as_deref()),
+        row.version
+    )
+}
+
+/// 做完、取消的工作讀的那一層沒讀步驟表，這裡補讀；讀不回來的回原因，資料檔本身出錯才回錯。
+pub fn finished_table(
+    reader: &Reader,
+    read: &crate::store::Readable,
+) -> Result<(Option<Table>, Option<StoreError>), StoreError> {
+    if read.table.is_some() {
+        return Ok((None, None));
+    }
+    match reader.frozen(&read.row.fingerprint) {
+        Ok(f) => Ok((Some(f.table), None)),
+        Err(e @ (StoreError::BadSnapshot(_) | StoreError::NoSuchSnapshot(_))) => {
+            Ok((None, Some(e)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// AI 用過的每段對話：名字、編號、這件工作最後一次執行的帳號；停在「不過」「沒做完」的接著印重試指令，
 /// 還沒做完也沒取消的最後印去哪裡跟這個 AI 說話（停在收尾的不印：AI 的格子都做完了）。
 /// 沒有任何對話不印。對話紀錄或執行紀錄讀不懂只印一行原因，不影響前面的輸出與結束碼。
@@ -464,13 +480,23 @@ pub fn wait_states(reader: &Reader, ids: &[JobId]) -> Result<Vec<(JobId, Waited)
 
 /// 讀不出來的工作：印存著的那幾欄與原因，歷史讀得到就照一般的格式印（格子只印序號）。結束碼 1。
 fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
+    say(&unreadable_line(u));
+    unreadable_rest(ctx, reader, u)
+}
+
+/// 讀不出來的工作的第一行。
+pub fn unreadable_line(u: &Unreadable) -> String {
     let place = text::stored_place(&u.place, u.dropped_reason.as_deref());
-    say(&format!(
+    format!(
         "工作 {}「{}」：{place}，讀不出來（第 {} 版）",
         label(u.id, u.code.as_deref()),
         u.title,
         u.version
-    ));
+    )
+}
+
+/// 第一行之後的那幾行。印得出來結束碼 1。
+pub fn unreadable_rest(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
     if let Some(into) = u.merged_into {
         match merged_line(reader, into) {
             Ok(line) => say(&line),
@@ -537,7 +563,7 @@ fn merged_line(reader: &Reader, into: JobId) -> Result<String, StoreError> {
 
 /// 「工作 N「標題」」，標題是現在的（讀不出來的那件也有標題）。
 /// 「那件不在了」照理走不到（用到的兩欄都有外鍵），只有繞過程式關掉外鍵刪掉那件才會碰到，不另寫測試。
-fn titled(reader: &Reader, id: JobId) -> Result<String, StoreError> {
+pub fn titled(reader: &Reader, id: JobId) -> Result<String, StoreError> {
     Ok(match reader.job(id)? {
         Some(Read::Ok(r)) => format!("工作 {id}「{}」", r.row.title),
         Some(Read::Unreadable(u)) => format!("工作 {id}「{}」", u.title),

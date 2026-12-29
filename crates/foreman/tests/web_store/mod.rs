@@ -743,6 +743,12 @@ impl World {
         );
     }
 
+    /// 現在的資料檔另存一份：在副本上跑會改資料的指令，這份不變。
+    pub fn exec_copy(&self, to: &std::path::Path) {
+        let to = to.to_str().unwrap();
+        self.sql.execute("VACUUM INTO ?1", [to]).unwrap();
+    }
+
     /// 這件的產出資料夾（建好、登記好）。
     pub fn output_dir(&self, job: JobId) -> PathBuf {
         let dir = self.dir.join("outputs").join(job.to_string());
@@ -2105,7 +2111,7 @@ impl World {
     }
 }
 
-fn criteria(items: &[&str]) -> Report {
+pub fn criteria(items: &[&str]) -> Report {
     Report {
         criteria: Some(items.iter().map(|s| s.to_string()).collect()),
         judged: None,

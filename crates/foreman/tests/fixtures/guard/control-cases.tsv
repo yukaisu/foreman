@@ -1283,6 +1283,7 @@ ok	foreman job show 3 --db=../../foreman.db
 no	cd ../..; foreman job show 3; touch a
 ok	foreman job blocks 3 --db ../../foreman.db
 ok	foreman job discuss --job 3 --db ../../foreman.db
+ok	foreman job takeover C1024 --db ../../foreman.db
 no	foreman job split 3 --db ../../foreman.db
 no	foreman job talk 3 --note x --db ../../foreman.db
 no	foreman job discuss --job 3 --db ../../foreman.db-old
