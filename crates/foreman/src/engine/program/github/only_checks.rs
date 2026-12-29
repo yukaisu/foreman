@@ -61,7 +61,7 @@ pub(super) fn answer(
         format!("等自動檢查過關時的那一版（{at}）在 GitHub 全過")
     };
     let seen = format!(
-        "檢查全過。{github}；這台電腦整套跑過同樣的內容，{}。",
+        "檢查全過。{github}；這台電腦對同樣的內容跑過專案登記的檢查，{}。",
         counts(local)
     );
     let mut judged = waiting.clone();

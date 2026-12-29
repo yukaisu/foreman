@@ -165,7 +165,10 @@ pub(super) fn stand_in(
         return step(Step::Wait);
     }
     let passed = match &found {
-        Ok(local) => format!("這台電腦整套跑過同樣的內容，過了（{}）", counts(local)),
+        Ok(local) => format!(
+            "這台電腦對同樣的內容跑過專案登記的檢查，過了（{}）",
+            counts(local)
+        ),
         Err(_) => "這一版還沒在這台電腦檢查過".to_string(),
     };
     match v["mergeStateStatus"].as_str().unwrap_or("讀不到") {
@@ -269,7 +272,7 @@ pub(super) fn usable<'a>(
     let control = &ctx.ws.control;
     let no = |why: &str| Ok(Err(why.to_string()));
     let Some(local) = fresh.or(ctx.gh_order.local.as_ref()) else {
-        return no("最近一次整套檢查沒有過，或沒有整套跑過");
+        return no("最近一次專案登記的檢查沒有過，或還沒跑過");
     };
     if local.re_registered {
         return no("那次檢查開始之後專案重新登記過，跑的不一定是現在登記的那支腳本");
@@ -279,7 +282,7 @@ pub(super) fn usable<'a>(
     }
     if tree_of(control, &local.head)? != tree_of(control, at)? {
         return no(&format!(
-            "這台電腦整套跑過的內容跟 PR 現在這一版（{}）不一樣",
+            "這台電腦檢查過的內容跟 PR 現在這一版（{}）不一樣",
             short(at)
         ));
     }
@@ -318,7 +321,7 @@ fn comment(at: &str, gap: &Gap, script: &str, l: &LocalPass, sign: &str) -> Stri
     format!(
         "{cause}，foreman 改看跑 foreman 那台電腦上的結果：過了。\n\n\
          - 這一版：{at}\n\
-         - 跑了什麼：專案登記的檢查腳本 {}，主分支上那一版，整套\n\
+         - 跑了什麼：專案登記的檢查腳本 {}，主分支上那一版\n\
          - 結果：{}{flaky}；{} {}（台北時間）跑完\n\
          {more}\n{sign}\n",
         code(script),

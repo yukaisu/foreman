@@ -8,7 +8,8 @@
   - `cargo clippy --workspace --all-targets --locked -- -D warnings`
   - 改到的測試檔，一次一個：`cargo test --locked -p foreman --test all <檔名>::`（自己編成一支的用 `--test <檔名>`，名單在 `crates/foreman/Cargo.toml`）
   - 改到 `web/` 時：`node --test web/tests/*.test.mjs`
-- 不用跑整套，也不用跑 `scripts/checks.sh`：你交出去之後，跑檢查那一格會全部跑一遍，紅的會退回來給你。
+- 加了測試檔：在 `scripts/long-tests.mjs` 的 `TESTS` 加一列，寫改到哪些程式才跑它（怎麼寫見 README〈加測試檔〉那段）。沒寫的檢查會紅。
+- 不用跑整套，也不用跑 `scripts/checks.sh`：你交出去之後，跑檢查那一格會跑跟這次改動有關的，紅的會退回來給你。
 - 測試說連不到系統服務（`Failed to connect to bus`、`systemd-run` 失敗）：前面加 `bash scripts/own-systemd.sh` 再跑一次，例如 `bash scripts/own-systemd.sh cargo test --locked -p foreman --test all worker_kill::`。`scripts/checks-leave.txt` 列的那幾支這樣也跑不了，不用管它們。
 - 要畫面截圖：`node scripts/web-check.mjs --out <資料夾>`。
 

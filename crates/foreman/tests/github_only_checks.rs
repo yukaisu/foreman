@@ -91,7 +91,7 @@ fn green_on_both_sides_is_met() {
     let [plain, named] = answered(done);
     let seen = format!(
         "檢查全過。等自動檢查過關時的那一版（{at}）在 GitHub 全過；\
-         這台電腦整套跑過同樣的內容，共 312 個，過 309 個，跳過 3 個。其餘部分：{REST}。"
+         這台電腦對同樣的內容跑過專案登記的檢查，共 312 個，過 309 個，跳過 3 個。其餘部分：{REST}。"
     );
     assert_eq!(plain, seen);
     assert_eq!(
@@ -162,7 +162,7 @@ fn an_older_or_unknown_local_result_stops() {
     let mut moved = good.clone();
     moved.re_registered = true;
     for (local, words) in [
-        (None, "最近一次整套檢查沒有過，或沒有整套跑過"),
+        (None, "最近一次專案登記的檢查沒有過，或還沒跑過"),
         (Some(other), "跟 PR 現在這一版"),
         (Some(moved), "專案重新登記過"),
     ] {
