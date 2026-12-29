@@ -1131,7 +1131,7 @@ fn every_real_table_wakes_the_way_out_test() {
 }
 
 /// 審計畫的題目要 AI 答「開工前要不要先給使用者看」：沒有的話 AI 一件都標不上，也沒有別的測試會紅。
-/// 哪四種該標，跟 `foreman job hold-plan` 的說明（編輯器裡的 AI 看的那份）一字不差；第四種指到的那段標題用程式的常數組。
+/// 哪三種該標，跟 `foreman job hold-plan` 的說明（編輯器裡的 AI 看的那份）與 README 一字不差。改到一定要本人按〔合併〕的檔不算：合併那關自己會停。
 #[test]
 fn plan_review_asks_whether_the_user_should_read_the_plan_first() {
     let t = table();
@@ -1146,26 +1146,32 @@ fn plan_review_asks_whether_the_user_should_read_the_plan_first() {
         .nth(1)
         .and_then(|t| t.split("\n- ").next())
         .expect("審計畫那份沒有「要不要先給使用者看」那段");
-    let title = foreman::worker::parts::ONLY_YOU_TITLE.trim_start_matches("## ");
     for want in [
         "「過」或「不過」都要填".to_string(),
         format!("剛好寫「{LOOK_FIRST_NO}」兩個字"),
         "不是合併".to_string(),
-        format!("題目有「{title}」那段才有"),
+        "下面三種一種都沒有".to_string(),
     ] {
         assert!(ask.contains(&want), "沒寫「{want}」：{ask}");
     }
     let usage: String = (foreman::cli::USAGE.lines()).map(str::trim).collect();
     let help = usage
-        .split("只有四種該標：")
+        .split("只有三種該標：")
         .nth(1)
         .and_then(|t| t.split("foreman job").next())
-        .expect("hold-plan 的說明沒寫哪四種該標");
+        .expect("hold-plan 的說明沒寫哪三種該標");
     let kinds: Vec<&str> = (ask.lines())
         .filter_map(|l| l.strip_prefix("  - "))
-        .map(|l| l.split('（').next().unwrap())
         .collect();
-    assert_eq!(kinds.join("、"), help);
+    assert_eq!(kinds.len(), 3, "{kinds:?}");
+    let kinds = kinds.join("、");
+    assert_eq!(kinds, help);
+    let readme = std::fs::read_to_string(root().join("README.md")).unwrap();
+    assert!(
+        readme.contains(&format!("只有三種該說要：{kinds}。")),
+        "README 列的跟題目不一樣：{kinds}"
+    );
+    assert!(!text.contains("本人按"), "合併那關自己會停，這裡不該再提");
 }
 
 /// 正式的四張表，每一格放看板哪一欄、交件時寫哪種說明卡（`-` 是不用寫）。標錯一格，那件工作在面板上就放錯欄，
