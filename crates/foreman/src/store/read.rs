@@ -17,6 +17,7 @@ use super::{
 };
 use crate::web::files::encode;
 use foreman_core::check_run;
+use foreman_core::criteria::Judged;
 use foreman_core::decide::{Job, Note, Status, Why};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
 use foreman_core::place::Place;
@@ -861,6 +862,36 @@ impl Reader {
         let sql = "SELECT local_only FROM prs WHERE job_id = ?1";
         let row = self.conn.query_row(sql, [job], |r| r.get(0)).optional()?;
         Ok(row.unwrap_or(false))
+    }
+
+    /// 最近一份逐條結果：編號最大、交過的那次執行，跟畫面讀的是同一份（`snap.rs`）。不比格子序號：步驟表換版會重編，
+    /// 靠序號會漏掉，漏掉就沒有人回答。AI 自己說不過的那次（`said_failed`）與沒判過的是 `None`；讀不懂回錯。
+    /// `own` 有值時，那一格自己說不過的跳過、看更早的：交接說過不過、重試時，程式查過的還在。
+    pub fn last_judged(
+        &self,
+        job: JobId,
+        own: Option<usize>,
+    ) -> Result<Option<Judged>, StoreError> {
+        let own = own.and_then(|s| i64::try_from(s).ok());
+        let sql = "SELECT returned -> '$.judged' FROM runs \
+                   WHERE job_id = ?1 AND json_type(returned, '$.judged') IS NOT NULL \
+                   AND NOT (step IS ?2 AND json_type(returned, '$.judged.said_failed') IS NOT NULL) \
+                   ORDER BY run DESC LIMIT 1";
+        let raw: Option<String> = (self.conn)
+            .query_row(sql, params![job, own], |r| r.get(0))
+            .optional()?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let bad = |e: serde_json::Error| StoreError::BadState {
+            job,
+            detail: format!("完成條件的逐條結果讀不懂：{e}"),
+        };
+        let value: serde_json::Value = serde_json::from_str(&raw).map_err(bad)?;
+        if value["said_failed"] == true {
+            return Ok(None);
+        }
+        serde_json::from_value(value).map(Some).map_err(bad)
     }
 
     /// 這台電腦最近一次整套檢查：過的只有前者，沒過的只有後者，停下的、看不出結論的兩個都空。

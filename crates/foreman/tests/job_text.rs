@@ -428,6 +428,7 @@ fn every_history_note_reads_as_a_chinese_line() {
                 met: 1,
                 not_met: 0,
                 cant_tell: 1,
+                by_checks: 0,
             },
             "第 3 格 final 照完成條件第 2 版逐條判：達到 1 條、沒達到 0 條、看不出來 1 條",
         ),
@@ -595,6 +596,20 @@ fn every_history_note_reads_as_a_chinese_line() {
         to: Place::Undecided,
     };
     assert_eq!(text::note(&back, &steps), "改回還沒決定哪週做");
+    // 看不出來的只差檢查結果、往下走了：要說得出誰會去查。
+    let judged = Note::Judged {
+        step: 2,
+        run: 6,
+        version: 2,
+        met: 0,
+        not_met: 0,
+        cant_tell: 2,
+        by_checks: 2,
+    };
+    assert!(
+        text::note(&judged, &steps)
+            .ends_with("看不出來 2 條（其中 2 條只差檢查結果，等自動檢查跑完由程式查）")
+    );
     // 〔做到好〕是按鈕：不說「勾了」。
     let through = |on| Note::Granted {
         what: "through".into(),

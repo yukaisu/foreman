@@ -137,6 +137,8 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         deadline: None,
         limit_min: None,
         card_wait_ms: None,
+        answered: Vec::new(),
+        only_checks: None,
     }
 }
 

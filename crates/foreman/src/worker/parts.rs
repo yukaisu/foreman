@@ -1,4 +1,4 @@
-//! 題目在提示詞後面多的幾段：這件工作（交看法的格子多一行專案在哪；有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支；使用者中途說過的話也在這段，寫計畫、實作、審查、交接的格子才有）、使用者跟你說的話（還沒送到的；審查的格子換成「說過、還沒有人照做的話」，只給它看）、你問過的題與使用者的答案、前面的格子交的、換人接手審時的說明（前一個審的 AI 一直不過才有）、
+//! 題目在提示詞後面多的幾段：這件工作（交看法的格子多一行專案在哪；有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支；使用者中途說過的話也在這段，寫計畫、實作、審查、交接的格子才有）、使用者跟你說的話（還沒送到的；審查的格子換成「說過、還沒有人照做的話」，只給它看）、你問過的題與使用者的答案、前面的格子交的、換人接手審時的說明（前一個審的 AI 一直不過才有）、程式已經查過的完成條件（寫交接的格子、程式查過才有）、
 //! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、專案以前踩過的坑（登記過教訓檔的專案，`lessons.rs` 列的格子才有）、寫作風格、風險、可以派小幫手（步驟表准派的格子）、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子，審查與拍圖除外：話不送給它；交接的換一種說法）、
 //! 給使用者看的檔（設了產出資料夾才有）、標了「懂透」的工作審程式時多交的講解、說明卡（步驟表要它交的格子）、這一格要交的。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
@@ -114,6 +114,7 @@ pub fn push(text: &mut String, order: &Order) {
     push_answers(text, &order.answers);
     push_reads(text, &order.reads);
     push_took_over(text, order.took_over);
+    push_answered(text, order);
     if let Some(b) = &order.brief {
         push_changes(text, b.changes.as_ref());
         push_given(text, b.given.as_ref());
@@ -263,6 +264,30 @@ fn push_took_over(text: &mut String, took_over: Option<TookOver>) {
          - 結果填「不過」時，`summary` 的 `asks` 寫一句給使用者看：「卡在哪：」為什麼一直修不好；「建議：」該再試一次、放棄，還是要先決定哪件事。\
          這句不要寫進 reason：reason 會交給去修的 AI。\n",
     );
+}
+
+/// 「程式已經查過的完成條件」那段的標題。
+pub const ANSWERED_TITLE: &str = "## 程式已經查過的完成條件";
+
+/// 寫交接的格子：只差檢查結果的那幾條，程式在等自動檢查那格查過、算達到了，證據照列。
+fn push_answered(text: &mut String, order: &Order) {
+    if order.answered.is_empty() {
+        return;
+    }
+    text.push_str(&format!(
+        "\n\n{ANSWERED_TITLE}\n這幾條審程式時只差檢查有沒有過，程式後來查過，算達到。交接全文照這裡寫，不要列成剩下的事。"
+    ));
+    if order.checks_criteria {
+        text.push_str(
+            "criteria_check 這幾條填 met，證據程式會換成下面這份；你看到它其實沒做到的，才填 not_met。",
+        );
+    }
+    text.push('\n');
+    let items = order.criteria.as_ref().map_or(&[][..], |c| &c.items);
+    for a in &order.answered {
+        let item = items.get(a.at).map_or("", String::as_str);
+        text.push_str(&format!("- 第 {} 條「{item}」：{}\n", a.at + 1, a.evidence));
+    }
 }
 
 /// 什麼時候該問、怎麼問；副本記號那幾行（`<!--` 開頭）不印。

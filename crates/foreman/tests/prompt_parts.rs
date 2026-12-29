@@ -20,6 +20,7 @@ use foreman::worker::message::{read_order, run_dir};
 use foreman::worker::run::prompt_text;
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{Config, Watcher};
+use foreman_core::criteria::{ByChecks, Check, Judged, Report, Verdict};
 use foreman_core::decide::{Event, Status, Why};
 use foreman_core::snapshot::freeze;
 use foreman_core::table::Value;
@@ -1577,5 +1578,215 @@ fn the_time_limit_is_told_to_the_lead_too() {
             f.tick_after(1_000);
         }
         has(&f.asked("run", 2), &[&limit_line(limit)]);
+    }
+}
+
+/// 交條件 → 鎖 → 審 → 等檢查 → 交接（`judges` 是交接也逐條判，一般工作那樣）。`ci` 是中間那格的動作與條件。
+fn criteria_table(ci: &str, judges: bool) -> String {
+    let again = if judges {
+        "checks_criteria = true\n"
+    } else {
+        ""
+    };
+    format!(
+        r#"format = 7
+name = "t"
+title = "t"
+[facts.risk]
+type = "string"
+given = true
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "plan.md"
+gives_criteria = true
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+locks_criteria = true
+when = [{{ fact = "risk", op = "ne", value = "low" }}]
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "review.md"
+gives = ["review"]
+checks_criteria = true
+[[step]]
+id = "ci"
+kind = "program"
+{ci}
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "handoff.md"
+gives = ["handoff", "leftovers"]
+{again}[[step]]
+id = "wrap"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#
+    )
+}
+
+const WAIT_CI: &str = "action = \"wait-ci\"";
+const MARK_TITLE: &str = "## 只差「檢查有沒有過」的完成條件";
+const ANSWERED_TITLE: &str = "## 程式已經查過的完成條件";
+
+impl Rig {
+    /// 過了、帶 `report` 往下走。
+    fn hand_in(&self, job: JobId, report: Report) {
+        let run = self.status(job).run().unwrap();
+        let event = Event::Passed {
+            run,
+            facts: BTreeMap::new(),
+            children: None,
+            report,
+        };
+        send(&self.h, job, event, Actor::Program).unwrap();
+    }
+
+    /// 開一件、交兩條條件、鎖住，走到審那格在跑。回（工作, 寫計畫那格的題目）。
+    fn until_review(&mut self, table: &str) -> (JobId, String) {
+        let job = self.open(table, "low", brief("能匯出", "", ""));
+        let plan = self.prompt(job);
+        let criteria = Some(vec!["按鈕看得到".to_string(), "檢查全過".to_string()]);
+        self.hand_in(
+            job,
+            Report {
+                criteria,
+                judged: None,
+            },
+        );
+        (job, plan)
+    }
+}
+
+/// 第 1 條達到、第 2 條只差檢查結果：`verdict` 是看不出來（審的時候）或達到（程式查過）。
+fn second_by_checks(verdict: Verdict, evidence: &str) -> Report {
+    let by_checks = Some(ByChecks {
+        rest: "沒有其餘部分".to_string(),
+        runs: Vec::new(),
+    });
+    let check = |verdict, evidence: &str, by_checks| Check {
+        verdict,
+        evidence: evidence.to_string(),
+        by_checks,
+    };
+    Report {
+        criteria: None,
+        judged: Some(Judged {
+            version: 1,
+            checks: vec![
+                check(Verdict::Met, "看了 a.css:3", None),
+                check(verdict, evidence, by_checks),
+            ],
+        }),
+    }
+}
+
+/// 怎麼標「只差檢查結果」：只有後面有一定會走到的等檢查那格的審查才寫；寫計畫、交接、等檢查可能被跳過的都沒有。
+#[test]
+fn the_mark_is_explained_only_where_the_ci_step_can_answer() {
+    let mut r = rig("mark");
+    let (job, plan) = r.until_review(&criteria_table(WAIT_CI, true));
+    assert!(!plan.contains(MARK_TITLE));
+    let review = r.prompt(job);
+    has(
+        &review,
+        &[
+            MARK_TITLE,
+            "verdict 照填 cant_tell，再填 only_checks",
+            "每個指令都各寫一次「自己跑」",
+            "place 不能填 local",
+        ],
+    );
+    r.hand_in(job, second_by_checks(Verdict::CantTell, "等程式查"));
+    r.hand_in(job, second_by_checks(Verdict::Met, "檢查全過。"));
+    let handoff = r.prompt(job);
+    assert!(handoff.starts_with("（handoff.md 的內容）"), "{handoff}");
+    assert!(handoff.contains("criteria_check 要照順序逐條寫"));
+    assert!(!handoff.contains(MARK_TITLE), "{handoff}");
+
+    let maybe = format!("{WAIT_CI}\nwhen = [{{ fact = \"risk\", op = \"ne\", value = \"low\" }}]");
+    for (name, ci) in [
+        ("maybe", maybe.as_str()),
+        ("no-ci", "action = \"fake-facts\""),
+    ] {
+        let mut r = rig(&format!("mark-{name}"));
+        let (job, _) = r.until_review(&criteria_table(ci, true));
+        let review = r.prompt(job);
+        assert!(review.contains("criteria_check 要照順序逐條寫"), "{name}");
+        assert!(!review.contains(MARK_TITLE), "{name}：{review}");
+    }
+
+    // 登記了檢查腳本、這次改到它：寫得出是哪支、說這台電腦跑的是舊的。
+    let mut o = worker_common::order("審。", Vec::new());
+    o.checks_criteria = true;
+    o.criteria = Some(foreman::worker::message::OrderCriteria {
+        version: 1,
+        items: vec!["檢查全過".to_string()],
+    });
+    for changed in [false, true] {
+        o.only_checks = Some(foreman::worker::message::OnlyChecks {
+            script: Some("scripts/checks.sh".to_string()),
+            script_changed: changed,
+        });
+        let text = prompt_text(&o);
+        has(&text, &["登記的檢查腳本是 scripts/checks.sh"]);
+        assert_eq!(text.contains("這次改了檢查腳本"), changed, "{text}");
+    }
+}
+
+/// 一般工作（交接也逐條判）與小修（不逐條判）的交接，題目都列程式查過、算達到的是哪幾條與證據；沒查過的沒有這一段。
+/// 交接說過不過、重試時還在。
+#[test]
+fn both_handoffs_hear_what_the_program_answered() {
+    let evidence =
+        "檢查全過。等自動檢查過關時的那一版（1a2b3c4）在 GitHub 全過。其餘部分：沒有其餘部分。";
+    for judges in [true, false] {
+        for answered in [true, false] {
+            let name = format!("answered-{judges}-{answered}");
+            let mut r = rig(&name);
+            let (job, _) = r.until_review(&criteria_table(WAIT_CI, judges));
+            r.hand_in(job, second_by_checks(Verdict::CantTell, "等程式查"));
+            // 沒查過：使用者自己先在 GitHub 上合併了，等檢查那格照過、沒有回答。
+            r.hand_in(
+                job,
+                if answered {
+                    second_by_checks(Verdict::Met, evidence)
+                } else {
+                    Report::default()
+                },
+            );
+            let text = r.prompt(job);
+            assert!(text.starts_with("（handoff.md 的內容）"), "{name}：{text}");
+            assert_eq!(text.contains(ANSWERED_TITLE), answered, "{name}：{text}");
+            if !answered {
+                continue;
+            }
+            let line = format!("- 第 2 條「檢查全過」：{evidence}\n");
+            has(&text, &[&line, "不要列成剩下的事"]);
+            assert!(!text.contains("- 第 1 條「按鈕看得到」"), "{name}：{text}");
+            let told = text.contains("criteria_check 這幾條填 met");
+            assert_eq!(told, judges, "{name}：{text}");
+            // 交接的 AI 說不過、按〔重試〕：那次也留了逐條結果，不能蓋掉程式查過的。
+            let run = r.status(job).run().unwrap();
+            let gave = foreman::store::said::Gave {
+                judged: second_by_checks(Verdict::NotMet, "看錯了").judged,
+                ..Default::default()
+            };
+            let reason = "寫不出來".to_string();
+            let act = foreman::store::Act {
+                said: Some(foreman::store::said::Said::Gave(gave)),
+                ..foreman::store::Act::new(job, Event::Failed { run, reason }, Actor::Program)
+            };
+            r.h.apply(act).unwrap();
+            let run = r.status(job).run().unwrap();
+            let seen = r.row(job).version;
+            send(&r.h, job, Event::Retry { run }, Actor::Cli { seen }).unwrap();
+            has(&r.prompt(job), &[&line]);
+        }
     }
 }

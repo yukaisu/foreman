@@ -2123,6 +2123,7 @@ fn judged(verdicts: &[Verdict]) -> Report {
                 Verdict::NotMet => "有兩筆是空的，換不過來".to_string(),
                 Verdict::CantTell => "前一條沒做到，這條還看不出來".to_string(),
             },
+            by_checks: None,
         })
         .collect();
     Report {

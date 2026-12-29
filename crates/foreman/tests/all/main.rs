@@ -138,6 +138,8 @@ mod github_local_pass;
 mod github_no_checks;
 #[path = "../github_no_machine.rs"]
 mod github_no_machine;
+#[path = "../github_only_checks.rs"]
+mod github_only_checks;
 #[path = "../github_others.rs"]
 mod github_others;
 #[path = "../github_refused.rs"]

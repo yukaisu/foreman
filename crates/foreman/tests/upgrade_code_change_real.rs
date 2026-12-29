@@ -163,6 +163,7 @@ fn passed(step: &str, run: u64) -> Event {
             let met = Check {
                 verdict: Verdict::Met,
                 evidence: "看過".to_string(),
+                by_checks: None,
             };
             report.judged = Some(Judged {
                 version: 1,
