@@ -20,6 +20,7 @@
 //! 專案登記了「改到就一定要本人按」的檔：三種自動過關都停在「可以合併」那關，按了才合、只合一次；停下之後才登記的由合併那格擋；
 //! 按過之後主分支往前走、併好的那一版紅了又綠都不用再按，
 //! 按過又退回或按〔停〕的要再按（拿掉 `merge.rs` 那道、`waits_for_your_press`、`pressed_head` 的退回那段會紅）。
+//! 審程式時只差檢查結果的完成條件：等檢查那格由程式回答、不停下來問，開著〔做到好〕的自己合，沒開的停在合併。
 //! GitHub 沒開機器時，「跑檢查」那格的結果經資料檔、派工單帶到等檢查與合併（各種不成立的在 `github_local_pass.rs`）。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
@@ -49,11 +50,14 @@ use foreman::store::{
 };
 use foreman::web::data;
 use foreman::web::press::{self, table};
+use foreman::web::source::Ask;
 use foreman::worker::message::{
-    FORMAT, FilesSaid, Finish, FormSaid, Order, Outcome, read_order, run_dir, write_finish,
+    FORMAT, FilesSaid, Finish, FormSaid, Order, Outcome, SaidCheck, read_order, run_dir,
+    write_finish,
 };
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{Config, GithubMode, Watcher};
+use foreman_core::criteria::{ByChecks, Verdict};
 use foreman_core::decide::{Event, MergeDoubt, Status, Why};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::FileError;
@@ -183,6 +187,27 @@ fn without_on_conflict() -> Snapshot {
     snap_of(&text)
 }
 
+/// 交條件的格子交的兩條；第 2 條審的時候只差檢查結果。
+const CONDITIONS: [&str; 2] = ["按鈕看得到", "fmt 與 clippy 結束碼 0，檢查全部過"];
+
+/// 審的 AI 交的逐條結果：第 1 條達到、第 2 條標好「只差檢查結果」。
+fn only_the_checks_missing() -> Vec<SaidCheck> {
+    let said = |at: usize, verdict, only_checks| SaidCheck {
+        quote: CONDITIONS[at].to_string(),
+        verdict,
+        evidence: "看了 a.rs:3".to_string(),
+        only_checks,
+    };
+    let mark = ByChecks {
+        rest: "fmt 與 clippy 都跑過，結束碼 0".to_string(),
+        runs: Vec::new(),
+    };
+    vec![
+        said(0, Verdict::Met, None),
+        said(1, Verdict::CantTell, Some(mark)),
+    ]
+}
+
 /// 起工人＝當場做完寫結果。AI 格子：在 AI 那份把 `src/lib.rs` 改成第幾次進格的內容、交 PR 說明；
 /// 程式格子：照正式的背景程式跑完（`run_background`）；`behind` 有給假 GitHub 時合併那格在另一條執行緒跑。
 #[derive(Clone, Default)]
@@ -218,6 +243,7 @@ fn program_does(dir: &Path, order: &program_message::ProgramOrder, stop: &Atomic
         ci: done.ci,
         changed: None,
         compared: false,
+        judged: done.judged,
     };
     program_message::write_finish(dir, &finish).unwrap();
 }
@@ -280,9 +306,11 @@ impl Services for InPlace {
                 bulk_dirs: Vec::new(),
             }),
             files_check: None,
-            criteria_said: None,
-            criteria_check: None,
-            criteria_version: None,
+            criteria_said: order
+                .gives_criteria
+                .then(|| CONDITIONS.map(String::from).to_vec()),
+            criteria_check: order.checks_criteria.then(only_the_checks_missing),
+            criteria_version: order.criteria.as_ref().map(|c| c.version),
             quote_first_gaps: Vec::new(),
             account: None,
             form: Some(form),
@@ -3043,4 +3071,82 @@ fn moving_a_submodule_pointer_counts_as_touching_it() {
     assert_eq!((many.files.len(), many.total), (5, 7), "只列前 5 個");
     assert_eq!(judge(&["docs/"], None), None, "沒改到");
     assert_eq!(judge(&[], None), None, "沒登記");
+}
+
+/// `reviewed_first` 那份表，另外交條件、鎖條件（一律被條件跳過，跳過時照樣鎖），推之前先在這台電腦跑檢查，審程式改在開 PR 之後逐條判。
+fn judged_table() -> String {
+    let checks = "[[step]]\nid = \"checks\"\nkind = \"program\"\naction = \"run-checks\"\n\
+                  on_fail = { back_to = \"implement\", max = 1 }\n\n";
+    let push = "[[step]]\nid = \"push\"";
+    let plan =
+        "[[step]]\nid = \"plan\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives_criteria = true\n\n";
+    let lock = "[[step]]\nid = \"lock\"\nkind = \"gate\"\ntitle = \"鎖條件\"\nlocks_criteria = true\n\
+                when = [{ fact = \"changed_lines\", op = \"lt\", value = 0 }]\n\n";
+    let start = "[[step]]\nid = \"open-workspace\"";
+    let wait = "[[step]]\nid = \"wait-ci\"";
+    let text = reviewed_first("");
+    let from = text.find("[[step]]\nid = \"review\"").unwrap();
+    let to = text.find(push).unwrap();
+    let review = text[from..to].trim_end().to_string() + "\nchecks_criteria = true\n\n";
+    let text = format!("{}{lock}{checks}{}", &text[..from], &text[to..]);
+    text.replace(start, &format!("{plan}{start}"))
+        .replace(wait, &format!("{review}{wait}"))
+}
+
+/// 審的 AI 看不到檢查結果：不停下來問，等檢查那格查到兩邊都過，那一條變成達到。
+/// 開著〔做到好〕的自己合；沒開的停在〔合併〕，那時面板上就看得到。
+#[test]
+fn a_condition_that_only_waits_for_checks_reaches_the_merge_by_itself() {
+    for through in [true, false] {
+        let mut r = Rig::new(&format!("ghf-answer-{through}"));
+        let script = "#!/bin/sh\nprintf '{\"format\":1,\"total\":5,\"red\":[],\"skipped\":[\"x\"]}' > \"$FOREMAN_REPORT\"\n";
+        r.site
+            .on_main("checks", &[("check.sh", Some(script.as_bytes()))]);
+        let mut project = r.site.project();
+        project.checks = Some("check.sh".to_string());
+        r.h.set_project(project, By::Program).unwrap();
+        store_common::mark_checked(&r.db, "demo");
+        let table = snap_of(&judged_table());
+        r.publish_snap(table.clone());
+        let job = r.open_with(table);
+        if through {
+            r.through(job, true);
+        } else {
+            r.until_gate(job, "approve-merge");
+            assert_eq!(r.calls("merged "), 0);
+        }
+        if through {
+            r.until_gate(job, "after");
+            assert_eq!(r.calls("merged "), 1);
+        }
+        // 中間沒有停下等使用者：審那格只跑一次、沒有不過，歷史也沒有停下那一筆。
+        assert!(r.reasons(job, "review").is_empty());
+        let stops = flow_common::query(
+            &r.db,
+            &format!("SELECT note FROM history WHERE job_id = {job} AND kind = 'stopped'"),
+        );
+        let at_gate = |s: &String| s.contains("\"gate\"");
+        assert!(stops.iter().all(at_gate), "{stops:?}");
+        let judged = flow_common::query(
+            &r.db,
+            &format!("SELECT note FROM history WHERE job_id = {job} AND kind = 'judged'"),
+        );
+        assert_eq!(judged.len(), 2, "{judged:?}");
+        assert!(judged[0].contains("\"by_checks\":1"), "{judged:?}");
+
+        let reader = Reader::open(&r.db).unwrap();
+        let panel = data::panel(&reader, Ask::Job(job), cmd_job::now()).unwrap();
+        let items = &panel["panel"]["criteria"]["items"];
+        assert_eq!(items[0]["evidence"], "看了 a.rs:3", "{items}");
+        assert_eq!(items[1]["verdict"], "met", "{items}");
+        let evidence = items[1]["evidence"].as_str().unwrap();
+        let at = &r.pr(job).2[..7];
+        for part in [
+            &format!("檢查全過。等自動檢查過關時的那一版（{at}）在 GitHub 全過；"),
+            "共 5 個，過 4 個，跳過 1 個",
+            "其餘部分：fmt 與 clippy 都跑過，結束碼 0。",
+        ] {
+            assert!(evidence.contains(part), "少了「{part}」：{evidence}");
+        }
+    }
 }

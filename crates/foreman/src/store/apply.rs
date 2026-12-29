@@ -1730,7 +1730,14 @@ fn write_checks(
 /// 逐條結果寫進 `runs.returned` 的樣子。
 fn judged_json(j: &Judged) -> serde_json::Value {
     let checks: Vec<_> = (j.checks.iter())
-        .map(|c| serde_json::json!({"verdict": c.verdict, "evidence": c.evidence}))
+        .map(|c| {
+            let mut one = serde_json::json!({"verdict": c.verdict, "evidence": c.evidence});
+            // 沒有就不寫這一欄，跟加它之前存的一字不差。
+            if let Some(b) = &c.by_checks {
+                one["by_checks"] = serde_json::json!(b);
+            }
+            one
+        })
         .collect();
     serde_json::json!({"version": j.version, "checks": checks})
 }

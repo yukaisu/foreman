@@ -1,13 +1,14 @@
-//! 逐條判完成條件的證據站不站得住（`worker/proof.rs`）：哪些寫法算「說自己跑過」、怎樣算真的跑過、站不住時怎麼改判。
+//! 逐條判完成條件的證據站不站得住（`worker/proof.rs`）：哪些寫法算「說自己跑過」、怎樣算真的跑過、站不住時怎麼改判；
+//! 「只差檢查結果」的標記站不站得住。
 //! 只測純函式；整輪（請 AI 補、紀錄從哪來、停下）在 `worker_criteria.rs`。
 //! 保護不到：證據的內容對不對（輸出是不是真的長那樣）、參數不同（跑 A 測試寫成 B）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod worker_common;
 
-use foreman::worker::message::{CriteriaSaid, FormSaid, OrderCriteria, SaidCheck};
-use foreman::worker::proof::{Gap, Why, gaps, say, settle};
-use foreman_core::criteria::Verdict;
+use foreman::worker::message::{CriteriaSaid, FormSaid, OnlyChecks, OrderCriteria, SaidCheck};
+use foreman::worker::proof::{Against, Gap, Why, gaps, say, settle};
+use foreman_core::criteria::{ByChecks, NamedRun, RunPlace, Verdict};
 use worker_common::{order, sh};
 
 fn check(verdict: Verdict, evidence: &str) -> SaidCheck {
@@ -15,16 +16,25 @@ fn check(verdict: Verdict, evidence: &str) -> SaidCheck {
         quote: "甲".to_string(),
         verdict,
         evidence: evidence.to_string(),
+        only_checks: None,
+    }
+}
+
+/// 只比有沒有跑過：這一格沒有等檢查能回答，也沒有程式查過的。
+fn ran_only(ran: Option<&[String]>) -> Against<'_> {
+    Against {
+        ran,
+        ..Against::default()
     }
 }
 
 /// 一條「達到」、證據是 `evidence`、只跑過 `ran` 時，說跑過卻沒有的指令。
 fn missing(evidence: &str, ran: &[&str]) -> Option<String> {
     let ran: Vec<String> = ran.iter().map(ToString::to_string).collect();
-    let found = gaps(&[check(Verdict::Met, evidence)], Some(&ran));
+    let found = gaps(&[check(Verdict::Met, evidence)], ran_only(Some(&ran)));
     found.into_iter().next().map(|g| match g.why {
         Why::NotRun(cmd) => cmd,
-        Why::Empty => panic!("當成空的：{evidence}"),
+        other => panic!("不是沒跑過：{other:?}：{evidence}"),
     })
 }
 
@@ -37,7 +47,7 @@ fn blank_evidence_is_a_gap_for_every_verdict() {
                 at: 1,
                 why: Why::Empty,
             }];
-            assert_eq!(gaps(&said, None), want, "{v:?} {blank:?}");
+            assert_eq!(gaps(&said, ran_only(None)), want, "{v:?} {blank:?}");
         }
     }
 }
@@ -482,9 +492,12 @@ fn these_did_not_run_it() {
 #[test]
 fn only_met_is_compared_and_only_with_a_record() {
     let said = "自己跑 bash scripts/check.sh";
-    assert!(gaps(&[check(Verdict::Met, said)], None).is_empty());
+    assert!(gaps(&[check(Verdict::Met, said)], ran_only(None)).is_empty());
     for v in [Verdict::NotMet, Verdict::CantTell] {
-        assert!(gaps(&[check(v, said)], Some(&[])).is_empty(), "{v:?}");
+        assert!(
+            gaps(&[check(v, said)], ran_only(Some(&[]))).is_empty(),
+            "{v:?}"
+        );
     }
 }
 
@@ -500,7 +513,7 @@ fn settling_turns_met_into_cant_tell_and_keeps_the_rest() {
         check(Verdict::NotMet, " "),
         check(Verdict::Met, "a.rs:3"),
     ];
-    let found = gaps(&said, Some(&[]));
+    let found = gaps(&said, ran_only(Some(&[])));
     assert_eq!(say(&found).len(), 3);
     let mut crit = CriteriaSaid {
         criteria: None,
@@ -530,4 +543,271 @@ fn settling_turns_met_into_cant_tell_and_keeps_the_rest() {
         (Verdict::Met, "a.rs:3"),
     ];
     assert_eq!(got, want.map(|(v, e)| (v, e.to_string())));
+}
+
+/// 條件是 `item`、標了 `rest` 與 `runs`（指令、哪裡、哪一行）時，標記站不住的原因；`ran` 是真的跑過的。
+fn mark(
+    item: &str,
+    rest: &str,
+    runs: &[(&str, RunPlace, &str)],
+    script_changed: bool,
+    ran: Option<&[String]>,
+) -> Option<String> {
+    let mut said = check(Verdict::CantTell, "看不到 GitHub 的結果");
+    let runs = runs.iter().map(|(command, place, at)| NamedRun {
+        command: (*command).to_string(),
+        place: *place,
+        at: (*at).to_string(),
+    });
+    said.only_checks = Some(ByChecks {
+        rest: rest.to_string(),
+        runs: runs.collect(),
+    });
+    let only = OnlyChecks {
+        script: Some("scripts/checks.sh".to_string()),
+        script_changed,
+    };
+    let against = Against {
+        items: &[item.to_string()],
+        only_checks: Some(&only),
+        ran,
+        skip: &[],
+    };
+    let found = gaps(&[said], against);
+    assert!(found.len() <= 1, "{found:?}");
+    found.into_iter().next().map(|g| match g.why {
+        Why::Mark(why) => why,
+        other => panic!("不是標記的問題：{other:?}"),
+    })
+}
+
+/// 「只差檢查結果」的標記：查得出有沒有寫的三道，拿掉哪一道都有一列紅。
+#[test]
+fn a_mark_needs_the_rest_and_who_runs_each_command() {
+    use RunPlace::{Github, Local};
+    const A: &str = "cargo test --locked -p foreman --test all a::";
+    const B: &str = "cargo test --locked -p foreman --test all b::";
+    let two = format!("跑 `{A}` 與 `{B}` 全過");
+    let comma = format!("`{A}`, `{B}` 全過");
+    let yml = ".github/workflows/ci.yml:12";
+    let small = "`bash scripts/checks.sh small` 結束碼 0";
+    let none = "沒有其餘部分";
+    // 工作 32 那種：沒點名哪個指令，其餘部分自己跑過。
+    let loose = "fmt 與 clippy 結束碼 0，這件工作的檢查全部過";
+    let ran = ["cargo fmt --all --check".to_string()];
+    let said_fmt = "自己跑 `cargo fmt --all --check`，結束碼 0";
+
+    // 站得住的。
+    type Row<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        Vec<(&'a str, RunPlace, &'a str)>,
+        bool,
+    );
+    let quoted = format!("`{A}`");
+    let good: Vec<Row> = vec![
+        ("沒點名指令", loose, said_fmt, vec![], false),
+        (
+            "點名的由 GitHub 跑到",
+            small,
+            none,
+            vec![("bash scripts/checks.sh small", Github, yml)],
+            false,
+        ),
+        (
+            "點名的由這台電腦跑到",
+            small,
+            none,
+            vec![("bash scripts/checks.sh small", Local, "scripts/checks.sh:3")],
+            false,
+        ),
+        (
+            "兩個測試檔都交代了",
+            &two,
+            none,
+            vec![(A, Github, yml), (B, Local, "x.sh:1")],
+            false,
+        ),
+        (
+            "中間是半形逗號、都交代了",
+            &comma,
+            none,
+            vec![(A, Github, yml), (B, Github, yml)],
+            false,
+        ),
+        (
+            "連反引號一起抄",
+            &format!("`{A}` 全過"),
+            none,
+            vec![(&quoted, Github, yml)],
+            false,
+        ),
+        (
+            "自己跑過、後面接 rc=0",
+            "`cargo fmt --all --check` 結束碼 0",
+            "自己跑 `cargo fmt --all --check` rc=0",
+            vec![],
+            false,
+        ),
+        (
+            "改了檢查腳本、由 GitHub 跑到",
+            small,
+            none,
+            vec![("bash scripts/checks.sh small", Github, yml)],
+            true,
+        ),
+    ]
+    .into_iter()
+    .map(|(w, i, r, runs, c)| {
+        (
+            w,
+            Box::leak(i.to_string().into_boxed_str()) as &str,
+            r,
+            runs,
+            c,
+        )
+    })
+    .collect();
+    for (what, item, rest, runs, changed) in &good {
+        assert_eq!(mark(item, rest, runs, *changed, Some(&ran)), None, "{what}");
+    }
+
+    // 站不住的。
+    let bad: Vec<(Row, &str)> = vec![
+        (
+            (
+                "條件沒提到檢查",
+                "按鈕是藍色的",
+                "看了 a.css:3",
+                vec![],
+                false,
+            ),
+            "沒提到檢查",
+        ),
+        (
+            (
+                "沒寫其餘部分",
+                small,
+                " ",
+                vec![("bash scripts/checks.sh small", Github, yml)],
+                false,
+            ),
+            "rest 沒寫",
+        ),
+        (
+            (
+                "沒說哪一行",
+                small,
+                none,
+                vec![("bash scripts/checks.sh small", Github, " ")],
+                false,
+            ),
+            "哪個檔的哪一行",
+        ),
+        (
+            ("指令沒說是哪個檢查跑到的", small, none, vec![], false),
+            "bash scripts/checks.sh small 沒交代",
+        ),
+        (
+            (
+                "兩個測試檔只交代一個",
+                &two,
+                none,
+                vec![(A, Github, yml)],
+                false,
+            ),
+            B,
+        ),
+        (
+            (
+                "半形逗號、只交代第一個",
+                &comma,
+                none,
+                vec![(A, Github, yml)],
+                false,
+            ),
+            B,
+        ),
+        (
+            (
+                "少抄一個參數",
+                small,
+                none,
+                vec![("bash scripts/checks.sh", Github, yml)],
+                false,
+            ),
+            "沒交代",
+        ),
+        (
+            (
+                "認不出參數",
+                "`bash -n x.sh` 結束碼 0",
+                none,
+                vec![("bash -n x.sh", Github, yml)],
+                false,
+            ),
+            "認不出參數",
+        ),
+        (
+            (
+                "改了檢查腳本、說是這台電腦跑到",
+                small,
+                none,
+                vec![("bash scripts/checks.sh small", Local, "scripts/checks.sh:3")],
+                true,
+            ),
+            "主分支那版",
+        ),
+        (
+            (
+                "說自己跑過、紀錄裡沒有",
+                loose,
+                "自己跑 `cargo clippy --locked`，結束碼 0",
+                vec![],
+                false,
+            ),
+            "cargo clippy",
+        ),
+    ];
+    for ((what, item, rest, runs, changed), words) in &bad {
+        let why = mark(item, rest, runs, *changed, Some(&ran));
+        let why = why.unwrap_or_else(|| panic!("{what}：當成站得住"));
+        assert!(why.contains(words), "{what}：{why}");
+    }
+    // 紀錄不完整的不比有沒有跑過，其他幾道照查。
+    let unsure = "自己跑 `cargo clippy --locked`，結束碼 0";
+    assert_eq!(mark(loose, unsure, &[], false, None), None);
+    assert!(mark(small, unsure, &[], false, None).is_some());
+}
+
+/// 標記跟達到、沒達到一起交的不看；這一格沒有等檢查能回答的，看不出來照舊只查有沒有寫原因。
+#[test]
+fn a_mark_only_counts_with_cant_tell_where_the_ci_step_can_answer() {
+    let marked = |v| SaidCheck {
+        only_checks: Some(ByChecks {
+            rest: String::new(),
+            runs: Vec::new(),
+        }),
+        ..check(v, "看了 a.rs:3")
+    };
+    let items = ["檢查全過".to_string()];
+    let only = OnlyChecks::default();
+    for (verdict, only, wrong) in [
+        (Verdict::CantTell, Some(&only), true),
+        (Verdict::CantTell, None, false),
+        (Verdict::Met, Some(&only), false),
+        (Verdict::NotMet, Some(&only), false),
+    ] {
+        let against = Against {
+            items: &items,
+            only_checks: only,
+            ..Against::default()
+        };
+        assert_eq!(
+            !gaps(&[marked(verdict)], against).is_empty(),
+            wrong,
+            "{verdict:?}"
+        );
+    }
 }

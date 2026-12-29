@@ -703,11 +703,20 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             met,
             not_met,
             cant_tell,
+            by_checks,
             ..
-        } => format!(
-            "{} 照完成條件第 {version} 版逐條判：達到 {met} 條、沒達到 {not_met} 條、看不出來 {cant_tell} 條",
-            steps.name(*step)
-        ),
+        } => {
+            let mut s = format!(
+                "{} 照完成條件第 {version} 版逐條判：達到 {met} 條、沒達到 {not_met} 條、看不出來 {cant_tell} 條",
+                steps.name(*step)
+            );
+            if *by_checks > 0 {
+                s.push_str(&format!(
+                    "（其中 {by_checks} 條只差檢查結果，等自動檢查跑完由程式查）"
+                ));
+            }
+            s
+        }
         Note::RiskSet { from, to } => format!("風險從{}改成{}", risk(from), risk(to)),
         Note::PlanLookSet {
             who,

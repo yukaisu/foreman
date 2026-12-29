@@ -348,6 +348,7 @@ fn judged(
         }),
         probe: None,
         ci: None,
+        judged: None,
         watched: Watched::default(),
     })
 }

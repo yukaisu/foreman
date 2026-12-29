@@ -517,6 +517,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         checks: last.checks,
         probe: None,
         ci: None,
+        judged: None,
         watched: Watched {
             changed: last.changed,
             compared: keeper.compared(),

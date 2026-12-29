@@ -341,6 +341,7 @@ fn old_verdicts_on_the_rewritten_plan() {
     let c = |v, e: &str| Check {
         verdict: v,
         evidence: e.into(),
+        by_checks: None,
     };
     w.pass(
         id,

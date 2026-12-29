@@ -16,6 +16,7 @@ use crate::worker::message::{
     ReadError, head, read_json, read_text, write_json, write_json_unsynced,
 };
 use foreman_core::check_report::CheckReport;
+use foreman_core::criteria::Judged;
 use foreman_core::decide::MergeDoubt;
 use foreman_core::table::Value;
 use serde::{Deserialize, Serialize};
@@ -192,6 +193,9 @@ pub struct OrderGithub {
     /// 沒寫（舊的派工單）當 false：照等。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local_only: bool,
+    /// 等檢查那一格、有條件「只差檢查有沒有過」才有：整份逐條結果，判綠時由程式回答標了的那幾條（`github/only_checks.rs`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Judged>,
     /// 多久查一次 GitHub、回錯後第一次隔多久再試（毫秒）；空的是 15 秒。只有測試給。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll_ms: Option<u64>,
@@ -236,6 +240,9 @@ pub struct ProgramFinish {
     /// 改到 `.github/` 的內容（`workspace/ci.rs` 的 `CiNote`，JSON）：取回那格有改到、步驟表有列 `ci_files` 才有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci: Option<String>,
+    /// 等檢查那格回答了「只差檢查有沒有過」的條件才有：整份改好的逐條結果。結果是過才看。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judged: Option<Judged>,
     /// 盯著的檔變了時頁頂那一句，與這次執行的起點比過了沒：同工人的結果（`worker::message::Finish`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<String>,

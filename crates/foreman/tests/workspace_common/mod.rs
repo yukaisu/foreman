@@ -302,6 +302,7 @@ impl Site {
             poll_ms: Some(10),
             no_checks_ms: Some(2_000),
             errors_ms: None,
+            waiting: None,
         });
         o
     }
@@ -507,7 +508,7 @@ pub fn act_with(
         "cleanup" => cleanup::run(order, mark),
         "push-branch" => push::run(order, mark),
         "open-pr" => open_pr::run(order, mark),
-        "wait-ci" => wait_ci::run(order, mark),
+        "wait-ci" => wait_ci::run(order, mark).map(|d| d.outcome),
         "merge" => merge::run(order, mark).map(|d| d.outcome),
         other => panic!("不認得的動作 {other}"),
     }

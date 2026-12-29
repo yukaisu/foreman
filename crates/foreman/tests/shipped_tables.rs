@@ -465,3 +465,27 @@ fn pasting_the_line_replaces_a_version_published_after_install() {
     assert_eq!(s.current("topic"), 2);
     assert!(s.is_shipped("topic"));
 }
+
+/// 一般工作與小修：審程式那格後面都有一定會走到、排在合併之前的等檢查，「只差檢查有沒有過」的條件由它回答。
+/// 交接都交剩下的事（程式查過的那幾條列在它的題目裡），逐條判的只有一般工作。
+#[test]
+fn both_code_tables_let_the_ci_step_answer() {
+    for (name, judges_again) in [("code-change", true), ("small-fix", false)] {
+        let table = foreman_core::table::parse(
+            &std::fs::read_to_string(tables().join(format!("{name}.toml"))).unwrap(),
+        )
+        .unwrap();
+        let at = |id: &str| table.steps.iter().position(|s| s.id == id).unwrap();
+        let checks = |id: &str| {
+            matches!(
+                &table.steps[at(id)].body,
+                foreman_core::table::Body::Ai { checks_criteria, .. } if *checks_criteria
+            )
+        };
+        let answers = |id: &str| foreman_core::table::ci_answers(&table, at(id));
+        assert!(checks("code-review") && answers("code-review"), "{name}");
+        assert!(!answers("handoff"), "{name}：合併之後沒有等檢查了");
+        assert!(table.steps[at("handoff")].gives_leftovers(), "{name}");
+        assert_eq!(checks("handoff"), judges_again, "{name}");
+    }
+}

@@ -931,8 +931,21 @@ fn note_cases() -> Vec<(Note, &'static str)> {
                 met: 1,
                 not_met: 0,
                 cant_tell: 1,
+                by_checks: 0,
             },
             r#"{"kind":"judged","step":3,"run":6,"version":2,"met":1,"not_met":0,"cant_tell":1}"#,
+        ),
+        (
+            Note::Judged {
+                step: 3,
+                run: 6,
+                version: 2,
+                met: 1,
+                not_met: 0,
+                cant_tell: 1,
+                by_checks: 1,
+            },
+            r#"{"kind":"judged","step":3,"run":6,"version":2,"met":1,"not_met":0,"cant_tell":1,"by_checks":1}"#,
         ),
         (
             Note::RiskSet {

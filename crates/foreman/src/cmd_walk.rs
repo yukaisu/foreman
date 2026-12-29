@@ -333,6 +333,7 @@ fn passed(table: &Table, script: &Script, job: &Job, step: usize, run: u64) -> E
                 .map(|_| Check {
                     verdict: Verdict::Met,
                     evidence: "（試走）".to_string(),
+                    by_checks: None,
                 })
                 .collect(),
         });

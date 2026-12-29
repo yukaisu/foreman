@@ -70,11 +70,11 @@ use super::helpers::{HELPERS_FILE, HelperLine, read_helpers_each};
 use super::lead;
 use super::lessons;
 use super::message::{
-    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief, OrderCard,
-    OrderChanges, OrderChangesPr, OrderCriteria, OrderGiven, OrderLessons, OrderMockup, OrderRead,
-    OrderShots, OrderTitle, Outcome, Quota, RESULT_FILE, ReadError, SaidText, TookOver,
-    read_ai_said, read_beat, read_finish, read_heard, read_json, read_order, run_dir, write_json,
-    write_order, write_say,
+    AiKind, AnsweredByChecks, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, OnlyChecks,
+    Order, OrderBrief, OrderCard, OrderChanges, OrderChangesPr, OrderCriteria, OrderGiven,
+    OrderLessons, OrderMockup, OrderRead, OrderShots, OrderTitle, Outcome, Quota, RESULT_FILE,
+    ReadError, SaidText, TookOver, read_ai_said, read_beat, read_finish, read_heard, read_json,
+    read_order, run_dir, write_json, write_order, write_say,
 };
 use super::name::Names;
 use super::outputs;
@@ -129,7 +129,7 @@ const COLLECT_CHANGES: &str = "collect-changes";
 const OPEN_WORKSPACE: &str = "open-workspace";
 const OPEN_BRANCH: &str = "open-branch";
 use foreman_core::card::Card;
-use foreman_core::criteria::{Check, Judged, Report as AiReport};
+use foreman_core::criteria::{Check, Judged, Report as AiReport, Verdict};
 use foreman_core::decide::{Event, MergeDoubt, Refusal};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
@@ -139,7 +139,7 @@ use foreman_core::said::{
 };
 use foreman_core::switch::passed_one_way;
 use foreman_core::table::{
-    Body, CARD_ASK, CI_FILES, RUN_CHECKS, Step, Table, Value, WakeSpec, talk_name,
+    Body, CARD_ASK, CI_FILES, RUN_CHECKS, Step, Table, Value, WakeSpec, ci_answers, talk_name,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1631,6 +1631,24 @@ impl<V: Services> Watcher<V> {
         } else {
             None
         };
+        let only_checks =
+            if *checks_criteria && r.row.job.criteria.locked.is_some() && ci_answers(table, step) {
+                let later = |e: StoreError| NoOrder::Later(e.to_string());
+                let last = self.reader.latest_checks(job).map_err(later)?;
+                Some(OnlyChecks {
+                    script: (self.reader.project(&r.row.project).map_err(later)?)
+                        .and_then(|p| p.checks),
+                    // 舊的檢查結果沒記有沒有動到腳本：當成動到了。
+                    script_changed: last.is_some_and(|c| c.script_changed.unwrap_or(true)),
+                })
+            } else {
+                None
+            };
+        let answered = if wraps {
+            self.answered_now(r, step)?
+        } else {
+            Vec::new()
+        };
         let staging = (self.staging_root(job)?).map(|root| outputs::staging_dir(&root, job, run));
         let watch = self.watch_for(job, &work, true).map_err(NoOrder::Later)?;
         // 你說過、還沒送到的話。審查與拍圖的 AI 不改檔：給了它就算讀到，之後沒有人照做，所以留給會動手的那一格。
@@ -1697,6 +1715,8 @@ impl<V: Services> Watcher<V> {
             }),
             gives_criteria: *gives_criteria,
             checks_criteria: *checks_criteria,
+            only_checks,
+            answered,
             brief: Some(brief),
             reads: (self.reader.handed(&r.row, reads))
                 .map_err(|e| e.to_string())?
@@ -1794,6 +1814,8 @@ impl<V: Services> Watcher<V> {
             criteria: None,
             gives_criteria: false,
             checks_criteria: false,
+            only_checks: None,
+            answered: Vec::new(),
             brief: None,
             reads: Vec::new(),
             gives: vec![HANDOFF.to_string()],
@@ -2227,6 +2249,9 @@ impl<V: Services> Watcher<V> {
                     order.asks_ci =
                         (0..table.steps.len()).any(|k| ask_at(table, k) == Some(CI_FILES));
                 }
+                if action == github::WAIT_CI {
+                    order.waiting = self.waiting(r)?;
+                }
                 // 只有開 PR 那格寫進內文，別格不帶。
                 if action == github::OPEN_PR {
                     order.issue = r.row.issue;
@@ -2322,6 +2347,41 @@ impl<V: Services> Watcher<V> {
             said_title,
             dir: None,
         })
+    }
+
+    /// 照鎖住的那一版判、條數也對的最近一份逐條結果（`Reader::last_judged`）。條件在那之後改過的不算：不拿新條件配舊的判定。
+    /// 讀不懂就停下等你：當成沒有的話，等程式查的那幾條沒人回答就往下走。
+    fn judged_now(&self, r: &Readable, own: Option<usize>) -> Result<Option<Judged>, NoOrder> {
+        let Some(locked) = &r.row.job.criteria.locked else {
+            return Ok(None);
+        };
+        let last = self
+            .reader
+            .last_judged(r.row.id, own)
+            .map_err(|e| match e {
+                StoreError::BadState { .. } => NoOrder::Stop(e.to_string()),
+                e => NoOrder::Later(e.to_string()),
+            })?;
+        Ok(last.filter(|j| j.version == locked.version && j.checks.len() == locked.items.len()))
+    }
+
+    /// 等檢查那格要由程式回答的：最近一份逐條結果，裡面有標「只差檢查有沒有過」的才帶。
+    /// 上次已經答過「達到」的也帶（標記還在）：合併那格退回來時，現在這一版要重問。
+    fn waiting(&self, r: &Readable) -> Result<Option<Judged>, NoOrder> {
+        let last = self.judged_now(r, None)?;
+        Ok(last.filter(|j| j.checks.iter().any(|c| c.by_checks.is_some())))
+    }
+
+    /// 交接的格子：程式查過、算達到的那幾條。`step` 是交接那格自己，它前一次說不過時交的不算。
+    fn answered_now(&self, r: &Readable, step: usize) -> Result<Vec<AnsweredByChecks>, NoOrder> {
+        let last = self.judged_now(r, Some(step))?;
+        Ok((last.into_iter().flat_map(|j| j.checks).enumerate())
+            .filter(|(_, c)| c.by_checks.is_some() && c.verdict == Verdict::Met)
+            .map(|(at, c)| AnsweredByChecks {
+                at,
+                evidence: c.evidence,
+            })
+            .collect())
     }
 
     /// 碰程式碼的動作（與放棄後的收尾）派工單裡的專案與資料夾那一段，GitHub 那段空著（要的由呼叫的一方填）。
@@ -2459,6 +2519,7 @@ impl<V: Services> Watcher<V> {
             // 合併那格不看：沒過的那次它照舊重跑，按重試才有用。
             local_red: red.filter(|_| action == github::WAIT_CI),
             local_only: action == github::MERGE && self.reader.pr_local_only(job).map_err(later)?,
+            waiting: None,
             poll_ms: self.config.github_poll_ms,
             no_checks_ms: self.config.github_no_checks_ms,
             errors_ms: None,
@@ -3140,6 +3201,7 @@ impl<V: Services> Watcher<V> {
                 local: None,
                 local_red: None,
                 local_only: false,
+                waiting: None,
                 poll_ms: self.config.github_poll_ms,
                 no_checks_ms: self.config.github_no_checks_ms,
                 errors_ms: None,
@@ -4438,6 +4500,7 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
     let asked = finish.form.as_ref().map_or(0, |f| f.questions.len());
     let gives = order.is_some_and(|o| o.gives_criteria);
     let checks = order.is_some_and(|o| o.checks_criteria && o.criteria.is_some());
+    let markable = order.is_some_and(|o| o.only_checks.is_some());
     let quoted = (order.and_then(|o| o.criteria.as_ref()))
         .is_some_and(|c| check_quotes(&c.items, finish.criteria_check.as_deref()).is_empty());
     let judged = match (checks, finish.criteria_version, finish.criteria_check) {
@@ -4445,9 +4508,18 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
             version,
             checks: said
                 .into_iter()
-                .map(|c| Check {
-                    verdict: c.verdict,
-                    evidence: c.evidence,
+                .map(|c| {
+                    // 派工單沒說能標的、跟別種判定一起交的標記都丟掉：留著會被當成等程式查。
+                    let by_checks =
+                        (c.only_checks).filter(|_| markable && c.verdict == Verdict::CantTell);
+                    Check {
+                        verdict: c.verdict,
+                        evidence: match &by_checks {
+                            Some(b) => format!("只差檢查有沒有過，由程式去查。{}", b.say()),
+                            None => c.evidence,
+                        },
+                        by_checks,
+                    }
                 })
                 .collect(),
         }),
@@ -4525,7 +4597,10 @@ fn program_event(run: u64, finish: ProgramFinish) -> (Event, Option<PrSaid>) {
                 run,
                 facts,
                 children: None,
-                report: AiReport::default(),
+                report: AiReport {
+                    criteria: None,
+                    judged: finish.judged,
+                },
             },
             pr,
         ),

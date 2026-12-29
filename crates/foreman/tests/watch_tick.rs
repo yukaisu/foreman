@@ -2565,6 +2565,7 @@ fn hand_in_pass(r: &Rig, job: JobId, run: u64) {
             ci: None,
             changed: None,
             compared: false,
+            judged: None,
         },
     )
     .unwrap();

@@ -159,6 +159,7 @@ impl Rig {
             ci: said.ci,
             changed: said.watched.changed,
             compared: said.watched.compared,
+            judged: None,
         };
         write_finish(order.dir.as_ref().unwrap(), &finish).unwrap();
         Ok(done)

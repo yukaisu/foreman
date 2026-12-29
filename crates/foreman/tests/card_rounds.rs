@@ -233,6 +233,7 @@ fn kinds() -> [Kind; 2] {
         quote: "a.txt 在".to_string(),
         verdict: foreman_core::criteria::Verdict::Met,
         evidence: "看過了".to_string(),
+        only_checks: None,
     }]);
     [
         (
