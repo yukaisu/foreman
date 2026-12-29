@@ -770,12 +770,13 @@ fn every_script_the_browser_check_uses_opens_the_browser() {
     let mut at = 0;
     while at < seen.len() {
         let text = std::fs::read_to_string(repo_file(&format!("scripts/{}", seen[at]))).unwrap();
-        for used in text.lines().filter(|l| l.starts_with("import ")) {
-            let from = used
-                .split_once("from './")
-                .and_then(|(_, f)| f.split_once('\''));
-            if let Some((name, _)) = from.filter(|(n, _)| !seen.iter().any(|s| s == n)) {
-                seen.push(name.to_string());
+        // 不管 `import` 寫成一行還是好幾行，都有 `from './…'`；動態載入寫 `import('./…')`。
+        for start in ["from './", "import('./"] {
+            for used in text.split(start).skip(1) {
+                let name = used.split('\'').next().unwrap();
+                if !seen.iter().any(|s| s == name) {
+                    seen.push(name.to_string());
+                }
             }
         }
         at += 1;
@@ -1631,7 +1632,7 @@ fn near_runs_the_core_tests_and_scans_new_tests() {
     // 另外編成執行檔的那份給好幾個測試叫，其中只有一個看得出來：全跑。
     let next = s.touching(&["crates/foreman/tests/next_version/next.rs"]);
     assert!(next.all.contains("、留給大檢查 0 個"), "{}", next.all);
-    // 只有 foreman 自己的檢查會用到的兩個檔：改壞了連大檢查都看不出來，全跑。
+    // 只有 foreman 自己的檢查用這兩個：整套包在裡面跑得過不過、少跑了哪幾支，大檢查看不出來，全跑。
     for file in ["scripts/own-systemd.sh", "scripts/checks-leave.txt"] {
         let ran = s.touching(&[file]);
         let says = format!("全跑，因為改到 {file}");
