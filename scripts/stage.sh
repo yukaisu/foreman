@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # 測試環境：一套跟正式分開的控制程式（自己的資料檔、執行檔、常駐服務 stage-foreman、網頁 7345），
-# 新版先裝進這裡、由 AI 用 scripts/stage-walk.mjs 走完一件真的練習工作，過了才用 promote 換到正式那套。
+# 新版先裝進這裡、由 AI 用 scripts/stage-walk.mjs 走完一件真的練習工作，跟大檢查同時開始；兩邊都過才用 promote 換到正式那套。
 #
 #   scripts/stage.sh setup     第一次：裝執行檔、建帶記號的資料檔、發步驟表、複製練習 repo、驗 Claude Code、裝服務
-#   scripts/stage.sh deploy    把現在這個 commit（要是大檢查全過的綠點）開成 rc 分支、裝進測試環境、重起測試環境的控制程式
-#   scripts/stage.sh status    逐項印測試環境好不好；全好、而且這個 commit 走過一輪才結束碼 0
+#   scripts/stage.sh deploy    把現在這個 commit（大檢查全過或還在跑的；急修要全過）開成 rc 分支、裝進測試環境、重起測試環境的控制程式
+#   scripts/stage.sh status    逐項印測試環境好不好、裝著的那一筆大檢查到哪；全好、這個 commit 走過一輪、大檢查也全過才結束碼 0
 #   scripts/stage.sh hotfix <提交>…  急修：從正式版那一筆另開 rc 分支與工作樹，只把主分支上那幾筆修正挑過去（README〈急修〉）
 #   scripts/stage.sh promote   換正式版：只換綠點（在 GitHub 上也要全過）、在測試環境全部過、工作樹乾淨、已經進主分支（或是合規矩的急修）、真瀏覽器檢查也過的 commit；先驗 Claude Code、備份才裝，換好開 releases 分支
 #
@@ -12,7 +12,8 @@
 # 換正式版走 promote 是約定。直接下 cargo install，只有控制程式叫起來的 AI 會被擋（README〈AI 擋得住與擋不住的〉）；
 # 你自己、編輯器裡的 AI 下照樣會裝，但沒有記下裝的是哪一份，當時在跑的工作會各停一次。
 #
-# 綠點怎麼來、怎麼查：scripts/batch.mjs。沒有「沒測過也照樣裝」的開關：急的時候手動叫一輪大檢查，約 10 分鐘。
+# 綠點（大檢查全過的那一筆）怎麼來、怎麼查：scripts/batch.mjs。測試環境收大檢查還在跑的，不用一個等一個；
+# 正式版、急修、第一次安裝（setup）都要全過。沒有「沒測過也照樣裝」的開關：急的時候手動叫一輪大檢查。
 # 上版時開的 rc/<日期>、releases/<日期> 都留著不刪：看得出哪天上了哪一筆。
 #
 # promote 第一次要給的環境變數：
@@ -56,6 +57,8 @@ DB=$STAGE_HOME/foreman.db
 # 第一次發的改程式步驟表：上一輪真 AI 走過的那一版，之後發 repo 裡的新版才會是真的第 2 版。
 FIRST_TABLES=701b71c
 PLAYGROUND=yukaisu/foreman-playground
+# 這次下的是哪個指令，停下時寫「再跑一次」用。
+CMD=${1:-}
 
 say() { printf '%s\n' "$*"; }
 stop() {
@@ -277,21 +280,83 @@ need_fixes() {
 	stop "$2正式版急修過的，這個 commit（$1）沒有，換上去會再壞一次。改裝比它新的綠點。少了："$'\n'"$list"
 }
 
-# $1 這個 commit 不是綠點就停，印最新的綠點怎麼切過去；查不到也停。$2 是停下那句開頭的字（promote 給「不換：」）。
-need_green() {
-	command -v node >/dev/null || stop "$2找不到 node（查大檢查的結果與真瀏覽器檢查要用）"
+# 問 commit $1 的大檢查到哪了，印 batch.mjs 的那一句、回它的結束碼：0 全過、1 紅、2 查不到、3 在跑、4 沒跑完或還沒測。
+# 後面的參數照樣帶過去。什麼都沒印就結束的（程式自己壞掉）算查不到。
+full_check() {
+	local rc=0 said
+	said=$(node "$REPO/scripts/batch.mjs" state "$@") || rc=$?
+	[[ -n $said ]] || return 2
+	printf '%s\n' "$said"
+	return "$rc"
+}
+
+# 最新的綠點怎麼切過去，一句。
+newest_green() {
 	local rc=0 newest
-	node "$REPO/scripts/batch.mjs" green "$1" >/dev/null || rc=$?
-	((rc != 0)) || return 0
-	((rc == 1)) || stop "$2查不到大檢查的結果（原因在上面）"
-	[[ -z $HOTFIX_RC ]] || stop "$2這個 commit（$1）大檢查還沒全過：先叫一輪 gh workflow run full.yml --ref rc/$HOTFIX_RC"
-	rc=0
 	newest=$(node "$REPO/scripts/batch.mjs" green) || rc=$?
 	case $rc in
-	0) stop "$2這個 commit（$1）大檢查還沒全過。最新的綠點：git switch --detach $newest" ;;
-	1) stop "$2這個 commit（$1）大檢查還沒全過，主分支也還沒有綠點：先叫一輪 gh workflow run full.yml" ;;
-	*) stop "$2這個 commit（$1）大檢查還沒全過；最新的綠點查不到（原因在上面）" ;;
+	0) printf '最新的綠點：git switch --detach %s\n' "$newest" ;;
+	1) printf '主分支也還沒有綠點：先叫一輪 gh workflow run full.yml\n' ;;
+	*) printf '最新的綠點查不到（原因在上面）\n' ;;
 	esac
+}
+
+need_node() { command -v node >/dev/null || stop "$1找不到 node（查大檢查的結果與真瀏覽器檢查要用）"; }
+
+# $1 這個 commit 不是綠點就停，查不到也停。$2 是停下那句開頭的字（promote 給「不換：」）。
+# 放不放行只看 green 的結束碼；後面問 full_check 只是要說得出是哪一種，問到什麼都一樣停。
+need_green() {
+	need_node "$2"
+	local rc=0 said name again
+	node "$REPO/scripts/batch.mjs" green "$1" >/dev/null || rc=$?
+	((rc != 0)) || return 0
+	((rc == 1)) || stop "$2這個 commit（$1）查不到大檢查的結果（原因在上面）"
+	# setup 還沒有走過的東西會白費，叫人切到綠點就好。急修與 promote 不能叫人切走：切了會帶上沒測完的，或白走一輪。
+	[[ -n $2 || -n $HOTFIX_RC ]] || stop "這個 commit（$1）大檢查還沒全過。$(newest_green)"
+	rc=0
+	said=$(full_check "$1") || rc=$?
+	case $rc in
+	1 | 4) ;;
+	3) stop "$2這個 commit（$1）大檢查還沒全過：$said。等它跑完再跑一次 $CMD" ;;
+	0) stop "$2這個 commit（$1）大檢查剛剛才全過：再跑一次 $CMD" ;;
+	*) stop "$2這個 commit（$1）大檢查還沒全過，再問是哪一種時查不到大檢查的結果（原因在上面）。再跑一次 $CMD" ;;
+	esac
+	# 重跑要指到 rc：主分支可能已經有新的一筆，對主分支叫會測到別筆。
+	name=$HOTFIX_RC
+	[[ -n $name ]] || name=$(branch_at rc "$1") || name=
+	if [[ -n $name ]]; then
+		again="gh workflow run full.yml --ref rc/$name，等它全過再跑一次 $CMD"
+	else
+		again="找不到指到這一筆的 rc 分支（連不上 GitHub，或那條分支被刪了），不知道要叫哪一條"
+	fi
+	if ((rc == 1)); then
+		[[ -z $HOTFIX_RC ]] ||
+			stop "$2這個 commit（$1）大檢查還沒全過：$said。先看紅在哪：要補修正照 README〈急修〉最後的表；不是真的壞就重跑同一筆：$again"
+		stop "$2這個 commit（$1）大檢查還沒全過：$said。先看紅在哪：真的壞了就修好合進去、從新的一筆重來；不是的話重跑同一筆：$again"
+	fi
+	[[ -z $HOTFIX_RC ]] || stop "$2這個 commit（$1）大檢查還沒全過：$said。先叫一輪 $again"
+	stop "$2這個 commit（$1）大檢查還沒全過：$said。重跑同一筆：$again"
+}
+
+# 只給平常上版的 deploy 用：大檢查還在跑的也先裝，走一輪跟它同時進行。換正式版一律用上面的 need_green，不要合成一支。
+need_green_or_running() {
+	need_node ""
+	local rc=0 said more=
+	# --wait-start：剛叫的那一輪，GitHub 要過幾十秒才標「在跑」。
+	said=$(full_check "$1" --wait-start) || rc=$?
+	case $rc in
+	0 | 3) ;;
+	1 | 4)
+		((rc == 1)) || more="照 README〈測試環境〉那組指令先叫一輪再裝；前面有別輪在跑就等它跑完。"
+		stop "這個 commit（$1）大檢查還沒全過：$said。$more$(newest_green)"
+		;;
+	2) stop "這個 commit（$1）查不到大檢查的結果（原因在上面），沒裝" ;;
+	*) stop "這個 commit（$1）查大檢查時出錯（結束碼 $rc，原因在上面），沒裝" ;;
+	esac
+	# 上面可能等了好幾分鐘：這時有人切走的話，編的是新的一筆、記的卻是舊的。
+	[[ $(head_commit) == "$1" && -z $(git -C "$REPO" status --porcelain) ]] ||
+		stop "查大檢查的時候版本或檔案變了，沒裝"
+	((rc == 0)) || say "大檢查還${said}：先裝進測試環境，換正式版要等它全過"
 }
 
 # 換正式版的那一筆要在 GitHub 上也全過：只在這台電腦會過的問題，至少上正式版之前抓得到。$1 是提交、$2 是它的 rc 名字。
@@ -427,7 +492,8 @@ cmd_deploy() {
 	local head old
 	head=$(head_commit)
 	need_from_main "$head" "" "，沒裝"
-	need_green "$head" ""
+	# 急修照舊要全過才裝。
+	if [[ -n $HOTFIX_RC ]]; then need_green "$head" ""; else need_green_or_running "$head"; fi
 	need_fixes "$head" ""
 	guard_start
 	open_rc "$head"
@@ -435,6 +501,8 @@ cmd_deploy() {
 	rm -f "$STAGE_HOME/deployed"
 	install_files
 	say "用新版試跑測試環境的資料檔"
+	# 沒過大檢查的版本也裝得進來，資料檔可能已經被它升上去，退不回來。
+	ON_FAIL="測試環境的資料檔可能被之前裝的版本升級過，這一版讀不了。照 README〈測試環境〉的「測試環境裝回可用」"
 	# 測試環境常常先裝過比正式版新的，資料檔已經升上去，急修這一版（比較舊）讀不回來。
 	[[ -z $HOTFIX_RC ]] || ON_FAIL="測試環境的資料檔可能是比急修新的版本留下的：照 README〈急修〉第 5 步的「測試環境太新」重建"
 	"$BIN" selfcheck --db "$DB"
@@ -514,7 +582,7 @@ cmd_hotfix() {
 }
 
 cmd_status() {
-	local bad=0 head deployed ai
+	local bad=0 head deployed ai rc said
 	head=$(head_commit)
 	check() {
 		if eval "$2" >/dev/null 2>&1; then
@@ -534,6 +602,18 @@ cmd_status() {
 	deployed=$(cat "$STAGE_HOME/deployed" 2>/dev/null || true)
 	check "裝上去的是現在這個 commit（$head；裝上去的是 ${deployed:-沒有紀錄}）" "[[ '$deployed' == '$head' ]]"
 	check "這個 commit 在測試環境全部過（$STAGE_HOME/passed/$head）" "[[ -f '$STAGE_HOME/passed/$head' ]]"
+	# 不用「過」「沒過」開頭：stage-walk.mjs 與 redteam-run.mjs 開走前把「沒過」的當成測試環境壞了，大檢查還在跑就走不了。
+	# 問的是裝著的那一筆，只看一次、不等。
+	if [[ -z $deployed ]]; then
+		say "大檢查　沒有裝上去的紀錄，沒有查"
+		bad=1
+	else
+		rc=0
+		said=$(full_check "$deployed") || rc=$?
+		((rc != 2)) || said="查不到（原因在上面）"
+		say "大檢查　${deployed:0:8} $said"
+		((rc == 0)) || bad=1
+	fi
 	return "$bad"
 }
 

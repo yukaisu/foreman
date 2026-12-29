@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 大檢查（scripts/checks.sh full）的結果記在 GitHub 那筆提交的狀態上，這支負責標與查。全過的那一筆叫綠點，換版只裝得上綠點（scripts/stage.sh）。
+// 大檢查（scripts/checks.sh full）的結果記在 GitHub 那筆提交的狀態上，這支負責標與查。全過的那一筆叫綠點，正式版只換得上綠點；測試環境另外收大檢查還在跑的（scripts/stage.sh）。
 //
 //   node scripts/batch.mjs due <觸發的事件>   full.yml 用：這一筆（GITHUB_SHA）要不要跑，印 run=yes 或 run=no；要跑就先標「在跑」
 //   node scripts/batch.mjs end                full.yml 用：照 target/checks/result.txt 標綠、紅或沒跑完
@@ -8,11 +8,12 @@
 //   node scripts/batch.mjs status [rc/<名字>] [--wait]
 //                                             現在測到哪、紅在哪、裝著哪一筆。沒給分支看主分支。0 沒有紅的、1 紅或沒跑完、2 查不到、3 有一輪在跑
 //                                             --wait 用在剛叫完一輪之後：等那條分支最新那一筆跑完才印；一直沒開始、沒有結果是 3
+//   node scripts/batch.mjs state <提交> [--wait-start]  只問那一筆測到哪，印一句。0 全過、1 紅、2 查不到、3 在跑、4 沒跑完或還沒測。--wait-start：還沒測、沒跑完時最多等約 3 分鐘，看它開始了沒
 //   node scripts/batch.mjs picked <提交>      急修用：不在主分支上的每一筆，都是從主分支挑過來的嗎。0 是、1 不是（印哪幾筆）、2 查不出
 //   node scripts/batch.mjs keeps <正式版那筆> <要裝的>
 //                                             正式版急修過的，要裝的這一筆都有嗎。0 有、1 少了（印哪幾筆）、2 查不出
 //
-// 測試用的環境變數（平常不用給）：BATCH_TICK_MS --wait 每隔多久看一次（預設 30 秒）；BATCH_MAX_TICKS 最多看幾次（預設 200）。
+// 測試用的環境變數（平常不用給）：BATCH_TICK_MS --wait、--wait-start 每隔多久看一次（預設 30 秒）；BATCH_MAX_TICKS 最多看幾次（預設 200）。
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -163,6 +164,34 @@ async function wait(branch) {
   }
 }
 
+// 那一筆現在到哪：印的一句與結束碼。只有 0 與 3 能裝進測試環境，所以沒跑完跟紅分開。
+function tell(commit) {
+  const { targetUrl, description } = commit?.status?.context ?? {};
+  const where = onGitHub(commit) ? `在 GitHub，${targetUrl}` : '在自己的電腦';
+  return {
+    green: [0, onGitHub(commit) ? `全過（${where}）` : '全過（只在自己的電腦，換正式版前還要在 GitHub 全過）'],
+    red: [1, `紅了：${(description ?? '').replace(/^在自己的電腦跑：/, '').replace(/^紅：/, '')}（${where}）`],
+    running: [3, `在跑（${where}）`],
+    broken: [4, '沒跑完'],
+    none: [4, '還沒測'],
+  }[stateOf(commit)];
+}
+// 剛叫的那一輪，GitHub 要過幾十秒才標「在跑」：waitStart 就等它標，看滿 IDLE_TICKS 次還沒有就照現在的說。
+async function state(sha, waitStart) {
+  const tick = Number(process.env.BATCH_TICK_MS ?? 30_000);
+  let got = tell(one(sha));
+  for (let n = 0; waitStart && got[0] === 4 && n < IDLE_TICKS; n += 1) {
+    if (n === 0) console.error('大檢查還沒顯示在跑，最多等約 3 分鐘');
+    // 查不到的那幾次不算「沒開始」：不知道開始了沒。
+    for (let missed = 0; ; ) {
+      await new Promise((ok) => setTimeout(ok, tick));
+      try { got = tell(one(sha)); break; } catch (e) { if (++missed >= MAX_MISSED) throw e; }
+    }
+  }
+  console.log(got[1]);
+  return got[0];
+}
+
 function due(event) {
   const sha = process.env.GITHUB_SHA;
   if (process.env.GITHUB_REF?.startsWith('refs/heads/rc/')) {
@@ -274,6 +303,7 @@ async function main([what, arg, ...rest]) {
   if (what === 'local' && !arg) return local();
   if (what === 'green' && arg === '--github' && rest.length === 1 && rest[0]) return green(rest[0], true);
   if (what === 'green' && arg !== '' && arg !== '--github' && !rest.length) return green(arg);
+  if (what === 'state' && arg && !arg.startsWith('--') && (!rest.length || (rest.length === 1 && rest[0] === '--wait-start'))) return state(arg, rest.length === 1);
   if (what === 'picked' && arg && !rest.length) return list(strays(arg));
   if (what === 'keeps' && arg && rest.length === 1) return list(lost(arg, rest[0]));
   if (what === 'status') {
@@ -282,7 +312,7 @@ async function main([what, arg, ...rest]) {
     if (!all.length) return show(recent(branch));
     if (all.length === 1 && all[0] === '--wait') return wait(branch);
   }
-  console.error(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(3, 13).map((l) => l.slice(5)).join('\n'));
+  console.error(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(3, 14).map((l) => l.slice(5)).join('\n'));
   return 2;
 }
 
