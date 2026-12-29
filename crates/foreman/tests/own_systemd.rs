@@ -1,5 +1,5 @@
 //! 守 `scripts/own-systemd.sh`（檢查時另起一個只給測試用的使用者層 systemd）：起得來；它開的服務待在叫它的那一組底下，
-//! 不會跑到這台電腦真的那個去；結束、被叫停、起不來之後都不留東西；指令的結束碼照交，起不來時分得出來。
+//! 不會跑到這台電腦真的那個去，也看不到叫它的那邊的工作記號；結束、被叫停、起不來之後都不留東西；指令的結束碼照交，起不來時分得出來。
 //!
 //! 邊界：這支腳本要在自己開得了子資料夾的那一組裡叫，測試可能從登入的終端機跑，所以一律先用 `systemd-run --user`
 //! 起一個單位、在裡面叫它。跑檢查時這裡連到的就是外層那個私用的，等於順便驗了「裡面再起一層」。
@@ -145,6 +145,22 @@ fn its_services_stay_inside_and_nothing_is_left_when_it_ends() {
     // 最後 20 行要留給真的原因，收掉時不能多印。
     assert_eq!(said(&out), "", "多印了東西");
     s.nothing_left("結束");
+}
+
+/// 工作裡的 AI 跑測試時環境有工作記號：它開的服務看不到（不然測試起的工人一啟動就不收），直接跑的指令仍看得到。
+#[test]
+fn its_services_do_not_see_the_job_marks_but_the_command_does() {
+    let s = Site::new("marks");
+    let see = r#"echo "${FOREMAN_JOB-沒有} ${FOREMAN_RUN-沒有}""#;
+    let body = format!(
+        "cat > \"$D/see.sh\" <<'X'\n{see}\nX\n\
+         sh \"$D/see.sh\" > \"$D/direct\"\n\
+         systemd-run --user --quiet --wait --pipe sh \"$D/see.sh\" > \"$D/service\"\n"
+    );
+    let out = s.run("export FOREMAN_JOB=7 FOREMAN_RUN=2", &body);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(s.read("direct"), "7 2");
+    assert_eq!(s.read("service"), "沒有 沒有");
 }
 
 /// 只叫停腳本自己（檢查被停掉時就是這樣）：指令跟著停，私用的那個與它開的都收掉。
