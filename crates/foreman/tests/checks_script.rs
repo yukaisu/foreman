@@ -925,7 +925,26 @@ fn a_test_that_reads_web_files_is_always_kept() {
         "fn a() {\n    read(format!(\"../../{}\", x));\n}\n".into(),
         "const TOP: &str = \"../../\";\nfn a() {\n    read(TOP.to_owned() + \"web/js/app.js\");\n}\n".into(),
         "fn a() {\n    read([\"..\", \"..\", \"web\"].iter().collect::<PathBuf>());\n}\n".into(),
+        // 路徑裡帶萬用字元、變數、佔位字，或後面黏著別的指令：看不出是哪個檔，退到找得到的資料夾。
+        "fn a() {\n    sh(\"cat ../../web/js/*.js\");\n}\n".into(),
+        "fn a() {\n    sh(\"for f in text work; do cat ../../web/js/$f.js; done\");\n}\n".into(),
+        "fn a() {\n    sh(\"cat ../../web/js/app.js|wc -l\");\n}\n".into(),
+        "fn a() {\n    sh(\"test -f ../../web/js/app.js&&echo y\");\n}\n".into(),
+        "fn a() {\n    sh(\"ls -R ../../web|wc -l\");\n}\n".into(),
+        "fn a() {\n    sh(\"cat ../../w*/js/app.js\");\n}\n".into(),
+        "fn a() {\n    sh(\"cat ../../$d/js/app.js\");\n}\n".into(),
+        "fn a() {\n    glob(\"../../web/js/*.js\");\n}\n".into(),
+        "fn a() {\n    glob(Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../../web/js/*.js\"));\n}\n".into(),
+        "fn a() {\n    glob(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../web/js/*.js\"));\n}\n".into(),
+        "fn a() {\n    glob(format!(\"{}/../../web/js/*.js\", env!(\"CARGO_MANIFEST_DIR\")));\n}\n".into(),
+        "fn a() {\n    read(\"../../web/js/NAME.js\".replace(\"NAME\", x));\n}\n".into(),
+        "fn a() {\n    read(\"../../DIR/app.js\".replace(\"DIR\", x));\n}\n".into(),
         // 叫別的程式去找、去拿。
+        "fn a() {\n    sh(\"git show HEAD:web/js/$f\");\n}\n".into(),
+        "fn a() {\n    sh(\"x=$(git show HEAD:$f)\");\n}\n".into(),
+        "fn a() {\n    sh(\"cd .. && cat ../web/js/app.js\");\n}\n".into(),
+        "fn a() {\n    sh(\"npm --prefix=../.. test\");\n}\n".into(),
+        "fn a() {\n    sh(\"cat ${PWD%/crates/*}/web/js/app.js\");\n}\n".into(),
         "fn a() {\n    git(&[\"show\", \"HEAD:web/js/app.js\"]);\n}\n".into(),
         "fn a() {\n    Command::new(\"node\").arg(\"../../scripts/runs-web.mjs\");\n}\n".into(),
         "fn a() {\n    let top = git(&[\"rev-parse\", \"--show-toplevel\"]);\n    read(Path::new(top.trim()).join(x));\n}\n".into(),
@@ -948,6 +967,9 @@ fn a_test_that_reads_web_files_is_always_kept() {
         format!("fn a() {{\n    let text = {root}.parent().unwrap().parent().unwrap().join(\"docs/guide.md\");\n    let text = read(text).unwrap();\n    let part = text.split(\"x\").nth(1);\n}}\n"),
         "fn a() {\n    let top = Path::new(\"../..\");\n    read(top.join(\"docs/guide.md\")).unwrap();\n}\n".into(),
         format!("fn file(p: &str) -> PathBuf {{\n    {root}.join(\"../..\").join(p)\n}}\nfn a() {{\n    read(file(\"docs/guide.md\")).unwrap();\n}}\n"),
+        "fn a() {\n    sh(\"cat ../../docs/*.md|wc -l; git show HEAD:docs/guide.md\");\n}\n".into(),
+        "fn a() {\n    glob(\"../../docs/*.md\");\n}\n".into(),
+        "fn a() {\n    refuse(\"../../nowhere/*.js\");\n}\n".into(),
     ];
     // 一個例子一個測試檔，全部放好再一次挑完：一個一個試要跑一百多次。
     s.write("crates/foreman/tests/http_common/mod.rs", "// 問網頁\n");
