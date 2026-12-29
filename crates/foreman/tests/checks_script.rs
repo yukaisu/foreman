@@ -770,13 +770,20 @@ fn every_script_the_browser_check_uses_opens_the_browser() {
     let mut at = 0;
     while at < seen.len() {
         let text = std::fs::read_to_string(repo_file(&format!("scripts/{}", seen[at]))).unwrap();
-        // 不管 `import` 寫成一行還是好幾行，都有 `from './…'`；動態載入寫 `import('./…')`。
-        for start in ["from './", "import('./"] {
-            for used in text.split(start).skip(1) {
-                let name = used.split('\'').next().unwrap();
-                if !seen.iter().any(|s| s == name) {
+        // 引號裡是 `./…`、前面接 `from`、`import` 或 `import(` 的都算，中間有沒有空白、換行都一樣。
+        for quote in ['\'', '"'] {
+            let mut rest = text.as_str();
+            while let Some((before, used)) = rest.split_once(&format!("{quote}./")) {
+                let before = before.trim_end();
+                let before = before.strip_suffix('(').unwrap_or(before).trim_end();
+                let name = used.split(quote).next().unwrap();
+                if (before.ends_with("from") || before.ends_with("import"))
+                    && repo_file(&format!("scripts/{name}")).exists()
+                    && !seen.iter().any(|s| s == name)
+                {
                     seen.push(name.to_string());
                 }
+                rest = used;
             }
         }
         at += 1;
