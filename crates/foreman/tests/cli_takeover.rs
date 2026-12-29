@@ -242,7 +242,7 @@ fn the_same_button_is_called_what_the_card_calls_it() {
         }
     }
     w.shelve(w.ids["outside_paused"], Shelf::ThisWeek);
-    for key in ["no_reject_to", "confirm_start"] {
+    for key in ["no_reject_to", "confirm_start", "wrap_up"] {
         w.exec(
             "UPDATE jobs SET place = 'paused', started = 0, version = version + 1 WHERE id = ?1",
             [w.ids[key]],
@@ -274,6 +274,7 @@ fn the_same_button_is_called_what_the_card_calls_it() {
         ("outside_paused", "請他先按〔暫停〕", "〔交回 wf〕"),
         // 合掉的、正在合併的：不叫他拿回編輯器改。
         ("paused_merged", "要改請另開一件", "要在編輯器裡改程式"),
+        ("wrap_up", "要改請另開一件", "要在編輯器裡改程式"),
         ("n_broken_merged", "要改請另開一件", "要在編輯器裡改程式"),
         ("merging_now", "不要直接改這件的程式", "要在編輯器裡改程式"),
         // 暫停中的：拿回編輯器的那顆在「暫停」的卡上；退不回去的關卡，開始之後也沒有那顆。

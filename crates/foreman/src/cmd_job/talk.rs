@@ -7,7 +7,7 @@ use super::takeover::{command, gate_buttons, is_lead, topic};
 use super::text::Steps;
 use super::{Ctx, clock, open_reader, report};
 use crate::cmd_table::say;
-use crate::engine::program::github::merges_next;
+use crate::engine::program::github::{MERGED, merges_next};
 use crate::inbox::door::Door;
 use crate::store::codes::label;
 use crate::store::read::Reader;
@@ -142,14 +142,7 @@ pub fn unheeded(
     let at = step_of(status);
     // 沒在做的，面板上沒有那張卡。
     let goes = may_go(r.row.place, r.row.started);
-    let wrap = matches!(
-        status,
-        Status::WaitingYou {
-            why: Why::WrapUp,
-            ..
-        }
-    ) || at.is_some_and(|s| ask_at(table, s) == Some(WRAP_UP));
-    if wrap || pr == Some("merged") {
+    if over(status, Some(table), pr) {
         let said = "這件不會再改，存的只有下次接手看得到；要改請另開一件";
         return Ok(Some(said.to_string()));
     }
@@ -229,6 +222,19 @@ pub fn unheeded(
         said.push_str("；或由你下 `job retry --send-back`，他說了才下");
     }
     Ok(Some(said))
+}
+
+/// 不會再改了：已經合併，或停在收尾。接手說明也用它，才不會一邊叫他改、一邊說要另開一件。
+pub fn over(status: &Status, table: Option<&Table>, pr: Option<&str>) -> bool {
+    let wrap = matches!(
+        status,
+        Status::WaitingYou {
+            why: Why::WrapUp,
+            ..
+        }
+    );
+    let at_wrap = |t| step_of(status).is_some_and(|s| ask_at(t, s) == Some(WRAP_UP));
+    wrap || table.is_some_and(at_wrap) || pr == Some(MERGED)
 }
 
 /// 這一關退得回去。

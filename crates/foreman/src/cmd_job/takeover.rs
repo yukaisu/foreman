@@ -356,8 +356,8 @@ fn guide(
         parts.push("live");
         // 正在合併這類停不下來的時候沒有〔暫停〕。
         let pauses = panel.can("B22");
-        // 已經在 GitHub 上合掉的，拿回去改也是白做：那句「要改請另開一件」在最後。
-        let fixable = pr != Some(MERGED);
+        // 已經合掉、停在收尾的，拿回去改也是白做：那句「要改請另開一件」在最後。
+        let fixable = !talk::over(status, table, pr);
         if pauses && fixable {
             parts.push("edit-here");
         } else if row.place == Place::Paused && fixable {
