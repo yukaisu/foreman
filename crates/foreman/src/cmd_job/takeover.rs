@@ -10,17 +10,17 @@ use super::show::{finished_table, first_line, unreadable_line, unreadable_rest};
 use super::text::{self, Steps, plain};
 use super::{Ctx, no_db, open_reader, report, shell_word, talk};
 use crate::cmd_table::say;
-use crate::engine::program::github::needs_merge_press;
+use crate::engine::program::github::{MERGED, merges_next, needs_merge_press};
 use crate::store::codes::label;
 use crate::store::read::Reader;
 use crate::store::said::SaidOption;
 use crate::store::snap::QuestionRow;
 use crate::store::{By, JobId, Read, Readable, StoreError, Unreadable};
 use crate::taipei::{day_clock, month_day};
-use foreman_core::decide::{Note, Status, Why, locks_criteria};
+use foreman_core::decide::{Note, Status, Why, locks_criteria, shown_criteria};
 use foreman_core::needs_you::{GateAsk, GateKind, YouKind, ask_at, gate_ask, touches_ui};
 use foreman_core::place::{Place, may_go};
-use foreman_core::table::{Body, Table};
+use foreman_core::table::{Body, Table, send_back_to};
 
 const GUIDE: &str = include_str!("takeover.md");
 
@@ -127,7 +127,9 @@ fn readable(
     };
     let pr = reader.pr_row(job)?;
     let state = pr.as_ref().map(|p| p.state.as_str());
-    let words = !reader.unsent_chat(job)?.is_empty();
+    // 跟面板同一個判斷（`web/press/table.rs` 的 `Seen::words`）：按下去會合進去時，〔合併〕才換名字。
+    let lands = table.is_some_and(|t| merges_next(&row.job.status, t, state));
+    let words = lands && !reader.unsent_chat(job)?.is_empty();
     let now = (!questions.is_empty(), running, words);
     let mut how = guide(ctx, r, table, state, now);
     how.extend(talk::unheeded(reader, r)?.map(|l| format!("- {}。", plain(&l))));
@@ -219,9 +221,21 @@ fn readable(
     }
     section("使用者說過的話", words);
 
-    let c = &row.job.criteria;
-    let (head, items) = match (&c.locked, &c.draft) {
-        (Some(l), _) => {
+    if let Some(shown) = shown_criteria(table, &row.job) {
+        let numbered = |items: &[String]| -> Vec<String> {
+            let lines = items.iter().zip(1..);
+            lines.map(|(i, n)| format!("{n}. {}", plain(i))).collect()
+        };
+        let mut lines = Vec::new();
+        if shown.version == 0 {
+            lines.push(match shown.replaces {
+                Some(old) => format!("新交的，還沒核准；按〔核准〕會換掉第 {} 版：", old.version),
+                None => "草稿，還沒核准：".to_string(),
+            });
+            lines.extend(numbered(shown.items));
+        }
+        // 停在按核准會換條件的那一關，舊的那版也印：他要比得出換了哪幾條。
+        if let Some(l) = &row.job.criteria.locked {
             // 風險低跳過、使用者先前授權代過的由程式鎖：不能跟他說「你核准過」。
             let history = reader.history(job)?;
             let last = history.iter().rev().find(|h| {
@@ -234,20 +248,10 @@ fn readable(
                 Some(By::Web | By::Cli) => "他核准過",
                 _ => "程式照規則鎖住的，他沒有親自核准",
             };
-            (format!("第 {} 版，{who}：", l.version), &l.items[..])
+            lines.push(format!("第 {} 版，{who}：", l.version));
+            lines.extend(numbered(&l.items));
         }
-        (None, Some(d)) => ("草稿，還沒核准：".to_string(), &d[..]),
-        (None, None) => (String::new(), &[][..]),
-    };
-    if !items.is_empty() {
-        let numbered = items
-            .iter()
-            .zip(1..)
-            .map(|(i, n)| format!("{n}. {}", plain(i)));
-        section(
-            "怎樣算做完",
-            std::iter::once(head).chain(numbered).collect(),
-        );
+        section("怎樣算做完", lines);
     }
 
     let texts = reader.texts_shown(&[job])?.remove(&job).unwrap_or_default();
@@ -318,7 +322,7 @@ fn child(reader: &Reader, id: JobId) -> Result<String, StoreError> {
     Ok(format!("- {}", plain(&line)))
 }
 
-/// 照這件現在的樣子挑說明。`words` 是他在〔對話〕說過、還沒有 AI 照做的話。
+/// 照這件現在的樣子挑說明。`words`：按下去就會合進去，而他在〔對話〕說過的話還沒有 AI 照做。
 fn guide(
     ctx: &Ctx,
     r: &Readable,
@@ -330,12 +334,15 @@ fn guide(
     let status = &row.job.status;
     let (mut parts, mut gate, mut fact) = (Vec::new(), String::new(), "");
     let mut buttons = String::new();
-    // 有話還沒人照做時，面板上〔合併〕換了名字，按下去那幾句就作廢。
-    let merge = |ok: &str| {
-        match words {
-        true => "他在〔對話〕說過、還沒有 AI 照做的幾句列在下面〈使用者說過的話〉。要照做按〔退回去修〕，那幾句不用了才按〔這幾句不用了，合併〕".to_string(),
-        false => ok.to_string(),
-    }
+    // 有話還沒人照做時，面板上〔合併〕換了名字，按下去那幾句就作廢。`back` 是退回的那顆，兩種卡叫不同名字。
+    let merge = |ok: String, back: Option<&str>| {
+        if !words {
+            return ok;
+        }
+        let fix = back.map_or(String::new(), |b| format!("要照做按{b}，"));
+        format!(
+            "他在〔對話〕說過、還沒有 AI 照做的幾句列在下面〈使用者說過的話〉。{fix}那幾句不用了才按〔這幾句不用了，合併〕"
+        )
     };
     if talk::ended(r) {
         parts.push(match row.merged_into {
@@ -351,17 +358,14 @@ fn guide(
         if !goes {
             parts.push("shelved");
         }
+        let all_done = (r.you.as_ref()).is_some_and(|y| y.need.kind() == YouKind::AllDone);
         match status {
             // 沒在做的，面板上沒有等他按的那張卡：先開始才會出現。
-            Status::WaitingYou { .. } if !goes => parts.push("shelved-card"),
-            _ if asked => parts.push("choose"),
-            _ if r
-                .you
-                .as_ref()
-                .is_some_and(|y| y.need.kind() == YouKind::AllDone) =>
-            {
-                parts.push("all-done");
+            _ if !goes && (all_done || matches!(status, Status::WaitingYou { .. })) => {
+                parts.push("shelved-card");
             }
+            _ if asked => parts.push("choose"),
+            _ if all_done => parts.push("all-done"),
             Status::WaitingYou { step, why, .. } => match why {
                 Why::WrapUp => parts.push("wrap"),
                 Why::Gate => {
@@ -373,11 +377,17 @@ fn guide(
                     let back = back.filter(|_| table.is_some_and(|t| talk::goes_back(t, *step)));
                     buttons = back.map_or(ok.to_string(), |b| format!("{ok}，要改按{b}"));
                     if ask == GateAsk::Kind(GateKind::Merge) {
-                        buttons = merge(&buttons);
+                        // 在 GitHub 上合掉的退回去也改不到，只差他按一下讓它往下走。
+                        buttons = match pr {
+                            Some(MERGED) => {
+                                "PR 已經在 GitHub 上合併了，按〔合併〕接著收尾".to_string()
+                            }
+                            _ => merge(buttons, back),
+                        };
                     }
-                    let c = &row.job.criteria;
+                    // 改的是草稿：還沒鎖過，或計畫重寫後新交的那份。
                     let locks = table.is_some_and(|t| locks_criteria(t, *step));
-                    if locks && c.locked.is_none() && c.draft.is_some() {
+                    if locks && shown_criteria(table, &row.job).is_some_and(|c| c.version == 0) {
                         parts.push("criteria");
                     }
                 }
@@ -391,7 +401,8 @@ fn guide(
                     // 按下去會合進去的只請使用者按。
                     if needs_merge_press(status, table, pr) {
                         parts.push("press-merge");
-                        buttons = merge("同意按〔合併〕");
+                        let back = table.and_then(|t| send_back_to(t, *step));
+                        buttons = merge("同意按〔合併〕".to_string(), back.map(|_| "〔送回去修〕"));
                     } else if table.is_some_and(|t| talk::merge_stuck(status, t, pr)) {
                         parts.push("merge");
                     } else {

@@ -61,6 +61,14 @@ pub fn save(ctx: &Ctx, job: JobId, file: &Path, seen: i64) -> u8 {
             }
             0
         }
+        Err(StoreError::TalkStale {
+            current: 0, seen, ..
+        }) => {
+            say(&format!(
+                "沒有照做：工作 {name} 還沒有人存過談到哪，你看過的卻是第 {seen} 份；先 {takeover} 看是不是這一件，再照它印的那行存"
+            ));
+            1
+        }
         Err(StoreError::TalkStale { current, seen, .. }) => {
             say(&format!(
                 "沒有照做：工作 {name} 談到哪已經是第 {current} 份，你看過的是第 {seen} 份；先 {takeover} 讀新的那份，兩份併起來再存"
@@ -121,9 +129,12 @@ pub fn unheeded(reader: &Reader, r: &Readable) -> Result<Option<String>, StoreEr
         && goes_back(table, *step)
     {
         let ask = gate_ask(ask_at(table, *step));
+        let (_, back) = gate_buttons(ask, topic(table), touches_ui(&r.row.job));
         // 討論停在看法那關：退回、談完兩邊後面都還有 AI 要寫，不必叫他先按哪一顆。
-        if ask != GateAsk::Kind(GateKind::FirstTake) || !topic(table) {
-            let (_, back) = gate_buttons(ask, topic(table), touches_ui(&r.row.job));
+        // 面板上沒有退回那顆的（認不得的關卡）照下面看後面還有沒有 AI 要寫。
+        if let Some(back) = back
+            && (ask != GateAsk::Kind(GateKind::FirstTake) || !topic(table))
+        {
             return Ok(Some(format!(
                 "這件停在{}等他：談定的跟眼前那份不同時，只存筆記不會改，要{}按{}，貼上要改的那段",
                 Steps::new(Some(table)).titled(*step),
@@ -132,13 +143,16 @@ pub fn unheeded(reader: &Reader, r: &Readable) -> Result<Option<String>, StoreEr
                 } else {
                     "先開始，再請他"
                 },
-                back.unwrap_or("退回那顆")
+                back
             )));
         }
     }
-    if merge_stuck(status, table, pr) {
-        let said = "只存筆記不會改，請他先在〔對話〕說，再按〔送回去修〕";
-        return Ok(Some(said.to_string()));
+    // 合併那格沒寫退回到哪的沒有〔送回去修〕，照下面。
+    if merge_stuck(status, table, pr) && at.is_some_and(|s| send_back_to(table, s).is_some()) {
+        let start = if goes { "" } else { "開始這件之後" };
+        return Ok(Some(format!(
+            "只存筆記不會改，請他先在〔對話〕說，{start}再按〔送回去修〕"
+        )));
     }
     // 題目已經交出去的那一格讀不到新的筆記；停下、排隊還沒交出去的，下一次開始做才讀。
     let handed = match status {

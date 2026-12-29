@@ -178,6 +178,173 @@ fn the_guide_fits_what_the_panel_shows() {
     );
 }
 
+/// 有話還沒人照做、在 GitHub 上合掉、移到「暫停」的，面板上的按鈕會換名字或不見：說明與存檔那句都跟著換。
+#[test]
+fn the_guide_follows_words_merges_and_pauses() {
+    let w = World::full("takeover-words");
+    for key in ["merge_unpressed", "merge_outside"] {
+        w.you_said(w.ids[key], "標題改短一點");
+    }
+    for key in ["lead_done", "merge_other"] {
+        w.exec(
+            "UPDATE jobs SET place = 'paused', started = 0, version = version + 1 WHERE id = ?1",
+            [w.ids[key]],
+        );
+    }
+    for (key, has, not) in [
+        (
+            "merge_unpressed",
+            "要照做按〔送回去修〕，那幾句不用了才按〔這幾句不用了，合併〕",
+            "〔退回去修〕",
+        ),
+        ("merge_outside", "按〔合併〕接著收尾", "〔退回去修〕"),
+        ("merge_outside", "要改請另開一件", "這幾句不用了"),
+        ("lead_done", "那張卡才會出現", "〔結束這件〕"),
+        (
+            "merge_other",
+            "請他先在〔對話〕說，開始這件之後再按〔送回去修〕",
+            "說，再按",
+        ),
+    ] {
+        let said = takeover(&w.db, &w.ids[key].to_string()).1;
+        let how = part(&said, "怎麼帶使用者談");
+        assert!(how.contains(has) && !how.contains(not), "{key}：{how}");
+    }
+}
+
+/// 計畫重寫、完成條件換了、又停在核准計畫：新的那份與會被換掉的那版都印，也說得出怎麼改草稿。
+#[test]
+fn new_criteria_are_shown_next_to_the_ones_they_replace() {
+    let mut w = World::empty("takeover-replace");
+    let job = w.open("a", "搜尋結果加上庫存", REPLAN, true);
+    let new = |item: &str| web_store::criteria(&[item]);
+    w.pass(job, new("舊的條件"), serde_json::json!({}));
+    w.approve(job);
+    let row = store_common::readable(w.reader.job(job).unwrap().unwrap()).row;
+    let (run, seen) = (w.run(job), row.version);
+    let note = "條件要換".to_string();
+    w.event(job, Event::Reject { run, note }, Actor::Web { seen });
+    // 重寫的還沒交，算數的是鎖住的那版。
+    let said = takeover(&w.db, &job.to_string()).1;
+    let items = part(&said, "怎樣算做完");
+    let items = items.trim_end().trim_end_matches(END);
+    assert_eq!(items.trim_end(), "第 1 版，他核准過：\n1. 舊的條件");
+    w.pass(job, new("新的條件"), serde_json::json!({}));
+    let said = takeover(&w.db, &job.to_string()).1;
+    let items = part(&said, "怎樣算做完");
+    let items = items.trim_end().trim_end_matches(END);
+    assert_eq!(
+        items.trim_end(),
+        "新交的，還沒核准；按〔核准〕會換掉第 1 版：\n1. 新的條件\n第 1 版，他核准過：\n1. 舊的條件"
+    );
+    let how = part(&said, "怎麼帶使用者談");
+    assert!(how.contains("他說怎樣算做完要改"), "{how}");
+}
+
+/// 寫計畫 → 核准（鎖完成條件）→ 看一眼，退回就重寫計畫。
+const REPLAN: &str = r#"format = 4
+name = "replan"
+title = "計畫會重寫"
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+gives_criteria = true
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+reject_to = "plan"
+locks_criteria = true
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "看一眼"
+ask = "first_take"
+reject_to = "plan"
+"#;
+
+/// 寫計畫 → 審計畫 → 核准。
+const PLAN_REVIEW: &str = r#"format = 4
+name = "plan-review"
+title = "計畫先審過"
+
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["plan"]
+
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["review"]
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+reject_to = "plan"
+"#;
+
+/// 討論：說看法 → 停下等他 → 寫結論（`tables/topic.toml` 的樣子）。
+const TOPIC: &str = r#"format = 16
+name = "topic"
+title = "討論一件事"
+work_type = "topic"
+no_changes = true
+
+[[step]]
+id = "talk"
+kind = "ai"
+label = "說看法"
+prompt = "p/a.md"
+gives = ["take"]
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "看 AI 的看法"
+label = "看 AI 的看法"
+ask = "first_take"
+reject_to = "talk"
+
+[[step]]
+id = "conclude"
+kind = "ai"
+label = "寫結論"
+prompt = "p/a.md"
+gives = ["handoff"]
+"#;
+
+/// 實作 → 改到畫面才畫示意圖。
+const MAYBE_MOCKUP: &str = r#"format = 5
+name = "maybe-mockup"
+title = "後面只剩可能跳過的示意圖"
+
+[facts.touches_ui]
+type = "bool"
+given = true
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "mockup"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["mockup"]
+when = [{ fact = "touches_ui", op = "eq", value = true }]
+"#;
+
 /// 接手內容叫使用者按的每一顆，面板上都還叫那個名字。查畫面程式裡畫出按鈕的那一行，不只查那幾個字在不在：
 /// 說明文字也會提到按鈕名，改了按鈕、沒改說明時只查字會過。
 #[test]
@@ -393,6 +560,14 @@ fn a_saved_note_is_the_first_thing_the_next_one_reads() {
     assert!(part(&said, "上次談到哪").contains("還沒有人在編輯器裡談過這件"));
     assert!(!cli_show(&db, "C1024").contains("編輯器裡談過"));
 
+    // 還沒存過卻帶了份數（抄到別件的那行）：不說「第 0 份」。
+    let (code, refused) = save(&db, "C1024", "抄錯行", 5, "editor");
+    assert_eq!(code, Some(1));
+    assert!(
+        refused.starts_with("沒有照做：工作 C1024 還沒有人存過談到哪，你看過的卻是第 5 份；先 "),
+        "{refused}"
+    );
+
     // 接手印的那行原樣跑得動，只換檔名。
     std::fs::write(w.dir.join("一.md"), "談定：先做手機版").unwrap();
     let line = save_line(&said).replace("談到哪.md", w.dir.join("一.md").to_str().unwrap());
@@ -478,6 +653,8 @@ fn saving_says_when_no_ai_will_follow_it() {
         ("first_take", gate("退回重做")),
         ("ci_files", gate("退回重改")),
         ("merge", gate("退回去修")),
+        // 面板上沒有退回那顆，只有往下走與放棄。
+        ("gate_unknown", format!("{chat}。")),
         ("over_size", format!("{chat}。")),
         ("going_pr", format!("{chat}。")),
         (
@@ -531,6 +708,42 @@ fn saving_says_when_no_ai_will_follow_it() {
     assert_eq!(code, Some(1));
     assert!(part(&all, "上次談到哪").contains("先救回來"), "{all}");
     assert!(save_line(&all).ends_with("--seen 1"), "{all}");
+}
+
+/// 正在做的那一輪讀不讀得到，看題目交出去了沒；後面還有沒有會照筆記寫的格子，可能跳過的不算。
+#[test]
+fn only_a_step_that_has_not_started_reading_can_follow_the_note() {
+    let mut w = World::empty("takeover-ahead");
+    let none = || serde_json::json!({});
+    let planning = w.open("planning", "還沒交出題目", PLAN_REVIEW, true);
+    let handed = w.open("handed", "題目交出去了", PLAN_REVIEW, true);
+    let sql = "UPDATE effects SET done_at = created_at WHERE job_id = ?1";
+    w.exec(sql, [handed]);
+    let reviewing = w.open("reviewing", "正在審計畫", PLAN_REVIEW, true);
+    w.pass(reviewing, foreman_core::criteria::Report::default(), none());
+    let topic = w.open("topic", "看法寫好了", TOPIC, true);
+    w.pass(topic, foreman_core::criteria::Report::default(), none());
+    let ui = |j: &mut foreman::store::NewJob| {
+        let yes = foreman_core::table::Value::Bool(true);
+        j.given = std::collections::BTreeMap::from([("touches_ui".to_string(), yes)]);
+    };
+    let mockup = w.open_with("mockup", "後面只剩示意圖", MAYBE_MOCKUP, true, ui);
+    let chat = "只存筆記不會改，要改請他在〔對話〕說。";
+    let later = "目前只有下次接手看得到，foreman 派的 AI 還讀不到。";
+    let wants = [
+        (planning, later),
+        (handed, chat),
+        (reviewing, chat),
+        (topic, later),
+        (mockup, chat),
+    ];
+    let last = |job: i64| {
+        let said = takeover(&w.db, &job.to_string()).1;
+        let how = part(&said, "怎麼帶使用者談").trim_end();
+        how.lines().last().unwrap().to_string()
+    };
+    let got = wants.map(|(job, _)| last(job));
+    assert_eq!(got, wants.map(|(_, want)| format!("- {want}")));
 }
 
 fn cli_show(db: &Path, job: &str) -> String {

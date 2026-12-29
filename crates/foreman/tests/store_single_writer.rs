@@ -41,9 +41,9 @@ const CODES: &str = "store/codes.rs";
 /// 小事清單：同 `GRANT`，也是 `apply.rs` 的子模組。
 const CHORES: &str = "store/chores.rs";
 const READER: &str = "store/read.rs";
-/// 准寫入的檔就這些；加一個檔只改這裡，錯誤訊息跟著變。
 /// 在編輯器裡談到哪：只收寫入那條開好的連線。
 const TALKS: &str = "store/talks.rs";
+/// 准寫入的檔就這些；加一個檔只改這裡，錯誤訊息跟著變。
 const MAY_WRITE: [&str; 13] = [
     WRITER, APPLY, GRANT, LEFTOVERS, DIGEST, PROBE, LOOK, WAITS, PACE, REOPEN, CODES, CHORES, TALKS,
 ];
