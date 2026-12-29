@@ -216,6 +216,152 @@ pub const USAGE: &str = "用法：
 job、upgrade、project、board、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、small、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
+/// 總覽：每個第一層指令一句。`USAGE` 多一個第一層指令時這裡也要加，漏了 `tests/cli_help.rs` 會紅。
+const OVERVIEW: &[(&str, &str)] = &[
+    ("table", "查步驟表、試走一遍、發布與比較版本"),
+    ("job", "開工作、叫它開始、核准或退回、看它停在哪"),
+    ("upgrade", "看步驟表改版時舊工作怎麼換、替拿不準的選做法"),
+    ("stats", "每週合併的工作：按了幾次、重做幾次、花多久"),
+    ("project", "登記專案的 repo 在哪、查它的測試跑不跑得起來"),
+    ("board", "把舊看板上還開著的搬進來"),
+    ("account", "看每個訂閱帳號用了多少、放開停著的帳號"),
+    ("access", "把這台電腦現在的登入鑰匙記成你認得的"),
+    ("run", "在前景跑控制程式"),
+    ("service", "把控制程式裝成開機自己起的服務、改設定、移除"),
+    ("notify", "控制程式停了時送通知（系統叫的，不用自己下）"),
+    ("web", "拿新首頁按鈕的配對碼、或把按鈕關掉"),
+    ("stage", "建測試環境用的資料檔、查是不是那種"),
+    ("small", "看 AI 順便發現、還沒清掉的小事，拿掉不用做的"),
+    ("selfcheck", "換新版之前，拿資料檔的副本試一遍"),
+    ("backup", "備份資料檔、把備份裡的改動放回去"),
+    ("claude-check", "查這一版 Claude Code 在這台機器能不能用"),
+    ("worker", "叫 AI 做一格（控制程式自己叫的）"),
+    ("program", "做一格程式動作（控制程式自己叫的）"),
+    ("fake-ai", "測試用的假 AI"),
+    ("fake-gh", "測試用的假 GitHub"),
+    ("--version", "印版本"),
+];
+
+/// 說明全文裡的一段：第一層、第二層指令名（沒有第二層是空的）與原文那幾行。
+struct Entry {
+    one: &'static str,
+    two: &'static str,
+    lines: Vec<&'static str>,
+}
+
+/// 把 `USAGE` 切成一段一段；另外回最後講資料檔放哪的那幾行。
+fn entries() -> (Vec<Entry>, String) {
+    let (mut all, mut db) = (Vec::<Entry>::new(), Vec::new());
+    for line in USAGE.lines().skip(1) {
+        if let Some(rest) = line.strip_prefix("  foreman ") {
+            let mut words = rest.split_whitespace();
+            let one = words.next().unwrap_or_default();
+            let two = (words.next())
+                .filter(|w| w.starts_with(|c: char| c.is_ascii_lowercase()))
+                .unwrap_or_default();
+            let lines = vec![line];
+            all.push(Entry { one, two, lines });
+        } else if let (true, Some(last)) = (line.starts_with(' '), all.last_mut()) {
+            last.lines.push(line);
+        } else {
+            db.push(line);
+        }
+    }
+    (all, db.join("\n"))
+}
+
+/// 一段說明的第一句。說明接在指令後面（隔兩格以上，太擠時只隔一格），或從下一行縮 38 格的地方開始。
+fn first_sentence(lines: &[&str]) -> String {
+    let more = lines[1..].iter().filter(|l| l.starts_with(&" ".repeat(38)));
+    let more: String = more.map(|l| l.trim()).collect();
+    let line = lines[0].trim();
+    let text = match line.rsplit_once("  ") {
+        Some((_, text)) => format!("{text}{more}"),
+        None if more.is_empty() => line.rsplit_once("> ").map_or(line, |(_, t)| t).to_string(),
+        None => more,
+    };
+    // 括號裡的標點不算句尾。
+    let mut depth = 0;
+    let end = text.find(|c| {
+        depth += i32::from(c == '（') - i32::from(c == '）');
+        depth == 0 && matches!(c, '。' | '；')
+    });
+    text[..end.unwrap_or(text.len())].to_string()
+}
+
+/// 參數裡第一層、第二層指令名所在的那幾個字：跳過旗標與它的值（`job --note show reject 3` 是 reject）。
+fn names<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let (mut out, mut value) = (Vec::new(), false);
+    for arg in args {
+        if !arg.starts_with('-') && !value {
+            out.push(*arg);
+        }
+        let switch = *arg == "--help" || crate::cmd_job::args::SWITCHES.contains(arg);
+        value = arg.starts_with("--") && !switch && !arg.contains('=');
+    }
+    out
+}
+
+/// 這串參數該看哪一段用法；指令名打錯時另外回錯在哪。
+fn usage_for(args: &[&str]) -> (String, Option<String>) {
+    let (all, db) = entries();
+    let page = |lines: &[String]| format!("用法：\n{}\n{db}", lines.join("\n"));
+    let full = |some: &[&Entry]| {
+        let lines = some.iter().flat_map(|e| &e.lines);
+        page(&lines.map(|l| l.to_string()).collect::<Vec<_>>())
+    };
+    let names = names(args);
+    let one = names.first().copied().unwrap_or("help");
+    let group: Vec<&Entry> = all.iter().filter(|e| e.one == one).collect();
+    if group.is_empty() {
+        let mut lines: Vec<String> = (OVERVIEW.iter())
+            .map(|(name, what)| format!("  foreman {name:<12}  {what}"))
+            .collect();
+        lines.push("一個指令的用法打 foreman <指令> --help".to_string());
+        let why = match names.as_slice() {
+            [] | ["help"] => None,
+            ["help", ..] => Some("help 後面不接別的".to_string()),
+            _ => Some(format!("沒有「{one}」這個指令")),
+        };
+        return (page(&lines), why);
+    }
+    let two = (names.get(1)).filter(|_| group.iter().any(|e| !e.two.is_empty()));
+    let picked: Vec<&Entry> = (group.iter().copied())
+        .filter(|e| two == Some(&e.two))
+        .collect();
+    if !picked.is_empty() {
+        return (full(&picked), None);
+    }
+    let why = two.map(|two| format!("{one} 底下沒有「{two}」這個指令"));
+    // 單獨打第一層就能用的（`run`、`backup`、`account`）整組印完整的。
+    if group.iter().any(|e| e.two.is_empty()) {
+        return (full(&group), why);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for (i, e) in group.iter().enumerate() {
+        // 同一個指令有兩段寫法時只列一次。
+        if group[..i].iter().all(|before| before.two != e.two) {
+            let what = first_sentence(&e.lines);
+            lines.push(format!("  foreman {one} {:<15}  {what}", e.two));
+        }
+    }
+    lines.push(format!("完整用法打 foreman {one} {} --help", group[0].two));
+    (page(&lines), why)
+}
+
+/// 分派不出去的那幾種錯在哪。
+fn wrong(args: &[&str]) -> String {
+    match args {
+        [] => "foreman 後面要接一個指令".to_string(),
+        [one @ ("help" | "--version" | "-V"), ..] => format!("{one} 後面不接別的"),
+        ["table"] => "table 後面要接一個指令".to_string(),
+        ["table", "check", ..] => "table check 後面要接一份步驟表，只接一份".to_string(),
+        ["table", two, ..] => format!("table 底下沒有「{two}」這個指令"),
+        [one @ ("worker" | "program"), ..] => format!("{one} 後面要接一個執行資料夾，只接一個"),
+        [one, ..] => format!("沒有「{one}」這個指令"),
+    }
+}
+
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
 /// 跑一次指令，回結束碼。`raw` 是去掉程式名之後的參數。
 pub fn main(raw: Vec<OsString>) -> u8 {
@@ -225,38 +371,48 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (usage, bad_name) = usage_for(&args);
+    // 帶了 `--help` 就到這裡為止：在分派之前回，才不會真的做事。
+    if args == ["help"] || args.contains(&"--help") {
+        let Some(why) = bad_name else {
+            crate::cmd_table::say(&usage);
+            return exit::OK;
+        };
+        eprintln!("{why}\n{usage}");
+        return exit::BAD_INPUT;
+    }
     match args.as_slice() {
         ["--version"] | ["-V"] => {
             crate::cmd_table::say(concat!("foreman ", env!("CARGO_PKG_VERSION")));
             exit::OK
         }
         ["table", "check", _] => crate::cmd_table::run_check(raw[2].as_ref()),
-        ["table", "walk", ..] => crate::cmd_walk::main(&raw[2..], USAGE),
+        ["table", "walk", ..] => crate::cmd_walk::main(&raw[2..], &usage),
         ["table", "publish" | "drop-trial" | "list" | "diff", ..] => {
-            crate::cmd_versions::main(&raw[1..], USAGE)
+            crate::cmd_versions::main(&raw[1..], &usage)
         }
-        ["job", ..] => crate::cmd_job::run(&raw[1..], USAGE),
-        ["upgrade", ..] => crate::cmd_upgrade::main(&raw[1..], USAGE),
-        ["run", ..] => crate::cmd_run::main(&raw[1..], USAGE),
-        ["service", ..] => crate::cmd_service::main(&raw[1..], USAGE),
-        ["notify", ..] => crate::cmd_notify::main(&raw[1..], USAGE),
-        ["web", ..] => crate::cmd_web::main(&raw[1..], USAGE),
-        ["stage", ..] => crate::cmd_stage::main(&raw[1..], USAGE),
-        ["selfcheck", ..] => crate::cmd_selfcheck::main(&raw[1..], USAGE),
-        ["backup", ..] => crate::cmd_backup::main(&raw[1..], USAGE),
-        ["claude-check", ..] => crate::cmd_claude_check::main(&raw[1..], USAGE),
-        ["project", ..] => crate::cmd_project::main(&raw[1..], USAGE),
-        ["board", ..] => crate::cmd_board::main(&raw[1..], USAGE),
-        ["access", ..] => crate::cmd_access::main(&raw[1..], USAGE),
-        ["account", ..] => crate::cmd_account::main(&raw[1..], USAGE),
-        ["small", ..] => crate::cmd_small::main(&raw[1..], USAGE),
-        ["stats", ..] => crate::cmd_stats::main(&raw[1..], USAGE),
+        ["job", ..] => crate::cmd_job::run(&raw[1..], &usage),
+        ["upgrade", ..] => crate::cmd_upgrade::main(&raw[1..], &usage),
+        ["run", ..] => crate::cmd_run::main(&raw[1..], &usage),
+        ["service", ..] => crate::cmd_service::main(&raw[1..], &usage),
+        ["notify", ..] => crate::cmd_notify::main(&raw[1..], &usage),
+        ["web", ..] => crate::cmd_web::main(&raw[1..], &usage),
+        ["stage", ..] => crate::cmd_stage::main(&raw[1..], &usage),
+        ["selfcheck", ..] => crate::cmd_selfcheck::main(&raw[1..], &usage),
+        ["backup", ..] => crate::cmd_backup::main(&raw[1..], &usage),
+        ["claude-check", ..] => crate::cmd_claude_check::main(&raw[1..], &usage),
+        ["project", ..] => crate::cmd_project::main(&raw[1..], &usage),
+        ["board", ..] => crate::cmd_board::main(&raw[1..], &usage),
+        ["access", ..] => crate::cmd_access::main(&raw[1..], &usage),
+        ["account", ..] => crate::cmd_account::main(&raw[1..], &usage),
+        ["small", ..] => crate::cmd_small::main(&raw[1..], &usage),
+        ["stats", ..] => crate::cmd_stats::main(&raw[1..], &usage),
         ["worker", _] => crate::worker::run::main(raw[1].as_ref()),
         ["program", _] => crate::cmd_program::main(raw[1].as_ref()),
         ["fake-ai", ..] => crate::worker::fake_ai::main(&raw[1..]),
         ["fake-gh", ..] => crate::github::fake::main(&raw[1..]),
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("{}\n{usage}", wrong(&args));
             exit::BAD_INPUT
         }
     }
