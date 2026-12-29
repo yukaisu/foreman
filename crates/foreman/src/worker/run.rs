@@ -2288,12 +2288,14 @@ pub const ONLY_CHECKS_TITLE: &str = "## 只差「檢查有沒有過」的完成�
 fn only_checks_text(only: &OnlyChecks) -> String {
     let mut text = format!(
         "\n\n{ONLY_CHECKS_TITLE}\n\
-         有一條其餘部分都達到了，只差「檢查有沒有過」（GitHub 的自動檢查，或這台電腦的整套檢查，你這一格看不到結果）：\
+         有一條其餘部分都達到了，只差「檢查有沒有過」（GitHub 的自動檢查，或這台電腦跑的專案登記的檢查，你這一格看不到結果）：\
          verdict 照填 cant_tell，再填 only_checks，結果照樣填「過」。程式會去查現在要合併的那一版，這種不停下來問使用者。\n\
          - rest 寫其餘部分達到的證據；整條只講檢查就寫「沒有其餘部分」。\n\
          - 條件點名的每一個指令都要交代。你自己跑成功的，在 rest 寫「自己跑 `<整段指令>`」與結果，每個指令都各寫一次「自己跑」，不要寫成「自己跑 `甲`、`乙`」。\
          其他的在 runs 寫哪個檢查跑到它：command 整段照抄條件裡那個指令，參數也要一樣；place 填 github（`.github/workflows/` 裡跑的）或 local（專案登記的檢查腳本）；\
          at 寫檔名與那一行。會被條件跳過的步驟不算跑到。\n\
+         - 先看檢查腳本或 GitHub 設定會不會照這次改到的檔挑測試。會挑的話，條件點名某個測試、或說整套測試都過，不能只填 github 或 local，因為那個測試這次不一定跑到：\
+         你自己跑過，寫在 rest。這次有改到的測試檔例外，它一定會跑。每次固定全跑的專案照上一條。\n\
          - 說不出是哪個檢查跑到的、還有別的看不出來、或跟使用者說的話衝突的，不要填 only_checks。\n"
     );
     text.push_str(&match &only.script {

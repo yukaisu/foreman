@@ -10,6 +10,7 @@
 //! - 認不準的一律當成沒問題：誤抓會讓工作白停，漏掉只是跟沒有這一層時一樣。
 //!   「只差檢查有沒有過」的標記相反（`mark_problem`）：放過會直接往合併走，所以條件點名的指令認不出參數、沒交代清楚都不算，
 //!   而且指令整段一字不差地比，不用 `key`：它對 `cargo test --locked -p a --test b` 只留 `cargo test`，換一個測試檔也會算有交代。
+//!   檢查會照改動挑測試的專案，標 `github` 或 `local` 的那個測試這次不一定跑到：這裡不擋，程式不知道別的專案的檢查會不會挑，靠題目講。
 //! - 切指令不用 `guard/shell.rs` 的 `read`：它看不到 `python3 -c` 裡再叫的程式，會把真的跑過的當成沒跑。
 
 use super::message::{CriteriaSaid, FormSaid, OnlyChecks, Order, SaidCheck, SaidLeftover};

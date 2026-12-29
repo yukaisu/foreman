@@ -1721,6 +1721,11 @@ fn the_mark_is_explained_only_where_the_ci_step_can_answer() {
         });
         let text = prompt_text(&o);
         has(&text, &["登記的檢查腳本是 scripts/checks.sh"]);
+        // 檢查只跑有關的測試時，點名的那個不一定跑到：不能靠檢查結果就說達到。
+        has(
+            &text,
+            &["會不會照這次改到的檔挑測試", "你自己跑過，寫在 rest"],
+        );
         assert_eq!(text.contains("這次改了檢查腳本"), changed, "{text}");
     }
 }

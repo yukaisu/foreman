@@ -881,7 +881,7 @@ pub fn checks_lines(c: &crate::store::snap::CheckRow, now: Millis) -> Vec<String
     let place = if c.place == "ci" { "GitHub" } else { "本機" };
     let mut how = vec![place.to_string(), ago(now, c.at)];
     match c.full {
-        Some(true) => how.push("全套".to_string()),
+        Some(true) => how.push("專案登記的檢查".to_string()),
         Some(false) => how.push("只挑一部分".to_string()),
         None => {}
     }

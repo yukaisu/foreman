@@ -592,6 +592,8 @@ test('小檢查花多久：從紀錄讀出這次算哪一種、慢在編譯還�
   assert.deepEqual(readLog(ciLog('一般改動', ['---- 排版：過，2 秒', '---- clippy：過，64 秒', '---- 網頁測試：過，24 秒']), 100).steps, [['clippy', 64], ['網頁測試', 24], ['準備機器', 10], ['排版', 2]]);
   // 舊的那版、不認得的字、還沒跑到任何一步、整份是空的：都是讀不出來，不能猜一種。
   for (const text of ['---- clippy：過，64 秒', ciLog('不認得', ['---- clippy：過，64 秒']), ciLog('constructor', ['---- clippy：過，64 秒']), ciLog('只改網頁', []), '']) assert.equal(readLog(text, 100).kind, null, text);
+  // 只改文件：哪一台最後結束都一樣不算。
+  for (const lines of [[], ['---- 測試分類：過，1 秒', '---- 排版：過，0 秒']]) assert.deepEqual(readLog(ciLog('一般改動', ['只改文件，不跑測試', ...lines]), 40), { skip: true });
   assert.deepEqual([[3], [1, 9, 2], [2, 3], [2.6, 2.7, 9, 1]].map(median), [3, 2, 2.5, 2.7]);
 });
 
@@ -617,7 +619,7 @@ else if (path.endsWith('/logs')) {
 } else say({ private: !!w.private });
 `;
 
-test('小檢查花多久：兩類各印量了幾輪、中位數、目標、最近一輪慢在哪；沒跑後端測試、讀不出來、按過重跑的不算', async () => {
+test('小檢查花多久：兩類各印量了幾輪、中位數、目標、最近一輪慢在哪；沒跑後端測試、讀不出來、只改文件、按過重跑的不算', async () => {
   const s = site();
   s.put(join(s.bin, 'gh'), GH_CI, 0o755);
   const T = Date.parse('2026-12-30T02:20:00Z');
@@ -625,7 +627,7 @@ test('小檢查花多久：兩類各印量了幾輪、中位數、目標、最�
   const see = async (rounds, more = {}) => { writeFileSync(join(s.dir, 'ci.json'), JSON.stringify({ rounds, ...more })); return s.run(['ci'], [[]]); };
   const web = [2.5, 2.9, 3.4, 2.6, 2.7].map((min, i) => round(i + 1, min, '只改網頁'));
   const rest = [5, 9, 4].map((min, i) => round(i + 11, min, '一般改動'));
-  const odd = [round(21, 0.9, '只改網頁', { noRust: true }), round(22, 0.8, '只改網頁', { gone: true }), round(23, 0.7, '舊的'), round(24, 99, '只改網頁', { again: true })];
+  const odd = [round(21, 0.9, '只改網頁', { noRust: true }), round(22, 0.8, '只改網頁', { gone: true }), round(23, 0.7, '舊的'), round(24, 99, '只改網頁', { again: true }), round(25, 0.6, '一般改動', { log: ciLog('一般改動', ['只改文件，不跑測試', '---- 測試分類：過，1 秒', '---- 排版：過，0 秒']) })];
   let r = await see([...web, ...rest, ...odd]);
   assert.equal(r.code, 0, r.err);
   const lines = r.out.split('\n');

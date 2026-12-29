@@ -314,11 +314,13 @@ export function measured() {
 // 最近成功的幾輪，新的在前。草稿那種整輪跳過的，結論是 skipped，不在裡面。
 export const greenRuns = () => JSON.parse(gh(`repos/{owner}/{repo}/actions/workflows/ci.yml/runs?status=success&per_page=${LOOKS}`)).workflow_runs;
 
-// 一台的紀錄 → 這次算哪一種、每一步幾秒（由久到短）、最久的 3 個測試檔。secs 是那台從頭到尾幾秒。
+// 一台的紀錄 → 這次算哪一種、每一步幾秒（由久到短）、最久的 3 個測試檔；只改文件的回 { skip: true }。secs 是那台從頭到尾幾秒。
 export function readLog(text, secs) {
   const lines = text.split('\n').map((l) => l.replace(/^\uFEFF?\d{4}-\d\d-\d\dT\S+Z /, '').trimEnd());
   const all = (re) => lines.map((l) => re.exec(l)).filter(Boolean);
   const kind = all(/^這次算：(\S+)$/)[0]?.[1];
+  // 只改文件的那一輪不跑測試，一分鐘就完：算進去會把中位數拉低、把「變慢」的提醒收掉。
+  if (all(/^只改文件，不跑測試$/).length) return { skip: true };
   const ran = all(/^\d+ 個測試檔：.*；跑了 (\d+) 秒/).at(-1);
   const steps = all(/^---- (\S+?)：(?:過|第一次紅，再跑過了).*，(\d+) 秒$/).flatMap(([, name, n]) => (
     // 測試那步包含編譯，分開才看得出慢在哪。
@@ -332,7 +334,7 @@ export function readLog(text, secs) {
 // 一句「慢在哪」：最慢那台裡最久的一步；是測試就說最久的那幾個檔。
 const slowest = ({ steps: [[name, secs]], files }) => (name === '測試' && files.length ? `測試：${files.map(([f, n]) => `${f} ${n} 秒`).join('、')}` : `${name}（${secs} 秒）`);
 
-// 一輪花幾分鐘：第一台開工到最後一台結束。後端測試整關跳過的、按過重跑的（沒重跑的那幾台還是上次的時間）回 { skip: true }；讀不出類別或時間的 kind 是 null。
+// 一輪花幾分鐘：第一台開工到最後一台結束。後端測試整關跳過的、只改文件的、按過重跑的（沒重跑的那幾台還是上次的時間）回 { skip: true }；讀不出類別或時間的 kind 是 null。
 export function timeOf(run) {
   const at = Date.parse(run.run_started_at ?? run.created_at);
   const row = { id: run.id, at, url: run.html_url };
@@ -349,6 +351,7 @@ export function timeOf(run) {
     if (!/HTTP (403|404|410)/.test(why(e)) || /rate limit/i.test(why(e))) throw e;
   }
   const got = readLog(log, (to(last) - from(last)) / 1000);
+  if (got.skip) return { ...row, skip: true };
   return Number.isNaN(min) || !got.kind ? { ...row, kind: null } : { ...row, kind: got.kind, min, slow: slowest(got) };
 }
 export const median = (list) => { const s = [...list].sort((a, b) => a - b); return Math.round((s[(s.length - 1) >> 1] + s[s.length >> 1]) * 5) / 10; };

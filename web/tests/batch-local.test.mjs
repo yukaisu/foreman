@@ -51,7 +51,7 @@ else if (path.includes('/workflows/ci.yml/runs')) {
 } else if (/\\/(runs|jobs)\\/1\\d{3}\\//.test(path)) {
   const r = w.ci.find((x) => path.includes('/' + x.id + '/'));
   fs.appendFileSync(process.env.FAKE + '/read', path + '\\n');
-  if (path.endsWith('/logs')) console.log(r.kind ? '這次算：' + r.kind + '\\n過    62.0 秒  foreman/checks_script\\n3 個測試檔：3 過、0 不過；跑了 200 秒\\n---- 測試：過，210 秒' : '舊的');
+  if (path.endsWith('/logs')) console.log(r.kind ? '這次算：' + r.kind + '\\n過    62.0 秒  foreman/checks_script\\n3 個測試檔：3 過、0 不過；跑了 200 秒\\n---- 測試：過，210 秒' : r.docs ? '這次算：一般改動\\n只改文件，不跑測試' : '舊的');
   else say({ jobs: [{ id: r.id, name: 'rust (1)', conclusion: 'success', started_at: new Date(r.at).toISOString(), completed_at: new Date(r.at + r.min * 60000).toISOString() }] });
 }
 else if (path.includes('/runs/2/')) say({ conclusion: 'success', started_at: '2027-01-01T00:00:00Z', completed_at: '2027-01-01T09:00:00Z' });
@@ -857,6 +857,10 @@ describe('起真的那支', { concurrency: 4 }, () => {
     s.patch({ small: { since: 0, rounds: [] } });
     await look({ ci: rounds(3, null, 1100) });
     assert.match(s.saved().alerts.slow, /^讀不到合併前的小檢查花多久/);
+    // 只改文件的那幾輪本來就不算，不是讀不出來。
+    s.patch({ small: { since: 0, rounds: [] } });
+    await look({ ci: rounds(1, null, 1300).map((r) => ({ ...r, docs: true })) });
+    assert.equal(s.saved().alerts.slow, undefined);
     s.patch({ small: { since: 0, rounds: Array.from({ length: LOOKS }, (_, i) => ({ id: 2000 + i, at: i, kind: '一般改動', min: 1, slow: 'x' })) } });
     await look({ ci: rounds(3, '一般改動', 1200) });
     assert.equal(s.saved().small.rounds.length, LOOKS);

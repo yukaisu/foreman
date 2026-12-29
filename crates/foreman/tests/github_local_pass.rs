@@ -63,7 +63,7 @@ fn both_real_shapes_go_on_to_merge_with_one_comment() {
         let want = format!(
             "GitHub 沒有開機器跑這一版的檢查（付款失敗或到花費上限），foreman 改看跑 foreman 那台電腦上的結果：過了。\n\n\
              - 這一版：{head}\n\
-             - 跑了什麼：專案登記的檢查腳本 `scripts/checks.sh`，主分支上那一版，整套\n\
+             - 跑了什麼：專案登記的檢查腳本 `scripts/checks.sh`，主分支上那一版\n\
              - 結果：共 312 個，過 309 個，跳過 3 個，2 個第一次紅、單獨重跑才過；2026-12-24 21:10（台北時間）跑完\n\
              - GitHub 沒開機器的：{names}\n\
              - 腳本不一定包含 GitHub 上的每一步，沒包含的這次沒有跑\n\n\
@@ -133,7 +133,7 @@ fn any_missing_condition_never_merges() {
         ),
         (
             "沒有過的結果",
-            NoResult("最近一次整套檢查沒有過"),
+            NoResult("最近一次專案登記的檢查沒有過"),
             |d, _, _| d.local = None,
         ),
         (
@@ -163,7 +163,7 @@ fn any_missing_condition_never_merges() {
         (
             "GitHub 的規則擋著",
             Stops(
-                "這台電腦整套跑過同樣的內容，過了（共 312 個，過 309 個，跳過 3 個），但 GitHub 不讓這張 PR 合\
+                "這台電腦對同樣的內容跑過專案登記的檢查，過了（共 312 個，過 309 個，跳過 3 個），但 GitHub 不讓這張 PR 合\
                  （狀態 BLOCKED，多半是設了「檢查沒過不准合」）。",
             ),
             |d, _, _| state(d, "BLOCKED"),
