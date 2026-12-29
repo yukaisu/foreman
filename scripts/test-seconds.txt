@@ -1,4 +1,4 @@
-最多 412 筆
+最多 415 筆
 crates/foreman/tests/access_watch.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
 crates/foreman/tests/backup_daily.rs	比時間	assert!(Instant::now() < until, "回來了沒收");
 crates/foreman/tests/backup_daily.rs	比時間	assert!(Instant::now() < until, "提醒沒交");
@@ -286,6 +286,9 @@ scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(300);
 scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(300);
 scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(320);
 scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(350);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
 scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
 scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
 scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);

@@ -788,7 +788,9 @@ export function readList(text) {
 
 export const writeList = ({ max, rows }) => [`最多 ${max} 筆`, ...[...rows].sort(order).map(keyOf)].join('\n') + '\n';
 
-// 拿掃到的跟名單比。回 { fresh: 新的, gone: 名單上有、程式裡沒有的, moved: 像是換了檔名的, over: 名單超過第一行的數字幾筆 }。
+// 拿掃到的跟名單比。回 { fresh: 新的, gone: 名單上有、程式裡完全沒有了的, fewer: 同樣的寫法少了幾處、還有剩的,
+// moved: 像是換了檔名的, over: 名單超過第一行的數字幾筆 }。
+// fewer 只提醒、不紅：GitHub 檢查的是分支跟主分支合起來的內容，同樣的寫法在兩邊的處數可以不一樣，規定剛好的話總有一邊會紅。
 export function compare({ hits, broken }, list) {
   const groups = new Map();
   const group = (r) => groups.get(keyOf(r)) ?? groups.set(keyOf(r), { file: r.file, kind: r.kind, text: r.text, hits: [], listed: 0 }).get(keyOf(r));
@@ -809,14 +811,16 @@ export function compare({ hits, broken }, list) {
   }
   fresh = fresh.filter((f) => f.extra);
   gone = gone.filter((g) => g.extra);
-  return { fresh, gone, moved, over: Math.max(0, list.rows.length - list.max) };
+  const fewer = gone.filter((g) => g.hits.length);
+  gone = gone.filter((g) => !g.hits.length);
+  return { fresh, gone, fewer, moved, over: Math.max(0, list.rows.length - list.max) };
 }
 
 // 名單改短：不在了的刪掉、換了檔名的跟著改、數字調低。不會加新的。
-export function shrink(list, { gone, moved }) {
+export function shrink(list, { gone, fewer, moved }) {
   const rows = [...list.rows];
   const take = (r) => rows.splice(rows.findIndex((x) => keyOf(x) === keyOf(r)), 1);
-  for (const g of gone) for (let i = 0; i < g.extra; i += 1) take(g);
+  for (const g of [...gone, ...fewer]) for (let i = 0; i < g.extra; i += 1) take(g);
   for (const m of moved) for (let i = 0; i < m.n; i += 1) { take({ ...m, file: m.from }); rows.push({ file: m.to, kind: m.kind, text: m.text }); }
   return { max: Math.min(list.max, rows.length), rows };
 }
@@ -872,8 +876,8 @@ export function check(root, { all = false } = {}) {
   }
   const found = scan(root);
   const diff = compare(found, list);
-  const room = list.max - list.rows.length;
-  const note = `沒有新的秒數判斷；名單上還有 ${list.rows.length} 處舊的${room > 0 ? `，第一行可以從 ${list.max} 調成 ${list.rows.length}：跑 ${SHRINK}` : ''}`;
+  const old = list.rows.length - sum(diff.fewer, 'extra');
+  const note = `沒有新的秒數判斷；名單上還有 ${old} 處舊的${list.max > old ? `，第一行可以從 ${list.max} 調成 ${old}：跑 ${SHRINK}` : ''}`;
   return { problems: told(diff, found.broken, list, all), note, found, list, diff };
 }
 

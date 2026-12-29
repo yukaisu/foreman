@@ -210,6 +210,16 @@ test('名單只准變少', (t) => {
   assert.equal(run(r.dir, '--shrink').status, 0);
   assert.equal(r.list(), `最多 1 筆\n${row(RS, one)}`);
 
+  // 同樣的寫法少了一處、還有剩的：只提醒，改短之後數字跟著調低
+  r.put(LIST, `最多 3 筆\n${row(RS, one)}${row(RS, one)}${row(RS, one)}`);
+  r.put(RS, rs(`    ${one}\n    ${one}`));
+  const fewer = run(r.dir);
+  assert.equal(fewer.status, 0, fewer.stderr);
+  assert.match(fewer.stdout, /還有 2 處舊的，第一行可以從 3 調成 2/);
+  r.put(RS, rs(`    ${one}`));
+  assert.equal(run(r.dir, '--shrink').status, 0);
+  assert.equal(r.list(), `最多 1 筆\n${row(RS, one)}`);
+
   // 搬到別的檔：改檔名，不增加筆數
   r.put(RS, rs(''));
   r.put(B, rs(`    ${one}`));
