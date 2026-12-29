@@ -367,6 +367,17 @@ ask = "approve_plan"
 reject_to = "plan"
 "#;
 
+/// 統籌工作。
+const LEAD: &str = r#"format = 12
+name = "lead"
+title = "統籌"
+
+[[step]]
+id = "run"
+kind = "children"
+open = true
+"#;
+
 /// 改程式 → 交接（列剩下的事）→ 收尾。
 const HANDOFF_LEFT: &str = r#"format = 7
 name = "handoff-left"
@@ -1178,6 +1189,18 @@ fn saving_warns_first_when_the_plan_will_not_stop() {
     grant(&w, reviewing, "through");
     pass(&w, reviewing);
     jobs.push((reviewing, written));
+    // 統籌工作勾著〔子線計畫審過就直接做〕，底下的這件自己沒有勾。
+    let lead = w.open("lead", "門市庫存上線", LEAD, true);
+    let kid = foreman::store::NewJob {
+        snapshot: store_common::snapshot_of(PLAN_REVIEW, "審一次，交 `look_first`。"),
+        given: Default::default(),
+        opening: foreman::store::Opening::StartNow,
+        ..store_common::new_job("底下的")
+    };
+    let kid = w.h.open_job_under(kid, Some(lead)).unwrap();
+    assert_eq!(of(&w, kid), None, "統籌還沒勾");
+    grant(&w, lead, "children_plan");
+    jobs.push((kid, later));
     let ticked = w.open("ticked", "交了才勾", PLAN_REVIEW, true);
     pass(&w, ticked);
     let act = foreman::store::GrantAct {

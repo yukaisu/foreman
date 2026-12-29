@@ -1270,3 +1270,46 @@ fn attach_by_the_editor_ai_then_a_new_table_still_stops() {
     plan_reviewed(&w, id, NO);
     assert_eq!((at(&w, id).as_str(), ids(&w, top)), ("停 ok", vec![]));
 }
+
+/// 說底下這件的計畫會不會停（`plan_will_stop`），跟真的走到底停沒停一樣：統籌工作寫計畫前勾的、交了計畫才勾的、沒勾的、標過要停的。
+/// 眼前這份與之後寫的都要認統籌的勾，少認一邊會紅。
+#[test]
+fn what_is_said_about_a_plan_under_a_ticked_lead_is_what_happens() {
+    use foreman::store::{WhichPlan, WillStop};
+    let mut w = World::empty("lead-will-stop");
+    for (key, early, late, held) in [
+        ("early", true, false, false),
+        ("late", false, true, false),
+        ("none", false, false, false),
+        ("held", true, false, true),
+    ] {
+        let top = lead(&mut w, key);
+        let id = kid(&w, top, key);
+        let says = |want: WillStop| {
+            for which in [WhichPlan::Now, WhichPlan::Later] {
+                let got = w.reader.plan_will_stop(&now(&w, id), which).unwrap();
+                assert_eq!(got, want, "{key} {which:?} 在 {}", at(&w, id));
+            }
+        };
+        let want = |ticked: bool| match ticked && !held {
+            true => WillStop::Passes,
+            false => WillStop::Stops,
+        };
+        if early {
+            tick(&w, top, true);
+        }
+        to_plan(&w, id);
+        if held {
+            mark(&w, id, true);
+        }
+        says(want(early));
+        give(&w, id, None, "甲");
+        if late {
+            tick(&w, top, true);
+        }
+        says(want(early || late));
+        give(&w, id, NO, "");
+        let went = at(&w, id) == "code";
+        assert_eq!(went, want(early || late) == WillStop::Passes, "{key}");
+    }
+}
