@@ -661,6 +661,22 @@ cargo run -q --locked -p foreman -- job approve 1 --seen 6 --db "$DB"
 
 第二次應該看到 `核准了：工作 1 走完了（第 7 版）`。工作不在關卡上時（還沒開始、已經走完）按核准或退回，回 `沒有照做：工作 1 現在…，不收核准`，什麼都沒寫。
 
+在編輯器裡接手一件工作：叫編輯器裡的 AI 跑下面這道（編號寫 `C1024` 或內部數字都收，前面要寫完整路徑 `~/.cargo/bin/foreman`）：
+
+```
+foreman job takeover C1024
+```
+
+這份是印給 AI 讀的：先是做到哪、怎麼帶你談（停在哪一關、請你按哪一顆），接著是這件工作的目標與停下的原因、你說過的話、怎樣算做完、最近一次審查與檢查、方向與計畫全文；統籌工作多列底下每件做到哪。只讀，正在做的 AI 不會停。最後一行固定是 `（接手內容到這裡結束）`，沒看到就是輸出太長被收進檔案，先把那個檔讀完。用指令退回、改完成條件的字可能是編輯器裡的 AI 代寫的，另列在「用指令下的」底下，不算你的原話。沒有這件工作、或它的狀態讀不出來是結束碼 1（讀不出來時照樣印得出編號與存著的那幾欄）。說明的正本在 `crates/foreman/src/cmd_job/takeover.md`，跟著程式換版。
+
+談到一半，編輯器裡的 AI 把談到哪存回那件工作，下次接手最前面就是它；整行指令接手內容的 `存下一份：` 那行印好了：
+
+```
+foreman job talk --job C1024 --note-file 談到哪.md --seen 2
+```
+
+應該看到 `記好了：工作 C1024 談到哪，第 3 份。下次接手會先看到。`，第二行寫存了會不會有 AI 照做、要請你按哪一顆。`--seen` 是看過第幾份（沒存過是 0），跟工作的版本號無關：別的分頁先存了新的一份就不收（結束碼 1），先讀過、兩份併起來再存。這是 AI 記的筆記，不算你說的話、也不算核准，所以工作的版本號、歷史、〔對話〕都不動，foreman 派的 AI 目前也讀不到。一份最多 8,000 個字，每份都留；`job show` 多一行寫談過幾份。沒等到回覆（結束碼 4）時先接手看有沒有多一份，再決定要不要重存。
+
 不做了就放棄，一定要寫原因。上面那件已經走完、不能再放棄，另開一件來試：
 
 ```
@@ -904,7 +920,7 @@ foreman board undo
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
 | `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
@@ -913,7 +929,7 @@ foreman board undo
 
 〔子線計畫審過就直接做〕、〔做到好〕沒有指令，只收你在網頁按的。
 
-只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`small list`、`upgrade show`、`table list`、`board show`、`stats` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
+只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`job takeover`、`small list`、`upgrade show`、`table list`、`board show`、`stats` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
 
 `project set` 編輯器裡的 AI 下的也收，但不能讓「改到就要你本人按〔合併〕」的檔（`--only-you`）變少：改短、換成別的寫法、清掉、把專案換到別的 repo（只用本機的專案換資料夾、接上遠端也算），都印 `不收：這樣登記之後，改到 bin/wf* 就不會等使用者按〔合併〕了…`，結束碼 2，什麼都沒寫。加長它收。
 
@@ -1716,6 +1732,8 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 第 48 版加 `job_codes`：每件工作給人看的編號，一件一列、同字母同號碼只能一列。內部的數字（`jobs.id`）照舊當鍵，資料夾名、網址、系統紀錄都用它。
 
 第 49 版加 `chores`（小事清單，一件一列）與 `chore_batches`（哪一批裝了哪幾件、各怎麼交代，一列都不刪），`leftovers` 加 `chore_id`（收進清單第幾件）、`same_as`、`other_project`，見〈剩下的事與收尾〉。升上來時清單是空的，還沒處理的「AI 做得了」由控制程式照新規則收進去。升上來之後舊版程式開不了這個檔，要退就用升級前的備份，升級後開的工作與進度會不見。
+
+第 50 版加 `job_talks`：一件工作在編輯器裡談到哪，一份一列、一份都不刪，寫它的只有 `store/talks.rs`（見〈用指令操作工作〉）。升上來之後舊版程式開不了這個檔，要退就用升級前的備份，升級後開的工作與進度會不見。
 
 **工作的編號**：`C` 改程式、`T` 討論、`M` 量測（含程式自己開的查專案、步驟表改版）、`P` 寫文件與統籌工作。給了就不變，改種類也不變；只有一種情況會換：從舊看板搬來、又整批退回去的，同一條再搬一次時，原號給新搬的那件。
 

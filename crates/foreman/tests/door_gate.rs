@@ -9,6 +9,7 @@
 mod store_common;
 
 use foreman::inbox::door::{Door, NoteSent, send_note};
+use foreman::store::talks::TalkWrite;
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, BlockWrite, By, DropTrial, Edit, EditAct, Move, MoveAct, PickAct, Project, Publish,
@@ -221,6 +222,18 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
             "block",
             false,
             refused(door.block(BlockWrite::Split { item: 1 }).map(drop)),
+        ),
+        (
+            "job_talk",
+            false,
+            refused(
+                door.job_talk(TalkWrite {
+                    job: 1,
+                    note: w("談定"),
+                    seen: 0,
+                })
+                .map(drop),
+            ),
         ),
         (
             // 只有改版那關寫得進去，歸開工作那欄。

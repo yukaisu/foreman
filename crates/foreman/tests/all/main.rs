@@ -86,6 +86,8 @@ mod cli_selfcheck;
 mod cli_stats;
 #[path = "../cli_table.rs"]
 mod cli_table;
+#[path = "../cli_takeover.rs"]
+mod cli_takeover;
 #[path = "../cli_walk.rs"]
 mod cli_walk;
 #[path = "../control_lines.rs"]

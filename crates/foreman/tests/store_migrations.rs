@@ -242,6 +242,10 @@ const PINNED: &[(&str, &str)] = &[
         "049_chores",
         "8fa3348216b567be877e7926ca09972e40211923939b798d3aa498885f25e1fd",
     ),
+    (
+        "050_job_talks",
+        "ee5280890c80fb3932dafc01b15c46297a2b7f088bbfce6c016b2b8c1a34ddbf",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -358,6 +362,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (47, BUILT_V18),
     (48, BUILT_V18),
     (49, BUILT_V18),
+    (50, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1299,6 +1304,7 @@ INSERT INTO blocks VALUES (5, 'p', '店內配置頁', '都在改同一頁', 1, '
 INSERT INTO chores VALUES (5, 'p', '提示的錯字', '看的人會看錯', '照畫面改', 3, 4, 'open', NULL, NULL, '還沒開成一批：小修的步驟表還沒發布'),
   (6, 'p', '多一個空行', '難看', '拿掉', 3, 3, 'done', '工作 5 做完了', 4, NULL);
 INSERT INTO chore_batches VALUES (5, 5, 'failed'), (5, 6, 'done');
+INSERT INTO job_talks VALUES (5, 1, '談定：先做手機版', 4);
 INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go, wait_job, look_on, looks, block_id, chore_id, same_as, other_project)
   VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4, 1, NULL, NULL, NULL, NULL, 0, 5, 5, 6, 'q'),
   (5, 1, 2, '提示的錯字', '看的人會看錯', 'drop', '工作 2 在改', '等它合併', 'taken', 2, '工作 2 現在沒在做', 'job', 2, NULL, NULL, 'program', 3, 4, 0, '要你選哪一種', 0, 4, '2026-12-24', 2, 5, NULL, NULL, NULL);

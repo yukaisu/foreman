@@ -26,6 +26,7 @@
 use super::peer;
 use super::wire::{self, Ask, AskWaiting, Column, LIMIT, Reply, Waiting};
 use crate::cmd_table::say;
+use crate::store::talks::TalkWrite;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
     ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, By, ChoreDrop,
@@ -284,6 +285,10 @@ fn serve_one(
             format!("照做了（第 {} 塊）", b.block),
             wire::line(&Reply::Ok(b)),
         ),
+        Ok(Answer::Talk(job, n)) => (
+            format!("照做了（工作 {job} 第 {n} 份）"),
+            wire::line(&Reply::Ok(n)),
+        ),
         Ok(Answer::ChoreDropped(c)) => (
             format!("照做了（清單 {}）", c.chore),
             wire::line(&Reply::Ok(c)),
@@ -448,6 +453,8 @@ enum Answer {
     Settled(Box<Settled>),
     TookBack(TookBack),
     Block(BlockDone),
+    /// 哪一件、第幾份。
+    Talk(JobId, i64),
     ChoreDropped(ChoreDropped),
     /// 放開的帳號、它原本有沒有停著。
     Released(String, bool),
@@ -499,6 +506,10 @@ fn to_store(
                 .map(Answer::TookBack);
         }
         Ask::Block(w) => return h.block(w).map(Answer::Block),
+        Ask::JobTalk { job, note, seen } => {
+            let n = h.job_talk(TalkWrite { job, note, seen });
+            return n.map(|n| Answer::Talk(job, n));
+        }
         Ask::SmallDrop { chore, why } => {
             return (h.drop_chore(ChoreDrop { chore, why, editor })).map(Answer::ChoreDropped);
         }

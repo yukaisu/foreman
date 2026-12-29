@@ -4,7 +4,7 @@
 
 use super::apply::{json_error, sql_int};
 use super::read::Reader;
-use super::{HistoryRow, JobId, JobRow, Millis, RunRow, StoreError};
+use super::{By, HistoryRow, JobId, JobRow, Millis, RunRow, StoreError};
 use crate::taipei::morning;
 use foreman_core::criteria::{BLANK, Judged};
 use foreman_core::decide::{Note, Skip};
@@ -301,6 +301,19 @@ pub struct MockupTalk {
     pub said: Vec<String>,
 }
 
+/// 使用者說過的一句（`Reader::all_said`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YouSaid {
+    pub at: Millis,
+    pub text: String,
+    /// 用指令下的：可能是編輯器裡的 AI 代下，不能當成他的原話。
+    pub by_cli: bool,
+    /// 還沒有 AI 讀到。
+    pub unsent: bool,
+    /// 他按過「不用了」。
+    pub settled: bool,
+}
+
 /// 前面一格交的，給後面那格的題目用。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Handed {
@@ -485,6 +498,64 @@ impl Reader {
         // 同一毫秒的照上面的先後。
         said.sort_by_key(|(at, _)| *at);
         out.said = said.into_iter().map(|(_, text)| text).collect();
+        Ok(out)
+    }
+
+    /// 從開工作起使用者說過的全部，舊的在前：〔對話〕裡說的、退回時寫的、答 AI 問的題、改完成條件動到的那幾條與原因。
+    /// 接手的人要看全部，所以不照 `mockup_talk` 從哪一關算起；程式自己寫的退回原因、到期照預設的題不算他說的。
+    pub fn all_said(&self, row: &JobRow) -> Result<Vec<YouSaid>, StoreError> {
+        let mut out: Vec<YouSaid> = (self.chat_of(row.id)?.into_iter())
+            .filter(|c| c.who == "you")
+            .map(|c| YouSaid {
+                at: c.at,
+                text: c.text,
+                by_cli: false,
+                unsent: c.delivered_at.is_none() && c.settled_at.is_none(),
+                settled: c.settled_at.is_some(),
+            })
+            .collect();
+        let runs = self.runs(row.id)?;
+        // 改之前的那一份，記法同 `mockup_talk`。
+        let (mut locked, mut draft): (Vec<String>, Vec<String>) = Default::default();
+        for h in self.history(row.id)? {
+            let text = match h.note {
+                Note::Rejected { note, .. } if note != REPLIED => note,
+                Note::QuestionAnswered {
+                    text, picked, how, ..
+                } if how == "chosen" => format!("問「{text}」，答「{picked}」"),
+                Note::CriteriaGiven { run, .. } => {
+                    draft = criteria_given(&runs, run);
+                    continue;
+                }
+                Note::CriteriaLocked { items, .. } => {
+                    locked = items;
+                    continue;
+                }
+                Note::CriteriaDraftEdited { items, why } => {
+                    let old = std::mem::replace(&mut draft, items);
+                    criteria_edit(&old, &draft, &why)
+                }
+                Note::CriteriaChanged { items, why, .. } => {
+                    let old = std::mem::replace(&mut locked, items);
+                    criteria_edit(&old, &locked, &why)
+                }
+                _ => continue,
+            };
+            let by_cli = match By::parse(&h.actor) {
+                Some(By::Web) => false,
+                Some(By::Cli) => true,
+                _ => continue,
+            };
+            out.push(YouSaid {
+                at: h.at,
+                text,
+                by_cli,
+                unsent: false,
+                settled: false,
+            });
+        }
+        // 同一毫秒的照上面的先後。
+        out.sort_by_key(|s| s.at);
         Ok(out)
     }
 

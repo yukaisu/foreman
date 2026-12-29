@@ -78,7 +78,8 @@ use std::collections::BTreeMap;
 /// 37：`StoreError` 多 `WaitRefused`、`LaneRefused`（新面板開工作、升級成子專案不收），歷史與停下的原因多了放著等的幾種；
 /// 開工作多從哪件開出來的（`Brief::came_from`），`Opening` 多 `this_week`；改工作多一種改類型（`Edit::Type`）。
 /// 38：多了從小事清單拿掉一件的要求（回 `ChoreDropped`），`StoreError` 多 `ChoreRefused`。
-pub const FORMAT: u32 = 38;
+/// 39：多了存一件工作在編輯器裡談到哪的要求（回第幾份），`StoreError` 多 `TalkStale`、`TalkTooLong`。
+pub const FORMAT: u32 = 39;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -247,6 +248,12 @@ pub enum Ask {
         why: Words,
     },
     Block(BlockWrite),
+    /// 存一件工作在編輯器裡談到哪。`seen` 是看過第幾份，不是工作的版本號。
+    JobTalk {
+        job: JobId,
+        note: Words,
+        seen: i64,
+    },
     /// 從小事清單拿掉一件：`chore` 是清單的號，沒有版本號可比。誰拿的由收的一方認，不寫在要求裡。
     SmallDrop {
         chore: i64,
@@ -286,6 +293,7 @@ impl Ask {
             | Ask::SwitchBack { job, .. }
             | Ask::Rearrange { job, .. }
             | Ask::HoldPlan { job, .. }
+            | Ask::JobTalk { job, .. }
             | Ask::UndoUpgrade { job, .. }
             | Ask::SetCriteria { job, .. } => Some(*job),
             Ask::PickUpgrade { upgrade, .. } => Some(*upgrade),
@@ -337,6 +345,7 @@ impl Ask {
             Ask::TakeBack { .. } => "拿回剩下的事",
             Ask::Block(BlockWrite::Split { .. }) => "拿出剩下的事",
             Ask::Block(BlockWrite::Talk { .. }) => "記下談到哪",
+            Ask::JobTalk { .. } => "記下這件談到哪",
             Ask::SmallDrop { .. } => "拿掉小事清單的一件",
             Ask::AutoStartOff { .. } => "改回要等你按〔開始〕",
         }
@@ -360,6 +369,7 @@ impl Ask {
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
             | Ask::Block(_)
+            | Ask::JobTalk { .. }
             | Ask::SmallDrop { .. }
             | Ask::Rearrange { .. }
             | Ask::AutoStartOff { .. }

@@ -31,6 +31,7 @@
 
 use super::codes::Numbering;
 use super::schema;
+use super::talks::{self, TalkWrite};
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
     BlockWrite, Brief, By, Changed, ChoreDrop, ChoreDropped, DigestOpened, DropTrial, Dropped,
@@ -129,6 +130,7 @@ enum Request {
     /// 從小事清單拿掉一件（規則在 `chores.rs`）。
     DropChore(ChoreDrop, SyncSender<Result<ChoreDropped, StoreError>>),
     Block(BlockWrite, SyncSender<Result<BlockDone, StoreError>>),
+    JobTalk(TalkWrite, SyncSender<Result<i64, StoreError>>),
     /// 巡查把一件剩下的事開成工作（規則在 `leftovers.rs`）。
     Leftover(
         Box<LeftoverWrite>,
@@ -512,6 +514,11 @@ impl Handle {
         self.ask(|reply| Request::Block(w, reply))
     }
 
+    /// 存一件工作在編輯器裡談到哪，回第幾份。不發通知：工作沒有變，畫面也不列它。
+    pub fn job_talk(&self, w: TalkWrite) -> Result<i64, StoreError> {
+        self.ask(|reply| Request::JobTalk(w, reply))
+    }
+
     /// 巡查接手一件剩事（收進小事清單或開成小修），或把清單湊成一批。動到哪幾件就發哪幾件的通知。
     pub fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
         self.ask(|reply| Request::Leftover(Box::new(w), reply))
@@ -871,6 +878,10 @@ fn serve(
                 out.answer(&mut conn, reply, result, |b| {
                     vec![job_changed(b.job, b.version)]
                 });
+            }
+            Request::JobTalk(w, reply) => {
+                let result = talks::write_talk(&mut conn, clock(), &w);
+                out.answer(&mut conn, reply, result, |_| Vec::new());
             }
             Request::Leftover(w, reply) => {
                 let result = apply::leftovers::write(&mut conn, clock(), &w);
@@ -1399,6 +1410,7 @@ impl Request {
             },
             // 只有人會做：終端機的指令、網頁的配對列、網頁的〔看完了〕。
             Request::Block(..)
+            | Request::JobTalk(..)
             | Request::DropChore(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
@@ -1460,6 +1472,7 @@ impl Request {
             | Request::TakeBack(..)
             | Request::DropChore(..)
             | Request::Block(..)
+            | Request::JobTalk(..)
             | Request::Leftover(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)

@@ -17,6 +17,8 @@ pub mod leftover;
 pub mod list;
 pub mod new;
 pub mod show;
+pub mod takeover;
+pub mod talk;
 pub mod text;
 
 use crate::cmd_table::say;
@@ -101,6 +103,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Start { db, .. }
         | Cmd::Drop { db, .. }
         | Cmd::Show { db, .. }
+        | Cmd::Takeover { db, .. }
         | Cmd::List { db }
         | Cmd::Approve { db, .. }
         | Cmd::Reject { db, .. }
@@ -115,6 +118,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Settle { db, .. }
         | Cmd::TakeBack { db, .. }
         | Cmd::Block { db, .. }
+        | Cmd::JobTalk { db, .. }
         | Cmd::Blocks { db, .. }
         | Cmd::Discuss { db, .. }
         | Cmd::Criteria { db, .. } => db.clone(),
@@ -132,6 +136,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             job, seen, reason, ..
         } => act::drop(&ctx, job, seen, &reason),
         Cmd::Show { job, .. } => show::run(&ctx, job),
+        Cmd::Takeover { job, .. } => takeover::run(&ctx, job),
         Cmd::List { .. } => list::run(&ctx),
         Cmd::Approve { job, seen, .. } => act::approve(&ctx, job, seen),
         Cmd::Reject {
@@ -187,6 +192,9 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         } => leftover::settle(&ctx, item, how, said),
         Cmd::TakeBack { item, why, .. } => leftover::take_back(&ctx, item, why),
         Cmd::Block { write, .. } => leftover::block(&ctx, write),
+        Cmd::JobTalk {
+            job, file, seen, ..
+        } => talk::save(&ctx, job, &file, seen),
         Cmd::Blocks { one, .. } => leftover::blocks(&ctx, one),
         Cmd::Discuss { about, .. } => discuss::run(&ctx, about),
         Cmd::Criteria { job, set: None, .. } => criteria::show(&ctx, job),
@@ -343,6 +351,8 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::NoSuchBlock(_)
         | StoreError::LeftoverSettled(_)
         | StoreError::BadLeftover { .. }
+        | StoreError::TalkStale { .. }
+        | StoreError::TalkTooLong { .. }
         | StoreError::ChoreRefused { .. }
         | StoreError::ProjectNotReady { .. } => 1,
         StoreError::TooNew { .. }
