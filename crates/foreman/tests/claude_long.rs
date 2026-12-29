@@ -32,7 +32,7 @@ const WAIT_SECS: u64 = 590;
 /// 至少要跑多久才算驗到（毫秒）。
 const AT_LEAST_MS: i64 = 2 * 3600 * 1000;
 
-/// 等它做完的上限：題目本身 2 小時 18 分，加上可能先驗一輪 Claude Code，留到 3 小時半。
+/// 等它做完的上限：題目本身 2 小時 18 分，留到 3 小時半給機器忙、AI 中間多想的時候。驗 Claude Code 不算在內（`Stage::run` 已經等過）。
 const WAIT: Duration = Duration::from_secs(3 * 3600 + 1800);
 
 #[test]

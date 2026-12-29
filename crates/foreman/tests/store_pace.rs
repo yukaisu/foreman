@@ -152,3 +152,25 @@ fn switches_and_the_reading_are_kept() {
         "讀不到時留著上一次的數字"
     );
 }
+
+/// 讀數的時間在未來：差 5 分鐘以內照收，再多當成讀不到、不自己開始；之後讀到正常的一份馬上好。
+/// 以前就記下未來時間的，換版後也會自己好。
+#[test]
+fn a_reading_from_the_future_is_not_used() {
+    const AHEAD: Millis = 5 * 60_000;
+    let t = t("pace_future");
+    t.read("a", 10.0, Some(50.0), T0 + AHEAD);
+    assert_eq!(t.may(), Ok(()));
+    t.read("a", 10.0, Some(50.0), T0 + AHEAD + 1);
+    assert_eq!(t.may(), Err(PaceHeld::PaceUnknown));
+    assert!(!t.go());
+    t.clock.set(T0 + 1);
+    t.read("a", 10.0, Some(50.0), T0 + 1);
+    assert!(t.go(), "正常的一份");
+    assert!(!t.go(), "一份還是只放一件");
+
+    let conn = rusqlite::Connection::open(&t.db).unwrap();
+    let sql = "UPDATE switches SET at = ?1 WHERE name = 'pace_turn'";
+    assert_eq!(conn.execute(sql, [T0 + 30 * 24 * HOUR]).unwrap(), 1);
+    assert!(t.go(), "記過未來的時間，就一直等不到下一份");
+}

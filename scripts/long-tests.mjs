@@ -115,6 +115,7 @@ const FAST_ONLY = {
   [`${SRC}cmd_board/`]: 'board_plan、cli_board',
   [`${SRC}cmd_job/`]: 'cli_job、cli_job_fix、cli_job_inbox、cli_discuss、job_text、leftovers_*',
   [`${SRC}cmd_selfcheck.rs`]: 'cli_selfcheck',
+  [`${SRC}cmd_small.rs`]: 'leftovers_list',
   [`${SRC}cmd_stage.rs`]: 'stage_mark、practice_only',
   [`${SRC}cmd_stats.rs`]: 'cli_stats',
   [`${SRC}cmd_table.rs`]: 'cli_table',

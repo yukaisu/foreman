@@ -1,5 +1,5 @@
 // 新面板的進入點：拿資料、記住畫面現在的樣子、接事件、重畫。按鈕怎麼送在 act.js，放哪裡在 work-act.js。
-import { later, setupHold } from './hold.js';
+import { painters, setupHold } from './hold.js';
 import { dropStale, markSeen, setupAct } from './act.js';
 import { act, load, merged, nowMs, pair, scenarioOf, viewNow, watch, webVersionChanged } from './source.js';
 import { answerLeft, dueDelay, hasHeld, heldText, nextDue, sysLines } from './text.js';
@@ -182,16 +182,9 @@ function tickHeld() {
   }
 }
 
-// 不是使用者點出來的重畫都走這裡：正按著東西時先記下，放開才畫。
-function redraw() {
-  if (later('work', redraw)) return;
-  draw({ auto: true });
-}
-
-// 按鈕有了結果、內容讀到了：一律重畫，不看「跟上次一樣就跳過」。
-function repaint() {
-  if (!later('work', repaint)) draw();
-}
+// 不是使用者點出來的重畫都走這兩個：正按著東西時先記下，放開才畫。
+// 按鈕有了結果、內容讀到了用 repaint：一律重畫，不看「跟上次一樣就跳過」。
+const { redraw, repaint } = painters('work', draw);
 
 // 同一時間只抓一次：抓到一半又有人要，抓完再抓一次。抓不到時留著手上那包，頁尾寫資料停在什麼時候。
 let running = null;

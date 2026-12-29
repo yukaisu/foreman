@@ -238,6 +238,10 @@ const PINNED: &[(&str, &str)] = &[
         "048_job_codes",
         "c79547ed7acb281e8b94117616b01092117ce9e3393f20e3aee18ec59bf22554",
     ),
+    (
+        "049_chores",
+        "8fa3348216b567be877e7926ca09972e40211923939b798d3aa498885f25e1fd",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -353,6 +357,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (46, BUILT_V18),
     (47, BUILT_V18),
     (48, BUILT_V18),
+    (49, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1291,9 +1296,12 @@ INSERT INTO held (job_id, slot, press, at, due_at, ended, ended_at) VALUES (15, 
 INSERT INTO web_state VALUES (1, 1, 2, 3);
 INSERT INTO leftover_lists VALUES (5, 1, 3);
 INSERT INTO blocks VALUES (5, 'p', '店內配置頁', '都在改同一頁', 1, '示意圖說可以', 4);
-INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go, wait_job, look_on, looks, block_id)
-  VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4, 1, NULL, NULL, NULL, NULL, 0, 5),
-  (5, 1, 2, '提示的錯字', '看的人會看錯', 'drop', '工作 2 在改', '等它合併', 'taken', 2, '工作 2 現在沒在做', 'job', 2, NULL, NULL, 'program', 3, 4, 0, '要你選哪一種', 0, 4, '2026-12-24', 2, 5);
+INSERT INTO chores VALUES (5, 'p', '提示的錯字', '看的人會看錯', '照畫面改', 3, 4, 'open', NULL, NULL, '還沒開成一批：小修的步驟表還沒發布'),
+  (6, 'p', '多一個空行', '難看', '拿掉', 3, 3, 'done', '工作 5 做完了', 4, NULL);
+INSERT INTO chore_batches VALUES (5, 5, 'failed'), (5, 6, 'done');
+INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go, wait_job, look_on, looks, block_id, chore_id, same_as, other_project)
+  VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4, 1, NULL, NULL, NULL, NULL, 0, 5, 5, 6, 'q'),
+  (5, 1, 2, '提示的錯字', '看的人會看錯', 'drop', '工作 2 在改', '等它合併', 'taken', 2, '工作 2 現在沒在做', 'job', 2, NULL, NULL, 'program', 3, 4, 0, '要你選哪一種', 0, 4, '2026-12-24', 2, 5, NULL, NULL, NULL);
 INSERT INTO pair_keys VALUES (printf('%064d', 3), 2, 9);
 INSERT INTO press_days VALUES ('2026-12-09', 20, 1);
 INSERT INTO job_switches (job_id, from_fp, to_fp, seen_before, seen_after, from_state, rows, how, why, actor, at)
@@ -1350,6 +1358,8 @@ fn build_sample(db: &Path) -> String {
             }],
             mockup_n: None,
             leftovers: None,
+            chores_done: Vec::new(),
+            chores_skipped: Vec::new(),
             start_check: None,
             questions: Vec::new(),
             judged: None,
@@ -1692,12 +1702,12 @@ fn build_sample(db: &Path) -> String {
         MIGRATIONS.len()
     );
     // 照建表的先後（重建過的表排在重建那時）：只有指到前面的表，照這個順序塞不會被外鍵擋。
-    // `blocks` 排第一個：`leftovers` 建得比它早，指它的那一欄是後來加的；它自己不指別的表。
+    // `blocks`、`chores` 排最前面：`leftovers` 建得比它們早，指它們的那兩欄是後來加的；它們自己不指別的表。
     // `jobs` 第 45 版整張重建、排到最後，幾乎每張表都指它：拉回 `snapshots` 後面。
     let tables: Vec<String> = conn
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
-             ORDER BY CASE name WHEN 'blocks' THEN 0 WHEN 'snapshots' THEN 1 WHEN 'jobs' THEN 2 ELSE 3 END, rowid",
+             ORDER BY CASE name WHEN 'blocks' THEN 0 WHEN 'chores' THEN 0 WHEN 'snapshots' THEN 1 WHEN 'jobs' THEN 2 ELSE 3 END, rowid",
         )
         .unwrap()
         .query_map([], |r| r.get(0))

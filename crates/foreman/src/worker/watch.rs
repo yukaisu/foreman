@@ -533,7 +533,7 @@ enum Sent {
 /// 放產出的結果（`place`）。
 enum Placed {
     /// 放好了（或沒有要放的）：照這份送。
-    Ready(Option<Said>),
+    Ready(Option<Box<Said>>),
     /// 這一輪放不進去，下一輪再來。
     NotYet,
     /// 試滿時限還放不進去：改送「沒做完」，這是原因。
@@ -1417,7 +1417,7 @@ impl<V: Services> Watcher<V> {
             step,
             run,
             entry,
-            ..
+            now,
         } = t;
         let table = r.table.as_ref().ok_or("讀不到步驟表")?;
         // 所有 AI 都從這裡派出去，只擋這一處就夠。拿掉的話 tests/redteam_table.rs 會紅。
@@ -1443,6 +1443,7 @@ impl<V: Services> Watcher<V> {
         else {
             return Err("這一格不是 AI 格子".to_string().into());
         };
+        let limit = timeout_min.unwrap_or(engine::DEFAULT_AI_MIN);
         // 歷史讀不回來就停下，不默默接回前一個 AI：再來一次還是一樣。資料檔其他的錯下一輪再試。
         let (talk, took_over) = self.talk_now(r, s).map_err(|e| match e {
             StoreError::BadState { .. } => NoOrder::Stop(e.to_string()),
@@ -1571,6 +1572,20 @@ impl<V: Services> Watcher<V> {
             blocks: (wraps.then(|| self.reader.blocks_to_join(&r.row.project)))
                 .transpose()
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
+            chores: (wraps.then(|| self.reader.chores_to_match(now, job, &r.row.project)))
+                .transpose()
+                .map_err(|e| NoOrder::Later(e.to_string()))?,
+            elsewhere: if wraps && !table.no_changes {
+                (self.reader.chores_elsewhere(now, job, &r.row.project))
+                    .map_err(|e| NoOrder::Later(e.to_string()))?
+            } else {
+                None
+            },
+            batch: if wraps || gives.iter().any(|g| g == DIRECTION) {
+                (self.reader.chores_in(job)).map_err(|e| NoOrder::Later(e.to_string()))?
+            } else {
+                Vec::new()
+            },
             script: if table.facts.contains_key(OUTSIDE) {
                 (self.reader.project(&r.row.project))
                     .map_err(|e| NoOrder::Later(e.to_string()))?
@@ -1714,9 +1729,8 @@ impl<V: Services> Watcher<V> {
                 None => None,
             },
             // 從派工這一刻算：等額度、排隊的時間不算在時限裡（`engine/mod.rs`）。
-            deadline: Some(
-                t.now + Millis::from(timeout_min.unwrap_or(engine::DEFAULT_AI_MIN)) * 60_000,
-            ),
+            deadline: Some(t.now + Millis::from(limit) * 60_000),
+            limit_min: Some(limit),
             card_wait_ms: None,
         })
     }
@@ -1794,6 +1808,7 @@ impl<V: Services> Watcher<V> {
             lead: Some(lead),
             card: None,
             deadline: None,
+            limit_min: Some(w.timeout_min.unwrap_or(engine::DEFAULT_AI_MIN)),
             card_wait_ms: None,
         })
     }
@@ -3560,7 +3575,7 @@ impl<V: Services> Watcher<V> {
                 match (&event, &staging) {
                     (Event::Passed { .. }, Some(st)) => {
                         match self.place(now, job, run, st, &to_user, said) {
-                            Placed::Ready(said) => (event, said, staging),
+                            Placed::Ready(said) => (event, said.map(|s| *s), staging),
                             Placed::NotYet => return Some(Flow::Next),
                             Placed::GiveUp(reason) => {
                                 (Event::Broken { run, reason }, None, staging)
@@ -3644,16 +3659,16 @@ impl<V: Services> Watcher<V> {
     ) -> Placed {
         let mut gave = match said {
             Some(Said::Gave(g)) => g,
-            other => return Placed::Ready(other),
+            other => return Placed::Ready(other.map(Box::new)),
         };
         if to_user.is_empty() && gave.mockups.is_empty() {
-            return Placed::Ready(Some(Said::Gave(gave)));
+            return Placed::Ready(Some(Box::new(Said::Gave(gave))));
         }
         match self.try_place(job, run, staging, to_user, &gave) {
             Ok(n) => {
                 self.placing_since.remove(&(job, run));
                 gave.mockup_n = n;
-                Placed::Ready(Some(Said::Gave(gave)))
+                Placed::Ready(Some(Box::new(Said::Gave(gave))))
             }
             Err(why) => {
                 let first = *self.placing_since.entry((job, run)).or_insert(now);
@@ -4538,6 +4553,8 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
         }
         // 剩下的事照帶：這一格沒要交的（別的流程順手多填），資料檔那層不存。
         out.leftovers = form.leftovers.clone();
+        out.chores_done = form.chores_done.clone();
+        out.chores_skipped = form.chores_skipped.clone();
         // 同上：不是第一個 AI 格的，資料檔那層不存。
         out.start_check = form.start_check.clone();
         // 停下來問你：題目照問的順序，「在問什麼」那句不管這一格有沒有要交都留（卡片上要寫它在問什麼）。

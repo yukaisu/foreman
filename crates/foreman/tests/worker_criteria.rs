@@ -631,10 +631,51 @@ fn a_fix_round_cannot_take_back_look_first() {
             FormSaid::read(Some(&serde_json::json!({"summary": {"look_first": said}}))).0
         };
         let mut form = read(again);
-        form.fill_from(read(first));
+        form.fill_from(read(first), &[]);
         let got = form.summary.look_first;
         assert_eq!(got.as_deref(), want, "{first:?} 之後 {again:?}");
     }
+}
+
+/// 補正那輪重交剩下的事是整組換：寫了 `same_as` 的，只有在交代這一批的那幾號才留著沒講到的。
+#[test]
+fn a_fix_round_keeps_only_what_the_batch_owes() {
+    let read = |same: &[Option<i64>]| {
+        let one = |n: &Option<i64>| {
+            serde_json::json!({"what": "甲", "why": "錯", "kind": "ai",
+                "kind_why": "改字", "advice": "改", "same_as": n})
+        };
+        let list: Vec<_> = same.iter().map(one).collect();
+        FormSaid::read(Some(&serde_json::json!({"leftovers": list}))).0
+    };
+    let batch = [(5, "舊圖".to_string())];
+    for (batch, again, want) in [
+        (&[][..], vec![Some(6)], vec![Some(6)]),
+        (&[][..], vec![None], vec![None]),
+        (&[][..], vec![], vec![]),
+        (&batch[..], vec![Some(6)], vec![Some(6), Some(5)]),
+        (&batch[..], vec![Some(5)], vec![Some(5)]),
+    ] {
+        let mut form = read(&again);
+        form.fill_from(read(&[Some(5), None]), batch);
+        let got: Vec<_> = (form.leftovers.iter().flatten())
+            .map(|x| x.same_as)
+            .collect();
+        assert_eq!(got, want, "{batch:?} {again:?}");
+    }
+    // 這一輪沒重交剩下的事、只說 5 做完了：上一輪說沒做成的那件不留，別的照舊。
+    let done = serde_json::json!({"chores_done": [5]});
+    let mut form = FormSaid::read(Some(&done)).0;
+    form.fill_from(read(&[Some(5), None]), &batch);
+    let left = form.leftovers.unwrap();
+    assert_eq!((left.len(), left[0].same_as), (1, None));
+    // 上一輪同一號兩邊都寫、這一輪只交別的：沒做成的那件留著，不會變成做完。
+    let mut first = read(&[Some(5)]);
+    first.chores_done = vec![5];
+    let mut form = read(&[None]);
+    form.fill_from(first, &batch);
+    let left = form.leftovers.unwrap();
+    assert_eq!((left.len(), left[1].same_as), (2, Some(5)));
 }
 
 /// 抄錯與改檔清單合在同一輪補正：每一列是（第一輪、補正那一輪、預期結果的種類、原因要有的字）。

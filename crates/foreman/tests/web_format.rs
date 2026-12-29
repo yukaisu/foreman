@@ -197,6 +197,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::NoSuchBlock(_) => "NoSuchBlock",
         StoreError::LeftoverSettled(_) => "LeftoverSettled",
         StoreError::BadLeftover { .. } => "BadLeftover",
+        StoreError::ChoreRefused { .. } => "ChoreRefused",
         StoreError::ProjectNotReady { .. } => "ProjectNotReady",
     }
 }

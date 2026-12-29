@@ -106,6 +106,12 @@ fn a_mistake_is_followed_by_that_commands_usage_only() {
             "foreman table check ",
             "foreman job",
         ),
+        (
+            "small drop 1",
+            "small drop 要給 --why <為什麼不用做>",
+            "foreman small drop <清單的號>",
+            "foreman small list",
+        ),
         ("jbo --help", "沒有「jbo」這個指令", "foreman job ", new),
         ("-h", "沒有「-h」這個指令", "foreman job ", new),
         ("help job", "help 後面不接別的", "foreman job ", new),

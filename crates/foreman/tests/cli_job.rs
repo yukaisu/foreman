@@ -2452,6 +2452,17 @@ fn new_keeps_which_kind_of_work_it_is() {
         assert_eq!(kind(), want, "{flags:?}");
         assert!(o.out.contains(&format!("「量一次」{said}")), "{}", o.out);
     }
+    // 沒給時看標題：印的跟存的是同一種。
+    let small = table("small-fix");
+    for (title, want, said) in [
+        ("docs(x): 說明", "document", "文件與視覺產出"),
+        ("算錯", "fix", "修正錯誤"),
+    ] {
+        let o = p.run(&["job", "new", &small, "--project", "demo", "--title", title]);
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+        assert_eq!(kind(), want);
+        assert!(o.out.contains(&format!("「{title}」，{said}")), "{}", o.out);
+    }
 }
 
 /// 目標、說明、理由存得住、`job show` 看得到；沒給的不印，給空白打錯、什麼都不建。

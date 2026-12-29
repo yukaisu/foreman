@@ -4,6 +4,7 @@
 // 守不到：排版、真瀏覽器的焦點與捲動（web-check 與截圖看）。
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { cssEscape } from './css-escape.mjs';
 
 class El {
   constructor(tag) {
@@ -26,7 +27,7 @@ class El {
   find(f) { return [f(this) ? this : null, ...this.kids.flatMap((k) => (k.find ? k.find(f) : []))].filter(Boolean); }
 }
 const ids = {};
-globalThis.CSS = { escape: String };
+globalThis.CSS = { escape: cssEscape };
 globalThis.document = {
   createElement: (t) => new El(t), createElementNS: (_, t) => new El(t), createTextNode: (t) => ({ textContent: t }),
   getElementById: (i) => (ids[i] ??= new El('div')), querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, activeElement: null,

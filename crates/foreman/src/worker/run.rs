@@ -145,7 +145,7 @@ const WAIT_POLL: Duration = Duration::from_millis(20);
 
 /// 起 AI 後等它確認「會先問」最多多久；派工單的 `guard.hello_limit_ms` 蓋過（只有測試寫短）。
 /// Claude Code 起來約 1～2 秒（2026-12-21 實測），60 秒還沒回多半是卡住了。什麼時候放寬：機器忙時真的常超過（看
-/// 結果檔「沒確認…60.0 秒內沒回」出現的次數）。
+/// 結果檔「沒確認…等了 60.0 秒沒回」出現的次數；秒數比較小的是那一格自己的時限先到，不算）。
 const HELLO_LIMIT: Duration = Duration::from_secs(60);
 
 /// 回答詢問時，題目或插話正在寫進 AI 輸入，最多等它寫完多久。比 Claude Code 的 30 秒時限短：等不到就不回，
@@ -1006,7 +1006,8 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
             first_form.questions.clear();
         }
         let sent_now = form.mockups.clone();
-        form.fill_from(std::mem::take(&mut first_form));
+        let batch = order.brief.as_ref().map_or(&[][..], |b| &b.batch);
+        form.fill_from(std::mem::take(&mut first_form), batch);
         // 改完的畫面兩輪照檔名合：先交桌機、補的時候只交手機也算交齊。上一輪沒收的不帶；同名用新的。
         // 拿掉這段 tests/said_texts.rs 的 `ui_shots_from_both_rounds_count` 會紅。
         if gives_shots && round2 {
@@ -1437,8 +1438,8 @@ impl Running {
             None => Err("AI 的輸入已經不在".to_string()),
         };
         let got = wrote.and_then(|()| {
-            let deadline = Instant::now() + limit;
-            let deadline = until.map_or(deadline, |u| u.min(deadline));
+            let from = Instant::now();
+            let deadline = until.map_or(from + limit, |u| u.min(from + limit));
             loop {
                 if let Some(r) = lock(seen).hello.clone() {
                     return r;
@@ -1447,7 +1448,8 @@ impl Running {
                     return Err("AI 沒回就結束了".to_string());
                 }
                 if Instant::now() >= deadline {
-                    return Err(format!("{:.1} 秒內沒回", limit.as_secs_f64()));
+                    // 那一格的時限可能比 `limit` 先到，所以寫實際等的。
+                    return Err(format!("等了 {:.1} 秒沒回", from.elapsed().as_secs_f64()));
                 }
                 thread::sleep(SLOT_POLL);
             }

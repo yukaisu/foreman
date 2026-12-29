@@ -60,6 +60,9 @@ pub struct Gave {
     pub mockup_n: Option<i64>,
     /// 剩下的事，照交的順序；`None` 是沒交（或交得不合格），跟交空的（沒有剩下的）不同。怎麼存見 `leftovers.rs`。
     pub leftovers: Option<Vec<SaidLeftover>>,
+    /// 小事湊成的一批逐件交代的：做完的、這次沒動手的（清單的號）。沒做成、不用做、要使用者決定的寫在 `leftovers` 的 `same_as`。
+    pub chores_done: Vec<i64>,
+    pub chores_skipped: Vec<i64>,
     /// 動手前再看一次的結論：這件剩下的事 AI 能不能自己做。只有派工單的 `check_first` 要它交。
     pub start_check: Option<StartCheck>,
     /// AI 停下來問你的題，照問的順序：那次執行收尾成 `asked` 時一題寫成 `questions` 一列（`apply.rs` 的 `write_said`）。
@@ -93,6 +96,12 @@ pub struct SaidLeftover {
     pub block_why: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join_block: Option<i64>,
+    /// 跟小事清單第幾件是同一件；在交代這一批時，是在說哪一件。程式查過才算（`chores.rs`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<i64>,
+    /// 要改的檔在哪個別的專案。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_project: Option<String>,
 }
 
 impl SaidLeftover {

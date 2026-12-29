@@ -206,10 +206,16 @@ mod ledger_tail;
 mod leftovers_auto;
 #[path = "../leftovers_blocks.rs"]
 mod leftovers_blocks;
+#[path = "../leftovers_elsewhere.rs"]
+mod leftovers_elsewhere;
 #[path = "../leftovers_flow.rs"]
 mod leftovers_flow;
 #[path = "../leftovers_later.rs"]
 mod leftovers_later;
+#[path = "../leftovers_list.rs"]
+mod leftovers_list;
+#[path = "../leftovers_reopen.rs"]
+mod leftovers_reopen;
 #[path = "../leftovers_settle.rs"]
 mod leftovers_settle;
 #[path = "../lessons.rs"]

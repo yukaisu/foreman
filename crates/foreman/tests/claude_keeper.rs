@@ -11,6 +11,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod claude_fake;
+#[path = "claude_stage/idle.rs"]
+mod claude_idle;
 mod worker_common;
 
 use claude_fake::{fake_claude_version, seed_passed, take_lock_retrying};
@@ -1246,4 +1248,47 @@ fn finish_stops_the_background_verify_without_recording() {
     keeper.finish(&mut |l| out.push(l.to_string()));
     assert_eq!(has(&out, "等背景驗收掉驗的工人"), 1, "{out:?}");
     assert_eq!(read_record(&paths).unwrap().0, before, "紀錄沒寫");
+}
+
+/// 真的叫 Claude Code 的測試等重驗時：只有「正在驗」那兩種繼續等，其他每一種原因都馬上失敗；後來好了的不算。
+#[test]
+fn the_real_tests_wait_only_while_it_is_being_checked() {
+    let version = "9.9.9".to_string();
+    let x = "x".to_string();
+    let said = |why: &Idle| format!("網頁：http://x/\n{}\n巡查開始：\n", idle_text(why, "x"));
+    for why in [
+        Idle::Checking {
+            version: version.clone(),
+        },
+        Idle::Elsewhere,
+    ] {
+        assert_eq!(claude_idle::gave_up(&said(&why)), None, "{why:?}");
+    }
+    let next_at = 1;
+    for why in [
+        Idle::Waiting {
+            version: version.clone(),
+            next_at,
+        },
+        Idle::GaveUp {
+            version: version.clone(),
+            tries: 5,
+        },
+        Idle::NoProgram(x.clone()),
+        Idle::Record(x.clone()),
+        Idle::Lock(x),
+        Idle::Crashed {
+            version: version.clone(),
+        },
+        Idle::NoResult { version },
+    ] {
+        let mut all = said(&why);
+        assert_eq!(
+            claude_idle::gave_up(&all),
+            Some(idle_text(&why, "x").as_str())
+        );
+        all.push_str(READY_HEAD);
+        assert_eq!(claude_idle::gave_up(&all), None, "後來好了");
+    }
+    assert_eq!(claude_idle::gave_up("巡查開始：\n"), None);
 }

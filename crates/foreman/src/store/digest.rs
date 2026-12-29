@@ -25,6 +25,27 @@ pub(in crate::store) fn taken(
     Ok(found.optional()?)
 }
 
+/// `job` 是每日整理的一則開的，而且同一則另外有一件沒放棄的：那件的編號與標題。重新開啟時問。
+pub(super) fn elsewhere(
+    conn: &Connection,
+    job: JobId,
+) -> Result<Option<(JobId, String)>, StoreError> {
+    let sql = "SELECT j.id, j.title FROM digest_jobs me \
+         JOIN digest_jobs d ON (d.date = me.date AND d.key = me.key) OR (d.url <> '' AND d.url = me.url) \
+         JOIN jobs j ON j.id = d.job_id \
+         WHERE me.job_id = ?1 AND j.id <> ?1 AND j.place <> 'dropped' ORDER BY j.id LIMIT 1";
+    let found = conn.query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)));
+    Ok(found.optional()?)
+}
+
+/// 放棄的 `from` 重新開啟成 `to`：`to` 也記成同一則開的，不然清單上那一則又能再開一件。不是每日整理開的什麼都不寫。
+pub(super) fn carry(tx: &Transaction, from: JobId, to: JobId) -> Result<(), StoreError> {
+    let sql = "INSERT INTO digest_jobs (job_id, date, key, url) \
+         SELECT ?2, date, key, url FROM digest_jobs WHERE job_id = ?1";
+    tx.execute(sql, [from, to])?;
+    Ok(())
+}
+
 /// 「討論」還沒發布回 `None`，什麼都沒寫。
 pub(in crate::store) fn open(
     conn: &mut Connection,
