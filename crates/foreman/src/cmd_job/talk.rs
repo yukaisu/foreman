@@ -192,7 +192,9 @@ pub fn unheeded(
         let press = if sends {
             Some("再按〔送回去修〕")
         } else if retry_meets_merge_gate(table, *step, why) {
-            Some("按〔重試〕，再停到合併那關時按〔退回去修〕")
+            Some(
+                "按〔重試〕（PR 裡有別人推的提交時，那顆叫〔放行重跑〕），再停到合併那關時按〔退回去修〕",
+            )
         } else {
             None
         };

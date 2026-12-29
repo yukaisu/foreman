@@ -212,6 +212,80 @@ fn the_guide_follows_words_merges_and_pauses() {
     }
 }
 
+/// 同一顆按鈕照狀態換名字：編號一樣，所以上面那支查不出名字寫錯。
+#[test]
+fn the_same_button_is_called_what_the_card_calls_it() {
+    let mut w = World::full("takeover-names");
+    let not_pressed = foreman::engine::program::github::NOT_PRESSED;
+    let (flow, bare) = (web_store::MERGE_FLOW, no_on_fail());
+    // （名字, 步驟表, 停在合併那格的原因：空的是「不過」, PR, 有沒有話還沒人照做）
+    let cases = [
+        ("n_broken", flow, "PR 被關掉了", "closed", false),
+        ("n_broken_words", flow, "PR 被關掉了", "closed", true),
+        ("n_broken_merged", flow, "合進去的不是這版", "merged", true),
+        ("n_failed_words", flow, "", "mergeable", true),
+        ("n_bare_words", &bare, "", "mergeable", true),
+        ("n_bare_unpressed", &bare, not_pressed, "mergeable", true),
+    ];
+    for (key, table, why, pr, words) in cases {
+        let job = at_merge_gate(&mut w, key, table, "");
+        if why.is_empty() {
+            fail_the_merge(&w, job);
+        } else {
+            w.approve(job);
+            let (run, reason) = (w.run(job), why.to_string());
+            w.event(job, Event::Broken { run, reason }, Actor::Program);
+            put_pr(&w, job, pr);
+        }
+        if words {
+            w.you_said(job, "標題改短一點");
+        }
+    }
+    for key in ["no_reject_to", "confirm_start"] {
+        w.exec(
+            "UPDATE jobs SET place = 'paused', started = 0, version = version + 1 WHERE id = ?1",
+            [w.ids[key]],
+        );
+    }
+    let mut wrong = Vec::new();
+    for (key, has, not) in [
+        (
+            "n_broken",
+            "再試按〔放行重跑〕，要改按〔送回去修〕",
+            "這幾句不用了",
+        ),
+        (
+            "n_broken_words",
+            "說的改按〔送回去修〕，那幾句不用了才按〔這幾句不用了，放行重跑〕",
+            "〔重試〕",
+        ),
+        ("n_broken_merged", "再試按〔放行重跑〕。", "〔送回去修〕"),
+        ("n_failed_words", "再試按〔重試〕", "這幾句不用了"),
+        ("n_bare_words", "才按〔這幾句不用了，重試〕", "〔送回去修〕"),
+        (
+            "n_bare_unpressed",
+            "那幾句不用了才按〔這幾句不用了，合併〕",
+            "要照做按",
+        ),
+        ("over_size", "請他先按〔交回 wf〕", "〔暫停〕"),
+        ("working", "請他先按〔暫停〕", "〔交回 wf〕"),
+        // 暫停中的：拿回編輯器的那顆在「暫停」的卡上；退不回去的關卡，開始之後也沒有那顆。
+        (
+            "no_reject_to",
+            "打開「暫停」裡這張卡，到〔摘要〕按〔複製給編輯器的 AI〕",
+            "〔改方向〕",
+        ),
+        ("confirm_start", "先開始，再請他按〔改方向〕", "請他先按"),
+    ] {
+        let said = takeover(&w.db, &w.ids[key].to_string()).1;
+        let how = part(&said, "怎麼帶使用者談");
+        if !how.contains(has) || how.contains(not) {
+            wrong.push(format!("{key}：{how}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
 /// 計畫重寫、完成條件換了、又停在核准計畫：新的那份與會被換掉的那版都印，也說得出怎麼改草稿。
 #[test]
 fn new_criteria_are_shown_next_to_the_ones_they_replace() {
@@ -509,15 +583,20 @@ fn at_merge_gate(w: &mut World, key: &'static str, table: &str, state: &str) -> 
         w.pass(job, none, serde_json::json!({}));
     }
     if !state.is_empty() {
-        w.put(
-            "prs",
-            serde_json::json!({
-                "job_id": job, "number": 900 + job, "url": format!("https://github.com/example/shop/pull/{}", 900 + job),
-                "head": "a1b2c3", "state": state, "updated_at": 1,
-            }),
-        );
+        put_pr(w, job, state);
     }
     job
+}
+
+fn put_pr(w: &World, job: i64, state: &str) {
+    let number = 900 + job;
+    let url = format!("https://github.com/example/shop/pull/{number}");
+    w.put(
+        "prs",
+        serde_json::json!({
+            "job_id": job, "number": number, "url": url, "head": "a1b2c3", "state": state, "updated_at": 1,
+        }),
+    );
 }
 
 /// 按了合併，合併那格一直回「不過」，退回的次數用完就停在那格。
@@ -548,13 +627,7 @@ fn fail_the_merge(w: &World, job: i64) {
         other => panic!("沒停在合併那格：{other:?}"),
     };
     assert!(matches!(why, Why::Failed { .. }), "{why:?}");
-    let pr = format!("https://github.com/example/shop/pull/{}", 900 + job);
-    w.put(
-        "prs",
-        serde_json::json!({
-            "job_id": job, "number": 900 + job, "url": pr, "head": "a1b2c3", "state": "mergeable", "updated_at": 1,
-        }),
-    );
+    put_pr(w, job, "mergeable");
 }
 
 /// 合併那格沒寫不過退回到哪。
@@ -587,7 +660,8 @@ fn a_merge_that_failed_points_at_a_way_that_exists() {
     let sql = "UPDATE jobs SET place = 'paused', started = 0, version = version + 1 WHERE id = ?1";
     w.exec(sql, [paused]);
     let chat = "只存筆記不會改，請他先在〔對話〕說，";
-    let then = "按〔重試〕，再停到合併那關時按〔退回去修〕。";
+    let then =
+        "按〔重試〕（PR 裡有別人推的提交時，那顆叫〔放行重跑〕），再停到合併那關時按〔退回去修〕。";
     for (job, want) in [
         (failed, format!("{chat}{then}")),
         (paused, format!("{chat}開始這件之後{then}")),

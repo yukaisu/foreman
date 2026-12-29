@@ -358,6 +358,8 @@ fn guide(
         let pauses = panel.can("B22");
         if pauses {
             parts.push("edit-here");
+        } else if row.place == Place::Paused {
+            parts.push("edit-paused");
         }
         if is_lead(table) {
             parts.push("lead");
@@ -427,12 +429,14 @@ fn guide(
                     } else if table.is_some_and(|t| talk::merge_stuck(status, t, pr)) {
                         parts.push("merge");
                         // 送得回去的卡，〔重試〕改叫〔放行重跑〕；有話還沒人照做時名字前面再多一句。
+                        // 已經在 GitHub 上合掉的，送回去也改不到。
                         buttons = match (panel.can("B77"), panel.words) {
+                            (true, _) if pr == Some(MERGED) => "再試按〔放行重跑〕",
                             (true, false) => "再試按〔放行重跑〕，要改按〔送回去修〕",
                             (true, true) => {
                                 "要照他在〔對話〕說的改按〔送回去修〕，那幾句不用了才按〔這幾句不用了，放行重跑〕"
                             }
-                            (false, false) => "再試按〔重試〕",
+                            (false, false) => "再試按〔重試〕（PR 裡有別人推的提交時，那顆叫〔放行重跑〕）",
                             (false, true) => "他在〔對話〕說的那幾句不用了，才按〔這幾句不用了，重試〕",
                         }
                         .to_string();
@@ -455,6 +459,24 @@ fn guide(
             _ => {}
         }
     }
+    // 停在小修的「改太多」「改到不能改的」時，〔暫停〕那顆叫〔交回 wf〕。
+    let pause = match (status, table) {
+        (
+            Status::WaitingYou {
+                step,
+                why: Why::Gate,
+                ..
+            },
+            Some(t),
+        ) if matches!(
+            gate_ask(ask_at(t, *step)),
+            GateAsk::Kind(GateKind::OverSize | GateKind::Outside)
+        ) =>
+        {
+            "〔交回 wf〕"
+        }
+        _ => "〔暫停〕",
+    };
     let into = row.merged_into.map_or(String::new(), |id| id.to_string());
     let mut text = GUIDE
         .split("\n---- ")
@@ -477,6 +499,7 @@ fn guide(
         .replace("{seen}", &row.version.to_string())
         .replace("{fact}", fact)
         .replace("{into}", &into)
+        .replace("{pause}", pause)
         .replace("{buttons}", &buttons)
         .replace("{gate}", &plain(&gate))
         .lines()
