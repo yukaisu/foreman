@@ -17,6 +17,7 @@ use crate::store::said::Image;
 pub use crate::store::said::{Answered, Goes, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
 use crate::store::{JobId, Millis};
 use foreman_core::card::Card;
+use foreman_core::criteria::ByChecks;
 use foreman_core::decide::ChildSpec;
 use foreman_core::said::{CARD, EXPLAIN, LOOK_FIRST_NO, TEXT_KINDS};
 use serde::de::DeserializeOwned;
@@ -149,6 +150,13 @@ pub struct Order {
     /// 這一格要照 `criteria` 逐條判（步驟表 `checks_criteria`）；沒鎖住的條件時不用判。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checks_criteria: bool,
+    /// 只差「檢查有沒有過」的條件可以標給程式查（`decide` 檔頭「完成條件」那條）：題目多一段怎麼標。
+    /// 沒寫（後面沒有等檢查那格、舊版控制程式寫的）不提，標了也不算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_checks: Option<OnlyChecks>,
+    /// 交接的格子才有：程式已經查過、算達到的那幾條。題目多一段（`parts.rs`），逐條判時沿用程式那份證據（`proof.rs` 的 `carry`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered: Vec<AnsweredByChecks>,
     /// 題目多的那幾段要用的；舊版控制程式寫的、手寫的沒有，那一段就不印（`parts.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<OrderBrief>,
@@ -508,6 +516,23 @@ pub struct OrderRead {
     pub missing: Option<String>,
 }
 
+/// 這一格後面有等檢查那格能回答「檢查有沒有過」：登記的檢查腳本是哪支（沒登記是空的）、這次的改動有沒有動到它。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnlyChecks {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    /// 動到了：這台電腦跑的是主分支那版，條件點名的指令不能算它跑到。
+    #[serde(default)]
+    pub script_changed: bool,
+}
+
+/// 程式已經查過、算達到的一條完成條件：第幾條（從 0 算）與程式寫的證據。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnsweredByChecks {
+    pub at: usize,
+    pub evidence: String,
+}
+
 /// 派工單帶的完成條件：第幾版、每條原文。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderCriteria {
@@ -532,6 +557,9 @@ pub struct SaidCheck {
     pub quote: String,
     pub verdict: foreman_core::criteria::Verdict,
     pub evidence: String,
+    /// 看不出來、而且只差「檢查有沒有過」時標的（派工單的 `only_checks` 有值才算數）；站不站得住由 `proof.rs` 查。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_checks: Option<ByChecks>,
 }
 
 /// AI 交結果時一起交的另外七樣：整份文字、給你看的短句、示意圖、刪掉的測試、剩下的事、能不能自己做、要問你的題目。

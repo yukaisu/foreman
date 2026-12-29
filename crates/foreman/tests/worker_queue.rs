@@ -300,6 +300,7 @@ impl Rig {
                 ci: None,
                 changed: None,
                 compared: false,
+                judged: None,
             };
             program_message::write_finish(&dir, &f).unwrap();
         } else {

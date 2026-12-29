@@ -127,6 +127,7 @@ fn judged(order: &Order, verdict: Option<Verdict>) -> Option<Vec<SaidCheck>> {
                 quote: quote.clone(),
                 verdict,
                 evidence: "看過了".to_string(),
+                only_checks: None,
             })
             .collect(),
     )

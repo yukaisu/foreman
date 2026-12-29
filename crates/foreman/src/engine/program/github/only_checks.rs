@@ -1,0 +1,106 @@
+//! 審程式時只差「檢查有沒有過」的完成條件（派工單的 `waiting`，標了 `by_checks` 的那幾條）：等檢查那格判綠時由這裡回答。
+//!
+//! 兩邊都過、而且是同一份內容才算達到：GitHub 那邊由 `wait_ci` 判好才叫這裡，這台電腦看最近一次整套檢查，照順序查：
+//! 1. 同樣的內容在這台電腦沒過 → 沒過，跟 GitHub 紅一樣退回。
+//! 2. 沒有整套過、跑完之後專案重新登記過、或跑的是別的內容 → 停下（`local_pass::usable`）。
+//! 3. GitHub 沒有跑（綠是靠這台電腦判的），條件點名的指令卻說是 GitHub 跑到的 → 停下。
+//! 4. 其餘 → 標了的那幾條都改成達到，標記留著：合併那格退回這裡時照新的那一版再問一次，不沿用上次的。
+//!
+//! 保護不到：審的 AI 說「某個檢查會跑到這個指令」是不是真的（README〈AI 逐條判完成條件〉）。
+
+use super::local_pass::{counts, just_failed, usable};
+use super::{Ctx, have, short};
+use crate::guard::prints::AGAIN;
+use foreman_core::criteria::{Check, Judged, RunPlace, Verdict};
+
+pub(super) enum Answer {
+    /// 都算達到：整份逐條結果。
+    Met(Judged),
+    /// 同樣的內容在這台電腦沒過，帶還紅的測試名（腳本沒交出結果是空的）。
+    Red(Vec<String>),
+    /// 查不到：停下的原因。
+    Stop(String),
+}
+
+/// 見檔頭。`want` 是 PR 現在那一版；`local_only` 是綠燈靠這台電腦判的。
+pub(super) fn answer(
+    ctx: &Ctx,
+    waiting: &Judged,
+    want: &str,
+    local_only: bool,
+) -> Result<Answer, String> {
+    if let Some(red) = just_failed(ctx, want)? {
+        return Ok(Answer::Red(red.names.clone()));
+    }
+    let marked = |place: Option<RunPlace>| -> Vec<usize> {
+        (waiting.checks.iter().enumerate())
+            .filter_map(|(k, c)| Some((k, c.by_checks.as_ref()?)))
+            .filter(|(_, b)| place.is_none_or(|p| b.runs.iter().any(|r| r.place == p)))
+            .map(|(k, _)| k)
+            .collect()
+    };
+    if !have(&ctx.ws.control, want)? {
+        let why = "PR 這一版已經不在這台電腦上，比不了";
+        return Ok(Answer::Stop(stopped(&marked(None), why)));
+    }
+    let local = match usable(ctx, want, None)? {
+        Ok(local) => local,
+        Err(why) => return Ok(Answer::Stop(stopped(&marked(None), &why))),
+    };
+    let on_github = marked(Some(RunPlace::Github));
+    if local_only && !on_github.is_empty() {
+        let why = "條件點名的指令是靠 GitHub 的自動檢查跑的，這一版 GitHub 沒有跑";
+        return Ok(Answer::Stop(stopped(&on_github, why)));
+    }
+    let at = short(want);
+    let github = if local_only {
+        format!(
+            "等自動檢查過關時的那一版（{at}）GitHub 沒有跑（沒開機器，或專案沒有自動檢查），只看這台電腦"
+        )
+    } else {
+        format!("等自動檢查過關時的那一版（{at}）在 GitHub 全過")
+    };
+    let seen = format!(
+        "檢查全過。{github}；這台電腦整套跑過同樣的內容，{}。",
+        counts(local)
+    );
+    let mut judged = waiting.clone();
+    for c in &mut judged.checks {
+        if let Some(b) = &c.by_checks {
+            c.verdict = Verdict::Met;
+            c.evidence = format!("{seen}{}", b.say());
+        }
+    }
+    Ok(Answer::Met(judged))
+}
+
+/// 等到一半發現使用者自己先在 GitHub 上合併了：不回答。上次（合併那格退回來之前）答過「達到」的改回看不出來：
+/// 那是舊的那一版的結果，留著的話寫交接時會拿它當這一版的。沒有答過的回 `None`，不用交。
+pub(super) fn take_back(waiting: &Judged) -> Option<Judged> {
+    let answered = |c: &Check| c.by_checks.is_some() && c.verdict == Verdict::Met;
+    if !waiting.checks.iter().any(answered) {
+        return None;
+    }
+    let mut judged = waiting.clone();
+    for c in &mut judged.checks {
+        if let Some(b) = &c.by_checks {
+            c.verdict = Verdict::CantTell;
+            c.evidence = format!(
+                "只差檢查有沒有過；這張 PR 已經先在 GitHub 上合併，程式沒有再查。{}",
+                b.say()
+            );
+        }
+    }
+    Some(judged)
+}
+
+/// 停下的那段話：第幾條、為什麼查不到、可以按什麼。`at` 從 0 算。
+fn stopped(at: &[usize], why: &str) -> String {
+    let which: Vec<String> = at.iter().map(|k| (k + 1).to_string()).collect();
+    format!(
+        "完成條件第 {} 條只差檢查有沒有過，但程式查不到這一版的結果：{why}。\n\
+         要再檢查一次：按〔送回去修〕，會從寫程式那步重走、重跑檢查。\
+         看過改動、確定要合：自己在 GitHub 上合併，再{AGAIN}。",
+        which.join("、")
+    )
+}

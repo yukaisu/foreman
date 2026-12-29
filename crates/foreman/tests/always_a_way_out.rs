@@ -359,6 +359,7 @@ fn judged(job: &Job, last: Verdict) -> Option<Judged> {
         .map(|_| Check {
             verdict: Verdict::Met,
             evidence: "照著操作一次，看到了".to_string(),
+            by_checks: None,
         })
         .collect();
     checks.last_mut().unwrap().verdict = last;

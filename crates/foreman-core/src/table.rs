@@ -92,6 +92,9 @@ pub fn talk_name(conversation: &str, swaps: u32) -> String {
 pub const PICK_KEYS: &[&str] = &["paths", "run"];
 /// 能寫 `pick` 的那個動作。
 pub const RUN_CHECKS: &str = "run-checks";
+/// 等 GitHub 的自動檢查跑完、合併 PR 的那兩個動作（`actions::ACTIONS`）。
+pub const WAIT_CI: &str = "wait-ci";
+pub const MERGE: &str = "merge";
 /// 查 AI 交的文字有沒有用黑話的那個動作：`script` 是詞表檔，`reads` 是查哪幾格交的。
 pub const CHECK_WORDS: &str = "check-words";
 /// 關卡 `ask`（這一關問你什麼）准寫的字：方向確認、核准計畫、看示意圖、看 AI 的回覆、合併、等你按開始、收尾、
@@ -2012,4 +2015,14 @@ pub fn send_back_to(table: &Table, step: usize) -> Option<usize> {
         return None;
     };
     table.steps.iter().position(|s| s.id == b.back_to)
+}
+
+/// 第 `step` 格（從 0 算）審完之後，「只差檢查有沒有過」的條件有沒有一格等檢查能回答：後面有 `wait-ci`、那格沒寫 `when`
+/// （一定會走到）、而且排在合併之前。沒有的話，看不出來照舊停下等你；審的 AI 的題目也不提這種標法。
+pub fn ci_answers(table: &Table, step: usize) -> bool {
+    let is =
+        |s: &Step, name: &str| matches!(&s.body, Body::Program { action, .. } if action == name);
+    (table.steps.iter().skip(step.saturating_add(1)))
+        .find(|s| is(s, WAIT_CI) || is(s, MERGE))
+        .is_some_and(|s| is(s, WAIT_CI) && s.when.is_empty())
 }

@@ -84,6 +84,8 @@ fn an_order() -> Order {
         deadline: None,
         limit_min: None,
         card_wait_ms: None,
+        answered: Vec::new(),
+        only_checks: None,
     }
 }
 
@@ -152,6 +154,7 @@ fn crit() -> CriteriaSaid {
             quote: "甲".to_string(),
             verdict: foreman_core::criteria::Verdict::CantTell,
             evidence: "沒跑測試".to_string(),
+            only_checks: None,
         }]),
     }
 }

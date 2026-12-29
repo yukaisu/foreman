@@ -80,8 +80,8 @@ use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
     AiError, AiKind, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, FormSaid, Launch,
-    Note, ORDER_FILE, Order, OrderGiven, Outcome, Quota, RESULT_FILE, STDERR_FILE, STEPS_FILE,
-    Verdict, head, prompt_uuid, read_beat, read_order, write_beat, write_finish,
+    Note, ORDER_FILE, OnlyChecks, Order, OrderGiven, Outcome, Quota, RESULT_FILE, STDERR_FILE,
+    STEPS_FILE, Verdict, head, prompt_uuid, read_beat, read_order, write_beat, write_finish,
 };
 use super::parts;
 use super::polish;
@@ -1060,8 +1060,19 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
         };
         // 逐條判的格子說過時，抄的完成條件要跟派工單帶的原文一樣（`quote.rs`）。
         let quote = quote_gaps(&order, &outcome, &crit);
-        // 證據是空的、說跑過卻沒跑過（`proof.rs`）。不能再請 AI 補時當場改成看不出來。
-        let proof = proof_gaps(&order, &outcome, &crit, guarding.as_deref());
+        // 交接：程式查過、算達到的那幾條換成程式那份證據。每一輪都重換（補正時 AI 可能改判）；要在查證據與
+        // `gave::check` 之前，不然會先為了它們請 AI 補。拿掉 tests/worker_criteria.rs 的 `the_handover_keeps_what_the_program_answered` 會紅。
+        let carried = proof::carry(&order, &mut crit);
+        if !carried.is_empty() {
+            let which: Vec<String> = carried.iter().map(|k| (k + 1).to_string()).collect();
+            let what = format!("完成條件第 {} 條用程式查到的檢查結果", which.join("、"));
+            let again = &mut lock(&seen).said.again;
+            if !again.contains(&what) {
+                again.push(what);
+            }
+        }
+        // 證據是空的、說跑過卻沒跑過、標記站不住（`proof.rs`）。不能再請 AI 補時當場改成看不出來。
+        let proof = proof_gaps(&order, &outcome, &crit, &carried, guarding.as_deref());
         if round2 || session.is_none() {
             let changed = proof::settle(&order, &mut crit, &mut form, &proof);
             lock(&seen).said.again.extend(changed);
@@ -1705,6 +1716,12 @@ fn fix_prompt(
              這一格要交剩下的事的話，那條也列成一件。\n\
              criteria_check 每一條都重交，不是只交這幾條。\n",
         );
+        if (proof.iter()).any(|g| matches!(g.why, proof::Why::Mark(_))) {
+            text.push_str(
+                "標了只差檢查結果的：照題目那段把 only_checks 補齊，條件點名的每個指令整段照抄、各交代一次。\n\
+                 補不齊、說不出是哪個檢查跑到的，或其實還有別的看不出來：拿掉 only_checks、照填 cant_tell，evidence 寫為什麼。\n",
+            );
+        }
     }
     if !gave.short.is_empty() {
         text.push_str("你說這一格過了，但這幾樣沒交或不能用：\n");
@@ -1763,6 +1780,7 @@ fn proof_gaps(
     order: &Order,
     outcome: &Outcome,
     crit: &CriteriaSaid,
+    carried: &[usize],
     guarding: Option<&Guarding>,
 ) -> Vec<proof::Gap> {
     let (Some(items), true, Outcome::Passed { .. }, Some(said)) =
@@ -1775,7 +1793,15 @@ fn proof_gaps(
     }
     let whole = !order.interrupted && !order.retried;
     let ran = guarding.filter(|_| whole).and_then(Guarding::ran);
-    proof::gaps(said, ran.as_deref())
+    proof::gaps(
+        said,
+        proof::Against {
+            items: &items.items,
+            only_checks: order.only_checks.as_ref(),
+            ran: ran.as_deref(),
+            skip: carried,
+        },
+    )
 }
 
 /// AI 交的本來就讀不懂、改動又收不回來時接在原因後面的那幾個字。`claude-check` 靠它認出不是失手（`cmd_claude_check.rs` 的 `or_slip`）。
@@ -2238,6 +2264,9 @@ pub fn prompt_text(order: &Order) -> String {
              evidence 寫你看到的證據（指令輸出、檔案位置），不能空白；寫「跑過」的指令要是你這一格真的跑過的。看不出來就填 cant_tell，不要猜；\
              指令跑不起來也填 cant_tell，evidence 寫哪個指令、為什麼跑不起來、使用者可以怎麼做。\n",
         );
+        if let Some(only) = &order.only_checks {
+            text.push_str(&only_checks_text(only));
+        }
     }
     if order.interrupted {
         text.push_str("\n\n這一格上一次做到一半被中斷了。先看哪些已經做完，只補還沒做完的。\n");
@@ -2248,6 +2277,31 @@ pub fn prompt_text(order: &Order) -> String {
         } else {
             "\n\n交結果時 files 只列收到這段題目之後你改的檔。\n"
         });
+    }
+    text
+}
+
+/// 「只差檢查結果時怎麼標」那段的標題。
+pub const ONLY_CHECKS_TITLE: &str = "## 只差「檢查有沒有過」的完成條件";
+
+/// 只有後面有等檢查那格的審查才有（派工單的 `only_checks`）。站不站得住由 `proof.rs` 照同一套規矩查，改字要一起改。
+fn only_checks_text(only: &OnlyChecks) -> String {
+    let mut text = format!(
+        "\n\n{ONLY_CHECKS_TITLE}\n\
+         有一條其餘部分都達到了，只差「檢查有沒有過」（GitHub 的自動檢查，或這台電腦的整套檢查，你這一格看不到結果）：\
+         verdict 照填 cant_tell，再填 only_checks，結果照樣填「過」。程式會去查現在要合併的那一版，這種不停下來問使用者。\n\
+         - rest 寫其餘部分達到的證據；整條只講檢查就寫「沒有其餘部分」。\n\
+         - 條件點名的每一個指令都要交代。你自己跑成功的，在 rest 寫「自己跑 `<整段指令>`」與結果，每個指令都各寫一次「自己跑」，不要寫成「自己跑 `甲`、`乙`」。\
+         其他的在 runs 寫哪個檢查跑到它：command 整段照抄條件裡那個指令，參數也要一樣；place 填 github（`.github/workflows/` 裡跑的）或 local（專案登記的檢查腳本）；\
+         at 寫檔名與那一行。會被條件跳過的步驟不算跑到。\n\
+         - 說不出是哪個檢查跑到的、還有別的看不出來、或跟使用者說的話衝突的，不要填 only_checks。\n"
+    );
+    text.push_str(&match &only.script {
+        Some(script) => format!("這個專案登記的檢查腳本是 {script}。\n"),
+        None => "這個專案沒有登記檢查腳本，place 不能填 local。\n".to_string(),
+    });
+    if only.script_changed {
+        text.push_str("這次改了檢查腳本，這台電腦跑的是主分支那版，place 不能填 local。\n");
     }
     text
 }

@@ -1,6 +1,6 @@
 //! 工人與完成條件：題目接上鎖住的原文與要交什麼；逐條判的格子抄的原文跟派工單帶的逐字比，抄錯接回同一段對話
 //! 補正一輪（跟改檔清單對不上那種合在同一輪），還錯算沒做完；證據是空的、說跑過卻沒跑過也用那一輪請它補，
-//! 補不好的「達到」變成看不出來；控制程式只轉派工單要求的欄位。
+//! 補不好的「達到」變成看不出來；標了只差檢查結果、標記站不住的也用那一輪；交接沿用程式查到的證據；控制程式只轉派工單要求的欄位。
 //!
 //! 邊界：AI 是一小段 `/bin/sh`（照題目是不是補正那一句決定演哪一輪，同 `worker_compare.rs`），派工單是測試手寫的，
 //! 工人程式、檔都是真的。取回改動、對改檔清單只測跟完成條件一起發生的（那一套在 `worker_compare.rs`）。
@@ -14,13 +14,13 @@ mod worker_common;
 use foreman::guard::{ASKS_FILE, GuardSpec, places};
 use foreman::store::said::Said;
 use foreman::worker::message::{
-    ChatLine, CollectKind, Finish, FormSaid, Order, OrderCriteria, Outcome, SaidCheck,
-    Verdict as FilesVerdict, chat_uuid, read_finish, write_order, write_say,
+    AnsweredByChecks, ChatLine, CollectKind, Finish, FormSaid, OnlyChecks, Order, OrderCriteria,
+    Outcome, SaidCheck, Verdict as FilesVerdict, chat_uuid, read_finish, write_order, write_say,
 };
 use foreman::worker::quote::check_quotes;
 use foreman::worker::run::prompt_text;
 use foreman::worker::watch::event_of;
-use foreman_core::criteria::{Report, Verdict};
+use foreman_core::criteria::{ByChecks, Report, Verdict};
 use foreman_core::decide::Event;
 use std::path::{Path, PathBuf};
 use worker_common::{order, run_worker, sh, temp_dir};
@@ -306,6 +306,7 @@ fn quote_rules_each_have_a_line() {
                 quote: q.to_string(),
                 verdict: Verdict::Met,
                 evidence: String::new(),
+                only_checks: None,
             })
             .collect()
     };
@@ -503,6 +504,7 @@ fn only_what_the_order_asked_for_is_passed_on() {
         quote: "甲".to_string(),
         verdict: Verdict::NotMet,
         evidence: "沒做".to_string(),
+        only_checks: None,
     }];
     let f = Finish {
         criteria_said: Some(vec!["放寬".to_string()]),
@@ -548,6 +550,7 @@ fn a_refusal_carries_its_verdicts_only_when_the_quotes_match() {
             quote: (*q).to_string(),
             verdict: Verdict::NotMet,
             evidence: "沒做".to_string(),
+            only_checks: None,
         };
         let f = Finish {
             outcome: Outcome::Failed {
@@ -1073,4 +1076,188 @@ fn the_prompt_says_what_counts_as_evidence() {
     {
         assert!(text.contains(words), "{words}：{text}");
     }
+}
+
+/// 只差檢查結果的那一條：`bash scripts/checks.sh small` 是條件點名的指令。
+const CHECKED: &str = "`bash scripts/checks.sh small` 結束碼 0";
+
+/// 第一條是 `CHECKED`、判看不出來、標記是 `mark`（JSON，空的是沒標）的結果行。
+fn marked(mark: &str) -> String {
+    let line = passed_with(&[CHECKED, RIGHT[1]], "met");
+    let mark = match mark {
+        "" => String::new(),
+        m => format!(r#","only_checks":{m}"#),
+    };
+    line.replacen(
+        r#""verdict":"met","evidence":"看了檔""#,
+        &format!(r#""verdict":"cant_tell","evidence":"看不到 GitHub 的結果"{mark}"#),
+        1,
+    )
+}
+
+/// 標記站不住：請 AI 補一次；補好的留著，還是站不住就拿掉標記、維持看不出來、寫明程式為什麼不接手。
+#[test]
+fn a_mark_that_does_not_hold_is_asked_for_once_then_dropped() {
+    let run = r#"{"command":"bash scripts/checks.sh small","place":"github","at":"ci.yml:12"}"#;
+    let good = format!(r#"{{"rest":"看了 a.rs:3","runs":[{run}]}}"#);
+    let bad = r#"{"rest":"看了 a.rs:3","runs":[]}"#;
+    let (first, unsure) = ("看不到 GitHub 的結果", "其實還有別的看不出來");
+    for (name, one, two, asked, kept) in [
+        ("holds", good.as_str(), "", false, true),
+        ("filled", bad, good.as_str(), true, true),
+        ("still-bad", bad, bad, true, false),
+        ("taken-off", bad, "", true, false),
+    ] {
+        let fix = marked(two);
+        let fix = if two.is_empty() {
+            fix.replacen(first, unsure, 1)
+        } else {
+            fix
+        };
+        let (dir, mut o) = proof_case(&format!("mark-{name}"), &say(&marked(one)), &say(&fix));
+        o.criteria.as_mut().unwrap().items[0] = CHECKED.to_string();
+        o.only_checks = Some(OnlyChecks::default());
+        write_order(&dir, &o).unwrap();
+        let ran = run_worker(&dir);
+        let f = finish(&dir);
+        let passed = matches!(f.outcome, Outcome::Passed { .. });
+        assert!(passed, "{name}：{:?}（{}）", f.outcome, ran.stderr);
+        let c = f.criteria_check.clone().unwrap().swap_remove(0);
+        assert_eq!(c.verdict, Verdict::CantTell, "{name}");
+        assert_eq!(c.only_checks.is_some(), kept, "{name}");
+        let p2 = prompt(&dir, 2);
+        assert_eq!(!p2.is_empty(), asked, "{name}：{p2}");
+        if asked {
+            for part in ["第 1 條標了只差檢查結果", "沒交代", "拿掉 only_checks"] {
+                assert!(p2.contains(part), "{name} 少了「{part}」：{p2}");
+            }
+        }
+        let refused = c.evidence.contains("程式沒有接手去查");
+        assert_eq!(refused, name == "still-bad", "{name}：{}", c.evidence);
+        if refused {
+            assert!(c.evidence.starts_with(first), "{}", c.evidence);
+            assert!(c.evidence.contains("沒交代"), "{}", c.evidence);
+        }
+
+        // 控制程式收結果：站得住的帶著標記、證據換成「由程式去查」；其他的照 AI 寫的。
+        let Event::Passed { report, .. } = event_of(2, f, Some(&o)).0 else {
+            panic!("{name}");
+        };
+        let c = report.judged.unwrap().checks.swap_remove(0);
+        assert_eq!(c.by_checks.is_some(), kept, "{name}");
+        let to_program = c
+            .evidence
+            .starts_with("只差檢查有沒有過，由程式去查。其餘部分：看了 a.rs:3。由檢查跑到的指令：");
+        assert_eq!(to_program, kept, "{name}：{}", c.evidence);
+    }
+}
+
+/// 派工單沒說能標的、跟別種判定一起交的標記都丟掉：留著會被當成等程式查。
+#[test]
+fn a_mark_nobody_asked_for_is_dropped() {
+    let mark = |verdict| SaidCheck {
+        quote: "檢查全過".to_string(),
+        verdict,
+        evidence: "看了".to_string(),
+        only_checks: Some(ByChecks {
+            rest: "沒有其餘部分".to_string(),
+            runs: Vec::new(),
+        }),
+    };
+    for (asked, verdict, kept) in [
+        (true, Verdict::CantTell, true),
+        (false, Verdict::CantTell, false),
+        (true, Verdict::Met, false),
+        (true, Verdict::NotMet, false),
+    ] {
+        let mut o = order("審", sh("true"));
+        o.checks_criteria = true;
+        o.criteria = Some(OrderCriteria {
+            version: 1,
+            items: vec!["檢查全過".to_string()],
+        });
+        o.only_checks = asked.then(OnlyChecks::default);
+        let f = Finish {
+            criteria_check: Some(vec![mark(verdict)]),
+            criteria_version: Some(1),
+            ..bare()
+        };
+        let Event::Passed { report, .. } = event_of(2, f, Some(&o)).0 else {
+            panic!("該是過");
+        };
+        let c = report.judged.unwrap().checks.swap_remove(0);
+        assert_eq!(c.by_checks.is_some(), kept, "{asked} {verdict:?}");
+        assert_eq!(c.verdict, verdict);
+        assert_eq!(c.evidence != "看了", kept, "{}", c.evidence);
+    }
+}
+
+/// 寫交接：程式查過、算達到的那一條，AI 填達到或看不出來的都沿用程式那份證據，不請它補、不多一件剩下的事；判沒達到的不動。
+/// 證據裡的「自己跑」是審程式的 AI 跑的，交接這次的紀錄（完整的）沒有：沒跳過的話會被改回看不出來。
+#[test]
+fn the_handover_keeps_what_the_program_answered() {
+    let ours = "檢查全過。等自動檢查過關時的那一版（1a2b3c4）在 GitHub 全過。\
+        其餘部分：自己跑 `cargo fmt --all --check`，結束碼 0；\
+        自己跑 `cargo clippy --workspace --all-targets --locked -- -D warnings`，結束碼 0。";
+    let empty = r#""form":{"leftovers":[]}"#;
+    let one = r#""form":{"leftovers":[{"what":"檢查其實沒過","why":"會壞","kind":"ai","kind_why":"改程式","advice":"改"}]}"#;
+    let hand =
+        |line: String, form: &str| say(&format!("{},{form}}}", line.strip_suffix('}').unwrap()));
+    for (verdict, form, want, evidence, left) in [
+        ("met", empty, Verdict::Met, ours, 0),
+        ("cant_tell", empty, Verdict::Met, ours, 0),
+        ("not_met", one, Verdict::NotMet, "我看到的", 1),
+    ] {
+        let first = hand(judged(verdict, "我看到的"), form);
+        let (dir, mut o) = proof_case(&format!("carry-{verdict}"), &first, "exit 9");
+        o.gives = vec!["leftovers".to_string()];
+        o.answered = vec![AnsweredByChecks {
+            at: 0,
+            evidence: ours.to_string(),
+        }];
+        write_order(&dir, &o).unwrap();
+        let ran = run_worker(&dir);
+        let f = finish(&dir);
+        let passed = matches!(f.outcome, Outcome::Passed { .. });
+        assert!(passed, "{verdict}：{:?}（{}）", f.outcome, ran.stderr);
+        assert_eq!(prompt(&dir, 2), "", "{verdict}：請 AI 補了一次");
+        let checks = f.criteria_check.unwrap();
+        assert_eq!(
+            (checks[0].verdict, checks[0].evidence.as_str()),
+            (want, evidence)
+        );
+        assert_eq!(checks[1].evidence, "看了檔", "別條不能動");
+        assert_eq!(f.form.unwrap().leftovers.unwrap().len(), left, "{verdict}");
+        let told = f.again.iter().any(|a| a.contains("第 1 條用程式查到的"));
+        assert_eq!(told, want == Verdict::Met, "{:?}", f.again);
+    }
+
+    // 同一次交件裡，程式沒查過的那條說跑過卻沒跑過：照舊請它補。程式查過的那條不算在內。
+    let lied = hand(judged("met", RAN), empty);
+    let (dir, mut o) = proof_case(
+        "carry-other",
+        &lied,
+        &hand(judged("met", "看了 a.txt"), empty),
+    );
+    o.gives = vec!["leftovers".to_string()];
+    o.answered = vec![AnsweredByChecks {
+        at: 1,
+        evidence: ours.to_string(),
+    }];
+    write_order(&dir, &o).unwrap();
+    let (got, evidence, asked, _) = judged_first("carry-other", &dir);
+    assert_eq!(
+        (got, evidence.as_str(), asked),
+        (Verdict::Met, "看了 a.txt", true)
+    );
+    let p2 = prompt(&dir, 2);
+    assert!(
+        p2.contains("第 1 條說跑過") && !p2.contains("第 2 條"),
+        "{p2}"
+    );
+    let second = finish(&dir).criteria_check.unwrap().swap_remove(1);
+    assert_eq!(
+        (second.verdict, second.evidence.as_str()),
+        (Verdict::Met, ours)
+    );
 }

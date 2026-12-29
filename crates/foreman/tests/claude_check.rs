@@ -456,6 +456,7 @@ fn criteria_rules() {
         quote: quote.to_string(),
         verdict,
         evidence: "看了 a.txt".to_string(),
+        only_checks: None,
     };
     let finish = |outcome: Outcome, said: Option<Vec<SaidCheck>>, first: &[&str]| Finish {
         model: None,

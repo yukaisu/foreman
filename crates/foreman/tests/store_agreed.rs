@@ -224,6 +224,7 @@ fn pass(w: &World, id: JobId, how: &How) {
                 let met = |_: &String| Line {
                     verdict: Verdict::Met,
                     evidence: "看過".to_string(),
+                    by_checks: None,
                 };
                 report.judged = Some(Judged {
                     version: l.version,

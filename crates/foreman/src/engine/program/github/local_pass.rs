@@ -261,7 +261,7 @@ fn may_stand(ctx: &Ctx, at: &str) -> Result<Result<String, String>, String> {
 }
 
 /// 檔頭第 4 項：手上有沒有能用的結果，沒有回為什麼（裡層的 `Err`）。
-fn usable<'a>(
+pub(super) fn usable<'a>(
     ctx: &'a Ctx,
     at: &str,
     fresh: Option<&'a LocalPass>,
@@ -286,7 +286,7 @@ fn usable<'a>(
     Ok(Ok(local))
 }
 
-fn counts(l: &LocalPass) -> String {
+pub(super) fn counts(l: &LocalPass) -> String {
     format!(
         "共 {} 個，過 {} 個，跳過 {} 個",
         l.total,

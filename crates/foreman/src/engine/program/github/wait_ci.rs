@@ -23,19 +23,24 @@
 //! 照切走的比會把這件自己的提交記成別人推的。
 //! PR 已經合併：合的就是 `head` → 過；不是 → 停下（之後的改動沒合進去）。PR 被關掉 → 停下。
 //!
+//! 審程式時有條件「只差檢查有沒有過」的（派工單的 `waiting`），判綠時由程式回答（`only_checks.rs`）：都過就把整份逐條結果一起交回，
+//! 這台電腦沒過照紅的走，查不到就停下。PR 已經被合併的那條路不回答：使用者自己合的，寫交接的 AI 照它看到的判；
+//! 之前答過、又退回來等的那幾條改回看不出來，不留舊版的「達到」。
+//!
 //! 檢查怎麼算（`judge`）：有紅 → 先問 GitHub 是不是沒開機器跑（`no_machine.rs`），是就看這台電腦跑過同樣內容沒有（`local_pass.rs`，過了照綠的走，同樣的內容剛才沒過就照紅的走，不能代替就停下），不是就不過（照步驟表退回實作）；靠這台電腦判過的一起交回（`PrSaid.local_only`），合併卡寫明；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
 //! 還有在跑的 → 繼續等；被取消的那關先看同一份設定檔有沒有較新的一輪（`newer`），有就看新的那輪，沒有照舊算紅；全部跳過 → 停下（跳過不算過：草稿時那一輪全是跳過）；
 //! 從 `head` 記進資料檔那刻起（`prs.updated_at`）一段時間（正式 10 分鐘）一個檢查都沒出現 → 看專案是不是真的沒有自動檢查（`no_ci.rs`）：沒有的跟沒開機器一樣看這台電腦的結果，
 //! 有的、看不清楚的停下（沒有檢查不算過）。合併那格剛檢查沒過、退回來的不等這段時間，直接看：交回時 `updated_at` 重寫過，等也不會好。
 
-use super::super::Mark;
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::super::workspace::open::fetch_main;
 use super::super::workspace::{ready, rerun_mark};
+use super::super::{BackgroundDone, Mark};
 use super::local_pass::{Gap, Stand};
 use super::merge::only_you_in;
 use super::no_ci::{self, Look};
 use super::no_machine::{Known, More, settle};
+use super::only_checks::{self, Answer};
 use super::push::{remote_head, work_branch};
 use super::{
     CHECKING, MERGEABLE, MERGED, Step, broken, fetch_branch, gh_json, have, is_ancestor,
@@ -45,11 +50,27 @@ use super::{
 use crate::store::OtherCommit;
 use crate::worker::run::now_ms;
 use crate::workspace::{REF_COLLECTED, delete_ref, git_dir, head};
+use foreman_core::criteria::Judged;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
+pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
+    let mut judged = None;
+    let outcome = wait(order, &mut judged, mark)?;
+    let judged = judged.filter(|_| matches!(outcome, ProgramOutcome::Passed { .. }));
+    Ok(BackgroundDone {
+        judged,
+        ..outcome.into()
+    })
+}
+
+/// `judged` 是判綠那一輪回答的完成條件（`only_checks.rs`）；每一輪重算，不留上一輪的。
+fn wait(
+    order: &ProgramOrder,
+    judged: &mut Option<Judged>,
+    mark: Mark,
+) -> Result<ProgramOutcome, String> {
     let ctx = match need(order) {
         Ok(c) => c,
         Err(o) => return Ok(o),
@@ -84,6 +105,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     // 看過收不收得進來的那一版，與收不進來的原因：好幾輪之後檢查才紅時還要講。
     let mut settled: Option<(String, Option<String>)> = None;
     retrying(&ctx, "等 CI ", mark, |mark| {
+        *judged = None;
         let n = pr.number.to_string();
         let v = match gh_json(ctx.gh.call(
             &[
@@ -117,6 +139,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         };
         match v["state"].as_str() {
             Some("MERGED") if at == want => {
+                *judged = (ctx.gh_order.waiting.as_ref()).and_then(only_checks::take_back);
                 return Ok(Step::done(passed(Some(said(&want, MERGED, None)))));
             }
             Some("MERGED") => return Ok(Step::done(merged_elsewhere(pr.number))),
@@ -220,6 +243,23 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
                 }
             }
         };
+        // 審程式時只差檢查結果的條件：這一刻由程式回答（`only_checks.rs`）。排在算紅綠之前，這台電腦沒過的才照紅的走。
+        let ci = match (&ctx.gh_order.waiting, ci) {
+            (Some(waiting), Ci::Green) if git_dir(control).is_dir() => {
+                match only_checks::answer(&ctx, waiting, &want, local_only)? {
+                    Answer::Met(all) => {
+                        *judged = Some(all);
+                        Ci::Green
+                    }
+                    Answer::Red(names) => Ci::Red(vec![format!(
+                        "同樣的內容在這台電腦檢查，{}",
+                        red_names(&names)
+                    )]),
+                    Answer::Stop(why) => return Ok(Step::done(broken(why))),
+                }
+            }
+            (_, ci) => ci,
+        };
         let mut theirs = None;
         // 控制程式那份不在（只有收尾後手動重跑）就不動清單：合併那格一開頭就會停下。
         if matches!(ci, Ci::Red(_) | Ci::Green) && git_dir(control).is_dir() {
@@ -300,15 +340,19 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
 
 /// 同樣的內容剛才在這台電腦檢查沒過，退給 AI 的說法。輸出不再抄一次：合併那格退回的原因還在，AI 兩段都看得到。
 fn red_here(gap: &Gap, names: &[String]) -> String {
-    let what = if names.is_empty() {
+    format!(
+        "{}，同樣的內容剛才在這台電腦檢查，{}。輸出在合併那一步退回的原因裡",
+        gap.cause(),
+        red_names(names)
+    )
+}
+
+fn red_names(names: &[String]) -> String {
+    if names.is_empty() {
         "腳本沒交出結果".to_string()
     } else {
         format!("沒過的是 {}", names.join("、"))
-    };
-    format!(
-        "{}，同樣的內容剛才在這台電腦檢查，{what}。輸出在合併那一步退回的原因裡",
-        gap.cause()
-    )
+    }
 }
 
 /// GitHub 那一版跟資料檔那一版不一樣時怎麼辦（見檔頭的表）。
