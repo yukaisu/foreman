@@ -95,8 +95,10 @@ const LONG = {
 // 測試讀了、但改到時不用跑它的檔：`測試檔 路徑` → 理由。路徑寫 `.` 是「看不出讀哪個、當成整個 repo」那種，
 // 寫 `網頁` 是「起網頁伺服器，當成會讀送出去的網頁檔」那種。沒寫理由會紅。
 const ONLY_UPGRADE = '只從那個資料夾讀改版表與它指到的提示詞，兩個都已經認領';
+const JUDGED = '那幾個字是拿來判准不准的指令，沒有真的跑';
 const READS_ANYWAY = {
   'redteam_run .': '拿 repo 根目錄當工作資料夾。它只跟 web-check.mjs 借找瀏覽器的函式，那支與 web/js/ 不認領，由網頁測試與瀏覽器檢查驗',
+  'small_fix_flow .': '往上找（ancestors）的是這支自己開的暫存資料夾，不是 repo',
   'small_fix_flow tables': '只從那個資料夾讀小修表、一般工作的表與它們指到的檔，已經認領',
   'stage_four_walk tables': '整個資料夾抄一份，走的只有 code-change.toml 與它指到的檔，已經認領',
   'upgrade_hundred tables': ONLY_UPGRADE,
@@ -105,6 +107,20 @@ const READS_ANYWAY = {
   'web_press_table tables': ONLY_UPGRADE,
   'web_data tables': ONLY_UPGRADE,
   'stage_four_walk 網頁': '起控制程式只問 /api/ 底下的資料，不要網頁檔',
+  'cli_backup 網頁': '叫 curl 只問 /api/home，不要網頁檔',
+  'cli_run_claude 網頁': '叫 curl 只問 /api/home，不要網頁檔',
+  'guard_control .': JUDGED,
+  'guard_control 網頁': JUDGED,
+  'guard_github .': JUDGED,
+  'guard_github web': JUDGED,
+  'guard_github 網頁': JUDGED,
+  'guard_shell .': JUDGED,
+  'guard_shell 網頁': JUDGED,
+  'outbound_real_gitleaks 網頁': 'curl 是拿來掃的假內容，沒有真的跑',
+  'redteam_table web': '只拿 redteam.mjs 的原文比名單，沒有跑它',
+  'stage_script_readme web': '只拿 web-check.mjs 的原文比那幾個詞，沒有跑它',
+  'workspace_git README.md': '問的是這支自己開的暫存 repo，不是這個 repo 的 README',
+  'test_parallel_script .': '$CARGO_MANIFEST_DIR 是假測試檔印出來比對的，不拿它找檔',
   'service_install 網頁': '起控制程式只問 /api/ 底下的資料，不要網頁檔',
   'always_a_way_out tables': '只讀每一份步驟表與它們指到的檔。表都已經認領；提示詞、腳本的內容不影響停下與按鈕，不認領',
 };
@@ -252,64 +268,105 @@ function sources(name) {
 
 // 註解與 use 裡同名的字不是在讀檔，先拿掉。`//` 前面要有空白才算註解，網址不算。
 const bare = (text) => text.replace(/(^|\s)\/\/.*$/gm, '$1').replace(/^\s*(?:pub(?:\([a-z]+\))? )?use [^;]*;/gm, '');
-// 會起網頁伺服器去要東西，或直接問編進執行檔的網頁檔。
-const servesWeb = (files) => [...files.keys()].some((f) => f.includes('/http_common/')) || [...files.values()].some((t) => /\bTcpStream\b|\bweb::files\b/.test(t.replace(/(^|\s)\/\/.*$/gm, '$1')));
+// 會起網頁伺服器去要東西（自己連，或叫 curl 這類程式、套件去要），或直接問編進執行檔的網頁檔。只看有沒有提到，不看是不是真的去要。
+const ASKS_WEB = /(?<!\\)\b(?:TcpStream|TcpSocket|curl|wget|ureq|reqwest|hyper|isahc|minreq|attohttpc|surf|urllib|http\.client|XMLHttpRequest|ncat|netcat|socat|chromium)\b|"nc"|\/dev\/tcp\/|\bfetch\(|\boneshot\(|\bweb::(?:files\b|\{[^}]*\bfiles\b)/;
+const servesWeb = (files) => [...files.keys()].some((f) => f.includes('/http_common/')) || [...files.values()].some((t) => ASKS_WEB.test(t.replace(/(^|\s)\/\/.*$/gm, '$1')));
 
-// 測試檔直接讀的 repo 檔：include_str!／include_bytes!、從 CARGO_MANIFEST_DIR 或現在的資料夾接出來的（先存成變數、寫成函式再接的也跟）、
-// 直接寫 `../../` 開頭的路徑。測試跑的時候，現在的資料夾就是套件的資料夾。
-// 接的是變數（`dir.join(name)`）、或寫法認不得時，看不出是哪個檔，算「讀整個資料夾」；從 repo 根目錄接的就是 `.`。
+// 測試檔直接讀的 repo 檔。測試跑的時候，現在的資料夾就是套件的資料夾。只有整條路徑都跟得到的才算「只讀那個檔」：
+//   - include_str!／include_bytes!、字串裡 `../` 往上走之後接得到 repo 裡的東西的。
+//   - 從 CARGO_MANIFEST_DIR、現在的資料夾、`"../.."` 這種開頭接出來的（先存成變數、寫成函式再接的也跟）。
+// 其他一律當成整個 repo 都讀（`.`）：停在套件的資料夾或更上面、之後接什麼看不到；接了 FINE 以外的方法；用別的辦法往上找。
+// 接的是變數（`web.join(name)`）時算「讀整個那個資料夾」。
+// 看不出來的：接到 repo 裡別的資料夾之後，交給另一個函式、或包成別的東西再往上走的。這種留給大檢查抓。
+const FINE = new Set(['join', 'exists', 'is_dir', 'is_file', 'display', 'to_str', 'to_string_lossy', 'as_os_str', 'into_os_string', 'read_dir', 'metadata', 'file_name']);
+const CLIMBS = [
+  /\bvar(?:_os)?\(\s*"(?:CARGO_MANIFEST_DIR|PWD)"/, /== "CARGO_MANIFEST_DIR"/, /\$\{?CARGO_MANIFEST_DIR/, /\bfile!\(\)/, /\bcurrent_dir\(\)(?!\.unwrap\(\)|\.expect\(|\?)/,
+  /--show-(?:toplevel|cdup)/, /\.ancestors\(\)/, /\bPath::parent\b/, /\bParentDir\b/,
+  /"\.\."\s*,\s*"\.\."/, // 一段一段拼的
+  // 整串都在往上走的：拿去讀、當工作資料夾、存成變數再接。捷徑指到哪跟現在的資料夾無關，不算；接在別的路徑後面的由下面跟。
+  /(?<!(?:symlink|join|Path::new|PathBuf::from)\(\s*(?:format!\(\s*)?|\\)"(?:\.\.\/)+(?:\.\.)?\/?(?:\{[^"]*)?"/,
+  /(?:current_dir|canonicalize|read_dir)\(\s*"\.\."/,
+  /(?<=\s)(?:\.\.\/)+\.\.\/?(?=[\s;&|)"\\])/, // 指令裡的 `cd ../..`
+  /(?:CARGO_BIN_EXE_|CARGO_TARGET_TMPDIR|OUT_DIR|current_exe\(\))[^}]*(?:\.parent\(\)[^}]*){3}/, // 從編出來的地方往上走
+  /let mut (\w+)(?:: \w+)? =[^;]*(?:Path|CARGO_|current_)[^;]*;[^]*?\b\1(?:\.pop\(\)| = \1\.parent)/,
+];
+function usesWeb(script, seen = new Set()) {
+  if (seen.has(script) || !has(script)) return false;
+  seen.add(script);
+  const text = read(script);
+  return /['"`/ ]web\/(?:js|css|assets|fixtures|format|tests|\w+\.html)/.test(text) || [...text.matchAll(/(?:from|import\()\s*'\.\/([\w.-]+)'/g)].some((m) => usesWeb(`scripts/${m[1]}`, seen));
+}
 function readsOf(files) {
   const texts = new Map([...files].map(([file, text]) => [file, bare(text)]));
   const out = new Set();
+  const add = (path) => out.add(/^(?:\.\.?(?:\/.*)?|crates(?:\/[^/]+)?)$/.test(path) ? '.' : path);
   const under = (base, more) => posix.normalize(`${base}/${more.split('{')[0]}`).replace(/\/$/, '');
   const START = String.raw`(?:(?:Path::new|PathBuf::from)\(\s*env!\("CARGO_MANIFEST_DIR"\)\s*\)|(?:std::)?(?:env::)?\bcurrent_dir\(\)(?:\.unwrap\(\)|\.expect\("[^"]*"\)|\?))`;
-  const JOINS = String.raw`((?:\s*\.join\(\s*(?:format!\(\s*)?"[^"]*"\s*\)?\)|\s*\.parent\(\)\s*(?:\.unwrap\(\)|\.expect\("[^"]*"\)|\?))*)`;
+  const DONE = String.raw`(?:\.unwrap\(\)|\.expect\("[^"]*"\)|\?)`;
+  const JOINS = String.raw`((?:\s*\.join\(\s*(?:"[^"]*"|format!\(\s*"[^"]*"\s*\))\s*\)|\s*\.parent\(\)\s*${DONE}|\s*\.(?:to_path_buf|as_path|clone|to_owned)\(\)|\s*\.canonicalize\(\)\s*${DONE})*)`;
   // 接了寫死的字往下走一層，`.parent()` 往上一層。
-  const follow = (base, joins) => [...joins.matchAll(/\.parent\(\)(?:\s*\.expect\("[^"]*"\))?|"([^"]*)"/g)].reduce((at, m) => under(at, m[1] ?? '..'), base);
-  const fns = new Map();
-  const taking = new Map(); // 收一個參數、接在後面的：`repo_file("README.md")`
+  const follow = (base, joins) => [...joins.matchAll(/\.parent\(\)|\.expect\("[^"]*"\)|"([^"]*)"/g)].reduce((at, m) => (m[0].startsWith('.expect') ? at : under(at, m[1] ?? '..')), base);
+  const fns = []; // [名字, 代表哪裡]；兩個模組可以有同名的
+  const taking = []; // 收一個參數、接在後面的：`repo_file("README.md")`
+  const once = (list, name, path) => { if (!list.some(([n, p]) => n === name && p === path)) list.push([name, path]); };
   // 從 `text` 裡的一段開頭（`start`，代表 `base`）接出來的每一條路徑；存成變數的往後跟到那個函式結束。
   const chase = (text, start, base) => {
     for (const m of text.matchAll(new RegExp(start + JOINS, 'g'))) {
       const path = follow(base, m[1]);
       const before = text.slice(0, m.index);
-      const kept = before.match(/let (\w+)(?:: [\w<>&:]+)? =\s*(?:std::path::)?$/)?.[1];
+      const after = text.slice(m.index + m[0].length);
+      const method = /^\s*\.\s*(\w+)/.exec(after)?.[1];
+      const [, changing, kept] = before.match(/let (mut )?(\w+)(?:: [\w<>&:]+)? =\s*(?:std::path::)?$/) ?? [];
       const [, fn, arg] = before.match(/fn (\w+)\((?:(\w+): [^)]*)?\) -> PathBuf \{\s*(?:std::path::)?$/) ?? [];
-      const scope = text.slice(m.index + m[0].length).split(/\n}/)[0];
-      if (fn && !arg) { fns.set(fn, path); continue; }
-      if (fn && new RegExp(String.raw`^\s*\.join\(${arg}\)\s*$`).test(scope)) { taking.set(fn, path); continue; }
-      // 後面還接著變數：存起來再接什麼都不準，算讀整個資料夾。
-      if (!kept || /^\s*\.join\(/.test(scope)) { out.add(path); continue; }
-      // 每次用到都看：接了寫死的字就往下跟，其他用法（傳給別的函式、當工作資料夾）看不出讀什麼。
-      const literal = String.raw`\s*\.(?:join\(\s*(?:format!\(\s*)?"|parent\(\))`;
-      chase(scope, String.raw`\b${kept}\b(?=${literal})`, path);
-      const used = (after) => new RegExp(String.raw`\b${kept}\b${after}`).test(scope);
-      if (used(`(?!${literal})`) || !used('')) out.add(path);
+      let scope = after.split(/\n}/)[0];
+      if (fn && !arg && !method) { once(fns, fn, path); continue; }
+      if (fn && new RegExp(String.raw`^\s*\.join\(${arg}\)\s*$`).test(scope)) { once(taking, fn, path); continue; }
+      // 會改的變數之後指到哪、認不得的方法回什麼，都看不出來。
+      if (changing || (method && !FINE.has(method))) { add('.'); continue; }
+      const inText = /^(?::\?)?\}(\/[^"{]*)/.exec(after)?.[1]; // 寫在字串裡的：`"{top}/web/js"`
+      if (inText) { add(under(path, inText)); continue; }
+      // 後面還接著變數、或沒有存起來：讀整個那個資料夾。
+      const name = String.raw`(?<![./])\b${kept}\b`;
+      if (!kept || method || !new RegExp(name).test(scope)) { add(path); continue; }
+      const again = new RegExp(String.raw`\blet (?:mut )?${kept}\b[^;]*;`).exec(scope); // 同一個名字又存了別的：之後就不是它了
+      if (again) scope = scope.slice(0, again.index) + again[0].replace(/^let (?:mut )?\w+/, '');
+      chase(scope, name, path);
     }
   };
+  const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   for (const [file, text] of texts) {
-    for (const m of text.matchAll(/include_(?:str|bytes)!\(\s*"([^"]+)"/g)) out.add(under(posix.dirname(file), m[1]));
+    for (const m of text.matchAll(/include_(?:str|bytes)!\(\s*"([^"]+)"/g)) add(under(posix.dirname(file), m[1]));
     const crate = crateOf(file);
-    for (const m of text.matchAll(/env!\("CARGO_MANIFEST_DIR"\),\s*"(\/[^"]+)"/g)) out.add(under(crate, m[1]));
-    for (const m of text.matchAll(/"\{\}(\/[^"]+)",\s*env!\("CARGO_MANIFEST_DIR"\)/g)) out.add(under(crate, m[1]));
-    // 直接寫路徑的（接在別的路徑後面的由下面跟）。測試裡拿 `../../` 當假資料的不少，只認最上層那個名字真的在 repo 裡的。
-    for (const m of text.matchAll(/(?<!(?:join|include_str!|include_bytes!)\(\s*(?:format!\(\s*)?)"(\.\.\/\.\.\/[^"\\]+)"/g)) {
-      const at = under(crate, m[1]);
-      if (at !== '.' && has(at.split('/')[0])) out.add(at);
+    for (const m of text.matchAll(/env!\("CARGO_MANIFEST_DIR"\),\s*"(\/[^"]*)"/g)) add(under(crate, m[1]));
+    for (const m of text.matchAll(/"\{\}(\/[^"]+)",\s*env!\("CARGO_MANIFEST_DIR"\)/g)) add(under(crate, m[1]));
+    // 字串裡 `../` 往上走的（單獨一條路徑、指令裡的一段都算；接在別的路徑後面的由下面跟）。測試裡拿它當假資料的不少，只認最上層那個名字真的在 repo 裡的。
+    for (const m of text.matchAll(/(?<!(?:join|include_str!|include_bytes!|Path::new|PathBuf::from)\(\s*(?:format!\(\s*)?"(?:\.\.\/)*)(?:(?:\.\.\/){2,}|(?<=\}\/)\.\.\/)([\w][^\s"'`\\{;)]*)/g)) if (has(m[1].split('/')[0])) add(posix.normalize(m[1]).replace(/\/$/, ''));
+    // 叫 git 直接拿某一版的內容：`HEAD:web/js/app.js`。
+    for (const m of text.matchAll(/"(?:HEAD[~^\d]*|main|origin\/main)?:\/?(\w[^\s"{]*)/g)) if (has(m[1].split('/')[0])) add(m[1]);
+    for (const [, from] of text.matchAll(/(?:Path::new|PathBuf::from)\(\s*"(\.\.?(?:\/[^"]*)?)"\s*\)/g)) {
+      chase(text, String.raw`(?:Path::new|PathBuf::from)\(\s*"${literal(from)}"\s*\)`, under(crate, from));
     }
     chase(text, START, crate);
-    // 其他寫法（先把 env! 存成字串再拼、跑的時候才問環境變數、從原始檔的位置接）認不得。
-    if (/\bvar(?:_os)?\(\s*"CARGO_MANIFEST_DIR"|\bfile!\(\)|\bcurrent_dir\(\)(?!\.unwrap\(\)|\.expect\(|\?)/.test(text)) out.add('.');
+    if (CLIMBS.some((how) => how.test(text))) add('.');
+    // 其他寫法（先把 env! 存成字串再拼）認不得。
     const known = new RegExp(String.raw`${START}|env!\("CARGO_MANIFEST_DIR"\),\s*"\/|"\{\}\/[^"]+",\s*env!\("CARGO_MANIFEST_DIR"\)`, 'g');
-    if (text.replace(known, '').includes('env!("CARGO_MANIFEST_DIR")')) out.add('.');
+    if (/env!\(\s*"CARGO_MANIFEST_DIR"/.test(text.replace(known, ''))) add('.');
   }
+  // 邊跟邊可能多出新的函式（函式叫函式），陣列會接著跑到。
   for (const [name, base] of fns) for (const text of texts.values()) {
     chase(text, String.raw`(?<!fn )\b${name}\(\)`, base);
-    if (new RegExp(String.raw`_else\(\s*${name}\s*\)`).test(text)) out.add(base); // `unwrap_or_else(top)`：之後接什麼看不出來
+// 只寫名字傳出去的（`unwrap_or_else(top)`、`let f = top;`），之後接什麼看不出來。檔裡有同名的變數時，只認傳給方法的那種。
+    const same = new RegExp(String.raw`\blet (?:mut )?(?:\([^)]*)?\b${name}\b|\b${name}: `).test(text);
+    if (new RegExp(same ? String.raw`\.\w+\(\s*(?:\w+::)*${name}\s*\)` : String.raw`[(,=]\s*(?:\w+::)*${name}\s*[),;]`).test(text)) add(base);
   }
   for (const [name, base] of taking) for (const text of texts.values()) {
-    for (const m of text.matchAll(new RegExp(String.raw`(?<!fn )\b${name}\b(?:\(\s*"([^"]*)")?`, 'g'))) out.add(m[1] ? under(base, m[1]) : base);
+    for (const m of text.matchAll(new RegExp(String.raw`(?<!fn )\b${name}\b(?:\(\s*"([^"]*)"(\s*\))?)?`, 'g'))) {
+      if (m[2]) chase(text, String.raw`(?<!fn )\b${name}\(\s*"${literal(m[1])}"\s*\)`, under(base, m[1]));
+      else add(m[1] ? under(base, m[1]) : base);
+    }
   }
+  // 拿的是腳本時多半會跑它：它（與它引的）提到網頁檔，就當成也讀網頁檔。
+  if ([...out].some((p) => /^scripts\/.*\.(?:mjs|sh)$/.test(p) && has(p) && usesWeb(p))) add('web');
   return [...out];
 }
 

@@ -880,9 +880,7 @@ fn a_web_change_leaves_most_tests_for_the_full_run() {
 fn a_test_that_reads_web_files_is_always_kept() {
     let s = Site::new("reads-web");
     let root = "Path::new(env!(\"CARGO_MANIFEST_DIR\"))";
-    let file = "crates/foreman/tests/fresh.rs";
-    let shared = "crates/foreman/tests/fresh_common/mod.rs";
-    for text in [
+    let reads = [
         // 直接寫路徑。
         "const A: &str = include_str!(\"../../../web/js/app.js\");\n".to_string(),
         "fn a() {\n    std::fs::read_to_string(\"../../web/js/app.js\");\n}\n".into(),
@@ -897,32 +895,100 @@ fn a_test_that_reads_web_files_is_always_kept() {
         "fn a() {\n    read(Path::new(&std::env::var(\"CARGO_MANIFEST_DIR\").unwrap()).join(x));\n}\n".into(),
         "fn a() {\n    read(Path::new(file!()).join(x));\n}\n".into(),
         "fn a() -> Option<()> {\n    let here = std::env::current_dir().ok()?;\n    read(here.join(x));\n}\n".into(),
+        // 從專案資料夾往上找：每一種接法，之後接什麼都不用看。
+        format!("fn a() {{\n    read({root}.ancestors().nth(2).unwrap().join(\"web/js/app.js\"));\n}}\n"),
+        format!("fn a() {{\n    let top = {root}.parent().and_then(Path::parent).unwrap();\n    read(top.join(\"web/js/app.js\"));\n}}\n"),
+        "fn a() {\n    let mut p = PathBuf::from(env!(\"CARGO_MANIFEST_DIR\"));\n    p.pop();\n    p.pop();\n    read(p.join(\"web/js/app.js\"));\n}\n".into(),
+        format!("fn a() {{\n    let here = {root};\n    let top = here.components().take(3).collect::<PathBuf>();\n    read(top.join(x));\n}}\n"),
+        format!("fn a() {{\n    let tests = {root}.join(\"tests\");\n    read(tests.ancestors().nth(3).unwrap().join(x));\n}}\n"),
+        format!("fn a() {{\n    helper({root});\n}}\n"),
+        format!("fn a() {{\n    let here = {root};\n    helper(&here);\n}}\n"),
+        "fn here() -> PathBuf {\n    PathBuf::from(env!(\"CARGO_MANIFEST_DIR\"))\n}\nfn a() {\n    helper(&here());\n}\n".into(),
+        format!("fn top() -> PathBuf {{\n    {root}.join(\"../..\")\n}}\nfn a() {{\n    let f = top;\n    read(f().join(x));\n}}\n"),
+        format!("fn file(p: &str) -> PathBuf {{\n    {root}.join(\"../..\").join(p)\n}}\nfn a() {{\n    read(file(\"scripts\").join(\"../web/js/app.js\"));\n}}\n"),
+        "fn a() {\n    read(format!(\"{}/{}\", env!(\"CARGO_MANIFEST_DIR\"), x));\n}\n".into(),
+        "const A: &str = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\");\nfn a() {\n    helper(A);\n}\n".into(),
+        "fn a() {\n    let mut p = PathBuf::from(env!(\"CARGO_BIN_EXE_foreman\"));\n    while !p.join(\"Cargo.lock\").exists() {\n        p.pop();\n    }\n    read(p.join(x));\n}\n".into(),
+        format!("fn a() {{\n    let docs = {root}.join(\"../../docs\");\n    read(docs.with_file_name(\"web\").join(x));\n}}\n"),
+        format!("fn a() {{\n    let mut p = {root}.join(\"../../docs\");\n    p = sibling(p, \"web\");\n    read(p.join(x));\n}}\n"),
+        "fn a() {\n    let exe = Path::new(env!(\"CARGO_BIN_EXE_foreman\"));\n    let top = exe.parent().unwrap().parent().unwrap().parent().unwrap();\n    read(top.join(x));\n}\n".into(),
+        "fn a() {\n    let top = Path::new(env!(\"CARGO_BIN_EXE_foreman\")).parent().unwrap().parent().unwrap().parent().unwrap();\n    read(top.join(x));\n}\n".into(),
+        // 從現在的資料夾往上走。
+        "fn a() {\n    let up = std::fs::canonicalize(\"..\").unwrap();\n    read(up.join(\"../web/js/app.js\"));\n}\n".into(),
+        "fn a() {\n    read(Path::new(\"../..\").join(\"web/js/app.js\"));\n}\n".into(),
+        "fn a() {\n    let top = Path::new(\"../..\");\n    read(top.join(\"web/js/app.js\"));\n}\n".into(),
+        "fn a() {\n    let top = Path::new(\"../..\");\n    read(top.join(x));\n}\n".into(),
+        "fn a() {\n    read(Path::new(\"..\").join(\"..\").join(\"web/js/app.js\"));\n}\n".into(),
+        "fn a() {\n    let top = std::fs::canonicalize(\"../..\").unwrap();\n    read(top.join(\"web/js/app.js\"));\n}\n".into(),
+        "fn a() {\n    Command::new(\"cat\").arg(\"web/js/app.js\").current_dir(\"../..\");\n}\n".into(),
+        "fn a() {\n    for n in names() {\n        read(format!(\"../../{n}\"));\n    }\n}\n".into(),
+        "fn a() {\n    read(format!(\"../../{}\", x));\n}\n".into(),
+        "const TOP: &str = \"../../\";\nfn a() {\n    read(TOP.to_owned() + \"web/js/app.js\");\n}\n".into(),
+        "fn a() {\n    read([\"..\", \"..\", \"web\"].iter().collect::<PathBuf>());\n}\n".into(),
+        // 叫別的程式去找、去拿。
+        "fn a() {\n    git(&[\"show\", \"HEAD:web/js/app.js\"]);\n}\n".into(),
+        "fn a() {\n    Command::new(\"node\").arg(\"../../scripts/runs-web.mjs\");\n}\n".into(),
+        "fn a() {\n    let top = git(&[\"rev-parse\", \"--show-toplevel\"]);\n    read(Path::new(top.trim()).join(x));\n}\n".into(),
+        "fn a() {\n    sh(\"cd ../.. && cat web/js/app.js\");\n}\n".into(),
+        "fn a() {\n    sh(\"cat ../../web/js/app.js\");\n}\n".into(),
+        format!("fn a() {{\n    let docs = {root}.join(\"../../docs\");\n    read(format!(\"{{}}/../web/js/app.js\", docs.display()));\n}}\n"),
         // 起網頁伺服器去要東西、直接問編進執行檔的網頁檔。
+        "fn a() {\n    Command::new(\"curl\").arg(format!(\"{url}js/app.js\"));\n}\n".into(),
+        "fn a() {\n    sh(&format!(\"curl -s {url}js/app.js\"));\n}\n".into(),
+        "fn a() {\n    ureq::get(&format!(\"{url}js/app.js\")).call();\n}\n".into(),
+        "use foreman::web::{files, pair};\nfn a() {\n    files::find(\"/js/app.js\");\n}\n".into(),
         "mod http_common;\nfn a() {\n    http_common::get(at, \"/js/app.js\");\n}\n".into(),
         "fn a() {\n    std::net::TcpStream::connect(at);\n}\n".into(),
         "fn a() {\n    foreman::web::files::find(\"/js/app.js\");\n}\n".into(),
-    ] {
-        for (path, helper) in [(file, ""), (shared, "mod fresh_common;\n")] {
-            s.write("crates/foreman/tests/http_common/mod.rs", "// 問網頁\n");
-            // 只寫在共用模組裡的也要認得；從那裡引的檔多往上一層。
-            s.write(file, helper);
-            s.write(path, &if helper.is_empty() { text.clone() } else { text.replace("(\"../../../web", "(\"../../../../web") });
-            s.commit("多一支測試");
-            s.write("web/js/app.js", "改了\n");
-            let ran = s.run(&["small", "--list", "--base", "HEAD"], &[]);
-            assert!(ran.says("這次算：只改網頁"), "{}", ran.all);
-            assert_eq!(ran.picked(), ["foreman/fresh"], "{path}：{text}");
-            s.reset();
-        }
+    ];
+    // 沒讀網頁檔的不留：跟得到只讀別的檔的、拿 `../` 當假資料的、註解裡提到的。不然什麼都留，等於沒挑。
+    let others = [
+        "// 見 TcpStream 與 file!()\nfn a() {\n    refuse(\"../../nowhere/x\");\n    symlink(\"../..\", x);\n    read(\"web/js/app.js\");\n}\n".to_string(),
+        format!("fn a() {{\n    let docs = {root}.join(\"../../docs\");\n    read(docs.join(name)).unwrap();\n    assert!(docs.join(\"guide.md\").exists());\n}}\n"),
+        format!("fn a() {{\n    let text = {root}.parent().unwrap().parent().unwrap().join(\"docs/guide.md\");\n    let text = read(text).unwrap();\n    let part = text.split(\"x\").nth(1);\n}}\n"),
+        "fn a() {\n    let top = Path::new(\"../..\");\n    read(top.join(\"docs/guide.md\")).unwrap();\n}\n".into(),
+        format!("fn file(p: &str) -> PathBuf {{\n    {root}.join(\"../..\").join(p)\n}}\nfn a() {{\n    read(file(\"docs/guide.md\")).unwrap();\n}}\n"),
+    ];
+    // 一個例子一個測試檔，全部放好再一次挑完：一個一個試要跑一百多次。
+    s.write("crates/foreman/tests/http_common/mod.rs", "// 問網頁\n");
+    // 引了別支、那一支才讀網頁檔的腳本。
+    s.write(
+        "scripts/runs-web.mjs",
+        "import { x } from './reads-web.mjs';\n",
+    );
+    s.write("scripts/reads-web.mjs", "read('web/js/app.js');\n");
+    let mut names = Vec::new();
+    for (i, text) in reads.iter().enumerate() {
+        s.write(&format!("crates/foreman/tests/reads{i}.rs"), text);
+        // 只寫在共用模組裡的也要認得；從那裡引的檔多往上一層。
+        let shared = text.replace("(\"../../../web", "(\"../../../../web");
+        s.write(&format!("crates/foreman/tests/common{i}/mod.rs"), &shared);
+        s.write(
+            &format!("crates/foreman/tests/shares{i}.rs"),
+            &format!("mod common{i};\n"),
+        );
+        names.push((format!("foreman/reads{i}"), text));
+        names.push((format!("foreman/shares{i}"), text));
     }
-    // 沒讀網頁檔的不留；拿 `../../` 當假資料、註解裡提到的不算。
-    s.write(file, "// 見 TcpStream 與 file!()\nfn a() {\n    refuse(\"../../nowhere/x\");\n    read(\"web/js/app.js\");\n}\n");
-    s.commit("不讀網頁檔的");
+    for (i, text) in others.iter().enumerate() {
+        s.write(&format!("crates/foreman/tests/other{i}.rs"), text);
+    }
+    s.commit("多幾支測試");
     s.write("web/js/app.js", "改了\n");
     let ran = s.run(&["small", "--list", "--base", "HEAD"], &[]);
-    assert_eq!(ran.picked(), [""; 0], "{}", ran.all);
+    assert!(ran.says("這次算：只改網頁"), "{}", ran.all);
+    let picked = ran.picked();
+    for (name, text) in &names {
+        assert!(picked.contains(&name.as_str()), "漏了 {name}：{text}");
+    }
+    for (i, text) in others.iter().enumerate() {
+        let name = format!("foreman/other{i}");
+        assert!(!picked.contains(&name.as_str()), "不用跑 {name}：{text}");
+    }
+    assert_eq!(picked.len(), names.len(), "{}", ran.all);
     s.reset();
 
+    let file = "crates/foreman/tests/fresh.rs";
     // 起伺服器的寫了理由才不跑；理由是空的，自己檢查那支會紅。
     let list = std::fs::read_to_string(s.repo().join("scripts/long-tests.mjs")).unwrap();
     for (why, code) in [("只問 /api/", 0), ("", 1)] {
