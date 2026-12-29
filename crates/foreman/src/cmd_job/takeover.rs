@@ -7,10 +7,11 @@
 
 use super::discuss::{exe, lines_plain, made};
 use super::show::{finished_table, first_line, unreadable_line, unreadable_rest};
+use super::talk::{self, Panel};
 use super::text::{self, Steps, plain};
-use super::{Ctx, no_db, open_reader, report, shell_word, talk};
+use super::{Ctx, no_db, open_reader, report, shell_word};
 use crate::cmd_table::say;
-use crate::engine::program::github::{MERGED, merges_next, needs_merge_press};
+use crate::engine::program::github::{CHECKING, MERGED, needs_merge_press};
 use crate::store::codes::label;
 use crate::store::read::Reader;
 use crate::store::said::SaidOption;
@@ -20,7 +21,7 @@ use crate::taipei::{day_clock, month_day};
 use foreman_core::decide::{Note, Status, Why, locks_criteria, shown_criteria};
 use foreman_core::needs_you::{GateAsk, GateKind, YouKind, ask_at, gate_ask, touches_ui};
 use foreman_core::place::{Place, may_go};
-use foreman_core::table::{Body, Table, send_back_to};
+use foreman_core::table::{Body, Table};
 
 const GUIDE: &str = include_str!("takeover.md");
 
@@ -37,11 +38,14 @@ pub fn run(ctx: &Ctx, job: JobId) -> u8 {
     // 同一次讀取：控制程式剛好在寫，也不會前半是舊的、後半是新的。
     let made = reader.one_read(|snap| match reader.job(job)? {
         None => Err(StoreError::NoSuchJob(job)),
-        Some(Read::Unreadable(u)) => Ok(Err(u)),
-        Some(Read::Ok(r)) => {
+        Some(read) => {
             let side = snap.sides(&[job], super::now())?.remove(&job);
-            let questions = side.map(|s| s.questions).unwrap_or_default();
-            readable(ctx, &reader, &r, &questions).map(Ok)
+            let side = side.unwrap_or_default();
+            let panel = Panel::of(&read, &side);
+            match read {
+                Read::Unreadable(u) => Ok(Err(u)),
+                Read::Ok(r) => readable(ctx, &reader, &r, &side.questions, &panel).map(Ok),
+            }
         }
     });
     match made {
@@ -99,6 +103,7 @@ fn readable(
     reader: &Reader,
     r: &Readable,
     questions: &[QuestionRow],
+    panel: &Panel,
 ) -> Result<Vec<String>, StoreError> {
     let (row, job) = (&r.row, r.row.id);
     let (finished, _) = finished_table(reader, r)?;
@@ -127,12 +132,9 @@ fn readable(
     };
     let pr = reader.pr_row(job)?;
     let state = pr.as_ref().map(|p| p.state.as_str());
-    // 跟面板同一個判斷（`web/press/table.rs` 的 `Seen::words`）：按下去會合進去時，〔合併〕才換名字。
-    let lands = table.is_some_and(|t| merges_next(&row.job.status, t, state));
-    let words = lands && !reader.unsent_chat(job)?.is_empty();
-    let now = (!questions.is_empty(), running, words);
-    let mut how = guide(ctx, r, table, state, now);
-    how.extend(talk::unheeded(reader, r)?.map(|l| format!("- {}。", plain(&l))));
+    let now = (!questions.is_empty(), running);
+    let mut how = guide(ctx, r, table, state, now, panel);
+    how.extend(talk::unheeded(reader, r, panel)?.map(|l| format!("- {}。", plain(&l))));
     section("怎麼帶使用者談", how);
 
     let mut about = vec![format!("專案：{}", plain(&row.project))];
@@ -322,13 +324,14 @@ fn child(reader: &Reader, id: JobId) -> Result<String, StoreError> {
     Ok(format!("- {}", plain(&line)))
 }
 
-/// 照這件現在的樣子挑說明。`words`：按下去就會合進去，而他在〔對話〕說過的話還沒有 AI 照做。
+/// 照這件現在的樣子挑說明。叫他按的都先問 `panel` 現在按不按得下。
 fn guide(
     ctx: &Ctx,
     r: &Readable,
     table: Option<&Table>,
     pr: Option<&str>,
-    (asked, running, words): (bool, bool, bool),
+    (asked, running): (bool, bool),
+    panel: &Panel,
 ) -> Vec<String> {
     let row = &r.row;
     let status = &row.job.status;
@@ -336,7 +339,7 @@ fn guide(
     let mut buttons = String::new();
     // 有話還沒人照做時，面板上〔合併〕換了名字，按下去那幾句就作廢。`back` 是退回的那顆，兩種卡叫不同名字。
     let merge = |ok: String, back: Option<&str>| {
-        if !words {
+        if !panel.words {
             return ok;
         }
         let fix = back.map_or(String::new(), |b| format!("要照做按{b}，"));
@@ -351,6 +354,11 @@ fn guide(
         });
     } else {
         parts.push("live");
+        // 正在合併這類停不下來的時候沒有〔暫停〕。
+        let pauses = panel.can("B22");
+        if pauses {
+            parts.push("edit-here");
+        }
         if is_lead(table) {
             parts.push("lead");
         }
@@ -374,7 +382,7 @@ fn guide(
                     let ask = gate_ask(table.and_then(|t| ask_at(t, *step)));
                     let topic = table.is_some_and(topic);
                     let (ok, back) = gate_buttons(ask, topic, touches_ui(&row.job));
-                    let back = back.filter(|_| table.is_some_and(|t| talk::goes_back(t, *step)));
+                    let back = back.filter(|(_, id)| panel.can(id)).map(|(b, _)| b);
                     buttons = back.map_or(ok.to_string(), |b| format!("{ok}，要改按{b}"));
                     if ask == GateAsk::Kind(GateKind::Merge) {
                         // 在 GitHub 上合掉的退回去也改不到，只差他按一下讓它往下走。
@@ -382,13 +390,26 @@ fn guide(
                             Some(MERGED) => {
                                 "PR 已經在 GitHub 上合併了，按〔合併〕接著收尾".to_string()
                             }
-                            _ => merge(buttons, back),
+                            _ if panel.can("B24") => merge(buttons, back),
+                            // 檢查還在跑、PR 被關掉、還沒有 PR：這時〔合併〕按不下去。
+                            _ => {
+                                let wait = match pr {
+                                    Some(CHECKING) => "檢查還在跑，跑完才按得下〔合併〕",
+                                    _ => "還沒有能合併的 PR，現在按不下〔合併〕",
+                                };
+                                back.map_or(wait.to_string(), |b| format!("{wait}；要改按{b}"))
+                            }
                         };
                     }
                     // 改的是草稿：還沒鎖過，或計畫重寫後新交的那份。
                     let locks = table.is_some_and(|t| locks_criteria(t, *step));
                     if locks && shown_criteria(table, &row.job).is_some_and(|c| c.version == 0) {
-                        parts.push("criteria");
+                        // 核准過一次之後，指令只收他本人。
+                        match row.job.criteria.locked {
+                            None => parts.push("criteria"),
+                            Some(_) if panel.can("B71") => parts.push("criteria-press"),
+                            Some(_) => {}
+                        }
                     }
                 }
                 Why::MissingFact { fact: f } => {
@@ -401,10 +422,20 @@ fn guide(
                     // 按下去會合進去的只請使用者按。
                     if needs_merge_press(status, table, pr) {
                         parts.push("press-merge");
-                        let back = table.and_then(|t| send_back_to(t, *step));
-                        buttons = merge("同意按〔合併〕".to_string(), back.map(|_| "〔送回去修〕"));
+                        let back = panel.can("B77").then_some("〔送回去修〕");
+                        buttons = merge("同意按〔合併〕".to_string(), back);
                     } else if table.is_some_and(|t| talk::merge_stuck(status, t, pr)) {
                         parts.push("merge");
+                        // 送得回去的卡，〔重試〕改叫〔放行重跑〕；有話還沒人照做時名字前面再多一句。
+                        buttons = match (panel.can("B77"), panel.words) {
+                            (true, false) => "再試按〔放行重跑〕，要改按〔送回去修〕",
+                            (true, true) => {
+                                "要照他在〔對話〕說的改按〔送回去修〕，那幾句不用了才按〔這幾句不用了，放行重跑〕"
+                            }
+                            (false, false) => "再試按〔重試〕",
+                            (false, true) => "他在〔對話〕說的那幾句不用了，才按〔這幾句不用了，重試〕",
+                        }
+                        .to_string();
                     } else {
                         parts.push("retry");
                         if broken && table.is_some_and(|t| talk::sends_back_to_ai(t, *step)) {
@@ -415,7 +446,12 @@ fn guide(
                 Why::ChildCancelled { .. } => parts.extend(["stopped", "child-cancelled"]),
                 Why::AfterCancelled { .. } => parts.extend(["stopped", "after-cancelled"]),
             },
-            _ if running => parts.push("running"),
+            _ if running => {
+                parts.push("running");
+                if pauses {
+                    parts.push("pause");
+                }
+            }
             _ => {}
         }
     }
@@ -453,16 +489,16 @@ pub fn topic(table: &Table) -> bool {
     table.work_type.as_deref() == Some("topic")
 }
 
-/// 停在這種關卡時面板上的按鈕：同意的那句、退回的那顆（退不回去的是空的）。
+/// 停在這種關卡時面板上的按鈕：同意的那句、退回的那顆與它的編號（沒有這顆的是空的）。
 /// 正本在 `web/js/views.js`、`web/js/text.js`、`web/js/rows.js`，那邊改名 `tests/cli_takeover.rs` 會紅。
 pub fn gate_buttons(
     ask: GateAsk,
     topic: bool,
     ui: Option<bool>,
-) -> (&'static str, Option<&'static str>) {
+) -> (&'static str, Option<(&'static str, &'static str)>) {
     let kind = match ask {
         GateAsk::Kind(kind) => kind,
-        GateAsk::Start => return ("同意按〔開始〕那顆", None),
+        GateAsk::Start => return ("同意按〔開始寫程式〕", None),
         GateAsk::Unknown => return ("看過、同意往下走按〔讓它往下走〕", None),
         GateAsk::WrapUp => return ("剩下的事都處理完它自己會過", None),
     };
@@ -473,15 +509,15 @@ pub fn gate_buttons(
                 Some(false) => "同意按〔方向對，開始寫計畫〕",
                 None => "同意按〔方向對，往下走〕",
             },
-            Some("〔改方向〕"),
+            Some(("〔改方向〕", "B58")),
         ),
-        GateKind::ConfirmStart => ("同意按〔開始〕", Some("〔改方向〕")),
-        GateKind::ApprovePlan => ("同意按〔核准〕", Some("〔退回重寫〕")),
-        GateKind::Mockup => ("同意按〔示意圖可以，往下做〕", Some("〔送意見〕")),
-        GateKind::FirstTake if topic => ("談完按〔談完了〕", Some("〔回一句〕")),
-        GateKind::FirstTake => ("同意按〔可以〕", Some("〔退回重做〕")),
-        GateKind::Merge => ("同意按〔合併〕", Some("〔退回去修〕")),
-        GateKind::CiFiles => ("同意按〔看過了，推上去〕", Some("〔退回重改〕")),
+        GateKind::ConfirmStart => ("同意按〔開始〕", Some(("〔改方向〕", "B58"))),
+        GateKind::ApprovePlan => ("同意按〔核准〕", Some(("〔退回重寫〕", "B70"))),
+        GateKind::Mockup => ("同意按〔示意圖可以，往下做〕", Some(("〔送意見〕", "B18"))),
+        GateKind::FirstTake if topic => ("談完按〔談完了〕", Some(("〔回一句〕", "B20"))),
+        GateKind::FirstTake => ("同意按〔可以〕", Some(("〔退回重做〕", "B20"))),
+        GateKind::Merge => ("同意按〔合併〕", Some(("〔退回去修〕", "B26"))),
+        GateKind::CiFiles => ("同意按〔看過了，推上去〕", Some(("〔退回重改〕", "B77"))),
         GateKind::OverSize => ("接受按〔這次照樣審完合併〕，不要了按〔放棄〕", None),
         GateKind::Outside => (
             "這關不能往下走，要在編輯器裡接著做按〔交回 wf〕，不要了按〔放棄〕",

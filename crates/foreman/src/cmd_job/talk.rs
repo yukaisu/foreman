@@ -11,9 +11,12 @@ use crate::engine::program::github::merges_next;
 use crate::inbox::door::Door;
 use crate::store::codes::label;
 use crate::store::read::Reader;
+use crate::store::snap::Side;
 use crate::store::talks::{TALK_MAX, TalkWrite, heeds};
 use crate::store::{JobId, Read, Readable, StoreError, Words, step_of};
-use foreman_core::decide::{Status, Why};
+use crate::web::data;
+use crate::web::press::table::buttons;
+use foreman_core::decide::{Status, Why, retry_to};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, touches_ui};
 use foreman_core::place::{Place, may_go};
 use foreman_core::table::{Body, MERGE, Table, WRAP_UP, send_back_to};
@@ -36,7 +39,9 @@ pub fn save(ctx: &Ctx, job: JobId, file: &Path, seen: i64) -> u8 {
     let done = Door::open_existing(&ctx.db, clock()).and_then(|d| d.job_talk(write));
     // 寫完才讀：讀不到只少印提醒，不能說成沒存。
     let reader = open_reader(&ctx.db).ok().flatten();
-    let read = (reader.as_ref()).and_then(|r| r.job(job).ok().flatten());
+    let found = (reader.as_ref()).and_then(|r| data::for_press(r, job, super::now()).ok()?);
+    let panel = found.as_ref().map(|(read, side)| Panel::of(read, side));
+    let read = found.map(|(read, _)| read);
     let name = match &read {
         Some(Read::Ok(r)) => label(job, r.row.code.as_deref()),
         Some(Read::Unreadable(u)) => label(job, u.code.as_deref()),
@@ -45,18 +50,19 @@ pub fn save(ctx: &Ctx, job: JobId, file: &Path, seen: i64) -> u8 {
     let takeover = command(ctx, &format!("takeover {name}"));
     match done {
         Ok(n) => {
-            let live = match (&reader, &read) {
-                (Some(reader), Some(Read::Ok(r))) => Some((reader, r)),
+            let live = match (&reader, &read, &panel) {
+                (Some(reader), Some(Read::Ok(r)), Some(panel)) => Some((reader, r, panel)),
                 _ => None,
             };
-            let ended = live.is_some_and(|(_, r)| ended(r));
+            let ended = live.is_some_and(|(_, r, _)| ended(r));
             let then = if ended {
                 "這件已經結束，不會再有 AI 讀到。"
             } else {
                 "下次接手會先看到。"
             };
             say(&format!("記好了：工作 {name} 談到哪，第 {n} 份。{then}"));
-            if let Some(Ok(Some(line))) = live.map(|(reader, r)| unheeded(reader, r)) {
+            if let Some(Ok(Some(line))) = live.map(|(reader, r, panel)| unheeded(reader, r, panel))
+            {
                 say(&format!("{line}。"));
             }
             0
@@ -89,6 +95,28 @@ pub fn save(ctx: &Ctx, job: JobId, file: &Path, seen: i64) -> u8 {
     }
 }
 
+/// 這件在面板上現在按得下哪幾顆。跟網頁同一份判斷（`web/press/table.rs`），不在這裡另外猜：
+/// 猜的那份漏一種狀態，就會叫使用者按卡上沒有的按鈕。
+pub struct Panel {
+    buttons: serde_json::Value,
+    /// 按下去就會合進去，而他在〔對話〕說過的話還沒有 AI 照做：〔合併〕這類按鈕會換名字。
+    pub words: bool,
+}
+
+impl Panel {
+    pub fn of(read: &Read, side: &Side) -> Panel {
+        let seen = data::seen(read, side, super::now());
+        Panel {
+            buttons: buttons(&seen),
+            words: !seen.words().is_empty(),
+        }
+    }
+
+    pub fn can(&self, button: &str) -> bool {
+        self.buttons[button]["can"] == serde_json::Value::Bool(true)
+    }
+}
+
 /// 走完或放棄了。走完的留在本週，要連狀態一起看。
 pub fn ended(r: &Readable) -> bool {
     matches!(r.row.place, Place::Done | Place::Dropped)
@@ -96,7 +124,11 @@ pub fn ended(r: &Readable) -> bool {
 }
 
 /// 存了筆記也不會有 AI 照做時，要請使用者做什麼（不帶句號）；已經結束的是 `None`。由上往下，中了就停。
-pub fn unheeded(reader: &Reader, r: &Readable) -> Result<Option<String>, StoreError> {
+pub fn unheeded(
+    reader: &Reader,
+    r: &Readable,
+    panel: &Panel,
+) -> Result<Option<String>, StoreError> {
     let status = &r.row.job.status;
     let Some(table) = r.table.as_ref().filter(|_| !ended(r)) else {
         return Ok(None);
@@ -126,33 +158,50 @@ pub fn unheeded(reader: &Reader, r: &Readable) -> Result<Option<String>, StoreEr
         why: Why::Gate,
         ..
     } = status
-        && goes_back(table, *step)
     {
         let ask = gate_ask(ask_at(table, *step));
         let (_, back) = gate_buttons(ask, topic(table), touches_ui(&r.row.job));
+        let back = back.filter(|(_, id)| match goes {
+            true => panel.can(id),
+            false => goes_back(table, *step),
+        });
         // 討論停在看法那關：退回、談完兩邊後面都還有 AI 要寫，不必叫他先按哪一顆。
-        // 面板上沒有退回那顆的（認不得的關卡）照下面看後面還有沒有 AI 要寫。
-        if let Some(back) = back
+        // 現在退不回去的（認不得的關卡）照下面看後面還有沒有 AI 要寫。
+        if let Some((back, _)) = back
             && (ask != GateAsk::Kind(GateKind::FirstTake) || !topic(table))
         {
             return Ok(Some(format!(
-                "這件停在{}等他：談定的跟眼前那份不同時，只存筆記不會改，要{}按{}，貼上要改的那段",
+                "這件停在{}等他：談定的跟眼前那份不同時，只存筆記不會改，要{}按{back}，貼上要改的那段",
                 Steps::new(Some(table)).titled(*step),
                 if goes {
                     "請他"
                 } else {
                     "先開始，再請他"
                 },
-                back
             )));
         }
     }
-    // 合併那格沒寫退回到哪的沒有〔送回去修〕，照下面。
-    if merge_stuck(status, table, pr) && at.is_some_and(|s| send_back_to(table, s).is_some()) {
+    if merge_stuck(status, table, pr)
+        && let Status::WaitingYou { step, why, .. } = status
+    {
         let start = if goes { "" } else { "開始這件之後" };
-        return Ok(Some(format!(
-            "只存筆記不會改，請他先在〔對話〕說，{start}再按〔送回去修〕"
-        )));
+        let sends = match goes {
+            true => panel.can("B77"),
+            false => matches!(why, Why::Broken { .. }) && send_back_to(table, *step).is_some(),
+        };
+        let press = if sends {
+            Some("再按〔送回去修〕")
+        } else if retry_meets_merge_gate(table, *step, why) {
+            Some("按〔重試〕，再停到合併那關時按〔退回去修〕")
+        } else {
+            None
+        };
+        // 兩種都沒有的照下面。
+        if let Some(press) = press {
+            return Ok(Some(format!(
+                "只存筆記不會改，請他先在〔對話〕說，{start}{press}"
+            )));
+        }
     }
     // 題目已經交出去的那一格讀不到新的筆記；停下、排隊還沒交出去的，下一次開始做才讀。
     let handed = match status {
@@ -205,6 +254,12 @@ pub fn merge_stuck(status: &Status, table: &Table, pr: Option<&str>) -> bool {
     let body = table.steps.get(*step).map(|s| &s.body);
     matches!(body, Some(Body::Program { action, .. }) if action == MERGE)
         || merges_next(status, table, pr)
+}
+
+/// 停在合併那格「不過」：重試會回到前面，再走到一關退得回去的合併。
+fn retry_meets_merge_gate(table: &Table, step: usize, why: &Why) -> bool {
+    let merge = |i: usize| gate_ask(ask_at(table, i)) == GateAsk::Kind(GateKind::Merge);
+    retry_to(table, step, why).is_ok_and(|to| (to..step).any(|i| merge(i) && goes_back(table, i)))
 }
 
 /// 送回去修會退到 AI 的格子：退到程式格子的話，那句話沒有人讀。

@@ -9,7 +9,7 @@ mod web_common;
 mod web_store;
 
 use foreman::store::Actor;
-use foreman_core::decide::Event;
+use foreman_core::decide::{Event, Status, Why};
 use std::path::Path;
 use std::process::Command;
 use web_common::{repo, section, table, ticked};
@@ -217,19 +217,7 @@ fn the_guide_follows_words_merges_and_pauses() {
 fn new_criteria_are_shown_next_to_the_ones_they_replace() {
     let mut w = World::empty("takeover-replace");
     let job = w.open("a", "搜尋結果加上庫存", REPLAN, true);
-    let new = |item: &str| web_store::criteria(&[item]);
-    w.pass(job, new("舊的條件"), serde_json::json!({}));
-    w.approve(job);
-    let row = store_common::readable(w.reader.job(job).unwrap().unwrap()).row;
-    let (run, seen) = (w.run(job), row.version);
-    let note = "條件要換".to_string();
-    w.event(job, Event::Reject { run, note }, Actor::Web { seen });
-    // 重寫的還沒交，算數的是鎖住的那版。
-    let said = takeover(&w.db, &job.to_string()).1;
-    let items = part(&said, "怎樣算做完");
-    let items = items.trim_end().trim_end_matches(END);
-    assert_eq!(items.trim_end(), "第 1 版，他核准過：\n1. 舊的條件");
-    w.pass(job, new("新的條件"), serde_json::json!({}));
+    replan(&w, job);
     let said = takeover(&w.db, &job.to_string()).1;
     let items = part(&said, "怎樣算做完");
     let items = items.trim_end().trim_end_matches(END);
@@ -238,7 +226,11 @@ fn new_criteria_are_shown_next_to_the_ones_they_replace() {
         "新交的，還沒核准；按〔核准〕會換掉第 1 版：\n1. 新的條件\n第 1 版，他核准過：\n1. 舊的條件"
     );
     let how = part(&said, "怎麼帶使用者談");
-    assert!(how.contains("他說怎樣算做完要改"), "{how}");
+    // 核准過一次之後指令只收他本人，不能叫 AI 去跑。
+    assert!(
+        how.contains("按〔改完成條件〕") && !how.contains("--set"),
+        "{how}"
+    );
 }
 
 /// 寫計畫 → 核准（鎖完成條件）→ 看一眼，退回就重寫計畫。
@@ -345,81 +337,279 @@ gives = ["mockup"]
 when = [{ fact = "touches_ui", op = "eq", value = true }]
 "#;
 
+/// 接手內容會提到的按鈕：名字、畫面程式裡畫出它的那一行、編號（分頁與不歸按鈕表管的是空的）。
+const BUTTONS: &[(&str, &str, &str, &str)] = &[
+    ("〔開始寫程式〕", "rows.js", "'B63', '開始寫程式'", "B63"),
+    (
+        "〔方向對，先做示意圖〕",
+        "rows.js",
+        "? '方向對，先做示意圖'",
+        "B57",
+    ),
+    (
+        "〔方向對，開始寫計畫〕",
+        "rows.js",
+        "? '方向對，開始寫計畫'",
+        "B57",
+    ),
+    ("〔方向對，往下走〕", "rows.js", ": '方向對，往下走'", "B57"),
+    ("〔改方向〕", "views.js", "b('B58', '改方向'", "B58"),
+    ("〔開始〕", "views.js", "b('B57', '開始'", "B57"),
+    ("〔核准〕", "views.js", "b('B14', '核准'", "B14"),
+    ("〔退回重寫〕", "views.js", "b('B70', '退回重寫'", "B70"),
+    (
+        "〔示意圖可以，往下做〕",
+        "views.js",
+        "b('B17', '示意圖可以，往下做'",
+        "B17",
+    ),
+    ("〔送意見〕", "views.js", "b('B18', '送意見'", "B18"),
+    ("〔談完了〕", "text.js", "ok: '談完了'", "B19"),
+    ("〔回一句〕", "text.js", "back: '回一句'", "B20"),
+    ("〔可以〕", "text.js", "ok: '可以'", "B19"),
+    ("〔退回重做〕", "text.js", "back: '退回重做'", "B20"),
+    (
+        "〔合併〕",
+        "views.js",
+        "b('B24', settleLabel(job, '合併')",
+        "B24",
+    ),
+    ("〔退回去修〕", "views.js", "b('B26', '退回去修'", "B26"),
+    ("〔送回去修〕", "views.js", "b('B77', '送回去修'", "B77"),
+    (
+        "〔看過了，推上去〕",
+        "views.js",
+        "b('B73', '看過了，推上去'",
+        "B73",
+    ),
+    ("〔退回重改〕", "views.js", "b('B77', '退回重改'", "B77"),
+    (
+        "〔這次照樣審完合併〕",
+        "views.js",
+        "b('B73', '這次照樣審完合併'",
+        "B73",
+    ),
+    ("〔放棄〕", "views.js", "b('B23', '放棄'", "B23"),
+    ("〔暫停〕", "views.js", "b('B22', '暫停'", "B22"),
+    (
+        "〔這幾句不用了，合併〕",
+        "text.js",
+        "`這幾句不用了，${label}`",
+        "B24",
+    ),
+    ("〔交回 wf〕", "views.js", "b('B22', '交回 wf'", "B22"),
+    ("〔讓它往下走〕", "views.js", "b('B73', '讓它往下走'", "B73"),
+    (
+        "〔照樣做完剩下的〕",
+        "views.js",
+        "b('B60', '照樣做完剩下的'",
+        "B60",
+    ),
+    ("〔放棄整件〕", "views.js", "b('B23', '放棄整件'", "B23"),
+    ("〔照樣開始〕", "views.js", "b('B72', '照樣開始'", "B72"),
+    ("〔結束這件〕", "views.js", "b('B85', '結束這件'", "B85"),
+    ("〔對話〕", "views.js", "key: 'chat', label: '對話'", ""),
+    ("〔摘要〕", "views.js", "key: 'sum', label: '摘要'", ""),
+    (
+        "〔複製給編輯器的 AI〕",
+        "views.js",
+        "on: { click: copy } }, '複製給編輯器的 AI'",
+        "",
+    ),
+    (
+        "〔改完成條件〕",
+        "views.js",
+        "job, 'B71', open ? '收起改完成條件' : '改完成條件'",
+        "B71",
+    ),
+    ("〔重試〕", "views.js", "? '放行重跑' : '重試'", "B21"),
+    ("〔放行重跑〕", "views.js", "? '放行重跑' : '重試'", "B21"),
+    (
+        "〔這幾句不用了，放行重跑〕",
+        "text.js",
+        "`這幾句不用了，${label}`",
+        "B21",
+    ),
+    (
+        "〔這幾句不用了，重試〕",
+        "text.js",
+        "`這幾句不用了，${label}`",
+        "B21",
+    ),
+];
+
+/// 每一種狀態，說明叫他現在按的每一顆，面板上那一刻都真的按得下。查的是面板自己的判斷，不另列一份對照。
+/// 之後才按得到的（「開始這件之後」「再停到合併那關時」）與沒在做的不查。
+#[test]
+fn every_button_the_guide_names_can_be_pressed_now() {
+    let mut w = World::full("takeover-press");
+    for (key, state) in [
+        ("m_checking", "checking"),
+        ("m_closed", "closed"),
+        ("m_none", ""),
+        ("m_merged", "merged"),
+    ] {
+        at_merge_gate(&mut w, key, web_store::MERGE_FLOW, state);
+    }
+    let failed = at_merge_gate(&mut w, "m_failed", web_store::MERGE_FLOW, "");
+    fail_the_merge(&w, failed);
+    let no_way_back = at_merge_gate(&mut w, "m_no_back", &no_on_fail(), "");
+    fail_the_merge(&w, no_way_back);
+    let rewritten = w.open("rewritten", "條件換了", REPLAN, true);
+    replan(&w, rewritten);
+    let (mut pressed, mut wrong) = (std::collections::BTreeSet::new(), Vec::new());
+    // 第二輪每件都多一句還沒有 AI 照做的話。
+    for words in [false, true] {
+        for (key, id) in &w.ids {
+            if words {
+                w.you_said(*id, "標題改短一點");
+            }
+            let Some((read, side)) =
+                foreman::web::data::for_press(&w.reader, *id, store_common::NOW).unwrap()
+            else {
+                panic!("{key} 不見了");
+            };
+            let seen = foreman::web::data::seen(&read, &side, store_common::NOW);
+            let panel = foreman::web::press::table::buttons(&seen);
+            let said = takeover(&w.db, &id.to_string()).1;
+            let how = part(&said, "怎麼帶使用者談");
+            if how.contains("這件現在沒有在做") {
+                continue;
+            }
+            for line in how.lines() {
+                let now = line.split("那關時按").next().unwrap();
+                for piece in now.split("按〔").skip(1) {
+                    let name = format!("〔{}〕", piece.split('〕').next().unwrap());
+                    let (.., button) = BUTTONS.iter().find(|b| b.0 == name).unwrap();
+                    if !button.is_empty() && panel[*button]["can"] != true {
+                        wrong.push(format!("{key}（有話：{words}）叫他按{name}：{line}"));
+                    }
+                    pressed.insert(name);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "面板上現在按不下：\n{}", wrong.join("\n"));
+    for want in [
+        "〔合併〕",
+        "〔送回去修〕",
+        "〔重試〕",
+        "〔改完成條件〕",
+        "〔退回重寫〕",
+    ] {
+        assert!(pressed.contains(want), "沒有一件叫他按{want}：{pressed:?}");
+    }
+}
+
+/// 停在合併那關的一件；`state` 是它 PR 的狀態，空的就是還沒有 PR。
+fn at_merge_gate(w: &mut World, key: &'static str, table: &str, state: &str) -> i64 {
+    let job = w.open(key, key, table, true);
+    for _ in 0..2 {
+        let none = foreman_core::criteria::Report::default();
+        w.pass(job, none, serde_json::json!({}));
+    }
+    if !state.is_empty() {
+        w.put(
+            "prs",
+            serde_json::json!({
+                "job_id": job, "number": 900 + job, "url": format!("https://github.com/example/shop/pull/{}", 900 + job),
+                "head": "a1b2c3", "state": state, "updated_at": 1,
+            }),
+        );
+    }
+    job
+}
+
+/// 按了合併，合併那格一直回「不過」，退回的次數用完就停在那格。
+fn fail_the_merge(w: &World, job: i64) {
+    for _ in 0..30 {
+        let row = store_common::readable(w.reader.job(job).unwrap().unwrap()).row;
+        let at = foreman::store::step_of(&row.job.status).unwrap();
+        let waits = matches!(row.job.status, Status::WaitingYou { .. });
+        match (at, waits) {
+            (3, true) => break,
+            (3, false) => {
+                let event = Event::Failed {
+                    run: w.run(job),
+                    reason: "同意之後 PR 又換了一版".to_string(),
+                };
+                w.event(job, event, Actor::Program);
+            }
+            (_, true) => w.approve(job),
+            (_, false) => {
+                let none = foreman_core::criteria::Report::default();
+                w.pass(job, none, serde_json::json!({}));
+            }
+        }
+    }
+    let row = store_common::readable(w.reader.job(job).unwrap().unwrap()).row;
+    let why = match row.job.status {
+        Status::WaitingYou { step: 3, why, .. } => why,
+        other => panic!("沒停在合併那格：{other:?}"),
+    };
+    assert!(matches!(why, Why::Failed { .. }), "{why:?}");
+    let pr = format!("https://github.com/example/shop/pull/{}", 900 + job);
+    w.put(
+        "prs",
+        serde_json::json!({
+            "job_id": job, "number": 900 + job, "url": pr, "head": "a1b2c3", "state": "mergeable", "updated_at": 1,
+        }),
+    );
+}
+
+/// 合併那格沒寫不過退回到哪。
+fn no_on_fail() -> String {
+    web_store::MERGE_FLOW.replace("on_fail = { back_to = \"wait-ci\", max = 3 }\n", "")
+}
+
+/// 核准「舊的條件」，退回重寫，再交「新的條件」。
+fn replan(w: &World, job: i64) {
+    let new = |item: &str| web_store::criteria(&[item]);
+    w.pass(job, new("舊的條件"), serde_json::json!({}));
+    w.approve(job);
+    let row = store_common::readable(w.reader.job(job).unwrap().unwrap()).row;
+    let (run, seen) = (w.run(job), row.version);
+    let note = "條件要換".to_string();
+    w.event(job, Event::Reject { run, note }, Actor::Web { seen });
+    w.pass(job, new("新的條件"), serde_json::json!({}));
+}
+
+/// 停在合併那格「不過」與合併沒寫退回到哪的：存的當下指的路，照著走得到。
+#[test]
+fn a_merge_that_failed_points_at_a_way_that_exists() {
+    let mut w = World::empty("takeover-merge-failed");
+    let failed = at_merge_gate(&mut w, "failed", web_store::MERGE_FLOW, "");
+    fail_the_merge(&w, failed);
+    let bare = at_merge_gate(&mut w, "bare", &no_on_fail(), "");
+    fail_the_merge(&w, bare);
+    let paused = at_merge_gate(&mut w, "paused", web_store::MERGE_FLOW, "");
+    fail_the_merge(&w, paused);
+    let sql = "UPDATE jobs SET place = 'paused', started = 0, version = version + 1 WHERE id = ?1";
+    w.exec(sql, [paused]);
+    let chat = "只存筆記不會改，請他先在〔對話〕說，";
+    let then = "按〔重試〕，再停到合併那關時按〔退回去修〕。";
+    for (job, want) in [
+        (failed, format!("{chat}{then}")),
+        (paused, format!("{chat}開始這件之後{then}")),
+        (bare, "只存筆記不會改，要改請他在〔對話〕說。".to_string()),
+    ] {
+        let said = takeover(&w.db, &job.to_string()).1;
+        let how = part(&said, "怎麼帶使用者談");
+        assert!(how.trim_end().ends_with(&format!("- {want}")), "{how}");
+        assert!(!how.contains("〔送回去修〕"), "{how}");
+    }
+}
+
 /// 接手內容叫使用者按的每一顆，面板上都還叫那個名字。查畫面程式裡畫出按鈕的那一行，不只查那幾個字在不在：
 /// 說明文字也會提到按鈕名，改了按鈕、沒改說明時只查字會過。
 #[test]
 fn every_button_named_is_still_on_the_panel() {
-    let buttons = [
-        (
-            "〔方向對，先做示意圖〕",
-            "rows.js",
-            "? '方向對，先做示意圖'",
-        ),
-        (
-            "〔方向對，開始寫計畫〕",
-            "rows.js",
-            "? '方向對，開始寫計畫'",
-        ),
-        ("〔方向對，往下走〕", "rows.js", ": '方向對，往下走'"),
-        ("〔改方向〕", "views.js", "b('B58', '改方向'"),
-        ("〔開始〕", "views.js", "b('B57', '開始'"),
-        ("〔核准〕", "views.js", "b('B14', '核准'"),
-        ("〔退回重寫〕", "views.js", "b('B70', '退回重寫'"),
-        (
-            "〔示意圖可以，往下做〕",
-            "views.js",
-            "b('B17', '示意圖可以，往下做'",
-        ),
-        ("〔送意見〕", "views.js", "b('B18', '送意見'"),
-        ("〔談完了〕", "text.js", "ok: '談完了'"),
-        ("〔回一句〕", "text.js", "back: '回一句'"),
-        ("〔可以〕", "text.js", "ok: '可以'"),
-        ("〔退回重做〕", "text.js", "back: '退回重做'"),
-        ("〔合併〕", "views.js", "b('B24', settleLabel(job, '合併')"),
-        ("〔退回去修〕", "views.js", "b('B26', '退回去修'"),
-        ("〔送回去修〕", "views.js", "b('B77', '送回去修'"),
-        (
-            "〔看過了，推上去〕",
-            "views.js",
-            "b('B73', '看過了，推上去'",
-        ),
-        ("〔退回重改〕", "views.js", "b('B77', '退回重改'"),
-        (
-            "〔這次照樣審完合併〕",
-            "views.js",
-            "b('B73', '這次照樣審完合併'",
-        ),
-        ("〔放棄〕", "views.js", "b('B23', '放棄'"),
-        ("〔暫停〕", "views.js", "b('B22', '暫停'"),
-        (
-            "〔這幾句不用了，合併〕",
-            "text.js",
-            "`這幾句不用了，${label}`",
-        ),
-        ("〔交回 wf〕", "views.js", "b('B22', '交回 wf'"),
-        ("〔讓它往下走〕", "views.js", "b('B73', '讓它往下走'"),
-        (
-            "〔照樣做完剩下的〕",
-            "views.js",
-            "b('B60', '照樣做完剩下的'",
-        ),
-        ("〔放棄整件〕", "views.js", "b('B23', '放棄整件'"),
-        ("〔照樣開始〕", "views.js", "b('B72', '照樣開始'"),
-        ("〔結束這件〕", "views.js", "b('B85', '結束這件'"),
-        ("〔對話〕", "views.js", "key: 'chat', label: '對話'"),
-        ("〔摘要〕", "views.js", "key: 'sum', label: '摘要'"),
-        (
-            "〔複製給編輯器的 AI〕",
-            "views.js",
-            "on: { click: copy } }, '複製給編輯器的 AI'",
-        ),
-    ];
-    for (name, file, drawn) in buttons {
+    for (name, file, drawn, _) in BUTTONS {
         let js = std::fs::read_to_string(repo().join("web/js").join(file)).unwrap();
         assert!(js.contains(drawn), "{name} 改名了：{file} 沒有 {drawn}");
     }
-    let known: Vec<&str> = buttons.iter().map(|b| b.0).collect();
-    for file in ["takeover.rs", "takeover.md"] {
+    let known: Vec<&str> = BUTTONS.iter().map(|b| b.0).collect();
+    for file in ["takeover.rs", "talk.rs", "takeover.md"] {
         let text =
             std::fs::read_to_string(repo().join("crates/foreman/src/cmd_job").join(file)).unwrap();
         for piece in text.split('〔').skip(1) {
