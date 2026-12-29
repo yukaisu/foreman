@@ -19,6 +19,13 @@ function tag(type) {
 }
 const age = (a) => a && h('span', { class: `age d${a.level}` }, icon('w-clock', ''), a.text);
 
+// 按過〔做到好〕的標示；沒按過的不畫。停下來的換圖示、多寫一句，才不會以為它還會自己往下走。
+const THROUGH = { on: ['w-through', '做到好'], stopped: ['w-pause', '做到好，停下來了'] };
+function through(c) {
+  const t = THROUGH[c.through];
+  return t && h('span', { class: `through ${c.through}` }, icon(t[0], ''), t[1]);
+}
+
 // 狀態那句：需要處理、執行中、等待中各一種樣子；卡片、清單、說明共用。
 function state(c) {
   if (c.kind === 'need') return h('span', { class: 'need' }, c.say, sep(), c.val);
@@ -32,19 +39,20 @@ function shell(c, base, env, ...children) {
 }
 const head = (c) => h('span', { class: 'c1' }, h('span', { class: 'ttl' }, c.name), h('span', { class: 'id' }, c.code));
 function card(c, env) {
-  const foot = c.age || typeOf(c.type) || c.step;
+  const end = c.through || c.step;
+  const foot = c.age || typeOf(c.type) || end;
   return shell(c, 'card', env, head(c), h('span', { class: 'c2' }, state(c)),
-    foot ? h('span', { class: 'c3' }, age(c.age), tag(c.type), c.step ? h('span', { class: 'step' }, c.step) : null) : null);
+    foot ? h('span', { class: 'c3' }, age(c.age), tag(c.type), end ? h('span', { class: 'fin' }, through(c), c.step ? h('span', { class: 'step' }, c.step) : null) : null) : null);
 }
 function mini(c, env) {
   const t = typeOf(c.type);
-  return shell(c, 'mini', env, head(c), h('span', { class: 'm2' }, state(c), t ? h('span', { class: `tdot t-${t[1]}`, title: t[0] }, icon(`w-${t[1]}`, '')) : null));
+  return shell(c, 'mini', env, head(c), h('span', { class: 'm2' }, state(c), c.through || t ? h('span', { class: 'fin' }, through(c), t ? h('span', { class: `tdot t-${t[1]}`, title: t[0] }, icon(`w-${t[1]}`, '')) : null) : null));
 }
 function row(c, env) {
   const at = COLUMNS.indexOf(c.column);
   const chain = COLUMNS.map((name, i) => h('span', { class: `stg s${i + 1} ${i < at ? 'past' : i === at ? 'now' : 'next'}` },
     h('span', { class: 'pill' }, h('i', { class: 'dot' }), COLUMN[name], i === at && c.step ? [sep(), c.step] : null), i < 3 ? h('i', { class: 'arr' }) : null));
-  return shell(c, 'lrow', env, h('span', { class: 'id' }, c.code), h('span', { class: 'nmc' }, h('span', { class: 'ttl' }, c.name), tag(c.type)),
+  return shell(c, 'lrow', env, h('span', { class: 'id' }, c.code), h('span', { class: 'nmc' }, h('span', { class: 'ttl' }, c.name), tag(c.type), through(c)),
     h('span', { class: 'chain' }, chain), h('span', { class: 'stc' }, state(c), c.age ? h('span', { class: `waited d${c.age.level}` }, c.age.text) : null));
 }
 
@@ -195,7 +203,8 @@ export function renderDrawer(d, it, nav, env, enter) {
         d.from ? h('button', { class: 'from', type: 'button', title: d.from.title, 'data-k': 'from', on: { click: () => env.on.open(d.from.id) } }, `從 ${d.from.code} 來`) : null),
       d.track ? h('div', { class: 'sts' }, d.track.names.map((n, i) => h('span', { class: `${tone(d.track.columns[i])} ${i < d.track.at ? 'past' : i === d.track.at ? 'cur' : ''}` }, n))) : null),
     h('div', { class: 'cards' }, h('section', { class: `story${need ? ' mine' : ''}` },
-      h('div', { class: 'now-h' }, state(d.status), age(d.age)), h('dl', {}, d.rows.map(line)), choices(it.job, env),
+      h('div', { class: 'now-h' }, state(d.status), age(d.age)), h('dl', {}, d.rows.map(line)),
+      d.left ? h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'left', on: { click: () => env.on.other('list') } }, '看剩下的事')) : null, choices(it.job, env),
       d.note ? h('div', { class: 'memo', 'data-row': 'note' }, h('span', {}, '備註'), h('p', {}, d.note)) : null), sheet(it.view, it.tab, env)),
     renderAct(it.job, it.view, it.tab, env)));
   if (old === String(d.id)) box.querySelector('.cards').scrollTop = top;

@@ -224,6 +224,75 @@ test('上一次按的不影響下一次：10 秒重新算，補過的不再補',
   assert.deepEqual(drawn, ['all', 'panel']);
 });
 
+// 選字選到一半。那一格用 EventTarget 上掛的欄位代替：還在不在畫面上、焦點在不在它身上。
+const box = () => { const el = { isConnected: true, closest: () => null, ownerDocument: {} }; el.ownerDocument.activeElement = el; return el; };
+const ime = (type, target, f = {}) => fire(doc, type, { target, isComposing: type !== 'compositionend', ...f });
+
+test('選字選到一半不畫，選完下一輪才補畫一次', () => {
+  const el = box();
+  ime('compositionstart', el);
+  redraw();
+  ime('compositionupdate', el);
+  ime('input', el);
+  redraw();
+  mock.timers.tick(LONGEST_MS - 1);
+  assert.deepEqual(drawn, []);
+  ime('compositionend', el);
+  assert.deepEqual(drawn, [], '那一格的 input 事件還沒來，草稿還沒存');
+  mock.timers.tick(0);
+  assert.deepEqual(drawn, ['all']);
+  redraw();
+  assert.deepEqual(drawn, ['all', 'all'], '之後照常');
+});
+
+test('選字的那一格被拿掉、焦點移走：馬上照常畫', () => {
+  for (const gone of [(el) => { el.isConnected = false; }, (el) => { el.ownerDocument.activeElement = null; }]) {
+    drawn = [];
+    const el = box();
+    ime('compositionstart', el);
+    gone(el);
+    redraw();
+    assert.deepEqual(drawn, ['all']);
+    ime('compositionend', el);
+  }
+});
+
+test('選字停著不動滿 10 秒補畫；有動就重算', () => {
+  const el = box();
+  ime('compositionstart', el);
+  redraw();
+  mock.timers.tick(LONGEST_MS - 1);
+  ime('compositionupdate', el);
+  mock.timers.tick(LONGEST_MS - 1);
+  assert.deepEqual(drawn, []);
+  mock.timers.tick(1);
+  mock.timers.tick(0);
+  assert.deepEqual(drawn, ['all']);
+});
+
+test('瀏覽器漏送選字結束：下一個一般的輸入就算結束', () => {
+  const el = box();
+  ime('compositionstart', el);
+  redraw();
+  ime('input', el, { isComposing: false });
+  mock.timers.tick(0);
+  assert.deepEqual(drawn, ['all']);
+});
+
+test('選完字時正按著按鈕：等放開才補畫', () => {
+  const el = box();
+  ime('compositionstart', el);
+  redraw();
+  down();
+  ime('compositionend', el);
+  mock.timers.tick(0);
+  assert.deepEqual(drawn, []);
+  up();
+  click();
+  mock.timers.tick(0);
+  assert.deepEqual(drawn, ['all']);
+});
+
 test('欠著的同一種只補一次，不同種各補一次，照先後', () => {
   down();
   redraw('all');

@@ -429,7 +429,7 @@ pub(super) fn every_review_asks(frozen: &Frozen) -> bool {
 }
 
 /// 第 `step` 格是審計畫、題目問過「要不要先給使用者看」。
-pub fn asks_to_look(frozen: &Frozen, step: usize) -> bool {
+fn asks_to_look(frozen: &Frozen, step: usize) -> bool {
     grant::reviews_plan(&frozen.table).contains(&step) && asked(frozen, step)
 }
 

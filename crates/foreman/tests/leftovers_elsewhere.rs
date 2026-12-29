@@ -9,7 +9,7 @@ mod leftovers_common;
 mod store_common;
 
 use foreman::store::said::SaidLeftover;
-use foreman::store::{By, JobId, Project};
+use foreman::store::{By, ChoreDrop, JobId, Project};
 use foreman_core::decide::Status;
 use leftovers_common::*;
 
@@ -93,6 +93,36 @@ fn it_goes_to_the_list_of_that_project() {
         assert!(!said.contains(not), "{not}：{said}");
     }
     assert_eq!(t.states(), "batch open batch batch");
+}
+
+/// 網頁的清單：送到別的專案的列在那個專案、來源照樣點得到；換過去的這邊不留，指令拿掉的不再列。
+#[test]
+fn the_page_lists_it_under_the_project_it_went_to() {
+    let mut t = two("else-page");
+    t.wrapped(&[("甲", "ai")]);
+    t.ticks(1);
+    let page = |t: &T| -> Vec<String> {
+        let all = foreman::web::data::home(&t.reader(), t.now).unwrap();
+        let one = |c: &serde_json::Value| {
+            format!("{} {} {}", c["project"], c["what"], c["from"][0]["id"]).replace('"', "")
+        };
+        all["chores"].as_array().unwrap().iter().map(one).collect()
+    };
+    assert_eq!(page(&t), ["foreman 甲 1"]);
+    let moved = SaidLeftover {
+        same_as: Some(1),
+        ..to("shop", "甲")
+    };
+    t.left(vec![moved, to("shop", "店名錯字")]);
+    t.ticks(2);
+    assert_eq!(page(&t), ["shop 甲 2", "shop 店名錯字 2"]);
+    let act = ChoreDrop {
+        chore: t.list()[0].id,
+        why: words("不用做"),
+        editor: false,
+    };
+    t.h.drop_chore(act).unwrap();
+    assert_eq!(page(&t), ["shop 店名錯字 2"]);
 }
 
 /// 兩個專案各報同一件、後報的寫了那邊的號：清單只有一筆，列得出兩個來源；內容用原本那筆的，所以不管這次寫了什麼。

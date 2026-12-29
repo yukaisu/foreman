@@ -12,6 +12,7 @@
 //! - 停在先看那關的改版工作只出改版報告（`revisions`），不列進 `jobs`（`src/upgrade_view.rs`）。
 //! - 還沒接上的那幾欄（沒給 `--digest` 時含每日整理）整欄不放（見格式說明「可以整欄不給的」），不給空值：空值會被畫成「真的沒有」。
 
+mod chores;
 mod extra;
 pub(crate) mod files;
 mod job;
@@ -154,6 +155,7 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "health": health,
             "accounts": accounts,
             "wrap_up": wrap::wrap_up(s, now)?,
+            "chores": chores::chores(s, now)?,
             "new_job": s.new_job()?,
             "when_met": when_met,
         });
