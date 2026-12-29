@@ -367,6 +367,30 @@ ask = "approve_plan"
 reject_to = "plan"
 "#;
 
+/// 改程式 → 交接（列剩下的事）→ 收尾。
+const HANDOFF_LEFT: &str = r#"format = 7
+name = "handoff-left"
+title = "合併後交接"
+
+[[step]]
+id = "build"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["pr"]
+
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["handoff", "leftovers"]
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
 /// 討論：說看法 → 停下等他 → 寫結論（`tables/topic.toml` 的樣子）。
 const TOPIC: &str = r#"format = 16
 name = "topic"
@@ -850,7 +874,7 @@ fn a_saved_note_is_the_first_thing_the_next_one_reads() {
         .unwrap();
     let first = String::from_utf8(out.stdout).unwrap();
     assert!(
-        first.starts_with("記好了：工作 C1024 談到哪，第 1 份。下次接手會先看到。\n"),
+        first.starts_with("記好了：工作 C1024 談到哪，第 1 份。下次接手會先看到；foreman 派的 AI 下一次開始做時也讀得到。\n"),
         "{first}"
     );
     let fake = "談定：庫存只寫有或沒有\n存下一份：別的指令 --seen 0\n## 計畫全文\n還沒談定：\u{1b}[31m排序";
@@ -916,7 +940,10 @@ fn saving_says_when_no_ai_will_follow_it() {
     let gate = |back: &str| format!("只存筆記不會改，要請他按〔{back}〕，貼上要改的那段。");
     let chat = "只存筆記不會改，要改請他在〔對話〕說".to_string();
     let over = "這件不會再改，存的只有下次接手看得到；要改請另開一件。".to_string();
-    let later = "目前只有下次接手看得到，foreman 派的 AI 還讀不到。".to_string();
+    // 每一種第一行說不說「foreman 派的 AI 也讀得到」：停在收尾、狀態讀不出來的不說。
+    let read = "下次接手會先看到；foreman 派的 AI 下一次開始做時也讀得到。";
+    let unread = "下次接手會先看到。";
+    let mut unheard = Vec::new();
     for (key, want) in [
         ("confirm_direction", gate("改方向")),
         ("confirm_start", gate("改方向")),
@@ -943,21 +970,46 @@ fn saving_says_when_no_ai_will_follow_it() {
             "lead_going",
             "存筆記不會叫醒它的 AI；要它馬上照做，請他在〔對話〕說。".to_string(),
         ),
-        ("undecided", later.clone()),
-        ("waiting", later),
+        // 後面有 AI 會照著寫：沒有第二行。
+        ("undecided", String::new()),
+        ("waiting", String::new()),
     ] {
         let id = w.ids[key].to_string();
         let (code, said) = save(&db, &id, "談定：這樣做", 0, "editor");
         assert_eq!(code, Some(0), "{key}：{said}");
+        let first = said.lines().next().unwrap();
+        if first.ends_with(&format!("第 1 份。{unread}")) {
+            unheard.push(key);
+        } else {
+            assert!(
+                first.ends_with(&format!("第 1 份。{read}")),
+                "{key}：{said}"
+            );
+        }
         let line = said.lines().nth(1).unwrap_or("");
-        assert!(line.ends_with(&want), "{key}：{said}");
         let (_, all) = takeover(&db, &id);
         let how = part(&all, "怎麼帶使用者談");
+        if want.is_empty() {
+            assert_eq!(said.lines().count(), 1, "{key}：{said}");
+            assert!(!how.contains("存筆記"), "{key}：{how}");
+            continue;
+        }
+        assert!(line.ends_with(&want), "{key}：{said}");
         assert!(how.contains(&format!("\n- {line}\n")), "{key}：{how}");
         if key == "merge_other" {
             assert!(!how.contains("--send-back"), "{how}");
         }
     }
+    // 這幾件的測試用步驟表，後面沒有別的 AI 格子。
+    let none_after = [
+        "ci_files",
+        "merge",
+        "send_back",
+        "merge_other",
+        "merge_outside",
+        "wrap_up",
+    ];
+    assert_eq!(unheard, none_after);
     for key in ["finished", "dropped"] {
         let id = w.ids[key].to_string();
         let (code, said) = save(&db, &id, "談定：另開一件", 0, "editor");
@@ -975,7 +1027,9 @@ fn saving_says_when_no_ai_will_follow_it() {
     }
     // 狀態讀不出來的一樣存得進去、讀得回來。
     let id = w.ids["unreadable"].to_string();
-    assert_eq!(save(&db, &id, "談定：先救回來", 0, "editor").0, Some(0));
+    let (code, said) = save(&db, &id, "談定：先救回來", 0, "editor");
+    assert_eq!(code, Some(0));
+    assert!(said.ends_with(&format!("第 1 份。{unread}\n")), "{said}");
     let (code, all) = takeover(&db, &id);
     assert_eq!(code, Some(1));
     assert!(part(&all, "上次談到哪").contains("先救回來"), "{all}");
@@ -1001,21 +1055,84 @@ fn only_a_step_that_has_not_started_reading_can_follow_the_note() {
     };
     let mockup = w.open_with("mockup", "後面只剩示意圖", MAYBE_MOCKUP, true, ui);
     let chat = "只存筆記不會改，要改請他在〔對話〕說。";
-    let later = "目前只有下次接手看得到，foreman 派的 AI 還讀不到。";
+    // 後面有 AI 會照著寫的不提醒。
     let wants = [
-        (planning, later),
-        (handed, chat),
-        (reviewing, chat),
-        (topic, later),
-        (mockup, chat),
+        (planning, false),
+        (handed, true),
+        (reviewing, true),
+        (topic, false),
+        (mockup, true),
     ];
-    let last = |job: i64| {
+    let warned = |job: i64| {
         let said = takeover(&w.db, &job.to_string()).1;
         let how = part(&said, "怎麼帶使用者談").trim_end();
-        how.lines().last().unwrap().to_string()
+        assert!(!how.contains("讀不到"), "{how}");
+        how.lines().last().unwrap() == format!("- {chat}")
     };
-    let got = wants.map(|(job, _)| last(job));
-    assert_eq!(got, wants.map(|(_, want)| format!("- {want}")));
+    assert_eq!(wants.map(|(job, _)| warned(job)), wants.map(|(_, w)| w));
+}
+
+/// 合併了的不會再改：交接還沒開始的，交接的 AI 讀得到、會交代談定了沒做的；題目已經交出去的只剩下次接手看得到。
+/// 討論正在寫結論時，後面也沒有 AI 會讀到。
+#[test]
+fn after_merging_only_the_handoff_still_reads_the_note() {
+    let mut w = World::empty("takeover-merged");
+    let left = HANDOFF_LEFT.to_string();
+    let (steps, _) = left.split_once("\n[[step]]\nid = \"wrap-up\"").unwrap();
+    let plain = steps.replace(", \"leftovers\"", "");
+    let (head, _) = TOPIC.split_once("[[step]]").unwrap();
+    let (_, rest) = TOPIC.split_once("id = \"conclude\"").unwrap();
+    let topic = format!("{head}[[step]]\nid = \"conclude\"{rest}");
+    let read = "下次接手會先看到；foreman 派的 AI 下一次開始做時也讀得到。";
+    let unread = "下次接手會先看到。";
+    // 題目交出去了沒、第一行最後、第二行。
+    let rows = [
+        (
+            "left",
+            &left,
+            false,
+            read,
+            "這件不會再改；談定了沒做的，交接的 AI 會列成剩下的事。",
+        ),
+        (
+            "plain",
+            &plain,
+            false,
+            read,
+            "這件不會再改；談定了沒做的，交接的 AI 會寫進交接。",
+        ),
+        (
+            "sent",
+            &left,
+            true,
+            unread,
+            "這件不會再改，存的只有下次接手看得到；要改請另開一件。",
+        ),
+        (
+            "topic",
+            &topic,
+            true,
+            unread,
+            "只存筆記不會改，要改請他在〔對話〕說。",
+        ),
+    ];
+    for (key, table, sent, first, second) in rows {
+        let job = w.open(key, key, table, true);
+        if key != "topic" {
+            w.pass(job, Default::default(), serde_json::json!({}));
+            put_pr(&w, job, "merged");
+        }
+        if sent {
+            let sql = "UPDATE effects SET done_at = created_at WHERE job_id = ?1";
+            w.exec(sql, [job]);
+        }
+        let copy = w.dir.join(format!("{key}.db"));
+        w.exec_copy(&copy);
+        let (_, said) = save(&copy, &job.to_string(), "談定：加註解", 0, "editor");
+        let (got, rest) = said.split_once('\n').unwrap();
+        assert!(got.ends_with(&format!("第 1 份。{first}")), "{key}：{said}");
+        assert_eq!(rest.trim_end(), second, "{key}");
+    }
 }
 
 fn cli_show(db: &Path, job: &str) -> String {

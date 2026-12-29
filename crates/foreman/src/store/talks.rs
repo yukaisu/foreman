@@ -4,7 +4,7 @@
 //! 不寫進 `chat`：那裡的字都當成使用者說的，AI 記錯一句，後面就會當成他的命令照做。
 //! 兩個分頁都在談時，後存的那個要先讀過前一份：帶的份數（`seen`）不是現在最新的就不收。
 
-use super::read::Reader;
+use super::read::{Reader, text_handed_at};
 use super::{JobId, Millis, StoreError, Words};
 use foreman_core::said::{HANDOFF, MOCKUP, PLAN, TAKE};
 use foreman_core::table::{Body, Table};
@@ -65,8 +65,14 @@ pub(super) fn write_talk(
 }
 
 fn latest(conn: &Connection, job: JobId) -> Result<Option<JobTalk>, StoreError> {
-    let sql = "SELECT n, note, at FROM job_talks WHERE job_id = ?1 ORDER BY n DESC LIMIT 1";
-    let row = conn.query_row(sql, [job], |r| {
+    before(conn, job, Millis::MAX)
+}
+
+/// `at` 之前（不含）存的最新一份。
+fn before(conn: &Connection, job: JobId, at: Millis) -> Result<Option<JobTalk>, StoreError> {
+    let sql =
+        "SELECT n, note, at FROM job_talks WHERE job_id = ?1 AND at < ?2 ORDER BY n DESC LIMIT 1";
+    let row = conn.query_row(sql, [job, at], |r| {
         Ok(JobTalk {
             n: r.get(0)?,
             note: r.get(1)?,
@@ -76,10 +82,27 @@ fn latest(conn: &Connection, job: JobId) -> Result<Option<JobTalk>, StoreError> 
     Ok(row.optional()?)
 }
 
+/// 寫現在這份計畫的 AI 讀到的是哪一份：題目交出去之前存的最新一份。同一毫秒的當沒讀到：寧可多提醒一次。
+/// 沒讀到、還沒有計畫是 `None`。
+pub(in crate::store) fn read_by_plan(
+    conn: &Connection,
+    job: JobId,
+) -> Result<Option<JobTalk>, StoreError> {
+    match text_handed_at(conn, job, PLAN)? {
+        Some(at) => before(conn, job, at),
+        None => Ok(None),
+    }
+}
+
 impl Reader {
     /// 最新一份；沒存過是 `None`。
     pub fn job_talk(&self, job: JobId) -> Result<Option<JobTalk>, StoreError> {
         latest(self.conn(), job)
+    }
+
+    /// 見 `read_by_plan`。
+    pub fn talk_read_by_plan(&self, job: JobId) -> Result<Option<JobTalk>, StoreError> {
+        read_by_plan(self.conn(), job)
     }
 }
 
@@ -94,8 +117,11 @@ pub fn heeds(table: &Table, step: usize) -> bool {
     else {
         return false;
     };
+    writes_from_talk(gives, *gives_criteria, table.no_changes)
+}
+
+/// 這一格交的東西是不是還在定要做什麼。題目怎麼寫（`worker/parts.rs`）與存了有沒有人照做（`heeds`）問同一支。
+pub fn writes_from_talk(gives: &[String], gives_criteria: bool, no_changes: bool) -> bool {
     let any = |kinds: &[&str]| gives.iter().any(|g| kinds.contains(&g.as_str()));
-    *gives_criteria
-        || any(&["direction", MOCKUP, PLAN, TAKE])
-        || (table.no_changes && any(&[HANDOFF]))
+    gives_criteria || any(&["direction", MOCKUP, PLAN, TAKE]) || (no_changes && any(&[HANDOFF]))
 }

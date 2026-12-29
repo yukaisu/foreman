@@ -440,6 +440,19 @@ pub fn mark(db: &Path) -> Option<i32> {
     (conn.pragma_query_value(None, "application_id", |r| r.get(0))).ok()
 }
 
+/// 現在這份 `kind`（`plan`、`direction`…）的題目何時交給 AI；沒交過、查不到時間是 `None`。
+/// 只看已經交回的那份，正在重寫的不算（那次用 `handed_times`）。
+/// 不用 `runs.started_at`：那是輪到這一格的時間，等電腦、等額度時會早好幾分鐘。
+pub(in crate::store) fn text_handed_at(
+    conn: &Connection,
+    job: JobId,
+    kind: &str,
+) -> Result<Option<Millis>, StoreError> {
+    let sql = "SELECT min(done_at) FROM effects WHERE job_id = ?1 AND kind = 'run' \
+        AND json_extract(effect, '$.run') = (SELECT max(run) FROM texts WHERE job_id = ?1 AND kind = ?2)";
+    Ok(conn.query_row(sql, params![job, kind], |r| r.get(0))?)
+}
+
 impl Reader {
     pub(super) fn conn(&self) -> &Connection {
         &self.conn
@@ -1273,6 +1286,11 @@ impl Reader {
     /// 最後一次讀到的 7 天用量；還沒讀過是 `None`。
     pub fn pace(&self) -> Result<Option<super::PaceRow>, StoreError> {
         super::apply::pace::reading(&self.conn)
+    }
+
+    /// 見 `text_handed_at`。
+    pub fn text_handed_at(&self, job: JobId, kind: &str) -> Result<Option<Millis>, StoreError> {
+        text_handed_at(&self.conn, job, kind)
     }
 
     /// 還沒結束的每次執行，叫 AI 做那一格的那筆要做的事是什麼時候交給工人的（那筆標做完的時間）。

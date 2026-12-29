@@ -70,11 +70,11 @@ use super::helpers::{HELPERS_FILE, HelperLine, read_helpers_each};
 use super::lead;
 use super::lessons;
 use super::message::{
-    AiKind, AnsweredByChecks, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, OnlyChecks,
-    Order, OrderBrief, OrderCard, OrderChanges, OrderChangesPr, OrderCriteria, OrderGiven,
-    OrderLessons, OrderMockup, OrderRead, OrderShots, OrderTitle, Outcome, Quota, RESULT_FILE,
-    ReadError, SaidText, TookOver, read_ai_said, read_beat, read_finish, read_heard, read_json,
-    read_order, run_dir, write_json, write_order, write_say,
+    AiKind, AnsweredByChecks, Beat, CollectKind, EditorTalk, FORMAT, Finish, Launch, ORDER_FILE,
+    OnlyChecks, Order, OrderBrief, OrderCard, OrderChanges, OrderChangesPr, OrderCriteria,
+    OrderGiven, OrderLessons, OrderMockup, OrderRead, OrderShots, OrderTitle, Outcome, Quota,
+    RESULT_FILE, ReadError, SaidText, TookOver, read_ai_said, read_beat, read_finish, read_heard,
+    read_json, read_order, run_dir, write_json, write_order, write_say,
 };
 use super::name::Names;
 use super::outputs;
@@ -115,7 +115,8 @@ use crate::store::snap::AccountRow;
 use crate::store::writer::Handle;
 use crate::store::{
     AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PrEnd, PrSaid, ProcId,
-    Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite, review_may_hold,
+    Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite, is_plan_review,
+    review_may_hold,
 };
 use crate::workspace::RefError;
 use crate::workspace::{self, Places};
@@ -1528,6 +1529,17 @@ impl<V: Services> Watcher<V> {
             }
             mockup_talk = talk.said;
         }
+        // 審計畫的看寫那份計畫時的筆記，不是最新的：計畫寫好之後才談的，不能拿來說計畫寫錯。拍圖的不給：它只拍圖。
+        let of_plan = is_plan_review(table, step);
+        let editor_talk = if gives.iter().any(|g| g == SHOTS) {
+            Ok(None)
+        } else if of_plan {
+            self.reader.talk_read_by_plan(job)
+        } else {
+            self.reader.job_talk(job)
+        };
+        let editor_talk = (editor_talk.map_err(|e| NoOrder::Later(e.to_string()))?)
+            .map(|t| EditorTalk::of(t, of_plan));
         // 後來改成不碰畫面的不給：那是舊圖。拍的那格也不給，免得直接交。
         let ui_changed = r.row.job.facts.get(UI_CHANGED) == Some(&Value::Bool(true));
         let shots = if ui_changed && !gives.iter().any(|g| g == SHOTS) {
@@ -1547,6 +1559,7 @@ impl<V: Services> Watcher<V> {
             risk,
             mockup,
             mockup_talk,
+            editor_talk,
             shots,
             changes: if looks {
                 Some(self.changes_for(job, &r.row.project)?)

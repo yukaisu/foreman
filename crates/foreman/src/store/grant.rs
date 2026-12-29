@@ -944,6 +944,11 @@ pub(in crate::store) fn reviews_code(table: &Table) -> Vec<usize> {
     reviews(table).1
 }
 
+/// 第 `step` 格是審計畫的。
+pub fn is_plan_review(table: &Table, step: usize) -> bool {
+    reviews_plan(table).contains(&step)
+}
+
 /// 審計畫的格子。
 pub(super) fn reviews_plan(table: &Table) -> Vec<usize> {
     reviews(table).0

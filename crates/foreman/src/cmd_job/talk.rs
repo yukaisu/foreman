@@ -19,7 +19,8 @@ use crate::web::press::table::buttons;
 use foreman_core::decide::{Status, Why, retry_to};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, touches_ui};
 use foreman_core::place::{Place, may_go};
-use foreman_core::table::{Body, MERGE, Table, WRAP_UP, send_back_to};
+use foreman_core::said::{HANDOFF, LEFTOVERS, SHOTS};
+use foreman_core::table::{Body, MERGE, Step, Table, WRAP_UP, send_back_to};
 use std::path::Path;
 
 pub fn save(ctx: &Ctx, job: JobId, file: &Path, seen: i64) -> u8 {
@@ -57,6 +58,8 @@ pub fn save(ctx: &Ctx, job: JobId, file: &Path, seen: i64) -> u8 {
             let ended = live.is_some_and(|(_, r, _)| ended(r));
             let then = if ended {
                 "這件已經結束，不會再有 AI 讀到。"
+            } else if live.is_some_and(|(reader, r, _)| read_later(reader, r).unwrap_or(false)) {
+                "下次接手會先看到；foreman 派的 AI 下一次開始做時也讀得到。"
             } else {
                 "下次接手會先看到。"
             };
@@ -123,6 +126,27 @@ pub fn ended(r: &Readable) -> bool {
         || matches!(r.row.job.status, Status::Done | Status::Cancelled)
 }
 
+/// 現在存的筆記，從第幾格起的 AI 才讀得到：題目已經交出去的那一格讀不到，停下、排隊還沒交出去的，下一次開始做才讀。
+fn unsent_from(reader: &Reader, r: &Readable) -> Result<usize, StoreError> {
+    let status = &r.row.job.status;
+    let handed = match status {
+        Status::Running { run, .. } => reader.handed_times()?.contains_key(&(r.row.id, *run)),
+        _ => false,
+    };
+    Ok(step_of(status).unwrap_or(0) + usize::from(handed))
+}
+
+/// 後面還有 AI 會拿到現在存的這份（拍圖的不給，見 `watch.rs` 的 `order`）；統籌工作的每次叫醒都讀。
+fn read_later(reader: &Reader, r: &Readable) -> Result<bool, StoreError> {
+    let Some(table) = &r.table else {
+        return Ok(false);
+    };
+    let from = unsent_from(reader, r)?;
+    let gets =
+        |s: &Step| matches!(&s.body, Body::Ai { gives, .. } if !gives.iter().any(|g| g == SHOTS));
+    Ok(is_lead(Some(table)) || table.steps.iter().skip(from).any(gets))
+}
+
 /// 存了筆記也不會有 AI 照做時，要請使用者做什麼（不帶句號）；已經結束的是 `None`。由上往下，中了就停。
 pub fn unheeded(
     reader: &Reader,
@@ -139,11 +163,22 @@ pub fn unheeded(
     }
     let pr = reader.pr_row(r.row.id)?;
     let pr = pr.as_ref().map(|p| p.state.as_str());
-    let at = step_of(status);
     // 沒在做的，面板上沒有那張卡。
     let goes = may_go(r.row.place, r.row.started);
+    let from = unsent_from(reader, r)?;
     if over(status, Some(table), pr) {
-        let said = "這件不會再改，存的只有下次接手看得到；要改請另開一件";
+        // 後面還有交接的 AI：它讀得到，會交代談定了沒做的。
+        let wraps = (table.steps.iter().skip(from)).find_map(|s| match &s.body {
+            Body::Ai { gives, .. } if gives.iter().any(|g| g == HANDOFF) => Some(gives),
+            _ => None,
+        });
+        let said = match wraps {
+            Some(gives) if gives.iter().any(|g| g == LEFTOVERS) => {
+                "這件不會再改；談定了沒做的，交接的 AI 會列成剩下的事"
+            }
+            Some(_) => "這件不會再改；談定了沒做的，交接的 AI 會寫進交接",
+            None => "這件不會再改，存的只有下次接手看得到；要改請另開一件",
+        };
         return Ok(Some(said.to_string()));
     }
     if let Status::WaitingYou {
@@ -198,17 +233,10 @@ pub fn unheeded(
             )));
         }
     }
-    // 題目已經交出去的那一格讀不到新的筆記；停下、排隊還沒交出去的，下一次開始做才讀。
-    let handed = match status {
-        Status::Running { run, .. } => reader.handed_times()?.contains_key(&(r.row.id, *run)),
-        _ => false,
-    };
-    let now = at.unwrap_or(0);
-    let mut ahead = (table.steps.iter().enumerate()).skip(now);
-    // 有條件的格子（示意圖）可能會跳過，不算。
-    if ahead.any(|(n, s)| s.when.is_empty() && heeds(table, n) && !(n == now && handed)) {
-        let said = "目前只有下次接手看得到，foreman 派的 AI 還讀不到";
-        return Ok(Some(said.to_string()));
+    let mut ahead = (table.steps.iter().enumerate()).skip(from);
+    // 後面有 AI 會照著寫。有條件的格子（示意圖）可能會跳過，不算。
+    if ahead.any(|(n, s)| s.when.is_empty() && heeds(table, n)) {
+        return Ok(None);
     }
     let mut said = "只存筆記不會改，要改請他在〔對話〕說".to_string();
     let broken = matches!(
@@ -218,7 +246,7 @@ pub fn unheeded(
             ..
         }
     );
-    if broken && sends_back_to_ai(table, now) {
+    if broken && sends_back_to_ai(table, from) {
         said.push_str("；或由你下 `job retry --send-back`，他說了才下");
     }
     Ok(Some(said))

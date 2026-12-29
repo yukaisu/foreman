@@ -3,7 +3,8 @@
 //! 印的與記成看過的是同一次讀取算出來的，一起存進派工單；收結果只認那一張，途中發生的留給下一次。
 
 use super::chat::cut;
-use super::message::{ChatLine, Finish, LeadBrief, MayAdd, Outcome};
+use super::message::{ChatLine, EditorTalk, Finish, LeadBrief, MayAdd, Outcome};
+use super::parts::editor_talk_text;
 use crate::cmd_job::show::wait_states;
 use crate::cmd_job::text::{self, Steps};
 use crate::store::read::Reader;
@@ -112,6 +113,7 @@ pub fn brief(
             cut,
             left_out,
             ai_said: f.ai_said,
+            editor_talk: (reader.job_talk(row.id)?).map(|t| EditorTalk::of(t, false)),
             seen: f.seen,
             may_add,
         };
@@ -220,16 +222,23 @@ pub fn push(text: &mut String, lead: &LeadBrief) {
         }
     }
     let _ = write!(text, "\n## 這次為什麼叫你\n\n{}\n", lead.why);
-    let mut list = |title: &str, all: &[String]| {
+    let list = |text: &mut String, title: &str, all: &[String]| {
         if !all.is_empty() {
             let _ = write!(text, "\n## {title}\n\n- {}\n", all.join("\n- "));
         }
     };
-    list("底下的工作", &lead.under);
-    list("最近的調整", &lead.changes);
-    list("使用者剛說的", &lead.fresh);
-    list("使用者之前說過的", &lead.said);
-    list("AI 最近說的", &lead.ai_said);
+    list(text, "底下的工作", &lead.under);
+    list(text, "最近的調整", &lead.changes);
+    list(text, "使用者剛說的", &lead.fresh);
+    list(text, "使用者之前說過的", &lead.said);
+    if let Some(t) = &lead.editor_talk {
+        let _ = write!(
+            text,
+            "\n## 編輯器裡談到的\n\n{}跟使用者說過的話不同時照他的話。談定的拿來判斷接著做什麼，還沒談定的不要替他決定。\n",
+            editor_talk_text(t)
+        );
+    }
+    list(text, "AI 最近說的", &lead.ai_said);
     if lead.cut + lead.left_out > 0 {
         let _ = write!(
             text,

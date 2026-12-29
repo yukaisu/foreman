@@ -31,7 +31,7 @@ pub mod writer;
 /// 給寫交接的 AI 看的：要改別的專案的檔的小事能歸到哪裡。
 pub use apply::chore_home::Elsewhere;
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
-pub use apply::grant::{ThroughStop, through_stop};
+pub use apply::grant::{ThroughStop, is_plan_review, through_stop};
 pub use apply::lane::{
     LaneChoices, LaneProject, PURPOSE_MAX as LANE_PURPOSE_MAX, SAME_MS as LANE_SAME_MS,
     TABLES as LANE_TABLES, TITLE_MAX as LANE_TITLE_MAX,

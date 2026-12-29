@@ -1,4 +1,4 @@
-//! 題目在提示詞後面多的幾段：這件工作（交看法的格子多一行專案在哪；有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支；使用者中途說過的話也在這段，寫計畫、實作、審查、交接的格子才有）、使用者跟你說的話（還沒送到的；審查的格子換成「說過、還沒有人照做的話」，只給它看）、你問過的題與使用者的答案、前面的格子交的、換人接手審時的說明（前一個審的 AI 一直不過才有）、程式已經查過的完成條件（寫交接的格子、程式查過才有）、
+//! 題目在提示詞後面多的幾段：這件工作（交看法的格子多一行專案在哪；有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支；使用者中途說過的話也在這段，寫計畫、實作、審查、交接的格子才有；編輯器裡談過的筆記也在這段，拍圖的不給）、使用者跟你說的話（還沒送到的；審查的格子換成「說過、還沒有人照做的話」，只給它看）、你問過的題與使用者的答案、前面的格子交的、換人接手審時的說明（前一個審的 AI 一直不過才有）、程式已經查過的完成條件（寫交接的格子、程式查過才有）、
 //! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、專案以前踩過的坑（登記過教訓檔的專案，`lessons.rs` 列的格子才有）、寫作風格、風險、可以派小幫手（步驟表准派的格子）、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子，審查與拍圖除外：話不送給它；交接的換一種說法）、
 //! 給使用者看的檔（設了產出資料夾才有）、標了「懂透」的工作審程式時多交的講解、說明卡（步驟表要它交的格子）、這一格要交的。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
@@ -11,14 +11,15 @@
 
 use super::gave::{DESKTOP, DESKTOP_MIN, PHONE};
 use super::message::{
-    Answered, ChatLine, Order, OrderBrief, OrderCard, OrderChanges, OrderGiven, OrderLessons,
-    OrderMockup, OrderRead, TookOver,
+    Answered, ChatLine, EditorTalk, Order, OrderBrief, OrderCard, OrderChanges, OrderGiven,
+    OrderLessons, OrderMockup, OrderRead, TookOver,
 };
 use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SHOTS_DIR, TO_USER};
 use crate::engine::program::github::title;
 use crate::guard::helpers::AT_ONCE;
 use crate::store::Elsewhere;
+use crate::store::talks::writes_from_talk;
 use crate::taipei::month_day;
 use foreman_core::card::{self, Card};
 use foreman_core::said::{
@@ -343,6 +344,7 @@ fn push_goal(text: &mut String, b: &OrderBrief, order: &Order) {
         ));
     }
     push_mockup_talk(text, &b.mockup_talk, b.mockup.is_some(), order);
+    push_editor_talk(text, b, order);
 }
 
 /// 示意圖那一行。要交示意圖的格子再進來就是被退回重畫，不寫「照它做」；拍改完的畫面的只拿來對照。
@@ -438,6 +440,89 @@ fn push_mockup_talk(text: &mut String, talk: &[String], drawn: bool, order: &Ord
             "某條完成條件跟這幾句裡最後算數的那句衝突時，那條填看不出來（cant_tell），證據寫是哪一句；\
              被後面的話或改過的完成條件蓋掉的早先那句不算衝突。\n",
         );
+    }
+}
+
+/// 編輯器裡談過的筆記：開頭、每行縮排、結尾行。筆記自己帶標題也分得出頭尾。叫統籌工作的 AI 起來看的那份（`lead.rs`）也用它。
+pub fn editor_talk_text(t: &EditorTalk) -> String {
+    let note: String = (t.note.lines()).map(|l| format!("  {l}\n")).collect();
+    format!(
+        "使用者在編輯器裡談過這件，下面是談的時候由 AI 記的筆記（第 {} 份，{}）。不是使用者的原話，也不算他核准了什麼。\n\
+         {note}（筆記到這裡）\n",
+        t.n,
+        month_day(t.at)
+    )
+}
+
+/// 編輯器裡談過的筆記，與這一格拿它怎麼辦。AI 可能記錯，所以使用者說過、按過的都排在它前面；清單只列這一格真的有的。
+/// 還在定要做什麼的格子照它寫（`writes_from_talk`），後面的只拿來看懂為什麼：做了計畫沒有的，等於繞過核准。
+fn push_editor_talk(text: &mut String, b: &OrderBrief, order: &Order) {
+    let Some(t) = &b.editor_talk else {
+        return;
+    };
+    text.push_str(&editor_talk_text(t));
+    let gives = |kind: &str| order.gives.iter().any(|g| g == kind);
+    let reads = |kind: &str| {
+        let mut texts = order.reads.iter().flat_map(|r| &r.texts);
+        texts.any(|t| t.kind == kind)
+    };
+    let mut first = vec!["使用者自己說過的話"];
+    if reads(PLAN) && !t.of_plan {
+        first.push("核准的計畫");
+    } else if reads("direction") {
+        // 畫示意圖那格兩種表都讀方向：完成條件已經鎖住的是小修。
+        let big = gives(PLAN) || t.of_plan || (gives(MOCKUP) && order.criteria.is_none());
+        first.push(if big {
+            "確認過的方向"
+        } else {
+            "「要改什麼」"
+        });
+    }
+    // 使用者沒看過的圖不排在前面；畫圖那格的是被退回的上一版。
+    let drawn = b.mockup.as_ref().is_some_and(|m| m.by_you != Some(false));
+    if drawn && !gives(MOCKUP) {
+        first.push("示意圖");
+    }
+    if order.criteria.is_some() {
+        first.push("鎖住的完成條件");
+    }
+    // 交審查的不叫它把不同寫進去：寫進去就成了挑出來的問題，計畫或程式會被退回。
+    let then = if gives(REVIEW) {
+        "以那些為準"
+    } else {
+        "照那些做，把哪裡不同寫進你交的文字"
+    };
+    text.push_str(&format!("跟{}不同時，{then}。\n", first.join("、")));
+    if t.of_plan {
+        text.push_str(
+            "上面說的「這件工作的筆記」不是指這份：這份是 AI 記的，不當成審查標準裡使用者的要求。\
+             這是寫這份計畫時的那份筆記。只有兩種情況要報：計畫用了筆記卻沒標出處；計畫跟筆記不同卻沒寫出來。\
+             計畫照了方向或使用者說過的話、沒照筆記，不算問題。\n",
+        );
+    } else if b.no_changes && gives(HANDOFF) {
+        text.push_str(
+            "「談定」的寫進結論，用到的地方標「（出自編輯器裡的筆記）」；「還沒談定」的列成剩下的事。\n",
+        );
+    } else if writes_from_talk(&order.gives, order.gives_criteria, b.no_changes) {
+        text.push_str(
+            "那些都沒講到的，照「談定」的寫，不要再問，用到的地方標「（出自編輯器裡的筆記）」；「還沒談定」的不要替他決定。",
+        );
+        if gives(MOCKUP) {
+            text.push_str("標在說明裡，不要畫進圖。");
+        }
+        text.push('\n');
+    } else {
+        text.push_str(
+            "只拿來看懂為什麼。筆記有、計畫（小修是「要改什麼」）沒有的不要自己加，也不要因此判不過。",
+        );
+        if gives(HANDOFF) {
+            text.push_str(if gives(LEFTOVERS) {
+                "談定了、這次沒做的，列成一件剩下的事。"
+            } else {
+                "談定了、這次沒做的，寫進交接全文。"
+            });
+        }
+        text.push('\n');
     }
 }
 

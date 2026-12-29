@@ -15,6 +15,7 @@ use crate::read_file::{self, RUN_FILE_MAX, is_odd, read_regular};
 pub use crate::store::chat::{AiSaid, ChatLine, Heard};
 use crate::store::said::Image;
 pub use crate::store::said::{Answered, Goes, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
+use crate::store::talks::JobTalk;
 use crate::store::{JobId, Millis};
 use foreman_core::card::Card;
 use foreman_core::criteria::ByChecks;
@@ -287,6 +288,9 @@ pub struct LeadBrief {
     /// AI 最近說的幾段。
     #[serde(default)]
     pub ai_said: Vec<String>,
+    /// 使用者在編輯器裡談過時 AI 記的筆記，最新一份；沒談過、舊的派工單是空的，不印。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_talk: Option<EditorTalk>,
     pub seen: foreman_core::decide::WakeSeen,
     /// 可以在底下加工作；題目檔沒教怎麼加的（舊步驟表凍結的那份）、舊的派工單是空的，不印，交了也不收。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -386,6 +390,9 @@ pub struct OrderBrief {
     /// 不放進 `mockup`：圖複製不成時那一欄會整個拿掉。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mockup_talk: Vec<String>,
+    /// 使用者在編輯器裡談過時 AI 記的筆記：審計畫的格子是寫那份計畫時的那份，其他格子是最新一份，拍圖的不給。沒談過是空的，不印。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_talk: Option<EditorTalk>,
     /// 最近一次拍的改完的畫面：改到畫面、拍過才有，工人複製進 `foreman-from-user/shots/`。拍的那格自己不給，免得交舊的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shots: Option<OrderShots>,
@@ -428,6 +435,28 @@ pub struct OrderBrief {
     /// 專案登記的位置（使用者電腦上那份）：只有交看法（`take`）的格子有，AI 照它去看；專案沒登記是空的，題目改寫沒有登記。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_at: Option<String>,
+}
+
+/// 派工單帶的編輯器筆記（`store/talks.rs`）：第幾份、何時存的、全文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditorTalk {
+    pub n: i64,
+    pub at: Millis,
+    pub note: String,
+    /// 這份是寫現在這份計畫時的那份：只有審計畫的格子是真的，題目照它選字（`parts.rs`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub of_plan: bool,
+}
+
+impl EditorTalk {
+    pub fn of(talk: JobTalk, of_plan: bool) -> EditorTalk {
+        EditorTalk {
+            n: talk.n,
+            at: talk.at,
+            note: talk.note,
+            of_plan,
+        }
+    }
 }
 
 /// 派工單帶的教訓檔：只記幾行與指紋，不存全文（每件工作派好幾次，一份幾十 KB）。要對內容時拿原檔再算一次指紋。
