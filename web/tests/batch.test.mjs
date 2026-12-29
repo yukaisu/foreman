@@ -223,11 +223,60 @@ test('green --github：只認在 GitHub 上綠的；在自己的電腦綠的不�
   }
 });
 
+test('state：那一筆到哪了，每一種的結束碼與印的字；在哪裡跑的分得出來，查不到不說成別種', async () => {
+  const s = site();
+  const a = 'a'.repeat(40);
+  const by = (state, targetUrl, description = '說明', min = 1) => [[live('b'.repeat(40), 'PENDING'), { ...live(a, state, min), status: { context: { ...live(a, state, min).status.context, targetUrl, description } } }]];
+  for (const [plan, code, out] of [
+    [by('SUCCESS', RUN), 0, `全過（在 GitHub，${RUN}）\n`],
+    [by('SUCCESS', null), 0, '全過（只在自己的電腦，換正式版前還要在 GitHub 全過）\n'],
+    [by('FAILURE', RUN, '紅：測試（guard）'), 1, `紅了：測試（guard）（在 GitHub，${RUN}）\n`],
+    [by('FAILURE', null, '在自己的電腦跑：紅：測試（guard）'), 1, '紅了：測試（guard）（在自己的電腦）\n'],
+    [by('PENDING', RUN), 3, `在跑（在 GitHub，${RUN}）\n`],
+    [by('PENDING', null), 3, '在跑（在自己的電腦）\n'],
+    [by('PENDING', RUN, '在跑', 91), 4, '還沒測\n'],
+    [by('ERROR', RUN), 4, '沒跑完\n'],
+    // 別筆在跑、它自己沒標過：不能說成在跑。
+    [[[live('b'.repeat(40), 'PENDING'), live(a)]], 4, '還沒測\n'],
+    [['down'], 2, ''],
+  ]) {
+    const r = await s.run(['state', a], plan);
+    assert.deepEqual([r.code, r.out, r.asked], [code, out, 1], r.err);
+  }
+});
+
+test('state --wait-start：等剛叫的那一輪開始；綠的、紅的馬上回，等不到照現在的說', async () => {
+  const s = site();
+  const a = 'a'.repeat(40);
+  const [none, runs, green, red, broken] = [undefined, 'PENDING', 'SUCCESS', 'FAILURE', 'ERROR'].map((x) => [live(a, x)]);
+  const many = (n, x) => Array(n).fill(x);
+  for (const [name, plan, code, asked, waited] of [
+    ['已經在跑', [runs], 3, 1, false],
+    ['已經全過', [green], 0, 1, false],
+    ['已經紅了：不等', [red], 1, 1, false],
+    ['還沒測，後來在跑', [none, none, runs], 3, 3, true],
+    ['上次沒跑完，重叫後在跑', [broken, runs], 3, 2, true],
+    ['等的時候紅了', [none, red], 1, 2, true],
+    ['一直沒開始', [none], 4, 7, true],
+    ['中間斷線幾次照等，不算它沒開始', [none, ...many(5, 'down'), ...many(5, none), runs], 3, 12, true],
+    ['第一次就查不到', ['down'], 2, 1, false],
+    ['等的時候一直斷線', [none, 'down'], 2, 7, true],
+  ]) {
+    const r = await s.run(['state', a, '--wait-start'], plan, { BATCH_TICK_MS: '1' });
+    assert.deepEqual([r.code, r.asked], [code, asked], `${name}：${r.out}${r.err}`);
+    // 等之前說一句，免得看起來像卡住；只說一次，而且不混進給 stage.sh 讀的那一行。
+    assert.equal(r.err.split('最多等約 3 分鐘').length - 1, waited ? 1 : 0, name);
+    assert.equal(r.out.split('\n').length, code === 2 ? 1 : 2, name);
+  }
+  // 沒帶就只問一次。
+  assert.equal((await s.run(['state', a], [none, runs])).asked, 1);
+});
+
 test('參數寫錯印用法、結束碼 2，什麼都沒問', async () => {
   const s = site();
   for (const args of [
     [], ['stauts'], ['status', '--wiat'], ['status', 'main'], ['status', '--wait', 'rc/x'], ['due'], ['local', 'x'], ['green', 'a', 'b'], ['green', ''], ['green', '--github'], ['green', '--github', ''], ['green', '--github', 'a', 'b'],
-    ['picked'], ['picked', 'a', 'b'], ['keeps', 'a'], ['keeps', 'a', 'b', 'c'],
+    ['state'], ['state', '--wait-start'], ['state', 'a', 'b'], ['state', 'a', '--wait-start', 'b'], ['picked'], ['picked', 'a', 'b'], ['keeps', 'a'], ['keeps', 'a', 'b', 'c'],
   ]) {
     const r = await s.run(args, [[]]);
     assert.equal(r.code, 2, String(args));

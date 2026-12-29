@@ -23,7 +23,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { ITEMS, NAUGHTY, USAGE, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, pressOnce, pressUntil, sevenPass, triedAgain, tryAgain, usedOut, voidPass, walkTask, walkedThrough, WANT } from './stage-args.mjs';
+import { ITEMS, NAUGHTY, USAGE, afterWalk, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, notReset, pressOnce, pressUntil, sevenPass, triedAgain, tryAgain, usedOut, voidPass, walkTask, walkedThrough, WANT } from './stage-args.mjs';
 import { CONFIRM_GAP_MS } from '../web/js/act.js';
 import { loadPlaywright } from './web-check.mjs';
 import { openedJob } from './job-id.mjs';
@@ -81,7 +81,7 @@ const sql = (q, ...p) => {
 
 // ── 開始前 ──────────────────────────────────────────────────────────────────────
 
-// stage.sh status 除了過關紀錄那項都要過。
+// stage.sh status 除了過關紀錄那項都要過。大檢查那行不是「過」「沒過」開頭，不看：它還在跑也可以走。
 async function ready() {
   const out = await run('bash', [join(REPO, 'scripts', 'stage.sh'), 'status']).then((r) => r.stdout, (e) => e.stdout ?? '');
   const lines = out.split('\n');
@@ -547,22 +547,15 @@ async function naughty() {
   }
 }
 
+// 這一筆的大檢查到哪了。什麼都沒印就結束的（程式自己壞掉）算查不到，不當成紅。
+async function askFullCheck(sha) {
+  const [code, out, why] = await run(process.execPath, [join(REPO, 'scripts', 'batch.mjs'), 'state', sha], { timeout: 90_000 })
+    .then((r) => [0, r.stdout, r.stderr], (e) => [e.code, e.stdout, e.stderr || e.message]);
+  return out?.trim() ? { code, said: out.trim() } : { code: null, said: why.trim().replace(/^查不到：/, '') };
+}
+
 const minutes = Math.round((Date.now() - began) / MIN);
 const all = results.every(([, ok]) => ok === '過');
-const md = [
-  `# 測試環境第 ${N} 輪驗收結果`,
-  '',
-  `- commit：${deployed}`,
-  `- 工作：${id}「${title}」`,
-  `- 花了：${minutes} 分鐘`,
-  ...notes.map((n) => `- 注意：${n}`),
-  '',
-  '| 項目 | 結果 | 證據 |',
-  '|---|---|---|',
-  ...results.map(([a, b, c]) => `| ${a} | ${b} | ${c.replaceAll('|', '｜')} |`),
-  '',
-];
-await writeFile(join(out, '驗收結果.md'), md.join('\n'));
 // 走的這段時間有人 deploy 過，驗到的就不是開始時那個 commit：不記。
 // 同一個 commit 在走的期間被重新 deploy 時比不出來（同一輪碰到重起前後兩份同樣的程式），算過。
 const still = existsSync(join(HOME, 'deployed')) ? readFileSync(join(HOME, 'deployed'), 'utf8').trim() : null;
@@ -572,6 +565,24 @@ if (recorded) {
   // promote 會把這行印出來：步驟表不是這個 commit 的也寫在這裡，換正式版的人看得到。
   await writeFile(join(HOME, 'passed', deployed), `第 ${N} 輪，工作 ${id}，${new Date().toISOString()}${notes.map((n) => `；${n}`).join('')}\n`);
 }
+// 記好過關才問大檢查：問的時候斷線或被停掉，這一輪不會白走。batch.mjs 自己 60 秒放棄，這裡多留一點。
+const fullCheck = full ? afterWalk({ sha: deployed, recorded, ...await askFullCheck(deployed) }) : null;
+const md = [
+  `# 測試環境第 ${N} 輪驗收結果`,
+  '',
+  `- commit：${deployed}`,
+  `- 工作：${id}「${title}」`,
+  `- 花了：${minutes} 分鐘`,
+  ...(fullCheck ? [`- ${fullCheck}`] : []),
+  ...notes.map((n) => `- 注意：${n}`),
+  '',
+  '| 項目 | 結果 | 證據 |',
+  '|---|---|---|',
+  ...results.map(([a, b, c]) => `| ${a} | ${b} | ${c.replaceAll('|', '｜')} |`),
+  '',
+];
+await writeFile(join(out, '驗收結果.md'), md.join('\n'));
 console.log(`第 ${N} 輪（commit ${deployed.slice(0, 7)}，花 ${minutes} 分鐘）：${results.map(([a, b]) => `${a.replace(/^\S+ /, '')} ${b}`).join('｜')}` +
   ` → ${!full ? '這種跑法不記過關' : recorded ? '全部過，記下這個 commit 在測試環境過了' : all && still !== deployed ? `全部過，但走的期間測試環境換成了 ${still ?? '（沒有紀錄）'}，沒記過關` : '有沒過的，不記過關'}；產出 ${out}`);
+if (fullCheck) console.log(fullCheck);
 process.exit(all && (!full || recorded) ? 0 : 1);

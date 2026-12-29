@@ -1,6 +1,9 @@
 //! 守 `scripts/stage.sh`（測試環境的裝、換版、換正式版）：
 //! - promote 只換「測試環境全部過、工作樹乾淨、已經進主分支」的 commit；任一不成立時不叫 cargo、不叫 node、不叫系統重起服務。
-//! - 只裝綠點（大檢查全過的那一筆）：不是、查不到，deploy、promote 都停在動任何東西之前。
+//! - promote 只換綠點（大檢查全過的那一筆）：在跑、紅了、沒跑完、還沒測、查不到，都停在動任何東西之前，說得出是哪一種、怎麼重跑同一筆。
+//! - deploy 另外收大檢查還在跑的（剛叫的會等它開始），其他一樣停；急修與 setup 照舊只收綠點。
+//! - 走完一輪的與大檢查全過的不是同一筆，promote 不換；大檢查紅了不作廢走完的那一輪，同一筆重跑全過就換得了。
+//! - `status` 印得出裝著的那一筆大檢查到哪；還在跑時那行不會讓走一輪開不起來。等大檢查要等多久在 `web/tests/batch.test.mjs`。
 //! - 急修（不在主分支、但每一筆都是從那裡挑過來的）要從現在的正式版分出來、有 rc 最新指到它，才裝得上測試環境、換得上正式版。
 //! - 正式版急修過的，換上去的版本少了就停，deploy 與 promote 都擋。
 //! - hotfix 從正式版那一筆另開 rc 與工作樹，只多指定的修正；任何一步不成，工作樹、本機分支、GitHub 上的 rc 都跟之前一樣。
@@ -88,6 +91,8 @@ esac
 "##;
 
 /// 大檢查過了沒：`GREEN` 是問某一筆時的結束碼、`NEWEST` 是問最新綠點時的、`ON_GITHUB` 是問在 GitHub 上過了沒時的，沒給都是 0。
+/// `GREEN_ONLY` 有值時只有那一筆是綠的。`STATE_CODE` 是問某一筆到哪了的結束碼（沒給是 0），印的字照真的那支；4 印 `STATE_SAID`。
+/// `MOVE_HEAD` 有值時，回答到哪了之前先多提交一筆（演等的時候版本變了）；`DIRTY` 有值時改一個檔。
 /// 急修：`PICKED` 是問「都是從主分支挑過來的嗎」的結束碼（沒給是 1，不是）、`KEEPS` 是問「正式版急修過的都有嗎」的（沒給是 0，都有）；1 都印一筆。
 /// 兩份真瀏覽器檢查的替身（帶 `--foreman` 的是真程式那份）。`NODE_BAD`：`fixtures`／`real` 那一份先印一條問題、
 /// 再印 30 張截圖上的同一個字級問題（跟真程式那份一樣每行前面帶截圖名）、結束碼 1；`crash` 兩份都只往 stderr 印錯誤；`cannot` 兩份都回結束碼 2（沒有 playwright）。
@@ -97,9 +102,21 @@ echo "node $*" >> "$LOG"
 case "$1 $2" in
 *"/scripts/batch.mjs green")
   [ "$3" = --github ] && exit "${ON_GITHUB:-0}"
+  if [ -n "$3" ] && [ -n "$GREEN_ONLY" ]; then [ "$3" = "$GREEN_ONLY" ]; exit; fi
   [ -n "$3" ] && exit "${GREEN:-0}"
   [ "${NEWEST:-0}" = 0 ] && echo 1111111111111111111111111111111111111111
   exit "${NEWEST:-0}" ;;
+*"/scripts/batch.mjs state")
+  [ -n "$MOVE_HEAD" ] && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m 等的時候多一筆
+  [ -n "$DIRTY" ] && echo "# 改了" >> tables/code-change.toml
+  case "${STATE_CODE:-0}" in
+  0) echo "全過（在 GitHub，https://x/actions/runs/7）" ;;
+  1) echo "紅了：測試（guard）（在 GitHub，https://x/actions/runs/7）" ;;
+  2) echo "查不到：連不上 api.github.com" >&2 ;;
+  3) echo "在跑（在 GitHub，https://x/actions/runs/7）" ;;
+  4) echo "${STATE_SAID:-還沒測}" ;;
+  esac
+  exit "${STATE_CODE:-0}" ;;
 *"/scripts/batch.mjs picked")
   [ "${PICKED:-1}" = 1 ] && echo "f1c3af2b  手改"
   exit "${PICKED:-1}" ;;
@@ -513,6 +530,11 @@ impl Site {
             .env_remove("NOT_STAGE")
             .env_remove("NODE_BAD")
             .env_remove("GREEN")
+            .env_remove("GREEN_ONLY")
+            .env_remove("STATE_CODE")
+            .env_remove("STATE_SAID")
+            .env_remove("MOVE_HEAD")
+            .env_remove("DIRTY")
             .env_remove("NEWEST")
             .env_remove("PICKED")
             .env_remove("KEEPS")
@@ -548,7 +570,7 @@ fn which(program: &Path) -> String {
 
 /// 這行是問 `batch.mjs`（大檢查過了沒、急修合不合規矩）：只是讀，不算動到什麼。
 fn asks(line: &str) -> bool {
-    ["green", "picked", "keeps"]
+    ["green", "state", "picked", "keeps"]
         .iter()
         .any(|what| line.contains(&format!("/scripts/batch.mjs {what}")))
 }
@@ -602,43 +624,233 @@ fn promote_refuses_unless_passed_clean_and_on_main() {
     assert!(touched_nothing(&r), "{}", r.log);
 }
 
-/// 不是綠點、查不到：兩個都停在動任何東西之前，說得出下一步。拿掉任一處 `need_green` 會紅。
+/// 大檢查不是全過時可能是哪一種：（`STATE_CODE`, `STATE_SAID`, 停下那句要有的字）。查不到的另外列。
+const NOT_PASSED: [(&str, &str, &str); 3] = [
+    ("1", "", "大檢查還沒全過：紅了：測試（guard）（在 GitHub，"),
+    ("4", "沒跑完", "大檢查還沒全過：沒跑完"),
+    ("4", "還沒測", "大檢查還沒全過：還沒測"),
+];
+
+/// 印出來的「停下：」那一行，`start` 開頭。
+fn stopped<'a>(r: &'a Ran, start: &str) -> &'a str {
+    let line = r.all.lines().find(|l| l.starts_with(start));
+    line.unwrap_or_else(|| panic!("沒有「{start}」那行：{}", r.all))
+}
+
+/// 沒有綠點、最新的綠點查不到時說得出來；setup 仍在裝任何東西之前問是不是綠點。
 #[test]
 fn only_a_green_commit_is_installed() {
     let s = Site::new("green");
-    s.passed(&s.head());
     s.drop_rc();
-    for (what, start) in [("deploy", "停下："), ("promote", "停下：不換：")] {
-        for (green, newest, word) in [
-            (
-                "1",
-                "0",
-                "大檢查還沒全過。最新的綠點：git switch --detach 1111111111111111111111111111111111111111",
-            ),
-            (
-                "1",
-                "1",
-                "大檢查還沒全過，主分支也還沒有綠點：先叫一輪 gh workflow run full.yml",
-            ),
-            ("1", "2", "大檢查還沒全過；最新的綠點查不到"),
-            ("2", "0", "查不到大檢查的結果"),
-        ] {
-            let r = s.run(what, &[("GREEN", green), ("NEWEST", newest)]);
-            assert_eq!(r.code, Some(1), "{what} {green}{newest}：{}", r.all);
-            let line = r.all.lines().find(|l| l.starts_with(start));
-            assert!(line.is_some_and(|l| l.contains(word)), "{what}：{}", r.all);
-            assert!(touched_nothing(&r), "{what}：{}", r.log);
-            assert!(s.branches("rc").is_empty(), "{what}：還沒過就開了 rc");
-            // 問的就是要裝的這一筆。
-            let asked = format!("/scripts/batch.mjs green {}", s.head());
-            assert!(r.log.lines().any(|l| l.ends_with(&asked)), "{}", r.log);
-        }
+    for (newest, word) in [
+        (
+            "0",
+            "最新的綠點：git switch --detach 1111111111111111111111111111111111111111",
+        ),
+        ("1", "主分支也還沒有綠點：先叫一輪 gh workflow run full.yml"),
+        ("2", "最新的綠點查不到"),
+    ] {
+        let r = s.run("deploy", &[("STATE_CODE", "1"), ("NEWEST", newest)]);
+        assert_eq!(r.code, Some(1), "{newest}：{}", r.all);
+        assert!(stopped(&r, "停下：").contains(word), "{}", r.all);
+        assert!(touched_nothing(&r), "{}", r.log);
+        assert!(s.branches("rc").is_empty(), "還沒過就開了 rc");
     }
     // setup 要真的 GitHub 與 Claude Code，跑不了：看腳本原文，問在裝之前。
     let script = std::fs::read_to_string(s.repo().join("scripts/stage.sh")).unwrap();
     let setup = script.split("cmd_setup() {").nth(1).unwrap();
     let before = setup.split("\tinstall_files\n").next().unwrap();
     assert!(before.contains("\thead=$(head_commit)\n\tneed_from_main \"$head\" \"\" \"，沒裝\"\n\tneed_green \"$head\" \"\"\n\tneed_fixes \"$head\" \"\"\n"));
+}
+
+/// 大檢查還在跑：照裝，說清楚換正式版要等它；問的時候有帶「等它開始」。改回只收綠點、或拿掉 `--wait-start` 會紅。
+#[test]
+fn deploy_installs_while_the_full_check_is_running() {
+    let s = Site::new("running");
+    let head = s.head();
+    let r = s.run("deploy", &[("STATE_CODE", "3"), ("GREEN", "1")]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    let says =
+        "大檢查還在跑（在 GitHub，https://x/actions/runs/7）：先裝進測試環境，換正式版要等它全過\n";
+    assert!(r.all.contains(says), "{}", r.all);
+    let last = r.all.lines().last().unwrap();
+    assert!(
+        last.starts_with(&format!("測試環境換成 {head}")),
+        "{}",
+        r.all
+    );
+    let deployed = std::fs::read_to_string(s.dir.join("stage/deployed")).unwrap();
+    assert_eq!(deployed.trim(), head);
+    // 不等的話，照 README 叫一輪馬上裝，GitHub 還沒標「在跑」，幾乎每次都會停下。
+    let asked = format!("/scripts/batch.mjs state {head} --wait-start");
+    assert!(r.log.lines().any(|l| l.ends_with(&asked)), "{}", r.log);
+    // 已經全過的照裝，不說還在跑。
+    let r = s.run("deploy", &[]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    assert!(!r.all.contains("大檢查還在跑"), "{}", r.all);
+}
+
+/// 紅了、沒跑完、還沒測、查不到、不認得的結束碼：都停在編譯、開 rc、重起之前，說得出是哪一筆、哪一種。
+#[test]
+fn deploy_stops_unless_the_full_check_passed_or_is_running() {
+    let s = Site::new("not-passed");
+    s.drop_rc();
+    let head = s.head();
+    let others = [
+        ("2", "", "查不到大檢查的結果"),
+        ("9", "", "查不到大檢查的結果"),
+    ];
+    for (code, said, word) in NOT_PASSED.iter().chain(&others) {
+        let r = s.run("deploy", &[("STATE_CODE", code), ("STATE_SAID", said)]);
+        assert_eq!(r.code, Some(1), "{word}：{}", r.all);
+        let line = stopped(&r, "停下：");
+        assert!(line.contains(word) && line.contains(&head), "{line}");
+        assert!(touched_nothing(&r), "{word}：{}", r.log);
+        assert!(s.branches("rc").is_empty(), "{word}：還沒過就開了 rc");
+        assert!(!s.dir.join("stage/deployed").exists(), "{word}");
+    }
+}
+
+/// 等大檢查開始的那幾分鐘裡版本或檔案變了：不裝。不然編的是新的一筆，記的卻是舊的。
+#[test]
+fn deploy_stops_when_the_commit_changes_while_waiting() {
+    for what in ["MOVE_HEAD", "DIRTY"] {
+        let s = Site::new(&format!("moved-{what}"));
+        s.drop_rc();
+        for code in ["0", "3"] {
+            let r = s.run("deploy", &[("STATE_CODE", code), (what, "1")]);
+            assert_eq!(r.code, Some(1), "{what} {code}：{}", r.all);
+            let line = stopped(&r, "停下：");
+            assert!(line.contains("版本或檔案變了，沒裝"), "{line}");
+            assert!(touched_nothing(&r), "{what}：{}", r.log);
+            assert!(s.branches("rc").is_empty(), "{what}");
+            // 演完收回來，下一列從乾淨的、已經在主分支上的開始。
+            s.git(&["reset", "-q", "--hard", "origin/main"]);
+        }
+    }
+}
+
+/// 急修不放寬：那一筆的大檢查還在跑時不裝，也不叫人再叫一輪（會多排一輪）。
+#[test]
+fn a_hotfix_still_waits_for_the_full_check() {
+    let h = Hotfix::new("hotfix-running");
+    let s = &h.s;
+    let good = h.pick(&h.base, &h.fix);
+    h.push(&good, "2026-01-28");
+    let rcs = s.branches("rc");
+    let running = [("PICKED", "0"), ("GREEN", "1"), ("STATE_CODE", "3")];
+    let r = s.run("deploy", &running);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    let line = stopped(&r, "停下：");
+    assert!(line.contains(&good), "{line}");
+    assert!(line.contains("大檢查還沒全過：在跑（在 GitHub，"), "{line}");
+    assert!(line.ends_with("等它跑完再跑一次 deploy"), "{line}");
+    assert!(touched_nothing(&r), "{}", r.log);
+    assert_eq!(s.branches("rc"), rcs);
+    assert!(!s.dir.join("stage/deployed").exists());
+}
+
+/// 走完一輪了，大檢查還沒全過：每一種都不換、說得出是哪一種。要重跑的印得出重跑同一筆的指令，不叫人切到別筆（剛走完的會白費）。
+/// 走完的紀錄留著：同一筆重跑全過就換得了。
+#[test]
+fn promote_says_why_the_full_check_is_not_passed() {
+    let s = Site::new("promote-why");
+    let head = s.head();
+    s.passed(&head);
+    let refused = |vars: &[(&str, &str)], word: &str| {
+        let r = s.run("promote", vars);
+        assert_eq!(r.code, Some(1), "{word}：{}", r.all);
+        let line = stopped(&r, "停下：不換：").to_string();
+        assert!(line.contains(&head) && line.contains(word), "{line}");
+        assert!(!r.all.contains("git switch --detach"), "{}", r.all);
+        assert!(touched_nothing(&r), "{word}：{}", r.log);
+        assert_eq!(s.installed(), None, "{word}");
+        assert!(s.branches("releases").is_empty(), "{word}");
+        line
+    };
+    let rerun =
+        format!("重跑同一筆：gh workflow run full.yml --ref rc/{RC}，等它全過再跑一次 promote");
+    for (code, said, word) in NOT_PASSED {
+        let vars = [("GREEN", "1"), ("STATE_CODE", code), ("STATE_SAID", said)];
+        let line = refused(&vars, word);
+        assert!(line.ends_with(&rerun), "{line}");
+    }
+    let line = refused(
+        &[("GREEN", "1"), ("STATE_CODE", "3")],
+        "大檢查還沒全過：在跑（在 GitHub，",
+    );
+    assert!(line.ends_with("等它跑完再跑一次 promote"), "{line}");
+    refused(&[("GREEN", "2")], "查不到大檢查的結果");
+    refused(&[("GREEN", "1"), ("STATE_CODE", "2")], "查不到大檢查的結果");
+    // 兩次查詢之間剛好全過：放不放行只看第一次問的，這次照樣停。
+    refused(&[("GREEN", "1")], "剛剛才全過：再跑一次 promote");
+    // 找不到是哪條 rc：不亂印一條，也不叫人切走。
+    s.drop_rc();
+    let line = refused(
+        &[("GREEN", "1"), ("STATE_CODE", "1")],
+        "找不到指到這一筆的 rc 分支",
+    );
+    assert!(!line.contains("--ref"), "{line}");
+    s.git(&["push", "-q", "origin", &format!("main:refs/heads/rc/{RC}")]);
+
+    let r = s.run("promote", &[]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    assert_eq!(s.installed(), Some(head));
+}
+
+/// 走完一輪的是一筆、大檢查全過的是另一筆：停在哪一筆上都不換；同一筆兩邊都過才換。
+#[test]
+fn promote_wants_both_on_the_same_commit() {
+    let s = Site::new("same-commit");
+    let walked = s.head();
+    s.passed(&walked);
+    let green = s.release(2);
+    std::fs::remove_file(s.dir.join("stage/passed").join(&green)).unwrap();
+    let vars = [("GREEN_ONLY", green.as_str()), ("STATE_CODE", "3")];
+    for (at, word) in [
+        (&walked, "大檢查還沒全過"),
+        (&green, "還沒在測試環境全部過"),
+    ] {
+        s.git(&["checkout", "-q", at]);
+        let r = s.run("promote", &vars);
+        assert_eq!(r.code, Some(1), "{word}：{}", r.all);
+        let line = stopped(&r, "停下：不換：");
+        assert!(line.contains(word) && line.contains(at), "{line}");
+        assert!(touched_nothing(&r), "{word}：{}", r.log);
+        assert_eq!(s.installed(), None, "{word}");
+    }
+    s.passed(&green);
+    let r = s.run("promote", &vars);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    assert_eq!(s.installed(), Some(green));
+}
+
+/// 測試環境的資料檔被之前裝的版本升上去、這一版讀不了：平常上版的 deploy 停在試跑時，說得出照 README 哪一段。
+#[test]
+fn a_deploy_that_cannot_read_the_stage_says_how_to_rebuild() {
+    let s = Site::new("rebuild");
+    let hint = "照 README〈測試環境〉的「測試環境裝回可用」";
+    for (vars, want) in [
+        ([("SELF_BAD", "1")], true),
+        ([("JOURNAL", "mismatch")], false),
+    ] {
+        std::fs::write(s.dir.join("state/inv"), "old-id\n").unwrap();
+        let r = s.run("deploy", &vars);
+        assert_eq!(r.code, Some(1), "{}", r.all);
+        assert_eq!(r.all.contains(hint), want, "{}", r.all);
+    }
+    // 說的那一節、那幾個字、要貼的那幾行要在 README 裡。
+    let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+    let readme = std::fs::read_to_string(readme).unwrap();
+    let part = readme.split("\n### 測試環境\n").nth(1).unwrap();
+    let part = part.split("\n### ").next().unwrap();
+    let part = part
+        .split("\n**測試環境裝回可用**")
+        .nth(1)
+        .expect("README〈測試環境〉沒有「測試環境裝回可用」");
+    for step in ["node scripts/batch.mjs green", "setup", "deploy"] {
+        assert!(part.contains(step), "README 那一段沒有 {step}");
+    }
 }
 
 /// 只在自己的電腦過、查不到在哪過的：promote 停在動任何東西之前，印得出拿哪條 rc 去補跑；deploy 照裝。
@@ -844,12 +1056,22 @@ fn off_main_only_a_proper_hotfix_is_installed() {
     stops(&good, &ok, "不知道正式版裝的是哪一筆");
     h.installs(&h.base);
     // 沒全過：叫的是那條 rc 的一輪，不是叫人切到主分支的綠點（那會連沒測完的一起上）。
-    let red = [("PICKED", "0"), ("GREEN", "1")];
-    stops(
-        &good,
-        &red,
-        "大檢查還沒全過：先叫一輪 gh workflow run full.yml --ref rc/2026-01-28\n",
-    );
+    for (code, said, word) in NOT_PASSED {
+        let vars = [
+            ("PICKED", "0"),
+            ("GREEN", "1"),
+            ("STATE_CODE", code),
+            ("STATE_SAID", said),
+        ];
+        stops(&good, &vars, word);
+        stops(
+            &good,
+            &vars,
+            "gh workflow run full.yml --ref rc/2026-01-28，等它全過再跑一次 ",
+        );
+        let r = s.run("deploy", &vars);
+        assert!(!r.all.contains("git switch --detach"), "{}", r.all);
+    }
 
     let r = s.run("deploy", &ok);
     assert_eq!(r.code, Some(0), "{}", r.all);
@@ -2058,6 +2280,61 @@ fn status_says_whether_the_ai_is_running() {
     // 服務沒在跑時沒有這次的紀錄，不能因此算 AI 在跑。
     let r = s.run("status", &[("JOURNAL", "none"), ("IS_ACTIVE", "inactive")]);
     assert!(r.all.contains("沒過 AI 在跑\n"), "{}", r.all);
+}
+
+/// 裝著的那一筆大檢查到哪：每一種都印得出來，問的是裝著的那一筆、不等。六項都過、大檢查也全過，結束碼才是 0。
+/// 還在跑時那行不是「過」「沒過」開頭：走一輪開始前數的就是這兩種（`stage-walk.mjs` 的 `ready`），不能因此開不起來。
+#[test]
+fn status_shows_the_full_check_of_what_is_installed() {
+    let s = Site::new("status-full");
+    exec_file::write(&s.dir.join("fake/curl"), "#!/bin/sh\nexit 0\n");
+    std::fs::write(s.dir.join("state/inv"), "this-id\n").unwrap();
+    let head = s.head();
+    let deployed = s.dir.join("stage/deployed");
+    std::fs::write(&deployed, format!("{head}\n")).unwrap();
+    let line = |r: &Ran| {
+        let mut all = r.all.lines().filter(|l| l.starts_with("大檢查"));
+        let one = all.next().unwrap_or_else(|| panic!("{}", r.all));
+        assert!(all.next().is_none(), "{}", r.all);
+        one.to_string()
+    };
+    let count = |r: &Ran, head: &str| r.all.lines().filter(|l| l.starts_with(head)).count();
+    for walked in [false, true] {
+        if walked {
+            s.passed(&head);
+        }
+        for (code, said, word) in [
+            ("0", "", "全過（在 GitHub，"),
+            ("1", "", "紅了：測試（guard）"),
+            ("2", "", "查不到"),
+            ("3", "", "在跑（在 GitHub，"),
+            ("4", "沒跑完", "沒跑完"),
+            ("4", "還沒測", "還沒測"),
+        ] {
+            let r = s.run("status", &[("STATE_CODE", code), ("STATE_SAID", said)]);
+            let want = format!("大檢查　{} {word}", &head[..8]);
+            assert!(line(&r).starts_with(&want), "{word}：{}", r.all);
+            let ok = walked && code == "0";
+            assert_eq!(r.code, Some(i32::from(!ok)), "{word}：{}", r.all);
+            // 走一輪開始前看的：沒過的只有「全部過」那項，其他五項都是過。
+            let bad: Vec<&str> = r.all.lines().filter(|l| l.starts_with("沒過")).collect();
+            assert_eq!(bad.len(), usize::from(!walked), "{}", r.all);
+            assert!(bad.iter().all(|l| l.contains("全部過")), "{}", r.all);
+            assert_eq!(count(&r, "過"), 5 + usize::from(walked), "{}", r.all);
+            let asked = format!("/scripts/batch.mjs state {head}");
+            assert!(r.log.lines().any(|l| l.ends_with(&asked)), "{}", r.log);
+            assert!(!r.log.contains("--wait-start"), "{}", r.log);
+        }
+    }
+    // 切到別筆：問的還是裝著的那一筆。別項沒過，大檢查全過也不能把結束碼蓋成 0。
+    s.another();
+    let r = s.run("status", &[]);
+    assert!(line(&r).contains(&head[..8]), "{}", r.all);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    std::fs::remove_file(&deployed).unwrap();
+    let r = s.run("status", &[]);
+    assert_eq!(line(&r), "大檢查　沒有裝上去的紀錄，沒有查");
+    assert_eq!(r.code, Some(1), "{}", r.all);
 }
 
 #[test]
