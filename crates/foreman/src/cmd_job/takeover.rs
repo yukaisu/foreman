@@ -17,7 +17,7 @@ use crate::store::snap::QuestionRow;
 use crate::store::{JobId, Read, Readable, StoreError, Unreadable};
 use crate::taipei::month_day;
 use foreman_core::decide::{Status, Why};
-use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
+use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, touches_ui};
 use foreman_core::place::{Place, may_go};
 use foreman_core::table::{Body, MERGE, Table, send_back_to};
 
@@ -154,7 +154,7 @@ fn readable(
         section("它的 AI 上次的判斷與備忘", last);
     }
 
-    let said = reader.all_said(job)?;
+    let said = reader.all_said(row)?;
     let list = |by_cli: bool| -> Vec<String> {
         let mine = said.iter().filter(|s| s.by_cli == by_cli);
         mine.flat_map(|s| {
@@ -261,7 +261,7 @@ fn guide(
     let row = &r.row;
     let status = &row.job.status;
     let (mut parts, mut gate, mut fact) = (Vec::new(), String::new(), "");
-    let mut buttons = "";
+    let mut buttons = String::new();
     let goes = may_go(row.place, row.started);
     if matches!(row.place, Place::Done | Place::Dropped) {
         parts.push("ended");
@@ -280,7 +280,9 @@ fn guide(
                     parts.push("gate");
                     gate = Steps::new(table).titled(*step);
                     let ask = table.and_then(|t| ask_at(t, *step));
-                    buttons = gate_buttons(gate_ask(ask), table.is_some_and(talks));
+                    let topic = table.is_some_and(talks);
+                    let (ok, back) = gate_buttons(gate_ask(ask), topic, touches_ui(&row.job));
+                    buttons = back.map_or(ok.to_string(), |b| format!("{ok}，要改按{b}"));
                     let body = table.and_then(|t| t.steps.get(*step)).map(|s| &s.body);
                     let locks = matches!(
                         body,
@@ -340,7 +342,7 @@ fn guide(
         .replace("{id}", &label(row.id, row.code.as_deref()))
         .replace("{seen}", &row.version.to_string())
         .replace("{fact}", fact)
-        .replace("{buttons}", buttons)
+        .replace("{buttons}", &buttons)
         .replace("{gate}", &plain(&gate))
         .lines()
         .map(str::to_string)
@@ -352,22 +354,35 @@ fn talks(table: &Table) -> bool {
     table.work_type.as_deref() == Some("topic")
 }
 
-/// 停在這種關卡時面板上的兩顆按鈕。正本在 `web/js/views.js`、`web/js/text.js`，改名這裡要跟著改。
-fn gate_buttons(ask: GateAsk, topic: bool) -> &'static str {
-    match ask {
-        GateAsk::Kind(kind) => match kind {
-            GateKind::ConfirmDirection => "同意按最前面那顆，要改按〔改方向〕",
-            GateKind::ConfirmStart => "同意按〔開始〕，要改按〔改方向〕",
-            GateKind::ApprovePlan => "同意按〔核准〕，要改按〔退回重寫〕",
-            GateKind::Mockup => "同意按〔示意圖可以，往下做〕，要改按〔送意見〕",
-            GateKind::FirstTake if topic => "談完按〔談完了〕，還要談按〔回一句〕",
-            GateKind::FirstTake => "同意按〔可以〕，要改按〔退回重做〕",
-            GateKind::Merge => "同意按〔合併〕，要改按〔退回去修〕",
-            GateKind::CiFiles => "同意按〔看過了，推上去〕，要改按〔退回重改〕",
-            GateKind::OverSize => "接受按〔這次照樣審完合併〕，不要了按〔放棄〕",
-            GateKind::Outside => "這關不能往下走，照面板上寫的處理",
-        },
-        GateAsk::Start => "同意按〔開始〕那顆",
-        GateAsk::WrapUp | GateAsk::Unknown => "照面板上那件的按鈕",
+/// 停在這種關卡時面板上的按鈕：同意的那句、退回的那顆（退不回去的是空的）。
+/// 正本在 `web/js/views.js`、`web/js/text.js`、`web/js/rows.js`，那邊改名 `tests/cli_takeover.rs` 會紅。
+fn gate_buttons(
+    ask: GateAsk,
+    topic: bool,
+    ui: Option<bool>,
+) -> (&'static str, Option<&'static str>) {
+    let kind = match ask {
+        GateAsk::Kind(kind) => kind,
+        GateAsk::Start => return ("同意按〔開始〕那顆", None),
+        GateAsk::WrapUp | GateAsk::Unknown => return ("照面板上那件的按鈕", None),
+    };
+    match kind {
+        GateKind::ConfirmDirection => (
+            match ui {
+                Some(true) => "同意按〔方向對，先做示意圖〕",
+                Some(false) => "同意按〔方向對，開始寫計畫〕",
+                None => "同意按〔方向對，往下走〕",
+            },
+            Some("〔改方向〕"),
+        ),
+        GateKind::ConfirmStart => ("同意按〔開始〕", Some("〔改方向〕")),
+        GateKind::ApprovePlan => ("同意按〔核准〕", Some("〔退回重寫〕")),
+        GateKind::Mockup => ("同意按〔示意圖可以，往下做〕", Some("〔送意見〕")),
+        GateKind::FirstTake if topic => ("談完按〔談完了〕", Some("〔回一句〕")),
+        GateKind::FirstTake => ("同意按〔可以〕", Some("〔退回重做〕")),
+        GateKind::Merge => ("同意按〔合併〕", Some("〔退回去修〕")),
+        GateKind::CiFiles => ("同意按〔看過了，推上去〕", Some("〔退回重改〕")),
+        GateKind::OverSize => ("接受按〔這次照樣審完合併〕，不要了按〔放棄〕", None),
+        GateKind::Outside => ("這關不能往下走，照面板上寫的處理", None),
     }
 }

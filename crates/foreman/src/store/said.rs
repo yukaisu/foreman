@@ -501,10 +501,10 @@ impl Reader {
         Ok(out)
     }
 
-    /// 從開工作起使用者說過的全部，舊的在前：〔對話〕裡說的、退回時寫的、答 AI 問的題、改完成條件的原因。
+    /// 從開工作起使用者說過的全部，舊的在前：〔對話〕裡說的、退回時寫的、答 AI 問的題、改完成條件動到的那幾條與原因。
     /// 接手的人要看全部，所以不照 `mockup_talk` 從哪一關算起；程式自己寫的退回原因、到期照預設的題不算他說的。
-    pub fn all_said(&self, job: JobId) -> Result<Vec<YouSaid>, StoreError> {
-        let mut out: Vec<YouSaid> = (self.chat_of(job)?.into_iter())
+    pub fn all_said(&self, row: &JobRow) -> Result<Vec<YouSaid>, StoreError> {
+        let mut out: Vec<YouSaid> = (self.chat_of(row.id)?.into_iter())
             .filter(|c| c.who == "you")
             .map(|c| YouSaid {
                 at: c.at,
@@ -514,14 +514,30 @@ impl Reader {
                 settled: c.settled_at.is_some(),
             })
             .collect();
-        for h in self.history(job)? {
+        let runs = self.runs(row.id)?;
+        // 改之前的那一份，記法同 `mockup_talk`。
+        let (mut locked, mut draft): (Vec<String>, Vec<String>) = Default::default();
+        for h in self.history(row.id)? {
             let text = match h.note {
                 Note::Rejected { note, .. } if note != REPLIED => note,
                 Note::QuestionAnswered {
                     text, picked, how, ..
                 } if how == "chosen" => format!("問「{text}」，答「{picked}」"),
-                Note::CriteriaChanged { why, .. } | Note::CriteriaDraftEdited { why, .. } => {
-                    format!("改了完成條件，原因：{why}")
+                Note::CriteriaGiven { run, .. } => {
+                    draft = criteria_given(&runs, run);
+                    continue;
+                }
+                Note::CriteriaLocked { items, .. } => {
+                    locked = items;
+                    continue;
+                }
+                Note::CriteriaDraftEdited { items, why } => {
+                    let old = std::mem::replace(&mut draft, items);
+                    criteria_edit(&old, &draft, &why)
+                }
+                Note::CriteriaChanged { items, why, .. } => {
+                    let old = std::mem::replace(&mut locked, items);
+                    criteria_edit(&old, &locked, &why)
                 }
                 _ => continue,
             };
