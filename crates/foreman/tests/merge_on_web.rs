@@ -329,6 +329,7 @@ fn the_inbox_has_no_way_to_agree_ahead() {
             "settle",
             "take_back",
             "block",
+            "job_talk",
             "small_drop",
             // 只能把「不用等你按〔開始〕」關掉，不帶開或關：是收回同意，不是先同意。
             "auto_start_off",

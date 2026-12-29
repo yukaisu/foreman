@@ -24,6 +24,7 @@ pub mod risk;
 pub mod said;
 pub mod schema;
 pub mod snap;
+pub mod talks;
 mod wake;
 pub mod writer;
 
@@ -45,7 +46,7 @@ pub use apply::leftovers::{PUT_BACK, SMALL_FIX, skip_kind, unstopped};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
     EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, at_plan_gate,
-    page_may_mark, plan_passed, review_may_hold,
+    page_may_mark, plan_passed, review_may_hold, step_of,
 };
 
 pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET, too_new};
@@ -2300,6 +2301,17 @@ pub enum StoreError {
         item: i64,
         detail: String,
     },
+    /// 這件談到哪已經存到第 `current` 份，帶的是看過第 `seen` 份：先讀過新的再存。這次確定沒寫。
+    TalkStale {
+        job: JobId,
+        current: i64,
+        seen: i64,
+    },
+    /// 談到哪那份太長（上限 `talks::TALK_MAX`）。這次確定沒寫。
+    TalkTooLong {
+        job: JobId,
+        chars: usize,
+    },
     /// 小事清單的這一件現在拿不掉（在一批裡、已經清掉、沒有這個號）。這次確定沒寫。
     ChoreRefused {
         chore: i64,
@@ -2433,6 +2445,15 @@ impl fmt::Display for StoreError {
                     "第 {item} 件剩下的事不能這樣處理：{detail}；資料檔沒有改"
                 )
             }
+            StoreError::TalkStale { job, current, seen } => write!(
+                f,
+                "工作 {job} 談到哪已經是第 {current} 份，你看過的是第 {seen} 份；資料檔沒有改"
+            ),
+            StoreError::TalkTooLong { job, chars } => write!(
+                f,
+                "工作 {job} 談到哪這份有 {chars} 個字，上限 {} 個字；資料檔沒有改",
+                talks::TALK_MAX
+            ),
             StoreError::ChoreRefused { chore, why } => write!(f, "清單 {chore} {why}"),
             StoreError::ProjectNotReady { project, why } => {
                 let cmd = |rest: &str| format!("foreman project {rest}");

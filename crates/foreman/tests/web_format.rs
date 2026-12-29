@@ -198,6 +198,8 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::LeftoverSettled(_) => "LeftoverSettled",
         StoreError::BadLeftover { .. } => "BadLeftover",
         StoreError::ChoreRefused { .. } => "ChoreRefused",
+        StoreError::TalkStale { .. } => "TalkStale",
+        StoreError::TalkTooLong { .. } => "TalkTooLong",
         StoreError::ProjectNotReady { .. } => "ProjectNotReady",
     }
 }

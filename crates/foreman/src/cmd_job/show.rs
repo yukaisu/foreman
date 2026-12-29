@@ -14,6 +14,7 @@ use crate::store::risk::{self, Origin};
 use crate::store::{
     HistoryRow, JobId, JobRow, Millis, Read, StoreError, UPGRADE_TABLE, Unreadable,
 };
+use crate::taipei::day_clock;
 use crate::worker::account_switch;
 use crate::worker::message::run_dir;
 use crate::worker::talks::read_talks;
@@ -267,6 +268,16 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             "{line}；全文見 {}",
             ctx.cmd(&format!("criteria {job}"))
         ));
+    }
+    match reader.job_talk(job) {
+        Ok(Some(t)) => say(&format!(
+            "編輯器裡談過 {} 份，最後一份 {}；全文見 {}",
+            t.n,
+            day_clock(t.at),
+            ctx.cmd(&format!("takeover {job}"))
+        )),
+        Ok(None) => {}
+        Err(e) => return report(ctx, &e),
     }
     let latest = match reader.latest_checks(job) {
         Ok(c) => c,

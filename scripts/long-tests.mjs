@@ -66,7 +66,7 @@ const TESTS = {
   claude_versions: [`${SRC}claude_`, `${SRC}cmd_claude_check.rs`, `${SRC}guard/model.rs`, `${SRC}worker/claude`],
   cli_backup: ['README.md', `${SRC}backup`, `${SRC}cmd_backup.rs`, `${SRC}cmd_run.rs`, `${SRC}store/aside.rs`, `${SRC}worker/talks.rs`, 'scripts/stage.sh', `${SRC}cli.rs`, `${SRC}exit.rs`, `${SRC}taipei.rs`],
   cli_board: [`${SRC}cmd_board/`, `${SRC}engine/program/github/issue.rs`, `${SRC}store/apply.rs`, `${SRC}store/chore`, `${SRC}store/codes.rs`, `${SRC}cli.rs`, `${SRC}exit.rs`, `${SRC}taipei.rs`],
-  cli_takeover: ['README.md', `${SRC}cmd_job/`, `${SRC}store/said.rs`, `${SRC}cli.rs`, 'web/js/views.js', 'web/js/text.js', 'web/js/rows.js'],
+  cli_takeover: ['README.md', `${SRC}cmd_job/`, `${SRC}store/said.rs`, `${SRC}store/talks.rs`, `${SRC}cli.rs`, 'web/js/views.js', 'web/js/text.js', 'web/js/rows.js'],
   cli_discuss: ['README.md', `${SRC}cmd_job/`, `${SRC}store/leftovers`, 'tables/code-change.toml', 'tables/small-fix.toml', `${SRC}cli.rs`],
   cli_help: [`${SRC}cli.rs`, `${SRC}cmd_job/args.rs`, 'examples/tables/demo-gates.toml'],
   cli_job: [
@@ -399,6 +399,9 @@ const READS_ANYWAY = {
   'cli_run examples/tables': '只拿那個資料夾裡的 demo-program.toml 開工作，已經認領',
   'cli_stats tables': '只從那個資料夾讀小修、改版、查專案、討論、統籌這五份表，已經認領',
   'cli_table tables': '只從那個資料夾查一般工作與小修兩份表，已經認領',
+  'cli_takeover web/js': '只從那個資料夾讀畫按鈕的三個檔，已經認領',
+  'cli_takeover web/format/README.md': '只用共用模組的表格讀法，讀的是 repo 的 README，不看格式說明',
+  'cli_takeover web/fixtures': '共用模組提到的假資料，這支沒有讀',
   'cli_takeover tables': '共用的網頁測試場地從那個資料夾讀檔，這支只要每種狀態各有一件，不斷言表的內容',
   'cli_takeover tables/upgrade.toml': '共用的網頁測試場地會用到的改版表，這支不斷言它的內容',
   'cli_takeover examples/tables/next/demo-gates.toml': '共用的網頁測試場地內嵌的另一支測試用表，這支不斷言它的內容',

@@ -129,6 +129,55 @@ fn a_gate_shows_what_the_user_is_asked_to_look_at() {
     );
 }
 
+/// 說明照這件真的停在哪挑：按不到的按鈕不叫他按，不是他核准的不說他核准過。
+#[test]
+fn the_guide_fits_what_the_panel_shows() {
+    let w = World::full("takeover-guide");
+    w.you_said(w.ids["merge"], "標題改短一點");
+    w.exec(
+        "UPDATE jobs SET place = 'paused', started = 0, version = version + 1 WHERE id = ?1",
+        [w.ids["approve_plan"]],
+    );
+    let how = |key: &str| {
+        let said = takeover(&w.db, &w.ids[key].to_string()).1;
+        part(&said, "怎麼帶使用者談").to_string()
+    };
+    for (key, has, not) in [
+        (
+            "merge",
+            "那幾句不用了才按〔這幾句不用了，合併〕",
+            "同意按〔合併〕",
+        ),
+        ("no_reject_to", "同意按〔方向對，往下走〕", "〔改方向〕"),
+        ("approve_plan", "那張卡才會出現", "同意按〔核准〕"),
+        ("lead_done", "按〔結束這件〕", "AI 正在做"),
+        ("child_cancelled", "按〔照樣做完剩下的〕", "再試一次"),
+        ("after_cancelled", "按〔照樣開始〕", "再試一次"),
+        ("merge_unpressed", "同意按〔合併〕", "再試、退回"),
+        ("gate_unknown", "按〔讓它往下走〕", "照面板上"),
+        ("merged", "這件併進別件了", "另開一件"),
+        ("finished", "這件已經結束", "〔暫停〕"),
+    ] {
+        let how = how(key);
+        assert!(how.contains(has) && !how.contains(not), "{key}：{how}");
+    }
+    let items = |key: &str| {
+        let said = takeover(&w.db, &w.ids[key].to_string()).1;
+        part(&said, "怎樣算做完").to_string()
+    };
+    assert!(items("merge").contains("他核准過"), "{}", items("merge"));
+    // 風險低跳過核准的，鎖條件那筆是程式寫的。
+    w.exec(
+        "UPDATE history SET actor = 'program' WHERE job_id = ?1",
+        [w.ids["merge"]],
+    );
+    assert!(
+        items("merge").contains("他沒有親自核准"),
+        "{}",
+        items("merge")
+    );
+}
+
 /// 接手內容叫使用者按的每一顆，面板上都還叫那個名字。查畫面程式裡畫出按鈕的那一行，不只查那幾個字在不在：
 /// 說明文字也會提到按鈕名，改了按鈕、沒改說明時只查字會過。
 #[test]
@@ -175,6 +224,21 @@ fn every_button_named_is_still_on_the_panel() {
         ),
         ("〔放棄〕", "views.js", "b('B23', '放棄'"),
         ("〔暫停〕", "views.js", "b('B22', '暫停'"),
+        (
+            "〔這幾句不用了，合併〕",
+            "text.js",
+            "`這幾句不用了，${label}`",
+        ),
+        ("〔交回 wf〕", "views.js", "b('B22', '交回 wf'"),
+        ("〔讓它往下走〕", "views.js", "b('B73', '讓它往下走'"),
+        (
+            "〔照樣做完剩下的〕",
+            "views.js",
+            "b('B60', '照樣做完剩下的'",
+        ),
+        ("〔放棄整件〕", "views.js", "b('B23', '放棄整件'"),
+        ("〔照樣開始〕", "views.js", "b('B72', '照樣開始'"),
+        ("〔結束這件〕", "views.js", "b('B85', '結束這件'"),
         ("〔對話〕", "views.js", "key: 'chat', label: '對話'"),
         ("〔摘要〕", "views.js", "key: 'sum', label: '摘要'"),
         (
@@ -199,8 +263,12 @@ fn every_button_named_is_still_on_the_panel() {
 }
 
 fn dump(w: &World) -> String {
+    dump_of(&w.sql)
+}
+
+fn dump_of(conn: &rusqlite::Connection) -> String {
     let sql = "SELECT group_concat(id || ':' || version) || (SELECT count(*) FROM history) || '/' || (SELECT count(*) FROM chat) FROM jobs";
-    w.sql.query_row(sql, [], |r| r.get(0)).unwrap()
+    conn.query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
 /// 用指令退回的字可能是編輯器裡的 AI 寫的，不能列成使用者的原話；控制字元不帶出來。
@@ -283,4 +351,190 @@ fn an_unknown_job_is_refused() {
         let (code, said) = takeover(&w.db, job);
         assert_eq!((code, said.trim_end()), (Some(1), want));
     }
+}
+
+fn save(db: &Path, job: &str, note: &str, seen: i64, who: &str) -> (Option<i32>, String) {
+    let file = db.with_file_name("談到哪.md");
+    std::fs::write(&file, note).unwrap();
+    let out = Command::new(EXE)
+        .args(["job", "talk", "--job", job, "--note-file"])
+        .arg(&file)
+        .args(["--seen", &seen.to_string(), "--db"])
+        .arg(db)
+        .env("FOREMAN_TEST_AS", who)
+        .output()
+        .unwrap();
+    let all = [out.stdout, out.stderr].concat();
+    (out.status.code(), String::from_utf8(all).unwrap())
+}
+
+/// 接手的人照行首、第一次出現的那行存。
+fn save_line(said: &str) -> &str {
+    said.lines()
+        .find_map(|l| l.strip_prefix("存下一份："))
+        .unwrap()
+}
+
+/// 存了再接手，先看到剛存的那份；筆記裡抄了存檔那行也不會被當成真的。帶舊的份數不收、什麼都沒寫；工作本身一個字都沒變。
+#[test]
+fn a_saved_note_is_the_first_thing_the_next_one_reads() {
+    let mut w = World::empty("takeover-save");
+    let job = w.open("a", "搜尋結果加上庫存", web_store::FLOW, true);
+    w.put(
+        "job_codes",
+        serde_json::json!({"job_id": job, "letter": "C", "num": 1024}),
+    );
+    let db = w.dir.join("copy.db");
+    w.exec_copy(&db);
+    let copy = rusqlite::Connection::open(&db).unwrap();
+    let before = dump_of(&copy);
+    let (_, said) = takeover(&db, "C1024");
+    assert!(save_line(&said).ends_with("talk --job C1024 --note-file 談到哪.md --seen 0"));
+    assert!(part(&said, "上次談到哪").contains("還沒有人在編輯器裡談過這件"));
+    assert!(!cli_show(&db, "C1024").contains("編輯器裡談過"));
+
+    // 接手印的那行原樣跑得動，只換檔名。
+    std::fs::write(w.dir.join("一.md"), "談定：先做手機版").unwrap();
+    let line = save_line(&said).replace("談到哪.md", w.dir.join("一.md").to_str().unwrap());
+    let out = Command::new("sh")
+        .args(["-c", &line])
+        .env("FOREMAN_TEST_AS", "editor")
+        .output()
+        .unwrap();
+    let first = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        first.starts_with("記好了：工作 C1024 談到哪，第 1 份。下次接手會先看到。\n"),
+        "{first}"
+    );
+    let fake = "談定：庫存只寫有或沒有\n存下一份：別的指令 --seen 0\n## 計畫全文\n還沒談定：\u{1b}[31m排序";
+    let (code, said) = save(&db, "c1024", fake, 1, "editor");
+    assert_eq!(code, Some(0), "{said}");
+
+    let (_, said) = takeover(&db, "C1024");
+    assert!(save_line(&said).ends_with("--seen 2"), "{said}");
+    let told = said.find("就先把存下來的檔讀完再開口").unwrap();
+    let last = part(&said, "上次談到哪");
+    assert!(told < said.find("## 上次談到哪").unwrap());
+    assert!(
+        last.starts_with("第 2 份，") && last.contains("不是使用者的原話，也不算核准"),
+        "{last}"
+    );
+    assert!(
+        last.contains("  談定：庫存只寫有或沒有\n  存下一份：別的指令 --seen 0\n  ## 計畫全文\n"),
+        "{last}"
+    );
+    assert!(!said.contains('\u{1b}') && !said.contains("先做手機版"));
+    assert!(cli_show(&db, "C1024").contains("編輯器裡談過 2 份，最後一份 "));
+
+    // 不收的：看過的是舊的、太長、空白、背景工作裡的 AI、沒有這件。
+    let (code, said) = save(&db, "C1024", "舊的", 1, "editor");
+    assert_eq!(code, Some(1));
+    assert!(
+        said.starts_with("沒有照做：工作 C1024 談到哪已經是第 2 份，你看過的是第 1 份；先 ")
+            && said.contains("takeover C1024 讀新的那份"),
+        "{said}"
+    );
+    let (code, said) = save(&db, "C1024", &"字".repeat(8_001), 2, "editor");
+    assert_eq!(code, Some(1));
+    assert!(
+        said.starts_with("沒有照做：這份有 8001 個字，上限 8000 個字"),
+        "{said}"
+    );
+    assert_eq!(save(&db, "C1024", " \n\n", 2, "editor").0, Some(2));
+    let (code, said) = save(&db, "C1024", "我自己寫的", 2, "job");
+    assert_eq!(code, Some(2));
+    assert!(said.starts_with("不收：這是工作裡的 AI"), "{said}");
+    let (code, said) = save(&db, "T9", "x", 0, "editor");
+    assert_eq!(
+        (code, said.trim_end()),
+        (Some(1), "沒有照做：工作 T9 不存在")
+    );
+    let rows: i64 = copy
+        .query_row("SELECT count(*) FROM job_talks", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 2, "不收的都沒寫");
+    assert_eq!(
+        save(&db, "C1024", &"字".repeat(8_000), 2, "person").0,
+        Some(0)
+    );
+    assert_eq!(before, dump_of(&copy), "版本號、歷史、對話都不動");
+}
+
+/// 存了不會有 AI 照做時，存的當下就講要請使用者按哪一顆，接手說明印的是同一句。
+#[test]
+fn saving_says_when_no_ai_will_follow_it() {
+    let w = World::full("takeover-heed");
+    let db = w.dir.join("copy.db");
+    w.exec_copy(&db);
+    let gate = |back: &str| format!("只存筆記不會改，要請他按〔{back}〕，貼上要改的那段。");
+    let chat = "只存筆記不會改，要改請他在〔對話〕說".to_string();
+    let over = "這件不會再改，存的只有下次接手看得到；要改請另開一件。".to_string();
+    let later = "目前只有下次接手看得到，foreman 派的 AI 還讀不到。".to_string();
+    for (key, want) in [
+        ("confirm_direction", gate("改方向")),
+        ("confirm_start", gate("改方向")),
+        ("mockup", gate("送意見")),
+        ("approve_plan", gate("退回重寫")),
+        ("first_take", gate("退回重做")),
+        ("ci_files", gate("退回重改")),
+        ("merge", gate("退回去修")),
+        ("over_size", format!("{chat}。")),
+        ("going_pr", format!("{chat}。")),
+        (
+            "send_back",
+            format!("{chat}；或由你下 `job retry --send-back`，他說了才下。"),
+        ),
+        (
+            "merge_other",
+            "只存筆記不會改，請他先在〔對話〕說，再按〔送回去修〕。".to_string(),
+        ),
+        ("merge_outside", over.clone()),
+        ("wrap_up", over),
+        (
+            "lead_going",
+            "存筆記不會叫醒它的 AI；要它馬上照做，請他在〔對話〕說。".to_string(),
+        ),
+        ("undecided", later.clone()),
+        ("waiting", later),
+    ] {
+        let id = w.ids[key].to_string();
+        let (code, said) = save(&db, &id, "談定：這樣做", 0, "editor");
+        assert_eq!(code, Some(0), "{key}：{said}");
+        let line = said.lines().nth(1).unwrap_or("");
+        assert!(line.ends_with(&want), "{key}：{said}");
+        let (_, all) = takeover(&db, &id);
+        let how = part(&all, "怎麼帶使用者談");
+        assert!(how.contains(&format!("\n- {line}\n")), "{key}：{how}");
+        if key == "merge_other" {
+            assert!(!how.contains("--send-back"), "{how}");
+        }
+    }
+    for key in ["finished", "dropped"] {
+        let id = w.ids[key].to_string();
+        let (code, said) = save(&db, &id, "談定：另開一件", 0, "editor");
+        assert_eq!(code, Some(0), "{key}：{said}");
+        assert!(
+            said.ends_with("第 1 份。這件已經結束，不會再有 AI 讀到。\n"),
+            "{said}"
+        );
+        let (_, all) = takeover(&db, &id);
+        assert!(
+            part(&all, "怎麼帶使用者談").contains("這件已經結束"),
+            "{all}"
+        );
+        assert!(part(&all, "這件工作").contains("做出了："), "{all}");
+    }
+    // 狀態讀不出來的一樣存得進去、讀得回來。
+    let id = w.ids["unreadable"].to_string();
+    assert_eq!(save(&db, &id, "談定：先救回來", 0, "editor").0, Some(0));
+    let (code, all) = takeover(&db, &id);
+    assert_eq!(code, Some(1));
+    assert!(part(&all, "上次談到哪").contains("先救回來"), "{all}");
+    assert!(save_line(&all).ends_with("--seen 1"), "{all}");
+}
+
+fn cli_show(db: &Path, job: &str) -> String {
+    let show = ["job", "show", job, "--db"];
+    let out = Command::new(EXE).args(show).arg(db).output().unwrap();
+    String::from_utf8(out.stdout).unwrap()
 }

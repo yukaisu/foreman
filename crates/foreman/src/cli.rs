@@ -90,6 +90,8 @@ pub const USAGE: &str = "用法：
   foreman job split <件號>            把一件從那一塊拿出來自己一塊，之後新的剩事不會再放進來
   foreman job talk <塊號> --note <談到哪>
                                       記下這一塊談到哪，下次接著談；只留最後一次
+  foreman job talk --job <編號> --note-file <檔> --seen <看過第幾份>
+                                      記下這件工作在編輯器裡談到哪，下次接手先看到；每份都留。整行 job takeover 會印好
   foreman job discuss <塊號> | --job <工作編號>
                                       給 AI 看的：怎麼帶你把那一塊剩下的事（或那件剛做完的工作）談完，接著印內容。
                                       首頁〔帶我討論〕〔討論結果〕複製的就是這一句

@@ -406,7 +406,8 @@ fn stops_at(table: &Table, job: &Job, kind: GateKind) -> bool {
 }
 
 /// 現在在第幾格；還沒開始、結束了的是 `None`。
-fn step_of(status: &Status) -> Option<usize> {
+/// 現在在第幾格；還沒開始、已經結束的沒有。
+pub fn step_of(status: &Status) -> Option<usize> {
     match status {
         Status::Ready { step }
         | Status::Running { step, .. }

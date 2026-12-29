@@ -16,6 +16,7 @@
 
 use super::serve::sock_path;
 use super::wire::{self, Ask, AskWaiting, LIMIT, NewAsk, Reply, Request, Waiting};
+use crate::store::talks::TalkWrite;
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, By, ChoreDrop, ChoreDropped, DropTrial,
@@ -453,6 +454,20 @@ impl Door {
         match self {
             Door::Own(own) => own.handle().block(w),
             Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 存一件工作在編輯器裡談到哪，回第幾份。
+    pub fn job_talk(&self, w: TalkWrite) -> Result<i64, StoreError> {
+        let ask = Ask::JobTalk {
+            job: w.job,
+            note: w.note.clone(),
+            seen: w.seen,
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(own) => own.handle().job_talk(w),
+            Door::Daemon { .. } => self.ask(Some(w.job), ask),
         }
     }
 
