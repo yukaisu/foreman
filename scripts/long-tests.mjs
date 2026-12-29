@@ -24,7 +24,7 @@
 //   … node scripts/long-tests.mjs small --base <提交> --to <資料夾> --kind    只印這次算哪一種、寫後兩個記號檔
 //   … node scripts/long-tests.mjs near --base <提交> --to <資料夾> [--list]
 //       推之前本機跑的：沒挑到的寫進 elsewhere（GitHub 那輪會跑）。挑不出來時印原因、結束碼 3。
-//   node scripts/long-tests.mjs --problems     這份清單自己有沒有寫錯、寫漏；有就一行一個印出來、結束碼 1
+//   node scripts/long-tests.mjs --problems     這份清單自己有沒有寫錯、寫漏；有就一行一個印出來、結束碼 1；沒有就印分類了幾個
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, resolve } from 'node:path';
@@ -46,10 +46,10 @@ const TESTS = {
     'tables/upgrade.toml', 'web/format/',
   ],
   backup: [`${SRC}backup.rs`, `${SRC}backup_work.rs`, `${SRC}store/read.rs`, `${SRC}store/writer.rs`],
-  backup_daily: [`${SRC}backup.rs`, `${SRC}backup_daily.rs`],
+  backup_daily: [`${SRC}backup.rs`, `${SRC}backup_daily.rs`, `${SRC}taipei.rs`],
   backup_put_back: [`${SRC}backup.rs`, `${SRC}backup_put_back.rs`, `${SRC}backup_work.rs`, `${SRC}cmd_backup.rs`, `${SRC}engine/program/workspace`, `${SRC}workspace/`],
   backup_work: [`${SRC}backup_work.rs`, `${SRC}engine/program/workspace/rerun_mark.rs`, `${SRC}paused_work.rs`, `${SRC}workspace/`],
-  batch_watch: [`${SRC}batch_watch.rs`, `${SRC}cmd_run.rs`, 'scripts/batch-local.mjs', 'scripts/batch.mjs'],
+  batch_watch: [`${SRC}batch_watch.rs`, `${SRC}cmd_run.rs`, 'scripts/batch-local.mjs', 'scripts/batch.mjs', `${SRC}taipei.rs`],
   board_plan: [`${SRC}cmd_board/`, 'tables/code-change.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml'],
   card_rounds: [`${CORE}card.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/polish.rs`, `${SRC}worker/run.rs`, `${SRC}worker/watch.rs`],
   chat_flow: [`${SRC}store/chat.rs`, `${SRC}web/data/job.rs`, `${SRC}web/press/`, `${SRC}worker/editor.rs`, `${SRC}worker/gate.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/talks.rs`, `${SRC}worker/watch.rs`],
@@ -64,26 +64,26 @@ const TESTS = {
   claude_long: [`${SRC}worker/watch.rs`],
   claude_real: [`${SRC}cmd_claude_check.rs`, `${SRC}guard/`, `${SRC}worker/claude`, `${SRC}worker/launch.rs`],
   claude_versions: [`${SRC}claude_`, `${SRC}cmd_claude_check.rs`, `${SRC}guard/model.rs`, `${SRC}worker/claude`],
-  cli_backup: ['README.md', `${SRC}backup`, `${SRC}cmd_backup.rs`, `${SRC}cmd_run.rs`, `${SRC}store/aside.rs`, `${SRC}worker/talks.rs`, 'scripts/stage.sh'],
-  cli_board: [`${SRC}cmd_board/`, `${SRC}engine/program/github/issue.rs`, `${SRC}store/apply.rs`, `${SRC}store/chore`, `${SRC}store/codes.rs`],
-  cli_discuss: ['README.md', `${SRC}cmd_job/`, `${SRC}store/leftovers`, 'tables/code-change.toml', 'tables/small-fix.toml'],
+  cli_backup: ['README.md', `${SRC}backup`, `${SRC}cmd_backup.rs`, `${SRC}cmd_run.rs`, `${SRC}store/aside.rs`, `${SRC}worker/talks.rs`, 'scripts/stage.sh', `${SRC}cli.rs`, `${SRC}exit.rs`, `${SRC}taipei.rs`],
+  cli_board: [`${SRC}cmd_board/`, `${SRC}engine/program/github/issue.rs`, `${SRC}store/apply.rs`, `${SRC}store/chore`, `${SRC}store/codes.rs`, `${SRC}cli.rs`, `${SRC}exit.rs`, `${SRC}taipei.rs`],
+  cli_discuss: ['README.md', `${SRC}cmd_job/`, `${SRC}store/leftovers`, 'tables/code-change.toml', 'tables/small-fix.toml', `${SRC}cli.rs`],
   cli_help: [`${SRC}cli.rs`, `${SRC}cmd_job/args.rs`, 'examples/tables/demo-gates.toml'],
   cli_job: [
-    'README.md', `${CORE}card.rs`, `${SRC}cli.rs`, `${SRC}cmd_job/`, `${SRC}engine/program/github/mod.rs`, `${SRC}store/denials.rs`, `${SRC}store/helpers.rs`,
+    `${SRC}taipei.rs`, 'README.md', `${CORE}card.rs`, `${SRC}cli.rs`, `${SRC}cmd_job/`, `${SRC}engine/program/github/mod.rs`, `${SRC}store/denials.rs`, `${SRC}store/helpers.rs`,
     `${SRC}store/schema.rs`, `${SRC}worker/account_switch.rs`, 'examples/tables/code-change.toml', 'examples/tables/demo-gates.toml', 'examples/tables/next/demo-gates.toml',
     'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml',
   ],
   cli_job_fix: [`${CORE}decide.rs`, `${SRC}cli.rs`, `${SRC}cmd_job/`, 'examples/tables/demo-gates.toml'],
-  cli_job_inbox: [`${SRC}cmd_job/`, `${SRC}cmd_small.rs`, `${SRC}cmd_upgrade.rs`, `${SRC}cmd_versions.rs`, `${SRC}inbox/`, `${SRC}worker/gate.rs`, 'tables/lead.toml', 'tables/upgrade.toml', 'web/js/text.js'],
+  cli_job_inbox: [`${SRC}cmd_job/`, `${SRC}cmd_small.rs`, `${SRC}cmd_upgrade.rs`, `${SRC}cmd_versions.rs`, `${SRC}inbox/`, `${SRC}worker/gate.rs`, 'tables/lead.toml', 'tables/upgrade.toml', 'web/js/text.js', `${SRC}cli.rs`],
   cli_job_lead: ['README.md', `${SRC}cli.rs`, `${SRC}cmd_job/`, `${SRC}store/lead_`, 'tables/lead.toml'],
-  cli_notify: [`${SRC}cmd_notify.rs`, `${SRC}cmd_run.rs`, `${SRC}notify/`, `${SRC}worker/gate.rs`, 'examples/tables/demo-program.toml'],
+  cli_notify: [`${SRC}cmd_notify.rs`, `${SRC}cmd_run.rs`, `${SRC}notify/`, `${SRC}worker/gate.rs`, 'examples/tables/demo-program.toml', `${SRC}cli.rs`, `${SRC}exit.rs`],
   cli_project: [`${SRC}cli.rs`, `${SRC}cmd_project.rs`, `${SRC}engine/program/github/title.rs`, `${SRC}only_you.rs`, `${SRC}store/probe.rs`, `${SRC}store/writer.rs`, `${SRC}worker/lessons.rs`, 'tables/small-fix.toml'],
   cli_run: ['README.md', `${SRC}cli.rs`, `${SRC}cmd_run.rs`, `${SRC}exit.rs`, `${SRC}load.rs`, `${SRC}pace_watch.rs`, `${SRC}store/codes.rs`, `${SRC}worker/watch.rs`, 'examples/tables/demo-program.toml'],
-  cli_run_claude: [`${SRC}claude_`, `${SRC}cmd_claude_check.rs`, `${SRC}cmd_run.rs`, `${SRC}guard/machine.rs`, `${SRC}guard/places.rs`, `${SRC}worker/claude`, `${SRC}worker/decoy.rs`],
-  cli_selfcheck: ['crates/foreman/migrations/', `${SRC}cli.rs`, `${SRC}cmd_selfcheck.rs`, `${SRC}inbox/door.rs`, `${SRC}inbox/serve.rs`, `${SRC}store/aside.rs`, `${SRC}store/read.rs`, `${SRC}store/schema.rs`, 'examples/tables/demo-gates.toml'],
-  cli_stats: [`${SRC}cmd_stats.rs`, `${SRC}stats.rs`, `${SRC}taipei.rs`, 'tables/lead.toml', 'tables/project-check.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml'],
-  cli_table: [`${CORE}actions.rs`, `${CORE}table.rs`, `${SRC}cmd_table.rs`, 'examples/tables/', 'tables/code-change.toml', 'tables/small-fix.toml'],
-  cli_walk: [`${CORE}decide.rs`, `${CORE}snapshot.rs`, `${CORE}table.rs`, `${SRC}cmd_job/text.rs`, `${SRC}cmd_table.rs`, `${SRC}cmd_walk.rs`, 'examples/tables/', 'examples/walks/', 'tables/checks/', 'tables/code-change.toml', 'tables/lead.toml', 'tables/prompts/', 'tables/small-fix.toml', 'tables/style/'],
+  cli_run_claude: [`${SRC}claude_`, `${SRC}cmd_claude_check.rs`, `${SRC}cmd_run.rs`, `${SRC}guard/machine.rs`, `${SRC}guard/places.rs`, `${SRC}worker/claude`, `${SRC}worker/decoy.rs`, `${SRC}cli.rs`, `${SRC}exit.rs`],
+  cli_selfcheck: ['crates/foreman/migrations/', `${SRC}cli.rs`, `${SRC}cmd_selfcheck.rs`, `${SRC}inbox/door.rs`, `${SRC}inbox/serve.rs`, `${SRC}store/aside.rs`, `${SRC}store/read.rs`, `${SRC}store/schema.rs`, 'examples/tables/demo-gates.toml', `${SRC}exit.rs`],
+  cli_stats: [`${SRC}cmd_stats.rs`, `${SRC}stats.rs`, `${SRC}taipei.rs`, 'tables/lead.toml', 'tables/project-check.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml', `${SRC}cli.rs`],
+  cli_table: [`${CORE}actions.rs`, `${CORE}table.rs`, `${SRC}cmd_table.rs`, 'examples/tables/', 'tables/code-change.toml', 'tables/small-fix.toml', `${SRC}cli.rs`, `${SRC}exit.rs`],
+  cli_walk: [`${CORE}decide.rs`, `${CORE}snapshot.rs`, `${CORE}table.rs`, `${SRC}cmd_job/text.rs`, `${SRC}cmd_table.rs`, `${SRC}cmd_walk.rs`, 'examples/tables/', 'examples/walks/', 'tables/checks/', 'tables/code-change.toml', 'tables/lead.toml', 'tables/prompts/', 'tables/small-fix.toml', 'tables/style/', `${SRC}cli.rs`, `${SRC}exit.rs`],
   control_lines: ['scripts/control-lines.sh'],
   core_deps: ['crates/foreman-core/Cargo.toml'],
   criteria_again: [`${CORE}criteria.rs`, `${CORE}decide.rs`, `${SRC}store/apply.rs`, `${SRC}store/grant.rs`, `${SRC}store/said.rs`, `${SRC}web/data/panel.rs`],
@@ -102,7 +102,7 @@ const TESTS = {
   engine_waits: [`${SRC}engine/mod.rs`, `${SRC}store/pace.rs`, `${SRC}store/waits.rs`],
   every_test_file_is_listed: ['crates/foreman/Cargo.toml', 'crates/foreman/tests/'],
   exec_file_only: ['crates/foreman/tests/'],
-  exit_codes_one_place: [`${SRC}cli.rs`, `${SRC}cmd_backup.rs`, `${SRC}cmd_claude_check.rs`, `${SRC}cmd_run.rs`, `${SRC}cmd_selfcheck.rs`, `${SRC}cmd_service.rs`, `${SRC}cmd_walk.rs`, `${SRC}cmd_web.rs`],
+  exit_codes_one_place: [`${SRC}cli.rs`, `${SRC}cmd_backup.rs`, `${SRC}cmd_claude_check.rs`, `${SRC}cmd_run.rs`, `${SRC}cmd_selfcheck.rs`, `${SRC}cmd_service.rs`, `${SRC}cmd_walk.rs`, `${SRC}cmd_web.rs`, `${SRC}exit.rs`],
   'foreman-core/card_rules': [`${CORE}card.rs`, 'tables/code-change.toml', 'tables/lead.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml'],
   'foreman-core/check_report': ['README.md', `${CORE}check_report.rs`],
   'foreman-core/check_run': [`${CORE}check_report.rs`, `${CORE}check_run.rs`],
@@ -193,7 +193,7 @@ const TESTS = {
   migrate_kill: ['crates/foreman/migrations/', `${SRC}store/schema.rs`],
   needs_you_format: [`${CORE}needs_you.rs`, 'web/format/README.md'],
   not_from_a_job: [`${SRC}cmd_program.rs`, `${SRC}worker/run.rs`],
-  notify: [`${SRC}notify/`, `${SRC}worker/gate.rs`],
+  notify: [`${SRC}notify/`, `${SRC}worker/gate.rs`, `${SRC}taipei.rs`],
   only_you: [`${SRC}only_you.rs`],
   outbound_other_paths: [`${SRC}engine/program/github/body.rs`, `${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/open_pr.rs`, `${SRC}engine/program/github/take_in.rs`, `${SRC}engine/program/workspace/tidy.rs`, `${SRC}outbound/`],
   outbound_real_gitleaks: ['crates/foreman/gitleaks.toml', `${SRC}engine/program/github/others.rs`, `${SRC}outbound/`],
@@ -289,7 +289,7 @@ const TESTS = {
   switch_forty: [`${CORE}switch.rs`, `${SRC}engine/mod.rs`, `${SRC}store/apply.rs`],
   table_versions: [`${CORE}snapshot.rs`, `${CORE}table.rs`, `${SRC}cmd_versions.rs`, `${SRC}engine/mod.rs`, `${SRC}store/read.rs`, `${SRC}store/writer.rs`, 'examples/tables/demo-gates.toml', 'examples/tables/next/demo-gates.toml'],
   test_parallel_script: ['scripts/test-parallel.sh'],
-  timer_watch: [`${SRC}cmd_run.rs`, `${SRC}timer_watch.rs`],
+  timer_watch: [`${SRC}cmd_run.rs`, `${SRC}timer_watch.rs`, `${SRC}taipei.rs`],
   topic_flow: [`${SRC}engine/program/workspace/tidy.rs`, `${SRC}store/chat.rs`, `${SRC}web/press/table.rs`, `${SRC}worker/collect.rs`, `${SRC}worker/outputs.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/talks.rs`, `${SRC}worker/watch.rs`, 'tables/prompts/conclude.md', 'tables/prompts/topic/', 'tables/style/writing.md', 'tables/topic.toml'],
   upgrade_code_change_real: ['examples/tables/umbrella.toml', 'tables/code-change.toml', 'tables/upgrade.toml'],
   upgrade_hundred: [CORE, 'crates/foreman/migrations/', `${SRC}cmd_upgrade.rs`, `${SRC}engine/mod.rs`, `${SRC}engine/upgrade`, `${SRC}store/`, `${SRC}upgrade_view.rs`, 'tables/prompts/upgrade', 'tables/upgrade.toml'],
@@ -301,13 +301,13 @@ const TESTS = {
   web_fixtures_many: ['web/fixtures/', 'web/format/README.md'],
   web_fixtures_shape: ['web/fixtures/', 'web/format/README.md'],
   web_fixtures_store: [
-    `${CORE}card.rs`, `${CORE}needs_you.rs`, `${CORE}progress.rs`, `${SRC}card_view.rs`, `${SRC}paused_work.rs`, `${SRC}store/snap.rs`, `${SRC}upgrade_view.rs`,
+    `${SRC}taipei.rs`, `${CORE}card.rs`, `${CORE}needs_you.rs`, `${CORE}progress.rs`, `${SRC}card_view.rs`, `${SRC}paused_work.rs`, `${SRC}store/snap.rs`, `${SRC}upgrade_view.rs`,
     `${SRC}web/data/`, `${SRC}web/press/held.rs`, `${SRC}web/press/table.rs`, `${SRC}web/source.rs`, 'examples/tables/next/demo-gates.toml', 'tables/prompts/upgrade',
     'tables/upgrade.toml', 'web/fixtures/', 'web/format/README.md',
   ],
   web_format: [`${CORE}card.rs`, `${CORE}criteria.rs`, `${CORE}decide.rs`, `${CORE}place.rs`, `${CORE}said.rs`, `${CORE}snapshot.rs`, `${SRC}store/mod.rs`, 'web/fixtures/', 'web/format/README.md'],
   web_lane: [`${CORE}card.rs`, `${CORE}needs_you.rs`, `${SRC}card_view.rs`, `${SRC}store/lane.rs`, `${SRC}web/data/`, `${SRC}web/press/`],
-  web_pair: [`${SRC}cmd_run.rs`, `${SRC}cmd_stage.rs`, `${SRC}cmd_web.rs`, `${SRC}inbox/door.rs`, `${SRC}inbox/serve.rs`, `${SRC}web/mod.rs`, `${SRC}web/pair.rs`],
+  web_pair: [`${SRC}cmd_run.rs`, `${SRC}cmd_stage.rs`, `${SRC}cmd_web.rs`, `${SRC}inbox/door.rs`, `${SRC}inbox/serve.rs`, `${SRC}web/mod.rs`, `${SRC}web/pair.rs`, `${SRC}cli.rs`, `${SRC}exit.rs`],
   web_press_dedupe: [`${SRC}web/press/dedupe.rs`],
   web_press_http: [`${SRC}store/grant.rs`, `${SRC}store/risk.rs`, `${SRC}web/mod.rs`, `${SRC}web/press/`, `${SRC}worker/fake_ai.rs`, `${SRC}worker/parts.rs`, 'examples/tables/next/demo-gates.toml'],
   web_press_table: [`${SRC}paused_work.rs`, `${SRC}store/grant.rs`, `${SRC}store/look.rs`, `${SRC}upgrade_view.rs`, `${SRC}web/`, 'examples/tables/next/demo-gates.toml', 'tables/prompts/upgrade', 'tables/upgrade.toml', 'web/format/'],
@@ -500,7 +500,7 @@ const EVERY_TIME = {
   store_single_writer: '掃 crates/foreman/src 每個檔，任何檔開可寫連線或寫 SQL 都會紅',
   table_real: '守 always_a_way_out 那一列有沒有漏寫步驟表：加新表的人不會想到它',
 };
-const EVERY_TIME_MAX = 12;
+const EVERY_TIME_MAX = 12; // 全部分類完那天（2026-12-29）的個數。只會因為新加一支掃全部程式碼的測試才調高
 
 // 沒有哪個測試主要在驗它、改到時也不必全跑的程式檔 → 理由。只准放這兩個檔。
 const BUILD_ONLY = {
@@ -569,6 +569,7 @@ const ALL = [
   'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/', '.github/',
   /^crates\/[^/]+\/(Cargo\.toml|build\.rs|build_support\/)/,
   'scripts/checks.sh', 'scripts/test-parallel.sh', 'scripts/long-tests.mjs',
+  'scripts/own-systemd.sh', 'scripts/checks-leave.txt', // 只有 foreman 自己的檢查會用到，改壞了連大檢查也看不出來
   /^crates\/[^/]+\/tests\/next_version\//, // 另外編成執行檔給測試叫，看不出影響哪幾個
 ];
 const WEB_FILES = ['web/', 'scripts/web-check.mjs', 'scripts/web-check-work.mjs', 'scripts/web-dev.mjs'];
@@ -844,6 +845,8 @@ function split(run, total) {
     least.names.push(n);
     least.sum += of(n);
   }
+  // 第 1 份還要跑文件裡的範例，不能是空的：空的那份什麼都不跑。
+  if (run.length && !parts[0].names.length) parts[0].names.push(parts.reduce((x, y) => (y.names.length > x.names.length ? y : x)).names.pop());
   return parts.map((p) => p.names);
 }
 
@@ -951,6 +954,7 @@ function main(mode, args) {
 if (process.argv[2] === '--problems') {
   const found = problems();
   for (const line of found) console.log(line);
+  if (!found.length) console.log(`${everyTest().length} 個測試檔都分類了，每次都跑 ${Object.keys(EVERY_TIME).length} 個（上限 ${EVERY_TIME_MAX}）`);
   process.exitCode = found.length ? 1 : 0;
 } else {
   const code = main(process.argv[2], process.argv.slice(3));

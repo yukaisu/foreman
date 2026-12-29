@@ -414,6 +414,8 @@ fn small_picks_the_tests_that_the_change_touches() {
         (".github/workflows/ci.yml", ALL),
         ("scripts/checks.sh", ALL),
         ("scripts/test-parallel.sh", ALL),
+        ("scripts/own-systemd.sh", ALL),
+        ("scripts/checks-leave.txt", ALL),
         ("crates/foreman/build_support/x.rs", ALL),
         ("crates/foreman/tests/next_version/next.rs", ALL),
         // 寫了理由不用跑的、網頁測試在驗的。
@@ -732,6 +734,8 @@ fn small_opens_the_browser_only_for_screen_changes() {
         "web/assets/a.svg",
         "scripts/web-check.mjs",
         "scripts/web-check-work.mjs",
+        "scripts/web-check-work-real.mjs",
+        "scripts/job-id.mjs",
         "web/security-headers.json",
         "scripts/web-dev.mjs",
     ] {
@@ -754,6 +758,37 @@ fn small_opens_the_browser_only_for_screen_changes() {
         "只改網頁的測試：{:?}",
         ran.log
     );
+}
+
+/// 瀏覽器檢查用到的每一支 `scripts/*.mjs`，改到時都要開瀏覽器：漏一支，改壞它合併前看不出來。
+#[test]
+fn every_script_the_browser_check_uses_opens_the_browser() {
+    let checks = std::fs::read_to_string(repo_file("scripts/checks.sh")).unwrap();
+    let ui = checks.lines().find_map(|l| l.strip_prefix("UI='")).unwrap();
+    let ui = ui.strip_suffix('\'').unwrap();
+    let mut seen = vec!["web-check.mjs".to_string()];
+    let mut at = 0;
+    while at < seen.len() {
+        let text = std::fs::read_to_string(repo_file(&format!("scripts/{}", seen[at]))).unwrap();
+        for used in text.lines().filter(|l| l.starts_with("import ")) {
+            let from = used
+                .split_once("from './")
+                .and_then(|(_, f)| f.split_once('\''));
+            if let Some((name, _)) = from.filter(|(n, _)| !seen.iter().any(|s| s == n)) {
+                seen.push(name.to_string());
+            }
+        }
+        at += 1;
+    }
+    assert!(seen.len() >= 5, "找不到它用到的檔：{seen:?}");
+    for name in &seen {
+        let file = format!("scripts/{name}");
+        let out = Command::new("bash")
+            .args(["-c", r#"grep -qE "$1" <<< "$2""#, "-", ui, &file])
+            .status()
+            .unwrap();
+        assert!(out.success(), "checks.sh 的 UI 沒寫到 {file}");
+    }
 }
 
 const ON_GITHUB: (&str, &str) = ("GITHUB_ACTIONS", "true");
@@ -1454,6 +1489,24 @@ fn the_parts_together_are_the_whole() {
             ran.all
         );
     }
+    // 第 1 份另外要跑文件裡的範例：測試檔再少，它也不是空的，不然那份會紅、範例也沒跑到。
+    for total in 4..=13 {
+        let ran = s.run(&["small", "--list", "--part", &format!("1/{total}")], &[]);
+        assert!(
+            !ran.picked().is_empty(),
+            "第 1 份（共 {total} 份）是空的：{}",
+            ran.all
+        );
+    }
+    s.reset();
+    s.write(MAIN_RS.0, MAIN_RS.1); // 只挑到每次都跑的那一個
+    let ran = s.run(&["small", "--part", "1/4"], &[]);
+    assert_eq!((ran.code, ran.log.len()), (Some(0), 1), "{}", ran.all);
+    assert!(!ran.log[0].contains("--no-doc"), "{}", ran.log[0]);
+    let ran = s.run(&["small", "--part", "2/4"], &[]);
+    assert_eq!((ran.code, ran.log.len()), (Some(0), 0), "{}", ran.all);
+    s.reset();
+    s.write("crates/foreman/src/store/mod.rs", "// 改了\n");
     // 份數比測試檔多：空的那份算過、說得出沒有要跑的，不叫測試那支（它會說名單寫錯）。
     let ran = s.run(&["small", "--part", "13/13"], &[]);
     assert_eq!((ran.code, ran.log.len()), (Some(0), 0), "{}", ran.all);
@@ -1578,6 +1631,12 @@ fn near_runs_the_core_tests_and_scans_new_tests() {
     // 另外編成執行檔的那份給好幾個測試叫，其中只有一個看得出來：全跑。
     let next = s.touching(&["crates/foreman/tests/next_version/next.rs"]);
     assert!(next.all.contains("、留給大檢查 0 個"), "{}", next.all);
+    // 只有 foreman 自己的檢查會用到的兩個檔：改壞了連大檢查都看不出來，全跑。
+    for file in ["scripts/own-systemd.sh", "scripts/checks-leave.txt"] {
+        let ran = s.touching(&[file]);
+        let says = format!("全跑，因為改到 {file}");
+        assert!(ran.says(&says), "{}", ran.all);
+    }
     let ran = near("crates/foreman-core/src/decide.rs");
     let own = std::fs::read_dir(repo_file("crates/foreman-core/tests")).unwrap();
     for file in own.map(|f| f.unwrap().path()) {
@@ -1750,7 +1809,8 @@ fn problems_in_the_list_are_named() {
             .unwrap();
         (out.status.code(), said(&out))
     };
-    assert_eq!(check(), (Some(0), String::new()));
+    let clean = "3 個測試檔都分類了，每次都跑 1 個（上限 1）\n";
+    assert_eq!(check(), (Some(0), clean.to_string()));
 
     let (tests, every, build) = (TESTS.to_string(), EVERY.to_string(), BUILD.to_string());
     for (tests, every, build, says) in [
@@ -2113,6 +2173,8 @@ fn a_job_runs_only_what_the_change_touches() {
         ),
         ("scripts/checks.sh", steps(leave.into(), every), 18),
         ("scripts/test-parallel.sh", steps(leave.into(), every), 18),
+        ("scripts/own-systemd.sh", steps(leave.into(), every), 18),
+        ("scripts/checks-leave.txt", steps(leave.into(), every), 18),
         ("Cargo.toml", steps(leave.into(), every), 18),
         ("tables/new.toml", steps(leave.into(), every), 18),
     ] {

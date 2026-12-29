@@ -148,8 +148,8 @@ wanted() {
   if [ "$1" = 測試 ]; then [ "$whole" = yes ] || [ -s "$tmp/only-tests" ]; else grep -qxF -- "$1" "$tmp/only-steps"; fi
 }
 
-# 改到這些要看畫面有沒有壞。
-UI='^(web/(js|css|assets|fixtures)/|web/((index|work)\.html|security-headers\.json)$|scripts/web-(check|check-work|dev)\.mjs$)'
+# 改到這些要看畫面有沒有壞。瀏覽器檢查自己用到的每一支 scripts/*.mjs 也要在裡面，漏了 checks_script 會紅。
+UI='^(web/(js|css|assets|fixtures)/|web/((index|work)\.html|security-headers\.json)$|scripts/(web-(check|check-work|check-work-real|dev)|job-id)\.mjs$)'
 
 # 改到這些，畫面拿到的資料可能不一樣：foreman 叫的那次要接真的控制程式看一遍。
 DATA='^crates/foreman/src/(web/|(card_view|upgrade_view)\.rs$)'
@@ -407,8 +407,8 @@ if [ "$list" = no ]; then mkdir -p "$out"; fi
 left=() # 沒跑的，一件一行
 # 一個都沒挑到時不叫：test-parallel.sh 碰到一個都不剩會當成名單寫錯。
 rust_step() {
-  # 第 1 份另外要跑文件裡的範例，除非這次根本不用跑。
-  if [ "$none" = no ] || { [ "$docs" = no ] && [ "${part%/*}" = 1 ]; }; then step 測試 rerun_tests run_tests; elif [ -n "$part" ]; then left+=("這一份沒有要跑的"); else left+=("沒跑：Rust 測試，沒有跟這次改動有關的"); fi
+  # 文件裡的範例由第 1 份跑：只要有挑到測試，第 1 份就不會是空的（long-tests.mjs 的 split）。
+  if [ "$none" = no ]; then step 測試 rerun_tests run_tests; elif [ -n "$part" ]; then left+=("這一份沒有要跑的"); else left+=("沒跑：Rust 測試，沒有跟這次改動有關的"); fi
 }
 if [ -n "$part" ]; then
   rust_step

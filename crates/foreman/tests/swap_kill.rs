@@ -3,7 +3,7 @@
 //! 就是被砍造成的停下（不超過該做完件數的 1%）；同一件對外的事最多做一次；同一件工作沒有同時兩個 AI、
 //! 兩個工人；工人沒被砍過的 AI 格子，換新版前後都不重做；每次換新版都接回還在跑的工人。
 //!
-//! 兩支：`swap_and_kill_small`（100 件，每次都跑）與 `swap_and_kill_thousand`（1,000 件，`#[ignore]`）。
+//! 兩支：`swap_and_kill_small`（100 件，平常就會跑）與 `swap_and_kill_thousand`（1,000 件，`#[ignore]`）。
 //! 千件版不在 GitHub 上跑：本機要幾分鐘，GitHub 的機器跑不跑得動沒量過；要換掉巡查、工人、資料檔
 //! 的寫法，或一個大階段做完時，在本機手動跑一次：
 //! `cargo build --locked -p foreman --example foreman-next` 之後
@@ -226,7 +226,7 @@ struct Scale {
     end_limit: Duration,
 }
 
-/// 縮小版：每張 PR 都跑。動作 30 個左右，本機約 45 秒。
+/// 縮小版：改到有關的程式時，合併前就跑。動作 30 個左右，本機約 45 秒。
 /// 數量是千件版的十分之一；不連砍（被砍造成的停下要是 0 件），所以隨機砍工人避開已經砍過 3 次的工作。
 /// 等工作結束 2 分鐘，跟 tests/run_and_worker_kill.rs 一樣。
 const SMALL: Scale = Scale {
