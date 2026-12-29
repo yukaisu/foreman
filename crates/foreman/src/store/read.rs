@@ -11,9 +11,9 @@ use super::schema;
 use super::snap::Snap;
 use super::wake;
 use super::{
-    AiNow, EffectRow, HistoryRow, ITEM_OUTCOMES, ItemRow, JobId, JobRow, Mark, Millis, ProcId,
-    Project, Read, Readable, ReportRow, RunRow, StoreError, TableMark, TableRow, TableVersion,
-    Unreadable, UpgradeRow, VERDICTS, WebState, You,
+    AiNow, EffectRow, HistoryRow, ITEM_OUTCOMES, ItemRow, JobId, JobRow, Mark, Millis, PlanStops,
+    ProcId, Project, Read, Readable, ReportRow, RunRow, StoreError, TableMark, TableRow,
+    TableVersion, Unreadable, UpgradeRow, VERDICTS, WebState, WhichPlan, WillStop, You,
 };
 use crate::web::files::encode;
 use foreman_core::check_run;
@@ -1000,6 +1000,17 @@ impl Reader {
             }
             None => Ok(None),
         }
+    }
+
+    /// 計畫停不停，步驟表以外還要看的那幾項。
+    pub fn plan_stops(&self, job: JobId, frozen: &Frozen) -> Result<PlanStops, StoreError> {
+        PlanStops::read(&self.conn, job, frozen)
+    }
+
+    /// 計畫會不會停下給使用者看（`look.rs`）。
+    pub fn plan_will_stop(&self, r: &Readable, which: WhichPlan) -> Result<WillStop, StoreError> {
+        let frozen = self.frozen(&r.row.fingerprint)?;
+        super::apply::look::plan_will_stop(&self.conn, r.row.id, &frozen, &r.row.job, which)
     }
 
     /// 這件的計畫標成要使用者本人看：誰標的、為什麼；沒標是 `None`。

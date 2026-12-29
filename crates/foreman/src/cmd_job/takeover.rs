@@ -16,7 +16,9 @@ use crate::store::codes::label;
 use crate::store::read::Reader;
 use crate::store::said::SaidOption;
 use crate::store::snap::QuestionRow;
-use crate::store::{By, JobId, Millis, Read, Readable, StoreError, Unreadable};
+use crate::store::{
+    By, JobId, Millis, Read, Readable, StoreError, Unreadable, WhichPlan, WillStop,
+};
 use crate::taipei::{day_clock, month_day};
 use foreman_core::decide::{Note, Status, Why, locks_criteria, shown_criteria};
 use foreman_core::needs_you::{GateAsk, GateKind, YouKind, ask_at, gate_ask, touches_ui};
@@ -156,7 +158,8 @@ fn readable(
     let pr = reader.pr_row(job)?;
     let state = pr.as_ref().map(|p| p.state.as_str());
     let now = (!questions.is_empty(), running);
-    let mut how = guide(ctx, r, table, state, now, panel);
+    let plan = plan_note(reader, r)?;
+    let mut how = guide(ctx, r, table, state, now, plan, panel);
     how.extend(talk::unheeded(reader, r, panel)?.map(|l| format!("- {}。", plain(&l))));
     section("怎麼帶使用者談", how);
 
@@ -347,6 +350,37 @@ fn child(reader: &Reader, id: JobId) -> Result<String, StoreError> {
     Ok(format!("- {}", plain(&line)))
 }
 
+/// 計畫審過不會停下等他的，存筆記之前要先提醒：（`takeover.md` 的哪一段, 裡面的 `{pass}`）。會停的、過了的不提醒。
+/// 題目已經交出去的那份讀不到這次要存的，跟之後寫的分開講。
+fn plan_note(
+    reader: &Reader,
+    r: &Readable,
+) -> Result<Option<(&'static str, &'static str)>, StoreError> {
+    let Some(table) = r.table.as_ref().filter(|_| !talk::ended(r)) else {
+        return Ok(None);
+    };
+    let pass = |which| {
+        Ok::<_, StoreError>(match reader.plan_will_stop(r, which)? {
+            // 編輯器那側的收攤靠「不會停下給他看」「不一定會停下給他看」這幾個字決定要不要先給他看。
+            WillStop::Passes => {
+                Some("審過就直接做，不會停下給他看（除非審計畫的 AI 說要先給他看）")
+            }
+            WillStop::Unsure => Some("審過之後不一定會停下給他看"),
+            WillStop::NoGate | WillStop::Past | WillStop::Stops => None,
+        })
+    };
+    // 走過核准那關的 `pass` 都是空的，這裡只看交出去了沒。
+    let from = talk::unsent_from(reader, r)?;
+    let written = !(from..table.steps.len()).any(|s| gives_plan(table, s));
+    let (now, later) = (pass(WhichPlan::Now)?, pass(WhichPlan::Later)?);
+    Ok(match (written, now, later) {
+        (true, Some(p), _) => Some(("plan-now", p)),
+        (true, None, Some(p)) => Some(("plan-rewrite", p)),
+        (false, _, Some(p)) => Some(("plan-later", p)),
+        _ => None,
+    })
+}
+
 /// 照這件現在的樣子挑說明。叫他按的都先問 `panel` 現在按不按得下。
 fn guide(
     ctx: &Ctx,
@@ -354,6 +388,7 @@ fn guide(
     table: Option<&Table>,
     pr: Option<&str>,
     (asked, running): (bool, bool),
+    plan: Option<(&'static str, &'static str)>,
     panel: &Panel,
 ) -> Vec<String> {
     let row = &r.row;
@@ -377,6 +412,7 @@ fn guide(
         });
     } else {
         parts.push("live");
+        parts.extend(plan.map(|(part, _)| part));
         // 正在合併這類停不下來的時候沒有〔暫停〕。
         let pauses = panel.can("B22");
         // 已經合掉、停在收尾的，拿回去改也是白做：那句「要改請另開一件」在最後。
@@ -524,6 +560,7 @@ fn guide(
         .replace("{id}", &label(row.id, row.code.as_deref()))
         .replace("{seen}", &row.version.to_string())
         .replace("{fact}", fact)
+        .replace("{pass}", plan.map_or("", |(_, pass)| pass))
         .replace("{into}", &into)
         .replace("{pause}", pause)
         .replace("{buttons}", &buttons)

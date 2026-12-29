@@ -1135,6 +1135,91 @@ fn after_merging_only_the_handoff_still_reads_the_note() {
     }
 }
 
+/// 計畫審過不會停下等他的，存筆記之前先提醒；印的那道指令真的能標成要停，標了就不再提醒。
+/// 題目已經交出去的，說眼前這份讀不到；交了之後才勾授權的，說重寫的那份才不停。
+#[test]
+fn saving_warns_first_when_the_plan_will_not_stop() {
+    let mut w = World::empty("takeover-no-stop");
+    let low = PLAN_REVIEW.replace(
+        "\n[[step]]\nid = \"plan\"",
+        "\n[facts.risk]\ntype = \"string\"\ngiven = true\n\n[[step]]\nid = \"plan\"",
+    ) + "when = [{ fact = \"risk\", op = \"ne\", value = \"low\" }]\n";
+    let grant = |w: &World, job: i64, what: &str| {
+        w.exec(
+            "INSERT INTO grants VALUES (?1, ?2, 1, NULL, 'web', 1)",
+            (job, what),
+        );
+    };
+    let pass = |w: &World, job| w.pass(job, Default::default(), serde_json::json!({}));
+    let of = |w: &World, job: i64| {
+        let all = takeover(&w.db, &job.to_string()).1;
+        let how = part(&all, "怎麼帶使用者談").to_string();
+        let warn = how.lines().find(|l| l.starts_with("- 存之前先跟他說："));
+        warn.map(str::to_string)
+    };
+    let later = "筆記會影響之後寫的計畫，而計畫審過就直接做，不會停下給他看（除非審計畫的 AI 說要先給他看）";
+    let written = "眼前這份計畫讀不到這次要存的筆記，審過就直接做，不會停下給他看";
+    let rewrite =
+        "會停下等他核准；他退回重寫的那份才會照筆記寫，而那份審過就直接做，不會停下給他看";
+    let mut jobs = Vec::new();
+    for (key, what) in [("plan", "plan"), ("through", "through")] {
+        let job = w.open(key, key, PLAN_REVIEW, true);
+        assert_eq!(of(&w, job), None, "{key}：本來會停");
+        grant(&w, job, what);
+        jobs.push((job, later));
+    }
+    let risk = |j: &mut foreman::store::NewJob| {
+        let low = foreman_core::table::Value::Str("low".to_string());
+        j.given = std::collections::BTreeMap::from([("risk".to_string(), low)]);
+        j.brief.risk_why = foreman::store::Words::new("改字而已");
+    };
+    jobs.push((w.open_with("low", "風險低", &low, true, risk), later));
+    let reviewing = w.open("reviewing", "正在審", PLAN_REVIEW, true);
+    grant(&w, reviewing, "through");
+    pass(&w, reviewing);
+    jobs.push((reviewing, written));
+    let ticked = w.open("ticked", "交了才勾", PLAN_REVIEW, true);
+    pass(&w, ticked);
+    let act = foreman::store::GrantAct {
+        job: ticked,
+        what: foreman::store::GrantWhat::Plan,
+        on: true,
+        head: None,
+        actor: Actor::Web {
+            seen: store_common::readable(w.reader.job(ticked).unwrap().unwrap())
+                .row
+                .version,
+        },
+        check: None,
+    };
+    w.h.grant(act).unwrap();
+    jobs.push((ticked, rewrite));
+    for (job, want) in jobs {
+        let line = of(&w, job).unwrap_or_else(|| panic!("{job} 沒有提醒"));
+        assert!(line.contains(want), "{line}");
+        assert_eq!(line.contains("會影響之後寫的計畫"), want == later, "{line}");
+        let copy = w.dir.join(format!("{job}.db"));
+        w.exec_copy(&copy);
+        let c = line.split('`').nth(1).unwrap();
+        let c = c.replace(w.db.to_str().unwrap(), copy.to_str().unwrap());
+        let mut sh = Command::new("sh");
+        let out = sh
+            .args(["-c", &c])
+            .env("FOREMAN_TEST_AS", "editor")
+            .output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{c}\n{out:?}");
+        let all = takeover(&copy, &job.to_string()).1;
+        assert!(!all.contains("存之前先跟他說"), "標了還提醒：{all}");
+    }
+    // 停在核准那關才勾的走重寫那段；沒有那一關的不提醒。
+    pass(&w, ticked);
+    assert!(of(&w, ticked).unwrap().contains(rewrite));
+    let topic = w.open("topic", "討論", TOPIC, true);
+    grant(&w, topic, "through");
+    assert_eq!(of(&w, topic), None);
+}
+
 /// 計畫的題目交出去之後才存的筆記，接手時說那份計畫沒讀到它；交出去之前存的、正在照它重寫的不說。
 #[test]
 fn a_plan_written_before_the_note_is_said_so() {

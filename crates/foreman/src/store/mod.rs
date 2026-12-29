@@ -45,8 +45,8 @@ pub use apply::lead_waits::{CHANGE_EACH, CHANGE_FIELDS, CHANGE_KIND};
 pub use apply::leftovers::{PUT_BACK, SMALL_FIX, skip_kind, unstopped};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
-    EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, at_plan_gate,
-    page_may_mark, plan_passed, review_may_hold, step_of,
+    EDITOR as LOOK_EDITOR, Look, Mark, Off, PlanStops, REVIEW as LOOK_REVIEW, WhichPlan, WillStop,
+    YOU as LOOK_YOU, at_plan_gate, page_may_mark, plan_passed, review_may_hold, step_of,
 };
 
 pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET, too_new};

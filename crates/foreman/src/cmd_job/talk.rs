@@ -127,7 +127,7 @@ pub fn ended(r: &Readable) -> bool {
 }
 
 /// 現在存的筆記，從第幾格起的 AI 才讀得到：題目已經交出去的那一格讀不到，停下、排隊還沒交出去的，下一次開始做才讀。
-fn unsent_from(reader: &Reader, r: &Readable) -> Result<usize, StoreError> {
+pub fn unsent_from(reader: &Reader, r: &Readable) -> Result<usize, StoreError> {
     let status = &r.row.job.status;
     let handed = match status {
         Status::Running { run, .. } => reader.handed_times()?.contains_key(&(r.row.id, *run)),
