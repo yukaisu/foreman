@@ -417,6 +417,10 @@ test('〔到編輯器處理〕按下去：暫停的多講一句怎麼把程式�
   const [text, said] = await go();
   assert.equal(text, '接手 443');
   assert.ok(!said.includes('抓回編輯器'), said);
+  // PR 已經合併的不會再改。
+  await start(READY);
+  jobOf(443).pr = { number: 7, state: 'merged', url: null };
+  assert.ok(!(await go())[1].includes('抓回編輯器'));
   // 內容抓不到也照樣複製得到。
   await start(READY);
   globalThis.fetch = async () => { throw new Error('斷線'); };
@@ -463,6 +467,13 @@ test('正在停下的說明開著：隔一會兒自己重抓，停好後那句�
   assert.ok(foot(443).textContent.includes(`抓回編輯器改：${PRESS}`), '停好了不留「等 AI 停好」');
   await wait();
   assert.equal(asked, 3, '準備好了就不再抓');
+  // 已經離開暫停（剛按〔繼續〕）而內容還在重抓：那句不留。
+  globalThis.fetch = () => new Promise(() => {});
+  Object.assign(jobOf(443), { place: 'this_week', version: jobOf(443).version + 1 });
+  loadJob(jobOf(443));
+  assert.ok(!foot(443).textContent.includes('抓回編輯器'), foot(443).textContent);
+  Object.assign(jobOf(443), { place: 'paused' });
+  globalThis.fetch = quick;
   now = { state: 'stopping' };
   await loadJob(jobOf(443));
   foot(443);

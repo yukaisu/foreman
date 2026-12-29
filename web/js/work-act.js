@@ -240,8 +240,9 @@ export const sessionText = (job) => `接手 ${job.code ?? job.id}`;
 // 暫停、沒設等待的才會在編輯器改程式；設了等待的，條件到了由 foreman 接著做。
 const handsOver = (job) => job.place === 'paused' && !job.card?.wait;
 // 要在編輯器改程式的，另外按〔摘要〕裡那顆（views.js 的 pausedBlock）；那裡不會有那顆的（沒開過分支、看不出來）不提。
+// PR 已經合併的也不提：`job takeover` 讀到的是「不會再改，要改請另開一件」，兩邊要講一樣的。
 function fetchNote(job, data) {
-  const at = handsOver(job) ? data?.paused_work?.state : null;
+  const at = handsOver(job) && job.pr?.state !== 'merged' ? data?.paused_work?.state : null;
   const press = '到〔摘要〕按〔複製給編輯器的 AI〕';
   if (at === 'ready') return `要把程式抓回編輯器改：${press}`;
   return at === 'stopping' ? `要把程式抓回編輯器改：等 AI 停好（約半分鐘），再${press}` : '';
@@ -259,8 +260,8 @@ function watchSettle(job, view) {
 }
 function copiedText(job, view) {
   if (copied.alone) return copied.text; // 要自己選的那句後面不接別的字，才不會多選
-  // 重抓的途中先留著上一句。
-  if (view.state !== 'loading') copied.more = fetchNote(job, view.state === 'ok' ? view.data : null);
+  // 重抓的途中先留著上一句；已經離開暫停的（剛按〔繼續〕）不留，那顆按鈕不在了。
+  if (view.state !== 'loading' || !handsOver(job)) copied.more = fetchNote(job, view.state === 'ok' ? view.data : null);
   return `${copied.text}${copied.more ? `。${copied.more}` : ''}`;
 }
 async function openSession(job, env) {
