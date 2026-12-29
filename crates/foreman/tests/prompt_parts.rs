@@ -14,6 +14,7 @@ mod worker_common;
 
 use foreman::engine::Dispatch;
 use foreman::store::read::Reader;
+use foreman::store::talks::TalkWrite;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, Brief, JobId, LookAct, NewJob, ProcId, Words};
 use foreman::worker::message::{read_order, run_dir};
@@ -1778,6 +1779,189 @@ fn both_handoffs_hear_what_the_program_answered() {
             let seen = r.row(job).version;
             send(&r.h, job, Event::Retry { run }, Actor::Cli { seen }).unwrap();
             has(&r.prompt(job), &[&line]);
+        }
+    }
+}
+
+/// 編輯器裡談過的筆記，每種格子各印哪幾句。一行一種：交什麼｜讀得到什麼｜示意圖那關是誰過的（空的是沒有圖）｜
+/// 完成條件鎖了沒、是不是審計畫、是不是不收改檔的表｜使用者的話以外還排在筆記前面的｜最後接哪一段。
+const NOTE_CELLS: &str = "
+direction||||、|write
+direction|||鎖|、鎖住的完成條件|write
+mockup|direction|沒記||、確認過的方向|draw
+mockup|direction||鎖|、「要改什麼」、鎖住的完成條件|draw
+plan|direction|沒記||、確認過的方向、示意圖|write
+plan|direction|||、確認過的方向|write
+review|direction plan|沒記|審計畫|、確認過的方向、示意圖|judge
+pr|plan review|沒記|鎖|、核准的計畫、示意圖、鎖住的完成條件|look
+pr|direction|使用者|鎖|、「要改什麼」、示意圖、鎖住的完成條件|look
+pr|direction|程式|鎖|、「要改什麼」、鎖住的完成條件|look
+review|plan pr||鎖|、核准的計畫、鎖住的完成條件|look
+review|direction pr||鎖|、「要改什麼」、鎖住的完成條件|look
+handoff leftovers|plan pr review||鎖|、核准的計畫、鎖住的完成條件|left
+handoff leftovers|direction pr review|沒記|鎖|、「要改什麼」、示意圖、鎖住的完成條件|left
+handoff|plan|||、核准的計畫|plain
+take|||不收改檔|、|write
+handoff leftovers|||不收改檔|、|conclude
+";
+
+/// 每種格子整段一字不差，而且只多這一段。拿掉清單的任何一個條件會紅。
+#[test]
+fn the_editor_note_is_worded_for_each_step() {
+    let write = "那些都沒講到的，照「談定」的寫，不要再問，用到的地方標「（出自編輯器裡的筆記）」；「還沒談定」的不要替他決定。";
+    let look =
+        "只拿來看懂為什麼。筆記有、計畫（小修是「要改什麼」）沒有的不要自己加，也不要因此判不過。";
+    let judge = "上面說的「這件工作的筆記」不是指這份：這份是 AI 記的，不當成審查標準裡使用者的要求。這是寫這份計畫時的那份筆記。只有兩種情況要報：計畫用了筆記卻沒標出處；計畫跟筆記不同卻沒寫出來。計畫照了方向或使用者說過的話、沒照筆記，不算問題。";
+    let conclude =
+        "「談定」的寫進結論，用到的地方標「（出自編輯器裡的筆記）」；「還沒談定」的列成剩下的事。";
+    for row in NOTE_CELLS.trim().lines() {
+        let [gives, reads, drawn, flags, first, then] =
+            row.split('|').collect::<Vec<_>>().try_into().unwrap();
+        let words = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let of_plan = flags == "審計畫";
+        let mut brief = serde_json::json!({"title": "t", "no_changes": flags == "不收改檔"});
+        if !drawn.is_empty() {
+            let by_you = (drawn != "沒記").then_some(drawn == "使用者");
+            brief["mockup"] = serde_json::json!({"n": 1, "dir": "/srv/m/1", "by_you": by_you});
+        }
+        let mut o = worker_common::order("照下面做。", Vec::new());
+        o.gives = words(gives);
+        let read = |kind: &String| serde_json::json!({"step": kind, "texts": [{"kind": kind, "body": "x"}]});
+        let reads: Vec<_> = words(reads).iter().map(read).collect();
+        o.reads = serde_json::from_value(reads.into()).unwrap();
+        let locked = serde_json::json!({"version": 1, "items": ["看得到庫存"]});
+        o.criteria = (flags == "鎖").then(|| serde_json::from_value(locked).unwrap());
+        o.brief = Some(serde_json::from_value(brief.clone()).unwrap());
+        let without = prompt_text(&o);
+        let note = "## 談定\n庫存只顯示有或沒有";
+        brief["editor_talk"] =
+            serde_json::json!({"n": 2, "at": NOW, "note": note, "of_plan": of_plan});
+        o.brief = Some(serde_json::from_value(brief).unwrap());
+        let with = prompt_text(&o);
+        let how = match gives {
+            "review" => "以那些為準",
+            _ => "照那些做，把哪裡不同寫進你交的文字",
+        };
+        let then = match then {
+            "write" => write.to_string(),
+            "draw" => format!("{write}標在說明裡，不要畫進圖。"),
+            "judge" => judge.to_string(),
+            "look" => look.to_string(),
+            "left" => format!("{look}談定了、這次沒做的，列成一件剩下的事。"),
+            "plain" => format!("{look}談定了、這次沒做的，寫進交接全文。"),
+            _ => conclude.to_string(),
+        };
+        let want = format!(
+            "使用者在編輯器裡談過這件，下面是談的時候由 AI 記的筆記（第 2 份，{}）。不是使用者的原話，也不算他核准了什麼。\n  ## 談定\n  庫存只顯示有或沒有\n（筆記到這裡）\n跟使用者自己說過的話{}不同時，{how}。\n{then}\n",
+            foreman::taipei::month_day(NOW),
+            first.trim_end_matches('、')
+        );
+        assert_eq!(with.matches(&want).count(), 1, "少了：\n{want}\n在：{with}");
+        assert_eq!(with.replace(&want, ""), without);
+        for part in ["編輯器裡談", "（筆記到這裡）"] {
+            assert!(!without.contains(part), "{without}");
+        }
+    }
+}
+
+/// 派出去的題目帶哪一份筆記：審計畫的看寫那份計畫時的那份，其他看最新的，拍圖的不給。
+/// 第 2 份在輪到寫計畫之後、題目交出去之前存：改用 `runs.started_at` 判斷的話，審計畫的會看不到。
+#[test]
+fn the_plan_reviewer_gets_the_note_the_plan_was_written_with() {
+    let tail = "\n[[step]]\nid = \"build\"\nkind = \"ai\"\nprompt = \"b.md\"\ngives = [\"pr\"]\n\
+        [[step]]\nid = \"shots\"\nkind = \"ai\"\nprompt = \"s.md\"\ngives = [\"shots\"]\n\
+        [[step]]\nid = \"end\"\nkind = \"gate\"\ntitle = \"t\"\n";
+    let table = reviewed("asks.md")
+        .replace("format = 4", "format = 9")
+        .replace("[facts.lines]\ntype = \"int\"\nset_by = \"count\"\n", "")
+        .replace(
+            "[[step]]\nid = \"count\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = [\"lines\"]\n",
+            "",
+        )
+        .replace("id = \"approve\"\nkind = \"gate\"\n", "id = \"approve\"\nkind = \"gate\"\nreject_to = \"plan\"\n")
+        + tail;
+    type Save = Rc<RefCell<Option<(Handle, JobId)>>>;
+    let save = |to: &Save, n: i64| {
+        let (h, job) = to.borrow().clone().unwrap();
+        let note = Words::new(&format!("談定：第 {n} 份的內容")).unwrap();
+        let seen = n - 1;
+        assert_eq!(h.job_talk(TalkWrite { job, note, seen }).unwrap(), n);
+    };
+    // `late`：只有計畫題目交出去之後才存的那一份。
+    for late in [false, true] {
+        let to: Save = Rc::default();
+        let at = to.clone();
+        let during = if late { 1 } else { 3 };
+        let mut f = flow_common::flow_moving(&format!("editor-note-{late}"), move |o| {
+            let mut answer = flow_common::Answer::passed(flow_common::full(o));
+            if o.step_name == "plan" && o.entry == 1 {
+                save(&at, during);
+            }
+            if o.step_name == "shots" {
+                answer.mockups = flow_common::two_images('a');
+            }
+            answer
+        });
+        let read = |rel: &str| Ok(format!("（{rel} 的內容）交 `look_first`。"));
+        let given = [("risk", Value::Str("high".to_string()))];
+        let job = f.open(&table, &read, &given, Brief::default());
+        *to.borrow_mut() = Some((f.h.clone(), job));
+        if !late {
+            save(&to, 1);
+        }
+        f.until_gate(job, "ok");
+        f.approve(job);
+        if !late {
+            f.pass(1_000);
+            save(&to, 2);
+        }
+        f.until_gate(job, "approve");
+        let seen = f.row(job).version;
+        let reject = Event::Reject {
+            run: f.status(job).run().unwrap(),
+            note: "照新談的改".to_string(),
+        };
+        send(&f.h, job, reject, Actor::Cli { seen }).unwrap();
+        f.until_gate(job, "approve");
+        f.approve(job);
+        f.until_gate(job, "end");
+        let got = |step: &str, entry| {
+            let text = f.asked(step, entry);
+            let n = (1..=3).filter(|n| text.contains(&format!("談定：第 {n} 份的內容")));
+            let n: Vec<i64> = n.collect();
+            let whose = "這是寫這份計畫時的那份筆記";
+            assert_eq!(
+                text.contains(whose),
+                step == "review" && !n.is_empty(),
+                "{text}"
+            );
+            n
+        };
+        let none: Vec<i64> = Vec::new();
+        let wants = if late {
+            [
+                ("confirm", 1, 0),
+                ("plan", 1, 0),
+                ("review", 1, 0),
+                ("plan", 2, 1),
+                ("review", 2, 1),
+                ("build", 1, 1),
+                ("shots", 1, 0),
+            ]
+        } else {
+            [
+                ("confirm", 1, 1),
+                ("plan", 1, 2),
+                ("review", 1, 2),
+                ("plan", 2, 3),
+                ("review", 2, 3),
+                ("build", 1, 3),
+                ("shots", 1, 0),
+            ]
+        };
+        for (step, entry, n) in wants {
+            let want = if n == 0 { none.clone() } else { vec![n] };
+            assert_eq!(got(step, entry), want, "{late} {step} 第 {entry} 次");
         }
     }
 }

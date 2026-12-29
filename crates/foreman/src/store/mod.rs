@@ -31,7 +31,7 @@ pub mod writer;
 /// 給寫交接的 AI 看的：要改別的專案的檔的小事能歸到哪裡。
 pub use apply::chore_home::Elsewhere;
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
-pub use apply::grant::{ThroughStop, through_stop};
+pub use apply::grant::{ThroughStop, is_plan_review, through_stop};
 pub use apply::lane::{
     LaneChoices, LaneProject, PURPOSE_MAX as LANE_PURPOSE_MAX, SAME_MS as LANE_SAME_MS,
     TABLES as LANE_TABLES, TITLE_MAX as LANE_TITLE_MAX,
@@ -45,8 +45,8 @@ pub use apply::lead_waits::{CHANGE_EACH, CHANGE_FIELDS, CHANGE_KIND};
 pub use apply::leftovers::{PUT_BACK, SMALL_FIX, skip_kind, unstopped};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
-    EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, at_plan_gate,
-    page_may_mark, plan_passed, review_may_hold, step_of,
+    EDITOR as LOOK_EDITOR, Look, Mark, Off, PlanStops, REVIEW as LOOK_REVIEW, WhichPlan, WillStop,
+    YOU as LOOK_YOU, at_plan_gate, page_may_mark, plan_passed, review_may_hold, step_of,
 };
 
 pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET, too_new};

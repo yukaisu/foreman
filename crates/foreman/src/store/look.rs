@@ -21,9 +21,10 @@ use super::{
 };
 use crate::store::said::Said;
 use crate::store::{Act, Actor, Applied, By, GrantWhat, JobId, LookAct, Millis, StoreError, risk};
-use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why};
+use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why, replaces_locked};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::place::Place;
+use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, Table, Value};
@@ -376,6 +377,115 @@ pub(super) fn with_risk(job: &Job, to: &str) -> Job {
     job.facts
         .insert(risk::RISK.to_string(), Value::Str(to.to_string()));
     job
+}
+
+/// 計畫審過之後停不停，步驟表以外還要看的。
+#[derive(Debug, Clone, Copy)]
+pub struct PlanStops {
+    /// 使用者開著〔做到好〕。
+    pub through: bool,
+    /// 開著〔計畫審過就直接做〕或〔做到好〕，而且表裡有審計畫的格子。
+    pub agreed: bool,
+    /// 上面的統籌工作勾著〔子線計畫審過就直接做〕，管得到這件。
+    pub lead: bool,
+    /// 標了「計畫要使用者本人看」：哪一種授權都過不了，一定停。
+    pub marked: bool,
+    /// 審計畫的 AI 會被問「要不要先給使用者看」：它說要，本來不停的也會停。
+    pub review_may_hold: bool,
+}
+
+impl PlanStops {
+    pub(in crate::store) fn read(
+        conn: &Connection,
+        job: JobId,
+        frozen: &Frozen,
+    ) -> Result<PlanStops, StoreError> {
+        Ok(PlanStops {
+            through: grant::through_on(conn, job)?,
+            agreed: grant::plan_agreed(conn, job, &frozen.table)?,
+            lead: grant::lead_plan(conn, job, frozen)?,
+            marked: marked(conn, job)?,
+            review_may_hold: review_may_hold(frozen),
+        })
+    }
+
+    /// 有一種授權會代使用者過核准計畫那一關（不看標記）。
+    fn agreed_by_any(&self) -> bool {
+        self.through || self.agreed || self.lead
+    }
+
+    /// 說得出不會停、或還不知道停不停；本來就會停、沒有那一關的是假的。
+    pub fn passes(&self, gate: &PlanGate) -> bool {
+        match gate {
+            PlanGate::NoPlan | PlanGate::NoGate => false,
+            _ if self.marked => false,
+            PlanGate::Stops { .. } => self.agreed_by_any(),
+            PlanGate::Skips { .. } | PlanGate::Later { .. } => true,
+        }
+    }
+}
+
+/// 問的是哪一份計畫。計畫交了才勾〔計畫審過就直接做〕的，兩份答案相反。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhichPlan {
+    /// 眼前這份；還沒寫的，就是正要寫的那份。
+    Now,
+    /// 之後寫的（還沒交出題目的、退回重寫的）。
+    Later,
+}
+
+/// 計畫會不會停下給使用者看。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WillStop {
+    /// 步驟表沒有核准計畫那一關。
+    NoGate,
+    /// 已經過了那一關，或工作結束了。
+    Past,
+    Stops,
+    /// 審過就往下做；審計畫的 AI 說要先給使用者看時還是會停。
+    Passes,
+    /// 要看之後才有的資料。
+    Unsure,
+}
+
+/// 見 `WillStop`。由上往下，中了就停。
+pub(in crate::store) fn plan_will_stop(
+    conn: &Connection,
+    job: JobId,
+    frozen: &Frozen,
+    state: &Job,
+    which: WhichPlan,
+) -> Result<WillStop, StoreError> {
+    let table = &frozen.table;
+    if matches!(state.status, Status::Done | Status::Cancelled) || plan_passed(table, state) {
+        return Ok(WillStop::Past);
+    }
+    let Some(gate) = approve_gate(table) else {
+        return Ok(WillStop::NoGate);
+    };
+    let stops = PlanStops::read(conn, job, frozen)?;
+    if stops.marked {
+        return Ok(WillStop::Stops);
+    }
+    let agreed = match which {
+        WhichPlan::Later => stops.agreed_by_any(),
+        // 已經停在那裡、或交回的完成條件跟核准過的不同：哪一種授權、風險低都不代過。
+        WhichPlan::Now if at_plan_gate(table, state) || replaces_locked(table, state, gate) => {
+            return Ok(WillStop::Stops);
+        }
+        WhichPlan::Now => {
+            grant::plan_passes_by(conn, job, frozen, step_of(&state.status))?.is_some()
+        }
+    };
+    if agreed {
+        return Ok(WillStop::Passes);
+    }
+    let gate = plan_gate(table, &state.facts).map_err(StoreError::Refused)?;
+    Ok(match gate {
+        PlanGate::Skips { .. } => WillStop::Passes,
+        PlanGate::Later { .. } => WillStop::Unsure,
+        PlanGate::NoPlan | PlanGate::NoGate | PlanGate::Stops { .. } => WillStop::Stops,
+    })
 }
 
 /// 已經走過核准計畫那一關。

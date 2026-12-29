@@ -15,6 +15,7 @@ use foreman::engine::outside::AppendLog;
 use foreman::engine::{Dispatch, Engine, Hand, NoHand, Store};
 use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said, SaidOption, SaidQuestion};
+use foreman::store::talks::TalkWrite;
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, By, CHANGE_KIND, JobId, MarkAct, Millis, Move, NewJob, Opening, Publish, Rearrange,
@@ -893,6 +894,33 @@ fn due_time_is_told_as_planned_only_before_it_comes() {
     let told = |now| brief(&reader, now, &row, "").unwrap().0.next_at;
     assert_eq!(told(at - 1), Some(at));
     assert_eq!(told(at), None);
+}
+
+/// 編輯器裡談過的筆記：下次叫醒時帶最新一份，存了不會多叫醒一次。
+#[test]
+fn an_editor_note_is_read_on_the_next_look_and_wakes_nobody() {
+    let (mut w, lead, _, _) = planned("editor-note");
+    let reader = Reader::open(&w.db).unwrap();
+    let row = readable(reader.job(lead).unwrap().unwrap());
+    let told = || brief(&reader, w.now, &row, "").unwrap().0.editor_talk;
+    assert_eq!(told(), None);
+    for (seen, note) in [(0, "談定：先做匯出"), (1, "談定：先做匯入")] {
+        let note = Words::new(note).unwrap();
+        let write = TalkWrite {
+            job: lead,
+            note,
+            seen,
+        };
+        w.writer.handle().job_talk(write).unwrap();
+    }
+    let got = told().unwrap();
+    assert_eq!(
+        (got.n, got.note.as_str(), got.of_plan),
+        (2, "談定：先做匯入", false)
+    );
+    let before = w.woken(lead).len();
+    w.tick(5);
+    assert_eq!(w.woken(lead).len(), before, "存筆記叫醒了它");
 }
 
 /// 還沒到就因為別的事先看了一次：沒重寫就取消。
