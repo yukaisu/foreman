@@ -1419,6 +1419,37 @@ fn near_runs_only_what_the_fix_touches() {
     }
 }
 
+/// 真的那份名單：改到核心套件時，它自己的測試一個都不少；只改後端的測試檔也跑網頁測試那步（掃新測試有沒有拿秒數判斷的在那裡）。
+#[test]
+fn near_runs_the_core_tests_and_scans_new_tests() {
+    let s = Site::real("near-core");
+    exec_file::write(&s.dir.join("bin/gh"), GH);
+    let near = |file: &str| {
+        let old = std::fs::read_to_string(s.repo().join(file)).unwrap();
+        s.write(file, &format!("{old}// 改了\n"));
+        let ran = s.run(&["near", "--list"], PUBLIC);
+        s.reset();
+        assert_eq!(ran.code, Some(0), "{}", ran.all);
+        assert!(!ran.all.contains("改跑完整的小檢查"), "{}", ran.all);
+        ran
+    };
+    let ran = near("crates/foreman-core/src/decide.rs");
+    let own = std::fs::read_dir(repo_file("crates/foreman-core/tests")).unwrap();
+    for file in own.map(|f| f.unwrap().path()) {
+        if file.extension().is_some_and(|e| e == "rs") {
+            let name = format!("foreman-core/{}", file.file_stem().unwrap().display());
+            assert!(ran.picked().contains(&name.as_str()), "少了 {name}");
+        }
+    }
+    let steps = |ran: &Ran| {
+        let line = ran.all.lines().find(|l| l.starts_with("會跑："));
+        line.expect(&ran.all).contains("網頁測試")
+    };
+    assert!(!steps(&ran), "{}", ran.all);
+    let ran = near("crates/foreman/tests/stats.rs");
+    assert!(steps(&ran), "{}", ran.all);
+}
+
 /// GitHub 那輪不會跑後端測試、或不知道會不會跑：自己跑完整的小檢查，印得出原因。
 #[test]
 fn near_runs_everything_small_when_github_would_not() {

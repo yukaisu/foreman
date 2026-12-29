@@ -49,7 +49,7 @@ const LONG = {
   check_alongside: [...CLAUDE, `${SRC}worker/queue.rs`, `${SRC}cmd_run.rs`],
   stage_four_walk: [`${SRC}engine/program/`, `${SRC}github/`, CORE, 'tables/code-change.toml', 'tables/prompts/', 'tables/checks/', 'tables/style/'],
   stage_script: ['scripts/stage', `${SRC}cmd_run.rs`, `${SRC}claude_keeper.rs`, `${SRC}guard/prints.rs`],
-  stage_script_readme: ['scripts/stage', 'scripts/web-check.mjs', 'README.md'], // 讀 README 與 web-check.mjs 的幾支另外放，只改網頁時才不用等 stage_script 那 40 秒
+  stage_script_readme: ['scripts/stage', 'scripts/web-check.mjs', 'README.md', `${SRC}guard/prints.rs`], // 讀 README 與 web-check.mjs 的幾支另外放，只改網頁時才不用等 stage_script 那 40 秒
   small_fix_flow: ['tables/small-fix.toml', 'tables/code-change.toml', 'tables/prompts/', 'tables/checks/', 'tables/style/', `${SRC}store/leftovers`, CORE],
   run_and_worker_kill: [...WORKER, `${SRC}cmd_run.rs`],
   run_kill: [...WORKER, `${SRC}cmd_run.rs`],
@@ -122,6 +122,7 @@ const READS_ANYWAY = {
   'guard_shell 網頁': JUDGED,
   'outbound_real_gitleaks 網頁': 'curl 是拿來掃的假內容，沒有真的跑',
   'redteam_table web': '只拿 redteam.mjs 的原文比名單，沒有跑它',
+  'stage_script 網頁': 'curl 是假的，沒有真的去要東西',
   'stage_script_readme web': '只拿 web-check.mjs 的原文比那幾個詞，沒有跑它',
   'workspace_git README.md': '問的是這支自己開的暫存 repo，不是這個 repo 的 README',
   'test_parallel_script .': '$CARGO_MANIFEST_DIR 是假測試檔印出來比對的，不拿它找檔',
@@ -482,7 +483,9 @@ function pick(changed, base, near) {
   const about = (n, file) => !!lists.get(file)?.has(n);
   const fast = Object.entries(FAST_ONLY);
   const written = (n, file) => near && fast.some(([p, why]) => file.startsWith(p) && namedIn(why, [n]).length > 0);
-  const related = (n) => changed.some((f) => claims(n, f) || readsIt(n, f) || about(n, f) || written(n, f)) || (changed.length > 0 && readsBy(n).includes('.'));
+  // 核心套件自己的測試都很小：推之前改到它就全部跑，不然只剩認領整個資料夾的那幾支久的。
+  const core = (n, file) => near && file.startsWith(CORE) && n.startsWith('foreman-core/');
+  const related = (n) => changed.some((f) => claims(n, f) || readsIt(n, f) || about(n, f) || written(n, f) || core(n, f)) || (changed.length > 0 && readsBy(n).includes('.'));
   // 整個資料夾掃一遍的（看寫法合不合規矩、看不出讀哪個檔）不算「有測試驗到這個檔」：不然什麼檔都有人驗。
   const whole = /^(\.|crates(\/[^/]+(\/(src|tests))?)?)$/;
   const seen = (f) => tests.some((n) => claims(n, f) || about(n, f) || written(n, f) || readsBy(n).some((p) => !whole.test(p) && f.startsWith(p)));

@@ -10,7 +10,7 @@
 #   --part N/M                   只跑 Rust 測試的第 N 份（共 M 份），其他步驟都不跑；M 份都過才等於測試那一步過了。
 #                                最後一行寫「第 N 份過（共 M 份）」，不寫「全過」。
 # bash scripts/checks.sh near    推之前在本機跑：排版、clippy、行數照跑，測試只跑跟「上次推上去之後的改動」有關的
-#                                （沒推過、推完沒有新改動就跟 origin/main 比），改到 web/、scripts/ 才跑網頁測試，改到畫面照樣開瀏覽器。
+#                                （沒推過、推完沒有新改動就跟 origin/main 比），改到 web/、scripts/、後端的測試檔與改版檔才跑網頁測試，改到畫面照樣開瀏覽器。
 #                                其他的由 GitHub 那輪跑。GitHub 不會跑（repo 是私人的、變數 PR_TESTS 是 no、查不到），
 #                                或這次的改動挑不出有關的測試時，印原因、改跑完整的 small。
 # bash scripts/checks.sh full    大檢查：每一項都跑，在主分支上跑。
@@ -159,6 +159,7 @@ find_changed() {
 }
 
 # near 用：GitHub 會把完整的那輪跑完，本機才可以只跑有關的。查不到就當成不會，寧可多跑。
+# 一次最多等 60 秒：平常 1 秒內就回，連線卡住時不能讓推之前的檢查停在這裡。常常等到上限再調。
 github_will_not() {
   local private pr_tests
   private=$(timeout 60 gh api 'repos/{owner}/{repo}' --jq .private 2> /dev/null) || private=""
@@ -222,7 +223,8 @@ if [ "$mode" = small ] || [ "$mode" = near ]; then
   if find_changed; then
     echo "這次改到 $(tr -cd '\0' < "$tmp/changed" | wc -c) 個檔（跟 ${base:-origin/main} 比）"
     grep -zqE "$UI" "$tmp/changed" || ui=no
-    if [ "$mode" = near ]; then grep -zqE '^(web|scripts)/' "$tmp/changed" || web=no; fi
+    # 網頁測試那步也掃後端測試的寫法（test-seconds.mjs）、讀 migrations，改到它們一樣要跑。
+    if [ "$mode" = near ]; then grep -zqE '^(web|scripts|crates/[^/]+/(tests|migrations))/' "$tmp/changed" || web=no; fi
   elif [ -n "$base" ]; then
     rm -f "$out/result.txt" # 上面看到 --list 就沒刪；它可能是被當成 --base 的值
     echo "比不出跟 $base 差在哪：沒有這個提交，或程式抓得不夠深" >&2

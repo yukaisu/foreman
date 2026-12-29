@@ -28,7 +28,7 @@ jobs:
     # repo 是私人時不跑，省分鐘數；那時小檢查只有一台，從零編就好。
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15 # 平常 3 分鐘
+    timeout-minutes: 15 # 平常 3 分鐘；設 15 是卡住時不要吃到預設的 6 小時。常常超過 10 分鐘先查為什麼，不要先調高
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

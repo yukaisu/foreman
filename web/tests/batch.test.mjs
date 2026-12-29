@@ -591,7 +591,7 @@ test('小檢查花多久：從紀錄讀出這次算哪一種、慢在編譯還�
   });
   assert.deepEqual(readLog(ciLog('一般改動', ['---- 排版：過，2 秒', '---- clippy：過，64 秒', '---- 網頁測試：過，24 秒']), 100).steps, [['clippy', 64], ['網頁測試', 24], ['準備機器', 10], ['排版', 2]]);
   // 舊的那版、不認得的字、還沒跑到任何一步、整份是空的：都是讀不出來，不能猜一種。
-  for (const text of ['---- clippy：過，64 秒', ciLog('不認得', ['---- clippy：過，64 秒']), ciLog('只改網頁', []), '']) assert.equal(readLog(text, 100).kind, null, text);
+  for (const text of ['---- clippy：過，64 秒', ciLog('不認得', ['---- clippy：過，64 秒']), ciLog('constructor', ['---- clippy：過，64 秒']), ciLog('只改網頁', []), '']) assert.equal(readLog(text, 100).kind, null, text);
   assert.deepEqual([[3], [1, 9, 2], [2, 3], [2.6, 2.7, 9, 1]].map(median), [3, 2, 2.5, 2.7]);
 });
 

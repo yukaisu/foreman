@@ -327,7 +327,7 @@ export function readLog(text, secs) {
   steps.push(['準備機器', Math.max(0, Math.round(secs - known))]);
   const files = all(/^過 +([\d.]+) 秒 +\S+?\/(\S+)$/).map(([, n, name]) => [name, Math.round(n)]);
   const longest = (rows) => rows.sort((a, b) => b[1] - a[1]);
-  return { kind: kind in GOALS && steps.length > 1 ? kind : null, steps: longest(steps), files: longest(files).slice(0, 3) };
+  return { kind: Object.hasOwn(GOALS, kind) && steps.length > 1 ? kind : null, steps: longest(steps), files: longest(files).slice(0, 3) };
 }
 // 一句「慢在哪」：最慢那台裡最久的一步；是測試就說最久的那幾個檔。
 const slowest = ({ steps: [[name, secs]], files }) => (name === '測試' && files.length ? `測試：${files.map(([f, n]) => `${f} ${n} 秒`).join('、')}` : `${name}（${secs} 秒）`);
