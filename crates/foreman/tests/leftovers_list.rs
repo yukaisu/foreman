@@ -58,8 +58,8 @@ fn three_make_one_batch_that_waits_for_you() {
     assert_eq!(t.status(from), Status::Done);
     t.shows(from, &["在小事清單第 1 件：甲", "在小事清單第 2 件：乙"]);
     let day = foreman::taipei::day(NOW + 3 * DAY);
-    let waits = format!("等湊滿三件，或放滿三天（{day}）");
-    assert_eq!(t.list()[0].status, waits);
+    let waits = |n| format!("還差 {n} 件湊滿三件，或放滿三天（{day}）就開成一件工作");
+    assert_eq!(t.list()[0].status, waits(1));
     let other = SaidLeftover {
         other_project: Some("別的".to_string()),
         ..item("別處的檔", "ai")
@@ -74,6 +74,46 @@ fn three_make_one_batch_that_waits_for_you() {
     assert_eq!(t.states(), "batch batch batch");
     t.written(3);
     assert!(t.at_start(3));
+}
+
+/// 網頁拿到的清單：等湊滿的寫還差幾件，在一批裡的指到那一批，兩個來源都給，開工後放棄放回來的不算還在那一批。
+#[test]
+fn the_page_gets_the_same_list() {
+    let mut t = bare("list-page");
+    t.publish(&merging());
+    let page = |t: &T| {
+        let all = foreman::web::data::home(&t.reader(), t.now).unwrap();
+        let row = |c: &serde_json::Value| {
+            let from: Vec<i64> = (c["from"].as_array().unwrap().iter())
+                .map(|j| j["id"].as_i64().unwrap())
+                .collect();
+            let waits = c["waits"].as_str().map(str::to_string);
+            (c["what"].to_string(), from, c["job"]["id"].as_i64(), waits)
+        };
+        let list = all["chores"].as_array().unwrap();
+        list.iter().map(row).collect::<Vec<_>>()
+    };
+    assert!(page(&t).is_empty());
+    t.wrapped(&[THREE[0]]);
+    t.ticks(1);
+    let day = foreman::taipei::day(NOW + 3 * DAY);
+    let waits = format!("還差 2 件湊滿三件，或放滿三天（{day}）就開成一件工作");
+    assert_eq!(page(&t), [("\"甲\"".into(), vec![1], None, Some(waits))]);
+    t.left(vec![
+        same("也是甲", "ai", 1),
+        item("乙", "ai"),
+        item("丙", "ai"),
+    ]);
+    assert_eq!(t.ticks(6), [3]);
+    let row = |what: &str, from: &[i64]| (format!("\"{what}\""), from.to_vec(), Some(3), None);
+    let batched = [row("甲", &[1, 2]), row("乙", &[2]), row("丙", &[2])];
+    assert_eq!(page(&t), batched);
+    t.begin(3);
+    t.drop_it(3);
+    for (_, _, job, waits) in page(&t) {
+        assert_eq!(job, None);
+        assert!(waits.unwrap().starts_with("放回來的"));
+    }
 }
 
 /// 標了同一件只留一筆、列得出兩個來源；標錯的當新的一筆。

@@ -267,6 +267,7 @@ fn each_situation_lands_where_it_should() {
         ("merge_outside", "this_week", "needs_you", "merge", "-"),
         ("merge_other", "this_week", "failed", "failed", "-"),
         ("wrap_up", "this_week", "waiting", "-", "-"),
+        ("small_thing", "this_week", "finished", "-", "-"),
         ("merging_now", "this_week", "working", "-", "-"),
         ("handing_off", "this_week", "working", "-", "-"),
         ("handoff_stuck", "this_week", "failed", "failed", "-"),

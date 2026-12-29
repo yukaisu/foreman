@@ -115,7 +115,7 @@ use crate::store::snap::AccountRow;
 use crate::store::writer::Handle;
 use crate::store::{
     AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PrEnd, PrSaid, ProcId,
-    Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite, asks_to_look, review_may_hold,
+    Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite, review_may_hold,
 };
 use crate::workspace::RefError;
 use crate::workspace::{self, Places};
@@ -1594,14 +1594,6 @@ impl<V: Services> Watcher<V> {
                 None
             },
             no_changes: table.no_changes,
-            only_you: if asks_to_look(&frozen, step) {
-                let all = (self.reader.projects()).map_err(|e| NoOrder::Later(e.to_string()))?;
-                (all.iter().find(|p| p.name == r.row.project))
-                    .map(|p| only_you::list_for(&all, p))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            },
             project_at: if gives.iter().any(|g| g == TAKE) {
                 (self.reader.project(&r.row.project))
                     .map_err(|e| NoOrder::Later(e.to_string()))?

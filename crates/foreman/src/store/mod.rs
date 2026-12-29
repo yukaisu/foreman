@@ -44,8 +44,8 @@ pub use apply::lead_waits::{CHANGE_EACH, CHANGE_FIELDS, CHANGE_KIND};
 pub use apply::leftovers::{PUT_BACK, SMALL_FIX, skip_kind, unstopped};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
-    EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, asks_to_look,
-    at_plan_gate, page_may_mark, plan_passed, review_may_hold,
+    EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, at_plan_gate,
+    page_may_mark, plan_passed, review_may_hold,
 };
 
 pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET, too_new};
@@ -573,6 +573,10 @@ pub struct ChoreRow {
     pub what: String,
     /// 哪幾件工作碰到：「工作 17、工作 18」。
     pub from: String,
+    /// 同 `from`，給網頁點的編號。
+    pub sources: Vec<JobId>,
+    /// 現在在哪一批裡做；放回清單的不算，是空的。
+    pub job: Option<JobId>,
     /// 在哪一批，或在等什麼。
     pub status: String,
 }

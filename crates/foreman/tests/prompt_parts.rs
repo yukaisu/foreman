@@ -1419,13 +1419,14 @@ fn the_plan_tick_means_nothing_without_a_plan_review() {
     );
 }
 
-/// 專案登記的「一定要使用者本人按〔合併〕的檔」只印給審計畫、題目問過要不要先看的那格；同一個 repo 的登記合起來算，沒登記的不印。
+/// 專案登記了「一定要使用者本人按〔合併〕的檔」，題目也不印那份清單：印了，審計畫的 AI 會拿它當要先看計畫的理由，同一件事問兩次。
 #[test]
-fn the_plan_reviewer_sees_which_files_need_the_user_to_merge() {
+fn the_plan_reviewer_is_not_told_which_files_need_the_user_to_merge() {
     use foreman::store::{By, Project};
-    use foreman::worker::parts::ONLY_YOU_TITLE;
-    let project = |name: &str, files: Option<&[&str]>| Project {
-        name: name.to_string(),
+    let mut r = rig("only-you");
+    let job = r.open(&reviewed("asks.md"), "high", Brief::default());
+    let project = Project {
+        name: r.row(job).project,
         path: "/work/demo".to_string(),
         remote: None,
         branch: "main".to_string(),
@@ -1435,34 +1436,19 @@ fn the_plan_reviewer_sees_which_files_need_the_user_to_merge() {
         lessons: None,
         pr_title: None,
         keep_running: None,
-        only_you: files.map(|f| f.iter().map(|s| (*s).to_string()).collect()),
+        only_you: Some(vec!["yours-only/".to_string()]),
     };
-    for (name, prompt, files, shown) in [
-        ("listed", "asks.md", Some(&["hooks/", "bin/wf*"][..]), true),
-        ("old-prompt", "r.md", Some(&["hooks/"][..]), false),
-        ("none", "asks.md", None, false),
-    ] {
-        let mut r = rig(&format!("only-you-{name}"));
-        let job = r.open(&reviewed(prompt), "high", Brief::default());
-        let mine = r.row(job).project;
-        r.h.set_project(project(&mine, files), By::Cli).unwrap();
-        r.h.set_project(project("again", files.map(|_| &["ci/"][..])), By::Cli)
-            .unwrap();
-        assert!(!r.prompt(job).contains(ONLY_YOU_TITLE), "{name}：方向那格");
-        r.pass(job);
-        let run = r.status(job).run().unwrap();
-        let seen = r.row(job).version;
-        send(&r.h, job, Event::Approve { run }, Actor::Web { seen }).unwrap();
-        assert!(
-            !r.prompt(job).contains(ONLY_YOU_TITLE),
-            "{name}：寫計畫那格"
-        );
-        r.pass(job);
-        let text = r.prompt(job);
-        assert_eq!(text.contains(ONLY_YOU_TITLE), shown, "{name}：{text}");
-        if shown {
-            has(&text, &["\n- ci/\n- hooks/\n- bin/wf*\n"]);
-        }
+    r.h.set_project(project, By::Cli).unwrap();
+    r.pass(job);
+    let run = r.status(job).run().unwrap();
+    let seen = r.row(job).version;
+    send(&r.h, job, Event::Approve { run }, Actor::Web { seen }).unwrap();
+    r.pass(job);
+    let text = r.prompt(job);
+    // 真的走到問「要不要先給使用者看」的那一格，下面那句才算數。
+    has(&text, &["look_first"]);
+    for no in ["yours-only/", "本人按〔合併〕"] {
+        assert!(!text.contains(no), "題目不該有「{no}」：{text}");
     }
 }
 

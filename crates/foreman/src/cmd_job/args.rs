@@ -267,7 +267,7 @@ struct Raw {
 }
 
 /// 不接值的旗標。
-const SWITCHES: [&str; 4] = ["--now", "--trial", "--no-issue", "--off"];
+pub const SWITCHES: [&str; 4] = ["--now", "--trial", "--no-issue", "--off"];
 
 /// 後面接一個值的旗標。
 const FLAGS: [&str; 29] = [
