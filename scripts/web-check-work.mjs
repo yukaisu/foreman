@@ -1363,7 +1363,8 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     await p.page.click('#main [data-id="412"]');
     await p.page.waitForSelector('[data-k="pop:revise"]');
     await p.page.click('[data-k="pop:revise"]');
-    await run('新面板〔要求修改〕', p, box, '.p-revise textarea', '.dh h3');
+    // 看沒打開過的那張卡：打開的那件會送「已看過」，假後端把那次回應整件疊回來，機器慢時標題一直是舊的。
+    await run('新面板〔要求修改〕', p, box, '.p-revise textarea', '#main [data-id="418"]');
     // 原本的首頁走同一支 hold.js。
     const old = {};
     const q = await openPage(b, 1200, `${base.replace(/work\.html$/, '')}index.html?f=normal&job=418`, { before: serve(old) });
