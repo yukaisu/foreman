@@ -64,6 +64,9 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
         "job drop" => r#"{"move":{"job":1,"mv":{"drop":{"reason":"不要了"}},"seen":2}}"#,
         "job hold-plan" => r#"{"hold_plan":{"job":21,"on":true,"why":"會用到正式帳號","seen":3}}"#,
         "job hold-plan --off" => r#"{"hold_plan":{"job":21,"on":false,"why":null,"seen":4}}"#,
+        "job edit" => {
+            r#"{"edit_brief":{"job":21,"purpose":"x","about":null,"clash":null,"why":"改了主意","seen":4}}"#
+        }
         "job switch" => {
             r#"{"switch_table":{"job":1,"to":2,"how":"move_on","why":"照新版","seen":2}}"#
         }
@@ -76,7 +79,7 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
     }))
 }
 
-const COMMANDS: [&str; 38] = [
+const COMMANDS: [&str; 39] = [
     "job new",
     "job start",
     "job retry",
@@ -95,6 +98,7 @@ const COMMANDS: [&str; 38] = [
     "job detach",
     "job wait",
     "job hold-plan",
+    "job edit",
     "job hold-plan --off",
     "account release",
     "table publish",
@@ -204,7 +208,7 @@ fn the_readme_table_matches_the_code() {
 #[test]
 fn the_check_catches_each_mistake() {
     let good = "### 誰下的指令收不收\n\n| 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |\n|---|---|---|---|\n";
-    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |\n";
+    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job edit`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |\n";
     let draft = "| `job criteria --set`（草稿） | 收 | 收 | 不收 |\n";
     let only_you = "| `job approve`、`job reject`、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`board undo`、`access accept` | 收 | 不收 | 不收 |\n";
     let look =

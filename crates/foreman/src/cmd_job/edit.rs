@@ -26,6 +26,7 @@ use crate::web::data;
 use foreman_core::decide::{Status, Swap, shown_criteria};
 use foreman_core::needs_you::{GateAsk, GateKind};
 use foreman_core::said::HANDOFF;
+use foreman_core::table::{Body, Step, Table};
 use std::path::{Path, PathBuf};
 
 /// 只看的那次的最後一行。沒看到就是輸出被收進檔案、或中途斷了。
@@ -177,9 +178,14 @@ fn next(
     let wrote = !look.written.is_empty();
     if wrote {
         out.push(format!(
-            "照舊目標寫好的：{}。先讀全文（{}），逐份跟新目標對過；示意圖請在面板看。",
+            "照舊目標寫好的：{}。先讀全文（{}），逐份跟新目標對過{}。",
             look.written.join("、"),
-            command(ctx, &format!("takeover {name}"))
+            command(ctx, &format!("takeover {name}")),
+            if look.written.iter().any(|w| w.starts_with("示意圖")) {
+                "；示意圖要在面板看"
+            } else {
+                ""
+            }
         ));
     }
     out.push("接著做：".to_string());
@@ -251,12 +257,19 @@ fn after(
     let name = label(job, r.row.code.as_deref());
     let status = &r.row.job.status;
     let table = r.table.as_ref();
-    let is_plan = look.written.iter().any(|w| w == "計畫");
+    let wrote = |name: &str| look.written.iter().any(|w| w == name);
     // 正在做的那個 AI 手上的題目是舊的：題目已經交出去才算，排隊的等一下讀到的就是新的。
     let handed = matches!(status, Status::Running { .. })
         && step_of(status).is_some_and(|s| unsent_from(reader, &r).is_ok_and(|from| from > s));
     let writing = handed && table.zip(step_of(status)).is_some_and(|(t, s)| heeds(t, s));
     let mut out = Vec::new();
+    // 完成條件會不會再交一份：現在這格起還有要交的，或（下面）退回去會重做到要交的那格。
+    let gives = |s: &Step| matches!(s.body, Body::Ai { gives_criteria, .. } if gives_criteria);
+    let ahead = |t: &Table| t.steps.iter().skip(step_of(status).unwrap_or(0)).any(gives);
+    let mut again = match table.is_some_and(ahead) {
+        true => "AI 還會交新的一份，使用者核准才換上。",
+        false => "還是照這份判做完沒有。",
+    };
     let read = Read::Ok(r.clone());
     match heed(reader, &r, &Panel::of(&read, &side))? {
         Heed::Ended => out.push("這件已經結束，不會有 AI 照著做；重新開啟時才用得到。".into()),
@@ -265,8 +278,20 @@ fn after(
         }
         Heed::Later => {}
         Heed::Back {
-            ask, back, goes, ..
+            step,
+            ask,
+            back,
+            goes,
         } => {
+            let steps = table.map_or(&[][..], |t| &t.steps[..step]);
+            let to = table.and_then(|t| match &t.steps[step].body {
+                Body::Gate { reject_to, .. } => reject_to.as_deref(),
+                _ => None,
+            });
+            let redo = steps.iter().skip_while(|s| Some(s.id.as_str()) != to);
+            if redo.into_iter().any(gives) {
+                again = "退回重寫時 AI 會交新的一份，使用者核准才換上；不重寫，就還是照這份判做完沒有。";
+            }
             let start = if goes { "" } else { "先開始這件，再" };
             let list = look.written.join("、");
             out.push(format!(
@@ -283,17 +308,21 @@ fn after(
         }
         Heed::Over { .. } => out.push("這件不會再改；要做新目標請另開一件。".into()),
         Heed::Merge { press } => out.push(format!(
-            "這件照原來的計畫做好了；要改，請他先在〔對話〕說，{press}。"
+            "這件照舊目標做好了；要改，請他先在〔對話〕說，{press}。"
         )),
         // 正在寫方向、計畫、看法、結論的，只印最後那行。
         Heed::Say { .. } if writing => {}
         Heed::Say { .. } => {
             let done = table.is_some_and(|t| t.no_changes)
                 && reader.text_handed_at(job, HANDOFF)?.is_some();
-            out.push(match (done, is_plan) {
-                (true, _) => "這件不會再改；要做新目標請另開一件。".into(),
-                (_, true) => "它照原來的計畫做；要改請他在〔對話〕說。".into(),
-                _ => "它照原來那份「要改什麼」做；要改請他在〔對話〕說。".to_string(),
+            let by = match (wrote("計畫"), wrote("「要改什麼」")) {
+                (true, _) => "原來的計畫",
+                (_, true) => "原來那份「要改什麼」",
+                _ => "舊的目標",
+            };
+            out.push(match done {
+                true => "這件不會再改；要做新目標請另開一件。".into(),
+                false => format!("它照{by}做；要改請他在〔對話〕說。"),
             });
         }
     }
@@ -302,12 +331,7 @@ fn after(
             0 => "怎樣算做完的草稿".to_string(),
             n => format!("怎樣算做完第 {n} 版"),
         };
-        out.push(match is_plan {
-            true => format!(
-                "{which}沒有跟著改。退回重寫時 AI 會交新的一份，使用者核准計畫才換上；不重寫，就還是照這份判做完沒有。"
-            ),
-            false => format!("{which}沒有跟著改，還是照這份判做完沒有。"),
-        });
+        out.push(format!("{which}沒有跟著改，{again}"));
     }
     if writing {
         out.push("它這一輪讀的是舊的；要這一輪就照新的做，請他在〔對話〕說。".to_string());

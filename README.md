@@ -920,7 +920,7 @@ foreman board undo
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job edit`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
 | `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
@@ -934,6 +934,8 @@ foreman board undo
 `project set` 編輯器裡的 AI 下的也收，但不能讓「改到就要你本人按〔合併〕」的檔（`--only-you`）變少：改短、換成別的寫法、清掉、把專案換到別的 repo（只用本機的專案換資料夾、接上遠端也算），都印 `不收：這樣登記之後，改到 bin/wf* 就不會等使用者按〔合併〕了…`，結束碼 2，什麼都沒寫。加長它收。
 
 `job hold-plan` 把一件工作標成「計畫要你本人看」：編輯器裡的 AI 也能標（一定要寫 `--why`），標了之後計畫審過也停下等你按核准，〔計畫審過就直接做〕、〔做到好〕與統籌工作的〔子線計畫審過就直接做〕都過不了，風險低的同一筆改成高。拿掉（`--off`）只收你本人：編輯器裡的 AI 下的不收，什麼都沒寫。
+
+`job edit` 改目標、說明，編輯器裡的 AI 下的也收；工作裡的 AI 連只看不寫也擋：不然它能把目標改成自己做得到的。
 
 `job attach` 編輯器裡的 AI 下的也收，但它收進來的，計畫不由統籌工作先前的〔子線計畫審過就直接做〕代過，審過照樣停下等你核准：不然換個位置就等於替你核准。你之後取消再勾一次、或拿出來由你本人收，才會自動過。
 
@@ -1014,6 +1016,21 @@ foreman job criteria 7 --set new.txt --why "第 2 條原本漏寫空白怎麼算
 ### 目標與風險的理由
 
 `job new` 有三個選填的旗標寫這些，給了不能是空白，`job show` 看得到：`--purpose`（目標）、`--about`（說明）寫進每一格 AI 的題目；`--risk-why` 是風險為什麼這樣標。
+
+開了以後目標、說明還能改，做到哪一步都行，做完、放棄了的也可以（一批小事不行，它的說明是照清單寫的）。先看再改：
+
+```
+foreman job edit <編號> --purpose-file 新目標.txt
+```
+
+應該看到 `還沒改：工作 …`，下面是改前改後、照舊目標寫好的有哪幾份、接著做什麼，最後一行是 `（內容到這裡結束）`；這時什麼都沒寫。說明用 `--about-file`，兩樣可以一起給，沒給的不動。會被擋的，這時就講原因。
+
+要改就照它印的那一行下（多了 `--why <為什麼>` 與 `--seen <版本號>`），應該看到 `改好了：工作 … 換了目標`，結束碼 0。
+
+- 已經有方向、示意圖、AI 的看法、計畫或完成條件的，要用 `--clash-file` 附一份「哪裡對不上」：一處一行；都對得上也要寫為什麼。沒附不收。
+- 計畫、完成條件、停在哪一步都不動，也不會自動退回。印的那幾行寫要重寫時請使用者按哪一顆、貼哪一段；正在做的 AI 讀的是舊的時會講。
+- 從舊看板搬來的，說明開頭那句「從舊看板搬來，舊代號 …。」要留著，不然下次搬會再搬一件；從每日整理開的，開頭那句警語也要留。
+- `job show` 的歷史看得到改前改後、為什麼、哪裡對不上，與是使用者還是編輯器裡的 AI 改的。
 
 ### 你懂多少、要懂到多深
 
@@ -1663,7 +1680,7 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 
 放棄與併進：使用者要取消一件工作只走 `Handle::move_job` 的 `Move::Drop`（一定帶原因）或 `Move::MergeInto`（原因由程式寫成「併進：那件現在的標題」（標題前後的空白拿掉），另外記在 `merged_into`）；外面直接送取消一律不收。狀態取消、去處放棄、原因在同一次寫入裡寫完，中途失敗什麼都不留。放棄不讀步驟表，凍結的表讀不回來的工作也放得掉；存的狀態壞了的放不掉，要人手動修資料檔。併進的對象要是別件、還沒被放棄（做完的可以）。原因與主線（`stream`）不能是空白（半形、全形空白、tab、換行都算），有原因或被併進哪件的一定是放棄、被併進的一定有原因，這些資料檔自己擋。放棄在跑、等子工作的工作時，那一次執行在同一筆寫入收尾成 `cancelled`。
 
-改標題與主線：開工作時 `NewJob.stream` 給主線（可以不給）；之後改標題、改主線（含改成沒有主線）走 `Handle::edit_job`，跟放棄、移動同一個比版本號的寫入，歷史記一筆 `retitled` 或 `stream_changed`（改前改後都在）。改成跟現在一樣的不收、版本號不動，免得白白讓別人的畫面過期。不看狀態：做完、放棄了的也改得了，放棄原因與被併進哪件原樣留著；存的狀態壞了的改不了。
+改標題與主線：開工作時 `NewJob.stream` 給主線（可以不給）；之後改標題、改主線（含改成沒有主線）走 `Handle::edit_job`，跟放棄、移動同一個比版本號的寫入，歷史記一筆 `retitled` 或 `stream_changed`（改前改後都在）。改成跟現在一樣的不收、版本號不動，免得白白讓別人的畫面過期。不看狀態：做完、放棄了的也改得了，放棄原因與被併進哪件原樣留著；存的狀態壞了的改不了。目標、說明走 `Handle::edit_brief`（指令 `job edit`），規矩一樣，歷史記一筆 `brief_changed`；收不收在 `store/brief.rs`。
 
 第 15 版一次加好、走完一條真的流程要用的表。「還沒」是現在沒有程式寫它，先把長相定好（`store_stage_four` 守），讓分頭做的幾塊照同一份長相接；接上的時候改這一欄：
 

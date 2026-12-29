@@ -1,0 +1,284 @@
+//! 換掉目標、說明的寫入（`store/brief.rs`）：每種狀態都改得了、別的一個字都不動；不收的各說原因、什麼都沒寫；
+//! 只看不寫的那次跟真的寫講的一樣。
+//!
+//! 邊界：真的資料檔與寫入的執行緒，直接從寫入那層送。指令印什麼、誰下的收不收在 `cli_job_edit.rs`；
+//! 小事湊成的一批、剩下的事變來的重新開啟在 `leftovers_reopen.rs`，搬來的那件再搬一次在 `cli_board.rs`。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+mod web_store;
+
+use foreman::digest::WARNING;
+use foreman::store::{Actor, BriefAct, BriefLook, JobId, Read, Readable, StoreError, Words};
+use foreman::web::data;
+use foreman_core::decide::{Note, Swap};
+use serde_json::json;
+use store_common::{NOW, dump, readable};
+use web_store::{FLOW, World};
+
+const NEW: &str = "看得到哪家店有貨";
+const LIST: &str = "計畫第 2 節只查總倉";
+
+/// 說看法、畫圖、寫方向、寫計畫，交完成條件：每一種照目標寫的都有地方交。
+const ALL: &str = r#"format = 11
+name = "all"
+title = "每一種都寫"
+
+[[step]]
+id = "write"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["take", "direction", "plan"]
+gives_criteria = true
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+ask = "approve_plan"
+reject_to = "write"
+locks_criteria = true
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+fn now(w: &World, job: JobId) -> Readable {
+    readable(w.reader.job(job).unwrap().unwrap())
+}
+
+fn act(w: &World, job: JobId, purpose: Option<&str>, about: Option<&str>) -> BriefAct {
+    let words = |s: Option<&str>| s.map(|s| Words::new(s).unwrap());
+    BriefAct {
+        job,
+        purpose: words(purpose),
+        about: words(about),
+        clash: Words::new(LIST),
+        why: Words::new("他改了主意").unwrap(),
+        actor: Actor::Cli {
+            seen: now(w, job).row.version,
+        },
+        editor: true,
+    }
+}
+
+fn look(w: &World, act: &BriefAct) -> BriefLook {
+    let (purpose, about) = (act.purpose.as_ref(), act.about.as_ref());
+    w.reader.brief_look(act.job, purpose, about).unwrap()
+}
+
+/// 不收、什麼都沒寫；回原因。
+fn refused(w: &World, act: BriefAct) -> String {
+    let before = dump(&w.db);
+    let Err(StoreError::BriefRefused { why, .. }) = w.h.edit_brief(act) else {
+        panic!("收了");
+    };
+    assert_eq!(dump(&w.db), before);
+    why
+}
+
+fn swap(from: Option<&str>, to: &str) -> Option<Swap> {
+    let from = from.map(str::to_string);
+    let to = to.to_string();
+    Some(Swap { from, to })
+}
+
+/// 還沒開始、停在關卡、正在做、做完、放棄的都改得了；只給一樣時另一樣不動，停在哪、去處、完成條件都不動，版本剛好加一。
+#[test]
+fn every_kind_of_job_changes_only_what_was_given() {
+    let w = World::full("brief-full");
+    let mut kinds = std::collections::BTreeSet::new();
+    for (key, id) in &w.ids {
+        let Read::Ok(before) = w.reader.job(*id).unwrap().unwrap() else {
+            continue;
+        };
+        kinds.insert(serde_json::to_value(&before.row.job.status).unwrap()["kind"].to_string());
+        let old = before.row.about.clone();
+        let applied = w.h.edit_brief(act(&w, *id, Some(NEW), None)).unwrap();
+        let mut after = now(&w, *id).row;
+        assert_eq!(after.purpose.as_deref(), Some(NEW), "{key}");
+        assert_eq!(after.version, before.row.version + 1, "{key}");
+        assert_eq!(applied.version, after.version, "{key}");
+        // 說明、狀態、完成條件、去處、開始過沒、標題：換回那兩欄之後整列一樣。
+        after.purpose = before.row.purpose.clone();
+        after.version = before.row.version;
+        after.updated_at = before.row.updated_at;
+        assert_eq!(after, before.row, "{key}");
+
+        w.h.edit_brief(act(&w, *id, None, Some("手機先做")))
+            .unwrap();
+        let after = now(&w, *id).row;
+        assert_eq!(after.purpose.as_deref(), Some(NEW), "{key}：目標被動到");
+        assert_eq!(after.about.as_deref(), Some("手機先做"), "{key}");
+        let notes = w.reader.history(*id).unwrap();
+        let want = Note::BriefChanged {
+            who: "editor".to_string(),
+            purpose: None,
+            about: swap(old.as_deref(), "手機先做"),
+            why: "他改了主意".to_string(),
+            clash: Some(LIST.to_string()),
+        };
+        assert_eq!(notes.last().unwrap().note, want, "{key}");
+    }
+    for want in ["pending", "running", "waiting_you", "done", "cancelled"] {
+        assert!(
+            kinds.contains(&format!("\"{want}\"")),
+            "{want} 沒有樣本：{kinds:?}"
+        );
+    }
+}
+
+/// 使用者自己下的，歷史記成使用者。
+#[test]
+fn the_history_tells_you_from_the_editor() {
+    let mut w = World::empty("brief-who");
+    let job = w.open("a", "庫存", FLOW, false);
+    let mine = BriefAct {
+        editor: false,
+        ..act(&w, job, Some(NEW), None)
+    };
+    w.h.edit_brief(mine).unwrap();
+    let last = w.reader.history(job).unwrap().pop().unwrap().note;
+    assert!(
+        matches!(&last, Note::BriefChanged { who, .. } if who == "you"),
+        "{last:?}"
+    );
+}
+
+/// 不收的每一種：什麼都沒寫；只看的那次先講同一個原因。
+#[test]
+fn what_is_refused_writes_nothing_and_is_said_when_only_looking() {
+    let mut w = World::empty("brief-refused");
+    let set = |j: &mut foreman::store::NewJob, about: &str| {
+        j.brief.purpose = Words::new("看得到有沒有貨");
+        j.brief.about = Words::new(about);
+    };
+    let job = w.open_with("a", "庫存", FLOW, false, |j| set(j, "先做手機"));
+    let program = BriefAct {
+        actor: Actor::Program,
+        ..act(&w, job, Some(NEW), None)
+    };
+    assert_eq!(refused(&w, program), "程式不能改");
+
+    // 兩樣都跟現在一樣；只有一樣不同的，只記不同的那樣。
+    let same = act(&w, job, Some("看得到有沒有貨"), Some("先做手機"));
+    let said = look(&w, &same).refused.unwrap();
+    assert!(said.contains("跟現在的一樣"), "{said}");
+    assert_eq!(refused(&w, same), said);
+    let half = act(&w, job, Some(NEW), Some("先做手機"));
+    assert_eq!(look(&w, &half).about, None);
+    w.h.edit_brief(half).unwrap();
+    let last = w.reader.history(job).unwrap().pop().unwrap().note;
+    let want = swap(Some("看得到有沒有貨"), NEW);
+    assert!(
+        matches!(&last, Note::BriefChanged { purpose, about: None, .. } if *purpose == want),
+        "{last:?}"
+    );
+
+    // 中間有人動過：版本號是舊的。
+    let mut late = act(&w, job, None, Some("改成桌機"));
+    late.actor = Actor::Cli { seen: 1 };
+    let before = dump(&w.db);
+    let got = w.h.edit_brief(late);
+    assert!(matches!(got, Err(StoreError::Stale { .. })), "{got:?}");
+    assert_eq!(dump(&w.db), before);
+
+    // 開頭那句有程式在認、或是給 AI 的警語：拿掉的不收，留著的收，只改目標的也收。
+    let moved = "從舊看板搬來，舊代號 M901。";
+    for (key, head) in [("moved", moved), ("digest", WARNING)] {
+        let job = w.open_with(key, key, FLOW, false, |j| {
+            set(j, &format!("{head}\n原本的"));
+            j.moved_from = Words::new(if key == "moved" { "M901" } else { "" });
+        });
+        let cut = act(&w, job, None, Some("只剩新的"));
+        let said = look(&w, &cut).refused.unwrap();
+        assert!(said.contains(&format!("「{head}」")), "{said}");
+        assert_eq!(refused(&w, cut), said);
+        w.h.edit_brief(act(&w, job, Some(NEW), None)).unwrap();
+        let kept = act(&w, job, None, Some(&format!("{head}\n新的")));
+        assert_eq!(look(&w, &kept).refused, None);
+        w.h.edit_brief(kept).unwrap();
+    }
+}
+
+/// 照舊目標寫好的，一種一種來：沒附哪裡對不上的不收，只看的那次說得出是哪一份；附了就收，寫好的那份一個字都沒動。
+/// 還沒有東西的、已經結束的不用附。
+#[test]
+fn whatever_was_written_needs_a_list_of_what_no_longer_fits() {
+    let mut w = World::empty("brief-written");
+    for (key, want) in [
+        ("take", "AI 的看法"),
+        ("direction", "方向"),
+        ("plan", "計畫"),
+        ("mockup", "示意圖第 3 版"),
+        ("draft", "怎樣算做完的草稿"),
+        ("locked", "怎樣算做完第 1 版"),
+        ("none", ""),
+        ("over", ""),
+    ] {
+        let job = w.open(key, key, ALL, true);
+        match key {
+            "take" | "direction" | "plan" => w.text(job, 1, key, "照舊目標寫的"),
+            "mockup" => w.mockup(job, 3, ["a.png", "b.png"]),
+            "draft" | "locked" => w.pass(job, web_store::criteria(&["看得到有貨"]), json!({})),
+            "over" => {
+                w.text(job, 1, "plan", "照舊目標寫的");
+                let reason = Words::new("不做了").unwrap();
+                w.mv(job, foreman::store::Move::Drop { reason });
+            }
+            _ => {}
+        }
+        if key == "locked" {
+            w.approve(job);
+        }
+        let mut act = act(&w, job, Some(NEW), None);
+        act.clash = None;
+        let written = look(&w, &act).written;
+        if want.is_empty() {
+            assert_eq!(written, Vec::<String>::new(), "{key}");
+            w.h.edit_brief(act).unwrap();
+            continue;
+        }
+        assert_eq!(written, [want], "{key}");
+        let why = refused(&w, act.clone());
+        assert!(why.contains(want) && why.contains("--clash-file"), "{why}");
+        let before = now(&w, job).row;
+        let texts = || {
+            let sql = "SELECT coalesce(group_concat(body || sha), '') FROM texts WHERE job_id = ?1";
+            w.sql
+                .query_row(sql, [job], |r| r.get::<_, String>(0))
+                .unwrap()
+        };
+        let was = texts();
+        act.clash = Words::new(LIST);
+        w.h.edit_brief(act).unwrap();
+        assert_eq!(texts(), was, "{key}");
+        assert_eq!(now(&w, job).row.job, before.job, "{key}：完成條件、停在哪");
+    }
+}
+
+/// 併走的那件，面板寫的是它開的時候的說明：改過兩次也一樣，沒有退成第一次改完的那份。
+#[test]
+fn a_merged_job_still_shows_what_it_was_opened_with() {
+    let mut w = World::empty("brief-merged");
+    let into = w.open("into", "搜尋頁", FLOW, false);
+    let shown = |w: &World, n: usize| {
+        let (_, side) = data::for_press(&w.reader, into, NOW).unwrap().unwrap();
+        side.merged_in[n].about.clone()
+    };
+    for (n, (key, about)) in [("said", Some("開的時候")), ("silent", None)]
+        .into_iter()
+        .enumerate()
+    {
+        let job = w.open_with(key, key, FLOW, false, |j| {
+            j.brief.about = about.and_then(Words::new);
+        });
+        for to in ["第一次", "第二次"] {
+            w.h.edit_brief(act(&w, job, None, Some(to))).unwrap();
+        }
+        w.mv(job, foreman::store::Move::MergeInto { into });
+        assert_eq!(shown(&w, n).as_deref(), about, "{key}");
+    }
+}
