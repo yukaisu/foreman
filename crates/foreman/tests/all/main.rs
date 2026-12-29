@@ -62,6 +62,8 @@ mod cli_backup;
 mod cli_board;
 #[path = "../cli_discuss.rs"]
 mod cli_discuss;
+#[path = "../cli_help.rs"]
+mod cli_help;
 #[path = "../cli_job.rs"]
 mod cli_job;
 #[path = "../cli_job_fix.rs"]
