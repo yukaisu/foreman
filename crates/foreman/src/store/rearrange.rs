@@ -200,6 +200,10 @@ pub(super) fn parent_of(
 }
 
 /// 改要等誰。一項不對就整個不收。
+#[expect(
+    clippy::too_many_lines,
+    reason = "改要等誰的每一種不行各擋一次，都看改之前與改之後那兩份名單"
+)]
 fn plan_wait(
     tx: &Transaction,
     row: &Loaded,

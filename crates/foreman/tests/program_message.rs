@@ -248,7 +248,10 @@ fn finishes_have_fixed_text_and_read_back() {
             r#"{"format":1,"run":3,"outcome":{"kind":"passed","facts":{"lines":12}}}"#,
         ),
         (
-            ProgramOutcome::Broken { reason: reason() },
+            ProgramOutcome::Broken {
+                reason: reason(),
+                doubt: None,
+            },
             Some(CheckReport {
                 format: 1,
                 total: 2,
@@ -273,7 +276,10 @@ fn finishes_have_fixed_text_and_read_back() {
             r#"{"format":1,"run":3,"outcome":{"kind":"failed","reason":"少了權限"},"report":{"format":1,"total":2,"red":["a"],"skipped":[]}}"#,
         ),
         (
-            ProgramOutcome::Broken { reason: reason() },
+            ProgramOutcome::Broken {
+                reason: reason(),
+                doubt: None,
+            },
             None,
             None,
             r#"{"format":1,"run":3,"outcome":{"kind":"broken","reason":"少了權限"}}"#,

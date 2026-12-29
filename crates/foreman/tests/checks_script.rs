@@ -261,7 +261,7 @@ impl Site {
         let ran = self.run(&["small", "--list"], &[]);
         assert_eq!(ran.code, Some(0), "{}", ran.all);
         assert!(ran.log.is_empty(), "--list 不該跑東西：{:?}", ran.log);
-        ran.picked().iter().map(|n| n.to_string()).collect()
+        ran.picked().iter().map(ToString::to_string).collect()
     }
 }
 

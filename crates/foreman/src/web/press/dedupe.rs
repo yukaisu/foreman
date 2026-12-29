@@ -119,7 +119,9 @@ impl Dedupe {
 
     fn slots(&self) -> std::sync::MutexGuard<'_, HashMap<Key, Slot>> {
         // 拿鎖的地方都不會在中途當掉；真的中毒了照樣用裡面的。
-        self.slots.lock().unwrap_or_else(|e| e.into_inner())
+        self.slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn enter(&self, key: Key, now: Millis) -> Enter {
@@ -163,9 +165,12 @@ impl Dedupe {
     pub fn finish(&self, ticket: Ticket, reply: &Value, ok: Option<Option<i64>>, now: Millis) {
         // 寫完之後這件又被寫了一版（通知比交回結果早到）：這次成功不記，再送的照常判斷。
         let superseded = match (ticket.key.job, ok.flatten()) {
-            (Some(job), Some(v)) => (self.newest.lock().unwrap_or_else(|e| e.into_inner()))
-                .get(&job)
-                .is_some_and(|n| *n > v),
+            (Some(job), Some(v)) => (self
+                .newest
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner))
+            .get(&job)
+            .is_some_and(|n| *n > v),
             _ => false,
         };
         let ok = if superseded { None } else { ok };
@@ -208,7 +213,10 @@ impl Dedupe {
 
     /// 寫入的執行緒說第 `job` 件變成第 `version` 版：比記下的新就清掉那幾筆。
     pub fn changed(&self, job: JobId, version: i64) {
-        let mut newest = self.newest.lock().unwrap_or_else(|e| e.into_inner());
+        let mut newest = self
+            .newest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let n = newest.entry(job).or_insert(version);
         *n = (*n).max(version);
         drop(newest);

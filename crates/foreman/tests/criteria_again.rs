@@ -75,7 +75,7 @@ reject_to = "code"
 const ON_FAIL: &str = "on_fail = { back_to = \"plan\", max = 1 }\n";
 
 fn list(items: &[&str]) -> Vec<String> {
-    items.iter().map(|i| i.to_string()).collect()
+    items.iter().map(ToString::to_string).collect()
 }
 
 /// 第一次核准的。

@@ -430,7 +430,7 @@ fn a_folder_opened_from_the_old_place_is_not_checked() {
     r.site = new;
     r.register(Some(CHECKS), &[]);
     let Status::WaitingYou {
-        why: Why::Broken { reason },
+        why: Why::Broken { reason, .. },
         ..
     } = r.f.until_it_stops(job)
     else {
@@ -452,7 +452,7 @@ fn a_missing_folder_says_to_check_again() {
     let control = s.control(1);
     std::fs::rename(&control, control.with_extension("away")).unwrap();
     let done = probe::probe(&o, LONG, &mut |_| Ok(())).unwrap();
-    let ProgramOutcome::Broken { reason } = done.outcome else {
+    let ProgramOutcome::Broken { reason, .. } = done.outcome else {
         panic!("該停下");
     };
     assert!(reason.contains(&control.display().to_string()), "{reason}");
@@ -493,7 +493,7 @@ fn one_folder_is_checked_only_once() {
     assert!(go(&o, LONG).missing[0].contains("會改 git 的設定"));
     let again = probe::probe(&order(&s, 3), LONG, &mut |_| Ok(())).unwrap();
     assert!(again.probe.is_none());
-    let ProgramOutcome::Broken { reason } = again.outcome else {
+    let ProgramOutcome::Broken { reason, .. } = again.outcome else {
         panic!("該停下：{:?}", again.outcome);
     };
     assert!(reason.contains("foreman project check demo"), "{reason}");

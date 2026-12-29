@@ -326,6 +326,7 @@ fn judged(
         Verdict::Fail(why) => failed(why, script_changed),
         Verdict::Stop(why) => ProgramOutcome::Broken {
             reason: with_note(why, script_changed),
+            doubt: None,
         },
     };
     Ok(BackgroundDone {

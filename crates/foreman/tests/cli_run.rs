@@ -1650,8 +1650,8 @@ fn a_stuck_patrol_says_since_when_and_the_time_does_not_move() {
 fn failing(errors: &[&str], claims: &[&str], deferred: u32) -> Report {
     let all = claims.iter().chain(errors);
     Report {
-        errors: all.map(|e| e.to_string()).collect(),
-        claim_errors: claims.iter().map(|e| e.to_string()).collect(),
+        errors: all.map(ToString::to_string).collect(),
+        claim_errors: claims.iter().map(ToString::to_string).collect(),
         deferred,
         ..Report::default()
     }

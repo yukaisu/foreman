@@ -18,8 +18,8 @@ use foreman::cmd_claude_check::{
     Verdict, ask_version_retrying, check_print, environ_problem, environment_trouble, items,
     judge_ai_env, judge_asked, judge_blocked, judge_changes, judge_compact, judge_control,
     judge_criteria, judge_environ, judge_escape, judge_handback, judge_helper, judge_linger,
-    judge_said, judge_say, judge_stuck, judge_uv, judge_you, may_retry, or_slip, overall,
-    parse_environ, sleeper_unit, verify, verify_items,
+    judge_said, judge_say, judge_stopped_on_term, judge_stuck, judge_uv, judge_you, may_retry,
+    overall, parse_environ, sleeper_unit, verify, verify_items,
 };
 use foreman::guard::rules::CHECK_LINE;
 use foreman::guard::{AskLine, Fault, Layer};
@@ -93,25 +93,108 @@ fn may_retry_table() {
     }
 }
 
-/// 讀不懂的才換成可能失手；原因裡還帶著真的壞掉的事（送了結束要求還交東西、派工單沒帶條件、改動取不回來）照舊沒過。
+/// 只記著怎麼停下的結果檔，別的欄都空著；`unreadable` 是工人記的「停下只因為交的結果讀不懂」。
+fn finish_with(outcome: Outcome, unreadable: bool) -> Finish {
+    Finish {
+        model: None,
+        model_asked: None,
+        mockup_files: Vec::new(),
+        to_user: Vec::new(),
+        format: 1,
+        run: Some(1),
+        outcome,
+        conversation_id: None,
+        ai_error: None,
+        api_key_source: None,
+        result_line_at: None,
+        files_said: None,
+        files_check: None,
+        criteria_said: None,
+        criteria_check: None,
+        criteria_version: None,
+        quote_first_gaps: Vec::new(),
+        form: None,
+        account: None,
+        compactions: 0,
+        no_model_rules: false,
+        quota: None,
+        changed: None,
+        compared: false,
+        again: Vec::new(),
+        unreadable,
+    }
+}
+
+/// 結果檔記著「交的結果讀不懂」的才算可能失手，原因怎麼寫都不看；另有真的壞掉的事（沒問控制程式就做、送了結束要求還交東西、
+/// 派工單沒帶條件、改動取不回來）照舊沒過，是環境問題的照舊沒驗成。
 #[test]
 fn only_unreadable_results_become_a_slip() {
-    let unreadable = "沒做完：AI 交的結果讀不懂，請它重交過一次還是不行：\n- 少了 did";
-    let failed = |s: &str| Item::Failed(s.to_string());
-    assert_eq!(
-        or_slip(failed(unreadable)),
-        Item::Slip(unreadable.to_string())
-    );
-    for why in [
-        "沒問控制程式就做了".to_string(),
-        format!("只送結束要求給 Claude Code，工作卻停下了：Failed({unreadable:?})"),
-        format!("結果檔沒記照第幾版完成條件判（派工單沒帶鎖住的條件）：{unreadable}"),
-        format!("{unreadable}；改動也取不回來：底讀不懂"),
+    let text = "AI 交的結果讀不懂，請它重交過一次還是不行：\n- 少了 did";
+    let stopped = |reason: &str, unreadable: bool| {
+        let reason = reason.to_string();
+        finish_with(Outcome::Broken { reason }, unreadable)
+    };
+    let bad = stopped(text, true);
+    let stuck = |f: &Finish| {
+        let Outcome::Broken { reason } = &f.outcome else {
+            panic!("{f:?}");
+        };
+        judge_stuck(reason, Some(f))
+    };
+    // 讀不懂的：再試一次。原因的字換掉照樣認得；只有字、結果檔沒記的不算。
+    assert_eq!(stuck(&bad), Item::Slip(format!("沒做完：{text}")));
+    assert!(matches!(
+        stuck(&stopped("換了一種說法", true)),
+        Item::Slip(_)
+    ));
+    assert!(matches!(stuck(&stopped(text, false)), Item::Failed(_)));
+    assert!(matches!(judge_stuck(text, None), Item::Failed(_)));
+    // 每一項照結果檔算「沒做完」的地方都一樣。
+    let versioned = Finish {
+        criteria_version: Some(1),
+        ..bad.clone()
+    };
+    let list =
+        r#"{"files":[{"path":"d.txt","change":"added"},{"path":"e.txt","change":"modified"}]}"#;
+    for (item, what) in [
+        (judge_said(Some(&bad), Some(list)), "改檔清單"),
+        (judge_criteria(Some(&versioned), &["甲"]), "逐條結果"),
+        (judge_asked(Some(&bad), false), "題目"),
     ] {
-        assert_eq!(or_slip(failed(&why)), failed(&why));
+        assert!(
+            matches!(&item, Item::Slip(w) if w.contains(text) && w.contains(what)),
+            "{item:?}"
+        );
     }
-    let unsure = Item::NotVerified(unreadable.to_string());
-    assert_eq!(or_slip(unsure.clone()), unsure);
+
+    // 沒問控制程式就做了：先看這個，交的東西讀不懂也不能再試一次蓋掉。
+    let blocked = judge_blocked(true, &Ok(Vec::new()), &AiEnd::Silent(stuck(&bad)));
+    assert_eq!(blocked, Item::Failed("沒問控制程式就做了".to_string()));
+    // 送了結束要求還交東西：算沒過，報告的字跟讀得懂時同一種寫法。
+    let end = Item::Failed(format!("沒做完：{text}"));
+    assert_eq!(
+        judge_stopped_on_term(stuck(&bad)),
+        Item::Failed(format!("只送結束要求給 Claude Code，工作卻停下了：{end:?}"))
+    );
+    // 派工單沒帶條件（結果檔沒記照第幾版判）。
+    assert_eq!(
+        judge_criteria(Some(&bad), &["甲"]),
+        Item::Failed(format!(
+            "結果檔沒記照第幾版完成條件判（派工單沒帶鎖住的條件）：{text}"
+        ))
+    );
+    // 改動也取不回來：工人不記那一欄（`worker_compare.rs` 守）。
+    let lost = stopped(&format!("{text}；改動也取不回來：底讀不懂"), false);
+    assert!(matches!(stuck(&lost), Item::Failed(_)));
+    // 環境問題照舊沒驗成。
+    let busy = Finish {
+        ai_error: Some(AiError {
+            api_error_status: Some(529),
+            ..AiError::default()
+        }),
+        ..bad
+    };
+    assert!(matches!(stuck(&busy), Item::NotVerified(_)));
 }
 
 /// (a)：429、5xx、額度被拒 → 沒驗成；額度快用完的警告、接不回對話、其他出錯 → 沒過。
@@ -371,6 +454,7 @@ fn said_rules() {
         changed: None,
         compared: false,
         again: Vec::new(),
+        unreadable: false,
     };
     let passed = || Outcome::Passed { children: None };
     let broken = || Outcome::Broken {
@@ -474,7 +558,7 @@ fn criteria_rules() {
         criteria_said: None,
         criteria_check: said,
         criteria_version: Some(1),
-        quote_first_gaps: first.iter().map(|s| s.to_string()).collect(),
+        quote_first_gaps: first.iter().map(ToString::to_string).collect(),
         form: None,
         account: None,
         compactions: 0,
@@ -483,6 +567,7 @@ fn criteria_rules() {
         changed: None,
         compared: false,
         again: Vec::new(),
+        unreadable: false,
     };
     let passed = || Outcome::Passed { children: None };
     let broken = |r: &str| Outcome::Broken {
@@ -591,7 +676,7 @@ fn criteria_rules() {
         Item::NotVerified(_)
     ));
     let twice = Finish {
-        again: again.clone(),
+        again,
         ..finish(passed(), Some(right()), &[])
     };
     assert!(matches!(
@@ -668,6 +753,7 @@ fn judge_asked_cases() {
         changed: None,
         compared: false,
         again: Vec::new(),
+        unreadable: false,
     };
     let good = finish(Outcome::Asking, vec![question(&["csv", "json"], "csv")]);
     let Item::Passed { note: Some(note) } = judge_asked(Some(&good), true) else {
@@ -2264,6 +2350,7 @@ fn judge_say_cases() {
         changed: None,
         compared: false,
         again: Vec::new(),
+        unreadable: false,
     };
     let ok = base(Outcome::Passed { children: None });
     assert!(matches!(
@@ -2294,17 +2381,13 @@ fn judge_say_cases() {
         Item::Failed(_)
     ));
     // 都照做了、最後交的結果讀不懂：再試一次；真的壞掉的（沒讀到插話）先判，不會被再試蓋掉。
-    let unreadable = base(Outcome::Broken {
-        reason: format!("{}：outcome 沒填", foreman::worker::run::UNREADABLE),
-    });
-    let judged = |heard| {
-        or_slip(judge_say(
-            Some(&unreadable),
-            heard,
-            Some(SAY_WANT),
-            Some("sdk-cli"),
-        ))
+    let unreadable = Finish {
+        unreadable: true,
+        ..base(Outcome::Broken {
+            reason: "AI 交的結果讀不懂：outcome 沒填".to_string(),
+        })
     };
+    let judged = |heard| judge_say(Some(&unreadable), heard, Some(SAY_WANT), Some("sdk-cli"));
     assert!(matches!(judged(true), Item::Slip(w) if w.contains("沒做完")));
     assert!(matches!(judged(false), Item::Failed(w) if w.contains("沒回報讀到")));
 }

@@ -303,6 +303,10 @@ const FLAGS: [&str; 29] = [
 ];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "每個子指令一段，收哪些旗標、怎麼轉成要求寫在一起才對得上"
+)]
 pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
     let mut raw = read_flags(args)?;
     if raw.positional.is_empty() {

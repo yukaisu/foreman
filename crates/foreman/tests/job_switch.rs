@@ -463,7 +463,7 @@ impl Rig {
     }
 
     fn fingerprint(&self, table: &str) -> String {
-        snap(table).fingerprint.clone()
+        snap(table).fingerprint
     }
 }
 

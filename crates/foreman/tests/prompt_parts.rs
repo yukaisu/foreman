@@ -294,7 +294,7 @@ fn unreadable_repo_notes_stop_the_step() {
         assert_eq!(text, None, "{name}：不該有派工單");
         assert!(r.sys.0.borrow().is_empty(), "{name}：不該起工人");
         let Status::WaitingYou {
-            why: Why::Broken { reason },
+            why: Why::Broken { reason, .. },
             ..
         } = r.status(job)
         else {
@@ -629,7 +629,7 @@ fn what_you_said_is_worded_for_each_step() {
         }
         let mut o = worker_common::order("照下面做。", Vec::new());
         o.brief = Some(serde_json::from_value(brief).unwrap());
-        o.gives = gives.iter().map(|g| g.to_string()).collect();
+        o.gives = gives.iter().map(ToString::to_string).collect();
         let read =
             |kind: &&str| serde_json::json!({"step": kind, "texts": [{"kind": kind, "body": "x"}]});
         let reads: Vec<_> = reads.iter().map(read).collect();
@@ -752,7 +752,7 @@ fn first_lines(asking: &str) -> Vec<String> {
         .enumerate()
         .filter(|(_, l)| l.starts_with("<!-- 副本開始"))
         .filter_map(|(i, _)| lines[i + 1..].iter().find(|l| !l.trim().is_empty()))
-        .map(|l| l.to_string())
+        .map(ToString::to_string)
         .collect()
 }
 
@@ -921,7 +921,7 @@ fn waiting_words_become_leftovers_at_the_handoff() {
     o.brief = Some(serde_json::from_value(brief).unwrap());
     o.chat = vec![said("還要加匯出")];
     let leave = "這件已經合併。跟交接怎麼寫有關的照做；要改程式的不要動手，每一句";
-    let kinds = |gives: &[&str]| gives.iter().map(|g| g.to_string()).collect::<Vec<_>>();
+    let kinds = |gives: &[&str]| gives.iter().map(ToString::to_string).collect::<Vec<_>>();
     for (gives, last) in [
         (kinds(&["handoff", "leftovers"]), "列成一件剩下的事。"),
         (kinds(&["handoff"]), "寫進交接全文。"),

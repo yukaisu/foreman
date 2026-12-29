@@ -304,7 +304,7 @@ fn killed_while_both_kinds_of_workers_run_then_restart_cleans_up_and_switches() 
     );
     assert_eq!(
         read_record(&s.paths).unwrap(),
-        (before.clone(), None),
+        (before, None),
         "紀錄沒寫半套"
     );
 

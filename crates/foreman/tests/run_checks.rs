@@ -66,7 +66,7 @@ fn line(code: i32, report: &str) -> String {
 }
 
 fn names(list: &[&str]) -> Vec<String> {
-    list.iter().map(|n| n.to_string()).collect()
+    list.iter().map(ToString::to_string).collect()
 }
 
 /// 直接叫動作的場地：一件開好資料夾與分支的工作（編號 1），腳本的表演記在 `d`。
@@ -136,7 +136,7 @@ fn failed(d: &BackgroundDone) -> &str {
 
 fn stopped(d: &BackgroundDone) -> &str {
     match &d.outcome {
-        ProgramOutcome::Broken { reason } => reason,
+        ProgramOutcome::Broken { reason, .. } => reason,
         o => panic!("該停下等你：{o:?}"),
     }
 }
@@ -155,7 +155,7 @@ fn seven_cases_each_go_where_they_should() {
     assert_eq!(facts.flaky, names(&["a"]));
     assert_eq!((facts.outcome.as_str(), facts.full), ("passed", true));
     assert_eq!(facts.head, r.head(), "記下測的是控制程式那份現在這顆");
-    assert_eq!(done.report.clone().unwrap().total, 3);
+    assert_eq!(done.report.unwrap().total, 3);
     assert_eq!(r.file("only-2").as_deref(), Some("a\n"));
     assert!(facts.first_red.unwrap().contains("第 1 次跑"));
 
@@ -249,7 +249,7 @@ fn checks_that_touch_watched_files_stop() {
 
     r.plan(&[format!("{}{touch}", line(0, &rep(3, &[], &[])))]);
     let f = go(22);
-    let ProgramOutcome::Broken { reason } = &f.outcome else {
+    let ProgramOutcome::Broken { reason, .. } = &f.outcome else {
         panic!("該停下：{f:?}");
     };
     assert!(reason.contains(".git/config（內容變了）"), "{reason}");
@@ -265,7 +265,7 @@ fn checks_that_touch_watched_files_stop() {
 
     // git 設定每次跑之前都先整理好，再試不等於接受：那句話要說對；檢查每次都改的話每次都停。
     let stops = |run: u64| match go(run).outcome {
-        ProgramOutcome::Broken { reason } => reason,
+        ProgramOutcome::Broken { reason, .. } => reason,
         other => panic!("該停下：{other:?}"),
     };
     let again = "會再檢查一次。控制程式那份的 git 設定每次檢查之前都會先整理好";
@@ -654,7 +654,7 @@ fn the_rules_for_git_work_wherever_tmpdir_points() {
         assert!(ran.success(), "{tmp}");
         let got = read_finish(&dir).unwrap().unwrap().outcome;
         match (&got, want) {
-            (ProgramOutcome::Broken { reason }, None) => {
+            (ProgramOutcome::Broken { reason, .. }, None) => {
                 assert!(reason.contains("暫存資料夾"), "{reason}");
             }
             (_, want) => assert_eq!(Some(lines_of(&got)), want, "{tmp}"),
@@ -689,7 +689,7 @@ fn without_kept(all: &str) -> (String, Vec<String>) {
         (all.lines()).partition(|l| l.starts_with("refs/heads/kept-"));
     (
         rest.join("\n"),
-        kept.iter().map(|l| l.to_string()).collect(),
+        kept.iter().map(ToString::to_string).collect(),
     )
 }
 
@@ -1810,7 +1810,7 @@ impl Walk {
         match self.f.until_it_stops(self.job) {
             Status::WaitingYou {
                 step,
-                why: Why::Broken { reason } | Why::Failed { reason },
+                why: Why::Broken { reason, .. } | Why::Failed { reason },
                 ..
             } => (self.f.step_name(self.job, step), reason),
             other => panic!("該停下：{other:?}"),

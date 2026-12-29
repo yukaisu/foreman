@@ -584,7 +584,7 @@ fn status_words(status: &Status, name: &dyn Fn(&usize) -> String) -> String {
                 Why::Gate => "關卡".to_string(),
                 Why::WrapUp => "收尾，等剩下的事處理完".to_string(),
                 Why::Failed { reason } => format!("不過：{reason}"),
-                Why::Broken { reason } => format!("沒做完：{reason}"),
+                Why::Broken { reason, .. } => format!("沒做完：{reason}"),
                 Why::MissingFact { fact } => format!("缺資料 {fact}"),
                 Why::ChildCancelled { count } => format!("子工作有 {count} 件被取消"),
                 Why::AfterCancelled { count, .. } => format!("要等的有 {count} 件被取消"),
@@ -688,6 +688,10 @@ pub struct Notice {
 ///
 /// 標題寫幾件換過去、幾件照舊版、幾件讀不出來；全文逐件寫換到哪、為什麼，最後一行教怎麼換回：
 /// 指令寫 `foreman upgrade show <改版工作編號>`，不寫死每件的換回指令（每件一往前走修改次數就變，寫死的很快不能用）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "一則通知從標題寫到最後一行，段落的順序就是使用者讀到的順序"
+)]
 pub fn notice(n: &NoticeOf) -> Notice {
     let applied = n.items.iter().filter(|i| i.ended == Ended::Applied).count();
     let others = n.items.len() - applied;

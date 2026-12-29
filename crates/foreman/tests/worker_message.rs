@@ -139,6 +139,7 @@ fn a_finish() -> Finish {
         changed: None,
         compared: false,
         again: Vec::new(),
+        unreadable: false,
     }
 }
 
@@ -402,7 +403,7 @@ fn classify_tells_the_kinds_of_line_apart() {
     };
     let bad = |problems: &[&str]| {
         Line::BadResult(Box::new(BadForm {
-            problems: problems.iter().map(|p| p.to_string()).collect(),
+            problems: problems.iter().map(ToString::to_string).collect(),
             ..BadForm::default()
         }))
     };

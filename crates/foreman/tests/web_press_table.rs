@@ -1345,7 +1345,7 @@ fn table_rows_match_the_format_doc() {
         let Some((check, input, bumps)) = doc.get(&key) else {
             panic!("格式說明動作表沒有 {} {}", row.button, row.action);
         };
-        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let s = |v: &[&str]| v.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(
             &s(row.check_fields),
             check,
@@ -1374,7 +1374,7 @@ fn outer_rows_match_the_format_doc() {
         let Some((check, input, bumps)) = doc.get(&key) else {
             panic!("格式說明動作表沒有 {} {}", o.button, o.action);
         };
-        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let s = |v: &[&str]| v.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(
             &s(o.check_fields),
             check,

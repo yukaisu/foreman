@@ -69,7 +69,7 @@ pub const NOT_PRESSED: &str = "沒有你在網頁按〔合併〕的紀錄";
 pub fn needs_merge_press(status: &Status, table: Option<&Table>, pr: Option<&str>) -> bool {
     let Status::WaitingYou {
         step,
-        why: Why::Broken { reason },
+        why: Why::Broken { reason, .. },
         ..
     } = status
     else {
@@ -309,6 +309,7 @@ pub(crate) fn need(order: &ProgramOrder) -> Result<Ctx<'_>, ProgramOutcome> {
 pub(crate) fn broken(reason: impl Into<String>) -> ProgramOutcome {
     ProgramOutcome::Broken {
         reason: reason.into(),
+        doubt: None,
     }
 }
 

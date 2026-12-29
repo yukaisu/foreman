@@ -3,7 +3,7 @@
 //! 邊界：只給輸入、比回答，不碰資料檔與巡查（那兩層在 `crates/foreman/tests/store_start.rs`、
 //! `engine_start.rs`）。答案照規則手寫，不呼叫程式算。
 //! 保護不到：要等的那件狀態怎麼從資料檔讀成 `Waited`（只驗 `from_kind` 的轉法）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::start::{Gate, Waited, gate};
 

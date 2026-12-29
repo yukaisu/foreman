@@ -51,6 +51,10 @@ pub fn home(reader: &Reader, now: Millis) -> Result<Value, StoreError> {
 /// 首頁一整包。`boot`、`paired`、`buttons_open`、`buttons_off_raw`、`web_version`、`discuss` 六欄不在裡面：
 /// 那是「這個瀏覽器、這次開機」的事，由送出去的那一層補。
 /// `gate` 是看工人的那一塊最近一輪算的起 AI 前那幾關：每件的 `ai.blocked` 與沒設擋的那則 `health` 從它現算，不存。
+#[expect(
+    clippy::too_many_lines,
+    reason = "首頁一整包的每一塊在同一次讀取裡算出來，各塊的數字才對得起來"
+)]
 pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, StoreError> {
     // 讀日報的檔不佔著唯讀交易。
     let digest = gate.digest().map(|d| d.home(now));

@@ -112,6 +112,10 @@ const MAX_CHAIN: usize = 60;
 /// 常常一次衝突超過 20 個檔、AI 只看前面幾個就漏解時再加大。
 const MAX_LISTED: usize = 20;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "合併那格的每一道檢查照順序走，等檢查的那一圈共用一組記到哪裡的變數"
+)]
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     let ctx = match need(order) {
         Ok(c) => c,
@@ -639,7 +643,7 @@ impl Rerun<'_> {
                     (ProgramOutcome::Failed { reason, .. }, _) => {
                         return self.red(&reason, last, again);
                     }
-                    (ProgramOutcome::Broken { reason }, _) => format!("{reason}\n{AFTER_ODD}"),
+                    (ProgramOutcome::Broken { reason, .. }, _) => format!("{reason}\n{AFTER_ODD}"),
                     (other, _) => format!("檢查回了看不懂的結果：{other:?}"),
                 }
             }

@@ -27,6 +27,10 @@ use foreman_core::table::{
 };
 use std::collections::BTreeMap;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "一件工作印在畫面上的每一段，由上到下就是印出來的順序"
+)]
 pub fn run(ctx: &Ctx, job: i64) -> u8 {
     let reader = match open_reader(&ctx.db) {
         Ok(Some(r)) => r,
@@ -377,7 +381,7 @@ fn print_talks(
         // 那個帳號的用量與停用接在後面；讀不到帳號表只少那一段。
         Some(a) => {
             let row = reader
-                .one_read(|s| s.accounts())
+                .accounts()
                 .ok()
                 .and_then(|all| all.into_iter().find(|r| r.account == a));
             let release = ctx.account_cmd(&format!("release {a}"));

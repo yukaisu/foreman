@@ -2304,6 +2304,10 @@ pub enum StoreError {
 }
 
 impl fmt::Display for StoreError {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "每一種錯誤配一句給人看的話，寫在一起才看得出哪種沒講清楚"
+    )]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             StoreError::Locked { lock_file } => write!(
@@ -2321,7 +2325,7 @@ impl fmt::Display for StoreError {
             ),
             StoreError::BadSnapshot(e) => write!(f, "凍結的步驟表讀不回來：{e}"),
             StoreError::OldTable(problems) => {
-                let all: Vec<String> = problems.iter().map(|p| p.to_string()).collect();
+                let all: Vec<String> = problems.iter().map(ToString::to_string).collect();
                 write!(
                     f,
                     "這份步驟表過不了現在開工作要過的查表：{}；先發布改好的那份再開",

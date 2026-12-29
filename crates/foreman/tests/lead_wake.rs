@@ -432,7 +432,7 @@ fn moving_it_out_of_this_week_stops_only_the_look() {
     let h = w.writer.handle();
     move_to(&h, lead, Move::To(Shelf::Later), P).unwrap();
     let halted = Some("halted".to_string());
-    assert_eq!(w.results(lead), [None, halted.clone()]);
+    assert_eq!(w.results(lead), [None, halted]);
     assert_eq!((w.job(lead).status, w.running(lead)), (status, None));
     // 不在本週時又結束一件：不叫；移回來按開始才叫，兩件都在。
     w.end(kids[1]);
@@ -981,6 +981,10 @@ impl Hand for Looker {
             })
             .collect();
         // 加了的話，底下還在等別件的都多等新加的那件；一樣不看改過沒。
+        #[expect(
+            clippy::needless_collect,
+            reason = "迴圈裡要改 `add`，篩選還借著它，不先收起來編不過"
+        )]
         for kid in f
             .under
             .iter()

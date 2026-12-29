@@ -160,7 +160,7 @@ fn a_job_at_a_gate_shows_what_it_waits_for_and_comes_back() {
         (
             "job",
             none.clone(),
-            none.clone(),
+            none,
             json!(other),
             named.clone(),
             json!({"jobs": [named], "until": null, "leftovers": null}),

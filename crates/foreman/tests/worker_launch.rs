@@ -218,7 +218,7 @@ fn ai_works_in_the_job_folder() {
         Some(NAME),
         &format!(r#"cat 留下的.txt > "$P/seen"; {}"#, pass()),
     );
-    o2.ai.cwd = Some(work.clone());
+    o2.ai.cwd = Some(work);
     write(&second, &o2);
     run_worker(&second);
     assert_eq!(wait_file(&second.join("seen")), "第一次\n");

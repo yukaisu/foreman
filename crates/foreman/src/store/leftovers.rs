@@ -79,6 +79,10 @@ pub(super) fn stuck_on(
 
 /// 存第 `run` 次執行交的清單（跟收下結果同一筆交易）。清單是 `None` 是沒交：說「過」的整筆拒絕（工人會先請它補，
 /// 這裡是底線），不過的什麼都不寫。較早那幾次還沒處理的先劃掉，換成這一份。
+#[expect(
+    clippy::too_many_lines,
+    reason = "AI 交的每件剩事依種類決定歸誰、存成什麼，逐件判完同一筆寫入"
+)]
 pub(super) fn save(
     tx: &Transaction,
     now: Millis,
@@ -296,7 +300,7 @@ pub(super) fn skipped(tx: &Transaction, now: Millis, before: &Loaded) -> Result<
     let Status::WaitingYou {
         step,
         run,
-        why: Why::Failed { reason } | Why::Broken { reason },
+        why: Why::Failed { reason } | Why::Broken { reason, .. },
     } = &job.status
     else {
         return Err(StoreError::Refused(Refusal::NotNow));
@@ -793,6 +797,10 @@ pub(super) fn list_it(
 
 /// 把處理過的一件拿回來：登記錯了，或 AI 自己劃錯了。原本那件還沒結束就放回清單，並標成交給使用者（`yours`），
 /// 不然又會被自動開走；已經結束的不重新打開，另開一件小修。另開的記成 `act.by` 開的，所以一定停在〔開始〕。
+#[expect(
+    clippy::too_many_lines,
+    reason = "拿回一件先擋掉每一種不能拿的，再分放回清單或另開一件，都在同一筆交易"
+)]
 pub(in crate::store) fn take_back(
     conn: &mut Connection,
     now: Millis,

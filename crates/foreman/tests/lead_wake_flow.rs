@@ -606,7 +606,7 @@ fn a_look_that_takes_too_long_is_stopped() {
     say(&f, job, "先做匯出");
     rounds(&mut f, 3);
     let slipped = run_dir(&f.root.join("runs"), job, run).join(SAY_DIR);
-    let slipped = std::fs::read_dir(slipped).map_or(0, |d| d.count());
+    let slipped = std::fs::read_dir(slipped).map_or(0, Iterator::count);
     assert_eq!(slipped, 0, "途中說的留給下一次，不插話");
     f.sys.hang.set(false);
     rounds(&mut f, 70);

@@ -291,7 +291,7 @@ fn run_all(e: &mut TestEngine, db: &Path, from: i64) -> i64 {
 fn broken_reason(db: &Path, job: JobId) -> String {
     match status(db, job) {
         Status::WaitingYou {
-            why: Why::Broken { reason },
+            why: Why::Broken { reason, .. },
             ..
         } => reason,
         other => panic!("工作 {job} 應該停在沒做完，拿到 {other:?}"),

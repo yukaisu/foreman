@@ -7,7 +7,7 @@ use foreman::only_you::{covers, good, hit, list_for, lost, some};
 use foreman::store::Project;
 
 fn words(list: &[&str]) -> Vec<String> {
-    list.iter().map(|s| s.to_string()).collect()
+    list.iter().map(ToString::to_string).collect()
 }
 
 fn project(name: &str, remote: &str, only_you: &[&str]) -> Project {

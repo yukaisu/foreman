@@ -187,7 +187,7 @@ fn open_pr_on_a_merged_pr_passes_only_when_nothing_is_left_behind() {
     s.coded(1, "pub fn a() { 1; }\n");
     let pr = opened_pr(&s);
     let h = head(&s);
-    assert_passed(s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h])));
+    assert_passed(s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h])));
     // 合過、控制程式那份還是那一顆：交回已合併。
     let o = s.gh_act(&s.gh_order(1, 7, "open-pr", None, &[]));
     assert_eq!(pr_of(&o).state, "merged");
@@ -213,7 +213,7 @@ fn wait_ci_follows_the_check_table() {
         s.coded(1, "pub fn a() { 1; }\n");
         let pr = opened_pr(&s);
         s.hub_set(|st| st.faults.ci_default = ci);
-        let mut order = s.gh_order(1, 6, "wait-ci", Some(pr.clone()), &[]);
+        let mut order = s.gh_order(1, 6, "wait-ci", Some(pr), &[]);
         if ci == FakeCi::Running {
             // 時限前 1 分鐘就停：讓下一次查剛好落在那之後。
             order.deadline = Some(now_ms() + 60_000 + 200);
@@ -252,7 +252,7 @@ fn wait_ci_waits_for_github_to_catch_up_and_follows_newer_commits() {
     s.hub_set(|st| st.faults.lag = 3);
     let pr2 = PrSaid {
         head: second.clone(),
-        ..pr.clone()
+        ..pr
     };
     let o = s.gh_act(&s.gh_order(1, 9, "wait-ci", Some(pr2.clone()), &[]));
     let got = pr_of(&o);
@@ -383,7 +383,7 @@ fn merge_needs_your_press_and_merges_exactly_the_version_you_saw() {
     assert_eq!(pr_of(&o).state, "merged");
     assert_eq!(main_of(&s), main);
     // 有人在 GitHub 上先合了、合的就是資料檔記的那一版：沒有按合併的紀錄也照實記成已合併，不卡在這格。
-    let o = s.gh_act(&s.gh_order(1, 9, "merge", Some(pr.clone()), &[]));
+    let o = s.gh_act(&s.gh_order(1, 9, "merge", Some(pr), &[]));
     assert_eq!(pr_of(&o).state, "merged");
     assert_eq!(main_of(&s), main, "不合第二次");
     let merges = s
@@ -763,7 +763,7 @@ fn fake_output_has_the_same_fields_as_real_gh() {
     let gh = foreman::github::gh::Gh::new(
         foreman::github::gh::Mode::Fake {
             state: s.hub(),
-            remote: s.remote.clone(),
+            remote: s.remote,
         },
         "fake/demo",
     );

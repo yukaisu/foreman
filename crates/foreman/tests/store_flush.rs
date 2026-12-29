@@ -407,7 +407,7 @@ fn a_disk_error_stops_the_writer() {
     );
     assert_closed(&h);
     let mut engine = Engine::new(
-        h.clone(),
+        h,
         Reader::open(&db).unwrap(),
         Idle,
         AppendLog::new(db.with_file_name("outside.log")),

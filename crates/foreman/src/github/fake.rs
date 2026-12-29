@@ -357,6 +357,10 @@ fn shown_head(s: &mut State, remote: &Path, i: usize) -> String {
 fn list(s: &mut State, remote: &Path, repo: &str, rest: &[&str]) -> GhOut {
     let head = flag(rest, "--head");
     let want = flag(rest, "--state").unwrap_or("open");
+    #[expect(
+        clippy::needless_collect,
+        reason = "下面走訪時要改 `s`，篩選還借著它，不先收起來編不過"
+    )]
     let idx: Vec<usize> = (0..s.prs.len())
         .filter(|&i| s.prs[i].repo == repo && head.is_none_or(|h| s.prs[i].head_ref == h))
         .filter(|&i| want == "all" || s.prs[i].state.eq_ignore_ascii_case(want))

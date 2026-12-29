@@ -1345,7 +1345,7 @@ fn a_job_on_the_old_table_never_pushes_ci_you_have_not_seen() {
         };
         let (mut r, job) = general(&format!("old-{switch}"), false, false, ai(change));
         for press in [true, false] {
-            let Some((step, Why::Broken { reason })) = r.stop(job) else {
+            let Some((step, Why::Broken { reason, .. })) = r.stop(job) else {
                 panic!("該停成沒做完");
             };
             assert_eq!(step, "push");
@@ -1445,7 +1445,7 @@ fn unregistered_ui_paths_stop_with_a_line_that_works_when_pasted() {
     let change = |d: &Path, _: u32| write(d, "a.txt", "1\n");
     let mut r = rig("unset", None, ai(change));
     let job = r.started();
-    let Some((step, Why::Broken { reason })) = r.stop(job) else {
+    let Some((step, Why::Broken { reason, .. })) = r.stop(job) else {
         panic!("該停成沒做完");
     };
     assert_eq!(step, "collect");
@@ -1597,7 +1597,7 @@ fn ui_shots_missing_stop_before_the_push_and_retry_only_takes_them_again() {
         a
     });
     let job = r.started();
-    let Some((step, Why::Broken { reason })) = r.stop(job) else {
+    let Some((step, Why::Broken { reason, .. })) = r.stop(job) else {
         panic!("該停成沒做完");
     };
     assert_eq!(step, "shots");
@@ -2595,7 +2595,7 @@ fn at_the_card(
 /// 停成「沒做完」：回停在哪一格與原因。
 fn broken_at(end: Option<(String, Why)>) -> (String, String) {
     match end {
-        Some((step, Why::Broken { reason })) => (step, reason),
+        Some((step, Why::Broken { reason, .. })) => (step, reason),
         other => panic!("該停成沒做完：{other:?}"),
     }
 }

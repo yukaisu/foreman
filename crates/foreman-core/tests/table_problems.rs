@@ -5,7 +5,7 @@
 //! 只有事實來源不對那幾種共用一個代號，另有一支比訊息裡的關鍵字。
 //! 保護不到：`foreman table check` 印出來的樣子與結束碼（`crates/foreman/tests/cli_table.rs`）、
 //! 範例表本身合不合格（`examples.rs`）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::actions::ACTIONS;
 use foreman_core::table::{
@@ -822,7 +822,11 @@ fn when_to_change_the_reviewer_is_read_into_the_table() {
         fresh14("c", "")
     ));
     let table = check(&text).unwrap();
-    let got: Vec<Option<u32>> = table.steps.iter().map(|s| s.fresh_after()).collect();
+    let got: Vec<Option<u32>> = table
+        .steps
+        .iter()
+        .map(foreman_core::table::Step::fresh_after)
+        .collect();
     assert_eq!(got, [Some(1), Some(3), None]);
     let problems = check(&text.replace("format = 14", "format = 13")).unwrap_err();
     assert!(
@@ -882,7 +886,7 @@ fn format_four_fields_are_read_into_the_table() {
         } => (gives.clone(), reads.clone(), *keeps_changes),
         other => panic!("第 {} 格應該是 AI：{other:?}", n + 1),
     };
-    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let words = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
     assert_eq!(ai(0), (words(&["plan", "mockup"]), Vec::new(), false));
     assert_eq!(ai(1), (Vec::new(), words(&["a"]), true));
     let Body::Program { pick, .. } = &table.steps[2].body else {
@@ -1169,7 +1173,11 @@ fn shown_names_use_the_label_then_the_gate_title_then_the_id() {
         ai3("b", "")
     )))
     .unwrap();
-    let names: Vec<&str> = table.steps.iter().map(|s| s.shown_name()).collect();
+    let names: Vec<&str> = table
+        .steps
+        .iter()
+        .map(foreman_core::table::Step::shown_name)
+        .collect();
     assert_eq!(names, ["寫計畫", "b", "核准計畫", "等你同意合併"]);
     assert_eq!(table.short_title(), "示範");
     let mut long = table.clone();

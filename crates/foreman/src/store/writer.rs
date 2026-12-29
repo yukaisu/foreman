@@ -755,6 +755,10 @@ impl Drop for DbLock {
 
 /// 寫入的執行緒。`lock` 拿在這裡，連線關掉之後才放。人按的寫成功後等磁碟才回覆（`Out::answer`）；
 /// 等磁碟出錯或搬日誌那條報錯就跳出迴圈，之後的要求都回 `Closed`。
+#[expect(
+    clippy::too_many_lines,
+    reason = "寫入的執行緒收到的每一種要求各接到做它的那一支，鎖與連線要拿到最後"
+)]
 fn serve(
     mut conn: Connection,
     lock: DbLock,
@@ -1336,7 +1340,9 @@ impl Mover {
 
     /// 執行緒已經結束（還沒叫停就結束，是出錯或當掉）。
     pub fn finished(&self) -> bool {
-        self.thread.as_ref().is_none_or(|t| t.is_finished())
+        self.thread
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
     }
 
     fn halt(&mut self) {
@@ -2604,6 +2610,10 @@ fn record_publish(
 /// | 其他、帶 | 試用換成它（舊的試用版紀錄留著） |
 ///
 /// 號碼只在真的要記的時候發：不收、沒記的不佔號。
+#[expect(
+    clippy::too_many_lines,
+    reason = "說明那張表的每一種情況一段，合在一起才對得上那張表"
+)]
 fn publish_table(
     conn: &mut Connection,
     now: Millis,

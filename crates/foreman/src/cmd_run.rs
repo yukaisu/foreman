@@ -176,6 +176,10 @@ enum Launch {
 }
 
 /// 讀 `run` 後面的參數。每個旗標接一個值、給兩次算打錯；全部錯一起回。
+#[expect(
+    clippy::too_many_lines,
+    reason = "`run` 的每個旗標讀一次、查一次，錯的收在同一份清單一次回完"
+)]
 pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     let (mut ledger, mut tables, mut db, mut every, mut ai, mut prepend, mut claude_every) =
         (None, None, None, None, None, None, None);
@@ -370,6 +374,10 @@ pub fn parse_port(v: &OsStr) -> Result<u16, String> {
 }
 
 /// `args` 是 `run` 後面的參數。回結束碼。
+#[expect(
+    clippy::too_many_lines,
+    reason = "控制程式起來與收掉的順序都在這裡，拿到的鎖與連線要活到最後、照反順序放"
+)]
 pub fn main(args: &[OsString], usage: &str) -> u8 {
     let opts = match parse(args) {
         Ok(o) => o,
@@ -1540,7 +1548,7 @@ pub fn line(round: u64, r: &Report, seen: &mut Seen) -> Option<String> {
             }
         );
         if !unreadable.is_empty() {
-            let ids: Vec<String> = unreadable.iter().map(|j| j.to_string()).collect();
+            let ids: Vec<String> = unreadable.iter().map(ToString::to_string).collect();
             text.push_str(&format!(
                 "；跳過讀不回來的 {} 件（工作 {}）",
                 ids.len(),

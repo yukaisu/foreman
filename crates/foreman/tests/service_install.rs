@@ -1162,7 +1162,7 @@ fn add_down_notice_matches_a_fresh_install_and_mends_either_half() {
     assert_eq!(add(), (0, false), "都對了還動");
     std::fs::remove_file(&down).unwrap();
     assert_eq!(add(), (0, true), "只補送通知那份也要重新載入");
-    assert_eq!((read(&main), read(&down)), (new.clone(), notice.clone()));
+    assert_eq!((read(&main), read(&down)), (new, notice.clone()));
 
     let edited = notice.replace("Type=oneshot", "Type=exec");
     std::fs::write(&down, &edited).unwrap();

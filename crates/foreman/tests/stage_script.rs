@@ -1319,7 +1319,7 @@ fn promote_does_not_stop_running_jobs() {
         promote(&[("REBUILT", "1")]);
     });
     assert_eq!(got, Ok(()));
-    assert_ne!(read(early), read(note.clone()));
+    assert_ne!(read(early), read(note));
 
     // 這次補寫失敗：程式已經換了，照樣重起，印一句；正在跑的工作停下給人看。
     std::fs::write(&exe, "舊版").unwrap();

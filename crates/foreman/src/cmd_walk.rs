@@ -145,6 +145,10 @@ pub fn step_limit(table: &Table, script: &Script) -> usize {
 }
 
 /// 用一件假工作照表走到停，每筆歷史經 `out` 印一行。送出的事超過 `limit` 就停、回 `TooLong`。
+#[expect(
+    clippy::too_many_lines,
+    reason = "假工作的一圈：看停在哪、決定送什麼、印出來，圈裡的計數每一種停法都要用"
+)]
 pub fn walk(table: &Table, script: &Script, limit: usize, out: &mut dyn FnMut(&str)) -> Ended {
     let steps = Steps::new(Some(table));
     let out_of_step = |why: String| Ended::OutOfStep { why };
@@ -246,7 +250,7 @@ pub fn walk(table: &Table, script: &Script, limit: usize, out: &mut dyn FnMut(&s
             // 這支從不送「沒做完」：會停在這裡只可能是交回的東西跟表對不上（`decide` 把它當沒做完）。
             // 拿掉這一條、改成當成正常停下，tests/cli_walk.rs 少給值那支會紅。
             Status::WaitingYou {
-                why: Why::Broken { reason },
+                why: Why::Broken { reason, .. },
                 ..
             } => return out_of_step(format!("交回的東西跟表對不上：{reason}")),
             // 這支一律回報 0 件取消、不送等待的事，走不到這兩種。
@@ -462,6 +466,10 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
 }
 
 /// 照表驗參數，錯的全部列出來（一筆一行）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "照表逐個旗標驗，錯的收在同一份清單一次列完"
+)]
 fn check(table: &Table, parsed: &Parsed) -> Result<Script, Vec<String>> {
     let mut problems = Vec::new();
     let mut script = Script::default();

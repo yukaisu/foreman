@@ -197,10 +197,15 @@ pub fn run_background(order: &message::ProgramOrder, mark: Mark) -> BackgroundDo
     match found {
         Some((_, program)) => match program(order, mark) {
             Ok(done) => done,
-            Err(reason) => message::ProgramOutcome::Broken { reason }.into(),
+            Err(reason) => message::ProgramOutcome::Broken {
+                reason,
+                doubt: None,
+            }
+            .into(),
         },
         None => message::ProgramOutcome::Broken {
             reason: format!("動作 {} 不能在背景做", order.action),
+            doubt: None,
         }
         .into(),
     }

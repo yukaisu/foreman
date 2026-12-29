@@ -706,6 +706,7 @@ fn every_status_why_skip_and_place_reads_as_chinese() {
         (
             Why::Broken {
                 reason: "逾時".into(),
+                doubt: None,
             },
             "沒做完：逾時",
         ),

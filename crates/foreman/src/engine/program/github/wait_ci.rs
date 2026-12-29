@@ -49,6 +49,10 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "等檢查那一圈每一輪看 GitHub 一次、依結果分路，共用一組看過什麼的變數"
+)]
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ctx = match need(order) {
         Ok(c) => c,

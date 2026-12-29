@@ -182,6 +182,7 @@ impl Door {
             | Event::Passed { .. }
             | Event::Failed { .. }
             | Event::Broken { .. }
+            | Event::Unmerged { .. }
             | Event::Conflicted { .. }
             | Event::ChildrenDone { .. }
             | Event::Cancel

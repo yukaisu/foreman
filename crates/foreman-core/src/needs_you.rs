@@ -421,7 +421,7 @@ pub fn needs_you(
                     how: FailedHow::NotPassed,
                     raw: reason.clone(),
                 },
-                Why::Broken { reason } => Waiting::Failed {
+                Why::Broken { reason, .. } => Waiting::Failed {
                     how: FailedHow::NotFinished,
                     raw: reason.clone(),
                 },

@@ -514,7 +514,7 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
         "format", "button", "action", "job", "version", "check", "input",
     ]
     .iter()
-    .map(|s| s.to_string())
+    .map(ToString::to_string)
     .collect();
     let mut wrong = Vec::new();
     for name in SCENARIOS {

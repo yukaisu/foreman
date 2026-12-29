@@ -490,7 +490,7 @@ fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
             json!({ "questions": list })
         }
         Waiting::MissingFact { fact, ty } => {
-            json!({"fact": fact, "type": ty.map(|t| t.as_str()), "why": null})
+            json!({"fact": fact, "type": ty.map(foreman_core::table::FactType::as_str), "why": null})
         }
         Waiting::ChildCancelled { count } => json!({ "count": count }),
         Waiting::Failed { how, raw } => {
@@ -567,7 +567,10 @@ fn stopped<'a>(r: &'a Readable, side: &Side, extra: &Extra) -> Option<Stopped<'a
     Some(Stopped {
         why: Some(why),
         step: Some(step.shown_name()),
-        retry_from: table.steps.get(to).map(|s| s.shown_name()),
+        retry_from: table
+            .steps
+            .get(to)
+            .map(foreman_core::table::Step::shown_name),
         count,
         skip: can_skip(table, &r.row.job).then(|| skip_kind(step)),
         judged: Some(fresh),

@@ -712,7 +712,7 @@ pub(super) fn visit_note(out: &mut BTreeMap<String, Visit>, table: &Table, h: &H
                 // 同一筆資料寫了兩條條件時分不出是哪一條，都列。
                 Skip::CondFalse { fact } => (s.when.iter())
                     .filter(|c| c.fact == *fact)
-                    .map(|c| c.unmet())
+                    .map(foreman_core::table::Cond::unmet)
                     .collect::<Vec<_>>()
                     .join("，或 "),
             });

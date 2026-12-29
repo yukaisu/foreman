@@ -289,6 +289,10 @@ fn both_sides_at_once_never_share_a_number() {
     let w = open_writer(&dir);
     w.handle().number_jobs(Some(board.clone())).unwrap();
     let theirs: Vec<String> = std::thread::scope(|s| {
+        #[expect(
+            clippy::needless_collect,
+            reason = "先全部開起來再一起等；拿掉 collect 會變成一條做完才開下一條"
+        )]
         let old: Vec<_> = (0..4)
             .map(|_| s.spawn(|| (0..40).map(|_| old_board_takes(&board)).collect::<Vec<_>>()))
             .collect();
@@ -479,7 +483,7 @@ fn when_the_table_cannot_be_written_no_folder_is_left() {
     assert_eq!(folders(&board), before);
     sql("DROP TRIGGER broken;");
     let w = open_writer(&dir);
-    w.handle().number_jobs(Some(board.clone())).unwrap();
+    w.handle().number_jobs(Some(board)).unwrap();
     assert_eq!(codes(&dir), some(&["C6", "C7", "C8"]));
 }
 

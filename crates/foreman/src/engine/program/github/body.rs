@@ -241,7 +241,7 @@ pub(super) fn closings(text: &str) -> Vec<(String, String, usize)> {
         .filter_map(|i| closing(&chars, i).map(|(at, t)| (i, at, t)))
         // 數字後面緊接英數字的是別的東西（`#1a73e8` 是顏色）：這裡會擋下人寫的標題，不能像 `quote` 那樣寧可多認。
         .filter(|(_, at, t)| {
-            !(chars.get(at + t.number.end)).is_some_and(|c| c.is_ascii_alphanumeric())
+            !(chars.get(at + t.number.end)).is_some_and(char::is_ascii_alphanumeric)
         })
         .map(|(i, at, t)| {
             let piece = |r: Range<usize>| chars[r].iter().collect();

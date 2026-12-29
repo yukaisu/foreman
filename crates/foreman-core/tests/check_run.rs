@@ -3,7 +3,7 @@
 //!
 //! 邊界：只餵寫在這裡的回報與輸出，沒有真的跑腳本（真的跑在 `crates/foreman/tests/run_checks.rs`）。
 //! 保護不到：腳本有沒有照實回報（把紅的寫成沒有，這裡看不出來）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::check_report::CheckReport;
 use foreman_core::check_run::{
@@ -11,7 +11,7 @@ use foreman_core::check_run::{
 };
 
 fn names(list: &[&str]) -> Vec<String> {
-    list.iter().map(|n| n.to_string()).collect()
+    list.iter().map(ToString::to_string).collect()
 }
 
 fn report(total: u32, red: &[&str], skipped: &[&str]) -> CheckReport {
