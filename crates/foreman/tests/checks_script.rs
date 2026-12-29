@@ -1372,9 +1372,9 @@ fn near_runs_only_what_the_fix_touches() {
     // 推完沒有新改動：不能什麼都沒跑就說過。
     let ran = near(&[SLOW_STORE], &[], "推完沒有新改動");
     assert!(ran.all.contains("推上去之後沒有新的改動"), "{}", ran.all);
-    // 「只靠快的測試」的理由裡寫到的測試也跑。
+    // 「只靠快的測試」的理由裡寫到的測試也跑。網頁測試會讀 who.rs，所以那步也跑。
     s.write("crates/foreman/src/who.rs", "// 改了\n");
-    near(&[QUICK], &[], "理由裡寫到的");
+    near(&[QUICK], &[SMALL[4]], "理由裡寫到的");
     s.git(&["checkout", "-q", "--", "."]);
     // 改到畫面：網頁測試與瀏覽器都跑。
     s.write("web/js/app.js", "改了\n");
@@ -1446,8 +1446,15 @@ fn near_runs_the_core_tests_and_scans_new_tests() {
         line.expect(&ran.all).contains("網頁測試")
     };
     assert!(!steps(&ran), "{}", ran.all);
-    let ran = near("crates/foreman/tests/stats.rs");
-    assert!(steps(&ran), "{}", ran.all);
+    for file in [
+        "crates/foreman/tests/stats.rs",
+        "crates/foreman/migrations/001_init.sql",
+        "crates/foreman/src/store/lane.rs",
+        "tables/prompts/redteam-plan.md",
+    ] {
+        let ran = near(file);
+        assert!(steps(&ran), "{file}：{}", ran.all);
+    }
 }
 
 /// GitHub 那輪不會跑後端測試、或不知道會不會跑：自己跑完整的小檢查，印得出原因。

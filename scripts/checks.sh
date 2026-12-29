@@ -223,8 +223,8 @@ if [ "$mode" = small ] || [ "$mode" = near ]; then
   if find_changed; then
     echo "這次改到 $(tr -cd '\0' < "$tmp/changed" | wc -c) 個檔（跟 ${base:-origin/main} 比）"
     grep -zqE "$UI" "$tmp/changed" || ui=no
-    # 網頁測試那步也掃後端測試的寫法（test-seconds.mjs）、讀 migrations，改到它們一樣要跑。
-    if [ "$mode" = near ]; then grep -zqE '^(web|scripts|crates/[^/]+/(tests|migrations))/' "$tmp/changed" || web=no; fi
+    # 網頁測試那步也掃後端測試的寫法（test-seconds.mjs）、讀 migrations 與下面這幾個檔，改到它們一樣要跑。漏列的由 GitHub 那輪抓。
+    if [ "$mode" = near ]; then grep -zqE '^((web|scripts|tables/prompts|crates/[^/]+/(tests|migrations))/|crates/foreman/src/(who|store/lane|guard/machine|engine/program/(check_words|github/open_pr))\.rs$)' "$tmp/changed" || web=no; fi
   elif [ -n "$base" ]; then
     rm -f "$out/result.txt" # 上面看到 --list 就沒刪；它可能是被當成 --base 的值
     echo "比不出跟 $base 差在哪：沒有這個提交，或程式抓得不夠深" >&2
