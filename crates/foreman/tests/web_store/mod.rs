@@ -13,8 +13,9 @@ use foreman::store::said::{Gave, Said, SaidLeftover};
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
     Act, Actor, By, CheckResult, Edit, EditAct, GrantAct, GrantWhat, ItemVerdict, JobId, Ledger,
-    LedgerAct, Millis, Move, MoveAct, NewChild, NewItem, NewJob, OpenChildren, Opening, Publish,
-    Read, Shelf, Skipped, UpgradeOpening, UpgradeWrite, WaitOn, WaitWrite, Words,
+    LedgerAct, LeftoverDone, LeftoverWrite, Millis, Move, MoveAct, NewChild, NewItem, NewJob,
+    OpenChildren, Opening, Publish, Read, Shelf, Skipped, UpgradeOpening, UpgradeWrite, WaitOn,
+    WaitWrite, Words,
 };
 use foreman_core::criteria::{Check, Judged, Report, Verdict};
 use foreman_core::decide::{Effect, Event, Status};
@@ -845,6 +846,33 @@ impl World {
         (job, ids)
     }
 
+    /// 小事清單上的一件：交剩下的事的那件工作照樣走完。專案登記過才收得進清單，所以另外放一個專案。
+    fn small_things(&mut self) {
+        self.at(470);
+        let list = vec![left("說明頁的連結少一個字", "ai", "補上")];
+        let name = "docs".to_string();
+        let project = foreman::store::Project {
+            name: name.clone(),
+            path: "/work/docs".to_string(),
+            remote: None,
+            branch: "main".to_string(),
+            checks: None,
+            ui_paths: None,
+            lessons: None,
+            pick: None,
+            pr_title: None,
+            keep_running: None,
+            only_you: None,
+        };
+        self.h.set_project(project, By::Cli).unwrap();
+        let id = self.wrap_in("small_thing", "說明頁換成新的網址", list, |job| {
+            job.project = name;
+        });
+        let item = self.reader.leftovers(id).unwrap()[0].id;
+        let done = self.h.leftover(LeftoverWrite::Open { item }).unwrap();
+        assert!(matches!(done, LeftoverDone::Listed { .. }), "{done:?}");
+    }
+
     /// 每一種情況各一件。
     pub fn full(test: &str) -> World {
         let mut w = World::empty(test);
@@ -864,6 +892,7 @@ impl World {
         w.leads();
         w.publish_lead();
         w.waiting_outside();
+        w.small_things();
         w
     }
 
@@ -969,7 +998,17 @@ impl World {
 
     /// 一件程式合併了、交了 `list` 這幾件剩下的事、停在收尾的。
     pub fn wrap(&mut self, key: &'static str, title: &str, list: Vec<SaidLeftover>) -> JobId {
-        let id = self.open(key, title, WRAP_FLOW, true);
+        self.wrap_in(key, title, list, |_| {})
+    }
+
+    fn wrap_in(
+        &mut self,
+        key: &'static str,
+        title: &str,
+        list: Vec<SaidLeftover>,
+        edit: impl FnOnce(&mut NewJob),
+    ) -> JobId {
+        let id = self.open_with(key, title, WRAP_FLOW, true, edit);
         let said = Some(Said::Gave(Gave {
             leftovers: Some(list),
             ..Gave::default()
