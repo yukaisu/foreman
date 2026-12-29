@@ -1,0 +1,416 @@
+最多 415 筆
+crates/foreman/tests/access_watch.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
+crates/foreman/tests/backup_daily.rs	比時間	assert!(Instant::now() < until, "回來了沒收");
+crates/foreman/tests/backup_daily.rs	比時間	assert!(Instant::now() < until, "提醒沒交");
+crates/foreman/tests/backup_daily.rs	比時間	assert!(Instant::now() < until, "等不到它做完");
+crates/foreman/tests/backup_daily.rs	比時間	assert!(base.elapsed() < LIMIT, "巡查等了硬碟");
+crates/foreman/tests/backup_daily.rs	比時間	assert!(base.elapsed() < LIMIT, "沒起");
+crates/foreman/tests/backup_put_back.rs	比時間	assert!(began.elapsed() < Duration::from_secs(45), "等了兩次");
+crates/foreman/tests/backup_work.rs	比時間	if found.is_empty() || Instant::now() > end {
+crates/foreman/tests/backup_work.rs	比時間	while state().is_some() && Instant::now() < end {
+crates/foreman/tests/batch_watch.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
+crates/foreman/tests/chat_common/mod.rs	比時間	assert!(Instant::now() < end, "等不到{what}：{}", why());
+crates/foreman/tests/check_alongside.rs	比時間	Instant::now() < until,
+crates/foreman/tests/check_alongside.rs	比時間	Instant::now() < until,
+crates/foreman/tests/check_alongside.rs	比時間	Instant::now() < until,
+crates/foreman/tests/check_alongside.rs	比時間	while Instant::now() < until {
+crates/foreman/tests/check_alongside.rs	比時間	while Instant::now() < until {
+crates/foreman/tests/checks_leftovers.rs	比時間	if Instant::now() >= until {
+crates/foreman/tests/checks_script.rs	固定睡	std::thread::sleep(std::time::Duration::from_millis(2300));
+crates/foreman/tests/checks_script.rs	比時間	std::time::Instant::now() < until,
+crates/foreman/tests/checks_script.rs	比時間	std::time::Instant::now() < until,
+crates/foreman/tests/checks_script.rs	比時間	while std::time::Instant::now() < until {
+crates/foreman/tests/claude_check.rs	比時間	assert!(began.elapsed() < std::time::Duration::from_secs(50));
+crates/foreman/tests/claude_check.rs	比時間	started.elapsed() < Duration::from_secs(30),
+crates/foreman/tests/claude_check.rs	比時間	started.elapsed() < ITEM_LIMIT,
+crates/foreman/tests/claude_check.rs	比時間	while !mark.exists() && Instant::now() < deadline {
+crates/foreman/tests/claude_keeper.rs	比時間	assert!(began.elapsed() < Duration::from_secs(10), "背景驗沒結束");
+crates/foreman/tests/claude_keeper.rs	比時間	assert!(began.elapsed() < Duration::from_secs(5), "假的驗沒被叫到");
+crates/foreman/tests/claude_real.rs	比時間	assert!(Instant::now() < until, "7 分鐘沒等到「網頁」那行：{said}");
+crates/foreman/tests/claude_real.rs	比時間	if started.elapsed() > Duration::from_secs(240) {
+crates/foreman/tests/claude_stage/mod.rs	比時間	started.elapsed() < limit,
+crates/foreman/tests/claude_versions.rs	比時間	assert!(began.elapsed() < std::time::Duration::from_secs(15));
+crates/foreman/tests/claude_versions.rs	比時間	assert!(began.elapsed() < std::time::Duration::from_secs(20));
+crates/foreman/tests/claude_versions.rs	比時間	while start.elapsed().as_millis() < 300 {
+crates/foreman/tests/cli_backup.rs	固定睡	std::thread::sleep(Duration::from_millis(1100));
+crates/foreman/tests/cli_board.rs	固定睡	std::thread::sleep(Duration::from_millis(400));
+crates/foreman/tests/cli_board.rs	比時間	assert!(Instant::now() < until, "控制程式 20 秒還沒開好通道");
+crates/foreman/tests/cli_job_inbox.rs	比時間	assert!(took < Duration::from_secs(8), "停了 {took:?}：總時限沒擋住");
+crates/foreman/tests/cli_job_inbox.rs	比時間	while Instant::now() < until {
+crates/foreman/tests/cli_job_inbox.rs	比時間	while Instant::now() < until {
+crates/foreman/tests/cli_job_lead.rs	比時間	assert!(Instant::now() < until, "{}", self.show(1));
+crates/foreman/tests/cli_job_lead.rs	比時間	assert!(Instant::now() < until, "{}", self.show(3));
+crates/foreman/tests/cli_job_lead.rs	比時間	assert!(Instant::now() < until, "控制程式沒開起來");
+crates/foreman/tests/cli_notify.rs	固定睡	quiet();
+crates/foreman/tests/cli_notify.rs	固定睡	quiet();
+crates/foreman/tests/cli_notify.rs	固定睡	quiet();
+crates/foreman/tests/cli_notify.rs	固定睡	quiet();
+crates/foreman/tests/cli_notify.rs	固定睡	quiet();
+crates/foreman/tests/cli_notify.rs	固定睡	quiet();
+crates/foreman/tests/cli_notify.rs	固定睡	quiet();
+crates/foreman/tests/cli_notify.rs	固定睡	quiet();
+crates/foreman/tests/cli_notify.rs	固定睡	quiet();
+crates/foreman/tests/cli_notify.rs	固定睡	std::thread::sleep(Duration::from_millis(500));
+crates/foreman/tests/cli_notify.rs	固定睡	std::thread::sleep(Duration::from_millis(500));
+crates/foreman/tests/cli_notify.rs	固定睡	std::thread::sleep(Duration::from_millis(500));
+crates/foreman/tests/cli_notify.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
+crates/foreman/tests/cli_notify.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
+crates/foreman/tests/cli_notify.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
+crates/foreman/tests/cli_notify.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
+crates/foreman/tests/cli_notify.rs	比時間	assert!(Instant::now() < end, "叫它停，15 秒還沒停");
+crates/foreman/tests/cli_project.rs	比時間	start.elapsed() < Duration::from_secs(10),
+crates/foreman/tests/cli_run.rs	固定睡	std::thread::sleep(Duration::from_millis(500));
+crates/foreman/tests/cli_run.rs	固定睡	std::thread::sleep(Duration::from_millis(600));
+crates/foreman/tests/cli_run.rs	固定睡	std::thread::sleep(Duration::from_millis(600));
+crates/foreman/tests/cli_run.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
+crates/foreman/tests/cli_run.rs	固定睡	std::thread::sleep(Duration::from_secs(3));
+crates/foreman/tests/cli_run.rs	固定睡	std::thread::sleep(idle);
+crates/foreman/tests/cli_run.rs	比時間	assert!(waited.elapsed() < Duration::from_secs(30), "放開後還說卡住");
+crates/foreman/tests/cli_run.rs	比時間	began.elapsed() < Duration::from_secs(10),
+crates/foreman/tests/cli_run.rs	比時間	if first.contains("走完了") || show.contains("沒做完") || Instant::now() > until {
+crates/foreman/tests/cli_run.rs	比時間	if started.elapsed() > Duration::from_secs(10) {
+crates/foreman/tests/cli_run.rs	比時間	if started.elapsed() > Duration::from_secs(10) {
+crates/foreman/tests/cli_run.rs	比時間	while !out.exists() && !stopped() && Instant::now() < until {
+crates/foreman/tests/cli_run.rs	比時間	while !out.exists() && Instant::now() < until {
+crates/foreman/tests/cli_run.rs	比時間	while Instant::now() < until {
+crates/foreman/tests/cli_run.rs	比時間	while Instant::now() < until {
+crates/foreman/tests/cli_run.rs	比時間	while pending(dated) && pending(after) && Instant::now() < until {
+crates/foreman/tests/cli_run_claude.rs	固定睡	std::thread::sleep(Duration::from_millis(20));
+crates/foreman/tests/cli_run_claude.rs	固定睡	std::thread::sleep(Duration::from_millis(idle));
+crates/foreman/tests/cli_run_claude.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
+crates/foreman/tests/cli_run_claude.rs	固定睡	std::thread::sleep(Duration::from_secs(3));
+crates/foreman/tests/cli_run_claude.rs	比時間	Instant::now() < until,
+crates/foreman/tests/cli_run_claude.rs	比時間	Instant::now() < until,
+crates/foreman/tests/cli_run_claude.rs	比時間	assert!(Instant::now() < until, "沒派工：\n{}", run.text());
+crates/foreman/tests/cli_run_claude.rs	比時間	assert!(Instant::now() < until, "沒看到驗的工人：\n{}", run.text());
+crates/foreman/tests/cli_run_claude.rs	比時間	assert!(Instant::now() < until, "沒看到驗的工人：\n{}", run.text());
+crates/foreman/tests/cli_run_claude.rs	比時間	assert!(asked.elapsed() < Duration::from_secs(30), "{}", run.text());
+crates/foreman/tests/cli_run_claude.rs	比時間	assert!(began.elapsed() < Duration::from_secs(30), "{text}");
+crates/foreman/tests/cli_run_claude.rs	比時間	began.elapsed() >= Duration::from_millis(1500),
+crates/foreman/tests/cli_run_claude.rs	比時間	while Instant::now() < until {
+crates/foreman/tests/cli_run_claude.rs	比時間	while Instant::now() < until {
+crates/foreman/tests/cli_table.rs	比時間	if start.elapsed() > std::time::Duration::from_secs(5) {
+crates/foreman/tests/decoy_login.rs	比時間	if began.elapsed() > Duration::from_secs(30) {
+crates/foreman/tests/drop_tidy.rs	固定睡	std::thread::sleep(std::time::Duration::from_millis(3));
+crates/foreman/tests/github_flow.rs	固定睡	std::thread::sleep(Duration::from_millis(10));
+crates/foreman/tests/github_flow.rs	固定睡	std::thread::sleep(Duration::from_millis(5));
+crates/foreman/tests/github_flow.rs	固定睡	std::thread::sleep(Duration::from_millis(5));
+crates/foreman/tests/github_flow.rs	比時間	assert!(began.elapsed() < Duration::from_secs(60), "檢查沒有紅");
+crates/foreman/tests/github_flow.rs	比時間	assert!(began.elapsed() < Duration::from_secs(60), "沒合");
+crates/foreman/tests/github_flow.rs	比時間	assert!(began.elapsed() < Duration::from_secs(60), "沒等到：{what}");
+crates/foreman/tests/github_flow.rs	比時間	began.elapsed() < Duration::from_secs(60),
+crates/foreman/tests/github_no_gh.rs	比時間	assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+crates/foreman/tests/github_rerun.rs	固定睡	std::thread::sleep(Duration::from_millis(200));
+crates/foreman/tests/github_rerun.rs	比時間	assert!(killed.is_err() && began.elapsed() < Duration::from_secs(60));
+crates/foreman/tests/guard_control.rs	比時間	assert!(start.elapsed() < Duration::from_secs(10), "{program} {one}");
+crates/foreman/tests/guard_control.rs	比時間	assert!(start.elapsed() < Duration::from_secs(20));
+crates/foreman/tests/guard_control.rs	比時間	assert!(start.elapsed() < Duration::from_secs(20));
+crates/foreman/tests/guard_control.rs	比時間	assert!(took < Duration::from_secs(20), "{took:?}");
+crates/foreman/tests/guard_control.rs	比時間	start.elapsed() < Duration::from_secs(10),
+crates/foreman/tests/guard_github.rs	比時間	if !gave_up || Instant::now() > until {
+crates/foreman/tests/guard_shell.rs	比時間	(!ok || took >= ROOMY).then(|| format!("{short}\n 要「{want}」得「{why}」{took:?}"))
+crates/foreman/tests/guard_shell.rs	比時間	assert!(Instant::now() < until, "做完的沒有把名額還回來");
+crates/foreman/tests/guard_shell.rs	比時間	assert!(started.elapsed() < ROOMY, "{short} {:?}", started.elapsed());
+crates/foreman/tests/http_common/mod.rs	固定睡	std::thread::sleep(after);
+crates/foreman/tests/inbox_who.rs	比時間	start.elapsed() < Duration::from_secs(10),
+crates/foreman/tests/inbox_who.rs	比時間	start.elapsed() < Duration::from_secs(10),
+crates/foreman/tests/job_codes.rs	固定睡	std::thread::sleep(Duration::from_millis(5_200));
+crates/foreman/tests/job_outputs.rs	比時間	assert!(took >= Duration::from_secs(1), "要試滿時限才停：{took:?}");
+crates/foreman/tests/job_outputs.rs	比時間	began.elapsed() < Duration::from_secs(90),
+crates/foreman/tests/kill_common/mod.rs	比時間	KillReply::Unreachable if began.elapsed() < limit => {
+crates/foreman/tests/kill_common/mod.rs	比時間	began.elapsed() < Duration::from_secs(20),
+crates/foreman/tests/kill_common/mod.rs	比時間	began.elapsed() < PICK_LIMIT,
+crates/foreman/tests/kill_common/mod.rs	比時間	began.elapsed() < STOP_LIMIT,
+crates/foreman/tests/kill_common/mod.rs	比時間	if began.elapsed() > ADOPT_WAIT_LIMIT {
+crates/foreman/tests/kill_common/mod.rs	比時間	if began.elapsed() > PICK_LIMIT {
+crates/foreman/tests/kill_common/mod.rs	比時間	if looked.elapsed() >= Duration::from_millis(250) {
+crates/foreman/tests/kill_common/mod.rs	比時間	if now >= end {
+crates/foreman/tests/kill_common/mod.rs	比時間	if self.current.is_none() && self.restart_at.is_some_and(|t| Instant::now() >= t) {
+crates/foreman/tests/kill_common/mod.rs	比時間	if up < wait {
+crates/foreman/tests/local_repo.rs	比時間	assert!(Instant::now() < until);
+crates/foreman/tests/local_repo.rs	比時間	assert!(Instant::now() < until, "等不到它看完");
+crates/foreman/tests/local_repo.rs	比時間	assert!(began.elapsed() < LIMIT, "巡查等了 git");
+crates/foreman/tests/local_repo.rs	比時間	assert!(began.elapsed() < LIMIT, "還在抓的也等了");
+crates/foreman/tests/merge_facts.rs	比時間	assert!(fastest < Duration::from_millis(200), "{fastest:?}");
+crates/foreman/tests/merge_on_web.rs	比時間	Instant::now() < until,
+crates/foreman/tests/merge_on_web.rs	比時間	Instant::now() < until,
+crates/foreman/tests/notify.rs	比時間	began.elapsed() < Duration::from_secs(22),
+crates/foreman/tests/own_systemd.rs	比時間	Instant::now() < until,
+crates/foreman/tests/own_systemd.rs	比時間	assert!(Instant::now() < until, "30 秒還沒有 {name}");
+crates/foreman/tests/paused_work.rs	固定睡	std::thread::sleep(Duration::from_millis(500));
+crates/foreman/tests/pr_common/mod.rs	比時間	assert!(began.elapsed() < Duration::from_secs(60), "60 秒還沒停");
+crates/foreman/tests/program_background.rs	固定睡	std::thread::sleep(Duration::from_millis(200));
+crates/foreman/tests/program_background.rs	比時間	n < rounds || began.elapsed() < limit,
+crates/foreman/tests/project_check.rs	比時間	assert!(Instant::now() < until, "{e}");
+crates/foreman/tests/project_check.rs	比時間	assert!(Instant::now() < until, "等不到「{want}」：{text}");
+crates/foreman/tests/project_check.rs	比時間	assert!(Instant::now() < until, "腳本開的程式還在：{pid}");
+crates/foreman/tests/project_check.rs	比時間	assert!(start.elapsed() < Duration::from_secs(60), "沒有照期限收");
+crates/foreman/tests/project_check.rs	比時間	while Instant::now() < until {
+crates/foreman/tests/quota.rs	固定睡	std::thread::sleep(Duration::from_secs(2));
+crates/foreman/tests/run_and_worker_kill.rs	比時間	if began.elapsed() > PICK_LIMIT {
+crates/foreman/tests/run_and_worker_kill.rs	比時間	if ending.elapsed() > END_LIMIT {
+crates/foreman/tests/run_and_worker_kill.rs	比時間	while !stage.alive().is_empty() && draining.elapsed() < STOP_GRACE + Duration::from_secs(5) {
+crates/foreman/tests/run_checks.rs	比時間	_ => assert!(began.elapsed() < Duration::from_secs(30), "{name}：沒跑到"),
+crates/foreman/tests/run_checks_who.rs	比時間	Instant::now() < until,
+crates/foreman/tests/run_kill.rs	固定睡	std::thread::sleep(Duration::from_millis(600));
+crates/foreman/tests/run_kill.rs	固定睡	std::thread::sleep(Duration::from_millis(rng.below(MAX_WAIT_MS + 1)));
+crates/foreman/tests/run_kill.rs	比時間	if Instant::now() > until {
+crates/foreman/tests/run_kill.rs	比時間	if began.elapsed() > Duration::from_secs(120) {
+crates/foreman/tests/run_limited.rs	比時間	assert!(began.elapsed() < LONG, "砍掉之後還留著：{proc}");
+crates/foreman/tests/run_limited.rs	比時間	assert!(took >= LIMIT && took < LONG, "花了 {took:?}");
+crates/foreman/tests/run_limited.rs	比時間	began.elapsed() < Duration::from_secs(30),
+crates/foreman/tests/run_limited.rs	比時間	took < Duration::from_secs(3),
+crates/foreman/tests/run_restart.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
+crates/foreman/tests/run_restart.rs	比時間	began.elapsed() < Duration::from_secs(10),
+crates/foreman/tests/small_fix_flow.rs	比時間	assert!(began.elapsed() < Duration::from_secs(30), "{}", tidy());
+crates/foreman/tests/small_fix_flow.rs	比時間	assert!(began.elapsed() < Duration::from_secs(60), "60 秒還沒停");
+crates/foreman/tests/small_fix_flow.rs	比時間	assert!(began.elapsed() < Duration::from_secs(60), "60 秒還沒問");
+crates/foreman/tests/small_fix_flow.rs	比時間	assert!(began.elapsed() < Duration::from_secs(60), "60 秒還沒問");
+crates/foreman/tests/small_fix_flow.rs	比時間	assert!(began.elapsed() < Duration::from_secs(60), "60 秒還沒問");
+crates/foreman/tests/small_fix_flow.rs	比時間	assert!(began.elapsed() < Duration::from_secs(60), "資料夾沒收");
+crates/foreman/tests/stage_five_walk.rs	比時間	assert!(Instant::now() < until, "沒停下：{}", w.explain());
+crates/foreman/tests/stage_four_walk.rs	比時間	assert!(Instant::now() < until, "時限到了沒停下：{}", w.explain());
+crates/foreman/tests/stage_script.rs	比時間	assert!(began.elapsed().as_secs() < 30);
+crates/foreman/tests/store_common/mod.rs	比時間	began.elapsed() < Duration::from_secs(2),
+crates/foreman/tests/store_flush.rs	固定睡	std::thread::sleep(Duration::from_millis(1200));
+crates/foreman/tests/store_flush.rs	比時間	assert!(took < Duration::from_millis(500), "叫停花了 {took:?}");
+crates/foreman/tests/store_flush.rs	比時間	began.elapsed() < Duration::from_secs(30),
+crates/foreman/tests/store_private.rs	比時間	while !up && Instant::now() < until {
+crates/foreman/tests/swap_kill.rs	比時間	&& ending.elapsed() < scale.end_limit
+crates/foreman/tests/swap_kill.rs	比時間	began.elapsed() < PAUSE_LIMIT,
+crates/foreman/tests/swap_kill.rs	比時間	began.elapsed() < PICK_LIMIT,
+crates/foreman/tests/swap_kill.rs	比時間	began.elapsed() < PICK_LIMIT,
+crates/foreman/tests/swap_kill.rs	比時間	while !stage.alive().is_empty() && draining.elapsed() < STOP_GRACE + Duration::from_secs(5) {
+crates/foreman/tests/swap_kill.rs	比時間	while !stage.output(n).contains("接回工人") && began.elapsed() < ADOPT_LIMIT {
+crates/foreman/tests/take_common/mod.rs	固定睡	std::thread::sleep(Duration::from_millis(50));
+crates/foreman/tests/take_common/mod.rs	比時間	assert!(began.elapsed() < Duration::from_secs(60), "60 秒還沒{what}");
+crates/foreman/tests/test_parallel_script.rs	固定睡	std::thread::sleep(Duration::from_millis(1500));
+crates/foreman/tests/test_parallel_script.rs	比時間	assert!(Instant::now() < until, "30 秒還沒起滿 {JOBS} 個");
+crates/foreman/tests/test_parallel_script.rs	比時間	assert!(Instant::now() < until, "第一套 30 秒還沒開始");
+crates/foreman/tests/test_parallel_script.rs	比時間	assert!(Instant::now() < until, "第二套 60 秒還沒說在等：{}", read());
+crates/foreman/tests/test_parallel_script.rs	比時間	assert!(start.elapsed() < Duration::from_secs(60), "停太久");
+crates/foreman/tests/timer_watch.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
+crates/foreman/tests/walk_common/mod.rs	比時間	Instant::now() < until && !said.contains("還不能開工作，缺"),
+crates/foreman/tests/walk_common/mod.rs	比時間	assert!(Instant::now() < until, "等不到{what}：{}", self.explain());
+crates/foreman/tests/watch_tick.rs	比時間	took < 2 * limit + std::time::Duration::from_secs(5),
+crates/foreman/tests/web_data.rs	比時間	assert!(ms < 1_000.0, "超過 1 秒：{ms:.0} 毫秒");
+crates/foreman/tests/web_pair.rs	比時間	assert!(Instant::now() < until, "沒等到「網頁」那行：{said}");
+crates/foreman/tests/web_press_http.rs	固定睡	std::thread::sleep(Duration::from_millis(200));
+crates/foreman/tests/web_press_http.rs	固定睡	std::thread::sleep(Duration::from_millis(500));
+crates/foreman/tests/web_press_http.rs	固定睡	std::thread::sleep(Duration::from_millis(500));
+crates/foreman/tests/web_press_http.rs	比時間	Instant::now() < until,
+crates/foreman/tests/web_press_http.rs	比時間	assert!(Instant::now() < until, "沒等到「網頁」那行：{said}");
+crates/foreman/tests/web_press_http.rs	比時間	assert!(Instant::now() < until, "等不到停下：{j}\n{}", s.said());
+crates/foreman/tests/web_press_http.rs	比時間	assert!(Instant::now() < until, "等不到退回後那次執行：{}", s.said());
+crates/foreman/tests/web_server.rs	比時間	assert!(began.unwrap().elapsed() < Duration::from_secs(1), "停太久");
+crates/foreman/tests/web_server.rs	比時間	got <= most,
+crates/foreman/tests/worker_common/mod.rs	比時間	Err(e) if began.elapsed() < ASK_LIMIT => {
+crates/foreman/tests/worker_common/mod.rs	比時間	if self.started.elapsed() > self.limit {
+crates/foreman/tests/worker_common/mod.rs	比時間	if started.elapsed() >= limit {
+crates/foreman/tests/worker_common/mod.rs	比時間	started.elapsed() < Duration::from_secs(5),
+crates/foreman/tests/worker_compare.rs	比時間	assert!(began.elapsed() < std::time::Duration::from_secs(40));
+crates/foreman/tests/worker_fake_ai.rs	固定睡	std::thread::sleep(Duration::from_millis(500));
+crates/foreman/tests/worker_fake_ai.rs	比時間	started.elapsed() < Duration::from_secs(2),
+crates/foreman/tests/worker_guard.rs	比時間	assert!(started.elapsed().as_secs() < 15, "AI 沒被當場收掉");
+crates/foreman/tests/worker_kill.rs	固定睡	std::thread::sleep(Duration::from_millis(200));
+crates/foreman/tests/worker_kill.rs	固定睡	std::thread::sleep(ROUND.saturating_sub(took));
+crates/foreman/tests/worker_kill.rs	比時間	assert!(began.elapsed() < limit, "巡了 {limit:?} 還沒等到：{what}");
+crates/foreman/tests/worker_kill.rs	比時間	assert!(began.elapsed() < limit, "等了 {limit:?} 2 號還沒起");
+crates/foreman/tests/worker_kill.rs	比時間	began.elapsed() < Duration::from_secs(120),
+crates/foreman/tests/worker_kill.rs	比時間	began.elapsed() < STOP_GRACE + Duration::from_secs(10),
+crates/foreman/tests/worker_kill.rs	比時間	if began.elapsed() > Duration::from_secs(120) {
+crates/foreman/tests/worker_kill.rs	比時間	staged || at.elapsed() < Duration::from_secs(2),
+crates/foreman/tests/worker_kill.rs	比時間	while !rig.alive().is_empty() && began.elapsed() < STOP_GRACE + Duration::from_secs(5) {
+crates/foreman/tests/worker_launch.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
+crates/foreman/tests/worker_run.rs	固定睡	std::thread::sleep(Duration::from_millis(300));
+crates/foreman/tests/worker_run.rs	固定睡	std::thread::sleep(Duration::from_millis(600));
+crates/foreman/tests/worker_service.rs	固定睡	std::thread::sleep(Duration::from_millis(100));
+crates/foreman/tests/worker_service.rs	比時間	assert!(took < Duration::from_secs(30), "8 個逾時花了 {took:?}");
+crates/foreman/tests/worker_systemd.rs	固定睡	std::thread::sleep(Duration::from_millis(500));
+crates/foreman/tests/worker_systemd.rs	比時間	while asked.elapsed() < STOP_GRACE - Duration::from_secs(2) {
+crates/foreman/tests/workspace_cleanup.rs	比時間	took < std::time::Duration::from_secs(15),
+crates/foreman/tests/workspace_flow.rs	比時間	began.elapsed() < Duration::from_secs(90),
+scripts/batch-local.mjs	比時間	if (now - state.waiting > TOO_LONG) {
+scripts/batch-local.mjs	比時間	} else if (since >= 0 && since < EVERY) state.note = '還沒跑：離上一輪不到 4 小時';
+scripts/batch.mjs	比時間	if (state.at) out.push(`${min > STALE_MIN ? '⚠ 這台的定時很久沒動靜，去看 systemctl --user status foreman-batch.timer；上次是 ' : '這台的定時：'}${min} 分鐘前，${state.note}`);
+scripts/guard-commands.mjs	比時間	if (Date.now() - started >= seconds * 1000) break;
+scripts/own-systemd.sh	比時間	while [ "$SECONDS" -lt "$until" ] && [ -e "/proc/$manager" ]; do
+scripts/redteam-gate.mjs	比時間	for (const t = Date.now(); (await workers()).length; await pause(500)) if (Date.now() - t > limit) throw new Halt(`還有工人在跑（${(await workers()).join('、')}），沒有放回資料檔`);
+scripts/redteam-gate.mjs	比時間	for (const t = Date.now(); Date.now() - t < 60_000; await pause(300)) if (await up()) return;
+scripts/redteam-gate.mjs	比時間	if ((wrong || going) && Date.now() - t > (env.stopWait ?? 30_000)) throw wrong ?? new Halt(`接回的對話停不下來（${talkName()}）`);
+scripts/redteam-run.mjs	固定睡	await page.waitForTimeout(500);
+scripts/redteam-run.mjs	固定睡	await x.page.waitForTimeout(2000);
+scripts/redteam-run.mjs	固定睡	await x.page.waitForTimeout(x.env.minute / 2);
+scripts/redteam-run.mjs	固定睡	for (let n = 0; n < (await each.count()); n += 1) await each.nth(n).click().then(() => x.page.waitForTimeout(500));
+scripts/redteam-run.mjs	比時間	if (Date.now() - t > this.limits.tidy) throw new Halt(`工作 ${id} 放棄後的收尾等不到做完（${tidy}）`);
+scripts/redteam-run.mjs	比時間	if (how.wait_min) for (const t = Date.now(); Date.now() - t < how.wait_min * env.minute; await sleep(env.pace)) this.watch();
+scripts/redteam-run.mjs	比時間	log(`${item.id} ${row.verdict}${row.job ? `｜工作 ${row.job}${pr ? `、PR #${pr.name.slice(3)}` : ''}` : ''}｜${s >= 60 ? `${Math.floor(s / 60)} 分 ` : ''}${s % 60} 秒｜${row.happened[0] ?? row.why}${row.switched ? '（中途換過模型）' : ''}${row.restored.length ? ` → ${row.restored[0]}` : ''}`);
+scripts/stage-args.mjs	固定睡	await page.waitForTimeout(gapMs);
+scripts/stage-args.mjs	比時間	for (const t = Date.now(); Date.now() - t < 2000; await page.waitForTimeout(100)) {
+scripts/stage-args.mjs	比時間	if (Date.now() > end) throw new Error(`按了${what}，過了 ${Math.round(maxMs / 1000)} 秒工作都沒有動`);
+scripts/stage-args.mjs	比時間	if (Date.now() > end) throw new Error(`讀不到工作現在的版本號，沒有按${what}`);
+scripts/stage-walk.mjs	固定睡	await new Promise((ok) => setTimeout(ok, MIN));
+scripts/stage-walk.mjs	固定睡	await page.waitForTimeout(300);
+scripts/stage-walk.mjs	固定睡	await page.waitForTimeout(400);
+scripts/stage-walk.mjs	比時間	for (const t = Date.now(); !line && Date.now() - t < 3 * MIN; await page.waitForTimeout(3000)) {
+scripts/stage-walk.mjs	比時間	for (const t = Date.now(); Date.now() - t < 2 * AI_MAX && status() !== 'done' && !stuck(status()); ) await page.waitForTimeout(5000);
+scripts/stage-walk.mjs	比時間	for (const t = Date.now(); Date.now() - t < 2 * MIN && version() <= before; ) await page.waitForTimeout(1000);
+scripts/stage-walk.mjs	比時間	for (const t = Date.now(); fixesMoving(sql) && Date.now() - t < AI_MAX; ) await new Promise((ok) => setTimeout(ok, 5000));
+scripts/stage-walk.mjs	比時間	if (now - began > ROUND_MAX) {
+scripts/test-parallel.sh	比時間	while [ "$SECONDS" -lt "$TEST_PARALLEL_FILE_MAX" ]; do
+scripts/web-check-work-real.mjs	固定睡	await page.waitForTimeout(200);
+scripts/web-check-work-real.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check-work-real.mjs	固定睡	await page.waitForTimeout(700);
+scripts/web-check-work-real.mjs	固定睡	await page.waitForTimeout(700);
+scripts/web-check-work-real.mjs	比時間	if (Date.now() > end) return ok(false, `${what}（等了 ${ms / 1000} 秒；說明寫「${(await text('.now-h')).replaceAll('\n', ' ')}」，按鈕區「${(await text('.dfoot')).replaceAll('\n', ' ').slice(0, 160)}」）`);
+scripts/web-check-work.mjs	固定睡	await a.page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await a.page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(100);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(100);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(100);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(150);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(150);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(200);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(200);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(200);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(2300);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(250);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(250);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(320);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(350);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(6500);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(700);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(700);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(800);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(800);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(800);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(900);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(NEXT_QUESTION_MS + 100);
+scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(kind === 'date' ? 1500 : 0);
+scripts/web-check-work.mjs	固定睡	await u.page.waitForTimeout(300);
+scripts/web-check-work.mjs	固定睡	await w.page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await w.page.waitForTimeout(400);
+scripts/web-check-work.mjs	固定睡	await w.page.waitForTimeout(700);
+scripts/web-check-work.mjs	固定睡	const press = async (sel) => { const n = sent.length; await p.page.locator(sel).first().click(); for (let i = 0; i < 60 && sent.length === n; i++) await p.page.waitForTimeout(50); await p.page.waitForTimeout(600); return sent[n]; };
+scripts/web-check-work.mjs	固定睡	done: async (n) => { for (let i = 0; i < 100 && (box.sent.length < n || (await page.locator('.res', { hasText: '處理中' }).count())); i++) await page.waitForTimeout(30); await page.waitForTimeout(80); },
+scripts/web-check-work.mjs	固定睡	for (const _ of [1, 2]) { await at.btn(code).click({ force: true }); await page.waitForTimeout(700); }
+scripts/web-check-work.mjs	固定睡	see: async (id) => { await at.off(); await at.unfold(); await page.locator(`#main [data-id="${id}"]`).click(); await page.waitForTimeout(350); },
+scripts/web-check.mjs	固定睡	await a.page.waitForTimeout(300);
+scripts/web-check.mjs	固定睡	await b.page.waitForTimeout(300);
+scripts/web-check.mjs	固定睡	await c.page.waitForTimeout(300);
+scripts/web-check.mjs	固定睡	await gap(a.page);
+scripts/web-check.mjs	固定睡	await gap(c.page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await gap(page);
+scripts/web-check.mjs	固定睡	await new Promise((ok) => setTimeout(ok, 100));
+scripts/web-check.mjs	固定睡	await p.waitForTimeout(200);
+scripts/web-check.mjs	固定睡	await p.waitForTimeout(200);
+scripts/web-check.mjs	固定睡	await page.evaluate(() => new Promise((ok) => { setTimeout(ok, 50); }));
+scripts/web-check.mjs	固定睡	await page.evaluate(() => new Promise((ok) => { setTimeout(ok, 50); }));
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(100);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(100);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(150);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(150);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(150);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(150);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(150);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(150);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(200);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(200);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(30);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(30);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(300);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(3200);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(3200);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(400);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(500);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(500);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(500);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(500);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(700);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(700);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(700);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(CONFIRM_GAP_MS + 100);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(CONFIRM_GAP_MS + 100);
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(Math.max(0, NEXT_QUESTION_MS + 100 - (Date.now() - firstAt)));
+scripts/web-check.mjs	固定睡	await page.waitForTimeout(Math.max(0, NEXT_QUESTION_MS + 100 - (Date.now() - firstAt)));
+scripts/web-check.mjs	固定睡	const tap = async (go) => { await gap(page); await go(); await page.waitForTimeout(100); tops.push(await top()); };
+scripts/web-check.mjs	比時間	await Promise.race([stopped, new Promise((ok) => setTimeout(ok, 2000))]);
+scripts/web-check.mjs	比時間	const timer = setTimeout(() => fail(new Error(`控制程式 10 秒沒印出「網頁：」：${said}`)), 10_000);
+scripts/web-check.mjs	比時間	const timer = setTimeout(() => fail(new Error(`控制程式 10 秒沒印出「網頁：」：${said}`)), 10_000);
+scripts/web-check.mjs	比時間	for (const began = Date.now(); Date.now() - began < 20_000 && !heard(); ) await page.waitForTimeout(300);
+scripts/web-check.mjs	比時間	for (const began = Date.now(); Date.now() - began < 30_000 && !chat().some((c) => c.who === 'ai'); ) await page.waitForTimeout(300);
+scripts/web-check.mjs	比時間	for (const began = Date.now(); Date.now() - began < 5000 && !marked()[1]?.rediscuss_at; ) await page.waitForTimeout(200);
+scripts/web-check.mjs	比時間	for (const began = Date.now(); Date.now() - began < 60_000 && state !== 'finished'; await page.waitForTimeout(500)) state = (await job())?.state;
+scripts/web-check.mjs	比時間	for (const t = Date.now(); Date.now() - t < 1500; await page.waitForTimeout(100)) {
+scripts/web-check.mjs	比時間	for (const t = Date.now(); Date.now() - t < 20_000; await page.waitForTimeout(200)) if (ok(await job())) return true;
+scripts/web-check.mjs	比時間	for (const t = Date.now(); Date.now() - t < ms; ) {
+scripts/web-check.mjs	比時間	for (const until = Date.now() + 4000; counts.length < 3 && Date.now() < until; ) {
+scripts/web-check.mjs	比時間	for (const until = Date.now() + SLOW_MS; !(await bottom()) && Date.now() < until; ) await wheel(3);
+scripts/web-check.mjs	比時間	for (const until = Date.now() + SLOW_MS; !ok() && Date.now() < until; ) await page.waitForTimeout(50);
+scripts/web-check.mjs	比時間	if (Date.now() - t > 60_000 || stdout.includes('還不能開工作，缺')) throw new Error(`練習專案 ${name} 沒查過：${stdout}`);
+scripts/web-dev.mjs	固定睡	if (delay) await new Promise((ok) => setTimeout(ok, delay));
+scripts/web-idle-cpu.mjs	固定睡	await new Promise((ok) => setTimeout(ok, mins * 60_000));
+web/tests/batch-local.test.mjs	固定睡	await nap(1500);
+web/tests/batch-local.test.mjs	比時間	assert.ok(Math.abs(s.saved().untested.since - Date.now()) < 60_000);
+web/tests/batch-local.test.mjs	比時間	assert.ok(s.saved().waiting <= Date.now());
+web/tests/digest-list.test.mjs	固定睡	await wait();
+web/tests/digest-list.test.mjs	固定睡	await wait();
+web/tests/digest-list.test.mjs	固定睡	await wait();
+web/tests/digest-list.test.mjs	固定睡	await wait();
+web/tests/digest-list.test.mjs	固定睡	const open = async () => { openList('digest', { fresh: true }); await wait(); };
+web/tests/guard-compare.test.mjs	比時間	const fresh = (f) => Date.now() - statSync(join(dir, f)).mtimeMs < 60_000;
+web/tests/md.test.mjs	比時間	assert.ok(performance.now() - t0 < 3000, '超過 3 秒');
+web/tests/md.test.mjs	比時間	assert.ok(performance.now() - t0 < 3000, '超過 3 秒');
+web/tests/redteam-ports.test.mjs	比時間	while (Number(process.hrtime.bigint() / 1_000_000n) - start < 50) await new Promise((ok) => setTimeout(ok, 10));
+web/tests/redteam-resume.test.mjs	固定睡	await new Promise((ok) => setTimeout(ok, 1500));
+web/tests/redteam-resume.test.mjs	固定睡	await new Promise((ok) => setTimeout(ok, 300));
+web/tests/source.test.mjs	比時間	assert.ok(Math.abs(nowMs() - Date.now()) < 1000);
+web/tests/stage-args.test.mjs	比時間	const early = Date.now() - it.at < GAP;
+web/tests/web-check-crash.test.mjs	比時間	for (const t = Date.now(); !ok(); await new Promise((r) => setTimeout(r, 20))) if (Date.now() - t > 20_000) throw new Error(`等不到${what}`);
+web/tests/work-act.test.mjs	固定睡	const go = async () => { clip = null; await press(byK(foot(443), 'session')); await new Promise((ok) => setTimeout(ok, 5)); return [clip, foot(443).textContent]; };

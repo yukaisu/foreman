@@ -425,9 +425,6 @@ pub struct OrderBrief {
     /// 這份步驟表不收 AI 改的檔（討論、量測、寫文件；`Table::no_changes`）：題目不叫它列改檔，收話時也不說「已經合併」。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_changes: bool,
-    /// 專案登記成「改到就一定要使用者本人按〔合併〕」的檔：只有審計畫、題目問過「要不要先給使用者看」的格子有；沒登記是空的，題目不提。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub only_you: Vec<String>,
     /// 專案登記的位置（使用者電腦上那份）：只有交看法（`take`）的格子有，AI 照它去看；專案沒登記是空的，題目改寫沒有登記。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_at: Option<String>,

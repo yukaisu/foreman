@@ -2,7 +2,7 @@ name: 大檢查
 
 # 全部檢查跑一遍，在 main 上跑。合進來的攢成一批、定時跑一次；等不及就手動叫一輪：gh workflow run full.yml。
 # 急修的 rc 分支也用它，加 --ref rc/<名字> 手動叫（README〈急修〉）。
-# 結果標在測的那一筆提交上（scripts/batch.mjs），全過的才裝得上測試環境與正式版。
+# 結果標在測的那一筆提交上（scripts/batch.mjs），全過的才換得上正式版；在跑的可以先裝進測試環境。
 # 定時那一輪可以改在自己的電腦跑（scripts/batch-local.mjs）：開關是這個 repo 的變數 BATCH_WHERE，local 是自己的電腦，沒設或別的值是這裡。
 # 換正式版的那一筆一定要在這裡跑過：gh workflow run full.yml --ref rc/<日期>。
 on:
