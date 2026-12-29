@@ -35,6 +35,40 @@ pub fn type_name(code: &str) -> &str {
     known.map_or(code, |(_, name)| name)
 }
 
+/// 標題開頭寫的種類對到哪一種工作類型；其他的（`chore`、`ci`…）看不出來。
+const BY_TITLE: &[(&str, &str)] = &[("docs", "document"), ("feat", "feature"), ("fix", FIX)];
+
+/// 新開的一件是哪一種工作：指定的優先，再看標題開頭（`docs(範圍)!：…`），都沒有用步驟表寫的。
+/// 標題只在步驟表是改程式的那兩種時才看：不然標題寫 `feat` 的討論會變成功能開發，編號跟著從 T 變 C。
+pub fn type_for<'a>(
+    said: Option<&'a str>,
+    title: &str,
+    of_table: Option<&'a str>,
+) -> Option<&'a str> {
+    said.or_else(|| {
+        of_table
+            .filter(|t| ["feature", FIX].contains(t))
+            .and_then(|_| by_title(title))
+            .or(of_table)
+    })
+}
+
+fn by_title(title: &str) -> Option<&'static str> {
+    BY_TITLE.iter().find_map(|(word, kind)| {
+        let rest = title.trim_start().strip_prefix(word)?;
+        // 開頭是哪種括號就配哪種：範圍裡面可能有另一種。
+        let scope = [('(', ')'), ('（', '）')]
+            .into_iter()
+            .find_map(|(open, shut)| Some((rest.strip_prefix(open)?, shut)));
+        let rest = match scope {
+            Some((scope, shut)) => scope.split_once(shut)?.1,
+            None => rest,
+        };
+        let rest = rest.strip_prefix(['!', '！']).unwrap_or(rest);
+        rest.starts_with([':', '：']).then_some(*kind)
+    })
+}
+
 /// 說明的每一格：欄位名、中文名、最多幾個字（一個中文字算一個）。
 pub const FIELDS: &[(&str, &str, usize)] = &[
     ("name", "名稱", 16),
