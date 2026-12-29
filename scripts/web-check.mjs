@@ -502,7 +502,7 @@ async function countBoard(page, want, label) {
 // 剛打開時：分頁標題、總表件數、左欄件數與黃點、〔選單〕黃點、等你組順序、模式標示。
 // 各項比了幾筆，印在結尾那行：數字是 0 就代表那項檢查空轉。
 // 「這一份情境有沒有比到」不能拿它的前後差來看：好幾份同時跑，別份比到的也會加進來。要看單獨一份的，像 week、pick 那樣各份自己數再加進來。
-const seen = { work: 0, lists: 0, listJumps: 0, listPresses: 0, menu: 0, week: 0, pick: 0, youRows: 0, jobs: 0, buttons: 0, panels: 0, panelButtons: 0, panelCats: new Set(), replies: 0, replyKinds: new Set(), typing: 0, held: 0, placed: 0, placedOf: '' };
+const seen = { work: 0, drawn: '沒量到', lists: 0, listJumps: 0, listPresses: 0, menu: 0, week: 0, pick: 0, youRows: 0, jobs: 0, buttons: 0, panels: 0, panelButtons: 0, panelCats: new Set(), replies: 0, replyKinds: new Set(), typing: 0, held: 0, placed: 0, placedOf: '' };
 
 async function checkFresh(page, want, width, order) {
   const got = await page.evaluate(() => ({
@@ -6987,6 +6987,7 @@ async function runFixtures(chromium) {
       if (kind === 'tryout') tryoutRun = r;
       total[kind] += r.bad.length;
       if (kind === 'work') seen.work += r.n;
+      if (r.drawn !== undefined) seen.drawn = `${r.drawn} 毫秒`;
       total.console += r.consoleErrors.length;
       if (r.bad.length || r.consoleErrors.length) {
         console.log(kind === 'work' ? `${title}：` : `${title}（寬 ${WIDTHS[0]}）：`);
@@ -7022,7 +7023,7 @@ async function runFixtures(chromium) {
       `小於 ${MIN_PX}px 的字 ${total.small}、對比不夠 ${total.contrast}、頁頂對不上 ${total.top}、總表對不上 ${total.board}、` +
       `面板對不上 ${total.panel}、左欄清單對不上 ${total.lists}（比了 ${seen.lists} 項、選單裡 ${seen.menu} 項、點進去再回來 ${seen.listJumps} 次、按了 ${seen.listPresses} 顆，打開最慢 ${Math.round(slowest.ms)} 毫秒在 ${slowest.name}）、按鈕回應對不上 ${total.press}、打字對不上 ${total.typing}、` +
       `每週內容對不上 ${total.week}（比了 ${seen.week} 項）、挑選欄對不上 ${total.pick}（比了 ${seen.pick} 件）、修過的錯誤對不上 ${total.fixes}（查了 ${fixesRun?.n ?? 0} 條）、` +
-      `試用修正對不上 ${total.tryout}（查了 ${tryoutRun?.n ?? 0} 條）、新面板對不上 ${total.work}（查了 ${seen.work} 項）` +
+      `試用修正對不上 ${total.tryout}（查了 ${tryoutRun?.n ?? 0} 條）、新面板對不上 ${total.work}（查了 ${seen.work} 項，一千多件的重畫最快 ${seen.drawn}（只印出來，不算對錯））` +
       `（數了 ${seen.jobs} 列工作、比了 ${seen.youRows} 列等你的類別、${seen.buttons} 顆會改東西的按鈕、` +
       `${seen.panels} 個面板（${seen.panelCats.size} 種類別）與裡面 ${seen.panelButtons} 顆按鈕、${seen.replies} 筆回應與 ${seen.replyKinds.size} 種送出情況、${seen.typing} 種打字情況、原地按兩下 ${seen.placed} 次（${seen.placedOf}）；` +
       `共 ${Math.round((Date.now() - started) / 1000)} 秒）；截圖在 ${rel}`,
