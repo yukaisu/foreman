@@ -346,6 +346,8 @@ mod stage_four_walk;
 mod stage_mark;
 #[path = "../stage_script.rs"]
 mod stage_script;
+#[path = "../stage_script_readme.rs"]
+mod stage_script_readme;
 #[path = "../stats.rs"]
 mod stats;
 #[path = "../store_agreed.rs"]

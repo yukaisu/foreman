@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
 # 自動檢查只有這一支，本機、GitHub（.github/workflows/ci.yml 跑 small、full.yml 跑 full）與 foreman 都叫它。
 #
-# bash scripts/checks.sh small   小檢查：合併前跑。跑得久的測試檔只挑跟這次改動有關的（怎麼挑見 long-tests.mjs），
+# bash scripts/checks.sh small   小檢查：合併前跑。後端測試挑跟這次改動有關的，其他留給大檢查（怎麼挑見 long-tests.mjs）：
+#                                只改網頁時只跑讀得到網頁檔的；一般改動時短的全跑、久的挑有關的；改到編譯設定、檢查腳本就全跑。
 #                                真瀏覽器檢查改到畫面才跑。
 #   --base <提交>                拿哪一版比出「這次改了什麼」；沒給用 origin/main，比不出來就當成全部改了。
 #                                有給卻比不出來，結束碼 2：在 GitHub 上那代表程式抓得不夠深，不能當成什麼都沒改。
-#   --no-tests                   不跑 Rust 測試，其他照跑。只有 GitHub 上收（ci.yml 在 repo 是私人時帶），本機帶了結束碼 2。
+#   --no-tests                   不跑 Rust 測試，其他照跑。只有 GitHub 上收（ci.yml 的 test 那台帶，測試由 rust 那幾台跑），本機帶了結束碼 2。
+#   --part N/M                   只跑 Rust 測試的第 N 份（共 M 份），其他步驟都不跑；M 份都過才等於測試那一步過了。
+#                                最後一行寫「第 N 份過（共 M 份）」，不寫「全過」。
+# bash scripts/checks.sh near    推之前在本機跑：排版、clippy、行數照跑，測試只跑跟「上次推上去之後的改動」有關的
+#                                （沒推過、推完沒有新改動就跟 origin/main 比），改到 web/、scripts/ 才跑網頁測試，改到畫面照樣開瀏覽器。
+#                                其他的由 GitHub 那輪跑。GitHub 不會跑（repo 是私人的、變數 PR_TESTS 是 no、查不到），
+#                                或這次的改動挑不出有關的測試時，印原因、改跑完整的 small。
 # bash scripts/checks.sh full    大檢查：每一項都跑，在主分支上跑。
 #   測試、網頁測試、瀏覽器紅了再跑一次（機器忙時偶爾會紅），第二次過就算過，結果寫「第一次紅」；兩次都紅就是真的紅。
 #   排版、clippy、行數不再跑：同樣的內容結果一定一樣。
-# 兩種都能帶：
+# 三種都能帶：
 #   --no-browser                 不跑真瀏覽器檢查。
-#   --list                       只印會跑哪幾步、挑到哪幾個久的測試檔，不跑。
+#   --list                       只印會跑哪幾步、哪幾個測試檔，不跑。
 #
 # bash scripts/checks.sh         沒帶模式，而且有 FOREMAN_REPORT：foreman 在它自己的工作裡叫的，照 README〈檢查腳本怎麼回報〉寫回報。
 #   每一步都跑、不自己重跑（foreman 會只點紅的那幾個再叫一次）。
@@ -28,7 +35,8 @@ set -uo pipefail
 usage() {
   rm -f "$out/result.txt" # 帶了 --list 時下面沒刪；參數錯的不能留著上一次的「全過」
   echo "$1" >&2
-  echo "用法：bash scripts/checks.sh small [--base <提交>] [--no-browser] [--no-tests] [--list]" >&2
+  echo "用法：bash scripts/checks.sh small [--base <提交>] [--no-browser] [--no-tests | --part <N/M>] [--list]" >&2
+  echo "      bash scripts/checks.sh near [--no-browser] [--list]" >&2
   echo "      bash scripts/checks.sh full [--no-browser] [--list]" >&2
   exit 2
 }
@@ -39,10 +47,12 @@ case " $* " in *" --list "*) ;; *) rm -f "$out/result.txt" ;; esac
 
 mode=${1:-}
 if [ -z "$mode" ] && [ -n "${FOREMAN_REPORT:-}" ]; then mode=job; fi
-case "$mode" in small | full) shift ;; job) ;; *) usage "第一個參數要是 small 或 full" ;; esac
+case "$mode" in small | full | near) shift ;; job) ;; *) usage "第一個參數要是 small、near 或 full" ;; esac
+asked=("$@") # near 改跑 small 時照樣帶過去
 base=""
 browser=yes
 tests=yes
+part=""
 list=no
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -54,15 +64,24 @@ while [ $# -gt 0 ]; do
       ;;
     --no-browser) browser=no; shift ;;
     --no-tests)
-      # 只給 GitHub 用（那台每分鐘要錢）：測試在推之前的本機跑過，合併後的大檢查再跑。本機少跑了就沒有人跑。
+      # 只給 GitHub 用：那邊的測試分給別台跑。本機少跑了就沒有人跑。
       [ "$mode" = small ] && [ "${GITHUB_ACTIONS:-}" = true ] || usage "--no-tests 只有 GitHub 上的 small 用得到"
       tests=no
       shift
+      ;;
+    --part)
+      [ "$mode" = small ] || usage "--part 只有 small 用得到"
+      [[ "${2:-}" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
+        usage "--part 後面要接像 2/4 這樣的，收到：${2:-}"
+      part=$2
+      shift 2
       ;;
     --list) list=yes; shift ;;
     *) usage "不認得的參數：$1" ;;
   esac
 done
+
+if [ -n "$part" ] && [ "$tests" = no ]; then usage "--part 與 --no-tests 只能擇一"; fi
 
 red=$out/red-tests.txt   # test-parallel.sh 寫的：這次不過的測試檔
 ran=$out/ran.txt         # test-parallel.sh 寫的：這次跑了幾個測試檔
@@ -134,39 +153,89 @@ UI='^(web/(js|css|assets|fixtures)/|web/((index|work)\.html|security-headers\.js
 find_changed() {
   local from
   from=$(git merge-base "${base:-origin/main}" HEAD) || return 1
+  echo "$from" > "$tmp/from" # 挑測試時要拿那一版的內容，看檢查腳本是不是只改了名單
   git diff --no-renames -z --name-only "$from" > "$tmp/changed" || return 1
   git ls-files -z --others --exclude-standard >> "$tmp/changed"
 }
 
+# near 用：GitHub 會把完整的那輪跑完，本機才可以只跑有關的。查不到就當成不會，寧可多跑。
+github_will_not() {
+  local private pr_tests
+  private=$(timeout 60 gh api 'repos/{owner}/{repo}' --jq .private 2> /dev/null) || private=""
+  case "$private" in
+    false) ;;
+    true) echo "專案是私人的，GitHub 那輪不跑後端測試"; return 0 ;;
+    *) echo "查不到專案是不是公開的"; return 0 ;;
+  esac
+  # 列全部再找：只問這一個的話，沒設過跟查不到都是失敗，分不出來。
+  pr_tests=$(timeout 60 gh api 'repos/{owner}/{repo}/actions/variables?per_page=100' --jq '.variables[] | select(.name == "PR_TESTS") | .value' 2> /dev/null) || {
+    echo "查不到變數 PR_TESTS"
+    return 0
+  }
+  if [ "${pr_tests,,}" = no ]; then echo "變數 PR_TESTS 設成 $pr_tests，GitHub 那輪不跑後端測試"; return 0; fi
+  return 1
+}
+whole_small() {
+  echo "$1：改跑完整的小檢查"
+  rm -rf "$tmp"
+  exec bash scripts/checks.sh small "${asked[@]}"
+}
+
 : > "$tmp/skip"
+: > "$tmp/elsewhere"
 ui=yes
-if [ "$mode" = small ]; then
+web=yes # 網頁測試要不要跑
+if [ "$mode" = near ]; then
+  if why=$(github_will_not); then whole_small "$why"; fi
+  branch=$(git branch --show-current)
+  base=origin/main
+  if [ -n "$branch" ] && [ "$branch" != main ] && git rev-parse -q --verify "refs/remotes/origin/$branch" > /dev/null; then base=origin/$branch; fi
+  find_changed || whole_small "比不出跟 $base 差在哪"
+  if [ ! -s "$tmp/changed" ] && [ "$base" != origin/main ]; then
+    echo "推上去之後沒有新的改動，改跟 origin/main 比"
+    base=origin/main
+    find_changed || whole_small "比不出跟 $base 差在哪"
+  fi
+fi
+
+# 挑後端測試：看這次改到哪些檔，寫出不跑的兩份名單（留給大檢查的、別處會跑的），印這次算哪一種。
+pick_tests() {
+  local rc=0 more=()
+  if [ -s "$tmp/from" ]; then more+=(--base "$(cat "$tmp/from")"); fi
+  if [ "$tests" = no ]; then more+=(--kind); else more+=(--to "$tmp"); fi
+  if [ -n "$part" ]; then more+=(--part "$part"); fi
+  if [ "$list" = yes ] && [ "$tests" = yes ]; then more+=(--list); fi
+  # 先收起來，成功才印、才算數：印到一半壞掉時，前面印的不能信。
+  node scripts/long-tests.mjs "$mode" "${more[@]}" < "$tmp/changed" > "$tmp/told" || rc=$?
+  if [ "$rc" -eq 0 ]; then cat "$tmp/told"; return; fi
+  if [ "$mode" = near ]; then
+    if [ "$rc" -eq 3 ]; then whole_small "$(cat "$tmp/told")"; fi
+    whole_small "挑不出有關的測試檔"
+  fi
+  : > "$tmp/skip"
+  : > "$tmp/elsewhere"
+  echo "這次算：一般改動"
+  echo "挑不出有關的測試檔，全部都跑"
+}
+
+if [ "$mode" = small ] || [ "$mode" = near ]; then
   if find_changed; then
     echo "這次改到 $(tr -cd '\0' < "$tmp/changed" | wc -c) 個檔（跟 ${base:-origin/main} 比）"
     grep -zqE "$UI" "$tmp/changed" || ui=no
-    if [ "$tests" = yes ] && ! node scripts/long-tests.mjs < "$tmp/changed" > "$tmp/skip"; then
-      echo "挑不出有關的測試檔，久的全跑"
-      : > "$tmp/skip"
-    fi
+    if [ "$mode" = near ]; then grep -zqE '^(web|scripts)/' "$tmp/changed" || web=no; fi
   elif [ -n "$base" ]; then
     rm -f "$out/result.txt" # 上面看到 --list 就沒刪；它可能是被當成 --base 的值
     echo "比不出跟 $base 差在哪：沒有這個提交，或程式抓得不夠深" >&2
     exit 2
   else
     echo "比不出跟 origin/main 差在哪，當成全部改了"
+    : > "$tmp/changed"
+    : > "$tmp/from"
   fi
+  pick_tests
 fi
 
 joined() { awk 'NR > 1 { printf "、" } { printf "%s", $0 }'; }
-if [ "$mode" = small ] && [ "$tests" = yes ]; then
-  if node scripts/long-tests.mjs --names > "$tmp/names"; then
-    grep -vxF -f "$tmp/skip" "$tmp/names" > "$tmp/picked"
-    echo "久的測試檔挑到 $(wc -l < "$tmp/picked") 個：$(joined < "$tmp/picked")"
-  else
-    echo "久的測試檔全跑（列不出有哪幾個）"
-  fi
-  echo "留給大檢查 $(wc -l < "$tmp/skip") 個：$(joined < "$tmp/skip")"
-fi
 
 done_steps=() # 每一步的結果，一步一行
 bad=()        # 紅的那幾步
@@ -272,7 +341,11 @@ run_tests() {
     if [ "$whole" = yes ]; then rust_tests --leave "$leave"; else rust_tests --leave "$leave" --only "$tmp/only-tests"; fi
     return
   fi
-  if [ -s "$tmp/skip" ]; then rust_tests --skip "$tmp/skip"; else rust_tests; fi
+  local less=()
+  if [ -s "$tmp/skip" ]; then less+=(--skip "$tmp/skip"); fi
+  if [ -s "$tmp/elsewhere" ]; then less+=(--elsewhere "$tmp/elsewhere"); fi
+  if [ -n "$part" ] && [ "${part%/*}" != 1 ]; then less+=(--no-doc); fi
+  rust_tests "${less[@]}"
 }
 # 說得出是哪幾個檔紅，才只重跑那幾個；編譯失敗、文件範例沒過這種說不出檔名的，整步重跑，不能拿空名單當成過。
 rerun_tests() {
@@ -292,19 +365,23 @@ real_browser() {
 }
 
 if [ "$list" = no ]; then mkdir -p "$out"; fi
-step 排版 - cargo fmt --all --check
-step clippy - cargo clippy --workspace --all-targets --locked -- -D warnings
 left=() # 沒跑的，一件一行
-if [ "$tests" = yes ]; then step 測試 rerun_tests run_tests; else left+=("沒跑：Rust 測試，推之前在本機跑、合併後的大檢查再跑"); fi
-step 控制程式行數 - bash scripts/control-lines.sh
-step 網頁測試 same web_tests
-if [ "$browser" = no ]; then
-  if [ "$mode" = full ]; then left+=("沒跑：瀏覽器"); elif [ "$ui" = yes ]; then left+=("沒跑：瀏覽器，本機與大檢查會跑"); fi
+if [ -n "$part" ]; then
+  step 測試 rerun_tests run_tests
 else
-  if [ "$ui" = yes ]; then step 瀏覽器配假資料 same node scripts/web-check.mjs; fi
-  if [ "$mode" != small ]; then
-    step 瀏覽器檢查自己有沒有壞 same node scripts/web-check.mjs --self-test
-    step 瀏覽器接真的控制程式 same real_browser
+  step 排版 - cargo fmt --all --check
+  step clippy - cargo clippy --workspace --all-targets --locked -- -D warnings
+  if [ "$tests" = yes ]; then step 測試 rerun_tests run_tests; else left+=("這一台沒跑：Rust 測試（公開的專案由另外幾台跑；私人的要在推之前的本機跑）"); fi
+  step 控制程式行數 - bash scripts/control-lines.sh
+  if [ "$web" = yes ]; then step 網頁測試 same web_tests; fi
+  if [ "$browser" = no ]; then
+    if [ "$mode" = full ]; then left+=("沒跑：瀏覽器"); elif [ "$ui" = yes ]; then left+=("沒跑：瀏覽器，本機與大檢查會跑"); fi
+  else
+    if [ "$ui" = yes ]; then step 瀏覽器配假資料 same node scripts/web-check.mjs; fi
+    if [ "$mode" != small ] && [ "$mode" != near ]; then
+      step 瀏覽器檢查自己有沒有壞 same node scripts/web-check.mjs --self-test
+      step 瀏覽器接真的控制程式 same real_browser
+    fi
   fi
 fi
 
@@ -314,7 +391,13 @@ if [ "$list" = yes ]; then
   exit 0
 fi
 
-if [ ${#bad[@]} -eq 0 ]; then last=全過; else last="紅：$(printf '%s\n' "${bad[@]}" | joined)"; fi
+if [ ${#bad[@]} -eq 0 ]; then
+  last=全過
+  if [ -n "$part" ]; then last="第 ${part%/*} 份過（共 ${part#*/} 份）"; fi # 只是一部分，不能被當成整輪過了
+  if [ "$mode" = near ]; then last="有關的都過（完整的那輪在 GitHub 跑）"; fi
+else
+  last="紅：$(printf '%s\n' "${bad[@]}" | joined)"
+fi
 done_steps+=("${left[@]}")
 printf '%s\n' "${done_steps[@]}" "$last" > "$out/result.txt.new"
 mv "$out/result.txt.new" "$out/result.txt"

@@ -5,6 +5,7 @@
 //! 併成一支的 `all` 照原檔名拆開跑：名字互相包含的不會混，少回報一支、中途被砍、跟 `tests/*.rs` 對不上都算紅。
 //! 只砍腳本那個程序時，正在跑的跟著停、後面的不再起。
 //! 照名單少跑或只跑（`--skip`、`--only`）：沒跑的說得出幾個，名單不對就停下；紅的檔名寫出來給大檢查重跑用。
+//! 分幾台跑（`--elsewhere`、`--no-doc`）：別處會跑的不跑、另外數，不在名單上的照跑；每一份編的都是全部，用同一道指令。
 //! 照名單拿掉幾支測試（`--leave`）、一個檔跑太久就停掉、跑完寫下跑了幾個檔。
 //! 一次一套：同一把鎖被別套拿著就等；外面已經拿著時不等自己；測試起的常駐程式不會把鎖帶走。
 //!
@@ -1000,6 +1001,128 @@ esac
     assert!(ran.all.contains("範例壞了"), "{}", ran.all);
     let red = std::fs::read_to_string(dir.join("target/checks/red-tests.txt")).unwrap();
     assert_eq!(red, "fake/a\n*\n");
+}
+
+/// 分幾台跑時每一份都用同一道指令編全部：少編的話，要直接執行 `foreman-next`、`guard_ask` 的測試在那一台會紅。
+/// `cargo` 是假的，記下每次怎麼被叫的，照真的那支的格式回三個測試檔。
+#[test]
+fn every_part_builds_everything() {
+    let dir = scratch("tp-parts");
+    let body = "touch \"$M/$N\"";
+    let list = write_fakes(&dir, &[fake("a", body), fake("b", body), fake("c", body)]);
+    let crate_dir = dir.join("crates/fake");
+    let artifact = |line: &str| {
+        let (exe, name) = (
+            line.split('\t').next().unwrap(),
+            line.rsplit('\t').next().unwrap(),
+        );
+        format!(
+            r#"{{"reason":"compiler-artifact","profile":{{"test":true}},"executable":"{exe}","manifest_path":"{}/Cargo.toml","target":{{"kind":["test"],"name":"{name}"}}}}"#,
+            crate_dir.display()
+        )
+    };
+    let list = std::fs::read_to_string(list).unwrap();
+    let built: Vec<String> = list.lines().map(artifact).collect();
+    std::fs::write(dir.join("built"), built.join("\n")).unwrap();
+    exec_file::write(
+        &dir.join("bin/cargo"),
+        &format!(
+            r#"#!/bin/sh
+echo "$*" >> '{0}/calls'
+case "$*" in
+metadata*) t='{{"test":true,"kind":["test"]}}'; echo "{{\"packages\":[{{\"targets\":[$t,$t,$t]}}]}}" ;;
+*--no-run*) cat '{0}/built' ;;
+esac
+"#,
+            dir.display()
+        ),
+    );
+    let path = std::env::var("PATH").unwrap();
+    let go = |args: &[&str]| {
+        let _ = std::fs::remove_file(dir.join("calls"));
+        for name in ["a", "b", "c"] {
+            let _ = std::fs::remove_file(dir.join("marks").join(name));
+        }
+        let mut cmd = clean("bash");
+        cmd.env("PATH", format!("{}:{path}", dir.join("bin").display()))
+            .env("FOREMAN_TEST_LOCK", dir.join("lock"))
+            .arg(dir.join("scripts/test-parallel.sh"))
+            .args(args);
+        let ran = finish(&dir, cmd);
+        assert_eq!(ran.code, Some(0), "{args:?}：{}", ran.all);
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        let calls: Vec<String> = calls.lines().map(str::to_string).collect();
+        (ran, calls)
+    };
+    let name = |file: &str, text: &str| {
+        std::fs::write(dir.join(file), text).unwrap();
+        dir.join(file).to_str().unwrap().to_string()
+    };
+    let (skip, away) = (name("skip", "fake/a\n"), name("away", "fake/a\nfake/b\n"));
+    let (whole, plain) = go(&[]);
+    assert_eq!(started(&whole), ["a", "b", "c"]);
+    assert_eq!(
+        plain[0],
+        "test --workspace --locked --no-run --message-format=json-render-diagnostics"
+    );
+    assert!(!plain.iter().any(|c| c.contains("--examples")), "{plain:?}");
+    assert!(plain.iter().any(|c| c.ends_with("--doc")), "{plain:?}");
+    // 第 1 份：範例測試照跑，三次叫 cargo 都一樣。兩份名單都寫的算留給大檢查；沒寫到的 c 照跑。
+    let (first, calls) = go(&["--skip", &skip, "--elsewhere", &away]);
+    assert_eq!(
+        (started(&first), &calls),
+        (vec!["c"], &plain),
+        "{}",
+        first.all
+    );
+    let says = "1 個測試檔：1 過、0 不過；文件裡的範例測試：過；1 個留給大檢查；1 個別處跑；跑了 ";
+    assert!(first.last_line().starts_with(says), "{}", first.all);
+    // 其他份：只少範例測試那一次。
+    let (other, calls) = go(&["--elsewhere", &away, "--no-doc"]);
+    assert_eq!(started(&other), ["c"], "{}", other.all);
+    assert_eq!(calls[..], plain[..plain.len() - 1], "{}", other.all);
+    let says = "1 個測試檔：1 過、0 不過；2 個別處跑；跑了 ";
+    assert!(other.last_line().starts_with(says), "{}", other.all);
+
+    // 這一次真的編出來的旁邊，那兩支都要在，而且是跑得起來的程式。
+    let real = Path::new(env!("CARGO_BIN_EXE_foreman"))
+        .parent()
+        .unwrap()
+        .join("examples");
+    for name in ["foreman-next", "guard_ask"] {
+        let help =
+            "先編：cargo build --locked -p foreman --example foreman-next --example guard_ask";
+        assert!(
+            real.join(name).exists(),
+            "找不到 {}；{help}",
+            real.join(name).display()
+        );
+        let out = Command::new(real.join(name))
+            .arg("--list")
+            .stdin(Stdio::null())
+            .output();
+        // 編成測試程式的話，`--list` 會列出 0 支測試、結束碼 0。
+        let text = String::from_utf8_lossy(&out.unwrap().stdout).into_owned();
+        assert!(!text.contains(" tests, "), "{name} 編成測試程式了：{text}");
+    }
+}
+
+/// 別處跑的那份名單跟 `--skip` 一樣嚴：名字不認得就停。不能跟只跑幾個的混用。
+#[test]
+fn a_wrong_elsewhere_list_stops_before_running() {
+    let (ran, _) = run_named("tp-away-typo", "--elsewhere", "fake/typo\n");
+    assert_eq!((ran.code, started(&ran).len()), (Some(2), 0), "{}", ran.all);
+    let (ran, _) = run_named("tp-away-none", "--elsewhere", "");
+    assert_eq!(started(&ran), ["a", "b", "c"], "{}", ran.all);
+    assert!(!ran.last_line().contains("別處跑"), "{}", ran.all);
+    let dir = scratch("tp-away-only");
+    std::fs::write(dir.join("n"), "fake/a\n").unwrap();
+    let n = dir.join("n");
+    let n = n.to_str().unwrap();
+    for more in [&["--elsewhere", n][..], &["--no-doc"]] {
+        let ran = run_script(&dir, &[&["--only", n], more].concat());
+        assert_eq!(ran.code, Some(2), "{}", ran.all);
+    }
 }
 
 /// 起測試的那層自己出錯（`xargs` 換成跑完回 5 的）：每個檔都過也不能算過，而且說不出是哪個檔。

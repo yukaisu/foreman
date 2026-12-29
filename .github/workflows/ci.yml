@@ -1,7 +1,9 @@
 name: ci
 
 # 小檢查：合進 main、或急修合進 rc/ 之前跑，只跑跟這次改動有關的。全部跑一遍的大檢查在 full.yml，合併之後攢一批跑。
-# PR 分支的 push 不另外跑：開著 PR 時 pull_request 已經會跑，兩個都開分鐘數加倍。
+# 分 5 台同時跑：test 那台跑排版、語法檢查、行數、網頁測試；rust 那 4 台各跑一份後端測試。任何一台紅，這輪就是紅的。
+# 怎麼挑、怎麼分都在 scripts/checks.sh 與 scripts/long-tests.mjs，本機跑的是同一支。要多久看 `node scripts/batch.mjs ci`。
+# PR 分支的 push 不另外跑：開著 PR 時 pull_request 已經會跑，兩個都開會多跑一輪。
 on:
   pull_request:
     branches: [main, 'rc/**'] # rc/ 是急修：把修正挑進正式版那條分支的 PR
@@ -17,31 +19,43 @@ concurrency:
   group: ci-pr-${{ github.event.pull_request.number }}-draft-${{ github.event.pull_request.draft }}
   cancel-in-progress: true
 
+env:
+  # 這兩個跟 packages.yml 要一樣，不然它存的套件用不上。
+  # 這台機器跑完就丟，留給下次用的增量檔用不到，寫它只是多花時間。
+  CARGO_INCREMENTAL: 0
+  # 不留除錯資訊，編得快一點。測試紅了照樣印錯在哪個檔哪一行，只有「一路是誰叫過來的」沒有行號，要看就在本機重跑。
+  CARGO_PROFILE_DEV_DEBUG: 0
+
 jobs:
+  # 兩關互不等待（不寫 needs）：一開工 5 台都看得到，不會有一台還沒出現就被當成全綠。
   test:
-    # 草稿 PR 整關跳過（不佔機器），AI 改到一半那幾次靠本機跑；標成可以審才跑。
+    # 草稿 PR 整關跳過（不佔機器）；標成可以審才跑。
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
-    # 最久是改到編譯設定、久的測試全跑的那種：4 核機器約 6 分半到 8 分鐘（2026-12-24 量），GitHub 的機器有快有慢，會差三成左右。
-    # repo 是私人時機器只有 2 核，但不跑 Rust 測試（見「小檢查」那步），估約 2 到 3 分鐘；設 PR_TESTS=yes 照跑時約 9 到 13 分鐘。
-    # 設 25 是卡住時不要吃到預設的 6 小時。連續十輪「久的全跑」都在 10 分鐘以內，才把這個數字調低。
-    # 比這慢時，先看「測試」那步每行的秒數找出變慢的那個測試檔；加快取只省得到外部套件那十幾秒的編譯。
-    timeout-minutes: 25
-    env:
-      # 這台機器每次都從零編，留給下次用的增量檔用不到，寫它只是多花時間。本機不必設，結果一樣。
-      CARGO_INCREMENTAL: 0
+    # 平常 2 到 3 分鐘。設 15 是卡住時不要吃到預設的 6 小時；常常跑超過 10 分鐘再查為什麼，不要先調高。
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false # 後面的步驟會跑 repo 裡的建置腳本，不把權杖留在工作資料夾
           fetch-depth: 2 # 這輪抓的是 PR 跟它的目標（main 或 rc）合起來的提交，多抓一層才有 HEAD^1（目標那條）可以比
+      # 編好的外部套件：packages.yml 在 main 上存的。這裡只拿不存：PR 裡是還沒審的程式，不能寫進大家共用的那份。
+      # 拿不到就從零編，多花二、三十秒。
+      - name: 拿編好的外部套件
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: packages-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/packages.yml') }}
+          restore-keys: packages-
       # 機器自帶 rustup；不帶參數的 toolchain install 會照 rust-toolchain.toml 裝對的版本。
       # 不靠「第一次叫 cargo 時自動裝」：rustup 已經把那個行為標成之後會拿掉。
       - name: 裝編譯器
         run: |
           rustup toolchain install
           cargo --version
-      # tests/worker_systemd.rs 要真的起使用者層的服務。GitHub 的機器預設沒有開，這步打開並等它好。
+      # 有的測試要真的起使用者層的服務。GitHub 的機器預設沒有開，這步打開並等它好。
       - name: 打開使用者層 systemd
         run: |
           sudo loginctl enable-linger "$(id -un)"
@@ -50,19 +64,49 @@ jobs:
           # 等到真的問得到（systemctl --user 走 $XDG_RUNTIME_DIR/systemd/private，不靠 D-Bus 的連線檔）。
           for _ in $(seq 1 50); do systemctl --user list-units --no-legend >/dev/null 2>&1 && exit 0; sleep 0.2; done
           echo "等了 10 秒，systemctl --user 還是問不到" >&2; systemctl --user list-units --no-legend; exit 1
-      # 跑哪幾步、怎麼挑都在腳本裡，本機跑的是同一支。這台沒裝瀏覽器：改到畫面的，本機與大檢查會看。
-      # repo 是私人時不跑 Rust 測試（每月額度不夠）；公開時不扣額度，照跑。變數 PR_TESTS 可以蓋過：yes 跑、no 不跑。
+      # 這台沒裝瀏覽器：改到畫面的，本機與大檢查會看。後端測試由下面那 4 台跑。
       - name: 小檢查
-        env:
-          PR_TESTS: ${{ vars.PR_TESTS }}
-          PRIVATE: ${{ github.event.repository.private }}
         run: |
           echo "這台機器有 $(nproc) 顆核心"
-          less=()
-          case "${PR_TESTS,,}/$PRIVATE" in
-            no/*) less=(--no-tests) ;;
-            yes/*) ;;
-            */true) less=(--no-tests) ;;
-          esac
-          [ ${#less[@]} -eq 0 ] || echo "::notice::這一輪沒跑 Rust 測試：推之前在本機跑、合併後的大檢查再跑"
-          bash scripts/checks.sh small --base HEAD^1 --no-browser "${less[@]}"
+          bash scripts/checks.sh small --base HEAD^1 --no-browser --no-tests
+  rust:
+    # 每台跑一份後端測試。repo 是私人時整關不開（每月額度不夠，開了一台至少算一分鐘），推之前在本機跑過；公開時不扣額度，照跑。
+    # 變數 PR_TESTS 可以蓋過：yes 跑、no 不跑（不分大小寫）。讀不到是不是私人時照跑。
+    # 條件寫在這裡、不寫在步驟上：步驟自己跳過時，整關照樣是綠的。
+    if: ${{ !github.event.pull_request.draft && vars.PR_TESTS != 'no' && (vars.PR_TESTS == 'yes' || !github.event.repository.private) }}
+    strategy:
+      fail-fast: false # 一份紅了，其他份照樣跑完，一輪看到全部問題
+      matrix:
+        part: [1, 2, 3, 4] # 改台數時，下面的 /4 一起改
+    runs-on: ubuntu-24.04
+    # 全跑時估 5 到 6 分鐘。設 15 的理由同上。慢的時候先看是編譯慢還是哪個測試檔慢：node scripts/batch.mjs ci
+    timeout-minutes: 15
+    steps:
+      # 這幾步為什麼要，見上面 test 同名那幾步。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: 拿編好的外部套件
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: packages-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/packages.yml') }}
+          restore-keys: packages-
+      - name: 裝編譯器
+        run: |
+          rustup toolchain install
+          cargo --version
+      - name: 打開使用者層 systemd
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          for _ in $(seq 1 50); do systemctl --user list-units --no-legend >/dev/null 2>&1 && exit 0; sleep 0.2; done
+          echo "等了 10 秒，systemctl --user 還是問不到" >&2; systemctl --user list-units --no-legend; exit 1
+      - name: 後端測試
+        run: |
+          echo "這台機器有 $(nproc) 顆核心"
+          bash scripts/checks.sh small --base HEAD^1 --part ${{ matrix.part }}/4

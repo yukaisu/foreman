@@ -12,6 +12,7 @@
 //   node scripts/batch.mjs picked <提交>      急修用：不在主分支上的每一筆，都是從主分支挑過來的嗎。0 是、1 不是（印哪幾筆）、2 查不出
 //   node scripts/batch.mjs keeps <正式版那筆> <要裝的>
 //                                             正式版急修過的，要裝的這一筆都有嗎。0 有、1 少了（印哪幾筆）、2 查不出
+//   node scripts/batch.mjs ci                 合併前的小檢查（ci.yml）最近每一輪花幾分鐘、慢在哪、有沒有超過目標。0 沒超過或還不到 5 輪、1 有一類的中位數超過、2 查不到
 //
 // 測試用的環境變數（平常不用給）：BATCH_TICK_MS --wait、--wait-start 每隔多久看一次（預設 30 秒）；BATCH_MAX_TICKS 最多看幾次（預設 200）。
 import { execFileSync, spawn } from 'node:child_process';
@@ -83,7 +84,7 @@ function mark(sha, { state, description }, id = process.env.GITHUB_RUN_ID) {
   gh(`repos/{owner}/{repo}/statuses/${sha}`, '-f', `state=${state}`, '-f', `context=${NAME}`, '-f', `description=${cut(description)}`, ...link);
 }
 
-const clock = (t) => new Date(t).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).replace(/\s+/g, ' '); // 有的 node 在日期與時間中間放特殊的空白
+export const clock = (t) => new Date(t).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).replace(/\s+/g, ' '); // 有的 node 在日期與時間中間放特殊的空白
 export const line = (c) => `${c.oid.slice(0, 8)}  ${c.messageHeadline}`;
 const WORD = { red: '紅　　', broken: '沒跑完', running: '在跑　', none: '　　　' };
 
@@ -296,11 +297,86 @@ function green(sha, github) {
   return found ? 0 : 1;
 }
 
+// ---- 合併前的小檢查花多久 ----
+// 目標幾分鐘。使用者訂的，不自己放寬：做不到就照 README〈小檢查花多久〉先拆慢的，再不行停下來問。
+export const GOALS = { 只改網頁: 3, 一般改動: 6 };
+// 連續幾輪才算數：一兩輪慢多半是那台機器剛好慢。
+export const ENOUGH = 5;
+// 一次看最近幾輪成功的：平常一天十幾輪，夠看兩三天。只改網頁的一直湊不滿 5 輪時再加，最多 100。
+export const LOOKS = 40;
+
+// GitHub 那輪會跑後端測試嗎。private 之外的條件跟 ci.yml 的 rust 那關同一個意思；私人的機器只有 2 核、目標不適用，一律不看。
+export function measured() {
+  if (JSON.parse(gh('repos/{owner}/{repo}')).private) return false;
+  const vars = JSON.parse(gh('repos/{owner}/{repo}/actions/variables?per_page=100')).variables;
+  return vars.find((v) => v.name === 'PR_TESTS')?.value.toLowerCase() !== 'no';
+}
+// 最近成功的幾輪，新的在前。草稿那種整輪跳過的，結論是 skipped，不在裡面。
+export const greenRuns = () => JSON.parse(gh(`repos/{owner}/{repo}/actions/workflows/ci.yml/runs?status=success&per_page=${LOOKS}`)).workflow_runs;
+
+// 一台的紀錄 → 這次算哪一種、每一步幾秒（由久到短）、最久的 3 個測試檔。secs 是那台從頭到尾幾秒。
+export function readLog(text, secs) {
+  const lines = text.split('\n').map((l) => l.replace(/^\uFEFF?\d{4}-\d\d-\d\dT\S+Z /, '').trimEnd());
+  const all = (re) => lines.map((l) => re.exec(l)).filter(Boolean);
+  const kind = all(/^這次算：(\S+)$/)[0]?.[1];
+  const ran = all(/^\d+ 個測試檔：.*；跑了 (\d+) 秒/).at(-1);
+  const steps = all(/^---- (\S+?)：(?:過|第一次紅，再跑過了).*，(\d+) 秒$/).flatMap(([, name, n]) => (
+    // 測試那步包含編譯，分開才看得出慢在哪。
+    name === '測試' && ran ? [['編譯測試', n - ran[1]], ['測試', Number(ran[1])]] : [[name, Number(n)]]));
+  const known = steps.reduce((sum, [, n]) => sum + n, 0);
+  steps.push(['準備機器', Math.max(0, Math.round(secs - known))]);
+  const files = all(/^過 +([\d.]+) 秒 +\S+?\/(\S+)$/).map(([, n, name]) => [name, Math.round(n)]);
+  const longest = (rows) => rows.sort((a, b) => b[1] - a[1]);
+  return { kind: kind in GOALS && steps.length > 1 ? kind : null, steps: longest(steps), files: longest(files).slice(0, 3) };
+}
+// 一句「慢在哪」：最慢那台裡最久的一步；是測試就說最久的那幾個檔。
+const slowest = ({ steps: [[name, secs]], files }) => (name === '測試' && files.length ? `測試：${files.map(([f, n]) => `${f} ${n} 秒`).join('、')}` : `${name}（${secs} 秒）`);
+
+// 一輪花幾分鐘：第一台開工到最後一台結束。後端測試整關跳過的、按過重跑的（沒重跑的那幾台還是上次的時間）回 { skip: true }；讀不出類別或時間的 kind 是 null。
+export function timeOf(run) {
+  const at = Date.parse(run.run_started_at ?? run.created_at);
+  const row = { id: run.id, at, url: run.html_url };
+  if (run.run_attempt > 1) return { ...row, skip: true };
+  const jobs = JSON.parse(gh(`repos/{owner}/{repo}/actions/runs/${run.id}/jobs?per_page=100`)).jobs.filter((j) => j.conclusion !== 'skipped');
+  if (!jobs.some((j) => j.name.startsWith('rust'))) return { ...row, skip: true };
+  const [from, to] = [(j) => Date.parse(j.started_at), (j) => Date.parse(j.completed_at)];
+  const last = jobs.reduce((a, b) => (to(b) > to(a) ? b : a));
+  // 小數一位：跟印出來的、目標用同一種寫法比。
+  const min = Math.round((to(last) - Math.min(...jobs.map(from))) / 6000) / 10;
+  let log = '';
+  try { log = gh(`repos/{owner}/{repo}/actions/jobs/${last.id}/logs`); } catch (e) {
+    // 紀錄過期、不給看是這一輪讀不出來；連不上、太多次是這次沒問到，丟出去下次再問。
+    if (!/HTTP (403|404|410)/.test(why(e)) || /rate limit/i.test(why(e))) throw e;
+  }
+  const got = readLog(log, (to(last) - from(last)) / 1000);
+  return Number.isNaN(min) || !got.kind ? { ...row, kind: null } : { ...row, kind: got.kind, min, slow: slowest(got) };
+}
+export const median = (list) => { const s = [...list].sort((a, b) => a - b); return Math.round((s[(s.length - 1) >> 1] + s[s.length >> 1]) * 5) / 10; };
+
+function ci() {
+  if (!measured()) { console.log('GitHub 現在不跑後端測試（專案是私人的，或變數 PR_TESTS 是 no），沒有時間可看'); return 0; }
+  const rounds = greenRuns().map(timeOf).filter((r) => r.kind);
+  let over = false;
+  for (const [kind, goal] of Object.entries(GOALS)) {
+    const mine = rounds.filter((r) => r.kind === kind);
+    if (!mine.length) { console.log(`${kind}：最近 ${LOOKS} 輪裡沒有（目標 ${goal} 分鐘）`); continue; }
+    const mid = median(mine.map((r) => r.min));
+    const few = mine.length < ENOUGH;
+    if (!few && mid > goal) over = true;
+    const how = few ? `還不到 ${ENOUGH} 輪，先不下結論` : mid > goal ? `超過 ${(mid - goal).toFixed(1)} 分鐘` : '達到';
+    console.log(`${kind}：量了 ${mine.length} 輪，中位數 ${mid.toFixed(1)} 分鐘（目標 ${goal} 分鐘，${how}）`);
+    console.log(`  最近一輪主要慢在${mine[0].slow}`);
+    for (const r of mine) console.log(`  ${clock(r.at)}  ${r.min.toFixed(1)} 分鐘　慢在${r.slow}　${r.url}`);
+  }
+  return over ? 1 : 0;
+}
+
 export const why = (e) => String(e.stderr || e.message).trim();
 async function main([what, arg, ...rest]) {
   if (what === 'due' && arg && !rest.length) return due(arg);
   if (what === 'end' && !arg) return end();
   if (what === 'local' && !arg) return local();
+  if (what === 'ci' && !arg) return ci();
   if (what === 'green' && arg === '--github' && rest.length === 1 && rest[0]) return green(rest[0], true);
   if (what === 'green' && arg !== '' && arg !== '--github' && !rest.length) return green(arg);
   if (what === 'state' && arg && !arg.startsWith('--') && (!rest.length || (rest.length === 1 && rest[0] === '--wait-start'))) return state(arg, rest.length === 1);
@@ -312,7 +388,7 @@ async function main([what, arg, ...rest]) {
     if (!all.length) return show(recent(branch));
     if (all.length === 1 && all[0] === '--wait') return wait(branch);
   }
-  console.error(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(3, 14).map((l) => l.slice(5)).join('\n'));
+  console.error(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(3, 15).map((l) => l.slice(5)).join('\n'));
   return 2;
 }
 

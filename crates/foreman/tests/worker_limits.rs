@@ -9,7 +9,7 @@
 mod workspace_common;
 
 use foreman::engine::program::message::{ProgramFinish, ProgramOutcome, read_finish, write_order};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use workspace_common::site;
 use workspace_common::unit::{self, CAPPED, EAT};
 
@@ -212,8 +212,8 @@ fn nothing_eats_memory_without_an_end() {
         "do head -c 20000000 /dev/ze",
         "symlink(\"/dev/ze",
     ];
-    let tests = |name| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(name);
-    let mut dirs = vec![tests("tests"), tests("../foreman-core/tests")];
+    let krate = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut dirs = vec![krate.join("tests"), krate.join("../foreman-core/tests")];
     let (mut seen, mut bad) = (0, Vec::new());
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
