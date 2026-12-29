@@ -478,6 +478,21 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             from: Some(from),
             to,
         } => format!("類型從「{}」改成「{}」", type_name(from), type_name(to)),
+        // 全文太長，改前改後由 `brief_lines` 另外印。
+        Note::BriefChanged {
+            who,
+            purpose,
+            about,
+            why,
+            ..
+        } => {
+            let who = match who.as_str() {
+                LOOK_EDITOR => "編輯器裡的 AI ",
+                _ => "使用者",
+            };
+            let what = brief_what(purpose.is_some(), about.is_some());
+            format!("{who}改了{what}，原因：「{}」", plain(why))
+        }
         Note::Retitled { from, to } => format!("標題從「{from}」改成「{to}」"),
         Note::StreamChanged {
             from: None,
@@ -814,6 +829,52 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             to: None,
         } => "主線改成沒有".into(),
     }
+}
+
+/// 改了哪幾樣。
+pub fn brief_what(purpose: bool, about: bool) -> &'static str {
+    match (purpose, about) {
+        (true, true) => "目標和說明",
+        (false, true) => "說明",
+        _ => "目標",
+    }
+}
+
+/// 一段文字，前面接 `head`：一行的接在後面，好幾行的另起、每行縮排（抄了哪一行都不會被當成這份自己的）。
+pub fn block(head: &str, body: &str) -> Vec<String> {
+    if body.lines().count() < 2 {
+        return vec![format!("{head}：{}", plain(body))];
+    }
+    let mut out = vec![format!("{head}：")];
+    out.extend(
+        super::discuss::lines_plain(body)
+            .into_iter()
+            .map(|l| format!("  {l}")),
+    );
+    out
+}
+
+/// 換目標、說明那筆歷史的全文：改前、改後、照舊目標寫的哪裡對不上。別種是空的。
+pub fn brief_lines(n: &Note) -> Vec<String> {
+    let Note::BriefChanged {
+        purpose,
+        about,
+        clash,
+        ..
+    } = n
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (name, swap) in [("目標", purpose), ("說明", about)] {
+        if let Some(s) = swap {
+            let from = s.from.as_deref().unwrap_or("（沒寫）");
+            out.extend(block(&format!("{name}改前"), from));
+            out.extend(block(&format!("{name}改後"), &s.to));
+        }
+    }
+    out.extend(clash.iter().flat_map(|c| block("對不上的", c)));
+    out
 }
 
 /// 授權那格的按鈕字：`plan`、`merge`、`through` 寫成畫面上的字，其他照原字（只有手改的資料會有）。

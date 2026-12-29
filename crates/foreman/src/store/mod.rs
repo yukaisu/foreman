@@ -29,6 +29,8 @@ mod wake;
 pub mod writer;
 
 /// 給寫交接的 AI 看的：要改別的專案的檔的小事能歸到哪裡。
+/// 換目標與說明。
+pub use apply::brief::{BriefLook, MOVED_HEAD, is_ours};
 pub use apply::chore_home::Elsewhere;
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
 pub use apply::grant::{ThroughStop, is_plan_review, through_stop};
@@ -375,6 +377,20 @@ pub struct LookAct {
     pub why: Option<Words>,
     pub actor: Actor,
     /// 編輯器裡的 AI 下的（同 `Act::editor`）：標得上、拿不掉。
+    pub editor: bool,
+}
+
+/// 換掉目標、說明（至少給一樣）。收不收都在 `store/brief.rs`，跟寫入同一筆交易。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BriefAct {
+    pub job: JobId,
+    pub purpose: Option<Words>,
+    pub about: Option<Words>,
+    /// 照舊目標寫好的哪裡對不上；有寫好的東西時一定要有。
+    pub clash: Option<Words>,
+    pub why: Words,
+    pub actor: Actor,
+    /// 編輯器裡的 AI 下的（同 `Act::editor`）：只記進歷史，一樣收。
     pub editor: bool,
 }
 
@@ -2260,6 +2276,11 @@ pub enum StoreError {
         job: JobId,
         why: String,
     },
+    /// 目標、說明不能這樣改（`job edit`）。`why` 是原因。這次確定沒寫。
+    BriefRefused {
+        job: JobId,
+        why: String,
+    },
     /// 新面板的〔新增工作〕〔升級成子專案〕不收；字串是給使用者看的整句原因。這次確定沒寫。
     LaneRefused(String),
     /// 專案登記過、還沒查過跑不跑得起來（或查過沒過）：不開會碰程式碼的工作。`why` 是現在怎樣，怎麼辦由印的一方接（`probe::next_steps`）。
@@ -2474,6 +2495,9 @@ impl fmt::Display for StoreError {
             }
             StoreError::LookRefused { job, why } => {
                 write!(f, "工作 {job} 不能這樣標：{why}；什麼都沒改")
+            }
+            StoreError::BriefRefused { job, why } => {
+                write!(f, "工作 {job} 的目標和說明不能這樣改：{why}；什麼都沒改")
             }
             StoreError::LaneRefused(why) => write!(f, "{why}"),
             StoreError::MergeOnWeb { job, pr } => write!(

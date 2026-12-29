@@ -885,10 +885,11 @@ impl<'a> Snap<'a> {
         )?;
         put(
             &format!(
-                "SELECT m.merged_into, m.id, m.title, m.place_since, m.about, \
+                "SELECT m.merged_into, m.id, m.title, m.place_since, {}, \
                  (SELECT CAST(json_extract(h.note, '$.from') AS TEXT) FROM history h WHERE h.job_id = m.id \
                   AND h.kind = 'retitled' ORDER BY h.seq LIMIT 1) \
-                 FROM jobs m WHERE m.merged_into {THESE} ORDER BY m.place_since, m.id"
+                 FROM jobs m WHERE m.merged_into {THESE} ORDER BY m.place_since, m.id",
+                super::apply::brief::first_sql("about", "m")
             ),
             &|s, r| {
                 s.merged_in.push(MergedRow {

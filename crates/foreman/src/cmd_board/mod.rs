@@ -4,7 +4,7 @@
 //! - `undo [--code <碼>]`：搬進來、還沒動過的整批放棄（`undo.rs`）；沒帶碼只印會退哪幾件。
 //!
 //! 看板只讀（`read.rs`）；怎麼搬全在 `plan.rs`，不碰磁碟與資料檔。不改資料檔的結構：搬來的靠 `moved_from`
-//! 與說明的開頭認（`plan::is_ours`）。
+//! 與說明的開頭認（`crate::store::is_ours`）。
 //!
 //! 結束碼：0 照做了或沒有要做的；1 沒帶碼、碼對不上，或資料檔不收；2 參數、看板資料夾錯，或不收這個人下的；
 //! 3 另一個搬看板的指令正在跑；其他照 `cmd_job::code`。
@@ -228,7 +228,7 @@ fn moved(read: &Read) -> Option<(String, Moved)> {
     let (job, old, about, reason, now) = match read {
         Read::Ok(r) => {
             let row = &r.row;
-            let ours = plan::is_ours(row.moved_from.as_deref(), row.about.as_deref());
+            let ours = crate::store::is_ours(row.moved_from.as_deref(), row.about.as_deref());
             let now = match (row.place, &row.job.status) {
                 (Place::Dropped, _) | (_, Status::Cancelled) => MovedNow::Dropped,
                 (_, Status::Done) => MovedNow::Done,
@@ -252,7 +252,7 @@ fn moved(read: &Read) -> Option<(String, Moved)> {
             (u.id, &u.moved_from, &u.about, &u.dropped_reason, now)
         }
     };
-    let ours = plan::is_ours(old.as_deref(), about.as_deref());
+    let ours = crate::store::is_ours(old.as_deref(), about.as_deref());
     if ours && reason.as_deref() == Some(UNDONE) {
         return None;
     }

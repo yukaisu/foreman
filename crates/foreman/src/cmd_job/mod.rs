@@ -13,6 +13,7 @@ pub mod act;
 pub mod args;
 pub mod criteria;
 pub mod discuss;
+pub mod edit;
 pub mod leftover;
 pub mod list;
 pub mod new;
@@ -115,6 +116,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Detach { db, .. }
         | Cmd::Wait { db, .. }
         | Cmd::HoldPlan { db, .. }
+        | Cmd::Edit { db, .. }
         | Cmd::Settle { db, .. }
         | Cmd::TakeBack { db, .. }
         | Cmd::Block { db, .. }
@@ -186,6 +188,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             why,
             ..
         } => act::wait(&ctx, job, seen, Rearrange::Wait { after, not_after }, why),
+        Cmd::Edit { job, cmd, .. } => edit::run(&ctx, job, &cmd),
         Cmd::HoldPlan { job, seen, why, .. } => act::hold_plan(&ctx, job, seen, why),
         Cmd::Settle {
             item, how, said, ..
@@ -340,6 +343,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::BadUnder { .. }
         | StoreError::RearrangeRefused { .. }
         | StoreError::LookRefused { .. }
+        | StoreError::BriefRefused { .. }
         | StoreError::LaneRefused(_)
         | StoreError::WaitRefused { .. }
         | StoreError::MergeOnWeb { .. }
