@@ -1135,6 +1135,48 @@ fn after_merging_only_the_handoff_still_reads_the_note() {
     }
 }
 
+/// 計畫的題目交出去之後才存的筆記，接手時說那份計畫沒讀到它；交出去之前存的、正在照它重寫的不說。
+#[test]
+fn a_plan_written_before_the_note_is_said_so() {
+    let mut w = World::empty("takeover-plan-note");
+    let job = w.open("job", "庫存", PLAN_REVIEW, true);
+    let run = || i64::try_from(w.run(job)).unwrap();
+    let handed = |run: i64, at: i64| {
+        let sql = "UPDATE effects SET done_at = ?3 WHERE job_id = ?1 AND json_extract(effect, '$.run') = ?2";
+        w.exec(sql, [job, run, at]);
+    };
+    let said = || {
+        let all = takeover(&w.db, &job.to_string()).1;
+        part(&all, "上次談到哪").contains("現在這份計畫寫的時候還沒有這份筆記。\n第 1 份，")
+    };
+    w.exec(
+        "INSERT INTO job_talks VALUES (?1, 1, '談定：有或沒有', 500)",
+        [job],
+    );
+    assert!(!said(), "還沒有計畫");
+    let first = run();
+    handed(first, 400);
+    assert!(said(), "正在寫的那次交出去之後才存的");
+    w.text(job, first, "plan", "只做 CSV");
+    w.pass(job, Default::default(), serde_json::json!({}));
+    assert!(said(), "計畫寫好了");
+    handed(first, 500);
+    assert!(said(), "同一毫秒當沒讀到");
+    handed(first, 501);
+    assert!(!said(), "題目交出去之前就存了");
+    handed(first, 400);
+    // 審完、退回重寫：題目還沒交出去時還是舊的那份，交出去之後就讀到了。
+    w.pass(job, Default::default(), serde_json::json!({}));
+    let row = store_common::readable(w.reader.job(job).unwrap().unwrap()).row;
+    let (run_now, seen) = (w.run(job), row.version);
+    let note = "照新談的改".to_string();
+    let reject = Event::Reject { run: run_now, note };
+    w.event(job, reject, Actor::Web { seen });
+    assert!(said(), "重寫的題目還沒交出去");
+    handed(run(), 600);
+    assert!(!said(), "正在照它重寫");
+}
+
 fn cli_show(db: &Path, job: &str) -> String {
     let show = ["job", "show", job, "--db"];
     let out = Command::new(EXE).args(show).arg(db).output().unwrap();

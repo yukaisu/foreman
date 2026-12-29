@@ -16,11 +16,12 @@ use crate::store::codes::label;
 use crate::store::read::Reader;
 use crate::store::said::SaidOption;
 use crate::store::snap::QuestionRow;
-use crate::store::{By, JobId, Read, Readable, StoreError, Unreadable};
+use crate::store::{By, JobId, Millis, Read, Readable, StoreError, Unreadable};
 use crate::taipei::{day_clock, month_day};
 use foreman_core::decide::{Note, Status, Why, locks_criteria, shown_criteria};
 use foreman_core::needs_you::{GateAsk, GateKind, YouKind, ask_at, gate_ask, touches_ui};
 use foreman_core::place::{Place, may_go};
+use foreman_core::said::PLAN;
 use foreman_core::table::{Body, Table};
 
 const GUIDE: &str = include_str!("takeover.md");
@@ -60,7 +61,8 @@ pub fn run(ctx: &Ctx, job: JobId) -> u8 {
 
 /// 狀態讀不出來的：只印得出存著的那幾欄，結束碼 1。
 fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> Result<u8, StoreError> {
-    let talk = last_talk(ctx, reader, u.id, &label(u.id, u.code.as_deref()))?;
+    // 不知道在哪一格，也就不知道是不是正在重寫計畫：不比。
+    let talk = last_talk(ctx, reader, u.id, &label(u.id, u.code.as_deref()), None)?;
     say(&plain(&format!("接手{}", unreadable_line(u))));
     talk.iter().for_each(|l| say(l));
     say("\n## 怎麼帶使用者談\n這件的狀態讀不出來，請他到面板處理。\n\n## 這件工作");
@@ -69,12 +71,29 @@ fn unreadable(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> Result<u8, StoreErr
     Ok(code)
 }
 
-/// 讀完再開口、存下一份的整行指令（`--seen` 填好）、上次談到哪。筆記每行縮排，抄了哪一行都不會被當成這份自己的。
+/// 現在這份計畫的題目何時交給 AI；正在寫、題目已經交出去的，看這一次的。還沒交過、查不到時間是 `None`。
+fn plan_asked_at(reader: &Reader, r: &Readable) -> Result<Option<Millis>, StoreError> {
+    if let (Status::Running { step, run }, Some(table)) = (&r.row.job.status, &r.table)
+        && gives_plan(table, *step)
+        && let Some(at) = reader.handed_times()?.get(&(r.row.id, *run))
+    {
+        return Ok(Some(*at));
+    }
+    reader.text_handed_at(r.row.id, PLAN)
+}
+
+fn gives_plan(table: &Table, step: usize) -> bool {
+    let body = table.steps.get(step).map(|s| &s.body);
+    matches!(body, Some(Body::Ai { gives, .. }) if gives.iter().any(|g| g == PLAN))
+}
+
+/// 讀完再開口、存下一份的整行指令（`--seen` 填好）、上次談到哪。`plan_at` 是現在這份計畫的題目何時交給 AI（`plan_asked_at`）。筆記每行縮排，抄了哪一行都不會被當成這份自己的。
 fn last_talk(
     ctx: &Ctx,
     reader: &Reader,
     job: JobId,
     name: &str,
+    plan_at: Option<Millis>,
 ) -> Result<Vec<String>, StoreError> {
     let talk = reader.job_talk(job)?;
     let seen = talk.as_ref().map_or(0, |t| t.n);
@@ -87,6 +106,9 @@ fn last_talk(
     match talk {
         None => out.push("還沒有人在編輯器裡談過這件。".to_string()),
         Some(t) => {
+            if plan_at.is_some_and(|at| t.at >= at) {
+                out.push("現在這份計畫寫的時候還沒有這份筆記。".to_string());
+            }
             out.push(format!(
                 "第 {} 份，{} 在編輯器裡談的時候由 AI 記的。不是使用者的原話，也不算核准：",
                 t.n,
@@ -123,6 +145,7 @@ fn readable(
         reader,
         job,
         &label(job, row.code.as_deref()),
+        plan_asked_at(reader, r)?,
     )?);
     let mut section = |title: &str, lines: Vec<String>| {
         if !lines.is_empty() {
