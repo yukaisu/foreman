@@ -308,7 +308,7 @@ fn usage_for(args: &[&str]) -> (String, Option<String>) {
     let page = |lines: &[String]| format!("用法：\n{}\n{db}", lines.join("\n"));
     let full = |some: &[&Entry]| {
         let lines = some.iter().flat_map(|e| &e.lines);
-        page(&lines.map(|l| l.to_string()).collect::<Vec<_>>())
+        page(&lines.map(ToString::to_string).collect::<Vec<_>>())
     };
     let names = names(args);
     let one = names.first().copied().unwrap_or("help");
