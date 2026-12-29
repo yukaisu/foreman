@@ -203,7 +203,8 @@ export function renderDrawer(d, it, nav, env, enter) {
         d.from ? h('button', { class: 'from', type: 'button', title: d.from.title, 'data-k': 'from', on: { click: () => env.on.open(d.from.id) } }, `從 ${d.from.code} 來`) : null),
       d.track ? h('div', { class: 'sts' }, d.track.names.map((n, i) => h('span', { class: `${tone(d.track.columns[i])} ${i < d.track.at ? 'past' : i === d.track.at ? 'cur' : ''}` }, n))) : null),
     h('div', { class: 'cards' }, h('section', { class: `story${need ? ' mine' : ''}` },
-      h('div', { class: 'now-h' }, state(d.status), age(d.age)), h('dl', {}, d.rows.map(line)), choices(it.job, env),
+      h('div', { class: 'now-h' }, state(d.status), age(d.age)), h('dl', {}, d.rows.map(line)),
+      d.left ? h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'left', on: { click: () => env.on.other('list') } }, '看剩下的事')) : null, choices(it.job, env),
       d.note ? h('div', { class: 'memo', 'data-row': 'note' }, h('span', {}, '備註'), h('p', {}, d.note)) : null), sheet(it.view, it.tab, env)),
     renderAct(it.job, it.view, it.tab, env)));
   if (old === String(d.id)) box.querySelector('.cards').scrollTop = top;

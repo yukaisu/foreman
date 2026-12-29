@@ -23,7 +23,8 @@ export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome
 // flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。
 // host：這些內容畫在哪個外框裡。預設是原本首頁的右側面板；新面板（work.js）交自己的一份。
 //   key() 現在開著哪個、redraw() 重畫、show(分頁)、close()、snoozed() 選好晚點提醒之後、picks 選項由外框自己畫、
-//   waits 這幾顆也要等內容讀到才按得動（NEEDS_PANEL 以外的）
+//   waits 這幾顆也要等內容讀到才按得動（NEEDS_PANEL 以外的）、
+//   reloads 內容還沒定下來時（暫停後正在停下）那個外框會自己重抓、yours(編號) 那件剩下的事裡幾件要使用者決定（外框自己有寫這個數字才給）
 const HOME = {
   key: homePanel.panelKey, redraw: homePanel.redrawPanel, show: homePanel.showTab, close: homePanel.closePanel,
   // 面板關掉、總表「晚點提醒 N 件」那行亮一下，看得到那件去了哪。
@@ -699,7 +700,7 @@ const pasteLine = (say, line) => h('div', { class: 'paste' }, h('div', {}, say),
 
 // 暫停的工作做到一半的程式在哪、怎麼抓回去，加〔複製給編輯器的 AI〕（B84，只在畫面上動）。字在 paused.js。
 function pausedBlock(job, data) {
-  const rows = pausedRows(job, data).map(([k, say, line]) => kv(k, str(line) ? pasteLine(say, line) : say));
+  const rows = pausedRows(job, data, deps.host.reloads).map(([k, say, line]) => kv(k, str(line) ? pasteLine(say, line) : say));
   const text = pausedText(job, data);
   if (!text) return rows;
   const key = `paused:${job.id}`;
@@ -801,7 +802,7 @@ function generalRows(job, S, data, ctx) {
     kv('現在在做', retry ? retryDoing(job, retry) : job.state === 'working' || job.state === 'ai_gone' ? str(job.ai?.doing) ?? (kidsBar(job) ? null : childLine(job.children)) : null),
     ...leadRows(job, data, ctx),
     kv('卡在哪', retry ? retryBox(retry, ctx) : null),
-    kv('在等什麼', slot === 'waiting' && (job.place === 'this_week' || job.card?.wait) ? waitsText(job.waits_for, ctx.tz, job.card?.wait) : null),
+    kv('在等什麼', slot === 'waiting' && (job.place === 'this_week' || job.card?.wait) ? waitsText(job.waits_for, ctx.tz, job.card?.wait, deps.host.yours?.(job.id)) : null),
     kv('做出了', job.delivered),
     ...(job.buttons?.B25 ? sourceBlocks(job, data, ctx, 'ahead') : []),
     kv('PR', prLine(job)),

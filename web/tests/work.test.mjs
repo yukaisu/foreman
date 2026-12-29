@@ -6,7 +6,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { classify, tabCount } from '../js/board.js';
 import { okHere } from '../js/dom.js';
 import { BLOCKED_LABEL, KIND_LABEL } from '../js/text.js';
-import { columnOf, detailOf, footOf, hits, lanesOf, modelOf, statusOf, SYS_MAX, visible } from '../js/work-data.js';
+import { columnOf, detailOf, footOf, hits, lanesOf, leftOf, modelOf, statusOf, SYS_MAX, visible } from '../js/work-data.js';
 import { wrapOf } from '../js/wrap.js';
 
 const tz = 'Asia/Taipei';
@@ -232,6 +232,40 @@ test('頁尾：系統提醒寫得出原因，按鈕沒開也寫，換新版不�
   assert.deepEqual([f.sys.bold, f.sys.more, f.fresh], ['系統提醒：', '等 2 則', true]);
   assert.match(foot({}, { transport: 'down' }).sys.bold, /^連不上，資料停在/);
   assert.equal(foot({ revisions: [{ id: 1 }], reports: [{ id: 1, job: null, seen: false }, { id: 2, job: null, seen: true }] }).other, 2);
+});
+
+// 停在收尾、還有事要使用者決定的：算在來源那張卡上，頁尾不再算一次。
+const wrapped = (items, ...jobs) => {
+  const s = { jobs, wrap_up: { blocks: [{ id: 1, name: '塊', items: items.map((x, i) => ({ id: i + 1, live: true, you: true, job: null, ...x })) }], dropped: [], done: [] } };
+  return leftOf(wrapOf(s));
+};
+const ending = (o = {}) => job({ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: 2 }, ...o });
+test('剩下的事有要你決定的，來源那件算需要你處理；全是 AI 會做的照舊等著', () => {
+  const see = (left, j = ending()) => { const s = statusOf(j, { tz, left: left.get(j.id) }); return [...said(s), s.todo, s.left ?? 0]; };
+  const one = { from: { id: 1 }, what: '示意圖要不要換' };
+  assert.deepEqual(see(wrapped([one], ending())), ['need', '需要你處理・剩 1 件事要你決定', '決定：示意圖要不要換', 1]);
+  assert.deepEqual(see(wrapped([one, { ...one, what: '乙' }], ending())), ['need', '需要你處理・剩 2 件事要你決定', '決定剩下的 2 件事', 2]);
+  const waiting = ['wait', '等你通知・剩 2 件事沒處理', '處理剩下的 2 件事', 0];
+  assert.deepEqual(see(wrapped([{ ...one, you: false }], ending())), waiting);
+  // 變成的那件工作自己有卡；放棄了的又回到使用者手上。
+  const became = (o) => wrapped([{ ...one, job: { id: 2 } }], ending(), job({ id: 2, ...o }));
+  assert.deepEqual(see(became({ state: 'needs_you', you: you('merge') })), waiting);
+  assert.equal(see(became({ place: 'dropped', state: null }))[3], 1);
+  // 暫停的不算在卡上，頁尾才不會少算。
+  assert.deepEqual(see(wrapped([one], ending()), ending({ place: 'paused' })).filter((_, i) => i !== 2), ['paused', '暫停', 0]);
+  const m = modelOf({ jobs: [ending()] }, { now, tz, left: wrapped([one], ending()) });
+  assert.deepEqual([m.need, m.cards[0].left, m.cards[0].age], [1, 1, null]);
+  const d = detailOf(ending(), { now, tz, left: wrapped([one], ending()).get(1) });
+  assert.deepEqual([d.status.kind, d.left, d.rows.at(-1).text], ['need', 1, '決定：示意圖要不要換']);
+});
+
+test('收尾那份假資料：603 號卡 3 件，來源已經結束的 3 件不出卡、留給頁尾', () => {
+  const s = fixtures.find(([f]) => f === 'wrap-up.json')[1].snapshot;
+  const wrap = wrapOf(s);
+  const m = modelOf(s, { now, tz, left: leftOf(wrap) });
+  assert.deepEqual(m.cards.filter((c) => c.left).map((c) => [c.id, c.kind, c.left]), [[603, 'need', 3]]);
+  assert.equal(m.cards.find((c) => c.id === 601).kind, 'wait');
+  assert.equal(wrap.count - wrap.jobs.size - 3, 3);
 });
 
 test('同站連結只收新面板與原本的首頁', () => {

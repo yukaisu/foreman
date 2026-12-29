@@ -426,10 +426,11 @@ export function waitText(w, timeZone) {
 }
 
 // 在等什麼：「等「A」做完，等到 12/11 09:00。」；null 是「馬上接著走。」。使用者設了等待的（wait 有值）照那一筆寫。
-export function waitsText(w, timeZone, wait = null) {
+// yours：剩下的事裡要使用者決定的幾件；跟總數不同時一起寫，兩個數字才不會像算錯。
+export function waitsText(w, timeZone, wait = null, yours = 0) {
   if (wait) return waitText(wait, timeZone);
   if (!w) return '馬上接著走。';
-  if (w.leftovers > 0) return `還有 ${w.leftovers} 件剩下的事沒處理。`;
+  if (w.leftovers > 0) return `還有 ${w.leftovers} 件剩下的事沒處理${yours > 0 && yours < w.leftovers ? `，其中 ${yours} 件要你決定` : ''}。`;
   if (w.leftovers === -1) return '沒有交過剩下的事清單，要你看過再核准。';
   const parts = [];
   const jobs = (Array.isArray(w.jobs) ? w.jobs : []).filter((j) => j && typeof j === 'object');
