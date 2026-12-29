@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
 import * as homePanel from './panel.js';
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
@@ -1004,8 +1004,8 @@ export const sentBackSay = (job) => (job.through ? () => '完成：做到好停�
 // 沒停下等你的工作的〔暫停〕：正在做的會把 AI 停下來，其他的只是移開。
 export function pauseNote(job) {
   return ['working', 'ai_gone'].includes(job.state)
-    ? '〔暫停〕：AI 停下來，做到一半的留著，移到左欄「暫停」；之後按〔回本週〕再按〔開始〕，從這一步重新做。'
-    : `〔暫停〕：移到左欄「暫停」；要做時按〔回本週〕${job.approved_waiting_start === true ? '、〔開始寫程式〕，' : ''}再按〔開始〕。`;
+    ? '〔暫停〕：AI 停下來，做到一半的留著，移到左欄「暫停」；之後按〔繼續〕再按〔開始〕，從這一步重新做。'
+    : `〔暫停〕：移到左欄「暫停」；要做時按〔繼續〕${job.approved_waiting_start === true ? '、〔開始寫程式〕，' : ''}再按〔開始〕。`;
 }
 
 // 〔放棄〕旁邊寫的幾句；那件沒有這顆就是空的。從剩事來的要寫那件剩事會去哪：後端在那顆標了 settles 的一起記成不用做，
@@ -1272,7 +1272,7 @@ export function footParts(job, ctx, entry = null) {
       if (job.buttons?.B25 && !isYou) more.push(ahead());
       if (job.look) more.push(look());
       if (job.kind === 'umbrella' && slot !== 'finished') more.push(checkbox(ctx, rs, job, 'B16', '子線計畫審過就直接做', job.grants?.children_plan), checkbox(ctx, rs, job, 'B55', '子線審過就自己合', job.grants?.children_merge));
-      line.push(b('B38', '回本週', { cls: '', okText: () => '完成：移到本週' }), b('B39', '→ 本週', { cls: '', okText: () => '完成：移到本週' }));
+      line.push(b('B38', '繼續', { cls: '', okText: (r) => `完成：${resumedText(r.job)}` }), b('B39', '→ 本週', { cls: '', okText: () => '完成：移到本週' }));
       if (job.place === 'undecided' && (job.buttons?.B31 || mergeHeld(job))) line.push(...newJobActs(job, ctx, rs));
       // 還沒合併的都停得掉；哪些有哪顆由後端給（press/table.rs）。
       line.push(b('B22', '暫停', { okText: () => '完成：移到「暫停」' }), b('B23', '放棄', { reason: true }));

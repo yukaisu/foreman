@@ -204,7 +204,7 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
       await settled(`暫不處理・${says}`, ways, value ? 'wait' : 'paused', says);
       await tap(btn(value ? 'B88' : 'B38'));
       if (value) await asked(ways, `${says}之後不再等待`);
-      else await until('移回本週：該離開暫停', async () => (await jobOf(ways))?.place === 'this_week');
+      else await until('按〔繼續〕：該離開暫停', async () => (await jobOf(ways))?.place === 'this_week');
     }
 
     // ---- 新增工作 ----

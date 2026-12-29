@@ -381,7 +381,7 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
     assert.ok(notes({ ...j, words }).join('').includes(want), notes({ ...j, words }).join(''));
     assert.ok(!notes({ ...j, words: [] }).join('').includes('另開一件'));
   }
-  // 暫停中的卡只有〔回本週〕〔放棄〕：不叫他按卡上沒有的〔這幾句不用了，…〕。
+  // 暫停中的卡只有〔繼續〕〔放棄〕：不叫他按卡上沒有的〔這幾句不用了，…〕。
   for (const state of ['checking', 'closed']) {
     const paused = job(null, { place: 'paused', pr: { state } });
     assert.deepEqual(notes({ ...paused, words }), notes({ ...paused, words: [] }), state);
@@ -423,9 +423,9 @@ test('〔重試〕〔跳過〕〔暫停〕旁邊寫的：從哪一步重來、�
   assert.match(skipSay({ skip: 'cleanup' })[1], /資料夾與 GitHub 上的分支都留著.*「資料夾與分支沒清」等你決定/);
   assert.equal(skipSay({ skip: 'other', step: '通知' })[0], '跳過「通知」，記成剩下的事');
   for (const state of ['working', 'ai_gone']) assert.match(pauseNote({ state }), /^〔暫停〕：AI 停下來，做到一半的留著/);
-  for (const state of ['waiting', 'not_started']) assert.equal(pauseNote({ state }), '〔暫停〕：移到左欄「暫停」；要做時按〔回本週〕再按〔開始〕。');
-  // 等按〔開始寫程式〕的：回本週後要先按它，〔開始〕才會出現。
-  assert.equal(pauseNote({ state: 'not_started', approved_waiting_start: true }), '〔暫停〕：移到左欄「暫停」；要做時按〔回本週〕、〔開始寫程式〕，再按〔開始〕。');
+  for (const state of ['waiting', 'not_started']) assert.equal(pauseNote({ state }), '〔暫停〕：移到左欄「暫停」；要做時按〔繼續〕再按〔開始〕。');
+  // 等按〔開始寫程式〕的：按〔繼續〕之後要先按它，〔開始〕才會出現。
+  assert.equal(pauseNote({ state: 'not_started', approved_waiting_start: true }), '〔暫停〕：移到左欄「暫停」；要做時按〔繼續〕、〔開始寫程式〕，再按〔開始〕。');
 });
 
 test('做到好開著時：〔開始〕〔這次照樣審完合併〕不再說等你按〔合併〕，〔退回去修〕說做到好停了；沒開照舊', () => {

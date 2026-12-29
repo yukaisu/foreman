@@ -911,7 +911,8 @@ test('throughLine：摘要那行寫開著、停下的原因、移出本週要怎
   assert.equal(throughLine(job(null), TZ), null);
   assert.equal(throughLine(job({ at: NOW, stopped: null }), TZ), `開著（${clock(NOW, TZ)} 起）`);
   assert.equal(throughLine(job({ at: NOW, stopped: { why: 'criteria_changed', raw: null } }), TZ), '停下來了：審過之後你改了完成條件');
-  assert.equal(throughLine(job({ at: NOW, stopped: null }, 'paused'), TZ), '開著，移回本週才接著做；要停先移回本週。');
+  assert.equal(throughLine(job({ at: NOW, stopped: null }, 'paused'), TZ), '開著，按〔繼續〕再按〔開始〕才接著做；要停先按〔繼續〕。');
+  assert.equal(throughLine(job({ at: NOW, stopped: null }, 'later'), TZ), '開著，移回本週才接著做；要停先移回本週。');
   // 有話還沒人照做：那幾句就列在上面，這格不再講一次；為了別的停下照寫原因。
   const words = [{ at: NOW, text: '先別合' }];
   const held = (why, kind) => ({ ...job({ at: NOW, stopped: { why, raw: null } }), you: { kind }, words });

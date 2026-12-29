@@ -3643,7 +3643,7 @@ async function checkWaysOut(page, width) {
   await again();
   const doing = await see(458, '6-working', {
     labels: '暫停、放棄', blue: '',
-    notes: ['〔暫停〕：AI 停下來，做到一半的留著，移到左欄「暫停」；之後按〔回本週〕再按〔開始〕，從這一步重新做。', '放棄會關掉 PR，改動還留在 GitHub 的分支上。', ASK],
+    notes: ['〔暫停〕：AI 停下來，做到一半的留著，移到左欄「暫停」；之後按〔繼續〕再按〔開始〕，從這一步重新做。', '放棄會關掉 PR，改動還留在 GitHub 的分支上。', ASK],
   });
   if (doing) {
     await page.click(`${foot} button[data-button="B22"]`);
@@ -7988,7 +7988,7 @@ async function walkChat(browser, f, look) {
   return bad;
 }
 
-// 正在做的工作按〔暫停〕：AI 真的停下來，工作移到左欄「暫停」、不在總表；按〔回本週〕再按〔開始〕，同一步重新做。
+// 正在做的工作按〔暫停〕：AI 真的停下來，工作移到左欄「暫停」、不在總表；按〔繼續〕再按〔開始〕，同一步重新做。
 async function walkPause(browser, f, look) {
   const bad = [];
   const run = promisify(execFile);
@@ -8016,12 +8016,12 @@ async function walkPause(browser, f, look) {
     if (!(await until('移到「暫停」', (j) => j?.place === 'paused' && j.ai?.running !== true))) return bad;
     if (!(await page.waitForSelector(`#board [data-job="${id}"]`, { state: 'detached', timeout: 5000 }).then(() => true, () => false))) bad.push('暫停：按了〔暫停〕還在總表');
     const b38 = '#panel .pf button[data-button="B38"]';
-    if (!(await appear(page, b38, 5000))) return [...bad, '暫停：暫停之後面板沒有〔回本週〕'];
+    if (!(await appear(page, b38, 5000))) return [...bad, '暫停：暫停之後面板沒有〔繼續〕'];
     await look('pause-2-paused', page);
     await page.click(b38);
     if (!(await until('回到本週', (j) => j?.place === 'this_week'))) return bad;
     const b33 = '#panel .pf button[data-button="B33"]';
-    if (!(await appear(page, `${b33}:not([disabled])`, 5000))) return [...bad, '暫停：回本週之後面板沒有〔開始〕'];
+    if (!(await appear(page, `${b33}:not([disabled])`, 5000))) return [...bad, '暫停：按〔繼續〕之後面板沒有〔開始〕'];
     await page.click(b33);
     await until('按〔開始〕後 AI 重新做', (j) => j?.state === 'working' && j.ai?.running === true);
     bad.push(...consoleErrors.map((e) => `暫停：主控台錯誤：${e}`));

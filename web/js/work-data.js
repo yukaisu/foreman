@@ -52,7 +52,7 @@ export function statusOf(job, { tz, stalled = false, left = null } = {}) {
     const [icon, say, val] = own(WAIT_SAY, w.kind)?.(w, tz) ?? ['bell', '等待中', null];
     return wait(icon, say, val, w.kind === 'outside' || w.kind === 'notice' ? '等到了就按〔不再等待〕' : NONE);
   }
-  if (job.place === 'paused') return { kind: 'paused', icon: 'pause', say: '暫停', val: null, todo: '想繼續時移回本週' };
+  if (job.place === 'paused') return { kind: 'paused', icon: 'pause', say: '暫停', val: null, todo: '想繼續就按〔繼續〕' };
   if (job.place === 'undecided') return wait('bell', '等你通知', '還沒決定要不要做', '決定要不要做');
   if (job.place === 'later') return wait('bell', '等你通知', '以後再做', '想做的時候移回本週');
   // 停在任何一種關卡（按開始、合併都算）等使用者的，一律算需要你處理。
