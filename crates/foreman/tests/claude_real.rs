@@ -2019,7 +2019,7 @@ fn a_real_card() {
 /// 考題與紀錄有使用者說過的話，不放進 repo，用環境變數帶：
 /// - `FOREMAN_EXAM_LIST`：考題，JSON 清單，每題寫 `job`、`run`；`swap` 可以把準備好的某一份換成考題旁邊的檔（當時的樣子已經看不到時用）。
 ///   考卷寫在它旁邊的 `考卷結果-<N>.json`，每題看到的紀錄在 `原始紀錄/第<N>輪/`。
-/// - `FOREMAN_EXAM_DB`：資料檔的副本，只收放在系統暫存資料夾裡的，會升到最新的結構。
+/// - `FOREMAN_EXAM_DB`：資料檔的副本，只收放在 `/tmp` 底下的，會升到最新的結構。
 /// - `FOREMAN_EXAM_RUNS`：放執行資料夾的地方，只讀。
 ///
 /// 這支只管考得完；答得對不對要有沒參與的人逐題開紀錄核對，所以考卷的 `cause_ok`、`overclaim` 留空。
@@ -2037,11 +2037,7 @@ fn checkup_exam() {
         given("FOREMAN_EXAM_DB"),
         given("FOREMAN_EXAM_RUNS"),
     );
-    assert!(
-        db.starts_with(std::env::temp_dir()),
-        "只收副本：{}",
-        db.display()
-    );
+    assert!(db.starts_with("/tmp"), "只收副本：{}", db.display());
     drop(foreman::store::writer::Writer::open(&db, store_common::clock()).unwrap());
     let home = list.parent().unwrap();
     let paper = |n: u32| home.join(format!("考卷結果-{n}.json"));
@@ -2058,7 +2054,8 @@ fn checkup_exam() {
         let files = gather(&db, &runs, (job, run), &journal, &pack).unwrap();
         for (file, from) in q["swap"].as_object().into_iter().flatten() {
             assert!(files.contains(file), "{name} 沒有 {file} 可以換");
-            std::fs::copy(home.join(from.as_str().unwrap()), pack.join(file)).unwrap();
+            let then = std::fs::read(home.join(from.as_str().unwrap())).unwrap();
+            std::fs::write(pack.join(file), then).unwrap();
         }
         let ask = |again: &str| {
             let root = temp.join(format!("{name}{again}"));
