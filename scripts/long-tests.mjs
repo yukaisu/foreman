@@ -164,6 +164,7 @@ const TESTS = {
   guard_model: [`${SRC}guard/machine.rs`, `${SRC}guard/mod.rs`, `${SRC}guard/model.rs`, `${SRC}guard/places.rs`],
   guard_shell: [`${SRC}guard/`],
   guard_touch: [`${SRC}guard/files.rs`, `${SRC}guard/touch.rs`],
+  handbook_live: [`${CORE}handbook.rs`, `${SRC}read_file.rs`, `${SRC}worker/gate.rs`, `${SRC}worker/handbook.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/watch.rs`, 'tables/prompts/asking.md'],
   helpers: [`${SRC}guard/helpers.rs`, `${SRC}worker/claude.rs`, `${SRC}worker/helpers.rs`, `${SRC}worker/line.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/run.rs`, 'tables/code-change.toml', 'tables/lead.toml', 'tables/project-check.toml', 'tables/redteam.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml'],
   inbox_who: [`${SRC}inbox/`, `${SRC}who.rs`, 'examples/tables/demo-gates.toml'],
   inbox_wire: [`${CORE}decide.rs`, `${CORE}place.rs`, `${CORE}snapshot.rs`, `${CORE}table.rs`, `${SRC}inbox/wire.rs`, `${SRC}store/mod.rs`, `${SRC}web/pair.rs`],

@@ -618,7 +618,9 @@ pub(crate) fn check_marks(table: &Table, files: &BTreeMap<String, String>) -> Ve
             Err(bad) => bad.to_string(),
             Ok(marks) => match marks.first() {
                 Some((line, _)) if field == "style" => {
-                    format!("第 {line} 行有手冊記號，寫作風格檔不會換成手冊的內容；要用請寫進提示詞")
+                    format!(
+                        "第 {line} 行有手冊記號，寫作風格檔不會換成手冊的內容；要用請寫進提示詞"
+                    )
                 }
                 Some((line, _)) if table.format < HANDBOOK_FORMAT => format!(
                     "第 {line} 行有手冊記號，格式 {HANDBOOK_FORMAT} 才認得；要用請把 format 改成 {HANDBOOK_FORMAT}"

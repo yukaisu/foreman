@@ -651,6 +651,8 @@ fn only_reasons_that_stop_every_ai_count_as_halted() {
         (Why::NoAgeGate, true),
         (Why::ClaudeUnverified, true),
         (Why::BadGuard, true),
+        (Why::BadHandbook, true),
+        (Why::BadHandbookPart, false),
         (Why::Quota, false),
         (Why::QuotaUnknown, false),
         (Why::QuotaNear, false),

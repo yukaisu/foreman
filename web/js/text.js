@@ -140,6 +140,8 @@ export const BLOCKED_LABEL = {
   claude_unverified: '沒起 AI',
   editor_open: '等你關對話',
   bad_guard: '沒起 AI',
+  bad_handbook: '沒起 AI',
+  bad_handbook_part: '沒起 AI',
 };
 export const blockedLabel = (why) => own(BLOCKED_LABEL, why) ?? '沒起 AI';
 

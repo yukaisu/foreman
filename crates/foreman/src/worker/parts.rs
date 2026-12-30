@@ -29,8 +29,7 @@ use foreman_core::said::{
     plain, reviews, sort_name,
 };
 
-/// 「什麼時候該問、怎麼問」：手冊兩段的副本（複製工具比對、走散了會亮紅）＋交題目的格式。
-/// 放在 `tables/` 底下：複製工具只掃 `tables/`、`examples/`，放在 `crates/` 底下比不到。
+/// 「什麼時候該問、怎麼問」：手冊兩段的記號（控制程式派工時換成全文，放進派工單的 `asking`）＋交題目的格式。
 pub const ASKING: &str = include_str!("../../../../tables/prompts/asking.md");
 
 /// 答案那段的標題。假 AI 看到它就不再問（`fake_ai.rs`）。
@@ -152,7 +151,7 @@ pub fn push(text: &mut String, order: &Order) {
     }
     push_helpers(text, order.helpers);
     if order.may_ask {
-        push_asking(text);
+        push_asking(text, order.asking.as_deref());
     }
     if order.brief.is_some() && !reviews(&order.gives) {
         match last_rule {
@@ -377,10 +376,11 @@ fn push_answered(text: &mut String, order: &Order) {
     }
 }
 
-/// 什麼時候該問、怎麼問；副本記號那幾行（`<!--` 開頭）不印。
-fn push_asking(text: &mut String) {
+/// 什麼時候該問、怎麼問；`<!--` 開頭的那幾行不印（沒讀手冊的派工單裡還是記號）。
+fn push_asking(text: &mut String, filled: Option<&str>) {
     text.push_str("\n\n");
-    for line in ASKING
+    for line in filled
+        .unwrap_or(ASKING)
         .lines()
         .filter(|l| !l.trim_start().starts_with("<!--"))
     {

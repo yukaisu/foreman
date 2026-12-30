@@ -70,6 +70,7 @@ fn an_order() -> Order {
         quota_pause: false,
         answers: Vec::new(),
         may_ask: false,
+        asking: None,
         chat: Vec::new(),
         waiting_words: Vec::new(),
         sorted: Vec::new(),

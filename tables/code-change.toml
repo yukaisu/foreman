@@ -6,9 +6,9 @@
 # 格式 14 的 AI 格子多一欄 fresh_after：審不過累計退回這麼多次之後，下一次換一段新對話（換一個沒參與的 AI 審）；沒寫就是一直同一個。
 # 格式 2～7 多的欄位見 examples/tables/next/demo-gates.toml、criteria-demo.toml、format4-demo.toml、leftovers-demo.toml。
 # 怎麼發布、怎麼在練習專案走一遍：README「正式的改程式步驟表」。
-# 提示詞裡「副本開始…副本結束」圈起來的段落是從手冊原樣複製的，不在這裡改（README 同一節）。
+# 格式 18 沒有新欄位：提示詞裡單獨一行 `<!-- 手冊 review/code -->` 這種記號，派工時換成手冊現在的那一段。標準只在手冊改，不抄進來（README 同一節）。
 
-format = 16
+format = 18
 name = "code-change"
 title = "改一段程式：確認方向、寫計畫、實作、審查、合併"
 style = "style/writing.md"
