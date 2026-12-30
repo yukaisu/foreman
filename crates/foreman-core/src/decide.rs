@@ -56,8 +56,8 @@ use crate::criteria::{self, Criteria, Judged, Locked, Report, Verdict};
 use crate::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use crate::place::Place;
 use crate::table::{
-    Body, CI_FILES, FactSource, OUTSIDE, OVER_SIZE, Op, Step, Table, Value, WAIT_CI, WRAP_UP,
-    ci_answers,
+    Body, CI_FILES, CONCLUSION, FactSource, OUTSIDE, OVER_SIZE, Op, Step, Table, Value, WAIT_CI,
+    WRAP_UP, ci_answers,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1085,9 +1085,10 @@ pub fn merge_doubt(status: &Status) -> Option<MergeDoubt> {
     }
 }
 
-/// 停下的那一格能不能跳過往下走，三樣都要成立：停在 AI 或程式格子；程式已經合併（`passed_one_way`，停在合併那格不算；
+/// 停下的那一格能不能跳過往下走，四樣都要成立：停在 AI 或程式格子；程式已經合併（`passed_one_way`，停在合併那格不算；
 /// 收尾問過 GitHub 說沒合的也不算）；
-/// 後面還有收尾那關，跳過留下的那件剩事才有地方處理。網頁畫不畫〔跳過〕、`decide` 收不收都問這裡。
+/// 後面還有收尾那關，跳過留下的那件剩事才有地方處理。後面有看結論那關的不給跳：寫結論那格跳過了就沒有東西可看。
+/// 網頁畫不畫〔跳過〕、`decide` 收不收都問這裡。
 pub fn can_skip(table: &Table, job: &Job) -> bool {
     let Status::WaitingYou {
         step,
@@ -1102,10 +1103,12 @@ pub fn can_skip(table: &Table, job: &Job) -> bool {
         return false;
     }
     let works = |s: &Step| matches!(s.body, Body::Ai { .. } | Body::Program { .. });
-    let wraps = |k| crate::needs_you::ask_at(table, k) == Some(WRAP_UP);
+    let wraps = |k| ask_at(table, k) == Some(WRAP_UP);
+    let shows_conclusion = |k| ask_at(table, k) == Some(CONCLUSION);
     table.steps.get(step).is_some_and(works)
         && crate::switch::passed_one_way(job, table).is_some()
         && (step + 1..table.steps.len()).any(wraps)
+        && !(step + 1..table.steps.len()).any(shows_conclusion)
 }
 
 /// 走一步時的草稿。中途拒絕就整份丟掉，所以拒絕時工作一定沒動。

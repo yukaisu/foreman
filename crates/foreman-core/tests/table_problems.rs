@@ -9,8 +9,8 @@
 
 use foreman_core::actions::ACTIONS;
 use foreman_core::table::{
-    ASKS, Body, FileError, PROGRESS_TOPIC, PROGRESS_WORK, Problem, ProblemCode, ProblemCode::*,
-    Table, WakeSpec, check_new, parse_with_files,
+    ASKS, Body, CONCLUSION, FileError, PROGRESS_TOPIC, PROGRESS_WORK, Problem, ProblemCode,
+    ProblemCode::*, Table, WakeSpec, check_new, parse_with_files,
 };
 use std::collections::BTreeSet;
 
@@ -116,6 +116,23 @@ fn wrap7(extra: &str) -> String {
     format!("[[step]]\nid = \"w\"\nkind = \"gate\"\ntitle = \"收尾\"\nask = \"wrap_up\"\n{extra}")
 }
 
+/// 格式 17 的表。
+fn t17(rest: &str) -> String {
+    format!("format = 17\nname = \"t\"\ntitle = \"示範\"\n{rest}")
+}
+
+/// 交結論的一格，`extra` 接在後面。
+fn hand17(id: &str, extra: &str) -> String {
+    ai3(id, &format!("gives = [\"handoff\"]\n{extra}"))
+}
+
+/// 看結論的關卡，`extra` 接在後面。
+fn see17(extra: &str) -> String {
+    format!(
+        "[[step]]\nid = \"s\"\nkind = \"gate\"\ntitle = \"看結論\"\nask = \"conclusion\"\n{extra}"
+    )
+}
+
 /// 一格跑檢查的程式步驟，`extra` 接在後面。
 fn checks4(extra: &str) -> String {
     format!("[[step]]\nid = \"c\"\nkind = \"program\"\naction = \"run-checks\"\n{extra}")
@@ -164,7 +181,7 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
     vec![
         (t("[[step]\n"), BadToml, None),
         (head("name = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
-        (head("format = 17\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
+        (head("format = 18\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = 0\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = -1\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
         (head("format = \"1\"\nname = \"t\"\ntitle = \"x\"\n"), UnsupportedFormat, None),
@@ -383,6 +400,18 @@ fn cases() -> Vec<(String, ProblemCode, Option<usize>)> {
         (t7(&format!("{GIVEN}{}{}", left7("a", ""), wrap7("when = [{ fact = \"s\", op = \"eq\", value = \"x\" }]\n"))), LeftoversInvalid, Some(2)),
         (t7(&format!("{GIVEN}{}{}", left7("a", "when = [{ fact = \"s\", op = \"eq\", value = \"x\" }]\n"), wrap7(""))), LeftoversInvalid, Some(1)),
         (t7(&format!("{}{}{}", ai3("p", GIVES), left7("a", ""), wrap7("locks_criteria = true\n"))), LeftoversInvalid, Some(3)),
+        // 看結論的關卡（格式 17）：緊接在一定會做的交結論那格後面、退回就是那一格、自己不能被跳過。
+        (t17(&format!("{}{}", hand17("a", ""), see17("reject_to = \"a\"\n"))).replace("format = 17", "format = 16"), FieldNotAllowed, Some(2)),
+        (t17(&see17("")), ConclusionInvalid, Some(1)),
+        (t17(&format!("{A}{}", see17("reject_to = \"a\"\n"))), ConclusionInvalid, Some(2)),
+        (t17(&format!("{}{}{}", hand17("a", ""), ai3("b", ""), see17("reject_to = \"a\"\n"))), ConclusionInvalid, Some(3)),
+        (t17(&format!("{GIVEN}{}{}", hand17("a", "when = [{ fact = \"s\", op = \"eq\", value = \"x\" }]\n"), see17("reject_to = \"a\"\n"))), ConclusionInvalid, Some(2)),
+        (t17(&format!("{}{}", hand17("a", ""), see17(""))), ConclusionInvalid, Some(2)),
+        (t17(&format!("{}{}{}", ai3("b", ""), hand17("a", ""), see17("reject_to = \"b\"\n"))), ConclusionInvalid, Some(3)),
+        (t17(&format!("{GIVEN}{}{}", hand17("a", ""), see17("reject_to = \"a\"\nwhen = [{ fact = \"s\", op = \"eq\", value = \"x\" }]\n"))), ConclusionInvalid, Some(2)),
+        // 指不到的退回、讀不出來的 gives 只由它們自己那條報，不多報一筆。
+        (t17(&format!("{}{}", hand17("a", ""), see17("reject_to = \"nowhere\"\n"))), RejectToUnknown, Some(2)),
+        (t17(&format!("{}{}", ai3("a", "gives = \"handoff\"\n"), see17("reject_to = \"a\"\n"))), BadValue, Some(1)),
         // 格式 11 才有的：看法、不收改檔；不收改檔的表不能開程式碼的資料夾、不能有要留改動的格子，值只收 true／false。
         (t11(A).replace("format = 11", "format = 10"), FieldNotAllowed, None),
         (t7(&ai3("a", "gives = [\"take\"]\n")).replace("format = 7", "format = 10"), FieldNotAllowed, Some(1)),
@@ -1058,11 +1087,11 @@ fn board_fields_are_from_format_16() {
 
 #[test]
 fn unknown_format_says_which_formats_are_known() {
-    let problems = check(&format!("format = 17\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
+    let problems = check(&format!("format = 18\nname = \"t\"\ntitle = \"x\"\n{A}")).unwrap_err();
     assert!(
         problems[0]
             .detail
-            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9、10、11、12、13、14、15、16"),
+            .contains("只讀得懂格式 1、2、3、4、5、6、7、8、9、10、11、12、13、14、15、16、17"),
         "{problems:#?}"
     );
 }
@@ -1141,6 +1170,22 @@ fn progress_words_match_the_web_format_in_order() {
     };
     assert_eq!(words(between("一般工作五格：")), PROGRESS_WORK);
     assert_eq!(words(between("討論線三格：")), PROGRESS_TOPIC);
+}
+
+/// 擺對的看結論關卡讀得進來，`ask` 與退回到哪一格都在。
+#[test]
+fn a_conclusion_gate_right_after_the_conclusion_is_read() {
+    let t = check(&t17(&format!(
+        "{A}{}{}",
+        hand17("c", ""),
+        see17("reject_to = \"c\"\n")
+    )))
+    .unwrap();
+    assert!(
+        matches!(&t.steps[2].body, Body::Gate { ask: Some(a), reject_to: Some(r), .. } if a == CONCLUSION && r == "c"),
+        "{:?}",
+        t.steps[2]
+    );
 }
 
 /// 寫作風格檔跟提示詞、詞表一起收進凍結的檔；格子讀得出要查哪幾格。

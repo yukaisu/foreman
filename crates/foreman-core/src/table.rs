@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1～16 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～17 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -7,7 +7,7 @@
 
 use crate::actions;
 use crate::card::{COLUMNS, WORK_TYPES};
-use crate::said::{LEFTOVERS, MOCKUP, REVIEW, SHOTS, TAKE, TEXT_KINDS, reviews};
+use crate::said::{HANDOFF, LEFTOVERS, MOCKUP, REVIEW, SHOTS, TAKE, TEXT_KINDS, reviews};
 use std::collections::BTreeMap;
 use std::fmt;
 use toml::Value as Raw;
@@ -15,7 +15,7 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -98,7 +98,7 @@ pub const MERGE: &str = "merge";
 /// 查 AI 交的文字有沒有用黑話的那個動作：`script` 是詞表檔，`reads` 是查哪幾格交的。
 pub const CHECK_WORDS: &str = "check-words";
 /// 關卡 `ask`（這一關問你什麼）准寫的字：方向確認、核准計畫、看示意圖、看 AI 的回覆、合併、等你按開始、收尾、
-/// 小修開始前看一眼、改太多行、改到小修不能改的地方、推上去前看改到 `.github/` 的內容。
+/// 小修開始前看一眼、改太多行、改到小修不能改的地方、推上去前看改到 `.github/` 的內容、看結論。
 /// 跟網頁格式「等你」對照表裡標「關卡標…」的那幾列一一對應（`table_problems.rs` 讀那份檔比對）。
 pub const ASKS: &[&str] = &[
     "confirm_direction",
@@ -112,6 +112,7 @@ pub const ASKS: &[&str] = &[
     "over_size",
     "outside",
     "ci_files",
+    "conclusion",
 ];
 /// 小修開始前那一關的 `ask`（格式 8 起）：看完「要改什麼、怎樣算做完」按〔開始〕，算等你。跟 `start` 不同：
 /// `start` 是計畫核准過、等你排時間，不算等你。只收網頁按的（`foreman` 的 `store/apply.rs`）。
@@ -125,6 +126,10 @@ pub const OUTSIDE: &str = "outside";
 /// 沒有值也跳過不會漏：推之前那道會再查一次（`foreman` 的 `outbound::push`）。
 /// 資料名跟它同一個字，由 `collect-changes` 算。
 pub const CI_FILES: &str = "ci_files";
+/// 看結論那一關的 `ask`（格式 17 起）：緊接在交結論（`gives` 有 `said::HANDOFF`）的那格後面，退回就是那格重寫。
+/// 這一版在編輯器裡給使用者看過才收得掉，而且只收網頁按的（`foreman` 的 `store/conclusion.rs`）。
+/// 擺的位置由 `Checker::conclusion_order` 查。
+pub const CONCLUSION: &str = "conclusion";
 /// 格式 8 才有的 `ask`。
 const FORMAT8_ASKS: &[&str] = &[CONFIRM_START, OVER_SIZE, OUTSIDE];
 /// 收尾關卡的 `ask`（格式 7 起）：`gives` 寫了 `said::LEFTOVERS` 的那格交的剩事都處理完才過，見 `Why::WrapUp`。
@@ -501,6 +506,8 @@ problem_codes! {
     CollectFlowInvalid,
     /// 交剩下的事的格子與收尾關卡沒有成對、順序不對，或寫了會讓其中一格被跳過、退回的欄位。
     LeftoversInvalid,
+    /// 看結論那一關擺的位置不對：緊接的前一格不是一定會做的、交結論的 AI 格子，沒寫退回到那一格，或寫了 `when`。
+    ConclusionInvalid,
 }
 
 /// 取回改動那個動作的名字（`check_new` 認它）。
@@ -741,6 +748,7 @@ pub(crate) fn check(
     c.progress_mixed();
     c.criteria_order(&steps);
     c.leftovers_order();
+    c.conclusion_order();
     let steps: Option<Vec<Step>> = steps.into_iter().collect();
     // 讀不出來的欄位一定各記了一筆問題，所以沒有問題時這四樣都在。
     if let (true, Some(name), Some(title), Some(steps)) =
@@ -816,8 +824,14 @@ struct Outline {
     action: Option<String>,
     /// `gives` 有沒有寫剩下的事。
     leftovers: bool,
+    /// `gives` 有沒有寫結論。
+    handoff: bool,
     /// 是不是收尾關卡。
     wraps: bool,
+    /// 是不是看結論的關卡。
+    conclusion: bool,
+    /// `reject_to` 寫的字（不管是不是關卡）。
+    reject_to: Option<String>,
     /// 這一格寫了哪些欄位。
     keys: Vec<String>,
     /// AI 格子用哪段對話（沒寫就是 id）；別種格子、讀不出來是 `None`。
@@ -846,7 +860,10 @@ impl Outline {
             talk,
             sets: step.get("sets").map_or(Some(Vec::new()), names),
             leftovers: gives.iter().flatten().any(|g| g == LEFTOVERS),
+            handoff: gives.iter().flatten().any(|g| g == HANDOFF),
             wraps: text("ask").as_deref() == Some(WRAP_UP),
+            conclusion: text("ask").as_deref() == Some(CONCLUSION),
+            reject_to: text("reject_to"),
             keys: keys.cloned().collect(),
             gives: gives.map(|g| !g.is_empty()),
             action,
@@ -1231,6 +1248,7 @@ impl Checker<'_> {
         let since = match w.as_str() {
             WRAP_UP => 7,
             CI_FILES => 10,
+            CONCLUSION => 17,
             a if FORMAT8_ASKS.contains(&a) => 8,
             _ => 2,
         };
@@ -1496,6 +1514,49 @@ impl Checker<'_> {
         for (i, field, detail) in bad {
             self.at = Some((i + 1, self.outline[i].label.clone()));
             self.add(ProblemCode::LeftoversInvalid, field, detail);
+        }
+        self.at = None;
+    }
+
+    /// 看結論那一關（`ask = "conclusion"`）：緊接的前一格要是交結論的 AI 格子，而且一定會做，不然沒有結論可看；
+    /// 退回一定是叫那一格重寫；自己不能被條件跳過，跳過就等於沒看過就收掉。
+    fn conclusion_order(&mut self) {
+        if self.format < 17 {
+            return;
+        }
+        let has = |o: &Outline, key: &str| o.keys.iter().any(|k| k == key);
+        let mut bad: Vec<(usize, &str, String)> = Vec::new();
+        for (i, gate) in self.outline.iter().enumerate() {
+            if !gate.conclusion {
+                continue;
+            }
+            if has(gate, "when") {
+                let detail = "看結論的關卡不能寫 when：被跳過的話，沒看過就收掉了";
+                bad.push((i, "when", detail.to_string()));
+            }
+            let before = i.checked_sub(1).and_then(|k| self.outline.get(k));
+            // `gives` 讀不出來的那格自己會報。
+            if before.is_some_and(|b| b.gives.is_none()) {
+                continue;
+            }
+            let ai = |o: &Outline| o.kind.as_deref() == Some("ai") && o.handoff;
+            if !before.is_some_and(|b| ai(b) && !has(b, "when")) {
+                let detail = format!(
+                    "看結論的關卡，緊接的前一格要是交結論的 AI 格子（gives 寫 {HANDOFF}），而且那格不能寫 when"
+                );
+                bad.push((i, "ask", detail));
+            } else if !has(gate, "reject_to")
+                || (gate.reject_to.as_deref())
+                    .and_then(|id| self.find(id))
+                    .is_some_and(|at| at + 1 < i)
+            {
+                let detail = "看結論的關卡要寫 reject_to，而且就是緊接的前一格：退回是叫它重寫結論";
+                bad.push((i, "reject_to", detail.to_string()));
+            }
+        }
+        for (i, field, detail) in bad {
+            self.at = Some((i + 1, self.outline[i].label.clone()));
+            self.add(ProblemCode::ConclusionInvalid, field, detail);
         }
         self.at = None;
     }

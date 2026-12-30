@@ -20,7 +20,7 @@
     "health": [],
     "when_met": {"on": true, "ignore_pace": false, "held": 0, "pace": null}, "new_job": null,
     "accounts": [],
-    "week": {"start": 1796572800000, "end": 1796918400000, "goals": [{"id": 1, "text": "找書：新版搜尋週四上正式站"}, {"id": 2, "text": "商品辨識：前處理快一倍"}, {"id": 3, "text": "工具與流程：看板換成新版首頁"}, {"id": 4, "text": "個人：報稅資料備齊"}], "done_before": [5, 4, 6], "summary": "這週做完 4 件，沒做完 5 件。找書：作者連結在補測試，圖片延遲載入與歷史低價都上了。商品辨識：解碼速度量完。工具與流程：新首頁做了一半，早會稿改成依專案分。", "leftover": [], "nudge": null},
+    "week": {"start": 1796572800000, "end": 1796918400000, "goals": [{"id": 1, "text": "找書：新版搜尋週四上正式站"}, {"id": 2, "text": "商品辨識：前處理快一倍"}, {"id": 3, "text": "工具與流程：看板換成新版首頁"}, {"id": 4, "text": "個人：報稅資料備齊"}], "done_before": [5, 4, 6], "summary": "這週做完 4 件，沒做完 6 件。找書：作者連結在補測試，圖片延遲載入與歷史低價都上了。商品辨識：解碼速度量完。工具與流程：新首頁做了一半，早會稿改成依專案分。", "leftover": [], "nudge": null},
     "standup": {
       "id": 33,
       "at": 1796774400000,
@@ -59,6 +59,21 @@
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": 1, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B19": {"can": true, "check": {"take": "4be0a7d1"}}, "B20": {"can": true, "check": {"take": "4be0a7d1"}}, "B22": {"can": true}, "B23": {"can": true, "settles": true}, "B37": {"can": true}, "B44": {"can": true}, "B35": {"can": true}}
+      },
+      {
+        "id": 461, "code": null, "version": 8, "changed_at": 1796763600000,
+        "title": "搜尋慢在哪裡", "project": "foreman", "stream": "找書", "moved_from": null,
+        "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
+        "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+        "you": {"kind": "conclusion", "blocks_ai": true, "since": 1796763600000, "asks": null, "other": null, "more": [], "detail": null},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796763600000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
+        "snooze": null, "progress": {"track": "topic", "at": 2}, "card": null, "pr": null,
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B22": {"can": true}, "B23": {"can": true, "settles": true}, "B37": {"can": true}, "B44": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 418, "code": null, "version": 12, "changed_at": 1796780100000,

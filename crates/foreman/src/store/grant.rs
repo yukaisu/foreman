@@ -500,7 +500,9 @@ pub(super) fn pass_one(
             | GateKind::FirstTake
             | GateKind::OverSize
             | GateKind::Outside
-            | GateKind::CiFiles,
+            | GateKind::CiFiles
+            // 每一版結論都要本人看過才收，先給的同意一律過不了。
+            | GateKind::Conclusion,
         )
         | GateAsk::Start
         | GateAsk::WrapUp

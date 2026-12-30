@@ -19,7 +19,7 @@ use foreman::store::{
 };
 use foreman_core::criteria::{Check as Line, Judged, Report, Verdict};
 use foreman_core::decide::{Effect, Event, Note, Refusal, Status, Why};
-use foreman_core::table::{Body, Value as Fact};
+use foreman_core::table::{Body, CONCLUSION, Value as Fact};
 use std::collections::BTreeMap;
 use store_common::readable;
 use web_store::World;
@@ -524,6 +524,7 @@ fn only_the_mockup_and_start_coding_gates_pass_without_looking_further() {
         ("confirm_direction", false),
         ("confirm_start", false),
         ("first_take", false),
+        ("conclusion", false),
         ("over_size", false),
         ("outside", false),
         ("", false),
@@ -533,11 +534,13 @@ fn only_the_mockup_and_start_coding_gates_pass_without_looking_further() {
     for (ask, passes) in cases {
         let line = match ask {
             "" => String::new(),
+            // 這一關要緊接在交結論的那格後面。
+            CONCLUSION => "ask = \"conclusion\"\nreject_to = \"a\"\n".to_string(),
             a => format!("ask = \"{a}\"\n"),
         };
         let table = format!(
-            "format = 8\nname = \"g\"\ntitle = \"一關\"\n\n\
-             [[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n\n\
+            "format = 17\nname = \"g\"\ntitle = \"一關\"\n\n\
+             [[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"handoff\"]\n\n\
              [[step]]\nid = \"gate\"\nkind = \"gate\"\ntitle = \"停\"\n{line}\n\
              [[step]]\nid = \"b\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n\n\
              [[step]]\nid = \"merge\"\nkind = \"gate\"\ntitle = \"合併\"\nask = \"merge\"\n"
