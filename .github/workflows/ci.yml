@@ -1,7 +1,8 @@
 name: ci
 
 # 小檢查：合進 main、或急修合進 rc/ 之前跑，只跑跟這次改動有關的。全部跑一遍的大檢查在 full.yml，合併之後攢一批跑。
-# 分 5 台同時跑：test 那台跑排版、語法檢查、行數、網頁測試；rust 那 4 台各跑一份後端測試。任何一台紅，這輪就是紅的。
+# 分 9 台同時跑：test 那台跑排版、語法檢查、行數、網頁測試；rust 那 4 台各跑一份後端測試；browser 那 4 台用真瀏覽器看畫面，
+# 沒改到畫面時一分鐘內就結束。任何一台紅，這輪就是紅的。
 # 怎麼挑、怎麼分都在 scripts/checks.sh 與 scripts/long-tests.mjs，本機跑的是同一支。要多久看 `node scripts/batch.mjs ci`。
 # PR 分支的 push 不另外跑：開著 PR 時 pull_request 已經會跑，兩個都開會多跑一輪。
 on:
@@ -27,7 +28,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
-  # 兩關互不等待（不寫 needs）：一開工 5 台都看得到，不會有一台還沒出現就被當成全綠。
+  # 三關互不等待（不寫 needs）：一開工 9 台都看得到，不會有一台還沒出現就被當成全綠。
   test:
     # 草稿 PR 整關跳過（不佔機器）；標成可以審才跑。
     if: ${{ !github.event.pull_request.draft }}
@@ -64,7 +65,7 @@ jobs:
           # 等到真的問得到（systemctl --user 走 $XDG_RUNTIME_DIR/systemd/private，不靠 D-Bus 的連線檔）。
           for _ in $(seq 1 50); do systemctl --user list-units --no-legend >/dev/null 2>&1 && exit 0; sleep 0.2; done
           echo "等了 10 秒，systemctl --user 還是問不到" >&2; systemctl --user list-units --no-legend; exit 1
-      # 這台沒裝瀏覽器：改到畫面的，本機與大檢查會看。後端測試由下面那 4 台跑。
+      # 這台沒裝瀏覽器：畫面由 browser 那 4 台看，後端測試由 rust 那 4 台跑。
       - name: 小檢查
         run: |
           echo "這台機器有 $(nproc) 顆核心"
@@ -110,3 +111,53 @@ jobs:
         run: |
           echo "這台機器有 $(nproc) 顆核心"
           bash scripts/checks.sh small --base HEAD^1 --part ${{ matrix.part }}/4
+  browser:
+    # 真瀏覽器檢查。fake 那 3 台用假資料打開每個畫面、按每顆按鈕，分 3 份是因為一台要 8 到 10 分鐘；real 那台先確認檢查抓得到壞畫面，再接真的控制程式走一遍。
+    # 要不要開跟 rust 同一句，為什麼寫在這裡也同上。紅了不自己重跑：重跑才過的，程式真的有問題時看不出來。
+    if: ${{ !github.event.pull_request.draft && vars.PR_TESTS != 'no' && (vars.PR_TESTS == 'yes' || !github.event.repository.private) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ['fake 1/3', 'fake 2/3', 'fake 3/3', 'real'] # 改份數時，每一個的分母一起改
+    runs-on: ubuntu-24.04
+    # 改到畫面時估 4 到 5 分鐘。設 15 的理由同上。慢的時候看結尾印的「最久的 5 段」，調 web-check.mjs 的 SECS。
+    timeout-minutes: 15
+    steps:
+      # 這幾步為什麼要，見上面 test 同名那幾步。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: 拿編好的外部套件
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: packages-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/packages.yml') }}
+          restore-keys: packages-
+      - name: 裝編譯器
+        run: |
+          rustup toolchain install
+          cargo --version
+      - name: 打開使用者層 systemd
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          for _ in $(seq 1 50); do systemctl --user list-units --no-legend >/dev/null 2>&1 && exit 0; sleep 0.2; done
+          echo "等了 10 秒，systemctl --user 還是問不到" >&2; systemctl --user list-units --no-legend; exit 1
+      - name: 瀏覽器檢查
+        run: |
+          echo "這台機器有 $(nproc) 顆核心"
+          # 先存起來再看：列不出來時這一步要紅，不能當成不用跑。
+          will=$(bash scripts/checks.sh small --base HEAD^1 --browser '${{ matrix.run }}' --list)
+          echo "$will"
+          # 版本與字型跟 full.yml 一樣，為什麼這樣裝見那邊。網路斷掉時再試一次：不是程式壞了，不要紅。
+          install() {
+            sudo apt-get update &&
+            sudo apt-get install -y --no-install-recommends fonts-noto-cjk &&
+            npx -y playwright@1.63.0 install --with-deps chromium
+          }
+          if grep -q '^會跑：瀏覽器' <<< "$will"; then install || install; fi
+          bash scripts/checks.sh small --base HEAD^1 --browser '${{ matrix.run }}'

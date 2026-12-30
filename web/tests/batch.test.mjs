@@ -598,6 +598,7 @@ test('小檢查花多久：從紀錄讀出這次算哪一種、慢在編譯還�
 });
 
 // 假的 gh：照 ci.json 回。每一輪有 test 那台與 4 台 rust；最後結束的是第 4 台，只有它的紀錄拿得到。
+// browser 是瀏覽器那幾台 [第幾秒結束, 紀錄]，比 rust 晚結束。沒帶 --allow-escape-sequences 就不給看紀錄，跟真的 gh 一樣。
 const GH_CI = `#!${process.execPath}
 const w = JSON.parse(require('node:fs').readFileSync(process.env.FAKE + '/ci.json', 'utf8'));
 const path = process.argv.slice(2).find((a) => a.startsWith('repos'));
@@ -608,6 +609,9 @@ const id = Number(/\\/(?:runs|jobs)\\/(\\d+)/.exec(path)?.[1]);
 if (path.includes('/variables')) say({ variables: w.prTests ? [{ name: 'PR_TESTS', value: w.prTests }] : [] });
 else if (path.includes('/workflows/ci.yml/runs?status=success')) say({ workflow_runs: w.rounds.map((r) => ({ id: r.id, created_at: at(r, -99), run_started_at: at(r, 0), run_attempt: r.again ? 2 : 1, html_url: 'https://x/runs/' + r.id })) });
 else if (path.endsWith('/logs')) {
+  if (!process.argv.includes('--allow-escape-sequences')) { console.error('refusing to print: response contains escape sequences'); process.exit(1); }
+  const web = w.rounds.flatMap((x) => (x.browser ?? []).map(([, log], i) => [x.id * 10 + 5 + i, log])).find(([n]) => n === id);
+  if (web) { console.log(web[1]); process.exit(0); }
   const r = w.rounds.find((x) => x.id * 10 + 4 === id);
   if (!r || r.gone) { console.error('gh: Not Found (HTTP 404)'); process.exit(1); }
   console.log(r.log);
@@ -615,7 +619,7 @@ else if (path.endsWith('/logs')) {
   const r = w.rounds.find((x) => x.id === id);
   const job = (n, name, from, to, conclusion = 'success') => ({ id: r.id * 10 + n, name, conclusion, started_at: at(r, from), completed_at: at(r, to) });
   // 開工時間錯開：從第一台開工（test，第 5 秒）算到最後一台結束，不是最久那台自己花的。
-  say({ jobs: [job(0, 'test', 5, 60), ...(r.noRust ? [job(9, 'rust', 0, 0, 'skipped')] : [1, 2, 3, 4].map((n) => job(n, 'rust (' + n + ')', 20, n === 4 ? 5 + r.min * 60 : 70)))] });
+  say({ jobs: [job(0, 'test', 5, 60), ...(r.noRust ? [job(9, 'rust', 0, 0, 'skipped')] : [1, 2, 3, 4].map((n) => job(n, 'rust (' + n + ')', 20, n === 4 ? 5 + r.min * 60 : 70))), ...(r.browser ?? []).map(([end], i) => job(5 + i, 'browser (' + i + ')', 20, end))] });
 } else say({ private: !!w.private });
 `;
 
@@ -636,6 +640,15 @@ test('小檢查花多久：兩類各印量了幾輪、中位數、目標、最�
   assert.equal(lines[2], '  12/30 09:20  2.5 分鐘　慢在編譯測試（95 秒）　https://x/runs/1');
   assert.equal(lines[7], '一般改動：量了 3 輪，中位數 5.0 分鐘（目標 6 分鐘，還不到 5 輪，先不下結論）');
   assert.equal(lines.length, 7 + 2 + 3 + 1, r.out);
+
+  // 最後結束的是瀏覽器那台：讀得出類別與最慢的一步。那幾台什麼都沒跑時，慢在哪看前一台，分鐘數照舊算到真正最後結束的。
+  const none = ciLog('一般改動', ['==== 結果', '沒跑：瀏覽器，沒改到畫面與送給它的資料', '瀏覽器這一種過（real）']);
+  r = await see([
+    round(1, 2, '一般改動', { browser: [[245, ciLog('只改網頁', ['==== 瀏覽器配假資料', '---- 瀏覽器配假資料：過，180 秒'])], [125, none]] }),
+    round(2, 2, '一般改動', { browser: [[185, none], [184, none]] }),
+  ]);
+  assert.match(r.out, /^只改網頁：量了 1 輪，中位數 4\.0 分鐘.*\n  最近一輪主要慢在瀏覽器配假資料（180 秒）\n/);
+  assert.match(r.out, /\n一般改動：量了 1 輪，中位數 3\.0 分鐘.*\n  最近一輪主要慢在編譯測試（95 秒）\n/);
 
   // 超過目標：結束碼 1、寫差多少。慢在測試時寫得出是哪幾個檔。
   const slow = web.map((x) => ({ ...x, min: x.min + 1, log: testsLog('只改網頁', 20, 130, [['62.1', 'checks_script'], ['48.2', 'stage_script_readme']]) }));
