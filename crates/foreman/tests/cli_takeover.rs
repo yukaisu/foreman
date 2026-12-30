@@ -274,27 +274,79 @@ fn the_conclusion_is_shown_before_it_is_closed() {
     assert!(all.contains("\n- 通知倉庫（"), "{all}");
 }
 
-/// 專案沒登記的，程式開不了工作：不能跟他說收掉之後會交給 AI 做。寫明要改別的專案、那邊登記過的照樣會做。
+/// 專案開不了小修的（沒登記、沒登記檢查腳本），不能跟他說收掉之後會交給 AI 做，要寫放在哪、還缺什麼；補好之後才那樣說。
+/// 寫明要改別的專案的看那個專案。他自己登記不用做的，不說是 AI 劃掉的。
 #[test]
-fn an_unregistered_project_is_not_promised_the_ai_will_do_it() {
-    let mut w = World::empty("takeover-unregistered");
+fn it_only_promises_the_ai_will_do_what_can_be_opened() {
+    let mut w = World::empty("takeover-unready");
+    let small = "format = 17\nname = \"small-fix\"\ntitle = \"小修\"\n\n[[step]]\nid = \"open\"\nkind = \"program\"\naction = \"open-workspace\"\n";
+    w.publish(store_common::snapshot_of(small, "做一件事"));
     register(&w, "shop");
-    let edit = |j: &mut foreman::store::NewJob| j.project = "不分專案".to_string();
+    store_common::mark_checked(&w.db, "shop");
+    let edit = |j: &mut foreman::store::NewJob| j.project = "tower".to_string();
     let job = w.open_with("a", "選哪個引擎", web_store::TOPIC_SEEN, true, edit);
     w.give(job, "take", "先不要換", vec![]);
     w.approve(job);
     let there = SaidLeftover {
         other_project: Some("shop".to_string()),
-        ..left("店面的排序改快", "ai", "改排序那段")
+        ..left("店面的字", "ai", "改字")
     };
-    let list = vec![left("排序改快", "ai", "改排序那段"), there];
+    let wait = SaidLeftover {
+        look_on: Some("2030-01-02".to_string()),
+        ..left("過年再看", "later", "再量一次")
+    };
+    let lost = SaidLeftover {
+        drop_as: Some("taken".to_string()),
+        by_job: Some(9999),
+        ..left("查不到的", "drop", "不用做")
+    };
+    let list = vec![left("排序改快", "ai", "改排序"), wait, there, lost];
     w.give(job, "handoff", "先不換引擎。", list);
-    let all = takeover(&w.db, &job.to_string()).1;
-    assert_eq!(
-        part(&all, "這份結論列的剩下的事").trim_end(),
-        "- 排序改快（收掉之後留給他處理：專案「不分專案」還沒登記，程式不會自己開工）\n\
-         - 店面的排序改快（收掉之後程式會交給 AI 做）"
-    );
+    let listed = |w: &World| {
+        let all = takeover(&w.db, &job.to_string()).1;
+        let part = part(&all, "這份結論列的剩下的事").trim_end();
+        part.lines().map(str::to_string).collect::<Vec<_>>()
+    };
+    let shop = "- 店面的字（收掉之後程式會交給 AI 做）";
+    let yours = "- 查不到的（收掉之後等他決定）";
+    let stays = "收掉之後留在這件的收尾，還不會開工：";
+    let why = "沒有登記叫 tower 的專案";
+    let want = [
+        &format!("- 排序改快（{stays}{why}）"),
+        &format!("- 過年再看（{stays}{why}）"),
+        shop,
+        yours,
+    ];
+    assert_eq!(listed(&w), want);
+
+    register(&w, "tower");
+    let why = "專案 tower 沒登記檢查腳本，開不了改程式的工作（討論、量測這類照樣開得了）";
+    let want = [
+        &format!("- 排序改快（收掉之後先記進小事清單，還不會開工：{why}）"),
+        &format!("- 過年再看（{stays}{why}）"),
+        shop,
+        yours,
+    ];
+    assert_eq!(listed(&w), want);
+
+    store_common::mark_checked(&w.db, "tower");
+    let rows = w.reader.leftovers(job).unwrap();
+    let settle = foreman::store::SettleAct {
+        item: rows.iter().find(|l| l.what == "查不到的").unwrap().id,
+        how: foreman::store::SettleHow::Dropped {
+            why: foreman::store::Words::new("使用者說不用了").unwrap(),
+        },
+        said: None,
+        by: By::Cli,
+    };
+    w.h.settle(settle).unwrap();
+    let want = [
+        "- 排序改快（收掉之後程式會交給 AI 做）",
+        "- 過年再看（收掉之後等時候到了，程式會交給 AI 做）",
+        shop,
+        "- 查不到的（登記成不用做了：使用者說不用了）",
+    ];
+    assert_eq!(listed(&w), want);
 }
 
 /// 停在關卡的印得出那份全文：計畫那關有計畫與審查、合併那關有審查結論，與使用者要按的那幾顆。

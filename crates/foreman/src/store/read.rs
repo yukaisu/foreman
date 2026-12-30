@@ -797,6 +797,11 @@ impl Reader {
         super::probe::read(&self.conn, name)
     }
 
+    /// 這個專案現在為什麼開不了小修（沒登記、沒登記檢查腳本、還沒查過）；開得了是 `None`。
+    pub fn no_small_fix(&self, project: &str) -> Result<Option<String>, StoreError> {
+        super::apply::chore_home::shut(&self.conn, project)
+    }
+
     /// 這件工作的產出資料夾（`outputs.dir`）；還沒記回 `None`。
     pub fn output_dir(&self, job: JobId) -> Result<Option<String>, StoreError> {
         let sql = "SELECT dir FROM outputs WHERE job_id = ?1";

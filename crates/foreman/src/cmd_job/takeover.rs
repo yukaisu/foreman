@@ -315,21 +315,32 @@ fn readable(
 }
 
 /// 結論列的剩下的事，一件一行：是什麼、收掉之後誰做；AI 已經劃掉的寫原因，說有人在做的寫是哪件（填錯編號看得出來）。
+/// 專案現在開不了小修的不說會交給 AI 做：照 `store/leftovers.rs` 的 `open_one`，寫收掉之後放在哪、還缺什麼。
 fn listed(reader: &Reader, job: JobId, project: &str) -> Result<Vec<String>, StoreError> {
     let registered = reader.project(project)?.is_some();
     let line = |l: &LeftoverRow| {
         let how = l.how.as_deref().unwrap_or("沒寫原因");
-        let then = match (l.state.as_str(), &l.by_job) {
-            ("open", _) if l.you => "收掉之後等他決定".to_string(),
-            // 程式開不了（`store/leftovers.rs` 的 `unregistered`）；歸別的專案的照樣進那邊的清單。
-            ("open", _) if !registered && l.other_project.is_none() => {
-                format!("收掉之後留給他處理：專案「{project}」還沒登記，程式不會自己開工")
+        let shut = reader.no_small_fix(l.other_project.as_deref().unwrap_or(project))?;
+        let ai = l.actor.as_deref().and_then(By::parse) == Some(By::Program);
+        let then = match (l.state.as_str(), shut, &l.by_job) {
+            ("open", ..) if l.you => "收掉之後等他決定".to_string(),
+            // 要改的那個專案存完之後才變成開不了的，交給他。
+            ("open", Some(why), _) if l.other_project.is_some() => {
+                format!("收掉之後等他決定：{why}")
             }
-            ("open", _) => "收掉之後程式會交給 AI 做".to_string(),
-            ("dropped", Some((by, _))) if l.drop_as.as_deref() == Some("taken") => {
+            ("open", Some(why), _) if registered && l.kind == "ai" => {
+                format!("收掉之後先記進小事清單，還不會開工：{why}")
+            }
+            ("open", Some(why), _) => format!("收掉之後留在這件的收尾，還不會開工：{why}"),
+            ("open", None, _) if l.kind == "later" => {
+                "收掉之後等時候到了，程式會交給 AI 做".to_string()
+            }
+            ("open", ..) => "收掉之後程式會交給 AI 做".to_string(),
+            ("dropped", ..) if !ai => format!("登記成不用做了：{how}"),
+            ("dropped", _, Some((by, _))) if l.drop_as.as_deref() == Some("taken") => {
                 format!("AI 劃掉了，說{}在做：{how}", named(reader, *by)?)
             }
-            ("dropped", _) => format!("AI 劃掉了：{how}"),
+            ("dropped", ..) => format!("AI 劃掉了：{how}"),
             _ => format!("處理過了：{how}"),
         };
         Ok(format!("- {}（{}）", plain(&l.what), plain(&then)))
