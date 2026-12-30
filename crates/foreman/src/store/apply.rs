@@ -496,7 +496,9 @@ fn talks_left(tx: &Transaction, row: &Loaded, act: &Act) -> Result<Option<StoreE
 }
 
 /// 這一下會合進去（`merges_next`）時：先把你看過的那幾句（`act.words_seen` 與更早的）收成「不用了」，再看還有沒有剩，
-/// 有剩就回要回的錯。收掉與查放同一支：分開的話，之後多一個入口會只收掉、沒有查。
+/// 有剩就回要回的錯。那幾句是還沒有 AI 照做的，加上 AI 讀過、沒有人分過的（`sorted::to_look_at`），跟卡上列的同一批。
+///
+/// 收掉與查放同一支：分開的話，之後多一個入口會只收掉、沒有查。
 /// 編號不是這件裡你說的一句就當成沒帶：隨便給一個大的編號，不能把你沒看過的也收掉。
 /// 回錯時整筆交易丟掉，收掉的也不算。
 fn words_left(
@@ -508,18 +510,20 @@ fn words_left(
     if !matches!(act.event, Event::Approve { .. } | Event::Retry { .. }) || !merging(tx, row)? {
         return Ok(None);
     }
+    let mut left = super::sorted::to_look_at(tx, act.job)?;
     if let Some(seen) = act.words_seen {
-        tx.execute(
-            "UPDATE chat SET settled_at = ?1 WHERE job_id = ?2 AND who = 'you' AND id <= ?3 \
-             AND delivered_at IS NULL AND settled_at IS NULL \
-             AND EXISTS (SELECT 1 FROM chat WHERE id = ?3 AND job_id = ?2 AND who = 'you')",
-            params![now, act.job, seen],
-        )?;
+        let sql = "SELECT 1 FROM chat WHERE id = ?1 AND job_id = ?2 AND who = 'you'";
+        let yours = (tx.query_row(sql, [seen, act.job], |_| Ok(())).optional()?).is_some();
+        for w in left.iter().filter(|w| yours && w.line.id <= seen) {
+            let sql = "UPDATE chat SET settled_at = ?1 WHERE id = ?2";
+            tx.execute(sql, params![now, w.line.id])?;
+        }
+        left.retain(|w| !yours || w.line.id > seen);
     }
-    let count = super::chat::unsent(tx, act.job)?.len();
-    if count == 0 {
+    if left.is_empty() {
         return Ok(None);
     }
+    let unread = left.iter().filter(|w| !w.read).count();
     Ok(Some(match act.actor {
         // 畫面重抓，看得到新的那句。
         Actor::Web { seen } => StoreError::Stale {
@@ -527,9 +531,13 @@ fn words_left(
             current: row.version,
             seen,
         },
-        _ => StoreError::WordsWaiting {
+        _ if unread > 0 => StoreError::WordsWaiting {
             job: act.job,
-            count,
+            count: unread,
+        },
+        _ => StoreError::Unsorted {
+            job: act.job,
+            count: left.len(),
         },
     }))
 }

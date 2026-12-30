@@ -857,6 +857,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `ConclusionOnWeb` | 停在看結論，核准卻沒帶你看到的是哪一份（`foreman job approve`） | 畫面收不到：〔收掉〕還沒做 |
 | `ConclusionRefused` | 記不下「這一版結論給你看過了」（`foreman job conclusion-seen`）：沒停在看結論、不是最新那一版、那句話空白或太長 | 畫面收不到：只有指令能記 |
 | `WordsWaiting` | 按了就會合進去，你在〔對話〕說的話卻還有沒有 AI 照做、也沒帶你看過哪一句（`foreman job retry`） | 畫面收不到：網頁送的回 `stale`，重抓就看得到新的那句 |
+| `Unsorted` | 按了就會合進去，你在〔對話〕說的話卻有 AI 讀過、沒有人分過談定了沒的，也沒帶你看過哪一句（`foreman job retry`） | 畫面收不到：同上 |
 | `StillTalking` | 按了就會合進去，卻還有你說過、沒談定的事 | 做不了：`refused`＋`told`，`raw` 寫是哪幾件、怎麼談定 |
 | `LeftoversOpen` | 還有剩下的事沒處理，就要放棄、併進別件或核准收尾 | 做不了：`refused`＋`failed`，`raw` 寫還有幾件 |
 | `NoSuchLeftover`、`NoSuchBlock`、`LeftoverSettled`、`BadLeftover` | 處理一件剩下的事不收：沒有那件、沒有那一塊、已經處理過、變成的那件工作不行 | 做不了：`refused`＋`failed`（現在還沒有按鈕會送） |

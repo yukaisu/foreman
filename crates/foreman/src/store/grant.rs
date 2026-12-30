@@ -29,7 +29,7 @@
 //! - 標了「計畫要使用者本人看」（`look.rs`）的，核准計畫那關哪一種授權都不過；示意圖、合併照舊。
 //! - 計畫重寫後完成條件跟核准過的不同（`decide::replaces_locked`）：做到好、〔計畫審過就直接做〕都不過，停著等你親手核准。
 //! - 做到好開著時：示意圖、等你按〔開始寫程式〕直接過；計畫最後一次審過晚於最後一次交就過（不看按的時間）；
-//!   合併只看 `through_stop` 的十二種停下，不看 `merge` 那格：看了的話，兩個都勾著時十二種停下會整個被跳過，
+//!   合併只看 `through_stop` 的十三種停下，不看 `merge` 那格：看了的話，兩個都勾著時十三種停下會整個被跳過，
 //!   而且做到好開著時那個勾在畫面上是藏起來的。過的同一筆把 PR 那一版寫進它的 `head`。方向、小修的〔開始〕、推上去前看一眼（`.github/`）照停。
 //! - 一筆最多過一關：過了之後連走又停進另一關，不再判（下一次寫入會判到）。做到好開著時例外，接著判到停住為止：
 //!   後面那關等不到下一次寫入。
@@ -38,7 +38,7 @@
 //!   只收一種的話，另外兩種在畫面上看不到卻還在，按了停仍然會自己合。〔計畫審過就直接做〕不動。
 //!   在合併那關按〔退回去修〕也關掉做到好與〔檢查過了就自己合〕；沒開做到好、只勾後者的，任何一格的〔送回去修〕也關掉它
 //!   （`sent_back`，寫入在 `apply_in`）。
-//! - 十二種停下只在過關那一刻判。過了之後還可能變的三種：PR 換了一版（別人又推、分支被倒回舊版），合併那格比版本時擋，
+//! - 十三種停下只在過關那一刻判。過了之後還可能變的三種：PR 換了一版（別人又推、分支被倒回舊版），合併那格比版本時擋，
 //!   退回等檢查、回到這一關重判；改完成條件，由 `apply_in` 叫 `criteria_changed` 收回那一版的同意；還沒談定的事由 `withdraw` 收回全部的同意。
 //! - 取消勾 merge 的同一筆清掉 `prs.carried_head`（`migrations/015_stage_four.sql` 的 `prs` 註解）：
 //!   不清的話，併過主分支之後收回同意會沒有用。
@@ -50,7 +50,7 @@ use super::{
 };
 use crate::engine::program::github::{MERGE, MERGED, NOT_PRESSED};
 use crate::engine::program::workspace::collect::{GUARDED, OUTSIDE, UI_CHANGED};
-use crate::store::sorted::{Entry, Taken, just_settled, still_talking};
+use crate::store::sorted::{Entry, Taken, just_settled, still_talking, unsorted_read};
 use crate::store::{
     Actor, Applied, By, GrantAct, GrantWhat, JobId, Millis, Move, OnlyYou, OtherCommit, Resolved,
     StoreError, chat, grant_head_current, read::listed_child, snap::Side,
@@ -343,7 +343,7 @@ fn halt_merge(
 }
 
 /// 剛改了完成條件：做到好、或先前的同意（`conflict_agreed`）已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，
-/// 沒有人看過這一版按〔合併〕。收回那一版的同意（〔檢查過了就自己合〕也一起，理由同十二種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
+/// 沒有人看過這一版按〔合併〕。收回那一版的同意（〔檢查過了就自己合〕也一起，理由同十三種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
 /// 做到好還開著，它的時間不動：畫面寫的「幾點起」是他按下去那時。
 pub(super) fn criteria_changed(
     tx: &Transaction,
@@ -531,7 +531,7 @@ pub(super) fn pass_one(
             Some(what) => what,
             None => return Ok(None),
         },
-        // 做到好開著時只看它的十二種停下，不看舊的勾（看了會整個跳過，見檔頭）。
+        // 做到好開著時只看它的十三種停下，不看舊的勾（看了會整個跳過，見檔頭）。
         GateAsk::Kind(GateKind::Merge) if on && through_may_merge(tx, job, table, &state)? => {
             GrantWhat::Through
         }
@@ -648,7 +648,7 @@ pub(in crate::store) fn agreed(
 }
 
 /// 停在合併那關的這一版，先前的同意蓋得到它：那次同意還算數、從那一版起只多了主分支的內容與解衝突的那幾處
-/// （`prs.resolved`，`github/since_agreed.rs` 算的），而且做到好的十二種停下一種都沒中。蓋不到回 `None`，照停著等你按。
+/// （`prs.resolved`，`github/since_agreed.rs` 算的），而且做到好的十三種停下一種都沒中。蓋不到回 `None`，照停著等你按。
 fn conflict_agreed(
     tx: &Transaction,
     job: JobId,
@@ -963,6 +963,8 @@ pub enum ThroughStop {
     JustSettled(String),
     /// 使用者在〔對話〕說的話還沒有 AI 讀到（審查的格子不收，見 `foreman_core::said::reviews`）。
     WordsWaiting,
+    /// AI 讀過、卻沒有人分過談定了沒的話（`sorted::unsorted_read`）。
+    Unsorted,
 }
 
 impl ThroughStop {
@@ -981,11 +983,12 @@ impl ThroughStop {
             ThroughStop::OnlyYou => ("only_you", None),
             ThroughStop::JustSettled(gists) => ("just_settled", Some(gists)),
             ThroughStop::WordsWaiting => ("words_waiting", None),
+            ThroughStop::Unsorted => ("unsorted", None),
         }
     }
 }
 
-/// PR 可合、十二種停下一種都沒中。
+/// PR 可合、十三種停下一種都沒中。
 fn through_may_merge(
     tx: &Transaction,
     job: JobId,
@@ -1077,7 +1080,7 @@ pub(in crate::store) fn code_reviewed(
     })
 }
 
-/// 做到好照樣停下的十二種，依序看，第一個中的就是原因；認不出來、沒交、讀不懂都算中。
+/// 做到好照樣停下的十三種，依序看，第一個中的就是原因；認不出來、沒交、讀不懂都算中。
 /// PR 不是可合（還在檢查、被合掉、被關掉）時不回原因，但也不會過（`through_may_merge`）。
 /// 畫面寫「停在合併是因為什麼」讀的也是這一支。拿掉還在談、剛談定這兩種，`tests/store_still_talking.rs` 會紅；其他十種是 `tests/store_through.rs`。
 pub fn through_stop(
@@ -1140,8 +1143,11 @@ pub fn through_stop(
         return Ok(Some(ThroughStop::JustSettled(gists(&settled))));
     }
     // 排最後：排前面的話，一句「謝謝」會蓋掉審的人說的「先給你看」。
-    let waiting = !chat::unsent(conn, job)?.is_empty();
-    Ok(waiting.then_some(ThroughStop::WordsWaiting))
+    if !chat::unsent(conn, job)?.is_empty() {
+        return Ok(Some(ThroughStop::WordsWaiting));
+    }
+    let unsorted = !unsorted_read(conn, job)?.is_empty();
+    Ok(unsorted.then_some(ThroughStop::Unsorted))
 }
 
 /// PR 現在那一版改到專案指定的檔，要停下等使用者本人按〔合併〕（`prs.only_you`，等檢查那格判綠時算的）。
@@ -1228,7 +1234,7 @@ fn look_first(
 
 /// 勾著 merge、PR 可合、PR 現在那一版就是勾的那一版（不認程式自己併主分支那版，見檔頭），
 /// 沒改到要本人按的檔（同 `ThroughStop::OnlyYou`：先答應過的不代替那一下），
-/// 沒有還沒談定的事，而且使用者在〔對話〕說的話都有 AI 讀到（同 `ThroughStop::WordsWaiting`）。
+/// 沒有還沒談定的事，而且使用者在〔對話〕說的話都有 AI 讀到、也有人分過（同 `ThroughStop::WordsWaiting`、`Unsorted`）。
 /// 剛談定的不必問：曾經是還在談的那一條每次改都收回這個勾（`withdraw`），還勾著的是最後一次改之後才勾的。
 fn merge_agreed(tx: &Transaction, job: JobId) -> Result<bool, StoreError> {
     let grant: Option<(bool, Option<String>)> = tx
@@ -1252,5 +1258,6 @@ fn merge_agreed(tx: &Transaction, job: JobId) -> Result<bool, StoreError> {
         && grant_head_current(head.as_deref(), Some(&pr_head))
         && !waits_for_your_press(tx, job)?
         && still_talking(tx, job)?.is_none()
-        && chat::unsent(tx, job)?.is_empty())
+        && chat::unsent(tx, job)?.is_empty()
+        && unsorted_read(tx, job)?.is_empty())
 }

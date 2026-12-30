@@ -2494,6 +2494,14 @@ impl<V: Services> Watcher<V> {
                     left.stopped()
                 )));
             }
+            // 同一道：AI 讀過、沒有人分過的話，要他看過才合。拿掉 tests/store_unsorted.rs 沒有合併那關的那例會紅。
+            let unsorted = self.reader.unsorted_at_merge(job).map_err(later)?;
+            if unsorted > 0 {
+                return Err(NoOrder::Stop(format!(
+                    "{}：有 {unsorted} 句你在〔對話〕說的話沒有人看過談定了沒，看過再按",
+                    github::NOT_PRESSED
+                )));
+            }
             self.reader.approved_heads(job).map_err(later)?
         } else {
             Vec::new()

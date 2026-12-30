@@ -404,7 +404,7 @@ pub enum GrantWhat {
     Plan,
     /// 檢查過了就自己合（先同意合併）：只對勾的那一版 PR 有效。
     Merge,
-    /// 做到好：從計畫一路自己走到合併，示意圖、計畫、合併這幾關不停；不綁哪一版，合併另有十二種照停。
+    /// 做到好：從計畫一路自己走到合併，示意圖、計畫、合併這幾關不停；不綁哪一版，合併另有十三種照停。
     Through,
     /// 子線計畫審過就直接做：勾在統籌工作上，管它底下的每一件（`store/grant.rs` 的 `lead_ticked`）。
     ChildrenPlan,
@@ -2318,6 +2318,11 @@ pub enum StoreError {
         job: JobId,
         count: usize,
     },
+    /// 按了就會合進去，你說過的話卻有 `count` 句 AI 讀過、沒有人分過談定了沒（只有指令會收到）。這次確定沒寫。
+    Unsorted {
+        job: JobId,
+        count: usize,
+    },
     /// 按了就會合進去，卻還有沒談定的事（`sorted.rs`）；字串是整句：哪幾件、怎麼談定。這次確定沒寫。
     StillTalking(String),
     /// 還有 `count` 件剩下的事沒處理，工作不能結束（核准、放棄、併進別件都不收）。這次確定沒寫。
@@ -2547,6 +2552,11 @@ impl fmt::Display for StoreError {
                 f,
                 "你在〔對話〕說的話還有 {count} 句沒有 AI 照做，請到新首頁打開工作 {job}，看過那幾句再按。\
                  指令記不下你看到的是哪幾句，所以不收；資料檔沒有改"
+            ),
+            StoreError::Unsorted { job, count } => write!(
+                f,
+                "你在〔對話〕說的話有 {count} 句沒有人看過談定了沒。在編輯器跑 foreman job said {job} 分好，\
+                 或到新首頁打開工作 {job}，看過那幾句再按；資料檔沒有改"
             ),
             StoreError::StillTalking(why) => write!(f, "{why}；資料檔沒有改"),
             StoreError::ReportRefused { report, why } => {

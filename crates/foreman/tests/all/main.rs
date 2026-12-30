@@ -430,6 +430,8 @@ mod store_start;
 mod store_still_talking;
 #[path = "../store_through.rs"]
 mod store_through;
+#[path = "../store_unsorted.rs"]
+mod store_unsorted;
 #[path = "../store_waits.rs"]
 mod store_waits;
 #[path = "../store_web_marks.rs"]

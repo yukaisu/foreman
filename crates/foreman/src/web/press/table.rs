@@ -17,10 +17,9 @@
 use crate::engine::program::github::{
     MERGEABLE, MERGED, fix_from_merge, merges_next, needs_merge_press,
 };
-use crate::store::chat::ChatLine;
 use crate::store::risk;
 use crate::store::snap::{GrantRow, HeldRow, QuestionRow, Side};
-use crate::store::sorted::Entry;
+use crate::store::sorted::{Entry, ToLook};
 use crate::store::{
     GrantWhat, Millis, Read, Readable, Shelf, StoreError, UPGRADE_TABLE, You, page_may_mark,
 };
@@ -116,7 +115,7 @@ impl<'a> Seen<'a> {
             return None;
         };
         let table = r.table.as_ref()?;
-        if !self.words().is_empty() {
+        if self.unread() {
             let pr = self.side.pr.as_ref().map(|p| p.state.as_str());
             if let Some((_, to)) = fix_from_merge(&r.row.job.status, table, pr) {
                 return Some(to);
@@ -132,9 +131,15 @@ impl<'a> Seen<'a> {
             .is_some_and(|r| needs_merge_press(&r.row.job.status, r.table.as_ref(), pr))
     }
 
-    /// 按下去就會合進去時，你在〔對話〕說過、還沒有 AI 照做的話；其他時候是空的。卡上列的（整包 `words`）
+    /// 卡上列的有還沒有 AI 照做的：送回去修才直接到寫程式那格。只剩 AI 讀過、沒人分的不算（`store/apply.rs` 的
+    /// `returned_at_gate` 也只看沒讀到的，兩邊不同時卡上寫的格子會跟真的退到的不一樣）。
+    pub fn unread(&self) -> bool {
+        self.words().iter().any(|w| !w.read)
+    }
+
+    /// 按下去就會合進去時，你在〔對話〕說過、還沒有 AI 照做的話，與 AI 讀過、沒有人分過的；其他時候是空的。卡上列的（整包 `words`）
     /// 與按鈕帶的 `said` 都從這裡來：兩份對不上，會變成看到兩句、同意了三句。
-    pub fn words(&self) -> &'a [ChatLine] {
+    pub fn words(&self) -> &'a [ToLook] {
         if self.lands() { &self.side.words } else { &[] }
     }
 
@@ -513,7 +518,7 @@ impl Row {
         let pr = s.side.pr.as_ref();
         Some(match self.check {
             CheckOf::None => return None,
-            CheckOf::Words => json!({"said": s.words().last()?.id}),
+            CheckOf::Words => json!({"said": s.words().last()?.line.id}),
             CheckOf::Direction => json!({"direction": s.shown("direction")}),
             CheckOf::Take => json!({"take": s.shown("take")}),
             CheckOf::Plan => json!({"plan": s.shown("plan"), "review": s.shown("review")}),
@@ -525,7 +530,7 @@ impl Row {
             CheckOf::Pr { head: true } => {
                 let mut c = json!({"pr": pr.map(|p| p.number), "head": pr.map(|p| &p.head)});
                 if let Some(last) = s.words().last() {
-                    c["said"] = json!(last.id);
+                    c["said"] = json!(last.line.id);
                 }
                 c
             }

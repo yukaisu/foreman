@@ -18,11 +18,14 @@
 //! - 不經過合併那關的（表裡沒有那關、重開後重派、排隊中的）：`worker/watch.rs` 組合併那格的派工單時。
 //! - 正在合的：寫進還在談的同一筆叫停（`grant::withdraw`）。
 //!
+//! 「AI 讀過、沒有人分過」的也不能沒講一聲就合（`unsorted_read`）：上面同樣那幾處都問，正在合的除外（那時沒有 AI 會讀走話）。
+//! 差別是他在卡上看過那幾句、按了就能合（`apply.rs` 的 `words_left`），不必去編輯器；`tests/store_unsorted.rs` 一條一例。
+//!
 //! 談定之後不會自己合：程式可能還沒照談定的改（`just_settled`），要他再按一次。
 
 use super::apply::grant;
 use super::apply::leftovers::{ANSWERED, PICKED};
-use super::chat::ChatRow;
+use super::chat::{ChatLine, ChatRow};
 use super::codes::{code_of, label};
 use super::read::Reader;
 use super::said::REPLIED;
@@ -705,12 +708,58 @@ fn loose(
 ) -> Result<Vec<Loose>, StoreError> {
     let used = used_src(conn, job)?;
     let mut out = Vec::new();
-    for c in super::chat::of_job(conn, job)? {
-        if c.who == "you" && c.settled_at.is_none() && !by_program(&c.text) && want(&c) {
-            out.extend(split_into(&format!("chat:{}", c.id), c.at, &c.text));
-        }
+    for c in super::chat::of_job(conn, job)?.iter().filter(|c| want(c)) {
+        out.extend(sentences(c));
     }
     Ok(left(out, &used))
+}
+
+/// 〔對話〕的一則切成一句一句；不是他說的、按過「不用了」的、程式組的是空的。
+fn sentences(c: &ChatRow) -> Vec<Sentence> {
+    if c.who != "you" || c.settled_at.is_some() || by_program(&c.text) {
+        return Vec::new();
+    }
+    split_into(&format!("chat:{}", c.id), c.at, &c.text)
+}
+
+/// 合併之前要他看過的一則。`read`：AI 讀過、沒有人分過；假的是還沒有 AI 讀到。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToLook {
+    pub line: ChatLine,
+    pub read: bool,
+}
+
+/// AI 讀過、卻沒有人分過的，一則算一句、列整則（一則裡有兩小句沒分也只算一次）。升級前說的不算。
+/// 沒讀過的不在這裡：那種由 `chat::unsent` 擋，讀到了才輪到分。
+pub(super) fn unsorted_read(conn: &Connection, job: JobId) -> Result<Vec<ChatLine>, StoreError> {
+    let used = used_src(conn, job)?;
+    let mut all = super::chat::of_job(conn, job)?;
+    all.retain(|c| {
+        let ours = c.must_sort && c.delivered_at.is_some();
+        ours && left(sentences(c), &used).iter().any(|l| l.listed)
+    });
+    let line = |c: ChatRow| ChatLine {
+        id: c.id,
+        text: c.text,
+        at: c.at,
+    };
+    Ok(all.into_iter().map(line).collect())
+}
+
+/// 沒讀到的與沒分的合在一起，照編號：按鈕帶的是最後一句的編號，收掉的是那句與更早的，順序亂了會收不完。
+pub(super) fn to_look(unread: Vec<ChatLine>, unsorted: Vec<ChatLine>) -> Vec<ToLook> {
+    let mark = |read| move |line| ToLook { line, read };
+    let unread = unread.into_iter().map(mark(false));
+    let mut all: Vec<ToLook> = unread.chain(unsorted.into_iter().map(mark(true))).collect();
+    all.sort_by_key(|w| w.line.id);
+    all
+}
+
+pub(super) fn to_look_at(conn: &Connection, job: JobId) -> Result<Vec<ToLook>, StoreError> {
+    Ok(to_look(
+        super::chat::unsent(conn, job)?,
+        unsorted_read(conn, job)?,
+    ))
 }
 
 fn left(said: Vec<Sentence>, used: &BTreeSet<String>) -> Vec<Loose> {
@@ -785,7 +834,7 @@ impl StillTalking {
         };
         let all: Vec<String> = self.list.iter().map(each).collect();
         format!(
-            "還有 {} 件沒談定，先不合：{}。在編輯器打「接手 {}」談定它，再回來按",
+            "還有 {} 件沒談定，先不合：{}。在〔對話〕說你的決定、再退回去修；或在編輯器打「接手 {}」談定，再回來按",
             all.len(),
             all.join("；"),
             self.name
@@ -845,6 +894,21 @@ impl Reader {
         } else {
             still_talking(self.conn(), job)
         }
+    }
+
+    /// 組合併那格的派工單之前問：AI 讀過、沒有人分過的有幾句。PR 已經合掉的不擋。
+    pub fn unsorted_at_merge(&self, job: JobId) -> Result<usize, StoreError> {
+        let merged = self.pr_row(job)?.is_some_and(|p| p.state == MERGED);
+        if merged {
+            Ok(0)
+        } else {
+            Ok(unsorted_read(self.conn(), job)?.len())
+        }
+    }
+
+    /// 合併之前要他看過的那幾句：還沒有 AI 讀到的，與讀過、沒有人分過的，照編號。
+    pub fn to_look_at(&self, job: JobId) -> Result<Vec<ToLook>, StoreError> {
+        to_look_at(self.conn(), job)
     }
 
     /// 分好的每一條現在的樣子，照編號。

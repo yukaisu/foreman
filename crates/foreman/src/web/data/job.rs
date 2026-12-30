@@ -210,9 +210,9 @@ pub fn one(
         "look": side.look,
         // 上面的統籌工作勾著〔子線計畫審過就直接做〕，而且管得到這件（`grant.rs` 的 `lead_plan`）。
         "lead_plan": side.lead_plan,
-        // 你說過、還沒有 AI 照做的話：只有按了就會合進去的卡才有，跟按鈕的 `check.said` 同一份（`Seen::words`）。
+        // 你說過、還沒有 AI 照做的話，與 AI 讀過、沒有人分過的（`read` 真）：只有按了就會合進去的卡才有，跟按鈕的 `check.said` 同一份（`Seen::words`）。
         "words": seen(read, side, now).words().iter()
-            .map(|w| json!({"at": w.at, "text": w.text})).collect::<Vec<_>>(),
+            .map(|w| json!({"at": w.line.at, "text": w.line.text, "read": w.read})).collect::<Vec<_>>(),
         // 你說過、還沒談定的事，有這些按〔合併〕不收：什麼時候給跟 `words` 一樣。
         "talking": seen(read, side, now).talking().iter()
             .map(|e| json!({"n": e.n, "gist": e.gist, "quote": short_quote(&e.quote), "at": e.said_at})).collect::<Vec<_>>(),
