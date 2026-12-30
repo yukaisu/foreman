@@ -1970,6 +1970,7 @@ fn the_plan_reviewer_gets_the_note_the_plan_was_written_with() {
 const GOAL_CELLS: &str = "
 direction||大|
 direction||小|
+direction||大 方向舊 計畫舊|
 mockup|direction|大 方向舊|write
 mockup|direction|大|
 mockup|direction|小 方向舊 計畫舊|small
@@ -1978,6 +1979,7 @@ plan|direction|大 計畫舊|
 review|direction plan|大 方向舊 計畫舊|plan
 review|direction plan|大 方向舊|scope
 review|direction plan|大|
+review|direction|大 方向舊|
 pr|plan review|大 方向舊 計畫舊|plan
 pr|plan review|大 方向舊|
 pr|direction|小 方向舊 計畫舊|small
@@ -1988,7 +1990,8 @@ review|direction pr|小 方向舊 計畫舊|small
 handoff leftovers|plan pr review|大 方向舊 計畫舊|plan
 handoff leftovers|direction pr review|小 方向舊 計畫舊|small
 take||不收改檔|
-handoff leftovers||不收改檔 方向舊|
+take||大 方向舊 計畫舊|
+handoff leftovers||不收改檔 小 方向舊 計畫舊|
 shots|direction|大 方向舊 計畫舊|none
 ";
 

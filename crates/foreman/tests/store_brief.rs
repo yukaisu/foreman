@@ -325,3 +325,19 @@ fn a_reopened_job_knows_its_goal_was_changed_before() {
     let got = changed(&w, copy).unwrap();
     assert_eq!((got.at, got.what()), (web_store::ago(60), "說明"));
 }
+
+/// 照舊目標寫的是哪幾份：沒有寫計畫那格的（小修），照著做的是方向（要改什麼），它舊了就算照舊的做；有那格的只看計畫，方向舊不算。
+#[test]
+fn a_small_fix_follows_the_direction_instead_of_a_plan() {
+    let mut w = World::empty("brief-small");
+    let small = ALL.replace("\"direction\", \"plan\"", "\"direction\"");
+    for (key, table, plan_old) in [("small", small.as_str(), true), ("big", ALL, false)] {
+        let job = w.open(key, key, table, true);
+        w.text(job, 1, "direction", "照舊目標寫的");
+        w.h.edit_brief(act(&w, job, Some(NEW), None)).unwrap();
+        let table = now(&w, job).table.unwrap();
+        let got = w.reader.goal_changed(job, &table).unwrap().unwrap();
+        let old = (got.small, got.plan_old, got.direction_old);
+        assert_eq!(old, (plan_old, plan_old, true), "{key}");
+    }
+}

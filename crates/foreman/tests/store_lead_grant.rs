@@ -1450,3 +1450,64 @@ fn a_plan_sent_back_after_the_change_goes_through() {
     plan_reviewed(&w, id, NO);
     assert_eq!(at(&w, id), "code");
 }
+
+/// 之後還會再寫一份的，換目標不讓它停下：退回去重問方向的、寫計畫那次沒做成的、問了題在等答案的，接著派出去的都讀到新的目標。
+#[test]
+fn a_plan_that_will_be_written_again_is_not_the_old_one() {
+    use foreman::store::said::{SaidOption, SaidQuestion};
+    use foreman::store::{WhichPlan, WillStop};
+    let mut w = World::empty("lead-goal-redo");
+    let from_the_start = TABLE.replace(
+        "ask = \"approve_plan\"\nreject_to = \"plan\"",
+        "ask = \"approve_plan\"\nreject_to = \"say\"",
+    );
+    for when in ["direction", "failed", "asked"] {
+        let top = lead(&mut w, when);
+        let new = kid_of(&from_the_start, when, ASKS, true);
+        let id = w.h.open_job_under(new, Some(top)).unwrap();
+        to_plan(&w, id);
+        let run = w.run(id);
+        match when {
+            "direction" => {
+                plan_reviewed(&w, id, NO);
+                let (run, note) = (w.run(id), "重問".to_string());
+                w.event(id, Event::Reject { run, note }, web(&w, id));
+                assert_eq!(at(&w, id), "say");
+            }
+            "failed" => {
+                let reason = "寫不出來".to_string();
+                w.event(id, Event::Failed { run, reason }, Actor::Program);
+            }
+            _ => {
+                let option = |key: &str| SaidOption {
+                    key: key.to_string(),
+                    text: key.to_string(),
+                    outcome: "照做".to_string(),
+                    recommended: key == "a",
+                    goes: None,
+                };
+                let question = SaidQuestion {
+                    text: "查哪些分店？".to_string(),
+                    context: None,
+                    options: vec![option("a"), option("b")],
+                    default: "a".to_string(),
+                    due_hours: 1,
+                    undoable: true,
+                };
+                let said = Said::Gave(Gave {
+                    questions: vec![question],
+                    ..Gave::default()
+                });
+                w.h.apply(Act {
+                    said: Some(said),
+                    ..Act::new(id, Event::Asked { run, count: 1 }, Actor::Program)
+                })
+                .unwrap();
+            }
+        }
+        tick(&w, top, true);
+        new_goal(&w, id);
+        let got = w.reader.plan_will_stop(&now(&w, id), WhichPlan::Now);
+        assert_eq!(got.unwrap(), WillStop::Passes, "{when}");
+    }
+}

@@ -324,16 +324,13 @@ pub(super) fn plan_older(
             None => return Ok(false),
         },
     };
-    if at == plan && !matches!(status, Status::Running { .. }) {
-        return Ok(false);
-    }
     let sql = "SELECT started_at, ended_at IS NOT NULL FROM runs WHERE job_id = ?1 AND step = ?2 \
          ORDER BY run DESC LIMIT 1";
     let found = conn.query_row(sql, params![job, super::sql_int(plan)?], |r| {
         Ok((r.get::<_, Millis>(0)?, r.get::<_, bool>(1)?))
     });
     Ok(match found.optional()? {
-        // 問了題在等答案的：答完重送整份題目，讀到的是新的。
+        // 停在寫計畫那格、那次已經收掉的（沒做成、問了題在等答案）：接著會重派，讀到的是新的。
         Some((_, true)) if at == plan => false,
         Some((started, _)) => started <= changed,
         None => false,
