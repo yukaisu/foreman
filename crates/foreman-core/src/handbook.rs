@@ -131,7 +131,8 @@ pub enum NoSection {
 fn fence<'a>(line: &'a str, word: &str) -> Option<&'a str> {
     let rest = line.trim().strip_prefix("<!--")?.trim_start();
     let rest = rest.strip_prefix(word)?.trim_start();
-    // 開始那行的代號後面接「｜給人看的名字」。
+    // 開始那行的代號後面接「｜給人看的名字」。`-->` 前面少一個空格也認：看起來沒寫錯，不認的話找不到錯在哪。
+    let rest = rest.split("-->").next()?;
     rest.split(|c: char| c.is_whitespace() || c == '｜').next()
 }
 

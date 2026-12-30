@@ -83,6 +83,16 @@ fn a_section_is_the_text_between_its_two_lines() {
     assert_eq!(section(&files, &id("review/levels")).unwrap(), "輕重");
 }
 
+/// 手冊那邊的檢查收這種寫法，這裡不收的話，提交時說對、派工時說沒有結尾。
+#[test]
+fn a_fence_without_the_last_space_still_counts() {
+    let text = "<!-- 標準開始 review/code-->\n字\n<!-- 標準結束 review/code-->\n";
+    assert_eq!(
+        section(&[file("a.md", text)], &id("review/code")).as_deref(),
+        Ok("字")
+    );
+}
+
 #[test]
 fn a_section_that_cannot_be_trusted_says_which_way_it_is_broken() {
     const START: &str = "<!-- 標準開始 review/code｜審程式 -->\n";
