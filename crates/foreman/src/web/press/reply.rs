@@ -90,6 +90,7 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::ConclusionRefused { .. } // 記給他看過只有指令。
         // 網頁的回 `Stale`（畫面重抓，看得到新的那句），不會遇到。
         | StoreError::WordsWaiting { .. }
+        | StoreError::Unsorted { .. }
         | StoreError::NoSuchEffect(_)
         | StoreError::NoReply { .. }
         | StoreError::Missing(_)

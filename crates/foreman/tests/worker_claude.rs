@@ -20,14 +20,15 @@ use foreman::worker::launch::{Launcher, Talk};
 use foreman::worker::line::Line;
 use foreman::worker::message::{
     AiError, AiKind, Change, DeletedTest, FormSaid, Goes, Note, Order, OrderCriteria, Outcome,
-    Quota, QuotaWindow, RESULT_FILE, SaidFile, SaidLeftover, SaidOption, SaidQuestion, SaidText,
-    StartCheck, Summary, read_finish, write_order,
+    Quota, QuotaWindow, RESULT_FILE, SaidFile, SaidLeftover, SaidOption, SaidQuestion, SaidSorted,
+    SaidText, StartCheck, Summary, read_finish, write_order,
 };
 use foreman_core::card::{Card, FIELDS};
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::ChildSpec;
 use foreman_core::said::{
-    DROP_AS, EXPLAIN, LEFTOVER_KINDS, LEFTOVERS, LINE_NAMES, LINES_FOR, MOCKUP, SHOTS, TEXT_KINDS,
+    DROP_AS, EXPLAIN, LEFTOVER_KINDS, LEFTOVERS, LINE_NAMES, LINES_FOR, MOCKUP, SHOTS, SORTS,
+    TEXT_KINDS,
 };
 use foreman_core::table::Value as FactValue;
 use serde_json::{Value, json};
@@ -790,6 +791,9 @@ fn the_form_matches_the_shared_lists() {
     assert_eq!(texts, &serde_json::json!([TEXT_KINDS, &[EXPLAIN]].concat()));
     let left = &schema["properties"]["leftovers"]["items"]["properties"];
     assert_eq!(left["kind"]["enum"], serde_json::json!(LEFTOVER_KINDS));
+    let sorts: Vec<&str> = SORTS.iter().map(|(code, ..)| *code).collect();
+    let sorted = &schema["properties"]["said_sorted"]["items"]["properties"];
+    assert_eq!(sorted["kind"]["enum"], serde_json::json!(sorts));
     assert_eq!(left["drop_as"]["enum"], serde_json::json!(DROP_AS));
     let summary: BTreeSet<&str> = schema["properties"]["summary"]["properties"]
         .as_object()
@@ -936,6 +940,14 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             why: "檔名要使用者選".to_string(),
             look_on: text("2026-02-28"),
         }),
+        said_sorted: Some(vec![SaidSorted {
+            words: vec![1, 2],
+            kind: "talking".to_string(),
+            gist: text("沒貨的排哪"),
+            change: Some(2),
+            change_row: Some(1),
+        }]),
+        said_sorted_bad: None,
         questions: vec![SaidQuestion {
             text: "匯出成哪種格式？".to_string(),
             context: text("兩種都做得到"),

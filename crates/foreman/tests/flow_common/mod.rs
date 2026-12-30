@@ -13,14 +13,16 @@ use foreman::store::said::Image;
 use foreman::store::writer::{Clock, Handle, Writer};
 use foreman::store::{Actor, Brief, JobId, JobRow, NewJob, ProcId, Words};
 use foreman::worker::message::{
-    FORMAT, FilesSaid, Finish, FormSaid, HeardFile, Order, Outcome, SaidCheck, read_order,
-    write_finish, write_heard,
+    FORMAT, FilesSaid, Finish, FormSaid, HeardFile, Order, Outcome, SaidCheck, SaidSorted,
+    read_order, write_finish, write_heard,
 };
+use foreman::worker::parts::TO_SORT_TITLE;
 use foreman::worker::run::prompt_text;
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{Config, Watcher};
 use foreman_core::criteria::Verdict;
 use foreman_core::decide::{Event, Status, Why};
+use foreman_core::said::CASUAL;
 use foreman_core::snapshot::freeze;
 use foreman_core::table::{FileError, Value};
 use std::cell::{Cell, RefCell};
@@ -206,8 +208,22 @@ impl Services for FakeSystem {
             vanish.remove(at);
             return Ok(Started::Started);
         }
-        let (form, bad) = FormSaid::read(Some(&answer.form));
+        let (mut form, bad) = FormSaid::read(Some(&answer.form));
         assert!(bad.is_empty(), "測試給的表格不合格：{bad:?}");
+        // 請它分類的那幾句，測試沒寫怎麼分的一律填隨口（同假 AI）；過不過都一樣。
+        let words: Vec<usize> = (order.to_sort.iter())
+            .filter(|s| !s.optional)
+            .map(|s| s.no)
+            .collect();
+        if form.said_sorted.is_none() && !words.is_empty() {
+            form.said_sorted = Some(vec![SaidSorted {
+                words,
+                kind: CASUAL.to_string(),
+                gist: None,
+                change: None,
+                change_row: None,
+            }]);
+        }
         let finish = Finish {
             no_model_rules: false,
             model: None,
@@ -505,4 +521,13 @@ pub fn query(db: &Path, sql: &str) -> Vec<String> {
     .unwrap()
     .collect::<Result<_, _>>()
     .unwrap()
+}
+
+/// 題目拿掉「還沒分類的話」那段：那段一定再印一次原話，要數別處印了幾次時用。
+pub fn without_sorting(text: &str) -> String {
+    let Some((before, rest)) = text.split_once(TO_SORT_TITLE) else {
+        return text.to_string();
+    };
+    let (_, after) = rest.split_once("過不過照原本的規矩判。\n").unwrap();
+    format!("{before}{after}")
 }

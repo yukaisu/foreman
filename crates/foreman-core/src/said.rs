@@ -201,15 +201,20 @@ pub const DEPTH_NAMES: &[&str] = &["不用管", "抓重點", "要能自己改", 
 /// 懂透：標了它的工作，審程式過了要附一份講解（`EXPLAIN`）。
 pub const DEEP: &str = "deep";
 
-/// 使用者說過的一句分成哪一種（`said_sorted.kind`）：代號, 給人看的字。資料檔的 CHECK 由 `store_migrations` 對，
-/// 教 AI 分類的例子（`cmd_job/takeover.md`）由 `cli_said` 對。
-pub const SORTS: &[(&str, &str)] = &[
-    (SETTLED, "定了"),
-    (TALKING, "還在談"),
-    (KNOWN, "已經懂"),
-    (DEEP, "要講透"),
-    (DROPPED, "不要了"),
-    (CASUAL, "隨口"),
+/// 使用者說過的一句分成哪一種（`said_sorted.kind`）：代號, 給人看的字, 什麼樣的話算這一種（寫進審查的題目）。
+/// 資料檔的 CHECK 由 `store_migrations` 對，教 AI 分類的例子（`cmd_job/takeover.md`）由 `cli_said` 對，
+/// 交件表格的字由 `worker_claude` 對。
+pub const SORTS: &[(&str, &str, &str)] = &[
+    (
+        SETTLED,
+        "定了",
+        "說好要怎麼做，或說好不做什麼、範圍縮到哪裡",
+    ),
+    (TALKING, "還在談", "看得出還沒決定、要再想、叫你先別合"),
+    (KNOWN, "已經懂", "他說這個已經知道了，不用再解釋"),
+    (DEEP, "要講透", "他問這是什麼、為什麼，要跟他講清楚"),
+    (DROPPED, "不要了", "上面分好的某一條，他說不要了"),
+    (CASUAL, "隨口", "跟這件怎麼做沒關係：招呼、道謝、問進度"),
 ];
 pub const SETTLED: &str = "settled";
 /// 還有這一種的工作不能合併。
@@ -221,8 +226,8 @@ pub const CASUAL: &str = "casual";
 
 /// `SORTS` 給人看的字；不認得的照原字。
 pub fn sort_name(kind: &str) -> &str {
-    let found = SORTS.iter().find(|(code, _)| *code == kind);
-    found.map_or(kind, |(_, name)| name)
+    let found = SORTS.iter().find(|(code, ..)| *code == kind);
+    found.map_or(kind, |(_, name, _)| name)
 }
 
 /// 控制字元、看不見的字元與會改左右方向的字元。

@@ -84,7 +84,8 @@ use std::collections::BTreeMap;
 /// 41：多了記下哪一版結論給使用者看過的要求（`ConclusionSeen`），`StoreError` 多 `ConclusionOnWeb`、`ConclusionRefused`，
 ///     `ProblemCode` 多 `ConclusionInvalid`（步驟表格式 17）。
 /// 42：多了把使用者說過的話分類的要求（回 `SortDone`），`StoreError` 多 `SaidRefused`、`StillTalking`。
-pub const FORMAT: u32 = 42;
+/// 43：`StoreError` 多 `Unsorted`（會合進去的重試，還有 AI 讀過、沒有人分過的話就不收）。
+pub const FORMAT: u32 = 43;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。

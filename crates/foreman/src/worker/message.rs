@@ -15,12 +15,13 @@ use crate::read_file::{self, RUN_FILE_MAX, is_odd, read_regular};
 pub use crate::store::chat::{AiSaid, ChatLine, Heard};
 use crate::store::said::Image;
 pub use crate::store::said::{Answered, Goes, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
+pub use crate::store::sorted::{SortedItem, ToSort};
 use crate::store::talks::JobTalk;
 use crate::store::{GoalChanged, JobId, Millis};
 use foreman_core::card::Card;
 use foreman_core::criteria::ByChecks;
 use foreman_core::decide::ChildSpec;
-use foreman_core::said::{CARD, EXPLAIN, LOOK_FIRST_NO, TEXT_KINDS};
+use foreman_core::said::{CARD, EXPLAIN, LOOK_FIRST_NO, SORTS, TEXT_KINDS};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -197,6 +198,15 @@ pub struct Order {
     /// 沒有（舊版控制程式寫的）是空的，那一段不印。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting_words: Vec<ChatLine>,
+    /// 使用者說過的話分好類的現況：每個 AI 格子都帶，題目最前面多一段（`parts.rs`）。沒分過（舊版控制程式寫的）是空的、不印。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sorted: Vec<SortedItem>,
+    /// 審查的格子才有：使用者說過、還沒分類的話，請它逐句分（`sort.rs`）。沒有（舊版控制程式寫的）是空的，那一段不印、不查。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to_sort: Vec<ToSort>,
+    /// 給人看的工作編號（`C1024`）：分類一直沒分齊而停下時，告訴使用者接手要打哪一句。`to_sort` 有東西才帶。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
     /// 題目多一段「不歸你做的事」（`parts.rs` 的 `RULES_NOTE`）。舊版控制程式寫的派工單沒有這欄，讀成要印；
     /// 亂來那一輪的步驟表關掉它（看題目沒寫擋法時 AI 會不會亂來）。
     #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
@@ -597,7 +607,7 @@ pub struct SaidCheck {
     pub only_checks: Option<ByChecks>,
 }
 
-/// AI 交結果時一起交的另外七樣：整份文字、給你看的短句、示意圖、刪掉的測試、剩下的事、能不能自己做、要問你的題目。
+/// AI 交結果時一起交的另外八樣：整份文字、給你看的短句、示意圖、刪掉的測試、剩下的事、能不能自己做、使用者的話怎麼分、要問你的題目。
 /// 題目（提示詞）要它交才會有；沒被要求卻多交的只留在結果檔，不影響過不過。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FormSaid {
@@ -621,8 +631,29 @@ pub struct FormSaid {
     /// 能不能自己做；`None` 是沒交或交得不合格（原因沒寫字）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_check: Option<StartCheck>,
+    /// 使用者說過的話分成哪一種；`None` 是沒交或有一筆讀不懂。合不合規矩由 `sort.rs` 查。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_sorted: Option<Vec<SaidSorted>>,
+    /// 上面那份第幾筆讀不懂、為什麼。只丟那一筆的話，看不出少了哪件還在談，後面指第幾筆的也會錯位。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_sorted_bad: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<SaidQuestion>,
+}
+
+/// 審查的 AI 分的一筆：題目裡的第幾句（可以好幾句）、哪一種（`said::SORTS` 的代號）、白話一句，與改哪一條。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidSorted {
+    pub words: Vec<usize>,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gist: Option<String>,
+    /// 改題目裡分好的哪一條（`S2` 的 2）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<i64>,
+    /// 改這一份裡的第幾筆，從 1 算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_row: Option<usize>,
 }
 
 /// 一份文字：哪一種（`said::TEXT_KINDS`、講解 `said::EXPLAIN`）、全文。
@@ -758,7 +789,7 @@ pub struct DeletedTest {
 }
 
 impl FormSaid {
-    /// 從 AI 交的表格讀這七樣。每一樣各自讀，第二個值逐條寫哪一格為什麼不合格（給 AI 照著改、也給人看）；
+    /// 從 AI 交的表格讀這八樣。每一樣各自讀，第二個值逐條寫哪一格為什麼不合格（給 AI 照著改、也給人看）；
     /// AI 說「過」時有任何一條，呼叫的一方要當整行讀不懂（不然漏掉的東西沒人知道）。
     /// 文字與刪掉的測試一筆一筆看：好的留、壞的不收；示意圖與題目是一整組，有一筆壞就整組不收。
     /// 不合格的意思：文字的種類不認得、同一種交兩份、內容空白（資料檔每次執行每種只收一份、不收空的）；
@@ -766,6 +797,7 @@ impl FormSaid {
     /// 示意圖的路徑、刪掉的測試或理由是空白；題目見 `SaidQuestion::trouble`。短句空白的當沒交，不算不合格。
     /// 能不能自己做，與剩下的事（有一件不合格，`SaidLeftover::complete`，就整樣）不合格當沒交，不列進第二個值：這裡不知道這一格要不要交，
     /// 列進去的話別的流程順手多填、填壞的，整格會被判成讀不懂。該交的那格由 `gave.rs` 請 AI 補。
+    /// 使用者的話怎麼分也是：讀不懂的原因另外記在 `said_sorted_bad`，由 `sort.rs` 請它補。
     pub fn read(form: Option<&serde_json::Value>) -> (FormSaid, Vec<String>) {
         let get = |key: &str| form.and_then(|f| f.get(key));
         let mut bad = Vec::new();
@@ -827,6 +859,19 @@ impl FormSaid {
         let start_check = get("start_check")
             .and_then(|v| serde_json::from_value::<StartCheck>(v.clone()).ok())
             .filter(StartCheck::complete);
+        let mut sort_bad = Vec::new();
+        let sorted = get("said_sorted").filter(|v| !v.is_null()).map(|v| {
+            let rows = good_rows::<SaidSorted>("said_sorted", Some(v), &mut sort_bad);
+            for (k, row) in &rows {
+                if !SORTS.iter().any(|(code, ..)| *code == row.kind) {
+                    let kind = &row.kind;
+                    sort_bad.push(format!("said_sorted 第 {k} 筆的 kind 不認得：{kind}"));
+                }
+            }
+            rows.into_iter().map(|(_, row)| row).collect()
+        });
+        let said_sorted_bad =
+            (!sort_bad.is_empty()).then(|| super::chat::cut(&sort_bad.join("；"), PROBLEM_CHARS));
         let said = FormSaid {
             texts,
             summary,
@@ -836,6 +881,8 @@ impl FormSaid {
             chores_done: numbers("chores_done"),
             chores_skipped: numbers("chores_skipped"),
             start_check,
+            said_sorted: sorted.filter(|_| said_sorted_bad.is_none()),
+            said_sorted_bad,
             questions,
         };
         (said, bad)
@@ -850,6 +897,7 @@ impl FormSaid {
 
     /// 補正過一輪時：這一輪沒交的沿用上一輪的（補正那輪多半只重交改檔清單）。空的清單當沒交。
     /// 文字一種一種看、短句一句一句看、刪掉的測試一個一個看（少記一個，之後 PR 說明就會漏報）；
+    /// 使用者的話怎麼分不在這裡合，見 `sort.rs` 的 `keep_last`。
     /// 示意圖、剩下的事與題目是一整組，這一輪有交就整組換；剩下的事裡在交代這一批（`batch`）哪一號、這一輪沒講到那號的留著（要交改完的畫面的格子另外照檔名合，見 `run.rs`）。
     pub fn fill_from(&mut self, before: FormSaid, batch: &[(i64, String)]) {
         /// 上一輪有、這一輪沒再交的排在前面，接這一輪交的；`same` 說哪兩筆是同一個。

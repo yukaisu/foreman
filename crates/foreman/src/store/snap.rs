@@ -9,7 +9,7 @@ use super::chat::{ChatLine, UNSENT};
 use super::facts::{MergeFacts, Walked};
 use super::read::{RUN_COLUMNS, Reader, child_busy, ids_json, run_row};
 use super::said::{LineRow, TextRow};
-use super::sorted::{Entry, still_talking};
+use super::sorted::{Entry, ToLook, still_talking};
 use super::wake::Judged;
 use super::{
     Conclusion, HistoryRow, ItemRow, JobId, Look, Millis, Read, Readable, ReportRow, RunRow,
@@ -247,8 +247,9 @@ pub struct Side {
     pub held: Vec<HeldRow>,
     /// 計畫標成要使用者本人看：誰標的、拿掉會怎樣（`store/look.rs`）；沒標、步驟表讀不出來是 `None`。
     pub look: Option<Look>,
-    /// 你在〔對話〕說過、還沒有 AI 照做的話，舊的在前（`store/chat.rs` 的 `UNSENT`）。
-    pub words: Vec<ChatLine>,
+    /// 合併之前要你看過的話，照編號：還沒有 AI 照做的（`store/chat.rs` 的 `UNSENT`），與 AI 讀過、沒有人分過的
+    /// （`store/sorted.rs` 的 `unsorted_read`；PR 還沒合的才算，其他時候卡上不列）。
+    pub words: Vec<ToLook>,
     /// 你說過、還沒談定的事（`store/sorted.rs`）。
     pub talking: Vec<Entry>,
     /// 已經結束、而且是能重新開啟的那種（`store/reopen.rs` 的 `offered`）。
@@ -949,14 +950,32 @@ impl<'a> Snap<'a> {
                 "SELECT job_id, id, text, at FROM chat WHERE {UNSENT} AND job_id {THESE} ORDER BY id"
             ),
             &|s, r| {
-                s.words.push(ChatLine {
+                let line = ChatLine {
                     id: r.get(1)?,
                     text: r.get(2)?,
                     at: r.get(3)?,
-                });
+                };
+                s.words.push(ToLook { line, read: false });
                 Ok(())
             },
         )?;
+        let read = std::cell::RefCell::new(Vec::new());
+        self.each(
+            &format!(
+                "SELECT DISTINCT c.job_id FROM chat c JOIN prs p ON p.job_id = c.job_id AND p.state <> 'merged' \
+                 WHERE c.who = 'you' AND c.must_sort = 1 AND c.delivered_at IS NOT NULL \
+                 AND c.settled_at IS NULL AND c.job_id {THESE}"
+            ),
+            ids,
+            |r| {
+                read.borrow_mut().push(r.get(0)?);
+                Ok(())
+            },
+        )?;
+        for id in read.into_inner() {
+            let words = self.reader.to_look_at(id)?;
+            all.entry(id).or_default().words = words;
+        }
         let talks = std::cell::RefCell::new(Vec::new());
         self.each(
             &format!(

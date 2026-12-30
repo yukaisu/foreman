@@ -854,7 +854,10 @@ const NESTED: &[(&str, T)] = &[
             ("by", Opt(&Code("look.by"))),
         ]),
     ),
-    ("job.words", Arr(&Obj(&[("at", Time), ("text", Str)]))),
+    (
+        "job.words",
+        Arr(&Obj(&[("at", Time), ("text", Str), ("read", Bool)])),
+    ),
     (
         "job.talking",
         Arr(&Obj(&[

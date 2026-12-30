@@ -38,6 +38,7 @@
 //! - `compare`：AI 說「過」時，拿它交的改檔清單對取回的清單；對不上工人先補正一輪、再錯停下等人。
 //! - `decoy`：起 AI 前最後一關：環境沒有像金鑰的變數、`gh` 會讀到的誘餌登入寫好了。
 //! - `proof`：AI 逐條判完成條件時寫的證據是不是空的、說跑過的指令有沒有真的跑過。
+//! - `sort`：審查的 AI 把使用者說過的話分類：分齊了沒、合不合規矩、換回是哪一句。
 //! - `polish`：說明卡不合格時請 AI 改：什麼時候問、問幾次、收哪一張。
 //! - `queue`：看電腦放行：好幾件的重步驟同時要起時誰先起、隔多久起一件。
 //! - `run`：工人本體。
@@ -71,6 +72,7 @@ pub mod queue;
 pub mod quote;
 pub mod run;
 pub mod service;
+pub mod sort;
 pub mod talks;
 pub mod watch;
 

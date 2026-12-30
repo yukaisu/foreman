@@ -380,6 +380,8 @@ mod store_edit;
 mod store_effects;
 #[path = "../store_flush.rs"]
 mod store_flush;
+#[path = "../store_follow.rs"]
+mod store_follow;
 #[path = "../store_grant_pass.rs"]
 mod store_grant_pass;
 #[path = "../store_held.rs"]
@@ -430,6 +432,8 @@ mod store_start;
 mod store_still_talking;
 #[path = "../store_through.rs"]
 mod store_through;
+#[path = "../store_unsorted.rs"]
+mod store_unsorted;
 #[path = "../store_waits.rs"]
 mod store_waits;
 #[path = "../store_web_marks.rs"]
@@ -528,6 +532,8 @@ mod worker_queue;
 mod worker_run;
 #[path = "../worker_service.rs"]
 mod worker_service;
+#[path = "../worker_sort.rs"]
+mod worker_sort;
 #[path = "../worker_systemd.rs"]
 mod worker_systemd;
 #[path = "../workspace_cleanup.rs"]

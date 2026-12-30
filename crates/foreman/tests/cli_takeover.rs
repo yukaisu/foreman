@@ -389,6 +389,14 @@ fn a_gate_shows_what_the_user_is_asked_to_look_at() {
         part(&merge, "怎麼帶使用者談").contains("同意按〔合併〕，要改按〔退回去修〕"),
         "{merge}"
     );
+    // AI 讀過、沒有人分過類的：先教分好，那顆這時叫另一個名字。
+    w.you_said(w.ids["merge"], "沒貨的排在後面好不好");
+    w.all_heard(w.ids["merge"]);
+    let how = part(&said("merge"), "怎麼帶使用者談").to_string();
+    assert!(
+        how.contains("叫〔這幾句看過了，合併〕。同意按〔合併〕，要改按〔退回去修〕"),
+        "{how}"
+    );
 }
 
 /// 他說目標改了：還沒結束的每一件都教怎麼改，先只看、給他看過對不上的才寫，退回請他本人按；已經結束的叫他另開一件，不教。
@@ -590,6 +598,28 @@ fn the_same_button_is_called_what_the_card_calls_it() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+
+    // 只剩 AI 讀過、沒有人分過的：先教分好，那顆叫「看過了」。
+    for (key, has) in [
+        (
+            "n_broken_words",
+            "叫〔這幾句看過了，放行重跑〕。再試按〔放行重跑〕，要改按〔送回去修〕",
+        ),
+        ("n_bare_words", "叫〔這幾句看過了，重試〕。再試按〔重試〕"),
+        (
+            "n_bare_unpressed",
+            "叫〔這幾句看過了，合併〕。同意按〔合併〕",
+        ),
+    ] {
+        w.all_heard(w.ids[key]);
+        let said = takeover(&w.db, &w.ids[key].to_string()).1;
+        let how = part(&said, "怎麼帶使用者談");
+        assert!(how.contains(has), "{key}：{how}");
+        assert!(
+            said.contains("還沒分的"),
+            "{key}：說明點名的那段要在：{said}"
+        );
+    }
 }
 
 /// 計畫重寫、完成條件換了、又停在核准計畫：新的那份與會被換掉的那版都印，也說得出怎麼改草稿。
@@ -814,6 +844,24 @@ const BUTTONS: &[(&str, &str, &str, &str)] = &[
         "text.js",
         "`這幾句不用了，${label}`",
         "B24",
+    ),
+    (
+        "〔這幾句看過了，合併〕",
+        "text.js",
+        "`這幾句看過了，${label}`",
+        "B24",
+    ),
+    (
+        "〔這幾句看過了，放行重跑〕",
+        "text.js",
+        "`這幾句看過了，${label}`",
+        "B21",
+    ),
+    (
+        "〔這幾句看過了，重試〕",
+        "text.js",
+        "`這幾句看過了，${label}`",
+        "B21",
     ),
     ("〔交回 wf〕", "views.js", "b('B22', '交回 wf'", "B22"),
     ("〔讓它往下走〕", "views.js", "b('B73', '讓它往下走'", "B73"),

@@ -2,7 +2,7 @@
 // 有哪些按鈕、什麼時候按不動、說明句都由 views.js 的 footParts 算（跟原本的首頁同一份），這裡只決定放在哪一堆。
 import { h, icon } from './dom.js';
 import { pressable } from './rules.js';
-import { askedQuestion, GLOBAL_WHY, HELD_BY, monthDay, resumedText, waitingWords, whyText } from './text.js';
+import { askedQuestion, GLOBAL_WHY, HELD_BY, monthDay, resumedText, unreadWords, whyText } from './text.js';
 import { draft, resultFor, setDraft } from './act.js';
 import { answerWaits, button, draftSelect, isEnter, modelPick, resultSpan, rowState, tell, throughArea, throughHeld, whyLine } from './rows.js';
 import { dropNotes, loadJob } from './views.js';
@@ -41,7 +41,7 @@ const flat = (xs) => xs.flat(Infinity).filter(Boolean);
 function mainOf(kind, line, job) {
   if (kind === 'choose' || kind === 'missing_fact') return null;
   if (kind === 'failed') return line.find((el) => has(el, 'btn') && !has(el, 'line') && !has(el, 'ghost')) ?? line.find((el) => ['B24', 'B77', 'B21'].includes(codeOf(el))) ?? null;
-  const order = kind === 'merge' ? (waitingWords(job).length ? ['B26'] : ['B24', 'B51']) : kind === null ? FREE : MAIN[kind] ?? [];
+  const order = kind === 'merge' ? (unreadWords(job).length ? ['B26'] : ['B24', 'B51']) : kind === null ? FREE : MAIN[kind] ?? [];
   for (const code of order) {
     const el = line.find((x) => codeOf(x) === code);
     if (el) return el;

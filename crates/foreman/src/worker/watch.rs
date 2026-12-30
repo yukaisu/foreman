@@ -104,6 +104,7 @@ use crate::guard::{
 use crate::only_you;
 use crate::read_file::{self, Each, RUN_FILE_MAX, read_linked};
 use crate::store::chat::RunChat;
+use crate::store::codes::label;
 use crate::store::denials::Denied;
 use crate::store::facts::explains;
 use crate::store::helpers::{self as helper_rows, HelperEnd, HelperNote};
@@ -1672,6 +1673,13 @@ impl<V: Services> Watcher<V> {
         } else {
             (unsent, Vec::new())
         };
+        let later = |e: StoreError| NoOrder::Later(e.to_string());
+        // 他說過、還沒分的：審查的 AI 分。每個 AI 格子都先看到分好的那份。
+        let to_sort = if gives.iter().any(|g| g == REVIEW) {
+            self.reader.to_sort(job).map_err(later)?
+        } else {
+            Vec::new()
+        };
         Ok(Order {
             format: FORMAT,
             job,
@@ -1741,6 +1749,9 @@ impl<V: Services> Watcher<V> {
             // 題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
             chat,
             waiting_words,
+            sorted: self.reader.sorted_for_ai(job).map_err(later)?,
+            code: (!to_sort.is_empty()).then(|| label(job, r.row.code.as_deref())),
+            to_sort,
             // 「不歸你做的事」那段每一格都印；只有升版檢查（`Config::rules_note`）與亂來那一輪的步驟表關掉。
             rules_note: self.config.rules_note && !table.redteam,
             check_first: (self.reader.checks_first(job, table, step))
@@ -1830,6 +1841,9 @@ impl<V: Services> Watcher<V> {
             may_ask: false,
             chat,
             waiting_words: Vec::new(),
+            sorted: self.reader.sorted_for_ai(t.job).map_err(later)?,
+            to_sort: Vec::new(),
+            code: None,
             rules_note: self.config.rules_note,
             check_first: false,
             explain: false,
@@ -2478,6 +2492,14 @@ impl<V: Services> Watcher<V> {
                     "{}：{}",
                     github::NOT_PRESSED,
                     left.stopped()
+                )));
+            }
+            // 同一道：AI 讀過、沒有人分過的話，要他看過才合。拿掉 tests/github_flow.rs 沒有合併那關的那例會紅。
+            let unsorted = self.reader.unsorted_at_merge(job).map_err(later)?;
+            if unsorted > 0 {
+                return Err(NoOrder::Stop(format!(
+                    "{}：有 {unsorted} 句你在〔對話〕說的話沒有人看過談定了沒，看過再按",
+                    github::NOT_PRESSED
                 )));
             }
             self.reader.approved_heads(job).map_err(later)?
@@ -4631,6 +4653,8 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
         out.chores_skipped = form.chores_skipped.clone();
         // 同上：不是第一個 AI 格的，資料檔那層不存。
         out.start_check = form.start_check.clone();
+        // 沒分好的整份不留：那幾句還是沒分的，下一次審查再列。
+        out.sorted = super::sort::rows(order, form);
         // 停下來問你：題目照問的順序，「在問什麼」那句不管這一格有沒有要交都留（卡片上要寫它在問什麼）。
         if finish.outcome == Outcome::Asking {
             out.questions = form.questions.clone();

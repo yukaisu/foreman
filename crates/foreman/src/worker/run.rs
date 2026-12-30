@@ -33,6 +33,9 @@
 //! AI 交了結果卻不結束（多半是在等它自己開的背景程式）：最多再等 `WAIT_AFTER_RESULT`，工人把 AI 那一支強制砍掉、
 //! 照它交的結果寫；它開的背景程式隨工人結束被系統整組收掉。
 //!
+//! 審查的 AI 要把使用者說過的話逐句分類（派工單的 `to_sort`，`sort.rs`）：漏了也用那一輪請它補；補過還漏算沒做完，
+//! 停在這一格等人，不算不過。
+//!
 //! 說明卡（派工單帶 `card`，`polish.rs`）：算過、結果都定了之後才查，不合格就接回同一段對話請 AI 改，最多兩次、不算在補正那一輪裡。
 //! 那幾分鐘（`Seen::quiet`）AI 只准交結果，問的、說的都不記；你說的話也不送給它，留給下一次叫 AI。改不好照樣算過。
 //!
@@ -87,6 +90,7 @@ use super::parts;
 use super::polish;
 use super::proof;
 use super::quote;
+use super::sort;
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
 use crate::guard;
@@ -743,6 +747,8 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
     let mut first_shots: Vec<String> = Vec::new();
     let mut retaken: Vec<String> = Vec::new();
     let mut first_crit = CriteriaSaid::default();
+    // 第一輪使用者的話沒分好：補正那一輪就是（也）為它補的。
+    let mut sort_short = false;
     // 第一輪只有「完成條件寫了提交編號」這一個毛病時，整份留著：多問那一輪沒交好就用它。
     let mut fine: Option<Round> = None;
     // 連不上伺服器時等多久；這次執行等過了沒。
@@ -1007,6 +1013,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
         }
         let sent_now = form.mockups.clone();
         let batch = order.brief.as_ref().map_or(&[][..], |b| &b.batch);
+        sort::keep_last(&mut form, &mut first_form, &order, sort_short);
         form.fill_from(std::mem::take(&mut first_form), batch);
         // 改完的畫面兩輪照檔名合：先交桌機、補的時候只交手機也算交齊。上一輪沒收的不帶；同名用新的。
         // 拿掉這段 tests/said_texts.rs 的 `ui_shots_from_both_rounds_count` 會紅。
@@ -1079,6 +1086,13 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
         }
         // 交的完成條件把提交編號寫死了：別件先合進主分支就判不出來。只請 AI 改一次，改完還有照收（編號可能本來就是要講的）。
         let pinned = pinned_ids(&order, &outcome, &crit);
+        // 使用者說過的話還有哪幾句沒分好。
+        let unsorted = match outcome {
+            Outcome::Passed { .. } => sort::gaps(&order, &form),
+            // 結果表讀不懂的那次也查：只叫它整張重交的話，它不知道還漏了哪幾句，而補正只有這一輪。
+            _ if !problems.is_empty() => sort::gaps(&order, &form),
+            _ => Vec::new(),
+        };
         // 這一格要交的文字、短句、示意圖少了哪幾樣（`gave.rs`）。
         let work = order.ai.cwd.as_deref().unwrap_or(dir);
         let gave = gave::check(&order, &outcome, &form, &crit, work, &retaken);
@@ -1094,6 +1108,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 || !proof.is_empty()
                 || !gave.short.is_empty()
                 || !pinned.is_empty()
+                || !unsorted.is_empty()
                 || !problems.is_empty())
             && let Some(id) = &session
         {
@@ -1109,8 +1124,14 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 let what = format!("請 AI 補證據：{}", proof::say(&proof).join("；"));
                 lock(&seen).said.again.push(what);
             }
+            if !unsorted.is_empty() {
+                let what: Vec<&str> = unsorted.iter().map(|g| g.say.as_str()).collect();
+                let what = format!("使用者說過的話沒分好，請 AI 補：{}", what.join("；"));
+                lock(&seen).said.again.push(what);
+            }
             let heard = lock(&chat).heard_count();
-            let text = fix_prompt(&check, &quote, &proof, &gave, &pinned, &problems);
+            let mut text = fix_prompt(&check, &quote, &proof, &gave, &pinned, &problems);
+            text.push_str(&sort_prompt(&unsorted, &order));
             running = match resume(id, &text, None) {
                 Ok(running) => running,
                 Err(NotResumed::Start(why)) => {
@@ -1138,12 +1159,14 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 }
             };
             round2 = true;
+            sort_short = !unsorted.is_empty();
             retaken.clone_from(&gave.same_as_drawn);
             if check.verdict != Verdict::Gaps
                 && quote.is_empty()
                 // 防禦，沒有測試守：交條件的格子現在不逐條判，兩種毛病不會一起出現。
                 && proof.is_empty()
                 && gave.short.is_empty()
+                && unsorted.is_empty()
                 && problems.is_empty()
                 && problem(crit.criteria.as_deref().unwrap_or_default()).is_none()
             {
@@ -1188,6 +1211,13 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 );
                 Outcome::Broken { reason }
             }
+            other => other,
+        };
+        // 使用者說過的話還有沒分的：算沒做完、停在這一格。算不過會退回實作，把沒錯的程式重做一輪。
+        let outcome = match outcome {
+            Outcome::Passed { .. } if !unsorted.is_empty() => Outcome::Broken {
+                reason: sort::still_short(&unsorted, &order, round2),
+            },
             other => other,
         };
         // 給使用者看的檔與示意圖寫不進暫存處：停下等人（磁碟滿、權限不對，再叫 AI 也一樣）。
@@ -1744,6 +1774,25 @@ fn fix_prompt(
     }
     text.push_str("沒做完的補做，列錯的照實際重交一次結果；files 要列這一格從開始到現在改過的所有檔，包含你上一輪改的。\n");
     text
+}
+
+/// 補正那一輪的題目裡，使用者說過的話哪裡沒分好；都分好了是空的。
+fn sort_prompt(gaps: &[sort::Gap], order: &Order) -> String {
+    if gaps.is_empty() {
+        return String::new();
+    }
+    let all: String = gaps.iter().map(|g| format!("- {}\n", g.say)).collect();
+    // 整欄拿掉會沿用上一次那份（`sort::keep_last`），填錯的就收不回來。
+    let back = if order.to_sort.iter().all(|s| s.optional) {
+        "這幾句都可以不分：要整份收回，said_sorted 交空的清單 []，不要整欄拿掉。\n"
+    } else {
+        ""
+    };
+    format!(
+        "你交的 said_sorted（使用者說過的話分類）有 {} 處要改：\n{all}\
+         照題目「使用者說過、還沒分類的話」那段改好，said_sorted 整份重交：每一筆都要，不是只交這幾句。審查的結果不用重判。\n{back}",
+        gaps.len()
+    )
 }
 
 /// 補過一輪還是少了改完的畫面：給使用者看的原因，接上拍的 AI 怎麼說（拍不到的原因只有它知道）。

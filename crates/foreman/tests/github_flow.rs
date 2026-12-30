@@ -1133,6 +1133,50 @@ fn a_table_without_a_merge_gate_still_waits_for_what_is_being_talked_about() {
     assert_eq!(r.calls("merged "), 1);
 }
 
+/// 他說過的話沒有人分過談定了沒：步驟表沒標哪一關是合併的，停在合併那格；沒有審查那一格、審查被條件跳過的，停在合併那關。
+/// 卡上列得出那句，看過按一次就合，不會卡死，也不用按兩次。
+#[test]
+fn words_nobody_sorted_stop_every_table_once_and_one_press_merges() {
+    let skipped = snap_of(&reviewed_first(
+        "when = [{ fact = \"changed_lines\", op = \"gt\", value = 50 }]\n",
+    ));
+    for (name, table, gate, step) in [
+        ("no-gate", None, "approve-merge", "merge"),
+        (
+            "no-review",
+            Some(asks_merge()),
+            "approve-merge",
+            "approve-merge",
+        ),
+        ("skipped", Some(skipped), "approve-merge", "approve-merge"),
+    ] {
+        let mut r = Rig::new(&format!("ghf-unsorted-{name}"));
+        let job = match table {
+            None => r.open(),
+            Some(t) => {
+                r.publish_snap(t.clone());
+                r.open_with(t)
+            }
+        };
+        r.heard_only(job);
+        r.until_gate(job, gate);
+        if name == "no-gate" {
+            r.approve(job);
+            let (at, why) = r.stopped(job);
+            assert_eq!(at, step);
+            assert!(why.contains("沒有人看過談定了沒"), "{why}");
+        }
+        let seen = r.on_web(job);
+        assert_eq!(seen["words"][0]["read"], true, "{name}：{seen}");
+        assert_eq!(seen["words"][0]["text"], "先不要合");
+        assert_eq!(r.calls("merged "), 0, "{name}");
+        let reply = r.press(job, "B24", serde_json::Value::Null);
+        assert_eq!(reply["ok"], true, "{name}：{reply}");
+        r.until_gate(job, "after");
+        assert_eq!(r.calls("merged "), 1, "{name}");
+    }
+}
+
 /// 正式表那樣的關卡：指令當場不收、停在原地；網頁按〔合併〕照樣合。
 #[test]
 fn a_marked_merge_gate_refuses_the_command_and_takes_the_web_press() {
@@ -2604,8 +2648,15 @@ impl Rig {
         send(self, Move::Start);
     }
 
-    /// 你在〔對話〕說一句，當成 AI 讀過了。
+    /// 說一句，AI 讀到了、也有人分過類了。
     fn said_and_heard(&self, job: JobId) {
+        self.heard_only(job);
+        let (sql, reader) = (rusqlite::Connection::open(&self.db), Reader::open(&self.db));
+        store_common::sort_the_rest(&sql.unwrap(), &reader.unwrap(), job);
+    }
+
+    /// 說一句，AI 讀到了，沒有人分過類。
+    fn heard_only(&self, job: JobId) {
         let act = foreman::store::MarkAct::Say {
             job,
             text: "先不要合".to_string(),

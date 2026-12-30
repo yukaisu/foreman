@@ -9,16 +9,14 @@ use crate::cmd_table::say;
 use crate::inbox::door::Door;
 use crate::store::codes::label;
 use crate::store::read::Reader;
-use crate::store::sorted::{Entry, Sentence, SortLine, short_quote};
+use crate::store::sorted::{Entry, Sentence, SortLine, short_quote, shown};
 use crate::store::{JobId, Read, StoreError};
 use crate::taipei::day_clock;
 use crate::typed;
-use foreman_core::said::{DEEP, KNOWN, SETTLED, SORTS, TALKING, plain};
+use foreman_core::said::{DEEP, KNOWN, SORTS, TALKING, plain, sort_name};
 use std::path::Path;
 
-/// 接手時最多印幾條：定了的、懂到哪的、還沒分的。
-const SETTLED_MAX: usize = 10;
-const LEVEL_MAX: usize = 12;
+/// 接手時還沒分的最多印幾句；分好的印哪幾條見 `shown`。
 const LOOSE_MAX: usize = 10;
 
 pub fn run(ctx: &Ctx, job: JobId, file: Option<&Path>) -> u8 {
@@ -124,7 +122,7 @@ pub fn parse(text: &str) -> Result<Vec<SortLine>, String> {
         .filter(|(_, l)| !l.trim().is_empty())
     {
         let row = read_line(line, raw.trim()).ok_or_else(|| {
-            let kinds: Vec<&str> = SORTS.iter().map(|(_, name)| *name).collect();
+            let kinds: Vec<&str> = SORTS.iter().map(|(_, name, _)| *name).collect();
             let start: String = raw.trim().chars().take(60).collect();
             format!(
                 "第 {line} 行看不懂：{start}\n一行一句：- 「原話」→ <{}>，後面接「：白話一句」（新的一條）或「 S編號」（改分好的那條）",
@@ -148,7 +146,7 @@ fn read_line(line: usize, raw: &str) -> Option<SortLine> {
     let (quote, kind, rest) = rest.match_indices('」').find_map(|(at, close)| {
         let after = rest[at + close.len()..].trim_start().strip_prefix('→')?;
         let after = after.trim_start();
-        let kind = SORTS.iter().find(|(_, name)| after.starts_with(name))?;
+        let kind = SORTS.iter().find(|(_, name, _)| after.starts_with(name))?;
         Some((&rest[..at], kind.0, after[kind.1.len()..].trim_start()))
     })?;
     if quote.trim().is_empty() {
@@ -178,49 +176,25 @@ fn read_line(line: usize, raw: &str) -> Option<SortLine> {
 /// 分好的與還沒分的，印成幾行；都沒有是空的。`full`：全部列、不截短。每行縮排，抄了什麼都不會被當成接手內容自己的那幾行。
 pub fn list(entries: &[Entry], loose: &[Sentence], full: bool) -> Vec<String> {
     let mut out = Vec::new();
-    let of = |kind: &str| {
-        entries
-            .iter()
-            .filter(|e| e.kind == kind)
-            .collect::<Vec<_>>()
-    };
     let quoted = |text: &str| {
         if full { plain(text) } else { short_quote(text) }
     };
-    let over = |rows: usize, max: usize| if full { 0 } else { rows.saturating_sub(max) };
-    let mut part = |title: &str, rows: Vec<&Entry>, skip: usize| {
-        if !rows.is_empty() {
-            out.push(title.to_string());
-        }
-        for e in &rows[skip..] {
+    for part in shown(entries, full) {
+        let name = sort_name(part.kind);
+        out.push(match part.kind {
+            TALKING => format!("{name}（先跟他談定，不要自己照做；有這幾件就不能合併）"),
+            DEEP => format!("{name}（講清楚，不要一句帶過）"),
+            KNOWN => format!("{name}（一句帶過）"),
+            _ => name.to_string(),
+        });
+        for e in &part.rows {
             let (at, quote) = (day_clock(e.said_at), quoted(&e.quote));
             out.push(format!("  S{} {}（{at}「{quote}」）", e.n, plain(&e.gist)));
         }
-        if skip > 0 {
-            out.push(format!("  還有 {skip} 條比較早的"));
+        if part.skip > 0 {
+            out.push(format!("  還有 {} 條比較早的", part.skip));
         }
-    };
-    part(
-        "還在談（先跟他談定，不要自己照做；有這幾件就不能合併）",
-        of(TALKING),
-        0,
-    );
-    // 兩種合起來算最近幾條。
-    let mut level: Vec<&Entry> = entries
-        .iter()
-        .filter(|e| e.kind == DEEP || e.kind == KNOWN)
-        .collect();
-    let early: Vec<&Entry> = level.drain(..over(level.len(), LEVEL_MAX)).collect();
-    for (kind, title) in [
-        (DEEP, "要講透（講清楚，不要一句帶過）"),
-        (KNOWN, "已經懂（一句帶過）"),
-    ] {
-        let skip = early.iter().filter(|e| e.kind == kind).count();
-        part(title, of(kind), skip);
     }
-    let settled = of(SETTLED);
-    let skip = over(settled.len(), SETTLED_MAX);
-    part("定了", settled, skip);
     if !loose.is_empty() {
         out.push(format!("還沒分的 {} 句：", loose.len()));
         let max = if full { usize::MAX } else { LOOSE_MAX };

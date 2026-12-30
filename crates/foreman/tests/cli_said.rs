@@ -68,7 +68,7 @@ fn each_kind_is_kept_and_a_change_replaces_the_old_line() {
     let sql = "SELECT group_concat(DISTINCT kind) FROM (SELECT kind FROM said_sorted ORDER BY seq)";
     let kinds: String = conn.query_row(sql, [], |r| r.get(0)).unwrap();
     let kinds: std::collections::BTreeSet<&str> = kinds.split(',').collect();
-    assert_eq!(kinds, SORTS.iter().map(|(code, _)| *code).collect());
+    assert_eq!(kinds, SORTS.iter().map(|(code, ..)| *code).collect());
     conn.execute("DELETE FROM said_sorted", []).unwrap();
     assert_eq!(
         before,
@@ -498,6 +498,6 @@ fn the_guide_shows_every_kind() {
     let kinds: Vec<String> = (parse(&lines.join("\n")).unwrap().into_iter())
         .map(|l| l.kind)
         .collect();
-    let all: Vec<&str> = SORTS.iter().map(|(code, _)| *code).collect();
+    let all: Vec<&str> = SORTS.iter().map(|(code, ..)| *code).collect();
     assert_eq!(kinds, all, "順序跟 `SORTS` 一樣");
 }

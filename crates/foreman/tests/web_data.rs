@@ -1306,6 +1306,9 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     stop("審的人沒答", "look_first", Value::Null);
     look("不用");
     stop("一種都沒中", "other", Value::Null);
+    w.you_said(id, "沒貨的排在後面好不好");
+    w.all_heard(id);
+    stop("讀過的沒有人分過", "unsorted", Value::Null);
     w.you_said(id, "按鈕改成藍色");
     stop("說的話沒人照做", "words_waiting", Value::Null);
     pr("only_you = '{\"files\":[\"hooks/gate.py\"],\"total\":1}'");

@@ -462,7 +462,7 @@ fn dropped_with_copy(tx: &Transaction, job: JobId, how: Option<&str>) -> Result<
 }
 
 /// 照原本那件另開一件，放在本週、還沒開始。原本那件不動。
-/// 主線照抄；對應的工作單（多半已經關了）、上面的統籌工作、要等誰、最早哪天都不抄。
+/// 主線、分好類的話照抄；對應的工作單（多半已經關了）、上面的統籌工作、要等誰、最早哪天都不抄。
 fn open_copy(
     tx: &Transaction,
     now: Millis,
@@ -543,6 +543,7 @@ fn open_copy(
         done => done?,
     };
     chores::taken_up(tx, now, id, &again)?;
+    crate::store::sorted::follow(tx, now, row.id, id)?;
     let note = Note::Reopened {
         to: Place::ThisWeek,
         from: Some(row.id),

@@ -11,6 +11,7 @@ use crate::store::RunRow;
 use crate::store::codes::label;
 use crate::store::read::Reader;
 use crate::store::risk::{self, Origin};
+use crate::store::sorted::ToLook;
 use crate::store::{
     HistoryRow, JobId, JobRow, Millis, Read, StoreError, UPGRADE_TABLE, Unreadable,
 };
@@ -323,16 +324,16 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     print_checks_way_on(ctx, job, &read, &steps, &history, latest.as_ref(), may_go);
     let state = pr.as_ref().map(|p| p.state.as_str());
     let press = needs_merge_press(&row.job.status, table, state);
-    // 重試會直接合進去、你說過的話還有沒有 AI 照做的：指令不收（`store/apply.rs` 的 `words_left`）。
+    // 重試會直接合進去、你說過的話還有沒有 AI 照做的，或 AI 讀過、沒人分過的：指令不收（`store/apply.rs` 的 `words_left`）。
     let words = if table.is_some_and(|t| merges_next(&row.job.status, t, state)) {
-        match reader.unsent_chat(job) {
-            Ok(w) => w.len(),
+        match reader.to_look_at(job) {
+            Ok(w) => w,
             Err(e) => return report(ctx, &e),
         }
     } else {
-        0
+        Vec::new()
     };
-    print_talks(ctx, &reader, row, may_go, (press, words), now);
+    print_talks(ctx, &reader, row, may_go, (press, &words), now);
     if let Err(e) = print_tidy(&reader, job) {
         return report(ctx, &e);
     }
@@ -385,7 +386,7 @@ fn print_talks(
     reader: &Reader,
     row: &JobRow,
     may_go: bool,
-    (press, words): (bool, usize),
+    (press, words): (bool, &[ToLook]),
     now: Millis,
 ) {
     let (job, status, version) = (row.id, &row.job.status, row.version);
@@ -465,9 +466,15 @@ fn print_talks(
             }
         );
     if let Some(retry) = retry.filter(|_| !open_run && !refused) {
-        if words > 0 {
+        let unread = words.iter().filter(|w| !w.read).count();
+        if unread > 0 {
             say(&format!(
-                "要它往下走：你在〔對話〕說的話還有 {words} 句沒有 AI 照做，到新首頁這件的面板看過再按"
+                "要它往下走：你在〔對話〕說的話還有 {unread} 句沒有 AI 照做，到新首頁這件的面板看過再按"
+            ));
+        } else if !words.is_empty() {
+            let (n, sort) = (words.len(), ctx.cmd(&format!("said {job}")));
+            say(&format!(
+                "要它往下走：你在〔對話〕說的話有 {n} 句沒有人看過談定了沒，到新首頁這件的面板看過再按，或在編輯器跑 {sort} 分好"
             ));
         } else if press {
             say("要它往下走：到新首頁這件的面板按〔合併〕");

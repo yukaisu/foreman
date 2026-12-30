@@ -18,7 +18,7 @@ mod flow_common;
 mod store_common;
 mod workspace_common;
 
-use flow_common::{Answer, FakeSystem, full, query, two_images};
+use flow_common::{Answer, FakeSystem, full, query, two_images, without_sorting};
 use foreman::cmd_job;
 use foreman::cmd_table::read_under;
 use foreman::engine::Engine;
@@ -580,7 +580,7 @@ fn your_words_go_with_a_refused_review_and_it_still_merges_by_itself() {
     assert!(r.asked("code-review", 1).contains(WORDS));
     assert!(r.asked("implement", 2).contains(WORDS));
     let again = r.asked("code-review", 2);
-    assert_eq!(again.matches(WORDS).count(), 1, "{again}");
+    assert_eq!(without_sorting(&again).matches(WORDS).count(), 1, "{again}");
     assert!(again.contains(&format!("- {WORDS}\n這些話優先於「要改什麼」與完成條件")));
     assert_eq!((r.times("code-review"), r.merged()), (2, 1));
 }
@@ -607,8 +607,12 @@ fn words_said_after_the_start_reach_the_reviewer_without_a_drawing() {
     assert_eq!(r.times("mockup"), 0);
     for step in ["implement", "code-review"] {
         let text = r.asked(step, 1);
-        assert_eq!(text.matches(WORDS).count(), 1, "{step}：{text}");
-        assert!(!text.contains(EARLY), "{step}：{text}");
+        assert_eq!(
+            without_sorting(&text).matches(WORDS).count(),
+            1,
+            "{step}：{text}"
+        );
+        assert!(!without_sorting(&text).contains(EARLY), "{step}：{text}");
     }
 }
 
@@ -1869,7 +1873,10 @@ fn ui_shots_step_does_not_take_your_words() {
     let why = r.on_web(job)["through"]["stopped"]["why"].clone();
     assert_eq!(why, "words_waiting");
     // 還沒有人照做時列在「還沒有人照做的話」，寫程式的讀到之後改列在「中途說過的話」：每一份題目只印一次，不漏也不重複。
-    let printed = |r: &Rig, step: &str, entry| r.asked(step, entry).matches(WORDS).count();
+    let printed = |r: &Rig, step: &str, entry| {
+        let text = without_sorting(&r.asked(step, entry));
+        text.matches(WORDS).count()
+    };
     assert_eq!(printed(&r, "code-review", 1), 1);
     r.press(job, "B26", json!({"reason": "照我說的改"}));
     r.until_gate(job, "approve-merge");

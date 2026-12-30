@@ -1958,18 +1958,21 @@ fn waiting_words_change_nothing_on_other_cards() {
     assert!(job["buttons"]["B21"].get("check").is_none());
 }
 
-/// 卡上寫〔送回去修〕退到哪：有話時是寫程式那格，沒有話時照舊是表裡寫的那格。
+/// 卡上寫〔送回去修〕退到哪：有還沒人照做的話時是寫程式那格；沒有話、或只剩 AI 讀過沒人分的，是表裡寫的那格。
 #[test]
 fn waiting_words_change_where_send_back_says_it_goes() {
     let w = World::full("web-press-words-back");
     let id = w.ids["merge_unpressed"];
     let to = |w: &World| job_of(&home(w), id)["you"]["detail"]["send_back_to"].clone();
     let before = to(&w);
-    w.you_said(id, "先別合");
+    w.you_said(id, "沒貨的先不要排在後面");
     let after = to(&w);
     assert_ne!(before, after);
     assert!(before.as_str().unwrap().ends_with("wait-ci"), "{before}");
     assert!(after.as_str().unwrap().ends_with("code"), "{after}");
+    w.all_heard(id);
+    assert_eq!(job_of(&home(&w), id)["words"][0]["read"], true);
+    assert_eq!(to(&w), before);
 }
 
 /// 你說不用了的那句：停在會合進去的卡上不再列（整包一次讀好幾件的那句 SQL），面板的對話標成 `settled`。
@@ -1993,6 +1996,18 @@ fn waiting_words_you_dropped_are_not_listed_again() {
     let marked = |text: &str| &chat.iter().find(|c| c["text"] == text).unwrap()["settled"];
     assert_eq!(
         (marked("先別合"), marked("欄位也要")),
+        (&json!(true), &json!(false))
+    );
+    // AI 讀過、你在合併卡上只是看過的那句不算不用了：寫成不用了，等於說你收回了它。
+    w.exec(
+        "UPDATE chat SET run = 1, delivered_at = ?2 WHERE id = ?1",
+        [first, NOW],
+    );
+    let all = data::panel(&w.reader, Ask::Job(id), NOW).unwrap();
+    let chat = all["panel"]["chat"].as_array().unwrap();
+    let seen = chat.iter().find(|c| c["text"] == "先別合").unwrap();
+    assert_eq!(
+        (&seen["read"], &seen["settled"]),
         (&json!(true), &json!(false))
     );
 }

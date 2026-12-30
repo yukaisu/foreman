@@ -357,6 +357,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::ConclusionOnWeb { .. }
         | StoreError::ConclusionRefused { .. }
         | StoreError::WordsWaiting { .. }
+        | StoreError::Unsorted { .. }
         | StoreError::StillTalking(_)
         | StoreError::LeftoversOpen { .. }
         | StoreError::NoSuchLeftover(_)
