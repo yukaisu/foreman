@@ -1,4 +1,4 @@
-//! 步驟表（格式第 1～17 版）：型別、把文字讀進來、查錯。
+//! 步驟表（格式第 1～18 版）：型別、把文字讀進來、查錯。
 //!
 //! 只吃文字，回「一份合格的表」或「全部的問題」；不在第一個錯就停。
 //! 這裡不碰檔案：提示詞與腳本檔的內容，由呼叫的人傳一個讀檔的函式進來回答。
@@ -7,6 +7,7 @@
 
 use crate::actions;
 use crate::card::{COLUMNS, WORK_TYPES};
+use crate::handbook;
 use crate::said::{HANDOFF, LEFTOVERS, MOCKUP, REVIEW, SHOTS, TAKE, TEXT_KINDS, reviews};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -15,7 +16,12 @@ use toml::Value as Raw;
 /// 這支程式讀得懂的格式號。不認得的號碼一律拒絕，不試著當成最接近的版本讀（刻意的）：
 /// 下一版的欄位這一版看不懂，硬讀只會照錯的意思走。
 /// 舊的號碼不拿掉：已經開工的工作凍結的是當時的格式，拿掉就讀不回來。
-pub const FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
+pub const FORMATS: &[u32] = &[
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+];
+/// 格式 18 沒有新欄位：AI 格子與叫醒 AI 那格的提示詞從這一版起准寫手冊記號（`handbook`）。
+/// 為什麼要換號碼：舊版程式不認得記號，會原樣交給 AI，少了標準也沒人知道；號碼不認得它就拒絕。
+pub const HANDBOOK_FORMAT: u32 = 18;
 /// `on_fail.max` 的上限。擋手滑打成 300；真的要超過時改這個數，並在這裡寫為什麼。
 pub const MAX_BACK: i64 = 20;
 
@@ -508,6 +514,9 @@ problem_codes! {
     LeftoversInvalid,
     /// 看結論那一關擺的位置不對：緊接的前一格不是一定會做的、交結論的 AI 格子，沒寫退回到那一格，或寫了 `when`。
     ConclusionInvalid,
+    /// 提示詞裡的手冊記號寫錯，或寫在不准有記號的地方：格式比 `HANDBOOK_FORMAT` 舊的表、寫作風格檔
+    /// （只在凍結新表時查，`check_marks`）。
+    HandbookMark,
 }
 
 /// 取回改動那個動作的名字（`check_new` 認它）。
@@ -581,6 +590,48 @@ pub fn check_new(table: &Table) -> Vec<Problem> {
                 ),
             });
         }
+    }
+    out
+}
+
+/// 查提示詞裡的手冊記號，一個檔最多報一筆（同一份提示詞好幾格用，報在第一格）。`files` 是凍結的內容。
+/// 跟 `check_new` 一樣只在凍結新表時查。那段手冊存不存在不在這裡查：GitHub 上沒有手冊，派工時才知道。
+pub(crate) fn check_marks(table: &Table, files: &BTreeMap<String, String>) -> Vec<Problem> {
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    let prompts = table.steps.iter().enumerate().filter_map(|(i, s)| {
+        let at = Some((i + 1, s.id.clone()));
+        match &s.body {
+            Body::Ai { prompt, .. } => Some((at, "prompt", prompt)),
+            Body::Children { wake: Some(w), .. } => Some((at, "prompt", &w.prompt)),
+            _ => None,
+        }
+    });
+    let style = table.style.iter().map(|path| (None, "style", path));
+    for (step, field, path) in prompts.chain(style) {
+        if seen.contains(&(field, path)) {
+            continue;
+        }
+        seen.push((field, path));
+        let text = files.get(path).map_or("", String::as_str);
+        let why = match handbook::marks(text) {
+            Err(bad) => bad.to_string(),
+            Ok(marks) => match marks.first() {
+                Some((line, _)) if field == "style" => {
+                    format!("第 {line} 行有手冊記號，寫作風格檔不會換成手冊的內容；要用請寫進提示詞")
+                }
+                Some((line, _)) if table.format < HANDBOOK_FORMAT => format!(
+                    "第 {line} 行有手冊記號，格式 {HANDBOOK_FORMAT} 才認得；要用請把 format 改成 {HANDBOOK_FORMAT}"
+                ),
+                _ => continue,
+            },
+        };
+        out.push(Problem {
+            code: ProblemCode::HandbookMark,
+            step,
+            field: field.to_string(),
+            detail: format!("{path} {why}"),
+        });
     }
     out
 }
