@@ -74,7 +74,18 @@ fn every_kind_of_job_can_be_taken_over() {
             let copy = copies.join(format!("{id}-{n}.db"));
             w.exec_copy(&copy);
             let list = w.dir.join("list.txt");
-            std::fs::write(&list, "看得到庫存\n").unwrap();
+            // 分類那行的檔要引他真的說過的話：在副本上補一句。
+            let sorts = c.contains(" said ") && c.contains("--file");
+            let text = match sorts {
+                true => "- 「這一句先寫在面板上」→ 還在談：排序\n",
+                false => "看得到庫存\n",
+            };
+            std::fs::write(&list, text).unwrap();
+            if sorts {
+                let conn = rusqlite::Connection::open(&copy).unwrap();
+                let sql = "INSERT INTO chat (job_id, who, text, at) VALUES (?1, 'you', '這一句先寫在面板上', 1)";
+                conn.execute(sql, [id]).unwrap();
+            }
             let c = c
                 .replace(w.db.to_str().unwrap(), copy.to_str().unwrap())
                 .replace("<檔>", list.to_str().unwrap())
@@ -83,25 +94,27 @@ fn every_kind_of_job_can_be_taken_over() {
             let out = Command::new("sh")
                 .args(["-c", &c])
                 .env("FOREMAN_TEST_AS", "editor")
+                .env_remove("CLAUDE_CODE_SESSION_ID")
                 .output()
                 .unwrap();
             assert!(out.status.success(), "{key} 跑不成：{c}\n{out:?}");
             let sub = c.split(copy.to_str().unwrap()).nth(1).unwrap().trim();
             let sub = sub.split(' ').next().unwrap().to_string();
             let mut name = format!("job {sub}");
-            for flag in ["--set", "--send-back"] {
+            for flag in ["--set", "--send-back", "--file"] {
                 if c.contains(flag) {
                     name = format!("{name} {flag}");
                 }
             }
-            let reads = ["show", "takeover", "blocks"].contains(&sub.as_str());
+            let reads =
+                ["show", "takeover", "blocks"].contains(&sub.as_str()) || name == "job said";
             assert_eq!(editor_may(&name), (!reads).then_some(true), "{key}：{name}");
             subs.insert(sub);
         }
     }
     assert!(bad > 0, "沒有讀不出來的樣本");
     for want in [
-        "show", "retry", "start", "give", "criteria", "takeover", "edit",
+        "show", "retry", "start", "give", "criteria", "takeover", "edit", "said",
     ] {
         assert!(subs.contains(want), "說明裡沒有 job {want}：{subs:?}");
     }
@@ -874,6 +887,7 @@ fn save(db: &Path, job: &str, note: &str, seen: i64, who: &str) -> (Option<i32>,
         .args(["--seen", &seen.to_string(), "--db"])
         .arg(db)
         .env("FOREMAN_TEST_AS", who)
+        .env_remove("CLAUDE_CODE_SESSION_ID")
         .output()
         .unwrap();
     let all = [out.stdout, out.stderr].concat();
@@ -919,6 +933,7 @@ fn a_saved_note_is_the_first_thing_the_next_one_reads() {
     let out = Command::new("sh")
         .args(["-c", &line])
         .env("FOREMAN_TEST_AS", "editor")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
         .output()
         .unwrap();
     let first = String::from_utf8(out.stdout).unwrap();

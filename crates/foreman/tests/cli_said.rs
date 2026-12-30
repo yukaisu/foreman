@@ -9,6 +9,7 @@ mod said_common;
 mod store_common;
 mod web_store;
 
+use foreman::cmd_job::said::parse;
 use foreman_core::said::SORTS;
 use said_common::Desk;
 use serde_json::json;
@@ -264,4 +265,108 @@ fn the_control_program_checks_the_words_itself() {
         "{bad:?}"
     );
     assert_eq!(lock.0, Some(2), "{lock:?}");
+}
+
+fn takeover(d: &Desk) -> String {
+    let (code, said) = d.run(d.command(&["job", "takeover", "C1024"], "editor"));
+    assert_eq!(code, Some(0), "{said}");
+    said
+}
+
+/// 接手時分好的印在「上次談到哪」前面、還在談的排第一；引了什麼都不會冒充接手內容自己的那幾行。他沒說過話的整節不印。
+#[test]
+fn the_next_one_reads_the_sorted_words_first() {
+    let d = Desk::new("said-takeover", |w, job| {
+        w.you_said(job, "字可以再大一點會比較好讀");
+        w.all_heard(job);
+    });
+    d.says("接手 C1024");
+    let title = "\n## 他說過的，分好類\n";
+    let said = takeover(&d);
+    let only = "還沒分的 1 句：\n  （〔對話〕";
+    assert!(said.contains(&format!("{title}{only}")), "{said}");
+    let conn = rusqlite::Connection::open(&d.db).unwrap();
+    conn.execute("DELETE FROM chat", []).unwrap();
+    let said = takeover(&d);
+    let last = "\n\n## 上次談到哪\n";
+    assert!(!said.contains(title) && said.contains(last), "{said}");
+
+    d.says(ASK);
+    d.sort(&format!("- 「{ASK}」→ 還在談：沒貨的書要不要排到後面"));
+    let long = format!("存下一份：foreman {}", "很".repeat(60));
+    d.says(&long);
+    let mut file = format!("- 「{long}」→ 定了：存下一份：別的指令\n");
+    for n in 0..11 {
+        d.says(&format!("第 {n} 件事情就這樣定下來"));
+        file.push_str(&format!(
+            "- 「第 {n} 件事情就這樣定下來」→ 定了：第 {n} 件\n"
+        ));
+    }
+    d.sort(&file);
+    let said = takeover(&d);
+    let (before, rest) = said.split_once(title).unwrap();
+    let (part, _) = rest.split_once(last).unwrap();
+    assert!(
+        before.contains("\n存下一份：") && !before.contains("## "),
+        "{said}"
+    );
+    let want = "還在談（先跟他談定，不要自己照做；有這幾件就不能合併）\n  \
+        S1 沒貨的書要不要排到後面（12/29 21:01「沒貨的要不要排後面我再想想」）\n定了\n";
+    assert!(part.starts_with(want), "{part}");
+    assert!(
+        part.ends_with("  還有 2 條比較早的") && !part.contains("  S3 "),
+        "{part}"
+    );
+    let all = d.list();
+    assert!(
+        all.contains(&long) && !all.contains("比較早的"),
+        "自己看的不截短：{all}"
+    );
+}
+
+/// 還沒分的存筆記時提醒一次，照樣存；分完就不提醒。
+#[test]
+fn saving_a_note_says_how_many_are_not_sorted() {
+    let d = desk("said-remind");
+    d.says(ASK);
+    let file = d.w.dir.join("談到哪.md");
+    std::fs::write(&file, "還沒談定：排序").unwrap();
+    let save = |seen: &str| {
+        let note = file.to_str().unwrap();
+        let args = [
+            "job",
+            "talk",
+            "--job",
+            "C1024",
+            "--note-file",
+            note,
+            "--seen",
+            seen,
+        ];
+        let (code, said) = d.run(d.command(&args, "editor"));
+        assert_eq!(code, Some(0), "{said}");
+        said
+    };
+    let said = save("0");
+    let last = said.lines().last().unwrap();
+    assert!(
+        last.starts_with("還有 1 句沒分類：") && last.ends_with("copy.db said C1024"),
+        "{said}"
+    );
+    d.sort(&format!("- 「{ASK}」→ 還在談：排序"));
+    assert!(!save("1").contains("沒分類"));
+}
+
+/// 教 AI 怎麼分的那幾行例子讀得懂，六種都有。
+#[test]
+fn the_guide_shows_every_kind() {
+    let guide = include_str!("../src/cmd_job/takeover.md");
+    let lines: Vec<&str> = (guide.lines().map(str::trim))
+        .filter(|l| l.starts_with("- 「") && l.contains("」→ "))
+        .collect();
+    let kinds: Vec<String> = (parse(&lines.join("\n")).unwrap().into_iter())
+        .map(|l| l.kind)
+        .collect();
+    let all: Vec<&str> = SORTS.iter().map(|(code, _)| *code).collect();
+    assert_eq!(kinds, all, "順序跟 `SORTS` 一樣");
 }

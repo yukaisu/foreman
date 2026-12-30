@@ -6,6 +6,7 @@
 //! 刻意不處理：不另外記誰接手過；`job show` 印的每一步經過這裡不重印。
 
 use super::discuss::{exe, lines_plain, made};
+use super::said;
 use super::show::{finished_table, first_line, unreadable_line, unreadable_rest};
 use super::talk::{self, Panel};
 use super::text::{self, Steps, plain};
@@ -20,6 +21,7 @@ use crate::store::{
     By, JobId, Millis, Read, Readable, StoreError, Unreadable, WhichPlan, WillStop,
 };
 use crate::taipei::{day_clock, month_day};
+use crate::typed::Talk;
 use foreman_core::decide::{Note, Status, Why, locks_criteria, shown_criteria};
 use foreman_core::needs_you::{GateAsk, GateKind, YouKind, ask_at, gate_ask, touches_ui};
 use foreman_core::place::{Place, may_go};
@@ -89,7 +91,7 @@ fn gives_plan(table: &Table, step: usize) -> bool {
     matches!(body, Some(Body::Ai { gives, .. }) if gives.iter().any(|g| g == PLAN))
 }
 
-/// 讀完再開口、存下一份的整行指令（`--seen` 填好）、上次談到哪。`plan_at` 是現在這份計畫的題目何時交給 AI（`plan_asked_at`）。筆記每行縮排，抄了哪一行都不會被當成這份自己的。
+/// 讀完再開口、存下一份的整行指令（`--seen` 填好）、他說過的分成哪幾種（`said.rs`，沒有就整節不印）、上次談到哪。`plan_at` 是現在這份計畫的題目何時交給 AI（`plan_asked_at`）。筆記每行縮排，抄了哪一行都不會被當成這份自己的。
 fn last_talk(
     ctx: &Ctx,
     reader: &Reader,
@@ -103,8 +105,15 @@ fn last_talk(
     let mut out = vec![
         READ_ALL.to_string(),
         format!("存下一份：{}", command(ctx, &save)),
-        "\n## 上次談到哪".to_string(),
     ];
+    // 編輯器那邊還沒分的不列：接手的人才剛開一段新對話。
+    let loose = reader.unsorted(job, &Talk::default(), &[])?;
+    let sorted = said::list(&reader.sorted(job)?, &loose, false);
+    if !sorted.is_empty() {
+        out.push("\n## 他說過的，分好類".to_string());
+        out.extend(sorted);
+    }
+    out.push("\n## 上次談到哪".to_string());
     match talk {
         None => out.push("還沒有人在編輯器裡談過這件。".to_string()),
         Some(t) => {
@@ -411,7 +420,7 @@ fn guide(
             None => "ended",
         });
     } else {
-        parts.extend(["live", "goal"]);
+        parts.extend(["live", "said", "goal"]);
         parts.extend(plan.map(|(part, _)| part));
         // 正在合併這類停不下來的時候沒有〔暫停〕。
         let pauses = panel.can("B22");
