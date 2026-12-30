@@ -350,9 +350,17 @@ fn turn(list: &Value) -> String {
 }
 
 fn rounds(name: &str, first: &str, second: &str) -> (Outcome, Vec<String>, FormSaid) {
+    rounds_of(asked(), name, first, second)
+}
+
+fn rounds_of(
+    mut o: Order,
+    name: &str,
+    first: &str,
+    second: &str,
+) -> (Outcome, Vec<String>, FormSaid) {
     let at = temp_dir(&format!("{name}-turns")).join("turns.txt");
     std::fs::write(&at, format!("{first}\n---\n{second}\n")).unwrap();
-    let mut o = asked();
     o.ai.argv
         .extend(["--turns".to_string(), at.display().to_string()]);
     let dir = prepared(name, &o);
@@ -395,5 +403,38 @@ fn the_ai_is_asked_once_more_and_then_the_step_stops() {
     assert!(
         reason.starts_with("請 AI 補過一次，你說過的話還有 1 句沒分"),
         "{reason}"
+    );
+}
+
+/// 要分的全部可以不分、AI 卻填錯：補正的題目要教它交空的清單才收得回。整欄拿掉會沿用填錯的那份。
+#[test]
+fn taking_it_all_back_is_an_empty_list() {
+    const FIX: &str = "你交的 said_sorted";
+    const BACK: &str = "said_sorted 交空的清單 []，不要整欄拿掉";
+    let wrong = turn(&json!([{"words": [3], "kind": "maybe"}]));
+    let empty = turn(&json!([]));
+    // 假 AI 不留題目：前面夾一層，把每一輪收到的那行抄一份再照樣交給它。
+    let asked_of = |mut o: Order, name: &str| {
+        let kept = temp_dir(&format!("{name}-kept")).join("prompts.txt");
+        let tee =
+            r#"IFS= read -r l; printf '%s\n' "$l" >> "$0"; { printf '%s\n' "$l"; cat; } | "$@""#;
+        let mut argv = ["/bin/sh", "-c", tee].map(String::from).to_vec();
+        argv.push(kept.display().to_string());
+        argv.append(&mut o.ai.argv);
+        o.ai.argv = argv;
+        let (outcome, _, form) = rounds_of(o, name, &wrong, &empty);
+        (outcome, std::fs::read_to_string(kept).unwrap(), form)
+    };
+    let mut skip = asked();
+    skip.to_sort.retain(|s| s.optional);
+    let (outcome, prompts, form) = asked_of(skip, "sort-back");
+    assert!(matches!(outcome, Outcome::Passed { .. }), "{outcome:?}");
+    assert!(prompts.contains(FIX) && prompts.contains(BACK), "{prompts}");
+    assert_eq!(form.said_sorted.map(|l| l.len()), Some(0));
+    // 有一定要分的：交空的不算收回，不能這樣教。
+    let (_, prompts, _) = asked_of(asked(), "sort-no-back");
+    assert!(
+        prompts.contains(FIX) && !prompts.contains(BACK),
+        "{prompts}"
     );
 }

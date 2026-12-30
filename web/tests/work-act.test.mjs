@@ -52,7 +52,7 @@ globalThis.document = {
 globalThis.window = { matchMedia: () => ({ matches: false }), addEventListener() {} };
 
 const { answerWaits } = await import('../js/rows.js');
-const { resetAct, resultFor, setDraft, setupAct } = await import('../js/act.js');
+const { draft, resetAct, resultFor, setDraft, setupAct } = await import('../js/act.js');
 const { dueDelay, HELD_BY, resultText, waitText } = await import('../js/text.js');
 const { jobView, loadJob, setupViews } = await import('../js/views.js');
 const { h } = await import('../js/dom.js');
@@ -126,6 +126,33 @@ test('一件最多一顆藍的，每種停下是哪一顆', () => {
   // 好幾件要親手做的：每件自己一顆〔做好了〕，沒有整件的那顆。
   assert.equal(pri(foot(419)).length, 0);
   assert.ok(codes(foot(419)).includes('B29'));
+});
+
+// 會合進去的三種卡：有 AI 還沒讀到的話，主要那顆是交給 AI 修、先填好一句；AI 都讀過、只剩沒分的，跟沒有話時一樣。
+test('AI 讀過、只是沒人分的話：主要那顆不換成退回去修，也不預先填字', () => {
+  const pick = (name, id) => {
+    show(structuredClone(fixtures.find(([n]) => n === name)[1]));
+    const see = (words) => {
+      resetAct();
+      Object.assign(jobOf(id), { words, version: jobOf(id).version + 1 });
+      const parts = jobView(id).parts();
+      return { main: pri(foot(id)).map(codeOf).join(), line: parts.line.flat(Infinity).filter(Boolean).map(codeOf), filled: draft(`back:${id}`) };
+    };
+    const word = (read) => [{ at: 1, text: '沒貨的排在後面好不好', read }];
+    return { none: see([]), read: see(word(true)), unread: see(word(false)) };
+  };
+  const merge = pick('normal', 416);
+  assert.deepEqual(merge.read, merge.none);
+  assert.deepEqual([merge.read.main, merge.unread.main], ['B24', 'B26']);
+  // 停在合併那格的失敗卡：缺你按〔合併〕的，與按〔放行重跑〕就會合的。
+  for (const [name, id, go] of [['trouble', 465, 'B24'], ['from-store', 50, 'B21']]) {
+    const card = pick(name, id);
+    assert.deepEqual(card.read, card.none, `${name} #${id}`);
+    assert.equal(card.read.filled, '');
+    assert.equal(card.unread.filled, '照我在對話說的改');
+    assert.equal(card.unread.line[0], 'B77');
+    assert.ok(card.read.line.includes(go) && card.unread.main === 'B77', `${name} #${id}`);
+  }
 });
 
 // 看結論：〔退回重寫〕與它的輸入框在〔要求修改〕，按鈕旁邊那幾句直接看得到。沒看過的沒有主要那顆。
