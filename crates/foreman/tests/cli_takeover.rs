@@ -74,7 +74,18 @@ fn every_kind_of_job_can_be_taken_over() {
             let copy = copies.join(format!("{id}-{n}.db"));
             w.exec_copy(&copy);
             let list = w.dir.join("list.txt");
-            std::fs::write(&list, "看得到庫存\n").unwrap();
+            // 分類那行的檔要引他真的說過的話：在副本上補一句。
+            let sorts = c.contains(" said ") && c.contains("--file");
+            let text = match sorts {
+                true => "- 「這一句先寫在面板上」→ 還在談：排序\n",
+                false => "看得到庫存\n",
+            };
+            std::fs::write(&list, text).unwrap();
+            if sorts {
+                let conn = rusqlite::Connection::open(&copy).unwrap();
+                let sql = "INSERT INTO chat (job_id, who, text, at) VALUES (?1, 'you', '這一句先寫在面板上', 1)";
+                conn.execute(sql, [id]).unwrap();
+            }
             let c = c
                 .replace(w.db.to_str().unwrap(), copy.to_str().unwrap())
                 .replace("<檔>", list.to_str().unwrap())
@@ -83,25 +94,27 @@ fn every_kind_of_job_can_be_taken_over() {
             let out = Command::new("sh")
                 .args(["-c", &c])
                 .env("FOREMAN_TEST_AS", "editor")
+                .env_remove("CLAUDE_CODE_SESSION_ID")
                 .output()
                 .unwrap();
             assert!(out.status.success(), "{key} 跑不成：{c}\n{out:?}");
             let sub = c.split(copy.to_str().unwrap()).nth(1).unwrap().trim();
             let sub = sub.split(' ').next().unwrap().to_string();
             let mut name = format!("job {sub}");
-            for flag in ["--set", "--send-back"] {
+            for flag in ["--set", "--send-back", "--file"] {
                 if c.contains(flag) {
                     name = format!("{name} {flag}");
                 }
             }
-            let reads = ["show", "takeover", "blocks"].contains(&sub.as_str());
+            let reads =
+                ["show", "takeover", "blocks"].contains(&sub.as_str()) || name == "job said";
             assert_eq!(editor_may(&name), (!reads).then_some(true), "{key}：{name}");
             subs.insert(sub);
         }
     }
     assert!(bad > 0, "沒有讀不出來的樣本");
     for want in [
-        "show", "retry", "start", "give", "criteria", "takeover", "edit",
+        "show", "retry", "start", "give", "criteria", "takeover", "edit", "said",
     ] {
         assert!(subs.contains(want), "說明裡沒有 job {want}：{subs:?}");
     }
@@ -656,6 +669,47 @@ fn every_button_the_guide_names_can_be_pressed_now() {
     }
 }
 
+/// 還有沒談定的，叫他按〔合併〕〔重試〕之前要先講談定，因為那時按了不收；三種停在合併的都一樣。沒有的不提。
+#[test]
+fn the_guide_settles_first_when_a_merge_press_would_be_refused() {
+    let mut w = World::empty("takeover-talking");
+    let gate = at_merge_gate(&mut w, "gate", web_store::MERGE_FLOW, "mergeable");
+    let unpressed = at_merge_gate(&mut w, "unpressed", web_store::MERGE_FLOW, "");
+    w.approve(unpressed);
+    let reason = foreman::engine::program::github::NOT_PRESSED.to_string();
+    let run = w.run(unpressed);
+    w.event(unpressed, Event::Broken { run, reason }, Actor::Program);
+    put_pr(&w, unpressed, "mergeable");
+    // 沒寫退回到哪的，〔重試〕才會不再經過合併那關就合進去。
+    let failed = at_merge_gate(&mut w, "failed", &no_on_fail(), "");
+    fail_the_merge(&w, failed);
+    let first = "還有沒談定的，先跟他談定，談定之前要合的那顆按了不收；談定後，";
+    for (job, press) in [
+        (gate, "同意按〔合併〕，要改按〔退回去修〕"),
+        (unpressed, "同意按〔合併〕"),
+        (failed, "再試按〔重試〕"),
+    ] {
+        let how = |w: &World| {
+            let said = takeover(&w.db, &job.to_string()).1;
+            part(&said, "怎麼帶使用者談").to_string()
+        };
+        let before = how(&w);
+        assert!(
+            before.contains(press) && !before.contains(first),
+            "{before}"
+        );
+        w.put(
+            "said_sorted",
+            serde_json::json!({
+                "job_id": job, "seq": 1, "n": 1, "kind": "talking", "gist": "沒貨的要不要排後面",
+                "quote": "我再想想", "src": "talk:t#1#0", "said_at": 1, "at": 1,
+            }),
+        );
+        let after = how(&w);
+        assert!(after.contains(&format!("：{first}{press}")), "{after}");
+    }
+}
+
 /// 停在合併那關的一件；`state` 是它 PR 的狀態，空的就是還沒有 PR。
 fn at_merge_gate(w: &mut World, key: &'static str, table: &str, state: &str) -> i64 {
     let job = w.open(key, key, table, true);
@@ -874,6 +928,7 @@ fn save(db: &Path, job: &str, note: &str, seen: i64, who: &str) -> (Option<i32>,
         .args(["--seen", &seen.to_string(), "--db"])
         .arg(db)
         .env("FOREMAN_TEST_AS", who)
+        .env_remove("CLAUDE_CODE_SESSION_ID")
         .output()
         .unwrap();
     let all = [out.stdout, out.stderr].concat();
@@ -919,6 +974,7 @@ fn a_saved_note_is_the_first_thing_the_next_one_reads() {
     let out = Command::new("sh")
         .args(["-c", &line])
         .env("FOREMAN_TEST_AS", "editor")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
         .output()
         .unwrap();
     let first = String::from_utf8(out.stdout).unwrap();

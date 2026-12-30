@@ -20,6 +20,7 @@ use crate::engine::program::github::{
 use crate::store::chat::ChatLine;
 use crate::store::risk;
 use crate::store::snap::{GrantRow, HeldRow, QuestionRow, Side};
+use crate::store::sorted::Entry;
 use crate::store::{
     GrantWhat, Millis, Read, Readable, Shelf, StoreError, UPGRADE_TABLE, You, page_may_mark,
 };
@@ -134,11 +135,23 @@ impl<'a> Seen<'a> {
     /// 按下去就會合進去時，你在〔對話〕說過、還沒有 AI 照做的話；其他時候是空的。卡上列的（整包 `words`）
     /// 與按鈕帶的 `said` 都從這裡來：兩份對不上，會變成看到兩句、同意了三句。
     pub fn words(&self) -> &'a [ChatLine] {
+        if self.lands() { &self.side.words } else { &[] }
+    }
+
+    /// 按下去就會合進去時，你說過、還沒談定的事；其他時候是空的。有的話按了不收（`store/apply.rs` 的 `talks_left`）。
+    pub fn talking(&self) -> &'a [Entry] {
+        if self.lands() {
+            &self.side.talking
+        } else {
+            &[]
+        }
+    }
+
+    fn lands(&self) -> bool {
         let pr = self.side.pr.as_ref().map(|p| p.state.as_str());
-        let lands = self.ok().is_some_and(|r| {
+        self.ok().is_some_and(|r| {
             (r.table.as_ref()).is_some_and(|t| merges_next(&r.row.job.status, t, pr))
-        });
-        if lands { &self.side.words } else { &[] }
+        })
     }
 
     /// 〔做到好〕開著的那一格；沒開、按過〔停〕是 `None`。

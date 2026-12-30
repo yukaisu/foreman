@@ -151,6 +151,7 @@
 | `look` | 計畫標了要你本人看：`{who, why, review_why, late, off, by}`，見下面「`look`」；沒標、步驟表讀不出來是 null。標了的，計畫審過一定停在核准計畫，〔計畫審過就直接做〕〔做到好〕與指揮線的〔子線計畫審過就直接做〕都過不了 | 物件 | 可 | 會 | 有 |
 | `lead_plan` | 上面的指揮線勾著〔子線計畫審過就直接做〕，而且管得到這件的計畫（審計畫的 AI 每一格都被問過要不要先給你看）：真代表審過就由程式替你核准，除非標了要你本人看、完成條件跟核准過的不同，審過之後又換過步驟表、有人用指令改過完成條件草稿，或那份計畫開始寫之後才換過目標、說明。編輯器裡的 AI 在勾上之後才收進來的是假，使用者再勾一次才是真。畫面拿來寫會不會停，指揮線的名字用 `parent.title` | 真假 | 否 | 看上面那件 | 有 |
 | `words` | 你在〔對話〕說過、還沒有 AI 照做的話 `[{at, text}]`，舊的在前：只有按了就會合進去的卡才有（停在合併那關；停在合併那格、〔合併〕或〔重試〕會直接接著合），PR 已經合掉的、其他時候是空陣列。按鈕 B24、B21 的 `check.said` 指的就是這份的最後一句；不要拿面板的 `chat` 算，兩份抓的時間不同 | 陣列 | 否 | 不會 | 有 |
+| `talking` | 你說過、還沒談定的事 `[{n, gist, quote, at}]`，照編號：第幾條、白話一句、你的原話（太長截短）、什麼時候說的。什麼時候給跟 `words` 一樣。不是空的時候〔合併〕〔重試〕照列，按了不收（`refused`＋`told`）；要在編輯器談定才放行 | 陣列 | 否 | 不會 | 有 |
 | `held` | 選了、還在等 10 秒才真的送出的：`[{id, button, action, question, input, until}]`，見下面「`held`」；沒有就是空陣列 | 陣列 | 否 | 不會 | 有 |
 | `intended` | 原本想做（AI 寫，核准計畫那一刻存下） | 字串 | 可 | 會 | 有欄位可讀，AI 開始交時就出現 |
 | `delivered` | 做出了（AI 寫，收尾時寫） | 字串 | 可 | 會 | 有欄位可讀，AI 開始交時就出現 |
@@ -172,7 +173,7 @@
 | `grants` | 四個都給 null |
 | `ai` | `{running: null, last_output_at: null, run_started_at: null, doing: null, blocked: null, chat_mode: null, retry: null}` |
 | `buttons` | `{}`（一顆都不畫） |
-| `merged_in`、`held`、`words` | `[]` |
+| `merged_in`、`held`、`words`、`talking` | `[]` |
 
 **「新的」怎麼判**（整列亮底）：由畫面判。`changed_at` 晚於「`seen_at` 與整包的 `last_seen_all_at` 較晚那個」就是新的；兩個都是 null 也算新的。
 
@@ -278,7 +279,7 @@
 
 〔做到好〕（B83）開著時是 `{at, stopped}`：`at` 是你按下去的時間；`stopped` 平常是 null，停在合併那關、或停在合併那格只差你按〔合併〕時是 `{why, raw}`，畫面照它寫為什麼沒自己合。停在別的地方等你時（方向、AI 問問題、出錯）`stopped` 是 null，處理完那張卡就接著走。出錯停在合併那格時按〔送回去修〕，重跑之後會不會自己合進去現在算不準，所以只要這欄不是 null，畫面就提醒可能會。
 
-`why` 是第一個中的原因：`not_latest` PR 上的不是控制程式最後做出來的那一版，`not_reviewed` 最後一次改完還沒審過，`criteria_changed` 審過之後你改了完成條件，`old_table` 舊的步驟表、判斷不了，`guarded` 改到自動檢查的設定或檢查腳本（步驟表有「推上去前看一眼」那關的，`.github/` 在那裡看過了，只剩檢查腳本會停在合併），`look_first` 審的 AI 說要先給你看，`ui_not_seen` 改到畫面、開工前說不用畫示意圖，所以你還沒看過，`others` PR 裡有不是控制程式推的、還沒審過的提交，`only_you` 改到專案指定要你本人按〔合併〕的檔（檔名在面板的 `facts.only_you`），`words_waiting` 你在〔對話〕說的話還沒有 AI 讀到（排最後；那幾句畫面列在這格上面，這裡不再重複），`other` 查不出是哪一種。`raw` 只有 `guarded`（哪個檔）與 `look_first`（審的 AI 那句）有，沒寫到的與其他種是 null。
+`why` 是第一個中的原因：`still_talking` 你說過的事還沒談定（按〔合併〕也不收），`not_latest` PR 上的不是控制程式最後做出來的那一版，`not_reviewed` 最後一次改完還沒審過，`criteria_changed` 審過之後你改了完成條件，`old_table` 舊的步驟表、判斷不了，`guarded` 改到自動檢查的設定或檢查腳本（步驟表有「推上去前看一眼」那關的，`.github/` 在那裡看過了，只剩檢查腳本會停在合併），`look_first` 審的 AI 說要先給你看，`ui_not_seen` 改到畫面、開工前說不用畫示意圖，所以你還沒看過，`others` PR 裡有不是控制程式推的、還沒審過的提交，`only_you` 改到專案指定要你本人按〔合併〕的檔（檔名在面板的 `facts.only_you`），`just_settled` 剛談定、程式可能還沒照著改，`words_waiting` 你在〔對話〕說的話還沒有 AI 讀到（排最後；那幾句畫面列在這格上面，這裡不再重複），`other` 查不出是哪一種。`raw` 只有 `guarded`（哪個檔）、`look_first`（審的 AI 那句）、`still_talking` 與 `just_settled`（白話一句，一行一件）有，沒寫到的與其他種是 null。
 
 ### `look`
 
@@ -644,7 +645,7 @@
 | B48 刪掉 | `note_delete` | 難 | 否 | — | — | — | `{note}` | 有 |
 | B49 反應鈕 | `digest_react` | 規格沒定 | 否 | 規格寫「追加紀錄」；`reaction` 是按的那顆：`now` 現在就想試、`later` 有空再看、`useless` 沒用（三選一）、`fun` 有趣、`known` 早就知道了；`on` 是按完要開還是關，同一顆再按一次送 false。「沒用」與「有趣」不能同時，選了一個會關掉另一個。選上 `now` 會順手把這則變成工作（同 B54），新開的那件放在回應的 `job`，沒新開是 null | — | — | `{item, reaction, on}` | 有 |
 | B49 每日整理看過（規格沒編號） | `digest_seen` | — | 否 | 那天的內容畫出來時畫面自動送，條件同 B78；同一天送成功一次就不再送。替那天的重點各記一筆點開過，黃點消失；不算進按鈕次數 | — | — | `{date}` | 有 |
-| B51 併回 main | `main_merge_agree` | 不可 | 是 | 開跑前撤得掉，規格沒寫用哪顆（《資料欄位清單》有撤銷的動作，這裡送 `on: false`）；開跑後收不回 | 加一 | `{head}` | `{on}` | 有 |
+| B51 併回 main | `main_merge_agree` | 不可 | 是 | 開跑前撤得掉，規格沒寫用哪顆（《資料欄位清單》有撤銷的動作，這裡送 `on: false`）；開跑後收不回。後端還沒做：做的時候要接 `store/sorted.rs` 的 `still_talking`，還有沒談定的不收——這條路不走 `gh pr merge`，合併那格的最後一道擋不到它 | 加一 | `{head}` | `{on}` | 有 |
 | B52 自動併回開關 | `auto_main_merge` | 可 | 否 | 同一顆關掉；已合的收不回 | — | — | `{on}` | 等開關的值進格式 |
 | B53 就照現在這樣 | `said_confirm` | 難 | 否 | — | — | — | `{said}` | 有 |
 | B54 變成工作（檢討建議） | `suggestion_to_job` | 難 | 否 | — | — | — | `{item}` | 有 |
@@ -849,12 +850,14 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `LaneRefused` | 〔新增工作〕（B92）、〔升級成子專案〕（B91）不收：字沒寫、太長、換行或有看不見的字、標題會關掉別張單、剛開過一樣的卻不在這次選的子專案底下、專案沒登記或還不能改程式、步驟表還沒發布、子專案已經結束、這件已經在別件底下這類 | 做不了：`refused`＋`told`，`raw` 寫原因 |
 | `RearrangeRefused` | 這件不能從統籌工作底下拿出來（`foreman job detach`）：已經結束、不在誰底下、是照清單一次開好的，或上面那件沒停在管著它的那一格；或收不進統籌工作底下（`foreman job attach`）；或不能這樣改要等誰（`foreman job wait`）：已經開始做、會互相等這類 | 畫面收不到：網頁〔升級成子專案〕換成 `LaneRefused`，其他只有指令能做 |
 | `TalkStale`、`TalkTooLong` | 存「在編輯器裡談到哪」（`foreman job talk --job`）不收：別人先存了新的一份、太長 | 畫面收不到：只有指令能存 |
+| `SaidRefused` | 把你說過的話分類（`foreman job said --file`）不收：引的不是你說過的、短到對不出是哪一句、改分好的卻沒引你後來說的話、寫法不對；整份都沒有存 | 畫面收不到：只有指令能分 |
 | `MergeOnWeb` | 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（`foreman job approve`） | 畫面收不到：網頁的〔合併〕（B24）一定帶 |
 | `StartOnWeb` | 停在小修的〔開始〕，核准卻沒帶你看到的是哪一份（`foreman job approve`） | 畫面收不到：網頁的〔開始〕（B57）一定帶 |
 | `CiOnWeb` | 停在推上去前看一眼，核准卻沒帶你看到的是哪一份改動（`foreman job approve`） | 畫面收不到：網頁的〔看過了，推上去〕（B73）一定帶 |
 | `ConclusionOnWeb` | 停在看結論，核准卻沒帶你看到的是哪一份（`foreman job approve`） | 畫面收不到：〔收掉〕還沒做 |
 | `ConclusionRefused` | 記不下「這一版結論給你看過了」（`foreman job conclusion-seen`）：沒停在看結論、不是最新那一版、那句話空白或太長 | 畫面收不到：只有指令能記 |
 | `WordsWaiting` | 按了就會合進去，你在〔對話〕說的話卻還有沒有 AI 照做、也沒帶你看過哪一句（`foreman job retry`） | 畫面收不到：網頁送的回 `stale`，重抓就看得到新的那句 |
+| `StillTalking` | 按了就會合進去，卻還有你說過、沒談定的事 | 做不了：`refused`＋`told`，`raw` 寫是哪幾件、怎麼談定 |
 | `LeftoversOpen` | 還有剩下的事沒處理，就要放棄、併進別件或核准收尾 | 做不了：`refused`＋`failed`，`raw` 寫還有幾件 |
 | `NoSuchLeftover`、`NoSuchBlock`、`LeftoverSettled`、`BadLeftover` | 處理一件剩下的事不收：沒有那件、沒有那一塊、已經處理過、變成的那件工作不行 | 做不了：`refused`＋`failed`（現在還沒有按鈕會送） |
 | `ProjectNotReady` | 專案登記過、還沒查過跑不跑得起來（或查過沒過），開工作不收（`foreman job new`） | 畫面收不到：網頁開工作有兩處：每日整理（固定「不分專案」、不必登記）、〔拿回來〕另開的小修（開不成時回 `BadLeftover`） |

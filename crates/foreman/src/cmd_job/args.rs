@@ -159,6 +159,13 @@ pub enum Cmd {
         seen: i64,
         db: Option<PathBuf>,
     },
+    /// 使用者對這件說過的話：看分好的與還沒分的；`file` 有值是照那份檔分類。
+    Said {
+        job: JobId,
+        /// 還沒讀。
+        file: Option<PathBuf>,
+        db: Option<PathBuf>,
+    },
     /// 首頁〔帶我討論〕〔討論結果〕複製的那句。
     Discuss {
         about: About,
@@ -285,9 +292,10 @@ struct Raw {
     job: Option<String>,
     said: Option<String>,
     n: Option<String>,
-    /// `--set`、`--note-file` 的檔路徑，原樣留著（不一定是 UTF-8）。
+    /// `--set`、`--note-file`、`--file` 的檔路徑，原樣留著（不一定是 UTF-8）。
     set: Option<OsString>,
     note_file: Option<OsString>,
+    file: Option<OsString>,
     purpose_file: Option<OsString>,
     about_file: Option<OsString>,
     clash_file: Option<OsString>,
@@ -303,7 +311,7 @@ struct Raw {
 pub const SWITCHES: [&str; 4] = ["--now", "--trial", "--no-issue", "--off"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 34] = [
+const FLAGS: [&str; 35] = [
     "--db",
     "--project",
     "--title",
@@ -313,6 +321,7 @@ const FLAGS: [&str; 34] = [
     "--reason",
     "--note",
     "--note-file",
+    "--file",
     "--purpose-file",
     "--about-file",
     "--clash-file",
@@ -376,6 +385,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "drop" => &["--db", "--seen", "--reason"],
         "show" | "takeover" | "list" | "split" | "blocks" => &["--db"],
         "talk" => &["--db", "--note", "--job", "--note-file", "--seen"],
+        "said" => &["--db", "--file"],
         "discuss" => &["--db", "--job"],
         "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
         "switch-back" | "detach" => &["--db", "--seen", "--why"],
@@ -786,6 +796,14 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 db: raw.db.map(PathBuf::from),
             })
         }
+        "said" => {
+            let [job] = take(raw.positional, "job said 後面要接工作編號")?;
+            Ok(Cmd::Said {
+                job: job_id(&job)?,
+                file: raw.file.map(PathBuf::from),
+                db: raw.db.map(PathBuf::from),
+            })
+        }
         "takeover" => {
             let [job] = take(raw.positional, "job takeover 後面要接工作編號")?;
             Ok(Cmd::Takeover {
@@ -934,6 +952,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--said" => once(&mut raw.said, lossy()).ok_or_else(twice)?,
             "--n" => once(&mut raw.n, lossy()).ok_or_else(twice)?,
             "--set" => once(&mut raw.set, value.clone()).ok_or_else(twice)?,
+            "--file" => once(&mut raw.file, value.clone()).ok_or_else(twice)?,
             "--note-file" => once(&mut raw.note_file, value.clone()).ok_or_else(twice)?,
             "--purpose-file" => once(&mut raw.purpose_file, value.clone()).ok_or_else(twice)?,
             "--about-file" => once(&mut raw.about_file, value.clone()).ok_or_else(twice)?,

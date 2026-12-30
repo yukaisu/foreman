@@ -3,6 +3,7 @@
 //! 存了不一定有 AI 照做，存的人要當場知道：怎麼判斷只有 `unheeded` 一份，接手說明（`takeover`）與存成功的第二行都印它。
 //! 收不收由資料檔那層判斷（`store/talks.rs`），這裡只挑字。
 
+use super::said::loose_here;
 use super::takeover::{command, gate_buttons, is_lead, topic};
 use super::text::Steps;
 use super::{Ctx, clock, open_reader, report};
@@ -68,6 +69,12 @@ pub fn save(ctx: &Ctx, job: JobId, file: &Path, seen: i64) -> u8 {
             {
                 say(&format!("{line}。"));
             }
+            // 只提醒，不擋：漏分的「我再想想」擋不到合併。
+            let loose = (reader.as_ref()).and_then(|r| loose_here(r, job, &name).ok());
+            if let Some(n) = loose.map(|l| l.len()).filter(|n| *n > 0) {
+                let look = command(ctx, &format!("said {name}"));
+                say(&format!("還有 {n} 句沒分類：{look}"));
+            }
             0
         }
         Err(StoreError::TalkStale {
@@ -104,6 +111,8 @@ pub struct Panel {
     buttons: serde_json::Value,
     /// 按下去就會合進去，而他在〔對話〕說過的話還沒有 AI 照做：〔合併〕這類按鈕會換名字。
     pub words: bool,
+    /// 按下去就會合進去，而他說過的還有沒談定的：那顆按了不收。
+    pub talking: bool,
 }
 
 impl Panel {
@@ -112,6 +121,7 @@ impl Panel {
         Panel {
             buttons: buttons(&seen),
             words: !seen.words().is_empty(),
+            talking: !seen.talking().is_empty(),
         }
     }
 

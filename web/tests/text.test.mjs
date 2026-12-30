@@ -13,7 +13,7 @@ import {
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
   criteriaChanges, criteriaHead, decided, howRow, howTop, planHalves, returnAsk, criteriaStale, criteriaVerdict, unreviewedText, seenText, othersOf, unseenOf,
   deniedAct, deniedWho,
-  THROUGH_STOP, agreedLine, throughLine, throughStopText, throughSure, lookLine, lookOff, planTip,
+  THROUGH_STOP, agreedLine, talkingLine, throughLine, throughStopText, throughSure, lookLine, lookOff, planTip,
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -921,6 +921,20 @@ test('throughLine：摘要那行寫開著、停下的原因、移出本週要怎
   // 引用的按鈕名要跟卡上的一樣。
   assert.equal(throughLine(held('not_latest', 'merge'), TZ), '停下來了：PR 上的不是最新那一版，按〔這幾句不用了，合併〕會合進這個舊版。要最新的就按〔退回去修〕，做到好會跟著停');
   assert.match(throughLine(held('not_latest', 'failed'), TZ), /要最新的就按〔送回去修〕，做到好會跟著停$/);
+});
+
+test('還有沒談定的：合併卡寫是哪幾件、怎麼解；〔做到好〕〔檢查過了就自己合〕寫停下的原因', () => {
+  const talking = [{ n: 2, gist: '沒貨的排哪', quote: '我再想想', at: NOW }, { n: 3, gist: '字多大', quote: '字先不要決定', at: NOW }];
+  assert.equal(talkingLine({ id: 7, talking: [] }, NOW, TZ), null);
+  const when = whenLabel(NOW, NOW, TZ);
+  assert.equal(talkingLine({ id: 7, code: 'C1024', talking }, NOW, TZ), `還有 2 件沒談定，先不合：沒貨的排哪（${when}「我再想想」）；字多大（${when}「字先不要決定」）。在編輯器打「接手 C1024」談定它，再回來按。`);
+  const job = (why, raw, more = {}) => ({ place: 'this_week', you: { kind: 'merge' }, through: { at: NOW, stopped: { why, raw } }, ...more });
+  // 還有話沒照做時，先講沒談定的。
+  const words = [{ at: NOW, text: '先別合' }];
+  assert.equal(throughLine(job('still_talking', '沒貨的排哪\n字多大', { words, talking }), TZ), '停下來了：還有 2 件沒談定：沒貨的排哪；字多大');
+  assert.equal(throughLine(job('just_settled', '沒貨的排後面'), TZ), '停下來了：剛談定 1 件，程式可能還沒照著改：沒貨的排後面');
+  const ticked = { you: { kind: 'merge' }, grants: { merge: true }, through: null, words, talking };
+  assert.equal(agreedLine(ticked), '停下來了：還有 2 件沒談定：沒貨的排哪；字多大');
 });
 
 test('agreedLine：只勾〔檢查過了就自己合〕、停在合併、有話沒照做或改到指定的檔才寫為什麼停', () => {

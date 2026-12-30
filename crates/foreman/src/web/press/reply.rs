@@ -55,8 +55,10 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::NoSuchBlock(_)
         | StoreError::LeftoverSettled(_)
         | StoreError::BadLeftover { .. } => failed(),
-        // 不能這樣放著等、〔新增工作〕〔升級成子專案〕不收：整句就是給使用者看的，畫面照寫。
-        StoreError::WaitRefused { why, .. } | StoreError::LaneRefused(why) => refused("told", why),
+        // 不能這樣放著等、〔新增工作〕〔升級成子專案〕不收、還有沒談定的不能合：整句就是給使用者看的，畫面照寫。
+        StoreError::WaitRefused { why, .. }
+        | StoreError::LaneRefused(why)
+        | StoreError::StillTalking(why) => refused("told", why),
         // 系統通知已經看過、不是系統通知、沒有這則：這則現在不收〔看完了〕。
         StoreError::ReportRefused { .. } => refused("not_now", &e.to_string()),
         StoreError::Closed | StoreError::Db(_) | StoreError::Io(_) => server(e),
@@ -74,6 +76,7 @@ pub fn of_store(e: &StoreError) -> Value {
         // 談到哪只有指令存得了，不會遇到。
         | StoreError::TalkStale { .. }
         | StoreError::TalkTooLong { .. }
+        | StoreError::SaidRefused { .. }
         | StoreError::ChoreRefused { .. } // 小事清單只有指令拿得掉，不會遇到。
         | StoreError::LookRefused { .. } // 只有指令標的回這種。
         | StoreError::BriefRefused { .. } // 同上。

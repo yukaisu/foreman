@@ -100,13 +100,13 @@ export function doneLine(d) {
 }
 
 // 一件該畫哪幾顆 [編號, 字, 樣式]：沒變成工作的、放棄了的用談的，沒有按鈕。
-// 〔合併〕只有 PR 裡沒有別人推的提交（審過的也算：先看過有哪些再合）、不是靠這台電腦檢查過的、你說過的話也都有 AI 照做的才直接給，不然要先打開看：後端照樣收，擋的只有這裡。
+// 〔合併〕只有 PR 裡沒有別人推的提交（審過的也算：先看過有哪些再合）、不是靠這台電腦檢查過的、你說過的話也都有 AI 照做、沒有還沒談定的才直接給，不然要先打開看：後端照樣收，擋的只有這裡。
 export function buttonsOf({ item, job, same }) {
   if (same || !item.job || job.place === 'dropped') return [];
   const kind = job.you.kind;
   if (kind === 'confirm_start') return [['B10', OPEN_LABEL.confirm_start, '']];
   if (kind !== 'merge') return [['B10', '看摘要', 'ghost']];
-  if (!job.buttons?.B24 || objects(job.pr?.others).length || onlyHere(job) || waitingWords(job).length) return [['B10', OPEN_LABEL.merge, '']];
+  if (!job.buttons?.B24 || objects(job.pr?.others).length || onlyHere(job) || waitingWords(job).length || objects(job.talking).length) return [['B10', OPEN_LABEL.merge, '']];
   return [['B10', '看摘要', 'ghost'], ['B24', '合併', '']];
 }
 

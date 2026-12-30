@@ -4127,6 +4127,57 @@ async function checkFixes(browser, srvUrl, doc) {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     return bad;
   });
+  // 還有事沒談定、停在合併（寬 1000、500）：按鈕下面先寫是哪幾件、怎麼解，〔合併〕照留；停下的原因開著〔做到好〕、只勾〔檢查過了就自己合〕各寫在自己那格。
+  // 剛談定的只有〔做到好〕那格寫。416 改首頁那包再畫，不改假資料。
+  await add(at('normal'), '還沒談定的合併卡', async (page) => {
+    const bad = [];
+    const GISTS = ['沒貨的書要不要排到後面', '字要不要再大一號'];
+    const LEFT = `停下來了：還有 2 件沒談定：${GISTS.join('；')}`;
+    const CASES = [
+      { name: '勾了自己合', talks: true, why: [null, LEFT] },
+      { name: '做到好', talks: true, stopped: 'still_talking', why: [LEFT, null] },
+      { name: '剛談定', talks: false, stopped: 'just_settled', why: [`停下來了：剛談定 2 件，程式可能還沒照著改：${GISTS.join('；')}`, null] },
+    ];
+    let c = CASES[0];
+    await page.route('**/api/home*', async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      const job = (body.snapshot ?? body).jobs.find((j) => j.id === 416);
+      job.grants.merge = !c.stopped;
+      job.through = c.stopped ? { at: job.changed_at, stopped: { why: c.stopped, raw: GISTS.join('\n') } } : null;
+      job.talking = c.talks ? [
+        { n: 2, gist: GISTS[0], quote: '沒貨的要不要排後面我再想想', at: job.changed_at },
+        { n: 5, gist: GISTS[1], quote: '字的大小先不要決定，我晚一點用手機打開來看過再跟你說要…', at: job.changed_at },
+      ] : [];
+      await r.fulfill({ response: res, json: body });
+    });
+    const cell = (key) => page.$$eval('#panel .pb .kv', (els, k) => els.find((e) => e.querySelector('.k')?.textContent === k)?.querySelector('.v')?.textContent ?? null, key);
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      for (c of CASES) {
+        const no = (what) => bad.push(`寬 ${width}、${c.name}：${what}`);
+        await page.goto(at('normal'));
+        if (!(await waitReady(page)) || !(await openJob(page, 416))) return [...bad, `寬 ${width}：416 的面板沒打開`];
+        const why = [await cell('做到好'), await cell('自己合')];
+        if (JSON.stringify(why) !== JSON.stringify(c.why)) no(`停下的原因是 ${JSON.stringify(why)}`);
+        const foot = await page.textContent('#panel .pf');
+        const told = foot.includes(`還有 2 件沒談定，先不合：${GISTS[0]}（`) && foot.includes('談定它，再回來按');
+        if (told !== c.talks) no(`按鈕下面寫「${foot}」`);
+        if (!(await page.$('#panel .pf [data-button="B24"]'))) no('〔合併〕不見了');
+        const wide = await page.$eval('#panel .pf', (e) => e.scrollWidth - e.clientWidth);
+        const m = await measure(page);
+        if (wide > 0 || m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}（按鈕排多 ${wide}px）、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
+        await shot(page, `still-talking-${c.name}-${width}`);
+        // 窄的那張拍不到最下面的按鈕，捲過去再拍一張。
+        if (width < 1000) {
+          await page.$eval('#panel .pf', (e) => e.scrollIntoView({ block: 'end' }));
+          await shot(page, `still-talking-${c.name}-按鈕-${width}`);
+        }
+      }
+    }
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    return bad;
+  });
   // 改到你指定要自己按〔合併〕的檔（寬 1000、500）：「控制程式量到的」第一列寫幾個、哪幾個，沒列完的寫總數；沒改到的沒有這一列。
   // 停下的原因：開著〔做到好〕、只勾〔檢查過了就自己合〕各寫在自己那格。勾選那句只有登記了清單的專案多半句。416、458 改兩包資料再畫，不改假資料。
   await add(at('normal'), '指定的檔', async (page) => {

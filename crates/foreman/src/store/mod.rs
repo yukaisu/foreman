@@ -24,6 +24,7 @@ pub mod risk;
 pub mod said;
 pub mod schema;
 pub mod snap;
+pub mod sorted;
 pub mod talks;
 mod wake;
 pub mod writer;
@@ -403,7 +404,7 @@ pub enum GrantWhat {
     Plan,
     /// 檢查過了就自己合（先同意合併）：只對勾的那一版 PR 有效。
     Merge,
-    /// 做到好：從計畫一路自己走到合併，示意圖、計畫、合併這幾關不停；不綁哪一版，合併另有八種照停。
+    /// 做到好：從計畫一路自己走到合併，示意圖、計畫、合併這幾關不停；不綁哪一版，合併另有十二種照停。
     Through,
     /// 子線計畫審過就直接做：勾在統籌工作上，管它底下的每一件（`store/grant.rs` 的 `lead_ticked`）。
     ChildrenPlan,
@@ -2317,6 +2318,8 @@ pub enum StoreError {
         job: JobId,
         count: usize,
     },
+    /// 按了就會合進去，卻還有沒談定的事（`sorted.rs`）；字串是整句：哪幾件、怎麼談定。這次確定沒寫。
+    StillTalking(String),
     /// 還有 `count` 件剩下的事沒處理，工作不能結束（核准、放棄、併進別件都不收）。這次確定沒寫。
     LeftoversOpen {
         job: JobId,
@@ -2343,6 +2346,11 @@ pub enum StoreError {
     TalkTooLong {
         job: JobId,
         chars: usize,
+    },
+    /// 分類的第 `line` 行不收，整份都沒有存（`sorted.rs`）。`why` 是哪裡不對、怎麼改。
+    SaidRefused {
+        line: usize,
+        why: String,
     },
     /// 小事清單的這一件現在拿不掉（在一批裡、已經清掉、沒有這個號）。這次確定沒寫。
     ChoreRefused {
@@ -2486,6 +2494,9 @@ impl fmt::Display for StoreError {
                 "工作 {job} 談到哪這份有 {chars} 個字，上限 {} 個字；資料檔沒有改",
                 talks::TALK_MAX
             ),
+            StoreError::SaidRefused { line, why } => {
+                write!(f, "第 {line} 行{why}；整份都沒有存")
+            }
             StoreError::ChoreRefused { chore, why } => write!(f, "清單 {chore} {why}"),
             StoreError::ProjectNotReady { project, why } => {
                 let cmd = |rest: &str| format!("foreman project {rest}");
@@ -2537,6 +2548,7 @@ impl fmt::Display for StoreError {
                 "你在〔對話〕說的話還有 {count} 句沒有 AI 照做，請到新首頁打開工作 {job}，看過那幾句再按。\
                  指令記不下你看到的是哪幾句，所以不收；資料檔沒有改"
             ),
+            StoreError::StillTalking(why) => write!(f, "{why}；資料檔沒有改"),
             StoreError::ReportRefused { report, why } => {
                 write!(f, "回報 {report} 這次不收：{why}；資料檔沒有改")
             }
