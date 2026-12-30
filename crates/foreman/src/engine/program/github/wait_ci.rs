@@ -259,11 +259,8 @@ fn wait(
                         Ci::Green
                     }
                     Answer::Red(names) => {
-                        red_from = if local_only {
-                            RedFrom::NotRun
-                        } else {
-                            RedFrom::GithubGreen
-                        };
+                        // GitHub 沒跑的在上面就判紅了，走不到這裡。
+                        red_from = RedFrom::GithubGreen;
                         Ci::Red(vec![format!(
                             "同樣的內容在這台電腦檢查，{}",
                             red_names(&names)

@@ -157,7 +157,7 @@ pub(super) fn keep(
     )
 }
 
-/// 接在退回那句後面的測試名字。這句也會上看板、又不在「| 」的框裡，所以每個名字自己帶框、限長。
+/// 接在退回那句後面的測試名字。這句也會上看板，所以每個名字自己帶框；長度在 `pick` 就截過（`NAME`）。
 fn names_text(checks: &[RedCheck]) -> String {
     let mut all: Vec<String> = Vec::new();
     for t in checks.iter().flat_map(|c| &c.tests) {
@@ -170,7 +170,7 @@ fn names_text(checks: &[RedCheck]) -> String {
         return String::new();
     }
     let shown: Vec<String> = (all.iter().take(NAMES_IN_REASON))
-        .map(|t| format!("「{}」", cut(t, NAME)))
+        .map(|t| format!("「{t}」"))
         .collect();
     let more = all.len() - shown.len() + checks.iter().map(|c| c.more_tests).sum::<usize>();
     let more = match more {
@@ -417,12 +417,8 @@ fn pick(lines: &[String], room: usize) -> RedCheck {
     if found.tests.is_empty() && found.errors.is_empty() {
         let end =
             (lines.iter().position(|l| l.starts_with("##[error]"))).map_or(lines.len(), |i| i + 1);
-        fit(
-            lines,
-            &[end.saturating_sub(BEFORE_ERROR + 1)..end],
-            &mut keep,
-            left,
-        );
+        let last = end.saturating_sub(BEFORE_ERROR + 1)..end;
+        fit(lines, std::slice::from_ref(&last), &mut keep, left);
     } else {
         let left = fit(lines, &found.tests, &mut keep, left);
         fit(lines, &found.errors, &mut keep, left);
@@ -518,8 +514,6 @@ fn find(lines: &[String]) -> Found {
             .unwrap_or(lines.len())
     };
     let rust = |l: &str| between(l, "---- ", " stdout ----").map(str::to_string);
-    // 進了 Node 新格式結尾那份「failing tests」沒有：前面那份清單的 `✖` 會混進外層，不看。
-    let mut failing = false;
     let mut i = 0;
     while i < lines.len() {
         let l = lines[i].as_str();
@@ -543,9 +537,8 @@ fn find(lines: &[String]) -> Found {
                 }
                 f.tests.push(i..next);
             }
-        } else if l.starts_with("✖ failing tests:") {
-            failing = true;
-        } else if failing && l.starts_with("test at ") {
+        } else if l.starts_with("test at ") {
+            // Node 新格式結尾那份清單才有這一行；前面那份的 `✖` 會混進外層，不看。
             next = until((i + 2).min(lines.len()), &|x| {
                 !x.trim().is_empty() && indent(x) == 0
             });

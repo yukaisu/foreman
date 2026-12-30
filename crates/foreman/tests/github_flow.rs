@@ -248,6 +248,16 @@ fn program_does(dir: &Path, order: &program_message::ProgramOrder, stop: &Atomic
         compared: false,
         judged: done.judged,
     };
+    if order.action == "wait-ci"
+        && !matches!(
+            finish.outcome,
+            program_message::ProgramOutcome::Failed { .. }
+        )
+    {
+        // 上次抄完、還沒交結果就被砍留下的：這次過了就不能存。
+        let left = r#"{"format":1,"number":1,"head":"abc"}"#;
+        std::fs::write(dir.join("ci-log.json"), left).unwrap();
+    }
     program_message::write_finish(dir, &finish).unwrap();
 }
 
@@ -878,6 +888,7 @@ fn a_job_walks_to_merge_with_one_pr_and_one_merge() {
     let mut r = Rig::new("ghf-walk");
     let job = r.open();
     r.until_gate(job, "approve-merge");
+    assert!(r.ci_logs(job).is_empty(), "過了的不存紀錄");
     let (number, url, head, state) = r.pr(job);
     assert_eq!(
         (number, url.as_str(), state.as_str()),
@@ -1059,6 +1070,14 @@ fn red_ci_goes_back_three_times_then_stops_and_every_try_stays_on_the_branch() {
     let seen = format!("{}{}", r.on_web(job), job_show(&r.db, job));
     assert!(seen.contains(&last), "沒看到退回的原因：{seen}");
     assert!(!seen.contains(NO_LOG) && !seen.contains("ci_log"), "{seen}");
+    let reader = Reader::open(&r.db).unwrap();
+    let shown = reader.texts_shown(&[job]).unwrap();
+    assert!(shown[&job].iter().all(|t| t.kind != "ci_log"), "{shown:?}");
+    let Some(Read::Ok(read)) = reader.job(job).unwrap() else {
+        panic!("工作 {job} 讀不出來");
+    };
+    let handed = (reader.handed(&read.row, &["wait-ci".to_string()])).unwrap();
+    assert!(handed[0].texts.is_empty(), "{handed:?}");
     // 每次實作取回後在工作分支上各一顆提交（訊息第二段「collect 第 N 次」）：換回或退回時不還原檔案，改過的都看得到也拿得回來。
     let log = sh_git(
         &r.site.control(job),

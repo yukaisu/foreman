@@ -66,11 +66,9 @@ fn gh_api_puts_the_repo_in_the_path_and_other_commands_keep_the_flag() {
         ]
     );
 
-    // 一直印的：收到上限多一個位元組就停，不等時限；一直不回的：到時限就回錯。
-    put("exec yes\n");
-    let began = Instant::now();
+    // 印太多的：收到上限多一個位元組就停（只印 3 MB，上限壞掉時才不會吃光記憶體）；一直不回的：到時限就回錯。
+    put("yes | head -c 3000000\n");
     assert_eq!(log(60_000, 1_000).unwrap().stdout.len(), 1_001);
-    assert!(began.elapsed() < Duration::from_secs(30), "等到時限才停");
     put("exec sleep 60\n");
     let began = Instant::now();
     let why = log(300, 1_000).unwrap_err();

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use workspace_common::fake_gitleaks::{self, BLOCK, BLOCK_END, MARK};
 use workspace_common::no_machine::{Desk, RUN, Scene, desk, fixture};
-use workspace_common::{act_with, failed, write_exec};
+use workspace_common::{act_with, failed, now_ms, write_exec};
 
 fn logs(job: usize) -> String {
     format!("actions/jobs/{job}/logs")
@@ -216,6 +216,7 @@ _______ coverage: platform linux _______
 FAILED test_a.py::test_a[a b] - AssertionError: 不一樣
 ERROR test_c.py
 ERROR 這行不是 pytest 印的
+FAILED 別的工具印的
 ";
 
 /// 每種測試工具認得出哪支、附得到錯誤訊息；拿掉任一種寫法，那一列會紅。
@@ -347,6 +348,32 @@ fn a_long_first_check_leaves_room_for_the_others() {
     }
     assert!(size(&log) <= 16_000, "{}", size(&log));
 
+    // 一行最多 400 字。
+    let (_, c) = one(&mut d, &format!("error: {}\n", "長".repeat(1_000)));
+    assert_eq!(text(&c).trim_end().chars().count(), 400);
+
+    // 一般的錯一段最多 30 行。
+    let own: String = (0..99).map(|i| format!("錯的第 {i} 行\n")).collect();
+    let (_, c) = one(&mut d, &format!("error: 很長的錯\n{own}"));
+    let said = text(&c);
+    assert!(
+        said.contains("錯的第 28 行") && !said.contains("錯的第 29 行"),
+        "{said}"
+    );
+
+    // 沒過的測試很多、每段都長：前面幾段看得懂，放不下的段不放。
+    let crowd: String = (0..30)
+        .map(|i| {
+            let own = format!("第 {i} 段的一行\n").repeat(300);
+            format!("---- t{i} stdout ----\n{own}panicked at 第 {i} 段\n")
+        })
+        .collect();
+    let (_, log) = red(&mut d, &scene(&[("test", vec![json!(crowd)])]));
+    let said = text(&log.checks[0]);
+    assert!(said.contains("panicked at 第 0 段"), "{said}");
+    assert!(!said.contains("第 29 段"), "{said}");
+    assert!(size(&log) <= 16_000, "{}", size(&log));
+
     // 沒過的測試很多：名字列 20 個、其餘寫幾個；退回那句最多 5 個，每個有框、不超過 100 字。
     let many: String = (0..30)
         .map(|i| format!("test 「t{i}」{} ... FAILED\n", "長".repeat(200)))
@@ -408,7 +435,13 @@ fn a_line_that_looks_like_a_key_never_leaves() {
 
     // 沒查完：紀錄與測試名字都不附，照樣退回。
     type Change = fn(&mut ProgramOrder, &Desk);
-    let broken: [(&str, Change); 4] = [
+    let broken: [(&str, Change); 5] = [
+        ("命中的行對不回去", |o, d| {
+            let hit = r#"[{"RuleID":"x","StartLine":1,"EndLine":3,"Secret":"REDACTED"}]"#;
+            let said = format!("#!/bin/sh\ncat > /dev/null\necho '{hit}'\nexit 42\n");
+            write_exec(&d.site.dir.join("first"), &said);
+            o.outbound = Some(fake_gitleaks::spec(&d.site.dir.join("first")));
+        }),
         ("沒給工具", |o, _| o.outbound = None),
         ("結束碼不對", |o, d| {
             write_exec(&d.site.dir.join("bad"), fake_gitleaks::CODE1);
@@ -444,10 +477,10 @@ fn a_line_that_looks_like_a_key_never_leaves() {
 #[test]
 fn control_characters_never_get_in() {
     let mut d = desk("rl-control");
-    let log = "\u{feff}2026-12-28T16:04:22.97Z \u{1b}[1;31mtest x::a\u{1b}[0m ... FAILED\r\n\
+    let log = "\u{feff}2026-12-28T16:04:22.97Z \u{1b}[1;31mtest x::first\u{1b}[0m ... FAILED\r\n\
                ---- x::a stdout ----\n\u{1b}]0;標題\u{7}甲\u{202e}乙\u{1b}(B\t丙\u{9b}2K\u{8}\nfailures:\n";
     let (_, c) = one(&mut d, log);
-    assert_eq!(c.tests, ["x::a"]);
+    assert_eq!(c.tests, ["x::first", "x::a"]);
     assert!(text(&c).contains("\n甲乙 丙\n"), "{:?}", text(&c));
 }
 
@@ -505,9 +538,9 @@ fn a_log_that_cannot_be_read_still_goes_back() {
     let (_, log) = red(&mut d, &scene(&[("test", ok)]));
     assert!(text(&log.checks[0]).contains("接回來了"));
 
-    // 快到時限：不抓。
+    // 離時限不到 1 分鐘：不抓。
     let s = scene(&[("test", vec![json!("error: x\n")])]);
-    let (_, log) = red_with(&mut d, &s, |o| o.deadline = Some(o.started_at));
+    let (_, log) = red_with(&mut d, &s, |o| o.deadline = Some(now_ms() + 40_000));
     assert!(
         log.checks[0]
             .why
@@ -522,10 +555,15 @@ fn a_log_that_cannot_be_read_still_goes_back() {
         ("CANCELLED", "「CANCELLED」"),
         ("新的字", "「新的字」"),
         ("別人的", "不是這個專案"),
+        ("別的專案的", "不是這個專案"),
     ] {
         let mut s = scene(&[("test", vec![json!("error: x\n")])]);
         match case {
             "別人的" => s.rows[0]["detailsUrl"] = json!("https://ci.example.com/1"),
+            "別的專案的" => {
+                s.rows[0]["detailsUrl"] =
+                    json!("https://github.com/fake/other/actions/runs/7001/job/901");
+            }
             _ => s.rows[0]["conclusion"] = json!(case),
         }
         let (_, log) = red(&mut d, &s);
@@ -542,12 +580,30 @@ fn only_checks_that_really_ran_are_copied() {
     let mut s = Scene::whole(&d.head());
     s.job(104)["steps"] = json!([{"name": "第一步"}]);
     s.api.insert(logs(104), vec![json!("error: 甲的錯\n")]);
+    // 沒有紀錄可抓的列在最前面：排到後面，不佔掉 3 個的位子。
+    for name in ["取消一", "取消二"] {
+        s.rows.insert(0, row(name, "ACTION_REQUIRED", 991));
+    }
     s.rows.push(row("逾時的", "TIMED_OUT", 990));
     s.api.insert(logs(990), vec![json!("最後一句\n")]);
     let (_, log) = red(&mut d, &s);
     let names: Vec<&str> = log.checks.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!((names, log.left_out), (vec!["檢查甲", "逾時的"], 0));
+    assert_eq!(
+        (names, log.left_out),
+        (vec!["檢查甲", "逾時的", "取消二"], 1)
+    );
     let mut asked = d.site.hub_state().asked;
     asked.retain(|p| p.ends_with("/logs"));
     assert_eq!(asked, [logs(104), logs(990)]);
+
+    // 被取消、已經有較新一輪的那一列不算沒過，也不列。
+    let mut s = scene(&[("test", vec![json!("error: 新的那輪\n")])]);
+    let mut old = row("test", "CANCELLED", 991);
+    old["detailsUrl"] = json!("https://github.com/fake/demo/actions/runs/6001/job/991");
+    s.rows.insert(0, old);
+    s.flow(6001, 1);
+    s.flow(7001, 1);
+    let (_, log) = red(&mut d, &s);
+    assert_eq!(log.checks.len(), 1, "{log:?}");
+    assert!(text(&log.checks[0]).contains("新的那輪"));
 }

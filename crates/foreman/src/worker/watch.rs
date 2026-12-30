@@ -3567,11 +3567,9 @@ impl<V: Services> Watcher<V> {
         Flow::Next
     }
 
-    /// 不過的那次執行抄下來的檢查紀錄（`ci-log.json`，只有等檢查那格會寫）。讀不懂記一行、當成沒有：退回照走。
-    fn ci_log(&mut self, job: JobId, run: u64, dir: &Path, o: &ProgramOutcome) -> Option<Said> {
-        if !matches!(o, ProgramOutcome::Failed { .. }) {
-            return None;
-        }
+    /// 這次執行抄下來的檢查紀錄（`ci-log.json`，只有等檢查那格會寫）。讀不懂記一行、當成沒有：退回照走。
+    /// 不過才存（`write_said`）：抄完、還沒交結果就被砍的，重來可能是過。
+    fn ci_log(&mut self, job: JobId, run: u64, dir: &Path) -> Option<Said> {
         match ci_log::read(dir) {
             Ok(log) => serde_json::to_string(&log?).ok().map(Said::CiLog),
             Err(e) => {
@@ -3602,7 +3600,7 @@ impl<V: Services> Watcher<V> {
                             let checks = checks_said(&finish).map(Said::Checks);
                             checks
                                 .or_else(|| finish.ci.clone().map(Said::CiFiles))
-                                .or_else(|| self.ci_log(job, run, dir, &finish.outcome))
+                                .or_else(|| self.ci_log(job, run, dir))
                         })
                         .flatten();
                     probed = finish.probe.clone().filter(|_| finish.run == run);
