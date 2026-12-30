@@ -5207,7 +5207,7 @@ const shot = (page, name) => snap(page, { path: join(outDir(), `tryout-${name}.p
 // 左欄收成窄條時每項的兩個字（目標另外算：目標字的前兩個字）。照規格寫死一份，畫面那份在 side.js。
 const SIDE_SHORT = { undecided: '未定', later: '以後', paused: '暫停', done: '做完', dropped: '放棄', notes: '記下', reports: '回報', digest: '整理', quiz: '考題', course: '課程', checks: '檢討', plan: '規劃', review: '回顧' };
 // 總表〔看摘要〕在這八類改寫成點進去要做什麼（照規格寫死，畫面那份在 rows.js）。
-const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看 AI 的回覆', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推' };
+const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看 AI 的回覆', conclusion: '看結論', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推' };
 const GRANT_SAY = {
   plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准。勾的時候已經交出來的那份照舊停下等你核准，退回重寫的那份才會自己過；核准過的完成條件有變會先停下給你看',
   merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你；你在〔對話〕說的話還沒有 AI 照做時會先停下',

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {
   pairText,
-  ago, askedQuestion, chatHint, takeWords, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, judgedWhen, kidsText, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
+  ago, askedQuestion, chatHint, conclusionNotes, takeWords, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, judgedWhen, kidsText, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, connText, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
   blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict, onlyHere, ONLY_HERE, testLines, reviewedLine, returnedText, allMet,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
@@ -488,6 +488,29 @@ test('看 AI 的回覆：討論跟量測、寫文件的字不同，對話提示�
     assert.equal(chatHint(report), '打字給這件的 AI；送出後它照著重做，跟按〔退回重做〕一樣');
     assert.equal(unreadText(report), '還沒送到：按〔退回重做〕或〔可以〕時一起帶給它');
   }
+});
+
+// 後面有看結論那一關的才寫「再停下」：照舊流程走的寫了卻不會停，等於騙人。
+test('看 AI 的回覆：後面還要不要看結論，按鈕旁邊那句寫的不一樣', () => {
+  const j = (track, shows) => ({ progress: { track, at: 1 }, you: { kind: 'first_take', detail: { shows_conclusion: shows } } });
+  assert.equal(takeWords(j('topic', false)).note, '〔談完了〕按兩下才送出；AI 會寫下結論就收掉，要接著談得另開一件。');
+  assert.equal(takeWords(j('topic', true)).note, '〔談完了〕按兩下才送出；AI 會寫下結論，再停下等你看過才收掉。');
+  assert.match(takeWords(j('work', true)).note, /^〔可以〕.*再停下等你看過才收掉。$/);
+});
+
+test('看結論：沒看過寫怎麼看，看過了寫 AI 記下的那句；你說了、AI 沒讀到的話要提醒', () => {
+  const job = (seen) => ({ id: 1024, code: 'C1024', you: { kind: 'conclusion', detail: { n: 2, seen } }, ai: { chat_mode: 'reply' }, buttons: seen ? { B95: { can: true } } : {} });
+  const seen = { at: Date.parse('2026-12-29T14:40:00Z'), said: '可以' };
+  assert.equal(takeWords(job(null)).says, '結論（第 2 版）');
+  assert.match(chatHint(job(null)), /整份重寫、變下一版；要收掉請按〔收掉〕/);
+  const tz = 'Asia/Taipei';
+  assert.deepEqual(conclusionNotes(job(null), [], tz), ['還不能收掉：在編輯器的對話貼「接手 C1024」，AI 會把這份結論給你看；你說可以之後，這裡才有〔收掉〕。']);
+  assert.match(conclusionNotes({ ...job(null), code: null }, [], tz)[0], /「接手 1024」/);
+  assert.deepEqual(conclusionNotes(job(seen), null, tz), ['這一版在編輯器裡給你看過（12/29 22:40，AI 記下你說：「可以」）。〔收掉〕按兩下才送出，要接著談得另開一件。']);
+  const late = '還沒送到：按〔退回重寫〕時一起帶給它；直接按〔收掉〕就不會有 AI 讀到';
+  assert.equal(unreadText(job(seen)), late);
+  const said = (over) => conclusionNotes(job(seen), [{ who: 'you', read: false, settled: false, ...over }], tz).includes(late);
+  assert.deepEqual([said({}), said({ read: true }), said({ settled: true }), said({ who: 'ai' })], [true, false, false, false]);
 });
 
 // 額度那塊與被擋那列的字：同一天只寫時刻、別天加日期；沒見過的原因代號照「沒起 AI」寫，段名不認得照原值。

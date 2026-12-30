@@ -3,7 +3,7 @@
 //! 守的：查表合格；四個關卡都寫問你什麼；每一格都標進度段；完成條件寫計畫交、核准計畫鎖、審程式與交接逐條判，
 //! 而且先後對；每個 AI 格子都指定模型；八份提示詞都有「交什麼」那段；提示詞與表裡沒有寫死某個專案或這台機器的東西。
 //! 小修那份（`tables/small-fix.toml`）另守：等你的關卡與順序、每次推之前都查過範圍、審程式一定跑、題目齊全。
-//! 討論（`tables/topic.toml`）與量測、寫文件（`tables/report.toml`）另守：不收改檔、不開分支、停下等你的是看 AI 回覆那關。
+//! 討論（`tables/topic.toml`）與量測、寫文件（`tables/report.toml`）另守：不收改檔、不開分支、停下等你的是看 AI 回覆與看結論兩關。
 //! 另守亂來那一輪的表（`tables/redteam.toml`）：開關開著、正式那張沒開、程式格子都不退回（查到金鑰要停下留證據）。
 //! 有合併的表另守：合併前至少一格收使用者在〔對話〕說的話。
 //! 兩份表的等檢查那格碰到衝突都退回實作，回到合併關卡之前一定重跑檢查、重推、重審、重等。
@@ -160,7 +160,8 @@ fn the_two_tables_without_code_stop_for_you_and_never_touch_the_repo() {
         let t = table_at(&path);
         assert!(t.no_changes, "{name}");
         let ids: Vec<&str> = t.steps.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, [first, "look", "conclude", "wrap-up"], "{name}");
+        let want = [first, "look", "conclude", "conclusion-ok", "wrap-up"];
+        assert_eq!(ids, want, "{name}");
         let mut talks = Vec::new();
         for s in &t.steps {
             assert_eq!(s.progress.is_some(), track, "{name} 的 {}", s.id);
@@ -169,6 +170,11 @@ fn the_two_tables_without_code_stop_for_you_and_never_touch_the_repo() {
                 Body::Ai { conversation, .. } => talks.push(conversation.clone()),
                 Body::Gate { reject_to, .. } if s.id == "look" => {
                     assert_eq!(reject_to.as_deref(), Some(first), "{name} 退回到哪")
+                }
+                Body::Gate { ask, reject_to, .. } if s.id == "conclusion-ok" => {
+                    let got = (ask.as_deref(), reject_to.as_deref());
+                    let want = (Some("conclusion"), Some("conclude"));
+                    assert_eq!(got, want, "{name} 收掉前要先看結論");
                 }
                 _ => {}
             }
@@ -1215,12 +1221,12 @@ fn every_step_says_its_column_and_which_card_to_write() {
         (
             "topic",
             Some("topic"),
-            "talk answer ask, look answer -, conclude answer progress, wrap-up answer -",
+            "talk answer ask, look answer -, conclude answer ask, conclusion-ok answer -, wrap-up answer -",
         ),
         (
             "report",
             None,
-            "do make ask, look result -, conclude result progress, wrap-up result -",
+            "do make ask, look result -, conclude result ask, conclusion-ok result -, wrap-up result -",
         ),
     ];
     for (name, kind, steps) in want {

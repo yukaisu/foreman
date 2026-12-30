@@ -6,7 +6,8 @@
 //! - AI 說「過期」「重複」的照收（劃掉的都印在 `job show`，看得到理由）；說「有人在做」要寫是哪件，程式查那件
 //!   真的在做（`busy_sql`）才劃掉，查不過就留著並寫原因。拿 47 件真的剩事試過，兩個 AI 都把同一件沒人做的事當成有人在做。
 //! - 「還有沒處理的就不能結束」不擋在這裡，擋在 `apply.rs` 的 `write`：改狀態的每條路都經過它。
-//!   唯一例外是停在「GitHub 上還沒合併」時放棄：清單是照「已經合併」列的，沒合併就不成立，同一筆記成不用做（`drop_unmerged`）。
+//!   例外有兩個，都是放棄時同一筆記成不用做（`drop_unmerged`）：停在「GitHub 上還沒合併」（清單是照「已經合併」列的，
+//!   沒合併就不成立）；結論還沒收掉（`conclusion.rs`，清單還沒給使用者看過）。
 //! - 沒有清單紀錄的（換版過來才會）不自己過：不知道有沒有剩，要人看過再核准。
 //! - 「AI 做得了」的由巡查收進小事清單、湊成一批才開（`chores.rs`），名額 `AUTO_AT_ONCE` 在開批那裡查。
 //!   要改別的專案的檔的進那個專案的清單，歸不過去的交給使用者（`chore_home.rs`）。
@@ -349,21 +350,25 @@ pub(super) fn skipped(tx: &Transaction, now: Millis, before: &Loaded) -> Result<
 
 /// 沒合併就放棄的工作，剩事怎麼收掉的。
 pub(super) const UNMERGED: &str = "這次的修改沒有合併就放棄了";
+/// 結論還沒收掉就放棄的工作，剩事怎麼收掉的。
+pub(super) const UNREAD: &str = "結論還沒收掉就放棄了";
 /// 一批自己沒做成的那件，剩事怎麼收掉的（後面接第幾件）。`job show` 認這幾個字印「沒做成」。
 pub const PUT_BACK: &str = "放回小事清單第";
 
-/// 沒合併就放棄的工作：還沒處理的剩事一起記成不用做（`write` 同一筆交易叫）。誰做的照這次是誰放棄的。
+/// 沒合併、或結論還沒收掉就放棄的工作：還沒處理的剩事一起記成不用做，`how` 是原因（`write` 同一筆交易叫）。
+/// 誰做的照這次是誰放棄的。
 /// 三天內在「最近劃掉的」拿得回來。
 pub(super) fn drop_unmerged(
     tx: &Transaction,
     now: Millis,
     job: JobId,
     by: By,
+    how: &str,
 ) -> Result<(), StoreError> {
     tx.execute(
         "UPDATE leftovers SET state = 'dropped', how = ?4, actor = ?1, \
          settled_at = ?2, go = NULL, note = NULL, look_on = NULL WHERE job_id = ?3 AND state = 'open'",
-        params![by.as_str(), now, job, UNMERGED],
+        params![by.as_str(), now, job, how],
     )?;
     Ok(())
 }
@@ -1195,8 +1200,10 @@ fn answers_of(tx: &Transaction, job: JobId) -> Result<Vec<(Millis, String)>, Sto
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// 工作 `job` 放棄了（`into` 是併進哪件）：因為「它在做」而劃掉的剩事，來源還停在收尾的放回清單、交給使用者。
+/// 工作 `job` 放棄了（`into` 是併進哪件）：因為「它在做」而劃掉的剩事，來源還停在收尾、或結論還沒收掉的放回清單、交給使用者。
 /// 來源已經結束的不動（可能就是使用者不想做），`job show` 那件會列出來。
+/// 其他還沒到收尾的不放回：它可能換到沒有收尾的步驟表，放回去就結束不了。結論還沒收掉的例外：有看結論那一關的表一定有收尾
+/// （`foreman-core` 的 `table.rs` 不讓沒有的發布），放回去走得完；不放回的話，它停在那裡好幾天，這件事就沒有人管。
 pub(super) fn give_back(
     tx: &Transaction,
     job: JobId,
@@ -1206,12 +1213,23 @@ pub(super) fn give_back(
         Some(into) => format!("本來工作 {job} 在做，它併進工作 {into} 了：看那件有沒有包含"),
         None => format!("本來工作 {job} 在做，它放棄了"),
     };
-    let sql = format!(
-        "UPDATE leftovers SET state = 'open', how = NULL, actor = NULL, settled_at = NULL, yours = 1, note = ?2 \
-         WHERE by_job = ?1 AND {TAKEN} AND job_id IN (SELECT s.id FROM jobs s WHERE {})",
+    let sources = format!(
+        "SELECT s.id, {} FROM jobs s WHERE s.id IN \
+         (SELECT job_id FROM leftovers WHERE by_job = ?1 AND {TAKEN})",
         wrapping("s")
     );
-    tx.execute(&sql, params![job, why])?;
+    let mut stmt = tx.prepare(&sources)?;
+    let found = stmt.query_map([job], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let found: Vec<(JobId, bool)> = found.collect::<Result<_, _>>()?;
+    let back = format!(
+        "UPDATE leftovers SET state = 'open', how = NULL, actor = NULL, settled_at = NULL, yours = 1, note = ?2 \
+         WHERE by_job = ?1 AND {TAKEN} AND job_id = ?3"
+    );
+    for (source, wraps) in found {
+        if wraps || conclusion::still_open(tx, source)? {
+            tx.execute(&back, params![job, why, source])?;
+        }
+    }
     Ok(())
 }
 

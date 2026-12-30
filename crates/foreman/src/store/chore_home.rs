@@ -39,7 +39,7 @@ pub(super) fn home(
 }
 
 /// 這個專案現在為什麼不收小修；收就是空的。小修還沒發布的當收：開成一批時清單上會寫原因。
-fn shut(conn: &Connection, to: &str) -> Result<Option<String>, StoreError> {
+pub(in crate::store) fn shut(conn: &Connection, to: &str) -> Result<Option<String>, StoreError> {
     let Some(check) = probe::read(conn, to)? else {
         // 沒登記跟寫錯名字分不出來。
         return Ok(Some(format!("沒有登記叫 {to} 的專案")));

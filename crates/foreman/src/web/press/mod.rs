@@ -35,6 +35,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use dedupe::{Enter, Key};
 use foreman_core::decide::Event;
+use foreman_core::said::HANDOFF;
 use foreman_core::table::{CI_FILES, FactType, Value as Fact};
 use serde_json::Value;
 use std::path::Path;
@@ -617,6 +618,10 @@ fn checked(row: &Row, seen: &table::Seen, sent: &Value) -> Option<Option<Check>>
         CheckOf::None | CheckOf::Words => None,
         CheckOf::Direction => Some(Check::Texts(vec![text("direction")?])),
         CheckOf::Take => Some(Check::Texts(vec![text("take")?])),
+        CheckOf::Conclusion => {
+            let (_, sha) = text("conclusion")?;
+            Some(Check::Texts(vec![(HANDOFF.to_string(), sha)]))
+        }
         CheckOf::Plan => Some(Check::Texts(vec![text("plan")?, text("review")?])),
         CheckOf::CiFiles => Some(Check::Texts(vec![text(CI_FILES)?])),
         CheckOf::Mockup => match sent.get("mockup")? {

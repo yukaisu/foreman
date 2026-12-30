@@ -1037,7 +1037,13 @@ fn an_order_without_changes_never_talks_about_files_or_merging() {
     let bare = told("take", brief(serde_json::json!({})));
     has(&bare, &[nowhere]);
     let end = told("handoff", brief(serde_json::json!({})));
-    has(&end, &["這件也沒有要合併的程式"]);
+    // 停下給他看之前就寫：不能說他已經說可以收了。
+    has(&end, &["已經談完、做完了，這件也沒有要合併的程式"]);
+    let ask = include_str!("../../../tables/prompts/conclude.md");
+    has(
+        ask,
+        &["說明卡的 `todo` 寫：先在編輯器看過結論", "## 被退回時"],
+    );
     assert!(!end.contains(nowhere), "只有交看法的格子寫：{end}");
     for text in [&at, &bare, &end] {
         for not in ["files 與文字照整格交", "這件已經合併"] {

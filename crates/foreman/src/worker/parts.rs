@@ -300,7 +300,7 @@ fn last_rule(gives: &[String], no_changes: bool) -> Option<&'static str> {
         None
     } else if no_changes {
         Some(
-            "使用者已經說可以收了，這件也沒有要合併的程式。跟結論怎麼寫有關的照做；要再查、再量、再改的不要動手，每一句列成一件剩下的事。",
+            "已經談完、做完了，這件也沒有要合併的程式。跟結論怎麼寫有關的照做；要再查、再量、再改的不要動手，每一句列成一件剩下的事。",
         )
     } else if has(LEFTOVERS) {
         Some("這件已經合併。跟交接怎麼寫有關的照做；要改程式的不要動手，每一句列成一件剩下的事。")

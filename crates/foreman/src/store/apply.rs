@@ -1514,17 +1514,22 @@ fn write(
     }
     // 還有剩下的事沒處理，工作不能結束：改狀態的每條路（照表走、放棄、換版、換回）都經過這裡。
     // 拿掉 tests/store_leftovers.rs 會紅。
-    // 例外只有一個：停在「GitHub 上還沒合併」時放棄（或併進別件、跟著上層一起放棄）。剩事是照「已經合併」列的，沒合併就不成立，
-    // 工作寫好之後同一筆記成不用做（`leftovers::drop_unmerged`），不然這張卡沒有出口。
+    // 例外只有兩個，都是放棄（或併進別件、跟著上層一起放棄），工作寫好之後同一筆把剩事記成不用做（`leftovers::drop_unmerged`），
+    // 不然那張卡沒有出口：
+    // - 停在「GitHub 上還沒合併」：剩事是照「已經合併」列的，沒合併就不成立。
+    // - 結論還沒收掉（`unread`）：剩事也還沒給他看過。跟上一種分開記：那種還會讓一批小事「說做完的不算數」（`chores::given_up`）。
     let unmerged = c.notes.iter().any(|n| {
         matches!(n, Note::Dropped { was, .. }
             if decide::merge_doubt(was) == Some(decide::MergeDoubt::NotMerged))
     });
+    let mut unread = false;
     if !unmerged
         && (c.state.as_ref()).is_some_and(|j| matches!(j.status, Status::Done | Status::Cancelled))
     {
         let count = leftovers::open_count(tx, job)?;
-        if count > 0 {
+        // 拿掉 tests/conclusion.rs 會紅。
+        unread = count > 0 && conclusion::dropped_before(tx, job, &c.notes)?;
+        if count > 0 && !unread {
             return Err(StoreError::LeftoversOpen { job, count });
         }
     }
@@ -1615,7 +1620,10 @@ fn write(
         tx.execute("DELETE FROM waits WHERE job_id = ?1", [job])?;
     }
     if unmerged {
-        leftovers::drop_unmerged(tx, now, job, actor.by())?;
+        leftovers::drop_unmerged(tx, now, job, actor.by(), leftovers::UNMERGED)?;
+    }
+    if unread {
+        leftovers::drop_unmerged(tx, now, job, actor.by(), leftovers::UNREAD)?;
     }
     // 小事湊成的一批做完了：沒交代的放回清單。拿掉 tests/leftovers_list.rs「跳過交接」那支會紅。
     if (c.state.as_ref()).is_some_and(|j| matches!(j.status, Status::Done)) {
