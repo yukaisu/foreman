@@ -186,6 +186,6 @@ INSERT INTO "chore_batches" ("job_id", "chore_id", "result") VALUES (5, 6, 'done
 INSERT INTO "job_talks" ("job_id", "n", "note", "at") VALUES (5, 1, '談定：先做手機版', 4);
 INSERT INTO "conclusion_seen" ("job_id", "run", "said", "at") VALUES (5, 1, '可以', 4);
 INSERT INTO "said_sorted" ("job_id", "seq", "n", "kind", "gist", "quote", "src", "said_at", "at") VALUES (5, 1, 1, 'talking', '手機版要不要先做', '我再想想', 'chat:1#0', 3, 4);
-INSERT INTO "mainlines" ("name", "created_at") VALUES ('找書', 2);
-INSERT INTO "mainline_projects" ("project", "mainline") VALUES ('p', '找書');
-INSERT INTO "mainline_olds" ("code", "label", "mainline") VALUES ('P1', '找書主線', '找書');
+INSERT INTO "mainlines" ("name", "created_at") VALUES ('書店', 2);
+INSERT INTO "mainline_projects" ("project", "mainline") VALUES ('p', '書店');
+INSERT INTO "mainline_olds" ("code", "label", "mainline") VALUES ('P1', '書店主線', '書店');

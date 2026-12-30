@@ -321,9 +321,9 @@ fn every_ask() -> Vec<Ask> {
             project: "demo".to_string(),
         },
         Ask::SetMainline(MainlineSet {
-            name: words("找書"),
+            name: words("書店"),
             projects: vec![words("demo")],
-            olds: vec![(words("P1"), words("找書主線"))],
+            olds: vec![(words("P1"), words("書店主線"))],
         }),
         Ask::Sorted {
             job: 1,
@@ -643,7 +643,7 @@ fn every_error() -> Vec<StoreError> {
         StoreError::NoMainline {
             project: "demo".to_string(),
             given: Some("找輸".to_string()),
-            all: vec!["找書".to_string()],
+            all: vec!["書店".to_string()],
         },
         StoreError::MainlineRefused("撞名".to_string()),
     ]
@@ -932,7 +932,7 @@ const SAMPLES: &str = r#"
 {"format":44,"schema":13,"ask":{"block":{"split":{"item":31}}}}
 {"format":44,"schema":13,"ask":{"block":{"talk":{"block":5,"note":"先看圖"}}}}
 {"format":44,"schema":13,"ask":{"auto_start_off":{"project":"demo"}}}
-{"format":44,"schema":13,"ask":{"set_mainline":{"name":"找書","projects":["demo"],"olds":[["P1","找書主線"]]}}}
+{"format":44,"schema":13,"ask":{"set_mainline":{"name":"書店","projects":["demo"],"olds":[["P1","書店主線"]]}}}
 {"format":44,"schema":13,"ask":{"sorted":{"job":1,"lines":[{"line":1,"quote":"我再想想","kind":"talking","on":null,"gist":"沒貨的排哪"},{"line":3,"quote":"沒貨的就排後面吧","kind":"settled","on":2,"gist":null}]}}}
 {"format":44,"schema":13,"ask":{"job_talk":{"job":1,"note":"談定：先做手機版","seen":2}}}
 {"format":44,"schema":13,"ask":{"conclusion_seen":{"job":1,"n":2,"said":"可以"}}}
@@ -1019,7 +1019,7 @@ const SAMPLES: &str = r#"
 {"err":{"said_refused":{"line":2,"why":"：沒有 S9 這一條"}}}
 {"err":{"still_talking":"還有 1 件沒談定"}}
 {"err":{"unsorted":{"job":3,"count":2}}}
-{"err":{"no_mainline":{"project":"demo","given":"找輸","all":["找書"]}}}
+{"err":{"no_mainline":{"project":"demo","given":"找輸","all":["書店"]}}}
 {"err":{"mainline_refused":"撞名"}}
 {"err":{"refused":"finished"}}
 {"err":{"refused":"not_now"}}
