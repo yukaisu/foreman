@@ -1856,6 +1856,8 @@ fn write_said(
     if let ("failed", Some(j)) = (result, &gave.judged) {
         write_failed_judged(tx, job, run, j)?;
     }
+    // 不過的也存：他說過的話跟程式改得對不對無關。要在 `pass_by_grant` 之前，這一筆分成還在談的才擋得到緊接著的自動過關。
+    super::sorted::from_review(tx, now, job, &gave.sorted)?;
     // 不過的也存：合併之後才交接，不過的那次列的剩事一樣是真的。
     if at.gives_leftovers() {
         leftovers::save(tx, now, (job, run), result == "passed", gave)?;

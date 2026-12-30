@@ -79,6 +79,8 @@ pub struct ChatRow {
     pub delivered_at: Option<Millis>,
     /// 你說這句不用了的時間（合併卡上按的）。
     pub settled_at: Option<Millis>,
+    /// 你說的這則要有人分成定了、還在談這些（`sorted.rs`）；升級前說的不用。
+    pub must_sort: bool,
 }
 
 /// 你說過、還沒送到 AI、也沒說不用了的（`chat` 表的條件）。整包一次讀好幾件的那句（`store/snap.rs`）也用它：
@@ -103,7 +105,8 @@ pub(super) fn unsent(conn: &Connection, job: JobId) -> Result<Vec<ChatLine>, Sto
 /// 這件工作的整段對話，照編號（就是寫入的先後）。
 pub(super) fn of_job(conn: &Connection, job: JobId) -> Result<Vec<ChatRow>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT id, who, text, at, run, delivered_at, settled_at FROM chat WHERE job_id = ?1 ORDER BY id",
+        "SELECT id, who, text, at, run, delivered_at, settled_at, must_sort FROM chat \
+         WHERE job_id = ?1 ORDER BY id",
     )?;
     let rows = stmt.query_map([job], |r| {
         Ok(ChatRow {
@@ -116,6 +119,7 @@ pub(super) fn of_job(conn: &Connection, job: JobId) -> Result<Vec<ChatRow>, Stor
                 .and_then(|n| u64::try_from(n).ok()),
             delivered_at: r.get(5)?,
             settled_at: r.get(6)?,
+            must_sort: r.get(7)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

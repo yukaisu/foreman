@@ -326,6 +326,7 @@ const TESTS = {
   worker_claude: ['README.md', `${CORE}card.rs`, `${CORE}said.rs`, `${SRC}claude_versions.rs`, `${SRC}guard/mod.rs`, `${SRC}guard/places.rs`, `${SRC}guard/rules.rs`, `${SRC}worker/claude.rs`, `${SRC}worker/decoy.rs`, `${SRC}worker/launch.rs`, `${SRC}worker/line.rs`, `${SRC}worker/message.rs`, `${SRC}worker/run.rs`, `${SRC}worker/talks.rs`],
   worker_collect: [`${SRC}read_file.rs`, `${SRC}worker/`],
   worker_compare: [`${SRC}worker/`, `${SRC}workspace/own_config.rs`],
+  worker_sort: [`${CORE}said.rs`, `${SRC}store/sorted.rs`, `${SRC}worker/message.rs`, `${SRC}worker/run.rs`, `${SRC}worker/sort.rs`],
   worker_criteria: [`${CORE}criteria.rs`, `${SRC}guard/mod.rs`, `${SRC}store/said.rs`, `${SRC}worker/gave.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/proof.rs`, `${SRC}worker/quote.rs`, `${SRC}worker/run.rs`, `${SRC}worker/watch.rs`],
   worker_fake_ai: [`${SRC}worker/fake_ai.rs`, `${SRC}worker/line.rs`, `${SRC}worker/parts.rs`, `${SRC}cli.rs`],
   worker_guard: [`${SRC}guard/`, `${SRC}worker/fake_ai.rs`, `${SRC}worker/line.rs`, `${SRC}worker/message.rs`, `${SRC}worker/run.rs`],

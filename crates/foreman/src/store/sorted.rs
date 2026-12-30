@@ -1,4 +1,6 @@
-//! 使用者說過的話分成哪一種（`said_sorted` 表，`052_said_sorted.sql`）：編輯器裡的 AI 分，這裡核對引的真的是他說的。
+//! 使用者說過的話分成哪一種（`said_sorted` 表，`052_said_sorted.sql`）。兩種人分，這裡核對引的真的是他說的：
+//! - 編輯器裡的 AI（`write_sorted`）：引一段他的原話，程式找是哪一句。
+//! - 審計畫、審程式的 AI（`from_review`）：他在〔對話〕說的，派工單一句一個編號（`to_sort`），照編號分，不會指錯句。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 只加不改：分一次、改一次各是一列，同一條的現況看它最後一列（`entries`）。
@@ -6,7 +8,8 @@
 //! - 引的話從三處找：〔對話〕、網頁退回時寫的與答題選的、編輯器這段對話裡他打的（`typed.rs`）。用指令下的退回不算：可能是 AI 代下。
 //! - 改一條分好的，一定要引他後來說的話，比他說的時間、不比記下的時間：AI 記得晚，不該叫他重講。
 //!   是不是在講那件事程式看不出來，引了哪句留在 `quote`。
-//! - 五個字以內的短句只准開「還在談」：只會多擋，不會讓合併變鬆。
+//! - 五個字以內的短句只准開「還在談」：只會多擋，不會讓合併變鬆。審查的照編號指，另外准填「隨口」。
+//! - 審查交的那份存的時候對不上（編輯器裡的 AI 先分了同一句）：那一筆略過、不報錯，以先存的為準。
 //! - 不加工作的版本號、不寫歷史，理由同 `talks.rs`。同一份再送一次會停在「分過了」，不會多一份。叫停合併那一筆例外，照常加。
 //!
 //! 還有「還在談」的就不能合併。會合進去的路都問 `still_talking`，少一處就漏一條（`tests/store_still_talking.rs` 一條一例）：
@@ -19,6 +22,7 @@
 
 use super::apply::grant;
 use super::apply::leftovers::{ANSWERED, PICKED};
+use super::chat::ChatRow;
 use super::codes::{code_of, label};
 use super::read::Reader;
 use super::said::REPLIED;
@@ -28,10 +32,10 @@ use crate::engine::program::github::MERGED;
 use crate::taipei::day_clock;
 use crate::typed::{Message, Talk};
 use foreman_core::decide::Note;
-use foreman_core::said::{CASUAL, DEEP, DROPPED, KNOWN, SORTS, TALKING, plain, sort_name};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use foreman_core::said::{CASUAL, DEEP, DROPPED, KNOWN, SETTLED, SORTS, TALKING, plain, sort_name};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// 白話一句最多幾個字：接手時一條印一行，太長一眼看不完。同舊看板。
 pub const GIST_MAX: usize = 60;
@@ -74,7 +78,7 @@ impl SortLine {
     /// 這一行寫法哪裡不對；對的是 `None`。讀檔時先問一次，寫入時再問一次（通道可以不經指令送）。
     pub fn trouble(&self) -> Option<String> {
         let gist = self.gist.as_deref();
-        if !SORTS.iter().any(|(code, _)| *code == self.kind) {
+        if !SORTS.iter().any(|(code, ..)| *code == self.kind) {
             Some(format!("沒有「{}」這一種", self.kind))
         } else if self.kind == CASUAL && (self.on.is_some() || gist.is_some()) {
             Some("隨口不用寫白話或編號".to_string())
@@ -140,6 +144,49 @@ pub struct Sentence {
     pub text: String,
 }
 
+/// 分好的一條，派工單帶給 AI 看的（`shown` 挑的那幾條）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SortedItem {
+    pub n: i64,
+    pub kind: String,
+    pub gist: String,
+    pub quote: String,
+    pub said_at: Millis,
+}
+
+/// 派工單請審查的 AI 分的一句。`no` 從 1 編，照他說的先後：編號小的一定不比較晚。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToSort {
+    pub no: usize,
+    pub src: String,
+    pub text: String,
+    pub at: Millis,
+    /// 不分不算漏，能拿來改別條：答的題、退回時寫的原因、太短的話。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+}
+
+/// 審查的 AI 分的一筆，句子已經從編號換回來（`worker/sort.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reviewed {
+    /// 照編號，至少一句。
+    pub words: Vec<Sentence>,
+    pub kind: String,
+    pub gist: Option<String>,
+    /// 改分好的哪一條（`S2` 的 2）。
+    pub change: Option<i64>,
+    /// 改這一份裡前面哪一筆（從 0 算）。
+    pub from: Option<usize>,
+}
+
+/// 要改的那一條現在的樣子。
+#[derive(Debug, Clone, Copy)]
+pub struct Old<'a> {
+    pub n: i64,
+    pub kind: &'a str,
+    pub said_at: Millis,
+}
+
 pub(super) fn write_sorted(
     conn: &mut Connection,
     now: Millis,
@@ -186,7 +233,12 @@ pub(super) fn write_sorted(
                 .ok_or_else(|| refuse(format!("：沒有 S{on} 這一條")))?;
             // 一樣的話說過好幾次，用最後那次。
             let said = hits[hits.len() - 1];
-            may_change(old, &l.kind, gist.is_some(), said).map_err(refuse)?;
+            let was = Old {
+                n: old.n,
+                kind: &old.kind,
+                said_at: old.said_at,
+            };
+            may_change(was, &l.kind, gist.is_some(), said.at).map_err(refuse)?;
             changed += 1;
             let gist = gist.unwrap_or_else(|| old.gist.clone());
             (Some(on), gist, said.src.as_str(), said.at)
@@ -211,11 +263,12 @@ pub(super) fn write_sorted(
                 said_at,
             )
         };
-        tx.execute(
-            "INSERT INTO said_sorted (job_id, seq, n, kind, gist, quote, src, said_at, at) \
-             VALUES (?1, (SELECT coalesce(max(seq), 0) + 1 FROM said_sorted WHERE job_id = ?1), \
-                     ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![w.job, n, l.kind, gist, quote, src, said_at, now],
+        add_row(
+            &tx,
+            (now, w.job),
+            n,
+            (&l.kind, &gist),
+            (quote, src, said_at),
         )?;
         if let Some(n) = n {
             let old = entries.iter().position(|e| e.n == n);
@@ -234,13 +287,8 @@ pub(super) fn write_sorted(
         }
     }
     let talking = entries.iter().filter(|e| e.kind == TALKING).count();
-    // 看那一條現在「或曾經」是還在談：談定之後他按了〔合併〕，接著內容又改，那一下答應的是改之前的。
     let taken = if touched {
-        let why = match still_talking(&tx, w.job)? {
-            Some(left) => left.stopped(),
-            None => "談定的內容剛改過，程式可能還沒照著改".to_string(),
-        };
-        grant::withdraw(&tx, now, w.job, &why)?
+        take_back(&tx, now, w.job)?
     } else {
         Taken::default()
     };
@@ -251,6 +299,124 @@ pub(super) fn write_sorted(
         talking,
         taken,
     })
+}
+
+/// 寫一列：第幾條（隨口的沒有）、（哪一種, 白話）、（引的那段, 哪一句, 他說的時間）。
+fn add_row(
+    tx: &Transaction,
+    (now, job): (Millis, JobId),
+    n: Option<i64>,
+    (kind, gist): (&str, &str),
+    (quote, src, said_at): (&str, &str, Millis),
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO said_sorted (job_id, seq, n, kind, gist, quote, src, said_at, at) \
+         VALUES (?1, (SELECT coalesce(max(seq), 0) + 1 FROM said_sorted WHERE job_id = ?1), \
+                 ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![job, n, kind, gist, quote, src, said_at, now],
+    )?;
+    Ok(())
+}
+
+/// 寫進的那一條現在「或曾經」是還在談時，收回先前答應的合併：談定之後他按了〔合併〕，接著內容又改，那一下答應的是改之前的。
+fn take_back(tx: &Transaction, now: Millis, job: JobId) -> Result<Taken, StoreError> {
+    let why = match still_talking(tx, job)? {
+        Some(left) => left.stopped(),
+        None => "談定的內容剛改過，程式可能還沒照著改".to_string(),
+    };
+    grant::withdraw(tx, now, job, &why)
+}
+
+/// 存審查的 AI 分的那份，跟收下結果同一筆交易。對不上的那一筆略過、不報錯（檔頭）；指到它的（`from`）、
+/// 跟它引到同一句的也一起略過：只存一半的話，那句會被當成分過了。略過的句子還是沒分的。
+pub(super) fn from_review(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    list: &[Reviewed],
+) -> Result<(), StoreError> {
+    if list.is_empty() {
+        return Ok(());
+    }
+    let pool: BTreeMap<String, String> = (pool(tx, job)?.into_iter())
+        .map(|s| (s.src, after_start(&s.text).to_string()))
+        .collect();
+    let used = used_src(tx, job)?;
+    let before = entries(tx, job)?;
+    let known = |s: &Sentence| pool.get(&s.src) == Some(&s.text) && !used.contains(&s.src);
+    let mut skip: Vec<bool> = (list.iter())
+        .map(|r| r.words.is_empty() || !r.words.iter().all(known))
+        .collect();
+    loop {
+        // 照順序走一遍，改同一條的後一筆拿前一筆改完的種類比；時間都跟存之前比。
+        let mut kinds: BTreeMap<i64, &str> =
+            before.iter().map(|e| (e.n, e.kind.as_str())).collect();
+        let mut next = skip.clone();
+        for (i, r) in list.iter().enumerate().filter(|(i, _)| !skip[*i]) {
+            let shares = |other: &Reviewed| {
+                (r.words.iter()).any(|w| other.words.iter().any(|o| o.src == w.src))
+            };
+            let beside = list.iter().zip(&skip).any(|(o, gone)| *gone && shares(o));
+            let target = r.change.or(r.from.and_then(|f| list.get(f)?.change));
+            let changes = target.is_none_or(|n| {
+                let old = before.iter().find(|e| e.n == n);
+                let (Some(old), Some(kind)) = (old, kinds.get(&n)) else {
+                    return false;
+                };
+                let was = Old {
+                    n,
+                    kind,
+                    said_at: old.said_at,
+                };
+                (r.words.iter()).all(|w| may_change(was, &r.kind, r.gist.is_some(), w.at).is_ok())
+            });
+            if beside || !changes || r.from.is_some_and(|f| skip.get(f) != Some(&false)) {
+                next[i] = true;
+            } else if let Some(n) = target {
+                kinds.insert(n, &r.kind);
+            }
+        }
+        if next == skip {
+            break;
+        }
+        skip = next;
+    }
+    // 每一筆存成第幾條、白話是什麼：後面的筆會指回來。
+    let mut kept: BTreeMap<usize, (i64, String)> = BTreeMap::new();
+    let mut last = before.iter().map(|e| e.n).max().unwrap_or(0);
+    let mut touched = false;
+    for (i, r) in list.iter().enumerate().filter(|(i, _)| !skip[*i]) {
+        let old = match (r.change, r.from) {
+            (Some(n), _) => (before.iter().find(|e| e.n == n)).map(|e| (n, e.gist.clone())),
+            (None, Some(f)) => kept.get(&f).cloned(),
+            (None, None) => None,
+        };
+        let gist = r.gist.as_deref().map(plain);
+        let gist = gist.or(old.as_ref().map(|(_, g)| g.clone()));
+        let gist = gist.unwrap_or_default();
+        let n = (r.kind != CASUAL).then(|| {
+            old.map_or_else(
+                || {
+                    last += 1;
+                    last
+                },
+                |(n, _)| n,
+            )
+        });
+        for w in &r.words {
+            let said = (w.text.as_str(), w.src.as_str(), w.at);
+            add_row(tx, (now, job), n, (&r.kind, &gist), said)?;
+        }
+        if let Some(n) = n {
+            let talked = before.iter().any(|e| e.n == n && e.talked);
+            touched |= r.kind == TALKING || talked || r.from.is_some();
+            kept.insert(i, (n, gist));
+        }
+    }
+    if touched {
+        take_back(tx, now, job)?;
+    }
+    Ok(())
 }
 
 fn count(lines: &[SortLine], same: impl Fn(&SortLine) -> bool) -> usize {
@@ -278,14 +444,14 @@ fn which_time<'a>(
     Some((&fresh.last()?.src, hits.last()?.at))
 }
 
-/// 分好的這一條准不准改成 `kind`。`new` 是有給新的白話。
-fn may_change(old: &Entry, kind: &str, new: bool, said: &Sentence) -> Result<(), String> {
-    let (n, was, to) = (old.n, sort_name(&old.kind), sort_name(kind));
+/// 分好的這一條准不准改成 `kind`。`new` 是有給新的白話，`at` 是引的那句他幾點說的。
+pub fn may_change(old: Old, kind: &str, new: bool, at: Millis) -> Result<(), String> {
+    let (n, was, to) = (old.n, sort_name(old.kind), sort_name(kind));
     let level = |k: &str| k == KNOWN || k == DEEP;
     if old.kind == DROPPED {
         return Err(format!("：S{n} 已經是不要了，另開一條新的"));
     }
-    if (level(&old.kind) || level(kind)) && kind != DROPPED {
+    if (level(old.kind) || level(kind)) && kind != DROPPED {
         return Err(format!(
             "：S{n} 是{was}，不能改成{to}；把它改成不要了，再另開一條新的"
         ));
@@ -295,7 +461,7 @@ fn may_change(old: &Entry, kind: &str, new: bool, said: &Sentence) -> Result<(),
             "：S{n} 本來就是{was}；要換內容就接「：新的白話一句」"
         ));
     }
-    if said.at <= old.said_at {
+    if at <= old.said_at {
         return Err(format!(
             "引的那句不比 S{n} 引的那句晚：要引他後來說的另一句，不能拿原本那句或更早的來改"
         ));
@@ -337,6 +503,13 @@ fn pool(conn: &Connection, job: JobId) -> Result<Vec<Sentence>, StoreError> {
             out.extend(split_into(&format!("chat:{}", c.id), c.at, &c.text));
         }
     }
+    out.extend(pressed(conn, job)?);
+    Ok(out)
+}
+
+/// 網頁退回時寫的、答題選的。
+fn pressed(conn: &Connection, job: JobId) -> Result<Vec<Sentence>, StoreError> {
+    let mut out = Vec::new();
     let sql = "SELECT seq, at, note FROM history WHERE job_id = ?1 AND actor = ?2 \
          AND kind IN ('rejected', 'question_answered') ORDER BY seq";
     let mut stmt = conn.prepare(sql)?;
@@ -420,7 +593,8 @@ pub fn split(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn short(text: &str) -> bool {
+/// 只有這麼幾個字，單看不出他答應了什麼（`SHORT_MAX`）。
+pub fn short(text: &str) -> bool {
     text.chars().filter(|c| c.is_alphanumeric()).count() <= SHORT_MAX
 }
 
@@ -473,6 +647,115 @@ pub(super) fn entries(conn: &Connection, job: JobId) -> Result<Vec<Entry>, Store
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// 接手與派工單最前面印的同一種的幾條，照編號。
+pub struct Shown<'a> {
+    pub kind: &'static str,
+    pub rows: Vec<&'a Entry>,
+    /// 還有幾條比較早的沒列。
+    pub skip: usize,
+}
+
+/// 接手時最多印幾條：定了的、懂到哪的（要講透與已經懂合起來算）。
+const SETTLED_MAX: usize = 10;
+const LEVEL_MAX: usize = 12;
+
+/// 分好的挑哪幾條印、照什麼順序：還在談排第一、全部都印；不要了的不印。`full` 是不挑、全部印。
+pub fn shown(entries: &[Entry], full: bool) -> Vec<Shown<'_>> {
+    let over = |rows: usize, max: usize| if full { 0 } else { rows.saturating_sub(max) };
+    let count = |kinds: &[&str]| {
+        let same = entries.iter().filter(|e| kinds.contains(&e.kind.as_str()));
+        same.count()
+    };
+    let level = [DEEP, KNOWN];
+    let early = over(count(&level), LEVEL_MAX);
+    let early: Vec<i64> = (entries.iter().filter(|e| level.contains(&e.kind.as_str())))
+        .take(early)
+        .map(|e| e.n)
+        .collect();
+    let mut out = Vec::new();
+    for kind in [TALKING, DEEP, KNOWN, SETTLED] {
+        let mut rows: Vec<&Entry> = entries.iter().filter(|e| e.kind == kind).collect();
+        let skip = match kind {
+            TALKING => 0,
+            SETTLED => over(rows.len(), SETTLED_MAX),
+            _ => rows.iter().filter(|e| early.contains(&e.n)).count(),
+        };
+        if !rows.is_empty() {
+            rows.drain(..skip);
+            out.push(Shown { kind, rows, skip });
+        }
+    }
+    out
+}
+
+/// 他在〔對話〕說的一句，還沒有人引過。
+struct Loose {
+    said: Sentence,
+    /// 要有人分的；太短又看不出還沒談定的不用。
+    listed: bool,
+}
+
+/// 〔對話〕裡 `want` 挑的那幾則還沒引過的每一句。程式組的句子、斜線指令不算，起手句拿掉。
+fn loose(
+    conn: &Connection,
+    job: JobId,
+    want: impl Fn(&ChatRow) -> bool,
+) -> Result<Vec<Loose>, StoreError> {
+    let used = used_src(conn, job)?;
+    let mut out = Vec::new();
+    for c in super::chat::of_job(conn, job)? {
+        if c.who == "you" && c.settled_at.is_none() && !by_program(&c.text) && want(&c) {
+            out.extend(split_into(&format!("chat:{}", c.id), c.at, &c.text));
+        }
+    }
+    Ok(left(out, &used))
+}
+
+fn left(said: Vec<Sentence>, used: &BTreeSet<String>) -> Vec<Loose> {
+    let own = |mut s: Sentence| {
+        s.text = after_start(&s.text).to_string();
+        let gone = used.contains(&s.src) || slash(&s.text) || s.text.is_empty();
+        let unsure = UNSURE.iter().any(|w| s.text.contains(w));
+        let listed = !short(&s.text) || unsure;
+        (!gone).then_some(Loose { said: s, listed })
+    };
+    said.into_iter().filter_map(own).collect()
+}
+
+fn used_src(conn: &Connection, job: JobId) -> Result<BTreeSet<String>, StoreError> {
+    Ok(used(conn, job)?.into_iter().map(|(src, _)| src).collect())
+}
+
+/// 畫面替他填好的退回原因（`web/js/views.js` 的 `AS_SAID`，`format-sync.test.mjs` 比兩邊一樣）：
+/// 不是他的決定，不能拿來把還在談的改成定了。
+pub const AS_SAID: &str = "照我在對話說的改";
+
+/// 請審查的 AI 分哪幾句：他在〔對話〕說過、還沒分的全部（讀過、沒讀過都列），加上比其中最早那句或最早的「還在談」更晚的
+/// 〔可以不分〕的那幾種（`ToSort::optional`）。沒有要分的、也沒有還在談的是空的。
+fn to_sort(conn: &Connection, job: JobId) -> Result<Vec<ToSort>, StoreError> {
+    let mut all = loose(conn, job, |c| c.must_sort)?;
+    let open = entries(conn, job)?;
+    let open = (open.iter().filter(|e| e.kind == TALKING)).map(|e| e.said_at);
+    let listed = all.iter().filter(|l| l.listed).map(|l| l.said.at);
+    let Some(from) = listed.chain(open).min() else {
+        return Ok(Vec::new());
+    };
+    let mut pressed = left(pressed(conn, job)?, &used_src(conn, job)?);
+    pressed.retain(|l| l.said.text != AS_SAID);
+    pressed.iter_mut().for_each(|l| l.listed = false);
+    all.append(&mut pressed);
+    all.retain(|l| l.listed || l.said.at > from);
+    all.sort_by_key(|l| l.said.at);
+    let numbered = |(no, l): (usize, Loose)| ToSort {
+        no,
+        src: l.said.src,
+        text: l.said.text,
+        at: l.said.at,
+        optional: !l.listed,
+    };
+    Ok((1..).zip(all).map(numbered).collect())
 }
 
 /// 還沒談定的那幾件，至少一件。
@@ -577,21 +860,30 @@ impl Reader {
         talk: &Talk,
         here: &[Message],
     ) -> Result<Vec<Sentence>, StoreError> {
-        let mut said = split_talk(talk, here);
-        for c in self.chat_of(job)? {
-            let read = c.delivered_at.is_some() && c.settled_at.is_none();
-            if c.who == "you" && read && !by_program(&c.text) {
-                said.extend(split_into(&format!("chat:{}", c.id), c.at, &c.text));
-            }
-        }
-        said.sort_by_key(|s| s.at);
-        let used = used(self.conn(), job)?;
-        let used: BTreeSet<&str> = used.iter().map(|(src, _)| src.as_str()).collect();
-        said.retain_mut(|s| {
-            s.text = after_start(&s.text).to_string();
-            let unsure = UNSURE.iter().any(|w| s.text.contains(w));
-            !used.contains(s.src.as_str()) && !slash(&s.text) && (!short(&s.text) || unsure)
-        });
-        Ok(said)
+        let conn = self.conn();
+        let mut said = left(split_talk(talk, here), &used_src(conn, job)?);
+        said.extend(loose(conn, job, |c| c.delivered_at.is_some())?);
+        said.sort_by_key(|l| l.said.at);
+        let listed = said.into_iter().filter(|l| l.listed);
+        Ok(listed.map(|l| l.said).collect())
+    }
+
+    /// 派工單最前面印的那幾條。
+    pub fn sorted_for_ai(&self, job: JobId) -> Result<Vec<SortedItem>, StoreError> {
+        let entries = entries(self.conn(), job)?;
+        let rows = shown(&entries, false).into_iter().flat_map(|p| p.rows);
+        let item = |e: &Entry| SortedItem {
+            n: e.n,
+            kind: e.kind.clone(),
+            gist: e.gist.clone(),
+            quote: e.quote.clone(),
+            said_at: e.said_at,
+        };
+        Ok(rows.map(item).collect())
+    }
+
+    /// 派工單請審查的 AI 分的那幾句。
+    pub fn to_sort(&self, job: JobId) -> Result<Vec<ToSort>, StoreError> {
+        to_sort(self.conn(), job)
     }
 }

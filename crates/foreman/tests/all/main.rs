@@ -528,6 +528,8 @@ mod worker_queue;
 mod worker_run;
 #[path = "../worker_service.rs"]
 mod worker_service;
+#[path = "../worker_sort.rs"]
+mod worker_sort;
 #[path = "../worker_systemd.rs"]
 mod worker_systemd;
 #[path = "../workspace_cleanup.rs"]

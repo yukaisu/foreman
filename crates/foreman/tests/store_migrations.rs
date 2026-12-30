@@ -254,6 +254,10 @@ const PINNED: &[(&str, &str)] = &[
         "052_said_sorted",
         "e24b8561da7de616c28d2ad89f775ee6ac945d42faa1e2bb0c1b8bb5339f7a07",
     ),
+    (
+        "053_chat_must_sort",
+        "ea08c299200e9bddb58951e077edfefa56e72221e613264c0068ee78cc708ec7",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -1381,6 +1385,7 @@ fn build_sample(db: &Path) -> String {
             start_check: None,
             questions: Vec::new(),
             judged: None,
+            sorted: Vec::new(),
         });
         h.apply(Act {
             said: Some(said),

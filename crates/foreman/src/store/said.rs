@@ -4,6 +4,7 @@
 
 use super::apply::{json_error, sql_int};
 use super::read::Reader;
+use super::sorted::Reviewed;
 use super::{By, HistoryRow, JobId, JobRow, Millis, RunRow, StoreError};
 use crate::taipei::morning;
 use foreman_core::criteria::{BLANK, Judged};
@@ -69,6 +70,8 @@ pub struct Gave {
     pub questions: Vec<SaidQuestion>,
     /// AI 說「不過」那次的逐條結果；說「過」的跟著事件走（`Event::Passed` 的 `report`），這裡是空的。
     pub judged: Option<Judged>,
+    /// 審查的 AI 把使用者說過的話分成哪一種（`sorted::from_review`），過不過都存。
+    pub sorted: Vec<Reviewed>,
 }
 
 /// AI 交的一件剩下的事（型別放這裡的理由同 `SaidQuestion`）。`kind` 是 `said::LEFTOVER_KINDS`、
