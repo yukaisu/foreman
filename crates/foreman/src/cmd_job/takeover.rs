@@ -341,7 +341,10 @@ fn listed(reader: &Reader, job: JobId, project: &str) -> Result<Vec<String>, Sto
                 format!("AI 劃掉了，說{}在做：{how}", named(reader, *by)?)
             }
             ("dropped", ..) => format!("AI 劃掉了：{how}"),
-            _ => format!("處理過了：{how}"),
+            _ => match &l.became_job {
+                Some((to, _)) => format!("登記成{}了", named(reader, *to)?),
+                None => format!("處理過了：{how}"),
+            },
         };
         Ok(format!("- {}（{}）", plain(&l.what), plain(&then)))
     };

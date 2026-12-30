@@ -347,6 +347,25 @@ fn it_only_promises_the_ai_will_do_what_can_be_opened() {
         "- 查不到的（登記成不用做了：使用者說不用了）",
     ];
     assert_eq!(listed(&w), want);
+
+    // 要改的那個專案存完之後才變成開不了的：收掉後交給他，不進清單。
+    w.exec(
+        "UPDATE projects SET check_state = NULL, check_found = NULL, check_at = NULL WHERE name = 'shop'",
+        [],
+    );
+    let shop = "- 店面的字（收掉之後等他決定：專案 shop 沒登記檢查腳本，";
+    assert!(listed(&w)[2].starts_with(shop), "{:?}", listed(&w));
+
+    // 他另外開成一件工作的，寫是哪件。
+    let other = w.open("b", "量排序", TOPIC, true);
+    let settle = foreman::store::SettleAct {
+        item: rows.iter().find(|l| l.what == "過年再看").unwrap().id,
+        how: foreman::store::SettleHow::Job { id: other },
+        said: None,
+        by: By::Cli,
+    };
+    w.h.settle(settle).unwrap();
+    assert_eq!(listed(&w)[1], "- 過年再看（登記成工作 2「量排序」了）");
 }
 
 /// 停在關卡的印得出那份全文：計畫那關有計畫與審查、合併那關有審查結論，與使用者要按的那幾顆。
