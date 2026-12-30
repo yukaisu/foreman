@@ -324,9 +324,9 @@ export const refetch = async (r, into = dropped) => {
     return null;
   }
 };
-// 放掉的每一筆印一行。要在 throwFailed 之前叫：別的段同時丟錯時，才看得到是連線斷了。
+// 放掉的每一筆印一行，前面空兩格：換正式版時 stage.sh 只印這樣開頭的原因。要在 throwFailed 之前叫：別的段同時丟錯時，才看得到是連線斷了。
 const sayDropped = () => {
-  for (const url of dropped) console.log(`連線斷了兩次，沒查到：${url}`);
+  for (const url of dropped) console.log(`  連線斷了兩次，沒查到：${url}`);
 };
 // 整支算不算過：每一項的對不上都是 0，而且沒有放掉的請求。
 export const allClear = (counts, lost = dropped) => Object.values(counts).every((n) => n === 0) && lost.length === 0;
@@ -6929,6 +6929,8 @@ export function splitChecks(tasks, total) {
   for (const t of longestFirst(tasks.filter((x) => x.kind !== 'scene'))) put(parts.reduce((a, b) => (b.secs < a.secs ? b : a)), t);
   return parts.map((p) => p.tasks);
 }
+// 這一份要跑哪幾段；沒分份（part 是 null）就是全部、照原本的順序。
+export const tasksOf = (all, part) => (part ? longestFirst(splitChecks(all, part.of)[part.n - 1]) : all);
 const longestFirst = (tasks) => [...tasks].sort((a, b) => secsOf(b) - secsOf(a));
 
 // 比到的數字是 0 就代表那項檢查空轉，要算錯。每個數字是哪幾段加出來的：[數字, 記在哪一種對不上, 那幾段的種類或名字]。
@@ -7154,7 +7156,7 @@ async function runFixtures(chromium, part = null) {
     // 最久的三段先起，才不會最後只剩它們在跑。
     const long = flows.filter((f) => f.kind === 'fixes' || f.kind === 'tryout' || f.name === '原地按兩下');
     all = [...long, ...scenes, ...flows.filter((f) => !long.includes(f))];
-    mine = part ? longestFirst(splitChecks(all, part.of)[part.n - 1]) : all;
+    mine = tasksOf(all, part);
     const failed = await runTogether(chromium, mine);
     for (const lines of said.values()) for (const l of lines) console.log(l);
     if (missed) {

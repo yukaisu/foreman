@@ -3831,7 +3831,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
    node scripts/web-check.mjs --foreman target/release/foreman --out target/web-shots-promote/real
    ```
 
-   兩個都看最後一行的總數：假資料那份每一項都是 0，真程式那份是 `0 處`。
+   兩個都看最後一行的總數：假資料那份每一項都是 0，真程式那份是 `0 處`；上面有「連線斷了兩次，沒查到」的，總數是 0 也算沒過。
 
    promote 把兩份的輸出存在 `target/web-shots-promote/`（`fixtures.txt`、`real.txt` 與各自的 `.err`），沒過時印 `假資料那份沒過：` 或 `真程式那份沒過：`、不重複的問題（最多 20 條，取最後面的；全部看那兩個檔），最後 `停下：不換：真瀏覽器檢查沒過（…）`。機器很忙時可能因為等逾時而紅：看原因像誤報就再跑一次，同一項連紅兩次當成真的壞。檢查程式自己壞了、又急著換版時，經你本人同意才可以手動照這裡的步驟下、跳過這一步。
 

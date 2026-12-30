@@ -66,6 +66,14 @@ export function workCheck({ openPage, measure, snap, refetch, base, out }) {
     await page.addInitScript(() => {
       const Real = window.EventSource;
       window.EventSource = class extends Real { constructor(...a) { super(...a); window.__line = this; } };
+      // 頁面讀完第幾包、也照它畫完了：讀完接著就畫，畫完才輪得到 setTimeout。
+      const json = Response.prototype.json;
+      Response.prototype.json = async function () {
+        const got = await json.call(this);
+        const nth = Number(this.headers.get('x-nth'));
+        if (nth) setTimeout(() => { window.__drawn = Math.max(window.__drawn ?? 0, nth); }, 0);
+        return got;
+      };
     });
     await page.route('**/api/home?*', async (route) => {
       if (box.down) return route.abort();
@@ -74,13 +82,15 @@ export function workCheck({ openPage, measure, snap, refetch, base, out }) {
       const s = await res.json();
       box.edit?.(s);
       box.homes = (box.homes ?? 0) + 1;
-      await route.fulfill({ response: res, json: s });
+      await route.fulfill({ response: res, json: s, headers: { ...res.headers(), 'x-nth': `${box.homes}` } });
     });
   };
   const changed = async (page, box) => {
     const n = box.homes;
     await page.evaluate(() => window.__line.dispatchEvent(new Event('changed')));
     for (let i = 0; i < 100 && box.homes === n && !box.down; i++) await page.waitForTimeout(50);
+    // 送出去不等於畫好了：電腦忙時頁面晚一點才收到，只等固定的時間會讀到舊畫面。等不到就照讀，由後面比的那句報。
+    if (box.homes !== n) await page.waitForFunction((nth) => window.__drawn >= nth, box.homes, { timeout: 10_000 }).catch(() => {});
     await page.waitForTimeout(150);
   };
   const finish = async ({ page, consoleErrors }, r) => {

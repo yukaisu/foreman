@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SECS, allClear, emptyKinds, oldFlows, parsePart, refetch, splitChecks } from '../../scripts/web-check.mjs';
+import { SECS, allClear, emptyKinds, oldFlows, parsePart, refetch, splitChecks, tasksOf } from '../../scripts/web-check.mjs';
 import { workCheck } from '../../scripts/web-check-work.mjs';
 import { fixtureNames } from '../../scripts/web-dev.mjs';
 
@@ -26,6 +26,16 @@ test('分 1 到 9 份，合起來剛好是全部：不漏、不重複、沒有�
     assert.ok(parts.every((p) => p.length), `分 ${total} 份有一份是空的`);
     assert.deepEqual(names(parts.flat()), names(ALL), `分 ${total} 份`);
   }
+});
+
+test('第 N 台跑的就是第 N 份：三台合起來剛好是全部，久的先跑；沒分份就全部照原本的順序', () => {
+  const parts = ['1/3', '2/3', '3/3'].map((text) => tasksOf(ALL, parsePart(text)));
+  assert.deepEqual(names(parts.flat()), names(ALL));
+  for (const part of parts) {
+    const secs = part.map((t) => SECS[t.name] ?? 6);
+    assert.deepEqual(secs, [...secs].sort((a, b) => b - a));
+  }
+  assert.deepEqual(tasksOf(ALL, null), ALL);
 });
 
 test('每一台自己算，算出來的分法要一樣；情境都在第 1 份', () => {
@@ -112,6 +122,7 @@ test('配假資料、接真的兩種，結尾都先印斷線的網址、再丟�
   const text = read('web-check.mjs');
   for (const [from, to] of [['async function runFixtures(', 'export async function startForeman('], ['async function runForeman(', 'async function walkShared(']]) {
     const body = text.slice(text.indexOf(from), text.indexOf(to));
+    assert.match(text, /console\.log\(`  連線斷了兩次/, '前面要空兩格，stage.sh 才會印這個原因');
     const at = ['sayDropped();', 'throwFailed(failed);', 'return allClear('].map((s) => body.indexOf(s));
     assert.ok(at.every((n, i) => n > (at[i - 1] ?? -1)), `${from} 順序不對或少了：${at}`);
   }
