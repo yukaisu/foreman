@@ -85,6 +85,7 @@ const TESTS = {
   cli_stats: [`${SRC}cmd_stats.rs`, `${SRC}stats.rs`, `${SRC}taipei.rs`, 'tables/lead.toml', 'tables/project-check.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml', `${SRC}cli.rs`],
   cli_table: [`${CORE}actions.rs`, `${CORE}table.rs`, `${SRC}cmd_table.rs`, 'examples/tables/', 'tables/code-change.toml', 'tables/small-fix.toml', `${SRC}cli.rs`, `${SRC}exit.rs`],
   cli_walk: [`${CORE}decide.rs`, `${CORE}snapshot.rs`, `${CORE}table.rs`, `${SRC}cmd_job/text.rs`, `${SRC}cmd_table.rs`, `${SRC}cmd_walk.rs`, 'examples/tables/', 'examples/walks/', 'tables/checks/', 'tables/code-change.toml', 'tables/lead.toml', 'tables/prompts/', 'tables/small-fix.toml', 'tables/style/', `${SRC}cli.rs`, `${SRC}exit.rs`],
+  conclusion: [`${CORE}decide.rs`, `${SRC}store/apply.rs`, `${SRC}store/conclusion.rs`, `${SRC}store/grant.rs`],
   control_lines: ['scripts/control-lines.sh'],
   core_deps: ['crates/foreman-core/Cargo.toml'],
   criteria_again: [`${CORE}criteria.rs`, `${CORE}decide.rs`, `${SRC}store/apply.rs`, `${SRC}store/grant.rs`, `${SRC}store/said.rs`, `${SRC}web/data/panel.rs`],

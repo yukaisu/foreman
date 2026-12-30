@@ -470,7 +470,7 @@ action = "push-branch"
 "#;
 
 /// 收掉前看結論：寫結論 → 停下給你看 → 後面還有一格。
-const SEE_FLOW: &str = r#"format = 17
+pub const SEE_FLOW: &str = r#"format = 17
 name = "see-flow"
 title = "收掉前看結論"
 

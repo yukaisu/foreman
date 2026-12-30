@@ -921,7 +921,7 @@ foreman board undo
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
 | `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
@@ -945,6 +945,12 @@ foreman board undo
 停在合併那格沒做完、你在〔對話〕說的話還有沒有 AI 照做的，`job retry` 也不收：按了就會合進去，指令記不下你看到的是哪幾句。印 `沒有照做：你在〔對話〕說的話還有 2 句沒有 AI 照做，請到新首頁打開工作 3，看過那幾句再按…`，結束碼 1，什麼都沒寫。GitHub 上已經合掉的照收，那幾句交給交接的 AI。
 
 小修的〔開始〕也一樣，只在新首頁按：小修沒有計畫，那一眼是動手前唯一一次對方向，指令記不下你看到的是哪一份。印 `沒有照做：這一步只在網頁收，請到新首頁打開工作 3 按〔開始〕…`，結束碼 1，什麼都沒寫。把工作排進來的 `job start`、`job new --now` 不受影響，編輯器裡的 AI 照樣能下。
+
+停在看結論那一關（步驟表的 `ask = "conclusion"`）的，`job approve` 連你本人下的也不收，印 `沒有照做：看結論這一關只在網頁按〔收掉〕才收。…`，結束碼 1，什麼都沒寫。網頁按的也要最新那一版記過「給你看過了」才收：編輯器裡的 AI 把結論給你看、你說可以之後，它下 `foreman job conclusion-seen <編號> --n <第幾版> --said "<你的原話>"` 記一筆，工作裡的 AI 下的不收。這一筆不算收掉、也不算核准，工作照樣停著；退回重寫就變下一版，要再看一次。〔做到好〕與統籌先給的同意都過不了這一關。
+
+- 印 `沒有照做：現在是第 2 版，先再接手一次、把新的那版給他看。`：它給你看的是舊的那版。沒停在這一關、`--said` 空白或超過 500 個字也不收，結束碼都是 1，什麼都沒寫。
+- AI 沒給你看就記，程式認不出來。`job show` 會印它記的是第幾版、你哪句話（`結論第 2 版給使用者看過（12/29 22:40，AI 記的：可以）`），不是你說的就不要按。
+- 現在還沒有正式的步驟表會停在這一關，面板上的〔收掉〕也還沒做。
 
 怎麼認：Linux 的管理程式（systemd）把每支程式分進一組，程式自己換不了組。你登入時（含 VSCode 連進來）那一組是管理員身分建的，控制程式、工人、AI 都在另一組。只有在你登入那一組裡的才可能是你本人；在那一組裡、環境有 `CLAUDECODE` 或上層程式有 Claude Code 的是編輯器裡的 AI。讀不到程式資訊一律當工作裡的 AI。
 
@@ -1735,6 +1741,8 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 第 49 版加 `chores`（小事清單，一件一列）與 `chore_batches`（哪一批裝了哪幾件、各怎麼交代，一列都不刪），`leftovers` 加 `chore_id`（收進清單第幾件）、`same_as`、`other_project`，見〈剩下的事與收尾〉。升上來時清單是空的，還沒處理的「AI 做得了」由控制程式照新規則收進去。升上來之後舊版程式開不了這個檔，要退就用升級前的備份，升級後開的工作與進度會不見。
 
 第 50 版加 `job_talks`：一件工作在編輯器裡談到哪，一份一列、一份都不刪，寫它的只有 `store/talks.rs`（見〈用指令操作工作〉）。升上來之後舊版程式開不了這個檔，要退就用升級前的備份，升級後開的工作與進度會不見。
+
+第 51 版加 `conclusion_seen`：哪一版結論在編輯器裡給你看過、AI 記下你說的那句，一版最多一列，寫它的只有 `store/conclusion.rs`（見〈誰下的指令收不收〉）。舊版程式同樣開不了升過的檔。
 
 **工作的編號**：`C` 改程式、`T` 討論、`M` 量測（含程式自己開的查專案、步驟表改版）、`P` 寫文件與統籌工作。給了就不變，改種類也不變；只有一種情況會換：從舊看板搬來、又整批退回去的，同一條再搬一次時，原號給新搬的那件。
 

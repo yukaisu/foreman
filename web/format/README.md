@@ -851,6 +851,8 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `MergeOnWeb` | 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（`foreman job approve`） | 畫面收不到：網頁的〔合併〕（B24）一定帶 |
 | `StartOnWeb` | 停在小修的〔開始〕，核准卻沒帶你看到的是哪一份（`foreman job approve`） | 畫面收不到：網頁的〔開始〕（B57）一定帶 |
 | `CiOnWeb` | 停在推上去前看一眼，核准卻沒帶你看到的是哪一份改動（`foreman job approve`） | 畫面收不到：網頁的〔看過了，推上去〕（B73）一定帶 |
+| `ConclusionOnWeb` | 停在看結論，核准卻沒帶你看到的是哪一份（`foreman job approve`） | 畫面收不到：〔收掉〕還沒做 |
+| `ConclusionRefused` | 記不下「這一版結論給你看過了」（`foreman job conclusion-seen`）：沒停在看結論、不是最新那一版、那句話空白或太長 | 畫面收不到：只有指令能記 |
 | `WordsWaiting` | 按了就會合進去，你在〔對話〕說的話卻還有沒有 AI 照做、也沒帶你看過哪一句（`foreman job retry`） | 畫面收不到：網頁送的回 `stale`，重抓就看得到新的那句 |
 | `LeftoversOpen` | 還有剩下的事沒處理，就要放棄、併進別件或核准收尾 | 做不了：`refused`＋`failed`，`raw` 寫還有幾件 |
 | `NoSuchLeftover`、`NoSuchBlock`、`LeftoverSettled`、`BadLeftover` | 處理一件剩下的事不收：沒有那件、沒有那一塊、已經處理過、變成的那件工作不行 | 做不了：`refused`＋`failed`（現在還沒有按鈕會送） |

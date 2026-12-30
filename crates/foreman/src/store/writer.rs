@@ -39,9 +39,9 @@ use super::{
     LaneWrap, LaneWrapped, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, LookAct, MarkAct,
     Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened, Opening,
     PaceWrite, PickAct, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite,
-    RearrangeAct, ReopenAct, Reopening, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
-    TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone,
-    UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words, apply, probe,
+    RearrangeAct, ReopenAct, Reopening, SeenWrite, SettleAct, Settled, StoreError, SwitchAct,
+    SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct,
+    UpgradeDone, UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -131,6 +131,8 @@ enum Request {
     DropChore(ChoreDrop, SyncSender<Result<ChoreDropped, StoreError>>),
     Block(BlockWrite, SyncSender<Result<BlockDone, StoreError>>),
     JobTalk(TalkWrite, SyncSender<Result<i64, StoreError>>),
+    /// 記下哪一版結論給使用者看過了（規則在 `conclusion.rs`）。
+    ConclusionSeen(SeenWrite, SyncSender<Result<(), StoreError>>),
     /// 巡查把一件剩下的事開成工作（規則在 `leftovers.rs`）。
     Leftover(
         Box<LeftoverWrite>,
@@ -519,6 +521,11 @@ impl Handle {
         self.ask(|reply| Request::JobTalk(w, reply))
     }
 
+    /// 記下第幾版結論給使用者看過了；不收回 `ConclusionRefused`。不發通知：現在還沒有畫面列它。
+    pub fn conclusion_seen(&self, w: SeenWrite) -> Result<(), StoreError> {
+        self.ask(|reply| Request::ConclusionSeen(w, reply))
+    }
+
     /// 巡查接手一件剩事（收進小事清單或開成小修），或把清單湊成一批。動到哪幾件就發哪幾件的通知。
     pub fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
         self.ask(|reply| Request::Leftover(Box::new(w), reply))
@@ -882,6 +889,10 @@ fn serve(
             Request::JobTalk(w, reply) => {
                 let result = talks::write_talk(&mut conn, clock(), &w);
                 out.answer(&mut conn, reply, result, |_| Vec::new());
+            }
+            Request::ConclusionSeen(w, reply) => {
+                let result = apply::conclusion::write_seen(&mut conn, clock(), &w);
+                out.answer(&mut conn, reply, result, |()| Vec::new());
             }
             Request::Leftover(w, reply) => {
                 let result = apply::leftovers::write(&mut conn, clock(), &w);
@@ -1411,6 +1422,7 @@ impl Request {
             // 只有人會做：終端機的指令、網頁的配對列、網頁的〔看完了〕。
             Request::Block(..)
             | Request::JobTalk(..)
+            | Request::ConclusionSeen(..)
             | Request::DropChore(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
@@ -1473,6 +1485,7 @@ impl Request {
             | Request::DropChore(..)
             | Request::Block(..)
             | Request::JobTalk(..)
+            | Request::ConclusionSeen(..)
             | Request::Leftover(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)

@@ -110,6 +110,13 @@ pub enum Cmd {
         why: Option<Words>,
         db: Option<PathBuf>,
     },
+    /// 第 `n` 版結論在編輯器裡給使用者看過了；`said` 還沒擋空白，收不收由資料檔那層判斷。
+    ConclusionSeen {
+        job: JobId,
+        n: i64,
+        said: String,
+        db: Option<PathBuf>,
+    },
     Give {
         job: JobId,
         seen: i64,
@@ -270,6 +277,7 @@ struct Raw {
     drop: Option<String>,
     job: Option<String>,
     said: Option<String>,
+    n: Option<String>,
     /// `--set`、`--note-file` 的檔路徑，原樣留著（不一定是 UTF-8）。
     set: Option<OsString>,
     note_file: Option<OsString>,
@@ -285,7 +293,7 @@ struct Raw {
 pub const SWITCHES: [&str; 4] = ["--now", "--trial", "--no-issue", "--off"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 30] = [
+const FLAGS: [&str; 31] = [
     "--db",
     "--project",
     "--title",
@@ -315,6 +323,7 @@ const FLAGS: [&str; 30] = [
     "--drop",
     "--job",
     "--said",
+    "--n",
     "--under",
 ];
 
@@ -360,6 +369,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "attach" => &["--db", "--under", "--seen", "--why"],
         "wait" => &["--db", "--seen", "--after", "--not-after", "--why"],
         "hold-plan" => &["--db", "--seen", "--why", "--off"],
+        "conclusion-seen" => &["--db", "--n", "--said"],
         "criteria" => &["--db", "--set", "--why", "--seen"],
         "settle" => &["--db", "--done", "--drop", "--job", "--said"],
         "take-back" => &["--db", "--why"],
@@ -522,6 +532,18 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 job: job_id(&job)?,
                 seen: seen(raw.seen, "job hold-plan")?,
                 why,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "conclusion-seen" => {
+            let [job] = take(raw.positional, "job conclusion-seen 後面要接工作編號")?;
+            let n = (raw.n).ok_or("job conclusion-seen 要給 --n <給他看的是第幾版>")?;
+            let said = (raw.said).ok_or("job conclusion-seen 要給 --said <他看完說的那句>")?;
+            let nth = n.parse::<i64>().ok().filter(|n| *n > 0);
+            Ok(Cmd::ConclusionSeen {
+                job: job_id(&job)?,
+                n: nth.ok_or(format!("--n 要是正整數（第幾版），收到「{n}」"))?,
+                said,
                 db: raw.db.map(PathBuf::from),
             })
         }
@@ -855,6 +877,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--drop" => once(&mut raw.drop, lossy()).ok_or_else(twice)?,
             "--job" => once(&mut raw.job, lossy()).ok_or_else(twice)?,
             "--said" => once(&mut raw.said, lossy()).ok_or_else(twice)?,
+            "--n" => once(&mut raw.n, lossy()).ok_or_else(twice)?,
             "--set" => once(&mut raw.set, value.clone()).ok_or_else(twice)?,
             "--note-file" => once(&mut raw.note_file, value.clone()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),

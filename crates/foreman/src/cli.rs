@@ -76,6 +76,9 @@ pub const USAGE: &str = "用法：
                                       超出目標或碰到說過不做的、會動到退不掉的東西
   foreman job hold-plan <編號> --seen <版本號> --off
                                       拿掉；只有使用者本人能拿掉
+  foreman job conclusion-seen <編號> --n <第幾版> --said <使用者的原話>
+                                      給編輯器裡的 AI 用的：停在看結論時，記下第幾版結論給使用者看過、他說了什麼。
+                                      這不算收掉，也不算核准；結論重寫就要再給他看一次、再記一次
   foreman job show <編號>             看工作放在哪、停在哪、每一步的經過、AI 被擋下過什麼
   foreman job criteria <編號> [--set <檔> --why <理由> --seen <版本號>]
                                       看完成條件現在第幾版與每一版的全文；帶 --set 附理由改成檔裡那份

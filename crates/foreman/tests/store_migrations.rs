@@ -246,6 +246,10 @@ const PINNED: &[(&str, &str)] = &[
         "050_job_talks",
         "ee5280890c80fb3932dafc01b15c46297a2b7f088bbfce6c016b2b8c1a34ddbf",
     ),
+    (
+        "051_conclusion_seen",
+        "dfbcf0a2530610952dae9056156610f1ed6608e5941b01dbc866a8ee5ef9c8e1",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -363,6 +367,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (48, BUILT_V18),
     (49, BUILT_V18),
     (50, BUILT_V18),
+    (51, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1305,6 +1310,7 @@ INSERT INTO chores VALUES (5, 'p', '提示的錯字', '看的人會看錯', '照
   (6, 'p', '多一個空行', '難看', '拿掉', 3, 3, 'done', '工作 5 做完了', 4, NULL);
 INSERT INTO chore_batches VALUES (5, 5, 'failed'), (5, 6, 'done');
 INSERT INTO job_talks VALUES (5, 1, '談定：先做手機版', 4);
+INSERT INTO conclusion_seen VALUES (5, 1, '可以', 4);
 INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go, wait_job, look_on, looks, block_id, chore_id, same_as, other_project)
   VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4, 1, NULL, NULL, NULL, NULL, 0, 5, 5, 6, 'q'),
   (5, 1, 2, '提示的錯字', '看的人會看錯', 'drop', '工作 2 在改', '等它合併', 'taken', 2, '工作 2 現在沒在做', 'job', 2, NULL, NULL, 'program', 3, 4, 0, '要你選哪一種', 0, 4, '2026-12-24', 2, 5, NULL, NULL, NULL);

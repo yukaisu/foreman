@@ -24,7 +24,7 @@ use foreman_core::needs_you::ask_at;
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
 use foreman_core::table::{
-    CI_FILES, FactSource, OUTSIDE, OVER_SIZE, RUN_CHECKS, Table, Value as Fact,
+    CI_FILES, CONCLUSION, FactSource, OUTSIDE, OVER_SIZE, RUN_CHECKS, Table, Value as Fact,
 };
 use std::collections::BTreeMap;
 
@@ -262,6 +262,19 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             Err(e) => return report(ctx, &e),
         };
         ci::lines(&texts).iter().for_each(|l| say(l));
+    }
+    if let Status::WaitingYou {
+        step,
+        why: Why::Gate,
+        ..
+    } = &row.job.status
+        && table.and_then(|t| ask_at(t, *step)) == Some(CONCLUSION)
+    {
+        match reader.conclusion(job) {
+            Ok(Some(c)) => say(&text::conclusion_line(&c)),
+            Ok(None) => {}
+            Err(e) => return report(ctx, &e),
+        }
     }
     if let Some(line) = text::criteria_line(&row.job.criteria) {
         say(&format!(
