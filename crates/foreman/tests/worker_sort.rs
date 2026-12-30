@@ -160,7 +160,7 @@ fn a_row_that_breaks_a_rule_is_named() {
         ),
         (
             vec![json!({"words": [2], "kind": "talking", "change": 2})],
-            "本來就是還在談",
+            "本來就是還在談；要換內容就寫 gist",
         ),
         (
             vec![json!({"words": [2], "kind": "settled", "change": 8})],
@@ -342,9 +342,16 @@ fn the_reason_names_the_sentences_and_both_ways_out() {
 
 /// 起一個工人：第一輪交 `first`，補的那一輪交 `second`；回結果、請它補了什麼、起了幾次 AI。
 fn two_rounds(name: &str, first: &Value, second: &Value) -> (Outcome, Vec<String>, FormSaid) {
+    rounds(name, &turn(first), &turn(second))
+}
+
+fn turn(list: &Value) -> String {
+    format!("fake: form {}", json!({ "said_sorted": list }))
+}
+
+fn rounds(name: &str, first: &str, second: &str) -> (Outcome, Vec<String>, FormSaid) {
     let at = temp_dir(&format!("{name}-turns")).join("turns.txt");
-    let turn = |v: &Value| format!("fake: form {}", json!({ "said_sorted": v }));
-    std::fs::write(&at, format!("{}\n---\n{}\n", turn(first), turn(second))).unwrap();
+    std::fs::write(&at, format!("{first}\n---\n{second}\n")).unwrap();
     let mut o = asked();
     o.ai.argv
         .extend(["--turns".to_string(), at.display().to_string()]);
@@ -369,6 +376,16 @@ fn the_ai_is_asked_once_more_and_then_the_step_stops() {
     assert!(
         passed(&o) && again.is_empty(),
         "分齊了不多問：{o:?} {again:?}"
+    );
+    // 第一輪別的欄讀不懂、又漏一句：補正只有這一輪，兩樣一起講。
+    let turns = "fake: form {\"said_sorted\": [{\"words\": [1, 5], \"kind\": \"casual\"}], \
+         \"texts\": [{\"kind\": \"nope\", \"body\": \"x\"}]}";
+    let (o, again, _) = rounds("sort-unread", turns, &turn(&good));
+    let again = again.concat();
+    assert!(passed(&o), "{o:?}");
+    assert!(
+        again.contains("第 2 句沒分") && again.contains("讀不懂"),
+        "{again}"
     );
     // 補過還漏：停在這一格。變成 `Failed` 的話，會照 `on_fail` 退回去重寫程式。
     let (o, ..) = two_rounds("sort-short", &part, &part);

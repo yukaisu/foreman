@@ -36,9 +36,9 @@ use foreman::worker::collect::base_dir;
 use foreman::worker::gate as watch_gate;
 use foreman::worker::helpers::{EndFrom, HELPERS_FILE, HelperEnd, HelperLine};
 use foreman::worker::message::{
-    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, HeardFile, ORDER_FILE, Order, Outcome,
-    Quota, QuotaWindow, RESULT_FILE, SAY_DIR, append_ai_said, read_order, run_dir, write_beat,
-    write_finish, write_heard, write_order,
+    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, FormSaid, HeardFile, ORDER_FILE, Order,
+    Outcome, Quota, QuotaWindow, RESULT_FILE, SAY_DIR, append_ai_said, read_order, run_dir,
+    write_beat, write_finish, write_heard, write_order,
 };
 use foreman::worker::service::{
     STOP_GRACE, ServiceError, Services, Started, Systemd, WorkerCommand,
@@ -50,6 +50,7 @@ use foreman_core::decide::{Event, Status, Why};
 use foreman_core::snapshot::freeze;
 use foreman_core::table::FileError;
 use rusqlite::Connection;
+use serde_json::json;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -512,6 +513,16 @@ impl Rig {
         account: Option<&str>,
         quota: Option<Quota>,
     ) {
+        self.finish_with(job, run, |f| Finish {
+            outcome,
+            account: account.map(str::to_string),
+            quota,
+            ..f
+        });
+    }
+
+    /// 扮演工人交結果，`set` 改要改的那幾欄。
+    fn finish_with(&self, job: JobId, run: u64, set: impl FnOnce(Finish) -> Finish) {
         let dir = self.dir(job, run);
         std::fs::create_dir_all(&dir).unwrap();
         let f = Finish {
@@ -519,15 +530,15 @@ impl Rig {
             model_asked: None,
             format: FORMAT,
             run: Some(run),
-            outcome,
+            outcome: passed(),
             conversation_id: None,
             ai_error: None,
             api_key_source: None,
             result_line_at: None,
-            account: account.map(str::to_string),
+            account: None,
             compactions: 0,
             no_model_rules: false,
-            quota,
+            quota: None,
             files_said: None,
             files_check: None,
             criteria_said: None,
@@ -541,7 +552,7 @@ impl Rig {
             compared: false,
             again: Vec::new(),
         };
-        write_finish(&dir, &f).unwrap();
+        write_finish(&dir, &set(f)).unwrap();
     }
 
     /// 扮演工人回報。
@@ -3364,6 +3375,42 @@ fn only_a_review_is_asked_to_sort_what_you_said() {
     for order in [&first, &review] {
         let gists: Vec<&str> = order.sorted.iter().map(|s| s.gist.as_str()).collect();
         assert_eq!(gists, ["只顯示有沒有貨"]);
+    }
+}
+
+/// 審查交的分類收下時存進資料檔，過、不過都存；沒分好的整份不存。
+#[test]
+fn what_a_review_sorted_is_kept_when_its_result_is_taken() {
+    let table = AI2.replace("format = 1", "format = 4").replacen(
+        "id = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"",
+        "id = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]",
+        1,
+    );
+    let failed = || Outcome::Failed {
+        reason: "少一個測試".to_string(),
+    };
+    for (name, outcome, words, want) in [
+        ("sort-passed", passed(), 1, vec!["排哪"]),
+        ("sort-failed", failed(), 1, vec!["排哪"]),
+        ("sort-wrong", failed(), 9, vec![]),
+    ] {
+        let mut r = rig(name);
+        let job = r.open(&table);
+        say_line(&r, job, "沒貨的要不要排後面我再想想");
+        r.tick();
+        assert_eq!(r.order(job, 1).to_sort.len(), 1);
+        let row = json!({"words": [words], "kind": "talking", "gist": "排哪"});
+        let (form, _) = FormSaid::read(Some(&json!({ "said_sorted": [row] })));
+        r.finish_with(job, 1, |f| Finish {
+            outcome,
+            form: Some(form),
+            ..f
+        });
+        r.die(job, 1);
+        r.tick();
+        let kept = Reader::open(&r.db).unwrap().sorted(job).unwrap();
+        let kept: Vec<&str> = kept.iter().map(|e| e.gist.as_str()).collect();
+        assert_eq!(kept, want, "{name}");
     }
 }
 

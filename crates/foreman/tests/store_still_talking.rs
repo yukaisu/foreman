@@ -449,6 +449,47 @@ fn settled_in_the_same_review_still_waits_for_his_press() {
     c.runs("land");
 }
 
+/// 同一條在一份裡改兩次、後一筆沒寫新的白話：留的是前一筆改完的，不是存之前那句（那會跟他最後說的相反）。
+#[test]
+fn a_second_change_keeps_the_words_of_the_first() {
+    let (hide, yes) = ("沒貨的改成整個藏起來吧", "對就照這樣做沒有錯");
+    for by_row in [false, true] {
+        let c = Case::new(&format!("talking-twice-{by_row}"));
+        if !by_row {
+            c.talk();
+        }
+        for text in [THINK, hide, yes] {
+            c.says(text);
+        }
+        c.go("review");
+        let mut first = c.row(&[hide], TALKING, "沒貨的整個藏起來");
+        let mut second = c.row(&[yes], SETTLED, "");
+        let think = if by_row {
+            (first.from, second.from) = (Some(0), Some(0));
+            c.row(&[THINK], TALKING, GIST)
+        } else {
+            (first.change, second.change) = (Some(1), Some(1));
+            c.row(&[THINK], CASUAL, "")
+        };
+        c.review(true, vec![think, first, second]);
+        assert_eq!(c.sorted(), [one(1, SETTLED, "沒貨的整個藏起來")]);
+    }
+}
+
+/// 一則訊息裡先說再想想、句尾就拍板：後半句太短也列得到，同一次就改成定了；拍板在前面的那句不列。
+#[test]
+fn a_short_decision_in_the_same_message_is_listed_after_the_doubt() {
+    let c = Case::new("talking-one-message");
+    c.says(&format!("可以。{THINK}。就排後面吧"));
+    c.go("review");
+    let (think, then) = (THINK.to_string(), "就排後面吧".to_string());
+    assert_eq!(c.asked(), [(think, false), (then, true)]);
+    let mut row = c.row(&["就排後面吧"], SETTLED, "沒貨的排後面");
+    row.from = Some(0);
+    c.review(true, vec![c.row(&[THINK], TALKING, GIST), row]);
+    assert_eq!(c.sorted(), [one(1, SETTLED, "沒貨的排後面")]);
+}
+
 /// 先前按過〔合併〕、碰到衝突重審：審查分出還在談，那次同意收回，解完不會照它合。
 #[test]
 fn the_review_takes_back_an_earlier_consent() {

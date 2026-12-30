@@ -250,6 +250,14 @@ test('誰標的、拿掉會怎樣、由誰放行的代號跟格式說明「### `
   assert.deepEqual(Object.keys(PASSED_BY).sort(), codes('`by` 是由誰放行：', PASSED_BY).sort());
 });
 
+test('替你填好的退回原因跟控制程式認的一字不差：那不是你的決定，不能拿來把還在談的改成定了', async () => {
+  const js = await readFile(new URL('../js/views.js', import.meta.url), 'utf8');
+  const rs = await readFile(new URL('../../crates/foreman/src/store/sorted.rs', import.meta.url), 'utf8');
+  const filled = js.match(/const AS_SAID = '([^']+)';/)?.[1];
+  assert.ok(filled);
+  assert.equal(rs.match(/pub const AS_SAID: &str = "([^"]+)";/)?.[1], filled);
+});
+
 test('計畫分上下半的那一行跟控制程式認的一字不差', async () => {
   const rs = await readFile(new URL('../../crates/foreman/src/engine/program/check_words.rs', import.meta.url), 'utf8');
   assert.equal(PLAN_DETAIL, rs.match(/pub const DETAIL: &str = "([^"]+)";/)?.[1]);

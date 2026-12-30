@@ -19,7 +19,7 @@ use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SHOTS_DIR, TO_USER};
 use crate::engine::program::github::title;
 use crate::guard::helpers::AT_ONCE;
-use crate::store::sorted::{GIST_MAX, short_quote};
+use crate::store::sorted::{GIST_MAX, SHORT_MAX, short_quote};
 use crate::store::talks::writes_from_talk;
 use crate::store::{Elsewhere, GoalChanged, said_before};
 use crate::taipei::{day_clock, month_day};
@@ -265,7 +265,9 @@ fn push_to_sort(text: &mut String, words: &[ToSort], changed: Option<&GoalChange
          - 容易分錯的：「先不要呼叫那支 API」是說好不做什麼，算定了；「6-1 這三個是什麼」是在問，算要講透。\n\
          - words 寫上面的編號，gist 寫白話一句（{GIST_MAX} 字以內，沒看過這段對話的人也看得懂在講什麼）；隨口的不用寫 gist。\n\
          - 一句講兩件事就交兩筆，兩筆的 words 寫同一個編號。好幾句講同一件事，寫在同一筆的 words。\n\
-         - 他改口的是最前面分好的某一條時，change 寫那條的號（S2 就寫 2），引的那句要比那條晚說。\n\
+         - 他改口的是最前面分好的某一條時，change 寫那條的號（S2 就寫 2），引的那句要比那條晚說；種類沒變、只換內容的，一定要寫 gist。\n\
+         - 已經懂、要講透的那幾條只能改成不要了，別種也不能改成這兩種。他後來說懂了：一筆填不要了、change 寫那條，另一筆填已經懂、寫 gist，兩筆的 words 寫同一句。\n\
+         - 很短的句子（扣掉標點 {SHORT_MAX} 個字以內）自己開新的一筆時，只能填還在談或隨口。\n\
          - 上面這幾句裡，後面的把前面的談定了：前面那句照填還在談，後面那句另外一筆填定了，change_row 寫前面那筆是你這次交的第幾筆（從 1 算）。\n\
          - 反過來，前面說定、後面又說要再想想：兩句寫在同一筆，填還在談。\n\
          - 標{MAY_SKIP}的，沒有要拿來改別條就不用交；要拿來改別條，一定要填 change 或 change_row。\n\

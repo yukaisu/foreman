@@ -302,7 +302,10 @@ impl Case {
             said: Some(Said::Gave(gave)),
             ..Act::new(self.id, event, Actor::Program)
         };
-        self.w.h.apply(act).unwrap();
+        let told = self.w.h.apply(act).unwrap();
+        // 分出還在談的可能在同一筆叫停合併：回的要是叫停之後的樣子。
+        let now = self.now().row;
+        assert_eq!((told.version, &told.job), (now.version, &now.job));
     }
 
     /// 派工單的 `texts` 這幾句分成 `kind`，開新的一條。

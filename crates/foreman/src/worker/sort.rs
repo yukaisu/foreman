@@ -147,6 +147,12 @@ impl Walk {
                 if row.kind == CASUAL {
                     return Err(format!("填了{to}，不能拿來改 S{n}"));
                 }
+                // `may_change` 也擋，那句教的是編輯器的寫法。
+                if *kind == row.kind && gist.is_none() {
+                    return Err(format!(
+                        "的 change 寫 S{n}，它本來就是{to}；要換內容就寫 gist"
+                    ));
+                }
                 may_change(was, &row.kind, gist.is_some(), first.at)?;
                 key
             }

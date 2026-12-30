@@ -357,7 +357,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     if let Some(what) = sent_back {
         grant::take_back(tx, now, act.job, act.actor, what)?;
     }
-    let applied = match &event {
+    let mut applied = match &event {
         Event::SetCriteria { .. } => grant::criteria_changed(tx, now, act.job)?.unwrap_or(applied),
         // 統籌工作的 AI 看完、要在底下加工作或改先後：同一筆做，不合規矩只記原因。
         Event::WakeDone { add, may_add, .. } if !add.is_empty() => {
@@ -367,6 +367,16 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     };
     if let (Some(said), Some(closed)) = (&act.said, closed) {
         write_said(tx, now, (act.job, &row.fingerprint), closed, said)?;
+        // 審查分出還在談的，可能把剛走到的合併叫停、版本又加一次（`sorted::from_review`）：重讀才是現在的樣子。
+        let row = load(tx, act.job)?;
+        if row.version != applied.version {
+            applied = Applied {
+                version: row.version,
+                job: parse_state(&row)?,
+                place: row.place,
+                started: row.started,
+            };
+        }
     }
     if let (Some(pr), Some(_)) = (&act.pr, closed) {
         write_pr(tx, now, act.job, pr)?;

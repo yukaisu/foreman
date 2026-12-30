@@ -47,7 +47,7 @@ pub const GIST_MAX: usize = 60;
 const QUOTE_MIN: usize = 8;
 /// 扣掉空白與標點，這麼多字以內算短句（「好」「可以」）。同舊看板：單看這幾個字看不出他答應了什麼，
 /// 所以不准拿來開「定了」。引短句時一併記下他在回哪一句之後，可以放開。
-const SHORT_MAX: usize = 5;
+pub const SHORT_MAX: usize = 5;
 /// 短句裡有這些字的，照樣列進「還沒分的」：多半是還沒談定。
 const UNSURE: &[&str] = &[
     "再想",
@@ -384,27 +384,22 @@ pub(super) fn from_review(
         }
         skip = next;
     }
-    // 每一筆存成第幾條、白話是什麼：後面的筆會指回來。
-    let mut kept: BTreeMap<usize, (i64, String)> = BTreeMap::new();
+    // 每一筆存成第幾條：後面的筆會指回來。
+    let mut kept: BTreeMap<usize, i64> = BTreeMap::new();
+    // 每一條現在的白話：同一條改好幾次、後一筆沒寫新的時，沿用前一筆改完的，不是存之前那句。
+    let mut gists: BTreeMap<i64, String> = before.iter().map(|e| (e.n, e.gist.clone())).collect();
     let mut last = before.iter().map(|e| e.n).max().unwrap_or(0);
     let mut touched = false;
     for (i, r) in list.iter().enumerate().filter(|(i, _)| !skip[*i]) {
-        let old = match (r.change, r.from) {
-            (Some(n), _) => (before.iter().find(|e| e.n == n)).map(|e| (n, e.gist.clone())),
-            (None, Some(f)) => kept.get(&f).cloned(),
-            (None, None) => None,
-        };
+        let old = r.change.or(r.from.and_then(|f| kept.get(&f).copied()));
         let gist = r.gist.as_deref().map(plain);
-        let gist = gist.or(old.as_ref().map(|(_, g)| g.clone()));
+        let gist = gist.or(old.and_then(|n| gists.get(&n).cloned()));
         let gist = gist.unwrap_or_default();
         let n = (r.kind != CASUAL).then(|| {
-            old.map_or_else(
-                || {
-                    last += 1;
-                    last
-                },
-                |(n, _)| n,
-            )
+            old.unwrap_or_else(|| {
+                last += 1;
+                last
+            })
         });
         for w in &r.words {
             let said = (w.text.as_str(), w.src.as_str(), w.at);
@@ -413,7 +408,8 @@ pub(super) fn from_review(
         if let Some(n) = n {
             let talked = before.iter().any(|e| e.n == n && e.talked);
             touched |= r.kind == TALKING || talked || r.from.is_some();
-            kept.insert(i, (n, gist));
+            kept.insert(i, n);
+            gists.insert(n, gist);
         }
     }
     if touched {
@@ -787,16 +783,18 @@ fn to_sort(conn: &Connection, job: JobId) -> Result<Vec<ToSort>, StoreError> {
     let mut all = loose(conn, job, |c| c.must_sort)?;
     let open = entries(conn, job)?;
     let open = (open.iter().filter(|e| e.kind == TALKING)).map(|e| e.said_at);
-    let listed = all.iter().filter(|l| l.listed).map(|l| l.said.at);
-    let Some(from) = listed.chain(open).min() else {
-        return Ok(Vec::new());
-    };
+    let open = open.min();
     let mut pressed = left(pressed(conn, job)?, &used_src(conn, job)?);
     pressed.retain(|l| l.said.text != AS_SAID);
     pressed.iter_mut().for_each(|l| l.listed = false);
     all.append(&mut pressed);
-    all.retain(|l| l.listed || l.said.at > from);
     all.sort_by_key(|l| l.said.at);
+    // 同一則的每一句時間都一樣，比排在第幾個：「…我再想想。就排後面吧」的後半句也要列。
+    let first = all.iter().position(|l| l.listed);
+    let later = |i: usize, l: &Loose| {
+        l.listed || first.is_some_and(|f| i > f) || open.is_some_and(|at| l.said.at > at)
+    };
+    let all = (all.into_iter().enumerate()).filter_map(|(i, l)| later(i, &l).then_some(l));
     let numbered = |(no, l): (usize, Loose)| ToSort {
         no,
         src: l.said.src,

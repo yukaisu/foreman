@@ -1089,6 +1089,8 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
         // 使用者說過的話還有哪幾句沒分好。
         let unsorted = match outcome {
             Outcome::Passed { .. } => sort::gaps(&order, &form),
+            // 結果表讀不懂的那次也查：只叫它整張重交的話，它不知道還漏了哪幾句，而補正只有這一輪。
+            _ if !problems.is_empty() => sort::gaps(&order, &form),
             _ => Vec::new(),
         };
         // 這一格要交的文字、短句、示意圖少了哪幾樣（`gave.rs`）。
@@ -1129,8 +1131,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
             }
             let heard = lock(&chat).heard_count();
             let mut text = fix_prompt(&check, &quote, &proof, &gave, &pinned, &problems);
-            // 結果表讀不懂的那種只叫它整張重交，這裡是空的。
-            text.insert_str(0, &sort_prompt(&unsorted));
+            text.push_str(&sort_prompt(&unsorted, &order));
             running = match resume(id, &text, None) {
                 Ok(running) => running,
                 Err(NotResumed::Start(why)) => {
@@ -1776,14 +1777,20 @@ fn fix_prompt(
 }
 
 /// 補正那一輪的題目裡，使用者說過的話哪裡沒分好；都分好了是空的。
-fn sort_prompt(gaps: &[sort::Gap]) -> String {
+fn sort_prompt(gaps: &[sort::Gap], order: &Order) -> String {
     if gaps.is_empty() {
         return String::new();
     }
     let all: String = gaps.iter().map(|g| format!("- {}\n", g.say)).collect();
+    // 整欄拿掉會沿用上一次那份（`sort::keep_last`），填錯的就收不回來。
+    let back = if order.to_sort.iter().all(|s| s.optional) {
+        "這幾句都可以不分：要整份收回，said_sorted 交空的清單 []，不要整欄拿掉。\n"
+    } else {
+        ""
+    };
     format!(
         "你交的 said_sorted（使用者說過的話分類）有 {} 處要改：\n{all}\
-         照題目「使用者說過、還沒分類的話」那段改好，said_sorted 整份重交：每一筆都要，不是只交這幾句。審查的結果不用重判。\n",
+         照題目「使用者說過、還沒分類的話」那段改好，said_sorted 整份重交：每一筆都要，不是只交這幾句。審查的結果不用重判。\n{back}",
         gaps.len()
     )
 }
