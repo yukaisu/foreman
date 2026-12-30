@@ -2471,6 +2471,15 @@ impl<V: Services> Watcher<V> {
             (None, None)
         };
         let approved = if action == github::MERGE {
+            // 最後一道：不經過合併那關就走到這裡的，還有沒談定的事也停。寫進還在談的同一筆會叫停在跑的，所以這之後不必再問。
+            // 開頭寫成沒按過，停下的卡直接給〔合併〕：談定後要他按的就是那顆。拿掉 tests/github_flow.rs「步驟表沒標哪一關是合併」會紅。
+            if let Some(left) = self.reader.still_talking_at_merge(job).map_err(later)? {
+                return Err(NoOrder::Stop(format!(
+                    "{}：{}",
+                    github::NOT_PRESSED,
+                    left.stopped()
+                )));
+            }
             self.reader.approved_heads(job).map_err(later)?
         } else {
             Vec::new()

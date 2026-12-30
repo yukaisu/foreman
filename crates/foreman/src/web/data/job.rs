@@ -7,6 +7,7 @@ use crate::engine::program::message::RetryNote;
 use crate::store::facts;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
+use crate::store::sorted::short_quote;
 use crate::store::{
     AiNow, JobId, Millis, OtherCommit, Read, Readable, ThroughStop, Unreadable, WrapUp, You,
     grant_head_current, skip_kind,
@@ -212,6 +213,9 @@ pub fn one(
         // 你說過、還沒有 AI 照做的話：只有按了就會合進去的卡才有，跟按鈕的 `check.said` 同一份（`Seen::words`）。
         "words": seen(read, side, now).words().iter()
             .map(|w| json!({"at": w.at, "text": w.text})).collect::<Vec<_>>(),
+        // 你說過、還沒談定的事，有這些按〔合併〕不收：什麼時候給跟 `words` 一樣。
+        "talking": seen(read, side, now).talking().iter()
+            .map(|e| json!({"n": e.n, "gist": e.gist, "quote": short_quote(&e.quote), "at": e.said_at})).collect::<Vec<_>>(),
         // 按了先等 10 秒的選擇（`web/press/held.rs`）；畫面照它畫倒數與〔復原〕。
         "held": held::listed(&side.held),
         "intended": extra.said("intended"),

@@ -244,6 +244,10 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     } else if let Some(e) = conclusion::unseen(tx, &row, act)? {
         // 看結論那關：沒帶看到的是哪一份、或那一版還沒給他看過就不收。拿掉 tests/conclusion.rs 會紅。
         Err(e)
+    } else if let Some(e) = talks_left(tx, &row, act)? {
+        // 他說過、還沒談定的。排在「還沒有 AI 照做」前面：不收時整筆丟掉，按鈕帶的「這幾句不用了」也不算。
+        // 拿掉 tests/store_still_talking.rs 按〔合併〕、重試那幾例會紅。
+        Err(e)
     } else if let Some(e) = words_left(tx, now, &row, act)? {
         // 按了就會合進去，你說過的話卻還有沒有 AI 照做、你也沒看過的。拿掉 tests/store_words.rs 會紅。
         Err(e)
@@ -480,6 +484,15 @@ fn unseen_ci(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, StoreErr
         return Ok(false);
     }
     stopped_at(tx, row, run, GateKind::CiFiles)
+}
+
+/// 這一下會合進去（`merges_next`）、卻還有沒談定的事：回要回的錯。
+fn talks_left(tx: &Transaction, row: &Loaded, act: &Act) -> Result<Option<StoreError>, StoreError> {
+    if !matches!(act.event, Event::Approve { .. } | Event::Retry { .. }) || !merging(tx, row)? {
+        return Ok(None);
+    }
+    let left = super::sorted::still_talking(tx, act.job)?;
+    Ok(left.map(|t| StoreError::StillTalking(t.why())))
 }
 
 /// 這一下會合進去（`merges_next`）時：先把你看過的那幾句（`act.words_seen` 與更早的）收成「不用了」，再看還有沒有剩，

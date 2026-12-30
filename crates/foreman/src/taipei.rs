@@ -107,6 +107,41 @@ pub fn minute(text: &str) -> Option<Millis> {
     (date_clock(at) == text).then_some(at)
 }
 
+/// 「2026-12-28T04:55:02Z」「2026-12-28T06:50:00.917725+00:00」這種寫法的時刻，記到毫秒；別的寫法回 `None`。
+pub fn instant(text: &str) -> Option<Millis> {
+    let (date, rest) = text.split_once('T')?;
+    let num = |s: &str| -> Option<i64> {
+        let digits = !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        digits.then(|| s.parse().ok()).flatten()
+    };
+    let three = |s: &str, by: char| -> Option<(i64, i64, i64)> {
+        let mut it = s.split(by).map(num);
+        let all = (it.next()??, it.next()??, it.next()??);
+        it.next().is_none().then_some(all)
+    };
+    let (time, offset) = match rest.strip_suffix('Z') {
+        Some(time) => (time, 0),
+        None => {
+            let at = rest.rfind(['+', '-'])?;
+            let (time, zone) = rest.split_at(at);
+            let (h, m) = zone.get(1..)?.split_once(':')?;
+            let minutes = num(h)? * 60 + num(m)?;
+            let sign = if zone.starts_with('-') { -1 } else { 1 };
+            (time, sign * minutes)
+        }
+    };
+    let (time, part) = time.split_once('.').unwrap_or((time, "0"));
+    num(part)?;
+    let ms = num(&format!("{part:0<3}")[..3])?;
+    let (y, mo, d) = three(date, '-')?;
+    let (h, mi, s) = three(time, ':')?;
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    let seconds = days_from_civil(y, mo, d) * 86_400 + h * 3_600 + (mi - offset) * 60 + s;
+    Some(seconds * 1_000 + ms)
+}
+
 /// 給資料夾名字用：「20261224-153012」（字串照字典序比就是照時間比）。
 pub fn stamp(at: Millis) -> String {
     let (y, m, d, _, h, min) = parts(at);

@@ -1000,12 +1000,15 @@ export const retryLast = (r, now, timeZone) => `${whenLabel(r.give_up_at, now, t
 
 // ---- 〔做到好〕（B83；每件的 through）----
 
-// 停在合併、沒自己合的原因（`through.stopped.why`）→ [沒有原話時的句子, 有原話時接在前面的字]。
+// 停在合併、沒自己合的原因（`through.stopped.why`）→ [沒有原話時的句子, 有原話時接在前面的字（或怎麼組）]。
 // 格式說明「### `through`」那段 `why` 的第二份（format-sync 測試比代號）。不認得的當 other。
 const WORDS_WAIT = `你在〔對話〕說的話${NOT_DONE}`;
 const WORDS_STOP = `${WORDS_WAIT}，看過再決定要不要合`;
 const WORDS_ABOVE = '停下來了：上面那幾句還沒有 AI 照做';
+// 一行一件（後端的 `raw`）→ [幾件, 接成一句]。
+const each = (raw) => [raw.split('\n').length, raw.split('\n').join('；')];
 export const THROUGH_STOP = {
+  still_talking: ['還有事情沒談定', (raw) => `還有 ${each(raw)[0]} 件沒談定：${each(raw)[1]}`],
   not_latest: ['PR 上的不是最新那一版，按〔合併〕會合進這個舊版。要最新的就按〔退回去修〕，做到好會跟著停；主分支動過、合不成的，先按〔送回去修〕，再按〔退回去修〕'],
   not_reviewed: ['最後一次改完之後，還沒有另一個 AI 審過'],
   criteria_changed: ['審過之後你改了完成條件'],
@@ -1015,13 +1018,15 @@ export const THROUGH_STOP = {
   ui_not_seen: ['改到畫面，開工前說不用畫示意圖：先看「改完的畫面」再決定'],
   others: ['PR 裡有別人推的提交，沒有審過'],
   only_you: ['改到你指定要自己按合併的檔'],
+  just_settled: ['剛談定的事，程式可能還沒照著改', (raw) => `剛談定 ${each(raw)[0]} 件，程式可能還沒照著改：${each(raw)[1]}`],
   words_waiting: [WORDS_STOP],
   other: ['停在合併，等你按'],
 };
 export function throughStopText(stopped) {
   const [bare, lead] = own(THROUGH_STOP, stopped?.why) ?? THROUGH_STOP.other;
   const raw = typeof stopped?.raw === 'string' ? stopped.raw.trim() : '';
-  return lead && raw ? `${lead}${raw}` : bare;
+  if (!lead || !raw) return bare;
+  return typeof lead === 'function' ? lead(raw) : `${lead}${raw}`;
 }
 
 // 開著從幾點起；沒開、時間讀不懂是 null。
@@ -1029,6 +1034,14 @@ export const throughSince = (job, timeZone) => (isTime(job?.through?.at) ? `${cl
 
 // 按了就會合進去時，你在〔對話〕說過、還沒有 AI 照做的話（整包的 `words`）；其他時候後端給空的。
 export const waitingWords = (job) => listOf(job?.words);
+// 按了就會合進去、卻還有你說過沒談定的事（整包的 `talking`）：〔合併〕按了不收，先寫是哪幾件、怎麼解。沒有是 null。
+export function talkingLine(job, now, timeZone) {
+  const list = listOf(job?.talking);
+  if (!list.length) return null;
+  const all = list.map((t) => `${t.gist}（${whenLabel(t.at, now, timeZone)}「${t.quote}」）`).join('；');
+  return `還有 ${list.length} 件沒談定，先不合：${all}。在編輯器打「接手 ${job.code ?? job.id}」談定它，再回來按。`;
+}
+
 // 會合進去的那顆叫什麼：有這種話時前面加「這幾句不用了，」，沒有就照原字。引用按鈕名的句子也用它，兩邊才對得上。
 export const settleLabel = (job, label) => (waitingWords(job).length ? `這幾句不用了，${label}` : label);
 
@@ -1043,7 +1056,7 @@ export function throughLine(job, timeZone) {
   if (job.place === 'paused') return '開著，按〔繼續〕再按〔開始〕才接著做；要停先按〔繼續〕。';
   if (job.place !== 'this_week') return '開著，移回本週才接著做；要停先移回本週。';
   if (!job.through.stopped) return `開著（${since}）`;
-  if (waitingWords(job).length) {
+  if (waitingWords(job).length && job.through.stopped.why !== 'still_talking') {
     const { why } = job.through.stopped;
     if (why === 'words_waiting') return WORDS_ABOVE;
     if (why === 'not_latest') return `停下來了：PR 上的不是最新那一版，按〔${settleLabel(job, '合併')}〕會合進這個舊版。要最新的就按〔${atMerge(job) ? '退回去修' : '送回去修'}〕，做到好會跟著停`;
@@ -1051,10 +1064,12 @@ export function throughLine(job, timeZone) {
   return `停下來了：${throughStopText(job.through.stopped)}`;
 }
 
-// 摘要最上面「自己合」那格：沒開〔做到好〕、勾了〔檢查過了就自己合〕，卻停在合併卡：還有話沒照做、或改到你指定的檔（你按過〔合併〕、還算數的不是因為它）
+// 摘要最上面「自己合」那格：沒開〔做到好〕、勾了〔檢查過了就自己合〕，卻停在合併卡：還有事沒談定、有話沒照做、或改到你指定的檔（你按過〔合併〕、還算數的不是因為它）
 // （`facts` 是面板的，還沒抓好時不知道）。其他是 null。
 export function agreedLine(job, facts) {
   if (job.grants?.merge !== true || job.through || !atMerge(job)) return null;
+  const talks = listOf(job.talking).map((t) => t.gist);
+  if (talks.length) return `停下來了：${throughStopText({ why: 'still_talking', raw: talks.join('\n') })}`;
   if (waitingWords(job).length) return WORDS_ABOVE;
   const yours = facts?.only_you;
   return yours?.total > 0 && !yours.pressed ? `停下來了：${throughStopText({ why: 'only_you' })}` : null;

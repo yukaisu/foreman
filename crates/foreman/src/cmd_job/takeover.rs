@@ -6,6 +6,7 @@
 //! 刻意不處理：不另外記誰接手過；`job show` 印的每一步經過這裡不重印。
 
 use super::discuss::{exe, lines_plain, made};
+use super::said;
 use super::show::{finished_table, first_line, unreadable_line, unreadable_rest};
 use super::talk::{self, Panel};
 use super::text::{self, Steps, plain};
@@ -20,6 +21,7 @@ use crate::store::{
     By, JobId, LeftoverRow, Millis, Read, Readable, StoreError, Unreadable, WhichPlan, WillStop,
 };
 use crate::taipei::{day_clock, month_day};
+use crate::typed::Talk;
 use foreman_core::decide::{Note, Status, Why, locks_criteria, shown_criteria};
 use foreman_core::needs_you::{
     GateAsk, GateKind, YouKind, ask_at, gate_ahead, gate_ask, touches_ui,
@@ -91,7 +93,7 @@ fn gives_plan(table: &Table, step: usize) -> bool {
     matches!(body, Some(Body::Ai { gives, .. }) if gives.iter().any(|g| g == PLAN))
 }
 
-/// 讀完再開口、存下一份的整行指令（`--seen` 填好）、上次談到哪。`plan_at` 是現在這份計畫的題目何時交給 AI（`plan_asked_at`）。筆記每行縮排，抄了哪一行都不會被當成這份自己的。
+/// 讀完再開口、存下一份的整行指令（`--seen` 填好）、他說過的分成哪幾種（`said.rs`，沒有就整節不印）、上次談到哪。`plan_at` 是現在這份計畫的題目何時交給 AI（`plan_asked_at`）。筆記每行縮排，抄了哪一行都不會被當成這份自己的。
 fn last_talk(
     ctx: &Ctx,
     reader: &Reader,
@@ -105,8 +107,15 @@ fn last_talk(
     let mut out = vec![
         READ_ALL.to_string(),
         format!("存下一份：{}", command(ctx, &save)),
-        "\n## 上次談到哪".to_string(),
     ];
+    // 編輯器那邊還沒分的不列：接手的人才剛開一段新對話。
+    let loose = reader.unsorted(job, &Talk::default(), &[])?;
+    let sorted = said::list(&reader.sorted(job)?, &loose, false);
+    if !sorted.is_empty() {
+        out.push("\n## 他說過的，分好類".to_string());
+        out.extend(sorted);
+    }
+    out.push("\n## 上次談到哪".to_string());
     match talk {
         None => out.push("還沒有人在編輯器裡談過這件。".to_string()),
         Some(t) => {
@@ -420,6 +429,13 @@ fn guide(
     let status = &row.job.status;
     let (mut parts, mut gate, mut fact) = (Vec::new(), String::new(), "");
     let (mut buttons, mut done) = (String::new(), "");
+    // 還有沒談定的，會合進去的那顆按了不收（`store/sorted.rs`）：先講談定。
+    let settle_first = |buttons: String| match panel.talking {
+        true => {
+            format!("還有沒談定的，先跟他談定，談定之前要合的那顆按了不收；談定後，{buttons}")
+        }
+        false => buttons,
+    };
     // 有話還沒人照做時，面板上〔合併〕換了名字，按下去那幾句就作廢。`back` 是退回的那顆，兩種卡叫不同名字。
     let merge = |ok: String, back: Option<&str>| {
         if !panel.words {
@@ -436,7 +452,7 @@ fn guide(
             None => "ended",
         });
     } else {
-        parts.extend(["live", "goal"]);
+        parts.extend(["live", "said", "goal"]);
         parts.extend(plan.map(|(part, _)| part));
         // 正在合併這類停不下來的時候沒有〔暫停〕。
         let pauses = panel.can("B22");
@@ -486,7 +502,7 @@ fn guide(
                             Some(MERGED) => {
                                 "PR 已經在 GitHub 上合併了，按〔合併〕接著收尾".to_string()
                             }
-                            _ if panel.can("B24") => merge(buttons, back),
+                            _ if panel.can("B24") => settle_first(merge(buttons, back)),
                             // 檢查還在跑、PR 被關掉、還沒有 PR：這時〔合併〕按不下去。
                             _ => {
                                 let wait = match pr {
@@ -528,21 +544,25 @@ fn guide(
                     if needs_merge_press(status, table, pr) {
                         parts.push("press-merge");
                         let back = panel.can("B77").then_some("〔送回去修〕");
-                        buttons = merge("同意按〔合併〕".to_string(), back);
+                        buttons = settle_first(merge("同意按〔合併〕".to_string(), back));
                     } else if table.is_some_and(|t| talk::merge_stuck(status, t, pr)) {
                         parts.push("merge");
                         // 送得回去的卡，〔重試〕改叫〔放行重跑〕；有話還沒人照做時名字前面再多一句。
                         // 已經在 GitHub 上合掉的，送回去也改不到。
-                        buttons = match (panel.can("B77"), panel.words) {
+                        let again = match (panel.can("B77"), panel.words) {
                             (true, _) if pr == Some(MERGED) => "再試按〔放行重跑〕",
                             (true, false) => "再試按〔放行重跑〕，要改按〔送回去修〕",
                             (true, true) => {
                                 "要照他在〔對話〕說的改按〔送回去修〕，那幾句不用了才按〔這幾句不用了，放行重跑〕"
                             }
-                            (false, false) => "再試按〔重試〕（有的時候那顆叫〔放行重跑〕，看卡上寫哪個）",
-                            (false, true) => "他在〔對話〕說的那幾句不用了，才按〔這幾句不用了，重試〕（有的時候那顆叫〔這幾句不用了，放行重跑〕，看卡上寫哪個）",
-                        }
-                        .to_string();
+                            (false, false) => {
+                                "再試按〔重試〕（有的時候那顆叫〔放行重跑〕，看卡上寫哪個）"
+                            }
+                            (false, true) => {
+                                "他在〔對話〕說的那幾句不用了，才按〔這幾句不用了，重試〕（有的時候那顆叫〔這幾句不用了，放行重跑〕，看卡上寫哪個）"
+                            }
+                        };
+                        buttons = settle_first(again.to_string());
                     } else {
                         parts.push("retry");
                         if broken && table.is_some_and(|t| talk::sends_back_to_ai(t, *step)) {
