@@ -69,6 +69,9 @@ pub struct GoalChanged {
     pub plan_old: Option<Millis>,
     #[serde(default)]
     pub direction_old: Option<Millis>,
+    /// 方向交出去之後、計畫開始寫之前改過：計畫照的比方向新，兩份不同不算錯。
+    #[serde(default)]
+    pub plan_newer: bool,
 }
 
 impl GoalChanged {
@@ -393,7 +396,7 @@ impl Reader {
             );
             a.text.insert_str(0, &tag);
         }
-        // 程式替他寫的那句（`REPLIED`）不算他說的。
+        // 程式替他寫的那句（`REPLIED`）不算他說的。換步驟表時退回的原因也不標：可能是改版時 AI 判的，資料分不出是誰寫的。
         let said = |f: &Feedback| match f.by_you && f.reason != REPLIED {
             true => mark(&|n| matches!(n, Note::Rejected { note, .. } if *note == f.reason)),
             false => String::new(),
@@ -428,6 +431,8 @@ impl Reader {
         };
         let last =
             |is: fn(&(Millis, bool, bool)) -> bool| changes.iter().find(|c| is(c)).map(|c| c.0);
+        let plan_newer =
+            (direction.zip(plan)).is_some_and(|(d, p)| changes.iter().any(|c| d <= c.0 && c.0 < p));
         Ok(Some(GoalChanged {
             at,
             purpose: last(|c| c.1),
@@ -435,6 +440,7 @@ impl Reader {
             small,
             plan_old: plan,
             direction_old: direction,
+            plan_newer,
         }))
     }
 

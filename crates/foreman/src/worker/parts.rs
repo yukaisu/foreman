@@ -364,10 +364,15 @@ fn push_goal(text: &mut String, b: &OrderBrief, order: &Order) {
 
 /// 目標改過的那句，指揮線的也用它。接回舊對話的 AI 先前讀過舊的，也靠這句。
 pub fn goal_changed_text(g: &GoalChanged) -> String {
+    let what = g.what();
+    // 兩樣不同天改的各寫各的日期。
+    let days = (g.purpose.zip(g.about)).map(|(p, a)| (month_day(p), month_day(a)));
+    let when = match days.filter(|(p, a)| p != a && what == "目標和說明") {
+        Some((p, a)) => format!("目標在 {p}、說明在 {a} 改過"),
+        None => format!("{what}在 {} 改過", month_day(g.at)),
+    };
     format!(
-        "{}在 {} 改過，上面是現在的。標題，或標了{}的話跟它不同時，照上面的。",
-        g.what(),
-        month_day(g.at),
+        "{when}，上面是現在的。標題，或標了{}的話跟它不同時，照上面的。",
         g.tag()
     )
 }
@@ -387,6 +392,7 @@ fn push_goal_changed(text: &mut String, b: &OrderBrief, order: &Order) {
     let writes = gives(PLAN) || (gives(MOCKUP) && !g.small);
     // 各從那份的題目交出去的時候算改了哪幾樣。
     let direction = g.direction_old.map(|at| g.what_since(at));
+    let reviews_plan = gives(REVIEW) && reads(PLAN) && !reads(PR);
     let plan_old = g.plan_old.map(|at| g.what_since(at));
     let then = if b.no_changes || gives("direction") || gives(TAKE) {
         String::new()
@@ -400,11 +406,15 @@ fn push_goal_changed(text: &mut String, b: &OrderBrief, order: &Order) {
         } else {
             "計畫"
         };
+        let newer = match reviews_plan && g.plan_newer {
+            true => "\n方向寫得更早，方向寫好之後、計畫開始寫之前也改過：計畫跟方向不同不算錯。",
+            false => "",
+        };
         format!(
             "\n{plan}開始寫的時候還是舊的{what}，使用者沒有退回：照{plan}做、照{plan}審，不要補做，也不要因此判不過；\
-             跟現在的{what}對不上的地方列在交回來的說明裡。使用者另外說過要改的，照他說的。"
+             跟現在的{what}對不上的地方列在交回來的說明裡。使用者另外說過要改的，照他說的。{newer}"
         )
-    } else if let Some(what) = direction.filter(|_| gives(REVIEW) && reads(PLAN) && !reads(PR)) {
+    } else if let Some(what) = direction.filter(|_| reviews_plan) {
         format!("\n方向是照舊的{what}寫的：範圍照現在的{what}審，計畫跟方向不同不算錯。")
     } else {
         String::new()

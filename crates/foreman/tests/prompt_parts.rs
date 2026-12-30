@@ -2102,7 +2102,7 @@ fn two_changes_are_told_apart_for_each_part() {
             line(about, "最後"),
         ];
         let brief = serde_json::json!({"title": "t", "goal_changed": {
-            "at": about, "purpose": goal, "about": about, "plan_old": plan, "direction_old": NOW - 30,
+            "at": about, "purpose": goal, "about": about, "plan_old": plan, "direction_old": NOW - 30, "plan_newer": true,
         }});
         o.brief = Some(serde_json::from_value(brief).unwrap());
         prompt_text(&o)
@@ -2123,6 +2123,92 @@ fn two_changes_are_told_apart_for_each_part() {
         &ask("pr", goal - 1),
         &["計畫開始寫的時候還是舊的目標和說明，"],
     );
+    // 方向比計畫舊只跟審計畫的講，寫程式的照計畫做就好。
+    assert!(!ask("pr", goal + 1).contains("方向寫得更早"));
+}
+
+/// 停在方向時換目標、寫計畫時又補說明：審計畫的要知道方向比計畫舊，不然會拿舊方向判計畫不過。
+/// 只在寫計畫時換過的，兩份照的是同一個目標，不講。兩樣不同天改的，各寫各的日期。
+#[test]
+fn the_plan_review_knows_the_direction_is_older_than_the_plan() {
+    use foreman::store::BriefAct;
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let table = reviewed("asks.md")
+        .replace("format = 4", "format = 9")
+        .replace("gives = [\"review\"]\n", "reads = [\"confirm\", \"plan\"]\ngives = [\"review\"]\n")
+        .replace("[facts.lines]\ntype = \"int\"\nset_by = \"count\"\n", "")
+        .replace(
+            "[[step]]\nid = \"count\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = [\"lines\"]\n",
+            "",
+        )
+        .replace("title = \"方向對嗎\"\n", "title = \"方向對嗎\"\nask = \"confirm_direction\"\n");
+    let edit =
+        |h: &Handle, db: &PathBuf, job: JobId, purpose: Option<&str>, about: Option<&str>| {
+            let row = store_common::readable(Reader::open(db).unwrap().job(job).unwrap().unwrap());
+            h.edit_brief(BriefAct {
+                job,
+                purpose: purpose.and_then(Words::new),
+                about: about.and_then(Words::new),
+                clash: Words::new("對不上"),
+                why: Words::new("他說的").unwrap(),
+                actor: Actor::Cli {
+                    seen: row.row.version,
+                },
+                editor: true,
+            })
+            .unwrap();
+        };
+    for at_direction in [true, false] {
+        let to: Rc<RefCell<Option<(Handle, PathBuf, JobId)>>> = Rc::default();
+        let at = to.clone();
+        let mut f = flow_common::flow_moving(&format!("older-{at_direction}"), move |o| {
+            if o.step_name == "plan" {
+                let (h, db, job) = at.borrow().clone().unwrap();
+                edit(&h, &db, job, None, Some("手機先做"));
+            }
+            flow_common::Answer::passed(flow_common::full(o))
+        });
+        let read = |rel: &str| Ok(format!("（{rel} 的內容）交 `look_first`。"));
+        let given = [("risk", Value::Str("high".to_string()))];
+        let job = f.open(
+            &table,
+            &read,
+            &given,
+            brief("看得到有沒有貨", "", "會動到庫存"),
+        );
+        *to.borrow_mut() = Some((f.h.clone(), f.db.clone(), job));
+        f.until_gate(job, "ok");
+        if at_direction {
+            edit(&f.h, &f.db, job, Some("看得到哪家店有貨"), None);
+        }
+        f.approve(job);
+        f.until_gate(job, "approve");
+        let text = f.asked("review", 1);
+        has(&text, &["計畫開始寫的時候還是舊的說明，"]);
+        assert_eq!(
+            text.contains("計畫開始寫之前也改過：計畫跟方向不同不算錯。"),
+            at_direction,
+            "{text}"
+        );
+    }
+    let mut g: foreman::store::GoalChanged = serde_json::from_value(serde_json::json!({
+        "at": NOW, "purpose": NOW - 9 * DAY, "about": NOW, "direction_old": NOW - 10 * DAY,
+    }))
+    .unwrap();
+    let day = foreman::taipei::month_day;
+    let text = foreman::worker::parts::goal_changed_text(&g);
+    has(
+        &text,
+        &[&format!(
+            "目標在 {}、說明在 {} 改過，",
+            day(NOW - 9 * DAY),
+            day(NOW)
+        )],
+    );
+    g.direction_old = None;
+    let text = foreman::worker::parts::goal_changed_text(&g);
+    has(&text, &[&format!("說明在 {} 改過，", day(NOW))]);
+    assert!(!text.contains("目標在"), "{text}");
 }
 
 /// 走一遍：正在寫計畫時換目標。那份算照舊的寫的，沒退回就照它做；退回重寫的那份不算，只剩方向是舊的。
