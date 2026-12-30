@@ -144,6 +144,10 @@ test('看結論：看過了主要那顆是〔收掉〕，沒看過整顆沒有�
   assert.match(above(461), /還不能收掉：在編輯器的對話貼「接手 461」/);
   assert.match(above(462), /AI 記下你說：「可以，就這樣」/);
   assert.ok(!above(461).includes(LATE) && !above(462).includes(LATE));
+  // 看法那關打了沒送出的字，不跟到這一關的框裡。
+  const key = (kind) => { const j = jobOf(461); j.you.kind = kind; j.buttons.B20 = j.buttons.B96; closePop(); return popped(461, 'revise').querySelector('[data-draft]').dataset.draft; };
+  assert.notEqual(key('first_take'), key('conclusion'));
+  delete jobOf(461).buttons.B20;
   chat(false);
   for (const id of [461, 462]) { jobOf(id).version += 1; await loadJob(jobOf(id)); }
   assert.ok(above(461).includes(LATE) && above(462).includes(LATE));

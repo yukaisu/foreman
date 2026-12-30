@@ -1101,8 +1101,9 @@ export function workCheck({ openPage, measure, snap, base, out }) {
       await keep('看過了');
       box.answer = () => told('測試');
       await close.click();
-      await page.waitForTimeout(700); // 連點兩下不算第二下
       ok(!box.sent.length && (await close.innerText()) === '確定收掉？', '第一下只該變成確認');
+      // 離第一下太近的不算第二下：把頁面的時鐘撥過去，不真的等。
+      await page.clock.setFixedTime((await page.evaluate(() => Date.now())) + 1000);
       await close.click();
       await has('.dfoot', '測試');
       ok(box.sent.length === 1 && box.sent[0].action === 'conclusion_accept' && box.sent[0].check.conclusion === '9c1f27aa', `〔收掉〕送的不對：${JSON.stringify(box.sent)}`);

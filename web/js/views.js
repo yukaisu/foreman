@@ -1155,7 +1155,8 @@ export function footParts(job, ctx, entry = null) {
     }
     case 'first_take':
     case 'conclusion': {
-      const k = `take:${job.id}`;
+      // 兩關各記各的草稿：看法那關打了沒送出的字，不能跑進〔退回重寫〕的框。
+      const k = `${kind === 'conclusion' ? kind : 'take'}:${job.id}`;
       const say = takeWords(job);
       const [ok, back] = kind === 'conclusion' ? ['B95', 'B96'] : ['B19', 'B20'];
       line.push(b(ok, say.ok, { cls: '' }));
