@@ -3,8 +3,7 @@
 //! 還沒收掉之前，結論列的剩下的事不開工、首頁收尾三欄都沒有；放棄得掉，剩下的事同一筆記成不用做。
 //!
 //! 邊界：真的資料檔與寫入的執行緒，直接從寫入那層送；誰下的指令收不收在 `inbox_who.rs`、`readme_who.rs`，
-//! 指令印的字與結束碼在 `cli_job.rs`。步驟表是這裡自帶的（格子跟 `tables/topic.toml` 一樣、多這一關），
-//! 正式的表還沒有這一關。
+//! 指令印的字與結束碼在 `cli_job.rs`。步驟表是測試自帶的（格子跟 `tables/topic.toml` 一樣），真的那份走一遍在 `topic_flow.rs`。
 //! 保護不到：AI 沒給他看就記（程式認不出來）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

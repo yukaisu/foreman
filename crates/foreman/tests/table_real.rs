@@ -160,7 +160,8 @@ fn the_two_tables_without_code_stop_for_you_and_never_touch_the_repo() {
         let t = table_at(&path);
         assert!(t.no_changes, "{name}");
         let ids: Vec<&str> = t.steps.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, [first, "look", "conclude", "wrap-up"], "{name}");
+        let want = [first, "look", "conclude", "conclusion-ok", "wrap-up"];
+        assert_eq!(ids, want, "{name}");
         let mut talks = Vec::new();
         for s in &t.steps {
             assert_eq!(s.progress.is_some(), track, "{name} 的 {}", s.id);
@@ -169,6 +170,11 @@ fn the_two_tables_without_code_stop_for_you_and_never_touch_the_repo() {
                 Body::Ai { conversation, .. } => talks.push(conversation.clone()),
                 Body::Gate { reject_to, .. } if s.id == "look" => {
                     assert_eq!(reject_to.as_deref(), Some(first), "{name} 退回到哪")
+                }
+                Body::Gate { ask, reject_to, .. } if s.id == "conclusion-ok" => {
+                    let got = (ask.as_deref(), reject_to.as_deref());
+                    let want = (Some("conclusion"), Some("conclude"));
+                    assert_eq!(got, want, "{name} 收掉前要先看結論");
                 }
                 _ => {}
             }
@@ -1215,12 +1221,12 @@ fn every_step_says_its_column_and_which_card_to_write() {
         (
             "topic",
             Some("topic"),
-            "talk answer ask, look answer -, conclude answer progress, wrap-up answer -",
+            "talk answer ask, look answer -, conclude answer ask, conclusion-ok answer -, wrap-up answer -",
         ),
         (
             "report",
             None,
-            "do make ask, look result -, conclude result progress, wrap-up result -",
+            "do make ask, look result -, conclude result ask, conclusion-ok result -, wrap-up result -",
         ),
     ];
     for (name, kind, steps) in want {

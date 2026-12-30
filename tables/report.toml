@@ -1,9 +1,9 @@
 # 量測、寫文件用的步驟表（成品是交給你的檔，不是專案裡的檔）：AI 照交代做 → 停下等你（退回一句就重做）→ 你說可以 →
-# 寫結論與剩下的事 → 收尾。不開分支、不開 PR；要改專案裡的檔走 code-change 或 small-fix。
+# 寫結論與剩下的事 → 停下等你看過結論（退回就整份重寫）→ 你按〔收掉〕→ 收尾。不開分支、不開 PR；要改專案裡的檔走 code-change 或 small-fix。
 # `no_changes`、為什麼不放開資料夾那格：同 topic.toml。不標進度段：畫面靠它分得出是不是討論。
 # 第一格給 8 小時：量測常要跑一整晚。
 
-format = 16
+format = 17
 name = "report"
 title = "量測或寫文件：AI 照交代做、成品給你看，可以了再寫結論"
 style = "style/writing.md"
@@ -40,7 +40,16 @@ model = "opus"
 conversation = "do"
 gives = ["handoff", "leftovers"]
 column = "result"
-card = "progress"
+card = "ask"
+
+[[step]]
+id = "conclusion-ok"
+kind = "gate"
+title = "看結論"
+label = "看結論"
+ask = "conclusion"
+reject_to = "conclude"
+column = "result"
 
 [[step]]
 id = "wrap-up"
