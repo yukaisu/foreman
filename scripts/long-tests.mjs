@@ -135,7 +135,7 @@ const TESTS = {
   github_flow: [
     `${CORE}decide.rs`, `${CORE}table.rs`, `${SRC}cmd_job/act.rs`, `${SRC}cmd_job/show.rs`, `${SRC}engine/mod.rs`, `${SRC}engine/outside.rs`, `${SRC}engine/program/github`,
     `${SRC}engine/program/run_checks.rs`, `${SRC}engine/program/workspace/collect.rs`, `${SRC}github/`, `${SRC}only_you.rs`, `${SRC}paused_work.rs`, `${SRC}store/apply.rs`,
-    `${SRC}store/facts.rs`, `${SRC}store/grant.rs`, `${SRC}store/read.rs`, `${SRC}store/snap.rs`, `${SRC}store/writer.rs`, `${SRC}web/data/`, `${SRC}web/press/`,
+    `${SRC}store/facts.rs`, `${SRC}store/grant.rs`, `${SRC}store/read.rs`, `${SRC}store/snap.rs`, `${SRC}store/sorted.rs`, `${SRC}store/writer.rs`, `${SRC}web/data/`, `${SRC}web/press/`,
     `${SRC}web/source.rs`, `${SRC}worker/watch.rs`,
   ],
   github_local_pass: [`${SRC}engine/program/github/local_pass.rs`, `${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/mod.rs`, `${SRC}engine/program/github/no_machine.rs`, `${SRC}engine/program/github/only_checks.rs`, `${SRC}engine/program/github/wait_ci.rs`, `${SRC}engine/program/run_checks.rs`, `${SRC}outbound/`],

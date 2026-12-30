@@ -2477,7 +2477,7 @@ impl<V: Services> Watcher<V> {
                 return Err(NoOrder::Stop(format!(
                     "{}：{}",
                     github::NOT_PRESSED,
-                    left.why()
+                    left.stopped()
                 )));
             }
             self.reader.approved_heads(job).map_err(later)?

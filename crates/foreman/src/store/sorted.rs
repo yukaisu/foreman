@@ -237,7 +237,7 @@ pub(super) fn write_sorted(
     // 看那一條現在「或曾經」是還在談：談定之後他按了〔合併〕，接著內容又改，那一下答應的是改之前的。
     let taken = if touched {
         let why = match still_talking(&tx, w.job)? {
-            Some(left) => left.head(),
+            Some(left) => left.stopped(),
             None => "談定的內容剛改過，程式可能還沒照著改".to_string(),
         };
         grant::withdraw(&tx, now, w.job, &why)?
@@ -484,13 +484,17 @@ pub struct StillTalking {
 }
 
 impl StillTalking {
-    /// 「還有 1 件沒談定：沒貨的書要不要排到後面」。
-    fn head(&self) -> String {
+    /// 為什麼停下，存進那次的紀錄。談定之後卡上與指令照樣印這句，所以寫的是「那時」。
+    pub fn stopped(&self) -> String {
         let gists: Vec<&str> = self.list.iter().map(|e| e.gist.as_str()).collect();
-        format!("還有 {} 件沒談定：{}", gists.len(), gists.join("；"))
+        format!(
+            "那時還有 {} 件沒談定（{}），所以停下；談定後再按",
+            gists.len(),
+            gists.join("；")
+        )
     }
 
-    /// 為什麼不合、怎麼解，整句給人看。
+    /// 按了不收時回的：為什麼不合、怎麼解，整句給人看。
     pub fn why(&self) -> String {
         let each = |e: &Entry| {
             let (at, quote) = (day_clock(e.said_at), short_quote(&e.quote));

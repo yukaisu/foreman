@@ -11,6 +11,7 @@ mod web_store;
 
 use foreman::cmd_job::said::parse;
 use foreman::store::said::REPLIED;
+use foreman_core::criteria::Report;
 use foreman_core::said::SORTS;
 use said_common::Desk;
 use serde_json::json;
@@ -339,6 +340,30 @@ fn who_may_sort() {
         "{said}"
     );
     assert_eq!(d.sort_as(&line, "person").0, Some(0));
+}
+
+/// 正在合的時候記還在談：說得出先前答應的收回了；控制程式沒開，收不掉正在合的那支，要請他看 PR。
+/// 沒有東西可收回的不說。
+#[test]
+fn stopping_a_running_merge_says_what_was_taken_back() {
+    let d = Desk::with("said-halt", web_store::MERGE_FLOW, |w, job| {
+        for _ in 0..2 {
+            w.pass(job, Report::default(), json!({}));
+        }
+        w.approve(job);
+    });
+    d.says("接手 C1024");
+    d.says(ASK);
+    let line = format!("- 「{ASK}」→ 還在談：排序");
+    let said = d.sort(&line);
+    let back = "\n先前答應的合併收回了，談定後要他自己再按一次〔合併〕。\n";
+    let look = "控制程式沒開，正在合的可能停不下來：看一下 PR 合掉了沒。\n";
+    assert!(said.ends_with(&format!("{back}{look}")), "{said}");
+
+    let d = desk("said-halt-none");
+    d.says(ASK);
+    let said = d.sort(&line);
+    assert!(!said.contains("收回") && !said.contains("PR"), "{said}");
 }
 
 /// 控制程式開著時由它核對：它從下指令那支程式的環境認出是哪段對話，結果跟沒開時一樣。

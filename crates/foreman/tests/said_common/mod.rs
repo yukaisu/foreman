@@ -24,8 +24,13 @@ pub struct Desk {
 impl Desk {
     /// `ready`：資料檔複製出去之前還要準備什麼。
     pub fn new(test: &str, ready: impl FnOnce(&World, JobId)) -> Desk {
+        Desk::with(test, FLOW, ready)
+    }
+
+    /// 照 `table` 這張步驟表開的。
+    pub fn with(test: &str, table: &str, ready: impl FnOnce(&World, JobId)) -> Desk {
         let mut w = World::empty(test);
-        let job = w.open("a", "搜尋結果加上庫存", FLOW, true);
+        let job = w.open("a", "搜尋結果加上庫存", table, true);
         let code = json!({"job_id": job, "letter": "C", "num": 1024});
         w.put("job_codes", code);
         ready(&w, job);

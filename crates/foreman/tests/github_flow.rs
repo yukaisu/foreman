@@ -1117,7 +1117,10 @@ fn a_table_without_a_merge_gate_still_waits_for_what_is_being_talked_about() {
     r.approve(job);
     let (step, why) = r.stopped(job);
     assert_eq!(step, "merge");
-    assert!(why.contains("還有 1 件沒談定，先不合：排序"), "{why}");
+    assert!(
+        why.contains("那時還有 1 件沒談定（排序），所以停下；談定後再按"),
+        "{why}"
+    );
     let seen = r.on_web(job);
     assert_eq!(seen["buttons"]["B24"]["can"], true, "{seen}");
     assert_eq!(seen["talking"][0]["gist"], "排序");
@@ -1351,7 +1354,7 @@ fn thinking_again_while_the_merge_waits_for_checks_keeps_it_from_merging() {
     }
     let (step, why) = r.stopped(job);
     assert_eq!((step.as_str(), r.calls("merged ")), ("merge", 0));
-    assert!(why.contains("還有 1 件沒談定：排序"), "{why}");
+    assert!(why.contains("那時還有 1 件沒談定（排序）"), "{why}");
     r.sort(job, SETTLED, Some(1));
     assert_eq!(r.press(job, "B24", serde_json::Value::Null)["ok"], true);
     r.until_gate(job, "after");

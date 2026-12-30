@@ -537,6 +537,34 @@ fn the_earlier_consent_does_not_carry_over_a_conflict_once_he_wants_to_think() {
     }
 }
 
+/// 解衝突時說了「我再想想」、接著又勾〔檢查過了就自己合〕：收回過的同意又有了一份，解完還是停在合併那關。
+#[test]
+fn ticking_while_still_talking_does_not_carry_over_a_conflict() {
+    let c = Case::at("talking-conflict-tick", "land");
+    c.press().unwrap();
+    c.event(|run, reason| Event::Conflicted { run, reason });
+    c.talk();
+    c.tick(GrantWhat::Merge);
+    c.head.set("b2");
+    c.from.set(Some("a1"));
+    c.go("land");
+    c.waits("merge");
+}
+
+/// 程式自己把主分支併進來推的那一版（`carried_head`）也算先前的同意，一起收回：漏了的話，談定後重試就合進去。
+#[test]
+fn the_version_the_program_carried_is_taken_back_too() {
+    let c = Case::at("talking-carried", "land");
+    c.press().unwrap();
+    c.event(|run, reason| Event::Broken { run, reason });
+    let sql = "UPDATE prs SET head = 'b2', carried_head = 'b2'";
+    c.w.exec(sql, []);
+    assert!(c.heads().contains(&"b2".to_string()));
+    c.talk();
+    c.settle();
+    assert_eq!(c.heads(), Vec::<String>::new());
+}
+
 /// 〔檢查過了就自己合〕：還在談的時候勾的不會合，談定時一起收回；談定後才勾的照合，勾完內容又改的再收回。
 #[test]
 fn agreeing_ahead_never_merges_what_is_still_being_talked_about() {
@@ -597,9 +625,12 @@ fn a_running_merge_is_stopped_whichever_way_he_agreed() {
         assert!(c.heads().iter().any(|h| h == c.head.get()), "{how}");
         let taken = c.talk().taken;
         assert_eq!((taken.agreed, taken.halted), (true, true), "{how}");
-        c.halted("還有 1 件沒談定：沒貨的要不要排後面");
+        // 這句存進紀錄，談定後照樣印在卡上，所以講的是那時候。
+        let then = "那時還有 1 件沒談定（沒貨的要不要排後面），所以停下；談定後再按";
+        c.halted(then);
         c.refused(Case::by_command);
         c.settle();
+        c.halted(then);
         c.by_command().unwrap();
         assert_eq!(c.heads(), Vec::<String>::new(), "{how}");
         c.event(|run, reason| Event::Broken { run, reason });

@@ -669,6 +669,47 @@ fn every_button_the_guide_names_can_be_pressed_now() {
     }
 }
 
+/// 還有沒談定的，叫他按〔合併〕〔重試〕之前要先講談定，因為那時按了不收；三種停在合併的都一樣。沒有的不提。
+#[test]
+fn the_guide_settles_first_when_a_merge_press_would_be_refused() {
+    let mut w = World::empty("takeover-talking");
+    let gate = at_merge_gate(&mut w, "gate", web_store::MERGE_FLOW, "mergeable");
+    let unpressed = at_merge_gate(&mut w, "unpressed", web_store::MERGE_FLOW, "");
+    w.approve(unpressed);
+    let reason = foreman::engine::program::github::NOT_PRESSED.to_string();
+    let run = w.run(unpressed);
+    w.event(unpressed, Event::Broken { run, reason }, Actor::Program);
+    put_pr(&w, unpressed, "mergeable");
+    // 沒寫退回到哪的，〔重試〕才會不再經過合併那關就合進去。
+    let failed = at_merge_gate(&mut w, "failed", &no_on_fail(), "");
+    fail_the_merge(&w, failed);
+    let first = "還有沒談定的，先跟他談定，談定之前要合的那顆按了不收；談定後，";
+    for (job, press) in [
+        (gate, "同意按〔合併〕，要改按〔退回去修〕"),
+        (unpressed, "同意按〔合併〕"),
+        (failed, "再試按〔重試〕"),
+    ] {
+        let how = |w: &World| {
+            let said = takeover(&w.db, &job.to_string()).1;
+            part(&said, "怎麼帶使用者談").to_string()
+        };
+        let before = how(&w);
+        assert!(
+            before.contains(press) && !before.contains(first),
+            "{before}"
+        );
+        w.put(
+            "said_sorted",
+            serde_json::json!({
+                "job_id": job, "seq": 1, "n": 1, "kind": "talking", "gist": "沒貨的要不要排後面",
+                "quote": "我再想想", "src": "talk:t#1#0", "said_at": 1, "at": 1,
+            }),
+        );
+        let after = how(&w);
+        assert!(after.contains(&format!("：{first}{press}")), "{after}");
+    }
+}
+
 /// 停在合併那關的一件；`state` 是它 PR 的狀態，空的就是還沒有 PR。
 fn at_merge_gate(w: &mut World, key: &'static str, table: &str, state: &str) -> i64 {
     let job = w.open(key, key, table, true);

@@ -111,6 +111,8 @@ pub struct Panel {
     buttons: serde_json::Value,
     /// 按下去就會合進去，而他在〔對話〕說過的話還沒有 AI 照做：〔合併〕這類按鈕會換名字。
     pub words: bool,
+    /// 按下去就會合進去，而他說過的還有沒談定的：那顆按了不收。
+    pub talking: bool,
 }
 
 impl Panel {
@@ -119,6 +121,7 @@ impl Panel {
         Panel {
             buttons: buttons(&seen),
             words: !seen.words().is_empty(),
+            talking: !seen.talking().is_empty(),
         }
     }
 
