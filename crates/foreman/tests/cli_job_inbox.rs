@@ -1474,6 +1474,8 @@ fn the_labels_match_the_web_page() {
         Why::ClaudeUnverified,
         Why::EditorOpen,
         Why::BadGuard,
+        Why::BadHandbook,
+        Why::BadHandbookPart,
     ];
     let mut ours: Vec<String> = (all.iter())
         .map(|w| format!("{}: '{}',", w.code(), w.label()))

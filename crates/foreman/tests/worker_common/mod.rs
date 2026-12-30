@@ -123,6 +123,7 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         quota_pause: false,
         answers: Vec::new(),
         may_ask: false,
+        asking: None,
         chat: Vec::new(),
         waiting_words: Vec::new(),
         sorted: Vec::new(),

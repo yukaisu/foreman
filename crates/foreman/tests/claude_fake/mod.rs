@@ -411,3 +411,20 @@ pub fn take_lock_retrying(paths: &Paths) -> Held {
         }
     }
 }
+
+/// 假手冊裡那句只有測試有的字：派工單的 `asking` 有它，才表示讀的是這一份、不是這台機器真的手冊。
+pub const HANDBOOK_WORDS: &str = "測試用的假手冊：先查再問";
+
+/// 在 Claude Code 的設定資料夾 `config` 放一份只有「什麼時候該問」那兩段的假手冊：`run --ai claude` 讀不到就不起 AI
+/// （`worker/handbook.rs`）。漏放的話在有真手冊的電腦上照樣綠，到 GitHub 才紅。
+pub fn put_handbook(config: &Path) {
+    let dir = config.join("skills/clarify");
+    std::fs::create_dir_all(&dir).unwrap();
+    let one =
+        |id: &str| format!("<!-- 標準開始 {id} -->\n{HANDBOOK_WORDS}\n<!-- 標準結束 {id} -->\n");
+    std::fs::write(
+        dir.join("SKILL.md"),
+        one("clarify/unsure") + &one("clarify/ask"),
+    )
+    .unwrap();
+}

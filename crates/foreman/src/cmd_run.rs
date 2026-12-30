@@ -1267,6 +1267,12 @@ fn watcher(
             std::env::var_os("PATH").map_or_else(String::new, |p| p.to_string_lossy().into_owned());
         config.installed = Some(Installed::of(&exe, db, tables));
         config.own_places = own_places(db, exe, (tables, ledger, backups), &config);
+        let claude_dir = config.ai_env.get("CLAUDE_CONFIG_DIR").map(String::as_str);
+        // 找不到就不開場：默默不讀的話，AI 會少了「怎樣算做好」照做。放這裡不放 `claude_config`：升版檢查也叫那支。
+        let claude_dir = config_dir(claude_dir).ok_or(
+            "找不到家目錄（沒有設 HOME），不知道手冊放在哪：設好 HOME 或 CLAUDE_CONFIG_DIR 再開",
+        )?;
+        config.handbook = Some(claude_dir.join("skills"));
         config.guard_file = guard::local::default_file(
             std::env::var_os("XDG_CONFIG_HOME"),
             std::env::var_os("HOME"),

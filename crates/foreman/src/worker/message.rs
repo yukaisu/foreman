@@ -99,7 +99,7 @@ pub struct Order {
     pub step_name: String,
     /// 第幾次進這一格。
     pub entry: u32,
-    /// 凍結那份步驟表裡的提示詞全文。
+    /// 凍結那份步驟表裡的提示詞全文，手冊記號已經換成派工那一刻的內容（`handbook.rs`）。
     pub prompt: String,
     /// 還有效的退回原因，舊的在前。
     pub feedback: Vec<String>,
@@ -189,6 +189,10 @@ pub struct Order {
     /// 准 AI 停下來問你（題目多一段「什麼時候該問、怎麼問」，`parts.rs`）。沒寫（舊版控制程式寫的）不准、不印。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_ask: bool,
+    /// 上面那一段的全文，手冊的部分已經換成派工那一刻的內容（`handbook.rs`）。准問才有；准問卻沒有這欄的是舊版控制程式寫的，
+    /// 工人印自己帶的那份（手冊那兩段會少）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asking: Option<String>,
     /// 這件工作你說過、還沒送到 AI 的話，舊的在前：題目多一段「使用者跟你說的話」（`parts.rs`）。
     /// AI 讀到題目那行就算這幾句都讀到；工人起來時先把這幾句的編號當成送過，不再當插話送一次。
     /// 沒有（舊版控制程式寫的）是空的，那一段不印、派工單一字不差。
