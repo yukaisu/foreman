@@ -285,7 +285,7 @@ fn the_browser_is_installed_only_when_needed_and_a_failed_list_is_red() {
         (out.status.success(), log)
     };
     let checks = "checks small --base HEAD^1 --browser fake 2/3".to_string();
-    let with = [&install[..], &[checks.clone()]].concat();
+    let with = [&install[..], std::slice::from_ref(&checks)].concat();
     let again = [&install[..1], &with].concat();
     let twice = vec![install[0].clone(); 2];
     let will = "瀏覽器配假資料";
