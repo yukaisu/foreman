@@ -102,9 +102,7 @@ impl Gh {
     pub fn job_log(&self, job: u64, limit: Duration, max: usize) -> Result<GhOut, String> {
         let path = format!("actions/jobs/{job}/logs");
         match &self.mode {
-            Mode::Fake { state, remote } => {
-                Ok(fake::run(state, remote, &self.repo, &["api", &path], ""))
-            }
+            Mode::Fake { state, remote } => fake::job_log(state, remote, &self.repo, &path, limit),
             Mode::Gh => {
                 let full = format!("repos/{}/{path}", self.repo);
                 let args = ["api", "--allow-escape-sequences", &full];

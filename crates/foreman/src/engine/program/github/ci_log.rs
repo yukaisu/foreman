@@ -4,6 +4,7 @@
 //!
 //! 刻意這樣，改之前先讀：
 //! - 抓不到一律照樣退回，只寫原因（`RedCheck::why`），不走 `retrying`：走了 GitHub 一壞，本來該退回的就變成停下等你。
+//! - 清理與挑段都只從頭走一遍（不回頭重找）：一份可以到 20 MB，來回找的話光一行怪字就會拖過時限。
 //! - 先查金鑰再挑段：先挑的話，好幾行的私鑰會被切掉開頭而認不出來。沒查完就整份不附，測試名字也不附。
 //! - 控制字元直接拿掉、不換成空白：換成空白會把一把金鑰拆成兩段，查不出來。
 //! - 每一步都趕在這一格的時限前 1 分鐘（`MARGIN`）：巡查先判逾時的話，這一格連「不過」都交不出去。
@@ -21,6 +22,7 @@ use crate::worker::run::now_ms;
 use foreman_core::said::odd_char;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
@@ -52,11 +54,15 @@ const BEFORE_FILE: usize = 40;
 const ERROR_LINES: usize = 30;
 
 /// 一份紀錄最多抓多久、多大、試幾次。2026-12-30 量 15 份：約 2 秒、34～372 KB。
+/// 退回的原因常常寫「沒做完，最多等」或「太大」、而紀錄在 GitHub 上看得到時再放寬；試的次數是給剛跑完還沒準備好的，常寫「找不到紀錄」時再加。
 const EACH: Duration = Duration::from_secs(60);
 const BIGGEST: usize = 20 << 20;
 const TRIES: u32 = 3;
-/// 查金鑰最多跑多久（正常 0.3 秒）。
+/// 查金鑰一遍最多跑多久（正常 0.3 秒）。常寫「查金鑰沒查完」而原因是跑太久時再放寬。
 const SCAN: Duration = Duration::from_secs(30);
+/// 查第二遍時第一行墊幾個字。gitleaks 約每 10 萬字切一批，剛好跨在接縫上的金鑰會漏掉；墊半批，兩遍的接縫就錯開
+/// （8.30.1、10 份各 8,000 行的假紀錄：查一遍漏 10 行，兩遍漏 0 行）。gitleaks 改了一批的大小時再跟著改。
+const SHIFT: usize = 50_000;
 
 /// 這一版沒過的檢查。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,8 +260,9 @@ fn fetch(ctx: &Ctx, job: u64) -> Result<String, String> {
             return Ok(out.stdout);
         }
         // 結束碼不是 0 時標準輸出是 GitHub 回的錯誤頁，不是紀錄。
-        let said = words(&out.first_error());
-        let has = |s: &str| said.contains(s);
+        let error = out.first_error();
+        let said = words(&error);
+        let has = |s: &str| error.contains(s);
         let why = match out.code {
             NOT_LOGGED_IN => return Err("gh 沒登入".to_string()),
             NOT_INSTALLED => return Err("這台機器找不到 gh".to_string()),
@@ -325,7 +332,8 @@ fn after_time(line: &str) -> &str {
 fn clean_line(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut open_ended = None;
+    'line: while let Some(c) = chars.next() {
         let next = (c == '\u{1b}').then(|| chars.peek().copied()).flatten();
         match (c, next) {
             // `ESC [ 參數 結尾字`：顏色、移動游標。
@@ -339,15 +347,17 @@ fn clean_line(line: &str) -> String {
             // `ESC ] … BEL`、`ESC ] … ESC \`：標題、連結。沒有結尾的只拿掉開頭，字留著。
             (_, Some(']')) => {
                 chars.next();
-                let rest: String = chars.clone().collect();
-                let ends = [("\u{7}", 1), ("\u{1b}\\", 2)];
-                let end = ends.iter().filter_map(|(mark, n)| {
-                    let at = rest.find(mark)?;
-                    Some(rest[..at].chars().count() + n)
-                });
-                if let Some(n) = end.min() {
-                    chars.nth(n - 1);
+                // 這一行後面沒有結尾時，之後的 `ESC ]` 也不會有：不重找，不然很長的行會找到天荒地老。
+                let mut rest = chars.clone();
+                while open_ended.is_none() && rest.peek().is_some() {
+                    let c = rest.next();
+                    if c == Some('\u{7}') || c == Some('\u{1b}') && rest.next_if_eq(&'\\').is_some()
+                    {
+                        chars = rest;
+                        continue 'line;
+                    }
                 }
+                open_ended = Some(());
             }
             // `ESC ( B` 這類換字集的。
             (_, Some(' '..='/')) => {
@@ -369,35 +379,47 @@ fn drop_keys(ctx: &Ctx, lines: Vec<String>) -> Result<Vec<String>, String> {
         return no("啟動時沒給 --gitleaks");
     };
     let mut spec = spec.clone();
-    let most = left(ctx)
-        .min(SCAN)
-        .min(spec.timeout_ms.map_or(SCAN, Duration::from_millis));
-    spec.timeout_ms = Some(u64::try_from(most.as_millis()).unwrap_or(0));
-    // 最前面補一行固定的字：內容以 `MZ` 這類開頭時 gitleaks 當成執行檔、整份跳過。
-    let text = format!("GitHub 檢查的紀錄\n{}", lines.join("\n"));
-    let hits = match scan(&spec, text.as_bytes(), lines.len() + 1, Show::Redacted) {
-        Scan::Clean => return Ok(lines),
-        Scan::Error { why, .. } => return no(&words(&why)),
-        Scan::Hits(hits) => hits,
-    };
-    if hits.iter().any(|h| h.first < 2) {
-        return no("行號對不回去");
+    let limit = spec.timeout_ms.map_or(SCAN, Duration::from_millis);
+    let mut hits = Vec::new();
+    for shift in [0, SHIFT] {
+        let most = left(ctx).min(SCAN).min(limit);
+        spec.timeout_ms = Some(u64::try_from(most.as_millis()).unwrap_or(0));
+        // 最前面補一行固定的字：內容以 `MZ` 這類開頭時 gitleaks 當成執行檔、整份跳過。
+        let text = format!(
+            "GitHub 檢查的紀錄{}\n{}",
+            " ".repeat(shift),
+            lines.join("\n")
+        );
+        match scan(&spec, text.as_bytes(), lines.len() + 1, Show::Redacted) {
+            Scan::Clean => {}
+            Scan::Error { why, .. } => return no(&words(&why)),
+            Scan::Hits(more) => hits.extend(more),
+        }
     }
     // 行號從 1 起算、前面多了一行，所以第 n 行是 `lines[n - 2]`。
-    let hit = |i: usize| hits.iter().find(|h| (h.first..=h.last).contains(&(i + 2)));
-    Ok((lines.into_iter().enumerate())
-        .filter_map(|(i, line)| match hit(i) {
-            None => Some(line),
-            Some(h) if h.first == i + 2 => Some("（這裡像金鑰，程式拿掉了）".to_string()),
-            Some(_) => None,
-        })
-        .collect())
+    let mut key = vec![false; lines.len()];
+    for h in hits {
+        if h.first < 2 {
+            return no("行號對不回去");
+        }
+        key[h.first - 2..h.last - 1].fill(true);
+    }
+    let mut out = Vec::with_capacity(lines.len());
+    for (i, line) in lines.into_iter().enumerate() {
+        if !key[i] {
+            out.push(line);
+        } else if i == 0 || !key[i - 1] {
+            out.push("（這裡像金鑰，程式拿掉了）".to_string());
+        }
+    }
+    Ok(out)
 }
 
 /// 認出來的：測試名字、沒過的測試那幾段、一般的錯那幾段。
 #[derive(Default)]
 struct Found {
     names: Vec<String>,
+    seen: HashSet<String>,
     tests: Vec<Range<usize>>,
     errors: Vec<Range<usize>>,
 }
@@ -514,12 +536,18 @@ fn find(lines: &[String]) -> Found {
             .unwrap_or(lines.len())
     };
     let rust = |l: &str| between(l, "---- ", " stdout ----").map(str::to_string);
+    // Node 新格式每個 `✖` 第一次出現在第幾行：整個檔載入失敗時，真正的錯印在那裡。
+    let mut marked: HashMap<&str, usize> = HashMap::new();
     let mut i = 0;
     while i < lines.len() {
         let l = lines[i].as_str();
         let mut next = i + 1;
+        if let Some(name) = node_spec(l) {
+            marked.entry(name).or_insert(i);
+        }
         if let Some(name) = between(l, "test ", " ... FAILED") {
-            f.name(name);
+            // 該 panic 卻沒有的那種，這一行多一段字，段落標題沒有。
+            f.name(name.strip_suffix(" - should panic").unwrap_or(name));
         } else if let Some(name) = rust(l) {
             f.name(&name);
             next = until(i + 1, &|l| {
@@ -549,10 +577,7 @@ fn find(lines: &[String]) -> Found {
                     .map(|x| x.trim())
                     .filter(|x| !x.is_empty());
                 if said.next() == Some("'test failed'") && said.next().is_none() {
-                    let first = lines
-                        .iter()
-                        .position(|l| node_spec(l) == Some(name))
-                        .unwrap_or(i);
+                    let first = marked.get(name).copied().unwrap_or(i);
                     f.tests.push(first.saturating_sub(BEFORE_FILE)..first + 1);
                 }
                 f.tests.push(i..next);
@@ -576,7 +601,7 @@ fn find(lines: &[String]) -> Found {
 
 impl Found {
     fn name(&mut self, name: &str) {
-        if !self.names.iter().any(|n| n == name) {
+        if self.seen.insert(name.to_string()) {
             self.names.push(name.to_string());
         }
     }
@@ -597,16 +622,26 @@ fn node_spec(line: &str) -> Option<&str> {
     Some(name)
 }
 
-/// pytest 一段的標題：`____ test_a ____`。
+/// pytest 一段的標題：`____ test_a ____`；名字很長時兩邊只剩一個底線。`_ _ _ _` 是一段裡面的分隔線，不是標題。
 fn pytest_title(line: &str) -> Option<&str> {
-    let title = line.strip_prefix("___")?.strip_suffix("___")?;
-    title.trim_matches('_').strip_prefix(' ')
+    let title = line.strip_prefix('_')?.strip_suffix('_')?;
+    let title = title.trim_matches('_');
+    let name = title.strip_prefix(' ')?.strip_suffix(' ')?;
+    name.contains(|c| c != '_' && c != ' ').then_some(name)
 }
 
 /// pytest 結尾那份清單：`FAILED 檔.py::名 - 訊息`、`ERROR 檔.py::名`、`ERROR 檔.py`（整個檔載入失敗）。
+/// 參數寫在 `[…]` 裡，裡面可以有「 - 」。
 fn pytest_name(line: &str) -> Option<&str> {
     let rest = (line.strip_prefix("FAILED ")).or_else(|| line.strip_prefix("ERROR "))?;
-    let name = rest.split_once(" - ").map_or(rest, |(name, _)| name).trim();
+    let short = rest.split_once(" - ").map_or(rest, |(name, _)| name);
+    let name = match rest.find("] - ") {
+        _ if !short.contains('[') || short.ends_with(']') => short,
+        Some(end) => &rest[..=end],
+        None if rest.ends_with(']') => rest,
+        None => short,
+    };
+    let name = name.trim();
     let file = name.split_once("::").map_or(name, |(file, _)| file);
     (file.ends_with(".py") && !file.contains(' ')).then_some(name)
 }

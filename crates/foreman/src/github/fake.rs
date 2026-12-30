@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::gh::{GhOut, NOT_LOGGED_IN};
 
@@ -42,6 +43,9 @@ pub struct State {
     /// 每次 `api` 的路徑照順序記一筆。數「同一件事問了幾次」用。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<String>,
+    /// 抓檢查的紀錄時給的時限（毫秒），照順序記一筆。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_limits: Vec<u64>,
     /// 哪幾版跑過檢查：PR 跟主分支衝突時 GitHub 不跑檢查，所以沒在不衝突時被看過的那一版查不到任何檢查。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub ran: BTreeSet<String>,
@@ -125,7 +129,7 @@ pub struct Faults {
     /// 某顆提交的 `statusCheckRollup` 原樣；有列的不看 `ci`。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rows: BTreeMap<String, Value>,
-    /// `api` 的路徑 → 照順序回的回應；`null` 是斷線一次，字串照原文回，`{"error": …}` 是回那句錯，剩最後一個就一直回它。沒列的照 `counted`，再沒有回 HTTP 404。
+    /// `api` 的路徑 → 照順序回的回應；`null` 是斷線一次，字串照原文回，`{"error": …}` 是回那句錯（抓紀錄時句子是 `SLOW` 就當成等不到），剩最後一個就一直回它。沒列的照 `counted`，再沒有回 HTTP 404。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub api: BTreeMap<String, Vec<Value>>,
     /// `mergeStateStatus` 照順序回的字，剩最後一個就一直回它；沒給時照那一版有沒有檢查：有是 `UNSTABLE`（有檢查沒過、但沒擋合併），一個都沒有是 `CLEAN`。
@@ -202,6 +206,26 @@ pub fn run(state: &Path, remote: &Path, repo: &str, args: &[&str], input: &str) 
     match with_state(state, |s| act(s, remote, repo, args, input)) {
         Ok(out) => out,
         Err(e) => fail(1, &e),
+    }
+}
+
+/// 抓紀錄等不到的那種錯。
+pub const SLOW: &str = "slow";
+
+/// 抓一關的紀錄，記下給的時限；等不到（`SLOW`）跟真的一樣回錯。
+pub fn job_log(
+    state: &Path,
+    remote: &Path,
+    repo: &str,
+    path: &str,
+    limit: Duration,
+) -> Result<GhOut, String> {
+    let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+    with_state(state, |s| s.log_limits.push(ms))?;
+    let out = run(state, remote, repo, &["api", path], "");
+    match out.stderr.trim_end() {
+        SLOW => Err("等不到 gh（假 GitHub 演的）".to_string()),
+        _ => Ok(out),
     }
 }
 

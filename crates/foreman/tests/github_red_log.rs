@@ -8,6 +8,7 @@ mod workspace_common;
 
 use foreman::engine::program::github::ci_log::{LogLine, RedCheck, RedLog};
 use foreman::engine::program::message::ProgramOrder;
+use foreman::github::fake;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use workspace_common::fake_gitleaks::{self, BLOCK, BLOCK_END, MARK};
@@ -209,11 +210,16 @@ E   ModuleNotFoundError: No module named 'nope_mod'
 =================== FAILURES ===================
 ________________ test_a[a b] ________________
 >       assert x == 'c', '不一樣'
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
 E       AssertionError: 不一樣
+_ TestLong.test_name_that_fills_the_whole_line[二 - 樓] _
+E       名字很長的那支的錯
 _______ coverage: platform linux _______
 算測到幾成那段
 =========== short test summary info ============
 FAILED test_a.py::test_a[a b] - AssertionError: 不一樣
+FAILED test_a.py::TestLong::test_name[二 - 樓] - AssertionError: x
+FAILED test_a.py::test_last[三 - 樓]
 ERROR test_c.py
 ERROR 這行不是 pytest 印的
 FAILED 別的工具印的
@@ -262,9 +268,25 @@ fn every_way_of_failing_is_recognised() {
         (
             "pytest",
             PYTEST,
-            &["test_a.py::test_a[a b]", "test_c.py"],
-            &["AssertionError: 不一樣", "No module named 'nope_mod'"],
+            &[
+                "test_a.py::test_a[a b]",
+                "test_a.py::TestLong::test_name[二 - 樓]",
+                "test_a.py::test_last[三 - 樓]",
+                "test_c.py",
+            ],
+            &[
+                "AssertionError: 不一樣",
+                "No module named 'nope_mod'",
+                "名字很長的那支的錯",
+            ],
             &["算測到幾成"],
+        ),
+        (
+            "Rust 該 panic 卻沒有",
+            "test x::a - should panic ... FAILED\n---- x::a stdout ----\n沒有 panic\nfailures:\n",
+            &["x::a"],
+            &["沒有 panic"],
+            &[],
         ),
         (
             "編譯沒過",
@@ -396,6 +418,14 @@ fn a_long_first_check_leaves_room_for_the_others() {
     }
 }
 
+/// 第一行很長時才找得到的假 gitleaks。
+const SEAM: &str = r##"#!/bin/sh
+n=$(awk 'NR == 1 { far = length($0) > 1000 } far && index($0, "FOREMAN-DECOY-") { print NR }')
+[ -n "$n" ] || exit 0
+printf '[{"RuleID":"x","StartLine":%d,"Secret":"REDACTED"}]' "$n"
+exit 42
+"##;
+
 /// 先挑再查、沒查完照附、行號差一行、好幾行的只拿第一行，都會紅。
 #[test]
 fn a_line_that_looks_like_a_key_never_leaves() {
@@ -432,6 +462,16 @@ fn a_line_that_looks_like_a_key_never_leaves() {
             "{case}：{all}"
         );
     }
+
+    // 剛好跨在 gitleaks 一批的接縫上：第一遍漏掉，第一行墊長的那遍查得到。
+    let seam = d.site.dir.join("seam");
+    write_exec(&seam, SEAM);
+    d.show(&scene(&[("test", vec![json!(body(&key))])]));
+    let mut order = d.order("wait-ci", false);
+    order.outbound = Some(fake_gitleaks::spec(&seam));
+    failed(act_with(&order, &mut |_| Ok(())).unwrap());
+    let all = text(&d.red_log().checks[0]);
+    assert!(all.contains("前一行") && !all.contains("DECOY"), "{all}");
 
     // 沒查完：紀錄與測試名字都不附，照樣退回。
     type Change = fn(&mut ProgramOrder, &Desk);
@@ -484,6 +524,19 @@ fn control_characters_never_get_in() {
     assert!(text(&c).contains("\n甲乙 丙\n"), "{:?}", text(&c));
 }
 
+/// 清理與挑段只走一遍：來回找的寫法，這兩份要跑好幾分鐘到幾小時，整支會被測試的上限停掉。
+#[test]
+fn odd_big_logs_are_read_in_one_pass() {
+    let mut d = desk("rl-big");
+    let open = "\u{1b}]8;;x".repeat(1 << 20);
+    let closed = "\u{1b}]8;;x\u{7}字".repeat(1 << 18);
+    let many: String = (0..200_000)
+        .map(|i| format!("test t{i} ... FAILED\n"))
+        .collect();
+    let (_, c) = one(&mut d, &format!("{open}\n{closed}\n{many}"));
+    assert_eq!((c.tests.len(), c.more_tests), (20, 199_980));
+}
+
 /// 抓不到的每一種：照樣退回、寫原因、問幾次。改走 `retrying` 的話會變成停下或重問，紅。
 #[test]
 fn a_log_that_cannot_be_read_still_goes_back() {
@@ -509,6 +562,13 @@ fn a_log_that_cannot_be_read_still_goes_back() {
             1,
             "unknown flag",
         ),
+        ("太久", vec![err(fake::SLOW)], 1, "最多等 60 秒"),
+        (
+            "很長的 403",
+            vec![err(&format!("gh: {}(HTTP 403)", "x ".repeat(200)))],
+            1,
+            "不讓看紀錄",
+        ),
         ("太大", vec![json!("長".repeat(7 << 20))], 1, "太大"),
         ("找不到", vec![err("gh: HTTP 404")], 3, "找不到紀錄"),
         ("斷線", vec![Value::Null], 3, "error connecting"),
@@ -516,7 +576,9 @@ fn a_log_that_cannot_be_read_still_goes_back() {
         ("GitHub 壞掉", vec![err("gh: HTTP 502")], 3, "HTTP 502"),
     ];
     for (case, answer, times, part) in cases {
-        let (why, log) = red(&mut d, &scene(&[("test", answer)]));
+        let (why, log) = red_with(&mut d, &scene(&[("test", answer)]), |o| {
+            o.deadline = Some(now_ms() + 600_000);
+        });
         assert!(why.ends_with("的檢查沒過：test"), "{case}：{why}");
         let c = &log.checks[0];
         let said = c.why.as_deref().unwrap();
@@ -549,6 +611,28 @@ fn a_log_that_cannot_be_read_still_goes_back() {
             .contains("快到這一格的時限")
     );
     assert!(!d.site.hub_state().asked.contains(&logs(901)));
+
+    // 剩不到 60 秒時，抓與查金鑰都只給剩下的時間減 1 分鐘。
+    let soon = |o: &mut ProgramOrder| o.deadline = Some(now_ms() + 90_000);
+    red_with(&mut d, &s, soon);
+    let limits = d.site.hub_state().log_limits;
+    let last = *limits.last().unwrap();
+    assert!(last > 0 && last <= 30_000, "{limits:?}");
+    assert_eq!(limits[0], 60_000, "剩很多時間時一份最多 60 秒");
+    let slow = d.site.dir.join("slow-keys");
+    write_exec(&slow, fake_gitleaks::SLEEP);
+    let (_, log) = red_with(&mut d, &s, |o| {
+        o.deadline = Some(now_ms() + 63_000);
+        o.outbound = Some(fake_gitleaks::spec(&slow));
+    });
+    let why = log.checks[0].why.clone().unwrap();
+    let over = (why.split_once("跑超過 "))
+        .and_then(|(_, w)| w.split_once(" 秒"))
+        .and_then(|(n, _)| n.parse::<u64>().ok());
+    match over {
+        Some(n) => assert!(n <= 3, "{why}"),
+        None => assert!(why.contains("快到這一格的時限"), "{why}"),
+    }
 
     // 沒有紀錄可抓的狀態、別人的檢查：一次都不問。
     for (case, part) in [
