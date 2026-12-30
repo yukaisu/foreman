@@ -432,6 +432,8 @@ fn drop_keys(ctx: &Ctx, lines: Vec<String>) -> Result<Vec<String>, String> {
                 from.push(Some(i));
             }
         }
+        // 最後要有換行：沒有的話，剛好在結尾的好幾行私鑰 gitleaks（8.30.1）只報第一行。
+        text.push('\n');
         let hits = match scan(&spec, text.as_bytes(), from.len(), Show::Redacted) {
             Scan::Clean => continue,
             Scan::Error { why, .. } => return no(&words(&why)),

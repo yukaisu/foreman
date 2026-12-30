@@ -306,7 +306,7 @@ const CLEANED: [&str; 4] = [
 ];
 
 /// 前面有空行、紀錄又長時，gitleaks 會在空行重新起算；私鑰放在各種位置，後面還很長、只剩幾行、緊接很長的一行，
-/// 每一次都要整把拿掉。前面要超過 9 萬個位元組：再短的紀錄它一次就讀完，不會切。
+/// 或後面什麼都沒有，每一次都要整把拿掉。前面要超過 9 萬個位元組：再短的紀錄它一次就讀完，不會切。
 #[test]
 #[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
 fn a_private_key_anywhere_in_a_long_check_log_is_taken_out() {
@@ -317,6 +317,16 @@ fn a_private_key_anywhere_in_a_long_check_log_is_taken_out() {
     let name = "RSA PRIVATE KEY-----";
     let key = format!("-----BEGIN {name}\n{own}-----END {name}");
     let line = "test some::module::name_of_the_test_that_is_ok ... ok\n";
+    for end in ["", "\n", "\n\n\n"] {
+        let log = format!("---- x::a stdout ----\n前一行\n{key}{end}");
+        let (said, why) = copied(&mut d, &log);
+        let said: Vec<&str> = said
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(said, CLEANED[..3], "結尾是 {end:?}：{why:?}");
+    }
     let rest = line.repeat(600);
     let long = format!("{}\n{rest}", "x".repeat(19_800));
     let ends = [rest, line.repeat(12), long];
