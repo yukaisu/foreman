@@ -377,6 +377,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (50, BUILT_V18),
     (51, BUILT_V18),
     (52, BUILT_V18),
+    (53, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
