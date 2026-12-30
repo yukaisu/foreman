@@ -684,6 +684,8 @@ pub struct LeftoverRow {
     pub queue: Option<String>,
     /// 變成的那件工作動手前，AI 說不該自己做的原因。
     pub not_alone: Option<String>,
+    /// 換日子時另外那件開不成：程式寫的一句，不是 AI 說的。
+    pub not_made: Option<String>,
     /// 到了日子看過、還沒到，現在換到下一個日子等著（看過幾次、看到什麼寫在 `note`）。
     pub looked: bool,
 }

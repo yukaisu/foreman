@@ -1646,6 +1646,8 @@ impl Reader {
             let note: Option<String> = r.get(16)?;
             let looked: bool = r.get(19)?;
             let state: String = r.get(10)?;
+            let alone = note.as_deref().filter(|_| go == Some(false));
+            let (not_alone, not_made) = alone.map(leftovers::split_note).unzip();
             Ok(super::LeftoverRow {
                 queue: None,
                 other_project: r.get(26)?,
@@ -1669,7 +1671,8 @@ impl Reader {
                 how: r.get(13)?,
                 said: r.get(14)?,
                 actor: r.get(15)?,
-                not_alone: note.clone().filter(|_| go == Some(false)),
+                not_alone: not_alone.map(str::to_string),
+                not_made: not_made.flatten().map(str::to_string),
                 note,
                 looked,
             })
@@ -1691,10 +1694,14 @@ impl Reader {
         Ok(leftovers::first_ai(table) == Some(step) && leftovers::opened_alone(&self.conn, job)?)
     }
 
-    /// 這件是程式從剩下的事開的、AI 看過說不該自己做：回原因。
-    pub fn not_alone(&self, job: JobId) -> Result<Option<String>, StoreError> {
+    /// 這件是程式從剩下的事開的、AI 看過說不該自己做：回原因，與程式接在後面的一句（`not_made`）。
+    pub fn not_alone(&self, job: JobId) -> Result<Option<(String, Option<String>)>, StoreError> {
         let sql = "SELECT note FROM leftovers WHERE became_job = ?1 AND state = 'job' AND go = 0";
-        Ok(self.conn.query_row(sql, [job], |r| r.get(0)).optional()?)
+        let note: Option<String> = self.conn.query_row(sql, [job], |r| r.get(0)).optional()?;
+        Ok(note.map(|note| {
+            let (why, not_made) = leftovers::split_note(&note);
+            (why.to_string(), not_made.map(str::to_string))
+        }))
     }
 
     /// 因為這件在做而劃掉、現在還劃著的：（件號, 內容, 哪件工作剩下的）。這件放棄了才印。

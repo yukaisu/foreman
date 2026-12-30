@@ -642,14 +642,14 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
         open_fix(tx, now, item, By::Program, when)?
     } else {
         match unregistered(tx, &project)? {
-            Some(why) => Err(why.into()),
+            Some(why) => Err(why),
             None => return chores::collect(tx, now, item, &project, same),
         }
     };
     let job = match made {
         Ok(job) => job,
         Err(e) => {
-            let why = format!("還沒自動開：{}", e.note());
+            let why = format!("還沒自動開：{e}");
             if note.as_deref() != Some(why.as_str()) {
                 let sql = "UPDATE leftovers SET note = ?1 WHERE id = ?2";
                 tx.execute(sql, params![why, item])?;
@@ -879,12 +879,8 @@ pub(in crate::store) fn take_back(
             story: Some(format!("本來處理過，又拿回來：{}", act.why.as_str())),
             ..When::default()
         };
-        let id = open_fix(&tx, now, item, act.by, when)?.map_err(|e| {
-            bad(format!(
-                "工作 {job} 已經結束，要另開一件小修卻開不成：{}",
-                e.why
-            ))
-        })?;
+        let id = open_fix(&tx, now, item, act.by, when)?
+            .map_err(|e| bad(format!("工作 {job} 已經結束，要另開一件小修卻開不成：{e}")))?;
         let settle = SettleAct {
             item,
             how: SettleHow::Job { id },
@@ -936,22 +932,14 @@ struct When {
     story: Option<String>,
 }
 
-/// 為什麼開不成小修。`fix` 是要下的指令，只接在清單上的備註後面：〔拿回來〕的原因印在網頁上，那裡下不了指令。
-pub(super) struct Unopened {
-    pub(super) why: String,
-    fix: Option<String>,
-}
+/// 換日子時另外那件開不成，程式接在 AI 那句後面的。讀的時候從這裡切開（`split_note`），不會印成是 AI 說的。
+const NOT_MADE: &str = "\n沒有另外排一件：";
 
-impl From<String> for Unopened {
-    fn from(why: String) -> Unopened {
-        Unopened { why, fix: None }
-    }
-}
-
-impl Unopened {
-    pub(super) fn note(&self) -> String {
-        let fix = self.fix.as_ref().map(|f| format!("，{f}"));
-        format!("{}{}", self.why, fix.unwrap_or_default())
+/// 備註分成 AI 說的、程式接在後面的兩句。
+pub(in crate::store) fn split_note(note: &str) -> (&str, Option<&str>) {
+    match note.rfind(NOT_MADE) {
+        Some(at) => (&note[..at], Some(note[at..].trim_start())),
+        None => (note, None),
     }
 }
 
@@ -964,10 +952,9 @@ fn open_fix(
     item: i64,
     by: By,
     when: When,
-) -> Result<Result<JobId, Unopened>, StoreError> {
+) -> Result<Result<JobId, String>, StoreError> {
     let Some(snapshot) = current_table(tx, SMALL_FIX)? else {
-        let why = format!("小修的步驟表（{SMALL_FIX}）還沒發布");
-        return Ok(Err(why.into()));
+        return Ok(Err(format!("小修的步驟表（{SMALL_FIX}）還沒發布")));
     };
     let mut stream = None;
     let mut new = tx.query_row(
@@ -1020,15 +1007,16 @@ fn unregistered(tx: &Transaction, project: &str) -> Result<Option<String>, Store
 }
 
 /// 開一件小修、不提交；開不成回原因，什麼都沒留下。
+/// 原因會印在網頁上，那裡下不了指令：怎麼補由印的指令自己接（`cmd_job/text.rs` 的 `with_fix`）。
 pub(super) fn insert_fix(
     tx: &Transaction,
     now: Millis,
     new: &NewJob,
-) -> Result<Result<JobId, Unopened>, StoreError> {
+) -> Result<Result<JobId, String>, StoreError> {
     // 沒登記的專案開了也停在第一格（不知道 repo 在哪）：留在清單上寫明原因，登記之後巡查會自己再開。
     // 拿掉 tests/leftovers_auto.rs「專案沒登記」那支會紅。
     if let Some(why) = unregistered(tx, &new.project)? {
-        return Ok(Err(why.into()));
+        return Ok(Err(why));
     }
     tx.execute_batch("SAVEPOINT open_fix")?;
     match crate::store::writer::insert_job_in(tx, now, new) {
@@ -1039,15 +1027,7 @@ pub(super) fn insert_fix(
         Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => Err(e),
         Err(e) => {
             tx.execute_batch("ROLLBACK TO open_fix; RELEASE open_fix")?;
-            let fix = match &e {
-                StoreError::NoMainline { project, .. } => {
-                    let cmd = |rest: &str| format!("foreman mainline {rest}");
-                    Some(mainline::fix(project, cmd))
-                }
-                _ => None,
-            };
-            let why = e.to_string();
-            Ok(Err(Unopened { why, fix }))
+            Ok(Err(e.to_string()))
         }
     }
 }
@@ -1161,7 +1141,7 @@ pub(super) fn look_again(
         Ok(id) => id,
         Err(e) => {
             // 同一筆清掉日子：這裡每次寫入都會跑，留著的話，使用者之後按〔開始〕那一筆會把它併掉。
-            let note = format!("{}。沒有另外排一件：{}", unstopped(&seen), e.note());
+            let note = format!("{seen}{NOT_MADE}{e}");
             let sql = "UPDATE leftovers SET look_on = NULL, note = ?1 WHERE id = ?2";
             tx.execute(sql, params![note, item])?;
             return Ok(None);

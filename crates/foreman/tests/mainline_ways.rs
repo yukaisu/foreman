@@ -397,21 +397,84 @@ fn the_rest_take_the_line_of_their_project() {
     }
 }
 
-/// 看不出來就不開，而且講得出原因；寫在清單上的備註另外附怎麼補，印在網頁上的不附指令。
+/// 看不出來就不開，而且講得出原因。原因都會到網頁上，那裡下不了指令，所以不附。
 #[test]
 fn none_opens_when_no_line_can_be_told() {
-    const FIX: &str = "先 foreman mainline set <主線> --project foreman";
-    let noted = ["剩下的事時候到了", "剩下的事還沒到", "小事湊成一批"];
     for (n, (what, way)) in FROM_ANOTHER.into_iter().chain(BY_PROJECT).enumerate() {
         let got = walk(40 + n, what, way, None, &|t| register(t, "書店線", &[]));
         let why = got.expect_err(what);
         assert!(why.contains("專案「foreman」還沒對到主線"), "{what}：{why}");
-        assert_eq!(why.contains(FIX), noted.contains(&what), "{what}：{why}");
-        assert!(
-            noted.contains(&what) || !why.contains("--"),
-            "{what}：{why}"
-        );
+        assert!(!why.contains("mainline set"), "{what}：{why}");
     }
+}
+
+/// 清單上寫著沒開成的原因：網頁只有原因，`job show`、`small list` 另外接怎麼補。不是主線的原因不接。
+#[test]
+fn only_the_commands_say_how_to_fix_what_could_not_open() {
+    let mut t = stage("notes");
+    let from = t.wrapped(&[("甲", "ai"), ("乙", "ai"), ("丙", "ai")]);
+    let over = t.wrapped(&[]);
+    let left = t.left(vec![due("改店名", over)]);
+    sql(&t, "UPDATE jobs SET stream = NULL, version = version + 1");
+    register(&t, "書店線", &[]);
+    assert!(t.ticks(6).is_empty());
+
+    let page = foreman::web::data::home(&t.reader(), t.now)
+        .unwrap()
+        .to_string();
+    let why = "專案「foreman」還沒對到主線";
+    for said in ["還沒自動開", "還沒開成一批"] {
+        assert!(page.contains(&format!("{said}：{why}")), "{said}\n{page}");
+    }
+    assert!(!page.contains("foreman mainline"), "{page}");
+
+    let small = || {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .args(["small", "list", "--db"])
+            .arg(&t.db)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let db = t.db.display();
+    let fix = format!("{why}，先 foreman mainline set <主線> --project foreman --db {db}");
+    t.shows(left, &[&format!("還沒自動開：{fix}")]);
+    assert_eq!(small().matches(&fix).count(), 3, "{}", small());
+    let shown = t.shows(from, &[]);
+    assert!(!shown.contains("mainline set"), "{shown}");
+
+    // 「不分專案」對不到主線，沒有指令可以補。
+    let none = "還沒開成一批：「不分專案」看不出屬於哪條主線";
+    sql(
+        &t,
+        &format!("UPDATE chores SET project = '不分專案', note = '{none}'"),
+    );
+    let said = small();
+    assert!(said.contains("看不出屬於哪條主線"), "{said}");
+    assert!(!said.contains("mainline set"), "{said}");
+}
+
+/// 換日子時另外那件開不成：AI 說的與程式說的分兩行，兩件工作都是；開不成的原因附怎麼補。
+#[test]
+fn why_it_was_not_put_off_is_not_the_words_of_the_ai() {
+    let mut t = stage("two-voices");
+    let mut asked = 0;
+    let why = a_leftover_not_yet_due(&mut t, None, &|t| register(t, "書店線", &[]));
+    assert!(why.is_err());
+    let db = t.db.display().to_string();
+    for job in 1..=t.reader().jobs().unwrap().len() {
+        let shown = t.shows(job as JobId, &[]);
+        if !shown.contains("AI 看過") {
+            continue;
+        }
+        asked += 1;
+        let lines: Vec<&str> = shown.lines().map(str::trim).collect();
+        let at = lines.iter().position(|l| l.starts_with("AI 看過")).unwrap();
+        assert_eq!(lines[at], "AI 看過，說不該自己做：還是舊的");
+        let not_made = "沒有另外排一件：專案「foreman」還沒對到主線，先 foreman mainline set <主線> --project foreman --db ";
+        assert_eq!(lines[at + 1], format!("{not_made}{db}"));
+    }
+    assert_eq!(asked, 2, "來源那件與變成的那件都要印");
 }
 
 /// 一條都沒登記過：照舊什麼都收。跟著原本那件的照樣跟、加在統籌底下的照舊要自己寫。
