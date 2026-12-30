@@ -22,7 +22,7 @@ use foreman::web::press::held;
 use foreman_core::decide::{Event, Status};
 use foreman_core::said::{CASUAL, SETTLED, TALKING};
 use rusqlite::Connection;
-use store_common::{NOW, move_to, passed, snapshot_of};
+use store_common::{NOW, move_to, passed, readable, snapshot_of};
 use talking_common::{Case, TABLE};
 
 const SAID: &str = "沒貨的要不要排後面我再想想";
@@ -81,7 +81,7 @@ fn merging_it_into_one_being_merged_stops_that_one() {
     c.runs("land");
     c.later();
     let seen = {
-        let r = store_common::readable(c.w.reader.job(old).unwrap().unwrap());
+        let r = readable(c.w.reader.job(old).unwrap().unwrap());
         r.row.version
     };
     let into = c.id;
@@ -194,7 +194,7 @@ fn the_button_that_waits_ten_seconds_carries_it() {
     let old = switch(&mut c);
     c.go("merge");
     c.waits("merge");
-    let seen = store_common::readable(c.w.reader.job(old).unwrap().unwrap());
+    let seen = readable(c.w.reader.job(old).unwrap().unwrap());
     let (seen, now) = (seen.row.version, c.later());
     let press = serde_json::json!({
         "format": 4, "button": "B31", "action": "job_merge_into", "job": old, "version": seen,
@@ -316,6 +316,53 @@ fn putting_it_off_carries_it_with_the_words() {
         let ms = foreman::taipei::morning(&day(days).unwrap()).unwrap() - t.now;
         assert_eq!(t.tick_after(ms).started, [job]);
     }
+}
+
+/// 換走之後，編輯器裡的 AI 還照舊的編號記還在談：不收、說換成哪一件。收下的話只留在舊的那件，新的照樣合得進去。
+/// 日子沒到換一天的也是併進（`merged_into`），跟第一段同一條路。
+#[test]
+fn sorting_on_the_one_that_moved_is_refused_and_names_the_new_one() {
+    let refused = |c: &Case, new: JobId| {
+        let before = store_common::dump(&c.w.db);
+        let code = readable(c.w.reader.job(new).unwrap().unwrap()).row.code;
+        let name = code.unwrap_or_else(|| new.to_string());
+        match c.try_sort(TALKING, None, Some(GIST)) {
+            Err(StoreError::SaidRefused { why, .. }) => {
+                assert!(why.contains(&format!("已經換成 {name}，")), "{why}");
+            }
+            other => panic!("要不收：{other:?}"),
+        }
+        assert_eq!(before, store_common::dump(&c.w.db));
+    };
+    let mut c = Case::new("follow-late-merge");
+    let old = switch(&mut c);
+    merge(&c, old);
+    let new = std::mem::replace(&mut c.id, old);
+    refused(&c, new);
+    // 照它說的分到新的那件就擋得到。
+    c.id = new;
+    c.talk();
+    c.go("merge");
+    c.refused(Case::press);
+
+    let mut c = Case::new("follow-late-reopen");
+    c.w.publish(snapshot_of(TABLE, "做一件事"));
+    c.go("merge");
+    let reason = foreman::store::Words::new("先不做").unwrap();
+    c.w.mv(c.id, Move::Drop { reason });
+    // 只是放棄、還沒另開：照收，重新開啟時會帶過去。
+    c.talk();
+    c.later();
+    let act = ReopenAct {
+        job: c.id,
+        actor: c.web(),
+    };
+    let Reopening::Done(new) = c.w.h.reopen(act).unwrap() else {
+        panic!("該開得回來");
+    };
+    refused(&c, new.job);
+    c.id = new.job;
+    assert_eq!(c.sorted().len(), 1);
 }
 
 /// 併進又併進：出處一層一層留著，擋得到最後那件。

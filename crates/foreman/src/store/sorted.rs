@@ -21,7 +21,7 @@
 //! 「AI 讀過、沒有人分過」的也不能沒講一聲就合（`unsorted_read`）：上面同樣那幾處都問，正在合的除外（那時沒有 AI 會讀走話）。
 //! 差別是他在卡上看過那幾句、按了就能合（`apply.rs` 的 `words_left`），不必去編輯器；`tests/store_unsorted.rs` 一條一例。
 //!
-//! 工作換到另一件時整份跟著過去（`follow`）：併進、換日子都經過 `apply.rs` 的 `write`，重新開啟在 `reopen.rs`；`tests/store_follow.rs` 一條一例。
+//! 工作換到另一件時整份跟著過去（`follow`）：併進、換日子都經過 `apply.rs` 的 `write`，重新開啟在 `reopen.rs`；換走之後不再收進舊的那件（`moved_to`）。`tests/store_follow.rs` 一條一例。
 //!
 //! 談定之後不會自己合：程式可能還沒照談定的改（`just_settled`），要他再按一次。
 
@@ -202,6 +202,14 @@ pub(super) fn write_sorted(
     let found: Option<i64> = tx.query_row(sql, [w.job], |r| r.get(0)).optional()?;
     if found.is_none() {
         return Err(StoreError::NoSuchJob(w.job));
+    }
+    if let Some(to) = moved_to(&tx, w.job)? {
+        let to = label(to, code_of(&tx, to)?.as_deref());
+        let line = w.lines.first().map_or(1, |l| l.line);
+        let why = format!(
+            "不收：這件已經換成 {to}，分在這裡擋不到那邊合併。先跑 `foreman job takeover {to}` 讀那件，再分到那件"
+        );
+        return Err(StoreError::SaidRefused { line, why });
     }
     let mut pool = pool(&tx, w.job)?;
     pool.extend(split_talk(&w.talk, &w.talk.typed));
@@ -469,6 +477,22 @@ pub(super) fn follow(
         take_back(tx, now, new)?;
     }
     Ok(())
+}
+
+/// 這件換成了哪一件：併進的那件（日子沒到換一天也是），或重新開啟另開的那件。沒換走是 `None`。換走之後才照舊編號分的，
+/// `follow` 已經抄過、不會再抄：收下的話，還在談只留在舊的這件，新的那件照樣合得進去。
+fn moved_to(conn: &Connection, job: JobId) -> Result<Option<JobId>, StoreError> {
+    let sql = "SELECT merged_into FROM jobs WHERE id = ?1 AND merged_into IS NOT NULL \
+         UNION ALL SELECT max(j.id) FROM jobs j WHERE j.came_from = ?1 \
+           AND EXISTS (SELECT 1 FROM history h WHERE h.job_id = j.id AND h.kind = 'reopened' \
+             AND json_extract(h.note, '$.from') = ?1)";
+    let mut stmt = conn.prepare(sql)?;
+    let all = stmt.query_map([job], |r| r.get::<_, Option<JobId>>(0))?;
+    Ok(all
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .next())
 }
 
 fn count(lines: &[SortLine], same: impl Fn(&SortLine) -> bool) -> usize {

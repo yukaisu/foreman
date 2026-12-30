@@ -238,6 +238,15 @@ impl Case {
 
     /// 他在編輯器說一句，AI 照這樣分。
     pub fn sort(&self, kind: &str, on: Option<i64>, gist: Option<&str>) -> SortDone {
+        self.try_sort(kind, on, gist).unwrap()
+    }
+
+    pub fn try_sort(
+        &self,
+        kind: &str,
+        on: Option<i64>,
+        gist: Option<&str>,
+    ) -> Result<SortDone, StoreError> {
         let at = self.later();
         let quote = format!("第 {at} 刻說的那一句話");
         let mut talk = Talk::default();
@@ -257,7 +266,7 @@ impl Case {
         self.later();
         let job = self.id;
         let lines = vec![line];
-        self.w.h.sort_said(SortWrite { job, lines, talk }).unwrap()
+        self.w.h.sort_said(SortWrite { job, lines, talk })
     }
 
     /// 他在〔對話〕說一句，AI 讀到了。
