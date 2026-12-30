@@ -1998,6 +1998,18 @@ fn waiting_words_you_dropped_are_not_listed_again() {
         (marked("先別合"), marked("欄位也要")),
         (&json!(true), &json!(false))
     );
+    // AI 讀過、你在合併卡上只是看過的那句不算不用了：寫成不用了，等於說你收回了它。
+    w.exec(
+        "UPDATE chat SET run = 1, delivered_at = ?2 WHERE id = ?1",
+        [first, NOW],
+    );
+    let all = data::panel(&w.reader, Ask::Job(id), NOW).unwrap();
+    let chat = all["panel"]["chat"].as_array().unwrap();
+    let seen = chat.iter().find(|c| c["text"] == "先別合").unwrap();
+    assert_eq!(
+        (&seen["read"], &seen["settled"]),
+        (&json!(true), &json!(false))
+    );
 }
 
 /// 停在「GitHub 上還沒合併」、交接列過剩事：按〔放棄〕真的收，那幾件在「最近劃掉的」看得到。

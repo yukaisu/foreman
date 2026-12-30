@@ -15,7 +15,7 @@ mod web_store;
 use foreman::engine::Report;
 use foreman::store::said::{Gave, Said, SaidLeftover, StartCheck};
 use foreman::store::{
-    Act, Actor, GrantWhat, HeldWrite, JobId, Move, ReopenAct, Reopening, StoreError,
+    Act, Actor, GrantWhat, HeldWrite, JobId, Move, ReopenAct, Reopening, StoreError, ThroughStop,
 };
 use foreman::taipei::date;
 use foreman::web::press::held;
@@ -139,6 +139,27 @@ fn only_what_was_ever_open_takes_back_his_consent() {
     }
 }
 
+/// 帶過去的是談定過的，那件開著〔做到好〕、還在寫程式：走到合併要停下等他按，不能自己合。
+/// 只抄每一條的現況就會自己合：看不出它曾經是還在談。
+#[test]
+fn what_was_settled_before_still_stops_one_going_through() {
+    let mut c = Case::new("follow-settled-through");
+    c.talk();
+    c.settle();
+    let old = switch(&mut c);
+    c.tick(GrantWhat::Through);
+    c.go("code");
+    merge(&c, old);
+    c.runs("code");
+    c.go("land");
+    c.waits("merge");
+    assert!(
+        matches!(c.why(), Some(ThroughStop::JustSettled(_))),
+        "{:?}",
+        c.why()
+    );
+}
+
 /// 沒有分過類的併進去，那件什麼都沒變。
 #[test]
 fn nothing_sorted_changes_nothing() {
@@ -243,22 +264,21 @@ fn putting_it_off_carries_it_with_the_words() {
     told(1, "升級之前就說過的一句話", false);
     told(2, &format!("字放大一點點比較好。{SAID}"), true);
     told(3, "按鈕改成藍色的好了", true);
-    let sort = |job, quote: &str, kind: &str, gist: &str| {
-        let line = foreman::store::sorted::SortLine {
-            line: 1,
-            quote: quote.to_string(),
-            kind: kind.to_string(),
-            on: None,
-            gist: Some(gist.to_string()),
-        };
-        let write = foreman::store::sorted::SortWrite {
-            job,
-            lines: vec![line],
-            talk: Default::default(),
-        };
-        t.h.sort_said(write).unwrap();
+    // 隔一陣子又說了一模一樣的一則：各分各的，到了那邊也各指各的。
+    told(4, &format!("字放大一點點比較好。{SAID}"), true);
+    let line = |line| foreman::store::sorted::SortLine {
+        line,
+        quote: SAID.to_string(),
+        kind: TALKING.to_string(),
+        on: None,
+        gist: Some(GIST.to_string()),
     };
-    sort(job, SAID, TALKING, GIST);
+    let write = foreman::store::sorted::SortWrite {
+        job,
+        lines: vec![line(1), line(2)],
+        talk: Default::default(),
+    };
+    t.h.sort_said(write).unwrap();
     for (n, days) in [(1, 9), (2, 20)] {
         let Status::Running { run, .. } = t.status(job) else {
             panic!("沒在跑：{:?}", t.status(job));
@@ -281,14 +301,17 @@ fn putting_it_off_carries_it_with_the_words() {
 
         let reader = t.reader();
         let stops = reader.still_talking_at_merge(job).unwrap().unwrap();
-        assert_eq!(stops.list.len(), 1, "第 {n} 次");
+        assert_eq!(stops.list.len(), 2, "第 {n} 次");
         let chat = reader.chat_of(job).unwrap();
-        let line = chat.iter().find(|c| c.text.contains(SAID)).unwrap();
-        assert_eq!(rows(&t.db, job)[0].2, format!("chat:{}#1", line.id));
+        let both = chat.iter().filter(|c| c.text.contains(SAID));
+        let both: Vec<String> = both.map(|c| format!("chat:{}#1", c.id)).collect();
+        let srcs: Vec<String> = rows(&t.db, job).into_iter().map(|r| r.2).collect();
+        assert_eq!(srcs, both);
         let left: Vec<String> = (reader.to_sort(job).unwrap().into_iter())
             .map(|s| s.text)
             .collect();
-        assert_eq!(left, ["字放大一點點比較好", "按鈕改成藍色的好了"]);
+        let again = "字放大一點點比較好";
+        assert_eq!(left, [again, "按鈕改成藍色的好了", again]);
         // 到了那天，新的那件開始跑，才能再往後排。
         let ms = foreman::taipei::morning(&day(days).unwrap()).unwrap() - t.now;
         assert_eq!(t.tick_after(ms).started, [job]);

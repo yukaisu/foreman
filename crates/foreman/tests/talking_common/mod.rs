@@ -1,5 +1,5 @@
 //! 他說過的話分類、還在談就不能合併的共用場景：一件走得到合併的工作、他說話、AI 分、按各種鈕。
-//! `store_still_talking`、`store_unsorted` 用。邊界：真的資料檔與寫入的執行緒，格子的結果由測試交。
+//! `store_still_talking`、`store_unsorted`、`store_follow` 用。邊界：真的資料檔與寫入的執行緒，格子的結果由測試交。
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
 use super::store_common::{dump, readable};

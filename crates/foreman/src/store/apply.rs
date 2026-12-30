@@ -1472,7 +1472,7 @@ fn drop_change(
 }
 
 /// 併進的對象：要是別件、存在、還沒被放棄（做完的可以）。回它現在的標題。
-/// 不看對象的狀態：狀態讀不出來的對象也併得進去（它只是被指到，不會被改）。
+/// 不看對象的狀態：狀態讀不出來的對象也併得進去。併過去之後分好類的話會接到它後面，還在談的會收回它的同意（`sorted.rs` 的 `follow`）。
 /// 查和寫在同一筆 IMMEDIATE 交易、寫入只有一條執行緒，中間不會被改掉。
 fn merge_target(tx: &Transaction, id: JobId, into: JobId) -> Result<String, StoreError> {
     let bad = |detail: &str| StoreError::BadMergeTarget {
