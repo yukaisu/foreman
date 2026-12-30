@@ -100,7 +100,9 @@ fn every_kind_of_job_can_be_taken_over() {
         }
     }
     assert!(bad > 0, "沒有讀不出來的樣本");
-    for want in ["show", "retry", "start", "give", "criteria", "takeover"] {
+    for want in [
+        "show", "retry", "start", "give", "criteria", "takeover", "edit",
+    ] {
         assert!(subs.contains(want), "說明裡沒有 job {want}：{subs:?}");
     }
     assert_eq!(before, dump(&w), "接手只讀");
@@ -127,6 +129,42 @@ fn a_gate_shows_what_the_user_is_asked_to_look_at() {
         part(&merge, "怎麼帶使用者談").contains("同意按〔合併〕，要改按〔退回去修〕"),
         "{merge}"
     );
+}
+
+/// 他說目標改了：還沒結束的每一件都教怎麼改，先只看、給他看過對不上的才寫，退回請他本人按；已經結束的叫他另開一件，不教。
+/// 那行指令真的跑，印的是只看的那次。
+#[test]
+fn the_guide_teaches_how_to_change_the_goal() {
+    let w = World::full("takeover-goal");
+    let goal = w.dir.join("goal.txt");
+    std::fs::write(&goal, "看得到哪家店有貨").unwrap();
+    for (key, taught) in [
+        ("approve_plan", true),
+        ("merge", true),
+        ("lead_done", true),
+        ("finished", false),
+        ("merged", false),
+    ] {
+        let said = takeover(&w.db, &w.ids[key].to_string()).1;
+        let how = part(&said, "怎麼帶使用者談");
+        let line = how.split('`').find(|c| c.contains(" edit "));
+        assert_eq!(line.is_some(), taught, "{key}：{how}");
+        let Some(line) = line else { continue };
+        let order = [
+            "這次只看不寫",
+            "對不上的每一處",
+            "他說要改，才下",
+            "退回由他本人按",
+        ];
+        let at: Vec<_> = order.iter().map(|s| how.find(s)).collect();
+        assert!(at.iter().all(Option::is_some) && at.is_sorted(), "{how}");
+        let before = dump(&w);
+        let line = line.replace("<檔>", goal.to_str().unwrap());
+        let out = Command::new("sh").args(["-c", &line]).output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.starts_with("還沒改：工作 "), "{key}：{text}");
+        assert_eq!(dump(&w), before, "{key}：只看卻寫了");
+    }
 }
 
 /// 說明照這件真的停在哪挑：按不到的按鈕不叫他按，不是他核准的不說他核准過。
