@@ -3,7 +3,7 @@
 //!
 //! 每 `LOOK` 看一次，四道都過才清（都在 `sweep` 這一支裡，沒有別的地方會搬）：
 //! 1. 停著等你、從 `IDLE` 之前就在等（`Reader::stopped_before`；移到暫停、在等別件或日期的不算）。
-//! 2. 認得出是編譯結果：`target` 底下直接有 `.cargo-lock` 的資料夾（編譯工具自己放的）。捷徑一律不跟。
+//! 2. 資料夾是這件的（`j<工作>.owner` 對得上），而且認得出是編譯結果：`target` 底下直接有 `.cargo-lock` 的資料夾（編譯工具自己放的）。捷徑一律不跟。
 //! 3. 被 `.gitignore` 略過、裡面沒有檔進版控（`workspace::safe_to_drop`）。
 //! 4. 沒有程式的工作位置或執行檔在那件的任一份裡（讀 `/proc`）；有就兩份都不清。
 //!
@@ -20,6 +20,7 @@
 
 use crate::store::read::Reader;
 use crate::store::{JobId, Millis};
+use crate::worker::watch::owned_by;
 use crate::workspace::{self, Places, git};
 use std::io::ErrorKind;
 use std::marker::PhantomData;
@@ -28,13 +29,14 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-/// 停著等你多久才清（使用者 2026-12-30 定的）。
+/// 停著等你多久才清（使用者 2026-12-30 定的）。什麼時候改：你常在剛清掉之後才回覆、嫌重編太久時加長，由使用者決定。
 pub const IDLE: Millis = 2 * 60 * 60 * 1000;
 /// 多久看一次。多等 5 分鐘沒差，每秒看只是多讀硬碟；什麼時候改：硬碟真的常常差這幾分鐘時。
 pub const LOOK: Duration = Duration::from_secs(300);
 /// 看一輪叫的 git 全部加起來最多多久。平常一個幾毫秒；AI 碰得到自己那份，不能讓巡查一直等（首頁滿 120 秒會寫「卡住了」）。
+/// 什麼時候改：正常的 repo 常印「時間到了沒回」時放寬。
 const GIT: Duration = Duration::from_secs(10);
-/// 從 `target` 往下找幾層。這個 repo 自己最深的是 `guard-compare/<版本>/debug` 三層，多留一層。
+/// 從 `target` 往下找幾層。這個 repo 自己最深的是 `guard-compare/<版本>/debug` 三層，多留一層。什麼時候改：有專案的編譯結果放得更深時加。
 const DEEP: usize = 4;
 /// 編譯工具在編譯結果的資料夾裡放的鎖檔，靠它認。
 const MARK: &str = ".cargo-lock";
@@ -126,8 +128,8 @@ impl BuildSweep {
         };
         let mut found = Vec::new();
         git::until(Instant::now() + GIT, || {
-            for (job, name) in jobs {
-                match self.copies(job) {
+            for (job, name, created_at) in jobs {
+                match self.copies(job, created_at) {
                     Ok(copies) if copies.iter().all(|c| c.builds.is_empty()) => {}
                     Ok(copies) => found.push((job, name, copies)),
                     Err(e) => bad.push(format!("{name} 的編譯結果先不清：{e}")),
@@ -172,8 +174,11 @@ impl BuildSweep {
         (done, bad)
     }
 
-    /// 一件工作的兩份，各有哪些可以清。
-    fn copies(&self, job: JobId) -> Result<Vec<Copy>, String> {
+    /// 一件工作的兩份，各有哪些可以清。歸屬記號對不上的是舊工作留下的（換回較早的備份之後編號會重來），不碰。
+    fn copies(&self, job: JobId, created_at: Millis) -> Result<Vec<Copy>, String> {
+        if !owned_by(&self.places.work, job, created_at)? {
+            return Ok(Vec::new());
+        }
         let control = self.places.control(job);
         let two = [
             (self.places.ai(job), &self.places.work),

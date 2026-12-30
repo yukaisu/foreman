@@ -7,7 +7,8 @@
 //! 4. 真的 `foreman run` 有接上。
 //!
 //! 保護不到：別的帳號的程式在用（讀不到它的 `/proc`）；程式的位置在別處、只是開著裡面的檔；
-//! 「搬走跟起工人在同一條執行緒」由型別守（`BuildSweep` 搬不到別條，編不過），這裡不測。
+//! 「搬走跟起工人在同一條執行緒」由型別守（`BuildSweep` 搬不到別條，編不過），這裡不測；
+//! 「刪檔不在巡查那條執行緒、同時最多一條」：要靠比快慢才看得出來，不穩定，靠審查。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -20,6 +21,7 @@ use foreman::store::{Actor, JobId, Millis, Move, Shelf, WaitOn, WaitWrite};
 use foreman::workspace::Places;
 use foreman_core::decide::Event;
 use rusqlite::Connection;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -68,8 +70,21 @@ fn build_in(dir: &Path) {
     write(&dir.join("deps/a.rlib"), "編出來的");
 }
 
+/// 歸屬記號：這個編號的資料夾是哪一件的（照建立時間認）。
+fn own(places: &Places, job: JobId, created_at: Millis) {
+    let owner = format!("{{\"format\":1,\"created_at\":{created_at}}}");
+    write(&places.work.join(format!("j{job}.owner")), &owner);
+}
+
+fn created_at(db: &Path, job: JobId) -> Millis {
+    let sql = "SELECT created_at FROM jobs WHERE id = ?1";
+    let conn = Connection::open(db).unwrap();
+    conn.query_row(sql, [job], |r| r.get(0)).unwrap()
+}
+
 /// 一件工作的兩份：程式、檢查留下的東西、編譯結果。AI 那份另有還沒提交的改動。
-fn copies(places: &Places, job: JobId) {
+fn copies(places: &Places, job: JobId, created_at: Millis) {
+    own(places, job, created_at);
     let control = places.control(job);
     write(&control.join(".gitignore"), "target/\n");
     write(&control.join("src/lib.rs"), "pub fn a() {}\n");
@@ -103,7 +118,7 @@ impl Rig {
     /// 一件在跑的，兩份都編過。
     fn running(&self) -> JobId {
         let job = self.h().open_job(started_walk_job("示範", true)).unwrap();
-        copies(&self.places, job);
+        copies(&self.places, job, created_at(&self.db, job));
         job
     }
 
@@ -214,7 +229,7 @@ fn only_jobs_stopped_for_you_are_cleared() {
         asking,
     );
     let queued = h.open_job(store_common::walk_job("排隊", true)).unwrap();
-    copies(&r.places, queued);
+    copies(&r.places, queued, created_at(&r.db, queued));
     move_to(&h, queued, Move::To(Shelf::ThisWeek), P).unwrap();
     let half = r.running();
     move_to(&h, half, Move::To(Shelf::Paused), P).unwrap();
@@ -327,16 +342,15 @@ fn a_new_build_in_the_same_place_survives() {
     for top in [&r.places.work, &r.places.repos] {
         write(&top.join(TRASH).join("j9-1-1/deps/old"), "上次剩的");
     }
-    // 唯讀的資料夾也要刪得掉。
-    let stuck = r.places.work.join(TRASH).join("j9-1-1/deps");
-    let mut ro = std::fs::metadata(&stuck).unwrap().permissions();
-    ro.set_readonly(true);
-    std::fs::set_permissions(&stuck, ro).unwrap();
 
     let (mut s, at) = (r.sweep(), Instant::now());
-    let mut lines = s.patrol(LONG_AFTER, at);
-    assert_eq!(r.left(job), [false; 2], "回來時就搬走了，不等刪完");
     let debug = r.places.ai(job).join("target/debug");
+    // 先打開著：之後問系統它現在叫什麼，分得出是搬走再刪，還是在原位直接刪。
+    let open = std::fs::File::open(&debug).unwrap();
+    let mut lines = s.patrol(LONG_AFTER, at);
+    let now = std::fs::read_link(format!("/proc/self/fd/{}", open.as_raw_fd())).unwrap();
+    assert!(now.starts_with(r.places.work.join(TRASH)), "{now:?}");
+    assert_eq!(r.left(job), [false; 2]);
     build_in(&debug);
     let new = fingerprint(&debug);
     lines.extend(look(&mut s, LONG_AFTER, at));
@@ -417,6 +431,18 @@ fn only_recognised_builds_go() {
     assert!(target.join("web-shots/a.png").is_file());
 }
 
+/// 換回較早的備份之後編號會重來，磁碟上同號的可能是舊工作的：記號對不上、沒有記號的都不碰。
+#[test]
+fn folders_of_an_older_job_with_the_same_number_stay() {
+    let r = rig("sweep-owner");
+    let (other, none, mine) = (r.waiting(), r.waiting(), r.waiting());
+    own(&r.places, other, created_at(&r.db, other) - 1);
+    std::fs::remove_file(r.places.work.join(format!("j{none}.owner"))).unwrap();
+    let lines = look(&mut r.sweep(), LONG_AFTER, Instant::now());
+    assert_eq!(lines, [cleared(mine)]);
+    assert_eq!([r.left(other), r.left(none)], [[true; 2]; 2]);
+}
+
 /// 剛開好、還沒取回過的工作沒有 `foreman-ai-index`：編譯結果裡有檔進了版控照樣認得。
 #[test]
 fn a_tracked_file_is_seen_before_the_first_collect() {
@@ -430,6 +456,7 @@ fn a_tracked_file_is_seen_before_the_first_collect() {
     let job = w.handle().open_job(started_walk_job("示範", true)).unwrap();
     workspace_common::assert_passed(s.act(job, 1, "open-workspace"));
     let two = [s.ai(job), s.control(job)];
+    own(&s.places, job, created_at(&db, job));
     assert!(!two[1].join(".git/foreman-ai-index").exists());
     for copy in &two {
         assert!(copy.join("target/debug/deps/a.rlib").is_file());
@@ -537,7 +564,7 @@ fn foreman_run_clears_a_job_left_waiting() {
     drop(w);
     store_common::wait_lock_released(&db);
     let places = Places::beside_work(&foreman::cmd_run::work_dir(&db));
-    copies(&places, job);
+    copies(&places, job, ago);
     let empty = dir.join("empty");
     std::fs::create_dir(&empty).unwrap();
     let log = dir.join("run.log");
