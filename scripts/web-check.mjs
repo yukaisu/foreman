@@ -4161,7 +4161,7 @@ async function checkFixes(browser, srvUrl, doc) {
         const why = [await cell('做到好'), await cell('自己合')];
         if (JSON.stringify(why) !== JSON.stringify(c.why)) no(`停下的原因是 ${JSON.stringify(why)}`);
         const foot = await page.textContent('#panel .pf');
-        const told = foot.includes(`還有 2 件沒談定，先不合：${GISTS[0]}（`) && foot.includes('談定它，再回來按');
+        const told = foot.includes(`還有 2 件沒談定，先不合：${GISTS[0]}（`) && foot.includes('說你的決定、再按〔退回去修〕；或在編輯器打「接手 ') && foot.includes('談定，再回來按');
         if (told !== c.talks) no(`按鈕下面寫「${foot}」`);
         if (!(await page.$('#panel .pf [data-button="B24"]'))) no('〔合併〕不見了');
         const wide = await page.$eval('#panel .pf', (e) => e.scrollWidth - e.clientWidth);
@@ -4408,6 +4408,8 @@ async function checkFixes(browser, srvUrl, doc) {
       { f: 'from-store', id: closed.id, how: 'rerun', code: 'B21', first: '送回去修', go: '這幾句不用了，放行重跑', say: ['直接交給寫程式的 AI。', '〔這幾句不用了，放行重跑〕：你看過了', OUT] },
     ];
     const LONG = `匯出的欄位照這個順序：${'書名、作者、出版社、定價、庫存；'.repeat(20)}`.slice(0, 300);
+    // 只剩 AI 讀過、沒有人分過談定了沒的（`read`）：按鈕與先後跟平常的合併卡一樣，只換標題與那顆的字。
+    CARDS.push({ ...CARDS[0], how: 'read', read: true, first: '這幾句看過了，合併', go: '退回去修', say: [] });
     const LISTS = { two: ['先別合，還要加匯出', '欄位也要'], many: [LONG, ...Array.from({ length: 9 }, (_, i) => `第 ${i + 2} 句：這頁還要再改一個地方`)] };
     let card = null;
     let list = null;
@@ -4417,7 +4419,7 @@ async function checkFixes(browser, srvUrl, doc) {
       const job = (body.snapshot ?? body).jobs.find((j) => j.id === card.id);
       // 前一頁定時重抓首頁時，卡已經換成下一張，那一包裡沒有這件：原樣回。
       if (!job) return r.fulfill({ response: res, json: body });
-      job.words = list.map((text, i) => ({ at: job.changed_at + i, text }));
+      job.words = list.map((text, i) => ({ at: job.changed_at + i, text, read: card.read === true }));
       // 頁頂的系統提醒跟這張卡無關，窄畫面上會把整張卡往下推：這裡先拿掉。
       (body.snapshot ?? body).health = [];
       job.buttons[card.code].check = { ...(job.buttons[card.code].check ?? {}), said: 77 };
@@ -4451,11 +4453,11 @@ async function checkFixes(browser, srvUrl, doc) {
               fill: document.querySelector('#panel .pf textarea')?.value ?? null,
             };
           });
-          if (got.head !== `你說過、還沒有 AI 照做的（${texts.length} 句）` || JSON.stringify(got.texts) !== JSON.stringify(texts) || !got.top || got.cut) no(`清單是「${got.head}」${got.texts.length} 句、在最上面 ${got.top}、截短 ${got.cut}`);
+          if (got.head !== `你說過、${card.read ? '沒有人看過談定了沒' : '還沒有 AI 照做'}的（${texts.length} 句）` || JSON.stringify(got.texts) !== JSON.stringify(texts) || !got.top || got.cut) no(`清單是「${got.head}」${got.texts.length} 句、在最上面 ${got.top}、截短 ${got.cut}`);
           if (got.labels[0] !== card.first || got.labels[1] !== card.go || got.blue.join('、') !== card.first) no(`按鈕是「${got.labels.join('、')}」、藍的是「${got.blue.join('、')}」`);
           if (!got.seen || !got.list) no(`不捲動看得到第一顆按鈕 ${got.seen}、清單 ${got.list}`);
           for (const t of card.say) if (!got.foot.includes(t)) no(`說明少了「${t}」`);
-          if (card.how !== 'card' && got.fill !== '照我在對話說的改') no(`〔送回去修〕那格先填的是「${got.fill}」`);
+          if (!['card', 'read'].includes(card.how) && got.fill !== '照我在對話說的改') no(`〔送回去修〕那格先填的是「${got.fill}」`);
           const m = await measure(page);
           if (m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
           await shot(page, `words-${card.how}-${size}-${width}`);
@@ -4470,7 +4472,7 @@ async function checkFixes(browser, srvUrl, doc) {
           if (card.code !== 'B24') list = [];
           await page.click(go);
           if (card.code === 'B24') {
-            if ((await page.textContent(go)) !== `確定${card.go}？`) no(`按一下變成「${await page.textContent(go)}」`);
+            if ((await page.textContent(go)) !== `確定${card.read ? card.first : card.go}？`) no(`按一下變成「${await page.textContent(go)}」`);
             await page.waitForTimeout(CONFIRM_GAP_MS + 100);
             list = [];
             await page.click(go);
@@ -4478,8 +4480,8 @@ async function checkFixes(browser, srvUrl, doc) {
           await page.waitForTimeout(300);
           const out = sent.filter((b) => b.button === card.code);
           if (out.length !== 1 || out[0].check?.said !== 77) no(`送出的是 ${JSON.stringify(out)}，該帶著最後一句的編號`);
-          if (card.how === 'card') await page.click(`${foot} button[data-button="B26"]`);
-          const left = await page.inputValue(card.how === 'card' ? `${foot} .reason input` : `${foot} textarea`, { timeout: 2000 }).catch(() => null);
+          if (card.code === 'B24' && card.f === 'normal') await page.click(`${foot} button[data-button="B26"]`);
+          const left = await page.inputValue(card.f === 'normal' ? `${foot} .reason input` : `${foot} textarea`, { timeout: 2000 }).catch(() => null);
           if (left !== '' || (await page.$('#panel .words'))) no(`話處理掉之後，先填好的那句還留著「${left}」`);
         }
       }
@@ -5210,7 +5212,7 @@ const SIDE_SHORT = { undecided: '未定', later: '以後', paused: '暫停', don
 const OPEN_SAY = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看 AI 的回覆', conclusion: '看結論', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推' };
 const GRANT_SAY = {
   plan: '你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准。勾的時候已經交出來的那份照舊停下等你核准，退回重寫的那份才會自己過；核准過的完成條件有變會先停下給你看',
-  merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你；你在〔對話〕說的話還沒有 AI 照做時會先停下',
+  merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你；你在〔對話〕說的話還沒有 AI 照做、或沒有人看過談定了沒時會先停下',
 };
 const OTHER_SAY = { gate_unknown: 'AI 停在一個要你點頭的地方，但沒說是什麼事', after_cancelled: '這件原本要等的那件被取消了，還要做嗎？' };
 const NO_ASKS_SAY = 'AI 停下來了，沒寫原因；打開摘要看它做到哪';

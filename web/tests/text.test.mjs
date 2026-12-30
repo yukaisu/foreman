@@ -13,7 +13,7 @@ import {
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
   criteriaChanges, criteriaHead, decided, howRow, howTop, planHalves, returnAsk, criteriaStale, criteriaVerdict, unreviewedText, seenText, othersOf, unseenOf,
   deniedAct, deniedWho,
-  THROUGH_STOP, agreedLine, talkingLine, throughLine, throughStopText, throughSure, lookLine, lookOff, planTip,
+  THROUGH_STOP, agreedLine, settleLabel, talkingLine, wordsHead, throughLine, throughStopText, throughSure, lookLine, lookOff, planTip,
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -951,6 +951,10 @@ test('還有沒談定的：合併卡寫是哪幾件、怎麼解；〔做到好�
   assert.equal(talkingLine({ id: 7, talking: [] }, NOW, TZ), null);
   const when = whenLabel(NOW, NOW, TZ);
   assert.equal(talkingLine({ id: 7, code: 'C1024', talking }, NOW, TZ), `還有 2 件沒談定，先不合：沒貨的排哪（${when}「我再想想」）；字多大（${when}「字先不要決定」）。在編輯器打「接手 C1024」談定它，再回來按。`);
+  // 不開編輯器的走法：引用的按鈕要是這張卡上有的那顆。
+  const at = (more) => talkingLine({ id: 7, code: 'C1024', talking, ...more }, NOW, TZ);
+  assert.match(at({ you: { kind: 'merge' } }), /。在〔對話〕說你的決定、再按〔退回去修〕；或在編輯器打「接手 C1024」談定，再回來按。$/);
+  assert.match(at({ you: { kind: 'failed' }, buttons: { B77: { can: true } } }), /再按〔送回去修〕；或在編輯器打/);
   const job = (why, raw, more = {}) => ({ place: 'this_week', you: { kind: 'merge' }, through: { at: NOW, stopped: { why, raw } }, ...more });
   // 還有話沒照做時，先講沒談定的。
   const words = [{ at: NOW, text: '先別合' }];
@@ -958,6 +962,18 @@ test('還有沒談定的：合併卡寫是哪幾件、怎麼解；〔做到好�
   assert.equal(throughLine(job('just_settled', '沒貨的排後面'), TZ), '停下來了：剛談定 1 件，程式可能還沒照著改：沒貨的排後面');
   const ticked = { you: { kind: 'merge' }, grants: { merge: true }, through: null, words, talking };
   assert.equal(agreedLine(ticked), '停下來了：還有 2 件沒談定：沒貨的排哪；字多大');
+});
+
+test('AI 讀過、沒有人分過的話：標題、按鈕與停下的原因換字；兩種都有時每句註明，按鈕照舊', () => {
+  const [unread, read] = [{ at: NOW, text: '先別合', read: false }, { at: NOW, text: '我再想想', read: true }];
+  const job = (...words) => ({ place: 'this_week', you: { kind: 'merge' }, grants: { merge: true }, through: null, words });
+  const shown = (j) => { const [title, note] = wordsHead(j); return [title, ...j.words.map(note), settleLabel(j, '合併'), agreedLine(j)]; };
+  assert.deepEqual(shown(job(unread)), ['你說過、還沒有 AI 照做的（1 句）', null, '這幾句不用了，合併', '停下來了：上面那幾句還沒有 AI 照做']);
+  assert.deepEqual(shown(job(read)), ['你說過、沒有人看過談定了沒的（1 句）', null, '這幾句看過了，合併', '停下來了：上面那幾句沒有人看過談定了沒']);
+  assert.deepEqual(shown(job(unread, read)), ['你說過、還沒處理好的（2 句）', null, '（AI 讀過，沒有人看過談定了沒）', '這幾句不用了，合併', '停下來了：上面那幾句還沒有 AI 照做']);
+  assert.equal(settleLabel(job(), '合併'), '合併');
+  const through = { at: NOW, stopped: { why: 'unsorted', raw: null } };
+  assert.equal(throughLine({ ...job(read), through }, TZ), '停下來了：上面那幾句沒有人看過談定了沒');
 });
 
 test('agreedLine：只勾〔檢查過了就自己合〕、停在合併、有話沒照做或改到指定的檔才寫為什麼停', () => {

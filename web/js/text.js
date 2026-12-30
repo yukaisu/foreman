@@ -1005,6 +1005,8 @@ export const retryLast = (r, now, timeZone) => `${whenLabel(r.give_up_at, now, t
 const WORDS_WAIT = `你在〔對話〕說的話${NOT_DONE}`;
 const WORDS_STOP = `${WORDS_WAIT}，看過再決定要不要合`;
 const WORDS_ABOVE = '停下來了：上面那幾句還沒有 AI 照做';
+const UNSORTED = '沒有人看過談定了沒';
+const UNSORTED_ABOVE = `停下來了：上面那幾句${UNSORTED}`;
 // 一行一件（後端的 `raw`）→ [幾件, 接成一句]。
 const each = (raw) => [raw.split('\n').length, raw.split('\n').join('；')];
 export const THROUGH_STOP = {
@@ -1020,6 +1022,7 @@ export const THROUGH_STOP = {
   only_you: ['改到你指定要自己按合併的檔'],
   just_settled: ['剛談定的事，程式可能還沒照著改', (raw) => `剛談定 ${each(raw)[0]} 件，程式可能還沒照著改：${each(raw)[1]}`],
   words_waiting: [WORDS_STOP],
+  unsorted: [`你在〔對話〕說的話${UNSORTED}，看過再決定要不要合`],
   other: ['停在合併，等你按'],
 };
 export function throughStopText(stopped) {
@@ -1032,18 +1035,29 @@ export function throughStopText(stopped) {
 // 開著從幾點起；沒開、時間讀不懂是 null。
 export const throughSince = (job, timeZone) => (isTime(job?.through?.at) ? `${clock(job.through.at, timeZone)} 起` : null);
 
-// 按了就會合進去時，你在〔對話〕說過、還沒有 AI 照做的話（整包的 `words`）；其他時候後端給空的。
+// 按了就會合進去時，你在〔對話〕說過、還沒處理好的話（整包的 `words`）：還沒有 AI 照做的，與 AI 讀過、沒有人分過談定了沒的（`read` 真）。其他時候後端給空的。
 export const waitingWords = (job) => listOf(job?.words);
+// 其中還沒有 AI 照做的：退回去修時會帶給 AI 的只有這些。
+export const unreadWords = (job) => waitingWords(job).filter((w) => w.read !== true);
+// 卡片最上面那塊的標題，與每句後面要不要註明是哪一種（兩種都有才註明）：[標題, (w) => 註明或 null]。
+export function wordsHead(job) {
+  const [all, unread] = [waitingWords(job).length, unreadWords(job).length];
+  if (unread === all) return [`你說過、${NOT_DONE}的（${all} 句）`, () => null];
+  if (!unread) return [`你說過、${UNSORTED}的（${all} 句）`, () => null];
+  return [`你說過、還沒處理好的（${all} 句）`, (w) => (w.read === true ? `（AI 讀過，${UNSORTED}）` : null)];
+}
 // 按了就會合進去、卻還有你說過沒談定的事（整包的 `talking`）：〔合併〕按了不收，先寫是哪幾件、怎麼解。沒有是 null。
 export function talkingLine(job, now, timeZone) {
   const list = listOf(job?.talking);
   if (!list.length) return null;
   const all = list.map((t) => `${t.gist}（${whenLabel(t.at, now, timeZone)}「${t.quote}」）`).join('；');
-  return `還有 ${list.length} 件沒談定，先不合：${all}。在編輯器打「接手 ${job.code ?? job.id}」談定它，再回來按。`;
+  const back = atMerge(job) ? '退回去修' : job.buttons?.B77 ? '送回去修' : null;
+  const how = `在編輯器打「接手 ${job.code ?? job.id}」談定`;
+  return `還有 ${list.length} 件沒談定，先不合：${all}。${back ? `在〔對話〕說你的決定、再按〔${back}〕；或${how}` : `${how}它`}，再回來按。`;
 }
 
-// 會合進去的那顆叫什麼：有這種話時前面加「這幾句不用了，」，沒有就照原字。引用按鈕名的句子也用它，兩邊才對得上。
-export const settleLabel = (job, label) => (waitingWords(job).length ? `這幾句不用了，${label}` : label);
+// 會合進去的那顆叫什麼：還有沒有 AI 照做的，前面加「這幾句不用了，」；只剩沒人分過的加「這幾句看過了，」；都沒有就照原字。引用按鈕名的句子也用它，兩邊才對得上。
+export const settleLabel = (job, label) => (unreadWords(job).length ? `這幾句不用了，${label}` : waitingWords(job).length ? `這幾句看過了，${label}` : label);
 
 // 按了〔繼續〕（B38）的結果：回到本週還不會動，接著要按哪顆照後端回的那件寫。
 export const resumedText = (job) => `回到本週了，再按${job?.approved_waiting_start === true ? '〔開始寫程式〕，然後按〔開始〕，' : '〔開始〕'}就從停下的地方接著走`;
@@ -1059,6 +1073,7 @@ export function throughLine(job, timeZone) {
   if (waitingWords(job).length && job.through.stopped.why !== 'still_talking') {
     const { why } = job.through.stopped;
     if (why === 'words_waiting') return WORDS_ABOVE;
+    if (why === 'unsorted') return UNSORTED_ABOVE;
     if (why === 'not_latest') return `停下來了：PR 上的不是最新那一版，按〔${settleLabel(job, '合併')}〕會合進這個舊版。要最新的就按〔${atMerge(job) ? '退回去修' : '送回去修'}〕，做到好會跟著停`;
   }
   return `停下來了：${throughStopText(job.through.stopped)}`;
@@ -1070,7 +1085,7 @@ export function agreedLine(job, facts) {
   if (job.grants?.merge !== true || job.through || !atMerge(job)) return null;
   const talks = listOf(job.talking).map((t) => t.gist);
   if (talks.length) return `停下來了：${throughStopText({ why: 'still_talking', raw: talks.join('\n') })}`;
-  if (waitingWords(job).length) return WORDS_ABOVE;
+  if (waitingWords(job).length) return unreadWords(job).length ? WORDS_ABOVE : UNSORTED_ABOVE;
   const yours = facts?.only_you;
   return yours?.total > 0 && !yours.pressed ? `停下來了：${throughStopText({ why: 'only_you' })}` : null;
 }

@@ -389,6 +389,14 @@ fn a_gate_shows_what_the_user_is_asked_to_look_at() {
         part(&merge, "怎麼帶使用者談").contains("同意按〔合併〕，要改按〔退回去修〕"),
         "{merge}"
     );
+    // AI 讀過、沒有人分過類的：先教分好，那顆這時叫另一個名字。
+    w.you_said(w.ids["merge"], "沒貨的排在後面好不好");
+    w.all_heard(w.ids["merge"]);
+    let how = part(&said("merge"), "怎麼帶使用者談").to_string();
+    assert!(
+        how.contains("叫〔這幾句看過了，合併〕。同意按〔合併〕，要改按〔退回去修〕"),
+        "{how}"
+    );
 }
 
 /// 他說目標改了：還沒結束的每一件都教怎麼改，先只看、給他看過對不上的才寫，退回請他本人按；已經結束的叫他另開一件，不教。
@@ -813,6 +821,12 @@ const BUTTONS: &[(&str, &str, &str, &str)] = &[
         "〔這幾句不用了，合併〕",
         "text.js",
         "`這幾句不用了，${label}`",
+        "B24",
+    ),
+    (
+        "〔這幾句看過了，合併〕",
+        "text.js",
+        "`這幾句看過了，${label}`",
         "B24",
     ),
     ("〔交回 wf〕", "views.js", "b('B22', '交回 wf'", "B22"),

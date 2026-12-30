@@ -461,6 +461,11 @@ fn guide(
     };
     // 有話還沒人照做時，面板上〔合併〕換了名字，按下去那幾句就作廢。`back` 是退回的那顆，兩種卡叫不同名字。
     let merge = |ok: String, back: Option<&str>| {
+        if panel.unsorted {
+            return format!(
+                "他說過的話還有沒分類的，先照〈還沒分類〉那段分好；沒分好之前，要合的那顆叫〔這幾句看過了，合併〕。{ok}"
+            );
+        }
         if !panel.words {
             return ok;
         }
