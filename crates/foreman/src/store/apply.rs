@@ -50,8 +50,8 @@
 //! - 合併那關的核准一定要帶你看到的是 PR 哪一版（`unseen_merge`）：只有網頁〔合併〕帶，指令核准回 `MergeOnWeb`、
 //!   什麼都不寫。檢查在 `apply_in`、跟寫入同一筆交易，指令自己寫或交給控制程式寫都經過；拿掉 `tests/merge_on_web.rs` 會紅。
 //! - 看結論那關的核准，除了帶你看到的是哪一份，那一版還要記過給你看過（`conclusion.rs`）；拿掉 `tests/conclusion.rs` 會紅。
-//! - 按了就會合進去的核准與重試，你說過、還沒有 AI 照做的話要先看過（`words_left`）：帶你看到的最後一句是哪一句，
-//!   那句與更早的收成不用了，還有剩就不收。會不會合進去只問 `github::merges_next`，畫面列不列也問它。
+//! - 按了就會合進去的核准與重試，你說過、還沒有 AI 照做的話，與 AI 讀過、沒有人分過的話要先看過（`words_left`）：
+//!   帶你看到的最後一句是哪一句，那句與更早的收掉，還有剩就不收。會不會合進去只問 `github::merges_next`，畫面列不列也問它。
 //!   照勾過關（`grant.rs`）不經過這裡，它自己看 `unsent`。拿掉 `tests/store_words.rs` 會紅。
 
 #[path = "attach.rs"]
@@ -105,7 +105,7 @@ use foreman_core::decide::{
 };
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
-use foreman_core::said::{CI_FILES, EXPLAIN, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
+use foreman_core::said::{CI_FILES, CI_LOG, EXPLAIN, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate, Waited};
 use foreman_core::switch::{self, How};
@@ -357,7 +357,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     if let Some(what) = sent_back {
         grant::take_back(tx, now, act.job, act.actor, what)?;
     }
-    let applied = match &event {
+    let mut applied = match &event {
         Event::SetCriteria { .. } => grant::criteria_changed(tx, now, act.job)?.unwrap_or(applied),
         // 統籌工作的 AI 看完、要在底下加工作或改先後：同一筆做，不合規矩只記原因。
         Event::WakeDone { add, may_add, .. } if !add.is_empty() => {
@@ -367,6 +367,16 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     };
     if let (Some(said), Some(closed)) = (&act.said, closed) {
         write_said(tx, now, (act.job, &row.fingerprint), closed, said)?;
+        // 審查分出還在談的，可能把剛走到的合併叫停、版本又加一次（`sorted::from_review`）：重讀才是現在的樣子。
+        let row = load(tx, act.job)?;
+        if row.version != applied.version {
+            applied = Applied {
+                version: row.version,
+                job: parse_state(&row)?,
+                place: row.place,
+                started: row.started,
+            };
+        }
     }
     if let (Some(pr), Some(_)) = (&act.pr, closed) {
         write_pr(tx, now, act.job, pr)?;
@@ -496,7 +506,9 @@ fn talks_left(tx: &Transaction, row: &Loaded, act: &Act) -> Result<Option<StoreE
 }
 
 /// 這一下會合進去（`merges_next`）時：先把你看過的那幾句（`act.words_seen` 與更早的）收成「不用了」，再看還有沒有剩，
-/// 有剩就回要回的錯。收掉與查放同一支：分開的話，之後多一個入口會只收掉、沒有查。
+/// 有剩就回要回的錯。那幾句是還沒有 AI 照做的，加上 AI 讀過、沒有人分過的（`sorted::to_look_at`），跟卡上列的同一批。
+///
+/// 收掉與查放同一支：分開的話，之後多一個入口會只收掉、沒有查。
 /// 編號不是這件裡你說的一句就當成沒帶：隨便給一個大的編號，不能把你沒看過的也收掉。
 /// 回錯時整筆交易丟掉，收掉的也不算。
 fn words_left(
@@ -508,18 +520,20 @@ fn words_left(
     if !matches!(act.event, Event::Approve { .. } | Event::Retry { .. }) || !merging(tx, row)? {
         return Ok(None);
     }
+    let mut left = super::sorted::to_look_at(tx, act.job)?;
     if let Some(seen) = act.words_seen {
-        tx.execute(
-            "UPDATE chat SET settled_at = ?1 WHERE job_id = ?2 AND who = 'you' AND id <= ?3 \
-             AND delivered_at IS NULL AND settled_at IS NULL \
-             AND EXISTS (SELECT 1 FROM chat WHERE id = ?3 AND job_id = ?2 AND who = 'you')",
-            params![now, act.job, seen],
-        )?;
+        let sql = "SELECT 1 FROM chat WHERE id = ?1 AND job_id = ?2 AND who = 'you'";
+        let yours = (tx.query_row(sql, [seen, act.job], |_| Ok(())).optional()?).is_some();
+        for w in left.iter().filter(|w| yours && w.line.id <= seen) {
+            let sql = "UPDATE chat SET settled_at = ?1 WHERE id = ?2";
+            tx.execute(sql, params![now, w.line.id])?;
+        }
+        left.retain(|w| !yours || w.line.id > seen);
     }
-    let count = super::chat::unsent(tx, act.job)?.len();
-    if count == 0 {
+    if left.is_empty() {
         return Ok(None);
     }
+    let unread = left.iter().filter(|w| !w.read).count();
     Ok(Some(match act.actor {
         // 畫面重抓，看得到新的那句。
         Actor::Web { seen } => StoreError::Stale {
@@ -527,9 +541,13 @@ fn words_left(
             current: row.version,
             seen,
         },
-        _ => StoreError::WordsWaiting {
+        _ if unread > 0 => StoreError::WordsWaiting {
             job: act.job,
-            count,
+            count: unread,
+        },
+        _ => StoreError::Unsorted {
+            job: act.job,
+            count: left.len(),
         },
     }))
 }
@@ -1454,7 +1472,7 @@ fn drop_change(
 }
 
 /// 併進的對象：要是別件、存在、還沒被放棄（做完的可以）。回它現在的標題。
-/// 不看對象的狀態：狀態讀不出來的對象也併得進去（它只是被指到，不會被改）。
+/// 不看對象的狀態：狀態讀不出來的對象也併得進去。併過去之後分好類的話會接到它後面，還在談的會收回它的同意（`sorted.rs` 的 `follow`）。
 /// 查和寫在同一筆 IMMEDIATE 交易、寫入只有一條執行緒，中間不會被改掉。
 fn merge_target(tx: &Transaction, id: JobId, into: JobId) -> Result<String, StoreError> {
     let bad = |detail: &str| StoreError::BadMergeTarget {
@@ -1621,6 +1639,9 @@ fn write(
             params![job, now],
         )?;
         leftovers::give_back(tx, job, c.merged_into)?;
+        if let Some(into) = c.merged_into {
+            super::sorted::follow(tx, now, job, into)?;
+        }
         chores::given_up(tx, now, job, c.merged_into, unmerged)?;
         // 選了選項、還在等 10 秒：工作放棄了，那個選擇一起取消，不然到時送不出去、頁頂跳一則提醒。
         // 只收選項那種：到時的〔併進〕自己就走這裡變成放棄，收掉的話標不成「送出」。
@@ -1820,7 +1841,7 @@ fn write_said(
     if result == "asked" {
         return match said {
             Said::Gave(gave) => write_asked(tx, now, job, run, gave),
-            Said::Words { .. } | Said::Checks(_) | Said::CiFiles(_) => Ok(()),
+            Said::Words { .. } | Said::Checks(_) | Said::CiFiles(_) | Said::CiLog(_) => Ok(()),
         };
     }
     if !matches!(result, "passed" | "failed") {
@@ -1830,7 +1851,7 @@ fn write_said(
         Said::Gave(gave) => Some(gave),
         Said::Words { runs } => return write_words(tx, job, runs),
         Said::Checks(_) => return Ok(()),
-        Said::CiFiles(_) => None,
+        Said::CiFiles(_) | Said::CiLog(_) => None,
     };
     let run = sql_int(run)?;
     let at: Option<(i64, i64)> = tx
@@ -1852,11 +1873,17 @@ fn write_said(
     let id = at.id.as_str();
     let Some(gave) = gave else {
         // 種類字不在 `TEXT_KINDS`：AI 交的走不到這裡，卡上「程式算的改動」只會是程式寫的。
-        if let (Said::CiFiles(body), "passed") = (said, result) {
+        // 改動內容過了才寫，檢查的紀錄不過才寫。
+        let row = match (said, result) {
+            (Said::CiFiles(body), "passed") => Some((CI_FILES, body)),
+            (Said::CiLog(body), "failed") => Some((CI_LOG, body)),
+            _ => None,
+        };
+        if let Some((kind, body)) = row {
             tx.execute(
                 "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![job, run, CI_FILES, id, entry, body, sha256(body), now],
+                params![job, run, kind, id, entry, body, sha256(body), now],
             )?;
         }
         return Ok(());
@@ -1864,6 +1891,8 @@ fn write_said(
     if let ("failed", Some(j)) = (result, &gave.judged) {
         write_failed_judged(tx, job, run, j)?;
     }
+    // 不過的也存：他說過的話跟程式改得對不對無關。要在 `pass_by_grant` 之前，這一筆分成還在談的才擋得到緊接著的自動過關。
+    super::sorted::from_review(tx, now, job, &gave.sorted)?;
     // 不過的也存：合併之後才交接，不過的那次列的剩事一樣是真的。
     if at.gives_leftovers() {
         leftovers::save(tx, now, (job, run), result == "passed", gave)?;

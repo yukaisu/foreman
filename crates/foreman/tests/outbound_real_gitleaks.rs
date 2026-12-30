@@ -7,14 +7,18 @@
 //! 3. `crates/foreman/gitleaks.toml` 抄來的那段（第一個整行是 `[[rules]]` 起）跟正本一字不差。正本是使用者全域 git hooks 的提交前金鑰檢查多加的規則：
 //!    `git config --global core.hooksPath` 底下的 `gitleaks-extra.toml`，讀不到就紅。正本改了這支會紅，照正本整段重抄。
 //! 4. 合併前查別人推的提交：停下的原因不印那串值（標題或檔名裡也寫了同一串時）。
+//! 5. 抄下來的檢查紀錄：好幾行的私鑰不管落在長紀錄的哪裡都整把拿掉。gitleaks 換了切批的方式，這支會紅。
 //!
 //! 誘餌權杖在測試跑的時候才拼出來（原始碼不放一整串，不然 foreman 自己的提交前檢查會擋）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod workspace_common;
 
+use foreman::engine::program::github::ci_log::LogLine;
 use foreman::outbound::OutboundSpec;
+use serde_json::json;
 use std::path::{Path, PathBuf};
+use workspace_common::no_machine::{Desk, RUN, Scene, desk};
 use workspace_common::{Site, act_with, assert_passed, broken, failed, site};
 
 fn gitleaks() -> PathBuf {
@@ -268,4 +272,92 @@ fn base64(text: &str) -> String {
         }
     }
     out
+}
+
+/// 真的跑等檢查那格，回抄下來的那幾行（略過幾行的不算）與沒附上的原因。
+fn copied(d: &mut Desk, log: &str) -> (Vec<String>, Option<String>) {
+    let row = json!({"__typename": "CheckRun", "name": "test", "workflowName": "CI", "status": "COMPLETED", "conclusion": "FAILURE",
+                     "detailsUrl": "https://github.com/fake/demo/actions/runs/7001/job/901"});
+    let runs = json!({"total_count": 0, "jobs": []});
+    let api = [
+        (RUN.to_string(), vec![runs]),
+        ("actions/jobs/901/logs".to_string(), vec![json!(log)]),
+    ];
+    d.show(&Scene {
+        rows: vec![row],
+        api: api.into(),
+    });
+    let mut order = d.order("wait-ci", false);
+    order.outbound = Some(spec());
+    failed(act_with(&order, &mut |_| Ok(())).unwrap());
+    let check = d.red_log().checks.remove(0);
+    let said = check.lines.into_iter().filter_map(|l| match l {
+        LogLine::Text(t) => Some(t),
+        LogLine::Skipped(_) => None,
+    });
+    (said.collect(), check.why)
+}
+
+const CLEANED: [&str; 4] = [
+    "---- x::a stdout ----",
+    "前一行",
+    "（這裡像金鑰，程式拿掉了）",
+    "後一行",
+];
+
+/// 前面有空行、紀錄又長時，gitleaks 會在空行重新起算；私鑰放在各種位置，後面還很長、只剩幾行、緊接很長的一行，
+/// 或後面什麼都沒有，每一次都要整把拿掉。前面要超過 9 萬個位元組：再短的紀錄它一次就讀完，不會切。
+#[test]
+#[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
+fn a_private_key_anywhere_in_a_long_check_log_is_taken_out() {
+    let mut d = desk("real-log");
+    let own: String = (0..50)
+        .map(|i| foreman_core::snapshot::fingerprint(format!("{i}{}", token()).as_bytes()) + "\n")
+        .collect();
+    let name = "RSA PRIVATE KEY-----";
+    let key = format!("-----BEGIN {name}\n{own}-----END {name}");
+    let line = "test some::module::name_of_the_test_that_is_ok ... ok\n";
+    for end in ["", "\n", "\n\n\n"] {
+        let log = format!("---- x::a stdout ----\n前一行\n{key}{end}");
+        let (said, why) = copied(&mut d, &log);
+        let said: Vec<&str> = said
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(said, CLEANED[..3], "結尾是 {end:?}：{why:?}");
+    }
+    let rest = line.repeat(600);
+    let long = format!("{}\n{rest}", "x".repeat(19_800));
+    let ends = [rest, line.repeat(12), long];
+    for (n, end) in (0..540)
+        .step_by(30)
+        .flat_map(|n| ends.iter().map(move |e| (n, e)))
+    {
+        let log = format!(
+            "{}\n{}---- x::a stdout ----\n前一行\n{key}\n後一行\nfailures:\n{end}",
+            line.repeat(1_750),
+            line.repeat(n)
+        );
+        let (said, why) = copied(&mut d, &log);
+        let end = end.len();
+        assert_eq!(
+            said, CLEANED,
+            "空行後第 {n} 行、後面 {end} 個位元組：{why:?}"
+        );
+    }
+}
+
+/// 紀錄自己的空行不送去查；變數名與值中間隔幾行空的都要認得出來，中間那幾行一起拿掉。
+#[test]
+#[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
+fn a_value_blank_lines_below_its_name_is_taken_out() {
+    let mut d = desk("real-blank");
+    let value = token().split_off(4);
+    for gap in ["\n", "\n\n", " \n\n\n", "\n\n\n\n\n"] {
+        let log =
+            format!("---- x::a stdout ----\n前一行\napi_key ={gap}{value}\n後一行\nfailures:\n");
+        let (said, why) = copied(&mut d, &log);
+        assert_eq!(said, CLEANED, "{gap:?}：{why:?}");
+    }
 }

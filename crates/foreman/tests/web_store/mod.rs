@@ -5,7 +5,7 @@
 //! 時鐘由測試撥：每件事發生在 `NOW` 前幾分鐘寫死，同樣的程式每次做出一模一樣的資料檔。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
-use super::store_common::{NOW, new_job, passed, readable, send, snapshot_of, temp_dir};
+use super::store_common::{self, NOW, new_job, passed, readable, send, snapshot_of, temp_dir};
 use foreman::engine::program::github::NOT_PRESSED;
 use foreman::engine::program::workspace::ci::{CiFile, CiHot, CiNote};
 use foreman::store::read::Reader;
@@ -753,6 +753,11 @@ impl World {
     pub fn all_heard(&self, job: JobId) {
         let sql = "UPDATE chat SET run = 1, delivered_at = at WHERE job_id = ?1 AND who = 'you'";
         self.exec(sql, [job]);
+    }
+
+    /// 你說過的每一句都有人分過類（隨口）。
+    pub fn all_sorted(&self, job: JobId) {
+        store_common::sort_the_rest(&self.sql, &self.reader, job);
     }
 
     /// 你在網頁按核准。

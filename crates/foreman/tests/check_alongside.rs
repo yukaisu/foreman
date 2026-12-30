@@ -103,6 +103,7 @@ impl Scene {
         c.env("FOREMAN_TEST_LINGER_MS", "15000");
         c.env("FOREMAN_TEST_PRESSURE", &self.dir)
             .env("FOREMAN_TEST_MEMINFO", self.dir.join("meminfo"));
+        claude_fake::put_handbook(&self.bin);
         c.env("HOME", &self.dir)
             .env_remove("XDG_DATA_HOME")
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))

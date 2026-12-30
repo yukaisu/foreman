@@ -532,9 +532,10 @@ fn anything_you_press_or_say_after_agreeing_takes_it_back() {
         ("換步驟表", |w, id| {
             note(w, id, "program", r#"{"kind":"table_switched"}"#);
         }),
-        ("說過一句、AI 讀過了", |w, id| {
+        ("說過一句、AI 讀過也分過了", |w, id| {
             w.you_said(id, "先不要合");
             w.all_heard(id);
+            w.all_sorted(id);
         }),
         ("按重試", |w, id| {
             let event = Event::Broken {
@@ -788,6 +789,7 @@ fn after_passing_only_a_retry_keeps_the_agreement() {
     broken(&w, id);
     w.you_said(id, "先不要合");
     w.all_heard(id);
+    w.all_sorted(id);
     retry(&w, id);
     has(&w, id, "說過話再放行重跑", false);
 }

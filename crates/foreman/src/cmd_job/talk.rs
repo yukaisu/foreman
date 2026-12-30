@@ -111,6 +111,8 @@ pub struct Panel {
     buttons: serde_json::Value,
     /// 按下去就會合進去，而他在〔對話〕說過的話還沒有 AI 照做：〔合併〕這類按鈕會換名字。
     pub words: bool,
+    /// 同上，只剩 AI 讀過、沒有人分過類的：那顆換成另一個名字，分好就變回來。
+    pub unsorted: bool,
     /// 停在看結論那一關時（移到「暫停」的也算），現在是第幾版、給他看過沒有。
     pub conclusion: Option<Conclusion>,
     /// 按下去就會合進去，而他說過的還有沒談定的：那顆按了不收。
@@ -122,7 +124,8 @@ impl Panel {
         let seen = data::seen(read, side, super::now());
         Panel {
             buttons: buttons(&seen),
-            words: !seen.words().is_empty(),
+            words: seen.unread(),
+            unsorted: !seen.unread() && !seen.words().is_empty(),
             conclusion: (side.conclusion.clone()).filter(|_| at_conclusion(read)),
             talking: !seen.talking().is_empty(),
         }

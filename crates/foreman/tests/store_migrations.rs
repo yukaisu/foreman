@@ -254,6 +254,10 @@ const PINNED: &[(&str, &str)] = &[
         "052_said_sorted",
         "e24b8561da7de616c28d2ad89f775ee6ac945d42faa1e2bb0c1b8bb5339f7a07",
     ),
+    (
+        "053_chat_must_sort",
+        "ea08c299200e9bddb58951e077edfefa56e72221e613264c0068ee78cc708ec7",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -373,6 +377,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (50, BUILT_V18),
     (51, BUILT_V18),
     (52, BUILT_V18),
+    (53, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1381,6 +1386,7 @@ fn build_sample(db: &Path) -> String {
             start_check: None,
             questions: Vec::new(),
             judged: None,
+            sorted: Vec::new(),
         });
         h.apply(Act {
             said: Some(said),
@@ -1879,6 +1885,26 @@ fn old_jobs_wait_for_nothing_and_came_from_nowhere() {
     for table in ["waits", "switches", "account_pace"] {
         assert!(dump(&conn, &format!("SELECT * FROM {table}")).is_empty());
     }
+}
+
+/// 升級前說的話不用分（不然正在做的工作換版後突然合不了），升級後說的要。
+#[test]
+fn only_what_you_say_after_the_upgrade_must_be_sorted() {
+    let db = temp_dir("mig-must-sort").join("foreman.db");
+    load_sample_then_upgrade(&db, 52, &MIGRATIONS[..52]);
+    let mut conn = Connection::open(&db).unwrap();
+    let say = |conn: &Connection, text: &str| {
+        let sql = "INSERT INTO chat (job_id, who, text, at) VALUES (3, 'you', ?1, 5)";
+        conn.execute(sql, [text]).unwrap();
+    };
+    say(&conn, "升級前");
+    migrate(&mut conn, MIGRATIONS).unwrap();
+    say(&conn, "升級後");
+    let sql = "SELECT text, must_sort FROM chat WHERE text LIKE '升級%' ORDER BY id";
+    let want = [("升級前", 0), ("升級後", 1)].map(|(t, n)| format!("[Text({t:?}), Integer({n})]"));
+    assert_eq!(dump(&conn, sql), want);
+    let old = "SELECT count(*) FROM chat WHERE must_sort = 1";
+    assert_eq!(dump(&conn, old), ["[Integer(1)]"]);
 }
 
 /// 停在第 44 版、放了樣本的資料檔；號碼往後撥 7，跟最大的編號不一樣，才看得出有沒有搬過去。

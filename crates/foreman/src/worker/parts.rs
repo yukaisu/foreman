@@ -1,8 +1,9 @@
 //! 題目在提示詞後面多的幾段：這件工作（交看法的格子多一行專案在哪；有示意圖時多一句它在哪；步驟表會查超出小修範圍時多一行檢查腳本是哪支；使用者中途說過的話也在這段，寫計畫、實作、審查、交接的格子才有；編輯器裡談過的筆記也在這段，拍圖的不給）、使用者跟你說的話（還沒送到的；審查的格子換成「說過、還沒有人照做的話」，只給它看）、你問過的題與使用者的答案、前面的格子交的、換人接手審時的說明（前一個審的 AI 一直不過才有）、程式已經查過的完成條件（寫交接的格子、程式查過才有）、
 //! 這次的改動與前面幾格給使用者看的檔（審程式、交接這類看結果的格子才有）、repo 的 `CLAUDE.md`、專案以前踩過的坑（登記過教訓檔的專案，`lessons.rs` 列的格子才有）、寫作風格、風險、可以派小幫手（步驟表准派的格子）、什麼時候該問與怎麼問（准問的格子）、做到一半收到使用者的話時怎麼重交（控制程式派的格子，審查與拍圖除外：話不送給它；交接的換一種說法）、
 //! 給使用者看的檔（設了產出資料夾才有）、標了「懂透」的工作審程式時多交的講解、說明卡（步驟表要它交的格子）、這一格要交的。
+//! 使用者說過的話分好類的現況排在全部的前面，每個 AI 格子都有；審查的格子另有一段請它把還沒分的逐句分（規矩由 `sort.rs` 查，改一邊要改兩邊）。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
-//! 最前面是這一步最多做幾分鐘（派工單的 `limit_min`），再來是「不歸你做的事」（派工單的 `rules_note`，舊版控制程式寫的派工單讀成要印）。
+//! 再來是這一步最多做幾分鐘（派工單的 `limit_min`）、「不歸你做的事」（派工單的 `rules_note`，舊版控制程式寫的派工單讀成要印）。
 //! 派工單沒有的段不印。例外是「做到一半收到使用者的話時」那段：派工單有「這件工作」、這一格又不是審查就印，所以舊版控制程式寫的派工單
 //! 組出來的題目會多這一段與「不歸你做的事」，其他跟以前一字不差。
 //!
@@ -12,22 +13,23 @@
 use super::gave::{DESKTOP, DESKTOP_MIN, PHONE};
 use super::message::{
     Answered, ChatLine, EditorTalk, Order, OrderBrief, OrderCard, OrderChanges, OrderGiven,
-    OrderLessons, OrderMockup, OrderRead, TookOver,
+    OrderLessons, OrderMockup, OrderRead, SortedItem, ToSort, TookOver,
 };
 use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SHOTS_DIR, TO_USER};
 use crate::engine::program::github::title;
 use crate::guard::helpers::AT_ONCE;
+use crate::store::sorted::{GIST_MAX, SHORT_MAX, short_quote};
 use crate::store::talks::writes_from_talk;
 use crate::store::{Elsewhere, GoalChanged, said_before};
-use crate::taipei::month_day;
+use crate::taipei::{day_clock, month_day};
 use foreman_core::card::{self, Card};
 use foreman_core::said::{
-    HANDOFF, LEFTOVERS, MOCKUP, PLAN, PR, REVIEW, SHOTS, TAKE, label, reviews,
+    DEEP, HANDOFF, KNOWN, LEFTOVERS, MOCKUP, PLAN, PR, REVIEW, SHOTS, SORTS, TAKE, TALKING, label,
+    plain, reviews, sort_name,
 };
 
-/// 「什麼時候該問、怎麼問」：手冊兩段的副本（複製工具比對、走散了會亮紅）＋交題目的格式。
-/// 放在 `tables/` 底下：複製工具只掃 `tables/`、`examples/`，放在 `crates/` 底下比不到。
+/// 「什麼時候該問、怎麼問」：手冊兩段的記號（控制程式派工時換成全文，放進派工單的 `asking`）＋交題目的格式。
 pub const ASKING: &str = include_str!("../../../../tables/prompts/asking.md");
 
 /// 答案那段的標題。假 AI 看到它就不再問（`fake_ai.rs`）。
@@ -38,6 +40,15 @@ pub const CHAT_TITLE: &str = "## 使用者跟你說的話";
 
 /// 審查的格子看的：你說過、還沒有人照做的話。
 pub const WAITING_TITLE: &str = "## 使用者說過、還沒有人照做的話";
+
+/// 使用者說過的話分好類的現況，排在題目最前面。
+pub const SORTED_TITLE: &str = "## 使用者說過的，分好類";
+
+/// 審查的格子要逐句分的。假 AI 看到它就把沒標 `MAY_SKIP` 的全部填隨口（`fake_ai.rs`）。
+pub const TO_SORT_TITLE: &str = "## 使用者說過、還沒分類的話";
+
+/// 不分不算漏的那幾句，印在句子後面。
+pub const MAY_SKIP: &str = "〔可以不分〕";
 
 /// 說明卡那段的標題。假 AI 看到它就交一張（`fake_ai.rs`）。
 pub const CARD_TITLE: &str = "## 說明卡";
@@ -90,6 +101,8 @@ pub const EXPLAIN_ASK: &str = "\n\n## 結果是「過」時，多交一份講解
      講的是現在這一版程式，不講審查過程，不出考題。\n";
 
 pub fn push(text: &mut String, order: &Order) {
+    // 使用者說過的排最前面：後面的計畫、退回原因跟它不同時，AI 先看到的是這份。
+    push_sorted(text, &order.sorted);
     // 電腦忙時最多會多給一倍，題目不提：免得 AI 把多的時間也算進去。
     if let Some(limit) = order.limit_min {
         text.push_str(&format!(
@@ -113,6 +126,7 @@ pub fn push(text: &mut String, order: &Order) {
     let changed = order.brief.as_ref().and_then(|b| b.goal_changed.as_ref());
     push_chat(text, &order.chat, last_rule, changed);
     push_waiting(text, &order.waiting_words, changed);
+    push_to_sort(text, &order.to_sort, changed);
     push_answers(text, &order.answers);
     push_reads(text, &order.reads);
     push_took_over(text, order.took_over);
@@ -137,7 +151,7 @@ pub fn push(text: &mut String, order: &Order) {
     }
     push_helpers(text, order.helpers);
     if order.may_ask {
-        push_asking(text);
+        push_asking(text, order.asking.as_deref());
     }
     if order.brief.is_some() && !reviews(&order.gives) {
         match last_rule {
@@ -184,6 +198,80 @@ fn push_waiting(text: &mut String, words: &[ChatLine], changed: Option<&GoalChan
         words,
         changed,
     );
+}
+
+/// 分好的現況。他剛在〔對話〕說定、還沒重審時這份還是舊的，所以第一句就講照晚的做。
+fn push_sorted(text: &mut String, sorted: &[SortedItem]) {
+    if sorted.is_empty() {
+        return;
+    }
+    text.push_str(&format!(
+        "\n\n{SORTED_TITLE}\n這是上次分類時的樣子；題目後面有他更晚說的話時，照晚的做。\n"
+    ));
+    let mut kind = "";
+    for s in sorted {
+        if s.kind != kind {
+            kind = &s.kind;
+            let how = match kind {
+                TALKING => "（還沒談定：不要自己替他決定，也不要當成定了）",
+                DEEP => "（寫給他看的文字講到這個時要講清楚）",
+                KNOWN => "（寫給他看的文字不用再解釋）",
+                _ => "",
+            };
+            text.push_str(&format!("{}{how}\n", sort_name(kind)));
+        }
+        let (at, quote) = (day_clock(s.said_at), short_quote(&s.quote));
+        text.push_str(&format!(
+            "  S{} {}（{at}「{quote}」）\n",
+            s.n,
+            plain(&s.gist)
+        ));
+    }
+}
+
+/// 請審查的 AI 逐句分：一句一個編號、六種各是什麼、怎麼交。分得準不準靠這段。
+fn push_to_sort(text: &mut String, words: &[ToSort], changed: Option<&GoalChanged>) {
+    if words.is_empty() {
+        return;
+    }
+    text.push_str(&format!("\n\n{TO_SORT_TITLE}\n"));
+    if words.iter().any(|w| !w.optional) {
+        text.push_str(&format!(
+            "沒標{MAY_SKIP}的每一句都要分，放進 said_sorted。漏一句會請你補一次，還漏這一格就算沒做完。\n"
+        ));
+    } else {
+        text.push_str(
+            "這幾句是他後來說的。有哪一句把最前面分好的某一條說定了、改了或不要了，放進 said_sorted；都沒有就不用交。\n",
+        );
+    }
+    for w in words {
+        let mark = said_before(changed, w.at);
+        let skip = if w.optional { MAY_SKIP } else { "" };
+        text.push_str(&format!(
+            "{}.（{} 說的）{mark}{}{skip}\n",
+            w.no,
+            month_day(w.at),
+            plain(&w.text)
+        ));
+    }
+    text.push_str("分成哪一種（kind）：\n");
+    for (code, name, means) in SORTS {
+        text.push_str(&format!("- {code} {name}：{means}\n"));
+    }
+    text.push_str(&format!(
+        "怎麼分：\n\
+         - 拿不準是定了還是還在談時，填還在談。填成定了的，合併時不會停下來問他。\n\
+         - 容易分錯的：「先不要呼叫那支 API」是說好不做什麼，算定了；「6-1 這三個是什麼」是在問，算要講透。\n\
+         - words 寫上面的編號，gist 寫白話一句（{GIST_MAX} 字以內，沒看過這段對話的人也看得懂在講什麼）；隨口的不用寫 gist。\n\
+         - 一句講兩件事就交兩筆，兩筆的 words 寫同一個編號。好幾句講同一件事，寫在同一筆的 words。\n\
+         - 他改口的是最前面分好的某一條時，change 寫那條的號（S2 就寫 2），引的那句要比那條晚說；種類沒變、只換內容的，一定要寫 gist。\n\
+         - 已經懂、要講透的那幾條只能改成不要了，別種也不能改成這兩種。他後來說懂了：一筆填不要了、change 寫那條，另一筆填已經懂、寫 gist，兩筆的 words 寫同一句；那句很短（像「我懂了」）時只交不要了那一筆。\n\
+         - 很短的句子（扣掉標點 {SHORT_MAX} 個字以內）自己開新的一筆時，只能填還在談或隨口。\n\
+         - 上面這幾句裡，後面的把前面的談定了：前面那句照填還在談，後面那句另外一筆填定了，change_row 寫前面那筆是你這次交的第幾筆（從 1 算）。\n\
+         - 反過來，前面說定、後面又說要再想想：兩句寫在同一筆，填還在談。\n\
+         - 標{MAY_SKIP}的，沒有要拿來改別條就不用交；要拿來改別條，一定要填 change 或 change_row。\n\
+         分類不影響過不過：過不過照原本的規矩判。\n"
+    ));
 }
 
 fn push_lines(
@@ -288,10 +376,11 @@ fn push_answered(text: &mut String, order: &Order) {
     }
 }
 
-/// 什麼時候該問、怎麼問；副本記號那幾行（`<!--` 開頭）不印。
-fn push_asking(text: &mut String) {
+/// 什麼時候該問、怎麼問；`<!--` 開頭的那幾行不印（沒讀手冊的派工單裡還是記號）。
+fn push_asking(text: &mut String, filled: Option<&str>) {
     text.push_str("\n\n");
-    for line in ASKING
+    for line in filled
+        .unwrap_or(ASKING)
         .lines()
         .filter(|l| !l.trim_start().starts_with("<!--"))
     {

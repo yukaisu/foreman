@@ -4,6 +4,7 @@
 
 use super::apply::{json_error, sql_int};
 use super::read::Reader;
+use super::sorted::Reviewed;
 use super::{By, HistoryRow, JobId, JobRow, Millis, RunRow, StoreError};
 use crate::taipei::morning;
 use foreman_core::criteria::{BLANK, Judged};
@@ -28,6 +29,8 @@ pub enum Said {
     Checks(CheckSaid),
     /// 取回那格算的 `.github/` 改動內容（JSON，`engine/program/workspace/ci.rs` 的 `CiNote`）：過了才寫一列 `texts`（`ci_files`）。
     CiFiles(String),
+    /// 等檢查那格抄來的紀錄（JSON，`ci_log::RedLog`）：不過才寫一列 `texts`（`ci_log`）。
+    CiLog(String),
 }
 
 /// 一格檢查要存的（資料檔 `checks` 一列，`017_check_head.sql`）。
@@ -69,6 +72,8 @@ pub struct Gave {
     pub questions: Vec<SaidQuestion>,
     /// AI 說「不過」那次的逐條結果；說「過」的跟著事件走（`Event::Passed` 的 `report`），這裡是空的。
     pub judged: Option<Judged>,
+    /// 審查的 AI 把使用者說過的話分成哪一種（`sorted::from_review`），過不過都存。
+    pub sorted: Vec<Reviewed>,
 }
 
 /// AI 交的一件剩下的事（型別放這裡的理由同 `SaidQuestion`）。`kind` 是 `said::LEFTOVER_KINDS`、
@@ -508,10 +513,10 @@ impl Reader {
             .filter(|c| c.who == "you")
             .map(|c| YouSaid {
                 at: c.at,
+                settled: c.waived(),
                 text: c.text,
                 by_cli: false,
                 unsent: c.delivered_at.is_none() && c.settled_at.is_none(),
-                settled: c.settled_at.is_some(),
             })
             .collect();
         let runs = self.runs(row.id)?;
@@ -737,7 +742,7 @@ impl Reader {
     fn texts_of(&self, job: JobId, run: u64) -> Result<Vec<(String, String)>, StoreError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT kind, body FROM texts WHERE job_id = ?1 AND run = ?2 ORDER BY kind")?;
+            .prepare("SELECT kind, body FROM texts WHERE job_id = ?1 AND run = ?2 AND kind <> 'ci_log' ORDER BY kind")?;
         let rows = stmt
             .query_map(params![job, sql_int(run)?], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;

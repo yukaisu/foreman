@@ -24,7 +24,7 @@ export const jobCode = (job) => str(job?.code) ?? `#${job?.id}`;
 const nameOf = (job) => str(job.card?.name) ?? str(job.title) ?? jobCode(job);
 const NONE = '目前不需要處理';
 // 這幾種沒叫 AI 的原因要人處理；其他認得的（額度、排隊、電腦忙）會自己恢復。
-const FIX_BLOCKED = ['no_age_gate', 'bad_guard', 'claude_unverified', 'editor_open'];
+const FIX_BLOCKED = ['no_age_gate', 'bad_guard', 'bad_handbook', 'bad_handbook_part', 'claude_unverified', 'editor_open'];
 const SELF_BLOCKED = ['quota', 'quota_unknown', 'quota_near', 'busy', 'queued'];
 
 const WAIT_SAY = {
@@ -82,7 +82,7 @@ export function statusOf(job, { tz, stalled = false, left = null } = {}) {
     const why = job.ai.blocked.why;
     const say = blockedLabel(why);
     const todo = FIX_BLOCKED.includes(why) ? `要你處理：${say}` : SELF_BLOCKED.includes(why) ? NONE : '看下面的原因';
-    return { kind: 'run', off: true, say, val: null, todo };
+    return { kind: 'run', off: true, say, val: str(job.ai.blocked.raw), todo };
   }
   return { kind: 'run', spin: true, say: 'AI 執行中', val: null, todo: NONE };
 }

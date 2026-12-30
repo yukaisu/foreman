@@ -18,6 +18,7 @@ import { WEB_ROOT } from './web-dev.mjs';
 
 const WIDTHS = [845, 1200, 1920];
 const LAYOUTS = ['1', '2', '3'];
+const FULL_TEXT = '兩條都已改用新的分支名重推'; // 假資料那則系統通知，只在全文裡有的那句
 // 測試介面最小的字是 12px。
 const MIN_PX = 12;
 
@@ -59,27 +60,55 @@ function layoutFaults() {
   return [...new Set(bad)].slice(0, 6);
 }
 
-export function workCheck({ openPage, measure, snap, base, out }) {
+export function workCheck({ openPage, measure, snap, refetch, base, out }) {
   const openWork = (b, width, f, opts = {}) => openPage(b, width, `${base}?f=${f}`, opts);
   // 攔下整包換成 tweak 過的；之後改 box.edit 再叫 catchUp 就是「資料更新了」。
   const serve = (box) => async (page) => {
     await page.addInitScript(() => {
       const Real = window.EventSource;
       window.EventSource = class extends Real { constructor(...a) { super(...a); window.__line = this; } };
+      // 頁面照第幾包畫完了（window.__drawn）。頁面抓到一半又有人要，會抓完再抓一次、最後才畫：還有沒讀完的就先不記。
+      // 讀完接著就畫，畫完（或又去抓下一次）才輪得到 setTimeout。
+      const real = window.fetch;
+      let asking = 0;
+      let last = 0;
+      const read = (nth) => {
+        asking--;
+        last = Math.max(last, nth);
+        setTimeout(() => { if (!asking) window.__drawn = last; }, 0);
+      };
+      window.fetch = async (url, ...more) => {
+        if (!String(url).includes('api/home')) return real.call(window, url, ...more);
+        asking++;
+        try {
+          const res = await real.call(window, url, ...more);
+          const json = res.json.bind(res);
+          res.json = () => json().finally(() => read(Number(res.headers.get('x-nth'))));
+          return res;
+        } catch (e) {
+          read(0);
+          throw e;
+        }
+      };
     });
     await page.route('**/api/home?*', async (route) => {
       if (box.down) return route.abort();
-      const res = await route.fetch();
+      const res = await refetch(route);
+      if (!res) return;
       const s = await res.json();
       box.edit?.(s);
       box.homes = (box.homes ?? 0) + 1;
-      await route.fulfill({ response: res, json: s });
+      const nth = box.homes;
+      await route.fulfill({ response: res, json: s, headers: { ...res.headers(), 'x-nth': `${nth}` } });
     });
   };
   const changed = async (page, box) => {
     const n = box.homes;
     await page.evaluate(() => window.__line.dispatchEvent(new Event('changed')));
     for (let i = 0; i < 100 && box.homes === n && !box.down; i++) await page.waitForTimeout(50);
+    // 送出去不等於畫好了：電腦忙時頁面晚一點才收到，只等固定的時間會讀到舊畫面。等不到就照讀，由後面比的那句報。
+    // 上限只防卡死，平常不到 1 秒；要比 hold.js 按住時的保險短，不然按住時該不該重畫會跟保險補畫的混在一起。
+    if (box.homes !== n) await page.waitForFunction((nth) => window.__drawn >= nth, box.homes, { timeout: LONGEST_MS / 2 }).catch(() => {});
     await page.waitForTimeout(150);
   };
   const finish = async ({ page, consoleErrors }, r) => {
@@ -1236,8 +1265,10 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     ok((await a.text('.dh')) === '其他要處理的事' && (await a.page.locator('[data-rev]').count()) === 0, '那份不在了該退回清單');
     // 系統通知：看全文、按看完了，退回清單寫得出剛才那則做完了。
     await a.page.locator('[data-report] button').first().click();
+    // 全文打開才去抓，電腦忙時不只 400 毫秒。上限只防卡死，沒等到由下面那句報。
+    await a.page.waitForFunction((t) => document.querySelector('.sb')?.innerText.includes(t), FULL_TEXT, { timeout: 10_000 }).catch(() => {});
     await a.page.waitForTimeout(400);
-    ok((await a.text('.sb')).includes('兩條都已改用新的分支名重推'), '〔看全文〕該看得到全文');
+    ok((await a.text('.sb')).includes(FULL_TEXT), '〔看全文〕該看得到全文');
     await look(a.page, '通知');
     a.box.edit = (s) => { s.revisions = []; s.reports = s.reports.map((x) => (x.job === null ? { ...x, seen: true } : x)); };
     const seen = await a.press('.dfoot [data-button="B27"]');

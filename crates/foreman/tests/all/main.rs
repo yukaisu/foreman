@@ -30,6 +30,8 @@ mod backup_work;
 mod batch_watch;
 #[path = "../board_plan.rs"]
 mod board_plan;
+#[path = "../build_sweep.rs"]
+mod build_sweep;
 #[path = "../card_rounds.rs"]
 mod card_rounds;
 #[path = "../chat_flow.rs"]
@@ -154,6 +156,8 @@ mod github_no_machine;
 mod github_only_checks;
 #[path = "../github_others.rs"]
 mod github_others;
+#[path = "../github_red_log.rs"]
+mod github_red_log;
 #[path = "../github_refused.rs"]
 mod github_refused;
 #[path = "../github_rerun.rs"]
@@ -184,6 +188,8 @@ mod guard_model;
 mod guard_shell;
 #[path = "../guard_touch.rs"]
 mod guard_touch;
+#[path = "../handbook_live.rs"]
+mod handbook_live;
 #[path = "../helpers.rs"]
 mod helpers;
 #[path = "../inbox_who.rs"]
@@ -382,6 +388,8 @@ mod store_edit;
 mod store_effects;
 #[path = "../store_flush.rs"]
 mod store_flush;
+#[path = "../store_follow.rs"]
+mod store_follow;
 #[path = "../store_grant_pass.rs"]
 mod store_grant_pass;
 #[path = "../store_held.rs"]
@@ -432,6 +440,8 @@ mod store_start;
 mod store_still_talking;
 #[path = "../store_through.rs"]
 mod store_through;
+#[path = "../store_unsorted.rs"]
+mod store_unsorted;
 #[path = "../store_waits.rs"]
 mod store_waits;
 #[path = "../store_web_marks.rs"]
@@ -530,6 +540,8 @@ mod worker_queue;
 mod worker_run;
 #[path = "../worker_service.rs"]
 mod worker_service;
+#[path = "../worker_sort.rs"]
+mod worker_sort;
 #[path = "../worker_systemd.rs"]
 mod worker_systemd;
 #[path = "../workspace_cleanup.rs"]

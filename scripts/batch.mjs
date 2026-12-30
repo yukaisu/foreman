@@ -342,13 +342,24 @@ export function timeOf(run) {
   const jobs = JSON.parse(gh(`repos/{owner}/{repo}/actions/runs/${run.id}/jobs?per_page=100`)).jobs.filter((j) => j.conclusion !== 'skipped');
   if (!jobs.some((j) => j.name.startsWith('rust'))) return { ...row, skip: true };
   const [from, to] = [(j) => Date.parse(j.started_at), (j) => Date.parse(j.completed_at)];
-  const last = jobs.reduce((a, b) => (to(b) > to(a) ? b : a));
+  jobs.sort((a, b) => to(b) - to(a));
   // 小數一位：跟印出來的、目標用同一種寫法比。
-  const min = Math.round((to(last) - Math.min(...jobs.map(from))) / 6000) / 10;
-  let log = '';
-  try { log = gh(`repos/{owner}/{repo}/actions/jobs/${last.id}/logs`); } catch (e) {
-    // 紀錄過期、不給看是這一輪讀不出來；連不上、太多次是這次沒問到，丟出去下次再問。
-    if (!/HTTP (403|404|410)/.test(why(e)) || /rate limit/i.test(why(e))) throw e;
+  const min = Math.round((to(jobs[0]) - Math.min(...jobs.map(from))) / 6000) / 10;
+  const read = (job) => {
+    // 紀錄裡有顏色控制字，新版的 gh 沒帶這個就不給看。
+    try { return gh('--allow-escape-sequences', `repos/{owner}/{repo}/actions/jobs/${job.id}/logs`); } catch (e) {
+      // 紀錄過期、不給看是這一輪讀不出來；連不上、太多次是這次沒問到，丟出去下次再問。
+      if (!/HTTP (403|404|410)/.test(why(e)) || /rate limit/i.test(why(e))) throw e;
+      return '';
+    }
+  };
+  // 慢在哪看最後結束的那台。沒改到畫面時瀏覽器那幾台什麼都沒跑，看不出慢在哪：往前看，直到有跑的那台。
+  let last = jobs[0];
+  let log = read(last);
+  for (const next of jobs.slice(1)) {
+    if (!last.name.startsWith('browser') || !log || / ---- \S+：/.test(log)) break;
+    last = next;
+    log = read(last);
   }
   const got = readLog(log, (to(last) - from(last)) / 1000);
   if (got.skip) return { ...row, skip: true };

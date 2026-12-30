@@ -51,6 +51,21 @@
         "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}}
       },
       {
+        "id": 475, "code": null, "version": 6, "changed_at": 1796780100000,
+        "title": "書單可以匯出成檔案", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
+        "place": "this_week", "place_since": 1796608800000, "state": "working",
+        "you": null,
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796780940000, "run_started_at": null, "doing": null, "blocked": {"why": "bad_handbook", "until": null, "raw": "手冊讀不到，修好就自己接著做。在 /home/me/.claude/skills/clarify 找不到「clarify/ask」那段（要有「標準開始 clarify/ask」與「標準結束 clarify/ask」兩行）"}, "chat_mode": "live", "retry": null},
+        "snooze": null, "progress": {"track": "work", "at": 2}, "card": null, "pr": null,
+        "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "talking": [], "held": [],
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": true, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B37": {"can": true}}
+      },
+      {
         "id": 472, "code": null, "version": 6, "changed_at": 1796780100000,
         "title": "補上搜尋的測試", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
