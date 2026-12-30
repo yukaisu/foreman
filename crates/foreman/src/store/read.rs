@@ -2762,12 +2762,12 @@ pub struct PrCheckRow {
 }
 
 /// 網頁看得到的文字：這幾件工作（`?1` 是編號的 JSON 陣列）每種最後一次交、查過黑話的那份。
-/// 欄位：工作, 種類, 執行編號, 全文, 指紋, 時間。面板給的（`texts_shown`）與按鈕送來比的（`shown_shas`）
+/// 欄位：工作, 種類, 執行編號, 全文, 指紋, 時間。面板給的（`texts_shown`，不含只給 AI 看的 `ci_log`）與按鈕送來比的（`shown_shas`）
 /// 都用這一句，畫面上看到的那份就是核准時比的那份。
 /// max() 那一列的其他欄位就是執行編號最大那列的（SQLite 對單一個 max 的保證）。
 const TEXTS_SHOWN: &str = "SELECT job_id, kind, max(run), body, sha, at FROM texts \
      WHERE job_id IN (SELECT value FROM json_each(?1)) \
-     AND (words IS NULL OR words = 'passed') \
+     AND kind <> 'ci_log' AND (words IS NULL OR words = 'passed') \
      GROUP BY job_id, kind";
 
 /// 這幾件工作網頁看得到的每種文字的指紋（工作 → 種類 → 指紋）。寫入那一筆交易比對值時也用它。

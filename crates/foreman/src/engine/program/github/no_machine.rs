@@ -42,6 +42,20 @@ pub(super) struct Known {
 }
 
 impl Known {
+    /// 清單上這一列是不是算進「沒過」的（`settle` 判紅之後問，要抓紀錄用）：沒開機器的、被較新的一輪蓋掉的都不是。
+    pub(super) fn is_red(&self, repo: &str, rows: &[Value], r: &Value, at: &str) -> bool {
+        if !matches!(judge(std::slice::from_ref(r)), Ci::Red(_)) {
+            return false;
+        }
+        match (word(r), place(r)) {
+            ("CANCELLED", _) => matches!(newer(rows, r, &self.flows), Newer::None),
+            ("FAILURE", Some((on, _, job))) if on.eq_ignore_ascii_case(repo) => {
+                self.jobs.get(&(at.to_string(), job)) == Some(&None)
+            }
+            _ => true,
+        }
+    }
+
     fn has_off(&self, at: &str) -> bool {
         (self.jobs.iter()).any(|((head, _), said)| head == at && said.is_some())
     }

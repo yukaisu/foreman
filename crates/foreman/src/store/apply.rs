@@ -105,7 +105,7 @@ use foreman_core::decide::{
 };
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
-use foreman_core::said::{CI_FILES, EXPLAIN, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
+use foreman_core::said::{CI_FILES, CI_LOG, EXPLAIN, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate, Waited};
 use foreman_core::switch::{self, How};
@@ -1841,7 +1841,7 @@ fn write_said(
     if result == "asked" {
         return match said {
             Said::Gave(gave) => write_asked(tx, now, job, run, gave),
-            Said::Words { .. } | Said::Checks(_) | Said::CiFiles(_) => Ok(()),
+            Said::Words { .. } | Said::Checks(_) | Said::CiFiles(_) | Said::CiLog(_) => Ok(()),
         };
     }
     if !matches!(result, "passed" | "failed") {
@@ -1851,7 +1851,7 @@ fn write_said(
         Said::Gave(gave) => Some(gave),
         Said::Words { runs } => return write_words(tx, job, runs),
         Said::Checks(_) => return Ok(()),
-        Said::CiFiles(_) => None,
+        Said::CiFiles(_) | Said::CiLog(_) => None,
     };
     let run = sql_int(run)?;
     let at: Option<(i64, i64)> = tx
@@ -1873,11 +1873,17 @@ fn write_said(
     let id = at.id.as_str();
     let Some(gave) = gave else {
         // 種類字不在 `TEXT_KINDS`：AI 交的走不到這裡，卡上「程式算的改動」只會是程式寫的。
-        if let (Said::CiFiles(body), "passed") = (said, result) {
+        // 改動內容過了才寫，檢查的紀錄不過才寫。
+        let row = match (said, result) {
+            (Said::CiFiles(body), "passed") => Some((CI_FILES, body)),
+            (Said::CiLog(body), "failed") => Some((CI_LOG, body)),
+            _ => None,
+        };
+        if let Some((kind, body)) = row {
             tx.execute(
                 "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![job, run, CI_FILES, id, entry, body, sha256(body), now],
+                params![job, run, kind, id, entry, body, sha256(body), now],
             )?;
         }
         return Ok(());

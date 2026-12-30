@@ -117,7 +117,9 @@ fn a_red_goes_back_and_a_running_one_waits() {
     let done = act(&mut d, RunPlace::Github);
     assert_eq!(done.judged, None);
     let why = failed(done.outcome);
-    assert!(why.starts_with("PR #1 的檢查沒過："), "{why}");
+    let opening = format!("PR #1 版本 {} 的檢查沒過：", &d.head()[..7]);
+    assert!(why.starts_with(&opening), "{why}");
+    assert_eq!(d.red_log().here, None, "GitHub 有紀錄可抓");
 
     // GitHub 綠、同樣的內容在這台電腦沒過：也退回，寫哪一個沒過。
     ci(&d, FakeCi::Green);
@@ -131,6 +133,8 @@ fn a_red_goes_back_and_a_running_one_waits() {
     assert_eq!(done.judged, None);
     let why = failed(done.outcome);
     assert!(why.contains("在這台電腦檢查，沒過的是 a::b"), "{why}");
+    let said = d.red_log().here.unwrap();
+    assert!(said.contains("GitHub 那邊過了"), "{said}");
 
     // 還在跑：等到時限都不算達到、不說查不到。
     (d.local, d.local_red) = (good, None);

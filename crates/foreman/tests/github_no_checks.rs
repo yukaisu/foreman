@@ -596,7 +596,10 @@ fn a_red_rerun_goes_back_to_the_ai_at_once() {
     assert!(!pr_of(&o).local_only);
     assert_eq!(
         failed(o),
-        "PR #1 的檢查沒過：這個專案在 GitHub 上沒有自動檢查，同樣的內容剛才在這台電腦檢查，沒過的是 a::b。輸出在合併那一步退回的原因裡"
+        format!(
+            "PR #1 版本 {} 的檢查沒過：這個專案在 GitHub 上沒有自動檢查，同樣的內容剛才在這台電腦檢查，沒過的是 a::b。輸出在合併那一步退回的原因裡",
+            &made.head[..7]
+        )
     );
     let first = r.first.clone();
     r.just_red(&first);

@@ -17,6 +17,7 @@
 //! 網頁那件寫出來（README「程式格子重試時」）。拿掉寫檔那段 `tests/github_retry_note.rs` 會紅。
 
 pub mod body;
+pub mod ci_log;
 pub mod issue;
 mod local_pass;
 pub mod merge;
