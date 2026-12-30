@@ -51,6 +51,7 @@ const TESTS = {
   backup_work: [`${SRC}backup_work.rs`, `${SRC}engine/program/workspace/rerun_mark.rs`, `${SRC}paused_work.rs`, `${SRC}workspace/`],
   batch_watch: [`${SRC}batch_watch.rs`, `${SRC}cmd_run.rs`, 'scripts/batch-local.mjs', 'scripts/batch.mjs', `${SRC}taipei.rs`],
   board_plan: [`${SRC}cmd_board/`, 'tables/code-change.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml'],
+  build_sweep: [`${SRC}build_sweep.rs`, `${SRC}cmd_run.rs`, `${SRC}store/read.rs`, `${SRC}workspace/`],
   card_rounds: [`${CORE}card.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/polish.rs`, `${SRC}worker/run.rs`, `${SRC}worker/watch.rs`],
   chat_flow: [`${SRC}store/chat.rs`, `${SRC}web/data/job.rs`, `${SRC}web/press/`, `${SRC}worker/editor.rs`, `${SRC}worker/gate.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/talks.rs`, `${SRC}worker/watch.rs`],
   check_alongside: [`${SRC}claude_`, `${SRC}cmd_claude_check.rs`, `${SRC}cmd_run.rs`, `${SRC}worker/queue.rs`, `${SRC}worker/service.rs`],

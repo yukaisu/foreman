@@ -5,6 +5,7 @@
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
 use super::apply::{GONE_STEP, chore_home, chores, conclusion, grant, leftovers};
+use super::codes::{code_of, label};
 use super::probe::{PROBE_TABLE, ProjectCheck};
 use super::said::{LineRow, TextRow};
 use super::schema;
@@ -760,6 +761,21 @@ impl Reader {
             })?
             .collect::<Result<_, _>>()?;
         Ok(rows)
+    }
+
+    /// 停著等你、而且從 `before` 或更早就開始等的工作：內部編號與給人看的編號，照編號排。
+    /// `waiting_since` 只有停著等你時有值（`apply.rs`），移到暫停、以後時不變，所以另外看按過開始沒；在等別件或日期的也不算。
+    pub fn stopped_before(&self, before: Millis) -> Result<Vec<(JobId, String)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM jobs WHERE waiting_since <= ?1 AND started = 1
+               AND NOT EXISTS (SELECT 1 FROM waits w WHERE w.job_id = jobs.id) ORDER BY id",
+        )?;
+        let ids = stmt
+            .query_map([before], |r| r.get(0))?
+            .collect::<Result<Vec<JobId>, _>>()?;
+        (ids.into_iter())
+            .map(|id| Ok((id, label(id, code_of(&self.conn, id)?.as_deref()))))
+            .collect()
     }
 
     /// `local_repo` 提醒開著、但專案沒登記了或沒有遠端的那幾個名字。

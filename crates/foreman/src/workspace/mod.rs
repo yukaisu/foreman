@@ -813,6 +813,39 @@ pub fn ignored_of(control: &Path, ai: &Path, paths: &[Vec<u8>]) -> Result<Vec<Ve
     Ok(out.nul_split())
 }
 
+/// `copy`（兩份之一）裡這幾個資料夾，哪些可以整個刪：被 `.gitignore` 略過、而且裡面沒有檔進版控（`check-ignore` 兩樣一起看）。
+/// 不用 `ignored_of`：它看的 `foreman-ai-index` 剛開好資料夾時還不在，擋不住已經進版控的檔，所以看控制程式那份自己的清單；
+/// 它也把等太久被砍的當成「都沒略過」，這裡結束碼只認 0、1（一個都沒略過），其他都回錯。
+pub fn safe_to_drop(
+    control: &Path,
+    copy: &Path,
+    paths: &[Vec<u8>],
+) -> Result<Vec<Vec<u8>>, String> {
+    let index = git_dir(control).join("index");
+    // 清單檔不在時 git 當成一個檔都沒進版控，會全部說可以刪。
+    if !index.is_file() {
+        return Err(format!("{} 不在", index.display()));
+    }
+    let mut input = Vec::new();
+    for p in paths {
+        input.extend_from_slice(p);
+        input.push(0);
+    }
+    let out = Git::local(control)
+        .over(&git_dir(control), copy, &index)
+        .args(["check-ignore", "-z", "--stdin"])
+        .names()
+        .input(input)
+        .output()?;
+    match out.code {
+        0 | 1 => Ok(out.nul_split()),
+        code => Err(format!(
+            "git check-ignore 失敗（結束碼 {code}）：{}",
+            out.stderr.trim()
+        )),
+    }
+}
+
 /// 兩份內容差在哪：每個改過的路徑與新增、改過、刪掉（只改權限的算改過）。
 pub fn diff_trees(
     control: &Path,
