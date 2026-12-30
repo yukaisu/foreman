@@ -208,12 +208,11 @@ FE   [100%]
 __________ ERROR collecting test_c.py __________
 E   ModuleNotFoundError: No module named 'nope_mod'
 =================== FAILURES ===================
-________________ test_a[a b] ________________
->       assert x == 'c', '不一樣'
-_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
-E       AssertionError: 不一樣
 _ TestLong.test_name_that_fills_the_whole_line[二 - 樓] _
 E       名字很長的那支的錯
+________________ test_a[a b] ________________
+>       assert x == 'c', '不一樣'
+E       AssertionError: 不一樣
 _______ coverage: platform linux _______
 算測到幾成那段
 =========== short test summary info ============
@@ -236,6 +235,13 @@ fn every_way_of_failing_is_recognised() {
     );
     let bare = format!("{}最後一句話\n", "前面\n".repeat(100));
     let tap = fixture("ci-log-node-tap.txt");
+    // 一支測試裡一層一層的呼叫，中間用分隔線隔開：算同一段，最後那層的錯看得到。
+    let layers: String = (0..30)
+        .map(|i| format!("第 {i} 層\n{}\n", "_ ".repeat(30).trim_end()))
+        .collect();
+    let layers = format!(
+        "=== FAILURES ===\n____ test_deep ____\n{layers}E  最裡面的錯\n=== info ===\nFAILED t.py::test_deep\n"
+    );
     type Case<'a> = (
         &'a str,
         &'a str,
@@ -280,6 +286,13 @@ fn every_way_of_failing_is_recognised() {
                 "名字很長的那支的錯",
             ],
             &["算測到幾成"],
+        ),
+        (
+            "pytest 一層一層的",
+            &layers,
+            &["t.py::test_deep"],
+            &["第 0 層", "最裡面的錯"],
+            &[],
         ),
         (
             "Rust 該 panic 卻沒有",
