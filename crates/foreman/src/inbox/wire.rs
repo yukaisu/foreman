@@ -12,7 +12,7 @@
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、`Brief`、
 //! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、`Project`、`ProjectPick`、
 //! `Published`、`PublishOutcome`、`UpgradeOpening`、`NoUpgrade`、`DropTrial`、`Dropped`、`TableRefusal`、
-//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
+//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`、`SortLine`、`SortDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
 //! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。下指令的是誰不信要求裡寫的，
@@ -28,6 +28,7 @@
 //! （一行最多 16 MiB，本機送幾毫秒）。
 
 use crate::store::schema;
+use crate::store::sorted::SortLine;
 use crate::store::{
     BlockWrite, Brief, DropTrial, Edit, JobId, Millis, Move, NewJob, Opening, Project, Publish,
     Rearrange, SettleHow, StoreError, SwitchHow, Words,
@@ -80,7 +81,8 @@ use std::collections::BTreeMap;
 /// 38：多了從小事清單拿掉一件的要求（回 `ChoreDropped`），`StoreError` 多 `ChoreRefused`。
 /// 39：多了存一件工作在編輯器裡談到哪的要求（回第幾份），`StoreError` 多 `TalkStale`、`TalkTooLong`。
 /// 40：多了換目標、說明的要求（`EditBrief`），`StoreError` 多 `BriefRefused`。
-pub const FORMAT: u32 = 40;
+/// 41：多了把使用者說過的話分類的要求（回 `SortDone`），`StoreError` 多 `SaidRefused`。
+pub const FORMAT: u32 = 41;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -264,6 +266,11 @@ pub enum Ask {
         note: Words,
         seen: i64,
     },
+    /// 把使用者說過的話分類。在哪段對話裡說的不寫在要求裡，由收的一方從連進來那支程式的環境認。
+    Sorted {
+        job: JobId,
+        lines: Vec<SortLine>,
+    },
     /// 從小事清單拿掉一件：`chore` 是清單的號，沒有版本號可比。誰拿的由收的一方認，不寫在要求裡。
     SmallDrop {
         chore: i64,
@@ -305,6 +312,7 @@ impl Ask {
             | Ask::HoldPlan { job, .. }
             | Ask::EditBrief { job, .. }
             | Ask::JobTalk { job, .. }
+            | Ask::Sorted { job, .. }
             | Ask::UndoUpgrade { job, .. }
             | Ask::SetCriteria { job, .. } => Some(*job),
             Ask::PickUpgrade { upgrade, .. } => Some(*upgrade),
@@ -358,6 +366,7 @@ impl Ask {
             Ask::Block(BlockWrite::Split { .. }) => "拿出剩下的事",
             Ask::Block(BlockWrite::Talk { .. }) => "記下談到哪",
             Ask::JobTalk { .. } => "記下這件談到哪",
+            Ask::Sorted { .. } => "分類使用者的話",
             Ask::SmallDrop { .. } => "拿掉小事清單的一件",
             Ask::AutoStartOff { .. } => "改回要等你按〔開始〕",
         }
@@ -383,6 +392,7 @@ impl Ask {
             | Ask::TakeBack { .. }
             | Ask::Block(_)
             | Ask::JobTalk { .. }
+            | Ask::Sorted { .. }
             | Ask::SmallDrop { .. }
             | Ask::Rearrange { .. }
             | Ask::AutoStartOff { .. }

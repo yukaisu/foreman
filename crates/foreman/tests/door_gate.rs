@@ -9,6 +9,7 @@
 mod store_common;
 
 use foreman::inbox::door::{Door, NoteSent, send_note};
+use foreman::store::sorted::SortLine;
 use foreman::store::talks::TalkWrite;
 use foreman::store::writer::Writer;
 use foreman::store::{
@@ -232,6 +233,23 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
                     note: w("談定"),
                     seen: 0,
                 })
+                .map(drop),
+            ),
+        ),
+        (
+            "sort_said",
+            false,
+            refused(
+                door.sort_said(
+                    1,
+                    vec![SortLine {
+                        line: 1,
+                        quote: "我再想想".into(),
+                        kind: "talking".into(),
+                        on: None,
+                        gist: Some("排序".into()),
+                    }],
+                )
                 .map(drop),
             ),
         ),

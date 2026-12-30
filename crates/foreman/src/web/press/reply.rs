@@ -74,6 +74,7 @@ pub fn of_store(e: &StoreError) -> Value {
         // 談到哪只有指令存得了，不會遇到。
         | StoreError::TalkStale { .. }
         | StoreError::TalkTooLong { .. }
+        | StoreError::SaidRefused { .. }
         | StoreError::ChoreRefused { .. } // 小事清單只有指令拿得掉，不會遇到。
         | StoreError::LookRefused { .. } // 只有指令標的回這種。
         | StoreError::BriefRefused { .. } // 同上。

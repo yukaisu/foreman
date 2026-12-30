@@ -201,6 +201,30 @@ pub const DEPTH_NAMES: &[&str] = &["不用管", "抓重點", "要能自己改", 
 /// 懂透：標了它的工作，審程式過了要附一份講解（`EXPLAIN`）。
 pub const DEEP: &str = "deep";
 
+/// 使用者說過的一句分成哪一種（`said_sorted.kind`）：代號, 給人看的字。資料檔的 CHECK 由 `store_migrations` 對，
+/// 教 AI 分類的例子（`cmd_job/takeover.md`）由 `cli_said` 對。
+pub const SORTS: &[(&str, &str)] = &[
+    (SETTLED, "定了"),
+    (TALKING, "還在談"),
+    (KNOWN, "已經懂"),
+    (DEEP, "要講透"),
+    (DROPPED, "不要了"),
+    (CASUAL, "隨口"),
+];
+pub const SETTLED: &str = "settled";
+/// 還有這一種的工作不能合併。
+pub const TALKING: &str = "talking";
+pub const KNOWN: &str = "known";
+pub const DROPPED: &str = "dropped";
+/// 不成一條：沒有編號、沒有白話。
+pub const CASUAL: &str = "casual";
+
+/// `SORTS` 給人看的字；不認得的照原字。
+pub fn sort_name(kind: &str) -> &str {
+    let found = SORTS.iter().find(|(code, _)| *code == kind);
+    found.map_or(kind, |(_, name)| name)
+}
+
 /// 控制字元、看不見的字元與會改左右方向的字元。
 pub fn odd_char(c: char) -> bool {
     c.is_control()

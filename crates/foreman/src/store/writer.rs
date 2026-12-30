@@ -31,6 +31,7 @@
 
 use super::codes::Numbering;
 use super::schema;
+use super::sorted::{self, SortDone, SortWrite};
 use super::talks::{self, TalkWrite};
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
@@ -132,6 +133,7 @@ enum Request {
     DropChore(ChoreDrop, SyncSender<Result<ChoreDropped, StoreError>>),
     Block(BlockWrite, SyncSender<Result<BlockDone, StoreError>>),
     JobTalk(TalkWrite, SyncSender<Result<i64, StoreError>>),
+    SortSaid(Box<SortWrite>, SyncSender<Result<SortDone, StoreError>>),
     /// 巡查把一件剩下的事開成工作（規則在 `leftovers.rs`）。
     Leftover(
         Box<LeftoverWrite>,
@@ -525,6 +527,11 @@ impl Handle {
         self.ask(|reply| Request::JobTalk(w, reply))
     }
 
+    /// 把使用者說過的話分類；有一行不收就整份不存。不發通知的理由同 `job_talk`。
+    pub fn sort_said(&self, w: SortWrite) -> Result<SortDone, StoreError> {
+        self.ask(|reply| Request::SortSaid(Box::new(w), reply))
+    }
+
     /// 巡查接手一件剩事（收進小事清單或開成小修），或把清單湊成一批。動到哪幾件就發哪幾件的通知。
     pub fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
         self.ask(|reply| Request::Leftover(Box::new(w), reply))
@@ -891,6 +898,10 @@ fn serve(
             }
             Request::JobTalk(w, reply) => {
                 let result = talks::write_talk(&mut conn, clock(), &w);
+                out.answer(&mut conn, reply, result, |_| Vec::new());
+            }
+            Request::SortSaid(w, reply) => {
+                let result = sorted::write_sorted(&mut conn, clock(), &w);
                 out.answer(&mut conn, reply, result, |_| Vec::new());
             }
             Request::Leftover(w, reply) => {
@@ -1422,6 +1433,7 @@ impl Request {
             // 只有人會做：終端機的指令、網頁的配對列、網頁的〔看完了〕。
             Request::Block(..)
             | Request::JobTalk(..)
+            | Request::SortSaid(..)
             | Request::DropChore(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
@@ -1485,6 +1497,7 @@ impl Request {
             | Request::DropChore(..)
             | Request::Block(..)
             | Request::JobTalk(..)
+            | Request::SortSaid(..)
             | Request::Leftover(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)

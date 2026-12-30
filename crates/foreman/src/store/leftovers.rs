@@ -1177,6 +1177,10 @@ fn said_by_you(tx: &Transaction, job: JobId) -> Result<Vec<(Millis, String)>, St
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// 換日子時把選過的答案寫進〔對話〕那句的開頭與中間那段。那是程式組的字，不能當成他打的（`sorted.rs` 靠這兩段認）。
+pub(in crate::store) const ANSWERED: &str = "回答過「";
+pub(in crate::store) const PICKED: &str = "」：選「";
+
 /// 這件問過、你自己選了答案的題，各寫成一句（時間, 那一句）。到期照預設走的不算：那不是你說的。
 fn answers_of(tx: &Transaction, job: JobId) -> Result<Vec<(Millis, String)>, StoreError> {
     let sql = "SELECT coalesce(answered_at, asked_at), question, options, answer FROM questions \
@@ -1186,7 +1190,7 @@ fn answers_of(tx: &Transaction, job: JobId) -> Result<Vec<(Millis, String)>, Sto
         let (at, question) = (r.get(0)?, r.get::<_, String>(1)?);
         let (options, key) = (r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?);
         let picked = picked(options.as_deref(), &key);
-        Ok((at, format!("回答過「{question}」：選「{picked}」")))
+        Ok((at, format!("{ANSWERED}{question}{PICKED}{picked}」")))
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }

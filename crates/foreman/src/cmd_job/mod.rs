@@ -17,6 +17,7 @@ pub mod edit;
 pub mod leftover;
 pub mod list;
 pub mod new;
+pub mod said;
 pub mod show;
 pub mod takeover;
 pub mod talk;
@@ -121,6 +122,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::TakeBack { db, .. }
         | Cmd::Block { db, .. }
         | Cmd::JobTalk { db, .. }
+        | Cmd::Said { db, .. }
         | Cmd::Blocks { db, .. }
         | Cmd::Discuss { db, .. }
         | Cmd::Criteria { db, .. } => db.clone(),
@@ -198,6 +200,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         Cmd::JobTalk {
             job, file, seen, ..
         } => talk::save(&ctx, job, &file, seen),
+        Cmd::Said { job, file, .. } => said::run(&ctx, job, file.as_deref()),
         Cmd::Blocks { one, .. } => leftover::blocks(&ctx, one),
         Cmd::Discuss { about, .. } => discuss::run(&ctx, about),
         Cmd::Criteria { job, set: None, .. } => criteria::show(&ctx, job),
@@ -357,6 +360,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::BadLeftover { .. }
         | StoreError::TalkStale { .. }
         | StoreError::TalkTooLong { .. }
+        | StoreError::SaidRefused { .. }
         | StoreError::ChoreRefused { .. }
         | StoreError::ProjectNotReady { .. } => 1,
         StoreError::TooNew { .. }

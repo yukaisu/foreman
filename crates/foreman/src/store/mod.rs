@@ -24,6 +24,7 @@ pub mod risk;
 pub mod said;
 pub mod schema;
 pub mod snap;
+pub mod sorted;
 pub mod talks;
 mod wake;
 pub mod writer;
@@ -2333,6 +2334,11 @@ pub enum StoreError {
         job: JobId,
         chars: usize,
     },
+    /// 分類的第 `line` 行不收，整份都沒有存（`sorted.rs`）。`why` 是哪裡不對、怎麼改。
+    SaidRefused {
+        line: usize,
+        why: String,
+    },
     /// 小事清單的這一件現在拿不掉（在一批裡、已經清掉、沒有這個號）。這次確定沒寫。
     ChoreRefused {
         chore: i64,
@@ -2475,6 +2481,9 @@ impl fmt::Display for StoreError {
                 "工作 {job} 談到哪這份有 {chars} 個字，上限 {} 個字；資料檔沒有改",
                 talks::TALK_MAX
             ),
+            StoreError::SaidRefused { line, why } => {
+                write!(f, "第 {line} 行{why}；整份都沒有存")
+            }
             StoreError::ChoreRefused { chore, why } => write!(f, "清單 {chore} {why}"),
             StoreError::ProjectNotReady { project, why } => {
                 let cmd = |rest: &str| format!("foreman project {rest}");

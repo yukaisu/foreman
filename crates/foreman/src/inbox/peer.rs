@@ -10,6 +10,7 @@
 //! 沒測到：「認完再讀一次編號」那道。要讓連進來的程式剛好在認的途中結束、編號又被別支拿走，測試造不出來；
 //! 拿掉它整套測試照樣綠，改這段時靠審查。
 
+use crate::typed::{TALK_ENV, talk_id};
 use crate::who::{self, Asker, Roots};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -22,6 +23,8 @@ use std::path::Path;
 pub struct Peer {
     pub asker: Asker,
     pub pid: u32,
+    /// 它在編輯器的哪段對話裡（環境的 `CLAUDE_CODE_SESSION_ID`）；沒有、格式不對是空的。
+    pub talk: Option<String>,
 }
 
 /// 認連進 `stream` 的是誰；判不出來回原因。
@@ -32,15 +35,18 @@ pub fn asker(stream: &UnixStream) -> Result<Peer, String> {
         None => return Err("連進來的程式已經結束".to_string()),
     };
     let roots = Roots::real();
-    let asker = match environ(&roots.proc, pid) {
-        Ok(env) => who::who(pid, &roots, &|name| env.get(name).cloned()),
-        Err(why) => Asker::JobAi { why },
+    let (asker, talk) = match environ(&roots.proc, pid) {
+        Ok(env) => (
+            who::who(pid, &roots, &|name| env.get(name).cloned()),
+            env.get(TALK_ENV).and_then(|id| talk_id(id)),
+        ),
+        Err(why) => (Asker::JobAi { why }, None),
     };
     // 認的途中結束了：讀到的可能是同編號的另一支，不算數。
     if pid_of(&fd)? != Some(pid) {
         return Err(format!("連進來的程式（程式 {pid}）在認的途中結束了"));
     }
-    Ok(Peer { asker, pid })
+    Ok(Peer { asker, pid, talk })
 }
 
 /// 拿連進來那支程式的 pidfd。

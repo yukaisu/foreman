@@ -16,6 +16,7 @@
 
 use super::serve::sock_path;
 use super::wire::{self, Ask, AskWaiting, LIMIT, NewAsk, Reply, Request, Waiting};
+use crate::store::sorted::{SortDone, SortLine, SortWrite};
 use crate::store::talks::TalkWrite;
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
@@ -24,6 +25,7 @@ use crate::store::{
     Published, RearrangeAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct,
     TookBack, UndoAct, Words,
 };
+use crate::typed;
 use crate::web::pair::PairCode;
 use crate::who::{self, Kind};
 use foreman_core::decide::{Event, Refusal};
@@ -490,6 +492,22 @@ impl Door {
         match self {
             Door::Own(own) => own.handle().job_talk(w),
             Door::Daemon { .. } => self.ask(Some(w.job), ask),
+        }
+    }
+
+    /// 把使用者說過的話分類。他在編輯器打過什麼由寫的那一方自己讀：控制程式開著時不信這裡說的。
+    pub fn sort_said(&self, job: JobId, lines: Vec<SortLine>) -> Result<SortDone, StoreError> {
+        let ask = Ask::Sorted {
+            job,
+            lines: lines.clone(),
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(own) => {
+                let talk = typed::read(typed::my_talk().as_deref());
+                own.handle().sort_said(SortWrite { job, lines, talk })
+            }
+            Door::Daemon { .. } => self.ask(Some(job), ask),
         }
     }
 

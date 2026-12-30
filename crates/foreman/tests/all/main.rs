@@ -82,6 +82,8 @@ mod cli_project;
 mod cli_run;
 #[path = "../cli_run_claude.rs"]
 mod cli_run_claude;
+#[path = "../cli_said.rs"]
+mod cli_said;
 #[path = "../cli_selfcheck.rs"]
 mod cli_selfcheck;
 #[path = "../cli_stats.rs"]
@@ -444,6 +446,8 @@ mod test_parallel_script;
 mod timer_watch;
 #[path = "../topic_flow.rs"]
 mod topic_flow;
+#[path = "../typed_words.rs"]
+mod typed_words;
 #[path = "../upgrade_code_change_real.rs"]
 mod upgrade_code_change_real;
 #[path = "../upgrade_hundred.rs"]

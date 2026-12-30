@@ -23,9 +23,10 @@
 //!
 //! 刻意不處理：連線數不設上限（只有本人連得進來）；壞的要求回「不收」、印一行，控制程式照常跑。
 
-use super::peer;
+use super::peer::{self, Peer};
 use super::wire::{self, Ask, AskWaiting, Column, LIMIT, Reply, Waiting};
 use crate::cmd_table::say;
+use crate::store::sorted::{SortDone, SortWrite};
 use crate::store::talks::TalkWrite;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
@@ -34,6 +35,7 @@ use crate::store::{
     RearrangeAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack,
     UndoAct,
 };
+use crate::typed;
 use crate::web::pair::{PairCode, Pairing};
 use crate::who::{self, Asker, Kind};
 use crate::worker::gate::Gate;
@@ -241,10 +243,10 @@ fn serve_one(
         None => name.to_string(),
     };
     // 連進來的是誰：問系統，不信要求裡寫的。判不出來一律不收。
-    let Some(asker) = admitted(&stream, &what, kind_of(&req.ask, db)) else {
+    let Some(peer) = admitted(&stream, &what, kind_of(&req.ask, db)) else {
         return;
     };
-    let (said, line) = match to_store(req.ask, h, pairing, stage, asker.is_editor()) {
+    let (said, line) = match to_store(req.ask, h, pairing, stage, &peer) {
         Ok(Answer::Opened(id)) => (format!("開好了工作 {id}"), wire::line(&Reply::Ok(id))),
         Ok(Answer::Applied(a)) => (
             format!("照做了（第 {} 版）", a.version),
@@ -289,6 +291,10 @@ fn serve_one(
         Ok(Answer::Talk(job, n)) => (
             format!("照做了（工作 {job} 第 {n} 份）"),
             wire::line(&Reply::Ok(n)),
+        ),
+        Ok(Answer::Sorted(job, d)) => (
+            format!("照做了（工作 {job} 還在談 {} 件）", d.talking),
+            wire::line(&Reply::Ok(d)),
         ),
         Ok(Answer::ChoreDropped(c)) => (
             format!("照做了（清單 {}）", c.chore),
@@ -377,9 +383,9 @@ fn reply_refused(stream: &UnixStream, why: String) {
 }
 
 /// 認連進來的是誰、照 `kind` 判收不收。不收時印一行、回原因（跟指令那頭同一句），回 `None`；
-/// 收的話回認出來的是誰。
+/// 收的話回認出來的是誰、在哪段對話裡。
 /// 拿掉這道 `tests/inbox_who.rs` 會紅。
-fn admitted(stream: &UnixStream, what: &str, kind: Kind) -> Option<Asker> {
+fn admitted(stream: &UnixStream, what: &str, kind: Kind) -> Option<Peer> {
     let peer = match peer::asker(stream) {
         Ok(peer) => peer,
         Err(why) => {
@@ -388,7 +394,7 @@ fn admitted(stream: &UnixStream, what: &str, kind: Kind) -> Option<Asker> {
         }
     };
     let Err(reply) = who::allowed(kind, &peer.asker) else {
-        return Some(peer.asker);
+        return Some(peer);
     };
     let (label, why) = match &peer.asker {
         Asker::Person => ("你本人", ""),
@@ -456,6 +462,8 @@ enum Answer {
     Block(BlockDone),
     /// 哪一件、第幾份。
     Talk(JobId, i64),
+    /// 哪一件、分好之後怎樣。
+    Sorted(JobId, SortDone),
     ChoreDropped(ChoreDropped),
     /// 放開的帳號、它原本有沒有停著。
     Released(String, bool),
@@ -463,14 +471,15 @@ enum Answer {
 
 /// 通道的要求轉成寫入的唯一一處。身分一律寫成指令：通道的格式裡沒有「是誰」，由這裡填。
 /// `stage`：這支控制程式的資料檔帶測試環境記號（`cmd_stage::is_stage`）。
-/// `editor`：連進來的是編輯器裡的 AI（`admitted` 認的），改版那關的核准、退回、選做法要記，改要等誰不能跳過核准，計畫要使用者本人看的標記拿不掉，登記專案不能讓一定要本人按合併的檔變少，從小事清單拿掉要記是它拿的。
+/// `peer`：連進來的是誰（`admitted` 認的）、在哪段對話裡。是編輯器裡的 AI 時，改版那關的核准、退回、選做法要記，改要等誰不能跳過核准，計畫要使用者本人看的標記拿不掉，登記專案不能讓一定要本人按合併的檔變少，從小事清單拿掉要記是它拿的。
 fn to_store(
     ask: Ask,
     h: &Handle,
     pairing: &Pairing,
     stage: bool,
-    editor: bool,
+    peer: &Peer,
 ) -> Result<Answer, StoreError> {
+    let editor = peer.asker.is_editor();
     let cli = |seen| Actor::Cli { seen };
     let act = |job, event, seen| Act {
         editor,
@@ -510,6 +519,12 @@ fn to_store(
         Ask::JobTalk { job, note, seen } => {
             let n = h.job_talk(TalkWrite { job, note, seen });
             return n.map(|n| Answer::Talk(job, n));
+        }
+        // 對話紀錄可能幾十 MB：在這條連線的執行緒讀完才排進寫入，不擋別的寫入。
+        Ask::Sorted { job, lines } => {
+            let talk = typed::read(peer.talk.as_deref());
+            let done = h.sort_said(SortWrite { job, lines, talk });
+            return done.map(|d| Answer::Sorted(job, d));
         }
         Ask::SmallDrop { chore, why } => {
             return (h.drop_chore(ChoreDrop { chore, why, editor })).map(Answer::ChoreDropped);

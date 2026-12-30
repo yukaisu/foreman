@@ -201,6 +201,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::ChoreRefused { .. } => "ChoreRefused",
         StoreError::TalkStale { .. } => "TalkStale",
         StoreError::TalkTooLong { .. } => "TalkTooLong",
+        StoreError::SaidRefused { .. } => "SaidRefused",
         StoreError::ProjectNotReady { .. } => "ProjectNotReady",
     }
 }

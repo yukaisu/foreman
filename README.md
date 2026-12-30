@@ -677,6 +677,28 @@ foreman job talk --job C1024 --note-file 談到哪.md --seen 2
 
 應該看到 `記好了：工作 C1024 談到哪，第 3 份。下次接手會先看到；foreman 派的 AI 下一次開始做時也讀得到。`（後面沒有 AI 會讀到的，只寫到「先看到」）。後面沒有 AI 會照著寫時多一行，寫要請你按哪一顆、或在〔對話〕說。`--seen` 是看過第幾份（沒存過是 0），跟工作的版本號無關：別的分頁先存了新的一份就不收（結束碼 1），先讀過、兩份併起來再存。這是 AI 記的筆記，不算你說的話、也不算核准，所以工作的版本號、歷史、〔對話〕都不動，也不會叫醒統籌工作的 AI。foreman 派的 AI 拿它做什麼見〈AI 收到的題目〉。一份最多 8,000 個字，每份都留；`job show` 多一行寫談過幾份。沒等到回覆（結束碼 4）時先接手看有沒有多一份，再決定要不要重存。
 
+你說過的話分成哪一種，也由編輯器裡的 AI 分：一行一句，寫成檔送進去。
+
+```
+- 「庫存只要顯示有或沒有就好」→ 定了：庫存只寫有或沒有
+- 「沒貨的要不要排後面我再想想」→ 還在談：沒貨的書要不要排到後面
+- 「門市代碼那個我已經知道了」→ 已經懂：門市代碼不用解釋
+- 「庫存數字到底多久更新一次」→ 要講透：庫存多久更新一次、為什麼
+- 「沒貨的就排後面吧」→ 定了 S2：沒貨的書排到後面
+```
+
+```
+foreman job said C1024 --file 分類.md
+```
+
+應該看到 `記好了：工作 C1024 新分 4 句，改了 1 條。`；還有沒談定的，後面接 `還在談 1 件，談定之前不能合併。`。不帶 `--file` 是看分好的與這段對話裡還沒分的。
+
+- 除了上面四種，還有 `不要了 S2`（你改口了，那條不再算）與 `隨口`（「謝謝」這種，不用寫白話）。
+- 引的那段要真的是你說過的：程式自己讀編輯器這段對話的紀錄，加上你在〔對話〕說的、網頁退回時寫的、答題選的。至少 8 個字，那句比較短就引整句；5 個字以內的只能拿來改分好的，或記成還在談。白話一句最多 60 個字。
+- 改分好的一條，要引你後來說的另一句。已經懂、要講透只能改成不要了。
+- 有一行不收，整份都不存，印是第幾行、哪裡不對。結束碼：1 不收或沒有這件，2 寫法不對或這個人不能下，3 有人在寫，4 沒等到回覆（先看有沒有進去再重送）。
+- 引的那句是不是真的在講那件事，程式看不出來；引了哪一句會留著。換了一段對話之後，前一段沒分的引不到，要再說一次。
+
 不做了就放棄，一定要寫原因。上面那件已經走完、不能再放棄，另開一件來試：
 
 ```
@@ -920,7 +942,7 @@ foreman board undo
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job edit`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job edit`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
 | `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
@@ -929,7 +951,7 @@ foreman board undo
 
 〔子線計畫審過就直接做〕、〔做到好〕沒有指令，只收你在網頁按的。
 
-只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`job takeover`、`small list`、`upgrade show`、`table list`、`board show`、`stats` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
+只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`job takeover`、`job said`（不帶 `--file`）、`small list`、`upgrade show`、`table list`、`board show`、`stats` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
 
 `project set` 編輯器裡的 AI 下的也收，但不能讓「改到就要你本人按〔合併〕」的檔（`--only-you`）變少：改短、換成別的寫法、清掉、把專案換到別的 repo（只用本機的專案換資料夾、接上遠端也算），都印 `不收：這樣登記之後，改到 bin/wf* 就不會等使用者按〔合併〕了…`，結束碼 2，什麼都沒寫。加長它收。
 
@@ -1753,6 +1775,8 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 第 49 版加 `chores`（小事清單，一件一列）與 `chore_batches`（哪一批裝了哪幾件、各怎麼交代，一列都不刪），`leftovers` 加 `chore_id`（收進清單第幾件）、`same_as`、`other_project`，見〈剩下的事與收尾〉。升上來時清單是空的，還沒處理的「AI 做得了」由控制程式照新規則收進去。升上來之後舊版程式開不了這個檔，要退就用升級前的備份，升級後開的工作與進度會不見。
 
 第 50 版加 `job_talks`：一件工作在編輯器裡談到哪，一份一列、一份都不刪，寫它的只有 `store/talks.rs`（見〈用指令操作工作〉）。升上來之後舊版程式開不了這個檔，要退就用升級前的備份，升級後開的工作與進度會不見。
+
+第 51 版加 `said_sorted`：你對一件工作說過的話分成哪一種，分一次、改一次各是一列，同一條的現況看它最後一列，寫它的只有 `store/sorted.rs`（見〈用指令操作工作〉）。升上來時是空的，要退的做法同第 50 版。
 
 **工作的編號**：`C` 改程式、`T` 討論、`M` 量測（含程式自己開的查專案、步驟表改版）、`P` 寫文件與統籌工作。給了就不變，改種類也不變；只有一種情況會換：從舊看板搬來、又整批退回去的，同一條再搬一次時，原號給新搬的那件。
 

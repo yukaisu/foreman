@@ -1,7 +1,7 @@
 //! 只有一條寫入的路：`crates/foreman/src/` 裡開「可寫」連線的只有 `store/writer.rs` 兩處——寫入的執行緒那條、
 //! 搬寫入日誌那條（`Mover`：只把寫好的頁抄回主檔、不改資料，所以不會跟寫入那條互相蓋掉）——
 //! 其他地方都用只能讀的方式開；寫入的 SQL 只准出現在 `store/writer.rs`、`store/apply.rs` 與它的子模組 `store/grant.rs`、
-//! `store/leftovers.rs`、`store/digest.rs`、`store/probe.rs`、`store/look.rs`、`store/waits.rs`、`store/pace.rs`、`store/reopen.rs`、`store/codes.rs`、`store/chores.rs`、`store/talks.rs`（後十二者只收前者開好的連線）。另驗只能讀的連線寫不進去。
+//! `store/leftovers.rs`、`store/digest.rs`、`store/probe.rs`、`store/look.rs`、`store/waits.rs`、`store/pace.rs`、`store/reopen.rs`、`store/codes.rs`、`store/chores.rs`、`store/talks.rs`、`store/sorted.rs`（後十三者只收前者開好的連線）。另驗只能讀的連線寫不進去。
 //! `store/read.rs` 的 `copy_to` 在唯讀連線上跑 `VACUUM INTO`：它寫的是另一個新檔（試跑用的副本），不算寫資料檔。
 //!
 //! 邊界：掃的是原始碼文字（每個 .rs 一行一行看），第二支拿幾行寫在這裡的樣本驗掃描認得出違規。
@@ -43,9 +43,12 @@ const CHORES: &str = "store/chores.rs";
 const READER: &str = "store/read.rs";
 /// 在編輯器裡談到哪：只收寫入那條開好的連線。
 const TALKS: &str = "store/talks.rs";
+/// 使用者說過的話分成哪一種：同 `TALKS`。
+const SORTED: &str = "store/sorted.rs";
 /// 准寫入的檔就這些；加一個檔只改這裡，錯誤訊息跟著變。
-const MAY_WRITE: [&str; 13] = [
-    WRITER, APPLY, GRANT, LEFTOVERS, DIGEST, PROBE, LOOK, WAITS, PACE, REOPEN, CODES, CHORES, TALKS,
+const MAY_WRITE: [&str; 14] = [
+    WRITER, APPLY, GRANT, LEFTOVERS, DIGEST, PROBE, LOOK, WAITS, PACE, REOPEN, CODES, CHORES,
+    TALKS, SORTED,
 ];
 /// 會改資料或結構的 SQL 開頭的字。
 const WRITES: [&str; 7] = [
