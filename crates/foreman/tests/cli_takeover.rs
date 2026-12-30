@@ -8,7 +8,8 @@ mod store_common;
 mod web_common;
 mod web_store;
 
-use foreman::store::{Actor, Shelf};
+use foreman::store::said::SaidLeftover;
+use foreman::store::{Actor, By, Project, Shelf};
 use foreman_core::decide::{Event, Status, Why};
 use std::path::Path;
 use std::process::Command;
@@ -129,6 +130,24 @@ fn every_kind_of_job_can_be_taken_over() {
     assert_eq!(before, dump(&w), "接手只讀");
 }
 
+/// 登記一個專案。
+fn register(w: &World, name: &str) {
+    let p = Project {
+        name: name.to_string(),
+        path: format!("/home/me/work/{name}"),
+        remote: None,
+        branch: "main".to_string(),
+        checks: None,
+        ui_paths: None,
+        lessons: None,
+        pr_title: None,
+        keep_running: None,
+        only_you: None,
+        pick: None,
+    };
+    w.h.set_project(p, By::Cli).unwrap();
+}
+
 /// 停在看結論的：整份結論與列了、劃掉了哪些剩下的事排在最前面，照印的那行記下看過之後，才叫他按〔收掉〕。
 /// 移到「暫停」的照印結論，不教怎麼記；看 AI 回覆那關先講之後會再停一次。
 #[test]
@@ -162,15 +181,23 @@ fn the_conclusion_is_shown_before_it_is_closed() {
             .version,
     };
     w.event(job, Event::Reject { run, note: reason }, web);
-    let gone = foreman::store::said::SaidLeftover {
+    register(&w, "foreman");
+    let gone = SaidLeftover {
         drop_as: Some("stale".to_string()),
         kind_why: "上週已經換掉了".to_string(),
         ..left("清掉舊的索引", "drop", "不用做")
+    };
+    let taken = SaidLeftover {
+        drop_as: Some("taken".to_string()),
+        by_job: Some(old),
+        kind_why: "那件會一起改掉".to_string(),
+        ..left("換掉舊的寫法", "drop", "不用做")
     };
     let list = vec![
         left("通知倉庫", "you", "寄一封信"),
         left("排序改快", "ai", "改排序那段"),
         gone,
+        taken,
     ];
     w.give(job, "handoff", "先不換引擎。\n慢的是排序那段。", list);
 
@@ -191,7 +218,8 @@ fn the_conclusion_is_shown_before_it_is_closed() {
     // 退回前那一版列的不算。
     assert_eq!(
         part(&all, "這份結論列的剩下的事").trim_end(),
-        "- 通知倉庫（收掉之後等他決定）\n- 排序改快（收掉之後程式會交給 AI 做）\n- 清掉舊的索引（AI 劃掉了：上週已經換掉了）"
+        "- 通知倉庫（收掉之後等他決定）\n- 排序改快（收掉之後程式會交給 AI 做）\n- 清掉舊的索引（AI 劃掉了：上週已經換掉了）\n\
+         - 換掉舊的寫法（AI 劃掉了，說工作 2「舊的那種討論」在做：那件會一起改掉）"
     );
     let guide = how(&all);
     let order = [
@@ -244,6 +272,29 @@ fn the_conclusion_is_shown_before_it_is_closed() {
         "{all}"
     );
     assert!(all.contains("\n- 通知倉庫（"), "{all}");
+}
+
+/// 專案沒登記的，程式開不了工作：不能跟他說收掉之後會交給 AI 做。寫明要改別的專案、那邊登記過的照樣會做。
+#[test]
+fn an_unregistered_project_is_not_promised_the_ai_will_do_it() {
+    let mut w = World::empty("takeover-unregistered");
+    register(&w, "shop");
+    let edit = |j: &mut foreman::store::NewJob| j.project = "不分專案".to_string();
+    let job = w.open_with("a", "選哪個引擎", web_store::TOPIC_SEEN, true, edit);
+    w.give(job, "take", "先不要換", vec![]);
+    w.approve(job);
+    let there = SaidLeftover {
+        other_project: Some("shop".to_string()),
+        ..left("店面的排序改快", "ai", "改排序那段")
+    };
+    let list = vec![left("排序改快", "ai", "改排序那段"), there];
+    w.give(job, "handoff", "先不換引擎。", list);
+    let all = takeover(&w.db, &job.to_string()).1;
+    assert_eq!(
+        part(&all, "這份結論列的剩下的事").trim_end(),
+        "- 排序改快（收掉之後留給他處理：專案「不分專案」還沒登記，程式不會自己開工）\n\
+         - 店面的排序改快（收掉之後程式會交給 AI 做）"
+    );
 }
 
 /// 停在關卡的印得出那份全文：計畫那關有計畫與審查、合併那關有審查結論，與使用者要按的那幾顆。

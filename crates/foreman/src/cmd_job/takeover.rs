@@ -180,7 +180,7 @@ fn readable(
     };
     if let Some(c) = &panel.conclusion {
         section(&format!("結論全文（第 {} 版）", c.n), full(HANDOFF));
-        section("這份結論列的剩下的事", listed(reader, job)?);
+        section("這份結論列的剩下的事", listed(reader, job, &row.project)?);
     }
 
     let mut about = vec![format!("專案：{}", plain(&row.project))];
@@ -314,19 +314,28 @@ fn readable(
     Ok(out)
 }
 
-/// 結論列的剩下的事，一件一行：是什麼、收掉之後誰做；AI 已經劃掉的寫原因。
-fn listed(reader: &Reader, job: JobId) -> Result<Vec<String>, StoreError> {
+/// 結論列的剩下的事，一件一行：是什麼、收掉之後誰做；AI 已經劃掉的寫原因，說有人在做的寫是哪件（填錯編號看得出來）。
+fn listed(reader: &Reader, job: JobId, project: &str) -> Result<Vec<String>, StoreError> {
+    let registered = reader.project(project)?.is_some();
     let line = |l: &LeftoverRow| {
         let how = l.how.as_deref().unwrap_or("沒寫原因");
-        let then = match l.state.as_str() {
-            "open" if l.you => "收掉之後等他決定".to_string(),
-            "open" => "收掉之後程式會交給 AI 做".to_string(),
-            "dropped" => format!("AI 劃掉了：{how}"),
+        let then = match (l.state.as_str(), &l.by_job) {
+            ("open", _) if l.you => "收掉之後等他決定".to_string(),
+            // 程式開不了（`store/leftovers.rs` 的 `unregistered`）；歸別的專案的照樣進那邊的清單。
+            ("open", _) if !registered && l.other_project.is_none() => {
+                format!("收掉之後留給他處理：專案「{project}」還沒登記，程式不會自己開工")
+            }
+            ("open", _) => "收掉之後程式會交給 AI 做".to_string(),
+            ("dropped", Some((by, _))) if l.drop_as.as_deref() == Some("taken") => {
+                format!("AI 劃掉了，說{}在做：{how}", named(reader, *by)?)
+            }
+            ("dropped", _) => format!("AI 劃掉了：{how}"),
             _ => format!("處理過了：{how}"),
         };
-        format!("- {}（{}）", plain(&l.what), plain(&then))
+        Ok(format!("- {}（{}）", plain(&l.what), plain(&then)))
     };
-    let mut out: Vec<String> = reader.leftovers_now(job)?.iter().map(line).collect();
+    let rows = reader.leftovers_now(job)?;
+    let mut out: Vec<String> = rows.iter().map(line).collect::<Result<_, StoreError>>()?;
     if out.is_empty() {
         out.push("沒有。".to_string());
     }

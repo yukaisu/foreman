@@ -1611,7 +1611,7 @@ impl Reader {
              l.doubt, l.state, l.became_job, m.title, l.how, l.said, l.actor, l.note, \
              l.kind IN ('ai', 'later') AND l.state = 'open' AND l.yours = 0, l.go, l.looks > 0 AND l.go IS NULL, \
              l.job_id, s.title, {}, {}, l.chore_id, \
-             (SELECT {} FROM chores WHERE chores.id = l.chore_id) \
+             (SELECT {} FROM chores WHERE chores.id = l.chore_id), l.other_project \
              FROM leftovers l JOIN jobs s ON s.id = l.job_id \
              LEFT JOIN jobs b ON b.id = l.by_job LEFT JOIN jobs m ON m.id = l.became_job \
              WHERE {only} ORDER BY l.job_id, l.run, l.n",
@@ -1633,6 +1633,7 @@ impl Reader {
             let state: String = r.get(10)?;
             Ok(super::LeftoverRow {
                 queue: None,
+                other_project: r.get(26)?,
                 chore: (r.get::<_, Option<i64>>(24)?)
                     .map(|n| Ok::<_, rusqlite::Error>((n, r.get(25)?)))
                     .transpose()?,
