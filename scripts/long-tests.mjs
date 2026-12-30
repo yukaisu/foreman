@@ -114,6 +114,7 @@ const TESTS = {
   'foreman-core/decide_random': [`${CORE}criteria.rs`, `${CORE}decide.rs`, 'examples/tables/'],
   'foreman-core/decide_scenarios': [`${CORE}criteria.rs`, `${CORE}decide.rs`, 'examples/tables/'],
   'foreman-core/examples': [`${CORE}table.rs`, 'examples/tables/'],
+  'foreman-core/handbook': [`${CORE}handbook.rs`],
   'foreman-core/needs_you': [`${CORE}decide.rs`, `${CORE}needs_you.rs`, 'tables/code-change.toml', 'tables/small-fix.toml'],
   'foreman-core/no_outside_world': [CORE],
   'foreman-core/on_conflict': [`${CORE}decide.rs`, `${CORE}table.rs`],
