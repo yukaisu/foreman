@@ -83,6 +83,13 @@ pub(in crate::store) fn write_seen(
     let Some((Conclusion { n, .. }, run)) = current else {
         return Err(refused("它現在沒有停在看結論那一關，不用記".to_string()));
     };
+    // 版號比現在大：不是他看了舊的，是填錯，沒有「新的那版」可看。
+    if w.n > n {
+        return Err(refused(format!(
+            "現在是第 {n} 版，沒有第 {} 版：--n 填錯了，照 job show「結論第幾版」那行填。",
+            w.n
+        )));
+    }
     if n != w.n {
         return Err(refused(format!(
             "現在是第 {n} 版，先再接手一次、把新的那版給他看。"

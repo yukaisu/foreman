@@ -32,8 +32,9 @@ pub mod writer;
 pub use apply::brief::{BriefLook, GoalChanged, MOVED_HEAD, is_ours, said_before};
 /// 給寫交接的 AI 看的：要改別的專案的檔的小事能歸到哪裡。
 pub use apply::chore_home::Elsewhere;
-/// 〔做到好〕開著、停在合併那關時照樣停的原因。
+/// 結論現在是第幾版、給使用者看過沒有。
 pub use apply::conclusion::{Conclusion, SAID_MAX, SeenWrite};
+/// 〔做到好〕開著、停在合併那關時照樣停的原因。
 pub use apply::grant::{ThroughStop, is_plan_review, through_stop};
 pub use apply::lane::{
     LaneChoices, LaneProject, PURPOSE_MAX as LANE_PURPOSE_MAX, SAME_MS as LANE_SAME_MS,

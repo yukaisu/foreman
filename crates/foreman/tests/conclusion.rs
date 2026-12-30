@@ -238,6 +238,18 @@ fn a_rewritten_conclusion_has_to_be_shown_again() {
     assert_eq!(at(&w, id), "wrap-up");
 }
 
+/// 版號填得比現在大：說沒有那一版，不叫人去看不存在的「新的那版」。
+#[test]
+fn a_version_that_does_not_exist_yet_is_called_a_typo() {
+    let mut w = World::empty("conclusion_too_new");
+    let id = at_gate(&mut w, "a");
+    assert_eq!(
+        why(see(&w, id, 2, "可以")),
+        "現在是第 1 版，沒有第 2 版：--n 填錯了，照 job show「結論第幾版」那行填。"
+    );
+    assert_eq!(w.reader.conclusion(id).unwrap().unwrap().seen, None);
+}
+
 /// 記一筆只多一列；同一版再記，只留最後那句。
 #[test]
 fn recording_changes_nothing_but_its_own_row() {
