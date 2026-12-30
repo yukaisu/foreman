@@ -4,7 +4,7 @@
 //! 其他件照常；每件順便算好要不要你出手（`foreman_core::needs_you`），網頁與指令都拿這份。
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
-use super::apply::{GONE_STEP, chore_home, chores, grant, leftovers};
+use super::apply::{GONE_STEP, chore_home, chores, conclusion, grant, leftovers};
 use super::probe::{PROBE_TABLE, ProjectCheck};
 use super::said::{LineRow, TextRow};
 use super::schema;
@@ -195,7 +195,7 @@ pub(super) fn waited_kind(t: &str) -> String {
 
 /// 一件拿來等的工作是什麼時候結束的：停在收尾那刻就算（之後談完變成做完，時間不變），沒停過的看做完、放棄那刻。
 /// 還沒結束的算出來沒有意義，先用 `waited_kind` 擋。
-fn ended_at(t: &str) -> String {
+pub(super) fn ended_at(t: &str) -> String {
     format!(
         "coalesce((SELECT max(h.at) FROM history h WHERE h.job_id = {t}.id AND h.kind = 'stopped' \
            AND json_extract(h.note, '$.why.kind') = 'wrap_up'), \
@@ -1528,13 +1528,15 @@ impl Reader {
         self.leftover_rows("l.job_id = ?1", job)
     }
 
-    /// `since` 之後劃掉的剩事。
+    /// `since` 之後劃掉的剩事；結論還沒收掉的工作列的先不給。
     pub fn leftovers_dropped(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
-        let only = format!("l.state = 'dropped' AND l.settled_at >= ?1 AND {LATEST}");
-        self.leftover_rows(&only, since)
+        let at = conclusion::later("l.settled_at", "s");
+        let only = format!("l.state = 'dropped' AND {at} >= ?1 AND {LATEST}");
+        self.without_open_conclusions(self.leftover_rows(&only, since)?, &mut BTreeMap::new())
     }
 
     /// 剩下的事一塊一塊：帶塊號是那一塊（談完的也給），沒帶是還沒談完的（裡面有一件還沒有結果）。
+    /// 沒帶塊號時，結論還沒收掉的工作列的先不給；拿掉之後沒有還沒結果的，整塊不給。
     pub fn blocks(&self, one: Option<i64>) -> Result<Vec<super::BlockRow>, StoreError> {
         let sql = format!(
             "SELECT id, project, name, why, alone, talk, talked_at FROM blocks b \
@@ -1559,7 +1561,19 @@ impl Reader {
         for b in &mut blocks {
             b.items = self.leftover_rows(&format!("l.block_id = ?1 AND {LATEST}"), b.id)?;
         }
-        Ok(blocks)
+        if one.is_some() {
+            return Ok(blocks);
+        }
+        let mut asked = BTreeMap::new();
+        let mut out = Vec::new();
+        for mut b in blocks {
+            let all = b.items.len();
+            b.items = self.without_open_conclusions(b.items, &mut asked)?;
+            if b.items.len() == all || b.items.iter().any(|l| l.live) {
+                out.push(b);
+            }
+        }
+        Ok(out)
     }
 
     /// 專案 `project` 新的剩事可以併進去的塊，給寫交接的 AI 挑：名字、理由、裡面還沒有結果的每一件。

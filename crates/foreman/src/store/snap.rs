@@ -4,6 +4,7 @@
 //! 只搬不判：存成 JSON 的欄位照原文給，型別對不對由組畫面資料那層看（壞了只空那一格，不讓整包失敗）。
 //! 表的意思見 `migrations/015_stage_four.sql` 的註解。
 
+use super::apply::conclusion;
 use super::chat::{ChatLine, UNSENT};
 use super::facts::{MergeFacts, Walked};
 use super::read::{RUN_COLUMNS, Reader, child_busy, ids_json, run_row};
@@ -556,15 +557,25 @@ impl<'a> Snap<'a> {
         self.reader.chores(now)
     }
 
-    /// `since` 之後交接過了的工作（編號、標題、什麼時候），新的在前。交接說不過的不算。
+    /// `since` 之後交接過了的工作（編號、標題、什麼時候），新的在前。交接說不過的不算；
+    /// 結論還沒收掉的、沒收掉就放棄的也不算。
     pub fn handed_over(&self, since: Millis) -> Result<Vec<(JobId, String, Millis)>, StoreError> {
-        let mut stmt = self.reader.conn.prepare(
-            "SELECT j.id, j.title, max(x.at) FROM leftover_lists x JOIN jobs j ON j.id = x.job_id \
+        let conn = &self.reader.conn;
+        let at = conclusion::later("max(x.at)", "j");
+        let mut stmt = conn.prepare(&format!(
+            "SELECT j.id, j.title, {at} FROM leftover_lists x JOIN jobs j ON j.id = x.job_id \
              JOIN runs r ON r.job_id = x.job_id AND r.run = x.run \
-             WHERE x.at >= ?1 AND r.result = 'passed' GROUP BY j.id ORDER BY 3 DESC, 1 DESC",
-        )?;
+             WHERE r.result = 'passed' GROUP BY j.id HAVING {at} >= ?1 ORDER BY 3 DESC, 1 DESC",
+        ))?;
         let rows = stmt.query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut out: Vec<(JobId, String, Millis)> = Vec::new();
+        for row in rows {
+            let row = row?;
+            if !conclusion::still_open(conn, row.0)? && !conclusion::never_accepted(conn, row.0)? {
+                out.push(row);
+            }
+        }
+        Ok(out)
     }
 
     /// 每個訂閱帳號，照名字排；用量照段名排（5 小時在 7 天前面）。

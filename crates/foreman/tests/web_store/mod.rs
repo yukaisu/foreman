@@ -285,7 +285,7 @@ on_fail = { back_to = "wait-ci", max = 3 }
 "#;
 
 /// 交接時交剩下的事、都處理完才結束。
-const WRAP_FLOW: &str = r#"format = 7
+pub const WRAP_FLOW: &str = r#"format = 7
 name = "wrap-flow"
 title = "交接到收尾"
 
@@ -1982,7 +1982,7 @@ impl World {
         );
     }
 
-    fn publish(&self, snapshot: foreman_core::snapshot::Snapshot) -> foreman::store::Published {
+    pub fn publish(&self, snapshot: foreman_core::snapshot::Snapshot) -> foreman::store::Published {
         let p = Publish {
             snapshot,
             trial: false,

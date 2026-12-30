@@ -12,16 +12,21 @@
 //!   `leftovers.rs` 的 `pass_if_settled`（只收停在收尾的）與 `start_by_itself`（只收停在小修〔開始〕的）。
 //!   多一處時，也要過得了這裡。
 //!
+//! - 還沒收掉（`still_open`）之前，結論列的剩下的事他還沒看過：首頁先不列，放棄時同一筆記成不用做（`dropped_before`）。
+//!   狀態或步驟表讀不回來的當成沒有這一關：首頁每件都會問到，往外丟的話一件壞掉整頁都出不來。
+//!
 //! 保護不到：AI 沒給他看就記。拿掉檢查會紅的測試在 `tests/conclusion.rs`。
 
-use super::{Loaded, load, stopped_at, thaw};
-use crate::store::read::Reader;
-use crate::store::{Act, Check, JobId, Millis, StoreError, Words};
-use foreman_core::decide::{Event, Refusal, Status};
-use foreman_core::needs_you::GateKind;
+use super::{Loaded, frozen, load, stopped_at, thaw};
+use crate::store::read::{Reader, ended_at, wrapping};
+use crate::store::{Act, Check, JobId, LeftoverRow, Millis, StoreError, Words};
+use foreman_core::decide::{Event, Job, Note, Refusal, Status};
+use foreman_core::needs_you::{GateKind, ask_at, gate_ahead};
 use foreman_core::said::HANDOFF;
+use foreman_core::table::{CONCLUSION, Table};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// 記他說的那句最多幾個字：跟完成條件一條同長。沒有量過；常有人被擋就放寬。
 pub const SAID_MAX: usize = 500;
@@ -134,7 +139,100 @@ pub(super) fn unseen(
     Ok((!seen).then_some(StoreError::Refused(Refusal::NotNow)))
 }
 
+/// 讀不回來的是 `None`；只有資料庫本身的錯往外丟。
+fn table_of(conn: &Connection, fingerprint: &str) -> Result<Option<Table>, StoreError> {
+    match frozen(conn, fingerprint) {
+        Ok(f) => Ok(Some(f.table)),
+        Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+/// 這件的結論還沒收掉：看結論那一關還在前面，停在那裡、AI 重寫中、重寫失敗、移到「暫停」都算。
+/// 做完、取消、停在收尾的不讀步驟表：首頁列的大多是這幾種。
+pub(in crate::store) fn still_open(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
+    let sql = format!(
+        "SELECT fingerprint, state FROM jobs j WHERE id = ?1 \
+         AND status NOT IN ('done', 'cancelled') AND NOT {}",
+        wrapping("j")
+    );
+    let row: Option<(String, String)> = conn
+        .query_row(&sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((fingerprint, state)) = row else {
+        return Ok(false);
+    };
+    let Ok(state) = serde_json::from_str::<Job>(&state) else {
+        return Ok(false);
+    };
+    let table = table_of(conn, &fingerprint)?;
+    Ok(table.is_some_and(|t| gate_ahead(&t, &state.status, CONCLUSION)))
+}
+
+/// 已經取消、步驟表有這一關的：一定是結論沒收掉就放棄的。
+pub(in crate::store) fn never_accepted(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
+    let sql = "SELECT fingerprint FROM jobs WHERE id = ?1 AND status = 'cancelled'";
+    let fingerprint: Option<String> = conn.query_row(sql, [job], |r| r.get(0)).optional()?;
+    let Some(fingerprint) = fingerprint else {
+        return Ok(false);
+    };
+    let has = |t: &Table| (0..t.steps.len()).any(|i| ask_at(t, i) == Some(CONCLUSION));
+    Ok(table_of(conn, &fingerprint)?.is_some_and(|t| has(&t)))
+}
+
+/// 這一筆放棄了結論還沒收掉的工作（`notes` 是要寫的歷史，帶放棄前的狀態）。
+pub(super) fn dropped_before(
+    tx: &Transaction,
+    job: JobId,
+    notes: &[Note],
+) -> Result<bool, StoreError> {
+    let was = notes.iter().find_map(|n| match n {
+        Note::Dropped { was, .. } => Some(was),
+        _ => None,
+    });
+    let Some(was) = was else {
+        return Ok(false);
+    };
+    let table = table_of(tx, &load(tx, job)?.fingerprint)?;
+    Ok(table.is_some_and(|t| gate_ahead(&t, was, CONCLUSION)))
+}
+
+/// 列在首頁時算哪一刻的：記過看過的，`at` 與停在收尾（或放棄）那刻取比較晚的，放了好幾天才收掉的才列得滿三天。
+/// `job` 是 `jobs` 在那句查詢裡的名字。
+pub(in crate::store) fn later(at: &str, job: &str) -> String {
+    format!(
+        "(CASE WHEN EXISTS (SELECT 1 FROM conclusion_seen c WHERE c.job_id = {job}.id) \
+         THEN max({at}, {}) ELSE {at} END)",
+        ended_at(job)
+    )
+}
+
 impl Reader {
+    /// 結論還沒收掉（`still_open`）。
+    pub fn conclusion_open(&self, job: JobId) -> Result<bool, StoreError> {
+        still_open(self.conn(), job)
+    }
+
+    /// 拿掉結論還沒收掉的工作列的。`asked` 記著問過的，同一次查詢裡一件只問一次。
+    pub(in crate::store) fn without_open_conclusions(
+        &self,
+        rows: Vec<LeftoverRow>,
+        asked: &mut BTreeMap<JobId, bool>,
+    ) -> Result<Vec<LeftoverRow>, StoreError> {
+        let mut kept = Vec::new();
+        for l in rows {
+            let open = match asked.get(&l.from.0) {
+                Some(open) => *open,
+                None => self.conclusion_open(l.from.0)?,
+            };
+            asked.insert(l.from.0, open);
+            if !open {
+                kept.push(l);
+            }
+        }
+        Ok(kept)
+    }
+
     /// 現在這一版結論、給使用者看過沒有；還沒交過是 `None`。停不停在這一關由呼叫的一方看。
     pub fn conclusion(&self, job: JobId) -> Result<Option<Conclusion>, StoreError> {
         Ok(latest(self.conn(), job)?.map(|(c, _)| c))

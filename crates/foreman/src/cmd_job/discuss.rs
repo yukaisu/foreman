@@ -78,6 +78,9 @@ fn now(reader: &Reader, l: &LeftoverRow) -> Result<String, StoreError> {
     if !l.live {
         return Ok("已經有結果，不用跟他談".into());
     }
+    if reader.conclusion_open(l.from.0)? {
+        return Ok(format!("工作 {} 的結論還沒收掉，先不談", l.from.0));
+    }
     let Some((id, _)) = &l.became_job else {
         return Ok(if l.you {
             "要他決定".into()
