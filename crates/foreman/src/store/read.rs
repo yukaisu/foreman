@@ -741,6 +741,16 @@ impl Reader {
         project_in(&self.conn, name)
     }
 
+    /// 這件工作掛在哪條登記過的主線，連它的舊看板代號；沒寫、寫的不在名單上是 `None`。
+    pub fn mainline_of(&self, job: JobId) -> Result<Option<super::Mainline>, StoreError> {
+        super::apply::mainline::of_job(&self.conn, job)
+    }
+
+    /// 全部登記過的主線，與主線空白、寫的不是現在名字的工作。
+    pub fn mainlines(&self) -> Result<(Vec<super::MainlineRow>, Vec<super::OffLine>), StoreError> {
+        super::apply::mainline::list(&self.conn)
+    }
+
     /// 全部登記的專案，照名字排。
     pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
         projects_in(&self.conn)

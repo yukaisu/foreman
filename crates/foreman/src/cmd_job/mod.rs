@@ -64,6 +64,17 @@ impl Ctx {
         }
     }
 
+    /// 同 `cmd`，換成 `foreman mainline …`。
+    pub fn mainline_cmd(&self, rest: &str) -> String {
+        match &self.db_flag {
+            Some(p) => format!(
+                "foreman mainline {rest} --db {}",
+                shell_word(&p.to_string_lossy())
+            ),
+            None => format!("foreman mainline {rest}"),
+        }
+    }
+
     /// 同 `cmd`，換成 `foreman account …`。
     pub fn account_cmd(&self, rest: &str) -> String {
         match &self.db_flag {
@@ -368,6 +379,8 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::TalkTooLong { .. }
         | StoreError::SaidRefused { .. }
         | StoreError::ChoreRefused { .. }
+        | StoreError::NoMainline { .. }
+        | StoreError::MainlineRefused(_)
         | StoreError::ProjectNotReady { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }
@@ -413,6 +426,15 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
         StoreError::ProjectNotReady { project, why } => format!(
             "沒有照做：{why}。{}",
             crate::store::probe::next_steps(project, |rest| ctx.project_cmd(rest))
+        ),
+        // 程式自己開的（查專案、改版）沒地方寫主線，只能先對好；`job new` 自己印另一種（`new.rs`）。
+        StoreError::NoMainline {
+            project,
+            given: None,
+            ..
+        } => format!(
+            "沒有照做：{e}。{}，再下一次",
+            crate::store::mainline_fix(project, |rest| ctx.mainline_cmd(rest))
         ),
         // 認出不是該收的人下的（`who`）：那句話本身就講清楚了，照原樣印，不套「控制程式不收」
         // （指令那頭自己擋的時候根本沒連控制程式）。

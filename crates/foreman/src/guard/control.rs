@@ -169,6 +169,7 @@ pub const READS: &[(&str, &str)] = &[
     ("board", " show "),
     ("stage", " check "),
     ("small", " list "),
+    ("mainline", " list "),
     ("stats", "*"),
 ];
 
@@ -180,6 +181,7 @@ pub const CHANGES: &[(&str, &str)] = &[
         " new start approve reject retry give drop switch switch-back criteria settle take-back split talk said attach detach wait hold-plan edit conclusion-seen ",
     ),
     ("small", " drop "),
+    ("mainline", " set "),
     ("upgrade", " pick undo "),
     ("project", " set check auto-start "),
     ("board", " import undo "),

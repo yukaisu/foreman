@@ -78,6 +78,8 @@ pub(super) mod lead_waits;
 pub(super) mod leftovers;
 #[path = "look.rs"]
 pub(super) mod look;
+#[path = "mainline.rs"]
+pub(super) mod mainline;
 #[path = "pace.rs"]
 pub(super) mod pace;
 #[path = "rearrange.rs"]
@@ -3214,7 +3216,7 @@ fn current_table(tx: &Connection, name: &str) -> Result<Option<Snapshot>, StoreE
 /// apply 記完要再判的之後，在同一筆交易開補判，回它的編號。照順序判斷開不開：
 /// 1. 要再判的（`read::again_targets`）全都做完或被手動換掉：不開。
 /// 2. 同一張表有編號比自己大、還沒結束的改版工作（新改版在排）：不開，交給它（報告寫）。
-/// 3. 改版用的表沒發布過、開不成工作（`BadGiven`）：不開，`summary` 後面補一句原因，換照樣算數。
+/// 3. 改版用的表沒發布過、開不成工作（`BadGiven`）、foreman 專案認不出主線：不開，`summary` 後面補一句原因，換照樣算數。
 /// 4. 開：照 `open_upgrade` 的樣子（專案 foreman、事實 `table`、`to`、本週並開始、程式開的、改版用的表用現行版），
 ///    `upgrades` 寫 `again_of`。
 ///
@@ -3265,6 +3267,11 @@ fn open_again(tx: &Transaction, now: Millis, job: JobId) -> Result<Option<JobId>
         Err(StoreError::BadGiven(detail)) => {
             tx.execute_batch("ROLLBACK TO open_again; RELEASE open_again")?;
             note(format!("改版用的表開不成補判（{detail}），沒開補判"))?;
+            return Ok(None);
+        }
+        Err(e @ StoreError::NoMainline { .. }) => {
+            tx.execute_batch("ROLLBACK TO open_again; RELEASE open_again")?;
+            note(format!("{e}，沒開補判"))?;
             return Ok(None);
         }
         Err(e) => return Err(e),

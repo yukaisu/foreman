@@ -400,7 +400,7 @@ pub(super) fn open_batch(
          OR NOT EXISTS (SELECT 1 FROM chore_batches b WHERE b.chore_id = c.id)) ORDER BY since, id LIMIT ?2";
     let picked = ids(tx, sql, params![project, AT_MOST, now - FULL_AFTER])?;
     let made = match current_table(tx, SMALL_FIX)? {
-        None => Err(format!("小修的步驟表（{SMALL_FIX}）還沒發布")),
+        None => Err(format!("小修的步驟表（{SMALL_FIX}）還沒發布").into()),
         Some(snapshot) => {
             let (title, about) = batch_words(tx, &picked)?;
             let new = NewJob {
@@ -425,7 +425,7 @@ pub(super) fn open_batch(
     };
     let (job, note) = match made {
         Ok(job) => (Some(job), None),
-        Err(why) => (None, Some(format!("還沒開成一批：{why}"))),
+        Err(e) => (None, Some(format!("還沒開成一批：{}", e.note()))),
     };
     for id in picked {
         if let Some(job) = job {

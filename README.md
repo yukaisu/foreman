@@ -599,7 +599,7 @@ foreman job new report --type measure --project shop --title "量搜尋一次要
 
 應該看到 `開好了：工作 …`。AI 做完會停下，首頁「等你」出現〔看 AI 的回覆〕。
 
-- 專案沒登記也開得了。登記過的，題目會寫它在你電腦上哪裡；沒登記的，把要看的路徑寫進 `--about`。不屬於哪個專案的，`--project` 寫 `不分專案`。
+- 專案沒登記也開得了。登記過的，題目會寫它在你電腦上哪裡；沒登記的，把要看的路徑寫進 `--about`。不屬於哪個專案的，`--project` 寫 `不分專案`；登記過主線的，另外要用 `--stream` 寫掛哪條。
 - `--about` 寫的在那件的摘要看得到，叫「交代」。
 
 **停下等你時**：在卡上寫一句按〔回一句〕（或〔退回重做〕），跟在〔對話〕打一句送出一樣，AI 接著同一段對話做，幾次都可以。不想談了按〔暫停〕或〔放棄〕。按〔談完了〕（或〔可以〕）之後 AI 寫結論，寫好再停一次。
@@ -960,7 +960,7 @@ foreman board undo
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`mainline set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
 | `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
@@ -1397,7 +1397,7 @@ foreman project set demo --path ~/workspace/foreman-playground
 foreman project set demo --path ~/workspace/foreman-playground --checks scripts/check.sh
 ```
 
-不屬於任何專案的工作不用登記，專案寫一個固定的名字就好，例如 `--project 不分專案`。沒登記的專案，會改程式的工作開得成，走到開資料夾那格才停下、寫要登記。
+不屬於任何專案的工作不用登記，專案寫一個固定的名字就好，例如 `--project 不分專案`；登記過主線（`foreman mainline set`）的，再加 `--stream <主線>`。沒登記的專案，會改程式的工作開得成，走到開資料夾那格才停下、寫要登記。
 
 登記之後，你電腦上那一份就不准 AI 改（見〈叫真的 Claude Code〉的受保護的位置）；改程式的工作本來就在另一份複本上做，不受影響。資料夾之後搬走、原處改成捷徑的，要重新登記，不然直接寫新位置的擋不到。
 
@@ -1727,7 +1727,7 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 
 放棄與併進：使用者要取消一件工作只走 `Handle::move_job` 的 `Move::Drop`（一定帶原因）或 `Move::MergeInto`（原因由程式寫成「併進：那件現在的標題」（標題前後的空白拿掉），另外記在 `merged_into`）；外面直接送取消一律不收。狀態取消、去處放棄、原因在同一次寫入裡寫完，中途失敗什麼都不留。放棄不讀步驟表，凍結的表讀不回來的工作也放得掉；存的狀態壞了的放不掉，要人手動修資料檔。併進的對象要是別件、還沒被放棄（做完的可以）。原因與主線（`stream`）不能是空白（半形、全形空白、tab、換行都算），有原因或被併進哪件的一定是放棄、被併進的一定有原因，這些資料檔自己擋。放棄在跑、等子工作的工作時，那一次執行在同一筆寫入收尾成 `cancelled`。
 
-改標題與主線：開工作時 `NewJob.stream` 給主線（可以不給）；之後改標題、改主線（含改成沒有主線）走 `Handle::edit_job`，跟放棄、移動同一個比版本號的寫入，歷史記一筆 `retitled` 或 `stream_changed`（改前改後都在）。改成跟現在一樣的不收、版本號不動，免得白白讓別人的畫面過期。不看狀態：做完、放棄了的也改得了，放棄原因與被併進哪件原樣留著；存的狀態壞了的改不了。目標、說明走 `Handle::edit_brief`（指令 `job edit`），規矩一樣，歷史記一筆 `brief_changed`；收不收在 `store/brief.rs`。
+改標題與主線：開工作時 `NewJob.stream` 給主線。沒給的照專案帶（`store/mainline.rs`），登記過主線之後還是看不出來的開不了；一條都沒登記過的資料檔可以不給；之後改標題、改主線（含改成沒有主線）走 `Handle::edit_job`，跟放棄、移動同一個比版本號的寫入，歷史記一筆 `retitled` 或 `stream_changed`（改前改後都在）。改成跟現在一樣的不收、版本號不動，免得白白讓別人的畫面過期。不看狀態：做完、放棄了的也改得了，放棄原因與被併進哪件原樣留著；存的狀態壞了的改不了。目標、說明走 `Handle::edit_brief`（指令 `job edit`），規矩一樣，歷史記一筆 `brief_changed`；收不收在 `store/brief.rs`。
 
 第 15 版一次加好、走完一條真的流程要用的表。「還沒」是現在沒有程式寫它，先把長相定好（`store_stage_four` 守），讓分頭做的幾塊照同一份長相接；接上的時候改這一欄：
 
@@ -4360,7 +4360,7 @@ foreman job show 20
 
 加的規矩：
 
-- 其他選項照常：`--now` 當場按開始，不帶就先停著；`--after` 排在別件後面，等同一件底下的也可以。專案與主線不自動帶，每件自己寫，可以是不同專案。
+- 其他選項照常：`--now` 當場按開始，不帶就先停著；`--after` 排在別件後面，等同一件底下的也可以。專案不自動帶，每件自己寫，可以是不同專案；登記過主線的，主線沒寫就跟統籌那件。
 - 不收的（印 `沒有照做：不能加在工作 N 底下：…`，什麼都沒寫）：沒有那件、還沒開始、已經結束、底下是照清單開的那種、沒停在開著的那一格（一般工作都是）；還有新的這件直接或間接要等到它自己上面那件，兩邊會互相等、永遠不開始。
 - 統籌工作開始過、後來移出本週的也加得了。工作裡的 AI 不能加（見「誰下的指令收不收」）。例外：叫這件統籌工作的 AI 起來看時，它可以把要加的寫在交回的結果裡，見下面「AI 在底下加工作」。
 - 底下的工作在網頁也按得了〔做到好〕，跟一般工作一樣；照清單開的子工作沒有這顆。

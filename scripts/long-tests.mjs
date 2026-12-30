@@ -191,6 +191,7 @@ const TESTS = {
   load: [`${SRC}load.rs`, 'scripts/batch-local.mjs'],
   local_repo: [`${SRC}cmd_run.rs`, `${SRC}local_repo/`, `${SRC}store/read.rs`],
   local_update: ['README.md', `${SRC}local_repo/`, `${SRC}workspace/git.rs`],
+  mainline: [`${SRC}cmd_mainline.rs`, `${SRC}store/mainline.rs`, `${SRC}store/writer.rs`],
   merge_facts: [`${SRC}store/apply.rs`, `${SRC}store/facts.rs`, `${SRC}store/said.rs`, `${SRC}web/data/panel.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/watch.rs`, 'tables/code-change.toml', 'tables/small-fix.toml'],
   merge_message: [`${SRC}engine/program/github/body.rs`, `${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/merge_message.rs`],
   merge_on_web: [`${SRC}cmd_job/act.rs`, `${SRC}inbox/door.rs`, `${SRC}inbox/serve.rs`, `${SRC}inbox/wire.rs`, `${SRC}store/apply.rs`],

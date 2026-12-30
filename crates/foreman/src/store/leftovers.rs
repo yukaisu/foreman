@@ -642,14 +642,14 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
         open_fix(tx, now, item, By::Program, when)?
     } else {
         match unregistered(tx, &project)? {
-            Some(why) => Err(why),
+            Some(why) => Err(why.into()),
             None => return chores::collect(tx, now, item, &project, same),
         }
     };
     let job = match made {
         Ok(job) => job,
-        Err(why) => {
-            let why = format!("還沒自動開：{why}");
+        Err(e) => {
+            let why = format!("還沒自動開：{}", e.note());
             if note.as_deref() != Some(why.as_str()) {
                 let sql = "UPDATE leftovers SET note = ?1 WHERE id = ?2";
                 tx.execute(sql, params![why, item])?;
@@ -879,9 +879,10 @@ pub(in crate::store) fn take_back(
             story: Some(format!("本來處理過，又拿回來：{}", act.why.as_str())),
             ..When::default()
         };
-        let id = open_fix(&tx, now, item, act.by, when)?.map_err(|why| {
+        let id = open_fix(&tx, now, item, act.by, when)?.map_err(|e| {
             bad(format!(
-                "工作 {job} 已經結束，要另開一件小修卻開不成：{why}"
+                "工作 {job} 已經結束，要另開一件小修卻開不成：{}",
+                e.why
             ))
         })?;
         let settle = SettleAct {
@@ -935,6 +936,25 @@ struct When {
     story: Option<String>,
 }
 
+/// 為什麼開不成小修。`fix` 是要下的指令，只接在清單上的備註後面：〔拿回來〕的原因印在網頁上，那裡下不了指令。
+pub(super) struct Unopened {
+    pub(super) why: String,
+    fix: Option<String>,
+}
+
+impl From<String> for Unopened {
+    fn from(why: String) -> Unopened {
+        Unopened { why, fix: None }
+    }
+}
+
+impl Unopened {
+    pub(super) fn note(&self) -> String {
+        let fix = self.fix.as_ref().map(|f| format!("，{f}"));
+        format!("{}{}", self.why, fix.unwrap_or_default())
+    }
+}
+
 /// 把一件剩下的事開成小修（現行版的 `SMALL_FIX`）、放本週直接開始，不提交、也不動那件剩下的事。
 /// 開不成（沒發布、專案沒登記、沒查過）回裡面那層的原因，什麼都沒留下；資料檔本身的錯往外丟。
 /// 包在存檔點裡的理由同 `open_again`：先插 `jobs` 再寫歷史，只吞錯會留下半件。
@@ -944,12 +964,13 @@ fn open_fix(
     item: i64,
     by: By,
     when: When,
-) -> Result<Result<JobId, String>, StoreError> {
+) -> Result<Result<JobId, Unopened>, StoreError> {
     let Some(snapshot) = current_table(tx, SMALL_FIX)? else {
         let why = format!("小修的步驟表（{SMALL_FIX}）還沒發布");
-        return Ok(Err(why));
+        return Ok(Err(why.into()));
     };
-    let new = tx.query_row(
+    let mut stream = None;
+    let mut new = tx.query_row(
         "SELECT l.what, l.why, l.advice, j.id, j.title, j.project, j.stream, \
                 EXISTS (SELECT 1 FROM prs WHERE job_id = j.id) \
          FROM leftovers l JOIN jobs j ON j.id = l.job_id WHERE l.id = ?1",
@@ -957,6 +978,7 @@ fn open_fix(
         |r| {
             let text = |i: usize| r.get::<_, String>(i);
             let (what, why, advice, from) = (text(0)?, text(1)?, text(2)?, r.get::<_, JobId>(3)?);
+            stream = r.get::<_, Option<String>>(6)?;
             // 沒有 PR 的（討論、量測、寫文件）沒有合併這回事。
             let when_left = if r.get(7)? { "合併後" } else { "做完後" };
             let mut about = format!(
@@ -977,10 +999,7 @@ fn open_fix(
                 not_before: when.not_before,
                 moved_from: None,
                 opening: Opening::StartNow,
-                stream: r
-                    .get::<_, Option<String>>(6)?
-                    .as_deref()
-                    .and_then(Words::new),
+                stream: None,
                 by,
                 brief: Brief {
                     purpose: Words::new(&what),
@@ -990,6 +1009,7 @@ fn open_fix(
             })
         },
     )?;
+    new.stream = mainline::inherited(tx, stream.as_deref())?;
     insert_fix(tx, now, &new)
 }
 
@@ -1004,11 +1024,11 @@ pub(super) fn insert_fix(
     tx: &Transaction,
     now: Millis,
     new: &NewJob,
-) -> Result<Result<JobId, String>, StoreError> {
+) -> Result<Result<JobId, Unopened>, StoreError> {
     // 沒登記的專案開了也停在第一格（不知道 repo 在哪）：留在清單上寫明原因，登記之後巡查會自己再開。
     // 拿掉 tests/leftovers_auto.rs「專案沒登記」那支會紅。
     if let Some(why) = unregistered(tx, &new.project)? {
-        return Ok(Err(why));
+        return Ok(Err(why.into()));
     }
     tx.execute_batch("SAVEPOINT open_fix")?;
     match crate::store::writer::insert_job_in(tx, now, new) {
@@ -1019,7 +1039,15 @@ pub(super) fn insert_fix(
         Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => Err(e),
         Err(e) => {
             tx.execute_batch("ROLLBACK TO open_fix; RELEASE open_fix")?;
-            Ok(Err(e.to_string()))
+            let fix = match &e {
+                StoreError::NoMainline { project, .. } => {
+                    let cmd = |rest: &str| format!("foreman mainline {rest}");
+                    Some(mainline::fix(project, cmd))
+                }
+                _ => None,
+            };
+            let why = e.to_string();
+            Ok(Err(Unopened { why, fix }))
         }
     }
 }
@@ -1104,7 +1132,7 @@ pub(super) fn save_check(
 }
 
 /// 到了那天 AI 看過、說在等的事還沒發生：另開一件排到下一個日子，這件併進去。同一筆寫入，砍在哪裡都不會兩件都在或都不在。
-/// 開不成（小修沒發布）就不換日子，照常停在〔開始〕等人。
+/// 開不成（小修沒發布、認不出主線）就不換日子，照常停在〔開始〕等人，原因接在備註後面。
 pub(super) fn look_again(
     tx: &Transaction,
     now: Millis,
@@ -1129,10 +1157,15 @@ pub(super) fn look_again(
         not_before: next,
         story: Some(format!("時候沒到，在等：{}。{story}", unstopped(&wait))),
     };
-    let Ok(id) = open_fix(tx, now, item, By::Program, when)? else {
-        // 同一筆清掉日子：這裡每次寫入都會跑，留著的話，使用者之後按〔開始〕那一筆會把它併掉。
-        tx.execute("UPDATE leftovers SET look_on = NULL WHERE id = ?1", [item])?;
-        return Ok(None);
+    let id = match open_fix(tx, now, item, By::Program, when)? {
+        Ok(id) => id,
+        Err(e) => {
+            // 同一筆清掉日子：這裡每次寫入都會跑，留著的話，使用者之後按〔開始〕那一筆會把它併掉。
+            let note = format!("{}。沒有另外排一件：{}", unstopped(&seen), e.note());
+            let sql = "UPDATE leftovers SET look_on = NULL, note = ?1 WHERE id = ?2";
+            tx.execute(sql, params![note, item])?;
+            return Ok(None);
+        }
     };
     let settle = SettleAct {
         item,

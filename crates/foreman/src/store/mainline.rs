@@ -1,0 +1,223 @@
+//! 主線：有哪些、哪個專案屬於哪條、舊名字現在算哪條；一件新工作該掛哪條也在這裡判。
+//! 是 `apply.rs` 的子模組；登記只收寫入那條開好的連線。
+//!
+//! 刻意這樣，改之前先讀：
+//! - 開工作一定有主線，由 `writer.rs` 的 `write_job` 叫 `settle` 守：寫進 `jobs` 只有那一處，哪條路都繞不過。
+//!   拿掉 `tests/mainline_ways.rs` 會紅。
+//! - 一條都沒登記過的資料檔照舊什麼都收：新裝的人、測試用的資料檔不會第一步就卡住。沒有「取消登記」。
+//! - 從別件長出來的先過 `inherited`：那件寫的是名單外的字時當沒寫、改看專案，不讓一個舊名字卡死整條路。
+//! - 錯誤只講原因，怎麼補由印的一方接：網頁上的人下不了指令。
+
+use super::*;
+use crate::store::{Mainline, MainlineDone, MainlineRow, MainlineSet, NO_PROJECT, OffLine};
+
+/// 一條都還沒登記過。
+fn none_yet(conn: &Connection) -> Result<bool, StoreError> {
+    let sql = "SELECT NOT EXISTS (SELECT 1 FROM mainlines)";
+    Ok(conn.query_row(sql, [], |r| r.get(0))?)
+}
+
+/// 這個名字、舊名字或舊代號現在是哪條；不認得是 `None`。
+fn known(conn: &Connection, said: &str) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT name FROM mainlines WHERE name = ?1";
+    match conn.query_row(sql, [said], |r| r.get(0)).optional()? {
+        None => old(conn, said),
+        found => Ok(found),
+    }
+}
+
+/// 這個舊名字或舊代號現在算哪條。
+fn old(conn: &Connection, said: &str) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT mainline FROM mainline_olds WHERE label = ?1 OR code = ?1";
+    Ok(conn.query_row(sql, [said], |r| r.get(0)).optional()?)
+}
+
+/// 這個專案屬於哪條；沒對到是 `None`。
+pub(in crate::store) fn of_project(
+    conn: &Connection,
+    project: &str,
+) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT mainline FROM mainline_projects WHERE project = ?1";
+    Ok(conn.query_row(sql, [project], |r| r.get(0)).optional()?)
+}
+
+/// 要存進工作的主線：有寫的要認得，沒寫的看專案；認不出來就不開。
+pub(in crate::store) fn settle(
+    conn: &Connection,
+    project: &str,
+    given: Option<&str>,
+) -> Result<Option<String>, StoreError> {
+    if none_yet(conn)? {
+        return Ok(given.map(str::to_string));
+    }
+    let found = match given {
+        Some(said) => known(conn, said)?,
+        None => of_project(conn, project)?,
+    };
+    if found.is_some() {
+        return Ok(found);
+    }
+    Err(StoreError::NoMainline {
+        project: project.to_string(),
+        given: given.map(str::to_string),
+        all: names(conn)?,
+    })
+}
+
+/// 從別件工作接過來的主線。
+pub(in crate::store) fn inherited(
+    conn: &Connection,
+    stream: Option<&str>,
+) -> Result<Option<Words>, StoreError> {
+    let Some(stream) = stream else {
+        return Ok(None);
+    };
+    if none_yet(conn)? {
+        return Ok(Words::new(stream));
+    }
+    Ok(known(conn, stream)?.as_deref().and_then(Words::new))
+}
+
+/// 加在工作 `above` 底下的：明寫的、上面那件的、專案的，照這個先後，先有的算。
+/// 一條都沒登記過時不跟著上面那件：那時加在底下的主線要自己寫，照舊。
+pub(in crate::store) fn pick(
+    conn: &Connection,
+    given: Option<&str>,
+    above: JobId,
+    project: &str,
+) -> Result<Option<String>, StoreError> {
+    if given.is_some() || none_yet(conn)? {
+        return settle(conn, project, given);
+    }
+    let sql = "SELECT stream FROM jobs WHERE id = ?1";
+    let stream: Option<Option<String>> = conn.query_row(sql, [above], |r| r.get(0)).optional()?;
+    let stream = inherited(conn, stream.flatten().as_deref())?;
+    settle(conn, project, stream.as_ref().map(Words::as_str))
+}
+
+/// 專案還沒對到主線時怎麼補；`cmd` 把後半句接成一整行指令。
+pub fn fix(project: &str, cmd: impl Fn(&str) -> String) -> String {
+    let project = crate::cmd_job::shell_word(project);
+    format!("先 {}", cmd(&format!("set <主線> --project {project}")))
+}
+
+/// 登記過的主線，照登記的先後。
+fn names(conn: &Connection) -> Result<Vec<String>, StoreError> {
+    let mut stmt = conn.prepare("SELECT name FROM mainlines ORDER BY created_at, rowid")?;
+    let all = stmt.query_map([], |r| r.get(0))?;
+    Ok(all.collect::<Result<_, _>>()?)
+}
+
+/// 登記一條：沒有就建，有就加。撞名的整筆不收。
+pub(in crate::store) fn set(
+    conn: &mut Connection,
+    now: Millis,
+    act: &MainlineSet,
+) -> Result<MainlineDone, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let name = act.name.as_str();
+    let no = |why: String| Err(StoreError::MainlineRefused(why));
+    match known(&tx, name)? {
+        Some(line) if line != name => {
+            return no(format!("「{name}」已經登記成「{line}」的舊名字或舊代號"));
+        }
+        _ => {}
+    }
+    let sql = "INSERT OR IGNORE INTO mainlines (name, created_at) VALUES (?1, ?2)";
+    let new = tx.execute(sql, params![name, now])? == 1;
+    for (code, label) in &act.olds {
+        let (code, label) = (code.as_str(), label.as_str());
+        let sql = "SELECT EXISTS (SELECT 1 FROM mainline_olds WHERE code = ?1 AND label = ?2 AND mainline = ?3)";
+        if tx.query_row(sql, params![code, label, name], |r| r.get(0))? {
+            continue;
+        }
+        if code == label {
+            return no(format!("舊代號與原本的名字都寫「{code}」"));
+        }
+        // 原本的名字可以跟這條自己同名：舊看板的主線原封不動搬過來就是這樣。
+        let taken = if label == name { old } else { known };
+        for (said, line) in [(code, known(&tx, code)?), (label, taken(&tx, label)?)] {
+            if let Some(line) = line {
+                return no(format!("「{said}」已經是「{line}」的名字、舊名字或舊代號"));
+            }
+        }
+        let sql = "INSERT INTO mainline_olds (code, label, mainline) VALUES (?1, ?2, ?3)";
+        tx.execute(sql, params![code, label, name])?;
+    }
+    let (mut moved, mut unheard) = (Vec::new(), Vec::new());
+    for project in &act.projects {
+        let project = project.as_str();
+        // 對上去的話，不屬於哪個專案的工作就全掛同一條，不會再有人選。
+        if project == NO_PROJECT {
+            return no(format!("「{NO_PROJECT}」不是專案，開那種工作時各自寫主線"));
+        }
+        if let Some(was) = of_project(&tx, project)?.filter(|was| was != name) {
+            moved.push((project.to_string(), was));
+        }
+        let sql = "INSERT INTO mainline_projects (project, mainline) VALUES (?1, ?2) \
+             ON CONFLICT (project) DO UPDATE SET mainline = excluded.mainline";
+        tx.execute(sql, params![project, name])?;
+        let sql = "SELECT EXISTS (SELECT 1 FROM projects WHERE name = ?1) \
+             OR EXISTS (SELECT 1 FROM jobs WHERE project = ?1)";
+        if !tx.query_row(sql, [project], |r| r.get(0))? {
+            unheard.push(project.to_string());
+        }
+    }
+    tx.commit()?;
+    Ok(MainlineDone {
+        new,
+        moved,
+        unheard,
+    })
+}
+
+/// 一條主線與它的舊看板代號。
+fn one(conn: &Connection, name: String) -> Result<Mainline, StoreError> {
+    let sql = "SELECT code, label FROM mainline_olds WHERE mainline = ?1 ORDER BY rowid";
+    let mut stmt = conn.prepare(sql)?;
+    let olds = stmt.query_map([&name], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let olds = olds.collect::<Result<_, _>>()?;
+    Ok(Mainline { name, olds })
+}
+
+/// 這件工作掛在哪條登記過的主線；沒寫、寫的不在名單上是 `None`。
+pub(in crate::store) fn of_job(
+    conn: &Connection,
+    job: JobId,
+) -> Result<Option<Mainline>, StoreError> {
+    let sql = "SELECT m.name FROM jobs j JOIN mainlines m ON m.name = j.stream WHERE j.id = ?1";
+    let name: Option<String> = conn.query_row(sql, [job], |r| r.get(0)).optional()?;
+    name.map(|name| one(conn, name)).transpose()
+}
+
+/// 全部登記過的主線，與主線空白、寫的不是現在名字的工作。
+pub(in crate::store) fn list(
+    conn: &Connection,
+) -> Result<(Vec<MainlineRow>, Vec<OffLine>), StoreError> {
+    let mut rows = Vec::new();
+    for name in names(conn)? {
+        let sql = "SELECT project FROM mainline_projects WHERE mainline = ?1 ORDER BY rowid";
+        let mut stmt = conn.prepare(sql)?;
+        let projects = stmt.query_map([&name], |r| r.get(0))?;
+        let projects = projects.collect::<Result<_, _>>()?;
+        let sql = "SELECT count(*) FROM jobs WHERE stream = ?1";
+        let jobs = conn.query_row(sql, [&name], |r| r.get(0))?;
+        let line = one(conn, name)?;
+        rows.push(MainlineRow {
+            line,
+            projects,
+            jobs,
+        });
+    }
+    let sql = "SELECT id, stream FROM jobs \
+         WHERE stream IS NULL OR stream NOT IN (SELECT name FROM mainlines) ORDER BY id";
+    let mut stmt = conn.prepare(sql)?;
+    let found = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let mut off = Vec::new();
+    for row in found {
+        let (job, said): (JobId, Option<String>) = row?;
+        let code = crate::store::codes::code_of(conn, job)?;
+        off.push(OffLine { job, code, said });
+    }
+    Ok((rows, off))
+}

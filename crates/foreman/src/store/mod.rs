@@ -6,7 +6,7 @@
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
 //!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）、
 //!   `reopen.rs`（已結束的重新開啟）、`codes.rs`（給人看的編號）、`chores.rs`（小事清單）、
-//!   `waits.rs`（放著等什麼）、`pace.rs`（每天額度與開關）十二個檔，後十一個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
+//!   `waits.rs`（放著等什麼）、`pace.rs`（每天額度與開關）、`mainline.rs`（有哪些主線）十三個檔，後十二個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 //! - `wake`：統籌工作底下有哪些還沒給 AI 看過的事、現在能不能叫；只讀，寫入前後都問它。
 
@@ -54,6 +54,8 @@ pub use apply::look::{
     YOU as LOOK_YOU, at_plan_gate, page_may_mark, plan_passed, review_may_hold, step_of,
 };
 
+/// 專案還沒對到主線時怎麼補。
+pub use apply::mainline::fix as mainline_fix;
 pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET, too_new};
 pub use apply::waits::{WHAT_MAX as WAIT_WHAT_MAX, WaitRow};
 
@@ -87,6 +89,9 @@ pub struct EffectRow {
     pub created_at: Millis,
 }
 
+/// 不屬於哪個專案的工作，專案那欄寫的字。
+pub const NO_PROJECT: &str = "不分專案";
+
 /// 開一件工作要給的東西。`snapshot` 由送要求的人先凍結好（寫入的執行緒不讀檔），寫入前會再驗一次。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewJob {
@@ -103,12 +108,54 @@ pub struct NewJob {
     pub moved_from: Option<Words>,
     /// 開出來放哪：使用者明說要做的直接本週並開始，其他還沒決定。
     pub opening: Opening,
-    /// 主線；沒有是 `None`。
+    /// 主線；沒給是 `None`，由寫入那層照專案帶上（`mainline.rs` 的 `settle`）。
     pub stream: Option<Words>,
     /// 誰開的；開工作那次寫入的歷史記成他。
     pub by: By,
     /// 目標、說明、風險的理由；都選填。
     pub brief: Brief,
+}
+
+/// 登記一條主線要給的東西。JSON 長相是指令通道格式的一部分（`inbox/wire.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MainlineSet {
+    pub name: Words,
+    /// 屬於它的專案；原本屬於別條的改過來。
+    pub projects: Vec<Words>,
+    /// 舊看板上現在算它的主線：（代號, 原本的名字）。
+    pub olds: Vec<(Words, Words)>,
+}
+
+/// 登記好之後：是不是新的一條、哪些專案從哪條改過來、哪些專案名沒登記過也沒有工作用過。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MainlineDone {
+    pub new: bool,
+    pub moved: Vec<(String, String)>,
+    pub unheard: Vec<String>,
+}
+
+/// 一條主線與它在舊看板上的（代號, 原本的名字）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mainline {
+    pub name: String,
+    pub olds: Vec<(String, String)>,
+}
+
+/// `mainline list` 的一條：屬於它的專案、掛在它底下幾件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainlineRow {
+    pub line: Mainline,
+    pub projects: Vec<String>,
+    pub jobs: i64,
+}
+
+/// 主線空白（`said` 是 `None`）、或寫的不是現在名單上名字的一件工作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OffLine {
+    pub job: JobId,
+    pub code: Option<String>,
+    pub said: Option<String>,
 }
 
 /// 開工作時寫給 AI 看的三句、對應的 GitHub 工作單、使用者懂多少與要懂到多深，都選填。
@@ -2293,6 +2340,15 @@ pub enum StoreError {
         project: String,
         why: String,
     },
+    /// 看不出這件掛哪條主線：沒寫、專案也沒對到（`given` 是 `None`），或寫的名單上沒有。`all` 是登記過的；
+    /// 怎麼補由印的一方接（`cmd_job` 的 `report`、`new.rs`）。這次確定沒寫。
+    NoMainline {
+        project: String,
+        given: Option<String>,
+        all: Vec<String>,
+    },
+    /// 主線不能這樣登記（撞名）；字串是原因。這次確定沒寫。
+    MainlineRefused(String),
     /// 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（指令都帶不了）：請到網頁按。這次確定沒寫。
     MergeOnWeb {
         job: JobId,
@@ -2509,6 +2565,21 @@ impl fmt::Display for StoreError {
                 let cmd = |rest: &str| format!("foreman project {rest}");
                 write!(f, "{why}。{}", probe::next_steps(project, cmd))
             }
+            // 「不分專案」不是一個能對到主線的專案，換個說法。
+            StoreError::NoMainline {
+                project,
+                given: None,
+                ..
+            } if project == NO_PROJECT => write!(f, "「{project}」看不出屬於哪條主線"),
+            StoreError::NoMainline {
+                project,
+                given: None,
+                ..
+            } => write!(f, "專案「{project}」還沒對到主線"),
+            StoreError::NoMainline {
+                given: Some(said), ..
+            } => write!(f, "沒有叫「{said}」的主線"),
+            StoreError::MainlineRefused(why) => write!(f, "{why}"),
             StoreError::BadUnder { under, why } => {
                 write!(f, "不能加在工作 {under} 底下：{why}；這件沒有開")
             }
