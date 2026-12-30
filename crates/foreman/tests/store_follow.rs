@@ -361,8 +361,24 @@ fn sorting_on_the_one_that_moved_is_refused_and_names_the_new_one() {
         panic!("該開得回來");
     };
     refused(&c, new.job);
-    c.id = new.job;
+    let old = std::mem::replace(&mut c.id, new.job);
     assert_eq!(c.sorted().len(), 1);
+    // 另開的那件也放棄了、又從原本那件再開一次：說的是最後開的那件。
+    c.w.mv(c.id, Move::Start);
+    c.go("code");
+    let reason = foreman::store::Words::new("又不做了").unwrap();
+    c.w.mv(c.id, Move::Drop { reason });
+    c.id = old;
+    c.later();
+    let act = ReopenAct {
+        job: old,
+        actor: c.web(),
+    };
+    let Reopening::Done(last) = c.w.h.reopen(act).unwrap() else {
+        panic!("該開得回來");
+    };
+    assert_ne!(last.job, new.job);
+    refused(&c, last.job);
 }
 
 /// 併進又併進：出處一層一層留著，擋得到最後那件。
