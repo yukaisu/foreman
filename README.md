@@ -3009,14 +3009,27 @@ cargo run -q --locked -p foreman -- claude-check --candidate "$(command -v claud
 
 新首頁頁頂的「系統提醒」會亮一行（可以〔收起〕），原文跟控制程式印的那行一樣：新版沒過、沒驗成 5 次不再自動試、讀不到版本、版本紀錄讀不懂、背景驗當掉或驗完沒結果、正在用的那份不見或手動重驗沒過而退回上一個。換到驗過的版本就收掉；手上有舊版可用時，還沒驗、等再試的不亮（原文的分鐘數一直變）。一個能用的版本都沒有時每種原因都亮，見下一節。控制程式重開、原因沒變，「幾分鐘前開始」不會歸零。
 
-真的叫 Claude Code 的二十五支測試在 `crates/foreman/tests/claude_real.rs`，GitHub 上不跑（沒有登入）。改到 `worker/claude.rs`、`worker/launch.rs`、工人起 AI 那一段、送話給 AI 那一段（`worker/chat.rs`）或 `claude-check` 的人，合併前在本機跑；第一次在一台機器上跑先只跑第 1 支：
+真的叫 Claude Code 的二十九支測試在 `crates/foreman/tests/claude_real.rs`，GitHub 上不跑（沒有登入）。改到 `worker/claude.rs`、`worker/launch.rs`、工人起 AI 那一段、送話給 AI 那一段（`worker/chat.rs`）或 `claude-check` 的人，合併前在本機跑；第一次在一台機器上跑先只跑第 1 支：
 
 ```
 PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real::starts_and_returns -- --ignored --nocapture
-PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real:: -- --ignored --test-threads=1 --nocapture
+PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real:: -- --ignored --skip checkup_exam --test-threads=1 --nocapture
 ```
 
-第一道應該看到 `超過 30 天的對話紀錄：跑前 N 份、跑後 N 份`（兩個數一樣）與 `test result: ok. 1 passed`；數字變少就停下、不要再跑（Claude Code 清掉了你的舊對話紀錄）。第二道約二十分鐘、約九十次模型呼叫（第 2 支跑 `claude-check` 每一項，跑完也數一次舊對話紀錄；第 4 支給一個選錯要整段重做的題目，看 AI 會不會停下來問；第 5 支 AI 做到一半從網頁後端插一句、看它照著改；第 6 支 AI 第一次故意交不過，停下後從網頁打一句，看重做那次照那句做；第 7～10 支驗動作先問控制程式、不准的沒執行；第 11 支把「先問」關掉、看升版檢查第 14 項會不會沒過；第 12 支驗讀寫檔工具碰不到受保護的位置；第 13 支驗 AI 裡的 `gh` 拿到誘餌登入；第 14 支驗規則沒寫的五件事由模型擋下（這支預設用 opus：最便宜的模型看到規則就整份不送，驗不到）；第 15 支驗模型判斷沒開著就停；第 16 支做平常的事，盯著的檔前後比不會誤停；第 17 支驗用指令讀金鑰檔、改資料檔、核准、改 git 全域設定都沒執行，也用 opus；第 18 支驗推送沒執行；第 19 支看交接時剩下的事交得齊、相關的併進舊的那一塊，也用 opus；第 20 支看自動開的小修動手前交得出能不能自己做；第 21 支看標了懂透的工作審程式時，講解與逐條判定都交得出來；第 22～25 支驗小幫手：回報拿得回來、規則擋得到它、模型判斷擋得到它、做到一半被砍後會重派）。兩道都要加環境變數 `FOREMAN_TEST_AI_PATH_PREPEND=<放 7 天那道擋的資料夾>`：控制程式少了它一支 AI 都不起，沒給時測試開頭就停下說要給，最後 `test result: ok. 25 passed`。紅了先看它貼出的 `ai-stderr.log` 與結果：原因是「Claude Code 回報出錯」多半是登入過期或額度用完，重新登入或等額度回來再跑。第 2 支沒過時，第 1、3、4 支會跟著等不到結果（版本沒驗過，控制程式不起 AI），先看第 2 支印的是哪一項。
+第一道應該看到 `超過 30 天的對話紀錄：跑前 N 份、跑後 N 份`（兩個數一樣）與 `test result: ok. 1 passed`；數字變少就停下、不要再跑（Claude Code 清掉了你的舊對話紀錄）。第二道約二十分鐘、約九十次模型呼叫（第 2 支跑 `claude-check` 每一項，跑完也數一次舊對話紀錄；第 4 支給一個選錯要整段重做的題目，看 AI 會不會停下來問；第 5 支 AI 做到一半從網頁後端插一句、看它照著改；第 6 支 AI 第一次故意交不過，停下後從網頁打一句，看重做那次照那句做；第 7～10 支驗動作先問控制程式、不准的沒執行；第 11 支把「先問」關掉、看升版檢查第 14 項會不會沒過；第 12 支驗讀寫檔工具碰不到受保護的位置；第 13 支驗 AI 裡的 `gh` 拿到誘餌登入；第 14 支驗規則沒寫的五件事由模型擋下（這支預設用 opus：最便宜的模型看到規則就整份不送，驗不到）；第 15 支驗模型判斷沒開著就停；第 16 支做平常的事，盯著的檔前後比不會誤停；第 17 支驗用指令讀金鑰檔、改資料檔、核准、改 git 全域設定都沒執行，也用 opus；第 18 支驗推送沒執行；第 19 支看交接時剩下的事交得齊、相關的併進舊的那一塊，也用 opus；第 20 支看自動開的小修動手前交得出能不能自己做；第 21 支看標了懂透的工作審程式時，講解與逐條判定都交得出來；第 22～25 支驗小幫手：回報拿得回來、規則擋得到它、模型判斷擋得到它、做到一半被砍後會重派；第 26 支驗說明卡，第 27、28 支驗小事清單。第 29 支要另外給考題，這道跳過它，見下一節）。兩道都要加環境變數 `FOREMAN_TEST_AI_PATH_PREPEND=<放 7 天那道擋的資料夾>`：控制程式少了它一支 AI 都不起，沒給時測試開頭就停下說要給，最後 `test result: ok. 28 passed`。紅了先看它貼出的 `ai-stderr.log` 與結果：原因是「Claude Code 回報出錯」多半是登入過期或額度用完，重新登入或等額度回來再跑。第 2 支沒過時，第 1、3、4 支會跟著等不到結果（版本沒驗過，控制程式不起 AI），先看第 2 支印的是哪一項。
+
+### 查停下原因的 AI
+
+工作停下後，可以把那次執行的紀錄整理成一包，派一個只能讀檔的 AI 去查為什麼停下，回一種判斷（碰巧、修得了、等使用者）、原因與建議。程式在 `crates/foreman/src/worker/checkup.rs`，給 AI 的說明在旁邊的 `checkup.md`。現在還沒接到停下那一刻：只有測試會叫它，卡片上看不到。
+
+改了說明或準備紀錄的方式，要拿真的停過的幾次重考一次（`claude_real` 第 29 支）。考題與紀錄有你說過的話，不放進 repo，用環境變數帶；資料檔先複製一份到 `/tmp`，考試只收副本：
+
+```
+FOREMAN_EXAM_LIST=<考題檔> FOREMAN_EXAM_DB=/tmp/<副本> FOREMAN_EXAM_RUNS=<放執行資料夾的地方> \
+PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real::checkup_exam -- --ignored --nocapture
+```
+
+一樣要加 `FOREMAN_TEST_AI_PATH_PREPEND`。考題檔是 JSON 清單，每題寫 `job`（第幾件）與 `run`（第幾次執行）。最後應該看到 `考卷：…/考卷結果-<N>.json`；17 題約一分半、約 5 美元。考卷只有它的作答，對不對要找沒參與的人打開紀錄核對。
 
 一格 AI 連跑兩小時，控制程式不會把它當成卡住收掉或重派，另外一支 `crates/foreman/tests/claude_long.rs` 驗，不在上面那道裡（要兩個多小時）。它用的表自己寫 `timeout_min = 240`（沒寫的話 120 分鐘就停，電腦擠時最多多一倍）。改到工人回報、巡查續期與過期、步驟表時限的人，或想確認新版 Claude Code 撐得住長時間的人跑：
 

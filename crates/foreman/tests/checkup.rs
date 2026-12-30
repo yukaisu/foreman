@@ -351,6 +351,9 @@ fn only_three_verdicts_are_taken() {
         };
         assert_eq!(answer(&f), Ok(want));
     }
+    // 冒號打成半形照收。
+    let half = answer(&finish(passed.clone(), "原因", Some("判斷:等使用者\n再按")));
+    assert_eq!(half.unwrap().verdict, Verdict::You);
     for take in [
         Some("判斷：大概是碰巧\n再按"),
         Some("碰巧\n再按"),

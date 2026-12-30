@@ -1,4 +1,4 @@
-最多 414 筆
+最多 413 筆
 crates/foreman/tests/access_watch.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
 crates/foreman/tests/backup_daily.rs	比時間	assert!(Instant::now() < until, "回來了沒收");
 crates/foreman/tests/backup_daily.rs	比時間	assert!(Instant::now() < until, "提醒沒交");
@@ -27,7 +27,6 @@ crates/foreman/tests/claude_check.rs	比時間	while !mark.exists() && Instant::
 crates/foreman/tests/claude_keeper.rs	比時間	assert!(began.elapsed() < Duration::from_secs(10), "背景驗沒結束");
 crates/foreman/tests/claude_keeper.rs	比時間	assert!(began.elapsed() < Duration::from_secs(5), "假的驗沒被叫到");
 crates/foreman/tests/claude_real.rs	比時間	assert!(Instant::now() < until, "7 分鐘沒等到「網頁」那行：{said}");
-crates/foreman/tests/claude_real.rs	比時間	if started.elapsed() > Duration::from_secs(240) {
 crates/foreman/tests/claude_stage/mod.rs	比時間	started.elapsed() < limit,
 crates/foreman/tests/claude_versions.rs	比時間	assert!(began.elapsed() < std::time::Duration::from_secs(15));
 crates/foreman/tests/claude_versions.rs	比時間	assert!(began.elapsed() < std::time::Duration::from_secs(20));

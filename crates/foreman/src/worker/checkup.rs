@@ -530,7 +530,10 @@ pub fn answer(finish: &Finish) -> Result<Found, NotFound> {
         let texts = finish.form.iter().flat_map(|f| &f.texts);
         let take = { texts }.find(|t| t.kind == TAKE).ok_or("沒交判斷")?;
         let (first, advice) = take.body.trim().split_once('\n').ok_or("沒寫建議")?;
-        let said = first.trim().strip_prefix("判斷：").map(str::trim);
+        // 冒號打成半形照收：字是對的，不算猜。
+        let said = (first.trim().strip_prefix("判斷"))
+            .and_then(|s| s.strip_prefix(['：', ':']))
+            .map(str::trim);
         let (verdict, _) = (Verdict::ALL.into_iter())
             .find(|(_, word)| said == Some(*word))
             .ok_or_else(|| format!("看不懂它的判斷：{}", head(Some(first), 100)))?;
