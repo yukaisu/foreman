@@ -66,6 +66,8 @@ mod cli_discuss;
 mod cli_help;
 #[path = "../cli_job.rs"]
 mod cli_job;
+#[path = "../cli_job_edit.rs"]
+mod cli_job_edit;
 #[path = "../cli_job_fix.rs"]
 mod cli_job_fix;
 #[path = "../cli_job_inbox.rs"]
@@ -360,6 +362,8 @@ mod store_agreed;
 mod store_apply;
 #[path = "../store_attach.rs"]
 mod store_attach;
+#[path = "../store_brief.rs"]
+mod store_brief;
 #[path = "../store_chat.rs"]
 mod store_chat;
 #[path = "../store_children_schema.rs"]

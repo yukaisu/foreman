@@ -991,6 +991,15 @@ impl Reader {
         grant::lead_plan(&self.conn, job, frozen)
     }
 
+    /// 見 `grant.rs` 的 `stops_for_old_goal`；步驟表讀不出來是假的。
+    pub fn stops_for_old_goal(&self, r: &Readable) -> Result<bool, StoreError> {
+        if r.table.is_none() {
+            return Ok(false);
+        }
+        let frozen = self.frozen(&r.row.fingerprint)?;
+        grant::stops_for_old_goal(&self.conn, r.row.id, &frozen, &r.row.job)
+    }
+
     /// 同 `plan_mark`，加上計畫是不是已經過了、拿掉會怎樣；沒標、步驟表讀不出來是 `None`。
     pub fn plan_look(&self, r: &Readable) -> Result<Option<super::Look>, StoreError> {
         match &r.table {

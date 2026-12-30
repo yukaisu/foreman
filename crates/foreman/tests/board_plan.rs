@@ -8,11 +8,11 @@
 mod store_common;
 
 use foreman::cmd_board::plan::{
-    Dep, KINDS, Known, Moved, MovedNow, Plan, Put, Row, Stay, Want, decide, is_ours, table_for,
+    Dep, KINDS, Known, Moved, MovedNow, Plan, Put, Row, Stay, Want, decide, table_for,
 };
 use foreman::cmd_board::read::{Board, Line};
 use foreman::store::probe::{CheckState, Found, ProjectCheck};
-use foreman::store::{Millis, Project, Shelf};
+use foreman::store::{Millis, Project, Shelf, is_ours};
 use foreman_core::snapshot::{freeze, thaw};
 use foreman_core::table::{FileError, Value};
 use serde_json::{Value as Json, json};

@@ -411,7 +411,7 @@ fn guide(
             None => "ended",
         });
     } else {
-        parts.push("live");
+        parts.extend(["live", "goal"]);
         parts.extend(plan.map(|(part, _)| part));
         // 正在合併這類停不下來的時候沒有〔暫停〕。
         let pauses = panel.can("B22");

@@ -9,7 +9,8 @@
 //! - 連按兩下：接回的靠版本號；另開的那種原本那件版本不變，靠 `opened_before` 找先前另開、還沒開始的那件。
 //!   只認歷史記著 `Reopened` 的：`came_from` 是開工作時收得到的一格，之後別種開法也可能填。
 //! - 從剩下的事變來的，那件剩事要改指到現在做它的這件（接回的是自己，另開的是新的那件），不然同一件事兩份。
-//!   網頁放棄時那件剩事會記成不用做、跟這件斷開，資料檔沒有另存一份關係，所以照 `open_fix` 寫進說明的那句認回來。
+//!   網頁放棄時那件剩事會記成不用做、跟這件斷開，資料檔沒有另存一份關係，所以照 `open_fix` 寫進說明的那句認回來
+//!   （說明之後可以改，拿開工作時寫的比，`brief.rs` 的 `first_brief`）。
 //!   使用者自己登記成這件的（說明不是那句）這時認不回來，那件剩事照舊留著「不用做」。
 //! - 重新開啟做完的不動剩下的事：那件事做過了，不在清單上。從它另開的那件放棄了再開，也一樣照開。
 //! - 小事湊成的一批：放棄時裡面的放回清單了，重新開啟只接還沒人做的，說明跟著重寫（`chores.rs` 的 `again`）；
@@ -19,6 +20,7 @@
 //!
 //! 每道檢查拿掉都有測試會紅：等待的在 `tests/store_waits.rs`，每日整理的在 `tests/digest.rs`，小事湊成一批的在 `tests/leftovers_reopen.rs`，其他在 `tests/store_reopen.rs`。
 
+use super::brief::first_brief;
 use super::leftovers::{GAVE_UP, settle_in};
 use super::rearrange::{Hop, lead_of, way_to};
 use super::*;
@@ -379,7 +381,10 @@ fn came_from_items(
     );
     type Found = (i64, String, String, Option<String>, Option<JobId>, bool);
     let mut stmt = tx.prepare(&sql)?;
-    let about = kept.about.as_deref().unwrap_or_default();
+    // 說明、目標可能改過：拿最原本那件開的時候寫的去比，不然認不出它是哪件剩下的事變來的。
+    let line = opened_from(tx, job)?;
+    let first = first_brief(tx, line.last().copied().unwrap_or(job))?;
+    let about = first.about.as_deref().unwrap_or_default();
     let all = stmt
         .query_map([about], |r| {
             Ok((
@@ -394,7 +399,7 @@ fn came_from_items(
         .collect::<Result<Vec<Found>, _>>()?;
     let same = |(_, what, ..): &Found| {
         let what = Words::new(what);
-        what.is_some() && what.as_ref().map(Words::as_str) == kept.purpose.as_deref()
+        what.is_some() && what.as_ref().map(Words::as_str) == first.purpose.as_deref()
     };
     let all: Vec<Found> = all.into_iter().filter(same).collect();
     if (all.iter()).any(|(id, ..)| still.iter().any(|(s, _)| s == id)) {
@@ -403,7 +408,6 @@ fn came_from_items(
     let Some((item, _, state, how, became, gave_up)) = all.into_iter().next() else {
         return Ok(items);
     };
-    let line = opened_from(tx, job)?;
     // 前面那件做完了、重新開啟才有這件：那件事算那件做過的，跟重新開啟做完的一樣不動它。
     // 前面那件是放棄的不算（`gave_up`）：以前另開時不改指，舊資料裡剩事還指著它，這次要改指過來。
     if !gave_up && became.is_some_and(|id| line.contains(&id)) {
@@ -431,7 +435,7 @@ fn came_from_items(
 }
 
 /// `job` 自己，與它一路是從哪幾件重新開啟來的；最後一個是最原本那件。
-fn opened_from(tx: &Transaction, job: JobId) -> Result<Vec<JobId>, StoreError> {
+pub(super) fn opened_from(tx: &Connection, job: JobId) -> Result<Vec<JobId>, StoreError> {
     let sql = "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT j.came_from FROM jobs j JOIN up ON j.id = up.id \
            WHERE j.came_from IS NOT NULL) SELECT id FROM up ORDER BY id DESC";
     let mut stmt = tx.prepare(sql)?;

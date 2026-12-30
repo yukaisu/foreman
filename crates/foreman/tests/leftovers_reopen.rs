@@ -1,5 +1,7 @@
 //! 小事湊成的一批放棄後又重新開啟（`store/chores.rs` 的 `again`、`taken_up`）：還沒人做的接回來、別批做掉的不再做，同一件不會兩邊都有。
 //!
+//! 換過目標、說明的（`job edit`）：一批的不收；剩下的事變來的，重新開啟照樣認得出是哪一件。
+//!
 //! 邊界：資料檔、寫入的執行緒、巡查是真的；沒有工人，AI 交什麼由測試直接送。一般工作的重新開啟在 `store_reopen.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -7,12 +9,15 @@ mod engine_common;
 mod leftovers_common;
 mod store_common;
 
+use foreman::store::said::SaidLeftover;
 use foreman::store::{
-    Actor, ChoreDrop, Edit, EditAct, JobId, Move, ReopenAct, Reopening, StoreError,
+    Actor, BriefAct, By, ChoreDrop, Edit, EditAct, JobId, Move, ReopenAct, Reopening, SettleAct,
+    SettleHow, StoreError, TakeBackAct,
 };
+use foreman::taipei::date;
 use foreman_core::decide::Status;
 use leftovers_common::*;
-use store_common::{dump, move_to};
+use store_common::{NOW, drop_job, dump, move_to};
 
 const DAY: i64 = 86_400_000;
 
@@ -46,6 +51,65 @@ impl T {
         move_to(&self.h, job, Move::Start, Actor::Program).unwrap();
         self.ticks(1);
         self.begin(job);
+    }
+
+    /// 換掉目標和說明。
+    fn rewrite(&self, job: JobId, to: &str) -> Result<(), StoreError> {
+        let seen = self.row(job).version;
+        let act = BriefAct {
+            job,
+            purpose: Some(words(to)),
+            about: Some(words(to)),
+            clash: Some(words("都對得上：只是寫清楚")),
+            why: words("他說的"),
+            actor: Actor::Cli { seen },
+            editor: true,
+        };
+        self.h.edit_brief(act).map(|_| ())
+    }
+
+    /// 一件剩下的事自動開成的小修，停在〔開始〕那關、放棄過會另開；清單上另有一件要你選的。回（來源, 小修, 那件剩事）。
+    fn fix(&mut self) -> (JobId, JobId, i64) {
+        let later = SaidLeftover {
+            look_on: Some(date(NOW + 5 * DAY)),
+            ..item("改店名", "later")
+        };
+        let from = self.left(vec![later, item("要你選", "you")]);
+        let job = self.ticks(2)[0];
+        self.tick_after(6 * DAY);
+        self.written(job);
+        let all = self.reader().leftovers(from).unwrap();
+        (
+            from,
+            job,
+            all.iter().find(|l| l.what == "改店名").unwrap().id,
+        )
+    }
+
+    /// 那件剩事變成哪件。
+    fn became(&self, item: i64) -> Option<JobId> {
+        let conn = rusqlite::Connection::open(&self.db).unwrap();
+        let sql = "SELECT became_job FROM leftovers WHERE id = ?1";
+        conn.query_row(sql, [item], |r| r.get(0)).unwrap()
+    }
+
+    fn give_to(&self, item: i64, id: JobId) {
+        let act = SettleAct {
+            item,
+            how: SettleHow::Job { id },
+            said: None,
+            by: By::Cli,
+        };
+        self.h.settle(act).unwrap();
+    }
+
+    fn take_back(&self, item: i64) {
+        let act = TakeBackAct {
+            item,
+            why: words("還是要做"),
+            by: By::Web,
+        };
+        self.h.take_back(act).unwrap();
     }
 
     /// 說明寫了哪幾號。
@@ -273,4 +337,84 @@ fn a_code_given_after_giving_up_does_not_matter() {
     conn.execute(sql, []).unwrap();
     let copy = t.opened(2);
     assert_eq!(t.told(copy), [1, 2, 3]);
+}
+
+/// 一批的目標和說明是程式照清單寫的，重新開啟時會重寫：連同從它重新開啟來的，都不收、什麼都沒寫。
+#[test]
+fn a_batch_keeps_the_list_it_was_written_from() {
+    let mut t = batch("again-brief");
+    t.begin(2);
+    t.drop_it(2);
+    let again = t.opened(2);
+    for job in [2, again] {
+        let before = dump(&t.db);
+        let got = t.rewrite(job, "只做一件");
+        assert!(
+            matches!(&got, Err(StoreError::BriefRefused { why, .. }) if why.contains("一批")),
+            "{job}：{got:?}"
+        );
+        assert_eq!(dump(&t.db), before);
+    }
+    t.ticks(1);
+}
+
+/// 剩下的事變來的，換過目標、說明再放棄、重新開啟：新的內容留著，那件剩事改指到新的那件，不會變成兩件。
+#[test]
+fn a_rewritten_fix_is_still_the_leftover_it_came_from() {
+    let mut t = self::t("rewrite-copy");
+    let (from, job, item) = t.fix();
+    t.rewrite(job, "店名改成新的").unwrap();
+    t.rewrite(job, "店名和電話都改").unwrap();
+    let list = t.reader().leftovers(from).unwrap().len();
+    // 指令放棄的，那件剩事拿回清單上：只剩說明認得出它是哪件變來的。
+    t.drop_it(job);
+    t.take_back(item);
+    let copy = t.opened(job);
+    assert_ne!(copy, job);
+    assert_eq!(t.became(item), Some(copy));
+    assert_eq!(t.reader().leftovers(from).unwrap().len(), list);
+    let row = t.row(copy);
+    assert_eq!(row.purpose.as_deref(), Some("店名和電話都改"));
+    assert_eq!(row.about.as_deref(), Some("店名和電話都改"));
+
+    // 另開的那件照抄的是換過的字，自己沒再換、又換一次都一樣：再放棄、再開，靠最原本那件認得出來。
+    let mut last = copy;
+    for again in [None, Some("只改電話")] {
+        move_to(&t.h, last, Move::Start, Actor::Program).unwrap();
+        if let Some(to) = again {
+            t.rewrite(last, to).unwrap();
+        }
+        t.drop_it(last);
+        t.take_back(item);
+        last = t.opened(last);
+        assert_eq!(t.became(item), Some(last), "{again:?}");
+    }
+}
+
+/// 換過之後，兩種不該再開、不該搶的也照舊：它那件剩事已經交給別件在做的不收；做完再開又放棄的那件開得回來，
+/// 那件事還算原本做完的那件。
+#[test]
+fn a_rewritten_fix_does_not_take_what_someone_else_did() {
+    let mut t = self::t("rewrite-elsewhere");
+    let (from, job, item) = t.fix();
+    let rest = t.reader().leftovers(from).unwrap();
+    t.give_to(rest.iter().find(|l| l.id != item).unwrap().id, job);
+    t.rewrite(job, "店名改成新的").unwrap();
+    drop_job(&t.h, job, "先不做", Actor::Program).unwrap();
+    let other = t.busy_in("foreman");
+    t.give_to(item, other);
+    let why = t.refused(job);
+    assert!(why.contains(&format!("已經交給工作 {other} 了")), "{why}");
+
+    let mut t = self::t("rewrite-done");
+    let (_, job, item) = t.fix();
+    t.rewrite(job, "店名改成新的").unwrap();
+    t.start(job);
+    t.give(job, t.run(job), &[]);
+    assert_eq!(t.status(job), Status::Done);
+    let copy = t.opened(job);
+    move_to(&t.h, copy, Move::Start, Actor::Program).unwrap();
+    t.drop_it(copy);
+    assert_ne!(t.opened(copy), copy);
+    assert_eq!(t.became(item), Some(job));
 }

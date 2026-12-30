@@ -7,7 +7,7 @@
 use super::read::{Board, Line, On, filled, present};
 use crate::cmd_job::args::{NotBefore, not_before};
 use crate::store::probe::{self, ProjectCheck};
-use crate::store::{JobId, Millis, Project, Shelf, risk};
+use crate::store::{JobId, MOVED_HEAD, Millis, Project, Shelf, risk};
 use foreman_core::decide::{self, Refusal};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::table::{self, Table, Value};
@@ -15,14 +15,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// 離現在不到這麼久的日期當成到了：不然寫到一半剛好到點，搬的當下就有 AI 起來。
 const SOON: Millis = 3_600_000;
-
-/// 說明的開頭；`undo` 與「搬過沒」靠它認是不是這支程式搬的。
-const HEAD: &str = "從舊看板搬來，舊代號 ";
-
-/// 這件是不是這支程式從舊線 `old` 搬來的。
-pub fn is_ours(old: Option<&str>, about: Option<&str>) -> bool {
-    old.is_some_and(|old| about.is_some_and(|a| a.starts_with(&format!("{HEAD}{old}。"))))
-}
 
 /// 會搬的種類與是不是小改：`table_for` 認得的全部。
 pub const KINDS: [(&str, bool); 5] = [
@@ -600,7 +592,7 @@ fn about(line: &Line, top: Option<&Line>, deps: &Deps, board: &Board) -> String 
         )
     };
     let mut out = vec![format!(
-        "{HEAD}{}。{notes}。這段只給你看，不要寫進 PR、issue、程式碼與註解。",
+        "{MOVED_HEAD}{}。{notes}。這段只給你看，不要寫進 PR、issue、程式碼與註解。",
         line.id
     )];
     if (line.proposal.as_ref()).is_some_and(|p| p.state.as_deref() == Some("open")) {

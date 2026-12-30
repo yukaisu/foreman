@@ -845,6 +845,9 @@ fn print_history(
             text::ago(now, h.at),
             text::actor(&h.actor),
         ));
+        for l in text::brief_lines(&h.note) {
+            say(&format!("          {l}"));
+        }
     }
     for (at, item) in asides {
         print_aside(*at, item, &steps);

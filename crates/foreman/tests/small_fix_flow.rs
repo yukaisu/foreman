@@ -2142,7 +2142,7 @@ fn general_words_before_you_approve_the_plan_stop_at_the_plan() {
     let talk = Reader::open(&r.db).unwrap();
     let talk = talk.mockup_talk(&r.read(job).row, true).unwrap();
     let last = format!("改完成條件：加上「{LAST}」，原因：換一條");
-    assert_eq!(talk.said.last(), Some(&last));
+    assert_eq!(talk.said.last().map(|(_, text)| text), Some(&last));
     r.press(job, "B14", Value::Null);
     r.until_gate(job, "approve-merge");
     r.press(job, "B24", Value::Null);

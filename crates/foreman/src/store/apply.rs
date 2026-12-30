@@ -56,6 +56,8 @@
 
 #[path = "attach.rs"]
 mod attach;
+#[path = "brief.rs"]
+pub(super) mod brief;
 #[path = "chore_home.rs"]
 pub(super) mod chore_home;
 #[path = "chores.rs"]
@@ -140,6 +142,8 @@ struct Change {
     merged_into: Option<JobId>,
     title: Option<String>,
     stream: Option<Option<String>>,
+    /// 目標、說明；`None` 是那樣不改。
+    brief: Option<(Option<String>, Option<String>)>,
     notes: Vec<Note>,
     effects: Vec<Effect>,
     /// 這次要收尾的執行；多半是空的或一次，統籌工作正在看時被放棄、核准才有兩次。
@@ -678,6 +682,7 @@ fn change_of(row: &Loaded, (d, close): (Decision, Vec<Close>)) -> Change {
         merged_into: None,
         title: None,
         stream: None,
+        brief: None,
         notes: d.notes,
         effects: d.effects,
         close,
@@ -798,6 +803,7 @@ fn plan_edit(tx: &Transaction, row: &Loaded, edit: &Edit) -> Result<Change, Stor
         merged_into: None,
         title,
         stream,
+        brief: None,
         notes: vec![note],
         effects: Vec::new(),
         close: Vec::new(),
@@ -853,6 +859,7 @@ fn unchanged(row: &Loaded, note: Note) -> Change {
         merged_into: None,
         title: None,
         stream: None,
+        brief: None,
         notes: vec![note],
         effects: Vec::new(),
         close: Vec::new(),
@@ -1310,6 +1317,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 merged_into: None,
                 title: None,
                 stream: None,
+                brief: None,
                 notes: Vec::new(),
                 effects: Vec::new(),
                 close: Vec::new(),
@@ -1346,6 +1354,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 merged_into: None,
                 title: None,
                 stream: None,
+                brief: None,
                 notes: vec![Note::StartPressed],
                 effects: Vec::new(),
                 // 開始只從等開始、被停掉、該走下一格走，都沒有還沒結束的執行。
@@ -1419,6 +1428,7 @@ fn drop_change(
         merged_into,
         title: None,
         stream: None,
+        brief: None,
         notes,
         effects: d.effects,
         close,
@@ -1528,10 +1538,12 @@ fn write(
          place = ?3, place_since = ?4, started = ?5, version = version + 1, updated_at = ?6, \
          dropped_reason = coalesce(?9, dropped_reason), merged_into = coalesce(?10, merged_into), \
          title = coalesce(?11, title), stream = CASE WHEN ?12 THEN ?13 ELSE stream END, \
+         purpose = coalesce(?19, purpose), about = coalesce(?20, about), \
          {set_seat}know = coalesce(?15, know), depth = coalesce(?16, depth), \
          work_type = CASE WHEN ?18 THEN ?17 ELSE coalesce(work_type, ?17) END \
          WHERE id = ?7 AND version = ?8{no_fp}"
     );
+    let (purpose, about) = c.brief.unzip();
     // 舊去處：從別的去處變成放棄的那一筆才排進收尾（下面）。不用 `c.place` 判：對已經放棄的工作改標題，它也是放棄。
     let was = seat_of(tx, job)?;
     let changed = tx.execute(
@@ -1556,7 +1568,9 @@ fn write(
             c.work_type.as_ref().map(|t| match t {
                 NewType::Fill(t) | NewType::Set(t) => t,
             }),
-            matches!(c.work_type, Some(NewType::Set(_)))
+            matches!(c.work_type, Some(NewType::Set(_))),
+            purpose.flatten(),
+            about.flatten()
         ],
     )?;
     if changed != 1 {
@@ -2038,6 +2052,7 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
             merged_into: None,
             title: None,
             stream: None,
+            brief: None,
             notes: vec![note],
             effects: Vec::new(),
             close: Vec::new(),
@@ -2444,6 +2459,7 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
         merged_into: None,
         title: None,
         stream: None,
+        brief: None,
         notes: d.notes,
         effects: d.effects,
         close: Vec::new(),
@@ -2782,6 +2798,7 @@ fn put_back(
         merged_into: None,
         title: None,
         stream: None,
+        brief: None,
         notes,
         effects: p.d.effects,
         close: p.close,

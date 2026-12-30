@@ -79,9 +79,10 @@ use std::collections::BTreeMap;
 /// 開工作多從哪件開出來的（`Brief::came_from`），`Opening` 多 `this_week`；改工作多一種改類型（`Edit::Type`）。
 /// 38：多了從小事清單拿掉一件的要求（回 `ChoreDropped`），`StoreError` 多 `ChoreRefused`。
 /// 39：多了存一件工作在編輯器裡談到哪的要求（回第幾份），`StoreError` 多 `TalkStale`、`TalkTooLong`。
-/// 40：多了記下哪一版結論給使用者看過的要求（`ConclusionSeen`），`StoreError` 多 `ConclusionOnWeb`、`ConclusionRefused`，
+/// 40：多了換目標、說明的要求（`EditBrief`），`StoreError` 多 `BriefRefused`。
+/// 41：多了記下哪一版結論給使用者看過的要求（`ConclusionSeen`），`StoreError` 多 `ConclusionOnWeb`、`ConclusionRefused`，
 ///     `ProblemCode` 多 `ConclusionInvalid`（步驟表格式 17）。
-pub const FORMAT: u32 = 40;
+pub const FORMAT: u32 = 41;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -206,6 +207,15 @@ pub enum Ask {
         why: Option<Words>,
         seen: i64,
     },
+    /// 換掉目標、說明；給了的才換。`clash` 是照舊目標寫好的哪裡對不上。
+    EditBrief {
+        job: JobId,
+        purpose: Option<Words>,
+        about: Option<Words>,
+        clash: Option<Words>,
+        why: Words,
+        seen: i64,
+    },
     /// 改版工作拿不準的那件選做法；`seen` 是改版工作的修改次數。
     PickUpgrade {
         upgrade: JobId,
@@ -301,6 +311,7 @@ impl Ask {
             | Ask::SwitchBack { job, .. }
             | Ask::Rearrange { job, .. }
             | Ask::HoldPlan { job, .. }
+            | Ask::EditBrief { job, .. }
             | Ask::JobTalk { job, .. }
             | Ask::ConclusionSeen { job, .. }
             | Ask::UndoUpgrade { job, .. }
@@ -342,6 +353,7 @@ impl Ask {
                 true => "標計畫要你看",
                 false => "拿掉計畫要你看",
             },
+            Ask::EditBrief { .. } => "改目標、說明",
             Ask::PickUpgrade { .. } => "改版選做法",
             Ask::UndoUpgrade { .. } => "改版換回",
             Ask::SetCriteria { .. } => "改完成條件",
@@ -372,6 +384,7 @@ impl Ask {
             | Ask::SendBack { .. }
             | Ask::Give { .. }
             | Ask::Edit { .. }
+            | Ask::EditBrief { .. }
             | Ask::PublishTable(_)
             | Ask::DropTrial(_)
             | Ask::SetProject(_)

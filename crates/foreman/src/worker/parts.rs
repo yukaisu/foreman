@@ -18,8 +18,8 @@ use super::outputs::MOCKUPS;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SHOTS_DIR, TO_USER};
 use crate::engine::program::github::title;
 use crate::guard::helpers::AT_ONCE;
-use crate::store::Elsewhere;
 use crate::store::talks::writes_from_talk;
+use crate::store::{Elsewhere, GoalChanged, said_before};
 use crate::taipei::month_day;
 use foreman_core::card::{self, Card};
 use foreman_core::said::{
@@ -110,8 +110,9 @@ pub fn push(text: &mut String, order: &Order) {
     }
     let no_changes = order.brief.as_ref().is_some_and(|b| b.no_changes);
     let last_rule = last_rule(&order.gives, no_changes);
-    push_chat(text, &order.chat, last_rule);
-    push_waiting(text, &order.waiting_words);
+    let changed = order.brief.as_ref().and_then(|b| b.goal_changed.as_ref());
+    push_chat(text, &order.chat, last_rule, changed);
+    push_waiting(text, &order.waiting_words, changed);
     push_answers(text, &order.answers);
     push_reads(text, &order.reads);
     push_took_over(text, order.took_over);
@@ -163,29 +164,42 @@ pub fn push(text: &mut String, order: &Order) {
 
 /// 你說過、還沒送到的話（失敗後打一句帶著重做、停著時存的、上一次輸入關了才到的）。
 /// 工人起來時把這幾句當送過，題目那行被讀到就算這幾句都讀到；工人在 AI 讀到之後、記下之前被砍的話，下一次會再帶一次。
-fn push_chat(text: &mut String, chat: &[ChatLine], last_rule: Option<&'static str>) {
+fn push_chat(
+    text: &mut String,
+    chat: &[ChatLine],
+    last_rule: Option<&'static str>,
+    changed: Option<&GoalChanged>,
+) {
     let how = last_rule.unwrap_or("照這幾句調整你做的事；這幾句你可能已經讀過，照最新的做。");
-    push_lines(text, CHAT_TITLE, how, chat);
+    push_lines(text, CHAT_TITLE, how, chat, changed);
 }
 
 /// 審查的格子看的那幾句：沒做到的判不過，退回去的那一格才會收到它們。
-fn push_waiting(text: &mut String, words: &[ChatLine]) {
+fn push_waiting(text: &mut String, words: &[ChatLine], changed: Option<&GoalChanged>) {
     push_lines(
         text,
         WAITING_TITLE,
         "你不改檔。要求改東西、這份裡卻還沒做到的，結果填不過，reason 照抄那句。\n\
          不是要求改東西的不算沒做到；叫你先別合、先等一下的也不算，照常判：合併前程式會停下給使用者看。",
         words,
+        changed,
     );
 }
 
-fn push_lines(text: &mut String, title: &str, how: &str, words: &[ChatLine]) {
+fn push_lines(
+    text: &mut String,
+    title: &str,
+    how: &str,
+    words: &[ChatLine],
+    changed: Option<&GoalChanged>,
+) {
     if words.is_empty() {
         return;
     }
     text.push_str(&format!("\n\n{title}\n{how}\n"));
     for w in words {
-        text.push_str(&format!("- （{} 說的）{}\n", month_day(w.at), w.text));
+        let mark = said_before(changed, w.at);
+        text.push_str(&format!("- （{} 說的）{mark}{}\n", month_day(w.at), w.text));
     }
 }
 
@@ -317,6 +331,7 @@ fn push_goal(text: &mut String, b: &OrderBrief, order: &Order) {
     if let Some(about) = &b.about {
         text.push_str(&format!("說明：{about}\n"));
     }
+    push_goal_changed(text, b, order);
     if let Some(n) = b.issue {
         text.push_str(&format!(
             "對應的 GitHub 工作單：#{n}，合併後由程式關掉，你不用寫關單的字\n"
@@ -345,6 +360,66 @@ fn push_goal(text: &mut String, b: &OrderBrief, order: &Order) {
     }
     push_mockup_talk(text, &b.mockup_talk, b.mockup.is_some(), order);
     push_editor_talk(text, b, order);
+}
+
+/// 目標改過的那句，指揮線的也用它。接回舊對話的 AI 先前讀過舊的，也靠這句。
+pub fn goal_changed_text(g: &GoalChanged) -> String {
+    let what = g.what();
+    // 兩樣不同天改的各寫各的日期。
+    let days = (g.purpose.zip(g.about)).map(|(p, a)| (month_day(p), month_day(a)));
+    let when = match days.filter(|(p, a)| p != a && what == "目標和說明") {
+        Some((p, a)) => format!("目標在 {p}、說明在 {a} 改過"),
+        None => format!("{what}在 {} 改過", month_day(g.at)),
+    };
+    format!(
+        "{when}，上面是現在的。標題，或標了{}的話跟它不同時，照上面的。",
+        g.tag()
+    )
+}
+
+/// 目標改過時哪份算數。舊的目標、對不上的清單都不印：印了又分不出照哪個。
+/// 還在定要做什麼的格子照現在的目標；後面的照使用者沒退回的那份做：自己改做新的，等於繞過核准。拍圖的不提，它只拍圖。
+fn push_goal_changed(text: &mut String, b: &OrderBrief, order: &Order) {
+    let gives = |kind: &str| order.gives.iter().any(|g| g == kind);
+    let Some(g) = b.goal_changed.as_ref().filter(|_| !gives(SHOTS)) else {
+        return;
+    };
+    let reads = |kind: &str| {
+        let mut texts = order.reads.iter().flat_map(|r| &r.texts);
+        texts.any(|t| t.kind == kind)
+    };
+    // 小修的示意圖在使用者按〔開始〕之後畫：照「要改什麼」，不然圖照新的、程式照舊的。
+    let writes = gives(PLAN) || (gives(MOCKUP) && !g.small);
+    // 各從那份的題目交出去的時候算改了哪幾樣。
+    let direction = g.direction_old.map(|at| g.what_since(at));
+    let reviews_plan = gives(REVIEW) && reads(PLAN) && !reads(PR);
+    let plan_old = g.plan_old.map(|at| g.what_since(at));
+    let then = if b.no_changes || gives("direction") || gives(TAKE) {
+        String::new()
+    } else if let Some(what) = direction.filter(|_| writes) {
+        format!("\n方向是照舊的{what}寫的：跟現在的{what}不同時，照現在的，把不同的地方寫出來。")
+    } else if writes {
+        String::new()
+    } else if let Some(what) = plan_old {
+        let plan = if g.small {
+            "「要改什麼」"
+        } else {
+            "計畫"
+        };
+        let newer = match reviews_plan && g.plan_newer {
+            true => "\n方向寫得更早，方向寫好之後、計畫開始寫之前也改過：計畫跟方向不同不算錯。",
+            false => "",
+        };
+        format!(
+            "\n{plan}開始寫的時候還是舊的{what}，使用者沒有退回：照{plan}做、照{plan}審，不要補做，也不要因此判不過；\
+             跟現在的{what}對不上的地方列在交回來的說明裡。使用者另外說過要改的，照他說的。{newer}"
+        )
+    } else if let Some(what) = direction.filter(|_| reviews_plan) {
+        format!("\n方向是照舊的{what}寫的：範圍照現在的{what}審，計畫跟方向不同不算錯。")
+    } else {
+        String::new()
+    };
+    text.push_str(&format!("（{}{then}）\n", goal_changed_text(g)));
 }
 
 /// 示意圖那一行。要交示意圖的格子再進來就是被退回重畫，不寫「照它做」；拍改完的畫面的只拿來對照。
@@ -444,10 +519,11 @@ fn push_mockup_talk(text: &mut String, talk: &[String], drawn: bool, order: &Ord
 }
 
 /// 編輯器裡談過的筆記：開頭、每行縮排、結尾行。筆記自己帶標題也分得出頭尾。叫統籌工作的 AI 起來看的那份（`lead.rs`）也用它。
-pub fn editor_talk_text(t: &EditorTalk) -> String {
+pub fn editor_talk_text(t: &EditorTalk, changed: Option<&GoalChanged>) -> String {
+    let mark = said_before(changed, t.at);
     let note: String = (t.note.lines()).map(|l| format!("  {l}\n")).collect();
     format!(
-        "使用者在編輯器裡談過這件，下面是談的時候由 AI 記的筆記（第 {} 份，{}）。不是使用者的原話，也不算他核准了什麼。\n\
+        "使用者在編輯器裡談過這件{mark}，下面是談的時候由 AI 記的筆記（第 {} 份，{}）。不是使用者的原話，也不算他核准了什麼。\n\
          {note}（筆記到這裡）\n",
         t.n,
         month_day(t.at)
@@ -460,7 +536,7 @@ fn push_editor_talk(text: &mut String, b: &OrderBrief, order: &Order) {
     let Some(t) = &b.editor_talk else {
         return;
     };
-    text.push_str(&editor_talk_text(t));
+    text.push_str(&editor_talk_text(t, b.goal_changed.as_ref()));
     let gives = |kind: &str| order.gives.iter().any(|g| g == kind);
     let reads = |kind: &str| {
         let mut texts = order.reads.iter().flat_map(|r| &r.texts);

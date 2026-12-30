@@ -2,7 +2,7 @@
 //! 先印會退哪幾件與碼，帶了碼才退。只收你本人（放棄歸 `Kind::Authority`）。
 //! 舊看板不改；退掉的（原因是 `UNDONE`）當成沒搬過，可以再搬。
 
-use super::{Args, UNDONE, not_done, plan};
+use super::{Args, UNDONE, not_done};
 use crate::cmd_job::{self, Ctx, open_reader, report};
 use crate::cmd_table::say;
 use crate::exit::OK;
@@ -128,7 +128,7 @@ fn find(reader: &Reader) -> Result<Found, StoreError> {
                 if ended || row.place == Place::Dropped {
                     continue;
                 }
-                let ours = plan::is_ours(row.moved_from.as_deref(), row.about.as_deref());
+                let ours = crate::store::is_ours(row.moved_from.as_deref(), row.about.as_deref());
                 if ours && untouched(reader, row)? {
                     out.go.push((row.id, row.version));
                     continue;
@@ -139,7 +139,7 @@ fn find(reader: &Reader) -> Result<Found, StoreError> {
                 waiting.push((row.id, row.waits.clone()));
             }
             Read::Unreadable(u) => {
-                let ours = plan::is_ours(u.moved_from.as_deref(), u.about.as_deref());
+                let ours = crate::store::is_ours(u.moved_from.as_deref(), u.about.as_deref());
                 if ours && Place::parse(&u.place) != Some(Place::Dropped) {
                     out.stay.push((u.id, "讀不出來，要退就自己放棄它"));
                 }

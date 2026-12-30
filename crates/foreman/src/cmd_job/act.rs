@@ -912,7 +912,8 @@ fn after_hold(ctx: &Ctx, job: JobId) -> (bool, Option<&'static str>) {
         let still = !crate::store::plan_passed(table, &r.row.job)
             && risk::will_stop(table, &r.row.job) == Some(true)
             && !reader.plan_agreed(job, table)?
-            && !reader.lead_plan(job, &reader.frozen(&r.row.fingerprint)?)?;
+            && (!reader.lead_plan(job, &reader.frozen(&r.row.fingerprint)?)?
+                || reader.stops_for_old_goal(&r)?);
         Ok((late, still.then_some("風險還是高，")))
     };
     read().unwrap_or_default()

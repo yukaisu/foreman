@@ -452,6 +452,14 @@ pub struct ResolvedIn {
     pub lines: u32,
 }
 
+/// 一段文字的改前改後；`from` 是 `None` 是原本沒寫。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Swap {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    pub to: String,
+}
+
 /// 要記進歷史的事。
 /// 種類名與欄位名就是資料檔 `history.note` 裡的寫法（`tests/state_format.rs` 釘著）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -552,6 +560,18 @@ pub enum Note {
     StreamChanged {
         from: Option<String>,
         to: Option<String>,
+    },
+    /// 目標、說明換了；`None` 是那樣沒動。`who` 是 `you`、`editor`（使用者、編輯器裡的 AI）；`clash` 是照舊目標寫的
+    /// 哪裡對不上，沒有寫好的東西時可以沒有。資料檔那層記的（`foreman` 的 `store/brief.rs`），`decide` 不發。
+    BriefChanged {
+        who: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<Swap>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<Swap>,
+        why: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clash: Option<String>,
     },
     /// 工作類型改了（代號）；`from` 是 `None` 是原本沒標。資料檔那層記的，`decide` 不發。
     TypeChanged {

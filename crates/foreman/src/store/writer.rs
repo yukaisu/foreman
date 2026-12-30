@@ -34,8 +34,8 @@ use super::schema;
 use super::talks::{self, TalkWrite};
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
-    BlockWrite, Brief, By, Changed, ChoreDrop, ChoreDropped, DigestOpened, DropTrial, Dropped,
-    EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened,
+    BlockWrite, Brief, BriefAct, By, Changed, ChoreDrop, ChoreDropped, DigestOpened, DropTrial,
+    Dropped, EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened,
     LaneWrap, LaneWrapped, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, LookAct, MarkAct,
     Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened, Opening,
     PaceWrite, PickAct, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite,
@@ -113,6 +113,7 @@ enum Request {
     Edit(Box<EditAct>, SyncSender<Result<Applied, StoreError>>),
     /// 標上、拿掉「計畫要使用者本人看」（規則在 `look.rs`）。
     Look(Box<LookAct>, SyncSender<Result<Applied, StoreError>>),
+    Brief(Box<BriefAct>, SyncSender<Result<Applied, StoreError>>),
     /// 勾或取消勾授權（規則與照授權過關在 `grant.rs`）。
     Grant(Box<GrantAct>, SyncSender<Result<Applied, StoreError>>),
     /// 收掉一件剩下的事（規則在 `leftovers.rs`）。
@@ -473,6 +474,11 @@ impl Handle {
         self.ask(|reply| Request::Look(Box::new(act), reply))
     }
 
+    /// 換掉目標、說明。帶他看到的版本號，對不上回 `Stale`；不收回 `BriefRefused`。被拒絕時什麼都沒寫、不發通知。
+    pub fn edit_brief(&self, act: BriefAct) -> Result<Applied, StoreError> {
+        self.ask(|reply| Request::Brief(Box::new(act), reply))
+    }
+
     /// 勾或取消勾一格授權；停在那格授權管的關卡、照勾過得了的，同一筆過關。不收回 `Refused`，比對值對不上回 `Stale`；
     /// 被拒絕時什麼都沒寫、不發通知。
     pub fn grant(&self, act: GrantAct) -> Result<Applied, StoreError> {
@@ -821,6 +827,10 @@ fn serve(
             }
             Request::Edit(act, reply) => {
                 let result = apply::edit_job(&mut conn, clock(), &act);
+                out.answer(&mut conn, reply, result, job_of(act.job));
+            }
+            Request::Brief(act, reply) => {
+                let result = apply::brief::write_brief(&mut conn, clock(), &act);
                 out.answer(&mut conn, reply, result, job_of(act.job));
             }
             Request::Look(act, reply) => {
@@ -1394,6 +1404,7 @@ impl Request {
             Request::Move(a, _) => a.actor.by(),
             Request::Edit(a, _) => a.actor.by(),
             Request::Look(a, _) => a.actor.by(),
+            Request::Brief(a, _) => a.actor.by(),
             Request::Grant(a, _) => a.actor.by(),
             Request::Settle(a, _) => a.by,
             Request::TakeBack(a, _) => a.by,
@@ -1476,6 +1487,7 @@ impl Request {
             | Request::Move(..)
             | Request::Edit(..)
             | Request::Look(..)
+            | Request::Brief(..)
             | Request::Grant(..)
             | Request::Settle(..)
             | Request::OpenDigest(..)
