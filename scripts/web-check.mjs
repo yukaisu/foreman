@@ -5209,10 +5209,10 @@ const GRANT_SAY = {
 };
 const OTHER_SAY = { gate_unknown: 'AI 停在一個要你點頭的地方，但沒說是什麼事', after_cancelled: '這件原本要等的那件被取消了，還要做嗎？' };
 const NO_ASKS_SAY = 'AI 停下來了，沒寫原因；打開摘要看它做到哪';
-// 停在五種關卡、AI 沒寫那句時列上寫的（格式說明 `asks` 那格；這裡另抄一份，畫面改錯才比得出來）。
+// 停在每種關卡、AI 沒寫那句時列上寫的（格式說明 `asks` 那格；這裡另抄一份，畫面改錯才比得出來）。
 const GATE_SAY = {
   confirm_direction: '方向寫好了，等你確認', confirm_start: '要改什麼寫好了，等你按開始', scope: '超出小修範圍，先停下了', ci_files: '改到 GitHub 自動跑的設定，推上去前等你看', mockup: '示意圖畫好了，等你看', approve_plan: '計畫寫好了，等你核准',
-  first_take: 'AI 寫好了，等你看', merge: '做完了，等你決定要不要合併',
+  first_take: 'AI 寫好了，等你看', conclusion: '結論寫好了，等你看過才收掉', merge: '做完了，等你決定要不要合併',
 };
 const JUST_STARTED_SAY = '剛開始，AI 還沒回報在做什麼';
 const BLUE = 'rgb(116, 173, 232)';

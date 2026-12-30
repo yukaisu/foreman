@@ -12,8 +12,8 @@ use crate::store::denials::DeniedRow;
 use crate::store::helpers::{HelperRow, ROUND};
 use crate::store::snap::AccountRow;
 use crate::store::{
-    By, JobId, LOOK_EDITOR, LOOK_YOU, LeftoverRow, Mark, Millis, Read, Readable, RunRow,
-    StoreError, WrapUp,
+    By, Conclusion, JobId, LOOK_EDITOR, LOOK_YOU, LeftoverRow, Mark, Millis, Read, Readable,
+    RunRow, StoreError, WrapUp,
 };
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
@@ -380,6 +380,19 @@ pub fn plan_mark(mark: &Mark) -> String {
         out.push_str(&format!("；審計畫的 AI 也標了：{}", plain(why)));
     }
     out
+}
+
+/// 停在看結論時那一行：第幾版、給使用者看過沒有。那句是 AI 記的，要讓使用者看得出來。
+pub fn conclusion_line(c: &Conclusion) -> String {
+    match &c.seen {
+        Some((said, at)) => format!(
+            "結論第 {} 版給使用者看過（{}，AI 記的：{}）",
+            c.n,
+            taipei::day_clock(*at),
+            plain(said)
+        ),
+        None => format!("結論第 {} 版，還沒給使用者看過", c.n),
+    }
 }
 
 /// 歷史的一筆。

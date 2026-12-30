@@ -22,8 +22,8 @@ use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, BriefAct, By, ChoreDrop, ChoreDropped,
     DropTrial, Dropped, EditAct, JobId, LookAct, MoveAct, NewJob, PickAct, Project, Publish,
-    Published, RearrangeAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct,
-    TookBack, UndoAct, Words,
+    Published, RearrangeAct, SeenWrite, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
+    TakeBackAct, TookBack, UndoAct, Words,
 };
 use crate::typed;
 use crate::web::pair::PairCode;
@@ -491,6 +491,20 @@ impl Door {
         self.gate(&ask, None)?;
         match self {
             Door::Own(own) => own.handle().job_talk(w),
+            Door::Daemon { .. } => self.ask(Some(w.job), ask),
+        }
+    }
+
+    /// 記下第幾版結論給使用者看過了。
+    pub fn conclusion_seen(&self, w: SeenWrite) -> Result<(), StoreError> {
+        let ask = Ask::ConclusionSeen {
+            job: w.job,
+            n: w.n,
+            said: w.said.clone(),
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(own) => own.handle().conclusion_seen(w),
             Door::Daemon { .. } => self.ask(Some(w.job), ask),
         }
     }

@@ -81,8 +81,10 @@ use std::collections::BTreeMap;
 /// 38：多了從小事清單拿掉一件的要求（回 `ChoreDropped`），`StoreError` 多 `ChoreRefused`。
 /// 39：多了存一件工作在編輯器裡談到哪的要求（回第幾份），`StoreError` 多 `TalkStale`、`TalkTooLong`。
 /// 40：多了換目標、說明的要求（`EditBrief`），`StoreError` 多 `BriefRefused`。
-/// 41：多了把使用者說過的話分類的要求（回 `SortDone`），`StoreError` 多 `SaidRefused`、`StillTalking`。
-pub const FORMAT: u32 = 41;
+/// 41：多了記下哪一版結論給使用者看過的要求（`ConclusionSeen`），`StoreError` 多 `ConclusionOnWeb`、`ConclusionRefused`，
+///     `ProblemCode` 多 `ConclusionInvalid`（步驟表格式 17）。
+/// 42：多了把使用者說過的話分類的要求（回 `SortDone`），`StoreError` 多 `SaidRefused`、`StillTalking`。
+pub const FORMAT: u32 = 42;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -266,6 +268,12 @@ pub enum Ask {
         note: Words,
         seen: i64,
     },
+    /// 記下第 `n` 版結論在編輯器裡給使用者看過了、他說了什麼。不是核准，也不動工作，沒有版本號可比。
+    ConclusionSeen {
+        job: JobId,
+        n: i64,
+        said: String,
+    },
     /// 把使用者說過的話分類。在哪段對話裡說的不寫在要求裡，由收的一方從連進來那支程式的環境認。
     Sorted {
         job: JobId,
@@ -312,6 +320,7 @@ impl Ask {
             | Ask::HoldPlan { job, .. }
             | Ask::EditBrief { job, .. }
             | Ask::JobTalk { job, .. }
+            | Ask::ConclusionSeen { job, .. }
             | Ask::Sorted { job, .. }
             | Ask::UndoUpgrade { job, .. }
             | Ask::SetCriteria { job, .. } => Some(*job),
@@ -366,6 +375,7 @@ impl Ask {
             Ask::Block(BlockWrite::Split { .. }) => "拿出剩下的事",
             Ask::Block(BlockWrite::Talk { .. }) => "記下談到哪",
             Ask::JobTalk { .. } => "記下這件談到哪",
+            Ask::ConclusionSeen { .. } => "記下結論給你看過了",
             Ask::Sorted { .. } => "分類使用者的話",
             Ask::SmallDrop { .. } => "拿掉小事清單的一件",
             Ask::AutoStartOff { .. } => "改回要等你按〔開始〕",
@@ -392,6 +402,7 @@ impl Ask {
             | Ask::TakeBack { .. }
             | Ask::Block(_)
             | Ask::JobTalk { .. }
+            | Ask::ConclusionSeen { .. }
             | Ask::Sorted { .. }
             | Ask::SmallDrop { .. }
             | Ask::Rearrange { .. }

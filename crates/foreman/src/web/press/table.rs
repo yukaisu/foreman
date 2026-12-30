@@ -651,7 +651,7 @@ fn not_wanted(s: &Seen) -> bool {
     // 資料檔記著 PR 已經合掉的：事情做完了，不是不做。剛在 GitHub 上合掉、還沒記到的認不出來。
     let merged = s.side.pr.as_ref().is_some_and(|p| p.state == MERGED);
     match s.kind() {
-        Some(YouKind::ConfirmStart | YouKind::FirstTake) => true,
+        Some(YouKind::ConfirmStart | YouKind::FirstTake | YouKind::Conclusion) => true,
         Some(YouKind::Merge | YouKind::Choose) => !merged,
         Some(YouKind::Failed) => s.needs_merge_press(),
         Some(YouKind::Other) => s.other() == Some("after_cancelled"),
@@ -685,7 +685,7 @@ fn on_its_way(s: &Seen) -> bool {
     )
 }
 
-/// 〔暫停〕：沒停下等你的，與停在方向、示意圖、核准計畫、合併的（移回來還停在原本那關）；
+/// 〔暫停〕：沒停下等你的，與停在方向、示意圖、核准計畫、看結論、合併的（移回來還停在原本那關）；
 /// 停在答題的也給，但那題不留：移回本週再開始時，AI 從那一步重做。
 /// 等子工作的不給，暫停只停得了自己，子工作會照跑；已經放著等的也不給。
 fn pause_shows(s: &Seen) -> bool {
@@ -697,6 +697,7 @@ fn pause_shows(s: &Seen) -> bool {
                 | YouKind::ConfirmStart
                 | YouKind::Mockup
                 | YouKind::ApprovePlan
+                | YouKind::Conclusion
                 | YouKind::Merge
                 | YouKind::Choose
         )

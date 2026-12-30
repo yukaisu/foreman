@@ -114,6 +114,22 @@
       "risk": null,
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
+    "461": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "about": "決定下一季做不做。舊的討論在 /home/me/notes/搜尋/。",
+      "direction": null,
+      "plan": null,
+      "review": null,
+      "explain": null, "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[],"only_you":{"listed":false,"files":[],"total":0}},
+      "mockup": null,
+      "shots": null,
+      "outputs": null,
+      "chat": [{"who":"ai","at":1796783400000,"text":"查完了，先不換。","read":true,"settled":false}],
+      "criteria": null,
+      "tests": null,
+      "risk": null,
+      "judged": null, "denied": null, "ci_files": null, "paused_work": null
+    },
     "480": {
       "summary": {"want":"看板換成新版首頁，底下子線一條一條做。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,

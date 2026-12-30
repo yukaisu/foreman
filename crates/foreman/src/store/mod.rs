@@ -33,6 +33,8 @@ pub mod writer;
 pub use apply::brief::{BriefLook, GoalChanged, MOVED_HEAD, is_ours, said_before};
 /// 給寫交接的 AI 看的：要改別的專案的檔的小事能歸到哪裡。
 pub use apply::chore_home::Elsewhere;
+/// 結論現在是第幾版、給使用者看過沒有。
+pub use apply::conclusion::{Conclusion, SAID_MAX, SeenWrite};
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
 pub use apply::grant::{ThroughStop, is_plan_review, through_stop};
 pub use apply::lane::{
@@ -2302,6 +2304,15 @@ pub enum StoreError {
     CiOnWeb {
         job: JobId,
     },
+    /// 停在看結論那關，核准卻沒帶你看到的是哪一份（指令都帶不了）：請到網頁按。這次確定沒寫。
+    ConclusionOnWeb {
+        job: JobId,
+    },
+    /// 記不下「這一版結論給使用者看過了」（`job conclusion-seen`）。`why` 是原因。這次確定沒寫。
+    ConclusionRefused {
+        job: JobId,
+        why: String,
+    },
     /// 按了就會合進去，你說過的話卻還有 `count` 句沒有 AI 照做、你也沒看過（指令都帶不了）：請到網頁看過再按。這次確定沒寫。
     WordsWaiting {
         job: JobId,
@@ -2526,6 +2537,12 @@ impl fmt::Display for StoreError {
                 "這一步只在網頁收，請到新首頁打開工作 {job}，看過改到 .github/ 的內容再按〔看過了，推上去〕。\
                  指令記不下你看到的是哪一份，所以不收；資料檔沒有改"
             ),
+            StoreError::ConclusionOnWeb { job } => write!(
+                f,
+                "看結論這一關只在網頁按〔收掉〕才收。請到新首頁打開工作 {job}；\
+                 指令記不下你看到的是哪一版，資料檔沒有改"
+            ),
+            StoreError::ConclusionRefused { why, .. } => write!(f, "{why}"),
             StoreError::WordsWaiting { job, count } => write!(
                 f,
                 "你在〔對話〕說的話還有 {count} 句沒有 AI 照做，請到新首頁打開工作 {job}，看過那幾句再按。\

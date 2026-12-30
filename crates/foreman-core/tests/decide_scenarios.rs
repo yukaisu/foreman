@@ -1040,6 +1040,29 @@ fn s_skip_after_merge() {
     let run = w.run();
     assert!(!can_skip(&w.t, &w.job));
     assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
+    // 後面有看結論那一關：交結論那格跳過了就沒有東西可看，不收；同一張表拿掉那一關就收。
+    for see in [true, false] {
+        let gate = "[[step]]\nid = \"s\"\nkind = \"gate\"\ntitle = \"看結論\"\nask = \"conclusion\"\nreject_to = \"h\"\n";
+        let t = parse(&format!(
+            "format = 17\nname = \"t\"\ntitle = \"合併後寫結論\"\n{}{}{}{end}",
+            "[[step]]\nid = \"m\"\nkind = \"program\"\naction = \"merge\"\n",
+            "[[step]]\nid = \"h\"\nkind = \"ai\"\nprompt = \"h.md\"\ngives = [\"handoff\", \"leftovers\"]\n",
+            if see { gate } else { "" },
+        ))
+        .unwrap();
+        let mut w = W::new(t, &[]);
+        w.start();
+        w.through(&["m"]);
+        w.go("h");
+        w.broke("逾時");
+        let run = w.run();
+        assert_eq!(can_skip(&w.t, &w.job), !see);
+        if see {
+            assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
+        } else {
+            w.ok(Event::SkipAfterMerge { run });
+        }
+    }
     // 停在開子工作那格（子工作開不成）：不是 AI 或程式格子，不收。
     let t = parse(&format!(
         "format = 7\nname = \"t\"\ntitle = \"合併後開子工作\"\n{}{}{}{end}",

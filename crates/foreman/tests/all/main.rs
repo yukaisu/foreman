@@ -94,6 +94,8 @@ mod cli_table;
 mod cli_takeover;
 #[path = "../cli_walk.rs"]
 mod cli_walk;
+#[path = "../conclusion.rs"]
+mod conclusion;
 #[path = "../control_lines.rs"]
 mod control_lines;
 #[path = "../core_deps.rs"]

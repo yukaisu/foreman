@@ -86,6 +86,9 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
         | StoreError::CiOnWeb { .. }
+        // 看結論那關還沒有網頁按鈕；記給他看過只有指令。
+        | StoreError::ConclusionOnWeb { .. }
+        | StoreError::ConclusionRefused { .. }
         // 網頁的回 `Stale`（畫面重抓，看得到新的那句），不會遇到。
         | StoreError::WordsWaiting { .. }
         | StoreError::NoSuchEffect(_)

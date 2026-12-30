@@ -184,4 +184,4 @@ INSERT INTO "job_codes" ("job_id", "letter", "num") VALUES (15, 'C', 135);
 INSERT INTO "chore_batches" ("job_id", "chore_id", "result") VALUES (5, 5, 'failed');
 INSERT INTO "chore_batches" ("job_id", "chore_id", "result") VALUES (5, 6, 'done');
 INSERT INTO "job_talks" ("job_id", "n", "note", "at") VALUES (5, 1, '談定：先做手機版', 4);
-INSERT INTO "said_sorted" ("job_id", "seq", "n", "kind", "gist", "quote", "src", "said_at", "at") VALUES (5, 1, 1, 'talking', '手機版要不要先做', '我再想想', 'chat:1#0', 3, 4);
+INSERT INTO "conclusion_seen" ("job_id", "run", "said", "at") VALUES (5, 1, '可以', 4);
