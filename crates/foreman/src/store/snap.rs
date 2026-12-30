@@ -8,6 +8,7 @@ use super::chat::{ChatLine, UNSENT};
 use super::facts::{MergeFacts, Walked};
 use super::read::{RUN_COLUMNS, Reader, child_busy, ids_json, run_row};
 use super::said::{LineRow, TextRow};
+use super::sorted::{Entry, still_talking};
 use super::wake::Judged;
 use super::{
     HistoryRow, ItemRow, JobId, Look, Millis, Read, Readable, ReportRow, RunRow, StoreError,
@@ -247,6 +248,8 @@ pub struct Side {
     pub look: Option<Look>,
     /// 你在〔對話〕說過、還沒有 AI 照做的話，舊的在前（`store/chat.rs` 的 `UNSENT`）。
     pub words: Vec<ChatLine>,
+    /// 你說過、還沒談定的事（`store/sorted.rs`）。
+    pub talking: Vec<Entry>,
     /// 已經結束、而且是能重新開啟的那種（`store/reopen.rs` 的 `offered`）。
     pub reopen: bool,
     pub wait: Option<WaitNow>,
@@ -925,6 +928,21 @@ impl<'a> Snap<'a> {
                 Ok(())
             },
         )?;
+        let talks = std::cell::RefCell::new(Vec::new());
+        self.each(
+            &format!(
+                "SELECT DISTINCT job_id FROM said_sorted WHERE kind = 'talking' AND job_id {THESE}"
+            ),
+            ids,
+            |r| {
+                talks.borrow_mut().push(r.get(0)?);
+                Ok(())
+            },
+        )?;
+        for id in talks.into_inner() {
+            let left = still_talking(self.reader.conn(), id)?;
+            all.entry(id).or_default().talking = left.map(|l| l.list).unwrap_or_default();
+        }
         let held = self.reader.may_start(now)?.err().map(|h| h.code());
         let waiting = std::cell::RefCell::new(Vec::new());
         self.each(

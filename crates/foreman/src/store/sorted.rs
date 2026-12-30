@@ -7,12 +7,25 @@
 //! - 改一條分好的，一定要引他後來說的話，比他說的時間、不比記下的時間：AI 記得晚，不該叫他重講。
 //!   是不是在講那件事程式看不出來，引了哪句留在 `quote`。
 //! - 五個字以內的短句只准開「還在談」：只會多擋，不會讓合併變鬆。
-//! - 不加工作的版本號、不寫歷史，理由同 `talks.rs`。同一份再送一次會停在「分過了」，不會多一份。
+//! - 不加工作的版本號、不寫歷史，理由同 `talks.rs`。同一份再送一次會停在「分過了」，不會多一份。叫停合併那一筆例外，照常加。
+//!
+//! 還有「還在談」的就不能合併。會合進去的路都問 `still_talking`，少一處就漏一條（`tests/store_still_talking.rs` 一條一例）：
+//! - 按〔合併〕、重試（網頁與指令）：`apply.rs` 的 `talks_left`。
+//! - 〔做到好〕、解完衝突照先前的同意：`grant.rs` 的 `through_stop`；〔檢查過了就自己合〕：同檔的 `merge_agreed`。
+//! - 不經過合併那關的（表裡沒有那關、重開後重派、排隊中的）：`worker/watch.rs` 組合併那格的派工單時。
+//! - 正在合的：寫進還在談的同一筆叫停（`grant::withdraw`）。
+//!
+//! 談定之後不會自己合：程式可能還沒照談定的改（`just_settled`），要他再按一次。
 
+use super::apply::grant;
 use super::apply::leftovers::{ANSWERED, PICKED};
+use super::codes::{code_of, label};
 use super::read::Reader;
 use super::said::REPLIED;
+use super::talks::read_by_plan;
 use super::{By, JobId, Millis, StoreError};
+use crate::engine::program::github::MERGED;
+use crate::taipei::day_clock;
 use crate::typed::{Message, Talk};
 use foreman_core::decide::Note;
 use foreman_core::said::{CASUAL, DEEP, DROPPED, KNOWN, SORTS, TALKING, plain, sort_name};
@@ -91,6 +104,16 @@ pub struct SortDone {
     pub added: usize,
     pub changed: usize,
     pub talking: usize,
+    pub taken: Taken,
+}
+
+/// 先前答應的合併收回了什麼（`grant::withdraw`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Taken {
+    /// 他按過〔合併〕、勾過〔檢查過了就自己合〕，或〔做到好〕自己過了合併那關。
+    pub agreed: bool,
+    /// 正在合，叫停了。
+    pub halted: bool,
 }
 
 /// 分好的一條，照它最後一列。
@@ -132,7 +155,7 @@ pub(super) fn write_sorted(
     // 這一份送來之前分過的：同一份裡兩行引同一句可以（一句講兩件事）。
     let before = used(&tx, w.job)?;
     let mut entries = entries(&tx, w.job)?;
-    let (mut added, mut changed) = (0, 0);
+    let (mut added, mut changed, mut touched) = (0, 0, false);
     for l in &w.lines {
         let refuse = |why: String| StoreError::SaidRefused { line: l.line, why };
         if let Some(why) = l.trouble() {
@@ -184,9 +207,11 @@ pub(super) fn write_sorted(
         if let Some(n) = n {
             let old = entries.iter().position(|e| e.n == n);
             let old = old.map(|at| entries.remove(at));
+            let talked = l.kind == TALKING || old.is_some_and(|e| e.talked);
+            touched |= talked;
             entries.push(Entry {
                 n,
-                talked: l.kind == TALKING || old.is_some_and(|e| e.talked),
+                talked,
                 kind: l.kind.clone(),
                 gist,
                 quote: quote.to_string(),
@@ -196,11 +221,22 @@ pub(super) fn write_sorted(
         }
     }
     let talking = entries.iter().filter(|e| e.kind == TALKING).count();
+    // 看那一條現在「或曾經」是還在談：談定之後他按了〔合併〕，接著內容又改，那一下答應的是改之前的。
+    let taken = if touched {
+        let why = match still_talking(&tx, w.job)? {
+            Some(left) => left.head(),
+            None => "談定的內容剛改過，程式可能還沒照著改".to_string(),
+        };
+        grant::withdraw(&tx, now, w.job, &why)?
+    } else {
+        Taken::default()
+    };
     tx.commit()?;
     Ok(SortDone {
         added,
         changed,
         talking,
+        taken,
     })
 }
 
@@ -395,7 +431,91 @@ pub(super) fn entries(conn: &Connection, job: JobId) -> Result<Vec<Entry>, Store
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// 還沒談定的那幾件，至少一件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StillTalking {
+    pub list: Vec<Entry>,
+    /// 給人看的工作編號。
+    name: String,
+}
+
+impl StillTalking {
+    /// 「還有 1 件沒談定：沒貨的書要不要排到後面」。
+    fn head(&self) -> String {
+        let gists: Vec<&str> = self.list.iter().map(|e| e.gist.as_str()).collect();
+        format!("還有 {} 件沒談定：{}", gists.len(), gists.join("；"))
+    }
+
+    /// 為什麼不合、怎麼解，整句給人看。
+    pub fn why(&self) -> String {
+        let each = |e: &Entry| {
+            let (at, quote) = (day_clock(e.said_at), short_quote(&e.quote));
+            format!("{}（{at}「{quote}」）", e.gist)
+        };
+        let all: Vec<String> = self.list.iter().map(each).collect();
+        format!(
+            "還有 {} 件沒談定，先不合：{}。在編輯器打「接手 {}」談定它，再回來按",
+            all.len(),
+            all.join("；"),
+            self.name
+        )
+    }
+}
+
+/// 引的那段給人看時最多這麼多字，太長就截短。
+const SHOWN_MAX: usize = 40;
+
+pub fn short_quote(text: &str) -> String {
+    let short: String = text.chars().take(SHOWN_MAX).collect();
+    plain(&if short.len() < text.len() {
+        format!("{short}…")
+    } else {
+        short
+    })
+}
+
+/// 還有沒談定的就回是哪幾件：會合進去的每一條路都問這一支（檔頭）。
+pub(super) fn still_talking(
+    conn: &Connection,
+    job: JobId,
+) -> Result<Option<StillTalking>, StoreError> {
+    let mut list = entries(conn, job)?;
+    list.retain(|e| e.kind == TALKING);
+    if list.is_empty() {
+        return Ok(None);
+    }
+    let name = label(job, code_of(conn, job)?.as_deref());
+    Ok(Some(StillTalking { list, name }))
+}
+
+/// 剛談定、程式可能還沒照著改的那幾件：曾經是還在談、現在不是，而且談定（最後一次改它）之後，
+/// 他沒按過〔合併〕、沒勾過〔檢查過了就自己合〕，寫現在這份計畫的 AI 也沒讀到之後存的筆記。
+/// 改程式那格不算：它的題目只叫它照計畫做，再改幾輪都不會補上談定的內容。同一毫秒當成沒看過，寧可多停。
+pub(super) fn just_settled(conn: &Connection, job: JobId) -> Result<Vec<Entry>, StoreError> {
+    let mut list = entries(conn, job)?;
+    list.retain(|e| e.talked && e.kind != TALKING);
+    if list.is_empty() {
+        return Ok(list);
+    }
+    let sql = "SELECT max(at) FROM (SELECT approved_at AS at FROM prs WHERE job_id = ?1 \
+         UNION ALL SELECT at FROM grants WHERE job_id = ?1 AND what = 'merge' AND given = 1)";
+    let agreed: Option<Millis> = conn.query_row(sql, [job], |r| r.get(0))?;
+    let read = read_by_plan(conn, job)?.map(|t| t.at);
+    list.retain(|e| agreed.max(read).is_none_or(|at| at <= e.at));
+    Ok(list)
+}
+
 impl Reader {
+    /// 組合併那格的派工單之前問：還有沒談定的回是哪幾件。PR 已經合掉的不擋，剩下的只是收尾。
+    pub fn still_talking_at_merge(&self, job: JobId) -> Result<Option<StillTalking>, StoreError> {
+        let merged = self.pr_row(job)?.is_some_and(|p| p.state == MERGED);
+        if merged {
+            Ok(None)
+        } else {
+            still_talking(self.conn(), job)
+        }
+    }
+
     /// 分好的每一條現在的樣子，照編號。
     pub fn sorted(&self, job: JobId) -> Result<Vec<Entry>, StoreError> {
         entries(self.conn(), job)

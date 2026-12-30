@@ -9,18 +9,17 @@ use crate::cmd_table::say;
 use crate::inbox::door::Door;
 use crate::store::codes::label;
 use crate::store::read::Reader;
-use crate::store::sorted::{Entry, Sentence, SortLine};
+use crate::store::sorted::{Entry, Sentence, SortLine, short_quote};
 use crate::store::{JobId, Read, StoreError};
 use crate::taipei::day_clock;
 use crate::typed;
 use foreman_core::said::{DEEP, KNOWN, SETTLED, SORTS, TALKING, plain};
 use std::path::Path;
 
-/// 接手時最多印幾條：定了的、懂到哪的、還沒分的。引的那段超過這麼多字就截短。
+/// 接手時最多印幾條：定了的、懂到哪的、還沒分的。
 const SETTLED_MAX: usize = 10;
 const LEVEL_MAX: usize = 12;
 const LOOSE_MAX: usize = 10;
-const QUOTE_MAX: usize = 40;
 
 pub fn run(ctx: &Ctx, job: JobId, file: Option<&Path>) -> u8 {
     let Some(file) = file else {
@@ -40,7 +39,9 @@ pub fn run(ctx: &Ctx, job: JobId, file: Option<&Path>) -> u8 {
             return 2;
         }
     };
-    let done = Door::open_existing(&ctx.db, clock()).and_then(|d| d.sort_said(job, lines));
+    let door = Door::open_existing(&ctx.db, clock());
+    let alone = matches!(door, Ok(Door::Own(_)));
+    let done = door.and_then(|d| d.sort_said(job, lines));
     let name = name(ctx, job);
     match done {
         Ok(d) => {
@@ -52,6 +53,13 @@ pub fn run(ctx: &Ctx, job: JobId, file: Option<&Path>) -> u8 {
             say(&format!(
                 "記好了：工作 {name} 新分 {new} 句，改了 {old} 條。{left}"
             ));
+            if d.taken.agreed || d.taken.halted {
+                say("先前答應的合併收回了，談定後要他自己再按一次〔合併〕。");
+            }
+            // 收得掉那支程式的是控制程式。
+            if d.taken.halted && alone {
+                say("控制程式沒開，正在合的可能停不下來：看一下 PR 合掉了沒。");
+            }
             0
         }
         Err(e @ StoreError::NoReply { .. }) => {
@@ -177,13 +185,7 @@ pub fn list(entries: &[Entry], loose: &[Sentence], full: bool) -> Vec<String> {
             .collect::<Vec<_>>()
     };
     let quoted = |text: &str| {
-        let short: String = text.chars().take(QUOTE_MAX).collect();
-        let cut = !full && short.len() < text.len();
-        plain(&if cut {
-            format!("{short}…")
-        } else {
-            text.to_string()
-        })
+        if full { plain(text) } else { short_quote(text) }
     };
     let mut part = |title: &str, rows: Vec<&Entry>, max: usize| {
         let skip = if full {

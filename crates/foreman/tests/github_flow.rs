@@ -43,11 +43,13 @@ use foreman::engine::program::message as program_message;
 use foreman::engine::program::run_background;
 use foreman::github::fake;
 use foreman::store::read::Reader;
+use foreman::store::sorted::{SortDone, SortLine, SortWrite};
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
     Act, Actor, Applied, By, Check, GrantAct, GrantWhat, JobId, NewJob, Opening, Publish, Read,
     StoreError, SwitchAct, SwitchBack, SwitchHow, ThroughStop, Words, through_stop,
 };
+use foreman::typed::{Message, Talk};
 use foreman::web::data;
 use foreman::web::press::{self, table};
 use foreman::web::source::Ask;
@@ -59,6 +61,7 @@ use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{Config, GithubMode, Watcher};
 use foreman_core::criteria::{ByChecks, Verdict};
 use foreman_core::decide::{Event, Status, Why};
+use foreman_core::said::{SETTLED, TALKING};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::FileError;
 use std::cell::RefCell;
@@ -673,6 +676,28 @@ impl Rig {
         send(&self.h, job, Event::Approve { run }, Actor::Cli { seen }).unwrap();
     }
 
+    /// 他在編輯器說一句，AI 分成 `kind`。
+    fn sort(&self, job: JobId, kind: &str, on: Option<i64>) -> SortDone {
+        let before = cmd_job::now();
+        while cmd_job::now() == before {
+            std::hint::spin_loop();
+        }
+        let at = cmd_job::now();
+        let quote = format!("排序那件事第 {at} 次說");
+        let mut talk = Talk::default();
+        let (id, text) = (at.to_string(), quote.clone());
+        talk.typed.push(Message { id, at, text });
+        let line = SortLine {
+            line: 1,
+            quote,
+            kind: kind.to_string(),
+            on,
+            gist: Some("排序".to_string()),
+        };
+        let lines = vec![line];
+        self.h.sort_said(SortWrite { job, lines, talk }).unwrap()
+    }
+
     /// 你在網頁按〔合併〕：照網頁送的寫法核准關卡，帶「看到的是 PR 現在那一版」，收下的同一筆記成你同意的那一版。
     /// 回那一版。
     fn press_merge(&self, job: JobId) -> String {
@@ -1081,6 +1106,30 @@ fn a_job_stuck_only_for_your_press_merges_from_the_web() {
     assert_eq!(r.calls("merged "), 1);
 }
 
+/// 步驟表沒標哪一關是合併：核准照收，走到合併那格派工之前才看得到還有沒談定的，停在那格。談定後按〔合併〕才合。
+/// 拿掉 `worker/watch.rs` 組派工單時問的那一句，這支會合進去。
+#[test]
+fn a_table_without_a_merge_gate_still_waits_for_what_is_being_talked_about() {
+    let mut r = Rig::new("ghf-talking");
+    let job = r.open();
+    r.until_gate(job, "approve-merge");
+    r.sort(job, TALKING, None);
+    r.approve(job);
+    let (step, why) = r.stopped(job);
+    assert_eq!(step, "merge");
+    assert!(why.contains("還有 1 件沒談定，先不合：排序"), "{why}");
+    let seen = r.on_web(job);
+    assert_eq!(seen["buttons"]["B24"]["can"], true, "{seen}");
+    assert_eq!(seen["talking"][0]["gist"], "排序");
+    let reply = r.press(job, "B24", serde_json::Value::Null);
+    assert_eq!(reply["reason"], "told", "{reply}");
+    r.sort(job, SETTLED, Some(1));
+    assert_eq!(r.calls("merged "), 0);
+    assert_eq!(r.press(job, "B24", serde_json::Value::Null)["ok"], true);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+}
+
 /// 正式表那樣的關卡：指令當場不收、停在原地；網頁按〔合併〕照樣合。
 #[test]
 fn a_marked_merge_gate_refuses_the_command_and_takes_the_web_press() {
@@ -1282,6 +1331,31 @@ fn stop_while_the_merge_waits_for_checks_keeps_it_from_merging() {
         r.until_gate(job, "after");
         assert_eq!((r.pr(job).3.as_str(), r.calls("merged ")), ("merged", 1));
     }
+}
+
+/// 合併那格在等檢查時他說「我再想想」：那次執行真的被收掉，檢查綠了也不合；談定後按〔合併〕才合一次。
+#[test]
+fn thinking_again_while_the_merge_waits_for_checks_keeps_it_from_merging() {
+    let mut r = Rig::new("ghf-talking-stop");
+    let job = r.open_through(&reviewed_first(""));
+    r.until_merging();
+    assert!(r.sort(job, TALKING, None).taken.halted);
+    r.tick_until("合併那格被收掉", |r| {
+        r.sys.behind.borrow().running.is_none()
+    });
+    r.hub_ci(fake::Ci::Green);
+    for _ in 0..30 {
+        r.engine.tick(cmd_job::now()).unwrap();
+        // 秒數證明沒發生：檢查變綠之後，收掉的那次不會再去合。
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (step, why) = r.stopped(job);
+    assert_eq!((step.as_str(), r.calls("merged ")), ("merge", 0));
+    assert!(why.contains("還有 1 件沒談定：排序"), "{why}");
+    r.sort(job, SETTLED, Some(1));
+    assert_eq!(r.press(job, "B24", serde_json::Value::Null)["ok"], true);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
 }
 
 /// 正式表那樣、取回之後先在這台電腦跑檢查的表。

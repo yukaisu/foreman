@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { waitingWords, talkingLine, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
 import * as homePanel from './panel.js';
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
@@ -1120,11 +1120,13 @@ export function footParts(job, ctx, entry = null) {
       more.push(criteriaEditor(job, ctx, rs, b));
       // 有話還沒人照做：〔退回去修〕排第一、藍的那顆，原因先填好；〔合併〕改叫〔這幾句不用了，合併〕。
       const words = waitingWords(job).length > 0;
+      // 還有沒談定的：〔合併〕照留、按了不收，第一句先寫是哪一件。
+      const talks = [talkingLine(job, ctx.now, ctx.tz)].filter(Boolean);
       const back = b('B26', '退回去修', { ...(words ? { cls: '', fill: AS_SAID } : {}), reason: true, okText: sentBackSay(job) });
       if (words) line.push(back);
       if (job.buttons?.B24) {
         line.push(b('B24', settleLabel(job, '合併'), { cls: words ? 'line' : '' }));
-        notes.push(...(words ? [WORDS_RETURN] : []), mergeNote(job));
+        notes.push(...talks, ...(words ? [WORDS_RETURN] : []), mergeNote(job));
       } else more.push(ahead());
       line.push(b('B51', '併回 main', { cls: '', input: { on: true } }));
       if (job.buttons?.B51) notes.push('按了會變成〔確定併回 main？〕，再按一次才送出；開跑後收不回來。');
@@ -1161,6 +1163,7 @@ export function footParts(job, ctx, entry = null) {
       break;
     }
     case 'failed': {
+      notes.push(...[talkingLine(job, ctx.now, ctx.tz)].filter(Boolean));
       // 控制程式自己停下、表裡寫了退回到哪：多一格寫一句與〔送回去修〕，〔重試〕改叫〔放行重跑〕。
       const back = job.buttons?.B77 ? `back:${job.id}` : null;
       // 停在合併那格、只缺你按〔合併〕：後端這時給 B24、不給 B21，〔送回去修〕照給、改成次要的那顆。

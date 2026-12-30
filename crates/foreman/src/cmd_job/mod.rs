@@ -353,6 +353,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::StartOnWeb { .. }
         | StoreError::CiOnWeb { .. }
         | StoreError::WordsWaiting { .. }
+        | StoreError::StillTalking(_)
         | StoreError::LeftoversOpen { .. }
         | StoreError::NoSuchLeftover(_)
         | StoreError::NoSuchBlock(_)

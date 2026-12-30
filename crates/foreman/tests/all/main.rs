@@ -424,6 +424,8 @@ mod store_single_writer;
 mod store_stage_four;
 #[path = "../store_start.rs"]
 mod store_start;
+#[path = "../store_still_talking.rs"]
+mod store_still_talking;
 #[path = "../store_through.rs"]
 mod store_through;
 #[path = "../store_waits.rs"]

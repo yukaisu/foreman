@@ -2307,6 +2307,8 @@ pub enum StoreError {
         job: JobId,
         count: usize,
     },
+    /// 按了就會合進去，卻還有沒談定的事（`sorted.rs`）；字串是整句：哪幾件、怎麼談定。這次確定沒寫。
+    StillTalking(String),
     /// 還有 `count` 件剩下的事沒處理，工作不能結束（核准、放棄、併進別件都不收）。這次確定沒寫。
     LeftoversOpen {
         job: JobId,
@@ -2529,6 +2531,7 @@ impl fmt::Display for StoreError {
                 "你在〔對話〕說的話還有 {count} 句沒有 AI 照做，請到新首頁打開工作 {job}，看過那幾句再按。\
                  指令記不下你看到的是哪幾句，所以不收；資料檔沒有改"
             ),
+            StoreError::StillTalking(why) => write!(f, "{why}；資料檔沒有改"),
             StoreError::ReportRefused { report, why } => {
                 write!(f, "回報 {report} 這次不收：{why}；資料檔沒有改")
             }

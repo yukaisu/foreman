@@ -10,7 +10,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, RESTART, Reply, Request};
-use foreman::store::sorted::{SortDone, SortLine};
+use foreman::store::sorted::{SortDone, SortLine, Taken};
 use foreman::store::{
     Applied, BlockWrite, ChoreDropped, DropTrial, Dropped, Edit, Move, NoUpgrade, Opening, Publish,
     PublishOutcome, Published, Rearrange, RearrangeWhat, SettleHow, Settled, Shelf, StoreError,
@@ -621,11 +621,12 @@ fn every_error() -> Vec<StoreError> {
             line: 2,
             why: "：沒有 S9 這一條".to_string(),
         },
+        StoreError::StillTalking("還有 1 件沒談定".to_string()),
     ]
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 55];
+    let mut seen = [false; 56];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -687,6 +688,7 @@ fn every_error() -> Vec<StoreError> {
             StoreError::TalkTooLong { .. } => 52,
             StoreError::SaidRefused { .. } => 54,
             StoreError::BriefRefused { .. } => 53,
+            StoreError::StillTalking(_) => 55,
         };
         seen[i] = true;
     }
@@ -841,6 +843,10 @@ fn all_lines() -> Vec<String> {
         added: 4,
         changed: 1,
         talking: 2,
+        taken: Taken {
+            agreed: true,
+            halted: false,
+        },
     })));
     out.push(text(&Reply::<()>::Refused(RESTART.to_string())));
     for e in every_error() {
@@ -917,7 +923,7 @@ const SAMPLES: &str = r#"
 {"ok":{"job":12,"version":9,"what":"示意圖","left":1,"applied":null}}
 {"ok":{"job":12,"version":9,"what":"示意圖","left":0,"opened":15}}
 {"ok":{"chore":7,"what":"示意圖","from":"工作 12"}}
-{"ok":{"added":4,"changed":1,"talking":2}}
+{"ok":{"added":4,"changed":1,"talking":2,"taken":{"agreed":true,"halted":false}}}
 {"refused":"控制程式的版本跟這支指令不一樣，先重啟控制程式"}
 {"err":{"locked":{"lock_file":"/x/foreman.db.lock"}}}
 {"err":{"too_new":{"file":10,"program":9}}}
@@ -978,6 +984,7 @@ const SAMPLES: &str = r#"
 {"err":{"talk_stale":{"job":1,"current":3,"seen":2}}}
 {"err":{"talk_too_long":{"job":1,"chars":8001}}}
 {"err":{"said_refused":{"line":2,"why":"：沒有 S9 這一條"}}}
+{"err":{"still_talking":"還有 1 件沒談定"}}
 {"err":{"refused":"finished"}}
 {"err":{"refused":"not_now"}}
 {"err":{"refused":{"stale_run":{"current":3,"got":2}}}}

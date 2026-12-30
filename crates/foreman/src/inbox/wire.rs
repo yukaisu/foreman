@@ -81,7 +81,7 @@ use std::collections::BTreeMap;
 /// 38：多了從小事清單拿掉一件的要求（回 `ChoreDropped`），`StoreError` 多 `ChoreRefused`。
 /// 39：多了存一件工作在編輯器裡談到哪的要求（回第幾份），`StoreError` 多 `TalkStale`、`TalkTooLong`。
 /// 40：多了換目標、說明的要求（`EditBrief`），`StoreError` 多 `BriefRefused`。
-/// 41：多了把使用者說過的話分類的要求（回 `SortDone`），`StoreError` 多 `SaidRefused`。
+/// 41：多了把使用者說過的話分類的要求（回 `SortDone`），`StoreError` 多 `SaidRefused`、`StillTalking`。
 pub const FORMAT: u32 = 41;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。

@@ -124,4 +124,5 @@ test('收尾：有話還沒人照做的不直接給〔合併〕，要先打開�
   const shown = (j) => buttonsOf({ item: { job: { id: 1 } }, job: j }).map((b) => b[1]);
   assert.deepEqual(shown(job), ['看摘要', '合併']);
   assert.deepEqual(shown({ ...job, words: [{ at: 1, text: '先別合' }] }), ['看摘要再合併']);
+  assert.deepEqual(shown({ ...job, talking: [{ n: 1, gist: '排序', quote: '我再想想', at: 1 }] }), ['看摘要再合併']);
 });
