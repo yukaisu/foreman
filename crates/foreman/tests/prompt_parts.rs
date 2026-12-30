@@ -23,6 +23,7 @@ use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{Config, Watcher};
 use foreman_core::criteria::{ByChecks, Check, Judged, Report, Verdict};
 use foreman_core::decide::{Event, Status, Why};
+use foreman_core::handbook::marks;
 use foreman_core::snapshot::freeze;
 use foreman_core::table::Value;
 use std::cell::RefCell;
@@ -101,18 +102,24 @@ struct Rig {
 }
 
 fn rig(name: &str) -> Rig {
+    rig_with(name, |_| {})
+}
+
+/// 起巡查前先讓測試改設定。
+fn rig_with(name: &str, set: impl FnOnce(&mut Config)) -> Rig {
     let root = temp_dir(&format!("prompt-{name}"));
     let db = root.join("foreman.db");
     std::fs::create_dir_all(root.join("runs")).unwrap();
     let writer = Writer::open(&db, clock()).unwrap();
     let h = writer.handle();
     let sys = Sys::default();
-    let config = Config::new(
+    let mut config = Config::new(
         root.join("runs"),
         root.join("work"),
         vec!["/opt/foreman".into(), "worker".into()],
         vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
     );
+    set(&mut config);
     let reader = Reader::open(&db).unwrap();
     let watcher = Watcher::new(h.clone(), reader, sys.clone(), config).unwrap();
     Rig {
@@ -746,42 +753,27 @@ const ASKING_FILE: &str = concat!(
     "/../../tables/prompts/asking.md"
 );
 
-/// 手冊每段副本的第一句（記號後面第一行有字的）。
-fn first_lines(asking: &str) -> Vec<String> {
-    let lines: Vec<&str> = asking.lines().collect();
-    lines
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| l.starts_with("<!-- 副本開始"))
-        .filter_map(|(i, _)| lines[i + 1..].iter().find(|l| !l.trim().is_empty()))
-        .map(|l| l.to_string())
-        .collect()
-}
-
 #[test]
 fn ai_steps_get_the_asking_rules_and_old_orders_do_not() {
+    // 題目檔只留記號，派工時從手冊換進來。
     let asking = std::fs::read_to_string(ASKING_FILE).unwrap();
-    // 兩段副本的記號都在：拿掉副本、拿掉記號只貼字，複製工具都比不到。
-    for code in ["clarify/unsure", "clarify/ask"] {
-        for end in ["開始", "結束"] {
-            assert!(
-                asking.contains(&format!("<!-- 副本{end} {code}")),
-                "asking.md 少了 {code} 的{end}記號"
-            );
-        }
-    }
-    let firsts = first_lines(&asking);
-    assert_eq!(firsts.len(), 2, "兩段副本都要有內容：{firsts:?}");
-    assert!(firsts.iter().all(|l| !l.starts_with("<!--")), "副本是空的");
+    let ids: Vec<String> = (marks(&asking).unwrap().iter())
+        .map(|(_, id)| id.to_string())
+        .collect();
+    assert_eq!(ids, ["clarify/unsure", "clarify/ask"]);
+    let firsts = ["不確定的訊號", "問之前先查"];
+    let skills = temp_dir("prompt-asking-handbook");
+    std::fs::create_dir_all(skills.join("clarify")).unwrap();
+    let handbook: String = (ids.iter().zip(firsts))
+        .map(|(id, body)| format!("<!-- 標準開始 {id} -->\n{body}\n<!-- 標準結束 {id} -->\n"))
+        .collect();
+    std::fs::write(skills.join("clarify/SKILL.md"), handbook).unwrap();
     // 控制程式組的派工單：AI 格子一律准問，題目印出兩段（不帶記號那幾行）與交題目的格式。
-    let mut r = rig("asking");
+    let mut r = rig_with("asking", |c| c.handbook = Some(skills));
     let job = r.open(TABLE, "low", brief("能匯出成表格檔", "", "只加一個新指令"));
     let text = r.prompt(job);
-    for first in &firsts {
-        assert!(
-            text.contains(first.as_str()),
-            "題目少了「{first}」：\n{text}"
-        );
+    for first in firsts {
+        assert!(text.contains(first), "題目少了「{first}」：\n{text}");
     }
     has(&text, &["## 什麼時候該問、怎麼問", "`outcome` 填 `asking`"]);
     assert!(!text.contains("<!--"), "記號那幾行不印：\n{text}");
@@ -791,8 +783,8 @@ fn ai_steps_get_the_asking_rules_and_old_orders_do_not() {
     // 舊派工單（不准問）：兩段都不印。
     let o = worker_common::order("照下面做。", Vec::new());
     let plain = prompt_text(&o);
-    for first in &firsts {
-        assert!(!plain.contains(first.as_str()), "不准問的也印了：\n{plain}");
+    for first in firsts {
+        assert!(!plain.contains(first), "不准問的也印了：\n{plain}");
     }
     assert!(!plain.contains("什麼時候該問"));
 }

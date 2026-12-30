@@ -85,8 +85,9 @@ use std::collections::BTreeMap;
 ///     `ProblemCode` 多 `ConclusionInvalid`（步驟表格式 17）。
 /// 42：多了把使用者說過的話分類的要求（回 `SortDone`），`StoreError` 多 `SaidRefused`、`StillTalking`。
 /// 43：`StoreError` 多 `Unsorted`（會合進去的重試，還有 AI 讀過、沒有人分過的話就不收）。
-/// 44：多了登記主線的要求（回 `MainlineDone`），`StoreError` 多 `NoMainline`、`MainlineRefused`。
-pub const FORMAT: u32 = 44;
+/// 44：`ProblemCode` 多 `HandbookMark`（步驟表格式 18）。
+/// 45：多了登記主線的要求（回 `MainlineDone`），`StoreError` 多 `NoMainline`、`MainlineRefused`。
+pub const FORMAT: u32 = 45;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。

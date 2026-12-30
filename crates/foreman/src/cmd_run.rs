@@ -17,6 +17,7 @@
 //! - 大檢查沒過、或它的定時停了，頁頂亮提醒（`batch_watch.rs`）；只有資料檔在預設位置時看。
 //! - 電腦上其他定時工作停了、沒做成，頁頂亮提醒（`timer_watch.rs`，另一條執行緒讀）；也只有資料檔在預設位置時看。
 //! - 這台電腦多了你沒認過的登入鑰匙、開機自動執行，頁頂亮提醒（`access.rs`，另一條執行緒看）；也只有資料檔在預設位置時看。
+//! - 停著等你滿 2 小時的工作，清掉它的編譯結果（`build_sweep.rs`）；在巡查這條搬走，另一條執行緒刪。
 //! - 工作停下等你、這支停過、卡住時送一則到 Google Chat（`notify/`，另一條執行緒）；沒貼收訊網址就不送。
 //! - 重試：每一輪本身就是重試，哪些錯會停見 `engine/mod.rs` 檔頭（只有寫入的那一支停了才停）。
 //! - 網頁跟著開（`web/`，預設 `http://127.0.0.1:7341/`，`--web-port` 換）。起不來（埠被佔）印一行「網頁開不了」，巡查照跑。
@@ -39,6 +40,7 @@
 use crate::access;
 use crate::backup_daily::Daily;
 use crate::batch_watch::BatchWatch;
+use crate::build_sweep::BuildSweep;
 use crate::claude_keeper::{
     self, IDLE_HEAD, Idle, Keeper, Pinned, Real, Whereabouts, check_cmd, said_key, why_text,
 };
@@ -680,6 +682,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     );
     let mut daily = Daily::new(&db, opts.backups.as_deref(), settings.as_deref());
     let mut locals = LocalRepos::new(&db);
+    let mut builds = BuildSweep::new(&db, crate::workspace::Places::beside_work(&work));
     // 跟大檢查一樣，只有預設位置那一套看這台的定時工作。
     let list = settings
         .filter(|_| usual_place)
@@ -702,6 +705,10 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         // 合併後更新你電腦上那份：在另一條執行緒做，這裡只收結果。
         let mut tell = |project: &str, open| put_alert(&alerts, ALERT_LOCAL_REPO, project, open);
         for l in locals.patrol(now, Instant::now(), &mut tell) {
+            say(&l);
+        }
+        // 停著等你滿 2 小時的，清掉編譯結果：在這裡搬走，另一條執行緒刪。
+        for l in builds.patrol(now, Instant::now()) {
             say(&l);
         }
         // 這一版附的步驟表發布了沒有。
@@ -1260,6 +1267,12 @@ fn watcher(
             std::env::var_os("PATH").map_or_else(String::new, |p| p.to_string_lossy().into_owned());
         config.installed = Some(Installed::of(&exe, db, tables));
         config.own_places = own_places(db, exe, (tables, ledger, backups), &config);
+        let claude_dir = config.ai_env.get("CLAUDE_CONFIG_DIR").map(String::as_str);
+        // 找不到就不開場：默默不讀的話，AI 會少了「怎樣算做好」照做。放這裡不放 `claude_config`：升版檢查也叫那支。
+        let claude_dir = config_dir(claude_dir).ok_or(
+            "找不到家目錄（沒有設 HOME），不知道手冊放在哪：設好 HOME 或 CLAUDE_CONFIG_DIR 再開",
+        )?;
+        config.handbook = Some(claude_dir.join("skills"));
         config.guard_file = guard::local::default_file(
             std::env::var_os("XDG_CONFIG_HOME"),
             std::env::var_os("HOME"),

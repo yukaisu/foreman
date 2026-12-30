@@ -5,6 +5,7 @@
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
 use super::apply::{GONE_STEP, chore_home, chores, conclusion, grant, leftovers};
+use super::codes::{code_of, label};
 use super::probe::{PROBE_TABLE, ProjectCheck};
 use super::said::{LineRow, TextRow};
 use super::schema;
@@ -770,6 +771,24 @@ impl Reader {
             })?
             .collect::<Result<_, _>>()?;
         Ok(rows)
+    }
+
+    /// 停著等你、而且從 `before` 或更早就開始等的工作：內部編號、給人看的編號、建立時間（對歸屬記號用），照編號排。
+    /// `waiting_since` 只有停著等你時有值（`apply.rs`），移到暫停、以後時不變，所以另外看按過開始沒；在等別件或日期的也不算。
+    pub fn stopped_before(
+        &self,
+        before: Millis,
+    ) -> Result<Vec<(JobId, String, Millis)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, created_at FROM jobs WHERE waiting_since <= ?1 AND started = 1
+               AND NOT EXISTS (SELECT 1 FROM waits w WHERE w.job_id = jobs.id) ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map([before], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<(JobId, Millis)>, _>>()?;
+        (rows.into_iter())
+            .map(|(id, at)| Ok((id, label(id, code_of(&self.conn, id)?.as_deref()), at)))
+            .collect()
     }
 
     /// `local_repo` 提醒開著、但專案沒登記了或沒有遠端的那幾個名字。
@@ -2779,12 +2798,12 @@ pub struct PrCheckRow {
 }
 
 /// 網頁看得到的文字：這幾件工作（`?1` 是編號的 JSON 陣列）每種最後一次交、查過黑話的那份。
-/// 欄位：工作, 種類, 執行編號, 全文, 指紋, 時間。面板給的（`texts_shown`）與按鈕送來比的（`shown_shas`）
+/// 欄位：工作, 種類, 執行編號, 全文, 指紋, 時間。面板給的（`texts_shown`，不含只給 AI 看的 `ci_log`）與按鈕送來比的（`shown_shas`）
 /// 都用這一句，畫面上看到的那份就是核准時比的那份。
 /// max() 那一列的其他欄位就是執行編號最大那列的（SQLite 對單一個 max 的保證）。
 const TEXTS_SHOWN: &str = "SELECT job_id, kind, max(run), body, sha, at FROM texts \
      WHERE job_id IN (SELECT value FROM json_each(?1)) \
-     AND (words IS NULL OR words = 'passed') \
+     AND kind <> 'ci_log' AND (words IS NULL OR words = 'passed') \
      GROUP BY job_id, kind";
 
 /// 這幾件工作網頁看得到的每種文字的指紋（工作 → 種類 → 指紋）。寫入那一筆交易比對值時也用它。

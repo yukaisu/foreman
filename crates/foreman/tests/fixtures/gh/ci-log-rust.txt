@@ -1,0 +1,51 @@
+﻿2026-12-28T15:44:38.9656072Z Current runner version: '2.338.2'
+2026-12-28T15:44:38.9689864Z ##[group]Runner Image Provisioner
+2026-12-28T15:44:38.9691260Z Hosted Compute Agent
+2026-12-28T15:44:38.9692289Z Version: 20261111.635
+2026-12-28T16:03:56.0158890Z 過    264.2 秒  foreman/small_fix_flow
+2026-12-28T16:04:10.1544617Z 過    133.7 秒  foreman/worker_queue
+2026-12-28T16:04:10.1600025Z 起             foreman/guard_control
+2026-12-28T16:04:20.3935700Z 過     10.2 秒  foreman/guard_control
+2026-12-28T16:04:22.9714247Z ==== 不過：foreman/run_kill
+2026-12-28T16:04:22.9714540Z 
+2026-12-28T16:04:22.9714625Z running 1 test
+2026-12-28T16:04:22.9723242Z test run_kill::killed_sixty_times_every_job_ends_and_nothing_is_done_twice has been running for over 60 seconds
+2026-12-28T16:04:22.9724327Z test run_kill::killed_sixty_times_every_job_ends_and_nothing_is_done_twice ... FAILED
+2026-12-28T16:04:22.9724999Z 
+2026-12-28T16:04:22.9725139Z failures:
+2026-12-28T16:04:22.9725586Z 
+2026-12-28T16:04:22.9726025Z ---- run_kill::killed_sixty_times_every_job_ends_and_nothing_is_done_twice stdout ----
+2026-12-28T16:04:22.9727393Z 真的強制砍：起 foreman run、隨機等 0～400 毫秒、kill -9，共 60 次（亂數種子 1798473069；FOREMAN_KILL_SEED=1798473069 重放同一組間隔）
+2026-12-28T16:04:22.9728430Z   60 次都是被 kill -9 收掉的；其中 28 次那一段有往前走；中途補開過 0 批；砍在「外面做了、資料檔還沒記」的 20 次
+2026-12-28T16:04:22.9729251Z   最後一次不砍、跑到沒事做花 4.4 秒，再送 SIGTERM，做完那一輪就停（結束碼 0）；一輪最長 625 毫秒、平均 295 毫秒
+2026-12-28T16:04:22.9730048Z   開了 100 件、子工作 60 件：該做完的 150 件都做完、10 件照表停在關卡等你、0 件因為被砍而停下
+2026-12-28T16:04:22.9730674Z   流水帳 550 行、550 把鑰匙各一行；要做的事全部標做完
+2026-12-28T16:04:22.9731311Z 留著給查：/dev/shm/foreman-worker-106616-run-kill
+2026-12-28T16:04:22.9731669Z 
+2026-12-28T16:04:22.9732475Z thread 'run_kill::killed_sixty_times_every_job_ends_and_nothing_is_done_twice' (106637) panicked at crates/foreman/tests/all/../run_kill.rs:456:5:
+2026-12-28T16:04:22.9733798Z 60 次裡只有 28 次往前走，少於 30：砍得太快，驗不到東西（種子 1798473069）
+2026-12-28T16:04:22.9734530Z note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+2026-12-28T16:04:22.9735287Z 
+2026-12-28T16:04:22.9735294Z 
+2026-12-28T16:04:22.9735422Z failures:
+2026-12-28T16:04:22.9735939Z     run_kill::killed_sixty_times_every_job_ends_and_nothing_is_done_twice
+2026-12-28T16:04:22.9736464Z 
+2026-12-28T16:04:22.9736951Z test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3446 filtered out; finished in 71.22s
+2026-12-28T16:04:50.9641524Z ##[error]Process completed with exit code 1.
+2026-12-28T16:04:50.9779366Z Post job cleanup.
+2026-12-28T16:04:51.0767702Z [command]/usr/bin/git version
+2026-12-28T16:04:51.0821664Z git version 2.56.1
+2026-12-28T16:04:51.0891536Z Temporarily overriding HOME='/home/runner/work/_temp/4fafb46f-f7f1-48b2-a417-659dba42927a' before making global git config changes
+2026-12-28T16:04:51.0891988Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-28T16:04:51.0897436Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/foreman/foreman
+2026-12-28T16:04:51.0937932Z Removing SSH command configuration
+2026-12-28T16:04:51.0945249Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-28T16:04:51.0989321Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-28T16:04:51.1315683Z Removing HTTP extra header
+2026-12-28T16:04:51.1316343Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-28T16:04:51.1357778Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-28T16:04:51.1655206Z Removing includeIf entries pointing to credentials config files
+2026-12-28T16:04:51.1656071Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-28T16:04:51.1819357Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-28T16:04:51.2242325Z Cleaning up orphan processes
+2026-12-28T16:04:51.2694388Z Terminate orphan process: pid (917203) (sleep)

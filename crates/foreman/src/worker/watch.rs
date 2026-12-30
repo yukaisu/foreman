@@ -66,6 +66,7 @@
 use super::collect::base_dir;
 use super::editor::{self, Editor};
 use super::gate::{self, Blocked, Gate, NO_ACCOUNT, NO_AGE_GATE_ROW, Why};
+use super::handbook;
 use super::helpers::{HELPERS_FILE, HelperLine, read_helpers_each};
 use super::lead;
 use super::lessons;
@@ -78,6 +79,7 @@ use super::message::{
 };
 use super::name::Names;
 use super::outputs;
+use super::parts;
 use super::queue::{self, Kind, Queue};
 use super::quote::check_quotes;
 use super::service::{Services, Started, WorkerCommand};
@@ -85,6 +87,7 @@ use super::talks::{read_talks, talks_path};
 use crate::cmd_stage::practice_only;
 use crate::engine::program::check_words::{NEEDS_MOCKUP, words_in};
 use crate::engine::program::github;
+use crate::engine::program::github::ci_log;
 use crate::engine::program::github::title::{self, SaidTitle};
 use crate::engine::program::message::{
     self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
@@ -341,6 +344,9 @@ pub struct Config {
     /// 本機保護清單放哪（`guard/local.rs`）。只有 `foreman run --ai claude` 給（`cmd_run.rs`）；`Config::new` 與升版檢查
     /// 是空的：升版檢查驗的是 Claude Code，不該因為這個檔壞了把好的版本記成沒過。
     pub guard_file: Option<PathBuf>,
+    /// 放手冊的資料夾（`worker/handbook.rs`）：派工時把提示詞裡的手冊記號換成它現在的內容。只有 `foreman run --ai claude`
+    /// 給（`cmd_run.rs`）；`Config::new` 與升版檢查是空的，記號原樣留著：假 AI 不看題目，升版檢查的理由同 `guard_file`。
+    pub handbook: Option<PathBuf>,
     /// 看電腦放行從哪看忙不忙（`queue.rs`）。`Config::new` 給空的（不排隊）：只有 `foreman run --ai claude` 給（`cmd_run.rs`）；
     /// 假 AI 不吃電腦，升版檢查一次只做幾件、不該等別人。
     pub queue: Option<queue::Look>,
@@ -452,6 +458,7 @@ impl Config {
             stage: false,
             outbound: None,
             guard_file: None,
+            handbook: None,
             queue: None,
             watch_files: false,
             called_path: String::new(),
@@ -1051,6 +1058,7 @@ impl<V: Services> Watcher<V> {
         // 編輯器那關看這一格要接回哪段對話；不綁撞額度開關（升版檢查的對話一樣可能被人打開）。
         // 拿掉 tests/watch_tick.rs 第 77 列會紅。
         // 本機保護清單讀不懂也不起；拿掉 tests/watch_tick.rs 的 `an_unreadable_guard_file_holds_the_ai_until_fixed` 會紅。
+        // 手冊讀不到也不起，不讓 AI 少了標準照做；拿掉 tests/handbook_live.rs 會紅。
         let blocked = if is_program {
             None
         } else {
@@ -1061,6 +1069,7 @@ impl<V: Services> Watcher<V> {
             };
             gate.or_else(|| self.editor_check(now, job, readable, step))
                 .or_else(|| self.guard_check())
+                .or_else(|| self.handbook_check(readable, step))
         };
         // 其他關卡都過了才排隊：等額度的不占隊伍。拿掉這次呼叫 tests/worker_queue.rs 會紅。
         let blocked = match blocked {
@@ -1687,7 +1696,8 @@ impl<V: Services> Watcher<V> {
             step,
             step_name: s.id.clone(),
             entry,
-            prompt: text.clone(),
+            // 過關之後、組派工單之前剛好被改壞：這一輪不起，下一輪由那一關寫原因。
+            prompt: self.filled(text).map_err(NoOrder::Later)?,
             feedback,
             model: model.clone(),
             conversation: Some(talk),
@@ -1746,6 +1756,10 @@ impl<V: Services> Watcher<V> {
             answers,
             // 每個 AI 格子都准問（交回指揮線的第 2 題照甲先做：不在步驟表逐格寫）；只有升版檢查關掉（`Config::may_ask`）。
             may_ask: self.config.may_ask,
+            asking: (self.config.may_ask)
+                .then(|| self.filled(parts::ASKING))
+                .transpose()
+                .map_err(NoOrder::Later)?,
             // 題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
             chat,
             waiting_words,
@@ -1800,7 +1814,7 @@ impl<V: Services> Watcher<V> {
             step: t.step,
             step_name: s.id.clone(),
             entry: t.entry,
-            prompt,
+            prompt: self.filled(&prompt).map_err(NoOrder::Later)?,
             feedback: Vec::new(),
             model: w.model.clone(),
             conversation: Some(wake_talk(t.step, t.entry)),
@@ -1839,6 +1853,7 @@ impl<V: Services> Watcher<V> {
             quota_pause: self.config.quota_pause,
             answers: Vec::new(),
             may_ask: false,
+            asking: None,
             chat,
             waiting_words: Vec::new(),
             sorted: self.reader.sorted_for_ai(t.job).map_err(later)?,
@@ -2005,6 +2020,38 @@ impl<V: Services> Watcher<V> {
             until: None,
             raw: format!("本機保護清單讀不懂，修好就接著做：{raw}"),
         })
+    }
+
+    /// 把 `text` 裡的手冊記號換成手冊現在的內容；沒給手冊（`Config::handbook`）就是原文。
+    fn filled(&self, text: &str) -> Result<String, String> {
+        match &self.config.handbook {
+            Some(skills) => handbook::fill(skills, text),
+            None => Ok(text.to_string()),
+        }
+    }
+
+    /// 手冊那關：這一格要用的那幾段現在填不填得起來。填不起來回擋下的原因（哪個資料夾、哪一段），每輪再讀，修好就自己接著做。
+    /// 不限次數也不停下等你：手冊正在存檔的那一秒也會讀不到，重讀沒有副作用。
+    fn handbook_check(&self, r: &Readable, step: usize) -> Option<Blocked> {
+        self.config.handbook.as_ref()?;
+        let (prompt, asks) = match &r.table.as_ref()?.steps.get(step)?.body {
+            Body::Ai { prompt, .. } => (prompt, self.config.may_ask),
+            // 叫醒統籌 AI 那格固定不准問（`wake_order`）。
+            Body::Children { wake: Some(w), .. } => (&w.prompt, false),
+            _ => return None,
+        };
+        let blocked = |why, raw| Blocked {
+            why,
+            until: None,
+            raw: format!("手冊讀不到，修好就自己接著做。{raw}"),
+        };
+        if asks && let Err(raw) = self.filled(parts::ASKING) {
+            return Some(blocked(Why::BadHandbook, raw));
+        }
+        // 凍結的內容讀不到不在這裡擋：組派工單時會照它自己的原因報。
+        let frozen = self.reader.frozen(&r.row.fingerprint).ok()?;
+        let raw = self.filled(frozen.files.get(prompt)?).err()?;
+        Some(blocked(Why::BadHandbookPart, raw))
     }
 
     /// 開場那一行：程式裡幾處、本機清單幾處；讀不懂寫原因。沒有這份清單的設定（假 AI、升版檢查）是空的。
@@ -3588,6 +3635,20 @@ impl<V: Services> Watcher<V> {
         Flow::Next
     }
 
+    /// 這次執行抄下來的檢查紀錄（`ci-log.json`，只有等檢查那格會寫）。讀不懂記一行、當成沒有：退回照走。
+    /// 不過才存（`write_said`）：抄完、還沒交結果就被砍的，重來可能是過。
+    fn ci_log(&mut self, job: JobId, run: u64, dir: &Path) -> Option<Said> {
+        match ci_log::read(dir) {
+            Ok(log) => serde_json::to_string(&log?).ok().map(Said::CiLog),
+            Err(e) => {
+                self.error(format!(
+                    "工作 {job} 執行 {run}：沒過的檢查的紀錄讀不懂，不附：{e}"
+                ));
+                None
+            }
+        }
+    }
+
     /// 結果檔在就照它送一件事；不在回 `None`。AI 說過、派工單有暫存處時，送之前先把產出放進產出資料夾（`place`）：
     /// 放不進去這一輪不送；送成功（或被拒）才刪暫存處。
     fn take_result(&mut self, now: Millis, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
@@ -3605,7 +3666,9 @@ impl<V: Services> Watcher<V> {
                     let said = (finish.run == run)
                         .then(|| {
                             let checks = checks_said(&finish).map(Said::Checks);
-                            checks.or_else(|| finish.ci.clone().map(Said::CiFiles))
+                            checks
+                                .or_else(|| finish.ci.clone().map(Said::CiFiles))
+                                .or_else(|| self.ci_log(job, run, dir))
                         })
                         .flatten();
                     probed = finish.probe.clone().filter(|_| finish.run == run);

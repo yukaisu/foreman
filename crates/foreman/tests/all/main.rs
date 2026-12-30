@@ -30,6 +30,8 @@ mod backup_work;
 mod batch_watch;
 #[path = "../board_plan.rs"]
 mod board_plan;
+#[path = "../build_sweep.rs"]
+mod build_sweep;
 #[path = "../card_rounds.rs"]
 mod card_rounds;
 #[path = "../chat_flow.rs"]
@@ -152,6 +154,8 @@ mod github_no_machine;
 mod github_only_checks;
 #[path = "../github_others.rs"]
 mod github_others;
+#[path = "../github_red_log.rs"]
+mod github_red_log;
 #[path = "../github_refused.rs"]
 mod github_refused;
 #[path = "../github_rerun.rs"]
@@ -182,6 +186,8 @@ mod guard_model;
 mod guard_shell;
 #[path = "../guard_touch.rs"]
 mod guard_touch;
+#[path = "../handbook_live.rs"]
+mod handbook_live;
 #[path = "../helpers.rs"]
 mod helpers;
 #[path = "../inbox_who.rs"]

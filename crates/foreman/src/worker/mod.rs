@@ -26,6 +26,7 @@
 //! - `message`：三種訊息的長相與讀寫。
 //! - `line`：假 AI 的行格式：AI 的一行輸出是哪一種；送進 AI 輸入的那一行怎麼組與解。
 //! - `launch`：「怎麼啟動 AI」那一塊，工人本體只認它；換一種 AI 換這裡。
+//! - `handbook`：派工那一刻從手冊讀「怎樣算做好」，換進提示詞的記號。
 //! - `lessons`：專案登記的教訓檔（以前踩過的坑）：哪幾格給、怎麼讀、怎麼放進 AI 資料夾。
 //! - `lead`：叫統籌工作的 AI 起來看：題目印什麼、交回的換成哪件事。
 //! - `claude`：真的 Claude Code 的啟動參數、行格式與被砍判定。
@@ -57,6 +58,7 @@ pub mod editor;
 pub mod fake_ai;
 pub mod gate;
 pub mod gave;
+pub mod handbook;
 pub mod helpers;
 pub mod launch;
 pub mod lead;

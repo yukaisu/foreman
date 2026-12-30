@@ -6,9 +6,11 @@
 //! 重跑到一半、另一輪、各支測試改壞的那一項。
 
 use super::{Site, act_with, assert_passed, broken, failed, now_ms, pr_of, sh_git, site};
+use foreman::engine::program::github::ci_log::{self, RedLog};
 use foreman::engine::program::message::{
     LocalPass, LocalRed, PrSaid, ProgramOrder, ProgramOutcome,
 };
+use foreman::worker::message::run_dir;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -204,6 +206,12 @@ impl Desk {
             st.faults.api = scene.api;
             st.asked.clear();
         });
+    }
+
+    /// 最近一次執行抄下來的檢查紀錄（`ci-log.json`）。
+    pub fn red_log(&self) -> RedLog {
+        let dir = run_dir(&self.site.dir.join("runs"), 1, self.run);
+        ci_log::read(&dir).unwrap().expect("沒寫 ci-log.json")
     }
 
     /// 一格的派工單，每叫一次換一個執行編號。`short` 是只給夠查幾輪的時限（一直在等時很快停下）。
