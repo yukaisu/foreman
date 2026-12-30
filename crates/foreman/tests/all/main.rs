@@ -380,6 +380,8 @@ mod store_edit;
 mod store_effects;
 #[path = "../store_flush.rs"]
 mod store_flush;
+#[path = "../store_follow.rs"]
+mod store_follow;
 #[path = "../store_grant_pass.rs"]
 mod store_grant_pass;
 #[path = "../store_held.rs"]

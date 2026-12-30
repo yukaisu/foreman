@@ -1639,6 +1639,9 @@ fn write(
             params![job, now],
         )?;
         leftovers::give_back(tx, job, c.merged_into)?;
+        if let Some(into) = c.merged_into {
+            super::sorted::follow(tx, now, job, into)?;
+        }
         chores::given_up(tx, now, job, c.merged_into, unmerged)?;
         // 選了選項、還在等 10 秒：工作放棄了，那個選擇一起取消，不然到時送不出去、頁頂跳一則提醒。
         // 只收選項那種：到時的〔併進〕自己就走這裡變成放棄，收掉的話標不成「送出」。

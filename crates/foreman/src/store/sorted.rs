@@ -21,6 +21,8 @@
 //! 「AI 讀過、沒有人分過」的也不能沒講一聲就合（`unsorted_read`）：上面同樣那幾處都問，正在合的除外（那時沒有 AI 會讀走話）。
 //! 差別是他在卡上看過那幾句、按了就能合（`apply.rs` 的 `words_left`），不必去編輯器；`tests/store_unsorted.rs` 一條一例。
 //!
+//! 工作換到另一件時整份跟著過去（`follow`）：併進、換日子都經過 `apply.rs` 的 `write`，重新開啟在 `reopen.rs`；`tests/store_follow.rs` 一條一例。
+//!
 //! 談定之後不會自己合：程式可能還沒照談定的改（`just_settled`），要他再按一次。
 
 use super::apply::grant;
@@ -414,6 +416,57 @@ pub(super) fn from_review(
     }
     if touched {
         take_back(tx, now, job)?;
+    }
+    Ok(())
+}
+
+/// 工作換到另一件（併進別件、日子沒到換一天、重新開啟另開的）：分好的整份帶過去，接在新的那件後面。不帶的話，
+/// 「還在談」到了那邊擋不到合併。每一列都抄，不只抄現況：少了看不出曾經是還在談。
+/// 記下的時間寫抄的這一刻：新的那件早先按過的〔合併〕，不能算成談定之後才按的（`just_settled`）。
+pub(super) fn follow(
+    tx: &Transaction,
+    now: Millis,
+    old: JobId,
+    new: JobId,
+) -> Result<(), StoreError> {
+    let sql =
+        "SELECT n, kind, gist, quote, src, said_at FROM said_sorted WHERE job_id = ?1 ORDER BY seq";
+    type Row = (Option<i64>, String, String, String, String, Millis);
+    let mut stmt = tx.prepare(sql)?;
+    let rows = stmt.query_map([old], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+        ))
+    })?;
+    let rows: Vec<Row> = rows.collect::<Result<_, _>>()?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let last = entries(tx, new)?.iter().map(|e| e.n).max().unwrap_or(0);
+    let (from, to) = (super::chat::of_job(tx, old)?, super::chat::of_job(tx, new)?);
+    // 〔對話〕也帶過去了的（換日子）改指新的那一則，才不會又被當成沒分過。
+    let moved = |src: &str| {
+        let (id, nth) = src.strip_prefix("chat:")?.split_once('#')?;
+        let said = from.iter().find(|c| c.id.to_string() == id)?;
+        let same = |c: &&ChatRow| c.who == "you" && c.at == said.at && c.text == said.text;
+        Some(format!("chat:{}#{nth}", to.iter().find(same)?.id))
+    };
+    for (n, kind, gist, quote, src, said_at) in &rows {
+        // 編輯器那段對話的編號到哪件都認得；其他的編號只在舊的那件算數，前面註明，不會指到新的那件的別一筆。
+        let src = match src.starts_with("talk:") {
+            true => src.clone(),
+            false => moved(src).unwrap_or_else(|| format!("was:{old}:{src}")),
+        };
+        let n = n.map(|n| n + last);
+        add_row(tx, (now, new), n, (kind, gist), (quote, &src, *said_at))?;
+    }
+    if rows.iter().any(|(_, kind, ..)| kind == TALKING) {
+        take_back(tx, now, new)?;
     }
     Ok(())
 }
