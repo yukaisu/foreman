@@ -337,15 +337,12 @@ pub fn push_ci(text: &mut String, order: &Order) {
         "版本 {said} 是舊的一版，之後推了 {head}。{head} 過了沒，這裡沒有查，不要當成還紅。\n"
     );
     let old = if said == head { "" } else { &old };
-    let checks = match log {
-        Some(log) if log.here.is_none() => &log.checks,
-        other => {
-            let why = (other.as_ref().and_then(|l| l.here.clone())).unwrap_or_else(|| {
-                format!("版本 {said} 的紀錄沒存下來。不要請使用者去複製，照手上有的查。")
-            });
-            text.push_str(&format!("\n\n{CI_TITLE}\n{old}{why}\n"));
-            return;
-        }
+    let Some(log) = log.as_ref().filter(|l| l.here.is_none()) else {
+        let why = (log.as_ref().and_then(|l| l.here.clone())).unwrap_or_else(|| {
+            format!("版本 {said} 的紀錄沒存下來。不要請使用者去複製，照手上有的查。")
+        });
+        text.push_str(&format!("\n\n{CI_TITLE}\n{old}{why}\n"));
+        return;
     };
     text.push_str(&format!(
         "\n\n{CI_TITLE}（程式從 GitHub 抄來的紀錄）\n{old}\
@@ -357,7 +354,7 @@ pub fn push_ci(text: &mut String, order: &Order) {
             "版本 {said}，就是最後推上去的那一版；你手上的可能已經改過，先看改了沒。\n"
         ));
     }
-    for c in checks {
+    for c in &log.checks {
         text.push_str(&format!("檢查：{}\n", c.name));
         if let Some(why) = &c.why {
             text.push_str(&format!(
@@ -384,9 +381,8 @@ pub fn push_ci(text: &mut String, order: &Order) {
             });
         }
     }
-    if log.as_ref().is_some_and(|l| l.left_out > 0) {
-        let n = log.as_ref().map_or(0, |l| l.left_out);
-        text.push_str(&format!("還有 {n} 個沒過的檢查沒附。\n"));
+    if log.left_out > 0 {
+        text.push_str(&format!("還有 {} 個沒過的檢查沒附。\n", log.left_out));
     }
 }
 

@@ -600,8 +600,11 @@ fn find(lines: &[String]) -> Found {
                 }
                 f.tests.push(i..next);
             }
-        } else if is_pytest_part(l) {
-            next = until(i + 1, &|x| is_pytest_part(x) || x.starts_with("==="));
+        } else if pytest_title(l).is_some_and(|t| !t.starts_with("coverage")) {
+            // 算測到幾成的那段不是測試。
+            next = until(i + 1, &|x| {
+                pytest_title(x).is_some() || x.starts_with("===")
+            });
             f.tests.push(i..next);
         } else if let Some(name) = pytest_name(l) {
             f.name(name);
@@ -637,13 +640,10 @@ fn node_spec(line: &str) -> Option<&str> {
     Some(name)
 }
 
-/// pytest 一支測試那段的標題：`____ test_a ____`。算測到幾成的那段（`____ coverage: … ____`）不是。
-fn is_pytest_part(line: &str) -> bool {
-    let name = line.trim_matches('_');
-    line.starts_with("___")
-        && line.ends_with("___")
-        && name.starts_with(' ')
-        && !name.starts_with(" coverage")
+/// pytest 一段的標題：`____ test_a ____`。
+fn pytest_title(line: &str) -> Option<&str> {
+    let title = line.strip_prefix("___")?.strip_suffix("___")?;
+    title.trim_matches('_').strip_prefix(' ')
 }
 
 /// pytest 結尾那份清單：`FAILED 檔.py::名 - 訊息`、`ERROR 檔.py::名`、`ERROR 檔.py`（整個檔載入失敗）。
