@@ -1103,10 +1103,12 @@ pub(super) fn save_check(
     let look_on = said
         .filter(|s| first && !s.go)
         .and_then(|s| s.look_on.as_ref());
+    // 存成一行：程式接的那句從換行認（`split_note`），AI 自己換行寫出同一句才不會被當成程式說的。
+    let why = said.map(|s| one_line(&s.why));
     tx.execute(
         "UPDATE leftovers SET go = ?1, note = ?2, look_on = ?4 \
          WHERE became_job = ?3 AND state = 'job' AND actor = 'program'",
-        params![said.map(|s| s.go), said.map(|s| &s.why), job, look_on],
+        params![said.map(|s| s.go), why, job, look_on],
     )?;
     Ok(())
 }
