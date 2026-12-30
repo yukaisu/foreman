@@ -59,7 +59,7 @@ function layoutFaults() {
   return [...new Set(bad)].slice(0, 6);
 }
 
-export function workCheck({ openPage, measure, snap, base, out }) {
+export function workCheck({ openPage, measure, snap, refetch, base, out }) {
   const openWork = (b, width, f, opts = {}) => openPage(b, width, `${base}?f=${f}`, opts);
   // 攔下整包換成 tweak 過的；之後改 box.edit 再叫 catchUp 就是「資料更新了」。
   const serve = (box) => async (page) => {
@@ -69,7 +69,8 @@ export function workCheck({ openPage, measure, snap, base, out }) {
     });
     await page.route('**/api/home?*', async (route) => {
       if (box.down) return route.abort();
-      const res = await route.fetch();
+      const res = await refetch(route);
+      if (!res) return;
       const s = await res.json();
       box.edit?.(s);
       box.homes = (box.homes ?? 0) + 1;
