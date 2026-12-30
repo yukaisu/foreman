@@ -2605,6 +2605,7 @@ impl Rig {
     }
 
     /// 你在〔對話〕說一句，當成 AI 讀過了。
+    /// 說一句，AI 讀到了、也有人分過類了。
     fn said_and_heard(&self, job: JobId) {
         let act = foreman::store::MarkAct::Say {
             job,
@@ -2613,6 +2614,8 @@ impl Rig {
         };
         self.h.mark(act).unwrap();
         self.sql("UPDATE chat SET run = 1, delivered_at = 1 WHERE who = 'you'");
+        let (sql, reader) = (rusqlite::Connection::open(&self.db), Reader::open(&self.db));
+        store_common::sort_the_rest(&sql.unwrap(), &reader.unwrap(), job);
     }
 }
 
