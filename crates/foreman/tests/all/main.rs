@@ -30,6 +30,8 @@ mod backup_work;
 mod batch_watch;
 #[path = "../board_plan.rs"]
 mod board_plan;
+#[path = "../build_sweep.rs"]
+mod build_sweep;
 #[path = "../card_rounds.rs"]
 mod card_rounds;
 #[path = "../chat_flow.rs"]
