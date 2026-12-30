@@ -13,14 +13,14 @@ use crate::store::codes::label;
 use crate::store::read::Reader;
 use crate::store::snap::Side;
 use crate::store::talks::{TALK_MAX, TalkWrite, heeds};
-use crate::store::{JobId, Read, Readable, StoreError, Words, step_of};
+use crate::store::{Conclusion, JobId, Read, Readable, StoreError, Words, step_of};
 use crate::web::data;
 use crate::web::press::table::buttons;
 use foreman_core::decide::{Status, Why, retry_to};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, touches_ui};
 use foreman_core::place::{Place, may_go};
 use foreman_core::said::{HANDOFF, LEFTOVERS, SHOTS};
-use foreman_core::table::{Body, MERGE, Step, Table, WRAP_UP, send_back_to};
+use foreman_core::table::{Body, CONCLUSION, MERGE, Step, Table, WRAP_UP, send_back_to};
 use std::path::Path;
 
 pub fn save(ctx: &Ctx, job: JobId, file: &Path, seen: i64) -> u8 {
@@ -104,6 +104,8 @@ pub struct Panel {
     buttons: serde_json::Value,
     /// 按下去就會合進去，而他在〔對話〕說過的話還沒有 AI 照做：〔合併〕這類按鈕會換名字。
     pub words: bool,
+    /// 停在看結論那一關時（移到「暫停」的也算），現在是第幾版、給他看過沒有。
+    pub conclusion: Option<Conclusion>,
 }
 
 impl Panel {
@@ -112,12 +114,31 @@ impl Panel {
         Panel {
             buttons: buttons(&seen),
             words: !seen.words().is_empty(),
+            conclusion: (side.conclusion.clone()).filter(|_| at_conclusion(read)),
         }
     }
 
     pub fn can(&self, button: &str) -> bool {
         self.buttons[button]["can"] == serde_json::Value::Bool(true)
     }
+}
+
+fn at_conclusion(read: &Read) -> bool {
+    let Read::Ok(r) = read else {
+        return false;
+    };
+    let ask = match (&r.row.job.status, &r.table) {
+        (
+            Status::WaitingYou {
+                step,
+                why: Why::Gate,
+                ..
+            },
+            Some(t),
+        ) => ask_at(t, *step),
+        _ => None,
+    };
+    ask == Some(CONCLUSION)
 }
 
 /// 走完或放棄了。走完的留在本週，要連狀態一起看。

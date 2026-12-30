@@ -13,7 +13,7 @@ use foreman_core::decide::{Event, Status, Why};
 use std::path::Path;
 use std::process::Command;
 use web_common::{repo, section, table, ticked};
-use web_store::World;
+use web_store::{World, left};
 
 const EXE: &str = env!("CARGO_BIN_EXE_foreman");
 const END: &str = "（接手內容到這裡結束）";
@@ -101,11 +101,127 @@ fn every_kind_of_job_can_be_taken_over() {
     }
     assert!(bad > 0, "沒有讀不出來的樣本");
     for want in [
-        "show", "retry", "start", "give", "criteria", "takeover", "edit",
+        "show",
+        "retry",
+        "start",
+        "give",
+        "criteria",
+        "takeover",
+        "edit",
+        "conclusion-seen",
     ] {
         assert!(subs.contains(want), "說明裡沒有 job {want}：{subs:?}");
     }
     assert_eq!(before, dump(&w), "接手只讀");
+}
+
+/// 停在看結論的：整份結論與列了、劃掉了哪些剩下的事排在最前面，照印的那行記下看過之後，才叫他按〔收掉〕。
+/// 移到「暫停」的照印結論，不教怎麼記；看 AI 回覆那關先講之後會再停一次。
+#[test]
+fn the_conclusion_is_shown_before_it_is_closed() {
+    let mut w = World::empty("takeover-conclusion");
+    let job = w.open("a", "搜尋要不要換引擎", web_store::TOPIC_SEEN, true);
+    w.give(job, "take", "先不要換", vec![]);
+    let said = |w: &World| takeover(&w.db, &job.to_string()).1;
+    let how = |said: &str| part(said, "怎麼帶使用者談").to_string();
+    let next = how(&said(&w));
+    assert!(
+        next.contains("他按〔可以〕之後") && next.contains("再停下，等他看過才收掉"),
+        "{next}"
+    );
+    w.approve(job);
+    let first = vec![left("第一版列的", "you", "寄一封信")];
+    w.give(job, "handoff", "第一版。", first);
+    let run = w.run(job);
+    let reason = "寫白話一點".to_string();
+    let web = Actor::Web {
+        seen: store_common::readable(w.reader.job(job).unwrap().unwrap())
+            .row
+            .version,
+    };
+    w.event(job, Event::Reject { run, note: reason }, web);
+    let gone = foreman::store::said::SaidLeftover {
+        drop_as: Some("stale".to_string()),
+        kind_why: "上週已經換掉了".to_string(),
+        ..left("清掉舊的索引", "drop", "不用做")
+    };
+    let list = vec![
+        left("通知倉庫", "you", "寄一封信"),
+        left("排序改快", "ai", "改排序那段"),
+        gone,
+    ];
+    w.give(job, "handoff", "先不換引擎。\n慢的是排序那段。", list);
+
+    let all = said(&w);
+    let titles: Vec<&str> = all.lines().filter(|l| l.starts_with("## ")).collect();
+    assert_eq!(
+        titles[..5],
+        [
+            "## 上次談到哪",
+            "## 怎麼帶使用者談",
+            "## 結論全文（第 2 版）",
+            "## 這份結論列的剩下的事",
+            "## 這件工作"
+        ]
+    );
+    let text = part(&all, "結論全文（第 2 版）");
+    assert_eq!(text.trim_end(), "  先不換引擎。\n  慢的是排序那段。");
+    // 退回前那一版列的不算。
+    assert_eq!(
+        part(&all, "這份結論列的剩下的事").trim_end(),
+        "- 通知倉庫（收掉之後等他決定）\n- 排序改快（收掉之後程式會交給 AI 做）\n- 清掉舊的索引（AI 劃掉了：上週已經換掉了）"
+    );
+    let guide = how(&all);
+    let order = [
+        "整份給他看",
+        "問他可不可以",
+        "他說可以，才跑",
+        "請他本人去按",
+        "按〔退回重寫〕貼上",
+        "他沒開口說可以，不要跑",
+    ];
+    let at: Vec<_> = order.iter().map(|s| guide.find(s)).collect();
+    assert!(at.iter().all(Option::is_some) && at.is_sorted(), "{guide}");
+    assert!(!guide.contains("給他看過了"), "{guide}");
+
+    let find = |guide: &str| -> Option<String> {
+        let c = guide.split('`').find(|c| c.contains(" conclusion-seen "));
+        c.map(|c| c.replace("<他的原話>", "可以，就這樣"))
+    };
+    // 這個測試握著資料檔的鎖：在副本上記。
+    let copy = w.dir.join("copy.db");
+    w.exec_copy(&copy);
+    let line = find(&guide).unwrap();
+    let line = line.replace(w.db.to_str().unwrap(), copy.to_str().unwrap());
+    let out = Command::new("sh")
+        .args(["-c", &line])
+        .env("FOREMAN_TEST_AS", "editor")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let guide = how(&takeover(&copy, &job.to_string()).1);
+    assert!(
+        guide.contains("記的是「可以，就這樣」：請他在面板按〔收掉〕"),
+        "{guide}"
+    );
+    let kept = "SELECT said FROM conclusion_seen WHERE job_id = ?1 AND run = \
+                (SELECT max(run) FROM texts WHERE job_id = ?1 AND kind = 'handoff')";
+    let copy = rusqlite::Connection::open(&copy).unwrap();
+    let kept: String = copy.query_row(kept, [job], |r| r.get(0)).unwrap();
+    assert_eq!(kept, "可以，就這樣");
+
+    w.shelve(job, Shelf::Paused);
+    let all = said(&w);
+    let guide = how(&all);
+    assert!(
+        guide.contains("先請他按〔繼續〕再按〔開始〕") && find(&guide).is_none(),
+        "{guide}"
+    );
+    assert!(
+        all.contains("## 結論全文（第 2 版）\n  先不換引擎。"),
+        "{all}"
+    );
+    assert!(all.contains("\n- 通知倉庫（"), "{all}");
 }
 
 /// 停在關卡的印得出那份全文：計畫那關有計畫與審查、合併那關有審查結論，與使用者要按的那幾顆。
@@ -512,6 +628,9 @@ const BUTTONS: &[(&str, &str, &str, &str)] = &[
     ("〔開始〕", "views.js", "b('B57', '開始'", "B57"),
     ("〔核准〕", "views.js", "b('B14', '核准'", "B14"),
     ("〔退回重寫〕", "views.js", "b('B70', '退回重寫'", "B70"),
+    ("〔退回重寫〕", "text.js", "back: '退回重寫'", "B96"),
+    ("〔收掉〕", "text.js", "ok: '收掉'", "B95"),
+    ("〔繼續〕", "views.js", "b('B38', '繼續'", "B38"),
     (
         "〔示意圖可以，往下做〕",
         "views.js",
@@ -635,8 +754,10 @@ fn every_button_the_guide_names_can_be_pressed_now() {
                 let now = line.split("那關時按").next().unwrap();
                 for piece in now.split("按〔").skip(1) {
                     let name = format!("〔{}〕", piece.split('〕').next().unwrap());
-                    let (.., button) = BUTTONS.iter().find(|b| b.0 == name).unwrap();
-                    if !button.is_empty() && panel[*button]["can"] != true {
+                    // 同名的有好幾顆（計畫與結論都叫〔退回重寫〕）：有一顆按得下就算。
+                    let mut same = BUTTONS.iter().filter(|b| b.0 == name).peekable();
+                    assert!(same.peek().is_some(), "{key}：{name} 沒有在查");
+                    if !same.any(|b| b.3.is_empty() || panel[b.3]["can"] == true) {
                         wrong.push(format!("{key}（有話：{words}）叫他按{name}：{line}"));
                     }
                     pressed.insert(name);
@@ -651,6 +772,7 @@ fn every_button_the_guide_names_can_be_pressed_now() {
         "〔重試〕",
         "〔改完成條件〕",
         "〔退回重寫〕",
+        "〔收掉〕",
     ] {
         assert!(pressed.contains(want), "沒有一件叫他按{want}：{pressed:?}");
     }
@@ -1001,6 +1123,7 @@ fn saving_says_when_no_ai_will_follow_it() {
         ("first_take", gate("退回重做")),
         ("ci_files", gate("退回重改")),
         ("merge", gate("退回去修")),
+        ("conclusion", gate("退回重寫")),
         // 面板上沒有退回那顆，只有往下走與放棄。
         ("gate_unknown", format!("{chat}。")),
         ("over_size", format!("{chat}。")),

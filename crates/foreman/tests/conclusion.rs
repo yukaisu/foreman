@@ -11,57 +11,17 @@
 mod store_common;
 mod web_store;
 
-use foreman::store::said::{Gave, Said, SaidLeftover};
+use foreman::store::said::SaidLeftover;
 use foreman::store::{
     Act, Actor, By, Check, JobId, LeftoverRow, Move, Project, Readable, ReopenAct, Reopening,
     SAID_MAX, SeenWrite, SettleAct, SettleHow, Shelf, StoreError, TakeBackAct, Words,
 };
-use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Refusal, Status};
 use foreman_core::start::{Gate, gate};
 use serde_json::json;
 use std::collections::BTreeMap;
 use store_common::{NOW, dump, mark_checked, new_job, readable, snapshot_of};
-use web_store::{World, left};
-
-/// 想一想 → 看看法 → 寫結論 → 看結論 → 收尾。
-const TABLE: &str = r#"format = 17
-name = "topic-seen"
-title = "討論一件事"
-no_changes = true
-
-[[step]]
-id = "talk"
-kind = "ai"
-prompt = "p/a.md"
-gives = ["take"]
-
-[[step]]
-id = "look"
-kind = "gate"
-title = "看 AI 的看法"
-ask = "first_take"
-reject_to = "talk"
-
-[[step]]
-id = "conclude"
-kind = "ai"
-prompt = "p/a.md"
-gives = ["handoff", "leftovers"]
-
-[[step]]
-id = "see"
-kind = "gate"
-title = "看結論"
-ask = "conclusion"
-reject_to = "conclude"
-
-[[step]]
-id = "wrap-up"
-kind = "gate"
-title = "收尾"
-ask = "wrap_up"
-"#;
+use web_store::{TOPIC_SEEN as TABLE, World, left};
 
 /// 開著的子工作格：統籌工作停在這裡。
 const LEAD: &str = "format = 12\nname = \"lead\"\ntitle = \"統籌\"\n\n\
@@ -94,22 +54,7 @@ fn give(w: &World, id: JobId, kind: &str, body: &str) {
 }
 
 fn give_list(w: &World, id: JobId, kind: &str, body: &str, list: Vec<SaidLeftover>) {
-    let run = w.run(id);
-    let event = Event::Passed {
-        run,
-        facts: BTreeMap::new(),
-        children: None,
-        report: Report::default(),
-    };
-    let act = Act {
-        said: Some(Said::Gave(Gave {
-            texts: vec![(kind.to_string(), body.to_string())],
-            leftovers: Some(list),
-            ..Gave::default()
-        })),
-        ..Act::new(id, event, Actor::Program)
-    };
-    w.h.apply(act).unwrap();
+    w.give(id, kind, body, list);
 }
 
 /// 開一件走到「結論第 1 版寫好、停在看結論」。

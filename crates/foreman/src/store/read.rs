@@ -1528,6 +1528,11 @@ impl Reader {
         self.leftover_rows("l.job_id = ?1", job)
     }
 
+    /// 一件工作最近那份清單列的（換掉的舊清單不算）；結論還沒收掉的也給，帶使用者看結論時要一起看。
+    pub fn leftovers_now(&self, job: JobId) -> Result<Vec<super::LeftoverRow>, StoreError> {
+        self.leftover_rows(&format!("l.job_id = ?1 AND {LATEST}"), job)
+    }
+
     /// `since` 之後劃掉的剩事；結論還沒收掉的工作列的先不給。
     pub fn leftovers_dropped(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
         let at = conclusion::later("l.settled_at", "s");

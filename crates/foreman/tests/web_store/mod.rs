@@ -495,6 +495,45 @@ kind = "ai"
 prompt = "p/a.md"
 "#;
 
+/// 想一想 → 看看法 → 寫結論 → 看結論 → 收尾。
+pub const TOPIC_SEEN: &str = r#"format = 17
+name = "topic-seen"
+title = "討論一件事"
+no_changes = true
+
+[[step]]
+id = "talk"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["take"]
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "看 AI 的看法"
+ask = "first_take"
+reject_to = "talk"
+
+[[step]]
+id = "conclude"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["handoff", "leftovers"]
+
+[[step]]
+id = "see"
+kind = "gate"
+title = "看結論"
+ask = "conclusion"
+reject_to = "conclude"
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
 /// 少一項資料的流程：改不改畫面由程式算，但那格這次被跳過（開工作時 `look` 給否），下一格要用就停下問你。
 const NEEDS_UI: &str = r#"format = 2
 name = "needs-ui"
@@ -676,6 +715,26 @@ impl World {
         };
         self.event(job, event, P);
         self.say(job, run, says);
+    }
+
+    /// 在跑的那格交回「過」，帶一份文字與剩下的事。
+    pub fn give(&self, job: JobId, kind: &str, body: &str, list: Vec<SaidLeftover>) {
+        let event = Event::Passed {
+            run: self.run(job),
+            facts: BTreeMap::new(),
+            children: None,
+            report: Report::default(),
+        };
+        let gave = Gave {
+            texts: vec![(kind.to_string(), body.to_string())],
+            leftovers: Some(list),
+            ..Gave::default()
+        };
+        let act = Act {
+            said: Some(Said::Gave(gave)),
+            ..Act::new(job, event, P)
+        };
+        self.h.apply(act).unwrap();
     }
 
     pub fn say(&self, job: JobId, run: u64, says: Value) {
