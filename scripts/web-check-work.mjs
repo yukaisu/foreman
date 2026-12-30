@@ -5,7 +5,7 @@
 //   每件點開：每個分頁與浮框都量一次，後端給的每顆按鈕都要有地方按；截圖 work-in-*.png
 //   按鈕：選一個、暫不處理五種、核准與合併按兩下、要求修改、重新開啟、開關、沒配對，查送出的內容與按完的樣子；截圖 work-act-*.png
 //   新增工作：沒填、填好、沒成功各截一張，填到一半關掉再開、送出成功打開那件；說明裡的升級成子專案
-//   看得到原因：送出途中關掉表、開啟 session、答題時暫停、按住時結果回來、另開的說明、改條件時的主要那顆、自動開始擋著哪幾件，寬 390 與 1200 各走一遍；截圖 work-why-*.png
+//   看得到原因：送出途中關掉表、到編輯器處理、答題時暫停、按住時結果回來、另開的說明、改條件時的主要那顆、自動開始擋著哪幾件，寬 390 與 1200 各走一遍；截圖 work-why-*.png
 //   小事清單：四種寬度各打開量一次，點編號、收起來、資料變了跟著更新、空的、後端沒給；有事要決定的來源那張卡；寬 390 的標題與搜尋；截圖 work-small-*.png
 //   選字：注音選到一半收到新資料，兩個首頁的打字格都不被換掉（瀏覽器的模擬事件，不是真的輸入法）
 //   操作：點開、上下一件、展開、Esc、篩選、搜尋、已結束、連回原本的首頁、重抓後都還在、按住時不重畫、連不上
@@ -766,6 +766,12 @@ export function workCheck({ openPage, measure, snap, base, out }) {
         const got = box.homes;
         await at.btn(value ? 'B88' : 'B38').first().waitFor();
         ok(asks === 1 && (kind !== 'date' || got === box.homes), '等著時該按得到反向的那顆');
+        if (kind !== 'pause') return;
+        ok((await page.locator('.acts [data-button="B38"]').innerText()) === '繼續', '暫停中的主要那顆該叫〔繼續〕');
+        box.answer = () => back(bump(raw(471), { place: 'this_week', state: 'not_started', you: null, buttons: can('B10', 'B33') }));
+        await page.locator('.acts [data-button="B38"]').click();
+        await at.done(2);
+        ok((await at.text('.dfoot')).includes('完成：回到本週了，再按〔開始〕就從停下的地方接著走'), '按了〔繼續〕該寫接著要按〔開始〕');
       });
     }
 
@@ -827,7 +833,7 @@ export function workCheck({ openPage, measure, snap, base, out }) {
       ok((await at.text('.now-h')).includes('AI 執行中') && (await at.need()) === N - 1 && (await at.count('[data-option="back"]')) === 0, '核准後說明該留著、寫 AI 執行中，沒有〔復原〕');
     });
 
-    // 合併兩下、要求修改、下一件、開啟 session、做到好看得到。
+    // 合併兩下、要求修改、下一件、到編輯器處理、做到好看得到。
     await open(1920, async (at) => {
       const { page } = at;
       await at.see(416);
@@ -858,7 +864,7 @@ export function workCheck({ openPage, measure, snap, base, out }) {
       ok(box.sent[1]?.action === 'plan_return' && box.sent[1].input.reason === '保留第一件' && (await at.text('.now-h')).includes('AI 執行中'), '要求修改該送出寫的那段');
       await page.click('[data-k="session"]');
       await page.waitForTimeout(150);
-      ok((await page.evaluate(() => navigator.clipboard.readText())) === '看 foreman 工作 412：先跑 foreman job show 412' && (await at.text('.dfoot')).includes('已複製'), '〔開啟 session〕該複製接手的句子');
+      ok((await page.evaluate(() => navigator.clipboard.readText())) === '接手 412' && (await at.text('.dfoot')).includes('已複製'), '〔到編輯器處理〕該複製接手那一句');
       await at.see(414);
       ok(await at.btn('B83').isVisible(), '〔做到好〕該直接看得到');
       // 放棄：要先寫原因，框在按鈕上面看得到。
@@ -986,23 +992,31 @@ export function workCheck({ openPage, measure, snap, base, out }) {
       ok((await page.locator('.nw-said').count()) === 0, '看過的那次再打開不該重複寫');
     });
 
-    // 開啟 session：正在停下時寫原因；停好後第一次按，複製到的就是交接那段。
+    // 到編輯器處理：暫停的也只複製那一句；要抓程式回來的那段在〔摘要〕，停好後自己出現、按得到。
     await open('normal', async ({ page, has, see, look }) => {
       const clip = () => page.evaluate(() => navigator.clipboard.readText());
       box.paused = { state: 'stopping' };
       await see(443);
       await page.waitForFunction(() => !document.querySelector('#sheet-body')?.textContent.includes('讀取中'));
       await page.click('[data-k="session"]');
-      ok(await has('.dfoot', '已複製怎麼看這件；AI 正在停下，約半分鐘後再按一次'), '正在停下該寫原因');
-      ok((await clip()) === '看 foreman 工作 443：先跑 foreman job show 443', '正在停下時複製短句');
+      ok(await has('.dfoot', '已複製，貼到編輯器的對話。要把程式抓回編輯器改：等 AI 停好'), '正在停下該寫等停好');
+      ok((await clip()) === '接手 443', '正在停下時一樣複製那一句');
       await look('正在停下');
-      // 停好了不會有通知：說明開著會自己重抓，停好後第一次按就要拿得到。
+      // 停好了不會有通知：說明開著會自己重抓，那句與〔摘要〕都要跟著換。
       box.paused = { state: 'ready', branch: 'feat/shelf', at: '/repo', fetch: 'git fetch /repo feat/shelf:feat/shelf', on_github: false, unsaved: false };
       // 平常約 10 秒（work-act.js 的 SETTLE_MS）；60 秒只防卡死。
       ok(await page.waitForFunction(() => document.querySelector('#sheet-body')?.textContent.includes('git fetch'), null, { timeout: 60_000 }).then(() => true, () => false), '停好後說明該自己換成抓得回來的樣子');
-      await page.click('[data-k="session"]');
-      ok(await has('.dfoot', '已複製，貼到編輯器的新對話'), '準備好後再按該寫已複製');
-      ok(/暫停中[^]*git fetch \/repo feat\/shelf/.test(await clip()), '準備好後複製到的該有分支與抓回來的指令');
+      ok(await has('.dfoot', '抓回編輯器改：到〔摘要〕按〔複製給編輯器的 AI〕'), '停好後那句該跟著換');
+      await look('停好了');
+      await page.click('#sheet-body [data-button="B84"]');
+      ok(await has('#sheet-body', '已複製，貼到新對話'), '〔摘要〕那顆該按得到');
+      ok(/暫停中[^]*git fetch \/repo feat\/shelf/.test(await clip()), '〔摘要〕那顆複製到的該有分支與抓回來的指令');
+      // 〔繼續〕：核准過、還沒開始寫程式的那句最長，用它量。
+      box.answer = () => ({ format: 4, ok: true, job: { ...raw(443), version: raw(443).version + 1, place: 'this_week', state: 'not_started', approved_waiting_start: true, buttons: { B10: { can: true }, B63: { can: true } } } });
+      await page.click('.acts [data-button="B38"]');
+      ok(await has('.dfoot', '完成：回到本週了，再按〔開始寫程式〕，然後按〔開始〕，就從停下的地方接著走'), '按了〔繼續〕該寫接著要按哪兩顆');
+      ok(box.sent.at(-1)?.action === 'place_this_week', '〔繼續〕送出的動作不變');
+      await look('按了繼續');
     });
 
     // 停在答題：暫停那格寫明題目不留。資料是控制程式真的算出來的那份。

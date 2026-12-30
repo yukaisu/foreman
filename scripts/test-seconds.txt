@@ -1,4 +1,4 @@
-最多 415 筆
+最多 414 筆
 crates/foreman/tests/access_watch.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
 crates/foreman/tests/backup_daily.rs	比時間	assert!(Instant::now() < until, "回來了沒收");
 crates/foreman/tests/backup_daily.rs	比時間	assert!(Instant::now() < until, "提醒沒交");
@@ -413,4 +413,3 @@ web/tests/redteam-resume.test.mjs	固定睡	await new Promise((ok) => setTimeout
 web/tests/source.test.mjs	比時間	assert.ok(Math.abs(nowMs() - Date.now()) < 1000);
 web/tests/stage-args.test.mjs	比時間	const early = Date.now() - it.at < GAP;
 web/tests/web-check-crash.test.mjs	比時間	for (const t = Date.now(); !ok(); await new Promise((r) => setTimeout(r, 20))) if (Date.now() - t > 20_000) throw new Error(`等不到${what}`);
-web/tests/work-act.test.mjs	固定睡	const go = async () => { clip = null; await press(byK(foot(443), 'session')); await new Promise((ok) => setTimeout(ok, 5)); return [clip, foot(443).textContent]; };

@@ -119,7 +119,7 @@ pub struct Ready {
     pub not_in: Option<PathBuf>,
 }
 
-/// 這件要算什麼：跟面板同一次讀資料檔時帶出來，兩次之間按了〔回本週〕才不會各寫各的。
+/// 這件要算什麼：跟面板同一次讀資料檔時帶出來，兩次之間按了〔繼續〕才不會各寫各的。
 #[derive(Debug, Clone)]
 pub struct Asked {
     job: JobId,

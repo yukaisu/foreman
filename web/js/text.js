@@ -1012,11 +1012,15 @@ export const waitingWords = (job) => listOf(job?.words);
 // 會合進去的那顆叫什麼：有這種話時前面加「這幾句不用了，」，沒有就照原字。引用按鈕名的句子也用它，兩邊才對得上。
 export const settleLabel = (job, label) => (waitingWords(job).length ? `這幾句不用了，${label}` : label);
 
+// 按了〔繼續〕（B38）的結果：回到本週還不會動，接著要按哪顆照後端回的那件寫。
+export const resumedText = (job) => `回到本週了，再按${job?.approved_waiting_start === true ? '〔開始寫程式〕，然後按〔開始〕，' : '〔開始〕'}就從停下的地方接著走`;
+
 // 摘要最上面「做到好」那格：停下的原因、開著，或移出本週了要怎麼接著做、怎麼停。沒開是 null。
 // 還沒人照做的話列在這格上面（`waitingWords`），這裡不再講一次；引用的按鈕名跟卡上的一樣。
 export function throughLine(job, timeZone) {
   const since = throughSince(job, timeZone);
   if (!since) return null;
+  if (job.place === 'paused') return '開著，按〔繼續〕再按〔開始〕才接著做；要停先按〔繼續〕。';
   if (job.place !== 'this_week') return '開著，移回本週才接著做；要停先移回本週。';
   if (!job.through.stopped) return `開著（${since}）`;
   if (waitingWords(job).length) {

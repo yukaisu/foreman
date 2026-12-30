@@ -56,6 +56,7 @@ const { resetAct, resultFor, setDraft, setupAct } = await import('../js/act.js')
 const { dueDelay, HELD_BY, resultText, waitText } = await import('../js/text.js');
 const { jobView, loadJob, setupViews } = await import('../js/views.js');
 const { h } = await import('../js/dom.js');
+const { LISTS } = await import('../js/lists.js');
 const { openOther, otherView } = await import('../js/work-other.js');
 const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, laneNote, NOT_DRAWN, renderAct, reopenRow, sessionText, SETTLE_MS, waitInput, WAITS, WHAT_MAX } = await import('../js/work-act.js');
 
@@ -249,15 +250,37 @@ test('暫不處理的選單：寫了才送，送完收起來，旁邊有不再�
   assert.ok(!popped(430, 'wait').textContent.includes('等另一件'));
 });
 
-test('暫停成功後那一行有移回本週；核准那種退不回來的沒有復原', async () => {
+test('暫停成功後那一行有〔繼續〕，按了寫接著要按哪顆；核准那種退不回來的沒有復原', async () => {
   show(normal());
   const pause = popped(421, 'wait').querySelector('[data-button="B22"]');
   reply = () => { const j = jobOf(421); Object.assign(j, { place: 'paused', state: null, buttons: { B10: { can: true }, B38: { can: true } } }); return { format: 4, ok: true, job: j }; };
   await press(pause);
-  assert.equal(foot(421).querySelectorAll('[data-option="back"]').map(codeOf).join(), 'B38');
+  const back = () => foot(421).querySelector('[data-option="back"]');
+  assert.deepEqual([codeOf(back()), back().textContent], ['B38', '繼續']);
+  // 核准過的要先按〔開始寫程式〕，〔開始〕才會出現。
+  for (const [approved_waiting_start, then] of [[false, '再按〔開始〕就從停下的地方接著走'], [true, '再按〔開始寫程式〕，然後按〔開始〕，就從停下的地方接著走']]) {
+    const paused = { place: 'paused', state: null, buttons: { B22: { can: true }, B38: { can: true } } };
+    Object.assign(jobOf(421), paused);
+    reply = () => ({ format: 4, ok: true, job: Object.assign(jobOf(421), paused) });
+    await press(popped(421, 'wait').querySelector('[data-button="B22"]'));
+    reply = () => ({ format: 4, ok: true, job: Object.assign(jobOf(421), { place: 'this_week', state: 'not_started', approved_waiting_start }) });
+    await press(back());
+    assert.equal(resultFor(421).text, `完成：回到本週了，${then}`);
+  }
   reply = () => ({ format: 4, ok: true, job: jobOf(432) });
   await press(foot(432).querySelector('[data-button="B63"]'));
   assert.equal(foot(432).querySelector('[data-option="back"]'), null);
+});
+
+test('左欄「暫停」清單那顆也叫〔繼續〕，按了寫在清單最上面的是同一句', async () => {
+  const snapshot = show(normal());
+  const left = [];
+  const row = () => LISTS.paused.draw({ key: 'paused', ctx: { up: true, snapshot, now: snapshot.now, tz: 'Asia/Taipei', isOpen: () => false, toggle() {} }, left: (...x) => left.push(x) }, [jobOf(443)])[0].querySelector('[data-button="B38"]');
+  assert.equal(row().textContent, '繼續');
+  reply = () => ({ format: 4, ok: true, job: Object.assign(jobOf(443), { place: 'this_week', state: 'not_started' }) });
+  await press(row());
+  assert.equal(left[0][1], '回到本週了，再按〔開始〕就從停下的地方接著走');
+  assert.equal(resultFor(443).text, `完成：${left[0][1]}`);
 });
 
 test('重新開啟：另開一件就打開那件、寫從哪件來；不收時照原文寫原因', async () => {
@@ -361,83 +384,62 @@ test('後端寫好整句原因的照原文，別種照舊有前綴', () => {
   assert.notEqual(resultText({ ok: false, error: 'refused', reason: 'failed', raw: '甲' }).text, '沒成功：甲');
 });
 
-test('開啟 session 複製的句子：平常寫怎麼看這件，暫停而且準備好的用交回那段', () => {
-  assert.equal(sessionText({ id: 412, place: 'this_week' }), '看 foreman 工作 412：先跑 foreman job show 412');
-  assert.equal(sessionText({ id: 412, place: 'paused' }), '看 foreman 工作 412：先跑 foreman job show 412');
+const READY = { state: 'ready', branch: 'feat/pause', at: '/r', fetch: 'git fetch /r feat/pause:feat/pause', on_github: false, unsaved: false };
+const PRESS = '到〔摘要〕按〔複製給編輯器的 AI〕';
+const clipboard = (writeText) => Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText } } });
+const panel = (paused_work) => { globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: { paused_work } }) }); };
+
+test('〔到編輯器處理〕複製的是「接手 <編號>」：哪一種狀態都一樣，沒有編號的寫內部數字', () => {
+  for (const [name, fx] of fixtures) for (const j of fx.snapshot.jobs) assert.equal(sessionText({ ...j, code: 'C1024' }), '接手 C1024', `${name} ${j.id}`);
+  assert.equal(sessionText({ id: 412, place: 'this_week' }), '接手 412');
 });
 
-test('〔開啟 session〕按下去：暫停的帶得到交接那段；帶不到時寫原因，準備好了再按就有', async () => {
-  const short = '看 foreman 工作 443：先跑 foreman job show 443';
-  const ready = { state: 'ready', branch: 'feat/pause', at: '/r', fetch: 'git fetch /r feat/pause:feat/pause', on_github: false, unsaved: false };
+test('〔到編輯器處理〕按下去：暫停的多講一句怎麼把程式抓回來，沒有那顆可按的不講', async () => {
   let clip;
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async (t) => { clip = t; } } } });
-  const go = async () => { clip = null; await press(byK(foot(443), 'session')); await new Promise((ok) => setTimeout(ok, 5)); return [clip, foot(443).textContent]; };
-  const panel = (paused_work) => { globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: { paused_work } }) }); };
+  clipboard(async (t) => { clip = t; });
+  const go = async () => { clip = null; await press(byK(foot(443), 'session')); return [clip, foot(443).textContent]; };
   const start = async (paused_work) => { show(normal()); panel(paused_work); await loadJob(jobOf(443)); };
-
-  await start(ready);
-  const [long, said] = await go();
-  assert.match(long, /接著做這件工作.*foreman 的工作 443，暫停中/);
-  assert.ok(long.includes(ready.fetch));
-  assert.match(said, /已複製，貼到編輯器的新對話/);
-  // 設了等待的，條件到了由 foreman 接著做：不叫編輯器接手，也不寫少了什麼。
+  for (const [paused_work, more] of [
+    [READY, `已複製，貼到編輯器的對話。要把程式抓回編輯器改：${PRESS}`],
+    [{ state: 'stopping' }, `已複製，貼到編輯器的對話。要把程式抓回編輯器改：等 AI 停好（約半分鐘），再${PRESS}`],
+    [{ state: 'unknown', why: '這個專案現在沒有登記', at: null }, null],
+    [null, null],
+  ]) {
+    await start(paused_work);
+    const [text, said] = await go();
+    assert.equal(text, '接手 443');
+    if (more) assert.ok(said.includes(more), said);
+    else { assert.match(said, /已複製，貼到編輯器的對話/); assert.ok(!said.includes('抓回編輯器'), said); }
+  }
+  // 設了等待的，條件到了由 foreman 接著做：不叫他抓回來。
+  await start(READY);
   jobOf(443).card = { ...jobOf(443).card, wait: { kind: 'notice', what: '主管看過', held_by: null } };
-  assert.deepEqual((await go()).map((t) => (t === short ? t : /已複製[^。]*對話/.exec(t)?.[0])), [short, '已複製，貼到編輯器的新對話']);
-
-  await start({ state: 'unknown', why: '這個專案現在沒有登記', at: null });
-  let got = await go();
-  assert.equal(got[0], short);
-  assert.match(got[1], /已複製怎麼看這件；看不出來怎麼把程式抓回來：這個專案現在沒有登記/);
-
-  await start(null);
-  got = await go();
-  assert.equal(got[0], short);
-  assert.match(got[1], /已複製，貼到編輯器的新對話/, '沒開過分支的本來就沒有這段');
-
-  // 剪貼簿寫不進去：交接那段很長，不整段印在按鈕上面。
-  await start(ready);
-  navigator.clipboard.writeText = async () => { throw new Error('不准'); };
-  got = await go();
-  assert.match(got[1], /複製不了：到〔摘要〕把「抓回來」那行自己選起來複製/);
-  assert.ok(!got[1].includes('接著做這件工作'));
-  navigator.clipboard.writeText = async (t) => { clip = t; };
-
-  await start({ state: 'stopping' });
-  got = await go();
-  assert.equal(got[0], short);
-  assert.match(got[1], /已複製怎麼看這件；AI 正在停下，約半分鐘後再按一次/);
-  await start(ready);
-
-  // 抓不到：手上有上次的也不拿來用（可能是舊的）；按的那一下順手重抓，連得上了再按就有。
-  const up = globalThis.fetch;
+  const [text, said] = await go();
+  assert.equal(text, '接手 443');
+  assert.ok(!said.includes('抓回編輯器'), said);
+  // PR 已經合併的不會再改。
+  await start(READY);
+  jobOf(443).pr = { number: 7, state: 'merged', url: null };
+  assert.ok(!(await go())[1].includes('抓回編輯器'));
+  // 內容抓不到也照樣複製得到。
+  await start(READY);
   globalThis.fetch = async () => { throw new Error('斷線'); };
   await loadJob(jobOf(443));
-  got = await go();
-  assert.equal(got[0], short);
-  assert.match(got[1], /接手要用的那段拿不到，重新整理再按/);
-  globalThis.fetch = up;
-  assert.match((await go())[1], /已複製怎麼看這件；接手要用的那段現在拿得到了，再按一次/, '順手抓到了，不再叫人重新整理');
-  assert.match((await go())[0], /接著做這件工作/);
-
-  // 還在讀。
-  let free;
-  globalThis.fetch = () => new Promise((ok) => { free = ok; });
-  const reading = loadJob(jobOf(443));
-  got = await go();
-  assert.equal(got[0], short);
-  assert.match(got[1], /接手要用的那段還在讀，等一下再按一次/);
-  panel(ready);
-  free(await globalThis.fetch());
-  await reading;
+  assert.equal((await go())[0], '接手 443');
+  // 剪貼簿寫不進去：整句印出來給他選。
+  clipboard(async () => { throw new Error('不准'); });
+  await start(READY);
+  const failed = (await go())[1];
+  assert.match(failed, /複製不了，請自己選起來：接手 443/);
+  assert.ok(!failed.includes('抓回編輯器'), failed);
 });
 
-test('正在停下的說明開著：隔一會兒自己重抓，停好後第一次按就拿得到；關掉說明就不再抓', async (t) => {
+test('正在停下的說明開著：隔一會兒自己重抓，停好後那句跟著換；關掉說明就不再抓', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const settled = () => new Promise((ok) => setImmediate(ok));
-  let clip;
   let asked = 0;
   let now = { state: 'stopping' };
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async (x) => { clip = x; } } } });
+  clipboard(async () => {});
   globalThis.fetch = async () => { asked++; return { ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: { paused_work: now } }) }; };
   const wait = async () => { foot(443); t.mock.timers.tick(SETTLE_MS); await settled(); };
   show(normal());
@@ -448,24 +450,30 @@ test('正在停下的說明開著：隔一會兒自己重抓，停好後第一�
   assert.equal(asked, 2, '重畫好幾次也只排一次');
   byK(foot(443), 'session').click();
   await settled();
-  assert.match(foot(443).textContent, /AI 正在停下，約半分鐘後再按一次/);
-  // 後端很慢：上一次還沒回來就不再送。
+  assert.match(foot(443).textContent, /等 AI 停好（約半分鐘）/);
+  // 後端很慢：上一次還沒回來就不再送，那句先留著。
   const quick = globalThis.fetch;
   let free;
   globalThis.fetch = () => { asked++; return new Promise((ok) => { free = ok; }); };
   for (let i = 0; i < 3; i++) await wait();
   assert.equal(asked, 3, '同一時間只有一個在路上');
+  assert.match(foot(443).textContent, /等 AI 停好（約半分鐘）/, '重抓途中不閃掉');
   globalThis.fetch = quick;
   free(await quick());
   await settled();
   asked = 2;
-  now = { state: 'ready', branch: 'b', at: '/r', fetch: 'git fetch /r b:b', on_github: false, unsaved: false };
+  now = { ...READY };
   await wait();
-  assert.match(foot(443).textContent, /接手要用的那段現在拿得到了，再按一次/, '不留「正在停下」');
-  byK(foot(443), 'session').click();
-  assert.match(clip, /接著做這件工作/, '停好後第一次按');
+  assert.ok(foot(443).textContent.includes(`抓回編輯器改：${PRESS}`), '停好了不留「等 AI 停好」');
   await wait();
   assert.equal(asked, 3, '準備好了就不再抓');
+  // 已經離開暫停（剛按〔繼續〕）而內容還在重抓：那句不留。
+  globalThis.fetch = () => new Promise(() => {});
+  Object.assign(jobOf(443), { place: 'this_week', version: jobOf(443).version + 1 });
+  loadJob(jobOf(443));
+  assert.ok(!foot(443).textContent.includes('抓回編輯器'), foot(443).textContent);
+  Object.assign(jobOf(443), { place: 'paused' });
+  globalThis.fetch = quick;
   now = { state: 'stopping' };
   await loadJob(jobOf(443));
   foot(443);
@@ -475,29 +483,11 @@ test('正在停下的說明開著：隔一會兒自己重抓，停好後第一�
   assert.equal(asked, 4, '關掉說明就不再抓');
 });
 
-test('按完之後同一件又重抓、剪貼簿寫不進去、計時途中另有一次慢的重抓：那句與請求數都對', async (t) => {
+test('計時途中另有一次慢的重抓：同一時間只有一個在路上', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const settled = () => new Promise((ok) => setImmediate(ok));
-  const ready = { state: 'ready', branch: 'b', at: '/r', fetch: 'git fetch /r b:b', on_github: false, unsaved: false };
-  const reply = (paused_work) => ({ ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: { paused_work } }) });
-  const load = (p) => { globalThis.fetch = async () => reply(p); return loadJob(jobOf(443)); };
-  for (const allowed of [true, false]) {
-    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async () => { if (!allowed) throw new Error('不准'); } } } });
-    show(normal());
-    await load({ state: 'stopping' });
-    byK(foot(443), 'session').click();
-    await settled();
-    assert.match(foot(443).textContent, /；AI 正在停下/);
-    await load(ready);
-    assert.match(foot(443).textContent, /；接手要用的那段現在拿得到了，再按一次/);
-    let free;
-    globalThis.fetch = () => new Promise((ok) => { free = ok; });
-    const again = loadJob(jobOf(443));
-    assert.doesNotMatch(foot(443).textContent, /正在停下/, '重抓途中不退回舊的原因');
-    free(reply(ready));
-    await again;
-  }
-  await load({ state: 'stopping' });
+  show(normal());
+  panel({ state: 'stopping' });
+  await loadJob(jobOf(443));
   foot(443);
   t.mock.timers.tick(SETTLE_MS / 2);
   let asked = 0;
@@ -505,8 +495,8 @@ test('按完之後同一件又重抓、剪貼簿寫不進去、計時途中另�
   loadJob(jobOf(443));
   foot(443);
   t.mock.timers.tick(SETTLE_MS);
-  await settled();
-  assert.equal(asked, 1, '同一時間只有一個在路上');
+  await new Promise((ok) => setImmediate(ok));
+  assert.equal(asked, 1);
 });
 
 test('停在答題也能暫停：選項上寫明那題不留、留得住的是哪個', () => {

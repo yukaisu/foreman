@@ -45,7 +45,7 @@ test('每種狀態算成什麼、卡上寫什麼、你要做的寫什麼', () =>
     [{ place: 'done', state: null }, 'done', '已結束', none],
     [{ place: 'dropped', state: null }, 'done', '已結束', none],
     [{ state: 'finished' }, 'done', '已結束', none],
-    [{ place: 'paused', state: null }, 'paused', '暫停', '想繼續時移回本週'],
+    [{ place: 'paused', state: null }, 'paused', '暫停', '想繼續就按〔繼續〕'],
     [{ place: 'undecided', state: null }, 'wait', '等你通知・還沒決定要不要做', '決定要不要做'],
     [{ place: 'later', state: null }, 'wait', '等你通知・以後再做', '想做的時候移回本週'],
     [{ state: 'needs_you', you: you('approve_plan') }, 'need', '需要你處理・核准計畫', '計畫寫好了，等你核准'],

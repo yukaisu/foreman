@@ -84,7 +84,7 @@ const BELOW = { pick: '在總表「新工作」選', at: '在下面總表', why:
 export function idleLine({ item, job }, tz, here = BELOW) {
   if (!item.job) return str(item.note) || 'AI 會自己開始';
   if (job && !onBoard(job) && job.place === 'undecided') return `還沒決定哪週做，${here.pick}`;
-  if (job && !onBoard(job) && Object.hasOwn(REVIEW_PICK, job.place)) return `你移到「${REVIEW_PICK[job.place]}」了，要接著做就拉回本週、再按〔開始〕`;
+  if (job && !onBoard(job) && Object.hasOwn(REVIEW_PICK, job.place)) return `你移到「${REVIEW_PICK[job.place]}」了，要接著做就${job.place === 'paused' ? '按〔繼續〕' : '拉回本週'}、再按〔開始〕`;
   if (job?.you?.kind === 'unreadable') return `這件讀不出來，${here.at}處理`;
   const slot = job ? slotOf(job) : 'working';
   if (slot === 'not_started') return job.approved_waiting_start === true ? `等你按〔開始寫程式〕，${here.at}按` : `還沒按〔開始〕，${here.at}按`;

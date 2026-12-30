@@ -67,7 +67,7 @@ ${FETCH}
 改過名字的，推的時候用 git push origin ${BRANCH}-2:${BRANCH}
 沒推的：3 個提交還沒推上 GitHub，最後一個是暫停時 AI 改到一半的
 PR：#77 https://github.com/example/shop/pull/77，還開著，推到 ${BRANCH} 就會更新它
-在這裡接手之後，不要再到 foreman 按〔回本週〕：foreman 會從暫停時的樣子接著做
+在這裡接手之後，不要再到 foreman 按〔繼續〕：foreman 會從暫停時的樣子接著做
 
 怎樣算做完：
 1. 結帳頁選得到門市

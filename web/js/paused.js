@@ -74,7 +74,7 @@ export function pausedText(job, data) {
     !pushed && p.unsaved ? '最後一個提交是暫停時 AI 改到一半的' : null,
     ...gaps(p).map(([k, v]) => `${k}：${v}`),
     prLine(job.pr, p.branch),
-    '在這裡接手之後，不要再到 foreman 按〔回本週〕：foreman 會從暫停時的樣子接著做',
+    '在這裡接手之後，不要再到 foreman 按〔繼續〕：foreman 會從暫停時的樣子接著做',
   ];
   return [
     head.filter(Boolean).join('\n'),

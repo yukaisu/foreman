@@ -114,8 +114,13 @@ fn now(reader: &Reader, l: &LeftoverRow) -> Result<String, StoreError> {
     }
     if row.place != Place::ThisWeek {
         let place = super::text::place(row.place);
+        let back = if row.place == Place::Paused {
+            "按〔繼續〕"
+        } else {
+            "拉回本週"
+        };
         return Ok(format!(
-            "他把工作 {id} 移到「{place}」了，不用跟他談；要接著做就請他拉回本週、再按〔開始〕"
+            "他把工作 {id} 移到「{place}」了，不用跟他談；要接著做就請他{back}、再按〔開始〕"
         ));
     }
     // 拉回本週要再按一次〔開始〕才會動；沒按之前首頁也只有這一顆。
