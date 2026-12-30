@@ -29,9 +29,10 @@ use crate::cmd_table::say;
 use crate::store::talks::TalkWrite;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
-    ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, By, ChoreDrop,
-    ChoreDropped, Dropped, EditAct, JobId, LookAct, MoveAct, PickAct, Published, RearrangeAct,
-    SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
+    ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, BriefAct, By,
+    ChoreDrop, ChoreDropped, Dropped, EditAct, JobId, LookAct, MoveAct, PickAct, Published,
+    RearrangeAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack,
+    UndoAct,
 };
 use crate::web::pair::{PairCode, Pairing};
 use crate::who::{self, Asker, Kind};
@@ -606,6 +607,22 @@ fn to_store(
         Ask::HoldPlan { job, on, why, seen } => h.look(LookAct {
             job,
             on,
+            why,
+            actor: Actor::Cli { seen },
+            editor,
+        }),
+        Ask::EditBrief {
+            job,
+            purpose,
+            about,
+            clash,
+            why,
+            seen,
+        } => h.edit_brief(BriefAct {
+            job,
+            purpose,
+            about,
+            clash,
             why,
             actor: Actor::Cli { seen },
             editor,

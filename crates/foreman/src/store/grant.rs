@@ -21,6 +21,7 @@
 //!   過了之後、還沒合掉時也看同一支：暫停再開始時由 `Reader::approved_heads` 擋；改完成條件、取消勾，正在跑的合併當場停下。
 //! - 〔子線計畫審過就直接做〕勾在統籌工作上，底下的停在核准計畫時才看（`lead_plan`）：只看計畫審過沒有，不管勾的時間；
 //!   審計畫的 AI 沒被問過「要不要先給使用者看」、或審過之後又換過步驟表、有人用指令改過完成條件草稿的，不代過：審的人看的不是現在這份。
+//!   計畫開始寫之後才換過目標、說明的也不代過（`brief.rs` 的 `plan_older`）；這件自己的勾、〔做到好〕不看這個，換之前先問過使用者。
 //!   那件自己的勾過得了就算它自己的；由統籌過的，同一筆在統籌的歷史記一筆。
 //!   編輯器裡的 AI 收進來的（`attach.rs`），要使用者之後又勾過一次才代過。
 //!   勾上的同一筆也看底下已經停著的（`pass_waiting_children`），只推得動「停在核准計畫、只有統籌這個勾過得了」的：
@@ -42,6 +43,7 @@
 //! - 取消勾 merge 的同一筆清掉 `prs.carried_head`（`migrations/015_stage_four.sql` 的 `prs` 註解）：
 //!   不清的話，併過主分支之後收回同意會沒有用。
 
+use super::brief::plan_older;
 use super::{
     Change, GONE_STEP, Loaded, change_of, checked, frozen, load, look, note_on_lead, parse_state,
     plan_move, rearrange::lead_of, seen_same, stopped_at, thaw, unchanged, walk,
@@ -663,7 +665,9 @@ pub(super) fn plan_would_pass(
     if through_on(conn, job)? {
         return Ok(Some(GrantWhat::Through));
     }
-    let by_lead = lead_plan(conn, job, frozen)? && reviewed_as_is(conn, job, table)?;
+    let by_lead = lead_plan(conn, job, frozen)?
+        && reviewed_as_is(conn, job, table)?
+        && !plan_older(conn, job, table, &state.status, false)?;
     Ok(by_lead.then_some(GrantWhat::ChildrenPlan))
 }
 
@@ -742,15 +746,16 @@ pub(in crate::store) fn plan_agreed(
 }
 
 /// 還沒走到核准計畫時：眼前這份審過之後，由哪一種授權代過；沒有是 `None`。這件自己的過得了就是自己的，跟 `plan_would_pass` 同一個先後。
-/// 統籌工作的勾不看計畫是勾之前還之後交的。`at` 是現在在第幾格：審過了、還沒走到核准計畫的，那次審查還要算數（`reviewed_as_is`）；
-/// 還沒走過審計畫的（包括退回重問方向的）之後會再審一次，不看上一次。
+/// 統籌工作的勾不看計畫是勾之前還之後交的。看現在在第幾格：審過了、還沒走到核准計畫的，那次審查還要算數（`reviewed_as_is`）；
+/// 還沒走過審計畫的（包括退回重問方向的）之後會再審一次，不看上一次。`suppose`：假設現在就換目標（`plan_older`）。
 pub(super) fn plan_passes_by(
     conn: &Connection,
     job: JobId,
     frozen: &Frozen,
-    at: Option<usize>,
+    status: &Status,
+    suppose: bool,
 ) -> Result<Option<GrantWhat>, StoreError> {
-    let table = &frozen.table;
+    let (table, at) = (&frozen.table, look::step_of(status));
     let last = reviews_plan(table).into_iter().max();
     if last.is_some() {
         if given(conn, job, GrantWhat::Plan)? && !agreed_after_plan(conn, job, table, at)? {
@@ -761,8 +766,23 @@ pub(super) fn plan_passes_by(
         }
     }
     let reviewed = at.zip(last).is_some_and(|(at, review)| at > review);
-    let by_lead = lead_plan(conn, job, frozen)? && (!reviewed || reviewed_as_is(conn, job, table)?);
+    let by_lead = lead_plan(conn, job, frozen)?
+        && (!reviewed || reviewed_as_is(conn, job, table)?)
+        && !plan_older(conn, job, table, status, suppose)?;
     Ok(by_lead.then_some(GrantWhat::ChildrenPlan))
+}
+
+/// 統籌工作的勾本來會代過，因為眼前這份是照舊目標寫的才停下（`plan_older`）；退回重寫的那份照過。別種授權過得了的不算。
+/// 只在還沒過核准計畫、統籌的勾管得到時問（`cmd_job/act.rs`）。
+pub(in crate::store) fn stops_for_old_goal(
+    conn: &Connection,
+    job: JobId,
+    frozen: &Frozen,
+    state: &Job,
+) -> Result<bool, StoreError> {
+    let status = &state.status;
+    Ok(plan_older(conn, job, &frozen.table, status, false)?
+        && plan_passes_by(conn, job, frozen, status, false)?.is_none())
 }
 
 /// 眼前這份計畫交了才勾〔計畫審過就直接做〕：這個勾過不了這份，退回重寫的才會自己過。

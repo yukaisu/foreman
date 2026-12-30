@@ -16,6 +16,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::criteria::{Criteria, Locked};
+use foreman_core::decide::Swap;
 use foreman_core::decide::{
     ChildSpec, EditorPick, Effect, Feedback, Job, Note, ResolvedIn, Skip, Status, Wake, WakeSeen,
     WakeWhy, Was, Why,
@@ -928,6 +929,25 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"plan_look_set","who":"review","why":"會刪資料","risk_from":"low"}"#,
         ),
         (
+            Note::BriefChanged {
+                who: "editor".into(),
+                purpose: Some(Swap {
+                    from: None,
+                    to: "看得到哪家店有貨".into(),
+                }),
+                about: Some(Swap {
+                    from: Some("舊的".into()),
+                    to: "新的".into(),
+                }),
+                why: "他說的".into(),
+                clash: Some("計畫第 2 節".into()),
+            },
+            concat!(
+                r#"{"kind":"brief_changed","who":"editor","purpose":{"to":"看得到哪家店有貨"},"#,
+                r#""about":{"from":"舊的","to":"新的"},"why":"他說的","clash":"計畫第 2 節"}"#
+            ),
+        ),
+        (
             Note::PlanLookCleared { risk_to: None },
             r#"{"kind":"plan_look_cleared"}"#,
         ),
@@ -1147,6 +1167,7 @@ fn note_index(note: &Note) -> usize {
         Note::WaitOver { .. } => 55,
         Note::Reopened { .. } => 56,
         Note::TypeChanged { .. } => 57,
+        Note::BriefChanged { .. } => 58,
     }
 }
 
@@ -1200,7 +1221,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 58, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 59, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

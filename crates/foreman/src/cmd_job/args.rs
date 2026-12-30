@@ -5,6 +5,7 @@
 //! 打錯回一句中文，由呼叫的一方印用法、結束碼 2。
 //! `--not-before` 只在這裡認格式；「+2h」從現在算幾點，由開工作那一段用它的時鐘算。
 
+use super::edit::EditCmd;
 use crate::engine::program::github::issue;
 use crate::store::codes::{self, Code};
 use crate::store::{BlockWrite, JobId, Millis, SettleHow, Words};
@@ -108,6 +109,12 @@ pub enum Cmd {
         job: JobId,
         seen: i64,
         why: Option<Words>,
+        db: Option<PathBuf>,
+    },
+    /// 換掉目標、說明；沒給 `--seen` 只看。
+    Edit {
+        job: JobId,
+        cmd: EditCmd,
         db: Option<PathBuf>,
     },
     Give {
@@ -273,6 +280,9 @@ struct Raw {
     /// `--set`、`--note-file` 的檔路徑，原樣留著（不一定是 UTF-8）。
     set: Option<OsString>,
     note_file: Option<OsString>,
+    purpose_file: Option<OsString>,
+    about_file: Option<OsString>,
+    clash_file: Option<OsString>,
     under: Option<String>,
     given: Vec<String>,
     after: Vec<String>,
@@ -285,7 +295,7 @@ struct Raw {
 pub const SWITCHES: [&str; 4] = ["--now", "--trial", "--no-issue", "--off"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 30] = [
+const FLAGS: [&str; 33] = [
     "--db",
     "--project",
     "--title",
@@ -295,6 +305,9 @@ const FLAGS: [&str; 30] = [
     "--reason",
     "--note",
     "--note-file",
+    "--purpose-file",
+    "--about-file",
+    "--clash-file",
     "--moved-from",
     "--after",
     "--not-after",
@@ -360,6 +373,14 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "attach" => &["--db", "--under", "--seen", "--why"],
         "wait" => &["--db", "--seen", "--after", "--not-after", "--why"],
         "hold-plan" => &["--db", "--seen", "--why", "--off"],
+        "edit" => &[
+            "--db",
+            "--purpose-file",
+            "--about-file",
+            "--clash-file",
+            "--why",
+            "--seen",
+        ],
         "criteria" => &["--db", "--set", "--why", "--seen"],
         "settle" => &["--db", "--done", "--drop", "--job", "--said"],
         "take-back" => &["--db", "--why"],
@@ -522,6 +543,40 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 job: job_id(&job)?,
                 seen: seen(raw.seen, "job hold-plan")?,
                 why,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "edit" => {
+            let [job] = take(raw.positional, "job edit 後面要接工作編號")?;
+            if raw.purpose_file.is_none() && raw.about_file.is_none() {
+                return Err(
+                    "job edit 要給 --purpose-file <寫著新目標的檔> 或 --about-file <寫著新說明的檔>，至少一個"
+                        .to_string(),
+                );
+            }
+            let write = match raw.seen {
+                // 只看時多給的當打錯：帶的人以為改了。
+                None if raw.why.is_some() || raw.clash_file.is_some() => {
+                    return Err(
+                        "job edit 要改才給 --why、--clash-file，而且要跟 --seen <你看到的版本號> 一起給"
+                            .to_string(),
+                    );
+                }
+                None => None,
+                Some(n) => {
+                    let why = (raw.why.as_deref().and_then(Words::new))
+                        .ok_or("job edit 給了 --seen 就要給 --why <他為什麼要改>，不能是空白")?;
+                    Some((seen(Some(n), "job edit")?, why))
+                }
+            };
+            Ok(Cmd::Edit {
+                job: job_id(&job)?,
+                cmd: EditCmd {
+                    purpose: raw.purpose_file.map(PathBuf::from),
+                    about: raw.about_file.map(PathBuf::from),
+                    clash: raw.clash_file.map(PathBuf::from),
+                    write,
+                },
                 db: raw.db.map(PathBuf::from),
             })
         }
@@ -857,6 +912,9 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--said" => once(&mut raw.said, lossy()).ok_or_else(twice)?,
             "--set" => once(&mut raw.set, value.clone()).ok_or_else(twice)?,
             "--note-file" => once(&mut raw.note_file, value.clone()).ok_or_else(twice)?,
+            "--purpose-file" => once(&mut raw.purpose_file, value.clone()).ok_or_else(twice)?,
+            "--about-file" => once(&mut raw.about_file, value.clone()).ok_or_else(twice)?,
+            "--clash-file" => once(&mut raw.clash_file, value.clone()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
             "--after" => raw.after.push(lossy()),
             "--not-after" => raw.not_after.push(lossy()),

@@ -318,6 +318,8 @@ fn the_inbox_has_no_way_to_agree_ahead() {
             "rearrange",
             // 計畫要使用者本人看：標上是多停一次；拿掉只收你本人，也不給任何授權（要先在網頁勾過才會往下走）。
             "hold_plan",
+            // 換目標、說明：不碰任何一種同意，計畫、完成條件、停在哪都不動。
+            "edit_brief",
             "pick_upgrade",
             "undo_upgrade",
             "set_criteria",

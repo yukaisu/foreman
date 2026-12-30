@@ -16,7 +16,7 @@ pub use crate::store::chat::{AiSaid, ChatLine, Heard};
 use crate::store::said::Image;
 pub use crate::store::said::{Answered, Goes, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
 use crate::store::talks::JobTalk;
-use crate::store::{JobId, Millis};
+use crate::store::{GoalChanged, JobId, Millis};
 use foreman_core::card::Card;
 use foreman_core::criteria::ByChecks;
 use foreman_core::decide::ChildSpec;
@@ -259,6 +259,9 @@ pub struct LeadBrief {
     pub purpose: Option<String>,
     #[serde(default)]
     pub about: Option<String>,
+    /// 同 `OrderBrief` 那欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_changed: Option<GoalChanged>,
     /// 組題目的這一刻，也印在題目上：AI 排的時間從這裡算。舊的派工單沒有，是 0，題目不印。
     #[serde(default)]
     pub now: i64,
@@ -369,6 +372,9 @@ pub struct OrderBrief {
     pub purpose: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// 目標、說明改過時，哪幾份是照舊的寫的；沒改過、舊的派工單是空的，題目不提。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_changed: Option<GoalChanged>,
     /// 對應的 GitHub 工作單，合併後由程式關掉；沒有是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<i64>,
@@ -387,7 +393,7 @@ pub struct OrderBrief {
     pub mockup: Option<OrderMockup>,
     /// 使用者中途說過的話，舊的在前，從哪裡算起見 `store::said` 的 `mockup_talk`：先讀到的那個 AI 讀了就算送到，
     /// 不印給後面的格子就沒有人照做。寫計畫、審計畫、實作、審程式、交接的格子有。
-    /// 不放進 `mockup`：圖複製不成時那一欄會整個拿掉。
+    /// 不放進 `mockup`：圖複製不成時那一欄會整個拿掉。改目標之前說的那幾句，前面已經標好（`store::said_before`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mockup_talk: Vec<String>,
     /// 使用者在編輯器裡談過時 AI 記的筆記：審計畫的格子是寫那份計畫時的那份，其他格子是最新一份，拍圖的不給。沒談過是空的，不印。

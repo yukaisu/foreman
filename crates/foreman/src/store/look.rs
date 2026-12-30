@@ -118,7 +118,7 @@ pub(in crate::store) fn look_of(
     } else if at_gate {
         grant::plan_would_pass(conn, job, frozen, state)?
     } else {
-        grant::plan_passes_by(conn, job, frozen, step_of(&state.status))?
+        grant::plan_passes_by(conn, job, frozen, &state.status, false)?
     };
     let off = if late {
         Off::Later
@@ -430,6 +430,8 @@ impl PlanStops {
 pub enum WhichPlan {
     /// 眼前這份；還沒寫的，就是正要寫的那份。
     Now,
+    /// 同上，假設現在就換掉目標或說明（`job edit` 只看的那次）。
+    NowIfEdited,
     /// 之後寫的（還沒交出題目的、退回重寫的）。
     Later,
 }
@@ -470,11 +472,12 @@ pub(in crate::store) fn plan_will_stop(
     let agreed = match which {
         WhichPlan::Later => stops.agreed_by_any(),
         // 已經停在那裡、或交回的完成條件跟核准過的不同：哪一種授權、風險低都不代過。
-        WhichPlan::Now if at_plan_gate(table, state) || replaces_locked(table, state, gate) => {
+        _ if at_plan_gate(table, state) || replaces_locked(table, state, gate) => {
             return Ok(WillStop::Stops);
         }
-        WhichPlan::Now => {
-            grant::plan_passes_by(conn, job, frozen, step_of(&state.status))?.is_some()
+        _ => {
+            let edited = which == WhichPlan::NowIfEdited;
+            grant::plan_passes_by(conn, job, frozen, &state.status, edited)?.is_some()
         }
     };
     if agreed {

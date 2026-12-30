@@ -19,10 +19,10 @@ use super::wire::{self, Ask, AskWaiting, LIMIT, NewAsk, Reply, Request, Waiting}
 use crate::store::talks::TalkWrite;
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
-    AccountWrite, Act, Applied, BlockDone, BlockWrite, By, ChoreDrop, ChoreDropped, DropTrial,
-    Dropped, EditAct, JobId, LookAct, MoveAct, NewJob, PickAct, Project, Publish, Published,
-    RearrangeAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack,
-    UndoAct, Words,
+    AccountWrite, Act, Applied, BlockDone, BlockWrite, BriefAct, By, ChoreDrop, ChoreDropped,
+    DropTrial, Dropped, EditAct, JobId, LookAct, MoveAct, NewJob, PickAct, Project, Publish,
+    Published, RearrangeAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct,
+    TookBack, UndoAct, Words,
 };
 use crate::web::pair::PairCode;
 use crate::who::{self, Kind};
@@ -303,6 +303,28 @@ impl Door {
         act.editor = self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().look(act),
+            Door::Daemon { .. } => {
+                human(seen)?;
+                self.ask(Some(job), ask)
+            }
+        }
+    }
+
+    /// 換掉目標、說明。走通道時一律記成指令。
+    pub fn edit_brief(&self, mut act: BriefAct) -> Result<Applied, StoreError> {
+        let seen = act.actor.seen();
+        let job = act.job;
+        let ask = Ask::EditBrief {
+            job,
+            purpose: act.purpose.clone(),
+            about: act.about.clone(),
+            clash: act.clash.clone(),
+            why: act.why.clone(),
+            seen: seen.unwrap_or_default(),
+        };
+        act.editor = self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().edit_brief(act),
             Door::Daemon { .. } => {
                 human(seen)?;
                 self.ask(Some(job), ask)

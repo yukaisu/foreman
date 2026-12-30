@@ -255,7 +255,10 @@ fn what_the_ai_changed_is_never_told_as_your_words() {
     let mut w = World::empty("criteria_again_said");
     let id = at_code(&mut w, "it", By3::You, AGAIN);
     write_again(&w, id, second());
-    let said = |w: &World| w.reader.mockup_talk(&now(w, id).row, true).unwrap().said;
+    let said = |w: &World| -> Vec<String> {
+        let talk = w.reader.mockup_talk(&now(w, id).row, true).unwrap();
+        talk.said.into_iter().map(|(_, text)| text).collect()
+    };
     assert!(said(&w).is_empty(), "{:?}", said(&w));
     edit(&w, id, list(&["第一列是欄名", "3 秒內完成", "檔名有日期"]));
     let one = "改完成條件：加上「檔名有日期」，原因：我想的";

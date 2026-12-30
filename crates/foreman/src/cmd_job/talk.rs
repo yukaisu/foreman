@@ -147,19 +147,38 @@ fn read_later(reader: &Reader, r: &Readable) -> Result<bool, StoreError> {
     Ok(is_lead(Some(table)) || table.steps.iter().skip(from).any(gets))
 }
 
-/// 存了筆記也不會有 AI 照做時，要請使用者做什麼（不帶句號）；已經結束的是 `None`。由上往下，中了就停。
-pub fn unheeded(
-    reader: &Reader,
-    r: &Readable,
-    panel: &Panel,
-) -> Result<Option<String>, StoreError> {
+/// 現在改了主意（存了筆記、換了目標），後面有沒有 AI 照做、要使用者按哪一顆。存筆記（`unheeded`）與換目標（`edit.rs`）
+/// 問同一支、各自組句。
+pub enum Heed {
+    /// 走完或放棄了，或讀不到步驟表。
+    Ended,
+    /// 指揮線：下次起來看才讀。
+    Lead,
+    /// 不會再改了；`wraps` 是後面還有交接的 AI，裡面是它收不收剩下的事。
+    Over { wraps: Option<bool> },
+    /// 停在退得回的關卡，要他按 `back` 才會重寫。`goes`：現在按得到（不用先開始）。
+    Back {
+        step: usize,
+        ask: GateAsk,
+        back: &'static str,
+        goes: bool,
+    },
+    /// 停在合併那格沒做完：先在〔對話〕說，再照 `press` 按。
+    Merge { press: String },
+    /// 後面有 AI 會照著寫。
+    Later,
+    /// 後面沒有格子會重寫，要在〔對話〕說。`retry`：也可以用 `job retry --send-back`。
+    Say { retry: bool },
+}
+
+/// 由上往下，中了就停。
+pub fn heed(reader: &Reader, r: &Readable, panel: &Panel) -> Result<Heed, StoreError> {
     let status = &r.row.job.status;
     let Some(table) = r.table.as_ref().filter(|_| !ended(r)) else {
-        return Ok(None);
+        return Ok(Heed::Ended);
     };
     if is_lead(Some(table)) {
-        let said = "存筆記不會叫醒它的 AI；要它馬上照做，請他在〔對話〕說";
-        return Ok(Some(said.to_string()));
+        return Ok(Heed::Lead);
     }
     let pr = reader.pr_row(r.row.id)?;
     let pr = pr.as_ref().map(|p| p.state.as_str());
@@ -169,17 +188,12 @@ pub fn unheeded(
     if over(status, Some(table), pr) {
         // 後面還有交接的 AI：它讀得到，會交代談定了沒做的。
         let wraps = (table.steps.iter().skip(from)).find_map(|s| match &s.body {
-            Body::Ai { gives, .. } if gives.iter().any(|g| g == HANDOFF) => Some(gives),
+            Body::Ai { gives, .. } if gives.iter().any(|g| g == HANDOFF) => {
+                Some(gives.iter().any(|g| g == LEFTOVERS))
+            }
             _ => None,
         });
-        let said = match wraps {
-            Some(gives) if gives.iter().any(|g| g == LEFTOVERS) => {
-                "這件不會再改；談定了沒做的，交接的 AI 會列成剩下的事"
-            }
-            Some(_) => "這件不會再改；談定了沒做的，交接的 AI 會寫進交接",
-            None => "這件不會再改，存的只有下次接手看得到；要改請另開一件",
-        };
-        return Ok(Some(said.to_string()));
+        return Ok(Heed::Over { wraps });
     }
     if let Status::WaitingYou {
         step,
@@ -198,15 +212,12 @@ pub fn unheeded(
         if let Some((back, _)) = back
             && (ask != GateAsk::Kind(GateKind::FirstTake) || !topic(table))
         {
-            return Ok(Some(format!(
-                "這件停在{}等他：談定的跟眼前那份不同時，只存筆記不會改，要{}按{back}，貼上要改的那段",
-                Steps::new(Some(table)).titled(*step),
-                if goes {
-                    "請他"
-                } else {
-                    "先開始，再請他"
-                },
-            )));
+            return Ok(Heed::Back {
+                step: *step,
+                ask,
+                back,
+                goes,
+            });
         }
     }
     if merge_stuck(status, table, pr)
@@ -228,17 +239,15 @@ pub fn unheeded(
         };
         // 兩種都沒有的照下面。
         if let Some(press) = press {
-            return Ok(Some(format!(
-                "只存筆記不會改，請他先在〔對話〕說，{start}{press}"
-            )));
+            let press = format!("{start}{press}");
+            return Ok(Heed::Merge { press });
         }
     }
     let mut ahead = (table.steps.iter().enumerate()).skip(from);
     // 後面有 AI 會照著寫。有條件的格子（示意圖）可能會跳過，不算。
     if ahead.any(|(n, s)| s.when.is_empty() && heeds(table, n)) {
-        return Ok(None);
+        return Ok(Heed::Later);
     }
-    let mut said = "只存筆記不會改，要改請他在〔對話〕說".to_string();
     let broken = matches!(
         status,
         Status::WaitingYou {
@@ -246,10 +255,47 @@ pub fn unheeded(
             ..
         }
     );
-    if broken && sends_back_to_ai(table, from) {
-        said.push_str("；或由你下 `job retry --send-back`，他說了才下");
-    }
-    Ok(Some(said))
+    let retry = broken && sends_back_to_ai(table, from);
+    Ok(Heed::Say { retry })
+}
+
+/// 存了筆記也不會有 AI 照做時，要請使用者做什麼（不帶句號）；已經結束的是 `None`。
+pub fn unheeded(
+    reader: &Reader,
+    r: &Readable,
+    panel: &Panel,
+) -> Result<Option<String>, StoreError> {
+    Ok(match heed(reader, r, panel)? {
+        Heed::Ended | Heed::Later => None,
+        Heed::Lead => Some("存筆記不會叫醒它的 AI；要它馬上照做，請他在〔對話〕說".to_string()),
+        Heed::Over { wraps } => Some(
+            match wraps {
+                Some(true) => "這件不會再改；談定了沒做的，交接的 AI 會列成剩下的事",
+                Some(false) => "這件不會再改；談定了沒做的，交接的 AI 會寫進交接",
+                None => "這件不會再改，存的只有下次接手看得到；要改請另開一件",
+            }
+            .to_string(),
+        ),
+        Heed::Back {
+            step, back, goes, ..
+        } => Some(format!(
+            "這件停在{}等他：談定的跟眼前那份不同時，只存筆記不會改，要{}按{back}，貼上要改的那段",
+            Steps::new(r.table.as_ref()).titled(step),
+            if goes {
+                "請他"
+            } else {
+                "先開始，再請他"
+            },
+        )),
+        Heed::Merge { press } => Some(format!("只存筆記不會改，請他先在〔對話〕說，{press}")),
+        Heed::Say { retry } => {
+            let mut said = "只存筆記不會改，要改請他在〔對話〕說".to_string();
+            if retry {
+                said.push_str("；或由你下 `job retry --send-back`，他說了才下");
+            }
+            Some(said)
+        }
+    })
 }
 
 /// 不會再改了：已經合併，或停在收尾。接手說明也用它，才不會一邊叫他改、一邊說要另開一件。
