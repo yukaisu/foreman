@@ -156,9 +156,9 @@ function checkPanel(p, where) {
     for (const k of ['red', 'skipped', 'flaky']) assert.ok(Array.isArray(p.tests[k]) && p.tests[k].every(isStr), `${where}.tests.${k}`);
   }
   if (p.risk) {
-    keysAre(p.risk, ['value', 'why', 'first', 'plan_shown', 'will_stop', 'by_you', 'goal_old'], `${where}.risk`);
+    keysAre(p.risk, ['value', 'why', 'first', 'plan_shown', 'will_stop', 'by_you'], `${where}.risk`);
     assert.ok(RISKS.includes(p.risk.value) && (p.risk.why === null || isStr(p.risk.why)) && (p.risk.first === null || RISKS.includes(p.risk.first)) && typeof p.risk.plan_shown === 'boolean', `${where}.risk`);
-    assert.ok((p.risk.will_stop === null || typeof p.risk.will_stop === 'boolean') && typeof p.risk.by_you === 'boolean' && typeof p.risk.goal_old === 'boolean', `${where}.risk 的 will_stop、by_you、goal_old`);
+    assert.ok((p.risk.will_stop === null || typeof p.risk.will_stop === 'boolean') && typeof p.risk.by_you === 'boolean', `${where}.risk 的 will_stop、by_you`);
   }
   if (p.judged) {
     keysAre(p.judged, ['at', 'text', 'next_at', 'stale'], `${where}.judged`);
@@ -438,18 +438,6 @@ test('做到好開著時：〔開始〕〔這次照樣審完合併〕不再說�
   }
   assert.equal(sentBackSay(on)(), '完成：做到好停了，改完會停下給你看');
   assert.equal(sentBackSay(off), undefined);
-});
-
-test('「風險」停不停：換過目標、統籌工作的勾過不了眼前這份的，寫會停；標了的、步驟表說不停的照舊', () => {
-  const lead = { lead_plan: true, parent: { id: 20, title: '門市庫存上線' } };
-  const said = (job, will_stop, locked) => riskStop(job, { will_stop, goal_old: true }, locked)?.join('');
-  const want = '目標或說明換過，現在這份計畫是照舊的寫的：審過會停下給你看；退回重寫的那份審過就往下做，除非審計畫的 AI 說要先給你看。';
-  assert.equal(said(lead, true), want);
-  assert.equal(said(lead, true, true), `${want}核准過的完成條件有變會先停下。`);
-  // 自己的勾按晚了，也過不了這份。
-  assert.equal(said({ ...lead, grants: { plan: true } }, true), want);
-  assert.equal(said({ ...lead, look: { who: 'you', late: false, off: 'low' } }, true), '標了要你本人看：計畫寫好一定會停下給你看。');
-  assert.match(said(lead, false), /^所以計畫寫好不會再停下給你看/);
 });
 
 test('方向確認頁的「風險」停不停：標了一定停，再看做到好、計畫審過就直接做，最後才照 will_stop', () => {

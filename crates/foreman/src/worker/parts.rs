@@ -383,16 +383,18 @@ fn push_goal_changed(text: &mut String, b: &OrderBrief, order: &Order) {
         let mut texts = order.reads.iter().flat_map(|r| &r.texts);
         texts.any(|t| t.kind == kind)
     };
-    let what = g.what();
     // 小修的示意圖在使用者按〔開始〕之後畫：照「要改什麼」，不然圖照新的、程式照舊的。
     let writes = gives(PLAN) || (gives(MOCKUP) && !g.small);
+    // 各從那份的題目交出去的時候算改了哪幾樣。
+    let direction = g.direction_old.map(|at| g.what_since(at));
+    let plan_old = g.plan_old.map(|at| g.what_since(at));
     let then = if b.no_changes || gives("direction") || gives(TAKE) {
         String::new()
-    } else if writes && g.direction_old {
+    } else if let Some(what) = direction.filter(|_| writes) {
         format!("\n方向是照舊的{what}寫的：跟現在的{what}不同時，照現在的，把不同的地方寫出來。")
     } else if writes {
         String::new()
-    } else if g.plan_old {
+    } else if let Some(what) = plan_old {
         let plan = if g.small {
             "「要改什麼」"
         } else {
@@ -402,7 +404,7 @@ fn push_goal_changed(text: &mut String, b: &OrderBrief, order: &Order) {
             "\n{plan}開始寫的時候還是舊的{what}，使用者沒有退回：照{plan}做、照{plan}審，不要補做，也不要因此判不過；\
              跟現在的{what}對不上的地方列在交回來的說明裡。使用者另外說過要改的，照他說的。"
         )
-    } else if g.direction_old && gives(REVIEW) && reads(PLAN) && !reads(PR) {
+    } else if let Some(what) = direction.filter(|_| gives(REVIEW) && reads(PLAN) && !reads(PR)) {
         format!("\n方向是照舊的{what}寫的：範圍照現在的{what}審，計畫跟方向不同不算錯。")
     } else {
         String::new()

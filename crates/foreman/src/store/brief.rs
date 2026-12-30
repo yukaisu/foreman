@@ -18,7 +18,7 @@ use super::reopen::opened_from;
 use super::{Change, Loaded, checked, frozen, load, parse_state, unchanged};
 use crate::digest::WARNING;
 use crate::store::read::{Reader, shown_shas, text_handed_at};
-use crate::store::said::Answered;
+use crate::store::said::{Answered, REPLIED};
 use crate::store::{Actor, Applied, BriefAct, JobId, Millis, StoreError, Words};
 use foreman_core::decide::{Feedback, Note, Status, Swap, shown_criteria};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
@@ -56,43 +56,58 @@ pub struct BriefLook {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalChanged {
     pub at: Millis,
-    /// 改了哪幾樣：先前寫的那份的題目交出去之後，每一次都算；沒有照舊寫的就是最後那次。
-    /// 只看最後那次的話，先換目標、再補一句說明，題目就不會說計畫是照舊目標寫的。
+    /// 各自最後一次改是什麼時候；沒改過是空的。
     #[serde(default)]
-    pub purpose: bool,
+    pub purpose: Option<Millis>,
     #[serde(default)]
-    pub about: bool,
+    pub about: Option<Millis>,
     /// 步驟表沒有寫計畫那格（小修）：照著做的是「要改什麼」。
     #[serde(default)]
     pub small: bool,
-    /// 現在那份計畫（小修是「要改什麼」）、方向的題目是改之前交出去的；還沒有那份是假的。
+    /// 現在那份計畫（小修是「要改什麼」）、方向的題目在改之前就交出去了：何時交的。沒有那份、改之後才交的是空的。
     #[serde(default)]
-    pub plan_old: bool,
+    pub plan_old: Option<Millis>,
     #[serde(default)]
-    pub direction_old: bool,
+    pub direction_old: Option<Millis>,
 }
 
 impl GoalChanged {
-    /// 改了什麼。
-    pub fn what(&self) -> &'static str {
-        match (self.purpose, self.about) {
+    /// 從 `since` 起改了哪幾樣。計畫、方向、每一句話各從自己那時候算：先換目標、再補一句說明，計畫是照舊的目標和說明寫的，
+    /// 中間說的那句卻只在說明改之前。
+    pub fn what_since(&self, since: Millis) -> &'static str {
+        let after = |at: Option<Millis>| at.is_some_and(|at| at >= since);
+        match (after(self.purpose), after(self.about)) {
             (true, true) => "目標和說明",
             (false, true) => "說明",
             _ => "目標",
         }
     }
 
-    /// 改之前說的話前面標的字。標在前面：太長的舊話會截掉後面。
-    pub fn tag(&self) -> String {
-        format!("（改{}之前說的）", self.what())
+    /// 從最早那份舊的寫的起改了哪幾樣；沒有舊的就是最後那次改的。
+    pub fn what(&self) -> &'static str {
+        let since = (self.plan_old.into_iter()).chain(self.direction_old).min();
+        self.what_since(since.unwrap_or(self.at))
     }
+
+    /// 題目第一句提到的標記。目標與說明不同時候改的，每句標的不一樣，寫成「改…」。
+    pub fn tag(&self) -> String {
+        match (self.purpose, self.about) {
+            (Some(a), Some(b)) if a != b => "（改…之前說的）".to_string(),
+            _ => tag(self.what()),
+        }
+    }
+}
+
+/// 改之前說的話前面標的字。標在前面：太長的舊話會截掉後面。
+fn tag(what: &str) -> String {
+    format!("（改{what}之前說的）")
 }
 
 /// `at` 說的話要標什麼：沒改過、改之後才說的是空的。
 pub fn said_before(changed: Option<&GoalChanged>, at: Millis) -> String {
     changed
         .filter(|g| at < g.at)
-        .map_or(String::new(), GoalChanged::tag)
+        .map_or(String::new(), |g| tag(g.what_since(at + 1)))
 }
 
 /// 目標、說明。
@@ -378,7 +393,8 @@ impl Reader {
             );
             a.text.insert_str(0, &tag);
         }
-        let said = |f: &Feedback| match f.by_you {
+        // 程式替他寫的那句（`REPLIED`）不算他說的。
+        let said = |f: &Feedback| match f.by_you && f.reason != REPLIED {
             true => mark(&|n| matches!(n, Note::Rejected { note, .. } if *note == f.reason)),
             false => String::new(),
         };
@@ -410,15 +426,15 @@ impl Reader {
             true => direction,
             false => older(conn, job, PLAN, at)?,
         };
-        let since = plan.or(direction).unwrap_or(at);
-        let after = || changes.iter().filter(|c| c.0 >= since);
+        let last =
+            |is: fn(&(Millis, bool, bool)) -> bool| changes.iter().find(|c| is(c)).map(|c| c.0);
         Ok(Some(GoalChanged {
             at,
-            purpose: after().any(|c| c.1),
-            about: after().any(|c| c.2),
+            purpose: last(|c| c.1),
+            about: last(|c| c.2),
             small,
-            plan_old: plan.is_some(),
-            direction_old: direction.is_some(),
+            plan_old: plan,
+            direction_old: direction,
         }))
     }
 

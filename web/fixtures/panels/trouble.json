@@ -31,7 +31,7 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": {"value": "low", "why": "只改購物車頁的排法，不動結帳與付款。", "first": "low", "plan_shown": false, "will_stop": false, "by_you": false, "goal_old": false},
+      "risk": {"value": "low", "why": "只改購物車頁的排法，不動結帳與付款。", "first": "low", "plan_shown": false, "will_stop": false, "by_you": false},
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "470": {
@@ -47,7 +47,7 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": {"value": "high", "why": "會改到結帳頁的金額，算錯顧客會付錯錢。", "first": "high", "plan_shown": false, "will_stop": true, "by_you": false, "goal_old": false},
+      "risk": {"value": "high", "why": "會改到結帳頁的金額，算錯顧客會付錯錢。", "first": "high", "plan_shown": false, "will_stop": true, "by_you": false},
       "judged": null, "denied": null,
       "ci_files": null, "paused_work": null
     },
@@ -208,7 +208,7 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": {"value": "high", "why": "會用到正式帳號，寫錯會停掉門市的庫存。", "first": "high", "plan_shown": false, "will_stop": true, "by_you": false, "goal_old": false},
+      "risk": {"value": "high", "why": "會用到正式帳號，寫錯會停掉門市的庫存。", "first": "high", "plan_shown": false, "will_stop": true, "by_you": false},
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "462": {

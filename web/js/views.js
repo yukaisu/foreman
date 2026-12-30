@@ -994,8 +994,6 @@ export function riskStop(job, risk, locked = false) {
   const but = locked ? CHANGED_STOPS : '';
   if (job.look) return ['標了要你本人看：計畫寫好', '一定會停下給你看', '。'];
   const by = job.through ? '做到好開著' : risk.will_stop === true ? passedBy(job) : null;
-  // 開始寫之後才換過目標或說明：統籌工作的勾過不了眼前這份。
-  if (by && risk.goal_old === true) return ['目標或說明換過，現在這份計畫是照舊的寫的：審過', '會停下給你看', `；退回重寫的那份審過就往下做，${UNLESS_ASKED}。${but}`];
   if (by) return [`${by}：計畫審過就往下做，不會停下給你看，${UNLESS_ASKED}。${but}`];
   if (risk.will_stop === true) return ['計畫寫好會先停下給你看。'];
   return risk.will_stop === false ? ['所以計畫寫好', '不會再停下給你看', `，審查過了就直接開始寫程式，${UNLESS_ASKED}。${but}`] : null;

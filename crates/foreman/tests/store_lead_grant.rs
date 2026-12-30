@@ -1328,13 +1328,9 @@ fn new_goal(w: &World, id: JobId) {
     w.h.edit_brief(act).unwrap();
 }
 
-/// 面板「風險」那格讀的 `goal_old`：統籌的勾過不了眼前這份，因為它照舊目標寫的。
+/// 統籌的勾過不了眼前這份，因為它照舊目標寫的（`job hold-plan --off` 印的那句問它）。
 fn goal_old(w: &World, id: JobId) -> bool {
-    let ask = foreman::web::source::Ask::Job(id);
-    let Ok(all) = foreman::web::data::panel(&w.reader, ask, store_common::NOW) else {
-        panic!("面板讀不到");
-    };
-    all["panel"]["risk"]["goal_old"].as_bool().unwrap()
+    w.reader.stops_for_old_goal(&now(w, id)).unwrap()
 }
 
 /// 換目標換在哪裡，統籌的勾還代不代過：開始寫計畫之前換的照過；寫到一半、審到一半、審過之後換的，那份都停下等使用者；
@@ -1376,7 +1372,7 @@ fn a_plan_written_for_the_old_goal_waits_for_the_user() {
                 later(w);
             }
             new_goal(w, id);
-            assert_eq!(goal_old(w, id), stops, "{when}：畫面說的");
+            assert_eq!(goal_old(w, id), stops, "{when}：拿掉標記時說的");
             later(w);
             says(w, id, WhichPlan::Now, stops);
             says(w, id, WhichPlan::Later, false);

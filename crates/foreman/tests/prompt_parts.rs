@@ -2018,7 +2018,8 @@ fn a_changed_goal_is_worded_for_each_step() {
         o.brief = Some(serde_json::from_value(brief.clone()).unwrap());
         let without = prompt_text(&o);
         brief["goal_changed"] = serde_json::json!({
-            "at": NOW, "purpose": true, "small": is("小"), "plan_old": is("計畫舊"), "direction_old": is("方向舊"),
+            "at": NOW, "purpose": NOW, "small": is("小"),
+            "plan_old": is("計畫舊").then_some(NOW), "direction_old": is("方向舊").then_some(NOW),
         });
         o.brief = Some(serde_json::from_value(brief).unwrap());
         let with = prompt_text(&o);
@@ -2058,7 +2059,7 @@ fn words_said_before_the_change_are_marked() {
         (false, true, "說明"),
         (true, true, "目標和說明"),
     ] {
-        let goal = serde_json::json!({"at": NOW, "purpose": purpose, "about": about});
+        let goal = serde_json::json!({"at": NOW, "purpose": purpose.then_some(NOW), "about": about.then_some(NOW)});
         for (gives, waiting) in [("pr", false), ("review", true)] {
             let mut o = worker_common::order("照下面做。", Vec::new());
             o.gives = vec![gives.to_string()];
@@ -2084,6 +2085,44 @@ fn words_said_before_the_change_are_marked() {
             has(&prompt_text(&o), &["使用者在編輯器裡談過這件，下面是"]);
         }
     }
+}
+
+/// 先換目標、再換說明：計畫、方向、每一句話各從自己那時候算改了什麼。方向問過目標才換、計畫是照新目標寫的，
+/// 只有方向那句提目標；兩次中間說的那句只標說明。
+#[test]
+fn two_changes_are_told_apart_for_each_part() {
+    let line = |at: i64, text: &str| foreman::store::chat::ChatLine { at, ..said(text) };
+    let (goal, about) = (NOW - 20, NOW - 10);
+    let ask = |gives: &str, plan: i64| {
+        let mut o = worker_common::order("照下面做。", Vec::new());
+        o.gives = vec![gives.to_string()];
+        o.chat = vec![
+            line(goal - 1, "最早"),
+            line(goal, "中間"),
+            line(about, "最後"),
+        ];
+        let brief = serde_json::json!({"title": "t", "goal_changed": {
+            "at": about, "purpose": goal, "about": about, "plan_old": plan, "direction_old": NOW - 30,
+        }});
+        o.brief = Some(serde_json::from_value(brief).unwrap());
+        prompt_text(&o)
+    };
+    let writes = ask("plan", goal + 1);
+    has(
+        &writes,
+        &[
+            "說的）（改目標和說明之前說的）最早\n",
+            "說的）（改說明之前說的）中間\n",
+            "說的）最後\n",
+            "或標了（改…之前說的）的話跟它不同時",
+            "方向是照舊的目標和說明寫的",
+        ],
+    );
+    has(&ask("pr", goal + 1), &["計畫開始寫的時候還是舊的說明，"]);
+    has(
+        &ask("pr", goal - 1),
+        &["計畫開始寫的時候還是舊的目標和說明，"],
+    );
 }
 
 /// 走一遍：正在寫計畫時換目標。那份算照舊的寫的，沒退回就照它做；退回重寫的那份不算，只剩方向是舊的。
