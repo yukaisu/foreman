@@ -57,7 +57,7 @@
 ---- merge
 - 停在合併那格沒做完，接下來由他在面板按：{buttons}。
 ---- press-merge
-- 只差他在面板按：{buttons}。
+- 接下來由他在面板按：{buttons}。
 ---- child-cancelled
 - 有一件子工作被取消了。剩下的照做按〔照樣做完剩下的〕，整件都不要按〔放棄整件〕。
 ---- after-cancelled

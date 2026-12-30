@@ -4168,6 +4168,11 @@ async function checkFixes(browser, srvUrl, doc) {
         const m = await measure(page);
         if (wide > 0 || m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}（按鈕排多 ${wide}px）、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
         await shot(page, `still-talking-${c.name}-${width}`);
+        // 窄的那張拍不到最下面的按鈕，捲過去再拍一張。
+        if (width < 1000) {
+          await page.$eval('#panel .pf', (e) => e.scrollIntoView({ block: 'end' }));
+          await shot(page, `still-talking-${c.name}-按鈕-${width}`);
+        }
       }
     }
     await page.unrouteAll({ behavior: 'ignoreErrors' });

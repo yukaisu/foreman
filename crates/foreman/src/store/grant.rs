@@ -1079,7 +1079,7 @@ pub(in crate::store) fn code_reviewed(
 
 /// 做到好照樣停下的十二種，依序看，第一個中的就是原因；認不出來、沒交、讀不懂都算中。
 /// PR 不是可合（還在檢查、被合掉、被關掉）時不回原因，但也不會過（`through_may_merge`）。
-/// 畫面寫「停在合併是因為什麼」讀的也是這一支。拿掉任何一種 `tests/store_through.rs` 會紅。
+/// 畫面寫「停在合併是因為什麼」讀的也是這一支。拿掉還在談、剛談定這兩種，`tests/store_still_talking.rs` 會紅；其他十種是 `tests/store_through.rs`。
 pub fn through_stop(
     conn: &Connection,
     job: JobId,
