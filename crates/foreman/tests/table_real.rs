@@ -673,7 +673,7 @@ fn criteria_prompts_ask_for_conditions_that_survive_other_merges() {
             assert!(own.contains(word), "{p} 沒寫「{word}」");
         }
         assert!(
-            foreman_core::criteria::commit_ids(&own).is_empty(),
+            foreman_core::criteria::commit_ids(own).is_empty(),
             "{p} 的示範自己寫了提交編號"
         );
     }
