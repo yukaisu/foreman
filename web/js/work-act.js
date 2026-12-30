@@ -27,12 +27,12 @@ export const WAITS = new Set(['B51', 'B73']);
 
 // 每種停下的主要那顆：由左到右第一個有的。出錯停下的照 footParts 標成主要的那顆，單選題自己畫。
 const MAIN = {
-  approve_plan: ['B14'], mockup: ['B17'], confirm_direction: ['B57'], confirm_start: ['B57'], first_take: ['B19'],
+  approve_plan: ['B14'], mockup: ['B17'], confirm_direction: ['B57'], confirm_start: ['B57'], first_take: ['B19'], conclusion: ['B95'],
   child_cancelled: ['B60'], all_done: ['B85'], report: ['B27'], by_hand: ['B29'], unreadable: ['B23'], other: ['B73', 'B72'],
   scope: ['B73', 'B22'], ci_files: ['B73'],
 };
 const FREE = ['B88', 'B33', 'B63', 'B34', 'B38', 'B39', 'B90'];
-const REVISE = new Set(['B70', 'B58', 'B26', 'B20', 'B18', 'B77']);
+const REVISE = new Set(['B70', 'B58', 'B26', 'B20', 'B18', 'B77', 'B96']);
 
 export const codeOf = (el) => el?.dataset?.button ?? el?.querySelector?.('[data-button]')?.dataset.button ?? null;
 const has = (el, cls) => el?.classList?.contains(cls) === true;

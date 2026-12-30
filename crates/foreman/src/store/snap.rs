@@ -11,11 +11,11 @@ use super::read::{RUN_COLUMNS, Reader, child_busy, ids_json, run_row};
 use super::said::{LineRow, TextRow};
 use super::wake::Judged;
 use super::{
-    HistoryRow, ItemRow, JobId, Look, Millis, Read, Readable, ReportRow, RunRow, StoreError,
-    ThroughStop, UpgradeRow, WaitOn,
+    Conclusion, HistoryRow, ItemRow, JobId, Look, Millis, Read, Readable, ReportRow, RunRow,
+    StoreError, ThroughStop, UpgradeRow, WaitOn,
 };
 use foreman_core::decide::{Status, Why};
-use foreman_core::said::{MOCKUP, SHOTS};
+use foreman_core::said::{HANDOFF, MOCKUP, SHOTS};
 use foreman_core::snapshot::Frozen;
 use foreman_core::start::{Gate, gate};
 use foreman_core::table::Table;
@@ -251,6 +251,8 @@ pub struct Side {
     /// 已經結束、而且是能重新開啟的那種（`store/reopen.rs` 的 `offered`）。
     pub reopen: bool,
     pub wait: Option<WaitNow>,
+    /// 停在關卡、交過結論的：現在是第幾版、給你看過沒有（`store/conclusion.rs`）。
+    pub conclusion: Option<Conclusion>,
 }
 
 impl Side {
@@ -732,6 +734,22 @@ impl<'a> Snap<'a> {
         for id in hit.into_inner() {
             if let Some(pr) = all.entry(id).or_default().pr.as_mut() {
                 pr.agreed = super::apply::grant::agreed(&self.reader.conn, id, false)?;
+            }
+        }
+        // 停著等你的才問；停的是不是看結論那關由畫面那邊看。
+        let stopped = std::cell::RefCell::new(Vec::new());
+        self.each(
+            &format!("SELECT id FROM jobs WHERE status = 'waiting_you' AND id {THESE}"),
+            ids,
+            |r| {
+                stopped.borrow_mut().push(r.get(0)?);
+                Ok(())
+            },
+        )?;
+        for id in stopped.into_inner() {
+            let side = all.entry(id).or_default();
+            if side.shown.contains_key(HANDOFF) {
+                side.conclusion = self.reader.conclusion(id)?;
             }
         }
         for id in super::apply::reopen::offered(&self.reader.conn, ids)? {

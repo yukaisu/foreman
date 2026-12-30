@@ -70,12 +70,13 @@ fn latest(conn: &Connection, job: JobId) -> Result<Option<(Conclusion, i64)>, St
     Ok(row.optional()?)
 }
 
-/// 記下「第 `n` 版給他看過了」。查與寫在同一筆交易：分開的話，中間交了新的一版會記錯版。同一版再記一次，換成新的那句。
+/// 記下「第 `n` 版給他看過了」，回那件的版本號（沒有加，通知網頁重抓要用）。查與寫在同一筆交易：分開的話，
+/// 中間交了新的一版會記錯版。同一版再記一次，換成新的那句。
 pub(in crate::store) fn write_seen(
     conn: &mut Connection,
     now: Millis,
     w: &SeenWrite,
-) -> Result<(), StoreError> {
+) -> Result<i64, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = load(&tx, w.job)?;
     let refused = |why: String| StoreError::ConclusionRefused { job: w.job, why };
@@ -113,7 +114,7 @@ pub(in crate::store) fn write_seen(
         params![w.job, run, said.as_str(), now],
     )?;
     tx.commit()?;
-    Ok(())
+    Ok(row.version)
 }
 
 /// 停在這一關收到核准，卻沒帶他看到的是哪一份、或最新那一版還沒給他看過：回要回的錯；其他是 `None`。

@@ -133,7 +133,7 @@ enum Request {
     Block(BlockWrite, SyncSender<Result<BlockDone, StoreError>>),
     JobTalk(TalkWrite, SyncSender<Result<i64, StoreError>>),
     /// 記下哪一版結論給使用者看過了（規則在 `conclusion.rs`）。
-    ConclusionSeen(SeenWrite, SyncSender<Result<(), StoreError>>),
+    ConclusionSeen(SeenWrite, SyncSender<Result<i64, StoreError>>),
     /// 巡查把一件剩下的事開成工作（規則在 `leftovers.rs`）。
     Leftover(
         Box<LeftoverWrite>,
@@ -527,9 +527,10 @@ impl Handle {
         self.ask(|reply| Request::JobTalk(w, reply))
     }
 
-    /// 記下第幾版結論給使用者看過了；不收回 `ConclusionRefused`。不發通知：現在還沒有畫面列它。
+    /// 記下第幾版結論給使用者看過了；不收回 `ConclusionRefused`。成功發那件的通知（版本號沒變）：網頁這時才多出〔收掉〕。
     pub fn conclusion_seen(&self, w: SeenWrite) -> Result<(), StoreError> {
         self.ask(|reply| Request::ConclusionSeen(w, reply))
+            .map(|_| ())
     }
 
     /// 巡查接手一件剩事（收進小事清單或開成小修），或把清單湊成一批。動到哪幾件就發哪幾件的通知。
@@ -902,7 +903,7 @@ fn serve(
             }
             Request::ConclusionSeen(w, reply) => {
                 let result = apply::conclusion::write_seen(&mut conn, clock(), &w);
-                out.answer(&mut conn, reply, result, |()| Vec::new());
+                out.answer(&mut conn, reply, result, |v| vec![job_changed(w.job, *v)]);
             }
             Request::Leftover(w, reply) => {
                 let result = apply::leftovers::write(&mut conn, clock(), &w);

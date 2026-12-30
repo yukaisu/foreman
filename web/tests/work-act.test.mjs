@@ -128,6 +128,27 @@ test('一件最多一顆藍的，每種停下是哪一顆', () => {
   assert.ok(codes(foot(419)).includes('B29'));
 });
 
+// 看結論：〔退回重寫〕與它的輸入框在〔要求修改〕，按鈕旁邊那幾句直接看得到。沒看過的沒有主要那顆。
+test('看結論：看過了主要那顆是〔收掉〕，沒看過整顆沒有；你說了、AI 沒讀到的話寫在旁邊', async () => {
+  const LATE = '直接按〔收掉〕就不會有 AI 讀到';
+  show(structuredClone(fixtures.find(([n]) => n === 'review')[1]));
+  const chat = (read) => { globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: { chat: [{ who: 'you', at: 1, text: '還有嗎', read, settled: false }] } }) }); };
+  const above = (id) => { closePop(); return foot(id).textContent; };
+  chat(true);
+  for (const id of [461, 462]) await loadJob(jobOf(id));
+  assert.deepEqual([461, 462].map((id) => pri(foot(id)).map(codeOf).join()), ['', 'B95']);
+  for (const id of [461, 462]) {
+    const box = popped(id, 'revise').querySelector('.p-revise');
+    assert.deepEqual([codes(box), box.querySelectorAll('[data-draft]').length], [['B96'], 1], `#${id}`);
+  }
+  assert.match(above(461), /還不能收掉：在編輯器的對話貼「接手 461」/);
+  assert.match(above(462), /AI 記下你說：「可以，就這樣」/);
+  assert.ok(!above(461).includes(LATE) && !above(462).includes(LATE));
+  chat(false);
+  for (const id of [461, 462]) { jobOf(id).version += 1; await loadJob(jobOf(id)); }
+  assert.ok(above(461).includes(LATE) && above(462).includes(LATE));
+});
+
 test('做到好直接看得到，不收在選單裡', () => {
   show(normal());
   assert.ok(codes(foot(414)).includes('B83'));

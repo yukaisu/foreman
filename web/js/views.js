@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, conclusionNotes, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
 import * as homePanel from './panel.js';
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
@@ -16,8 +16,8 @@ import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
 import { pausedReady, pausedRows, pausedText } from './paused.js';
 
-// 面板摘要的十四個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
-export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'deleted', 'take', 'report', 'cancelled', 'others', 'steps', 'did', 'scope'];
+// 面板摘要的十五個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
+export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'deleted', 'take', 'conclusion', 'report', 'cancelled', 'others', 'steps', 'did', 'scope'];
 
 // openList：打開左欄某一類清單（lists.js 的 openList；由 main.js 交進來，這支不 import lists.js，免得兩支互相 import）。
 // flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。
@@ -421,8 +421,11 @@ function summaryBody(job, data, ctx) {
         kv('AI 說', job.buttons?.B71 ? S.did : null), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
       break;
     case 'first_take':
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv(takeWords(job).says, str(S.take) ? renderMd(S.take) : null, none), aboutRow(data));
+    case 'conclusion': {
+      const text = str(kind === 'conclusion' ? S.conclusion : S.take);
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv(takeWords(job).says, text ? renderMd(text) : null, none), aboutRow(data));
       break;
+    }
     case 'failed':
       rows.push(...failedRows(job, d, asks, planned, data, ctx));
       break;
@@ -877,8 +880,8 @@ function sayTo(job, key, rs) {
 }
 
 // 面板內容還沒抓好（剛打開、這件換了一版正在重抓）或抓不到時，這幾顆先按不動：
-// 它們是看著面板上的計畫、示意圖、AI 的回覆、檢查結果、方向才按的，面板上可能還是上一版。
-export const NEEDS_PANEL = new Set(['B14', 'B17', 'B19', 'B20', 'B24', 'B57', 'B71']);
+// 它們是看著面板上的計畫、示意圖、AI 的回覆、結論、檢查結果、方向才按的，面板上可能還是上一版。
+export const NEEDS_PANEL = new Set(['B14', 'B17', 'B19', 'B20', 'B24', 'B57', 'B71', 'B95', 'B96']);
 // 這幾顆也是同意，但第一次打開、內容還沒到就按得動；面板上已經有字、卻是上一版的時候才按不動。勾〔檢查過了就自己合〕也是（見 mergeAhead）。
 const NOT_ON_OLD = new Set(['B51', 'B72', 'B73', 'B82']);
 // 推上去前看一眼的那兩顆：比對值跟著整包來、改動另外抓，要兩邊是同一份才按得下去，不然會放行沒看過的那一版。
@@ -1032,6 +1035,7 @@ export function dropNotes(job, ctx) {
   else if (merging || ['draft', 'checking', 'mergeable'].includes(job.pr?.state)) {
     out.push(`放棄會關掉 PR，改動還留在 GitHub 的分支上。${mergedOutside(job, merging)}`);
   } else if (mergedOutside(job, merging)) out.push(mergedOutside(job, merging));
+  if (drop.drops_list === true) out.push('放棄的話，結論列的剩下的事會一起記成不用做。');
   const kids = job.children;
   if (kids && kids.done + kids.cancelled < kids.total) out.push('還沒做完的子工作會一起放棄，停在收尾的不會。');
   out.push('放棄要寫一句原因，按兩下才送出。');
@@ -1149,14 +1153,17 @@ export function footParts(job, ctx, entry = null) {
       line.push(b('B18', '送意見', sayTo(job, k, rs)));
       break;
     }
-    case 'first_take': {
+    case 'first_take':
+    case 'conclusion': {
       const k = `take:${job.id}`;
       const say = takeWords(job);
-      line.push(b('B19', say.ok, { cls: '' }));
-      if (job.buttons?.B20) more.push(textBox(k, say.box, say.hint));
-      line.push(b('B20', say.back, sayTo(job, k, rs)));
+      const [ok, back] = kind === 'conclusion' ? ['B95', 'B96'] : ['B19', 'B20'];
+      line.push(b(ok, say.ok, { cls: '' }));
+      if (job.buttons?.[back]) more.push(textBox(k, say.box, say.hint));
+      line.push(b(back, say.back, sayTo(job, k, rs)));
       line.push(b('B22', '暫停', { okText: () => '完成：移到「暫停」' }), b('B23', '放棄', { reason: true }));
-      if (job.buttons?.B19) notes.push(say.note);
+      if (kind === 'conclusion') notes.push(...conclusionNotes(job, entry?.data?.chat, ctx.tz));
+      else if (job.buttons?.B19) notes.push(say.note);
       notes.push(...dropNotes(job, ctx));
       break;
     }

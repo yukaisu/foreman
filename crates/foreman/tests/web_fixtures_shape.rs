@@ -992,6 +992,14 @@ const DETAILS: &[(&str, T)] = &[
         ]),
     ),
     ("child_cancelled", Obj(&[("count", Int)])),
+    ("first_take", Obj(&[("shows_conclusion", Bool)])),
+    (
+        "conclusion",
+        Obj(&[
+            ("n", Int),
+            ("seen", Opt(&Obj(&[("at", Time), ("said", Str)]))),
+        ]),
+    ),
     (
         "by_hand",
         Obj(&[
@@ -2051,7 +2059,8 @@ impl Checker<'_> {
             }
             let obj = b.as_object().unwrap();
             for k in obj.keys() {
-                if !["can", "check", "why", "settles", "ahead"].contains(&k.as_str()) {
+                if !["can", "check", "why", "settles", "drops_list", "ahead"].contains(&k.as_str())
+                {
                     self.push(
                         &format!("{here}.{k}"),
                         ProblemKind::Extra,

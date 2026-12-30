@@ -213,9 +213,26 @@ export const OTHER_LABEL = {
   after_cancelled: '這件原本要等的那件被取消了，還要做嗎？',
 };
 // 停著等你看 AI 回覆（first_take）那張卡的字：討論（進度條是討論那種）與量測、寫文件用同一張卡、同兩顆按鈕，只有字不同。
-const TAKE_TOPIC = { says: 'AI 的看法', ok: '談完了', back: '回一句', box: '回 AI 一句', hint: '想問什麼、哪裡不同意？寫了按〔回一句〕', note: '〔談完了〕按兩下才送出；AI 會寫下結論就收掉，要接著談得另開一件。', send: '送出後它接著回你，跟按〔回一句〕一樣' };
-const TAKE_WORK = { says: 'AI 的說明', ok: '可以', back: '退回重做', box: '哪裡要改', hint: '哪裡要改？寫了按〔退回重做〕', note: '〔可以〕按兩下才送出；AI 會寫下結論就收掉，要再改得另開一件。', send: '送出後它照著重做，跟按〔退回重做〕一樣' };
-export const takeWords = (job) => (job?.progress?.track === 'topic' ? TAKE_TOPIC : TAKE_WORK);
+// `noteSeen`：步驟表後面還有看結論那一關（後端標 `detail.shows_conclusion`）時的說明。看結論（conclusion）也用這張卡，字另一組。
+const TAKE_TOPIC = { says: 'AI 的看法', ok: '談完了', back: '回一句', box: '回 AI 一句', hint: '想問什麼、哪裡不同意？寫了按〔回一句〕', note: '〔談完了〕按兩下才送出；AI 會寫下結論就收掉，要接著談得另開一件。', noteSeen: '〔談完了〕按兩下才送出；AI 會寫下結論，再停下等你看過才收掉。', send: '送出後它接著回你，跟按〔回一句〕一樣' };
+const TAKE_WORK = { says: 'AI 的說明', ok: '可以', back: '退回重做', box: '哪裡要改', hint: '哪裡要改？寫了按〔退回重做〕', note: '〔可以〕按兩下才送出；AI 會寫下結論就收掉，要再改得另開一件。', noteSeen: '〔可以〕按兩下才送出；AI 會寫下結論，再停下等你看過才收掉。', send: '送出後它照著重做，跟按〔退回重做〕一樣' };
+const CONCLUSION = { ok: '收掉', back: '退回重寫', box: '哪裡要改', hint: '哪裡要改？寫了按〔退回重寫〕', send: '送出後它會整份重寫、變下一版；要收掉請按〔收掉〕，還沒有那顆就先在編輯器看過' };
+export function takeWords(job) {
+  const d = job?.you?.detail;
+  if (job?.you?.kind === 'conclusion') return { ...CONCLUSION, says: Number.isFinite(d?.n) ? `結論（第 ${d.n} 版）` : '結論' };
+  const say = job?.progress?.track === 'topic' ? TAKE_TOPIC : TAKE_WORK;
+  return d?.shows_conclusion === true ? { ...say, note: say.noteSeen } : say;
+}
+// 看結論那張卡按鈕旁邊的說明：這一版給你看過沒有（AI 在編輯器裡記的，連它記的那句話一起印），還有沒有你說了、AI 沒讀到的話。
+// chat 是面板的對話；還沒抓到就先不寫那句。
+export function conclusionNotes(job, chat, tz) {
+  const seen = job?.you?.detail?.seen;
+  const out = [seen && job.buttons?.B95
+    ? `這一版在編輯器裡給你看過（${clock(seen.at, tz)}，AI 記下你說：「${seen.said}」）。〔收掉〕按兩下才送出，要接著談得另開一件。`
+    : `還不能收掉：在編輯器的對話貼「接手 ${job.code ?? job.id}」，AI 會把這份結論給你看；你說可以之後，這裡才有〔收掉〕。`];
+  if (listOf(chat).some((m) => m.who === 'you' && m.read === false && m.settled !== true)) out.push(unreadText(job));
+  return out;
+}
 
 // 停在九種關卡、AI 沒寫在問什麼（asks 是 null）時那句：關卡是流程本來就要你點頭的地方，不是出事。
 // 格式說明 `asks` 那格的第二份（format-sync 測試逐句比）。
@@ -327,6 +344,7 @@ export function unreadText(job) {
       return '還沒送到：選了之後才會帶給它';
     // 它交了回覆之後才到的那句：等你按哪一顆都會帶。
     case 'reply':
+      if (job.you?.kind === 'conclusion') return '還沒送到：按〔退回重寫〕時一起帶給它；直接按〔收掉〕就不會有 AI 讀到';
       return `還沒送到：按〔${takeWords(job).back}〕或〔${takeWords(job).ok}〕時一起帶給它`;
     case 'wake':
       return '還沒送到：AI 下次起來看這件時會讀到';

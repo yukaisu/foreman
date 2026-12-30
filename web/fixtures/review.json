@@ -50,7 +50,7 @@
         "title": "要不要改用新的搜尋引擎", "project": "foreman", "stream": "找書", "moved_from": null,
         "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
-        "you": {"kind": "first_take", "blocks_ai": true, "since": 1796763600000, "asks": null, "other": null, "more": [], "detail": null},
+        "you": {"kind": "first_take", "blocks_ai": true, "since": 1796763600000, "asks": null, "other": null, "more": [], "detail": {"shows_conclusion": true}},
         "waits_for": null, "ai": {"running": false, "last_output_at": 1796763600000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "reply", "retry": null},
         "snooze": null, "progress": {"track": "topic", "at": 1}, "card": null, "pr": null,
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
@@ -65,15 +65,30 @@
         "title": "搜尋慢在哪裡", "project": "foreman", "stream": "找書", "moved_from": null,
         "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
-        "you": {"kind": "conclusion", "blocks_ai": true, "since": 1796763600000, "asks": null, "other": null, "more": [], "detail": null},
-        "waits_for": null, "ai": {"running": false, "last_output_at": 1796763600000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
+        "you": {"kind": "conclusion", "blocks_ai": true, "since": 1796763600000, "asks": null, "other": null, "more": [], "detail": {"n": 1, "seen": null}},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796763600000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "reply", "retry": null},
         "snooze": null, "progress": {"track": "topic", "at": 2}, "card": null, "pr": null,
         "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
         "intended": null, "delivered": null,
         "dropped_reason": null, "seen_at": null,
         "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
         "goal": null, "review_pick": null,
-        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B22": {"can": true}, "B23": {"can": true, "settles": true}, "B37": {"can": true}, "B44": {"can": true}, "B35": {"can": true}}
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B22": {"can": true}, "B23": {"can": true, "settles": true, "drops_list": true}, "B96": {"can": true, "check": {"conclusion": "9c1f27aa"}}, "B37": {"can": true}, "B44": {"can": true}, "B35": {"can": true}}
+      },
+      {
+        "id": 462, "code": null, "version": 8, "changed_at": 1796763600000,
+        "title": "首頁要不要放暢銷榜", "project": "foreman", "stream": "找書", "moved_from": null,
+        "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
+        "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
+        "you": {"kind": "conclusion", "blocks_ai": true, "since": 1796763600000, "asks": null, "other": null, "more": [], "detail": {"n": 1, "seen": {"at": 1796779200000, "said": "可以，就這樣"}}},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796763600000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "reply", "retry": null},
+        "snooze": null, "progress": {"track": "topic", "at": 2}, "card": null, "pr": null,
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B22": {"can": true}, "B23": {"can": true, "settles": true, "drops_list": true}, "B95": {"can": true, "check": {"conclusion": "51e0d3b8"}}, "B96": {"can": true, "check": {"conclusion": "51e0d3b8"}}, "B37": {"can": true}, "B44": {"can": true}, "B35": {"can": true}}
       },
       {
         "id": 418, "code": null, "version": 12, "changed_at": 1796780100000,
@@ -307,6 +322,54 @@
       }
     },
     {
+      "button": "B95",
+      "job": 462,
+      "sent": {"format": 4, "button": "B95", "action": "conclusion_accept", "job": 462, "version": 8, "check": {"conclusion": "51e0d3b8"}, "input": null},
+      "reply": {
+        "format": 4,
+        "ok": true,
+        "job": {
+          "id": 462, "code": null, "version": 9, "changed_at": 1796781602000,
+          "title": "首頁要不要放暢銷榜", "project": "foreman", "stream": "找書", "moved_from": null,
+          "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
+          "place": "this_week", "place_since": 1796608800000, "state": "waiting",
+          "you": null,
+          "waits_for": {"jobs": [], "until": null, "leftovers": 1}, "ai": {"running": false, "last_output_at": 1796763600000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "later", "retry": null},
+          "snooze": null, "progress": {"track": "topic", "at": 2}, "card": null, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B44": {"can": true}, "B35": {"can": true}}
+        }
+      }
+    },
+    {
+      "button": "B96",
+      "job": 461,
+      "sent": {"format": 4, "button": "B96", "action": "conclusion_comment", "job": 461, "version": 8, "check": {"conclusion": "9c1f27aa"}, "input": {"text": "少寫了要停機多久"}},
+      "reply": {
+        "format": 4,
+        "ok": true,
+        "job": {
+          "id": 461, "code": null, "version": 9, "changed_at": 1796781602000,
+          "title": "搜尋慢在哪裡", "project": "foreman", "stream": "找書", "moved_from": null,
+          "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
+          "place": "this_week", "place_since": 1796608800000, "state": "working",
+          "you": null,
+          "waits_for": null, "ai": {"running": true, "last_output_at": 1796763600000, "run_started_at": 1796761800000, "doing": null, "blocked": null, "chat_mode": "live", "retry": null},
+          "snooze": null, "progress": {"track": "topic", "at": 2}, "card": null, "pr": null,
+          "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],
+          "intended": null, "delivered": null,
+          "dropped_reason": null, "seen_at": null,
+          "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+          "goal": null, "review_pick": null,
+          "buttons": {"B10": {"can": true}, "B36": {"can": true}, "B44": {"can": true}, "B35": {"can": true}}
+        }
+      }
+    },
+    {
       "button": "B46",
       "job": null,
       "sent": {"format": 4, "button": "B46", "action": "week_summary_edit", "job": null, "version": null, "check": null, "input": {"text": "本週做完四件；搜尋引擎先不換"}},
@@ -324,7 +387,7 @@
           "title": "要不要改用新的搜尋引擎", "project": "foreman", "stream": "找書", "moved_from": null,
           "kind": "topic", "parent": null, "children": null, "created_at": 1796263200000,
           "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
-          "you": {"kind": "first_take", "blocks_ai": true, "since": 1796763600000, "asks": null, "other": null, "more": [], "detail": null},
+          "you": {"kind": "first_take", "blocks_ai": true, "since": 1796763600000, "asks": null, "other": null, "more": [], "detail": {"shows_conclusion": true}},
           "waits_for": null, "ai": {"running": false, "last_output_at": 1796763600000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "reply", "retry": null},
           "snooze": null, "progress": {"track": "topic", "at": 1}, "card": null, "pr": null,
           "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "words": [], "held": [],

@@ -1325,10 +1325,22 @@ impl World {
         self.text(id, i64::try_from(run).unwrap(), "ci_files", &body);
     }
 
-    /// 討論寫好結論，停下等你看過才收。開在最後面。
+    /// 討論寫好結論，停下等你看過才收：一件還沒看過，一件在編輯器裡看過了。開在最後面。
     fn see_conclusion(&mut self) {
+        self.concluded("conclusion", "搜尋要不要換引擎");
+        let id = self.concluded("conclusion_seen", "首頁要不要放暢銷榜");
+        self.at(380);
+        let seen = foreman::store::SeenWrite {
+            job: id,
+            n: 1,
+            said: "可以，就這樣".to_string(),
+        };
+        self.h.conclusion_seen(seen).unwrap();
+    }
+
+    fn concluded(&mut self, key: &'static str, title: &str) -> JobId {
         self.at(400);
-        let id = self.open("conclusion", "搜尋要不要換引擎", SEE_FLOW, true);
+        let id = self.open(key, title, SEE_FLOW, true);
         self.pass(
             id,
             Report::default(),
@@ -1340,6 +1352,7 @@ impl World {
             "handoff",
             "先不換引擎：慢的是排序那段，改好就夠快。\n",
         );
+        id
     }
 
     /// 停在各種關卡的。

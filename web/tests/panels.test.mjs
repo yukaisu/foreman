@@ -36,7 +36,7 @@ const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
   assert.equal(PANEL.length, 18);
-  assert.equal(SUMMARY.length, 14);
+  assert.equal(SUMMARY.length, 15);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
   assert.deepEqual(VERDICTS, ['keep_old', 'move_on', 'move_back', 'unsure']);
@@ -344,6 +344,8 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
     [job({ kind: 'failed' }, { buttons: { B23: gone, B24: can } }), [GONE, PR, ASK]],
     [job({ kind: 'choose' }, settled), [GONE, ASK]],
     [job({ kind: 'first_take' }, settled), [GONE, ASK]],
+    // 結論還沒收掉：它列的剩事跟著收掉，要先說。
+    [job({ kind: 'conclusion' }, { buttons: { B23: { ...gone, drops_list: true } } }), [GONE, '放棄的話，結論列的剩下的事會一起記成不用做。', ASK]],
     [job(null, settled), [GONE, ASK]],
     [job({ kind: 'other', other: 'after_cancelled' }, settled), [`${GONE}照做就按〔照樣開始〕。`, ASK]],
     [job({ kind: 'other', other: 'gate_unknown' }), [BACK, ASK]],

@@ -1084,6 +1084,30 @@ export function workCheck({ openPage, measure, snap, base, out }) {
       ok((await main()) === 'true,false', '框關掉後〔核准〕該變回主要那顆');
     });
 
+    // 看結論：沒看過寫怎麼看、沒有〔收掉〕；AI 記下看過之後（版本號不變）自己多出來，按兩下才送。
+    await open('review', async ({ page, see, text, has, look }) => {
+      const keep = (what) => snap(page, { path: join(out, `conclusion-${what}-${width}.png`) });
+      const close = page.locator('.dfoot [data-button="B95"]');
+      await see(461);
+      await has('.sb', '結論（第 1 版）');
+      ok((await text('.sb')).includes('先不換引擎') && !(await close.count()), '沒看過時該看得到結論全文、沒有〔收掉〕');
+      ok((await text('.dfoot')).includes('在編輯器的對話貼「接手 461」'), `沒看過該寫怎麼看：${await text('.dfoot')}`);
+      await look('看結論沒看過');
+      await keep('還沒看過');
+      box.edit = (s) => { const j = s.jobs.find((x) => x.id === 461); j.you.detail.seen = { at: s.at, said: '可以' }; j.buttons.B95 = { can: true, check: j.buttons.B96.check }; };
+      await changed(page, box);
+      ok((await text('.dfoot')).includes('AI 記下你說：「可以」') && !(await text('.dfoot')).includes('還不能收掉'), `看過了該寫記下的那句：${await text('.dfoot')}`);
+      await look('看結論看過了');
+      await keep('看過了');
+      box.answer = () => told('測試');
+      await close.click();
+      await page.waitForTimeout(700); // 連點兩下不算第二下
+      ok(!box.sent.length && (await close.innerText()) === '確定收掉？', '第一下只該變成確認');
+      await close.click();
+      await has('.dfoot', '測試');
+      ok(box.sent.length === 1 && box.sent[0].action === 'conclusion_accept' && box.sent[0].check.conclusion === '9c1f27aa', `〔收掉〕送的不對：${JSON.stringify(box.sent)}`);
+    });
+
     // 自動開始：擋著的是哪幾件、為什麼。
     await open('normal', async ({ page, text, look }) => {
       box.edit = (s) => { for (const j of s.jobs) if ([421, 422].includes(j.id)) j.card = { ...j.card, wait: { kind: 'notice', what: '主管看過', until: null, job: null, set_by: 'you', picked: null, since: s.at, met_at: s.at, held_by: 'pace' } }; };
