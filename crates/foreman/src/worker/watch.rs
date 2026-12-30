@@ -85,6 +85,7 @@ use super::talks::{read_talks, talks_path};
 use crate::cmd_stage::practice_only;
 use crate::engine::program::check_words::{NEEDS_MOCKUP, words_in};
 use crate::engine::program::github;
+use crate::engine::program::github::ci_log::{self, OrderCi};
 use crate::engine::program::github::title::{self, SaidTitle};
 use crate::engine::program::message::{
     self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
@@ -1559,7 +1560,21 @@ impl<V: Services> Watcher<V> {
         } else {
             None
         };
+        let ci = if gives.iter().any(|g| g == PR)
+            && let Some(pr) = self.reader.pr_row(job).map_err(later)?
+        {
+            let log = self.reader.ci_log(job).map_err(later)?;
+            // 讀不懂當成沒存下來，題目會說。
+            OrderCi::of(
+                &feedback,
+                &pr,
+                log.and_then(|t| serde_json::from_str(&t).ok()),
+            )
+        } else {
+            None
+        };
         let brief = OrderBrief {
+            ci,
             title: r.row.title.clone(),
             purpose,
             about,
@@ -3566,6 +3581,22 @@ impl<V: Services> Watcher<V> {
         Flow::Next
     }
 
+    /// 不過的那次執行抄下來的檢查紀錄（`ci-log.json`，只有等檢查那格會寫）。讀不懂記一行、當成沒有：退回照走。
+    fn ci_log(&mut self, job: JobId, run: u64, dir: &Path, o: &ProgramOutcome) -> Option<Said> {
+        if !matches!(o, ProgramOutcome::Failed { .. }) {
+            return None;
+        }
+        match ci_log::read(dir) {
+            Ok(log) => serde_json::to_string(&log?).ok().map(Said::CiLog),
+            Err(e) => {
+                self.error(format!(
+                    "工作 {job} 執行 {run}：沒過的檢查的紀錄讀不懂，不附：{e}"
+                ));
+                None
+            }
+        }
+    }
+
     /// 結果檔在就照它送一件事；不在回 `None`。AI 說過、派工單有暫存處時，送之前先把產出放進產出資料夾（`place`）：
     /// 放不進去這一輪不送；送成功（或被拒）才刪暫存處。
     fn take_result(&mut self, now: Millis, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
@@ -3583,7 +3614,9 @@ impl<V: Services> Watcher<V> {
                     let said = (finish.run == run)
                         .then(|| {
                             let checks = checks_said(&finish).map(Said::Checks);
-                            checks.or_else(|| finish.ci.clone().map(Said::CiFiles))
+                            checks
+                                .or_else(|| finish.ci.clone().map(Said::CiFiles))
+                                .or_else(|| self.ci_log(job, run, dir, &finish.outcome))
                         })
                         .flatten();
                     probed = finish.probe.clone().filter(|_| finish.run == run);

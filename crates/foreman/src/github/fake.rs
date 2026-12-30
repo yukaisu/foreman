@@ -125,7 +125,7 @@ pub struct Faults {
     /// 某顆提交的 `statusCheckRollup` 原樣；有列的不看 `ci`。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rows: BTreeMap<String, Value>,
-    /// `api` 的路徑 → 照順序回的回應；`null` 是斷線一次，剩最後一個就一直回它。沒列的照 `counted`，再沒有回 HTTP 404。
+    /// `api` 的路徑 → 照順序回的回應；`null` 是斷線一次，字串照原文回，`{"error": …}` 是回那句錯，剩最後一個就一直回它。沒列的照 `counted`，再沒有回 HTTP 404。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub api: BTreeMap<String, Vec<Value>>,
     /// `mergeStateStatus` 照順序回的字，剩最後一個就一直回它；沒給時照那一版有沒有檢查：有是 `UNSTABLE`（有檢查沒過、但沒擋合併），一個都沒有是 `CLEAN`。
@@ -522,6 +522,13 @@ fn api(s: &mut State, path: &str) -> GhOut {
             1,
             "error connecting to api.github.com（假 GitHub 演的斷線）",
         ),
+        // 檢查的紀錄不是 JSON：照原文回。
+        Some(Value::String(text)) => ok(text),
+        // 指定的錯：`{"error": "gh: … (HTTP 410)"}`。跟真的一樣，標準輸出還是有一小段字。
+        Some(v) if v["error"].is_string() => GhOut {
+            stdout: "<Error>假 GitHub 演的錯</Error>".to_string(),
+            ..fail(1, v["error"].as_str().unwrap_or(""))
+        },
         Some(v) => ok(format!("{v}\n")),
     }
 }

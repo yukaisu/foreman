@@ -11,6 +11,7 @@ use super::fake;
 use crate::run_limited::{self, Ran};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// `gh` 說「沒登入」的結束碼。
 pub const NOT_LOGGED_IN: i32 = 4;
@@ -95,8 +96,36 @@ impl Gh {
         }
     }
 
-    /// `repo`：要不要在最後接 `--repo`。
+    /// 讀一關檢查的紀錄。只收關號，路徑在這裡組，拿不去叫別的（`tests/only_outbound_sends.rs` 守只有 `ci_log.rs` 叫）。
+    /// 紀錄裡有顏色碼，不帶 `--allow-escape-sequences` 時 `gh` 整份拒絕（2.106 實測）；清掉控制字元由叫的一方做。
+    /// 超過 `limit` 回錯。印超過 `max` 個位元組就不再收：`stdout` 會比 `max` 長，叫的一方看長度判太大。
+    pub fn job_log(&self, job: u64, limit: Duration, max: usize) -> Result<GhOut, String> {
+        let path = format!("actions/jobs/{job}/logs");
+        match &self.mode {
+            Mode::Fake { state, remote } => {
+                Ok(fake::run(state, remote, &self.repo, &["api", &path], ""))
+            }
+            Mode::Gh => {
+                let full = format!("repos/{}/{path}", self.repo);
+                let args = ["api", "--allow-escape-sequences", &full];
+                self.start(&args, None, false, Some((limit, max)))
+            }
+        }
+    }
+
+    /// `repo`：要不要在最後接 `--repo`。不設時限：叫它的都在背景的格子裡，時限由那一格管。
     fn real(&self, args: &[&str], input: Option<&str>, repo: bool) -> Result<GhOut, String> {
+        self.start(args, input, repo, None)
+    }
+
+    /// `most`：最多跑多久、標準輸出最多收幾個位元組；給了就不送輸入。
+    fn start(
+        &self,
+        args: &[&str],
+        input: Option<&str>,
+        repo: bool,
+        most: Option<(Duration, usize)>,
+    ) -> Result<GhOut, String> {
         let shown = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
         let target: &[&str] = if repo { &["--repo", &self.repo] } else { &[] };
         let mut cmd = Command::new("gh");
@@ -109,8 +138,11 @@ impl Gh {
             .env("GH_PAGER", "cat")
             .env_remove("GH_REPO")
             .stderr(Stdio::piped());
-        // 不設時限：叫它的都在背景的格子裡，時限由那一格管。
-        let out = match run_limited::run(cmd, input.map(|t| t.as_bytes().to_vec()), None) {
+        let ran = match most {
+            Some((limit, max)) => run_limited::run_capped(cmd, limit, max),
+            None => run_limited::run(cmd, input.map(|t| t.as_bytes().to_vec()), None),
+        };
+        let out = match ran {
             Ok(Ran::Done(out)) => out,
             Ok(Ran::TooLong { .. }) => return Err(format!("等不到 gh（{shown}）")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

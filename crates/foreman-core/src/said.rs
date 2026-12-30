@@ -12,6 +12,10 @@ pub const TEXT_KINDS: &[&str] = &["direction", "plan", "review", "pr", "handoff"
 /// 不放進 `TEXT_KINDS`：放進去步驟表就能叫 AI 交這一種，卡上「程式算的改動」會變成 AI 寫的。
 pub const CI_FILES: &str = "ci_files";
 
+/// 程式從 GitHub 抄來的、沒過的檢查的紀錄（JSON，`foreman` 的 `ci_log::RedLog`），跟文字放同一張表（`texts.kind`）。
+/// 只給 AI 的題目用：不放進 `TEXT_KINDS`，網頁與「這次執行交了什麼」都不列它。
+pub const CI_LOG: &str = "ci_log";
+
 /// 標了「懂透」的工作，審程式的 AI 說「過」時多交的那份白話講解，跟文字放同一張表（`texts.kind`）。
 /// 不放進 `TEXT_KINDS`，理由同 `CI_FILES`：放進去步驟表就能叫別格交它。要不要交由程式決定（派工單的 `explain`）。
 pub const EXPLAIN: &str = "explain";

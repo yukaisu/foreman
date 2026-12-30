@@ -28,6 +28,8 @@ pub enum Said {
     Checks(CheckSaid),
     /// 取回那格算的 `.github/` 改動內容（JSON，`engine/program/workspace/ci.rs` 的 `CiNote`）：過了才寫一列 `texts`（`ci_files`）。
     CiFiles(String),
+    /// 等檢查那格抄來的紀錄（JSON，`ci_log::RedLog`）：不過才寫一列 `texts`（`ci_log`）。
+    CiLog(String),
 }
 
 /// 一格檢查要存的（資料檔 `checks` 一列，`017_check_head.sql`）。
@@ -737,7 +739,7 @@ impl Reader {
     fn texts_of(&self, job: JobId, run: u64) -> Result<Vec<(String, String)>, StoreError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT kind, body FROM texts WHERE job_id = ?1 AND run = ?2 ORDER BY kind")?;
+            .prepare("SELECT kind, body FROM texts WHERE job_id = ?1 AND run = ?2 AND kind <> 'ci_log' ORDER BY kind")?;
         let rows = stmt
             .query_map(params![job, sql_int(run)?], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;

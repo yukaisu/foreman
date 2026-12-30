@@ -10,6 +10,7 @@
 //! 改了既有欄位的意思才把 `FORMAT` 加一。
 //! 結果裡的子工作清單直接用 core 的 `ChildSpec`，照舊拒讀多出的欄位：清單跟步驟表一起改，改時換格式號。
 
+use crate::engine::program::github::ci_log::OrderCi;
 use crate::guard::prints::Watch;
 use crate::read_file::{self, RUN_FILE_MAX, is_odd, read_regular};
 pub use crate::store::chat::{AiSaid, ChatLine, Heard};
@@ -414,6 +415,9 @@ pub struct OrderBrief {
     /// 題目多一節「最近一次檢查」（`parts.rs`）。還沒跑過檢查是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<String>,
+    /// 自動檢查沒過而退回來時，沒過那幾關的紀錄：交 PR 說明的格子、退回原因真的是那句才有（`OrderCi::of`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci: Option<OrderCi>,
     /// 同專案還在做的工作（編號、標題）：只有要交剩下的事的格子有，說「有人在做」只能從這裡挑。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub others: Option<Vec<(JobId, String)>>,

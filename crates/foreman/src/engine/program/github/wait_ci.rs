@@ -28,6 +28,7 @@
 //! 之前答過、又退回來等的那幾條改回看不出來，不留舊版的「達到」。
 //!
 //! 檢查怎麼算（`judge`）：有紅 → 先問 GitHub 是不是沒開機器跑（`no_machine.rs`），是就看這台電腦跑過同樣內容沒有（`local_pass.rs`，過了照綠的走，同樣的內容剛才沒過就照紅的走，不能代替就停下），不是就不過（照步驟表退回實作）；靠這台電腦判過的一起交回（`PrSaid.local_only`），合併卡寫明；沒有在跑的、至少一個綠 → 過，PR 狀態記成可以合併；
+//! 不過的那一刻抓沒過那幾關的紀錄給 AI（`ci_log.rs`），抓不到照樣退回；
 //! 還有在跑的 → 繼續等；被取消的那關先看同一份設定檔有沒有較新的一輪（`newer`），有就看新的那輪，沒有照舊算紅；全部跳過 → 停下（跳過不算過：草稿時那一輪全是跳過）；
 //! 從 `head` 記進資料檔那刻起（`prs.updated_at`）一段時間（正式 10 分鐘）一個檢查都沒出現 → 看專案是不是真的沒有自動檢查（`no_ci.rs`）：沒有的跟沒開機器一樣看這台電腦的結果，
 //! 有的、看不清楚的停下（沒有檢查不算過）。合併那格剛檢查沒過、退回來的不等這段時間，直接看：交回時 `updated_at` 重寫過，等也不會好。
@@ -36,6 +37,7 @@ use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::super::workspace::open::fetch_main;
 use super::super::workspace::{ready, rerun_mark};
 use super::super::{BackgroundDone, Mark};
+use super::ci_log::{self, RedFrom};
 use super::local_pass::{Gap, Stand};
 use super::merge::only_you_in;
 use super::no_ci::{self, Look};
@@ -193,6 +195,8 @@ fn wait(
         };
         // 綠是靠這台電腦的結果判的：合併卡要寫明。
         let mut local_only = false;
+        // 紅是哪一條路來的：決定有沒有 GitHub 的紀錄可抓（`ci_log.rs`）。
+        let mut red_from = RedFrom::Github;
         let mut due = true;
         let ci = match ci {
             Ci::NotStarted(off) => Err(Gap::NotStarted(off)),
@@ -237,7 +241,10 @@ fn wait(
                         local_only = true;
                         Ci::Green
                     }
-                    Stand::Red(names) => Ci::Red(vec![red_here(&gap, &names)]),
+                    Stand::Red(names) => {
+                        red_from = RedFrom::NotRun;
+                        Ci::Red(vec![red_here(&gap, &names)])
+                    }
                     // 只有合併那格會拿到；真的走到就停下。
                     Stand::Rerun => return Ok(gap.stopped(pr.number, None, More::Usual)),
                 }
@@ -251,10 +258,17 @@ fn wait(
                         *judged = Some(all);
                         Ci::Green
                     }
-                    Answer::Red(names) => Ci::Red(vec![format!(
-                        "同樣的內容在這台電腦檢查，{}",
-                        red_names(&names)
-                    )]),
+                    Answer::Red(names) => {
+                        red_from = if local_only {
+                            RedFrom::NotRun
+                        } else {
+                            RedFrom::GithubGreen
+                        };
+                        Ci::Red(vec![format!(
+                            "同樣的內容在這台電腦檢查，{}",
+                            red_names(&names)
+                        )])
+                    }
                     Answer::Stop(why) => return Ok(Step::done(broken(why))),
                 }
             }
@@ -292,7 +306,8 @@ fn wait(
         }
         Ok(match ci {
             Ci::Red(names) => Step::done(ProgramOutcome::Failed {
-                reason: format!("PR #{} 的檢查沒過：{}", pr.number, names.join("、")),
+                // 抓不到也照樣退回；原因寫在那一筆裡。
+                reason: ci_log::keep(&ctx, pr.number, &want, &names, red_from, &checks, &known),
                 pr: Some(said(&want, CHECKING, theirs)),
             }),
             // 控制程式那份不在就當成不是最新：寧可停下等你。
