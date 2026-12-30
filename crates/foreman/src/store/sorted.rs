@@ -207,7 +207,7 @@ pub(super) fn write_sorted(
         let to = label(to, code_of(&tx, to)?.as_deref());
         let line = w.lines.first().map_or(1, |l| l.line);
         let why = format!(
-            "不收：這件已經換成 {to}，分在這裡擋不到那邊合併。先接手那件、讀過再分到那件：分好的已經跟過去，不用重分；他在這件〔對話〕說的、那件找不到的，請他在那件再說一次"
+            "不收：這件已經換成 {to}，分在這裡擋不到那邊合併。先接手那件、讀過再分到那件：那件看得到的不用重分；他在這件說過、那件找不到的，請他在那件再說一次"
         );
         return Err(StoreError::SaidRefused { line, why });
     }
