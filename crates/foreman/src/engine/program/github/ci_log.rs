@@ -376,7 +376,7 @@ fn clean_line(line: &str) -> String {
 }
 
 /// 查金鑰的兩遍各從哪幾行開始切新的一批。gitleaks 一批一批查，跨在兩批中間的金鑰會漏掉；它在空行切，
-/// 所以 `drop_keys` 在這幾行前面放一行空的、把紀錄自己的空行換掉，切點就都是這裡定的。
+/// 所以 `drop_keys` 在這幾行前面放一行空的、不送紀錄自己的空行，切點就都是這裡定的。
 /// 第二遍切在第一遍每一批的正中間；太短的那批（紀錄結尾、後面緊接很長的一行）切了會離第一遍的切點太近，就不切。
 /// 這樣 5,000 個位元組以內的一把頂多被其中一遍切到；旁邊有超過 2,500 個位元組的一行時不保證。
 fn batches(lines: &[String]) -> [Vec<usize>; 2] {
@@ -425,14 +425,12 @@ fn drop_keys(ctx: &Ctx, lines: Vec<String>) -> Result<Vec<String>, String> {
                 text.push('\n');
                 from.push(None);
             }
-            text.push('\n');
-            // 換頁字元：gitleaks 不在這裡切，規則又還當它是空白（變數名與值隔一個空行的也查得到）。
-            text.push_str(if line.trim().is_empty() {
-                "\u{c}"
-            } else {
-                line
-            });
-            from.push(Some(i));
+            // 紀錄自己的空行不送：gitleaks 會在那裡切；變數名與值中間隔幾行空的也照樣查得到。
+            if !line.trim().is_empty() {
+                text.push('\n');
+                text.push_str(line);
+                from.push(Some(i));
+            }
         }
         let hits = match scan(&spec, text.as_bytes(), from.len(), Show::Redacted) {
             Scan::Clean => continue,
@@ -440,13 +438,12 @@ fn drop_keys(ctx: &Ctx, lines: Vec<String>) -> Result<Vec<String>, String> {
             Scan::Hits(hits) => hits,
         };
         for h in hits {
-            let hit = &from[h.first - 1..h.last];
-            if hit[0].is_none() {
+            let Some(first) = from[h.first - 1] else {
                 return no("行號對不回去");
-            }
-            for i in hit.iter().flatten() {
-                key[*i] = true;
-            }
+            };
+            // 中間的空行沒有送去，也一起拿掉。
+            let last = from[h.first - 1..h.last].iter().flatten().last();
+            key[first..=*last.unwrap_or(&first)].fill(true);
         }
     }
     let mut out = Vec::with_capacity(lines.len());

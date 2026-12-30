@@ -509,7 +509,7 @@ fn a_line_that_looks_like_a_key_never_leaves() {
     }
 
     // gitleaks 一批一批查、在空行切：不管這把落在哪裡、自己中間有沒有空行，都整把拿掉。
-    // 少查任一遍、兩遍切在一樣或太近的地方、一批太大、紀錄自己的空行沒換掉，都會紅。
+    // 少查任一遍、兩遍切在一樣或太近的地方、一批太大、紀錄自己的空行照送，都會紅。
     let cutting = d.site.dir.join("batches");
     write_exec(&cutting, BATCHES);
     let own = "私鑰第幾行".repeat(5);
@@ -519,7 +519,7 @@ fn a_line_that_looks_like_a_key_never_leaves() {
     let line = format!("{}\n", "x".repeat(99));
     // 後面還很長、只剩幾行（最後一批很短）、緊接很長的一行（它前面那批很短）。
     let long = format!("{}\n{}", "x".repeat(19_800), line.repeat(300));
-    let ends = [line.repeat(300), line.repeat(8), long];
+    let ends = [line.repeat(300), line.repeat(8), line.repeat(20), long];
     for (before, end) in (40..=240)
         .step_by(10)
         .flat_map(|n| ends.iter().map(move |e| (n, e)))

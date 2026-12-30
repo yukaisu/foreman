@@ -338,13 +338,16 @@ fn a_private_key_anywhere_in_a_long_check_log_is_taken_out() {
     }
 }
 
-/// 紀錄自己的空行換成別的字才送去查；換成的字不能讓 gitleaks 認不出「變數名、空行、值」。
+/// 紀錄自己的空行不送去查；變數名與值中間隔幾行空的都要認得出來，中間那幾行一起拿掉。
 #[test]
 #[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
-fn a_value_one_blank_line_below_its_name_is_taken_out() {
+fn a_value_blank_lines_below_its_name_is_taken_out() {
     let mut d = desk("real-blank");
     let value = token().split_off(4);
-    let log = format!("---- x::a stdout ----\n前一行\napi_key =\n\n{value}\n後一行\nfailures:\n");
-    let (said, why) = copied(&mut d, &log);
-    assert_eq!(said, CLEANED, "{why:?}");
+    for gap in ["\n", "\n\n", " \n\n\n", "\n\n\n\n\n"] {
+        let log =
+            format!("---- x::a stdout ----\n前一行\napi_key ={gap}{value}\n後一行\nfailures:\n");
+        let (said, why) = copied(&mut d, &log);
+        assert_eq!(said, CLEANED, "{gap:?}：{why:?}");
+    }
 }
