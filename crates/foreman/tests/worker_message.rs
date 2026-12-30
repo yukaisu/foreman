@@ -723,6 +723,7 @@ fn order_guard_round_trips_and_old_orders_have_none() {
     let mut o = an_order();
     o.ai.guard = Some(foreman::guard::GuardSpec {
         places: foreman::guard::places::defaults(),
+        read_only: false,
         hello_limit_ms: Some(10),
         fault: None,
     });

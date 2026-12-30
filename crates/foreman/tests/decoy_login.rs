@@ -82,6 +82,7 @@ impl Site {
         order.ai.cwd = Some(self.root.join("work"));
         order.ai.guard = Some(GuardSpec {
             places: places::defaults(),
+            read_only: false,
             hello_limit_ms: None,
             fault: None,
         });

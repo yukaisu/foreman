@@ -40,6 +40,7 @@
 //! - `proof`：AI 逐條判完成條件時寫的證據是不是空的、說跑過的指令有沒有真的跑過。
 //! - `polish`：說明卡不合格時請 AI 改：什麼時候問、問幾次、收哪一張。
 //! - `queue`：看電腦放行：好幾件的重步驟同時要起時誰先起、隔多久起一件。
+//! - `checkup`：查停下原因的 AI：準備紀錄、派工單、讀答案。
 //! - `run`：工人本體。
 //! - `fake_ai`：測試用的假 AI（`foreman fake-ai`），指令表寫在它的檔頭。
 //! - `name`：工人在系統裡的名字，只在這裡組。
@@ -48,6 +49,7 @@
 
 pub mod account_switch;
 pub mod chat;
+pub mod checkup;
 pub mod claude;
 pub mod collect;
 pub mod compare;

@@ -75,9 +75,9 @@ const MAX_SEEN: usize = 20_000;
 const CACHES: [&str; 2] = ["__pycache__", ".ruff_cache"];
 
 /// 控制程式與工人照名字找的程式（`bash`、`sh` 是檢查腳本開頭那行與工人用的，`kill` 是查專案到時間時收掉腳本用的，
-/// `curl` 送通知到 Google Chat 用的，`crontab` 看有沒有多了開機自動執行用的）。`src/` 裡多叫一支沒加進來，
+/// `curl` 送通知到 Google Chat 用的，`crontab` 看有沒有多了開機自動執行用的，`journalctl` 查停下的原因時讀服務紀錄用的）。`src/` 裡多叫一支沒加進來，
 /// tests/guard_prints.rs 會紅。
-pub const CALLED: [&str; 11] = [
+pub const CALLED: [&str; 12] = [
     "gh",
     "git",
     "gitleaks",
@@ -89,6 +89,7 @@ pub const CALLED: [&str; 11] = [
     "kill",
     "curl",
     "crontab",
+    "journalctl",
 ];
 
 /// Claude Code 設定檔裡，換模型、換思考強度會動到的那幾項：不看。
@@ -97,6 +98,9 @@ const MODEL_KEYS: [&str; 3] = ["model", "modelSettings", "effortLevel"];
 
 /// 網頁上讓它再做一次的按鈕：平常叫〔重試〕，那一格能送回去修時叫〔放行重跑〕（`web/js/views.js`）。
 pub const AGAIN: &str = "按〔重試〕（有的格子叫〔放行重跑〕）";
+
+/// 停下的原因裡固定有的一句：查原因的 AI 靠它認出是這一種（`worker/checkup.rs`）。
+pub const CHANGED: &str = "不該動的檔變了";
 
 /// 停下的原因最多列幾處、每處最多幾個字。
 const SHOWN: usize = 3;
@@ -1140,7 +1144,7 @@ impl Keeper {
         };
         Some(Stop {
             reason: format!(
-                "{when}，不該動的檔變了 {n} 處，{held}：{list}{}\n可能是 AI 改的，也可能是你或別的程式。\
+                "{when}，{CHANGED} {n} 處，{held}：{list}{}\n可能是 AI 改的，也可能是你或別的程式。\
                  {next}",
                 rest("\n- ")
             ),

@@ -1238,6 +1238,7 @@ fn claude_order(model: Option<&str>) -> Order {
     o.ai.kind = AiKind::ClaudeCode;
     o.ai.guard = Some(GuardSpec {
         places: places::defaults(),
+        read_only: false,
         hello_limit_ms: Some(5_000),
         fault: None,
     });
@@ -1280,6 +1281,25 @@ fn helpers_change_nothing_unless_allowed() {
     o.helpers = 1;
     let off = "--disallowedTools Agent(claude),Agent(Plan),Agent(web-fetch)";
     assert_eq!(argv(&o), format!("{head},Agent {middle} {off} {tail}"));
+}
+
+/// 只准讀檔的派工單：給的工具、事先放行的工具都只剩讀檔，其他參數跟平常一字不差。拿掉 `argv` 裡那一行，這支紅。
+/// 平常的派工單寫出來沒有這一欄。
+#[test]
+fn a_read_only_order_only_gets_the_read_tool() {
+    let talk = Talk::New("n-1".into());
+    let mut o = claude_order(None);
+    let usual = ClaudeCode.argv(&o, &talk).unwrap();
+    assert!(!serde_json::to_string(&o).unwrap().contains("read_only"));
+    o.ai.guard.as_mut().unwrap().read_only = true;
+    let argv = ClaudeCode.argv(&o, &talk).unwrap();
+    assert_eq!(value_of(&argv, "--tools"), Some("Read"));
+    assert_eq!(value_of(&argv, "--allowedTools"), Some("Read"));
+    let back = argv
+        .join(" ")
+        .replace("--tools Read ", "--tools Bash,Read,Write,Edit ");
+    let back = back.replace("--allowedTools Read ", "--allowedTools Read,Write,Edit ");
+    assert_eq!(back, usual.join(" "));
 }
 
 /// 啟動參數：期望值照規則列，不從被測的常數抄。

@@ -810,6 +810,7 @@ fn proof_case(name: &str, first: &str, fix: &str) -> (PathBuf, Order) {
     o.ai.argv[2] = format!(r#"IFS= read -r _; echo '{{"type":"hello","ok":true}}'; {script}"#);
     o.ai.guard = Some(GuardSpec {
         places: places::defaults(),
+        read_only: false,
         hello_limit_ms: Some(5_000),
         fault: None,
     });
