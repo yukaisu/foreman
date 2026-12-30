@@ -8,12 +8,13 @@ mod store_common;
 mod web_common;
 mod web_store;
 
-use foreman::store::{Actor, Shelf};
+use foreman::store::said::SaidLeftover;
+use foreman::store::{Actor, By, Project, Shelf};
 use foreman_core::decide::{Event, Status, Why};
 use std::path::Path;
 use std::process::Command;
 use web_common::{repo, section, table, ticked};
-use web_store::World;
+use web_store::{World, left};
 
 const EXE: &str = env!("CARGO_BIN_EXE_foreman");
 const END: &str = "（接手內容到這裡結束）";
@@ -114,11 +115,257 @@ fn every_kind_of_job_can_be_taken_over() {
     }
     assert!(bad > 0, "沒有讀不出來的樣本");
     for want in [
-        "show", "retry", "start", "give", "criteria", "takeover", "edit", "said",
+        "show",
+        "retry",
+        "start",
+        "give",
+        "criteria",
+        "takeover",
+        "edit",
+        "conclusion-seen",
+        "said",
     ] {
         assert!(subs.contains(want), "說明裡沒有 job {want}：{subs:?}");
     }
     assert_eq!(before, dump(&w), "接手只讀");
+}
+
+/// 登記一個專案。
+fn register(w: &World, name: &str) {
+    let p = Project {
+        name: name.to_string(),
+        path: format!("/home/me/work/{name}"),
+        remote: None,
+        branch: "main".to_string(),
+        checks: None,
+        ui_paths: None,
+        lessons: None,
+        pr_title: None,
+        keep_running: None,
+        only_you: None,
+        pick: None,
+    };
+    w.h.set_project(p, By::Cli).unwrap();
+}
+
+/// 停在看結論的：整份結論與列了、劃掉了哪些剩下的事排在最前面，照印的那行記下看過之後，才叫他按〔收掉〕。
+/// 移到「暫停」的照印結論，不教怎麼記；看 AI 回覆那關先講之後會再停一次。
+#[test]
+fn the_conclusion_is_shown_before_it_is_closed() {
+    let mut w = World::empty("takeover-conclusion");
+    let job = w.open("a", "搜尋要不要換引擎", web_store::TOPIC_SEEN, true);
+    w.give(job, "take", "先不要換", vec![]);
+    let said = |w: &World| takeover(&w.db, &job.to_string()).1;
+    let how = |said: &str| part(said, "怎麼帶使用者談").to_string();
+    let next = how(&said(&w));
+    assert!(
+        next.contains("他按〔可以〕之後") && next.contains("再停下，等他看過才收掉"),
+        "{next}"
+    );
+    // 還照舊步驟表走的，寫完結論就直接收掉：不能說會再停。
+    let old = w.open("old", "舊的那種討論", TOPIC, true);
+    w.give(old, "take", "先不要換", vec![]);
+    let next = how(&takeover(&w.db, &old.to_string()).1);
+    assert!(
+        next.contains("〔談完了〕") && !next.contains("再停下"),
+        "{next}"
+    );
+    w.approve(job);
+    let first = vec![left("第一版列的", "you", "寄一封信")];
+    w.give(job, "handoff", "第一版。", first);
+    let run = w.run(job);
+    let reason = "寫白話一點".to_string();
+    let web = Actor::Web {
+        seen: store_common::readable(w.reader.job(job).unwrap().unwrap())
+            .row
+            .version,
+    };
+    w.event(job, Event::Reject { run, note: reason }, web);
+    register(&w, "foreman");
+    let gone = SaidLeftover {
+        drop_as: Some("stale".to_string()),
+        kind_why: "上週已經換掉了".to_string(),
+        ..left("清掉舊的索引", "drop", "不用做")
+    };
+    let taken = SaidLeftover {
+        drop_as: Some("taken".to_string()),
+        by_job: Some(old),
+        kind_why: "那件會一起改掉".to_string(),
+        ..left("換掉舊的寫法", "drop", "不用做")
+    };
+    let list = vec![
+        left("通知倉庫", "you", "寄一封信"),
+        left("排序改快", "ai", "改排序那段"),
+        gone,
+        taken,
+    ];
+    w.give(job, "handoff", "先不換引擎。\n慢的是排序那段。", list);
+
+    let all = said(&w);
+    let titles: Vec<&str> = all.lines().filter(|l| l.starts_with("## ")).collect();
+    assert_eq!(
+        titles[..5],
+        [
+            "## 上次談到哪",
+            "## 怎麼帶使用者談",
+            "## 結論全文（第 2 版）",
+            "## 這份結論列的剩下的事",
+            "## 這件工作"
+        ]
+    );
+    let text = part(&all, "結論全文（第 2 版）");
+    assert_eq!(text.trim_end(), "  先不換引擎。\n  慢的是排序那段。");
+    // 退回前那一版列的不算。
+    assert_eq!(
+        part(&all, "這份結論列的剩下的事").trim_end(),
+        "- 通知倉庫（收掉之後等他決定）\n- 排序改快（收掉之後程式會交給 AI 做）\n- 清掉舊的索引（AI 劃掉了：上週已經換掉了）\n\
+         - 換掉舊的寫法（AI 劃掉了，說工作 2「舊的那種討論」在做：那件會一起改掉）"
+    );
+    let guide = how(&all);
+    let order = [
+        "整份給他看",
+        "問他可不可以",
+        "他說可以，才跑",
+        "請他本人去按",
+        "按〔退回重寫〕貼上",
+        "他沒開口說可以，不要跑",
+    ];
+    let at: Vec<_> = order.iter().map(|s| guide.find(s)).collect();
+    assert!(at.iter().all(Option::is_some) && at.is_sorted(), "{guide}");
+    assert!(!guide.contains("給他看過了"), "{guide}");
+
+    let find = |guide: &str| -> Option<String> {
+        let c = guide.split('`').find(|c| c.contains(" conclusion-seen "));
+        c.map(|c| c.replace("<他的原話>", "可以，就這樣"))
+    };
+    // 這個測試握著資料檔的鎖：在副本上記。
+    let copy = w.dir.join("copy.db");
+    w.exec_copy(&copy);
+    let line = find(&guide).unwrap();
+    let line = line.replace(w.db.to_str().unwrap(), copy.to_str().unwrap());
+    let out = Command::new("sh")
+        .args(["-c", &line])
+        .env("FOREMAN_TEST_AS", "editor")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let guide = how(&takeover(&copy, &job.to_string()).1);
+    assert!(
+        guide.contains("記的是「可以，就這樣」：請他在面板按〔收掉〕"),
+        "{guide}"
+    );
+    let kept = "SELECT said FROM conclusion_seen WHERE job_id = ?1 AND run = \
+                (SELECT max(run) FROM texts WHERE job_id = ?1 AND kind = 'handoff')";
+    let copy = rusqlite::Connection::open(&copy).unwrap();
+    let kept: String = copy.query_row(kept, [job], |r| r.get(0)).unwrap();
+    assert_eq!(kept, "可以，就這樣");
+
+    w.shelve(job, Shelf::Paused);
+    let all = said(&w);
+    let guide = how(&all);
+    assert!(
+        guide.contains("先請他按〔繼續〕再按〔開始〕") && find(&guide).is_none(),
+        "{guide}"
+    );
+    assert!(
+        all.contains("## 結論全文（第 2 版）\n  先不換引擎。"),
+        "{all}"
+    );
+    assert!(all.contains("\n- 通知倉庫（"), "{all}");
+}
+
+/// 專案開不了小修的（沒登記、沒登記檢查腳本），不能跟他說收掉之後會交給 AI 做，要寫放在哪、還缺什麼；補好之後才那樣說。
+/// 寫明要改別的專案的看那個專案。他自己登記不用做的，不說是 AI 劃掉的。
+#[test]
+fn it_only_promises_the_ai_will_do_what_can_be_opened() {
+    let mut w = World::empty("takeover-unready");
+    let small = "format = 17\nname = \"small-fix\"\ntitle = \"小修\"\n\n[[step]]\nid = \"open\"\nkind = \"program\"\naction = \"open-workspace\"\n";
+    w.publish(store_common::snapshot_of(small, "做一件事"));
+    register(&w, "shop");
+    store_common::mark_checked(&w.db, "shop");
+    let edit = |j: &mut foreman::store::NewJob| j.project = "tower".to_string();
+    let job = w.open_with("a", "選哪個引擎", web_store::TOPIC_SEEN, true, edit);
+    w.give(job, "take", "先不要換", vec![]);
+    w.approve(job);
+    let there = SaidLeftover {
+        other_project: Some("shop".to_string()),
+        ..left("店面的字", "ai", "改字")
+    };
+    let wait = SaidLeftover {
+        look_on: Some("2030-01-02".to_string()),
+        ..left("過年再看", "later", "再量一次")
+    };
+    let lost = SaidLeftover {
+        drop_as: Some("taken".to_string()),
+        by_job: Some(9999),
+        ..left("查不到的", "drop", "不用做")
+    };
+    let list = vec![left("排序改快", "ai", "改排序"), wait, there, lost];
+    w.give(job, "handoff", "先不換引擎。", list);
+    let listed = |w: &World| {
+        let all = takeover(&w.db, &job.to_string()).1;
+        let part = part(&all, "這份結論列的剩下的事").trim_end();
+        part.lines().map(str::to_string).collect::<Vec<_>>()
+    };
+    let shop = "- 店面的字（收掉之後程式會交給 AI 做）";
+    let yours = "- 查不到的（收掉之後等他決定）";
+    let stays = "收掉之後留在這件的收尾，還不會開工：";
+    let why = "沒有登記叫 tower 的專案";
+    let want = [
+        &format!("- 排序改快（{stays}{why}）"),
+        &format!("- 過年再看（{stays}{why}）"),
+        shop,
+        yours,
+    ];
+    assert_eq!(listed(&w), want);
+
+    register(&w, "tower");
+    let why = "專案 tower 沒登記檢查腳本，開不了改程式的工作（討論、量測這類照樣開得了）";
+    let want = [
+        &format!("- 排序改快（收掉之後先記進小事清單，還不會開工：{why}）"),
+        &format!("- 過年再看（{stays}{why}）"),
+        shop,
+        yours,
+    ];
+    assert_eq!(listed(&w), want);
+
+    store_common::mark_checked(&w.db, "tower");
+    let rows = w.reader.leftovers(job).unwrap();
+    let settle = foreman::store::SettleAct {
+        item: rows.iter().find(|l| l.what == "查不到的").unwrap().id,
+        how: foreman::store::SettleHow::Dropped {
+            why: foreman::store::Words::new("使用者說不用了").unwrap(),
+        },
+        said: None,
+        by: By::Cli,
+    };
+    w.h.settle(settle).unwrap();
+    let want = [
+        "- 排序改快（收掉之後程式會交給 AI 做）",
+        "- 過年再看（收掉之後等時候到了，程式會交給 AI 做）",
+        shop,
+        "- 查不到的（登記成不用做了：使用者說不用了）",
+    ];
+    assert_eq!(listed(&w), want);
+
+    // 要改的那個專案存完之後才變成開不了的：收掉後交給他，不進清單。
+    w.exec(
+        "UPDATE projects SET check_state = NULL, check_found = NULL, check_at = NULL WHERE name = 'shop'",
+        [],
+    );
+    let shop = "- 店面的字（收掉之後等他決定：專案 shop 沒登記檢查腳本，";
+    assert!(listed(&w)[2].starts_with(shop), "{:?}", listed(&w));
+
+    // 他另外開成一件工作的，寫是哪件。
+    let other = w.open("b", "量排序", TOPIC, true);
+    let settle = foreman::store::SettleAct {
+        item: rows.iter().find(|l| l.what == "過年再看").unwrap().id,
+        how: foreman::store::SettleHow::Job { id: other },
+        said: None,
+        by: By::Cli,
+    };
+    w.h.settle(settle).unwrap();
+    assert_eq!(listed(&w)[1], "- 過年再看（登記成工作 2「量排序」了）");
 }
 
 /// 停在關卡的印得出那份全文：計畫那關有計畫與審查、合併那關有審查結論，與使用者要按的那幾顆。
@@ -525,6 +772,9 @@ const BUTTONS: &[(&str, &str, &str, &str)] = &[
     ("〔開始〕", "views.js", "b('B57', '開始'", "B57"),
     ("〔核准〕", "views.js", "b('B14', '核准'", "B14"),
     ("〔退回重寫〕", "views.js", "b('B70', '退回重寫'", "B70"),
+    ("〔退回重寫〕", "text.js", "back: '退回重寫'", "B96"),
+    ("〔收掉〕", "text.js", "ok: '收掉'", "B95"),
+    ("〔繼續〕", "views.js", "b('B38', '繼續'", "B38"),
     (
         "〔示意圖可以，往下做〕",
         "views.js",
@@ -648,8 +898,10 @@ fn every_button_the_guide_names_can_be_pressed_now() {
                 let now = line.split("那關時按").next().unwrap();
                 for piece in now.split("按〔").skip(1) {
                     let name = format!("〔{}〕", piece.split('〕').next().unwrap());
-                    let (.., button) = BUTTONS.iter().find(|b| b.0 == name).unwrap();
-                    if !button.is_empty() && panel[*button]["can"] != true {
+                    // 同名的有好幾顆（計畫與結論都叫〔退回重寫〕）：有一顆按得下就算。
+                    let mut same = BUTTONS.iter().filter(|b| b.0 == name).peekable();
+                    assert!(same.peek().is_some(), "{key}：{name} 沒有在查");
+                    if !same.any(|b| b.3.is_empty() || panel[b.3]["can"] == true) {
                         wrong.push(format!("{key}（有話：{words}）叫他按{name}：{line}"));
                     }
                     pressed.insert(name);
@@ -664,6 +916,7 @@ fn every_button_the_guide_names_can_be_pressed_now() {
         "〔重試〕",
         "〔改完成條件〕",
         "〔退回重寫〕",
+        "〔收掉〕",
     ] {
         assert!(pressed.contains(want), "沒有一件叫他按{want}：{pressed:?}");
     }
@@ -1057,6 +1310,7 @@ fn saving_says_when_no_ai_will_follow_it() {
         ("first_take", gate("退回重做")),
         ("ci_files", gate("退回重改")),
         ("merge", gate("退回去修")),
+        ("conclusion", gate("退回重寫")),
         // 面板上沒有退回那顆，只有往下走與放棄。
         ("gate_unknown", format!("{chat}。")),
         ("over_size", format!("{chat}。")),

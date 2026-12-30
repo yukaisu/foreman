@@ -18,15 +18,17 @@ use crate::store::read::Reader;
 use crate::store::said::SaidOption;
 use crate::store::snap::QuestionRow;
 use crate::store::{
-    By, JobId, Millis, Read, Readable, StoreError, Unreadable, WhichPlan, WillStop,
+    By, JobId, LeftoverRow, Millis, Read, Readable, StoreError, Unreadable, WhichPlan, WillStop,
 };
 use crate::taipei::{day_clock, month_day};
 use crate::typed::Talk;
 use foreman_core::decide::{Note, Status, Why, locks_criteria, shown_criteria};
-use foreman_core::needs_you::{GateAsk, GateKind, YouKind, ask_at, gate_ask, touches_ui};
+use foreman_core::needs_you::{
+    GateAsk, GateKind, YouKind, ask_at, gate_ahead, gate_ask, touches_ui,
+};
 use foreman_core::place::{Place, may_go};
-use foreman_core::said::PLAN;
-use foreman_core::table::{Body, Table};
+use foreman_core::said::{HANDOFF, PLAN};
+use foreman_core::table::{Body, CONCLUSION, Table};
 
 const GUIDE: &str = include_str!("takeover.md");
 
@@ -171,6 +173,15 @@ fn readable(
     let mut how = guide(ctx, r, table, state, now, plan, panel);
     how.extend(talk::unheeded(reader, r, panel)?.map(|l| format!("- {}。", plain(&l))));
     section("怎麼帶使用者談", how);
+    let texts = reader.texts_shown(&[job])?.remove(&job).unwrap_or_default();
+    let full = |kind: &str| {
+        let found = texts.iter().find(|t| t.kind == kind);
+        found.map_or_else(Vec::new, |t| lines_plain(&t.body))
+    };
+    if let Some(c) = &panel.conclusion {
+        section(&format!("結論全文（第 {} 版）", c.n), full(HANDOFF));
+        section("這份結論列的剩下的事", listed(reader, job, &row.project)?);
+    }
 
     let mut about = vec![format!("專案：{}", plain(&row.project))];
     about.extend((row.purpose.iter()).map(|p| format!("目標：{}", plain(p))));
@@ -291,11 +302,6 @@ fn readable(
         section("怎樣算做完", lines);
     }
 
-    let texts = reader.texts_shown(&[job])?.remove(&job).unwrap_or_default();
-    let full = |kind: &str| {
-        let found = texts.iter().find(|t| t.kind == kind);
-        found.map_or_else(Vec::new, |t| lines_plain(&t.body))
-    };
     let mut review = full("review");
     if let Some(c) = reader.latest_checks(job)? {
         review.extend((text::checks_lines(&c, super::now()).iter()).flat_map(|l| lines_plain(l)));
@@ -305,6 +311,48 @@ fn readable(
     section("計畫全文", full("plan"));
     section("AI 的看法全文", full("take"));
     out.push(END.to_string());
+    Ok(out)
+}
+
+/// 結論列的剩下的事，一件一行：是什麼、收掉之後誰做；AI 已經劃掉的寫原因，說有人在做的寫是哪件（填錯編號看得出來）。
+/// 專案現在開不了小修的不說會交給 AI 做：照 `store/leftovers.rs` 的 `open_one`，寫收掉之後放在哪、還缺什麼。
+fn listed(reader: &Reader, job: JobId, project: &str) -> Result<Vec<String>, StoreError> {
+    let registered = reader.project(project)?.is_some();
+    let line = |l: &LeftoverRow| {
+        let how = l.how.as_deref().unwrap_or("沒寫原因");
+        let shut = reader.no_small_fix(l.other_project.as_deref().unwrap_or(project))?;
+        let ai = l.actor.as_deref().and_then(By::parse) == Some(By::Program);
+        let then = match (l.state.as_str(), shut, &l.by_job) {
+            ("open", ..) if l.you => "收掉之後等他決定".to_string(),
+            // 要改的那個專案存完之後才變成開不了的，交給他。
+            ("open", Some(why), _) if l.other_project.is_some() => {
+                format!("收掉之後等他決定：{why}")
+            }
+            ("open", Some(why), _) if registered && l.kind == "ai" => {
+                format!("收掉之後先記進小事清單，還不會開工：{why}")
+            }
+            ("open", Some(why), _) => format!("收掉之後留在這件的收尾，還不會開工：{why}"),
+            ("open", None, _) if l.kind == "later" => {
+                "收掉之後等時候到了，程式會交給 AI 做".to_string()
+            }
+            ("open", ..) => "收掉之後程式會交給 AI 做".to_string(),
+            ("dropped", ..) if !ai => format!("登記成不用做了：{how}"),
+            ("dropped", _, Some((by, _))) if l.drop_as.as_deref() == Some("taken") => {
+                format!("AI 劃掉了，說{}在做：{how}", named(reader, *by)?)
+            }
+            ("dropped", ..) => format!("AI 劃掉了：{how}"),
+            _ => match &l.became_job {
+                Some((to, _)) => format!("登記成{}了", named(reader, *to)?),
+                None => format!("處理過了：{how}"),
+            },
+        };
+        Ok(format!("- {}（{}）", plain(&l.what), plain(&then)))
+    };
+    let rows = reader.leftovers_now(job)?;
+    let mut out: Vec<String> = rows.iter().map(line).collect::<Result<_, StoreError>>()?;
+    if out.is_empty() {
+        out.push("沒有。".to_string());
+    }
     Ok(out)
 }
 
@@ -403,7 +451,7 @@ fn guide(
     let row = &r.row;
     let status = &row.job.status;
     let (mut parts, mut gate, mut fact) = (Vec::new(), String::new(), "");
-    let mut buttons = String::new();
+    let (mut buttons, mut done) = (String::new(), "");
     // 還有沒談定的，會合進去的那顆按了不收（`store/sorted.rs`）：先講談定。
     let settle_first = |buttons: String| match panel.talking {
         true => {
@@ -450,11 +498,19 @@ fn guide(
             // 沒在做的，面板上沒有等他按的那張卡：先開始才會出現。
             _ if !goes && (all_done || matches!(status, Status::WaitingYou { .. })) => {
                 parts.push("shelved-card");
+                if panel.conclusion.is_some() && row.place == Place::Paused {
+                    parts.push("conclusion-paused");
+                }
             }
             _ if asked => parts.push("choose"),
             _ if all_done => parts.push("all-done"),
             Status::WaitingYou { step, why, .. } => match why {
                 Why::WrapUp => parts.push("wrap"),
+                Why::Gate if panel.conclusion.is_some() => {
+                    let seen = panel.conclusion.as_ref().is_some_and(|c| c.seen.is_some());
+                    parts.extend(seen.then_some("conclusion-seen"));
+                    parts.push("conclusion");
+                }
                 Why::Gate => {
                     parts.push("gate");
                     gate = Steps::new(table).titled(*step);
@@ -478,6 +534,15 @@ fn guide(
                                 };
                                 back.map_or(wait.to_string(), |b| format!("{wait}；要改按{b}"))
                             }
+                        };
+                    }
+                    let then = |t| gate_ahead(t, status, CONCLUSION);
+                    if ask == GateAsk::Kind(GateKind::FirstTake) && table.is_some_and(then) {
+                        parts.push("conclusion-next");
+                        done = if topic {
+                            "〔談完了〕"
+                        } else {
+                            "〔可以〕"
                         };
                     }
                     // 改的是草稿：還沒鎖過，或計畫重寫後新交的那份。
@@ -576,6 +641,13 @@ fn guide(
         }
     }
     let job = command(ctx, "");
+    let (n, words) = match &panel.conclusion {
+        Some(c) => (
+            c.n.to_string(),
+            c.seen.as_ref().map_or("", |(said, _)| said.as_str()),
+        ),
+        None => Default::default(),
+    };
     text.replace("{job}", job.trim_end())
         .replace("{id}", &label(row.id, row.code.as_deref()))
         .replace("{seen}", &row.version.to_string())
@@ -584,7 +656,10 @@ fn guide(
         .replace("{into}", &into)
         .replace("{pause}", pause)
         .replace("{buttons}", &buttons)
+        .replace("{done}", done)
+        .replace("{n}", &n)
         .replace("{gate}", &plain(&gate))
+        .replace("{words}", &plain(words))
         .lines()
         .map(str::to_string)
         .collect()
@@ -622,8 +697,10 @@ pub fn gate_buttons(
         GateKind::Mockup => ("同意按〔示意圖可以，往下做〕", Some(("〔送意見〕", "B18"))),
         GateKind::FirstTake if topic => ("談完按〔談完了〕", Some(("〔回一句〕", "B20"))),
         GateKind::FirstTake => ("同意按〔可以〕", Some(("〔退回重做〕", "B20"))),
-        // 這一關的兩顆按鈕還沒做，做好了改成講那兩顆。
-        GateKind::Conclusion => ("把結論給他看；收掉的按鈕還沒做好，先別叫他按", None),
+        GateKind::Conclusion => (
+            "他看過結論、說可以，記下之後面板上才有〔收掉〕",
+            Some(("〔退回重寫〕", "B96")),
+        ),
         GateKind::Merge => ("同意按〔合併〕", Some(("〔退回去修〕", "B26"))),
         GateKind::CiFiles => ("同意按〔看過了，推上去〕", Some(("〔退回重改〕", "B77"))),
         GateKind::OverSize => ("接受按〔這次照樣審完合併〕，不要了按〔放棄〕", None),

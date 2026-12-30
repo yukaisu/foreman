@@ -285,7 +285,7 @@ on_fail = { back_to = "wait-ci", max = 3 }
 "#;
 
 /// 交接時交剩下的事、都處理完才結束。
-const WRAP_FLOW: &str = r#"format = 7
+pub const WRAP_FLOW: &str = r#"format = 7
 name = "wrap-flow"
 title = "交接到收尾"
 
@@ -495,6 +495,45 @@ kind = "ai"
 prompt = "p/a.md"
 "#;
 
+/// 想一想 → 看看法 → 寫結論 → 看結論 → 收尾。
+pub const TOPIC_SEEN: &str = r#"format = 17
+name = "topic-seen"
+title = "討論一件事"
+no_changes = true
+
+[[step]]
+id = "talk"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["take"]
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "看 AI 的看法"
+ask = "first_take"
+reject_to = "talk"
+
+[[step]]
+id = "conclude"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["handoff", "leftovers"]
+
+[[step]]
+id = "see"
+kind = "gate"
+title = "看結論"
+ask = "conclusion"
+reject_to = "conclude"
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
 /// 少一項資料的流程：改不改畫面由程式算，但那格這次被跳過（開工作時 `look` 給否），下一格要用就停下問你。
 const NEEDS_UI: &str = r#"format = 2
 name = "needs-ui"
@@ -676,6 +715,26 @@ impl World {
         };
         self.event(job, event, P);
         self.say(job, run, says);
+    }
+
+    /// 在跑的那格交回「過」，帶一份文字與剩下的事。
+    pub fn give(&self, job: JobId, kind: &str, body: &str, list: Vec<SaidLeftover>) {
+        let event = Event::Passed {
+            run: self.run(job),
+            facts: BTreeMap::new(),
+            children: None,
+            report: Report::default(),
+        };
+        let gave = Gave {
+            texts: vec![(kind.to_string(), body.to_string())],
+            leftovers: Some(list),
+            ..Gave::default()
+        };
+        let act = Act {
+            said: Some(Said::Gave(gave)),
+            ..Act::new(job, event, P)
+        };
+        self.h.apply(act).unwrap();
     }
 
     pub fn say(&self, job: JobId, run: u64, says: Value) {
@@ -1325,10 +1384,22 @@ impl World {
         self.text(id, i64::try_from(run).unwrap(), "ci_files", &body);
     }
 
-    /// 討論寫好結論，停下等你看過才收。開在最後面。
+    /// 討論寫好結論，停下等你看過才收：一件還沒看過，一件在編輯器裡看過了。開在最後面。
     fn see_conclusion(&mut self) {
+        self.concluded("conclusion", "搜尋要不要換引擎");
+        let id = self.concluded("conclusion_seen", "首頁要不要放暢銷榜");
+        self.at(380);
+        let seen = foreman::store::SeenWrite {
+            job: id,
+            n: 1,
+            said: "可以，就這樣".to_string(),
+        };
+        self.h.conclusion_seen(seen).unwrap();
+    }
+
+    fn concluded(&mut self, key: &'static str, title: &str) -> JobId {
         self.at(400);
-        let id = self.open("conclusion", "搜尋要不要換引擎", SEE_FLOW, true);
+        let id = self.open(key, title, SEE_FLOW, true);
         self.pass(
             id,
             Report::default(),
@@ -1340,6 +1411,7 @@ impl World {
             "handoff",
             "先不換引擎：慢的是排序那段，改好就夠快。\n",
         );
+        id
     }
 
     /// 停在各種關卡的。
@@ -1982,7 +2054,7 @@ impl World {
         );
     }
 
-    fn publish(&self, snapshot: foreman_core::snapshot::Snapshot) -> foreman::store::Published {
+    pub fn publish(&self, snapshot: foreman_core::snapshot::Snapshot) -> foreman::store::Published {
         let p = Publish {
             snapshot,
             trial: false,

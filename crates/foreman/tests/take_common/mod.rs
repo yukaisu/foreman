@@ -11,7 +11,7 @@ use foreman::engine::Engine;
 use foreman::engine::outside::AppendLog;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Brief, By, JobId, NewJob, Opening, ProcId, Publish, Read, Words};
+use foreman::store::{Brief, By, JobId, NewJob, Opening, ProcId, Publish, Read, SeenWrite, Words};
 use foreman::web::data;
 use foreman::web::source::Ask;
 use foreman::worker::message::{read_order, write_order};
@@ -242,6 +242,36 @@ impl Rig {
         assert_eq!(self.row(job)["you"]["kind"], "first_take");
     }
 
+    /// 巡到結論寫好、停在看結論那關；還沒在編輯器看過，沒有〔收掉〕、硬送也不收。
+    pub fn until_conclusion(&mut self, job: JobId) {
+        let s = self.until_it_stops(job);
+        let gate = matches!(
+            &s,
+            Status::WaitingYou {
+                step: 3,
+                why: Why::Gate,
+                ..
+            }
+        );
+        assert!(gate, "該停在看結論那關：{s:?}");
+        let row = self.row(job);
+        assert_eq!(row["you"]["kind"], "conclusion");
+        assert_eq!(row["you"]["detail"]["seen"], Value::Null);
+        assert_eq!(row["buttons"]["B95"], Value::Null, "還沒看過就有〔收掉〕");
+        let check = row["buttons"]["B96"]["check"].clone();
+        let sent = self.press_seen(job, ("B95", "conclusion_accept"), check, Value::Null);
+        assert_eq!(sent["ok"], false, "沒看過卻收了：{sent}");
+        assert_eq!(self.status(job), s);
+    }
+
+    /// 編輯器裡的 AI 記下第 `n` 版給你看過了，你再按〔收掉〕。
+    pub fn close(&self, job: JobId, n: i64) {
+        let said = "可以".to_string();
+        self.h.conclusion_seen(SeenWrite { job, n, said }).unwrap();
+        let done = self.press(job, "B95", "conclusion_accept", Value::Null);
+        assert_eq!(done["ok"], true, "{done}");
+    }
+
     /// 巡到收尾工人把這件的資料夾刪掉、記成收好了。
     pub fn until_tidied(&mut self, job: JobId) {
         self.until("收完", |r| {
@@ -345,6 +375,9 @@ pub fn take(body: &str) -> String {
 /// 劇本：把結論存成檔。
 pub const SAVES: &str =
     "fake: sh rm -rf copy; mkdir -p foreman-to-user; echo 結論全文 > foreman-to-user/結論.md";
+/// 劇本：退回之後整份重寫的那一版。
+pub const SAVES_AGAIN: &str =
+    "fake: sh mkdir -p foreman-to-user; echo 重寫的結論 > foreman-to-user/結論.md";
 
 /// 劇本：交結論與這幾件剩下的事（`kind` 都是 AI 做得了）。
 pub fn wraps(left: &[&str]) -> String {

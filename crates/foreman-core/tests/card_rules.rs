@@ -335,11 +335,13 @@ fn words_about_now_go_stale_when_the_job_moves_on() {
         ("topic", "talk", "look", false, true),
         ("topic", "talk", "talk", false, false),
         ("topic", "talk", "conclude", true, false),
-        ("topic", "conclude", "wrap-up", false, true),
+        ("topic", "conclude", "conclusion-ok", false, true),
+        ("topic", "conclude", "wrap-up", false, false),
         ("report", "do", "look", false, true),
         ("report", "do", "do", false, false),
         ("report", "do", "conclude", true, false),
-        ("report", "conclude", "wrap-up", false, true),
+        ("report", "conclude", "conclusion-ok", false, true),
+        ("report", "conclude", "wrap-up", false, false),
     ];
     for (name, wrote, now, approved, want) in rows {
         let t = real(name);

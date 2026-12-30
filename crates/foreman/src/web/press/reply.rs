@@ -82,13 +82,12 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::BriefRefused { .. } // 同上。
         // 網頁開工作有兩處：每日整理（專案固定「不分專案」）、〔拿回來〕另開的小修（開不成包成 `BadLeftover`），都不會遇到。
         | StoreError::ProjectNotReady { .. }
-        // 網頁〔合併〕〔開始〕〔看過了，推上去〕一定帶他看到的那一版，不會遇到。
+        // 網頁〔合併〕〔開始〕〔看過了，推上去〕〔收掉〕一定帶他看到的那一版，不會遇到。
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
         | StoreError::CiOnWeb { .. }
-        // 看結論那關還沒有網頁按鈕；記給他看過只有指令。
         | StoreError::ConclusionOnWeb { .. }
-        | StoreError::ConclusionRefused { .. }
+        | StoreError::ConclusionRefused { .. } // 記給他看過只有指令。
         // 網頁的回 `Stale`（畫面重抓，看得到新的那句），不會遇到。
         | StoreError::WordsWaiting { .. }
         | StoreError::NoSuchEffect(_)

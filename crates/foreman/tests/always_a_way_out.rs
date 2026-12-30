@@ -271,33 +271,9 @@ kind = "ai"
 prompt = "p/a.md"
 "#;
 
-/// 看結論那一關，也還沒有正式的表；`SMALL` 的格式太舊寫不了它，另放一份。
-const SEE: &str = r#"format = 17
-name = "see-conclusion"
-title = "收掉前看結論"
-
-[[step]]
-id = "conclude"
-kind = "ai"
-prompt = "p/a.md"
-gives = ["handoff"]
-
-[[step]]
-id = "see"
-kind = "gate"
-title = "看結論"
-ask = "conclusion"
-reject_to = "conclude"
-
-[[step]]
-id = "end"
-kind = "ai"
-prompt = "p/a.md"
-"#;
-
 fn flows() -> Vec<Flow> {
     let mut all = real();
-    all.extend([SMALL, SEE].map(|text| {
+    all.extend([SMALL].map(|text| {
         let snapshot = snapshot_of(text, "做一件事");
         let table =
             foreman_core::snapshot::thaw(&snapshot.fingerprint, snapshot.body.as_bytes()).unwrap();
@@ -688,7 +664,7 @@ impl<'a> Bench<'a> {
 
     /// 按鈕會拿來比、來判斷的附帶資料：文字、示意圖、PR、沒答的題、沒處理的剩事。
     fn fill(&self, look: &Look, job: JobId, pr: Option<&str>) {
-        for kind in ["direction", "plan", "review", "take", CI_FILES] {
+        for kind in ["direction", "plan", "review", "take", "handoff", CI_FILES] {
             self.w.text(job, 1, kind, "給你看的那一份");
         }
         let sha = "0".repeat(64);

@@ -4,7 +4,7 @@
 //! 其他件照常；每件順便算好要不要你出手（`foreman_core::needs_you`），網頁與指令都拿這份。
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
-use super::apply::{GONE_STEP, chore_home, chores, grant, leftovers};
+use super::apply::{GONE_STEP, chore_home, chores, conclusion, grant, leftovers};
 use super::probe::{PROBE_TABLE, ProjectCheck};
 use super::said::{LineRow, TextRow};
 use super::schema;
@@ -195,7 +195,7 @@ pub(super) fn waited_kind(t: &str) -> String {
 
 /// 一件拿來等的工作是什麼時候結束的：停在收尾那刻就算（之後談完變成做完，時間不變），沒停過的看做完、放棄那刻。
 /// 還沒結束的算出來沒有意義，先用 `waited_kind` 擋。
-fn ended_at(t: &str) -> String {
+pub(super) fn ended_at(t: &str) -> String {
     format!(
         "coalesce((SELECT max(h.at) FROM history h WHERE h.job_id = {t}.id AND h.kind = 'stopped' \
            AND json_extract(h.note, '$.why.kind') = 'wrap_up'), \
@@ -795,6 +795,11 @@ impl Reader {
     /// 專案查過跑不跑得起來沒有；沒登記回 `None`。
     pub fn project_check(&self, name: &str) -> Result<Option<ProjectCheck>, StoreError> {
         super::probe::read(&self.conn, name)
+    }
+
+    /// 這個專案現在為什麼開不了小修（沒登記、沒登記檢查腳本、還沒查過）；開得了是 `None`。
+    pub fn no_small_fix(&self, project: &str) -> Result<Option<String>, StoreError> {
+        super::apply::chore_home::shut(&self.conn, project)
     }
 
     /// 這件工作的產出資料夾（`outputs.dir`）；還沒記回 `None`。
@@ -1528,13 +1533,20 @@ impl Reader {
         self.leftover_rows("l.job_id = ?1", job)
     }
 
-    /// `since` 之後劃掉的剩事。
+    /// 一件工作最近那份清單列的（換掉的舊清單不算）；結論還沒收掉的也給，帶使用者看結論時要一起看。
+    pub fn leftovers_now(&self, job: JobId) -> Result<Vec<super::LeftoverRow>, StoreError> {
+        self.leftover_rows(&format!("l.job_id = ?1 AND {LATEST}"), job)
+    }
+
+    /// `since` 之後劃掉的剩事；結論還沒收掉的工作列的先不給。
     pub fn leftovers_dropped(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
-        let only = format!("l.state = 'dropped' AND l.settled_at >= ?1 AND {LATEST}");
-        self.leftover_rows(&only, since)
+        let at = conclusion::later("l.settled_at", "s");
+        let only = format!("l.state = 'dropped' AND {at} >= ?1 AND {LATEST}");
+        self.without_open_conclusions(self.leftover_rows(&only, since)?, &mut BTreeMap::new())
     }
 
     /// 剩下的事一塊一塊：帶塊號是那一塊（談完的也給），沒帶是還沒談完的（裡面有一件還沒有結果）。
+    /// 沒帶塊號時，結論還沒收掉的工作列的先不給；拿掉之後沒有還沒結果的，整塊不給。
     pub fn blocks(&self, one: Option<i64>) -> Result<Vec<super::BlockRow>, StoreError> {
         let sql = format!(
             "SELECT id, project, name, why, alone, talk, talked_at FROM blocks b \
@@ -1559,7 +1571,19 @@ impl Reader {
         for b in &mut blocks {
             b.items = self.leftover_rows(&format!("l.block_id = ?1 AND {LATEST}"), b.id)?;
         }
-        Ok(blocks)
+        if one.is_some() {
+            return Ok(blocks);
+        }
+        let mut asked = BTreeMap::new();
+        let mut out = Vec::new();
+        for mut b in blocks {
+            let all = b.items.len();
+            b.items = self.without_open_conclusions(b.items, &mut asked)?;
+            if b.items.len() == all || b.items.iter().any(|l| l.live) {
+                out.push(b);
+            }
+        }
+        Ok(out)
     }
 
     /// 專案 `project` 新的剩事可以併進去的塊，給寫交接的 AI 挑：名字、理由、裡面還沒有結果的每一件。
@@ -1592,7 +1616,7 @@ impl Reader {
              l.doubt, l.state, l.became_job, m.title, l.how, l.said, l.actor, l.note, \
              l.kind IN ('ai', 'later') AND l.state = 'open' AND l.yours = 0, l.go, l.looks > 0 AND l.go IS NULL, \
              l.job_id, s.title, {}, {}, l.chore_id, \
-             (SELECT {} FROM chores WHERE chores.id = l.chore_id) \
+             (SELECT {} FROM chores WHERE chores.id = l.chore_id), l.other_project \
              FROM leftovers l JOIN jobs s ON s.id = l.job_id \
              LEFT JOIN jobs b ON b.id = l.by_job LEFT JOIN jobs m ON m.id = l.became_job \
              WHERE {only} ORDER BY l.job_id, l.run, l.n",
@@ -1614,6 +1638,7 @@ impl Reader {
             let state: String = r.get(10)?;
             Ok(super::LeftoverRow {
                 queue: None,
+                other_project: r.get(26)?,
                 chore: (r.get::<_, Option<i64>>(24)?)
                     .map(|n| Ok::<_, rusqlite::Error>((n, r.get(25)?)))
                     .transpose()?,

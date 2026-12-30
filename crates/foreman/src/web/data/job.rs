@@ -19,7 +19,7 @@ use foreman_core::criteria::Verdict;
 use foreman_core::decide::{MergeDoubt, Status, Why, can_skip, merge_doubt};
 use foreman_core::needs_you::{Waiting, YouKind, YouNeed, touches_ui};
 use foreman_core::place::Place;
-use foreman_core::table::{Body, Table};
+use foreman_core::table::{Body, CONCLUSION, Table};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -511,6 +511,16 @@ fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
                     MergeDoubt::Unseen => "unseen",
                 }),
             })
+        }
+        Waiting::Gate { .. } if need.kind() == YouKind::Conclusion => {
+            json!(side.conclusion.as_ref().map(|c| json!({
+                "n": c.n,
+                "seen": c.seen.as_ref().map(|(said, at)| json!({"at": at, "said": said})),
+            })))
+        }
+        // 按了之後會不會再停下給你看結論：按鈕旁邊那句照它寫。
+        Waiting::Gate { .. } if need.kind() == YouKind::FirstTake => {
+            json!({"shows_conclusion": seen.gate_ahead(CONCLUSION)})
         }
         Waiting::Gate { .. }
         | Waiting::GateUnknown

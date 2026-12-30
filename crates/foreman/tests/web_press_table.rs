@@ -37,7 +37,7 @@ const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
     "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77", "B15",
     "B25", "B71", "B12", "B13", "B74", "B37", "B82", "B83", "B85", "B87", "B88", "B89", "B90",
-    "B91",
+    "B91", "B95", "B96",
 ];
 
 /// 每件一定要能按的（件名 → 按鈕）。
@@ -99,7 +99,8 @@ const MUST: &[(&str, &[&str])] = &[
     ("over_size", &["B73", "B22", "B23", "B11"]),
     ("outside", &["B22", "B23", "B11"]),
     ("ci_files", &["B73", "B77", "B23", "B11"]),
-    ("conclusion", &["B22", "B23", "B11", "B87"]),
+    ("conclusion", &["B96", "B22", "B23", "B11", "B87", "B37"]),
+    ("conclusion_seen", &["B95", "B96", "B22", "B23"]),
     // 按過〔交回 wf〕：在「暫停」拉得回本週。
     ("outside_paused", &["B38", "B23"]),
     ("snoozed", &["B11"]),
@@ -142,7 +143,10 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     // 改到畫面或自動檢查設定的不收核准：不畫往下走的那顆。
     ("outside", "B73", "absent"),
     ("ci_files", "B22", "absent"),
-    // 看結論那關還沒有〔收掉〕〔退回重寫〕，也不借別關的。
+    // 這一版還沒給你看過：整顆〔收掉〕不列。看結論那關也不借別關的。
+    ("conclusion", "B95", "absent"),
+    ("first_take", "B95", "absent"),
+    ("first_take", "B96", "absent"),
     ("conclusion", "B19", "absent"),
     ("conclusion", "B20", "absent"),
     ("conclusion", "B73", "absent"),
@@ -1754,6 +1758,8 @@ fn chat_mode_follows_where_the_job_is() {
         ("choose", Some("asked")),
         ("send_back", Some("program")),
         ("approve_plan", Some("later")),
+        ("first_take", Some("reply")),
+        ("conclusion", Some("reply")),
         ("paused", Some("later")),
         ("not_started", Some("later")),
         ("finished", None),
@@ -1800,6 +1806,7 @@ fn the_panel_shows_what_the_button_checks() {
             match row.check {
                 CheckOf::Direction
                 | CheckOf::Take
+                | CheckOf::Conclusion
                 | CheckOf::Plan
                 | CheckOf::Mockup
                 | CheckOf::CiFiles => {}
@@ -1821,11 +1828,14 @@ fn the_panel_shows_what_the_button_checks() {
             for (key, want) in check.as_object().unwrap() {
                 let got = &all["panel"][key];
                 let same = match (want.as_str(), row.check) {
-                    // 看法的全文在摘要裡、不帶指紋：拿資料檔裡那個指紋的那份比。
-                    (Some(want), CheckOf::Take) => {
-                        let sql = "SELECT body FROM texts WHERE job_id = ?1 AND kind = 'take' AND sha = ?2";
-                        let body = w.sql.query_row(sql, (id, want), |r| r.get::<_, String>(0));
-                        all["panel"]["summary"]["take"] == body.unwrap()
+                    // 看法、結論的全文在摘要裡、不帶指紋：拿資料檔裡那個指紋的那份比。
+                    (Some(want), CheckOf::Take | CheckOf::Conclusion) => {
+                        let kind = if key == "take" { "take" } else { "handoff" };
+                        let sql =
+                            "SELECT body FROM texts WHERE job_id = ?1 AND kind = ?2 AND sha = ?3";
+                        let body =
+                            (w.sql).query_row(sql, (id, kind, want), |r| r.get::<_, String>(0));
+                        all["panel"]["summary"][key] == body.unwrap()
                     }
                     (None, _) => got.is_null(),
                     (Some(want), CheckOf::Mockup) => {
@@ -1854,7 +1864,15 @@ fn the_panel_shows_what_the_button_checks() {
     // 數的是核對的每一欄，不是按鈕種類：〔核准〕一次核對計畫與審查兩欄。
     assert_eq!(
         compared.iter().map(String::as_str).collect::<Vec<_>>(),
-        ["ci_files", "direction", "mockup", "plan", "review", "take"],
+        [
+            "ci_files",
+            "conclusion",
+            "direction",
+            "mockup",
+            "plan",
+            "review",
+            "take"
+        ],
         "每一欄都要真的比到至少一筆"
     );
 }
@@ -2099,4 +2117,71 @@ prompt = "p/a.md"
     let reply = untick(&now);
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(page()["state"], "working");
+}
+
+/// 看結論那一關：沒看過時硬送〔收掉〕不收；看過了整包寫第幾版、記下的那句，〔收掉〕走到下一格。
+/// 〔退回重寫〕之後重寫中、暫停中都不列〔收掉〕，〔放棄〕照樣標 `drops_list`；第一次寫結論、沒有這一關的表不標。
+#[test]
+fn the_conclusion_gate_closes_only_what_was_shown() {
+    let mut w = World::empty("web-press-conclusion");
+    let shown = |w: &World, id: JobId| job_of(&home(w), id).clone();
+    let marked = |w: &World, id: JobId| shown(w, id)["buttons"]["B23"]["drops_list"] == true;
+    let press = |w: &World, id: JobId, button: &str, action: &str, input: Value| {
+        let job = shown(w, id);
+        // 還沒給看過時這顆不列：拿〔退回重寫〕的比對值硬送。
+        let check = job["buttons"]["B96"]["check"].clone();
+        let all = json!({
+            "format": 4, "button": button, "action": action, "job": id, "version": job["version"],
+            "check": check, "input": input,
+        });
+        press::once(&w.db, &w.writer().handle(), &all, NOW).0
+    };
+    let id = w.open("a", "搜尋要不要換引擎", web_store::SEE_FLOW, true);
+    assert!(!marked(&w, id), "結論還沒寫過");
+    w.pass(id, Report::default(), json!({"want": "決定要不要換"}));
+    w.text(id, 1, "handoff", "先不換。\n");
+    assert!(marked(&w, id));
+    let job = shown(&w, id);
+    assert_eq!(job["you"]["detail"], json!({"n": 1, "seen": null}));
+    let early = press(&w, id, "B95", "conclusion_accept", Value::Null);
+    assert_eq!(early["reason"], "not_now", "{early}");
+    // 記完一定要通知網頁這件變了（版本號不動），不然〔收掉〕要等下次重抓才出現。
+    let told = w.h.subscribe().unwrap();
+    let see = |n| {
+        let said = "可以".to_string();
+        w.h.conclusion_seen(foreman::store::SeenWrite { job: id, n, said })
+    };
+    see(1).unwrap();
+    let version = job["version"].as_i64().unwrap();
+    let want = foreman::store::Changed::Job { job: id, version };
+    assert_eq!(told.try_recv().ok(), Some(want));
+    let job = shown(&w, id);
+    assert_eq!(job["you"]["detail"]["seen"]["said"], "可以");
+    assert_eq!(job["buttons"]["B95"]["can"], true);
+
+    let back = json!({"text": "少寫要花多少錢"});
+    let sent = press(&w, id, "B96", "conclusion_comment", back);
+    assert_eq!(sent["ok"], true, "{sent}");
+    let rewriting = shown(&w, id);
+    assert_eq!(rewriting["state"], "working");
+    assert!(rewriting["buttons"].get("B95").is_none());
+    assert!(marked(&w, id), "重寫中放棄一樣會收掉它列的剩事");
+    w.shelve(id, Shelf::Paused);
+    assert!(marked(&w, id), "暫停中也是");
+    w.shelve(id, Shelf::ThisWeek);
+    w.mv(id, Move::Start);
+    let run = i64::try_from(w.run(id)).unwrap();
+    w.pass(id, Report::default(), json!({"want": "決定要不要換"}));
+    w.text(id, run, "handoff", "先不換，換要三萬。\n");
+    let job = shown(&w, id);
+    assert_eq!(job["you"]["detail"], json!({"n": 2, "seen": null}));
+    assert!(job["buttons"].get("B95").is_none(), "新的一版要重新看過");
+    see(2).unwrap();
+    let done = press(&w, id, "B95", "conclusion_accept", Value::Null);
+    assert_eq!(done["ok"], true, "{done}");
+    assert_ne!(done["job"]["you"]["kind"], "conclusion");
+    assert!(!marked(&w, id), "收掉之後放棄的不是結論");
+
+    let plain = w.open("b", "加匯出指令", web_store::FLOW, true);
+    assert!(!marked(&w, plain), "沒有這一關的表");
 }
