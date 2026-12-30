@@ -143,6 +143,14 @@ fn the_conclusion_is_shown_before_it_is_closed() {
         next.contains("他按〔可以〕之後") && next.contains("再停下，等他看過才收掉"),
         "{next}"
     );
+    // 還照舊步驟表走的，寫完結論就直接收掉：不能說會再停。
+    let old = w.open("old", "舊的那種討論", TOPIC, true);
+    w.give(old, "take", "先不要換", vec![]);
+    let next = how(&takeover(&w.db, &old.to_string()).1);
+    assert!(
+        next.contains("〔談完了〕") && !next.contains("再停下"),
+        "{next}"
+    );
     w.approve(job);
     let first = vec![left("第一版列的", "you", "寄一封信")];
     w.give(job, "handoff", "第一版。", first);
