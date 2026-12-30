@@ -140,9 +140,9 @@ foreman project set foreman --path ~/workspace/foreman --branch main --checks sc
 - **跳過的那幾支**列在 `scripts/checks-leave.txt`，合併後的大檢查會跑到。只收在那個環境裡一定跑不了的（要系統替測試開的程式各自限記憶體、分處理器，或驗的就是「開不出服務」），寫明原因才加；偶爾才紅的不能放。自己編成一支的測試檔（`crates/foreman/Cargo.toml` 列的，例如 `swap_kill`）裡的加不了，會停在「不認得的測試」。
 - **編譯失敗時**名字是 `測試（說不出是哪個檔）`，foreman 會整步重跑一次，那次跑全部的測試，會比第一次多。重跑時編得過、換成某個測試檔紅的，這一輪的原因裡只看得到這個名字與第一次的編譯錯誤，下一輪才看得到是哪個檔。
 
-PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑。所以開 PR 請先開成草稿（`gh pr create --draft`），每次推之前在本機跑 `bash scripts/checks.sh near`。repo 是公開的時候，送審的同時就標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕），讓 GitHub 那輪跟審查一起跑。repo 是私人時，審查沒剩問題才標：那一輪要扣分鐘數，也不跑後端測試（那 4 台顯示跳過），綠的不代表測試過了，靠推之前本機那次。兩種都要最後一版審過、檢查綠了才合。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
+PR 在「草稿」狀態時，GitHub 上的自動檢查會整關跳過（PR 頁顯示 `test — Skipped`），標成「Ready for review」才跑。所以開 PR 請先開成草稿（`gh pr create --draft`），每次推之前在本機跑 `bash scripts/checks.sh near`。repo 是公開的時候，送審的同時就標成可以審（`gh pr ready <PR 編號>`，或在 PR 頁按〔Ready for review〕），讓 GitHub 那輪跟審查一起跑。repo 是私人時，審查沒剩問題才標：那一輪要扣分鐘數，也不跑後端測試與瀏覽器檢查（那 8 台顯示跳過），綠的不代表測試過了，靠推之前本機那次。兩種都要最後一版審過、檢查綠了才合。標完幾秒內頁面上只有「跳過」，新一輪還沒出現，別當成通過。給 AI 的完整步驟與等法在 `CLAUDE.md`。
 
-標成可以審之後，PR 頁會列 5 個檢查：`test` 跑排版、語法檢查、行數、網頁測試，`rust (1)` 到 `rust (4)` 各跑一份後端測試；任何一個紅，這一輪就是紅的。
+標成可以審之後，PR 頁會列 9 個檢查：`test` 跑排版、語法檢查、行數、網頁測試，`rust (1)` 到 `rust (4)` 各跑一份後端測試，`browser (fake 1/3)` 到 `browser (fake 3/3)` 用真的瀏覽器配假資料看畫面、`browser (real)` 接真的控制程式看一遍（沒改到畫面時，瀏覽器那 4 個一分鐘內就綠，不裝瀏覽器）；任何一個紅，這一輪就是紅的。
 
 同一個 PR 推了新的，還在跑的舊那輪會停掉。別人先合進 main 時，自己的 PR 不用跟著更新，沒有文字衝突就照合。目標不是 main、也不是 `rc/`（急修，見〈急修：只把一個修正換上正式版〉）的 PR 不跑檢查；目標改成 main 之後，還是草稿的標成可以審就會跑，已經標成可以審的要再推一次。
 
@@ -168,7 +168,8 @@ node scripts/batch.mjs ci
 
 1. 慢在測試：把最久的那個測試檔拆成兩個，登記到 `tests/all/main.rs`；秒數跟 `scripts/long-tests.mjs` 的 `SECONDS` 差很多時一起改，分台才分得勻。
 2. 慢在編譯測試：看那一台「拿編好的外部套件」那步有沒有拿到。沒拿到就看 `外部套件` 那份設定（`packages.yml`）最近一次有沒有成功。它在 main 上把外部套件編好存起來，套件有變時存新的，另外每天看一次還在不在；PR 只拿不存，拿不到就從零編，多二、三十秒。
-3. 兩樣都做了還是超過：停下來跟使用者講差多少、慢在哪。
+3. 慢在瀏覽器：看是哪一份最久、它結尾印的「最久的 5 段」，照著調 `scripts/web-check.mjs` 的 `SECS`，讓幾份差不多久；再不行才多分一份（`ci.yml` 的 `browser`）。
+4. 都做了還是超過：停下來跟使用者講差多少、慢在哪。
 
 ### 大檢查：合進 main 之後攢一批跑
 
@@ -274,11 +275,11 @@ exec systemd-run --user --wait --pipe --collect -q -p KillMode=process --setenv=
   notify-send "foreman 大檢查" "$1"
 ```
 
-**合併前 GitHub 那輪要不要跑後端測試**：平常不用管，repo 是公開的就跑（4 台），是私人的那 4 台整個不開。要蓋過它，設 repo 變數 `PR_TESTS`，對之後每個 PR 的檢查生效：
+**合併前 GitHub 那輪要不要跑後端測試與瀏覽器檢查**：平常不用管，repo 是公開的就跑（各 4 台），是私人的那 8 台整個不開。要蓋過它，設 repo 變數 `PR_TESTS`，對之後每個 PR 的檢查生效：
 
 | 想要 | 指令 |
 |---|---|
-| 私人時也跑（分鐘數有剩；一輪會多開 4 台，估共扣 30 到 40 分鐘） | `gh variable set PR_TESTS --body yes` |
+| 私人時也跑（分鐘數有剩；一輪會多開 8 台，改到畫面時估共扣 60 到 80 分鐘，沒改到畫面 35 到 45 分鐘） | `gh variable set PR_TESTS --body yes` |
 | 一律不跑 | `gh variable set PR_TESTS --body no` |
 | 回到看公開還是私人 | `gh variable delete PR_TESTS` |
 
@@ -3830,7 +3831,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
    node scripts/web-check.mjs --foreman target/release/foreman --out target/web-shots-promote/real
    ```
 
-   兩個都看最後一行的總數：假資料那份每一項都是 0，真程式那份是 `0 處`。
+   兩個都看最後一行的總數：假資料那份每一項都是 0，真程式那份是 `0 處`；上面有「連線斷了兩次，沒查到」的，總數是 0 也算沒過。
 
    promote 把兩份的輸出存在 `target/web-shots-promote/`（`fixtures.txt`、`real.txt` 與各自的 `.err`），沒過時印 `假資料那份沒過：` 或 `真程式那份沒過：`、不重複的問題（最多 20 條，取最後面的；全部看那兩個檔），最後 `停下：不換：真瀏覽器檢查沒過（…）`。機器很忙時可能因為等逾時而紅：看原因像誤報就再跑一次，同一項連紅兩次當成真的壞。檢查程式自己壞了、又急著換版時，經你本人同意才可以手動照這裡的步驟下、跳過這一步。
 
@@ -4493,7 +4494,7 @@ bash scripts/control-lines.sh --detail
 | 哪一支 | 驗什麼 | 誰在什麼時候跑 |
 |---|---|---|
 | `cargo test --locked -p foreman --test all stage_four_walk::` | 正式步驟表 `tables/code-change.toml` 用假 AI、假 GitHub 走到合併：黑話計畫自動退回、你退回重寫、插一句、砍工人、砍控制程式、殘留鎖檔、GitHub 回錯、主分支往前走；另一件合併一直回錯到時限、按〔再試〕。每顆按鈕都經網頁後端按 | PR 改到流程、GitHub 那層或步驟表時跑，合併後的大檢查每次跑（約 65 秒） |
-| `node scripts/web-check.mjs --foreman target/debug/foreman` | 同一份劇本在真的瀏覽器裡按 | 改到網頁後端或這條流程的人在本機跑；合併後的大檢查與換正式版時的 promote 也跑 |
+| `node scripts/web-check.mjs --foreman target/debug/foreman` | 同一份劇本在真的瀏覽器裡按 | PR 改到畫面或送資料給畫面的後端時，GitHub 在合併前跑；合併後的大檢查與換正式版時的 promote 也跑 |
 | `cargo test --locked -p foreman --test all upgrade_code_change_real::` | 真的 `code-change` 與帶子工作的 `umbrella` 改版時，停在三種位置的舊工作推得到位；加 `-- --ignored` 再叫真的 Claude Code 判怎麼接著走 | 不帶 `--ignored` 的每次跑；帶的改到兩張表或改版題目的人在本機跑，跑法見檔頭 |
 
 兩支假 AI 的都讀同一份劇本 `crates/foreman/tests/fixtures/stage-four/`：每個 AI 格子一個檔（檔名＝格子名），接在正式表那格的提示詞後面。正式表多一格或少一格 AI，`stage_four_walk` 會紅，提醒劇本跟著改。每種搗亂守哪段程式、拿掉會紅的是哪個斷言，寫在 `stage_four_walk.rs` 檔頭那張表。

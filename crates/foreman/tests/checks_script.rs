@@ -6,6 +6,7 @@
 //! - 分幾台跑（`--part`）：加起來剛好是全部，不重複、不漏。
 //! - 推之前跑的 `near`：只跑跟上次推上去之後的改動有關的；GitHub 不會跑、該全跑、或挑不出來時改跑完整的。
 //! - 大檢查一項不少，任何一項紅整輪就紅，前面紅了後面照跑。
+//! - `--browser` 只跑一種瀏覽器檢查，沒改到就不跑、寫明沒跑，不會寫成「全過」。
 //! - `--no-tests` 只少跑 Rust 測試、寫明沒跑，而且只有 GitHub 上收；測試拿到的設定檔位置是新的空資料夾。
 //! - 紅了再跑一次：偶發的會過而且記得下來，真的壞的不會變綠；說不出是哪個檔紅時整步重跑。
 //! - foreman 叫的那種（沒帶模式、有 `FOREMAN_REPORT`）：每一種沒過都在回報裡、重跑也不會變成過、起不來不當成過；
@@ -709,6 +710,7 @@ const SMALL: &[&str] = &[
 /// 改了它，只有每次都跑的那個測試會跑：`SMALL` 就是這樣的一輪。
 const MAIN_RS: (&str, &str) = ("crates/foreman/src/main.rs", "// 改了\n");
 const FAKE_DATA: &str = "node scripts/web-check.mjs";
+const NO_BROWSER: &str = "這一台沒跑：瀏覽器（公開的專案由另外幾台跑；私人的在本機與大檢查跑）";
 
 /// 改到畫面才跑真瀏覽器，全跑時也跑；帶 `--no-browser` 時不跑，但要說沒跑。
 #[test]
@@ -745,7 +747,7 @@ fn small_opens_the_browser_only_for_screen_changes() {
         let ran = s.run(&["small", "--no-browser"], &[]);
         assert_eq!(ran.log, SMALL, "{file}");
         assert!(
-            ran.result.contains("沒跑：瀏覽器，本機與大檢查會跑"),
+            ran.result.lines().any(|l| l == NO_BROWSER),
             "{}",
             ran.result
         );
@@ -802,6 +804,64 @@ fn every_script_the_browser_check_uses_opens_the_browser() {
 const ON_GITHUB: (&str, &str) = ("GITHUB_ACTIONS", "true");
 const NO_TESTS: &str = "這一台沒跑：Rust 測試（公開的專案由另外幾台跑；私人的要在推之前的本機跑）";
 
+/// `--browser`：只跑點名的那一種，要不要跑照改到哪些檔；沒有要跑的是綠的、寫明沒跑，紅了就是紅的。
+#[test]
+fn one_kind_of_browser_check_runs_alone() {
+    let s = Site::new("one-browser");
+    let part = format!("{FAKE_DATA} --part 2/3");
+    let (check, real) = (&FULL[6..7], &FULL[6..]);
+    let live = &FULL[7..];
+    let rows: [(&str, &str, bool, &[&str]); 5] = [
+        // 改到哪個檔、`這次算`、配假資料那種跑不跑、另外兩種跑哪幾步。
+        ("web/js/app.js", "只改網頁", true, real),
+        ("crates/foreman/src/web/mod.rs", "一般改動", false, live),
+        ("crates/foreman/src/store/mod.rs", "一般改動", false, &[]),
+        ("README.md", "一般改動", false, &[]),
+        ("Cargo.toml", "一般改動", true, real),
+    ];
+    assert!(check[0].ends_with("--self-test") && live.len() == 2);
+    for (file, says, fake, real) in rows {
+        s.write(file, "改了\n");
+        for (kind, want) in [
+            ("fake", if fake { vec![FAKE_DATA] } else { vec![] }),
+            ("fake 2/3", if fake { vec![&*part] } else { vec![] }),
+            ("real", real.to_vec()),
+        ] {
+            let args = ["small", "--browser", kind];
+            let ran = s.run(&args, &[]);
+            assert_eq!(ran.log, want, "{file} {kind}：{}", ran.all);
+            let last = format!("瀏覽器這一種過（{kind}）");
+            assert_eq!((ran.code, ran.last()), (Some(0), &*last), "{}", ran.all);
+            assert!(!ran.result.contains("全過"), "{}", ran.result);
+            // 看時間的指令（batch.mjs ci）靠這行知道是哪一類。
+            assert!(ran.says(&format!("這次算：{says}")), "{file}：{}", ran.all);
+            assert_eq!(
+                ran.result.contains("沒跑：瀏覽器"),
+                want.is_empty() || want == live,
+                "{file} {kind}：{}",
+                ran.result
+            );
+            // ci.yml 靠 `會跑：瀏覽器` 決定裝不裝瀏覽器：沒有要跑的時候冒號後面是空的。
+            let list = s.run(&["small", "--browser", kind, "--list"], &[]);
+            assert_eq!((list.code, list.log.len()), (Some(0), 0), "{}", list.all);
+            let will = list.all.lines().find_map(|l| l.strip_prefix("會跑："));
+            let will = will.expect(&list.all);
+            assert_eq!(will.is_empty(), want.is_empty(), "{file} {kind}：{will}");
+            assert!(will.is_empty() || will.starts_with("瀏覽器"), "{will}");
+            for bad in &want {
+                let red = s.run(&args, &[("BAD", bad)]);
+                assert_eq!(red.code, Some(1), "{file} {kind} {bad}：{}", red.all);
+                assert!(red.last().starts_with("紅：瀏覽器"), "{}", red.all);
+            }
+        }
+        s.reset();
+    }
+    // 挑不出來時照跑，不當成沒改到畫面。
+    s.write("scripts/long-tests.mjs", "process.exitCode = 1;\n");
+    let ran = s.run(&["small", "--browser", "real"], &[]);
+    assert_eq!(ran.log, real, "{}", ran.all);
+}
+
 /// `--no-tests`：正好少跑 Rust 測試那一項，結果寫明沒跑；其他每一項紅了整輪照樣紅。
 #[test]
 fn without_tests_everything_else_still_counts() {
@@ -842,7 +902,7 @@ fn without_tests_everything_else_still_counts() {
     s.write("web/js/app.js", "改了\n");
     let ran = s.run(&["small", "--no-tests", "--no-browser"], &[ON_GITHUB]);
     assert_eq!(ran.log, rest);
-    for line in [NO_TESTS, "沒跑：瀏覽器，本機與大檢查會跑"] {
+    for line in [NO_TESTS, NO_BROWSER] {
         assert!(ran.result.lines().any(|l| l == line), "{}", ran.result);
     }
 }
@@ -1796,6 +1856,18 @@ fn bad_arguments_exit_two() {
         &["small", "--part", "5/4"],
         &["small", "--part", "2"],
         &["small", "--part", "2/4x"],
+        &["small", "--browser"],
+        &["small", "--browser", "both"],
+        &["small", "--browser", "fake 0/3"],
+        &["small", "--browser", "fake 4/3"],
+        &["small", "--browser", "fake 1/10"],
+        &["small", "--browser", "fake  1/3"],
+        &["small", "--browser", "real 1/3"],
+        &["small", "--browser", "real", "--no-browser"],
+        &["small", "--part", "1/4", "--browser", "real"],
+        &["small", "--browser", "real", "--base", "nope", "--list"],
+        &["near", "--browser", "real"],
+        &["full", "--browser", "real"],
     ] {
         s.write("target/checks/result.txt", "全過\n");
         let ran = s.run(args, &[]);

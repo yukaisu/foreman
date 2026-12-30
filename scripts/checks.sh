@@ -9,6 +9,9 @@
 #   --no-tests                   不跑 Rust 測試，其他照跑。只有 GitHub 上收（ci.yml 的 test 那台帶，測試由 rust 那幾台跑），本機帶了結束碼 2。
 #   --part N/M                   只跑 Rust 測試的第 N 份（共 M 份），其他步驟都不跑；M 份都過才等於測試那一步過了。
 #                                最後一行寫「第 N 份過（共 M 份）」，不寫「全過」。
+#   --browser <哪一種>           只跑瀏覽器檢查，其他步驟都不跑（ci.yml 的 browser 那幾台帶）。fake 是配假資料那種，
+#                                「fake N/M」只跑它的第 N 份（共 M 份）；real 是另外兩種。沒改到就什麼都不跑、結束碼 0。
+#                                最後一行寫「瀏覽器這一種過（…）」，不寫「全過」。
 # bash scripts/checks.sh near    推之前在本機跑：排版、測試分類、clippy、行數照跑，測試只跑跟「上次推上去之後的改動」有關的
 #                                （沒推過、推完沒有新改動就跟 origin/main 比），改到 web/、scripts/、後端的測試檔、改版檔，與網頁測試會讀的那幾個檔（見下面 web=no 那行）才跑網頁測試，改到畫面照樣開瀏覽器。
 #                                其他的由 GitHub 那輪跑。GitHub 不會跑（repo 是私人的、變數 PR_TESTS 是 no、查不到），
@@ -39,6 +42,7 @@ usage() {
   rm -f "$out/result.txt" # 帶了 --list 時下面沒刪；參數錯的不能留著上一次的「全過」
   echo "$1" >&2
   echo "用法：bash scripts/checks.sh small [--base <提交>] [--no-browser] [--no-tests | --part <N/M>] [--list]" >&2
+  echo "      bash scripts/checks.sh small [--base <提交>] --browser <real | fake | 'fake N/M'> [--list]" >&2
   echo "      bash scripts/checks.sh near [--no-browser] [--list]" >&2
   echo "      bash scripts/checks.sh full [--no-browser] [--list]" >&2
   exit 2
@@ -56,6 +60,7 @@ base=""
 browser=yes
 tests=yes
 part=""
+kind="" # 只跑瀏覽器檢查的哪一種：real、fake，或「fake N/M」
 list=no
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -79,12 +84,20 @@ while [ $# -gt 0 ]; do
       part=$2
       shift 2
       ;;
+    --browser)
+      [ "$mode" = small ] || usage "--browser 只有 small 用得到"
+      [[ "${2:-}" =~ ^(real|fake|fake\ ([1-9])/([1-9]))$ ]] && [ "${BASH_REMATCH[2]:-1}" -le "${BASH_REMATCH[3]:-1}" ] ||
+        usage "--browser 後面要接 real、fake，或像 'fake 2/3' 這樣的，收到：${2:-}"
+      kind=$2
+      shift 2
+      ;;
     --list) list=yes; shift ;;
     *) usage "不認得的參數：$1" ;;
   esac
 done
 
 if [ -n "$part" ] && [ "$tests" = no ]; then usage "--part 與 --no-tests 只能擇一"; fi
+if [ -n "$kind" ] && { [ -n "$part" ] || [ "$tests" = no ] || [ "$browser" = no ]; }; then usage "--browser 不能跟 --no-browser、--no-tests、--part 一起帶"; fi
 
 red=$out/red-tests.txt   # test-parallel.sh 寫的：這次不過的測試檔
 ran=$out/ran.txt         # test-parallel.sh 寫的：這次跑了幾個測試檔
@@ -202,7 +215,7 @@ whole_small() {
 : > "$tmp/elsewhere"
 # 要不要跑，預設都跑；比得出改了什麼才往下減。
 ui=yes   # 要看畫面的瀏覽器檢查
-data=yes # 瀏覽器接真的控制程式，只有 job 看它
+data=yes # 瀏覽器接真的控制程式，只有 job 與 --browser real 看它
 web=yes  # 網頁測試
 docs=no  # 只改文件：只跑排版與測試分類
 none=no  # 一個後端測試都沒挑到
@@ -227,9 +240,9 @@ pick_tests() {
   local rc=0 how=$mode more=(--to "$tmp")
   if [ "$how" = job ]; then how=small; fi
   if [ -s "$tmp/from" ]; then more+=(--base "$(cat "$tmp/from")"); fi
-  if [ "$tests" = no ]; then more+=(--kind); fi
+  if [ "$tests" = no ] || [ -n "$kind" ]; then more+=(--kind); fi
   if [ -n "$part" ]; then more+=(--part "$part"); fi
-  if [ "$list" = yes ] && [ "$tests" = yes ]; then more+=(--list); fi
+  if [ "$list" = yes ] && [ "$tests" = yes ] && [ -z "$kind" ]; then more+=(--list); fi
   # 先收起來，成功才印、才算數：印到一半壞掉時，前面印的不能信。
   node scripts/long-tests.mjs "$how" "${more[@]}" < "$tmp/changed" > "$tmp/told" || rc=$?
   if [ "$rc" -eq 0 ]; then
@@ -410,28 +423,38 @@ rust_step() {
   # 文件裡的範例由第 1 份跑：只要有挑到測試，第 1 份就不會是空的（long-tests.mjs 的 split）。
   if [ "$none" = no ]; then step 測試 rerun_tests run_tests; elif [ -n "$part" ]; then left+=("這一份沒有要跑的"); else left+=("沒跑：Rust 測試，沒有跟這次改動有關的"); fi
 }
+# 瀏覽器檢查的另外兩種：自我檢查、接真的控制程式。
+real_steps() {
+  if [ "$ui" = yes ]; then step 瀏覽器檢查自己有沒有壞 same node scripts/web-check.mjs --self-test; fi
+  if [ "$ui" = yes ] || [ "$data" = yes ]; then step 瀏覽器接真的控制程式 same real_browser; fi
+  if [ "$ui$data" = nono ]; then left+=("沒跑：瀏覽器，沒改到畫面與送給它的資料"); elif [ "$ui" = no ]; then left+=("沒跑：瀏覽器另外兩種，沒改到畫面"); fi
+}
 if [ -n "$part" ]; then
   rust_step
+elif [ "$kind" = real ]; then
+  real_steps
+elif [ -n "$kind" ]; then
+  fake=(node scripts/web-check.mjs)
+  if [ "$kind" != fake ]; then fake+=(--part "${kind#fake }"); fi
+  if [ "$ui" = yes ]; then step 瀏覽器配假資料 same "${fake[@]}"; else left+=("沒跑：瀏覽器配假資料，沒改到畫面"); fi
 else
   step 排版 - cargo fmt --all --check
   step 測試分類 - node scripts/long-tests.mjs --problems
 fi
-if [ -z "$part" ] && [ "$docs" = yes ]; then
+if [ -n "$part$kind" ]; then
+  :
+elif [ "$docs" = yes ]; then
   left+=("只改文件：其他步驟都沒跑")
-elif [ -z "$part" ]; then
+else
   step clippy - cargo clippy --workspace --all-targets --locked -- -D warnings
   if [ "$tests" = yes ]; then rust_step; else left+=("這一台沒跑：Rust 測試（公開的專案由另外幾台跑；私人的要在推之前的本機跑）"); fi
   step 控制程式行數 - bash scripts/control-lines.sh
   if [ "$web" = yes ]; then step 網頁測試 same web_tests; fi
   if [ "$browser" = no ]; then
-    if [ "$mode" = full ]; then left+=("沒跑：瀏覽器"); elif [ "$ui" = yes ]; then left+=("沒跑：瀏覽器，本機與大檢查會跑"); fi
+    if [ "$mode" = full ]; then left+=("沒跑：瀏覽器"); elif [ "$ui" = yes ]; then left+=("這一台沒跑：瀏覽器（公開的專案由另外幾台跑；私人的在本機與大檢查跑）"); fi
   else
     if [ "$ui" = yes ]; then step 瀏覽器配假資料 same node scripts/web-check.mjs; fi
-    if [ "$mode" = full ] || [ "$mode" = job ]; then
-      if [ "$ui" = yes ]; then step 瀏覽器檢查自己有沒有壞 same node scripts/web-check.mjs --self-test; fi
-      if [ "$ui" = yes ] || [ "$data" = yes ]; then step 瀏覽器接真的控制程式 same real_browser; fi
-      if [ "$ui$data" = nono ]; then left+=("沒跑：瀏覽器，沒改到畫面與送給它的資料"); elif [ "$ui" = no ]; then left+=("沒跑：瀏覽器另外兩種，沒改到畫面"); fi
-    fi
+    if [ "$mode" = full ] || [ "$mode" = job ]; then real_steps; fi
   fi
 fi
 
@@ -444,6 +467,7 @@ fi
 if [ ${#bad[@]} -eq 0 ]; then
   last=全過
   if [ -n "$part" ]; then last="第 ${part%/*} 份過（共 ${part#*/} 份）"; fi # 只是一部分，不能被當成整輪過了
+  if [ -n "$kind" ]; then last="瀏覽器這一種過（$kind）"; fi
   if [ "$mode" = near ]; then last="有關的都過（完整的那輪在 GitHub 跑）"; fi
 else
   last="紅：$(printf '%s\n' "${bad[@]}" | joined)"
