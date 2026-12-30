@@ -437,6 +437,17 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
             "沒有照做：{e}。{}，再下一次",
             crate::store::mainline_fix(project, |rest| ctx.mainline_cmd(rest))
         ),
+        // 只有搬舊看板走到這裡（`job new` 自己印）：舊看板的主線原名還沒登記。
+        StoreError::NoMainline {
+            given: Some(said), ..
+        } => format!(
+            "沒有照做：{e}。先 {} 登記它，或 {} 併進現有的一條，再下一次",
+            ctx.mainline_cmd(&format!("set {}", shell_word(said))),
+            ctx.mainline_cmd(&format!(
+                "set <主線> --old {}",
+                shell_word(&format!("<舊看板代號>={said}"))
+            ))
+        ),
         // 認出不是該收的人下的（`who`）：那句話本身就講清楚了，照原樣印，不套「控制程式不收」
         // （指令那頭自己擋的時候根本沒連控制程式）。
         StoreError::Inbox(why) if why.starts_with(crate::who::REFUSED) => why.clone(),

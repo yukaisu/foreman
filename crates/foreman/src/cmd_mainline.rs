@@ -53,7 +53,13 @@ fn parse(args: &[OsString]) -> Result<(Cmd, Option<PathBuf>), String> {
         };
         match name.as_ref() {
             "--db" if db.is_none() => db = Some(PathBuf::from(value()?)),
-            "--project" => projects.push(word("--project", &value()?.to_string_lossy())?),
+            "--project" => {
+                let project = word("--project", &value()?.to_string_lossy())?;
+                // 寫了兩次只算一次，印的才不會列兩次。
+                if !projects.contains(&project) {
+                    projects.push(project);
+                }
+            }
             "--old" => {
                 let said = value()?.to_string_lossy();
                 let (code, label) = said.split_once('=').ok_or(format!(

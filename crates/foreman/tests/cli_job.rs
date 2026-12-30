@@ -3161,8 +3161,10 @@ fn a_new_job_says_which_mainline_it_took() {
         "登記好了，新的一條：書店線，書店 沒寫主線的新工作都掛這條\n"
     );
     assert_eq!(set(&["工具線"]), "登記好了，新的一條：工具線\n");
+    // 同一個寫兩次，只印一次。
+    let twice = ["--project", "打錯", "--project", "書店"].repeat(2);
     assert_eq!(
-        set(&["工具線", "--project", "打錯", "--project", "書店"]),
+        set(&[&["工具線"][..], &twice].concat()),
         "登記好了：工具線，打錯、書店 沒寫主線的新工作都掛這條\n書店 從「書店線」改過來\n\
          還沒有這個專案：打錯。照樣登記了，檢查有沒有打錯\n"
     );

@@ -500,7 +500,7 @@ fn one_under_a_lead_says_whose_mainline_it_took() {
         let (code, out, err) = s.run_as("person", &[&["mainline", "set"], args].concat());
         assert_eq!(code, Some(0), "{out}{err}");
     };
-    set(&["書店線"]);
+    set(&["書店線", "--old", "P1=舊書店線"]);
     set(&["工具線", "--project", "foreman"]);
     let look = s.look();
     let new = |more: &[&str]| {
@@ -513,10 +513,16 @@ fn one_under_a_lead_says_whose_mainline_it_took() {
     let by_project = "在工作 1 底下，主線 工具線（照專案帶的），";
     assert!(out.contains(by_project), "{out}");
     let conn = Connection::open(&s.db).unwrap();
-    let sql = "UPDATE jobs SET stream = '書店線', version = version + 1 WHERE id = 1";
-    assert_eq!(conn.execute(sql, []).unwrap(), 1);
-    let out = new(&[]);
-    assert!(out.contains("，主線 書店線（跟著統籌那件），"), "{out}");
+    // 統籌那件寫的是舊名字也一樣是跟著它。
+    for said in ["書店線", "舊書店線"] {
+        let sql = "UPDATE jobs SET stream = ?1, version = version + 1 WHERE id = 1";
+        assert_eq!(conn.execute(sql, [said]).unwrap(), 1);
+        let out = new(&[]);
+        assert!(
+            out.contains("，主線 書店線（跟著統籌那件），"),
+            "{said}：{out}"
+        );
+    }
     let out = new(&["--stream", "工具線"]);
     assert!(out.contains("，主線 工具線，"), "{out}");
 }

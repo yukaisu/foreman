@@ -399,7 +399,9 @@ fn import_needs_a_mainline_for_each_line() {
     let import = || s.board("import", &["--code", &s.code()]);
     let o = import();
     assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
-    let unknown = "沒有照做：沒有叫「商店主線」的主線\n停在 T902（plan(shop): 選一套報表工具），這次搬好 0 件。";
+    let unknown = "沒有照做：沒有叫「商店主線」的主線。先 foreman mainline set '商店主線' --db <場地>/f.db 登記它，\
+         或 foreman mainline set <主線> --old '<舊看板代號>=商店主線' --db <場地>/f.db 併進現有的一條，再下一次\n\
+         停在 T902（plan(shop): 選一套報表工具），這次搬好 0 件。";
     assert!(o.out.starts_with(unknown), "{}", o.out);
     assert!(s.rows().is_empty());
 

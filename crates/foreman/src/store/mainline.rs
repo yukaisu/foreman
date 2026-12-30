@@ -180,13 +180,17 @@ fn one(conn: &Connection, name: String) -> Result<Mainline, StoreError> {
     Ok(Mainline { name, olds })
 }
 
-/// 這件工作掛在哪條登記過的主線；沒寫、寫的不在名單上是 `None`。
+/// 這件工作掛在哪條登記過的主線（寫的是舊名字也認得）；沒寫、寫的不在名單上是 `None`。
 pub(in crate::store) fn of_job(
     conn: &Connection,
     job: JobId,
 ) -> Result<Option<Mainline>, StoreError> {
-    let sql = "SELECT m.name FROM jobs j JOIN mainlines m ON m.name = j.stream WHERE j.id = ?1";
-    let name: Option<String> = conn.query_row(sql, [job], |r| r.get(0)).optional()?;
+    let sql = "SELECT stream FROM jobs WHERE id = ?1";
+    let said: Option<Option<String>> = conn.query_row(sql, [job], |r| r.get(0)).optional()?;
+    let Some(said) = said.flatten() else {
+        return Ok(None);
+    };
+    let name = known(conn, &said)?;
     name.map(|name| one(conn, name)).transpose()
 }
 

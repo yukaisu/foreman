@@ -152,4 +152,12 @@ fn registering_adds_moves_and_refuses_clashes() {
     assert_eq!(reader.mainline_of(1).unwrap(), None);
     let id = h.open_job(new_job("新的")).unwrap();
     assert_eq!(reader.mainline_of(id).unwrap().unwrap().name, "乙線");
+    // 登記之前開的、寫著舊名字的，現在算登記它的那條；名單外的不算。
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    for (said, want) in [("舊甲", Some("甲線")), ("沒聽過", None)] {
+        let sql = "UPDATE jobs SET stream = ?1, version = version + 1 WHERE id = ?2";
+        conn.execute(sql, (said, id)).unwrap();
+        let got = reader.mainline_of(id).unwrap().map(|m| m.name);
+        assert_eq!(got.as_deref(), want, "{said}");
+    }
 }
