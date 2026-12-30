@@ -68,6 +68,12 @@ impl Site {
         said
     }
 
+    fn version(&self, job: i64) -> i64 {
+        let sql = "SELECT version FROM jobs WHERE id = ?1";
+        let db = rusqlite::Connection::open(&self.db).unwrap();
+        db.query_row(sql, [job], |r| r.get(0)).unwrap()
+    }
+
     /// 照只看時印的那一行寫；回改完印的，第一行之後的。
     fn write(&self, job: i64) -> String {
         let said = self.look(job);
@@ -133,7 +139,7 @@ fn looking_writes_nothing_and_the_printed_line_works() {
 
     let paste = "，貼這段（清單寫都對得上就不用按）：\n  計畫第 2 節：只查總倉\n  完成條件第 1 條：沒有店名\n";
     let back = |wrote: &str, press: &str| {
-        format!("照舊目標寫的{wrote}沒有退回。要重寫，請使用者按〔{press}〕{paste}")
+        format!("照舊目標寫的沒有退回：{wrote}。要重寫，請使用者按〔{press}〕{paste}")
     };
     let redo = "退回重寫時 AI 會交新的一份，使用者核准才換上；不重寫，就還是照這份判做完沒有。\n";
     let chat = |by: &str| format!("它照{by}做；要改請他在〔對話〕說。\n");
@@ -141,6 +147,8 @@ fn looking_writes_nothing_and_the_printed_line_works() {
     let over = "這件不會再改；要做新目標請另開一件。\n".to_string();
     let ended = "這件已經結束，不會有 AI 照著做；重新開啟時才用得到。\n".to_string();
     let plan = "怎樣算做完的草稿沒有跟著改，";
+    let bare = "停在這一關的那份是照舊目標做的，沒有退回；要重做，請使用者按〔退回重寫〕，寫一句哪裡要改。\n"
+        .to_string();
     let merge = back("示意圖第 2 版、計畫、怎樣算做完第 1 版", "退回去修");
     for (key, want) in [
         (
@@ -153,6 +161,8 @@ fn looking_writes_nothing_and_the_printed_line_works() {
         ),
         ("mockup", back("示意圖第 1 版", "送意見")),
         ("first_take", back("AI 的看法", "退回重做")),
+        // 沒有要對的，也就沒有清單可以貼。
+        ("upgrade_on", bare),
         // 退回去只重寫程式，完成條件不會再交一份。
         ("merge", merge + same),
         ("gate_unknown", chat("舊的目標")),
@@ -318,6 +328,27 @@ fn a_plan_the_lead_would_let_through_is_said_to_stop_once() {
         "- 現在這份計畫審過會停下等他核准；審不過退回重寫的那份，審過就直接做。問他要不要停；";
     assert!(line(kids[0]).starts_with(before), "{}", line(kids[0]));
     assert!(line(kids[1]).starts_with(writing), "{}", line(kids[1]));
+
+    // 換過之後拿掉「要使用者本人看」的標記：這份照樣會停，拿掉那句要講。還沒寫計畫的審過就做，不講。
+    for (kid, stops) in [(kids[1], true), (kids[0], false)] {
+        s.write(kid);
+        let hold = |more: &[&str], who: &str| {
+            let (kid, seen) = (kid.to_string(), s.version(kid).to_string());
+            let out = Command::new(EXE)
+                .args(["job", "hold-plan", &kid, "--seen", &seen])
+                .args(more)
+                .arg("--db")
+                .arg(&s.db)
+                .env("FOREMAN_TEST_AS", who)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        hold(&["--why", "先看"], "editor");
+        let said = hold(&["--off"], "person");
+        assert_eq!(said.contains("計畫照舊停下等使用者核准"), stops, "{said}");
+    }
 }
 
 /// 誰下的：使用者與編輯器裡的 AI 都收、歷史分得出來；工作裡的 AI 不收（連只看也擋的那道在 `guard_control.rs`）。說明裡的反引號、換行原樣留著，控制字元不印出來。

@@ -18,8 +18,9 @@ use super::reopen::opened_from;
 use super::{Change, Loaded, checked, frozen, load, parse_state, unchanged};
 use crate::digest::WARNING;
 use crate::store::read::{Reader, shown_shas, text_handed_at};
+use crate::store::said::Answered;
 use crate::store::{Actor, Applied, BriefAct, JobId, Millis, StoreError, Words};
-use foreman_core::decide::{Note, Status, Swap, shown_criteria};
+use foreman_core::decide::{Feedback, Note, Status, Swap, shown_criteria};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::place::Place;
 use foreman_core::said::PLAN;
@@ -51,11 +52,12 @@ pub struct BriefLook {
     pub refused: Option<String>,
 }
 
-/// 目標、說明改過：題目拿它講清楚哪份算數（`worker/parts.rs`）。改好幾次是最後那次。
+/// 目標、說明改過：題目拿它講清楚哪份算數（`worker/parts.rs`）。改好幾次時 `at` 是最後那次。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalChanged {
     pub at: Millis,
-    /// 那次改了哪幾樣。
+    /// 改了哪幾樣：先前寫的那份的題目交出去之後，每一次都算；沒有照舊寫的就是最後那次。
+    /// 只看最後那次的話，先換目標、再補一句說明，題目就不會說計畫是照舊目標寫的。
     #[serde(default)]
     pub purpose: bool,
     #[serde(default)]
@@ -125,7 +127,7 @@ fn plan_brief(conn: &Connection, row: &Loaded, act: &BriefAct) -> Result<Change,
     }
     if act.clash.is_none() && !look.written.is_empty() {
         return Err(refuse(format!(
-            "已經有照舊目標寫好的{}，要用 --clash-file 附上哪裡對不上；都對得上也要寫為什麼",
+            "已經有照舊目標寫好的東西（{}），要用 --clash-file 附上哪裡對不上；都對得上也要寫為什麼",
             look.written.join("、")
         )));
     }
@@ -272,32 +274,42 @@ pub(in crate::store) fn first_sql(field: &str, jobs: &str) -> String {
     )
 }
 
-/// 最後一次改目標、說明：（什麼時候, 改了目標, 改了說明）；沒改過是 `None`。重新開啟時另開的那件照抄的是改過的，
+/// 每一次改目標、說明，新的在前：（什麼時候, 改了目標, 改了說明）。重新開啟時另開的那件照抄的是改過的，
 /// 所以連開它之前、原本那件改的也算；開了之後原本那件才改的，跟它無關。
-fn last_change(conn: &Connection, job: JobId) -> Result<Option<(Millis, bool, bool)>, StoreError> {
+fn changes(conn: &Connection, job: JobId) -> Result<Vec<(Millis, bool, bool)>, StoreError> {
     let sql = "SELECT h.at, json_type(h.note, '$.purpose') = 'object', json_type(h.note, '$.about') = 'object' \
-         FROM history h WHERE h.job_id = ?1 AND h.kind = 'brief_changed' AND h.at <= ?2 ORDER BY h.seq DESC LIMIT 1";
+         FROM history h WHERE h.job_id = ?1 AND h.kind = 'brief_changed' AND h.at <= ?2 ORDER BY h.seq DESC";
+    let (mut out, mut stmt) = (Vec::new(), conn.prepare(sql)?);
     let mut until = Millis::MAX;
     for id in opened_from(conn, job)? {
-        let found = conn.query_row(sql, params![id, until], |r| {
+        let found = stmt.query_map(params![id, until], |r| {
             let is =
                 |at: usize| Ok::<_, rusqlite::Error>(r.get::<_, Option<bool>>(at)? == Some(true));
             Ok((r.get(0)?, is(1)?, is(2)?))
-        });
-        if let Some(found) = found.optional()? {
-            return Ok(Some(found));
+        })?;
+        for one in found {
+            out.push(one?);
         }
         let made = "SELECT created_at FROM jobs WHERE id = ?1";
         until = until.min(conn.query_row(made, [id], |r| r.get(0))?);
     }
-    Ok(None)
+    Ok(out)
 }
 
-/// 現在那份 `kind`（`plan`、`direction`）的題目，在 `at` 之前就交給 AI 了。還沒有那份是假的。
-fn older(conn: &Connection, job: JobId, kind: &str, at: Millis) -> Result<bool, StoreError> {
+/// 現在那份 `kind`（`plan`、`direction`）的題目何時交給 AI；在 `at` 之後才交、還沒有那份是 `None`。查不到時間的當最早。
+fn older(
+    conn: &Connection,
+    job: JobId,
+    kind: &str,
+    at: Millis,
+) -> Result<Option<Millis>, StoreError> {
     let sql = "SELECT EXISTS (SELECT 1 FROM texts WHERE job_id = ?1 AND kind = ?2)";
     let has: bool = conn.query_row(sql, params![job, kind], |r| r.get(0))?;
-    Ok(has && text_handed_at(conn, job, kind)?.is_none_or(|handed| handed <= at))
+    if !has {
+        return Ok(None);
+    }
+    let handed = text_handed_at(conn, job, kind)?.unwrap_or(Millis::MIN);
+    Ok(Some(handed).filter(|handed| *handed <= at))
 }
 
 /// 眼前這份計畫開始寫之後，目標或說明換過：統籌工作的勾不代過（`grant.rs`）。之後會再寫一份的（還沒走到寫計畫那格、
@@ -319,8 +331,8 @@ pub(super) fn plan_older(
     }
     let changed = match suppose {
         true => Millis::MAX,
-        false => match last_change(conn, job)? {
-            Some((at, ..)) => at,
+        false => match changes(conn, job)?.first() {
+            Some((at, ..)) => *at,
             None => return Ok(false),
         },
     };
@@ -344,6 +356,43 @@ fn plan_step(table: &Table) -> Option<usize> {
 }
 
 impl Reader {
+    /// 上次被退回的原因、AI 問過的題的答案：使用者在換之前說的，前面標出來（別段的在印的時候標，這兩樣沒帶何時說的）。
+    pub fn mark_before(
+        &self,
+        job: JobId,
+        changed: Option<&GoalChanged>,
+        feedback: &[Feedback],
+        answers: &mut [Answered],
+    ) -> Result<Vec<String>, StoreError> {
+        let history = match changed {
+            Some(_) => self.history(job)?,
+            None => Vec::new(),
+        };
+        let mark = |is: &dyn Fn(&Note) -> bool| {
+            let at = history.iter().rev().find(|h| is(&h.note)).map(|h| h.at);
+            at.map_or(String::new(), |at| said_before(changed, at))
+        };
+        for a in answers.iter_mut().filter(|a| a.how == "chosen") {
+            let tag = mark(
+                &|n| matches!(n, Note::QuestionAnswered { text, picked, .. } if *text == a.text && *picked == a.picked),
+            );
+            a.text.insert_str(0, &tag);
+        }
+        let said = |f: &Feedback| match f.by_you {
+            true => mark(&|n| matches!(n, Note::Rejected { note, .. } if *note == f.reason)),
+            false => String::new(),
+        };
+        Ok((feedback.iter())
+            .map(|f| format!("{}{}", said(f), f.reason))
+            .collect())
+    }
+
+    /// 現在的（目標, 說明）。
+    pub fn goal_now(&self, job: JobId) -> Result<(Option<String>, Option<String>), StoreError> {
+        let sql = "SELECT purpose, about FROM jobs WHERE id = ?1";
+        Ok((self.conn()).query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))?)
+    }
+
     /// 目標、說明改過沒，先前寫的哪幾份是照舊的寫的；沒改過是 `None`。
     pub fn goal_changed(
         &self,
@@ -351,21 +400,25 @@ impl Reader {
         table: &Table,
     ) -> Result<Option<GoalChanged>, StoreError> {
         let conn = self.conn();
-        let Some((at, purpose, about)) = last_change(conn, job)? else {
+        let changes = changes(conn, job)?;
+        let Some(&(at, ..)) = changes.first() else {
             return Ok(None);
         };
         let small = plan_step(table).is_none();
-        let direction_old = older(conn, job, "direction", at)?;
+        let direction = older(conn, job, "direction", at)?;
+        let plan = match small {
+            true => direction,
+            false => older(conn, job, PLAN, at)?,
+        };
+        let since = plan.or(direction).unwrap_or(at);
+        let after = || changes.iter().filter(|c| c.0 >= since);
         Ok(Some(GoalChanged {
             at,
-            purpose,
-            about,
+            purpose: after().any(|c| c.1),
+            about: after().any(|c| c.2),
             small,
-            plan_old: match small {
-                true => direction_old,
-                false => older(conn, job, PLAN, at)?,
-            },
-            direction_old,
+            plan_old: plan.is_some(),
+            direction_old: direction.is_some(),
         }))
     }
 

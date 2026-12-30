@@ -319,6 +319,10 @@ impl<'a> Snap<'a> {
         self.reader.projects()
     }
 
+    pub fn stops_for_old_goal(&self, r: &Readable) -> Result<bool, StoreError> {
+        self.reader.stops_for_old_goal(r)
+    }
+
     pub fn frozen(&self, fingerprint: &str) -> Result<Frozen, StoreError> {
         self.reader.frozen(fingerprint)
     }

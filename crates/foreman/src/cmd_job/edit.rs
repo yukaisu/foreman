@@ -293,10 +293,17 @@ fn after(
                 again = "退回重寫時 AI 會交新的一份，使用者核准才換上；不重寫，就還是照這份判做完沒有。";
             }
             let start = if goes { "" } else { "先開始這件，再" };
-            let list = look.written.join("、");
-            out.push(format!(
-                "照舊目標寫的{list}沒有退回。要重寫，{start}請使用者按{back}，貼這段（清單寫都對得上就不用按）："
-            ));
+            if look.written.is_empty() {
+                // 沒有要對的（改版工作先看 AI 怎麼判這類），也就沒附清單。
+                out.push(format!(
+                    "停在這一關的那份是照舊目標做的，沒有退回；要重做，{start}請使用者按{back}，寫一句哪裡要改。"
+                ));
+            } else {
+                out.push(format!(
+                    "照舊目標寫的沒有退回：{}。要重寫，{start}請使用者按{back}，貼這段（清單寫都對得上就不用按）：",
+                    look.written.join("、")
+                ));
+            }
             out.extend(
                 clash
                     .iter()

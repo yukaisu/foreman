@@ -1328,6 +1328,15 @@ fn new_goal(w: &World, id: JobId) {
     w.h.edit_brief(act).unwrap();
 }
 
+/// 面板「風險」那格讀的 `goal_old`：統籌的勾過不了眼前這份，因為它照舊目標寫的。
+fn goal_old(w: &World, id: JobId) -> bool {
+    let ask = foreman::web::source::Ask::Job(id);
+    let Ok(all) = foreman::web::data::panel(&w.reader, ask, store_common::NOW) else {
+        panic!("面板讀不到");
+    };
+    all["panel"]["risk"]["goal_old"].as_bool().unwrap()
+}
+
 /// 換目標換在哪裡，統籌的勾還代不代過：開始寫計畫之前換的照過；寫到一半、審到一半、審過之後換的，那份都停下等使用者；
 /// 退回重寫、再審過的照過。每一種都比：換之前說的（`NowIfEdited`）、換之後說的（`Now`）、真的停不停。
 /// 停著時再勾一次統籌也不過：那份還是照舊目標寫的。這件自己的勾、〔做到好〕不看這個，照過、也照說不會停。
@@ -1351,6 +1360,7 @@ fn a_plan_written_for_the_old_goal_waits_for_the_user() {
     let cases = [
         ("direction", None, false),
         ("plan", None, true),
+        ("plan-same-ms", None, true),
         ("review", None, true),
         ("own", Some(GrantWhat::Plan), false),
         ("through", Some(GrantWhat::Through), false),
@@ -1361,8 +1371,12 @@ fn a_plan_written_for_the_old_goal_waits_for_the_user() {
         let id = kid(&w, top, when);
         let change = |w: &World, later: &mut dyn FnMut(&World)| {
             says(w, id, WhichPlan::NowIfEdited, stops);
-            later(w);
+            // 同一毫秒的當舊的。
+            if when != "plan-same-ms" {
+                later(w);
+            }
             new_goal(w, id);
+            assert_eq!(goal_old(w, id), stops, "{when}：畫面說的");
             later(w);
             says(w, id, WhichPlan::Now, stops);
             says(w, id, WhichPlan::Later, false);
@@ -1375,12 +1389,12 @@ fn a_plan_written_for_the_old_goal_waits_for_the_user() {
             change(&w, &mut later);
         }
         w.approve(id);
-        if when == "plan" {
+        if when.starts_with("plan") {
             change(&w, &mut later);
         }
         give(&w, id, None, "甲");
         later(&w);
-        if !["direction", "plan"].contains(&when) {
+        if !["direction", "plan", "plan-same-ms"].contains(&when) {
             change(&w, &mut later);
         }
         give(&w, id, NO, "");
@@ -1399,6 +1413,7 @@ fn a_plan_written_for_the_old_goal_waits_for_the_user() {
         w.h.apply(Act::new(id, Event::Reject { run, note }, actor))
             .unwrap();
         says(&w, id, WhichPlan::Now, false);
+        assert!(!goal_old(&w, id), "{when}：重寫的");
         plan_reviewed(&w, id, NO);
         assert_eq!(at(&w, id), "code", "{when}：重寫的");
         assert_eq!(ids(&w, top), [id], "{when}");

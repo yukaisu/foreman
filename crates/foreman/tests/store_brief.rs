@@ -341,3 +341,88 @@ fn a_small_fix_follows_the_direction_instead_of_a_plan() {
         assert_eq!(old, (plan_old, plan_old, true), "{key}");
     }
 }
+
+/// 先換目標、再換說明：計畫寫好之後的每一次都算，題目才會說計畫也是照舊目標寫的。計畫開始寫之前就換過的不算。
+#[test]
+fn every_change_after_the_plan_started_counts() {
+    let mut w = World::empty("brief-twice");
+    for (key, handed, what) in [("both", 95, "目標和說明"), ("late", 85, "說明")] {
+        w.at(100);
+        let job = w.open(key, key, ALL, true);
+        w.text(job, 1, "plan", "寫好的");
+        w.exec(
+            "UPDATE effects SET done_at = ?2 WHERE job_id = ?1",
+            [job, web_store::ago(handed)],
+        );
+        w.at(90);
+        w.h.edit_brief(act(&w, job, Some(NEW), None)).unwrap();
+        w.at(80);
+        w.h.edit_brief(act(&w, job, None, Some("手機先做")))
+            .unwrap();
+        let table = now(&w, job).table.unwrap();
+        let got = w.reader.goal_changed(job, &table).unwrap().unwrap();
+        assert_eq!((got.what(), got.plan_old), (what, true), "{key}");
+        assert_eq!(got.at, web_store::ago(80), "{key}");
+    }
+}
+
+/// 換之前退回時寫的、答的題標出來；換之後的、AI 寫的退回原因、到期照預設的不標。沒換過的一個字都不動。
+#[test]
+fn what_was_said_before_the_change_is_marked_in_every_part() {
+    use foreman::store::said::Answered;
+    use foreman_core::decide::Feedback;
+    let mut w = World::empty("brief-marks");
+    w.at(100);
+    let job = w.open("a", "庫存", ALL, true);
+    let note = |minutes: i64, note: Note| {
+        let sql = "INSERT INTO history (job_id, seq, at, version, actor, note) \
+             SELECT ?1, max(seq) + 1, ?2, 1, 'web', ?3 FROM history WHERE job_id = ?1";
+        let note = serde_json::to_string(&note).unwrap();
+        (w.sql.execute(sql, (job, web_store::ago(minutes), note))).unwrap();
+    };
+    let sent_back = |text: &str| Note::Rejected {
+        step: 1,
+        to: Some(0),
+        note: text.to_string(),
+    };
+    let answer = |text: &str, how: &str| Note::QuestionAnswered {
+        question: 1,
+        text: text.to_string(),
+        key: "a".to_string(),
+        picked: "總倉".to_string(),
+        how: how.to_string(),
+    };
+    note(99, sent_back("只查總倉"));
+    note(99, answer("查哪些？", "chosen"));
+    note(99, answer("要排序嗎？", "default"));
+    let parts = |w: &World| {
+        let feedback = [("只查總倉", true), ("加店名", true), ("只查總倉", false)];
+        let feedback = feedback.map(|(reason, by_you)| Feedback {
+            from: 1,
+            reason: reason.to_string(),
+            by_you,
+        });
+        let asked = [("查哪些？", "chosen"), ("要排序嗎？", "default")];
+        let mut answers = asked.map(|(text, how)| Answered {
+            text: text.to_string(),
+            context: None,
+            key: "a".to_string(),
+            picked: "總倉".to_string(),
+            how: how.to_string(),
+        });
+        let table = now(w, job).table.unwrap();
+        let changed = w.reader.goal_changed(job, &table).unwrap();
+        let said = (w.reader)
+            .mark_before(job, changed.as_ref(), &feedback, &mut answers)
+            .unwrap();
+        (said, answers.map(|a| a.text))
+    };
+    let plain = parts(&w);
+    assert_eq!(plain.0, ["只查總倉", "加店名", "只查總倉"]);
+    w.at(90);
+    w.h.edit_brief(act(&w, job, Some(NEW), None)).unwrap();
+    note(80, sent_back("加店名"));
+    let (said, asked) = parts(&w);
+    assert_eq!(said, ["（改目標之前說的）只查總倉", "加店名", "只查總倉"]);
+    assert_eq!(asked, ["（改目標之前說的）查哪些？", "要排序嗎？"]);
+}

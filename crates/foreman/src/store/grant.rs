@@ -772,6 +772,20 @@ pub(super) fn plan_passes_by(
     Ok(by_lead.then_some(GrantWhat::ChildrenPlan))
 }
 
+/// 統籌工作的勾本來會代過，因為眼前這份是照舊目標寫的才停下（`plan_older`）；退回重寫的那份照過。過了核准計畫、別種授權過得了的不算。
+pub(in crate::store) fn stops_for_old_goal(
+    conn: &Connection,
+    job: JobId,
+    frozen: &Frozen,
+    state: &Job,
+) -> Result<bool, StoreError> {
+    let (table, status) = (&frozen.table, &state.status);
+    Ok(!look::plan_passed(table, state)
+        && lead_plan(conn, job, frozen)?
+        && plan_older(conn, job, table, status, false)?
+        && plan_passes_by(conn, job, frozen, status, false)?.is_none())
+}
+
 /// 眼前這份計畫交了才勾〔計畫審過就直接做〕：這個勾過不了這份，退回重寫的才會自己過。
 /// `at` 是現在在第幾格：還沒走過交計畫的格子時，之後會再交一份，不算。
 fn agreed_after_plan(

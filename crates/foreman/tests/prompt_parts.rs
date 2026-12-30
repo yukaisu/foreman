@@ -2171,6 +2171,7 @@ fn a_goal_changed_while_the_plan_is_being_written() {
         };
         let said = check(&f, "review", 2, Some(plan_old));
         has(&said, &[&format!("- {mark}要能篩選\n")]);
+        has(&said, &[&format!("上次被退回的原因：\n- {mark}要能篩選\n")]);
         if again {
             reject(&f, "店名排前面");
             f.until_gate(job, "approve");

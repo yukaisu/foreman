@@ -346,7 +346,7 @@ fn risk(s: &Snap, r: &Readable, side: &Side) -> Result<Value, StoreError> {
     let o = risk::origin(&history, &r.row.job);
     Ok(json!({
         "value": value, "why": side.risk_why, "first": o.first, "plan_shown": shown,
-        "will_stop": will_stop, "by_you": o.by_you,
+        "will_stop": will_stop, "by_you": o.by_you, "goal_old": s.stops_for_old_goal(r)?,
     }))
 }
 
