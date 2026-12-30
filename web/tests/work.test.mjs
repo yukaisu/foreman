@@ -72,14 +72,16 @@ test('每種狀態算成什麼、卡上寫什麼、你要做的寫什麼', () =>
   assert.equal(st({ state: 'ai_gone' }, { stalled: true }).todo, '等控制程式恢復');
 });
 
-test('沒叫 AI 的九種原因：四種要人處理，五種會自己好；不認得的請你去看', () => {
-  const todo = { quota: 0, quota_unknown: 0, quota_near: 0, busy: 0, queued: 0, no_age_gate: 1, claude_unverified: 1, editor_open: 1, bad_guard: 1 };
+test('沒叫 AI 的十一種原因：六種要人處理，五種會自己好；為什麼照原文接在後面；不認得的請你去看', () => {
+  const todo = { quota: 0, quota_unknown: 0, quota_near: 0, busy: 0, queued: 0, no_age_gate: 1, claude_unverified: 1, editor_open: 1, bad_guard: 1, bad_handbook: 1, bad_handbook_part: 1 };
   assert.deepEqual(Object.keys(todo).sort(), Object.keys(BLOCKED_LABEL).sort());
   for (const [why, you] of Object.entries(todo)) {
-    const s = st({ ai: { blocked: { why } } });
+    const s = st({ ai: { blocked: { why, raw: '在 …/skills/review 找不到那段' } } });
+    assert.equal(s.val, '在 …/skills/review 找不到那段', why);
     assert.deepEqual([s.kind, s.say, s.spin, s.todo], ['run', BLOCKED_LABEL[why], undefined, you ? `要你處理：${BLOCKED_LABEL[why]}` : '目前不需要處理'], why);
   }
   assert.equal(st({ ai: { blocked: { why: 'toString' } } }).todo, '看下面的原因');
+  assert.equal(st({ ai: { blocked: { why: 'busy' } } }).val, null, '沒給原文就只寫哪一種');
 });
 
 test('在哪一欄：後端給的優先，沒給才照進度估', () => {
