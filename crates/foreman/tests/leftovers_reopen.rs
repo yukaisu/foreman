@@ -12,7 +12,7 @@ mod store_common;
 use foreman::store::said::SaidLeftover;
 use foreman::store::{
     Actor, BriefAct, By, ChoreDrop, Edit, EditAct, JobId, Move, ReopenAct, Reopening, SettleAct,
-    SettleHow, StoreError,
+    SettleHow, StoreError, TakeBackAct,
 };
 use foreman::taipei::date;
 use foreman_core::decide::Status;
@@ -101,6 +101,15 @@ impl T {
             by: By::Cli,
         };
         self.h.settle(act).unwrap();
+    }
+
+    fn take_back(&self, item: i64) {
+        let act = TakeBackAct {
+            item,
+            why: words("還是要做"),
+            by: By::Web,
+        };
+        self.h.take_back(act).unwrap();
     }
 
     /// 說明寫了哪幾號。
@@ -359,12 +368,7 @@ fn a_rewritten_fix_is_still_the_leftover_it_came_from() {
     let list = t.reader().leftovers(from).unwrap().len();
     // 指令放棄的，那件剩事拿回清單上：只剩說明認得出它是哪件變來的。
     t.drop_it(job);
-    let act = foreman::store::TakeBackAct {
-        item,
-        why: words("還是要做"),
-        by: By::Web,
-    };
-    t.h.take_back(act).unwrap();
+    t.take_back(item);
     let copy = t.opened(job);
     assert_ne!(copy, job);
     assert_eq!(t.became(item), Some(copy));
@@ -373,12 +377,18 @@ fn a_rewritten_fix_is_still_the_leftover_it_came_from() {
     assert_eq!(row.purpose.as_deref(), Some("店名和電話都改"));
     assert_eq!(row.about.as_deref(), Some("店名和電話都改"));
 
-    // 另開的那件照抄的是換過的字：再放棄、再開，照樣認得出來。
-    move_to(&t.h, copy, Move::Start, Actor::Program).unwrap();
-    t.rewrite(copy, "只改電話").unwrap();
-    t.drop_it(copy);
-    let third = t.opened(copy);
-    assert_eq!(t.became(item), Some(third));
+    // 另開的那件照抄的是換過的字，自己沒再換、又換一次都一樣：再放棄、再開，靠最原本那件認得出來。
+    let mut last = copy;
+    for again in [None, Some("只改電話")] {
+        move_to(&t.h, last, Move::Start, Actor::Program).unwrap();
+        if let Some(to) = again {
+            t.rewrite(last, to).unwrap();
+        }
+        t.drop_it(last);
+        t.take_back(item);
+        last = t.opened(last);
+        assert_eq!(t.became(item), Some(last), "{again:?}");
+    }
 }
 
 /// 換過之後，兩種不該再開、不該搶的也照舊：它那件剩事已經交給別件在做的不收；做完再開又放棄的那件開得回來，
