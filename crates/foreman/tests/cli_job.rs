@@ -2219,6 +2219,14 @@ fn show_points_to_the_web_when_waiting_words_hold_the_merge() {
     let seen = store_common::readable(w.reader.job(id).unwrap().unwrap())
         .row
         .version;
+    // AI 讀過、沒有人分過的也一樣不叫人跑它：跑了不收。
+    w.all_heard(id);
+    let o = p.run(&["job", "show", &id.to_string()]);
+    assert!(!o.out.contains(&format!("job retry {id} ")), "{}", o.out);
+    let want = "要它往下走：你在〔對話〕說的話有 1 句沒有人看過談定了沒";
+    assert!(o.out.contains(want), "{}", o.out);
+    let unheard = "UPDATE chat SET run = NULL, delivered_at = NULL WHERE job_id = ?1";
+    w.exec(unheard, [id]);
     // 放掉寫入權，指令才寫得進去。
     drop(w);
     let o = p.run(&["job", "retry", &id.to_string(), "--seen", &seen.to_string()]);

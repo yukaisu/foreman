@@ -511,10 +511,10 @@ impl Reader {
             .filter(|c| c.who == "you")
             .map(|c| YouSaid {
                 at: c.at,
+                settled: c.waived(),
                 text: c.text,
                 by_cli: false,
                 unsent: c.delivered_at.is_none() && c.settled_at.is_none(),
-                settled: c.settled_at.is_some(),
             })
             .collect();
         let runs = self.runs(row.id)?;

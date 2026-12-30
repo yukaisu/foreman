@@ -2494,7 +2494,7 @@ impl<V: Services> Watcher<V> {
                     left.stopped()
                 )));
             }
-            // 同一道：AI 讀過、沒有人分過的話，要他看過才合。拿掉 tests/store_unsorted.rs 沒有合併那關的那例會紅。
+            // 同一道：AI 讀過、沒有人分過的話，要他看過才合。拿掉 tests/github_flow.rs 沒有合併那關的那例會紅。
             let unsorted = self.reader.unsorted_at_merge(job).map_err(later)?;
             if unsorted > 0 {
                 return Err(NoOrder::Stop(format!(

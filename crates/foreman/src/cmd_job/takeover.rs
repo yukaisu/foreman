@@ -459,12 +459,16 @@ fn guide(
         }
         false => buttons,
     };
+    // 只剩 AI 讀過、沒有人分過的：先教分好，那顆這時換了名字。
+    let sort_first = |name: &str, then: &str| {
+        format!(
+            "他說過的話還有沒分類的，先把〈他說過的，分好類〉那段「還沒分的」分好；沒分好之前，要合的那顆叫{name}。{then}"
+        )
+    };
     // 有話還沒人照做時，面板上〔合併〕換了名字，按下去那幾句就作廢。`back` 是退回的那顆，兩種卡叫不同名字。
     let merge = |ok: String, back: Option<&str>| {
         if panel.unsorted {
-            return format!(
-                "他說過的話還有沒分類的，先照〈還沒分類〉那段分好；沒分好之前，要合的那顆叫〔這幾句看過了，合併〕。{ok}"
-            );
+            return sort_first("〔這幾句看過了，合併〕", &ok);
         }
         if !panel.words {
             return ok;
@@ -590,7 +594,14 @@ fn guide(
                                 "他在〔對話〕說的那幾句不用了，才按〔這幾句不用了，重試〕（有的時候那顆叫〔這幾句不用了，放行重跑〕，看卡上寫哪個）"
                             }
                         };
-                        buttons = settle_first(again.to_string());
+                        let again = match panel.unsorted {
+                            true if panel.can("B77") => {
+                                sort_first("〔這幾句看過了，放行重跑〕", again)
+                            }
+                            true => sort_first("〔這幾句看過了，重試〕", again),
+                            false => again.to_string(),
+                        };
+                        buttons = settle_first(again);
                     } else {
                         parts.push("retry");
                         if broken && table.is_some_and(|t| talk::sends_back_to_ai(t, *step)) {

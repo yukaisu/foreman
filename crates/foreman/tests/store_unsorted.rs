@@ -2,7 +2,8 @@
 //! 審查的 AI 會分，走到這裡的多半是表裡沒有審查那格，或那格被條件跳過。
 //!
 //! 會合進去的路一條一例：按〔合併〕、停在合併那格重試（網頁與指令）、〔做到好〕、解完衝突照先前的同意、〔檢查過了就自己合〕。
-//! 沒有合併那關的要真的派工才看得到，在 `github_flow.rs`。把哪一處的 `unsorted_read` 拿掉，那一例就會紅。
+//! 沒有合併那關的要真的派工才看得到，在 `github_flow.rs`。把哪一處的 `unsorted_read` 拿掉，那一例就會紅；
+//! 解完衝突那例例外：同意之後又說了話，先前的同意本來就不算，它守的是整條路，不是那一處。
 //! 跟還在談不同的是：他看過卡上列的那幾句，按了就合。
 //!
 //! 邊界：這裡的審查過了但沒有分（`Case::pass`），等於沒有人分；分了的在 `store_still_talking.rs`。
@@ -61,6 +62,15 @@ fn he_has_to_have_seen_it_before_the_button_merges() {
     c.runs("land");
     assert_eq!(c.heads(), ["a1"]);
     assert!(listed(&c).0.is_empty(), "看過的不再列");
+    // 他只是看過，沒說不用了：接手與〔對話〕都不寫成不用了。還沒讀到就按掉的才是。
+    let waived = |c: &Case| -> Vec<bool> {
+        let said = c.w.reader.all_said(&c.now().row).unwrap();
+        said.iter().map(|s| s.settled).collect()
+    };
+    assert_eq!(waived(&c), [false, false]);
+    c.w.you_said(c.id, "按鈕改成藍色的好了");
+    c.w.exec("UPDATE chat SET settled_at = 1", []);
+    assert_eq!(waived(&c), [false, false, true]);
 }
 
 /// 停在合併那格：網頁要看過；指令記不下看過哪一句，不收，寫得出有幾句。編輯器裡分好了就收。

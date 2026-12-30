@@ -120,7 +120,7 @@ fn chat(s: &Snap, id: JobId) -> Result<Value, StoreError> {
         .into_iter()
         .map(|c| {
             let read = c.who != "you" || c.delivered_at.is_some();
-            json!({"who": c.who, "at": c.at, "text": c.text, "read": read, "settled": c.settled_at.is_some()})
+            json!({"who": c.who, "at": c.at, "text": c.text, "read": read, "settled": c.waived()})
         })
         .collect();
     Ok(Value::Array(rows))
