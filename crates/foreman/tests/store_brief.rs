@@ -282,3 +282,46 @@ fn a_merged_job_still_shows_what_it_was_opened_with() {
         assert_eq!(shown(&w, n).as_deref(), about, "{key}");
     }
 }
+
+/// 重新開啟時另開的那件照抄的是換過的，所以原本那件先前換的也算；開了之後原本那件才換的不算。換好幾次看最後那次。
+#[test]
+fn a_reopened_job_knows_its_goal_was_changed_before() {
+    use foreman::store::{ReopenAct, Reopening};
+    let mut w = World::empty("brief-line");
+    w.at(100);
+    let publish = foreman::store::Publish {
+        snapshot: store_common::snapshot_of(FLOW, "做一件事"),
+        trial: false,
+        why: Words::new("第一版").unwrap(),
+    };
+    w.h.publish_table(publish, foreman::store::By::Cli).unwrap();
+    let job = w.open("a", "庫存", FLOW, true);
+    // 做完、放棄了的讀出來不帶步驟表；三件用的是同一份。
+    let table = now(&w, job).table.unwrap();
+    let changed = |w: &World, job| w.reader.goal_changed(job, &table).unwrap();
+    assert_eq!(changed(&w, job), None);
+    store_common::drop_job(&w.h, job, "先不做", Actor::Program).unwrap();
+    w.at(90);
+    w.h.edit_brief(act(&w, job, Some(NEW), None)).unwrap();
+    w.at(80);
+    let seen = now(&w, job).row.version;
+    let actor = Actor::Web { seen };
+    let copy = match w.h.reopen(ReopenAct { job, actor }).unwrap() {
+        Reopening::Done(done) => done.job,
+        Reopening::Refused(why) => panic!("{why}"),
+    };
+    assert_ne!(copy, job, "開始過的另開一件");
+    let got = changed(&w, copy).unwrap();
+    assert_eq!((got.at, got.what()), (web_store::ago(90), "目標"));
+    assert!(!got.plan_old && !got.direction_old, "{got:?}：還沒寫");
+    w.at(70);
+    w.h.edit_brief(act(&w, job, None, Some("手機先做")))
+        .unwrap();
+    assert_eq!(changed(&w, copy).unwrap().at, web_store::ago(90));
+    assert_eq!(changed(&w, job).unwrap().what(), "說明");
+    w.at(60);
+    w.h.edit_brief(act(&w, copy, None, Some("平板先做")))
+        .unwrap();
+    let got = changed(&w, copy).unwrap();
+    assert_eq!((got.at, got.what()), (web_store::ago(60), "說明"));
+}

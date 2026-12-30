@@ -1313,3 +1313,140 @@ fn what_is_said_about_a_plan_under_a_ticked_lead_is_what_happens() {
         assert_eq!(went, want(early || late) == WillStop::Passes, "{key}");
     }
 }
+
+/// 換掉目標。
+fn new_goal(w: &World, id: JobId) {
+    let act = foreman::store::BriefAct {
+        job: id,
+        purpose: Words::new("看得到哪家店有貨"),
+        about: None,
+        clash: Words::new("計畫只查總倉"),
+        why: Words::new("他說的").unwrap(),
+        actor: cli(w, id),
+        editor: true,
+    };
+    w.h.edit_brief(act).unwrap();
+}
+
+/// 換目標換在哪裡，統籌的勾還代不代過：開始寫計畫之前換的照過；寫到一半、審到一半、審過之後換的，那份都停下等使用者；
+/// 退回重寫、再審過的照過。每一種都比：換之前說的（`NowIfEdited`）、換之後說的（`Now`）、真的停不停。
+/// 停著時再勾一次統籌也不過：那份還是照舊目標寫的。這件自己的勾、〔做到好〕不看這個，照過、也照說不會停。
+#[test]
+fn a_plan_written_for_the_old_goal_waits_for_the_user() {
+    use foreman::store::{WhichPlan, WillStop};
+    let mut w = World::empty("lead-goal");
+    let says = |w: &World, id: JobId, which: WhichPlan, stops: bool| {
+        let want = match stops {
+            true => WillStop::Stops,
+            false => WillStop::Passes,
+        };
+        let got = w.reader.plan_will_stop(&now(w, id), which).unwrap();
+        assert_eq!(got, want, "{which:?} 在 {}", at(w, id));
+    };
+    let mut minutes = 2_900;
+    let mut later = |w: &World| {
+        minutes -= 1;
+        w.at(minutes);
+    };
+    let cases = [
+        ("direction", None, false),
+        ("plan", None, true),
+        ("review", None, true),
+        ("own", Some(GrantWhat::Plan), false),
+        ("through", Some(GrantWhat::Through), false),
+    ];
+    for (when, own, stops) in cases {
+        let top = lead(&mut w, when);
+        tick(&w, top, true);
+        let id = kid(&w, top, when);
+        let change = |w: &World, later: &mut dyn FnMut(&World)| {
+            says(w, id, WhichPlan::NowIfEdited, stops);
+            later(w);
+            new_goal(w, id);
+            later(w);
+            says(w, id, WhichPlan::Now, stops);
+            says(w, id, WhichPlan::Later, false);
+        };
+        give(&w, id, None, "");
+        if let Some(what) = own {
+            send(&w, id, what, true, web(&w, id)).unwrap();
+        }
+        if when == "direction" {
+            change(&w, &mut later);
+        }
+        w.approve(id);
+        if when == "plan" {
+            change(&w, &mut later);
+        }
+        give(&w, id, None, "甲");
+        later(&w);
+        if !["direction", "plan"].contains(&when) {
+            change(&w, &mut later);
+        }
+        give(&w, id, NO, "");
+        let went = if stops { "停 ok" } else { "code" };
+        assert_eq!(at(&w, id), went, "{when}");
+        if !stops {
+            continue;
+        }
+        tick(&w, top, false);
+        tick(&w, top, true);
+        assert_eq!(at(&w, id), "停 ok", "{when}：再勾一次就過了");
+        // 退回重寫的那份讀的是新的。
+        later(&w);
+        let (run, actor) = (w.run(id), web(&w, id));
+        let note = "照新目標寫".to_string();
+        w.h.apply(Act::new(id, Event::Reject { run, note }, actor))
+            .unwrap();
+        says(&w, id, WhichPlan::Now, false);
+        plan_reviewed(&w, id, NO);
+        assert_eq!(at(&w, id), "code", "{when}：重寫的");
+        assert_eq!(ids(&w, top), [id], "{when}");
+    }
+
+    // 審過、停著時才換，之後才勾：不過。沒換過的一起勾，照過。
+    let top = lead(&mut w, "after");
+    let (old, same) = (kid(&w, top, "換過"), kid(&w, top, "沒換"));
+    for id in [old, same] {
+        to_ok(&w, id);
+    }
+    later(&w);
+    new_goal(&w, old);
+    says(&w, old, WhichPlan::Now, true);
+    later(&w);
+    tick(&w, top, true);
+    assert_eq!((at(&w, old), at(&w, same)), ("停 ok".into(), "code".into()));
+    assert_eq!(ids(&w, top), [same]);
+}
+
+/// 審不過、自己退回重寫的那份，換目標之後才開始寫：審過照過。標了要使用者本人看的，拿掉標記會怎樣也照這個答案說。
+#[test]
+fn a_plan_sent_back_after_the_change_goes_through() {
+    let mut w = World::empty("lead-goal-again");
+    let top = lead(&mut w, "again");
+    tick(&w, top, true);
+    let id = kid(&w, top, "一件");
+    to_plan(&w, id);
+    give(&w, id, None, "甲");
+    mark(&w, id, true);
+    assert_eq!(off_by(&w, id), (Off::Grant, LEADS));
+    w.at(2_000);
+    new_goal(&w, id);
+    assert_eq!(off_by(&w, id).1, None, "照舊目標寫的那份過不了");
+    w.at(1_900);
+    let (run, reason) = (w.run(id), "只查總倉".to_string());
+    let said = Said::Gave(Gave {
+        lines: [("look_first".to_string(), NO.unwrap().into())].into(),
+        ..Gave::default()
+    });
+    let event = Event::Failed { run, reason };
+    w.h.apply(Act {
+        said: Some(said),
+        ..Act::new(id, event, Actor::Program)
+    })
+    .unwrap();
+    assert_eq!(off_by(&w, id), (Off::Grant, LEADS), "重寫的那份");
+    mark(&w, id, false);
+    plan_reviewed(&w, id, NO);
+    assert_eq!(at(&w, id), "code");
+}

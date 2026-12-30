@@ -7,6 +7,8 @@
 //! - 不動計畫、完成條件、停在哪：退不退由使用者決定。做完、放棄了的也改得了，重新開啟時用得到。
 //! - 目標與說明不只給人看，有幾處拿開工作時寫的字認它從哪來：認「哪件剩下的事變來的」、「併走那件建立時的說明」都問
 //!   `first_brief`、`first_sql`（最早那次改之前的）；認「從舊看板搬來的」看現在的說明，所以那句開頭不能拿掉。
+//! - 換了目標之後，先前寫的計畫、方向是不是照舊的寫的（`goal_changed`、`older`）看題目何時交出去，不看何時交回：換的時候正在寫的
+//!   那份交回比較晚，讀的卻是舊目標。同一毫秒、查不到時間的當舊的：多停一次比照舊計畫做下去好。
 //! - 小事湊成的一批不收：它的目標和說明是程式照清單寫的，重新開啟時會重寫（`chores.rs` 的 `again`），改了會被蓋掉。
 //!
 //! 每道檢查拿掉都有測試會紅，在 `tests/store_brief.rs`。
@@ -15,12 +17,15 @@ use super::look::{EDITOR, YOU};
 use super::reopen::opened_from;
 use super::{Change, Loaded, checked, frozen, load, parse_state, unchanged};
 use crate::digest::WARNING;
-use crate::store::read::{Reader, shown_shas};
+use crate::store::read::{Reader, shown_shas, text_handed_at};
 use crate::store::{Actor, Applied, BriefAct, JobId, Millis, StoreError, Words};
 use foreman_core::decide::{Note, Status, Swap, shown_criteria};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::place::Place;
+use foreman_core::said::PLAN;
+use foreman_core::table::{Body, Table};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 
 /// 從舊看板搬來的，說明的開頭；搬過沒、整批退掉都靠它認。
 pub const MOVED_HEAD: &str = "從舊看板搬來，舊代號 ";
@@ -44,6 +49,48 @@ pub struct BriefLook {
     pub written: Vec<String>,
     /// 不收的原因；空的是收（`written` 不是空的還要附對不上的清單）。
     pub refused: Option<String>,
+}
+
+/// 目標、說明改過：題目拿它講清楚哪份算數（`worker/parts.rs`）。改好幾次是最後那次。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalChanged {
+    pub at: Millis,
+    /// 那次改了哪幾樣。
+    #[serde(default)]
+    pub purpose: bool,
+    #[serde(default)]
+    pub about: bool,
+    /// 步驟表沒有寫計畫那格（小修）：照著做的是「要改什麼」。
+    #[serde(default)]
+    pub small: bool,
+    /// 現在那份計畫（小修是「要改什麼」）、方向的題目是改之前交出去的；還沒有那份是假的。
+    #[serde(default)]
+    pub plan_old: bool,
+    #[serde(default)]
+    pub direction_old: bool,
+}
+
+impl GoalChanged {
+    /// 改了什麼。
+    pub fn what(&self) -> &'static str {
+        match (self.purpose, self.about) {
+            (true, true) => "目標和說明",
+            (false, true) => "說明",
+            _ => "目標",
+        }
+    }
+
+    /// 改之前說的話前面標的字。標在前面：太長的舊話會截掉後面。
+    pub fn tag(&self) -> String {
+        format!("（改{}之前說的）", self.what())
+    }
+}
+
+/// `at` 說的話要標什麼：沒改過、改之後才說的是空的。
+pub fn said_before(changed: Option<&GoalChanged>, at: Millis) -> String {
+    changed
+        .filter(|g| at < g.at)
+        .map_or(String::new(), GoalChanged::tag)
 }
 
 /// 目標、說明。
@@ -225,7 +272,106 @@ pub(in crate::store) fn first_sql(field: &str, jobs: &str) -> String {
     )
 }
 
+/// 最後一次改目標、說明：（什麼時候, 改了目標, 改了說明）；沒改過是 `None`。重新開啟時另開的那件照抄的是改過的，
+/// 所以連開它之前、原本那件改的也算；開了之後原本那件才改的，跟它無關。
+fn last_change(conn: &Connection, job: JobId) -> Result<Option<(Millis, bool, bool)>, StoreError> {
+    let sql = "SELECT h.at, json_type(h.note, '$.purpose') = 'object', json_type(h.note, '$.about') = 'object' \
+         FROM history h WHERE h.job_id = ?1 AND h.kind = 'brief_changed' AND h.at <= ?2 ORDER BY h.seq DESC LIMIT 1";
+    let mut until = Millis::MAX;
+    for id in opened_from(conn, job)? {
+        let found = conn.query_row(sql, params![id, until], |r| {
+            let is =
+                |at: usize| Ok::<_, rusqlite::Error>(r.get::<_, Option<bool>>(at)? == Some(true));
+            Ok((r.get(0)?, is(1)?, is(2)?))
+        });
+        if let Some(found) = found.optional()? {
+            return Ok(Some(found));
+        }
+        let made = "SELECT created_at FROM jobs WHERE id = ?1";
+        until = until.min(conn.query_row(made, [id], |r| r.get(0))?);
+    }
+    Ok(None)
+}
+
+/// 現在那份 `kind`（`plan`、`direction`）的題目，在 `at` 之前就交給 AI 了。還沒有那份是假的。
+fn older(conn: &Connection, job: JobId, kind: &str, at: Millis) -> Result<bool, StoreError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM texts WHERE job_id = ?1 AND kind = ?2)";
+    let has: bool = conn.query_row(sql, params![job, kind], |r| r.get(0))?;
+    Ok(has && text_handed_at(conn, job, kind)?.is_none_or(|handed| handed <= at))
+}
+
+/// 眼前這份計畫開始寫之後，目標或說明換過：統籌工作的勾不代過（`grant.rs`）。之後會再寫一份的（還沒走到寫計畫那格、
+/// 那格等著重做）不算。`suppose`：假設現在就換，只看的那次拿來先講會不會停。
+///
+/// 比題目那邊從嚴：看輪到那一格的時間（`runs.started_at`），比題目交出去早。題目剛組好、還沒交出去就換的也停下給使用者看。
+pub(super) fn plan_older(
+    conn: &Connection,
+    job: JobId,
+    table: &Table,
+    status: &Status,
+    suppose: bool,
+) -> Result<bool, StoreError> {
+    let Some((at, plan)) = super::look::step_of(status).zip(plan_step(table)) else {
+        return Ok(false);
+    };
+    if at < plan {
+        return Ok(false);
+    }
+    let changed = match suppose {
+        true => Millis::MAX,
+        false => match last_change(conn, job)? {
+            Some((at, ..)) => at,
+            None => return Ok(false),
+        },
+    };
+    if at == plan && !matches!(status, Status::Running { .. }) {
+        return Ok(false);
+    }
+    let sql = "SELECT started_at, ended_at IS NOT NULL FROM runs WHERE job_id = ?1 AND step = ?2 \
+         ORDER BY run DESC LIMIT 1";
+    let found = conn.query_row(sql, params![job, super::sql_int(plan)?], |r| {
+        Ok((r.get::<_, Millis>(0)?, r.get::<_, bool>(1)?))
+    });
+    Ok(match found.optional()? {
+        // 問了題在等答案的：答完重送整份題目，讀到的是新的。
+        Some((_, true)) if at == plan => false,
+        Some((started, _)) => started <= changed,
+        None => false,
+    })
+}
+
+/// 寫計畫那格是第幾格；小修、討論這類沒有。
+fn plan_step(table: &Table) -> Option<usize> {
+    (table.steps.iter())
+        .rposition(|s| matches!(&s.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == PLAN)))
+}
+
 impl Reader {
+    /// 目標、說明改過沒，先前寫的哪幾份是照舊的寫的；沒改過是 `None`。
+    pub fn goal_changed(
+        &self,
+        job: JobId,
+        table: &Table,
+    ) -> Result<Option<GoalChanged>, StoreError> {
+        let conn = self.conn();
+        let Some((at, purpose, about)) = last_change(conn, job)? else {
+            return Ok(None);
+        };
+        let small = plan_step(table).is_none();
+        let direction_old = older(conn, job, "direction", at)?;
+        Ok(Some(GoalChanged {
+            at,
+            purpose,
+            about,
+            small,
+            plan_old: match small {
+                true => direction_old,
+                false => older(conn, job, PLAN, at)?,
+            },
+            direction_old,
+        }))
+    }
+
     /// 照這樣改目標、說明會怎樣；不寫。跟真的寫問同一支（`weigh`）。
     pub fn brief_look(
         &self,

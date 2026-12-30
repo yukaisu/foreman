@@ -29,7 +29,7 @@ mod wake;
 pub mod writer;
 
 /// 換目標與說明。
-pub use apply::brief::{BriefLook, MOVED_HEAD, is_ours};
+pub use apply::brief::{BriefLook, GoalChanged, MOVED_HEAD, is_ours, said_before};
 /// 給寫交接的 AI 看的：要改別的專案的檔的小事能歸到哪裡。
 pub use apply::chore_home::Elsewhere;
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。

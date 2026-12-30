@@ -116,6 +116,7 @@ use crate::store::writer::Handle;
 use crate::store::{
     AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PlanStops, PrEnd, PrSaid,
     ProcId, Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite, is_plan_review,
+    said_before,
 };
 use crate::workspace::RefError;
 use crate::workspace::{self, Places};
@@ -1507,6 +1508,8 @@ impl<V: Services> Watcher<V> {
         // 使用者中途說過的話，讀走的那個 AI 之外都收不到：寫計畫、審計畫、實作、審程式、交接都再列一次。拍圖的不給：它不改程式。
         // 示意圖那關是誰過的只給小修的實作與審程式：小修的「要改什麼」與完成條件在示意圖之前就鎖了，要知道兩邊不同時照哪個；
         // 一般工作的計畫寫在示意圖之後，「畫面照它做」那句不變。
+        let goal_changed =
+            (self.reader.goal_changed(job, table)).map_err(|e| NoOrder::Later(e.to_string()))?;
         let mut mockup_talk = Vec::new();
         let hears = |g: &String| [REVIEW, PLAN, HANDOFF].contains(&g.as_str());
         if *keeps_changes || gives.iter().any(hears) {
@@ -1518,7 +1521,9 @@ impl<V: Services> Watcher<V> {
             {
                 m.by_you = talk.by_you;
             }
-            mockup_talk = talk.said;
+            mockup_talk = (talk.said.into_iter())
+                .map(|(at, text)| format!("{}{text}", said_before(goal_changed.as_ref(), at)))
+                .collect();
         }
         // 審計畫的看寫那份計畫時的筆記，不是最新的：計畫寫好之後才談的，不能拿來說計畫寫錯。拍圖的不給：它只拍圖。
         let of_plan = is_plan_review(table, step);
@@ -1542,6 +1547,7 @@ impl<V: Services> Watcher<V> {
             title: r.row.title.clone(),
             purpose: r.row.purpose.clone(),
             about: r.row.about.clone(),
+            goal_changed,
             issue: r.row.issue,
             repo_notes: repo_notes(&work).map_err(NoOrder::Stop)?,
             // 會改 AI 的資料夾：走到這裡時確定沒有舊工人活著。原檔讀不到不擋，題目與首頁都會說。

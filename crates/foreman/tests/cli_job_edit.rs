@@ -279,6 +279,47 @@ fn a_plan_that_will_not_stop_is_said_before_changing() {
     assert!(quiet(&s.look(job)), "標了還問");
 }
 
+/// 指揮線的勾過不了照舊目標寫的那份：正在寫計畫時，先講眼前這份會停、重寫的那份不會；還沒走到寫計畫的，換了也不會停。
+#[test]
+fn a_plan_the_lead_would_let_through_is_said_to_stop_once() {
+    let w = World::empty("edit-lead");
+    let lead = "format = 12\nname = \"lead\"\ntitle = \"統籌\"\n\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\n";
+    let step = |id: &str, gives: &str| {
+        format!(
+            "[[step]]\nid = \"{id}\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"{gives}\"]\n\n"
+        )
+    };
+    let gate = "[[step]]\nid = \"ok\"\nkind = \"gate\"\ntitle = \"核准計畫\"\nask = \"approve_plan\"\nreject_to = \"plan\"\n";
+    let table = format!(
+        "format = 5\nname = \"kid\"\ntitle = \"一件\"\n\n{}{}{}{gate}",
+        step("say", "direction"),
+        step("plan", "plan"),
+        step("review", "review")
+    );
+    let new = |table: &str| foreman::store::NewJob {
+        snapshot: store_common::snapshot_of(table, "審一次，交 `look_first`。"),
+        given: Default::default(),
+        opening: foreman::store::Opening::StartNow,
+        ..store_common::new_job("庫存")
+    };
+    let top = w.h.open_job(new(lead)).unwrap();
+    let kids = [(); 2].map(|()| w.h.open_job_under(new(&table), Some(top)).unwrap());
+    let sql = "INSERT INTO grants VALUES (?1, 'children_plan', 1, NULL, 'web', 1)";
+    w.exec(sql, [top]);
+    w.pass(kids[1], Report::default(), json!({}));
+    let s = Site::new(w);
+    let line = |job: i64| {
+        let said = s.look(job);
+        let line = said.lines().find(|l| l.contains("問他要不要停"));
+        line.unwrap_or_else(|| panic!("{said}")).to_string()
+    };
+    let before = "- 這件的計畫審過就直接做，不會停下給他看。問他要不要停；";
+    let writing =
+        "- 現在這份計畫審過會停下等他核准；審不過退回重寫的那份，審過就直接做。問他要不要停；";
+    assert!(line(kids[0]).starts_with(before), "{}", line(kids[0]));
+    assert!(line(kids[1]).starts_with(writing), "{}", line(kids[1]));
+}
+
 /// 誰下的：使用者與編輯器裡的 AI 都收、歷史分得出來；工作裡的 AI 不收（連只看也擋的那道在 `guard_control.rs`）。說明裡的反引號、換行原樣留著，控制字元不印出來。
 #[test]
 fn both_people_can_change_it_and_the_history_keeps_every_word() {

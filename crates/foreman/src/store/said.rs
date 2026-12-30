@@ -294,11 +294,11 @@ pub struct Visit {
 pub const REPLIED: &str = "使用者回了一句";
 
 /// 見 `Reader::mockup_talk`。`by_you`：示意圖那關是使用者自己按過的（`false` 是〔做到好〕代過的）；還沒過是空的。
-/// `said`：他中途說過的話，舊的在前。
+/// `said`：他中途說過的話與何時說的，舊的在前。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MockupTalk {
     pub by_you: Option<bool>,
-    pub said: Vec<String>,
+    pub said: Vec<(Millis, String)>,
 }
 
 /// 使用者說過的一句（`Reader::all_said`）。
@@ -497,7 +497,7 @@ impl Reader {
         }
         // 同一毫秒的照上面的先後。
         said.sort_by_key(|(at, _)| *at);
-        out.said = said.into_iter().map(|(_, text)| text).collect();
+        out.said = said;
         Ok(out)
     }
 

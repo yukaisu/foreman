@@ -4,11 +4,11 @@
 
 use super::chat::cut;
 use super::message::{ChatLine, EditorTalk, Finish, LeadBrief, MayAdd, Outcome};
-use super::parts::editor_talk_text;
+use super::parts::{editor_talk_text, goal_changed_text};
 use crate::cmd_job::show::wait_states;
 use crate::cmd_job::text::{self, Steps};
 use crate::store::read::Reader;
-use crate::store::{ADD_TOTAL, CHANGE_KIND, REASON_MAX, unstopped};
+use crate::store::{ADD_TOTAL, CHANGE_KIND, GoalChanged, REASON_MAX, said_before, unstopped};
 use crate::store::{JobId, Millis, Read, Readable, StoreError};
 use crate::taipei::{date_clock, day_start, minute, month_day};
 use foreman_core::decide::{Event, Note, Status, not_started};
@@ -76,9 +76,14 @@ pub fn brief(
             .collect();
         changes.reverse();
         let (old, new): (Vec<_>, Vec<_>) = f.said.iter().partition(|c| c.id <= before.said);
-        let fresh: Vec<String> = new.iter().map(|c| said_line(c)).collect();
+        let goal_changed = match &r.table {
+            Some(table) => reader.goal_changed(row.id, table)?,
+            None => None,
+        };
+        let line = |c: &&ChatLine| said_line(c, goal_changed.as_ref());
+        let fresh: Vec<String> = new.iter().map(line).collect();
         let room = SAID_MAX.saturating_sub(count(&fresh));
-        let (said, cut, left_out) = shorten(old.iter().map(|c| said_line(c)).collect(), room);
+        let (said, cut, left_out) = shorten(old.iter().map(line).collect(), room);
         let may_add = if prompt.contains(TEACHES_ADD) {
             let room = reader.may_add(row)?;
             let mut projects = room.projects;
@@ -102,6 +107,7 @@ pub fn brief(
             title: row.title.clone(),
             purpose: row.purpose.clone(),
             about: row.about.clone(),
+            goal_changed,
             now,
             next_at: row.job.wake.next_at.filter(|at| *at > now),
             why: text::wake_why(&f.why),
@@ -125,8 +131,9 @@ fn count(all: &[String]) -> usize {
     all.iter().map(|s| s.chars().count()).sum()
 }
 
-fn said_line(c: &ChatLine) -> String {
-    format!("{}：{}", month_day(c.at), c.text)
+fn said_line(c: &ChatLine, changed: Option<&GoalChanged>) -> String {
+    let mark = said_before(changed, c.at);
+    format!("{}{mark}：{}", month_day(c.at), c.text)
 }
 
 /// 舊話放不進 `room` 個字：從最舊的起每句只留開頭；還是放不下就從最舊的整句不印。回（印的, 只印開頭幾句, 沒印幾句）。
@@ -211,6 +218,13 @@ pub fn push(text: &mut String, lead: &LeadBrief) {
             let _ = writeln!(text, "{name}：{body}");
         }
     }
+    if let Some(g) = &lead.goal_changed {
+        let _ = writeln!(
+            text,
+            "（{}底下已經開的工作沒有跟著改。）",
+            goal_changed_text(g)
+        );
+    }
     if lead.now > 0 {
         let _ = write!(text, "\n## 現在\n\n{}（台北時間）\n", date_clock(lead.now));
         if let Some(at) = lead.next_at {
@@ -235,7 +249,7 @@ pub fn push(text: &mut String, lead: &LeadBrief) {
         let _ = write!(
             text,
             "\n## 編輯器裡談到的\n\n{}跟使用者說過的話不同時照他的話。談定的拿來判斷接著做什麼，還沒談定的不要替他決定。\n",
-            editor_talk_text(t)
+            editor_talk_text(t, lead.goal_changed.as_ref())
         );
     }
     list(text, "AI 最近說的", &lead.ai_said);

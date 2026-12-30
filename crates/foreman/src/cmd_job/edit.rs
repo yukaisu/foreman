@@ -225,13 +225,13 @@ fn next(
     Ok(out)
 }
 
-/// 計畫審過不會停下等他的，改之前要先問。會停的、過了的是 `None`。
+/// 計畫審過不會停下等他的，改之前要先問。會停的、過了的是 `None`。算的是換了之後：指揮線的勾這時過不了照舊目標寫的那份。
 fn pass_line(reader: &Reader, r: &Readable) -> Result<Option<&'static str>, StoreError> {
     if r.table.is_none() || ended(r) {
         return Ok(None);
     }
     let (now, later) = (
-        reader.plan_will_stop(r, WhichPlan::Now)?,
+        reader.plan_will_stop(r, WhichPlan::NowIfEdited)?,
         reader.plan_will_stop(r, WhichPlan::Later)?,
     );
     Ok(match (now, later) {

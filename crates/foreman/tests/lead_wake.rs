@@ -1285,3 +1285,51 @@ fn one_put_aside_to_wait_is_not_stuck() {
     w.tick(24 * 60);
     assert_eq!(w.woken(lead), [vec![stuck(asked, run)]]);
 }
+
+/// 換過目標的統籌：下次叫醒時只有新的目標，換之前說的話有標記，寫明底下的沒有跟著改；沒換過的不提。
+#[test]
+fn a_changed_goal_is_told_on_the_next_look() {
+    let (mut w, lead, _, _) = planned("goal");
+    let text = |w: &World| {
+        let reader = Reader::open(&w.db).unwrap();
+        let row = readable(reader.job(lead).unwrap().unwrap());
+        let mut text = String::new();
+        let told = brief(&reader, w.now, &row, "").unwrap().0;
+        foreman::worker::lead::push(&mut text, &told);
+        (row.row.version, text)
+    };
+    let change = |w: &World, to: &str| {
+        let act = foreman::store::BriefAct {
+            job: lead,
+            purpose: Words::new(to),
+            about: None,
+            clash: None,
+            why: Words::new("他說的").unwrap(),
+            actor: Actor::Cli { seen: text(w).0 },
+            editor: true,
+        };
+        w.writer.handle().edit_brief(act).unwrap();
+    };
+    let plain = text(&w).1;
+    assert!(!plain.contains("改過"), "{plain}");
+    w.tick(1);
+    let woken = w.woken(lead).len();
+    change(&w, "先做匯出");
+    w.tick(1);
+    change(&w, "先做匯入");
+    w.tick(1);
+    assert_eq!(w.woken(lead).len(), woken, "換目標叫醒了它");
+    w.say(lead, "客戶在催");
+    let told = text(&w).1;
+    let day = foreman::taipei::month_day(w.now);
+    for want in [
+        format!(
+            "為什麼要做：先做匯入\n（目標在 {day} 改過，上面是現在的。標題，或標了（改目標之前說的）的話跟它不同時，照上面的。底下已經開的工作沒有跟著改。）\n"
+        ),
+        format!("- {day}（改目標之前說的）：開始吧\n"),
+        format!("- {day}：客戶在催\n"),
+    ] {
+        assert!(told.contains(&want), "少了：{want}\n{told}");
+    }
+    assert!(!told.contains("先做匯出"), "{told}");
+}
