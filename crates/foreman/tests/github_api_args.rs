@@ -8,7 +8,7 @@
 mod workspace_common;
 
 use foreman::github::gh::{Gh, Mode};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use workspace_common::{exec_file, scratch};
 
 #[test]
@@ -66,12 +66,11 @@ fn gh_api_puts_the_repo_in_the_path_and_other_commands_keep_the_flag() {
         ]
     );
 
-    // 印太多的：收到上限多一個位元組就停（只印 3 MB，上限壞掉時才不會吃光記憶體）；一直不回的：到時限就回錯。
-    put("yes | head -c 3000000\n");
+    // 印太多的：收到上限多一個位元組就停（總共印約 3 MB，上限壞掉時不會吃光記憶體）。
+    put("exec seq 400000\n");
     assert_eq!(log(60_000, 1_000).unwrap().stdout.len(), 1_001);
-    put("exec sleep 60\n");
-    let began = Instant::now();
+    // 一直不回的：到時限就回錯；沒照時限收的話會等它自己結束、回「做完」。
+    put("exec sleep 20\n");
     let why = log(300, 1_000).unwrap_err();
     assert!(why.contains("等不到 gh"), "{why}");
-    assert!(began.elapsed() < Duration::from_secs(30), "沒有照時限收掉");
 }
