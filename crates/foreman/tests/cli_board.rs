@@ -387,6 +387,34 @@ fn import_writes_every_field_the_same_with_the_daemon_on_or_off() {
     assert_eq!(seen[0], seen[1]);
 }
 
+/// 登記過主線：最上層那條是登記過的就掛它、沒掛主線的看專案；認不出來的停在那一件講原因，補好再下一次接著搬。
+#[test]
+fn import_needs_a_mainline_for_each_line() {
+    let s = site("line");
+    let set = |args: &[&str]| {
+        let o = s.run(&[&["mainline", "set"], args].concat());
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    };
+    set(&["工具線", "--project", "shop"]);
+    let import = || s.board("import", &["--code", &s.code()]);
+    let o = import();
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    let unknown = "沒有照做：沒有叫「商店主線」的主線\n停在 T902（plan(shop): 選一套報表工具），這次搬好 0 件。";
+    assert!(o.out.starts_with(unknown), "{}", o.out);
+    assert!(s.rows().is_empty());
+
+    set(&["商店主線"]);
+    let o = import();
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    // 「不分專案」對不到主線，不教人下 `mainline set --project 不分專案`（那道不收）。
+    let none = "沒有照做：「不分專案」看不出屬於哪條主線\n停在 P905（docs(shop): 寫安裝說明），這次搬好 3 件。";
+    assert!(o.out.starts_with(none), "{}", o.out);
+    let live = s.live();
+    let streams = ["T902", "C903", "M904"].map(|id| live[id].stream.as_deref());
+    let shop = Some("商店主線");
+    assert_eq!(streams, [shop, shop, Some("工具線")]);
+}
+
 /// 搬來的小修沒寫類型：照標題判，編號仍是原號。
 #[test]
 fn a_moved_docs_line_is_a_document_and_keeps_its_number() {

@@ -225,6 +225,36 @@ fn set_opens_the_check_only_when_there_is_a_script() {
     assert_eq!(set(&["--no-checks"]), (true, 2), "這次拿掉");
 }
 
+/// 新專案還沒對到主線：專案照樣登記，查專案不開、講要先下哪道指令；對好再查就開得成、掛那條。
+#[test]
+fn a_project_without_a_mainline_is_registered_but_not_checked_yet() {
+    let s = site("no-line");
+    let o = s.run(&["mainline", "set", "書店線"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let (repo, db) = (s.repo.to_str().unwrap(), s.db.display());
+    let script = ["--checks", "scripts/check.sh"];
+    let set = [&["project", "set", "demo", "--path", repo], &script[..]].concat();
+    let o = s.run(&set);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert_eq!(s.rows().len(), 1, "專案要照樣登記");
+    let want = format!(
+        "沒有照做：專案「demo」還沒對到主線。先 foreman mainline set <主線> --project demo --db {db}，再下一次\n\
+         專案登記著，但查專案的工作沒開成；再下一次 foreman project check demo --db {db}\n"
+    );
+    assert!(o.out.ends_with(&want), "{}", o.out);
+    let streams = || {
+        let conn = rusqlite::Connection::open(&s.db).unwrap();
+        let mut stmt = conn.prepare("SELECT stream FROM jobs").unwrap();
+        let all = stmt.query_map([], |r| r.get(0)).unwrap();
+        all.collect::<Result<Vec<Option<String>>, _>>().unwrap()
+    };
+    assert_eq!(streams(), []);
+    s.run(&["mainline", "set", "書店線", "--project", "demo"]);
+    let o = s.run(&["project", "check", "demo"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert_eq!(streams(), [Some("書店線".to_string())]);
+}
+
 /// 檢查腳本與先跑哪種沒給就沿用上次的，明說才清掉；主分支與遠端每次照 repo 重讀；專案換了位置不沿用、要說一聲。
 #[test]
 fn set_keeps_the_script_and_picks_unless_told_otherwise() {
@@ -1129,4 +1159,10 @@ fn set_goes_through_the_inbox_while_the_control_program_runs() {
         "{}",
         o.out
     );
+    // 登記主線走同一條通道。
+    let o = s.run(&["mainline", "set", "書店線", "--project", "demo"]);
+    let want = "登記好了，新的一條：書店線，demo 沒寫主線的新工作都掛這條\n";
+    assert_eq!((o.code, o.out.as_str()), (Some(0), want), "{}", o.err);
+    let said = std::fs::read_to_string(&log).unwrap();
+    assert!(said.contains("登記主線"), "沒有經過控制程式：{said}");
 }

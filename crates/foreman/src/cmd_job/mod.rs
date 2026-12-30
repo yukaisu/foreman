@@ -428,11 +428,12 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
             crate::store::probe::next_steps(project, |rest| ctx.project_cmd(rest))
         ),
         // 程式自己開的（查專案、改版）沒地方寫主線，只能先對好；`job new` 自己印另一種（`new.rs`）。
+        // 「不分專案」不能對到主線（`mainline set` 不收），只講原因。
         StoreError::NoMainline {
             project,
             given: None,
             ..
-        } => format!(
+        } if project != crate::store::NO_PROJECT => format!(
             "沒有照做：{e}。{}，再下一次",
             crate::store::mainline_fix(project, |rest| ctx.mainline_cmd(rest))
         ),

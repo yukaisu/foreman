@@ -834,3 +834,36 @@ fn publishing_says_who_looks_when_the_upgrade_stops() {
         assert_eq!(out.lines().nth(1), Some(want.as_str()), "{who}：{out}");
     }
 }
+
+/// 改版工作認不出主線：整次發布不算、印要先下哪道指令；對好再發一次，改版照開。吞掉照發的話，同一份再發算沒變，永遠不會補開。
+#[test]
+fn a_publish_whose_upgrade_has_no_mainline_does_not_count() {
+    let c = Cli::new("tv-line");
+    let old = examples().join("demo-gates.toml");
+    let new = examples().join("next/demo-gates.toml");
+    let run = |args: &[&str], want: i32| {
+        let (code, out, err) = c.run(args);
+        assert_eq!(code, Some(want), "{args:?}：{out}{err}");
+        out
+    };
+    let publish = |what: &[&str], want| {
+        let why = ["--why", "改版"];
+        run(&[&["table", "publish"], what, &why].concat(), want)
+    };
+    publish(&["--shipped", "upgrade"], 0);
+    publish(&[old.to_str().unwrap()], 0);
+    let job = ["--project", "p", "--title", "試", "--given", "extra=false"];
+    run(&[&["job", "new", "demo-gates"][..], &job].concat(), 0);
+    run(&["mainline", "set", "工具線"], 0);
+    let before = dump(&c.db);
+    let out = publish(&[new.to_str().unwrap()], 1);
+    let want = format!(
+        "沒有照做：專案「foreman」還沒對到主線。先 foreman mainline set <主線> --project foreman --db {}，再下一次\n",
+        c.db.display()
+    );
+    assert_eq!(out, want);
+    assert_eq!(dump(&c.db), before, "說沒有照做卻寫了東西");
+    run(&["mainline", "set", "工具線", "--project", "foreman"], 0);
+    let out = publish(&[new.to_str().unwrap()], 0);
+    assert!(out.contains("開了改版工作 2"), "{out}");
+}

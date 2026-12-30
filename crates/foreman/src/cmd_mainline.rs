@@ -45,7 +45,12 @@ fn parse(args: &[OsString]) -> Result<(Cmd, Option<PathBuf>), String> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let name = arg.to_string_lossy();
-        let mut value = || args.next().ok_or(format!("{name} 後面要接內容"));
+        // 忘了寫內容時，不把下一個旗標當成名字登記進去。
+        let mut value = || {
+            let next = args.next();
+            next.filter(|v| !v.to_string_lossy().starts_with("--"))
+                .ok_or(format!("{name} 後面要接內容"))
+        };
         match name.as_ref() {
             "--db" if db.is_none() => db = Some(PathBuf::from(value()?)),
             "--project" => projects.push(word("--project", &value()?.to_string_lossy())?),

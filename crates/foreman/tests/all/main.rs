@@ -240,6 +240,8 @@ mod local_repo;
 mod local_update;
 #[path = "../mainline.rs"]
 mod mainline;
+#[path = "../mainline_ways.rs"]
+mod mainline_ways;
 #[path = "../merge_facts.rs"]
 mod merge_facts;
 #[path = "../merge_message.rs"]

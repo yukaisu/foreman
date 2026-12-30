@@ -492,6 +492,35 @@ fn work_is_added_under_a_lead_from_the_command_line() {
     site("add").add_three();
 }
 
+/// 登記過主線：沒寫的跟著統籌那件，印的講得出是跟著誰；統籌那件沒有主線才看專案。
+#[test]
+fn one_under_a_lead_says_whose_mainline_it_took() {
+    let s = site("line");
+    let set = |args: &[&str]| {
+        let (code, out, err) = s.run_as("person", &[&["mainline", "set"], args].concat());
+        assert_eq!(code, Some(0), "{out}{err}");
+    };
+    set(&["書店線"]);
+    set(&["工具線", "--project", "foreman"]);
+    let look = s.look();
+    let new = |more: &[&str]| {
+        let args = [&["--under", "1"], more].concat();
+        let (code, out, err) = s.new_as("person", &look, "一件", &args);
+        assert_eq!(code, Some(0), "{out}{err}");
+        out
+    };
+    let out = new(&[]);
+    let by_project = "在工作 1 底下，主線 工具線（照專案帶的），";
+    assert!(out.contains(by_project), "{out}");
+    let conn = Connection::open(&s.db).unwrap();
+    let sql = "UPDATE jobs SET stream = '書店線', version = version + 1 WHERE id = 1";
+    assert_eq!(conn.execute(sql, []).unwrap(), 1);
+    let out = new(&[]);
+    assert!(out.contains("，主線 書店線（跟著統籌那件），"), "{out}");
+    let out = new(&["--stream", "工具線"]);
+    assert!(out.contains("，主線 工具線，"), "{out}");
+}
+
 /// 控制程式開著時交給它寫，印的一字不差；認人、不收的也一樣。
 #[test]
 fn it_reads_the_same_while_the_daemon_runs() {
