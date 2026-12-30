@@ -2,6 +2,7 @@
 //!
 //! 會合進去的路一條一例：按〔合併〕、停在合併那格重試（網頁與指令）、〔做到好〕、解完衝突照先前的同意、〔檢查過了就自己合〕、
 //! 正在合的當下。沒有合併那關的步驟表要真的派工才看得到，在 `github_flow.rs`。
+//! 後半是審查的 AI 分的（`from_review`）：交回結果那一筆就擋得到，對不上的略過。交得合不合規矩在 `worker_sort.rs`。
 //! 把哪一處的 `still_talking` 拿掉，那一例就會紅；`just_settled` 拿掉，談定後那幾例會紅。
 //!
 //! 邊界：真的資料檔與寫入的執行緒，格子的結果由測試交。他說的話直接給（從對話紀錄認出來由 `typed_words` 驗）。
@@ -10,7 +11,10 @@
 mod store_common;
 mod web_store;
 
-use foreman::store::sorted::{SortDone, SortLine, SortWrite, Taken};
+use foreman::store::said::{Gave, Said};
+use foreman::store::sorted::{
+    AS_SAID, Reviewed, Sentence, SortDone, SortLine, SortWrite, Taken, ToSort,
+};
 use foreman::store::talks::TalkWrite;
 use foreman::store::{
     Act, Actor, Applied, Check, GrantAct, GrantWhat, JobId, PrSaid, Readable, Resolved, StoreError,
@@ -19,7 +23,7 @@ use foreman::store::{
 use foreman::typed::{Message, Talk};
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, ResolvedIn, Status, Why};
-use foreman_core::said::{CASUAL, DROPPED, SETTLED, TALKING};
+use foreman_core::said::{CASUAL, DEEP, DROPPED, KNOWN, SETTLED, TALKING};
 use foreman_core::table::Value as Fact;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -266,6 +270,77 @@ impl Case {
         let job = self.id;
         let lines = vec![line];
         self.w.h.sort_said(SortWrite { job, lines, talk }).unwrap()
+    }
+
+    /// 他在〔對話〕說一句，AI 讀到了。
+    fn says(&self, text: &str) {
+        self.later();
+        self.w.you_said(self.id, text);
+        self.w.all_heard(self.id);
+    }
+
+    /// 請審查的 AI 分的（哪一句, 可不可以不分）。
+    fn asked(&self) -> Vec<(String, bool)> {
+        let all = self.w.reader.to_sort(self.id).unwrap();
+        for (i, s) in (1..).zip(&all) {
+            assert_eq!(s.no, i, "從 1 編");
+        }
+        all.into_iter().map(|s| (s.text, s.optional)).collect()
+    }
+
+    /// 審查那格交這幾筆，過或不過。
+    fn review(&self, passes: bool, sorted: Vec<Reviewed>) {
+        self.runs("review");
+        self.later();
+        let run = self.w.run(self.id);
+        self.w
+            .say(self.id, run, serde_json::json!({"look_first": "不用"}));
+        let event = if passes {
+            Event::Passed {
+                run,
+                facts: BTreeMap::new(),
+                children: None,
+                report: Report::default(),
+            }
+        } else {
+            let reason = "少一個測試".to_string();
+            Event::Failed { run, reason }
+        };
+        let gave = Gave {
+            sorted,
+            ..Gave::default()
+        };
+        let act = Act {
+            said: Some(Said::Gave(gave)),
+            ..Act::new(self.id, event, Actor::Program)
+        };
+        self.w.h.apply(act).unwrap();
+    }
+
+    /// 派工單的 `texts` 這幾句分成 `kind`，開新的一條。
+    fn row(&self, texts: &[&str], kind: &str, gist: &str) -> Reviewed {
+        let all = self.w.reader.to_sort(self.id).unwrap();
+        let find = |t: &&str| {
+            let s: &ToSort = all.iter().find(|s| s.text == **t).expect("派工單沒有這句");
+            Sentence {
+                src: s.src.clone(),
+                at: s.at,
+                text: s.text.clone(),
+            }
+        };
+        Reviewed {
+            words: texts.iter().map(find).collect(),
+            kind: kind.to_string(),
+            gist: (!gist.is_empty()).then(|| gist.to_string()),
+            change: None,
+            from: None,
+        }
+    }
+
+    /// 分好的每一條：第幾條、哪一種、白話。
+    fn sorted(&self) -> Vec<(i64, String, String)> {
+        let all = self.w.reader.sorted(self.id).unwrap();
+        all.into_iter().map(|e| (e.n, e.kind, e.gist)).collect()
     }
 
     fn talk(&self) -> SortDone {
@@ -687,4 +762,279 @@ fn what_was_never_open_or_is_already_merged_is_left_alone() {
     c.id = other;
     c.go("land");
     c.press().unwrap();
+}
+
+const THINK: &str = "沒貨的要不要排後面我再想想";
+const GIST: &str = "沒貨的要不要排後面";
+
+fn one(n: i64, kind: &str, gist: &str) -> (i64, String, String) {
+    (n, kind.to_string(), gist.to_string())
+}
+
+/// 審查分成還在談的：過了，〔做到好〕走到合併停、按〔合併〕不收；不過的那次也存，修完再審照樣擋。
+#[test]
+fn a_review_that_finds_him_still_thinking_stops_the_merge() {
+    for passes in [true, false] {
+        let c = Case::new(&format!("talking-review-{passes}"));
+        c.tick(GrantWhat::Through);
+        c.says(THINK);
+        c.go("review");
+        c.review(passes, vec![c.row(&[THINK], TALKING, GIST)]);
+        assert_eq!(c.sorted(), [one(1, TALKING, GIST)]);
+        assert!(c.asked().is_empty(), "分過就不再列");
+        c.go("land");
+        c.waits("merge");
+        assert_eq!(c.why(), still());
+        c.refused(Case::press);
+    }
+}
+
+/// 審完緊接著就是合併的表：分類跟結果同一筆，擋得到同一筆裡的自動過關；沒有合併那關的，走進合併那格當場叫停。
+#[test]
+fn what_the_review_sorts_counts_before_the_very_next_step() {
+    let ci = "[[step]]\nid = \"ci\"\nkind = \"program\"\naction = \"fake-external\"\n\
+        on_fail = { back_to = \"code\", max = 3 }\n\n";
+    let gate = "[[step]]\nid = \"merge\"\nkind = \"gate\"\ntitle = \"合併\"\nask = \"merge\"\n\
+        reject_to = \"code\"\n\n";
+    let close = TABLE
+        .replace(ci, "")
+        .replace("back_to = \"ci\"", "back_to = \"code\"");
+    for (table, thinks, stops_at) in [
+        (close.clone(), true, "merge"),
+        (close.clone(), false, "land"),
+        (close.replace(gate, ""), true, "land"),
+        (close.replace(gate, ""), false, "land"),
+    ] {
+        assert_ne!(table, TABLE);
+        let has_gate = table.contains(gate);
+        let c = Case::with(&format!("talking-next-{has_gate}-{thinks}"), &table);
+        // 沒有等檢查那格，PR 直接放：沒有 PR 時〔做到好〕本來就會停。
+        let url = "https://github.com/example/shop/pull/7";
+        let pr = serde_json::json!({"job_id": c.id, "number": 7, "url": url, "head": "a1", "state": "mergeable", "updated_at": 1, "latest": 1});
+        c.w.put("prs", pr);
+        if has_gate {
+            c.tick(GrantWhat::Through);
+        }
+        c.says(THINK);
+        c.go("review");
+        let kind = if thinks { TALKING } else { CASUAL };
+        let gist = if thinks { GIST } else { "" };
+        c.review(true, vec![c.row(&[THINK], kind, gist)]);
+        assert_eq!(c.step(), (stops_at.to_string(), !thinks), "{:?}", c.why());
+        if thinks && !has_gate {
+            c.halted("那時還有 1 件沒談定（沒貨的要不要排後面），所以停下");
+        }
+    }
+}
+
+/// 審查拿他後來說的改成定了：〔對話〕補一句、只有五個字的短句、答的題都行，按〔合併〕合得進去；
+/// 畫面代填的退回原因不是他的決定，根本不列。
+#[test]
+fn the_next_review_can_settle_it_with_what_he_said_later() {
+    for (name, later, optional) in [
+        ("chat", "沒貨的就一律排在最後面吧", false),
+        ("short", "就排後面吧", true),
+        ("why", "沒貨的一律排在後面", true),
+        ("filled", AS_SAID, true),
+    ] {
+        let c = Case::new(&format!("talking-later-{name}"));
+        // 說「再想想」之前的短句不列：拿來改會把更晚的話蓋掉。
+        c.says("可以");
+        c.says(THINK);
+        c.go("review");
+        assert_eq!(c.asked(), [(THINK.to_string(), false)]);
+        c.review(true, vec![c.row(&[THINK], TALKING, GIST)]);
+        c.go("land");
+        let note = if matches!(name, "chat" | "short") {
+            c.says(later);
+            "改一下"
+        } else {
+            later
+        };
+        c.later();
+        let (run, actor) = (c.w.run(c.id), c.web());
+        let note = note.to_string();
+        c.w.event(c.id, Event::Reject { run, note }, actor);
+        c.go("review");
+        let asked = c.asked();
+        assert_eq!(
+            asked.contains(&(later.to_string(), optional)),
+            name != "filled",
+            "{name}：{asked:?}"
+        );
+        if name == "filled" {
+            continue;
+        }
+        let mut row = c.row(&[later], SETTLED, "沒貨的排後面");
+        row.change = Some(1);
+        c.review(true, vec![row]);
+        assert_eq!(c.sorted(), [one(1, SETTLED, "沒貨的排後面")]);
+        c.go("land");
+        c.waits("merge");
+        c.press().unwrap();
+        c.runs("land");
+    }
+}
+
+/// 同一輪先還在談、後面那句談定：兩列都記，〔做到好〕照樣停，他按〔合併〕才合。
+#[test]
+fn settled_in_the_same_review_still_waits_for_his_press() {
+    let c = Case::new("talking-same-review");
+    c.tick(GrantWhat::Through);
+    c.says(THINK);
+    c.says("就排後面吧");
+    c.go("review");
+    let mut then = c.row(&["就排後面吧"], SETTLED, "沒貨的排後面");
+    then.from = Some(0);
+    c.review(true, vec![c.row(&[THINK], TALKING, GIST), then]);
+    assert_eq!(c.sorted(), [one(1, SETTLED, "沒貨的排後面")]);
+    c.go("land");
+    c.waits("merge");
+    assert_eq!(c.why(), settled());
+    c.press().unwrap();
+    c.runs("land");
+}
+
+/// 先前按過〔合併〕、碰到衝突重審：審查分出還在談，那次同意收回，解完不會照它合。
+#[test]
+fn the_review_takes_back_an_earlier_consent() {
+    let c = Case::at("talking-review-consent", "land");
+    c.press().unwrap();
+    c.event(|run, reason| Event::Conflicted { run, reason });
+    c.says(THINK);
+    c.go("review");
+    assert_eq!(c.heads(), ["a1"]);
+    c.review(true, vec![c.row(&[THINK], TALKING, GIST)]);
+    assert_eq!(c.heads(), Vec::<String>::new());
+    c.head.set("b2");
+    c.from.set(Some("a1"));
+    c.go("land");
+    c.waits("merge");
+}
+
+/// 編輯器裡的 AI 在審查途中先分了同一句：以先存的為準，審查那筆、跟它引同一句的、指到它的都不存，其他筆照存；
+/// 沒存到的句子還是沒分的，下一次再列。
+#[test]
+fn what_no_longer_matches_is_left_out_whole() {
+    let (big, blue, both) = (
+        "字可以再大一點喔",
+        "按鈕改成藍色的好了",
+        "標題也換掉吧拜託了",
+    );
+    let c = Case::new("talking-raced");
+    for text in [THINK, big, blue, both, "就這樣吧"] {
+        c.says(text);
+    }
+    c.go("review");
+    let think = c.row(&[THINK, both], TALKING, GIST);
+    let beside = c.row(&[both], SETTLED, "標題換掉");
+    let mut after = c.row(&["就這樣吧"], SETTLED, "沒貨的排後面");
+    after.from = Some(0);
+    let rows = vec![
+        think,
+        beside,
+        after,
+        c.row(&[big], SETTLED, "字放大"),
+        c.row(&[blue], CASUAL, ""),
+    ];
+    // 編輯器那邊先把第一句分走。
+    let line = SortLine {
+        line: 1,
+        quote: THINK.to_string(),
+        kind: DEEP.to_string(),
+        on: None,
+        gist: Some("講清楚排序".to_string()),
+    };
+    let write = SortWrite {
+        job: c.id,
+        lines: vec![line],
+        talk: Talk::default(),
+    };
+    c.w.h.sort_said(write).unwrap();
+    c.review(true, rows);
+    assert_eq!(
+        c.sorted(),
+        [one(1, DEEP, "講清楚排序"), one(2, SETTLED, "字放大")]
+    );
+    assert_eq!(
+        c.asked(),
+        [(both.to_string(), false), ("就這樣吧".to_string(), true)]
+    );
+}
+
+/// 存之前再核一次：要改的那條不在了、種類不准、拿更早的話改、字跟資料檔不一樣，都不存。
+#[test]
+fn a_change_is_checked_again_when_it_is_stored() {
+    let early = "一開始想說照價格排序";
+    let late = "後來想想照名稱排就好";
+    for (name, was, on, text, kind) in [
+        ("gone", TALKING, 8, late, SETTLED),
+        ("level", KNOWN, 1, late, SETTLED),
+        ("early", TALKING, 1, early, SETTLED),
+        ("words", TALKING, 1, late, SETTLED),
+        ("fine", TALKING, 1, late, SETTLED),
+    ] {
+        let c = Case::new(&format!("talking-again-{name}"));
+        c.says(early);
+        c.sort(was, None, Some(GIST));
+        c.says(late);
+        c.go("review");
+        let mut row = c.row(&[text], kind, "照名稱排");
+        row.change = Some(on);
+        if name == "words" {
+            row.words[0].text.push('了');
+        }
+        c.review(true, vec![row]);
+        let want = match name {
+            "fine" => one(1, SETTLED, "照名稱排"),
+            _ => one(1, was, GIST),
+        };
+        assert_eq!(c.sorted(), [want], "{name}");
+    }
+}
+
+/// 好幾句講同一件是同一條；隨口的沒有號。都算分過，不再列。
+#[test]
+fn several_sentences_make_one_entry() {
+    let (a, b, c3) = (
+        "沒貨的先不要排最前面",
+        "也不要整個藏起來喔",
+        "今天天氣真的很好耶",
+    );
+    let c = Case::new("talking-several");
+    for text in [a, b, c3] {
+        c.says(text);
+    }
+    c.go("review");
+    let rows = vec![
+        c.row(&[a, b], SETTLED, "沒貨的照列、不排最前"),
+        c.row(&[c3], CASUAL, ""),
+    ];
+    c.review(true, rows);
+    assert_eq!(c.sorted(), [one(1, SETTLED, "沒貨的照列、不排最前")]);
+    assert!(c.asked().is_empty());
+    c.go("land");
+    c.press().unwrap();
+    c.runs("land");
+}
+
+/// 哪些不請審查分：升級前說的、按過「不用了」的、斜線指令；接手那句只留後面交代的。
+#[test]
+fn what_nobody_needs_to_sort_is_not_listed() {
+    let c = Case::new("talking-listed");
+    c.says("這句是升級之前說的喔");
+    c.w.exec("UPDATE chat SET must_sort = 0", []);
+    c.says("這句他按過不用了的喔");
+    c.w.exec("UPDATE chat SET settled_at = 1 WHERE must_sort = 1", []);
+    c.says("/handoff");
+    c.says("接手 C1024 沒貨的先排後面");
+    c.says("謝謝");
+    c.later();
+    c.w.you_said(c.id, "還沒有人讀到的也要列出來");
+    let want = [
+        ("沒貨的先排後面", false),
+        ("謝謝", true),
+        ("還沒有人讀到的也要列出來", false),
+    ];
+    assert_eq!(c.asked(), want.map(|(t, o)| (t.to_string(), o)));
 }

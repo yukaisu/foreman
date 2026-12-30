@@ -1887,6 +1887,26 @@ fn old_jobs_wait_for_nothing_and_came_from_nowhere() {
     }
 }
 
+/// 升級前說的話不用分（不然正在做的工作換版後突然合不了），升級後說的要。
+#[test]
+fn only_what_you_say_after_the_upgrade_must_be_sorted() {
+    let db = temp_dir("mig-must-sort").join("foreman.db");
+    load_sample_then_upgrade(&db, 52, &MIGRATIONS[..52]);
+    let mut conn = Connection::open(&db).unwrap();
+    let say = |conn: &Connection, text: &str| {
+        let sql = "INSERT INTO chat (job_id, who, text, at) VALUES (3, 'you', ?1, 5)";
+        conn.execute(sql, [text]).unwrap();
+    };
+    say(&conn, "升級前");
+    migrate(&mut conn, MIGRATIONS).unwrap();
+    say(&conn, "升級後");
+    let sql = "SELECT text, must_sort FROM chat WHERE text LIKE '升級%' ORDER BY id";
+    let want = [("升級前", 0), ("升級後", 1)].map(|(t, n)| format!("[Text({t:?}), Integer({n})]"));
+    assert_eq!(dump(&conn, sql), want);
+    let old = "SELECT count(*) FROM chat WHERE must_sort = 1";
+    assert_eq!(dump(&conn, old), ["[Integer(1)]"]);
+}
+
 /// 停在第 44 版、放了樣本的資料檔；號碼往後撥 7，跟最大的編號不一樣，才看得出有沒有搬過去。
 fn at_44(tag: &str) -> Connection {
     let db = temp_dir(tag).join("foreman.db");

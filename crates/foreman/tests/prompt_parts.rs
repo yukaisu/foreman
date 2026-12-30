@@ -914,6 +914,75 @@ fn waiting_words_are_listed_for_a_review_to_judge() {
     assert!(!text.contains("照這幾句調整你做的事"), "{text}");
 }
 
+/// 使用者說過的話分好類：現況排在題目最前面、每一格都有；請審查分的接在「還沒有人照做的話」後面。
+/// 沒東西時一字不差；有更晚的話時，先寫明照晚的做。
+#[test]
+fn what_he_said_comes_first_and_the_review_is_asked_to_sort_the_rest() {
+    use foreman::store::sorted::{SortedItem, ToSort};
+    let mut o = worker_common::order("照下面做。", Vec::new());
+    o.limit_min = Some(30);
+    o.gives = vec!["review".to_string()];
+    o.waiting_words = vec![said("還要加匯出")];
+    let plain = prompt_text(&o);
+    assert!(!plain.contains("分好類") && !plain.contains("said_sorted"));
+    let item = |n, kind: &str, gist: &str| SortedItem {
+        n,
+        kind: kind.to_string(),
+        gist: gist.to_string(),
+        quote: "我再想想".to_string(),
+        said_at: NOW,
+    };
+    o.sorted = vec![
+        item(2, "talking", "沒貨的排哪"),
+        item(1, "settled", "只顯示有沒有貨"),
+        item(3, "settled", "字放大"),
+    ];
+    let at = foreman::taipei::day_clock(NOW);
+    let first = format!(
+        "\n\n## 使用者說過的，分好類\n這是上次分類時的樣子；題目後面有他更晚說的話時，照晚的做。\n\
+         還在談（還沒談定：不要自己替他決定，也不要當成定了）\n  S2 沒貨的排哪（{at}「我再想想」）\n\
+         定了\n  S1 只顯示有沒有貨（{at}「我再想想」）\n  S3 字放大（{at}「我再想想」）\n"
+    );
+    let text = prompt_text(&o);
+    assert_eq!(
+        text,
+        plain.replacen("照下面做。", &format!("照下面做。{first}"), 1)
+    );
+
+    let word = |no, text: &str, optional| ToSort {
+        no,
+        src: format!("chat:{no}#1"),
+        text: text.to_string(),
+        at: NOW,
+        optional,
+    };
+    o.to_sort = vec![
+        word(1, "字可以再大一點", false),
+        word(2, "就排後面吧", true),
+    ];
+    let both = prompt_text(&o);
+    let day = foreman::taipei::month_day(NOW);
+    has(
+        &both,
+        &[
+            &format!(
+                "- （{day} 說的）還要加匯出\n\n\n## 使用者說過、還沒分類的話\n沒標〔可以不分〕的每一句都要分"
+            ),
+            &format!("1.（{day} 說的）字可以再大一點\n2.（{day} 說的）就排後面吧〔可以不分〕\n"),
+            "拿不準是定了還是還在談時，填還在談",
+            "分類不影響過不過",
+        ],
+    );
+    for (code, name, means) in foreman_core::said::SORTS {
+        has(&both, &[&format!("- {code} {name}：{means}\n")]);
+    }
+    // 只剩可以不分的：不說漏了會怎樣。
+    o.to_sort.remove(0);
+    let rest = prompt_text(&o);
+    has(&rest, &["都沒有就不用交"]);
+    assert!(!rest.contains("就算沒做完"), "{rest}");
+}
+
 /// 交接時已經合併：你說的話要改程式的不動手，記成剩下的事；舊表不交剩下的事，寫進交接全文。插話那段同一個說法。
 /// 別的格子照舊是「照這幾句調整」。
 #[test]

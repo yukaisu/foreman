@@ -3328,6 +3328,45 @@ fn waiting_words_are_shown_to_a_review_without_counting_as_heard() {
     assert!(next.waiting_words.is_empty(), "{:?}", next.waiting_words);
 }
 
+/// 他說過、還沒分的只請審查那格分，讀過、沒讀過的都列；分好的每一格都帶。
+#[test]
+fn only_a_review_is_asked_to_sort_what_you_said() {
+    let table = AI2.replace("format = 1", "format = 4").replacen(
+        "id = \"y\"\nkind = \"ai\"\nprompt = \"p/a.md\"",
+        "id = \"y\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]",
+        1,
+    );
+    let mut r = rig("sort-asked");
+    let job = r.open(&table);
+    Connection::open(&r.db)
+        .unwrap()
+        .execute(
+            "INSERT INTO said_sorted (job_id, seq, n, kind, gist, quote, src, said_at, at) \
+             VALUES (?1, 1, 1, 'settled', '只顯示有沒有貨', '只要有沒有貨就好', 'talk:t#1', 5, 5)",
+            [job],
+        )
+        .unwrap();
+    say_line(&r, job, "欄位順序照畫面上的");
+    r.tick();
+    let first = r.order(job, 1);
+    assert_eq!(first.chat.len(), 1);
+    assert!(first.to_sort.is_empty() && first.code.is_none());
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    say_line(&r, job, "按鈕都改成藍色的");
+    r.tick();
+    r.tick();
+    assert_eq!(r.status(job), Status::Running { step: 1, run: 2 });
+    let review = r.order(job, 2);
+    let asked: Vec<&str> = review.to_sort.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(asked, ["欄位順序照畫面上的", "按鈕都改成藍色的"]);
+    assert!(review.code.is_some(), "停下時要寫得出接手哪一件");
+    for order in [&first, &review] {
+        let gists: Vec<&str> = order.sorted.iter().map(|s| s.gist.as_str()).collect();
+        assert_eq!(gists, ["只顯示有沒有貨"]);
+    }
+}
+
 /// 收結果那輪先讀讀到紀錄：AI 讀到、交結果落在同一輪，那句照樣記成這次讀到，下一格的派工單不再帶。
 /// 拿掉 `take_result` 裡先讀 `heard.json` 的那段，那句會一直是沒送到，下一格派工單又帶一次，這列紅。
 #[test]
