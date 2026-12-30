@@ -127,7 +127,7 @@ pub fn parse(text: &str) -> Result<Vec<SortLine>, String> {
             let kinds: Vec<&str> = SORTS.iter().map(|(_, name)| *name).collect();
             let start: String = raw.trim().chars().take(60).collect();
             format!(
-                "第 {line} 行看不懂：{start}\n一行一句：- 「原話」→ <{}>，後面接「：白話一句」（新的一條）或「 S編號」（改分好的那條）；一行只引一段",
+                "第 {line} 行看不懂：{start}\n一行一句：- 「原話」→ <{}>，後面接「：白話一句」（新的一條）或「 S編號」（改分好的那條）",
                 kinds.join("|")
             )
         })?;
@@ -151,7 +151,7 @@ fn read_line(line: usize, raw: &str) -> Option<SortLine> {
         let kind = SORTS.iter().find(|(_, name)| after.starts_with(name))?;
         Some((&rest[..at], kind.0, after[kind.1.len()..].trim_start()))
     })?;
-    if quote.trim().is_empty() || quote.contains("」「") {
+    if quote.trim().is_empty() {
         return None;
     }
     let (on, rest) = match rest.strip_prefix('S') {
@@ -187,12 +187,8 @@ pub fn list(entries: &[Entry], loose: &[Sentence], full: bool) -> Vec<String> {
     let quoted = |text: &str| {
         if full { plain(text) } else { short_quote(text) }
     };
-    let mut part = |title: &str, rows: Vec<&Entry>, max: usize| {
-        let skip = if full {
-            0
-        } else {
-            rows.len().saturating_sub(max)
-        };
+    let over = |rows: usize, max: usize| if full { 0 } else { rows.saturating_sub(max) };
+    let mut part = |title: &str, rows: Vec<&Entry>, skip: usize| {
         if !rows.is_empty() {
             out.push(title.to_string());
         }
@@ -207,23 +203,24 @@ pub fn list(entries: &[Entry], loose: &[Sentence], full: bool) -> Vec<String> {
     part(
         "還在談（先跟他談定，不要自己照做；有這幾件就不能合併）",
         of(TALKING),
-        usize::MAX,
+        0,
     );
     // 兩種合起來算最近幾條。
     let mut level: Vec<&Entry> = entries
         .iter()
         .filter(|e| e.kind == DEEP || e.kind == KNOWN)
         .collect();
-    let skip = if full {
-        0
-    } else {
-        level.len().saturating_sub(LEVEL_MAX)
-    };
-    level.drain(..skip);
-    let (deep, known) = level.into_iter().partition(|e| e.kind == DEEP);
-    part("要講透（講清楚，不要一句帶過）", deep, usize::MAX);
-    part("已經懂（一句帶過）", known, usize::MAX);
-    part("定了", of(SETTLED), SETTLED_MAX);
+    let early: Vec<&Entry> = level.drain(..over(level.len(), LEVEL_MAX)).collect();
+    for (kind, title) in [
+        (DEEP, "要講透（講清楚，不要一句帶過）"),
+        (KNOWN, "已經懂（一句帶過）"),
+    ] {
+        let skip = early.iter().filter(|e| e.kind == kind).count();
+        part(title, of(kind), skip);
+    }
+    let settled = of(SETTLED);
+    let skip = over(settled.len(), SETTLED_MAX);
+    part("定了", settled, skip);
     if !loose.is_empty() {
         out.push(format!("還沒分的 {} 句：", loose.len()));
         let max = if full { usize::MAX } else { LOOSE_MAX };

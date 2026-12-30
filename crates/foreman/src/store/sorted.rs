@@ -35,9 +35,11 @@ use std::collections::BTreeSet;
 
 /// 白話一句最多幾個字：接手時一條印一行，太長一眼看不完。同舊看板。
 pub const GIST_MAX: usize = 60;
-/// 引的那段至少幾個字（那句本來就比較短的，要整句）。同舊看板。
+/// 引的那段至少幾個字（那句本來就比較短的，要整句）。同舊看板：再短就常常好幾句裡都有，認不出是哪一句。
+/// 引的話改由程式指到哪一句（不靠比字）時可以拿掉。
 const QUOTE_MIN: usize = 8;
-/// 扣掉空白與標點，這麼多字以內算短句（「好」「可以」）。同舊看板。
+/// 扣掉空白與標點，這麼多字以內算短句（「好」「可以」）。同舊看板：單看這幾個字看不出他答應了什麼，
+/// 所以不准拿來開「定了」。引短句時一併記下他在回哪一句之後，可以放開。
 const SHORT_MAX: usize = 5;
 /// 短句裡有這些字的，照樣列進「還沒分的」：多半是還沒談定。
 const UNSURE: &[&str] = &[
@@ -155,8 +157,11 @@ pub(super) fn write_sorted(
     // 這一份送來之前分過的：同一份裡兩行引同一句可以（一句講兩件事）。
     let before = used(&tx, w.job)?;
     let mut entries = entries(&tx, w.job)?;
+    // 從談到這件起他打的；〔對話〕說的都算談這件。
+    let name = label(w.job, code_of(&tx, w.job)?.as_deref());
+    let about = w.talk.about(&[name]).first().map(|m| m.at);
     let (mut added, mut changed, mut touched) = (0, 0, false);
-    for l in &w.lines {
+    for (i, l) in w.lines.iter().enumerate() {
         let refuse = |why: String| StoreError::SaidRefused { line: l.line, why };
         if let Some(why) = l.trouble() {
             return Err(refuse(format!("：{why}")));
@@ -167,42 +172,50 @@ pub(super) fn write_sorted(
             let none = (w.talk.none.as_ref()).map_or(String::new(), |why| {
                 format!("（{why}，只對得到他在〔對話〕說的）")
             });
+            let two = match quote.contains("」「") {
+                true => "；一行只引一段，要引兩段就寫兩行",
+                false => "",
+            };
             return Err(refuse(format!(
-                "「{quote}」不是使用者說過的話{none}：要照抄他某一句裡連續的一段，至少 {QUOTE_MIN} 個字，那句比較短就抄整句"
+                "「{quote}」不是使用者說過的話{none}：要照抄他某一句裡連續的一段，至少 {QUOTE_MIN} 個字，那句比較短就抄整句{two}"
             )));
         }
         let gist = l.gist.as_deref().map(plain);
-        let (n, gist, said) = if let Some(on) = l.on {
+        let (n, gist, src, said_at) = if let Some(on) = l.on {
             let old = (entries.iter().find(|e| e.n == on))
                 .ok_or_else(|| refuse(format!("：沒有 S{on} 這一條")))?;
             // 一樣的話說過好幾次，用最後那次。
             let said = hits[hits.len() - 1];
             may_change(old, &l.kind, gist.is_some(), said).map_err(refuse)?;
             changed += 1;
-            (Some(on), gist.unwrap_or_else(|| old.gist.clone()), said)
+            let gist = gist.unwrap_or_else(|| old.gist.clone());
+            (Some(on), gist, said.src.as_str(), said.at)
         } else {
             if short(quote) && l.kind != TALKING {
                 return Err(refuse(format!(
                     "「{quote}」這句太短，引長一點的那句；短句只能拿來改分好的（寫 S 編號），或記成還在談"
                 )));
             }
-            // 一樣的話說過好幾次（對兩件事各說一次「我再想想」），從最早、還沒分過的那次開始記。
-            let fresh = |s: &&&Sentence| !before.contains(&(s.src.clone(), quote.to_string()));
-            let said = *(hits.iter().find(fresh))
+            let same = |l: &SortLine| l.on.is_none() && trim_end(&l.quote) == quote;
+            let (lines, left) = (count(&w.lines, same), count(&w.lines[i..], same));
+            let fresh = |s: &&Sentence| !before.contains(&(s.src.clone(), quote.to_string()));
+            let fresh: Vec<&Sentence> = hits.iter().copied().filter(fresh).collect();
+            let (src, said_at) = which_time(&hits, &fresh, about, lines, left)
                 .ok_or_else(|| refuse(format!("「{quote}」分過了；要改那一條就寫它的 S 編號")))?;
             added += 1;
             let next = entries.iter().map(|e| e.n).max().unwrap_or(0) + 1;
             (
                 (l.kind != CASUAL).then_some(next),
                 gist.unwrap_or_default(),
-                said,
+                src,
+                said_at,
             )
         };
         tx.execute(
             "INSERT INTO said_sorted (job_id, seq, n, kind, gist, quote, src, said_at, at) \
              VALUES (?1, (SELECT coalesce(max(seq), 0) + 1 FROM said_sorted WHERE job_id = ?1), \
                      ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![w.job, n, l.kind, gist, quote, said.src, said.at, now],
+            params![w.job, n, l.kind, gist, quote, src, said_at, now],
         )?;
         if let Some(n) = n {
             let old = entries.iter().position(|e| e.n == n);
@@ -215,7 +228,7 @@ pub(super) fn write_sorted(
                 kind: l.kind.clone(),
                 gist,
                 quote: quote.to_string(),
-                said_at: said.at,
+                said_at,
                 at: now,
             });
         }
@@ -238,6 +251,31 @@ pub(super) fn write_sorted(
         talking,
         taken,
     })
+}
+
+fn count(lines: &[SortLine], same: impl Fn(&SortLine) -> bool) -> usize {
+    lines.iter().filter(|l| same(l)).count()
+}
+
+/// 開新的一條時，引的這句算哪一次、算他幾點說的；分過了是 `None`。`hits` 是字一樣的每一次，`fresh` 是其中還沒分過的，
+/// 都是舊的在前；`lines` 是這一份裡引它來開新的有幾行，`left` 是從這一行數起還有幾行。
+///
+/// 一樣的話說過好幾次（對兩件事各說一次「我再想想」）看不出是哪一次，時間算最晚那次：
+/// 記早了，他說「再想想」之前的話就關得掉這一條。同一份裡有好幾行引它、談這件時也真的說過那麼多次，才照順序各配一次。
+fn which_time<'a>(
+    hits: &[&'a Sentence],
+    fresh: &[&'a Sentence],
+    about: Option<Millis>,
+    lines: usize,
+    left: usize,
+) -> Option<(&'a str, Millis)> {
+    let here = |s: &&&Sentence| s.src.starts_with("chat:") || about.is_some_and(|at| s.at >= at);
+    let own: Vec<&&Sentence> = fresh.iter().filter(here).collect();
+    if lines > 1 && own.len() >= lines {
+        let one = own[own.len() - left];
+        return Some((&one.src, one.at));
+    }
+    Some((&fresh.last()?.src, hits.last()?.at))
 }
 
 /// 分好的這一條准不准改成 `kind`。`new` 是有給新的白話。
@@ -266,13 +304,19 @@ fn may_change(old: &Entry, kind: &str, new: bool, said: &Sentence) -> Result<(),
 }
 
 /// 引的這段是哪一句，舊的在前；好幾句的話字都一樣。先找一字不差的，沒有才找包住它的。
+/// 照抄「還沒分的」印出來的那句也要對得到：印的時候拿掉了起手句（`after_start`）、看不見的字元換成空白（`plain`）。
 fn matching<'a>(quote: &str, pool: &'a [Sentence]) -> Result<Vec<&'a Sentence>, String> {
-    let exact: Vec<&Sentence> = pool.iter().filter(|s| s.text == quote).collect();
+    let seen = plain(quote);
+    if seen.is_empty() {
+        return Ok(Vec::new());
+    }
+    let whole = |s: &&Sentence| s.text == quote || plain(after_start(&s.text)) == seen;
+    let exact: Vec<&Sentence> = pool.iter().filter(whole).collect();
     if !exact.is_empty() {
         return Ok(exact);
     }
     let hits: Vec<&Sentence> = (pool.iter())
-        .filter(|s| quote.chars().count() >= QUOTE_MIN && s.text.contains(quote))
+        .filter(|s| seen.chars().count() >= QUOTE_MIN && plain(&s.text).contains(&seen))
         .collect();
     let texts: BTreeSet<&str> = hits.iter().map(|s| s.text.as_str()).collect();
     if texts.len() > 1 {

@@ -2,14 +2,15 @@
 //! 核對 AI 引的是不是他的原話用（`store/sorted.rs`）。只讀，不寫任何東西。
 //!
 //! 算他打的（`by_hand`）照抄編輯器那側的回覆檢查，兩邊沒有東西會自動比：那邊之後多認出一種程式代送的，這裡最壞是多收一句。
-//! 對話編號從連進來那支程式的環境拿（`inbox/peer.rs`），不收指令帶的：不然 AI 換一段對話的編號就引得到別人那段。
+//! 對話編號從連進來那支程式的環境拿（`inbox/peer.rs`），不收指令帶的：不讓 AI 順手填錯一段。
 //!
 //! 刻意不處理：只認這一段對話，換了對話要他再說一次；讀不到、沒有編號、一行都認不出是他打的都不算出錯，
 //! 當成一句都沒有、原因放在 `Talk::none`，他在面板〔對話〕說的照樣引得到。不重試：都不是等一下會好的。
-//! 擋不到：編輯器裡的 AI 存心假造一份紀錄檔（跟 `who.rs` 檔頭寫的「存心假扮」同一類）。
+//! 擋不到：編輯器裡的 AI 存心假造一份紀錄檔，或在指令前面自己把那個環境變數改成別段對話的編號
+//! （跟 `who.rs` 檔頭寫的「存心假扮」同一類）。
 
 use crate::store::Millis;
-use crate::taipei::midnight;
+use crate::taipei::instant;
 use crate::worker::editor::config_dir;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -172,7 +173,7 @@ fn typed(rec: &Value, human: &mut bool) -> Option<Message> {
     let stamp = rec["timestamp"].as_str()?;
     Some(Message {
         id: rec["uuid"].as_str().unwrap_or(stamp).to_string(),
-        at: utc(stamp)?,
+        at: instant(stamp)?,
         text,
     })
 }
@@ -184,19 +185,6 @@ fn by_hand(text: &str) -> bool {
         && !text.contains("派出的背景 session")
         && !start.starts_with("（網頁）")
         && !start.starts_with("（排程）")
-}
-
-/// 「2026-12-29T13:12:05.123Z」；別的寫法回 `None`。
-fn utc(stamp: &str) -> Option<Millis> {
-    let (day, time) = stamp.strip_suffix('Z')?.split_once('T')?;
-    let (clock, ms) = time.split_once('.').unwrap_or((time, "0"));
-    let parts: Vec<Millis> = clock.split(':').map_while(|p| p.parse().ok()).collect();
-    let [h, m, s] = parts[..] else {
-        return None;
-    };
-    let ms: Millis = format!("{ms:0<3}").get(..3)?.parse().ok()?;
-    // `midnight` 是台北那天零點；紀錄寫的是世界標準時間，差 8 小時。
-    Some(midnight(day)? + ((h + 8) * 3600 + m * 60 + s) * 1000 + ms)
 }
 
 impl Talk {

@@ -10,6 +10,7 @@ mod store_common;
 mod web_store;
 
 use foreman::cmd_job::said::parse;
+use foreman::store::said::REPLIED;
 use foreman_core::said::SORTS;
 use said_common::Desk;
 use serde_json::json;
@@ -104,7 +105,7 @@ fn one_bad_line_keeps_nothing() {
         (&format!("- 「{ASK}」→ 還在談：  "), "白話一句是空的"),
         (&format!("- 「{ASK}」→ 隨口：謝謝"), "隨口不用寫白話或編號"),
         (&format!("- 「{ASK}」→ 不要了 S9"), "沒有 S9 這一條"),
-        (&format!("- 「{ASK}」「好」→ 還在談：排序"), "看不懂"),
+        (&format!("- 「{ASK}」「好」→ 還在談：排序"), "一行只引一段"),
         (&format!("- 「{ASK}」→ 用詞：排序"), "看不懂"),
         (&format!("「{ASK}」→ 還在談：排序"), "看不懂"),
     ] {
@@ -168,15 +169,104 @@ fn think_again_can_open_a_talk_each_time_he_says_it() {
         d.refused("- 「我再想想」→ 定了：排後面")
             .contains("這句太短")
     );
+    // 分兩次送看不出各是哪一次，都算他最晚說的那次：中間那句「好」關不掉任何一條。
     for gist in ["沒貨的排哪", "字級多大"] {
         d.sort(&format!("- 「我再想想」→ 還在談：{gist}"));
     }
     let list = d.list();
     assert!(
-        list.contains("S1 沒貨的排哪（12/29 21:01") && list.contains("S2 字級多大（12/29 21:03")
+        list.contains("S1 沒貨的排哪（12/29 21:03") && list.contains("S2 字級多大（12/29 21:03"),
+        "{list}"
     );
+    for n in [1, 2] {
+        let said = d.refused(&format!("- 「好」→ 定了 S{n}"));
+        assert!(said.contains("要引他後來說的另一句"), "{said}");
+    }
+    assert_eq!(d.loose(), [""; 0]);
     let said = d.refused("- 「我再想想」→ 還在談：第三件");
     assert!(said.contains("分過了；要改那一條就寫它的 S 編號"), "{said}");
+}
+
+/// 同一份裡兩行都引「我再想想」、他也真的說過兩次，就照順序各配一次；只說過一次的，兩行都算那次。
+#[test]
+fn two_lines_with_the_same_words_take_one_time_each() {
+    let two = "- 「我再想想」→ 還在談：沒貨的排哪\n- 「我再想想」→ 還在談：字級多大";
+    let times = |list: &str| {
+        let at = |n: &str| Some(list.split_once(n)?.1.split_once("12/29 ")?.1[..5].to_string());
+        [at("  S1 "), at("  S2 ")].map(Option::unwrap)
+    };
+    let d = desk("said-pair-one");
+    d.says("我再想想");
+    d.sort(two);
+    assert_eq!(times(&d.list()), ["21:01", "21:01"]);
+
+    let d = desk("said-pair-two");
+    for text in ["我再想想", "字就放大一號吧", "我再想想"] {
+        d.says(text);
+    }
+    d.sort(two);
+    assert_eq!(times(&d.list()), ["21:01", "21:03"]);
+    d.refused("- 「字就放大一號吧」→ 定了 S2");
+    d.sort("- 「字就放大一號吧」→ 定了 S1");
+}
+
+/// 談別件時也說過「我再想想」：記的是談這件時那次，談這件之前說的話關不掉它；同一份裡引兩行也一樣。
+#[test]
+fn the_same_words_about_another_job_do_not_open_a_way_out() {
+    let d = Desk::new("said-other-job", |_, _| {});
+    for text in ["我再想想", "好就照你說的做吧", "接手 C1024", "我再想想"] {
+        d.says(text);
+    }
+    d.sort("- 「我再想想」→ 還在談：沒貨的排哪\n- 「我再想想」→ 還在談：字級多大");
+    let list = d.list();
+    for line in ["S1 沒貨的排哪（12/29 21:03", "S2 字級多大（12/29 21:03"] {
+        assert!(list.contains(line), "{list}");
+    }
+    let said = d.refused("- 「好就照你說的做吧」→ 定了 S2");
+    assert!(said.contains("要引他後來說的另一句"), "{said}");
+}
+
+/// 「還沒分的」印出來是什麼樣，照抄就對得到：拿掉了起手句的、tab 與看不見的字換成空白的、句子裡自己有引號的。
+#[test]
+fn a_listed_sentence_can_be_copied_as_it_is() {
+    let d = Desk::new("said-copy", |_, _| {});
+    d.says("接手 C1024 先改一下字級");
+    d.says("庫存\t只要顯示有\u{200b}或沒有");
+    d.says("把「有貨」「缺貨」兩顆拿掉");
+    let loose = d.loose();
+    assert_eq!(loose.len(), 3, "{loose:?}");
+    let file: String = (loose.iter())
+        .map(|s| format!("- 「{s}」→ 定了：照他說的\n"))
+        .collect();
+    d.sort(&file);
+    assert_eq!(d.loose(), [""; 0]);
+    let said = d.refused("- 「。」→ 還在談：什麼都沒引到");
+    assert!(said.contains("不是使用者說過的話"), "{said}");
+}
+
+/// 要講透、已經懂只印最近 12 條，少印的要講。
+#[test]
+fn older_levels_are_counted_not_dropped_silently() {
+    let d = desk("said-levels");
+    let mut file = String::new();
+    for n in 0..15 {
+        d.says(&format!("第 {n} 個到底是什麼東西"));
+        let kind = if n < 2 { "已經懂" } else { "要講透" };
+        file.push_str(&format!(
+            "- 「第 {n} 個到底是什麼東西」→ {kind}：第 {n} 個\n"
+        ));
+    }
+    d.sort(&file);
+    let said = takeover(&d);
+    assert!(
+        said.contains("\n要講透（講清楚，不要一句帶過）\n  S4 "),
+        "{said}"
+    );
+    assert!(
+        said.contains("\n  還有 1 條比較早的\n已經懂（一句帶過）\n  還有 2 條比較早的\n"),
+        "{said}"
+    );
+    assert!(!d.list().contains("比較早的"));
 }
 
 /// 面板上說的也引得到、也列；他按了「不用了」的、AI 還沒讀到的、程式替他組的不列。退回原因引得到但不列；用指令下的退回引不到。
@@ -201,13 +291,29 @@ fn words_from_the_panel_count_too() {
             let note = json!({"kind": "rejected", "step": 1, "to": 0, "note": note}).to_string();
             w.put("history", json!({"job_id": job, "seq": seq + n, "at": 1, "actor": actor, "note": note, "version": 1}));
         }
+        // 答題：他自己選的算，時間到照預設的不算；程式替他寫的退回原因也不算。
+        for (n, how, picked) in [
+            (2, "chosen", "庫存用文字寫就好不要圖示"),
+            (3, "default", "時間到就照這個預設的做"),
+        ] {
+            let note = json!({"kind": "question_answered", "question": 1, "text": "庫存怎麼寫", "key": "a", "picked": picked, "how": how});
+            w.put("history", json!({"job_id": job, "seq": seq + n, "at": 1, "actor": "web", "note": note.to_string(), "version": 1}));
+        }
+        let note = json!({"kind": "rejected", "step": 1, "to": 0, "note": REPLIED}).to_string();
+        w.put("history", json!({"job_id": job, "seq": seq + 4, "at": 1, "actor": "web", "note": note, "version": 1}));
     });
     assert_eq!(d.loose(), ["字可以再大一點會比較好讀"]);
     assert!(d.list().contains("（〔對話〕"));
     d.sort("- 「計畫太長了請縮成一半」→ 定了：計畫縮短");
     d.sort("- 「字可以再大一點會比較好讀」→ 定了：字放大");
+    d.sort("- 「庫存用文字寫就好不要圖示」→ 定了：庫存用文字");
     assert_eq!(d.loose(), [""; 0]);
-    for no in ["代寫的這句不是他打的", "選「深一點的那種藍色"] {
+    for no in [
+        "代寫的這句不是他打的",
+        "選「深一點的那種藍色",
+        "時間到就照這個預設的做",
+        REPLIED,
+    ] {
         let said = d.refused(&format!("- 「{no}」→ 定了：x"));
         assert!(said.contains("不是使用者說過的話"), "{said}");
     }

@@ -10,10 +10,10 @@
 //! - 失敗都當暫時的，下一分鐘再讀、不設上限：只讀不寫外面，重做沒有副作用。
 //! - 看過 `cswap` 0.26 的程式：`list` 不更新正在登入的那個帳號的登入資料（只更新沒在用的），不影響正在跑的 AI。
 
-use crate::cmd_job::args::days_from_civil;
 use crate::run_limited::{self, Ran};
 use crate::store::writer::Handle;
 use crate::store::{Millis, PaceWrite, StoreError, too_new};
+use crate::taipei::instant;
 use crate::worker::run::now_ms;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -120,39 +120,6 @@ pub fn reading(json: &[u8]) -> Result<Reading, String> {
         expected,
         read_at,
     })
-}
-
-/// 「2026-12-28T04:55:02Z」「2026-12-28T06:50:00.917725+00:00」這種寫法的時刻；別的寫法回 `None`。
-fn instant(text: &str) -> Option<Millis> {
-    let (date, rest) = text.split_once('T')?;
-    let num = |s: &str| -> Option<i64> {
-        let digits = !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        digits.then(|| s.parse().ok()).flatten()
-    };
-    let three = |s: &str, by: char| -> Option<(i64, i64, i64)> {
-        let mut it = s.split(by).map(num);
-        let all = (it.next()??, it.next()??, it.next()??);
-        it.next().is_none().then_some(all)
-    };
-    let (time, offset) = match rest.strip_suffix('Z') {
-        Some(time) => (time, 0),
-        None => {
-            let at = rest.rfind(['+', '-'])?;
-            let (time, zone) = rest.split_at(at);
-            let (h, m) = zone.get(1..)?.split_once(':')?;
-            let minutes = num(h)? * 60 + num(m)?;
-            let sign = if zone.starts_with('-') { -1 } else { 1 };
-            (time, sign * minutes)
-        }
-    };
-    let time = time.split_once('.').map_or(time, |(whole, _)| whole);
-    let (y, mo, d) = three(date, '-')?;
-    let (h, mi, s) = three(time, ':')?;
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
-        return None;
-    }
-    let seconds = days_from_civil(y, mo, d) * 86_400 + h * 3_600 + (mi - offset) * 60 + s;
-    Some(seconds * 1_000)
 }
 
 /// 叫一次 `cswap list --json`。
