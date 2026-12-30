@@ -49,6 +49,7 @@
 //!   改條件不動狀態，所以不收尾在跑的那一次執行。
 //! - 合併那關的核准一定要帶你看到的是 PR 哪一版（`unseen_merge`）：只有網頁〔合併〕帶，指令核准回 `MergeOnWeb`、
 //!   什麼都不寫。檢查在 `apply_in`、跟寫入同一筆交易，指令自己寫或交給控制程式寫都經過；拿掉 `tests/merge_on_web.rs` 會紅。
+//! - 看結論那關的核准，除了帶你看到的是哪一份，那一版還要記過給你看過（`conclusion.rs`）；拿掉 `tests/conclusion.rs` 會紅。
 //! - 按了就會合進去的核准與重試，你說過、還沒有 AI 照做的話要先看過（`words_left`）：帶你看到的最後一句是哪一句，
 //!   那句與更早的收成不用了，還有剩就不收。會不會合進去只問 `github::merges_next`，畫面列不列也問它。
 //!   照勾過關（`grant.rs`）不經過這裡，它自己看 `unsent`。拿掉 `tests/store_words.rs` 會紅。
@@ -61,6 +62,8 @@ pub(super) mod brief;
 pub(super) mod chore_home;
 #[path = "chores.rs"]
 pub(super) mod chores;
+#[path = "conclusion.rs"]
+pub(super) mod conclusion;
 #[path = "digest.rs"]
 pub(super) mod digest;
 #[path = "grant.rs"]
@@ -238,6 +241,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     } else if unseen_start(tx, &row, act)? {
         // 小修的〔開始〕同理：沒帶看到的是哪一份就不收。拿掉 tests/small_fix_flow.rs「指令按〔開始〕」會紅。
         Err(StoreError::StartOnWeb { job: act.job })
+    } else if let Some(e) = conclusion::unseen(tx, &row, act)? {
+        // 看結論那關：沒帶看到的是哪一份、或那一版還沒給他看過就不收。拿掉 tests/conclusion.rs 會紅。
+        Err(e)
     } else if let Some(e) = words_left(tx, now, &row, act)? {
         // 按了就會合進去，你說過的話卻還有沒有 AI 照做、你也沒看過的。拿掉 tests/store_words.rs 會紅。
         Err(e)

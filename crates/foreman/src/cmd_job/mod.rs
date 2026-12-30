@@ -117,6 +117,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Wait { db, .. }
         | Cmd::HoldPlan { db, .. }
         | Cmd::Edit { db, .. }
+        | Cmd::ConclusionSeen { db, .. }
         | Cmd::Settle { db, .. }
         | Cmd::TakeBack { db, .. }
         | Cmd::Block { db, .. }
@@ -190,6 +191,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         } => act::wait(&ctx, job, seen, Rearrange::Wait { after, not_after }, why),
         Cmd::Edit { job, cmd, .. } => edit::run(&ctx, job, &cmd),
         Cmd::HoldPlan { job, seen, why, .. } => act::hold_plan(&ctx, job, seen, why),
+        Cmd::ConclusionSeen { job, n, said, .. } => act::conclusion_seen(&ctx, job, n, said),
         Cmd::Settle {
             item, how, said, ..
         } => leftover::settle(&ctx, item, how, said),
@@ -349,6 +351,8 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
         | StoreError::CiOnWeb { .. }
+        | StoreError::ConclusionOnWeb { .. }
+        | StoreError::ConclusionRefused { .. }
         | StoreError::WordsWaiting { .. }
         | StoreError::LeftoversOpen { .. }
         | StoreError::NoSuchLeftover(_)

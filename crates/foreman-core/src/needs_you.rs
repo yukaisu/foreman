@@ -16,7 +16,7 @@
 
 use crate::decide::{Event, Job, Status, Why, decide, holds, locks_criteria, replaces_locked};
 use crate::table::{
-    Body, CI_FILES, CONFIRM_START, FactType, OUTSIDE, OVER_SIZE, Table, Value, WRAP_UP,
+    Body, CI_FILES, CONCLUSION, CONFIRM_START, FactType, OUTSIDE, OVER_SIZE, Table, Value, WRAP_UP,
 };
 
 /// 一題還沒答的題：題目編號，與哪一次執行問的。讀資料檔那層給。
@@ -47,7 +47,7 @@ pub enum Waiting {
     GateUnknown,
 }
 
-/// 關卡標的種類。只收算「等你」的九種：等你按開始不算等你（見檔頭），失敗那類不是關卡。
+/// 關卡標的種類。只收算「等你」的十種：等你按開始不算等你（見檔頭），失敗那類不是關卡。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateKind {
     ConfirmDirection,
@@ -63,6 +63,8 @@ pub enum GateKind {
     Outside,
     /// 推上去前看改到 `.github/` 的內容。
     CiFiles,
+    /// 結論寫好了，收掉之前給你看。
+    Conclusion,
 }
 
 impl GateKind {
@@ -77,6 +79,7 @@ impl GateKind {
             GateKind::ConfirmStart => YouKind::ConfirmStart,
             GateKind::OverSize | GateKind::Outside => YouKind::Scope,
             GateKind::CiFiles => YouKind::CiFiles,
+            GateKind::Conclusion => YouKind::Conclusion,
         }
     }
 
@@ -91,7 +94,8 @@ impl GateKind {
             | GateKind::ConfirmStart
             | GateKind::OverSize
             | GateKind::Outside
-            | GateKind::CiFiles => true,
+            | GateKind::CiFiles
+            | GateKind::Conclusion => true,
         }
     }
 }
@@ -120,6 +124,7 @@ pub fn gate_ask(ask: Option<&str>) -> GateAsk {
         Some(OVER_SIZE) => GateAsk::Kind(GateKind::OverSize),
         Some(OUTSIDE) => GateAsk::Kind(GateKind::Outside),
         Some(CI_FILES) => GateAsk::Kind(GateKind::CiFiles),
+        Some(CONCLUSION) => GateAsk::Kind(GateKind::Conclusion),
         Some("start") => GateAsk::Start,
         Some(WRAP_UP) => GateAsk::WrapUp,
         _ => GateAsk::Unknown,
@@ -193,7 +198,8 @@ pub fn gates_ahead(table: &Table, job: &Job) -> Vec<&'static str> {
             | GateKind::Merge
             | GateKind::OverSize
             | GateKind::Outside
-            | GateKind::CiFiles,
+            | GateKind::CiFiles
+            | GateKind::Conclusion,
         )
         | GateAsk::Start
         | GateAsk::WrapUp
@@ -285,6 +291,7 @@ pub enum YouKind {
     MissingFact,
     Mockup,
     FirstTake,
+    Conclusion,
     Scope,
     CiFiles,
     ChildCancelled,
@@ -299,7 +306,7 @@ pub enum YouKind {
 
 impl YouKind {
     /// 照畫面格式的順序；`crates/foreman/tests/needs_you_format.rs` 拿它對說明那張表。
-    pub const ALL: [YouKind; 17] = [
+    pub const ALL: [YouKind; 18] = [
         YouKind::Choose,
         YouKind::ConfirmDirection,
         YouKind::ConfirmStart,
@@ -307,6 +314,7 @@ impl YouKind {
         YouKind::MissingFact,
         YouKind::Mockup,
         YouKind::FirstTake,
+        YouKind::Conclusion,
         YouKind::Scope,
         YouKind::CiFiles,
         YouKind::ChildCancelled,
@@ -329,6 +337,7 @@ impl YouKind {
             YouKind::MissingFact => "missing_fact",
             YouKind::Mockup => "mockup",
             YouKind::FirstTake => "first_take",
+            YouKind::Conclusion => "conclusion",
             YouKind::Scope => "scope",
             YouKind::CiFiles => "ci_files",
             YouKind::ChildCancelled => "child_cancelled",

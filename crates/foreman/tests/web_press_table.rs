@@ -99,6 +99,7 @@ const MUST: &[(&str, &[&str])] = &[
     ("over_size", &["B73", "B22", "B23", "B11"]),
     ("outside", &["B22", "B23", "B11"]),
     ("ci_files", &["B73", "B77", "B23", "B11"]),
+    ("conclusion", &["B22", "B23", "B11", "B87"]),
     // 按過〔交回 wf〕：在「暫停」拉得回本週。
     ("outside_paused", &["B38", "B23"]),
     ("snoozed", &["B11"]),
@@ -141,6 +142,10 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     // 改到畫面或自動檢查設定的不收核准：不畫往下走的那顆。
     ("outside", "B73", "absent"),
     ("ci_files", "B22", "absent"),
+    // 看結論那關還沒有〔收掉〕〔退回重寫〕，也不借別關的。
+    ("conclusion", "B19", "absent"),
+    ("conclusion", "B20", "absent"),
+    ("conclusion", "B73", "absent"),
     // 改太多行是程式算的，沒有哪一格要重跑。
     ("over_size", "B21", "absent"),
     // 〔開始〕那張卡不放〔改完成條件〕：不同意就按〔改方向〕重寫。

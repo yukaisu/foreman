@@ -13,8 +13,8 @@ use foreman::store::talks::TalkWrite;
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, BlockWrite, By, DropTrial, Edit, EditAct, Move, MoveAct, PickAct, Project, Publish,
-    Rearrange, RearrangeAct, SettleAct, SettleHow, StoreError, SwitchAct, SwitchBack, SwitchHow,
-    TakeBackAct, UndoAct, Words,
+    Rearrange, RearrangeAct, SeenWrite, SettleAct, SettleHow, StoreError, SwitchAct, SwitchBack,
+    SwitchHow, TakeBackAct, UndoAct, Words,
 };
 use foreman_core::decide::Event;
 use foreman_core::snapshot::Snapshot;
@@ -234,6 +234,15 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
                 })
                 .map(drop),
             ),
+        ),
+        (
+            "conclusion_seen",
+            false,
+            refused(door.conclusion_seen(SeenWrite {
+                job: 1,
+                n: 1,
+                said: "可以".into(),
+            })),
         ),
         (
             // 只有改版那關寫得進去，歸開工作那欄。

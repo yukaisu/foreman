@@ -201,6 +201,19 @@ fn a_job_ai_connecting_to_the_channel_itself_is_refused() {
         s.said()
     );
 
+    // 記「結論給你看過了」：記得下的話，等於自己把關卡打開。
+    let seen = line_of(Ask::ConclusionSeen {
+        job: 1,
+        n: 1,
+        said: "可以".to_string(),
+    });
+    let (code, said) = in_unit(&[BIN, "fake-ai", "raw-ask", sock, &seen]);
+    assert_eq!(code, 0, "{said}");
+    assert!(
+        said.starts_with(r#"{"refused":"不收：這是工作裡的 AI"#),
+        "{said}"
+    );
+
     // 試跑結果（另一種要求，不經 `Ask`）：一樣不收、頁頂提醒沒開。拿掉 `serve_note` 開頭那道這段紅。
     let note = r#"{"upgrade_note":"換新版沒換成"}"#;
     let (code, said) = in_unit(&[BIN, "fake-ai", "raw-ask", sock, note]);

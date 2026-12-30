@@ -184,7 +184,7 @@ export function clock(ms, timeZone) {
   return `${get('month')}/${get('day')} ${get('hour')}:${get('minute')}`;
 }
 
-// 等你的十六類加 other 的字。格式說明 `you.kind` 表的第二份（format-sync 測試比代號）。
+// 等你的十七類加 other 的字。格式說明 `you.kind` 表的第二份（format-sync 測試比代號）。
 export const KIND_LABEL = {
   choose: '選一個',
   confirm_direction: '方向確認',
@@ -193,6 +193,7 @@ export const KIND_LABEL = {
   missing_fact: '補資料',
   mockup: '看示意圖',
   first_take: '看 AI 的回覆',
+  conclusion: '看結論',
   scope: '超出小修範圍',
   ci_files: '推上去前看一眼',
   child_cancelled: '子工作被取消',
@@ -216,7 +217,7 @@ const TAKE_TOPIC = { says: 'AI 的看法', ok: '談完了', back: '回一句', b
 const TAKE_WORK = { says: 'AI 的說明', ok: '可以', back: '退回重做', box: '哪裡要改', hint: '哪裡要改？寫了按〔退回重做〕', note: '〔可以〕按兩下才送出；AI 會寫下結論就收掉，要再改得另開一件。', send: '送出後它照著重做，跟按〔退回重做〕一樣' };
 export const takeWords = (job) => (job?.progress?.track === 'topic' ? TAKE_TOPIC : TAKE_WORK);
 
-// 停在八種關卡、AI 沒寫在問什麼（asks 是 null）時那句：關卡是流程本來就要你點頭的地方，不是出事。
+// 停在九種關卡、AI 沒寫在問什麼（asks 是 null）時那句：關卡是流程本來就要你點頭的地方，不是出事。
 // 格式說明 `asks` 那格的第二份（format-sync 測試逐句比）。
 export const GATE_SAY = {
   confirm_direction: '方向寫好了，等你確認',
@@ -224,6 +225,7 @@ export const GATE_SAY = {
   mockup: '示意圖畫好了，等你看',
   approve_plan: '計畫寫好了，等你核准',
   first_take: 'AI 寫好了，等你看',
+  conclusion: '結論寫好了，等你看過才收掉',
   scope: '超出小修範圍，先停下了',
   ci_files: '改到 GitHub 自動跑的設定，推上去前等你看',
   merge: '做完了，等你決定要不要合併',

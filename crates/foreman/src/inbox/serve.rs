@@ -31,8 +31,8 @@ use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
     ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, BriefAct, By,
     ChoreDrop, ChoreDropped, Dropped, EditAct, JobId, LookAct, MoveAct, PickAct, Published,
-    RearrangeAct, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack,
-    UndoAct,
+    RearrangeAct, SeenWrite, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct,
+    TookBack, UndoAct,
 };
 use crate::web::pair::{PairCode, Pairing};
 use crate::who::{self, Asker, Kind};
@@ -290,6 +290,10 @@ fn serve_one(
             format!("照做了（工作 {job} 第 {n} 份）"),
             wire::line(&Reply::Ok(n)),
         ),
+        Ok(Answer::Conclusion(job, n)) => (
+            format!("照做了（工作 {job} 第 {n} 版結論）"),
+            wire::line(&Reply::Ok(())),
+        ),
         Ok(Answer::ChoreDropped(c)) => (
             format!("照做了（清單 {}）", c.chore),
             wire::line(&Reply::Ok(c)),
@@ -456,6 +460,8 @@ enum Answer {
     Block(BlockDone),
     /// 哪一件、第幾份。
     Talk(JobId, i64),
+    /// 哪一件、第幾版結論。
+    Conclusion(JobId, i64),
     ChoreDropped(ChoreDropped),
     /// 放開的帳號、它原本有沒有停著。
     Released(String, bool),
@@ -510,6 +516,10 @@ fn to_store(
         Ask::JobTalk { job, note, seen } => {
             let n = h.job_talk(TalkWrite { job, note, seen });
             return n.map(|n| Answer::Talk(job, n));
+        }
+        Ask::ConclusionSeen { job, n, said } => {
+            let done = h.conclusion_seen(SeenWrite { job, n, said });
+            return done.map(|()| Answer::Conclusion(job, n));
         }
         Ask::SmallDrop { chore, why } => {
             return (h.drop_chore(ChoreDrop { chore, why, editor })).map(Answer::ChoreDropped);

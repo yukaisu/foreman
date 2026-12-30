@@ -152,6 +152,7 @@ pub fn words(kind: YouKind) -> &'static str {
         YouKind::MissingFact => "缺一項資料要你補",
         YouKind::Mockup => "等你看示意圖",
         YouKind::FirstTake => "等你看第一版",
+        YouKind::Conclusion => "結論寫好了，等你看過才收掉",
         YouKind::Scope => "改的範圍超出原本說的，等你決定",
         YouKind::CiFiles => "改到 GitHub 的自動流程，等你看過",
         YouKind::ChildCancelled => "有子工作取消了，等你決定",

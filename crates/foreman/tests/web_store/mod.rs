@@ -469,6 +469,32 @@ kind = "program"
 action = "push-branch"
 "#;
 
+/// 收掉前看結論：寫結論 → 停下給你看 → 後面還有一格。
+pub const SEE_FLOW: &str = r#"format = 17
+name = "see-flow"
+title = "收掉前看結論"
+
+[[step]]
+id = "conclude"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["handoff"]
+progress = "conclude"
+
+[[step]]
+id = "see"
+kind = "gate"
+title = "看結論"
+ask = "conclusion"
+reject_to = "conclude"
+progress = "conclude"
+
+[[step]]
+id = "after"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
 /// 少一項資料的流程：改不改畫面由程式算，但那格這次被跳過（開工作時 `look` 給否），下一格要用就停下問你。
 const NEEDS_UI: &str = r#"format = 2
 name = "needs-ui"
@@ -899,6 +925,7 @@ impl World {
         w.publish_lead();
         w.waiting_outside();
         w.small_things();
+        w.see_conclusion();
         w
     }
 
@@ -1296,6 +1323,23 @@ impl World {
         );
         let body = serde_json::to_string(&note).unwrap();
         self.text(id, i64::try_from(run).unwrap(), "ci_files", &body);
+    }
+
+    /// 討論寫好結論，停下等你看過才收。開在最後面。
+    fn see_conclusion(&mut self) {
+        self.at(400);
+        let id = self.open("conclusion", "搜尋要不要換引擎", SEE_FLOW, true);
+        self.pass(
+            id,
+            Report::default(),
+            json!({"want": "決定搜尋要不要換引擎", "delivered": "先不換，把排序改好就夠"}),
+        );
+        self.text(
+            id,
+            1,
+            "handoff",
+            "先不換引擎：慢的是排序那段，改好就夠快。\n",
+        );
     }
 
     /// 停在各種關卡的。

@@ -99,8 +99,8 @@ kind = "children"
 from = "plan"
 "#;
 
-/// 關卡標了十種 `ask`，一關一種；照順序核准走得到每一關（最後那關不收核准）。
-const TABLE2: &str = r#"format = 10
+/// 關卡標了十一種 `ask`，一關一種；照順序核准走得到每一關（最後那關不收核准）。
+const TABLE2: &str = r#"format = 17
 name = "t2"
 title = "關卡分種類"
 
@@ -137,6 +137,19 @@ id = "first-take"
 kind = "gate"
 title = "初步看法"
 ask = "first_take"
+
+[[step]]
+id = "conclude"
+kind = "ai"
+prompt = "conclude.md"
+gives = ["handoff"]
+
+[[step]]
+id = "see"
+kind = "gate"
+title = "看結論"
+ask = "conclusion"
+reject_to = "conclude"
 
 [[step]]
 id = "merge"
@@ -237,11 +250,14 @@ fn waiting_children(t: &Table) -> Job {
 /// 一件工作、它走的表、還沒答的題。
 type Made<'a> = (&'a Table, Job, Vec<OpenQuestion>);
 
-/// 一關一種的那張表停在格子名 `id` 那關的工作（前面的關卡都核准）。
+/// 一關一種的那張表停在格子名 `id` 那關的工作（前面的關卡都核准，寫結論那格交完）。
 fn at_gate2(t2: &Table, id: &str) -> Job {
     let given = BTreeMap::from([("ci_files".to_string(), Value::Str("ab".to_string()))]);
     let mut j = send(t2, &new_job(t2, given).unwrap(), Event::Start);
     loop {
+        if matches!(j.status, Status::Running { .. }) {
+            j = send(t2, &j, passed(run(&j), &[], false));
+        }
         let Status::WaitingYou { step, .. } = j.status else {
             panic!("一關一種的那張表走到不是關卡的地方：{:?}", j.status);
         };
@@ -275,6 +291,7 @@ fn made<'a>(t: &'a Table, t2: &'a Table, t7: &'a Table) -> Vec<(&'static str, Ve
             "`waiting_you`＋`gate`，關卡標看 AI 的回覆",
             gate("first-take"),
         ),
+        ("`waiting_you`＋`gate`，關卡標看結論", gate("see")),
         ("`waiting_you`＋`gate`，關卡標合併", gate("merge")),
         (
             "`waiting_you`＋`gate`，關卡標等你按開始（`approved_waiting_start` 是 true）",

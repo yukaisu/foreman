@@ -40,7 +40,8 @@ use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::place::Place;
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{
-    ASKS, Body, CI_FILES, Cond, FactSource, FactType, FileError, Op, Table, Value as Fact, WRAP_UP,
+    ASKS, Body, CI_FILES, CONCLUSION, Cond, FactSource, FactType, FileError, Op, Table,
+    Value as Fact, WRAP_UP,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -149,6 +150,7 @@ fn ask_word(ask: GateAsk) -> Option<&'static str> {
             GateKind::OverSize => "over_size",
             GateKind::Outside => "outside",
             GateKind::CiFiles => CI_FILES,
+            GateKind::Conclusion => CONCLUSION,
         },
     })
 }
@@ -269,15 +271,41 @@ kind = "ai"
 prompt = "p/a.md"
 "#;
 
+/// 看結論那一關，也還沒有正式的表；`SMALL` 的格式太舊寫不了它，另放一份。
+const SEE: &str = r#"format = 17
+name = "see-conclusion"
+title = "收掉前看結論"
+
+[[step]]
+id = "conclude"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["handoff"]
+
+[[step]]
+id = "see"
+kind = "gate"
+title = "看結論"
+ask = "conclusion"
+reject_to = "conclude"
+
+[[step]]
+id = "end"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
 fn flows() -> Vec<Flow> {
     let mut all = real();
-    let snapshot = snapshot_of(SMALL, "做一件事");
-    let table =
-        foreman_core::snapshot::thaw(&snapshot.fingerprint, snapshot.body.as_bytes()).unwrap();
-    all.push(Flow {
-        table: table.table,
-        snapshot,
-    });
+    all.extend([SMALL, SEE].map(|text| {
+        let snapshot = snapshot_of(text, "做一件事");
+        let table =
+            foreman_core::snapshot::thaw(&snapshot.fingerprint, snapshot.body.as_bytes()).unwrap();
+        Flow {
+            table: table.table,
+            snapshot,
+        }
+    }));
     all
 }
 

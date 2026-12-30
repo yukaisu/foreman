@@ -602,6 +602,8 @@ pub fn gate_buttons(
         GateKind::Mockup => ("同意按〔示意圖可以，往下做〕", Some(("〔送意見〕", "B18"))),
         GateKind::FirstTake if topic => ("談完按〔談完了〕", Some(("〔回一句〕", "B20"))),
         GateKind::FirstTake => ("同意按〔可以〕", Some(("〔退回重做〕", "B20"))),
+        // 這一關的兩顆按鈕還沒做，做好了改成講那兩顆。
+        GateKind::Conclusion => ("把結論給他看；收掉的按鈕還沒做好，先別叫他按", None),
         GateKind::Merge => ("同意按〔合併〕", Some(("〔退回去修〕", "B26"))),
         GateKind::CiFiles => ("同意按〔看過了，推上去〕", Some(("〔退回重改〕", "B77"))),
         GateKind::OverSize => ("接受按〔這次照樣審完合併〕，不要了按〔放棄〕", None),
