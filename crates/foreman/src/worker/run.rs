@@ -2237,7 +2237,6 @@ pub fn prompt_text(order: &Order) -> String {
     let mut text = order.prompt.clone();
     parts::push(&mut text, order);
     if !order.feedback.is_empty() {
-        parts::push_ci(&mut text, order);
         text.push_str("\n\n上次被退回的原因：\n");
         for reason in &order.feedback {
             text.push_str(&format!("- {reason}\n"));

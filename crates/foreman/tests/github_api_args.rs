@@ -8,6 +8,7 @@
 mod workspace_common;
 
 use foreman::github::gh::{Gh, Mode};
+use std::time::{Duration, Instant};
 use workspace_common::{exec_file, scratch};
 
 #[test]
@@ -44,4 +45,35 @@ fn gh_api_puts_the_repo_in_the_path_and_other_commands_keep_the_flag() {
 
     gh.call(&["pr", "view", "1"], None).unwrap();
     assert_eq!(args(), ["pr", "view", "1", "--repo", "o/r"]);
+
+    // 檢查的紀錄：沒帶那個旗標時，真的 `gh`（2.106）整份拒絕。
+    let put = |body: &str| exec_file::write(&dir.join("gh"), &format!("#!/bin/sh\n{body}"));
+    let log = |limit: u64, max: usize| gh.job_log(9, Duration::from_millis(limit), max);
+    put(&format!(
+        "printf '%s\\n' \"$@\" > '{}'\n\
+         case \" $* \" in *' --allow-escape-sequences '*) printf '\\033[31m紅\\n' ;;\n\
+         *) echo 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway' >&2; exit 1 ;; esac\n",
+        seen.display()
+    ));
+    let out = log(60_000, 1_000).unwrap();
+    assert_eq!((out.code, out.stdout.as_str()), (0, "\u{1b}[31m紅\n"));
+    assert_eq!(
+        args(),
+        [
+            "api",
+            "--allow-escape-sequences",
+            "repos/o/r/actions/jobs/9/logs"
+        ]
+    );
+
+    // 一直印的：收到上限多一個位元組就停，不等時限；一直不回的：到時限就回錯。
+    put("exec yes\n");
+    let began = Instant::now();
+    assert_eq!(log(60_000, 1_000).unwrap().stdout.len(), 1_001);
+    assert!(began.elapsed() < Duration::from_secs(30), "等到時限才停");
+    put("exec sleep 60\n");
+    let began = Instant::now();
+    let why = log(300, 1_000).unwrap_err();
+    assert!(why.contains("等不到 gh"), "{why}");
+    assert!(began.elapsed() < Duration::from_secs(30), "沒有照時限收掉");
 }

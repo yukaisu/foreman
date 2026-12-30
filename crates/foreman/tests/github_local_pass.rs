@@ -250,9 +250,14 @@ fn the_same_content_that_just_failed_here_goes_back() {
             assert!(!pr.local_only, "沒過的不能寫成靠這台電腦過了");
             let why = failed(o);
             assert!(
-                why.starts_with("PR #1 的檢查沒過：GitHub 沒有開機器"),
+                why.starts_with(&format!(
+                    "PR #1 版本 {} 的檢查沒過：GitHub 沒有開機器",
+                    &d.head()[..7]
+                )),
                 "{why}"
             );
+            let said = d.red_log().here.unwrap();
+            assert!(said.contains("GitHub 沒有跑這一版"), "{said}");
             assert!(why.contains(part), "{state}：{why}");
         }
     }

@@ -223,8 +223,10 @@ fn wait_ci_follows_the_check_table() {
             "過" => assert_eq!(pr_of(&o).state, "mergeable", "{o:?}"),
             "不過" => {
                 let why = failed(o.clone());
-                assert!(why.contains("PR #1 的檢查沒過：test"), "{why}");
-                assert_eq!(pr_of(&o).state, "checking");
+                let pr = pr_of(&o);
+                let want = format!("PR #1 版本 {} 的檢查沒過：test", &pr.head[..7]);
+                assert_eq!(why, want);
+                assert_eq!(pr.state, "checking");
             }
             text => {
                 let why = broken(o);

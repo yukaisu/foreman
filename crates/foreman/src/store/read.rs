@@ -1149,18 +1149,6 @@ impl Reader {
         })
     }
 
-    /// 等檢查那格最近一次抄來的紀錄（`ci_log::RedLog` 的 JSON）；沒有是 `None`。
-    pub fn ci_log(&self, job: JobId) -> Result<Option<String>, StoreError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT body FROM texts WHERE job_id = ?1 AND kind = 'ci_log' ORDER BY run DESC LIMIT 1",
-                [job],
-                |r| r.get(0),
-            )
-            .optional()?)
-    }
-
     /// AI 最新一份 PR 說明；還沒交過是 `None`。
     pub fn pr_text(&self, job: JobId) -> Result<Option<String>, StoreError> {
         Ok(self

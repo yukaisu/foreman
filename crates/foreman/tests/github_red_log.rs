@@ -6,9 +6,8 @@
 
 mod workspace_common;
 
-use foreman::engine::program::github::ci_log::{self, LogLine, RedCheck, RedLog};
+use foreman::engine::program::github::ci_log::{LogLine, RedCheck, RedLog};
 use foreman::engine::program::message::ProgramOrder;
-use foreman::worker::message::run_dir;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use workspace_common::fake_gitleaks::{self, BLOCK, BLOCK_END, MARK};
@@ -42,8 +41,7 @@ fn red_with(d: &mut Desk, s: &Scene, change: impl FnOnce(&mut ProgramOrder)) -> 
     let mut order = d.order("wait-ci", false);
     change(&mut order);
     let why = failed(act_with(&order, &mut |_| Ok(())).unwrap());
-    let log = ci_log::read(&run_dir(&d.site.dir.join("runs"), 1, d.run));
-    (why, log.unwrap().expect("沒寫 ci-log.json"))
+    (why, d.red_log())
 }
 
 fn red(d: &mut Desk, s: &Scene) -> (String, RedLog) {
@@ -434,8 +432,7 @@ fn a_line_that_looks_like_a_key_never_leaves() {
         change(&mut order, &d);
         let why = failed(act_with(&order, &mut |_| Ok(())).unwrap());
         assert!(why.ends_with("的檢查沒過：test"), "{case}：{why}");
-        let dir = run_dir(&d.site.dir.join("runs"), 1, d.run);
-        let c = ci_log::read(&dir).unwrap().unwrap().checks.remove(0);
+        let c = d.red_log().checks.remove(0);
         assert!(
             c.why.as_ref().is_some_and(|w| w.contains("查金鑰沒查完")),
             "{case}：{c:?}"

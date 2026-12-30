@@ -797,6 +797,16 @@ impl Rig {
         )
     }
 
+    /// 等檢查那格每次抄來的紀錄。
+    fn ci_logs(&self, job: JobId) -> Vec<String> {
+        flow_common::query(
+            &self.db,
+            &format!(
+                "SELECT body FROM texts WHERE job_id = {job} AND kind = 'ci_log' ORDER BY run"
+            ),
+        )
+    }
+
     fn main_file(&self, path: &str) -> Option<String> {
         let main = self.site.remote_branch("main").unwrap();
         let o = std::process::Command::new("git")
@@ -1027,6 +1037,9 @@ fn a_commit_after_you_pressed_merge_sends_it_back_until_you_press_again() {
     assert!(r.main_file("other.txt").is_some());
 }
 
+/// 假的檢查沒有網址，紀錄抓不到時寫的原因。
+const NO_LOG: &str = "不是這個專案的 GitHub Actions 檢查";
+
 #[test]
 fn red_ci_goes_back_three_times_then_stops_and_every_try_stays_on_the_branch() {
     let mut r = Rig::new("ghf-red");
@@ -1034,8 +1047,18 @@ fn red_ci_goes_back_three_times_then_stops_and_every_try_stays_on_the_branch() {
     r.site.hub_set(|st| st.faults.ci_default = fake::Ci::Red);
     let (step, why) = r.stopped(job);
     assert_eq!(step, "wait-ci");
-    assert!(why.contains("PR #1 的檢查沒過"), "{why}");
+    let last = format!("PR #1 版本 {} 的檢查沒過", &r.pr(job).2[..7]);
+    assert!(why.contains(&last), "{why}");
     assert_eq!(r.reasons(job, "wait-ci").len(), 4, "退 3 次、第 4 次停下");
+    // 每次抄來的紀錄都存下來，網頁與 `job show` 拿不到。
+    let logs = r.ci_logs(job);
+    assert_eq!(logs.len(), 4, "{logs:?}");
+    for log in &logs {
+        assert!(log.contains(NO_LOG), "{log}");
+    }
+    let seen = format!("{}{}", r.on_web(job), job_show(&r.db, job));
+    assert!(seen.contains(&last), "沒看到退回的原因：{seen}");
+    assert!(!seen.contains(NO_LOG) && !seen.contains("ci_log"), "{seen}");
     // 每次實作取回後在工作分支上各一顆提交（訊息第二段「collect 第 N 次」）：換回或退回時不還原檔案，改過的都看得到也拿得回來。
     let log = sh_git(
         &r.site.control(job),
