@@ -100,12 +100,12 @@ pub fn reading(json: &[u8]) -> Result<Reading, String> {
     }
     let week = (a.usage.and_then(|u| u.seven_day)).ok_or("cswap 沒給 7 天用量")?;
     let used = week.pct.ok_or("cswap 沒給 7 天用了幾 %")?;
-    let read_at = (a.usage_fetched_at.as_deref().and_then(instant))
+    let read_at = (a.usage_fetched_at.as_deref().and_then(second))
         .ok_or("cswap 沒說這份用量是什麼時候讀的")?;
     let expected = match week.expected_pct {
         Some(e) => Some(e),
         None => {
-            let reset = (week.resets_at.as_deref().and_then(instant))
+            let reset = (week.resets_at.as_deref().and_then(second))
                 .ok_or("cswap 沒給到現在該用幾 %，也看不出什麼時候重算")?;
             // 這一輪過了多久：重算時間往前推整數個 7 天，跟 cswap 自己的算法一樣。
             if (read_at - reset).rem_euclid(WEEK) >= DAY {
@@ -120,6 +120,11 @@ pub fn reading(json: &[u8]) -> Result<Reading, String> {
         expected,
         read_at,
     })
+}
+
+/// 那個時刻，只算到秒：用量不必更細。
+fn second(text: &str) -> Option<Millis> {
+    Some(instant(text)?.div_euclid(1_000) * 1_000)
 }
 
 /// 叫一次 `cswap list --json`。
