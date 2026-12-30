@@ -201,7 +201,7 @@ const TESTS = {
   notify: [`${SRC}notify/`, `${SRC}worker/gate.rs`, `${SRC}taipei.rs`],
   only_you: [`${SRC}only_you.rs`],
   outbound_other_paths: [`${SRC}engine/program/github/body.rs`, `${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/open_pr.rs`, `${SRC}engine/program/github/take_in.rs`, `${SRC}engine/program/workspace/tidy.rs`, `${SRC}outbound/`],
-  outbound_real_gitleaks: ['crates/foreman/gitleaks.toml', `${SRC}engine/program/github/others.rs`, `${SRC}outbound/`],
+  outbound_real_gitleaks: ['crates/foreman/gitleaks.toml', `${SRC}engine/program/github/ci_log.rs`, `${SRC}engine/program/github/others.rs`, `${SRC}outbound/`],
   outbound_scan: [`${SRC}engine/program/github/push.rs`, `${SRC}outbound/`, `${SRC}scratch.rs`],
   outbound_squash: [`${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/push.rs`, `${SRC}engine/program/workspace/collect.rs`, `${SRC}outbound/`],
   own_systemd: ['scripts/own-systemd.sh'],

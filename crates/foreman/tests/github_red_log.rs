@@ -208,7 +208,7 @@ FE   [100%]
 __________ ERROR collecting test_c.py __________
 E   ModuleNotFoundError: No module named 'nope_mod'
 =================== FAILURES ===================
-_ TestLong.test_name_that_fills_the_whole_line[二 - 樓] _
+_ TestLong.test_name_that_fills_the_whole_line_and_then_some_more[二 - 樓] _
 E       名字很長的那支的錯
 ________________ test_a[a b] ________________
 >       assert x == 'c', '不一樣'
@@ -219,6 +219,8 @@ _______ coverage: platform linux _______
 FAILED test_a.py::test_a[a b] - AssertionError: 不一樣
 FAILED test_a.py::TestLong::test_name[二 - 樓] - AssertionError: x
 FAILED test_a.py::test_last[三 - 樓]
+FAILED test_a.py::test_in[x - [1] - y] - AssertionError: 差 [1] - [2]
+FAILED test_a.py::test_odd[[ - x] - AssertionError: z
 ERROR test_c.py
 ERROR 這行不是 pytest 印的
 FAILED 別的工具印的
@@ -241,6 +243,11 @@ fn every_way_of_failing_is_recognised() {
         .collect();
     let layers = format!(
         "=== FAILURES ===\n____ test_deep ____\n{layers}E  最裡面的錯\n=== info ===\nFAILED t.py::test_deep\n"
+    );
+    // `✖` 落在別的工具那段錯裡面；真正的錯在它前面，不在結尾那份清單前面。
+    let early = format!(
+        "Cannot find module 'x'\nerror: 別的工具的錯\n✖ b.test.mjs (5.1ms)\nℹ fail 1\n\n{}✖ failing tests:\n\ntest at b.test.mjs:1:1\n✖ b.test.mjs (5.1ms)\n  'test failed'\n",
+        "隔開\n".repeat(60)
     );
     type Case<'a> = (
         &'a str,
@@ -278,6 +285,8 @@ fn every_way_of_failing_is_recognised() {
                 "test_a.py::test_a[a b]",
                 "test_a.py::TestLong::test_name[二 - 樓]",
                 "test_a.py::test_last[三 - 樓]",
+                "test_a.py::test_in[x - [1] - y]",
+                "test_a.py::test_odd[[ - x]",
                 "test_c.py",
             ],
             &[
@@ -299,6 +308,27 @@ fn every_way_of_failing_is_recognised() {
             "test x::a - should panic ... FAILED\n---- x::a stdout ----\n沒有 panic\nfailures:\n",
             &["x::a"],
             &["沒有 panic"],
+            &[],
+        ),
+        (
+            "Rust 文件裡只編不跑的範例",
+            "test src/lib.rs - a (line 1) - compile fail ... FAILED\ntest src/lib.rs - b (line 5) - compile ... FAILED\n---- src/lib.rs - a (line 1) stdout ----\n竟然編得過\n---- src/lib.rs - b (line 5) stdout ----\n編不過\nfailures:\n",
+            &["src/lib.rs - a (line 1)", "src/lib.rs - b (line 5)"],
+            &["竟然編得過", "編不過"],
+            &[],
+        ),
+        (
+            "底線框著的字不是 pytest 的標題",
+            "_ 註 _\n別的\ntest x::a ... FAILED\n---- x::a stdout ----\n一不等於二\nfailures:\n",
+            &["x::a"],
+            &["一不等於二"],
+            &["別的"],
+        ),
+        (
+            "Node 整個檔載入失敗，前面緊接別的錯",
+            &early,
+            &["b.test.mjs"],
+            &["Cannot find module", "別的工具的錯"],
             &[],
         ),
         (
@@ -431,11 +461,11 @@ fn a_long_first_check_leaves_room_for_the_others() {
     }
 }
 
-/// 第一行很長時才找得到的假 gitleaks。
-const SEAM: &str = r##"#!/bin/sh
-n=$(awk 'NR == 1 { far = length($0) > 1000 } far && index($0, "FOREMAN-DECOY-") { print NR }')
-[ -n "$n" ] || exit 0
-printf '[{"RuleID":"x","StartLine":%d,"Secret":"REDACTED"}]' "$n"
+/// 照真的那樣切批的假 gitleaks：在空行切，超過 25,000 個位元組都沒有空行也切；一把沒被切到才找得到。
+const BATCHES: &str = r##"#!/bin/sh
+out=$(awk '{ sum += length($0) + 1 } /^$/ || sum > 25000 { from = 0; sum = 0 } /FOREMAN-DECOYS-BEGIN/ { from = NR } /FOREMAN-DECOYS-END/ && from { printf "%s{\"RuleID\":\"private-key\",\"StartLine\":%d,\"EndLine\":%d,\"Secret\":\"REDACTED\"}", (n++ ? "," : ""), from, NR; from = 0 }')
+[ -n "$out" ] || exit 0
+printf '[%s]' "$out"
 exit 42
 "##;
 
@@ -476,15 +506,31 @@ fn a_line_that_looks_like_a_key_never_leaves() {
         );
     }
 
-    // 剛好跨在 gitleaks 一批的接縫上：第一遍漏掉，第一行墊長的那遍查得到。
-    let seam = d.site.dir.join("seam");
-    write_exec(&seam, SEAM);
-    d.show(&scene(&[("test", vec![json!(body(&key))])]));
-    let mut order = d.order("wait-ci", false);
-    order.outbound = Some(fake_gitleaks::spec(&seam));
-    failed(act_with(&order, &mut |_| Ok(())).unwrap());
-    let all = text(&d.red_log().checks[0]);
-    assert!(all.contains("前一行") && !all.contains("DECOY"), "{all}");
+    // gitleaks 一批一批查、在空行切：不管這把落在哪裡、自己中間有沒有空行，都整把拿掉。
+    // 少查任一遍、兩遍切在一樣的地方、一批太大、紀錄自己的空行沒換掉，都會紅。
+    let cutting = d.site.dir.join("batches");
+    write_exec(&cutting, BATCHES);
+    let own = "私鑰第幾行".repeat(5);
+    let own = format!("{own}\n").repeat(25);
+    let block = format!("{BLOCK}\n{own}\n{own}{BLOCK_END}");
+    assert!((3_800..4_200).contains(&block.len()), "{}", block.len());
+    let line = format!("{}\n", "x".repeat(99));
+    for before in (40..=240).step_by(10) {
+        let log = format!(
+            "{}{}{}",
+            line.repeat(before),
+            body(&block),
+            line.repeat(300)
+        );
+        let (_, log) = red_with(&mut d, &scene(&[("test", vec![json!(log)])]), |o| {
+            o.outbound = Some(fake_gitleaks::spec(&cutting));
+        });
+        let all = text(&log.checks[0]);
+        assert!(
+            all.contains("前一行\n（這裡像金鑰，程式拿掉了）\n後一行"),
+            "前面 {before} 行：{all}"
+        );
+    }
 
     // 沒查完：紀錄與測試名字都不附，照樣退回。
     type Change = fn(&mut ProgramOrder, &Desk);

@@ -60,9 +60,10 @@ const BIGGEST: usize = 20 << 20;
 const TRIES: u32 = 3;
 /// 查金鑰一遍最多跑多久（正常 0.3 秒）。常寫「查金鑰沒查完」而原因是跑太久時再放寬。
 const SCAN: Duration = Duration::from_secs(30);
-/// 查第二遍時第一行墊幾個字。gitleaks 約每 10 萬字切一批，剛好跨在接縫上的金鑰會漏掉；墊半批，兩遍的接縫就錯開
-/// （8.30.1、10 份各 8,000 行的假紀錄：查一遍漏 10 行，兩遍漏 0 行）。gitleaks 改了一批的大小時再跟著改。
-const SHIFT: usize = 50_000;
+/// 查金鑰時每隔最多幾個位元組切一批（見 `batches`）。gitleaks 讀進一塊之後，會再往後最多讀 25,000 個位元組找空行，
+/// 找到就在那裡切；大於這個數字切點就不歸我們管，第二遍的一批又可能比第一遍的大，所以留四分之一。
+/// 換 gitleaks 版本時跑 `tests/outbound_real_gitleaks.rs`：私鑰漏出來就是它切的方式變了，再照新的改。
+const BATCH: usize = 20_000;
 
 /// 這一版沒過的檢查。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,6 +373,32 @@ fn clean_line(line: &str) -> String {
     out
 }
 
+/// 查金鑰的兩遍各從哪幾行開始切新的一批。gitleaks 一批一批查，跨在兩批中間的金鑰會漏掉；它在空行切，
+/// 所以 `drop_keys` 在這幾行前面放一行空的、把紀錄自己的空行換成 `-`，切點就都是這裡定的。
+/// 第二遍切在第一遍每一批的正中間：一把金鑰頂多被其中一遍切到（每行不超過 5,000 個位元組時，5,000 以內的一把都是）。
+fn batches(lines: &[String]) -> [Vec<usize>; 2] {
+    let size = |i: usize| lines[i].len() + 1;
+    let (mut first, mut sum) = (vec![0], 0);
+    for i in 0..lines.len() {
+        if sum > 0 && sum + size(i) > BATCH {
+            first.push(i);
+            sum = 0;
+        }
+        sum += size(i);
+    }
+    let ends = first.iter().skip(1).copied().chain([lines.len()]);
+    let middle = |(from, to): (&usize, usize)| {
+        let half = (*from..to).map(size).sum::<usize>() / 2;
+        let mut sum = 0;
+        (*from..to).find(|i| {
+            sum += size(*i);
+            sum - size(*i) / 2 >= half
+        })
+    };
+    let second = first.iter().zip(ends).filter_map(middle).collect();
+    [first, second]
+}
+
 /// 像金鑰的整行拿掉（好幾行的一把整把拿掉）。沒查完回原因，一行都不附。
 fn drop_keys(ctx: &Ctx, lines: Vec<String>) -> Result<Vec<String>, String> {
     let no = |why: &str| Err(format!("查金鑰沒查完（{why}），怕附到金鑰，整份不附"));
@@ -380,29 +407,38 @@ fn drop_keys(ctx: &Ctx, lines: Vec<String>) -> Result<Vec<String>, String> {
     };
     let mut spec = spec.clone();
     let limit = spec.timeout_ms.map_or(SCAN, Duration::from_millis);
-    let mut hits = Vec::new();
-    for shift in [0, SHIFT] {
+    let mut key = vec![false; lines.len()];
+    for starts in batches(&lines) {
         let most = left(ctx).min(SCAN).min(limit);
         spec.timeout_ms = Some(u64::try_from(most.as_millis()).unwrap_or(0));
         // 最前面補一行固定的字：內容以 `MZ` 這類開頭時 gitleaks 當成執行檔、整份跳過。
-        let text = format!(
-            "GitHub 檢查的紀錄{}\n{}",
-            " ".repeat(shift),
-            lines.join("\n")
-        );
-        match scan(&spec, text.as_bytes(), lines.len() + 1, Show::Redacted) {
-            Scan::Clean => {}
+        let mut text = "GitHub 檢查的紀錄".to_string();
+        // 送去的每一行是 `lines` 的第幾行；自己加的那幾行是 `None`。
+        let mut from = vec![None];
+        let mut starts = starts.into_iter().peekable();
+        for (i, line) in lines.iter().enumerate() {
+            if starts.next_if_eq(&i).is_some() {
+                text.push('\n');
+                from.push(None);
+            }
+            text.push('\n');
+            text.push_str(if line.trim().is_empty() { "-" } else { line });
+            from.push(Some(i));
+        }
+        let hits = match scan(&spec, text.as_bytes(), from.len(), Show::Redacted) {
+            Scan::Clean => continue,
             Scan::Error { why, .. } => return no(&words(&why)),
-            Scan::Hits(more) => hits.extend(more),
+            Scan::Hits(hits) => hits,
+        };
+        for h in hits {
+            let hit = &from[h.first - 1..h.last];
+            if hit[0].is_none() {
+                return no("行號對不回去");
+            }
+            for i in hit.iter().flatten() {
+                key[*i] = true;
+            }
         }
-    }
-    // 行號從 1 起算、前面多了一行，所以第 n 行是 `lines[n - 2]`。
-    let mut key = vec![false; lines.len()];
-    for h in hits {
-        if h.first < 2 {
-            return no("行號對不回去");
-        }
-        key[h.first - 2..h.last - 1].fill(true);
     }
     let mut out = Vec::with_capacity(lines.len());
     for (i, line) in lines.into_iter().enumerate() {
@@ -537,17 +573,25 @@ fn find(lines: &[String]) -> Found {
     };
     let rust = |l: &str| between(l, "---- ", " stdout ----").map(str::to_string);
     // Node 新格式每個 `✖` 第一次出現在第幾行：整個檔載入失敗時，真正的錯印在那裡。
+    // 先整份走一遍：下面的迴圈會跳過整段，落在別的錯那一段裡的就記不到。
     let mut marked: HashMap<&str, usize> = HashMap::new();
+    for (i, l) in lines.iter().enumerate() {
+        if let Some(name) = node_spec(l) {
+            marked.entry(name).or_insert(i);
+        }
+    }
     let mut i = 0;
     while i < lines.len() {
         let l = lines[i].as_str();
         let mut next = i + 1;
-        if let Some(name) = node_spec(l) {
-            marked.entry(name).or_insert(i);
-        }
         if let Some(name) = between(l, "test ", " ... FAILED") {
-            // 該 panic 卻沒有的那種，這一行多一段字，段落標題沒有。
-            f.name(name.strip_suffix(" - should panic").unwrap_or(name));
+            // 該 panic 的、文件裡只編不跑的範例，這一行多一段字，段落標題沒有。
+            let more = [" - should panic", " - compile fail", " - compile"];
+            f.name(
+                more.iter()
+                    .find_map(|m| name.strip_suffix(m))
+                    .unwrap_or(name),
+            );
         } else if let Some(name) = rust(l) {
             f.name(&name);
             next = until(i + 1, &|l| {
@@ -622,8 +666,12 @@ fn node_spec(line: &str) -> Option<&str> {
     Some(name)
 }
 
-/// pytest 一段的標題：`____ test_a ____`；名字很長時兩邊只剩一個底線。`_ _ _ _` 是一段裡面的分隔線，不是標題。
+/// pytest 一段的標題：`____ test_a ____`；補到滿一行（80 欄），名字很長時兩邊只剩一個底線。
+/// 所以底線少的要夠長才算，不然別的工具印的 `_ 註 _` 會把後面整段吞掉。`_ _ _ _` 是一段裡面的分隔線，不是標題。
 fn pytest_title(line: &str) -> Option<&str> {
+    if !line.starts_with("___") && line.len() < 70 {
+        return None;
+    }
     let title = line.strip_prefix('_')?.strip_suffix('_')?;
     let title = title.trim_matches('_');
     let name = title.strip_prefix(' ')?.strip_suffix(' ')?;
@@ -631,12 +679,17 @@ fn pytest_title(line: &str) -> Option<&str> {
 }
 
 /// pytest 結尾那份清單：`FAILED 檔.py::名 - 訊息`、`ERROR 檔.py::名`、`ERROR 檔.py`（整個檔載入失敗）。
-/// 參數寫在 `[…]` 裡，裡面可以有「 - 」。
+/// 參數寫在 `[…]` 裡，裡面可以有「 - 」與成對的括號；括號不成對時切在第一個「] - 」。
 fn pytest_name(line: &str) -> Option<&str> {
     let rest = (line.strip_prefix("FAILED ")).or_else(|| line.strip_prefix("ERROR "))?;
     let short = rest.split_once(" - ").map_or(rest, |(name, _)| name);
-    let name = match rest.find("] - ") {
-        _ if !short.contains('[') || short.ends_with(']') => short,
+    let mut open = 0;
+    let closed = rest.char_indices().find(|(i, c)| {
+        open += i32::from(*c == '[') - i32::from(*c == ']');
+        *c == ']' && open == 0 && (rest[i + 1..].is_empty() || rest[i + 1..].starts_with(" - "))
+    });
+    let name = match closed.map(|(i, _)| i).or_else(|| rest.find("] - ")) {
+        _ if !short.contains('[') => short,
         Some(end) => &rest[..=end],
         None if rest.ends_with(']') => rest,
         None => short,

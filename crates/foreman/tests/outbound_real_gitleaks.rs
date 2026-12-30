@@ -7,14 +7,18 @@
 //! 3. `crates/foreman/gitleaks.toml` 抄來的那段（第一個整行是 `[[rules]]` 起）跟正本一字不差。正本是使用者全域 git hooks 的提交前金鑰檢查多加的規則：
 //!    `git config --global core.hooksPath` 底下的 `gitleaks-extra.toml`，讀不到就紅。正本改了這支會紅，照正本整段重抄。
 //! 4. 合併前查別人推的提交：停下的原因不印那串值（標題或檔名裡也寫了同一串時）。
+//! 5. 抄下來的檢查紀錄：好幾行的私鑰不管落在長紀錄的哪裡都整把拿掉。gitleaks 換了切批的方式，這支會紅。
 //!
 //! 誘餌權杖在測試跑的時候才拼出來（原始碼不放一整串，不然 foreman 自己的提交前檢查會擋）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod workspace_common;
 
+use foreman::engine::program::github::ci_log::LogLine;
 use foreman::outbound::OutboundSpec;
+use serde_json::json;
 use std::path::{Path, PathBuf};
+use workspace_common::no_machine::{RUN, Scene, desk};
 use workspace_common::{Site, act_with, assert_passed, broken, failed, site};
 
 fn gitleaks() -> PathBuf {
@@ -268,4 +272,57 @@ fn base64(text: &str) -> String {
         }
     }
     out
+}
+
+/// 前面有空行、紀錄又長時，gitleaks 會在空行重新起算；私鑰放在各種位置，每一次都要整把拿掉。
+#[test]
+#[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
+fn a_private_key_anywhere_in_a_long_check_log_is_taken_out() {
+    let mut d = desk("real-log");
+    let own: String = (0..50)
+        .map(|i| foreman_core::snapshot::fingerprint(format!("{i}{}", token()).as_bytes()) + "\n")
+        .collect();
+    let name = "RSA PRIVATE KEY-----";
+    let key = format!("-----BEGIN {name}\n{own}-----END {name}");
+    let line = "test some::module::name_of_the_test_that_is_ok ... ok\n";
+    for after in (0..600).step_by(16) {
+        let log = format!(
+            "{}\n{}---- x::a stdout ----\n前一行\n{key}\n後一行\nfailures:\n{}",
+            line.repeat(1_500),
+            line.repeat(after),
+            line.repeat(600)
+        );
+        let row = json!({"__typename": "CheckRun", "name": "test", "workflowName": "CI", "status": "COMPLETED", "conclusion": "FAILURE",
+                         "detailsUrl": "https://github.com/fake/demo/actions/runs/7001/job/901"});
+        let runs = json!({"total_count": 0, "jobs": []});
+        let api = [
+            (RUN.to_string(), vec![runs]),
+            ("actions/jobs/901/logs".to_string(), vec![json!(log)]),
+        ];
+        d.show(&Scene {
+            rows: vec![row],
+            api: api.into(),
+        });
+        let mut order = d.order("wait-ci", false);
+        order.outbound = Some(spec());
+        failed(act_with(&order, &mut |_| Ok(())).unwrap());
+        let check = &d.red_log().checks[0];
+        let said: Vec<&str> = (check.lines.iter())
+            .filter_map(|l| match l {
+                LogLine::Text(t) => Some(t.as_str()),
+                LogLine::Skipped(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "---- x::a stdout ----",
+                "前一行",
+                "（這裡像金鑰，程式拿掉了）",
+                "後一行"
+            ],
+            "空行後第 {after} 行：{:?}",
+            check.why
+        );
+    }
 }
