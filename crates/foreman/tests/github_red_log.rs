@@ -221,6 +221,7 @@ FAILED test_a.py::TestLong::test_name[二 - 樓] - AssertionError: x
 FAILED test_a.py::test_last[三 - 樓]
 FAILED test_a.py::test_in[x - [1] - y] - AssertionError: 差 [1] - [2]
 FAILED test_a.py::test_odd[[ - x] - AssertionError: z
+FAILED test_a.py::test_one[[x] - ValueError: expected ]
 ERROR test_c.py
 ERROR 這行不是 pytest 印的
 FAILED 別的工具印的
@@ -287,6 +288,7 @@ fn every_way_of_failing_is_recognised() {
                 "test_a.py::test_last[三 - 樓]",
                 "test_a.py::test_in[x - [1] - y]",
                 "test_a.py::test_odd[[ - x]",
+                "test_a.py::test_one[[x]",
                 "test_c.py",
             ],
             &[
@@ -507,7 +509,7 @@ fn a_line_that_looks_like_a_key_never_leaves() {
     }
 
     // gitleaks 一批一批查、在空行切：不管這把落在哪裡、自己中間有沒有空行，都整把拿掉。
-    // 少查任一遍、兩遍切在一樣的地方、一批太大、紀錄自己的空行沒換掉，都會紅。
+    // 少查任一遍、兩遍切在一樣或太近的地方、一批太大、紀錄自己的空行沒換掉，都會紅。
     let cutting = d.site.dir.join("batches");
     write_exec(&cutting, BATCHES);
     let own = "私鑰第幾行".repeat(5);
@@ -515,20 +517,22 @@ fn a_line_that_looks_like_a_key_never_leaves() {
     let block = format!("{BLOCK}\n{own}\n{own}{BLOCK_END}");
     assert!((3_800..4_200).contains(&block.len()), "{}", block.len());
     let line = format!("{}\n", "x".repeat(99));
-    for before in (40..=240).step_by(10) {
-        let log = format!(
-            "{}{}{}",
-            line.repeat(before),
-            body(&block),
-            line.repeat(300)
-        );
+    // 後面還很長、只剩幾行（最後一批很短）、緊接很長的一行（它前面那批很短）。
+    let long = format!("{}\n{}", "x".repeat(19_800), line.repeat(300));
+    let ends = [line.repeat(300), line.repeat(8), long];
+    for (before, end) in (40..=240)
+        .step_by(10)
+        .flat_map(|n| ends.iter().map(move |e| (n, e)))
+    {
+        let log = format!("{}{}{end}", line.repeat(before), body(&block));
         let (_, log) = red_with(&mut d, &scene(&[("test", vec![json!(log)])]), |o| {
             o.outbound = Some(fake_gitleaks::spec(&cutting));
         });
         let all = text(&log.checks[0]);
         assert!(
             all.contains("前一行\n（這裡像金鑰，程式拿掉了）\n後一行"),
-            "前面 {before} 行：{all}"
+            "前面 {before} 行、後面 {} 個位元組：{all}",
+            end.len()
         );
     }
 

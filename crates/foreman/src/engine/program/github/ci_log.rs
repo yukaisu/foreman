@@ -61,9 +61,11 @@ const TRIES: u32 = 3;
 /// 查金鑰一遍最多跑多久（正常 0.3 秒）。常寫「查金鑰沒查完」而原因是跑太久時再放寬。
 const SCAN: Duration = Duration::from_secs(30);
 /// 查金鑰時每隔最多幾個位元組切一批（見 `batches`）。gitleaks 讀進一塊之後，會再往後最多讀 25,000 個位元組找空行，
-/// 找到就在那裡切；大於這個數字切點就不歸我們管，第二遍的一批又可能比第一遍的大，所以留四分之一。
+/// 找到就在那裡切；一批大於這個數字，切點就不歸我們管。第二遍的一批可能比第一遍的大，所以留四分之一。
 /// 換 gitleaks 版本時跑 `tests/outbound_real_gitleaks.rs`：私鑰漏出來就是它切的方式變了，再照新的改。
 const BATCH: usize = 20_000;
+/// 兩遍的切點至少隔幾個位元組：比一把 4,096 位元的私鑰（約 3,300）大。再大的話，最後一批併進前一批會超過 25,000。
+const APART: usize = 5_000;
 
 /// 這一版沒過的檢查。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,8 +376,9 @@ fn clean_line(line: &str) -> String {
 }
 
 /// 查金鑰的兩遍各從哪幾行開始切新的一批。gitleaks 一批一批查，跨在兩批中間的金鑰會漏掉；它在空行切，
-/// 所以 `drop_keys` 在這幾行前面放一行空的、把紀錄自己的空行換成 `-`，切點就都是這裡定的。
-/// 第二遍切在第一遍每一批的正中間：一把金鑰頂多被其中一遍切到（每行不超過 5,000 個位元組時，5,000 以內的一把都是）。
+/// 所以 `drop_keys` 在這幾行前面放一行空的、把紀錄自己的空行換掉，切點就都是這裡定的。
+/// 第二遍切在第一遍每一批的正中間；太短的那批（紀錄結尾、後面緊接很長的一行）切了會離第一遍的切點太近，就不切。
+/// 這樣 5,000 個位元組以內的一把頂多被其中一遍切到；旁邊有超過 2,500 個位元組的一行時不保證。
 fn batches(lines: &[String]) -> [Vec<usize>; 2] {
     let size = |i: usize| lines[i].len() + 1;
     let (mut first, mut sum) = (vec![0], 0);
@@ -388,12 +391,13 @@ fn batches(lines: &[String]) -> [Vec<usize>; 2] {
     }
     let ends = first.iter().skip(1).copied().chain([lines.len()]);
     let middle = |(from, to): (&usize, usize)| {
-        let half = (*from..to).map(size).sum::<usize>() / 2;
-        let mut sum = 0;
-        (*from..to).find(|i| {
-            sum += size(*i);
-            sum - size(*i) / 2 >= half
-        })
+        let all = (*from..to).map(size).sum::<usize>();
+        let mut before = 0;
+        let cut = (*from..to).find(|i| {
+            before += size(*i);
+            before - size(*i) / 2 >= all / 2
+        })?;
+        (before - size(cut) >= APART).then_some(cut)
     };
     let second = first.iter().zip(ends).filter_map(middle).collect();
     [first, second]
@@ -422,7 +426,12 @@ fn drop_keys(ctx: &Ctx, lines: Vec<String>) -> Result<Vec<String>, String> {
                 from.push(None);
             }
             text.push('\n');
-            text.push_str(if line.trim().is_empty() { "-" } else { line });
+            // 換頁字元：gitleaks 不在這裡切，規則又還當它是空白（變數名與值隔一個空行的也查得到）。
+            text.push_str(if line.trim().is_empty() {
+                "\u{c}"
+            } else {
+                line
+            });
             from.push(Some(i));
         }
         let hits = match scan(&spec, text.as_bytes(), from.len(), Show::Redacted) {
@@ -679,14 +688,14 @@ fn pytest_title(line: &str) -> Option<&str> {
 }
 
 /// pytest 結尾那份清單：`FAILED 檔.py::名 - 訊息`、`ERROR 檔.py::名`、`ERROR 檔.py`（整個檔載入失敗）。
-/// 參數寫在 `[…]` 裡，裡面可以有「 - 」與成對的括號；括號不成對時切在第一個「] - 」。
+/// 參數寫在 `[…]` 裡，裡面可以有「 - 」與成對的括號；括號不成對、或後面沒有訊息時，切在第一個「] - 」。
 fn pytest_name(line: &str) -> Option<&str> {
     let rest = (line.strip_prefix("FAILED ")).or_else(|| line.strip_prefix("ERROR "))?;
     let short = rest.split_once(" - ").map_or(rest, |(name, _)| name);
     let mut open = 0;
     let closed = rest.char_indices().find(|(i, c)| {
         open += i32::from(*c == '[') - i32::from(*c == ']');
-        *c == ']' && open == 0 && (rest[i + 1..].is_empty() || rest[i + 1..].starts_with(" - "))
+        open == 0 && rest[*i..].starts_with("] - ")
     });
     let name = match closed.map(|(i, _)| i).or_else(|| rest.find("] - ")) {
         _ if !short.contains('[') => short,

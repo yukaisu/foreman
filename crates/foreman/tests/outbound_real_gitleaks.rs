@@ -18,7 +18,7 @@ use foreman::engine::program::github::ci_log::LogLine;
 use foreman::outbound::OutboundSpec;
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use workspace_common::no_machine::{RUN, Scene, desk};
+use workspace_common::no_machine::{Desk, RUN, Scene, desk};
 use workspace_common::{Site, act_with, assert_passed, broken, failed, site};
 
 fn gitleaks() -> PathBuf {
@@ -274,7 +274,39 @@ fn base64(text: &str) -> String {
     out
 }
 
-/// 前面有空行、紀錄又長時，gitleaks 會在空行重新起算；私鑰放在各種位置，每一次都要整把拿掉。
+/// 真的跑等檢查那格，回抄下來的那幾行（略過幾行的不算）與沒附上的原因。
+fn copied(d: &mut Desk, log: &str) -> (Vec<String>, Option<String>) {
+    let row = json!({"__typename": "CheckRun", "name": "test", "workflowName": "CI", "status": "COMPLETED", "conclusion": "FAILURE",
+                     "detailsUrl": "https://github.com/fake/demo/actions/runs/7001/job/901"});
+    let runs = json!({"total_count": 0, "jobs": []});
+    let api = [
+        (RUN.to_string(), vec![runs]),
+        ("actions/jobs/901/logs".to_string(), vec![json!(log)]),
+    ];
+    d.show(&Scene {
+        rows: vec![row],
+        api: api.into(),
+    });
+    let mut order = d.order("wait-ci", false);
+    order.outbound = Some(spec());
+    failed(act_with(&order, &mut |_| Ok(())).unwrap());
+    let check = d.red_log().checks.remove(0);
+    let said = check.lines.into_iter().filter_map(|l| match l {
+        LogLine::Text(t) => Some(t),
+        LogLine::Skipped(_) => None,
+    });
+    (said.collect(), check.why)
+}
+
+const CLEANED: [&str; 4] = [
+    "---- x::a stdout ----",
+    "前一行",
+    "（這裡像金鑰，程式拿掉了）",
+    "後一行",
+];
+
+/// 前面有空行、紀錄又長時，gitleaks 會在空行重新起算；私鑰放在各種位置，後面還很長、只剩幾行、緊接很長的一行，
+/// 每一次都要整把拿掉。前面要超過 9 萬個位元組：再短的紀錄它一次就讀完，不會切。
 #[test]
 #[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
 fn a_private_key_anywhere_in_a_long_check_log_is_taken_out() {
@@ -285,44 +317,34 @@ fn a_private_key_anywhere_in_a_long_check_log_is_taken_out() {
     let name = "RSA PRIVATE KEY-----";
     let key = format!("-----BEGIN {name}\n{own}-----END {name}");
     let line = "test some::module::name_of_the_test_that_is_ok ... ok\n";
-    for after in (0..600).step_by(16) {
+    let rest = line.repeat(600);
+    let long = format!("{}\n{rest}", "x".repeat(19_800));
+    let ends = [rest, line.repeat(12), long];
+    for (n, end) in (0..540)
+        .step_by(30)
+        .flat_map(|n| ends.iter().map(move |e| (n, e)))
+    {
         let log = format!(
-            "{}\n{}---- x::a stdout ----\n前一行\n{key}\n後一行\nfailures:\n{}",
-            line.repeat(1_500),
-            line.repeat(after),
-            line.repeat(600)
+            "{}\n{}---- x::a stdout ----\n前一行\n{key}\n後一行\nfailures:\n{end}",
+            line.repeat(1_750),
+            line.repeat(n)
         );
-        let row = json!({"__typename": "CheckRun", "name": "test", "workflowName": "CI", "status": "COMPLETED", "conclusion": "FAILURE",
-                         "detailsUrl": "https://github.com/fake/demo/actions/runs/7001/job/901"});
-        let runs = json!({"total_count": 0, "jobs": []});
-        let api = [
-            (RUN.to_string(), vec![runs]),
-            ("actions/jobs/901/logs".to_string(), vec![json!(log)]),
-        ];
-        d.show(&Scene {
-            rows: vec![row],
-            api: api.into(),
-        });
-        let mut order = d.order("wait-ci", false);
-        order.outbound = Some(spec());
-        failed(act_with(&order, &mut |_| Ok(())).unwrap());
-        let check = &d.red_log().checks[0];
-        let said: Vec<&str> = (check.lines.iter())
-            .filter_map(|l| match l {
-                LogLine::Text(t) => Some(t.as_str()),
-                LogLine::Skipped(_) => None,
-            })
-            .collect();
+        let (said, why) = copied(&mut d, &log);
+        let end = end.len();
         assert_eq!(
-            said,
-            [
-                "---- x::a stdout ----",
-                "前一行",
-                "（這裡像金鑰，程式拿掉了）",
-                "後一行"
-            ],
-            "空行後第 {after} 行：{:?}",
-            check.why
+            said, CLEANED,
+            "空行後第 {n} 行、後面 {end} 個位元組：{why:?}"
         );
     }
+}
+
+/// 紀錄自己的空行換成別的字才送去查；換成的字不能讓 gitleaks 認不出「變數名、空行、值」。
+#[test]
+#[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
+fn a_value_one_blank_line_below_its_name_is_taken_out() {
+    let mut d = desk("real-blank");
+    let value = token().split_off(4);
+    let log = format!("---- x::a stdout ----\n前一行\napi_key =\n\n{value}\n後一行\nfailures:\n");
+    let (said, why) = copied(&mut d, &log);
+    assert_eq!(said, CLEANED, "{why:?}");
 }
