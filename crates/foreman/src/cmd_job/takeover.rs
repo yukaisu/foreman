@@ -85,10 +85,7 @@ fn settled_guide(reader: &Reader, r: &Readable) -> Result<Option<SettledGuide>, 
     }
     let each = |what: &str, e: &Entry| {
         let (at, quote) = (month_day(e.said_at), short_quote(&e.quote));
-        plain(&format!(
-            "  - {what}：S{} {}（{at}「{quote}」）",
-            e.n, e.gist
-        ))
+        format!("  - {what}：S{} {}（{at}「{quote}」）", e.n, plain(&e.gist))
     };
     let mut lines: Vec<String> = left.iter().map(|e| each("沒交代", e)).collect();
     lines.extend(talking.iter().map(|e| each("還在談", e)));
