@@ -8,7 +8,12 @@ main{max-width:1440px;margin:0 auto;padding:16px 24px 48px;font-size:15px;line-h
 .copied.bad,.bad{color:#FFB0A8}
 .copied code{display:block;margin-top:6px;color:var(--ink);user-select:all}
 .tabs2{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
-.tabs2 .lc-m{color:var(--ink)}
+.ptab{display:flex;align-items:center;gap:10px;min-height:28px;max-width:100%;padding:3px 13px;border:1px solid rgba(170,198,224,.24);border-radius:14px;background:linear-gradient(180deg,rgba(60,78,94,.55),rgba(32,43,53,.55));box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 2px 6px -1px rgba(0,0,0,.5);transition:border-color .16s,background .16s,box-shadow .16s,transform .1s}
+.ptab:hover{border-color:var(--edge-3);background:linear-gradient(180deg,#283642,#1F2B36)}
+.ptab.on{border-color:var(--ink-2);background:linear-gradient(180deg,#34434F,#2A3743)}
+.ptab:active{transform:translateY(1px)}
+.ptab-n{min-width:0;font-size:13px;font-weight:600;overflow-wrap:anywhere}
+.ptab-m{flex:none;font-size:12.5px;color:var(--ink)}
 
 .panel{border:1px solid var(--edge);border-radius:12px;background:rgba(17,24,31,.88);overflow:hidden}
 .panel>h2{padding:11px 14px;border-bottom:1px solid var(--line);font-size:14px;font-weight:650}
@@ -54,7 +59,7 @@ main .go{height:auto;min-height:38px;font-size:14px;text-decoration:none}
 .go.on{border-color:var(--gold);background:none;color:var(--gold-hi)}
 .ask{display:grid;gap:10px;margin-top:12px;padding:14px;border:1px solid var(--edge-2);border-radius:10px;background:#1B252E}
 .ask p{overflow-wrap:anywhere}
-.lead{font-weight:650}
+.ask-h{font-weight:650}
 .radio{display:flex;gap:10px;align-items:flex-start;padding:5px 0;cursor:pointer}
 .radio input{flex:none;width:16px;height:16px;margin:5px 0 0;accent-color:var(--gold)}
 .fld-row{display:grid;gap:6px;justify-items:start}

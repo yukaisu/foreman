@@ -321,8 +321,6 @@ dt::before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;
   .tools{justify-self:stretch}
   :is(.top,.bar2,.leadbar,.board,.L2,.bands){padding-left:14px;padding-right:14px}
   .rowname,.lead{width:100%}
-  .top{grid-template-columns:minmax(0,1fr);grid-template-areas:"h" "t" "s"}
-  .tools{justify-self:stretch}
   .search{width:100%}
   .search kbd{display:none}
   .mock button{font-size:0;gap:0;padding:0 14px}

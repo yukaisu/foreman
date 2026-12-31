@@ -15,7 +15,7 @@ const ready = (page) => page.waitForSelector('body[data-ready="yes"]', { timeout
 // 字超出自己的框、超出外面的框。
 function cutText() {
   const bad = [];
-  for (const el of document.querySelectorAll('.pg, .seg, .lchip, .ttl, .mk, .badge, .go, .detail p, .detail h2, .seen li > *, .owed p, .groups p, .ask p, .ask label')) {
+  for (const el of document.querySelectorAll('.pg, .seg, .ptab, .ttl, .mk, .badge, .go, .detail p, .detail h2, .seen li > *, .owed p, .groups p, .ask p, .ask label')) {
     if (!el.getClientRects().length) continue;
     const r = el.getBoundingClientRect();
     const holder = el.closest('.panel, .top, .ask, .seen') ?? document.body;
@@ -54,7 +54,10 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     // 等你決定：件數、次數多的在前、第一筆的內容。
     eq('入口的件數', await texts('#count'), [String(open.length)]);
     eq('清單的次數', await texts('.list .times b'), ['4', '3', '2', '2', '1', '1']);
-    eq('分頁', await texts('.tabs2 .lchip'), ['等你決定6', '已決定5']);
+    eq('分頁', await texts('.tabs2 .ptab'), ['等你決定6', '已決定5']);
+    // 只比字抓不到樣式不見：兩顆都要有框，選中的框色跟沒選的不一樣。
+    const [on, off] = await page.$$eval('.tabs2 [aria-pressed]', (els) => els.map((e) => [e.getAttribute('aria-pressed'), getComputedStyle(e).borderTopWidth, getComputedStyle(e).borderTopColor]));
+    eq('分頁看得出選中哪顆', [on[0], off[0], on[1], off[1], on[2] !== off[2]], ['true', 'false', '1px', '1px', true]);
     eq('專案', await texts('#scope .seg'), ['全部6', 'foreman4', 'findmybook1', 'vfa1', '跨專案1']);
     eq('三段與每一次', await texts('.detail h3'), ['這次發生了什麼', '以後哪裡會再犯', '建議：做成檢查', '每一次在哪裡發生（4 次）']);
     eq('三顆', await texts('.three .go'), ['做成檢查', '寫成規則', '不要']);

@@ -116,9 +116,9 @@ function choose(i) {
     const one = (value, label) => h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'rule-at', value, checked: at.rule === value, 'data-k': `at:${value}`, on: { change: () => { at.rule = value; draw(); } } }), h('span', {}, label));
     const needs = at.rule === 'project' && !where;
     return h('div', { class: 'ask' },
-      h('label', { class: 'lead', for: key }, '要寫的那一句（可以改）'), text,
+      h('label', { class: 'ask-h', for: key }, '要寫的那一句（可以改）'), text,
       h('p', { class: 'bad', id: `${key}-why`, 'aria-live': 'polite' }, bad),
-      h('p', { class: 'lead' }, '寫到哪裡'),
+      h('p', { class: 'ask-h' }, '寫到哪裡'),
       h('div', { role: 'radiogroup', 'aria-label': '寫到哪裡' },
         one('project', needsProject(i) ? '只有一個專案用得到：寫進那個專案的規則' : `只有 ${i.projects[0]} 用得到：寫進 ${i.projects[0]} 專案的規則`),
         one('all', '每個專案都用得到：寫進每次派 AI 都附上的那份')),
@@ -133,7 +133,7 @@ function choose(i) {
     const key = `no:${i.id}`;
     const text = typed(key, 3);
     return h('div', { class: 'ask' },
-      h('label', { class: 'lead', for: key }, '為什麼不要（一定要寫，之後查得到）'), text,
+      h('label', { class: 'ask-h', for: key }, '為什麼不要（一定要寫，之後查得到）'), text,
       h('div', { class: 'acts' }, button('B97', '不要，留下理由', { pri: true, scope, key: 'no', action: 'prevent_no', check, off: !/[\p{L}\p{N}]/u.test(draft(key)), draftKeys: [key], input: () => ({ why: draft(key) }), onOk: decided(i, '理由留在「已決定」，之後查得到。') }), cancel));
   }
   return null;
@@ -263,7 +263,7 @@ function bodyOf() {
   const p = pageOf(page, pick);
   if (openId && !p.items.some((i) => i.id === openId)) { openId = null; how = null; }
   const now = openId === false ? null : p.items.find((i) => i.id === openId) ?? p.items[0] ?? null;
-  const tabs = h('div', { class: 'tabs2', role: 'group', 'aria-label': '等你決定或已決定' }, TABS.map(([key, name]) => h('button', { class: `lchip${pick.tab === key ? ' on' : ''}`, type: 'button', 'aria-pressed': String(pick.tab === key), 'data-k': `tab:${key}`, on: { click: () => { pick.tab = key; how = null; said = null; draw(); } } }, h('span', { class: 'lc-n' }, name), h('span', { class: 'lc-m' }, p.count[key]))));
+  const tabs = h('div', { class: 'tabs2', role: 'group', 'aria-label': '等你決定或已決定' }, TABS.map(([key, name]) => h('button', { class: `ptab${pick.tab === key ? ' on' : ''}`, type: 'button', 'aria-pressed': String(pick.tab === key), 'data-k': `tab:${key}`, on: { click: () => { pick.tab = key; how = null; said = null; draw(); } } }, h('span', { class: 'ptab-n' }, name), h('span', { class: 'ptab-m' }, p.count[key]))));
   const talk = pick.tab === 'open' && p.count.open ? h('button', { class: 'go pri', type: 'button', id: 'talk', 'data-k': 'talk', on: { click: () => copy(p.count.open) } }, `帶我討論這 ${p.count.open} 筆`) : null;
   return [
     h('div', { class: 'intro' }, h('p', {}, '每件工作結束前交來的「以後怎麼防」。你決定了才會離開這裡，不會自己過期。'), talk),
