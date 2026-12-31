@@ -17,7 +17,7 @@ mod store_common;
 
 use engine_common::{AI1, FakeClock, at, started};
 use foreman::engine::program::github::{MERGEABLE, NOT_PRESSED};
-use foreman::store::checkup::{Checkup, State};
+use foreman::store::checkup::{Action, Checkup, State};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, By, Changed, JobId, Millis, ProcId, Project, Read};
@@ -26,6 +26,7 @@ use foreman::worker::message::{Finish, read_order, write_finish};
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{Checkups, Config, Watcher, check_dir};
 use foreman_core::decide::{Event, Status};
+use foreman_core::recover::Hold;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -364,10 +365,16 @@ fn a_stop_is_checked_and_the_answer_kept() {
     assert_eq!(row.verdict, Some(Verdict::Again));
     assert_eq!(row.found.as_deref(), Some("紅的是凍住的工人"));
     assert_eq!(row.advice.as_deref(), Some("按〔重試〕"));
-    assert_eq!(r.status(job), before, "查完工作不能動");
+    // 判「碰巧」，但停在 AI 格子不過：程式不重跑，記等你（照答案動手的其他情況在 recover_flow）。
+    assert_eq!(row.action, Some(Action::Wait));
+    assert_eq!(row.action_why.as_deref(), Some(Hold::AiFailed.code()));
+    assert_eq!(r.status(job), before, "AI 格子不過，查完工作不能動");
     let got: Vec<Changed> = changes.try_iter().collect();
     let pages = got.iter().filter(|c| matches!(c, Changed::Page)).count();
-    assert_eq!(pages, 2, "記在查、記查完各一則整頁通知：{got:?}");
+    assert_eq!(
+        pages, 3,
+        "記在查、記查完、記判了什麼各一則整頁通知：{got:?}"
+    );
     assert!(
         !got.iter().any(|c| matches!(c, Changed::Job { .. })),
         "{got:?}"

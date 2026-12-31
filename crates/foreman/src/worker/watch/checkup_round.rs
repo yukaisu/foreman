@@ -10,12 +10,15 @@
 //!    已經 `most` 件在查、過不了起 AI 前那兩關（額度與帳號、本機保護清單）→ 等。
 //! 5. 派：在另一條執行緒整理紀錄（整理要叫 `journalctl`，同步做會讓巡查停住），整理好才先記 `running`、再起工人。
 //!
-//! 查的 AI 怎麼答、怎麼失敗，工作都不會往下走、不會多送通知：這裡只寫 `checkups` 那一列。
+//! 6. 查完、還沒判做什麼的（`action` 空的）：照答案動手（`store/checkup.rs` 的 `act`），判、送、記同一筆；
+//!    暫時寫不進去的下一輪再判。
+//!
+//! 查的 AI 怎麼失敗，工作都不會往下走、不會多送通知：這裡只寫 `checkups` 那一列。查完之後只有第 6 步會動工作。
 //! 不重試：查的 AI 任何失敗、整理出錯、起工人回錯都直接 `gave_up`（暫時那兩種的重派由之後的線加）。
 
 use super::{Flow, UnitStart, Watcher, ms};
 use crate::engine::program::github::needs_merge_press;
-use crate::store::checkup::{Checkup, CheckupWrite, State};
+use crate::store::checkup::{Acted, Action, Checkup, CheckupWrite, State};
 use crate::store::{JobId, Millis, Read, StoreError};
 use crate::worker::checkup::{self, Found, NotFound, Verdict};
 use crate::worker::message::{Finish, Launch, read_finish, read_order, write_order};
@@ -119,7 +122,34 @@ impl<V: Services> Watcher<V> {
                 checking.insert(self.names.check_unit(c.job));
             }
         }
+        self.act_round(now)?;
         Ok(checking)
+    }
+
+    /// 第 6 步：查完的照答案動手。列不出來、某一件判不成只記一筆，下一輪再來；寫入那支停了回 `Closed`。
+    fn act_round(&mut self, now: Millis) -> Result<(), Flow> {
+        let done = match self.reader.unacted_checkups() {
+            Ok(d) => d,
+            Err(e) => {
+                self.error(format!("列不出查完要照答案動手的：{e}"));
+                return Ok(());
+            }
+        };
+        for c in done {
+            match self.handle.checkup_act(c.job, c.run) {
+                Ok(Some(a)) => {
+                    let line = acted_line(now, &c, &a);
+                    self.current.checked.push(line);
+                }
+                Ok(None) => {}
+                Err(StoreError::Closed) => return Err(Flow::Closed),
+                Err(e) => self.error(format!(
+                    "工作 {}：照查到的答案動手時資料檔出錯，下一輪再判：{e}",
+                    c.job
+                )),
+            }
+        }
+        Ok(())
     }
 
     /// 一筆（檔頭第 1～5 步）。回查的工人是不是還算在查（第 4 步不收它）。
@@ -489,6 +519,33 @@ impl<V: Services> Watcher<V> {
 /// 那一包放在查原因資料夾底下哪裡：每次停下各一個名字，上一次留下的整理執行緒還在寫也不會寫進這次的。
 fn pack_dir(dir: &Path, run: u64) -> PathBuf {
     dir.join(format!("pack-r{run}"))
+}
+
+/// 巡查紀錄那一行：工作、停下編號、答案、做了什麼或為什麼等你、停下到判花多久。
+fn acted_line(now: Millis, c: &Checkup, a: &Acted) -> String {
+    let said = c.verdict.map_or("", |v| {
+        Verdict::ALL
+            .iter()
+            .find(|(w, _)| *w == v)
+            .map_or("", |(_, word)| word)
+    });
+    let did = match a.action {
+        Action::Again => "程式自己重跑停下那一格".to_string(),
+        Action::Moved => "工作已經不停在這次，不動".to_string(),
+        Action::Wait | Action::Fix | Action::Before => {
+            let why = a.why.as_deref().unwrap_or("");
+            match &a.refused {
+                Some(text) => format!("等你（送出去被拒：{text}）"),
+                None => format!("等你（{why}）"),
+            }
+        }
+    };
+    format!(
+        "照查到的答案動手：工作 {} 停在第 {} 次，判斷：{said} → {did}，停下到判 {} 秒",
+        c.job,
+        c.run,
+        now.saturating_sub(c.at) / 1_000
+    )
 }
 
 /// 巡查紀錄那行寫的結局。

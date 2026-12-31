@@ -274,6 +274,10 @@ const PINNED: &[(&str, &str)] = &[
         "057_checkups",
         "f13b822ee69210642aa27c5618c5907eceba9aa940740967009e4d938a077ca9",
     ),
+    (
+        "058_checkup_actions",
+        "4c9db05aa9a16fc64629c2f462c055af99a4988aef836a7f9b31403f89a96d84",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -398,6 +402,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (55, BUILT_V18),
     (56, BUILT_V18),
     (57, BUILT_V18),
+    (58, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -2073,4 +2078,48 @@ fn checkup_checks_match_the_code() {
         .map(|(v, _)| verdict_code(*v).to_string())
         .collect();
     assert_eq!(listed("verdict"), verdicts);
+}
+
+/// 第 58 版加的「做了什麼」CHECK 是抄 `Action::ALL` 的；升到這一版時已經查完的列填 `before`（上線前查完的不補判），
+/// 還沒查完的留空、查完照常判。拿掉遷移檔那句 UPDATE，這裡紅。
+#[test]
+fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
+    use foreman::store::checkup::Action;
+    let dir = temp_dir("mig-checkup-actions");
+    let path = dir.join("foreman.db");
+    let mut conn = Connection::open(&path).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..57]).unwrap();
+    // 第 57 版的樣本裡那件停下的（工作 14，第 2 次在 todo）另補一列查完的。
+    conn.execute_batch(&std::fs::read_to_string(sample_path(57)).unwrap())
+        .unwrap();
+    conn.execute(
+        "INSERT INTO checkups (job_id, run, ran, state, verdict, at) VALUES (14, 9, 8, 'done', 'again', 5)",
+        [],
+    )
+    .unwrap();
+    migrate(&mut conn, &MIGRATIONS[..58]).unwrap();
+    let got: Vec<(i64, Option<String>)> = conn
+        .prepare("SELECT run, action FROM checkups ORDER BY run")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(got, vec![(2, None), (9, Some("before".to_string()))]);
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'checkups'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let start = "action TEXT CHECK (action IN (";
+    let at = sql.find(start).unwrap_or_else(|| panic!("{sql}")) + start.len();
+    let end = at + sql[at..].find(')').unwrap();
+    let listed: Vec<&str> = sql[at..end]
+        .split(',')
+        .map(|w| w.trim().trim_matches('\''))
+        .collect();
+    let code: Vec<&str> = Action::ALL.iter().map(|a| a.as_str()).collect();
+    assert_eq!(listed, code);
 }

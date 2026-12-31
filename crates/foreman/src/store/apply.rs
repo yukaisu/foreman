@@ -123,11 +123,11 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Loaded {
     pub(super) id: JobId,
     version: i64,
-    fingerprint: String,
+    pub(super) fingerprint: String,
     state: String,
-    place: Place,
+    pub(super) place: Place,
     place_since: Millis,
-    started: bool,
+    pub(super) started: bool,
     title: String,
     stream: Option<String>,
     waiting_since: Option<Millis>,
@@ -209,7 +209,7 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
     clippy::too_many_lines,
     reason = "一筆寫入裡先擋、再算、再寫附帶的東西，同一筆交易裡的先後不能換"
 )]
-fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreError> {
+pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreError> {
     let mut row = load(tx, act.job)?;
     // 人看到的那一份（計畫、示意圖、PR 那一版）跟現在的不一樣：他同意的不是現在這份，什麼都不寫。
     // 跟寫入同一筆交易比，中間那一瞬間 AI 交了新版也擋得到。拿掉 tests/store_press_check.rs「版本號一樣、指紋不同」會紅。
@@ -302,8 +302,11 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             Event::SkipAfterMerge { .. } if act.actor.by() != By::Web => {
                 Err(StoreError::Refused(Refusal::NotNow))
             }
-            // 工人不見了、撞額度、問了題只收巡查（程式）送的。
-            Event::Lost { .. } | Event::QuotaHit { .. } | Event::Asked { .. }
+            // 工人不見了、撞額度、問了題、照查到的答案重跑只收巡查（程式）送的。
+            Event::Lost { .. }
+            | Event::QuotaHit { .. }
+            | Event::Asked { .. }
+            | Event::Recover { .. }
                 if act.actor != Actor::Program =>
             {
                 Err(StoreError::Refused(Refusal::NotNow))
@@ -409,6 +412,11 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     }
     if let Some(raw) = &act.changed {
         super::writer::set_alert(tx, ALERT_GUARD_CHANGED, &act.job.to_string(), raw, now)?;
+        // 停下要查原因的那一列記下「不該動的檔變了」：不管查到什麼都等使用者（`checkup::act`）。
+        // 不靠提醒還開著判：提醒能被人按掉。
+        if let Status::WaitingYou { run, .. } = applied.job.status {
+            checkup::hold_tools(tx, act.job, run)?;
+        }
     }
     if let (Some(text), Some((run, _))) = (&act.put_back, closed) {
         let raw = format!(
@@ -508,7 +516,7 @@ fn unseen_ci(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, StoreErr
 
 /// 這一下會合進去（`merges_next`）、卻還有沒談定的事：回要回的錯。
 fn talks_left(tx: &Transaction, row: &Loaded, act: &Act) -> Result<Option<StoreError>, StoreError> {
-    if !matches!(act.event, Event::Approve { .. } | Event::Retry { .. }) || !merging(tx, row)? {
+    if !sends_on(&act.event) || !merging(tx, row)? {
         return Ok(None);
     }
     let left = super::sorted::still_talking(tx, act.job)?;
@@ -527,7 +535,7 @@ fn words_left(
     row: &Loaded,
     act: &Act,
 ) -> Result<Option<StoreError>, StoreError> {
-    if !matches!(act.event, Event::Approve { .. } | Event::Retry { .. }) || !merging(tx, row)? {
+    if !sends_on(&act.event) || !merging(tx, row)? {
         return Ok(None);
     }
     let mut left = super::sorted::to_look_at(tx, act.job)?;
@@ -604,6 +612,14 @@ fn returned_at_gate(
 }
 
 /// 這件現在按核准或重試會不會直接合進去（`merges_next`）。狀態或表讀不回來回 `false`（理由見 `unseen_merge`）。
+/// 停在合併那格時，這件事會讓它往下走：你按的核准、重試，程式照查到的答案重跑（拿掉 `Recover` 那支 recover_flow 紅）。
+fn sends_on(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Approve { .. } | Event::Retry { .. } | Event::Recover { .. }
+    )
+}
+
 fn merging(tx: &Transaction, row: &Loaded) -> Result<bool, StoreError> {
     let (table, job) = match thaw(tx, row) {
         Ok(both) => both,
@@ -1022,7 +1038,7 @@ fn checked(
     })
 }
 
-fn load(conn: &Connection, id: JobId) -> Result<Loaded, StoreError> {
+pub(super) fn load(conn: &Connection, id: JobId) -> Result<Loaded, StoreError> {
     let row = conn
         .query_row(
             "SELECT version, fingerprint, state, place, place_since, started, title, stream, \
@@ -1089,7 +1105,7 @@ fn thaw(tx: &Transaction, row: &Loaded) -> Result<(Table, Job), StoreError> {
 }
 
 /// 讀回一份凍結內容。只讀。
-fn frozen(tx: &Connection, fingerprint: &str) -> Result<Frozen, StoreError> {
+pub(super) fn frozen(tx: &Connection, fingerprint: &str) -> Result<Frozen, StoreError> {
     let body: Option<Vec<u8>> = tx
         .query_row(
             "SELECT body FROM snapshots WHERE fingerprint = ?1",
