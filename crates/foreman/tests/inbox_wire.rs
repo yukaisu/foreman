@@ -16,6 +16,7 @@ use foreman::store::{
     Opening, Publish, PublishOutcome, Published, Rearrange, RearrangeWhat, SettleHow, Settled,
     Shelf, StoreError, SwitchHow, TableRefusal, TookBack, UpgradeOpening, Words,
 };
+use foreman::store::{Gone, SettledDone, SettledGo, SettledLine};
 use foreman::web::pair::PairCode;
 use foreman_core::decide::{Job, Refusal, Status};
 use foreman_core::place::Place;
@@ -354,9 +355,30 @@ fn every_ask() -> Vec<Ask> {
             n: 2,
             said: "可以".to_string(),
         },
+        Ask::SettledTo {
+            job: 1,
+            lines: vec![
+                SettledLine {
+                    line: 1,
+                    said: vec![1, 2],
+                    to: SettledGo::Main {
+                        topic: "搜尋結果的庫存".to_string(),
+                        body: "只顯示有或沒有".to_string(),
+                        replace: true,
+                    },
+                },
+                SettledLine {
+                    line: 2,
+                    said: vec![3],
+                    to: SettledGo::Here {
+                        why: "只有這次示範用".to_string(),
+                    },
+                },
+            ],
+        },
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 40];
+    let mut seen = [false; 41];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -405,6 +427,7 @@ fn every_ask() -> Vec<Ask> {
             Ask::SmallDrop { .. } => 34,
             Ask::JobTalk { .. } => 35,
             Ask::Sorted { .. } => 38,
+            Ask::SettledTo { .. } => 40,
             Ask::EditBrief { .. } => 36,
             Ask::ConclusionSeen { .. } => 37,
         };
@@ -881,6 +904,17 @@ fn all_lines() -> Vec<String> {
             halted: false,
         },
     })));
+    out.push(text(&Reply::Ok(SettledDone {
+        main: 1,
+        here: 1,
+        line: Some("店內找書".to_string()),
+        left: 0,
+        gone: vec![Gone {
+            topic: "排序".to_string(),
+            body: "照書名".to_string(),
+            job: "C903".to_string(),
+        }],
+    })));
     out.push(text(&Reply::<()>::Refused(RESTART.to_string())));
     for e in every_error() {
         out.push(text(&Reply::<()>::Err(e)));
@@ -940,6 +974,7 @@ const SAMPLES: &str = r#"
 {"format":45,"schema":13,"ask":{"sorted":{"job":1,"lines":[{"line":1,"quote":"我再想想","kind":"talking","on":null,"gist":"沒貨的排哪"},{"line":3,"quote":"沒貨的就排後面吧","kind":"settled","on":2,"gist":null}]}}}
 {"format":45,"schema":13,"ask":{"job_talk":{"job":1,"note":"談定：先做手機版","seen":2}}}
 {"format":45,"schema":13,"ask":{"conclusion_seen":{"job":1,"n":2,"said":"可以"}}}
+{"format":45,"schema":13,"ask":{"settled_to":{"job":1,"lines":[{"line":1,"said":[1,2],"to":{"main":{"topic":"搜尋結果的庫存","body":"只顯示有或沒有","replace":true}}},{"line":2,"said":[3],"to":{"here":{"why":"只有這次示範用"}}}]}}}
 {"ok":7}
 {"ok":{"version":4,"job":{"status":{"kind":"done"},"facts":{"n":1},"lists":{},"entries":{"0":1},"backs":{},"feedback":[],"last_run":2,"conflicts":{"0":1},"looked":"ab"},"place":"this_week","started":true}}
 {"ok":{"name":"demo","version":2,"outcome":{"current":{"replaced":null}},"upgrade":{"skipped":{"why":"not_current"}}}}
@@ -959,6 +994,7 @@ const SAMPLES: &str = r#"
 {"ok":{"job":12,"version":9,"what":"示意圖","left":0,"opened":15}}
 {"ok":{"chore":7,"what":"示意圖","from":"工作 12"}}
 {"ok":{"added":4,"changed":1,"talking":2,"taken":{"agreed":true,"halted":false}}}
+{"ok":{"main":1,"here":1,"line":"店內找書","left":0,"gone":[{"topic":"排序","body":"照書名","job":"C903"}]}}
 {"refused":"控制程式的版本跟這支指令不一樣，先重啟控制程式"}
 {"err":{"locked":{"lock_file":"/x/foreman.db.lock"}}}
 {"err":{"too_new":{"file":10,"program":9}}}
@@ -1042,8 +1078,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 45 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 45, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 46 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 46, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

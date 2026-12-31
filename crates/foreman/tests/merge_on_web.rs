@@ -335,6 +335,8 @@ fn the_inbox_has_no_way_to_agree_ahead() {
             // 記下結論給他看過了：不算同意，收掉那一下照樣由他在網頁按。
             "conclusion_seen",
             "sorted",
+            // 交代談定的事去了哪裡：只寫主線查得到的紀錄，不碰任何一種同意。
+            "settled_to",
             "small_drop",
             // 只能把「不用等你按〔開始〕」關掉，不帶開或關：是收回同意，不是先同意。
             "auto_start_off",

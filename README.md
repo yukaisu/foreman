@@ -731,6 +731,31 @@ foreman job said C1024 --file 分類.md
 - 有一行不收，整份都不存，印是第幾行、哪裡不對。結束碼：1 不收或沒有這件，2 寫法不對或這個人不能下，3 有人在寫，4 沒等到回覆（先看有沒有進去再重送）。
 - 引的那句是不是真的在講那件事，程式看不出來；引了哪一句會留著。換了一段對話之後，前一段沒分的引不到，要再說一次。
 
+分成「定了」的，還要交代去哪裡：好幾件工作都要守的寫回主線，之後別的工作查得到；只跟這件有關的寫只管這件。也是編輯器裡的 AI 寫，你不用打：
+
+```
+foreman job settled C1024
+```
+
+列出還沒交代的（哪一條、你哪天說的哪一句）、已經寫回主線的、只管這件的，與這條主線現在有哪些主題。照著寫一份檔，一行一條：
+
+```
+S1、S2 → 寫回主線「搜尋結果的庫存」：只顯示有或沒有；沒貨的排最後面
+S3 → 只管這件：只有這次示範用這一天的資料
+```
+
+```
+foreman job settled C1024 --file 去處.md
+```
+
+應該看到 `記好了：寫回 店內找書 1 條，只管這件 1 條。都交代了。`。
+
+- 只有你說過、分成「定了」的要交代；原話由程式從分好類的那句抄，AI 寫不了。主題最多 40 字、內容 500 字、理由 200 字。
+- 主線已經有同一個主題（去掉結尾括號、全形半形、大小寫都算同一個），沒寫要換掉就不收，印舊的全文、哪天、哪件工作；要換掉就在主題後面加「（換掉舊的）」，還算數的部分自己抄進新的。換掉的不會不見，查得到。拿你比較早說的話去換比較晚說的也不收。
+- 你改了那一條（改成不要了、還在談、換內容），靠它寫回的那條就不算了，也不會退回更早定的；改了內容要重新交代。同一行寫了好幾條，只動一條，整行都要重新交代。AI 自己寫錯重寫的（換主題、改成只管這件），當成沒寫過，被它蓋掉的舊定案會回來。存完之後有主題變成沒有定案，會印「「<主題>」現在沒有定案：以前是 …」。
+- 工作還沒有主線也照樣交代，記在那件上；之後補上主線就列進那條。做完、放棄的工作也收。這一版還沒有擋住沒交代就結束。
+- 有一行不收，整份都不存。結束碼同 `job said`。
+
 不做了就放棄，一定要寫原因。上面那件已經走完、不能再放棄，另開一件來試：
 
 ```
@@ -974,7 +999,7 @@ foreman board undo
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`mainline set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`mainline set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
 | `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
@@ -983,7 +1008,7 @@ foreman board undo
 
 〔子線計畫審過就直接做〕、〔做到好〕沒有指令，只收你在網頁按的。
 
-只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`job takeover`、`job said`（不帶 `--file`）、`small list`、`upgrade show`、`table list`、`board show`、`stats` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
+只讀的指令（`job show`、`job list`、`job blocks`、`job discuss`、`job takeover`、`job said`、`job settled`（都不帶 `--file`）、`small list`、`upgrade show`、`table list`、`board show`、`stats` 這類）不認人。網頁上的按鈕不經這張表，靠配對。不收時印一句 `不收：這是工作裡的 AI 下的指令（…）` 或 `不收：這是編輯器裡的 AI 下的指令（…）`，括號裡是怎麼認出來的，結束碼 2，什麼都沒寫；要做就請你在自己的終端機下，或在新首頁按。
 
 `project set` 編輯器裡的 AI 下的也收，但不能讓「改到就要你本人按〔合併〕」的檔（`--only-you`）變少：改短、換成別的寫法、清掉、把專案換到別的 repo（只用本機的專案換資料夾、接上遠端也算），都印 `不收：這樣登記之後，改到 bin/wf* 就不會等使用者按〔合併〕了…`，結束碼 2，什麼都沒寫。加長它收。
 
@@ -1836,6 +1861,8 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 第 53 版在 `chat` 加 `must_sort`：你在〔對話〕說的這則要不要有人分類。升級前說的都不用，正在做的工作不會因為換版突然合不了。要退的做法同第 50 版。
 
 第 54 版加三張表：`mainlines`（有哪些主線）、`mainline_projects`（哪個專案屬於哪條，一個專案最多一條）、`mainline_olds`（舊看板的主線代號與原本的名字現在算哪條），寫它們的只有 `store/mainline.rs`（指令 `foreman mainline set`，見〈專案〉）。升上來時是空的：一條都沒登記，開工作不查主線。要退的做法同第 50 版。
+
+第 55 版加兩張表：`mainline_settled`（寫回主線的定案，一次一列）、`settled_to`（談定的每一條去了哪裡：寫回的那列，或只管這件的理由），都只加不改（`mainline_settled.over` 記寫入當下換掉了哪一列，在寫入那筆交易裡補上），寫它們的只有 `store/settled.rs`（指令 `foreman job settled`，見〈用指令操作工作〉）。主線不存，讀的時候照工作的主線現查。升上來時是空的，要退的做法同第 50 版。
 
 **工作的編號**：`C` 改程式、`T` 討論、`M` 量測（含程式自己開的查專案、步驟表改版）、`P` 寫文件與統籌工作。給了就不變，改種類也不變；只有一種情況會換：從舊看板搬來、又整批退回去的，同一條再搬一次時，原號給新搬的那件。
 

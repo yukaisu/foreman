@@ -86,6 +86,8 @@ pub(super) mod pace;
 pub(super) mod rearrange;
 #[path = "reopen.rs"]
 pub(super) mod reopen;
+#[path = "settled.rs"]
+pub(super) mod settled;
 #[path = "waits.rs"]
 pub(super) mod waits;
 
