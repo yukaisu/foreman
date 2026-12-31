@@ -2238,7 +2238,7 @@ pub struct TidyWrite {
     /// 記 `retry` 時算好的下次派的時間（記的時間加 `tidy_retry`）；其他狀態不看。
     /// 寫 `retry` 的那幾處都走 `worker/watch.rs` 的 `tidy_write`，由它填，漏填 `tests/drop_tidy_flow.rs` 會紅。
     pub next_at: Option<Millis>,
-    /// 記 `todo` 時一定要帶：（存好之後那句, 幾點可以刪），同一筆寫進 `saved`、`delete_at`（`migrations/060_tidy_keep.sql`）。
+    /// 記 `todo` 時一定要帶：（存好之後那句, 幾點可以刪），同一筆寫進 `saved`、`delete_at`（`migrations/061_tidy_keep.sql`）。
     /// 沒帶就拒寫（`StoreError::TidyNotSaved`）；其他狀態不看、不動這兩欄。
     pub kept: Option<(String, Millis)>,
 }

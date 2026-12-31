@@ -92,8 +92,9 @@ use std::collections::BTreeMap;
 /// 47：改工作多 `why`（改主線的原因），`MainlineDone` 多 `filled`、`skipped`（登記時補上主線的工作）。
 /// 48：`SortDone`、`SettledDone` 多 `done`、`at_wrap_up`（交代完、分類改完讓停在收尾的工作結束），`StoreError` 多 `SettledLeft`。
 /// 49：`StoreError` 多 `Lent`（拿到編輯器改的這段時間不收）。
-/// 50：`StoreError` 多 `TidyNotSaved`（收尾記要刪卻沒帶存好的那句與幾點刪）。
-pub const FORMAT: u32 = 50;
+/// 50：多了設專案產出放哪的要求（`ProjectOutputs`，回原本設的）。
+/// 51：`StoreError` 多 `TidyNotSaved`（收尾記要刪卻沒帶存好的那句與幾點刪）。
+pub const FORMAT: u32 = 51;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -303,6 +304,11 @@ pub enum Ask {
     AutoStartOff {
         project: String,
     },
+    /// 設、清一個專案的產出放哪（`dir` 是絕對路徑，`None` 是清掉）：不動工作，沒有版本號可比。
+    ProjectOutputs {
+        project: String,
+        dir: Option<String>,
+    },
     /// 登記一條主線：不動工作，沒有版本號可比。
     SetMainline(MainlineSet),
 }
@@ -319,6 +325,7 @@ impl Ask {
             | Ask::WebOff
             | Ask::SetProject(_)
             | Ask::AutoStartOff { .. }
+            | Ask::ProjectOutputs { .. }
             | Ask::SetMainline(_)
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
@@ -399,6 +406,7 @@ impl Ask {
             Ask::SettledTo { .. } => "交代談定的事",
             Ask::SmallDrop { .. } => "拿掉小事清單的一件",
             Ask::AutoStartOff { .. } => "改回要等你按〔開始〕",
+            Ask::ProjectOutputs { .. } => "設產出放哪",
             Ask::SetMainline(_) => "登記主線",
         }
     }
@@ -429,6 +437,7 @@ impl Ask {
             | Ask::SmallDrop { .. }
             | Ask::Rearrange { .. }
             | Ask::AutoStartOff { .. }
+            | Ask::ProjectOutputs { .. }
             | Ask::SetMainline(_)
             | Ask::WebOff => is(Kind::Open),
             // 標上只會多停一次，誰都能標；拿掉等於替使用者說「不用看」。

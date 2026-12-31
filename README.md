@@ -1006,7 +1006,7 @@ foreman board undo
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`mainline set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
 | `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
@@ -1748,7 +1748,7 @@ AI 用讀寫檔工具碰不到資料夾以外的地方，直接下指令（含 `
 - 分支還停在開分支時的那一版，主分支後來卻拿掉了它：推上去會把拿掉的東西又放回 GitHub。
 - 還沒推的改動裡有 `.github/` 的檔、GitHub 上那條分支還沒有：不推，因為推上去 GitHub 就可能照新的設定跑。那一行寫還有幾個提交、怎麼抓回你的 repo。所有步驟表都這樣；早就推過、這次只剩別的檔沒推的照推。
 
-收尾不是步驟表的動作，步驟表不能用它；做到哪記在資料檔的 `tidies` 表（第 18 版加的；第 19 版加了連不上時試了幾次、第一次的時間、下次派的時間三欄，見〈程式格子重試時〉；第 60 版加了存好的那句 `saved` 與幾點可以刪 `delete_at`，`delete_at` 有值就是在等第 4 步），不動工作本身、不讓版本號加一。資料檔重建、編號從頭算後磁碟上的舊工作資料夾（歸屬記號對不上的）不碰，只記「不是這件工作的，沒動」。一天後資料夾就不在了，推過的分支還在 GitHub 上。放棄的工作要自己接著做：到你那份 repo 下 `git fetch origin <分支>`、`git switch <分支>`，改完自己開 PR。要交給 foreman：另開一件，它從最新的主分支重做，把那條分支的名字寫進說明（開工作不能指定從哪條分支開始）。這一版之前就放棄的工作不會補收，照下面手動清。
+收尾不是步驟表的動作，步驟表不能用它；做到哪記在資料檔的 `tidies` 表（第 18 版加的；第 19 版加了連不上時試了幾次、第一次的時間、下次派的時間三欄，見〈程式格子重試時〉；第 61 版加了存好的那句 `saved` 與幾點可以刪 `delete_at`，`delete_at` 有值就是在等第 4 步），不動工作本身、不讓版本號加一。資料檔重建、編號從頭算後磁碟上的舊工作資料夾（歸屬記號對不上的）不碰，只記「不是這件工作的，沒動」。一天後資料夾就不在了，推過的分支還在 GitHub 上。放棄的工作要自己接著做：到你那份 repo 下 `git fetch origin <分支>`、`git switch <分支>`，改完自己開 PR。要交給 foreman：另開一件，它從最新的主分支重做，把那條分支的名字寫進說明（開工作不能指定從哪條分支開始）。這一版之前就放棄的工作不會補收，照下面手動清。
 
 **怎麼手動清**：工作已經做完或放棄、分支上的東西不要了（或已經推上去）才刪。先停掉控制程式或確定那件工作沒在跑，再刪四樣：
 
@@ -1765,14 +1765,17 @@ rm -rf "$DATA/foreman.db-work/j$JOB" "$DATA/foreman.db-repos/j$JOB" \
 AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的產出資料夾，網頁點開那件工作的「產出」「示意圖」兩塊列得出來、點得開，VSCode 也找得到。工作做完或放棄後都留著，不自動刪。
 
 ```
-~/workspace/foreman-outputs/12-匯出待辦清單/     ← 工作編號加標題前 30 個字（裝成服務時的預設位置）
+~/workspace/tooling-outputs/lines/C1038-匯出待辦清單/  ← 編號加短名；專案設了產出位置放它的 lines/，沒設放 --outputs
   對照表.csv、測試截圖.png                       ← AI 放進自己那份最上層 foreman-to-user/ 的檔；同名的用新的蓋掉，你改過的除外
   回覆草稿.md、回覆草稿-2.md                      ← 你改過 回覆草稿.md，AI 重交的另存成 -2；號碼最大的是 AI 最新的一份
   mockups/1/首頁-桌機.png、首頁-手機.png          ← 第 1 版示意圖
   mockups/2/…                                    ← 退回重畫的第 2 版，第 1 版照留
 ```
 
-- 放哪：`run --outputs <資料夾>`；沒給放資料檔旁邊的 `<資料檔名>-outputs/`（試跑與測試用）。`service install` 沒給 `--outputs` 時放 `~/workspace/foreman-outputs/`。改了位置，舊工作照舊放在原來那裡。資料夾的名字開了就不變，之後改標題不跟著改。
+- 放哪：專案設了產出位置的，開在 `<那個資料夾>/lines/`，跟舊看板同一處：`foreman project outputs foreman ~/workspace/tooling-outputs`，應該看到 `記好了：foreman 之後新工作的產出放在 …/tooling-outputs/lines/（原本沒設…）`。設之前先在那裡試寫、試建硬連結，不行就不收、印原因；資料夾本身要先在（不替你建，免得打錯字多一個）。`foreman project outputs` 不帶參數列出各專案放哪，`<專案> --none` 清掉。「不分專案」沒有登記 repo 也能設，專案名要是登記過或開過工作的。你本人與編輯器裡的 AI 能設，工作裡的 AI 不行。
+  沒設的放 `run --outputs <資料夾>`；沒給放資料檔旁邊的 `<資料檔名>-outputs/`（試跑與測試用）。`service install` 沒給 `--outputs` 時放 `~/workspace/foreman-outputs/`。改了位置（`--outputs` 或專案的設定），舊工作照舊放在原來那裡。控制程式起來時只試寫 `--outputs`；某個專案設的位置後來寫不進去，只有那一件停下（同下面「放不進去」）。
+- 名字：`<編號>-<短名>`，例 `C1038-匯出待辦清單`。短名照舊看板的規則：拿掉開頭的 `feat(範圍):`、切在第一個「，：（(」之前、只留文字數字底線與 `-`、最多 30 字；沒有冒號、括號，聊天裡的連結點得開。還沒編到號的寫 `工作<內部數字>-<短名>`。那一層已經有叫 `<編號>` 或 `<編號>-…` 的資料夾（從舊看板搬來的同一件）就直接用它，裡面原有的檔不會被蓋（見下面「你改過的檔不會被蓋掉」）。名字開了就不變，之後改標題不跟著改。
+- 你放給 AI 看的檔：專案設了產出位置、那裡最上層有 `上傳/` 資料夾時，每一格題目多一段寫它在哪，請 AI 在目標、說明或你的話提到檔案時才去找，要開圖片或 PDF 先複製到自己那份的 `foreman-from-user/`，檔名與內容不寫進 PR。題目不列檔名（裡面可能有私人檔）；AI 寫不進去靠本機保護清單（產出資料夾只准讀）。
 - AI 怎麼交：題目每格都說「截圖、報告放進 `foreman-to-user/`」，AI 說這格做完時程式收那裡最上層的檔。子資料夾、捷徑（`foreman-to-user` 本身是捷徑也算）、讀不了的、超過 500 MB 的、名字是 `mockups` 或點開頭的，同一段對話請 AI 改一輪，改完還有這格算不過。每一格開始前清空 `foreman-to-user/`，上一格的舊報告不會再送一次。這個資料夾與下面的 `foreman-from-user/` 都不進工作分支、不用列進改檔清單。
 - 你改過的檔不會被蓋掉：程式放好每一份都記下大小與修改時間（`output_files` 表）。之後 AI 交同名的檔時，硬碟上那份的大小或修改時間跟記的不一樣（你改過），或那個名字上的檔不是程式放的（例如從舊看板搬來的），就不碰它，新的另存成 `回覆草稿-2.md`；`-2` 也被你改過就存 `-3`，以此類推。AI 直接交 `回覆草稿-2.md` 這種名字也認得出是同一份草稿的下一版。同一次交件裡把給它看的舊稿原樣放回來的，不會多放一份。結論（`結論.md`）也一樣，最新的是號碼最大的那份。
   你改過之後退回重寫，那一格不管本來看不看前面的檔，都會在 `foreman-from-user/outputs/` 拿到產出資料夾的副本，題目多一句「使用者改過這幾份：回覆草稿.md。要重寫時從他改過的那份接著改」。只點名比「AI 上一次交這份草稿的那次執行」開始得晚改的：AI 照你改的交了 `-2`、你沒再改就退回，題目不再點名舊稿，AI 接著 `-2` 寫；AI 重寫途中你才存的，下次會點名。只看大小與修改時間、不比內容：誤判只會多存一份，不會蓋掉。只有一種情況會被蓋：程式判定「沒改過」到換上新檔之間那幾微秒你剛好存檔，機率太小先不處理。這一版之前就放好的檔沒有紀錄，AI 再交同名檔時一律另存。
@@ -1781,7 +1784,7 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 - 改完的畫面（步驟表寫 `gives = ["shots"]` 的那格交的）放同一個 `mockups/<n>/`，版號接著示意圖往上數。之後的 AI 拿到的那份在 `foreman-from-user/shots/`；拍圖那格自己不給，免得直接交上一輪的。
 - 先放檔再記帳：資料檔說有第 n 版示意圖，圖就一定在 `mockups/<n>/`。放到一半被砍，重來時版號一樣、整版蓋掉重放。
 - 放不進去（磁碟滿、權限不對）：控制程式起來時先試寫一次、試建一個硬連結，不行就不啟動，印 `產出資料夾 … 寫不進去：…`（或 `不能建硬連結`，例如 exFAT、部分網路磁碟）、結束碼 2。跑到一半才放不進去，每秒再試，約一分鐘還不行那一格停下等你，原因寫路徑與系統的錯誤；處理好之後按再試，AI 重交一次。
-- 暫存處：檔先由工人複製到產出資料夾上層的 `.foreman-staging/`，巡查再用硬連結放進去，大檔不拖慢別件工作；放好就刪。收尾也會清掉這件工作留下的。
+- 暫存處：檔先由工人複製到產出資料夾上層的 `.foreman-staging/`（上層是 `lines/` 時放再上一層，舊看板才不會把它當成一條線），巡查再用硬連結放進去，大檔不拖慢別件工作；放好就刪。收尾也會清掉這件工作留下的。
 
 ## 資料檔
 
@@ -1904,6 +1907,8 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 第 56 版在 `checks` 加 `left_to`：那次跑檢查留給 GitHub 跑的關名（JSON 字串陣列），`[]` 是什麼都沒留，有名字就要在 PR 上逐台核對；空的（這版之前的列、合併那格在這台重跑的列）不當名單。舊資料不補。要退的做法同第 50 版。
 
 第 59 版加 `output_files`：產出資料夾最上層每一份放好的檔一列（真的檔名、AI 交的原名、第幾份、放好時的大小與修改時間、哪次執行放的），巡查放好檔之後記（`Ledger::OutputFiles`），同一個檔名被 AI 重交、蓋掉時整列換成新的。看得出你改過沒有，見〈產出資料夾〉。舊資料不補：這一版之前放好的檔一律當成不是程式放的、不蓋。要退的做法同第 50 版。
+
+第 60 版加 `project_outputs`：各專案的產出放哪（專案名、資料夾、設的時間），`foreman project outputs` 寫。不綁 `projects`：「不分專案」沒有登記 repo 也能設。沒有列的專案照舊放 `--outputs`。要退的做法同第 50 版。
 
 **工作的編號**：`C` 改程式、`T` 討論、`M` 量測（含程式自己開的查專案、步驟表改版）、`P` 寫文件與統籌工作。給了就不變，改種類也不變；只有一種情況會換：從舊看板搬來、又整批退回去的，同一條再搬一次時，原號給新搬的那件。
 

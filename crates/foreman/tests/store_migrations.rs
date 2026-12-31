@@ -283,8 +283,12 @@ const PINNED: &[(&str, &str)] = &[
         "e5e2bd6afa100435cbea9e8ca4d0767af675f4c0c943754b4eaf2b7335438a6b",
     ),
     (
-        "060_tidy_keep",
-        "3b8329eacd0c20e55b89fedcba16c77a361c328c2cd47fb9846a30685ad82efb",
+        "060_project_outputs",
+        "f5bb7c2be6b9ba9c6775caa5c9cda9b1aae808e3627baf7aca1b62b6e9774a5d",
+    ),
+    (
+        "061_tidy_keep",
+        "ff7e064382307c5bf7ba833ce0644310c4f9c6987f9fbc7c9b8d43a2ca0ab2e4",
     ),
 ];
 
@@ -413,6 +417,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (58, BUILT_V18),
     (59, BUILT_V18),
     (60, BUILT_V18),
+    (61, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1640,6 +1645,11 @@ fn build_sample(db: &Path) -> String {
             write,
         })
         .unwrap();
+        // 各專案的產出放哪（第 60 版起）：一個設了又改、一個設了又清掉。
+        h.project_outputs("p", Some("/work/old-outputs")).unwrap();
+        h.project_outputs("p", Some("/work/p-outputs")).unwrap();
+        h.project_outputs("不分專案", Some("/work/x")).unwrap();
+        h.project_outputs("不分專案", None).unwrap();
         // 對話（第 20 版起有程式寫）：在跑那件你說一句、AI 讀到了，AI 說了一段、在做什麼記上。
         h.mark(MarkAct::Say {
             job: 2,
