@@ -657,7 +657,7 @@
 | B54 變成工作（每日整理） | `digest_to_job` | 難 | 否 | 開一件「討論」放在「以後」，不會自己開始；同一則、同一個網址已經有沒放棄的就不再開（回應的 `job` 是 null）。三顆時機都沒選時順便記成「有空再看」 | — | — | `{item}` | 有 |
 | B55 子線審過就自己合 | `children_merge_pass` | 可 | 否 | 同一顆取消勾 | 加一 | — | `{on}` | 有 |
 | B56 補模型 | `model_set` | 難 | 否 | — | 不變（工作沒有模型欄） | — | `{model}` | 有 |
-| B57 方向對… | `direction_ok` | 難 | 否 | 小修的〔開始〕（`confirm_start`）也是這顆。工作有 `label_pass` 時 `input` 多帶 `{plan_pass: true}`：同一筆照標籤勾上〔計畫審過就直接做〕，歷史記成按〔方向對〕時一起勾的；不該勾（那行字不該出現）卻帶了，整次不收（`refused`），方向也沒核准 | 加一 | `{direction}` | — | 有 |
+| B57 方向對… | `direction_ok` | 難 | 否 | 小修的〔開始〕（`confirm_start`）也是這顆。工作有 `label_pass` 時 `input` 多帶 `{plan_pass: true}`：同一筆照標籤勾上〔計畫審過就直接做〕，歷史記成按〔方向對〕時一起勾的；不該勾（那行字不該出現）卻帶了，整次不收（`refused`），方向也沒核准；本來就不會停的（開著〔做到好〕、指揮線放行、風險低）略過記號照常核准 | 加一 | `{direction}` | — | 有 |
 | B58 改方向 | `direction_change` | 難 | 否 | `confirm_start` 也有 | 加一 | `{direction}` | `{text}` | 有 |
 | B59 補資料 | `fact_give` | 難 | 否 | 數字格只收整數，不合回做不了 | 加一 | `{fact}` | `{value}` | 有 |
 | B60 照樣做完剩下的 | `children_go_on` | 難 | 否 | — | 加一 | — | — | 有 |

@@ -263,7 +263,7 @@ pub(super) fn granted(what: GrantWhat, on: bool) -> Note {
 /// 要在算下一步之前叫（走過方向那關就判不出來），寫 `grants` 也在這裡；後面被拒時整筆交易丟掉。
 /// 不收回 `NotNow`，交給 `checked` 先比版本號。只收網頁按的核准：指令、程式（以後的代按也一樣）帶了都不收。
 /// 卡上沒畫那行字、卻本來就不會停的（畫面開著時上面的統籌工作剛勾上，版本號不變）：略過記號照常核准，跟他看到的一樣不停。
-/// 拿掉判斷 `tests/store_grant_pass.rs`「標了懂透硬送」會紅。
+/// 拿掉判斷 `tests/store_look.rs` 的 `a_light_label_passes_the_plan_after_direction_ok_on_the_card`（懂透硬送）會紅。
 pub(super) fn tick_by_label(
     tx: &Transaction,
     now: Millis,
