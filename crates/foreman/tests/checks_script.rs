@@ -1605,14 +1605,16 @@ fn a_test_that_runs_alone_weighs_a_whole_machine() {
         "scripts/long-tests.mjs",
         &set_table(&list, "SECONDS", seconds),
     );
-    // 單獨跑清單照真腳本那一行的寫法換內容：真腳本改了寫法、挑的那支認不得時，這裡要紅。
+    // 拿真腳本那一行、只把第一個名字換成 t5：引號、分隔照原樣，真腳本改了寫法、挑的那支認不得時，這裡要紅。
     let real = std::fs::read_to_string(repo_file("scripts/test-parallel.sh")).unwrap();
     let line = real.lines().find(|l| l.starts_with("alone=(")).unwrap();
-    assert!(line.ends_with(')'), "{line}");
-    s.write(
-        "scripts/test-parallel.sh",
-        &format!("{TESTS_SH}alone=(t5)\n"),
-    );
+    let first = line["alone=(".len()..]
+        .trim_start_matches(['"', '\''])
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .next()
+        .unwrap();
+    let line = line.replacen(first, "t5", 1);
+    s.write("scripts/test-parallel.sh", &format!("{TESTS_SH}{line}\n"));
     s.commit("多幾支測試");
     s.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     s.write("crates/foreman/src/store/mod.rs", "// 改了\n");

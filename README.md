@@ -169,7 +169,7 @@ node scripts/batch.mjs ci
 1. 慢在測試：把最久的那個測試檔拆成兩個，登記到 `tests/all/main.rs`；秒數跟 `scripts/long-tests.mjs` 的 `SECONDS` 差很多時一起改，分台才分得勻。查 GitHub 上一輪各檔花幾秒，拿兩三輪取中間的填：
 
    ```
-   gh run view <那一輪的編號> --log | grep -aoE '過 +[0-9.]+ 秒  foreman[a-z-]*/[a-z_0-9]+' | sort -k2 -nr | head -30
+   gh run view <那一輪的編號> --log | grep -aoE '過 +[0-9.]+ 秒  foreman[a-z-]*/[a-z_0-9]+' | sort -k2 -nr | awk '$2 >= 10'
    ```
 2. 慢在編譯測試：看那一台「拿編好的外部套件」那步有沒有拿到。沒拿到就看 `外部套件` 那份設定（`packages.yml`）最近一次有沒有成功。它在 main 上把外部套件編好存起來，套件有變時存新的，另外每天看一次還在不在；PR 只拿不存，拿不到就從零編，多二、三十秒。
 3. 慢在瀏覽器：看是哪一份最久、它結尾印的「最久的 5 段」，照著調 `scripts/web-check.mjs` 的 `SECS`，讓幾份差不多久；再不行才多分一份（`ci.yml` 的 `browser`）。
