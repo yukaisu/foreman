@@ -1,18 +1,19 @@
-//! GitHub 上沒有這一版的檢查結果時，拿這台電腦整套跑過同樣內容、過了的結果代替。兩種（`Gap`）：付款失敗或到花費上限、
-//! 沒開機器跑（`no_machine.rs`）；專案根本沒有自動檢查（`no_ci.rs`）。
+//! GitHub 上沒有這一版的檢查結果時，拿這台電腦整套跑過同樣內容、過了的結果代替。三種（`Gap`）：付款失敗或到花費上限、
+//! 沒開機器跑（`no_machine.rs`）；專案根本沒有自動檢查（`no_ci.rs`）；留給 GitHub 跑的關有幾台沒跑（`left.rs`）。
 //! 等檢查（`wait_ci`）與合併（`merge`）共用 `stand_in`：這兩種要當成過，只准走這裡
 //! （`tests/github_local_pass.rs` 與 `tests/github_no_checks.rs` 每一種不成立各有一列，兩格都跑）。這裡不跑檢查，只認「跑檢查」那格
 //! 或合併那格（`merge.rs` 的 `rerun`）跑出來的結果。
 //!
 //! 照順序查，任一項不成立或查不出來就停下、寫為什麼，不合。只有第 4 項不成立時，合併那格改成在這台電腦重跑（`Stand::Rerun`），
-//! 而且要第 5 項也成立才跑：不該跑的先擋掉，免得跑了二十分鐘才說不准合。
+//! 而且要第 5 項也成立才跑：不該跑的先擋掉，免得跑了二十分鐘才說不准合。第 4 項只因為「那次只查了排版和語法」不成立、
+//! 缺口是留給 GitHub 的沒跑或付款那種時，等檢查那格不停下，先放行（`Stand::Later`），測試由合併那格在這台補跑。
 //! 第 3 項之後、第 4 項之前先看反過來的：等檢查那格的派工單帶了「最近一次整套沒過」（`local_red`），內容跟 PR 這一版一模一樣、
 //! 之後沒重新登記過 → 直接當沒過（`Stand::Red`），不問 GitHub 准不准合：多半是合併那格剛檢查完退回來的，再等也不會好。
 //! 1. 沒開機器的，每一關都是付款那句。別關跑完了沒在 `settle` 就擋過了。沒有自動檢查的由叫的一方先問過 `no_ci::look`。
 //! 2. 專案登記了檢查腳本，這次沒改到它：跑的一律是主分支那一版，新版還沒人驗過。
 //! 3. 沒改到 `.github/`：GitHub 上的檢查設定，腳本驗不到。
 //! 4. 手上有能用的結果：最近一次整套的結論是過、從那次開跑起沒重新登記過、那次跑的內容跟 PR 這一版一模一樣
-//!    （比 `tree_of`：推之前會把提交壓成一顆，編號不同、內容相同）。
+//!    （比 `tree_of`：推之前會把提交壓成一顆，編號不同、內容相同），而且那次不是只查排版和語法（腳本沒留東西給 GitHub）。
 //! 5. 重問一次 GitHub：還是這一版、沒有自動檢查的仍一個檢查都沒有（變了就等一輪重判），而且沒擋這張 PR（`mergeStateStatus`，不認得的字一律停）。
 //! 6. 這一版在 PR 留過言。沒有就查金鑰、留言，然後等一輪：查金鑰最久兩分鐘，手上的檢查已經舊了，
 //!    下一輪整個重問、重查一遍才算數。留言認裡面藏的記號，被砍重來、換到合併那格都不會再留一則。
@@ -42,6 +43,8 @@ pub(super) enum Gap {
     NotStarted(Off),
     /// 專案沒有自動檢查（`no_ci::look` 說的）。
     NoChecks,
+    /// 留給 GitHub 跑的關有幾台沒跑（`left.rs`）：帶那幾台的名字。
+    NotRun(Vec<String>),
 }
 
 impl Gap {
@@ -51,6 +54,13 @@ impl Gap {
             return stopped(number, off, why, more);
         }
         let why = why.map(|w| format!("{w}\n")).unwrap_or_default();
+        if let Gap::NotRun(names) = self {
+            return Step::done(broken(format!(
+                "PR #{number}：{NOT_RUN}：{}。\n{why}到 PR 頁的 Checks 看這幾台為什麼沒跑（被跳過、一直排隊），處理好按 Re-run jobs，看到開始跑了再{AGAIN}。\
+                 要在這台電腦重跑檢查：按〔送回去修〕，會從寫程式那步重走。",
+                names.join("、")
+            )));
+        }
         // `no_machine::stopped` 一關都沒跑過時不提自己合，這裡提：那邊處理好付款 GitHub 就會跑，這邊永遠不會，不寫就沒有路走。
         // 只有完全沒人檢查過、還有別的路的不提。
         let next = match more {
@@ -83,11 +93,29 @@ impl Gap {
         match self {
             Gap::NotStarted(_) => "GitHub 沒有開機器",
             Gap::NoChecks => NO_CI,
+            Gap::NotRun(_) => NOT_RUN,
         }
     }
 }
 
 const NO_CI: &str = "這個專案在 GitHub 上沒有自動檢查";
+const NOT_RUN: &str = "GitHub 沒有跑留給它的測試";
+
+/// 手上的結果為什麼不能代替（`usable`）。
+pub(super) enum Not {
+    /// 那次只查了排版和語法，測試留給 GitHub：內容一樣也不算測過。排在最後查，走到這裡就只差這一樣。
+    OnlySyntax,
+    Other(String),
+}
+
+impl Not {
+    pub(super) fn text(&self) -> &str {
+        match self {
+            Not::OnlySyntax => "這台電腦那次只查了排版和語法，測試留給 GitHub 跑",
+            Not::Other(why) => why,
+        }
+    }
+}
 
 /// 這台電腦的結果能不能代替 GitHub 沒跑的檢查。
 pub(super) enum Stand {
@@ -99,6 +127,9 @@ pub(super) enum Stand {
     Red(Vec<String>),
     /// 只差沒有能用的結果：在這台電腦跑一次。只有合併那格會拿到，等檢查那格照舊停下。
     Rerun,
+    /// 這台電腦那次只查了排版和語法、內容跟這一版一樣，GitHub 又沒跑測試：先放行，合併那格在這台跑完測試才合。
+    /// 只有等檢查那格會拿到（合併那格同樣情況拿 `Rerun`）。
+    Later,
 }
 
 /// 見檔頭。`at` 是 PR 現在那一版；`fresh` 是這次執行剛跑過的結果（合併那格才有），有就用它、不用派工單帶的；`posted` 是這次執行替哪一版留過言，GitHub 的清單晚一點才列出來時不會每一輪再留一則。
@@ -143,7 +174,11 @@ pub(super) fn stand_in(
     if let Err(why) = &found
         && ctx.action != MERGE
     {
-        return stop(Some(&no(why)), More::NoResult);
+        // 專案沒有自動檢查的不走這條：GitHub 永遠不會跑，留給它的測試沒人跑。
+        if matches!(why, Not::OnlySyntax) && !matches!(gap, Gap::NoChecks) {
+            return Ok(Stand::Later);
+        }
+        return stop(Some(&no(why.text())), More::NoResult);
     }
     let n = number.to_string();
     let no_checks = matches!(gap, Gap::NoChecks);
@@ -272,9 +307,9 @@ pub(super) fn usable<'a>(
     ctx: &'a Ctx,
     at: &str,
     fresh: Option<&'a LocalPass>,
-) -> Result<Result<&'a LocalPass, String>, String> {
+) -> Result<Result<&'a LocalPass, Not>, String> {
     let control = &ctx.ws.control;
-    let no = |why: &str| Ok(Err(why.to_string()));
+    let no = |why: &str| Ok(Err(Not::Other(why.to_string())));
     let Some(local) = fresh.or(ctx.gh_order.local.as_ref()) else {
         return no("最近一次專案登記的檢查沒有過，或還沒跑過");
     };
@@ -289,6 +324,11 @@ pub(super) fn usable<'a>(
             "這台電腦檢查過的內容跟 PR 現在這一版（{}）不一樣",
             short(at)
         ));
+    }
+    // 排最後：走到這裡才知道只差「沒跑測試」這一樣。也擋住付款那條路：不擋的話，沒人測過的內容會被當成測過。
+    // 拿掉這段 tests/github_left.rs 會紅。
+    if !local.left.is_empty() {
+        return Ok(Err(Not::OnlySyntax));
     }
     Ok(Ok(local))
 }
@@ -321,6 +361,13 @@ fn comment(at: &str, gap: &Gap, script: &str, l: &LocalPass, sign: &str) -> Stri
             )
         }
         Gap::NoChecks => (NO_CI.to_string(), String::new()),
+        Gap::NotRun(names) => {
+            let names: Vec<String> = names.iter().map(|n| code(n)).collect();
+            (
+                format!("GitHub 沒有跑這一版留給它的測試（{}）", names.join("、")),
+                String::new(),
+            )
+        }
     };
     format!(
         "{cause}，foreman 改看跑 foreman 那台電腦上的結果：過了。\n\n\

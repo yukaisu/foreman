@@ -266,6 +266,10 @@ const PINNED: &[(&str, &str)] = &[
         "055_mainline_settled",
         "d273481aa44042bdfcb83e5480c6fbd657b448664bda6a5af72c2b591f275269",
     ),
+    (
+        "056_checks_left",
+        "d07711b6801dd996ecd59cc92c7204e2ddfa1c5ee9cc9cbeae2694248fa23065",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -388,6 +392,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (53, BUILT_V18),
     (54, BUILT_V18),
     (55, BUILT_V18),
+    (56, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1498,6 +1503,8 @@ fn build_sample(db: &Path) -> String {
             full: Some(true),
             script_changed: Some(false),
             outcome: Some("stopped".to_string()),
+            // 第 56 版起：腳本留給 GitHub 的關名。
+            left_to: Some(vec!["rust (1)".to_string()]),
         });
         let reason = "t_flaky 這件工作第二次時好時壞".to_string();
         h.apply(Act {

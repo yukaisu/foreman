@@ -49,6 +49,8 @@ pub struct CheckSaid {
     pub script_changed: Option<bool>,
     /// `passed`、`failed`、`stopped`；看不出來是空的。
     pub outcome: Option<String>,
+    /// 留給 GitHub 跑的關名（`CheckFacts::left`）；空的是舊的結果檔與合併那格的重跑，存成 `NULL`。
+    pub left_to: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

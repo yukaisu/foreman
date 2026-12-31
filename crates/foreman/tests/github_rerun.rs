@@ -263,6 +263,8 @@ fn a_moved_main_is_checked_here_and_merged() {
             // 交回的是最後一次的結果；測試只拿得到誘餌登入。
             let checks = done.checks.unwrap();
             assert_eq!((checks.head, checks.full), (pr.head, true));
+            // 重跑不記名單（`None`），不是「什麼都沒留」（`Some([])`）：名單照跑檢查那格那次的算。
+            assert_eq!(checks.left, None, "合併那格的重跑記下了名單");
             assert_eq!(done.report.unwrap().total, 3);
             let decoy = order.dir.unwrap().join(foreman::worker::decoy::DIR);
             let gh = std::fs::read_to_string(r.runs().join("gh")).unwrap();

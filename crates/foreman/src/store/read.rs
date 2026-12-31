@@ -961,7 +961,7 @@ impl Reader {
                    (SELECT count(DISTINCT value) FROM json_each(c.flaky)), coalesce(c.script_changed, 1), \
                    coalesce((SELECT p.updated_at >= r.started_at FROM runs r JOIN jobs j ON j.id = r.job_id \
                      JOIN projects p ON p.name = j.project WHERE r.job_id = c.job_id AND r.run = c.run), 1), \
-                   c.at, coalesce(c.outcome, ''), c.red \
+                   c.at, coalesce(c.outcome, ''), c.red, coalesce(c.left_to, '[]') \
                    FROM checks c WHERE c.job_id = ?1 AND c.place = 'local' AND c.full = 1 AND c.head IS NOT NULL \
                    ORDER BY c.run DESC LIMIT 1";
         let row = self.conn.query_row(sql, [job], |r| {
@@ -973,27 +973,42 @@ impl Reader {
                 script_changed: r.get(4)?,
                 re_registered: r.get(5)?,
                 at: r.get(6)?,
+                left: Vec::new(),
             };
-            Ok((pass, r.get::<_, String>(7)?, r.get::<_, String>(8)?))
+            let texts = (r.get::<_, String>(7)?, r.get::<_, String>(8)?);
+            Ok((pass, texts, r.get::<_, String>(9)?))
         });
-        let Some((pass, outcome, red)) = row.optional()? else {
+        let Some((mut pass, (outcome, red), left)) = row.optional()? else {
             return Ok((None, None));
         };
+        pass.left = names_of(job, &left)?;
         Ok(match outcome.as_str() {
             check_run::PASSED => (Some(pass), None),
             check_run::FAILED => {
                 let red = super::LocalRed {
                     head: pass.head,
-                    names: serde_json::from_str(&red).map_err(|e| StoreError::BadState {
-                        job,
-                        detail: format!("檢查結果的清單讀不懂：{e}"),
-                    })?,
+                    names: names_of(job, &red)?,
                     re_registered: pass.re_registered,
                 };
                 (None, Some(red))
             }
             _ => (None, None),
         })
+    }
+
+    /// 最近一次跑檢查那格的腳本留給 GitHub 跑的關名：`checks.left_to` 有寫的最新一列（`NULL` 是舊資料與合併那格的重跑，不當名單）。
+    /// 一列都沒有是空的：不核對。
+    pub fn left_to_github(&self, job: JobId) -> Result<Vec<String>, StoreError> {
+        let sql = "SELECT left_to FROM checks WHERE job_id = ?1 AND left_to IS NOT NULL \
+                   ORDER BY run DESC, at DESC LIMIT 1";
+        match self
+            .conn
+            .query_row(sql, [job], |r| r.get::<_, String>(0))
+            .optional()?
+        {
+            Some(text) => names_of(job, &text),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// 還沒收完的收尾（`todo`、`retry`、`running`），照工作編號排，連工作現在是不是放棄的（巡查的工人層每輪走一次）。
@@ -1167,7 +1182,7 @@ impl Reader {
     pub fn pr_body_facts(&self, job: JobId) -> Result<PrBodyFacts, StoreError> {
         let list = |text: String| serde_json::from_str::<Vec<String>>(&text).unwrap_or_default();
         let mut stmt = self.conn.prepare(
-            "SELECT total, red, skipped FROM checks WHERE job_id = ?1 AND place = 'local' ORDER BY run",
+            "SELECT total, red, skipped, coalesce(left_to, '[]') FROM checks WHERE job_id = ?1 AND place = 'local' ORDER BY run",
         )?;
         let checks = stmt
             .query_map([job], |r| {
@@ -1175,6 +1190,7 @@ impl Reader {
                     total: r.get(0)?,
                     red: list(r.get(1)?),
                     skipped: list(r.get(2)?),
+                    left: list(r.get(3)?),
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -2862,6 +2878,8 @@ pub struct PrCheckRow {
     pub total: i64,
     pub red: Vec<String>,
     pub skipped: Vec<String>,
+    /// 那次留給 GitHub 跑的關名（`checks.left_to`）；空的是沒留、舊資料、合併那格的重跑。
+    pub left: Vec<String>,
 }
 
 /// 網頁看得到的文字：這幾件工作（`?1` 是編號的 JSON 陣列）每種最後一次交、查過黑話的那份。
@@ -2887,4 +2905,12 @@ pub(super) fn shown_shas(
             .insert(r.get(1)?, r.get(2)?);
     }
     Ok(out)
+}
+
+/// 資料檔 `checks` 裡存成 JSON 字串陣列的一欄（`red`、`left_to`）。
+fn names_of(job: JobId, text: &str) -> Result<Vec<String>, StoreError> {
+    serde_json::from_str(text).map_err(|e| StoreError::BadState {
+        job,
+        detail: format!("檢查結果的清單讀不懂：{e}"),
+    })
 }

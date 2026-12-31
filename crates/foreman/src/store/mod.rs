@@ -1620,6 +1620,10 @@ pub struct LocalPass {
     pub re_registered: bool,
     /// 跑完的時間。
     pub at: Millis,
+    /// 那次腳本留給 GitHub 跑的關名（`checks.left_to`）：有名字就是只查了排版與語法、沒跑測試，不能代替 GitHub 的檢查。
+    /// 空的是什麼都沒留（含舊資料與合併那格的重跑）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
 }
 
 /// 這台電腦最近一次整套檢查，結論是沒過（`Reader::last_full_local`）：等檢查那格看內容一樣就直接退給 AI。

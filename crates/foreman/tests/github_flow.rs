@@ -23,6 +23,7 @@
 //! 審程式時只差檢查結果的完成條件：等檢查那格由程式回答、不停下來問，開著〔做到好〕的自己合，沒開的停在合併。
 //! 檢查沒過退回實作時，題目有沒過那一版的紀錄；之後推了新的一版，寫明那是舊的（各種搭配印什麼在 `ci_in_prompt.rs`）。
 //! GitHub 沒開機器時，「跑檢查」那格的結果經資料檔、派工單帶到等檢查與合併（各種不成立的在 `github_local_pass.rs`）。
+//! 「跑檢查」那格的腳本留給 GitHub 的關名經資料檔帶進等檢查與合併兩格的派工單，別格不帶。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
 //! 照正式的程式在測試行程裡當場跑完寫結果（不起 systemd、不起 `foreman program`）；AI 格子由測試當場改 AI 那份的檔、寫結果。
@@ -1578,6 +1579,54 @@ fn a_project_without_checks_goes_all_the_way() {
     assert_eq!(
         told,
         [("merge".to_string(), true), ("wait-ci".to_string(), false)]
+    );
+}
+
+/// 「跑檢查」那格的腳本留了關給 GitHub：名單經資料檔帶進等檢查與合併兩格的派工單（`left`），別格不帶。
+/// GitHub 上那一關綠了照常停在合併、按了就合。名單帶丟了，兩格就不核對（`github/left.rs`），沒人測過的也會合進去。
+#[test]
+fn the_names_left_to_github_reach_the_two_checking_steps() {
+    let mut r = Rig::new("ghf-left");
+    let script = "#!/bin/sh\nprintf '{\"format\":1,\"total\":5,\"red\":[],\"skipped\":[],\"left\":[\"test\"]}' > \"$FOREMAN_REPORT\"\n";
+    r.site
+        .on_main("checks", &[("check.sh", Some(script.as_bytes()))]);
+    let mut project = r.site.project();
+    project.checks = Some("check.sh".to_string());
+    r.h.set_project(project, By::Program).unwrap();
+    store_common::mark_checked(&r.db, "demo");
+    r.publish_snap(checks_first());
+    let job = r.open_with(checks_first());
+    r.until_gate(job, "approve-merge");
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    assert_eq!(r.site.hub_state().calls, ["opened 1", "merged 1"]);
+    let runs = std::fs::read_dir(foreman::cmd_run::runs_dir(&r.db)).unwrap();
+    let orders = runs.filter_map(|d| {
+        program_message::read_order(&d.unwrap().path())
+            .ok()
+            .flatten()
+    });
+    let mut told: Vec<(String, Vec<String>)> = orders
+        .filter_map(|o| {
+            let github = o.workspace?.github?;
+            Some((o.action, github.left))
+        })
+        .collect();
+    told.sort();
+    told.dedup();
+    let test = vec!["test".to_string()];
+    for (action, left) in &told {
+        let want = if ["wait-ci", "merge"].contains(&action.as_str()) {
+            test.clone()
+        } else {
+            Vec::new()
+        };
+        assert_eq!(left, &want, "{action}：{told:?}");
+    }
+    let seen: Vec<&str> = told.iter().map(|(a, _)| a.as_str()).collect();
+    assert!(
+        seen.contains(&"wait-ci") && seen.contains(&"merge"),
+        "{told:?}"
     );
 }
 
@@ -3308,6 +3357,71 @@ fn judged_table() -> String {
     let text = format!("{}{lock}{checks}{}", &text[..from], &text[to..]);
     text.replace(start, &format!("{plan}{start}"))
         .replace(wait, &format!("{review}{wait}"))
+}
+
+/// 跑檢查那格只查了排版和語法（留了關給 GitHub），GitHub 又沒把留給它的跑完：等檢查那格先放行、不回答，
+/// 合併那格的派工單帶著還沒答的那一條；按了〔合併〕在這台補跑過才合，合了之後那一條變成達到，證據寫在這台跑完。
+#[test]
+fn a_condition_left_open_by_the_ci_step_is_answered_by_the_merge() {
+    let mut r = Rig::new("ghf-answer-at-merge");
+    // 第一次（跑檢查那格）留 `rust (1)` 給 GitHub；之後（合併那格補跑）整套跑。假 GitHub 只列 `test`，`rust (1)` 一直沒出現。
+    let count = r.site.dir.join("checks-ran");
+    let script = format!(
+        "#!/bin/sh\nn=$(cat '{c}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{c}'\n\
+         left=; [ $n -eq 1 ] && left=',\"left\":[\"test\",\"rust (1)\"]'\n\
+         printf '{{\"format\":1,\"total\":5,\"red\":[],\"skipped\":[]%s}}' \"$left\" > \"$FOREMAN_REPORT\"\n",
+        c = count.display()
+    );
+    r.site
+        .on_main("checks", &[("check.sh", Some(script.as_bytes()))]);
+    let mut project = r.site.project();
+    project.checks = Some("check.sh".to_string());
+    r.h.set_project(project, By::Program).unwrap();
+    store_common::mark_checked(&r.db, "demo");
+    let table = snap_of(&judged_table());
+    r.publish_snap(table.clone());
+    let job = r.open_with(table);
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.calls("merged "), 0);
+    let ran = || std::fs::read_to_string(&count).unwrap().trim().to_string();
+    assert_eq!(ran(), "1", "等檢查那格不該在這台跑");
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    assert_eq!(
+        (r.calls("merged "), ran().as_str()),
+        (1, "2"),
+        "補跑一次才合"
+    );
+
+    let runs = std::fs::read_dir(foreman::cmd_run::runs_dir(&r.db)).unwrap();
+    let carried: Vec<bool> = runs
+        .filter_map(|d| {
+            program_message::read_order(&d.unwrap().path())
+                .ok()
+                .flatten()
+        })
+        .filter(|o| o.action == "merge")
+        .map(|o| o.workspace.unwrap().github.unwrap().waiting.is_some())
+        .collect();
+    assert_eq!(carried, [true], "合併那格的派工單沒帶還沒答的條件");
+    // 審程式的 AI 也知道測試留給 GitHub：題目叫它 place 都填 github，交回時填 local 的站不住（`proof.rs`）。
+    let runs = std::fs::read_dir(foreman::cmd_run::runs_dir(&r.db)).unwrap();
+    let told: Vec<Vec<String>> = runs
+        .filter_map(|d| read_order(&d.unwrap().path()).ok().flatten())
+        .filter(|o| o.step_name == "review")
+        .map(|o| o.only_checks.unwrap().left)
+        .collect();
+    let left = vec!["test".to_string(), "rust (1)".to_string()];
+    assert_eq!(told, [left], "審程式那格的派工單沒帶留給 GitHub 的關");
+    let reader = Reader::open(&r.db).unwrap();
+    let panel = data::panel(&reader, Ask::Job(job), cmd_job::now()).unwrap();
+    let items = &panel["panel"]["criteria"]["items"];
+    assert_eq!(items[1]["verdict"], "met", "{items}");
+    let evidence = items[1]["evidence"].as_str().unwrap();
+    assert!(
+        evidence.contains("GitHub 沒有跑，合併前在這台電腦跑完"),
+        "{evidence}"
+    );
 }
 
 /// 審的 AI 看不到檢查結果：不停下來問，等檢查那格查到兩邊都過，那一條變成達到。

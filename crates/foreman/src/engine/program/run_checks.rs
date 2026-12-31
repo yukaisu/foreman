@@ -121,7 +121,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         return Ok(failed(why, script_changed).into());
     }
     mark("checks:verified")?;
-    judged(order, &rounds, ran.tested, script_changed)
+    judged(order, &rounds, ran.tested, script_changed, true)
 }
 
 /// 沒有紀錄可照時的後備：切在工作分支上，現在這一版卻不是上次取回的那一版（`ai-head`），回停下的原因。
@@ -240,7 +240,7 @@ fn full_or_err(
         Err(why) => failed(why, found.changed).into(),
         Ok(new) => {
             rounds.extend(new);
-            judged(order, rounds, ran.tested, found.changed)?
+            judged(order, rounds, ran.tested, found.changed, false)?
         }
     };
     Ok(Full::Done(Box::new(done), ran.away))
@@ -300,12 +300,14 @@ fn go(
     })
 }
 
-/// 照跑完的幾輪判，組成交回的結果。
+/// 照跑完的幾輪判，組成交回的結果。`keep_left`：記下腳本留給 GitHub 的關名（跑檢查那格）；合併那格的重跑不記，
+/// 名單照跑檢查那格的那份算（`Reader::left_to_github`）。
 fn judged(
     order: &ProgramOrder,
     rounds: &[Round],
     tested: String,
     script_changed: bool,
+    keep_left: bool,
 ) -> Result<BackgroundDone, String> {
     let before: Vec<Before> = (order.flaky_before.iter())
         .map(|b| Before {
@@ -318,6 +320,8 @@ fn judged(
         return Err("一輪檢查都沒跑".to_string());
     };
     let code = verdict.code().to_string();
+    // 最後一輪第一次跑的回報：單獨重跑紅的那次不寫名單，挑了一部分的那輪之後一定還有全套那輪。
+    let left = (rounds.last()).map(|r| r.report.left.clone());
     let outcome = match verdict {
         Verdict::Pass => ProgramOutcome::Passed {
             facts: Default::default(),
@@ -336,6 +340,7 @@ fn judged(
             total: saved.total,
             red: saved.red,
             skipped: saved.skipped,
+            left: left.clone().unwrap_or_default(),
         }),
         checks: Some(CheckFacts {
             place: CheckPlace::Local,
@@ -345,6 +350,7 @@ fn judged(
             head: tested,
             full: saved.full,
             script_changed,
+            left: left.filter(|_| keep_left),
         }),
         probe: None,
         ci: None,

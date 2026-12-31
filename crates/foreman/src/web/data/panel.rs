@@ -321,9 +321,16 @@ fn tests(side: &Side, extra: &Extra) -> Value {
             "total": c.total, "red": t.red, "skipped": t.skipped, "flaky": once_each(&t.flaky),
             "skipped_before": c.skipped_before, "at": c.at,
             "full": c.full, "script_changed": c.script_changed, "outcome": c.outcome,
+            "left": left_of(c.left_to.as_deref()),
         }),
         _ => Value::Null,
     }
+}
+
+/// 那次檢查留給 GitHub 跑的關名（`checks.left_to` 的 JSON 字串陣列）；空的、讀不懂都當成沒留（畫面照舊句）。
+fn left_of(raw: Option<&str>) -> Vec<String> {
+    raw.and_then(|r| serde_json::from_str(r).ok())
+        .unwrap_or_default()
 }
 
 /// 同一個測試在挑一部分與全套兩輪都不穩時名單有兩個同名（那種會停下）；畫面數幾個、列幾行，只留一次，跟 `job show` 一樣。

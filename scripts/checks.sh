@@ -16,6 +16,7 @@
 #                                （沒推過、推完沒有新改動就跟 origin/main 比），改到 web/、scripts/、後端的測試檔、改版檔，與網頁測試會讀的那幾個檔（見下面 web=no 那行）才跑網頁測試，改到畫面照樣開瀏覽器。
 #                                其他的由 GitHub 那輪跑。GitHub 不會跑（repo 是私人的、變數 PR_TESTS 是 no、查不到），
 #                                或這次該全跑、挑不出來時，印原因、改跑完整的 small。
+# bash scripts/checks.sh names   只印 GitHub 上小檢查的每一台關名（下面的 GITHUB_RUNS），一行一個，什麼都不跑。
 # bash scripts/checks.sh full    大檢查：每一項都跑，在主分支上跑。
 #   測試、網頁測試、瀏覽器紅了再跑一次（機器忙時偶爾會紅），第二次過就算過，結果寫「第一次紅」；兩次都紅就是真的紅。
 #   排版、clippy、行數不再跑：同樣的內容結果一定一樣。
@@ -45,10 +46,21 @@ usage() {
   echo "      bash scripts/checks.sh small [--base <提交>] --browser <real | fake | 'fake N/M'> [--list]" >&2
   echo "      bash scripts/checks.sh near [--no-browser] [--list]" >&2
   echo "      bash scripts/checks.sh full [--no-browser] [--list]" >&2
+  echo "      bash scripts/checks.sh names" >&2
   exit 2
 }
 cd "$(dirname "$0")/.." || exit 2
+
+# GitHub 上小檢查的每一台（.github/workflows/ci.yml 的關，matrix 展開後的名字）。只查排版和語法時，測試留給這幾台跑，
+# 回報寫進 left，foreman 逐台核對都綠了才算檢查過（README〈檢查腳本怎麼回報〉）。改 ci.yml 的關名或台數時這裡一起改，
+# 不一樣的話 tests/ci_files.rs 會紅、印差哪幾台。
+GITHUB_RUNS=(test 'rust (1)' 'rust (2)' 'rust (3)' 'rust (4)' 'browser (fake 1/3)' 'browser (fake 2/3)' 'browser (fake 3/3)' 'browser (real)')
 out=target/checks
+if [ "${1:-}" = names ]; then
+  [ $# -eq 1 ] || { echo "names 後面不接參數" >&2; exit 2; } # 不走 usage：它會刪上一次的結果
+  printf '%s\n' "${GITHUB_RUNS[@]}"
+  exit 0
+fi
 # 一開始就刪上一次的結果：這次停在哪裡都不會留著舊的「全過」。只列不跑時不動它。
 case " $* " in *" --list "*) ;; *) rm -f "$out/result.txt" ;; esac
 

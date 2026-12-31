@@ -834,6 +834,12 @@ export function testsNote(t) {
 // GitHub 上沒有這一版完整的檢查結果、改看這台電腦的結果，而且這張卡按得到〔合併〕：按之前要先看到。
 export const onlyHere = (job) => !!job?.buttons?.B24 && job.pr?.local_only === true;
 export const ONLY_HERE = 'GitHub 上沒有這一版完整的檢查結果，改看跑 foreman 的那台電腦檢查的結果：沒有紅的。原因和檢查了什麼，寫在 PR 的留言。';
+// 同上，但這台電腦那次只查了排版和語法（`tests.left` 有關名）：測試還沒人跑，按下〔合併〕才在這台跑。
+export const NOT_TESTED = 'GitHub 沒有跑這一版的測試，這台只查過排版和語法。按〔合併〕後會先在這台跑完測試，過了才合，沒過會退回去修。';
+export const onlyHereText = (tests) => (leftToGithub(tests) ? NOT_TESTED : ONLY_HERE);
+// 最近一次檢查留給 GitHub 跑的關名有東西：這台只查了排版和語法。
+const leftToGithub = (t) => Array.isArray(t?.left) && t.left.length > 0;
+export const LEFT_LINE = '這台只查排版和語法；測試在 GitHub 跑';
 
 // ---- 合併前那三塊（誰說的）裡程式量到的幾列。畫成什麼樣在 views.js 的 sourceBlocks ----
 // 每一行是 [字, 要不要黃字]。這裡只收面板的 `facts`、`tests` 與首頁那包：AI 寫的句子不能進來。
@@ -848,13 +854,17 @@ export function testLines(t) {
   const total = Number.isInteger(t.total) ? t.total : 0;
   const nothing = !red.length && skipped.length >= total;
   const more = moreSkipped(t);
+  // 只查排版和語法的那次本來就沒跑測試：不說「一個都沒跑到」，改寫測試在 GitHub 跑；紅的（例如 clippy）、不穩的照列。
+  const onlySyntax = leftToGithub(t) && total === 0;
   return [
-    total === 0 ? ['一個測試都沒跑到', true]
+    onlySyntax ? null
+      : total === 0 ? ['一個測試都沒跑到', true]
       : nothing ? [`${total} 個全部跳過，等於沒檢查到`, true]
         : [`${total} 個，${red.length ? `有 ${red.length} 個沒過` : '沒有紅的'}${skipped.length ? '' : '，沒有跳過'}`, red.length > 0],
     red.length ? [`沒過：${nameSome(red)}`, true] : null,
     skipped.length && !nothing ? [`跳過 ${skipped.length} 個${more ? `（比上次多 ${skipped.length - t.skipped_before} 個）` : ''}：${nameSome(skipped)}`, more] : null,
     flaky.length ? [`${flaky.length} 個不穩（第一次沒過，重跑才過）：${nameSome(flaky)}`, true] : null,
+    leftToGithub(t) ? [LEFT_LINE, false] : null,
   ].filter(Boolean);
 }
 

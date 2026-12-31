@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { waitingWords, unreadWords, wordsHead, talkingLine, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, conclusionNotes, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { waitingWords, unreadWords, wordsHead, talkingLine, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, conclusionNotes, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, onlyHereText, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
 import * as homePanel from './panel.js';
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
@@ -474,7 +474,7 @@ function summaryBody(job, data, ctx) {
   // 做到好放最上面（沒開的是「自己合」，兩格不會同時有）。
   // 按得到〔合併〕、GitHub 上又沒有完整檢查結果的那句接在後面，排在三塊上面：放塊裡不捲就看不到，〔合併〕卻按得到。
   rows.splice(top, 0,
-    kv('做到好', throughLine(job, ctx.tz)), kv('自己合', agreedLine(job, data?.facts)), kv('檢查', onlyHere(job) ? warn(ONLY_HERE) : null));
+    kv('做到好', throughLine(job, ctx.tz)), kv('自己合', agreedLine(job, data?.facts)), kv('檢查', onlyHere(job) ? warn(onlyHereText(data?.tests)) : null));
   // 沒人照做的話排最上面：按鈕寫「這幾句不用了」，一打開就要看得到是哪幾句。
   rows.splice(top, 0, wordsBlock(job, ctx));
   rows.push(...deniedBlock(job, data?.denied, ctx));

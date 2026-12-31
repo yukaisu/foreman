@@ -193,6 +193,10 @@ pub struct OrderGithub {
     /// 沒寫（舊的派工單）當 false：照等。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local_only: bool,
+    /// 等檢查與合併兩格才有：最近一次跑檢查那格的腳本留給 GitHub 跑的關名（`Reader::left_to_github`）。
+    /// 有名字時，判綠之後逐台核對這幾關真的綠了（`github/left.rs`）；空的（含舊的派工單）不核對。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
     /// 等檢查那一格、有條件「只差檢查有沒有過」才有：整份逐條結果，判綠時由程式回答標了的那幾條（`github/only_checks.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<Judged>,
@@ -288,6 +292,10 @@ pub struct CheckFacts {
     /// 這次的改動有動到專案登記的檢查腳本（跑的是主分支那版）。
     #[serde(default)]
     pub script_changed: bool,
+    /// 跑檢查那格才有：腳本說留給 GitHub 跑的關名（回報的 `left`），空的是什麼都沒留。合併那格的重跑與舊的結果檔沒有
+    /// （資料檔存成 `NULL`，不當名單）。存進 `checks.left_to`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<Vec<String>>,
 }
 
 /// 過（帶算出來的資料）、不過（照步驟表退回）、沒做完（停下等你）。

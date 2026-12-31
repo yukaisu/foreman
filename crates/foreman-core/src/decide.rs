@@ -40,6 +40,7 @@
 //!   檢查格交的逐條結果決定怎麼走：有沒達到的照表的「不過」走；沒有沒達到、有看不出來的直接停下等你（不自動退回）；
 //!   全達到才算過。例外只有一種：看不出來的每一條都標了「只差檢查有沒有過」（`Check::by_checks`），後面又有一定會走到、
 //!   排在合併之前的等檢查那格（`table::ci_answers`）→ 當過往下走，那格由程式回答、交回整份改好的逐條結果（版號對不上就不記、照過）。
+//!   等檢查那格先放行、測試留到合併前才在這台跑的，那格不回答，改由合併那格合了之後回答（所以合併那格交的也收）。
 //!   AI 自己說不過時不看逐條結果。跟 `lost` 一樣，舊資料沒有這一欄，空的時候不寫出來。
 //! - 跟主分支衝突（`Conflicted`，只有等檢查與合併會送）照那一格的 `on_conflict` 退回，次數記在 `Job.conflicts`，
 //!   跟不過的退回次數（`backs`）分開算、規則一樣。沒寫 `on_conflict` 或次數用完 → 照沒做完停下：你按再試重跑同一格，
@@ -56,8 +57,8 @@ use crate::criteria::{self, Criteria, Judged, Locked, Report, Verdict};
 use crate::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use crate::place::Place;
 use crate::table::{
-    Body, CI_FILES, CONCLUSION, FactSource, OUTSIDE, OVER_SIZE, Op, Step, Table, Value, WAIT_CI,
-    WRAP_UP, ci_answers,
+    Body, CI_FILES, CONCLUSION, FactSource, MERGE, OUTSIDE, OVER_SIZE, Op, Step, Table, Value,
+    WAIT_CI, WRAP_UP, ci_answers,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1876,7 +1877,7 @@ impl<'a> Walk<'a> {
             });
             self.keep_draft(trimmed(items));
         }
-        // 等檢查那格回答的「只差檢查有沒有過」。等的時候條件被改了就對不上：不記、照過，不拿新條件配舊的判定。
+        // 等檢查（或合併）那格回答的「只差檢查有沒有過」。等的時候條件被改了就對不上：不記、照過，不拿新條件配舊的判定。
         if self.answers_checks(s)?
             && let (Some(j), Some(l)) = (&report.judged, &self.job.criteria.locked)
             && j.version == l.version
@@ -1901,9 +1902,11 @@ impl<'a> Walk<'a> {
         })
     }
 
-    /// 第 `s` 格是不是等檢查：程式格子只有它交逐條結果（回答只差檢查結果的那幾條）。
+    /// 第 `s` 格是不是由程式回答只差檢查結果那幾條的格子：等檢查那格，與合併那格（等檢查先放行、合併前才在這台跑測試的，
+    /// 合了之後由它回答）。程式格子只有這兩種交逐條結果；不收合併那格的話，PR 已經合了，工作卻卡在合併。
     fn answers_checks(&self, s: usize) -> Result<bool, Refusal> {
-        Ok(matches!(&self.step(s)?.body, Body::Program { action, .. } if action == WAIT_CI))
+        Ok(matches!(&self.step(s)?.body, Body::Program { action, .. }
+            if action == WAIT_CI || action == MERGE))
     }
 
     /// 交的條件與逐條結果哪裡跟表、跟鎖住的條件對不上；對得上回 `None`。

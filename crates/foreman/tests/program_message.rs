@@ -115,6 +115,7 @@ fn order() -> ProgramOrder {
                     script_changed: false,
                     re_registered: true,
                     at: 1400,
+                    left: Vec::new(),
                 }),
                 // 舊的派工單沒有這一欄（`ORDER` 也沒寫），照讀。
                 local_red: None,
@@ -123,6 +124,7 @@ fn order() -> ProgramOrder {
                 no_checks_ms: Some(50),
                 errors_ms: None,
                 waiting: None,
+                left: Vec::new(),
             }),
         }),
         outbound: Some(foreman::outbound::OutboundSpec {
@@ -237,6 +239,7 @@ fn finishes_have_fixed_text_and_read_back() {
         head: "abc".to_string(),
         full: true,
         script_changed: true,
+        left: None,
     };
     let rows = [
         (
@@ -258,6 +261,7 @@ fn finishes_have_fixed_text_and_read_back() {
                 total: 2,
                 red: Vec::new(),
                 skipped: Vec::new(),
+                left: Vec::new(),
             }),
             Some(facts),
             r#"{"format":1,"run":3,"outcome":{"kind":"broken","reason":"少了權限"},"report":{"format":1,"total":2,"red":[],"skipped":[]},"checks":{"place":"local","outcome":"stopped","flaky":["a","a"],"first_red":"a 紅了","head":"abc","full":true,"script_changed":true}}"#,
@@ -272,6 +276,7 @@ fn finishes_have_fixed_text_and_read_back() {
                 total: 2,
                 red: vec!["a".to_string()],
                 skipped: Vec::new(),
+                left: Vec::new(),
             }),
             None,
             r#"{"format":1,"run":3,"outcome":{"kind":"failed","reason":"少了權限"},"report":{"format":1,"total":2,"red":["a"],"skipped":[]}}"#,

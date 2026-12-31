@@ -152,6 +152,8 @@ mod github_catch_up;
 mod github_crash;
 #[path = "../github_flow.rs"]
 mod github_flow;
+#[path = "../github_left.rs"]
+mod github_left;
 #[path = "../github_local_pass.rs"]
 mod github_local_pass;
 #[path = "../github_no_checks.rs"]
@@ -412,6 +414,8 @@ mod store_helpers;
 mod store_lane;
 #[path = "../store_lead_grant.rs"]
 mod store_lead_grant;
+#[path = "../store_left.rs"]
+mod store_left;
 #[path = "../store_leftovers.rs"]
 mod store_leftovers;
 #[path = "../store_lock.rs"]

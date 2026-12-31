@@ -19,6 +19,7 @@
 pub mod body;
 pub mod ci_log;
 pub mod issue;
+mod left;
 mod local_pass;
 pub mod merge;
 pub mod merge_message;

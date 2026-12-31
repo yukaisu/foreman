@@ -1690,6 +1690,7 @@ impl<V: Services> Watcher<V> {
                         .and_then(|p| p.checks),
                     // 舊的檢查結果沒記有沒有動到腳本：當成動到了。
                     script_changed: last.is_some_and(|c| c.script_changed.unwrap_or(true)),
+                    left: self.reader.left_to_github(job).map_err(later)?,
                 })
             } else {
                 None
@@ -2346,6 +2347,11 @@ impl<V: Services> Watcher<V> {
                 if action == github::WAIT_CI {
                     order.waiting = self.waiting(r)?;
                 }
+                // 合併那格只帶還沒答的（等檢查那格先放行、合併前才在這台跑測試的）：合了之後由它回答。
+                if action == github::MERGE {
+                    let open = |c: &Check| c.by_checks.is_some() && c.verdict != Verdict::Met;
+                    order.waiting = self.waiting(r)?.filter(|j| j.checks.iter().any(open));
+                }
                 // 只有開 PR 那格寫進內文，別格不帶。
                 if action == github::OPEN_PR {
                     order.issue = r.row.issue;
@@ -2630,6 +2636,11 @@ impl<V: Services> Watcher<V> {
             // 合併那格不看：沒過的那次它照舊重跑，按重試才有用。
             local_red: red.filter(|_| action == github::WAIT_CI),
             local_only: action == github::MERGE && self.reader.pr_local_only(job).map_err(later)?,
+            left: if matches!(action, github::WAIT_CI | github::MERGE) {
+                self.reader.left_to_github(job).map_err(later)?
+            } else {
+                Vec::new()
+            },
             waiting: None,
             poll_ms: self.config.github_poll_ms,
             no_checks_ms: self.config.github_no_checks_ms,
@@ -3312,6 +3323,7 @@ impl<V: Services> Watcher<V> {
                 local: None,
                 local_red: None,
                 local_only: false,
+                left: Vec::new(),
                 waiting: None,
                 poll_ms: self.config.github_poll_ms,
                 no_checks_ms: self.config.github_no_checks_ms,
@@ -4689,6 +4701,7 @@ fn checks_said(finish: &ProgramFinish) -> Option<CheckSaid> {
         full: facts.map(|f| f.full),
         script_changed: facts.map(|f| f.script_changed),
         outcome: facts.map(|f| f.outcome.clone()),
+        left_to: facts.and_then(|f| f.left.clone()),
     })
 }
 

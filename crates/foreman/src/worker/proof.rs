@@ -272,6 +272,14 @@ fn mark_problem(
             whole(&r.command)
         ));
     }
+    if !only.left.is_empty()
+        && let Some(r) = mark.runs.iter().find(|r| local(r.place))
+    {
+        return Some(format!(
+            "這次的測試留給 GitHub 跑，這台電腦只查了排版和語法，不能算它跑到 {}",
+            whole(&r.command)
+        ));
+    }
     let claims = claims(&mark.rest);
     for (command, readable) in named {
         if !readable {
