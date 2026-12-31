@@ -346,3 +346,9 @@ test('面板的字不再把指揮線叫成子專案或統籌工作', async () =>
     code.forEach((l, i) => assert.ok(!/統籌|子專案/.test(l), `${f} 第 ${i + 1} 行：${l.trim()}`));
   }
 });
+
+test('只看指揮線底下時，底下的工作再拆出來的也在；資料繞成圈不會卡住', () => {
+  const m = model(...team, job({ id: 20, parent: { id: 10 } }), job({ id: 21, parent: { id: 20 } }), job({ id: 30, parent: { id: 31 } }), job({ id: 31, parent: { id: 30 } }));
+  assert.deepEqual(visible(m.cards, pick({ lead: 9 })).map((c) => c.id), [10, 20, 21]);
+  assert.deepEqual(m.cards.filter((c) => [30, 31].includes(c.id)).map((c) => c.lead), [null, null]);
+});

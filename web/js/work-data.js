@@ -141,6 +141,16 @@ export function modelOf(snapshot, { now, tz, left = new Map() }) {
     id: job.id, code: jobCode(job), kind: st.kind, name: nameOf(job), title: str(job.title) ?? '', project: str(job.project) ?? '沒寫專案', stream: str(job.stream) ?? null, st,
     age: st.kind === 'need' && Number.isFinite(job.you?.since) ? ageOf(job.you.since, now) : null, kids: kidsOf(job),
   }]));
+  // 往上找最近一條沒結束的指揮線：底下的工作再拆出來的孫工作，只看底下時也要在。繞成圈的資料走到看過的就停。
+  const parentOf = new Map(all.map(({ job }) => [job.id, job.parent?.id]));
+  const leadAbove = (job) => {
+    const seen = new Set([job.id]);
+    for (let id = job.parent?.id; Number.isFinite(id) && !seen.has(id); id = parentOf.get(id)) {
+      if (leads.has(id)) return id;
+      seen.add(id);
+    }
+    return null;
+  };
   const cards = [];
   const ended = [];
   for (const { job, st } of all) {
@@ -149,7 +159,7 @@ export function modelOf(snapshot, { now, tz, left = new Map() }) {
       continue;
     }
     if (job.kind === 'umbrella') continue;
-    const lead = leads.has(job.parent?.id) ? job.parent.id : null;
+    const lead = leadAbove(job);
     const since = st.kind === 'need' && Number.isFinite(job.you?.since) ? job.you.since : null;
     const track = trackOf(job);
     cards.push({
