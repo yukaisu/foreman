@@ -110,6 +110,7 @@ pub(in crate::store) fn inherited(
 
 /// 加在工作 `above` 底下的：明寫的、上面那件的、專案的，照這個先後，先有的算。
 /// 一條都沒登記過時不跟著上面那件：那時加在底下的主線要自己寫，照舊。
+/// 畫面〔新增工作〕先擋的那份抄這個先後（`web/js/work-new.js` 的 `projectsOf`），改了兩邊一起改。
 pub(in crate::store) fn pick(
     conn: &Connection,
     given: Option<&str>,
@@ -132,7 +133,7 @@ pub fn fix(project: &str, cmd: impl Fn(&str) -> String) -> String {
 }
 
 /// 登記過的主線，照登記的先後。
-fn names(conn: &Connection) -> Result<Vec<String>, StoreError> {
+pub(in crate::store) fn names(conn: &Connection) -> Result<Vec<String>, StoreError> {
     let mut stmt = conn.prepare("SELECT name FROM mainlines ORDER BY created_at, rowid")?;
     let all = stmt.query_map([], |r| r.get(0))?;
     Ok(all.collect::<Result<_, _>>()?)

@@ -384,6 +384,8 @@ mod stage_mark;
 mod stage_script;
 #[path = "../stage_script_readme.rs"]
 mod stage_script_readme;
+#[path = "../stall.rs"]
+mod stall;
 #[path = "../stats.rs"]
 mod stats;
 #[path = "../store_agreed.rs"]

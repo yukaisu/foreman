@@ -13,6 +13,10 @@
 //! - 拿掉會怎樣（`Off`）先算給畫面看，按下去走的是同一組判斷：方向確認那關問 `lowers`，停在核准計畫問 `grant::plan_would_pass`。
 //!   兩邊各寫一套的話，畫面會說「會開始做」、實際卻沒開始。
 //!
+//! - 標「不用管」「抓重點」的（`by_label`），使用者在方向確認卡上看到「計畫審過就直接做」那行字、按了〔方向對〕，
+//!   同一筆替他勾上〔計畫審過就直接做〕（`grant.rs` 的 `tick_by_label`）。畫面、寫入、題目、編輯器的提醒都問這裡的
+//!   `label_ahead`、`label_pass`，各寫一套的話卡上說不停、實際卻停。標上就算數的話等於開工作的 AI 替他放行，所以要等他按。
+//!
 //! 拿掉檢查會紅的測試多半在 `tests/store_look.rs`；`keep_high` 在 `tests/job_upgrade.rs`，指令那層在 `tests/cli_job.rs`。
 //! `from_review` 比執行編號那句拿掉不會紅：舊的執行編號後面 `decide` 會再擋。
 
@@ -25,7 +29,7 @@ use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why, replaces_lock
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::place::Place;
 use foreman_core::plan_gate::{PlanGate, plan_gate};
-use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
+use foreman_core::said::{DEPTH, LOOK_FIRST, LOOK_FIRST_NO};
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, Table, Value};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -134,9 +138,12 @@ pub(in crate::store) fn look_of(
         }
     } else if lowers(conn, job, frozen, state, By::Web)? {
         Off::Low
-    } else if risk::will_stop(table, state) == Some(true) {
+    } else if risk::will_stop(table, state) == Some(true)
+        && !(by_label(conn, job, frozen)?.is_some() && before_direction(table, state))
+    {
         Off::High
     } else {
+        // 標「不用管」「抓重點」、方向還沒確認的也在這裡：按〔方向對〕時可能替他勾上，不能寫照舊會停。
         // 那一關的條件不成立、或現在還算不出來：不能寫照舊會停。
         Off::Rule
     };
@@ -392,6 +399,8 @@ pub struct PlanStops {
     pub marked: bool,
     /// 審計畫的 AI 會被問「要不要先給使用者看」：它說要，本來不停的也會停。
     pub review_may_hold: bool,
+    /// 標了「不用管」「抓重點」、按〔方向對〕時會替使用者勾上〔計畫審過就直接做〕的（`by_label`）：`skip`、`gist`。
+    pub label: Option<&'static str>,
 }
 
 impl PlanStops {
@@ -406,20 +415,21 @@ impl PlanStops {
             lead: grant::lead_plan(conn, job, frozen)?,
             marked: marked(conn, job)?,
             review_may_hold: review_may_hold(frozen),
+            label: by_label(conn, job, frozen)?,
         })
     }
 
-    /// 有一種授權會代使用者過核准計畫那一關（不看標記）。
+    /// 有一種授權會代使用者過核准計畫那一關（不看標記）。不算標籤：按過沒帶記號的〔方向對〕之後，標籤已經不會勾上。
     fn agreed_by_any(self) -> bool {
         self.through || self.agreed || self.lead
     }
 
-    /// 說得出不會停、或還不知道停不停；本來就會停、沒有那一關的是假的。
+    /// 說得出不會停、或還不知道停不停；本來就會停、沒有那一關的是假的。標籤算進來：只給寫方向的題目用，那時還沒按〔方向對〕。
     pub fn passes(&self, gate: &PlanGate) -> bool {
         match gate {
             PlanGate::NoPlan | PlanGate::NoGate => false,
             _ if self.marked => false,
-            PlanGate::Stops { .. } => self.agreed_by_any(),
+            PlanGate::Stops { .. } => self.agreed_by_any() || self.label.is_some(),
             PlanGate::Skips { .. } | PlanGate::Later { .. } => true,
         }
     }
@@ -489,6 +499,79 @@ pub(in crate::store) fn plan_will_stop(
         PlanGate::Later { .. } => WillStop::Unsure,
         PlanGate::NoPlan | PlanGate::NoGate | PlanGate::Stops { .. } => WillStop::Stops,
     })
+}
+
+/// 照標籤會替使用者勾〔計畫審過就直接做〕的那兩種：`jobs.depth` 是「不用管」「抓重點」、審計畫的每一格都問過
+/// 「要不要先給使用者看」（跟統籌工作的勾一樣嚴，`every_review_asks`）、他沒取消過這件的〔計畫審過就直接做〕。
+/// 跟停在哪一關無關；三個都成立才回 `skip`／`gist`。
+pub(in crate::store) fn by_label(
+    conn: &Connection,
+    job: JobId,
+    frozen: &Frozen,
+) -> Result<Option<&'static str>, StoreError> {
+    let depth: Option<String> =
+        conn.query_row("SELECT depth FROM jobs WHERE id = ?1", [job], |r| r.get(0))?;
+    // `DEPTH` 前兩個是不用管、抓重點。
+    let Some(label) = (DEPTH[..2].iter().copied()).find(|d| depth.as_deref() == Some(*d)) else {
+        return Ok(None);
+    };
+    if !every_review_asks(frozen) {
+        return Ok(None);
+    }
+    let taken_off: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM grants WHERE job_id = ?1 AND what = 'plan' AND given = 0)",
+        [job],
+        |r| r.get(0),
+    )?;
+    Ok((!taken_off).then_some(label))
+}
+
+/// 表裡有方向確認那一關，而且還沒走過（還沒開始、還在前面、正停在那裡）。沒有那一關的（自訂的表）是假的。
+pub(in crate::store) fn before_direction(table: &Table, state: &Job) -> bool {
+    let is = |s: &usize| gate_ask(ask_at(table, *s)) == GateAsk::Kind(GateKind::ConfirmDirection);
+    let Some(gate) = (0..table.steps.len()).find(is) else {
+        return false;
+    };
+    match state.status {
+        Status::Pending => true,
+        Status::Done | Status::Cancelled => false,
+        _ => step_of(&state.status).is_some_and(|at| at <= gate),
+    }
+}
+
+/// 方向還沒確認、按〔方向對〕時會照標籤替他勾上的：回標籤。標了要使用者本人看、本來就不停、沒有那一關的都是 `None`。
+pub(in crate::store) fn label_ahead(
+    conn: &Connection,
+    job: JobId,
+    frozen: &Frozen,
+    state: &Job,
+) -> Result<Option<&'static str>, StoreError> {
+    if !before_direction(&frozen.table, state) || marked(conn, job)? {
+        return Ok(None);
+    }
+    let Some(label) = by_label(conn, job, frozen)? else {
+        return Ok(None);
+    };
+    let stops = plan_will_stop(conn, job, frozen, state, WhichPlan::Now)?;
+    Ok((stops == WillStop::Stops).then_some(label))
+}
+
+/// 同 `label_ahead`，而且正停在方向確認：卡上畫那行字、按下去會勾上。
+pub(in crate::store) fn label_pass(
+    conn: &Connection,
+    job: JobId,
+    frozen: &Frozen,
+    state: &Job,
+) -> Result<Option<&'static str>, StoreError> {
+    if !at_direction(&frozen.table, state) {
+        return Ok(None);
+    }
+    label_ahead(conn, job, frozen, state)
+}
+
+/// 正停在方向確認那一關。
+pub(in crate::store) fn at_direction(table: &Table, state: &Job) -> bool {
+    stops_at(table, state, GateKind::ConfirmDirection)
 }
 
 /// 已經走過核准計畫那一關。

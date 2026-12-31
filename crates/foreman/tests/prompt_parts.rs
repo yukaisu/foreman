@@ -1513,6 +1513,58 @@ fn the_risk_line_knows_about_marks_and_the_plan_tick() {
     }
 }
 
+/// 標「不用管」「抓重點」的：寫按了〔方向對〕之後不會停、範圍要寫清楚，補審計畫的例外。另外兩種標籤、標了要使用者看、
+/// 審計畫的題目沒問過的，照舊寫會停（後兩種照它們原本的寫）。
+#[test]
+fn the_risk_line_knows_about_a_light_label() {
+    let stops = "計畫寫好後會停在「核准計畫」給使用者看。\n";
+    let marked = "這份計畫標了要使用者本人看：寫好、審過後一定會停在「核准計畫」給使用者看。\n";
+    let label = |name: &str| {
+        format!(
+            "這件標了「{name}」：使用者按了〔方向對〕之後，計畫審過就往下做，不會停在「核准計畫」給使用者看；範圍要在方向確認裡寫清楚。\n"
+        )
+    };
+    let unless = "例外：審計畫的 AI 說要先給使用者看時，會先停下。\n";
+    let (gist, skip) = (label("抓重點"), label("不用管"));
+    // （名字, 標籤, 標了沒, 題目, 停不停那句, 有沒有例外）
+    let cases = [
+        ("gist", "gist", false, "asks.md", gist.as_str(), true),
+        ("skip", "skip", false, "asks.md", skip.as_str(), true),
+        ("edit", "edit", false, "asks.md", stops, false),
+        ("deep", "deep", false, "asks.md", stops, false),
+        ("gist-marked", "gist", true, "asks.md", marked, false),
+        ("gist-old", "gist", false, "r.md", stops, false),
+    ];
+    for (name, depth, mark, prompt, stop, but) in cases {
+        let mut r = rig(&format!("label-{name}"));
+        let b = Brief {
+            depth: Some(depth.to_string()),
+            ..brief("匯出", "", "只加一個指令")
+        };
+        let job = r.open(&reviewed(prompt), "high", b);
+        if mark {
+            let seen = r.row(job).version;
+            r.h.look(LookAct {
+                job,
+                on: true,
+                why: Words::new("會刪資料"),
+                actor: Actor::Cli { seen },
+                editor: true,
+            })
+            .unwrap();
+        }
+        let text = r.prompt(job);
+        for other in [stops, marked, gist.as_str(), skip.as_str()] {
+            assert_eq!(
+                text.contains(other),
+                other == stop,
+                "{name}「{other}」：{text}"
+            );
+        }
+        assert_eq!(text.contains(unless), but, "{name}：{text}");
+    }
+}
+
 /// 上面的統籌工作勾著〔子線計畫審過就直接做〕：寫不會停、補審計畫的例外；審計畫的題目沒問過的，照舊寫會停。
 #[test]
 fn the_risk_line_knows_about_the_tick_on_the_lead() {

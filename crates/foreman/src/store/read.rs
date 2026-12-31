@@ -1102,6 +1102,16 @@ impl Reader {
         super::apply::look::plan_will_stop(&self.conn, r.row.id, &frozen, &r.row.job, which)
     }
 
+    /// 方向還沒確認、按〔方向對〕時會照標籤替使用者勾上〔計畫審過就直接做〕的：回標籤（`look.rs` 的 `label_ahead`）。
+    /// 步驟表讀不出來是 `None`。
+    pub fn label_ahead(&self, r: &Readable) -> Result<Option<&'static str>, StoreError> {
+        if r.table.is_none() {
+            return Ok(None);
+        }
+        let frozen = self.frozen(&r.row.fingerprint)?;
+        super::apply::look::label_ahead(&self.conn, r.row.id, &frozen, &r.row.job)
+    }
+
     /// 這件的計畫標成要使用者本人看：誰標的、為什麼；沒標是 `None`。
     pub fn plan_mark(&self, job: JobId) -> Result<Option<Mark>, StoreError> {
         super::apply::look::mark_of(&self.conn, job)

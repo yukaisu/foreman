@@ -217,6 +217,12 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
         "| `review_pick` |",
         "選了哪個：",
     ),
+    (
+        "job.label_pass",
+        "### 欄位",
+        "| `label_pass` |",
+        "停在方向確認、",
+    ),
     ("week.nudge", "### 週與目標", "| `nudge` |", "入口："),
     ("standup.part", "### 早會稿", "| `lines` |", "是哪一段："),
     ("note.source", "### 記下的事", "| `source` |", "從哪來："),
@@ -319,6 +325,7 @@ const CODE_OF: &[(&str, &str)] = &[
     ("you.other", "you.other"),
     ("you.more", "you.kind"),
     ("job.review_pick", "job.review_pick"),
+    ("job.label_pass", "job.label_pass"),
     ("week.nudge", "week.nudge"),
     ("note.source", "note.source"),
     ("check.kind", "check.kind"),
@@ -677,8 +684,16 @@ const NESTED: &[(&str, T)] = &[
     (
         "snapshot.new_job",
         Obj(&[
-            ("projects", Arr(&Obj(&[("name", Str), ("why", Opt(&Str))]))),
+            (
+                "projects",
+                Arr(&Obj(&[
+                    ("name", Str),
+                    ("why", Opt(&Str)),
+                    ("line", Opt(&Str)),
+                ])),
+            ),
             ("types", Arr(&Str)),
+            ("mainlines", Arr(&Str)),
         ]),
     ),
     (

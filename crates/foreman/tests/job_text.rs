@@ -479,6 +479,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             Note::Granted {
                 what: "plan".into(),
                 on: true,
+                label: None,
             },
             "勾了〔計畫審過就直接做〕",
         ),
@@ -651,6 +652,7 @@ fn every_history_note_reads_as_a_chinese_line() {
     let through = |on| Note::Granted {
         what: "through".into(),
         on,
+        label: None,
     };
     assert_eq!(text::note(&through(true), &steps), "按了〔做到好〕");
     assert_eq!(text::note(&through(false), &steps), "〔做到好〕停了");

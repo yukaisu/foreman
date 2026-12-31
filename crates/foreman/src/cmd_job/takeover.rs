@@ -450,6 +450,8 @@ fn plan_note(
     let Some(table) = r.table.as_ref().filter(|_| !talk::ended(r)) else {
         return Ok(None);
     };
+    // 標「不用管」「抓重點」、方向還沒確認的：他在方向確認卡按下去時會一起勾上「計畫審過就直接做」。
+    let label = reader.label_ahead(r)?.is_some();
     let pass = |which| {
         Ok::<_, StoreError>(match reader.plan_will_stop(r, which)? {
             // 編輯器那側的收攤靠「不會停下給他看」「不一定會停下給他看」這幾個字決定要不要先給他看。
@@ -457,6 +459,9 @@ fn plan_note(
                 Some("審過就直接做，不會停下給他看（除非審計畫的 AI 說要先給他看）")
             }
             WillStop::Unsure => Some("審過之後不一定會停下給他看"),
+            WillStop::Stops if label => Some(
+                "在他確認方向之後，審過就直接做，不會停下給他看（除非審計畫的 AI 說要先給他看）",
+            ),
             WillStop::NoGate | WillStop::Past | WillStop::Stops => None,
         })
     };

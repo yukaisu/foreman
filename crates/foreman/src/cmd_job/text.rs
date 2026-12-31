@@ -21,6 +21,7 @@ use crate::worker::account_switch::AccountSwitch;
 use foreman_core::card::type_name;
 use foreman_core::decide::{Note, STUCK_HOURS, Skip, Status, WakeWhy, Why, wake_again_after};
 use foreman_core::place::Place;
+use foreman_core::said::depth_name;
 use foreman_core::start::Waited;
 use foreman_core::table::{Body, Table, Value};
 use std::collections::BTreeMap;
@@ -801,11 +802,20 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             None => "拿掉了「計畫要使用者本人看」".to_string(),
         },
         // 〔做到好〕是按鈕，不是勾選框。
-        Note::Granted { what, on } if what == "through" => match on {
+        Note::Granted { what, on, .. } if what == "through" => match on {
             true => format!("按了{}", grant_name(what)),
             false => format!("{}停了", grant_name(what)),
         },
-        Note::Granted { what, on } => {
+        Note::Granted {
+            what,
+            label: Some(label),
+            ..
+        } => format!(
+            "按〔方向對〕時一起勾了{}（標籤是「{}」）",
+            grant_name(what),
+            depth_name(label).unwrap_or(label)
+        ),
+        Note::Granted { what, on, .. } => {
             let did = if *on { "勾了" } else { "取消勾" };
             format!("{did}{}", grant_name(what))
         }
