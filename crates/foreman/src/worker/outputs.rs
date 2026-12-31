@@ -8,8 +8,8 @@
 //!    不多佔空間），放好才把結果送給資料檔（先放檔再記帳：資料檔說有第 n 版示意圖，圖就一定在）。
 //!
 //! 暫存處跟產出資料夾在同一個上層底下，一定同一顆磁碟。一般檔先連到暫存處的 `placing/`、再改名搬進產出資料夾最上層：
-//! 產出資料夾裡不會出現暫存名（網頁清單看不到半成品）。每份搬進去之前先把放成什麼名字、大小與修改時間寫進暫存處 `placed/`，
-//! 同一個暫存處重放（送結果失敗、示意圖放不進去會重來）照那份記。
+//! 產出資料夾裡不會出現暫存名（網頁清單看不到半成品）。每份搬進去之前先把大小與修改時間寫進暫存處 `placed/`，
+//! 判定不放的舊稿記在 `dropped/`，同一個暫存處重放（送結果失敗、示意圖放不進去會重來）照那兩份走，跟第一次一樣。
 //!
 //! 同名的檔只蓋掉程式自己放、使用者沒動過的那份。使用者改過的（大小或修改時間跟資料檔 `output_files` 記的不一樣）、
 //! 不是程式放的同名檔一律不碰，新的另存成 `草稿-2.md`、`草稿-3.md`，號碼最大的是 AI 最新的一份（`target_for`）。
@@ -28,6 +28,8 @@ pub const MOCKUPS: &str = "mockups";
 const PLACING: &str = "placing";
 /// 暫存處裡每份一般檔放好時記的大小與修改時間（檔名同 `files/` 裡的），重放照這份記，不從硬碟重量（`Stamped`）。
 const PLACED: &str = "placed";
+/// 暫存處裡判定「舊稿原樣放回來、不放」的那幾份各一個空檔（檔名同 `files/` 裡的），重放照樣不放（`drop_old_copies`）。
+const DROPPED: &str = "dropped";
 
 /// 產出資料夾名字裡標題最多取幾個字。
 const TITLE_CHARS: usize = 30;
@@ -117,10 +119,8 @@ pub fn place_files(
     }
     std::fs::create_dir_all(out)
         .map_err(|e| format!("產出資料夾 {} 建不了：{e}", out.display()))?;
-    let placing = staging.join(PLACING);
-    let stamped = staging.join(PLACED);
-    for dir in [&placing, &stamped] {
-        std::fs::create_dir_all(dir)
+    for dir in [PLACING, PLACED, DROPPED].map(|d| staging.join(d)) {
+        std::fs::create_dir_all(&dir)
             .map_err(|e| format!("暫存處 {} 建不了：{e}", dir.display()))?;
     }
     let wanted: Vec<(&str, String)> = names
@@ -165,20 +165,16 @@ fn place_one(
     let from = staging.join(FILES).join(name);
     let to = target_for(base, known, out, &from, used)?;
     let note = staging.join(PLACED).join(name);
-    let (size, mtime_us) = match (to.already, Stamped::read(&note, &to.name)) {
+    // 紀錄跟著暫存處那個檔走，不管上次放在哪個名字：放好後使用者把它改名再改內容，在新名字找到的照樣是放好時的大小與時間。
+    let (size, mtime_us) = match (to.already, Stamped::read(&note)) {
         (true, Some(s)) => (s.size, s.mtime_us),
-        // 舊版放的（還沒有這份紀錄）：只能量硬碟上的。
+        // 舊版放的（還沒有這份紀錄）或紀錄被弄壞：只能量硬碟上的。
         (true, None) => stamp(&out.join(&to.name))
             .ok_or_else(|| format!("{} 放好卻讀不到：{}", to.name, out.display()))?,
         (false, _) => {
             let (size, mtime_us) =
                 stamp(&from).ok_or_else(|| format!("{} 讀不到或不是一般檔", from.display()))?;
-            Stamped {
-                name: to.name.clone(),
-                size,
-                mtime_us,
-            }
-            .write(&note)?;
+            Stamped { size, mtime_us }.write(&note)?;
             let mid = staging.join(PLACING).join(name);
             remove_tree(&mid)?;
             std::fs::hard_link(&from, &mid)
@@ -197,29 +193,25 @@ fn place_one(
     })
 }
 
-/// 暫存處 `placed/<原檔名>` 的內容：放成什麼名字、放好時的大小與修改時間（微秒），一行一個。
+/// 暫存處 `placed/<原檔名>` 的內容：放好時的大小與修改時間（微秒），一行一個。
 struct Stamped {
-    name: String,
     size: i64,
     mtime_us: i64,
 }
 
 impl Stamped {
     fn write(&self, path: &Path) -> Result<(), String> {
-        let text = format!("{}\n{}\n{}\n", self.name, self.size, self.mtime_us);
+        let text = format!("{}\n{}\n", self.size, self.mtime_us);
         std::fs::write(path, text).map_err(|e| format!("暫存處 {} 寫不了：{e}", path.display()))
     }
 
-    /// 讀回記的那份；沒有、讀不懂、或記的名字不是 `name`（上次放到別的名字）回 `None`。
-    fn read(path: &Path, name: &str) -> Option<Stamped> {
+    /// 讀回記的那份；沒有或讀不懂回 `None`。
+    fn read(path: &Path) -> Option<Stamped> {
         let text = std::fs::read_to_string(path).ok()?;
         let mut lines = text.lines();
-        let (got, size, mtime_us) = (lines.next()?, lines.next()?, lines.next()?);
-        (got == name).then_some(())?;
         Some(Stamped {
-            name: got.to_string(),
-            size: size.parse().ok()?,
-            mtime_us: mtime_us.parse().ok()?,
+            size: lines.next()?.parse().ok()?,
+            mtime_us: lines.next()?.parse().ok()?,
         })
     }
 }
@@ -330,6 +322,8 @@ fn target_for(
 /// 內容跟同原名記過、還在的某一份一模一樣的不放，其餘照順序放（第二個會取下一個號碼）。只交一個的不比，照常放。
 /// 同原名有一份跟暫存處的就是同一個檔（同一個 inode）的，是上次自己放好、還沒記到就被砍：一定留著，交給 `target_for` 補記；
 /// 不然重放時會把自己剛放的當成舊稿丟掉、少記一份（tests/job_outputs.rs「重放兩份同原名的」那支會紅）。
+/// 判定不放的記在暫存處 `dropped/`，重放照樣不放：第一次放好後同原名的那份已經換成新稿，再比一次會比不到、把舊稿另存成
+/// 號碼最大的一份（「重放照樣不放舊稿」那支會紅）。
 fn drop_old_copies<'a>(
     staging: &Path,
     out: &Path,
@@ -340,6 +334,10 @@ fn drop_old_copies<'a>(
     for (name, base) in &wanted {
         if wanted.iter().filter(|(_, b)| b == base).count() < 2 {
             kept.push((*name, base.clone()));
+            continue;
+        }
+        let dropped = staging.join(DROPPED).join(name);
+        if dropped.exists() {
             continue;
         }
         let from = staging.join(FILES).join(name);
@@ -361,7 +359,10 @@ fn drop_old_copies<'a>(
                 break;
             }
         }
-        if !old {
+        if old {
+            std::fs::write(&dropped, "")
+                .map_err(|e| format!("暫存處 {} 寫不了：{e}", dropped.display()))?;
+        } else {
             kept.push((*name, base.clone()));
         }
     }

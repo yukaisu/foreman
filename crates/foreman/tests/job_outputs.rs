@@ -1610,6 +1610,59 @@ fn replaying_two_same_named_files_keeps_the_one_already_placed() {
     assert_eq!(d.read(DRAFT), "U");
 }
 
+/// AI 交新稿、又把舊稿 `草稿-2.md` 原樣放回來：第一次放丟掉舊稿、新稿蓋掉 `-2`。同一個暫存處重放時 `-2` 已經是新稿，
+/// 舊稿比不到一樣的內容；要照第一次的決定照樣不放，不然舊稿會另存成 `-3`，號碼最大的「最新一份」變成舊稿。
+/// 記帳後重放（送結果失敗、示意圖放不進去）與記帳前被砍都一樣。
+#[test]
+fn replaying_keeps_dropping_the_old_draft_given_back() {
+    for recorded in [true, false] {
+        let mut d = Desk::new(&format!("draft-replay-drop-{recorded}"));
+        d.give(&[(DRAFT, "A")]);
+        d.user(DRAFT, "U");
+        assert_eq!(d.give(&[(DRAFT, "B")]), ["草稿-2.md"]);
+        let (staging, started) = d.start();
+        let files = [(DRAFT, "新"), ("草稿-2.md", "B")];
+        let first = d.place_only(&staging, &files);
+        let names: Vec<&str> = first.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["草稿-2.md"], "第一次：舊稿丟掉、新稿蓋 -2");
+        if recorded {
+            d.record(&first, started);
+        }
+        let again = d.place_only(&staging, &files);
+        assert_eq!(again, first, "記過帳={recorded}");
+        assert_eq!(
+            listing(&d.out),
+            ["草稿-2.md", "草稿.md"],
+            "記過帳={recorded}"
+        );
+    }
+}
+
+/// 重放的空檔裡使用者把剛放好的 `草稿.md` 改名成 `草稿-2.md`、另放一份自己的 `草稿.md`，再就地改 `-2`：
+/// 重放在 `-2` 找到上次放的那份，記的照樣是放好時的大小與時間，他改的 `-2` 下次不會被蓋。
+#[test]
+fn a_placed_file_renamed_and_edited_before_the_replay_is_still_the_users() {
+    let mut d = Desk::new("draft-replay-renamed");
+    d.give(&[(DRAFT, "A")]);
+    let (staging, started) = d.start();
+    let first = d.place_only(&staging, &[(DRAFT, "B")]);
+    assert_eq!(first[0].name, DRAFT);
+    d.record(&first, started);
+    std::fs::rename(d.out.join(DRAFT), d.out.join("草稿-2.md")).unwrap();
+    d.user(DRAFT, "自己的");
+    d.user("草稿-2.md", "改過的 B");
+    let again = d.place_only(&staging, &[(DRAFT, "B")]);
+    assert_eq!(again[0].name, "草稿-2.md");
+    assert_eq!(
+        (again[0].size, again[0].mtime_us),
+        (first[0].size, first[0].mtime_us)
+    );
+    d.record(&again, started);
+    assert_eq!(d.give(&[(DRAFT, "C")]), ["草稿-3.md"]);
+    assert_eq!(d.read("草稿-2.md"), "改過的 B", "他改的不能被蓋");
+    assert_eq!(d.read(DRAFT), "自己的");
+}
+
 /// 一次交兩份，第一份蓋掉沒改過的 `草稿.md`、第二份放失敗：錯誤帶著已放好的第一份，照樣記帳
 /// （巡查 `try_place` 先記這幾份再回錯）。下一次 AI 交 `草稿.md` 照常蓋掉，不被當成使用者改過另存 `-2`。
 /// 第二份用暫存處裡不在的檔代替磁碟滿：工人每格會清空暫存處，整條流程裡做不出「第二份才失敗」。
