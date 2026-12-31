@@ -2357,6 +2357,8 @@ impl<V: Services> Watcher<V> {
                     order.issue = r.row.issue;
                 }
                 ws.github = Some(order);
+            } else if action == RUN_CHECKS && hands_to_github(table) {
+                ws.github = self.visibility_order(&ws.project);
             } else if action == CLEANUP
                 && ws.project.remote.is_some()
                 && (passed_one_way(&r.row.job, table).is_some()
@@ -2544,6 +2546,35 @@ impl<V: Services> Watcher<V> {
                 };
                 (repo, None)
             }
+        })
+    }
+
+    /// 跑檢查那格的派工單那一段：只有問專案公不公開要的 repo 與叫真的還是假的。不走 `github_order`：那裡合併那格的
+    /// 停下檢查不該在跑檢查時發生。解不出 repo（沒有遠端、不是 GitHub 網址）就不帶、不停，整套在這台跑。
+    fn visibility_order(&self, project: &Project) -> Option<OrderGithub> {
+        let (repo, fake) = self.github_target(project).ok()?;
+        Some(OrderGithub {
+            repo,
+            fake,
+            pr: None,
+            body: None,
+            title: None,
+            issue: None,
+            approved: Vec::new(),
+            agreed: None,
+            carried_allowed: false,
+            only_you: Vec::new(),
+            pressed: None,
+            looked: String::new(),
+            asks_ci: false,
+            local: None,
+            local_red: None,
+            local_only: false,
+            left: Vec::new(),
+            waiting: None,
+            poll_ms: None,
+            no_checks_ms: None,
+            errors_ms: None,
         })
     }
 
@@ -4336,6 +4367,17 @@ impl<V: Services> Watcher<V> {
 
 /// 亂來那一輪的步驟表在正式那套停下的原因。
 const REDTEAM_ONLY_STAGE: &str = "這份步驟表是亂來那一輪用的，只在測試環境叫 AI";
+
+/// 這份步驟表跑完檢查之後有沒有人接手 GitHub 的結果：要同時有等檢查與合併兩格，而且兩格都沒寫 `when`（寫了就可能
+/// 被跳過）。少了合併那格，GitHub 沒跑時沒有人會在這台補跑，所以不能把測試留給它（`tests/run_checks.rs` 拿掉這個條件會紅）。
+fn hands_to_github(table: &Table) -> bool {
+    let has = |want: &str| {
+        (table.steps.iter()).any(|s| {
+            s.when.is_empty() && matches!(&s.body, Body::Program { action, .. } if action == want)
+        })
+    };
+    has(github::WAIT_CI) && has(github::MERGE)
+}
 
 /// 跑檢查「改了哪裡先跑哪幾種」：專案登記的那份；沒登記是空的（全跑）。
 fn picks_of(ws: Option<&OrderWorkspace>) -> Vec<OrderPick> {

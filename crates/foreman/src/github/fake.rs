@@ -1,7 +1,7 @@
 //! 假 GitHub（`foreman fake-gh`，`gh.rs` 的 `Mode::Fake` 直接叫 `run`）：測試與 `foreman run --github fake` 用，跟 `fake-ai` 一樣算正式程式。
 //! 只演控制程式用到的九種：`pr list`、`pr create`、`pr edit`、`pr comment`、`pr view`、`pr merge`、`pr close`（放棄後的收尾）、
 //! `issue view <號> --json state,url`（號碼是 PR 時照真的 gh：成功，網址是 `/pull/`）、
-//! `api <路徑>`（只讀；路徑不含 `repos/<repo>/`，回什麼由測試寫在 `Faults::api`；沒寫時只演一顆提交的檢查數，見 `counted`）。
+//! `api <路徑>`（只讀；路徑不含 `repos/<repo>/`，只有問專案本身的 `repos/<repo>`（`Gh::visibility`）例外；回什麼由測試寫在 `Faults::api`；沒寫時只演一顆提交的檢查數，見 `counted`）。
 //!
 //! 欄位名與旗標照這台機器的 gh 2.106（12-18 對過 `gh pr view --help` 的 JSON FIELDS、`gh pr list --help`、`gh pr create --help`）；
 //! 真的長相存在 `tests/fixtures/gh/`，`tests/github_actions.rs` 拿假的輸出跟它比欄位。對不上以真的為準。

@@ -1,6 +1,8 @@
 //! 跑檢查那一格（`run-checks`）：在控制程式那份跑假的檢查腳本，演判定表的七種情況，各走到該走的地方；
 //! 挑一部分過了接著跑全套、改到沒列的路徑全跑、重跑的回報怎麼算數、測試途中改 HEAD 或已追蹤的檔不算過、
 //! 專案登記的腳本讀主分支那版、被砍在每個小步驟之間換執行編號重來結果一樣、腳本留給 GitHub 的關名記進結果。
+//! 給不給腳本「可以只查語法」的開關：專案公開、步驟表有等檢查與合併兩格才給；私人、問不到、看不懂、單獨重跑都不給，
+//! 外面剛好設了也漏不進去，原因寫進執行資料夾。合併那格的補跑不給在 `github_left.rs`。
 //! 腳本還有別支程序開著寫入端（Text file busy）時短暫再試、放了就跑；一直不放、或起不來的是別種錯，照常退回。
 //! 另一組照一份步驟表真的走（資料檔、巡查、派工單、`foreman program` 都是真的，AI 是假的）：
 //! 第二次不穩停下後 `job show` 與網頁資料看得到不穩清單；送回去修退回實作、AI 收到那句話；
@@ -17,13 +19,16 @@ mod workspace_common;
 use flow_common::{Answer, Flow, flow, full};
 use foreman::engine::program::BackgroundDone;
 use foreman::engine::program::message::{
-    FlakyBefore, OrderPick, OrderScript, ProgramOrder, ProgramOutcome,
+    FlakyBefore, OrderGithub, OrderPick, OrderScript, ProgramOrder, ProgramOutcome, read_finish,
+    write_order,
 };
 use foreman::engine::program::run_checks::{self, BUSY_LIMIT, SCRIPT_CHANGED};
 use foreman::engine::program::workspace::rerun_mark::{self, note_of};
+use foreman::github::fake;
 use foreman::store::{Actor, By, JobId, Project};
+use foreman_core::check_report::MAY_LEAVE_ENV;
 use foreman_core::decide::{Event, Status, Why};
-use foreman_core::table::FileError;
+use foreman_core::table::{FileError, Value};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -34,13 +39,14 @@ use workspace_common::{Site, assert_passed, lines_of, sh_git, site, write_exec};
 
 /// 假的檢查腳本：每跑一次把次數記在 `<d>/n`，照 `<d>/plan` 第 n 行做（沒有第 n 行就照最後一行）。
 /// 一行是「結束碼|回報 JSON（NONE＝不寫回報）|跑之前多做的一句 sh（可空）」。順便把拿到的
-/// `FOREMAN_CHECKS` 存成 `<d>/checks-<n>`、`FOREMAN_ONLY` 那個檔抄成 `<d>/only-<n>`。
+/// `FOREMAN_CHECKS` 存成 `<d>/checks-<n>`、`FOREMAN_ONLY` 那個檔抄成 `<d>/only-<n>`、`FOREMAN_MAY_LEAVE` 存成 `<d>/may-<n>`。
 fn script(d: &Path) -> String {
     format!(
         r#"#!/bin/sh
 D='{}'
 n=$(cat "$D/n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$D/n"
 printf '%s' "${{FOREMAN_CHECKS:-}}" > "$D/checks-$n"
+printf '%s' "${{FOREMAN_MAY_LEAVE:-}}" > "$D/may-$n"
 if [ -n "${{FOREMAN_ONLY:-}}" ]; then cp "$FOREMAN_ONLY" "$D/only-$n"; fi
 line=$(sed -n "${{n}}p" "$D/plan")
 [ -n "$line" ] || line=$(tail -n 1 "$D/plan")
@@ -380,6 +386,99 @@ fn the_names_left_to_github_are_kept() {
         "{done:?}"
     );
     assert_eq!(done.checks.unwrap().left, Some(names(&["test"])));
+}
+
+/// 假 GitHub 對「專案是不是公開」照 `answer` 回（`None` 是沒寫、回 404）。
+fn says_about_the_repo(state: &Path, repo: &str, answer: Option<serde_json::Value>) {
+    fake::with_state(state, |s| {
+        s.faults.api.clear();
+        if let Some(a) = answer {
+            s.faults.api.insert(format!("repos/{repo}"), vec![a]);
+        }
+    })
+    .unwrap();
+}
+
+/// 派工單帶著 `github` 時問一次專案公不公開：公開才給開關，其他一律不給、寫得出原因。點名重跑那次不給：
+/// 那次不照改動挑，給了會只查語法、被點名的紅測試沒跑卻回報沒有紅的。
+#[test]
+fn the_switch_is_given_only_for_a_public_repo() {
+    let r = rig("may-leave");
+    let state = r.site.dir.join("gh.json");
+    let order = |run: u64| {
+        let mut o = r.order(run);
+        let github: OrderGithub =
+            serde_json::from_value(serde_json::json!({"repo": "o/r", "fake": state})).unwrap();
+        o.workspace.as_mut().unwrap().github = Some(github);
+        o
+    };
+    let why = |o: &ProgramOrder| {
+        std::fs::read_to_string(o.dir.as_ref().unwrap().join("may-leave.txt")).unwrap()
+    };
+    let cases = [
+        (
+            Some(serde_json::json!({"private": false})),
+            "1",
+            "給了：專案公開",
+        ),
+        (
+            Some(serde_json::json!({"private": true})),
+            "",
+            "沒給：專案是私人的",
+        ),
+        (
+            Some(serde_json::Value::Null),
+            "",
+            "沒給：問不到（結束碼 1：error connecting",
+        ),
+        (
+            None,
+            "",
+            "沒給：問不到（結束碼 1：gh: Not Found (HTTP 404)）",
+        ),
+        (Some(serde_json::json!("<html>")), "", "沒給：回應看不懂"),
+        (Some(serde_json::json!({})), "", "沒給：回應看不懂"),
+    ];
+    for (run, (answer, may, said)) in (10..).zip(cases) {
+        says_about_the_repo(&state, "o/r", answer);
+        r.plan(&[line(0, &rep(1, &[], &[]))]);
+        let o = order(run);
+        r.go(&o);
+        assert_eq!(r.file("may-1").as_deref(), Some(may), "{said}");
+        assert!(why(&o).starts_with(said), "{said}：{}", why(&o));
+    }
+
+    says_about_the_repo(&state, "o/r", Some(serde_json::json!({"private": false})));
+    r.plan(&[line(1, &rep(3, &["a"], &[])), line(0, &rep(1, &[], &[]))]);
+    r.go(&order(20));
+    assert_eq!(r.file("may-1").as_deref(), Some("1"));
+    assert_eq!(r.file("may-2").as_deref(), Some(""), "點名重跑不給");
+}
+
+/// 控制程式外面剛好設了開關：不給的那次腳本收不到。拿掉 `env_remove` 會紅。
+#[test]
+fn a_switch_set_outside_never_reaches_the_script() {
+    let r = rig("may-outside");
+    r.plan(&[line(0, &rep(1, &[], &[]))]);
+    let order = r.order(10);
+    let dir = order.dir.clone().unwrap();
+    write_order(&dir, &order).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .arg("program")
+        .arg(&dir)
+        .env(MAY_LEAVE_ENV, "1")
+        .output()
+        .unwrap();
+    let done = read_finish(&dir).unwrap();
+    assert!(
+        matches!(
+            done.as_ref().map(|d| &d.outcome),
+            Some(ProgramOutcome::Passed { .. })
+        ),
+        "{done:?} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(r.file("may-1").as_deref(), Some(""));
 }
 
 #[test]
@@ -1817,7 +1916,12 @@ fn walk_on(
             other => format!("（{other}）"),
         })
     };
-    let job = f.open(table, &read, &[], Default::default());
+    let given: &[(&str, Value)] = if table.contains("[facts.goes]") {
+        &[("goes", Value::Bool(true))]
+    } else {
+        &[]
+    };
+    let job = f.open(table, &read, given, Default::default());
     let places = foreman::workspace::Places::beside_work(&f.root.join("work"));
     Walk {
         f,
@@ -1928,6 +2032,78 @@ fn the_registered_picks_count_and_the_ones_in_the_table_do_not() {
             .map_while(|n| std::fs::read_to_string(w.d.join(format!("checks-{n}"))).ok())
             .collect();
         assert_eq!(ran, want, "{name}");
+    }
+}
+
+/// 這次執行寫的 `may-leave.txt`（只有一次執行跑檢查）。
+fn may_leave_note(runs: &Path) -> String {
+    let mut folders = vec![runs.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.ends_with("may-leave.txt") {
+                return std::fs::read_to_string(path).unwrap();
+            }
+        }
+    }
+    panic!("{} 底下沒有 may-leave.txt", runs.display());
+}
+
+/// 步驟表有等檢查與合併兩格、專案公開：派工單帶 repo，腳本收到開關，留給 GitHub 的關名記進資料檔。
+/// 少了那兩格就沒有人會在 GitHub 沒跑時補跑：不帶、不給（拿掉 `watch.rs` 的 `hands_to_github` 條件會紅）。
+/// 停在兩格前面的關卡，後面那兩格不真的跑。
+#[test]
+fn the_switch_needs_both_the_wait_and_the_merge_steps() {
+    let rest = |ids: &[&str]| -> String {
+        let mut t = format!("{TABLE}\n[[step]]\nid = \"hold\"\nkind = \"gate\"\ntitle = \"停\"\n");
+        for id in ids {
+            t.push_str(&format!(
+                "\n[[step]]\nid = \"{id}\"\nkind = \"program\"\naction = \"{id}\"\n"
+            ));
+        }
+        t
+    };
+    // 合併那格帶條件：條件不成立就跳過，一樣沒有人補跑。
+    let conditional = rest(&["wait-ci", "merge"])
+        .replace(
+            "action = \"merge\"\n",
+            "action = \"merge\"\nwhen = [{ fact = \"goes\", op = \"eq\", value = true }]\n",
+        )
+        .replace(
+            "format = 4\n",
+            "format = 4\n\n[facts.goes]\ntype = \"bool\"\ngiven = true\n",
+        );
+    for (name, table, may) in [
+        ("may-conditional", conditional, false),
+        ("may-both", rest(&["wait-ci", "merge"]), true),
+        ("may-no-merge", rest(&["wait-ci"]), false),
+        ("may-no-wait", rest(&["merge"]), false),
+    ] {
+        let mut w = walk_on(name, &table, ai_passes());
+        says_about_the_repo(
+            &w.f.root.join("runs-fake-github.json"),
+            "fake/foreman",
+            Some(serde_json::json!({"private": false})),
+        );
+        let left = serde_json::json!({"format": 1, "total": 1, "red": [], "skipped": [], "left": ["test"]});
+        w.plan(&[line(0, &left.to_string())]);
+        w.f.until_gate(w.job, "hold");
+        let got = std::fs::read_to_string(w.d.join("may-1")).unwrap();
+        assert_eq!(got, if may { "1" } else { "" }, "{name}");
+        let said = may_leave_note(&w.f.root.join("runs"));
+        let want = if may {
+            "給了：專案公開"
+        } else {
+            "沒給：步驟表沒有等檢查與合併那兩步"
+        };
+        assert!(said.starts_with(want), "{name}：{said}");
+        assert_eq!(
+            w.f.sql("SELECT left_to FROM checks"),
+            ["[\"test\"]"],
+            "{name}"
+        );
     }
 }
 

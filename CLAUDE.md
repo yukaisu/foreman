@@ -9,7 +9,7 @@
   - 改到的測試檔，一次一個：`cargo test --locked -p foreman --test all <檔名>::`（自己編成一支的用 `--test <檔名>`，名單在 `crates/foreman/Cargo.toml`）
   - 改到 `web/` 時：`node --test web/tests/*.test.mjs`
 - 加了測試檔：在 `scripts/long-tests.mjs` 的 `TESTS` 加一列，寫改到哪些程式才跑它（怎麼寫見 README〈加測試檔〉那段）。沒寫的檢查會紅。
-- 不用跑整套，也不用跑 `scripts/checks.sh`：你交出去之後，跑檢查那一格會跑跟這次改動有關的，紅的會退回來給你。
+- 不用跑整套，也不用跑 `scripts/checks.sh`：你交出去之後會自動檢查，紅的會退回來給你。專案公開時跑檢查那一格只查排版和語法，測試在 GitHub 跑；兩邊紅的都會退回來。
 - 測試說連不到系統服務（`Failed to connect to bus`、`systemd-run` 失敗）：前面加 `bash scripts/own-systemd.sh` 再跑一次，例如 `bash scripts/own-systemd.sh cargo test --locked -p foreman --test all worker_kill::`。`scripts/checks-leave.txt` 列的那幾支這樣也跑不了，不用管它們。
 - 要畫面截圖：`node scripts/web-check.mjs --out <資料夾>`。
 
@@ -37,45 +37,50 @@ PR 上跑的是小檢查（`.github/workflows/ci.yml`，只跑跟改動有關的
 
 repo 是公開還是私人，做法不一樣：
 
-- **公開**：GitHub 不扣分鐘，每一輪會把該跑的後端測試與瀏覽器檢查跑完。本機只跑有關的，GitHub 那輪跟審查同時進行。
+- **公開**：GitHub 不扣分鐘，每一輪會把該跑的後端測試與瀏覽器檢查跑完。本機只查排版和語法，測試交給 GitHub，GitHub 那輪跟審查同時進行。
 - **私人**：每跑一輪就扣帳號的分鐘數，GitHub 不跑後端測試與瀏覽器檢查，所以推之前要先在本機跑完整的小檢查，審查沒問題才開 GitHub 那輪。
 
 不用自己記是哪一種：`gh repo view --json isPrivate` 查得到，下面第 2 步的指令也會自己分。
 
 1. **開 PR 一律帶 `--draft`**：`gh pr create --draft --title … --body-file …`。
 2. **每次推之前，在本機跑** `bash scripts/checks.sh near`，結束碼 0 才推。
-   - 公開時它只跑跟「上次推上去之後的改動」有關的測試，最後一行是「有關的都過（完整的那輪在 GitHub 跑）」。改到畫面時照樣開瀏覽器檢查：GitHub 那輪也會跑，本機先跑一次可以早點看到壞在哪。
-   - 私人時（或變數 `PR_TESTS` 設成 `no`、查不到、挑不出有關的測試）它自己改跑完整的小檢查，並印原因；GitHub 那輪不跑後端測試與瀏覽器檢查，這次沒跑就等於合併前沒人跑過。
-   - 同一份內容跑過就不用再跑（鎖住的驗收裡有它時，那一次就算）。它拿 `origin/` 上的分支比，久沒更新就先 `git fetch origin`。它會把每一步都跑完再一起列哪幾步紅；只想看會跑什麼加 `--list`。
+   - 公開時它只查排版、測試分類、clippy、行數這四樣，測試、網頁測試、瀏覽器由 GitHub 跑，最後一行是「排版與語法都過（測試在 GitHub 跑）」。
+   - 私人時（或變數 `PR_TESTS` 設成 `no`、查不到、改到檢查本身）它自己改跑完整的小檢查，並印原因；私人時 GitHub 那輪不跑後端測試與瀏覽器檢查，這次沒跑就等於合併前沒人跑過。改到檢查本身（`.github/`、`checks.sh` 那幾支）時照樣在這台跑完：不然改鬆的檢查會在 GitHub 上放水。
+   - 同一份內容跑過就不用再跑（鎖住的驗收裡有它時，那一次就算）。它跟 `origin/main` 比，久沒更新就先 `git fetch origin`。它會把每一步都跑完再一起列哪幾步紅；只想看會跑什麼加 `--list`。
    `cargo`、`node` 直接跑，不用先查、也不要在指令前接 `PATH`。某一道真的回 `command not found`（例如重啟過的背景對話）才補，只補在那一道前面：`cargo` 在 `~/.cargo/bin`，`node` 在 `~/.nvm/versions/node/` 底下最新版的 `bin`。`checks.sh` 中途印出 `command not found` 也算：停掉、補了再重跑。
    另外要 `jq`，改到畫面時還要 playwright，也要找得到。補了還找不到就停下回報。
 3. **什麼時候標成可以審**：
    - **公開**：送審的同時就標成可以審，讓 GitHub 那輪跟審查一起跑，不用等一邊完才開始另一邊。免審的小改動推完就標。
    - **私人**：審查沒剩問題時才標成可以審（免審的小改動是驗收跑完時），省分鐘數。
 
-   兩種都用下面的等法等結果，結束碼 0 才算 CI 過。**合併前要的一樣：最後一版審過，而且那一版的檢查綠了**，缺一個都不標可合併。被權限擋下就停、不換寫法繞，請使用者在 PR 頁按〔Ready for review〕，按完照等法接著等。
+   兩種都用下面的等法等結果，結束碼 0 才算 CI 過。結束碼 3 是有幾台沒跑：推之前那次 `near` 跑的是完整的小檢查（最後一行「全過」）就算過，不是就跑 `bash scripts/checks.sh small`，全過才算。**合併前要的一樣：最後一版審過，而且那一版的檢查綠了**，缺一個都不標可合併。被權限擋下就停、不換寫法繞，請使用者在 PR 頁按〔Ready for review〕，按完照等法接著等。
 4. 標成可以審之後不再是草稿，GitHub 每推一次都會自動跑：修完審查意見、第 2 步過了就推，推完用下面的等法等新的那一輪。舊的那輪會自己停掉。
 5. **落後 main 不用更新**：別人先合了，照合。只有兩種情況才把 main 併進來再推：有文字衝突，或小檢查紅在 main 本來就壞的地方。
    後面那種：小檢查紅在自己沒碰的檔時，先用 `node scripts/batch.mjs status` 看 main 的大檢查：最近一輪紅在同一個地方，就是 main 壞了，等修正合進 main，把 main 併進來再推；在 GitHub 按重跑沒有用，重跑的還是原本那份內容。
    沒寫紅、但列出「還沒有綠的」，是還沒測到、還不知道：手動叫一輪（照 README〈大檢查〉那節的表，看現在是在 GitHub 還是自己的電腦跑），用背景指令等它跑完再看，不要先去修自己沒碰的檔。
-6. **寫計畫時，驗收指令寫 `bash scripts/checks.sh near`**，不寫整套：公開時只跑有關的，完整的小檢查由 GitHub 跑；私人時它自己跑完整的。整套由合併後的大檢查跑。
+6. **寫計畫時，驗收指令寫 `bash scripts/checks.sh near`**，不寫整套：公開時它只查排版和語法（驗收時這台不跑測試），測試由 GitHub 跑；私人時它自己跑完整的。整套由合併後的大檢查跑。
 7. **目標是 `rc/` 的 PR 是急修**：照 README〈急修：只把一個修正換上正式版〉走。用 rebase 合，不用 squash：squash 會弄丟「從哪一筆挑過來」那行，那條 rc 就不能用了。
 
 ## 標可以審後的等法
 
-直接查這顆提交的檢查結果，不看 `gh pr checks`：草稿那輪留下的「跳過」有時比真的跑的那輪晚開始，它就一直只列「跳過」。在這條分支的資料夾裡、推完之後，用背景指令跑（最久 40 分鐘），印 `CI 綠了`、結束碼 0 才算過：
+直接查這顆提交的檢查結果，不看 `gh pr checks`：草稿那輪留下的「跳過」有時比真的跑的那輪晚開始，它就一直只列「跳過」。拿 `bash scripts/checks.sh names` 印的那幾台逐台核對，只有 `test` 一台綠、其他跳過不算綠。在這條分支的資料夾裡、推完之後，用背景指令跑（最久 40 分鐘），印 `CI 綠了`、結束碼 0 才算過；結束碼 1 是紅了或等不到，3 是有幾台沒跑（處理法見上面第 3 步）：
 
 ```
+names=$(bash scripts/checks.sh names) && [ -n "$names" ] || { echo "列不出該跑哪幾台（要在這條分支的資料夾裡跑）：停下回報，不標可合併、不合併" >&2; exit 1; }
+want=$(printf '%s\n' "$names" | jq -Rsc 'split("\n") | map(select(. != ""))')
 gh pr ready <N>
 head=$(git rev-parse HEAD); seen=
+skipped() { echo "這幾台沒跑：$1。推之前這台沒跑過整套的 checks.sh small，就跑 bash scripts/checks.sh small，全過才算" >&2; exit 3; }
 for i in $(seq 240); do
-  s=$(gh api "repos/{owner}/{repo}/commits/$head/check-runs" --jq '[.check_runs[] | select(.conclusion != "skipped")] | if length == 0 then "none" elif any(.[]; .status != "completed") then "running" elif all(.[]; .conclusion == "success") then "ok" else "red" end' 2>/dev/null) || s=none
+  s=$(gh api "repos/{owner}/{repo}/commits/$head/check-runs?per_page=100" --jq "$want"' as $want | .check_runs as $all | [$all[] | select(.conclusion != "skipped")] | if length == 0 then "none" elif any(.[]; .status != "completed") then "running" elif any(.[]; .conclusion != "success") then "red" else (($want - [.[].name]) | join("、")) as $miss | if $miss == "" then "ok" elif any($all[]; .conclusion == "skipped") then "skip:" + $miss else "missing:" + $miss end end' 2>/dev/null) || s=none
   [ "$s" = none ] || seen=1
   case "$s" in
     ok) echo "CI 綠了：$head"; exit 0 ;;
     red) echo "CI 紅了：$head。沒過的列在下面；是 cancelled、又有較新的一輪時，以較新的為準" >&2
-      gh api "repos/{owner}/{repo}/commits/$head/check-runs" --jq '.check_runs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.name) \(.conclusion) \(.html_url)"' >&2
+      gh api "repos/{owner}/{repo}/commits/$head/check-runs?per_page=100" --jq '.check_runs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.name) \(.conclusion) \(.html_url)"' >&2
       exit 1 ;;
+    skip:*) skipped "${s#skip:}" ;;
+    missing:*) [ "$i" -lt 90 ] || skipped "${s#missing:}" ;;
     none) [ -n "$seen" ] || [ "$i" -lt 90 ] || { echo "等了 15 分鐘，$head 還沒有檢查（沒推上去、GitHub 沒開工，或一直連不上）：停下回報，不標可合併、不合併" >&2; exit 1; } ;;
   esac
   sleep 10

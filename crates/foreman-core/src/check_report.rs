@@ -13,6 +13,8 @@ pub const REPORT_ENV: &str = "FOREMAN_REPORT";
 pub const CHECKS_ENV: &str = "FOREMAN_CHECKS";
 /// 一個檔，一行一個測試名，只重跑這幾個；沒設是不限。
 pub const ONLY_ENV: &str = "FOREMAN_ONLY";
+/// 設成 `1`：腳本可以只查排版和語法、測試留給 GitHub 跑（關名寫進回報的 `left`）。沒設是整套自己跑。
+pub const MAY_LEAVE_ENV: &str = "FOREMAN_MAY_LEAVE";
 
 /// 回報現在的格式號。
 pub const FORMAT: u32 = 1;

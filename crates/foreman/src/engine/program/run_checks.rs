@@ -48,13 +48,16 @@ use crate::engine::program::github::short;
 use crate::engine::program::workspace::branch::PREFIX;
 use crate::engine::program::workspace::open::{NoMain, fetch_main_and_settle};
 use crate::engine::program::workspace::rerun_mark;
+use crate::github::gh::{Gh, Mode};
 use crate::worker::decoy;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
     MAIN_SCRIPT, REF_AI_HEAD, REF_HANDING, branch, changed_paths, drop_ref, file_at, git_dir, head,
     main_ref, read_ref, remove_tree, reset_tracked, tracked_changes,
 };
-use foreman_core::check_report::{self, CHECKS_ENV, CheckReport, ONLY_ENV, REPORT_ENV};
+use foreman_core::check_report::{
+    self, CHECKS_ENV, CheckReport, MAY_LEAVE_ENV, ONLY_ENV, REPORT_ENV,
+};
 use foreman_core::check_run::{self, Attempt, Before, First, Round, Verdict};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
@@ -65,6 +68,10 @@ use std::time::{Duration, Instant};
 
 /// 腳本寫在執行資料夾裡的檔名。
 const SCRIPT_FILE: &str = "checks-script";
+
+/// 這次給不給腳本「可以只查語法」的開關、為什麼，寫在執行資料夾裡（不清）：整套一直在這台跑時查得到原因。
+/// 改到檢查本身的那種由腳本自己判，看它印的字。
+const MAY_LEAVE_FILE: &str = "may-leave.txt";
 
 /// 改了檢查腳本時，結論多寫的一句。
 pub const SCRIPT_CHANGED: &str = "這次改了檢查腳本，跑的是主分支那版；新版要合併後才生效";
@@ -112,7 +119,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         Err(stop) => return Ok(broken(stop).into()),
     };
     let script_changed = found.changed;
-    let ran = go(order, control, dir, &found, picked, None, mark)?;
+    let may_leave = may_leave(ws, dir)?;
+    let ran = go(order, control, dir, &found, picked, may_leave, None, mark)?;
     let rounds = match ran.rounds {
         Ok(rounds) => rounds,
         Err(why) => return Ok(failed(why, script_changed).into()),
@@ -122,6 +130,46 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     }
     mark("checks:verified")?;
     judged(order, &rounds, ran.tested, script_changed, true)
+}
+
+/// 可不可以讓腳本只查排版和語法：問得到、而且專案是公開的才可以。其他一律當私人（整套在這台跑，寧可多跑）。
+/// 派工單沒有 `github`（步驟表沒有等檢查與合併兩格、解不出 repo）就不問。結論寫進 `MAY_LEAVE_FILE`。
+fn may_leave(ws: &OrderWorkspace, dir: &Path) -> Result<bool, String> {
+    let (may, why) = match visibility(ws) {
+        Ok(()) => (true, "給了：專案公開".to_string()),
+        Err(why) => (false, format!("沒給：{why}")),
+    };
+    let path = dir.join(MAY_LEAVE_FILE);
+    std::fs::write(&path, format!("{why}\n"))
+        .map_err(|e| format!("寫不進 {}：{e}", path.display()))?;
+    Ok(may)
+}
+
+/// 公開回 `Ok`，其他回原因。
+fn visibility(ws: &OrderWorkspace) -> Result<(), String> {
+    let Some(github) = &ws.github else {
+        return Err("步驟表沒有等檢查與合併那兩步，或專案的遠端解不出 GitHub 的 repo".to_string());
+    };
+    let mode = match (&github.fake, &ws.project.remote) {
+        (None, _) => Mode::Gh,
+        (Some(state), Some(remote)) => Mode::Fake {
+            state: state.clone(),
+            remote: PathBuf::from(remote),
+        },
+        (Some(_), None) => return Err("問不到（假 GitHub 要專案有本機的遠端）".to_string()),
+    };
+    let out = Gh::new(mode, &github.repo)
+        .visibility()
+        .map_err(|e| format!("問不到（{e}）"))?;
+    if out.code != 0 {
+        return Err(format!("問不到（{}）", out.first_error()));
+    }
+    let said: Option<serde_json::Value> = serde_json::from_str(&out.stdout).ok();
+    match said.and_then(|v| v["private"].as_bool()) {
+        Some(false) => Ok(()),
+        Some(true) => Err("專案是私人的".to_string()),
+        None => Err("回應看不懂".to_string()),
+    }
 }
 
 /// 沒有紀錄可照時的後備：切在工作分支上，現在這一版卻不是上次取回的那一版（`ai-head`），回停下的原因。
@@ -228,7 +276,8 @@ fn full_or_err(
     let control = &ws.control;
     let changed = changed_paths(control, &ws.project.branch)?;
     let found = on_main(ws, registered, &changed)?.ok_or_else(|| not_on_main(ws, registered))?;
-    let ran = go(order, control, dir, &found, None, Some(until), mark)?;
+    // 合併那格的補跑一律整套：就是因為 GitHub 沒跑才補。
+    let ran = go(order, control, dir, &found, None, false, Some(until), mark)?;
     if ran.late {
         return Ok(Full::Late);
     }
@@ -261,12 +310,18 @@ struct Ran {
 }
 
 /// 記下現在的樣子、擺好腳本、跑（`picked` 空的是全套）、把留下的程式收光、照記的還原。收不光回錯，紀錄留給下一次。
+/// `may_leave`：腳本可以只查排版和語法（`may_leave` 那支函式判的）。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "跑一輪要的東西就是這幾樣，包成 struct 只是換個地方列"
+)]
 fn go(
     order: &ProgramOrder,
     control: &Path,
     dir: &Path,
     script: &Script,
     picked: Option<Vec<String>>,
+    may_leave: bool,
     until: Option<Instant>,
     mark: Mark,
 ) -> Result<Ran, String> {
@@ -277,6 +332,7 @@ fn go(
     drop_ref(control, REF_HANDING)?;
     let mut runner = Runner::new(order, &placed, control, dir)?;
     runner.until = until;
+    runner.may_leave = may_leave;
     let main = order.workspace.as_ref().map(|w| w.project.branch.as_str());
     rerun_mark::write(control, main)?;
     let ran = all_rounds(&mut runner, picked, mark);
@@ -705,6 +761,8 @@ pub(super) struct Runner<'a> {
     pub(super) until: Option<Instant>,
     /// 有一次到點被收掉。
     pub(super) late: bool,
+    /// 第一次跑（沒點名）時給腳本 `MAY_LEAVE_ENV`。只有跑檢查那格會設。
+    may_leave: bool,
     /// 關住腳本的那一組。
     pen: Pen,
 }
@@ -725,6 +783,7 @@ impl<'a> Runner<'a> {
             n: 0,
             until: None,
             late: false,
+            may_leave: false,
             pen: Pen::open(order, dir)?,
         })
     }
@@ -764,6 +823,8 @@ impl<'a> Runner<'a> {
             .env(REPORT_ENV, &report_path)
             .env(CHECKS_ENV, checks.join(" "))
             .env_remove(ONLY_ENV)
+            // 外面剛好設了也不能漏進來：foreman 自己的測試會讀到外層的值而誤紅。
+            .env_remove(MAY_LEAVE_ENV)
             .stdin(Stdio::null())
             .stdout(Stdio::from(out))
             .stderr(Stdio::from(err));
@@ -773,6 +834,9 @@ impl<'a> Runner<'a> {
             std::fs::write(&only_path, text)
                 .map_err(|e| format!("寫不進 {}：{e}", only_path.display()))?;
             cmd.env(ONLY_ENV, &only_path);
+        } else if self.may_leave {
+            // 點名重跑不給：那次不照改動挑，給了會只查語法、被點名的紅測試沒跑卻回報沒有紅的。
+            cmd.env(MAY_LEAVE_ENV, "1");
         }
         cmd.process_group(0);
         let status = match self.pen.spawn(&mut cmd)? {

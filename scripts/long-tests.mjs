@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 合併前的檢查（scripts/checks.sh small、near，與 foreman 自己的檢查）要跑哪幾個後端測試檔，由這支照「這次改到哪些檔」挑，
+// 合併前的檢查（scripts/checks.sh small，與 foreman 自己的檢查）要跑哪幾個後端測試檔，由這支照「這次改到哪些檔」挑，
 // 其他留給合併後的大檢查。大檢查不問這支，一律全跑。
 //
 // 每個測試檔都要分類：TESTS 寫改到哪些檔才跑它，掃過全部程式碼的寫進 EVERY_TIME。沒分類的 --problems 會報，檢查會紅。
@@ -22,8 +22,6 @@
 //         everything  有這個檔：該全跑，其他步驟也要全開
 //       沒給 --base 就當成比不出來：全部都跑、一樣可以分份。
 //   … node scripts/long-tests.mjs small --base <提交> --to <資料夾> --kind    只印這次算哪一種、寫後兩個記號檔
-//   … node scripts/long-tests.mjs near --base <提交> --to <資料夾> [--list]
-//       推之前本機跑的：沒挑到的寫進 elsewhere（GitHub 那輪會跑）。挑不出來時印原因、結束碼 3。
 //   node scripts/long-tests.mjs --problems     這份清單自己有沒有寫錯、寫漏；有就一行一個印出來、結束碼 1；沒有就印分類了幾個
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -979,17 +977,12 @@ function main(mode, args) {
     else return null;
   }
   const [, part, total] = /^(\d+)\/(\d+)$/.exec(opt.part ?? '1/1')?.map(Number) ?? [];
-  if (!['small', 'near'].includes(mode) || !(part >= 1 && part <= total) || !opt.to) return null;
+  if (mode !== 'small' || !(part >= 1 && part <= total) || !opt.to) return null;
 
   const changed = readFileSync(0).toString().split('\0').filter(Boolean);
   const got = pick(changed, opt.base);
   if (!opt.base) Object.assign(got, { causes: ['（比不出改了什麼）'], docsOnly: false, run: got.tests, kind: '一般改動' });
   const nothing = got.causes[0] === NOTHING;
-  if (mode === 'near') {
-    const why = nothing ? '什麼都沒改'
-      : got.causes.length ? `改到 ${few(got.causes)}` : null;
-    if (why) { console.log(why); return 3; }
-  }
   console.log(`這次算：${got.kind}`);
   if (got.causes.length) console.log(nothing ? '全跑，因為什麼都沒改' : opt.base ? `全跑，因為改到 ${few(got.causes)}` : '全跑，因為比不出改了什麼');
   if (got.docsOnly) console.log('只改文件，不跑測試');
@@ -1003,9 +996,9 @@ function main(mode, args) {
   const others = got.run.filter((n) => !mine.includes(n));
   const put = (name, names) => writeFileSync(join(opt.to, name), names.map((n) => `${n}\n`).join(''));
   put('run', mine);
-  put('skip', mode === 'near' ? [] : later);
-  put('elsewhere', mode === 'near' ? later : others);
-  console.log(mode === 'near' ? `後端測試跑有關的 ${got.run.length} 個，其他 ${later.length} 個由 GitHub 那輪跑` : `後端測試跑 ${got.run.length} 個、留給大檢查 ${later.length} 個`);
+  put('skip', later);
+  put('elsewhere', others);
+  console.log(`後端測試跑 ${got.run.length} 個、留給大檢查 ${later.length} 個`);
   if (total > 1) console.log(`這是第 ${part} 份（共 ${total} 份）：跑其中 ${mine.length} 個，另外 ${others.length} 個在別份`);
   if (opt.list) {
     console.log(`會跑的後端測試：${mine.join('、')}`);
