@@ -1,4 +1,4 @@
--- 資料檔第 59 版：子專案，同一個專案底下長期存在的分類（規則與寫入在 store/subproject.rs）。
+-- 資料檔第 60 版：子專案，同一個專案底下長期存在的分類（規則與寫入在 store/subproject.rs）。
 -- subprojects：每個專案有哪些子專案。rest：1＝標題都沒對到的算這個；2＝同 1，但用指令開工作時要自己選（cmd_job/new.rs 擋）；
 --   一個專案最多一個非 0（下面的部分唯一索引）。
 -- subproject_rules：怎麼分。kind＝scope 是標題括號裡的字（結尾 * 比開頭），kind＝project 是整個別的專案都算這個子專案；

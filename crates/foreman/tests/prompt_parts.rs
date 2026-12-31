@@ -1286,17 +1286,31 @@ fn the_changes_and_given_sections_follow_the_order() {
     o.brief.as_mut().unwrap().given = Some(OrderGiven {
         dir: PathBuf::from("/srv/out/1-加搜尋"),
         files: vec![],
+        edited: vec!["回覆草稿.md".to_string()],
     });
     assert!(!prompt_text(&o).contains(GIVEN_TITLE));
     o.brief.as_mut().unwrap().given = Some(OrderGiven {
         dir: PathBuf::from("/srv/out/1-加搜尋"),
         files: vec!["desktop.png".to_string(), "phone.png".to_string()],
+        edited: vec![],
     });
+    let plain = prompt_text(&o);
     has(
-        &prompt_text(&o),
+        &plain,
         &[
             "## 前面幾格給使用者看的檔\n前面的格子放進 foreman-to-user/ 的截圖、報告已經搬走，複製了一份在 foreman-from-user/outputs/：\ndesktop.png、phone.png\n",
         ],
+    );
+    assert!(!plain.contains("使用者改過這幾份"), "{plain}");
+    // 使用者改過的檔：點名哪幾份、叫 AI 從那份接著改。
+    o.brief.as_mut().unwrap().given = Some(OrderGiven {
+        dir: PathBuf::from("/srv/out/1-加搜尋"),
+        files: vec!["回覆草稿.md".to_string(), "回覆草稿-2.md".to_string()],
+        edited: vec!["回覆草稿.md".to_string()],
+    });
+    has(
+        &prompt_text(&o),
+        &["使用者改過這幾份：回覆草稿.md。要重寫時從他改過的那份接著改"],
     );
     // 位置：在「這個 repo 的 CLAUDE.md」前面。
     set(
