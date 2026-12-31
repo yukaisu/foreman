@@ -336,7 +336,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             // 拿掉這句 tests/store_questions.rs「從一般入口送答完被拒」會紅。
             Event::Answered { .. } => Err(StoreError::Refused(Refusal::NotNow)),
             // 交還同理，只由交還那筆交易自己送（`loan.rs`）：不然沒拿走也能叫 AI 從取回那格走。
-            // 拿掉這句 tests/code_loan.rs「一般入口送交還被拒」會紅。
+            // 拿掉這句 tests/code_loan.rs `hand_back_from_the_general_entry_is_refused` 會紅。
             Event::HandBack { .. } => Err(StoreError::Refused(Refusal::NotNow)),
             // 問了題要帶題目、件數對得上：沒題目的話那一格停著等、卻沒有題可答，永遠卡住。
             Event::Asked { count, .. } if !asks_match(act, count) => {
@@ -3883,6 +3883,7 @@ pub(super) fn undo_upgrade(
             seen: act.seen,
         });
     }
+    // 拿到編輯器改期間不換回。拿掉 tests/code_loan.rs `undoing_an_upgrade_is_refused_while_lent` 會紅。
     loan::not_lent(&tx, act.job)?;
     let refuse = |why: String| StoreError::UpgradeRefused { job: act.job, why };
     // 1.

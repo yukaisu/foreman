@@ -10,12 +10,12 @@ mod store_common;
 mod web_store;
 
 use foreman::store::{
-    Act, Actor, By, Check, GrantAct, GrantWhat, JobId, LoanDone, LoanEnd, LoanWrite, Move, PrSaid,
-    Readable, Shelf, StoreError, SwitchAct, SwitchHow, ThroughStop, WaitOn, WaitWrite, Words,
-    through_stop,
+    Act, Actor, By, Check, GrantAct, GrantWhat, JobId, LoanDone, LoanEnd, LoanRefusal, LoanWrite,
+    Move, PrSaid, Readable, Shelf, StoreError, SwitchAct, SwitchHow, ThroughStop, UndoAct, WaitOn,
+    WaitWrite, Words, through_stop,
 };
 use foreman_core::criteria::{Check as Line, Judged, Report, Verdict};
-use foreman_core::decide::{Event, Note, Status, Why};
+use foreman_core::decide::{Event, Note, Refusal, Status, Why};
 use foreman_core::place::Place;
 use foreman_core::table::{Body, Value as Fact};
 use serde_json::json;
@@ -294,7 +294,7 @@ fn end_drop(w: &World, id: JobId, talk: Option<&str>) -> LoanDone {
     )
 }
 
-fn refused(done: &LoanDone) -> &str {
+fn refused(done: &LoanDone) -> &LoanRefusal {
     match done {
         LoanDone::Refused(why) => why,
         LoanDone::Done { .. } => panic!("該不收：{done:?}"),
@@ -346,24 +346,29 @@ fn press_merge(w: &World, id: JobId) -> Result<foreman::store::Applied, StoreErr
     })
 }
 
-/// 上半那張表裡拿不走的每一列：回原因，修改次數、執行、拿過的紀錄都沒動。
+/// 上半那張表裡拿不走的每一列：回那一種原因，修改次數、執行、拿過的紀錄都沒動。
 #[test]
 fn rows_that_cannot_be_taken_write_nothing() {
     let mut w = World::empty("loan_refused");
-    let check = |w: &World, id: JobId, want: &str| {
+    let check = |w: &World, id: JobId, want: LoanRefusal| {
         let before = mark(w, id);
         let d = take(w, id, TAB);
-        assert!(refused(&d).contains(want), "{id}：{d:?}");
+        assert_eq!(refused(&d), &want, "{id}：{d:?}");
         assert_eq!(mark(w, id), before, "{id} 不收卻寫了東西");
     };
 
     let topic = w.open("topic", "談", TOPIC, true);
-    check(&w, topic, "沒有程式可改");
+    check(&w, topic, LoanRefusal::NoCode);
+    // 給人看的整句。
+    assert_eq!(
+        refused(&take(&w, topic, TAB)).to_string(),
+        "這種工作沒有程式可改（討論、量數字、寫報告、管好幾件的指揮線）"
+    );
 
     let plan = open(&mut w, "plan", "running plan");
-    check(&w, plan, "還沒開始寫程式");
+    check(&w, plan, LoanRefusal::NotCoding);
     go(&w, plan, "gate ok");
-    check(&w, plan, "還沒開始寫程式");
+    check(&w, plan, LoanRefusal::NotCoding);
 
     let asked = open(&mut w, "asked", "running code");
     let options = json!([
@@ -371,7 +376,7 @@ fn rows_that_cannot_be_taken_write_nothing() {
         {"key": "b", "text": "先做那個", "outcome": "比較完整", "recommended": false},
     ]);
     w.question(asked, w.run(asked), "先做哪個？", options, None);
-    check(&w, asked, "先答題");
+    check(&w, asked, LoanRefusal::Asking);
 
     let waits = open(&mut w, "waits", "running review");
     let on = WaitOn::Outside("設備到貨".to_string());
@@ -382,21 +387,21 @@ fn rows_that_cannot_be_taken_write_nothing() {
         on,
     })
     .unwrap();
-    check(&w, waits, "不再等待");
+    check(&w, waits, LoanRefusal::Waiting);
 
     let landing = open(&mut w, "landing", "gate merge");
     press_merge(&w, landing).unwrap();
     assert_eq!(at(&w, landing), "running land");
-    check(&w, landing, "合併");
+    check(&w, landing, LoanRefusal::Merging);
 
     let dropped = open(&mut w, "dropped", "running review");
     drop_job(&w.h, dropped, "不做了", Actor::Program).unwrap();
-    check(&w, dropped, "結束");
+    check(&w, dropped, LoanRefusal::Ended);
 
     let blank = open(&mut w, "blank", "running review");
     let before = mark(&w, blank);
     let d = take(&w, blank, " ");
-    assert!(refused(&d).contains("分頁"), "{d:?}");
+    assert_eq!(refused(&d), &LoanRefusal::NoTab, "{d:?}");
     assert_eq!(mark(&w, blank), before);
 }
 
@@ -591,6 +596,76 @@ fn switching_back_is_refused_while_lent() {
     assert_eq!(mark(&w, id), before);
 }
 
+/// 改版工作換過步驟表的工作拿走之後，按改版的換回也不收，什麼都沒寫。
+/// 改版工作整件走一遍要引擎與判斷的 AI（`job_upgrade.rs`），這裡手動換版，再補一筆改版紀錄說是那件改版換的。
+#[test]
+fn undoing_an_upgrade_is_refused_while_lent() {
+    let mut w = World::empty("loan_undo_upgrade");
+    w.publish(snapshot_of(TABLE, "做一件事"));
+    let id = open(&mut w, "undo", "gate merge");
+    let up = w.open("upgrade", "改版", TOPIC, false);
+    w.publish(snapshot_of(
+        &TABLE.replace("title = \"合併\"", "title = \"合併了\""),
+        "做一件事",
+    ));
+    let switch = SwitchAct {
+        job: id,
+        to: 2,
+        how: SwitchHow::MoveOn,
+        why: Words::new("換新版").unwrap(),
+        seen: seen(&w, id),
+        by: By::Cli,
+    };
+    w.h.switch_table(switch).unwrap();
+    w.exec(
+        "INSERT INTO upgrades (job_id, table_name, to_version, at) VALUES (?1, 'loan', 2, 0)",
+        [up],
+    );
+    w.exec(
+        "INSERT INTO upgrade_items (upgrade, target, from_version, from_fp, listed, outcome, switch_id) \
+         SELECT ?1, job_id, 1, from_fp, '{}', 'applied', id FROM job_switches WHERE job_id = ?2",
+        rusqlite::params![up, id],
+    );
+    done(&take(&w, id, TAB));
+    let before = mark(&w, id);
+    let undo = UndoAct {
+        upgrade: up,
+        job: id,
+        why: Words::new("判錯了").unwrap(),
+        seen: seen(&w, id),
+        by: By::Cli,
+    };
+    let e = w.h.undo_upgrade(undo).unwrap_err();
+    assert!(
+        matches!(e, StoreError::Lent { job, .. } if job == id),
+        "{e:?}"
+    );
+    assert_eq!(mark(&w, id), before);
+}
+
+/// 交還只由交還那筆寫入自己送：從一般入口送 `Event::HandBack`，指令、網頁、程式送的都不收，什麼都沒寫。
+/// 不然沒拿走也能叫 AI 從取回那格接著走。
+#[test]
+fn hand_back_from_the_general_entry_is_refused() {
+    let mut w = World::empty("loan_general_entry");
+    let id = open(&mut w, "general", "running review");
+    w.shelve(id, Shelf::Paused);
+    assert_eq!(at(&w, id), "halted review");
+    let before = mark(&w, id);
+    let v = seen(&w, id);
+    for actor in [
+        Actor::Cli { seen: v },
+        Actor::Web { seen: v },
+        Actor::Program,
+    ] {
+        let who = format!("{actor:?}");
+        let event = Event::HandBack { collected: true };
+        let e = w.h.apply(Act::new(id, event, actor)).unwrap_err();
+        assert_eq!(e, StoreError::Refused(Refusal::NotNow), "{who}");
+        assert_eq!(mark(&w, id), before, "{who}");
+    }
+}
+
 /// 停在合併那關拿走：按〔合併〕不收；打勾〔檢查過了就自己合〕照存、按〔繼續〕都還停在那關。
 /// 不改了（內容沒變）照勾的合；改了再交還不照舊的勾合，新的一版要重新走到合併那關。
 #[test]
@@ -672,15 +747,27 @@ fn only_the_tab_that_took_it_can_hand_back_or_drop() {
 
     let other = "talk-2";
     let before = mark(&w, id);
-    assert!(refused(&take(&w, id, other)).contains("另一個編輯器分頁"));
-    assert!(refused(&hand_back(&w, id, other)).contains("不是"));
-    assert!(refused(&end_drop(&w, id, Some(other))).contains("不是"));
+    let took = open_loan(&w, id).unwrap().taken_at;
+    let d = take(&w, id, other);
+    assert!(
+        matches!(refused(&d), LoanRefusal::TakenByOther { taken_at } if *taken_at == took),
+        "{d:?}"
+    );
+    // 給人看的整句帶拿走的時間、說要明說換過來。
+    let say = refused(&d).to_string();
+    assert!(
+        say.contains("另一個編輯器分頁") && say.contains("明說換過來"),
+        "{say}"
+    );
+    let not_tab = |d: &LoanDone| matches!(refused(d), LoanRefusal::NotTheTab { taken_at } if *taken_at == took);
+    assert!(not_tab(&hand_back(&w, id, other)));
+    assert!(not_tab(&end_drop(&w, id, Some(other))));
     let blank = LoanWrite::HandBack {
         job: id,
         talk: TAB.to_string(),
         note: "  ".to_string(),
     };
-    assert!(refused(&loan(&w, blank)).contains("改了什麼"));
+    assert!(matches!(refused(&loan(&w, blank)), LoanRefusal::NoNote));
     assert_eq!(mark(&w, id), before);
 
     done(&loan(
@@ -690,7 +777,10 @@ fn only_the_tab_that_took_it_can_hand_back_or_drop() {
             talk: Some(TAB.to_string()),
         },
     ));
-    assert!(refused(&hand_back(&w, id, TAB)).contains("還原"));
+    assert!(matches!(
+        refused(&hand_back(&w, id, TAB)),
+        LoanRefusal::Dropping
+    ));
     done(&loan(
         &w,
         LoanWrite::Take {
@@ -702,8 +792,11 @@ fn only_the_tab_that_took_it_can_hand_back_or_drop() {
     let l = open_loan(&w, id).unwrap();
     assert_eq!(l.talk, other);
     assert!(l.dropping_at.is_some(), "換分頁不清掉正在還原");
-    assert!(refused(&hand_back(&w, id, other)).contains("還原"));
-    assert!(refused(&end_drop(&w, id, Some(TAB))).contains("不是"));
+    assert!(matches!(
+        refused(&hand_back(&w, id, other)),
+        LoanRefusal::Dropping
+    ));
+    assert!(not_tab(&end_drop(&w, id, Some(TAB))));
     done(&end_drop(&w, id, Some(other)));
     assert_eq!(at(&w, id), "running review", "拿走前在跑的接著跑");
     assert!(open_loan(&w, id).is_none());

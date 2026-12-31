@@ -97,7 +97,7 @@ impl LoanWrite {
     }
 }
 
-/// 寫完的結果。`Refused` 是給人看的整句原因，什麼都沒寫。
+/// 寫完的結果。`Refused` 是不收的原因，什麼都沒寫。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoanDone {
     /// `applied` 是工作那一列寫完的樣子；只改了 `code_loans`（同一個分頁再拿一次、換分頁、開始還原）時是 `None`。
@@ -105,7 +105,78 @@ pub enum LoanDone {
         applied: Option<Box<Applied>>,
         loan: Loan,
     },
-    Refused(String),
+    Refused(LoanRefusal),
+}
+
+/// 不收的原因：呼叫的一方照種類決定怎麼做，給人看的整句在 `Display`。
+/// `NoCode` 以下是拿不走的那幾種（`cannot_take`，上半那張表逐列）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoanRefusal {
+    /// 沒說是哪個編輯器分頁。
+    NoTab,
+    /// 已經被另一個分頁拿走，這次沒明說要換過來；`taken_at` 是那一列拿走的時間。
+    TakenByOther { taken_at: Millis },
+    /// 交還、還原的不是拿走的那個分頁。
+    NotTheTab { taken_at: Millis },
+    /// 交還只收拿走的那個分頁（本人在終端機只能還原）。
+    HandBackNeedsTab,
+    /// 這件沒有拿到編輯器改。
+    NotLent,
+    /// 正在還原成拿走時的樣子，只收把還原做完。
+    Dropping,
+    /// 交還沒寫改了什麼、為什麼。
+    NoNote,
+    /// 這種工作沒有寫程式那格。
+    NoCode,
+    /// 已經做完或取消。
+    Ended,
+    /// 在等底下的工作。
+    WaitingChildren,
+    /// 還沒開始寫程式（停在寫程式那格之前，或那格還沒進過）。
+    NotCoding,
+    /// 正在合併、合併到一半停住或已經合併。
+    Merging,
+    /// AI 問了題還沒答。
+    Asking,
+    /// 放著在等。
+    Waiting,
+}
+
+impl std::fmt::Display for LoanRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LoanRefusal::NoTab => write!(f, "沒有說是哪個編輯器分頁"),
+            LoanRefusal::TakenByOther { taken_at } => write!(
+                f,
+                "這件 {} 已經在另一個編輯器分頁拿去改了；要換到這個分頁接著改，要明說換過來",
+                taipei::day_clock(*taken_at)
+            ),
+            LoanRefusal::NotTheTab { taken_at } => write!(
+                f,
+                "不是 {} 拿走的那個分頁：到那個分頁說，或先明說換到這個分頁",
+                taipei::day_clock(*taken_at)
+            ),
+            LoanRefusal::HandBackNeedsTab => write!(f, "交還只收拿走的那個編輯器分頁"),
+            LoanRefusal::NotLent => write!(f, "這件沒有拿到編輯器改"),
+            LoanRefusal::Dropping => write!(f, "正在還原成拿走時的樣子，只能把還原做完"),
+            LoanRefusal::NoNote => {
+                write!(f, "交還要寫改了什麼、為什麼，給後面寫程式、審程式的 AI 看")
+            }
+            LoanRefusal::NoCode => write!(
+                f,
+                "這種工作沒有程式可改（討論、量數字、寫報告、管好幾件的指揮線）"
+            ),
+            LoanRefusal::Ended => write!(f, "這件已經結束了"),
+            LoanRefusal::WaitingChildren => write!(f, "這件在等底下的工作，沒有程式可改"),
+            LoanRefusal::NotCoding => write!(
+                f,
+                "還沒開始寫程式（談方向、寫計畫、等核准、計畫退回重寫），要改請在面板退回去改計畫"
+            ),
+            LoanRefusal::Merging => write!(f, "正在合併、合併到一半停住或已經合併，不能拿去改"),
+            LoanRefusal::Asking => write!(f, "AI 問了你題目還沒答，先答題"),
+            LoanRefusal::Waiting => write!(f, "這件放著在等，先按〔不再等待〕"),
+        }
+    }
 }
 
 const COLUMNS: &str =
@@ -190,8 +261,8 @@ pub(in crate::store) fn write(
     Ok(done)
 }
 
-fn refused(why: impl Into<String>) -> Result<LoanDone, StoreError> {
-    Ok(LoanDone::Refused(why.into()))
+fn refused(why: LoanRefusal) -> Result<LoanDone, StoreError> {
+    Ok(LoanDone::Refused(why))
 }
 
 /// 現在停在第幾格；還沒開始、等子工作、結束了是 `None`。
@@ -205,27 +276,21 @@ fn at_step(job: &Job) -> Option<usize> {
     }
 }
 
-/// 不能拿的原因（給人看的整句）；拿得了是 `None`。上半那張表逐列，`tests/code_loan.rs` 每列一例。
-fn cannot_take(tx: &Transaction, row: &Loaded) -> Result<Option<String>, StoreError> {
+/// 不能拿的原因；拿得了是 `None`。上半那張表逐列，`tests/code_loan.rs` 每列一例。
+fn cannot_take(tx: &Transaction, row: &Loaded) -> Result<Option<LoanRefusal>, StoreError> {
     let (table, job) = thaw(tx, row)?;
     let no_code = (0..table.steps.len()).all(|i| decide::code_step(&table, i).is_none());
     if no_code {
-        return Ok(Some(
-            "這種工作沒有程式可改（討論、量數字、寫報告、管好幾件的指揮線）".to_string(),
-        ));
+        return Ok(Some(LoanRefusal::NoCode));
     }
-    let not_yet =
-        "還沒開始寫程式（談方向、寫計畫、等核准、計畫退回重寫），要改請在面板退回去改計畫";
     let s = match (&job.status, at_step(&job)) {
-        (Status::Done | Status::Cancelled, _) => return Ok(Some("這件已經結束了".to_string())),
-        (Status::WaitingChildren { .. }, _) => {
-            return Ok(Some("這件在等底下的工作，沒有程式可改".to_string()));
-        }
+        (Status::Done | Status::Cancelled, _) => return Ok(Some(LoanRefusal::Ended)),
+        (Status::WaitingChildren { .. }, _) => return Ok(Some(LoanRefusal::WaitingChildren)),
         (_, Some(s)) => s,
-        (_, None) => return Ok(Some(not_yet.to_string())),
+        (_, None) => return Ok(Some(LoanRefusal::NotCoding)),
     };
     if !decide::code_step(&table, s).is_some_and(|k| job.entries.contains_key(&k)) {
-        return Ok(Some(not_yet.to_string()));
+        return Ok(Some(LoanRefusal::NotCoding));
     }
     let one_way = |i: usize| {
         matches!(table.steps.get(i).map(|st| &st.body), Some(Body::Program { action, .. })
@@ -237,15 +302,13 @@ fn cannot_take(tx: &Transaction, row: &Loaded) -> Result<Option<String>, StoreEr
         |r| r.get(0),
     )?;
     if one_way(s) || foreman_core::switch::passed_one_way(&job, &table).is_some() || pr_merged {
-        return Ok(Some(
-            "正在合併、合併到一半停住或已經合併，不能拿去改".to_string(),
-        ));
+        return Ok(Some(LoanRefusal::Merging));
     }
     if waits::asking(tx, row, &job.status)? {
-        return Ok(Some("AI 問了你題目還沒答，先答題".to_string()));
+        return Ok(Some(LoanRefusal::Asking));
     }
     if waits::wait_of(tx, row.id)?.is_some() {
-        return Ok(Some("這件放著在等，先按〔不再等待〕".to_string()));
+        return Ok(Some(LoanRefusal::Waiting));
     }
     Ok(None)
 }
@@ -259,7 +322,7 @@ fn take(
     switch: bool,
 ) -> Result<LoanDone, StoreError> {
     if talk.trim().is_empty() {
-        return refused("沒有說是哪個編輯器分頁");
+        return refused(LoanRefusal::NoTab);
     }
     if let Some(open) = open(tx, job)? {
         if open.talk == talk {
@@ -269,10 +332,9 @@ fn take(
             });
         }
         if !switch {
-            return refused(format!(
-                "這件 {} 已經在另一個編輯器分頁拿去改了；要換到這個分頁接著改，要明說換過來",
-                taipei::day_clock(open.taken_at)
-            ));
+            return refused(LoanRefusal::TakenByOther {
+                taken_at: open.taken_at,
+            });
         }
         tx.execute(
             "UPDATE code_loans SET talk = ?3 WHERE job_id = ?1 AND n = ?2",
@@ -326,24 +388,23 @@ fn take(
     })
 }
 
-/// 沒結束的列、而且是這個分頁（`None` 是本人在終端機，`allow_cli` 才收）；不是回給人看的原因。
+/// 沒結束的列、而且是這個分頁（`None` 是本人在終端機，`allow_cli` 才收）；不是回不收的原因。
 fn mine(
     tx: &Transaction,
     job: JobId,
     talk: Option<&str>,
     allow_cli: bool,
-) -> Result<Result<Loan, String>, StoreError> {
+) -> Result<Result<Loan, LoanRefusal>, StoreError> {
     let Some(open) = open(tx, job)? else {
-        return Ok(Err("這件沒有拿到編輯器改".to_string()));
+        return Ok(Err(LoanRefusal::NotLent));
     };
     match talk {
         None if allow_cli => Ok(Ok(open)),
-        None => Ok(Err("交還只收拿走的那個編輯器分頁".to_string())),
+        None => Ok(Err(LoanRefusal::HandBackNeedsTab)),
         Some(t) if t == open.talk => Ok(Ok(open)),
-        Some(_) => Ok(Err(format!(
-            "不是 {} 拿走的那個分頁：到那個分頁說，或先明說換到這個分頁",
-            taipei::day_clock(open.taken_at)
-        ))),
+        Some(_) => Ok(Err(LoanRefusal::NotTheTab {
+            taken_at: open.taken_at,
+        })),
     }
 }
 
@@ -408,10 +469,10 @@ fn hand_back(
         Err(why) => return refused(why),
     };
     if l.dropping_at.is_some() {
-        return refused("正在還原成拿走時的樣子，只能把還原做完");
+        return refused(LoanRefusal::Dropping);
     }
     if note.trim().is_empty() {
-        return refused("交還要寫改了什麼、為什麼，給後面寫程式、審程式的 AI 看");
+        return refused(LoanRefusal::NoNote);
     }
     let row = load(tx, job)?;
     let (table, state) = thaw(tx, &row)?;

@@ -688,7 +688,7 @@ impl Handle {
         self.ask(|reply| Request::Checkup(Box::new(w), reply))
     }
 
-    /// 拿到編輯器改、交還、開始還原、不改了（`store/loan.rs`）。不收回 `LoanDone::Refused`（帶原因），什麼都沒寫。
+    /// 拿到編輯器改、交還、開始還原、不改了（`store/loan.rs`）。不收回 `LoanDone::Refused`（帶 `LoanRefusal`），什麼都沒寫。
     pub fn loan(&self, w: LoanWrite) -> Result<LoanDone, StoreError> {
         self.ask(|reply| Request::Loan(Box::new(w), reply))
     }

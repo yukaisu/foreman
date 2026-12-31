@@ -49,7 +49,7 @@ pub use apply::lead_add::{
 pub use apply::lead_waits::{CHANGE_EACH, CHANGE_FIELDS, CHANGE_KIND};
 /// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
 pub use apply::leftovers::{PUT_BACK, SMALL_FIX, skip_kind, unstopped};
-pub use apply::loan::{Loan, LoanDone, LoanEnd, LoanWrite};
+pub use apply::loan::{Loan, LoanDone, LoanEnd, LoanRefusal, LoanWrite};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
     EDITOR as LOOK_EDITOR, Look, Mark, Off, PlanStops, REVIEW as LOOK_REVIEW, WhichPlan, WillStop,
