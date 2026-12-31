@@ -462,7 +462,8 @@ fn refuse<T>(line: usize, why: String) -> Result<T, StoreError> {
     Err(StoreError::SaidRefused { line, why })
 }
 
-/// 核對並存下一份交代。檢查與寫入同一個函式、同一筆交易（檔頭）。
+/// 核對並存下一份交代。檢查與寫入都在這一筆交易裡、由這支依序叫（檔頭）：
+/// 先逐行核對、再整份寫進去、再拿新寫的跟其餘的比，有一處不收就整筆不 commit。
 pub(in crate::store) fn write_settled(
     conn: &mut Connection,
     now_ms: Millis,
@@ -484,12 +485,33 @@ pub(in crate::store) fn write_settled(
     if w.lines.is_empty() {
         return refuse(1, "：這份是空的，沒有東西可以交代".to_string());
     }
-    let entries = sorted::entries(&tx, job)?;
     let scope = scope_of(&tx, job)?;
-    // 存完要看有沒有變成沒定案的主題：新寫的，與這次重寫掉的那幾列的。
+    let touched = check_lines(&tx, job, &w.lines)?;
+    let put = insert_lines(&tx, job, now_ms, &w.lines)?;
+    check_against_others(&tx, &scope, &put.new)?;
+    let lost = topics_left_empty(&tx, &scope, &touched)?;
+    let left = left(&tx, job)?.len();
+    tx.commit()?;
+    Ok(SettledDone {
+        main: put.main,
+        here: put.here,
+        line: scope_line(&scope),
+        left,
+        gone: lost,
+    })
+}
+
+/// 逐行核對：引的每條要是這件現在「定了」的、一份裡不重複、同主題寫成同一行。
+/// 回這一份動到的主題（新寫的，與這次重寫掉的那幾列的），存完要看它們有沒有變成沒定案。
+fn check_lines(
+    conn: &Connection,
+    job: JobId,
+    lines: &[SettledLine],
+) -> Result<BTreeSet<String>, StoreError> {
+    let entries = sorted::entries(conn, job)?;
     let mut touched: BTreeSet<String> = BTreeSet::new();
     let (mut ns, mut keys) = (BTreeSet::new(), BTreeMap::new());
-    for l in &w.lines {
+    for l in lines {
         let no = |why: String| refuse(l.line, why);
         if let Some(why) = l.trouble() {
             return no(why);
@@ -507,7 +529,7 @@ pub(in crate::store) fn write_settled(
             }
             let sql = "SELECT m.key FROM settled_to t JOIN mainline_settled m ON m.id = t.settled \
                  WHERE t.job_id = ?1 AND t.n = ?2 ORDER BY t.id DESC LIMIT 1";
-            let was: Option<String> = tx
+            let was: Option<String> = conn
                 .query_row(sql, params![job, n], |r| r.get(0))
                 .optional()?;
             touched.extend(was);
@@ -520,46 +542,75 @@ pub(in crate::store) fn write_settled(
             touched.insert(key);
         }
     }
-    // 先把整份都寫進去，再拿新寫的每一列跟其餘的比。
-    let mut new = Vec::new();
-    let (mut main, mut here) = (0, 0);
-    for l in &w.lines {
+    Ok(touched)
+}
+
+/// 整份寫進去之後：新寫回主線的每一列（列號與它那一行），寫回幾條、只管這件幾條。
+struct Inserted<'a> {
+    new: Vec<(i64, &'a SettledLine)>,
+    main: usize,
+    here: usize,
+}
+
+/// 把整份寫進去：寫回主線的一行一列，每條引到的話記它交代到哪。
+fn insert_lines<'a>(
+    conn: &Connection,
+    job: JobId,
+    now_ms: Millis,
+    lines: &'a [SettledLine],
+) -> Result<Inserted<'a>, StoreError> {
+    let mut put = Inserted {
+        new: Vec::new(),
+        main: 0,
+        here: 0,
+    };
+    for l in lines {
         let (row, why) = match &l.to {
             SettledGo::Main { topic, body, .. } => {
                 let sql = "INSERT INTO mainline_settled (job_id, topic, key, body, at) VALUES (?1, ?2, ?3, ?4, ?5)";
                 let (topic, body) = (topic.trim(), body.trim());
-                tx.execute(sql, params![job, topic, topic_key(topic), body, now_ms])?;
-                main += 1;
-                (Some(tx.last_insert_rowid()), None)
+                conn.execute(sql, params![job, topic, topic_key(topic), body, now_ms])?;
+                put.main += 1;
+                (Some(conn.last_insert_rowid()), None)
             }
             SettledGo::Here { why } => {
-                here += 1;
+                put.here += 1;
                 (None, Some(why.trim()))
             }
         };
         for n in &l.said {
-            let seq = last_seq(&tx, job, *n)?;
+            let seq = last_seq(conn, job, *n)?;
             let sql = "INSERT INTO settled_to (job_id, n, seq, settled, why, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
-            tx.execute(sql, params![job, n, seq, row, why, now_ms])?;
+            conn.execute(sql, params![job, n, seq, row, why, now_ms])?;
         }
         if let Some(row) = row {
-            new.push((row, l));
+            put.new.push((row, l));
         }
     }
+    Ok(put)
+}
+
+/// 拿新寫的每一列跟這份以外的比：同主題已有定案要寫「（換掉舊的）」、不能拿較早說的換較晚說的、
+/// 寫了換掉卻沒有那個主題多半是打錯。
+fn check_against_others(
+    conn: &Connection,
+    scope: &Scope,
+    new: &[(i64, &SettledLine)],
+) -> Result<(), StoreError> {
     let skip: Vec<i64> = new.iter().map(|(row, _)| *row).collect();
-    let place = match &scope {
+    let place = match scope {
         Scope::Line(name) => format!("主線「{name}」"),
         Scope::Home(_) => "這件".to_string(),
     };
-    for (row, l) in &new {
+    for (row, l) in new {
         let SettledGo::Main { topic, replace, .. } = &l.to else {
             continue;
         };
         let key = topic_key(topic);
-        let old = now(&tx, &scope, &key, &skip)?;
+        let old = now(conn, scope, &key, &skip)?;
         match old {
             Some(old) if !replace => {
-                let old = fact(&tx, old)?;
+                let old = fact(conn, old)?;
                 return refuse(
                     l.line,
                     format!(
@@ -569,8 +620,8 @@ pub(in crate::store) fn write_settled(
                     ),
                 );
             }
-            Some(old) if said_at(&tx, *row)? < said_at(&tx, old)? => {
-                let old = fact(&tx, old)?;
+            Some(old) if said_at(conn, *row)? < said_at(conn, old)? => {
+                let old = fact(conn, old)?;
                 let by = label(old.job, old.code.as_deref());
                 return refuse(
                     l.line,
@@ -581,7 +632,7 @@ pub(in crate::store) fn write_settled(
                     ),
                 );
             }
-            None if *replace && past(&tx, &scope, &key, &skip)?.is_empty() => {
+            None if *replace && past(conn, scope, &key, &skip)?.is_empty() => {
                 return refuse(
                     l.line,
                     format!(
@@ -592,9 +643,18 @@ pub(in crate::store) fn write_settled(
             _ => {}
         }
     }
+    Ok(())
+}
+
+/// 這一份動到的主題裡，存完變成沒有定案的，帶出舊的全文。
+fn topics_left_empty(
+    conn: &Connection,
+    scope: &Scope,
+    touched: &BTreeSet<String>,
+) -> Result<Vec<Gone>, StoreError> {
     let mut lost = Vec::new();
-    for key in &touched {
-        if let Some(f) = gone(&tx, &scope, key)? {
+    for key in touched {
+        if let Some(f) = gone(conn, scope, key)? {
             let job = label(f.job, f.code.as_deref());
             lost.push(Gone {
                 topic: f.topic,
@@ -603,15 +663,7 @@ pub(in crate::store) fn write_settled(
             });
         }
     }
-    let left = left(&tx, job)?.len();
-    tx.commit()?;
-    Ok(SettledDone {
-        main,
-        here,
-        line: scope_line(&scope),
-        left,
-        gone: lost,
-    })
+    Ok(lost)
 }
 
 impl Reader {
