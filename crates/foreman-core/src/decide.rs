@@ -575,7 +575,7 @@ pub enum Note {
         to: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "is_false")]
         editor: bool,
     },
     /// 目標、說明換了；`None` 是那樣沒動。`who` 是 `you`、`editor`（使用者、編輯器裡的 AI）；`clash` 是照舊目標寫的
