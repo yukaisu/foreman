@@ -96,7 +96,7 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
     }))
 }
 
-const COMMANDS: [&str; 43] = [
+const COMMANDS: [&str; 50] = [
     "job new",
     "job start",
     "job retry",

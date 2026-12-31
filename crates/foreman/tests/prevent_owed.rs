@@ -47,7 +47,7 @@ fn state(t: &T, job: JobId) -> Option<String> {
 fn dropped_is_asked_in_the_background() {
     let mut t = rig("dropped");
     let job = t.open(FLOW, "改存檔失敗的提示");
-    t.drop_it(job, "方向錯了，做白工");
+    t.drop_why(job, "方向錯了，做白工");
     // 按下去當下就是放棄，不用等 AI。
     assert_eq!(t.status(job), Status::Cancelled);
     assert_eq!(state(&t, job).as_deref(), Some("todo"));
@@ -72,7 +72,7 @@ fn dropped_is_asked_in_the_background() {
 fn never_started_is_not_asked() {
     let mut t = rig("never");
     let job = t.open_as(FLOW, "先記著", Opening::Undecided);
-    t.drop_it(job, "不做了");
+    t.drop_why(job, "不做了");
     assert_eq!(t.answer(job).unwrap().how, "never");
     assert_eq!((t.owed(), ask(&mut t)), (Vec::new(), None), "不叫 AI");
     // 重新開啟、真的做了才放棄：那時就要問。
@@ -84,7 +84,7 @@ fn never_started_is_not_asked() {
     };
     assert_eq!((back.job, t.answer(job)), (job, None));
     store_common::bring_in_and_start(&t.h, job);
-    t.drop_it(job, "還是不做");
+    t.drop_why(job, "還是不做");
     assert_eq!(state(&t, job).as_deref(), Some("todo"));
 }
 
@@ -92,7 +92,7 @@ fn never_started_is_not_asked() {
 fn failed_twice_stays_listed() {
     let mut t = rig("failed");
     let job = t.open(FLOW, "匯出的欄名寫錯");
-    t.drop_it(job, "改用別的做法");
+    t.drop_why(job, "改用別的做法");
     let first = ask(&mut t).unwrap();
     // 工人請它補過一次還是不合格：那一格算不過。
     let fail = |t: &T, ask: JobId| {
@@ -131,7 +131,7 @@ fn failed_twice_stays_listed() {
     // 〔再補答一次〕：真的再問一次；你把補答那件放棄，也回到這裡，不會永遠停在補答中。
     t.act(PreventWrite::Again { job }).unwrap();
     let again = ask(&mut t).expect("沒再問一次");
-    t.drop_it(again, "不要補了");
+    t.drop_why(again, "不要補了");
     assert_eq!(state(&t, job).as_deref(), Some("failed"));
     // 〔不用補〕才離開。
     t.act(PreventWrite::Waive { job }).unwrap();
@@ -167,7 +167,7 @@ fn who_is_asked() {
         t.approve(job);
         assert_eq!((state(&t, job), t.answer(job)), (None, None), "{table}");
         let dropped = t.open(table, "程式自己開的");
-        t.drop_it(dropped, "不用了");
+        t.drop_why(dropped, "不用了");
         assert_eq!(state(&t, dropped), None, "{table}");
     }
     let first = ask(&mut t).unwrap();
@@ -257,7 +257,7 @@ fn merged_job_is_never_lost() {
     let with = merged_into(a);
     assert_eq!(state(&t, with).as_deref(), Some("with"));
     t.to_handoff(a);
-    t.hand_over(
+    t.hand_over_lesson(
         a,
         Prevented {
             covers: vec![with],
@@ -283,12 +283,12 @@ fn merged_job_is_never_lost() {
     let c = t.open(FLOW, "正在答的");
     t.to_handoff(c);
     let late = merged_into(c);
-    t.hand_over(c, no_lesson());
+    t.hand_over_lesson(c, no_lesson());
     assert_eq!(state(&t, late).as_deref(), Some("todo"));
     // 後來沒答就結束：接手的與跟著的各自補問；又併進第三件時跟著改跟第三件。
     let d = t.open(FLOW, "也放棄的");
     let left = merged_into(d);
-    t.drop_it(d, "也不做了");
+    t.drop_why(d, "也不做了");
     assert_eq!(state(&t, d).as_deref(), Some("todo"));
     assert_eq!(state(&t, left).as_deref(), Some("todo"));
     let (e, third) = (t.open(FLOW, "又被併的"), t.open(FLOW, "第三件"));
@@ -332,7 +332,7 @@ fn every_ended_job_has_an_answer_or_a_debt() {
                 if let Some(job) = pick(below(99), &live)
                     && leftovers_open(&t, job) == 0
                 {
-                    t.drop_it(job, "不做了");
+                    t.drop_why(job, "不做了");
                 }
             }
             5 | 6 => {
@@ -417,7 +417,7 @@ fn forward(t: &T, job: JobId, how: usize) {
         }
         Status::Running { step: 2, .. } => {
             let covers = t.reader().prevent_with(job).unwrap();
-            t.hand_over(
+            t.hand_over_lesson(
                 job,
                 Prevented {
                     covers,
@@ -484,7 +484,7 @@ fn upgrade_asks_nothing_about_ended_jobs() {
 fn a_running_foreman_asks_by_itself() {
     let t = rig("run");
     let job = t.open(&gate_only("my-own"), "自己寫的表");
-    t.drop_it(job, "不做了");
+    t.drop_why(job, "不做了");
     let (dir, db) = (t.dir.clone(), t.db.clone());
     drop(t);
     std::fs::create_dir_all(dir.join("tables")).unwrap();

@@ -133,7 +133,7 @@ fn closes_only_when_proven() {
         let job = t.check(id).unwrap().opened.unwrap();
         match how {
             "proven" => t.walk_became(job, &must, Verdict::Met),
-            "dropped" => t.drop_it(job, "先不做"),
+            "dropped" => t.drop_why(job, "先不做"),
             "removed" => {
                 t.reviewed(job, &must, Verdict::Met);
                 let event = Event::SetCriteria {
@@ -142,7 +142,7 @@ fn closes_only_when_proven() {
                 };
                 let seen = t.row(job).version;
                 send(&t.h, job, event, Actor::Web { seen }).unwrap();
-                t.hand_over(job, no_lesson());
+                t.hand_over_lesson(job, no_lesson());
             }
             _ => {
                 t.reviewed(job, &must, Verdict::Met);
@@ -150,7 +150,7 @@ fn closes_only_when_proven() {
                 let conn = rusqlite::Connection::open(&t.db).unwrap();
                 let sql = "UPDATE runs SET returned = replace(returned, '\"met\"', '\"' || ?2 || '\"') WHERE job_id = ?1";
                 conn.execute(sql, rusqlite::params![job, how]).unwrap();
-                t.hand_over(job, no_lesson());
+                t.hand_over_lesson(job, no_lesson());
             }
         }
         let item = t.item(id);
@@ -339,7 +339,7 @@ fn taking_back_returns_it() {
     assert_eq!(t.reader().shared_rules().unwrap(), [] as [String; 0]);
     let job: JobId = t.check(id).unwrap().opened.unwrap();
     assert!(refused(t.back(id)).contains("放棄那件工作就會回來"));
-    t.drop_it(job, "先不做");
+    t.drop_why(job, "先不做");
     open(&t);
     // 沒從頭看過的那一版不收：別的分頁剛改過。
     let stale = t.act(PreventWrite::No {

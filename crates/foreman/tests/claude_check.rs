@@ -99,6 +99,7 @@ fn finish_with(outcome: Outcome, unreadable: bool) -> Finish {
         model: None,
         model_asked: None,
         mockup_files: Vec::new(),
+        prevent: None,
         to_user: Vec::new(),
         format: 1,
         run: Some(1),

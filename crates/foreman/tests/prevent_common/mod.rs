@@ -150,13 +150,13 @@ pub trait More {
     fn open_as(&self, table: &str, title: &str, opening: Opening) -> JobId;
     fn run(&self, job: JobId) -> u64;
     fn pass(&self, job: JobId, gave: Gave) -> Result<(), StoreError>;
-    fn drop_it(&self, job: JobId, why: &str);
+    fn drop_why(&self, job: JobId, why: &str);
     fn merge(&self, job: JobId, into: JobId);
     fn approve(&self, job: JobId);
     /// 走到交接那格停在跑。
     fn to_handoff(&self, job: JobId);
     /// 交接交 `said`、沒有剩下的事：走完。
-    fn hand_over(&self, job: JobId, said: Prevented);
+    fn hand_over_lesson(&self, job: JobId, said: Prevented);
     /// 開一件照 `FLOW` 的，走完並交這幾筆。
     fn done_with(&self, title: &str, items: Vec<SeenNew>) -> JobId;
     fn items(&self) -> Vec<ItemRow>;
@@ -198,7 +198,7 @@ impl More for T {
         self.h.apply(Act { said, ..act }).map(|_| ())
     }
 
-    fn drop_it(&self, job: JobId, why: &str) {
+    fn drop_why(&self, job: JobId, why: &str) {
         let actor = Actor::Cli {
             seen: self.row(job).version,
         };
@@ -229,7 +229,7 @@ impl More for T {
         assert!(matches!(self.status(job), Status::Running { step: 2, .. }));
     }
 
-    fn hand_over(&self, job: JobId, said: Prevented) {
+    fn hand_over_lesson(&self, job: JobId, said: Prevented) {
         let gave = Gave {
             leftovers: Some(Vec::new()),
             prevent: Some(said),
@@ -242,7 +242,7 @@ impl More for T {
     fn done_with(&self, title: &str, items: Vec<SeenNew>) -> JobId {
         let job = self.open(FLOW, title);
         self.to_handoff(job);
-        self.hand_over(job, answers(items));
+        self.hand_over_lesson(job, answers(items));
         job
     }
 
@@ -304,7 +304,7 @@ impl More for T {
 
     fn walk_became(&self, job: JobId, criteria: &[String], verdict: Verdict) {
         self.reviewed(job, criteria, verdict);
-        self.hand_over(job, store_common::no_lesson());
+        self.hand_over_lesson(job, store_common::no_lesson());
     }
 
     fn reviewed(&self, job: JobId, criteria: &[String], verdict: Verdict) {
@@ -323,6 +323,7 @@ impl More for T {
         let checks = |_: &String| Check {
             verdict,
             evidence: "放了 12px 的字，檢查紅在 a.css".to_string(),
+            by_checks: None,
         };
         let judged = report(Report {
             criteria: None,

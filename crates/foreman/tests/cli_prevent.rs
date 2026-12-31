@@ -55,9 +55,9 @@ fn filled(name: &str) -> PathBuf {
     t.done_with("第二件", vec![d, e]);
     t.done_with("第三件", vec![same(1, "又拿秒數判斷")]);
     let gone = t.open(FLOW, "匯出的欄名寫錯");
-    t.drop_it(gone, "不做了");
+    t.drop_why(gone, "不做了");
     let ask = t.ticks(1)[0];
-    t.drop_it(ask, "不要補");
+    t.drop_why(ask, "不要補");
     t.db.clone()
 }
 
@@ -334,7 +334,7 @@ fn job_show_says_what_was_answered() {
     );
     let none = t.open(FLOW, "第二件");
     t.to_handoff(none);
-    t.hand_over(none, no_lesson());
+    t.hand_over_lesson(none, no_lesson());
     let why = t.reader().prevent_answer(none).unwrap().unwrap().none_why;
     assert_eq!(
         show(&t.db, none),
@@ -342,7 +342,7 @@ fn job_show_says_what_was_answered() {
     );
     let going = t.open(FLOW, "還在做");
     assert_eq!(show(&t.db, going), "");
-    t.drop_it(going, "不做了");
+    t.drop_why(going, "不做了");
     assert_eq!(
         show(&t.db, going),
         "以後怎麼防：還沒答到（排著，背景會補問）"
@@ -352,7 +352,7 @@ fn job_show_says_what_was_answered() {
         show(&t.db, going),
         format!("以後怎麼防：還沒答到（背景在補問：工作 {ask}）")
     );
-    t.drop_it(ask, "不要補");
+    t.drop_why(ask, "不要補");
     assert!(show(&t.db, going).starts_with("以後怎麼防：還沒答到（背景補不到，等使用者決定"));
     t.act(PreventWrite::Waive { job: going }).unwrap();
     assert_eq!(show(&t.db, going), "以後怎麼防：使用者說不用補答");
