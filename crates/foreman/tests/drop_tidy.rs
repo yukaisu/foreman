@@ -2984,3 +2984,34 @@ fn a_copy_being_swapped_when_dropped_is_compared_as_it_was() {
     assert!(got.detail.contains("AI 那份"), "{got:?}");
     assert!(s.ai(1).join("after.txt").exists());
 }
+
+/// 記下的樣子拿 `snapshot` 量 foreman 那份自己（AI 那格給同一個資料夾）：量完清單檔（`.git/index`）與裡面每個檔一字不變，
+/// 只多了 git 的物件。量的是現在的檔，改過沒提交的、新檔都算進去。
+#[test]
+fn measuring_the_control_copy_changes_nothing_in_it() {
+    let s = site("keep-snapshot-self");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let c = s.control(1);
+    std::fs::write(c.join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
+    std::fs::write(c.join("new.txt"), "新檔\n").unwrap();
+    // git 的物件與 `snapshot` 自己的暫存清單（`foreman-ai-index`，每次都先照起點重讀）不算。
+    let outside_objects = |m: std::collections::BTreeMap<String, String>| {
+        m.into_iter()
+            .filter(|(k, _)| !k.starts_with(".git/objects") && k != ".git/foreman-ai-index")
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    // `git status` 自己會更新清單檔，先下完再記。
+    let status = sh_git(&c, &["status", "--porcelain"]);
+    let before = outside_objects(workspace_common::fingerprint(&c));
+    let from = tree_of(&c, "HEAD").unwrap();
+    let snap = snapshot(&c, &c, &from).unwrap();
+    assert_eq!(outside_objects(workspace_common::fingerprint(&c)), before);
+    assert_eq!(sh_git(&c, &["status", "--porcelain"]), status);
+    assert!(
+        status.contains("src/lib.rs") && status.contains("new.txt"),
+        "{status}"
+    );
+    let listed = tree_list(&c, &snap.tree);
+    assert!(listed.contains("new.txt"), "{listed}");
+    assert_ne!(snap.tree, from, "改過沒提交的要算進去");
+}
