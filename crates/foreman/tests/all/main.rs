@@ -146,6 +146,8 @@ mod github_catch_up;
 mod github_crash;
 #[path = "../github_flow.rs"]
 mod github_flow;
+#[path = "../github_left.rs"]
+mod github_left;
 #[path = "../github_local_pass.rs"]
 mod github_local_pass;
 #[path = "../github_no_checks.rs"]

@@ -51,9 +51,14 @@ pub(super) fn check(ctx: &Ctx, rows: &[Value], since: i64, ci: Ci) -> Ci {
                 Ci::Running
             }
         }
-        // 有一關在跑就等它：GitHub 開始跑了，結果要用它的。
+        // 有一關在跑就等它：GitHub 開始跑了，結果要用它的。留給 GitHub 的都綠了、只剩別的在排隊，照舊等。
         Ci::Running if due && !rows.iter().any(|r| word(r) == "IN_PROGRESS") => {
-            Ci::NotRun(not_passed())
+            let names = not_passed();
+            if names.is_empty() {
+                Ci::Running
+            } else {
+                Ci::NotRun(names)
+            }
         }
         Ci::Nothing if due => Ci::NotRun(left.clone()),
         other => other,
@@ -67,7 +72,7 @@ enum Seen {
     Missing,
 }
 
-/// 清單上這一關的樣子。`settle` 判綠才看，所以沒有紅的、沒有在跑的列。
+/// 清單上這一關的樣子。`settle` 判綠或只剩排隊時才看，所以沒有紅的列；排隊中的算「沒過」（`Skipped`），只用來列名字。
 fn seen(rows: &[Value], want: &str) -> Seen {
     let same: Vec<&Value> = rows.iter().filter(|r| name(r) == want).collect();
     if same.iter().any(|r| word(r) == "SUCCESS") {

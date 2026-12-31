@@ -140,6 +140,7 @@ const TESTS = {
     `${SRC}store/facts.rs`, `${SRC}store/grant.rs`, `${SRC}store/read.rs`, `${SRC}store/snap.rs`, `${SRC}store/sorted.rs`, `${SRC}store/writer.rs`, `${SRC}web/data/`, `${SRC}web/press/`,
     `${SRC}web/source.rs`, `${SRC}worker/watch.rs`,
   ],
+  github_left: [`${SRC}engine/program/github/left.rs`, `${SRC}engine/program/github/local_pass.rs`, `${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/mod.rs`, `${SRC}engine/program/github/no_machine.rs`, `${SRC}engine/program/github/wait_ci.rs`, `${SRC}engine/program/run_checks.rs`, `${SRC}outbound/`],
   github_local_pass: [`${SRC}engine/program/github/ci_log.rs`, `${SRC}engine/program/github/local_pass.rs`, `${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/mod.rs`, `${SRC}engine/program/github/no_machine.rs`, `${SRC}engine/program/github/only_checks.rs`, `${SRC}engine/program/github/wait_ci.rs`, `${SRC}engine/program/run_checks.rs`, `${SRC}outbound/`],
   github_no_checks: [`${SRC}engine/program/github/ci_log.rs`, `${SRC}engine/program/github/local_pass.rs`, `${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/mod.rs`, `${SRC}engine/program/github/no_ci.rs`, `${SRC}engine/program/github/no_machine.rs`, `${SRC}engine/program/github/wait_ci.rs`, `${SRC}engine/program/run_checks.rs`, `${SRC}engine/program/workspace/open.rs`, `${SRC}outbound/`],
   github_no_gh: [`${SRC}engine/program/github/mod.rs`, `${SRC}engine/program/github/open_pr.rs`, `${SRC}github/gh.rs`],
