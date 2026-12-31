@@ -631,3 +631,23 @@ fn peeking_never_changes_the_fake_github() {
     let expect: State = before;
     assert_eq!(after, expect);
 }
+
+/// GitHub 回的版本號是外來的字：不是 16 進位的當問不到（取短號照位元組切，中文會讓工人在起 AI 前當掉）。
+#[test]
+fn a_strange_version_from_github_is_not_trusted() {
+    let root = worker_common::temp_dir("ci-now-strange");
+    let (state, remote, _feat) = hub(&root, fake::Ci::Green);
+    // 慢一次才換版：第一次回的是 `shown` 那串字。
+    fake::with_state(&state, |s| {
+        s.faults.lag = 1;
+        s.prs[0].shown = Some("版本\n號".to_string());
+    })
+    .unwrap();
+    let mode = Mode::Fake { state, remote };
+    let gh = foreman::github::gh::Gh::new(mode, "fake/demo")
+        .peek_until(std::time::Instant::now() + Duration::from_secs(10));
+    match foreman::engine::program::github::ci_now::ask(&gh, 1, &[]) {
+        CiNow::Unknown(why) => assert!(why.contains("認不得"), "{why}"),
+        other => panic!("該當成問不到：{other:?}"),
+    }
+}
