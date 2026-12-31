@@ -154,14 +154,21 @@ impl Queue {
 
     /// 跑檢查輪到了，還要這台沒人握著本機檢查的位置：別人握著回原因、記成在等鎖；鎖空了但等鎖的裡面有編號更小的，
     /// 讓它先。都沒有回空的。
-    fn local_checks(&mut self, job: JobId, lock: &Path, rule: &Rule, now: Millis) -> Option<Blocked> {
+    fn local_checks(
+        &mut self,
+        job: JobId,
+        lock: &Path,
+        rule: &Rule,
+        now: Millis,
+    ) -> Option<Blocked> {
         if checks_queue::try_free(lock) == Free::Held {
             self.lock_waiting.insert(job, now);
             let seen = self.idle.look(lock, rule, now);
             return Some(local_checks(&seen, rule, now));
         }
         self.idle.forget();
-        let before = (self.lock_waiting.range(..job)).any(|(_, asked)| !passed(now, *asked, ASK_OLD));
+        let before =
+            (self.lock_waiting.range(..job)).any(|(_, asked)| !passed(now, *asked, ASK_OLD));
         if before {
             self.lock_waiting.insert(job, now);
             return Some(Blocked {
@@ -213,7 +220,12 @@ fn local_checks(seen: &Seen, rule: &Rule, now: Millis) -> Blocked {
         (None, None) => "看不出是哪一支".to_string(),
     };
     let since = (state.and_then(|s| s.since))
-        .map(|at| format!("，{} 開始", crate::taipei::clock(now, at.saturating_mul(1000))))
+        .map(|at| {
+            format!(
+                "，{} 開始",
+                crate::taipei::clock(now, at.saturating_mul(1000))
+            )
+        })
         .unwrap_or_default();
     let head = format!("這台有別的檢查在跑（{what}{since}）");
     let (why, raw) = match seen.doing {

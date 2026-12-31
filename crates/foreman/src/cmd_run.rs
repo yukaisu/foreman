@@ -1288,12 +1288,7 @@ fn watcher(
             std::env::var_os("XDG_CONFIG_HOME"),
             std::env::var_os("HOME"),
         );
-        config.queue = Some(queue::Look {
-            pressure: pressure_dir(),
-            meminfo: meminfo_file(),
-            checks_lock: checks_lock.clone(),
-            checks_rule: Default::default(),
-        });
+        config.queue = Some(queue_look(checks_lock.clone()));
     }
     config.checks_lock = checks_lock;
     config.worker_env = unit_env(&config.ai_env, std::env::var_os("PATH"));
@@ -1301,6 +1296,16 @@ fn watcher(
     let reader = Reader::open(db).map_err(|e| e.to_string())?;
     Watcher::new(writer.handle(), reader, Systemd::default(), config)
         .map_err(|e| format!("每次執行的資料夾 {} 讀不到：{e}", runs.display()))
+}
+
+/// 看電腦放行從哪看：等硬碟、等處理器的資料夾、記憶體那個檔，與本機檢查的鎖檔（開發版是空的）。
+fn queue_look(checks_lock: Option<PathBuf>) -> queue::Look {
+    queue::Look {
+        pressure: pressure_dir(),
+        meminfo: meminfo_file(),
+        checks_lock,
+        checks_rule: Default::default(),
+    }
 }
 
 /// 測試用：假 AI 也走擋法（`tests/stage_five_walk.rs`）。不讀這台機器的本機清單，結果才不會每台不同。

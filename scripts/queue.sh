@@ -23,7 +23,8 @@
 # FOREMAN_QUEUE_IDLE_CPU 秒（10）處理器，就印「異常：」。只顯示、不停掉：判錯時砍掉的是別條線正在跑的檢查。
 # 整串裡有程序在等測試那把鎖（FOREMAN_TEST_LOCK，沒設是 /tmp/foreman-full-test.lock，跟 test-parallel.sh 同一套）時
 # 改印「在等測試那把鎖」，不算異常。這幾個數字與鎖檔路徑在 checks_queue.rs 也有一份，tests/checks_queue.rs 比對兩邊一樣。
-# MEASURED_TODO
+# 2026-12-31 量：只剩 `sleep 5` 迴圈的一分鐘用 0.02 秒處理器（10 分鐘約 0.2 秒）；正常跑的一次 checks.sh near 見下一行。
+# NEAR_TODO
 #
 # FOREMAN_QUEUE_IDLE_SEC、FOREMAN_QUEUE_IDLE_CPU、FOREMAN_QUEUE_TICK、FOREMAN_QUEUE_MAX_WAIT 只給測試縮短用。
 

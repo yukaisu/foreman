@@ -24,9 +24,11 @@
 
 #[path = "exec_file/mod.rs"]
 mod exec_file;
+mod lock_common;
 #[path = "scratch/mod.rs"]
 mod scratch;
 
+use foreman::checks_queue;
 use foreman_core::check_report;
 use foreman_core::check_run::{self, Attempt, First, Verdict};
 use std::path::{Path, PathBuf};
@@ -180,10 +182,9 @@ impl Site {
         for (path, text) in FILES {
             s.write(path, text);
         }
-        s.write(
-            "scripts/checks.sh",
-            &std::fs::read_to_string(repo_file("scripts/checks.sh")).unwrap(),
-        );
+        for script in ["scripts/checks.sh", "scripts/queue.sh"] {
+            s.write(script, &std::fs::read_to_string(repo_file(script)).unwrap());
+        }
         s.tables(TESTS, EVERY, BUILD);
         s.write("scripts/test-parallel.sh", TESTS_SH);
         s.write("scripts/control-lines.sh", "exec did control-lines\n");
@@ -251,6 +252,11 @@ impl Site {
 
     fn repo(&self) -> PathBuf {
         self.dir.join("repo")
+    }
+
+    /// 這個場地排隊用的鎖檔（`run_in` 給 `FOREMAN_CHECKS_LOCK`）。
+    fn lock(&self) -> PathBuf {
+        self.dir.join("checks.lock")
     }
 
     fn write(&self, path: &str, text: &str) {
@@ -323,6 +329,10 @@ impl Site {
             .env_remove(check_report::ONLY_ENV)
             .env_remove(check_report::CHECKS_ENV)
             .env_remove(check_report::MAY_LEAVE_ENV)
+            // 排隊用這個場地自己的鎖檔：不碰真的那把，也不會因為外面（真的 checks.sh）握著而當成自己人。
+            .env(checks_queue::LOCK_ENV, self.lock())
+            .env_remove(checks_queue::HELD_ENV)
+            .env_remove("FOREMAN_QUEUE_MAX_WAIT")
             .envs(vars.iter().copied())
             .output()
             .unwrap();
@@ -2897,4 +2907,105 @@ fn the_reason_survives_noise_left_behind_and_a_slow_copy() {
         }
         assert!(!job.ran.all.contains("這一步印完了"), "{}", job.ran.all);
     }
+}
+
+/// 這台一次只跑一條：別人握著時 `small`、`near` 都排隊（印「排隊：」），放開後接著跑完。拿掉 `checks.sh` 的 `queue_take` 就紅。
+#[test]
+fn small_and_near_wait_for_whoever_holds_the_place() {
+    let s = Site::new("queue-two");
+    for (mode, vars) in [("small", &[][..]), ("near", PUBLIC)] {
+        let holder = lock_common::Holder::sleeping(&s.lock());
+        let ran = std::thread::scope(|scope| {
+            let run = scope.spawn(|| s.run(&[mode], vars));
+            lock_common::until(
+                &format!("{mode} 排隊"),
+                || !checks_queue::waiters(&s.lock()).is_empty() || run.is_finished(),
+                String::new,
+            );
+            assert!(!run.is_finished(), "{mode} 沒排隊就跑完了");
+            drop(holder);
+            run.join().unwrap()
+        });
+        assert!(ran.all.contains("排隊："), "{mode}：{}", ran.all);
+        assert!(ran.all.contains("輪到這一條"), "{mode}：{}", ran.all);
+        assert_eq!(ran.code, Some(0), "{mode}：{}", ran.all);
+        s.reset();
+    }
+}
+
+/// 一個步驟留了背景程式就結束：那支拿不到排隊的鎖檔代號，跑完之後別人馬上拿得到。
+/// 拿掉 `together` 裡的 `queue_let_go` 就紅（背景那支會一直握著位置）。
+#[test]
+fn a_step_that_leaves_a_program_behind_does_not_keep_the_place() {
+    let s = Site::new("queue-leave");
+    let left = s.dir.join("left.pids");
+    exec_file::write(
+        &s.dir.join("bin/cargo"),
+        "#!/bin/sh\nsleep 300 < /dev/null > /dev/null 2>&1 &\necho $! >> \"$LEFT\"\nexec did cargo \"$@\"\n",
+    );
+    let ran = s.run(&["small"], &[("LEFT", left.to_str().unwrap())]);
+    let pids = std::fs::read_to_string(&left).unwrap_or_default();
+    let _kill = lock_common::KillLater(pids.lines().map(|p| p.parse().unwrap()).collect());
+    assert_eq!((ran.code, ran.last()), (Some(0), "全過"), "{}", ran.all);
+    assert!(!pids.is_empty(), "假的 cargo 沒被叫到：{}", ran.all);
+    let free = Command::new("flock")
+        .arg("-n")
+        .arg(s.lock())
+        .arg("true")
+        .status()
+        .unwrap();
+    assert!(free.success(), "步驟留下的背景程式把位置帶走了");
+}
+
+/// 不排的幾種：`full`（挑電腦閒時跑，`together` 的 `queue_let_go` 沒拿過鎖時什麼都不做）、foreman 叫的但沒帶
+/// `FOREMAN_CHECKS_HELD_BY`（還不會握鎖的舊版 foreman，排隊時間不能算進那一格的時限）。別人握著也照跑。
+/// foreman 帶了、指到真的握著的那支：當成外面已經握著，一樣不等。
+#[test]
+fn full_and_old_foreman_do_not_wait_and_a_held_turn_is_honoured() {
+    // 只防卡死：該不排的排了，30 秒後結束碼 75。
+    let wait = ("FOREMAN_QUEUE_MAX_WAIT", "30");
+    let s = Site::new("queue-full");
+    let _holder = lock_common::Holder::sleeping(&s.lock());
+    let ran = s.run(&["full", "--no-browser"], &[wait]);
+    assert_eq!((ran.code, ran.last()), (Some(0), "全過"), "{}", ran.all);
+    assert!(!ran.all.contains("排隊："), "{}", ran.all);
+
+    let s = Site::for_job("queue-job");
+    let holder = lock_common::Holder::sleeping(&s.lock());
+    let pid = holder.pid.to_string();
+    for vars in [&[wait][..], &[wait, (checks_queue::HELD_ENV, pid.as_str())]] {
+        let job = s.job(None, OK, vars);
+        assert_eq!(job.attempt.code, Some(0), "{vars:?}：{}", job.ran.all);
+        assert!(job.red().is_empty(), "{vars:?}：{}", job.ran.all);
+        assert!(!job.ran.all.contains("排隊："), "{vars:?}：{}", job.ran.all);
+    }
+}
+
+/// `near` 判成要跑完整的（私人專案）時換成 `small` 那支自己排：不等自己，跑完全過。改到 `queue.sh` 也算改到檢查本身。
+#[test]
+fn near_switching_to_small_does_not_wait_for_itself() {
+    let s = Site::new("queue-near-small");
+    let vars = [
+        ("GH_PRIVATE", "true"),
+        ("GH_TESTS", "-"),
+        // 只防卡死：等自己的話 30 秒後結束碼 75。
+        ("FOREMAN_QUEUE_MAX_WAIT", "30"),
+    ];
+    let ran = s.run(&["near"], &vars);
+    assert!(
+        ran.says("專案是私人的，GitHub 那輪不跑後端測試：改跑完整的小檢查"),
+        "{}",
+        ran.all
+    );
+    assert_eq!((ran.code, ran.last()), (Some(0), "全過"), "{}", ran.all);
+    assert!(!ran.all.contains("排隊"), "{}", ran.all);
+
+    let old = std::fs::read_to_string(s.repo().join("scripts/queue.sh")).unwrap();
+    s.write("scripts/queue.sh", &format!("{old}# 改了\n"));
+    let ran = s.run(&["near", "--list"], PUBLIC);
+    assert!(
+        ran.says("改到檢查本身：scripts/queue.sh：改跑完整的小檢查"),
+        "{}",
+        ran.all
+    );
 }

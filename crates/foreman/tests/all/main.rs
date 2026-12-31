@@ -44,6 +44,8 @@ mod check_alongside;
 mod check_words;
 #[path = "../checks_leftovers.rs"]
 mod checks_leftovers;
+#[path = "../checks_queue.rs"]
+mod checks_queue;
 #[path = "../checks_script.rs"]
 mod checks_script;
 #[path = "../checkup.rs"]

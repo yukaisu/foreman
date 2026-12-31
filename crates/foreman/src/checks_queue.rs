@@ -206,8 +206,11 @@ pub fn holds(pid: u32, path: &Path) -> bool {
     };
     fds.flatten().any(|fd| {
         std::fs::metadata(fd.path()).is_ok_and(|m| m.dev() == lock.dev() && m.ino() == lock.ino())
-            && std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{}", fd.file_name().to_string_lossy()))
-                .is_ok_and(|t| t.lines().any(|l| l.starts_with("lock:")))
+            && std::fs::read_to_string(format!(
+                "/proc/{pid}/fdinfo/{}",
+                fd.file_name().to_string_lossy()
+            ))
+            .is_ok_and(|t| t.lines().any(|l| l.starts_with("lock:")))
     })
 }
 
@@ -267,7 +270,9 @@ pub struct State {
 pub fn read_state(path: &Path) -> State {
     let text = std::fs::read_to_string(state_path(path)).unwrap_or_default();
     let field = |name: &str| -> Option<String> {
-        let v = text.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix('='))?;
+        let v = text
+            .lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))?;
         (!v.is_empty()).then(|| v.to_string())
     };
     State {
@@ -380,7 +385,8 @@ impl Idle {
         if tree.pids.iter().any(|p| waiting.contains(p)) {
             return Doing::WaitingTests;
         }
-        let cpu = u64::try_from(rule.idle_cpu.as_millis()).unwrap_or(u64::MAX) * TICKS_PER_SEC / 1000;
+        let cpu =
+            u64::try_from(rule.idle_cpu.as_millis()).unwrap_or(u64::MAX) * TICKS_PER_SEC / 1000;
         if tree.ticks.saturating_sub(before) < cpu {
             Doing::Stuck
         } else {

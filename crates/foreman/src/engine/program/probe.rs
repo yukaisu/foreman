@@ -113,12 +113,9 @@ pub fn probe(order: &ProgramOrder, limit: Duration, mark: Mark) -> Result<Backgr
         }
         Ok(script) => 'ran: {
             // 跟真的跑檢查一樣排本機檢查的位置；排到這一段的時限還沒輪到就不跑，說原因。
-            let Ok(turn) = take_turn(order, control, "查專案", Some(Instant::now() + limit)) else {
-                found.missing.push(format!(
-                    "排隊等本機檢查到了查專案的時限（{} 分鐘），沒有跑：這台一直有別的檢查在跑，晚點再查一次",
-                    minutes(limit)
-                ));
-                found.unchecked.push("套件與測試（排隊沒輪到）".to_string());
+            let Ok(turn) = take_turn(order, control, "查專案", Some(Instant::now() + limit))
+            else {
+                queue_late(&mut found, limit);
                 break 'ran;
             };
             let before = GitSettings::of(control)?;
@@ -273,6 +270,15 @@ fn run_all(
     took = took.max(start.elapsed());
     found.took_min = Some(minutes(took));
     Ok(())
+}
+
+/// 排本機檢查的位置排到時限還沒輪到：查到的寫進 `found`，腳本沒跑。
+fn queue_late(found: &mut Found, limit: Duration) {
+    found.missing.push(format!(
+        "排隊等本機檢查到了查專案的時限（{} 分鐘），沒有跑：這台一直有別的檢查在跑，晚點再查一次",
+        minutes(limit)
+    ));
+    found.unchecked.push("套件與測試（排隊沒輪到）".to_string());
 }
 
 fn minutes(d: Duration) -> u64 {

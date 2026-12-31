@@ -127,7 +127,17 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     let may_leave = may_leave(ws, dir)?;
     // 不給截止時間就一直等，不會回 `Late`。
     let turn = take_turn(order, control, "跑檢查", None).unwrap_or_else(|Late| Guard::none());
-    let ran = go(order, control, dir, &found, picked, may_leave, turn.held(), None, mark)?;
+    let ran = go(
+        order,
+        control,
+        dir,
+        &found,
+        picked,
+        may_leave,
+        turn.held(),
+        None,
+        mark,
+    )?;
     let rounds = match ran.rounds {
         Ok(rounds) => rounds,
         Err(why) => return Ok(failed(why, script_changed).into()),
@@ -289,7 +299,17 @@ fn full_or_err(
         return Ok(Full::QueueLate);
     };
     // 合併那格的補跑一律整套：就是因為 GitHub 沒跑才補。
-    let ran = go(order, control, dir, &found, None, false, turn.held(), Some(until), mark)?;
+    let ran = go(
+        order,
+        control,
+        dir,
+        &found,
+        None,
+        false,
+        turn.held(),
+        Some(until),
+        mark,
+    )?;
     if ran.late {
         return Ok(Full::Late);
     }
