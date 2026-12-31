@@ -976,6 +976,7 @@ fn a_paused_queued_implement_still_drops_review_files() {
     let began = Instant::now();
     while !rig.asked().contains(&("implement".to_string(), 2)) {
         assert!(
+            // 秒數只防卡死：在等巡查派出實作第 2 次，平常幾秒內就派到。
             began.elapsed() < Duration::from_secs(90),
             "90 秒還沒派到實作第 2 次：{:?}",
             rig.status(job)
