@@ -315,21 +315,22 @@ pub(super) fn write_sorted(
     })
 }
 
-/// 寫一列：第幾條（隨口的沒有）、（哪一種, 白話）、（引的那段, 哪一句, 他說的時間）。
+/// 寫一列：第幾條（隨口的沒有）、（哪一種, 白話）、（引的那段, 哪一句, 他說的時間）；回它的 `seq`。
 fn add_row(
     tx: &Transaction,
     (now, job): (Millis, JobId),
     n: Option<i64>,
     (kind, gist): (&str, &str),
     (quote, src, said_at): (&str, &str, Millis),
-) -> Result<(), StoreError> {
-    tx.execute(
+) -> Result<i64, StoreError> {
+    let seq = tx.query_row(
         "INSERT INTO said_sorted (job_id, seq, n, kind, gist, quote, src, said_at, at) \
          VALUES (?1, (SELECT coalesce(max(seq), 0) + 1 FROM said_sorted WHERE job_id = ?1), \
-                 ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING seq",
         params![job, n, kind, gist, quote, src, said_at, now],
+        |r| r.get(0),
     )?;
-    Ok(())
+    Ok(seq)
 }
 
 /// 寫進的那一條現在「或曾經」是還在談時，收回先前答應的合併：談定之後他按了〔合併〕，接著內容又改，那一下答應的是改之前的。
@@ -432,15 +433,15 @@ pub(super) fn from_review(
 /// 工作換到另一件（併進別件、日子沒到換一天、重新開啟另開的）：分好的整份帶過去，接在新的那件後面。不帶的話，
 /// 「還在談」到了那邊擋不到合併。每一列都抄，不只抄現況：少了看不出曾經是還在談。
 /// 記下的時間寫抄的這一刻：新的那件早先按過的〔合併〕，不能算成談定之後才按的（`just_settled`）。
+/// 交代過的去處也一起抄（`settled.rs` 的 `carry`），編號跟這裡同一個位移。
 pub(super) fn follow(
     tx: &Transaction,
     now: Millis,
     old: JobId,
     new: JobId,
 ) -> Result<(), StoreError> {
-    let sql =
-        "SELECT n, kind, gist, quote, src, said_at FROM said_sorted WHERE job_id = ?1 ORDER BY seq";
-    type Row = (Option<i64>, String, String, String, String, Millis);
+    let sql = "SELECT seq, n, kind, gist, quote, src, said_at FROM said_sorted WHERE job_id = ?1 ORDER BY seq";
+    type Row = (i64, Option<i64>, String, String, String, String, Millis);
     let mut stmt = tx.prepare(sql)?;
     let rows = stmt.query_map([old], |r| {
         Ok((
@@ -450,6 +451,7 @@ pub(super) fn follow(
             r.get(3)?,
             r.get(4)?,
             r.get(5)?,
+            r.get(6)?,
         ))
     })?;
     let rows: Vec<Row> = rows.collect::<Result<_, _>>()?;
@@ -465,16 +467,21 @@ pub(super) fn follow(
         let same = |c: &&ChatRow| c.who == "you" && c.at == said.at && c.text == said.text;
         Some(format!("chat:{}#{nth}", to.iter().find(same)?.id))
     };
-    for (n, kind, gist, quote, src, said_at) in &rows {
+    // 舊的那件每一列抄成新的那件的哪一列。
+    let mut seqs = BTreeMap::new();
+    for (seq, n, kind, gist, quote, src, said_at) in &rows {
         // 編輯器那段對話的編號到哪件都認得；其他的編號只在舊的那件算數，前面註明，不會指到新的那件的別一筆。
         let src = match src.starts_with("talk:") {
             true => src.clone(),
             false => moved(src).unwrap_or_else(|| format!("was:{old}:{src}")),
         };
         let n = n.map(|n| n + last);
-        add_row(tx, (now, new), n, (kind, gist), (quote, &src, *said_at))?;
+        let at = add_row(tx, (now, new), n, (kind, gist), (quote, &src, *said_at))?;
+        seqs.insert(*seq, at);
     }
-    if rows.iter().any(|(_, kind, ..)| kind == TALKING) {
+    // 交代過的去處跟著過去，不然新的那件全部變成還沒交代。拿掉 tests/store_follow.rs 會紅。
+    super::apply::settled::carry(tx, (old, new), last, &seqs)?;
+    if rows.iter().any(|(_, _, kind, ..)| kind == TALKING) {
         take_back(tx, now, new)?;
     }
     Ok(())
