@@ -1182,7 +1182,7 @@ impl Reader {
     pub fn pr_body_facts(&self, job: JobId) -> Result<PrBodyFacts, StoreError> {
         let list = |text: String| serde_json::from_str::<Vec<String>>(&text).unwrap_or_default();
         let mut stmt = self.conn.prepare(
-            "SELECT total, red, skipped FROM checks WHERE job_id = ?1 AND place = 'local' ORDER BY run",
+            "SELECT total, red, skipped, coalesce(left_to, '[]') FROM checks WHERE job_id = ?1 AND place = 'local' ORDER BY run",
         )?;
         let checks = stmt
             .query_map([job], |r| {
@@ -1190,6 +1190,7 @@ impl Reader {
                     total: r.get(0)?,
                     red: list(r.get(1)?),
                     skipped: list(r.get(2)?),
+                    left: list(r.get(3)?),
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -2849,6 +2850,8 @@ pub struct PrCheckRow {
     pub total: i64,
     pub red: Vec<String>,
     pub skipped: Vec<String>,
+    /// 那次留給 GitHub 跑的關名（`checks.left_to`）；空的是沒留、舊資料、合併那格的重跑。
+    pub left: Vec<String>,
 }
 
 /// 網頁看得到的文字：這幾件工作（`?1` 是編號的 JSON 陣列）每種最後一次交、查過黑話的那份。

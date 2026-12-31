@@ -18,6 +18,9 @@ pub const CLOSING_WORDS: &[&str] = &[
 /// 程式量的那段與 AI 寫的說明之間的分隔：送出前的關口（`outbound`）照它分兩段，前段 AI 改不了、後段改得掉。
 pub const SEPARATOR: &str = "\n---\n\nAI 寫的說明：\n\n";
 
+/// 本機那次檢查留了關給 GitHub 時多寫的一行（網頁 `web/js/text.js` 的 `LEFT_LINE` 同一句）。
+pub const LEFT_LINE: &str = "這台只查排版和語法；測試在 GitHub 跑";
+
 /// AI 沒交說明時分隔線後面寫的。
 pub const NO_TEXT: &str = "AI 沒交 PR 說明";
 
@@ -40,6 +43,9 @@ pub fn compose(f: &BodyFacts) -> String {
                 c.total,
                 (c.total - red - skipped).max(0)
             ));
+            if !c.left.is_empty() {
+                out.push_str(&format!("- {LEFT_LINE}（{}）\n", c.left.join("、")));
+            }
             // 共 0 個的是腳本沒交出結果，跳過 0 個不是真的：拿它比會誤報「比上一次多」（`store/snap.rs` 的 `checks_sql` 同一種比法）。
             if let Some(before) = f.checks.iter().rev().skip(1).find(|b| b.total > 0) {
                 let more: Vec<String> = (c.skipped.iter())

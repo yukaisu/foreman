@@ -828,11 +828,13 @@ fn pr_body_puts_measured_facts_first_and_ai_words_after_the_line() {
                 total: 210,
                 red: vec![],
                 skipped: vec![],
+                left: vec![],
             },
             CheckRow {
                 total: 214,
                 red: vec![],
                 skipped: vec!["去背_大圖".to_string()],
+                left: vec![],
             },
         ],
         deleted: vec![
@@ -876,6 +878,7 @@ fn pr_body_puts_measured_facts_first_and_ai_words_after_the_line() {
         total,
         red: vec![],
         skipped: skipped.iter().map(|s| (*s).to_string()).collect(),
+        left: vec![],
     };
     let body = compose(&BodyFacts {
         checks: vec![row(5, &["x"]), row(0, &[]), row(5, &["x"])],
@@ -883,6 +886,22 @@ fn pr_body_puts_measured_facts_first_and_ai_words_after_the_line() {
     });
     assert!(body.contains("共 5 個，過 4、跳過 1"), "{body}");
     assert!(!body.contains("上一次檢查多"), "{body}");
+    assert!(
+        !body.contains("測試在 GitHub 跑"),
+        "沒留東西給 GitHub 的不寫：{body}"
+    );
+
+    // 最近一次只查了排版和語法、測試留給 GitHub：多寫一行，列得出是哪幾關。
+    let mut light = row(0, &[]);
+    light.left = vec!["test".to_string(), "rust (1)".to_string()];
+    let body = compose(&BodyFacts {
+        checks: vec![light],
+        ..BodyFacts::default()
+    });
+    assert!(
+        body.contains("- 這台只查排版和語法；測試在 GitHub 跑（test、rust (1)）\n"),
+        "{body}"
+    );
 
     let empty = compose(&BodyFacts::default());
     assert!(empty.contains("- 本機檢查：還沒有紀錄"), "{empty}");

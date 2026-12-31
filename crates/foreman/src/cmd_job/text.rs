@@ -1019,6 +1019,14 @@ pub fn checks_lines(c: &crate::store::snap::CheckRow, now: Millis) -> Vec<String
             crate::engine::program::run_checks::SCRIPT_CHANGED
         ));
     }
+    let left = (c.left_to.as_deref()).and_then(list).unwrap_or_default();
+    if !left.is_empty() {
+        out.push(format!(
+            "  {}（{}）",
+            crate::engine::program::github::body::LEFT_LINE,
+            left.join("、")
+        ));
+    }
     out
 }
 
