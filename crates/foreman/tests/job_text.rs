@@ -17,7 +17,9 @@ use foreman::store::denials::{Denied, DeniedRow};
 use foreman::store::helpers::{HelperEnd, HelperNote, HelperRow, LINE, REPLY, ROUND, RunPlace};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
-use foreman::store::{Actor, By, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError, WrapUp};
+use foreman::store::{
+    Actor, By, Move, MoveAct, NewJob, Opening, Read, SettledPending, Shelf, StoreError, WrapUp,
+};
 use foreman_core::decide::Swap;
 use foreman_core::decide::{
     EditorPick, Event, Note, Refusal, ResolvedIn, Skip, Status, WakeWhy, Why,
@@ -735,14 +737,35 @@ fn wrap_up_says_what_to_do_next() {
         ),
         (WrapUp::NoList, Place::Later, false, &pull),
         (WrapUp::NoList, Place::ThisWeek, false, &pull),
+        // 談定的事還差交代：寫幾件、第一條；只剩還在談的寫還在談幾件。補完會怎樣由 job show、接手另外印。
+        (
+            WrapUp::Settled(SettledPending {
+                left: 2,
+                talking: 1,
+                first: "庫存只顯示有或沒有".to_string(),
+            }),
+            Place::ThisWeek,
+            true,
+            "程式已合併，談定的 2 件還沒交代（庫存只顯示有或沒有）",
+        ),
+        (
+            WrapUp::Settled(SettledPending {
+                left: 0,
+                talking: 1,
+                first: "沒貨的書要不要排後面".to_string(),
+            }),
+            Place::Later,
+            false,
+            "程式已合併，還有 1 件還在談（沒貨的書要不要排後面）",
+        ),
     ] {
-        let got = text::row_status(&at, Some(wrap_up), place, started, &steps);
+        let got = text::row_status(&at, Some(&wrap_up), place, started, &steps);
         assert_eq!(got, want);
         // 不收改檔的表（討論、量測、寫文件）沒有合併：同一句換成結論寫好了，其他不變。
         let mut table = demo_table();
         table.no_changes = true;
         let steps = Steps::new(Some(&table));
-        let got = text::row_status(&at, Some(wrap_up), place, started, &steps);
+        let got = text::row_status(&at, Some(&wrap_up), place, started, &steps);
         assert_eq!(got, want.replace("程式已合併", "結論寫好了"));
     }
 }

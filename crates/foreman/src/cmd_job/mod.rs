@@ -389,6 +389,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::WordsWaiting { .. }
         | StoreError::Unsorted { .. }
         | StoreError::StillTalking(_)
+        | StoreError::SettledLeft(_)
         | StoreError::LeftoversOpen { .. }
         | StoreError::NoSuchLeftover(_)
         | StoreError::NoSuchBlock(_)

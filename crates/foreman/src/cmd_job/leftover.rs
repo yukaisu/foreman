@@ -6,12 +6,12 @@
 //! 收不收只由資料檔那層判斷（`store/leftovers.rs`），這裡只挑字。沒有版本號可比：同一件登記兩次，第二次不收。
 
 use super::text::{ago, leftover_lines, plain};
-use super::{Ctx, act, open_reader, report};
+use super::{Ctx, act, open_reader, report, settled};
 use crate::cmd_table::say;
 use crate::inbox::door::Door;
 use crate::store::{
     BlockRow, BlockWrite, By, JobId, Read, SettleAct, SettleHow, Settled, StoreError, TakeBackAct,
-    TookBack, Words,
+    TookBack, Words, WrapUp,
 };
 use foreman_core::decide::Status;
 use foreman_core::place;
@@ -50,9 +50,18 @@ fn rest(ctx: &Ctx, s: &Settled) -> String {
     if s.left > 0 {
         return format!("工作 {job} 還有 {} 件沒處理", s.left);
     }
-    // 沒有剩的、也不是這次結束的：本來就結束了、還沒走到收尾，或不在本週。讀不到就只說沒有剩的。
+    // 沒有剩的、也不是這次結束的：本來就結束了、還沒走到收尾、談定的事還差交代，或不在本週。讀不到就只說沒有剩的。
     match act::read_row(ctx, job) {
         Ok(r) if matches!(r.row.job.status, Status::Done | Status::Cancelled) => String::new(),
+        Ok(r) if matches!(r.wrap_up, Some(WrapUp::Settled(_))) => {
+            let next = (open_reader(&ctx.db).ok().flatten())
+                .and_then(|reader| settled::after(ctx, &reader, job, r.wrap_up.as_ref()).ok())
+                .flatten();
+            format!(
+                "工作 {job} 沒有剩下的事了，但還不會結束：{}",
+                next.unwrap_or_else(|| "談定的事還差交代".to_string())
+            )
+        }
         Ok(r) if !place::may_go(r.row.place, r.row.started) => {
             format!("工作 {job} 沒有剩下的事了，放回本週、按開始之後就結束")
         }
