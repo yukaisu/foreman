@@ -10,7 +10,7 @@
 mod workspace_common;
 
 use foreman::engine::program::BackgroundDone;
-use foreman::engine::program::github::merge;
+use foreman::engine::program::github::{merge, wait_ci};
 use foreman::engine::program::message::{LocalRed, ProgramOrder, ProgramOutcome};
 use foreman_core::criteria::{ByChecks, Check, Judged, Verdict};
 use serde_json::{Value, json};
@@ -19,12 +19,13 @@ use workspace_common::no_machine::{Desk, GATES, Scene, ready};
 use workspace_common::{act_with, broken, failed, now_ms, pr_of};
 
 const SCRIPT: &str = "scripts/checks.sh";
-/// 登記的檢查腳本：每跑一次在 `runs/ran` 多一行；有 `runs/red` 就回一個紅的。
+/// 登記的檢查腳本：每跑一次在 `runs/ran` 多一行；有 `runs/red` 就回一個紅的；有 `runs/left` 就說還留了 `test` 給 GitHub。
 const CHECKS: &str = r#"#!/bin/sh
 D=$(cd "$(dirname "$FOREMAN_REPORT")/.." && pwd)
 echo x >> "$D/ran"
 red=; [ -e "$D/red" ] && red='"a::b"'
-printf '{"format":1,"total":3,"red":[%s],"skipped":[]}' "$red" > "$FOREMAN_REPORT"
+left=; [ -e "$D/left" ] && left=',"left":["test"]'
+printf '{"format":1,"total":3,"red":[%s],"skipped":[]%s}' "$red" "$left" > "$FOREMAN_REPORT"
 [ -z "$red" ]
 "#;
 /// 留給 GitHub 的關。
@@ -114,10 +115,27 @@ impl Rig {
 
     /// 合併那格帶著還沒答的條件（`waiting`）走完，交回整份結果（看得到 `judged`）。
     fn merge_with(&mut self, waiting: Judged) -> BackgroundDone {
+        self.merge_marked(waiting, &mut |_| Ok(()))
+    }
+
+    /// 同上，每個記號先交給 `mark`（在某一步之後改假 GitHub 用）。
+    fn merge_marked(
+        &mut self,
+        waiting: Judged,
+        mark: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> BackgroundDone {
         let mut order = self.order_for("merge", false, None);
         let github = order.workspace.as_mut().unwrap().github.as_mut().unwrap();
         github.waiting = Some(waiting);
-        merge::run(&order, &mut |_| Ok(())).unwrap()
+        merge::run(&order, mark).unwrap()
+    }
+
+    /// 等檢查那格帶著還沒答的條件（`waiting`）走完，交回整份結果。
+    fn wait_with(&mut self, waiting: Judged) -> BackgroundDone {
+        let mut order = self.order_for("wait-ci", false, None);
+        let github = order.workspace.as_mut().unwrap().github.as_mut().unwrap();
+        github.waiting = Some(waiting);
+        wait_ci::run(&order, &mut |_| Ok(())).unwrap()
     }
 
     fn act(&mut self, gate: &str) -> ProgramOutcome {
@@ -518,4 +536,129 @@ fn merged_by_hand_or_already_answered_is_not_answered_again() {
     let done = r.merge_with(waiting(Verdict::Met));
     assert_eq!(pr_of(&done.outcome).state, "merged", "{done:?}");
     assert_eq!(done.judged, None, "答過的又交一次");
+}
+
+/// 合併那格在這台補跑，腳本整套跑卻還說留了測試給 GitHub：這台沒跑完測試，不合、只跑一次就停下，不會一直重跑。
+/// 拿掉 `merge.rs` 那道，沒跑測試的這一版會被合進去。
+#[test]
+fn a_rerun_that_still_leaves_tests_to_github_stops() {
+    let mut r = rig("rerun-left");
+    r.waited = true;
+    r.show(rows(&[
+        ("test", "SUCCESS"),
+        ("rust (1)", "SUCCESS"),
+        ("rust (2)", "SKIPPED"),
+    ]));
+    std::fs::write(r.d.site.dir.join("runs/left"), "").unwrap();
+    let why = broken(r.act("merge"));
+    assert!(why.contains("檢查腳本沒有把測試跑完"), "{why}");
+    assert!(why.contains("先看腳本"), "{why}");
+    assert_eq!(
+        (r.d.merges(), r.ran()),
+        (0, 1),
+        "沒跑完測試的不能合，也不重跑"
+    );
+    assert_eq!(r.comments(), [""; 0], "沒補跑成功不留言");
+}
+
+/// GitHub 留給它的每一台都綠、這台同樣內容只查了排版和語法：等檢查那格把只差檢查結果的條件答成達到，
+/// 證據寫測試在 GitHub 跑。拿掉 `only_checks.rs` 那支，這種工作會停在等檢查那格。
+#[test]
+fn github_all_green_answers_the_criteria_when_only_syntax_ran_here() {
+    let mut r = rig("answer-wait-github");
+    r.show(rows(&[
+        ("test", "SUCCESS"),
+        ("rust (1)", "SUCCESS"),
+        ("rust (2)", "SUCCESS"),
+    ]));
+    let was = waiting(Verdict::CantTell);
+    let done = r.wait_with(was.clone());
+    let pr = pr_of(&done.outcome);
+    assert_eq!(
+        (pr.state.as_str(), pr.local_only),
+        ("mergeable", false),
+        "{done:?}"
+    );
+    let judged = done.judged.expect("GitHub 全綠卻沒回答");
+    assert_eq!(judged.checks[0], was.checks[0], "沒標的不動");
+    assert_eq!(judged.checks[1].verdict, Verdict::Met);
+    let said = &judged.checks[1].evidence;
+    assert!(
+        said.contains("測試在 GitHub 跑；這台電腦只查了排版和語法"),
+        "{said}"
+    );
+    assert_eq!(r.ran(), 0);
+}
+
+/// 等檢查那格先放行（GitHub 有一台跳過）：舊那一版答成達到的條件收回成看不出來，證據寫合併前會在這台跑完，
+/// 不留著舊那一版的「全過」。拿掉 `wait_ci.rs` 的收回，合併那格只帶還沒答的，就不會再回答。
+#[test]
+fn letting_it_through_takes_back_the_old_answer() {
+    let mut r = rig("take-back");
+    r.show(rows(&[
+        ("test", "SUCCESS"),
+        ("rust (1)", "SUCCESS"),
+        ("rust (2)", "SKIPPED"),
+    ]));
+    let mut was = waiting(Verdict::Met);
+    was.checks[1].evidence = "檢查全過。上一版在 GitHub 全過。".to_string();
+    let done = r.wait_with(was.clone());
+    let pr = pr_of(&done.outcome);
+    assert_eq!(
+        (pr.state.as_str(), pr.local_only),
+        ("mergeable", true),
+        "{done:?}"
+    );
+    let judged = done.judged.expect("先放行時沒收回舊那一版的答案");
+    assert_eq!(judged.checks[0], was.checks[0], "沒標的不動");
+    assert_eq!(judged.checks[1].verdict, Verdict::CantTell);
+    let said = &judged.checks[1].evidence;
+    assert!(
+        said.starts_with("只差檢查有沒有過；GitHub 沒有跑這一版，合併前會在這台跑完"),
+        "{said}"
+    );
+    assert_eq!(r.ran(), 0, "等檢查那格不在這台跑");
+}
+
+/// GitHub 付款失敗沒開機器、這台同樣內容只查了排版和語法：等檢查那格照樣先放行（合併那格才補跑），不直接過、也不停下。
+/// 拿掉 `local_pass.rs` 認付款那種缺口的那段，這裡會停下。
+#[test]
+fn payment_trouble_with_only_syntax_here_lets_it_through_for_now() {
+    let mut r = rig("payment");
+    let head = r.d.head();
+    r.d.show(&Scene::whole(&head));
+    let pr = pr_of(&r.act("wait-ci"));
+    assert_eq!(
+        (pr.state.as_str(), &pr.head, pr.local_only),
+        ("mergeable", &head, true)
+    );
+    assert_eq!((r.d.merges(), r.ran()), (0, 0));
+    assert_eq!(r.comments(), [""; 0], "補跑過才留言");
+}
+
+/// 下了合併之後再查一次剛好斷線、下一輪才看到已經合了：仍算這次執行自己合的，條件照樣有答案。
+/// 每一輪開頭把記下的那一版清掉，這裡就不會回答。
+#[test]
+fn merged_then_cut_off_is_still_answered() {
+    let mut r = rig("answer-cut-off");
+    r.waited = true;
+    r.show(rows(&[
+        ("test", "SUCCESS"),
+        ("rust (1)", "SUCCESS"),
+        ("rust (2)", "SUCCESS"),
+    ]));
+    let hub = r.d.site.hub();
+    let mut cut = false;
+    let was = waiting(Verdict::CantTell);
+    let done = r.merge_marked(was.clone(), &mut |m| {
+        if m == "merge:merged" && !cut {
+            cut = true;
+            foreman::github::fake::with_state(&hub, |st| st.faults.fail_next = 1).unwrap();
+        }
+        Ok(())
+    });
+    assert!(cut, "沒有走到下合併那一步");
+    let said = answered(&done, &was);
+    assert!(said.contains("測試在 GitHub 全過"), "{said}");
+    assert_eq!(r.d.merges(), 1);
 }

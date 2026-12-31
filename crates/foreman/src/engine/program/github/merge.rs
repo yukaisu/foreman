@@ -658,7 +658,7 @@ impl Rerun<'_> {
             {
                 let left = done.report.map(|r| r.left.join("、")).unwrap_or_default();
                 format!(
-                    "檢查腳本沒有把測試跑完：它說還留給 GitHub 跑（{left}），這次在這台補跑不算數。\n{AFTER_ODD}"
+                    "檢查腳本沒有把測試跑完：它說還留給 GitHub 跑（{left}），這次補跑不算數；整套跑時不該留，先看腳本。\n{AFTER_STUCK}"
                 )
             }
             Ok(Full::Done(done, None)) => {
