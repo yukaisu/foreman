@@ -231,7 +231,12 @@ impl Stage {
             panic!("工作 {job} 沒在跑：{:?}", r.row.job.status)
         };
         let id = r.table.as_ref().unwrap().steps[step].id.clone();
-        self.w.pass(job, Report::default(), json!({}));
+        // 小修的 brief 要交完成條件，不然停在「該交完成條件卻沒交」。
+        let report = match id.as_str() {
+            "brief" => web_store::criteria(&["匯出一次，第三欄標題對了"]),
+            _ => Report::default(),
+        };
+        self.w.pass(job, report, json!({}));
         let run = i64::try_from(run).unwrap();
         // 每一格交什麼照上面兩張表：寫方向（小修的 brief 也是）、畫示意圖、寫計畫、開 PR。
         let give = match id.as_str() {
@@ -248,7 +253,7 @@ impl Stage {
             }
             "pr" => {
                 let url = "https://github.com/example/shop/pull/12";
-                let pr = json!({"job_id": job, "number": 12, "url": url, "head": "a1b2c3", "state": "open", "updated_at": ago(self.minute)});
+                let pr = json!({"job_id": job, "number": 12, "url": url, "head": "a1b2c3", "state": "mergeable", "updated_at": ago(self.minute)});
                 self.w.put("prs", pr);
             }
             kind => self.w.text(job, run, kind, &format!("第 {run} 輪的{kind}")),
@@ -260,7 +265,9 @@ impl Stage {
         let reader = Reader::open(&self.w.db).unwrap();
         let now = ago(self.minute);
         let (read, side) = data::for_press(&reader, job, now).unwrap().unwrap();
-        let Read::Ok(r) = &read else { panic!("讀不出來") };
+        let Read::Ok(r) = &read else {
+            panic!("讀不出來")
+        };
         let seen = data::seen(&read, &side, now);
         let row = (table::ROWS.iter()).find(|r| r.action == action).unwrap();
         let check = row.check_now(&seen).unwrap_or_else(|| json!({}));
@@ -294,6 +301,7 @@ impl Stage {
         said: &str,
         ticket: Option<&str>,
     ) -> Result<i64, StoreError> {
+        let now = self.tick();
         let from = From {
             talk: Some(TALK),
             background: false,
@@ -307,7 +315,6 @@ impl Stage {
             ticket: ticket.map(str::to_string),
             note: None,
         };
-        let now = self.tick();
         press(&self.w.db, &self.w.h, &Gate::new(true), &from, &ask, now)
     }
 
@@ -435,7 +442,10 @@ fn every_listed_button_presses_once_and_history_keeps_his_words() {
 fn only_the_copy_presses_for_you() {
     let s = Stage::new("copy");
     assert_eq!(s.w.h.actor(5), Actor::Web { seen: 5 });
-    assert_eq!(s.w.h.for_spoken(9).actor(5), Actor::Spoken { seen: 5, id: 9 });
+    assert_eq!(
+        s.w.h.for_spoken(9).actor(5),
+        Actor::Spoken { seen: 5, id: 9 }
+    );
     assert_eq!(s.w.h.actor(5), Actor::Web { seen: 5 }, "做了複本之後");
 }
 
@@ -444,7 +454,7 @@ fn only_the_copy_presses_for_you() {
 fn a_new_version_after_he_heard_it_is_refused() {
     let mut s = Stage::new("changed");
     let a = s.w.open("a", "加庫存", TABLE, true);
-    for _ in 0..3 {
+    for _ in 0..2 {
         s.pass(a);
         s.w.approve(a);
     }
@@ -453,7 +463,16 @@ fn a_new_version_after_he_heard_it_is_refused() {
     s.you("可以");
     // 他回之前計畫被退回重寫、又交了一版。
     let run = s.w.run(a);
-    s.w.event(a, Event::Reject { run, note: "重寫".to_string() }, Actor::Web { seen: readable(&s.w, a).row.version });
+    s.w.event(
+        a,
+        Event::Reject {
+            run,
+            note: "重寫".to_string(),
+        },
+        Actor::Web {
+            seen: readable(&s.w, a).row.version,
+        },
+    );
     s.pass(a);
     refused(
         s.press(a, "plan_approve", "可以", Some(&old)),
@@ -463,13 +482,26 @@ fn a_new_version_after_he_heard_it_is_refused() {
     s.show(a);
     let run = s.w.run(a);
     s.you("第二點改掉");
-    s.w.event(a, Event::Reject { run, note: "重寫".to_string() }, Actor::Web { seen: readable(&s.w, a).row.version });
+    s.w.event(
+        a,
+        Event::Reject {
+            run,
+            note: "重寫".to_string(),
+        },
+        Actor::Web {
+            seen: readable(&s.w, a).row.version,
+        },
+    );
     s.pass(a);
     refused(
         s.press(a, "plan_return", "第二點改掉", None),
         "使用者這句是在現在這一版出來之前說的",
     );
-    let pressed = |all: &[HistoryRow]| (all.iter()).filter(|h| matches!(h.note, Note::PressedForYou { .. })).count();
+    let pressed = |all: &[HistoryRow]| {
+        (all.iter())
+            .filter(|h| matches!(h.note, Note::PressedForYou { .. }))
+            .count()
+    };
     assert_eq!(pressed(&s.history(a)), 0, "不收的那兩次寫了東西");
     // 重講一次就收。
     let now = s.tell(a, "plan_approve", "");
@@ -506,10 +538,18 @@ fn the_small_fix_start_is_not_pressed_for_you_even_with_everything_right() {
     let r = readable(&s.w, a);
     let reader = Reader::open(&s.w.db).unwrap();
     let (read, side) = data::for_press(&reader, a, ago(s.minute)).unwrap().unwrap();
-    let row = (table::ROWS.iter()).find(|r| r.action == "direction_ok").unwrap();
+    let row = (table::ROWS.iter())
+        .find(|r| r.action == "direction_ok")
+        .unwrap();
     let check = row.check_now(&data::seen(&read, &side, ago(s.minute)));
     let all = json!({"button": row.button, "action": row.action, "job": a, "version": r.row.version, "check": check, "input": {}});
-    let (reply, done) = once_gated(&s.w.db, &s.w.h.for_spoken(id), &Gate::new(true), &all, ago(s.minute));
+    let (reply, done) = once_gated(
+        &s.w.db,
+        &s.w.h.for_spoken(id),
+        &Gate::new(true),
+        &all,
+        ago(s.minute),
+    );
     assert_eq!(done, None, "{reply}");
     assert_eq!(s.history(a).len(), before.len(), "不收卻寫了");
     // 同一段程式、網頁自己按的照收：擋的是代按，不是這一顆壞了。
@@ -537,7 +577,9 @@ fn the_write_takes_the_checked_row_once() {
         let reader = Reader::open(&s.w.db).unwrap();
         let now = ago(s.minute);
         let (read, side) = data::for_press(&reader, job, now).unwrap().unwrap();
-        let row = (table::ROWS.iter()).find(|r| r.action == "direction_change").unwrap();
+        let row = (table::ROWS.iter())
+            .find(|r| r.action == "direction_change")
+            .unwrap();
         let check = row.check_now(&data::seen(&read, &side, now));
         let version = readable(&s.w, job).row.version;
         let all = json!({"button": row.button, "action": row.action, "job": job, "version": version, "check": check, "input": {"text": "改"}});
@@ -557,22 +599,34 @@ fn the_write_takes_the_checked_row_once() {
     let raw = |reply: &Value| reply["raw"].as_str().unwrap_or_default().to_string();
 
     let (reply, done) = send(&s, a, Some(999));
-    assert!(done.is_none() && raw(&reply).contains("沒有核對過使用者那句話"), "{reply}");
+    assert!(
+        done.is_none() && raw(&reply).contains("沒有核對過使用者那句話"),
+        "{reply}"
+    );
     let of_b = write(&s, b);
     let (reply, done) = send(&s, a, Some(of_b));
-    assert!(done.is_none() && raw(&reply).contains("核對過的那句話是別件的"), "{reply}");
+    assert!(
+        done.is_none() && raw(&reply).contains("核對過的那句話是別件的"),
+        "{reply}"
+    );
     let stale = write(&s, a);
     s.round();
     s.round();
     let (reply, done) = send(&s, a, Some(stale));
-    assert!(done.is_none() && raw(&reply).contains("核對完太久了"), "{reply}");
+    assert!(
+        done.is_none() && raw(&reply).contains("核對完太久了"),
+        "{reply}"
+    );
     let fresh = write(&s, a);
     let (reply, done) = send(&s, a, Some(fresh));
     assert!(done.is_some(), "{reply}");
     pressed_for_you(&s, a, "改");
     s.pass(a);
     let (reply, done) = send(&s, a, Some(fresh));
-    assert!(done.is_none() && raw(&reply).contains("已經用過一次了"), "{reply}");
+    assert!(
+        done.is_none() && raw(&reply).contains("已經用過一次了"),
+        "{reply}"
+    );
 }
 
 /// 他只說「好」時，AI 那一輪提到的別件不管在資料檔還是只在舊看板，還沒結束就要問；結束了的不算。
@@ -641,18 +695,40 @@ fn a_named_job_is_looked_up_in_the_store_before_the_old_board() {
         .collect();
     for (n, id) in ids.iter().enumerate() {
         let num = i64::try_from(n).unwrap() + 1;
-        s.w.put("job_codes", json!({"job_id": id, "letter": "C", "num": num}));
+        s.w.put(
+            "job_codes",
+            json!({"job_id": id, "letter": "C", "num": num}),
+        );
     }
-    s.w.exec("UPDATE jobs SET status = 'done' WHERE id = ?1", [ids[1]]);
-    s.w.exec("UPDATE jobs SET status = 'cancelled' WHERE id = ?1", [ids[2]]);
-    s.w.exec("UPDATE jobs SET place = 'dropped' WHERE id = ?1", [ids[3]]);
-    s.w.exec("UPDATE jobs SET status = NULL WHERE id = ?1", [ids[4]]);
+    // 資料檔規定：放棄＝去處 dropped＝狀態 cancelled，三樣一起改；放到「做完」的不算按過開始。
+    let set = |kind: &str, place: &str| {
+        format!(
+            "UPDATE jobs SET state = json_set(state, '$.status.kind', '{kind}'), place = '{place}', \
+             started = 0, version = version + 1 WHERE id = ?1"
+        )
+    };
+    s.w.exec(&set("done", "this_week"), [ids[1]]);
+    s.w.exec(&set("cancelled", "dropped"), [ids[2]]);
+    s.w.exec(&set("done", "done"), [ids[3]]);
+    // 狀態是從 state 算出來的欄位，拿掉 status 就讀不出來。
+    s.w.exec(
+        "UPDATE jobs SET state = json_remove(state, '$.status'), version = version + 1 WHERE id = ?1",
+        [ids[4]],
+    );
     let board = s.w.dir.join("board");
     std::fs::create_dir_all(board.join("C9")).unwrap();
-    std::fs::write(board.join("C9/item.json"), r#"{"id": "C9", "state": "done"}"#).unwrap();
+    std::fs::write(
+        board.join("C9/item.json"),
+        r#"{"id": "C9", "state": "done"}"#,
+    )
+    .unwrap();
     // 舊看板上寫沒結束，資料檔寫做完了：照資料檔。
     std::fs::create_dir_all(board.join("C2")).unwrap();
-    std::fs::write(board.join("C2/item.json"), r#"{"id": "C2", "state": "parked"}"#).unwrap();
+    std::fs::write(
+        board.join("C2/item.json"),
+        r#"{"id": "C2", "state": "parked"}"#,
+    )
+    .unwrap();
     let r = Reader::open(&s.w.db).unwrap();
     let code = |n: i64| Named::Code(('C', n));
     let on = Some(board.as_path());
@@ -660,7 +736,10 @@ fn a_named_job_is_looked_up_in_the_store_before_the_old_board() {
     assert_eq!(got, [true, false, false, false, true]);
     assert!(!r.still_open(code(9), on), "舊看板上做完的");
     assert!(r.still_open(code(9), None), "不知道舊看板在哪");
-    assert!(r.still_open(code(8), Some(Path::new("/nowhere"))), "看板讀不到");
+    assert!(
+        r.still_open(code(8), Some(Path::new("/nowhere"))),
+        "看板讀不到"
+    );
     assert!(r.still_open(Named::Id(ids[0]), None));
     assert!(!r.still_open(Named::Id(ids[1]), None));
     assert!(!r.still_open(Named::Id(999), None), "資料檔沒有的內部編號");
@@ -672,10 +751,18 @@ fn every_panel_button_is_listed_as_spoken_or_not() {
     for row in table::ROWS.iter() {
         let listed = BUTTONS.iter().any(|b| b.action == row.action);
         let not = NOT_SPOKEN.contains(&row.action);
-        assert!(listed != not, "{} 要在 BUTTONS 或 NOT_SPOKEN 剛好一處", row.action);
+        assert!(
+            listed != not,
+            "{} 要在 BUTTONS 或 NOT_SPOKEN 剛好一處",
+            row.action
+        );
     }
     for b in BUTTONS {
-        assert!(table::ROWS.iter().any(|r| r.action == b.action), "{} 不在面板上", b.action);
+        assert!(
+            table::ROWS.iter().any(|r| r.action == b.action),
+            "{} 不在面板上",
+            b.action
+        );
     }
     for n in NOT_SPOKEN {
         assert!(table::ROWS.iter().any(|r| r.action == *n), "{n} 不在面板上");
@@ -697,24 +784,38 @@ fn the_command_turns_away_everyone_but_the_front_tab_ai() {
     let (db, dir, home) = (s.w.db.clone(), s.w.dir.clone(), s.home.clone());
     let run = |who: &str, args: &[&str], bg: bool| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
-        c.args(["job", "press", &job]).args(args).args(["--db", db.to_str().unwrap()]);
+        c.args(["job", "press", &job])
+            .args(args)
+            .args(["--db", db.to_str().unwrap()]);
         c.env("HOME", &dir).env("FOREMAN_TEST_AS", who);
-        c.env("CLAUDE_CONFIG_DIR", &home).env("CLAUDE_CODE_SESSION_ID", TALK);
-        c.env_remove("CLAUDE_JOB_DIR").env_remove("CLAUDE_CODE_SESSION_KIND");
+        c.env("CLAUDE_CONFIG_DIR", &home)
+            .env("CLAUDE_CODE_SESSION_ID", TALK);
+        c.env_remove("CLAUDE_JOB_DIR")
+            .env_remove("CLAUDE_CODE_SESSION_KIND");
         if bg {
             c.env("CLAUDE_CODE_SESSION_KIND", "bg");
         }
         c.stdout(Stdio::piped()).stderr(Stdio::piped());
         let o = c.output().unwrap();
-        let text = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        let text =
+            String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
         (o.status.code(), text)
     };
     let (code, list) = run("editor", &[], false);
     assert_eq!(code, Some(0), "{list}");
-    assert!(list.contains("plan_approve（核准計畫）") && list.contains("plan_return（退回計畫）"), "{list}");
+    assert!(
+        list.contains("plan_approve（核准計畫）") && list.contains("plan_return（退回計畫）"),
+        "{list}"
+    );
     let (code, look) = run("editor", &["plan_approve"], false);
     assert_eq!(code, Some(0), "{look}");
-    let t = look.lines().last().unwrap().strip_prefix("代按票：").unwrap().to_string();
+    let t = look
+        .lines()
+        .last()
+        .unwrap()
+        .strip_prefix("代按票：")
+        .unwrap()
+        .to_string();
     assert_eq!(t, s.ticket(a, "plan_approve"), "{look}");
 
     s.round();
@@ -741,8 +842,14 @@ fn the_command_turns_away_everyone_but_the_front_tab_ai() {
     assert_eq!(reader.history(a).unwrap().len(), before, "不收卻寫了");
     let (got, text) = run("editor", &send, false);
     assert_eq!(got, Some(0), "{text}");
-    assert!(text.contains(&format!("替使用者核准計畫了工作 {a}")), "{text}");
+    assert!(
+        text.contains(&format!("替使用者核准計畫了工作 {a}")),
+        "{text}"
+    );
     let after = reader.history(a).unwrap();
-    assert!(after.iter().any(|h| h.version > version
-        && matches!(&h.note, Note::PressedForYou { said, .. } if said == "可以")), "{after:?}");
+    assert!(
+        after.iter().any(|h| h.version > version
+            && matches!(&h.note, Note::PressedForYou { said, .. } if said == "可以")),
+        "{after:?}"
+    );
 }
