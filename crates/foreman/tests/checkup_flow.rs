@@ -31,6 +31,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use store_common::{send, snapshot_of, temp_dir};
 
@@ -100,9 +101,24 @@ fn quick(_: &Path, _: &Path, _: (JobId, u64), into: &Path) -> Result<Vec<String>
     Ok(vec!["log.txt".to_string()])
 }
 
-fn slow(db: &Path, runs: &Path, key: (JobId, u64), into: &Path) -> Result<Vec<String>, String> {
-    std::thread::sleep(Duration::from_secs(2));
-    quick(db, runs, key, into)
+/// 故意慢的整理：等測試放行才整理，整理完記下來。只有 `gathering_does_not_hold_the_round` 用。
+static GO: AtomicBool = AtomicBool::new(false);
+static GATHERED: AtomicBool = AtomicBool::new(false);
+
+fn fake_slow(
+    db: &Path,
+    runs: &Path,
+    key: (JobId, u64),
+    into: &Path,
+) -> Result<Vec<String>, String> {
+    let end = Instant::now() + Duration::from_secs(10);
+    // 秒數只防卡死：等測試放行，測試忘了放也會在 10 秒後自己整理完。
+    while !GO.load(Ordering::SeqCst) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let files = quick(db, runs, key, into);
+    GATHERED.store(true, Ordering::SeqCst);
+    files
 }
 
 fn broken(_: &Path, _: &Path, _: (JobId, u64), _: &Path) -> Result<Vec<String>, String> {
@@ -253,6 +269,7 @@ impl Rig {
     fn until_left(&mut self, job: JobId, run: u64) -> Checkup {
         let end = Instant::now() + Duration::from_secs(5);
         while self.state(job, run) == State::Todo {
+            // 秒數只防卡死：等另一條執行緒把紀錄整理完。
             assert!(Instant::now() < end, "5 秒還沒派出去");
             std::thread::sleep(Duration::from_millis(20));
             self.tick();
@@ -520,20 +537,17 @@ fn refused_start_gives_up_in_the_same_round() {
     assert!(r.why(job, run).contains("起查的工人時系統回錯"));
 }
 
-/// 整理紀錄放在另一條執行緒：故意慢的整理不拖住巡查。整理出錯直接放手。
+/// 整理紀錄放在另一條執行緒：故意慢的整理還沒完，巡查照樣轉完兩輪（同步做的話，巡查回來時整理一定已經完了）。
+/// 整理出錯直接放手。
 #[test]
 fn gathering_does_not_hold_the_round() {
-    let mut r = rig("slow", slow);
+    let mut r = rig("slow", fake_slow);
     let (job, run) = r.stopped();
-    let t = Instant::now();
     r.tick();
     r.tick();
-    assert!(
-        t.elapsed() < Duration::from_secs(1),
-        "巡查等整理等了 {:?}",
-        t.elapsed()
-    );
+    assert!(!GATHERED.load(Ordering::SeqCst), "巡查等整理完才回來");
     assert_eq!(r.state(job, run), State::Todo);
+    GO.store(true, Ordering::SeqCst);
     r.until_running(job, run);
 
     let mut r = rig("broken-gather", broken);
