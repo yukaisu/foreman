@@ -360,6 +360,45 @@ fn alone_one_whose_wrapper_is_killed_still_gets_a_summary() {
     );
 }
 
+/// 先起哪幾個照 `long-tests.mjs --longest` 印的順序；問不到時照名單順序全部跑，並說一聲。
+#[test]
+fn the_longest_start_first() {
+    let dir = scratch("tp-longest");
+    let fakes = [
+        fake("a", "exit 0"),
+        fake("b", "exit 0"),
+        fake("c", "exit 0"),
+    ];
+    let list = write_fakes(&dir, &fakes);
+    let go = || {
+        let mut cmd = clean("bash");
+        cmd.env("FOREMAN_TEST_JOBS", "1")
+            .arg(dir.join("scripts/test-parallel.sh"))
+            .arg("--list")
+            .arg(&list);
+        let ran = finish(&dir, cmd);
+        assert_eq!(ran.code, Some(0), "{}", ran.all);
+        let started: Vec<String> = (ran.stdout.lines())
+            .filter_map(|l| l.strip_prefix("起"))
+            .map(|l| l.trim().to_string())
+            .collect();
+        (started, ran.all)
+    };
+    let picker = dir.join("scripts/long-tests.mjs");
+    std::fs::write(&picker, "console.log('c');\nconsole.log('b');\n").unwrap();
+    let (started, all) = go();
+    assert_eq!(started, ["fake/c", "fake/b", "fake/a"], "{all}");
+    assert!(!all.contains("讀不到"), "{all}");
+
+    std::fs::remove_file(&picker).unwrap();
+    let (started, all) = go();
+    assert_eq!(started, ["fake/a", "fake/b", "fake/c"], "{all}");
+    assert!(
+        all.contains("讀不到哪幾個最久，照名單順序跑（只影響快慢）"),
+        "{all}"
+    );
+}
+
 /// 把腳本裡 `key` 開頭那行清單換成 `value`。
 fn set_list(script: String, key: &str, value: &str) -> String {
     let old = script.lines().find(|l| l.starts_with(key)).unwrap();

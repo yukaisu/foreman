@@ -115,6 +115,7 @@ cd "$(dirname "$0")/.."
 # 測試檔直接執行、不經 cargo，吃不到 .cargo/config.toml 的 [env]：補同一個預設值（開發版當成你本人下的指令，見那份檔）。
 export FOREMAN_TEST_AS="${FOREMAN_TEST_AS:-person}"
 # 2、3 核跑 8 個，4 到 7 核跑 6 個，8 核以上跑 16 個，怎麼量的見檔頭。
+# 4 核那格的 6 改了的話，scripts/long-tests.mjs 的 AT_ONCE 一起改。
 cores=$(nproc)
 if [ "$cores" -lt 4 ]; then jobs=8; elif [ "$cores" -lt 8 ]; then jobs=6; else jobs=16; fi
 jobs=${FOREMAN_TEST_JOBS:-$jobs}
@@ -123,11 +124,10 @@ jobs=${FOREMAN_TEST_JOBS:-$jobs}
 TEST_PARALLEL_FILE_MAX=${FOREMAN_TEST_FILE_MAX:-300}
 [[ "$TEST_PARALLEL_FILE_MAX" =~ ^[123456789][0123456789]{0,4}$ ]] || usage "FOREMAN_TEST_FILE_MAX 要是 1 到 99999 的整數（秒），收到：$TEST_PARALLEL_FILE_MAX"
 export TEST_PARALLEL_FILE_MAX
-# 最慢的幾個先起，整套比較快結束；跟 target 名完全相等才算。只影響快慢。
-# stuck_hundred 單獨跑只要 16 秒，但吃 CPU，在 GitHub 上跟別人一起跑要 30～75 秒；太晚起的話最後只剩它在跑。
-# claude_check 真的等滿一次 60 秒，所以也排前面。
-# redteam_run 在 GitHub 上最久（同時 8 個時 100 秒），照字母排要到第 101 秒才起，最後 24 秒只剩它在跑；store_open、web_press_table 也是排在後面的久的。
-first=(stuck_hundred redteam_run claude_check stage_four_walk run_and_worker_kill swap_kill store_open web_press_table cli_run_claude check_alongside service_install claude_versions worker_kill)
+# 最久的先起，整套比較快結束（太晚起的話，最後只剩它一個在跑）；跟 target 名完全相等才算。只影響快慢。
+# 順序跟分台看同一張表：scripts/long-tests.mjs 的 SECONDS。
+first=($(node scripts/long-tests.mjs --longest 2> /dev/null || true))
+if [ "${#first[@]}" -eq 0 ]; then echo "讀不到哪幾個最久，照名單順序跑（只影響快慢）"; fi
 # 等其他都跑完才一個一個單獨跑；名字也在 first 裡時以這裡為準。單獨跑還是紅，是它本身的問題，另外查，不要調這支腳本。
 # guard_control 量「判一行很長的指令不能超過 20 秒」，很吃 CPU：在 GitHub 上同時 8 個、機器慢時被擠到 20.6 秒，自己跑只要幾秒。
 # worker_systemd 看叫停的工人有沒有準時消失：foreman 跑檢查時，私用的 systemd（own-systemd.sh）跟同時在跑的測試搶同一份 CPU，

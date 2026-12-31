@@ -1586,6 +1586,61 @@ fn the_parts_together_are_the_whole() {
     assert_eq!(ran.log, ["test-parallel --no-doc"], "{}", ran.all);
 }
 
+/// 單獨跑清單上的檔跑的時候整台沒跑別的，分台時算它占掉整台（同時 6 個）；`--longest` 照秒數由久到短印。
+#[test]
+fn a_test_that_runs_alone_weighs_a_whole_machine() {
+    let s = Site::new("parts-alone");
+    // 3 秒的小檔要多到塞不進第 1 份：不乘的話，它們會跟 20 秒的 t5 分到同一份。
+    let ids = [3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+    for i in ids {
+        s.write(&format!("crates/foreman/tests/t{i}.rs"), "");
+    }
+    let rows: String = ids
+        .map(|i| format!("\n  t{i}: ['crates/foreman/src/store/'],"))
+        .concat();
+    s.tables(&format!("{TESTS}{rows}"), EVERY, BUILD);
+    let seconds = "\n  t5: 20,\n  slow_store: 40,\n  t3: 60,";
+    let list = std::fs::read_to_string(s.repo().join("scripts/long-tests.mjs")).unwrap();
+    s.write(
+        "scripts/long-tests.mjs",
+        &set_table(&list, "SECONDS", seconds),
+    );
+    // 單獨跑清單照真腳本那一行的寫法換內容：真腳本改了寫法、挑的那支認不得時，這裡要紅。
+    let real = std::fs::read_to_string(repo_file("scripts/test-parallel.sh")).unwrap();
+    let line = real.lines().find(|l| l.starts_with("alone=(")).unwrap();
+    assert!(line.ends_with(')'), "{line}");
+    s.write(
+        "scripts/test-parallel.sh",
+        &format!("{TESTS_SH}alone=(t5)\n"),
+    );
+    s.commit("多幾支測試");
+    s.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    s.write("crates/foreman/src/store/mod.rs", "// 改了\n");
+    let heavy = (1..=4)
+        .map(|part| {
+            let ran = s.run(&["small", "--list", "--part", &format!("{part}/4")], &[]);
+            ran.picked()
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+        })
+        .find(|names| names.iter().any(|n| n == "foreman/t5"))
+        .unwrap();
+    assert_eq!(heavy, ["foreman/t5"], "單獨跑的那份不該再分到別的");
+
+    let out = Command::new(real_node())
+        .args(["scripts/long-tests.mjs", "--longest"])
+        .current_dir(s.repo())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "t3\nslow_store\nt5\n",
+        "{}",
+        said(&out)
+    );
+}
+
 const PUBLIC: &[(&str, &str)] = &[("GH_PRIVATE", "false"), ("GH_TESTS", "-")];
 
 /// 推之前跑的：只跑跟「上次推上去之後的改動」有關的，其他寫明由 GitHub 跑；挑不出來就跑完整的。
