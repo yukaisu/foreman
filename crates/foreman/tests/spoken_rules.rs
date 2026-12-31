@@ -7,6 +7,8 @@
 //! `fixtures/talk/editor-tab.jsonl` 抄自真的前台分頁（2.1.358），欄位留著、字全部換掉；Claude Code 換了寫法這裡不會知道。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod scratch;
+
 use foreman::cmd_board::read::still_open;
 use foreman::store::codes::parse;
 use foreman::store::spoken::{Ask, Button, Named, No, button, check, ticket};
@@ -516,9 +518,7 @@ const TALK: &str = "11112222-3333-4444-5555-666677778888";
 
 impl Home {
     fn new(test: &str, lines: &str) -> Home {
-        let dir =
-            std::env::temp_dir().join(format!("foreman-spoken-{test}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = scratch::make("foreman-ws", &format!("spoken-{test}"));
         for sub in ["projects/-work-demo", "sessions"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
@@ -544,12 +544,6 @@ impl Home {
 
     fn front(&self) -> bool {
         self.scene().front(&self.0.join("sessions"), false)
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
