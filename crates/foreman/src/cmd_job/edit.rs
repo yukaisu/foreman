@@ -38,11 +38,16 @@ pub struct EditCmd {
     pub purpose: Option<PathBuf>,
     pub about: Option<PathBuf>,
     pub clash: Option<PathBuf>,
+    /// `--stream`：改主線（`restream.rs`），不跟上面三個一起給。
+    pub stream: Option<Words>,
     /// 要寫才有：（看到第幾版, 為什麼）。
     pub write: Option<(i64, Words)>,
 }
 
 pub fn run(ctx: &Ctx, job: JobId, cmd: &EditCmd) -> u8 {
+    if let Some(to) = &cmd.stream {
+        return super::restream::run(ctx, job, to, cmd.write.as_ref());
+    }
     let read = |file: &Option<PathBuf>| file.as_deref().map(words_of).transpose();
     let (purpose, about, clash) = match (read(&cmd.purpose), read(&cmd.about), read(&cmd.clash)) {
         (Ok(p), Ok(a), Ok(c)) => (p, a, c),

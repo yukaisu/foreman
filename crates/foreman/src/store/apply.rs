@@ -804,12 +804,19 @@ pub(super) fn edit_job(
 ) -> Result<Applied, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = load(&tx, act.job)?;
-    let computed = plan_edit(&tx, &row, &act.edit);
+    let computed = plan_edit(&tx, &row, &act.edit, act.why.as_ref(), act.editor);
     commit(tx, now, act.job, act.actor, &row, computed)
 }
 
 /// 改成跟現在一樣的不收（白白加版本號會讓別人的畫面過期）。標題、主線不讀表、不看狀態：做完、放棄了的都改得了。
-fn plan_edit(tx: &Transaction, row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
+/// `why`、`editor`（為什麼改、是不是編輯器裡的 AI 下的）只記進改主線那筆歷史。
+fn plan_edit(
+    tx: &Transaction,
+    row: &Loaded,
+    edit: &Edit,
+    why: Option<&Words>,
+    editor: bool,
+) -> Result<Change, StoreError> {
     let (title, stream, note) = match edit {
         Edit::Title(to) => {
             if to.as_str() == row.title {
@@ -822,13 +829,18 @@ fn plan_edit(tx: &Transaction, row: &Loaded, edit: &Edit) -> Result<Change, Stor
             (Some(to.as_str().to_string()), None, note)
         }
         Edit::Stream(to) => {
-            let to = to.as_ref().map(|w| w.as_str().to_string());
+            // 登記過主線之後不能改成空的、沒登記的；舊名字存成現在那條。拿掉 tests/store_edit.rs 會紅。
+            let sql = "SELECT project FROM jobs WHERE id = ?1";
+            let project: String = tx.query_row(sql, [row.id], |r| r.get(0))?;
+            let to = mainline::edited(tx, &project, to.as_ref().map(Words::as_str))?;
             if to == row.stream {
                 return Err(StoreError::Refused(Refusal::NotNow));
             }
             let note = Note::StreamChanged {
                 from: row.stream.clone(),
                 to: to.clone(),
+                why: why.map(|w| w.as_str().to_string()),
+                editor,
             };
             (None, Some(to), note)
         }

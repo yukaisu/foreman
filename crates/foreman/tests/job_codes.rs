@@ -72,11 +72,11 @@ fn some(all: &[&str]) -> Vec<Option<String>> {
 /// 隨便一次寫入：補號跟著任何一次寫入走。
 fn any_write(w: &Writer, job: JobId, title: &str) {
     w.handle()
-        .edit_job(EditAct {
+        .edit_job(EditAct::new(
             job,
-            actor: Actor::Program,
-            edit: Edit::Title(Words::new(title).unwrap()),
-        })
+            Edit::Title(Words::new(title).unwrap()),
+            Actor::Program,
+        ))
         .unwrap();
 }
 
@@ -331,11 +331,11 @@ fn old_jobs_are_numbered_in_order_and_reopening_changes_nothing() {
     assert_eq!(told, each, "補到的每件都要通知畫面");
     // 改種類不換號。
     w.handle()
-        .edit_job(EditAct {
-            job: 1,
-            actor: Actor::Cli { seen: 1 },
-            edit: Edit::Type("topic".to_string()),
-        })
+        .edit_job(EditAct::new(
+            1,
+            Edit::Type("topic".to_string()),
+            Actor::Cli { seen: 1 },
+        ))
         .unwrap();
     drop(w);
     let (names, rows) = (folders(&board), dump(&dir.join("foreman.db")));

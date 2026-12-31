@@ -531,17 +531,11 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         }
         Note::Retitled { from, to } => format!("標題從「{from}」改成「{to}」"),
         Note::StreamChanged {
-            from: None,
-            to: Some(to),
-        } => format!("設了主線「{to}」"),
-        Note::StreamChanged {
-            from: Some(from),
-            to: None,
-        } => format!("拿掉主線「{from}」"),
-        Note::StreamChanged {
-            from: Some(from),
-            to: Some(to),
-        } => format!("主線從「{from}」改成「{to}」"),
+            from,
+            to,
+            why,
+            editor,
+        } => stream_changed(from.as_deref(), to.as_deref(), why.as_deref(), *editor),
         Note::WakeStarted { why, .. } => format!("叫 AI 起來看：{}", wake_why(why)),
         Note::WakeResumed { .. } => "接著看（同一次）".to_string(),
         Note::WakeDone {
@@ -859,11 +853,26 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             "default" => format!("「{text}」沒回，照預設選了 {picked}"),
             _ => format!("「{text}」你選了 {picked}"),
         },
-        // 資料檔那層改成一樣的不收，不會寫這種；寫滿不留 `_ =>`。
-        Note::StreamChanged {
-            from: None,
-            to: None,
-        } => "主線改成沒有".into(),
+    }
+}
+
+/// 主線改了的那筆：誰改的、原因接在後面；登記主線時程式補的兩個都沒有。
+fn stream_changed(from: Option<&str>, to: Option<&str>, why: Option<&str>, editor: bool) -> String {
+    let what = match (from, to) {
+        (None, Some(to)) => format!("設了主線「{to}」"),
+        (Some(from), None) => format!("拿掉主線「{from}」"),
+        (Some(from), Some(to)) => format!("主線從「{from}」改成「{to}」"),
+        // 資料檔那層改成一樣的不收，不會寫這種。
+        (None, None) => "主線改成沒有".into(),
+    };
+    let who = if editor {
+        "編輯器裡的 AI 改的："
+    } else {
+        ""
+    };
+    match why {
+        Some(why) => format!("{who}{what}，原因：「{}」", plain(why)),
+        None => format!("{who}{what}"),
     }
 }
 

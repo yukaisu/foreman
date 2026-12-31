@@ -268,11 +268,7 @@ fn a_finished_batch_is_done_again_as_a_whole() {
 #[test]
 fn a_title_you_wrote_is_kept() {
     let t = batch("again-title");
-    let act = EditAct {
-        job: 2,
-        edit: Edit::Title(words("先清首頁那幾件")),
-        actor: Actor::Program,
-    };
+    let act = EditAct::new(2, Edit::Title(words("先清首頁那幾件")), Actor::Program);
     t.h.edit_job(act).unwrap();
     t.begin(2);
     t.drop_it(2);

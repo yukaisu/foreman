@@ -301,6 +301,8 @@ fn every_history_note_reads_as_a_chinese_line() {
             Note::StreamChanged {
                 from: None,
                 to: Some("找書".into()),
+                why: None,
+                editor: false,
             },
             "設了主線「找書」",
         ),
@@ -659,6 +661,8 @@ fn every_history_note_reads_as_a_chinese_line() {
     let stream = |from: Option<&str>, to: Option<&str>| Note::StreamChanged {
         from: from.map(str::to_string),
         to: to.map(str::to_string),
+        why: None,
+        editor: false,
     };
     let lines = [
         (stream(None, Some("找書")), "設了主線「找書」"),
@@ -668,6 +672,16 @@ fn every_history_note_reads_as_a_chinese_line() {
             "主線從「找書」改成「vfa」",
         ),
         (stream(None, None), "主線改成沒有"),
+        // `job edit --stream` 記的原因與誰下的接在後面。
+        (
+            Note::StreamChanged {
+                from: Some("找書".into()),
+                to: Some("vfa".into()),
+                why: Some("選錯了".into()),
+                editor: true,
+            },
+            "編輯器裡的 AI 改的：主線從「找書」改成「vfa」，原因：「選錯了」",
+        ),
         (
             Note::TypeChanged {
                 from: None,

@@ -114,12 +114,8 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
             "edit_job",
             false,
             refused(
-                door.edit_job(EditAct {
-                    job: 1,
-                    edit: Edit::Title(w("新")),
-                    actor: cli,
-                })
-                .map(drop),
+                door.edit_job(EditAct::new(1, Edit::Title(w("新")), cli))
+                    .map(drop),
             ),
         ),
         (

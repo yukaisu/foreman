@@ -9,6 +9,7 @@
 //! 5. 放棄了、走完的改得了；凍結的表壞了的改得了；存的狀態壞了的回狀態讀不回來、帶舊版本號先回畫面過期（跟放棄同一個先後），
 //!    什麼都沒寫；不存在的回沒有這件。
 //! 6. 放棄過的改標題，原因與被併進哪件原樣留著。
+//! 7. 登記過主線之後不能改成空的、沒登記的名字；舊名字存成現在那條；原因與編輯器記進歷史。
 //!
 //! 保護不到：標題欄本身的空白（資料檔沒有這條檢查，程式靠 `Words` 擋）；網頁怎麼接這兩個寫入。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -18,7 +19,8 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
-    Actor, Applied, Changed, Edit, EditAct, JobId, Move, NewJob, Read, StoreError, Words,
+    Actor, Applied, Changed, Edit, EditAct, JobId, MainlineSet, Move, NewJob, Read, StoreError,
+    Words,
 };
 use foreman_core::decide::{Event, Note, Refusal, Status};
 use foreman_core::place::Place;
@@ -43,11 +45,7 @@ fn words(s: &str) -> Words {
 }
 
 fn edit(h: &Handle, job: JobId, edit: Edit, seen: i64) -> Result<Applied, StoreError> {
-    h.edit_job(EditAct {
-        job,
-        edit,
-        actor: Actor::Web { seen },
-    })
+    h.edit_job(EditAct::new(job, edit, Actor::Web { seen }))
 }
 
 fn version_of(conn: &Connection, job: JobId) -> i64 {
@@ -135,6 +133,8 @@ fn t2_retitle_and_restream_bump_version_and_leave_a_note() {
                 Note::StreamChanged {
                     from: from.map(str::to_string),
                     to: to.map(str::to_string),
+                    why: None,
+                    editor: false,
                 },
                 version
             )
@@ -334,4 +334,83 @@ fn the_type_can_be_changed_until_it_ends_and_never_on_a_lead() {
         assert_eq!(edit(&h, job, to(t), seen).unwrap_err(), want);
     }
     assert_eq!(dump(&db), before);
+}
+
+/// 登記過主線之後改主線：改成空的、沒登記過的名字不收，主線與版本號不變（專案有沒有對到主線都一樣）；
+/// 舊名字存成現在那條；原因與是不是編輯器下的記進歷史。一條都沒登記時改成空的照收。
+/// 拿掉 `plan_edit` 叫的 `mainline::edited`，前兩樣會被收下。
+#[test]
+fn after_registering_a_mainline_it_cannot_become_blank_or_unknown() {
+    let (db, writer) = setup("edit-stream-registered");
+    let h = writer.handle();
+    // 一條都沒登記：改成空的照收。
+    let free = h.open_job(with_stream("沒登記時", "隨便")).unwrap();
+    edit(&h, free, Edit::Stream(None), 1).unwrap();
+
+    let line = |name: &str, projects: &[&str], olds: &[(&str, &str)]| MainlineSet {
+        name: words(name),
+        projects: projects.iter().map(|p| words(p)).collect(),
+        olds: olds.iter().map(|(c, l)| (words(c), words(l))).collect(),
+    };
+    h.set_mainline(line("工具線", &["foreman"], &[("P7", "舊工具線")]))
+        .unwrap();
+    h.set_mainline(line("書店線", &[], &[])).unwrap();
+    let mapped = h.open_job(walk_job("專案有對到", true)).unwrap();
+    let unmapped = h
+        .open_job(NewJob {
+            project: "別的".to_string(),
+            ..with_stream("專案沒對到", "書店線")
+        })
+        .unwrap();
+    let conn = Connection::open(&db).unwrap();
+    for job in [mapped, unmapped] {
+        for to in [None, Some(words("沒登記的"))] {
+            let before = dump(&db);
+            let seen = version_of(&conn, job);
+            let got = edit(&h, job, Edit::Stream(to.clone()), seen);
+            assert!(
+                matches!(got, Err(StoreError::NoMainline { .. })),
+                "{job} {to:?} {got:?}"
+            );
+            assert_eq!(dump(&db), before, "{job} {to:?} 不收卻寫了東西");
+        }
+    }
+
+    // 舊名字存成現在那條；原因與編輯器記進歷史。
+    let seen = version_of(&conn, unmapped);
+    let act = EditAct {
+        why: Some(words("選錯了")),
+        editor: true,
+        ..EditAct::new(
+            unmapped,
+            Edit::Stream(Some(words("P7"))),
+            Actor::Cli { seen },
+        )
+    };
+    h.edit_job(act).unwrap();
+    let reader = Reader::open(&db).unwrap();
+    let row = readable(reader.job(unmapped).unwrap().unwrap()).row;
+    assert_eq!(
+        (row.stream.as_deref(), row.version),
+        (Some("工具線"), seen + 1)
+    );
+    let last = reader.history(unmapped).unwrap().pop().unwrap();
+    let want = Note::StreamChanged {
+        from: Some("書店線".to_string()),
+        to: Some("工具線".to_string()),
+        why: Some("選錯了".to_string()),
+        editor: true,
+    };
+    assert_eq!((last.note, last.actor.as_str()), (want, "cli"));
+    // 改成現在那條的舊名字等於沒改，照樣不收。
+    let got = edit(
+        &h,
+        unmapped,
+        Edit::Stream(Some(words("舊工具線"))),
+        seen + 1,
+    );
+    assert!(
+        matches!(got, Err(StoreError::Refused(Refusal::NotNow))),
+        "{got:?}"
+    );
 }

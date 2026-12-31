@@ -502,6 +502,9 @@ fn one_under_a_lead_says_whose_mainline_it_took() {
     };
     set(&["書店線", "--old", "P1=舊書店線"]);
     set(&["工具線", "--project", "foreman"]);
+    // 登記時統籌那件（專案 foreman、主線空白）被補上了；繞過程式弄回空白，看「統籌那件沒有主線才看專案」。
+    let sql = "UPDATE jobs SET stream = NULL, version = version + 1 WHERE id = 1";
+    Connection::open(&s.db).unwrap().execute(sql, []).unwrap();
     let look = s.look();
     let new = |more: &[&str]| {
         let args = [&["--under", "1"], more].concat();

@@ -879,6 +879,7 @@ fn the_control_program_side_refuses_bad_lines_and_keeps_going() {
     let title = Ask::Edit {
         job: 2,
         edit: Edit::Title(words("新標題")),
+        why: None,
         seen: 1,
     };
     assert_eq!(ok(send_ask(&sock, title)).version, 2);
@@ -1517,4 +1518,38 @@ fn taking_a_chore_off_records_who_did_it_through_the_inbox() {
     ];
     assert_eq!(now, want);
     drop(daemon);
+}
+
+/// 控制程式開著時改主線：原因照收，是不是編輯器裡的 AI 下的照連進來的是誰記，不信送來的。
+#[test]
+fn changing_the_mainline_through_the_inbox_records_who_did_it() {
+    let s = site("edit-stream");
+    s.with_writer(|_| ());
+    s.new_job("gates", &["--given", "extra=false", "--stream", "甲線"]);
+    let daemon = s.daemon();
+    for (who, to, seen) in [("editor", "乙線", "1"), ("person", "丙線", "2")] {
+        let mut cmd = s.command(&[
+            "job",
+            "edit",
+            "1",
+            "--stream",
+            to,
+            "--seen",
+            seen,
+            "--why",
+            "選錯了",
+        ]);
+        let out = cmd.env("FOREMAN_TEST_AS", who).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{who}：{out:?}");
+    }
+    drop(daemon);
+    let notes: Vec<Note> = s.history(1).into_iter().map(|h| h.note).collect();
+    let changed = |from: &str, to: &str, editor: bool| Note::StreamChanged {
+        from: Some(from.to_string()),
+        to: Some(to.to_string()),
+        why: Some("選錯了".to_string()),
+        editor,
+    };
+    assert!(notes.contains(&changed("甲線", "乙線", true)), "{notes:?}");
+    assert!(notes.contains(&changed("乙線", "丙線", false)), "{notes:?}");
 }

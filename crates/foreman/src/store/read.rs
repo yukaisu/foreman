@@ -756,6 +756,15 @@ impl Reader {
         super::apply::mainline::of_job(&self.conn, job)
     }
 
+    /// 把工作 `job` 的主線改成 `to` 會存成什麼；登記過主線後認不得的回 `NoMainline`。
+    /// 規則跟寫的時候同一支（`mainline::edited`），`job edit --stream` 只看的那次問它。
+    pub fn stream_for(&self, job: JobId, to: &str) -> Result<Option<String>, StoreError> {
+        let sql = "SELECT project FROM jobs WHERE id = ?1";
+        let project: Option<String> = self.conn.query_row(sql, [job], |r| r.get(0)).optional()?;
+        let project = project.ok_or(StoreError::NoSuchJob(job))?;
+        super::apply::mainline::edited(&self.conn, &project, Some(to))
+    }
+
     /// 全部登記過的主線，與主線空白、寫的不是現在名字的工作。
     pub fn mainlines(&self) -> Result<(Vec<super::MainlineRow>, Vec<super::OffLine>), StoreError> {
         super::apply::mainline::list(&self.conn)

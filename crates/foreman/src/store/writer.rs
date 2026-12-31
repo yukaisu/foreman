@@ -195,7 +195,7 @@ enum Request {
     ),
     /// 登記專案（同名的整列換掉）。不動工作、不發通知。
     SetProject(Box<(Project, By, bool)>, SyncSender<Result<(), StoreError>>),
-    /// 登記主線（規則在 `mainline.rs`）。不動工作、不發通知。只有人會做。
+    /// 登記主線（規則在 `mainline.rs`）。同一筆補上舊工作的主線，補了的發通知。只有人會做。
     SetMainline(
         Box<MainlineSet>,
         SyncSender<Result<MainlineDone, StoreError>>,
@@ -748,7 +748,7 @@ impl Handle {
         self.ask(|reply| Request::SetProject(Box::new((p, by, person)), reply))
     }
 
-    /// 登記一條主線：沒有就建，有就加上專案與舊名字。不動任何工作，不發通知。
+    /// 登記一條主線：沒有就建，有就加上專案與舊名字；同一筆補上主線空白、寫舊名字的工作。
     pub fn set_mainline(&self, act: MainlineSet) -> Result<MainlineDone, StoreError> {
         self.ask(|reply| Request::SetMainline(Box::new(act), reply))
     }
@@ -1137,7 +1137,14 @@ fn serve(
             }
             Request::SetMainline(act, reply) => {
                 let result = apply::mainline::set(&mut conn, clock(), &act);
-                out.answer(&mut conn, reply, result, |_| Vec::new());
+                // 補上主線的那幾件版本號變了，開著的畫面要知道。
+                let told = |d: &MainlineDone| {
+                    d.filled
+                        .iter()
+                        .map(|f| job_changed(f.job, f.version))
+                        .collect()
+                };
+                out.answer(&mut conn, reply, result, told);
             }
             Request::AutoStartOff(project, reply) => {
                 let sql = "UPDATE projects SET auto_start = 0 WHERE name = ?1";
