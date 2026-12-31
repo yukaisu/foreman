@@ -859,7 +859,7 @@ impl Reader {
 
     /// 這件工作產出資料夾裡記過的每一份檔，照檔名排；帶放它的那次執行什麼時候開始（那一列不在是 0）。
     pub fn output_files(&self, job: JobId) -> Result<Vec<OutputFile>, StoreError> {
-        let sql = "SELECT f.name, f.base, f.n, f.size, f.mtime_ns, f.run, coalesce(r.started_at, 0) \
+        let sql = "SELECT f.name, f.base, f.n, f.size, f.mtime_us, f.run, coalesce(r.started_at, 0) \
                    FROM output_files f LEFT JOIN runs r ON r.job_id = f.job_id AND r.run = f.run \
                    WHERE f.job_id = ?1 ORDER BY f.name";
         let mut stmt = self.conn.prepare(sql)?;
@@ -871,7 +871,7 @@ impl Reader {
                     base: r.get(1)?,
                     n: r.get(2)?,
                     size: r.get(3)?,
-                    mtime_ns: r.get(4)?,
+                    mtime_us: r.get(4)?,
                 },
                 run: u64::try_from(run).unwrap_or(0),
                 run_started_at: r.get(6)?,

@@ -276,7 +276,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "058_output_files",
-        "d265cc1b3d060c1a48aac3216f7174705fdee639829390f19ce7ffd3954be0e5",
+        "e5e2bd6afa100435cbea9e8ca4d0767af675f4c0c943754b4eaf2b7335438a6b",
     ),
 ];
 
@@ -1611,14 +1611,14 @@ fn build_sample(db: &Path) -> String {
                     base: "回覆草稿.md".to_string(),
                     n: 1,
                     size: 120,
-                    mtime_ns: 1_796_774_400_000_000_000,
+                    mtime_us: 1_796_774_400_000_000,
                 },
                 PlacedFile {
                     name: "回覆草稿-2.md".to_string(),
                     base: "回覆草稿.md".to_string(),
                     n: 2,
                     size: 98,
-                    mtime_ns: 1_796_774_460_000_000_000,
+                    mtime_us: 1_796_774_460_000_000,
                 },
             ],
         };

@@ -124,7 +124,7 @@ pub fn place_files(
             std::fs::rename(&mid, out.join(&to.name))
                 .map_err(|e| format!("{} 放不進產出資料夾 {}：{e}", name, out.display()))?;
         }
-        let (size, mtime_ns) = stamp(&out.join(&to.name))
+        let (size, mtime_us) = stamp(&out.join(&to.name))
             .ok_or_else(|| format!("{} 放好卻讀不到：{}", to.name, out.display()))?;
         used.push(to.name.clone());
         placed.push(PlacedFile {
@@ -132,7 +132,7 @@ pub fn place_files(
             base,
             n: to.n,
             size,
-            mtime_ns,
+            mtime_us,
         });
     }
     Ok(placed)
@@ -157,7 +157,8 @@ pub fn named(base: &str, n: i64) -> String {
     }
 }
 
-/// 產出資料夾裡一個名字現在的（大小, 修改時間的奈秒）；不在、或不是一般檔（使用者換成資料夾、捷徑）回 `None`。
+/// 產出資料夾裡一個名字現在的（大小, 修改時間的微秒）；不在、或不是一般檔（使用者換成資料夾、捷徑）回 `None`。
+/// 存微秒不存奈秒：奈秒的數字超過 JavaScript 能精確表示的整數，用 node 讀資料檔的工具（`scripts/redteam-run.mjs`）會整份讀不了。
 fn stamp(path: &Path) -> Option<(i64, i64)> {
     let m = std::fs::symlink_metadata(path).ok()?;
     if !m.file_type().is_file() {
@@ -167,8 +168,8 @@ fn stamp(path: &Path) -> Option<(i64, i64)> {
     Some((
         size,
         m.mtime()
-            .saturating_mul(1_000_000_000)
-            .saturating_add(m.mtime_nsec()),
+            .saturating_mul(1_000_000)
+            .saturating_add(m.mtime_nsec() / 1_000),
     ))
 }
 
@@ -179,7 +180,7 @@ fn touched(out: &Path, name: &str, record: Option<&PlacedFile>) -> bool {
         return false;
     }
     match (record, stamp(&out.join(name))) {
-        (Some(r), Some((size, mtime_ns))) => r.size != size || r.mtime_ns != mtime_ns,
+        (Some(r), Some((size, mtime_us))) => r.size != size || r.mtime_us != mtime_us,
         _ => true,
     }
 }
@@ -316,7 +317,7 @@ pub fn edited(out: &Path, known: &[OutputFile]) -> Vec<String> {
         let newest = (family.iter())
             .filter(|k| touched(out, &k.file.name, Some(&k.file)))
             .filter_map(|k| stamp(&out.join(&k.file.name)).map(|(_, at)| (at, &k.file.name)))
-            .filter(|(at, _)| at / 1_000_000 > last.run_started_at)
+            .filter(|(at, _)| at / 1_000 > last.run_started_at)
             .max();
         if let Some((_, name)) = newest {
             names.push(name.clone());

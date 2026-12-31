@@ -193,5 +193,5 @@ INSERT INTO "mainline_settled" ("id", "job_id", "topic", "key", "body", "at", "o
 INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VALUES (1, 5, 1, 1, 1, NULL, 4);
 INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VALUES (2, 5, 1, 1, NULL, '只有這件', 5);
 INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at") VALUES (14, 2, 1, 'todo', NULL, NULL, NULL, NULL, 1796774400000, NULL);
-INSERT INTO "output_files" ("job_id", "name", "base", "n", "size", "mtime_ns", "run", "at") VALUES (2, '回覆草稿-2.md', '回覆草稿.md', 2, 98, 1796774460000000000, 1, 1796774400000);
-INSERT INTO "output_files" ("job_id", "name", "base", "n", "size", "mtime_ns", "run", "at") VALUES (2, '回覆草稿.md', '回覆草稿.md', 1, 120, 1796774400000000000, 1, 1796774400000);
+INSERT INTO "output_files" ("job_id", "name", "base", "n", "size", "mtime_us", "run", "at") VALUES (2, '回覆草稿-2.md', '回覆草稿.md', 2, 98, 1796774460000000, 1, 1796774400000);
+INSERT INTO "output_files" ("job_id", "name", "base", "n", "size", "mtime_us", "run", "at") VALUES (2, '回覆草稿.md', '回覆草稿.md', 1, 120, 1796774400000000, 1, 1796774400000);

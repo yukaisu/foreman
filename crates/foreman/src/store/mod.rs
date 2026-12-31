@@ -2094,7 +2094,7 @@ pub struct PlacedFile {
     pub base: String,
     pub n: i64,
     pub size: i64,
-    pub mtime_ns: i64,
+    pub mtime_us: i64,
 }
 
 /// 讀回的 `output_files` 一列，加放它的那次執行與那次執行什麼時候開始（`runs.started_at`；那次執行的列不在是 0）。

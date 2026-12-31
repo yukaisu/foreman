@@ -2110,11 +2110,11 @@ fn book(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<(bool, bool),
         Ledger::OutputFiles { files } => {
             for f in files {
                 conn.execute(
-                    "INSERT INTO output_files (job_id, name, base, n, size, mtime_ns, run, at) \
+                    "INSERT INTO output_files (job_id, name, base, n, size, mtime_us, run, at) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
                      ON CONFLICT (job_id, name) DO UPDATE SET base = ?3, n = ?4, size = ?5, \
-                     mtime_ns = ?6, run = ?7, at = ?8",
-                    params![job, f.name, f.base, f.n, f.size, f.mtime_ns, run, now],
+                     mtime_us = ?6, run = ?7, at = ?8",
+                    params![job, f.name, f.base, f.n, f.size, f.mtime_us, run, now],
                 )?;
             }
             1
