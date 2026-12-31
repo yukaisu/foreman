@@ -254,6 +254,7 @@ queue_wait() {
   queue_look 0
   while :; do
     left=$((QUEUE_MAX_WAIT - (SECONDS - start)))
+    # 秒數只防卡死：前面那條一直不放，排滿上限就停下說是誰，不永遠等。
     if [ "$left" -le 0 ]; then
       echo "排了 $(queue_span "$QUEUE_MAX_WAIT")還沒輪到：前面是 $(queue_describe "$(queue_holder)")" >&2
       trap - INT TERM HUP
