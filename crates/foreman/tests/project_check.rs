@@ -603,6 +603,7 @@ fn too_many_slow_kinds_stop_and_say_why() {
 
 /// 一種一種跑到總時限（時限的 3 倍，從排隊前算）用完時說哪一句：不算排隊、照平均剩下的都還開始得了才說是排隊吃掉的，
 /// 種類真的太多（就算沒排隊也跑不完）照樣叫人併。拿掉估剩下幾種那段，「排隊很久、種類也真的太多」那列會紅。
+/// 保護不到：`run_all` 有沒有把從排隊前算的時間接進總時限（這支不經過 `run_all`），那一行只靠程式碼審查。
 #[test]
 fn kinds_out_of_time_tells_queue_from_too_many_kinds() {
     const QUEUE: &str = "前面排隊等本機檢查等太久";

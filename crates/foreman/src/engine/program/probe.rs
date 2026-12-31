@@ -310,8 +310,8 @@ pub struct KindsClock {
 
 /// 開始下一種之前：這一格的總時限（`limit` 的 3 倍，從排隊前算）用完了沒。沒用完是空的；用完了回要寫給人看的原因。
 /// 用完了才分說法，擋不擋只看總時限：不算排隊、照已跑完那幾種的平均，剩下的每一種都還開始得了，才說是排隊吃掉的，
-/// 叫人晚點再查；不然就是種類真的太多，叫人併。還一種都沒跑完時估不了，算排隊（總時限是第一段的 3 倍，
-/// 排隊最多等一段，走到這裡只會是排隊很久）。tests/project_check.rs 的 `kinds_out_of_time_tells_queue_from_too_many_kinds` 守。
+/// 叫人晚點再查；不然就是種類真的太多，叫人併。還沒有平均可用時只看從輪到之後算有沒有超過：排隊和第一段各最多一段時限，
+/// 正常走不到這裡，走到了是準備或收尾拖太久。tests/project_check.rs 的 `kinds_out_of_time_tells_queue_from_too_many_kinds` 守。
 pub fn kinds_out_of_time(limit: Duration, c: &KindsClock) -> Option<&'static str> {
     let total = limit * 3;
     if c.since_queued <= total {
