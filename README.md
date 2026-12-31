@@ -4615,4 +4615,4 @@ node scripts/web-check.mjs --foreman target/debug/foreman --out target/web-shots
 node scripts/web-idle-cpu.mjs --foreman target/debug/foreman --minutes 10
 ```
 
-上面那段的第一個指令印的最後一行應該每一項都是 0，截圖在 `target/web-shots/`；第二個指令應該印一行「自我檢查：」開頭，前三類各至少 1 處、合格那段 0 處。任一項不是 0 時，上面會逐條列出是哪份、哪個寬度、哪一段字。
+上面那段的第一個指令印的最後一行應該每一項都是 0，截圖在 `target/web-shots/`；第二個指令應該印三行「自我檢查：」開頭：請求還沒回來時不再攔與關頁都走得完、停時鐘時頁面最早讀到的時間（年份不能是 1970）、五類壞示範各至少 1 處與合格那段 0 處。任一項不是 0 時，上面會逐條列出是哪份、哪個寬度、哪一段字。
