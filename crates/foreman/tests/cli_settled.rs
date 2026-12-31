@@ -205,3 +205,29 @@ fn one_merged_from_its_own_mainline_is_marked() {
     );
     assert!(out.contains(mark), "{out}");
 }
+
+/// 停在收尾、沒交過剩事清單：交代完不會跟著結束，存完那句要說還要他在終端機核准，不能只說「都交代了」。
+#[test]
+fn the_last_one_settled_without_a_list_says_who_ends_it() {
+    let d = Desk::with("settled-no-list", web_store::WRAP_FLOW, |w, job| {
+        said(w, job);
+        w.exec("DELETE FROM said_sorted WHERE kind = 'talking'", []);
+        let wrap = r#"{"kind":"waiting_you","step":1,"run":9,"why":{"kind":"wrap_up"}}"#;
+        let sql = format!(
+            "UPDATE jobs SET state = json_set(state, '$.status', json('{wrap}')), version = version + 1 WHERE id = ?1"
+        );
+        w.exec(&sql, [job]);
+    });
+    let (code, out) = settled(&d, Some(GOOD), "editor");
+    assert_eq!(code, Some(0), "{out}");
+    for want in [
+        "都交代了。",
+        "要使用者在自己的終端機下 foreman job approve C1024 --seen ",
+    ] {
+        assert!(out.contains(want), "少了「{want}」：\n{out}");
+    }
+    assert!(
+        !out.contains("跟著結束"),
+        "沒交過清單的不會自己結束：\n{out}"
+    );
+}

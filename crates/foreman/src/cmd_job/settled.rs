@@ -100,9 +100,12 @@ fn told(ctx: &Ctx, job: JobId, name: &str, d: &SettledDone) {
         ));
     } else if d.left > 0 || d.at_wrap_up {
         let wrap = (open_reader(&ctx.db).ok().flatten()).and_then(|r| {
-            after(ctx, &r, job, act::read_row(ctx, job).ok()?.wrap_up.as_ref())
-                .ok()
-                .flatten()
+            let row = act::read_row(ctx, job).ok()?;
+            match after(ctx, &r, job, row.wrap_up.as_ref()).ok()? {
+                Some(next) => Some(next),
+                // 都交代了卻沒跟著結束（沒交過剩事清單、不在本週）：照樣說還要誰做什麼才會結束。
+                None => Some(format!("{}。", plain(&r.settled_then(job).ok()?))),
+            }
         });
         if let Some(next) = wrap {
             say(&next);

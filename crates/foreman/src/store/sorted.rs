@@ -11,7 +11,7 @@
 //! - 五個字以內的短句只准開「還在談」：只會多擋，不會讓合併變鬆。審查的照編號指，另外准填「隨口」。
 //! - 審查交的那份存的時候對不上（編輯器裡的 AI 先分了同一句）：那一筆略過、不報錯，以先存的為準。
 //! - 不加工作的版本號、不寫歷史，理由同 `talks.rs`。同一份再送一次會停在「分過了」，不會多一份。叫停合併那一筆例外，照常加；
-//!   改完讓停在收尾的工作結束（最後一條沒交代的改成不要了、還在談的談定了，`pass_if_settled`）也例外，照核准加。
+//!   改完讓停在收尾的工作結束（最後一條沒交代的、或還在談的改成不要了／已經懂／要講透，`pass_if_settled`）也例外，照核准加。
 //!
 //! 還有「還在談」的就不能合併。會合進去的路都問 `still_talking`，少一處就漏一條（`tests/store_still_talking.rs` 一條一例）：
 //! - 按〔合併〕、重試（網頁與指令）：`apply.rs` 的 `talks_left`。
@@ -310,7 +310,8 @@ pub(super) fn write_sorted(
     } else {
         Taken::default()
     };
-    // 最後一條改成不要了、還在談的談定了，停在收尾的就該結束；沒有別的事會再推它。拿掉 tests/store_settled.rs 會紅。
+    // 最後一條沒交代的、或還在談的改成不要了（已經懂、要講透），停在收尾的就該結束；沒有別的事會再推它。
+    // 改成定了會多一條要交代，不會結束。拿掉 tests/store_settled.rs 會紅。
     let done = super::apply::leftovers::pass_if_settled(&tx, now, w.job)?.map(|a| a.version);
     let at_wrap_up = super::apply::settled::still_wrapping(&tx, w.job)?;
     tx.commit()?;
