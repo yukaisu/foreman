@@ -1,5 +1,5 @@
 //! 查停下原因那一列（`checkups`，`migrations/057_checkups.sql`）：哪些停下要排、排進去、寫查到的、讀回來。
-//! 派查的 AI、收答案在 `worker/watch.rs` 的 `checkup_round`；查的 AI 本身在 `worker/checkup.rs`。
+//! 派查的 AI、收答案在 `worker/watch/checkup_round.rs`；查的 AI 本身在 `worker/checkup.rs`。
 //!
 //! 規矩：
 //! - 排進去跟停下同一筆交易（`apply.rs` 的 `write`），看那一筆有沒有 `Note::Stopped`，不看狀態：
@@ -189,7 +189,7 @@ pub(super) fn open(conn: &Connection) -> Result<Vec<Checkup>, StoreError> {
     Ok(rows)
 }
 
-/// 寫查到哪（巡查的工人層寫，`worker/watch.rs` 的 `checkup_round`）。不動工作、不加版本號。
+/// 寫查到哪（巡查的工人層寫，`worker/watch/checkup_round.rs`）。不動工作、不加版本號。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckupWrite {
     pub job: JobId,

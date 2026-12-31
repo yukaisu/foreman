@@ -48,6 +48,8 @@ pub struct Checkups {
 impl Checkups {
     /// 正式的數字。查的 AI 考試時每題約 20 秒，20 分鐘是它卡住了；同時查 2 件：它只讀檔、不編譯，
     /// 跟寫程式的 AI 用同一份額度，多了會跟它們搶。30 分鐘：還沒派出去多半是額度或帳號停著，再等下去查到的也過時了。
+    /// 什麼時候放寬：巡查紀錄常看到「查超過 20 分鐘」而它寫過的發現看得出還在往下查，才拉長 20 分鐘；
+    /// 一次停下好幾件、常有人等滿 30 分鐘才放手，而額度看得出還有剩，才加到 3 件。
     pub fn new(db: PathBuf) -> Checkups {
         Checkups {
             db,
@@ -434,7 +436,7 @@ impl<V: Services> Watcher<V> {
                     .iter()
                     .find(|(v, _)| *v == f.verdict)
                     .map_or("", |(_, w)| w);
-                format!("判斷{word}")
+                format!("判斷：{word}")
             }
             Err(nf) => nf.why.clone(),
         };
@@ -463,7 +465,7 @@ impl<V: Services> Watcher<V> {
                 "查停下原因：工作 {} 停在第 {} 次（整理{ran}）→ {}：{said}{took}",
                 c.job,
                 c.run,
-                state.as_str()
+                ended_word(state)
             ));
         }
         Ok(())
@@ -486,6 +488,16 @@ impl<V: Services> Watcher<V> {
 /// 那一包放在查原因資料夾底下哪裡：每次停下各一個名字，上一次留下的整理執行緒還在寫也不會寫進這次的。
 fn pack_dir(dir: &Path, run: u64) -> PathBuf {
     dir.join(format!("pack-r{run}"))
+}
+
+/// 巡查紀錄那行寫的結局。
+fn ended_word(state: State) -> &'static str {
+    match state {
+        State::Done => "查完",
+        State::GaveUp => "沒查出來",
+        State::Skipped => "跳過",
+        State::Todo | State::Running => "還在查",
+    }
 }
 
 /// 記「在查」：開始查的時間由寫入那層填現在。

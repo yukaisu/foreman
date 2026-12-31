@@ -8,7 +8,8 @@
 //! - 真的：資料檔、寫入的執行緒、`Watcher` 本身、派工單與結果檔。不經巡查（`Engine`），直接叫 `Watcher::tick`；
 //!   停下、重試由測試直接送事件。
 //!
-//! 保護不到：查的 AI 本身怎麼整理紀錄、怎麼讀答案（tests/checkup.rs）；真的經過系統起與收（tests/worker_service.rs）。
+//! 保護不到：查的 AI 本身怎麼整理紀錄、怎麼讀答案（tests/checkup.rs）；真的經過系統起與收（tests/worker_service.rs）；
+//! 起 AI 前那兩關（額度與帳號、本機保護清單）：這裡關掉額度那關、用假 AI 不查保護清單，沒過就等的那段沒人跑到。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
@@ -634,7 +635,9 @@ fn a_restart_at_each_point_ends_once() {
     for point in ["todo", "running", "answered"] {
         let mut r = rig(&format!("restart-{point}"), quick);
         let (job, run) = r.stopped();
-        if point != "todo" {
+        if point == "todo" {
+            r.tick(); // 已經開始整理紀錄、還沒派出去
+        } else {
             r.until_running(job, run);
         }
         if point == "answered" {

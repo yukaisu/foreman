@@ -331,7 +331,7 @@ pub struct Config {
     pub tidy_retry: Duration,
     pub tidy_limit: Duration,
     /// 出錯停下時派查原因的 AI（`checkup_round.rs`）。`Config::new` 給空的（假 AI 與只用假系統的舊測試不派）；
-    /// `foreman run --ai claude` 開（`cmd_run::claude_config`）。
+    /// `foreman run --ai claude` 開（`cmd_run::watcher`）。
     pub checkups: Option<Checkups>,
     /// Claude Code 的登記資料夾（`editor.rs`）：有值時起 AI 前先查「你在編輯器開著要接回的那段對話沒」。
     /// `Config::new` 給空的（假 AI 不登記、測試不讀這台機器真的登記）；Claude Code 模式由 `cmd_run::claude_config` 給。

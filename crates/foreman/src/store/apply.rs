@@ -1669,7 +1669,7 @@ fn write(
             params![job, now],
         )?;
     }
-    // 這一筆真的停下了（有 `Note::Stopped`，而且是出錯的那種）：同一筆排進「要查原因」（`worker/watch.rs` 的 `checkup_round`）。
+    // 這一筆真的停下了（有 `Note::Stopped`，而且是出錯的那種）：同一筆排進「要查原因」（`worker/watch/checkup_round.rs`）。
     // 看 notes 不看狀態：改完成條件、換版也會把同樣的停下狀態再寫一次，那不是新的停下。拿掉 checkup_flow 紅。
     // 解表失敗照排：停下本身一定要寫得進去，多查一件無害。
     if let Some(stop) = checkup::stopped(&c.notes) {
