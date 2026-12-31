@@ -883,6 +883,13 @@ fn push_given(text: &mut String, given: Option<&OrderGiven>) {
          完成條件說「放在 {TO_USER}/」的，看這裡。\n",
         g.files.join("、")
     ));
+    if !g.edited.is_empty() {
+        text.push_str(&format!(
+            "使用者改過這幾份：{}。要重寫時從他改過的那份接著改，他改的字照留，退回的意見要你改的才改。\
+             交的檔名照舊，程式會另存一份，不會蓋掉他的。\n",
+            g.edited.join("、")
+        ));
+    }
 }
 
 /// 專案以前踩過的坑（控制程式組派工單時放好 `foreman-from-user/lessons.md`，`lessons.rs`）。

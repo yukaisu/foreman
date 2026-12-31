@@ -2165,6 +2165,20 @@ fn book(conn: &Connection, now: Millis, act: &LedgerAct) -> Result<(bool, bool),
             )?;
             1
         }
+        // 同一個檔名整列換成這次的：AI 重交、程式判定可以蓋掉的那份，大小與時間要換成新的，不然下次會被當成使用者改過。
+        // 一件工作一個產出資料夾，不看那次執行還在不在。
+        Ledger::OutputFiles { files } => {
+            for f in files {
+                conn.execute(
+                    "INSERT INTO output_files (job_id, name, base, n, size, mtime_us, run, at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                     ON CONFLICT (job_id, name) DO UPDATE SET base = ?3, n = ?4, size = ?5, \
+                     mtime_us = ?6, run = ?7, at = ?8",
+                    params![job, f.name, f.base, f.n, f.size, f.mtime_us, run, now],
+                )?;
+            }
+            1
+        }
         Ledger::Chat(c) => {
             super::apply::write_run(conn, job, c)?;
             1
