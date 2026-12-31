@@ -431,3 +431,27 @@ fn who_may_settle() {
         assert_eq!(t.run_as(line, "editor").0, 0, "{line}");
     }
 }
+
+/// 最後一件剩事處理完、但談定的事還沒交代：不結束，回話接著說補完會怎樣與交代的整行指令。
+#[test]
+fn the_last_one_settled_with_facts_left_says_what_is_next() {
+    let t = T::new("facts-left");
+    let job = t.wrapped(&[("示意圖", "you")]);
+    let conn = rusqlite::Connection::open(&t.db).unwrap();
+    let sql = "INSERT INTO said_sorted (job_id, seq, n, kind, gist, quote, src, said_at, at) \
+         VALUES (?1, 1, 1, 'settled', '庫存只顯示有或沒有', '庫存只要顯示有或沒有就好', 'chat:1#1', 1, 1)";
+    conn.execute(sql, [job]).unwrap();
+    drop(conn);
+    let (code, said) = t.run("settle 1 --done 好了");
+    assert_eq!(code, 0, "{said}");
+    for want in [
+        "工作 1 沒有剩下的事了，但還不會結束：還有 1 件談定的事沒交代，補完之後就自己結束。",
+        "settled 1 --file <檔>",
+    ] {
+        assert!(said.contains(want), "少了「{want}」：{said}");
+    }
+    assert!(
+        matches!(t.status(job), Status::WaitingYou { .. }),
+        "還停在收尾"
+    );
+}

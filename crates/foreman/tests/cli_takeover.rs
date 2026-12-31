@@ -1686,3 +1686,81 @@ fn cli_show(db: &Path, job: &str) -> String {
     let out = Command::new(EXE).args(show).arg(db).output().unwrap();
     String::from_utf8(out.stdout).unwrap()
 }
+
+/// 他說的一句分成「定了」的第 1 條（怎麼分由 `store_said` 那幾支測）。
+fn settled_said(w: &World, job: i64) {
+    let sql = "INSERT INTO said_sorted (job_id, seq, n, kind, gist, quote, src, said_at, at) \
+         VALUES (?1, 1, 1, 'settled', '庫存只顯示有或沒有', '庫存只要顯示有或沒有就好', 'chat:1#1', 1, 1)";
+    w.exec(sql, [job]);
+}
+
+/// 談定的事還差交代：停在收尾、不在本週、統籌三種，接手都印沒交代的逐條、交代的整行指令與補完會怎樣。
+#[test]
+fn the_guide_lists_what_is_left_to_settle() {
+    let mut w = World::empty("takeover-settled");
+    let wrap = w.wrap(
+        "wrap",
+        "搜尋結果加上庫存",
+        vec![left("示意圖要不要換", "you", "重畫")],
+    );
+    settled_said(&w, wrap);
+    let later = w.wrap(
+        "later",
+        "門市頁加上地圖",
+        vec![left("示意圖要不要換", "you", "重畫")],
+    );
+    settled_said(&w, later);
+    for job in [wrap, later] {
+        let item: i64 = w
+            .sql
+            .query_row("SELECT id FROM leftovers WHERE job_id = ?1", [job], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let sql = "UPDATE leftovers SET state = 'dropped', how = '不用了', actor = 'cli', settled_at = 1 WHERE id = ?1";
+        w.exec(sql, [item]);
+    }
+    w.shelve(later, Shelf::Later);
+    let lead = w.open("lead", "統籌找書這一季", LEAD, true);
+    settled_said(&w, lead);
+    let common = [
+        "  - 沒交代：S1 庫存只顯示有或沒有（",
+        "「庫存只要顯示有或沒有就好」）",
+        "settled ",
+        " --file <檔>",
+    ];
+    for (job, then) in [
+        (
+            wrap,
+            "補完之後：還有 1 件談定的事沒交代，補完之後就自己結束",
+        ),
+        (
+            later,
+            "補完之後：還有 1 件談定的事沒交代，補完之後拉回本週按開始就結束",
+        ),
+        (
+            lead,
+            "補完之後：還有 1 件談定的事沒交代，補完之後再按一次〔結束這件〕",
+        ),
+    ] {
+        let (code, all) = takeover(&w.db, &job.to_string());
+        assert_eq!(code, Some(0), "{all}");
+        let how = part(&all, "怎麼帶使用者談");
+        for want in common.iter().chain([&then]) {
+            assert!(how.contains(want), "{job} 少了「{want}」：{how}");
+        }
+        assert!(!how.contains("這件只剩收尾"), "{job}：{how}");
+    }
+    // 沒有談定的事：照舊印只剩收尾。
+    let plain = w.wrap(
+        "plain",
+        "會員頁的生日",
+        vec![left("示意圖要不要換", "you", "重畫")],
+    );
+    let (_, all) = takeover(&w.db, &plain.to_string());
+    let how = part(&all, "怎麼帶使用者談");
+    assert!(
+        how.contains("這件只剩收尾") && !how.contains("沒交代"),
+        "{how}"
+    );
+}
