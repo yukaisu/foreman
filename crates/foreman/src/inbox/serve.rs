@@ -31,7 +31,7 @@ use crate::store::talks::TalkWrite;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
     ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, BriefAct, By,
-    ChoreDrop, ChoreDropped, Dropped, EditAct, JobId, LookAct, MainlineDone, MoveAct, PickAct,
+    ChoreDrop, ChoreDropped, Dropped, EditAct, JobId, LookAct, MainlineDone, MoveAct, OutputsMoved, PickAct,
     Published, RearrangeAct, SeenWrite, SettleAct, Settled, SettledDone, SettledWrite, StoreError,
     SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
 };
@@ -281,6 +281,10 @@ fn serve_one(
             format!("照做了（專案 {project} 的產出位置）"),
             wire::line(&Reply::Ok(was)),
         ),
+        Ok(Answer::Moved(job, moved)) => (
+            format!("照做了（工作 {job} 的產出資料夾：{moved:?}）"),
+            wire::line(&Reply::Ok(moved)),
+        ),
         // 只印照做了，不印碼：系統紀錄 AI 讀得到。
         Ok(Answer::Code(c)) => ("照做了".to_string(), wire::line(&Reply::Ok(c))),
         Ok(Answer::WebOff(n)) => (
@@ -478,6 +482,8 @@ enum Answer {
     Found(bool),
     /// 設產出位置：哪個專案、原本設的。
     Outputs(String, Option<String>),
+    /// 改產出資料夾的位置：哪件、改了沒。
+    Moved(JobId, OutputsMoved),
     Code(PairCode),
     WebOff(usize),
     Settled(Box<Settled>),
@@ -537,6 +543,10 @@ fn to_store(
         Ask::ProjectOutputs { project, dir } => {
             let was = h.project_outputs(&project, dir.as_deref())?;
             return Ok(Answer::Outputs(project, was));
+        }
+        Ask::OutputsMove(m) => {
+            let job = m.job;
+            return h.move_outputs(m).map(|moved| Answer::Moved(job, moved));
         }
         Ask::Settle { item, how, said } => {
             let by = By::Cli;

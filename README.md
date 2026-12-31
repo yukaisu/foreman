@@ -1006,7 +1006,7 @@ foreman board undo
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import`、`outputs move`、`outputs back` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
 | `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
@@ -1771,6 +1771,9 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 - 改完的畫面（步驟表寫 `gives = ["shots"]` 的那格交的）放同一個 `mockups/<n>/`，版號接著示意圖往上數。之後的 AI 拿到的那份在 `foreman-from-user/shots/`；拍圖那格自己不給，免得直接交上一輪的。
 - 先放檔再記帳：資料檔說有第 n 版示意圖，圖就一定在 `mockups/<n>/`。放到一半被砍，重來時版號一樣、整版蓋掉重放。
 - 放不進去（磁碟滿、權限不對）：控制程式起來時先試寫一次、試建一個硬連結，不行就不啟動，印 `產出資料夾 … 寫不進去：…`（或 `不能建硬連結`，例如 exFAT、部分網路磁碟）、結束碼 2。跑到一半才放不進去，每秒再試，約一分鐘還不行那一格停下等你，原因寫路徑與系統的錯誤；處理好之後按再試，AI 重交一次。
+- 搬舊的產出資料夾：換位置、換取名法之前開好的資料夾不會自己搬（一件工作記過的位置不變），要搬的下 `foreman outputs show`。應該看到 `會搬 N 件`，每件寫編號、幾個檔多大、`從` 哪、`到` 哪（專案設過產出位置的搬進那裡的 `lines/`，沒設的留在原本那層、只改成編號開頭的名字），`不搬 N 件` 寫原因（正在跑、舊資料夾不在、新位置的上層不在、不在同一顆磁碟、新位置已經有東西或同編號的資料夾），最後是照抄的 `foreman outputs move --code <碼>`。只看不會動任何東西。
+  照抄那行搬：每件先把檔數、大小、從哪到哪記進資料檔旁的 `<資料檔>.outputs-move.json`，再一步對調，舊位置在同一瞬間變成指到新位置的捷徑（沒有兩邊都不在的時候，舊連結一直點得開），資料檔改記新位置，最後重數檔數與大小跟搬之前比；應該看到每件一行 `搬好 C1015：… → …（75 個檔、…，跟搬之前一樣）`。碼對不上（看過之後又變了）不搬、重印，結束碼 1。停在一半（被砍、這件剛好開始跑、檔數不一樣）時照記錄檔接著做，再下一次同一句就好；不刪任何內容、不自動重試。兩個同時下，後面那個不做，結束碼 3。
+  搬回：`foreman outputs back <編號>`，同一招反過來，舊位置變回真的資料夾、新位置清掉。你本人與編輯器裡的 AI 能搬，工作裡的 AI 不行。
 - 暫存處：檔先由工人複製到產出資料夾上層的 `.foreman-staging/`（上層是 `lines/` 時放再上一層，舊看板才不會把它當成一條線），巡查再用硬連結放進去，大檔不拖慢別件工作；放好就刪。收尾也會清掉這件工作留下的。
 
 ## 資料檔

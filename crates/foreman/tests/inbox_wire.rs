@@ -13,7 +13,7 @@ use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, RESTART, Reply, Request};
 use foreman::store::sorted::{SortDone, SortLine, Taken};
 use foreman::store::{
     Applied, BlockWrite, ChoreDropped, DropTrial, Dropped, Edit, Filled, MainlineDone, MainlineSet,
-    Move, NoUpgrade, Opening, Publish, PublishOutcome, Published, Rearrange, RearrangeWhat,
+    Move, NoUpgrade, Opening, OutputsMove, Publish, PublishOutcome, Published, Rearrange, RearrangeWhat,
     SettleHow, Settled, Shelf, StoreError, SwitchHow, TableRefusal, TookBack, UpgradeOpening,
     Words,
 };
@@ -334,6 +334,18 @@ fn every_ask() -> Vec<Ask> {
             project: "不分專案".to_string(),
             dir: None,
         },
+        Ask::OutputsMove(OutputsMove {
+            job: 3,
+            from: "/work/out/3-舊名".to_string(),
+            to: "/work/p/lines/C12-新名".to_string(),
+            was: Some("/work/out/3-舊名".to_string()),
+        }),
+        Ask::OutputsMove(OutputsMove {
+            job: 3,
+            from: "/work/p/lines/C12-新名".to_string(),
+            to: "/work/out/3-舊名".to_string(),
+            was: None,
+        }),
         Ask::SetMainline(MainlineSet {
             name: words("書店"),
             projects: vec![words("demo")],
@@ -391,7 +403,7 @@ fn every_ask() -> Vec<Ask> {
         },
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 42];
+    let mut seen = [false; 43];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -430,6 +442,7 @@ fn every_ask() -> Vec<Ask> {
             Ask::TakeBack { .. } => 26,
             Ask::AutoStartOff { .. } => 27,
             Ask::ProjectOutputs { .. } => 41,
+            Ask::OutputsMove(_) => 42,
             Ask::SetMainline(_) => 39,
             Ask::Block(_) => 28,
             Ask::Rearrange { how, .. } => match how {
@@ -1008,6 +1021,8 @@ const SAMPLES: &str = r#"
 {"format":45,"schema":13,"ask":{"auto_start_off":{"project":"demo"}}}
 {"format":45,"schema":13,"ask":{"project_outputs":{"project":"demo","dir":"/work/demo-outputs"}}}
 {"format":45,"schema":13,"ask":{"project_outputs":{"project":"不分專案","dir":null}}}
+{"format":45,"schema":13,"ask":{"outputs_move":{"job":3,"from":"/work/out/3-舊名","to":"/work/p/lines/C12-新名","was":"/work/out/3-舊名"}}}
+{"format":45,"schema":13,"ask":{"outputs_move":{"job":3,"from":"/work/p/lines/C12-新名","to":"/work/out/3-舊名","was":null}}}
 {"format":45,"schema":13,"ask":{"set_mainline":{"name":"書店","projects":["demo"],"olds":[["P1","書店主線"]]}}}
 {"format":45,"schema":13,"ask":{"sorted":{"job":1,"lines":[{"line":1,"quote":"我再想想","kind":"talking","on":null,"gist":"沒貨的排哪"},{"line":3,"quote":"沒貨的就排後面吧","kind":"settled","on":2,"gist":null}]}}}
 {"format":45,"schema":13,"ask":{"job_talk":{"job":1,"note":"談定：先做手機版","seen":2}}}
@@ -1119,8 +1134,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 49 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 50, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 51 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 51, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

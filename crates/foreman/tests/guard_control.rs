@@ -239,6 +239,16 @@ fn cases_by_rule() {
             "只有使用者能下",
         ),
         (
+            "foreman outputs move --code ab12cd34",
+            "control-command",
+            "只有使用者能下",
+        ),
+        (
+            "foreman outputs back C1038",
+            "control-command",
+            "只有使用者能下",
+        ),
+        (
             "foreman job take-back 31 --why 劃錯了",
             "control-command",
             "只有使用者能下",

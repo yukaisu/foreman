@@ -218,6 +218,7 @@ const TESTS = {
   outbound_scan: [`${SRC}engine/program/github/push.rs`, `${SRC}outbound/`, `${SRC}scratch.rs`],
   outbound_squash: [`${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/push.rs`, `${SRC}engine/program/workspace/collect.rs`, `${SRC}outbound/`],
   own_systemd: ['scripts/own-systemd.sh'],
+  outputs_move: [`${SRC}cmd_outputs_move/`, `${SRC}inbox/door.rs`, `${SRC}store/read.rs`, `${SRC}store/writer.rs`, `${SRC}worker/outputs.rs`],
   pace_watch: [`${SRC}pace_watch.rs`],
   panel_together: [`${SRC}engine/mod.rs`, `${SRC}store/lane.rs`, `${SRC}store/pace.rs`, `${SRC}store/reopen.rs`, `${SRC}store/waits.rs`, `${SRC}web/data/`, `${SRC}web/press/`],
   paused_work: [`${SRC}engine/program/workspace/rerun_mark.rs`, `${SRC}paused_work.rs`, `${SRC}workspace/`],

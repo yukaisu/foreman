@@ -294,6 +294,8 @@ mod only_outbound_sends;
 mod only_you;
 #[path = "../outbound_other_paths.rs"]
 mod outbound_other_paths;
+#[path = "../outputs_move.rs"]
+mod outputs_move;
 #[path = "../outbound_real_gitleaks.rs"]
 mod outbound_real_gitleaks;
 #[path = "../outbound_scan.rs"]

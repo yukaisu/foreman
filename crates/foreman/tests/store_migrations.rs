@@ -32,7 +32,7 @@ use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, MarkAct, Move, NewChild,
-    NewJob, OpenChildren, Opened, Opening, PaceWrite, PlacedFile, ProcId, Publish, QuestionWrite,
+    NewJob, OpenChildren, Opened, Opening, OutputsMove, OutputsMoved, PaceWrite, PlacedFile, ProcId, Publish, QuestionWrite,
     Shelf, StoreError, WaitOn, WaitWrite, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
@@ -286,6 +286,10 @@ const PINNED: &[(&str, &str)] = &[
         "060_project_outputs",
         "f5bb7c2be6b9ba9c6775caa5c9cda9b1aae808e3627baf7aca1b62b6e9774a5d",
     ),
+    (
+        "061_outputs_was",
+        "0",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -413,6 +417,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (58, BUILT_V18),
     (59, BUILT_V18),
     (60, BUILT_V18),
+    (61, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1645,6 +1650,14 @@ fn build_sample(db: &Path) -> String {
         h.project_outputs("p", Some("/work/p-outputs")).unwrap();
         h.project_outputs("不分專案", Some("/work/x")).unwrap();
         h.project_outputs("不分專案", None).unwrap();
+        // 產出資料夾搬家（第 61 版起）：記新位置，舊位置記進 was。
+        let moved = h.move_outputs(OutputsMove {
+            job: 2,
+            from: "/work/out/2".to_string(),
+            to: "/work/p-outputs/lines/C2-搬過來".to_string(),
+            was: Some("/work/out/2".to_string()),
+        });
+        assert_eq!(moved.unwrap(), OutputsMoved::Done);
         // 對話（第 20 版起有程式寫）：在跑那件你說一句、AI 讀到了，AI 說了一段、在做什麼記上。
         h.mark(MarkAct::Say {
             job: 2,

@@ -25,6 +25,7 @@ pub mod cmd_job;
 pub mod cmd_mainline;
 pub mod cmd_notify;
 pub mod cmd_outputs;
+pub mod cmd_outputs_move;
 pub mod cmd_program;
 pub mod cmd_project;
 pub mod cmd_run;
