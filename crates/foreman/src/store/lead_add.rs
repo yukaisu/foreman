@@ -257,7 +257,7 @@ fn add_one(
     if known.is_none() && probe::opens_workspace(&table) {
         return no(format!("要改的專案 {project} 還沒登記"));
     }
-    let mut about = format!("統籌工作 {lead} 的 AI 加的，因為：{}", unstopped(&why));
+    let mut about = format!("指揮線 {lead} 的 AI 加的，因為：{}", unstopped(&why));
     if let Some(more) = &more {
         about.push_str(&format!("。{}", more.as_str()));
     }
