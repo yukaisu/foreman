@@ -2122,7 +2122,7 @@ fn checkup_checks_match_the_code() {
     assert_eq!(listed("verdict"), verdicts);
 }
 
-/// 第 59 版加的「沒查出來是誰的原因」CHECK 也是抄的：正本是 `Fault::ALL`（經 `Fault::code`）。
+/// 第 60 版加的「沒查出來是誰的原因」CHECK 也是抄的：正本是 `Fault::ALL`（經 `Fault::code`）。
 /// 程式多一種、資料檔沒跟著加，寫進去會被拒；兩邊要一字不差。
 #[test]
 fn checkup_fault_check_matches_the_code() {

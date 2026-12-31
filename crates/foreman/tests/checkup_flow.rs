@@ -638,6 +638,7 @@ fn refused_start_is_sent_again() {
     // 整理紀錄在另一條執行緒：等到起工人那一下（記了在查又改回等著、寫了原因）。
     let end = Instant::now() + Duration::from_secs(5);
     while r.row(job, run).unwrap().why.is_none() {
+        // 秒數只防卡死：等另一條執行緒把紀錄整理完。
         assert!(Instant::now() < end, "5 秒還沒起工人");
         std::thread::sleep(Duration::from_millis(20));
         r.tick();
@@ -656,7 +657,9 @@ fn refused_start_is_sent_again() {
     let mut r = rig("refuse-cap", quick);
     let (job, run) = r.stopped();
     r.sys.w().refuse = true;
+    // 每輪之間讓整理紀錄那條執行緒有空做完，不然機器忙時一次都沒起到、原因只會寫「還沒派出去」。
     for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(20));
         r.tick_after(MIN);
     }
     let row = r.row(job, run).unwrap();
@@ -810,6 +813,11 @@ fn a_restart_adopts_only_its_own_worker() {
     r.tick();
     assert_eq!(r.state(job, run), State::Running);
     assert_eq!(r.sys.w().starts.len(), 1, "自己起的又起了一次");
+    assert_eq!(
+        r.row(job, run).unwrap().tries,
+        1,
+        "認回自己起的算成又派了一次"
+    );
     assert!(r.sys.w().stops.is_empty());
 
     // 上一次停下的工人還活著：這一次的排進來時，先請它收。
@@ -844,13 +852,15 @@ fn outage_is_sent_again_after_the_gap() {
     );
     assert_eq!(row.next_at, Some(r.t + RETRY));
     assert!(r.why(job, run).contains("連不上 AI 伺服器（連線斷了）"));
-    // 每次之間真的等一下：整理紀錄在另一條執行緒，不等的話沒有間隔也來不及再派，這段就守不到。
+    // 再派的第一步是同一輪清掉查原因的資料夾（上一次的結果檔跟著不見），不靠另一條執行緒整理多快：
+    // 不到 5 分鐘時上一次的結果檔一定還在。
+    let spent = check_dir(&r.runs, job).join("result.json");
     for _ in 0..4 {
-        std::thread::sleep(Duration::from_millis(30));
         r.tick_after(MIN - SEC);
+        assert!(spent.exists(), "不到 5 分鐘就開始再派");
     }
-    std::thread::sleep(Duration::from_millis(30));
     r.tick();
+    assert!(spent.exists(), "不到 5 分鐘就開始再派");
     assert_eq!(r.state(job, run), State::Todo, "不到 5 分鐘就再派");
     assert_eq!(r.sys.w().starts.len(), 1);
     r.tick_after(2 * SEC);
@@ -1049,8 +1059,11 @@ fn three_own_failures_raise_an_alert() {
         .unwrap()["since"]
         .clone();
     assert_eq!(since.as_i64(), first, "since 不是 3 次裡最早那次");
-    // 最早那次滿 7 天就不算。
-    assert_eq!(r.alert(7 * 24 * 60 * MIN), None, "7 天前的算進去了");
+    // 只讓最早那次剛好滿 7 天（另外兩次還在 7 天內）：就不算。
+    let week = 7 * 24 * 60 * MIN;
+    let just_out = first.unwrap() + week + 1 - r.t;
+    assert!(r.alert(just_out - 2).is_some(), "最早那次還沒滿 7 天就收了");
+    assert_eq!(r.alert(just_out), None, "7 天前的算進去了");
     r.checked();
     assert_eq!(r.alert(0), None, "查出來了還在");
 }

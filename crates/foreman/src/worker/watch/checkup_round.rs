@@ -59,6 +59,8 @@ impl Checkups {
     /// 30 分鐘：放手的多半是額度或帳號停著、恢復時已經過了很久，才考慮拉長；拉長前先看停著的那段時間有沒有人已經自己處理掉。
     /// 再派隔 5 分鐘：跟放棄後的收尾連不上時一樣（`tidy::RETRY_AFTER`），30 分鐘內最多派 6 次；連不上時 AI 沒對話就交結果，
     /// 幾乎不花額度，撞額度時帳號停著、起 AI 前那關擋住不會真的派出去。
+    /// 什麼時候放寬：巡查紀錄常看到斷線、撞額度的那幾件派滿 30 分鐘才查成、或一直放手，才拉長間隔或 30 分鐘；
+    /// 縮短間隔前先看斷線多半多久恢復，比 5 分鐘短很多才縮。
     pub fn new(db: PathBuf) -> Checkups {
         Checkups {
             db,
@@ -308,7 +310,13 @@ impl<V: Services> Watcher<V> {
     /// （不然下一輪會被當成工人不見了）。
     fn start_failed(&mut self, now: Millis, cfg: &Checkups, c: &Checkup) -> Result<bool, Flow> {
         let err = "起查的工人時系統回錯（原文在巡查紀錄）".to_string();
-        self.check_later(now, cfg, c, err, None)?;
+        // `c` 是記在查之前讀的：巡查紀錄那行的派了幾次、查了幾秒照剛記的這次算。
+        let sent = Checkup {
+            tries: c.tries + 1,
+            started_at: Some(now),
+            ..c.clone()
+        };
+        self.check_later(now, cfg, &sent, err, None)?;
         Ok(false)
     }
 
