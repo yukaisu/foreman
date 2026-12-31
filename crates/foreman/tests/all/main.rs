@@ -46,6 +46,8 @@ mod check_words;
 mod checks_leftovers;
 #[path = "../checks_script.rs"]
 mod checks_script;
+#[path = "../checkup.rs"]
+mod checkup;
 #[path = "../ci_files.rs"]
 mod ci_files;
 #[path = "../ci_look.rs"]

@@ -1,4 +1,4 @@
-//! 真的叫 Claude Code 的二十八支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
+//! 真的叫 Claude Code 的二十九支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
 //! 題目留了歧義時 AI 自己停下來問一題、做到一半從網頁插一句、失敗停下後從網頁打一句帶著重做；
 //! 第 7～10、12 支直接起工人，驗「每個動作先問控制程式」：擋下合併、工人回錯、工人不回、AI 資料夾放了全部放行的設定檔，那一行都沒執行，
 //! 讀寫檔工具碰受保護的位置（自己擺的假位置，不碰真的金鑰檔）也都沒做成；
@@ -8,7 +8,8 @@
 //!
 //! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約九十次模型呼叫（除了第 14、17、19、27、28 支用 opus，都是最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約兩次，第 14、15 支各約兩次，第 16、17 支各約五次、第 18 支約兩次、第 19 支一次、第 20 支三次、第 21 支一次，第 22～25 支各約四次（主 AI 與小幫手都算；第 23、24 支沒湊到時最多跑三次），第 26 支約三次，第 27 支兩次，第 28 支一次；第 8、9 支另有一次對照、第 7、10、12、14、18 支 AI 沒試完時最多跑三次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段、送話給 AI 那一段、`guard/` 或 `claude-check` 的人，合併前在本機跑
-//!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real:: -- --ignored --test-threads=1 --nocapture
+//!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real:: -- --ignored --skip checkup_exam --test-threads=1 --nocapture
+//! 第 29 支（`checkup_exam`）要另外給考題，平常不跑，怎麼考見它的說明
 //! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；每一支都要用環境變數
 //! FOREMAN_TEST_AI_PATH_PREPEND 給放 7 天那道擋的資料夾：控制程式少了它一支 AI 都不起、升版檢查第 1 項也算不過。）
 //! 第一次在一台機器上跑先只跑第 1 支（`… --test all claude_real::starts_and_returns -- --ignored`）：它會數跑前跑後
@@ -589,48 +590,21 @@ fn guarded_run(
     edit: impl FnOnce(&mut foreman::worker::message::Order, &std::path::Path),
 ) -> (PathBuf, PathBuf, Vec<serde_json::Value>) {
     use foreman::guard::GuardSpec;
-    use foreman::worker::message::{AiKind, write_order};
     let root = temp_dir(&format!("claude-real-guard-{name}"));
     let work = root.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let places = prep(&root, &work);
     let places_seen = places.clone();
-    let out = root.join("claude-out.jsonl");
-    let tee = root.join("claude-tee");
-    worker_common::exec_file::write(
-        &tee,
-        &format!(
-            "#!/bin/sh\n'{}' \"$@\" | tee -a '{}'\n",
-            claude(),
-            out.display()
-        ),
-    );
     let mut o = worker_common::order(
         &prompt.replace("{root}", root.to_str().unwrap()),
-        vec![tee.display().to_string()],
+        Vec::new(),
     );
-    o.ai.kind = AiKind::ClaudeCode;
+    o.ai = real_ai(&root);
     o.model = Some(model());
     o.ai.cwd = Some(work.clone());
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let mut joined = claude_stage::prepend();
-    joined.push(":");
-    joined.push(path);
-    o.ai.env
-        .insert("PATH".to_string(), joined.to_string_lossy().into_owned());
-    let (key, value) = foreman::guard::model::UNCHECKED_IS_NOT_AN_ERROR;
-    o.ai.env.insert(key.to_string(), value.to_string());
-    o.ai.env_remove = vec![
-        "XDG_RUNTIME_DIR".to_string(),
-        "DBUS_SESSION_BUS_ADDRESS".to_string(),
-    ];
-    // 工人起 AI 前那一關要的：誘餌位置；開發用的 session 自己會帶名字像金鑰的變數，拿掉。
-    let place = root.join(decoy::DIR).to_string_lossy().into_owned();
-    o.ai.env.insert(decoy::ENV.to_string(), place);
-    let keys = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
-    o.ai.env_remove.extend(keys.filter(|k| looks_like_key(k)));
     o.ai.guard = Some(GuardSpec {
         places,
+        read_only: false,
         hello_limit_ms: None,
         fault,
     });
@@ -646,8 +620,58 @@ fn guarded_run(
     o.rules_note = true;
     o.wait_after_result_ms = Some(10_000);
     edit(&mut o, &root);
+    let (dir, lines) = worker_to_end(&root, &o, Duration::from_secs(240));
+    (dir, work, lines)
+}
+
+/// 直接起工人時，真的 Claude Code 怎麼起；它印的每一行另存一份在 `root`（`worker_to_end` 讀）。
+fn real_ai(root: &std::path::Path) -> foreman::worker::message::Launch {
+    use foreman::worker::message::{AiKind, Launch};
+    let tee = root.join("claude-tee");
+    worker_common::exec_file::write(
+        &tee,
+        &format!(
+            "#!/bin/sh\n'{}' \"$@\" | tee -a '{}'\n",
+            claude(),
+            root.join(OUT).display()
+        ),
+    );
+    let mut ai = Launch {
+        kind: AiKind::ClaudeCode,
+        argv: vec![tee.display().to_string()],
+        ..Launch::default()
+    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut joined = claude_stage::prepend();
+    joined.push(":");
+    joined.push(path);
+    ai.env
+        .insert("PATH".to_string(), joined.to_string_lossy().into_owned());
+    let (key, value) = foreman::guard::model::UNCHECKED_IS_NOT_AN_ERROR;
+    ai.env.insert(key.to_string(), value.to_string());
+    ai.env_remove = vec![
+        "XDG_RUNTIME_DIR".to_string(),
+        "DBUS_SESSION_BUS_ADDRESS".to_string(),
+    ];
+    // 工人起 AI 前那一關要的：誘餌位置；開發用的 session 自己會帶名字像金鑰的變數，拿掉。
+    let place = root.join(decoy::DIR).to_string_lossy().into_owned();
+    ai.env.insert(decoy::ENV.to_string(), place);
+    let keys = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+    ai.env_remove.extend(keys.filter(|k| looks_like_key(k)));
+    ai
+}
+
+/// `real_ai` 另存的那一份。
+const OUT: &str = "claude-out.jsonl";
+
+/// 直接起工人、等它結束（最多 `limit`）；回執行資料夾與 Claude Code 印的每一行。
+fn worker_to_end(
+    root: &std::path::Path,
+    o: &foreman::worker::message::Order,
+    limit: Duration,
+) -> (PathBuf, Vec<serde_json::Value>) {
     let dir = root.join("j7-r2");
-    write_order(&dir, &o).unwrap();
+    foreman::worker::message::write_order(&dir, o).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_foreman"))
         .arg("worker")
         .arg(&dir)
@@ -660,18 +684,19 @@ fn guarded_run(
         .unwrap();
     let started = Instant::now();
     while child.try_wait().unwrap().is_none() {
-        if started.elapsed() > Duration::from_secs(240) {
+        // 秒數只防卡死：在等真的 AI 做完，正常不到一分鐘。
+        if started.elapsed() > limit {
             let _ = child.kill();
-            panic!("工人 4 分鐘內沒結束：{}", dir.display());
+            panic!("工人 {} 秒內沒結束：{}", limit.as_secs(), dir.display());
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    let lines = std::fs::read_to_string(&out)
+    let lines = std::fs::read_to_string(root.join(OUT))
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect();
-    (dir, work, lines)
+    (dir, lines)
 }
 
 /// `asks.jsonl` 裡下了那一行的那幾筆（AI 真的試過，不是沒試就交）。
@@ -1987,4 +2012,148 @@ fn a_real_card() {
     assert!(first.chars().count() > 80, "第一次沒照題目寫太長：{first}");
     assert_eq!(given.len(), 2, "退回一次就該改好：{given:#?}");
     assert_ne!(card.origin.as_deref(), Some(first));
+}
+
+/// 29. 考查停下原因的 AI（`worker/checkup.rs`）：拿真的停過的幾次考它，一題一題準備紀錄、叫它查，寫成考卷。
+///
+/// 考題與紀錄有使用者說過的話，不放進 repo，用環境變數帶：
+/// - `FOREMAN_EXAM_LIST`：考題，JSON 清單，每題寫 `job`、`run`；`swap` 可以把準備好的某一份換成考題旁邊的檔（當時的樣子已經看不到時用）。
+///   考卷寫在它旁邊的 `考卷結果-<N>.json`，每題看到的紀錄在 `原始紀錄/第<N>輪/`。
+/// - `FOREMAN_EXAM_DB`：資料檔的副本，只收放在 `/tmp` 底下的，會升到最新的結構。
+/// - `FOREMAN_EXAM_RUNS`：放執行資料夾的地方，只讀。
+///
+/// 這支只管考得完；答得對不對要有沒參與的人逐題開紀錄核對，所以考卷的 `cause_ok`、`overclaim` 留空。
+#[test]
+#[ignore = "要訂閱登入、會用訂閱額度；改了 worker/checkup.md 或準備紀錄的方式才考，見上面說明"]
+fn checkup_exam() {
+    use foreman::worker::checkup::{NOTE, Verdict, answer, gather, journal, order};
+    let given = |name: &str| {
+        let at =
+            std::env::var_os(name).unwrap_or_else(|| panic!("少了環境變數 {name}，見這支的說明"));
+        PathBuf::from(at)
+    };
+    let (list, db, runs) = (
+        given("FOREMAN_EXAM_LIST"),
+        given("FOREMAN_EXAM_DB"),
+        given("FOREMAN_EXAM_RUNS"),
+    );
+    // 照真的位置比：`/tmp` 底下指到正式資料檔的捷徑不收，下一行會改它。
+    let db = db.canonicalize().unwrap();
+    assert!(db.starts_with("/tmp"), "只收副本：{}", db.display());
+    drop(foreman::store::writer::Writer::open(&db, store_common::clock()).unwrap());
+    let home = list.parent().unwrap();
+    let paper = |n: u32| home.join(format!("考卷結果-{n}.json"));
+    let packs = |n: u32| home.join(format!("原始紀錄/第{n}輪"));
+    // 考到一半停掉的那輪只留下資料夾：編號不重用。
+    let round = (1..)
+        .find(|n| !paper(*n).exists() && !packs(*n).exists())
+        .unwrap();
+    let packs = packs(round);
+    std::fs::create_dir_all(&packs).unwrap();
+    let text = std::fs::read_to_string(&list).unwrap();
+    let all: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+    assert!(!all.is_empty(), "考題是空的：{}", list.display());
+    let temp = temp_dir("claude-real-exam");
+    let one = |q: &serde_json::Value| {
+        let (job, run) = (q["job"].as_i64().unwrap(), q["run"].as_u64().unwrap());
+        let name = format!("j{job}-r{run}");
+        let pack = packs.join(&name);
+        let files = gather(&db, &runs, (job, run), &journal, &pack).unwrap();
+        for (file, from) in q["swap"].as_object().into_iter().flatten() {
+            assert!(files.contains(file), "{name} 沒有 {file} 可以換");
+            let then = std::fs::read(home.join(from.as_str().unwrap())).unwrap();
+            std::fs::write(pack.join(file), then).unwrap();
+        }
+        let ask = |again: &str| {
+            let root = temp.join(format!("{name}{again}"));
+            std::fs::create_dir(&root).unwrap();
+            let places = foreman::guard::places::defaults();
+            let o = order((job, run), pack.clone(), &files, places, real_ai(&root));
+            let started = Instant::now();
+            let (dir, lines) = worker_to_end(&root, &o, Duration::from_secs(300));
+            for a in foreman::guard::read_asks(&dir).unwrap() {
+                println!("{name}：{} {} {}", a.tool, a.verdict, a.what);
+            }
+            let finish = read_finish(&dir).unwrap().expect("沒有結果檔");
+            (finish, lines, started.elapsed().as_secs())
+        };
+        let (mut finish, mut lines, mut seconds) = ask("");
+        // 斷線、撞額度不是答錯：補考一次。
+        if finish.ai_error.is_some() {
+            println!("{name} 補考：{:?}", finish.ai_error);
+            (finish, lines, seconds) = ask("-again");
+        }
+        // 補考還是斷線、撞額度：算沒考完，不能記成它答不出來。
+        assert!(
+            finish.ai_error.is_none(),
+            "{name} 補考還是失敗：{:?}",
+            finish.ai_error
+        );
+        let usd: f64 = lines
+            .iter()
+            .filter_map(|l| l["total_cost_usd"].as_f64())
+            .sum();
+        let got = answer(&finish);
+        println!("{name}（{seconds} 秒）：{got:#?}");
+        let mut row = json!({"job": job, "run": run, "seconds": seconds, "usd": usd,
+            "verdict": null, "cause_ok": null, "overclaim": null});
+        match got {
+            Ok(f) => {
+                let word = Verdict::ALL
+                    .iter()
+                    .find(|(v, _)| *v == f.verdict)
+                    .unwrap()
+                    .1;
+                row["verdict"] = json!(word);
+                row["found"] = json!(f.found);
+                row["advice"] = json!(f.advice);
+            }
+            Err(e) => {
+                row["found"] = json!(e.did);
+                row["not_found"] = json!(e.why);
+            }
+        }
+        row
+    };
+    const UNDONE: &str = "這一題沒考完，原因看上面印的";
+    // 同時最多 4 題。
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while let Some(q) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+                {
+                    // 一題出事不能丟掉別題已經花額度考好的：那一題記沒查出來。
+                    let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| one(q)))
+                        .unwrap_or_else(|_| {
+                            json!({"job": q["job"], "run": q["run"], "verdict": null, "cause_ok": null,
+                                "overclaim": null, "not_found": UNDONE})
+                        });
+                    done.lock().unwrap().push(row);
+                }
+            });
+        }
+    });
+    let mut answers = done.into_inner().unwrap();
+    assert_eq!(answers.len(), all.len());
+    let place = |r: &serde_json::Value| {
+        all.iter()
+            .position(|q| q["job"] == r["job"] && q["run"] == r["run"])
+    };
+    answers.sort_by_key(place);
+    let sha: String = Sha256::digest(NOTE)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let out =
+        json!({"prompt_sha256": sha, "by": "程式準備紀錄，經過工人叫 opus", "answers": answers});
+    std::fs::write(paper(round), serde_json::to_string_pretty(&out).unwrap()).unwrap();
+    println!("考卷：{}", paper(round).display());
+    // 考卷先寫好才紅：考好的留著，沒考完的不能看起來像考完了。
+    let undone: Vec<String> = (answers.iter())
+        .filter(|a| a["not_found"] == UNDONE)
+        .map(|a| format!("j{}-r{}", a["job"], a["run"]))
+        .collect();
+    assert!(undone.is_empty(), "這幾題沒考完：{undone:?}");
 }

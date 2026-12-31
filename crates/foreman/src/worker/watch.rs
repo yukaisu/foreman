@@ -1983,6 +1983,7 @@ impl<V: Services> Watcher<V> {
         places.extend(folders);
         Ok(Some(GuardSpec {
             places,
+            read_only: false,
             hello_limit_ms: None,
             #[cfg(debug_assertions)]
             fault: self.config.guard_fault,

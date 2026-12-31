@@ -44,7 +44,7 @@ pub const ASKS_FILE: &str = "asks.jsonl";
 pub const RESULT_TOOL: &str = "StructuredOutput";
 
 /// `what` 最多記幾個字（Bash 指令）。
-const WHAT_CHARS: usize = 300;
+pub const WHAT_CHARS: usize = 300;
 
 /// 遮字：這麼長以上、看起來像金鑰的連續字串換掉。
 const SECRET_MIN: usize = 24;
@@ -191,6 +191,10 @@ pub struct GuardSpec {
     /// 受保護的位置；控制程式組派工單時放（`worker/watch.rs` 的 `guard_places`：程式裡的、開場算好的、誘餌登入的資料夾、設定檔所在資料夾、
     /// 本機清單，再由 `machine::for_run` 接上 AI 資料夾裡那幾樣；`guard_spec` 最後接登記的教訓檔與專案資料夾）。
     pub places: Vec<Place>,
+    /// 只准讀檔與交結果（查停下原因的 AI，`worker/checkup.rs`）。兩道擋都看這一欄：起 AI 時只給讀檔工具（`claude.rs` 的 `argv`）、
+    /// 工人不放行別的動作（`run.rs` 的 `only_read`）。平常的派工單是假，不寫出來。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     /// 起 AI 後等它確認「會先問」最多多久（毫秒）；沒寫是 `worker/run.rs` 的預設。只有測試寫短。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hello_limit_ms: Option<u64>,

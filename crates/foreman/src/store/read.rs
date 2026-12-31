@@ -1242,6 +1242,22 @@ impl Reader {
         Ok(rows)
     }
 
+    /// 別件工作從 `from` 到 `to` 之間結束、沒過或沒做完的執行，照結束的先後。
+    pub fn stopped_beside(
+        &self,
+        job: JobId,
+        from: Millis,
+        to: Millis,
+    ) -> Result<Vec<RunRow>, StoreError> {
+        let sql = format!(
+            "SELECT {RUN_COLUMNS} FROM runs WHERE job_id <> ?1 AND ended_at BETWEEN ?2 AND ?3 \
+             AND result IN ('failed', 'broken') ORDER BY ended_at, job_id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([job, from, to], run_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// 全部還沒結束的執行，照工作、編號排（給巡查用）。
     pub fn open_runs(&self) -> Result<Vec<RunRow>, StoreError> {
         let sql =

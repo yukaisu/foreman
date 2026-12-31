@@ -68,6 +68,7 @@ fn case(name: &str, turns: &[String]) -> Case {
     let mut order = order("寫計畫", ai);
     order.ai.guard = Some(GuardSpec {
         places: places::defaults(),
+        read_only: false,
         hello_limit_ms: Some(5_000),
         fault: None,
     });
