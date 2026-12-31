@@ -283,8 +283,12 @@ const PINNED: &[(&str, &str)] = &[
         "e5e2bd6afa100435cbea9e8ca4d0767af675f4c0c943754b4eaf2b7335438a6b",
     ),
     (
-        "060_checkup_actions",
-        "77b24ba069daa14562d8b2df368fcb354894ae8b85f6e5fd855732fa9078ad43",
+        "060_project_outputs",
+        "f5bb7c2be6b9ba9c6775caa5c9cda9b1aae808e3627baf7aca1b62b6e9774a5d",
+    ),
+    (
+        "061_checkup_actions",
+        "304626a5d6012b0a825f19339bdd46fd86d1d55e465586a162c809253c4adb19",
     ),
 ];
 
@@ -413,6 +417,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (58, BUILT_V18),
     (59, BUILT_V18),
     (60, BUILT_V18),
+    (61, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1640,6 +1645,11 @@ fn build_sample(db: &Path) -> String {
             write,
         })
         .unwrap();
+        // 各專案的產出放哪（第 60 版起）：一個設了又改、一個設了又清掉。
+        h.project_outputs("p", Some("/work/old-outputs")).unwrap();
+        h.project_outputs("p", Some("/work/p-outputs")).unwrap();
+        h.project_outputs("不分專案", Some("/work/x")).unwrap();
+        h.project_outputs("不分專案", None).unwrap();
         // 對話（第 20 版起有程式寫）：在跑那件你說一句、AI 讀到了，AI 說了一段、在做什麼記上。
         h.mark(MarkAct::Say {
             job: 2,
@@ -2117,7 +2127,7 @@ fn checkup_checks_match_the_code() {
     assert_eq!(listed("verdict"), verdicts);
 }
 
-/// 第 60 版加的「做了什麼」CHECK 是抄 `Action::ALL` 的；升到這一版時已經查完的列填 `before`（上線前查完的不補判），
+/// 第 61 版加的「做了什麼」CHECK 是抄 `Action::ALL` 的；升到這一版時已經查完的列填 `before`（上線前查完的不補判），
 /// 還沒查完的留空、查完照常判。拿掉遷移檔那句 UPDATE，這裡紅。
 #[test]
 fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
@@ -2125,16 +2135,16 @@ fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
     let dir = temp_dir("mig-checkup-actions");
     let path = dir.join("foreman.db");
     let mut conn = Connection::open(&path).unwrap();
-    migrate(&mut conn, &MIGRATIONS[..59]).unwrap();
-    // 第 59 版的樣本裡那件停下的（工作 14，第 2 次在 todo）另補一列查完的。
-    conn.execute_batch(&std::fs::read_to_string(sample_path(59)).unwrap())
+    migrate(&mut conn, &MIGRATIONS[..60]).unwrap();
+    // 第 60 版的樣本裡那件停下的（工作 14，第 2 次在 todo）另補一列查完的。
+    conn.execute_batch(&std::fs::read_to_string(sample_path(60)).unwrap())
         .unwrap();
     conn.execute(
         "INSERT INTO checkups (job_id, run, ran, state, verdict, at) VALUES (14, 9, 8, 'done', 'again', 5)",
         [],
     )
     .unwrap();
-    migrate(&mut conn, &MIGRATIONS[..60]).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..61]).unwrap();
     let got: Vec<(i64, Option<String>)> = conn
         .prepare("SELECT run, action FROM checkups ORDER BY run")
         .unwrap()

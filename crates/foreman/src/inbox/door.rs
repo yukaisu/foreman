@@ -403,6 +403,23 @@ impl Door {
         }
     }
 
+    /// 設、清一個專案的產出放哪（`dir` 是 `None` 清掉）；回原本設的。
+    pub fn project_outputs(
+        &self,
+        project: &str,
+        dir: Option<&str>,
+    ) -> Result<Option<String>, StoreError> {
+        let ask = Ask::ProjectOutputs {
+            project: project.to_string(),
+            dir: dir.map(str::to_string),
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().project_outputs(project, dir),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
     /// 打開網頁按鈕、取一組配對碼。碼只放在控制程式的記憶體裡，所以控制程式沒開（自己拿到寫入權）時回 `None`。
     pub fn web_pair(&self) -> Result<Option<PairCode>, StoreError> {
         self.gate(&Ask::WebPair, None)?;

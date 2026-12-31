@@ -234,6 +234,11 @@ fn cases_by_rule() {
             "只有使用者能下",
         ),
         (
+            "foreman project outputs demo /home/u/demo-outputs",
+            "control-command",
+            "只有使用者能下",
+        ),
+        (
             "foreman job take-back 31 --why 劃錯了",
             "control-command",
             "只有使用者能下",

@@ -203,6 +203,11 @@ enum Request {
     ),
     /// 專案自動開的小修改回要等你按〔開始〕；回有沒有這個專案。只有人會做。
     AutoStartOff(String, SyncSender<Result<bool, StoreError>>),
+    /// 設、清某個專案的產出放哪（`None` 是清掉）；回原本設的。只有人會做。
+    ProjectOutputs(
+        Box<(String, Option<String>)>,
+        SyncSender<Result<Option<String>, StoreError>>,
+    ),
     /// 打開網頁按鈕；關掉並讓配過的全部作廢（回作廢幾個）；存一把新鑰匙的指紋（按鈕關著就不存、回 `false`）。
     WebOpen(SyncSender<Result<(), StoreError>>),
     WebOff(SyncSender<Result<usize, StoreError>>),
@@ -780,6 +785,17 @@ impl Handle {
         self.ask(|reply| Request::AutoStartOff(project.to_string(), reply))
     }
 
+    /// 這個專案之後新工作的產出放在 `dir`（絕對路徑，不含 `lines/`）；`None` 清掉、改回 `--outputs` 那個上層。
+    /// 回原本設的。資料夾寫不寫得進去由下指令的一方先試（`cmd_outputs.rs`），這裡只記。
+    pub fn project_outputs(
+        &self,
+        project: &str,
+        dir: Option<&str>,
+    ) -> Result<Option<String>, StoreError> {
+        let what = (project.to_string(), dir.map(str::to_string));
+        self.ask(|reply| Request::ProjectOutputs(Box::new(what), reply))
+    }
+
     /// 等到這一刻之前寫的都真的進磁碟；上次等過之後沒寫過就不等。出錯回 `Io`，寫入的執行緒跟著停下。
     pub fn flush(&self) -> Result<(), StoreError> {
         self.ask(Request::Flush)
@@ -1215,6 +1231,12 @@ fn serve(
                 let result = hit.map(|n| n == 1).map_err(StoreError::from);
                 out.answer(&mut conn, reply, result, |_| Vec::new());
             }
+            // 不動工作、不發通知：首頁的內容裡沒有產出位置。
+            Request::ProjectOutputs(what, reply) => {
+                let (project, dir) = *what;
+                let result = set_outputs(&mut conn, clock(), &project, dir.as_deref());
+                out.answer(&mut conn, reply, result, |_| Vec::new());
+            }
             // 真的補號在 `answer` 裡，跟之後每次寫入走同一段。
             Request::NumberJobs(board, reply) => {
                 *out.codes = Some(Numbering::new(board));
@@ -1568,6 +1590,7 @@ impl Request {
             | Request::AddKey(..)
             | Request::SetMainline(..)
             | Request::AutoStartOff(..)
+            | Request::ProjectOutputs(..)
             // 只有使用者開著的編輯器分頁或本人在終端機會下。
             | Request::Loan(..) => By::Cli,
             Request::NoticeSeen(..)
@@ -1653,6 +1676,7 @@ impl Request {
             | Request::SetProject(..)
             | Request::SetMainline(..)
             | Request::AutoStartOff(..)
+            | Request::ProjectOutputs(..)
             | Request::Loan(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
@@ -3038,6 +3062,28 @@ fn drop_trial(
         dropped: trial,
         current,
     })
+}
+
+/// 設、清一個專案的產出放哪：同一筆交易先讀原本的再寫，回原本設的。`dir` 是 `None` 刪掉那一列。
+fn set_outputs(
+    conn: &mut Connection,
+    now: Millis,
+    project: &str,
+    dir: Option<&str>,
+) -> Result<Option<String>, StoreError> {
+    let tx = conn.transaction()?;
+    let sql = "SELECT dir FROM project_outputs WHERE project = ?1";
+    let was: Option<String> = tx.query_row(sql, [project], |r| r.get(0)).optional()?;
+    match dir {
+        Some(dir) => tx.execute(
+            "INSERT INTO project_outputs (project, dir, at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (project) DO UPDATE SET dir = ?2, at = ?3",
+            params![project, dir, now],
+        )?,
+        None => tx.execute("DELETE FROM project_outputs WHERE project = ?1", [project])?,
+    };
+    tx.commit()?;
+    Ok(was)
 }
 
 /// 登記專案：同名的整列換掉，記下登記的時間。登記的內容有一欄變了就清掉查過的結果（那是查舊的那份得到的）；
