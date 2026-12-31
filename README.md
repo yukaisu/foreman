@@ -52,7 +52,7 @@ cargo test --workspace --locked
 
 推上去之前跑 `bash scripts/checks.sh near`（要先裝 `jq` 與 `node`，只在 Linux 上跑過）：只查排版、測試分類、程式寫法檢查（clippy）、行數這四樣。repo 是公開的時候這樣就夠，測試、網頁測試、瀏覽器由 GitHub 跑，最後一行是「排版與語法都過（測試在 GitHub 跑）」。repo 是私人的、變數 `PR_TESTS` 設成 `no`、查不到、或跟 `origin/main` 比改到檢查本身時，它自己改跑完整的小檢查（就是 `bash scripts/checks.sh small`）並印原因，最後一行是「全過」或「紅：…」。會跑哪些加 `--list` 看。
 
-「檢查本身」是 `.github/`、`scripts/checks.sh`、`test-parallel.sh`、`own-systemd.sh`、`checks-leave.txt`、`control-lines.sh`，加上 `long-tests.mjs` 改到做法的時候（只在登記名單加一列不算）：這些改鬆了，GitHub 會照改鬆的那份跑，所以要在這台跑完。
+「檢查本身」是 `.github/`、`scripts/checks.sh`、`queue.sh`、`test-parallel.sh`、`own-systemd.sh`、`checks-leave.txt`、`control-lines.sh`，加上 `long-tests.mjs` 改到做法的時候（只在登記名單加一列不算）：這些改鬆了，GitHub 會照改鬆的那份跑，所以要在這台跑完。
 
 完整的小檢查也不是每次都全跑，看這次改到哪些檔（`scripts/long-tests.mjs` 挑），開頭會印是哪一種：
 
@@ -67,7 +67,7 @@ cargo test --workspace --locked
 
 **會漏的**：有關沒有寫對時，壞掉的地方要到合併後的大檢查才紅；只改文件時，照 README 的步驟真的做一遍的那些測試也留到那時候。同一個檔兩次都是大檢查才抓到，就把那個測試在 `scripts/long-tests.mjs` 的路徑寫寬。
 
-它底下用 `bash scripts/test-parallel.sh` 跑測試：好幾個測試檔同時跑（幾個看這台有幾顆核心，寫在腳本開頭），比 `cargo test` 快很多；成功時最後一行是「N 個測試檔：N 過、0 不過；…」。要跑全部的測試就直接用它。它一台電腦一次只跑一套：印「前面還有一套在跑…，等它」是在排隊，不用另外處理。一個測試檔最多跑 5 分鐘，到了會停掉、算不過，寫「超過 300 秒，停掉了」；要改長短設 `FOREMAN_TEST_FILE_MAX`（秒）。
+它底下用 `bash scripts/test-parallel.sh` 跑測試：好幾個測試檔同時跑（幾個看這台有幾顆核心，寫在腳本開頭），比 `cargo test` 快很多；成功時最後一行是「N 個測試檔：N 過、0 不過；…」。要跑全部的測試就直接用它。它一台電腦一次只跑一套：印「前面還有一套在跑…，等它」是在排隊，不用另外處理。這是測試那把鎖（`/tmp/foreman-full-test.lock`，只管跑測試那段）；`checks.sh` 自己另有一把本機檢查的鎖（`/tmp/foreman-checks.lock`，從第一步到最後一步，含編譯與 clippy），大檢查不拿那一把。一個測試檔最多跑 5 分鐘，到了會停掉、算不過，寫「超過 300 秒，停掉了」；要改長短設 `FOREMAN_TEST_FILE_MAX`（秒）。
 
 控制程式的測試檔編成一支叫 `all` 的程式，只跑一個檔時檔名寫在後面、加兩個冒號：
 
@@ -132,7 +132,7 @@ node scripts/test-seconds.mjs --shrink
 `scripts/checks.sh` 還有第三種跑法，給 foreman 在自己的工作裡叫：不帶模式、有環境變數 `FOREMAN_REPORT` 時，照〈檢查腳本怎麼回報〉寫回報。專案是公開的、步驟表有等自動檢查與合併兩步時，foreman 多給一個 `FOREMAN_MAY_LEAVE`：沒改到檢查本身就只查排版、測試分類、clippy、行數，其餘留給 GitHub 那 9 台。給不給、為什麼，寫在那次執行資料夾的 `may-leave.txt`；腳本自己判「改到檢查本身」的，看它印的字。沒給時（私人、問不到、沒有合併那步、點名重跑、合併前的補跑）照下面跑：第一次跟 `origin/main` 比，照上面那張表只跑有關的；瀏覽器檢查改到畫面時三種都開，只改「送資料給畫面」的後端（`crates/foreman/src/web/`、`card_view.rs`、`upgrade_view.rs`）時只開接真的控制程式那種。比不出改了什麼就全跑。紅了只重跑紅的那幾個，不再挑一次。登記一次就能在 foreman 裡開「改 foreman 自己」的工作（`--only-you` 列的是把關的核心：決定檢查過不過的、擋 AI 指令的、認是誰下指令的、合併與換正式版前那幾道）：
 
 ```
-foreman project set foreman --path ~/workspace/foreman --branch main --checks scripts/checks.sh --pr-title conventional --ui-paths web/css/,web/js/,web/assets/,web/index.html,web/work.html --only-you 'scripts/checks.sh,scripts/test-parallel.sh,scripts/own-systemd.sh,scripts/checks-leave.txt,scripts/control-lines.sh,scripts/stage.sh,CLAUDE.md,crates/foreman/src/guard/,crates/foreman/src/who.rs,crates/foreman/src/only_you.rs,crates/foreman/src/access.rs,crates/foreman/src/inbox/peer.rs,crates/foreman/src/web/pair.rs,crates/foreman/src/engine/program/github/merge.rs,crates/foreman/src/engine/program/github/since_agreed.rs,crates/foreman/src/engine/program/github/others.rs,crates/foreman/src/engine/program/github/local_pass.rs,crates/foreman/src/outbound/,crates/foreman/src/engine/program/pen.rs,crates/foreman-core/src/check_run.rs,crates/foreman/src/worker/decoy.rs'
+foreman project set foreman --path ~/workspace/foreman --branch main --checks scripts/checks.sh --pr-title conventional --ui-paths web/css/,web/js/,web/assets/,web/index.html,web/work.html --only-you 'scripts/checks.sh,scripts/queue.sh,scripts/test-parallel.sh,scripts/own-systemd.sh,scripts/checks-leave.txt,scripts/control-lines.sh,scripts/stage.sh,CLAUDE.md,crates/foreman/src/guard/,crates/foreman/src/who.rs,crates/foreman/src/only_you.rs,crates/foreman/src/access.rs,crates/foreman/src/inbox/peer.rs,crates/foreman/src/web/pair.rs,crates/foreman/src/engine/program/github/merge.rs,crates/foreman/src/engine/program/github/since_agreed.rs,crates/foreman/src/engine/program/github/others.rs,crates/foreman/src/engine/program/github/local_pass.rs,crates/foreman/src/outbound/,crates/foreman/src/engine/program/pen.rs,crates/foreman-core/src/check_run.rs,crates/foreman/src/worker/decoy.rs'
 ```
 
 應該印出 `登記好了：foreman　repo …`，接著自己查跑不跑得起來；查完 `foreman project list foreman` 寫 `可以開工作`。
@@ -1489,7 +1489,7 @@ foreman project check demo
 
 應該印出 `開始查跑不跑得起來：工作 13。結果看 foreman project list demo`。
 
-- **哪些算沒過**：沒登記檢查腳本或主分支上沒有；套件裝不起來；測試有紅的、一個都沒跑到、全部跳過、同一個測試兩次都要單獨重跑才過（時好時壞）；登記的種類腳本不認得、一個測試都沒有；裝套件或跑測試時改到 git 的設定或進了版控的檔；先跑改到的、再接著全部跑一次時有紅的，或合起來超過 30 分鐘（真的工作只給這麼久）；登記的種類太多、一種一種跑查不完；跑測試留下清不掉的檔；控制程式找程式的路徑（`PATH`）指到你自己那份專案裡（`--ai-path-prepend` 給的那個資料夾本身不算）。
+- **哪些算沒過**：沒登記檢查腳本或主分支上沒有；套件裝不起來；測試有紅的、一個都沒跑到、全部跳過、同一個測試兩次都要單獨重跑才過（時好時壞）；登記的種類腳本不認得、一個測試都沒有；裝套件或跑測試時改到 git 的設定或進了版控的檔；先跑改到的、再接著全部跑一次時有紅的，或合起來超過 30 分鐘（真的工作只給這麼久）；登記的種類太多、一種一種跑查不完；前面排隊等本機檢查等太久、剩下的時間不夠一種一種跑完（這種晚點重查就好，不用改登記）；跑測試留下清不掉的檔；控制程式找程式的路徑（`PATH`）指到你自己那份專案裡（`--ai-path-prepend` 給的那個資料夾本身不算）。
 - **查了沒過，那件「查專案」照樣做完**：過不過只看 `project list`。測試本來就紅的，先在主分支修好再查。
 - **重查時剛好斷網也算沒過**：分不出是網路還是套件壞了，連上後再查一次就好。
 - **登記有改就要重查，沒改不會**：一字不變再登記一次，查過的結果留著。只改哪些檔算畫面、教訓檔、PR 標題的格式、換檔時不用等的程式、要你本人按合併的檔也不用重查。
@@ -3209,11 +3209,13 @@ journalctl --user -u foreman-demo-j7-r3.service --no-pager
 | 閒 | 隔 5 秒放一件 | 隔 1 分鐘放一件 |
 | 忙 | 兩種合起來，離上一件開始滿 10 分鐘才放一件 | 同左 |
 | 別的工作都沒在做 | 閒或忙都直接做 | 同左 |
+| 這台有別的本機檢查在跑（編輯器裡的 AI 跑 `checks.sh`，或別件工作在跑檢查） | 照上面 | 等它跑完才放，一次只跑一件（正式版才看；開發版不看） |
 
 - **怎樣算忙**：最近一分鐘裡，有兩成時間有程式在等硬碟、或四成時間在等處理器（跟「格子做太久」放寬時限用的是同一個判法），或記憶體剩不到三成。看的是整台電腦，別的程式用掉的也算。量不到時照不忙的走。
 - **誰先**：編號小的先。你剛回話、或剛回答問題的那一步不用等電腦（額度快用完時還是要等）。停著等你的工作不擋別件。
 - **已經在做的不停**，只有下一步會等；等的時間不算進那一步的時限。推分支、開 PR、合併、收尾都不排。
-- **首頁**：在等的標「等電腦」或「等前一件」，第二行寫在等什麼、前面還有幾件。
+- **首頁**：在等的標「等電腦」或「等前一件」，第二行寫在等什麼、前面還有幾件。等本機檢查的標「等這台的檢查」，第二行寫在跑的是哪一條、幾點開始；握著位置的那條 10 分鐘底下幾乎沒用處理器時，第二行改寫「可能卡住」、卡片寫「看下面的原因」。
+- **本機檢查一次一條**：跑檢查、新專案第一次檢查、合併前在這台補跑整套，起腳本之前握住 `/tmp/foreman-checks.lock`、跑完才放；編輯器裡直接打 `bash scripts/checks.sh near` 也拿同一把，前面有人就排隊、每分鐘印前面是誰（怎麼排見 `scripts/queue.sh` 開頭）。等鎖的檢查不擋叫 AI 的步驟；等鎖的檢查之間編號小的先。等的時間不算進跑檢查那格的時限；新專案第一次檢查最多排 30 分鐘，排不到就不跑、說是排隊沒輪到，輪到之後每一段照樣有自己的 30 分鐘；合併那格的補跑等到它自己的時限就停下，按〔放行重跑〕重排。
 - **好幾個原因同時成立時只寫一個**，叫 AI 的步驟照這個順序看：少了「新版套件滿 7 天才准裝」那道保護、沒有能用的 Claude Code（這兩種標「沒起 AI」）、額度（「等額度」）、你在編輯器開著那段對話（「等你關對話」）、本機保護清單讀不懂（「沒起 AI」）、手冊讀不到（「沒起 AI」）、電腦。前面的都過了才開始排電腦，所以沒起 AI、等額度的不會擋到別件跑檢查。
 - 只有 `foreman run --ai claude` 這樣排；假 AI 與升版檢查不排。誰在排只記在記憶體，控制程式重開後第一件會馬上起。
 

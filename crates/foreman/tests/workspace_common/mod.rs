@@ -192,6 +192,7 @@ impl Site {
             decoy: None,
             path_prepend: None,
             said_title: None,
+            checks_lock: None,
             dir: None,
             watch: None,
         }

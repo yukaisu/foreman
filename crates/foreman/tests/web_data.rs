@@ -1200,6 +1200,52 @@ action = "run-checks"
     assert_eq!(ai(&w), (json!(true), Value::Null));
 }
 
+/// 跑檢查那格在等這台別的本機檢查：兩種代號（在跑、握著的那條可能卡住）照原文送出，`running` 是 null、照樣算在做。
+#[test]
+fn a_check_waiting_for_local_checks_says_which_kind() {
+    const CHECKS: &str = r#"format = 1
+name = "checks"
+title = "只跑檢查"
+
+[[step]]
+id = "checks"
+kind = "program"
+action = "run-checks"
+"#;
+    let mut w = World::empty("web-data-local-checks");
+    let id = w.open("local", "跑檢查", CHECKS, true);
+    let gate = Gate::new(true);
+    for (why, code, raw) in [
+        (
+            Why::LocalChecks,
+            "local_checks",
+            "這台有別的檢查在跑（checks.sh near，13:42 開始），跑完就換這件",
+        ),
+        (
+            Why::LocalChecksStuck,
+            "local_checks_stuck",
+            "這台有別的檢查在跑（程序 4242），它握著位置卻 10 分鐘沒在跑，可能卡住",
+        ),
+    ] {
+        gate.publish(BTreeMap::from([(
+            id,
+            Blocked {
+                why,
+                until: None,
+                raw: raw.to_string(),
+            },
+        )]));
+        let home = data::home_gated(&w.reader, NOW, &gate).unwrap();
+        let j = job(&home, id);
+        assert_eq!(j["state"], "working", "{code}");
+        assert_eq!(j["ai"]["running"], Value::Null, "{code}");
+        assert_eq!(
+            j["ai"]["blocked"],
+            json!({"why": code, "until": null, "raw": raw})
+        );
+    }
+}
+
 /// 備份提醒寫不進資料檔：首頁先寫新的那則、舊的不列；要收掉那次沒寫進去，舊的也不再冒出來；寫進去之後只剩資料檔那則。
 #[test]
 fn a_backup_alert_that_cannot_be_written_still_shows() {

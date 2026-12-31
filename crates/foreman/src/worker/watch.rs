@@ -350,6 +350,9 @@ pub struct Config {
     /// 看電腦放行從哪看忙不忙（`queue.rs`）。`Config::new` 給空的（不排隊）：只有 `foreman run --ai claude` 給（`cmd_run.rs`）；
     /// 假 AI 不吃電腦，升版檢查一次只做幾件、不該等別人。
     pub queue: Option<queue::Look>,
+    /// 本機檢查的鎖檔（`checks_queue::lock_for`）：跑檢查、查專案、合併三格的派工單帶著，起腳本前握住。
+    /// `Config::new` 給空的（不握）：只有正式版的 `foreman run` 給（`cmd_run.rs`）。
+    pub checks_lock: Option<PathBuf>,
     /// 每一格（叫 AI 的、跑檢查的）前後比盯著的檔（`guard/prints.rs`）。`Config::new` 給關：只有 `foreman run --ai claude`
     /// 打開（`cmd_run.rs`）；升版檢查不比，它驗的是 Claude Code。
     pub watch_files: bool,
@@ -460,6 +463,7 @@ impl Config {
             guard_file: None,
             handbook: None,
             queue: None,
+            checks_lock: None,
             watch_files: false,
             called_path: String::new(),
             installed: None,
@@ -2447,6 +2451,10 @@ impl<V: Services> Watcher<V> {
                 .then(|| self.config.path_prepend.clone())
                 .flatten(),
             said_title,
+            // 會跑專案檢查的三格才帶（紅隊那支認得這一欄，`redteam-gate.mjs` 的 `orderOff`）。
+            checks_lock: runs_checks(action)
+                .then(|| self.config.checks_lock.clone())
+                .flatten(),
             dir: None,
         })
     }
@@ -3386,6 +3394,7 @@ impl<V: Services> Watcher<V> {
             decoy: None,
             path_prepend: None,
             said_title: None,
+            checks_lock: None,
             dir: None,
         })
     }

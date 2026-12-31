@@ -1468,6 +1468,8 @@ fn the_labels_match_the_web_page() {
         Why::QuotaNear,
         Why::Busy,
         Why::Queued,
+        Why::LocalChecks,
+        Why::LocalChecksStuck,
         Why::NoAgeGate,
         Why::ClaudeUnverified,
         Why::EditorOpen,

@@ -17,6 +17,7 @@ mod store_common;
 mod workspace_common;
 
 use flow_common::{Answer, Flow, flow, full};
+use foreman::checks_queue::{self, Free, HELD_ENV, LOCK_ENV};
 use foreman::engine::program::BackgroundDone;
 use foreman::engine::program::message::{
     FlakyBefore, OrderGithub, OrderPick, OrderScript, ProgramOrder, ProgramOutcome, read_finish,
@@ -479,6 +480,116 @@ fn a_switch_set_outside_never_reaches_the_script() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(r.file("may-1").as_deref(), Some(""));
+}
+
+/// 腳本跑之前多做的一句：記下這時別人拿不拿得到鎖（`flock -n` 的結束碼）、拿到的兩個排隊變數（沒有寫 none）。
+const QUEUE_SEEN: &str = "flock -n \"${FOREMAN_CHECKS_LOCK:-/nonexistent/x}\" true; echo $? > \"$D/flock-$n\"; \
+printf '%s' \"${FOREMAN_CHECKS_HELD_BY-none}\" > \"$D/held-$n\"; printf '%s' \"${FOREMAN_CHECKS_LOCK-none}\" > \"$D/lock-$n\"";
+
+/// 派工單帶了本機檢查的鎖檔：起腳本前握住，腳本跑的時候別人拿不到；告訴腳本誰握著、哪一把（它就不再排、不等自己）；
+/// 跑完放開、狀態檔收掉。拿掉 `take_turn` 或 Runner 給變數那段就紅。
+#[test]
+fn the_script_runs_while_the_place_is_held() {
+    let r = rig("queue-held");
+    let lock = r.site.dir.join("checks.lock");
+    r.plan(&[format!("0|{}|{QUEUE_SEEN}", rep(1, &[], &[]))]);
+    let mut order = r.order(10);
+    order.checks_lock = Some(lock.clone());
+    let done = r.go(&order);
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "{done:?}"
+    );
+    assert_eq!(
+        r.file("flock-1").as_deref(),
+        Some("1\n"),
+        "腳本跑的時候位置沒握著"
+    );
+    assert_eq!(r.file("held-1"), Some(std::process::id().to_string()));
+    assert_eq!(r.file("lock-1").as_deref(), lock.to_str());
+    assert_eq!(checks_queue::try_free(&lock), Free::Free, "跑完沒放");
+    assert!(
+        !checks_queue::state_path(&lock).exists(),
+        "跑完還留著狀態檔"
+    );
+}
+
+/// 派工單沒帶鎖檔（開發版、換版前派的）：不握，外面剛好設了那兩個變數也漏不進腳本（不然腳本會以為有人握著、不排）。
+#[test]
+fn without_a_lock_in_the_order_the_script_gets_no_queue_vars() {
+    let r = rig("queue-none");
+    r.plan(&[format!("0|{}|{QUEUE_SEEN}", rep(1, &[], &[]))]);
+    let order = r.order(10);
+    assert_eq!(order.checks_lock, None);
+    let dir = order.dir.clone().unwrap();
+    write_order(&dir, &order).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .arg("program")
+        .arg(&dir)
+        .env(HELD_ENV, "1")
+        .env(LOCK_ENV, r.site.dir.join("outside.lock"))
+        .output()
+        .unwrap();
+    let done = read_finish(&dir).unwrap();
+    assert!(
+        matches!(
+            done.as_ref().map(|d| &d.outcome),
+            Some(ProgramOutcome::Passed { .. })
+        ),
+        "{done:?} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(r.file("held-1").as_deref(), Some("none"));
+    assert_eq!(r.file("lock-1").as_deref(), Some("none"));
+}
+
+/// 上一層已經握著同一把（`flock -o 鎖 foreman program …`，只留上一層拿著）：不等自己，腳本照跑，告訴它握著的是上一層那支。
+/// 往上找那段壞了的話會一直等上一層放，這裡等到 120 秒就收掉、紅。
+#[test]
+fn a_parent_holding_the_place_is_not_waited_for() {
+    let r = rig("queue-parent");
+    let lock = r.site.dir.join("checks.lock");
+    r.plan(&[format!("0|{}|{QUEUE_SEEN}", rep(1, &[], &[]))]);
+    let mut order = r.order(10);
+    order.checks_lock = Some(lock.clone());
+    let dir = order.dir.clone().unwrap();
+    write_order(&dir, &order).unwrap();
+    let mut child = Command::new("flock")
+        .arg("-o")
+        .arg(&lock)
+        .arg(env!("CARGO_BIN_EXE_foreman"))
+        .arg("program")
+        .arg(&dir)
+        .env_remove(HELD_ENV)
+        .env_remove(LOCK_ENV)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let parent = child.id();
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        // 秒數只防卡死：正常幾秒內跑完；等自己的話永遠不會結束。
+        if started.elapsed() > Duration::from_secs(120) {
+            let _ = child.kill();
+            panic!("上一層握著時 foreman program 一直在等：{:?}", r.file("n"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let done = read_finish(&dir).unwrap();
+    assert!(
+        matches!(
+            done.as_ref().map(|d| &d.outcome),
+            Some(ProgramOutcome::Passed { .. })
+        ),
+        "{done:?}"
+    );
+    assert_eq!(
+        r.file("held-1"),
+        Some(parent.to_string()),
+        "握著的該是上一層那支"
+    );
+    assert_eq!(r.file("flock-1").as_deref(), Some("1\n"));
 }
 
 #[test]

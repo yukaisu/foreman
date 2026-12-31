@@ -12,6 +12,7 @@ pub mod backup_work;
 pub mod batch_watch;
 pub mod build_sweep;
 pub mod card_view;
+pub mod checks_queue;
 pub mod claude_keeper;
 pub mod claude_versions;
 pub mod cli;

@@ -23,9 +23,10 @@ export function columnOf(job) {
 export const jobCode = (job) => str(job?.code) ?? `#${job?.id}`;
 const nameOf = (job) => str(job.card?.name) ?? str(job.title) ?? jobCode(job);
 const NONE = '目前不需要處理';
-// 這幾種沒叫 AI 的原因要人處理；其他認得的（額度、排隊、電腦忙）會自己恢復。
+// 這幾種沒叫 AI 的原因要人處理；SELF_BLOCKED 那幾種（額度、排隊、電腦忙、等這台的檢查）會自己恢復；
+// 其他（等這台的檢查但握著的那條可能卡住）不一定，卡片寫看下面的原因。
 const FIX_BLOCKED = ['no_age_gate', 'bad_guard', 'bad_handbook', 'bad_handbook_part', 'claude_unverified', 'editor_open'];
-const SELF_BLOCKED = ['quota', 'quota_unknown', 'quota_near', 'busy', 'queued'];
+const SELF_BLOCKED = ['quota', 'quota_unknown', 'quota_near', 'busy', 'queued', 'local_checks'];
 
 const WAIT_SAY = {
   outside: (w) => ['ext', '等待外部', str(w.what)],

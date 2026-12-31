@@ -6,6 +6,7 @@
 //! 執行緒盯著假遠端設。保護不到：巡查怎麼組派工單、怎麼存結果（`github_flow.rs`、`watch_tick.rs`）；各種留法的背景程式（`checks_leftovers.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod lock_common;
 mod workspace_common;
 
 use foreman::engine::program::github::merge;
@@ -389,6 +390,30 @@ fn every_stop_never_merges() {
             r.goes_on(name);
         },
     );
+}
+
+/// 派工單帶了本機檢查的鎖檔、別人一直握著：排到這一格的截止時間前 1 分鐘還沒輪到就停下，說是排隊沒排到、腳本沒起，
+/// 不合、不留言；別人放開後再按〔放行重跑〕走得下去。拿掉 `full_or_err` 排隊那段的截止時間，這裡會一直等。
+#[test]
+fn a_rerun_that_never_gets_the_local_checks_turn_stops_without_running() {
+    let mut r = moved("queue-late");
+    let lock = r.d.site.dir.join("checks.lock");
+    let holder = lock_common::Holder::sleeping(&lock);
+    let mut order = r.order();
+    order.checks_lock = Some(lock);
+    // 跟 `every_stop_never_merges` 的 late 一樣：截止前 1 分鐘收手，留 8 秒給前面的 git 與排隊。
+    order.deadline = Some(now_ms() + 60_000 + 8_000);
+    let done = r.act_with(&order, &mut |_, _| Ok(())).unwrap();
+    let why = broken(done.outcome);
+    assert!(
+        why.contains("排隊等本機檢查到了合併那格的時限，檢查沒有跑"),
+        "{why}"
+    );
+    assert_eq!(r.ran(), 0, "沒排到還起了腳本");
+    assert_eq!((r.d.merges(), r.comments().len()), (0, 0));
+    assert!(done.checks.is_none() && done.report.is_none());
+    drop(holder);
+    r.goes_on("queue-late");
 }
 
 /// 沒過、腳本沒交出結果：交回「不過」，不停、不合、不留言，帶著檢查的那一版與結果。沒過之後主分支又動了，
