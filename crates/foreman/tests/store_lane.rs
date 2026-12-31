@@ -399,7 +399,11 @@ fn what_cannot_be_wrapped_says_why() {
     let long = "字".repeat(LANE_TITLE_MAX + 1);
     w.no_wrap(job, &long, "指揮線的名字最多 100 個字，現在 101 個");
     let lane = w.wrap(job, "首頁改版").unwrap();
-    w.no_wrap(job, "再一層", "這件已經在「首頁改版」底下，不能放進新的指揮線");
+    w.no_wrap(
+        job,
+        "再一層",
+        "這件已經在「首頁改版」底下，不能放進新的指揮線",
+    );
     w.no_wrap(lane, "再一層", "這件自己就是指揮線");
     let ended = h.open_job(new_job("結束的")).unwrap();
     drop_job(&h, ended, "不做了", Actor::Program).unwrap();
