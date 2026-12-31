@@ -72,6 +72,10 @@ fn every_kind_of_job_can_be_taken_over() {
             if !c.starts_with(EXE) {
                 continue;
             }
+            // 代按要使用者在前台分頁親口說過，這裡跑不成；收不收、核對哪幾件見 `readme_who.rs`、`spoken_press.rs`。
+            if c.contains(" press ") {
+                continue;
+            }
             let copy = copies.join(format!("{id}-{n}.db"));
             w.exec_copy(&copy);
             let list = w.dir.join("list.txt");

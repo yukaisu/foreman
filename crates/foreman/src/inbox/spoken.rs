@@ -20,7 +20,6 @@ use crate::store::{JobId, Millis, Read, StoreError};
 use crate::typed;
 use crate::web::data;
 use crate::web::press::{once_gated, table};
-use crate::worker::editor;
 use crate::worker::gate::Gate;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -31,6 +30,8 @@ pub struct From<'a> {
     pub background: bool,
     /// 舊看板的資料夾；不知道是 `None`。
     pub board: Option<&'a Path>,
+    /// Claude Code 的設定資料夾（對話紀錄、`sessions/` 在底下）；找不到是 `None`，一律不收。
+    pub config: Option<&'a Path>,
 }
 
 /// 按下去了，回寫完後的版本號。
@@ -66,13 +67,11 @@ pub fn press(
     let code = reader.code(job)?;
     let version = r.row.version;
     let now_ticket = ticket(&label(job, code.as_deref()), version, &ask.action, &check);
-    let config = editor::config_dir(None);
-    let scene = (from.talk.zip(config))
-        .map(|(talk, config)| typed::scene(&config, talk))
+    let scene = (from.talk.zip(from.config))
+        .map(|(talk, config)| typed::scene(config, talk))
         .unwrap_or_default();
-    let sessions = editor::sessions_dir(None);
-    let front =
-        from.talk.is_some() && sessions.is_some_and(|dir| scene.front(&dir, from.background));
+    let front = (from.talk.zip(from.config))
+        .is_some_and(|(_, config)| scene.front(&config.join("sessions"), from.background));
     let used = reader.spoken_used()?;
     let open = |n: Named| reader.still_open(n, from.board);
     let checked = spoken::check(&Ask {

@@ -314,6 +314,7 @@ fn readable(
     section("方向全文", full("direction"));
     section("計畫全文", full("plan"));
     section("AI 的看法全文", full("take"));
+    out.extend(super::press::takeover_lines(ctx, job)?);
     out.push(END.to_string());
     Ok(out)
 }

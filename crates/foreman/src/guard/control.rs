@@ -178,7 +178,7 @@ pub const CHANGES: &[(&str, &str)] = &[
     ("table", " publish drop-trial "),
     (
         "job",
-        " new start approve reject retry give drop switch switch-back criteria settle take-back split talk said settled attach detach wait hold-plan edit conclusion-seen ",
+        " new start approve reject retry give drop switch switch-back criteria settle take-back split talk said settled attach detach wait hold-plan edit conclusion-seen press ",
     ),
     ("small", " drop "),
     ("mainline", " set "),

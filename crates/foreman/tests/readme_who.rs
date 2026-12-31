@@ -52,6 +52,9 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
         "small drop" => r#"{"small_drop":{"chore":7,"why":"不用做"}}"#,
         "job talk" => r#"{"block":{"talk":{"block":5,"note":"x"}}}"#,
         "job talk --job" => r#"{"job_talk":{"job":1,"note":"x","seen":0}}"#,
+        "job press" => {
+            r#"{"press":{"job":1,"action":"plan_approve","said":"可以","ticket":null,"note":null}}"#
+        }
         "job conclusion-seen" => r#"{"conclusion_seen":{"job":1,"n":1,"said":"可以"}}"#,
         "job said --file" => {
             r#"{"sorted":{"job":1,"lines":[{"line":1,"quote":"x","kind":"casual","on":null,"gist":null}]}}"#
@@ -87,7 +90,7 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
     }))
 }
 
-const COMMANDS: [&str; 43] = [
+const COMMANDS: [&str; 44] = [
     "job new",
     "job start",
     "job retry",
@@ -112,6 +115,7 @@ const COMMANDS: [&str; 43] = [
     "job edit",
     "job hold-plan --off",
     "job conclusion-seen",
+    "job press",
     "account release",
     "table publish",
     "table drop-trial",

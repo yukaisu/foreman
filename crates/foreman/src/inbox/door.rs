@@ -562,10 +562,12 @@ impl Door {
         match self {
             Door::Own(own) => {
                 let talk = typed::my_talk();
+                let config = crate::worker::editor::config_dir(None);
                 let from = super::spoken::From {
                     talk: talk.as_deref(),
                     background: typed::env_background(&|name| std::env::var_os(name)),
                     board: None,
+                    config: config.as_deref(),
                 };
                 let gate = crate::worker::gate::Gate::new(true);
                 let now = crate::cmd_job::now();

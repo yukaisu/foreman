@@ -363,7 +363,7 @@ prompt = "p/a.md"
 "#;
 
 /// 小修的〔開始〕：寫要改什麼、怎樣算做完 → 等你按開始（鎖住完成條件）→ 寫程式。
-const START_FLOW: &str = r#"format = 8
+pub const START_FLOW: &str = r#"format = 8
 name = "start-flow"
 title = "小修到開始"
 

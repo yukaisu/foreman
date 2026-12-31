@@ -142,16 +142,7 @@ fn look(ctx: &Ctx, job: JobId, action: &str) -> Result<u8, StoreError> {
         say("退回不用先看：把使用者打的整則用 --said-file 帶上送出。");
         return Ok(0);
     }
-    let row = (table::ROWS.iter()).find(|r| r.action == action);
-    let seen = data::seen(&f.read, &f.side, super::now());
-    let row = row.filter(|r| r.judge(&seen).is_ok());
-    let row = row.ok_or_else(|| no("這件現在的狀態不收這個動作"))?;
-    let check = row
-        .check_now(&seen)
-        .unwrap_or_else(|| serde_json::json!({}));
-    let Read::Ok(r) = &f.read else {
-        return Err(no("這件讀不出來"));
-    };
+    let t = ticket_of(&f, action)?.ok_or_else(|| no("這件現在的狀態不收這個動作"))?;
     let texts = f
         .reader
         .texts_shown(&[job])?
@@ -187,8 +178,51 @@ fn look(ctx: &Ctx, job: JobId, action: &str) -> Result<u8, StoreError> {
         "把上面講給使用者聽，這一則只講這一件、不提別件；他打字說好，再帶他打的整則送出。"
             .to_string(),
     );
-    let t = ticket(&f.name, r.row.version, action, &check);
     out.push(format!("{TICKET}{t}"));
     say(&out.join("\n"));
     Ok(0)
+}
+
+/// `action` 照現在這一版算的票；這件讀不出來、現在的狀態不收這顆時是 `None`。
+fn ticket_of(f: &Found, action: &str) -> Result<Option<String>, StoreError> {
+    let Read::Ok(r) = &f.read else {
+        return Ok(None);
+    };
+    let seen = data::seen(&f.read, &f.side, super::now());
+    let row = (table::ROWS.iter()).find(|row| row.action == action && row.judge(&seen).is_ok());
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let check = row
+        .check_now(&seen)
+        .unwrap_or_else(|| serde_json::json!({}));
+    Ok(Some(ticket(&f.name, r.row.version, action, &check)))
+}
+
+/// 接手時附在最後的那幾行：停在方向、示意圖、計畫三關時，核准那顆的票（小修的〔開始〕不印）。
+/// 接手已經印過全文，他說好就能直接帶這張票送出，不用再看一次。
+pub(super) fn takeover_lines(ctx: &Ctx, job: JobId) -> Result<Vec<String>, StoreError> {
+    let Some(f) = read(ctx, job)? else {
+        return Ok(Vec::new());
+    };
+    let Some(b) = (spoken::BUTTONS.iter()).find(|b| b.at == f.gate && b.approves) else {
+        return Ok(Vec::new());
+    };
+    let Some(t) = ticket_of(&f, b.action)? else {
+        return Ok(Vec::new());
+    };
+    Ok(vec![
+        format!(
+            "\n## 替他按\n他聽完上面這版說好，就照這行送出（{}）：`{}`",
+            what(b.action),
+            super::takeover::command(
+                ctx,
+                &format!(
+                    "press {} {} --ticket {t} --said-file <他打的整則>",
+                    f.name, b.action
+                )
+            )
+        ),
+        format!("{TICKET}{t}"),
+    ])
 }

@@ -510,10 +510,12 @@ fn press(
     ask: &wire::PressAsk,
 ) -> Result<i64, StoreError> {
     let board = h.board()?;
+    let config = crate::worker::editor::config_dir(None);
     let from = super::spoken::From {
         talk: peer.talk.as_deref(),
         background: peer.background,
         board: board.as_deref(),
+        config: config.as_deref(),
     };
     super::spoken::press(db, h, gate, &from, ask, crate::cmd_job::now())
 }
