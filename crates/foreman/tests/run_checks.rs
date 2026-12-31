@@ -1,5 +1,5 @@
 //! 跑檢查那一格（`run-checks`）：在控制程式那份跑假的檢查腳本，演判定表的七種情況，各走到該走的地方；
-//! 挑一部分過了接著跑全套、改到沒列的路徑全跑、重跑的回報怎麼算數、測試途中改 HEAD 或已追蹤的檔不算過、
+//! 挑一部分過了就交出去、挑的那部分沒測到東西才接著跑全套、改到沒列的路徑全跑、重跑的回報怎麼算數、測試途中改 HEAD 或已追蹤的檔不算過、
 //! 專案登記的腳本讀主分支那版、被砍在每個小步驟之間換執行編號重來結果一樣、腳本留給 GitHub 的關名記進結果。
 //! 給不給腳本「可以只查語法」的開關：專案公開、步驟表有等檢查與合併兩格才給；私人、問不到、看不懂、單獨重跑都不給，
 //! 外面剛好設了也漏不進去，原因寫進執行資料夾。合併那格的補跑不給在 `github_left.rs`。
@@ -306,7 +306,7 @@ fn checks_that_touch_watched_files_stop() {
 }
 
 #[test]
-fn pick_chooses_some_then_the_full_set_and_unlisted_paths_run_everything() {
+fn pick_runs_only_the_picked_unless_it_tests_nothing_and_unlisted_paths_run_everything() {
     let r = rig("pick");
     let pick = |o: &mut ProgramOrder| {
         o.pick = vec![OrderPick {
@@ -315,6 +315,20 @@ fn pick_chooses_some_then_the_full_set_and_unlisted_paths_run_everything() {
         }];
     };
     r.change(3, "web/a.js", "改畫面\n");
+    // 挑一部分那輪過了：交出去，不跑全套；存的是挑一部分那次（不算整套跑過）。
+    r.plan(&[line(0, &rep(9, &[], &["s"])), line(0, &rep(214, &[], &[]))]);
+    let mut o = r.order(9);
+    pick(&mut o);
+    let done = r.go(&o);
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "{done:?}"
+    );
+    assert_eq!(r.file("checks-1").as_deref(), Some("web"));
+    assert_eq!(r.file("n").as_deref(), Some("1\n"), "只跑一輪");
+    assert_eq!(done.report.unwrap().total, 9);
+    assert!(!done.checks.unwrap().full);
+
     // 挑一部分那輪共 0 個（那一類剛好沒測試）不停，接著跑全套；存的總數是全套那次。
     r.plan(&[line(0, &rep(0, &[], &[])), line(0, &rep(214, &[], &["s"]))]);
     let mut o = r.order(10);
@@ -327,6 +341,23 @@ fn pick_chooses_some_then_the_full_set_and_unlisted_paths_run_everything() {
     assert_eq!(r.file("checks-1").as_deref(), Some("web"));
     assert_eq!(r.file("checks-2").as_deref(), Some(""), "第二輪是全套");
     assert_eq!(done.report.unwrap().total, 214);
+    assert!(done.checks.unwrap().full);
+
+    // 挑一部分那輪全部跳過：跟共 0 個一樣等於沒測，接著跑全套。
+    r.plan(&[
+        line(0, &rep(2, &[], &["a", "b"])),
+        line(0, &rep(30, &[], &[])),
+    ]);
+    let mut o = r.order(13);
+    pick(&mut o);
+    let done = r.go(&o);
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "{done:?}"
+    );
+    assert_eq!(r.file("n").as_deref(), Some("2\n"), "挑的那輪加全套共兩次");
+    assert_eq!(r.file("checks-2").as_deref(), Some(""), "第二輪是全套");
+    assert_eq!(done.report.unwrap().total, 30);
     assert!(done.checks.unwrap().full);
 
     // 挑一部分那輪就紅：不跑全套，直接退回。
@@ -2101,7 +2132,7 @@ impl Walk {
 }
 
 /// 改了哪裡先跑哪種只看專案登記的：流程檔那格寫了 `pick`、專案沒登記，照樣一次跑全部；
-/// 專案登記了，先跑對到的那種、過了再跑全部。
+/// 專案登記了，只跑對到的那種，過了就交出去、不再跑全部。
 #[test]
 fn the_registered_picks_count_and_the_ones_in_the_table_do_not() {
     let table = TABLE.replace(
@@ -2123,7 +2154,7 @@ fn the_registered_picks_count_and_the_ones_in_the_table_do_not() {
         );
     for (name, picks, want) in [
         ("pick-none", None, vec![""]),
-        ("pick-set", Some("on-project"), vec!["on-project", ""]),
+        ("pick-set", Some("on-project"), vec!["on-project"]),
     ] {
         let mut w = walk_on(name, &table, changes_web);
         let project = w.f.reader().project("foreman").unwrap().unwrap();
