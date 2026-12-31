@@ -951,13 +951,18 @@ fn serve(
                 let result = apply::conclusion::write_seen(&mut conn, clock(), &w);
                 out.answer(&mut conn, reply, result, |v| vec![job_changed(w.job, *v)]);
             }
+            // 結束了發那件的通知；沒結束但停在收尾的叫畫面整頁重抓（卡上還差幾件、從沒交代變成還在談都要換）；其他不發。
             Request::SortSaid(w, reply) => {
                 let result = sorted::write_sorted(&mut conn, clock(), &w);
-                out.answer(&mut conn, reply, result, |_| Vec::new());
+                out.answer(&mut conn, reply, result, |d| {
+                    settle_told(w.job, d.done, d.at_wrap_up)
+                });
             }
             Request::SettledTo(w, reply) => {
                 let result = apply::settled::write_settled(&mut conn, clock(), &w);
-                out.answer(&mut conn, reply, result, |_| Vec::new());
+                out.answer(&mut conn, reply, result, |d| {
+                    settle_told(w.job, d.done, d.at_wrap_up)
+                });
             }
             Request::Leftover(w, reply) => {
                 let result = apply::leftovers::write(&mut conn, clock(), &w);
@@ -1335,6 +1340,15 @@ impl Out<'_> {
 
 fn job_changed(job: JobId, version: i64) -> Changed {
     Changed::Job { job, version }
+}
+
+/// 分類、交代存完要發的通知：讓停在收尾的結束了（`done` 是結束後的版本）發那件；還停在收尾發整頁；其他不發。
+fn settle_told(job: JobId, done: Option<i64>, at_wrap_up: bool) -> Vec<Changed> {
+    match done {
+        Some(v) => vec![job_changed(job, v)],
+        None if at_wrap_up => vec![Changed::Page],
+        None => Vec::new(),
+    }
 }
 
 /// 寫 `job`，並看它的統籌工作與它底下的有沒有跟著變：照統籌工作的勾過了計畫，兩邊同一筆一起變（`store/grant.rs`）。

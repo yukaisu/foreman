@@ -867,6 +867,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `WordsWaiting` | 按了就會合進去，你在〔對話〕說的話卻還有沒有 AI 照做、也沒帶你看過哪一句（`foreman job retry`） | 畫面收不到：網頁送的回 `stale`，重抓就看得到新的那句 |
 | `Unsorted` | 按了就會合進去，你在〔對話〕說的話卻有 AI 讀過、沒有人分過談定了沒的，也沒帶你看過哪一句（`foreman job retry`） | 畫面收不到：同上 |
 | `StillTalking` | 按了就會合進去，卻還有你說過、沒談定的事 | 做不了：`refused`＋`told`，`raw` 寫是哪幾件、怎麼談定 |
+| `SettledLeft` | 要結束這件（收尾核准、統籌按〔結束這件〕），你談定的事卻還有沒交代去處的 | 做不了：`refused`＋`told`，`raw` 寫是哪幾件、在編輯器貼哪一句補、補完會怎樣 |
 | `LeftoversOpen` | 還有剩下的事沒處理，就要放棄、併進別件或核准收尾 | 做不了：`refused`＋`failed`，`raw` 寫還有幾件 |
 | `NoSuchLeftover`、`NoSuchBlock`、`LeftoverSettled`、`BadLeftover` | 處理一件剩下的事不收：沒有那件、沒有那一塊、已經處理過、變成的那件工作不行 | 做不了：`refused`＋`failed`（現在還沒有按鈕會送） |
 | `NoMainline` | 看不出工作掛在哪條主線：沒寫、專案也沒對到，或寫的名單上沒有 | 回 `refused`、`told`，原文是給使用者看的整句，畫面照寫 |

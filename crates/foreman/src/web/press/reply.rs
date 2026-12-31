@@ -55,10 +55,11 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::NoSuchBlock(_)
         | StoreError::LeftoverSettled(_)
         | StoreError::BadLeftover { .. } => failed(),
-        // 不能這樣放著等、〔新增工作〕〔升級成子專案〕不收、還有沒談定的不能合：整句就是給使用者看的，畫面照寫。
+        // 不能這樣放著等、〔新增工作〕〔升級成子專案〕不收、還有沒談定的不能合、談定的沒交代不能結束：整句就是給使用者看的，畫面照寫。
         StoreError::WaitRefused { why, .. }
         | StoreError::LaneRefused(why)
-        | StoreError::StillTalking(why) => refused("told", why),
+        | StoreError::StillTalking(why)
+        | StoreError::SettledLeft(why) => refused("told", why),
         StoreError::NoMainline { .. } => refused("told", &e.to_string()),
         // 拿到編輯器改、還沒交還：整句寫哪時拿走、到編輯器說哪兩句。只有時間，併不進上面那支。
         StoreError::Lent { .. } => refused("told", &e.to_string()),
