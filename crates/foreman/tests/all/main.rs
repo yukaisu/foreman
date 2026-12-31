@@ -108,6 +108,8 @@ mod cli_table;
 mod cli_takeover;
 #[path = "../cli_walk.rs"]
 mod cli_walk;
+#[path = "../code_loan.rs"]
+mod code_loan;
 #[path = "../conclusion.rs"]
 mod conclusion;
 #[path = "../control_lines.rs"]
