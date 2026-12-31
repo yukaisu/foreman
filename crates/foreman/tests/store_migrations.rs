@@ -276,7 +276,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "058_spoken",
-        "cbe1b0229e028c3a0b4af7b904795062f2cd0e1beaf633f24938d7319ad0808a",
+        "7cea98760bd053a7efe1c2555f247df54e1006360efb50cdafcb718a7e8c7031",
     ),
 ];
 

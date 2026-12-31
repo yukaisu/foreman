@@ -63,11 +63,9 @@ pub fn asker(stream: &UnixStream) -> Result<Peer, String> {
 }
 
 /// 環境裡的 Claude Code 設定資料夾，規則同 `worker::editor::config_dir`。
-fn config_of(env: &HashMap<String, OsString>) -> Option<PathBuf> {
-    match env.get("CLAUDE_CONFIG_DIR") {
-        Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
-        _ => Some(PathBuf::from(env.get("HOME")?).join(".claude")),
-    }
+/// 讀的是連進來那支程式的環境，不是控制程式自己的：兩邊設的資料夾可以不同。
+pub fn config_of(env: &HashMap<String, OsString>) -> Option<PathBuf> {
+    crate::worker::editor::config_dir_in(&|name| env.get(name).cloned())
 }
 
 /// 拿連進來那支程式的 pidfd。

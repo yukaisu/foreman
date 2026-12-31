@@ -14,7 +14,7 @@ use foreman::inbox::spoken::{From, press};
 use foreman::inbox::wire::PressAsk;
 use foreman::store::codes::label;
 use foreman::store::read::Reader;
-use foreman::store::spoken::{BUTTONS, SpokenWrite, ticket};
+use foreman::store::spoken::{BUTTONS, NOT_LISTED, No, SpokenWrite, ticket};
 use foreman::store::{Actor, HistoryRow, JobId, Millis, Read, StoreError};
 use foreman::web::data;
 use foreman::web::press::{once_gated, table};
@@ -490,7 +490,7 @@ fn a_new_version_after_he_heard_it_is_refused() {
     s.pass(a);
     refused(
         s.press(a, "plan_approve", "可以", Some(&old)),
-        "內容變了，跟你講給使用者聽的不是同一版，重講一次",
+        No::Changed.why(),
     );
     // 上一版時說的退回，這一版不能拿來用。
     s.show(a);
@@ -509,7 +509,7 @@ fn a_new_version_after_he_heard_it_is_refused() {
     s.pass(a);
     refused(
         s.press(a, "plan_return", "第二點改掉", None),
-        "使用者這句是在現在這一版出來之前說的",
+        No::BeforeThis.why(),
     );
     let pressed = |all: &[HistoryRow]| {
         (all.iter())
@@ -534,10 +534,7 @@ fn the_small_fix_start_is_not_pressed_for_you_even_with_everything_right() {
     let t = s.tell(a, "direction_ok", "");
     s.you("可以");
     let before = s.history(a);
-    refused(
-        s.press(a, "direction_ok", "可以", Some(&t)),
-        "這一關不能代按",
-    );
+    refused(s.press(a, "direction_ok", "可以", Some(&t)), NOT_LISTED);
     assert_eq!(s.history(a).len(), before.len(), "不收卻寫了");
 
     // 第二道：直接拿核對過的一列走網頁那條路。
@@ -566,7 +563,7 @@ fn the_small_fix_start_is_not_pressed_for_you_even_with_everything_right() {
     );
     assert_eq!(done, None, "{reply}");
     // 回的是代按不收、原因跟名單那一道同一句（不是「請到網頁按」那種畫面收不到的錯）。
-    assert_eq!(reply["why"], "這一關不能代按", "{reply}");
+    assert_eq!(reply["why"], NOT_LISTED, "{reply}");
     assert_eq!(s.history(a).len(), before.len(), "不收卻寫了");
     // 同一段程式、網頁自己按的照收：擋的是代按，不是這一顆壞了。
     let (reply, done) = once_gated(&s.w.db, &s.w.h, &Gate::new(true), &all, ago(s.minute));
@@ -669,13 +666,13 @@ fn another_open_job_on_the_old_board_makes_a_bare_yes_ambiguous() {
     s.you("好");
     refused(
         s.press(a, "direction_ok", "好", Some(&t)),
-        "看不出使用者這句講的是哪一件，問他是哪一件",
+        No::WhichOne.why(),
     );
     let t = s.tell(a, "direction_ok", "");
     s.you("C1070 可以合了");
     refused(
         s.press(a, "direction_ok", "C1070 可以合了", Some(&t)),
-        "看不出使用者這句講的是哪一件，問他是哪一件",
+        No::WhichOne.why(),
     );
     // 不知道舊看板在哪（控制程式沒開），資料檔沒有的編號都當成還沒結束。
     s.board = None;
@@ -683,7 +680,7 @@ fn another_open_job_on_the_old_board_makes_a_bare_yes_ambiguous() {
     s.you("好");
     refused(
         s.press(a, "direction_ok", "好", Some(&t)),
-        "看不出使用者這句講的是哪一件，問他是哪一件",
+        No::WhichOne.why(),
     );
     assert_eq!(s.history(a).len(), before, "不收卻寫了");
 
@@ -833,6 +830,21 @@ fn the_command_turns_away_everyone_but_the_front_tab_ai() {
         .unwrap()
         .to_string();
     assert_eq!(t, s.ticket(a, "plan_approve"), "{look}");
+    // 接手最後附的也是同一張票，送出那行帶的就是它。
+    let o = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(["job", "takeover", &job, "--db", db.to_str().unwrap()])
+        .env("HOME", &dir)
+        .env("FOREMAN_TEST_AS", "editor")
+        .output()
+        .unwrap();
+    let took = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert_eq!(o.status.code(), Some(0), "{took}");
+    assert!(took.contains("## 替他按"), "{took}");
+    assert!(
+        took.contains(&format!("plan_approve --ticket {t} ")),
+        "{took}"
+    );
+    assert!(took.lines().any(|l| l == format!("代按票：{t}")), "{took}");
 
     s.round();
     s.you(&format!("接手 {a}"));

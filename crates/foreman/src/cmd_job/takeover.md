@@ -70,7 +70,7 @@
 ---- send-back
 - 他說要改哪裡，才跑 `{job} retry {id} --seen {seen} --send-back "<他的話>"`，那句會交給前面那格的 AI。
 ---- merge
-- 停在合併那格沒做完，接下來由他在面板按：{buttons}。只有退回 PR 能照最前面那條代按。
+- 停在合併那格沒做完，接下來由他在面板按：{buttons}。這時沒有停在等他按的關卡，不能代按。
 ---- press-merge
 - 接下來由他在面板按：{buttons}。
 ---- child-cancelled

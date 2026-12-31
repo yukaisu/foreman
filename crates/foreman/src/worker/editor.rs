@@ -13,6 +13,7 @@
 
 use crate::read_file::{RUN_FILE_MAX, read_regular, text};
 use serde_json::Value;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// 程式起的 Claude Code 的 `entrypoint`；這種不算「你開著」（就是控制程式自己或別的程式）。
@@ -31,12 +32,18 @@ pub enum Editor {
 
 /// Claude Code 的設定資料夾：AI 環境或這支程式的 `CLAUDE_CONFIG_DIR`，沒設是 `~/.claude`。找不到家目錄回空的。
 pub fn config_dir(ai_env: Option<&str>) -> Option<PathBuf> {
-    match ai_env
-        .map(str::to_string)
-        .or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok())
-    {
+    config_dir_in(&|name| match (name, ai_env) {
+        ("CLAUDE_CONFIG_DIR", Some(dir)) => Some(OsString::from(dir)),
+        _ => std::env::var_os(name),
+    })
+}
+
+/// 照 `env` 給的環境認設定資料夾：`CLAUDE_CONFIG_DIR` 有設（不是空字串）照它，不然是 `HOME` 底下的 `.claude`；
+/// 兩個都沒有回空的。別支程式的環境（走通道連進來的那支）也用這條，規則只寫這一份。
+pub fn config_dir_in(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    match env("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
-        _ => Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude")),
+        _ => Some(PathBuf::from(env("HOME")?).join(".claude")),
     }
 }
 

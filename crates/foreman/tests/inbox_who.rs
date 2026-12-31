@@ -405,3 +405,34 @@ fn the_channel_knows_which_editor_talk_is_asking() {
     let (code, said) = sort(Some(THERE), theirs);
     assert_eq!(code, Some(0), "{said}");
 }
+
+/// 走通道代按時，設定資料夾照連進來那支程式的環境認（`peer::config_of`），不照控制程式自己的：
+/// 有設 `CLAUDE_CONFIG_DIR` 照它；設成空字串或沒設，用那邊的 `HOME` 底下的 `.claude`；兩個都沒有回空的。
+#[test]
+fn the_config_folder_comes_from_the_caller() {
+    use foreman::inbox::peer::config_of;
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+    let env = |pairs: &[(&str, &str)]| -> HashMap<String, OsString> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), OsString::from(v)))
+            .collect()
+    };
+    type Env<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(Env, Option<&str>); 4] = [
+        (
+            &[("CLAUDE_CONFIG_DIR", "/his/claude"), ("HOME", "/home/his")],
+            Some("/his/claude"),
+        ),
+        (
+            &[("CLAUDE_CONFIG_DIR", ""), ("HOME", "/home/his")],
+            Some("/home/his/.claude"),
+        ),
+        (&[("HOME", "/home/his")], Some("/home/his/.claude")),
+        (&[], None),
+    ];
+    for (pairs, want) in cases {
+        assert_eq!(config_of(&env(pairs)), want.map(PathBuf::from), "{pairs:?}");
+    }
+}
