@@ -3312,6 +3312,62 @@ fn judged_table() -> String {
         .replace(wait, &format!("{review}{wait}"))
 }
 
+/// 跑檢查那格只查了排版和語法（留了關給 GitHub），GitHub 又沒把留給它的跑完：等檢查那格先放行、不回答，
+/// 合併那格的派工單帶著還沒答的那一條；按了〔合併〕在這台補跑過才合，合了之後那一條變成達到，證據寫在這台跑完。
+#[test]
+fn a_condition_left_open_by_the_ci_step_is_answered_by_the_merge() {
+    let mut r = Rig::new("ghf-answer-at-merge");
+    // 第一次（跑檢查那格）留 `rust (1)` 給 GitHub；之後（合併那格補跑）整套跑。假 GitHub 只列 `test`，`rust (1)` 一直沒出現。
+    let count = r.site.dir.join("checks-ran");
+    let script = format!(
+        "#!/bin/sh\nn=$(cat '{c}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{c}'\n\
+         left=; [ $n -eq 1 ] && left=',\"left\":[\"test\",\"rust (1)\"]'\n\
+         printf '{{\"format\":1,\"total\":5,\"red\":[],\"skipped\":[]%s}}' \"$left\" > \"$FOREMAN_REPORT\"\n",
+        c = count.display()
+    );
+    r.site
+        .on_main("checks", &[("check.sh", Some(script.as_bytes()))]);
+    let mut project = r.site.project();
+    project.checks = Some("check.sh".to_string());
+    r.h.set_project(project, By::Program).unwrap();
+    store_common::mark_checked(&r.db, "demo");
+    let table = snap_of(&judged_table());
+    r.publish_snap(table.clone());
+    let job = r.open_with(table);
+    r.until_gate(job, "approve-merge");
+    assert_eq!(r.calls("merged "), 0);
+    let ran = || std::fs::read_to_string(&count).unwrap().trim().to_string();
+    assert_eq!(ran(), "1", "等檢查那格不該在這台跑");
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    assert_eq!(
+        (r.calls("merged "), ran().as_str()),
+        (1, "2"),
+        "補跑一次才合"
+    );
+
+    let runs = std::fs::read_dir(foreman::cmd_run::runs_dir(&r.db)).unwrap();
+    let carried: Vec<bool> = runs
+        .filter_map(|d| {
+            program_message::read_order(&d.unwrap().path())
+                .ok()
+                .flatten()
+        })
+        .filter(|o| o.action == "merge")
+        .map(|o| o.workspace.unwrap().github.unwrap().waiting.is_some())
+        .collect();
+    assert_eq!(carried, [true], "合併那格的派工單沒帶還沒答的條件");
+    let reader = Reader::open(&r.db).unwrap();
+    let panel = data::panel(&reader, Ask::Job(job), cmd_job::now()).unwrap();
+    let items = &panel["panel"]["criteria"]["items"];
+    assert_eq!(items[1]["verdict"], "met", "{items}");
+    let evidence = items[1]["evidence"].as_str().unwrap();
+    assert!(
+        evidence.contains("GitHub 沒有跑，合併前在這台電腦跑完"),
+        "{evidence}"
+    );
+}
+
 /// 審的 AI 看不到檢查結果：不停下來問，等檢查那格查到兩邊都過，那一條變成達到。
 /// 開著〔做到好〕的自己合；沒開的停在〔合併〕，那時面板上就看得到。
 #[test]

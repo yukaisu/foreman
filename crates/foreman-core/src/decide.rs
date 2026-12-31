@@ -56,8 +56,8 @@ use crate::criteria::{self, Criteria, Judged, Locked, Report, Verdict};
 use crate::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use crate::place::Place;
 use crate::table::{
-    Body, CI_FILES, CONCLUSION, FactSource, OUTSIDE, OVER_SIZE, Op, Step, Table, Value, WAIT_CI,
-    WRAP_UP, ci_answers,
+    Body, CI_FILES, CONCLUSION, FactSource, MERGE, OUTSIDE, OVER_SIZE, Op, Step, Table, Value,
+    WAIT_CI, WRAP_UP, ci_answers,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1876,7 +1876,7 @@ impl<'a> Walk<'a> {
             });
             self.keep_draft(trimmed(items));
         }
-        // 等檢查那格回答的「只差檢查有沒有過」。等的時候條件被改了就對不上：不記、照過，不拿新條件配舊的判定。
+        // 等檢查（或合併）那格回答的「只差檢查有沒有過」。等的時候條件被改了就對不上：不記、照過，不拿新條件配舊的判定。
         if self.answers_checks(s)?
             && let (Some(j), Some(l)) = (&report.judged, &self.job.criteria.locked)
             && j.version == l.version
@@ -1901,9 +1901,11 @@ impl<'a> Walk<'a> {
         })
     }
 
-    /// 第 `s` 格是不是等檢查：程式格子只有它交逐條結果（回答只差檢查結果的那幾條）。
+    /// 第 `s` 格是不是由程式回答只差檢查結果那幾條的格子：等檢查那格，與合併那格（等檢查先放行、合併前才在這台跑測試的，
+    /// 合了之後由它回答）。程式格子只有這兩種交逐條結果；不收合併那格的話，PR 已經合了，工作卻卡在合併。
     fn answers_checks(&self, s: usize) -> Result<bool, Refusal> {
-        Ok(matches!(&self.step(s)?.body, Body::Program { action, .. } if action == WAIT_CI))
+        Ok(matches!(&self.step(s)?.body, Body::Program { action, .. }
+            if action == WAIT_CI || action == MERGE))
     }
 
     /// 交的條件與逐條結果哪裡跟表、跟鎖住的條件對不上；對得上回 `None`。

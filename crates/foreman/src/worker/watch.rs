@@ -2331,6 +2331,11 @@ impl<V: Services> Watcher<V> {
                 if action == github::WAIT_CI {
                     order.waiting = self.waiting(r)?;
                 }
+                // 合併那格只帶還沒答的（等檢查那格先放行、合併前才在這台跑測試的）：合了之後由它回答。
+                if action == github::MERGE {
+                    let open = |c: &Check| c.by_checks.is_some() && c.verdict != Verdict::Met;
+                    order.waiting = self.waiting(r)?.filter(|j| j.checks.iter().any(open));
+                }
                 // 只有開 PR 那格寫進內文，別格不帶。
                 if action == github::OPEN_PR {
                     order.issue = r.row.issue;

@@ -77,6 +77,7 @@ use super::super::{BackgroundDone, Watched};
 use super::local_pass::{Gap, Stand};
 use super::no_ci::{self, Look};
 use super::no_machine::{Known, settle};
+use super::only_checks::{self, Relied};
 use super::push::{remote_head, work_branch};
 use super::wait_ci::Ci;
 use super::{
@@ -169,6 +170,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     let mut rounds: Vec<Round> = Vec::new();
     let mut last = Last::default();
     let mut again = false;
+    // 這次執行下過合併的那一版與當時靠哪一邊判過：合了之後回答只差檢查結果的條件（`only_checks::after_merge`）。
+    // 下了合併、再查一次剛好斷線、下一輪才看到已合併的也算這次執行。
+    let mut merging: Option<(String, Relied)> = None;
     let outcome = retrying(&ctx, "合併", mark, |mark| {
         let n = pr.number.to_string();
         // 起點也在這裡校正：上次重跑檢查被砍、GitHub 又自己綠了的，這裡不會再跑檢查，不校正的話合完要交接才停。
@@ -384,13 +388,13 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             }
             other => Ok(other),
         };
-        let ci = match ci {
-            Ok(ci) => ci,
+        let (ci, relied) = match ci {
+            Ok(ci) => (ci, Relied::Github),
             Err(gap) => {
                 let fresh = last.pass.as_ref();
                 match local_pass::stand_in(&ctx, pr.number, &at, &gap, fresh, &mut posted, mark)? {
                     Stand::Step(step) => return Ok(step),
-                    Stand::Green => Ci::Green,
+                    Stand::Green => (Ci::Green, Relied::Here),
                     // `Red` 走不到：派工單不帶沒過的那欄（`watch.rs`）。帶了會一直重跑到時限，不會合。`Later` 只給等檢查那格。
                     // 過了也只回「等一輪」：跑了很久，手上的檢查、主分支都舊了，下一輪整個重問才留言、才合。
                     Stand::Rerun | Stand::Red(_) | Stand::Later => {
@@ -473,6 +477,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             ),
         );
         mark("merge:checked")?;
+        merging = Some((at.clone(), relied));
         let out = ctx.gh.call(
             &[
                 "pr",
@@ -525,13 +530,21 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             pr.number
         )))
     })?;
+    let judged = match (&outcome, merging, &ctx.gh_order.waiting) {
+        (ProgramOutcome::Passed { pr: Some(p), .. }, Some((at, relied)), Some(waiting))
+            if p.state == MERGED && p.head == at =>
+        {
+            only_checks::after_merge(waiting, relied, &at)
+        }
+        _ => None,
+    };
     Ok(BackgroundDone {
         outcome,
         report: last.report,
         checks: last.checks,
         probe: None,
         ci: None,
-        judged: None,
+        judged,
         watched: Watched {
             changed: last.changed,
             compared: keeper.compared(),

@@ -7,6 +7,9 @@
 //! 3. GitHub 沒有跑（綠是靠這台電腦判的），條件點名的指令卻說是 GitHub 跑到的 → 停下。
 //! 4. 其餘 → 標了的那幾條都改成達到，標記留著：合併那格退回這裡時照新的那一版再問一次，不沿用上次的。
 //!
+//! 等檢查那格先放行、測試要到合併前才在這台跑的（`Stand::Later`）：那格不回答，合併那格這次執行自己合了之後才回答（`after_merge`），
+//! 證據照實寫靠 GitHub 全綠還是這台補跑。
+//!
 //! 保護不到：審的 AI 說「某個檢查會跑到這個指令」是不是真的（README〈AI 逐條判完成條件〉）。
 
 use super::local_pass::{Not, counts, just_failed, usable};
@@ -83,6 +86,40 @@ pub(super) fn answer(
         }
     }
     Ok(Answer::Met(judged))
+}
+
+/// 合併那格這次執行自己合的那一版，檢查是靠哪一邊判過的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Relied {
+    /// GitHub 全綠（留給它的每一台都綠，`left.rs`）。
+    Github,
+    /// GitHub 沒跑，這台電腦跑過同樣內容的整套檢查（合併那格補跑的、或先前就跑過的）。
+    Here,
+}
+
+/// 合併那格這次執行自己合了之後，回答還沒答的那幾條（等檢查那格先放行、合併前才補跑，`Stand::Later`）：
+/// 標了只差檢查結果、還不是達到的都改成達到，證據照實寫靠哪一邊。`at` 是合的那一版。都答過了回 `None`，不用交。
+/// 一進來就看到已經合了的（使用者自己在 GitHub 合、合完被中斷重來）不叫這裡：看不出當時靠哪一邊，條件留著。
+pub(super) fn after_merge(waiting: &Judged, relied: Relied, at: &str) -> Option<Judged> {
+    let open = |c: &Check| c.by_checks.is_some() && c.verdict != Verdict::Met;
+    if !waiting.checks.iter().any(open) {
+        return None;
+    }
+    let at = short(at);
+    let seen = match relied {
+        Relied::Github => format!("檢查全過。合併的那一版（{at}）測試在 GitHub 全過。"),
+        Relied::Here => format!(
+            "檢查全過。合併的那一版（{at}）GitHub 沒有跑，合併前在這台電腦跑完專案登記的檢查。"
+        ),
+    };
+    let mut judged = waiting.clone();
+    for c in &mut judged.checks {
+        if let Some(b) = &c.by_checks {
+            c.verdict = Verdict::Met;
+            c.evidence = format!("{seen}{}", b.say());
+        }
+    }
+    Some(judged)
 }
 
 /// 等檢查那格這次不回答（使用者自己先在 GitHub 上合併了、GitHub 沒跑要等合併那格補跑）：上次（合併那格退回來之前）答過「達到」的改回看不出來：

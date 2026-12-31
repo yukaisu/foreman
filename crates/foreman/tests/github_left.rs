@@ -9,7 +9,10 @@
 
 mod workspace_common;
 
+use foreman::engine::program::BackgroundDone;
+use foreman::engine::program::github::merge;
 use foreman::engine::program::message::{LocalRed, ProgramOrder, ProgramOutcome};
+use foreman_core::criteria::{ByChecks, Check, Judged, Verdict};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use workspace_common::no_machine::{Desk, GATES, Scene, ready};
@@ -107,6 +110,14 @@ impl Rig {
         github.local_only = self.waited && gate == "merge";
         github.left = self.left.clone();
         order
+    }
+
+    /// 合併那格帶著還沒答的條件（`waiting`）走完，交回整份結果（看得到 `judged`）。
+    fn merge_with(&mut self, waiting: Judged) -> BackgroundDone {
+        let mut order = self.order_for("merge", false, None);
+        let github = order.workspace.as_mut().unwrap().github.as_mut().unwrap();
+        github.waiting = Some(waiting);
+        merge::run(&order, &mut |_| Ok(())).unwrap()
     }
 
     fn act(&mut self, gate: &str) -> ProgramOutcome {
@@ -411,4 +422,100 @@ fn a_check_with_the_same_name_from_elsewhere_does_not_stand_for_a_skipped_job() 
             r.goes(gate, &Want::NotRun("rust (2)"), case);
         }
     }
+}
+
+/// 兩條：第 1 條達到，第 2 條只差檢查結果。`second` 是第 2 條現在的判定（等檢查那格先放行、收回的是看不出來）。
+fn waiting(second: Verdict) -> Judged {
+    Judged {
+        version: 1,
+        checks: vec![
+            Check {
+                verdict: Verdict::Met,
+                evidence: "看了 a.rs:3".to_string(),
+                by_checks: None,
+            },
+            Check {
+                verdict: second,
+                evidence: "只差檢查有沒有過；GitHub 沒有跑這一版，合併前會在這台跑完。".to_string(),
+                by_checks: Some(ByChecks {
+                    rest: "fmt 與 clippy 都跑過".to_string(),
+                    runs: Vec::new(),
+                }),
+            },
+        ],
+    }
+}
+
+/// 合了，回第 2 條的證據；第 1 條一字不動。
+fn answered(done: &BackgroundDone, was: &Judged) -> String {
+    assert_eq!(pr_of(&done.outcome).state, "merged", "{done:?}");
+    let judged = done.judged.clone().expect("合了之後沒回答");
+    assert_eq!(judged.checks[0], was.checks[0], "沒標的不動");
+    assert_eq!(judged.checks[1].verdict, Verdict::Met);
+    judged.checks[1].evidence.clone()
+}
+
+/// 等檢查那格先放行、條件沒回答也走得到合併：在這台補跑過了才合，合了之後回答，證據寫 GitHub 沒跑、在這台跑完。
+#[test]
+fn unanswered_criteria_get_an_answer_after_the_run_here() {
+    let mut r = rig("answer-here");
+    r.waited = true;
+    r.long_ago();
+    r.show(rows(&[
+        ("test", "SUCCESS"),
+        ("rust (1)", "SUCCESS"),
+        ("rust (2)", "SKIPPED"),
+    ]));
+    let was = waiting(Verdict::CantTell);
+    let done = r.merge_with(was.clone());
+    let said = answered(&done, &was);
+    assert!(
+        said.contains("GitHub 沒有跑，合併前在這台電腦跑完"),
+        "{said}"
+    );
+    assert_eq!((r.d.merges(), r.ran()), (1, 1));
+}
+
+/// 放行之後 GitHub 才全綠：合併那格照 GitHub 的結果合，條件照樣有答案，證據寫測試在 GitHub 全過。
+#[test]
+fn unanswered_criteria_get_an_answer_when_github_turns_green() {
+    let mut r = rig("answer-github");
+    r.waited = true;
+    r.show(rows(&[
+        ("test", "SUCCESS"),
+        ("rust (1)", "SUCCESS"),
+        ("rust (2)", "SUCCESS"),
+    ]));
+    let was = waiting(Verdict::CantTell);
+    let done = r.merge_with(was.clone());
+    let said = answered(&done, &was);
+    assert!(said.contains("測試在 GitHub 全過"), "{said}");
+    assert_eq!(r.ran(), 0, "GitHub 全過不用在這台跑");
+}
+
+/// 放行之後使用者自己先在 GitHub 合了：合併那格看不出當時靠哪一邊，不回答，條件不能變成達到。
+/// 等檢查那格已經答過的（都是達到）合併那格也不重答。
+#[test]
+fn merged_by_hand_or_already_answered_is_not_answered_again() {
+    let mut r = rig("answer-by-hand");
+    r.waited = true;
+    let head = r.d.head();
+    r.d.site.hub_set(|st| {
+        st.prs[0].state = "MERGED".to_string();
+        st.prs[0].merged_head = Some(head);
+    });
+    let done = r.merge_with(waiting(Verdict::CantTell));
+    assert_eq!(pr_of(&done.outcome).state, "merged", "{done:?}");
+    assert_eq!(done.judged, None, "使用者自己合的被寫成達到");
+    assert_eq!(r.ran(), 0);
+
+    let mut r = rig("answer-done");
+    r.show(rows(&[
+        ("test", "SUCCESS"),
+        ("rust (1)", "SUCCESS"),
+        ("rust (2)", "SUCCESS"),
+    ]));
+    let done = r.merge_with(waiting(Verdict::Met));
+    assert_eq!(pr_of(&done.outcome).state, "merged", "{done:?}");
+    assert_eq!(done.judged, None, "答過的又交一次");
 }
