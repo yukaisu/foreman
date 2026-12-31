@@ -78,6 +78,21 @@ pub struct TidyFailing {
     pub next_at: Option<Millis>,
 }
 
+/// 查停下原因的這一套自己連續沒查成（`Snap::checkups_failing`）：最近那次是哪件、原因，連續那幾次裡最早停下的時間。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckupFailing {
+    pub job: JobId,
+    pub title: String,
+    pub why: Option<String>,
+    /// 連續那幾次裡最早那次停下的時間：那幾次不變它就不變，畫面不會每次重抓都當成有變。
+    pub since: Millis,
+}
+
+/// 查的這一套自己連續幾次沒查成才提醒、往回看幾天。12-21～12-29 九天停下 15 次，一天不到兩次：
+/// 3 次大約一兩天內會碰到，不至於一次偶然失敗就響；最早那次滿 7 天就不算，免得一週前兩次加今天一次就響。
+pub const CHECKUP_FAILING_RUNS: usize = 3;
+pub const CHECKUP_FAILING_DAYS: Millis = 7;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnoozeRow {
     pub until: Option<Millis>,
@@ -553,6 +568,43 @@ impl<'a> Snap<'a> {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 查停下原因的這一套自己連續 `CHECKUP_FAILING_RUNS` 次沒查成（`CHECKUP_FAILING_DAYS` 天內）：最近那幾列查完的
+    /// 與算它自己的沒查出來（`fault = 'own'`）都是沒查出來才回。外面的原因與第 59 版之前記的（`fault` 是空的）
+    /// 被查詢濾掉：跳過、不打斷連續，所以斷線一小時期間停 3 件不會響。拿掉 `fault` 那個條件或 7 天 tests/checkup_flow.rs 紅。
+    pub fn checkups_failing(&self, now: Millis) -> Result<Option<CheckupFailing>, StoreError> {
+        let from = now.saturating_sub(CHECKUP_FAILING_DAYS * 86_400_000);
+        let mut stmt = self.reader.conn.prepare(
+            "SELECT c.job_id, j.title, c.state = 'gave_up', c.why, c.at \
+             FROM checkups c JOIN jobs j ON j.id = c.job_id \
+             WHERE (c.state = 'done' OR (c.state = 'gave_up' AND c.fault = 'own')) AND c.at >= ?1 \
+             ORDER BY c.at DESC, c.job_id DESC, c.run DESC LIMIT ?2",
+        )?;
+        let limit = i64::try_from(CHECKUP_FAILING_RUNS).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(rusqlite::params![from, limit], |r| {
+            Ok((
+                r.get::<_, JobId>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Millis>(4)?,
+            ))
+        })?;
+        let rows: Vec<_> = rows.collect::<Result<_, _>>()?;
+        if rows.len() < CHECKUP_FAILING_RUNS || rows.iter().any(|(_, _, failed, _, _)| !failed) {
+            return Ok(None);
+        }
+        let since = rows.iter().map(|(.., at)| *at).min().unwrap_or(now);
+        Ok(rows
+            .into_iter()
+            .next()
+            .map(|(job, title, _, why, _)| CheckupFailing {
+                job,
+                title,
+                why,
+                since,
+            }))
     }
 
     /// 還沒談完的塊，每塊帶裡面的每一件。

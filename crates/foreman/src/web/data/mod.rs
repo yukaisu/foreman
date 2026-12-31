@@ -27,7 +27,7 @@ pub use job::{named, seen};
 
 use crate::paused_work::Asked;
 use crate::store::read::{Reader, mentioned};
-use crate::store::snap::{Head, Side, Snap, TidyFailing};
+use crate::store::snap::{CHECKUP_FAILING_RUNS, CheckupFailing, Head, Side, Snap, TidyFailing};
 use crate::store::{IGNORE_PACE, JobId, Millis, Read, START_WHEN_MET, StoreError};
 use crate::upgrade_view as upgrade;
 use crate::worker::gate::Gate;
@@ -119,6 +119,10 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             let since = t.since.unwrap_or(now);
             health.push(json!({"raw": tidy_failing_raw(&t, now), "since": since}));
         }
+        // 查停下原因的這一套自己連續 3 次沒查成（7 天內，外面的原因跳過）：多半是它壞了。下一次查出來就沒了（不存進提醒表）。
+        if let Some(c) = s.checkups_failing(now)? {
+            health.push(json!({"raw": checkup_failing_raw(&c), "since": c.since}));
+        }
         // 從 7 天前那天零點算起：`since` 一天才換一次，畫面才不會每次重抓都當成「有變」整頁重畫、寫「剛剛開始」。
         let from = crate::taipei::day_start(now - (STALE_DAYS - 1) * DAY);
         let (total, stale) = s.press_days(&crate::taipei::date(from))?;
@@ -202,6 +206,16 @@ pub fn tidy_failing_raw(t: &TidyFailing, now: Millis) -> String {
     format!(
         "放棄的工作 #{}「{}」收尾還沒收完（從 {since} 起試了 {} 次，{next}）：{detail}",
         t.job, t.title, t.tries
+    )
+}
+
+/// 查停下原因的這一套連續沒查成那則：寫要看是哪一種（不咬定它壞了：它老實說沒查出來也算），接最近一次是哪件、原因原文。
+pub fn checkup_failing_raw(c: &CheckupFailing) -> String {
+    let why = c.why.as_deref().unwrap_or("沒寫原因");
+    format!(
+        "查停下原因的 AI 連續 {CHECKUP_FAILING_RUNS} 次沒查出來，要看是它自己壞了（例如 Claude Code 換版後只准讀檔那組設定起不來）\
+         還是給它的紀錄不夠；最近一次是工作 #{}「{}」：{why}",
+        c.job, c.title
     )
 }
 

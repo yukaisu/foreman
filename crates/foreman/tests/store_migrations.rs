@@ -278,6 +278,10 @@ const PINNED: &[(&str, &str)] = &[
         "058_code_loans",
         "56c1534c21c30fc7a4245bfb201d13f06e285cf0808527259925e3be8d5c9638",
     ),
+    (
+        "059_checkup_retry",
+        "906d189ff831183d5c4fd76137fe4ed36458fb53fe99bab4d8029742a172d492",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -403,6 +407,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (56, BUILT_V18),
     (57, BUILT_V18),
     (58, BUILT_V18),
+    (59, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1371,6 +1376,11 @@ UPDATE runs SET retry = '{\"format\":1,\"action\":\"merge\",\"attempt\":2,\"sinc
 UPDATE tidies SET state = 'retry', detail = '連不上', tries = 2, failing_since = 1, next_at = 4 WHERE job_id = 6;
 INSERT INTO code_loans VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '按鈕字改短', 4),
   (2, 2, 'talk-b', 4, 0, 5, NULL, NULL, NULL, NULL);
+UPDATE checkups SET why = '連不上 AI 伺服器（連線斷了）', tries = 1, next_at = 5 WHERE job_id = 14;
+INSERT INTO checkups (job_id, run, ran, state, why, at, started_at, tries, fault)
+  VALUES (5, 10, 1, 'gave_up', '查超過 20 分鐘', 3, 3, 1, 'own'),
+  (5, 11, 1, 'gave_up', '停下 30 分鐘還沒派出去', 3, NULL, 0, 'outside'),
+  (5, 12, 1, 'gave_up', '舊版記的', 3, 3, 0, NULL);
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
@@ -2080,4 +2090,30 @@ fn checkup_checks_match_the_code() {
         .map(|(v, _)| verdict_code(*v).to_string())
         .collect();
     assert_eq!(listed("verdict"), verdicts);
+}
+
+/// 第 59 版加的「沒查出來是誰的原因」CHECK 也是抄的：正本是 `Fault::ALL`（經 `Fault::code`）。
+/// 程式多一種、資料檔沒跟著加，寫進去會被拒；兩邊要一字不差。
+#[test]
+fn checkup_fault_check_matches_the_code() {
+    use foreman::store::checkup::Fault;
+    let dir = temp_dir("mig-checkup-fault");
+    drop(Writer::open(&dir.join("foreman.db"), clock()).unwrap());
+    let conn = Connection::open(dir.join("foreman.db")).unwrap();
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'checkups'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let start = "fault IN (";
+    let at = sql.find(start).unwrap_or_else(|| panic!("{sql}")) + start.len();
+    let end = at + sql[at..].find(')').unwrap();
+    let listed: Vec<String> = sql[at..end]
+        .split(',')
+        .map(|w| w.trim().trim_matches('\'').to_string())
+        .collect();
+    let codes: Vec<String> = Fault::ALL.iter().map(|f| f.code().to_string()).collect();
+    assert_eq!(listed, codes);
 }
