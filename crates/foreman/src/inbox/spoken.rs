@@ -125,19 +125,18 @@ pub fn send_back(said: &str, note: Option<&str>) -> String {
     }
 }
 
-/// 網頁那條路回的不收換成資料檔的錯。種類照回應的 `error` 與 `why` 欄（`web/press/reply.rs`），不比對整句的字。
+/// 網頁那條路回的不收換成資料檔的錯。種類照回應的 `error` 欄（`web/press/reply.rs`），不比對整句的字。
 fn refused(job: JobId, reply: &Value) -> StoreError {
     let raw = reply["raw"].as_str().unwrap_or_default();
     let no = |why: &str| StoreError::SpokenRefused {
         job,
         why: why.to_string(),
     };
-    match (reply["error"].as_str(), reply["why"].as_str()) {
-        (Some("stale"), _) => no(No::Changed.why()),
-        // 寫入那一筆不收代按（`take`、小修的〔開始〕）：只帶原因，前面的「不替使用者按」由這裡的錯再加一次。
-        (_, Some(why)) => no(why),
-        (Some("server"), _) => StoreError::Db(raw.to_string()),
-        // 面板也會擋的（判不過、不能按）：整句照給。
+    match reply["error"].as_str() {
+        Some("stale") => no(No::Changed.why()),
+        Some("server") => StoreError::Db(raw.to_string()),
+        // 寫入那一筆不收代按（`take`、小修的〔開始〕）只帶原因，面板也會擋的（判不過、不能按）是整句：都照給，
+        // 前面的「不替使用者按」由這裡的錯再加一次。
         _ => no(raw),
     }
 }

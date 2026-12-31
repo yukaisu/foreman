@@ -564,7 +564,7 @@ fn the_small_fix_start_is_not_pressed_for_you_even_with_everything_right() {
     );
     assert_eq!(done, None, "{reply}");
     // 回的是代按不收、原因跟名單那一道同一句（不是「請到網頁按」那種畫面收不到的錯）。
-    assert_eq!(reply["why"], NOT_LISTED, "{reply}");
+    assert_eq!(reply["raw"], NOT_LISTED, "{reply}");
     assert_eq!(s.history(a).len(), before.len(), "不收卻寫了");
     // 同一段程式、網頁自己按的照收：擋的是代按，不是這一顆壞了。
     let (reply, done) = once_gated(&s.w.db, &s.w.h, &Gate::new(true), &all, ago(s.minute));
