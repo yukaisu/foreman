@@ -72,7 +72,7 @@ const TESTS = {
   cli_takeover: ['README.md', `${SRC}cmd_job/`, `${SRC}store/settled.rs`, `${SRC}store/chore_home.rs`, `${SRC}store/conclusion.rs`, `${SRC}store/grant.rs`, `${SRC}store/leftovers`, `${SRC}store/probe.rs`, `${SRC}store/said.rs`, `${SRC}store/look.rs`, `${SRC}store/read.rs`, `${SRC}store/sorted.rs`, `${SRC}store/talks.rs`, `${SRC}cli.rs`, `${SRC}web/data/`, `${SRC}web/press/table.rs`, 'web/js/views.js', 'web/js/text.js', 'web/js/rows.js'],
   cli_said: [`${SRC}cmd_job/said.rs`, `${SRC}cmd_job/takeover`, `${SRC}cmd_job/talk.rs`, `${SRC}cmd_job/args.rs`, `${SRC}inbox/peer.rs`, `${SRC}inbox/serve.rs`, `${SRC}store/leftovers.rs`, `${SRC}store/sorted.rs`, `${SRC}typed.rs`],
   cli_settled: [`${SRC}cmd_job/settled.rs`, `${SRC}cmd_job/said.rs`, `${SRC}cmd_job/args.rs`, `${SRC}inbox/`, `${SRC}store/settled.rs`, `${SRC}store/sorted.rs`, `${SRC}store/mainline.rs`],
-  cli_subproject: [`${SRC}cli.rs`, `${SRC}cmd_subproject.rs`, `${SRC}guard/control.rs`, `${SRC}inbox/`, `${SRC}store/subproject.rs`, `${SRC}store/writer.rs`],
+  cli_subproject: [`${SRC}cli.rs`, `${SRC}cmd_job/`, `${SRC}cmd_subproject.rs`, `${SRC}guard/control.rs`, `${SRC}inbox/`, `${SRC}store/subproject.rs`, `${SRC}store/writer.rs`],
   cli_discuss: ['README.md', `${SRC}cmd_job/`, `${SRC}store/leftovers`, 'tables/code-change.toml', 'tables/small-fix.toml', `${SRC}cli.rs`],
   cli_help: [`${SRC}cli.rs`, `${SRC}cmd_job/args.rs`, 'examples/tables/demo-gates.toml'],
   cli_job: [

@@ -139,8 +139,7 @@ fn set(ctx: &Ctx, act: SubprojectSet) -> u8 {
         return exit::BAD_INPUT;
     }
     let (project, name) = (plain(act.project.as_str()), plain(act.name.as_str()));
-    let done =
-        Door::open(&ctx.db, cmd_job::clock()).and_then(|door| door.set_subproject(act.clone()));
+    let done = Door::open(&ctx.db, cmd_job::clock()).and_then(|door| door.set_subproject(act));
     let done = match done {
         Ok(done) => done,
         // 不知道寫了沒：再下一次也安全（同樣的再給一次是沒變）。

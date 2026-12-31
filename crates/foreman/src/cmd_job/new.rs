@@ -79,6 +79,11 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
     let Ok(moved_from) = words(moved_from.as_deref(), "舊線代號不能是空白") else {
         return 2;
     };
+    // 前後空白去掉再比名單：跟主線一樣，空白的不收。
+    let Ok(sub) = words(sub.as_deref(), "子專案（--sub）不能是空白") else {
+        return 2;
+    };
+    let sub = sub.map(|w| w.as_str().to_string());
     let Ok(purpose) = words(purpose.as_deref(), "目標（--purpose）不能是空白") else {
         return 2;
     };

@@ -60,7 +60,7 @@ fn by_title(title: &str) -> Option<&'static str> {
         .find_map(|(word, code)| (*word == kind).then_some(*code))
 }
 
-/// 標題括號裡的字（`perf(video-analyze)：…` 的 `video-analyze`），任何英文字開頭的種類都收；
+/// 標題括號裡的字（`perf(image-resize)：…` 的 `image-resize`），任何英文字開頭的種類都收；
 /// 沒括號、或開頭不是 `種類(範圍)!：` 的樣子是 `None`。子專案照這個分（`store/subproject.rs`）。
 /// 括號裡有逗號寫好幾個的整串照回，不拆。
 pub fn scope(title: &str) -> Option<&str> {
