@@ -592,6 +592,62 @@ fn a_real_tab_is_read_with_who_did_what_and_when() {
     );
 }
 
+/// AI 講完之後他點了一下（點選題的選項、建議回覆），AI 沒重講就再問，之後打的「好」不是聽完回的第一則：
+/// 答的可能是點的那件事（「第三點要改嗎」→ 點「改」→「那我改掉再交？」→「好」），不能拿來核准原本那份。
+/// 只跳了題、他沒點，照收。
+#[test]
+fn a_click_after_hearing_it_makes_a_later_yes_not_the_first_reply() {
+    let heard: Vec<&str> = REAL.lines().take(6).collect();
+    let line = |v: Value| v.to_string();
+    let at = |m: u32| format!("2026-12-31T01:{m:02}:30.000Z");
+    let ai = |m: u32, content: Value| {
+        line(
+            json!({"type": "assistant", "isSidechain": false, "uuid": format!("a{m}"), "timestamp": at(m),
+            "message": {"model": "claude-opus-5-6", "role": "assistant", "content": content}}),
+        )
+    };
+    let asked = ai(
+        5,
+        json!([{"type": "tool_use", "id": "ask-1", "name": "AskUserQuestion",
+        "input": {"questions": [{"question": "第三點要改成每天跑嗎", "options": [{"label": "改"}]}]}}]),
+    );
+    let picked = line(
+        json!({"type": "user", "isSidechain": false, "uuid": "p1", "timestamp": at(6),
+        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "ask-1", "content": "改"}]}}),
+    );
+    let suggested = line(
+        json!({"type": "user", "isSidechain": false, "uuid": "p2", "timestamp": at(6),
+        "origin": {"kind": "human"}, "promptSource": "suggestion_accepted",
+        "message": {"role": "user", "content": [{"type": "text", "text": "第三點改成每天跑"}]}}),
+    );
+    let again = ai(
+        7,
+        json!([{"type": "text", "text": "那我把第三點改掉再交？"}]),
+    );
+    let yes = line(
+        json!({"type": "user", "isSidechain": false, "uuid": "u2", "timestamp": at(8),
+        "origin": {"kind": "human"}, "promptSource": "sdk",
+        "message": {"role": "user", "content": [{"type": "text", "text": "好"}]}}),
+    );
+    let run = |name: &str, rest: &[&str]| {
+        let all: Vec<&str> = heard.iter().copied().chain(rest.iter().copied()).collect();
+        let home = Home::new(name, &(all.join("\n") + "\n"));
+        try_it(&home.scene(), approve(), "好", |_| {})
+    };
+    assert_eq!(
+        run("picked", &[&asked, &picked, &again, &yes]),
+        Err(No::WhichOne)
+    );
+    assert_eq!(
+        run("suggested", &[&suggested, &again, &yes]),
+        Err(No::WhichOne)
+    );
+    assert_eq!(
+        run("not-picked", &[&asked, &again, &yes]),
+        Ok("u2".to_string())
+    );
+}
+
 /// 不是 AI 對他說的：小幫手的、連不上時補的錯誤訊息、它自己想的。
 #[test]
 fn only_the_ai_in_this_tab_speaking_counts() {

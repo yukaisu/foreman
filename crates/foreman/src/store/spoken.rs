@@ -234,7 +234,9 @@ fn only_this(ask: &Ask, said: &Message, at: Millis, text: &str, told: Option<Mil
     if scene.queued.contains(&said.id) || others(text) {
         return false;
     }
-    let before = scene.talk.typed.iter().map(|m| scene.at(m));
+    // 他點的（建議回覆、點選題）也算回過一次：AI 講完之後他點過、沒重講就再問，那時的「好」答的可能是別的。
+    let typed = scene.talk.typed.iter().map(|m| scene.at(m));
+    let before = typed.chain(scene.clicked.iter().copied());
     let last = before.filter(|t| *t < at).max().unwrap_or(Millis::MIN);
     // 他回的要是講完之後的第一則。
     if told.is_some_and(|t| t <= last) {

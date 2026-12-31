@@ -220,6 +220,11 @@ pub struct Scene {
     /// 哪一則幾點按下送出。AI 還在忙時送出的，紀錄寫的時間會晚十幾秒，拿那個比會以為他聽完才說。
     pub sent: BTreeMap<String, Millis>,
     pub did: Vec<Did>,
+    /// 他點了、沒打字的那幾下（建議回覆、點選題的選項）幾點：不算他說的話，但算他回過一次。
+    /// AI 講完之後他點過，之後的「好」就不是聽完回的第一則（`store/spoken.rs` 的 `only_this`）。
+    pub clicked: Vec<Millis>,
+    /// 跳過的點選題（`tool_use` 的編號）：他點完的結果用這個編號對回來。
+    asks: BTreeSet<String>,
     /// 紀錄裡有一行標著背景對話。
     pub background: bool,
 }
@@ -259,7 +264,8 @@ impl Scene {
     fn take(&mut self, line: &str, seen: &mut BTreeSet<String>, human: &mut bool) {
         let has = |what: &str| line.contains(what);
         let ai = has("\"assistant\"");
-        if !ai && !has("\"human\"") && !has(TICKET) && !has("\"sessionKind\"") {
+        let answer = !self.asks.is_empty() && has("\"tool_use_id\"");
+        if !ai && !answer && !has("\"human\"") && !has(TICKET) && !has("\"sessionKind\"") {
             return;
         }
         let Ok(rec) = serde_json::from_str::<Value>(line) else {
@@ -284,6 +290,9 @@ impl Scene {
         let Some(at) = rec["timestamp"].as_str().and_then(instant) else {
             return;
         };
+        if rec["type"] == "user" && self.clicked_at(&rec) {
+            self.clicked.push(at);
+        }
         let mut add = |what: What| self.did.push(Did { at, what });
         if rec["type"] == "user" {
             // 只看 AI 真的看得到的那一欄：太長時它只看得到開頭，全文在旁邊的 `toolUseResult`。
@@ -299,6 +308,7 @@ impl Scene {
         for b in blocks(&rec) {
             if b["type"] == "tool_use" && b["name"] == "AskUserQuestion" {
                 add(What::Asked(words(&b["input"]).join("\n")));
+                self.asks.extend(b["id"].as_str().map(str::to_string));
             }
             // 連不上時 Claude Code 自己補的錯誤訊息，不是 AI 開口說的。
             let own = rec["isApiErrorMessage"] != Value::Bool(true)
@@ -308,6 +318,17 @@ impl Scene {
                 add(What::Said(text.to_string()));
             }
         }
+    }
+
+    /// 這一行是他點的：點了建議回覆，或點選題的結果。
+    fn clicked_at(&self, rec: &Value) -> bool {
+        let human = rec["origin"]["kind"] == "human";
+        let answered = |b: &&Value| {
+            b["type"] == "tool_result"
+                && (b["tool_use_id"].as_str()).is_some_and(|id| self.asks.contains(id))
+        };
+        (human && rec["promptSource"] == "suggestion_accepted")
+            || blocks(rec).iter().any(|b| answered(&b))
     }
 
     /// 這一則他幾點送出的。
