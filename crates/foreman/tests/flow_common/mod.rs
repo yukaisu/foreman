@@ -256,6 +256,7 @@ impl Services for FakeSystem {
             changed: None,
             compared: false,
             again: Vec::new(),
+            unreadable: false,
         };
         write_finish(&dir, &finish).unwrap();
         Ok(Started::Started)
@@ -473,7 +474,7 @@ impl Flow {
     pub fn stopped_because(&mut self, job: JobId) -> String {
         match self.until_it_stops(job) {
             Status::WaitingYou {
-                why: Why::Failed { reason } | Why::Broken { reason },
+                why: Why::Failed { reason } | Why::Broken { reason, .. },
                 ..
             } => reason,
             other => panic!("該停在不過或沒做完：{other:?}"),

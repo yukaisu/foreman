@@ -135,7 +135,7 @@ const OPEN_WORKSPACE: &str = "open-workspace";
 const OPEN_BRANCH: &str = "open-branch";
 use foreman_core::card::Card;
 use foreman_core::criteria::{Check, Judged, Report as AiReport, Verdict};
-use foreman_core::decide::{Event, Refusal};
+use foreman_core::decide::{Event, MergeDoubt, Refusal};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
@@ -1018,6 +1018,10 @@ impl<V: Services> Watcher<V> {
     }
 
     /// AI 工人與背景程式格子起之前的準備（`try_start` 的第 5～6 步）：回要起的指令，或不起的原因。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "起 AI 之前的每一道關照順序排，註解寫了誰要在誰前面"
+    )]
     fn prepare_ai(
         &mut self,
         now: Millis,
@@ -1134,12 +1138,11 @@ impl<V: Services> Watcher<V> {
             }
             // 再來一次多半還是一樣：停下等你，不每輪重試。改成「下一輪再來」tests/prompt_parts.rs 讀不到說明檔那支會紅。
             Err(NoOrder::Stop(reason)) => {
-                return Err(UnitStart::Stopped(
-                    match self.send(job, run, Event::Broken { run, reason }) {
-                        Sent::Took | Sent::Refused => Dispatch::Done,
-                        Sent::Unreadable | Sent::Retry | Sent::Closed => Dispatch::NotYet,
-                    },
-                ));
+                return Err(self.no_order(job, run, Event::Broken { run, reason }));
+            }
+            Err(NoOrder::Unmerged(doubt, reason)) => {
+                let event = Event::Unmerged { run, reason, doubt };
+                return Err(self.no_order(job, run, event));
             }
         };
         // 第 7 步（`start_unit` 起）的指令：執行資料夾接在最後。
@@ -1147,6 +1150,14 @@ impl<V: Services> Watcher<V> {
         Ok(WorkerCommand {
             argv,
             env: self.config.worker_env.clone(),
+        })
+    }
+
+    /// 派工單組不出來、要停下的：送那件事，照收沒收下回巡查。
+    fn no_order(&mut self, job: JobId, run: u64, event: Event) -> UnitStart {
+        UnitStart::Stopped(match self.send(job, run, event) {
+            Sent::Took | Sent::Refused => Dispatch::Done,
+            Sent::Unreadable | Sent::Retry | Sent::Closed => Dispatch::NotYet,
         })
     }
 
@@ -1414,6 +1425,10 @@ impl<V: Services> Watcher<V> {
         Ok(argv)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "派工單的每一欄從哪裡來都在這裡填，少一欄編不過"
+    )]
     fn order(
         &mut self,
         r: &Readable,
@@ -2240,6 +2255,10 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 背景做的程式格子的派工單。碰程式碼的動作（`NEEDS_WORKSPACE`）要專案登記過：沒登記停下等你，原因寫要下的指令。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "背景程式的派工單依動作決定帶哪幾段，每一欄都在這裡填"
+    )]
     fn program_order(
         &self,
         r: &Readable,
@@ -2326,7 +2345,8 @@ impl<V: Services> Watcher<V> {
                 let mut order = match self.github_order(job, None, action, table, &ws.project) {
                     Ok(order) => order,
                     Err(NoOrder::Stop(why)) => {
-                        return Err(NoOrder::Stop(cleanup::unseen(&why, "")));
+                        let why = cleanup::unseen(&why, "");
+                        return Err(NoOrder::Unmerged(MergeDoubt::Unseen, why));
                     }
                     Err(later) => return Err(later),
                 };
@@ -2622,7 +2642,7 @@ impl<V: Services> Watcher<V> {
             });
         }
         if self.accounts_now.as_ref().is_none_or(|(at, _)| *at != now) {
-            let got = self.reader.one_read(|s| s.accounts());
+            let got = self.reader.accounts();
             self.accounts_now = Some((now, got.map_err(|e| e.to_string())));
         }
         let (stopped, near) = match &self.accounts_now {
@@ -2836,7 +2856,7 @@ impl<V: Services> Watcher<V> {
         // 停到的時間已經過了的帳號放開、提醒收掉（不等有工作要派）。起工人那一關本來就把過期的當放開了，這裡是讓資料檔跟上。
         // 先讀、有到期的才寫：平常一輪不多一次寫入（tests/watch_tick.rs 第 56 列數寫入次數）。
         if self.config.quota_pause {
-            let due = self.reader.one_read(|s| s.accounts()).map(|all| {
+            let due = self.reader.accounts().map(|all| {
                 all.iter()
                     .any(|a| matches!(a.stopped, Some((_, Some(until), _)) if until <= now))
             });
@@ -3007,6 +3027,10 @@ impl<V: Services> Watcher<V> {
     ///    （這件的 AI 工人還沒停完就等），準備時清掉收尾資料夾、記 `running`、寫派工單。派工單組不出來 → 記 `retry`。
     ///
     /// 收尾工人不是任何一次執行：不記借出、不續租；卡住靠第 4 步。回這一輪之後還在收的那幾件的收尾工人。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "收尾一件一件照說明編號的步驟看，每一步都可能換下一件"
+    )]
     fn tidy_round(
         &mut self,
         now: Millis,
@@ -3189,7 +3213,7 @@ impl<V: Services> Watcher<V> {
                         format!("收尾的派工單這次組不出來，{mins} 分鐘後再試：{why}")
                     }
                     NoOrder::Stop(why) if why.starts_with(crate::who::REFUSED) => why,
-                    NoOrder::Stop(_) => format!(
+                    NoOrder::Stop(_) | NoOrder::Unmerged(..) => format!(
                         "專案 {p} 沒登記 repo 在哪，收不了：先跑 foreman project set {p} --path <repo 的資料夾>，之後 {mins} 分鐘內自己接著收",
                         p = t.project
                     ),
@@ -3467,6 +3491,10 @@ impl<V: Services> Watcher<V> {
 
     /// 一筆借出去的執行：收結果 →（要核對的那一輪）核對 → 收回報 → 判不見了與過期。
     /// 續期放進 `renewals`，由 `round` 整輪走完一次寫。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "一次執行照「收結果、核對、收回報、判過期」走，先後各有測試守"
+    )]
     fn watch(
         &mut self,
         now: Millis,
@@ -3651,6 +3679,10 @@ impl<V: Services> Watcher<V> {
 
     /// 結果檔在就照它送一件事；不在回 `None`。AI 說過、派工單有暫存處時，送之前先把產出放進產出資料夾（`place`）：
     /// 放不進去這一輪不送；送成功（或被拒）才刪暫存處。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "結果檔的每一種讀法換成一件要送的事，附帶的東西要跟它同一筆送"
+    )]
     fn take_result(&mut self, now: Millis, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
         let mut pr = None;
         let mut probed = None;
@@ -4289,10 +4321,12 @@ fn picks_of(ws: Option<&OrderWorkspace>) -> Vec<OrderPick> {
         .collect()
 }
 
-/// 派工單組不出來：`Later` 下一輪再來，`Stop` 這一格算沒做完、停下等你（重試也一樣的那種）。
+/// 派工單組不出來：`Later` 下一輪再來，`Stop` 這一格算沒做完、停下等你（重試也一樣的那種）；
+/// `Unmerged` 同 `Stop`，是收尾那格問不了 GitHub，多帶種類（`decide::merge_doubt` 認它）。
 enum NoOrder {
     Later(String),
     Stop(String),
+    Unmerged(MergeDoubt, String),
 }
 
 impl From<RefError> for NoOrder {
@@ -4663,7 +4697,14 @@ fn program_event(run: u64, finish: ProgramFinish) -> (Event, Option<PrSaid>) {
             pr,
         ),
         ProgramOutcome::Failed { reason, pr } => (Event::Failed { run, reason }, pr),
-        ProgramOutcome::Broken { reason } => (Event::Broken { run, reason }, None),
+        ProgramOutcome::Broken {
+            reason,
+            doubt: Some(doubt),
+        } => (Event::Unmerged { run, reason, doubt }, None),
+        ProgramOutcome::Broken {
+            reason,
+            doubt: None,
+        } => (Event::Broken { run, reason }, None),
         ProgramOutcome::Conflict { reason, pr } => (Event::Conflicted { run, reason }, pr),
     }
 }
@@ -4773,7 +4814,7 @@ fn tidy_result(outcome: ProgramOutcome) -> (TidyState, String, Option<PrEnd>) {
                 ),
             }
         }
-        ProgramOutcome::Broken { reason } => (TidyState::Stuck, reason, None),
+        ProgramOutcome::Broken { reason, .. } => (TidyState::Stuck, reason, None),
         other => (
             TidyState::Stuck,
             format!("收尾交回看不懂的結果：{other:?}"),

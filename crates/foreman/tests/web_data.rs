@@ -1353,7 +1353,7 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     let turn_on = |id: JobId| {
         let sql = "INSERT INTO grants (job_id, what, given, head, actor, at) VALUES (?1, 'through', 1, NULL, 'web', ?2)";
         w.exec(sql, [id, ago(300)]);
-        job(&home(&w), id).clone()
+        job(&home(&w), id)
     };
     let held = turn_on(w.ids["merge_unpressed"]);
     assert_eq!(held["you"]["kind"], "failed", "{held}");
@@ -1362,7 +1362,7 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     // 移到暫停又拉回本週、還沒按開始：變成還沒開始，原因照樣在（首頁統籌工作底下的小列靠它寫）。
     w.shelve(w.ids["merge_unpressed"], foreman::store::Shelf::Paused);
     w.shelve(w.ids["merge_unpressed"], foreman::store::Shelf::ThisWeek);
-    let back = job(&home(&w), w.ids["merge_unpressed"]).clone();
+    let back = job(&home(&w), w.ids["merge_unpressed"]);
     assert_eq!(back["state"], "not_started", "{back}");
     assert_eq!(&back["through"]["stopped"], stopped, "{back}");
     let done = turn_on(w.ids["finished"]);

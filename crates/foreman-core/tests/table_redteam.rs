@@ -1,5 +1,5 @@
 //! 格式 6 的 `redteam`（亂來那一輪用的表）：沒寫是 false；舊格式寫了、寫成字串都要被指出。
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::too_many_lines)]
 
 use foreman_core::table::{ProblemCode, parse};
 

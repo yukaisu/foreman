@@ -49,6 +49,10 @@ pub fn judge(
 }
 
 /// 對照本身。
+#[expect(
+    clippy::too_many_lines,
+    reason = "說明裡編號的每一條規則照順序套，後面的規則要看前面剩下哪些"
+)]
 pub fn compare(said: &FilesSaid, got: &Collected) -> FilesCheck {
     let roots = [got.ai_dir.as_path(), got.ai_dir_given.as_path()];
     // (排序用的路徑, 那一條的字)

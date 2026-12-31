@@ -488,6 +488,15 @@ impl Reader {
         Ok(out)
     }
 
+    /// 每個訂閱帳號（`Snap::accounts`）：只要這一樣的從這裡拿。
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "`one_read` 要收得下任何一次讀取的快照，照建議寫 `Snap::accounts` 只認得其中一次，編不過"
+    )]
+    pub fn accounts(&self) -> Result<Vec<super::snap::AccountRow>, StoreError> {
+        self.one_read(|s| s.accounts())
+    }
+
     /// 網頁能顯示的整份文字：這幾件工作每種最後一份，照種類排。能不能給人看只在這一句的 `WHERE` 濾（沒查過黑話、
     /// 沒過的不給），先濾再取執行編號最大的；倒過來的話，不能看的新版會讓能看的舊版一起消失。
     pub fn texts_shown(&self, ids: &[JobId]) -> Result<BTreeMap<JobId, Vec<TextRow>>, StoreError> {
@@ -2157,6 +2166,10 @@ impl Reader {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "資料檔的一列逐欄讀成一件工作，每一欄讀不出來都要說是哪一件"
+    )]
     fn readable(&self, raw: &RawRow) -> Result<Readable, StoreError> {
         let id = raw.id;
         let bad = |detail: String| StoreError::BadState { job: id, detail };
@@ -2436,6 +2449,32 @@ fn is_ai(read: &Readable, step: usize) -> Option<bool> {
         Body::Program { .. } => Some(false),
         Body::Gate { .. } | Body::Children { .. } => None,
     }
+}
+
+impl Read {
+    pub fn id(&self) -> JobId {
+        match self {
+            Read::Ok(r) => r.row.id,
+            Read::Unreadable(u) => u.id,
+        }
+    }
+}
+
+/// 這幾件提到的別件工作（誰開的、併進哪件、在等哪幾件）：它們的標題要另外查。
+pub fn mentioned(reads: &[Read]) -> Vec<JobId> {
+    let mut ids = Vec::new();
+    for read in reads {
+        match read {
+            Read::Ok(r) => {
+                ids.extend(r.row.parent.map(|(id, _)| id));
+                ids.extend(r.row.merged_into);
+                ids.extend(r.row.came_from);
+                ids.extend(&r.row.waits);
+            }
+            Read::Unreadable(u) => ids.extend([u.parent_job, u.merged_into].into_iter().flatten()),
+        }
+    }
+    ids
 }
 
 /// 讀得出來的一件，AI 現在在不在（規則見 `ai_now`）。`open` 是它還沒結束的那次執行；

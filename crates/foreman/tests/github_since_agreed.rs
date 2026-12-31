@@ -109,7 +109,7 @@ impl Case {
     fn wait_tampered(&self, tamper: &[&[&str]]) -> Option<Resolved> {
         let head = self.git(&["rev-parse", "HEAD"]);
         let row = PrSaid {
-            head: head.clone(),
+            head,
             updated_at: Some(now_ms()),
             others: Some(self.pr.others.clone().unwrap_or_default()),
             ..self.pr.clone()

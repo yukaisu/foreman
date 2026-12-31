@@ -130,7 +130,8 @@ fn held(why: &Why, step: Option<&StepIs>) -> Held {
     match why {
         Why::Gate => Held::Gate,
         Why::WrapUp => Held::WrapUp,
-        Why::Broken { reason }
+        // 舊寫法還在：這裡比對原因文字，新程式不要模仿，要分情況就用 enum 分種類（見 CLAUDE.md〈寫 Rust 時〉）。
+        Why::Broken { reason, .. }
             if reason.starts_with(NOT_PRESSED) && step.is_some_and(|s| s.merge) =>
         {
             Held::MergePress
@@ -231,6 +232,10 @@ fn press(note: &Note) -> Press {
 
 /// 算一件。`results` 是執行編號 → 怎麼結束的；`current` 是工作現在那份表的指紋；`tables` 是指紋 → 每一格，
 /// 歷史裡換過的每一份都要有，少了回錯誤（這件讀不出來，不猜）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "把一件工作的歷史從頭數到尾，一種紀錄一段，數到哪裡記在同一組變數"
+)]
 pub fn count(
     history: &[HistoryRow],
     results: &BTreeMap<u64, String>,

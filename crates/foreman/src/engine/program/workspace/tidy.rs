@@ -93,6 +93,10 @@ const REF_FROM: &str = "refs/foreman/tidy-from";
 /// 控制程式那份還原不了時，為什麼停。
 const UNSURE: &str = "看不出有沒有還沒推的，不推，資料夾先不刪。";
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "收尾照檔頭的步驟走，每一步留記號；前面查到的 PR 決定後面能不能刪"
+)]
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ws = match need(order) {
         Ok(ws) => ws,
@@ -597,6 +601,10 @@ fn unsettled(e: NoMain) -> Kept {
 }
 
 /// 第 2 步：存沒取回的、推沒推的（見檔頭）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "要不要推、推哪一版得把每種分岔的情形排在一起比，漏一種就會丟提交"
+)]
 fn keep_branch(
     order: &ProgramOrder,
     ws: &OrderWorkspace,
@@ -928,7 +936,12 @@ fn save_kept(
             .lines()
             .any(|t| t == snap.tree)
     {
-        return Ok((!snap.stuck.is_empty()).then(|| snap.stuck.iter().map(|s| s.say()).collect()));
+        return Ok((!snap.stuck.is_empty()).then(|| {
+            snap.stuck
+                .iter()
+                .map(crate::workspace::Stuck::say)
+                .collect()
+        }));
     }
     let k1 = commit(
         control,
@@ -941,7 +954,12 @@ fn save_kept(
     let tree = tree_of(control, &now)?;
     let m = commit(control, repo, &tree, &[&now, &k1], &joined)?;
     move_head(control, &m, &now)?;
-    Ok(Some(snap.stuck.iter().map(|s| s.say()).collect()))
+    Ok(Some(
+        snap.stuck
+            .iter()
+            .map(crate::workspace::Stuck::say)
+            .collect(),
+    ))
 }
 
 /// AI 那份現在的內容，與裡面有沒有還沒取回的（跟上次同步的、或分支最新的一樣就沒有）。
@@ -997,7 +1015,12 @@ fn save_ai(
     let (snap, changed) = unsaved(control, ai, main)?;
     if !changed {
         // 沒有東西要存，帶不走的檔照樣列出來（資料夾刪掉之後就沒了）。
-        return Ok((!snap.stuck.is_empty()).then(|| snap.stuck.iter().map(|s| s.say()).collect()));
+        return Ok((!snap.stuck.is_empty()).then(|| {
+            snap.stuck
+                .iter()
+                .map(crate::workspace::Stuck::say)
+                .collect()
+        }));
     }
     let c = commit(
         control,
@@ -1009,7 +1032,12 @@ fn save_ai(
     move_head(control, &c, &now)?;
     set_ref(control, REF_AI_HEAD, &c)?;
     set_ref(control, REF_AI_TREE, &snap.tree)?;
-    Ok(Some(snap.stuck.iter().map(|s| s.say()).collect()))
+    Ok(Some(
+        snap.stuck
+            .iter()
+            .map(crate::workspace::Stuck::say)
+            .collect(),
+    ))
 }
 
 fn commit(

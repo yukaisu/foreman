@@ -1697,6 +1697,7 @@ fn build_sample(db: &Path) -> String {
             run: 1,
             why: foreman_core::decide::Why::Broken {
                 reason: String::new(),
+                doubt: None,
             },
         },
         Status::Running { step: 0, run: 1 },

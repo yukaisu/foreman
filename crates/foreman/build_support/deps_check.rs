@@ -72,7 +72,7 @@ pub fn check(manifests: &[(&str, &str)], allowlist: &str) -> Result<usize, Vec<S
         tables.extend(shared.and_then(|v| v.as_table()));
 
         for (alias, spec) in tables.into_iter().flatten() {
-            if spec.get("workspace").and_then(|v| v.as_bool()) == Some(true) {
+            if spec.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
                 continue;
             }
             let real = spec

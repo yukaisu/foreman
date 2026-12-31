@@ -335,6 +335,7 @@ impl Rig {
                 changed: None,
                 compared: false,
                 again: Vec::new(),
+                unreadable: false,
             };
             write_finish(&dir, &f).unwrap();
         }
@@ -910,7 +911,7 @@ fn an_hour_old_reading_lets_one_out_to_ask_again() {
     r.beat(jobs[1], 2, Some(quota(93, resets, "allowed")));
     r.beat(jobs[0], 100, Some(quota(99, resets + 1, "allowed")));
     r.after(SEC);
-    let used = |r: &Rig| r.reader.one_read(|s| s.accounts()).unwrap()[0].usage[0].1;
+    let used = |r: &Rig| r.reader.accounts().unwrap()[0].usage[0].1;
     r.usage(ME, &[("five_hour", 96, resets)]);
     r.beat(jobs[1], 3, Some(quota(93, resets, "allowed")));
     r.beat(jobs[0], 101, Some(quota(99, resets + 1, "allowed")));

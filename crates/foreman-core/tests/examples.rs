@@ -3,7 +3,7 @@
 //! 邊界：讀的是 repo 裡真的 `examples/tables/*.toml` 與 `next/`、`next-mockup/` 底下的 `*.toml`（同名表的下一版），提示詞與腳本檔的內容也是從磁碟讀；
 //! 「格式有哪些欄位」直接讀 `table` 模組的 `*_KEYS` 常數，這裡不另抄一份。
 //! 保護不到：範例的註解寫得對不對（只能靠讀）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::table::{self, parse_with_files};
 use std::collections::BTreeSet;

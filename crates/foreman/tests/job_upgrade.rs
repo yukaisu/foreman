@@ -1304,7 +1304,7 @@ fn a_pipe_as_the_answer_stops_the_upgrade_job_not_the_round() {
     let Status::WaitingYou {
         step: 3,
         run,
-        why: Why::Broken { reason },
+        why: Why::Broken { reason, .. },
     } = status(&r.db, up)
     else {
         panic!("{:?}", status(&r.db, up));

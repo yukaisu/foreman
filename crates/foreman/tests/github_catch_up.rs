@@ -105,7 +105,7 @@ fn main_moved_without_conflict_is_merged_in_and_merged_after_ci_is_green() {
     assert!(got.carried, "交回自己併的那一版");
     assert_eq!(
         parents_in_remote(&s, &x),
-        [h.clone(), m],
+        [h, m],
         "從你同意的那一版併主分支"
     );
     assert!(

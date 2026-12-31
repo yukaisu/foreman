@@ -30,6 +30,10 @@ use foreman_core::table::{self, FactType, Table, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "開一件工作前的檢查依序做，全部過了才碰資料檔；順序就是先報哪個錯"
+)]
 pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
     let NewCmd {
         table,

@@ -379,6 +379,10 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
 
     /// 一輪巡查。時間由叫它的一方傳（測試傳固定的）。只有寫入的執行緒停了（`Closed`，或列完清單後
     /// 等磁碟出錯）回 `Err`。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "巡查一輪的每一步照順序排在這裡，先後是刻意的，拆開就看不出來"
+    )]
     pub fn tick(&mut self, now: Millis) -> Result<Report, StoreError> {
         let began = Instant::now();
         let wrote = self.store.spent();
@@ -921,6 +925,10 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
     }
 
     /// 處理一筆，回它的去向。外層的 `Err` 只有讀資料檔本身出錯（下一輪再來）與 `Closed`。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "領一筆要做的事：先核對還該不該做，再依格子的種類交給誰，每個出口都回去向"
+    )]
     fn claim(&mut self, now: Millis, row: &EffectRow) -> Result<Outcome, StoreError> {
         let effect = match &row.effect {
             Ok(e) => e,
@@ -1212,7 +1220,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             FileError::Unreadable(why) => format!("的表 {name} 讀不了：{why}"),
         })?;
         snapshot::freeze(&text, &read).map_err(|problems| {
-            let all: Vec<String> = problems.iter().map(|p| p.to_string()).collect();
+            let all: Vec<String> = problems.iter().map(ToString::to_string).collect();
             format!("的表 {name} 有錯：{}", all.join("；"))
         })
     }

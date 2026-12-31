@@ -36,7 +36,7 @@ fn outside_the_list(cargo_toml: &str) -> (usize, Vec<String>) {
         }
     }
     let extra = names.iter().filter(|n| !ALLOWED.contains(&n.as_str()));
-    (names.len(), extra.map(|n| n.to_string()).collect())
+    (names.len(), extra.map(ToString::to_string).collect())
 }
 
 #[test]
