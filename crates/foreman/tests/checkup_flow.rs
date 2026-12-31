@@ -301,6 +301,17 @@ impl Rig {
         self.row(job, run).unwrap()
     }
 
+    /// 巡到第一次起查的工人被系統拒絕（記了在查又改回等著、寫了原因）。整理紀錄在另一條執行緒，最多等 5 秒。
+    fn until_refused(&mut self, job: JobId, run: u64) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while self.row(job, run).unwrap().why.is_none() {
+            // 秒數只防卡死：等另一條執行緒把紀錄整理完。
+            assert!(Instant::now() < end, "5 秒還沒起工人");
+            std::thread::sleep(Duration::from_millis(20));
+            self.tick();
+        }
+    }
+
     fn until_running(&mut self, job: JobId, run: u64) {
         assert_eq!(self.until_left(job, run).state, State::Running);
     }
@@ -635,14 +646,7 @@ fn refused_start_is_sent_again() {
     let mut r = rig("refuse", quick);
     let (job, run) = r.stopped();
     r.sys.w().refuse = true;
-    // 整理紀錄在另一條執行緒：等到起工人那一下（記了在查又改回等著、寫了原因）。
-    let end = Instant::now() + Duration::from_secs(5);
-    while r.row(job, run).unwrap().why.is_none() {
-        // 秒數只防卡死：等另一條執行緒把紀錄整理完。
-        assert!(Instant::now() < end, "5 秒還沒起工人");
-        std::thread::sleep(Duration::from_millis(20));
-        r.tick();
-    }
+    r.until_refused(job, run);
     let row = r.row(job, run).unwrap();
     assert_eq!((row.state, row.tries), (State::Todo, 1), "{row:?}");
     assert_eq!(row.next_at, Some(r.t + RETRY));
@@ -657,9 +661,9 @@ fn refused_start_is_sent_again() {
     let mut r = rig("refuse-cap", quick);
     let (job, run) = r.stopped();
     r.sys.w().refuse = true;
-    // 每輪之間讓整理紀錄那條執行緒有空做完，不然機器忙時一次都沒起到、原因只會寫「還沒派出去」。
+    // 先等到第一次起工人被拒（之後每一列都帶著上一次的錯），再每分鐘巡一次到過了 30 分鐘。
+    r.until_refused(job, run);
     for _ in 0..40 {
-        std::thread::sleep(Duration::from_millis(20));
         r.tick_after(MIN);
     }
     let row = r.row(job, run).unwrap();
