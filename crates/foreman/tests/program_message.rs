@@ -8,9 +8,9 @@
 mod store_common;
 
 use foreman::engine::program::message::{
-    CheckFacts, CheckPlace, FlakyBefore, LocalPass, ORDER_FILE, OrderGithub, OrderPick, OrderPr,
-    OrderScript, OrderWorkspace, PrSaid, ProgramFinish, ProgramOrder, ProgramOutcome, RESULT_FILE,
-    read_finish, read_order, write_finish, write_order,
+    CheckFacts, CheckPlace, FlakyBefore, LocalPass, ORDER_FILE, OrderDropped, OrderGithub,
+    OrderPick, OrderPr, OrderScript, OrderWorkspace, PrSaid, ProgramFinish, ProgramOrder,
+    ProgramOutcome, RESULT_FILE, read_finish, read_order, write_finish, write_order,
 };
 use foreman::store::{OnlyYou, Project, ProjectPick};
 use foreman::worker::message::{
@@ -77,6 +77,11 @@ fn order() -> ProgramOrder {
             pr: Some(OrderPr {
                 state: "merged".to_string(),
                 head: "abc123".to_string(),
+            }),
+            dropped: Some(OrderDropped {
+                keep: PathBuf::from("/d/foreman.db-dropped/j7-1"),
+                since: 5,
+                delete: true,
             }),
             staging: Some(PathBuf::from("/out/.foreman-staging")),
             take_in: false,

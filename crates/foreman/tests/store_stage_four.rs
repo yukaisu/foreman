@@ -516,6 +516,7 @@ fn tidy_states_match_the_eighteenth_migration() {
             now: i64::try_from(i).unwrap(),
             pr_state: None,
             next_at: None,
+            kept: (s == TidyState::Todo).then(|| ("存好了".to_string(), 99)),
         })
         .unwrap();
         let got = Reader::open(&db).unwrap().tidy(job).unwrap().unwrap();
@@ -538,6 +539,7 @@ fn tidy_states_match_the_eighteenth_migration() {
         now: 9,
         pr_state: Some(PrEnd::Closed),
         next_at: None,
+        kept: None,
     })
     .unwrap();
     let pr: String = conn

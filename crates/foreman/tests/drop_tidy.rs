@@ -10,7 +10,9 @@
 
 mod workspace_common;
 
-use foreman::engine::program::message::{OrderPr, PrSaid, ProgramOrder, ProgramOutcome};
+use foreman::engine::program::message::{
+    OrderDropped, OrderPr, PrSaid, ProgramOrder, ProgramOutcome,
+};
 use foreman::engine::program::workspace::{ci, rerun_mark, tidy};
 use foreman::workspace::{
     REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_COLLECTED, REF_MERGING, REF_PLACING,
@@ -28,6 +30,8 @@ struct Said {
     state: String,
     detail: String,
     pr: Option<String>,
+    /// 第一段存好時交回的那句（`tidy_saved`）。
+    saved: Option<String>,
 }
 
 fn said(o: ProgramOutcome) -> Said {
@@ -43,6 +47,7 @@ fn said(o: ProgramOutcome) -> Said {
         state: text(tidy::STATE).expect("沒交 tidy_state"),
         detail: text(tidy::DETAIL).expect("沒交 tidy_detail"),
         pr: text(tidy::PR),
+        saved: text(tidy::SAVED),
     }
 }
 
@@ -57,11 +62,51 @@ fn order(s: &Site, run: u64, pr: Option<&PrSaid>) -> ProgramOrder {
         head: p.head.clone(),
     });
     ws.staging = Some(s.dir.join("out/.foreman-staging"));
+    ws.dropped = Some(OrderDropped {
+        keep: keep_path(s),
+        since: 1,
+        delete: false,
+    });
     o
 }
 
+/// 存好的檔放哪（不帶副檔名）。
+fn keep_path(s: &Site) -> std::path::PathBuf {
+    s.dir.join("foreman.db-dropped/j1-1")
+}
+
+/// 第二段的派工單（一天後巡查派的那張）。
+fn order_delete(s: &Site, run: u64, pr: Option<&PrSaid>) -> ProgramOrder {
+    let mut o = order(s, run, pr);
+    o.workspace.as_mut().unwrap().dropped.as_mut().unwrap().delete = true;
+    o
+}
+
+/// 跑一次第一段；存好了（`todo`）就斷言資料夾都還在，再跑第二段。回兩段接起來的：狀態照第二段，
+/// 那句是第一段存好的那句接第二段的（同 `job show`），PR 結局照第一段。
 fn run(s: &Site, run_no: u64, pr: Option<&PrSaid>) -> Said {
-    said(tidy::run(&order(s, run_no, pr), &mut |_| Ok(())).unwrap())
+    let before = [s.ai(1).exists(), s.control(1).exists()];
+    let first = said(tidy::run(&order(s, run_no, pr), &mut |_| Ok(())).unwrap());
+    if first.state != "todo" {
+        return first;
+    }
+    assert_eq!(
+        [s.ai(1).exists(), s.control(1).exists()],
+        before,
+        "第一段不刪資料夾：{first:?}"
+    );
+    let second = said(tidy::run(&order_delete(s, run_no, pr), &mut |_| Ok(())).unwrap());
+    let detail = [first.saved.clone().unwrap_or_default(), second.detail]
+        .into_iter()
+        .filter(|d| !d.is_empty())
+        .collect::<Vec<_>>()
+        .join("；");
+    Said {
+        state: second.state,
+        detail,
+        pr: first.pr.or(second.pr),
+        saved: first.saved,
+    }
 }
 
 fn head(s: &Site) -> String {

@@ -1199,6 +1199,9 @@ fn every_tidy_state_reads_as_one_line_or_none() {
         tries: 0,
         failing_since: None,
         next_at: None,
+        saved: None,
+        delete_at: None,
+        since: 1,
     };
     let cases = [
         (TidyState::Todo, None, Some("放棄後收尾：等下一輪收")),

@@ -872,6 +872,7 @@ fn coming_back_while_the_cleanup_is_running() {
         now: f.now(),
         pr_state: None,
         next_at: None,
+        kept: None,
     };
     f.h.tidy(running).unwrap();
     let unit = f.sql("SELECT job_id FROM tidies WHERE state = 'running'");
