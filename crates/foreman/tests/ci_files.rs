@@ -1,13 +1,15 @@
-//! 守 GitHub 上兩份自動檢查的設定：`.github/workflows/ci.yml`（小檢查，合併前）與 `full.yml`（大檢查，合進 main 之後攢一批跑）。
+//! 守 GitHub 上三份設定：`.github/workflows/ci.yml`（小檢查，合併前，分 9 台同時跑）、`full.yml`（大檢查，合進 main 之後攢一批跑）、
+//! `packages.yml`（在 main 上把外部套件編好存起來，給小檢查拿）。
 //! 最要防的是該跑的沒跑卻顯示綠燈：叫的不是 `scripts/checks.sh`、出錯不算、標成可以審了卻不觸發、跑完沒把結果標回去。
 //! 另一件是寫得到 GitHub 的權杖：只有大檢查有、只能標提交狀態，跑測試的那一步拿不到。
 //!
-//! 小檢查要不要跑 Rust 測試（看 repo 是不是私人與變數 `PR_TESTS`）那段，照原文取出來跑。
+//! 後端測試那 4 台要不要開（看 repo 是不是私人與變數 `PR_TESTS`）那句條件，照原文取出來用 node 算；瀏覽器那 4 台是同一句。
+//! 瀏覽器那幾台「有要跑的才裝瀏覽器」那一步也照原文取出來跑，裝與檢查都是假的。
 //!
-//! 另守 `CLAUDE.md` 教 AI 等檢查的那段指令：沒綠的不會當成綠。那段照原文取出來跑。
+//! 另守 `CLAUDE.md` 教 AI 等檢查的那段指令：沒綠的不會當成綠，那段照原文取出來跑；開 PR 的步驟分公開、私人兩種寫。
 //!
-//! 邊界：兩份設定只看字面，不解析 YAML；取出來跑的那段配假的 `scripts/checks.sh`，只記拿到的參數。等檢查那段用假的 `gh`，回 GitHub 原本格式的 JSON，再用真的 `jq` 套篩選；
-//! 假的 `sleep` 不等。需要機器上有 bash 與 jq。腳本裡跑哪幾步在 `checks_script.rs`。
+//! 邊界：三份設定只看字面，不解析 YAML；那句條件換成 node 的寫法算（GitHub 比字串不分大小寫，先轉成小寫）。等檢查那段用假的 `gh`，回 GitHub 原本格式的 JSON，再用真的 `jq` 套篩選；
+//! 假的 `sleep` 不等。需要機器上有 bash、jq 與 node。腳本裡跑哪幾步在 `checks_script.rs`。
 //! 保護不到：GitHub 真的回的格式變了、`concurrency` 在 GitHub 上實際怎麼停與排隊（要看真的那一輪）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -56,10 +58,11 @@ fn every_workflow_has_only_the_listed_rights_and_is_pinned_and_strict() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    // 小檢查跑的是還沒合的程式，只給讀；大檢查多一項「標提交狀態」，改不了程式碼。
-    let rights: [(&str, &[&str]); 2] = [
+    // 小檢查跑的是還沒合的程式，只給讀；大檢查多一項「標提交狀態」，改不了程式碼；存套件那份也只給讀。
+    let rights: [(&str, &[&str]); 3] = [
         ("ci.yml", &["contents: read"]),
         ("full.yml", &["contents: read", "statuses: write"]),
+        ("packages.yml", &["contents: read"]),
     ];
     assert_eq!(
         names,
@@ -111,41 +114,71 @@ fn the_small_one_runs_for_every_pr_that_is_ready() {
         ],
     );
     let jobs = top(&yml, "jobs");
+    // 1 台跑排版、語法檢查、行數、網頁測試。關名：等檢查與合併前的檢查都認它。
+    let test = between(jobs, "\n  test:\n", "\n  rust:\n");
     has(
-        jobs,
+        test,
         &[
-            // 關名：等檢查與合併前的檢查都認它。
-            "\n  test:\n",
             "\n    if: ${{ !github.event.pull_request.draft }}\n",
-            // 少抓一層就沒有 main 可以比。
-            "          fetch-depth: 2",
-            "          bash scripts/checks.sh small --base HEAD^1 --no-browser \"${less[@]}\"\n",
-            // 兩個值原樣傳進去，怎麼判斷由下一支測試照原文跑。
-            "          PR_TESTS: ${{ vars.PR_TESTS }}\n",
-            "          PRIVATE: ${{ github.event.repository.private }}\n",
+            "          bash scripts/checks.sh small --base HEAD^1 --no-browser --no-tests",
         ],
     );
-    // 只有整關那個草稿條件：步驟自己帶條件，跳過了整關照樣是綠的。
-    assert_eq!(jobs.matches(" if:").count(), 1, "{jobs}");
+    // 4 台分跑後端測試：台數要跟 `--part` 的分母一樣，少一台就有一份沒人跑。
+    let rust = between(jobs, "\n  rust:\n", "  browser:\n");
+    let parts = rust.lines().find(|l| l.trim_start().starts_with("part: ["));
+    let parts = parts.unwrap().split(['[', ']']).nth(1).unwrap();
+    assert_eq!(parts, "1, 2, 3, 4");
+    has(
+        rust,
+        &[
+            "      fail-fast: false",
+            "          bash scripts/checks.sh small --base HEAD^1 --part ${{ matrix.part }}/4\n",
+        ],
+    );
+    // 另外 4 台開真瀏覽器：配假資料那種分成幾份，每一份都要有人跑，分母要跟份數一樣。條件跟後端測試那幾台同一句。
+    let browser = between(jobs, "\n  browser:\n", "");
+    let runs = browser
+        .lines()
+        .find(|l| l.trim_start().starts_with("run: ["));
+    let runs = runs.unwrap().split(['[', ']']).nth(1).unwrap();
+    let mut runs: Vec<&str> = runs.split(", ").map(|r| r.trim_matches('\'')).collect();
+    assert_eq!(runs.pop(), Some("real"));
+    let want: Vec<String> = (1..=runs.len())
+        .map(|n| format!("fake {n}/{}", runs.len()))
+        .collect();
+    assert_eq!(runs, want);
+    assert_eq!(runs.len(), 3);
+    let rule = |job: &str| {
+        let line = job.lines().find(|l| l.starts_with("    if: "));
+        line.unwrap().to_string()
+    };
+    assert_eq!(rule(browser), rule(rust));
+    has(browser, &["      fail-fast: false"]);
+    for job in [test, rust, browser] {
+        // 少抓一層就沒有 main 可以比。
+        has(
+            job,
+            &["          fetch-depth: 2", "    timeout-minutes: 15\n"],
+        );
+        // 只有整關那個條件：步驟自己帶條件，跳過了整關照樣是綠的。
+        assert_eq!(job.matches(" if:").count(), 1, "{job}");
+    }
+    // 三關不互相等：等的話，後開的那幾台還沒出現時會被當成全綠。
+    assert!(!jobs.contains("needs:"), "{jobs}");
 }
 
-/// 「小檢查」那步照原文跑：私人才不跑 Rust 測試，`PR_TESTS` 蓋得過；寫錯字、讀不到時寧可多跑。
-/// 不跑時頁面上要有提示；檢查紅了這一步也要紅。
+/// 4 台後端測試那句條件照原文算：草稿不開；私人的整關不開，`PR_TESTS` 蓋得過；寫錯字、讀不到時寧可多跑。
 #[test]
 fn a_private_repo_leaves_tests_out_unless_told_otherwise() {
     let yml = workflow("ci.yml");
-    let step = between(&yml, "      - name: 小檢查\n", "");
-    let run = step.split_once("        run: |\n").unwrap().1;
-    let run: String = (run.lines())
-        .map(|l| format!("{}\n", l.strip_prefix("          ").expect(l)))
-        .collect();
-    let dir = scratch::make("foreman-name", "ci-small-args");
-    std::fs::create_dir(dir.join("scripts")).unwrap();
-    std::fs::write(
-        dir.join("scripts/checks.sh"),
-        "echo \"參數：$*\"\nexit \"$CODE\"\n",
-    )
-    .unwrap();
+    let rust = between(top(&yml, "jobs"), "\n  rust:\n", "  browser:\n");
+    let line = rust.lines().find(|l| l.starts_with("    if: ")).unwrap();
+    let rule = line
+        .strip_prefix("    if: ${{ ")
+        .and_then(|l| l.strip_suffix(" }}"))
+        .expect(line);
+    let mut asks = Vec::new();
+    let mut wants = Vec::new();
     // 每列：變數的值，私人、公開、讀不到時各跑不跑測試。
     for (pr_tests, runs) in [
         ("", [false, true, true]),
@@ -155,31 +188,231 @@ fn a_private_repo_leaves_tests_out_unless_told_otherwise() {
         ("NO", [false, false, false]),
         ("on", [false, true, true]),
     ] {
-        for (private, runs) in ["true", "false", ""].into_iter().zip(runs) {
-            for code in [0, 1] {
-                // GitHub 沒寫 shell 時就是這樣叫。
-                let out = Command::new("bash")
-                    .args(["-e", "-c", &run])
-                    .current_dir(&dir)
-                    .env("PR_TESTS", pr_tests)
-                    .env("PRIVATE", private)
-                    .env("CODE", code.to_string())
-                    .output()
-                    .unwrap();
-                let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
-                let at = format!("PR_TESTS={pr_tests} PRIVATE={private}：{said}");
-                let less = if runs { "" } else { " --no-tests" };
-                let want = format!("參數：small --base HEAD^1 --no-browser{less}");
-                assert_eq!(said.lines().last(), Some(want.as_str()), "{at}");
-                assert_eq!(
-                    said.contains("::notice::這一輪沒跑 Rust 測試"),
-                    !runs,
-                    "{at}"
-                );
-                assert_eq!(out.status.code(), Some(code), "{at}");
+        for (private, runs) in ["true", "false", "null"].into_iter().zip(runs) {
+            for draft in [false, true] {
+                let ask = (rule
+                    .replace("vars.PR_TESTS", &format!("'{}'", pr_tests.to_lowercase())))
+                .replace("github.event.repository.private", private)
+                .replace("github.event.pull_request.draft", &draft.to_string());
+                assert!(!ask.contains("github.") && !ask.contains("vars."), "{ask}");
+                asks.push(format!("!!({ask})"));
+                wants.push((
+                    format!("PR_TESTS={pr_tests} 私人={private} 草稿={draft}"),
+                    runs && !draft,
+                ));
             }
         }
     }
+    let out = Command::new("node")
+        .args(["-p", &format!("[{}].join(' ')", asks.join(","))])
+        .output()
+        .unwrap();
+    let got = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+    let got: Vec<&str> = got.split_whitespace().collect();
+    assert_eq!(got.len(), wants.len(), "{got:?}");
+    for (got, (at, want)) in got.iter().zip(wants) {
+        assert_eq!(*got, want.to_string(), "{at}：{rule}");
+    }
+    // 沒開的那幾台顯示「跳過」；test 那台照跑，結果裡寫明沒跑後端測試（checks_script.rs）。
+    let test = between(top(&yml, "jobs"), "\n  test:\n", "\n  rust:\n");
+    assert!(
+        !test.contains("PR_TESTS") && !test.contains("private"),
+        "{test}"
+    );
+}
+
+/// 某一步 `run: |` 底下的整段指令，去掉縮排。
+fn script(yml: &str, step: &str) -> String {
+    let from = between(yml, &format!("\n      - name: {step}\n"), "");
+    let body = between(from, "        run: |\n", "");
+    let lines = body.lines().skip(1);
+    lines
+        .take_while(|l| l.starts_with("          "))
+        .map(|l| format!("{}\n", &l[10..]))
+        .collect()
+}
+
+/// 瀏覽器那一步照原文跑：有要跑的才裝、裝完才跑；列不出來時整步紅，不當成不用跑；裝的時候斷網再試一次，兩次都不行就紅。
+#[test]
+fn the_browser_is_installed_only_when_needed_and_a_failed_list_is_red() {
+    let step = script(&workflow("ci.yml"), "瀏覽器檢查");
+    let install: Vec<String> = script(&workflow("full.yml"), "裝瀏覽器")
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(install.len(), 3, "{install:?}");
+    // 版本與字型兩邊各寫一份：只改一邊，合併前後看的就不是同一個瀏覽器。
+    let (_, rest) = step.split_once("install() {\n").expect(&step);
+    let (body, _) = rest.split_once("\n}\n").expect(&step);
+    let mine: Vec<&str> = (body.lines())
+        .map(|l| l.trim().trim_end_matches(" &&"))
+        .collect();
+    assert_eq!(mine, install, "跟 full.yml 裝的不一樣");
+
+    let step = step.replace("${{ matrix.run }}", "fake 2/3");
+    assert!(!step.contains("${{"), "{step}");
+    let dir = scratch::make("foreman-ws", "ci-browser");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    // 前 `$NO_NET` 次裝不起來。
+    exec_file::write(
+        &bin.join("sudo"),
+        "#!/bin/sh\necho \"sudo $*\" >> \"$LOG\"\n[ \"$2\" != update ] || [ \"$(grep -c 'apt-get update' \"$LOG\")\" -gt \"$NO_NET\" ]\n",
+    );
+    exec_file::write(&bin.join("npx"), "#!/bin/sh\necho \"npx $*\" >> \"$LOG\"\n");
+    exec_file::write(
+        &dir.join("scripts/checks.sh"),
+        "case \"$*\" in *' --list') [ \"$WILL\" != broken ] || exit 2; echo \"會跑：$WILL\"; echo 沒跑：瀏覽器 ;; *) echo \"checks $*\" >> \"$LOG\"; exit \"$RED\" ;; esac\n",
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = |will: &str, no_net: &str, red: &str| {
+        let log = dir.join("log");
+        std::fs::write(&log, "").unwrap();
+        // GitHub 跑 `run` 的方式：`bash -e`。
+        let out = Command::new("bash")
+            .args(["-e", "-c", &step])
+            .current_dir(&dir)
+            .env("PATH", &path)
+            .env("LOG", &log)
+            .env("WILL", will)
+            .env("NO_NET", no_net)
+            .env("RED", red)
+            .output()
+            .unwrap();
+        let log = std::fs::read_to_string(&log).unwrap();
+        let log: Vec<String> = log.lines().map(str::to_string).collect();
+        (out.status.success(), log)
+    };
+    let checks = "checks small --base HEAD^1 --browser fake 2/3".to_string();
+    let with = [&install[..], std::slice::from_ref(&checks)].concat();
+    let again = [&install[..1], &with].concat();
+    let twice = vec![install[0].clone(); 2];
+    let will = "瀏覽器配假資料";
+    assert_eq!(run(will, "0", "0"), (true, with.clone()));
+    assert_eq!(run(will, "0", "1"), (false, with), "檢查紅了這步要紅");
+    assert_eq!(run("", "0", "0"), (true, vec![checks]), "沒有要跑的不裝");
+    assert_eq!(run("broken", "0", "0"), (false, vec![]), "列不出來要紅");
+    assert_eq!(run(will, "1", "0"), (true, again), "斷網一次");
+    assert_eq!(run(will, "2", "0"), (false, twice), "兩次都裝不起來要紅");
+}
+
+/// 編好的外部套件：只有 main 上那份設定存，PR 只拿不存；大檢查兩樣都不做。兩邊的鑰匙、路徑、編譯設定要一樣，不然存了也用不上。
+#[test]
+fn packages_are_kept_from_main_and_only_read_by_prs() {
+    let (ci, full, keep) = (
+        workflow("ci.yml"),
+        workflow("full.yml"),
+        workflow("packages.yml"),
+    );
+    // PR 裡是還沒審的程式：`cache` 這支會自己存，只准用拆開的 `restore`。
+    assert!(
+        !ci.contains("actions/cache@") && !ci.contains("actions/cache/save"),
+        "{ci}"
+    );
+    assert_eq!(
+        ci.matches("uses: actions/cache/restore@").count(),
+        3,
+        "三關都要拿"
+    );
+    assert!(!full.contains("actions/cache"), "大檢查要從零編");
+    // 只在 main 上存：推上 main 而且套件有變、每天看一次。
+    assert_eq!(
+        top(&keep, "on"),
+        "on:\n  push:\n    branches: [main]\n    paths: [Cargo.lock, Cargo.toml, rust-toolchain.toml, .github/workflows/packages.yml]\n  schedule:\n    - cron: '41 3 * * *'\n\n"
+    );
+    assert!(!keep.contains("pull_request"), "{keep}");
+    let jobs = top(&keep, "jobs");
+    has(
+        jobs,
+        &[
+            "    if: ${{ !github.event.repository.private }}\n",
+            "          lookup-only: true\n",
+            "          cargo clippy --workspace --all-targets --locked\n          cargo test --workspace --locked --no-run\n          cargo clean -p foreman -p foreman-core\n",
+            "uses: actions/cache/save@",
+        ],
+    );
+    // 還在就不重編、不重存；其他步驟不能自己帶條件。
+    assert_eq!(jobs.matches(" if:").count(), 3, "{jobs}");
+    assert_eq!(
+        jobs.matches("        if: ${{ steps.have.outputs.cache-hit != 'true' }}\n")
+            .count(),
+        2
+    );
+
+    let lines = |yml: &str, start: &str| -> Vec<String> {
+        let all = yml.lines().map(str::trim).filter(|l| l.starts_with(start));
+        all.map(str::to_string).collect()
+    };
+    let key = lines(&keep, "key: ")[0].clone();
+    for file in [
+        "Cargo.lock",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        ".github/workflows/packages.yml",
+    ] {
+        assert!(key.contains(&format!("'{file}'")), "{key}");
+    }
+    let paths = "          path: |\n            ~/.cargo/registry\n            target\n";
+    for (yml, times) in [(&ci, 3), (&keep, 2)] {
+        assert_eq!(
+            top(yml, "env"),
+            "env:\n  CARGO_INCREMENTAL: 0\n  CARGO_PROFILE_DEV_DEBUG: 0\n\n"
+        );
+        assert!(!yml.contains("    env:\n"), "某一關另外設的會蓋過去：{yml}");
+        assert_eq!(lines(yml, "key: "), vec![key.clone(); times]);
+        assert_eq!(yml.matches(paths).count(), times, "{yml}");
+    }
+    // 沒有剛好的那份時拿最近一份舊的；都沒有就從零編，不能讓整關停下來。
+    assert_eq!(lines(&ci, "restore-keys: "), ["restore-keys: packages-"; 3]);
+    assert!(!ci.contains("fail-on-cache-miss"), "{ci}");
+}
+
+/// `CLAUDE.md` 與 README 開 PR 的步驟分「公開」「私人」兩種寫，兩種都要最後一版審過、檢查綠了才合。
+#[test]
+fn the_guide_tells_public_and_private_apart() {
+    let read = |name: &str| std::fs::read_to_string(repo_file(name)).unwrap();
+    let guide = read("CLAUDE.md");
+    let steps = between(
+        &guide,
+        "# foreman 開 PR 的步驟\n",
+        "\n## 標可以審後的等法\n",
+    );
+    let step = |n: usize| {
+        let line = steps.lines().position(|l| l.starts_with(&format!("{n}. ")));
+        let rest: Vec<&str> = steps.lines().skip(line.unwrap()).collect();
+        let end = rest
+            .iter()
+            .skip(1)
+            .position(|l| l.starts_with(|c: char| c.is_ascii_digit()));
+        rest[..end.map_or(rest.len(), |e| e + 1)].join("\n")
+    };
+    // 推之前、寫計畫的驗收都是 near；私人時它自己跑完整的。
+    for n in [2, 6] {
+        has(&step(n), &["`bash scripts/checks.sh near`", "公開", "私人"]);
+    }
+    assert!(!step(6).contains("checks.sh small"), "{}", step(6));
+    let three = step(3);
+    let (public, private) = three.split_once("- **私人").expect(&three);
+    has(public, &["- **公開", "送審的同時", "標成可以審"]);
+    has(private, &["審查沒剩問題", "才標成可以審"]);
+    has(&three, &["最後一版", "審過", "檢查綠了"]);
+
+    let readme = read("README.md");
+    let part = readme
+        .lines()
+        .find(|l| l.starts_with("推上去之前跑 `bash scripts/checks.sh near`"));
+    has(
+        part.unwrap(),
+        &["公開", "私人", "bash scripts/checks.sh small"],
+    );
+    let part = readme
+        .lines()
+        .find(|l| l.starts_with("PR 在「草稿」狀態時"));
+    has(
+        part.unwrap(),
+        &["公開", "送審的同時", "私人", "最後一版審過、檢查綠了才合"],
+    );
 }
 
 /// `jobs` 底下、從 `from` 這一行到 `to` 之前（`to` 是空的就到最後）。

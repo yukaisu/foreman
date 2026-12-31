@@ -66,16 +66,71 @@ impl Report {
 }
 
 /// 逐條結果：照第幾版條件判的、每條一筆（順序同條件）。引用的原文對不對工人已經比過，這裡不帶。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 存在那次執行交回的東西裡，也放進等檢查那格的派工單與結果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Judged {
     pub version: u32,
     pub checks: Vec<Check>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Check {
     pub verdict: Verdict,
     pub evidence: String,
+    /// 只差「檢查有沒有過」，由程式去查（`decide` 的 `judge`）。程式查到過、改成達到之後留著不清：
+    /// 合併那格退回等檢查時照新的那一版再問一次，寫交接時也靠它認出哪幾條是程式查的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_checks: Option<ByChecks>,
+}
+
+/// 審的 AI 替「只差檢查有沒有過」那條交代的：其餘部分的證據、條件點名的指令是哪個檢查跑到的。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ByChecks {
+    pub rest: String,
+    #[serde(default)]
+    pub runs: Vec<NamedRun>,
+}
+
+impl ByChecks {
+    /// 接在證據後面的那段：其餘部分、點名的指令是哪個檢查跑到的。等的時候與查到過之後都接這一段，使用者前後對得起來。
+    pub fn say(&self) -> String {
+        let mut text = format!("其餘部分：{}。", tidy(&self.rest));
+        if !self.runs.is_empty() {
+            let runs: Vec<String> = (self.runs.iter())
+                .map(|r| {
+                    let place = match r.place {
+                        RunPlace::Github => "GitHub",
+                        RunPlace::Local => "這台電腦",
+                    };
+                    let command = r.command.trim_matches(BLANK).trim_matches('`');
+                    format!("`{command}`（{place}，{}）", tidy(&r.at))
+                })
+                .collect();
+            text.push_str(&format!("由檢查跑到的指令：{}。", runs.join("、")));
+        }
+        text
+    }
+}
+
+/// 去掉頭尾空白與結尾的句號：後面會自己接一個。
+fn tidy(text: &str) -> &str {
+    text.trim_matches(BLANK).trim_end_matches('。')
+}
+
+/// 條件點名的一個指令，與哪個檢查的哪個檔哪一行跑到它。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedRun {
+    pub command: String,
+    pub place: RunPlace,
+    pub at: String,
+}
+
+/// 指令在哪裡跑：GitHub 的自動檢查，或這台電腦的整套檢查。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunPlace {
+    Github,
+    Local,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

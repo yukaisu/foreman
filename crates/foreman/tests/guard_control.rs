@@ -224,6 +224,11 @@ fn cases_by_rule() {
             "只有使用者能下",
         ),
         (
+            "foreman small drop 7 --why 不用做",
+            "control-command",
+            "只有使用者能下",
+        ),
+        (
             "foreman project auto-start demo --off",
             "control-command",
             "只有使用者能下",

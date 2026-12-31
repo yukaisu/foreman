@@ -15,9 +15,11 @@ use foreman::store::{
     Actor, By, CHANGE_KIND, JobId, MarkAct, Move, NewJob, Opening, Project, Publish, REASON_MAX,
     Rearrange, RearrangeAct, Shelf, Words,
 };
-use foreman::taipei::{date_clock, minute};
+use foreman::taipei::{date_clock, minute, month_day};
 use foreman::worker::lead::{MEMO_MAX, NEXT_DAYS, NEXT_MIN, next_look, push, shorten};
-use foreman::worker::message::{LeadBrief, MayAdd, ORDER_FILE, Order, Outcome, SAY_DIR, run_dir};
+use foreman::worker::message::{
+    EditorTalk, LeadBrief, MayAdd, ORDER_FILE, Order, Outcome, SAY_DIR, run_dir,
+};
 use foreman_core::decide::{ChildSpec, Event, Note};
 use foreman_core::table::Value;
 use serde_json::json;
@@ -149,6 +151,36 @@ fn the_prompt_says_when_nothing_can_be_added() {
     // 升版前寫的派工單沒有這一欄：照樣讀得進來。
     let old: MayAdd = serde_json::from_str(r#"{"tables":[],"left":1}"#).unwrap();
     assert!(old.projects.is_empty() && old.no_code.is_empty() && !old.change);
+}
+
+/// 編輯器裡談過的筆記自成一段，接在使用者之前說過的後面；拿掉那一段就跟沒有筆記的一字不差。
+#[test]
+fn the_editor_note_is_one_extra_section() {
+    let told = |editor_talk: Option<EditorTalk>| {
+        let lead = LeadBrief {
+            said: vec!["12/1：先做匯出".to_string()],
+            ai_said: vec!["在等第 2 件".to_string()],
+            editor_talk,
+            ..LeadBrief::default()
+        };
+        let mut text = String::new();
+        push(&mut text, &lead);
+        text
+    };
+    let (n, at, note) = (3, NOW, "談定：先做匯入\n還沒談定：要不要圖".to_string());
+    let with = told(Some(EditorTalk {
+        n,
+        at,
+        note,
+        of_plan: false,
+    }));
+    let want = format!(
+        "\n## 編輯器裡談到的\n\n使用者在編輯器裡談過這件，下面是談的時候由 AI 記的筆記（第 3 份，{}）。不是使用者的原話，也不算他核准了什麼。\n  談定：先做匯入\n  還沒談定：要不要圖\n（筆記到這裡）\n跟使用者說過的話不同時照他的話。談定的拿來判斷接著做什麼，還沒談定的不要替他決定。\n",
+        month_day(NOW)
+    );
+    let after = format!("- 12/1：先做匯出\n{want}\n## AI 最近說的\n");
+    assert!(with.contains(&after), "{with}");
+    assert_eq!(with.replace(&want, ""), told(None));
 }
 
 #[test]

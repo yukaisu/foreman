@@ -107,6 +107,7 @@ impl Scene {
         // 第 6 項（交了結果還留著背景程式，等滿才收）正式等 60 秒，這個檔只驗「驗過才用、換版、被砍後重來」，
         // 等多久不影響，縮成 3 秒；守真的 60 秒的是 tests/claude_check.rs。開關沒生效時下面查第 6 項秒數的那支會紅。
         c.env("FOREMAN_TEST_LINGER_MS", "3000");
+        claude_fake::put_handbook(&self.bin);
         c.env("HOME", &self.dir)
             .env_remove("XDG_DATA_HOME")
             // 本機保護清單在 `HOME` 底下的 `.config`：不讀這台機器真的那份。

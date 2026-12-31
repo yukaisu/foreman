@@ -6,13 +6,14 @@
 use crate::guard::BY_AUTO_MODE;
 use crate::inbox::wire::Waiting;
 use crate::store::ADD_AGAIN_MIN;
+use crate::store::PUT_BACK;
 use crate::store::codes::label;
 use crate::store::denials::DeniedRow;
 use crate::store::helpers::{HelperRow, ROUND};
 use crate::store::snap::AccountRow;
 use crate::store::{
-    By, JobId, LOOK_EDITOR, LOOK_YOU, LeftoverRow, Mark, Millis, Read, Readable, RunRow,
-    StoreError, WrapUp,
+    By, Conclusion, JobId, LOOK_EDITOR, LOOK_YOU, LeftoverRow, Mark, Millis, Read, Readable,
+    RunRow, StoreError, WrapUp,
 };
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
@@ -258,7 +259,13 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
     let mut out = vec![format!("剩下的事（{} 件）：", all.len())];
     for l in all {
         let how = plain(l.how.as_deref().unwrap_or_default());
+        let listed = l.chore.as_ref().map(|(n, over)| match over {
+            Some(over) => format!("小事清單第 {n} 件{}", plain(over)),
+            None => format!("在小事清單第 {n} 件"),
+        });
         let kind = match (l.state.as_str(), l.kind.as_str()) {
+            ("done", _) if listed.is_some() => listed.as_deref().unwrap_or_default(),
+            ("done", _) if how.starts_with(PUT_BACK) => "沒做成",
             ("done", _) => "做完了",
             ("dropped", _) => "劃掉了",
             ("job", _) => "變成工作",
@@ -282,6 +289,7 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
                 .as_ref()
                 .map(|j| format!("（{}）", named(j)))
                 .unwrap_or_default(),
+            "done" if l.chore.is_some() => String::new(),
             "done" | "dropped" => format!("（{how}；{}）", who(l.actor.as_deref())),
             _ => String::new(),
         };
@@ -372,6 +380,19 @@ pub fn plan_mark(mark: &Mark) -> String {
         out.push_str(&format!("；審計畫的 AI 也標了：{}", plain(why)));
     }
     out
+}
+
+/// 停在看結論時那一行：第幾版、給使用者看過沒有。那句是 AI 記的，要讓使用者看得出來。
+pub fn conclusion_line(c: &Conclusion) -> String {
+    match &c.seen {
+        Some((said, at)) => format!(
+            "結論第 {} 版給使用者看過（{}，AI 記的：{}）",
+            c.n,
+            taipei::day_clock(*at),
+            plain(said)
+        ),
+        None => format!("結論第 {} 版，還沒給使用者看過", c.n),
+    }
 }
 
 /// 歷史的一筆。
@@ -470,6 +491,21 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             from: Some(from),
             to,
         } => format!("類型從「{}」改成「{}」", type_name(from), type_name(to)),
+        // 全文太長，改前改後由 `brief_lines` 另外印。
+        Note::BriefChanged {
+            who,
+            purpose,
+            about,
+            why,
+            ..
+        } => {
+            let who = match who.as_str() {
+                LOOK_EDITOR => "編輯器裡的 AI ",
+                _ => "使用者",
+            };
+            let what = brief_what(purpose.is_some(), about.is_some());
+            format!("{who}改了{what}，原因：「{}」", plain(why))
+        }
         Note::Retitled { from, to } => format!("標題從「{from}」改成「{to}」"),
         Note::StreamChanged {
             from: None,
@@ -691,11 +727,20 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             met,
             not_met,
             cant_tell,
+            by_checks,
             ..
-        } => format!(
-            "{} 照完成條件第 {version} 版逐條判：達到 {met} 條、沒達到 {not_met} 條、看不出來 {cant_tell} 條",
-            steps.name(*step)
-        ),
+        } => {
+            let mut s = format!(
+                "{} 照完成條件第 {version} 版逐條判：達到 {met} 條、沒達到 {not_met} 條、看不出來 {cant_tell} 條",
+                steps.name(*step)
+            );
+            if *by_checks > 0 {
+                s.push_str(&format!(
+                    "（其中 {by_checks} 條只差檢查結果，等自動檢查跑完由程式查）"
+                ));
+            }
+            s
+        }
         Note::RiskSet { from, to } => format!("風險從{}改成{}", risk(from), risk(to)),
         Note::PlanLookSet {
             who,
@@ -799,6 +844,52 @@ pub fn note(n: &Note, steps: &Steps) -> String {
     }
 }
 
+/// 改了哪幾樣。
+pub fn brief_what(purpose: bool, about: bool) -> &'static str {
+    match (purpose, about) {
+        (true, true) => "目標和說明",
+        (false, true) => "說明",
+        _ => "目標",
+    }
+}
+
+/// 一段文字，前面接 `head`：一行的接在後面，好幾行的另起、每行縮排（抄了哪一行都不會被當成這份自己的）。
+pub fn block(head: &str, body: &str) -> Vec<String> {
+    if body.lines().count() < 2 {
+        return vec![format!("{head}：{}", plain(body))];
+    }
+    let mut out = vec![format!("{head}：")];
+    out.extend(
+        super::discuss::lines_plain(body)
+            .into_iter()
+            .map(|l| format!("  {l}")),
+    );
+    out
+}
+
+/// 換目標、說明那筆歷史的全文：改前、改後、照舊目標寫的哪裡對不上。別種是空的。
+pub fn brief_lines(n: &Note) -> Vec<String> {
+    let Note::BriefChanged {
+        purpose,
+        about,
+        clash,
+        ..
+    } = n
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (name, swap) in [("目標", purpose), ("說明", about)] {
+        if let Some(s) = swap {
+            let from = s.from.as_deref().unwrap_or("（沒寫）");
+            out.extend(block(&format!("{name}改前"), from));
+            out.extend(block(&format!("{name}改後"), &s.to));
+        }
+    }
+    out.extend(clash.iter().flat_map(|c| block("對不上的", c)));
+    out
+}
+
 /// 授權那格的按鈕字：`plan`、`merge`、`through` 寫成畫面上的字，其他照原字（只有手改的資料會有）。
 fn grant_name(what: &str) -> String {
     match what {
@@ -864,7 +955,7 @@ pub fn checks_lines(c: &crate::store::snap::CheckRow, now: Millis) -> Vec<String
     let place = if c.place == "ci" { "GitHub" } else { "本機" };
     let mut how = vec![place.to_string(), ago(now, c.at)];
     match c.full {
-        Some(true) => how.push("全套".to_string()),
+        Some(true) => how.push("專案登記的檢查".to_string()),
         Some(false) => how.push("只挑一部分".to_string()),
         None => {}
     }

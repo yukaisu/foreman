@@ -1,4 +1,5 @@
-//! AI 逐條判完成條件時寫的證據站不站得住：空的、或說跑過某個指令而這一次執行的紀錄裡沒有。只看輸入算答案，不讀檔。
+//! AI 逐條判完成條件時寫的證據站不站得住：空的、或說跑過某個指令而這一次執行的紀錄裡沒有；標了「只差檢查有沒有過」的，
+//! 那個標記站不站得住。只看輸入算答案，不讀檔。
 //!
 //! 有問題時工人接回同一段對話請 AI 補一次（跟別的補正合在同一輪，見 `run.rs`）；補了還是一樣，「達到」改成看不出來（`settle`）。
 //!
@@ -7,10 +8,13 @@
 //!   代價是參數不同（跑 A 測試寫成 B）抓不到。
 //! - 指令失敗也算跑過：有的條件本來就要看到它失敗。沒下過、或每次都被擋下的才算沒跑過。
 //! - 認不準的一律當成沒問題：誤抓會讓工作白停，漏掉只是跟沒有這一層時一樣。
+//!   「只差檢查有沒有過」的標記相反（`mark_problem`）：放過會直接往合併走，所以條件點名的指令認不出參數、沒交代清楚都不算，
+//!   而且指令整段一字不差地比，不用 `key`：它對 `cargo test --locked -p a --test b` 只留 `cargo test`，換一個測試檔也會算有交代。
+//!   檢查會照改動挑測試的專案，標 `github` 或 `local` 的那個測試這次不一定跑到：這裡不擋，程式不知道別的專案的檢查會不會挑，靠題目講。
 //! - 切指令不用 `guard/shell.rs` 的 `read`：它看不到 `python3 -c` 裡再叫的程式，會把真的跑過的當成沒跑。
 
-use super::message::{CriteriaSaid, FormSaid, Order, SaidCheck, SaidLeftover};
-use foreman_core::criteria::{BLANK, Verdict};
+use super::message::{CriteriaSaid, FormSaid, OnlyChecks, Order, SaidCheck, SaidLeftover};
+use foreman_core::criteria::{BLANK, ByChecks, RunPlace, Verdict, same};
 use foreman_core::said::LEFTOVERS;
 
 /// 一條的證據有什麼問題；`at` 從 0 算。一條最多一筆。
@@ -26,6 +30,21 @@ pub enum Why {
     Empty,
     /// 說跑過、紀錄裡沒有的指令；好幾個用「、」接起來。
     NotRun(String),
+    /// 標了「只差檢查有沒有過」，標記站不住：差在哪。
+    Mark(String),
+}
+
+/// 查證據時要對的東西。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Against<'a> {
+    /// 條件原文，順序同逐條結果。
+    pub items: &'a [String],
+    /// 這一格能標「只差檢查有沒有過」時才有；沒有的話標了也不看。
+    pub only_checks: Option<&'a OnlyChecks>,
+    /// 這一次執行真的跑過的指令全文，`None` 是紀錄不完整、不比。
+    pub ran: Option<&'a [String]>,
+    /// 不用查的那幾條（`carry` 換過的）：證據是程式寫的，裡面的「自己跑」是審程式的 AI 跑的，那時查過了。
+    pub skip: &'a [usize],
 }
 
 /// 會被當成「說跑過某個指令」的程式名。`cat`、`grep` 這類不放：AI 可以用別的工具讀檔、搜尋，紀錄裡本來就沒有。
@@ -175,10 +194,23 @@ const SHELL_WORDS: &[&str] = &[
 const SHOWN: usize = 80;
 
 /// 每條證據的問題，照條件的順序。空的證據三種判定都查（沒達到、看不出來沒寫原因，使用者不知道怎麼辦）；
-/// 有沒有跑過只查「達到」的。`ran` 是這一次執行真的跑過的指令全文，`None` 是紀錄不完整、不比。
-pub fn gaps(said: &[SaidCheck], ran: Option<&[String]>) -> Vec<Gap> {
+/// 有沒有跑過只查「達到」的。看不出來、標了「只差檢查有沒有過」的改查標記站不站得住；跟別種判定一起交的標記不看。
+pub fn gaps(said: &[SaidCheck], against: Against) -> Vec<Gap> {
     let mut out = Vec::new();
     for (at, c) in said.iter().enumerate() {
+        if against.skip.contains(&at) {
+            continue;
+        }
+        if let (Some(only), Some(mark), Verdict::CantTell) =
+            (against.only_checks, &c.only_checks, c.verdict)
+        {
+            let item = against.items.get(at).map_or("", String::as_str);
+            if let Some(why) = mark_problem(item, mark, only, against.ran) {
+                let why = Why::Mark(why);
+                out.push(Gap { at, why });
+            }
+            continue;
+        }
         if c.evidence.trim_matches(BLANK).is_empty() {
             out.push(Gap {
                 at,
@@ -186,20 +218,137 @@ pub fn gaps(said: &[SaidCheck], ran: Option<&[String]>) -> Vec<Gap> {
             });
             continue;
         }
-        let Some(ran) = ran.filter(|_| c.verdict == Verdict::Met) else {
+        let Some(ran) = against.ran.filter(|_| c.verdict == Verdict::Met) else {
             continue;
         };
-        let mut missing: Vec<String> = (claims(&c.evidence).into_iter())
-            .filter(|claim| !ran.iter().any(|line| did(&claim.words, line)))
-            .map(|claim| claim.shown)
-            .collect();
-        missing.dedup();
+        let missing = not_run(&claims(&c.evidence), ran);
         if !missing.is_empty() {
             let why = Why::NotRun(missing.join("、"));
             out.push(Gap { at, why });
         }
     }
     out
+}
+
+/// 說跑過、紀錄裡沒有的那幾個（給人看的短寫）。
+fn not_run(claims: &[Claim], ran: &[String]) -> Vec<String> {
+    let mut missing: Vec<String> = (claims.iter())
+        .filter(|claim| !ran.iter().any(|line| did(&claim.words, line)))
+        .map(|claim| claim.shown.clone())
+        .collect();
+    missing.dedup();
+    missing
+}
+
+/// 條件裡有這些字，才算講到檢查。
+const ABOUT_CHECKS: &[&str] = &["檢查", "測試", "CI", "全過", "全綠", "結束碼"];
+
+/// 「只差檢查有沒有過」的標記哪裡站不住；站得住回 `None`。三道：條件真的講到檢查或某個指令、其餘部分寫了證據、
+/// 條件點名的每個指令都有交代（自己跑過，或哪個檢查的哪一行跑到它）。
+/// 查得出有沒有寫，查不出寫得對不對（README〈AI 逐條判完成條件〉）。
+fn mark_problem(
+    item: &str,
+    mark: &ByChecks,
+    only: &OnlyChecks,
+    ran: Option<&[String]>,
+) -> Option<String> {
+    let named = named(item);
+    if named.is_empty() && !ABOUT_CHECKS.iter().any(|w| item.contains(w)) {
+        return Some("這一條沒提到檢查、測試或哪個指令".to_string());
+    }
+    let blank = |s: &str| s.trim_matches(BLANK).is_empty();
+    if blank(&mark.rest) {
+        return Some("rest 沒寫其餘部分達到的證據".to_string());
+    }
+    if (mark.runs.iter()).any(|r| whole(&r.command).is_empty() || blank(&r.at)) {
+        return Some("runs 有一筆沒寫是哪個指令、或哪個檔的哪一行".to_string());
+    }
+    let local = |place: RunPlace| place == RunPlace::Local;
+    if only.script_changed
+        && let Some(r) = mark.runs.iter().find(|r| local(r.place))
+    {
+        return Some(format!(
+            "這次改了檢查腳本，這台電腦跑的是主分支那版，不能算它跑到 {}",
+            whole(&r.command)
+        ));
+    }
+    let claims = claims(&mark.rest);
+    for (command, readable) in named {
+        if !readable {
+            return Some(format!(
+                "條件點名的 {command}，程式認不出參數，對不了是哪個檢查跑到的"
+            ));
+        }
+        let told = mark.runs.iter().any(|r| whole(&r.command) == command)
+            || claims.iter().any(|c| c.whole == command);
+        if !told {
+            return Some(format!(
+                "條件點名的 {command} 沒交代：沒說自己跑過，也沒說是哪個檢查跑到的（指令要整段一樣）"
+            ));
+        }
+    }
+    let missing = not_run(&claims, ran?);
+    (!missing.is_empty()).then(|| {
+        format!(
+            "rest 說自己跑過 {}，但這一次的紀錄裡沒有真的跑過",
+            missing.join("、")
+        )
+    })
+}
+
+/// 條件點名的每個指令：整段、認不認得出參數。先照反引號切：「`甲`, `乙`」中間是半形逗號時，不切會當成一個指令。
+fn named(item: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    for part in item.split('`') {
+        for (start, args, end) in commands(part) {
+            let readable = key(&part[start..args], &part[args..end]).is_some();
+            out.push((whole(&part[start..end]), readable));
+        }
+    }
+    out
+}
+
+/// 拿來比是不是同一個指令的字：開頭的反引號拿掉、切到下一個反引號為止（AI 常寫「`cargo test` rc=0」）、
+/// 結尾的標點拿掉（單獨一個 `.`、`a::` 是參數，留著：這個字也印給 AI 照抄）、連續空白縮成一個。
+fn whole(command: &str) -> String {
+    let start = command.trim_start_matches(|c: char| c == '`' || c.is_whitespace());
+    let text = start.split('`').next().unwrap_or_default().trim_end();
+    let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    while text.ends_with(['"', '\'', ')', '(', '.', ':', ',', ';'])
+        && !text.ends_with(" .")
+        && !text.ends_with("::")
+    {
+        text.pop();
+    }
+    text.trim_end().to_string()
+}
+
+/// 交接時沿用程式查到的：派工單列的那幾條，AI 判達到或看不出來的都換成達到加程式那份證據，判沒達到的不動。
+/// 一般工作合併後畫面顯示的是交接那次的判定，不換的話看不到當初憑什麼算過。回換了哪幾條，`gaps` 不查它們。
+/// 抄的原文跟那一條對不上的不換：不知道它判的是哪一條，等它重交。
+pub fn carry(order: &Order, crit: &mut CriteriaSaid) -> Vec<usize> {
+    let (Some(items), true, Some(checks)) =
+        (&order.criteria, order.checks_criteria, &mut crit.check)
+    else {
+        return Vec::new();
+    };
+    if checks.len() != items.items.len() {
+        return Vec::new();
+    }
+    let mut carried = Vec::new();
+    for a in &order.answered {
+        let (Some(item), Some(c)) = (items.items.get(a.at), checks.get_mut(a.at)) else {
+            continue;
+        };
+        if c.verdict == Verdict::NotMet || !same(item, &c.quote) {
+            continue;
+        }
+        c.verdict = Verdict::Met;
+        c.evidence.clone_from(&a.evidence);
+        c.only_checks = None;
+        carried.push(a.at);
+    }
+    carried
 }
 
 /// 補正題目、紀錄裡逐條寫的那一句。
@@ -211,11 +360,13 @@ pub fn say(gaps: &[Gap]) -> Vec<String> {
                 "第 {} 條說跑過 {cmd}，但這一次的紀錄裡沒有真的跑過（沒下過，或每次都被擋下）",
                 g.at + 1
             ),
+            Why::Mark(why) => format!("第 {} 條標了只差檢查結果（only_checks），但{why}", g.at + 1),
         })
         .collect()
 }
 
 /// 不能再請 AI 補了：站不住的「達到」改成看不出來；另外兩種判定不動，只補一句沒寫原因。
+/// 站不住的「只差檢查結果」標記拿掉，判定維持看不出來（照舊停下等你），證據後面寫程式為什麼不接手。
 /// 要交剩下的事的格子（合併後的交接，退不回去重做）每改一條補一件，不然工作會直接結束、沒有人知道。
 /// 回改了判定的那幾條，一條一句。拿掉改判，`tests/worker_criteria.rs` 補過還是站不住的那幾列會紅。
 pub fn settle(
@@ -243,6 +394,17 @@ pub fn settle(
         let Some(c) = checks.get_mut(gap.at) else {
             continue;
         };
+        if let Why::Mark(why) = &gap.why {
+            let mark = c.only_checks.take();
+            let said = [c.evidence.as_str(), mark.as_ref().map_or("", |m| &m.rest)]
+                .into_iter()
+                .map(|s| s.trim_matches(BLANK))
+                .find(|s| !s.is_empty())
+                .unwrap_or("AI 沒寫原因");
+            c.evidence = format!("{said}\nAI 說只差檢查有沒有過，程式沒有接手去查：{why}。");
+            changed.push(format!("第 {} 條的「只差檢查結果」不算", gap.at + 1));
+            continue;
+        }
         if c.verdict != Verdict::Met {
             c.evidence = "AI 沒寫原因".to_string();
             continue;
@@ -255,6 +417,7 @@ pub fn settle(
                  所以程式當成看不出來{next}AI 原本寫的證據：{}",
                 c.evidence
             ),
+            Why::Mark(_) => continue,
         };
         if let (Some(list), Some(item)) = (&mut list, items.items.get(gap.at)) {
             list.push(leftover(item, gap));
@@ -269,6 +432,7 @@ fn leftover(item: &str, gap: &Gap) -> SaidLeftover {
     let why = match &gap.why {
         Why::Empty => "AI 說達到了，卻沒寫證據".to_string(),
         Why::NotRun(cmd) => format!("AI 說達到了，但它說跑過的 {cmd} 紀錄裡沒有"),
+        Why::Mark(why) => format!("AI 說只差檢查結果，但{why}"),
     };
     SaidLeftover {
         what: format!("看一次完成條件「{}」有沒有達到", item.trim_matches(BLANK)),
@@ -283,6 +447,8 @@ fn leftover(item: &str, gap: &Gap) -> SaidLeftover {
         block: None,
         block_why: None,
         join_block: None,
+        same_as: None,
+        other_project: None,
     }
 }
 
@@ -290,6 +456,8 @@ fn leftover(item: &str, gap: &Gap) -> SaidLeftover {
 struct Claim {
     words: Vec<String>,
     shown: String,
+    /// 沒截短的整段指令（`whole`）。
+    whole: String,
 }
 
 /// 證據裡哪些指令是在說自己跑過。一小句一小句看，認不準的那一小句整個不比。
@@ -361,7 +529,12 @@ fn claims_in(clause: &str, first: bool, heard: bool, program: bool, out: &mut Ve
             let shown = clause[start..end].split('`').next().unwrap_or_default();
             let shown = shown.trim_end_matches(['"', '\'', ')', '(', ' ', '.', ':', ',']);
             let shown = shown.chars().take(SHOWN).collect();
-            out.push(Claim { words, shown });
+            let whole = whole(&clause[start..end]);
+            out.push(Claim {
+                words,
+                shown,
+                whole,
+            });
         }
     }
     found

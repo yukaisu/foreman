@@ -1474,6 +1474,8 @@ fn the_labels_match_the_web_page() {
         Why::ClaudeUnverified,
         Why::EditorOpen,
         Why::BadGuard,
+        Why::BadHandbook,
+        Why::BadHandbookPart,
     ];
     let mut ours: Vec<String> = (all.iter())
         .map(|w| format!("{}: '{}',", w.code(), w.label()))
@@ -1482,4 +1484,37 @@ fn the_labels_match_the_web_page() {
     web.sort();
     ours.sort();
     assert_eq!(ours, web);
+}
+
+/// 拿掉小事清單的一件：控制程式開著時也收，誰拿的照連進來的是誰記；工作裡的 AI 下的不收。
+#[test]
+fn taking_a_chore_off_records_who_did_it_through_the_inbox() {
+    let s = site("small-drop");
+    s.with_writer(|_| ());
+    let conn = rusqlite::Connection::open(&s.db).unwrap();
+    for what in ["甲", "乙", "丙"] {
+        let sql = "INSERT INTO chores (project, what, why, advice, at, since, state) VALUES ('demo', ?1, 'x', 'y', 1, 1, 'open')";
+        conn.execute(sql, [what]).unwrap();
+    }
+    let daemon = s.daemon();
+    let run = |who: &str, chore: &str| {
+        let mut cmd = s.command(&["small", "drop", chore, "--why", "不用做"]);
+        let out = cmd.env("FOREMAN_TEST_AS", who).output().unwrap();
+        out.status.code()
+    };
+    assert_eq!(run("job", "1"), Some(2));
+    assert_eq!(run("editor", "1"), Some(0));
+    assert_eq!(run("person", "2"), Some(0));
+    assert_eq!(run("person", "2"), Some(1), "拿掉過的不收");
+    let sql = "SELECT id || ' ' || state || ' ' || coalesce(how, '-') FROM chores ORDER BY id";
+    let mut stmt = conn.prepare(sql).unwrap();
+    let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+    let now: Vec<String> = rows.collect::<Result<_, _>>().unwrap();
+    let want = [
+        "1 dropped 編輯器裡的 AI 拿掉：不用做",
+        "2 dropped 你用指令拿掉：不用做",
+        "3 open -",
+    ];
+    assert_eq!(now, want);
+    drop(daemon);
 }

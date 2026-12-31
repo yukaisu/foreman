@@ -325,7 +325,7 @@ function agoTag(kind, from, now) {
 // 授權膠囊：滑過說它是你哪時勾的、會怎樣（勾選框名稱照畫面上的〔計畫審過就直接做〕〔檢查過了就自己合〕）。
 export const GRANT_TIP = {
   plan: planTip,
-  merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你；你在〔對話〕說的話還沒有 AI 照做時會先停下',
+  merge: '你勾過「檢查過了就自己合」：檢查都通過就自動合併，不再問你；你在〔對話〕說的話還沒有 AI 照做、或沒有人看過談定了沒時會先停下',
 };
 function grantPills(job) {
   const g = job.grants ?? {};
@@ -545,9 +545,9 @@ export function throughHeld(job) {
   return job.through?.stopped ? h('div', { class: 'due' }, h('span', { class: 'thru' }, `做到好，停下來了：${throughStopText(job.through.stopped)}`)) : null;
 }
 
-// 這九類要你拍板的，〔看摘要〕寫明點進去要做什麼、改成實心藍；其他照舊〔看摘要〕。
+// 這十類要你拍板的，〔看摘要〕寫明點進去要做什麼、改成實心藍；其他照舊〔看摘要〕。
 // 〔方向對〕與小修的〔開始〕不放在列上：按下去記成同意的是整份方向全文，要先打開看過才按。只用在總表的列（含晚點提醒裡的）。
-export const OPEN_LABEL = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看 AI 的回覆', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推', all_done: '看結果再結束' };
+export const OPEN_LABEL = { approve_plan: '看摘要再核准', merge: '看摘要再合併', mockup: '看示意圖', first_take: '看 AI 的回覆', conclusion: '看結論', confirm_direction: '看方向再確認', confirm_start: '看要改什麼再開始', scope: '看為什麼停', ci_files: '看改了什麼再推', all_done: '看結果再結束' };
 
 // 一件工作的列。slot 是它落在哪一組（board.slotOf；等你組裡是 'you'）。
 export function jobRow(job, slot, ctx) {

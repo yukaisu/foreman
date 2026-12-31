@@ -8,12 +8,11 @@
 
 mod store_common;
 
-use foreman::cmd_board::plan;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{
     Actor, Brief, By, Edit, EditAct, JobId, JobRow, MarkAct, Move, MoveAct, NewJob, Opening,
-    Project, Shelf, Words,
+    Project, Shelf, Words, is_ours,
 };
 use foreman_core::place::Place;
 use foreman_core::table::Value;
@@ -345,7 +344,7 @@ fn import_writes_every_field_the_same_with_the_daemon_on_or_off() {
             assert_eq!(what(r), want, "{id}");
             let title = lines().into_iter().find(|l| l["id"] == id).unwrap();
             assert_eq!(r.title, title["title"].as_str().unwrap());
-            assert!(plan::is_ours(Some(id), r.about.as_deref()), "{:?}", r.about);
+            assert!(is_ours(Some(id), r.about.as_deref()), "{:?}", r.about);
             assert_eq!(reader.runs(r.id).unwrap(), [], "{id} 不該跑起來");
             // 只有寫了日期的記成按過開始。
             assert_eq!(r.started, id == "M904", "{id}");
@@ -386,6 +385,24 @@ fn import_writes_every_field_the_same_with_the_daemon_on_or_off() {
         seen.push(all.values().map(plain).collect::<Vec<_>>());
     }
     assert_eq!(seen[0], seen[1]);
+}
+
+/// 搬來的小修沒寫類型：照標題判，編號仍是原號。
+#[test]
+fn a_moved_docs_line_is_a_document_and_keeps_its_number() {
+    let s = site("docs");
+    let at = s.dir.join("t/small-fix.toml");
+    let text = table("small-fix").replace("format = 9", "format = 16\nwork_type = \"fix\"");
+    std::fs::write(&at, text).unwrap();
+    let o = s.run(&["table", "publish", at.to_str().unwrap(), "--why", "試"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    s.line(&json!({"id": "C910", "kind": "code", "state": "planned", "trivial": true, "repo": "shop", "title": "docs(shop): 改說明"}));
+    s.import();
+    std::fs::write(s.board.join(".board.lock"), "").unwrap();
+    s.with(|w| w.handle().number_jobs(Some(s.board.clone())).unwrap());
+    let row = &s.live()["C910"];
+    assert_eq!(row.work_type.as_deref(), Some("document"));
+    assert_eq!(row.code.as_deref(), Some("C910"));
 }
 
 /// 看板上寫了 GitHub 工作單的：會開 PR 的才帶著號碼搬，合併後那張單自動關。
@@ -932,4 +949,41 @@ fn a_folder_that_cannot_be_entered_is_listed_and_an_empty_keep_is_refused() {
     let o = s.board("show", &["--keep", ","]);
     assert_eq!(o.code, Some(2), "{}", o.out);
     assert!(o.err.contains("--keep 後面要接一個值"), "{}", o.err);
+}
+
+/// 搬來的那件換說明（`job edit`）：開頭那句拿掉的不收；留著的換得了，再搬一次不會多一件，整批退掉時算動過、留下。
+#[test]
+fn a_moved_job_can_be_rewritten_and_is_still_known() {
+    let s = site("rewritten");
+    let code = s.code();
+    s.import();
+    let file = s.dir.join("about.md");
+    let edit = |body: &str| {
+        std::fs::write(&file, body).unwrap();
+        let about = file.to_str().unwrap();
+        let why = ["--why", "他說的", "--seen", "2"];
+        s.run(&[&["job", "edit", "4", "--about-file", about], &why[..]].concat())
+    };
+    let old = s.rows().pop().unwrap().about.unwrap();
+    let before = dump(&s.db);
+    let o = edit("只剩新的說明");
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert!(o.out.contains("說明的開頭要留著"), "{}", o.out);
+    assert_eq!(dump(&s.db), before);
+    let (head, _) = old.split_once('。').unwrap();
+    let o = edit(&format!("{head}。新的說明"));
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let o = s.board("import", &["--code", &code]);
+    assert!(
+        o.out.starts_with("沒有新的要搬：4 件之前搬過了\n"),
+        "{}",
+        o.out
+    );
+    assert_eq!(s.rows().len(), 4);
+    let o = s.undo();
+    assert!(
+        o.out.starts_with("退掉了 3 件：工作 1、2、3。"),
+        "{}",
+        o.out
+    );
 }

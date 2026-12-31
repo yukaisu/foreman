@@ -4,19 +4,21 @@
 //! 其他件照常；每件順便算好要不要你出手（`foreman_core::needs_you`），網頁與指令都拿這份。
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
-use super::apply::{GONE_STEP, grant, leftovers};
+use super::apply::{GONE_STEP, chore_home, chores, conclusion, grant, leftovers};
+use super::codes::{code_of, label};
 use super::probe::{PROBE_TABLE, ProjectCheck};
 use super::said::{LineRow, TextRow};
 use super::schema;
 use super::snap::Snap;
 use super::wake;
 use super::{
-    AiNow, EffectRow, HistoryRow, ITEM_OUTCOMES, ItemRow, JobId, JobRow, Mark, Millis, ProcId,
-    Project, Read, Readable, ReportRow, RunRow, StoreError, TableMark, TableRow, TableVersion,
-    Unreadable, UpgradeRow, VERDICTS, WebState, You,
+    AiNow, EffectRow, HistoryRow, ITEM_OUTCOMES, ItemRow, JobId, JobRow, Mark, Millis, PlanStops,
+    ProcId, Project, Read, Readable, ReportRow, RunRow, StoreError, TableMark, TableRow,
+    TableVersion, Unreadable, UpgradeRow, VERDICTS, WebState, WhichPlan, WillStop, You,
 };
 use crate::web::files::encode;
 use foreman_core::check_run;
+use foreman_core::criteria::Judged;
 use foreman_core::decide::{Job, Note, Status, Why};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
 use foreman_core::place::Place;
@@ -194,7 +196,7 @@ pub(super) fn waited_kind(t: &str) -> String {
 
 /// 一件拿來等的工作是什麼時候結束的：停在收尾那刻就算（之後談完變成做完，時間不變），沒停過的看做完、放棄那刻。
 /// 還沒結束的算出來沒有意義，先用 `waited_kind` 擋。
-fn ended_at(t: &str) -> String {
+pub(super) fn ended_at(t: &str) -> String {
     format!(
         "coalesce((SELECT max(h.at) FROM history h WHERE h.job_id = {t}.id AND h.kind = 'stopped' \
            AND json_extract(h.note, '$.why.kind') = 'wrap_up'), \
@@ -437,6 +439,19 @@ pub fn mark(db: &Path) -> Option<i32> {
     // 開這個開關它就不比頁數（只影響這條唯讀連線）。拿掉 tests/stage_mark.rs 檔比檔頭短那支會紅。
     conn.pragma_update(None, "writable_schema", true).ok()?;
     (conn.pragma_query_value(None, "application_id", |r| r.get(0))).ok()
+}
+
+/// 現在這份 `kind`（`plan`、`direction`…）的題目何時交給 AI；沒交過、查不到時間是 `None`。
+/// 只看已經交回的那份，正在重寫的不算（那次用 `handed_times`）。
+/// 不用 `runs.started_at`：那是輪到這一格的時間，等電腦、等額度時會早好幾分鐘。
+pub(in crate::store) fn text_handed_at(
+    conn: &Connection,
+    job: JobId,
+    kind: &str,
+) -> Result<Option<Millis>, StoreError> {
+    let sql = "SELECT min(done_at) FROM effects WHERE job_id = ?1 AND kind = 'run' \
+        AND json_extract(effect, '$.run') = (SELECT max(run) FROM texts WHERE job_id = ?1 AND kind = ?2)";
+    Ok(conn.query_row(sql, params![job, kind], |r| r.get(0))?)
 }
 
 impl Reader {
@@ -748,6 +763,24 @@ impl Reader {
         Ok(rows)
     }
 
+    /// 停著等你、而且從 `before` 或更早就開始等的工作：內部編號、給人看的編號、建立時間（對歸屬記號用），照編號排。
+    /// `waiting_since` 只有停著等你時有值（`apply.rs`），移到暫停、以後時不變，所以另外看按過開始沒；在等別件或日期的也不算。
+    pub fn stopped_before(
+        &self,
+        before: Millis,
+    ) -> Result<Vec<(JobId, String, Millis)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, created_at FROM jobs WHERE waiting_since <= ?1 AND started = 1
+               AND NOT EXISTS (SELECT 1 FROM waits w WHERE w.job_id = jobs.id) ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map([before], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<(JobId, Millis)>, _>>()?;
+        (rows.into_iter())
+            .map(|(id, at)| Ok((id, label(id, code_of(&self.conn, id)?.as_deref()), at)))
+            .collect()
+    }
+
     /// `local_repo` 提醒開著、但專案沒登記了或沒有遠端的那幾個名字。
     pub fn stray_local_alerts(&self) -> Result<Vec<String>, StoreError> {
         let mut stmt = self.conn.prepare(
@@ -781,6 +814,11 @@ impl Reader {
     /// 專案查過跑不跑得起來沒有；沒登記回 `None`。
     pub fn project_check(&self, name: &str) -> Result<Option<ProjectCheck>, StoreError> {
         super::probe::read(&self.conn, name)
+    }
+
+    /// 這個專案現在為什麼開不了小修（沒登記、沒登記檢查腳本、還沒查過）；開得了是 `None`。
+    pub fn no_small_fix(&self, project: &str) -> Result<Option<String>, StoreError> {
+        super::apply::chore_home::shut(&self.conn, project)
     }
 
     /// 這件工作的產出資料夾（`outputs.dir`）；還沒記回 `None`。
@@ -861,6 +899,36 @@ impl Reader {
         let sql = "SELECT local_only FROM prs WHERE job_id = ?1";
         let row = self.conn.query_row(sql, [job], |r| r.get(0)).optional()?;
         Ok(row.unwrap_or(false))
+    }
+
+    /// 最近一份逐條結果：編號最大、交過的那次執行，跟畫面讀的是同一份（`snap.rs`）。不比格子序號：步驟表換版會重編，
+    /// 靠序號會漏掉，漏掉就沒有人回答。AI 自己說不過的那次（`said_failed`）與沒判過的是 `None`；讀不懂回錯。
+    /// `own` 有值時，那一格自己說不過的跳過、看更早的：交接說過不過、重試時，程式查過的還在。
+    pub fn last_judged(
+        &self,
+        job: JobId,
+        own: Option<usize>,
+    ) -> Result<Option<Judged>, StoreError> {
+        let own = own.and_then(|s| i64::try_from(s).ok());
+        let sql = "SELECT returned -> '$.judged' FROM runs \
+                   WHERE job_id = ?1 AND json_type(returned, '$.judged') IS NOT NULL \
+                   AND NOT (step IS ?2 AND json_type(returned, '$.judged.said_failed') IS NOT NULL) \
+                   ORDER BY run DESC LIMIT 1";
+        let raw: Option<String> = (self.conn)
+            .query_row(sql, params![job, own], |r| r.get(0))
+            .optional()?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let bad = |e: serde_json::Error| StoreError::BadState {
+            job,
+            detail: format!("完成條件的逐條結果讀不懂：{e}"),
+        };
+        let value: serde_json::Value = serde_json::from_str(&raw).map_err(bad)?;
+        if value["said_failed"] == true {
+            return Ok(None);
+        }
+        serde_json::from_value(value).map(Some).map_err(bad)
     }
 
     /// 這台電腦最近一次整套檢查：過的只有前者，沒過的只有後者，停下的、看不出結論的兩個都空。
@@ -947,6 +1015,15 @@ impl Reader {
         grant::lead_plan(&self.conn, job, frozen)
     }
 
+    /// 見 `grant.rs` 的 `stops_for_old_goal`；步驟表讀不出來是假的。
+    pub fn stops_for_old_goal(&self, r: &Readable) -> Result<bool, StoreError> {
+        if r.table.is_none() {
+            return Ok(false);
+        }
+        let frozen = self.frozen(&r.row.fingerprint)?;
+        grant::stops_for_old_goal(&self.conn, r.row.id, &frozen, &r.row.job)
+    }
+
     /// 同 `plan_mark`，加上計畫是不是已經過了、拿掉會怎樣；沒標、步驟表讀不出來是 `None`。
     pub fn plan_look(&self, r: &Readable) -> Result<Option<super::Look>, StoreError> {
         match &r.table {
@@ -956,6 +1033,17 @@ impl Reader {
             }
             None => Ok(None),
         }
+    }
+
+    /// 計畫停不停，步驟表以外還要看的那幾項。
+    pub fn plan_stops(&self, job: JobId, frozen: &Frozen) -> Result<PlanStops, StoreError> {
+        PlanStops::read(&self.conn, job, frozen)
+    }
+
+    /// 計畫會不會停下給使用者看（`look.rs`）。
+    pub fn plan_will_stop(&self, r: &Readable, which: WhichPlan) -> Result<WillStop, StoreError> {
+        let frozen = self.frozen(&r.row.fingerprint)?;
+        super::apply::look::plan_will_stop(&self.conn, r.row.id, &frozen, &r.row.job, which)
     }
 
     /// 這件的計畫標成要使用者本人看：誰標的、為什麼；沒標是 `None`。
@@ -1244,6 +1332,11 @@ impl Reader {
         super::apply::pace::reading(&self.conn)
     }
 
+    /// 見 `text_handed_at`。
+    pub fn text_handed_at(&self, job: JobId, kind: &str) -> Result<Option<Millis>, StoreError> {
+        text_handed_at(&self.conn, job, kind)
+    }
+
     /// 還沒結束的每次執行，叫 AI 做那一格的那筆要做的事是什麼時候交給工人的（那筆標做完的時間）。
     /// 還沒交出去的不在裡面。鍵是（工作, 執行編號）。一句查完，巡查每輪查一次。
     pub fn handed_times(&self) -> Result<BTreeMap<(JobId, u64), Millis>, StoreError> {
@@ -1396,40 +1489,62 @@ impl Reader {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// 現在可以自動開成小修的剩事，照編號排；同時在跑的已經滿了只剩「時候沒到」的（開出來先等著，不占名額）。
+    /// 程式現在可以接手的剩事（收進小事清單、或開成小修等著），照編號排。
     pub fn leftovers_to_open(&self) -> Result<Vec<i64>, StoreError> {
         let sql = format!(
             "SELECT l.id FROM leftovers l JOIN jobs s ON s.id = l.job_id \
-             WHERE l.state = 'open' AND l.yours = 0 AND {} \
-             AND (l.kind = 'later' OR (l.kind = 'ai' AND {} < ?1)) ORDER BY l.id",
-            leftovers::can_open_from("s"),
-            leftovers::auto_running_sql(),
+             WHERE {} AND l.kind IN ('later', 'ai') ORDER BY l.id",
+            leftovers::opening_sql("l", "s"),
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map([leftovers::AUTO_AT_ONCE], |r| r.get(0))?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// 停在收尾的這件，會自動開的剩事現在為什麼沒去開；沒什麼擋著回 `None`。前一個值：連「時候沒到」的也擋著
-    /// （名額滿了只擋「AI 做得了」的）。
-    fn why_not_opening(&self, job: JobId) -> Result<Option<(bool, String)>, StoreError> {
+    /// 小事清單現在可以開一批的專案。
+    pub fn chores_ready(&self, now: Millis) -> Result<Vec<String>, StoreError> {
+        chores::ready(&self.conn, now)
+    }
+
+    /// 小事清單上還沒清掉的，照專案、號碼排。
+    pub fn chores(&self, now: Millis) -> Result<Vec<super::ChoreRow>, StoreError> {
+        chores::list(&self.conn, now)
+    }
+
+    /// 給寫交接的 AI 認同一件用：同專案清單上還沒清掉（與最近用指令拿掉）、不在工作 `job` 這一批的（號, 內容）。
+    pub fn chores_to_match(
+        &self,
+        now: Millis,
+        job: JobId,
+        project: &str,
+    ) -> Result<Vec<(i64, String)>, StoreError> {
+        chores::told(&self.conn, now, job, project, false)
+    }
+
+    /// 給寫交接的 AI 看的：要改的檔在別的專案時能歸到哪幾個、那邊清單上有什麼、哪些字不能寫；沒有能歸的是空的。
+    pub fn chores_elsewhere(
+        &self,
+        now: Millis,
+        job: JobId,
+        project: &str,
+    ) -> Result<Option<super::Elsewhere>, StoreError> {
+        chore_home::elsewhere(&self.conn, now, job, project)
+    }
+
+    /// 工作 `job` 是小事湊成的一批時，還歸它管的每一件（號, 內容）；不是就是空的。
+    pub fn chores_in(&self, job: JobId) -> Result<Vec<(i64, String)>, StoreError> {
+        chores::told(&self.conn, Millis::MAX, job, "-", true)
+    }
+
+    /// 停在收尾的這件，程式會接手的剩事現在為什麼沒去做；沒什麼擋著回 `None`。
+    fn why_not_opening(&self, job: JobId) -> Result<Option<String>, StoreError> {
         let sql = format!(
-            "SELECT {}, {} FROM jobs s WHERE s.id = ?1 AND {}",
+            "SELECT {} FROM jobs s WHERE s.id = ?1 AND {}",
             leftovers::can_open_from("s"),
-            leftovers::auto_running_sql(),
             wrapping("s"),
         );
-        let found: Option<(bool, i64)> = self
-            .conn
-            .query_row(&sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        Ok(match found {
-            Some((false, _)) => Some((true, format!("工作 {job} 放回本週、按開始之後才會開"))),
-            Some((true, n)) if n >= leftovers::AUTO_AT_ONCE => {
-                Some((false, format!("在排隊：自動開的已經有 {n} 件在做")))
-            }
-            _ => None,
-        })
+        let ready: Option<bool> = (self.conn.query_row(&sql, [job], |r| r.get(0))).optional()?;
+        Ok((ready == Some(false)).then(|| format!("工作 {job} 放回本週、按開始之後才會開")))
     }
 
     /// 一件工作剩下的事，照交的先後，處理過的也在。
@@ -1437,13 +1552,20 @@ impl Reader {
         self.leftover_rows("l.job_id = ?1", job)
     }
 
-    /// `since` 之後劃掉的剩事。
+    /// 一件工作最近那份清單列的（換掉的舊清單不算）；結論還沒收掉的也給，帶使用者看結論時要一起看。
+    pub fn leftovers_now(&self, job: JobId) -> Result<Vec<super::LeftoverRow>, StoreError> {
+        self.leftover_rows(&format!("l.job_id = ?1 AND {LATEST}"), job)
+    }
+
+    /// `since` 之後劃掉的剩事；結論還沒收掉的工作列的先不給。
     pub fn leftovers_dropped(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
-        let only = format!("l.state = 'dropped' AND l.settled_at >= ?1 AND {LATEST}");
-        self.leftover_rows(&only, since)
+        let at = conclusion::later("l.settled_at", "s");
+        let only = format!("l.state = 'dropped' AND {at} >= ?1 AND {LATEST}");
+        self.without_open_conclusions(self.leftover_rows(&only, since)?, &mut BTreeMap::new())
     }
 
     /// 剩下的事一塊一塊：帶塊號是那一塊（談完的也給），沒帶是還沒談完的（裡面有一件還沒有結果）。
+    /// 沒帶塊號時，結論還沒收掉的工作列的先不給；拿掉之後沒有還沒結果的，整塊不給。
     pub fn blocks(&self, one: Option<i64>) -> Result<Vec<super::BlockRow>, StoreError> {
         let sql = format!(
             "SELECT id, project, name, why, alone, talk, talked_at FROM blocks b \
@@ -1468,7 +1590,19 @@ impl Reader {
         for b in &mut blocks {
             b.items = self.leftover_rows(&format!("l.block_id = ?1 AND {LATEST}"), b.id)?;
         }
-        Ok(blocks)
+        if one.is_some() {
+            return Ok(blocks);
+        }
+        let mut asked = BTreeMap::new();
+        let mut out = Vec::new();
+        for mut b in blocks {
+            let all = b.items.len();
+            b.items = self.without_open_conclusions(b.items, &mut asked)?;
+            if b.items.len() == all || b.items.iter().any(|l| l.live) {
+                out.push(b);
+            }
+        }
+        Ok(out)
     }
 
     /// 專案 `project` 新的剩事可以併進去的塊，給寫交接的 AI 挑：名字、理由、裡面還沒有結果的每一件。
@@ -1500,11 +1634,14 @@ impl Reader {
             "SELECT l.id, l.what, l.why, l.kind, l.kind_why, l.advice, l.drop_as, l.by_job, b.title, \
              l.doubt, l.state, l.became_job, m.title, l.how, l.said, l.actor, l.note, \
              l.kind IN ('ai', 'later') AND l.state = 'open' AND l.yours = 0, l.go, l.looks > 0 AND l.go IS NULL, \
-             l.job_id, s.title, {}, {} FROM leftovers l JOIN jobs s ON s.id = l.job_id \
+             l.job_id, s.title, {}, {}, l.chore_id, \
+             (SELECT {} FROM chores WHERE chores.id = l.chore_id), l.other_project \
+             FROM leftovers l JOIN jobs s ON s.id = l.job_id \
              LEFT JOIN jobs b ON b.id = l.by_job LEFT JOIN jobs m ON m.id = l.became_job \
              WHERE {only} ORDER BY l.job_id, l.run, l.n",
             live_sql(),
-            stuck_sql()
+            stuck_sql(),
+            chores::OVER
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let named = |r: &Row, at: usize| -> rusqlite::Result<Option<(JobId, Option<String>)>> {
@@ -1520,6 +1657,10 @@ impl Reader {
             let state: String = r.get(10)?;
             Ok(super::LeftoverRow {
                 queue: None,
+                other_project: r.get(26)?,
+                chore: (r.get::<_, Option<i64>>(24)?)
+                    .map(|n| Ok::<_, rusqlite::Error>((n, r.get(25)?)))
+                    .transpose()?,
                 from: (r.get(20)?, r.get(21)?),
                 you: (state == "open" && !waits) || r.get(23)?,
                 live: r.get(22)?,
@@ -1544,10 +1685,7 @@ impl Reader {
         })?;
         let mut rows: Vec<super::LeftoverRow> = rows.collect::<Result<_, _>>()?;
         for l in rows.iter_mut().filter(|l| l.state == "open" && !l.you) {
-            let queue = self.why_not_opening(l.from.0)?;
-            l.queue = queue
-                .filter(|(later, _)| *later || l.kind == "ai")
-                .map(|(_, why)| why);
+            l.queue = self.why_not_opening(l.from.0)?;
         }
         Ok(rows)
     }
@@ -2643,12 +2781,12 @@ pub struct PrCheckRow {
 }
 
 /// 網頁看得到的文字：這幾件工作（`?1` 是編號的 JSON 陣列）每種最後一次交、查過黑話的那份。
-/// 欄位：工作, 種類, 執行編號, 全文, 指紋, 時間。面板給的（`texts_shown`）與按鈕送來比的（`shown_shas`）
+/// 欄位：工作, 種類, 執行編號, 全文, 指紋, 時間。面板給的（`texts_shown`，不含只給 AI 看的 `ci_log`）與按鈕送來比的（`shown_shas`）
 /// 都用這一句，畫面上看到的那份就是核准時比的那份。
 /// max() 那一列的其他欄位就是執行編號最大那列的（SQLite 對單一個 max 的保證）。
 const TEXTS_SHOWN: &str = "SELECT job_id, kind, max(run), body, sha, at FROM texts \
      WHERE job_id IN (SELECT value FROM json_each(?1)) \
-     AND (words IS NULL OR words = 'passed') \
+     AND kind <> 'ci_log' AND (words IS NULL OR words = 'passed') \
      GROUP BY job_id, kind";
 
 /// 這幾件工作網頁看得到的每種文字的指紋（工作 → 種類 → 指紋）。寫入那一筆交易比對值時也用它。

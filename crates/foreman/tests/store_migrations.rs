@@ -238,6 +238,26 @@ const PINNED: &[(&str, &str)] = &[
         "048_job_codes",
         "c79547ed7acb281e8b94117616b01092117ce9e3393f20e3aee18ec59bf22554",
     ),
+    (
+        "049_chores",
+        "8fa3348216b567be877e7926ca09972e40211923939b798d3aa498885f25e1fd",
+    ),
+    (
+        "050_job_talks",
+        "ee5280890c80fb3932dafc01b15c46297a2b7f088bbfce6c016b2b8c1a34ddbf",
+    ),
+    (
+        "051_conclusion_seen",
+        "dfbcf0a2530610952dae9056156610f1ed6608e5941b01dbc866a8ee5ef9c8e1",
+    ),
+    (
+        "052_said_sorted",
+        "e24b8561da7de616c28d2ad89f775ee6ac945d42faa1e2bb0c1b8bb5339f7a07",
+    ),
+    (
+        "053_chat_must_sort",
+        "ea08c299200e9bddb58951e077edfefa56e72221e613264c0068ee78cc708ec7",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -353,6 +373,11 @@ const PLACES: &[(usize, &[Place])] = &[
     (46, BUILT_V18),
     (47, BUILT_V18),
     (48, BUILT_V18),
+    (49, BUILT_V18),
+    (50, BUILT_V18),
+    (51, BUILT_V18),
+    (52, BUILT_V18),
+    (53, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1291,9 +1316,15 @@ INSERT INTO held (job_id, slot, press, at, due_at, ended, ended_at) VALUES (15, 
 INSERT INTO web_state VALUES (1, 1, 2, 3);
 INSERT INTO leftover_lists VALUES (5, 1, 3);
 INSERT INTO blocks VALUES (5, 'p', '店內配置頁', '都在改同一頁', 1, '示意圖說可以', 4);
-INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go, wait_job, look_on, looks, block_id)
-  VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4, 1, NULL, NULL, NULL, NULL, 0, 5),
-  (5, 1, 2, '提示的錯字', '看的人會看錯', 'drop', '工作 2 在改', '等它合併', 'taken', 2, '工作 2 現在沒在做', 'job', 2, NULL, NULL, 'program', 3, 4, 0, '要你選哪一種', 0, 4, '2026-12-24', 2, 5);
+INSERT INTO chores VALUES (5, 'p', '提示的錯字', '看的人會看錯', '照畫面改', 3, 4, 'open', NULL, NULL, '還沒開成一批：小修的步驟表還沒發布'),
+  (6, 'p', '多一個空行', '難看', '拿掉', 3, 3, 'done', '工作 5 做完了', 4, NULL);
+INSERT INTO chore_batches VALUES (5, 5, 'failed'), (5, 6, 'done');
+INSERT INTO job_talks VALUES (5, 1, '談定：先做手機版', 4);
+INSERT INTO conclusion_seen VALUES (5, 1, '可以', 4);
+INSERT INTO said_sorted VALUES (5, 1, 1, 'talking', '手機版要不要先做', '我再想想', 'chat:1#0', 3, 4);
+INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go, wait_job, look_on, looks, block_id, chore_id, same_as, other_project)
+  VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4, 1, NULL, NULL, NULL, NULL, 0, 5, 5, 6, 'q'),
+  (5, 1, 2, '提示的錯字', '看的人會看錯', 'drop', '工作 2 在改', '等它合併', 'taken', 2, '工作 2 現在沒在做', 'job', 2, NULL, NULL, 'program', 3, 4, 0, '要你選哪一種', 0, 4, '2026-12-24', 2, 5, NULL, NULL, NULL);
 INSERT INTO pair_keys VALUES (printf('%064d', 3), 2, 9);
 INSERT INTO press_days VALUES ('2026-12-09', 20, 1);
 INSERT INTO job_switches (job_id, from_fp, to_fp, seen_before, seen_after, from_state, rows, how, why, actor, at)
@@ -1350,9 +1381,12 @@ fn build_sample(db: &Path) -> String {
             }],
             mockup_n: None,
             leftovers: None,
+            chores_done: Vec::new(),
+            chores_skipped: Vec::new(),
             start_check: None,
             questions: Vec::new(),
             judged: None,
+            sorted: Vec::new(),
         });
         h.apply(Act {
             said: Some(said),
@@ -1692,12 +1726,12 @@ fn build_sample(db: &Path) -> String {
         MIGRATIONS.len()
     );
     // 照建表的先後（重建過的表排在重建那時）：只有指到前面的表，照這個順序塞不會被外鍵擋。
-    // `blocks` 排第一個：`leftovers` 建得比它早，指它的那一欄是後來加的；它自己不指別的表。
+    // `blocks`、`chores` 排最前面：`leftovers` 建得比它們早，指它們的那兩欄是後來加的；它們自己不指別的表。
     // `jobs` 第 45 版整張重建、排到最後，幾乎每張表都指它：拉回 `snapshots` 後面。
     let tables: Vec<String> = conn
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
-             ORDER BY CASE name WHEN 'blocks' THEN 0 WHEN 'snapshots' THEN 1 WHEN 'jobs' THEN 2 ELSE 3 END, rowid",
+             ORDER BY CASE name WHEN 'blocks' THEN 0 WHEN 'chores' THEN 0 WHEN 'snapshots' THEN 1 WHEN 'jobs' THEN 2 ELSE 3 END, rowid",
         )
         .unwrap()
         .query_map([], |r| r.get(0))
@@ -1851,6 +1885,26 @@ fn old_jobs_wait_for_nothing_and_came_from_nowhere() {
     for table in ["waits", "switches", "account_pace"] {
         assert!(dump(&conn, &format!("SELECT * FROM {table}")).is_empty());
     }
+}
+
+/// 升級前說的話不用分（不然正在做的工作換版後突然合不了），升級後說的要。
+#[test]
+fn only_what_you_say_after_the_upgrade_must_be_sorted() {
+    let db = temp_dir("mig-must-sort").join("foreman.db");
+    load_sample_then_upgrade(&db, 52, &MIGRATIONS[..52]);
+    let mut conn = Connection::open(&db).unwrap();
+    let say = |conn: &Connection, text: &str| {
+        let sql = "INSERT INTO chat (job_id, who, text, at) VALUES (3, 'you', ?1, 5)";
+        conn.execute(sql, [text]).unwrap();
+    };
+    say(&conn, "升級前");
+    migrate(&mut conn, MIGRATIONS).unwrap();
+    say(&conn, "升級後");
+    let sql = "SELECT text, must_sort FROM chat WHERE text LIKE '升級%' ORDER BY id";
+    let want = [("升級前", 0), ("升級後", 1)].map(|(t, n)| format!("[Text({t:?}), Integer({n})]"));
+    assert_eq!(dump(&conn, sql), want);
+    let old = "SELECT count(*) FROM chat WHERE must_sort = 1";
+    assert_eq!(dump(&conn, old), ["[Integer(1)]"]);
 }
 
 /// 停在第 44 版、放了樣本的資料檔；號碼往後撥 7，跟最大的編號不一樣，才看得出有沒有搬過去。

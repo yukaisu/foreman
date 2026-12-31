@@ -12,7 +12,7 @@
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、`Brief`、
 //! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、`Project`、`ProjectPick`、
 //! `Published`、`PublishOutcome`、`UpgradeOpening`、`NoUpgrade`、`DropTrial`、`Dropped`、`TableRefusal`、
-//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
+//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`、`SortLine`、`SortDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
 //! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。下指令的是誰不信要求裡寫的，
@@ -28,6 +28,7 @@
 //! （一行最多 16 MiB，本機送幾毫秒）。
 
 use crate::store::schema;
+use crate::store::sorted::SortLine;
 use crate::store::{
     BlockWrite, Brief, DropTrial, Edit, JobId, Millis, Move, NewJob, Opening, Project, Publish,
     Rearrange, SettleHow, StoreError, SwitchHow, Words,
@@ -77,7 +78,15 @@ use std::collections::BTreeMap;
 /// 36：開工作的要求多一項工作類型（`Brief::work_type`）。
 /// 37：`StoreError` 多 `WaitRefused`、`LaneRefused`（新面板開工作、升級成子專案不收），歷史與停下的原因多了放著等的幾種；
 /// 開工作多從哪件開出來的（`Brief::came_from`），`Opening` 多 `this_week`；改工作多一種改類型（`Edit::Type`）。
-pub const FORMAT: u32 = 37;
+/// 38：多了從小事清單拿掉一件的要求（回 `ChoreDropped`），`StoreError` 多 `ChoreRefused`。
+/// 39：多了存一件工作在編輯器裡談到哪的要求（回第幾份），`StoreError` 多 `TalkStale`、`TalkTooLong`。
+/// 40：多了換目標、說明的要求（`EditBrief`），`StoreError` 多 `BriefRefused`。
+/// 41：多了記下哪一版結論給使用者看過的要求（`ConclusionSeen`），`StoreError` 多 `ConclusionOnWeb`、`ConclusionRefused`，
+///     `ProblemCode` 多 `ConclusionInvalid`（步驟表格式 17）。
+/// 42：多了把使用者說過的話分類的要求（回 `SortDone`），`StoreError` 多 `SaidRefused`、`StillTalking`。
+/// 43：`StoreError` 多 `Unsorted`（會合進去的重試，還有 AI 讀過、沒有人分過的話就不收）。
+/// 44：`ProblemCode` 多 `HandbookMark`（步驟表格式 18）。
+pub const FORMAT: u32 = 44;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -202,6 +211,15 @@ pub enum Ask {
         why: Option<Words>,
         seen: i64,
     },
+    /// 換掉目標、說明；給了的才換。`clash` 是照舊目標寫好的哪裡對不上。
+    EditBrief {
+        job: JobId,
+        purpose: Option<Words>,
+        about: Option<Words>,
+        clash: Option<Words>,
+        why: Words,
+        seen: i64,
+    },
     /// 改版工作拿不準的那件選做法；`seen` 是改版工作的修改次數。
     PickUpgrade {
         upgrade: JobId,
@@ -246,6 +264,28 @@ pub enum Ask {
         why: Words,
     },
     Block(BlockWrite),
+    /// 存一件工作在編輯器裡談到哪。`seen` 是看過第幾份，不是工作的版本號。
+    JobTalk {
+        job: JobId,
+        note: Words,
+        seen: i64,
+    },
+    /// 記下第 `n` 版結論在編輯器裡給使用者看過了、他說了什麼。不是核准，也不動工作，沒有版本號可比。
+    ConclusionSeen {
+        job: JobId,
+        n: i64,
+        said: String,
+    },
+    /// 把使用者說過的話分類。在哪段對話裡說的不寫在要求裡，由收的一方從連進來那支程式的環境認。
+    Sorted {
+        job: JobId,
+        lines: Vec<SortLine>,
+    },
+    /// 從小事清單拿掉一件：`chore` 是清單的號，沒有版本號可比。誰拿的由收的一方認，不寫在要求裡。
+    SmallDrop {
+        chore: i64,
+        why: Words,
+    },
     /// 專案自動開的小修改回要等你按〔開始〕。只有關、沒有開：打開等於先替之後每一件按〔開始〕，指令通道不收先同意類的。
     AutoStartOff {
         project: String,
@@ -267,6 +307,7 @@ impl Ask {
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
             | Ask::Block(_)
+            | Ask::SmallDrop { .. }
             | Ask::ReleaseAccount { .. } => None,
             Ask::Move { job, .. }
             | Ask::Approve { job, .. }
@@ -279,6 +320,10 @@ impl Ask {
             | Ask::SwitchBack { job, .. }
             | Ask::Rearrange { job, .. }
             | Ask::HoldPlan { job, .. }
+            | Ask::EditBrief { job, .. }
+            | Ask::JobTalk { job, .. }
+            | Ask::ConclusionSeen { job, .. }
+            | Ask::Sorted { job, .. }
             | Ask::UndoUpgrade { job, .. }
             | Ask::SetCriteria { job, .. } => Some(*job),
             Ask::PickUpgrade { upgrade, .. } => Some(*upgrade),
@@ -318,6 +363,7 @@ impl Ask {
                 true => "標計畫要你看",
                 false => "拿掉計畫要你看",
             },
+            Ask::EditBrief { .. } => "改目標、說明",
             Ask::PickUpgrade { .. } => "改版選做法",
             Ask::UndoUpgrade { .. } => "改版換回",
             Ask::SetCriteria { .. } => "改完成條件",
@@ -330,6 +376,10 @@ impl Ask {
             Ask::TakeBack { .. } => "拿回剩下的事",
             Ask::Block(BlockWrite::Split { .. }) => "拿出剩下的事",
             Ask::Block(BlockWrite::Talk { .. }) => "記下談到哪",
+            Ask::JobTalk { .. } => "記下這件談到哪",
+            Ask::ConclusionSeen { .. } => "記下結論給你看過了",
+            Ask::Sorted { .. } => "分類使用者的話",
+            Ask::SmallDrop { .. } => "拿掉小事清單的一件",
             Ask::AutoStartOff { .. } => "改回要等你按〔開始〕",
         }
     }
@@ -345,6 +395,7 @@ impl Ask {
             | Ask::SendBack { .. }
             | Ask::Give { .. }
             | Ask::Edit { .. }
+            | Ask::EditBrief { .. }
             | Ask::PublishTable(_)
             | Ask::DropTrial(_)
             | Ask::SetProject(_)
@@ -352,6 +403,10 @@ impl Ask {
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
             | Ask::Block(_)
+            | Ask::JobTalk { .. }
+            | Ask::ConclusionSeen { .. }
+            | Ask::Sorted { .. }
+            | Ask::SmallDrop { .. }
             | Ask::Rearrange { .. }
             | Ask::AutoStartOff { .. }
             | Ask::WebOff => is(Kind::Open),

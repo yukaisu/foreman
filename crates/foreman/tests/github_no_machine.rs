@@ -256,6 +256,9 @@ fn another_run(scene: &Scene, run: u64, conclusion: &str) -> Vec<Value> {
     rows
 }
 
+/// 總結果那一關的紀錄。
+const LOGS: &str = "actions/jobs/106/logs";
+
 /// 付款恢復後另開一輪（把 PR 關掉再打開）：新的那輪在跑、或還沒跑到最後一關就等，綠了就往下。
 /// 等的時候每一輪都會再判一次，問過的關不再問 GitHub（每小時只准問 5,000 次）。
 #[test]
@@ -279,11 +282,18 @@ fn a_newer_run_after_paying_is_waited_for_without_asking_again_and_then_passes()
                 let rows = Value::Array(red.rows.clone());
                 site.hub_set(|st| {
                     st.faults.rows.insert(head.clone(), rows);
+                    st.faults
+                        .api
+                        .insert(LOGS.to_string(), vec![json!("壞了\n")]);
                 });
             }
         });
         assert!(failed(o).ends_with("檢查沒過：總結果"), "{gate}");
         let mut asked = d.site.hub_state().asked;
+        // 等檢查那格紅了才抓紀錄（`ci_log.rs`）：只抓真的紅的那一關，一次。
+        let logs: Vec<String> = asked.extract_if(.., |p| p.ends_with("/logs")).collect();
+        let want: &[&str] = if gate == "merge" { &[] } else { &[LOGS] };
+        assert_eq!(logs, want, "{gate}");
         asked.sort();
         assert_eq!(
             asked,

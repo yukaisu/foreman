@@ -206,6 +206,7 @@ fn finish(dir: &Path, run: u64, keeper: &Keeper, done: BackgroundDone) -> u8 {
         checks: done.checks,
         probe: done.probe,
         ci: done.ci,
+        judged: done.judged,
         changed: changed.or(done.watched.changed),
         compared: keeper.compared() || done.watched.compared,
     };

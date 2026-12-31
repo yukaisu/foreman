@@ -20,7 +20,7 @@ use foreman_core::criteria::Report;
 use foreman_core::decide::{ChildSpec, Effect, Event, Status};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{FileError, Value};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -423,5 +423,17 @@ pub fn wait_lock_released(db: &std::path::Path) {
             lock.display()
         );
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// 他說過、還沒有人分過類的每一句都分成隨口。
+pub fn sort_the_rest(conn: &Connection, reader: &Reader, job: JobId) {
+    for s in reader.to_sort(job).unwrap() {
+        conn.execute(
+            "INSERT INTO said_sorted (job_id, seq, kind, gist, quote, src, said_at, at) VALUES (?1, \
+             (SELECT coalesce(max(seq), 0) + 1 FROM said_sorted WHERE job_id = ?1), 'casual', '', ?2, ?3, ?4, ?4)",
+            params![job, s.text, s.src, s.at],
+        )
+        .unwrap();
     }
 }

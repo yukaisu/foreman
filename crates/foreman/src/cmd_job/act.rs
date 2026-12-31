@@ -34,10 +34,11 @@ use super::{Ctx, new, no_db, open_reader, report, show};
 use crate::cmd_table::say;
 use crate::engine::program::github::fix_from_merge;
 use crate::inbox::door::Door;
+use crate::store::codes::label;
 use crate::store::risk;
 use crate::store::{
     Act, Actor, Applied, By, JobId, JobRow, LookAct, Move, MoveAct, Read, Readable, Rearrange,
-    RearrangeAct, Shelf, StoreError, SwitchAct, SwitchBack, SwitchHow, Words,
+    RearrangeAct, SeenWrite, Shelf, StoreError, SwitchAct, SwitchBack, SwitchHow, Words,
 };
 use foreman_core::decide::{Event, Refusal, Status, Why, locks_criteria};
 use foreman_core::place::{self, Place};
@@ -873,6 +874,24 @@ pub fn hold_plan(ctx: &Ctx, job: JobId, seen: i64, why: Option<Words>) -> u8 {
     0
 }
 
+/// 記下第 `n` 版結論給使用者看過了、他說了什麼。收不收只由資料檔那層判斷。
+pub fn conclusion_seen(ctx: &Ctx, job: JobId, n: i64, said: String) -> u8 {
+    let row = match read_row(ctx, job) {
+        Ok(read) => read.row,
+        Err(code) => return code,
+    };
+    let write = SeenWrite { job, n, said };
+    let done = Door::open_existing(&ctx.db, super::clock()).and_then(|d| d.conclusion_seen(write));
+    if let Err(e) = done {
+        return report(ctx, &e);
+    }
+    let name = label(job, row.code.as_deref());
+    say(&format!(
+        "記好了：工作 {name} 的結論第 {n} 版給使用者看過了。這不算收掉，請他到面板按〔收掉〕。"
+    ));
+    0
+}
+
 /// 標上、拿掉之後再讀一次：（計畫是不是已經過了, 沒標了還是會停的話，那句前面要接的原因）。讀不到就都當沒有，只少印一句。
 fn after_hold(ctx: &Ctx, job: JobId) -> (bool, Option<&'static str>) {
     let read = || -> Result<(bool, Option<&'static str>), StoreError> {
@@ -893,7 +912,8 @@ fn after_hold(ctx: &Ctx, job: JobId) -> (bool, Option<&'static str>) {
         let still = !crate::store::plan_passed(table, &r.row.job)
             && risk::will_stop(table, &r.row.job) == Some(true)
             && !reader.plan_agreed(job, table)?
-            && !reader.lead_plan(job, &reader.frozen(&r.row.fingerprint)?)?;
+            && (!reader.lead_plan(job, &reader.frozen(&r.row.fingerprint)?)?
+                || reader.stops_for_old_goal(&r)?);
         Ok((late, still.then_some("風險還是高，")))
     };
     read().unwrap_or_default()

@@ -52,8 +52,8 @@ use workspace_common::{Site, act_with, now_ms, sh_git, site};
 const FIRST: u64 = 121;
 /// 不要再加：電腦很忙時一種要十幾秒，`scripts/test-parallel.sh` 一個檔最多 300 秒。
 const COUNT: u64 = 40;
-/// 分成幾支測試同時跑。
-const SHARES: u64 = 4;
+/// 分成幾份同時跑。多半時間在等 git，不是在算，所以份數比 GitHub 機器的核心數（4）多。
+const SHARES: u64 = 8;
 
 /// 不再出新狀況之後最多再走幾步。
 const SETTLE: usize = 60;
@@ -285,7 +285,8 @@ impl Walk {
 
     /// 四分之一從第一次推分支就開始出狀況。
     fn early(id: u64) -> bool {
-        (id / SHARES).is_multiple_of(4)
+        // 寫死 4、不用 `SHARES`：跟著改的話整批組合會換掉，要重驗抓不抓得到舊錯。
+        (id / 4).is_multiple_of(4)
     }
 
     /// 從頭走到合併；`Err` 是哪裡沒守住。
@@ -806,13 +807,13 @@ impl Walk {
     }
 }
 
-/// 四支加起來的結果。`scripts/test-parallel.sh` 一個測試檔起一個程序，四支在同一個程序裡。
+/// 每一份加起來的結果。
 struct Whole {
     shares: u64,
     began: Option<Instant>,
     lines: Vec<(u64, String)>,
     tally: Tally,
-    /// 有一支沒過或中途出錯：總數不完整。
+    /// 有一份中途出錯：總數不完整。
     broken: bool,
 }
 
@@ -828,7 +829,7 @@ fn whole() -> MutexGuard<'static, Whole> {
     WHOLE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 一支做完（或中途出錯）就把自己那份加進總數；最後一支印。
+/// 一份做完（或中途出錯）就把自己的結果加進總數；最後一份印。
 #[derive(Default)]
 struct Share {
     lines: Vec<(u64, String)>,
@@ -846,7 +847,7 @@ impl Drop for Share {
             *sum += n;
         }
         if all.shares == SHARES {
-            // 先換行：測試一支一支跑時，前面那行「test …」還沒換行。
+            // 先換行：`--test-threads=1` 時，前面那行「test …」還沒換行。
             println!("\n{}", all.say());
         }
     }
@@ -864,7 +865,7 @@ impl Whole {
             out.push(k.say());
         }
         if self.broken {
-            out.push("有一支中途出錯，上面的總數不完整。".to_string());
+            out.push("有一份中途出錯，上面的總數不完整。".to_string());
         }
         let took = self.began.map_or(0, |t| t.elapsed().as_secs());
         out.push(format!("花 {took} 秒"));
@@ -872,7 +873,7 @@ impl Whole {
     }
 }
 
-/// 走編號除以四餘 `n` 的那幾種。
+/// 走編號除以 `SHARES` 餘 `n` 的那幾種。
 fn share(n: u64) {
     let one = std::env::var(ONE)
         .ok()
@@ -932,21 +933,13 @@ fn share(n: u64) {
 }
 
 #[test]
-fn mixed_up_events_lose_nothing_and_always_finish_1() {
-    share(0);
-}
-
-#[test]
-fn mixed_up_events_lose_nothing_and_always_finish_2() {
-    share(1);
-}
-
-#[test]
-fn mixed_up_events_lose_nothing_and_always_finish_3() {
-    share(2);
-}
-
-#[test]
-fn mixed_up_events_lose_nothing_and_always_finish_4() {
-    share(3);
+fn mixed_up_events_lose_nothing_and_always_finish() {
+    // 自己開，不拆成幾支測試：測試框架同時跑幾支照核心數，GitHub 的機器只有 4 顆，多半時間又都在等 git。
+    std::thread::scope(|s| {
+        for n in 0..SHARES {
+            // 要取名：`scratch` 認得有名字的執行緒，它結束時才刪自己建的暫存資料夾。
+            let named = std::thread::Builder::new().name(format!("github_random-{n}"));
+            named.spawn_scoped(s, move || share(n)).unwrap();
+        }
+    });
 }

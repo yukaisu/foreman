@@ -70,8 +70,12 @@ fn an_order() -> Order {
         quota_pause: false,
         answers: Vec::new(),
         may_ask: false,
+        asking: None,
         chat: Vec::new(),
         waiting_words: Vec::new(),
+        sorted: Vec::new(),
+        to_sort: Vec::new(),
+        code: None,
         rules_note: true,
         check_first: false,
         explain: false,
@@ -82,7 +86,10 @@ fn an_order() -> Order {
         lead: None,
         card: None,
         deadline: None,
+        limit_min: None,
         card_wait_ms: None,
+        answered: Vec::new(),
+        only_checks: None,
     }
 }
 
@@ -151,6 +158,7 @@ fn crit() -> CriteriaSaid {
             quote: "甲".to_string(),
             verdict: foreman_core::criteria::Verdict::CantTell,
             evidence: "沒跑測試".to_string(),
+            only_checks: None,
         }]),
     }
 }
@@ -736,6 +744,31 @@ fn order_guard_round_trips_and_old_orders_have_none() {
         serde_json::from_str(r#"{"path":".ssh","read":true,"write":true,"why":"SSH 金鑰"}"#)
             .unwrap();
     assert_eq!(place, foreman::guard::Place::secret(".ssh", "SSH 金鑰"));
+}
+
+/// 編輯器裡談過的筆記：沒有就不寫進派工單，沒有那一欄的舊派工單照讀、讀成沒有；有就讀得回來。
+#[test]
+fn old_orders_have_no_editor_note() {
+    use foreman::worker::message::{EditorTalk, LeadBrief, OrderBrief};
+    let old: OrderBrief = serde_json::from_str(r#"{"title":"t"}"#).unwrap();
+    assert_eq!(old.editor_talk, None);
+    assert!(!serde_json::to_string(&old).unwrap().contains("editor_talk"));
+    let lead = serde_json::to_string(&LeadBrief::default()).unwrap();
+    assert!(!lead.contains("editor_talk"), "{lead}");
+    let back: LeadBrief = serde_json::from_str(&lead).unwrap();
+    assert_eq!(back.editor_talk, None);
+    let talk = EditorTalk {
+        n: 2,
+        at: 5,
+        note: "談定：這樣做".to_string(),
+        of_plan: true,
+    };
+    let new = OrderBrief {
+        editor_talk: Some(talk),
+        ..old
+    };
+    let text = serde_json::to_string(&new).unwrap();
+    assert_eq!(serde_json::from_str::<OrderBrief>(&text).unwrap(), new);
 }
 
 /// 結果檔的 `again`：沒有就不寫（舊版讀的跟以前一字不差）、沒寫照讀，有就讀得回來。

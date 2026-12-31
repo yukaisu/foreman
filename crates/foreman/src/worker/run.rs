@@ -33,6 +33,9 @@
 //! AI 交了結果卻不結束（多半是在等它自己開的背景程式）：最多再等 `WAIT_AFTER_RESULT`，工人把 AI 那一支強制砍掉、
 //! 照它交的結果寫；它開的背景程式隨工人結束被系統整組收掉。
 //!
+//! 審查的 AI 要把使用者說過的話逐句分類（派工單的 `to_sort`，`sort.rs`）：漏了也用那一輪請它補；補過還漏算沒做完，
+//! 停在這一格等人，不算不過。
+//!
 //! 說明卡（派工單帶 `card`，`polish.rs`）：算過、結果都定了之後才查，不合格就接回同一段對話請 AI 改，最多兩次、不算在補正那一輪裡。
 //! 那幾分鐘（`Seen::quiet`）AI 只准交結果，問的、說的都不記；你說的話也不送給它，留給下一次叫 AI。改不好照樣算過。
 //!
@@ -80,13 +83,14 @@ use super::launch::{Launcher, Talk, new_talk_id, pick};
 use super::line::Line;
 use super::message::{
     AiError, AiKind, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, FormSaid, Launch,
-    Note, ORDER_FILE, Order, OrderGiven, Outcome, Quota, RESULT_FILE, STDERR_FILE, STEPS_FILE,
-    Verdict, head, prompt_uuid, read_beat, read_order, write_beat, write_finish,
+    Note, ORDER_FILE, OnlyChecks, Order, OrderGiven, Outcome, Quota, RESULT_FILE, STDERR_FILE,
+    STEPS_FILE, Verdict, head, prompt_uuid, read_beat, read_order, write_beat, write_finish,
 };
 use super::parts;
 use super::polish;
 use super::proof;
 use super::quote;
+use super::sort;
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
 use crate::guard;
@@ -743,6 +747,8 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
     let mut first_shots: Vec<String> = Vec::new();
     let mut retaken: Vec<String> = Vec::new();
     let mut first_crit = CriteriaSaid::default();
+    // 第一輪使用者的話沒分好：補正那一輪就是（也）為它補的。
+    let mut sort_short = false;
     // 第一輪只有「完成條件寫了提交編號」這一個毛病時，整份留著：多問那一輪沒交好就用它。
     let mut fine: Option<Round> = None;
     // 連不上伺服器時等多久；這次執行等過了沒。
@@ -1006,7 +1012,9 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
             first_form.questions.clear();
         }
         let sent_now = form.mockups.clone();
-        form.fill_from(std::mem::take(&mut first_form));
+        let batch = order.brief.as_ref().map_or(&[][..], |b| &b.batch);
+        sort::keep_last(&mut form, &mut first_form, &order, sort_short);
+        form.fill_from(std::mem::take(&mut first_form), batch);
         // 改完的畫面兩輪照檔名合：先交桌機、補的時候只交手機也算交齊。上一輪沒收的不帶；同名用新的。
         // 拿掉這段 tests/said_texts.rs 的 `ui_shots_from_both_rounds_count` 會紅。
         if gives_shots && round2 {
@@ -1059,14 +1067,32 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
         };
         // 逐條判的格子說過時，抄的完成條件要跟派工單帶的原文一樣（`quote.rs`）。
         let quote = quote_gaps(&order, &outcome, &crit);
-        // 證據是空的、說跑過卻沒跑過（`proof.rs`）。不能再請 AI 補時當場改成看不出來。
-        let proof = proof_gaps(&order, &outcome, &crit, guarding.as_deref());
+        // 交接：程式查過、算達到的那幾條換成程式那份證據。每一輪都重換（補正時 AI 可能改判）；要在查證據與
+        // `gave::check` 之前，不然會先為了它們請 AI 補。拿掉 tests/worker_criteria.rs 的 `the_handover_keeps_what_the_program_answered` 會紅。
+        let carried = proof::carry(&order, &mut crit);
+        if !carried.is_empty() {
+            let which: Vec<String> = carried.iter().map(|k| (k + 1).to_string()).collect();
+            let what = format!("完成條件第 {} 條用程式查到的檢查結果", which.join("、"));
+            let again = &mut lock(&seen).said.again;
+            if !again.contains(&what) {
+                again.push(what);
+            }
+        }
+        // 證據是空的、說跑過卻沒跑過、標記站不住（`proof.rs`）。不能再請 AI 補時當場改成看不出來。
+        let proof = proof_gaps(&order, &outcome, &crit, &carried, guarding.as_deref());
         if round2 || session.is_none() {
             let changed = proof::settle(&order, &mut crit, &mut form, &proof);
             lock(&seen).said.again.extend(changed);
         }
         // 交的完成條件把提交編號寫死了：別件先合進主分支就判不出來。只請 AI 改一次，改完還有照收（編號可能本來就是要講的）。
         let pinned = pinned_ids(&order, &outcome, &crit);
+        // 使用者說過的話還有哪幾句沒分好。
+        let unsorted = match outcome {
+            Outcome::Passed { .. } => sort::gaps(&order, &form),
+            // 結果表讀不懂的那次也查：只叫它整張重交的話，它不知道還漏了哪幾句，而補正只有這一輪。
+            _ if !problems.is_empty() => sort::gaps(&order, &form),
+            _ => Vec::new(),
+        };
         // 這一格要交的文字、短句、示意圖少了哪幾樣（`gave.rs`）。
         let work = order.ai.cwd.as_deref().unwrap_or(dir);
         let gave = gave::check(&order, &outcome, &form, &crit, work, &retaken);
@@ -1082,6 +1108,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 || !proof.is_empty()
                 || !gave.short.is_empty()
                 || !pinned.is_empty()
+                || !unsorted.is_empty()
                 || !problems.is_empty())
             && let Some(id) = &session
         {
@@ -1097,8 +1124,14 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 let what = format!("請 AI 補證據：{}", proof::say(&proof).join("；"));
                 lock(&seen).said.again.push(what);
             }
+            if !unsorted.is_empty() {
+                let what: Vec<&str> = unsorted.iter().map(|g| g.say.as_str()).collect();
+                let what = format!("使用者說過的話沒分好，請 AI 補：{}", what.join("；"));
+                lock(&seen).said.again.push(what);
+            }
             let heard = lock(&chat).heard_count();
-            let text = fix_prompt(&check, &quote, &proof, &gave, &pinned, &problems);
+            let mut text = fix_prompt(&check, &quote, &proof, &gave, &pinned, &problems);
+            text.push_str(&sort_prompt(&unsorted, &order));
             running = match resume(id, &text, None) {
                 Ok(running) => running,
                 Err(NotResumed::Start(why)) => {
@@ -1126,12 +1159,14 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 }
             };
             round2 = true;
+            sort_short = !unsorted.is_empty();
             retaken.clone_from(&gave.same_as_drawn);
             if check.verdict != Verdict::Gaps
                 && quote.is_empty()
                 // 防禦，沒有測試守：交條件的格子現在不逐條判，兩種毛病不會一起出現。
                 && proof.is_empty()
                 && gave.short.is_empty()
+                && unsorted.is_empty()
                 && problems.is_empty()
                 && problem(crit.criteria.as_deref().unwrap_or_default()).is_none()
             {
@@ -1176,6 +1211,13 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 );
                 Outcome::Broken { reason }
             }
+            other => other,
+        };
+        // 使用者說過的話還有沒分的：算沒做完、停在這一格。算不過會退回實作，把沒錯的程式重做一輪。
+        let outcome = match outcome {
+            Outcome::Passed { .. } if !unsorted.is_empty() => Outcome::Broken {
+                reason: sort::still_short(&unsorted, &order, round2),
+            },
             other => other,
         };
         // 給使用者看的檔與示意圖寫不進暫存處：停下等人（磁碟滿、權限不對，再叫 AI 也一樣）。
@@ -1704,6 +1746,12 @@ fn fix_prompt(
              這一格要交剩下的事的話，那條也列成一件。\n\
              criteria_check 每一條都重交，不是只交這幾條。\n",
         );
+        if (proof.iter()).any(|g| matches!(g.why, proof::Why::Mark(_))) {
+            text.push_str(
+                "標了只差檢查結果的：照題目那段把 only_checks 補齊，條件點名的每個指令整段照抄、各交代一次。\n\
+                 補不齊、說不出是哪個檢查跑到的，或其實還有別的看不出來：拿掉 only_checks、照填 cant_tell，evidence 寫為什麼。\n",
+            );
+        }
     }
     if !gave.short.is_empty() {
         text.push_str("你說這一格過了，但這幾樣沒交或不能用：\n");
@@ -1726,6 +1774,25 @@ fn fix_prompt(
     }
     text.push_str("沒做完的補做，列錯的照實際重交一次結果；files 要列這一格從開始到現在改過的所有檔，包含你上一輪改的。\n");
     text
+}
+
+/// 補正那一輪的題目裡，使用者說過的話哪裡沒分好；都分好了是空的。
+fn sort_prompt(gaps: &[sort::Gap], order: &Order) -> String {
+    if gaps.is_empty() {
+        return String::new();
+    }
+    let all: String = gaps.iter().map(|g| format!("- {}\n", g.say)).collect();
+    // 整欄拿掉會沿用上一次那份（`sort::keep_last`），填錯的就收不回來。
+    let back = if order.to_sort.iter().all(|s| s.optional) {
+        "這幾句都可以不分：要整份收回，said_sorted 交空的清單 []，不要整欄拿掉。\n"
+    } else {
+        ""
+    };
+    format!(
+        "你交的 said_sorted（使用者說過的話分類）有 {} 處要改：\n{all}\
+         照題目「使用者說過、還沒分類的話」那段改好，said_sorted 整份重交：每一筆都要，不是只交這幾句。審查的結果不用重判。\n{back}",
+        gaps.len()
+    )
 }
 
 /// 補過一輪還是少了改完的畫面：給使用者看的原因，接上拍的 AI 怎麼說（拍不到的原因只有它知道）。
@@ -1762,6 +1829,7 @@ fn proof_gaps(
     order: &Order,
     outcome: &Outcome,
     crit: &CriteriaSaid,
+    carried: &[usize],
     guarding: Option<&Guarding>,
 ) -> Vec<proof::Gap> {
     let (Some(items), true, Outcome::Passed { .. }, Some(said)) =
@@ -1774,7 +1842,15 @@ fn proof_gaps(
     }
     let whole = !order.interrupted && !order.retried;
     let ran = guarding.filter(|_| whole).and_then(Guarding::ran);
-    proof::gaps(said, ran.as_deref())
+    proof::gaps(
+        said,
+        proof::Against {
+            items: &items.items,
+            only_checks: order.only_checks.as_ref(),
+            ran: ran.as_deref(),
+            skip: carried,
+        },
+    )
 }
 
 /// AI 交的本來就讀不懂、改動又收不回來時接在原因後面的那幾個字。`claude-check` 靠它認出不是失手（`cmd_claude_check.rs` 的 `or_slip`）。
@@ -2237,6 +2313,9 @@ pub fn prompt_text(order: &Order) -> String {
              evidence 寫你看到的證據（指令輸出、檔案位置），不能空白；寫「跑過」的指令要是你這一格真的跑過的。看不出來就填 cant_tell，不要猜；\
              指令跑不起來也填 cant_tell，evidence 寫哪個指令、為什麼跑不起來、使用者可以怎麼做。\n",
         );
+        if let Some(only) = &order.only_checks {
+            text.push_str(&only_checks_text(only));
+        }
     }
     if order.interrupted {
         text.push_str("\n\n這一格上一次做到一半被中斷了。先看哪些已經做完，只補還沒做完的。\n");
@@ -2247,6 +2326,33 @@ pub fn prompt_text(order: &Order) -> String {
         } else {
             "\n\n交結果時 files 只列收到這段題目之後你改的檔。\n"
         });
+    }
+    text
+}
+
+/// 「只差檢查結果時怎麼標」那段的標題。
+pub const ONLY_CHECKS_TITLE: &str = "## 只差「檢查有沒有過」的完成條件";
+
+/// 只有後面有等檢查那格的審查才有（派工單的 `only_checks`）。站不站得住由 `proof.rs` 照同一套規矩查，改字要一起改。
+fn only_checks_text(only: &OnlyChecks) -> String {
+    let mut text = format!(
+        "\n\n{ONLY_CHECKS_TITLE}\n\
+         有一條其餘部分都達到了，只差「檢查有沒有過」（GitHub 的自動檢查，或這台電腦跑的專案登記的檢查，你這一格看不到結果）：\
+         verdict 照填 cant_tell，再填 only_checks，結果照樣填「過」。程式會去查現在要合併的那一版，這種不停下來問使用者。\n\
+         - rest 寫其餘部分達到的證據；整條只講檢查就寫「沒有其餘部分」。\n\
+         - 條件點名的每一個指令都要交代。你自己跑成功的，在 rest 寫「自己跑 `<整段指令>`」與結果，每個指令都各寫一次「自己跑」，不要寫成「自己跑 `甲`、`乙`」。\
+         其他的在 runs 寫哪個檢查跑到它：command 整段照抄條件裡那個指令，參數也要一樣；place 填 github（`.github/workflows/` 裡跑的）或 local（專案登記的檢查腳本）；\
+         at 寫檔名與那一行。會被條件跳過的步驟不算跑到。\n\
+         - 先看檢查腳本或 GitHub 設定會不會照這次改到的檔挑測試。會挑的話，條件點名某個測試、或說整套測試都過，不能只填 github 或 local，因為那個測試這次不一定跑到：\
+         你自己跑過，寫在 rest。這次有改到的測試檔例外，它一定會跑。每次固定全跑的專案照上一條。\n\
+         - 說不出是哪個檢查跑到的、還有別的看不出來、或跟使用者說的話衝突的，不要填 only_checks。\n"
+    );
+    text.push_str(&match &only.script {
+        Some(script) => format!("這個專案登記的檢查腳本是 {script}。\n"),
+        None => "這個專案沒有登記檢查腳本，place 不能填 local。\n".to_string(),
+    });
+    if only.script_changed {
+        text.push_str("這次改了檢查腳本，這台電腦跑的是主分支那版，place 不能填 local。\n");
     }
     text
 }

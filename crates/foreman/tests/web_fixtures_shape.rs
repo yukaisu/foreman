@@ -700,6 +700,17 @@ const NESTED: &[(&str, T)] = &[
         ]),
     ),
     (
+        "snapshot.chores",
+        Arr(&Obj(&[
+            ("id", Int),
+            ("project", Str),
+            ("what", Str),
+            ("from", Arr(&NAMED)),
+            ("job", Opt(&NAMED)),
+            ("waits", Opt(&Str)),
+        ])),
+    ),
+    (
         "snapshot.wrap_up",
         Obj(&[
             (
@@ -843,7 +854,19 @@ const NESTED: &[(&str, T)] = &[
             ("by", Opt(&Code("look.by"))),
         ]),
     ),
-    ("job.words", Arr(&Obj(&[("at", Time), ("text", Str)]))),
+    (
+        "job.words",
+        Arr(&Obj(&[("at", Time), ("text", Str), ("read", Bool)])),
+    ),
+    (
+        "job.talking",
+        Arr(&Obj(&[
+            ("n", Int),
+            ("gist", Str),
+            ("quote", Str),
+            ("at", Time),
+        ])),
+    ),
     (
         "job.held",
         Arr(&Obj(&[
@@ -981,6 +1004,14 @@ const DETAILS: &[(&str, T)] = &[
         ]),
     ),
     ("child_cancelled", Obj(&[("count", Int)])),
+    ("first_take", Obj(&[("shows_conclusion", Bool)])),
+    (
+        "conclusion",
+        Obj(&[
+            ("n", Int),
+            ("seen", Opt(&Obj(&[("at", Time), ("said", Str)]))),
+        ]),
+    ),
     (
         "by_hand",
         Obj(&[
@@ -2040,7 +2071,8 @@ impl Checker<'_> {
             }
             let obj = b.as_object().unwrap();
             for k in obj.keys() {
-                if !["can", "check", "why", "settles", "ahead"].contains(&k.as_str()) {
+                if !["can", "check", "why", "settles", "drops_list", "ahead"].contains(&k.as_str())
+                {
                     self.push(
                         &format!("{here}.{k}"),
                         ProblemKind::Extra,
@@ -2652,7 +2684,7 @@ fn broken_cases_are_caught() {
 fn only_the_listed_columns_can_be_left_out() {
     let spec = Spec::from_doc(&doc());
     let all: BTreeSet<String> = spec.snapshot.iter().map(|f| f.name.clone()).collect();
-    assert_eq!(spec.optional.len(), 13, "{:?}", spec.optional);
+    assert_eq!(spec.optional.len(), 14, "{:?}", spec.optional);
     assert!(spec.optional.is_subset(&all), "{:?}", spec.optional);
     let partial = fixture("partial");
     let given: BTreeSet<String> = partial["snapshot"]

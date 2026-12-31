@@ -17,9 +17,9 @@
 use crate::engine::program::github::{
     MERGEABLE, MERGED, fix_from_merge, merges_next, needs_merge_press,
 };
-use crate::store::chat::ChatLine;
 use crate::store::risk;
 use crate::store::snap::{GrantRow, HeldRow, QuestionRow, Side};
+use crate::store::sorted::{Entry, ToLook};
 use crate::store::{
     GrantWhat, Millis, Read, Readable, Shelf, StoreError, UPGRADE_TABLE, You, page_may_mark,
 };
@@ -29,8 +29,9 @@ use foreman_core::needs_you::{
     Can, Waiting, YouKind, ask_at, gate_ahead, gates_ahead, merge_ahead,
 };
 use foreman_core::place::Place;
+use foreman_core::said::HANDOFF;
 use foreman_core::switch::passed_one_way;
-use foreman_core::table::{Body, CI_FILES, FactType, OUTSIDE, Step, Table};
+use foreman_core::table::{Body, CI_FILES, CONCLUSION, FactType, OUTSIDE, Step, Table};
 use serde_json::{Value, json};
 
 /// 判斷時看的這件工作：讀到的樣子、附帶的資料、畫面上落在哪（跟組整包同一份算法，`web/data/job.rs` 的 `seen`）。
@@ -115,7 +116,7 @@ impl<'a> Seen<'a> {
             return None;
         };
         let table = r.table.as_ref()?;
-        if !self.words().is_empty() {
+        if self.unread() {
             let pr = self.side.pr.as_ref().map(|p| p.state.as_str());
             if let Some((_, to)) = fix_from_merge(&r.row.job.status, table, pr) {
                 return Some(to);
@@ -131,14 +132,32 @@ impl<'a> Seen<'a> {
             .is_some_and(|r| needs_merge_press(&r.row.job.status, r.table.as_ref(), pr))
     }
 
-    /// 按下去就會合進去時，你在〔對話〕說過、還沒有 AI 照做的話；其他時候是空的。卡上列的（整包 `words`）
+    /// 卡上列的有還沒有 AI 照做的：送回去修才直接到寫程式那格。只剩 AI 讀過、沒人分的不算（`store/apply.rs` 的
+    /// `returned_at_gate` 也只看沒讀到的，兩邊不同時卡上寫的格子會跟真的退到的不一樣）。
+    pub fn unread(&self) -> bool {
+        self.words().iter().any(|w| !w.read)
+    }
+
+    /// 按下去就會合進去時，你在〔對話〕說過、還沒有 AI 照做的話，與 AI 讀過、沒有人分過的；其他時候是空的。卡上列的（整包 `words`）
     /// 與按鈕帶的 `said` 都從這裡來：兩份對不上，會變成看到兩句、同意了三句。
-    pub fn words(&self) -> &'a [ChatLine] {
+    pub fn words(&self) -> &'a [ToLook] {
+        if self.lands() { &self.side.words } else { &[] }
+    }
+
+    /// 按下去就會合進去時，你說過、還沒談定的事；其他時候是空的。有的話按了不收（`store/apply.rs` 的 `talks_left`）。
+    pub fn talking(&self) -> &'a [Entry] {
+        if self.lands() {
+            &self.side.talking
+        } else {
+            &[]
+        }
+    }
+
+    fn lands(&self) -> bool {
         let pr = self.side.pr.as_ref().map(|p| p.state.as_str());
-        let lands = self.ok().is_some_and(|r| {
+        self.ok().is_some_and(|r| {
             (r.table.as_ref()).is_some_and(|t| merges_next(&r.row.job.status, t, pr))
-        });
-        if lands { &self.side.words } else { &[] }
+        })
     }
 
     /// 〔做到好〕開著的那一格；沒開、按過〔停〕是 `None`。
@@ -160,7 +179,7 @@ impl<'a> Seen<'a> {
     }
 
     /// 表裡現在這格或後面有沒有問 `ask` 的關卡。
-    fn gate_ahead(&self, ask: &str) -> bool {
+    pub fn gate_ahead(&self, ask: &str) -> bool {
         let ahead = |r: &Readable| Some(gate_ahead(r.table.as_ref()?, &r.row.job.status, ask));
         self.ok().and_then(ahead).unwrap_or(false)
     }
@@ -269,7 +288,11 @@ impl<'a> Seen<'a> {
             {
                 ChatMode::Program
             }
-            _ if kind_is(self, YouKind::FirstTake) && going => ChatMode::Reply,
+            _ if (kind_is(self, YouKind::FirstTake) || kind_is(self, YouKind::Conclusion))
+                && going =>
+            {
+                ChatMode::Reply
+            }
             _ if going && matches!(body, Some(Body::Children { wake: Some(_), .. })) => {
                 ChatMode::Wake
             }
@@ -320,7 +343,7 @@ pub enum ChatMode {
     Program,
     /// 其他還沒結束的（關卡、等子工作、還沒開始、收著、暫停）：存著，下一次叫 AI 時帶。
     Later,
-    /// 停著等你看 AI 的回覆（看法那關）：送出就等於按〔回一句〕／〔退回重做〕，AI 接著同一段對話做。
+    /// 停著等你看 AI 的回覆、看結論：送出就等於按〔回一句〕／〔退回重做〕／〔退回重寫〕，AI 接著同一段對話做。
     Reply,
     /// 統籌工作在管著底下的：存著，巡查看到有新的話就叫 AI 起來看（`worker/lead.rs`）。
     Wake,
@@ -352,6 +375,8 @@ pub enum CheckOf {
     Direction,
     /// 給網頁看的那份看法（AI 的回覆、說明）全文指紋。
     Take,
+    /// 給網頁看的那份結論全文指紋。
+    Conclusion,
     /// 給網頁看的計畫、審查全文指紋（沒有審查是 null）。
     Plan,
     /// 給網頁看的那份 `.github/` 改動內容的指紋（面板 `ci_files.sha`）。
@@ -443,7 +468,7 @@ pub enum Go {
     },
     /// 〔重新開始〕：不寫，回這件現在的樣子。
     Restart,
-    /// 看法那關回 AI 一句（`input.text`）：同一筆退回那一格、存那句。那句只從 `chat` 給 AI，退回的原因寫固定一句，
+    /// 看法、看結論那兩關回 AI 一句（`input.text`）：同一筆退回那一格、存那句。那句只從 `chat` 給 AI，退回的原因寫固定一句，
     /// 不然同一句會在題目出現兩次。
     Reply {
         run: u64,
@@ -500,9 +525,10 @@ impl Row {
         let pr = s.side.pr.as_ref();
         Some(match self.check {
             CheckOf::None => return None,
-            CheckOf::Words => json!({"said": s.words().last()?.id}),
+            CheckOf::Words => json!({"said": s.words().last()?.line.id}),
             CheckOf::Direction => json!({"direction": s.shown("direction")}),
             CheckOf::Take => json!({"take": s.shown("take")}),
+            CheckOf::Conclusion => json!({"conclusion": s.shown(HANDOFF)}),
             CheckOf::Plan => json!({"plan": s.shown("plan"), "review": s.shown("review")}),
             CheckOf::CiFiles => json!({"ci_files": s.shown(CI_FILES)}),
             CheckOf::Mockup => {
@@ -512,7 +538,7 @@ impl Row {
             CheckOf::Pr { head: true } => {
                 let mut c = json!({"pr": pr.map(|p| p.number), "head": pr.map(|p| &p.head)});
                 if let Some(last) = s.words().last() {
-                    c["said"] = json!(last.id);
+                    c["said"] = json!(last.line.id);
                 }
                 c
             }
@@ -580,7 +606,7 @@ fn reject(s: &Seen, field: &'static str) -> Result<Go, Why> {
     }
 }
 
-/// 看法那關回一句：〔回一句〕〔退回重做〕與〔對話〕送出走同一條。
+/// 看法、看結論那兩關回一句：〔回一句〕〔退回重做〕〔退回重寫〕與〔對話〕送出走同一條。
 fn reply(s: &Seen) -> Result<Go, Why> {
     match s.run() {
         Some(run) if s.can(Can::Reject) && s.rejects_back() => Ok(Go::Reply { run }),
@@ -638,7 +664,7 @@ fn not_wanted(s: &Seen) -> bool {
     // 資料檔記著 PR 已經合掉的：事情做完了，不是不做。剛在 GitHub 上合掉、還沒記到的認不出來。
     let merged = s.side.pr.as_ref().is_some_and(|p| p.state == MERGED);
     match s.kind() {
-        Some(YouKind::ConfirmStart | YouKind::FirstTake) => true,
+        Some(YouKind::ConfirmStart | YouKind::FirstTake | YouKind::Conclusion) => true,
         Some(YouKind::Merge | YouKind::Choose) => !merged,
         Some(YouKind::Failed) => s.needs_merge_press(),
         Some(YouKind::Other) => s.other() == Some("after_cancelled"),
@@ -672,7 +698,7 @@ fn on_its_way(s: &Seen) -> bool {
     )
 }
 
-/// 〔暫停〕：沒停下等你的，與停在方向、示意圖、核准計畫、合併的（移回來還停在原本那關）；
+/// 〔暫停〕：沒停下等你的，與停在方向、示意圖、核准計畫、看結論、合併的（移回來還停在原本那關）；
 /// 停在答題的也給，但那題不留：移回本週再開始時，AI 從那一步重做。
 /// 等子工作的不給，暫停只停得了自己，子工作會照跑；已經放著等的也不給。
 fn pause_shows(s: &Seen) -> bool {
@@ -684,6 +710,7 @@ fn pause_shows(s: &Seen) -> bool {
                 | YouKind::ConfirmStart
                 | YouKind::Mockup
                 | YouKind::ApprovePlan
+                | YouKind::Conclusion
                 | YouKind::Merge
                 | YouKind::Choose
         )
@@ -862,6 +889,32 @@ pub static ROWS: &[Row] = &[
         bumps: true,
         only_if_can: false,
         shows: |s| kind_is(s, YouKind::FirstTake),
+        judge: reply,
+    },
+    Row {
+        // 最新那一版在編輯器裡給他看過才列；寫入那筆再判一次（`store/conclusion.rs` 的 `unseen`）。
+        button: "B95",
+        action: "conclusion_accept",
+        check: CheckOf::Conclusion,
+        check_fields: &["conclusion"],
+        input: NONE,
+        bumps: true,
+        only_if_can: true,
+        shows: |s| kind_is(s, YouKind::Conclusion),
+        judge: |s| match &s.side.conclusion {
+            Some(c) if c.seen.is_some() => approve(s),
+            _ => Err(Why::NotNow),
+        },
+    },
+    Row {
+        button: "B96",
+        action: "conclusion_comment",
+        check: CheckOf::Conclusion,
+        check_fields: &["conclusion"],
+        input: &["text"],
+        bumps: true,
+        only_if_can: false,
+        shows: |s| kind_is(s, YouKind::Conclusion),
         judge: reply,
     },
     Row {
@@ -1499,6 +1552,11 @@ pub fn buttons(s: &Seen) -> Value {
                 // 〔放棄〕旁邊寫剩事會去哪：跟按下去做的（`Go::Drop`）是同一次判斷。
                 if let (Go::Drop { settle: true, .. }, "B23") = (go, row.button) {
                     one["settles"] = json!(true);
+                }
+                // 結論還沒收掉就放棄：它列的剩事同一筆記成不用做（`store/conclusion.rs` 的 `dropped_before`）。
+                let written = s.side.shown.contains_key(HANDOFF);
+                if row.button == "B23" && written && s.gate_ahead(CONCLUSION) {
+                    one["drops_list"] = json!(true);
                 }
                 // 〔做到好〕的確認句寫後面還有哪幾關；〔停〕沒有這欄。
                 if row.button == "B83" && s.through().is_none() {

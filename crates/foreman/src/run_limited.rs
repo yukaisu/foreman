@@ -34,14 +34,35 @@ pub fn run(cmd: Command, input: Option<Vec<u8>>, limit: Option<Duration>) -> io:
     run_with(cmd, input, limit, kill, ())
 }
 
+/// 同 `run`，但標準輸出最多收 `max` 個位元組再多一個：收滿就關掉那條管線，它再寫就寫不進去、自己結束。
+/// 叫的一方看長度超過 `max` 就是太大；它寫不進去卻不結束的，到時限照樣砍，收到的那些在 `TooLong` 裡。
+pub fn run_capped(cmd: Command, limit: Duration, max: usize) -> io::Result<Ran> {
+    let kill = |child: &mut Child| {
+        let _ = child.kill();
+    };
+    start(cmd, None, Some(limit), kill, (), Some(max))
+}
+
 /// `kill`：測試換成什麼都不做，演砍不死的。`hold`：那支程式真的結束、輸出也關了才全部丟掉（拿來數還沒結束的有幾支）；
 /// 執行緒開不起來時也會丟掉，數字不會卡在高的。
 pub fn run_with<T: Clone + Send + 'static>(
+    cmd: Command,
+    input: Option<Vec<u8>>,
+    limit: Option<Duration>,
+    kill: fn(&mut Child),
+    hold: T,
+) -> io::Result<Ran> {
+    start(cmd, input, limit, kill, hold, None)
+}
+
+/// `max`：標準輸出最多收幾個位元組（見 `run_capped`）；`limit` 是 `None` 時不看它。
+fn start<T: Clone + Send + 'static>(
     mut cmd: Command,
     input: Option<Vec<u8>>,
     limit: Option<Duration>,
     kill: fn(&mut Child),
     hold: T,
+    max: Option<usize>,
 ) -> io::Result<Ran> {
     cmd.stdin(if input.is_some() {
         Stdio::piped()
@@ -59,7 +80,7 @@ pub fn run_with<T: Clone + Send + 'static>(
         return child.wait_with_output().map(Ran::Done);
     };
     let mut got = Got::default();
-    match collect(&mut child, began + limit, &mut got, &hold) {
+    match collect(&mut child, began + limit, &mut got, &hold, max) {
         Ok(Some(status)) => Ok(Ran::Done(Output {
             status,
             stdout: got.stdout.unwrap_or_default(),
@@ -114,11 +135,13 @@ fn collect<T: Clone + Send + 'static>(
     deadline: Instant,
     got: &mut Got,
     hold: &T,
+    max: Option<usize>,
 ) -> io::Result<Option<ExitStatus>> {
     let (tx, rx) = mpsc::channel();
     let mut open = 0;
     if let Some(from) = child.stdout.take() {
-        read_all(Pipe::Stdout, from, tx.clone(), hold.clone())?;
+        let most = max.map_or(u64::MAX, |m| m as u64 + 1);
+        read_all(Pipe::Stdout, from.take(most), tx.clone(), hold.clone())?;
         open += 1;
     }
     if let Some(from) = child.stderr.take() {

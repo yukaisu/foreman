@@ -77,8 +77,17 @@ pub struct ChatRow {
     pub at: Millis,
     pub run: Option<u64>,
     pub delivered_at: Option<Millis>,
-    /// 你說這句不用了的時間（合併卡上按的）。
+    /// 你在合併卡上按掉這句的時間：還沒有 AI 讀到的是不用了（`waived`），AI 讀過的是看過了。
     pub settled_at: Option<Millis>,
+    /// 你說的這則要有人分成定了、還在談這些（`sorted.rs`）；升級前說的不用。
+    pub must_sort: bool,
+}
+
+impl ChatRow {
+    /// 你說這句不用了，之後不再給任何 AI。AI 讀過、你在合併卡上只是看過的那句也填 `settled_at`，不算：你沒收回它。
+    pub fn waived(&self) -> bool {
+        self.settled_at.is_some() && self.delivered_at.is_none()
+    }
 }
 
 /// 你說過、還沒送到 AI、也沒說不用了的（`chat` 表的條件）。整包一次讀好幾件的那句（`store/snap.rs`）也用它：
@@ -103,7 +112,8 @@ pub(super) fn unsent(conn: &Connection, job: JobId) -> Result<Vec<ChatLine>, Sto
 /// 這件工作的整段對話，照編號（就是寫入的先後）。
 pub(super) fn of_job(conn: &Connection, job: JobId) -> Result<Vec<ChatRow>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT id, who, text, at, run, delivered_at, settled_at FROM chat WHERE job_id = ?1 ORDER BY id",
+        "SELECT id, who, text, at, run, delivered_at, settled_at, must_sort FROM chat \
+         WHERE job_id = ?1 ORDER BY id",
     )?;
     let rows = stmt.query_map([job], |r| {
         Ok(ChatRow {
@@ -116,6 +126,7 @@ pub(super) fn of_job(conn: &Connection, job: JobId) -> Result<Vec<ChatRow>, Stor
                 .and_then(|n| u64::try_from(n).ok()),
             delivered_at: r.get(5)?,
             settled_at: r.get(6)?,
+            must_sort: r.get(7)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

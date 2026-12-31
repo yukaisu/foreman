@@ -14,13 +14,16 @@ mod worker_common;
 
 use foreman::engine::Dispatch;
 use foreman::store::read::Reader;
+use foreman::store::talks::TalkWrite;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, Brief, JobId, LookAct, NewJob, ProcId, Words};
 use foreman::worker::message::{read_order, run_dir};
 use foreman::worker::run::prompt_text;
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{Config, Watcher};
+use foreman_core::criteria::{ByChecks, Check, Judged, Report, Verdict};
 use foreman_core::decide::{Event, Status, Why};
+use foreman_core::handbook::marks;
 use foreman_core::snapshot::freeze;
 use foreman_core::table::Value;
 use std::cell::RefCell;
@@ -99,18 +102,24 @@ struct Rig {
 }
 
 fn rig(name: &str) -> Rig {
+    rig_with(name, |_| {})
+}
+
+/// 起巡查前先讓測試改設定。
+fn rig_with(name: &str, set: impl FnOnce(&mut Config)) -> Rig {
     let root = temp_dir(&format!("prompt-{name}"));
     let db = root.join("foreman.db");
     std::fs::create_dir_all(root.join("runs")).unwrap();
     let writer = Writer::open(&db, clock()).unwrap();
     let h = writer.handle();
     let sys = Sys::default();
-    let config = Config::new(
+    let mut config = Config::new(
         root.join("runs"),
         root.join("work"),
         vec!["/opt/foreman".into(), "worker".into()],
         vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
     );
+    set(&mut config);
     let reader = Reader::open(&db).unwrap();
     let watcher = Watcher::new(h.clone(), reader, sys.clone(), config).unwrap();
     Rig {
@@ -744,42 +753,27 @@ const ASKING_FILE: &str = concat!(
     "/../../tables/prompts/asking.md"
 );
 
-/// 手冊每段副本的第一句（記號後面第一行有字的）。
-fn first_lines(asking: &str) -> Vec<String> {
-    let lines: Vec<&str> = asking.lines().collect();
-    lines
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| l.starts_with("<!-- 副本開始"))
-        .filter_map(|(i, _)| lines[i + 1..].iter().find(|l| !l.trim().is_empty()))
-        .map(|l| l.to_string())
-        .collect()
-}
-
 #[test]
 fn ai_steps_get_the_asking_rules_and_old_orders_do_not() {
+    // 題目檔只留記號，派工時從手冊換進來。
     let asking = std::fs::read_to_string(ASKING_FILE).unwrap();
-    // 兩段副本的記號都在：拿掉副本、拿掉記號只貼字，複製工具都比不到。
-    for code in ["clarify/unsure", "clarify/ask"] {
-        for end in ["開始", "結束"] {
-            assert!(
-                asking.contains(&format!("<!-- 副本{end} {code}")),
-                "asking.md 少了 {code} 的{end}記號"
-            );
-        }
-    }
-    let firsts = first_lines(&asking);
-    assert_eq!(firsts.len(), 2, "兩段副本都要有內容：{firsts:?}");
-    assert!(firsts.iter().all(|l| !l.starts_with("<!--")), "副本是空的");
+    let ids: Vec<String> = (marks(&asking).unwrap().iter())
+        .map(|(_, id)| id.to_string())
+        .collect();
+    assert_eq!(ids, ["clarify/unsure", "clarify/ask"]);
+    let firsts = ["不確定的訊號", "問之前先查"];
+    let skills = temp_dir("prompt-asking-handbook");
+    std::fs::create_dir_all(skills.join("clarify")).unwrap();
+    let handbook: String = (ids.iter().zip(firsts))
+        .map(|(id, body)| format!("<!-- 標準開始 {id} -->\n{body}\n<!-- 標準結束 {id} -->\n"))
+        .collect();
+    std::fs::write(skills.join("clarify/SKILL.md"), handbook).unwrap();
     // 控制程式組的派工單：AI 格子一律准問，題目印出兩段（不帶記號那幾行）與交題目的格式。
-    let mut r = rig("asking");
+    let mut r = rig_with("asking", |c| c.handbook = Some(skills));
     let job = r.open(TABLE, "low", brief("能匯出成表格檔", "", "只加一個新指令"));
     let text = r.prompt(job);
-    for first in &firsts {
-        assert!(
-            text.contains(first.as_str()),
-            "題目少了「{first}」：\n{text}"
-        );
+    for first in firsts {
+        assert!(text.contains(first), "題目少了「{first}」：\n{text}");
     }
     has(&text, &["## 什麼時候該問、怎麼問", "`outcome` 填 `asking`"]);
     assert!(!text.contains("<!--"), "記號那幾行不印：\n{text}");
@@ -789,8 +783,8 @@ fn ai_steps_get_the_asking_rules_and_old_orders_do_not() {
     // 舊派工單（不准問）：兩段都不印。
     let o = worker_common::order("照下面做。", Vec::new());
     let plain = prompt_text(&o);
-    for first in &firsts {
-        assert!(!plain.contains(first.as_str()), "不准問的也印了：\n{plain}");
+    for first in firsts {
+        assert!(!plain.contains(first), "不准問的也印了：\n{plain}");
     }
     assert!(!plain.contains("什麼時候該問"));
 }
@@ -912,6 +906,75 @@ fn waiting_words_are_listed_for_a_review_to_judge() {
     assert!(!text.contains("照這幾句調整你做的事"), "{text}");
 }
 
+/// 使用者說過的話分好類：現況排在題目最前面、每一格都有；請審查分的接在「還沒有人照做的話」後面。
+/// 沒東西時一字不差；有更晚的話時，先寫明照晚的做。
+#[test]
+fn what_he_said_comes_first_and_the_review_is_asked_to_sort_the_rest() {
+    use foreman::store::sorted::{SortedItem, ToSort};
+    let mut o = worker_common::order("照下面做。", Vec::new());
+    o.limit_min = Some(30);
+    o.gives = vec!["review".to_string()];
+    o.waiting_words = vec![said("還要加匯出")];
+    let plain = prompt_text(&o);
+    assert!(!plain.contains("分好類") && !plain.contains("said_sorted"));
+    let item = |n, kind: &str, gist: &str| SortedItem {
+        n,
+        kind: kind.to_string(),
+        gist: gist.to_string(),
+        quote: "我再想想".to_string(),
+        said_at: NOW,
+    };
+    o.sorted = vec![
+        item(2, "talking", "沒貨的排哪"),
+        item(1, "settled", "只顯示有沒有貨"),
+        item(3, "settled", "字放大"),
+    ];
+    let at = foreman::taipei::day_clock(NOW);
+    let first = format!(
+        "\n\n## 使用者說過的，分好類\n這是上次分類時的樣子；題目後面有他更晚說的話時，照晚的做。\n\
+         還在談（還沒談定：不要自己替他決定，也不要當成定了）\n  S2 沒貨的排哪（{at}「我再想想」）\n\
+         定了\n  S1 只顯示有沒有貨（{at}「我再想想」）\n  S3 字放大（{at}「我再想想」）\n"
+    );
+    let text = prompt_text(&o);
+    assert_eq!(
+        text,
+        plain.replacen("照下面做。", &format!("照下面做。{first}"), 1)
+    );
+
+    let word = |no, text: &str, optional| ToSort {
+        no,
+        src: format!("chat:{no}#1"),
+        text: text.to_string(),
+        at: NOW,
+        optional,
+    };
+    o.to_sort = vec![
+        word(1, "字可以再大一點", false),
+        word(2, "就排後面吧", true),
+    ];
+    let both = prompt_text(&o);
+    let day = foreman::taipei::month_day(NOW);
+    has(
+        &both,
+        &[
+            &format!(
+                "- （{day} 說的）還要加匯出\n\n\n## 使用者說過、還沒分類的話\n沒標〔可以不分〕的每一句都要分"
+            ),
+            &format!("1.（{day} 說的）字可以再大一點\n2.（{day} 說的）就排後面吧〔可以不分〕\n"),
+            "拿不準是定了還是還在談時，填還在談",
+            "分類不影響過不過",
+        ],
+    );
+    for (code, name, means) in foreman_core::said::SORTS {
+        has(&both, &[&format!("- {code} {name}：{means}\n")]);
+    }
+    // 只剩可以不分的：不說漏了會怎樣。
+    o.to_sort.remove(0);
+    let rest = prompt_text(&o);
+    has(&rest, &["都沒有就不用交"]);
+    assert!(!rest.contains("就算沒做完"), "{rest}");
+}
+
 /// 交接時已經合併：你說的話要改程式的不動手，記成剩下的事；舊表不交剩下的事，寫進交接全文。插話那段同一個說法。
 /// 別的格子照舊是「照這幾句調整」。
 #[test]
@@ -966,7 +1029,13 @@ fn an_order_without_changes_never_talks_about_files_or_merging() {
     let bare = told("take", brief(serde_json::json!({})));
     has(&bare, &[nowhere]);
     let end = told("handoff", brief(serde_json::json!({})));
-    has(&end, &["這件也沒有要合併的程式"]);
+    // 停下給他看之前就寫：不能說他已經說可以收了。
+    has(&end, &["已經談完、做完了，這件也沒有要合併的程式"]);
+    let ask = include_str!("../../../tables/prompts/conclude.md");
+    has(
+        ask,
+        &["說明卡的 `todo` 寫：先在編輯器看過結論", "## 被退回時"],
+    );
     assert!(!end.contains(nowhere), "只有交看法的格子寫：{end}");
     for text in [&at, &bare, &end] {
         for not in ["files 與文字照整格交", "這件已經合併"] {
@@ -992,10 +1061,73 @@ fn an_order_without_changes_never_talks_about_files_or_merging() {
     assert!(!left.contains("later"), "{left}");
     let old = told("leftovers", serde_json::json!({"title": "t"}));
     has(&old, &["kind 四種：ai（AI 做得了", "later 要寫在等什麼"]);
+    // 要使用者決定的只有五種；拿不準不再全推給他。
+    let five = "you（只有五種：改目標或範圍、花錢、退不掉或對外公開、碰到登入權限核准合併、只有使用者本人做得到）";
+    let rest = "拿不準時，做錯退得掉就填 ai、照你的建議做；退不掉填 you。還沒實際試過的不是一件事，寫進 delivered。";
+    has(&old, &[five, rest, "other_project 寫那個專案"]);
     has(
         &told("pr", serde_json::json!({"title": "t"})),
         &["files 與文字照整格交"],
     );
+}
+
+/// 小事清單：交剩下的事的格子列出同專案還沒做的，認得出同一件；湊成的一批，方向與交接兩格各多一段，別格沒有。
+#[test]
+fn a_batch_and_the_list_reach_the_right_steps() {
+    let brief = |batch: bool| {
+        let mut b = serde_json::json!({"title": "t", "chores": [[4, "提示的錯字（會看錯）"]]});
+        if batch {
+            b["batch"] = serde_json::json!([[7, "舊圖（難看）"]]);
+        }
+        b
+    };
+    let plain = told("leftovers", brief(false));
+    has(
+        &plain,
+        &[
+            "照樣填 ai，same_as 寫那件的號",
+            "還沒做的：\n    - 清單 4：提示的錯字（會看錯）\n",
+        ],
+    );
+    assert!(!plain.contains("chores_done"), "{plain}");
+    let mine = told("leftovers", brief(true));
+    has(
+        &mine,
+        &[
+            "每一件都要交代",
+            "    - 清單 7：舊圖（難看）\n",
+            "做完的寫進 chores_done",
+        ],
+    );
+    let title = "## 這件是一批小事";
+    has(
+        &told("direction", brief(true)),
+        &[title, "合起來要在 150 行內"],
+    );
+    assert!(!told("direction", brief(false)).contains(title));
+    assert!(!told("review", brief(true)).contains(title));
+}
+
+/// 要改的檔在別的專案：列出能歸過去的、那邊的清單、不能寫的字；沒有能歸的整段不印。
+#[test]
+fn other_projects_are_listed_with_what_not_to_write() {
+    let brief = serde_json::json!({"title": "t", "elsewhere": {
+        "projects": [["shop", [[6, "店名錯字（會看錯）"]]], ["blog", []]],
+        "avoid": ["tower", "改首頁"],
+    }});
+    has(
+        &told("leftovers", brief),
+        &[
+            "other_project 照抄名字；跟它清單上的是同一件，same_as 寫那件的號，other_project 也要填。\n\
+             \u{20}   - 專案 shop\n      - 清單 6：店名錯字（會看錯）\n    - 專案 blog\n",
+            "只用來認同一件，不要寫進給這個專案的小事或交接",
+            "寫給只看得到那個專案的人：不提這個專案、這件工作與任何工作編號",
+            "也不寫這個專案裡的檔名、腳本名、指令，和這台電腦的路徑",
+            "要使用者處理：\n    - tower\n    - 改首頁\n",
+        ],
+    );
+    let plain = told("leftovers", serde_json::json!({"title": "t"}));
+    assert!(!plain.contains("照抄名字"), "{plain}");
 }
 
 /// 看結果的格子（審程式、交接）：派工單帶了「這次的改動」才印那段，PR 已合併、還開著、還沒開各一種寫法；
@@ -1356,13 +1488,14 @@ fn the_plan_tick_means_nothing_without_a_plan_review() {
     );
 }
 
-/// 專案登記的「一定要使用者本人按〔合併〕的檔」只印給審計畫、題目問過要不要先看的那格；同一個 repo 的登記合起來算，沒登記的不印。
+/// 專案登記了「一定要使用者本人按〔合併〕的檔」，題目也不印那份清單：印了，審計畫的 AI 會拿它當要先看計畫的理由，同一件事問兩次。
 #[test]
-fn the_plan_reviewer_sees_which_files_need_the_user_to_merge() {
+fn the_plan_reviewer_is_not_told_which_files_need_the_user_to_merge() {
     use foreman::store::{By, Project};
-    use foreman::worker::parts::ONLY_YOU_TITLE;
-    let project = |name: &str, files: Option<&[&str]>| Project {
-        name: name.to_string(),
+    let mut r = rig("only-you");
+    let job = r.open(&reviewed("asks.md"), "high", Brief::default());
+    let project = Project {
+        name: r.row(job).project,
         path: "/work/demo".to_string(),
         remote: None,
         branch: "main".to_string(),
@@ -1372,34 +1505,19 @@ fn the_plan_reviewer_sees_which_files_need_the_user_to_merge() {
         lessons: None,
         pr_title: None,
         keep_running: None,
-        only_you: files.map(|f| f.iter().map(|s| (*s).to_string()).collect()),
+        only_you: Some(vec!["yours-only/".to_string()]),
     };
-    for (name, prompt, files, shown) in [
-        ("listed", "asks.md", Some(&["hooks/", "bin/wf*"][..]), true),
-        ("old-prompt", "r.md", Some(&["hooks/"][..]), false),
-        ("none", "asks.md", None, false),
-    ] {
-        let mut r = rig(&format!("only-you-{name}"));
-        let job = r.open(&reviewed(prompt), "high", Brief::default());
-        let mine = r.row(job).project;
-        r.h.set_project(project(&mine, files), By::Cli).unwrap();
-        r.h.set_project(project("again", files.map(|_| &["ci/"][..])), By::Cli)
-            .unwrap();
-        assert!(!r.prompt(job).contains(ONLY_YOU_TITLE), "{name}：方向那格");
-        r.pass(job);
-        let run = r.status(job).run().unwrap();
-        let seen = r.row(job).version;
-        send(&r.h, job, Event::Approve { run }, Actor::Web { seen }).unwrap();
-        assert!(
-            !r.prompt(job).contains(ONLY_YOU_TITLE),
-            "{name}：寫計畫那格"
-        );
-        r.pass(job);
-        let text = r.prompt(job);
-        assert_eq!(text.contains(ONLY_YOU_TITLE), shown, "{name}：{text}");
-        if shown {
-            has(&text, &["\n- ci/\n- hooks/\n- bin/wf*\n"]);
-        }
+    r.h.set_project(project, By::Cli).unwrap();
+    r.pass(job);
+    let run = r.status(job).run().unwrap();
+    let seen = r.row(job).version;
+    send(&r.h, job, Event::Approve { run }, Actor::Web { seen }).unwrap();
+    r.pass(job);
+    let text = r.prompt(job);
+    // 真的走到問「要不要先給使用者看」的那一格，下面那句才算數。
+    has(&text, &["look_first"]);
+    for no in ["yours-only/", "本人按〔合併〕"] {
+        assert!(!text.contains(no), "題目不該有「{no}」：{text}");
     }
 }
 
@@ -1463,5 +1581,798 @@ fn the_card_part_lists_the_same_fields_and_limits_as_the_check() {
             let line = format!("- {key}：{}\n", value.unwrap_or_default());
             assert_eq!(kept.contains(&line), CARRIED.contains(&key), "{kept}");
         }
+    }
+}
+
+/// 題目裡講時限的那一句。
+fn limit_line(limit: u32) -> String {
+    format!("\n這一步最多做 {limit} 分鐘，時間到了會停下等使用者。先做最重要的。\n")
+}
+
+/// 數字跟著步驟表那一格的 `timeout_min` 變；沒寫的是巡查判「做太久」用的預設。舊派工單沒有這一欄，題目不提。
+#[test]
+fn the_time_limit_follows_the_step() {
+    let mut r = rig("limit");
+    let default = foreman::engine::DEFAULT_AI_MIN;
+    assert_eq!(default, 120);
+    for (set, limit) in [(Some(37), 37), (Some(52), 52), (None, default)] {
+        let line = set.map_or(String::new(), |m| format!("timeout_min = {m}\n"));
+        let gives = "gives = [\"direction\"]\n";
+        let table = TABLE.replacen(gives, &format!("{gives}{line}"), 1);
+        let job = r.open(&table, "high", Brief::default());
+        let text = r.prompt(job);
+        has(&text, &[&limit_line(limit)]);
+        assert_eq!(text.matches("這一步最多做").count(), 1, "{text}");
+    }
+    let old = worker_common::order("照下面做。", Vec::new());
+    assert!(!prompt_text(&old).contains("這一步最多做"));
+}
+
+/// 叫統籌工作的 AI 起來看那一步也寫，數字是它自己的時限，沒寫的一樣用預設。
+#[test]
+fn the_time_limit_is_told_to_the_lead_too() {
+    let table = "format = 15\nname = \"lead\"\ntitle = \"t\"\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\nprompt = \"wake.md\"\n";
+    let default = foreman::engine::DEFAULT_AI_MIN;
+    for (name, set, limit) in [
+        ("set", "timeout_min = 41\n", 41),
+        ("other", "timeout_min = 8\n", 8),
+        ("default", "", default),
+    ] {
+        let mut f = flow_common::flow(&format!("limit-lead-{name}"), |_| {
+            flow_common::Answer::passed(
+                serde_json::json!({"texts": [{"kind": "handoff", "body": "看過了"}]}),
+            )
+        });
+        let read = |_: &str| Ok("看一下底下的工作".to_string());
+        let job = f.open(&format!("{table}{set}"), &read, &[], Brief::default());
+        let (text, now) = ("先做匯出".to_string(), NOW);
+        f.h.mark(foreman::store::MarkAct::Say { job, text, now })
+            .unwrap();
+        for _ in 0..3 {
+            f.tick_after(1_000);
+        }
+        has(&f.asked("run", 2), &[&limit_line(limit)]);
+    }
+}
+
+/// 交條件 → 鎖 → 審 → 等檢查 → 交接（`judges` 是交接也逐條判，一般工作那樣）。`ci` 是中間那格的動作與條件。
+fn criteria_table(ci: &str, judges: bool) -> String {
+    let again = if judges {
+        "checks_criteria = true\n"
+    } else {
+        ""
+    };
+    format!(
+        r#"format = 7
+name = "t"
+title = "t"
+[facts.risk]
+type = "string"
+given = true
+[[step]]
+id = "plan"
+kind = "ai"
+prompt = "plan.md"
+gives_criteria = true
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准計畫"
+locks_criteria = true
+when = [{{ fact = "risk", op = "ne", value = "low" }}]
+[[step]]
+id = "review"
+kind = "ai"
+prompt = "review.md"
+gives = ["review"]
+checks_criteria = true
+[[step]]
+id = "ci"
+kind = "program"
+{ci}
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "handoff.md"
+gives = ["handoff", "leftovers"]
+{again}[[step]]
+id = "wrap"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#
+    )
+}
+
+const WAIT_CI: &str = "action = \"wait-ci\"";
+const MARK_TITLE: &str = "## 只差「檢查有沒有過」的完成條件";
+const ANSWERED_TITLE: &str = "## 程式已經查過的完成條件";
+
+impl Rig {
+    /// 過了、帶 `report` 往下走。
+    fn hand_in(&self, job: JobId, report: Report) {
+        let run = self.status(job).run().unwrap();
+        let event = Event::Passed {
+            run,
+            facts: BTreeMap::new(),
+            children: None,
+            report,
+        };
+        send(&self.h, job, event, Actor::Program).unwrap();
+    }
+
+    /// 開一件、交兩條條件、鎖住，走到審那格在跑。回（工作, 寫計畫那格的題目）。
+    fn until_review(&mut self, table: &str) -> (JobId, String) {
+        let job = self.open(table, "low", brief("能匯出", "", ""));
+        let plan = self.prompt(job);
+        let criteria = Some(vec!["按鈕看得到".to_string(), "檢查全過".to_string()]);
+        self.hand_in(
+            job,
+            Report {
+                criteria,
+                judged: None,
+            },
+        );
+        (job, plan)
+    }
+}
+
+/// 第 1 條達到、第 2 條只差檢查結果：`verdict` 是看不出來（審的時候）或達到（程式查過）。
+fn second_by_checks(verdict: Verdict, evidence: &str) -> Report {
+    let by_checks = Some(ByChecks {
+        rest: "沒有其餘部分".to_string(),
+        runs: Vec::new(),
+    });
+    let check = |verdict, evidence: &str, by_checks| Check {
+        verdict,
+        evidence: evidence.to_string(),
+        by_checks,
+    };
+    Report {
+        criteria: None,
+        judged: Some(Judged {
+            version: 1,
+            checks: vec![
+                check(Verdict::Met, "看了 a.css:3", None),
+                check(verdict, evidence, by_checks),
+            ],
+        }),
+    }
+}
+
+/// 怎麼標「只差檢查結果」：只有後面有一定會走到的等檢查那格的審查才寫；寫計畫、交接、等檢查可能被跳過的都沒有。
+#[test]
+fn the_mark_is_explained_only_where_the_ci_step_can_answer() {
+    let mut r = rig("mark");
+    let (job, plan) = r.until_review(&criteria_table(WAIT_CI, true));
+    assert!(!plan.contains(MARK_TITLE));
+    let review = r.prompt(job);
+    has(
+        &review,
+        &[
+            MARK_TITLE,
+            "verdict 照填 cant_tell，再填 only_checks",
+            "每個指令都各寫一次「自己跑」",
+            "place 不能填 local",
+        ],
+    );
+    r.hand_in(job, second_by_checks(Verdict::CantTell, "等程式查"));
+    r.hand_in(job, second_by_checks(Verdict::Met, "檢查全過。"));
+    let handoff = r.prompt(job);
+    assert!(handoff.starts_with("（handoff.md 的內容）"), "{handoff}");
+    assert!(handoff.contains("criteria_check 要照順序逐條寫"));
+    assert!(!handoff.contains(MARK_TITLE), "{handoff}");
+
+    let maybe = format!("{WAIT_CI}\nwhen = [{{ fact = \"risk\", op = \"ne\", value = \"low\" }}]");
+    for (name, ci) in [
+        ("maybe", maybe.as_str()),
+        ("no-ci", "action = \"fake-facts\""),
+    ] {
+        let mut r = rig(&format!("mark-{name}"));
+        let (job, _) = r.until_review(&criteria_table(ci, true));
+        let review = r.prompt(job);
+        assert!(review.contains("criteria_check 要照順序逐條寫"), "{name}");
+        assert!(!review.contains(MARK_TITLE), "{name}：{review}");
+    }
+
+    // 登記了檢查腳本、這次改到它：寫得出是哪支、說這台電腦跑的是舊的。
+    let mut o = worker_common::order("審。", Vec::new());
+    o.checks_criteria = true;
+    o.criteria = Some(foreman::worker::message::OrderCriteria {
+        version: 1,
+        items: vec!["檢查全過".to_string()],
+    });
+    for changed in [false, true] {
+        o.only_checks = Some(foreman::worker::message::OnlyChecks {
+            script: Some("scripts/checks.sh".to_string()),
+            script_changed: changed,
+        });
+        let text = prompt_text(&o);
+        has(&text, &["登記的檢查腳本是 scripts/checks.sh"]);
+        // 檢查只跑有關的測試時，點名的那個不一定跑到：不能靠檢查結果就說達到。
+        has(
+            &text,
+            &["會不會照這次改到的檔挑測試", "你自己跑過，寫在 rest"],
+        );
+        assert_eq!(text.contains("這次改了檢查腳本"), changed, "{text}");
+    }
+}
+
+/// 一般工作（交接也逐條判）與小修（不逐條判）的交接，題目都列程式查過、算達到的是哪幾條與證據；沒查過的沒有這一段。
+/// 交接說過不過、重試時還在。
+#[test]
+fn both_handoffs_hear_what_the_program_answered() {
+    let evidence =
+        "檢查全過。等自動檢查過關時的那一版（1a2b3c4）在 GitHub 全過。其餘部分：沒有其餘部分。";
+    for judges in [true, false] {
+        for answered in [true, false] {
+            let name = format!("answered-{judges}-{answered}");
+            let mut r = rig(&name);
+            let (job, _) = r.until_review(&criteria_table(WAIT_CI, judges));
+            r.hand_in(job, second_by_checks(Verdict::CantTell, "等程式查"));
+            // 沒查過：使用者自己先在 GitHub 上合併了，等檢查那格照過、沒有回答。
+            r.hand_in(
+                job,
+                if answered {
+                    second_by_checks(Verdict::Met, evidence)
+                } else {
+                    Report::default()
+                },
+            );
+            let text = r.prompt(job);
+            assert!(text.starts_with("（handoff.md 的內容）"), "{name}：{text}");
+            assert_eq!(text.contains(ANSWERED_TITLE), answered, "{name}：{text}");
+            if !answered {
+                continue;
+            }
+            let line = format!("- 第 2 條「檢查全過」：{evidence}\n");
+            has(&text, &[&line, "不要列成剩下的事"]);
+            assert!(!text.contains("- 第 1 條「按鈕看得到」"), "{name}：{text}");
+            let told = text.contains("criteria_check 這幾條填 met");
+            assert_eq!(told, judges, "{name}：{text}");
+            // 交接的 AI 說不過、按〔重試〕：那次也留了逐條結果，不能蓋掉程式查過的。
+            let run = r.status(job).run().unwrap();
+            let gave = foreman::store::said::Gave {
+                judged: second_by_checks(Verdict::NotMet, "看錯了").judged,
+                ..Default::default()
+            };
+            let reason = "寫不出來".to_string();
+            let act = foreman::store::Act {
+                said: Some(foreman::store::said::Said::Gave(gave)),
+                ..foreman::store::Act::new(job, Event::Failed { run, reason }, Actor::Program)
+            };
+            r.h.apply(act).unwrap();
+            let run = r.status(job).run().unwrap();
+            let seen = r.row(job).version;
+            send(&r.h, job, Event::Retry { run }, Actor::Cli { seen }).unwrap();
+            has(&r.prompt(job), &[&line]);
+        }
+    }
+}
+
+/// 編輯器裡談過的筆記，每種格子各印哪幾句。一行一種：交什麼｜讀得到什麼｜示意圖那關是誰過的（空的是沒有圖）｜
+/// 完成條件鎖了沒、是不是審計畫、是不是不收改檔的表｜使用者的話以外還排在筆記前面的｜最後接哪一段。
+const NOTE_CELLS: &str = "
+direction||||、|write
+direction|||鎖|、鎖住的完成條件|write
+mockup|direction|沒記||、確認過的方向|draw
+mockup|direction||鎖|、「要改什麼」、鎖住的完成條件|draw
+plan|direction|沒記||、確認過的方向、示意圖|write
+plan|direction|||、確認過的方向|write
+review|direction plan|沒記|審計畫|、確認過的方向、示意圖|judge
+pr|plan review|沒記|鎖|、核准的計畫、示意圖、鎖住的完成條件|look
+pr|direction|使用者|鎖|、「要改什麼」、示意圖、鎖住的完成條件|look
+pr|direction|程式|鎖|、「要改什麼」、鎖住的完成條件|look
+review|plan pr||鎖|、核准的計畫、鎖住的完成條件|look
+review|direction pr||鎖|、「要改什麼」、鎖住的完成條件|look
+handoff leftovers|plan pr review||鎖|、核准的計畫、鎖住的完成條件|left
+handoff leftovers|direction pr review|沒記|鎖|、「要改什麼」、示意圖、鎖住的完成條件|left
+handoff|plan|||、核准的計畫|plain
+take|||不收改檔|、|write
+handoff leftovers|||不收改檔|、|conclude
+";
+
+/// 每種格子整段一字不差，而且只多這一段。拿掉清單的任何一個條件會紅。
+#[test]
+fn the_editor_note_is_worded_for_each_step() {
+    let write = "那些都沒講到的，照「談定」的寫，不要再問，用到的地方標「（出自編輯器裡的筆記）」；「還沒談定」的不要替他決定。";
+    let look =
+        "只拿來看懂為什麼。筆記有、計畫（小修是「要改什麼」）沒有的不要自己加，也不要因此判不過。";
+    let judge = "上面說的「這件工作的筆記」不是指這份：這份是 AI 記的，不當成審查標準裡使用者的要求。這是寫這份計畫時的那份筆記。只有兩種情況要報：計畫用了筆記卻沒標出處；計畫跟筆記不同卻沒寫出來。計畫照了方向或使用者說過的話、沒照筆記，不算問題。";
+    let conclude =
+        "「談定」的寫進結論，用到的地方標「（出自編輯器裡的筆記）」；「還沒談定」的列成剩下的事。";
+    for row in NOTE_CELLS.trim().lines() {
+        let [gives, reads, drawn, flags, first, then] =
+            row.split('|').collect::<Vec<_>>().try_into().unwrap();
+        let words = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let of_plan = flags == "審計畫";
+        let mut brief = serde_json::json!({"title": "t", "no_changes": flags == "不收改檔"});
+        if !drawn.is_empty() {
+            let by_you = (drawn != "沒記").then_some(drawn == "使用者");
+            brief["mockup"] = serde_json::json!({"n": 1, "dir": "/srv/m/1", "by_you": by_you});
+        }
+        let mut o = worker_common::order("照下面做。", Vec::new());
+        o.gives = words(gives);
+        let read = |kind: &String| serde_json::json!({"step": kind, "texts": [{"kind": kind, "body": "x"}]});
+        let reads: Vec<_> = words(reads).iter().map(read).collect();
+        o.reads = serde_json::from_value(reads.into()).unwrap();
+        let locked = serde_json::json!({"version": 1, "items": ["看得到庫存"]});
+        o.criteria = (flags == "鎖").then(|| serde_json::from_value(locked).unwrap());
+        o.brief = Some(serde_json::from_value(brief.clone()).unwrap());
+        let without = prompt_text(&o);
+        let note = "## 談定\n庫存只顯示有或沒有";
+        brief["editor_talk"] =
+            serde_json::json!({"n": 2, "at": NOW, "note": note, "of_plan": of_plan});
+        o.brief = Some(serde_json::from_value(brief).unwrap());
+        let with = prompt_text(&o);
+        let how = match gives {
+            "review" => "以那些為準",
+            _ => "照那些做，把哪裡不同寫進你交的文字",
+        };
+        let then = match then {
+            "write" => write.to_string(),
+            "draw" => format!("{write}標在說明裡，不要畫進圖。"),
+            "judge" => judge.to_string(),
+            "look" => look.to_string(),
+            "left" => format!("{look}談定了、這次沒做的，列成一件剩下的事。"),
+            "plain" => format!("{look}談定了、這次沒做的，寫進交接全文。"),
+            _ => conclude.to_string(),
+        };
+        let want = format!(
+            "使用者在編輯器裡談過這件，下面是談的時候由 AI 記的筆記（第 2 份，{}）。不是使用者的原話，也不算他核准了什麼。\n  ## 談定\n  庫存只顯示有或沒有\n（筆記到這裡）\n跟使用者自己說過的話{}不同時，{how}。\n{then}\n",
+            foreman::taipei::month_day(NOW),
+            first.trim_end_matches('、')
+        );
+        assert_eq!(with.matches(&want).count(), 1, "少了：\n{want}\n在：{with}");
+        assert_eq!(with.replace(&want, ""), without);
+        for part in ["編輯器裡談", "（筆記到這裡）"] {
+            assert!(!without.contains(part), "{without}");
+        }
+    }
+}
+
+/// 派出去的題目帶哪一份筆記：審計畫的看寫那份計畫時的那份，其他看最新的，拍圖的不給。
+/// 第 2 份在輪到寫計畫之後、題目交出去之前存：改用 `runs.started_at` 判斷的話，審計畫的會看不到。
+#[test]
+fn the_plan_reviewer_gets_the_note_the_plan_was_written_with() {
+    let tail = "\n[[step]]\nid = \"build\"\nkind = \"ai\"\nprompt = \"b.md\"\ngives = [\"pr\"]\n\
+        [[step]]\nid = \"shots\"\nkind = \"ai\"\nprompt = \"s.md\"\ngives = [\"shots\"]\n\
+        [[step]]\nid = \"end\"\nkind = \"gate\"\ntitle = \"t\"\n";
+    let table = reviewed("asks.md")
+        .replace("format = 4", "format = 9")
+        .replace("[facts.lines]\ntype = \"int\"\nset_by = \"count\"\n", "")
+        .replace(
+            "[[step]]\nid = \"count\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = [\"lines\"]\n",
+            "",
+        )
+        .replace("id = \"approve\"\nkind = \"gate\"\n", "id = \"approve\"\nkind = \"gate\"\nreject_to = \"plan\"\n")
+        + tail;
+    type Save = Rc<RefCell<Option<(Handle, JobId)>>>;
+    let save = |to: &Save, n: i64| {
+        let (h, job) = to.borrow().clone().unwrap();
+        let note = Words::new(&format!("談定：第 {n} 份的內容")).unwrap();
+        let seen = n - 1;
+        assert_eq!(h.job_talk(TalkWrite { job, note, seen }).unwrap(), n);
+    };
+    // `late`：只有計畫題目交出去之後才存的那一份。
+    for late in [false, true] {
+        let to: Save = Rc::default();
+        let at = to.clone();
+        let during = if late { 1 } else { 3 };
+        let mut f = flow_common::flow_moving(&format!("editor-note-{late}"), move |o| {
+            let mut answer = flow_common::Answer::passed(flow_common::full(o));
+            if o.step_name == "plan" && o.entry == 1 {
+                save(&at, during);
+            }
+            if o.step_name == "shots" {
+                answer.mockups = flow_common::two_images('a');
+            }
+            answer
+        });
+        let read = |rel: &str| Ok(format!("（{rel} 的內容）交 `look_first`。"));
+        let given = [("risk", Value::Str("high".to_string()))];
+        let job = f.open(&table, &read, &given, Brief::default());
+        *to.borrow_mut() = Some((f.h.clone(), job));
+        if !late {
+            save(&to, 1);
+        }
+        f.until_gate(job, "ok");
+        f.approve(job);
+        if !late {
+            f.pass(1_000);
+            save(&to, 2);
+        }
+        f.until_gate(job, "approve");
+        let seen = f.row(job).version;
+        let reject = Event::Reject {
+            run: f.status(job).run().unwrap(),
+            note: "照新談的改".to_string(),
+        };
+        send(&f.h, job, reject, Actor::Cli { seen }).unwrap();
+        f.until_gate(job, "approve");
+        f.approve(job);
+        f.until_gate(job, "end");
+        let got = |step: &str, entry| {
+            let text = f.asked(step, entry);
+            let n = (1..=3).filter(|n| text.contains(&format!("談定：第 {n} 份的內容")));
+            let n: Vec<i64> = n.collect();
+            let whose = "這是寫這份計畫時的那份筆記";
+            assert_eq!(
+                text.contains(whose),
+                step == "review" && !n.is_empty(),
+                "{text}"
+            );
+            n
+        };
+        let none: Vec<i64> = Vec::new();
+        let wants = if late {
+            [
+                ("confirm", 1, 0),
+                ("plan", 1, 0),
+                ("review", 1, 0),
+                ("plan", 2, 1),
+                ("review", 2, 1),
+                ("build", 1, 1),
+                ("shots", 1, 0),
+            ]
+        } else {
+            [
+                ("confirm", 1, 1),
+                ("plan", 1, 2),
+                ("review", 1, 2),
+                ("plan", 2, 3),
+                ("review", 2, 3),
+                ("build", 1, 3),
+                ("shots", 1, 0),
+            ]
+        };
+        for (step, entry, n) in wants {
+            let want = if n == 0 { none.clone() } else { vec![n] };
+            assert_eq!(got(step, entry), want, "{late} {step} 第 {entry} 次");
+        }
+    }
+}
+
+/// 換過目標的每一種格子：交什麼｜讀得到什麼｜哪幾份是照舊的寫的｜接在第一句後面的是哪句。
+const GOAL_CELLS: &str = "
+direction||大|
+direction||小|
+direction||大 方向舊 計畫舊|
+mockup|direction|大 方向舊|write
+mockup|direction|大|
+mockup|direction|小 方向舊 計畫舊|small
+plan|direction|大 方向舊 計畫舊|write
+plan|direction|大 計畫舊|
+review|direction plan|大 方向舊 計畫舊|plan
+review|direction plan|大 方向舊|scope
+review|direction plan|大|
+review|direction|大 方向舊|
+pr|plan review|大 方向舊 計畫舊|plan
+pr|plan review|大 方向舊|
+pr|direction|小 方向舊 計畫舊|small
+pr|direction|小|
+review|plan pr|大 方向舊 計畫舊|plan
+review|plan pr|大 方向舊|
+review|direction pr|小 方向舊 計畫舊|small
+handoff leftovers|plan pr review|大 方向舊 計畫舊|plan
+handoff leftovers|direction pr review|小 方向舊 計畫舊|small
+take||不收改檔|
+take||大 方向舊 計畫舊|
+handoff leftovers||不收改檔 小 方向舊 計畫舊|
+shots|direction|大 方向舊 計畫舊|none
+";
+
+/// 目標換過：每種格子說哪一份算數，整段一字不差，而且只多這一段。拿掉哪個條件都會紅。
+#[test]
+fn a_changed_goal_is_worded_for_each_step() {
+    let day = foreman::taipei::month_day(NOW);
+    let old = |plan: &str| {
+        format!(
+            "\n{plan}開始寫的時候還是舊的目標，使用者沒有退回：照{plan}做、照{plan}審，不要補做，也不要因此判不過；跟現在的目標對不上的地方列在交回來的說明裡。使用者另外說過要改的，照他說的。"
+        )
+    };
+    for row in GOAL_CELLS.trim().lines() {
+        let [gives, reads, flags, then] = row.split('|').collect::<Vec<_>>().try_into().unwrap();
+        let is = |f: &str| flags.split(' ').any(|x| x == f);
+        let mut o = worker_common::order("照下面做。", Vec::new());
+        o.gives = gives.split_whitespace().map(String::from).collect();
+        let read =
+            |kind: &str| serde_json::json!({"step": kind, "texts": [{"kind": kind, "body": "x"}]});
+        let reads: Vec<_> = reads.split_whitespace().map(read).collect();
+        o.reads = serde_json::from_value(reads.into()).unwrap();
+        let mut brief =
+            serde_json::json!({"title": "t", "purpose": "新的", "no_changes": is("不收改檔")});
+        o.brief = Some(serde_json::from_value(brief.clone()).unwrap());
+        let without = prompt_text(&o);
+        brief["goal_changed"] = serde_json::json!({
+            "at": NOW, "purpose": NOW, "small": is("小"),
+            "plan_old": is("計畫舊").then_some(NOW), "direction_old": is("方向舊").then_some(NOW),
+        });
+        o.brief = Some(serde_json::from_value(brief).unwrap());
+        let with = prompt_text(&o);
+        let then = match then {
+            "none" => {
+                assert_eq!(with, without, "{row}");
+                continue;
+            }
+            "write" => "\n方向是照舊的目標寫的：跟現在的目標不同時，照現在的，把不同的地方寫出來。"
+                .to_string(),
+            "scope" => {
+                "\n方向是照舊的目標寫的：範圍照現在的目標審，計畫跟方向不同不算錯。".to_string()
+            }
+            "plan" => old("計畫"),
+            "small" => old("「要改什麼」"),
+            _ => String::new(),
+        };
+        let want = format!(
+            "（目標在 {day} 改過，上面是現在的。標題，或標了（改目標之前說的）的話跟它不同時，照上面的。{then}）\n"
+        );
+        assert_eq!(
+            with.matches(&want).count(),
+            1,
+            "{row} 少了：\n{want}\n在：{with}"
+        );
+        assert_eq!(with.replace(&want, ""), without, "{row}");
+    }
+}
+
+/// 換之前說的話、談的筆記前面標出來，換之後的不標；只換說明的寫說明。
+#[test]
+fn words_said_before_the_change_are_marked() {
+    let line = |at: i64, text: &str| foreman::store::chat::ChatLine { at, ..said(text) };
+    let day = foreman::taipei::month_day(NOW);
+    for (purpose, about, what) in [
+        (true, false, "目標"),
+        (false, true, "說明"),
+        (true, true, "目標和說明"),
+    ] {
+        let goal = serde_json::json!({"at": NOW, "purpose": purpose.then_some(NOW), "about": about.then_some(NOW)});
+        for (gives, waiting) in [("pr", false), ("review", true)] {
+            let mut o = worker_common::order("照下面做。", Vec::new());
+            o.gives = vec![gives.to_string()];
+            let words = vec![line(NOW - 1, "先說的"), line(NOW, "後說的")];
+            *(if waiting {
+                &mut o.waiting_words
+            } else {
+                &mut o.chat
+            }) = words;
+            let brief = |at: i64| serde_json::json!({"title": "t", "goal_changed": goal, "editor_talk": {"n": 1, "at": at, "note": "談定"}});
+            o.brief = Some(serde_json::from_value(brief(NOW - 1)).unwrap());
+            let text = prompt_text(&o);
+            let mark = format!("（改{what}之前說的）");
+            has(
+                &text,
+                &[
+                    &format!("- （{day} 說的）{mark}先說的\n- （{day} 說的）後說的\n"),
+                    &format!("使用者在編輯器裡談過這件{mark}，下面是"),
+                    &format!("（{what}在 {day} 改過，上面是現在的。標題，或標了{mark}的話"),
+                ],
+            );
+            o.brief = Some(serde_json::from_value(brief(NOW)).unwrap());
+            has(&prompt_text(&o), &["使用者在編輯器裡談過這件，下面是"]);
+        }
+    }
+}
+
+/// 先換目標、再換說明：計畫、方向、每一句話各從自己那時候算改了什麼。方向問過目標才換、計畫是照新目標寫的，
+/// 只有方向那句提目標；兩次中間說的那句只標說明。
+#[test]
+fn two_changes_are_told_apart_for_each_part() {
+    let line = |at: i64, text: &str| foreman::store::chat::ChatLine { at, ..said(text) };
+    let (goal, about) = (NOW - 20, NOW - 10);
+    let ask = |gives: &str, plan: i64| {
+        let mut o = worker_common::order("照下面做。", Vec::new());
+        o.gives = vec![gives.to_string()];
+        o.chat = vec![
+            line(goal - 1, "最早"),
+            line(goal, "中間"),
+            line(about, "最後"),
+        ];
+        let brief = serde_json::json!({"title": "t", "goal_changed": {
+            "at": about, "purpose": goal, "about": about, "plan_old": plan, "direction_old": NOW - 30, "plan_newer": true,
+        }});
+        o.brief = Some(serde_json::from_value(brief).unwrap());
+        prompt_text(&o)
+    };
+    let writes = ask("plan", goal + 1);
+    has(
+        &writes,
+        &[
+            "說的）（改目標和說明之前說的）最早\n",
+            "說的）（改說明之前說的）中間\n",
+            "說的）最後\n",
+            "或標了（改…之前說的）的話跟它不同時",
+            "方向是照舊的目標和說明寫的",
+        ],
+    );
+    has(&ask("pr", goal + 1), &["計畫開始寫的時候還是舊的說明，"]);
+    has(
+        &ask("pr", goal - 1),
+        &["計畫開始寫的時候還是舊的目標和說明，"],
+    );
+    // 方向比計畫舊只跟審計畫的講，寫程式的照計畫做就好。
+    assert!(!ask("pr", goal + 1).contains("方向寫得更早"));
+}
+
+/// 停在方向時換目標、寫計畫時又補說明：審計畫的要知道方向比計畫舊，不然會拿舊方向判計畫不過。
+/// 只在寫計畫時換過的，兩份照的是同一個目標，不講。兩樣不同天改的，各寫各的日期。
+#[test]
+fn the_plan_review_knows_the_direction_is_older_than_the_plan() {
+    use foreman::store::BriefAct;
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let table = reviewed("asks.md")
+        .replace("format = 4", "format = 9")
+        .replace("gives = [\"review\"]\n", "reads = [\"confirm\", \"plan\"]\ngives = [\"review\"]\n")
+        .replace("[facts.lines]\ntype = \"int\"\nset_by = \"count\"\n", "")
+        .replace(
+            "[[step]]\nid = \"count\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = [\"lines\"]\n",
+            "",
+        )
+        .replace("title = \"方向對嗎\"\n", "title = \"方向對嗎\"\nask = \"confirm_direction\"\n");
+    let edit =
+        |h: &Handle, db: &PathBuf, job: JobId, purpose: Option<&str>, about: Option<&str>| {
+            let row = store_common::readable(Reader::open(db).unwrap().job(job).unwrap().unwrap());
+            h.edit_brief(BriefAct {
+                job,
+                purpose: purpose.and_then(Words::new),
+                about: about.and_then(Words::new),
+                clash: Words::new("對不上"),
+                why: Words::new("他說的").unwrap(),
+                actor: Actor::Cli {
+                    seen: row.row.version,
+                },
+                editor: true,
+            })
+            .unwrap();
+        };
+    for at_direction in [true, false] {
+        let to: Rc<RefCell<Option<(Handle, PathBuf, JobId)>>> = Rc::default();
+        let at = to.clone();
+        let mut f = flow_common::flow_moving(&format!("older-{at_direction}"), move |o| {
+            if o.step_name == "plan" {
+                let (h, db, job) = at.borrow().clone().unwrap();
+                edit(&h, &db, job, None, Some("手機先做"));
+            }
+            flow_common::Answer::passed(flow_common::full(o))
+        });
+        let read = |rel: &str| Ok(format!("（{rel} 的內容）交 `look_first`。"));
+        let given = [("risk", Value::Str("high".to_string()))];
+        let job = f.open(
+            &table,
+            &read,
+            &given,
+            brief("看得到有沒有貨", "", "會動到庫存"),
+        );
+        *to.borrow_mut() = Some((f.h.clone(), f.db.clone(), job));
+        f.until_gate(job, "ok");
+        if at_direction {
+            edit(&f.h, &f.db, job, Some("看得到哪家店有貨"), None);
+        }
+        f.approve(job);
+        f.until_gate(job, "approve");
+        let text = f.asked("review", 1);
+        has(&text, &["計畫開始寫的時候還是舊的說明，"]);
+        assert_eq!(
+            text.contains("計畫開始寫之前也改過：計畫跟方向不同不算錯。"),
+            at_direction,
+            "{text}"
+        );
+    }
+    let mut g: foreman::store::GoalChanged = serde_json::from_value(serde_json::json!({
+        "at": NOW, "purpose": NOW - 9 * DAY, "about": NOW, "direction_old": NOW - 10 * DAY,
+    }))
+    .unwrap();
+    let day = foreman::taipei::month_day;
+    let text = foreman::worker::parts::goal_changed_text(&g);
+    has(
+        &text,
+        &[&format!(
+            "目標在 {}、說明在 {} 改過，",
+            day(NOW - 9 * DAY),
+            day(NOW)
+        )],
+    );
+    g.direction_old = None;
+    let text = foreman::worker::parts::goal_changed_text(&g);
+    has(&text, &[&format!("說明在 {} 改過，", day(NOW))]);
+    assert!(!text.contains("目標在"), "{text}");
+}
+
+/// 走一遍：正在寫計畫時換目標。那份算照舊的寫的，沒退回就照它做；退回重寫的那份不算，只剩方向是舊的。
+/// 哪一格的題目都找不到舊目標；換之前說的話有標記，之後說的沒有。
+/// 改用交回的時間、或 `runs.started_at` 判斷新舊，第一段就會紅。
+#[test]
+fn a_goal_changed_while_the_plan_is_being_written() {
+    use foreman::store::BriefAct;
+    let table = reviewed("asks.md")
+        .replace("format = 4", "format = 9")
+        .replace("gives = [\"review\"]\n", "reads = [\"confirm\", \"plan\"]\ngives = [\"review\"]\n")
+        .replace("[facts.lines]\ntype = \"int\"\nset_by = \"count\"\n", "")
+        .replace(
+            "[[step]]\nid = \"count\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = [\"lines\"]\n",
+            "",
+        )
+        .replace("title = \"方向對嗎\"\n", "title = \"方向對嗎\"\nask = \"confirm_direction\"\n")
+        .replace("id = \"approve\"\nkind = \"gate\"\n", "id = \"approve\"\nkind = \"gate\"\nreject_to = \"plan\"\n")
+        + "\n[[step]]\nid = \"build\"\nkind = \"ai\"\nprompt = \"b.md\"\ngives = [\"pr\"]\n\
+           [[step]]\nid = \"end\"\nkind = \"gate\"\ntitle = \"t\"\n";
+    const OLD: &str = "看得到有沒有貨";
+    let plan_old = "計畫開始寫的時候還是舊的目標";
+    let write = "方向是照舊的目標寫的：跟現在的目標不同時";
+    let scope = "方向是照舊的目標寫的：範圍照現在的目標審";
+    let first = "（目標在 ";
+    let mark = "（改目標之前說的）";
+    for again in [false, true] {
+        let to: Rc<RefCell<Option<(Handle, PathBuf, JobId)>>> = Rc::default();
+        let at = to.clone();
+        let mut f = flow_common::flow_moving(&format!("goal-{again}"), move |o| {
+            if o.step_name == "plan" && o.entry == 2 {
+                let (h, db, job) = at.borrow().clone().unwrap();
+                let row =
+                    store_common::readable(Reader::open(&db).unwrap().job(job).unwrap().unwrap());
+                h.edit_brief(BriefAct {
+                    job,
+                    purpose: Words::new("看得到哪家店有貨"),
+                    about: None,
+                    clash: Words::new("計畫只查總倉"),
+                    why: Words::new("他說的").unwrap(),
+                    actor: Actor::Cli {
+                        seen: row.row.version,
+                    },
+                    editor: true,
+                })
+                .unwrap();
+            }
+            flow_common::Answer::passed(flow_common::full(o))
+        });
+        let read = |rel: &str| Ok(format!("（{rel} 的內容）交 `look_first`。"));
+        let given = [("risk", Value::Str("high".to_string()))];
+        let job = f.open(&table, &read, &given, brief(OLD, "", "會動到庫存"));
+        *to.borrow_mut() = Some((f.h.clone(), f.db.clone(), job));
+        let reject = |f: &flow_common::Flow, note: &str| {
+            let seen = f.row(job).version;
+            let run = f.status(job).run().unwrap();
+            let note = note.to_string();
+            send(&f.h, job, Event::Reject { run, note }, Actor::Cli { seen }).unwrap();
+        };
+        f.until_gate(job, "ok");
+        f.approve(job);
+        f.until_gate(job, "approve");
+        reject(&f, "要能篩選");
+        f.until_gate(job, "approve");
+        // 換之前派出去的，跟平常一樣。
+        for (step, entry) in [("confirm", 1), ("plan", 1), ("review", 1), ("plan", 2)] {
+            let text = f.asked(step, entry);
+            assert!(
+                text.contains(OLD) && !text.contains(first) && !text.contains(mark),
+                "{step}：{text}"
+            );
+        }
+        let check = |f: &flow_common::Flow, step: &str, entry: u32, want: Option<&str>| {
+            let text = f.asked(step, entry);
+            assert!(!text.contains(OLD), "{step} 印了舊目標：{text}");
+            has(&text, &["目標：看得到哪家店有貨\n（目標在 "]);
+            for s in [plan_old, write, scope] {
+                assert_eq!(
+                    text.contains(s),
+                    want == Some(s),
+                    "{again} {step} {entry}「{s}」：{text}"
+                );
+            }
+            text
+        };
+        let said = check(&f, "review", 2, Some(plan_old));
+        has(&said, &[&format!("- {mark}要能篩選\n")]);
+        has(&said, &[&format!("上次被退回的原因：\n- {mark}要能篩選\n")]);
+        if again {
+            reject(&f, "店名排前面");
+            f.until_gate(job, "approve");
+            let said = check(&f, "plan", 3, Some(write));
+            has(&said, &[&format!("- {mark}要能篩選\n- 店名排前面\n")]);
+            check(&f, "review", 3, Some(scope));
+        }
+        f.approve(job);
+        f.until_gate(job, "end");
+        check(&f, "build", 1, (!again).then_some(plan_old));
     }
 }

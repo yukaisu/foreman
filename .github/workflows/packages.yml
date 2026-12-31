@@ -1,0 +1,60 @@
+name: 外部套件
+
+# 把外部套件編好存起來，給 PR 的小檢查（ci.yml）拿：不用每台都從零編。只在 main 上跑，PR 只拿不存。
+# 大檢查（full.yml）不拿：正式版看的那一輪照樣從零編。
+on:
+  push:
+    branches: [main]
+    # 跟下面鑰匙用到的檔同一份：這幾個變了，存的那份就用不上。
+    paths: [Cargo.lock, Cargo.toml, rust-toolchain.toml, .github/workflows/packages.yml]
+  schedule:
+    # 每天看一次還在不在：GitHub 七天沒人用就刪，東西太多也會先刪舊的。還在就馬上結束。
+    - cron: '41 3 * * *'
+
+permissions:
+  contents: read # 把程式碼抓下來
+
+concurrency:
+  group: packages
+  cancel-in-progress: false
+
+env:
+  # 這兩個跟 ci.yml 要一樣，不然存的用不上。
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  packages:
+    # repo 是私人時不跑，省分鐘數；那時小檢查只有一台，從零編就好。
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15 # 平常 3 分鐘；設 15 是卡住時不要吃到預設的 6 小時。常常超過 10 分鐘先查為什麼，不要先調高
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 看存的那份還在不在
+        id: have
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: packages-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/packages.yml') }}
+          lookup-only: true
+      # 語法檢查與測試各編一次，兩種都存得到；自己的兩個套件每個 PR 都不一樣，清掉不存。
+      - name: 編外部套件
+        if: ${{ steps.have.outputs.cache-hit != 'true' }}
+        run: |
+          rustup toolchain install
+          cargo clippy --workspace --all-targets --locked
+          cargo test --workspace --locked --no-run
+          cargo clean -p foreman -p foreman-core
+      - name: 存起來
+        if: ${{ steps.have.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: packages-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/packages.yml') }}

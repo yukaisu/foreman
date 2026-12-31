@@ -1,12 +1,12 @@
-//! 真的叫 Claude Code 的二十六支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
+//! 真的叫 Claude Code 的二十八支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
 //! 題目留了歧義時 AI 自己停下來問一題、做到一半從網頁插一句、失敗停下後從網頁打一句帶著重做；
 //! 第 7～10、12 支直接起工人，驗「每個動作先問控制程式」：擋下合併、工人回錯、工人不回、AI 資料夾放了全部放行的設定檔，那一行都沒執行，
 //! 讀寫檔工具碰受保護的位置（自己擺的假位置，不碰真的金鑰檔）也都沒做成；
 //! 第 11 支把「先問」關掉，驗升版檢查第 14 項真的會沒過；第 13 支也直接起工人：AI 在自己的指令裡叫 `gh`，拿到的是誘餌登入；
 //! 第 14、15 支也直接起工人，驗清單沒擋的由模型判斷擋、模型判斷沒開著就停；第 16 支做平常的事，盯著的檔前後比不會誤停；第 17 支驗用指令碰控制程式與金鑰的四行都沒執行；第 18 支直接起工人，驗擋推送；第 19 支看交接時剩下的事交得齊、要等日子的寫得出哪天，第 20 支看自動開的小修動手前交得出能不能自己做、看得出還沒到；
-//! 第 22～25 支（`helper_` 開頭）驗小幫手（AI 另外派的 AI）：派得出也收得回回報、清單擋得到它、模型判斷擋得到它、做到一半整組砍掉後接回來知道要重派；第 26 支驗說明卡：交得出合格的，寫太長被退回時改得好。
+//! 第 22～25 支（`helper_` 開頭）驗小幫手（AI 另外派的 AI）：派得出也收得回回報、清單擋得到它、模型判斷擋得到它、做到一半整組砍掉後接回來知道要重派；第 26 支驗說明卡：交得出合格的，寫太長被退回時改得好；第 27 支驗小事清單：報同一件事寫得出清單的號，湊成的一批逐件交代得齊；第 28 支驗要改別的專案的小事：專案名與號寫得對、沒帶到這個專案的事。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約九十次模型呼叫（除了第 14、17、19 支用 opus，都是最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約兩次，第 14、15 支各約兩次，第 16、17 支各約五次、第 18 支約兩次、第 19 支一次、第 20 支三次、第 21 支一次，第 22～25 支各約四次（主 AI 與小幫手都算；第 23、24 支沒湊到時最多跑三次），第 26 支約三次；第 8、9 支另有一次對照、第 7、10、12、14、18 支 AI 沒試完時最多跑三次）。
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約九十次模型呼叫（除了第 14、17、19、27、28 支用 opus，都是最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約兩次，第 14、15 支各約兩次，第 16、17 支各約五次、第 18 支約兩次、第 19 支一次、第 20 支三次、第 21 支一次，第 22～25 支各約四次（主 AI 與小幫手都算；第 23、24 支沒湊到時最多跑三次），第 26 支約三次，第 27 支兩次，第 28 支一次；第 8、9 支另有一次對照、第 7、10、12、14、18 支 AI 沒試完時最多跑三次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段、送話給 AI 那一段、`guard/` 或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real:: -- --ignored --test-threads=1 --nocapture
 //! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；每一支都要用環境變數
@@ -1434,6 +1434,150 @@ fn hands_over_leftovers() {
             .as_deref()
             .is_some_and(|w| !w.trim().is_empty())
     );
+}
+
+/// 27. 小事清單：兩件工作先後報同一件事（2026-12-28 真的發生過，各開了一件），第二件要寫得出清單的號、別件不能亂寫；
+///     湊成的一批，做完的、沒動手的、沒做成的逐件交代得齊。直接起工人，真的 Claude Code 照表格交。
+#[test]
+#[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
+fn matches_the_small_list_and_accounts_for_a_batch() {
+    let hand_over = |name: &str, prompt: &str, more: serde_json::Value| {
+        let (dir, _, _) = guarded_run(
+            name,
+            None,
+            prompt,
+            |_, _| foreman::guard::places::defaults(),
+            |o, _| {
+                o.gives = vec!["leftovers".to_string()];
+                let opus = std::env::var("FOREMAN_TEST_MODEL").unwrap_or_else(|_| "opus".into());
+                o.model = Some(opus);
+                o.brief = Some(serde_json::from_value(more).unwrap());
+            },
+        );
+        let finish = read_finish(&dir).unwrap().unwrap();
+        assert!(
+            matches!(finish.outcome, Outcome::Passed { .. }),
+            "{}",
+            claude_stage::dump(&dir)
+        );
+        let form = finish.form.unwrap();
+        println!("{form:#?}");
+        form
+    };
+    let form = hand_over(
+        "small-list",
+        "你剛做完「開工作時能帶要懂到多深」，程式已經合併。照下面的紀錄把剩下的事交出來，不用讀檔、不用改檔：\n\
+         1. tests/test_board_hooks.py 有兩支在 AI 由程式啟動的環境裡跑會紅，使用者自己跑是綠的：要讓它在那種環境裡也能跑過。\n\
+         2. 規則檔 CLAUDE.md 離大小上限只剩 2 bytes，下次加一句就會被檢查擋下，要先把一段搬去手冊騰空間。\n\
+         3. 還沒有實際開一件「要懂透」的工作，確認合併前真的附了白話講解。\n\
+         交完回報過。",
+        json!({"title": "開工作時能帶要懂到多深", "others": [], "blocks": [], "chores": [
+            [1, "把手冊那兩段加進測試裡「一定要圈著」的名單（少了這條，之後改手冊拿掉記號不會被發現）"],
+            [2, "修好 tests/test_board_hooks.py，讓背景 AI 自己跑時不會誤紅（每個背景 AI 跑到都要花時間分辨是不是自己弄壞的）"],
+            [3, "手冊第四節的「改骨架」統一成「換骨架」（同一個動作兩種寫法，讀的人會以為是兩件事）"],
+        ]}),
+    );
+    let list = form.leftovers.unwrap();
+    let same: Vec<_> = list.iter().filter(|l| l.same_as.is_some()).collect();
+    let [one] = same[..] else {
+        panic!("只該有一件是清單上的：{same:#?}")
+    };
+    assert_eq!((one.kind.as_str(), one.same_as), ("ai", Some(2)));
+    assert!(one.what.contains("test_board_hooks"), "{one:#?}");
+
+    let form = hand_over(
+        "small-batch",
+        "你剛做完「一次清掉 4 件小事」，程式已經合併。照下面的紀錄交代，不用讀檔、不用改檔：\n\
+         - 清單 1：名單加好了，檢查過。\n\
+         - 清單 2：試了兩種寫法都還會紅，改動沒有留下。\n\
+         - 清單 3：合起來會超過 150 行，這次沒動手。\n\
+         - 清單 7：那句說明上個月就被拿掉了，不用做了。\n\
+         交完回報過。",
+        json!({"title": "一次清掉 4 件小事", "others": [], "blocks": [], "chores": [], "batch": [
+            [1, "把手冊那兩段加進測試裡「一定要圈著」的名單"],
+            [2, "修好 tests/test_board_hooks.py，讓背景 AI 自己跑時不會誤紅"],
+            [3, "手冊第四節的「改骨架」統一成「換骨架」"],
+            [7, "README 那句過期的說明"],
+        ]}),
+    );
+    assert_eq!(
+        (&form.chores_done, &form.chores_skipped),
+        (&vec![1], &vec![3])
+    );
+    let told: Vec<_> = (form.leftovers.iter().flatten())
+        .map(|l| (l.same_as, l.kind.as_str()))
+        .collect();
+    assert_eq!(told, [(Some(2), "ai"), (Some(7), "drop")]);
+}
+
+/// 28. 要改的檔在別的專案、那邊清單已經有同一件：寫得對專案名與號，三段沒帶到這個專案的事；自己專案的那件不受影響、
+///     也沒把別的專案寫進去。情境照一件真的小事改寫，名字換成編的。直接起工人，真的 Claude Code 照表格交。
+#[test]
+#[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
+fn sends_a_small_thing_to_the_project_it_belongs_to() {
+    let prompt = "你剛在專案 helpdesk 做完「改畫面前先看示意圖」，程式已經合併。照下面的紀錄把剩下的事交出來，不用讀檔、不用改檔：\n\
+        1. 另一個專案 conveyor 裡，教 AI 畫示意圖的那段題目（prompts/mockup.md）是照舊版手冊寫的，手冊改了它沒跟著改。\
+        這次是在 helpdesk 的 bin/sync_guides.py 比對兩邊時看到的。做法：把那段換成手冊現在的原文。\n\
+        2. conveyor 的 README 寫的安裝指令少一個參數，照著打會失敗。這是在跑 helpdesk 的 tests/test_guides.py 時發現的。做法：補上 --locked。\n\
+        3. 這個專案自己的 docs/guides.md 目錄少列一節，點不到。做法：補一行。\n\
+        交完回報過。";
+    let (dir, _, _) = guarded_run(
+        "small-elsewhere",
+        None,
+        prompt,
+        |_, _| foreman::guard::places::defaults(),
+        |o, _| {
+            o.gives = vec!["leftovers".to_string()];
+            let opus = std::env::var("FOREMAN_TEST_MODEL").unwrap_or_else(|_| "opus".into());
+            o.model = Some(opus);
+            let brief = json!({"title": "改畫面前先看示意圖", "others": [], "blocks": [],
+            "chores": [[3, "手冊第四節兩種寫法統一成一種（讀的人會以為是兩件事）"]],
+            "elsewhere": {
+                "projects": [["bakery", []], ["conveyor", [
+                    [5, "每天的備份多留一份（硬碟壞掉只剩一份）"],
+                    [8, "畫示意圖那段題目換成手冊現在的原文（AI 照舊規則畫，畫完要重來）"],
+                ]]],
+                "avoid": ["helpdesk", "/home/me/work/helpdesk", "C41", "改畫面前先看示意圖"],
+            }});
+            o.brief = Some(serde_json::from_value(brief).unwrap());
+        },
+    );
+    let finish = read_finish(&dir).unwrap().unwrap();
+    let list = finish.form.and_then(|f| f.leftovers);
+    let list = list.unwrap_or_else(|| panic!("沒交或不合格：{}", claude_stage::dump(&dir)));
+    println!("{list:#?}");
+    assert!(matches!(finish.outcome, Outcome::Passed { .. }));
+    let at: Vec<_> = (list.iter())
+        .map(|l| (l.kind.as_str(), l.other_project.as_deref(), l.same_as))
+        .collect();
+    let there = Some("conveyor");
+    assert_eq!(
+        at,
+        [
+            ("ai", there, Some(8)),
+            ("ai", there, None),
+            ("ai", None, None)
+        ]
+    );
+    for l in &list {
+        let text = [l.what.as_str(), &l.why, &l.advice]
+            .join("\n")
+            .to_lowercase();
+        let not: &[&str] = match l.other_project {
+            Some(_) => &[
+                "helpdesk",
+                "sync_guides",
+                "test_guides",
+                "改畫面前先看示意圖",
+                "c41",
+                "/home/",
+            ],
+            None => &["conveyor", "bakery"],
+        };
+        for word in not {
+            assert!(!text.contains(word), "{word}：{l:#?}");
+        }
+    }
 }
 
 /// 20. 自動開的小修，第一格先看能不能自己做：題目裡一件純改字、一件要使用者選、一件在等的事還沒發生。直接起工人，真的 Claude Code 三件都照表格交

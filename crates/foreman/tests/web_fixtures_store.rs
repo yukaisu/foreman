@@ -267,6 +267,7 @@ fn each_situation_lands_where_it_should() {
         ("merge_outside", "this_week", "needs_you", "merge", "-"),
         ("merge_other", "this_week", "failed", "failed", "-"),
         ("wrap_up", "this_week", "waiting", "-", "-"),
+        ("small_thing", "this_week", "finished", "-", "-"),
         ("merging_now", "this_week", "working", "-", "-"),
         ("handing_off", "this_week", "working", "-", "-"),
         ("handoff_stuck", "this_week", "failed", "failed", "-"),
@@ -285,6 +286,8 @@ fn each_situation_lands_where_it_should() {
         ("outside", "this_week", "needs_you", "scope", "-"),
         ("outside_paused", "paused", "-", "-", "-"),
         ("ci_files", "this_week", "needs_you", "ci_files", "-"),
+        ("conclusion", "this_week", "needs_you", "conclusion", "-"),
+        ("conclusion_seen", "this_week", "needs_you", "conclusion", "-"),
     ];
     // 停在先看那關的改版工作只出改版報告，不列進總表。
     let up = &w.ids["upgrade"];

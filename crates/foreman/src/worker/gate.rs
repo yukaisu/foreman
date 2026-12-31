@@ -16,6 +16,7 @@
 //!    登記讀不懂時照常起，頁頂亮一則提醒（`set_editor`、`editor_health`）。
 //! 6. 本機保護清單讀得懂（`guard/local.rs`；只有 `foreman run --ai claude` 有這份）。讀不懂不起、修好下一輪自己接著做；
 //!    檔不在照常起，頁頂亮一則提醒（`set_places_missing`、`places_health`）。
+//! 7. 這一格要用的手冊段落讀得到（`handbook.rs`；只有 `foreman run --ai claude` 讀手冊）。讀不到不起、每輪再讀，修好自己接著做。
 //!
 //! 都過了才問電腦忙不忙（`queue.rs`），那一關連跑檢查的程式格子也要問。被上面哪一關擋下的都不占隊伍。
 //!
@@ -80,6 +81,10 @@ pub enum Why {
     EditorOpen,
     /// 本機保護清單讀不懂（`guard/local.rs`）。
     BadGuard,
+    /// 手冊裡「什麼時候該問」那兩段讀不到（`handbook.rs`）：每個准問的 AI 格子都要用。
+    BadHandbook,
+    /// 只有這一格的提示詞要用的手冊段落讀不到：別的格子照樣起。
+    BadHandbookPart,
     /// 現在登入的帳號額度快用完。
     QuotaNear,
     /// 電腦忙，還沒輪到（`queue.rs`）。
@@ -90,14 +95,15 @@ pub enum Why {
 
 impl Why {
     /// 這個原因是不是「一支 AI 都起不來」：通知靠它認 AI 停著（`Gate::ai_halted`）。
-    /// 額度與排隊時間到了自己接著做，編輯器只擋那一件，都不算。不寫 `_`：多一種時這裡編不過。
+    /// 額度與排隊時間到了自己接著做，編輯器只擋那一件、手冊的一段壞了只擋用到它的，都不算。不寫 `_`：多一種時這裡編不過。
     pub fn stops_all(self) -> bool {
         match self {
-            Why::NoAgeGate | Why::ClaudeUnverified | Why::BadGuard => true,
+            Why::NoAgeGate | Why::ClaudeUnverified | Why::BadGuard | Why::BadHandbook => true,
             Why::Quota
             | Why::QuotaUnknown
             | Why::QuotaNear
             | Why::EditorOpen
+            | Why::BadHandbookPart
             | Why::Busy
             | Why::Queued => false,
         }
@@ -111,6 +117,8 @@ impl Why {
             Why::ClaudeUnverified => "claude_unverified",
             Why::EditorOpen => "editor_open",
             Why::BadGuard => "bad_guard",
+            Why::BadHandbook => "bad_handbook",
+            Why::BadHandbookPart => "bad_handbook_part",
             Why::QuotaNear => "quota_near",
             Why::Busy => "busy",
             Why::Queued => "queued",
@@ -125,7 +133,11 @@ impl Why {
             Why::Busy => "等電腦",
             Why::Queued => "等前一件",
             Why::EditorOpen => "等你關對話",
-            Why::NoAgeGate | Why::ClaudeUnverified | Why::BadGuard => "沒起 AI",
+            Why::NoAgeGate
+            | Why::ClaudeUnverified
+            | Why::BadGuard
+            | Why::BadHandbook
+            | Why::BadHandbookPart => "沒起 AI",
         }
     }
 }

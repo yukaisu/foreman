@@ -13,10 +13,14 @@ pub mod act;
 pub mod args;
 pub mod criteria;
 pub mod discuss;
+pub mod edit;
 pub mod leftover;
 pub mod list;
 pub mod new;
+pub mod said;
 pub mod show;
+pub mod takeover;
+pub mod talk;
 pub mod text;
 
 use crate::cmd_table::say;
@@ -101,6 +105,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Start { db, .. }
         | Cmd::Drop { db, .. }
         | Cmd::Show { db, .. }
+        | Cmd::Takeover { db, .. }
         | Cmd::List { db }
         | Cmd::Approve { db, .. }
         | Cmd::Reject { db, .. }
@@ -112,9 +117,13 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Detach { db, .. }
         | Cmd::Wait { db, .. }
         | Cmd::HoldPlan { db, .. }
+        | Cmd::Edit { db, .. }
+        | Cmd::ConclusionSeen { db, .. }
         | Cmd::Settle { db, .. }
         | Cmd::TakeBack { db, .. }
         | Cmd::Block { db, .. }
+        | Cmd::JobTalk { db, .. }
+        | Cmd::Said { db, .. }
         | Cmd::Blocks { db, .. }
         | Cmd::Discuss { db, .. }
         | Cmd::Criteria { db, .. } => db.clone(),
@@ -132,6 +141,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             job, seen, reason, ..
         } => act::drop(&ctx, job, seen, &reason),
         Cmd::Show { job, .. } => show::run(&ctx, job),
+        Cmd::Takeover { job, .. } => takeover::run(&ctx, job),
         Cmd::List { .. } => list::run(&ctx),
         Cmd::Approve { job, seen, .. } => act::approve(&ctx, job, seen),
         Cmd::Reject {
@@ -181,12 +191,18 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             why,
             ..
         } => act::wait(&ctx, job, seen, Rearrange::Wait { after, not_after }, why),
+        Cmd::Edit { job, cmd, .. } => edit::run(&ctx, job, &cmd),
         Cmd::HoldPlan { job, seen, why, .. } => act::hold_plan(&ctx, job, seen, why),
+        Cmd::ConclusionSeen { job, n, said, .. } => act::conclusion_seen(&ctx, job, n, said),
         Cmd::Settle {
             item, how, said, ..
         } => leftover::settle(&ctx, item, how, said),
         Cmd::TakeBack { item, why, .. } => leftover::take_back(&ctx, item, why),
         Cmd::Block { write, .. } => leftover::block(&ctx, write),
+        Cmd::JobTalk {
+            job, file, seen, ..
+        } => talk::save(&ctx, job, &file, seen),
+        Cmd::Said { job, file, .. } => said::run(&ctx, job, file.as_deref()),
         Cmd::Blocks { one, .. } => leftover::blocks(&ctx, one),
         Cmd::Discuss { about, .. } => discuss::run(&ctx, about),
         Cmd::Criteria { job, set: None, .. } => criteria::show(&ctx, job),
@@ -332,17 +348,26 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::BadUnder { .. }
         | StoreError::RearrangeRefused { .. }
         | StoreError::LookRefused { .. }
+        | StoreError::BriefRefused { .. }
         | StoreError::LaneRefused(_)
         | StoreError::WaitRefused { .. }
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
         | StoreError::CiOnWeb { .. }
+        | StoreError::ConclusionOnWeb { .. }
+        | StoreError::ConclusionRefused { .. }
         | StoreError::WordsWaiting { .. }
+        | StoreError::Unsorted { .. }
+        | StoreError::StillTalking(_)
         | StoreError::LeftoversOpen { .. }
         | StoreError::NoSuchLeftover(_)
         | StoreError::NoSuchBlock(_)
         | StoreError::LeftoverSettled(_)
         | StoreError::BadLeftover { .. }
+        | StoreError::TalkStale { .. }
+        | StoreError::TalkTooLong { .. }
+        | StoreError::SaidRefused { .. }
+        | StoreError::ChoreRefused { .. }
         | StoreError::ProjectNotReady { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }
@@ -369,6 +394,7 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
             "沒有照做：工作 {job} 現在是第 {current} 版，你帶的是第 {seen} 版，你看到的已經是舊的；先 {} 再決定",
             ctx.cmd(&format!("show {job}"))
         ),
+        StoreError::ChoreRefused { .. } => format!("沒有拿掉：{e}"),
         StoreError::NoSuchJob(job) => format!("沒有照做：工作 {job} 不存在"),
         StoreError::Locked { lock_file } => format!(
             "有人在寫這個資料檔，這次沒寫；等它結束再試（鎖檔 {}）",

@@ -192,7 +192,7 @@ test('只同意看到的那一版：沒送出時那句、0.6 秒，跟格式說�
   assert.equal(Number(line.match(/不到 ([\d.]+) 秒/)?.[1]) * 1000, CONFIRM_GAP_MS);
 });
 
-// 畫面自己寫的白話（`other` 認得的兩種、`asks` 是 null 時八種關卡各一句與其他那句）與 `doing` 是 null 時那句：格式說明寫了同一句，兩邊要一樣。
+// 畫面自己寫的白話（`other` 認得的兩種、`asks` 是 null 時每種關卡各一句與其他那句）與 `doing` 是 null 時那句：格式說明寫了同一句，兩邊要一樣。
 test('白話句：other 兩種、asks 與 doing 是 null 時那句，跟格式說明同一句', () => {
   const other = doc.split('`other` 現在有兩種')[1]?.split('\n')[0] ?? '';
   for (const [code, text] of Object.entries(OTHER_LABEL)) {
@@ -200,7 +200,7 @@ test('白話句：other 兩種、asks 與 doing 是 null 時那句，跟格式�
     assert.equal(headline({ id: 1, state: 'needs_you', you: { kind: 'other', other: code } }), text);
   }
   const asks = doc.split('\n').find((l) => l.startsWith('| `asks` |')) ?? '';
-  // 八種關卡各一句：格式說明逐句寫、畫面照寫；種類數也要一樣（格式說明多寫一種、畫面漏了會紅）。
+  // 每種關卡各一句：格式說明逐句寫、畫面照寫；種類數也要一樣（格式說明多寫一種、畫面漏了會紅）。
   const gates = asks.split('null 時畫面照種類寫：')[1]?.split('；其他寫')[0] ?? '';
   assert.equal(gates.match(/`[a-z_]+` 寫「/g)?.length, Object.keys(GATE_SAY).length, `格式說明 asks 那格的關卡句是「${gates}」`);
   for (const [code, text] of Object.entries(GATE_SAY)) {
@@ -214,7 +214,7 @@ test('白話句：other 兩種、asks 與 doing 是 null 時那句，跟格式�
 
 test('沒叫 AI 的原因代號跟格式說明「`blocked` 是為什麼現在沒去叫 AI」那句一樣', () => {
   const codes = codesIn('`blocked` 是為什麼現在沒去叫 AI', '`why` 是');
-  assert.equal(codes.length, 9, codes.join());
+  assert.equal(codes.length, 11, codes.join());
   assert.deepEqual(Object.keys(BLOCKED_LABEL).sort(), codes.sort());
 });
 
@@ -248,6 +248,14 @@ test('誰標的、拿掉會怎樣、由誰放行的代號跟格式說明「### `
   assert.deepEqual(Object.keys(LOOK_WHO), codes('`who` 是誰標的：', LOOK_WHO));
   assert.deepEqual(Object.keys(LOOK_OFF), codes('`off` 是現在拿掉會怎樣：', LOOK_OFF));
   assert.deepEqual(Object.keys(PASSED_BY).sort(), codes('`by` 是由誰放行：', PASSED_BY).sort());
+});
+
+test('替你填好的退回原因跟控制程式認的一字不差：那不是你的決定，不能拿來把還在談的改成定了', async () => {
+  const js = await readFile(new URL('../js/views.js', import.meta.url), 'utf8');
+  const rs = await readFile(new URL('../../crates/foreman/src/store/sorted.rs', import.meta.url), 'utf8');
+  const filled = js.match(/const AS_SAID = '([^']+)';/)?.[1];
+  assert.ok(filled);
+  assert.equal(rs.match(/pub const AS_SAID: &str = "([^"]+)";/)?.[1], filled);
 });
 
 test('計畫分上下半的那一行跟控制程式認的一字不差', async () => {

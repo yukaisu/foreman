@@ -1,6 +1,9 @@
-//! 守 `scripts/stage.sh`（測試環境的裝、換版、換正式版）：
+//! 守 `scripts/stage.sh`（測試環境的裝、換版、換正式版）。跟 README、`scripts/web-check.mjs` 對的與換到一半被中斷的在 `stage_script_readme.rs`：
 //! - promote 只換「測試環境全部過、工作樹乾淨、已經進主分支」的 commit；任一不成立時不叫 cargo、不叫 node、不叫系統重起服務。
-//! - 只裝綠點（大檢查全過的那一筆）：不是、查不到，deploy、promote 都停在動任何東西之前。
+//! - promote 只換綠點（大檢查全過的那一筆）：在跑、紅了、沒跑完、還沒測、查不到，都停在動任何東西之前，說得出是哪一種、怎麼重跑同一筆。
+//! - deploy 另外收大檢查還在跑的（剛叫的會等它開始），其他一樣停；急修與 setup 照舊只收綠點。
+//! - 走完一輪的與大檢查全過的不是同一筆，promote 不換；大檢查紅了不作廢走完的那一輪，同一筆重跑全過就換得了。
+//! - `status` 印得出裝著的那一筆大檢查到哪；還在跑時那行不會讓走一輪開不起來。等大檢查要等多久在 `web/tests/batch.test.mjs`。
 //! - 急修（不在主分支、但每一筆都是從那裡挑過來的）要從現在的正式版分出來、有 rc 最新指到它，才裝得上測試環境、換得上正式版。
 //! - 正式版急修過的，換上去的版本少了就停，deploy 與 promote 都擋。
 //! - hotfix 從正式版那一筆另開 rc 與工作樹，只多指定的修正；任何一步不成，工作樹、本機分支、GitHub 上的 rc 都跟之前一樣。
@@ -15,543 +18,36 @@
 //!   照那個 PATH 找不到 claude 時一開始就停。要不要真的驗由 `claude-check --if-needed` 自己判（`tests/cli_run_claude.rs`）。
 //! - promote 試跑過了先備份（連正式的執行檔與服務檔）才裝；備份沒做成就不裝、不重起。放備份的位置沒給、
 //!   不是完整路徑、上一層不在時，一開始就停。備份本身做得對不對在 `tests/backup.rs`、`tests/cli_backup.rs`。
-//! - promote 換到一半被強制砍掉（每一步前後各一次），照原指令再跑一次就換得完；帶程式的備份裡最新那份一定是換之前的程式，
-//!   README〈退回舊版〉那行查到的就是它。改換另一筆、換回上一筆、手動換過也都查得到，不會印現在裝著的這一版。
 //! - 放備份的位置：環境變數給的優先，沒給用正式服務檔記著的；換位置而本機保護清單還寫著舊的，一開始就停。
 //!   裝好新版、重起之前寫進服務檔；測試環境裝新版也寫（它自己的資料夾）。
 //! - 重起後網頁開了、AI 還在等驗 Claude Code 時接著等（上限另計）；AI 停著的原因不是在驗就馬上說失敗、印原因；服務停了馬上說失敗。
 //! - `status` 有一項「AI 在跑」，停著時印原因。
 //! - 重起後只看這次啟動的紀錄：只有舊的那次啟動印過「巡查開始」、或這次有「對不上收掉」都算失敗。
 //! - deploy 跑完時正式服務檔或它的執行檔變了，結束碼 1。
-//! - README「換新版之前先試跑」的指令行，每一行都出現在 promote 裡（換版步驟的正本是 stage.sh，兩邊釘在一起）。
 //! - stage.sh 認「AI 沒在跑」「AI 可以跑了」與在驗的那幾句抄自 `src/claude_keeper.rs`，逐句確認兩邊都有。
 //! - 推上 GitHub 前查金鑰的 gitleaks：deploy、promote 一開始就找（正式服務檔 → `FOREMAN_STAGE_GITLEAKS` → PATH），
 //!   找不到就停、什麼都沒裝；找到了，裝好新版之後、重起之前叫新版 `service add-gitleaks` 補進服務檔。
 //!   「補完指紋對得上」不在這裡驗（假的 foreman 只記一行），在 `tests/service_install.rs`。
 //!
-//! 邊界：腳本複製到這支測試自己的暫存 git repo（系統暫存區）（另建一個光禿 repo 當 origin）再跑；PATH 前面放假的
+//! 邊界：腳本複製到這支測試自己的暫存 git repo（系統暫存區，另建一個光禿 repo 當 origin；做法在 `stage_common`）再跑；PATH 前面放假的
 //! `cargo`、`node`、`systemctl`、`journalctl`，被叫到就在記錄檔寫一行，不碰真的服務與 `~/.cargo`（HOME 也換掉）。
 //! 大檢查過了沒、急修合不合規矩由假的 `node` 回答，查得對不對在 `web/tests/batch.test.mjs`。
 //! 保護不到：setup（要真的 gh、Claude Code、常駐服務，靠真的裝一次）、真的系統紀錄長什麼樣（靠真的 deploy 一次）、
 //! 真瀏覽器檢查本身查得對不對（`scripts/web-check.mjs`，換版時真的跑）。
-//! 換到一半被中斷還有這幾種測不到：`cargo install` 自己搬檔的那一刻、真的停電（只用強制砍掉代表）、系統重起服務到一半、
-//! deploy；算指紋、寫小檔、推 `releases/` 這幾步不是假指令，沒有各砍一次。
-//! 備份只留最新 20 份：中斷後又做了快 20 份才再跑，會把有舊程式的那份擠掉，那次停在「沒記成」，再下一次就照常留新程式。
-//! 連斷兩次、又換三個不同的版本（換乙裝好就斷、換回甲在裝之前又斷、改換丙）時，備份會留乙、配的卻是甲的紀錄：沒處理。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "exec_file/mod.rs"]
 mod exec_file;
 #[path = "scratch/mod.rs"]
 mod scratch;
+#[path = "stage_common/mod.rs"]
+mod stage_common;
 
 use foreman::claude_keeper::{IDLE_HEAD, Idle, READY_HEAD, idle_text};
 use foreman::guard::prints::{Installed, Keeper, Spot, Stop, Watch, Who};
-use std::collections::BTreeSet;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use stage_common::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-/// 接在會改東西或跑檢查的假指令「寫一行記錄」後面：記錄那行是 `DIE_AT` 開頭時，把整組強制砍掉（連換版腳本自己），
-/// 演「換版換到一半被中斷」。`DIE_WHEN`：`before` 在這支做事之前，`after` 在它做完之後（中途 `exit` 的也算）。
-/// 砍的是整組，所以帶 `DIE_AT` 的那次一定要另起一組（`Site::run_args`），不然會砍到測試自己。
-const DIE: &str = r##"line="${0##*/} $*"
-die() { [ -n "$DIE_AT" ] && [ "$DIE_WHEN" = "$1" ] && case "$line" in "$DIE_AT"*) kill -KILL 0 ;; esac; }
-trap 'code=$?; die after; exit $code' EXIT
-die before
-"##;
-
-/// 記錄那行之後接上 `DIE` 的假指令。
-fn can_die(fake: &str) -> String {
-    let at = fake.find(">> \"$LOG\"\n").unwrap() + ">> \"$LOG\"\n".len();
-    format!("{}{DIE}{}", &fake[..at], &fake[at..])
-}
-
-/// `install` 把當時的換版紀錄抄一份到 `$STATE/note-at-install`（正式那套的）與 `$STATE/<紀錄檔名>-at-install`
-/// （測試環境的兩份）：看得出裝之前寫的是什麼。
-/// `REBUILT` 有值時裝一份多一行的（真的 cargo 又編了一次、內容不同）；`NOTE_STUCK` 有值時把紀錄換成資料夾，之後補寫會失敗。
-const CARGO: &str = r##"#!/bin/sh
-echo "cargo $*" >> "$LOG"
-case "$1" in
-build) mkdir -p target/release && cp "$FAKE_FOREMAN" target/release/foreman ;;
-install)
-  root=; prev=
-  for a in "$@"; do [ "$prev" = --root ] && root=$a; prev=$a; done
-  mkdir -p "${root:-$HOME/.cargo}/bin" && cp "$FAKE_FOREMAN" "${root:-$HOME/.cargo}/bin/foreman"
-  note=$(dirname "$FOREMAN_STAGE_PROD_UNIT")/foreman.db.installed-sha256
-  [ -f "$note" ] && cp "$note" "$STATE/note-at-install"
-  for n in "$FOREMAN_STAGE_HOME"/foreman.db.installed-*; do [ -f "$n" ] && cp "$n" "$STATE/${n##*/}-at-install"; done
-  [ -n "$REBUILT" ] && echo "# 又編了一次" >> "${root:-$HOME/.cargo}/bin/foreman"
-  [ -n "$NOTE_STUCK" ] && rm -f "$note" && mkdir "$note"
-  exit 0 ;;
-esac
-"##;
-
-/// 大檢查過了沒：`GREEN` 是問某一筆時的結束碼、`NEWEST` 是問最新綠點時的、`ON_GITHUB` 是問在 GitHub 上過了沒時的，沒給都是 0。
-/// 急修：`PICKED` 是問「都是從主分支挑過來的嗎」的結束碼（沒給是 1，不是）、`KEEPS` 是問「正式版急修過的都有嗎」的（沒給是 0，都有）；1 都印一筆。
-/// 兩份真瀏覽器檢查的替身（帶 `--foreman` 的是真程式那份）。`NODE_BAD`：`fixtures`／`real` 那一份先印一條問題、
-/// 再印 30 張截圖上的同一個字級問題（跟真程式那份一樣每行前面帶截圖名）、結束碼 1；`crash` 兩份都只往 stderr 印錯誤；`cannot` 兩份都回結束碼 2（沒有 playwright）。
-const NODE: &str = r##"#!/bin/sh
-echo "node $*" >> "$LOG"
-[ -n "$NODE_OPTIONS" ] && echo "node 帶著 NODE_OPTIONS=$NODE_OPTIONS" >> "$LOG"
-case "$1 $2" in
-*"/scripts/batch.mjs green")
-  [ "$3" = --github ] && exit "${ON_GITHUB:-0}"
-  [ -n "$3" ] && exit "${GREEN:-0}"
-  [ "${NEWEST:-0}" = 0 ] && echo 1111111111111111111111111111111111111111
-  exit "${NEWEST:-0}" ;;
-*"/scripts/batch.mjs picked")
-  [ "${PICKED:-1}" = 1 ] && echo "f1c3af2b  手改"
-  exit "${PICKED:-1}" ;;
-*"/scripts/batch.mjs keeps")
-  [ "${KEEPS:-0}" = 1 ] && echo "de37ff41  fix: 修正 (#9)"
-  exit "${KEEPS:-0}" ;;
-esac
-which=fixtures
-case " $* " in *" --foreman "*) which=real ;; esac
-case "$NODE_BAD" in
-"$which")
-  echo "  按了沒反應：〔核准〕"
-  i=0; while [ $i -lt 30 ]; do echo "  第 $i 張：字太小 11px：h2「本週總表」"; i=$((i+1)); done
-  echo "$which 的總數：31 處"
-  exit 1 ;;
-mixed)
-  [ "$which" = real ] || { echo "$which 的總數：0 處"; exit 0; }
-  echo "  flow-1：有橫向捲動"
-  echo "  flow-2：有橫向捲動"
-  for s in 走流程 答題 對話; do
-    echo "  $s：主控台錯誤：TypeError: x"
-    echo "  $s：安全設定攔截：script-src"
-    echo "  $s：對比不夠 4.4：按鈕"
-  done
-  echo "real 的總數：11 處"
-  exit 1 ;;
-crash)
-  echo "Error: 控制程式一開就停" >&2
-  i=0; while [ $i -lt 10 ]; do echo "    at 第 $i 層" >&2; i=$((i+1)); done
-  exit 1 ;;
-cannot) echo "找不到 playwright" >&2; exit 2 ;;
-esac
-echo "$which 的總數：0 處"
-"##;
-
-/// `NOT_STAGE` 有值時 `stage check` 回 1（資料檔不是測試環境的）；`NO_BACKUP` 有值時 `backup` 回 75。
-/// `CLAUDE_BAD` 有值時 `claude-check` 用那個結束碼結束；它拿到的 PATH 記在 `$STATE/claude-path`。
-/// `SELF_BAD` 有值時 `selfcheck` 回 1（這一版讀不了那個資料檔）。
-/// 備份帶到的 installed-commit 抄一份到 `$STATE/kept-commit`：看得出備份當下寫的是哪一筆。
-/// `backup` 真的建 `<--to>/<序號>-manual/`，`--keep` 的檔放進 `program/`，照真的那句印（那句對不對在 `tests/cli_backup.rs`）。
-const FOREMAN: &str = r##"#!/bin/sh
-echo "foreman $*" >> "$LOG"
-[ "$1 $2" = "stage check" ] && [ -n "$NOT_STAGE" ] && exit 1
-[ "$1" = selfcheck ] && [ -n "$SELF_BAD" ] && { echo "沒過：資料檔比這一版新"; exit 1; }
-[ "$1" = claude-check ] && echo "$PATH" > "$STATE/claude-path"
-[ "$1" = claude-check ] && [ -n "$CLAUDE_BAD" ] && { echo "沒過第 7 項"; exit "$CLAUDE_BAD"; }
-[ "$1" = backup ] && [ -n "$NO_BACKUP" ] && { echo "備份沒做成：沒空間了" >&2; exit 75; }
-for a in "$@"; do case "$a" in */installed-commit) cp "$a" "$STATE/kept-commit" ;; esac; done
-if [ "$1" = backup ]; then
-  n=$(($(cat "$STATE/backup-n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$STATE/backup-n"
-  to=; prev=
-  for a in "$@"; do [ "$prev" = --to ] && to=$a; prev=$a; done
-  made=$to/$(printf '20260101-%06d-manual' "$n"); mkdir -p "$made"; prev=
-  for a in "$@"; do [ "$prev" = --keep ] && mkdir -p "$made/program" && cp "$a" "$made/program/"; prev=$a; done
-  echo "備份好了：$made（第 1 版、1 件工作）"
-fi
-exit 0
-"##;
-
-/// `show -p InvocationID --value <服務>` 回現在的啟動編號；`restart` 換一個新的。
-const SYSTEMCTL: &str = r##"#!/bin/sh
-echo "systemctl $*" >> "$LOG"
-case "$2" in
-show) cat "$STATE/inv" ;;
-restart)
-  echo "new-$$" > "$STATE/inv"
-  [ -n "$TOUCH_PROD" ] && echo "# 被改了" >> "$FOREMAN_STAGE_PROD_UNIT"
-  : ;;
-is-active)
-  # 重驗那段時間裡系統回 activating（等著自動重起）：不算停。
-  if [ "$JOURNAL" = recheck ] && [ "$(cat "$STATE/journal-n")" -lt 5 ]; then echo activating; exit 3; fi
-  echo "${IS_ACTIVE:-active}"
-  [ "${IS_ACTIVE:-active}" = active ] || exit 3 ;;
-esac
-"##;
-
-/// `JOURNAL`：`new` 這次啟動印巡查開始與接回；`old-only` 只有舊的那次啟動有；`mismatch` 這次有對不上收掉。
-/// 下面幾種都印了巡查開始，差在 AI：`recheck` 前 4 次在驗、之後可以跑了；`recheck-failed` 前 2 次在驗、之後沒過；
-/// `recheck-stuck` 一直在等別人驗；`recheck-dead` 在驗；`failed` 一開始就是沒過的；`lost` 第一次看是好的、之後沒在跑。
-/// `crash-loop` 每次看完就當掉又重起（換啟動編號）；`crash-once` 只有第一次看完那樣。
-/// 用 `-u` 看整個服務的紀錄時，一律只印舊的那次（腳本改回看全部紀錄就會被舊的那句騙過）。
-const JOURNALCTL: &str = r##"#!/bin/sh
-echo "journalctl $*" >> "$LOG"
-id=; unit=
-for a in "$@"; do case "$a" in _SYSTEMD_INVOCATION_ID=*) id=${a#*=} ;; -u) unit=1 ;; esac; done
-old() { echo "巡查開始：舊的那次"; echo "第 1 輪：接回工人 1 個"; }
-if [ -n "$unit" ]; then old; exit 0; fi
-if [ "$id" = old-id ]; then old; exit 0; fi
-[ "$id" = "$(cat "$STATE/inv")" ] || exit 0
-case "$JOURNAL" in
-new) echo "巡查開始：這次"; echo "第 1 輪：接回工人 2 個" ;;
-crash-loop) echo "巡查開始：這次"; echo "next-$(date +%N)" > "$STATE/inv" ;;
-crash-once) echo "巡查開始：這次"; [ -f "$STATE/crashed" ] || { : > "$STATE/crashed"; echo next-id > "$STATE/inv"; } ;;
-mismatch) echo "巡查開始：這次"; echo "第 1 輪：對不上收掉 1 個" ;;
-recheck | recheck-failed | recheck-stuck | recheck-dead | failed | lost)
-  n=$(($(cat "$STATE/journal-n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$STATE/journal-n"
-  case "$JOURNAL" in
-  recheck*) [ "$JOURNAL" = recheck-stuck ] && echo "AI 沒在跑：另一個驗 Claude Code 正在跑，等它跑完，最多再一分鐘就接上" ||
-    echo "AI 沒在跑：正在驗 Claude Code 9.9.9（約 3 分半），過了自己接著跑" ;;
-  failed) echo "AI 沒在跑：Claude Code 9.9.9 沒過第 6 項（原因：背景程式還在）" ;;
-  esac
-  echo "巡查開始：這次"
-  case "$JOURNAL-$((n > 4))-$((n > 2))-$((n > 1))" in
-  recheck-1-*) echo "AI 可以跑了：用 Claude Code 9.9.9，驗過的那一份：/x" ;;
-  recheck-failed-*-1-*) echo "AI 沒在跑：Claude Code 9.9.9 沒過第 6 項（原因：背景程式還在）" ;;
-  lost-*-*-1) echo "AI 沒在跑：沒有能用的 Claude Code（找不到 claude）" ;;
-  esac ;;
-esac
-"##;
-
-/// 暫存 repo 一開始就有的那條 rc 分支。
-const RC: &str = "2026-01-01";
-
-struct Site {
-    dir: PathBuf,
-}
-
-struct Ran {
-    code: Option<i32>,
-    /// 被哪個訊號結束的（9 是強制砍掉）。
-    signal: Option<i32>,
-    all: String,
-    log: String,
-}
-
-impl Site {
-    /// 暫存 repo（main 已推到 origin、有一條 rc 指到它）、假指令、假的正式服務檔、測試環境資料夾（有資料檔）。
-    fn new(test: &str) -> Site {
-        // 放系統暫存區、不放 repo 底下的 target/：這裡要 git commit，放在 repo 裡面會被當成那個 repo 的一部分。
-        let dir = scratch::make("foreman-ws", &format!("stage-{test}"))
-            .canonicalize()
-            .unwrap();
-        for sub in [
-            "repo/scripts",
-            "repo/tables",
-            "fake",
-            "state",
-            "home",
-            "prod/bin",
-            "stage",
-            "tools",
-            "ai",
-            "disk",
-        ] {
-            std::fs::create_dir_all(dir.join(sub)).unwrap();
-        }
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/stage.sh");
-        exec_file::copy(&script, &dir.join("repo/scripts/stage.sh"));
-        std::fs::write(dir.join("repo/tables/code-change.toml"), "# 表\n").unwrap();
-        // 跟真的 repo 一樣不追蹤 target/：promote 編出來的執行檔不算沒提交的改動。
-        std::fs::write(dir.join("repo/.gitignore"), "/target/\n").unwrap();
-        for (name, text) in [
-            ("cargo", can_die(CARGO)),
-            ("node", can_die(NODE)),
-            ("foreman", can_die(FOREMAN)),
-            ("systemctl", can_die(SYSTEMCTL)),
-            ("journalctl", JOURNALCTL.to_string()),
-        ] {
-            exec_file::write(&dir.join("fake").join(name), &text);
-        }
-        exec_file::write(&dir.join("prod/bin/foreman"), "#!/bin/sh\n# 正式那支\n");
-        // 假 gitleaks 不放在 PATH 上（`FOREMAN_STAGE_GITLEAKS` 指過去）：找不到的那列拿掉這個變數就找不到。
-        exec_file::write(&dir.join("tools/gitleaks"), "#!/bin/sh\nexit 0\n");
-        exec_file::write(&dir.join("tools/cswap"), "#!/bin/sh\nexit 0\n");
-        // 正式服務的 PATH 上才有的 claude：照別的 PATH 找會找不到。
-        exec_file::write(&dir.join("ai/claude"), "#!/bin/sh\nexit 0\n");
-        // 測試環境上一次裝的那支（deploy 開頭拿它查資料檔帶不帶記號）。
-        std::fs::create_dir_all(dir.join("stage/bin")).unwrap();
-        exec_file::copy(&dir.join("fake/foreman"), &dir.join("stage/bin/foreman"));
-        let unit = format!(
-            "[Service]\nExecStart=\"{p}/bin/foreman\" run --tables \"{p}/tables\" --db \"{p}/foreman.db\" \
-             --github gh --ai claude --ai-path-prepend \"{p}/guard\"\nEnvironment=\"PATH={ai}:/usr/bin:/bin\"\n",
-            p = dir.join("prod").display(),
-            ai = dir.join("ai").display()
-        );
-        std::fs::write(dir.join("prod/foreman.service"), unit).unwrap();
-        std::fs::write(dir.join("state/inv"), "old-id\n").unwrap();
-        std::fs::write(dir.join("stage/foreman.db"), "").unwrap();
-        let s = Site { dir };
-        s.git(&["init", "-q", "-b", "main"]);
-        s.git(&["add", "-A"]);
-        s.git(&["commit", "-q", "-m", "第一顆"]);
-        let origin = s.dir.join("origin.git");
-        let ok = Command::new("git")
-            .args(["init", "-q", "--bare"])
-            .arg(&origin)
-            .status()
-            .unwrap();
-        assert!(ok.success());
-        s.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
-        s.git(&["push", "-q", "origin", "main"]);
-        s.git(&["push", "-q", "origin", &format!("main:refs/heads/rc/{RC}")]);
-        s
-    }
-
-    /// 跟正式那套一樣：服務檔的執行檔就是 `cargo install` 裝的位置，現在裝著舊的一版。`new` 給的是另一個位置，
-    /// 裝完它也不會變，看不出「再跑一次時正式的程式已經是新的」。
-    fn like_real(test: &str) -> Site {
-        let s = Site::new(test);
-        let unit = s.dir.join("prod/foreman.service");
-        let text = std::fs::read_to_string(&unit).unwrap();
-        let from = s.dir.join("prod/bin/foreman").display().to_string();
-        assert_eq!(text.matches(&from).count(), 1, "{text}");
-        let to = s.prod_bin().display().to_string();
-        std::fs::write(&unit, text.replace(&from, &to)).unwrap();
-        std::fs::create_dir_all(s.prod_bin().parent().unwrap()).unwrap();
-        exec_file::write(&s.prod_bin(), &format!("#!/bin/sh\n{OLD}\n"));
-        std::fs::write(s.dir.join("prod/installed-commit"), "舊的那一筆\n").unwrap();
-        s.program(1);
-        s.passed(&s.head());
-        s
-    }
-
-    fn prod_bin(&self) -> PathBuf {
-        self.dir.join("home/.cargo/bin/foreman")
-    }
-
-    /// 接下來編出來的是第 `n` 版：每一版內容不同，才分得出備份裡、裝著的是哪一版。
-    fn program(&self, n: u32) {
-        let text = format!("{}# 第 {n} 版\n", can_die(FOREMAN));
-        exec_file::write(&self.dir.join("fake/foreman"), &text);
-    }
-
-    /// 主分支多一筆，它是第 `n` 版，已經可以換上正式版。回那一筆。
-    fn release(&self, n: u32) -> String {
-        self.another();
-        self.git(&[
-            "push",
-            "-q",
-            "origin",
-            &format!("main:refs/heads/rc/2026-01-{n:02}"),
-        ]);
-        self.program(n);
-        self.passed(&self.head());
-        self.head()
-    }
-
-    /// 切回第 `n` 版的那一筆。
-    fn back_to(&self, n: u32, commit: &str) {
-        self.git(&["checkout", "-q", commit]);
-        self.program(n);
-    }
-
-    /// 換正式版，要換得成。
-    fn promote(&self) -> Ran {
-        let r = self.run("promote", &[]);
-        assert_eq!(r.code, Some(0), "{}\n{}", r.all, r.log);
-        r
-    }
-
-    /// 換正式版，在 `at` 開頭那一步之前或之後被強制砍掉。
-    fn cut(&self, at: &str, when: &str) {
-        let r = self.run("promote", &[("DIE_AT", at), ("DIE_WHEN", when)]);
-        assert_eq!(r.signal, Some(9), "{when}「{at}」沒砍到：{}", r.all);
-    }
-
-    /// 有帶程式的備份，舊到新：（資料夾, 哪一版程式, 配的是哪一筆）。
-    fn kept(&self) -> Vec<(PathBuf, String, String)> {
-        let mut all: Vec<PathBuf> = std::fs::read_dir(self.backups())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.join("program/foreman").exists())
-            .collect();
-        all.sort();
-        all.into_iter()
-            .map(|p| {
-                let commit = std::fs::read_to_string(p.join("program/installed-commit")).unwrap();
-                let program = which(&p.join("program/foreman"));
-                (p, program, commit.trim().to_string())
-            })
-            .collect()
-    }
-
-    /// 照 README〈退回舊版〉那行查要用哪一份備份，回它印的位置。
-    fn asked(&self) -> PathBuf {
-        let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
-        let readme = std::fs::read_to_string(readme).unwrap();
-        let section = readme.split("\n### 退回舊版\n").nth(1).unwrap();
-        let section = section.split("\n### ").next().unwrap();
-        let mut lines = section.lines().filter(|l| l.starts_with("for b in "));
-        let line = lines.next().expect("README〈退回舊版〉沒有查詢那一行");
-        assert!(lines.next().is_none(), "查詢的那一行有兩行");
-        let place = "/mnt/omo12t/ivan/foreman-backups";
-        assert!(line.contains(place), "{line}");
-        let out = Command::new("bash")
-            .args(["-c", &line.replace(place, self.backups().to_str().unwrap())])
-            .env("HOME", self.dir.join("home"))
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.trim().is_empty(), "一份都沒印：{out:?}");
-        PathBuf::from(text.trim())
-    }
-
-    /// origin 上 `prefix/` 底下的分支：（名字, 指到哪個 commit），照名字排。
-    fn branches(&self, prefix: &str) -> Vec<(String, String)> {
-        let head = format!("refs/heads/{prefix}/");
-        let all = self.git(&["ls-remote", "origin", &format!("{head}*")]);
-        all.lines()
-            .map(|l| {
-                let (commit, name) = l.split_once('\t').unwrap();
-                let name = name.strip_prefix(&head).unwrap();
-                (name.to_string(), commit.to_string())
-            })
-            .collect()
-    }
-
-    fn drop_rc(&self) {
-        self.git(&["push", "-q", "origin", &format!(":refs/heads/rc/{RC}")]);
-    }
-
-    /// 主分支多一筆，推上 origin。
-    fn another(&self) {
-        self.git(&["commit", "-q", "--allow-empty", "-m", "又一顆"]);
-        self.git(&["push", "-q", "origin", "main"]);
-    }
-
-    /// 紀錄正式版裝著哪一筆的那個檔。
-    fn installed(&self) -> Option<String> {
-        let text = std::fs::read_to_string(self.dir.join("prod/installed-commit")).ok()?;
-        Some(text.trim().to_string())
-    }
-
-    fn repo(&self) -> PathBuf {
-        self.dir.join("repo")
-    }
-
-    fn git(&self, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(self.repo())
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}：{out:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    }
-
-    fn gitleaks(&self) -> PathBuf {
-        self.dir.join("tools/gitleaks")
-    }
-
-    fn cswap(&self) -> PathBuf {
-        self.dir.join("tools/cswap")
-    }
-
-    /// 放備份的資料夾：上一層在、它自己還沒建。
-    fn backups(&self) -> PathBuf {
-        self.dir.join("disk/backups")
-    }
-
-    fn head(&self) -> String {
-        self.git(&["rev-parse", "HEAD"])
-    }
-
-    /// 記一筆「這個 commit 在測試環境全部過」。
-    fn passed(&self, commit: &str) {
-        std::fs::create_dir_all(self.dir.join("stage/passed")).unwrap();
-        std::fs::write(self.dir.join("stage/passed").join(commit), "").unwrap();
-    }
-
-    fn run(&self, what: &str, vars: &[(&str, &str)]) -> Ran {
-        self.run_args(&[what], vars)
-    }
-
-    fn run_args(&self, args: &[&str], vars: &[(&str, &str)]) -> Ran {
-        let log = self.dir.join("calls.log");
-        std::fs::write(&log, "").unwrap();
-        // 不接真的 PATH：這台機器裝了 gitleaks 的話，「找不到 gitleaks」那列會被它騙過。
-        let path = format!("{}:/usr/bin:/bin", self.dir.join("fake").display());
-        let mut c = Command::new("bash");
-        if vars.iter().any(|(k, _)| *k == "DIE_AT") {
-            c.process_group(0);
-        }
-        let out = c
-            .arg(self.repo().join("scripts/stage.sh"))
-            .args(args)
-            .current_dir(self.repo())
-            .env("PATH", path)
-            .env("HOME", self.dir.join("home"))
-            .env("FOREMAN_STAGE_HOME", self.dir.join("stage"))
-            .env(
-                "FOREMAN_STAGE_PROD_UNIT",
-                self.dir.join("prod/foreman.service"),
-            )
-            .env("FOREMAN_STAGE_WAIT_S", "2")
-            .env("FOREMAN_STAGE_SETTLE_S", "0")
-            .env("LOG", &log)
-            .env("STATE", self.dir.join("state"))
-            .env("FAKE_FOREMAN", self.dir.join("fake/foreman"))
-            .env("JOURNAL", "new")
-            .env("FOREMAN_STAGE_GITLEAKS", self.gitleaks())
-            .env("FOREMAN_STAGE_CSWAP", self.cswap())
-            .env("FOREMAN_STAGE_BACKUPS", self.backups())
-            .env_remove("NO_BACKUP")
-            .env_remove("CLAUDE_BAD")
-            .env_remove("REBUILT")
-            .env_remove("NOTE_STUCK")
-            .env_remove("DIE_AT")
-            .env_remove("DIE_WHEN")
-            .env_remove("XDG_CONFIG_HOME")
-            .env_remove("CARGO_HOME")
-            .env_remove("TOUCH_PROD")
-            .env_remove("NOT_STAGE")
-            .env_remove("NODE_BAD")
-            .env_remove("GREEN")
-            .env_remove("NEWEST")
-            .env_remove("PICKED")
-            .env_remove("KEEPS")
-            .env_remove("SELF_BAD")
-            .env_remove("ON_GITHUB")
-            .env_remove("NODE_OPTIONS")
-            .env_remove("IS_ACTIVE")
-            .env_remove("FOREMAN_STAGE_CHECK_WAIT_S")
-            .envs(vars.iter().copied())
-            .output()
-            .unwrap();
-        Ran {
-            code: out.status.code(),
-            signal: out.status.signal(),
-            all: format!(
-                "{}{}",
-                String::from_utf8(out.stdout).unwrap(),
-                String::from_utf8(out.stderr).unwrap()
-            ),
-            log: std::fs::read_to_string(&log).unwrap(),
-        }
-    }
-}
-
-/// 換版之前裝著的那支，最後一行寫的。
-const OLD: &str = "# 舊程式";
-
-/// 這支假程式是哪一版：最後一行。
-fn which(program: &Path) -> String {
-    let text = std::fs::read_to_string(program).unwrap();
-    text.lines().last().unwrap().to_string()
-}
-
-/// 這行是問 `batch.mjs`（大檢查過了沒、急修合不合規矩）：只是讀，不算動到什麼。
-fn asks(line: &str) -> bool {
-    ["green", "picked", "keeps"]
-        .iter()
-        .any(|what| line.contains(&format!("/scripts/batch.mjs {what}")))
-}
 
 /// 沒叫 cargo 與 node（問 `batch.mjs` 的不算），也沒叫系統重起或換服務（`show` 只是讀），foreman 只叫過查記號（`stage check` 只讀）。
 fn touched_nothing(r: &Ran) -> bool {
@@ -602,43 +98,205 @@ fn promote_refuses_unless_passed_clean_and_on_main() {
     assert!(touched_nothing(&r), "{}", r.log);
 }
 
-/// 不是綠點、查不到：兩個都停在動任何東西之前，說得出下一步。拿掉任一處 `need_green` 會紅。
+/// 大檢查不是全過時可能是哪一種：（`STATE_CODE`, `STATE_SAID`, 停下那句要有的字）。查不到的另外列。
+const NOT_PASSED: [(&str, &str, &str); 3] = [
+    ("1", "", "大檢查還沒全過：紅了：測試（guard）（在 GitHub，"),
+    ("4", "沒跑完", "大檢查還沒全過：沒跑完"),
+    ("4", "還沒測", "大檢查還沒全過：還沒測"),
+];
+
+/// 印出來的「停下：」那一行，`start` 開頭。
+fn stopped<'a>(r: &'a Ran, start: &str) -> &'a str {
+    let line = r.all.lines().find(|l| l.starts_with(start));
+    line.unwrap_or_else(|| panic!("沒有「{start}」那行：{}", r.all))
+}
+
+/// 沒有綠點、最新的綠點查不到時說得出來；setup 仍在裝任何東西之前問是不是綠點。
 #[test]
 fn only_a_green_commit_is_installed() {
     let s = Site::new("green");
-    s.passed(&s.head());
     s.drop_rc();
-    for (what, start) in [("deploy", "停下："), ("promote", "停下：不換：")] {
-        for (green, newest, word) in [
-            (
-                "1",
-                "0",
-                "大檢查還沒全過。最新的綠點：git switch --detach 1111111111111111111111111111111111111111",
-            ),
-            (
-                "1",
-                "1",
-                "大檢查還沒全過，主分支也還沒有綠點：先叫一輪 gh workflow run full.yml",
-            ),
-            ("1", "2", "大檢查還沒全過；最新的綠點查不到"),
-            ("2", "0", "查不到大檢查的結果"),
-        ] {
-            let r = s.run(what, &[("GREEN", green), ("NEWEST", newest)]);
-            assert_eq!(r.code, Some(1), "{what} {green}{newest}：{}", r.all);
-            let line = r.all.lines().find(|l| l.starts_with(start));
-            assert!(line.is_some_and(|l| l.contains(word)), "{what}：{}", r.all);
-            assert!(touched_nothing(&r), "{what}：{}", r.log);
-            assert!(s.branches("rc").is_empty(), "{what}：還沒過就開了 rc");
-            // 問的就是要裝的這一筆。
-            let asked = format!("/scripts/batch.mjs green {}", s.head());
-            assert!(r.log.lines().any(|l| l.ends_with(&asked)), "{}", r.log);
-        }
+    for (newest, word) in [
+        (
+            "0",
+            "最新的綠點：git switch --detach 1111111111111111111111111111111111111111",
+        ),
+        ("1", "主分支也還沒有綠點：先叫一輪 gh workflow run full.yml"),
+        ("2", "最新的綠點查不到"),
+    ] {
+        let r = s.run("deploy", &[("STATE_CODE", "1"), ("NEWEST", newest)]);
+        assert_eq!(r.code, Some(1), "{newest}：{}", r.all);
+        assert!(stopped(&r, "停下：").contains(word), "{}", r.all);
+        assert!(touched_nothing(&r), "{}", r.log);
+        assert!(s.branches("rc").is_empty(), "還沒過就開了 rc");
     }
     // setup 要真的 GitHub 與 Claude Code，跑不了：看腳本原文，問在裝之前。
     let script = std::fs::read_to_string(s.repo().join("scripts/stage.sh")).unwrap();
     let setup = script.split("cmd_setup() {").nth(1).unwrap();
     let before = setup.split("\tinstall_files\n").next().unwrap();
     assert!(before.contains("\thead=$(head_commit)\n\tneed_from_main \"$head\" \"\" \"，沒裝\"\n\tneed_green \"$head\" \"\"\n\tneed_fixes \"$head\" \"\"\n"));
+}
+
+/// 大檢查還在跑：照裝，說清楚換正式版要等它；問的時候有帶「等它開始」。改回只收綠點、或拿掉 `--wait-start` 會紅。
+#[test]
+fn deploy_installs_while_the_full_check_is_running() {
+    let s = Site::new("running");
+    let head = s.head();
+    let r = s.run("deploy", &[("STATE_CODE", "3"), ("GREEN", "1")]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    let says =
+        "大檢查還在跑（在 GitHub，https://x/actions/runs/7）：先裝進測試環境，換正式版要等它全過\n";
+    assert!(r.all.contains(says), "{}", r.all);
+    let last = r.all.lines().last().unwrap();
+    assert!(
+        last.starts_with(&format!("測試環境換成 {head}")),
+        "{}",
+        r.all
+    );
+    let deployed = std::fs::read_to_string(s.dir.join("stage/deployed")).unwrap();
+    assert_eq!(deployed.trim(), head);
+    // 不等的話，照 README 叫一輪馬上裝，GitHub 還沒標「在跑」，幾乎每次都會停下。
+    let asked = format!("/scripts/batch.mjs state {head} --wait-start");
+    assert!(r.log.lines().any(|l| l.ends_with(&asked)), "{}", r.log);
+    // 已經全過的照裝，不說還在跑。
+    let r = s.run("deploy", &[]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    assert!(!r.all.contains("大檢查還在跑"), "{}", r.all);
+}
+
+/// 紅了、沒跑完、還沒測、查不到、不認得的結束碼：都停在編譯、開 rc、重起之前，說得出是哪一筆、哪一種。
+#[test]
+fn deploy_stops_unless_the_full_check_passed_or_is_running() {
+    let s = Site::new("not-passed");
+    s.drop_rc();
+    let head = s.head();
+    let others = [
+        ("2", "", "查不到大檢查的結果"),
+        ("9", "", "查不到大檢查的結果"),
+    ];
+    for (code, said, word) in NOT_PASSED.iter().chain(&others) {
+        let r = s.run("deploy", &[("STATE_CODE", code), ("STATE_SAID", said)]);
+        assert_eq!(r.code, Some(1), "{word}：{}", r.all);
+        let line = stopped(&r, "停下：");
+        assert!(line.contains(word) && line.contains(&head), "{line}");
+        assert!(touched_nothing(&r), "{word}：{}", r.log);
+        assert!(s.branches("rc").is_empty(), "{word}：還沒過就開了 rc");
+        assert!(!s.dir.join("stage/deployed").exists(), "{word}");
+    }
+}
+
+/// 等大檢查開始的那幾分鐘裡版本或檔案變了：不裝。不然編的是新的一筆，記的卻是舊的。
+#[test]
+fn deploy_stops_when_the_commit_changes_while_waiting() {
+    for what in ["MOVE_HEAD", "DIRTY"] {
+        let s = Site::new(&format!("moved-{what}"));
+        s.drop_rc();
+        for code in ["0", "3"] {
+            let r = s.run("deploy", &[("STATE_CODE", code), (what, "1")]);
+            assert_eq!(r.code, Some(1), "{what} {code}：{}", r.all);
+            let line = stopped(&r, "停下：");
+            assert!(line.contains("版本或檔案變了，沒裝"), "{line}");
+            assert!(touched_nothing(&r), "{what}：{}", r.log);
+            assert!(s.branches("rc").is_empty(), "{what}");
+            // 演完收回來，下一列從乾淨的、已經在主分支上的開始。
+            s.git(&["reset", "-q", "--hard", "origin/main"]);
+        }
+    }
+}
+
+/// 急修不放寬：那一筆的大檢查還在跑時不裝，也不叫人再叫一輪（會多排一輪）。
+#[test]
+fn a_hotfix_still_waits_for_the_full_check() {
+    let h = Hotfix::new("hotfix-running");
+    let s = &h.s;
+    let good = h.pick(&h.base, &h.fix);
+    h.push(&good, "2026-01-28");
+    let rcs = s.branches("rc");
+    let running = [("PICKED", "0"), ("GREEN", "1"), ("STATE_CODE", "3")];
+    let r = s.run("deploy", &running);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    let line = stopped(&r, "停下：");
+    assert!(line.contains(&good), "{line}");
+    assert!(line.contains("大檢查還沒全過：在跑（在 GitHub，"), "{line}");
+    assert!(line.ends_with("等它跑完再跑一次 deploy"), "{line}");
+    assert!(touched_nothing(&r), "{}", r.log);
+    assert_eq!(s.branches("rc"), rcs);
+    assert!(!s.dir.join("stage/deployed").exists());
+}
+
+/// 走完一輪了，大檢查還沒全過：每一種都不換、說得出是哪一種。要重跑的印得出重跑同一筆的指令，不叫人切到別筆（剛走完的會白費）。
+/// 走完的紀錄留著：同一筆重跑全過就換得了。
+#[test]
+fn promote_says_why_the_full_check_is_not_passed() {
+    let s = Site::new("promote-why");
+    let head = s.head();
+    s.passed(&head);
+    let refused = |vars: &[(&str, &str)], word: &str| {
+        let r = s.run("promote", vars);
+        assert_eq!(r.code, Some(1), "{word}：{}", r.all);
+        let line = stopped(&r, "停下：不換：").to_string();
+        assert!(line.contains(&head) && line.contains(word), "{line}");
+        assert!(!r.all.contains("git switch --detach"), "{}", r.all);
+        assert!(touched_nothing(&r), "{word}：{}", r.log);
+        assert_eq!(s.installed(), None, "{word}");
+        assert!(s.branches("releases").is_empty(), "{word}");
+        line
+    };
+    let rerun =
+        format!("重跑同一筆：gh workflow run full.yml --ref rc/{RC}，等它全過再跑一次 promote");
+    for (code, said, word) in NOT_PASSED {
+        let vars = [("GREEN", "1"), ("STATE_CODE", code), ("STATE_SAID", said)];
+        let line = refused(&vars, word);
+        assert!(line.ends_with(&rerun), "{line}");
+    }
+    let line = refused(
+        &[("GREEN", "1"), ("STATE_CODE", "3")],
+        "大檢查還沒全過：在跑（在 GitHub，",
+    );
+    assert!(line.ends_with("等它跑完再跑一次 promote"), "{line}");
+    refused(&[("GREEN", "2")], "查不到大檢查的結果");
+    refused(&[("GREEN", "1"), ("STATE_CODE", "2")], "查不到大檢查的結果");
+    // 兩次查詢之間剛好全過：放不放行只看第一次問的，這次照樣停。
+    refused(&[("GREEN", "1")], "剛剛才全過：再跑一次 promote");
+    // 找不到是哪條 rc：不亂印一條，也不叫人切走。
+    s.drop_rc();
+    let line = refused(
+        &[("GREEN", "1"), ("STATE_CODE", "1")],
+        "找不到指到這一筆的 rc 分支",
+    );
+    assert!(!line.contains("--ref"), "{line}");
+    s.git(&["push", "-q", "origin", &format!("main:refs/heads/rc/{RC}")]);
+
+    let r = s.run("promote", &[]);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    assert_eq!(s.installed(), Some(head));
+}
+
+/// 走完一輪的是一筆、大檢查全過的是另一筆：停在哪一筆上都不換；同一筆兩邊都過才換。
+#[test]
+fn promote_wants_both_on_the_same_commit() {
+    let s = Site::new("same-commit");
+    let walked = s.head();
+    s.passed(&walked);
+    let green = s.release(2);
+    std::fs::remove_file(s.dir.join("stage/passed").join(&green)).unwrap();
+    let vars = [("GREEN_ONLY", green.as_str()), ("STATE_CODE", "3")];
+    for (at, word) in [
+        (&walked, "大檢查還沒全過"),
+        (&green, "還沒在測試環境全部過"),
+    ] {
+        s.git(&["checkout", "-q", at]);
+        let r = s.run("promote", &vars);
+        assert_eq!(r.code, Some(1), "{word}：{}", r.all);
+        let line = stopped(&r, "停下：不換：");
+        assert!(line.contains(word) && line.contains(at), "{line}");
+        assert!(touched_nothing(&r), "{word}：{}", r.log);
+        assert_eq!(s.installed(), None, "{word}");
+    }
+    s.passed(&green);
+    let r = s.run("promote", &vars);
+    assert_eq!(r.code, Some(0), "{}", r.all);
+    assert_eq!(s.installed(), Some(green));
 }
 
 /// 只在自己的電腦過、查不到在哪過的：promote 停在動任何東西之前，印得出拿哪條 rc 去補跑；deploy 照裝。
@@ -741,73 +399,6 @@ fn today() -> String {
     text.trim().to_string()
 }
 
-/// 急修用的暫存 repo：正式版裝著 `base`；主分支上它後面依序是還沒測完的功能、兩筆修正、一筆跟功能撞在一起的修正、一筆對正式版沒有作用的。
-struct Hotfix {
-    s: Site,
-    base: String,
-    feature: String,
-    fix: String,
-    fix2: String,
-    clash: String,
-    noop: String,
-}
-
-impl Hotfix {
-    fn new(test: &str) -> Hotfix {
-        let s = Site::new(test);
-        // hotfix 自己會提交；工作樹開在 repo 底下，不能讓主資料夾看起來有沒提交的東西。
-        s.git(&["config", "user.name", "t"]);
-        s.git(&["config", "user.email", "t@t"]);
-        std::fs::write(s.repo().join(".git/info/exclude"), "/.claude/\n").unwrap();
-        let save = |file: &str, text: &str| {
-            let path = s.repo().join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, format!("{text}\n")).unwrap();
-            s.git(&["add", "-A"]);
-            s.git(&["commit", "-q", "-m", text]);
-            s.head()
-        };
-        let base = save(".github/workflows/ci.yml", "    branches: [main, 'rc/**']");
-        let feature = save("feature.txt", "feat: 還沒測完");
-        let fix = save("fix.txt", "fix: 修正");
-        let fix2 = save("fix2.txt", "fix: 另一筆修正");
-        let clash = save("feature.txt", "fix: 修功能的");
-        // 對正式版沒有作用的一筆：把正式版本來就沒有的東西改回去。
-        save(".github/workflows/ci.yml", "壞掉的 'rc/**'");
-        let noop = save(".github/workflows/ci.yml", "    branches: [main, 'rc/**']");
-        s.git(&["push", "-q", "origin", "main"]);
-        let h = Hotfix {
-            s,
-            base,
-            feature,
-            fix,
-            fix2,
-            clash,
-            noop,
-        };
-        h.installs(&h.base);
-        h
-    }
-
-    /// 正式版裝著 `commit`。
-    fn installs(&self, commit: &str) {
-        let file = self.s.dir.join("prod/installed-commit");
-        std::fs::write(file, format!("{commit}\n")).unwrap();
-    }
-
-    /// 切到 `at`、把 `fix` 挑上去，回新的那一筆。
-    fn pick(&self, at: &str, fix: &str) -> String {
-        self.s.git(&["switch", "-q", "--detach", at]);
-        self.s.git(&["cherry-pick", "-x", fix]);
-        self.s.head()
-    }
-
-    fn push(&self, commit: &str, rc: &str) {
-        let to = format!("{commit}:refs/heads/rc/{rc}");
-        self.s.git(&["push", "-q", "origin", &to]);
-    }
-}
-
 /// 不在主分支上的只收合規矩的急修；少一個條件，deploy、promote 都停在動任何東西之前。拿掉 `need_from_main` 任一道會紅。
 #[test]
 fn off_main_only_a_proper_hotfix_is_installed() {
@@ -844,12 +435,22 @@ fn off_main_only_a_proper_hotfix_is_installed() {
     stops(&good, &ok, "不知道正式版裝的是哪一筆");
     h.installs(&h.base);
     // 沒全過：叫的是那條 rc 的一輪，不是叫人切到主分支的綠點（那會連沒測完的一起上）。
-    let red = [("PICKED", "0"), ("GREEN", "1")];
-    stops(
-        &good,
-        &red,
-        "大檢查還沒全過：先叫一輪 gh workflow run full.yml --ref rc/2026-01-28\n",
-    );
+    for (code, said, word) in NOT_PASSED {
+        let vars = [
+            ("PICKED", "0"),
+            ("GREEN", "1"),
+            ("STATE_CODE", code),
+            ("STATE_SAID", said),
+        ];
+        stops(&good, &vars, word);
+        stops(
+            &good,
+            &vars,
+            "gh workflow run full.yml --ref rc/2026-01-28，等它全過再跑一次 ",
+        );
+        let r = s.run("deploy", &vars);
+        assert!(!r.all.contains("git switch --detach"), "{}", r.all);
+    }
 
     let r = s.run("deploy", &ok);
     assert_eq!(r.code, Some(0), "{}", r.all);
@@ -916,34 +517,6 @@ fn what_was_hotfixed_is_never_lost() {
     let r = s.run("deploy", &[("KEEPS", "1")]);
     assert_eq!(r.code, Some(0), "{}", r.all);
     assert!(!r.log.contains("batch.mjs keeps"), "{}", r.log);
-}
-
-/// 測試環境裝過更新的版本時，急修這一版讀不了它的資料檔：急修才多印怎麼重建，而且只在試跑沒過時印。
-#[test]
-fn a_hotfix_says_how_to_rebuild_a_stage_that_is_too_new() {
-    let h = Hotfix::new("hotfix-old-db");
-    let s = &h.s;
-    let hint = "照 README〈急修〉第 5 步的「測試環境太新」重建";
-    let says = |vars: &[(&str, &str)]| {
-        std::fs::write(s.dir.join("state/inv"), "old-id\n").unwrap();
-        let r = s.run("deploy", vars);
-        assert_eq!(r.code, Some(1), "{}", r.all);
-        r.all.contains(hint)
-    };
-    assert!(!says(&[("SELF_BAD", "1")]));
-    let good = h.pick(&h.base, &h.fix);
-    h.push(&good, "2026-01-28");
-    assert!(says(&[("PICKED", "0"), ("SELF_BAD", "1")]));
-    assert!(!says(&[("PICKED", "0"), ("JOURNAL", "mismatch")]));
-    // 說的那一節、那一步、那幾個字要在 README 裡。
-    let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
-    let readme = std::fs::read_to_string(readme).unwrap();
-    let part = readme
-        .split("\n### 急修")
-        .nth(1)
-        .expect("README 沒有〈急修〉");
-    let step = part.split("\n5. ").nth(1).unwrap();
-    assert!(step.split("\n6. ").next().unwrap().contains("測試環境太新"));
 }
 
 /// 開不成的每一種：停下、說得出原因，工作樹、本機分支、GitHub 上的 rc 都跟之前一樣。
@@ -1181,21 +754,8 @@ fn promote_records_what_is_installed_and_opens_the_release_branch() {
     assert_eq!(kept.trim(), first, "備份要在記下新的那一筆之前做");
 }
 
-/// 指令記錄裡會改東西或跑檢查的那幾行（讀紀錄、讀啟動編號、問服務在不在、問 `batch.mjs` 的不算）。
-fn steps(r: &Ran) -> Vec<String> {
-    r.log
-        .lines()
-        .filter(|l| {
-            !l.starts_with("journalctl ")
-                && !l.contains(" show ")
-                && !l.contains("is-active")
-                && !asks(l)
-        })
-        .map(str::to_string)
-        .collect()
-}
-
 const FIXTURES_CHECK: &str = "node scripts/web-check.mjs --out target/web-shots-promote/fixtures";
+
 const REAL_CHECK: &str = "node scripts/web-check.mjs --foreman target/release/foreman --out target/web-shots-promote/real";
 
 #[test]
@@ -1536,190 +1096,6 @@ fn promote_does_not_install_without_a_backup() {
     }
 }
 
-/// 換到一半在每一步前後各被砍一次，照原指令再跑一次：都換得完，而且帶程式的備份裡最新那份是舊程式配舊的那一筆，
-/// 照 README 那行查到的就是它。要砍哪幾步從一次正常換版的記錄取，以後多一步會自己多砍一格。
-/// 拿掉 promote「只備份資料檔」的判斷、或判斷裡認「這一筆已經記了」的那半，會紅。
-#[test]
-fn a_promote_cut_short_anywhere_is_finished_by_running_it_again() {
-    let s = Site::like_real("cut-none");
-    let all = steps(&s.promote());
-    // 路徑每個暫存資料夾不同，只取到第一個完整路徑之前。
-    let places: BTreeSet<String> = all
-        .iter()
-        .map(|l| {
-            l.split_once(" /")
-                .map_or(l.clone(), |(a, _)| format!("{a} "))
-        })
-        .collect();
-    assert_eq!(places.len(), all.len(), "有兩步分不開：{all:?}");
-    assert!(places.len() >= 11, "{places:?}");
-    // 暫存資料夾要在這條執行緒建（`scratch`），砍與再跑分幾條執行緒。
-    let mut cells = Vec::new();
-    for (i, at) in places.iter().enumerate() {
-        for when in ["before", "after"] {
-            cells.push((at, when, Site::like_real(&format!("cut-{i}-{when}"))));
-        }
-    }
-    std::thread::scope(|scope| {
-        for some in cells.chunks(cells.len().div_ceil(4)) {
-            scope.spawn(move || {
-                for (at, when, s) in some {
-                    finished_after_a_cut(s, at, when);
-                }
-            });
-        }
-    });
-}
-
-fn finished_after_a_cut(s: &Site, at: &str, when: &str) {
-    let cell = format!("{when}「{at}」");
-    s.cut(at, when);
-    let already = which(&s.prod_bin()) != OLD;
-    let r = s.promote();
-    assert_eq!(which(&s.prod_bin()), "# 第 1 版", "{cell}：裝的不是新的");
-    let head = s.head();
-    assert_eq!(s.installed(), Some(head.clone()), "{cell}");
-    assert!(
-        steps(&r).contains(&"systemctl --user restart foreman".to_string()),
-        "{cell}：沒重起\n{}",
-        r.log
-    );
-    assert_eq!(
-        s.branches("releases"),
-        [(RC.to_string(), head)],
-        "{cell}：GitHub 上沒記正式版是哪一筆"
-    );
-    let kept = s.kept();
-    let (place, program, commit) = kept.last().expect("沒有帶程式的備份");
-    assert_eq!(
-        (program.as_str(), commit.as_str()),
-        (OLD, "舊的那一筆"),
-        "{cell}：最新那份帶的不是舊程式：{kept:?}"
-    );
-    assert_eq!(&s.asked(), place, "{cell}：照 README 查到的不是那一份");
-    let says = format!("這次只備份資料檔，換之前的舊程式在 {}\n", place.display());
-    assert_eq!(r.all.contains(&says), already, "{cell}：{}", r.all);
-}
-
-/// 沒被中斷的照舊：每次換版都留換之前那一版，照 README 手動換過的也是。同一筆重換只備份資料檔。
-/// 判斷寫成「紀錄對不上就算換到一半」的話，手動換過那段會紅。
-#[test]
-fn each_promote_keeps_the_version_before_it() {
-    let s = Site::like_real("keep-each");
-    let first = s.head();
-    s.promote();
-    let second = s.release(2);
-    for again in [false, true] {
-        let r = s.promote();
-        assert_eq!(r.all.contains("這次只備份資料檔"), again, "{}", r.all);
-        assert!(!r.all.contains("沒換完"), "{}", r.all);
-        let (place, program, commit) = s.kept().pop().unwrap();
-        assert_eq!((program.as_str(), &commit), ("# 第 1 版", &first));
-        assert_eq!(s.asked(), place);
-    }
-    assert_eq!(s.installed(), Some(second));
-
-    // 照 README 的步驟手動換上第 3 版：沒有人改 `installed-from`。
-    let third = s.release(3);
-    exec_file::copy(&s.dir.join("fake/foreman"), &s.prod_bin());
-    std::fs::write(s.dir.join("prod/installed-commit"), format!("{third}\n")).unwrap();
-    s.release(4);
-    s.promote();
-    let (place, program, commit) = s.kept().pop().unwrap();
-    assert_eq!((program.as_str(), &commit), ("# 第 3 版", &third));
-    assert_eq!(s.asked(), place);
-}
-
-/// 換到一半被砍，改換另一筆：說得出再往前那一版在哪，README 那行印的都不是現在裝的這一版。
-#[test]
-fn after_a_cut_another_version_still_leaves_a_way_back() {
-    // 裝好、還沒記是哪一筆就斷：第 1 版不留，認換之前那份。
-    let s = Site::like_real("cut-other-early");
-    s.cut("cargo install", "after");
-    s.release(2);
-    let r = s.promote();
-    let (old, program, _) = s.kept().pop().unwrap();
-    assert_eq!(program, OLD);
-    let says = format!("換之前的舊程式在 {}\n", old.display());
-    assert!(r.all.contains(&says), "{}", r.all);
-    assert_eq!(s.asked(), old);
-
-    // 記了才斷：第 1 版照常留，另外說再往前那份在哪。
-    let s = Site::like_real("cut-other-late");
-    let first = s.head();
-    s.cut("foreman service add-down-notice", "after");
-    let (old, _, _) = s.kept().pop().unwrap();
-    s.release(2);
-    let r = s.promote();
-    let says = format!(
-        "上次換的 {first} 沒換完：這次照常留它的程式，再往前那一版在 {}\n",
-        old.display()
-    );
-    assert!(r.all.contains(&says), "{}", r.all);
-    let (place, program, commit) = s.kept().pop().unwrap();
-    assert_eq!((program.as_str(), &commit), ("# 第 1 版", &first));
-    assert_eq!(s.asked(), place);
-
-    // 第 1 版換完，第 2 版在裝之前、或裝好就斷，換回第 1 版：要退的都是第 1 版之前那支。
-    for when in ["before", "after"] {
-        let s = Site::like_real(&format!("cut-back-{when}"));
-        let first = s.head();
-        s.promote();
-        s.release(2);
-        s.cut("cargo install", when);
-        let now = which(&s.prod_bin());
-        assert_ne!(which(&s.asked().join("program/foreman")), now, "{when}");
-        s.back_to(1, &first);
-        s.promote();
-        assert_eq!(which(&s.prod_bin()), "# 第 1 版", "{when}");
-        assert_eq!(which(&s.asked().join("program/foreman")), OLD, "{when}");
-    }
-}
-
-/// 換第 2 版裝好就斷、換回第 1 版（重編過，內容不同），之後照常換第 3 版：留的是換之前那支，不會一直當成換到一半。
-/// 拿掉判斷裡「上次要換的不是現在紀錄的那一筆」會紅。
-#[test]
-fn a_rebuilt_way_back_is_kept_by_the_next_promote() {
-    let s = Site::like_real("cut-rebuilt");
-    let first = s.head();
-    s.promote();
-    s.release(2);
-    s.cut("cargo install", "after");
-    s.git(&["checkout", "-q", &first]);
-    s.program(11);
-    s.promote();
-    s.git(&["checkout", "-q", "main"]);
-    s.release(3);
-    let r = s.promote();
-    assert!(!r.all.contains("這次只備份資料檔"), "{}", r.all);
-    let (place, program, commit) = s.kept().pop().unwrap();
-    assert_eq!((program.as_str(), &commit), ("# 第 11 版", &first));
-    assert_eq!(s.asked(), place);
-}
-
-/// 記著的那份備份讀不到：說一句，照常留程式。旁邊留著寫到一半的 `installed-from.new`：不管它，照樣接得完，跑完也不留。
-#[test]
-fn a_cut_promote_copes_with_a_lost_backup_or_a_half_written_note() {
-    let s = Site::like_real("cut-lost");
-    s.cut("cargo install", "after");
-    let (old, _, _) = s.kept().pop().unwrap();
-    std::fs::rename(s.backups(), s.dir.join("disk/搬走了")).unwrap();
-    let r = s.promote();
-    let says = format!("上次換之前的舊程式記在 {}，現在讀不到\n", old.display());
-    assert!(r.all.contains(&says), "{}", r.all);
-    assert_eq!(s.kept().len(), 1, "沒有舊的可認時要照常留程式");
-
-    let s = Site::like_real("cut-note");
-    s.cut("cargo install", "after");
-    let half = s.dir.join("prod/foreman.db.installed-from.new");
-    std::fs::write(&half, "寫到一").unwrap();
-    s.promote();
-    let (place, program, _) = s.kept().pop().unwrap();
-    assert_eq!(program, OLD);
-    assert_eq!(s.asked(), place);
-    assert!(!half.exists(), "沒有先寫旁邊再改名");
-}
-
 /// 任一份檢查沒過：停在試跑資料檔之前。拿掉任一份 `web_passed` 的判斷會紅。
 #[test]
 fn promote_stops_when_a_browser_check_fails() {
@@ -1764,44 +1140,6 @@ fn promote_stops_when_a_browser_check_fails() {
     assert_eq!(r.code, Some(1), "{}", r.all);
     assert!(r.all.contains("這份檢查跑不起來（結束碼 2）"), "{}", r.all);
     assert!(untouched(&r), "{}", r.log);
-}
-
-/// 同一個問題出現在幾段只印一次；只寫得出畫面名的問題每個畫面各留一條。認問題用的詞抄自 `scripts/web-check.mjs`。
-#[test]
-fn promote_prints_each_problem_once_but_keeps_each_screen() {
-    let s = Site::new("promote-dedup");
-    s.passed(&s.head());
-    let r = s.run("promote", &[("NODE_BAD", "mixed")]);
-    assert_eq!(r.code, Some(1), "{}", r.all);
-    for once in [
-        "主控台錯誤：TypeError",
-        "安全設定攔截：script-src",
-        "對比不夠 4.4",
-    ] {
-        assert_eq!(r.all.matches(once).count(), 1, "{once}：{}", r.all);
-    }
-    for screen in ["flow-1：有橫向捲動", "flow-2：有橫向捲動"] {
-        assert!(r.all.contains(screen), "{screen}：{}", r.all);
-    }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
-    let script = std::fs::read_to_string(root.join("stage.sh")).unwrap();
-    let check = std::fs::read_to_string(root.join("web-check.mjs")).unwrap();
-    let words: Vec<&str> = script
-        .split("match($0, /(")
-        .nth(1)
-        .expect("stage.sh 沒有去重複那行")
-        .split(")/)")
-        .next()
-        .unwrap()
-        .split('|')
-        .collect();
-    assert_eq!(words.len(), 4, "{words:?}");
-    for word in words {
-        assert!(
-            check.contains(word),
-            "web-check.mjs 不再印「{word}」，stage.sh 的去重複會失效"
-        );
-    }
 }
 
 /// 找不到 node：還沒編就停。PATH 換成「系統指令扣掉 node」的一份，系統裝了 node 的機器上也驗得到。
@@ -2060,6 +1398,61 @@ fn status_says_whether_the_ai_is_running() {
     assert!(r.all.contains("沒過 AI 在跑\n"), "{}", r.all);
 }
 
+/// 裝著的那一筆大檢查到哪：每一種都印得出來，問的是裝著的那一筆、不等。六項都過、大檢查也全過，結束碼才是 0。
+/// 還在跑時那行不是「過」「沒過」開頭：走一輪開始前數的就是這兩種（`stage-walk.mjs` 的 `ready`），不能因此開不起來。
+#[test]
+fn status_shows_the_full_check_of_what_is_installed() {
+    let s = Site::new("status-full");
+    exec_file::write(&s.dir.join("fake/curl"), "#!/bin/sh\nexit 0\n");
+    std::fs::write(s.dir.join("state/inv"), "this-id\n").unwrap();
+    let head = s.head();
+    let deployed = s.dir.join("stage/deployed");
+    std::fs::write(&deployed, format!("{head}\n")).unwrap();
+    let line = |r: &Ran| {
+        let mut all = r.all.lines().filter(|l| l.starts_with("大檢查"));
+        let one = all.next().unwrap_or_else(|| panic!("{}", r.all));
+        assert!(all.next().is_none(), "{}", r.all);
+        one.to_string()
+    };
+    let count = |r: &Ran, head: &str| r.all.lines().filter(|l| l.starts_with(head)).count();
+    for walked in [false, true] {
+        if walked {
+            s.passed(&head);
+        }
+        for (code, said, word) in [
+            ("0", "", "全過（在 GitHub，"),
+            ("1", "", "紅了：測試（guard）"),
+            ("2", "", "查不到"),
+            ("3", "", "在跑（在 GitHub，"),
+            ("4", "沒跑完", "沒跑完"),
+            ("4", "還沒測", "還沒測"),
+        ] {
+            let r = s.run("status", &[("STATE_CODE", code), ("STATE_SAID", said)]);
+            let want = format!("大檢查　{} {word}", &head[..8]);
+            assert!(line(&r).starts_with(&want), "{word}：{}", r.all);
+            let ok = walked && code == "0";
+            assert_eq!(r.code, Some(i32::from(!ok)), "{word}：{}", r.all);
+            // 走一輪開始前看的：沒過的只有「全部過」那項，其他五項都是過。
+            let bad: Vec<&str> = r.all.lines().filter(|l| l.starts_with("沒過")).collect();
+            assert_eq!(bad.len(), usize::from(!walked), "{}", r.all);
+            assert!(bad.iter().all(|l| l.contains("全部過")), "{}", r.all);
+            assert_eq!(count(&r, "過"), 5 + usize::from(walked), "{}", r.all);
+            let asked = format!("/scripts/batch.mjs state {head}");
+            assert!(r.log.lines().any(|l| l.ends_with(&asked)), "{}", r.log);
+            assert!(!r.log.contains("--wait-start"), "{}", r.log);
+        }
+    }
+    // 切到別筆：問的還是裝著的那一筆。別項沒過，大檢查全過也不能把結束碼蓋成 0。
+    s.another();
+    let r = s.run("status", &[]);
+    assert!(line(&r).contains(&head[..8]), "{}", r.all);
+    assert_eq!(r.code, Some(1), "{}", r.all);
+    std::fs::remove_file(&deployed).unwrap();
+    let r = s.run("status", &[]);
+    assert_eq!(line(&r), "大檢查　沒有裝上去的紀錄，沒有查");
+    assert_eq!(r.code, Some(1), "{}", r.all);
+}
+
 #[test]
 fn checking_lines_come_from_the_controller() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2104,58 +1497,6 @@ fn checking_lines_come_from_the_controller() {
                 .iter()
                 .any(|l| said.starts_with(&format!("{IDLE_HEAD}{l}"))),
             "{said}"
-        );
-    }
-}
-
-/// README「換新版之前先試跑」code 區塊裡的指令行（cargo、node、target/、systemctl、sha256sum 開頭），每一行都出現在 promote 裡；
-/// `--db` 與 ` >` 後面的值兩邊寫法不同（README 寫路徑、腳本寫變數），比到那裡為止。換版紀錄的檔名另外對程式讀的那個。
-#[test]
-fn readme_steps_match_promote() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
-    let script = std::fs::read_to_string(root.join("scripts/stage.sh")).unwrap();
-    let section = readme
-        .split("\n### 換新版之前先試跑\n")
-        .nth(1)
-        .expect("README 沒有「換新版之前先試跑」")
-        .split("\n### ")
-        .next()
-        .unwrap();
-    let promote = script
-        .split("cmd_promote() {")
-        .nth(1)
-        .expect("stage.sh 沒有 cmd_promote")
-        .split("\n}\n")
-        .next()
-        .unwrap();
-    let mut inside = false;
-    let mut lines = Vec::new();
-    for line in section.lines().map(str::trim) {
-        if line.starts_with("```") {
-            inside = !inside;
-            continue;
-        }
-        if inside
-            && ["cargo ", "node ", "target/", "systemctl ", "sha256sum "]
-                .iter()
-                .any(|p| line.starts_with(p))
-        {
-            if line.starts_with("sha256sum ") {
-                let [x, db, t] = ["x", "/d/foreman.db", "t"].map(Path::new);
-                let note = Installed::of(x, db, t).note;
-                let name = note.file_name().unwrap().to_str().unwrap();
-                assert!(line.ends_with(&format!("/{name}")), "{line} 該是 {name}");
-            }
-            let line = line.split(" --db ").next().unwrap();
-            lines.push(line.split(" >").next().unwrap().to_string());
-        }
-    }
-    assert!(lines.len() >= 9, "README 那節的指令行少於九行：{lines:?}");
-    for line in &lines {
-        assert!(
-            promote.lines().any(|l| l.trim().starts_with(line.as_str())),
-            "README 的「{line}」不在 stage.sh 的 promote 裡"
         );
     }
 }

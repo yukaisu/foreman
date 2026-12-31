@@ -9,11 +9,13 @@
 mod store_common;
 
 use foreman::inbox::door::{Door, NoteSent, send_note};
+use foreman::store::sorted::SortLine;
+use foreman::store::talks::TalkWrite;
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, BlockWrite, By, DropTrial, Edit, EditAct, Move, MoveAct, PickAct, Project, Publish,
-    Rearrange, RearrangeAct, SettleAct, SettleHow, StoreError, SwitchAct, SwitchBack, SwitchHow,
-    TakeBackAct, UndoAct, Words,
+    Rearrange, RearrangeAct, SeenWrite, SettleAct, SettleHow, StoreError, SwitchAct, SwitchBack,
+    SwitchHow, TakeBackAct, UndoAct, Words,
 };
 use foreman_core::decide::Event;
 use foreman_core::snapshot::Snapshot;
@@ -221,6 +223,44 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
             "block",
             false,
             refused(door.block(BlockWrite::Split { item: 1 }).map(drop)),
+        ),
+        (
+            "job_talk",
+            false,
+            refused(
+                door.job_talk(TalkWrite {
+                    job: 1,
+                    note: w("談定"),
+                    seen: 0,
+                })
+                .map(drop),
+            ),
+        ),
+        (
+            "conclusion_seen",
+            false,
+            refused(door.conclusion_seen(SeenWrite {
+                job: 1,
+                n: 1,
+                said: "可以".into(),
+            })),
+        ),
+        (
+            "sort_said",
+            false,
+            refused(
+                door.sort_said(
+                    1,
+                    vec![SortLine {
+                        line: 1,
+                        quote: "我再想想".into(),
+                        kind: "talking".into(),
+                        on: None,
+                        gist: Some("排序".into()),
+                    }],
+                )
+                .map(drop),
+            ),
         ),
         (
             // 只有改版那關寫得進去，歸開工作那欄。

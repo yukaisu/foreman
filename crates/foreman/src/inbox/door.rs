@@ -16,12 +16,16 @@
 
 use super::serve::sock_path;
 use super::wire::{self, Ask, AskWaiting, LIMIT, NewAsk, Reply, Request, Waiting};
+use crate::store::sorted::{SortDone, SortLine, SortWrite};
+use crate::store::talks::TalkWrite;
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
-    AccountWrite, Act, Applied, BlockDone, BlockWrite, By, DropTrial, Dropped, EditAct, JobId,
-    LookAct, MoveAct, NewJob, PickAct, Project, Publish, Published, RearrangeAct, SettleAct,
-    Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
+    AccountWrite, Act, Applied, BlockDone, BlockWrite, BriefAct, By, ChoreDrop, ChoreDropped,
+    DropTrial, Dropped, EditAct, JobId, LookAct, MoveAct, NewJob, PickAct, Project, Publish,
+    Published, RearrangeAct, SeenWrite, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
+    TakeBackAct, TookBack, UndoAct, Words,
 };
+use crate::typed;
 use crate::web::pair::PairCode;
 use crate::who::{self, Kind};
 use foreman_core::decide::{Event, Refusal};
@@ -308,6 +312,28 @@ impl Door {
         }
     }
 
+    /// 換掉目標、說明。走通道時一律記成指令。
+    pub fn edit_brief(&self, mut act: BriefAct) -> Result<Applied, StoreError> {
+        let seen = act.actor.seen();
+        let job = act.job;
+        let ask = Ask::EditBrief {
+            job,
+            purpose: act.purpose.clone(),
+            about: act.about.clone(),
+            clash: act.clash.clone(),
+            why: act.why.clone(),
+            seen: seen.unwrap_or_default(),
+        };
+        act.editor = self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().edit_brief(act),
+            Door::Daemon { .. } => {
+                human(seen)?;
+                self.ask(Some(job), ask)
+            }
+        }
+    }
+
     /// 改版工作拿不準的那件選做法。走通道時一律記成指令。
     pub fn pick_upgrade(&self, mut act: PickAct) -> Result<Applied, StoreError> {
         let ask = Ask::PickUpgrade {
@@ -432,6 +458,19 @@ impl Door {
         }
     }
 
+    /// 從小事清單拿掉一件。誰拿的用認出來的，呼叫的一方不能自己說。
+    pub fn small_drop(&self, chore: i64, why: Words) -> Result<ChoreDropped, StoreError> {
+        let ask = Ask::SmallDrop {
+            chore,
+            why: why.clone(),
+        };
+        let editor = self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().drop_chore(ChoreDrop { chore, why, editor }),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
     /// 把一件剩下的事拿出來，或記下一塊談到哪。
     pub fn block(&self, w: BlockWrite) -> Result<BlockDone, StoreError> {
         let ask = Ask::Block(w.clone());
@@ -439,6 +478,50 @@ impl Door {
         match self {
             Door::Own(own) => own.handle().block(w),
             Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 存一件工作在編輯器裡談到哪，回第幾份。
+    pub fn job_talk(&self, w: TalkWrite) -> Result<i64, StoreError> {
+        let ask = Ask::JobTalk {
+            job: w.job,
+            note: w.note.clone(),
+            seen: w.seen,
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(own) => own.handle().job_talk(w),
+            Door::Daemon { .. } => self.ask(Some(w.job), ask),
+        }
+    }
+
+    /// 記下第幾版結論給使用者看過了。
+    pub fn conclusion_seen(&self, w: SeenWrite) -> Result<(), StoreError> {
+        let ask = Ask::ConclusionSeen {
+            job: w.job,
+            n: w.n,
+            said: w.said.clone(),
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(own) => own.handle().conclusion_seen(w),
+            Door::Daemon { .. } => self.ask(Some(w.job), ask),
+        }
+    }
+
+    /// 把使用者說過的話分類。他在編輯器打過什麼由寫的那一方自己讀：控制程式開著時不信這裡說的。
+    pub fn sort_said(&self, job: JobId, lines: Vec<SortLine>) -> Result<SortDone, StoreError> {
+        let ask = Ask::Sorted {
+            job,
+            lines: lines.clone(),
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(own) => {
+                let talk = typed::read(typed::my_talk().as_deref());
+                own.handle().sort_said(SortWrite { job, lines, talk })
+            }
+            Door::Daemon { .. } => self.ask(Some(job), ask),
         }
     }
 

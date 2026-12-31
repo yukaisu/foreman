@@ -8,27 +8,41 @@
   - `cargo clippy --workspace --all-targets --locked -- -D warnings`
   - 改到的測試檔，一次一個：`cargo test --locked -p foreman --test all <檔名>::`（自己編成一支的用 `--test <檔名>`，名單在 `crates/foreman/Cargo.toml`）
   - 改到 `web/` 時：`node --test web/tests/*.test.mjs`
-- 不用跑整套，也不用跑 `scripts/checks.sh`：你交出去之後，跑檢查那一格會全部跑一遍，紅的會退回來給你。
+- 加了測試檔：在 `scripts/long-tests.mjs` 的 `TESTS` 加一列，寫改到哪些程式才跑它（怎麼寫見 README〈加測試檔〉那段）。沒寫的檢查會紅。
+- 不用跑整套，也不用跑 `scripts/checks.sh`：你交出去之後，跑檢查那一格會跑跟這次改動有關的，紅的會退回來給你。
 - 測試說連不到系統服務（`Failed to connect to bus`、`systemd-run` 失敗）：前面加 `bash scripts/own-systemd.sh` 再跑一次，例如 `bash scripts/own-systemd.sh cargo test --locked -p foreman --test all worker_kill::`。`scripts/checks-leave.txt` 列的那幾支這樣也跑不了，不用管它們。
 - 要畫面截圖：`node scripts/web-check.mjs --out <資料夾>`。
 
 # foreman 開 PR 的步驟
 
-GitHub 的自動檢查每跑一輪就扣帳號的分鐘數。PR 上跑的是小檢查（`.github/workflows/ci.yml`，只跑跟改動有關的；repo 是私人時不跑 Rust 測試，省分鐘數），合進 main 之後攢一批跑大檢查（`full.yml`，全部跑一遍，最快每 4 小時一輪，main 最新那筆還沒測過才跑；可能在 GitHub，也可能在自己的電腦跑，看 `node scripts/batch.mjs status` 就好）。PR 在「草稿」狀態時小檢查整個跳過，標成可以審才跑，所以開 PR 照下面走。
+PR 上跑的是小檢查（`.github/workflows/ci.yml`，只跑跟改動有關的，分 9 台同時跑），合進 main 之後攢一批跑大檢查（`full.yml`，全部跑一遍，最快每 4 小時一輪，main 最新那筆還沒測過才跑；可能在 GitHub，也可能在自己的電腦跑，看 `node scripts/batch.mjs status` 就好）。PR 在「草稿」狀態時小檢查整個跳過，標成可以審才跑，所以開 PR 照下面走。
+
+repo 是公開還是私人，做法不一樣：
+
+- **公開**：GitHub 不扣分鐘，每一輪會把該跑的後端測試與瀏覽器檢查跑完。本機只跑有關的，GitHub 那輪跟審查同時進行。
+- **私人**：每跑一輪就扣帳號的分鐘數，GitHub 不跑後端測試與瀏覽器檢查，所以推之前要先在本機跑完整的小檢查，審查沒問題才開 GitHub 那輪。
+
+不用自己記是哪一種：`gh repo view --json isPrivate` 查得到，下面第 2 步的指令也會自己分。
 
 1. **開 PR 一律帶 `--draft`**：`gh pr create --draft --title … --body-file …`。
-2. **每次推之前，在本機跑一次小檢查**：`bash scripts/checks.sh small`，結束碼 0 才推。repo 是私人時 GitHub 那輪不跑 Rust 測試，這次沒跑就等於合併前沒人跑過。它自己看改到哪些檔、決定跑什麼；同一份內容跑過就不用再跑（送審查、鎖住的驗收裡有它時，那一次就算）。
-   它拿 `origin/main` 比，久沒更新就先 `git fetch origin`。它會把每一步都跑完再一起列哪幾步紅；只想看會跑什麼加 `--list`。
+2. **每次推之前，在本機跑** `bash scripts/checks.sh near`，結束碼 0 才推。
+   - 公開時它只跑跟「上次推上去之後的改動」有關的測試，最後一行是「有關的都過（完整的那輪在 GitHub 跑）」。改到畫面時照樣開瀏覽器檢查：GitHub 那輪也會跑，本機先跑一次可以早點看到壞在哪。
+   - 私人時（或變數 `PR_TESTS` 設成 `no`、查不到、挑不出有關的測試）它自己改跑完整的小檢查，並印原因；GitHub 那輪不跑後端測試與瀏覽器檢查，這次沒跑就等於合併前沒人跑過。
+   - 同一份內容跑過就不用再跑（鎖住的驗收裡有它時，那一次就算）。它拿 `origin/` 上的分支比，久沒更新就先 `git fetch origin`。它會把每一步都跑完再一起列哪幾步紅；只想看會跑什麼加 `--list`。
    先跑 `command -v cargo; command -v node`，兩個都印出路徑就不用補。要分開查：寫成 `command -v cargo node` 時只要找到一個就算成功。
    有一個沒印出路徑（例如重啟過的背景對話）才跑：
    `export PATH="$HOME/.cargo/bin:$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -1):$PATH"`
    另外要 `jq`，改到畫面時還要 playwright，也要找得到。加完還找不到就停下回報。
-3. **準備標可合併之前才標成可以審**（要審的線是審查沒剩問題時；免審的小改動是驗收跑完時），用下面的等法，結束碼 0 才算 CI 過。被權限擋下就停、不換寫法繞，請使用者在 PR 頁按〔Ready for review〕，按完照等法接著等。
-4. 標成可以審之後不再是草稿，GitHub 每推一次都會自動跑；推之前仍照第 2 步先在本機跑，再用下面的等法等結果。
+3. **什麼時候標成可以審**：
+   - **公開**：送審的同時就標成可以審，讓 GitHub 那輪跟審查一起跑，不用等一邊完才開始另一邊。免審的小改動推完就標。
+   - **私人**：審查沒剩問題時才標成可以審（免審的小改動是驗收跑完時），省分鐘數。
+
+   兩種都用下面的等法等結果，結束碼 0 才算 CI 過。**合併前要的一樣：最後一版審過，而且那一版的檢查綠了**，缺一個都不標可合併。被權限擋下就停、不換寫法繞，請使用者在 PR 頁按〔Ready for review〕，按完照等法接著等。
+4. 標成可以審之後不再是草稿，GitHub 每推一次都會自動跑：修完審查意見、第 2 步過了就推，推完用下面的等法等新的那一輪。舊的那輪會自己停掉。
 5. **落後 main 不用更新**：別人先合了，照合。只有兩種情況才把 main 併進來再推：有文字衝突，或小檢查紅在 main 本來就壞的地方。
    後面那種：小檢查紅在自己沒碰的檔時，先用 `node scripts/batch.mjs status` 看 main 的大檢查：最近一輪紅在同一個地方，就是 main 壞了，等修正合進 main，把 main 併進來再推；在 GitHub 按重跑沒有用，重跑的還是原本那份內容。
    沒寫紅、但列出「還沒有綠的」，是還沒測到、還不知道：手動叫一輪（照 README〈大檢查〉那節的表，看現在是在 GitHub 還是自己的電腦跑），用背景指令等它跑完再看，不要先去修自己沒碰的檔。
-6. **寫計畫時，驗收指令寫 `bash scripts/checks.sh small`**，不寫整套；整套由合併後的大檢查跑。
+6. **寫計畫時，驗收指令寫 `bash scripts/checks.sh near`**，不寫整套：公開時只跑有關的，完整的小檢查由 GitHub 跑；私人時它自己跑完整的。整套由合併後的大檢查跑。
 7. **目標是 `rc/` 的 PR 是急修**：照 README〈急修：只把一個修正換上正式版〉走。用 rebase 合，不用 squash：squash 會弄丟「從哪一筆挑過來」那行，那條 rc 就不能用了。
 
 ## 標可以審後的等法

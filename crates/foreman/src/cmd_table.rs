@@ -5,8 +5,8 @@
 use foreman_core::actions;
 use foreman_core::snapshot;
 use foreman_core::table::{
-    self, Body, CI_FILES, Cond, FileError, OUTSIDE, OVER_SIZE, Op, Problem, Step, Table, Value,
-    WRAP_UP,
+    self, Body, CI_FILES, CONCLUSION, Cond, FileError, OUTSIDE, OVER_SIZE, Op, Problem, Step,
+    Table, Value, WRAP_UP,
 };
 use std::io::Write;
 use std::path::Path;
@@ -207,6 +207,9 @@ fn describe(step: &Step) -> String {
                 Some(OVER_SIZE) => "只問一次，不能退回".to_string(),
                 Some(OUTSIDE) => "不能往下走也不能退回，只能移出本週或放棄".to_string(),
                 Some(CI_FILES) => format!("沒改到 .github/ 或看過的內容沒變就不停，退回 → {back}"),
+                Some(CONCLUSION) => {
+                    format!("這一版給你看過、在網頁按〔收掉〕才過，退回 → {back}")
+                }
                 _ => format!("退回 → {back}"),
             });
             if *locks_criteria {

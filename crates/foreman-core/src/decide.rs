@@ -38,7 +38,9 @@
 //!   停在會鎖條件的關卡、按核准會鎖成草稿時，改的是草稿（鎖住的不動），按核准時鎖成改過的那份；
 //!   之後 AI 重寫計畫又交一份草稿會蓋掉它（核准頁攤的是新草稿，看得到）。
 //!   檢查格交的逐條結果決定怎麼走：有沒達到的照表的「不過」走；沒有沒達到、有看不出來的直接停下等你（不自動退回）；
-//!   全達到才算過。AI 自己說不過時不看逐條結果。跟 `lost` 一樣，舊資料沒有這一欄，空的時候不寫出來。
+//!   全達到才算過。例外只有一種：看不出來的每一條都標了「只差檢查有沒有過」（`Check::by_checks`），後面又有一定會走到、
+//!   排在合併之前的等檢查那格（`table::ci_answers`）→ 當過往下走，那格由程式回答、交回整份改好的逐條結果（版號對不上就不記、照過）。
+//!   AI 自己說不過時不看逐條結果。跟 `lost` 一樣，舊資料沒有這一欄，空的時候不寫出來。
 //! - 跟主分支衝突（`Conflicted`，只有等檢查與合併會送）照那一格的 `on_conflict` 退回，次數記在 `Job.conflicts`，
 //!   跟不過的退回次數（`backs`）分開算、規則一樣。沒寫 `on_conflict` 或次數用完 → 照沒做完停下：你按再試重跑同一格，
 //!   這一格的衝突次數歸零（還衝突就再退回）。`conflicts` 跟 `lost` 一樣，舊資料沒有、空的時候不寫出來。
@@ -50,11 +52,12 @@
 //!   跟狀態裡那個（底下工作指回來的）是兩個。帶編號的事先比 `wake.run`，對得上的一律走 `wake_ended`，不改狀態、不停下等你。
 //!   「看過了」（`wake.seen`）只在看成時換掉；沒看成的再試隔多久見 `wake_again_after`，到了沒由資料檔那層判。
 
-use crate::criteria::{self, Criteria, Locked, Report, Verdict};
+use crate::criteria::{self, Criteria, Judged, Locked, Report, Verdict};
 use crate::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use crate::place::Place;
 use crate::table::{
-    Body, CI_FILES, FactSource, OUTSIDE, OVER_SIZE, Op, Step, Table, Value, WRAP_UP,
+    Body, CI_FILES, CONCLUSION, FactSource, OUTSIDE, OVER_SIZE, Op, Step, Table, Value, WAIT_CI,
+    WRAP_UP, ci_answers,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -449,6 +452,14 @@ pub struct ResolvedIn {
     pub lines: u32,
 }
 
+/// 一段文字的改前改後；`from` 是 `None` 是原本沒寫。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Swap {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    pub to: String,
+}
+
 /// 要記進歷史的事。
 /// 種類名與欄位名就是資料檔 `history.note` 裡的寫法（`tests/state_format.rs` 釘著）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -549,6 +560,18 @@ pub enum Note {
     StreamChanged {
         from: Option<String>,
         to: Option<String>,
+    },
+    /// 目標、說明換了；`None` 是那樣沒動。`who` 是 `you`、`editor`（使用者、編輯器裡的 AI）；`clash` 是照舊目標寫的
+    /// 哪裡對不上，沒有寫好的東西時可以沒有。資料檔那層記的（`foreman` 的 `store/brief.rs`），`decide` 不發。
+    BriefChanged {
+        who: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<Swap>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<Swap>,
+        why: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clash: Option<String>,
     },
     /// 工作類型改了（代號）；`from` 是 `None` 是原本沒標。資料檔那層記的，`decide` 不發。
     TypeChanged {
@@ -692,6 +715,9 @@ pub enum Note {
         met: u32,
         not_met: u32,
         cant_tell: u32,
+        /// 看不出來的裡面，有幾條只差檢查結果、往下走由程式查。停下或退回的那次一律是 0。
+        #[serde(default, skip_serializing_if = "is_zero")]
+        by_checks: u32,
     },
     /// 人在方向確認那一關改了風險（`risk` 這項資料，`low`／`high`）。資料檔那層記的，`decide` 不發。
     /// 改成低只收網頁送的（`foreman` 的 `store/risk.rs`）；第一筆的 `from` 就是開工作時標的值，畫面與題目照它接理由。
@@ -1079,9 +1105,10 @@ pub fn merge_doubt(status: &Status) -> Option<MergeDoubt> {
     }
 }
 
-/// 停下的那一格能不能跳過往下走，三樣都要成立：停在 AI 或程式格子；程式已經合併（`passed_one_way`，停在合併那格不算；
+/// 停下的那一格能不能跳過往下走，四樣都要成立：停在 AI 或程式格子；程式已經合併（`passed_one_way`，停在合併那格不算；
 /// 收尾問過 GitHub 說沒合的也不算）；
-/// 後面還有收尾那關，跳過留下的那件剩事才有地方處理。網頁畫不畫〔跳過〕、`decide` 收不收都問這裡。
+/// 後面還有收尾那關，跳過留下的那件剩事才有地方處理。後面有看結論那關的不給跳：寫結論那格跳過了就沒有東西可看。
+/// 網頁畫不畫〔跳過〕、`decide` 收不收都問這裡。
 pub fn can_skip(table: &Table, job: &Job) -> bool {
     let Status::WaitingYou {
         step,
@@ -1096,10 +1123,12 @@ pub fn can_skip(table: &Table, job: &Job) -> bool {
         return false;
     }
     let works = |s: &Step| matches!(s.body, Body::Ai { .. } | Body::Program { .. });
-    let wraps = |k| crate::needs_you::ask_at(table, k) == Some(WRAP_UP);
+    let wraps = |k| ask_at(table, k) == Some(WRAP_UP);
+    let shows_conclusion = |k| ask_at(table, k) == Some(CONCLUSION);
     table.steps.get(step).is_some_and(works)
         && crate::switch::passed_one_way(job, table).is_some()
         && (step + 1..table.steps.len()).any(wraps)
+        && !(step + 1..table.steps.len()).any(shows_conclusion)
 }
 
 /// 走一步時的草稿。中途拒絕就整份丟掉，所以拒絕時工作一定沒動。
@@ -1794,6 +1823,14 @@ impl<'a> Walk<'a> {
             });
             self.keep_draft(trimmed(items));
         }
+        // 等檢查那格回答的「只差檢查有沒有過」。等的時候條件被改了就對不上：不記、照過，不拿新條件配舊的判定。
+        if self.answers_checks(s)?
+            && let (Some(j), Some(l)) = (&report.judged, &self.job.criteria.locked)
+            && j.version == l.version
+            && j.checks.len() == l.items.len()
+        {
+            self.notes.push(judged_note(s, run, j, 0));
+        }
         self.notes.push(Note::Passed { step: s, run });
         self.after(s);
         Ok(())
@@ -1811,6 +1848,11 @@ impl<'a> Walk<'a> {
         })
     }
 
+    /// 第 `s` 格是不是等檢查：程式格子只有它交逐條結果（回答只差檢查結果的那幾條）。
+    fn answers_checks(&self, s: usize) -> Result<bool, Refusal> {
+        Ok(matches!(&self.step(s)?.body, Body::Program { action, .. } if action == WAIT_CI))
+    }
+
     /// 交的條件與逐條結果哪裡跟表、跟鎖住的條件對不上；對得上回 `None`。
     fn report_mismatch(&self, s: usize, report: &Report) -> Result<Option<String>, Refusal> {
         let (gives, checks) = self.marks(s)?;
@@ -1825,6 +1867,9 @@ impl<'a> Walk<'a> {
                 }
             }
             (None, false) => {}
+        }
+        if self.answers_checks(s)? {
+            return Ok(None);
         }
         let locked = self.job.criteria.locked.as_ref();
         match (&report.judged, checks, locked) {
@@ -1850,36 +1895,27 @@ impl<'a> Walk<'a> {
     }
 
     /// 檢查格的逐條結果：記一筆 `Judged`，回最嚴重的那種（有沒達到回 `NotMet`、只有看不出來回 `CantTell`）；
-    /// 全達到、或這一格不用判回 `None`。`report_mismatch` 已經確認版本與條數對得上。
+    /// 全達到、看不出來的全都由等檢查那格回答（檔頭「完成條件」那條）、或這一格不用判回 `None`。`report_mismatch` 已經確認版本與條數對得上。
     fn judge(&mut self, s: usize, run: u64, report: &Report) -> Result<Option<Verdict>, Refusal> {
         let (_, checks) = self.marks(s)?;
-        let (true, Some(j), Some(l)) = (checks, &report.judged, &self.job.criteria.locked) else {
+        let (true, Some(j), Some(_)) = (checks, &report.judged, &self.job.criteria.locked) else {
             return Ok(None);
         };
-        let count = |v: Verdict| {
-            let n = j.checks.iter().filter(|c| c.verdict == v).count();
-            u32::try_from(n).unwrap_or(u32::MAX)
-        };
-        let (met, not_met, cant_tell) = (
-            count(Verdict::Met),
-            count(Verdict::NotMet),
-            count(Verdict::CantTell),
-        );
-        self.notes.push(Note::Judged {
-            step: s,
-            run,
-            version: l.version,
-            met,
-            not_met,
-            cant_tell,
-        });
-        Ok(if not_met > 0 {
-            Some(Verdict::NotMet)
-        } else if cant_tell > 0 {
-            Some(Verdict::CantTell)
+        let has = |v: Verdict| j.checks.iter().any(|c| c.verdict == v);
+        let marked = (j.checks.iter())
+            .filter(|c| c.verdict == Verdict::CantTell)
+            .all(|c| c.by_checks.is_some());
+        let (fail, by_checks) = if has(Verdict::NotMet) {
+            (Some(Verdict::NotMet), 0)
+        } else if !has(Verdict::CantTell) {
+            (None, 0)
+        } else if marked && ci_answers(self.table, s) {
+            (None, count(j, Verdict::CantTell))
         } else {
-            None
-        })
+            (Some(Verdict::CantTell), 0)
+        };
+        self.notes.push(judged_note(s, run, j, by_checks));
+        Ok(fail)
     }
 
     /// 第 `s` 格是核准計畫，而這件標了要使用者本人看。
@@ -2374,6 +2410,25 @@ fn trimmed(items: &[String]) -> Vec<String> {
         .iter()
         .map(|i| i.trim_matches(criteria::BLANK).to_string())
         .collect()
+}
+
+/// 逐條結果裡判成 `v` 的有幾條。
+fn count(j: &Judged, v: Verdict) -> u32 {
+    let n = j.checks.iter().filter(|c| c.verdict == v).count();
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// 逐條判完記進歷史的那一筆；`by_checks` 是往下走、由程式查的有幾條。
+fn judged_note(step: usize, run: u64, j: &Judged, by_checks: u32) -> Note {
+    Note::Judged {
+        step,
+        run,
+        version: j.version,
+        met: count(j, Verdict::Met),
+        not_met: count(j, Verdict::NotMet),
+        cant_tell: count(j, Verdict::CantTell),
+        by_checks,
+    }
 }
 
 /// 逐條結果沒全達到時的原因：「沒達到 N 條（完成條件第 V 版）：」或「看不出來 N 條…」，接每條原文與證據。

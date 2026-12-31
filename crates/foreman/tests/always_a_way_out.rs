@@ -40,7 +40,8 @@ use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::place::Place;
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{
-    ASKS, Body, CI_FILES, Cond, FactSource, FactType, FileError, Op, Table, Value as Fact, WRAP_UP,
+    ASKS, Body, CI_FILES, CONCLUSION, Cond, FactSource, FactType, FileError, Op, Table,
+    Value as Fact, WRAP_UP,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -149,6 +150,7 @@ fn ask_word(ask: GateAsk) -> Option<&'static str> {
             GateKind::OverSize => "over_size",
             GateKind::Outside => "outside",
             GateKind::CiFiles => CI_FILES,
+            GateKind::Conclusion => CONCLUSION,
         },
     })
 }
@@ -271,13 +273,15 @@ prompt = "p/a.md"
 
 fn flows() -> Vec<Flow> {
     let mut all = real();
-    let snapshot = snapshot_of(SMALL, "做一件事");
-    let table =
-        foreman_core::snapshot::thaw(&snapshot.fingerprint, snapshot.body.as_bytes()).unwrap();
-    all.push(Flow {
-        table: table.table,
-        snapshot,
-    });
+    all.extend([SMALL].map(|text| {
+        let snapshot = snapshot_of(text, "做一件事");
+        let table =
+            foreman_core::snapshot::thaw(&snapshot.fingerprint, snapshot.body.as_bytes()).unwrap();
+        Flow {
+            table: table.table,
+            snapshot,
+        }
+    }));
     all
 }
 
@@ -359,6 +363,7 @@ fn judged(job: &Job, last: Verdict) -> Option<Judged> {
         .map(|_| Check {
             verdict: Verdict::Met,
             evidence: "照著操作一次，看到了".to_string(),
+            by_checks: None,
         })
         .collect();
     checks.last_mut().unwrap().verdict = last;
@@ -659,7 +664,7 @@ impl<'a> Bench<'a> {
 
     /// 按鈕會拿來比、來判斷的附帶資料：文字、示意圖、PR、沒答的題、沒處理的剩事。
     fn fill(&self, look: &Look, job: JobId, pr: Option<&str>) {
-        for kind in ["direction", "plan", "review", "take", CI_FILES] {
+        for kind in ["direction", "plan", "review", "take", "handoff", CI_FILES] {
             self.w.text(job, 1, kind, "給你看的那一份");
         }
         let sha = "0".repeat(64);

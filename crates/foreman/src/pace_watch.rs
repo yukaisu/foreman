@@ -10,10 +10,10 @@
 //! - 失敗都當暫時的，下一分鐘再讀、不設上限：只讀不寫外面，重做沒有副作用。
 //! - 看過 `cswap` 0.26 的程式：`list` 不更新正在登入的那個帳號的登入資料（只更新沒在用的），不影響正在跑的 AI。
 
-use crate::cmd_job::args::days_from_civil;
 use crate::run_limited::{self, Ran};
 use crate::store::writer::Handle;
 use crate::store::{Millis, PaceWrite, StoreError, too_new};
+use crate::taipei::instant;
 use crate::worker::run::now_ms;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -100,12 +100,12 @@ pub fn reading(json: &[u8]) -> Result<Reading, String> {
     }
     let week = (a.usage.and_then(|u| u.seven_day)).ok_or("cswap 沒給 7 天用量")?;
     let used = week.pct.ok_or("cswap 沒給 7 天用了幾 %")?;
-    let read_at = (a.usage_fetched_at.as_deref().and_then(instant))
+    let read_at = (a.usage_fetched_at.as_deref().and_then(second))
         .ok_or("cswap 沒說這份用量是什麼時候讀的")?;
     let expected = match week.expected_pct {
         Some(e) => Some(e),
         None => {
-            let reset = (week.resets_at.as_deref().and_then(instant))
+            let reset = (week.resets_at.as_deref().and_then(second))
                 .ok_or("cswap 沒給到現在該用幾 %，也看不出什麼時候重算")?;
             // 這一輪過了多久：重算時間往前推整數個 7 天，跟 cswap 自己的算法一樣。
             if (read_at - reset).rem_euclid(WEEK) >= DAY {
@@ -122,37 +122,9 @@ pub fn reading(json: &[u8]) -> Result<Reading, String> {
     })
 }
 
-/// 「2026-12-28T04:55:02Z」「2026-12-28T06:50:00.917725+00:00」這種寫法的時刻；別的寫法回 `None`。
-fn instant(text: &str) -> Option<Millis> {
-    let (date, rest) = text.split_once('T')?;
-    let num = |s: &str| -> Option<i64> {
-        let digits = !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        digits.then(|| s.parse().ok()).flatten()
-    };
-    let three = |s: &str, by: char| -> Option<(i64, i64, i64)> {
-        let mut it = s.split(by).map(num);
-        let all = (it.next()??, it.next()??, it.next()??);
-        it.next().is_none().then_some(all)
-    };
-    let (time, offset) = match rest.strip_suffix('Z') {
-        Some(time) => (time, 0),
-        None => {
-            let at = rest.rfind(['+', '-'])?;
-            let (time, zone) = rest.split_at(at);
-            let (h, m) = zone.get(1..)?.split_once(':')?;
-            let minutes = num(h)? * 60 + num(m)?;
-            let sign = if zone.starts_with('-') { -1 } else { 1 };
-            (time, sign * minutes)
-        }
-    };
-    let time = time.split_once('.').map_or(time, |(whole, _)| whole);
-    let (y, mo, d) = three(date, '-')?;
-    let (h, mi, s) = three(time, ':')?;
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
-        return None;
-    }
-    let seconds = days_from_civil(y, mo, d) * 86_400 + h * 3_600 + (mi - offset) * 60 + s;
-    Some(seconds * 1_000)
+/// 那個時刻，只算到秒：用量不必更細。
+fn second(text: &str) -> Option<Millis> {
+    Some(instant(text)?.div_euclid(1_000) * 1_000)
 }
 
 /// 叫一次 `cswap list --json`。

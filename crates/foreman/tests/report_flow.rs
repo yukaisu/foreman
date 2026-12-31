@@ -1,4 +1,5 @@
-//! 量測、寫文件那份步驟表（`tables/report.toml`）從開始走到收掉：AI 做出成品 → 停下等你 → 退回一句重做 → 可以 → 結論 → 收掉。
+//! 量測、寫文件那份步驟表（`tables/report.toml`）從開始走到收掉：AI 做出成品 → 停下等你 → 退回一句重做 → 可以 → 結論 →
+//! 停下等你看過 → 收掉。
 //!
 //! 守的：退回後第二次做時手上有上一版的檔、產出資料夾的檔留著；複製專案進來再刪掉不會停；沒有分支與 PR；
 //! 專案沒登記時，剩下要改程式的事不會多開一件註定停住的小修，留在清單上寫明原因；等日子的到了自己開始、做完停下等你；
@@ -50,6 +51,8 @@ fn a_measurement_is_sent_back_once_then_accepted() {
 
     let done = rig.press(job, "B19", "take_accept", Value::Null);
     assert_eq!(done["ok"], true, "{done}");
+    rig.until_conclusion(job);
+    rig.close(job, 1);
     passed(&rig.until_it_stops(job));
     assert_eq!(rig.outputs(job), [CSV, "結論.md"]);
     let dir = rig.reader().output_dir(job).unwrap().unwrap();
@@ -70,6 +73,8 @@ fn a_leftover_of_an_unregistered_project_waits_with_the_reason() {
     rig.until_look(job);
     let ok = rig.press(job, "B19", "take_accept", Value::Null);
     assert_eq!(ok["ok"], true, "{ok}");
+    rig.until_conclusion(job);
+    rig.close(job, 1);
     let s = rig.until_it_stops(job);
     let Status::WaitingYou {
         why: Why::WrapUp, ..

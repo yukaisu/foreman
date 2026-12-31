@@ -9,7 +9,7 @@ import { AGAIN_TEXT, failLine, loadingNow, openJobPanel } from './views.js';
 import { button, newJobActs, rowState, tagOf, whyLine } from './rows.js';
 import { panel as getPanel } from './source.js';
 import {
-  CHECK_KIND, clock, courseText, dateLabel, doneWeekLabel, monthDay, quizDoneText, REACTIONS, reactionText, STANDUP_PART, stoppedText, tryText, UNDECIDED_WHERE, weekStartOf,
+  resumedText, CHECK_KIND, clock, courseText, dateLabel, doneWeekLabel, monthDay, quizDoneText, REACTIONS, reactionText, STANDUP_PART, stoppedText, tryText, UNDECIDED_WHERE, weekStartOf,
 } from './text.js';
 import { isStaleLater, standupParts } from './week.js';
 import { noteCard, pickerBack } from './picker.js';
@@ -56,7 +56,7 @@ export const LISTS = {
     hint: '剛開、還沒選去處的工作。選好就離開這份清單。',
   },
   later: { ...PLACE_LIST('later', '以後', 'later', 'place_since'), draw: (env, items) => items.map((j) => laterRow(env, j)), find: ['title', 'intended'] },
-  paused: { ...PLACE_LIST('paused', '暫停', 'pause', 'place_since'), draw: (env, items) => items.map((j) => pausedRow(env, j)), foot: '按〔回本週〕放回本週「還沒開始」，再按〔開始〕從停下那一步接著做。' },
+  paused: { ...PLACE_LIST('paused', '暫停', 'pause', 'place_since'), draw: (env, items) => items.map((j) => pausedRow(env, j)), foot: '按〔繼續〕放回本週「還沒開始」，再按〔開始〕從停下那一步接著做。' },
   // 做完：最上面「本週（還沒收工）」那段是本週已做完的，下面照週分段是去處「做完」的；件數兩段一起算。
   done: {
     ...PLACE_LIST('done', '做完', 'done', 'place_since'),
@@ -250,7 +250,7 @@ function listSpec(key) {
   };
 }
 
-// 清單最上面那行：按了會讓那件離開清單的按鈕（〔→ 本週〕〔回本週〕、新工作那排），結果字寫這裡（那列已經不在了）。
+// 清單最上面那行：按了會讓那件離開清單的按鈕（〔→ 本週〕〔繼續〕、新工作那排），結果字寫這裡（那列已經不在了）。
 // 按的那顆跟著那列不見了，焦點移到這行（鍵盤使用者不會掉到頁首，螢幕閱讀器念得到這句）；只移一次。
 // 這行每次重畫都是新的元素，靠 aria-live 多半念不到，所以靠移焦點。
 function resLine(key) {
@@ -363,7 +363,7 @@ function pausedRow(env, job) {
   return card(env, 'paused', job.id, 'pause', 'plain', {
     title: job.title ?? `#${job.id}`, rs, more: m.btn, below: [m.area],
     lines: [h('span', { class: 'tx' }, tagOf(job), n(`${monthDay(job.place_since, env.ctx.tz)} 暫停${stoppedAt(job)}`))],
-    acts: [button(env.ctx, rs, job, 'B38', '回本週', { cls: '', attrs: item(job), okText: () => '完成：移到本週', onOk: () => env.left(nameOf(job), '回到本週') }), summary(env, job, rs)],
+    acts: [button(env.ctx, rs, job, 'B38', '繼續', { cls: '', attrs: item(job), okText: (r) => `完成：${resumedText(r.job)}`, onOk: (r) => env.left(nameOf(job), resumedText(r.job)) }), summary(env, job, rs)],
   });
 }
 

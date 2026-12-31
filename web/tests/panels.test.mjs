@@ -36,7 +36,7 @@ const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
   assert.equal(PANEL.length, 18);
-  assert.equal(SUMMARY.length, 14);
+  assert.equal(SUMMARY.length, 15);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
   assert.deepEqual(VERDICTS, ['keep_old', 'move_on', 'move_back', 'unsure']);
@@ -344,6 +344,8 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
     [job({ kind: 'failed' }, { buttons: { B23: gone, B24: can } }), [GONE, PR, ASK]],
     [job({ kind: 'choose' }, settled), [GONE, ASK]],
     [job({ kind: 'first_take' }, settled), [GONE, ASK]],
+    // 結論還沒收掉：它列的剩事跟著收掉，要先說。
+    [job({ kind: 'conclusion' }, { buttons: { B23: { ...gone, drops_list: true } } }), [GONE, '放棄的話，結論列的剩下的事會一起記成不用做。', ASK]],
     [job(null, settled), [GONE, ASK]],
     [job({ kind: 'other', other: 'after_cancelled' }, settled), [`${GONE}照做就按〔照樣開始〕。`, ASK]],
     [job({ kind: 'other', other: 'gate_unknown' }), [BACK, ASK]],
@@ -380,8 +382,11 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
   for (const [j, want] of cards) {
     assert.ok(notes({ ...j, words }).join('').includes(want), notes({ ...j, words }).join(''));
     assert.ok(!notes({ ...j, words: [] }).join('').includes('另開一件'));
+    // AI 都讀過、只剩沒分的：沒有東西要另開一件做。
+    const read = words.map((w) => ({ ...w, read: true }));
+    assert.ok(!notes({ ...j, words: read }).join('').includes('另開一件'));
   }
-  // 暫停中的卡只有〔回本週〕〔放棄〕：不叫他按卡上沒有的〔這幾句不用了，…〕。
+  // 暫停中的卡只有〔繼續〕〔放棄〕：不叫他按卡上沒有的〔這幾句不用了，…〕。
   for (const state of ['checking', 'closed']) {
     const paused = job(null, { place: 'paused', pr: { state } });
     assert.deepEqual(notes({ ...paused, words }), notes({ ...paused, words: [] }), state);
@@ -423,9 +428,9 @@ test('〔重試〕〔跳過〕〔暫停〕旁邊寫的：從哪一步重來、�
   assert.match(skipSay({ skip: 'cleanup' })[1], /資料夾與 GitHub 上的分支都留著.*「資料夾與分支沒清」等你決定/);
   assert.equal(skipSay({ skip: 'other', step: '通知' })[0], '跳過「通知」，記成剩下的事');
   for (const state of ['working', 'ai_gone']) assert.match(pauseNote({ state }), /^〔暫停〕：AI 停下來，做到一半的留著/);
-  for (const state of ['waiting', 'not_started']) assert.equal(pauseNote({ state }), '〔暫停〕：移到左欄「暫停」；要做時按〔回本週〕再按〔開始〕。');
-  // 等按〔開始寫程式〕的：回本週後要先按它，〔開始〕才會出現。
-  assert.equal(pauseNote({ state: 'not_started', approved_waiting_start: true }), '〔暫停〕：移到左欄「暫停」；要做時按〔回本週〕、〔開始寫程式〕，再按〔開始〕。');
+  for (const state of ['waiting', 'not_started']) assert.equal(pauseNote({ state }), '〔暫停〕：移到左欄「暫停」；要做時按〔繼續〕再按〔開始〕。');
+  // 等按〔開始寫程式〕的：按〔繼續〕之後要先按它，〔開始〕才會出現。
+  assert.equal(pauseNote({ state: 'not_started', approved_waiting_start: true }), '〔暫停〕：移到左欄「暫停」；要做時按〔繼續〕、〔開始寫程式〕，再按〔開始〕。');
 });
 
 test('做到好開著時：〔開始〕〔這次照樣審完合併〕不再說等你按〔合併〕，〔退回去修〕說做到好停了；沒開照舊', () => {

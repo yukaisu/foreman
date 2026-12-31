@@ -37,8 +37,9 @@ pub const USAGE: &str = "用法：
                                       一起給。標 deep 的改程式工作，合併卡會附一份白話講解；不合併的工作
                                       （討論、量測、寫文件）只記下來，不會有講解
                                       --type 是哪一種工作：feature 功能開發、fix 修正錯誤、topic 討論與選型、
-                                      measure 量測與實驗、document 文件與視覺產出；沒給用步驟表寫的，表沒寫
-                                      （量測與寫文件共用的 report）就一定要給。開好之後不能改
+                                      measure 量測與實驗、document 文件與視覺產出；沒給時，改程式的兩張表先看
+                                      標題開頭（docs、feat、fix），看不出來才用步驟表寫的，表沒寫（量測與寫文件
+                                      共用的 report）就一定要給。開好之後要改，到網頁改
                                       --issue 是對應的工作單，PR 合併後自動關；標題、目標、說明提到單號卻
                                       不用關時加 --no-issue，兩個都沒給就先不開；標題寫 Fix #12 這種會關單的字，
                                       關的又不是 --issue 那張，也不開。不會開 PR 的工作（討論、量測、寫文件）
@@ -71,10 +72,17 @@ pub const USAGE: &str = "用法：
                                       都可以給好幾次；排成互相等的不收
   foreman job hold-plan <編號> --seen <版本號> --why <原因>
                                       這件的計畫一定停下等使用者本人看過：〔計畫審過就直接做〕〔做到好〕都過不了，
-                                      風險低的一起改成高。只有四種該標：計畫有拿不準又會整段重做的取捨、
-                                      超出目標或碰到說過不做的、會動到退不掉的東西、要改專案登記成一定要本人按合併的檔
+                                      風險低的一起改成高。只有三種該標：計畫有拿不準又會整段重做的取捨、
+                                      超出目標或碰到說過不做的、會動到退不掉的東西
   foreman job hold-plan <編號> --seen <版本號> --off
                                       拿掉；只有使用者本人能拿掉
+  foreman job edit <編號> [--purpose-file <檔>] [--about-file <檔>] [--clash-file <檔> --why <原因> --seen <版本號>]
+                                      換掉目標、說明（至少給一樣，內容寫在檔裡）。不帶 --seen 只看：印改前改後、
+                                      照舊目標寫好的有哪幾份、會不會被擋；帶了才寫。已經有方向、計畫這類寫好的，
+                                      要用 --clash-file 附上哪裡對不上。計畫、完成條件不跟著動
+  foreman job conclusion-seen <編號> --n <第幾版> --said <使用者的原話>
+                                      給編輯器裡的 AI 用的：停在看結論時，記下第幾版結論給使用者看過、他說了什麼。
+                                      這不算收掉，也不算核准；結論重寫就要再給他看一次、再記一次
   foreman job show <編號>             看工作放在哪、停在哪、每一步的經過、AI 被擋下過什麼
   foreman job criteria <編號> [--set <檔> --why <理由> --seen <版本號>]
                                       看完成條件現在第幾版與每一版的全文；帶 --set 附理由改成檔裡那份
@@ -89,9 +97,16 @@ pub const USAGE: &str = "用法：
   foreman job split <件號>            把一件從那一塊拿出來自己一塊，之後新的剩事不會再放進來
   foreman job talk <塊號> --note <談到哪>
                                       記下這一塊談到哪，下次接著談；只留最後一次
+  foreman job talk --job <編號> --note-file <檔> --seen <看過第幾份>
+                                      記下這件工作在編輯器裡談到哪，下次接手先看到；每份都留。整行 job takeover 會印好
+  foreman job said <編號> [--file <檔>]
+                                      你對這件說過的話分成哪一種（定了、還在談、已經懂、要講透）與還沒分的；帶 --file 照那份檔分，
+                                      一行一句，引的要是你說過的原話。還有還在談的，這件就不能合併
   foreman job discuss <塊號> | --job <工作編號>
                                       給 AI 看的：怎麼帶你把那一塊剩下的事（或那件剛做完的工作）談完，接著印內容。
                                       首頁〔帶我討論〕〔討論結果〕複製的就是這一句
+  foreman job takeover <編號>         給編輯器裡的 AI 看的：接手一件工作要知道的全部（停在哪、怎麼帶你談、你說過的話、
+                                      怎樣算做完、方向與計畫全文）。只讀，正在做的 AI 不會停
   foreman upgrade show <改版工作編號> 看改版工作：AI 對每件舊工作的判斷與理由、換了沒、手動處理的現成指令
   foreman upgrade list                每件改版工作一行：表、換到第幾版、停在哪、各種結果幾件
   foreman upgrade pick <改版工作編號> <工作編號> <代號> --seen <改版工作的版本號>
@@ -191,6 +206,9 @@ pub const USAGE: &str = "用法：
   foreman stage init --db <資料檔>    建一份帶「測試環境」記號的新資料檔：只有它在編輯器裡的 AI 也取得到配對碼；
                                       路徑上已經有檔、或是沒給 --db 時用的那份的位置，都不建
   foreman stage check --db <資料檔>   看資料檔是不是測試環境那種（是回 0，不是回 1）
+  foreman small list [--db <資料檔>]   小事清單：AI 做完工作後順便發現、還沒清掉的小事，在哪一批或在等什麼
+  foreman small drop <清單的號> --why <為什麼不用做> [--db <資料檔>]
+                                      從小事清單拿掉一件；已經開成一批的不收，在那件的〔開始〕說不要
   foreman selfcheck [--db <資料檔>]   換新版之前，用這一版拿資料檔的副本試一遍改版與讀回；原本的資料檔不動
   foreman backup --to <放備份的資料夾> [--db <資料檔>] [--keep <檔>]…
                                       把資料檔備份一份到那個資料夾（完整路徑，要在另一顆硬碟才有用），控制程式開著也能做；
@@ -209,8 +227,154 @@ pub const USAGE: &str = "用法：
   foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|view|merge> …
                                       測試用的假 GitHub：照 gh 的參數演一次，狀態記在 --state 那個檔
   foreman --version
-job、upgrade、project、board、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job、upgrade、project、board、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、small、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
+
+/// 總覽：每個第一層指令一句。`USAGE` 多一個第一層指令時這裡也要加，漏了 `tests/cli_help.rs` 會紅。
+const OVERVIEW: &[(&str, &str)] = &[
+    ("table", "查步驟表、試走一遍、發布與比較版本"),
+    ("job", "開工作、叫它開始、核准或退回、看它停在哪"),
+    ("upgrade", "看步驟表改版時舊工作怎麼換、替拿不準的選做法"),
+    ("stats", "每週合併的工作：按了幾次、重做幾次、花多久"),
+    ("project", "登記專案的 repo 在哪、查它的測試跑不跑得起來"),
+    ("board", "把舊看板上還開著的搬進來"),
+    ("account", "看每個訂閱帳號用了多少、放開停著的帳號"),
+    ("access", "把這台電腦現在的登入鑰匙記成你認得的"),
+    ("run", "在前景跑控制程式"),
+    ("service", "把控制程式裝成開機自己起的服務、改設定、移除"),
+    ("notify", "控制程式停了時送通知（系統叫的，不用自己下）"),
+    ("web", "拿新首頁按鈕的配對碼、或把按鈕關掉"),
+    ("stage", "建測試環境用的資料檔、查是不是那種"),
+    ("small", "看 AI 順便發現、還沒清掉的小事，拿掉不用做的"),
+    ("selfcheck", "換新版之前，拿資料檔的副本試一遍"),
+    ("backup", "備份資料檔、把備份裡的改動放回去"),
+    ("claude-check", "查這一版 Claude Code 在這台機器能不能用"),
+    ("worker", "叫 AI 做一格（控制程式自己叫的）"),
+    ("program", "做一格程式動作（控制程式自己叫的）"),
+    ("fake-ai", "測試用的假 AI"),
+    ("fake-gh", "測試用的假 GitHub"),
+    ("--version", "印版本"),
+];
+
+/// 說明全文裡的一段：第一層、第二層指令名（沒有第二層是空的）與原文那幾行。
+struct Entry {
+    one: &'static str,
+    two: &'static str,
+    lines: Vec<&'static str>,
+}
+
+/// 把 `USAGE` 切成一段一段；另外回最後講資料檔放哪的那幾行。
+fn entries() -> (Vec<Entry>, String) {
+    let (mut all, mut db) = (Vec::<Entry>::new(), Vec::new());
+    for line in USAGE.lines().skip(1) {
+        if let Some(rest) = line.strip_prefix("  foreman ") {
+            let mut words = rest.split_whitespace();
+            let one = words.next().unwrap_or_default();
+            let two = (words.next())
+                .filter(|w| w.starts_with(|c: char| c.is_ascii_lowercase()))
+                .unwrap_or_default();
+            let lines = vec![line];
+            all.push(Entry { one, two, lines });
+        } else if let (true, Some(last)) = (line.starts_with(' '), all.last_mut()) {
+            last.lines.push(line);
+        } else {
+            db.push(line);
+        }
+    }
+    (all, db.join("\n"))
+}
+
+/// 一段說明的第一句。說明接在指令後面（隔兩格以上，太擠時只隔一格），或從下一行縮 38 格的地方開始。
+fn first_sentence(lines: &[&str]) -> String {
+    let more = lines[1..].iter().filter(|l| l.starts_with(&" ".repeat(38)));
+    let more: String = more.map(|l| l.trim()).collect();
+    let line = lines[0].trim();
+    let text = match line.rsplit_once("  ") {
+        Some((_, text)) => format!("{text}{more}"),
+        None if more.is_empty() => line.rsplit_once("> ").map_or(line, |(_, t)| t).to_string(),
+        None => more,
+    };
+    // 括號裡的標點不算句尾。
+    let mut depth = 0;
+    let end = text.find(|c| {
+        depth += i32::from(c == '（') - i32::from(c == '）');
+        depth == 0 && matches!(c, '。' | '；')
+    });
+    text[..end.unwrap_or(text.len())].to_string()
+}
+
+/// 參數裡第一層、第二層指令名所在的那幾個字：跳過旗標與它的值（`job --note show reject 3` 是 reject）。
+fn names<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let (mut out, mut value) = (Vec::new(), false);
+    for arg in args {
+        if !arg.starts_with('-') && !value {
+            out.push(*arg);
+        }
+        let switch = *arg == "--help" || crate::cmd_job::args::SWITCHES.contains(arg);
+        value = arg.starts_with("--") && !switch && !arg.contains('=');
+    }
+    out
+}
+
+/// 這串參數該看哪一段用法；指令名打錯時另外回錯在哪。
+fn usage_for(args: &[&str]) -> (String, Option<String>) {
+    let (all, db) = entries();
+    let page = |lines: &[String]| format!("用法：\n{}\n{db}", lines.join("\n"));
+    let full = |some: &[&Entry]| {
+        let lines = some.iter().flat_map(|e| &e.lines);
+        page(&lines.map(|l| l.to_string()).collect::<Vec<_>>())
+    };
+    let names = names(args);
+    let one = names.first().copied().unwrap_or("help");
+    let group: Vec<&Entry> = all.iter().filter(|e| e.one == one).collect();
+    if group.is_empty() {
+        let mut lines: Vec<String> = (OVERVIEW.iter())
+            .map(|(name, what)| format!("  foreman {name:<12}  {what}"))
+            .collect();
+        lines.push("一個指令的用法打 foreman <指令> --help".to_string());
+        let why = match names.as_slice() {
+            [] | ["help"] => None,
+            ["help", ..] => Some("help 後面不接別的".to_string()),
+            _ => Some(format!("沒有「{one}」這個指令")),
+        };
+        return (page(&lines), why);
+    }
+    let two = (names.get(1)).filter(|_| group.iter().any(|e| !e.two.is_empty()));
+    let picked: Vec<&Entry> = (group.iter().copied())
+        .filter(|e| two == Some(&e.two))
+        .collect();
+    if !picked.is_empty() {
+        return (full(&picked), None);
+    }
+    let why = two.map(|two| format!("{one} 底下沒有「{two}」這個指令"));
+    // 單獨打第一層就能用的（`run`、`backup`、`account`）整組印完整的。
+    if group.iter().any(|e| e.two.is_empty()) {
+        return (full(&group), why);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for (i, e) in group.iter().enumerate() {
+        // 同一個指令有兩段寫法時只列一次。
+        if group[..i].iter().all(|before| before.two != e.two) {
+            let what = first_sentence(&e.lines);
+            lines.push(format!("  foreman {one} {:<15}  {what}", e.two));
+        }
+    }
+    lines.push(format!("完整用法打 foreman {one} {} --help", group[0].two));
+    (page(&lines), why)
+}
+
+/// 分派不出去的那幾種錯在哪。
+fn wrong(args: &[&str]) -> String {
+    match args {
+        [] => "foreman 後面要接一個指令".to_string(),
+        [one @ ("help" | "--version" | "-V"), ..] => format!("{one} 後面不接別的"),
+        ["table"] => "table 後面要接一個指令".to_string(),
+        ["table", "check", ..] => "table check 後面要接一份步驟表，只接一份".to_string(),
+        ["table", two, ..] => format!("table 底下沒有「{two}」這個指令"),
+        [one @ ("worker" | "program"), ..] => format!("{one} 後面要接一個執行資料夾，只接一個"),
+        [one, ..] => format!("沒有「{one}」這個指令"),
+    }
+}
 
 // 子指令還很少，參數自己讀，不為了它加一個套件；指令變多時再換。
 /// 跑一次指令，回結束碼。`raw` 是去掉程式名之後的參數。
@@ -221,37 +385,48 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (usage, bad_name) = usage_for(&args);
+    // 帶了 `--help` 就到這裡為止：在分派之前回，才不會真的做事。
+    if args == ["help"] || args.contains(&"--help") {
+        let Some(why) = bad_name else {
+            crate::cmd_table::say(&usage);
+            return exit::OK;
+        };
+        eprintln!("{why}\n{usage}");
+        return exit::BAD_INPUT;
+    }
     match args.as_slice() {
         ["--version"] | ["-V"] => {
             crate::cmd_table::say(concat!("foreman ", env!("CARGO_PKG_VERSION")));
             exit::OK
         }
         ["table", "check", _] => crate::cmd_table::run_check(raw[2].as_ref()),
-        ["table", "walk", ..] => crate::cmd_walk::main(&raw[2..], USAGE),
+        ["table", "walk", ..] => crate::cmd_walk::main(&raw[2..], &usage),
         ["table", "publish" | "drop-trial" | "list" | "diff", ..] => {
-            crate::cmd_versions::main(&raw[1..], USAGE)
+            crate::cmd_versions::main(&raw[1..], &usage)
         }
-        ["job", ..] => crate::cmd_job::run(&raw[1..], USAGE),
-        ["upgrade", ..] => crate::cmd_upgrade::main(&raw[1..], USAGE),
-        ["run", ..] => crate::cmd_run::main(&raw[1..], USAGE),
-        ["service", ..] => crate::cmd_service::main(&raw[1..], USAGE),
-        ["notify", ..] => crate::cmd_notify::main(&raw[1..], USAGE),
-        ["web", ..] => crate::cmd_web::main(&raw[1..], USAGE),
-        ["stage", ..] => crate::cmd_stage::main(&raw[1..], USAGE),
-        ["selfcheck", ..] => crate::cmd_selfcheck::main(&raw[1..], USAGE),
-        ["backup", ..] => crate::cmd_backup::main(&raw[1..], USAGE),
-        ["claude-check", ..] => crate::cmd_claude_check::main(&raw[1..], USAGE),
-        ["project", ..] => crate::cmd_project::main(&raw[1..], USAGE),
-        ["board", ..] => crate::cmd_board::main(&raw[1..], USAGE),
-        ["access", ..] => crate::cmd_access::main(&raw[1..], USAGE),
-        ["account", ..] => crate::cmd_account::main(&raw[1..], USAGE),
-        ["stats", ..] => crate::cmd_stats::main(&raw[1..], USAGE),
+        ["job", ..] => crate::cmd_job::run(&raw[1..], &usage),
+        ["upgrade", ..] => crate::cmd_upgrade::main(&raw[1..], &usage),
+        ["run", ..] => crate::cmd_run::main(&raw[1..], &usage),
+        ["service", ..] => crate::cmd_service::main(&raw[1..], &usage),
+        ["notify", ..] => crate::cmd_notify::main(&raw[1..], &usage),
+        ["web", ..] => crate::cmd_web::main(&raw[1..], &usage),
+        ["stage", ..] => crate::cmd_stage::main(&raw[1..], &usage),
+        ["selfcheck", ..] => crate::cmd_selfcheck::main(&raw[1..], &usage),
+        ["backup", ..] => crate::cmd_backup::main(&raw[1..], &usage),
+        ["claude-check", ..] => crate::cmd_claude_check::main(&raw[1..], &usage),
+        ["project", ..] => crate::cmd_project::main(&raw[1..], &usage),
+        ["board", ..] => crate::cmd_board::main(&raw[1..], &usage),
+        ["access", ..] => crate::cmd_access::main(&raw[1..], &usage),
+        ["account", ..] => crate::cmd_account::main(&raw[1..], &usage),
+        ["small", ..] => crate::cmd_small::main(&raw[1..], &usage),
+        ["stats", ..] => crate::cmd_stats::main(&raw[1..], &usage),
         ["worker", _] => crate::worker::run::main(raw[1].as_ref()),
         ["program", _] => crate::cmd_program::main(raw[1].as_ref()),
         ["fake-ai", ..] => crate::worker::fake_ai::main(&raw[1..]),
         ["fake-gh", ..] => crate::github::fake::main(&raw[1..]),
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("{}\n{usage}", wrong(&args));
             exit::BAD_INPUT
         }
     }

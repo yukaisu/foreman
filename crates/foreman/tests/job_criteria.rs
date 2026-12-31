@@ -531,6 +531,7 @@ fn not_met_and_cant_tell_through_the_store() {
                 .map(|v| Check {
                     verdict: *v,
                     evidence: "看了測試輸出".to_string(),
+                    by_checks: None,
                 })
                 .collect(),
         }),

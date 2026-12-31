@@ -4,17 +4,19 @@
 //! 只搬不判：存成 JSON 的欄位照原文給，型別對不對由組畫面資料那層看（壞了只空那一格，不讓整包失敗）。
 //! 表的意思見 `migrations/015_stage_four.sql` 的註解。
 
+use super::apply::conclusion;
 use super::chat::{ChatLine, UNSENT};
 use super::facts::{MergeFacts, Walked};
 use super::read::{RUN_COLUMNS, Reader, child_busy, ids_json, run_row};
 use super::said::{LineRow, TextRow};
+use super::sorted::{Entry, ToLook, still_talking};
 use super::wake::Judged;
 use super::{
-    HistoryRow, ItemRow, JobId, Look, Millis, Read, Readable, ReportRow, RunRow, StoreError,
-    ThroughStop, UpgradeRow, WaitOn,
+    Conclusion, HistoryRow, ItemRow, JobId, Look, Millis, Read, Readable, ReportRow, RunRow,
+    StoreError, ThroughStop, UpgradeRow, WaitOn,
 };
 use foreman_core::decide::{Status, Why};
-use foreman_core::said::{MOCKUP, SHOTS};
+use foreman_core::said::{HANDOFF, MOCKUP, SHOTS};
 use foreman_core::snapshot::Frozen;
 use foreman_core::start::{Gate, gate};
 use foreman_core::table::Table;
@@ -245,11 +247,16 @@ pub struct Side {
     pub held: Vec<HeldRow>,
     /// 計畫標成要使用者本人看：誰標的、拿掉會怎樣（`store/look.rs`）；沒標、步驟表讀不出來是 `None`。
     pub look: Option<Look>,
-    /// 你在〔對話〕說過、還沒有 AI 照做的話，舊的在前（`store/chat.rs` 的 `UNSENT`）。
-    pub words: Vec<ChatLine>,
+    /// 合併之前要你看過的話，照編號：還沒有 AI 照做的（`store/chat.rs` 的 `UNSENT`），與 AI 讀過、沒有人分過的
+    /// （`store/sorted.rs` 的 `unsorted_read`；PR 還沒合的才算，其他時候卡上不列）。
+    pub words: Vec<ToLook>,
+    /// 你說過、還沒談定的事（`store/sorted.rs`）。
+    pub talking: Vec<Entry>,
     /// 已經結束、而且是能重新開啟的那種（`store/reopen.rs` 的 `offered`）。
     pub reopen: bool,
     pub wait: Option<WaitNow>,
+    /// 停在關卡、交過結論的：現在是第幾版、給你看過沒有（`store/conclusion.rs`）。
+    pub conclusion: Option<Conclusion>,
 }
 
 impl Side {
@@ -551,15 +558,30 @@ impl<'a> Snap<'a> {
         self.reader.leftovers_dropped(since)
     }
 
-    /// `since` 之後交接過了的工作（編號、標題、什麼時候），新的在前。交接說不過的不算。
+    /// 小事清單上還沒清掉的，與每件在哪一批、或在等什麼。
+    pub fn chores(&self, now: Millis) -> Result<Vec<super::ChoreRow>, StoreError> {
+        self.reader.chores(now)
+    }
+
+    /// `since` 之後交接過了的工作（編號、標題、什麼時候），新的在前。交接說不過的不算；
+    /// 結論還沒收掉的、沒收掉就放棄的也不算。
     pub fn handed_over(&self, since: Millis) -> Result<Vec<(JobId, String, Millis)>, StoreError> {
-        let mut stmt = self.reader.conn.prepare(
-            "SELECT j.id, j.title, max(x.at) FROM leftover_lists x JOIN jobs j ON j.id = x.job_id \
+        let conn = &self.reader.conn;
+        let at = conclusion::later("max(x.at)", "j");
+        let mut stmt = conn.prepare(&format!(
+            "SELECT j.id, j.title, {at} FROM leftover_lists x JOIN jobs j ON j.id = x.job_id \
              JOIN runs r ON r.job_id = x.job_id AND r.run = x.run \
-             WHERE x.at >= ?1 AND r.result = 'passed' GROUP BY j.id ORDER BY 3 DESC, 1 DESC",
-        )?;
+             WHERE r.result = 'passed' GROUP BY j.id HAVING {at} >= ?1 ORDER BY 3 DESC, 1 DESC",
+        ))?;
         let rows = stmt.query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut out: Vec<(JobId, String, Millis)> = Vec::new();
+        for row in rows {
+            let row = row?;
+            if !conclusion::still_open(conn, row.0)? && !conclusion::never_accepted(conn, row.0)? {
+                out.push(row);
+            }
+        }
+        Ok(out)
     }
 
     /// 每個訂閱帳號，照名字排；用量照段名排（5 小時在 7 天前面）。
@@ -716,6 +738,22 @@ impl<'a> Snap<'a> {
         for id in hit.into_inner() {
             if let Some(pr) = all.entry(id).or_default().pr.as_mut() {
                 pr.agreed = super::apply::grant::agreed(&self.reader.conn, id, false)?;
+            }
+        }
+        // 停著等你的才問；停的是不是看結論那關由畫面那邊看。
+        let stopped = std::cell::RefCell::new(Vec::new());
+        self.each(
+            &format!("SELECT id FROM jobs WHERE status = 'waiting_you' AND id {THESE}"),
+            ids,
+            |r| {
+                stopped.borrow_mut().push(r.get(0)?);
+                Ok(())
+            },
+        )?;
+        for id in stopped.into_inner() {
+            let side = all.entry(id).or_default();
+            if side.shown.contains_key(HANDOFF) {
+                side.conclusion = self.reader.conclusion(id)?;
             }
         }
         for id in super::apply::reopen::offered(&self.reader.conn, ids)? {
@@ -880,10 +918,11 @@ impl<'a> Snap<'a> {
         )?;
         put(
             &format!(
-                "SELECT m.merged_into, m.id, m.title, m.place_since, m.about, \
+                "SELECT m.merged_into, m.id, m.title, m.place_since, {}, \
                  (SELECT CAST(json_extract(h.note, '$.from') AS TEXT) FROM history h WHERE h.job_id = m.id \
                   AND h.kind = 'retitled' ORDER BY h.seq LIMIT 1) \
-                 FROM jobs m WHERE m.merged_into {THESE} ORDER BY m.place_since, m.id"
+                 FROM jobs m WHERE m.merged_into {THESE} ORDER BY m.place_since, m.id",
+                super::apply::brief::first_sql("about", "m")
             ),
             &|s, r| {
                 s.merged_in.push(MergedRow {
@@ -911,14 +950,47 @@ impl<'a> Snap<'a> {
                 "SELECT job_id, id, text, at FROM chat WHERE {UNSENT} AND job_id {THESE} ORDER BY id"
             ),
             &|s, r| {
-                s.words.push(ChatLine {
+                let line = ChatLine {
                     id: r.get(1)?,
                     text: r.get(2)?,
                     at: r.get(3)?,
-                });
+                };
+                s.words.push(ToLook { line, read: false });
                 Ok(())
             },
         )?;
+        let read = std::cell::RefCell::new(Vec::new());
+        self.each(
+            &format!(
+                "SELECT DISTINCT c.job_id FROM chat c JOIN prs p ON p.job_id = c.job_id AND p.state <> 'merged' \
+                 WHERE c.who = 'you' AND c.must_sort = 1 AND c.delivered_at IS NOT NULL \
+                 AND c.settled_at IS NULL AND c.job_id {THESE}"
+            ),
+            ids,
+            |r| {
+                read.borrow_mut().push(r.get(0)?);
+                Ok(())
+            },
+        )?;
+        for id in read.into_inner() {
+            let words = self.reader.to_look_at(id)?;
+            all.entry(id).or_default().words = words;
+        }
+        let talks = std::cell::RefCell::new(Vec::new());
+        self.each(
+            &format!(
+                "SELECT DISTINCT job_id FROM said_sorted WHERE kind = 'talking' AND job_id {THESE}"
+            ),
+            ids,
+            |r| {
+                talks.borrow_mut().push(r.get(0)?);
+                Ok(())
+            },
+        )?;
+        for id in talks.into_inner() {
+            let left = still_talking(self.reader.conn(), id)?;
+            all.entry(id).or_default().talking = left.map(|l| l.list).unwrap_or_default();
+        }
         let held = self.reader.may_start(now)?.err().map(|h| h.code());
         let waiting = std::cell::RefCell::new(Vec::new());
         self.each(

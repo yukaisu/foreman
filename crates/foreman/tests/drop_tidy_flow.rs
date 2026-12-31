@@ -286,6 +286,7 @@ impl Rig {
                 ci: None,
                 changed: None,
                 compared: false,
+                judged: None,
             },
         )
         .unwrap();

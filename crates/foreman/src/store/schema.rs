@@ -191,6 +191,26 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "048_job_codes",
         include_str!("../../migrations/048_job_codes.sql"),
     ),
+    (
+        "049_chores",
+        include_str!("../../migrations/049_chores.sql"),
+    ),
+    (
+        "050_job_talks",
+        include_str!("../../migrations/050_job_talks.sql"),
+    ),
+    (
+        "051_conclusion_seen",
+        include_str!("../../migrations/051_conclusion_seen.sql"),
+    ),
+    (
+        "052_said_sorted",
+        include_str!("../../migrations/052_said_sorted.sql"),
+    ),
+    (
+        "053_chat_must_sort",
+        include_str!("../../migrations/053_chat_must_sort.sql"),
+    ),
 ];
 
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。

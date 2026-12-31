@@ -544,7 +544,7 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
     );
     let (depth_later, know_later) = (grasp(&["--depth", "deep"]), grasp(&["--know", "none"]));
     let needs_now = "--know、--depth 要跟 --now 一起給：";
-    let cases: [(&[&str], &str); 39] = [
+    let cases: [(&[&str], &str); 37] = [
         (
             &wrong_depth,
             "--depth 要寫 skip（不用管）、gist（抓重點）、edit（要能自己改）、deep（懂透）其中一個，收到「all」",
@@ -555,8 +555,6 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
         ),
         (&depth_later, needs_now),
         (&know_later, needs_now),
-        (&["job", "--help"], "不認得 --help"),
-        (&["job", "show", "1", "--help"], "不認得 --help"),
         (
             &["job", "start", "1", "--seen=1"],
             "--seen=1：旗標跟值之間用空白隔開，寫成 --seen 1",
@@ -2221,6 +2219,14 @@ fn show_points_to_the_web_when_waiting_words_hold_the_merge() {
     let seen = store_common::readable(w.reader.job(id).unwrap().unwrap())
         .row
         .version;
+    // AI 讀過、沒有人分過的也一樣不叫人跑它：跑了不收。
+    w.all_heard(id);
+    let o = p.run(&["job", "show", &id.to_string()]);
+    assert!(!o.out.contains(&format!("job retry {id} ")), "{}", o.out);
+    let want = "要它往下走：你在〔對話〕說的話有 1 句沒有人看過談定了沒";
+    assert!(o.out.contains(want), "{}", o.out);
+    let unheard = "UPDATE chat SET run = NULL, delivered_at = NULL WHERE job_id = ?1";
+    w.exec(unheard, [id]);
     // 放掉寫入權，指令才寫得進去。
     drop(w);
     let o = p.run(&["job", "retry", &id.to_string(), "--seen", &seen.to_string()]);
@@ -2453,6 +2459,17 @@ fn new_keeps_which_kind_of_work_it_is() {
         assert_eq!(o.code, Some(0), "{flags:?}：{}{}", o.out, o.err);
         assert_eq!(kind(), want, "{flags:?}");
         assert!(o.out.contains(&format!("「量一次」{said}")), "{}", o.out);
+    }
+    // 沒給時看標題：印的跟存的是同一種。
+    let small = table("small-fix");
+    for (title, want, said) in [
+        ("docs(x): 說明", "document", "文件與視覺產出"),
+        ("算錯", "fix", "修正錯誤"),
+    ] {
+        let o = p.run(&["job", "new", &small, "--project", "demo", "--title", title]);
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+        assert_eq!(kind(), want);
+        assert!(o.out.contains(&format!("「{title}」，{said}")), "{}", o.out);
     }
 }
 
@@ -2940,6 +2957,102 @@ fn hold_plan_marks_shows_and_only_the_user_takes_it_off() {
     assert!(!show.contains("要使用者本人看計畫："), "{show}");
     let left = "風險：標過要使用者本人看而改成高，標記拿掉了，風險沒有改回低\n";
     assert!(show.contains(left), "{show}");
+}
+
+/// `job conclusion-seen` 從指令走一遍：少給一樣、空白、太長、舊的版號各說原因；工作裡的 AI 不收，編輯器裡的 AI 收；
+/// `job show` 印第幾版、看過沒有、AI 記的那句；停在這一關時核准指令連使用者本人下的也不收。
+#[test]
+fn conclusion_seen_is_recorded_shown_and_never_approves_by_command() {
+    let mut w = web_store::World::empty("cli-job-conclusion");
+    let id = w.open("a", "搜尋要不要換引擎", web_store::SEE_FLOW, true);
+    w.pass(id, Default::default(), serde_json::json!({}));
+    w.text(id, 1, "handoff", "先不換引擎。");
+    w.text(id, 2, "handoff", "先不換引擎：慢的是排序。");
+    let p = Site {
+        dir: w.dir.clone(),
+        db: w.db.clone(),
+    };
+    drop(w);
+    let version = || {
+        let r = readable(Reader::open(&p.db).unwrap().job(id).unwrap().unwrap());
+        (r.row.version, r.row.job.status)
+    };
+    let before = version();
+    let job = id.to_string();
+    let show = || p.run(&["job", "show", &job]).out;
+    assert!(
+        show().contains("\n結論第 2 版，還沒給使用者看過\n"),
+        "{}",
+        show()
+    );
+
+    let base = ["job", "conclusion-seen", &job];
+    let long = "長".repeat(501);
+    let bad: [(&str, &[&str], i32, &str); 8] = [
+        ("editor", &["--said", "可以"], 2, "要給 --n"),
+        ("editor", &["--n", "2"], 2, "要給 --said"),
+        ("editor", &["--n", "二", "--said", "可以"], 2, "正整數"),
+        ("editor", &["--n", "2", "--said", " "], 1, "空白"),
+        ("editor", &["--n", "2", "--said", &long], 1, "最多 500 個"),
+        (
+            "editor",
+            &["--n", "1", "--said", "可以"],
+            1,
+            "沒有照做：現在是第 2 版，先再接手一次、把新的那版給他看。\n",
+        ),
+        (
+            "job",
+            &["--n", "2", "--said", "可以"],
+            2,
+            "工作裡的 AI 下的指令",
+        ),
+        (
+            "editor",
+            &["--n", "2", "--said", "可以", "--off"],
+            2,
+            "--off",
+        ),
+    ];
+    for (who, more, code, says) in bad {
+        let o = p.run_by(who, &[&base[..], more].concat());
+        let all = format!("{}{}", o.out, o.err);
+        assert_eq!(o.code, Some(code), "{who} {more:?}：{all}");
+        assert!(all.contains(says), "{who} {more:?}：{all}");
+    }
+    assert!(show().contains("還沒給使用者看過"), "不收卻記了");
+
+    let good = [&base[..], &["--n", "2", "--said", "可以"]].concat();
+    let o = p.run_by("editor", &good);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let first = o.first().to_string();
+    assert!(
+        first.starts_with("記好了：工作 ")
+            && first.ends_with(" 的結論第 2 版給使用者看過了。這不算收掉，請他到面板按〔收掉〕。"),
+        "{first}"
+    );
+    let line = show();
+    let line = (line.lines()).find(|l| l.starts_with("結論第")).unwrap();
+    assert!(
+        line.starts_with("結論第 2 版給使用者看過（") && line.ends_with("，AI 記的：可以）"),
+        "{line}"
+    );
+
+    let seen = before.0.to_string();
+    for (who, code, says) in [
+        (
+            "person",
+            1,
+            "沒有照做：看結論這一關只在網頁按〔收掉〕才收。",
+        ),
+        ("editor", 2, "編輯器裡的 AI 下的指令"),
+        ("job", 2, "工作裡的 AI 下的指令"),
+    ] {
+        let o = p.run_by(who, &["job", "approve", &job, "--seen", &seen]);
+        let all = format!("{}{}", o.out, o.err);
+        assert_eq!(o.code, Some(code), "{who}：{all}");
+        assert!(all.contains(says), "{who}：{all}");
+    }
+    assert_eq!(version(), before, "工作不該有任何變動");
 }
 
 /// 計畫已經過了才標：指令與 `job show` 都講明正在做的不受影響、退回重寫才停。

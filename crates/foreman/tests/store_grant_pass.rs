@@ -568,6 +568,7 @@ fn a_ticked_merge_waits_while_your_words_are_unheard() {
         w.you_said(id, "按鈕改成藍色");
         if heard {
             w.all_heard(id);
+            w.all_sorted(id);
         }
         pass(&w, id, Some(pr("a1", "mergeable")));
         if heard {

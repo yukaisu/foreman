@@ -73,12 +73,12 @@ test('reviewLine：做完、沒做完照本週算', () => {
   assert.deepEqual((({ done, notDone }) => ({ done, notDone }))(reviewLine(s)), { done: 1, notDone: 2 });
 });
 
-test('假資料原文：規劃中 6 件、平均 5、多 1、1 件沒選；回顧中做完 4、沒做完 5、3 件沒選', async () => {
+test('假資料原文：規劃中 6 件、平均 5、多 1、1 件沒選；回顧中做完 4、沒做完 7、5 件沒選', async () => {
   const p = planLine((await fx('planning')).snapshot);
   assert.deepEqual([p.planned, p.avg, p.diff, p.unpicked, p.unpickedYou], [6, 5, 1, 1, 0]);
   assert.equal(planLine((await fx('planning-ready')).snapshot).unpicked, 0);
   const r = reviewLine((await fx('review')).snapshot);
-  assert.deepEqual([r.done, r.notDone, r.unpicked], [4, 5, 3]);
+  assert.deepEqual([r.done, r.notDone, r.unpicked], [4, 7, 5]);
   const review = await fx('review');
   assert.equal(staleLater(review.snapshot, review.now), 2);
 });
