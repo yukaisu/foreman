@@ -118,7 +118,7 @@ pub const USAGE: &str = "用法：
   foreman prevent show <筆號>         一筆的全文：這次發生了什麼與證據、以後哪裡會再犯、建議、每一次在哪裡發生
   foreman prevent discuss             給 AI 看的：怎麼帶你把整區一次審完，接著印每一筆。首頁〔帶我討論這幾筆〕複製的就是這一句
   foreman prevent add --file <檔>     把檔裡的每一筆送進來（舊看板的線收線時也走這裡）；同一份送第二次不會多，缺一樣就整份不收
-  foreman prevent decide <筆號> --check [--project <專案>] | --rule <那一句> --at <project|all> [--project <專案>] | --no <理由> [--said <使用者的原話>]
+  foreman prevent decide <筆號> --check [--project <專案>] [--mainline <主線>] | --rule <那一句> --at <project|all> [--project <專案>] [--mainline <主線>] | --no <理由> [--said <使用者的原話>]
                                       決定一筆：做成檢查（開一件工作）、寫成規則（一行、最多 200 字）、不要。
                                       編輯器裡的 AI 代你記的一定要附 --said；工作裡的 AI 下的一律不收
   foreman prevent back <筆號> [--said <使用者的原話>]

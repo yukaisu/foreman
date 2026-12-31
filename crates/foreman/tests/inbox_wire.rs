@@ -13,10 +13,10 @@ use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, RESTART, Reply, Request};
 use foreman::store::prevent_rows::{Evidence, SeenNew};
 use foreman::store::sorted::{SortDone, SortLine, Taken};
 use foreman::store::{
-    Added, AddedHow, Applied, BlockWrite, ChoreDropped, DropTrial, Dropped, Edit, Filled, MainlineDone, MainlineSet,
-    Move, NoUpgrade, Opening, PreventDone, PreventWrite, Publish, PublishOutcome, Published, Rearrange, RearrangeWhat,
-    RuleAt, SettleHow, Settled, Shelf, StoreError, SwitchHow, TableRefusal, TookBack, UpgradeOpening,
-    Words,
+    Added, AddedHow, Applied, BlockWrite, ChoreDropped, DropTrial, Dropped, Edit, Filled,
+    MainlineDone, MainlineSet, Move, NoUpgrade, Opening, PreventDone, PreventWrite, Publish,
+    PublishOutcome, Published, Rearrange, RearrangeWhat, RuleAt, SettleHow, Settled, Shelf,
+    StoreError, SwitchHow, TableRefusal, TookBack, UpgradeOpening, Words,
 };
 use foreman::store::{Gone, SettledDone, SettledGo, SettledLine};
 use foreman::web::pair::PairCode;
@@ -326,6 +326,7 @@ fn every_ask() -> Vec<Ask> {
         }),
         Ask::Prevent {
             what: PreventWrite::Check {
+                mainline: None,
                 item: 3,
                 rev: Some(2),
                 project: Some("demo".to_string()),
@@ -334,6 +335,7 @@ fn every_ask() -> Vec<Ask> {
         },
         Ask::Prevent {
             what: PreventWrite::Rule {
+                mainline: None,
                 item: 3,
                 rev: None,
                 text: "沒跑過就寫沒跑過。".to_string(),
@@ -343,6 +345,7 @@ fn every_ask() -> Vec<Ask> {
         },
         Ask::Prevent {
             what: PreventWrite::Rule {
+                mainline: None,
                 item: 3,
                 rev: None,
                 text: "付款頁的字先給使用者看過再改。".to_string(),

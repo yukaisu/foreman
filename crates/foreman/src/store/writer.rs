@@ -40,11 +40,11 @@ use super::{
     Dropped, EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened,
     LaneWrap, LaneWrapped, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, LookAct, MainlineDone,
     MainlineSet, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, OpenDigest,
-    Opened, Opening, PaceWrite, PickAct, PreventAct, PreventDone, Project, Publish, PublishOutcome, Published, QuestionDone,
-    QuestionWrite, RearrangeAct, ReopenAct, Reopening, SeenWrite, SettleAct, Settled, SettledDone,
-    SettledWrite, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState,
-    TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite,
-    WaitDone, WaitWrite, Words, apply, probe,
+    Opened, Opening, PaceWrite, PickAct, PreventAct, PreventDone, Project, Publish, PublishOutcome,
+    Published, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct, Reopening, SeenWrite,
+    SettleAct, Settled, SettledDone, SettledWrite, StoreError, SwitchAct, SwitchBack, TableRefusal,
+    TakeBackAct, TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone,
+    UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;

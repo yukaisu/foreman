@@ -92,6 +92,134 @@ fn check_opens_a_job_with_the_proof_line() {
     the_plan_step_cannot_drop_the_proof_line();
 }
 
+/// 做成檢查、寫成規則開的工作掛哪條主線：明寫的、這一筆在選定專案最近一次發生那件的、專案唯一的那條，
+/// 照這個先後；都認不出來就不開，那一筆留在等你決定，原因回給畫面。
+#[test]
+fn check_job_follows_the_mainline() {
+    struct Case {
+        name: &'static str,
+        lines: &'static [(&'static str, &'static [&'static str])],
+        src: Option<&'static str>,
+        project: Option<&'static str>,
+        given: Option<&'static str>,
+        want: Result<&'static str, &'static str>,
+    }
+    const ALL: &[(&str, &[&str])] = &[("甲線", &["foreman"]), ("乙線", &["other"]), ("丙線", &[])];
+    let cases = [
+        Case {
+            name: "明寫",
+            lines: ALL,
+            src: Some("甲線"),
+            project: None,
+            given: Some("丙線"),
+            want: Ok("丙線"),
+        },
+        Case {
+            name: "接得到",
+            lines: ALL,
+            src: Some("丙線"),
+            project: None,
+            given: None,
+            want: Ok("丙線"),
+        },
+        Case {
+            name: "選了另一個專案",
+            lines: ALL,
+            src: Some("丙線"),
+            project: Some("other"),
+            given: None,
+            want: Ok("乙線"),
+        },
+        Case {
+            name: "專案唯一",
+            lines: ALL,
+            src: None,
+            project: None,
+            given: None,
+            want: Ok("甲線"),
+        },
+        Case {
+            name: "認不出",
+            lines: &[("丙線", &[])],
+            src: None,
+            project: None,
+            given: None,
+            want: Err("主線"),
+        },
+    ];
+    for c in cases {
+        let t = rig(&format!("mainline-{}", c.name));
+        t.publish(CODE);
+        t.publish(&small());
+        let other = foreman::store::Project {
+            name: "other".to_string(),
+            path: "/work/other".to_string(),
+            ..leftovers_common::project()
+        };
+        t.h.set_project(other, By::Cli).unwrap();
+        store_common::mark_checked(&t.db, "foreman");
+        store_common::mark_checked(&t.db, "other");
+        let src = t.done_with("第一件", vec![seen("測試拿秒數判斷")]);
+        for (line, projects) in c.lines {
+            let words = |s: &str| foreman::store::Words::new(s).unwrap();
+            let act = foreman::store::MainlineSet {
+                name: words(line),
+                projects: projects.iter().map(|p| words(p)).collect(),
+                olds: Vec::new(),
+            };
+            t.h.set_mainline(act).unwrap();
+        }
+        // 登記時會替沒有主線的工作補上專案那條：照這一列要的改回來。
+        let conn = rusqlite::Connection::open(&t.db).unwrap();
+        let sql = "UPDATE jobs SET stream = ?1, version = version + 1 WHERE id = ?2";
+        conn.execute(sql, rusqlite::params![c.src, src]).unwrap();
+        let id = t.items()[0].id;
+        let got = t.act(PreventWrite::Check {
+            item: id,
+            rev: None,
+            project: c.project.map(str::to_string),
+            mainline: c.given.map(str::to_string),
+        });
+        match c.want {
+            Ok(line) => {
+                let job = got.unwrap().opened.expect("沒開工作");
+                assert_eq!(t.row(job).stream.as_deref(), Some(line), "{}", c.name);
+            }
+            Err(says) => {
+                let why = refused(got);
+                assert!(why.contains(says), "{}：{why}", c.name);
+                let item = t.item(id);
+                assert_eq!(
+                    (item.state.as_str(), item.became),
+                    ("open", None),
+                    "{}",
+                    c.name
+                );
+            }
+        }
+    }
+    // 寫成規則（只跟一個專案有關、開小修）走同一條：明寫的照收。
+    let (t, id) = ready("mainline-rule");
+    let words = |s: &str| foreman::store::Words::new(s).unwrap();
+    for (line, projects) in [("甲線", vec![words("foreman")]), ("丙線", Vec::new())] {
+        let act = foreman::store::MainlineSet {
+            name: words(line),
+            projects,
+            olds: Vec::new(),
+        };
+        t.h.set_mainline(act).unwrap();
+    }
+    let done = t.act(PreventWrite::Rule {
+        item: id,
+        rev: None,
+        text: "測試不准拿秒數判斷對錯".to_string(),
+        at: RuleAt::Project(None),
+        mainline: Some("丙線".to_string()),
+    });
+    let job = done.unwrap().opened.expect("沒開小修");
+    assert_eq!(t.row(job).stream.as_deref(), Some("丙線"));
+}
+
 /// 寫計畫那格漏寫一定要有的那條：請它補一次，補了就過、補完還沒有就停住；照抄的放過，像提交編號的字也不叫它改。
 fn the_plan_step_cannot_drop_the_proof_line() {
     let must = [CHECK_MUST.to_string()];
@@ -228,6 +356,7 @@ fn shared_rule_is_in_every_order() {
         };
         let id = act(add).added[0].item;
         act(PreventWrite::Rule {
+            mainline: None,
             item: id,
             rev: None,
             text: text.to_string(),

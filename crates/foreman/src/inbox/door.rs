@@ -22,9 +22,9 @@ use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, BriefAct, By, ChoreDrop, ChoreDropped,
     DropTrial, Dropped, EditAct, JobId, LookAct, MainlineDone, MainlineSet, MoveAct, NewJob,
-    PickAct, PreventAct, PreventDone, Project, Publish, Published, RearrangeAct, SeenWrite, SettleAct, Settled, SettledDone,
-    SettledLine, SettledWrite, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
-    Words,
+    PickAct, PreventAct, PreventDone, Project, Publish, Published, RearrangeAct, SeenWrite,
+    SettleAct, Settled, SettledDone, SettledLine, SettledWrite, StoreError, SwitchAct, SwitchBack,
+    TakeBackAct, TookBack, UndoAct, Words,
 };
 use crate::typed;
 use crate::web::pair::PairCode;

@@ -77,7 +77,6 @@ use super::chat::{self, Chat, Talker};
 use super::collect::{self, Collector, Counts};
 use super::compare;
 use super::decoy;
-use super::prevent;
 use super::gave::{self, Gave};
 use super::helpers::Helpers;
 use super::launch::{Launcher, Talk, new_talk_id, pick};
@@ -89,6 +88,7 @@ use super::message::{
 };
 use super::parts;
 use super::polish;
+use super::prevent;
 use super::proof;
 use super::quote;
 use super::sort;

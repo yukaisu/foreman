@@ -12,7 +12,12 @@ use serde_json::Value;
 /// B98 是「沒補答到」的兩個（`check` 帶 `{owed}`）。辨認按鍵與防連按都看按鈕加動作。
 pub const ROWS: &[Outer] = &[
     row("B97", "prevent_check", &["item", "rev"], &["project"]),
-    row("B97", "prevent_rule", &["item", "rev"], &["text", "at", "project"]),
+    row(
+        "B97",
+        "prevent_rule",
+        &["item", "rev"],
+        &["text", "at", "project"],
+    ),
     row("B97", "prevent_no", &["item", "rev"], &["why"]),
     row("B97", "prevent_back", &["item", "rev"], &[]),
     row("B98", "prevent_again", &["owed"], &[]),
@@ -63,10 +68,16 @@ fn read(action: &str, check: &Value, input: &Value) -> Option<PreventWrite> {
     let (item, rev) = (check["item"].as_i64()?, Some(check["rev"].as_i64()?));
     let project = text("project").filter(|p| !p.is_empty());
     Some(match action {
-        "prevent_check" => PreventWrite::Check { item, rev, project },
+        "prevent_check" => PreventWrite::Check {
+            item,
+            rev,
+            project,
+            mainline: None,
+        },
         "prevent_rule" => PreventWrite::Rule {
             item,
             rev,
+            mainline: None,
             text: text("text")?,
             at: match input["at"].as_str()? {
                 "all" => RuleAt::All,

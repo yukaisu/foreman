@@ -156,7 +156,10 @@ fn no_answer_does_not_pass() {
         let row = page_row(&t, job);
         assert_eq!(row["you"]["detail"]["skip"], "handoff", "{name}");
         assert_eq!(row["buttons"]["B82"]["can"], true, "{name}：按得到跳過");
-        assert!(!row["buttons"]["B23"].is_object(), "{name}：合併過的不給放棄");
+        assert!(
+            !row["buttons"]["B23"].is_object(),
+            "{name}：合併過的不給放棄"
+        );
     }
     // 真的工人：第一輪沒答，在同一段對話請它補一次。
     let bare = json!({"leftovers": []});
@@ -191,7 +194,12 @@ fn no_answer_does_not_pass() {
         let_through: true,
         ..OrderPrevent::default()
     };
-    let (f, asked) = worked("let-through", lets, &bare, &json!({"leftovers": [], "x": 1}));
+    let (f, asked) = worked(
+        "let-through",
+        lets,
+        &bare,
+        &json!({"leftovers": [], "x": 1}),
+    );
     assert!(!asked.is_empty(), "照收之前也要先請它補一次");
     assert_eq!(f.outcome, Outcome::Passed { children: None });
     assert!(f.prevent.is_some_and(|p| p.gave_up && p.items.is_empty()));
@@ -256,7 +264,11 @@ fn skipping_goes_to_the_background() {
                 t.pass(job, Gave::default()).unwrap();
             }
             let left = t.reader().leftovers(job).unwrap();
-            assert!(left[0].what.contains("交接沒寫成"), "{name}：{}", left[0].what);
+            assert!(
+                left[0].what.contains("交接沒寫成"),
+                "{name}：{}",
+                left[0].what
+            );
             t.h.settle(foreman::store::SettleAct {
                 item: left[0].id,
                 how: foreman::store::SettleHow::Done {

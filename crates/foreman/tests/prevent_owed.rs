@@ -88,6 +88,37 @@ fn never_started_is_not_asked() {
     assert_eq!(state(&t, job).as_deref(), Some("todo"));
 }
 
+/// 補答接被補答那件的主線；認不出主線不會自己好，直接列進「沒補答到」、寫原因，不每 10 分鐘重試。
+/// 補登主線後按〔再補答一次〕就開得出來。
+#[test]
+fn no_mainline_is_listed_not_retried() {
+    let mut t = rig("no-mainline");
+    let job = t.open(FLOW, "匯出的欄名寫錯");
+    t.drop_why(job, "改用別的做法");
+    let words = |s: &str| foreman::store::Words::new(s).unwrap();
+    let line = |name: &str, projects: Vec<foreman::store::Words>| foreman::store::MainlineSet {
+        name: words(name),
+        projects,
+        olds: Vec::new(),
+    };
+    // 登記了一條、專案沒對到：那件沒有主線，專案也找不到。
+    t.h.set_mainline(line("丙線", Vec::new())).unwrap();
+    assert_eq!(ask(&mut t), None, "認不出主線不該開");
+    assert_eq!(state(&t, job).as_deref(), Some("failed"));
+    let listed = t.reader().prevent_failed().unwrap();
+    assert_eq!(listed[0].job, job);
+    let why = listed[0].why.clone().unwrap();
+    assert!(why.contains("認不出主線"), "{why}");
+    t.now += 60 * 60 * 1000;
+    assert_eq!(ask(&mut t), None, "過了一小時也不自己重試");
+    // 補登專案那條、按〔再補答一次〕：開得出來，掛在那條。
+    t.h.set_mainline(line("甲線", vec![words("foreman")]))
+        .unwrap();
+    t.act(PreventWrite::Again { job }).unwrap();
+    let again = ask(&mut t).expect("補登主線後沒再問");
+    assert_eq!(t.row(again).stream.as_deref(), Some("甲線"));
+}
+
 #[test]
 fn failed_twice_stays_listed() {
     let mut t = rig("failed");

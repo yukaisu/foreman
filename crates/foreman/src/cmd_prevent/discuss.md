@@ -11,8 +11,8 @@
    - 拆開一次：`{foreman} prevent split <那一次的編號>`
 3. 一則訊息列完要他決定的每一筆，次數多的在前。每筆三句：發生過什麼（幾次、哪裡）、不防會怎樣、你建議哪一種與為什麼。用沒參與過的人聽得懂的話。最後說：「只要講要改的，其他我照建議做」。
 4. 他回了才記。`--said` 抄他的原話，一字不改；沒有他的原話不收，畫面上會標「AI 代你記的」：
-   - 做成檢查：`{foreman} prevent decide <筆號> --check --said "他的原話"`；不是只在一個專案發生的，加 `--project <專案>`
-   - 只有一個專案用得到的規則：`{foreman} prevent decide <筆號> --rule "那一句" --at project --said "他的原話"`；要選專案時加 `--project <專案>`
+   - 做成檢查：`{foreman} prevent decide <筆號> --check --said "他的原話"`；不是只在一個專案發生的，加 `--project <專案>`；印「認不出主線」時問他掛哪條，加 `--mainline <主線>`
+   - 只有一個專案用得到的規則：`{foreman} prevent decide <筆號> --rule "那一句" --at project --said "他的原話"`；要選專案時加 `--project <專案>`，認不出主線時同上加 `--mainline <主線>`
    - 每個專案都用得到的規則：`{foreman} prevent decide <筆號> --rule "那一句" --at all --said "他的原話"`
    - 不要：`{foreman} prevent decide <筆號> --no "為什麼" --said "他的原話"`
    - 跟已經決定過的那筆是同一種事，不用再決定一次：`{foreman} prevent merge <筆號> --into <決定過的筆號> --said "他的原話"`

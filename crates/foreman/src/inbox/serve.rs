@@ -32,9 +32,8 @@ use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
     ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, BriefAct, By,
     ChoreDrop, ChoreDropped, Dropped, EditAct, JobId, LookAct, MainlineDone, MoveAct, PickAct,
-    PreventAct, PreventDone,
-    Published, RearrangeAct, SeenWrite, SettleAct, Settled, SettledDone, SettledWrite, StoreError,
-    SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
+    PreventAct, PreventDone, Published, RearrangeAct, SeenWrite, SettleAct, Settled, SettledDone,
+    SettledWrite, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
 };
 use crate::typed;
 use crate::web::pair::{PairCode, Pairing};

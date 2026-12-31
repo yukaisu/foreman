@@ -58,16 +58,21 @@ pub enum RuleAt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum PreventWrite {
+    /// `mainline`：開出來的工作掛哪條主線；沒給照 `stream_for` 的順序取。
     Check {
         item: i64,
         rev: Option<i64>,
         project: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mainline: Option<String>,
     },
     Rule {
         item: i64,
         rev: Option<i64>,
         text: String,
         at: RuleAt,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mainline: Option<String>,
     },
     No {
         item: i64,
@@ -348,15 +353,17 @@ pub(in crate::store) fn open_ask(
     snapshot: Snapshot,
 ) -> Result<Option<JobId>, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let sql = "SELECT j.project, j.title FROM prevent_owed o JOIN jobs j ON j.id = o.job_id \
+    let sql = "SELECT j.project, j.title, j.stream FROM prevent_owed o JOIN jobs j ON j.id = o.job_id \
          WHERE o.job_id = ?1 AND o.state = 'todo' \
          AND NOT EXISTS (SELECT 1 FROM prevent_owed WHERE state = 'running')";
-    let found: Option<(String, String)> = tx
-        .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+    let found: Option<(String, String, Option<String>)> = tx
+        .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
-    let Some((project, title)) = found else {
+    let Some((project, title, stream)) = found else {
         return Ok(None);
     };
+    // 補答接被補答那件自己的主線；那條後來不在了，交給 `write_job` 照專案找。
+    let stream = super::mainline::inherited(&tx, stream.as_deref())?;
     let new = NewJob {
         project,
         title: format!("補問以後怎麼防：{title}"),
@@ -366,7 +373,7 @@ pub(in crate::store) fn open_ask(
         not_before: None,
         moved_from: None,
         opening: Opening::StartNow,
-        stream: None,
+        stream,
         by: By::Program,
         brief: Brief {
             purpose: Words::new("這件工作結束了，還沒回答以後怎麼防同樣的錯：補上。"),
@@ -374,7 +381,20 @@ pub(in crate::store) fn open_ask(
             ..Brief::default()
         },
     };
-    let ask = crate::store::writer::insert_job_in(&tx, now, &new)?;
+    let ask = match crate::store::writer::insert_job_in(&tx, now, &new) {
+        // 認不出主線不會自己好：記成補不到、列進「沒補答到」，不每 10 分鐘重試。
+        // 拿掉這段 tests/prevent_owed.rs 的 `no_mainline_is_listed_not_retried` 會紅。
+        Err(e @ StoreError::NoMainline { .. }) => {
+            let why = format!("認不出主線，開不了補答：{e}");
+            tx.execute(
+                "UPDATE prevent_owed SET state = 'failed', why = ?1, at = ?2 WHERE job_id = ?3",
+                params![why, now, job],
+            )?;
+            tx.commit()?;
+            return Ok(None);
+        }
+        other => other?,
+    };
     tx.execute(
         "UPDATE prevent_owed SET state = 'running', ask_job = ?1, at = ?2 WHERE job_id = ?3",
         params![ask, now, job],
@@ -717,10 +737,16 @@ pub(in crate::store) fn write(
         added: Vec::new(),
     };
     let done = match &act.what {
-        PreventWrite::Check { item, rev, project } => {
+        PreventWrite::Check {
+            item,
+            rev,
+            project,
+            mainline,
+        } => {
             let i = to_decide(&tx, *item, *rev)?;
             let project = project_for(&tx, i.id, project.as_deref())?;
-            let job = open_check(&tx, now, &i, &project, act.by)?;
+            let stream = stream_for(&tx, i.id, &project, mainline.as_deref())?;
+            let job = open_check(&tx, now, &i, (&project, stream), act.by)?;
             let set = "state = 'job', became_job = ?2, must = ?3, project = ?4, text = NULL, rule_at = NULL";
             decide(&tx, now, act, i.id, set, &[&job, &CHECK_MUST, &project])?;
             one(i, Some(job))
@@ -730,6 +756,7 @@ pub(in crate::store) fn write(
             rev,
             text,
             at,
+            mainline,
         } => {
             let i = to_decide(&tx, *item, *rev)?;
             let text = rule_line(text).or_else(no)?;
@@ -742,7 +769,8 @@ pub(in crate::store) fn write(
                 RuleAt::Project(project) => {
                     let project = project_for(&tx, i.id, project.as_deref())?;
                     let must = rule_must(&text);
-                    let job = open_rule(&tx, now, &i, &project, &text, act.by)?;
+                    let stream = stream_for(&tx, i.id, &project, mainline.as_deref())?;
+                    let job = open_rule(&tx, now, &i, (&project, stream), &text, act.by)?;
                     let set = "state = 'job', became_job = ?2, must = ?3, project = ?4, text = ?5, rule_at = 'project'";
                     decide(&tx, now, act, i.id, set, &[&job, &must, &project, &text])?;
                     one(i, Some(job))
@@ -919,7 +947,7 @@ fn open_check(
     tx: &Transaction,
     now: Millis,
     i: &Item,
-    project: &str,
+    (project, stream): (&str, Option<Words>),
     by: By,
 ) -> Result<JobId, StoreError> {
     let last = last_seen(tx, i.id)?;
@@ -935,7 +963,7 @@ fn open_check(
     open(
         tx,
         now,
-        (project, by),
+        (project, stream, by),
         CHECK_TABLE,
         format!("做成檢查：{}", i.title),
         (&purpose, &about),
@@ -948,7 +976,7 @@ fn open_rule(
     tx: &Transaction,
     now: Millis,
     i: &Item,
-    project: &str,
+    (project, stream): (&str, Option<Words>),
     text: &str,
     by: By,
 ) -> Result<JobId, StoreError> {
@@ -963,13 +991,33 @@ fn open_rule(
     open(
         tx,
         now,
-        (project, by),
+        (project, stream, by),
         table,
         format!("寫成規則：{}", i.title),
         (&purpose, &about),
         last.job,
         &must,
     )
+}
+
+/// 開出來的工作掛哪條主線，照 `mainline::pick` 的先後：明寫的；這一筆在選定專案最近一次發生的那件的
+/// （跨專案的那筆只看選定專案的那幾次）；都沒有留空，交給 `write_job` 的 `settle` 用專案唯一的那條。
+/// 都認不出來時 `settle` 回 `NoMainline`，`open` 把它當成開不了、整筆不寫、原因回給畫面。
+fn stream_for(
+    tx: &Transaction,
+    item: i64,
+    project: &str,
+    given: Option<&str>,
+) -> Result<Option<Words>, StoreError> {
+    if let Some(name) = given {
+        return Ok(Words::new(name));
+    }
+    let sql = "SELECT j.stream FROM prevent_seen s JOIN jobs j ON j.id = s.job_id \
+         WHERE s.item_id = ?1 AND s.project = ?2 ORDER BY s.at DESC, s.id DESC LIMIT 1";
+    let stream: Option<Option<String>> = tx
+        .query_row(sql, params![item, project], |r| r.get(0))
+        .optional()?;
+    super::mainline::inherited(tx, stream.flatten().as_deref())
 }
 
 fn tidy(text: &str) -> &str {
@@ -981,7 +1029,7 @@ fn tidy(text: &str) -> &str {
 fn open(
     tx: &Transaction,
     now: Millis,
-    (project, by): (&str, By),
+    (project, stream, by): (&str, Option<Words>, By),
     table: &str,
     title: String,
     (purpose, about): (&str, &str),
@@ -1006,7 +1054,7 @@ fn open(
         not_before: None,
         moved_from: None,
         opening: Opening::StartNow,
-        stream: None,
+        stream,
         by,
         brief: Brief {
             purpose: Words::new(purpose),

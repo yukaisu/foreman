@@ -69,7 +69,7 @@ const WRITES: [&str; 7] = [
 
 /// 會開工作的地方：檔、有幾處、它的主線對不對由哪支測試守。多一處就在那支補一個情況，再來改這裡；
 /// 沒補的話，主線空白或看不出來時那條路會怎麼樣沒有人看過。
-const OPENS: [(&str, usize, &str); 13] = [
+const OPENS: [(&str, usize, &str); 14] = [
     ("cmd_board/import.rs", 1, "cli_board.rs"),
     ("cmd_claude_check.rs", 1, "用自己的暫存資料檔，沒有主線"),
     ("cmd_job/new.rs", 1, "mainline_ways.rs"),
@@ -80,6 +80,11 @@ const OPENS: [(&str, usize, &str); 13] = [
     ("store/lane.rs", 2, "mainline_ways.rs"),
     ("store/lead_add.rs", 1, "mainline_ways.rs"),
     ("store/leftovers.rs", 1, "mainline_ways.rs"),
+    (
+        "store/prevent.rs",
+        2,
+        "做成檢查與寫成規則：prevent_decide.rs；補答：prevent_owed.rs",
+    ),
     ("store/reopen.rs", 1, "mainline_ways.rs"),
     ("store/writer.rs", 1, "mainline_ways.rs"),
     (

@@ -240,10 +240,11 @@ fn read_file(file: &std::path::Path) -> Result<Vec<SeenNew>, String> {
 
 /// 讀參數。每個旗標只准一次。
 fn parse(args: &[OsString]) -> Result<(Cmd, Option<PathBuf>), String> {
-    const FLAGS: [&str; 10] = [
+    const FLAGS: [&str; 11] = [
         "--db",
         "--file",
         "--project",
+        "--mainline",
         "--rule",
         "--at",
         "--no",
@@ -282,7 +283,15 @@ fn parse(args: &[OsString]) -> Result<(Cmd, Option<PathBuf>), String> {
     let allowed: &[&str] = match sub.as_str() {
         "list" => &["--decided"],
         "add" => &["--file"],
-        "decide" => &["--check", "--project", "--rule", "--at", "--no", "--said"],
+        "decide" => &[
+            "--check",
+            "--project",
+            "--mainline",
+            "--rule",
+            "--at",
+            "--no",
+            "--said",
+        ],
         "back" | "waive" => &["--said"],
         "merge" => &["--into", "--said"],
         "show" | "discuss" | "split" | "again" => &[],
@@ -363,21 +372,28 @@ fn decision(item: i64, text: &dyn Fn(&str) -> Option<String>) -> Result<PreventW
             item,
             rev,
             project: text("--project"),
+            mainline: text("--mainline"),
         }),
         (None, Some(rule), None) => {
             let at = match (text("--at").as_deref(), text("--project")) {
-                (Some("all"), None) => RuleAt::All,
+                // 每個專案都用得到的不開工作，沒有主線可掛。
+                (Some("all"), None) if text("--mainline").is_none() => RuleAt::All,
                 (Some("project"), project) => RuleAt::Project(project),
-                _ => return Err("--rule 要一起給 --at project（可加 --project 哪個專案）或 --at all（每個專案都用得到）".to_string()),
+                _ => return Err("--rule 要一起給 --at project（可加 --project 哪個專案、--mainline 掛哪條主線）或 --at all（每個專案都用得到，不收 --project、--mainline）".to_string()),
             };
             Ok(PreventWrite::Rule {
                 item,
                 rev,
                 text: rule,
                 at,
+                mainline: text("--mainline"),
             })
         }
-        (None, None, Some(why)) if text("--at").is_none() && text("--project").is_none() => {
+        (None, None, Some(why))
+            if text("--at").is_none()
+                && text("--project").is_none()
+                && text("--mainline").is_none() =>
+        {
             Ok(PreventWrite::No { item, rev, why })
         }
         _ => Err("prevent decide 要給 --check、--rule <那一句>、--no <理由> 其中一個".to_string()),

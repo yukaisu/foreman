@@ -274,6 +274,7 @@ impl More for T {
 
     fn check(&self, item: i64) -> Result<PreventDone, StoreError> {
         self.act(PreventWrite::Check {
+            mainline: None,
             item,
             rev: None,
             project: None,
@@ -282,6 +283,7 @@ impl More for T {
 
     fn rule(&self, item: i64, text: &str, at: RuleAt) -> Result<PreventDone, StoreError> {
         self.act(PreventWrite::Rule {
+            mainline: None,
             item,
             rev: None,
             text: text.to_string(),

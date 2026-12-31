@@ -31,8 +31,8 @@ use crate::store::SettledLine;
 use crate::store::schema;
 use crate::store::sorted::SortLine;
 use crate::store::{
-    BlockWrite, Brief, DropTrial, Edit, JobId, MainlineSet, Millis, Move, NewJob, Opening, PreventWrite,
-    Project,    Publish, Rearrange, SettleHow, StoreError, SwitchHow, Words,
+    BlockWrite, Brief, DropTrial, Edit, JobId, MainlineSet, Millis, Move, NewJob, Opening,
+    PreventWrite, Project, Publish, Rearrange, SettleHow, StoreError, SwitchHow, Words,
 };
 use crate::who::Kind;
 use foreman_core::snapshot::Snapshot;
