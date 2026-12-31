@@ -62,6 +62,8 @@ fn stop_answer_and_cell() {
                     Answer::Again,
                     if why_name == "不過" && cell == "ai" {
                         Plan::Wait(Hold::AiFailed)
+                    } else if why_name == "不過" && cell == "merge" {
+                        Plan::Wait(Hold::MergeFailed)
                     } else {
                         Plan::Again
                     },
@@ -187,6 +189,7 @@ fn hold_codes_are_pinned() {
         (Hold::NotThisWeek, "not_this_week"),
         (Hold::AiFailed, "ai_failed"),
         (Hold::MergeNotPressed, "merge_not_pressed"),
+        (Hold::MergeFailed, "merge_failed"),
     ];
     assert_eq!(
         want.len(),

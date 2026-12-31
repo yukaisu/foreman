@@ -6,7 +6,10 @@
 //! - AI 格子判「不過」不重跑：那是那一格的 AI 自己判的結果，重跑等於換一個 AI 再判一次，可能把該擋的放過去。
 //!   狀態機（`decide` 收 `Recover` 那段）自己也擋一次，從別的入口送也不收。
 //! - 不該動的檔變了、一個測試都沒跑到（含全部跳過）、這一格自動重跑過一次、不在本週或沒按過開始：不管查到什麼都等。
-//! - 合併那格只在使用者本人按過〔合併〕的就是現在這一版時才重跑。
+//! - 合併那格只在使用者本人按過〔合併〕的就是現在這一版時才重跑；停在「不過」不重跑：合併前那兩道擋照「按重試退回哪一格」
+//!   判會不會合進去，退回點跨過合併關卡時會判成不會合而放行，程式重跑卻是直接重做合併。
+//! - 每格最多自動重跑一次：再停多半不是碰巧，不再讓查的 AI 判第二次。使用者本人按過回答才重算；
+//!   要放寬先看巡查紀錄裡「自動重跑後又停、再跑一次就過」的有幾次。
 //! - `match` 都不寫萬用分支：多一種停下原因、格子種類就編不過，逼人決定那一種要不要自己動手。
 
 use crate::decide::{Status, Why};
@@ -68,10 +71,12 @@ pub enum Hold {
     AiFailed,
     /// 合併那格，使用者本人沒按過現在這一版的〔合併〕。
     MergeNotPressed,
+    /// 合併那格判不過。
+    MergeFailed,
 }
 
 impl Hold {
-    pub const ALL: [Hold; 9] = [
+    pub const ALL: [Hold; 10] = [
         Hold::NotAStop,
         Hold::ToolsChanged,
         Hold::NoTests,
@@ -81,6 +86,7 @@ impl Hold {
         Hold::NotThisWeek,
         Hold::AiFailed,
         Hold::MergeNotPressed,
+        Hold::MergeFailed,
     ];
 
     /// 存進資料檔（`checkups.action_why`）的英文代號，網頁與指令照它印字；`tests/recover_rules.rs` 釘著每一種。
@@ -95,6 +101,7 @@ impl Hold {
             Hold::NotThisWeek => "not_this_week",
             Hold::AiFailed => "ai_failed",
             Hold::MergeNotPressed => "merge_not_pressed",
+            Hold::MergeFailed => "merge_failed",
         }
     }
 
@@ -142,6 +149,7 @@ pub fn plan(table: &Table, status: &Status, answer: Answer, seen: &Seen) -> Plan
             Answer::Again if !seen.may_go => Hold::NotThisWeek,
             Answer::Again if ai_failed(body, why) => Hold::AiFailed,
             Answer::Again if merge && !seen.merge_pressed => Hold::MergeNotPressed,
+            Answer::Again if merge && matches!(why, Why::Failed { .. }) => Hold::MergeFailed,
             Answer::Again => return Plan::Again,
         }
     };

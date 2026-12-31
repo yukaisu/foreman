@@ -10,8 +10,8 @@
 use crate::checkup_flow::{AI1, MERGE1, Rig, quick, rig};
 use foreman::store::checkup::{Action, Checkup, REFUSED};
 use foreman::store::read::Reader;
-use foreman::store::{Act, Actor, JobId};
-use foreman_core::decide::{Event, Note, Status};
+use foreman::store::{Act, Actor, JobId, StoreError};
+use foreman_core::decide::{Event, Note, Refusal, Status};
 use foreman_core::recover::Hold;
 use store_common::send;
 
@@ -81,7 +81,14 @@ fn again_reruns_once_until_you_press() {
     let seen = r.status(job).1;
     let how = foreman_core::decide::Recover::Again;
     let by_hand = Event::Recover { run: second, how };
-    assert!(send(&r.h, job, by_hand, Actor::Cli { seen }).is_err());
+    let got = send(&r.h, job, by_hand, Actor::Cli { seen });
+    assert!(
+        matches!(got, Err(StoreError::Refused(Refusal::NotNow))),
+        "{got:?}"
+    );
+    // 程式自己送的重試不算你按過：再停照樣等你。
+    send(&r.h, job, Event::Retry { run: second }, Actor::Program).unwrap();
+    let second = r.broke(job, r.running(job), false);
     let code = Hold::DoneOnce.code();
     assert_eq!(
         did(&r.judged(job, second, AGAIN)),

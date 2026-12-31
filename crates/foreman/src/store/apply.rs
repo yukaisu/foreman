@@ -611,7 +611,6 @@ fn returned_at_gate(
     Ok(Some((state, Event::Reject { run, note })))
 }
 
-/// 這件現在按核准或重試會不會直接合進去（`merges_next`）。狀態或表讀不回來回 `false`（理由見 `unseen_merge`）。
 /// 停在合併那格時，這件事會讓它往下走：你按的核准、重試，程式照查到的答案重跑（拿掉 `Recover` 那支 recover_flow 紅）。
 fn sends_on(event: &Event) -> bool {
     matches!(
@@ -620,6 +619,7 @@ fn sends_on(event: &Event) -> bool {
     )
 }
 
+/// 這件現在按核准或重試會不會直接合進去（`merges_next`）。狀態或表讀不回來回 `false`（理由見 `unseen_merge`）。
 fn merging(tx: &Transaction, row: &Loaded) -> Result<bool, StoreError> {
     let (table, job) = match thaw(tx, row) {
         Ok(both) => both,

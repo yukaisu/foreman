@@ -454,12 +454,11 @@ fn seen(
 }
 
 /// 這一格自動重跑過、之後使用者本人沒按過核准、退回（含送回去修）、重試、補資料。
-/// 換版會重編格子序號：換版那筆之前的不看（換版後每格最多再多一次）。
+/// 換版會重編格子序號，換版前的那一筆可能對到別格：只會多等你，不會多重跑，所以不切。
 fn done_once(tx: &Transaction, job: JobId, step: usize) -> Result<bool, StoreError> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM history r WHERE r.job_id = ?1 AND r.kind = 'recovered' \
            AND json_extract(r.note, '$.step') = ?2 \
-           AND r.seq > coalesce((SELECT max(seq) FROM history WHERE job_id = ?1 AND kind = 'table_switched'), 0) \
            AND NOT EXISTS (SELECT 1 FROM history y WHERE y.job_id = ?1 AND y.seq > r.seq \
              AND y.actor <> 'program' AND y.kind IN ('approved', 'rejected', 'retried', 'fact_given')))",
         params![job, to_i64(step)],
