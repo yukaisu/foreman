@@ -415,7 +415,7 @@ impl T {
     pub fn gave(&self, job: JobId, run: u64, list: impl IntoIterator<Item = SaidLeftover>) {
         let gave = Gave {
             leftovers: Some(list.into_iter().collect()),
-            prevent: Some(super::store_common::no_lesson()),
+            prevent: Some(Box::new(super::store_common::no_lesson())),
             ..Gave::default()
         };
         let act = Act::new(job, passed(run, None), Actor::Program);

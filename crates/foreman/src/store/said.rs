@@ -73,7 +73,7 @@ pub struct Gave {
     /// AI 停下來問你的題，照問的順序：那次執行收尾成 `asked` 時一題寫成 `questions` 一列（`apply.rs` 的 `write_said`）。
     pub questions: Vec<SaidQuestion>,
     /// 以後怎麼防同樣的錯。`None` 是沒交：該問的那格說「過」時整筆拒絕（`prevent.rs` 的 `save`）。
-    pub prevent: Option<super::prevent_rows::Prevented>,
+    pub prevent: Option<Box<super::prevent_rows::Prevented>>,
     /// AI 說「不過」那次的逐條結果；說「過」的跟著事件走（`Event::Passed` 的 `report`），這裡是空的。
     pub judged: Option<Judged>,
     /// 審查的 AI 把使用者說過的話分成哪一種（`sorted::from_review`），過不過都存。

@@ -1955,7 +1955,7 @@ fn write_said(
         leftovers::save(tx, now, (job, run), result == "passed", gave)?;
     }
     if result == "passed" && prevent::asks_here(&table, at) {
-        prevent::save(tx, now, (job, run), &table, gave.prevent.as_ref())?;
+        prevent::save(tx, now, (job, run), &table, gave.prevent.as_deref())?;
     }
     if result == "passed" && leftovers::first_ai(&table) == usize::try_from(step).ok() {
         leftovers::save_check(tx, job, entry == 1, gave.start_check.as_ref())?;

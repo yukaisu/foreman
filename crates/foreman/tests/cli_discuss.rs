@@ -369,7 +369,7 @@ fn a_finished_job_prints_what_the_handoff_said() {
             "## 做了什麼\n  - 手機\u{1b}[31m沒試".to_string(),
         )],
         leftovers: Some(Vec::new()),
-        prevent: Some(store_common::no_lesson()),
+        prevent: Some(Box::new(store_common::no_lesson())),
         ..Gave::default()
     };
     t.h.apply(Act {

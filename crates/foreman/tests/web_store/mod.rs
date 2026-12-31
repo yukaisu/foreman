@@ -1108,7 +1108,7 @@ impl World {
         let id = self.open_with(key, title, WRAP_FLOW, true, edit);
         let said = Some(Said::Gave(Gave {
             leftovers: Some(list),
-            prevent: Some(super::store_common::no_lesson()),
+            prevent: Some(Box::new(super::store_common::no_lesson())),
             ..Gave::default()
         }));
         let event = passed(self.run(id), None);
@@ -1142,7 +1142,7 @@ impl World {
             if key.starts_with("cleanup_") && key != "cleanup_unmerged_bare" {
                 let said = Some(Said::Gave(Gave {
                     leftovers: Some(vec![left("說明頁的截圖要重拍", "you", "照新畫面重拍")]),
-                    prevent: Some(super::store_common::no_lesson()),
+                    prevent: Some(Box::new(super::store_common::no_lesson())),
                     ..Gave::default()
                 }));
                 let event = passed(self.run(id), None);

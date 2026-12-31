@@ -46,7 +46,7 @@ fn at_handoff(t: &T, table: &str) -> (JobId, Table, usize) {
         .table
         .steps
         .iter()
-        .position(|s| s.gives_leftovers())
+        .position(foreman_core::table::Step::gives_leftovers)
         .unwrap();
     let mut state: Job = t.row(job).job;
     let run = state.last_run + 1;
@@ -224,10 +224,10 @@ fn skipping_goes_to_the_background() {
         if table.no_changes {
             let gave_up = Gave {
                 leftovers: Some(Vec::new()),
-                prevent: Some(Prevented {
+                prevent: Some(Box::new(Prevented {
                     gave_up: true,
                     ..Prevented::default()
-                }),
+                })),
                 ..Gave::default()
             };
             t.pass(job, gave_up).unwrap();
@@ -286,7 +286,7 @@ fn skipping_goes_to_the_background() {
         t.pass(
             ask[0],
             Gave {
-                prevent: Some(no_lesson()),
+                prevent: Some(Box::new(no_lesson())),
                 ..Gave::default()
             },
         )

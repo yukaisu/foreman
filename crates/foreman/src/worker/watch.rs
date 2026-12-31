@@ -4999,11 +4999,11 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
         out.leftovers = form.leftovers.clone();
         // 以後怎麼防：工人查過、證據換成指得到的那份。派工單沒問的（舊版控制程式寫的）明講沒問，不然資料檔那層會當成沒交、一直拒絕。
         out.prevent = match &order.prevent {
-            Some(_) => finish.prevent.clone(),
-            None => Some(Prevented {
+            Some(_) => finish.prevent.clone().map(Box::new),
+            None => Some(Box::new(Prevented {
                 not_asked: true,
                 ..Prevented::default()
-            }),
+            })),
         };
         out.chores_done = form.chores_done.clone();
         out.chores_skipped = form.chores_skipped.clone();

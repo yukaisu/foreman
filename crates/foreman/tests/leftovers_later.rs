@@ -540,7 +540,7 @@ fn a_dropped_job_gives_back_what_it_was_doing() {
         let failed = |job: JobId, list: Vec<SaidLeftover>| {
             let gave = Gave {
                 leftovers: Some(list),
-                prevent: Some(store_common::no_lesson()),
+                prevent: Some(Box::new(store_common::no_lesson())),
                 ..Gave::default()
             };
             let reason = "寫不完".to_string();

@@ -427,7 +427,6 @@ pub fn wait_lock_released(db: &std::path::Path) {
 }
 
 /// 交接那格交的「以後怎麼防」：沒有值得防的。直接組交件結果餵資料檔的測試用它：沒交的話，說「過」整筆會被拒絕。
-#[allow(dead_code)]
 pub fn no_lesson() -> foreman::store::prevent_rows::Prevented {
     foreman::store::prevent_rows::Prevented {
         none_why: Some("測試用的假工作，步驟照腳本走，沒有會再犯的錯。".to_string()),

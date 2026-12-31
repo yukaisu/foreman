@@ -797,59 +797,7 @@ pub(in crate::store) fn write(
             reopen_item(&tx, now, i.id, "你拿回來重新決定", false)?;
             one(i, None)
         }
-        PreventWrite::Merge { from, into } => {
-            let (from, into) = (
-                picked_item(&tx, *from, None)?,
-                picked_item(&tx, *into, None)?,
-            );
-            if from.id == into.id {
-                return no("不能併進自己");
-            }
-            if from.state != "open" {
-                return no(format!(
-                    "第 {} 筆已經決定了，只有等你決定的能併進別筆",
-                    from.id
-                ));
-            }
-            // 又發生、等使用者重新決定的規則照舊附給每個 AI；併掉就悄悄沒了。拿掉 tests/prevent_items.rs 的 `merging_never_loses_a_decision` 會紅。
-            if from.rule_at.as_deref() == Some("all") {
-                return no(format!(
-                    "第 {} 筆的規則還附給每個 AI，併掉就沒有了：反過來把第 {} 筆併進第 {} 筆；第 {} 筆不能併的話，先請使用者重新決定第 {} 筆",
-                    from.id, into.id, from.id, into.id, from.id
-                ));
-            }
-            // 併進決定過的，等決定的那筆就跟著算決定了：等於替使用者決定。拿掉同一支測試會紅。
-            if into.state != "open" && act.editor && act.said.is_none() {
-                return no(format!(
-                    "第 {} 筆已經決定過了，併進去就不再等使用者決定：先跟他談，用 --said 附他的原話",
-                    into.id
-                ));
-            }
-            let last: Millis = tx.query_row(
-                "SELECT max(at) FROM prevent_seen WHERE item_id = ?1",
-                [from.id],
-                |r| r.get(0),
-            )?;
-            tx.execute(
-                "UPDATE prevent_seen SET item_id = ?1 WHERE item_id = ?2",
-                [into.id, from.id],
-            )?;
-            // 兩筆都在等的，從比較早的那筆開始算。
-            tx.execute(
-                "UPDATE prevent_items SET waiting_since = min(waiting_since, \
-                 (SELECT waiting_since FROM prevent_items WHERE id = ?2)) WHERE id = ?1 AND state = 'open'",
-                [into.id, from.id],
-            )?;
-            let said = act.said.as_ref().map(Words::as_str);
-            let by_editor = act.editor && said.is_some();
-            tx.execute(
-                "UPDATE prevent_items SET merged_into = ?1, said = ?3, by_editor = ?4, rev = rev + 1 WHERE id = ?2",
-                params![into.id, from.id, said, by_editor],
-            )?;
-            happened_again(&tx, now, &into, last)?;
-            refresh(&tx, into.id)?;
-            one(into, None)
-        }
+        PreventWrite::Merge { from, into } => one(merge_items(&tx, now, act, *from, *into)?, None),
         PreventWrite::Split { seen } => one(split(&tx, now, *seen)?, None),
         PreventWrite::Add { seen } => PreventDone {
             added: add(&tx, now, seen)?,
@@ -878,6 +826,64 @@ pub(in crate::store) fn write(
     };
     tx.commit()?;
     Ok(done)
+}
+
+/// 把 `from` 那筆的每一次併進 `into`（人按的〔併成一筆〕或編輯器裡的 AI 代下）。回併進去的那筆。
+fn merge_items(
+    tx: &Transaction,
+    now: Millis,
+    act: &PreventAct,
+    from: i64,
+    into: i64,
+) -> Result<Item, StoreError> {
+    let (from, into) = (picked_item(tx, from, None)?, picked_item(tx, into, None)?);
+    if from.id == into.id {
+        return no("不能併進自己");
+    }
+    if from.state != "open" {
+        return no(format!(
+            "第 {} 筆已經決定了，只有等你決定的能併進別筆",
+            from.id
+        ));
+    }
+    // 又發生、等使用者重新決定的規則照舊附給每個 AI；併掉就悄悄沒了。拿掉 tests/prevent_items.rs 的 `merging_never_loses_a_decision` 會紅。
+    if from.rule_at.as_deref() == Some("all") {
+        return no(format!(
+            "第 {} 筆的規則還附給每個 AI，併掉就沒有了：反過來把第 {} 筆併進第 {} 筆；第 {} 筆不能併的話，先請使用者重新決定第 {} 筆",
+            from.id, into.id, from.id, into.id, from.id
+        ));
+    }
+    // 併進決定過的，等決定的那筆就跟著算決定了：等於替使用者決定。拿掉同一支測試會紅。
+    if into.state != "open" && act.editor && act.said.is_none() {
+        return no(format!(
+            "第 {} 筆已經決定過了，併進去就不再等使用者決定：先跟他談，用 --said 附他的原話",
+            into.id
+        ));
+    }
+    let last: Millis = tx.query_row(
+        "SELECT max(at) FROM prevent_seen WHERE item_id = ?1",
+        [from.id],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "UPDATE prevent_seen SET item_id = ?1 WHERE item_id = ?2",
+        [into.id, from.id],
+    )?;
+    // 兩筆都在等的，從比較早的那筆開始算。
+    tx.execute(
+        "UPDATE prevent_items SET waiting_since = min(waiting_since, \
+         (SELECT waiting_since FROM prevent_items WHERE id = ?2)) WHERE id = ?1 AND state = 'open'",
+        [into.id, from.id],
+    )?;
+    let said = act.said.as_ref().map(Words::as_str);
+    let by_editor = act.editor && said.is_some();
+    tx.execute(
+        "UPDATE prevent_items SET merged_into = ?1, said = ?3, by_editor = ?4, rev = rev + 1 WHERE id = ?2",
+        params![into.id, from.id, said, by_editor],
+    )?;
+    happened_again(tx, now, &into, last)?;
+    refresh(tx, into.id)?;
+    Ok(into)
 }
 
 /// 補不到的那件的標題；不在那框裡的不收。
@@ -966,8 +972,7 @@ fn open_check(
         (project, stream, by),
         CHECK_TABLE,
         format!("做成檢查：{}", i.title),
-        (&purpose, &about),
-        last.job,
+        (&purpose, &about, last.job),
         CHECK_MUST,
     )
 }
@@ -994,8 +999,7 @@ fn open_rule(
         (project, stream, by),
         table,
         format!("寫成規則：{}", i.title),
-        (&purpose, &about),
-        last.job,
+        (&purpose, &about, last.job),
         &must,
     )
 }
@@ -1024,16 +1028,14 @@ fn tidy(text: &str) -> &str {
     leftovers::unstopped(text)
 }
 
-/// 開一件工作。開不成就整筆不寫，原因回給畫面。
-#[allow(clippy::too_many_arguments)]
+/// 開一件工作。開不成就整筆不寫，原因回給畫面。中間那組是卡片上的目標、說明與從哪一件來。
 fn open(
     tx: &Transaction,
     now: Millis,
     (project, stream, by): (&str, Option<Words>, By),
     table: &str,
     title: String,
-    (purpose, about): (&str, &str),
-    came_from: Option<JobId>,
+    (purpose, about, came_from): (&str, &str, Option<JobId>),
     must: &str,
 ) -> Result<JobId, StoreError> {
     if let Some(why) = problem(&[must.to_string()]) {

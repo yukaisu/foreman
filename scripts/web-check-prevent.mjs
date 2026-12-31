@@ -39,7 +39,8 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     const texts = (sel) => page.$$eval(sel, (els) => els.map((e) => e.textContent));
     const look = async (what, shot = null) => {
       await page.mouse.move(0, 0);
-      await page.waitForTimeout(200); // 顏色的過場做完再量
+      // 顏色的過場做完再量：等頁面上每一段過場都播完，不睡固定秒數。
+      await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
       const { hscroll, csp, findings } = await measure(page, MIN_PX);
       if (hscroll) r.bad.push(`${name} ${what}：橫向捲動`);
       for (const c of csp) r.bad.push(`${name} ${what}：安全設定攔截 ${c}`);
@@ -164,7 +165,8 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
       const fetched = ime.page.waitForResponse((r) => r.url().includes('api/panel'));
       await ime.page.evaluate(() => window.__events.dispatchEvent(new Event('changed')));
       await (await fetched).finished();
-      await ime.page.waitForTimeout(200); // 等的是不該發生的重畫，沒有訊號可以等
+      // 秒數證明沒發生：組字途中收到新資料，不該重畫換掉那一格
+      await ime.page.waitForTimeout(200);
       eq(`${which}：組字途中收到新資料，還是原本那一格`, await cell.evaluate((el) => el.__mine === true && el === document.activeElement), true);
       await compose('你');
       await cdp.send('Input.insertText', { text: '你' });

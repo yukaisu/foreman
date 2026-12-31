@@ -74,7 +74,7 @@ fn the_same_job_counts_once() {
     let give = |s: SeenNew| {
         let gave = foreman::store::said::Gave {
             leftovers: Some(vec![leftovers_common::item("要你選", "you")]),
-            prevent: Some(answers(vec![s])),
+            prevent: Some(Box::new(answers(vec![s]))),
             ..Default::default()
         };
         t.pass(job, gave).unwrap();
@@ -231,7 +231,7 @@ fn two_answers_landing_on_one_item_keep_both() {
         };
         let gave = foreman::store::said::Gave {
             leftovers: Some(vec![leftovers_common::item("要你選", "you")]),
-            prevent: Some(answers(vec![one(a, x), one(b, y)])),
+            prevent: Some(Box::new(answers(vec![one(a, x), one(b, y)]))),
             ..Default::default()
         };
         t.pass(job, gave).unwrap();

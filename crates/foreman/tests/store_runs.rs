@@ -1459,7 +1459,7 @@ fn t15b_a_handover_closes_as_passed_and_keeps_the_verdicts() {
         .unwrap();
         let gave = Gave {
             leftovers: Some(vec![left]),
-            prevent: Some(store_common::no_lesson()),
+            prevent: Some(Box::new(store_common::no_lesson())),
             ..Gave::default()
         };
         let report = Report {

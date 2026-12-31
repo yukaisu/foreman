@@ -163,7 +163,7 @@ impl T {
         self.h.apply(Act {
             said: Some(Said::Gave(Gave {
                 leftovers: list,
-                prevent: Some(store_common::no_lesson()),
+                prevent: Some(Box::new(store_common::no_lesson())),
                 ..Gave::default()
             })),
             ..Act::new(job, event, Actor::Program)

@@ -232,7 +232,7 @@ impl More for T {
     fn hand_over_lesson(&self, job: JobId, said: Prevented) {
         let gave = Gave {
             leftovers: Some(Vec::new()),
-            prevent: Some(said),
+            prevent: Some(Box::new(said)),
             ..Gave::default()
         };
         self.pass(job, gave).unwrap();

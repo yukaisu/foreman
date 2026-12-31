@@ -32,7 +32,7 @@ fn ask(t: &mut T) -> Option<JobId> {
 /// 補答的那件交 `said`、做完。
 fn told(t: &T, ask: JobId, said: Prevented) {
     let gave = Gave {
-        prevent: Some(said),
+        prevent: Some(Box::new(said)),
         ..Gave::default()
     };
     t.pass(ask, gave).unwrap();
@@ -233,7 +233,7 @@ fn every_shipped_table_is_asked_or_listed() {
         if asked(&table) {
             assert_eq!(handoff, !table.leads(), "{}", table.name);
         }
-        seen.push(table.name.clone());
+        seen.push(table.name);
     }
     assert!(
         NOT_ASKED.iter().all(|n| seen.iter().any(|s| s == n)),
@@ -304,7 +304,7 @@ fn merged_job_is_never_lost() {
     t.to_handoff(b);
     let gave = Gave {
         leftovers: Some(vec![leftovers_common::item("要你選", "you")]),
-        prevent: Some(no_lesson()),
+        prevent: Some(Box::new(no_lesson())),
         ..Gave::default()
     };
     t.pass(b, gave).unwrap();
@@ -441,7 +441,7 @@ fn forward(t: &T, job: JobId, how: usize) {
         Status::Running { step: 2, .. } if how == 0 => {
             let gave = Gave {
                 leftovers: Some(vec![leftovers_common::item("要你選", "you")]),
-                prevent: Some(no_lesson()),
+                prevent: Some(Box::new(no_lesson())),
                 ..Gave::default()
             };
             t.pass(job, gave).unwrap();
@@ -531,6 +531,7 @@ fn a_running_foreman_asks_by_itself() {
         .unwrap();
     let began = std::time::Instant::now();
     let mut asked = false;
+    // 秒數只防卡死：等控制程式巡到、開出補答工作
     while !asked && began.elapsed() < std::time::Duration::from_secs(60) {
         std::thread::sleep(std::time::Duration::from_millis(100));
         let reader = foreman::store::read::Reader::open(&db);

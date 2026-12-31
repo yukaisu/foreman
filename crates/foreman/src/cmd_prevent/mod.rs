@@ -238,8 +238,11 @@ fn read_file(file: &std::path::Path) -> Result<Vec<SeenNew>, String> {
     }
 }
 
-/// 讀參數。每個旗標只准一次。
-fn parse(args: &[OsString]) -> Result<(Cmd, Option<PathBuf>), String> {
+/// 給了的旗標與它的值（`--check` 這種不帶值的是空字串），照給的順序。
+type Flags = Vec<(String, OsString)>;
+
+/// 把旗標與其他字分開：旗標（連它的值）照給的順序、其他字照原樣。認不得、給兩次、少了值都退回。
+fn read_flags(args: &[OsString]) -> Result<(Flags, Vec<String>), String> {
     const FLAGS: [&str; 11] = [
         "--db",
         "--file",
@@ -254,7 +257,7 @@ fn parse(args: &[OsString]) -> Result<(Cmd, Option<PathBuf>), String> {
         "--decided",
     ];
     let mut it = args.iter();
-    let mut given: Vec<(String, OsString)> = Vec::new();
+    let mut given: Flags = Vec::new();
     let mut rest: Vec<String> = Vec::new();
     while let Some(arg) = it.next() {
         let text = arg.to_string_lossy().into_owned();
@@ -274,13 +277,12 @@ fn parse(args: &[OsString]) -> Result<(Cmd, Option<PathBuf>), String> {
         };
         given.push((text, value));
     }
-    // 子指令是第一個不是旗標的：印給 AI 照貼的那幾句把 `--db` 放在它前面。
-    let sub = if rest.is_empty() {
-        String::new()
-    } else {
-        rest.remove(0)
-    };
-    let allowed: &[&str] = match sub.as_str() {
+    Ok((given, rest))
+}
+
+/// 每個子指令收哪些旗標（`--db` 都收）；沒有這個子指令就退回。
+fn flags_of(sub: &str) -> Result<&'static [&'static str], String> {
+    Ok(match sub {
         "list" => &["--decided"],
         "add" => &["--file"],
         "decide" => &[
@@ -296,7 +298,19 @@ fn parse(args: &[OsString]) -> Result<(Cmd, Option<PathBuf>), String> {
         "merge" => &["--into", "--said"],
         "show" | "discuss" | "split" | "again" => &[],
         _ => return Err(format!("prevent 沒有「{sub}」這個子指令")),
+    })
+}
+
+/// 讀參數。每個旗標只准一次。
+fn parse(args: &[OsString]) -> Result<(Cmd, Option<PathBuf>), String> {
+    let (given, mut rest) = read_flags(args)?;
+    // 子指令是第一個不是旗標的：印給 AI 照貼的那幾句把 `--db` 放在它前面。
+    let sub = if rest.is_empty() {
+        String::new()
+    } else {
+        rest.remove(0)
     };
+    let allowed = flags_of(&sub)?;
     if let Some((k, _)) = given
         .iter()
         .find(|(k, _)| k != "--db" && !allowed.contains(&k.as_str()))
