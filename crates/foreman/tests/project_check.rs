@@ -601,6 +601,38 @@ fn too_many_slow_kinds_stop_and_say_why() {
     );
 }
 
+/// 前面排隊等本機檢查等了一陣子才輪到、接著一種一種跑到時間用完：是排隊吃掉的時間，說「晚點再查」，不叫人併種類。
+/// 拿掉 `probe.rs` 裡「不算排隊就還來得及」那個判斷，這支會紅（會說種類太多）。
+#[test]
+fn time_eaten_by_the_local_checks_line_is_not_called_too_many_kinds() {
+    let ok = r#"{"format":1,"total":1,"red":[],"skipped":[]}"#;
+    let slow = says("[ -z \"$FOREMAN_CHECKS\" ] || sleep 1", 0, ok);
+    let (s, mut o) = opened("queue-kinds", &slow);
+    let names: Vec<String> = (0..20).map(|n| format!("k{n}")).collect();
+    let picks: Vec<(&str, &str)> = names.iter().map(|n| ("web/", n.as_str())).collect();
+    o.workspace.as_mut().unwrap().project.pick = picks_of(&picks);
+    let lock = s.dir.join("checks.lock");
+    o.checks_lock = Some(lock.clone());
+    let holder = lock_common::Holder::sleeping(&lock);
+    let t = std::thread::spawn(move || {
+        // 秒數：時限 5 秒，排隊約 4 秒（要比時限短才輪得到）、每一種約 1 秒。排隊加一種一種跑在總時限 15 秒前後用完時，
+        // 不算排隊的只用了約 11 秒，還沒到 15 秒；排隊要比一種跑一次久，才不會兩邊同時超過。
+        std::thread::sleep(Duration::from_secs(4));
+        drop(holder);
+    });
+    let found = go(&o, Duration::from_secs(5));
+    t.join().unwrap();
+    assert_eq!(found.missing.len(), 1, "{found:?}");
+    assert!(
+        (found.missing[0]).starts_with("前面排隊等本機檢查等太久"),
+        "{found:?}"
+    );
+    assert!(
+        (found.unchecked.last().unwrap()) == "k19 這一種（時間用完）",
+        "{found:?}"
+    );
+}
+
 /// 裝套件很久、測試很快的專案：真的工作只裝一次，不能算成裝兩次就擋下。接在那一種後面再全跑會紅的，要看得出來。
 #[test]
 fn slow_installs_are_counted_once() {
