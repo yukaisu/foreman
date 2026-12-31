@@ -5,7 +5,7 @@
 //! | `settle` 原本的結論 | 留給 GitHub 的關 | 改成 |
 //! |---|---|---|
 //! | 紅、全部跳過、沒開機器 | 不看 | 照舊 |
-//! | 綠 | 都有一列 `SUCCESS` | 綠 |
+//! | 綠 | 都有一列 `SUCCESS`（只看 GitHub Actions 的關，舊式狀態回報同名的不算） | 綠 |
 //! | 綠 | 有一台只有跳過的列；或沒有 `X (…)`，卻有一列 `X` 是跳過（分份的關整關跳過時 GitHub 只列一列） | 沒跑，馬上算 |
 //! | 綠 | 有一台沒出現 | 等；從 `since` 起滿 `no_checks`（正式 10 分鐘）→ 沒跑 |
 //! | 還在跑 | 一關都沒在跑（沒跑完的全在排隊），從 `since` 起滿 `no_checks` | 沒跑 |
@@ -74,7 +74,9 @@ enum Seen {
 
 /// 清單上這一關的樣子。`settle` 判綠或只剩排隊時才看，所以沒有紅的列；排隊中的算「沒過」（`Skipped`），只用來列名字。
 fn seen(rows: &[Value], want: &str) -> Seen {
-    let same: Vec<&Value> = rows.iter().filter(|r| name(r) == want).collect();
+    // 只看 GitHub Actions 的關（`CheckRun`）：別家用舊式狀態回報、剛好同名的一列不能頂替被跳過的那台。
+    let jobs = || (rows.iter()).filter(|r| r["__typename"] != "StatusContext");
+    let same: Vec<&Value> = jobs().filter(|r| name(r) == want).collect();
     if same.iter().any(|r| word(r) == "SUCCESS") {
         return Seen::Passed;
     }
@@ -84,7 +86,7 @@ fn seen(rows: &[Value], want: &str) -> Seen {
     // `rust (1)` 那種：整關被跳過時 GitHub 只列一列 `rust`，沒有 `rust (1)`。
     let whole = want.split_once(" (").map(|(job, _)| job);
     let whole_skipped = whole.is_some_and(|job| {
-        (rows.iter()).any(|r| name(r) == job && matches!(word(r), "SKIPPED" | "NEUTRAL"))
+        jobs().any(|r| name(r) == job && matches!(word(r), "SKIPPED" | "NEUTRAL"))
     });
     if whole_skipped {
         Seen::Skipped

@@ -3,7 +3,7 @@
 //! 名單是空的（沒留東西給 GitHub）照舊。
 //!
 //! 邊界：直接叫兩格的函式，git、檢查腳本、假 GitHub 都是真的在跑；派工單的 `left` 與「這台電腦最近一次檢查」由這裡給
-//! （從資料檔讀出來那段在 `store_migrations.rs`）。關名照 GitHub 上實際的寫法（`rust (1)`；整關跳過時只列一列 `rust`）。
+//! （從資料檔讀出來那段在 `store_left.rs`）。關名照 GitHub 上實際的寫法（`rust (1)`；整關跳過時只列一列 `rust`）。
 //! 保護不到：真的 GitHub 清單裡排隊中的關長什麼樣（照 `wait_ci::word` 認得的狀態字寫）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -88,7 +88,15 @@ impl Rig {
     }
 
     fn act_as(&mut self, gate: &str, short: bool) -> ProgramOutcome {
+        self.act_for(gate, short, None)
+    }
+
+    /// `work` 是時限前一分鐘之外還給幾毫秒做事（沒給照 `short`）。
+    fn act_for(&mut self, gate: &str, short: bool, work: Option<i64>) -> ProgramOutcome {
         let mut order = self.d.order(gate, short);
+        if let Some(ms) = work {
+            order.deadline = Some(now_ms() + 60_000 + ms);
+        }
         let github = order.workspace.as_mut().unwrap().github.as_mut().unwrap();
         github.no_checks_ms = Some(self.no_checks);
         github.local_only = self.waited && gate == "merge";
@@ -326,4 +334,34 @@ fn a_red_run_here_goes_back_to_the_ai() {
     let why = failed(r.act("wait-ci"));
     assert!(why.contains("a::b"), "{why}");
     assert_eq!((r.d.merges(), r.ran()), (0, 2), "等檢查那格不在這台跑");
+}
+
+/// 剛併主分支推出的新版：它的檢查要重新排隊，合併那格照等，不因為等檢查那格判過舊的那一版就馬上在這台跑。
+#[test]
+fn a_new_version_after_catching_up_with_main_waits() {
+    let mut r = rig("caught-up");
+    r.waited = true;
+    r.show(rows(&[("test", "SUCCESS"), ("rust (1)", "SUCCESS")]));
+    r.d.site.on_main("news", &[("news.txt", Some(b"x\n"))]);
+    let before = r.d.head();
+    // 給三秒做事：併主分支、推上去、再看幾輪。照舊不等的話這段時間裡就會在這台跑完、合進去。
+    let why = broken(r.act_for("merge", false, Some(3_000)));
+    assert!(why.contains("還沒有結果"), "{why}");
+    let pushed = r.d.site.remote_branch("foreman/1217-1").unwrap();
+    assert_ne!(pushed, before, "沒有併主分支、推出新的一版，沒驗到");
+    assert_eq!((r.d.merges(), r.ran()), (0, 0));
+}
+
+/// 別家用舊式狀態回報、剛好跟被跳過的那台同名：不能頂替，那台照樣算沒跑。
+#[test]
+fn a_status_with_the_same_name_does_not_stand_for_a_skipped_job() {
+    let mut list = rows(&[
+        ("test", "SUCCESS"),
+        ("rust (1)", "SUCCESS"),
+        ("rust (2)", "SKIPPED"),
+    ]);
+    list.push(json!({"__typename": "StatusContext", "context": "rust (2)", "state": "SUCCESS"}));
+    let mut r = rig("status-same-name");
+    r.show(list);
+    r.goes("wait-ci", &Want::NotRun("rust (2)"), "同名的舊式狀態");
 }

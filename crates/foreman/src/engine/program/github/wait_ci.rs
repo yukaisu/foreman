@@ -32,6 +32,8 @@
 //! 還有在跑的 → 繼續等；被取消的那關先看同一份設定檔有沒有較新的一輪（`newer`），有就看新的那輪，沒有照舊算紅；全部跳過 → 停下（跳過不算過：草稿時那一輪全是跳過）；
 //! 從 `head` 記進資料檔那刻起（`prs.updated_at`）一段時間（正式 10 分鐘）一個檢查都沒出現 → 看專案是不是真的沒有自動檢查（`no_ci.rs`）：沒有的跟沒開機器一樣看這台電腦的結果，
 //! 有的、看不清楚的停下（沒有檢查不算過）。合併那格剛檢查沒過、退回來的不等這段時間，直接看：交回時 `updated_at` 重寫過，等也不會好。
+//! 判綠之後再逐台核對留給 GitHub 跑的關（派工單的 `left`，`left.rs`）：被跳過、沒出現、一直排隊的跟沒開機器一樣看這台電腦的結果；
+//! 這台那次只查了排版和語法的不能代替，停下。
 
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::super::workspace::open::fetch_main;
@@ -194,11 +196,12 @@ fn wait(
             .cloned()
             .unwrap_or_default();
         // 同樣的內容剛在這台電腦沒過（合併那格補跑完退回來的）：留給 GitHub 的那幾關沒跑時不再等，直接交給下面退回 AI。
-        let wait_from = if local_pass::just_failed(&ctx, &want)?.is_some() {
-            0
-        } else {
-            since
-        };
+        let wait_from =
+            if !ctx.gh_order.left.is_empty() && local_pass::just_failed(&ctx, &want)?.is_some() {
+                0
+            } else {
+                since
+            };
         let ci = match settle(&ctx, &checks, &want, wait_from, &mut known) {
             Ok(ci) => ci,
             Err(step) => return Ok(step),

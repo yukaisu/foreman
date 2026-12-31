@@ -408,6 +408,8 @@ mod store_helpers;
 mod store_lane;
 #[path = "../store_lead_grant.rs"]
 mod store_lead_grant;
+#[path = "../store_left.rs"]
+mod store_left;
 #[path = "../store_leftovers.rs"]
 mod store_leftovers;
 #[path = "../store_lock.rs"]
