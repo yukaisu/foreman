@@ -652,9 +652,13 @@ fn refused_start_is_sent_again() {
     assert_eq!(row.next_at, Some(r.t + RETRY));
     assert!(r.why(job, run).contains("起查的工人時系統回錯"));
     r.sys.w().refuse = false;
-    r.tick_after(RETRY - 2 * SEC);
+    // 被拒那次寫的派工單還在，表示還沒開始再派（再派的第一步是同一輪清掉那個資料夾）。
+    let order = check_dir(&r.runs, job).join("order.json");
+    r.tick_after(RETRY - SEC);
+    assert!(order.exists(), "不到 5 分鐘就開始再起");
     assert_eq!(r.state(job, run), State::Todo, "不到 5 分鐘就再起");
-    r.tick_after(2 * SEC);
+    r.tick_after(SEC);
+    assert!(!order.exists(), "到了 5 分鐘還沒開始再起");
     r.until_running(job, run);
     assert_eq!(r.row(job, run).unwrap().tries, 2);
 
@@ -859,15 +863,17 @@ fn outage_is_sent_again_after_the_gap() {
     // 再派的第一步是同一輪清掉查原因的資料夾（上一次的結果檔跟著不見），不靠另一條執行緒整理多快：
     // 不到 5 分鐘時上一次的結果檔一定還在。
     let spent = check_dir(&r.runs, job).join("result.json");
-    for _ in 0..4 {
-        r.tick_after(MIN - SEC);
+    let due = r.t + RETRY;
+    while r.t + MIN < due {
+        r.tick_after(MIN);
         assert!(spent.exists(), "不到 5 分鐘就開始再派");
     }
-    r.tick();
+    r.tick_after(due - SEC - r.t);
     assert!(spent.exists(), "不到 5 分鐘就開始再派");
     assert_eq!(r.state(job, run), State::Todo, "不到 5 分鐘就再派");
     assert_eq!(r.sys.w().starts.len(), 1);
-    r.tick_after(2 * SEC);
+    r.tick_after(SEC);
+    assert!(!spent.exists(), "到了 5 分鐘還沒開始再派");
     r.until_running(job, run);
     let row = r.row(job, run).unwrap();
     assert_eq!((row.tries, row.next_at), (2, None));

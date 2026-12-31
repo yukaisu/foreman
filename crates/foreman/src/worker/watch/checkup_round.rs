@@ -310,10 +310,9 @@ impl<V: Services> Watcher<V> {
     /// （不然下一輪會被當成工人不見了）。
     fn start_failed(&mut self, now: Millis, cfg: &Checkups, c: &Checkup) -> Result<bool, Flow> {
         let err = "起查的工人時系統回錯（原文在巡查紀錄）".to_string();
-        // `c` 是記在查之前讀的：巡查紀錄那行的派了幾次、查了幾秒照剛記的這次算。
+        // `c` 是記在查之前讀的：巡查紀錄那行的派了幾次照剛記的這次算。
         let sent = Checkup {
             tries: c.tries + 1,
-            started_at: Some(now),
             ..c.clone()
         };
         self.check_later(now, cfg, &sent, err, None)?;
@@ -535,9 +534,11 @@ impl<V: Services> Watcher<V> {
             let ran = c
                 .ran
                 .map_or_else(|| "找不到".to_string(), |r| format!("第 {r} 次"));
-            let took = c.started_at.map_or_else(String::new, |s| {
-                format!("，查了 {} 秒", now.saturating_sub(s) / 1_000)
-            });
+            // 只有真的在查的那列才印查了幾秒：等著再派的那列，開始查的時間是上一次派出去的。
+            let took = (c.started_at.filter(|_| c.state == State::Running))
+                .map_or_else(String::new, |s| {
+                    format!("，查了 {} 秒", now.saturating_sub(s) / 1_000)
+                });
             let whose = match to {
                 To::GaveUp(Fault::Own) => "，算查的這一套自己的",
                 To::GaveUp(Fault::Outside) => "，算外面的原因",
