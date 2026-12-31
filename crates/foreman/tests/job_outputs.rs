@@ -1853,17 +1853,21 @@ fn an_existing_folder_with_the_same_code_is_reused() {
 }
 
 /// 設產出位置前的試寫：上次試到一半留下的同名試寫檔先清掉再試，試完 `lines/` 與暫存處都不留東西，
-/// 別的檔不動。拿掉先清的那兩行，留下的試寫檔會讓硬連結失敗、被說成不在同一顆磁碟。
+/// 別的檔不動。拿掉先清的任一行，留下的試寫檔會讓建檔或硬連結失敗。
 #[test]
 fn trying_a_project_outputs_folder_cleans_its_own_leftovers_only() {
     use foreman::worker::outputs::try_home;
     let root = store_common::temp_dir("outputs-try-home");
     let lines = root.join("lines");
     std::fs::create_dir_all(&lines).unwrap();
-    let leftover = lines.join(format!(".foreman-try-{}", std::process::id()));
-    std::fs::write(&leftover, "上次中斷").unwrap();
+    let name = format!(".foreman-try-{}", std::process::id());
+    let staging = root.join(".foreman-staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    for left in [lines.join(&name), staging.join(&name)] {
+        std::fs::write(&left, "上次中斷").unwrap();
+    }
     std::fs::write(lines.join("C5-報告.md"), "別的").unwrap();
     try_home(&root).unwrap();
     assert_eq!(listing(&lines), ["C5-報告.md"]);
-    assert!(listing(&root.join(".foreman-staging")).is_empty());
+    assert!(listing(&staging).is_empty());
 }
