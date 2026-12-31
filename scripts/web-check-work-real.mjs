@@ -2,7 +2,7 @@
 // 自己另起一支控制程式與暫存資料檔，AI 是假的（題目裡 `fake:` 那幾行，見 crates/foreman/src/worker/fake_ai.rs），7 天用量由一支假 cswap 固定回「超過每天進度」。
 //   選項：選延後 → 10 秒內復原 → 再選 → 收進等待中 → 不再等待 → AI 接著做；選不做 → 已結束
 //   要求修改；暫不處理的五種各設一次、各回來一次
-//   新增工作：先放等待中、新增並開始；升級成子專案
+//   新增工作：先放等待中、新增並開始；開指揮線
 //   重新開啟：從清單（開始過的，另開一件）、從說明（沒開始過的，接回原本那件）
 //   自動開始：等的那件做完 → 開關關著不動 → 打開後卡在額度 → 打開「不管每天額度」才自己開始
 // 每按一下查三件：說明還留著而且換成新狀態、卡片在對的那一堆、重新整理後一樣。寬 845 走全部；1200、1920 只截圖與查橫向捲動。截圖 work-real-*.png。
@@ -225,13 +225,13 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     const quick = await add('馬上做的', 'start');
     await asked(quick, '新增並開始');
 
-    // ---- 升級成子專案 ----
+    // ---- 開指揮線 ----
     await pop('more');
     await page.fill(`#wrap-${quick}`, '店內導航');
     await tap(btn('B91'));
-    await until('升級成子專案：上面該多一件', async () => !!(await jobOf(quick))?.parent);
-    await settled('升級成子專案', quick, 'need', '需要你處理');
-    ok((await text('.subbar')).includes('店內導航'), '子專案那排該有「店內導航」');
+    await until('開指揮線：上面該多一件', async () => !!(await jobOf(quick))?.parent);
+    await settled('開指揮線', quick, 'need', '需要你處理');
+    ok((await text('.leadbar')).includes('店內導航'), '指揮線那排該有「店內導航」');
 
     // ---- 重新開啟：沒開始過就放棄的，從說明接回原本那件 ----
     await see(parked);

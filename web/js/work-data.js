@@ -85,6 +85,9 @@ export function statusOf(job, { tz, stalled = false, left = null } = {}) {
     const todo = FIX_BLOCKED.includes(why) ? `要你處理：${say}` : SELF_BLOCKED.includes(why) ? NONE : '看下面的原因';
     return { kind: 'run', off: true, say, val: str(job.ai.blocked.raw), todo };
   }
+  // 指揮線多半在等底下的做完，後端照樣給 working；AI 真的起來看的那幾分鐘才寫執行中。
+  // 不知道 AI 在不在（null）的照舊寫執行中：等底下做完時後端一定給 false（store/read.rs 的 ai_now）。
+  if (job.kind === 'umbrella' && job.ai?.running === false) return { kind: 'run', say: '等底下的工作做完', val: null, todo: NONE };
   return { kind: 'run', spin: true, say: 'AI 執行中', val: null, todo: NONE };
 }
 
@@ -119,45 +122,50 @@ function ageOf(since, now) {
 
 const order = (a, b) => (a.kind === 'need' ? 0 : 1) - (b.kind === 'need' ? 0 : 1) || (a.kind === 'need' ? (a.since ?? Infinity) - (b.since ?? Infinity) || a.id - b.id : a.id - b.id);
 
-// 統籌工作現在不用出卡：AI 照常在走，或在等底下的工作（後端都給 `working`）。其他都要出卡，不然沒地方按。
-function quietLead(job, st) {
-  return job.kind === 'umbrella' && st.kind === 'run' && st.todo === NONE;
-}
+// 指揮線（程式裡叫統籌工作）底下幾件：{total, done, cancelled}；後端沒給的當 0 件。
+const kidsOf = (job) => {
+  const k = job.children && typeof job.children === 'object' ? job.children : {};
+  const n = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+  return { total: n(k.total), done: n(k.done), cancelled: n(k.cancelled) };
+};
 
-// 整包 → {cards, lanes, projects, need, open, ended}。
-//   cards：每件沒結束的一張；統籌工作平常執行中（含等底下的做完）只當子專案的名字，其他時候照樣出卡（見 quietLead）
-//   lanes：[{id, name, project, done}]，id 是統籌工作的編號
+// 整包 → {cards, leads, projects, need, open, ended}。
+//   cards：每件沒結束、不是指揮線的一張
+//   leads：每條沒結束的指揮線，不管在走、停下等你、暫停，都只在指揮線那排出現、不出卡；照編號排
+//   need：卡片加指揮線裡要你處理的；open 與各專案的件數只算卡片（只有指揮線的專案照樣列，件數 0）
 export function modelOf(snapshot, { now, tz, left = new Map() }) {
   const stalled = Number.isFinite(snapshot?.stalled_since);
   const all = objects(snapshot?.jobs).filter((j) => Number.isFinite(j.id)).map((job) => ({ job, st: statusOf(job, { tz, stalled, left: left.get(job.id) }) }));
-  const lanes = new Map(all.filter(({ job, st }) => job.kind === 'umbrella' && st.kind !== 'done')
-    .map(({ job }) => [job.id, { id: job.id, name: nameOf(job), project: str(job.project) ?? '沒寫專案', done: 0 }]));
-  const laneOf = (job) => (lanes.has(job.id) ? job.id : lanes.has(job.parent?.id) ? job.parent.id : null);
+  const leads = new Map(all.filter(({ job, st }) => job.kind === 'umbrella' && st.kind !== 'done').map(({ job, st }) => [job.id, {
+    id: job.id, code: jobCode(job), kind: st.kind, name: nameOf(job), title: str(job.title) ?? '', project: str(job.project) ?? '沒寫專案', st,
+    age: st.kind === 'need' && Number.isFinite(job.you?.since) ? ageOf(job.you.since, now) : null, kids: kidsOf(job),
+  }]));
   const cards = [];
   const ended = [];
   for (const { job, st } of all) {
-    const lane = laneOf(job);
     if (st.kind === 'done') {
-      if (lane !== null && job.place !== 'dropped') lanes.get(lane).done++;
       ended.push(endedOf(job, tz));
       continue;
     }
-    if (quietLead(job, st)) continue;
+    if (job.kind === 'umbrella') continue;
+    const lead = leads.has(job.parent?.id) ? job.parent.id : null;
     const since = st.kind === 'need' && Number.isFinite(job.you?.since) ? job.you.since : null;
     const track = trackOf(job);
     cards.push({
       id: job.id, code: jobCode(job), kind: st.kind, say: st.say, val: st.val, spin: st.spin === true, off: st.off === true, icon: st.icon ?? null, left: st.left ?? 0, since, age: since === null ? null : ageOf(since, now),
       name: nameOf(job), type: str(job.card?.type), step: track ? track.names[track.at] : null, through: throughOf(job, tz), column: columnOf(job),
-      lane, laneName: lane === null ? null : lanes.get(lane).name, project: str(job.project) ?? '沒寫專案', title: str(job.title) ?? '',
+      lead, leadName: lead === null ? null : leads.get(lead).name, project: str(job.project) ?? '沒寫專案', title: str(job.title) ?? '',
     });
   }
   cards.sort(order);
   ended.sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity) || b.id - a.id);
   const count = new Map();
-  for (const l of lanes.values()) count.set(l.project, 0);
+  for (const l of leads.values()) count.set(l.project, 0);
   for (const c of cards) count.set(c.project, (count.get(c.project) ?? 0) + 1);
   const projects = [...count].map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n || (a.name < b.name ? -1 : 1));
-  return { cards, lanes: [...lanes.values()].sort((a, b) => a.id - b.id), projects, need: cards.filter((c) => c.kind === 'need').length, open: cards.length, ended };
+  const lines = [...leads.values()].sort((a, b) => a.id - b.id);
+  const need = [...cards, ...lines].filter((c) => c.kind === 'need').length;
+  return { cards, leads: lines, projects, need, open: cards.length, ended };
 }
 
 // 已結束的一列。本週剛做完的，`place_since` 是放進本週的時間，所以看 `changed_at`。
@@ -168,24 +176,33 @@ function endedOf(job, tz) {
   return { id: job.id, code: jobCode(job), name: nameOf(job), at: Number.isFinite(at) ? at : null, day: Number.isFinite(at) ? monthDay(at, tz) : '', out: str(job.delivered) ?? into ?? (why ? `放棄：${why}` : '沒有寫結論') };
 }
 
-// 現在要畫哪幾張。pick：{project: 名字或 null（全部）, lanes: Set, need: 只看需要你處理}；layout '2' 本來就照子專案分，不套子專案的選擇。
-export function visible(cards, pick, layout = '1') {
+// 現在要畫哪幾張。pick：{project: 名字或 null（全部）, need: 只看需要你處理, lead: 只看這條指揮線底下的（編號或 null）}。
+// 只看需要你處理優先；只看指揮線底下時不看專案：底下的工作可能在別的專案。
+export function visible(cards, pick) {
   if (pick.need) return cards.filter((c) => c.kind === 'need');
-  return cards.filter((c) => (pick.project === null || c.project === pick.project) && (layout === '2' || !pick.lanes.size || pick.lanes.has(c.lane)));
+  if (pick.lead != null) return cards.filter((c) => c.lead === pick.lead);
+  return cards.filter((c) => pick.project === null || c.project === pick.project);
 }
 
-// 選著的專案底下有哪些子專案，各剩幾件；沒歸屬的那個 id 是 null、排最後、不寫已完成。
-export function lanesOf(model, project) {
-  const mine = visible(model.cards, { project, lanes: new Set(), need: false });
-  const open = (id) => mine.filter((c) => c.lane === id).length;
-  const out = model.lanes.filter((l) => project === null || l.project === project || open(l.id)).map((l) => ({ id: l.id, name: l.name, open: open(l.id), done: l.done }));
-  return open(null) ? [...out, { id: null, name: '未歸屬子專案', open: open(null), done: null }] : out;
+// 已經算在卡片與指揮線上的「剩下要你決定的事」幾件：頁尾「另有 N 件要處理」要扣掉，不然會重複算。
+export const leftOnBoard = (model) => [...(model?.cards ?? []), ...(model?.leads ?? []).map((l) => l.st)].reduce((n, c) => n + (c.left ?? 0), 0);
+
+// 指揮線那排現在出哪幾條：只看需要你處理時是停下等你的；選了專案是那個專案的；〔全部〕是全部。
+export function leadsShown(model, pick) {
+  if (pick.need) return model.leads.filter((l) => l.kind === 'need');
+  return model.leads.filter((l) => pick.project === null || l.project === pick.project);
 }
 
-// 搜尋：編號（C1004，大小寫都行；內部數字也行，帶不帶 # 都行）、標題、名稱、子專案名。
+// 指揮線底下幾件那句：「底下 4 件，做完 1 件」，有放棄的再接「，放棄 1 件」；一件都沒有另外講。
+export function kidsLine(kids) {
+  if (!kids.total) return '底下還沒有工作';
+  return `底下 ${kids.total} 件，做完 ${kids.done} 件${kids.cancelled ? `，放棄 ${kids.cancelled} 件` : ''}`;
+}
+
+// 搜尋：編號（C1004，大小寫都行；內部數字也行，帶不帶 # 都行）、標題、名稱、上面那條指揮線的名字。
 export function hits(card, query) {
   const q = query.trim().toLowerCase();
-  return !!q && [card.code, `#${card.id}`, card.title, card.name, card.laneName ?? ''].some((s) => s.toLowerCase().includes(q));
+  return !!q && [card.code, `#${card.id}`, card.title, card.name, card.leadName ?? ''].some((s) => s.toLowerCase().includes(q));
 }
 
 // 右側說明。rows：[{key, label, text}]，沒有字的列不給。

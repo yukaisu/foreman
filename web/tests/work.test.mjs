@@ -6,7 +6,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { classify, tabCount } from '../js/board.js';
 import { okHere } from '../js/dom.js';
 import { BLOCKED_LABEL, KIND_LABEL } from '../js/text.js';
-import { columnOf, detailOf, footOf, hits, lanesOf, leftOf, modelOf, statusOf, SYS_MAX, visible } from '../js/work-data.js';
+import { columnOf, detailOf, footOf, hits, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, statusOf, SYS_MAX, visible } from '../js/work-data.js';
 import { wrapOf } from '../js/wrap.js';
 
 const tz = 'Asia/Taipei';
@@ -16,7 +16,7 @@ const job = (o = {}) => ({ id: 1, title: '甲', project: 'foreman', kind: 'work'
 const you = (kind, o = {}) => ({ kind, since: now - HOUR, asks: null, other: null, detail: null, ...o });
 const st = (o, more = {}) => statusOf(job(o), { tz, ...more });
 const model = (...jobs) => modelOf({ jobs }, { now, tz });
-const pick = (o = {}) => ({ project: null, lanes: new Set(), need: false, ...o });
+const pick = (o = {}) => ({ project: null, need: false, lead: null, ...o });
 const said = (s) => [s.kind, [s.say, s.val].filter(Boolean).join('・')];
 
 const dir = new URL('../fixtures/', import.meta.url);
@@ -96,24 +96,30 @@ test('在哪一欄：後端給的優先，沒給才照進度估', () => {
   for (const card of [null, { column: null }, { column: 'constructor' }]) assert.equal(columnOf(job({ progress, card })), 'goal');
 });
 
-test('每份假資料：沒結束的每件剛好一張卡，需要處理加頁尾另有幾件等於原本首頁的件數', () => {
+test('每份假資料：沒結束的每件剛好出現一次（指揮線在那排、其他是卡），需要處理加頁尾另有幾件等於原本首頁的件數', () => {
   assert.ok(fixtures.length > 8);
   for (const [f, fx] of fixtures) {
     const s = fx.snapshot;
     const m = modelOf(s, { now: fx.now, tz });
     const unreadable = (j) => j.state === 'failed' && j.you?.kind === 'unreadable';
     const over = (j) => !unreadable(j) && (['done', 'dropped'].includes(j.place) || j.state === 'finished');
-    const quiet = (j) => j.kind === 'umbrella' && !(['needs_you', 'failed'].includes(j.state) && j.you);
-    const want = s.jobs.filter((j) => !over(j) && !quiet(j)).map((j) => j.id).sort((a, b) => a - b);
+    const lead = (j) => j.kind === 'umbrella';
+    const want = s.jobs.filter((j) => !over(j) && !lead(j)).map((j) => j.id).sort((a, b) => a - b);
+    const leads = s.jobs.filter((j) => !over(j) && lead(j)).map((j) => j.id).sort((a, b) => a - b);
     assert.deepEqual(m.cards.map((c) => c.id).sort((a, b) => a - b), want, f);
+    assert.deepEqual(m.leads.map((l) => l.id), leads, f);
+    const both = [...m.cards, ...m.leads].map((c) => c.id);
+    assert.equal(new Set(both).size, s.jobs.filter((j) => !over(j)).length, `${f}：卡片加指揮線要剛好等於全部沒結束的`);
+    assert.equal(both.length, new Set(both).size, `${f}：同一件不能同時是卡又在指揮線那排`);
     assert.equal(m.open, want.length, f);
     assert.equal(m.ended.length, s.jobs.filter(over).length, f);
-    for (const layout of ['1', '2', '3']) assert.equal(visible(m.cards, pick(), layout).length, want.length, f);
+    assert.equal(visible(m.cards, pick()).length, want.length, f);
+    assert.equal(leadsShown(m, pick()).length, leads.length, f);
     const wrap = wrapOf(s);
     const left = wrap ? wrap.count - wrap.jobs.size : 0;
     assert.equal(m.need + footOf({ transport: 'up', now: fx.now, snapshot: s }, left, tz).other, tabCount(classify(s), left), f);
     for (const p of m.projects) assert.equal(visible(m.cards, pick({ project: p.name })).length, s.jobs.filter((j) => want.includes(j.id) && j.project === p.name).length, `${f} ${p.name}`);
-    assert.equal(lanesOf(m, null).reduce((n, l) => n + l.open, 0), want.length, f);
+    for (const p of m.projects) assert.equal(leadsShown(m, pick({ project: p.name })).length, s.jobs.filter((j) => leads.includes(j.id) && j.project === p.name).length, `${f} ${p.name}`);
   }
 });
 
@@ -122,46 +128,87 @@ const team = [
   job({ id: 10, parent: { id: 9 } }), job({ id: 11, parent: { id: 9 }, state: 'finished' }), job({ id: 12, parent: { id: 9 }, place: 'dropped', state: null }),
   job({ id: 13, parent: { id: 99 } }), job({ id: 14, project: 'vfa', state: 'needs_you', you: you('merge') }),
 ];
-test('統籌工作只當子專案的名字；等你時才出一張卡，歸在自己那個子專案', () => {
+test('指揮線不出卡，在自己那排；停下等你時算進需要你處理、寫已等多久；底下的卡記得在哪條底下', () => {
   const m = model(...team);
   assert.deepEqual(m.cards.map((c) => c.id), [14, 10, 13]);
-  assert.deepEqual(lanesOf(m, null), [{ id: 9, name: '後台改版', open: 1, done: 1 }, { id: null, name: '未歸屬子專案', open: 2, done: null }]);
+  assert.deepEqual(m.leads.map((l) => [l.id, l.name, l.kind, l.st.say]), [[9, '後台改版', 'run', 'AI 執行中']]);
+  assert.deepEqual(m.cards.map((c) => [c.id, c.lead, c.leadName]), [[14, null, null], [10, 9, '後台改版'], [13, null, null]]);
+  assert.deepEqual([m.need, m.open], [1, 3]);
   const asks = model({ ...team[0], state: 'needs_you', you: you('all_done') }, ...team.slice(1));
-  assert.equal(asks.cards.find((c) => c.id === 9)?.lane, 9);
-  assert.equal(asks.open, 4);
+  assert.ok(!asks.cards.some((c) => c.id === 9));
+  assert.deepEqual([asks.leads[0].kind, asks.leads[0].age?.text, asks.need, asks.open], ['need', '已等 1 小時', 2, 3]);
+  // 只有指揮線的專案照樣列在上面那排，件數 0。
+  assert.deepEqual(model(job({ ...team[0], project: 'vfa' })).projects, [{ name: 'vfa', n: 0 }]);
 });
 
-test('統籌工作停著沒在走時也出卡，不然沒地方按〔不再等待〕這類；平常在走、等底下做完的不出', () => {
-  const lead = (o) => model({ ...team[0], ...o }, ...team.slice(1)).cards.some((c) => c.id === 9);
+test('指揮線不管在走、停著、暫停、等待都在那排，不出卡；結束的不出現', () => {
+  const where = (o) => { const m = model({ ...team[0], ...o }, ...team.slice(1)); return [m.cards.some((c) => c.id === 9), m.leads.some((l) => l.id === 9)]; };
   const wait = { kind: 'outside', what: 'DevOps', until: null, job: null, held_by: null };
   const ai = (o) => ({ running: false, doing: null, blocked: null, ...o });
   for (const [what, o] of Object.entries({
     等待: { place: 'paused', state: 'waiting', card: { wait } }, 等使用者答題時設的等待: { state: 'waiting', card: { wait } }, 暫停: { place: 'paused', state: 'not_started' },
     晚點提醒: { state: 'snoozed', snooze: { until: now + 24 * HOUR } }, 沒在跑: { state: 'ai_gone' }, 還沒開始: { state: 'not_started' }, 還沒決定: { place: 'undecided', state: 'not_started' }, 以後: { place: 'later', state: 'not_started' },
     開始前要等另一件: { state: 'waiting', waits_for: { jobs: [{ id: 14, title: '甲' }], until: null, leftovers: null } }, 剩下的事沒談完: { state: 'waiting', waits_for: { jobs: [], until: null, leftovers: 2 } },
-    要人修才走得動: { state: 'working', ai: ai({ blocked: { why: 'bad_guard' } }) },
-  })) assert.ok(lead(o), what);
-  for (const [what, o] of Object.entries({
-    執行中: { state: 'working', ai: ai({ running: true }) }, 等底下做完: { state: 'working', waits_for: null, ai: ai() },
-    排隊: { state: 'working', ai: ai({ blocked: { why: 'queued' } }) }, 做完: { state: 'finished' },
-  })) assert.ok(!lead(o), what);
+    要人修才走得動: { state: 'working', ai: ai({ blocked: { why: 'bad_guard' } }) }, 執行中: { state: 'working', ai: ai({ running: true }) }, 等底下做完: { state: 'working', waits_for: null, ai: ai() },
+    排隊: { state: 'working', ai: ai({ blocked: { why: 'queued' } }) }, 等你: { state: 'needs_you', you: you('all_done') }, 讀不出來: { place: 'later', state: 'failed', you: you('unreadable') },
+  })) assert.deepEqual(where(o), [false, true], what);
+  for (const o of [{ state: 'finished' }, { place: 'done', state: null }, { place: 'dropped', state: null }]) assert.deepEqual(where(o), [false, false], JSON.stringify(o));
 });
 
-test('篩選：專案、子專案疊加；只看需要處理時跨專案；分組清單不套子專案', () => {
-  const m = model(...team);
-  const ids = (p, layout) => visible(m.cards, pick(p), layout).map((c) => c.id);
+test('指揮線的狀態字：沒有 AI 在跑寫等底下的工作做完；AI 在跑、被擋、不見了各寫各的', () => {
+  const lead = (o) => st({ kind: 'umbrella', ...o });
+  const ai = (o) => ({ running: false, doing: null, blocked: null, ...o });
+  assert.deepEqual([...said(lead({ ai: ai() })), lead({ ai: ai() }).spin, lead({ ai: ai() }).off, lead({ ai: ai() }).todo], ['run', '等底下的工作做完', undefined, undefined, '目前不需要處理']);
+  assert.deepEqual(said(lead({ ai: ai({ running: true }) })), ['run', 'AI 執行中']);
+  assert.deepEqual(said(lead({ ai: null })), ['run', 'AI 執行中'], '不知道 AI 在不在的照舊寫執行中');
+  assert.deepEqual(said(lead({ ai: ai({ blocked: { why: 'quota' } }) })), ['run', BLOCKED_LABEL.quota]);
+  assert.deepEqual(said(lead({ state: 'ai_gone', ai: ai() })), ['run', 'AI 沒在跑']);
+  assert.deepEqual(said(st({ ai: ai() })), ['run', 'AI 執行中'], '一般工作不受影響');
+  // 「卡在哪裡」寫「無」，不是當成停住。
+  assert.equal(detailOf(job({ kind: 'umbrella', ai: ai() }), { now, tz }).rows.find((r) => r.key === 'stuck')?.text, '無');
+});
+
+test('指揮線底下幾件那句：做完、放棄分開寫，一件都沒有另外講', () => {
+  assert.equal(kidsLine({ total: 4, done: 1, cancelled: 0 }), '底下 4 件，做完 1 件');
+  assert.equal(kidsLine({ total: 3, done: 1, cancelled: 1 }), '底下 3 件，做完 1 件，放棄 1 件');
+  assert.equal(kidsLine({ total: 0, done: 0, cancelled: 0 }), '底下還沒有工作');
+  assert.deepEqual(model({ ...team[0], children: null }).leads[0].kids, { total: 0, done: 0, cancelled: 0 });
+  assert.deepEqual(model({ ...team[0], children: { done: 2, cancelled: 1, total: 3 } }).leads[0].kids, { total: 3, done: 2, cancelled: 1 });
+});
+
+test('篩選：專案；只看需要處理時跨專案、蓋過只看指揮線底下；只看指揮線底下時不管專案', () => {
+  const kids = [...team, job({ id: 15, project: 'vfa', parent: { id: 9 } })];
+  const m = model(...kids);
+  const ids = (p) => visible(m.cards, pick(p)).map((c) => c.id);
   assert.deepEqual(ids({ project: 'foreman' }), [10, 13]);
-  assert.deepEqual(ids({ project: 'foreman', lanes: new Set([9]) }), [10]);
-  assert.deepEqual(ids({ lanes: new Set([9, null]) }), [14, 10, 13]);
-  assert.deepEqual(ids({ project: 'foreman', lanes: new Set([9]) }, '2'), [10, 13]);
-  assert.deepEqual(ids({ project: 'foreman', lanes: new Set([9]), need: true }), [14]);
-  assert.deepEqual(m.projects, [{ name: 'foreman', n: 2 }, { name: 'vfa', n: 1 }]);
+  assert.deepEqual(ids({ project: 'foreman', lead: 9 }), [10, 15], '底下在別的專案的也要列');
+  assert.deepEqual(ids({ project: 'foreman', lead: 9, need: true }), [14]);
+  assert.deepEqual(m.projects, [{ name: 'foreman', n: 2 }, { name: 'vfa', n: 2 }]);
 });
 
-test('搜尋比編號、標題、名稱、子專案名；空白不算', () => {
-  const [c] = model(team[0], job({ id: 10, title: '開店清單 ABC', parent: { id: 9 }, card: { name: '後台｜清單' } })).cards;
+test('指揮線那排出哪幾條：全部、選了專案只列那個專案的、只看需要你處理時只列停下等你的', () => {
+  const m = model(job({ id: 9, kind: 'umbrella', ai: { running: false } }), job({ id: 8, kind: 'umbrella', project: 'vfa', state: 'needs_you', you: you('all_done') }), job({ id: 7, kind: 'umbrella', state: 'finished' }));
+  const ids = (p) => leadsShown(m, pick(p)).map((l) => l.id);
+  assert.deepEqual(ids({}), [8, 9]);
+  assert.deepEqual(ids({ project: 'foreman' }), [9]);
+  assert.deepEqual(ids({ project: 'foreman', need: true }), [8]);
+});
+
+test('頁尾扣掉已經算在卡片與指揮線上的剩下的事，不重複算', () => {
+  const ending = (o) => job({ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: 2 }, ...o });
+  const left = new Map([[1, { n: 2, what: '甲' }], [9, { n: 3, what: '乙' }]]);
+  const m = modelOf({ jobs: [ending({ id: 1 }), ending({ id: 9, kind: 'umbrella' })] }, { now, tz, left });
+  assert.deepEqual([m.cards.length, m.leads.length, m.need], [1, 1, 2]);
+  assert.equal(leftOnBoard(m), 5);
+  assert.equal(leftOnBoard(null), 0);
+});
+
+test('搜尋比編號、標題、名稱、上面那條指揮線的名字；空白不算；指揮線自己也搜得到', () => {
+  const m = model(team[0], job({ id: 10, title: '開店清單 ABC', parent: { id: 9 }, card: { name: '後台｜清單' } }));
+  const [c] = m.cards;
   for (const q of ['10', '#10', 'abc', '後台｜', '後台改版 ']) assert.ok(hits(c, q), q);
   for (const q of ['', '  ', '找不到']) assert.ok(!hits(c, q), q);
+  for (const q of ['9', '後台改版']) assert.ok(hits(m.leads[0], q), q);
 });
 
 test('編好的編號印編號，還沒編到的印內部數字；兩種都找得到', () => {
@@ -287,4 +334,15 @@ test('設了等待的先看等待，不寫成暫停；條件到了還沒開始�
   // 停著等你答題時設的等待，去處與狀態都不動：一樣算等待中，不能還留在需要你處理。
   assert.equal(st({ ...w({}), place: 'this_week', state: 'needs_you', you: you('choose') }).kind, 'wait');
   assert.equal(detailOf(job({ card: { came_from: { id: 9, title: '丙' } } }), { now, tz }).from.id, 9);
+});
+
+// 面板上對使用者一律叫「指揮線」：程式裡的統籌工作、舊的子專案講法不能漏在畫面的字裡。註解不算。
+test('面板的字不再把指揮線叫成子專案或統籌工作', async () => {
+  const js = new URL('../js/', import.meta.url);
+  const files = (await readdir(js)).filter((f) => /^work.*\.js$/.test(f) || f === 'text.js');
+  assert.ok(files.length > 5);
+  for (const f of files) {
+    const code = (await readFile(new URL(f, js), 'utf8')).replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map((l) => l.replace(/(^|\s)\/\/.*$/, ''));
+    code.forEach((l, i) => assert.ok(!/統籌|子專案/.test(l), `${f} 第 ${i + 1} 行：${l.trim()}`));
+  }
 });

@@ -1,4 +1,4 @@
-// 新面板的〔新增工作〕（B92）那張表，與〔升級成子專案〕（B91）的輸入框。
+// 新面板的〔新增工作〕（B92）那張表，與〔開指揮線〕（B91）的輸入框。指揮線在程式裡叫統籌工作。
 // 能選什麼照整包的 `new_job`；規則以後端（store/lane.rs）為準，這裡先擋的只有沒填、太長、沒選。
 // 表開著時不整張重建：只更新選項、錯誤與按鈕，打到一半的字與游標才不會不見。關掉再打開字還在，重新整理就沒了。
 import { fill, h, icon } from './dom.js';
@@ -34,20 +34,20 @@ export function projectsOf(choices, type) {
 // 現在算選了哪個專案；換了類型、或專案變成選不到，就當成還沒選。
 export const projectNow = (form, choices) => (projectsOf(choices, form.type).some((p) => p.name === form.project && !p.why) ? form.project : '');
 
-// 選了子專案就把專案帶成它的；那個選不到就留空給使用者選。
-export function withLane(form, lane, choices) {
-  const next = { ...form, parent: lane?.id ?? null };
-  return lane ? { ...next, project: projectNow({ ...next, project: lane.project }, choices) } : next;
+// 選了指揮線就把專案帶成它的；那個選不到就留空給使用者選。
+export function withLead(form, lead, choices) {
+  const next = { ...form, parent: lead?.id ?? null };
+  return lead ? { ...next, project: projectNow({ ...next, project: lead.project }, choices) } : next;
 }
 
-// 剛打開時先選好的：類型是第一種；看板正篩著一個專案、一個子專案時照帶。使用者填過的不動。
-export function prefill(form, choices, lanes, pick) {
+// 剛打開時先選好的：類型是第一種；看板正篩著一個專案、只看一條指揮線底下時照帶。使用者填過的不動。
+export function prefill(form, choices, leads, pick) {
   const type = typesOf(choices).some(([k]) => k === form.type) ? form.type : typesOf(choices)[0]?.[0] ?? null;
   let next = { ...form, type };
   if (form.title.trim() || form.purpose.trim() || form.project || form.parent !== null) return next;
   if (pick?.project) next = { ...next, project: projectNow({ ...next, project: pick.project }, choices) };
-  const lane = pick?.lanes?.size === 1 ? lanes.find((l) => pick.lanes.has(l.id)) : null;
-  return lane ? withLane(next, lane, choices) : next;
+  const lead = pick?.lead == null ? null : leads.find((l) => l.id === pick.lead);
+  return lead ? withLead(next, lead, choices) : next;
 }
 
 // 填好的表 → {input}（要送的那包，還差 start）或 {bad: {格子: 原因}}。
@@ -67,7 +67,7 @@ export function readForm(form, choices) {
 
 let form = emptyForm();
 let bad = {};
-let now = null; // {view, choices, lanes, env}：最近一次重畫拿到的
+let now = null; // {view, choices, leads, env}：最近一次重畫拿到的
 let open = null; // 開著的那張：{box, parts, seen, focus}
 let told = null; // 最近一次在開著的表裡畫出來過的結果
 // 打開時已經有的結果，哪些算舊的、不用再寫：成功的，與畫給使用者看過的「沒成功」。
@@ -78,7 +78,7 @@ const $ = (id) => document.getElementById(id);
 // 每次重畫叫一次：入口在不在、開著的表跟著更新。model 是 modelOf 的結果，還沒拿到資料是 null。
 export function renderNew(view, model, env) {
   const choices = view.snapshot?.new_job ?? null;
-  now = { view, choices, lanes: model?.lanes ?? [], env };
+  now = { view, choices, leads: model?.leads ?? [], env };
   const entry = $('new-open');
   entry.hidden = !typesOf(choices).length;
   entry.onclick = show;
@@ -87,7 +87,7 @@ export function renderNew(view, model, env) {
 
 function show() {
   if (open || !typesOf(now.choices).length) return;
-  form = prefill(form, now.choices, now.lanes, now.env.pick);
+  form = prefill(form, now.choices, now.leads, now.env.pick);
   bad = {};
   now.env.on.moved();
   build();
@@ -110,7 +110,7 @@ function gone() {
 const FIELDS = ['title', 'purpose', 'project'];
 // 改了那一格，那格的錯誤就先收掉；按送出才再查一次。
 function change(key, value) {
-  form = key === 'parent' ? withLane(form, now.lanes.find((l) => String(l.id) === value), now.choices) : { ...form, [key]: value };
+  form = key === 'parent' ? withLead(form, now.leads.find((l) => String(l.id) === value), now.choices) : { ...form, [key]: value };
   delete bad[key];
   if (form.project) delete bad.project;
   paint();
@@ -133,7 +133,7 @@ function build() {
   parts.all = h('fieldset', { class: 'nw-body' },
     field('title', '要做什麼', parts.title), field('purpose', '為什麼要做', parts.purpose),
     h('div', { class: 'nw-f', role: 'radiogroup', 'aria-labelledby': 'nw-type' }, h('span', { id: 'nw-type' }, '工作類型'), parts.types),
-    h('div', { class: 'nw-two' }, field('project', '專案', parts.project), field('parent', '子專案（選填）', parts.parent)), parts.whys);
+    h('div', { class: 'nw-two' }, field('project', '專案', parts.project), field('parent', '放在哪條指揮線底下（選填）', parts.parent)), parts.whys);
   const box = h('dialog', { class: 'drawer enter nw', 'aria-labelledby': 'nw-name' },
     h('header', { class: 'dbar' }, h('h2', { id: 'nw-name' }, '新增工作'), h('button', { class: 'ib sp', type: 'button', 'aria-label': '關閉', on: { click: hide } }, icon('w-close', ''))),
     parts.all, parts.foot);
@@ -166,7 +166,7 @@ function once(name, value, make) {
 
 function paint() {
   const { parts } = open;
-  const { view, choices, lanes, env } = now;
+  const { view, choices, leads, env } = now;
   const types = typesOf(choices);
   once('types', types, () => fill(parts.types, types.map(([key, name]) => h('label', { class: 'nw-type' },
     h('input', { type: 'radio', name: 'nw-type', value: key, checked: key === form.type, on: { change: () => change('type', key) } }), h('span', {}, name)))));
@@ -176,9 +176,9 @@ function paint() {
     fill(parts.whys, projects.filter((p) => p.why).map((p) => h('li', {}, p.why)));
   });
   parts.project.value = projectNow(form, choices);
-  // 選好的子專案後來結束了：留著寫明，不默默變成沒選。
-  const gone = form.parent !== null && !lanes.some((l) => l.id === form.parent) ? [{ id: form.parent, name: `${jobCode(view.snapshot?.jobs?.find((j) => j.id === form.parent) ?? { id: form.parent })}（已經結束，換一個）` }] : [];
-  once('lanes', [...lanes.map((l) => [l.id, l.name]), gone], () => fill(parts.parent, h('option', { value: '' }, '不放進子專案'), [...lanes, ...gone].map((l) => h('option', { value: l.id }, l.name))));
+  // 選好的指揮線後來結束了：留著寫明，不默默變成沒選。
+  const gone = form.parent !== null && !leads.some((l) => l.id === form.parent) ? [{ id: form.parent, name: `${jobCode(view.snapshot?.jobs?.find((j) => j.id === form.parent) ?? { id: form.parent })}（已經結束，換一條）` }] : [];
+  once('leads', [...leads.map((l) => [l.id, l.name]), gone], () => fill(parts.parent, h('option', { value: '' }, '不放'), [...leads, ...gone].map((l) => h('option', { value: l.id }, l.name))));
   parts.parent.value = form.parent ?? '';
   for (const key of FIELDS) {
     fill(parts[`${key}Bad`], bad[key] ?? null);
@@ -232,24 +232,24 @@ function foot(view, env) {
   if (lost && open.last && !busy) both.find((el) => el.dataset.k === open.last)?.focus();
 }
 
-// ---- 升級成子專案 ----
+// ---- 開指揮線 ----
 
-// 放進右側說明的一格：子專案的名字加一顆按鈕。ctx、rs 同 rows.js 的 button；這件不能升級時回 null。
+// 放進右側說明的一格：指揮線的名字加一顆按鈕。ctx、rs 同 rows.js 的 button；這件不能放進新的指揮線時回 null。
 export function wrapForm(job, ctx, rs) {
   const key = `wrap:${job.id}`;
   const read = () => {
     const title = draft(key).trim();
-    const why = title ? tooLong(title, TITLE_MAX) : '先寫子專案的名字';
+    const why = title ? tooLong(title, TITLE_MAX) : '先寫指揮線的名字';
     if (why) tell(rs, why, key);
     return why ? null : { title };
   };
-  const send = button(ctx, rs, job, 'B91', '升級成子專案', { cls: '', input: read, draftKeys: [key], okText: (_r, i) => `完成：這件放進子專案「${i.title}」了` });
+  const send = button(ctx, rs, job, 'B91', '開指揮線', { cls: '', input: read, draftKeys: [key], okText: (_r, i) => `完成：開了指揮線「${i.title}」，這件放在它底下了` });
   if (!send) return null;
   const id = `wrap-${job.id}`;
   const name = h('input', {
     class: 'nw-in', id, type: 'text', autocomplete: 'off', value: draft(key), 'data-draft': key, disabled: send.disabled,
     on: { input: (e) => setDraft(key, e.target.value), keydown: (e) => { if (isEnter(e) && !e.repeat) { e.preventDefault(); send.click(); } } },
   });
-  return h('div', { class: 'nw-wrap' }, h('label', { for: id }, '子專案的名字'), h('div', { class: 'nw-row' }, name, send),
-    h('p', {}, '另開一個子專案，把這件放進去，照樣接著做。之後底下有變化或停太久，會叫 AI 起來看一次，每次幾分鐘。'));
+  return h('div', { class: 'nw-wrap' }, h('label', { for: id }, '指揮線的名字'), h('div', { class: 'nw-row' }, name, send),
+    h('p', {}, '另開一條指揮線，把這件放在它底下，照樣接著做。之後底下有變化或停太久，會叫 AI 起來看一次，每次幾分鐘。'));
 }

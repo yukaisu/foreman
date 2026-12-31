@@ -1,14 +1,14 @@
 // 新面板（web/work.html）的真瀏覽器檢查。由 web-check.mjs 的 runFixtures 叫，開頁與量字級、對比的工具由它交進來。
-//   每份假資料 × 寬 845（VSCode 側邊瀏覽器）、1200、1920 × 三種排法：每件剛好一張卡、件數、橫向捲動、切到的字、字級、對比、主控台錯誤；截圖 work-*.png
+//   每份假資料 × 寬 845（VSCode 側邊瀏覽器）、1200、1920 × 三種排法：每件剛好一張卡（指揮線在自己那排剛好一格）、件數、橫向捲動、切到的字、字級、對比、主控台錯誤；截圖 work-*.png
 //   〔做到好〕：開著、停下來的卡有圖示加字，沒按過的沒有；寬 1920 四欄的底框一樣長
-//   塞長字：60 字標題、很長的英文字、12 個子專案、最長的頁尾，同樣的寬度與排法都量
+//   塞長字：60 字標題、很長的英文字、12 條長名字的指揮線、最長的頁尾，同樣的寬度與排法都量
 //   每件點開：每個分頁與浮框都量一次，後端給的每顆按鈕都要有地方按；截圖 work-in-*.png
 //   按鈕：選一個、暫不處理五種、核准與合併按兩下、要求修改、重新開啟、開關、沒配對，查送出的內容與按完的樣子；截圖 work-act-*.png
-//   新增工作：沒填、填好、沒成功各截一張，填到一半關掉再開、送出成功打開那件；說明裡的升級成子專案
+//   新增工作：沒填、填好、沒成功各截一張，填到一半關掉再開、送出成功打開那件；說明裡的〔開指揮線〕
 //   看得到原因：送出途中關掉表、到編輯器處理、答題時暫停、按住時結果回來、另開的說明、改條件時的主要那顆、自動開始擋著哪幾件，寬 390 與 1200 各走一遍；截圖 work-why-*.png
 //   小事清單：四種寬度各打開量一次，點編號、收起來、資料變了跟著更新、空的、後端沒給；有事要決定的來源那張卡；寬 390 的標題與搜尋；截圖 work-small-*.png
 //   選字：注音選到一半收到新資料，兩個首頁的打字格都不被換掉（瀏覽器的模擬事件，不是真的輸入法）
-//   操作：點開、上下一件、展開、Esc、篩選、搜尋、已結束、連回原本的首頁、重抓後都還在、按住時不重畫、連不上
+//   操作：點開、上下一件、展開、Esc、篩選（含從指揮線的說明只看它底下）、搜尋、已結束、連回原本的首頁、重抓後都還在、按住時不重畫、連不上
 import { NEXT_QUESTION_MS } from '../web/js/act.js';
 import { LONGEST_MS } from '../web/js/hold.js';
 import { readFile } from 'node:fs/promises';
@@ -30,18 +30,20 @@ function expected(s) {
   const unreadable = (j) => j.state === 'failed' && j.you?.kind === 'unreadable';
   const need = (j) => unreadable(j) || (['needs_you', 'failed'].includes(j.state) && !!j.you);
   const over = (j) => !unreadable(j) && (['done', 'dropped'].includes(j.place) || j.state === 'finished');
-  const open = s.jobs.filter((j) => !over(j) && (j.kind !== 'umbrella' || need(j)));
-  return { open, need: open.filter(need), ended: s.jobs.filter(over) };
+  // 指揮線不出卡，在自己那排；need 只算卡片，needLeads 是那排裡停下等你的。
+  const open = s.jobs.filter((j) => !over(j) && j.kind !== 'umbrella');
+  const leads = s.jobs.filter((j) => !over(j) && j.kind === 'umbrella');
+  return { open, leads, need: open.filter(need), needLeads: leads.filter(need), ended: s.jobs.filter(over) };
 }
 
 // 切到的字、疊到〔已結束〕的頁尾、被頁尾蓋住的最後一張卡、壓到頁尾的已結束清單。
 function layoutFaults() {
   const bad = [];
   const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
-  for (const el of document.querySelectorAll('.ttl, .lc-n, .lc-m, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b)')) {
+  for (const el of document.querySelectorAll('.ttl, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b)')) {
     if (!el.getClientRects().length) continue;
     const r = el.getBoundingClientRect();
-    const holder = el.closest('.card, .mini, .lrow, .lchip, .tray, .band, .grp, .drawer, .foot, #ended, #small, .scope') ?? document.body;
+    const holder = el.closest('.card, .mini, .lrow, .lead, .leadbar, .tray, .band, .grp, .drawer, .foot, #ended, #small, .scope') ?? document.body;
     const h = holder.getBoundingClientRect();
     if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline') bad.push(`字超出自己的框：${el.className}「${el.textContent.slice(0, 16)}」`);
     if (r.right > h.right + 1 || r.left < h.left - 1) bad.push(`字超出外面的框：${el.className}「${el.textContent.slice(0, 16)}」`);
@@ -147,12 +149,18 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await ready(page);
     const where = `${name} 寬 ${width}`;
     const ids = want.open.map((j) => j.id).sort((x, y) => x - y).join();
+    const leadIds = want.leads.map((j) => j.id).sort((x, y) => x - y).join();
     await measureAll(page, where, r, {
       shot: name === 'many' ? null : `${name}-${width}`,
       each: async (l, at) => {
-        const got = await page.$$eval('#main [data-id]', (els) => els.map((e) => [Number(e.dataset.id), e.querySelector('.id')?.textContent]));
+        const got = await page.$$eval('#main [data-id]:not(.lead)', (els) => els.map((e) => [Number(e.dataset.id), e.querySelector('.id')?.textContent]));
         if (got.map((g) => g[0]).sort((x, y) => x - y).join() !== ids) r.bad.push(`${at}：該有 ${want.open.length} 張卡、每件剛好一張，現在 ${got.length} 張`);
         if (got.some(([id, text]) => text !== `#${id}`)) r.bad.push(`${at}：有卡沒寫編號`);
+        // 指揮線：每條在那排剛好一格、寫編號；一條都沒有時整排不出現。
+        const leads = await page.$$eval('#main .leadbar .lead[data-id]', (els) => els.map((e) => [Number(e.dataset.id), e.querySelector('.id')?.textContent]));
+        if (leads.map((g) => g[0]).sort((x, y) => x - y).join() !== leadIds) r.bad.push(`${at}：指揮線那排該有 ${leadIds || '0 條'}，現在 ${leads.map((g) => g[0])}`);
+        if (leads.some(([id, text]) => text !== `#${id}`)) r.bad.push(`${at}：有指揮線沒寫編號`);
+        if (!want.leads.length && (await page.locator('.leadbar').count())) r.bad.push(`${at}：沒有指揮線時整排不該出現`);
         // 〔做到好〕的標示：每張卡寫的字與圖示，跟假資料原文對。
         const marks = await page.$$eval('#main [data-id]', (els) => els.filter((e) => e.textContent.includes('做到好') || e.querySelector('.through, [href$="#i-w-through"]'))
           .map((e) => `${e.dataset.id} ${e.querySelector('.through')?.textContent} ${e.querySelector('.through use')?.getAttribute('href').split('#')[1]}`));
@@ -168,7 +176,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       },
     });
     const counts = await page.evaluate(() => [document.querySelector('.needbtn .n').textContent, document.querySelector('.seg .n').textContent, document.querySelector('#corner .n').textContent].map(Number));
-    if (counts.join() !== [want.need.length, want.open.length, want.ended.length].join()) r.bad.push(`${where}：需要處理、未結束、已結束該是 ${[want.need.length, want.open.length, want.ended.length]}，現在 ${counts}`);
+    const due = [want.need.length + want.needLeads.length, want.open.length, want.ended.length];
+    if (counts.join() !== due.join()) r.bad.push(`${where}：需要處理（含指揮線）、未結束、已結束該是 ${due}，現在 ${counts}`);
     if (name === 'many' && width === 1200) {
       const ms = await page.evaluate(() => Math.min(...Array.from({ length: 5 }, () => { const t = performance.now(); document.querySelector('[data-go="1"]').click(); void document.body.offsetHeight; return performance.now() - t; })));
       r.drawn = Math.round(ms); // 只印出來，不算對錯：電腦忙時會慢好幾倍，不代表改壞了。一般電腦約 45 毫秒
@@ -208,6 +217,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.locator('#main [data-id]').first().click();
     await page.waitForTimeout(400);
     for (const f of await page.evaluate(layoutFaults)) r.bad.push(`長字 寬 ${width} 開著說明：${f}`);
+    if ((await page.locator('#main .leadbar .lead').count()) !== 12) r.bad.push(`長字 寬 ${width}：指揮線那排該有 12 格`);
     await finish(p, r);
     return r;
   }
@@ -263,7 +273,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok((await count('.drawer')) === 0 && (await page.evaluate(() => document.activeElement.dataset.id)) === String(merge.id), 'Esc 該關掉說明、焦點回到那張卡');
 
     // 篩選。
-    const shown = async () => { await unfold(); return count('#main [data-id]'); };
+    const shown = async () => { await unfold(); return count('#main [data-id]:not(.lead)'); };
+    const kidsOf = (id) => want.open.filter((j) => j.parent?.id === id);
     await page.click('#only-need');
     ok((await shown()) === want.need.length, '只看需要你處理的件數');
     await page.click('#only-need');
@@ -271,26 +282,67 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.click('[data-k="project:findmybook"]');
     ok((await shown()) === want.open.filter((j) => j.project === 'findmybook').length, '點專案後的件數');
     await page.click('[data-k="project:null"]');
-    await page.click(`.lchip[data-lane="${lead.id}"]`);
-    ok((await shown()) === want.open.filter((j) => j.id === lead.id || j.parent?.id === lead.id).length, '點子專案後的件數');
+    // 只看指揮線底下：點那一格打開說明，從說明裡的按鈕進去；按了說明關掉。
+    const onlyUnder = async (id) => { await page.click(`.lead[data-id="${id}"]`); await page.click('[data-k="under"]'); };
+    await page.click(`.lead[data-id="${lead.id}"]`);
+    ok((await text('[data-k="under"]')) === `在看板只看底下沒結束的 ${kidsOf(lead.id).length} 件`, `指揮線的說明該有只看底下的按鈕、寫 ${kidsOf(lead.id).length} 件`);
+    await page.click('[data-k="under"]');
+    ok((await shown()) === kidsOf(lead.id).length && (await count('.lead.on')) === 1 && (await count('.drawer')) === 0, '只看指揮線底下的件數，那一格標著、說明關掉');
+    ok((await text('.seg.on')).startsWith(lead.project), '只看指揮線底下時，上面那排亮著它的專案');
+    await page.click(`.lead[data-id="${lead.id}"]`);
+    ok((await text('[data-k="under"]')) === '不只看底下的', '已經在篩時按鈕該寫不只看底下的');
+    await page.click('[data-k="under"]');
+    ok((await shown()) === want.open.filter((j) => j.project === lead.project).length && (await count('.lead.on')) === 0, '再按一次該回到它那個專案');
+    await onlyUnder(lead.id);
     await page.click('#only-need');
-    ok((await shown()) === want.need.length && (await count('.lchip.on')) === 0, '按需要你處理時該蓋過子專案的選擇');
+    ok((await shown()) === want.need.length && (await count('.lead.on')) === 0, '按需要你處理時該蓋過只看指揮線底下');
+    // 只看需要你處理時，停下等你的指揮線還在那排；底下沒有沒結束的、又沒在篩，不出只看底下的按鈕。
+    const asks = want.needLeads.find((j) => !kidsOf(j.id).length);
+    ok(!!asks && (await count(`.leadbar .lead[data-id="${asks.id}"].is-need`)) === 1, '只看需要你處理時，停下等你的指揮線該還在那排');
+    if (asks) {
+      await page.click(`.lead[data-id="${asks.id}"]`);
+      ok((await count('[data-k="under"]')) === 0, '底下沒有沒結束的、又沒在篩，不該有只看底下的按鈕');
+      await page.keyboard.press('Escape');
+    }
+    // 正在只看需要你處理時按只看底下也有效：把有底下的那條改成停下等你。
+    box.edit = (s) => { for (const j of s.jobs) if (j.id === lead.id) Object.assign(j, { state: 'needs_you', you: { kind: 'child_cancelled', since: s.at, asks: null, other: null, detail: null, more: [], blocks_ai: false } }); };
+    await changed(page, box);
+    await onlyUnder(lead.id);
+    ok((await shown()) === kidsOf(lead.id).length && (await count('#only-need[aria-pressed="true"]')) === 0 && (await count('.lead.on')) === 1, '只看需要你處理時按只看底下也該有效');
+    box.edit = null;
+    await changed(page, box);
+    await page.click('[data-k="project:null"]');
+    await onlyUnder(lead.id);
+    await page.click('[data-k="project:findmybook"]');
+    ok((await count('.lead.on')) === 0 && (await shown()) === want.open.filter((j) => j.project === 'findmybook').length, '點任何專案該清掉只看指揮線底下');
     await page.click('[data-k="project:null"]');
 
-    // 選著的專案、子專案不見了：退回看得到卡的樣子，不停在空的一頁。
-    const gone = async (what, k, edit) => {
-      await page.click(k);
+    // 選著的專案、指揮線不見了：退回看得到卡的樣子，不停在空的一頁。
+    const gone = async (what, go, edit, check = async () => true) => {
+      await go();
       ok((await shown()) > 0, `${what}：一開始該有卡`);
       box.edit = edit;
       await changed(page, box);
-      ok((await shown()) > 0 && (await count('.lchip.on')) === 0, `${what}不見了，該退回看得到卡的樣子`);
+      ok((await shown()) > 0 && (await count('.lead.on')) === 0 && (await check()), `${what}不見了，該退回看得到卡的樣子`);
       box.edit = null;
       await changed(page, box);
       await page.click('[data-k="project:null"]');
     };
-    await gone('選著的專案', '[data-k="project:findmybook"]', (s) => { s.jobs = s.jobs.filter((j) => j.project !== 'findmybook'); });
-    await gone('選著的子專案', `.lchip[data-lane="${lead.id}"]`, (s) => { s.jobs = s.jobs.filter((j) => j.id !== lead.id); });
-    await gone('未歸屬子專案', '.lchip[data-lane="none"]', (s) => { for (const j of s.jobs) if (j.kind !== 'umbrella') j.parent = { id: lead.id, title: '' }; });
+    await gone('選著的專案', () => page.click('[data-k="project:findmybook"]'), (s) => { s.jobs = s.jobs.filter((j) => j.project !== 'findmybook'); });
+    await gone('選著的指揮線結束了', () => onlyUnder(lead.id), (s) => { for (const j of s.jobs) if (j.id === lead.id) Object.assign(j, { state: 'finished', you: null }); },
+      async () => (await text('.seg.on'))?.startsWith(lead.project) && (await count(`.lead[data-id="${lead.id}"]`)) === 0);
+    // 底下最後一件做完：看板空了，打開它還按得回來。
+    await onlyUnder(lead.id);
+    box.edit = (s) => { for (const j of s.jobs) if (j.parent?.id === lead.id) Object.assign(j, { state: 'finished', you: null }); };
+    await changed(page, box);
+    ok((await shown()) === 0 && (await count('.lead.on')) === 1, '底下全部做完時看板該是空的、那一格還標著');
+    await page.click(`.lead[data-id="${lead.id}"]`);
+    ok((await text('[data-k="under"]')) === '不只看底下的', '底下全部做完時，說明裡還按得回來');
+    await page.click('[data-k="under"]');
+    ok((await shown()) === want.open.filter((j) => j.project === lead.project && j.parent?.id !== lead.id).length, '按了該回到它那個專案');
+    box.edit = null;
+    await changed(page, box);
+    await page.click('[data-k="project:null"]');
 
     // 搜尋：符合的留亮，其餘變淡；收著的自動打開；重抓後字還在。
     const later = want.open.find((j) => j.place === 'later' || j.place === 'undecided');
@@ -497,7 +549,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const p = await openWork(b, width, 'normal', { expectNet: true, before: serve(box) }); // 新的那件是檢查造的，假後端沒有它的內容
     const { page } = p;
     const sent = [];
-    let reply = { format: 4, ok: false, error: 'refused', reason: 'told', raw: '子專案「門市庫存上線」已經結束了，加不進去，換一個或不選' };
+    let reply = { format: 4, ok: false, error: 'refused', reason: 'told', raw: '指揮線「門市庫存上線」已經結束了，加不進去，換一條或不選' };
     let gate = null;
     await page.route('**/api/press*', async (route) => {
       const body = route.request().postDataJSON();
@@ -543,7 +595,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.fill('#nw-title', '搜尋結果加上庫存');
     await page.fill('#nw-purpose', '顧客搜到書，還要再點進去才知道這家店有沒有。');
     await page.selectOption('#nw-parent', String(lead.id));
-    ok((await page.inputValue('#nw-project')) === 'findmybook', '選了子專案，專案該帶成它的');
+    ok((await page.inputValue('#nw-project')) === 'findmybook', '選了指揮線，專案該帶成它的');
     await look('填好');
     // 打到一半資料更新、關掉再打開：字與選的都還在。
     const filled = () => page.evaluate(() => ['title', 'purpose', 'project', 'parent'].map((k) => document.getElementById(`nw-${k}`).value).join('|'));
@@ -585,7 +637,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok((await page.inputValue('#nw-title')) === '' && (await count('.nw-said')) === 0, '成功後再打開該是空的');
     await page.keyboard.press('Escape');
 
-    // 升級成子專案：在右側說明的〔更多〕裡。名字沒寫不送；資料更新後字還在；送出的是那件與名字。
+    // 開指揮線：在右側說明的〔更多〕裡。名字沒寫不送；資料更新後字還在；送出的是那件與名字。
     const one = snapshot.jobs.find((j) => j.kind !== 'umbrella' && !j.parent && j.you?.kind === 'merge');
     const more = (s) => { for (const j of s.jobs) if (j.id === one.id) j.buttons = { ...j.buttons, B91: { can: true } }; };
     box.edit = more;
@@ -594,16 +646,16 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.locator(`#main [data-id="${one.id}"]`).click();
     await page.click('[data-k="pop:more"]');
     await page.click('[data-button="B91"]');
-    ok(sent.length === 0 && (await page.locator('#drawer').innerText()).includes('先寫子專案的名字'), '沒寫名字就按，不該送出、要寫原因');
+    ok(sent.length === 0 && (await page.locator('#drawer').innerText()).includes('先寫指揮線的名字'), '沒寫名字就按，不該送出、要寫原因');
     await page.fill(`#wrap-${one.id}`, '結帳改版');
     box.edit = (s) => { more(s); for (const j of s.jobs) if (j.id === one.id) j.title += '改'; };
     await changed(page, box);
-    ok((await page.inputValue(`#wrap-${one.id}`)) === '結帳改版', '資料更新後子專案的名字該還在');
-    await look('升級');
+    ok((await page.inputValue(`#wrap-${one.id}`)) === '結帳改版', '資料更新後指揮線的名字該還在');
+    await look('開指揮線');
     reply = { format: 4, ok: true, job: { ...one, version: one.version + 1 } };
     await page.click('[data-button="B91"]');
     await page.waitForFunction(() => document.querySelector('#drawer')?.innerText.includes('「結帳改版」了'), null, { timeout: 5000 }).catch(() => {});
-    ok((await page.locator('#drawer').innerText()).includes('完成：這件放進子專案「結帳改版」了') && JSON.stringify(sent.map((x) => [x.action, x.job, x.input])) === JSON.stringify([['lane_wrap', one.id, { title: '結帳改版' }]]), `升級該送出那件與名字、寫完成：${JSON.stringify(sent)}`);
+    ok((await page.locator('#drawer').innerText()).includes('完成：開了指揮線「結帳改版」，這件放在它底下了') && JSON.stringify(sent.map((x) => [x.action, x.job, x.input])) === JSON.stringify([['lane_wrap', one.id, { title: '結帳改版' }]]), `開指揮線該送出那件與名字、寫完成：${JSON.stringify(sent)}`);
     await finish(p, r);
     return r;
   }

@@ -1121,7 +1121,7 @@ export function lookLine(look) {
 export const UNLESS_ASKED = '除非審計畫的 AI 說要先給你看';
 // 沒標時計畫審過就會自己過，是因為什麼（多一種授權時加在 `PASSED_BY`，「風險」那列與拿掉前那句一起跟著）；沒有是 null。
 // 上面的統籌工作勾的（`lead_plan`）排最後：這件自己有放行時寫自己的。
-const byLead = (job) => `${typeof job.parent?.title === 'string' ? `「${job.parent.title}」` : '上面的統籌工作'}勾了〔子線計畫審過就直接做〕`;
+const byLead = (job) => `${typeof job.parent?.title === 'string' ? `「${job.parent.title}」` : '上面的指揮線'}勾了〔子線計畫審過就直接做〕`;
 export const PASSED_BY = { through: () => '開著〔做到好〕', plan: () => '你勾了〔計畫審過就直接做〕', children_plan: byLead };
 export const passedBy = (job) => (job.through ? PASSED_BY.through() : job.grants?.plan === true ? PASSED_BY.plan() : job.lead_plan === true ? byLead(job) : null);
 // 標了的照後端算的 `look.by`：勾著的不一定過得了眼前這份（計畫交了才勾的），不能照勾了哪幾個猜。
