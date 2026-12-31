@@ -61,7 +61,7 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::StillTalking(why)
         | StoreError::SettledLeft(why) => refused("told", why),
         StoreError::NoMainline { .. } => refused("told", &e.to_string()),
-        // 另帶只有原因的那一欄：代按那邊（`inbox/spoken.rs`）照這欄回，不從整句剝字。
+        // 欄位同 `refused`（改那邊這裡要一起改），另帶只有原因的 `why`：代按那邊（`inbox/spoken.rs`）照這欄回，不從整句剝字。
         StoreError::SpokenRefused { why, .. } => json!({"format": FORMAT, "ok": false,
             "error": "refused", "reason": "told", "raw": e.to_string(), "why": why}),
         // 系統通知已經看過、不是系統通知、沒有這則：這則現在不收〔看完了〕。
