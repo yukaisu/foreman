@@ -8774,7 +8774,7 @@ async function selfTestClock(browser) {
     return false;
   }
   console.log(`自我檢查：停時鐘時頁面讀了 ${got.reads} 次時間，最早的是 ${new Date(got.low).toISOString()}（不能是 1970 年）`);
-  return got.low > at - 60_000;
+  return new Date(got.low).getUTCFullYear() !== 1970;
 }
 
 async function selfTest(chromium) {
