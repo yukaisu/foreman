@@ -8515,6 +8515,8 @@ async function walkStageFour(browser, exe, out) {
 
     // Y3：新工作那排按〔本週做〕，放進本週後在總表按〔開始〕。
     if (!(await page.$('#board [data-line="new"] .exp'))) await page.click('#board [data-line="new"] button[data-button="B30"]').catch(() => {});
+    // 要懂到多深選「要能自己改」：預設的「抓重點」按〔方向對〕會一起勾上〔計畫審過就直接做〕、不停在核准計畫，這段要走核准計畫那頁。
+    await page.selectOption(`select[data-draft="depth:${a}"]`, 'edit').catch(() => bad.push('整關驗收：新工作那排選不到「要懂到多深」'));
     const thisWeek = await press(`#board [data-job="${a}"][data-slot="new"] button[data-button="B31"]:has-text("本週做")`, '新工作那排的〔本週做〕');
     const inWeek = thisWeek && (await until(a, '放進本週', (j) => j.place === 'this_week'));
     const started = inWeek && (await press(`#board [data-job="${a}"] button[data-button="B33"]`, '總表上的〔開始〕')) && (await until(a, '按了〔開始〕往下走', (j) => j.you?.kind === 'confirm_direction' || j.state === 'working'));

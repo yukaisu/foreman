@@ -903,7 +903,7 @@ test('拿掉標記之前寫的：照後端算的 off，每種一句；不認得�
   assert.equal(said('high', { buttons: { B76: { check: { risk: null } } } }), '只拿掉標記：計畫寫好照舊停下等你核准。');
   assert.equal(said('once', plan, '有變會停。'), '只拿掉標記：眼前這份計畫審過照舊停下等你核准；退回重寫的那份審過就直接開始做，除非審計畫的 AI 說要先給你看。有變會停。');
   assert.match(said('rule'), /可能不會停下給你看/);
-  // 誰放行的照後端算的 `by`，不照勾了哪幾個猜：自己的勾按晚了、由統籌工作放行的，寫統籌工作。沒標題的不寫空的「」。
+  // 誰放行的照後端算的 `by`，不照勾了哪幾個猜：自己的勾按晚了、由指揮線（統籌工作）放行的，寫指揮線。沒標題的不寫空的「」。
   const lead = { lead_plan: true, parent: { id: 20, title: '門市庫存上線' } };
   const by = '「門市庫存上線」勾了〔子線計畫審過就直接做〕：';
   const go = '拿掉之後，這份計畫就算你核准了，會直接開始做。';
@@ -913,7 +913,7 @@ test('拿掉標記之前寫的：照後端算的 off，每種一句；不認得�
     assert.equal(said('go', more, '', 'plan'), `你勾了〔計畫審過就直接做〕：${go}`);
   }
   assert.equal(said('go', through, '', 'through'), `開著〔做到好〕：${go}`);
-  assert.equal(said('grant', { lead_plan: true }, '', 'children_plan'), `上面的統籌工作勾了〔子線計畫審過就直接做〕：${start}`);
+  assert.equal(said('grant', { lead_plan: true }, '', 'children_plan'), `上面的指揮線勾了〔子線計畫審過就直接做〕：${start}`);
   for (const by of [undefined, null, '新的一種', 'constructor']) assert.equal(said('go', plan, '', by), `先前放行過：${go}`);
   assert.match(said('stay'), /照舊停著等你核准/);
   assert.match(said('later'), /正在做的不受影響/);

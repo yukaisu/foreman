@@ -199,6 +199,8 @@ impl Door {
             | Event::WakeDone { .. }
             // 跳過合併後的格子只收網頁按的，不走指令通道（`store/apply.rs`）。
             | Event::SkipAfterMerge { .. }
+            // 交還只由交還那筆交易自己送（`store/loan.rs`），不走指令通道。
+            | Event::HandBack { .. }
             | Event::AfterCancelled { .. } => return Err(StoreError::Refused(Refusal::NotNow)),
         };
         act.editor = self.gate(&ask, only_you)?;

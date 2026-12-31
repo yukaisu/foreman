@@ -110,6 +110,8 @@ mod cli_table;
 mod cli_takeover;
 #[path = "../cli_walk.rs"]
 mod cli_walk;
+#[path = "../code_loan.rs"]
+mod code_loan;
 #[path = "../conclusion.rs"]
 mod conclusion;
 #[path = "../control_lines.rs"]
@@ -392,6 +394,8 @@ mod stage_mark;
 mod stage_script;
 #[path = "../stage_script_readme.rs"]
 mod stage_script_readme;
+#[path = "../stall.rs"]
+mod stall;
 #[path = "../stats.rs"]
 mod stats;
 #[path = "../store_agreed.rs"]

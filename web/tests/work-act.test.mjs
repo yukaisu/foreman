@@ -362,10 +362,10 @@ test('改類型：選了別種才按得動', async () => {
   assert.deepEqual(sent.map((b) => [b.action, b.input]), [['type_set', { type: jobOf(412).card?.type === 'fix' ? 'topic' : 'fix' }]]);
 });
 
-test('升級成子專案：接上的輸入框畫在更多的最後一格；沒接上不留空的更多', () => {
+test('開指揮線：接上的輸入框畫在更多的最後一格；沒接上不留空的更多', () => {
   show(normal());
-  env.wrapForm = () => document.createTextNode('子專案的名字');
-  assert.equal(popped(412, 'more').querySelector('[data-slot="wrap"]').textContent, '子專案的名字');
+  env.wrapForm = () => document.createTextNode('指揮線的名字');
+  assert.equal(popped(412, 'more').querySelector('[data-slot="wrap"]').textContent, '指揮線的名字');
   env.wrapForm = null;
   const j = jobOf(418);
   j.buttons = { B91: { can: true } };
@@ -580,19 +580,19 @@ test('改完成條件的框開著時，主要那顆變成一般樣子、照樣�
   assert.ok(open.querySelector('[data-button="B14"]').classList.contains('go'));
 });
 
-test('原本在子專案底下的，重新開啟會去哪說得對；子專案結束了、不在底下的不寫', () => {
+test('原本在指揮線底下的，重新開啟會去哪說得對；指揮線結束了、不在底下的不寫', () => {
   const lane = { id: 9, kind: 'umbrella', place: 'this_week', state: 'working', title: '門市庫存上線' };
   const job = (o) => ({ id: 5, place: 'done', parent: { id: 9 }, buttons: { B90: { can: true } }, ...o });
   const say = (o, l = {}) => laneNote(job(o), { jobs: [{ ...lane, ...l }] });
-  assert.equal(say(), '原本在子專案「門市庫存上線」底下；重新開啟會另開一件，不會放進子專案。');
-  assert.equal(say({ place: 'dropped' }), '原本在子專案「門市庫存上線」底下；重新開啟後如果是另開一件，就不會放進子專案。');
+  assert.equal(say(), '原本在指揮線「門市庫存上線」底下；重新開啟會另開一件，不會放在它底下。');
+  assert.equal(say({ place: 'dropped' }), '原本在指揮線「門市庫存上線」底下；重新開啟後如果是另開一件，就不會放在它底下。');
   for (const none of [say({ parent: null }), say({ buttons: {} }), say({}, { state: 'finished' }), say({}, { place: 'dropped' }), say({}, { kind: 'normal' }), laneNote(job(), { jobs: [] })]) assert.equal(none, null);
   // 右側說明與已結束清單都寫。
   const s = show(normal());
   s.jobs.push({ ...lane, id: 9001 });
   jobOf(405).parent = { id: 9001, title: '' };
-  assert.match(foot(405).textContent, /原本在子專案「門市庫存上線」底下/);
-  assert.match(reopenRow(jobOf(405), { up: true, snapshot: s }, env).textContent, /原本在子專案「門市庫存上線」底下/);
+  assert.match(foot(405).textContent, /原本在指揮線「門市庫存上線」底下/);
+  assert.match(reopenRow(jobOf(405), { up: true, snapshot: s }, env).textContent, /原本在指揮線「門市庫存上線」底下/);
 });
 
 // 重畫後照「按鈕編號＋data-item」找回焦點：少了 data-item 或重複，第二件按到一半焦點會跳到第一件，再按就合到別件。

@@ -78,6 +78,7 @@ pub mod quote;
 pub mod run;
 pub mod service;
 pub mod sort;
+pub mod stall;
 pub mod talks;
 pub mod watch;
 

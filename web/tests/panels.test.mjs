@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, access } from 'node:fs/promises';
-import { ciBlind, diffLines, dropNotes, lowerSure, oversizeNote, pauseNote, rechecks, retryNote, riskSays, riskStop, seenCi, sendBackFromMerge, sendBackFromOthers, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
+import { ciBlind, diffLines, directionOpts, dropNotes, lowerSure, oversizeNote, pauseNote, planSay, rechecks, retryNote, riskSays, riskStop, riskStopShown, seenCi, sendBackFromMerge, sendBackFromOthers, sendBackWords, sentBackSay, skipSay, startNote, stopText } from '../js/views.js';
 import { newJobNote } from '../js/rows.js';
 
 const WEB = new URL('../', import.meta.url);
@@ -505,6 +505,25 @@ test('方向確認頁的「風險」停不停：標了一定停，再看做到�
       const stops = !want[i] || want[i] === marked || want[i].startsWith('計畫寫好會');
       assert.equal(riskStop(job, { will_stop }, true)?.join(''), stops ? want[i] : want[i] + locked, `${name}，核准過條件`);
     });
+  }
+});
+
+test('方向確認卡：標「不用管」「抓重點」、後端給了 label_pass 才多一列「計畫」、按鈕多送記號，「風險」那格不再說會停', () => {
+  const risk = { value: 'high', will_stop: true };
+  for (const [code, name] of [['gist', '抓重點'], ['skip', '不用管']]) {
+    const job = { label_pass: code, touches_ui: false };
+    const say = planSay(job);
+    assert.ok(say.startsWith(`這件標了「${name}」：按〔方向對，開始寫計畫〕等於同時勾上〔計畫審過就直接做〕`), say);
+    assert.ok(say.includes('除非審計畫的 AI 說要先給你看') && say.endsWith('想先看計畫，先勾下面的〔計畫寫好先停下給我看〕再按。'), say);
+    assert.ok(planSay(job, true).includes('核准過的完成條件有變會先停下。'), '完成條件核准過的要多講一句');
+    assert.deepEqual(directionOpts(job).input(), { plan_pass: true });
+    assert.equal(riskStopShown(job, risk), null, `${name}：停不停寫在「計畫」那列`);
+  }
+  // 後端沒給（沒標、另外兩種標籤、標了要你看、取消過勾）：一個字都不變，也不多送。
+  for (const job of [{ label_pass: null }, {}, { label_pass: 'edit' }, { label_pass: 'deep' }]) {
+    assert.equal(planSay(job), null);
+    assert.equal(directionOpts(job).input, undefined);
+    assert.deepEqual(riskStopShown(job, risk), ['計畫寫好會先停下給你看。']);
   }
 });
 

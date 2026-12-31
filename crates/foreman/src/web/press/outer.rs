@@ -280,7 +280,7 @@ pub fn press(
         let (true, Some(start)) = (parent.is_null() || parent.is_i64(), start) else {
             return Err(reply::refused(
                 "failed",
-                "送出的內容沒寫要不要馬上開始，或子專案寫的不是編號",
+                "送出的內容沒寫要不要馬上開始，或指揮線寫的不是編號",
             ));
         };
         let act = LaneNew {

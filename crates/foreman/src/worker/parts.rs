@@ -556,6 +556,7 @@ fn push_goal(text: &mut String, b: &OrderBrief, order: &Order) {
     }
     push_mockup_talk(text, &b.mockup_talk, b.mockup.is_some(), order);
     push_editor_talk(text, b, order);
+    push_editor_edits(text, b, order);
 }
 
 /// 目標改過的那句，指揮線的也用它。接回舊對話的 AI 先前讀過舊的，也靠這句。
@@ -724,6 +725,36 @@ pub fn editor_talk_text(t: &EditorTalk, changed: Option<&GoalChanged>) -> String
         t.n,
         month_day(t.at)
     )
+}
+
+/// 使用者在編輯器改過程式再交還（`OrderBrief::editor_edits`）：開頭、每次的說明、這一格拿它怎麼辦。
+/// 說明是編輯器那邊的 AI 寫的，不算他核准：審程式的跟鎖住的完成條件衝突就填看不出來，不能當成過；交接的只要知道有這回事。
+fn push_editor_edits(text: &mut String, b: &OrderBrief, order: &Order) {
+    if b.editor_edits.is_empty() {
+        return;
+    }
+    let gives = |kind: &str| order.gives.iter().any(|g| g == kind);
+    let when: Vec<String> = b.editor_edits.iter().map(|e| day_clock(e.at)).collect();
+    text.push_str(&format!(
+        "使用者 {} 在編輯器改過程式再交還，改了什麼、為什麼如下（那邊的 AI 記的，不是他的原話）。\n",
+        when.join("、")
+    ));
+    for e in &b.editor_edits {
+        text.push_str(&format!("{} 交還時寫的：\n", day_clock(e.at)));
+        for l in e.note.lines() {
+            text.push_str(&format!("  {l}\n"));
+        }
+    }
+    text.push_str("（交還的說明到這裡）\n");
+    if gives(REVIEW) {
+        text.push_str(
+            "照常全部審。跟鎖住的完成條件衝突的那條填看不出來（cant_tell），證據寫是哪一處。\n",
+        );
+    } else if !gives(HANDOFF) {
+        text.push_str(
+            "檔案跟你上次看到的可能不一樣，先重讀；他改的不要改回去，非改不可寫在交的說明裡。\n",
+        );
+    }
 }
 
 /// 編輯器裡談過的筆記，與這一格拿它怎麼辦。AI 可能記錯，所以使用者說過、按過的都排在它前面；清單只列這一格真的有的。

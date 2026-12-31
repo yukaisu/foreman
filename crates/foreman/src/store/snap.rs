@@ -250,6 +250,9 @@ pub struct Side {
     pub held: Vec<HeldRow>,
     /// 計畫標成要使用者本人看：誰標的、拿掉會怎樣（`store/look.rs`）；沒標、步驟表讀不出來是 `None`。
     pub look: Option<Look>,
+    /// 停在方向確認、按〔方向對〕會照標籤一起勾上〔計畫審過就直接做〕的：標籤（`skip`、`gist`，`look.rs` 的 `label_pass`）。
+    /// 卡上照它畫那行字、按下去多送記號。其他是 `None`。
+    pub label_pass: Option<&'static str>,
     /// 合併之前要你看過的話，照編號：還沒有 AI 照做的（`store/chat.rs` 的 `UNSENT`），與 AI 讀過、沒有人分過的
     /// （`store/sorted.rs` 的 `unsorted_read`；PR 還沒合的才算，其他時候卡上不列）。
     pub words: Vec<ToLook>,
@@ -760,6 +763,27 @@ impl<'a> Snap<'a> {
         for id in hit.into_inner() {
             if let Some(pr) = all.entry(id).or_default().pr.as_mut() {
                 pr.agreed = super::apply::grant::agreed(&self.reader.conn, id, false)?;
+            }
+        }
+        // 停著等你、標了「不用管」「抓重點」的很少，才逐件讀回步驟表與狀態來算。
+        let labeled = std::cell::RefCell::new(Vec::new());
+        self.each(
+            &format!(
+                "SELECT id FROM jobs WHERE status = 'waiting_you' AND depth IN ('skip', 'gist') AND id {THESE}"
+            ),
+            ids,
+            |r| {
+                labeled.borrow_mut().push(r.get(0)?);
+                Ok(())
+            },
+        )?;
+        for id in labeled.into_inner() {
+            if let Some(Read::Ok(r)) = self.reader.job(id)?
+                && r.table.is_some()
+            {
+                let frozen = self.reader.frozen(&r.row.fingerprint)?;
+                all.entry(id).or_default().label_pass =
+                    super::apply::look::label_pass(&self.reader.conn, id, &frozen, &r.row.job)?;
             }
         }
         // 停著等你的才問；停的是不是看結論那關由畫面那邊看。

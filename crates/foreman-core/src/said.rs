@@ -202,6 +202,12 @@ pub const DEPTH: &[&str] = &["skip", "gist", "edit", DEEP];
 /// `DEPTH` 給人看的字，照同一個順序；對法同 `KNOW_NAMES`。
 pub const DEPTH_NAMES: &[&str] = &["不用管", "抓重點", "要能自己改", "懂透"];
 
+/// `DEPTH` 的代號換成給人看的字；不在清單裡是 `None`。
+pub fn depth_name(code: &str) -> Option<&'static str> {
+    let at = DEPTH.iter().position(|d| *d == code);
+    at.map(|i| DEPTH_NAMES[i])
+}
+
 /// 懂透：標了它的工作，審程式過了要附一份講解（`EXPLAIN`）。
 pub const DEEP: &str = "deep";
 

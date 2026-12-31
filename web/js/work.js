@@ -6,7 +6,7 @@ import { answerLeft, dueDelay, hasHeld, heldText, nextDue, sysLines } from './te
 import { bindPair, openPair, renderPairOnly } from './topbar.js';
 import { jobView, loadJob, setupViews } from './views.js';
 import { closePop, forgetJob, WAITS } from './work-act.js';
-import { detailOf, footOf, lanesOf, leftOf, modelOf } from './work-data.js';
+import { detailOf, footOf, leftOf, leftOnBoard, modelOf } from './work-data.js';
 import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFoot, renderNone, renderPrevent, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
 import { renderNew, wrapForm } from './work-new.js';
@@ -32,10 +32,9 @@ function home(job = null) {
 }
 
 const env = {
-  layout: '1', pick: { project: null, lanes: new Set(), need: false }, query: '', folds: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, small: false, home,
+  layout: '1', pick: { project: null, need: false, lead: null }, query: '', folds: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, small: false, home,
   prevent: () => `./prevent.html${fake ? `?f=${encodeURIComponent(fake)}` : ''}`,
-  layout: '1', pick: { project: null, lanes: new Set(), need: false }, query: '', folds: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, home,
-  // 〔升級成子專案〕的輸入框與按鈕：(job, ctx, rs) => 元素；沒接上時那一格是空的。
+  // 〔開指揮線〕的輸入框與按鈕：(job, ctx, rs) => 元素；沒接上時那一格是空的。
   wrapForm,
   reopen: (id, draw) => draw(jobOf(id), { up: view.transport === 'up', snapshot: view.snapshot }, env),
   on: {
@@ -70,9 +69,16 @@ const env = {
     wide: () => { moved = true; env.wide = !env.wide; draw(); },
     moved: () => { moved = true; },
     fold: (key) => { if (!env.folds.delete(key)) env.folds.add(key); draw(); },
-    project: (name) => { env.pick = { project: name, lanes: new Set(), need: false }; draw(); },
-    lane: (id) => { env.pick.need = false; if (!env.pick.lanes.delete(id)) env.pick.lanes.add(id); draw(); },
-    need: () => { env.pick.need = !env.pick.need; draw(); },
+    project: (name) => { env.pick = { project: name, need: false, lead: null }; draw(); },
+    need: () => { env.pick = { ...env.pick, need: !env.pick.need, lead: null }; draw(); },
+    // 只看這條指揮線底下的；再按一次回到它那個專案。正在只看需要你處理時按也算數。按了關掉說明，才看得到看板。
+    lead: (id) => {
+      const job = jobOf(id);
+      if (!job) return;
+      const project = typeof job.project === 'string' && job.project.trim() ? job.project.trim() : '沒寫專案';
+      env.pick = { project, need: false, lead: env.pick.lead === id ? null : id };
+      env.on.close();
+    },
     // 換一件展開時，舊的那件收起來的通知可能後到，不能把新的洗掉。
     ended: (id, open) => {
       if (!open) { if (env.ended.id === id) env.ended.id = null; return; }
@@ -130,16 +136,13 @@ function draw({ enter = false, auto = false } = {}) {
   const wrap = wrapOf(s);
   const left = leftOf(wrap);
   const model = s ? modelOf(s, { now: view.now, tz: TZ, left }) : null;
-  // 已經算在卡片上的，頁尾不再算一次。
-  const onCards = (model?.cards ?? []).reduce((n, c) => n + c.left, 0);
+  // 已經算在卡片與指揮線上的，頁尾不再算一次。
+  const onCards = leftOnBoard(model);
   const foot = { ...footOf(view, wrap ? wrap.count - wrap.jobs.size - onCards : 0, TZ), rest: wrapLeft(s) };
   renderNew(view, model, env);
-  // 篩選的對象已經不在（那個專案、那個統籌全結束了，或子專案那排已經沒有那個名稱）：回到看得到東西的樣子，不停在空的一頁。
-  if (model && env.pick.project !== null && !model.projects.some((p) => p.name === env.pick.project)) env.pick = { ...env.pick, project: null, lanes: new Set() };
-  if (model && env.pick.lanes.size) {
-    const named = lanesOf(model, env.pick.project);
-    for (const id of env.pick.lanes) if (!named.some((l) => l.id === id)) env.pick.lanes.delete(id);
-  }
+  // 篩選的對象已經不在（那條指揮線結束了、那個專案全結束了）：回到看得到東西的樣子，不停在空的一頁。指揮線結束時專案留著。
+  if (model && env.pick.lead !== null && !model.leads.some((l) => l.id === env.pick.lead)) env.pick = { ...env.pick, lead: null };
+  if (model && env.pick.project !== null && !model.projects.some((p) => p.name === env.pick.project)) env.pick = { ...env.pick, project: null };
   const job = env.openId === null ? null : s?.jobs?.find((j) => j?.id === env.openId) ?? null;
   if (!job) env.openId = null;
   const detail = job && detailOf(job, { now: view.now, tz: TZ, stalled: Number.isFinite(s.stalled_since), left: left.get(job.id) });
@@ -170,7 +173,7 @@ function draw({ enter = false, auto = false } = {}) {
   if (s && env.other && !other) { env.other = 'list'; env.tab = 'sum'; other = otherView('list', view, TZ, env); }
   if (other && !other.tabs.some((t) => t.key === env.tab)) env.tab = 'sum';
   if (other) renderOther(other, env.other, env.tab, view, env, enter);
-  else renderDrawer(detail, content && { job, view: content, tab: env.tab }, job ? around(job.id) : {}, env, enter);
+  else renderDrawer(detail, content && { job, view: content, tab: env.tab, under: model ? model.cards.filter((c) => c.lead === job.id).length : 0 }, job ? around(job.id) : {}, env, enter);
   refocus();
   armCountdown();
 }

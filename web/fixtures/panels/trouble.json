@@ -31,7 +31,7 @@
       "chat": [],
       "criteria": null,
       "tests": null,
-      "risk": {"value": "low", "why": "只改購物車頁的排法，不動結帳與付款。", "first": "low", "plan_shown": false, "will_stop": false, "by_you": false},
+      "risk": {"value": "high", "why": "結帳按鈕換位置，排錯了顧客會找不到結帳。", "first": "high", "plan_shown": false, "will_stop": true, "by_you": false},
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "470": {
