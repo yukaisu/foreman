@@ -13,9 +13,9 @@ use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, RESTART, Reply, Request};
 use foreman::store::sorted::{SortDone, SortLine, Taken};
 use foreman::store::{
     Applied, BlockWrite, ChoreDropped, DropTrial, Dropped, Edit, Filled, MainlineDone, MainlineSet,
-    Move, NoUpgrade, Opening, Publish, PublishOutcome, Published, Rearrange, RearrangeWhat,
-    SettleHow, Settled, Shelf, StoreError, SwitchHow, TableRefusal, TookBack, UpgradeOpening,
-    Words,
+    Move, NoSubWhy, NoUpgrade, Opening, Publish, PublishOutcome, Published, Rearrange,
+    RearrangeWhat, SettleHow, Settled, Shelf, StoreError, SubMoved, SubRest, SubprojectDone,
+    SubprojectSet, SwitchHow, TableRefusal, TookBack, UpgradeOpening, Words,
 };
 use foreman::store::{Gone, SettledDone, SettledGo, SettledLine};
 use foreman::web::pair::PairCode;
@@ -58,6 +58,7 @@ fn every_ask() -> Vec<Ask> {
             depth: Some("deep".to_string()),
             work_type: Some("measure".to_string()),
             came_from: Some(410),
+            sub: Some("後台".to_string()),
         },
         under: Some(20),
     };
@@ -331,6 +332,13 @@ fn every_ask() -> Vec<Ask> {
             projects: vec![words("demo")],
             olds: vec![(words("P1"), words("書店主線"))],
         }),
+        Ask::SetSubproject(SubprojectSet {
+            project: words("demo"),
+            name: words("後台"),
+            scopes: vec![words("admin"), words("admin-*")],
+            projects: vec![words("demo-qa")],
+            rest: Some(SubRest::Ask),
+        }),
         Ask::Sorted {
             job: 1,
             lines: vec![
@@ -383,7 +391,7 @@ fn every_ask() -> Vec<Ask> {
         },
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 41];
+    let mut seen = [false; 42];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -422,6 +430,7 @@ fn every_ask() -> Vec<Ask> {
             Ask::TakeBack { .. } => 26,
             Ask::AutoStartOff { .. } => 27,
             Ask::SetMainline(_) => 39,
+            Ask::SetSubproject(_) => 41,
             Ask::Block(_) => 28,
             Ask::Rearrange { how, .. } => match how {
                 Rearrange::Detach => 29,
@@ -679,6 +688,25 @@ fn every_error() -> Vec<StoreError> {
             all: vec!["書店".to_string()],
         },
         StoreError::MainlineRefused("撞名".to_string()),
+        StoreError::NoSub {
+            project: "demo".to_string(),
+            given: "後抬".to_string(),
+            all: vec!["後台".to_string()],
+            why: NoSubWhy::NotListed,
+        },
+        StoreError::NoSub {
+            project: "demo".to_string(),
+            given: "後台".to_string(),
+            all: vec![],
+            why: NoSubWhy::Lead,
+        },
+        StoreError::NoSub {
+            project: "demo".to_string(),
+            given: "後台".to_string(),
+            all: vec![],
+            why: NoSubWhy::NoneHere,
+        },
+        StoreError::SubprojectRefused("成圈".to_string()),
         StoreError::Lent {
             job: 3,
             taken_at: 1_798_700_000_000,
@@ -687,7 +715,7 @@ fn every_error() -> Vec<StoreError> {
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 63];
+    let mut seen = [false; 65];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -757,6 +785,8 @@ fn every_error() -> Vec<StoreError> {
             StoreError::NoMainline { .. } => 59,
             StoreError::MainlineRefused(_) => 60,
             StoreError::Lent { .. } => 62,
+            StoreError::NoSub { .. } => 63,
+            StoreError::SubprojectRefused(_) => 64,
         };
         seen[i] = true;
     }
@@ -941,6 +971,24 @@ fn all_lines() -> Vec<String> {
             version: 5,
         }],
         skipped: vec![(4, None)],
+    })));
+    out.push(text(&Reply::Ok(SubprojectDone {
+        new: false,
+        moved: vec![
+            SubMoved::Scope {
+                word: "admin".to_string(),
+                was: "本體".to_string(),
+            },
+            SubMoved::Rest {
+                was: "本體".to_string(),
+            },
+            SubMoved::Project {
+                project: "demo-qa".to_string(),
+                home: "tool".to_string(),
+                was: "測試".to_string(),
+            },
+        ],
+        unheard: vec!["demo-qa".to_string()],
     })));
     out.push(text(&Reply::<()>::Refused(RESTART.to_string())));
     for e in every_error() {

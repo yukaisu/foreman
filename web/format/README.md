@@ -874,6 +874,8 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `NoSuchLeftover`、`NoSuchBlock`、`LeftoverSettled`、`BadLeftover` | 處理一件剩下的事不收：沒有那件、沒有那一塊、已經處理過、變成的那件工作不行 | 做不了：`refused`＋`failed`（現在還沒有按鈕會送） |
 | `NoMainline` | 看不出工作掛在哪條主線：沒寫、專案也沒對到，或寫的名單上沒有 | 回 `refused`、`told`，原文是給使用者看的整句，畫面照寫 |
 | `MainlineRefused` | 主線不能這樣登記（`foreman mainline set`）：撞到別條的名字、舊名字或舊代號 | 畫面收不到：只有指令能登記 |
+| `NoSub` | 開工作挑的子專案不收：名單上沒有、那個專案沒登記子專案，或是指揮線 | 回 `refused`、`told`，原文是給使用者看的整句，畫面照寫（現在網頁開工作還不送子專案） |
+| `SubprojectRefused` | 子專案不能這樣登記（`foreman subproject set`）：成串、成圈、`*` 不在結尾、寫自己 | 畫面收不到：只有指令能登記 |
 | `ProjectNotReady` | 專案登記過、還沒查過跑不跑得起來（或查過沒過），開工作不收（`foreman job new`） | 畫面收不到：網頁開工作有兩處：每日整理（固定「不分專案」、不必登記）、〔拿回來〕另開的小修（開不成時回 `BadLeftover`） |
 | `Missing` | 資料檔不在：只改既有工作的指令（`job switch`、`upgrade pick` 這類）`--db` 路徑打錯時不建出空檔 | 畫面收不到：網頁是控制程式送的，資料檔一定已經在 |
 | `Stale` | 按鈕帶來的版本號跟現在的不一樣 | `stale`，`current_version` 用錯誤裡帶的現在版本號 |

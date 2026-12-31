@@ -126,6 +126,15 @@ pub fn stream(s: Option<&str>) -> String {
     }
 }
 
+/// 第二行的子專案那一格；整個專案算別的專案的子專案時寫「那個專案／子專案」。
+pub fn sub(job_project: &str, sub: &crate::store::Sub) -> String {
+    if sub.project == job_project {
+        format!("子專案 {}", plain(&sub.name))
+    } else {
+        format!("子專案 {}／{}", plain(&sub.project), plain(&sub.name))
+    }
+}
+
 /// 讀不出來的工作存著的去處原文：讀得懂就照一般的說法（放棄的有原因就接上），壞的可能就是它，讀不懂才印原文。
 pub fn stored_place(raw: &str, reason: Option<&str>) -> String {
     Place::parse(raw).map_or_else(

@@ -771,6 +771,31 @@ impl Reader {
         super::apply::mainline::list(&self.conn)
     }
 
+    /// 這件工作分到哪個子專案；指揮線、沒登記子專案的專案是 `None`。規則在 `subproject.rs`。
+    pub fn sub_of(&self, job: JobId) -> Result<Option<super::Sub>, StoreError> {
+        super::apply::subproject::of_job(&self.conn, job)
+    }
+
+    /// 這個專案、這個標題（與挑的）開成工作會分到哪個子專案；開之前問，跟寫進去之後 `sub_of` 讀的同一套規則。
+    pub fn sub_for(
+        &self,
+        project: &str,
+        title: &str,
+        picked: Option<&str>,
+    ) -> Result<Option<super::Sub>, StoreError> {
+        super::apply::subproject::sub_for(&self.conn, project, title, picked)
+    }
+
+    /// 一個專案（或它整個歸到的專案）登記過的子專案名，照登記先後；沒登記是空的。
+    pub fn sub_names(&self, project: &str) -> Result<Vec<String>, StoreError> {
+        super::apply::subproject::names(&self.conn, project)
+    }
+
+    /// 每個子專案的規則與幾件（`subproject list`）。
+    pub fn subprojects(&self) -> Result<Vec<super::SubprojectRow>, StoreError> {
+        super::apply::subproject::list(&self.conn)
+    }
+
     /// 全部登記的專案，照名字排。
     pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
         projects_in(&self.conn)

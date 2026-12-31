@@ -12,6 +12,8 @@
 //! 巡查才讓它真的開始。`+2h` 這種從現在算，印的「2 小時後」用同一個現在，所以一定印得跟寫的一樣。
 //! `--under` 加在一件統籌工作底下（停在開著的子工作格的那種）；專案不自動帶，照這裡給的寫。
 //! 登記過主線之後，沒給 `--stream` 的跟著統籌那件、再沒有就照專案帶（`store/mainline.rs`），開好時印掛了哪條；看不出來就不開，印有哪些。
+//! 登記過子專案的專案，沒給 `--sub` 的照標題括號裡的字分（`store/subproject.rs`）；分不出來而那個專案標了要自己選時不開，
+//! 印有哪些。算出來的只拿來決定開不開、不存：沒挑過的照標題現算，分法改了跟著變。名單外、指揮線帶 `--sub` 由寫入那一層擋。
 //! 對應的 GitHub 工作單只從 `--issue` 進來；標題、目標、說明提到單號卻沒講要不要關，先不開；標題寫成會關別張單的樣子也不開（`which_issue`）。
 
 use super::args::{IssueSaid, NewCmd, NotBefore};
@@ -22,7 +24,8 @@ use crate::inbox::door::Door;
 use crate::store::codes::label;
 use crate::store::read::Reader;
 use crate::store::{
-    Brief, By, JobId, Millis, NO_PROJECT, NewJob, Opening, StoreError, Words, mainline_fix,
+    Brief, By, JobId, Millis, NO_PROJECT, NewJob, NoSubWhy, Opening, StoreError, SubHow, Words,
+    mainline_fix,
 };
 use foreman_core::card;
 use foreman_core::snapshot::{self, Frozen, Snapshot};
@@ -42,6 +45,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         title,
         given,
         stream,
+        sub,
         moved_from,
         now,
         after,
@@ -124,6 +128,13 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         Ok(n) => n,
         Err(code) => return code,
     };
+    // 指揮線沒有子專案，不問；寫了 `--sub` 由寫入那一層擋。
+    if sub.is_none()
+        && !frozen.table.leads()
+        && let Err(code) = must_pick(ctx, &project, &title)
+    {
+        return code;
+    }
     if let Some(parent) = ctx.db.parent().filter(|p| !p.as_os_str().is_empty())
         && let Err(e) = crate::store::private::make_dir(parent)
     {
@@ -134,6 +145,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         Ok(d) => d,
         Err(e) => return report(ctx, &e),
     };
+    let job_project = project.clone();
     let new = NewJob {
         project,
         title: title.clone(),
@@ -158,6 +170,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
             depth,
             work_type,
             came_from: None,
+            sub: sub.clone(),
         },
     };
     let fingerprint = new.snapshot.fingerprint.clone();
@@ -169,8 +182,9 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
     // 類型寫在這句裡，選錯當場看得到。
     let used = |id| {
         let line = mainline(ctx, id, wrote, under);
+        let sub = sub_line(ctx, id, &job_project);
         let used = used_version(ctx, &fingerprint, name.is_some());
-        let all: Vec<String> = kind.iter().cloned().chain(line).chain(used).collect();
+        let all: Vec<String> = (kind.iter().cloned().chain(line).chain(sub).chain(used)).collect();
         (!all.is_empty()).then(|| all.join("，"))
     };
     match opened {
@@ -211,8 +225,63 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
             say(&pick_one(ctx, project, given, &all));
             1
         }
+        Err(e @ StoreError::NoSub { .. }) => {
+            say(&no_sub(&e));
+            1
+        }
         Err(e) => report(ctx, &e),
     }
+}
+
+/// 標題分不出子專案、那個專案又標了要自己選：印有哪些、回 `Err(1)`，什麼都不寫。讀不到資料檔照開，交給寫入那一層。
+fn must_pick(ctx: &Ctx, project: &str, title: &str) -> Result<(), u8> {
+    let Ok(Some(reader)) = open_reader(&ctx.db) else {
+        return Ok(());
+    };
+    let found = reader
+        .sub_for(project, title, None)
+        .map_err(|e| report(ctx, &e))?;
+    let Some(found) = found.filter(|s| s.how == SubHow::Rest { ask: true }) else {
+        return Ok(());
+    };
+    let all = reader.sub_names(project).map_err(|e| report(ctx, &e))?;
+    let all: Vec<String> = all.iter().map(|n| text::plain(n)).collect();
+    say(&format!(
+        "沒有開：「{}」這件分不出是哪個子專案。加 --sub <子專案> 再下一次，並告訴使用者選了哪個。\n      現有：{}",
+        text::plain(&found.project),
+        all.join("、")
+    ));
+    Err(1)
+}
+
+/// 挑的子專案不收、沒有開：講原因與下一次怎麼下；名單外的列出有哪些。
+fn no_sub(e: &StoreError) -> String {
+    let StoreError::NoSub { all, why, .. } = e else {
+        return format!("沒有開：{e}");
+    };
+    match why {
+        NoSubWhy::Lead | NoSubWhy::NoneHere => format!("沒有開：{e}，拿掉 --sub 再下一次"),
+        NoSubWhy::NotListed => {
+            let all: Vec<String> = all.iter().map(|n| text::plain(n)).collect();
+            format!(
+                "沒有開：{e}。改 --sub <子專案> 再下一次，並告訴使用者選了哪個。\n      現有：{}",
+                all.join("、")
+            )
+        }
+    }
+}
+
+/// 開好的這件分到哪個子專案、怎麼分到的。沒登記子專案、指揮線、讀不到就不印。
+fn sub_line(ctx: &Ctx, id: JobId, project: &str) -> Option<String> {
+    let reader: Reader = open_reader(&ctx.db).ok()??;
+    let found = reader.sub_of(id).ok()??;
+    let how = match found.how {
+        SubHow::Picked => "你選的",
+        SubHow::Rule if found.project != project => "照專案分的",
+        SubHow::Rule => "照標題分的",
+        SubHow::Rest { .. } => "其他都算這個",
+    };
+    Some(format!("{}（{how}）", text::sub(project, &found)))
 }
 
 /// 看不出掛哪條主線、沒有開：講原因、列出有哪些、下一次怎麼下。

@@ -54,19 +54,43 @@ pub fn type_for<'a>(
 }
 
 fn by_title(title: &str) -> Option<&'static str> {
-    BY_TITLE.iter().find_map(|(word, kind)| {
-        let rest = title.trim_start().strip_prefix(word)?;
-        // 開頭是哪種括號就配哪種：範圍裡面可能有另一種。
-        let scope = [('(', ')'), ('（', '）')]
-            .into_iter()
-            .find_map(|(open, shut)| Some((rest.strip_prefix(open)?, shut)));
-        let rest = match scope {
-            Some((scope, shut)) => scope.split_once(shut)?.1,
-            None => rest,
-        };
-        let rest = rest.strip_prefix(['!', '！']).unwrap_or(rest);
-        rest.starts_with([':', '：']).then_some(*kind)
-    })
+    let (kind, _) = head(title)?;
+    BY_TITLE
+        .iter()
+        .find_map(|(word, code)| (*word == kind).then_some(*code))
+}
+
+/// 標題括號裡的字（`perf(video-analyze)：…` 的 `video-analyze`），任何英文字開頭的種類都收；
+/// 沒括號、或開頭不是 `種類(範圍)!：` 的樣子是 `None`。子專案照這個分（`store/subproject.rs`）。
+/// 括號裡有逗號寫好幾個的整串照回，不拆。
+pub fn scope(title: &str) -> Option<&str> {
+    let scope = head(title)?.1?.trim();
+    (!scope.is_empty()).then_some(scope)
+}
+
+/// 標題開頭拆成種類與括號裡的字：括號、`!`、冒號半形全形都收。`by_title`、`scope` 共用這一支，拆法只有一份。
+fn head(title: &str) -> Option<(&str, Option<&str>)> {
+    let title = title.trim_start();
+    let end = title
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(title.len());
+    if end == 0 {
+        return None;
+    }
+    let (kind, rest) = title.split_at(end);
+    // 開頭是哪種括號就配哪種：範圍裡面可能有另一種。
+    let opened = [('(', ')'), ('（', '）')]
+        .into_iter()
+        .find_map(|(open, shut)| Some((rest.strip_prefix(open)?, shut)));
+    let (scope, rest) = match opened {
+        Some((inner, shut)) => {
+            let (scope, rest) = inner.split_once(shut)?;
+            (Some(scope), rest)
+        }
+        None => (None, rest),
+    };
+    let rest = rest.strip_prefix(['!', '！']).unwrap_or(rest);
+    rest.starts_with([':', '：']).then_some((kind, scope))
 }
 
 /// 說明的每一格：欄位名、中文名、最多幾個字（一個中文字算一個）。

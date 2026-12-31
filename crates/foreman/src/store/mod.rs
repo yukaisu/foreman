@@ -6,7 +6,7 @@
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
 //!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）、
 //!   `reopen.rs`（已結束的重新開啟）、`codes.rs`（給人看的編號）、`chores.rs`（小事清單）、
-//!   `waits.rs`（放著等什麼）、`pace.rs`（每天額度與開關）、`mainline.rs`（有哪些主線）十三個檔，後十二個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
+//!   `waits.rs`（放著等什麼）、`pace.rs`（每天額度與開關）、`mainline.rs`（有哪些主線）、`subproject.rs`（有哪些子專案）十四個檔，後十三個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 //! - `wake`：統籌工作底下有哪些還沒給 AI 看過的事、現在能不能叫；只讀，寫入前後都問它。
 
@@ -175,6 +175,98 @@ pub struct OffLine {
     pub said: Option<String>,
 }
 
+/// 登記一個子專案要給的東西（規則在 `subproject.rs`）。JSON 長相是指令通道格式的一部分（`inbox/wire.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubprojectSet {
+    pub project: Words,
+    pub name: Words,
+    /// 標題括號裡的字；結尾 `*` 的比開頭。原本給別的子專案的改過來。
+    pub scopes: Vec<Words>,
+    /// 整個別的專案都算這個子專案；原本算別的專案的改過來。
+    pub projects: Vec<Words>,
+    /// 標題都沒對到的算不算這個；原本是別的子專案的改過來。`None` 是不動。
+    pub rest: Option<SubRest>,
+}
+
+/// 標題都沒對到的算這個子專案時，用指令開工作要不要自己選。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubRest {
+    /// 直接算這個。
+    Plain,
+    /// 也算這個，但用指令開工作時要自己選（`cmd_job/new.rs` 擋）；程式與網頁開的照算這個。
+    Ask,
+}
+
+/// 登記好之後：是不是新的子專案、哪些從別的子專案改過來、哪些專案名沒登記過也沒有工作用過。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubprojectDone {
+    pub new: bool,
+    pub moved: Vec<SubMoved>,
+    pub unheard: Vec<String>,
+}
+
+/// 登記時從別的子專案改過來的一樣。`was` 是原本的子專案；整個專案改過來時另寫原本屬於哪個專案。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SubMoved {
+    Scope {
+        word: String,
+        was: String,
+    },
+    Rest {
+        was: String,
+    },
+    Project {
+        project: String,
+        home: String,
+        was: String,
+    },
+}
+
+/// 一件工作分到的子專案：`project` 是那個子專案屬於的專案（整個專案算別的專案的子專案時是那個專案）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sub {
+    pub project: String,
+    pub name: String,
+    pub how: SubHow,
+}
+
+/// 怎麼分到的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubHow {
+    /// 人或 AI 挑的，存在工作上。
+    Picked,
+    /// 照標題括號裡的字或整個專案的規則。
+    Rule,
+    /// 都沒對到，算「其他都算這個」那個；`ask` 是用指令開時要自己選。
+    Rest { ask: bool },
+}
+
+/// `subproject list` 的一個子專案：規則與幾件（沒放棄、不是指揮線的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubprojectRow {
+    pub project: String,
+    pub name: String,
+    pub scopes: Vec<String>,
+    pub projects: Vec<String>,
+    pub rest: Option<SubRest>,
+    pub jobs: i64,
+}
+
+/// 挑的子專案為什麼不收（`StoreError::NoSub`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoSubWhy {
+    /// 指揮線沒有子專案。
+    Lead,
+    /// 名單上沒有這個名字。
+    NotListed,
+    /// 那個專案沒登記子專案。
+    NoneHere,
+}
+
 /// 開工作時寫給 AI 看的三句、對應的 GitHub 工作單、使用者懂多少與要懂到多深，都選填。
 /// JSON 長相是指令通道格式的一部分（`inbox/wire.rs`），改了那邊的格式號要加一。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +293,9 @@ pub struct Brief {
     /// 從哪件開出來的；不是就空著。
     #[serde(default)]
     pub came_from: Option<JobId>,
+    /// 人或 AI 挑的子專案；沒挑是空的，照標題現算（`subproject.rs`）。要在名單上，指揮線不收（`writer.rs` 的 `write_job` 擋）。
+    #[serde(default)]
+    pub sub: Option<String>,
 }
 
 /// 開一批子工作：大工作第 `run` 次執行那一格照清單開出來的。子工作的表由送要求的一方讀好、凍結好。
@@ -2418,6 +2513,16 @@ pub enum StoreError {
     },
     /// 主線不能這樣登記（撞名）；字串是原因。這次確定沒寫。
     MainlineRefused(String),
+    /// 挑的子專案不收（`why`）：名單外、指揮線、那個專案沒登記子專案。`project` 是子專案屬於的專案，`all` 是它登記過的。
+    /// 標題分不出來時要自己選由 `cmd_job/new.rs` 擋，不走這裡。這次確定沒寫。
+    NoSub {
+        project: String,
+        given: String,
+        all: Vec<String>,
+        why: NoSubWhy,
+    },
+    /// 子專案不能這樣登記（成串、成圈、`*` 不在結尾…）；字串是原因。這次確定沒寫。
+    SubprojectRefused(String),
     /// 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（指令都帶不了）：請到網頁按。這次確定沒寫。
     MergeOnWeb {
         job: JobId,
@@ -2655,6 +2760,22 @@ impl fmt::Display for StoreError {
                 given: Some(said), ..
             } => write!(f, "沒有叫「{said}」的主線"),
             StoreError::MainlineRefused(why) => write!(f, "{why}"),
+            StoreError::NoSub {
+                why: NoSubWhy::Lead,
+                ..
+            } => write!(f, "指揮線沒有子專案"),
+            StoreError::NoSub {
+                project,
+                why: NoSubWhy::NoneHere,
+                ..
+            } => write!(f, "「{project}」沒有登記子專案"),
+            StoreError::NoSub {
+                project,
+                given,
+                why: NoSubWhy::NotListed,
+                ..
+            } => write!(f, "「{project}」沒有叫「{given}」的子專案"),
+            StoreError::SubprojectRefused(why) => write!(f, "{why}"),
             StoreError::BadUnder { under, why } => {
                 write!(f, "不能加在工作 {under} 底下：{why}；這件沒有開")
             }

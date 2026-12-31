@@ -278,6 +278,10 @@ const PINNED: &[(&str, &str)] = &[
         "058_code_loans",
         "56c1534c21c30fc7a4245bfb201d13f06e285cf0808527259925e3be8d5c9638",
     ),
+    (
+        "059_subprojects",
+        "af6715bf52f49188713a298d69d3183690e07d0c53146848729e3eab244ccf9a",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -1371,6 +1375,9 @@ UPDATE runs SET retry = '{\"format\":1,\"action\":\"merge\",\"attempt\":2,\"sinc
 UPDATE tidies SET state = 'retry', detail = '連不上', tries = 2, failing_since = 1, next_at = 4 WHERE job_id = 6;
 INSERT INTO code_loans VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '按鈕字改短', 4),
   (2, 2, 'talk-b', 4, 0, 5, NULL, NULL, NULL, NULL);
+INSERT INTO subprojects VALUES ('p', '後台', 0), ('p', '本體', 2);
+INSERT INTO subproject_rules VALUES ('p', 'scope', 'admin-*', '後台'), ('p', 'project', 'q', '本體');
+UPDATE jobs SET version = version + 1, sub = '後台' WHERE id = 1;
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、

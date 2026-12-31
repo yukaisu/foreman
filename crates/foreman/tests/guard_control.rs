@@ -229,6 +229,11 @@ fn cases_by_rule() {
             "只有使用者能下",
         ),
         (
+            "foreman subproject set shop 後台 --scope admin",
+            "control-command",
+            "只有使用者能下",
+        ),
+        (
             "foreman project auto-start demo --off",
             "control-command",
             "只有使用者能下",
