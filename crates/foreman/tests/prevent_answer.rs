@@ -485,6 +485,31 @@ fn empty_words_are_sent_back() {
     assert!(!empty_talk("只改了一行說明文字，沒有動到程式。"));
 }
 
+/// 證據檔只收 AI 資料夾裡真的文字檔或圖：捷徑、外面的檔、網頁開不了的種類各寫得出是哪裡不對。
+#[test]
+fn bad_evidence_files_are_named() {
+    let work = worker_common::temp_dir("prevent-bad-files");
+    let logs = work.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(logs.join("跑一次.log"), "第一行\n").unwrap();
+    std::os::unix::fs::symlink("跑一次.log", logs.join("連.log")).unwrap();
+    std::fs::write(logs.join("x.bin"), [0u8, 1]).unwrap();
+    let outside = worker_common::temp_dir("prevent-bad-files-outside").join("外面.txt");
+    std::fs::write(&outside, "外面的").unwrap();
+    let mut said = good();
+    said["items"][0]["evidence"] =
+        json!([{"file": "logs/連.log"}, {"file": outside}, {"file": "logs/x.bin"}]);
+    let (short, kept) = checked(&asking(), &said, &work);
+    assert_eq!(kept, None, "不合格的不能存");
+    let short = short.join("；");
+    for why in ["是捷徑", "不在目前所在的資料夾裡", "不是文字也不是圖"] {
+        assert!(short.contains(why), "{why}：{short}");
+    }
+    said["items"][0]["evidence"] = json!([{"file": "logs/跑一次.log"}]);
+    let (short, kept) = checked(&asking(), &said, &work);
+    assert_eq!((short, kept.is_some()), (Vec::<String>::new(), true));
+}
+
 #[test]
 fn every_setback_needs_a_word() {
     let work = worker_common::temp_dir("prevent-setbacks");

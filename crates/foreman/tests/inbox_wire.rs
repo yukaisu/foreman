@@ -507,7 +507,7 @@ fn every_ask() -> Vec<Ask> {
             Ask::AutoStartOff { .. } => 27,
             Ask::SetMainline(_) => 39,
             Ask::Block(_) => 28,
-            Ask::Prevent { .. } => 34,
+            Ask::Prevent { .. } => 41,
             Ask::Rearrange { how, .. } => match how {
                 Rearrange::Detach => 29,
                 Rearrange::Wait { .. } => 30,
@@ -1086,6 +1086,16 @@ const SAMPLES: &str = r#"
 {"format":45,"schema":13,"ask":{"small_drop":{"chore":7,"why":"下週就刪了"}}}
 {"format":45,"schema":13,"ask":{"block":{"split":{"item":31}}}}
 {"format":45,"schema":13,"ask":{"block":{"talk":{"block":5,"note":"先看圖"}}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"check":{"item":3,"rev":2,"project":"demo"}},"said":"做成檢查"}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"rule":{"item":3,"rev":null,"text":"沒跑過就寫沒跑過。","at":"all"}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"rule":{"item":3,"rev":null,"text":"付款頁的字先給使用者看過再改。","at":{"project":null}}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"no":{"item":3,"rev":null,"why":"之後會整批換掉"}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"back":{"item":3,"rev":null}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"merge":{"from":4,"into":3}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"split":{"seen":9}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"add":{"seen":[{"title":"測試拿秒數判斷","happened":"機器一忙就紅","again":"新寫的測試","proposal":"寫了就紅","make":"check","scope":"project","evidence":[{"kind":"link","url":"https://github.com/a/b/pull/1","say":"PR"},{"kind":"words","say":"舊看板的紀錄"}],"same_as":null,"project":"demo","from":"C987","at":5}]}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"again":{"job":12}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"waive":{"job":12}},"said":null}}}
 {"format":45,"schema":13,"ask":{"auto_start_off":{"project":"demo"}}}
 {"format":45,"schema":13,"ask":{"set_mainline":{"name":"書店","projects":["demo"],"olds":[["P1","書店主線"]]}}}
 {"format":45,"schema":13,"ask":{"sorted":{"job":1,"lines":[{"line":1,"quote":"我再想想","kind":"talking","on":null,"gist":"沒貨的排哪"},{"line":3,"quote":"沒貨的就排後面吧","kind":"settled","on":2,"gist":null}]}}}
@@ -1113,6 +1123,7 @@ const SAMPLES: &str = r#"
 {"ok":{"added":4,"changed":1,"talking":2,"taken":{"agreed":true,"halted":false}}}
 {"ok":{"main":1,"here":1,"line":"店內找書","left":0,"gone":[{"topic":"排序","body":"照書名","job":"C903"}]}}
 {"ok":{"new":true,"moved":[["demo","舊的"]],"unheard":["demo-qa"],"filled":[{"job":3,"code":"C3","version":5}],"skipped":[[4,null]]}}
+{"ok":{"item":3,"title":"測試拿秒數判斷","opened":15,"added":[{"item":3,"title":"測試拿秒數判斷","how":"had"}]}}
 {"refused":"控制程式的版本跟這支指令不一樣，先重啟控制程式"}
 {"err":{"locked":{"lock_file":"/x/foreman.db.lock"}}}
 {"err":{"too_new":{"file":10,"program":9}}}
@@ -1168,6 +1179,9 @@ const SAMPLES: &str = r#"
 {"err":{"no_such_block":5}}
 {"err":{"leftover_settled":31}}
 {"err":{"bad_leftover":{"item":31,"detail":"工作 4 已經放棄了"}}}
+{"err":{"no_such_prevent":3}}
+{"err":{"prevent_stale":3}}
+{"err":{"prevent_refused":"規則是空的，要寫一句"}}
 {"err":{"chore_refused":{"chore":8,"why":"不存在"}}}
 {"err":{"project_not_ready":{"project":"demo","why":"還沒查過"}}}
 {"err":{"talk_stale":{"job":1,"current":3,"seen":2}}}

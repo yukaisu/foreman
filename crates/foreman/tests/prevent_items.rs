@@ -326,51 +326,41 @@ fn waiting_never_expires_and_reminds_after_seven_days() {
     assert_eq!(reminder(&t, 400), None, "決定完就不見");
 }
 
-/// AI 指的檔另存一份：清掉工作的資料夾之後，畫面給的那個網址照樣打得開。外面的檔、捷徑、網頁開不了的種類退回。
+/// AI 指的檔另存一份：清掉工作的資料夾之後，畫面給的那個網址照樣打得開。外面的檔、捷徑、網頁開不了的種類退回由
+/// `prevent_answer::bad_evidence_files_are_named` 守（討論答不好照收結論、不停下，這裡走不到退回）。
 #[test]
 fn evidence_opens_after_cleanup() {
     use take_common::{Rig, SAVES, take};
     let mut rig = Rig::direct("prevent-evidence");
-    let bad = |file: &str| {
-        json!({"leftovers": [], "prevent": {"items": [{
-            "title": "量測沒記電腦忙不忙", "happened": "兩次數字差三倍，查不出是哪裡變慢",
-            "evidence": [{"file": file, "say": "那次的紀錄"}],
-            "again": "每一件要比數字快慢的量測工作", "make": "rule",
-            "proposal": "量測時把電腦忙不忙一起記下來。", "scope": "all"}]}})
-    };
-    let form = |v: &Value| format!("fake: form {v}");
+    let answer = json!({"leftovers": [], "prevent": {"items": [{
+        "title": "量測沒記電腦忙不忙", "happened": "兩次數字差三倍，查不出是哪裡變慢",
+        "evidence": [{"file": "logs/跑一次.log", "say": "那次的紀錄"}],
+        "again": "每一件要比數字快慢的量測工作", "make": "rule",
+        "proposal": "量測時把電腦忙不忙一起記下來。", "scope": "all"}]}});
     rig.script("talk", 1, &[&take("先不要換")]);
-    let make = "fake: sh mkdir -p logs && echo 第一行 > logs/跑一次.log && ln -s 跑一次.log logs/連.log && printf '\\0\\1' > logs/x.bin";
-    let secret = rig.site.dir.join("外面.txt");
-    std::fs::write(&secret, "外面的").unwrap();
-    // 三份都不收、請它補也沒改：停在那格，寫得出各是哪裡不對。
-    let mut three = bad("logs/連.log");
-    let evidence = &mut three["prevent"]["items"][0]["evidence"];
-    *evidence = json!([{"file": "logs/連.log"}, {"file": secret}, {"file": "logs/x.bin"}]);
+    let make = "fake: sh mkdir -p logs && echo 第一行 > logs/跑一次.log";
     let handoff =
         r#"{"texts":[{"kind":"handoff","body":"結論"}],"summary":{"delivered":"量好了"}}"#;
-    let merged = |v: &Value| {
-        let mut all: Value = serde_json::from_str(handoff).unwrap();
-        all["leftovers"] = v["leftovers"].clone();
-        all["prevent"] = v["prevent"].clone();
-        all
-    };
-    rig.script("conclude", 1, &[SAVES, make, &form(&merged(&three))]);
+    let mut all: Value = serde_json::from_str(handoff).unwrap();
+    all["leftovers"] = answer["leftovers"].clone();
+    all["prevent"] = answer["prevent"].clone();
+    let form = format!("fake: form {all}");
+    rig.script("conclude", 1, &[SAVES, make, &form]);
     let job = rig.open("topic", "demo");
     rig.until_look(job);
     rig.press(job, "B19", "take_accept", Value::Null);
-    let stopped = format!("{:?}", rig.until_it_stops(job));
-    for why in ["是捷徑", "不在目前所在的資料夾裡", "不是文字也不是圖"] {
-        assert!(stopped.contains(why), "{why}：{stopped}");
-    }
-    // 第二次進這一格；資料夾裡上次做的檔還在。剛才停下也算途中出過的事，要交代一句。
-    let mut fixed = bad("logs/跑一次.log");
-    fixed["prevent"]["passed_over"] = json!([{"n": 1, "why": "只是證據指錯檔，這次改對了"}]);
-    rig.script("conclude", 2, &[SAVES, &form(&merged(&fixed))]);
-    let reply = rig.press(job, "B21", "job_retry", Value::Null);
-    assert_eq!(reply["ok"], true, "{reply}");
-    let end = rig.until_it_stops(job);
-    assert_eq!(end, foreman_core::decide::Status::Done);
+    // 答案在寫結論那格就收下、證據另存好；之後停在給你看結論那關。
+    let stopped = rig.until_it_stops(job);
+    assert!(
+        matches!(
+            stopped,
+            foreman_core::decide::Status::WaitingYou {
+                why: foreman_core::decide::Why::Gate,
+                ..
+            }
+        ),
+        "{stopped:?}"
+    );
     let items = rig.reader().prevent_items().unwrap();
     let Evidence::File { name, .. } = &items[0].seen[0].evidence[0] else {
         panic!("{:?}", items[0].seen[0].evidence);
