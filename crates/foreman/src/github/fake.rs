@@ -15,7 +15,7 @@
 //!
 //! 可演的毛病（`Faults`，測試直接改狀態檔）：前 N 次回錯、沒登入（結束碼 4）、某顆提交的 CI 紅／沒有檢查／全部跳過／一直在跑、
 //! 接下來第一次被查的 N 個提交 CI 紅（事先不知道編號的提交用，例如合併那格自己併主分支做出的）、
-//! `headRefOid` 慢 N 次才換、查完到合併之間多一顆提交、合併要排隊、`mergeable` 先回 N 次 UNKNOWN 或 CONFLICTING、
+//! `headRefOid` 慢 N 次才換、查完到合併之間多一顆提交、合併要排隊、`mergeable` 先回 N 次 UNKNOWN、CONFLICTING 或 MERGEABLE、
 //! GitHub 讓不讓合（`mergeStateStatus`）、專案的規則不准合、留言送了清單卻沒列、檢查清單與 `api` 的回應照抄真的 GitHub（沒開機器、重跑到一半這種）。
 
 use crate::engine::program::github::body::CLOSING_WORDS;
@@ -126,6 +126,9 @@ pub struct Faults {
     /// 接下來幾次 `mergeable` 硬說 `CONFLICTING`（GitHub 還沒算完新的那一版）。
     #[serde(default)]
     pub say_conflict: u32,
+    /// 接下來幾次 `mergeable` 硬說 `MERGEABLE`（GitHub 跟本機算的不一樣：本機算有衝突、它說可以合）。
+    #[serde(default)]
+    pub say_mergeable: u32,
     /// 某顆提交的 `statusCheckRollup` 原樣；有列的不看 `ci`。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rows: BTreeMap<String, Value>,
@@ -663,6 +666,9 @@ fn view(s: &mut State, remote: &Path, i: usize, rest: &[&str]) -> GhOut {
                 } else if s.faults.say_conflict > 0 {
                     s.faults.say_conflict -= 1;
                     json!("CONFLICTING")
+                } else if s.faults.say_mergeable > 0 {
+                    s.faults.say_mergeable -= 1;
+                    json!("MERGEABLE")
                 } else {
                     let base = branch_head(remote, &p.base).unwrap_or_default();
                     match merged_tree(remote, &base, &actual_head(remote, p)) {

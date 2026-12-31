@@ -709,6 +709,26 @@ fn merge_behind_a_text_conflict_still_goes_to_the_ai() {
     assert_eq!(merges(&s), 0);
 }
 
+/// 打開了：GitHub 說可以合、本機算卻有衝突 → 照舊交給 AI 解，不直接合。拿掉第 7 步「本機算沒衝突」那道，這支會紅。
+#[test]
+fn merge_behind_a_local_conflict_is_not_merged_even_if_github_says_mergeable() {
+    let s = site("cu-behind-local");
+    let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
+    let pr = opened_pr(&s);
+    s.on_main("same", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    // 一直說可以合：不然合不進去、重試幾輪之後 GitHub 改口說衝突，就測不到本機那道。
+    s.hub_set(|st| st.faults.say_mergeable = u32::MAX);
+    let mut order = behind_order(&s, 6, &pr, &[&h]);
+    order.deadline = Some(now_ms() + 60_000 + 300);
+    let o = s.gh_act(&order);
+    assert!(
+        matches!(o, ProgramOutcome::Conflict { .. }),
+        "該回報衝突：{o:?}"
+    );
+    assert_eq!(s.remote_branch(BRANCH).unwrap(), h, "沒推");
+    assert_eq!(merges(&s), 0);
+}
+
 /// 打開了：本機算沒衝突、GitHub 卻說衝突 → 兩邊說法不一樣，照舊併主分支、推上去，等那一版的檢查綠了才合。
 #[test]
 fn merge_behind_falls_back_to_merging_main_in_when_github_says_conflict() {

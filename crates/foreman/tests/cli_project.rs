@@ -1251,7 +1251,21 @@ fn only_you_turn_merge_behind_on_and_another_repo_turns_it_off() {
     let o = set("editor", "demo", alone, &["--local", "--branch", "trunk"]);
     assert_eq!((o.code, on("demo")), (Some(0), Some(false)), "{}", o.err);
     assert!(o.out.contains(gone), "{}", o.out);
-    // 本人換位置：沒給一樣變回關；同時給 --merge-behind 照樣打開。
+    // 本人換位置或只換遠端：沒給一樣變回關；同時給 --merge-behind 照樣打開。
+    for more in [
+        &["--remote", "https://example.com/other.git"][..],
+        &["--local"],
+    ] {
+        set("person", "demo", repo, &["--merge-behind"]);
+        let o = set("person", "demo", repo, more);
+        assert_eq!(
+            (o.code, on("demo")),
+            (Some(0), Some(false)),
+            "{more:?}：{}",
+            o.err
+        );
+        assert!(o.out.contains(gone), "{more:?}：{}", o.out);
+    }
     set("person", "demo", repo, &["--merge-behind"]);
     let o = set("person", "demo", alone, &["--local", "--branch", "trunk"]);
     assert_eq!((o.code, on("demo")), (Some(0), Some(false)), "{}", o.err);
