@@ -6,6 +6,7 @@
 //! 舊看板資料夾、誰下的（開發版的「當成誰」開關）都是真的。控制程式開著、從通道進來那條只有一支
 //! （`the_door_turns_away_everyone_but_the_front_tab_ai`）真的起 `foreman run`，驗誰下的、像不像背景、設定資料夾
 //! 從連進來那支程式認；那條路上舊看板資料夾從寫入那支問（`Request::Board`），這裡沒驗。
+//! 工作拿到編輯器改、還沒交還時代按也不收，在 `code_loan.rs`。
 //! 例外：`a_web_refusal_comes_back_as_the_right_store_error` 是純函式，拿手寫的錯組回應，只驗換回的種類與原因。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

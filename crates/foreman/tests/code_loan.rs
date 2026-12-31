@@ -1,9 +1,9 @@
-//! 拿到編輯器改（`store/apply/loan.rs`）：停在哪裡拿得走、拿不走的什麼都沒寫、拿走期間什麼都不派、交還後從哪一格接、
+//! 拿到編輯器改（`store/loan.rs`）：停在哪裡拿得走、拿不走的什麼都沒寫、拿走期間什麼都不派、交還後從哪一格接、
 //! 不改了照拿走前的走法、只有拿走的那個分頁能交還與還原、工作放棄時跟著關、在編輯器代按的也要等交還，與交還後審過的不算新。
 //!
 //! 邊界：真的資料檔與寫入的執行緒，AI 與程式格子的結果由測試交；拿、交還的指令還沒有（下一條做），直接送 `Handle::loan`。
 //! 保護不到：誰是開著的編輯器分頁（呼叫的一方判）；AI 那份資料夾真的留著改的內容在 `workspace_flow.rs`；
-//! 派工單印給 AI 的那段在 `prompt_parts.rs`。
+//! 派工單印給 AI 的那段在 `prompt_parts.rs`；在編輯器代按能按哪幾顆在 `spoken_press.rs`，這裡只驗借出期間也不收。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -565,8 +565,8 @@ fn nothing_is_dispatched_while_lent() {
     assert_eq!(at(&w, id), "running collect");
 }
 
-/// 在編輯器說了、AI 替他按的（`Actor::Spoken`）也算人送的：拿走期間核准、退回都不收，
-/// 什麼都沒寫、核對過的那一列也沒被算成用掉；不改了之後同一列照收。
+/// 在編輯器說了、AI 替他按的（`Actor::Spoken`）也算人送的：停在合併那關拿走，代按〔退回去修〕不收，
+/// 什麼都沒寫、核對過的那一列也沒被算成用掉；不改了之後同一列照收。合併那關代按只准退回（`spoken::BUTTONS`）。
 /// 擋的條件是「不是程式送的」，改成只列網頁、指令兩種時這支會紅。
 #[test]
 fn pressing_for_you_waits_for_the_loan_too() {
@@ -574,21 +574,25 @@ fn pressing_for_you_waits_for_the_loan_too() {
     let id = open(&mut w, "spoken", "gate merge");
     let said = SpokenWrite {
         job: id,
-        action: "plan_approve".to_string(),
+        action: "pr_return".to_string(),
         said_id: "line-lent".to_string(),
-        said: "可以".to_string(),
+        said: "按鈕字改短".to_string(),
         said_at: web_store::ago(3_000),
     };
     let row = w.h.spoken(said).unwrap();
-    let press = |w: &World, event: Event| {
+    let send_back = |w: &World| {
         let check = Check::Pr {
             number: 7,
             head: w.reader.pr_row(id).unwrap().map(|p| p.head),
-            approve: matches!(event, Event::Approve { .. }),
+            approve: false,
         };
         let actor = Actor::Spoken {
             seen: seen(w, id),
             id: row,
+        };
+        let event = Event::Reject {
+            run: w.run(id),
+            note: "按鈕字改短".to_string(),
         };
         w.h.apply(Act {
             check: Some(check),
@@ -598,20 +602,11 @@ fn pressing_for_you_waits_for_the_loan_too() {
 
     done(&take(&w, id, TAB));
     let before = mark(&w, id);
-    let run = w.run(id);
-    for event in [
-        Event::Approve { run },
-        Event::Reject {
-            run,
-            note: "按鈕字改短".to_string(),
-        },
-    ] {
-        let e = press(&w, event).unwrap_err();
-        assert!(
-            matches!(e, StoreError::Lent { job, .. } if job == id),
-            "{e:?}"
-        );
-    }
+    let e = send_back(&w).unwrap_err();
+    assert!(
+        matches!(e, StoreError::Lent { job, .. } if job == id),
+        "{e:?}"
+    );
     assert_eq!(mark(&w, id), before, "拿走期間代按寫了東西");
     assert!(
         w.reader.spoken_used().unwrap().is_empty(),
@@ -620,8 +615,8 @@ fn pressing_for_you_waits_for_the_loan_too() {
 
     done(&end_drop(&w, id, Some(TAB)));
     assert_eq!(at(&w, id), "gate merge");
-    press(&w, Event::Approve { run: w.run(id) }).unwrap();
-    assert_eq!(at(&w, id), "running land");
+    send_back(&w).unwrap();
+    assert_ne!(at(&w, id), "gate merge", "代按退回沒有退");
     assert_eq!(
         w.reader.spoken_used().unwrap(),
         vec![("line-lent".to_string(), id)]
