@@ -475,6 +475,10 @@ pub struct OrderBrief {
     /// 專案登記的位置（使用者電腦上那份）：只有交看法（`take`）的格子有，AI 照它去看；專案沒登記是空的，題目改寫沒有登記。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_at: Option<String>,
+    /// 使用者放檔給 AI 看的「上傳」資料夾（`<專案的產出位置>/上傳`）：專案設了產出位置、那個資料夾在才有。
+    /// 題目只寫位置、不列檔名（裡面可能有私人檔），請 AI 在被提到檔案時才去看（`parts.rs` 的 `push_uploads`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploads: Option<String>,
 }
 
 /// 派工單帶的編輯器筆記（`store/talks.rs`）：第幾份、何時存的、全文。

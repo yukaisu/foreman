@@ -545,8 +545,8 @@ fn outputs_and_two_drawings_land_where_the_web_reads_them_and_the_next_ai_sees_t
     let out = rig.output_dir(job);
     assert_eq!(
         out,
-        rig.site.dir.join("out/1-匯出-待辦清單"),
-        "名字拿掉 / 、空白換 -"
+        rig.site.dir.join("out/工作1-匯出待辦清單"),
+        "還沒編到號用內部數字加字；短名只留文字數字"
     );
     assert_eq!(listing(&out), ["mockups", "report.md", "table.csv"]);
     assert_eq!(rig.mockups(job), [(1, vec!["a.png".to_string()])]);
@@ -763,7 +763,7 @@ fn a_leftover_from_a_crash_before_recording_is_replaced_and_the_version_does_not
     rig.script("draw", 1, &strs(&draw(&a, "a.png")));
     let job = rig.open("被砍過");
     // 上一次放好了第 1 版、記帳前被砍：產出資料夾已經記了，第 1 版的位置留著一張不是這次的圖。
-    let out = rig.site.dir.join("out/1-被砍過");
+    let out = rig.site.dir.join("out/工作1-被砍過");
     let leftover = mockup_dir(out.to_str().unwrap(), 1);
     std::fs::create_dir_all(&leftover).unwrap();
     std::fs::write(leftover.join("junk.png"), "上次的").unwrap();
@@ -910,7 +910,7 @@ fn moving_the_outputs_keeps_old_jobs_where_they_were() {
     rig.script("draw", 1, &strs(&draw(&a, "a.png")));
     let new = rig.open("新工作");
     rig.until_gate(new);
-    assert_eq!(rig.output_dir(new), moved.join(format!("{new}-新工作")));
+    assert_eq!(rig.output_dir(new), moved.join(format!("工作{new}-新工作")));
 }
 
 /// 實作交給使用者看的截圖，審程式那格在 `foreman-from-user/outputs/` 拿得到（照字排），題目列出檔名；
@@ -1701,4 +1701,173 @@ fn copies_are_named_before_the_extension() {
     assert_eq!(named("草稿.md", 2), "草稿-2.md");
     assert_eq!(named("README", 3), "README-3");
     assert_eq!(named("a.tar.gz", 2), "a.tar-2.gz");
+}
+
+/// 專案設了產出位置：新工作的產出資料夾開在 `<位置>/lines/<編號>-<短名>/`，暫存處在 `<位置>/.foreman-staging/`
+/// （不在 `lines/` 裡，舊看板才不會把它當成一條線）；`lines/` 已經有同編號的資料夾（從舊看板搬來的）就用它，
+/// 裡面原有的檔不動。有「上傳」資料夾時題目寫它在哪、不列檔名。沒設的專案照舊放 `--outputs`（其他測試守）。
+/// 拿掉 `outputs_home` 查專案那段、`same_code`、`push_uploads` 任一處會紅。
+#[test]
+fn a_project_with_outputs_set_puts_new_jobs_under_lines_with_the_code() {
+    let mut rig = Rig::new("outputs-project");
+    rig.h.number_jobs(None).unwrap();
+    let home = rig.site.dir.join("proj");
+    std::fs::create_dir_all(home.join("上傳")).unwrap();
+    std::fs::write(home.join("上傳/考核表.pdf"), "私人").unwrap();
+    rig.h
+        .project_outputs("demo", Some(home.to_str().unwrap()))
+        .unwrap();
+    let a = png(&rig.site, "a.png", 10, 20);
+    let mut first = draw(&a, "a.png");
+    first.insert(
+        0,
+        "fake: sh mkdir -p foreman-to-user && echo 新的 > foreman-to-user/report.md".to_string(),
+    );
+    rig.script("draw", 1, &strs(&first));
+    let job = rig.open("feat(outputs): 產出照專案放，AI 搜得到");
+    let code = rig.reader().code(job).unwrap().expect("要先編到號");
+    // 舊看板搬來的同一件，已經有資料夾與一份舊報告。
+    let old = home.join(format!("lines/{code}-舊看板取的名字"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("舊報告.md"), "舊的").unwrap();
+    rig.until_gate(job);
+    assert_eq!(rig.output_dir(job), old, "同編號就用舊看板那個資料夾");
+    assert_eq!(listing(&old), ["mockups", "report.md", "舊報告.md"]);
+    assert_eq!(
+        std::fs::read_to_string(old.join("舊報告.md")).unwrap(),
+        "舊的"
+    );
+    assert_eq!(listing(&home), [".foreman-staging", "lines", "上傳"]);
+    assert!(rig.staging_left(&home, job).is_empty(), "暫存處要清掉");
+    let asked = rig.asked("draw", 1);
+    let up = home.join("上傳");
+    assert!(asked.contains("## 使用者放給你看的檔"), "{asked}");
+    assert!(asked.contains(&format!("{}/", up.display())), "{asked}");
+    assert!(!asked.contains("考核表"), "不列檔名：{asked}");
+
+    // 沒有舊資料夾的第二件：開新的 `<編號>-<短名>`；「上傳」拿掉了，題目不提。
+    std::fs::remove_dir_all(&up).unwrap();
+    rig.script("draw", 1, &strs(&draw(&a, "a.png")));
+    let second = rig.open("plan(test-time): 盤點：卡很久");
+    let code = rig.reader().code(second).unwrap().expect("要先編到號");
+    rig.until_gate(second);
+    assert_eq!(
+        rig.output_dir(second),
+        home.join(format!("lines/{code}-盤點"))
+    );
+    // 兩件的劇本記號一樣，取最後問的那一行（第二件的）。
+    let all = std::fs::read_to_string(rig.site.dir.join("asked.txt")).unwrap();
+    let last = all.lines().rfind(|l| l.contains("劇本-draw-1")).unwrap();
+    assert!(last.contains("盤點：卡很久"), "{last}");
+    assert!(!last.contains("使用者放給你看的檔"), "{last}");
+}
+
+/// 專案設的產出位置寫不進去：只停那一件，原因寫那裡的路徑。
+#[test]
+fn a_project_outputs_folder_that_cannot_be_written_stops_that_job() {
+    let mut rig = Rig::new("outputs-project-readonly");
+    let home = rig.site.dir.join("proj");
+    let lines = home.join("lines");
+    std::fs::create_dir_all(&lines).unwrap();
+    std::fs::create_dir_all(home.join(".foreman-staging")).unwrap();
+    rig.h
+        .project_outputs("demo", Some(home.to_str().unwrap()))
+        .unwrap();
+    std::fs::set_permissions(&lines, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let a = png(&rig.site, "a.png", 10, 20);
+    rig.script("draw", 1, &strs(&draw(&a, "a.png")));
+    let job = rig.open("唯讀的專案位置");
+    let (stopped, _) = rig.until_it_stops(job);
+    std::fs::set_permissions(&lines, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let reason = reason_of(&stopped);
+    assert!(reason.contains(lines.to_str().unwrap()), "{reason}");
+    assert!(rig.reader().output_dir(job).unwrap().is_none());
+    assert!(
+        listing(&rig.site.dir.join("out"))
+            .iter()
+            .all(|n| n.starts_with('.')),
+        "不改放 --outputs"
+    );
+}
+
+/// 資料夾名字：編號開頭、短名照舊看板的規則；還沒編到號用 `工作<數字>`。暫存處遇到 `lines` 放上一層。
+#[test]
+fn folder_names_follow_the_old_board() {
+    use foreman::worker::outputs::{dir_name, short_name, staging_root};
+    for (title, want) in [
+        (
+            "plan(test-time): 盤點改動寫完後為什麼卡很久",
+            "盤點改動寫完後為什麼卡很久",
+        ),
+        ("feat(outputs)!: 產出，照專案放", "產出"),
+        ("fix: 修好 (那個) 按鈕", "修好"),
+        ("匯出 待辦/清單", "匯出待辦清單"),
+        ("盤點：看板", "盤點"),
+        ("feat(x 沒關上: 留著", "feat"),
+        ("...", ""),
+        ("a_b-c.d", "a_b-cd"),
+        (
+            "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十多的",
+            "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十",
+        ),
+    ] {
+        assert_eq!(short_name(title), want, "{title}");
+    }
+    assert_eq!(dir_name(82, Some("C1038"), "改名"), "C1038-改名");
+    assert_eq!(dir_name(82, None, "改名"), "工作82-改名");
+    assert_eq!(dir_name(82, Some("C1038"), "..."), "C1038");
+    assert_eq!(
+        staging_root(Path::new("/w/t-outputs/lines")),
+        Path::new("/w/t-outputs/.foreman-staging")
+    );
+    assert_eq!(
+        staging_root(Path::new("/w/foreman-outputs")),
+        Path::new("/w/foreman-outputs/.foreman-staging")
+    );
+}
+
+/// 同編號的資料夾：只認 `<編號>` 或 `<編號>-…` 的資料夾，`C50-x` 不算 `C5`，檔不算；好幾個取名字排序第一個。
+#[test]
+fn an_existing_folder_with_the_same_code_is_reused() {
+    use foreman::worker::outputs::make_dir;
+    let root = store_common::temp_dir("outputs-same-code");
+    for d in ["C50-別件", "C5-乙", "C5-甲"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    std::fs::write(root.join("C5-檔"), "").unwrap();
+    assert_eq!(
+        make_dir(&root, 1, Some("C5"), "新的").unwrap(),
+        root.join("C5-乙")
+    );
+    assert_eq!(
+        make_dir(&root, 2, Some("C6"), "新的").unwrap(),
+        root.join("C6-新的")
+    );
+    // 沒編號的照舊：同名不空就接 -2。
+    std::fs::create_dir_all(root.join("工作3-新的")).unwrap();
+    std::fs::write(root.join("工作3-新的/x"), "").unwrap();
+    assert_eq!(
+        make_dir(&root, 3, None, "新的").unwrap(),
+        root.join("工作3-新的-2")
+    );
+}
+
+/// 設產出位置前的試寫：上次試到一半留下的同名試寫檔先清掉再試，試完 `lines/` 與暫存處都不留東西，
+/// 別的檔不動。拿掉先清的任一行，留下的試寫檔會讓建檔或硬連結失敗。
+#[test]
+fn trying_a_project_outputs_folder_cleans_its_own_leftovers_only() {
+    use foreman::worker::outputs::try_home;
+    let root = store_common::temp_dir("outputs-try-home");
+    let lines = root.join("lines");
+    std::fs::create_dir_all(&lines).unwrap();
+    let name = format!(".foreman-try-{}", std::process::id());
+    let staging = root.join(".foreman-staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    for left in [lines.join(&name), staging.join(&name)] {
+        std::fs::write(&left, "上次中斷").unwrap();
+    }
+    std::fs::write(lines.join("C5-報告.md"), "別的").unwrap();
+    try_home(&root).unwrap();
+    assert_eq!(listing(&lines), ["C5-報告.md"]);
+    assert!(listing(&staging).is_empty());
 }
