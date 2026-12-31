@@ -1604,7 +1604,7 @@ pub struct Resolved {
     pub places: Vec<ResolvedIn>,
 }
 
-/// 這台電腦最近一次整套檢查，結論是過（`Reader::last_full_local`）。等檢查與合併碰到 GitHub 沒開機器時看它能不能代替
+/// 這台電腦最近一次檢查，結論是過（`Reader::last_full_local`）；只挑一部分的那種 `picked` 是 true。等檢查與合併碰到 GitHub 沒開機器時看它能不能代替
 /// （`engine/program/github/local_pass.rs`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalPass {
@@ -1624,6 +1624,10 @@ pub struct LocalPass {
     /// 空的是什麼都沒留（含舊資料與合併那格的重跑）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<String>,
+    /// 那次只跑了專案登記的 `pick` 挑出來的那幾類（`checks.full = 0`），整套沒跑：過了也不能代替 GitHub 的檢查，
+    /// 等檢查那格照「只查了排版和語法」那樣處理（`local_pass::Not::OnlyPicked`）。沒寫（舊的派工單）當整套。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picked: bool,
 }
 
 /// 這台電腦最近一次整套檢查，結論是沒過（`Reader::last_full_local`）：等檢查那格看內容一樣就直接退給 AI。

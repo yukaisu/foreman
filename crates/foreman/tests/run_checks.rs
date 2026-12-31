@@ -193,11 +193,21 @@ fn seven_cases_each_go_where_they_should() {
     assert!(why.contains("上次 a 逾時"), "{why}");
     assert_eq!(done.checks.unwrap().outcome, "stopped");
 
-    // 零個測試、全部跳過：停下（待決定第 2 題）。
+    // 零個測試、全部跳過：停下（待決定第 2 題）。本來就是全套那輪，不再多跑一輪。
     r.plan(&[line(0, &rep(0, &[], &[]))]);
     assert_eq!(stopped(&r.go(&r.order(13))), "一個測試都沒跑到（共 0 個）");
+    assert_eq!(
+        r.file("n").as_deref(),
+        Some("1\n"),
+        "全套那輪沒測到東西又跑了一輪"
+    );
     r.plan(&[line(0, &rep(2, &[], &["x", "y"]))]);
     assert_eq!(stopped(&r.go(&r.order(14))), "2 個全部跳過");
+    assert_eq!(
+        r.file("n").as_deref(),
+        Some("1\n"),
+        "全套那輪全部跳過又跑了一輪"
+    );
 
     // 整支起不來（沒寫回報）：退回給 AI（待決定第 1 題），附最後幾行輸出，不交回報。
     r.plan(&["2|NONE|echo 編譯失敗".to_string()]);

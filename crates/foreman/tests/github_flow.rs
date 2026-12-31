@@ -1722,7 +1722,8 @@ fn a_moved_main_goes_all_the_way() {
     }
 }
 
-/// 帶給等檢查與合併的只看最近一次整套：過的放過的那欄，沒過的放沒過的那欄、帶測試名，停下的兩欄都空；只挑一部分的不看；
+/// 帶給等檢查與合併的看最近一次：整套過的放過的那欄，沒過的放沒過的那欄、帶測試名，停下的兩欄都空；
+/// 只挑一部分過了的放過的那欄、標成只挑一部分（不能代替 GitHub），沒過、停下兩欄都空，不帶更早那次整套的；
 /// 開跑之後重新登記過要看得出來。
 #[test]
 fn only_the_latest_full_pass_is_carried() {
@@ -1739,11 +1740,12 @@ fn only_the_latest_full_pass_is_carried() {
                 p.flaky,
                 p.script_changed,
                 p.re_registered,
+                p.picked,
             )
         });
         (pass, red)
     };
-    let good = (Some((5, 1, 0, false, false)), None);
+    let good = (Some((5, 1, 0, false, false, false)), None);
     assert_eq!(read(), good);
 
     // 開跑那一刻、跑到一半、跑完之後重新登記都算；開跑之前的不算。
@@ -1757,14 +1759,16 @@ fn only_the_latest_full_pass_is_carried() {
     }
     r.sql(&format!("UPDATE projects SET updated_at = {began} - 1"));
 
-    // 之後又跑了一次：只挑一部分的不看；整套的看它，紅了、停下就不帶前一次的，對不到那次執行當成重新登記過。
+    // 之後又跑了一次：看最新那次，紅了、停下就不帶前一次的，對不到那次執行當成重新登記過。
+    // 只挑一部分過了的帶成只挑一部分；只挑一部分沒過的不放進沒過那欄（那欄只放整套的）。
     let red = ("x".to_string(), vec!["r".to_string()], true);
     for (full, outcome, want) in [
-        (0, "passed", good.clone()),
-        (0, "failed", good.clone()),
+        (0, "passed", (Some((9, 0, 1, false, true, true)), None)),
+        (0, "failed", (None, None)),
+        (0, "stopped", (None, None)),
         (1, "failed", (None, Some(red))),
         (1, "stopped", (None, None)),
-        (1, "passed", (Some((9, 0, 1, false, true)), None)),
+        (1, "passed", (Some((9, 0, 1, false, true, false)), None)),
     ] {
         r.sql(&format!(
             "INSERT OR REPLACE INTO checks (job_id, run, place, total, red, skipped, flaky, at, head, full, script_changed, outcome) \
@@ -1774,7 +1778,7 @@ fn only_the_latest_full_pass_is_carried() {
     }
     // 看不出改沒改到腳本，當成改了；GitHub 上跑的不算這台電腦的。
     r.sql("UPDATE checks SET script_changed = NULL WHERE run = 900");
-    assert_eq!(read(), (Some((9, 0, 1, true, true)), None));
+    assert_eq!(read(), (Some((9, 0, 1, true, true, false)), None));
     r.sql("UPDATE checks SET place = 'ci' WHERE run = 900");
     assert_eq!(read(), good);
 }

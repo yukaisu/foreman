@@ -473,21 +473,21 @@ fn all_rounds(
     picked: Option<Vec<String>>,
     mark: Mark,
 ) -> Result<Result<Vec<Round>, String>, String> {
-    let mut rounds: Vec<Round> = Vec::new();
-    let mut next = Some(picked);
-    while let Some(picked) = next.take() {
-        let full = picked.is_none();
-        let checks = picked.unwrap_or_default();
-        let r = match one_round(runner, &checks, full, mark)? {
-            Ok(r) => r,
+    let full = picked.is_none();
+    let checks = picked.unwrap_or_default();
+    let first = match one_round(runner, &checks, full, mark)? {
+        Ok(r) => r,
+        Err(why) => return Ok(Err(why)),
+    };
+    // 挑出來的那幾種過了、紅了都交出去；一個都沒測到才接一輪全套，不然等於沒跑就過。最多兩輪，不用迴圈。
+    let nothing = check_run::ran_nothing(first.report.total, first.report.skipped.len()).is_some();
+    let then_full = !full && first.red.is_empty() && nothing;
+    let mut rounds = vec![first];
+    if then_full {
+        match one_round(runner, &[], true, mark)? {
+            Ok(r) => rounds.push(r),
             Err(why) => return Ok(Err(why)),
-        };
-        // 挑出來的那幾種過了就交出去；一個都沒測到才接著跑全套，不然等於沒跑就過。
-        let nothing = check_run::ran_nothing(r.report.total, r.report.skipped.len()).is_some();
-        if !full && r.red.is_empty() && nothing {
-            next = Some(None);
         }
-        rounds.push(r);
     }
     Ok(Ok(rounds))
 }

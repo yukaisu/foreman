@@ -129,7 +129,7 @@ pub const USAGE: &str = "用法：
                   [--only-you <路徑,路徑> | --no-only-you]
                                       告訴控制程式這個專案的 repo 在哪（每個專案一次；同名的換掉）。沒給的從 repo 讀：
                                       主分支看 origin/HEAD，遠端看 origin；--local 表示不用遠端。工人起的 AI 下這個指令不收
-                                      --pick web/=web：改到這些路徑時先跑檢查腳本的這幾種，過了再全跑；沒登記就全跑
+                                      --pick web/=web：改到的都在這些路徑時只跑檢查腳本的這幾種，一個測試都沒跑到才全跑；沒登記就全跑
                                       --ui-paths web/：這些檔算畫面，改到就要拍改完的畫面；沒有畫面的專案寫 --no-ui
                                       --lessons <檔>：以前踩過的坑記在這份檔（在 repo 外面也行），寫方向、寫計畫、實作、審查的 AI 開工時拿得到一份
                                       --pr-title conventional：PR 標題由 AI 照「type(範圍): 描述」寫，程式查過才開 PR；沒登記就用工作標題

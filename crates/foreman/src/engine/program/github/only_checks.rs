@@ -3,7 +3,7 @@
 //! 兩邊都過、而且是同一份內容才算達到：GitHub 那邊由 `wait_ci` 判好才叫這裡，這台電腦看最近一次整套檢查，照順序查：
 //! 1. 同樣的內容在這台電腦沒過 → 沒過，跟 GitHub 紅一樣退回。
 //! 2. 沒有整套過、跑完之後專案重新登記過、或跑的是別的內容 → 停下（`local_pass::usable`）。
-//!    那次只查了排版和語法（測試留給 GitHub）、GitHub 又全過 → 算測過了，證據寫測試在 GitHub 跑。
+//!    那次只查了排版和語法（測試留給 GitHub）或只跑了挑出來的那幾類、GitHub 又全過 → 算測過了，證據寫測試在 GitHub 跑。
 //! 3. GitHub 沒有跑（綠是靠這台電腦判的），條件點名的指令卻說是 GitHub 跑到的 → 停下。
 //! 4. 其餘 → 標了的那幾條都改成達到，標記留著：合併那格退回這裡時照新的那一版再問一次，不沿用上次的。
 //!
@@ -53,9 +53,9 @@ pub(super) fn answer(
         return Ok(Answer::Stop(stopped(&marked(None), why)));
     }
     let local = match usable(ctx, want, None)? {
-        Ok(local) => Some(local),
-        // 這台那次只查了排版和語法，測試留給 GitHub：GitHub 全過（留給它的每一台都綠，`left.rs`）就是測過了。
-        Err(Not::OnlySyntax) if !local_only => None,
+        Ok(local) => Ok(local),
+        // 這台那次只查了排版和語法、或只跑了挑出來的那幾類：GitHub 全過（留給它的每一台都綠，`left.rs`）就是測過了。
+        Err(why) if why.partial() && !local_only => Err(why),
         Err(why) => return Ok(Answer::Stop(stopped(&marked(None), why.text()))),
     };
     let on_github = marked(Some(RunPlace::Github));
@@ -72,11 +72,14 @@ pub(super) fn answer(
         format!("等自動檢查過關時的那一版（{at}）在 GitHub 全過")
     };
     let seen = match local {
-        Some(local) => format!(
+        Ok(local) => format!(
             "檢查全過。{github}；這台電腦對同樣的內容跑過專案登記的檢查，{}。",
             counts(local)
         ),
-        None => format!("檢查全過。{github}，測試在 GitHub 跑；這台電腦只查了排版和語法。"),
+        Err(Not::OnlyPicked) => {
+            format!("檢查全過。{github}，測試在 GitHub 跑；這台電腦只跑了改到的那幾類。")
+        }
+        Err(_) => format!("檢查全過。{github}，測試在 GitHub 跑；這台電腦只查了排版和語法。"),
     };
     let mut judged = waiting.clone();
     for c in &mut judged.checks {

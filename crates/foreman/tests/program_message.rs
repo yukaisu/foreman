@@ -116,6 +116,7 @@ fn order() -> ProgramOrder {
                     re_registered: true,
                     at: 1400,
                     left: Vec::new(),
+                    picked: false,
                 }),
                 // 舊的派工單沒有這一欄（`ORDER` 也沒寫），照讀。
                 local_red: None,
