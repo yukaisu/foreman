@@ -9,7 +9,8 @@
 //!
 //! 保護不到：真的 GitHub（權限、分支保護、合併後自動刪分支的時間差）；這裡用遠端上直接刪分支模擬。
 //! 第二段工人自己那道「有程式待在資料夾裡就先不刪」看的是真的 `/proc`，這裡造不出別的程式待在裡面（巡查那層同一道在
-//! tests/drop_tidy_flow.rs 測）；兩道都只看兩份資料夾，不看改名留著的舊份。
+//! tests/drop_tidy_flow.rs 測）；兩道都只看兩份資料夾，不看改名留著的舊份。只有 AI 一份時量的是每個檔的路徑、大小與兩種時間，
+//! 不讀內容：有人連檔案狀態改變時間都改回去（要動系統時間或直接改磁碟）就認不出來。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod workspace_common;
@@ -2583,7 +2584,7 @@ fn anything_touched_after_saving_keeps_the_folders() {
         (
             "foreman 那份加 git notes",
             |s| meddle(s, &[&["notes", "add", "-m", "記一筆", "HEAD"]]),
-            "多了 git notes",
+            "多了筆記（git notes）",
         ),
         (
             "foreman 那份提交後退回",
@@ -2955,6 +2956,23 @@ fn a_job_with_only_the_ai_copy_waits_a_day_too() {
     let got = said(tidy::run(&to_delete(order(&s, 12, None)), &mut |_| Ok(())).unwrap());
     assert_eq!(got.state, "stuck", "換掉一個檔：{got:?}");
     assert!(s.ai(1).join("note.md").exists());
+
+    // 同一個檔改內容（大小不變），再把修改時間設回去（`cp -p`、`touch -r` 會這樣）：狀態改變時間設不回去，認得出來。
+    let s = planning("keep-ai-only-rewritten");
+    let file = s.ai(1).join("plan.md");
+    let was = std::fs::metadata(&file).unwrap().modified().unwrap();
+    said(tidy::run(&order(&s, 10, None), &mut |_| Ok(())).unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&file, "另一份草\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(was)
+        .unwrap();
+    let got = said(tidy::run(&to_delete(order(&s, 12, None)), &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "stuck", "改內容再設回修改時間：{got:?}");
+    assert!(file.exists());
 
     let s = planning("keep-ai-only-count");
     said(tidy::run(&order(&s, 10, None), &mut |_| Ok(())).unwrap());

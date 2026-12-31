@@ -73,8 +73,9 @@ pub struct Content {
     pub from: String,
 }
 
-/// 往裡走一遍：檔數、總大小、最晚的修改時間（奈秒），加上每個檔的（路徑, 大小, 修改時間）排好後的雜湊。
-/// 只看檔與捷徑本身，不看資料夾的時間，不跟捷徑走。前三樣認不出改檔名、刪一個再放一個同大小的，所以另記清單的雜湊。
+/// 往裡走一遍：檔數、總大小、最晚的修改時間（奈秒），加上每個檔的（路徑, 大小, 修改時間, 狀態改變時間）排好後的雜湊。
+/// 只看檔與捷徑本身，不看資料夾的時間，不跟捷徑走。前三樣認不出改檔名、刪一個再放一個同大小的，所以另記清單的雜湊；
+/// 狀態改變時間（`ctime`）寫內容、改名都會動，而且設不回去：`cp -p`、`touch -r` 把修改時間設回原樣也認得出來。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Walk {
     pub files: u64,
@@ -101,7 +102,7 @@ pub enum Odd {
 pub struct GitLook {
     /// `.git/HEAD` 的內容（去掉頭尾空白）。
     pub head: String,
-    /// `refs/heads/*` 與 `refs/stash` 各指到哪（散的與 `packed-refs` 合起來）。
+    /// `refs/heads/*`、`refs/notes/*` 與 `refs/stash` 各指到哪（散的與 `packed-refs` 合起來）。
     pub refs: BTreeMap<String, String>,
     /// `.git/logs/HEAD` 的長度與雜湊。
     pub log_len: u64,
@@ -283,7 +284,7 @@ fn mtime(m: &std::fs::Metadata) -> i128 {
 /// 往裡走一遍（見 `Walk`）。略過另開的 repo 自己的 `.git/index`：只下 `git status` 就會變。打不開的資料夾回錯。
 pub fn walk(dir: &Path) -> Result<Walk, String> {
     let mut w = Walk::default();
-    let mut list: Vec<(Vec<u8>, u64, i128)> = Vec::new();
+    let mut list: Vec<(Vec<u8>, u64, i128, i128)> = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
         let entries = std::fs::read_dir(&d).map_err(|e| format!("打不開 {}：{e}", d.display()))?;
@@ -303,16 +304,23 @@ pub fn walk(dir: &Path) -> Result<Walk, String> {
             w.bytes = w.bytes.saturating_add(m.len());
             w.newest = w.newest.max(mtime(&m));
             let rel = path.strip_prefix(dir).unwrap_or(&path);
-            list.push((rel.as_os_str().as_bytes().to_vec(), m.len(), mtime(&m)));
+            let changed = i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec());
+            list.push((
+                rel.as_os_str().as_bytes().to_vec(),
+                m.len(),
+                mtime(&m),
+                changed,
+            ));
         }
     }
     list.sort();
     let mut all = Vec::new();
-    for (rel, bytes, at) in &list {
+    for (rel, bytes, at, changed) in &list {
         all.extend_from_slice(rel);
         all.push(0);
         all.extend_from_slice(&bytes.to_le_bytes());
         all.extend_from_slice(&at.to_le_bytes());
+        all.extend_from_slice(&changed.to_le_bytes());
     }
     w.list = hash(&all);
     Ok(w)
@@ -544,10 +552,12 @@ fn git_differ(a: &GitLook, b: &GitLook) -> String {
         let short = name.strip_prefix("refs/heads/").unwrap_or(name);
         match a.refs.get(name) {
             None if name == "refs/stash" => said.push("多了 git stash".to_string()),
-            None if name.starts_with("refs/notes/") => said.push("多了 git notes".to_string()),
+            None if name.starts_with("refs/notes/") => {
+                said.push("多了筆記（git notes）".to_string())
+            }
             None => said.push(format!("多了分支 {short}")),
             Some(old) if old != sha && name.starts_with("refs/notes/") => {
-                said.push("git notes 動過".to_string());
+                said.push("筆記（git notes）動過".to_string());
             }
             Some(old) if old != sha => said.push(format!("分支 {short} 動過")),
             Some(_) => {}
@@ -555,6 +565,10 @@ fn git_differ(a: &GitLook, b: &GitLook) -> String {
     }
     for name in a.refs.keys() {
         if !b.refs.contains_key(name) {
+            if name.starts_with("refs/notes/") {
+                said.push("少了筆記（git notes）".to_string());
+                continue;
+            }
             let short = name.strip_prefix("refs/heads/").unwrap_or(name);
             said.push(format!("少了 {short}"));
         }
