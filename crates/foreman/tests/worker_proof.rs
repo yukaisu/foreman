@@ -553,6 +553,18 @@ fn mark(
     script_changed: bool,
     ran: Option<&[String]>,
 ) -> Option<String> {
+    mark_left(item, rest, runs, script_changed, ran, &[])
+}
+
+/// 同 `mark`，另外帶最近一次跑檢查留給 GitHub 的關名（`left`）。
+fn mark_left(
+    item: &str,
+    rest: &str,
+    runs: &[(&str, RunPlace, &str)],
+    script_changed: bool,
+    ran: Option<&[String]>,
+    left: &[&str],
+) -> Option<String> {
     let mut said = check(Verdict::CantTell, "看不到 GitHub 的結果");
     let runs = runs.iter().map(|(command, place, at)| NamedRun {
         command: (*command).to_string(),
@@ -566,6 +578,7 @@ fn mark(
     let only = OnlyChecks {
         script: Some("scripts/checks.sh".to_string()),
         script_changed,
+        left: left.iter().map(ToString::to_string).collect(),
     };
     let against = Against {
         items: &[item.to_string()],
@@ -579,6 +592,33 @@ fn mark(
         Why::Mark(why) => why,
         other => panic!("不是標記的問題：{other:?}"),
     })
+}
+
+/// 這次的測試留給 GitHub 跑（這台只查了排版和語法）：點名的指令不能算這台跑到，填 github 的照收、自己跑過的照收。
+/// 拿掉 `proof.rs` 那道，填 local 的那列會紅。
+#[test]
+fn with_tests_left_to_github_nothing_counts_as_run_here() {
+    use RunPlace::{Github, Local};
+    let small = "`bash scripts/checks.sh small` 結束碼 0";
+    let left = ["test", "rust (1)"];
+    let local = [("bash scripts/checks.sh small", Local, "scripts/checks.sh:3")];
+    let why =
+        mark_left(small, "沒有其餘部分", &local, false, None, &left).expect("填 local 該站不住");
+    assert!(why.contains("這次的測試留給 GitHub 跑"), "{why}");
+    let github = [(
+        "bash scripts/checks.sh small",
+        Github,
+        ".github/workflows/ci.yml:12",
+    )];
+    assert_eq!(
+        mark_left(small, "沒有其餘部分", &github, false, None, &left),
+        None
+    );
+    assert_eq!(
+        mark(small, "沒有其餘部分", &local, false, None),
+        None,
+        "沒留東西給 GitHub 的照舊收 local"
+    );
 }
 
 /// 「只差檢查結果」的標記：查得出有沒有寫的三道，拿掉哪一道都有一列紅。

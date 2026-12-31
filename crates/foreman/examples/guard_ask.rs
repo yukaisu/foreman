@@ -84,6 +84,10 @@ fn run() -> Result<(), String> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     let size = lines.len().div_ceil(threads).max(1);
     let parts: Vec<Result<Vec<String>, String>> = std::thread::scope(|s| {
+        #[expect(
+            clippy::needless_collect,
+            reason = "先全部開起來再一起等；拿掉 collect 會變成一條做完才開下一條"
+        )]
         let jobs: Vec<_> = (lines.chunks(size))
             .map(|part| {
                 s.spawn(|| {

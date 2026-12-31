@@ -1461,15 +1461,15 @@ fn the_labels_match_the_web_page() {
     let js = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/js/text.js"))
         .unwrap();
     let block = js.split_once("BLOCKED_LABEL = {\n").unwrap().1;
-    let web: Vec<&str> = (block.split_once("};").unwrap().0.lines())
-        .map(str::trim)
-        .collect();
+    let web = (block.split_once("};").unwrap().0.lines()).map(str::trim);
     let all = [
         Why::Quota,
         Why::QuotaUnknown,
         Why::QuotaNear,
         Why::Busy,
         Why::Queued,
+        Why::LocalChecks,
+        Why::LocalChecksStuck,
         Why::NoAgeGate,
         Why::ClaudeUnverified,
         Why::EditorOpen,
@@ -1480,7 +1480,7 @@ fn the_labels_match_the_web_page() {
     let mut ours: Vec<String> = (all.iter())
         .map(|w| format!("{}: '{}',", w.code(), w.label()))
         .collect();
-    let mut web: Vec<String> = web.into_iter().map(String::from).collect();
+    let mut web: Vec<String> = web.map(String::from).collect();
     web.sort();
     ours.sort();
     assert_eq!(ours, web);

@@ -39,6 +39,37 @@ fn main_of(s: &Site) -> String {
     s.remote_branch("main").unwrap()
 }
 
+/// 推上去的那一刻就交回 PR 現在是哪一版：剛推完、上次推完才被砍都是；還沒有 PR 的、已經合併的不交。
+#[test]
+fn a_push_says_which_version_the_pr_is_at() {
+    let s = site("gh-push-told");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let push = |run: u64, pr: Option<PrSaid>| match s.gh_act(&s.gh_order(
+        1,
+        run,
+        "push-branch",
+        pr,
+        &[],
+    )) {
+        ProgramOutcome::Passed { pr, .. } => pr,
+        other => panic!("該過：{other:?}"),
+    };
+    let told = |pr: Option<PrSaid>| pr.map(|p| (p.number, p.head, p.state));
+    assert_eq!(told(push(4, None)), None);
+    let old = opened_pr(&s);
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
+    assert_passed(s.act(1, 6, "collect-changes"));
+    let now = Some((old.number, head(&s), "checking".to_string()));
+    assert_ne!(old.head, head(&s));
+    assert_eq!(told(push(7, Some(old.clone()))), now, "剛推完");
+    assert_eq!(told(push(8, Some(old.clone()))), now, "遠端已經是這一版");
+    let merged = PrSaid {
+        state: "merged".to_string(),
+        ..old
+    };
+    assert_eq!(told(push(9, Some(merged))), None);
+}
+
 #[test]
 fn push_goes_forward_only_and_never_overwrites_someone_elses_commit() {
     let s = site("gh-push");
@@ -187,7 +218,7 @@ fn open_pr_on_a_merged_pr_passes_only_when_nothing_is_left_behind() {
     s.coded(1, "pub fn a() { 1; }\n");
     let pr = opened_pr(&s);
     let h = head(&s);
-    assert_passed(s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h])));
+    assert_passed(s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h])));
     // 合過、控制程式那份還是那一顆：交回已合併。
     let o = s.gh_act(&s.gh_order(1, 7, "open-pr", None, &[]));
     assert_eq!(pr_of(&o).state, "merged");
@@ -213,7 +244,7 @@ fn wait_ci_follows_the_check_table() {
         s.coded(1, "pub fn a() { 1; }\n");
         let pr = opened_pr(&s);
         s.hub_set(|st| st.faults.ci_default = ci);
-        let mut order = s.gh_order(1, 6, "wait-ci", Some(pr.clone()), &[]);
+        let mut order = s.gh_order(1, 6, "wait-ci", Some(pr), &[]);
         if ci == FakeCi::Running {
             // 時限前 1 分鐘就停：讓下一次查剛好落在那之後。
             order.deadline = Some(now_ms() + 60_000 + 200);
@@ -254,7 +285,7 @@ fn wait_ci_waits_for_github_to_catch_up_and_follows_newer_commits() {
     s.hub_set(|st| st.faults.lag = 3);
     let pr2 = PrSaid {
         head: second.clone(),
-        ..pr.clone()
+        ..pr
     };
     let o = s.gh_act(&s.gh_order(1, 9, "wait-ci", Some(pr2.clone()), &[]));
     let got = pr_of(&o);
@@ -385,7 +416,7 @@ fn merge_needs_your_press_and_merges_exactly_the_version_you_saw() {
     assert_eq!(pr_of(&o).state, "merged");
     assert_eq!(main_of(&s), main);
     // 有人在 GitHub 上先合了、合的就是資料檔記的那一版：沒有按合併的紀錄也照實記成已合併，不卡在這格。
-    let o = s.gh_act(&s.gh_order(1, 9, "merge", Some(pr.clone()), &[]));
+    let o = s.gh_act(&s.gh_order(1, 9, "merge", Some(pr), &[]));
     assert_eq!(pr_of(&o).state, "merged");
     assert_eq!(main_of(&s), main, "不合第二次");
     let merges = s
@@ -765,7 +796,7 @@ fn fake_output_has_the_same_fields_as_real_gh() {
     let gh = foreman::github::gh::Gh::new(
         foreman::github::gh::Mode::Fake {
             state: s.hub(),
-            remote: s.remote.clone(),
+            remote: s.remote,
         },
         "fake/demo",
     );
@@ -828,11 +859,13 @@ fn pr_body_puts_measured_facts_first_and_ai_words_after_the_line() {
                 total: 210,
                 red: vec![],
                 skipped: vec![],
+                left: vec![],
             },
             CheckRow {
                 total: 214,
                 red: vec![],
                 skipped: vec!["去背_大圖".to_string()],
+                left: vec![],
             },
         ],
         deleted: vec![
@@ -876,6 +909,7 @@ fn pr_body_puts_measured_facts_first_and_ai_words_after_the_line() {
         total,
         red: vec![],
         skipped: skipped.iter().map(|s| (*s).to_string()).collect(),
+        left: vec![],
     };
     let body = compose(&BodyFacts {
         checks: vec![row(5, &["x"]), row(0, &[]), row(5, &["x"])],
@@ -883,6 +917,22 @@ fn pr_body_puts_measured_facts_first_and_ai_words_after_the_line() {
     });
     assert!(body.contains("共 5 個，過 4、跳過 1"), "{body}");
     assert!(!body.contains("上一次檢查多"), "{body}");
+    assert!(
+        !body.contains("測試在 GitHub 跑"),
+        "沒留東西給 GitHub 的不寫：{body}"
+    );
+
+    // 最近一次只查了排版和語法、測試留給 GitHub：多寫一行，列得出是哪幾關。
+    let mut light = row(0, &[]);
+    light.left = vec!["test".to_string(), "rust (1)".to_string()];
+    let body = compose(&BodyFacts {
+        checks: vec![light],
+        ..BodyFacts::default()
+    });
+    assert!(
+        body.contains("- 這台只查排版和語法；測試在 GitHub 跑（test、rust (1)）\n"),
+        "{body}"
+    );
 
     let empty = compose(&BodyFacts::default());
     assert!(empty.contains("- 本機檢查：還沒有紀錄"), "{empty}");
@@ -1129,4 +1179,47 @@ fn a_base_changed_right_at_the_merge_is_noticed_afterwards() {
     })
     .unwrap();
     assert!(broken(o).contains("合進了 release"));
+}
+
+/// 「這台只查排版和語法；測試在 GitHub 跑」在 PR 內文、`job show` 與網頁各寫一次：三處同一句。
+/// `job show` 只在那次留了關給 GitHub 時才多這一行，空的、讀不懂的都不寫。
+#[test]
+fn the_left_line_is_the_same_on_the_web_and_in_job_show() {
+    use foreman::engine::program::github::body::LEFT_LINE;
+    let js = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/js/text.js"))
+        .unwrap();
+    assert!(
+        js.contains(&format!("export const LEFT_LINE = '{LEFT_LINE}';")),
+        "網頁 text.js 的 LEFT_LINE 跟 body.rs 那句不一樣"
+    );
+    let row = |left_to: Option<&str>| foreman::store::snap::CheckRow {
+        run: 3,
+        place: "local".to_string(),
+        total: 0,
+        red: "[]".to_string(),
+        skipped: "[]".to_string(),
+        flaky: "[]".to_string(),
+        skipped_before: None,
+        at: 1_000,
+        head: Some("abc123".to_string()),
+        full: Some(true),
+        script_changed: Some(false),
+        first_red: None,
+        outcome: Some("passed".to_string()),
+        left_to: left_to.map(str::to_string),
+    };
+    let shown = |left_to| foreman::cmd_job::text::checks_lines(&row(left_to), 1_000);
+    let line = format!("  {LEFT_LINE}（test、rust (1)）");
+    assert!(
+        shown(Some(r#"["test","rust (1)"]"#)).contains(&line),
+        "{:?}",
+        shown(Some(r#"["test","rust (1)"]"#))
+    );
+    for none in [None, Some("[]"), Some("不是 JSON")] {
+        let lines = shown(none);
+        assert!(
+            !lines.iter().any(|l| l.contains(LEFT_LINE)),
+            "{none:?}：{lines:?}"
+        );
+    }
 }

@@ -96,6 +96,23 @@ impl Gh {
         }
     }
 
+    /// 讀 `repos/<這個 repo>`（結尾不能有斜線，有斜線回 404）：跑檢查那格看專案是不是公開的。不收參數，
+    /// 拿不去叫別的（`tests/only_outbound_sends.rs` 守只有 `run_checks.rs` 叫）。
+    /// 最多等 60 秒、收 64 KB（跟 `checks.sh` 的 `github_will_not` 同一個時限）：平常 1 秒內回幾 KB，上限只防連線卡住時
+    /// 跑檢查那格停在這裡；超過就當問不到、整套在這台跑。`may-leave.txt` 常寫等不到時再調大。
+    pub fn visibility(&self) -> Result<GhOut, String> {
+        let full = format!("repos/{}", self.repo);
+        match &self.mode {
+            Mode::Fake { state, remote } => {
+                Ok(fake::run(state, remote, &self.repo, &["api", &full], ""))
+            }
+            Mode::Gh => {
+                let limit = Some((Duration::from_secs(60), 1 << 16));
+                self.start(&["api", &full], None, false, limit)
+            }
+        }
+    }
+
     /// 讀一關檢查的紀錄。只收關號，路徑在這裡組，拿不去叫別的（`tests/only_outbound_sends.rs` 守只有 `ci_log.rs` 叫）。
     /// 紀錄裡有顏色碼，不帶 `--allow-escape-sequences` 時 `gh` 整份拒絕（2.106 實測）；清掉控制字元由叫的一方做。
     /// 超過 `limit` 回錯。印超過 `max` 個位元組就不再收：`stdout` 會比 `max` 長，叫的一方看長度判太大。

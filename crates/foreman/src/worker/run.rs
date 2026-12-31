@@ -228,6 +228,8 @@ struct Said {
     quote_first_gaps: Vec<String>,
     /// 這次執行自己處理過、沒停下的事（`Finish::again`）；換輪不清。
     again: Vec<String>,
+    /// 最後還是讀不懂、改動有收回來（`Finish::unreadable`）：由 `main` 填。
+    unreadable: bool,
 }
 
 impl Said {
@@ -327,6 +329,8 @@ impl Seen {
 struct Guarding {
     dir: PathBuf,
     ctx: guard::Context,
+    /// 只准讀檔與交結果（`GuardSpec::read_only`）。
+    read_only: bool,
     #[cfg(debug_assertions)]
     fault: Option<guard::Fault>,
     /// 要不要留指令全文（`AskState::ran`）：逐條判完成條件的格子才留，別的格子用不到。
@@ -372,6 +376,7 @@ impl Guarding {
         Guarding {
             dir: dir.to_path_buf(),
             ctx: guard::Context::from_spec(spec),
+            read_only: spec.read_only,
             #[cfg(debug_assertions)]
             fault: spec.fault,
             keeps,
@@ -501,6 +506,10 @@ pub fn main(dir: &Path) -> u8 {
 }
 
 /// 工人做的事，回結束碼。看帳號的執行緒起了就放進 `switches`，由 `main` 收。
+#[expect(
+    clippy::too_many_lines,
+    reason = "工人從起 AI 到寫結果的整個過程，補正那一圈要記住上一輪的每一樣東西"
+)]
 fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
     // 只給控制程式起：工作裡的 AI 下的不做，要在寫任何檔之前（`step` 會寫）。
     if let Err(why) =
@@ -1040,7 +1049,8 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
             ai,
         );
         // 收不回改動（`wrap_up` 只有這時會換掉結果）：重交了也收不回來，不請它重交。
-        if outcome != was {
+        let collected = outcome == was;
+        if !collected {
             problems.clear();
         }
         // 只為了提交編號才多問的那一輪沒交好：用第一輪那份，不能因為多問一句把本來過的弄停。
@@ -1259,6 +1269,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
         let mut said = lock(&seen).said.clone();
         said.files_said = files_said;
         said.files_check = Some(check);
+        said.unreadable = unread && collected;
         said.criteria = crit;
         said.form = form;
         if gave.short.is_empty() && gave.broken.is_none() {
@@ -1675,8 +1686,8 @@ fn outage_reason(what: &str, waited: bool, raw: &str) -> String {
     format!("連不上 Claude 的伺服器（{what}）{how}\n{raw}")
 }
 
-/// 結果表讀不懂時停下的原因開頭那幾個字。`claude-check` 靠它認出「可能只是失手」、再試一次（`cmd_claude_check.rs` 的 `or_slip`）。
-pub const UNREADABLE: &str = "AI 交的結果讀不懂";
+/// 結果表讀不懂時停下的原因開頭那幾個字，只給人看；程式看 `Finish::unreadable`。
+const UNREADABLE: &str = "AI 交的結果讀不懂";
 
 /// 結果表讀不懂時停下的原因，逐條寫哪一格。`again` 是已經請它重交過一次；沒重交過就停下的，是沒有對話編號可以接回
 /// （`talk` 是假的），或改動收不回來（`not_collected` 接在後面說）。
@@ -1853,8 +1864,8 @@ fn proof_gaps(
     )
 }
 
-/// AI 交的本來就讀不懂、改動又收不回來時接在原因後面的那幾個字。`claude-check` 靠它認出不是失手（`cmd_claude_check.rs` 的 `or_slip`）。
-pub const ALSO_NOT_COLLECTED: &str = "改動也取不回來";
+/// AI 交的本來就讀不懂、改動又收不回來時接在原因後面的那幾個字，只給人看。這種不算 `Finish::unreadable`。
+const ALSO_NOT_COLLECTED: &str = "改動也取不回來";
 
 /// 交條件的格子說過時，哪幾條寫了提交編號（`commit_ids`），一條一句。照抄鎖住那版的不查：那是使用者核准過的字。
 fn pinned_ids(order: &Order, outcome: &Outcome, crit: &CriteriaSaid) -> Vec<String> {
@@ -2279,13 +2290,15 @@ fn put_from_user(work: &Path, from: &Path, sub: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 題目＝提示詞全文，接派工單帶的那幾段（`parts.rs`）；有退回原因時後面接一段「上次被退回的原因：」逐條列；
+/// 題目＝提示詞全文，接派工單帶的那幾段（`parts.rs`）；有退回原因時後面接一段「上次被退回的原因：」逐條列，
+/// 自動檢查沒過而退回的前面先放沒過的紀錄（`parts::push_ci`）；
 /// 上一次被中斷（`interrupted`）時再接一段請 AI 先看做到哪；要對改檔清單（`check_files`）時最後講清楚 files 列哪一段
 /// （跟取回比的期間一樣：這一格這一次被派到、第一次開始之前）。
 pub fn prompt_text(order: &Order) -> String {
     let mut text = order.prompt.clone();
     parts::push(&mut text, order);
     if !order.feedback.is_empty() {
+        parts::push_ci(&mut text, order);
         text.push_str("\n\n上次被退回的原因：\n");
         for reason in &order.feedback {
             text.push_str(&format!("- {reason}\n"));
@@ -2353,6 +2366,12 @@ fn only_checks_text(only: &OnlyChecks) -> String {
     });
     if only.script_changed {
         text.push_str("這次改了檢查腳本，這台電腦跑的是主分支那版，place 不能填 local。\n");
+    }
+    if !only.left.is_empty() {
+        text.push_str(&format!(
+            "這個專案的測試留給 GitHub 跑（{}），這台電腦只查了排版和語法：每個指令的 place 都填 github。\n",
+            only.left.join("、")
+        ));
     }
     text
 }
@@ -2523,6 +2542,8 @@ fn answer_ask(
         }
         // 排在小幫手前面：這時也不准派。
         None if quiet => only_result(ask),
+        // 准的讀檔往下走，照樣過清單。
+        None if g.read_only && !reads_or_hands_in(ask) => only_read(),
         None if guard::helpers::mine(ask) => lock(&g.state).helpers.answer(ask),
         None => guard::answer(guard::rules::RULES, ask, &g.ctx),
     };
@@ -2572,6 +2593,20 @@ fn only_result(ask: &guard::Ask) -> guard::Verdict {
         layer: guard::Layer::List,
         rule: "card-only".to_string(),
         why: "現在只改說明卡，不做別的動作；直接交結果".to_string(),
+    }
+}
+
+/// 只准讀檔時准的兩種動作。
+fn reads_or_hands_in(ask: &guard::Ask) -> bool {
+    ask.agent.is_none() && (ask.tool == "Read" || ask.tool == guard::RESULT_TOOL)
+}
+
+/// 只准讀檔（`GuardSpec::read_only`）時，其他動作一律不准：Claude Code 哪一版多給了工具也做不成。
+fn only_read() -> guard::Verdict {
+    guard::Verdict::Deny {
+        layer: guard::Layer::List,
+        rule: "read-only".to_string(),
+        why: "這次只准讀目前資料夾裡的檔，不下指令、不改檔；讀完直接交結果".to_string(),
     }
 }
 
@@ -2845,6 +2880,7 @@ fn deliver(
         changed,
         compared: keeper.compared(),
         again: said.again,
+        unreadable: said.unreadable,
     };
     match write_finish(dir, &finish) {
         Ok(()) => {

@@ -1,12 +1,13 @@
 //! 查專案跑不跑得起來：照 `tables/project-check.toml` 真的走（資料檔、巡查、派工單、`foreman program` 都是真的），
 //! 檢查腳本是推在假遠端主分支上的小 shell 檔。會擋的每一種各查一次：說得出缺什麼、那件工作照樣做完、專案開不了工作。
-//! 另外守：查過才開得了；不改程式的工作不管登記了沒、查得怎樣都開得了；`project list <名字>` 說得出缺什麼、什麼開得了；一份資料夾只查一次；查到一半改登記不算數；到時間整組收掉；別處的設定變了專案狀態不動。
+//! 另外守：查過才開得了；不改程式的工作不管登記了沒、查得怎樣都開得了；`project list <名字>` 說得出缺什麼、什麼開得了；一份資料夾只查一次；查到一半改登記不算數；到時間整組收掉；排本機檢查的位置排到時限沒輪到就不跑、說原因；別處的設定變了專案狀態不動。
 //!
 //! 邊界：只在暫存資料夾裡造的 repo 跑。套件裝不起來是腳本自己印一行錯、不寫回報（不連網路）。
 //! 保護不到：真的套件工具裝不起來時印什麼（合併後在練習專案試一次）；腳本悄悄少跑一塊、又沒列進跳過的。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod flow_common;
+mod lock_common;
 mod store_common;
 mod workspace_common;
 
@@ -430,7 +431,7 @@ fn a_folder_opened_from_the_old_place_is_not_checked() {
     r.site = new;
     r.register(Some(CHECKS), &[]);
     let Status::WaitingYou {
-        why: Why::Broken { reason },
+        why: Why::Broken { reason, .. },
         ..
     } = r.f.until_it_stops(job)
     else {
@@ -452,7 +453,7 @@ fn a_missing_folder_says_to_check_again() {
     let control = s.control(1);
     std::fs::rename(&control, control.with_extension("away")).unwrap();
     let done = probe::probe(&o, LONG, &mut |_| Ok(())).unwrap();
-    let ProgramOutcome::Broken { reason } = done.outcome else {
+    let ProgramOutcome::Broken { reason, .. } = done.outcome else {
         panic!("該停下");
     };
     assert!(reason.contains(&control.display().to_string()), "{reason}");
@@ -493,7 +494,7 @@ fn one_folder_is_checked_only_once() {
     assert!(go(&o, LONG).missing[0].contains("會改 git 的設定"));
     let again = probe::probe(&order(&s, 3), LONG, &mut |_| Ok(())).unwrap();
     assert!(again.probe.is_none());
-    let ProgramOutcome::Broken { reason } = again.outcome else {
+    let ProgramOutcome::Broken { reason, .. } = again.outcome else {
         panic!("該停下：{:?}", again.outcome);
     };
     assert!(reason.contains("foreman project check demo"), "{reason}");
@@ -510,6 +511,36 @@ fn the_newest_main_is_checked() {
     );
     s.on_main("later", &[(CHECKS, Some(red.as_bytes()))]);
     assert!(go(&o, LONG).missing[0].contains("新的"));
+}
+
+/// 這台一直有別的檢查握著本機檢查的位置，排到查專案的時限還沒輪到：說是排隊沒輪到、套件與測試寫沒查，腳本不跑。
+/// 排不到的那次不算查過：放開之後同一份資料夾照樣查得起來。
+#[test]
+fn waiting_for_local_checks_past_the_limit_runs_nothing_and_says_why() {
+    // 腳本一起來就在回報旁邊留記號：記號在就是跑過。
+    let script = format!(
+        "#!/bin/sh\ntouch \"$(dirname \"$FOREMAN_REPORT\")/ran\"\n{}",
+        GOOD.strip_prefix("#!/bin/sh\n").unwrap()
+    );
+    let (s, mut o) = opened("queue-late", &script);
+    let lock = s.dir.join("checks.lock");
+    o.checks_lock = Some(lock.clone());
+    let holder = lock_common::Holder::sleeping(&lock);
+    let found = go(&o, Duration::from_secs(2));
+    assert_eq!(found.missing.len(), 1, "{found:?}");
+    assert!(
+        (found.missing[0]).starts_with("排隊等本機檢查到了查專案的時限（1 分鐘），沒有跑"),
+        "{found:?}"
+    );
+    assert_eq!(found.unchecked, ["套件與測試（排隊沒輪到）"]);
+    assert!(!o.dir.unwrap().join("ran").exists(), "沒輪到卻跑了腳本");
+
+    drop(holder);
+    let mut again = order(&s, 3);
+    again.checks_lock = Some(lock);
+    let found = go(&again, LONG);
+    assert!(found.missing.is_empty(), "{found:?}");
+    assert!(again.dir.unwrap().join("ran").exists(), "放開之後沒跑腳本");
 }
 
 fn alive(pid: &str) -> bool {
@@ -568,6 +599,44 @@ fn too_many_slow_kinds_stop_and_say_why() {
         found.unchecked.last().unwrap() == "k15 這一種（時間用完）",
         "{found:?}"
     );
+}
+
+/// 一種一種跑到總時限（時限的 3 倍，從排隊前算）用完時說哪一句：不算排隊、照平均剩下的都還開始得了才說是排隊吃掉的，
+/// 種類真的太多（就算沒排隊也跑不完）照樣叫人併。拿掉估剩下幾種那段，「排隊很久、種類也真的太多」那列會紅。
+/// 保護不到：`run_all` 有沒有把從排隊前算的時間接進總時限（這支不經過 `run_all`），那一行只靠程式碼審查。
+#[test]
+fn kinds_out_of_time_tells_queue_from_too_many_kinds() {
+    const QUEUE: &str = "前面排隊等本機檢查等太久";
+    const MANY: &str = "登記的種類太多";
+    let m = |n: u64| Duration::from_secs(n * 60);
+    let limit = m(30);
+    // （從排隊前、從輪到後、平均一種、還剩幾種含這一種，要的開頭；None 是還沒用完）
+    type Row = (u64, u64, Option<u64>, usize, Option<&'static str>);
+    let rows: [Row; 8] = [
+        (90, 75, Some(10), 3, None),
+        (91, 80, Some(10), 2, Some(QUEUE)),
+        (91, 80, Some(10), 3, Some(MANY)),
+        (95, 80, Some(10), 14, Some(MANY)),
+        (91, 90, Some(10), 1, Some(QUEUE)),
+        (91, 91, Some(10), 1, Some(MANY)),
+        (95, 90, None, 5, Some(QUEUE)),
+        (95, 91, None, 5, Some(MANY)),
+    ];
+    for (queued, began, per, left, want) in rows {
+        let clock = probe::KindsClock {
+            since_queued: m(queued),
+            since_began: m(began),
+            per_kind: per.map(m),
+            left,
+        };
+        let got = probe::kinds_out_of_time(limit, &clock);
+        let ok = match (got, want) {
+            (None, None) => true,
+            (Some(g), Some(w)) => g.starts_with(w),
+            _ => false,
+        };
+        assert!(ok, "{clock:?}：要 {want:?}，拿到 {got:?}");
+    }
 }
 
 /// 裝套件很久、測試很快的專案：真的工作只裝一次，不能算成裝兩次就擋下。接在那一種後面再全跑會紅的，要看得出來。
@@ -1192,4 +1261,28 @@ fn printed_commands_can_be_copied_as_they_are() {
     assert_eq!(code, 1, "{text}");
     let (code, said) = copy(&text);
     assert!(code == 0 && said.contains("工作 1"), "{said}");
+}
+
+/// 排隊等過一陣子才輪到時，跑得完的照樣過：每一段的時限從輪到之後才算，排隊的時間不能把它吃掉、說成測試太慢。
+/// 第一段時限改回從排隊前算，這支會紅。
+#[test]
+fn a_wait_in_the_local_checks_line_does_not_eat_the_test_time() {
+    let script = says(
+        "sleep 4",
+        0,
+        r#"{"format":1,"total":1,"red":[],"skipped":[]}"#,
+    );
+    let (s, mut o) = opened("queue-then-run", &script);
+    let lock = s.dir.join("checks.lock");
+    o.checks_lock = Some(lock.clone());
+    let holder = lock_common::Holder::sleeping(&lock);
+    let t = std::thread::spawn(move || {
+        // 秒數證明沒發生：握著 3 秒再放；排隊那邊每 2 秒才試一次拿鎖（`checks_queue.rs` 的 `HOLD_RETRY`），實際排隊至少 2 秒，
+        // 加上腳本 4 秒一定超過時限 6 秒，但腳本自己不會。
+        std::thread::sleep(Duration::from_secs(3));
+        drop(holder);
+    });
+    let found = go(&o, Duration::from_secs(6));
+    t.join().unwrap();
+    assert!(found.missing.is_empty(), "{found:?}");
 }

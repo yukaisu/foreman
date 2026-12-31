@@ -91,6 +91,10 @@ pub enum Why {
     Busy,
     /// 電腦不忙，離上一件開始還不夠久（`queue.rs`）。
     Queued,
+    /// 這台有別的本機檢查握著位置（`checks_queue.rs`）：編輯器裡的 AI 或別件工作在跑，跑完就換這件。
+    LocalChecks,
+    /// 同上，但握著位置的那條這一陣子幾乎沒用處理器，可能卡住：要人看一下。
+    LocalChecksStuck,
 }
 
 impl Why {
@@ -105,7 +109,9 @@ impl Why {
             | Why::EditorOpen
             | Why::BadHandbookPart
             | Why::Busy
-            | Why::Queued => false,
+            | Why::Queued
+            | Why::LocalChecks
+            | Why::LocalChecksStuck => false,
         }
     }
 
@@ -122,6 +128,8 @@ impl Why {
             Why::QuotaNear => "quota_near",
             Why::Busy => "busy",
             Why::Queued => "queued",
+            Why::LocalChecks => "local_checks",
+            Why::LocalChecksStuck => "local_checks_stuck",
         }
     }
 
@@ -132,6 +140,7 @@ impl Why {
             Why::Quota | Why::QuotaUnknown | Why::QuotaNear => "等額度",
             Why::Busy => "等電腦",
             Why::Queued => "等前一件",
+            Why::LocalChecks | Why::LocalChecksStuck => "等這台的檢查",
             Why::EditorOpen => "等你關對話",
             Why::NoAgeGate
             | Why::ClaudeUnverified

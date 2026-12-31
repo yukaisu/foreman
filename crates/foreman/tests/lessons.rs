@@ -454,11 +454,7 @@ fn a_work_folder_turned_into_a_link_stops_the_job_before_a_worker_starts() {
         let own = real.join("foreman-from-user/own.txt");
         std::fs::create_dir(own.parent().unwrap()).unwrap();
         std::fs::write(&own, "別人的").unwrap();
-        let to = if there {
-            real.clone()
-        } else {
-            r.root.join("nowhere")
-        };
+        let to = if there { real } else { r.root.join("nowhere") };
         symlink(&to, r.work()).unwrap();
         let (step, run) = r.step();
         let got = (r.watcher).start_worker(r.now + 1_000, r.job, step, run, 1);
@@ -466,7 +462,7 @@ fn a_work_folder_turned_into_a_link_stops_the_job_before_a_worker_starts() {
         let read = Reader::open(&r.db).unwrap().job(r.job).unwrap();
         let status = store_common::readable(read.unwrap()).row.job.status;
         let Status::WaitingYou {
-            why: Why::Broken { reason },
+            why: Why::Broken { reason, .. },
             ..
         } = status
         else {

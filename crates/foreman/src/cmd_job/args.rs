@@ -166,6 +166,13 @@ pub enum Cmd {
         file: Option<PathBuf>,
         db: Option<PathBuf>,
     },
+    /// 這件談定的事各去了哪裡；`file` 有值是照那份檔交代。
+    Settled {
+        job: JobId,
+        /// 還沒讀。
+        file: Option<PathBuf>,
+        db: Option<PathBuf>,
+    },
     /// 首頁〔帶我討論〕〔討論結果〕複製的那句。
     Discuss {
         about: About,
@@ -350,6 +357,10 @@ const FLAGS: [&str; 35] = [
 ];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "每個子指令一段，收哪些旗標、怎麼轉成要求寫在一起才對得上"
+)]
 pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
     let mut raw = read_flags(args)?;
     if raw.positional.is_empty() {
@@ -385,7 +396,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "drop" => &["--db", "--seen", "--reason"],
         "show" | "takeover" | "list" | "split" | "blocks" => &["--db"],
         "talk" => &["--db", "--note", "--job", "--note-file", "--seen"],
-        "said" => &["--db", "--file"],
+        "said" | "settled" => &["--db", "--file"],
         "discuss" => &["--db", "--job"],
         "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
         "switch-back" | "detach" => &["--db", "--seen", "--why"],
@@ -799,6 +810,14 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "said" => {
             let [job] = take(raw.positional, "job said 後面要接工作編號")?;
             Ok(Cmd::Said {
+                job: job_id(&job)?,
+                file: raw.file.map(PathBuf::from),
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "settled" => {
+            let [job] = take(raw.positional, "job settled 後面要接工作編號")?;
+            Ok(Cmd::Settled {
                 job: job_id(&job)?,
                 file: raw.file.map(PathBuf::from),
                 db: raw.db.map(PathBuf::from),

@@ -29,6 +29,10 @@ use foreman_core::table::{
 };
 use std::collections::BTreeMap;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "一件工作印在畫面上的每一段，由上到下就是印出來的順序"
+)]
 pub fn run(ctx: &Ctx, job: i64) -> u8 {
     let reader = match open_reader(&ctx.db) {
         Ok(Some(r)) => r,
@@ -136,7 +140,12 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         }
     }
     match reader.not_alone(job) {
-        Ok(Some(why)) => say(&format!("AI 看過，說不該自己做：{}", text::plain(&why))),
+        Ok(Some((why, not_made))) => {
+            say(&format!("AI 看過，說不該自己做：{}", text::plain(&why)));
+            if let Some(not_made) = not_made {
+                say(&text::with_fix(ctx, &row.project, &not_made));
+            }
+        }
         Ok(None) => {}
         Err(e) => return report(ctx, &e),
     }
@@ -183,7 +192,9 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     }
     match reader.leftovers(job) {
         Ok(all) => {
-            text::leftover_lines(&all).iter().for_each(|l| say(l));
+            text::leftover_lines(ctx, &row.project, &all)
+                .iter()
+                .for_each(|l| say(l));
             // 件號就是每件最前面的數字，跟工作編號不同套。
             if all.iter().any(|l| l.state == "open") {
                 say(&format!(
@@ -418,7 +429,7 @@ fn print_talks(
         // 那個帳號的用量與停用接在後面；讀不到帳號表只少那一段。
         Some(a) => {
             let row = reader
-                .one_read(|s| s.accounts())
+                .accounts()
                 .ok()
                 .and_then(|all| all.into_iter().find(|r| r.account == a));
             let release = ctx.account_cmd(&format!("release {a}"));

@@ -1,7 +1,7 @@
 //! 計畫會不會停下來給使用者看（`plan_gate`）：照表與現有的資料算，不認得資料的名字。
 //!
 //! 保護不到：開工作時真的照它擋（`foreman` 的 `cli_job`、`engine_children`）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::table::{Value, parse};

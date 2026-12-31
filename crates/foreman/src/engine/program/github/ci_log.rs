@@ -1,6 +1,6 @@
 //! 自動檢查沒過、要退回給 AI 時，把沒過那幾關的紀錄抄下來：抓 → 清掉控制字元 → 查金鑰 → 挑出沒過的那幾段。
-//! `wait_ci.rs` 在確定回「不過」的那一刻叫 `keep`；寫成執行資料夾的 `ci-log.json`，巡查收結果時存進資料檔（`texts` 的 `ci_log`）。
-//! 退回那句帶版本與測試名字；整段紀錄還沒有放進 AI 的題目。
+//! `wait_ci.rs` 在確定回「不過」的那一刻叫 `keep`；寫成執行資料夾的 `ci-log.json`，巡查收結果時存進資料檔（`texts` 的 `ci_log`），
+//! 回到寫程式那格時放進派工單（`OrderCi`）、排進題目（`worker/parts.rs` 的 `push_ci`）。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 抓不到一律照樣退回，只寫原因（`RedCheck::why`），不走 `retrying`：走了 GitHub 一壞，本來該退回的就變成停下等你。
@@ -17,6 +17,7 @@ use super::wait_ci::{name, place, word};
 use super::{Ctx, MARGIN, ms, short};
 use crate::github::gh::{NOT_INSTALLED, NOT_LOGGED_IN};
 use crate::outbound::gitleaks::{Scan, Show, scan};
+use crate::store::PrSaid;
 use crate::worker::message::{ReadError, read_json, write_json};
 use crate::worker::run::now_ms;
 use foreman_core::said::odd_char;
@@ -116,9 +117,47 @@ pub(super) enum RedFrom {
     GithubGreen,
 }
 
-/// 退回那句的開頭。
+/// 派工單帶的：退回原因說的是哪一版沒過、現在最後推上去的是哪一版、那一版的紀錄（沒存下來是空的）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderCi {
+    /// 退回原因寫的那一版（短號）。
+    pub said: String,
+    /// 最後推上去的那一版（短號）。
+    pub head: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<RedLog>,
+}
+
+impl OrderCi {
+    /// 退回原因裡沒有「檢查沒過」那句就是 `None`：別的原因退回的，舊的失敗不附，免得看成現在的。
+    pub fn of(feedback: &[String], pr: &PrSaid, log: Option<RedLog>) -> Option<OrderCi> {
+        let said = (feedback.iter().rev()).find_map(|f| version_in(f, pr.number))?;
+        Some(OrderCi {
+            log: log.filter(|l| {
+                l.number == pr.number
+                    && short(&l.head) == said
+                    && (l.here.is_some() || !l.checks.is_empty())
+            }),
+            said: said.to_string(),
+            head: short(&pr.head).to_string(),
+        })
+    }
+}
+
+/// 退回那句的開頭。寫的（`keep`）與認的（`version_in`）都用這一份字。
 fn opening(number: i64, version: &str) -> String {
     format!("PR #{number} 版本 {version} 的檢查沒過：")
+}
+
+/// 退回原因說的是哪一版沒過；不是那句回 `None`。
+fn version_in(reason: &str, number: i64) -> Option<&str> {
+    let whole = opening(number, "\n");
+    let (before, after) = whole.split_once('\n')?;
+    let (version, _) = reason.strip_prefix(before)?.split_once(after)?;
+    version
+        .chars()
+        .all(|c| c.is_ascii_hexdigit())
+        .then_some(version)
 }
 
 /// 讀這次執行抄下來的；沒有是 `None`。

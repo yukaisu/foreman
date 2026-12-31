@@ -49,6 +49,8 @@ pub struct CheckSaid {
     pub script_changed: Option<bool>,
     /// `passed`、`failed`、`stopped`；看不出來是空的。
     pub outcome: Option<String>,
+    /// 留給 GitHub 跑的關名（`CheckFacts::left`）；空的是舊的結果檔與合併那格的重跑，存成 `NULL`。
+    pub left_to: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -788,7 +790,7 @@ pub(super) fn visit_note(out: &mut BTreeMap<String, Visit>, table: &Table, h: &H
                 // 同一筆資料寫了兩條條件時分不出是哪一條，都列。
                 Skip::CondFalse { fact } => (s.when.iter())
                     .filter(|c| c.fact == *fact)
-                    .map(|c| c.unmet())
+                    .map(foreman_core::table::Cond::unmet)
                     .collect::<Vec<_>>()
                     .join("，或 "),
             });

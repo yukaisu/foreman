@@ -548,12 +548,12 @@ fn tidy_worker_is_started_only_after_the_drop_is_on_disk() {
         starts: Rc::clone(&starts),
     };
     let config = Config::new(
-        runs.clone(),
+        runs,
         work,
         vec!["/opt/foreman".into(), "worker".into()],
         vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
     );
-    let mut w = Watcher::new(h.clone(), Reader::open(&run.db).unwrap(), sys, config).unwrap();
+    let mut w = Watcher::new(h, Reader::open(&run.db).unwrap(), sys, config).unwrap();
     let unit = w.names().tidy_unit(job);
     w.tick(at(0));
     assert_eq!(*starts.borrow(), vec![unit], "這一輪該派收尾（不然驗不到）");

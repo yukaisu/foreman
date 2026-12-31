@@ -1,11 +1,15 @@
-//! 守兩條跟 `src/` 有關的規矩，兩個 crate 都掃：
+//! 守三條跟 `src/` 有關的規矩，兩個 crate 都掃：
 //! 1. `src/` 裡不寫測試：控制程式行數（scripts/control-lines.sh）算的是各 crate 的 `src/`，
 //!    測試混進去數字就不準。測試一律放各 crate 的 `tests/`。
 //! 2. `src/` 裡不准放開 unwrap／expect 的禁令（那行 allow 只有測試檔能寫）。
+//! 3. `src/` 裡超過 100 行的函式要逐個放行：掛在那個函式上的 `#[expect(clippy::too_many_lines, reason = "…")]`，
+//!    原因不能空。不准整個檔、整個 `impl` 一起放，也不准用 `allow`（它在函式改短之後不會提醒人拿掉）。
 //!
-//! 邊界：只看字面（一行一行看，認的寫法列在 `offence_recognises_what_it_guards`），
+//! 邊界：只看字面（前兩條一行一行看，認的寫法列在 `offence_recognises_what_it_guards`；第三條從那個字往前找屬性的開頭，
+//! 排版工具把它拆成好幾行也認得，寫法列在 `long_function_excuse_recognises_what_it_guards`），
 //! 讀的是磁碟上真的 `crates/*/src/`。
-//! 保護不到：`src/` 裡真的寫了 unwrap 會不會紅——那由 clippy 那一步擋（根目錄 Cargo.toml 的 lints）。
+//! 保護不到：`src/` 裡真的寫了 unwrap、函式真的太長會不會紅——那由 clippy 那一步擋（根目錄 Cargo.toml 的 lints）；
+//! 原因寫得對不對題，由審程式的人看。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
@@ -132,6 +136,129 @@ fn offence_recognises_what_it_guards() {
     for (line, bad) in cases {
         assert_eq!(offence(line).is_some(), bad, "{line}");
     }
+}
+
+const LONG: &str = "too_many_lines";
+
+/// `at` 是 `text` 裡一個 `too_many_lines` 的位置：這個放行哪裡不合規矩；沒問題就回 `None`。
+fn bad_excuse(text: &str, at: usize) -> Option<&'static str> {
+    let Some(start) = text[..at].rfind('#') else {
+        return Some("不是寫在屬性裡");
+    };
+    if text[start..].starts_with("#![") {
+        return Some("不准整個檔放行");
+    }
+    if !text[start..].starts_with("#[expect(") {
+        return Some("要用 #[expect(…)]");
+    }
+    // 屬性裡接在後面的只有逗號、空白與 `reason = "…"`；認不出來就當成沒寫原因。
+    let after = text[at + LONG.len()..].trim_start_matches([',', ' ', '\n']);
+    let Some(reason) = after.strip_prefix("reason = \"") else {
+        return Some("沒寫原因");
+    };
+    let mut escaped = false;
+    let end = reason.find(|c| {
+        let closes = c == '"' && !escaped;
+        escaped = c == '\\' && !escaped;
+        closes
+    });
+    let Some((said, rest)) = end.map(|e| reason.split_at(e)) else {
+        return Some("原因沒寫完");
+    };
+    if said.trim().is_empty() {
+        return Some("原因是空的");
+    }
+    // 掛在什麼上面：到下一個 `{` 為止要有 `fn`。掛在 `impl`、`mod` 上等於裡面的函式全部放行。
+    let head = rest.split('{').next().unwrap_or_default();
+    let on_fn = (head.lines())
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .any(|l| l.split([' ', '(']).any(|w| w == "fn"));
+    (!on_fn).then_some("要掛在那一個函式上")
+}
+
+#[test]
+fn long_function_excuse_recognises_what_it_guards() {
+    // 手寫的假內容：每列是一段程式、該不該被抓。
+    let cases = [
+        (
+            "#[expect(clippy::too_many_lines, reason = \"一格一段\")]\nfn a() {",
+            false,
+        ),
+        // 排版工具把長的拆成好幾行；後面再接別的屬性、公開的函式也一樣。
+        (
+            "#[expect(\n    clippy::too_many_lines,\n    reason = \"一格一段\"\n)]\n#[must_use]\npub fn a() {",
+            false,
+        ),
+        (
+            "    #[expect(clippy::too_many_lines, reason = \"寫 \\\"x\\\" 的\")]\n    pub(crate) fn a(\n",
+            false,
+        ),
+        ("#[expect(clippy::too_many_lines)]\nfn a() {", true),
+        (
+            "#[expect(clippy::too_many_lines, reason = \"\")]\nfn a() {",
+            true,
+        ),
+        (
+            "#[expect(\n    clippy::too_many_lines,\n    reason = \"  \"\n)]\nfn a() {",
+            true,
+        ),
+        (
+            "#[allow(clippy::too_many_lines, reason = \"一格一段\")]\nfn a() {",
+            true,
+        ),
+        (
+            "#![expect(clippy::too_many_lines, reason = \"一格一段\")]\nfn a() {",
+            true,
+        ),
+        ("#![allow(clippy::too_many_lines)]\nfn a() {", true),
+        // 掛在一整塊上面：裡面有幾個函式都一起放掉了。
+        (
+            "#[expect(clippy::too_many_lines, reason = \"一格一段\")]\nimpl A {\n    fn a() {",
+            true,
+        ),
+        (
+            "#[expect(clippy::too_many_lines, reason = \"一格一段\")]\nmod a {\n    fn a() {",
+            true,
+        ),
+    ];
+    for (text, bad) in cases {
+        let at = text.find(LONG).unwrap();
+        assert_eq!(bad_excuse(text, at).is_some(), bad, "{text}");
+    }
+}
+
+/// 現在放行的長函式剛好幾個。新寫的不能自己掛個例外就過：要多放行一個，就得改這個數字。
+/// 比「剛好」不比「最多」：改短一個、拿掉例外後不改小，就會空出一格讓下一個混過去。
+const LONG_EXCUSED: usize = 76;
+
+#[test]
+fn long_functions_in_src_are_excused_one_by_one_with_a_reason() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let (mut seen, mut hits) = (0, Vec::new());
+    for name in ["foreman", "foreman-core"] {
+        let mut files = Vec::new();
+        rust_files(&crates.join(name).join("src"), &mut files);
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            for (at, _) in text.match_indices(LONG) {
+                seen += 1;
+                if let Some(why) = bad_excuse(&text, at) {
+                    let line = text[..at].lines().count();
+                    hits.push(format!("{}:{line}: {why}", file.display()));
+                }
+            }
+        }
+    }
+    println!("看了 {seen} 個放行");
+    assert_eq!(
+        seen, LONG_EXCUSED,
+        "src/ 裡放行的長函式不是 {LONG_EXCUSED} 個。變多：先拆函式，真的不該拆才調高，並在 PR 寫為什麼；變少：把數字改小"
+    );
+    assert!(
+        hits.is_empty(),
+        "src/ 裡放行長函式的寫法不對：\n{}",
+        hits.join("\n")
+    );
 }
 
 #[test]

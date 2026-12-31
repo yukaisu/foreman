@@ -40,6 +40,7 @@
 //!   檢查格交的逐條結果決定怎麼走：有沒達到的照表的「不過」走；沒有沒達到、有看不出來的直接停下等你（不自動退回）；
 //!   全達到才算過。例外只有一種：看不出來的每一條都標了「只差檢查有沒有過」（`Check::by_checks`），後面又有一定會走到、
 //!   排在合併之前的等檢查那格（`table::ci_answers`）→ 當過往下走，那格由程式回答、交回整份改好的逐條結果（版號對不上就不記、照過）。
+//!   等檢查那格先放行、測試留到合併前才在這台跑的，那格不回答，改由合併那格合了之後回答（所以合併那格交的也收）。
 //!   AI 自己說不過時不看逐條結果。跟 `lost` 一樣，舊資料沒有這一欄，空的時候不寫出來。
 //! - 跟主分支衝突（`Conflicted`，只有等檢查與合併會送）照那一格的 `on_conflict` 退回，次數記在 `Job.conflicts`，
 //!   跟不過的退回次數（`backs`）分開算、規則一樣。沒寫 `on_conflict` 或次數用完 → 照沒做完停下：你按再試重跑同一格，
@@ -56,8 +57,8 @@ use crate::criteria::{self, Criteria, Judged, Locked, Report, Verdict};
 use crate::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use crate::place::Place;
 use crate::table::{
-    Body, CI_FILES, CONCLUSION, FactSource, OUTSIDE, OVER_SIZE, Op, Step, Table, Value, WAIT_CI,
-    WRAP_UP, ci_answers,
+    Body, CI_FILES, CONCLUSION, FactSource, MERGE, OUTSIDE, OVER_SIZE, Op, Step, Table, Value,
+    WAIT_CI, WRAP_UP, ci_answers,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -257,7 +258,12 @@ pub enum Why {
     /// 這一格不過，而且沒得退了（表裡沒寫退回，或退回次數用完）。能做：再試。
     Failed { reason: String },
     /// 這一格沒做完（逾時、動作自己出錯、交回的東西跟表對不上、子工作開不成）。能做：再試。
-    Broken { reason: String },
+    /// `doubt`：收尾那格問過 GitHub 才有，是哪一種（`merge_doubt` 讀它）。舊資料沒有；空的時候不寫出來。
+    Broken {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        doubt: Option<MergeDoubt>,
+    },
     /// 條件要用的資料還沒有值。能做：補上那個值。
     MissingFact { fact: String },
     /// 有子工作被取消。能做：核准。
@@ -328,6 +334,12 @@ pub enum Event {
     Broken {
         run: u64,
         reason: String,
+    },
+    /// 收尾那格沒做完，因為 GitHub 沒說這件合併了：同 `Broken`，多帶是哪一種（`doubt`）。
+    Unmerged {
+        run: u64,
+        reason: String,
+        doubt: MergeDoubt,
     },
     /// 這一格做完、結果是跟主分支有文字衝突（等檢查與合併）：照表的 `on_conflict` 退回；沒寫或次數用完照沒做完停下。
     Conflicted {
@@ -935,6 +947,7 @@ impl Event {
             Event::Passed { run, .. }
             | Event::Failed { run, .. }
             | Event::Broken { run, .. }
+            | Event::Unmerged { run, .. }
             | Event::Conflicted { run, .. }
             | Event::ChildrenDone { run, .. }
             | Event::Approve { run }
@@ -1075,14 +1088,19 @@ pub fn retry_to(table: &Table, step: usize, why: &Why) -> Result<usize, Refusal>
 }
 
 /// 收尾那格停下的原因開頭：GitHub 明白說沒合併（還開著、關掉了、合到別處、不是這件的、找不到）。
-/// 這兩句只有收尾那格（`engine/program/workspace/cleanup.rs`）能用來開頭；改了字，已經存在資料檔裡、停在那裡的舊工作會認不出來。
+/// 這兩句只有收尾那格（`engine/program/workspace/cleanup.rs`）能用來開頭。新的紀錄看 `Why::Broken.doubt`，不看字；
+/// 字還是不能改：沒有 `doubt` 的舊紀錄只剩這兩句可認（`old_merge_doubt`），改了，停在那裡的舊工作會認不出來。
 pub const NOT_MERGED: &str = "GitHub 上還沒合併";
 /// 收尾那格停下的原因開頭：問不到 GitHub，不知道合了沒。
 pub const MERGE_UNSEEN: &str = "問不到 GitHub 合併了沒";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 收尾那格停下時，GitHub 是怎麼說的。寫法跟著 `Why::Broken.doubt` 存進資料檔（`tests/state_format.rs` 釘著）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MergeDoubt {
+    /// 明白說沒合併。
     NotMerged,
+    /// 問不到、對不出是哪張。
     Unseen,
 }
 
@@ -1090,12 +1108,17 @@ pub enum MergeDoubt {
 /// `write`）、畫面寫不寫「已經合併」（`web/data/job.rs`）都問這一支，不各自比字。
 pub fn merge_doubt(status: &Status) -> Option<MergeDoubt> {
     let Status::WaitingYou {
-        why: Why::Broken { reason },
+        why: Why::Broken { reason, doubt },
         ..
     } = status
     else {
         return None;
     };
+    doubt.or_else(|| old_merge_doubt(reason))
+}
+
+/// 還沒有 `doubt` 那一欄時存下的紀錄只有文字，認原因開頭那兩句。只給舊紀錄用，新的停法一律帶種類。
+fn old_merge_doubt(reason: &str) -> Option<MergeDoubt> {
     if reason.starts_with(NOT_MERGED) {
         Some(MergeDoubt::NotMerged)
     } else if reason.starts_with(MERGE_UNSEEN) {
@@ -1139,10 +1162,18 @@ struct Walk<'a> {
     effects: Vec<Effect>,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde 的 skip_serializing_if 一定傳參考"
+)]
 fn is_false(b: &bool) -> bool {
     !b
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde 的 skip_serializing_if 一定傳參考"
+)]
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -1152,6 +1183,10 @@ fn broken(detail: String) -> Refusal {
 }
 
 impl<'a> Walk<'a> {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "「現在的狀態 × 發生的事」一條一段，全在這裡才看得出哪些組合不收"
+    )]
     fn apply(&mut self, event: &Event) -> Result<(), Refusal> {
         use Status as S;
         if matches!(self.job.status, S::Done | S::Cancelled) {
@@ -1230,7 +1265,19 @@ impl<'a> Walk<'a> {
                 Event::Broken { reason, .. },
             ) => {
                 self.job.lost.remove(&step);
-                self.broken(step, run, reason.clone())?;
+                self.broken(step, run, reason.clone(), None)?;
+            }
+            (
+                S::Running { step, run }
+                | S::WaitingChildren {
+                    step,
+                    run,
+                    open: false,
+                },
+                Event::Unmerged { reason, doubt, .. },
+            ) => {
+                self.job.lost.remove(&step);
+                self.broken(step, run, reason.clone(), Some(*doubt))?;
             }
             (S::Running { step, run }, Event::Lost { .. }) => self.lost(step, run)?,
             // 撞額度：換編號重做，不碰 `lost`（不歸零也不加）、不碰退回次數。等帳號放開才真的叫 AI，那是派工那層的事。
@@ -1360,7 +1407,7 @@ impl<'a> Walk<'a> {
             (
                 S::WaitingYou {
                     step,
-                    why: Why::Broken { reason },
+                    why: Why::Broken { reason, .. },
                     ..
                 },
                 Event::Retry { .. },
@@ -1495,6 +1542,7 @@ impl<'a> Walk<'a> {
             }
             Event::Failed { reason, .. }
             | Event::Broken { reason, .. }
+            | Event::Unmerged { reason, .. }
             | Event::Conflicted { reason, .. } => {
                 self.stop_wake(step);
                 self.wake_failed(step, run, reason.clone());
@@ -1615,8 +1663,14 @@ impl<'a> Walk<'a> {
     }
 
     /// 沒做完：停下等你，並叫停可能還在跑的那個（逾時時它可能還在跑）。
-    fn broken(&mut self, step: usize, old_run: u64, reason: String) -> Result<(), Refusal> {
-        self.stop(step, Why::Broken { reason })?;
+    fn broken(
+        &mut self,
+        step: usize,
+        old_run: u64,
+        reason: String,
+        doubt: Option<MergeDoubt>,
+    ) -> Result<(), Refusal> {
+        self.stop(step, Why::Broken { reason, doubt })?;
         self.effects.push(Effect::Stop { step, run: old_run });
         Ok(())
     }
@@ -1789,7 +1843,7 @@ impl<'a> Walk<'a> {
             None => self.report_mismatch(s, report)?,
         };
         if let Some(reason) = wrong {
-            self.broken(s, run, reason)?;
+            self.broken(s, run, reason, None)?;
             return Ok(());
         }
         // 逐條結果（只有檢查格、而且有鎖住的條件才看）：沒全達到就不算過，見 `judge`。
@@ -1823,7 +1877,7 @@ impl<'a> Walk<'a> {
             });
             self.keep_draft(trimmed(items));
         }
-        // 等檢查那格回答的「只差檢查有沒有過」。等的時候條件被改了就對不上：不記、照過，不拿新條件配舊的判定。
+        // 等檢查（或合併）那格回答的「只差檢查有沒有過」。等的時候條件被改了就對不上：不記、照過，不拿新條件配舊的判定。
         if self.answers_checks(s)?
             && let (Some(j), Some(l)) = (&report.judged, &self.job.criteria.locked)
             && j.version == l.version
@@ -1848,9 +1902,11 @@ impl<'a> Walk<'a> {
         })
     }
 
-    /// 第 `s` 格是不是等檢查：程式格子只有它交逐條結果（回答只差檢查結果的那幾條）。
+    /// 第 `s` 格是不是由程式回答只差檢查結果那幾條的格子：等檢查那格，與合併那格（等檢查先放行、合併前才在這台跑測試的，
+    /// 合了之後由它回答）。程式格子只有這兩種交逐條結果；不收合併那格的話，PR 已經合了，工作卻卡在合併。
     fn answers_checks(&self, s: usize) -> Result<bool, Refusal> {
-        Ok(matches!(&self.step(s)?.body, Body::Program { action, .. } if action == WAIT_CI))
+        Ok(matches!(&self.step(s)?.body, Body::Program { action, .. }
+            if action == WAIT_CI || action == MERGE))
     }
 
     /// 交的條件與逐條結果哪裡跟表、跟鎖住的條件對不上；對得上回 `None`。
@@ -2125,7 +2181,7 @@ impl<'a> Walk<'a> {
                 format!("步驟表沒寫衝突時退回哪裡：自己在 GitHub 上解掉推上去後按〔{again}〕")
             }
         };
-        self.broken(s, run, format!("跟主分支衝突，{why}。{reason}"))
+        self.broken(s, run, format!("跟主分支衝突，{why}。{reason}"), None)
     }
 
     /// 退回 `b` 指的那一格，次數記在這一格名下（`which` 那一份）；還沒到 `max` 才退，回 true。沒寫或用完回 false。
@@ -2259,7 +2315,13 @@ impl<'a> Walk<'a> {
             return self.rerun(s);
         }
         let reason = format!("跑這一格的工人連續不見 {nth} 次（最多重派 {MAX_LOST} 次）");
-        self.stop(s, Why::Broken { reason })
+        self.stop(
+            s,
+            Why::Broken {
+                reason,
+                doubt: None,
+            },
+        )
     }
 
     /// 同一次進格再做一次：entry 不加、只換編號（鑰匙同一把，見檔頭）。沒做完再試、被停掉後開始、工人不見重派共用。

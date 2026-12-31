@@ -3,7 +3,7 @@
 //! （`workspace/git.rs` 的 `LOCAL_CONFIG` 設 `core.excludesFile`、`core.attributesFile` 為 `/dev/null`）；拿掉那兩行這支會紅。
 //!
 //! 邊界：自己一個測試檔、一個測試：要改整支行程的環境變數 `XDG_CONFIG_HOME`，不能跟別的測試同一個行程。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 mod workspace_common;
 

@@ -13,6 +13,8 @@
 //! 例：`--test all worker_kill:: -- --skip run_and_worker_kill::`。
 // 每個測試檔各自載入共用模組（`mod store_common;`），獨立一支與併進來兩種都能編，所以同一個檔會載入很多次。
 #![allow(clippy::duplicate_mod)]
+// 測試函式不限 100 行：多半是一長串步驟，拆開更難讀。寫在這裡，下面每個檔都算。
+#![allow(clippy::too_many_lines)]
 
 #[path = "../access_watch.rs"]
 mod access_watch;
@@ -42,10 +44,16 @@ mod check_alongside;
 mod check_words;
 #[path = "../checks_leftovers.rs"]
 mod checks_leftovers;
+#[path = "../checks_queue.rs"]
+mod checks_queue;
 #[path = "../checks_script.rs"]
 mod checks_script;
+#[path = "../checkup.rs"]
+mod checkup;
 #[path = "../ci_files.rs"]
 mod ci_files;
+#[path = "../ci_in_prompt.rs"]
+mod ci_in_prompt;
 #[path = "../ci_look.rs"]
 mod ci_look;
 #[path = "../claude_check.rs"]
@@ -88,6 +96,8 @@ mod cli_run_claude;
 mod cli_said;
 #[path = "../cli_selfcheck.rs"]
 mod cli_selfcheck;
+#[path = "../cli_settled.rs"]
+mod cli_settled;
 #[path = "../cli_stats.rs"]
 mod cli_stats;
 #[path = "../cli_table.rs"]
@@ -144,6 +154,8 @@ mod github_catch_up;
 mod github_crash;
 #[path = "../github_flow.rs"]
 mod github_flow;
+#[path = "../github_left.rs"]
+mod github_left;
 #[path = "../github_local_pass.rs"]
 mod github_local_pass;
 #[path = "../github_no_checks.rs"]
@@ -154,6 +166,8 @@ mod github_no_machine;
 mod github_only_checks;
 #[path = "../github_others.rs"]
 mod github_others;
+#[path = "../github_random.rs"]
+mod github_random;
 #[path = "../github_red_log.rs"]
 mod github_red_log;
 #[path = "../github_refused.rs"]
@@ -244,6 +258,10 @@ mod load;
 mod local_repo;
 #[path = "../local_update.rs"]
 mod local_update;
+#[path = "../mainline.rs"]
+mod mainline;
+#[path = "../mainline_ways.rs"]
+mod mainline_ways;
 #[path = "../merge_facts.rs"]
 mod merge_facts;
 #[path = "../merge_message.rs"]
@@ -400,6 +418,8 @@ mod store_helpers;
 mod store_lane;
 #[path = "../store_lead_grant.rs"]
 mod store_lead_grant;
+#[path = "../store_left.rs"]
+mod store_left;
 #[path = "../store_leftovers.rs"]
 mod store_leftovers;
 #[path = "../store_lock.rs"]
@@ -430,6 +450,8 @@ mod store_reopen;
 mod store_reserved;
 #[path = "../store_runs.rs"]
 mod store_runs;
+#[path = "../store_settled.rs"]
+mod store_settled;
 #[path = "../store_single_writer.rs"]
 mod store_single_writer;
 #[path = "../store_stage_four.rs"]

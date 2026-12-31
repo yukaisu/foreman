@@ -13,6 +13,8 @@ pub const REPORT_ENV: &str = "FOREMAN_REPORT";
 pub const CHECKS_ENV: &str = "FOREMAN_CHECKS";
 /// 一個檔，一行一個測試名，只重跑這幾個；沒設是不限。
 pub const ONLY_ENV: &str = "FOREMAN_ONLY";
+/// 設成 `1`：腳本可以只查排版和語法、測試留給 GitHub 跑（關名寫進回報的 `left`）。沒設是整套自己跑。
+pub const MAY_LEAVE_ENV: &str = "FOREMAN_MAY_LEAVE";
 
 /// 回報現在的格式號。
 pub const FORMAT: u32 = 1;
@@ -27,6 +29,9 @@ pub struct CheckReport {
     pub red: Vec<String>,
     /// 跳過的測試名。
     pub skipped: Vec<String>,
+    /// 留給 GitHub 跑的關名（`checks.sh` 的 `GITHUB_RUNS`）：這幾關在 PR 上都綠了才算檢查過。沒寫是沒有留，別的專案的腳本不用寫。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
 }
 
 /// 讀一份回報；讀不懂、或數字說不通，回一句原因（給人看，會寫進那一格停下的原因）。
@@ -69,6 +74,19 @@ impl CheckReport {
                 return Some(format!(
                     "檢查回報把 {name} 寫了兩次（red、skipped 合起來不能重複）"
                 ));
+            }
+        }
+        let mut kept = BTreeSet::new();
+        for name in &self.left {
+            if name.trim().is_empty() {
+                return Some("檢查回報留給 GitHub 的關名有一個是空白".to_string());
+            }
+            // 一行一個寫進資料檔、拿去跟 GitHub 的關名逐字比：有換行就對不上。
+            if name.contains(['\n', '\r']) {
+                return Some(format!("檢查回報留給 GitHub 的關名有換行：{name:?}"));
+            }
+            if !kept.insert(name.as_str()) {
+                return Some(format!("檢查回報留給 GitHub 的關名 {name} 寫了兩次"));
             }
         }
         let total = usize::try_from(self.total).unwrap_or(usize::MAX);

@@ -1,6 +1,6 @@
 //! 合併過就回不去：`switch::passed_one_way` 在每種位置判得對，換版（`plan`）照它擋，查表擋住退回到合併前的表。
 //! 換回（`job switch-back`、`upgrade undo`）的那道擋在資料檔那一側（`store/apply.rs` 的 `put_back`），由 tests/github_flow.rs 守。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::decide::{Job, Status, Why, new_job};
 use foreman_core::snapshot::{Frozen, freeze};
@@ -52,6 +52,7 @@ fn waiting(step: usize) -> Status {
         run: 9,
         why: Why::Broken {
             reason: "x".to_string(),
+            doubt: None,
         },
     }
 }

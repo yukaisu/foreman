@@ -79,7 +79,7 @@
       "outputs": null,
       "chat": [{"who":"ai","at":1796778600000,"text":"測試沒過：價格欄位有兩筆是空的，退回次數用完了。","read":true,"settled":false}],
       "criteria": null,
-      "tests": {"total":48,"red":["price::empty_a","price::empty_b"],"skipped":[],"flaky":[],"skipped_before":0,"at":1796776000000,"full":true,"script_changed":false,"outcome":"failed"},
+      "tests": {"total":48,"red":["price::empty_a","price::empty_b"],"skipped":[],"flaky":[],"skipped_before":0,"at":1796776000000,"full":true,"script_changed":false,"outcome":"failed","left":[]},
       "risk": null,
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
@@ -223,7 +223,7 @@
       "outputs": null,
       "chat": [{"who":"ai","at":1796779200000,"text":"改好了，匯出的檔案打開是對的。","read":true,"settled":false}],
       "criteria": null,
-      "tests": {"total":0,"red":[],"skipped":[],"flaky":[],"skipped_before":null,"at":1796779800000,"full":true,"script_changed":false,"outcome":"stopped"},
+      "tests": {"total":0,"red":[],"skipped":[],"flaky":[],"skipped_before":null,"at":1796779800000,"full":true,"script_changed":false,"outcome":"stopped","left":[]},
       "risk": null,
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
@@ -239,7 +239,7 @@
       "outputs": null,
       "chat": [{"who":"ai","at":1796779800000,"text":"篩選條件存進網址，重新整理後還在。","read":true,"settled":false}],
       "criteria": null,
-      "tests": {"total":96,"red":[],"skipped":["export::big_file"],"flaky":["search::two_tabs"],"skipped_before":1,"at":1796780400000,"full":true,"script_changed":true,"outcome":"stopped"},
+      "tests": {"total":96,"red":[],"skipped":["export::big_file"],"flaky":["search::two_tabs"],"skipped_before":1,"at":1796780400000,"full":true,"script_changed":true,"outcome":"stopped","left":[]},
       "risk": null,
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },

@@ -102,6 +102,7 @@ fn a_job_ai_cannot_run_a_program_order() {
         decoy: None,
         path_prepend: None,
         said_title: None,
+        checks_lock: None,
         dir: None,
     };
     foreman::engine::program::message::write_order(&dir, &order).unwrap();

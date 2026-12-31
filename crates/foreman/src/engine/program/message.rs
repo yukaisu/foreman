@@ -17,6 +17,7 @@ use crate::worker::message::{
 };
 use foreman_core::check_report::CheckReport;
 use foreman_core::criteria::Judged;
+use foreman_core::decide::MergeDoubt;
 use foreman_core::table::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -89,6 +90,10 @@ pub struct ProgramOrder {
     /// （`github/title.rs` 的 `refuse`）。沒有就不查。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said_title: Option<SaidTitle>,
+    /// 本機檢查的鎖檔（`checks_queue`）：跑檢查、查專案、合併三格起腳本前握住，跑完才放。正式版才有；開發版、換版前派的沒有，
+    /// 那時不握，跟以前一樣跟別人同時跑。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks_lock: Option<std::path::PathBuf>,
     /// 這次執行的資料夾：背景程式讀派工單之後自己填，不寫進檔（跑檢查把腳本、回報、輸出放這裡）。
     #[serde(skip)]
     pub dir: Option<std::path::PathBuf>,
@@ -132,12 +137,14 @@ pub struct OrderWorkspace {
     /// 放這件工作暫存處的上層（`<產出資料夾的上層>/.foreman-staging/`）：收尾刪 `j<工作>-*`。沒設產出資料夾是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staging: Option<std::path::PathBuf>,
-    /// GitHub 那四個動作（推分支、開 PR、等 CI、合併）與兩種收尾要的（刪東西、關 PR 之前自己問 GitHub）；別的動作沒有。
+    /// GitHub 那四個動作（推分支、開 PR、等 CI、合併）與兩種收尾要的（刪東西、關 PR 之前自己問 GitHub）；
+    /// 跑檢查那格只帶 `repo` 與 `fake`（問專案公不公開，步驟表有等 CI 與合併兩格才帶）；別的動作沒有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<OrderGithub>,
 }
 
 /// GitHub 那四個動作（`engine/program/github/`）與兩種收尾（`engine/program/workspace/` 的 `cleanup`、`tidy`）要知道的。組派工單時從資料檔讀（`watch.rs` 的 `program_order`）。
+/// 跑檢查那格只填 `repo` 與 `fake`，其他欄位是空的。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderGithub {
     /// `owner/name`：從專案登記的遠端網址解出來；用假 GitHub 時是 `fake/<專案名>`。
@@ -192,6 +199,10 @@ pub struct OrderGithub {
     /// 沒寫（舊的派工單）當 false：照等。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local_only: bool,
+    /// 等檢查與合併兩格才有：最近一次跑檢查那格的腳本留給 GitHub 跑的關名（`Reader::left_to_github`）。
+    /// 有名字時，判綠之後逐台核對這幾關真的綠了（`github/left.rs`）；空的（含舊的派工單）不核對。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
     /// 等檢查那一格、有條件「只差檢查有沒有過」才有：整份逐條結果，判綠時由程式回答標了的那幾條（`github/only_checks.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<Judged>,
@@ -287,6 +298,10 @@ pub struct CheckFacts {
     /// 這次的改動有動到專案登記的檢查腳本（跑的是主分支那版）。
     #[serde(default)]
     pub script_changed: bool,
+    /// 跑檢查那格才有：腳本說留給 GitHub 跑的關名（回報的 `left`），空的是什麼都沒留。合併那格的重跑與舊的結果檔沒有
+    /// （資料檔存成 `NULL`，不當名單）。存進 `checks.left_to`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<Vec<String>>,
 }
 
 /// 過（帶算出來的資料）、不過（照步驟表退回）、沒做完（停下等你）。
@@ -308,6 +323,9 @@ pub enum ProgramOutcome {
     },
     Broken {
         reason: String,
+        /// 收尾那格問過 GitHub 才有：是哪一種（`decide::merge_doubt` 讀它，不看 `reason` 的字）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        doubt: Option<MergeDoubt>,
     },
     /// 跟主分支有文字衝突（等檢查與合併會交）：帶衝突記號的內容已經放進 AI 那份，照步驟表的 `on_conflict` 退回。
     /// `reason` 是給 AI 看的那句（衝突的檔與怎麼解）。
@@ -414,7 +432,7 @@ pub fn read_order(dir: &Path) -> Result<Option<ProgramOrder>, ReadError> {
 pub fn read_finish(dir: &Path) -> Result<Option<ProgramFinish>, ReadError> {
     let finish: Option<ProgramFinish> = read_json(dir, RESULT_FILE, FORMAT)?;
     let report = finish.as_ref().and_then(|f| f.report.as_ref());
-    match report.and_then(|r| r.problem()) {
+    match report.and_then(foreman_core::check_report::CheckReport::problem) {
         Some(why) => {
             let text = read_text(dir, RESULT_FILE, RUN_FILE_MAX).map_err(ReadError::Io)?;
             Err(ReadError::Bad {

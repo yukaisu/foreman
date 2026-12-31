@@ -10,9 +10,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
+mod lock_common;
 mod store_common;
 
 use engine_common::{FakeClock, at, log_path, started, tables_dir};
+use foreman::checks_queue::Rule;
 use foreman::engine::Engine;
 use foreman::engine::outside::AppendLog;
 use foreman::engine::program::message::{self as program_message, ProgramFinish, ProgramOutcome};
@@ -122,8 +124,13 @@ struct Rig {
     t: Millis,
 }
 
-/// 排隊開著，電腦閒、記憶體夠。
+/// 排隊開著，電腦閒、記憶體夠。不看本機檢查的鎖（開發版的樣子）。
 fn rig(name: &str) -> Rig {
+    rig_on(name, None)
+}
+
+/// 同上，跑檢查另外看本機檢查的鎖：鎖檔是場地資料夾裡的 `checks.lock`（`Rig::lock`），判卡住照 `rule`。
+fn rig_on(name: &str, rule: Option<Rule>) -> Rig {
     let dir = temp_dir(&format!("queue-{name}"));
     let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
     std::fs::create_dir_all(&runs).unwrap();
@@ -145,6 +152,8 @@ fn rig(name: &str) -> Rig {
     config.queue = Some(Look {
         pressure: dir.clone(),
         meminfo: dir.join("meminfo"),
+        checks_lock: rule.is_some().then(|| dir.join("checks.lock")),
+        checks_rule: rule.unwrap_or_default(),
     });
     let claude = AiProgram::new(config.ai_argv.first().cloned());
     config.ai_program = Some(claude.clone());
@@ -255,6 +264,11 @@ impl Rig {
         }
     }
 
+    /// 本機檢查的鎖檔（`rig_on` 才有人看）。
+    fn lock(&self) -> PathBuf {
+        self.dir.join("checks.lock")
+    }
+
     /// 這件現在這一步起了沒。
     fn up(&self, job: JobId) -> bool {
         let unit = self.engine.hand().names().unit(job, self.run(job));
@@ -335,6 +349,7 @@ impl Rig {
                 changed: None,
                 compared: false,
                 again: Vec::new(),
+                unreadable: false,
             };
             write_finish(&dir, &f).unwrap();
         }
@@ -910,7 +925,7 @@ fn an_hour_old_reading_lets_one_out_to_ask_again() {
     r.beat(jobs[1], 2, Some(quota(93, resets, "allowed")));
     r.beat(jobs[0], 100, Some(quota(99, resets + 1, "allowed")));
     r.after(SEC);
-    let used = |r: &Rig| r.reader.one_read(|s| s.accounts()).unwrap()[0].usage[0].1;
+    let used = |r: &Rig| r.reader.accounts().unwrap()[0].usage[0].1;
     r.usage(ME, &[("five_hour", 96, resets)]);
     r.beat(jobs[1], 3, Some(quota(93, resets, "allowed")));
     r.beat(jobs[0], 101, Some(quota(99, resets + 1, "allowed")));
@@ -992,4 +1007,99 @@ fn a_check_step_does_not_jump_the_line_for_unsent_words() {
     say(&r, c, "日期用台北時間");
     r.pass(3 * SEC);
     assert!(!r.up(c));
+}
+
+/// 判卡住的幾個數：門檻 `idle_after`、1 秒處理器、每輪都重看。
+fn lock_rule(r_dir: &std::path::Path, idle_after: Millis) -> Rule {
+    Rule {
+        idle_after,
+        idle_cpu: std::time::Duration::from_secs(1),
+        look_every: 0,
+        test_lock: r_dir.join("test.lock"),
+    }
+}
+
+/// 這台有別人握著本機檢查的位置：跑檢查不起、首頁寫等這台的檢查與是哪一支；放開後下一輪就起。
+/// 拿掉 `Queue::turn` 看鎖那道就紅。
+#[test]
+fn a_check_waits_while_someone_else_runs_local_checks() {
+    let dir = temp_dir("queue-lock-rule");
+    let mut r = rig_on("lock-held", Some(lock_rule(&dir, 60 * MIN)));
+    let check = r.open(&table("c", ""));
+    let holder = lock_common::Holder::sleeping(&r.lock());
+    r.after(SEC);
+    assert!(!r.up(check), "別人握著位置還起了跑檢查");
+    assert_eq!(r.why(check), Some(Why::LocalChecks));
+    let raw = r.raw(check);
+    assert!(
+        raw.starts_with(&format!("這台有別的檢查在跑（程序 {}", holder.pid))
+            && raw.ends_with("跑完就換這件"),
+        "{raw}"
+    );
+    r.pass(3 * SEC);
+    assert!(!r.up(check));
+    drop(holder);
+    r.after(SEC);
+    assert!(r.up(check), "放開之後沒起");
+    assert_eq!(r.blocked(check), None);
+}
+
+/// 握著位置的那支只剩睡覺，滿門檻（這裡 3 秒）就改寫可能卡住。
+#[test]
+fn a_holder_that_only_sleeps_is_shown_as_maybe_stuck() {
+    let dir = temp_dir("queue-lock-stuck-rule");
+    let mut r = rig_on("lock-stuck", Some(lock_rule(&dir, 3 * SEC)));
+    let check = r.open(&table("c", ""));
+    let _holder = lock_common::Holder::sleeping(&r.lock());
+    r.after(SEC);
+    assert_eq!(r.why(check), Some(Why::LocalChecks), "還沒滿門檻");
+    r.pass(3 * SEC);
+    assert_eq!(
+        r.why(check),
+        Some(Why::LocalChecksStuck),
+        "{}",
+        r.raw(check)
+    );
+    assert!(r.raw(check).contains("可能卡住"), "{}", r.raw(check));
+    assert!(!r.up(check));
+}
+
+/// 電腦忙、跑檢查在等鎖：它不占電腦的隊伍，編號比它大的叫 AI 照樣起（放進隊伍的話會寫「前面還有 1 件」一直等）。
+#[test]
+fn when_crowded_an_ai_step_does_not_wait_behind_a_check_waiting_for_the_lock() {
+    let dir = temp_dir("queue-lock-crowded-rule");
+    let mut r = rig_on("lock-crowded", Some(lock_rule(&dir, 60 * MIN)));
+    let check = r.open(&table("c", ""));
+    let ai = r.open(&table("a", ""));
+    r.cpu("52.00");
+    let _holder = lock_common::Holder::sleeping(&r.lock());
+    r.after(SEC);
+    assert_eq!(r.ups(&[check, ai]), [ai]);
+    assert_eq!(r.why(check), Some(Why::LocalChecks));
+}
+
+/// 兩件跑檢查都在等鎖：放開那一輪編號小的先起，就算編號大的先來問；大的寫它在等小的那件。
+#[test]
+fn two_checks_waiting_for_the_lock_go_lowest_first() {
+    let dir = temp_dir("queue-lock-two-rule");
+    let mut r = rig_on("lock-two", Some(lock_rule(&dir, 60 * MIN)));
+    let low = r.open(&table("c", ""));
+    let high = r.open(&table("c", ""));
+    // 要做的事照編號先後問；把編號大的那筆換到最前面，先來問的就是它。
+    Connection::open(&r.db)
+        .unwrap()
+        .execute("UPDATE effects SET id = -1 WHERE job_id = ?1", [high])
+        .unwrap();
+    r.h.flush().unwrap();
+    let holder = lock_common::Holder::sleeping(&r.lock());
+    r.after(SEC);
+    assert!(r.ups(&[low, high]).is_empty());
+    assert_eq!(
+        (r.why(low), r.why(high)),
+        (Some(Why::LocalChecks), Some(Why::LocalChecks))
+    );
+    drop(holder);
+    r.after(SEC);
+    assert_eq!(r.ups(&[low, high]), [low]);
+    assert!(r.raw(high).contains("編號小的那件先跑"), "{}", r.raw(high));
 }

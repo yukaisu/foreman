@@ -32,6 +32,8 @@
 //! 還有在跑的 → 繼續等；被取消的那關先看同一份設定檔有沒有較新的一輪（`newer`），有就看新的那輪，沒有照舊算紅；全部跳過 → 停下（跳過不算過：草稿時那一輪全是跳過）；
 //! 從 `head` 記進資料檔那刻起（`prs.updated_at`）一段時間（正式 10 分鐘）一個檢查都沒出現 → 看專案是不是真的沒有自動檢查（`no_ci.rs`）：沒有的跟沒開機器一樣看這台電腦的結果，
 //! 有的、看不清楚的停下（沒有檢查不算過）。合併那格剛檢查沒過、退回來的不等這段時間，直接看：交回時 `updated_at` 重寫過，等也不會好。
+//! 判綠之後再逐台核對留給 GitHub 跑的關（派工單的 `left`，`left.rs`）：被跳過、沒出現、一直排隊的跟沒開機器一樣看這台電腦的結果；
+//! 這台那次只查了排版和語法的不能代替，停下。
 
 use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
 use super::super::workspace::open::fetch_main;
@@ -68,6 +70,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
 }
 
 /// `judged` 是判綠那一輪回答的完成條件（`only_checks.rs`）；每一輪重算，不留上一輪的。
+#[expect(
+    clippy::too_many_lines,
+    reason = "等檢查那一圈每一輪看 GitHub 一次、依結果分路，共用一組看過什麼的變數"
+)]
 fn wait(
     order: &ProgramOrder,
     judged: &mut Option<Judged>,
@@ -141,7 +147,8 @@ fn wait(
         };
         match v["state"].as_str() {
             Some("MERGED") if at == want => {
-                *judged = (ctx.gh_order.waiting.as_ref()).and_then(only_checks::take_back);
+                *judged = (ctx.gh_order.waiting.as_ref())
+                    .and_then(|w| only_checks::take_back(w, only_checks::MERGED_FIRST));
                 return Ok(Step::done(passed(Some(said(&want, MERGED, None)))));
             }
             Some("MERGED") => return Ok(Step::done(merged_elsewhere(pr.number))),
@@ -189,17 +196,27 @@ fn wait(
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let ci = match settle(&ctx, &checks, &want, &mut known) {
+        // 同樣的內容剛在這台電腦沒過（合併那格補跑完退回來的）：留給 GitHub 的那幾關沒跑時不再等，直接交給下面退回 AI。
+        let wait_from =
+            if !ctx.gh_order.left.is_empty() && local_pass::just_failed(&ctx, &want)?.is_some() {
+                0
+            } else {
+                since
+            };
+        let ci = match settle(&ctx, &checks, &want, wait_from, &mut known) {
             Ok(ci) => ci,
             Err(step) => return Ok(step),
         };
         // 綠是靠這台電腦的結果判的：合併卡要寫明。
         let mut local_only = false;
+        // 先放行、合併那格才在這台跑測試（`Stand::Later`）：只差檢查結果的條件這次不回答。
+        let mut later = false;
         // 紅是哪一條路來的：決定有沒有 GitHub 的紀錄可抓（`ci_log.rs`）。
         let mut red_from = RedFrom::Github;
         let mut due = true;
         let ci = match ci {
             Ci::NotStarted(off) => Err(Gap::NotStarted(off)),
+            Ci::NotRun(names) => Err(Gap::NotRun(names)),
             Ci::Nothing => {
                 due = now_ms() - since >= no_checks;
                 // 還沒等滿就看，只為了合併那格剛檢查沒過、退回來的：交回時重算了等的時間，不先看會白等。
@@ -241,6 +258,11 @@ fn wait(
                         local_only = true;
                         Ci::Green
                     }
+                    Stand::Later => {
+                        local_only = true;
+                        later = true;
+                        Ci::Green
+                    }
                     Stand::Red(names) => {
                         red_from = RedFrom::NotRun;
                         Ci::Red(vec![red_here(&gap, &names)])
@@ -252,6 +274,11 @@ fn wait(
         };
         // 審程式時只差檢查結果的條件：這一刻由程式回答（`only_checks.rs`）。排在算紅綠之前，這台電腦沒過的才照紅的走。
         let ci = match (&ctx.gh_order.waiting, ci) {
+            // 測試還沒人跑：不回答，上次答過的收回；合併那格合了之後再答（`merge.rs`）。
+            (Some(waiting), Ci::Green) if later => {
+                *judged = only_checks::take_back(waiting, only_checks::RUN_AT_MERGE);
+                Ci::Green
+            }
             (Some(waiting), Ci::Green) if git_dir(control).is_dir() => {
                 match only_checks::answer(&ctx, waiting, &want, local_only)? {
                     Answer::Met(all) => {
@@ -338,7 +365,7 @@ fn wait(
             }
             Ci::Running => Step::Wait,
             // 上面換掉了，走不到；真的走到就停下，不當成過。
-            Ci::NotStarted(_) | Ci::Nothing => Step::done(broken(format!(
+            Ci::NotStarted(_) | Ci::NotRun(_) | Ci::Nothing => Step::done(broken(format!(
                 "PR #{} 在 GitHub 上沒有檢查結果，不算過；到 PR 頁看過再按重試",
                 pr.number
             ))),
@@ -424,6 +451,9 @@ pub enum Ci {
     Running,
     /// 沒有真的紅，但有幾關 GitHub 沒開機器跑（只有 `no_machine::settle` 會回）。要當成過只准走 `local_pass::stand_in`。
     NotStarted(Off),
+    /// 留給 GitHub 跑的關（派工單的 `left`）有幾台沒跑：被跳過、沒出現、一直排隊（只有 `left.rs` 會回）。帶那幾台的名字。
+    /// 要當成過只准走 `local_pass::stand_in`。
+    NotRun(Vec<String>),
     AllSkipped,
     Nothing,
 }

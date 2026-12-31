@@ -23,6 +23,10 @@
 //!    之後多寫一處跑專案測試的地方，也要走 `go`：被砍時只有它留得下紀錄。
 //! 8. 判（`check_run::judge`），交回結果與回報。
 //!
+//! 本機檢查排隊（`checks_queue.rs`）：派工單有鎖檔（正式版）時，第一次起腳本之前握住這台的位置，同一格的重跑、
+//! 接著跑全套都在同一次握著裡，跑完才放。握著時給腳本 `HELD_ENV`、`LOCK_ENV`，腳本認得外面握著、不再排。
+//! 跑檢查那格一直等（巡查放行前已經看過沒人握著，時限由巡查管）；合併那格的補跑等到它自己的截止時間就停（`Full::QueueLate`）。
+//!
 //! 每次跑之前擺好誘餌登入（`worker/decoy.rs`），腳本裡的 `gh` 只拿得到它；擺不好就不跑、停下。
 //!
 //! 每兩步之間叫一次 `mark`。被砍掉重來無妨：不推、不提交，只在控制程式那份跑測試（會留編譯結果，照 `.gitignore`）
@@ -43,18 +47,22 @@ use super::message::{CheckFacts, CheckPlace, OrderWorkspace, ProgramOrder, Progr
 use super::pen::{Pen, Stuck};
 use super::workspace::{broken, need, no_control};
 use super::{BackgroundDone, Mark, Watched};
+use crate::checks_queue::{self, Guard, Held, Late};
 use crate::cmd_job::shell_word;
 use crate::engine::program::github::short;
 use crate::engine::program::workspace::branch::PREFIX;
 use crate::engine::program::workspace::open::{NoMain, fetch_main_and_settle};
 use crate::engine::program::workspace::rerun_mark;
+use crate::github::gh::{Gh, Mode};
 use crate::worker::decoy;
 use crate::workspace::git::{Git, clear_locks};
 use crate::workspace::{
     MAIN_SCRIPT, REF_AI_HEAD, REF_HANDING, branch, changed_paths, drop_ref, file_at, git_dir, head,
     main_ref, read_ref, remove_tree, reset_tracked, tracked_changes,
 };
-use foreman_core::check_report::{self, CHECKS_ENV, CheckReport, ONLY_ENV, REPORT_ENV};
+use foreman_core::check_report::{
+    self, CHECKS_ENV, CheckReport, MAY_LEAVE_ENV, ONLY_ENV, REPORT_ENV,
+};
 use foreman_core::check_run::{self, Attempt, Before, First, Round, Verdict};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
@@ -65,6 +73,10 @@ use std::time::{Duration, Instant};
 
 /// 腳本寫在執行資料夾裡的檔名。
 const SCRIPT_FILE: &str = "checks-script";
+
+/// 這次給不給腳本「可以只查語法」的開關、為什麼，寫在執行資料夾裡（不清）：整套一直在這台跑時查得到原因。
+/// 改到檢查本身的那種由腳本自己判，看它印的字。
+const MAY_LEAVE_FILE: &str = "may-leave.txt";
 
 /// 改了檢查腳本時，結論多寫的一句。
 pub const SCRIPT_CHANGED: &str = "這次改了檢查腳本，跑的是主分支那版；新版要合併後才生效";
@@ -112,7 +124,20 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         Err(stop) => return Ok(broken(stop).into()),
     };
     let script_changed = found.changed;
-    let ran = go(order, control, dir, &found, picked, None, mark)?;
+    let may_leave = may_leave(ws, dir)?;
+    // 不給截止時間就一直等，不會回 `Late`。
+    let turn = take_turn(order, control, "跑檢查", None).unwrap_or_else(|Late| Guard::none());
+    let ran = go(
+        order,
+        control,
+        dir,
+        &found,
+        picked,
+        may_leave,
+        turn.held(),
+        None,
+        mark,
+    )?;
     let rounds = match ran.rounds {
         Ok(rounds) => rounds,
         Err(why) => return Ok(failed(why, script_changed).into()),
@@ -121,7 +146,47 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         return Ok(failed(why, script_changed).into());
     }
     mark("checks:verified")?;
-    judged(order, &rounds, ran.tested, script_changed)
+    judged(order, &rounds, ran.tested, script_changed, true)
+}
+
+/// 可不可以讓腳本只查排版和語法：問得到、而且專案是公開的才可以。其他一律當私人（整套在這台跑，寧可多跑）。
+/// 派工單沒有 `github`（步驟表沒有等檢查與合併兩格、解不出 repo）就不問。結論寫進 `MAY_LEAVE_FILE`。
+fn may_leave(ws: &OrderWorkspace, dir: &Path) -> Result<bool, String> {
+    let (may, why) = match visibility(ws) {
+        Ok(()) => (true, "給了：專案公開".to_string()),
+        Err(why) => (false, format!("沒給：{why}")),
+    };
+    let path = dir.join(MAY_LEAVE_FILE);
+    std::fs::write(&path, format!("{why}\n"))
+        .map_err(|e| format!("寫不進 {}：{e}", path.display()))?;
+    Ok(may)
+}
+
+/// 公開回 `Ok`，其他回原因。
+fn visibility(ws: &OrderWorkspace) -> Result<(), String> {
+    let Some(github) = &ws.github else {
+        return Err("步驟表沒有等檢查與合併那兩步，或專案的遠端解不出 GitHub 的 repo".to_string());
+    };
+    let mode = match (&github.fake, &ws.project.remote) {
+        (None, _) => Mode::Gh,
+        (Some(state), Some(remote)) => Mode::Fake {
+            state: state.clone(),
+            remote: PathBuf::from(remote),
+        },
+        (Some(_), None) => return Err("問不到（假 GitHub 要專案有本機的遠端）".to_string()),
+    };
+    let out = Gh::new(mode, &github.repo)
+        .visibility()
+        .map_err(|e| format!("問不到（{e}）"))?;
+    if out.code != 0 {
+        return Err(format!("問不到（{}）", out.first_error()));
+    }
+    let said: Option<serde_json::Value> = serde_json::from_str(&out.stdout).ok();
+    match said.and_then(|v| v["private"].as_bool()) {
+        Some(false) => Ok(()),
+        Some(true) => Err("專案是私人的".to_string()),
+        None => Err("回應看不懂".to_string()),
+    }
 }
 
 /// 沒有紀錄可照時的後備：切在工作分支上，現在這一版卻不是上次取回的那一版（`ai-head`），回停下的原因。
@@ -185,6 +250,8 @@ pub(super) enum Full {
     Done(Box<BackgroundDone>, Option<String>),
     /// 到 `until` 還沒跑完。
     Late,
+    /// 到 `until` 還沒排到本機檢查的位置，腳本沒有起。
+    QueueLate,
     /// 換了提交、改了進版控的檔：給人看的原因。
     Moved(String),
     /// 收不光、關不住、起不來，或 git 出錯：給人看的原因。
@@ -228,7 +295,21 @@ fn full_or_err(
     let control = &ws.control;
     let changed = changed_paths(control, &ws.project.branch)?;
     let found = on_main(ws, registered, &changed)?.ok_or_else(|| not_on_main(ws, registered))?;
-    let ran = go(order, control, dir, &found, None, Some(until), mark)?;
+    let Ok(turn) = take_turn(order, control, "合併前補跑整套", Some(until)) else {
+        return Ok(Full::QueueLate);
+    };
+    // 合併那格的補跑一律整套：就是因為 GitHub 沒跑才補。
+    let ran = go(
+        order,
+        control,
+        dir,
+        &found,
+        None,
+        false,
+        turn.held(),
+        Some(until),
+        mark,
+    )?;
     if ran.late {
         return Ok(Full::Late);
     }
@@ -240,7 +321,7 @@ fn full_or_err(
         Err(why) => failed(why, found.changed).into(),
         Ok(new) => {
             rounds.extend(new);
-            judged(order, rounds, ran.tested, found.changed)?
+            judged(order, rounds, ran.tested, found.changed, false)?
         }
     };
     Ok(Full::Done(Box::new(done), ran.away))
@@ -260,13 +341,36 @@ struct Ran {
     away: Option<String>,
 }
 
+/// 起腳本前握住本機檢查的位置；派工單沒給鎖檔（開發版、換版前派的）就不握。`until` 到了還沒輪到回 `Late`，空的是一直等。
+pub(super) fn take_turn(
+    order: &ProgramOrder,
+    control: &Path,
+    what: &str,
+    until: Option<Instant>,
+) -> Result<Guard, Late> {
+    match &order.checks_lock {
+        Some(lock) => {
+            let what = format!("foreman 工作 {} {what}", order.job);
+            checks_queue::hold(lock, &what, control, until)
+        }
+        None => Ok(Guard::none()),
+    }
+}
+
 /// 記下現在的樣子、擺好腳本、跑（`picked` 空的是全套）、把留下的程式收光、照記的還原。收不光回錯，紀錄留給下一次。
+/// `may_leave`：腳本可以只查排版和語法（`may_leave` 那支函式判的）。`queue`：誰握著本機檢查的位置（`take_turn`）。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "跑一輪要的東西就是這幾樣，包成 struct 只是換個地方列"
+)]
 fn go(
     order: &ProgramOrder,
     control: &Path,
     dir: &Path,
     script: &Script,
     picked: Option<Vec<String>>,
+    may_leave: bool,
+    queue: Option<&Held>,
     until: Option<Instant>,
     mark: Mark,
 ) -> Result<Ran, String> {
@@ -277,6 +381,8 @@ fn go(
     drop_ref(control, REF_HANDING)?;
     let mut runner = Runner::new(order, &placed, control, dir)?;
     runner.until = until;
+    runner.may_leave = may_leave;
+    runner.queue = queue.cloned();
     let main = order.workspace.as_ref().map(|w| w.project.branch.as_str());
     rerun_mark::write(control, main)?;
     let ran = all_rounds(&mut runner, picked, mark);
@@ -300,12 +406,14 @@ fn go(
     })
 }
 
-/// 照跑完的幾輪判，組成交回的結果。
+/// 照跑完的幾輪判，組成交回的結果。`keep_left`：記下腳本留給 GitHub 的關名（跑檢查那格）；合併那格的重跑不記，
+/// 名單照跑檢查那格的那份算（`Reader::left_to_github`）。
 fn judged(
     order: &ProgramOrder,
     rounds: &[Round],
     tested: String,
     script_changed: bool,
+    keep_left: bool,
 ) -> Result<BackgroundDone, String> {
     let before: Vec<Before> = (order.flaky_before.iter())
         .map(|b| Before {
@@ -318,6 +426,8 @@ fn judged(
         return Err("一輪檢查都沒跑".to_string());
     };
     let code = verdict.code().to_string();
+    // 最後一輪第一次跑的回報：單獨重跑紅的那次不寫名單，挑了一部分的那輪之後一定還有全套那輪。
+    let left = (rounds.last()).map(|r| r.report.left.clone());
     let outcome = match verdict {
         Verdict::Pass => ProgramOutcome::Passed {
             facts: Default::default(),
@@ -326,6 +436,7 @@ fn judged(
         Verdict::Fail(why) => failed(why, script_changed),
         Verdict::Stop(why) => ProgramOutcome::Broken {
             reason: with_note(why, script_changed),
+            doubt: None,
         },
     };
     Ok(BackgroundDone {
@@ -335,6 +446,7 @@ fn judged(
             total: saved.total,
             red: saved.red,
             skipped: saved.skipped,
+            left: left.clone().unwrap_or_default(),
         }),
         checks: Some(CheckFacts {
             place: CheckPlace::Local,
@@ -344,6 +456,7 @@ fn judged(
             head: tested,
             full: saved.full,
             script_changed,
+            left: left.filter(|_| keep_left),
         }),
         probe: None,
         ci: None,
@@ -698,6 +811,10 @@ pub(super) struct Runner<'a> {
     pub(super) until: Option<Instant>,
     /// 有一次到點被收掉。
     pub(super) late: bool,
+    /// 第一次跑（沒點名）時給腳本 `MAY_LEAVE_ENV`。只有跑檢查那格會設。
+    may_leave: bool,
+    /// 誰握著本機檢查的位置（`take_turn`）：有的話告訴腳本，它就不再排、也不會等自己。
+    pub(super) queue: Option<Held>,
     /// 關住腳本的那一組。
     pen: Pen,
 }
@@ -718,6 +835,8 @@ impl<'a> Runner<'a> {
             n: 0,
             until: None,
             late: false,
+            may_leave: false,
+            queue: None,
             pen: Pen::open(order, dir)?,
         })
     }
@@ -757,6 +876,8 @@ impl<'a> Runner<'a> {
             .env(REPORT_ENV, &report_path)
             .env(CHECKS_ENV, checks.join(" "))
             .env_remove(ONLY_ENV)
+            // 外面剛好設了也不能漏進來：foreman 自己的測試會讀到外層的值而誤紅。
+            .env_remove(MAY_LEAVE_ENV)
             .stdin(Stdio::null())
             .stdout(Stdio::from(out))
             .stderr(Stdio::from(err));
@@ -766,7 +887,19 @@ impl<'a> Runner<'a> {
             std::fs::write(&only_path, text)
                 .map_err(|e| format!("寫不進 {}：{e}", only_path.display()))?;
             cmd.env(ONLY_ENV, &only_path);
+        } else if self.may_leave {
+            // 點名重跑不給：那次不照改動挑，給了會只查語法、被點名的紅測試沒跑卻回報沒有紅的。
+            cmd.env(MAY_LEAVE_ENV, "1");
         }
+        // 沒握著時也拿掉：外面帶進來的舊值會讓腳本以為有人握著。
+        match &self.queue {
+            Some(held) => cmd
+                .env(checks_queue::HELD_ENV, held.pid.to_string())
+                .env(checks_queue::LOCK_ENV, &held.path),
+            None => cmd
+                .env_remove(checks_queue::HELD_ENV)
+                .env_remove(checks_queue::LOCK_ENV),
+        };
         cmd.process_group(0);
         let status = match self.pen.spawn(&mut cmd)? {
             Ok(child) => {

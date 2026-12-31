@@ -274,7 +274,7 @@ fn an_unfinished_merge_is_said() {
         let r = ready(&s, 1);
         assert_eq!(
             (r.unsolved, r.unsaved),
-            (left.iter().map(|f| f.to_string()).collect(), true),
+            (left.iter().map(ToString::to_string).collect(), true),
             "{now}"
         );
         assert_eq!(show(&control, MARK, "src/lib.rs"), now);

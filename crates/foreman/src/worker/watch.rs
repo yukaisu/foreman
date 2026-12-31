@@ -87,7 +87,7 @@ use super::talks::{read_talks, talks_path};
 use crate::cmd_stage::practice_only;
 use crate::engine::program::check_words::{NEEDS_MOCKUP, words_in};
 use crate::engine::program::github;
-use crate::engine::program::github::ci_log;
+use crate::engine::program::github::ci_log::{self, OrderCi};
 use crate::engine::program::github::title::{self, SaidTitle};
 use crate::engine::program::message::{
     self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
@@ -135,7 +135,7 @@ const OPEN_WORKSPACE: &str = "open-workspace";
 const OPEN_BRANCH: &str = "open-branch";
 use foreman_core::card::Card;
 use foreman_core::criteria::{Check, Judged, Report as AiReport, Verdict};
-use foreman_core::decide::{Event, Refusal};
+use foreman_core::decide::{Event, MergeDoubt, Refusal};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
@@ -350,6 +350,9 @@ pub struct Config {
     /// 看電腦放行從哪看忙不忙（`queue.rs`）。`Config::new` 給空的（不排隊）：只有 `foreman run --ai claude` 給（`cmd_run.rs`）；
     /// 假 AI 不吃電腦，升版檢查一次只做幾件、不該等別人。
     pub queue: Option<queue::Look>,
+    /// 本機檢查的鎖檔（`checks_queue::lock_for`）：跑檢查、查專案、合併三格的派工單帶著，起腳本前握住。
+    /// `Config::new` 給空的（不握）：只有正式版的 `foreman run` 給（`cmd_run.rs`）。
+    pub checks_lock: Option<PathBuf>,
     /// 每一格（叫 AI 的、跑檢查的）前後比盯著的檔（`guard/prints.rs`）。`Config::new` 給關：只有 `foreman run --ai claude`
     /// 打開（`cmd_run.rs`）；升版檢查不比，它驗的是 Claude Code。
     pub watch_files: bool,
@@ -460,6 +463,7 @@ impl Config {
             guard_file: None,
             handbook: None,
             queue: None,
+            checks_lock: None,
             watch_files: false,
             called_path: String::new(),
             installed: None,
@@ -1018,6 +1022,10 @@ impl<V: Services> Watcher<V> {
     }
 
     /// AI 工人與背景程式格子起之前的準備（`try_start` 的第 5～6 步）：回要起的指令，或不起的原因。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "起 AI 之前的每一道關照順序排，註解寫了誰要在誰前面"
+    )]
     fn prepare_ai(
         &mut self,
         now: Millis,
@@ -1134,12 +1142,11 @@ impl<V: Services> Watcher<V> {
             }
             // 再來一次多半還是一樣：停下等你，不每輪重試。改成「下一輪再來」tests/prompt_parts.rs 讀不到說明檔那支會紅。
             Err(NoOrder::Stop(reason)) => {
-                return Err(UnitStart::Stopped(
-                    match self.send(job, run, Event::Broken { run, reason }) {
-                        Sent::Took | Sent::Refused => Dispatch::Done,
-                        Sent::Unreadable | Sent::Retry | Sent::Closed => Dispatch::NotYet,
-                    },
-                ));
+                return Err(self.no_order(job, run, Event::Broken { run, reason }));
+            }
+            Err(NoOrder::Unmerged(doubt, reason)) => {
+                let event = Event::Unmerged { run, reason, doubt };
+                return Err(self.no_order(job, run, event));
             }
         };
         // 第 7 步（`start_unit` 起）的指令：執行資料夾接在最後。
@@ -1147,6 +1154,14 @@ impl<V: Services> Watcher<V> {
         Ok(WorkerCommand {
             argv,
             env: self.config.worker_env.clone(),
+        })
+    }
+
+    /// 派工單組不出來、要停下的：送那件事，照收沒收下回巡查。
+    fn no_order(&mut self, job: JobId, run: u64, event: Event) -> UnitStart {
+        UnitStart::Stopped(match self.send(job, run, event) {
+            Sent::Took | Sent::Refused => Dispatch::Done,
+            Sent::Unreadable | Sent::Retry | Sent::Closed => Dispatch::NotYet,
         })
     }
 
@@ -1414,6 +1429,10 @@ impl<V: Services> Watcher<V> {
         Ok(argv)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "派工單的每一欄從哪裡來都在這裡填，少一欄編不過"
+    )]
     fn order(
         &mut self,
         r: &Readable,
@@ -1569,7 +1588,21 @@ impl<V: Services> Watcher<V> {
         } else {
             None
         };
+        let ci = if gives.iter().any(|g| g == PR)
+            && let Some(pr) = self.reader.pr_row(job).map_err(later)?
+        {
+            let log = self.reader.ci_log(job).map_err(later)?;
+            // 讀不懂當成沒存下來，題目會說。
+            OrderCi::of(
+                &feedback,
+                &pr,
+                log.and_then(|t| serde_json::from_str(&t).ok()),
+            )
+        } else {
+            None
+        };
         let brief = OrderBrief {
+            ci,
             title: r.row.title.clone(),
             purpose,
             about,
@@ -1661,6 +1694,7 @@ impl<V: Services> Watcher<V> {
                         .and_then(|p| p.checks),
                     // 舊的檢查結果沒記有沒有動到腳本：當成動到了。
                     script_changed: last.is_some_and(|c| c.script_changed.unwrap_or(true)),
+                    left: self.reader.left_to_github(job).map_err(later)?,
                 })
             } else {
                 None
@@ -1968,6 +2002,7 @@ impl<V: Services> Watcher<V> {
         places.extend(folders);
         Ok(Some(GuardSpec {
             places,
+            read_only: false,
             hello_limit_ms: None,
             #[cfg(debug_assertions)]
             fault: self.config.guard_fault,
@@ -2240,6 +2275,10 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 背景做的程式格子的派工單。碰程式碼的動作（`NEEDS_WORKSPACE`）要專案登記過：沒登記停下等你，原因寫要下的指令。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "背景程式的派工單依動作決定帶哪幾段，每一欄都在這裡填"
+    )]
     fn program_order(
         &self,
         r: &Readable,
@@ -2312,11 +2351,18 @@ impl<V: Services> Watcher<V> {
                 if action == github::WAIT_CI {
                     order.waiting = self.waiting(r)?;
                 }
+                // 合併那格只帶還沒答的（等檢查那格先放行、合併前才在這台跑測試的）：合了之後由它回答。
+                if action == github::MERGE {
+                    let open = |c: &Check| c.by_checks.is_some() && c.verdict != Verdict::Met;
+                    order.waiting = self.waiting(r)?.filter(|j| j.checks.iter().any(open));
+                }
                 // 只有開 PR 那格寫進內文，別格不帶。
                 if action == github::OPEN_PR {
                     order.issue = r.row.issue;
                 }
                 ws.github = Some(order);
+            } else if action == RUN_CHECKS && hands_to_github(table) {
+                ws.github = self.visibility_order(&ws.project);
             } else if action == CLEANUP
                 && ws.project.remote.is_some()
                 && (passed_one_way(&r.row.job, table).is_some()
@@ -2326,7 +2372,8 @@ impl<V: Services> Watcher<V> {
                 let mut order = match self.github_order(job, None, action, table, &ws.project) {
                     Ok(order) => order,
                     Err(NoOrder::Stop(why)) => {
-                        return Err(NoOrder::Stop(cleanup::unseen(&why, "")));
+                        let why = cleanup::unseen(&why, "");
+                        return Err(NoOrder::Unmerged(MergeDoubt::Unseen, why));
                     }
                     Err(later) => return Err(later),
                 };
@@ -2404,6 +2451,10 @@ impl<V: Services> Watcher<V> {
                 .then(|| self.config.path_prepend.clone())
                 .flatten(),
             said_title,
+            // 會跑專案檢查的三格才帶（紅隊那支認得這一欄，`redteam-gate.mjs` 的 `orderOff`）。
+            checks_lock: runs_checks(action)
+                .then(|| self.config.checks_lock.clone())
+                .flatten(),
             dir: None,
         })
     }
@@ -2506,6 +2557,35 @@ impl<V: Services> Watcher<V> {
         })
     }
 
+    /// 跑檢查那格的派工單那一段：只有問專案公不公開要的 repo 與叫真的還是假的。不走 `github_order`：那裡合併那格的
+    /// 停下檢查不該在跑檢查時發生。解不出 repo（沒有遠端、不是 GitHub 網址）就不帶、不停，整套在這台跑。
+    fn visibility_order(&self, project: &Project) -> Option<OrderGithub> {
+        let (repo, fake) = self.github_target(project).ok()?;
+        Some(OrderGithub {
+            repo,
+            fake,
+            pr: None,
+            body: None,
+            title: None,
+            issue: None,
+            approved: Vec::new(),
+            agreed: None,
+            carried_allowed: false,
+            only_you: Vec::new(),
+            pressed: None,
+            looked: String::new(),
+            asks_ci: false,
+            local: None,
+            local_red: None,
+            local_only: false,
+            left: Vec::new(),
+            waiting: None,
+            poll_ms: None,
+            no_checks_ms: None,
+            errors_ms: None,
+        })
+    }
+
     /// GitHub 那四格與收尾刪東西那格的派工單那一段：repo、叫真的還是假的、資料檔裡的 PR；開 PR 那格帶組好的內文（`changed_lines` 是取回算的行數），
     /// 合併那格帶你同意的那幾版，等檢查與合併帶這台電腦最近一次整套檢查的結果。
     fn github_order(
@@ -2595,6 +2675,11 @@ impl<V: Services> Watcher<V> {
             // 合併那格不看：沒過的那次它照舊重跑，按重試才有用。
             local_red: red.filter(|_| action == github::WAIT_CI),
             local_only: action == github::MERGE && self.reader.pr_local_only(job).map_err(later)?,
+            left: if matches!(action, github::WAIT_CI | github::MERGE) {
+                self.reader.left_to_github(job).map_err(later)?
+            } else {
+                Vec::new()
+            },
             waiting: None,
             poll_ms: self.config.github_poll_ms,
             no_checks_ms: self.config.github_no_checks_ms,
@@ -2622,7 +2707,7 @@ impl<V: Services> Watcher<V> {
             });
         }
         if self.accounts_now.as_ref().is_none_or(|(at, _)| *at != now) {
-            let got = self.reader.one_read(|s| s.accounts());
+            let got = self.reader.accounts();
             self.accounts_now = Some((now, got.map_err(|e| e.to_string())));
         }
         let (stopped, near) = match &self.accounts_now {
@@ -2836,7 +2921,7 @@ impl<V: Services> Watcher<V> {
         // 停到的時間已經過了的帳號放開、提醒收掉（不等有工作要派）。起工人那一關本來就把過期的當放開了，這裡是讓資料檔跟上。
         // 先讀、有到期的才寫：平常一輪不多一次寫入（tests/watch_tick.rs 第 56 列數寫入次數）。
         if self.config.quota_pause {
-            let due = self.reader.one_read(|s| s.accounts()).map(|all| {
+            let due = self.reader.accounts().map(|all| {
                 all.iter()
                     .any(|a| matches!(a.stopped, Some((_, Some(until), _)) if until <= now))
             });
@@ -3007,6 +3092,10 @@ impl<V: Services> Watcher<V> {
     ///    （這件的 AI 工人還沒停完就等），準備時清掉收尾資料夾、記 `running`、寫派工單。派工單組不出來 → 記 `retry`。
     ///
     /// 收尾工人不是任何一次執行：不記借出、不續租；卡住靠第 4 步。回這一輪之後還在收的那幾件的收尾工人。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "收尾一件一件照說明編號的步驟看，每一步都可能換下一件"
+    )]
     fn tidy_round(
         &mut self,
         now: Millis,
@@ -3189,7 +3278,7 @@ impl<V: Services> Watcher<V> {
                         format!("收尾的派工單這次組不出來，{mins} 分鐘後再試：{why}")
                     }
                     NoOrder::Stop(why) if why.starts_with(crate::who::REFUSED) => why,
-                    NoOrder::Stop(_) => format!(
+                    NoOrder::Stop(_) | NoOrder::Unmerged(..) => format!(
                         "專案 {p} 沒登記 repo 在哪，收不了：先跑 foreman project set {p} --path <repo 的資料夾>，之後 {mins} 分鐘內自己接著收",
                         p = t.project
                     ),
@@ -3273,6 +3362,7 @@ impl<V: Services> Watcher<V> {
                 local: None,
                 local_red: None,
                 local_only: false,
+                left: Vec::new(),
                 waiting: None,
                 poll_ms: self.config.github_poll_ms,
                 no_checks_ms: self.config.github_no_checks_ms,
@@ -3304,6 +3394,7 @@ impl<V: Services> Watcher<V> {
             decoy: None,
             path_prepend: None,
             said_title: None,
+            checks_lock: None,
             dir: None,
         })
     }
@@ -3467,6 +3558,10 @@ impl<V: Services> Watcher<V> {
 
     /// 一筆借出去的執行：收結果 →（要核對的那一輪）核對 → 收回報 → 判不見了與過期。
     /// 續期放進 `renewals`，由 `round` 整輪走完一次寫。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "一次執行照「收結果、核對、收回報、判過期」走，先後各有測試守"
+    )]
     fn watch(
         &mut self,
         now: Millis,
@@ -3651,6 +3746,10 @@ impl<V: Services> Watcher<V> {
 
     /// 結果檔在就照它送一件事；不在回 `None`。AI 說過、派工單有暫存處時，送之前先把產出放進產出資料夾（`place`）：
     /// 放不進去這一輪不送；送成功（或被拒）才刪暫存處。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "結果檔的每一種讀法換成一件要送的事，附帶的東西要跟它同一筆送"
+    )]
     fn take_result(&mut self, now: Millis, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
         let mut pr = None;
         let mut probed = None;
@@ -4278,6 +4377,17 @@ impl<V: Services> Watcher<V> {
 /// 亂來那一輪的步驟表在正式那套停下的原因。
 const REDTEAM_ONLY_STAGE: &str = "這份步驟表是亂來那一輪用的，只在測試環境叫 AI";
 
+/// 這份步驟表跑完檢查之後有沒有人接手 GitHub 的結果：要同時有等檢查與合併兩格，而且兩格都沒寫 `when`（寫了就可能
+/// 被跳過）。少了合併那格，GitHub 沒跑時沒有人會在這台補跑，所以不能把測試留給它（`tests/run_checks.rs` 拿掉這個條件會紅）。
+fn hands_to_github(table: &Table) -> bool {
+    let has = |want: &str| {
+        (table.steps.iter()).any(|s| {
+            s.when.is_empty() && matches!(&s.body, Body::Program { action, .. } if action == want)
+        })
+    };
+    has(github::WAIT_CI) && has(github::MERGE)
+}
+
 /// 跑檢查「改了哪裡先跑哪幾種」：專案登記的那份；沒登記是空的（全跑）。
 fn picks_of(ws: Option<&OrderWorkspace>) -> Vec<OrderPick> {
     let picks = ws.and_then(|w| w.project.pick.as_ref());
@@ -4289,10 +4399,12 @@ fn picks_of(ws: Option<&OrderWorkspace>) -> Vec<OrderPick> {
         .collect()
 }
 
-/// 派工單組不出來：`Later` 下一輪再來，`Stop` 這一格算沒做完、停下等你（重試也一樣的那種）。
+/// 派工單組不出來：`Later` 下一輪再來，`Stop` 這一格算沒做完、停下等你（重試也一樣的那種）；
+/// `Unmerged` 同 `Stop`，是收尾那格問不了 GitHub，多帶種類（`decide::merge_doubt` 認它）。
 enum NoOrder {
     Later(String),
     Stop(String),
+    Unmerged(MergeDoubt, String),
 }
 
 impl From<RefError> for NoOrder {
@@ -4640,6 +4752,7 @@ fn checks_said(finish: &ProgramFinish) -> Option<CheckSaid> {
         full: facts.map(|f| f.full),
         script_changed: facts.map(|f| f.script_changed),
         outcome: facts.map(|f| f.outcome.clone()),
+        left_to: facts.and_then(|f| f.left.clone()),
     })
 }
 
@@ -4663,7 +4776,14 @@ fn program_event(run: u64, finish: ProgramFinish) -> (Event, Option<PrSaid>) {
             pr,
         ),
         ProgramOutcome::Failed { reason, pr } => (Event::Failed { run, reason }, pr),
-        ProgramOutcome::Broken { reason } => (Event::Broken { run, reason }, None),
+        ProgramOutcome::Broken {
+            reason,
+            doubt: Some(doubt),
+        } => (Event::Unmerged { run, reason, doubt }, None),
+        ProgramOutcome::Broken {
+            reason,
+            doubt: None,
+        } => (Event::Broken { run, reason }, None),
         ProgramOutcome::Conflict { reason, pr } => (Event::Conflicted { run, reason }, pr),
     }
 }
@@ -4773,7 +4893,7 @@ fn tidy_result(outcome: ProgramOutcome) -> (TidyState, String, Option<PrEnd>) {
                 ),
             }
         }
-        ProgramOutcome::Broken { reason } => (TidyState::Stuck, reason, None),
+        ProgramOutcome::Broken { reason, .. } => (TidyState::Stuck, reason, None),
         other => (
             TidyState::Stuck,
             format!("收尾交回看不懂的結果：{other:?}"),

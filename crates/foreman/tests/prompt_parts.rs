@@ -303,7 +303,7 @@ fn unreadable_repo_notes_stop_the_step() {
         assert_eq!(text, None, "{name}：不該有派工單");
         assert!(r.sys.0.borrow().is_empty(), "{name}：不該起工人");
         let Status::WaitingYou {
-            why: Why::Broken { reason },
+            why: Why::Broken { reason, .. },
             ..
         } = r.status(job)
         else {
@@ -638,7 +638,7 @@ fn what_you_said_is_worded_for_each_step() {
         }
         let mut o = worker_common::order("照下面做。", Vec::new());
         o.brief = Some(serde_json::from_value(brief).unwrap());
-        o.gives = gives.iter().map(|g| g.to_string()).collect();
+        o.gives = gives.iter().map(ToString::to_string).collect();
         let read =
             |kind: &&str| serde_json::json!({"step": kind, "texts": [{"kind": kind, "body": "x"}]});
         let reads: Vec<_> = reads.iter().map(read).collect();
@@ -984,7 +984,7 @@ fn waiting_words_become_leftovers_at_the_handoff() {
     o.brief = Some(serde_json::from_value(brief).unwrap());
     o.chat = vec![said("還要加匯出")];
     let leave = "這件已經合併。跟交接怎麼寫有關的照做；要改程式的不要動手，每一句";
-    let kinds = |gives: &[&str]| gives.iter().map(|g| g.to_string()).collect::<Vec<_>>();
+    let kinds = |gives: &[&str]| gives.iter().map(ToString::to_string).collect::<Vec<_>>();
     for (gives, last) in [
         (kinds(&["handoff", "leftovers"]), "列成一件剩下的事。"),
         (kinds(&["handoff"]), "寫進交接全文。"),
@@ -1786,6 +1786,7 @@ fn the_mark_is_explained_only_where_the_ci_step_can_answer() {
         o.only_checks = Some(foreman::worker::message::OnlyChecks {
             script: Some("scripts/checks.sh".to_string()),
             script_changed: changed,
+            left: Vec::new(),
         });
         let text = prompt_text(&o);
         has(&text, &["登記的檢查腳本是 scripts/checks.sh"]);
@@ -1795,7 +1796,21 @@ fn the_mark_is_explained_only_where_the_ci_step_can_answer() {
             &["會不會照這次改到的檔挑測試", "你自己跑過，寫在 rest"],
         );
         assert_eq!(text.contains("這次改了檢查腳本"), changed, "{text}");
+        assert!(!text.contains("測試留給 GitHub 跑"), "{text}");
     }
+    // 最近一次跑檢查留了關給 GitHub：叫它每個指令都填 github，列得出是哪幾關。
+    o.only_checks = Some(foreman::worker::message::OnlyChecks {
+        script: Some("scripts/checks.sh".to_string()),
+        script_changed: false,
+        left: vec!["test".to_string(), "rust (1)".to_string()],
+    });
+    has(
+        &prompt_text(&o),
+        &[
+            "這個專案的測試留給 GitHub 跑（test、rust (1)）",
+            "每個指令的 place 都填 github",
+        ],
+    );
 }
 
 /// 一般工作（交接也逐條判）與小修（不逐條判）的交接，題目都列程式查過、算達到的是哪幾條與證據；沒查過的沒有這一段。

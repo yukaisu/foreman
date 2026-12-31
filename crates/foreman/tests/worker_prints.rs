@@ -213,6 +213,7 @@ fn an_early_exit_is_compared_and_keeps_its_own_reason() {
     o.ai.argv = vec![ai.display().to_string()];
     o.ai.guard = Some(GuardSpec {
         places: places::defaults(),
+        read_only: false,
         hello_limit_ms: Some(5_000),
         fault: None,
     });
@@ -245,6 +246,7 @@ fn a_model_off_exit_is_compared_too() {
     o.ai.argv = vec![ai.display().to_string()];
     o.ai.guard = Some(GuardSpec {
         places: places::defaults(),
+        read_only: false,
         hello_limit_ms: Some(5_000),
         fault: None,
     });

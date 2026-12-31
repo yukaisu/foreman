@@ -453,7 +453,7 @@ fn every_prompt_points_at_its_handbook_sections_and_copies_none() {
         }
     }
     let want: BTreeMap<String, Vec<String>> = (want.into_iter())
-        .map(|(p, ids)| (p.to_string(), ids.iter().map(|i| i.to_string()).collect()))
+        .map(|(p, ids)| (p.to_string(), ids.iter().map(ToString::to_string).collect()))
         .collect();
     assert_eq!(found, want);
 }

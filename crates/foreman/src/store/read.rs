@@ -488,6 +488,15 @@ impl Reader {
         Ok(out)
     }
 
+    /// 每個訂閱帳號（`Snap::accounts`）：只要這一樣的從這裡拿。
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "`one_read` 要收得下任何一次讀取的快照，照建議寫 `Snap::accounts` 只認得其中一次，編不過"
+    )]
+    pub fn accounts(&self) -> Result<Vec<super::snap::AccountRow>, StoreError> {
+        self.one_read(|s| s.accounts())
+    }
+
     /// 網頁能顯示的整份文字：這幾件工作每種最後一份，照種類排。能不能給人看只在這一句的 `WHERE` 濾（沒查過黑話、
     /// 沒過的不給），先濾再取執行編號最大的；倒過來的話，不能看的新版會讓能看的舊版一起消失。
     pub fn texts_shown(&self, ids: &[JobId]) -> Result<BTreeMap<JobId, Vec<TextRow>>, StoreError> {
@@ -742,6 +751,16 @@ impl Reader {
         project_in(&self.conn, name)
     }
 
+    /// 這件工作掛在哪條登記過的主線，連它的舊看板代號；沒寫、寫的不在名單上是 `None`。
+    pub fn mainline_of(&self, job: JobId) -> Result<Option<super::Mainline>, StoreError> {
+        super::apply::mainline::of_job(&self.conn, job)
+    }
+
+    /// 全部登記過的主線，與主線空白、寫的不是現在名字的工作。
+    pub fn mainlines(&self) -> Result<(Vec<super::MainlineRow>, Vec<super::OffLine>), StoreError> {
+        super::apply::mainline::list(&self.conn)
+    }
+
     /// 全部登記的專案，照名字排。
     pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
         projects_in(&self.conn)
@@ -942,7 +961,7 @@ impl Reader {
                    (SELECT count(DISTINCT value) FROM json_each(c.flaky)), coalesce(c.script_changed, 1), \
                    coalesce((SELECT p.updated_at >= r.started_at FROM runs r JOIN jobs j ON j.id = r.job_id \
                      JOIN projects p ON p.name = j.project WHERE r.job_id = c.job_id AND r.run = c.run), 1), \
-                   c.at, coalesce(c.outcome, ''), c.red \
+                   c.at, coalesce(c.outcome, ''), c.red, coalesce(c.left_to, '[]') \
                    FROM checks c WHERE c.job_id = ?1 AND c.place = 'local' AND c.full = 1 AND c.head IS NOT NULL \
                    ORDER BY c.run DESC LIMIT 1";
         let row = self.conn.query_row(sql, [job], |r| {
@@ -954,27 +973,42 @@ impl Reader {
                 script_changed: r.get(4)?,
                 re_registered: r.get(5)?,
                 at: r.get(6)?,
+                left: Vec::new(),
             };
-            Ok((pass, r.get::<_, String>(7)?, r.get::<_, String>(8)?))
+            let texts = (r.get::<_, String>(7)?, r.get::<_, String>(8)?);
+            Ok((pass, texts, r.get::<_, String>(9)?))
         });
-        let Some((pass, outcome, red)) = row.optional()? else {
+        let Some((mut pass, (outcome, red), left)) = row.optional()? else {
             return Ok((None, None));
         };
+        pass.left = names_of(job, &left)?;
         Ok(match outcome.as_str() {
             check_run::PASSED => (Some(pass), None),
             check_run::FAILED => {
                 let red = super::LocalRed {
                     head: pass.head,
-                    names: serde_json::from_str(&red).map_err(|e| StoreError::BadState {
-                        job,
-                        detail: format!("檢查結果的清單讀不懂：{e}"),
-                    })?,
+                    names: names_of(job, &red)?,
                     re_registered: pass.re_registered,
                 };
                 (None, Some(red))
             }
             _ => (None, None),
         })
+    }
+
+    /// 最近一次跑檢查那格的腳本留給 GitHub 跑的關名：`checks.left_to` 有寫的最新一列（`NULL` 是舊資料與合併那格的重跑，不當名單）。
+    /// 一列都沒有是空的：不核對。
+    pub fn left_to_github(&self, job: JobId) -> Result<Vec<String>, StoreError> {
+        let sql = "SELECT left_to FROM checks WHERE job_id = ?1 AND left_to IS NOT NULL \
+                   ORDER BY run DESC, at DESC LIMIT 1";
+        match self
+            .conn
+            .query_row(sql, [job], |r| r.get::<_, String>(0))
+            .optional()?
+        {
+            Some(text) => names_of(job, &text),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// 還沒收完的收尾（`todo`、`retry`、`running`），照工作編號排，連工作現在是不是放棄的（巡查的工人層每輪走一次）。
@@ -1148,7 +1182,7 @@ impl Reader {
     pub fn pr_body_facts(&self, job: JobId) -> Result<PrBodyFacts, StoreError> {
         let list = |text: String| serde_json::from_str::<Vec<String>>(&text).unwrap_or_default();
         let mut stmt = self.conn.prepare(
-            "SELECT total, red, skipped FROM checks WHERE job_id = ?1 AND place = 'local' ORDER BY run",
+            "SELECT total, red, skipped, coalesce(left_to, '[]') FROM checks WHERE job_id = ?1 AND place = 'local' ORDER BY run",
         )?;
         let checks = stmt
             .query_map([job], |r| {
@@ -1156,6 +1190,7 @@ impl Reader {
                     total: r.get(0)?,
                     red: list(r.get(1)?),
                     skipped: list(r.get(2)?),
+                    left: list(r.get(3)?),
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -1166,6 +1201,18 @@ impl Reader {
             deleted,
             ai_text: self.pr_text(job)?,
         })
+    }
+
+    /// 等檢查那格最近一次抄來的紀錄（`ci_log::RedLog` 的 JSON）；沒有是 `None`。
+    pub fn ci_log(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT body FROM texts WHERE job_id = ?1 AND kind = 'ci_log' ORDER BY run DESC LIMIT 1",
+                [job],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// AI 最新一份 PR 說明；還沒交過是 `None`。
@@ -1221,6 +1268,22 @@ impl Reader {
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([job], run_row)?.collect::<Result<_, _>>()?;
         Ok(rows)
+    }
+
+    /// 別件工作從 `from` 到 `to` 之間結束、沒過或沒做完的執行，照結束的先後。
+    pub fn stopped_beside(
+        &self,
+        job: JobId,
+        from: Millis,
+        to: Millis,
+    ) -> Result<Vec<RunRow>, StoreError> {
+        let sql = format!(
+            "SELECT {RUN_COLUMNS} FROM runs WHERE job_id <> ?1 AND ended_at BETWEEN ?2 AND ?3 \
+             AND result IN ('failed', 'broken') ORDER BY ended_at, job_id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([job, from, to], run_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// 全部還沒結束的執行，照工作、編號排（給巡查用）。
@@ -1655,6 +1718,8 @@ impl Reader {
             let note: Option<String> = r.get(16)?;
             let looked: bool = r.get(19)?;
             let state: String = r.get(10)?;
+            let alone = note.as_deref().filter(|_| go == Some(false));
+            let (not_alone, not_made) = alone.map(leftovers::split_note).unzip();
             Ok(super::LeftoverRow {
                 queue: None,
                 other_project: r.get(26)?,
@@ -1678,7 +1743,8 @@ impl Reader {
                 how: r.get(13)?,
                 said: r.get(14)?,
                 actor: r.get(15)?,
-                not_alone: note.clone().filter(|_| go == Some(false)),
+                not_alone: not_alone.map(str::to_string),
+                not_made: not_made.flatten().map(str::to_string),
                 note,
                 looked,
             })
@@ -1700,10 +1766,14 @@ impl Reader {
         Ok(leftovers::first_ai(table) == Some(step) && leftovers::opened_alone(&self.conn, job)?)
     }
 
-    /// 這件是程式從剩下的事開的、AI 看過說不該自己做：回原因。
-    pub fn not_alone(&self, job: JobId) -> Result<Option<String>, StoreError> {
+    /// 這件是程式從剩下的事開的、AI 看過說不該自己做：回原因，與程式接在後面的一句（`not_made`）。
+    pub fn not_alone(&self, job: JobId) -> Result<Option<(String, Option<String>)>, StoreError> {
         let sql = "SELECT note FROM leftovers WHERE became_job = ?1 AND state = 'job' AND go = 0";
-        Ok(self.conn.query_row(sql, [job], |r| r.get(0)).optional()?)
+        let note: Option<String> = self.conn.query_row(sql, [job], |r| r.get(0)).optional()?;
+        Ok(note.map(|note| {
+            let (why, not_made) = leftovers::split_note(&note);
+            (why.to_string(), not_made.map(str::to_string))
+        }))
     }
 
     /// 因為這件在做而劃掉、現在還劃著的：（件號, 內容, 哪件工作剩下的）。這件放棄了才印。
@@ -2140,6 +2210,10 @@ impl Reader {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "資料檔的一列逐欄讀成一件工作，每一欄讀不出來都要說是哪一件"
+    )]
     fn readable(&self, raw: &RawRow) -> Result<Readable, StoreError> {
         let id = raw.id;
         let bad = |detail: String| StoreError::BadState { job: id, detail };
@@ -2419,6 +2493,32 @@ fn is_ai(read: &Readable, step: usize) -> Option<bool> {
         Body::Program { .. } => Some(false),
         Body::Gate { .. } | Body::Children { .. } => None,
     }
+}
+
+impl Read {
+    pub fn id(&self) -> JobId {
+        match self {
+            Read::Ok(r) => r.row.id,
+            Read::Unreadable(u) => u.id,
+        }
+    }
+}
+
+/// 這幾件提到的別件工作（誰開的、併進哪件、在等哪幾件）：它們的標題要另外查。
+pub fn mentioned(reads: &[Read]) -> Vec<JobId> {
+    let mut ids = Vec::new();
+    for read in reads {
+        match read {
+            Read::Ok(r) => {
+                ids.extend(r.row.parent.map(|(id, _)| id));
+                ids.extend(r.row.merged_into);
+                ids.extend(r.row.came_from);
+                ids.extend(&r.row.waits);
+            }
+            Read::Unreadable(u) => ids.extend([u.parent_job, u.merged_into].into_iter().flatten()),
+        }
+    }
+    ids
 }
 
 /// 讀得出來的一件，AI 現在在不在（規則見 `ai_now`）。`open` 是它還沒結束的那次執行；
@@ -2778,6 +2878,8 @@ pub struct PrCheckRow {
     pub total: i64,
     pub red: Vec<String>,
     pub skipped: Vec<String>,
+    /// 那次留給 GitHub 跑的關名（`checks.left_to`）；空的是沒留、舊資料、合併那格的重跑。
+    pub left: Vec<String>,
 }
 
 /// 網頁看得到的文字：這幾件工作（`?1` 是編號的 JSON 陣列）每種最後一次交、查過黑話的那份。
@@ -2803,4 +2905,12 @@ pub(super) fn shown_shas(
             .insert(r.get(1)?, r.get(2)?);
     }
     Ok(out)
+}
+
+/// 資料檔 `checks` 裡存成 JSON 字串陣列的一欄（`red`、`left_to`）。
+fn names_of(job: JobId, text: &str) -> Result<Vec<String>, StoreError> {
+    serde_json::from_str(text).map_err(|e| StoreError::BadState {
+        job,
+        detail: format!("檢查結果的清單讀不懂：{e}"),
+    })
 }

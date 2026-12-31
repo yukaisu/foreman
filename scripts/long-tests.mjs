@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 合併前的檢查（scripts/checks.sh small、near，與 foreman 自己的檢查）要跑哪幾個後端測試檔，由這支照「這次改到哪些檔」挑，
+// 合併前的檢查（scripts/checks.sh small，與 foreman 自己的檢查）要跑哪幾個後端測試檔，由這支照「這次改到哪些檔」挑，
 // 其他留給合併後的大檢查。大檢查不問這支，一律全跑。
 //
 // 每個測試檔都要分類：TESTS 寫改到哪些檔才跑它，掃過全部程式碼的寫進 EVERY_TIME。沒分類的 --problems 會報，檢查會紅。
@@ -22,8 +22,6 @@
 //         everything  有這個檔：該全跑，其他步驟也要全開
 //       沒給 --base 就當成比不出來：全部都跑、一樣可以分份。
 //   … node scripts/long-tests.mjs small --base <提交> --to <資料夾> --kind    只印這次算哪一種、寫後兩個記號檔
-//   … node scripts/long-tests.mjs near --base <提交> --to <資料夾> [--list]
-//       推之前本機跑的：沒挑到的寫進 elsewhere（GitHub 那輪會跑）。挑不出來時印原因、結束碼 3。
 //   node scripts/long-tests.mjs --problems     這份清單自己有沒有寫錯、寫漏；有就一行一個印出來、結束碼 1；沒有就印分類了幾個
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -56,23 +54,27 @@ const TESTS = {
   chat_flow: [`${SRC}store/chat.rs`, `${SRC}web/data/job.rs`, `${SRC}web/press/`, `${SRC}worker/editor.rs`, `${SRC}worker/gate.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/talks.rs`, `${SRC}worker/watch.rs`],
   check_alongside: [`${SRC}claude_`, `${SRC}cmd_claude_check.rs`, `${SRC}cmd_run.rs`, `${SRC}worker/queue.rs`, `${SRC}worker/service.rs`],
   check_words: [`${SRC}engine/program/check_words.rs`, `${SRC}store/apply.rs`, `${SRC}store/read.rs`, `${SRC}store/said.rs`, `${SRC}worker/watch.rs`, 'examples/tables/style/jargon.txt'],
+  checkup: [`${SRC}worker/checkup`, `${SRC}guard/prints.rs`, `${SRC}guard/mod.rs`, `${SRC}store/read.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`],
   checks_leftovers: [`${SRC}cmd_program.rs`, `${SRC}engine/program/pen.rs`, `${SRC}engine/program/probe.rs`, `${SRC}engine/program/run_checks.rs`],
-  checks_script: [`${CORE}check_report.rs`, `${CORE}check_run.rs`, 'scripts/checks', 'scripts/long-tests.mjs', 'scripts/test-parallel.sh', 'scripts/web-check', 'scripts/web-dev.mjs', 'scripts/job-id.mjs'],
-  ci_files: ['.github/workflows/', 'CLAUDE.md', 'README.md'],
+  checks_queue: [`${SRC}checks_queue.rs`, 'scripts/checks.sh', 'scripts/queue.sh', 'scripts/test-parallel.sh'],
+  checks_script: [`${CORE}check_report.rs`, `${CORE}check_run.rs`, 'scripts/checks', 'scripts/queue.sh', 'scripts/long-tests.mjs', 'scripts/test-parallel.sh', 'scripts/web-check', 'scripts/web-dev.mjs', 'scripts/job-id.mjs'],
+  ci_files: ['.github/workflows/', 'CLAUDE.md', 'README.md', 'scripts/checks.sh'],
+  ci_in_prompt: [`${SRC}engine/program/github/ci_log.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/run.rs`, 'tables/code-change.toml', 'tables/small-fix.toml'],
   ci_look: [`${SRC}engine/program/workspace/ci.rs`, `${SRC}scratch.rs`],
   claude_check: [`${SRC}claude_`, `${SRC}cmd_claude_check.rs`, `${SRC}guard/helpers.rs`, `${SRC}guard/rules.rs`, `${SRC}worker/claude`, `${SRC}worker/helpers.rs`, `${SRC}worker/launch.rs`],
   claude_keeper: [`${SRC}claude_keeper.rs`, `${SRC}claude_versions.rs`, `${SRC}cmd_claude_check.rs`],
   claude_long: [`${SRC}worker/watch.rs`],
-  claude_real: [`${SRC}cmd_claude_check.rs`, `${SRC}guard/`, `${SRC}worker/claude`, `${SRC}worker/launch.rs`],
+  claude_real: [`${SRC}cmd_claude_check.rs`, `${SRC}guard/`, `${SRC}worker/checkup`, `${SRC}worker/claude`, `${SRC}worker/launch.rs`],
   claude_versions: [`${SRC}claude_`, `${SRC}cmd_claude_check.rs`, `${SRC}guard/model.rs`, `${SRC}worker/claude`],
   cli_backup: ['README.md', `${SRC}backup`, `${SRC}cmd_backup.rs`, `${SRC}cmd_run.rs`, `${SRC}store/aside.rs`, `${SRC}worker/talks.rs`, 'scripts/stage.sh', `${SRC}cli.rs`, `${SRC}exit.rs`, `${SRC}taipei.rs`],
-  cli_board: [`${SRC}store/brief.rs`, `${SRC}cmd_board/`, `${SRC}engine/program/github/issue.rs`, `${SRC}store/apply.rs`, `${SRC}store/chore`, `${SRC}store/codes.rs`, `${SRC}cli.rs`, `${SRC}exit.rs`, `${SRC}taipei.rs`],
+  cli_board: [`${SRC}store/brief.rs`, `${SRC}cmd_board/`, `${SRC}cmd_job/mod.rs`, `${SRC}engine/program/github/issue.rs`, `${SRC}store/apply.rs`, `${SRC}store/chore`, `${SRC}store/codes.rs`, `${SRC}cli.rs`, `${SRC}exit.rs`, `${SRC}taipei.rs`],
   cli_takeover: ['README.md', `${SRC}cmd_job/`, `${SRC}store/chore_home.rs`, `${SRC}store/conclusion.rs`, `${SRC}store/grant.rs`, `${SRC}store/leftovers`, `${SRC}store/probe.rs`, `${SRC}store/said.rs`, `${SRC}store/look.rs`, `${SRC}store/read.rs`, `${SRC}store/sorted.rs`, `${SRC}store/talks.rs`, `${SRC}cli.rs`, `${SRC}web/data/`, `${SRC}web/press/table.rs`, 'web/js/views.js', 'web/js/text.js', 'web/js/rows.js'],
   cli_said: [`${SRC}cmd_job/said.rs`, `${SRC}cmd_job/takeover`, `${SRC}cmd_job/talk.rs`, `${SRC}cmd_job/args.rs`, `${SRC}inbox/peer.rs`, `${SRC}inbox/serve.rs`, `${SRC}store/leftovers.rs`, `${SRC}store/sorted.rs`, `${SRC}typed.rs`],
+  cli_settled: [`${SRC}cmd_job/settled.rs`, `${SRC}cmd_job/said.rs`, `${SRC}cmd_job/args.rs`, `${SRC}inbox/`, `${SRC}store/settled.rs`, `${SRC}store/sorted.rs`, `${SRC}store/mainline.rs`],
   cli_discuss: ['README.md', `${SRC}cmd_job/`, `${SRC}store/leftovers`, 'tables/code-change.toml', 'tables/small-fix.toml', `${SRC}cli.rs`],
   cli_help: [`${SRC}cli.rs`, `${SRC}cmd_job/args.rs`, 'examples/tables/demo-gates.toml'],
   cli_job: [
-    `${SRC}taipei.rs`, 'README.md', `${CORE}card.rs`, `${SRC}cli.rs`, `${SRC}cmd_job/`, `${SRC}engine/program/github/mod.rs`, `${SRC}store/denials.rs`, `${SRC}store/helpers.rs`,
+    `${SRC}taipei.rs`, 'README.md', `${CORE}card.rs`, `${SRC}cli.rs`, `${SRC}cmd_job/`, `${SRC}cmd_mainline.rs`, `${SRC}engine/program/github/mod.rs`, `${SRC}store/denials.rs`, `${SRC}store/helpers.rs`,
     `${SRC}store/schema.rs`, `${SRC}worker/account_switch.rs`, 'examples/tables/code-change.toml', 'examples/tables/demo-gates.toml', 'examples/tables/next/demo-gates.toml',
     'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml',
   ],
@@ -81,7 +83,7 @@ const TESTS = {
   cli_job_inbox: [`${SRC}cmd_job/`, `${SRC}cmd_small.rs`, `${SRC}cmd_upgrade.rs`, `${SRC}cmd_versions.rs`, `${SRC}inbox/`, `${SRC}worker/gate.rs`, 'tables/lead.toml', 'tables/upgrade.toml', 'web/js/text.js', `${SRC}cli.rs`],
   cli_job_lead: ['README.md', `${SRC}cli.rs`, `${SRC}cmd_job/`, `${SRC}store/lead_`, 'tables/lead.toml'],
   cli_notify: [`${SRC}cmd_notify.rs`, `${SRC}cmd_run.rs`, `${SRC}notify/`, `${SRC}worker/gate.rs`, 'examples/tables/demo-program.toml', `${SRC}cli.rs`, `${SRC}exit.rs`],
-  cli_project: [`${SRC}cli.rs`, `${SRC}cmd_project.rs`, `${SRC}engine/program/github/title.rs`, `${SRC}only_you.rs`, `${SRC}store/probe.rs`, `${SRC}store/writer.rs`, `${SRC}worker/lessons.rs`, 'tables/small-fix.toml'],
+  cli_project: [`${SRC}cli.rs`, `${SRC}cmd_mainline.rs`, `${SRC}cmd_project.rs`, `${SRC}engine/program/github/title.rs`, `${SRC}only_you.rs`, `${SRC}store/probe.rs`, `${SRC}store/writer.rs`, `${SRC}worker/lessons.rs`, 'tables/small-fix.toml'],
   cli_run: ['README.md', `${SRC}cli.rs`, `${SRC}cmd_run.rs`, `${SRC}exit.rs`, `${SRC}load.rs`, `${SRC}pace_watch.rs`, `${SRC}store/codes.rs`, `${SRC}worker/watch.rs`, 'examples/tables/demo-program.toml'],
   cli_run_claude: [`${SRC}claude_`, `${SRC}cmd_claude_check.rs`, `${SRC}cmd_run.rs`, `${SRC}guard/machine.rs`, `${SRC}guard/places.rs`, `${SRC}worker/claude`, `${SRC}worker/decoy.rs`, `${SRC}cli.rs`, `${SRC}exit.rs`],
   cli_selfcheck: ['crates/foreman/migrations/', `${SRC}cli.rs`, `${SRC}cmd_selfcheck.rs`, `${SRC}inbox/door.rs`, `${SRC}inbox/serve.rs`, `${SRC}store/aside.rs`, `${SRC}store/read.rs`, `${SRC}store/schema.rs`, 'examples/tables/demo-gates.toml', `${SRC}exit.rs`],
@@ -112,6 +114,7 @@ const TESTS = {
   'foreman-core/check_report': ['README.md', `${CORE}check_report.rs`],
   'foreman-core/check_run': [`${CORE}check_report.rs`, `${CORE}check_run.rs`],
   'foreman-core/criteria_rules': [`${CORE}criteria.rs`, `${CORE}decide.rs`],
+  'foreman-core/decide_checks_at_merge': [`${CORE}criteria.rs`, `${CORE}decide.rs`],
   'foreman-core/decide_random': [`${CORE}criteria.rs`, `${CORE}decide.rs`, 'examples/tables/'],
   'foreman-core/decide_scenarios': [`${CORE}criteria.rs`, `${CORE}decide.rs`, 'examples/tables/'],
   'foreman-core/examples': [`${CORE}table.rs`, 'examples/tables/'],
@@ -130,7 +133,7 @@ const TESTS = {
   'foreman-core/table_redteam': [`${CORE}table.rs`],
   'foreman-core/upgrade_rules': [`${CORE}switch.rs`, `${CORE}upgrade.rs`],
   gate_summary: [`${CORE}said.rs`, `${SRC}engine/program/check_words.rs`, `${SRC}store/said.rs`, 'examples/tables/code-change.toml', 'examples/tables/style/jargon.txt'],
-  github_actions: [`${SRC}engine/program/github`, `${SRC}engine/program/workspace/ci.rs`, `${SRC}github/`, `${SRC}outbound/`],
+  github_actions: [`${SRC}engine/program/github`, `${SRC}engine/program/workspace/ci.rs`, `${SRC}github/`, `${SRC}outbound/`, `${SRC}cmd_job/text.rs`, 'web/js/text.js'],
   github_api_args: [`${SRC}github/gh.rs`, `${SRC}run_limited.rs`],
   github_catch_up: [`${SRC}engine/program/github`, `${SRC}github/`, `${SRC}workspace/merge_tree.rs`, `${SRC}workspace/mod.rs`],
   github_crash: [`${SRC}engine/program/github`, `${SRC}engine/program/workspace/collect.rs`, `${SRC}github/`, `${SRC}worker/collect.rs`, `${SRC}workspace/`],
@@ -138,8 +141,10 @@ const TESTS = {
     `${CORE}decide.rs`, `${CORE}table.rs`, `${SRC}cmd_job/act.rs`, `${SRC}cmd_job/show.rs`, `${SRC}engine/mod.rs`, `${SRC}engine/outside.rs`, `${SRC}engine/program/github`,
     `${SRC}engine/program/run_checks.rs`, `${SRC}engine/program/workspace/collect.rs`, `${SRC}github/`, `${SRC}only_you.rs`, `${SRC}paused_work.rs`, `${SRC}store/apply.rs`,
     `${SRC}store/facts.rs`, `${SRC}store/grant.rs`, `${SRC}store/read.rs`, `${SRC}store/snap.rs`, `${SRC}store/sorted.rs`, `${SRC}store/writer.rs`, `${SRC}web/data/`, `${SRC}web/press/`,
-    `${SRC}web/source.rs`, `${SRC}worker/watch.rs`,
+    `${SRC}web/source.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/run.rs`, `${SRC}worker/watch.rs`,
   ],
+  store_left: [`${SRC}store/apply.rs`, `${SRC}store/read.rs`, `${SRC}store/said.rs`, `${SRC}store/schema.rs`, `crates/foreman/migrations/`],
+  github_left: [`${SRC}engine/program/github/left.rs`, `${SRC}engine/program/github/local_pass.rs`, `${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/mod.rs`, `${SRC}engine/program/github/no_machine.rs`, `${SRC}engine/program/github/only_checks.rs`, `${SRC}engine/program/github/wait_ci.rs`, `${SRC}engine/program/run_checks.rs`, `${SRC}outbound/`],
   github_local_pass: [`${SRC}engine/program/github/ci_log.rs`, `${SRC}engine/program/github/local_pass.rs`, `${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/mod.rs`, `${SRC}engine/program/github/no_machine.rs`, `${SRC}engine/program/github/only_checks.rs`, `${SRC}engine/program/github/wait_ci.rs`, `${SRC}engine/program/run_checks.rs`, `${SRC}outbound/`],
   github_no_checks: [`${SRC}engine/program/github/ci_log.rs`, `${SRC}engine/program/github/local_pass.rs`, `${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/mod.rs`, `${SRC}engine/program/github/no_ci.rs`, `${SRC}engine/program/github/no_machine.rs`, `${SRC}engine/program/github/wait_ci.rs`, `${SRC}engine/program/run_checks.rs`, `${SRC}engine/program/workspace/open.rs`, `${SRC}outbound/`],
   github_no_gh: [`${SRC}engine/program/github/mod.rs`, `${SRC}engine/program/github/open_pr.rs`, `${SRC}github/gh.rs`],
@@ -147,6 +152,7 @@ const TESTS = {
   github_only_checks: [`${SRC}engine/program/github/ci_log.rs`, `${SRC}engine/program/github/local_pass.rs`, `${SRC}engine/program/github/no_machine.rs`, `${SRC}engine/program/github/only_checks.rs`, `${SRC}engine/program/github/wait_ci.rs`],
   github_others: [`${SRC}engine/program/github`, `${SRC}engine/program/run_checks.rs`, `${SRC}engine/program/workspace/collect.rs`, `${SRC}engine/program/workspace/rerun_mark.rs`, `${SRC}github/`, `${SRC}outbound/`, `${SRC}worker/collect.rs`, `${SRC}workspace/`],
   github_own_login: [`${SRC}cmd_run.rs`, `${SRC}github/gh.rs`, `${SRC}worker/decoy.rs`, `${SRC}worker/watch.rs`],
+  github_random: [`${SRC}engine/program/github`, `${SRC}engine/program/workspace`, `${SRC}github/`, `${SRC}outbound/`, `${SRC}worker/collect`, `${SRC}workspace/`],
   github_red_log: [`${SRC}engine/program/github/ci_log.rs`, `${SRC}engine/program/github/no_machine.rs`, `${SRC}engine/program/github/wait_ci.rs`, `${SRC}github/`, `${SRC}outbound/gitleaks.rs`, `${SRC}run_limited.rs`],
   github_refused: [`${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/mod.rs`, `${SRC}engine/program/github/open_pr.rs`, `${SRC}engine/program/github/push.rs`, `${SRC}engine/program/github/trouble.rs`, `${SRC}engine/program/github/wait_ci.rs`, `${SRC}outbound/mod.rs`],
   github_rerun: [
@@ -195,6 +201,8 @@ const TESTS = {
   load: [`${SRC}load.rs`, 'scripts/batch-local.mjs'],
   local_repo: [`${SRC}cmd_run.rs`, `${SRC}local_repo/`, `${SRC}store/read.rs`],
   local_update: ['README.md', `${SRC}local_repo/`, `${SRC}workspace/git.rs`],
+  mainline: [`${SRC}store/mainline.rs`, `${SRC}store/writer.rs`],
+  mainline_ways: ['tables/lead.toml', 'tables/topic.toml', 'tables/upgrade.toml', `${SRC}cmd_job/show.rs`, `${SRC}cmd_job/text.rs`, `${SRC}cmd_small.rs`, `${SRC}store/chores.rs`, `${SRC}store/digest.rs`, `${SRC}store/lane.rs`, `${SRC}store/lead_add.rs`, `${SRC}store/leftovers.rs`, `${SRC}store/mainline.rs`, `${SRC}store/read.rs`, `${SRC}store/reopen.rs`, `${SRC}store/writer.rs`],
   merge_facts: [`${SRC}store/apply.rs`, `${SRC}store/facts.rs`, `${SRC}store/said.rs`, `${SRC}web/data/panel.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/watch.rs`, 'tables/code-change.toml', 'tables/small-fix.toml'],
   merge_message: [`${SRC}engine/program/github/body.rs`, `${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/merge_message.rs`],
   merge_on_web: [`${SRC}cmd_job/act.rs`, `${SRC}inbox/door.rs`, `${SRC}inbox/serve.rs`, `${SRC}inbox/wire.rs`, `${SRC}store/apply.rs`],
@@ -217,7 +225,7 @@ const TESTS = {
   practice_only: [`${SRC}cmd_access.rs`, `${SRC}cmd_backup.rs`, `${SRC}cmd_claude_check.rs`, `${SRC}cmd_run.rs`, `${SRC}cmd_selfcheck.rs`, `${SRC}cmd_stage.rs`, `${SRC}store/writer.rs`, 'examples/tables/demo-gates.toml', `${SRC}cli.rs`],
   program_background: [`${SRC}cmd_program.rs`, `${SRC}engine/mod.rs`, `${SRC}engine/program/`, `${SRC}worker/watch.rs`],
   program_message: [`${SRC}engine/program/message.rs`, `${SRC}guard/prints.rs`, `${SRC}store/mod.rs`, `${SRC}store/probe.rs`, 'scripts/redteam-gate.mjs'],
-  project_check: [`${SRC}cmd_project.rs`, `${SRC}engine/program/probe.rs`, `${SRC}engine/program/run_checks.rs`, `${SRC}guard/prints.rs`, `${SRC}store/probe.rs`, `${SRC}store/writer.rs`, 'tables/project-check.toml'],
+  project_check: [`${SRC}checks_queue.rs`, `${SRC}cmd_project.rs`, `${SRC}engine/program/probe.rs`, `${SRC}engine/program/run_checks.rs`, `${SRC}guard/prints.rs`, `${SRC}store/probe.rs`, `${SRC}store/writer.rs`, 'tables/project-check.toml'],
   prompt_parts: [`${SRC}store/chat.rs`, `${SRC}store/grant.rs`, `${SRC}store/look.rs`, `${SRC}store/read.rs`, `${SRC}store/said.rs`, `${SRC}store/talks.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/run.rs`, `${SRC}worker/watch.rs`, 'tables/prompts/'],
   questions_flow: [`${SRC}engine/mod.rs`, `${SRC}store/apply.rs`, `${SRC}store/read.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/watch.rs`],
   quota: [`${SRC}cmd_account.rs`, `${SRC}cmd_run.rs`, `${SRC}worker/`, `${SRC}cli.rs`],
@@ -231,7 +239,7 @@ const TESTS = {
   review_swap: [`${CORE}table.rs`, `${SRC}store/facts.rs`, `${SRC}web/data/panel.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/talks.rs`, `${SRC}worker/watch.rs`, 'tables/code-change.toml', 'tables/small-fix.toml'],
   run_and_worker_kill: [`${SRC}cmd_run.rs`, `${SRC}engine/mod.rs`, `${SRC}worker/`],
   run_checks: [
-    `${SRC}cli.rs`, `${CORE}check_report.rs`, `${CORE}check_run.rs`, `${SRC}cmd_job/show.rs`, `${SRC}cmd_job/text.rs`, `${SRC}cmd_program.rs`, `${SRC}engine/program/message.rs`,
+    `${SRC}checks_queue.rs`, `${SRC}cli.rs`, `${CORE}check_report.rs`, `${CORE}check_run.rs`, `${SRC}cmd_job/show.rs`, `${SRC}cmd_job/text.rs`, `${SRC}cmd_program.rs`, `${SRC}engine/program/message.rs`,
     `${SRC}engine/program/pen.rs`, `${SRC}engine/program/run_checks.rs`, `${SRC}engine/program/workspace/collect.rs`, `${SRC}engine/program/workspace/rerun_mark.rs`,
     `${SRC}guard/prints.rs`, `${SRC}store/apply.rs`, `${SRC}store/read.rs`, `${SRC}store/snap.rs`, `${SRC}web/data/extra.rs`, `${SRC}web/data/panel.rs`,
     `${SRC}worker/decoy.rs`, `${SRC}worker/watch.rs`, `${SRC}workspace/`,
@@ -291,6 +299,7 @@ const TESTS = {
   store_runs: [`${SRC}store/apply.rs`, `${SRC}store/read.rs`, `${SRC}store/writer.rs`],
   store_stage_four: ['README.md', `${CORE}said.rs`, 'crates/foreman/migrations/', `${SRC}store/mod.rs`, `${SRC}store/schema.rs`, `${SRC}store/writer.rs`],
   store_start: [`${CORE}start.rs`, `${SRC}store/apply.rs`],
+  store_settled: [`${SRC}store/settled.rs`, `${SRC}store/sorted.rs`, `${SRC}store/mainline.rs`, `${SRC}store/writer.rs`, `${SRC}store/read.rs`],
   store_still_talking: [`${SRC}engine/program/github/mod.rs`, `${SRC}store/apply.rs`, `${SRC}store/grant.rs`, `${SRC}store/sorted.rs`, `${SRC}store/talks.rs`],
   store_unsorted: [`${SRC}engine/program/github/mod.rs`, `${SRC}store/apply.rs`, `${SRC}store/chat.rs`, `${SRC}store/grant.rs`, `${SRC}store/sorted.rs`],
   store_through: [`${SRC}engine/program/github/mod.rs`, `${SRC}store/apply.rs`, `${SRC}store/facts.rs`, `${SRC}store/grant.rs`, `${SRC}web/data/panel.rs`],
@@ -345,7 +354,7 @@ const TESTS = {
   worker_outage: [`${SRC}worker/chat.rs`, `${SRC}worker/claude.rs`, `${SRC}worker/collect.rs`, `${SRC}worker/line.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/run.rs`, `${SRC}worker/talks.rs`],
   worker_prints: [`${SRC}guard/machine.rs`, `${SRC}guard/prints.rs`, `${SRC}worker/collect.rs`, `${SRC}worker/message.rs`, `${SRC}worker/run.rs`],
   worker_proof: [`${CORE}criteria.rs`, `${SRC}worker/message.rs`, `${SRC}worker/proof.rs`],
-  worker_queue: [`${CORE}actions.rs`, `${SRC}load.rs`, `${SRC}worker/gate.rs`, `${SRC}worker/queue.rs`, `${SRC}worker/watch`],
+  worker_queue: [`${CORE}actions.rs`, `${SRC}checks_queue.rs`, `${SRC}load.rs`, `${SRC}worker/gate.rs`, `${SRC}worker/queue.rs`, `${SRC}worker/watch`],
   worker_run: [`${SRC}worker/account_switch.rs`, `${SRC}worker/chat.rs`, `${SRC}worker/fake_ai.rs`, `${SRC}worker/line.rs`, `${SRC}worker/message.rs`, `${SRC}worker/run.rs`, `${SRC}worker/talks.rs`],
   worker_service: [`${SRC}engine/mod.rs`, `${SRC}run_limited.rs`, `${SRC}worker/service.rs`],
   worker_systemd: [`${SRC}cmd_service.rs`, `${SRC}worker/`],
@@ -398,6 +407,7 @@ const READS_ANYWAY = {
   'always_a_way_out tables': '只讀每一份步驟表與它們指到的檔。表都已經認領；提示詞、腳本的內容不影響停下與按鈕，不認領',
   'batch_watch scripts': '只從那個資料夾讀 batch-local.mjs 與 batch.mjs，兩個都已經認領',
   'board_plan tables': '只查搬移對照寫死的四個表名有沒有對應的檔與工作類型，那四份已經認領',
+  'ci_files web': '只叫 checks.sh names 印留給 GitHub 的關名，不跑網頁的任何東西',
   'ci_files .': '拿 repo 根目錄讀檔的小函式，實際只讀三份 workflow、CLAUDE.md 與 README.md，都已經認領',
   'claude_real 網頁': '只打網頁後端的 /api/ 路徑，不向它要網頁檔',
   'cli_backup crates/foreman/src': '只讀 backup_put_back.rs 與 cmd_backup.rs 兩個原始檔比對印的字，已經認領',
@@ -428,6 +438,12 @@ const READS_ANYWAY = {
   'cli_said tables': '共用的網頁測試場地從那個資料夾讀檔，這支只拿它開一件工作，不斷言表的內容',
   'cli_said tables/upgrade.toml': '共用的網頁測試場地會用到的改版表，這支不走改版',
   'cli_said examples/tables/next/demo-gates.toml': '共用的網頁測試場地內嵌的另一支測試用表，這支不斷言它的內容',
+  'cli_settled tables': '共用的網頁測試場地從那個資料夾讀檔，這支只拿它開一件工作，不斷言表的內容',
+  'cli_settled tables/upgrade.toml': '共用的網頁測試場地會用到的改版表，這支不走改版',
+  'cli_settled examples/tables/next/demo-gates.toml': '共用的網頁測試場地內嵌的另一支測試用表，這支不斷言它的內容',
+  'store_settled tables': '共用的網頁測試場地從那個資料夾讀檔，這支只拿它開一件工作，不斷言表的內容',
+  'store_settled tables/upgrade.toml': '只是共用場景模組 web_store 裡給別支測試的常數與改版表，這支沒有叫到',
+  'store_settled examples/tables/next/demo-gates.toml': '只是共用場景模組 web_store 裡給別支測試的常數與改版表，這支沒有叫到',
   'typed_words tables': '共用的網頁測試場地從那個資料夾讀檔，這支只拿它開一件工作，不斷言表的內容',
   'typed_words tables/upgrade.toml': '共用的網頁測試場地會用到的改版表，這支不走改版',
   'typed_words examples/tables/next/demo-gates.toml': '共用的網頁測試場地內嵌的另一支測試用表，這支不斷言它的內容',
@@ -450,6 +466,7 @@ const READS_ANYWAY = {
   'foreman-core/no_outside_world 網頁': '原始碼裡的 std::net 是餵給掃描器的假內容，沒有起網頁伺服器',
   'helpers tables': '只看每份步驟表哪些格子准派小幫手；表都已經逐份認領，提示詞內容不影響',
   'job_switch examples/tables': '只從那個資料夾讀 demo-gates 表與它的下一版 next-mockup，兩份都已經認領',
+  'mainline_ways tables': '只從那個資料夾讀統籌、討論、改版三張表，已經認領',
   'lead_add tables': '只從那個資料夾讀統籌表、四種可開的表與統籌的題目檔，已經認領',
   'lead_done examples/tables/next/demo-gates.toml': '共用的網頁測試場地內嵌的另一支測試用表，這支沒有拿它斷言',
   'lead_done tables/upgrade.toml': '共用的網頁測試場地會用到的改版表，這支不走改版',
@@ -581,6 +598,7 @@ const SECONDS = {
   worker_kill: 16,
   github_crash: 15,
   github_catch_up: 14,
+  github_random: 14,
   github_flow: 13,
   worker_systemd: 11,
   quota: 10,
@@ -593,6 +611,7 @@ const SECONDS = {
   github_wait_conflict: 7,
   job_upgrade: 7,
   checks_leftovers: 6,
+  checks_queue: 6,
   cli_job_inbox: 6,
   cli_run: 6,
   digest: 6,
@@ -961,17 +980,12 @@ function main(mode, args) {
     else return null;
   }
   const [, part, total] = /^(\d+)\/(\d+)$/.exec(opt.part ?? '1/1')?.map(Number) ?? [];
-  if (!['small', 'near'].includes(mode) || !(part >= 1 && part <= total) || !opt.to) return null;
+  if (mode !== 'small' || !(part >= 1 && part <= total) || !opt.to) return null;
 
   const changed = readFileSync(0).toString().split('\0').filter(Boolean);
   const got = pick(changed, opt.base);
   if (!opt.base) Object.assign(got, { causes: ['（比不出改了什麼）'], docsOnly: false, run: got.tests, kind: '一般改動' });
   const nothing = got.causes[0] === NOTHING;
-  if (mode === 'near') {
-    const why = nothing ? '什麼都沒改'
-      : got.causes.length ? `改到 ${few(got.causes)}` : null;
-    if (why) { console.log(why); return 3; }
-  }
   console.log(`這次算：${got.kind}`);
   if (got.causes.length) console.log(nothing ? '全跑，因為什麼都沒改' : opt.base ? `全跑，因為改到 ${few(got.causes)}` : '全跑，因為比不出改了什麼');
   if (got.docsOnly) console.log('只改文件，不跑測試');
@@ -985,9 +999,9 @@ function main(mode, args) {
   const others = got.run.filter((n) => !mine.includes(n));
   const put = (name, names) => writeFileSync(join(opt.to, name), names.map((n) => `${n}\n`).join(''));
   put('run', mine);
-  put('skip', mode === 'near' ? [] : later);
-  put('elsewhere', mode === 'near' ? later : others);
-  console.log(mode === 'near' ? `後端測試跑有關的 ${got.run.length} 個，其他 ${later.length} 個由 GitHub 那輪跑` : `後端測試跑 ${got.run.length} 個、留給大檢查 ${later.length} 個`);
+  put('skip', later);
+  put('elsewhere', others);
+  console.log(`後端測試跑 ${got.run.length} 個、留給大檢查 ${later.length} 個`);
   if (total > 1) console.log(`這是第 ${part} 份（共 ${total} 份）：跑其中 ${mine.length} 個，另外 ${others.length} 個在別份`);
   if (opt.list) {
     console.log(`會跑的後端測試：${mine.join('、')}`);

@@ -36,6 +36,10 @@ use std::path::Path;
 const NOTHING: &str = "這次沒有改到程式碼，不用開 PR。要 AI 改程式：按〔送回去修〕寫一句要改什麼；\
 只要產出的檔：到產出資料夾拿，再按〔放棄〕收掉";
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "開 PR 的準備與重試的那一圈共用同一份標題與內文，拆開要整組傳"
+)]
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ctx = match need(order) {
         Ok(c) => c,

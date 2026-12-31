@@ -559,6 +559,10 @@ impl One<'_> {
     }
 
     /// 做一次（步驟見檔頭）。`with_ai` 是 `false` 時只留記號與提交，也不管 AI 那份有沒有在換。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "做一次備份照檔頭的步驟走，每一步的先後決定斷在中間時留下什麼"
+    )]
     fn once(
         &self,
         max: u64,

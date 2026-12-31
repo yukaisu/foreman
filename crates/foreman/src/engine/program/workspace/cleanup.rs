@@ -27,7 +27,7 @@ use super::{
 };
 use crate::workspace::git::Git;
 use crate::workspace::{self, Places, REF_BASE, branch, git_dir, head, read_ref};
-use foreman_core::decide::{MERGE_UNSEEN, NOT_MERGED};
+use foreman_core::decide::{MERGE_UNSEEN, MergeDoubt, NOT_MERGED};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -49,7 +49,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     // 紀錄可能是假的或舊的：要不要當成合併過，以現在向 GitHub 查到的為準；沒合併、問不到在這裡就停。
     let pr = match confirmed(order, ws, here, name.as_deref(), mark)? {
         Confirmed::Go(pr) => pr,
-        Confirmed::Stop(why) => return Ok(broken(why)),
+        Confirmed::Stop(doubt, why) => return Ok(unmerged(doubt, why)),
     };
     let base = if here {
         read_ref(control, REF_BASE)?
@@ -58,13 +58,16 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     };
     if here && base.is_none() && ws.github.is_some() {
         // 走過合併那格的一定開過分支。數不出有沒有沒推的，不能當成「沒開過分支」整段跳過、直接刪。
-        return Ok(broken(unseen(
-            &format!(
-                "控制程式那份（{}）裡「從哪一版開的分支」那個記號不見了，看不出有沒有還沒推的",
-                control.display()
+        return Ok(unmerged(
+            MergeDoubt::Unseen,
+            unseen(
+                &format!(
+                    "控制程式那份（{}）裡「從哪一版開的分支」那個記號不見了，看不出有沒有還沒推的",
+                    control.display()
+                ),
+                "再試也一樣；要留的先自己拿出來，再按〔先不清〕，資料夾與分支都留著（沒有這顆就按〔放棄〕）",
             ),
-            "再試也一樣；要留的先自己拿出來，再按〔先不清〕，資料夾與分支都留著（沒有這顆就按〔放棄〕）",
-        )));
+        ));
     }
     if let Some(base) = base {
         let now = head(control)?;
@@ -229,13 +232,28 @@ fn delete_remote(control: &Path, b: &str, head: &str) -> Result<(), String> {
 enum Confirmed {
     /// 往下走，合併過了沒照這個算（不是資料檔記的那個）。
     Go(Option<OrderPr>),
-    /// 停下，什麼都沒刪：原因。
-    Stop(String),
+    /// 停下，什麼都沒刪：是哪一種、原因。
+    Stop(MergeDoubt, String),
+}
+
+impl Confirmed {
+    /// 問不到、對不出來而停下（`unseen`）。
+    fn unseen(why: &str, then: &str) -> Confirmed {
+        Confirmed::Stop(MergeDoubt::Unseen, unseen(why, then))
+    }
+}
+
+/// 停下等你，帶著種類：給不給〔跳過〕、放不放得掉都看它（`decide::merge_doubt`）。
+fn unmerged(doubt: MergeDoubt, reason: String) -> ProgramOutcome {
+    ProgramOutcome::Broken {
+        reason,
+        doubt: Some(doubt),
+    }
 }
 
 const KEPT: &str = "分支和資料夾都沒有刪";
 
-/// 問不到、對不出來的原因：以 `MERGE_UNSEEN` 開頭（畫面與〔先不清〕認它），`then` 是之後怎麼做（原因裡已經寫了就空著）。
+/// 問不到、對不出來的原因：以 `MERGE_UNSEEN` 開頭，`then` 是之後怎麼做（原因裡已經寫了就空著）。
 pub(crate) fn unseen(why: &str, then: &str) -> String {
     let why = why.trim_end_matches('。');
     let then = if then.is_empty() {
@@ -260,16 +278,15 @@ fn confirmed(
             _ if !claimed => Confirmed::Go(ws.pr.clone()),
             // 沒有遠端的專案沒有 GitHub 可問：寫已合併的不算數，照沒合併走。
             None => Confirmed::Go(None),
-            Some(_) => Confirmed::Stop(unseen(
-                "這次派工是換版前開的，沒有帶怎麼問 GitHub",
-                "按重試就會問",
-            )),
+            Some(_) => {
+                Confirmed::unseen("這次派工是換版前開的，沒有帶怎麼問 GitHub", "按重試就會問")
+            }
         });
     }
     // 不寫 `retry.json`：畫面只認得 GitHub 那四格的動作名。
     let ctx = match github::need(order) {
         Ok(c) => Ctx { dir: None, ..c },
-        Err(o) => return Ok(Confirmed::Stop(unseen(&reason_of(o), ""))),
+        Err(o) => return Ok(Confirmed::unseen(&reason_of(o), "")),
     };
     let name = name.filter(|b| b.starts_with(PREFIX));
     let mut found = None;
@@ -282,12 +299,12 @@ fn confirmed(
             Err(step) => step,
         })
     })?;
-    Ok(found.unwrap_or_else(|| Confirmed::Stop(unseen(&reason_of(out), ""))))
+    Ok(found.unwrap_or_else(|| Confirmed::unseen(&reason_of(out), "")))
 }
 
 fn reason_of(o: ProgramOutcome) -> String {
     match o {
-        ProgramOutcome::Broken { reason }
+        ProgramOutcome::Broken { reason, .. }
         | ProgramOutcome::Failed { reason, .. }
         | ProgramOutcome::Conflict { reason, .. } => reason,
         ProgramOutcome::Passed { .. } => "沒有查到結果".to_string(),
@@ -330,10 +347,10 @@ fn ask(
     };
     // 那份還在、卻沒切在工作分支上：比不出它的提交進去了沒。
     let off = || -> Result<Confirmed, Step> {
-        Ok(Confirmed::Stop(unseen(
+        Ok(Confirmed::unseen(
             &rerun_mark::off_branch(&ws.control).map_err(Step::Flaky)?,
             &format!("在那個資料夾切回 {PREFIX} 開頭的那條分支，再按重試"),
-        )))
+        ))
     };
     if let Some(head) = merged {
         if here && name.is_none() {
@@ -351,18 +368,19 @@ fn ask(
         if here {
             return off();
         }
-        return Ok(Confirmed::Stop(unseen(
+        return Ok(Confirmed::unseen(
             &format!(
                 "控制程式那份（{}）不見了，對不出哪張 PR 是這件的（{record}）",
                 ws.control.display()
             ),
             "再試也一樣；到 GitHub 看這件的 PR：沒合併的，要合就在那裡合併、不要了就在那裡關掉。處理好再按〔先不清〕（沒有這顆就按〔放棄〕）",
-        )));
+        ));
     }
     let (why, then) = not_merged(number, seen.as_ref(), mine, claimed, main);
-    Ok(Confirmed::Stop(format!(
-        "{NOT_MERGED}：{why}。{KEPT}。\n{then}。"
-    )))
+    Ok(Confirmed::Stop(
+        MergeDoubt::NotMerged,
+        format!("{NOT_MERGED}：{why}。{KEPT}。\n{then}。"),
+    ))
 }
 
 /// GitHub 答得很清楚、就是沒合併：（怎麼回事, 之後怎麼做）。

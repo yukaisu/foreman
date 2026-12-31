@@ -14,7 +14,9 @@ mod worker_common;
 
 use foreman::digest::{Digest, State, brief};
 use foreman::store::writer::Writer;
-use foreman::store::{By, IGNORE_PACE, JobId, Move, Publish, Read, START_WHEN_MET, Words};
+use foreman::store::{
+    By, IGNORE_PACE, JobId, MainlineSet, Move, Publish, Read, START_WHEN_MET, Words,
+};
 use foreman::web::source::Ask;
 use foreman::web::{data, press};
 use foreman::worker::gate::Gate;
@@ -606,6 +608,28 @@ fn a_failed_open_leaves_nothing_and_can_be_retried() {
             (1, String::new())
         );
     }
+}
+
+/// 認不出主線的：〔現在就想試〕只寫原因。〔變成工作〕也一樣開不成，不叫人去按。
+#[test]
+fn no_mainline_does_not_send_you_to_a_button_that_fails_too() {
+    let p = Page::new("digest-no-mainline");
+    p.publish_topic();
+    let line = MainlineSet {
+        name: Words::new("書店線").unwrap(),
+        projects: Vec::new(),
+        olds: Vec::new(),
+    };
+    p.w.h.set_mainline(line).unwrap();
+    let why = "專案「foreman」還沒對到主線";
+    let reply = p.now(TODAY, "a", true);
+    assert_eq!(
+        reply["raw"],
+        json!(format!("反應記下了，但工作沒開成：{why}"))
+    );
+    let reply = p.to_job(TODAY, "a");
+    assert_eq!(reply["raw"], json!(why));
+    assert_eq!(p.jobs(), 0);
 }
 
 /// 日報的字只出現在給 AI 的題目兩處：引用區塊裡（前面有只當資料讀那句），與一行、最多 30 個字的標題。

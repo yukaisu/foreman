@@ -134,7 +134,7 @@ fn a_dropped_job_with_a_decoy_keeps_its_folders_and_pushes_nothing() {
 
     let slow = s.dir.join("slow-gitleaks");
     workspace_common::exec_file::write(&slow, workspace_common::fake_gitleaks::SLEEP);
-    let mut late = o.clone();
+    let mut late = o;
     late.outbound = Some(foreman::outbound::OutboundSpec {
         timeout_ms: Some(300),
         ..workspace_common::fake_gitleaks::spec(&slow)
