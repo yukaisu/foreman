@@ -2341,8 +2341,8 @@ pub fn prompt_text(order: &Order) -> String {
     }
     if order.check_files {
         // 同一次進格中間被拿到編輯器改過再交還：他改的也在這次的底之後，files 要列。新的一次進格不加（見 `EditorEdit::this_entry`）。
-        let edited = (order.brief.as_ref())
-            .is_some_and(|b| b.editor_edits.iter().any(|e| e.this_entry));
+        let edited =
+            (order.brief.as_ref()).is_some_and(|b| b.editor_edits.iter().any(|e| e.this_entry));
         text.push_str(if order.retried && edited {
             "\n\n這一格前面被中斷或出錯重試過，交結果時 files 要包含前面那幾次改的檔，也包含使用者在編輯器改的。\n"
         } else if order.retried {

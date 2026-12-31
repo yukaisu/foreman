@@ -10,9 +10,9 @@ mod store_common;
 mod web_store;
 
 use foreman::store::{
-    Act, Actor, By, Check, GrantAct, GrantWhat, JobId, LoanDone, LoanEnd, LoanWrite, Move,
-    PrSaid, Readable, Shelf, StoreError, SwitchAct, SwitchHow, ThroughStop, WaitOn,
-    WaitWrite, Words, through_stop,
+    Act, Actor, By, Check, GrantAct, GrantWhat, JobId, LoanDone, LoanEnd, LoanWrite, Move, PrSaid,
+    Readable, Shelf, StoreError, SwitchAct, SwitchHow, ThroughStop, WaitOn, WaitWrite, Words,
+    through_stop,
 };
 use foreman_core::criteria::{Check as Line, Judged, Report, Verdict};
 use foreman_core::decide::{Event, Note, Status, Why};
@@ -121,7 +121,8 @@ fn small() -> String {
     let collect = "action = \"collect-changes\"\n";
     let gate = "action = \"collect-changes\"\nsets = [\"changed_lines\"]\n\n[[step]]\nid = \"over-size\"\nkind = \"gate\"\ntitle = \"改超過 150 行\"\nask = \"over_size\"\nwhen = [{ fact = \"changed_lines\", op = \"gt\", value = 150 }]\n";
     assert_eq!(t.matches(collect).count(), 1);
-    t.replace(collect, gate).replacen("format = 5", "format = 8", 1)
+    t.replace(collect, gate)
+        .replacen("format = 5", "format = 8", 1)
 }
 
 /// 取回那格交「過」，帶改了幾行。
@@ -321,7 +322,13 @@ fn open_loan(w: &World, id: JobId) -> Option<foreman::store::Loan> {
 
 fn code_entry(w: &World, id: JobId) -> u32 {
     let r = now(w, id);
-    let k = r.table.as_ref().unwrap().steps.iter().position(|s| s.id == "code");
+    let k = r
+        .table
+        .as_ref()
+        .unwrap()
+        .steps
+        .iter()
+        .position(|s| s.id == "code");
     r.row.job.entries[&k.unwrap()]
 }
 
@@ -433,7 +440,11 @@ fn each_row_that_can_be_taken_hands_back_to_the_right_step() {
         done(&hand_back(&w, id, TAB));
         let r = now(&w, id);
         assert_eq!(at(&w, id), then, "{key}");
-        assert_eq!((r.row.place, r.row.started), (Place::ThisWeek, true), "{key}");
+        assert_eq!(
+            (r.row.place, r.row.started),
+            (Place::ThisWeek, true),
+            "{key}"
+        );
         assert_eq!(code_entry(&w, id), entry, "{key}：交還不算新的一次進格");
         let all = w.reader.loans(id).unwrap();
         assert_eq!(all.len(), 1);
@@ -443,8 +454,16 @@ fn each_row_that_can_be_taken_hands_back_to_the_right_step() {
         let notes: Vec<Note> = (w.reader.history(id).unwrap().into_iter())
             .map(|h| h.note)
             .collect();
-        assert!(notes.iter().any(|n| matches!(n, Note::TakenToEditor { .. })));
-        assert!(notes.iter().any(|n| matches!(n, Note::HandedBack { note, .. } if note == "按鈕字改短")));
+        assert!(
+            notes
+                .iter()
+                .any(|n| matches!(n, Note::TakenToEditor { .. }))
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| matches!(n, Note::HandedBack { note, .. } if note == "按鈕字改短"))
+        );
     }
 }
 
@@ -486,7 +505,10 @@ fn nothing_is_dispatched_while_lent() {
     done(&take(&w, id, TAB));
     let last = now(&w, id).row.job.last_run;
     let lent = |e: StoreError| {
-        assert!(matches!(e, StoreError::Lent { job, .. } if job == id), "{e:?}");
+        assert!(
+            matches!(e, StoreError::Lent { job, .. } if job == id),
+            "{e:?}"
+        );
         let say = e.to_string();
         assert!(say.contains("交還") && say.contains("不改了"), "{say}");
     };
@@ -605,7 +627,11 @@ fn agreements_wait_for_the_loan_and_do_not_carry_over_a_hand_back() {
     done(&hand_back(&w, handed, TAB));
     assert_eq!(at(&w, handed), "running collect");
     go_as(&w, handed, "gate merge", "a2");
-    assert_eq!(at(&w, handed), "gate merge", "勾的是舊的那一版，新的一版要停下");
+    assert_eq!(
+        at(&w, handed),
+        "gate merge",
+        "勾的是舊的那一版，新的一版要停下"
+    );
 }
 
 /// 交還等於又改過一次：之前審過的不算新，〔做到好〕要等新的一輪審過。
@@ -711,7 +737,11 @@ fn a_rewritten_plan_is_finished_by_the_ai() {
     let entry = code_entry(&w, id);
     done(&take(&w, id, TAB));
     done(&hand_back(&w, id, TAB));
-    assert_eq!(at(&w, id), "running code", "照新計畫第一次寫的交還後由 AI 做完");
+    assert_eq!(
+        at(&w, id),
+        "running code",
+        "照新計畫第一次寫的交還後由 AI 做完"
+    );
     assert_eq!(code_entry(&w, id), entry);
 }
 

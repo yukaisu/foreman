@@ -77,11 +77,10 @@ use super::lead;
 use super::lessons;
 use super::message::{
     AiKind, AnsweredByChecks, Beat, CollectKind, EditorEdit, EditorTalk, FORMAT, Finish, Launch,
-    ORDER_FILE,
-    OnlyChecks, Order, OrderBrief, OrderCard, OrderChanges, OrderChangesPr, OrderCriteria,
-    OrderGiven, OrderLessons, OrderMockup, OrderRead, OrderShots, OrderTitle, Outcome, Quota,
-    RESULT_FILE, ReadError, SaidText, TookOver, read_ai_said, read_beat, read_finish, read_heard,
-    read_json, read_order, run_dir, write_json, write_order, write_say,
+    ORDER_FILE, OnlyChecks, Order, OrderBrief, OrderCard, OrderChanges, OrderChangesPr,
+    OrderCriteria, OrderGiven, OrderLessons, OrderMockup, OrderRead, OrderShots, OrderTitle,
+    Outcome, Quota, RESULT_FILE, ReadError, SaidText, TookOver, read_ai_said, read_beat,
+    read_finish, read_heard, read_json, read_order, run_dir, write_json, write_order, write_say,
 };
 use super::name::Names;
 use super::outputs;

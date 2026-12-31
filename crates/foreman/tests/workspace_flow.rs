@@ -18,6 +18,9 @@
 //! 「審查退回實作」那段會紅（實作看得到審查的筆記）。每一格派工單帶不帶還原也逐格比。
 //! `restore_for` 第二條（標了的都已取回）只對新表開不出來的舊順序工作有差，這裡守不到（見它的註解）。
 //!
+//! 拿到編輯器改另有兩支：審過後拿去改、交還、取回不過退回實作，改的還在（拿掉 `restore_for` 開頭「交還後還沒取回不還原」會紅）；
+//! 審不過退回實作、工人還沒起就暫停再開始，審查留的檔照樣被還原（拿掉「進格記號不在的 AI 列不算」會紅）。
+//!
 //! 保護不到：三個動作被砍在中間（tests/workspace_crash.rs）；真的 Claude Code（之後走到合併那條線用練習 repo 驗）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -31,7 +34,7 @@ use foreman::engine::program::message as program_message;
 use foreman::engine::program::workspace::cleanup;
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Actor, By, JobId, NewJob, Opening, Read};
+use foreman::store::{Actor, By, JobId, LoanDone, LoanWrite, Move, NewJob, Opening, Read, Shelf};
 use foreman::worker::message::{Order, read_order, run_dir, write_order};
 use foreman::worker::name::Names;
 use foreman::worker::service::{ServiceError, Services, Started, Systemd, WorkerCommand};
@@ -44,7 +47,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use store_common::send;
+use store_common::{move_to, send};
 use workspace_common::{Site, fingerprint, site};
 
 const TABLE: &str = r#"title = "小表"
@@ -846,4 +849,164 @@ fn a_link_is_never_put_back_or_saved_through() {
     let why = foreman::workspace::snapshot(&control, &ai, &base).unwrap_err();
     assert!(why.contains("把這個捷徑刪掉"), "{why}");
     assert_eq!(workspace_common::fingerprint(&away), before);
+}
+
+/// 審過停在核准合併 → 拿到編輯器改（多一個檔、一個帶不走的管道）→ 交還 → 從取回那格接，取回不過退回實作：
+/// 實作第 2 次看得到編輯器改的檔（交還後還沒取回過，不還原）；拿掉管道再交，改的檔進工作分支。
+#[test]
+fn handed_back_changes_survive_a_failed_collect() {
+    let mut rig = Rig::new("hand-back-collect");
+    let seen = rig.site.dir.join("seen.txt");
+    rig.script(
+        "implement",
+        1,
+        &[
+            "fake: sh echo 第一段 > code.txt",
+            &files(&[("code.txt", "added")]),
+        ],
+    );
+    rig.script("review", 1, &[&files(&[])]);
+    rig.script(
+        "implement",
+        2,
+        &[
+            &note_if("edited.txt", &seen),
+            &note_if("code.txt", &seen),
+            "fake: sh rm pipe; echo 第二段 >> code.txt",
+            &files(&[("code.txt", "modified")]),
+        ],
+    );
+    rig.script("review", 2, &[&files(&[])]);
+    rig.script("plan", 1, &[&files(&[])]);
+    let job = rig.open();
+    let stopped = rig.until_it_stops(job);
+    assert!(
+        matches!(stopped, Status::WaitingYou { why: Why::Gate, .. }),
+        "該停在核准合併：{stopped:?}"
+    );
+    let talk = "editor-1".to_string();
+    let take = LoanWrite::Take {
+        job,
+        talk: talk.clone(),
+        switch: false,
+    };
+    assert!(matches!(rig.h.loan(take).unwrap(), LoanDone::Done { .. }));
+    let ai = rig.site.ai(job);
+    std::fs::write(ai.join("edited.txt"), "編輯器改的\n").unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(ai.join("pipe"))
+        .status();
+    assert!(made.unwrap().success());
+    let back = LoanWrite::HandBack {
+        job,
+        talk,
+        note: "多一個檔".to_string(),
+    };
+    assert!(matches!(rig.h.loan(back).unwrap(), LoanDone::Done { .. }));
+    let stopped = rig.until_it_stops(job);
+    assert!(
+        matches!(stopped, Status::WaitingYou { why: Why::Gate, .. }),
+        "取回不過、重做後該再停在核准合併：{stopped:?}"
+    );
+    let to = |s: &str, e: u32| (s.to_string(), e);
+    assert_eq!(
+        rig.asked(),
+        [
+            to("plan", 1),
+            to("implement", 1),
+            to("review", 1),
+            to("implement", 2),
+            to("review", 2),
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        "有\n有\n",
+        "實作第 2 次該看得到編輯器改的檔與原本的程式"
+    );
+    let implement_2 = (rig.sys.orders.borrow().iter())
+        .find(|(s, e, _)| s == "implement" && *e == 2)
+        .map(|(_, _, o)| o.restore);
+    assert_eq!(implement_2, Some(false), "交還後還沒取回過，不該還原");
+    let branch = rig.site.branch_files(job);
+    assert_eq!(branch["edited.txt"].1, "編輯器改的\n");
+    assert_eq!(branch["code.txt"].1, "第一段\n第二段\n");
+    assert!(!branch.contains_key("pipe"));
+}
+
+/// 審查留了筆記、說不過退回實作；實作的工人還沒起（學它還沒動手）就被暫停，再移回本週按開始：
+/// 重新派的那次照樣還原，看不到審查的筆記。那次沒動手的實作不算「上一個做事的 AI」。
+#[test]
+fn a_paused_queued_implement_still_drops_review_files() {
+    let mut rig = Rig::new("paused-queued");
+    let seen = rig.site.dir.join("seen.txt");
+    rig.script("plan", 1, &[&files(&[])]);
+    rig.script(
+        "implement",
+        1,
+        &[
+            "fake: sh echo 第一段 > code.txt",
+            &files(&[("code.txt", "added")]),
+        ],
+    );
+    rig.script(
+        "review",
+        1,
+        &[
+            "fake: sh echo 筆記 > note.md",
+            &files(&[("note.md", "added")]),
+            "fake: result failed 要改一處",
+        ],
+    );
+    let again = [
+        note_if("note.md", &seen),
+        note_if("code.txt", &seen),
+        "fake: sh echo 第二段 >> code.txt".to_string(),
+        files(&[("code.txt", "modified")]),
+    ];
+    let again: Vec<&str> = again.iter().map(String::as_str).collect();
+    rig.script("implement", 2, &again);
+    rig.script("review", 2, &[&files(&[])]);
+    rig.sys
+        .dead_once
+        .borrow_mut()
+        .push(("implement".to_string(), 2));
+    let job = rig.open();
+    // 一輪一輪巡到實作第 2 次派出去（工人沒真的起），下一輪之前暫停。
+    let began = Instant::now();
+    while !rig.asked().contains(&("implement".to_string(), 2)) {
+        assert!(
+            began.elapsed() < Duration::from_secs(90),
+            "90 秒還沒派到實作第 2 次：{:?}",
+            rig.status(job)
+        );
+        let report = rig.engine.tick(cmd_job::now()).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    move_to(&rig.h, job, Move::To(Shelf::Paused), Actor::Program).unwrap();
+    move_to(&rig.h, job, Move::To(Shelf::ThisWeek), Actor::Program).unwrap();
+    move_to(&rig.h, job, Move::Start, Actor::Program).unwrap();
+    let stopped = rig.until_it_stops(job);
+    assert!(
+        matches!(stopped, Status::WaitingYou { why: Why::Gate, .. }),
+        "該停在核准合併：{stopped:?}"
+    );
+    let implements: Vec<(u32, bool)> = (rig.sys.orders.borrow().iter())
+        .filter(|(s, _, _)| s == "implement")
+        .map(|(_, e, o)| (*e, o.restore))
+        .collect();
+    assert_eq!(implements.len(), 3, "{implements:?}");
+    assert!(
+        implements[1].1 && implements[2].1,
+        "審查之後的實作都該還原：{implements:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        "沒有\n有\n",
+        "重新派的實作看得到程式、看不到審查的筆記"
+    );
+    let branch = rig.site.branch_files(job);
+    assert_eq!(branch["code.txt"].1, "第一段\n第二段\n");
+    assert!(!branch.contains_key("note.md"));
 }
