@@ -575,11 +575,14 @@ fn none_of(n: &usize) -> bool {
 }
 
 /// 派工單帶的「前面幾格給使用者看的檔」：產出資料夾在哪；`files` 由工人複製完填（排好序的檔名），控制程式寫的是空的。
+/// `edited` 是使用者改過、要 AI 從那份接著改的檔名（控制程式寫，`outputs::edited`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderGiven {
     pub dir: PathBuf,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edited: Vec<String>,
 }
 
 /// 前面一格交的：最近一次有交的那次執行。

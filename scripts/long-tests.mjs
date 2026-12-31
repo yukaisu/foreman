@@ -183,7 +183,7 @@ const TESTS = {
   inbox_wire: [`${CORE}decide.rs`, `${CORE}place.rs`, `${CORE}snapshot.rs`, `${CORE}table.rs`, `${SRC}inbox/wire.rs`, `${SRC}store/mod.rs`, `${SRC}web/pair.rs`],
   job_codes: [`${SRC}cmd_board/mod.rs`, `${SRC}cmd_job/args.rs`, `${SRC}cmd_job/list.rs`, `${SRC}cmd_job/mod.rs`, `${SRC}store/codes.rs`, `${SRC}store/writer.rs`],
   job_criteria: [`${CORE}criteria.rs`, `${SRC}cmd_job/act.rs`, `${SRC}cmd_job/criteria.rs`, `${SRC}cmd_job/show.rs`, `${SRC}inbox/door.rs`, `${SRC}inbox/serve.rs`, `${SRC}store/apply.rs`, `${SRC}store/mod.rs`],
-  job_outputs: [`${SRC}store/writer.rs`, `${SRC}web/data/files.rs`, `${SRC}worker/gave.rs`, `${SRC}worker/outputs.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/run.rs`, `${SRC}worker/watch.rs`],
+  job_outputs: [`${SRC}store/read.rs`, `${SRC}store/writer.rs`, `${SRC}web/data/files.rs`, `${SRC}worker/gave.rs`, `${SRC}worker/outputs.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/run.rs`, `${SRC}worker/watch.rs`],
   job_switch: [`${CORE}switch.rs`, `${SRC}cmd_job/act.rs`, `${SRC}cmd_job/show.rs`, `${SRC}cmd_job/text.rs`, `${SRC}cmd_versions.rs`, `${SRC}store/apply.rs`, 'examples/tables/demo-gates.toml', 'examples/tables/next-mockup/demo-gates.toml', `${SRC}cli.rs`],
   job_text: [`${SRC}cmd_job/act.rs`, `${SRC}cmd_job/mod.rs`, `${SRC}cmd_job/text.rs`, `${SRC}inbox/door.rs`, 'examples/tables/demo-gates.toml', 'tables/small-fix.toml'],
   job_upgrade: [`${CORE}switch.rs`, `${CORE}upgrade.rs`, 'crates/foreman/migrations/', `${SRC}cmd_upgrade.rs`, `${SRC}engine/mod.rs`, `${SRC}engine/upgrade`, `${SRC}store/`, `${SRC}upgrade_view.rs`, `${SRC}web/press/`, `${SRC}worker/talks.rs`, 'tables/prompts/upgrade', 'tables/upgrade.toml'],

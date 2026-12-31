@@ -32,8 +32,8 @@ use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, MarkAct, Move, NewChild,
-    NewJob, OpenChildren, Opened, Opening, PaceWrite, ProcId, Publish, QuestionWrite, Shelf,
-    StoreError, WaitOn, WaitWrite, Words,
+    NewJob, OpenChildren, Opened, Opening, PaceWrite, PlacedFile, ProcId, Publish, QuestionWrite,
+    Shelf, StoreError, WaitOn, WaitWrite, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -279,8 +279,12 @@ const PINNED: &[(&str, &str)] = &[
         "56c1534c21c30fc7a4245bfb201d13f06e285cf0808527259925e3be8d5c9638",
     ),
     (
-        "059_checkup_actions",
-        "abdd567e7c79d8291e6ba1d565b9d4824273b50d1ab94c5fb9189b9c34772219",
+        "059_output_files",
+        "e5e2bd6afa100435cbea9e8ca4d0767af675f4c0c943754b4eaf2b7335438a6b",
+    ),
+    (
+        "060_checkup_actions",
+        "77b24ba069daa14562d8b2df368fcb354894ae8b85f6e5fd855732fa9078ad43",
     ),
 ];
 
@@ -408,6 +412,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (57, BUILT_V18),
     (58, BUILT_V18),
     (59, BUILT_V18),
+    (60, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1610,6 +1615,31 @@ fn build_sample(db: &Path) -> String {
             write,
         })
         .unwrap();
+        // 產出資料夾裡放好的檔（第 59 版起）：使用者改過原名那份，AI 重交的另存成 -2。
+        let write = Ledger::OutputFiles {
+            files: vec![
+                PlacedFile {
+                    name: "回覆草稿.md".to_string(),
+                    base: "回覆草稿.md".to_string(),
+                    n: 1,
+                    size: 120,
+                    mtime_us: 1_796_774_400_000_000,
+                },
+                PlacedFile {
+                    name: "回覆草稿-2.md".to_string(),
+                    base: "回覆草稿.md".to_string(),
+                    n: 2,
+                    size: 98,
+                    mtime_us: 1_796_774_460_000_000,
+                },
+            ],
+        };
+        h.ledger(LedgerAct {
+            job: 2,
+            run: 1,
+            write,
+        })
+        .unwrap();
         // 對話（第 20 版起有程式寫）：在跑那件你說一句、AI 讀到了，AI 說了一段、在做什麼記上。
         h.mark(MarkAct::Say {
             job: 2,
@@ -2087,7 +2117,7 @@ fn checkup_checks_match_the_code() {
     assert_eq!(listed("verdict"), verdicts);
 }
 
-/// 第 59 版加的「做了什麼」CHECK 是抄 `Action::ALL` 的；升到這一版時已經查完的列填 `before`（上線前查完的不補判），
+/// 第 60 版加的「做了什麼」CHECK 是抄 `Action::ALL` 的；升到這一版時已經查完的列填 `before`（上線前查完的不補判），
 /// 還沒查完的留空、查完照常判。拿掉遷移檔那句 UPDATE，這裡紅。
 #[test]
 fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
@@ -2095,16 +2125,16 @@ fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
     let dir = temp_dir("mig-checkup-actions");
     let path = dir.join("foreman.db");
     let mut conn = Connection::open(&path).unwrap();
-    migrate(&mut conn, &MIGRATIONS[..58]).unwrap();
-    // 第 58 版的樣本裡那件停下的（工作 14，第 2 次在 todo）另補一列查完的。
-    conn.execute_batch(&std::fs::read_to_string(sample_path(58)).unwrap())
+    migrate(&mut conn, &MIGRATIONS[..59]).unwrap();
+    // 第 59 版的樣本裡那件停下的（工作 14，第 2 次在 todo）另補一列查完的。
+    conn.execute_batch(&std::fs::read_to_string(sample_path(59)).unwrap())
         .unwrap();
     conn.execute(
         "INSERT INTO checkups (job_id, run, ran, state, verdict, at) VALUES (14, 9, 8, 'done', 'again', 5)",
         [],
     )
     .unwrap();
-    migrate(&mut conn, &MIGRATIONS[..59]).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..60]).unwrap();
     let got: Vec<(i64, Option<String>)> = conn
         .prepare("SELECT run, action FROM checkups ORDER BY run")
         .unwrap()
