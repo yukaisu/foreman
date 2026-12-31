@@ -474,6 +474,7 @@ fn the_note_says_everything_worth_keeping() {
     let p = decide(&b, &known(), &want()).unwrap();
     let full = "從舊看板搬來，舊代號 T901。以前的筆記在 /old/T901/，用 cat 看，開工先讀：notes.md、handoff.md。這段只給你看，不要寫進 PR、issue、程式碼與註解。
 proposal.md 是寫過的初步看法，還在等使用者回。
+原本的主線：P900 商店主線
 主線定下的事：/old/P900/notes.md
 上一層：P950「plan(shop): 中間那層」（/old/P950/）
 在舊看板原本：擱著，等到 2026-12-20T10:00:00+08:00，標了有空再做
@@ -664,4 +665,56 @@ fn a_half_moved_line_that_now_stays_is_still_listed() {
     k.moved.insert("T901".into(), moved(7, MovedNow::Half));
     let p = plan(&[json!({"id": "T901", "owner": {"s": 1}})], &k);
     assert_eq!(stay(&p, "T901"), &Stay::Held);
+}
+
+/// 登記過主線：最上層那條的舊代號先、再來專案、再來最上層那條的名字；都對不到的不搬，分三種寫怎麼補，其他照搬。
+/// 主線欄變了碼跟著變；最上層那條自己寫現在算哪條。一條都沒登記時照舊用標題（其他測試都是這種）。
+#[test]
+fn a_registered_mainline_is_found_by_old_code_then_project_then_name() {
+    let lines = [
+        json!({"id": "P900", "kind": "plan", "stream": "s", "title": "chore: 效能主線"}),
+        json!({"id": "P800", "kind": "plan", "stream": "s", "title": "chore: 影像主線"}),
+        json!({"id": "P700", "kind": "plan", "stream": "s", "title": "chore: 沒登記主線"}),
+        json!({"id": "T901", "parent": "P900"}),
+        json!({"id": "T902", "parent": "P800", "repo": "shop", "kind": "code", "state": "planned"}),
+        json!({"id": "T903", "parent": "P800"}),
+        json!({"id": "T904", "parent": "P700"}),
+        json!({"id": "T905"}),
+        json!({"id": "T906", "repo": "api"}),
+    ];
+    let mut k = known();
+    project(&mut k, "api", None, passed());
+    k.any_line = true;
+    k.olds.insert("P900".into(), "vfa 主線".into());
+    k.lines.insert("shop".into(), "店內主線".into());
+    for name in ["vfa 主線", "店內主線", "影像主線"] {
+        k.names.insert(name.into(), name.into());
+    }
+    let p = plan(&lines, &k);
+    let stream = |id: &str| row(&p, id).stream.clone();
+    assert_eq!(stream("T901").as_deref(), Some("vfa 主線"));
+    // 專案對得到的先用專案，名字對得到的排在後面。
+    assert_eq!(stream("T902").as_deref(), Some("店內主線"));
+    assert_eq!(stream("T903").as_deref(), Some("影像主線"));
+    assert!(row(&p, "T901").about.contains("原本的主線：P900 效能主線"));
+    let no = |top: Option<(&str, &str)>, project: &str| Stay::NoMainline {
+        top: top.map(|(c, n)| (c.to_string(), n.to_string())),
+        project: project.to_string(),
+    };
+    assert_eq!(
+        stay(&p, "T904"),
+        &no(Some(("P700", "沒登記主線")), "不分專案")
+    );
+    assert_eq!(stay(&p, "T905"), &no(None, "不分專案"));
+    assert_eq!(stay(&p, "T906"), &no(None, "api"));
+    assert_eq!(stay(&p, "P900"), &Stay::MainlineIs(Some("vfa 主線".into())));
+    assert_eq!(stay(&p, "P800"), &Stay::MainlineIs(Some("影像主線".into())));
+    assert_eq!(stay(&p, "P700"), &Stay::MainlineIs(None));
+
+    // 舊代號改指別條：主線欄變了，碼也變。
+    let mut other = k.clone();
+    other.olds.insert("P900".into(), "店內主線".into());
+    let q = plan(&lines, &other);
+    assert_eq!(row(&q, "T901").stream.as_deref(), Some("店內主線"));
+    assert_ne!(p.code, q.code);
 }

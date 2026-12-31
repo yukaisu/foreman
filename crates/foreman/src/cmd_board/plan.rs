@@ -1,8 +1,12 @@
 //! 決定舊看板上每一條怎麼處理：搬不搬、照哪張步驟表、放哪、等誰、說明寫什麼。
 //! 不碰磁碟與資料檔：看板（`read`）、資料檔那邊的現況（`Known`）、現在幾點都由呼叫的一方給。
 //!
-//! 「看過的那張表」算成一串碼（`code`）：只由看板、`--no-repo`、`--keep` 與「搬不搬得了」算，不放 foreman 的編號、
-//! 搬過沒、現在幾點，所以搬到一半再下同一句，碼不會變。
+//! 「看過的那張表」算成一串碼（`code`）：只由看板、`--no-repo`、`--keep`、「搬不搬得了」與每件掛哪條主線算，
+//! 不放 foreman 的編號、搬過沒、現在幾點，所以搬到一半再下同一句，碼不會變；登記了主線、主線欄變了，碼跟著變。
+//!
+//! 登記過主線的資料檔，每件照這個先後找主線（`stream_of`）：最上層那條的舊代號登記過就用它；不然看專案；
+//! 再不然看最上層那條的名字是不是登記過的名字或舊名字。都沒有的那件不搬、寫怎麼補，其他照搬：
+//! 不然要到寫的時候才被擋下，整批停在那一件。一條都沒登記過的照舊用最上層那條的標題。
 
 use super::read::{Board, Line, On, filled, present};
 use crate::cmd_job::args::{NotBefore, not_before};
@@ -49,6 +53,12 @@ pub struct Known {
     pub projects: BTreeMap<String, (Project, ProjectCheck)>,
     /// 舊代號 → 搬來的那件；整批退掉的不在裡面。
     pub moved: BTreeMap<String, Moved>,
+    /// 登記過的主線：舊看板代號 → 主線、專案 → 主線、名字與舊名字 → 主線。
+    pub olds: BTreeMap<String, String>,
+    pub lines: BTreeMap<String, String>,
+    pub names: BTreeMap<String, String>,
+    /// 有登記過任何一條主線。沒有的照舊：主線用最上層那條的標題，什麼都收。
+    pub any_line: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,8 +93,15 @@ pub struct Want {
 pub enum Stay {
     /// `--keep` 點名的。
     Kept,
-    /// 最上層的主線，變成底下每件的標籤。
+    /// 最上層的主線，變成底下每件的標籤（一條主線都還沒登記時）。
     Mainline(Option<String>),
+    /// 最上層的主線，登記過主線之後：現在算哪條（認不出來是 `None`）。
+    MainlineIs(Option<String>),
+    /// 看不出該掛哪條登記過的主線：最上層那條（舊代號, 原本的名字），沒有最上層時看專案。
+    NoMainline {
+        top: Option<(String, String)>,
+        project: String,
+    },
     /// 有對話正拿著它在做。
     Held,
     /// 有分支、工作資料夾或 PR。
@@ -270,6 +287,7 @@ struct Ready {
     work_type: Option<&'static str>,
     project: String,
     given: BTreeMap<String, Value>,
+    stream: Option<String>,
 }
 
 /// 由上往下看，第一個中的就是不搬的原因。`Ok(None)` 是沒寫專案、也沒給 `--no-repo`。
@@ -278,7 +296,10 @@ fn ready(line: &Line, board: &Board, known: &Known, want: &Want) -> Result<Optio
         return Err(Stay::Kept);
     }
     if let Some(stay) = stays(line, board) {
-        return Err(stay);
+        return Err(match stay {
+            Stay::Mainline(said) if known.any_line => Stay::MainlineIs(top_now(line, known, said)),
+            other => other,
+        });
     }
     let kind = line.kind.as_deref().unwrap_or_default();
     let state = line.state.as_deref().unwrap_or_default();
@@ -312,13 +333,49 @@ fn ready(line: &Line, board: &Board, known: &Known, want: &Want) -> Result<Optio
             });
         }
     }
+    let stream = stream_of(line, board, known, project)?;
     Ok(Some(Ready {
         table: name,
         word,
         work_type,
         project: project.to_string(),
         given,
+        stream,
     }))
+}
+
+/// 這件要掛的主線，先後見檔頭。一條都沒登記過時照舊看板最上層那條的標題。
+fn stream_of(
+    line: &Line,
+    board: &Board,
+    known: &Known,
+    project: &str,
+) -> Result<Option<String>, Stay> {
+    let top = mainline(line, &board.lines);
+    if !known.any_line {
+        return Ok(top.and_then(label));
+    }
+    let found = (top.and_then(|t| known.olds.get(&t.id)))
+        .or_else(|| known.lines.get(project))
+        .or_else(|| top.and_then(label).and_then(|l| known.names.get(&l)));
+    match found {
+        Some(name) => Ok(Some(name.clone())),
+        None => Err(Stay::NoMainline {
+            top: top.map(|t| {
+                (
+                    t.id.clone(),
+                    label(t).unwrap_or_else(|| t.title().to_string()),
+                )
+            }),
+            project: project.to_string(),
+        }),
+    }
+}
+
+/// 最上層那條自己現在算哪條登記過的主線：舊代號、再來名字。
+fn top_now(top: &Line, known: &Known, said: Option<String>) -> Option<String> {
+    let by_name = || said.and_then(|l| known.names.get(&l));
+    known.olds.get(&top.id).or_else(by_name).cloned()
 }
 
 /// 留在舊流程的那幾種；順序就是優先順序。
@@ -510,7 +567,7 @@ fn row(
         word: ready.word,
         work_type: ready.work_type,
         project: ready.project,
-        stream: top.and_then(label),
+        stream: ready.stream,
         given: ready.given,
         put,
         date: line.date().map(str::to_string),
@@ -541,7 +598,8 @@ fn code(
             _ if dated => "有日期".to_string(),
             other => format!("{other:?}"),
         };
-        let stream = mainline(line, &board.lines).and_then(label);
+        // 用寫進去的那條：代號改指別條時碼要跟著變，看過的表才不會被當成同一張。
+        let stream = r.stream.clone();
         let mut cells = vec![
             id.to_string(),
             line.title().to_string(),
@@ -597,6 +655,10 @@ fn about(line: &Line, top: Option<&Line>, deps: &Deps, board: &Board) -> String 
     )];
     if (line.proposal.as_ref()).is_some_and(|p| p.state.as_deref() == Some("open")) {
         out.push("proposal.md 是寫過的初步看法，還在等使用者回。".to_string());
+    }
+    if let Some(top) = top {
+        let name = label(top).unwrap_or_else(|| top.title().to_string());
+        out.push(format!("原本的主線：{} {name}", top.id));
     }
     if let Some(top) = top.filter(|t| t.notes.contains(&"notes.md")) {
         out.push(format!("主線定下的事：{}/notes.md", home(&top.id)));
