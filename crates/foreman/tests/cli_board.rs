@@ -387,7 +387,7 @@ fn import_writes_every_field_the_same_with_the_daemon_on_or_off() {
     assert_eq!(seen[0], seen[1]);
 }
 
-/// 登記過主線：最上層那條的舊代號登記過就掛它，不然看專案；看不出來的列在「不搬」寫怎麼補、其他照搬，補好再跑一次接著搬。
+/// 登記過主線：最上層那條的舊代號登記過就掛它，不然看專案，再不然看最上層那條的名字或舊名字；看不出來的列在「不搬」寫怎麼補、其他照搬，補好再跑一次接著搬。
 #[test]
 fn import_needs_a_mainline_for_each_line() {
     let s = site("line");
@@ -423,12 +423,25 @@ fn import_needs_a_mainline_for_each_line() {
     s.line(&json!({"id": "T912", "kind": "topic", "state": "idea", "parent": "P800", "title": "plan(x): 舊名底下的"}));
     s.line(&json!({"id": "P700", "kind": "plan", "state": "active", "stream": "x", "title": ""}));
     s.line(&json!({"id": "T913", "kind": "topic", "state": "idea", "parent": "P700", "title": "plan(x): 空白底下的"}));
+    s.line(&json!({"id": "T914", "kind": "topic", "state": "idea", "parent": "P700", "repo": "api", "title": "plan(x): 空白底下有專案的"}));
     let o = s.board("show", &[]);
-    let blank = "  T913  舊看板主線 P700 的標題空白：先在舊看板替它寫標題，再跑一次";
-    assert!(o.out.contains(blank), "{}", o.out);
+    let old =
+        "foreman mainline set <主線> --old 'P700=<替它取的名字>' --db <場地>/f.db 併進現有的一條";
+    let blank = format!("  T913  舊看板主線 P700 的標題空白：先 {old}，再跑一次");
+    assert!(o.out.contains(&blank), "{}", o.out);
+    let with = format!(
+        "  T914  舊看板主線 P700 的標題空白：先 {old}；或 foreman mainline set <主線> --project api --db <場地>/f.db，再跑一次"
+    );
+    assert!(o.out.contains(&with), "{}", o.out);
     set(&["新名主線", "--old", "P1=舊名主線"]);
     import();
     assert_eq!(s.live()["T912"].stream.as_deref(), Some("新名主線"));
+    // 只有舊代號對得上（標題空白、名字也是隨便取的）：照代號掛。
+    set(&["工具線", "--old", "P700=隨便取的"]);
+    import();
+    let live = s.live();
+    assert_eq!(live["T913"].stream.as_deref(), Some("工具線"));
+    assert_eq!(live["T914"].stream.as_deref(), Some("工具線"));
 
     set(&["商店主線", "--old", "P900=商店主線"]);
     let o = s.board("show", &[]);

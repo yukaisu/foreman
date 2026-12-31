@@ -440,18 +440,20 @@ fn stay_text(ctx: &Ctx, stay: &Stay) -> String {
         // 只講它自己：底下各件照自己的專案也可能掛別條，看表上那件的主線欄。
         Stay::MainlineIs(Some(name)) => format!("主線，登記成「{name}」"),
         Stay::MainlineIs(None) => "主線，還沒登記".to_string(),
-        // 標題空白：照抄 `--old P1=` 會被擋（名字不能空白），改請他補標題或登記專案。
+        // 標題空白：`--old P1=` 會被擋（名字不能空白），補法裡的名字留給他取；舊代號那層照代號找、不看名字。
+        // 「不分專案」登記不了（`mainline set` 不收），不另教登記專案。
         Stay::NoMainline {
             top: Some((code, name)),
             project,
         } if name.trim().is_empty() => {
-            // 「不分專案」登記不了（`mainline set` 不收），只剩補標題一條路。
+            let old = shell_word(&format!("{code}=<替它取的名字>"));
             let or = (project != NO_PROJECT).then(|| {
                 let fix = mainline_fix(project, |rest| ctx.mainline_cmd(rest));
-                format!("，或{}", fix.trim_start_matches('先'))
+                format!("；或{}", fix.trim_start_matches('先'))
             });
             format!(
-                "舊看板主線 {code} 的標題空白：先在舊看板替它寫標題{}，再跑一次",
+                "舊看板主線 {code} 的標題空白：先 {} 併進現有的一條{}，再跑一次",
+                ctx.mainline_cmd(&format!("set <主線> --old {old}")),
                 or.unwrap_or_default()
             )
         }
