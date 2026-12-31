@@ -110,7 +110,7 @@ fn the_same_topic_shows_the_old_text_and_nothing_is_kept() {
         "{out}"
     );
     assert!(
-        out.contains("C1024）。要換掉就在「寫回主線」後面加「（換掉舊的）」"),
+        out.contains("C1024）。要換掉就寫成「寫回主線「搜尋結果的庫存」（換掉舊的）：…」"),
         "{out}"
     );
     assert!(out.contains("；整份都沒有存"), "{out}");

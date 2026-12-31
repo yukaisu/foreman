@@ -5,14 +5,15 @@
 //! 最容易錯的是 AI 重寫自己寫錯的一條、他只收回一條裡的一半、改口之後又談定：除了逐例列舉，
 //! 最後一支隨機操作幾百組，拿一份照規則另外算的答案比。
 //!
-//! 邊界：真的資料檔與寫入的執行緒；沒有指令（`cli_settled.rs` 測）、沒有併進與重新開啟（`store_follow.rs` 測）。
+//! 邊界：真的資料檔與寫入的執行緒；沒有指令（`cli_settled.rs` 測）。併進只測算在哪條主線；交代過的跟著併進、重新開啟過去，
+//! 由接著做那一段的測試測。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
 mod web_store;
 
 use foreman::store::{
-    JobId, MainFact, SettledDone, SettledGo, SettledLine, SettledWrite, StoreError, Words,
+    JobId, MainFact, Move, SettledDone, SettledGo, SettledLine, SettledWrite, StoreError, Words,
     topic_key,
 };
 use foreman_core::said::{DROPPED, SETTLED, TALKING};
@@ -445,7 +446,10 @@ fn refused_writes_keep_nothing() {
         why.contains("已經有「搜尋結果的庫存」：顯示有幾本（"),
         "{why}"
     );
-    assert!(why.contains("加「（換掉舊的）」"), "{why}");
+    assert!(
+        why.contains("寫成「寫回主線「搜尋結果的庫存」（換掉舊的）：…」"),
+        "{why}"
+    );
 
     let why = d.refused(new, vec![main(&[1], "排序", "沒貨的排後面", true)]);
     assert!(
@@ -552,22 +556,86 @@ fn a_job_without_a_mainline_still_settles() {
     assert_eq!(d.shown("門市主線"), map(&[(STOCK, "只顯示有或沒有")]));
 }
 
+/// 把一件工作換到 `line`（`None` 是改成空白）。
+fn move_to(d: &Desk, job: JobId, line: Option<&str>) {
+    d.w.exec(
+        "UPDATE jobs SET stream = ?1, version = version + 1 WHERE id = ?2",
+        params![line, job],
+    );
+}
+
+/// 他在別處改口的那列，之後才補上或換到這條主線：只讓它當初換掉過的失效，
+/// 這條主線上別件寫的定案照樣查得到、照樣算交代完。
+#[test]
+fn a_recant_elsewhere_does_not_wipe_the_new_mainline() {
+    for from in [None, Some("門市主線")] {
+        let mut d = Desk::new(&format!("settled-move-recant-{}", from.is_some()));
+        let (old, _) = old_and_new(&mut d);
+        let moving = d.job("moving", from);
+        d.say(moving, 1, SETTLED);
+        d.settle(moving, vec![main(&[1], STOCK, "不顯示", false)]);
+        d.say(moving, 1, DROPPED);
+        move_to(&d, moving, Some(LINE));
+        assert_eq!(
+            d.shown(LINE),
+            map(&[(STOCK, "顯示有幾本")]),
+            "{from:?}：別處的改口不會蓋掉這條主線上的"
+        );
+        assert_eq!(
+            d.left(old),
+            Vec::<i64>::new(),
+            "{from:?}：寫回的那件照樣算交代完"
+        );
+    }
+}
+
+/// 在這條主線換掉別件的那列，他改口之後那件換去別條主線：被換掉的舊定案不會在這條跑回來。
+#[test]
+fn a_recanted_line_that_moves_away_does_not_bring_back_what_it_covered() {
+    let mut d = Desk::new("settled-move-away");
+    let (_, new) = old_and_new(&mut d);
+    d.say(new, 1, SETTLED);
+    d.settle(new, vec![main(&[1], STOCK, "只顯示有或沒有", true)]);
+    d.say(new, 1, DROPPED);
+    move_to(&d, new, Some("門市主線"));
+    assert_eq!(d.shown(LINE), map(&[]), "他不要的舊定案不會回來");
+    assert_eq!(d.shown("門市主線"), map(&[]));
+}
+
+/// 併進別件：主線空白的算進併進的那件的主線；自己有主線的照自己的；併進之後不能再在原本那件交代。
+#[test]
+fn a_merged_job_counts_where_it_belongs() {
+    let mut d = Desk::new("settled-merge");
+    let into = d.job("into", Some(LINE));
+    let blank = d.job("blank", None);
+    let own = d.job("own", Some("門市主線"));
+    for (job, what) in [(blank, "只顯示有或沒有"), (own, "顯示有幾本")] {
+        d.say(job, 1, SETTLED);
+        d.settle(job, vec![main(&[1], STOCK, what, false)]);
+        d.w.mv(job, Move::MergeInto { into });
+    }
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]));
+    assert_eq!(d.shown("門市主線"), map(&[(STOCK, "顯示有幾本")]));
+    let why = d.refused(blank, vec![here(&[1])]);
+    assert!(why.contains("這件已經換成"), "{why}");
+}
+
 /// 登記過的主線，用舊名字、舊代號查也查得到；工作上寫的是舊名字也算進那條。
 #[test]
 fn old_names_find_the_same_mainline() {
     let mut d = Desk::new("settled-olds");
-    let job = d.job("a", Some("P81"));
+    let job = d.job("a", Some("P9001"));
     d.w.put(
         "mainlines",
         serde_json::json!({"name": LINE, "created_at": 1}),
     );
     d.w.put(
         "mainline_olds",
-        serde_json::json!({"code": "P81", "label": "店內找書主線", "mainline": LINE}),
+        serde_json::json!({"code": "P9001", "label": "店內找書主線", "mainline": LINE}),
     );
     d.say(job, 1, SETTLED);
     d.settle(job, vec![main(&[1], STOCK, "只顯示有或沒有", false)]);
-    for name in [LINE, "P81", "店內找書主線"] {
+    for name in [LINE, "P9001", "店內找書主線"] {
         assert_eq!(d.shown(name), map(&[(STOCK, "只顯示有或沒有")]), "{name}");
     }
 }
@@ -647,6 +715,134 @@ impl Book {
     }
 }
 
+/// 那列引的話裡，他最晚說的時間。
+fn said_at(d: &Desk, row: i64) -> i64 {
+    let sql = "SELECT max(s.said_at) FROM settled_to t JOIN said_sorted s \
+         ON s.job_id = t.job_id AND s.seq = t.seq WHERE t.settled = ?1";
+    d.w.sql.query_row(sql, [row], |r| r.get(0)).unwrap()
+}
+
+fn key_of(d: &Desk, row: i64) -> String {
+    let sql = "SELECT key FROM mainline_settled WHERE id = ?1";
+    d.w.sql.query_row(sql, [row], |r| r.get(0)).unwrap()
+}
+
+/// 那一條現在的最後一列：（seq, 哪一種）。
+fn cur(d: &Desk, job: JobId, n: i64) -> Option<(i64, String)> {
+    let sql =
+        "SELECT seq, kind FROM said_sorted WHERE job_id = ?1 AND n = ?2 ORDER BY seq DESC LIMIT 1";
+    let row =
+        d.w.sql
+            .query_row(sql, params![job, n], |r| Ok((r.get(0)?, r.get(1)?)));
+    row.ok()
+}
+
+/// 這件說過的每一條，照編號。
+fn ns_of(d: &Desk, job: JobId) -> Vec<i64> {
+    let sql = "SELECT DISTINCT n FROM said_sorted WHERE job_id = ?1 ORDER BY n";
+    let mut stmt = d.w.sql.prepare(sql).unwrap();
+    stmt.query_map([job], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// 隨機一步：他對第幾條說一句。說之前那條還算交代完、寫回了主線的話，那列記成他改口，
+/// 同主題比它早寫、他說得不比它晚的都記成不能再算數。
+fn random_say(d: &Desk, r: &mut Rng, book: &mut Book, job: JobId) {
+    let n = i64::try_from(r.below(3)).unwrap() + 1;
+    let now = cur(d, job, n);
+    if now.as_ref().is_some_and(|(_, k)| k == DROPPED) {
+        return;
+    }
+    if let (Some((seq, _)), Some(c)) = (&now, book.last(job, n))
+        && let Some(row) = c.4
+        && c.3 == *seq
+    {
+        book.flag.insert(row);
+        let k = key_of(d, row);
+        let sql = "SELECT id FROM mainline_settled WHERE key = ?1 AND id < ?2";
+        let mut stmt = d.w.sql.prepare(sql).unwrap();
+        let older: Vec<i64> = (stmt.query_map(params![k, row], |r| r.get(0)).unwrap())
+            .map(Result::unwrap)
+            .collect();
+        let top = said_at(d, row);
+        book.ban
+            .extend(older.into_iter().filter(|m| said_at(d, *m) <= top));
+    }
+    let kind = match now {
+        None => SETTLED,
+        Some(_) => r.pick(&[SETTLED, SETTLED, TALKING, DROPPED]),
+    };
+    d.say(job, n, kind);
+}
+
+/// 隨機一步：挑這件幾條現在「定了」的，寫回甲或乙兩個主題之一，或只管這件；收不收都行。
+fn random_settle(d: &Desk, r: &mut Rng, book: &mut Book, job: JobId, topics: [&str; 2]) {
+    let mut ns: Vec<i64> = (ns_of(d, job).into_iter())
+        .filter(|n| cur(d, job, *n).is_some_and(|(_, k)| k == SETTLED))
+        .collect();
+    if ns.is_empty() {
+        return;
+    }
+    let keep = usize::try_from(r.below(ns.len() as u64)).unwrap() + 1;
+    while ns.len() > keep {
+        let at = usize::try_from(r.below(ns.len() as u64)).unwrap();
+        ns.remove(at);
+    }
+    let line = match r.chance(75) {
+        true => {
+            let topic = if r.chance(50) { topics[0] } else { topics[1] };
+            main(&ns, topic, "x", r.chance(60))
+        }
+        false => here(&ns),
+    };
+    let _ = d.write(job, vec![line]);
+    book.cites = Book::read(d);
+}
+
+/// 主線列出的現在算數的：沒被他改口、沒重寫過、沒被改口的那列蓋掉。
+fn check_shown(d: &Desk, book: &Book, line: &str, seed: u64) {
+    for f in d.facts(line) {
+        assert!(
+            !book.flag.contains(&f.id),
+            "種子 {seed}：他改口的那列列成算數的"
+        );
+        assert!(!book.rewritten(f.id), "種子 {seed}：重寫過的那列列成算數的");
+        assert!(
+            !book.ban.contains(&f.id),
+            "種子 {seed}：他不要的舊定案跑回來"
+        );
+    }
+}
+
+/// 一件的還沒交代跟另外算的一樣；都交代了的，主題要列得出來，或之後有他改口的同主題那列。
+fn check_left(d: &Desk, book: &Book, job: JobId, shown: &BTreeSet<String>, seed: u64) {
+    let mut want = Vec::new();
+    for n in ns_of(d, job) {
+        let (seq, kind) = cur(d, job, n).unwrap();
+        if kind != SETTLED {
+            continue;
+        }
+        let c = book.last(job, n);
+        let counts = c.is_some_and(|c| {
+            c.3 == seq
+                && c.4
+                    .is_none_or(|row| !book.flag.contains(&row) && !book.rewritten(row))
+        });
+        if !counts {
+            want.push(n);
+            continue;
+        }
+        if let Some(row) = c.and_then(|c| c.4) {
+            let k = key_of(d, row);
+            let why = book.flag.iter().any(|m| *m > row && key_of(d, *m) == k);
+            assert!(shown.contains(&k) || why, "種子 {seed}：交代了卻查不到 {k}");
+        }
+    }
+    assert_eq!(d.left(job), want, "種子 {seed}：還沒交代的不一樣");
+}
+
 /// 隨機說話、改分類、交代，每一步拿照規則另外算的答案比：被他改口的那列蓋掉、比它早寫的，不能列成現在算數的；
 /// 都交代了的主題要列得出來，或以前有過他改口的；還沒交代的跟另外算的一樣。種子固定，跑 200 組，每組 14 步。
 #[test]
@@ -659,122 +855,18 @@ fn random_steps_never_bring_back_what_he_took_back() {
         let (a, b) = (format!("甲{seed}"), format!("乙{seed}"));
         let jobs = [d.job_leak(&line), d.job_leak(&line)];
         let mut book = Book::default();
-        let at = |d: &Desk, row: i64| -> i64 {
-            let sql = "SELECT max(s.said_at) FROM settled_to t JOIN said_sorted s \
-                 ON s.job_id = t.job_id AND s.seq = t.seq WHERE t.settled = ?1";
-            d.w.sql.query_row(sql, [row], |r| r.get(0)).unwrap()
-        };
-        let key = |d: &Desk, row: i64| -> String {
-            let sql = "SELECT key FROM mainline_settled WHERE id = ?1";
-            d.w.sql.query_row(sql, [row], |r| r.get(0)).unwrap()
-        };
-        let cur = |d: &Desk, job: JobId, n: i64| -> Option<(i64, String)> {
-            let sql = "SELECT seq, kind FROM said_sorted WHERE job_id = ?1 AND n = ?2 ORDER BY seq DESC LIMIT 1";
-            let row =
-                d.w.sql
-                    .query_row(sql, params![job, n], |r| Ok((r.get(0)?, r.get(1)?)));
-            row.ok()
-        };
         for _ in 0..14 {
             let job = r.pick(&jobs);
             if r.chance(45) {
-                let n = i64::try_from(r.below(3)).unwrap() + 1;
-                let now = cur(&d, job, n);
-                if now.as_ref().is_some_and(|(_, k)| k == DROPPED) {
-                    continue;
-                }
-                if let (Some((seq, _)), Some(c)) = (&now, book.last(job, n))
-                    && let Some(row) = c.4
-                    && c.3 == *seq
-                {
-                    book.flag.insert(row);
-                    let k = key(&d, row);
-                    let sql = "SELECT id FROM mainline_settled WHERE key = ?1 AND id < ?2";
-                    let mut stmt = d.w.sql.prepare(sql).unwrap();
-                    let older: Vec<i64> = (stmt.query_map(params![k, row], |r| r.get(0)).unwrap())
-                        .map(Result::unwrap)
-                        .collect();
-                    let top = at(&d, row);
-                    book.ban
-                        .extend(older.into_iter().filter(|m| at(&d, *m) <= top));
-                }
-                let kind = match now {
-                    None => SETTLED,
-                    Some(_) => r.pick(&[SETTLED, SETTLED, TALKING, DROPPED]),
-                };
-                d.say(job, n, kind);
+                random_say(&d, &mut r, &mut book, job);
             } else {
-                let sql = "SELECT DISTINCT n FROM said_sorted WHERE job_id = ?1 ORDER BY n";
-                let mut stmt = d.w.sql.prepare(sql).unwrap();
-                let all: Vec<i64> = stmt
-                    .query_map([job], |r| r.get(0))
-                    .unwrap()
-                    .map(Result::unwrap)
-                    .collect();
-                let mut ns: Vec<i64> = (all.into_iter())
-                    .filter(|n| cur(&d, job, *n).is_some_and(|(_, k)| k == SETTLED))
-                    .collect();
-                if ns.is_empty() {
-                    continue;
-                }
-                let keep = usize::try_from(r.below(ns.len() as u64)).unwrap() + 1;
-                while ns.len() > keep {
-                    let at = usize::try_from(r.below(ns.len() as u64)).unwrap();
-                    ns.remove(at);
-                }
-                let line = match r.chance(75) {
-                    true => main(&ns, if r.chance(50) { &a } else { &b }, "x", r.chance(60)),
-                    false => here(&ns),
-                };
-                let _ = d.write(job, vec![line]);
-                book.cites = Book::read(&d);
+                random_settle(&d, &mut r, &mut book, job, [&a, &b]);
             }
-            // 現在算數的：沒被他改口、沒重寫過、沒被改口的那列蓋掉。
-            for f in d.facts(&line) {
-                assert!(
-                    !book.flag.contains(&f.id),
-                    "種子 {seed}：他改口的那列列成算數的"
-                );
-                assert!(!book.rewritten(f.id), "種子 {seed}：重寫過的那列列成算數的");
-                assert!(
-                    !book.ban.contains(&f.id),
-                    "種子 {seed}：他不要的舊定案跑回來"
-                );
-            }
+            check_shown(&d, &book, &line, seed);
             let shown: BTreeSet<String> =
                 d.facts(&line).iter().map(|f| topic_key(&f.topic)).collect();
             for job in jobs {
-                let mut want = Vec::new();
-                let sql = "SELECT DISTINCT n FROM said_sorted WHERE job_id = ?1 ORDER BY n";
-                let mut stmt = d.w.sql.prepare(sql).unwrap();
-                let all: Vec<i64> = stmt
-                    .query_map([job], |r| r.get(0))
-                    .unwrap()
-                    .map(Result::unwrap)
-                    .collect();
-                for n in all {
-                    let (seq, kind) = cur(&d, job, n).unwrap();
-                    if kind != SETTLED {
-                        continue;
-                    }
-                    let c = book.last(job, n);
-                    let counts = c.is_some_and(|c| {
-                        c.3 == seq
-                            && c.4
-                                .is_none_or(|row| !book.flag.contains(&row) && !book.rewritten(row))
-                    });
-                    if !counts {
-                        want.push(n);
-                        continue;
-                    }
-                    // 都交代了：主題要列得出來，或之後有他改口的同主題那列。
-                    if let Some(row) = c.and_then(|c| c.4) {
-                        let k = key(&d, row);
-                        let why = book.flag.iter().any(|m| *m > row && key(&d, *m) == k);
-                        assert!(shown.contains(&k) || why, "種子 {seed}：交代了卻查不到 {k}");
-                    }
-                }
-                assert_eq!(d.left(job), want, "種子 {seed}：還沒交代的不一樣");
+                check_left(&d, &book, job, &shown, seed);
                 checked += 1;
             }
         }

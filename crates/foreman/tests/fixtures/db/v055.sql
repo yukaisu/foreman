@@ -189,6 +189,6 @@ INSERT INTO "said_sorted" ("job_id", "seq", "n", "kind", "gist", "quote", "src",
 INSERT INTO "mainlines" ("name", "created_at") VALUES ('書店', 2);
 INSERT INTO "mainline_projects" ("project", "mainline") VALUES ('p', '書店');
 INSERT INTO "mainline_olds" ("code", "label", "mainline") VALUES ('P1', '書店主線', '書店');
-INSERT INTO "mainline_settled" ("id", "job_id", "topic", "key", "body", "at") VALUES (1, 5, '手機版', '手機版', '先做手機版', 4);
+INSERT INTO "mainline_settled" ("id", "job_id", "topic", "key", "body", "at", "over") VALUES (1, 5, '手機版', '手機版', '先做手機版', 4, NULL);
 INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VALUES (1, 5, 1, 1, 1, NULL, 4);
 INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VALUES (2, 5, 1, 1, NULL, '只有這件', 5);

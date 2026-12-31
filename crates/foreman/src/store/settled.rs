@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 主題、內容、理由最多幾個字。內容照完成條件一條的上限；理由只要說得出為什麼只管這件。
+/// 只管 AI 用指令寫的；把舊看板定過的事搬進來時不套這幾個上限（那邊最長一條三千多字），由搬的那一步自己定。
 pub const TOPIC_MAX: usize = 40;
 pub const BODY_MAX: usize = 500;
 pub const WHY_MAX: usize = 200;
@@ -338,27 +339,52 @@ fn past(conn: &Connection, scope: &Scope, key: &str, skip: &[i64]) -> Result<Vec
     Ok(out)
 }
 
-/// 這個主題現在算數的那列；沒有是 `None`。照他說的時間由晚到早看：最晚那列站得住就是它；
-/// 是他改口的，比它早寫的都丟掉再看剩下的（他說不要了，不代表要回到舊的，但也蓋不掉之後才寫的）。
+/// 這個主題現在算數的那列；沒有是 `None`。照他說的時間由晚到早看，第一列站得住的就是它。
+/// 被他改口的那列換掉過的（`covered`）先拿掉：他說不要了，不代表要回到舊的；
+/// 但只拿掉它真的換掉過的，蓋不掉之後才寫的，也蓋不掉工作換主線之後新主線上別件寫的。
 fn now(
     conn: &Connection,
     scope: &Scope,
     key: &str,
     skip: &[i64],
 ) -> Result<Option<i64>, StoreError> {
+    let gone = covered(conn, key, skip)?;
     let mut rows = Vec::new();
     for id in past(conn, scope, key, skip)? {
-        rows.push((said_at(conn, id)?, id));
+        if !gone.contains(&id) {
+            rows.push((said_at(conn, id)?, id));
+        }
     }
     rows.sort_unstable_by(|a, b| b.cmp(a));
-    while !rows.is_empty() {
-        let (_, top) = rows.remove(0);
-        if !recanted(conn, top)? {
-            return Ok(Some(top));
+    for (_, id) in rows {
+        if !recanted(conn, id)? {
+            return Ok(Some(id));
         }
-        rows.retain(|(_, id)| *id > top);
     }
     Ok(None)
+}
+
+/// 這個主題裡，被他改口的那幾列寫入當下換掉的列，再一路往前追它們換掉的。
+/// 不分現在算在哪條主線：寫的那件之後換了主線，他不要的舊定案也不會在原本那條跑回來。
+fn covered(conn: &Connection, key: &str, skip: &[i64]) -> Result<BTreeSet<i64>, StoreError> {
+    let sql = "SELECT id, over FROM mainline_settled WHERE key = ?1";
+    let mut stmt = conn.prepare(sql)?;
+    let all = stmt.query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let over: BTreeMap<i64, Option<i64>> = all.collect::<Result<_, _>>()?;
+    let mut out = BTreeSet::new();
+    for &id in over.keys() {
+        if skip.contains(&id) || !recanted(conn, id)? {
+            continue;
+        }
+        let mut at = over.get(&id).copied().flatten();
+        while let Some(o) = at {
+            if !out.insert(o) {
+                break;
+            }
+            at = over.get(&o).copied().flatten();
+        }
+    }
+    Ok(out)
 }
 
 /// 一列的內容；`olds` 留空。
@@ -463,7 +489,7 @@ fn refuse<T>(line: usize, why: String) -> Result<T, StoreError> {
 }
 
 /// 核對並存下一份交代。檢查與寫入都在這一筆交易裡、由這支依序叫（檔頭）：
-/// 先逐行核對、再整份寫進去、再拿新寫的跟其餘的比，有一處不收就整筆不 commit。
+/// 先逐行核對、再整份寫進去、再拿新寫的跟其餘的比並記下換掉了哪列，有一處不收就整筆不 commit。
 pub(in crate::store) fn write_settled(
     conn: &mut Connection,
     now_ms: Millis,
@@ -488,7 +514,7 @@ pub(in crate::store) fn write_settled(
     let scope = scope_of(&tx, job)?;
     let touched = check_lines(&tx, job, &w.lines)?;
     let put = insert_lines(&tx, job, now_ms, &w.lines)?;
-    check_against_others(&tx, &scope, &put.new)?;
+    cover_older(&tx, &scope, &put.new)?;
     let lost = topics_left_empty(&tx, &scope, &touched)?;
     let left = left(&tx, job)?.len();
     tx.commit()?;
@@ -591,8 +617,8 @@ fn insert_lines<'a>(
 }
 
 /// 拿新寫的每一列跟這份以外的比：同主題已有定案要寫「（換掉舊的）」、不能拿較早說的換較晚說的、
-/// 寫了換掉卻沒有那個主題多半是打錯。
-fn check_against_others(
+/// 寫了換掉卻沒有那個主題多半是打錯。收的話把換掉的那列記進 `over`，他之後改口時只讓它失效（`covered`）。
+fn cover_older(
     conn: &Connection,
     scope: &Scope,
     new: &[(i64, &SettledLine)],
@@ -614,9 +640,10 @@ fn check_against_others(
                 return refuse(
                     l.line,
                     format!(
-                        "：{place}已經有「{}」：{}。要換掉就在「寫回主線」後面加「（換掉舊的）」，還算數的部分自己抄進去；不是同一件事就換個主題",
+                        "：{place}已經有「{}」：{}。要換掉就寫成「寫回主線「{}」（換掉舊的）：…」，還算數的部分自己抄進去；不是同一件事就換個主題",
                         old.topic,
-                        old.shown()
+                        old.shown(),
+                        topic.trim()
                     ),
                 );
             }
@@ -641,6 +668,10 @@ fn check_against_others(
                 );
             }
             _ => {}
+        }
+        if let Some(old) = old {
+            let sql = "UPDATE mainline_settled SET over = ?1 WHERE id = ?2";
+            conn.execute(sql, params![old, row])?;
         }
     }
     Ok(())
