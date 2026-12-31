@@ -3357,6 +3357,15 @@ fn a_condition_left_open_by_the_ci_step_is_answered_by_the_merge() {
         .map(|o| o.workspace.unwrap().github.unwrap().waiting.is_some())
         .collect();
     assert_eq!(carried, [true], "合併那格的派工單沒帶還沒答的條件");
+    // 審程式的 AI 也知道測試留給 GitHub：題目叫它 place 都填 github，交回時填 local 的站不住（`proof.rs`）。
+    let runs = std::fs::read_dir(foreman::cmd_run::runs_dir(&r.db)).unwrap();
+    let told: Vec<Vec<String>> = runs
+        .filter_map(|d| read_order(&d.unwrap().path()).ok().flatten())
+        .filter(|o| o.step_name == "review")
+        .map(|o| o.only_checks.unwrap().left)
+        .collect();
+    let left = vec!["test".to_string(), "rust (1)".to_string()];
+    assert_eq!(told, [left], "審程式那格的派工單沒帶留給 GitHub 的關");
     let reader = Reader::open(&r.db).unwrap();
     let panel = data::panel(&reader, Ask::Job(job), cmd_job::now()).unwrap();
     let items = &panel["panel"]["criteria"]["items"];

@@ -577,6 +577,10 @@ pub struct OnlyChecks {
     /// 動到了：這台電腦跑的是主分支那版，條件點名的指令不能算它跑到。
     #[serde(default)]
     pub script_changed: bool,
+    /// 最近一次跑檢查留給 GitHub 跑的關名（`Reader::left_to_github`）：有的話這台電腦只查了排版和語法，
+    /// 條件點名的指令不能算這台跑到，place 都要填 github。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
 }
 
 /// 程式已經查過、算達到的一條完成條件：第幾條（從 0 算）與程式寫的證據。

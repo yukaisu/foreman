@@ -2362,6 +2362,12 @@ fn only_checks_text(only: &OnlyChecks) -> String {
     if only.script_changed {
         text.push_str("這次改了檢查腳本，這台電腦跑的是主分支那版，place 不能填 local。\n");
     }
+    if !only.left.is_empty() {
+        text.push_str(&format!(
+            "這個專案的測試留給 GitHub 跑（{}），這台電腦只查了排版和語法：每個指令的 place 都填 github。\n",
+            only.left.join("、")
+        ));
+    }
     text
 }
 

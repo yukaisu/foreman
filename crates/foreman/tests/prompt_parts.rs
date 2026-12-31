@@ -1786,6 +1786,7 @@ fn the_mark_is_explained_only_where_the_ci_step_can_answer() {
         o.only_checks = Some(foreman::worker::message::OnlyChecks {
             script: Some("scripts/checks.sh".to_string()),
             script_changed: changed,
+            left: Vec::new(),
         });
         let text = prompt_text(&o);
         has(&text, &["登記的檢查腳本是 scripts/checks.sh"]);
@@ -1795,7 +1796,21 @@ fn the_mark_is_explained_only_where_the_ci_step_can_answer() {
             &["會不會照這次改到的檔挑測試", "你自己跑過，寫在 rest"],
         );
         assert_eq!(text.contains("這次改了檢查腳本"), changed, "{text}");
+        assert!(!text.contains("測試留給 GitHub 跑"), "{text}");
     }
+    // 最近一次跑檢查留了關給 GitHub：叫它每個指令都填 github，列得出是哪幾關。
+    o.only_checks = Some(foreman::worker::message::OnlyChecks {
+        script: Some("scripts/checks.sh".to_string()),
+        script_changed: false,
+        left: vec!["test".to_string(), "rust (1)".to_string()],
+    });
+    has(
+        &prompt_text(&o),
+        &[
+            "這個專案的測試留給 GitHub 跑（test、rust (1)）",
+            "每個指令的 place 都填 github",
+        ],
+    );
 }
 
 /// 一般工作（交接也逐條判）與小修（不逐條判）的交接，題目都列程式查過、算達到的是哪幾條與證據；沒查過的沒有這一段。

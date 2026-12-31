@@ -1676,6 +1676,7 @@ impl<V: Services> Watcher<V> {
                         .and_then(|p| p.checks),
                     // 舊的檢查結果沒記有沒有動到腳本：當成動到了。
                     script_changed: last.is_some_and(|c| c.script_changed.unwrap_or(true)),
+                    left: self.reader.left_to_github(job).map_err(later)?,
                 })
             } else {
                 None
