@@ -154,6 +154,8 @@ mod github_no_machine;
 mod github_only_checks;
 #[path = "../github_others.rs"]
 mod github_others;
+#[path = "../github_random.rs"]
+mod github_random;
 #[path = "../github_red_log.rs"]
 mod github_red_log;
 #[path = "../github_refused.rs"]
