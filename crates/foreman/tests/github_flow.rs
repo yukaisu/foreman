@@ -3576,3 +3576,53 @@ fn a_new_push_makes_the_red_version_old_even_when_the_pr_text_is_refused() {
     let p = prompt_text(refused);
     assert!(p.contains(&told), "{p}");
 }
+
+/// 第一版沒過 → 推第二版 → 第二版在 GitHub 上過了 → 審程式退回：寫程式那格的題目寫最新一版過了、第一版是舊的、不用再修。
+/// 這裡寫程式那格是測試演的、不經過真的工人，所以等整件停下之後，才從執行資料夾讀回派工單、照工人的做法叫 `ci_now::fill`
+/// 問假 GitHub（工人真的在 AI 起來之前叫、題目真的寫進去的在 `ci_in_prompt.rs`）。拿那句說的版本跟哪一版比，由那邊的表格測試抓。
+#[test]
+fn after_a_newer_version_passed_the_old_failure_is_marked_old() {
+    use foreman::engine::program::github::ci_now::fill;
+    use foreman::worker::run::prompt_text;
+    let mut r = Rig::new("ghf-log-passed");
+    let review = "[[step]]\nid = \"review\"\nkind = \"ai\"\nprompt = \"p/review.md\"\ngives = [\"review\"]\n\
+                  on_fail = { back_to = \"implement\", max = 1 }\n\n";
+    let wait = "[[step]]\nid = \"wait-ci\"";
+    let table = flow_table("合併後看一下").replace(wait, &format!("{review}{wait}"));
+    std::fs::write(r.site.dir.join("red-with-log"), "1").unwrap();
+    let job = r.open_with(snap_of(&table));
+    let (step, _) = r.stopped(job);
+    assert_eq!(step, "review");
+    let runs = Reader::open(&r.db).unwrap().runs(job).unwrap();
+    let mut orders: Vec<Order> = (runs.iter())
+        .filter_map(|row| {
+            read_order(&run_dir(&foreman::cmd_run::runs_dir(&r.db), job, row.run)).unwrap()
+        })
+        .filter(|o| o.step_name == "implement")
+        .collect();
+    let mut last = orders.pop().expect("實作做過");
+    let ci = last
+        .brief
+        .as_ref()
+        .and_then(|b| b.ci.clone())
+        .expect("退回原因有那句");
+    assert_ne!(ci.said, ci.head, "審程式退回時已經推了新的一版");
+    assert!(ci.log.is_some(), "第一版的紀錄存下來了");
+    let (number, _, now, _) = r.pr(job);
+    let asked = fill(&mut last).expect("有那句就問");
+    assert!(asked.starts_with("問過 GitHub（"), "{asked}");
+    let p = prompt_text(&last);
+    for part in [
+        format!(
+            "開始前剛問過 GitHub：PR #{number} 現在是 {}，檢查都過了。",
+            &now[..7]
+        ),
+        format!(
+            "版本 {} 是舊的一版，它在 GitHub 上沒過的地方已經不用再修；退回原因裡有別的意見就照那些改。",
+            ci.said
+        ),
+    ] {
+        assert!(p.contains(&part), "少了「{part}」：{p}");
+    }
+    assert!(!p.contains("先看沒過的是不是這次改壞的"), "{p}");
+}

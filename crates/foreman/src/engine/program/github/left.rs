@@ -14,18 +14,23 @@
 //! `since` 由叫的一方給：這一版從哪一刻開始等；給 0 是不用等（例如同樣的內容剛在這台電腦沒過）。
 //! 名單是空的（沒留東西給 GitHub、舊的派工單）就原樣交回。只看清單、不問 GitHub。
 
-use super::Ctx;
 use super::wait_ci::{Ci, name, word};
 use crate::worker::run::now_ms;
 use serde_json::Value;
+use std::time::Duration;
 
-/// 見檔頭。
-pub(super) fn check(ctx: &Ctx, rows: &[Value], since: i64, ci: Ci) -> Ci {
-    let left = &ctx.gh_order.left;
+/// 見檔頭。`left` 是留給 GitHub 的關名（派工單的 `left`），`no_checks` 是等多久算沒跑。
+pub(super) fn check(
+    left: &[String],
+    no_checks: Duration,
+    rows: &[Value],
+    since: i64,
+    ci: Ci,
+) -> Ci {
     if left.is_empty() {
         return ci;
     }
-    let limit = i64::try_from(ctx.no_checks.as_millis()).unwrap_or(i64::MAX);
+    let limit = i64::try_from(no_checks.as_millis()).unwrap_or(i64::MAX);
     let due = now_ms().saturating_sub(since) >= limit;
     let not_passed = || -> Vec<String> {
         (left.iter())
@@ -60,7 +65,7 @@ pub(super) fn check(ctx: &Ctx, rows: &[Value], since: i64, ci: Ci) -> Ci {
                 Ci::NotRun(names)
             }
         }
-        Ci::Nothing if due => Ci::NotRun(left.clone()),
+        Ci::Nothing if due => Ci::NotRun(left.to_vec()),
         other => other,
     }
 }

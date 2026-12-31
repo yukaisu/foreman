@@ -19,6 +19,7 @@
 
 use super::wait_ci::{Ci, Flows, Newer, Off, judge, judge_except, name, newer, place, word};
 use super::{Ctx, Step, broken, gh_json, left};
+use crate::github::gh::Gh;
 use crate::guard::prints::AGAIN;
 use serde_json::Value;
 use std::collections::btree_map::Entry;
@@ -85,18 +86,30 @@ pub(super) fn settle(
     since: i64,
     known: &mut Known,
 ) -> Result<Ci, Step> {
+    let ci = settle_by(&ctx.gh, rows, at, known)?;
+    // 留給 GitHub 的那幾關要真的綠；拿掉這行，tests/github_left.rs 會紅。
+    Ok(left::check(
+        &ctx.gh_order.left,
+        ctx.no_checks,
+        rows,
+        since,
+        ci,
+    ))
+}
+
+/// 同 `settle` 的前半（沒開機器那段），只要 `gh`：工人在 AI 起來之前問最新狀態用（`ci_now.rs`），判法同一份。
+pub(super) fn settle_by(gh: &Gh, rows: &[Value], at: &str, known: &mut Known) -> Result<Ci, Step> {
     let had = known.has_off(at);
-    let mut ci = settle_once(ctx, rows, at, known)?;
+    let ci = settle_once(gh, rows, at, known)?;
     if had && matches!(ci, Ci::NotStarted(_)) {
         known.forget_off(at);
-        ci = settle_once(ctx, rows, at, known)?;
+        return settle_once(gh, rows, at, known);
     }
-    // 留給 GitHub 的那幾關要真的綠；拿掉這行，tests/github_left.rs 會紅。
-    Ok(left::check(ctx, rows, since, ci))
+    Ok(ci)
 }
 
 /// `judge` 沒判紅就原樣交回，不多問 GitHub；判紅才逐關問，把沒開機器的拿掉再判一次。
-fn settle_once(ctx: &Ctx, rows: &[Value], at: &str, known: &mut Known) -> Result<Ci, Step> {
+fn settle_once(gh: &Gh, rows: &[Value], at: &str, known: &mut Known) -> Result<Ci, Step> {
     let seen = judge(rows);
     if !matches!(seen, Ci::Red(_)) {
         return Ok(seen);
@@ -108,9 +121,9 @@ fn settle_once(ctx: &Ctx, rows: &[Value], at: &str, known: &mut Known) -> Result
     let (mut said, mut waiting) = (None::<String>, false);
     // 已經有一關真的紅也問完：原因只列真的紅的。
     for (i, r) in rows.iter().enumerate() {
-        let asked = ask(ctx, r, at, &mut runs, &mut now.jobs)?;
+        let asked = ask(gh, r, at, &mut runs, &mut now.jobs)?;
         if !matches!(asked, Asked::Red) || word(r) == "CANCELLED" {
-            learn_flows(ctx, rows, r, &mut now.flows)?;
+            learn_flows(gh, rows, r, &mut now.flows)?;
         }
         if matches!(asked, Asked::Red) {
             continue;
@@ -147,10 +160,10 @@ fn settle_once(ctx: &Ctx, rows: &[Value], at: &str, known: &mut Known) -> Result
 }
 
 /// 清單上有比這一列新、設定檔名稱一樣的輪時，問清楚各是哪一份設定檔。回應少了那一欄就不記，`newer` 照舊當成沒有較新的一輪。
-fn learn_flows(ctx: &Ctx, rows: &[Value], r: &Value, flows: &mut Flows) -> Result<(), Step> {
+fn learn_flows(gh: &Gh, rows: &[Value], r: &Value, flows: &mut Flows) -> Result<(), Step> {
     let run_of = |x: &Value| {
         place(x)
-            .filter(|(repo, ..)| repo.eq_ignore_ascii_case(ctx.gh.repo()))
+            .filter(|(repo, ..)| repo.eq_ignore_ascii_case(gh.repo()))
             .map(|(_, run, _)| run)
     };
     let Some(mine) = run_of(r) else {
@@ -165,7 +178,7 @@ fn learn_flows(ctx: &Ctx, rows: &[Value], r: &Value, flows: &mut Flows) -> Resul
     }
     for run in runs {
         if let Entry::Vacant(new) = flows.entry(run) {
-            let v = gh_json(ctx.gh.api(&format!("actions/runs/{run}")))?;
+            let v = gh_json(gh.api(&format!("actions/runs/{run}")))?;
             if let Some(id) = v["workflow_id"].as_u64() {
                 new.insert(id);
             }
@@ -176,7 +189,7 @@ fn learn_flows(ctx: &Ctx, rows: &[Value], r: &Value, flows: &mut Flows) -> Resul
 
 /// 這一關是哪一種。`runs` 是這次判讀裡問過的輪（一輪只問一次）。
 fn ask(
-    ctx: &Ctx,
+    gh: &Gh,
     r: &Value,
     at: &str,
     runs: &mut BTreeMap<u64, Value>,
@@ -185,7 +198,7 @@ fn ask(
     let Some((repo, run, job)) = place(r) else {
         return Ok(Asked::Red);
     };
-    if word(r) != "FAILURE" || !repo.eq_ignore_ascii_case(ctx.gh.repo()) {
+    if word(r) != "FAILURE" || !repo.eq_ignore_ascii_case(gh.repo()) {
         return Ok(Asked::Red);
     }
     let key = (at.to_string(), job);
@@ -196,12 +209,12 @@ fn ask(
         Entry::Occupied(had) => had.into_mut(),
         Entry::Vacant(new) => {
             let path = format!("actions/runs/{run}/jobs?filter=all&per_page=100");
-            new.insert(gh_json(ctx.gh.api(&path))?)
+            new.insert(gh_json(gh.api(&path))?)
         }
     };
     let asked = match look(jobs, job, at) {
         None => {
-            let notes = gh_json(ctx.gh.api(&format!("check-runs/{job}/annotations")))?;
+            let notes = gh_json(gh.api(&format!("check-runs/{job}/annotations")))?;
             match notes.as_array().map(Vec::as_slice) {
                 Some([one]) => one["message"]
                     .as_str()

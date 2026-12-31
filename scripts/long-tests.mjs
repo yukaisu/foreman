@@ -59,7 +59,7 @@ const TESTS = {
   checks_queue: [`${SRC}checks_queue.rs`, 'scripts/checks.sh', 'scripts/queue.sh', 'scripts/test-parallel.sh'],
   checks_script: [`${CORE}check_report.rs`, `${CORE}check_run.rs`, 'scripts/checks', 'scripts/queue.sh', 'scripts/long-tests.mjs', 'scripts/test-parallel.sh', 'scripts/web-check', 'scripts/web-dev.mjs', 'scripts/job-id.mjs'],
   ci_files: ['.github/workflows/', 'CLAUDE.md', 'README.md', 'scripts/checks.sh'],
-  ci_in_prompt: [`${SRC}engine/program/github/ci_log.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/run.rs`, 'tables/code-change.toml', 'tables/small-fix.toml'],
+  ci_in_prompt: [`${SRC}engine/program/github/ci_log.rs`, `${SRC}engine/program/github/ci_now.rs`, `${SRC}engine/program/github/left.rs`, `${SRC}engine/program/github/no_machine.rs`, `${SRC}github/fake.rs`, `${SRC}github/gh.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/run.rs`, `${SRC}worker/watch.rs`, 'tables/code-change.toml', 'tables/small-fix.toml'],
   ci_look: [`${SRC}engine/program/workspace/ci.rs`, `${SRC}scratch.rs`],
   claude_check: [`${SRC}claude_`, `${SRC}cmd_claude_check.rs`, `${SRC}guard/helpers.rs`, `${SRC}guard/rules.rs`, `${SRC}worker/claude`, `${SRC}worker/helpers.rs`, `${SRC}worker/launch.rs`],
   claude_keeper: [`${SRC}claude_keeper.rs`, `${SRC}claude_versions.rs`, `${SRC}cmd_claude_check.rs`],
