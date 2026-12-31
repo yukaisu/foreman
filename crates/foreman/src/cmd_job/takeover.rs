@@ -8,7 +8,7 @@
 use super::discuss::{exe, lines_plain, made};
 use super::said;
 use super::show::{finished_table, first_line, unreadable_line, unreadable_rest};
-use super::talk::{self, Panel};
+use super::talk::{self, Panel, SettledGuide};
 use super::text::{self, Steps, plain};
 use super::{Ctx, no_db, open_reader, report, shell_word};
 use crate::cmd_table::say;
@@ -17,8 +17,10 @@ use crate::store::codes::label;
 use crate::store::read::Reader;
 use crate::store::said::SaidOption;
 use crate::store::snap::QuestionRow;
+use crate::store::sorted::{Entry, short_quote};
 use crate::store::{
     By, JobId, LeftoverRow, Millis, Read, Readable, StoreError, Unreadable, WhichPlan, WillStop,
+    WrapUp,
 };
 use crate::taipei::{day_clock, month_day};
 use crate::typed::Talk;
@@ -48,10 +50,13 @@ pub fn run(ctx: &Ctx, job: JobId) -> u8 {
         Some(read) => {
             let side = snap.sides(&[job], super::now())?.remove(&job);
             let side = side.unwrap_or_default();
-            let panel = Panel::of(&read, &side);
+            let mut panel = Panel::of(&read, &side);
             match read {
                 Read::Unreadable(u) => Ok(Err(u)),
-                Read::Ok(r) => readable(ctx, &reader, &r, &side.questions, &panel).map(Ok),
+                Read::Ok(r) => {
+                    panel.settled = settled_guide(&reader, &r)?;
+                    readable(ctx, &reader, &r, &side.questions, &panel).map(Ok)
+                }
             }
         }
     });
@@ -63,6 +68,31 @@ pub fn run(ctx: &Ctx, job: JobId) -> u8 {
         Ok(Err(u)) => unreadable(ctx, &reader, &u).unwrap_or_else(|e| report(ctx, &e)),
         Err(e) => report(ctx, &e),
     }
+}
+
+/// 談定的事還差交代時要印的那段：停在收尾、`wrap_up` 是 `Settled`（沒交代的與還在談的都列），
+/// 或統籌工作還有沒交代的（只列沒交代的：按〔結束這件〕不看還在談）。其他是 `None`。
+fn settled_guide(reader: &Reader, r: &Readable) -> Result<Option<SettledGuide>, StoreError> {
+    let job = r.row.id;
+    let talking = match &r.wrap_up {
+        Some(WrapUp::Settled(_)) => reader.settled_talking(job)?,
+        _ if is_lead(r.table.as_ref()) && !talk::ended(r) => Vec::new(),
+        _ => return Ok(None),
+    };
+    let left = reader.settled_left(job)?;
+    if left.is_empty() && talking.is_empty() {
+        return Ok(None);
+    }
+    let each = |what: &str, e: &Entry| {
+        let (at, quote) = (month_day(e.said_at), short_quote(&e.quote));
+        format!("  - {what}：S{} {}（{at}「{quote}」）", e.n, plain(&e.gist))
+    };
+    let mut lines: Vec<String> = left.iter().map(|e| each("沒交代", e)).collect();
+    lines.extend(talking.iter().map(|e| each("還在談", e)));
+    Ok(Some(SettledGuide {
+        lines,
+        then: plain(&reader.settled_then(job)?),
+    }))
 }
 
 /// 狀態讀不出來的：只印得出存著的那幾欄，結束碼 1。
@@ -510,6 +540,8 @@ fn guide(
         }
         if is_lead(table) {
             parts.push("lead");
+            // 統籌還有沒交代的：按〔結束這件〕會被擋，先補。
+            parts.extend(panel.settled.as_ref().map(|_| "wrap-settled"));
         }
         let goes = may_go(row.place, row.started);
         if !goes {
@@ -520,6 +552,10 @@ fn guide(
             // 沒在做的，面板上沒有等他按的那張卡：先開始才會出現。
             _ if !goes && (all_done || matches!(status, Status::WaitingYou { .. })) => {
                 parts.push("shelved-card");
+                // 不在本週、停在收尾還差交代的：交代不用等那張卡，貼了接手照樣補。
+                if !is_lead(table) {
+                    parts.extend(panel.settled.as_ref().map(|_| "wrap-settled"));
+                }
                 if panel.conclusion.is_some() && row.place == Place::Paused {
                     parts.push("conclusion-paused");
                 }
@@ -527,6 +563,7 @@ fn guide(
             _ if asked => parts.push("choose"),
             _ if all_done => parts.push("all-done"),
             Status::WaitingYou { step, why, .. } => match why {
+                Why::WrapUp if panel.settled.is_some() => parts.push("wrap-settled"),
                 Why::WrapUp => parts.push("wrap"),
                 Why::Gate if panel.conclusion.is_some() => {
                     let seen = panel.conclusion.as_ref().is_some_and(|c| c.seen.is_some());
@@ -677,7 +714,13 @@ fn guide(
         ),
         None => Default::default(),
     };
-    text.replace("{job}", job.trim_end())
+    let (settled, then) = match &panel.settled {
+        Some(g) => (g.lines.join("\n"), g.then.as_str()),
+        None => Default::default(),
+    };
+    text.replace("{settled}", &settled)
+        .replace("{then}", then)
+        .replace("{job}", job.trim_end())
         .replace("{id}", &label(row.id, row.code.as_deref()))
         .replace("{seen}", &row.version.to_string())
         .replace("{fact}", fact)

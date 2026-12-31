@@ -595,10 +595,10 @@ fn waits_for(r: &Readable, side: &Side, heads: &BTreeMap<JobId, Head>, now: Mill
         let (_, until, job) = w.on.parts();
         return waiting_on(job.as_slice(), until, heads, now);
     }
-    let leftovers = match r.wrap_up {
+    let leftovers = match &r.wrap_up {
         Some(WrapUp::NoList) => Some(-1),
-        Some(WrapUp::Open(n)) if n > 0 => Some(n),
-        Some(WrapUp::Open(_)) | None => None,
+        Some(WrapUp::Open(n)) if *n > 0 => Some(*n),
+        Some(WrapUp::Open(_) | WrapUp::Settled(_)) | None => None,
     };
     if leftovers.is_some() {
         return json!({"jobs": [], "until": null, "leftovers": leftovers});

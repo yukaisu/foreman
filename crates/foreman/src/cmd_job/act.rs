@@ -287,7 +287,7 @@ fn now_at(ctx: &Ctx, job: JobId, applied: &Applied, steps: &Steps) -> String {
         _ => None,
     };
     match wrap_up {
-        Some(w) => text::row_status(status, Some(w), applied.place, applied.started, steps),
+        Some(w) => text::row_status(status, Some(&w), applied.place, applied.started, steps),
         None => text::status(status, steps),
     }
 }
@@ -296,7 +296,7 @@ fn now_at(ctx: &Ctx, job: JobId, applied: &Applied, steps: &Steps) -> String {
 fn refused_here(read: &Readable, steps: &Steps, what: &str) -> u8 {
     let row = &read.row;
     // 停在收尾的寫還有幾件；其他照停在哪寫（還沒開始的不寫「在等」，那是清單上的講法）。
-    let now = match read.wrap_up {
+    let now = match &read.wrap_up {
         Some(w) => text::row_status(&row.job.status, Some(w), row.place, row.started, steps),
         None => text::status(&row.job.status, steps),
     };

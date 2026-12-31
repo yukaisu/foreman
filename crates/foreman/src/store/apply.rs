@@ -1572,6 +1572,12 @@ fn write(
         if count > 0 && !unread {
             return Err(StoreError::LeftoversOpen { job, count });
         }
+        // 談定的事沒交代去處，不能結束；放棄不擋。拿掉 tests/store_settled.rs 會紅。
+        // 程式自己核准的（`pass_if_settled`）先問過 `wrap_up`，會走到這裡但不會被擋；沒先問的撞到會把整筆交易退掉。
+        let done = (c.state.as_ref()).is_some_and(|j| matches!(j.status, Status::Done));
+        if done && let Some(refused) = settled::holds(tx, job)? {
+            return Err(refused);
+        }
     }
     let state = c
         .state

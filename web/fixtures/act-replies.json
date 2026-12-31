@@ -18,7 +18,7 @@
     "web_version": "w-20261209-01",
     "upgrade_raw": null,
     "health": [],
-    "when_met": {"on": true, "ignore_pace": false, "held": 0, "pace": null}, "new_job": {"projects": [{"name": "findmybook", "why": null}], "types": ["feature", "fix"]},
+    "when_met": {"on": true, "ignore_pace": false, "held": 0, "pace": null}, "new_job": {"projects": [{"name": "findmybook", "why": null, "line": null}], "types": ["feature", "fix"], "mainlines": []},
     "accounts": [],
     "week": null,
     "standup": null,
@@ -339,7 +339,7 @@
     {
       "button": "B92",
       "job": null,
-      "sent": {"format": 4, "button": "B92", "action": "job_new", "job": null, "version": null, "check": null, "input": {"title": "書目頁加上封面", "purpose": "讀者認封面比認書名快", "project": "findmybook", "type": "fix", "parent": null, "start": false}},
+      "sent": {"format": 4, "button": "B92", "action": "job_new", "job": null, "version": null, "check": null, "input": {"title": "書目頁加上封面", "purpose": "讀者認封面比認書名快", "project": "findmybook", "stream": null, "type": "fix", "parent": null, "start": false}},
       "reply": {
         "format": 4,
         "ok": true,
