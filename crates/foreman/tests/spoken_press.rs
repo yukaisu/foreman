@@ -11,7 +11,7 @@
 mod store_common;
 mod web_store;
 
-use foreman::inbox::spoken::{From, press};
+use foreman::inbox::spoken::{From, press, refused as back_from_web};
 use foreman::inbox::wire::PressAsk;
 use foreman::store::codes::label;
 use foreman::store::read::Reader;
@@ -1026,4 +1026,30 @@ fn the_door_turns_away_everyone_but_the_front_tab_ai() {
             .any(|h| matches!(&h.note, Note::PressedForYou { said, .. } if said == "可以")),
         "{after:?}"
     );
+}
+
+/// 代按走網頁按鈕那段程式，回的不收換回資料檔的錯（`inbox/spoken.rs` 的 `refused`）：
+/// 種類照回應的 `error` 欄，原因照 `raw`，資料檔出錯的開頭不重複。
+#[test]
+fn a_web_refusal_comes_back_as_the_right_store_error() {
+    use foreman::web::press::reply::{of_store, stale};
+    let spoken = |why: &str| StoreError::SpokenRefused {
+        job: 1,
+        why: why.to_string(),
+    };
+    let cases = [
+        (of_store(&spoken(NOT_LISTED)), spoken(NOT_LISTED)),
+        (stale(Some(3)), spoken(No::Changed.why())),
+        (
+            of_store(&StoreError::Db("disk full".to_string())),
+            StoreError::Db("disk full".to_string()),
+        ),
+        (
+            of_store(&StoreError::LaneRefused("這條不能動".to_string())),
+            spoken("這條不能動"),
+        ),
+    ];
+    for (reply, want) in cases {
+        assert_eq!(back_from_web(1, &reply), want, "{reply}");
+    }
 }
