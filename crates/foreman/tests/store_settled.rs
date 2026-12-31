@@ -943,6 +943,7 @@ fn check_left(d: &Desk, book: &Book, job: JobId, shown: &BTreeSet<String>, seed:
 /// 不能列成現在算數的；都交代了的主題要列得出來，或以前有過他改口的；還沒交代的跟另外算的一樣。
 /// 併進之後只對新的那件說話與交代（換走的那件不收，`Desk::say` 不擋，這裡自己守），條號從新的那件現有的條裡挑，
 /// 才測得到抄過去的條被改口。種子固定，跑 200 組，每組 14 步。
+/// 併進那一步自己算新的那件還沒交代的該是哪幾條（原本的，加上舊的那件的每條加位移），不讀資料庫：`carry` 漏抄、抄錯都會紅。
 #[test]
 fn random_steps_never_bring_back_what_he_took_back() {
     let mut d = Desk::new("settled-random");
@@ -958,7 +959,15 @@ fn random_steps_never_bring_back_what_he_took_back() {
             let live = if merged { &jobs[1..] } else { &jobs[..] };
             let job = r.pick(live);
             if !merged && r.chance(10) {
+                let last = ns_of(&d, jobs[1]).last().copied().unwrap_or(0);
+                let mut want = d.left(jobs[1]);
+                want.extend(d.left(jobs[0]).into_iter().map(|n| n + last));
                 d.w.mv(jobs[0], Move::MergeInto { into: jobs[1] });
+                assert_eq!(
+                    d.left(jobs[1]),
+                    want,
+                    "種子 {seed}：併進之後還沒交代的不一樣"
+                );
                 merged = true;
                 book.cites = Book::read(&d);
             } else if r.chance(45) {
