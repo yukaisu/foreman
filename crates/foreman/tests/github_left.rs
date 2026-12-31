@@ -9,7 +9,7 @@
 
 mod workspace_common;
 
-use foreman::engine::program::message::{LocalRed, ProgramOutcome};
+use foreman::engine::program::message::{LocalRed, ProgramOrder, ProgramOutcome};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use workspace_common::no_machine::{Desk, GATES, Scene, ready};
@@ -93,17 +93,11 @@ impl Rig {
 
     /// `work` 是時限前一分鐘之外還給幾毫秒做事（沒給照 `short`）。
     fn act_for(&mut self, gate: &str, short: bool, work: Option<i64>) -> ProgramOutcome {
-        self.act_marked(gate, short, work, &mut |_| Ok(()))
+        let order = self.order_for(gate, short, work);
+        act_with(&order, &mut |_| Ok(())).unwrap()
     }
 
-    /// 同 `act_for`，每個小步驟的記號另外交給 `mark`。
-    fn act_marked(
-        &mut self,
-        gate: &str,
-        short: bool,
-        work: Option<i64>,
-        mark: &mut dyn FnMut(&str) -> Result<(), String>,
-    ) -> ProgramOutcome {
+    fn order_for(&mut self, gate: &str, short: bool, work: Option<i64>) -> ProgramOrder {
         let mut order = self.d.order(gate, short);
         if let Some(ms) = work {
             order.deadline = Some(now_ms() + 60_000 + ms);
@@ -112,7 +106,7 @@ impl Rig {
         github.no_checks_ms = Some(self.no_checks);
         github.local_only = self.waited && gate == "merge";
         github.left = self.left.clone();
-        act_with(&order, mark).unwrap()
+        order
     }
 
     fn act(&mut self, gate: &str) -> ProgramOutcome {
@@ -356,21 +350,32 @@ fn a_new_version_after_catching_up_with_main_waits() {
     r.show(rows(&[("test", "SUCCESS"), ("rust (1)", "SUCCESS")]));
     r.d.site.on_main("news", &[("news.txt", Some(b"x\n"))]);
     let before = r.d.head();
-    // 給三秒做事：併主分支、推上去、再看幾輪。照舊不等的話這段時間裡就會在這台跑完、合進去。
-    // 推了之後至少要再看一次 PR，才算真的對新的一版判過；機器忙到推完就沒時間的話，這支會紅，不會假綠。
-    let (mut pushed_at, mut viewed_after) = (false, 0);
-    let why = broken(r.act_marked("merge", false, Some(3_000), &mut |m| {
+    // 時限只防卡死。推上去之後，至少再看過一次 PR、對新的一版判完決定要等（第二次走到「等一輪」），才收掉這一格；
+    // 不靠秒數。照舊不等的話，那一輪就會在這台跑、合進去。
+    const DECIDED: &str = "新的一版判完、決定要等";
+    let order = r.order_for("merge", false, Some(120_000));
+    let (mut pushed_at, mut viewed, mut again) = (false, false, 0);
+    let got = act_with(&order, &mut |m| {
         match m {
             "merge:pushed" => pushed_at = true,
-            "merge:viewed" if pushed_at => viewed_after += 1,
+            "merge:viewed" if pushed_at => viewed = true,
+            "github:again" if viewed => {
+                again += 1;
+                if again >= 2 {
+                    return Err(DECIDED.to_string());
+                }
+            }
             _ => {}
         }
         Ok(())
-    }));
-    assert!(why.contains("還沒有結果"), "{why}");
+    });
+    assert_eq!(
+        got.err().as_deref(),
+        Some(DECIDED),
+        "沒有在新的一版判完時停下"
+    );
     let pushed = r.d.site.remote_branch("foreman/1217-1").unwrap();
     assert_ne!(pushed, before, "沒有併主分支、推出新的一版，沒驗到");
-    assert!(viewed_after >= 1, "推了之後沒再看過 PR，新的一版沒被判過");
     assert_eq!((r.d.merges(), r.ran()), (0, 0));
 }
 
