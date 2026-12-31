@@ -10,7 +10,8 @@
 //! 開工作與開始是同一次寫入，開始那步出錯就整件不開。
 //! `--after`、`--not-before` 是開始前要等的：按過開始後（含 `--now`），要等的都做完、時間也到了，
 //! 巡查才讓它真的開始。`+2h` 這種從現在算，印的「2 小時後」用同一個現在，所以一定印得跟寫的一樣。
-//! `--under` 加在一件統籌工作底下（停在開著的子工作格的那種）；專案與主線不自動帶，照這裡給的寫。
+//! `--under` 加在一件統籌工作底下（停在開著的子工作格的那種）；專案不自動帶，照這裡給的寫。
+//! 登記過主線之後，沒給 `--stream` 的跟著統籌那件、再沒有就照專案帶（`store/mainline.rs`），開好時印掛了哪條；看不出來就不開，印有哪些。
 //! 對應的 GitHub 工作單只從 `--issue` 進來；標題、目標、說明提到單號卻沒講要不要關，先不開；標題寫成會關別張單的樣子也不開（`which_issue`）。
 
 use super::args::{IssueSaid, NewCmd, NotBefore};
@@ -20,7 +21,9 @@ use crate::engine::program::github::issue;
 use crate::inbox::door::Door;
 use crate::store::codes::label;
 use crate::store::read::Reader;
-use crate::store::{Brief, By, JobId, Millis, NewJob, Opening, Words};
+use crate::store::{
+    Brief, By, JobId, Millis, NO_PROJECT, NewJob, Opening, StoreError, Words, mainline_fix,
+};
 use foreman_core::card;
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::table::{self, FactType, Table, Value};
@@ -154,15 +157,17 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         },
     };
     let fingerprint = new.snapshot.fingerprint.clone();
+    let wrote = new.stream.is_some();
     let opened = door.open_job_under(new, under);
     let wait = waits(&after, not_before, at);
     // 先放掉寫入的那一支再讀回：讀的那一層開的是另一條只能讀的連線。
     drop(door);
     // 類型寫在這句裡，選錯當場看得到。
-    let used = || {
+    let used = |id| {
+        let line = mainline(ctx, id, wrote, under);
         let used = used_version(ctx, &fingerprint, name.is_some());
-        let both: Vec<String> = kind.iter().cloned().chain(used).collect();
-        (!both.is_empty()).then(|| both.join("，"))
+        let all: Vec<String> = kind.iter().cloned().chain(line).chain(used).collect();
+        (!all.is_empty()).then(|| all.join("，"))
     };
     match opened {
         Ok(id) if now => {
@@ -173,7 +178,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
             say(&text::opened_now(
                 id,
                 &title,
-                used().as_deref(),
+                used(id).as_deref(),
                 under,
                 back,
                 wait.as_deref(),
@@ -184,9 +189,9 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         Ok(id) => {
             // 讀不到編號就印數字：工作已經開好了，兩種指令都收。
             let code = (open_reader(&ctx.db).ok().flatten()).and_then(|r| r.code(id).ok()?);
+            let used = used(id).map(|u| format!("，{u}")).unwrap_or_default();
             let id = label(id, code.as_deref());
             let wait = wait.map(|w| format!("；開始前{w}")).unwrap_or_default();
-            let used = used().map(|u| format!("，{u}")).unwrap_or_default();
             let under = text::under(under);
             say(&format!(
                 "開好了：工作 {id}「{title}」{under}{used}，還沒決定哪週做、還沒開始{wait}（第 1 版）。要它動：{}",
@@ -194,8 +199,51 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
             ));
             0
         }
+        Err(StoreError::NoMainline {
+            project,
+            given,
+            all,
+        }) => {
+            say(&pick_one(ctx, project, given, &all));
+            1
+        }
         Err(e) => report(ctx, &e),
     }
+}
+
+/// 看不出掛哪條主線、沒有開：講原因、列出有哪些、下一次怎麼下。
+fn pick_one(ctx: &Ctx, project: String, given: Option<String>, all: &[String]) -> String {
+    let known = project != NO_PROJECT && given.is_none();
+    let always = known.then(|| {
+        let cmd = |rest: &str| ctx.mainline_cmd(rest);
+        format!(
+            "這個專案以後都掛同一條的話，{}",
+            mainline_fix(&project, cmd)
+        )
+    });
+    let e = StoreError::NoMainline {
+        project,
+        given,
+        all: Vec::new(),
+    };
+    let head = format!("沒有開：{e}。加 --stream <主線> 再下一次，並告訴使用者選了哪條。");
+    let all: Vec<String> = all.iter().map(|name| text::plain(name)).collect();
+    let all = format!("現有：{}", all.join("、"));
+    let lines: Vec<String> = [head, all].into_iter().chain(always).collect();
+    lines.join("\n      ")
+}
+
+/// 開好的這件掛哪條主線，沒寫的附上是跟著哪裡來的。一條都沒登記過、讀不到就不印。
+fn mainline(ctx: &Ctx, id: JobId, wrote: bool, under: Option<JobId>) -> Option<String> {
+    let reader: Reader = open_reader(&ctx.db).ok()??;
+    let name = reader.mainline_of(id).ok()??.name;
+    let lead = under.and_then(|lead| reader.mainline_of(lead).ok()?);
+    let from = match (wrote, lead) {
+        (true, _) => "",
+        (false, Some(_)) => "（跟著統籌那件）",
+        (false, None) => "（照專案帶的）",
+    };
+    Some(format!("主線 {}{from}", text::plain(&name)))
 }
 
 /// 合併後要關哪張工作單。給了 `--issue`：這件要會開 PR、網址要是這個專案的，不然印原因、回 2。

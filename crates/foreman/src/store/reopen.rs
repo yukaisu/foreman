@@ -16,6 +16,7 @@
 //! - 小事湊成的一批：放棄時裡面的放回清單了，重新開啟只接還沒人做的，說明跟著重寫（`chores.rs` 的 `again`）；
 //!   做完的一批重開是整批重來，說明照抄。
 //! - 放棄時還在等的，等待一起放回（`waits.rs` 的 `put_back`）；條件已經過了就只回「暫停」，不當場自己開始。
+//! - 接回原本那件的不補主線：空白的照舊空白，這裡不是開新工作。
 //! - 每日整理開的，同一則只留一件（`digest.rs` 的 `elsewhere`、`carry`）。
 //!
 //! 每道檢查拿掉都有測試會紅：等待的在 `tests/store_waits.rs`，每日整理的在 `tests/digest.rs`，小事湊成一批的在 `tests/leftovers_reopen.rs`，其他在 `tests/store_reopen.rs`。
@@ -45,6 +46,7 @@ impl<E: Into<StoreError>> From<E> for Stop {
             | StoreError::OldTable(_)
             | StoreError::EmptyProject
             | StoreError::ProjectNotReady { .. }
+            | StoreError::NoMainline { .. }
             | StoreError::BadLeftover { .. }) => Stop::No(e.to_string()),
             e => Stop::Failed(e),
         }
@@ -521,7 +523,7 @@ fn open_copy(
         not_before: None,
         moved_from: None,
         opening: Opening::ThisWeek,
-        stream: words(&row.stream),
+        stream: mainline::inherited(tx, row.stream.as_deref())?,
         by: act.actor.by(),
         brief: Brief {
             purpose: words(&again.purpose).or_else(|| words(&kept.purpose)),

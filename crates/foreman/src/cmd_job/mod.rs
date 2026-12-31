@@ -64,6 +64,17 @@ impl Ctx {
         }
     }
 
+    /// 同 `cmd`，換成 `foreman mainline …`。
+    pub fn mainline_cmd(&self, rest: &str) -> String {
+        match &self.db_flag {
+            Some(p) => format!(
+                "foreman mainline {rest} --db {}",
+                shell_word(&p.to_string_lossy())
+            ),
+            None => format!("foreman mainline {rest}"),
+        }
+    }
+
     /// 同 `cmd`，換成 `foreman account …`。
     pub fn account_cmd(&self, rest: &str) -> String {
         match &self.db_flag {
@@ -368,6 +379,8 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::TalkTooLong { .. }
         | StoreError::SaidRefused { .. }
         | StoreError::ChoreRefused { .. }
+        | StoreError::NoMainline { .. }
+        | StoreError::MainlineRefused(_)
         | StoreError::ProjectNotReady { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }
@@ -413,6 +426,27 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
         StoreError::ProjectNotReady { project, why } => format!(
             "沒有照做：{why}。{}",
             crate::store::probe::next_steps(project, |rest| ctx.project_cmd(rest))
+        ),
+        // 程式自己開的（查專案、改版）沒地方寫主線，只能先對好；`job new` 自己印另一種（`new.rs`）。
+        // 「不分專案」不能對到主線（`mainline set` 不收），只講原因。
+        StoreError::NoMainline {
+            project,
+            given: None,
+            ..
+        } if project != crate::store::NO_PROJECT => format!(
+            "沒有照做：{e}。{}，再下一次",
+            crate::store::mainline_fix(project, |rest| ctx.mainline_cmd(rest))
+        ),
+        // 只有搬舊看板走到這裡（`job new` 自己印）：舊看板的主線原名還沒登記。
+        StoreError::NoMainline {
+            given: Some(said), ..
+        } => format!(
+            "沒有照做：{e}。先 {} 登記它，或 {} 併進現有的一條，再下一次",
+            ctx.mainline_cmd(&format!("set {}", shell_word(said))),
+            ctx.mainline_cmd(&format!(
+                "set <主線> --old {}",
+                shell_word(&format!("<舊看板代號>={said}"))
+            ))
         ),
         // 認出不是該收的人下的（`who`）：那句話本身就講清楚了，照原樣印，不套「控制程式不收」
         // （指令那頭自己擋的時候根本沒連控制程式）。

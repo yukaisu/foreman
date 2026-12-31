@@ -136,7 +136,12 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         }
     }
     match reader.not_alone(job) {
-        Ok(Some(why)) => say(&format!("AI 看過，說不該自己做：{}", text::plain(&why))),
+        Ok(Some((why, not_made))) => {
+            say(&format!("AI 看過，說不該自己做：{}", text::plain(&why)));
+            if let Some(not_made) = not_made {
+                say(&text::with_fix(ctx, &row.project, &not_made));
+            }
+        }
         Ok(None) => {}
         Err(e) => return report(ctx, &e),
     }
@@ -183,7 +188,9 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     }
     match reader.leftovers(job) {
         Ok(all) => {
-            text::leftover_lines(&all).iter().for_each(|l| say(l));
+            text::leftover_lines(ctx, &row.project, &all)
+                .iter()
+                .for_each(|l| say(l));
             // 件號就是每件最前面的數字，跟工作編號不同套。
             if all.iter().any(|l| l.state == "open") {
                 say(&format!(

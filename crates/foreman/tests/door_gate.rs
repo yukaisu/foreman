@@ -13,9 +13,9 @@ use foreman::store::sorted::SortLine;
 use foreman::store::talks::TalkWrite;
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Act, Actor, BlockWrite, By, DropTrial, Edit, EditAct, Move, MoveAct, PickAct, Project, Publish,
-    Rearrange, RearrangeAct, SeenWrite, SettleAct, SettleHow, StoreError, SwitchAct, SwitchBack,
-    SwitchHow, TakeBackAct, UndoAct, Words,
+    Act, Actor, BlockWrite, By, DropTrial, Edit, EditAct, MainlineSet, Move, MoveAct, PickAct,
+    Project, Publish, Rearrange, RearrangeAct, SeenWrite, SettleAct, SettleHow, StoreError,
+    SwitchAct, SwitchBack, SwitchHow, TakeBackAct, UndoAct, Words,
 };
 use foreman_core::decide::Event;
 use foreman_core::snapshot::Snapshot;
@@ -118,6 +118,18 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
                     job: 1,
                     edit: Edit::Title(w("新")),
                     actor: cli,
+                })
+                .map(drop),
+            ),
+        ),
+        (
+            "set_mainline",
+            false,
+            refused(
+                door.set_mainline(MainlineSet {
+                    name: w("書店線"),
+                    projects: Vec::new(),
+                    olds: Vec::new(),
                 })
                 .map(drop),
             ),

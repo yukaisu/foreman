@@ -30,7 +30,9 @@ pub const USAGE: &str = "用法：
                                       給表名用登記的現行版，加 --trial 用試用版；表發布過之後，給檔案時內容要跟
                                       現行版或試用版一樣
                                       --after、--not-before 是開始前要等的：按過開始後等到了才真的開始
-                                      --under 加在一件統籌工作底下（用 lead 表開的那種，要先開始）；專案、主線照常自己寫
+                                      --under 加在一件統籌工作底下（用 lead 表開的那種，要先開始）；專案照常自己寫，主線沒寫就跟著那件
+                                      --stream 是掛在哪條主線。登記過主線（foreman mainline set）之後一定要有：沒寫就照專案帶，
+                                      看不出來先不開、印出有哪些
                                       --purpose、--about 寫進每一格 AI 的題目；會跳過核准計畫的工作要給 --risk-why
                                       --know 是你現在懂多少：none 不太懂、some 懂一些、full 懂；--depth 是要懂到
                                       多深：skip 不用管、gist 抓重點、edit 要能自己改、deep 懂透。都要跟 --now
@@ -206,6 +208,12 @@ pub const USAGE: &str = "用法：
   foreman stage init --db <資料檔>    建一份帶「測試環境」記號的新資料檔：只有它在編輯器裡的 AI 也取得到配對碼；
                                       路徑上已經有檔、或是沒給 --db 時用的那份的位置，都不建
   foreman stage check --db <資料檔>   看資料檔是不是測試環境那種（是回 0，不是回 1）
+  foreman mainline list [--db <資料檔>]
+                                      有哪些主線：各有哪些專案、舊看板代號、幾件工作，最後列沒寫主線與寫了別的的工作
+  foreman mainline set <名字> [--project <專案>]… [--old <舊看板代號>=<原本的名字>]… [--db <資料檔>]
+                                      登記一條主線，沒有就建、有就加。--project 之後沒寫主線的新工作就掛這條，一個專案
+                                      只屬於一條；--old 之後寫舊名字或舊代號也算這條。登記第一條之後，看不出主線的
+                                      工作就開不了；沒有改名與取消，打錯要拿登記前的備份換回來
   foreman small list [--db <資料檔>]   小事清單：AI 做完工作後順便發現、還沒清掉的小事，在哪一批或在等什麼
   foreman small drop <清單的號> --why <為什麼不用做> [--db <資料檔>]
                                       從小事清單拿掉一件；已經開成一批的不收，在那件的〔開始〕說不要
@@ -227,7 +235,7 @@ pub const USAGE: &str = "用法：
   foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|view|merge> …
                                       測試用的假 GitHub：照 gh 的參數演一次，狀態記在 --state 那個檔
   foreman --version
-job、upgrade、project、board、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、small、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job、upgrade、project、mainline、board、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、small、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 /// 總覽：每個第一層指令一句。`USAGE` 多一個第一層指令時這裡也要加，漏了 `tests/cli_help.rs` 會紅。
@@ -245,6 +253,7 @@ const OVERVIEW: &[(&str, &str)] = &[
     ("notify", "控制程式停了時送通知（系統叫的，不用自己下）"),
     ("web", "拿新首頁按鈕的配對碼、或把按鈕關掉"),
     ("stage", "建測試環境用的資料檔、查是不是那種"),
+    ("mainline", "登記有哪些主線、哪個專案屬於哪條"),
     ("small", "看 AI 順便發現、還沒清掉的小事，拿掉不用做的"),
     ("selfcheck", "換新版之前，拿資料檔的副本試一遍"),
     ("backup", "備份資料檔、把備份裡的改動放回去"),
@@ -419,6 +428,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         ["board", ..] => crate::cmd_board::main(&raw[1..], &usage),
         ["access", ..] => crate::cmd_access::main(&raw[1..], &usage),
         ["account", ..] => crate::cmd_account::main(&raw[1..], &usage),
+        ["mainline", ..] => crate::cmd_mainline::main(&raw[1..], &usage),
         ["small", ..] => crate::cmd_small::main(&raw[1..], &usage),
         ["stats", ..] => crate::cmd_stats::main(&raw[1..], &usage),
         ["worker", _] => crate::worker::run::main(raw[1].as_ref()),

@@ -31,9 +31,9 @@ use crate::store::talks::TalkWrite;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
     ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, BriefAct, By,
-    ChoreDrop, ChoreDropped, Dropped, EditAct, JobId, LookAct, MoveAct, PickAct, Published,
-    RearrangeAct, SeenWrite, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct,
-    TookBack, UndoAct,
+    ChoreDrop, ChoreDropped, Dropped, EditAct, JobId, LookAct, MainlineDone, MoveAct, PickAct,
+    Published, RearrangeAct, SeenWrite, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
+    TakeBackAct, TookBack, UndoAct,
 };
 use crate::typed;
 use crate::web::pair::{PairCode, Pairing};
@@ -261,6 +261,9 @@ fn serve_one(
             wire::line(&Reply::Ok(d)),
         ),
         Ok(Answer::Project(name)) => (format!("照做了（專案 {name}）"), wire::line(&Reply::Ok(()))),
+        Ok(Answer::Mainline(name, done)) => {
+            (format!("照做了（{name}）"), wire::line(&Reply::Ok(done)))
+        }
         Ok(Answer::Found(hit)) => (
             if hit {
                 "照做了"
@@ -457,6 +460,8 @@ enum Answer {
     Dropped(Dropped),
     /// 登記好的專案名。
     Project(String),
+    /// 登記好的主線名。
+    Mainline(String, MainlineDone),
     /// 有沒有這個專案。
     Found(bool),
     Code(PairCode),
@@ -503,6 +508,10 @@ fn to_store(
             return h
                 .set_project_as(p, By::Cli, !editor)
                 .map(|()| Answer::Project(name));
+        }
+        Ask::SetMainline(act) => {
+            let name = act.name.as_str().to_string();
+            return h.set_mainline(act).map(|d| Answer::Mainline(name, d));
         }
         Ask::AutoStartOff { project } => return h.auto_start_off(&project).map(Answer::Found),
         Ask::Settle { item, how, said } => {
