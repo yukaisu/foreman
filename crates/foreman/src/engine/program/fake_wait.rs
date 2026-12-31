@@ -21,6 +21,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         Err(e) => {
             return Ok(ProgramOutcome::Broken {
                 reason: format!("fake-wait 的腳本讀不懂：{e}"),
+                doubt: None,
             });
         }
     };

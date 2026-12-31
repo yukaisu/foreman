@@ -17,6 +17,7 @@ use crate::worker::message::{
 };
 use foreman_core::check_report::CheckReport;
 use foreman_core::criteria::Judged;
+use foreman_core::decide::MergeDoubt;
 use foreman_core::table::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -312,6 +313,9 @@ pub enum ProgramOutcome {
     },
     Broken {
         reason: String,
+        /// 收尾那格問過 GitHub 才有：是哪一種（`decide::merge_doubt` 讀它，不看 `reason` 的字）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        doubt: Option<MergeDoubt>,
     },
     /// 跟主分支有文字衝突（等檢查與合併會交）：帶衝突記號的內容已經放進 AI 那份，照步驟表的 `on_conflict` 退回。
     /// `reason` 是給 AI 看的那句（衝突的檔與怎麼解）。
@@ -418,7 +422,7 @@ pub fn read_order(dir: &Path) -> Result<Option<ProgramOrder>, ReadError> {
 pub fn read_finish(dir: &Path) -> Result<Option<ProgramFinish>, ReadError> {
     let finish: Option<ProgramFinish> = read_json(dir, RESULT_FILE, FORMAT)?;
     let report = finish.as_ref().and_then(|f| f.report.as_ref());
-    match report.and_then(|r| r.problem()) {
+    match report.and_then(foreman_core::check_report::CheckReport::problem) {
         Some(why) => {
             let text = read_text(dir, RESULT_FILE, RUN_FILE_MAX).map_err(ReadError::Io)?;
             Err(ReadError::Bad {

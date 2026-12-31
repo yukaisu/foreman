@@ -705,6 +705,10 @@ pub(crate) fn read_root(text: &str) -> Result<toml::Table, Vec<Problem>> {
 /// 查一棵樹，回合格的表與表裡每個檔的內容。查表的規則只有這一份，凍結與讀回都走這裡。
 /// 讀回凍結的內容時也用現在這一版的規則重查：把同一個格式號的規則改嚴，
 /// 已凍結的舊表會讀不回來；要改嚴先想清楚舊工作怎麼辦。
+#[expect(
+    clippy::too_many_lines,
+    reason = "步驟表最外層的欄位由上到下各查一次，順序就是錯誤列出來的順序"
+)]
 pub(crate) fn check(
     root: &toml::Table,
     read: ReadFile,
@@ -1160,6 +1164,10 @@ impl Checker<'_> {
         self.decls.insert(name.to_string(), decl);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "一格的欄位逐個讀、逐個查，後面的查法看前面讀到的種類"
+    )]
     fn step(&mut self, i: usize, v: &Raw) -> Option<Step> {
         use ProblemCode::*;
         let label = self.outline.get(i).map(|o| o.label.clone());

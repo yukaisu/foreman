@@ -43,7 +43,7 @@
 //! 保護不到：控制程式裝成常駐服務時的換新版（這裡直接起 `foreman run`）；真的 Claude Code；
 //! 剛好砍在資料檔改版寫到一半（在 `migrate_kill.rs`）；控制程式被強制砍在一輪中間時，那一輪不會印「慢：」，
 //! 越長的輪越容易漏，靠客氣停下那幾支的最長值與系統服務變慢時的驗收補。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 mod kill_common;
 mod store_common;
@@ -828,7 +828,9 @@ fn classify(
 
 /// 一支測試整串跑完：開工作、照動作串砍與換新版、等到每件結束，先印結果表再斷言。
 fn drive(scale: &Scale) {
-    let _one_at_a_time = STEPS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _one_at_a_time = STEPS_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     set_steps(MIGRATIONS);
     let seed = seed();
     println!(

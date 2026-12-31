@@ -505,7 +505,7 @@ fn collect_only_when_asked_and_with_a_safe_ai_dir() {
 
     let c = case("cwd-wraps");
     let (dir, mut o) = c.order(2, 1, &pass("echo a > a.txt"));
-    o.ai.cwd = Some(c.top.clone());
+    o.ai.cwd = Some(c.top);
     write_order(&dir, &o).unwrap();
     run_ok(&dir);
     assert!(broken_reason(&dir).contains("互相包住"));

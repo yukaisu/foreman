@@ -3,7 +3,7 @@
 //! 邊界：工作是用 `decide` 走出來的（同 `tests/needs_you.rs`），期望的段名照 `PROGRESS_WORK`／
 //! `PROGRESS_TOPIC` 查位置，不抄數字。沒標的格子：中間的往前找、開頭的往後找。
 //! 保護不到：讀資料檔時做完的工作讀回表算進度格、讀壞不連累（`crates/foreman/tests/store_read_each.rs`）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Job, Status, decide, new_job};

@@ -501,6 +501,10 @@ fn again_words(
 }
 
 /// 報告的每一行；不是改版工作、讀不出來回 `Err(原因)`。
+#[expect(
+    clippy::too_many_lines,
+    reason = "改版報告從頭印到尾，段落的順序就是印出來的順序"
+)]
 fn show(ctx: &Ctx, reader: &Reader, job: i64) -> Result<Result<Vec<String>, String>, StoreError> {
     let not_one = Err(format!("工作 {job} 不是改版工作"));
     let Some(up) = reader.upgrade(job)? else {
@@ -626,6 +630,10 @@ struct Look {
 }
 
 /// 一件舊工作：一行判斷或結果，後面每個手動處理的做法一行（說明：指令）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "一件舊工作在每一種判斷、每一種結果下各印什麼，合起來是一張對照"
+)]
 fn item_lines(
     ctx: &Ctx,
     reader: &Reader,

@@ -487,7 +487,7 @@ fn strs(v: &[String]) -> Vec<&str> {
 fn reason_of(s: &Status) -> &str {
     match s {
         Status::WaitingYou {
-            why: Why::Broken { reason } | Why::Failed { reason },
+            why: Why::Broken { reason, .. } | Why::Failed { reason },
             ..
         } => reason,
         other => panic!("該停下等你、有原因：{other:?}"),
@@ -1275,7 +1275,7 @@ fn review_does_not_start_without_the_changes() {
         let mut o = worker_common::order("審這件", worker_common::sh(&script));
         o.ai.cwd = Some(work);
         o.check_files = false;
-        o.gives = gives.iter().map(|g| g.to_string()).collect();
+        o.gives = gives.iter().map(ToString::to_string).collect();
         let brief = serde_json::json!({"title": "審這件", "changes": {"main": "main"}});
         o.brief = Some(serde_json::from_value(brief).unwrap());
         write_order(&dir, &o).unwrap();

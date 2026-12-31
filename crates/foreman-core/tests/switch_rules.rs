@@ -3,7 +3,7 @@
 //! 邊界：表是寫在這裡的小表，用 `snapshot::freeze` 凍結（提示詞、腳本內容由測試給）；工作由測試手送事件走到
 //! 要的狀態，或直接組一份。沒有資料檔、沒有真的 AI 或對外動作（寫入端在 `foreman/tests/job_switch.rs`）。
 //! 不能換的比完整的問題清單（種類＋格子名），不比句子；只有 `Display` 那支看句子裡有沒有格子名。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::criteria::{Criteria, Locked, Report};
 use foreman_core::decide::{

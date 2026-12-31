@@ -551,6 +551,7 @@ impl Rig {
             changed: None,
             compared: false,
             again: Vec::new(),
+            unreadable: false,
         };
         write_finish(&dir, &set(f)).unwrap();
     }
@@ -654,7 +655,7 @@ impl Rig {
     fn why(&self, job: JobId) -> String {
         match self.status(job) {
             Status::WaitingYou {
-                why: Why::Broken { reason },
+                why: Why::Broken { reason, .. },
                 ..
             } => reason,
             other => panic!("工作 {job} 沒有因為沒做完停下等你：{other:?}"),
@@ -2421,7 +2422,7 @@ fn row_62_set_ai_env_only_changes_orders_written_after_it() {
     let mut r = rig("r62");
     let first = r.open(AI1);
     r.tick();
-    let before = r.order(first, 1).ai.env.clone();
+    let before = r.order(first, 1).ai.env;
     let mut env = before.clone();
     env.insert(
         "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(),
@@ -2546,7 +2547,7 @@ fn row_64_background_program_step_gets_its_own_order_and_program() {
     assert_eq!(Some(o.started_at), Some(r.run_row(job, 1).started_at));
     let cmd = r.sys.w().commands[0].clone();
     assert_eq!(cmd[..2], [OsString::from("/opt/foreman"), "program".into()]);
-    assert_eq!(cmd[2], dir.clone().into_os_string(), "執行資料夾接在最後");
+    assert_eq!(cmd[2], dir.into_os_string(), "執行資料夾接在最後");
     assert_eq!(
         r.run_row(job, 1).worker.as_deref(),
         Some(r.unit(job, 1).as_str()),
@@ -4188,7 +4189,7 @@ fn a_pipe_in_place_of_the_ask_log_does_not_hang_the_round() {
     assert!(made.unwrap().success());
     // 卡住的話由這支放行，測試才會紅、不會一直等。
     let (tx, rx) = std::sync::mpsc::channel::<()>();
-    let pipe = file.clone();
+    let pipe = file;
     let rescue = std::thread::spawn(move || {
         let late = std::time::Duration::from_secs(10);
         let stuck = rx.recv_timeout(late) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
@@ -4410,7 +4411,7 @@ fn a_pipe_in_the_control_git_config_stops_only_that_job() {
     r.die(other, 1);
     // 時限是 10 秒，20 秒還沒回來才算卡住，由這支放行。
     let (tx, rx) = std::sync::mpsc::channel::<()>();
-    let pipe = config.clone();
+    let pipe = config;
     let t = std::thread::spawn(move || {
         let mut stuck = false;
         while rx

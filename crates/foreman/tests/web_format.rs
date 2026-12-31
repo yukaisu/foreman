@@ -81,6 +81,7 @@ fn every_why() -> Vec<Why> {
         },
         Why::Broken {
             reason: String::new(),
+            doubt: None,
         },
         Why::MissingFact {
             fact: String::new(),

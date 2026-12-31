@@ -776,7 +776,7 @@ fn t9_a_parent_out_of_this_week_neither_opens_nor_moves_on() {
     to(&h, job, Shelf::Later);
     let before = dump(&db);
     let done = Event::ChildrenDone { run, cancelled: 0 };
-    not_now(send(&h, job, done.clone(), P));
+    not_now(send(&h, job, done, P));
     let open = |h: &Handle| {
         h.open_children(OpenChildren {
             effect,

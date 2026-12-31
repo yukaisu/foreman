@@ -308,8 +308,8 @@ fn a_clean_kept_copy_is_skipped_and_a_dirty_one_never_moves_the_branch_back() {
         "分支最前面的內容要跟存之前一樣"
     );
     let subs = subjects(&s, &tip);
-    let joined: Vec<&String> = subs.iter().filter(|l| l.starts_with("接上舊份")).collect();
-    assert_eq!(joined.len(), 1, "只存有改動的那份：{subs:?}");
+    let joined = subs.iter().filter(|l| l.starts_with("接上舊份")).count();
+    assert_eq!(joined, 1, "只存有改動的那份：{subs:?}");
     let saved = sh_git(&s.remote, &["log", "--format=%H %s", &tip])
         .lines()
         .find(|l| l.contains("放棄時舊份"))
@@ -439,7 +439,7 @@ fn a_merged_pr_is_not_pushed_back_unless_something_new_was_saved() {
     let s = site("tidy-merged");
     let h = s.coded(1, "pub fn a() { 1; }\n");
     let pr = opened_pr(&s);
-    let merged = pr_of(&s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h])));
+    let merged = pr_of(&s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h])));
     sh_git(
         &s.remote,
         &["update-ref", "-d", &format!("refs/heads/{BRANCH}")],
@@ -471,7 +471,7 @@ fn a_merged_pr_is_not_pushed_back_unless_something_new_was_saved() {
     let s = site("tidy-merged-kept");
     let h = s.coded(1, "pub fn a() { 1; }\n");
     let pr = opened_pr(&s);
-    let merged = pr_of(&s.gh_act(&s.gh_order(1, 6, "merge", Some(pr.clone()), &[&h])));
+    let merged = pr_of(&s.gh_act(&s.gh_order(1, 6, "merge", Some(pr), &[&h])));
     ai_writes(&s, "late.txt", "合併後才改的\n");
     keep_old(&s);
     sh_git(

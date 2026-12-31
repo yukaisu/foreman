@@ -126,6 +126,10 @@ pub enum Cmd {
 }
 
 /// 讀 `service` 後面的參數。旗標接一個值（`--runtime` 不接）、給兩次算打錯；全部錯一起回。
+#[expect(
+    clippy::too_many_lines,
+    reason = "`service` 的每個旗標讀一次、查一次，錯的收在同一份清單一次回完"
+)]
 pub fn parse(args: &[OsString]) -> Result<Cmd, Vec<String>> {
     let Some((what, rest)) = args.split_first() else {
         return Err(vec![
@@ -1018,6 +1022,10 @@ fn completed(p: &Path) -> Result<PathBuf, String> {
 }
 
 /// 裝起來。步驟：檢查 → 看已有的服務檔 → 寫檔 → reload → enable → 次數歸零 → 起 → 看 3 秒。
+#[expect(
+    clippy::too_many_lines,
+    reason = "檢查要一次報完，之後寫檔、重讀、起服務，哪一步失敗就照做到哪裡收回"
+)]
 pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Systemctl) -> u8 {
     let mut problems: Problems = Vec::new();
     let db = match cmd_run::check(opts) {
@@ -1140,14 +1148,14 @@ pub fn install(opts: &Opts, name: &str, runtime: bool, places: &Places, sys: &Sy
                 Ok(u) => Some(Unit {
                     name: name.to_string(),
                     web_port: opts.web_port,
-                    outputs: outputs.clone(),
+                    outputs,
                     github: (opts.github == Github::Gh).then(|| "gh".to_string()),
                     ai: ai.as_ref().map(|a| a.unit.clone()),
-                    gitleaks: gitleaks.clone(),
-                    backups: backups.clone(),
-                    digest: digest.clone(),
-                    cswap: cswap.clone(),
-                    board: board.clone(),
+                    gitleaks,
+                    backups,
+                    digest,
+                    cswap,
+                    board,
                     ..u
                 }),
                 Err(errors) => {

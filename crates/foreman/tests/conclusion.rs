@@ -402,7 +402,7 @@ fn home(w: &World) -> Home {
 }
 
 fn strings(all: &[&str]) -> Vec<String> {
-    all.iter().map(|s| s.to_string()).collect()
+    all.iter().map(ToString::to_string).collect()
 }
 
 /// 工作 `id` 列的那件「`what`」（重寫過的取最後一份）。

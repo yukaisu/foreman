@@ -704,7 +704,7 @@ fn crash_then_stopped_then_sent_back_stops_at_the_push() {
     s.act(1, 8, "collect-changes");
     let o = s.gh_act(&s.gh_order(1, 9, "push-branch", Some(pr), &[]));
     assert!(
-        matches!(&o, ProgramOutcome::Broken { reason } if reason.contains("有不是控制程式推的提交")),
+        matches!(&o, ProgramOutcome::Broken { reason, .. } if reason.contains("有不是控制程式推的提交")),
         "{o:?}"
     );
     assert_eq!(s.remote_branch(BRANCH), Some(other));
@@ -1093,7 +1093,7 @@ fn when_it_cannot_tell_it_stops_and_says_how_to_go_on() {
     let before = sh_git(&c, &["for-each-ref"]);
     let stopped = |files: &str| {
         let got = s.act(1, 9, "collect-changes");
-        let ProgramOutcome::Broken { reason } = got else {
+        let ProgramOutcome::Broken { reason, .. } = got else {
             panic!("該停下：{got:?}");
         };
         assert!(
@@ -1249,7 +1249,7 @@ fn merging_main_in_again_never_drops_what_was_not_noted_as_ours() {
         s.on_main("two", &[("two.txt", Some(b"2\n"))]);
         for _ in 0..2 {
             let end = s.gh_act(&o);
-            let ProgramOutcome::Broken { reason } = &end else {
+            let ProgramOutcome::Broken { reason, .. } = &end else {
                 panic!("{end:?}")
             };
             assert!(reason.contains("對不上"), "{reason}");

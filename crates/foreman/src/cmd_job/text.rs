@@ -344,7 +344,7 @@ pub fn why_text(w: &Why) -> String {
         Why::Gate => "關卡".into(),
         Why::WrapUp => "等剩下的事處理完".into(),
         Why::Failed { reason } => format!("不過，沒得退了：{reason}"),
-        Why::Broken { reason } => format!("沒做完：{reason}"),
+        Why::Broken { reason, .. } => format!("沒做完：{reason}"),
         Why::MissingFact { fact } => format!("缺資料 {fact}"),
         Why::ChildCancelled { count } => format!("{count} 件子工作被取消"),
         Why::AfterCancelled { count, .. } => format!("要等的工作有 {count} 件被取消"),
@@ -415,6 +415,10 @@ pub fn conclusion_line(c: &Conclusion) -> String {
 }
 
 /// 歷史的一筆。
+#[expect(
+    clippy::too_many_lines,
+    reason = "每一種歷史紀錄配一段字，拆開反而找不到哪種配哪句"
+)]
 pub fn note(n: &Note, steps: &Steps) -> String {
     match n {
         Note::Opened => "開了".into(),

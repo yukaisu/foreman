@@ -9,7 +9,7 @@
 //! 4. 題目檔：每組舊版的發布原因、逐格差異與改了的提示詞全文、每件停在哪與做得到的換法、答案檔格式。
 //! 5. 拿不準一定有「照舊做完」可選：AI 沒列就補（代號撞名換一個）；判了兩次都做不到的做法＝做得到的換法加照舊。
 //! 6. 使用者自己沒看過、換完寫的系統通知（`notice`）：標題的件數、全文逐件分組、讀不出來的原文、換回那行只在有換過去的時候寫。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::decide::{Event, Job, Status, decide, new_job};
 use foreman_core::snapshot::{Frozen, freeze};
@@ -262,7 +262,7 @@ fn each_kind_of_bad_item_fails_only_that_item() {
         ),
         (
             "拿不準沒列做法",
-            serde_json::json!([{"job": 1, "verdict": "unsure", "reason": "不確定"}, good2.clone()]),
+            serde_json::json!([{"job": 1, "verdict": "unsure", "reason": "不確定"}, good2]),
             "沒列做法",
         ),
     ];
