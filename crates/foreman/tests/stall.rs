@@ -216,6 +216,19 @@ fn a_pack_cut_at_a_moment_shows_nothing_later() {
     assert!(whole["做過的動作.md"].contains("之後的動作"));
 }
 
+/// 叫的人給的「現在」比交給 AI 的時刻早（時鐘或叫法出錯）：寫做了 0 分鐘，不寫負的。拿掉 `max(0)` 這支紅。
+#[test]
+fn minutes_never_go_negative() {
+    let s = scene("stall-negative");
+    let early = Why {
+        now: AT - 30 * MIN - 30_000,
+        ..why(Vec::new())
+    };
+    let p = s.pack("early", &early, Some(early.now));
+    let called = &p["為什麼叫你來.md"];
+    assert!(called.contains("（做了 0 分鐘）"), "{called}");
+}
+
 /// 「這次之前看過的」：有就一列一行，沒有寫還沒看過。
 #[test]
 fn the_looks_before_are_listed() {
