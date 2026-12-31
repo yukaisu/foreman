@@ -2341,7 +2341,12 @@ pub fn prompt_text(order: &Order) -> String {
         text.push_str("\n\n這一格上一次做到一半被中斷了。先看哪些已經做完，只補還沒做完的。\n");
     }
     if order.check_files {
-        text.push_str(if order.retried {
+        // 同一次進格中間被拿到編輯器改過再交還：他改的也在這次的底之後，files 要列。新的一次進格不加（見 `EditorEdit::this_entry`）。
+        let edited =
+            (order.brief.as_ref()).is_some_and(|b| b.editor_edits.iter().any(|e| e.this_entry));
+        text.push_str(if order.retried && edited {
+            "\n\n這一格前面被中斷或出錯重試過，交結果時 files 要包含前面那幾次改的檔，也包含使用者在編輯器改的。\n"
+        } else if order.retried {
             "\n\n這一格前面被中斷或出錯重試過，交結果時 files 要包含前面那幾次改的檔。\n"
         } else {
             "\n\n交結果時 files 只列收到這段題目之後你改的檔。\n"

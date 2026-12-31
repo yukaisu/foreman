@@ -49,6 +49,7 @@ pub use apply::lead_add::{
 pub use apply::lead_waits::{CHANGE_EACH, CHANGE_FIELDS, CHANGE_KIND};
 /// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
 pub use apply::leftovers::{PUT_BACK, SMALL_FIX, skip_kind, unstopped};
+pub use apply::loan::{Loan, LoanDone, LoanEnd, LoanRefusal, LoanWrite};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
     EDITOR as LOOK_EDITOR, Look, Mark, Off, PlanStops, REVIEW as LOOK_REVIEW, WhichPlan, WillStop,
@@ -406,7 +407,8 @@ pub struct MoveAct {
     pub mv: Move,
     pub actor: Actor,
     /// 網頁新工作那排（〔本週做〕〔放棄〕）一起送的懂多少、要懂到多深：跟去處同一筆寫進 `jobs.know`、`jobs.depth`。
-    /// 只有「懂透」會影響做法（審程式時多交一份講解，`facts::explains`），其餘只存；其他入口一律 `None`（不動已經存的）。不序列化，指令通道格式不動。
+    /// 「懂透」審程式時多交一份講解（`facts::explains`）；「不用管」「抓重點」在方向確認卡上按〔方向對〕時一起勾上
+    /// 〔計畫審過就直接做〕（`look.rs` 的 `by_label`）；「要能自己改」只存。其他入口一律 `None`（不動已經存的）。不序列化，指令通道格式不動。
     pub grasp: Option<Grasp>,
 }
 
@@ -1734,6 +1736,9 @@ pub struct Act {
     /// 編輯器裡的 AI 下的（指令那兩頭照 `who` 認出來填，不看送的一方自己說的）。核准、退回只准它在改版工作停在
     /// 「先看 AI 怎麼判」那關時下（`apply.rs` 的 `for_you_at_look`）。
     pub editor: bool,
+    /// 網頁〔方向對〕帶的：卡上畫了「計畫審過就直接做」那行字，按下去同一筆照標籤勾上〔計畫審過就直接做〕
+    /// （`grant.rs` 的 `tick_by_label`）。不該勾時整筆不收。只有網頁帶。
+    pub plan_pass: bool,
 }
 
 impl Act {
@@ -1753,6 +1758,7 @@ impl Act {
             put_back: None,
             words_seen: None,
             editor: false,
+            plan_pass: false,
         }
     }
 }
@@ -2210,7 +2216,7 @@ pub struct TidyWrite {
     /// 記 `retry` 時算好的下次派的時間（記的時間加 `tidy_retry`）；其他狀態不看。
     /// 寫 `retry` 的那幾處都走 `worker/watch.rs` 的 `tidy_write`，由它填，漏填 `tests/drop_tidy_flow.rs` 會紅。
     pub next_at: Option<Millis>,
-    /// 記 `todo` 時一定要帶：（存好之後那句, 幾點可以刪），同一筆寫進 `saved`、`delete_at`（`migrations/058_tidy_keep.sql`）。
+    /// 記 `todo` 時一定要帶：（存好之後那句, 幾點可以刪），同一筆寫進 `saved`、`delete_at`（`migrations/059_tidy_keep.sql`）。
     /// 沒帶就拒寫（`StoreError::TidyNotSaved`）；其他狀態不看、不動這兩欄。
     pub kept: Option<(String, Millis)>,
 }
@@ -2385,6 +2391,12 @@ pub enum StoreError {
         job: JobId,
         what: RearrangeWhat,
         why: String,
+    },
+    /// 這件拿到編輯器改、還沒交還（`store/loan.rs`）：foreman 不派 AI 動它，〔開始〕、核准、退回、重試、換步驟表、設等待都不收。
+    /// `taken_at` 是拿走的時間。這次確定沒寫。
+    Lent {
+        job: JobId,
+        taken_at: Millis,
     },
     /// 不能這樣放著等（日期已過、互相等、那件已經放棄）。`why` 是原因。這次確定沒寫。
     WaitRefused {
@@ -2671,6 +2683,11 @@ impl fmt::Display for StoreError {
             StoreError::WaitRefused { job, why } => {
                 write!(f, "工作 {job} 不能這樣等：{why}；什麼都沒改")
             }
+            StoreError::Lent { job, taken_at } => write!(
+                f,
+                "工作 {job} {} 拿到編輯器改，還沒交還。到編輯器說「交還」或「不改了」；什麼都沒改",
+                crate::taipei::day_clock(*taken_at)
+            ),
             StoreError::LookRefused { job, why } => {
                 write!(f, "工作 {job} 不能這樣標：{why}；什麼都沒改")
             }

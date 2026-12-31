@@ -21,6 +21,7 @@ use crate::worker::account_switch::AccountSwitch;
 use foreman_core::card::type_name;
 use foreman_core::decide::{Note, STUCK_HOURS, Skip, Status, WakeWhy, Why, wake_again_after};
 use foreman_core::place::Place;
+use foreman_core::said::depth_name;
 use foreman_core::start::Waited;
 use foreman_core::table::{Body, Table, Value};
 use std::collections::BTreeMap;
@@ -489,6 +490,16 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         } => "改回還沒決定哪週做".into(),
         Note::Moved { to } => format!("移到{}", place(*to)),
         Note::StartPressed => "按了開始".into(),
+        Note::TakenToEditor { step } => format!("{} 拿到編輯器改", steps.name(*step)),
+        Note::HandedBack { step, note } => format!(
+            "{} 從編輯器交還，編輯器的 AI 記的改了什麼：{}",
+            steps.name(*step),
+            plain(note)
+        ),
+        Note::EditorDropped { step } => format!(
+            "{} 在編輯器說不改了，資料夾還原成拿走時的樣子",
+            steps.name(*step)
+        ),
         Note::Dropped {
             reason,
             merged_into: Some(into),
@@ -791,11 +802,20 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             None => "拿掉了「計畫要使用者本人看」".to_string(),
         },
         // 〔做到好〕是按鈕，不是勾選框。
-        Note::Granted { what, on } if what == "through" => match on {
+        Note::Granted { what, on, .. } if what == "through" => match on {
             true => format!("按了{}", grant_name(what)),
             false => format!("{}停了", grant_name(what)),
         },
-        Note::Granted { what, on } => {
+        Note::Granted {
+            what,
+            label: Some(label),
+            ..
+        } => format!(
+            "按〔方向對〕時一起勾了{}（標籤是「{}」）",
+            grant_name(what),
+            depth_name(label).unwrap_or(label)
+        ),
+        Note::Granted { what, on, .. } => {
             let did = if *on { "勾了" } else { "取消勾" };
             format!("{did}{}", grant_name(what))
         }

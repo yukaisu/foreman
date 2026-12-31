@@ -4,12 +4,12 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { waitingWords, unreadWords, wordsHead, talkingLine, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, conclusionNotes, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, onlyHereText, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { waitingWords, unreadWords, wordsHead, talkingLine, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, conclusionNotes, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, labelPassText, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, onlyHereText, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
 import * as homePanel from './panel.js';
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
 import {
-  answerWaits, button, byHandList, checkbox, directionLabel, DROP_SETTLES, factInputs, handItems, kidsBar, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
+  answerWaits, button, byHandList, checkbox, DEPTH, directionLabel, DROP_SETTLES, factInputs, handItems, kidsBar, newJobActs, quizToggle, rowState, snoozeArea, stateIcon, whyLine, workButtons,
   prTag, resultSpan, retryOf, tell,
 } from './rows.js';
 import { quizArea, quizOf } from './quiz.js';
@@ -434,7 +434,7 @@ function summaryBody(job, data, ctx) {
       rows.push(kv('發生什麼', '這件存的狀態讀不回來，AI 不會再往下做。'), kv('原文', str(d.raw) ? doc(d.raw) : null));
       break;
     case 'confirm_direction':
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('風險', riskLine(job, data?.risk, data?.criteria?.version > 0)), lookRow(job));
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('風險', riskLine(job, data?.risk, data?.criteria?.version > 0)), planRow(job, data?.criteria?.version > 0), lookRow(job));
       break;
     case 'confirm_start':
       rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('怎樣算做完', criteriaBlock(job, data?.criteria, ctx, false), none));
@@ -659,9 +659,24 @@ export function riskSays(job, risk) {
 function riskLine(job, risk, locked) {
   if (!risk || (risk.value !== 'low' && risk.value !== 'high')) return null;
   const [level, after] = riskSays(job, risk);
-  const [say, bold, rest] = riskStop(job, risk, locked) ?? [];
+  const [say, bold, rest] = riskStopShown(job, risk, locked) ?? [];
   return h('div', { class: 'risk' }, h('div', {}, h('b', {}, level), after), say ? h('div', {}, say, bold ? h('b', {}, bold) : null, rest) : null);
 }
+
+// 按〔方向對〕會照標籤一起勾上〔計畫審過就直接做〕的，標籤的字（後端給 `label_pass`）；其他是 null。
+// 只認前兩種（不用管、抓重點）：後端給了別的也不畫、不送。
+const labelName = (job) => DEPTH.slice(0, 2).find(([code]) => code === job.label_pass)?.[1] ?? null;
+// 方向確認卡「風險」那格的停不停：照標籤會一起勾上的不寫，寫在下面「計畫」那列。
+export const riskStopShown = (job, risk, locked) => (labelName(job) ? null : riskStop(job, risk, locked));
+// 方向確認卡「計畫」那列的字：只有 `label_pass` 有值才有，其他是 null。
+export function planSay(job, locked = false) {
+  const name = labelName(job);
+  return name ? labelPassText(name, directionLabel(job), locked ? CHANGED_STOPS : '') : null;
+}
+// 緊接在「風險」下面，正常黑字。
+const planRow = (job, locked) => kv('計畫', planSay(job, locked));
+// 〔方向對…〕（B57）的選項：卡上畫了「計畫」那列才多送記號，後端照它同一筆勾上〔計畫審過就直接做〕。
+export const directionOpts = (job) => ({ cls: '', ...(labelName(job) ? { input: () => ({ plan_pass: true }) } : {}) });
 
 // PR 裡不是控制程式推的提交，每個一行（點了到 GitHub 看那一個）。沒審過的一句黃字、再一句按下去會怎樣；收進來審過的只說有幾個。
 // 只放在按下去會合進去的那三種卡。
@@ -1227,7 +1242,7 @@ export function footParts(job, ctx, entry = null) {
     }
     case 'confirm_direction': {
       const k = `direction:${job.id}`;
-      line.push(b('B57', directionLabel(job), { cls: '' }));
+      line.push(b('B57', directionLabel(job), directionOpts(job)));
       if (job.buttons?.B58) more.push(textBox(k, '方向要改哪裡', '寫哪裡要改，AI 照著重寫方向'));
       more.push(look());
       line.push(b('B58', '改方向', { input: textInput(k, rs), draftKeys: [k] }));

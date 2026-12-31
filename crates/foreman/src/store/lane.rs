@@ -1,5 +1,5 @@
-//! 新面板的〔新增工作〕與〔升級成子專案〕，各自整件同一筆寫入。是 `apply.rs` 的子模組，自己不下寫入的 SQL。
-//! 「子專案」在資料上就是一件統籌工作（`tables/lead.toml`），底下的掛在它的那一格。
+//! 新面板的〔新增工作〕與〔開指揮線〕（程式裡是把一件收進新開的統籌工作），各自整件同一筆寫入。是 `apply.rs` 的子模組，自己不下寫入的 SQL。
+//! 面板上的「指揮線」在資料上就是一件統籌工作（`tables/lead.toml`），底下的掛在它的那一格。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 不收的一律回 `StoreError::LaneRefused`，句子直接給使用者看，所以不帶指令、不用內部的講法。
@@ -138,7 +138,7 @@ pub(in crate::store) fn open_new(
             && rearrange::parent_of(&tx, job)?.0 != Some(lane)
         {
             return no(format!(
-                "剛剛開過一樣的工作 {job}，它不在你選的子專案底下，所以沒有另開；真的要再開一件，把標題改一下"
+                "剛剛開過一樣的工作 {job}，它不在你選的指揮線底下，所以沒有另開；真的要再開一件，把標題改一下"
             ));
         }
         let version = load(&tx, job)?.version;
@@ -256,31 +256,31 @@ fn same_as_before(
     Ok(tx.query_row(sql, key, |r| r.get(0)).optional()?)
 }
 
-/// 為什麼加不進這個子專案。
+/// 為什麼加不進這條指揮線（統籌工作）。
 fn closed_lane(tx: &Transaction, lane: JobId) -> Result<String, StoreError> {
     let row = match load(tx, lane) {
-        Err(StoreError::NoSuchJob(_)) => return Ok("選的子專案不在了，換一個".to_string()),
+        Err(StoreError::NoSuchJob(_)) => return Ok("選的指揮線不在了，換一條".to_string()),
         other => other?,
     };
     let title = &row.title;
     Ok(match parse_state(&row)?.status {
         Status::Done | Status::Cancelled => {
-            format!("子專案「{title}」已經結束了，加不進去，換一個或不選")
+            format!("指揮線「{title}」已經結束了，加不進去，換一條或不選")
         }
-        _ => format!("「{title}」現在還不能加工作：它還沒開始，或不是子專案"),
+        _ => format!("「{title}」現在還不能加工作：它還沒開始，或不是指揮線"),
     })
 }
 
-/// 另開一件子專案，把這件收進去。哪一步不過兩件都不留下改動。
+/// 另開一條指揮線（統籌工作），把這件收進去。哪一步不過兩件都不留下改動。
 pub(in crate::store) fn wrap(
     conn: &mut Connection,
     now: Millis,
     act: &LaneWrap,
 ) -> Result<LaneWrapped, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let title = one_line("子專案的名字", &act.title, TITLE_MAX)?;
+    let title = one_line("指揮線的名字", &act.title, TITLE_MAX)?;
     let Some((snapshot, _)) = current(&tx, LEAD)? else {
-        return no("子專案的步驟表還沒發布，現在升級不了");
+        return no("指揮線的步驟表還沒發布，現在開不了指揮線");
     };
     let row = load(&tx, act.job)?;
     let (project, purpose): (String, Option<String>) = tx.query_row(
@@ -306,7 +306,7 @@ pub(in crate::store) fn wrap(
         },
     };
     let lane = super::super::writer::insert_job_in(&tx, now, &new)?;
-    let Some(why) = Words::new("升級成子專案") else {
+    let Some(why) = Words::new("開了指揮線，收在它底下") else {
         return no("原因是空的");
     };
     let attach = RearrangeAct {
@@ -333,16 +333,16 @@ pub(in crate::store) fn wrap(
 /// 收不進去的原因換成畫面上的講法；不在這幾種裡的照原文。
 fn cannot_wrap(tx: &Transaction, row: &Loaded, why: String) -> Result<String, StoreError> {
     if matches!(parse_state(row)?.status, Status::Done | Status::Cancelled) {
-        return Ok("這件已經結束了，不能升級".to_string());
+        return Ok("這件已經結束了，不能放進新的指揮線".to_string());
     }
     if let (Some(above), _) = rearrange::parent_of(tx, row.id)? {
         let title = load(tx, above)?.title;
-        return Ok(format!("這件已經在「{title}」底下，不能再升級"));
+        return Ok(format!("這件已經在「{title}」底下，不能放進新的指揮線"));
     }
     if thaw(tx, row)?.0.leads() {
-        return Ok("這件自己就是子專案".to_string());
+        return Ok("這件自己就是指揮線".to_string());
     }
-    Ok(format!("這件不能升級：{why}"))
+    Ok(format!("這件不能放進新的指揮線：{why}"))
 }
 
 /// 〔新增工作〕的表能選什麼；一種都開不了回 `None`，畫面不放入口。

@@ -60,7 +60,7 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::LaneRefused(why)
         | StoreError::StillTalking(why)
         | StoreError::SettledLeft(why) => refused("told", why),
-        StoreError::NoMainline { .. } => refused("told", &e.to_string()),
+        StoreError::NoMainline { .. } | StoreError::Lent { .. } => refused("told", &e.to_string()),
         // 系統通知已經看過、不是系統通知、沒有這則：這則現在不收〔看完了〕。
         StoreError::ReportRefused { .. } => refused("not_now", &e.to_string()),
         StoreError::Closed | StoreError::Db(_) | StoreError::Io(_) => server(e),
