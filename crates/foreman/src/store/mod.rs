@@ -1617,6 +1617,8 @@ pub struct Unreadable {
     pub work_type: Option<String>,
     /// 從哪件開出來的。
     pub came_from: Option<JobId>,
+    /// 開工作時挑的子專案；沒挑的是 `None`（照標題現算，見 `store/subproject.rs`）。
+    pub sub: Option<String>,
     /// 給人看的編號；還沒編到是 `None`。存在 `job_codes`，不是 `jobs` 的欄位。
     #[serde(skip)]
     pub code: Option<String>,

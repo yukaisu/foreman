@@ -3282,7 +3282,14 @@ fn a_new_job_says_which_subproject_it_took() {
     let before = store_common::dump(&p.db);
     for blank in ["", "　", "  "] {
         let mut args = vec!["job", "new", table.to_str().unwrap(), "--title", "改首頁"];
-        args.extend(["--given", "extra=false", "--project", "shop", "--sub", blank]);
+        args.extend([
+            "--given",
+            "extra=false",
+            "--project",
+            "shop",
+            "--sub",
+            blank,
+        ]);
         let o = p.run(&args);
         assert_eq!(
             (o.code, o.err.trim()),
