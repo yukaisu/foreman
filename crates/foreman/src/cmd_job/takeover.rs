@@ -6,11 +6,11 @@
 //! 刻意不處理：不另外記誰接手過；`job show` 印的每一步經過這裡不重印。
 
 use super::discuss::{exe, lines_plain, made};
-use super::said;
 use super::show::{finished_table, first_line, unreadable_line, unreadable_rest};
 use super::talk::{self, Panel, SettledGuide};
 use super::text::{self, Steps, plain};
 use super::{Ctx, no_db, open_reader, report, shell_word};
+use super::{said, settled};
 use crate::cmd_table::say;
 use crate::engine::program::github::{CHECKING, MERGED, needs_merge_press};
 use crate::store::codes::label;
@@ -29,7 +29,7 @@ use foreman_core::needs_you::{
     GateAsk, GateKind, YouKind, ask_at, gate_ahead, gate_ask, touches_ui,
 };
 use foreman_core::place::{Place, may_go};
-use foreman_core::said::{HANDOFF, PLAN};
+use foreman_core::said::{HANDOFF, PLAN, SETTLED};
 use foreman_core::table::{Body, CONCLUSION, Table};
 
 const GUIDE: &str = include_str!("takeover.md");
@@ -140,10 +140,21 @@ fn last_talk(
     ];
     // 編輯器那邊還沒分的不列：接手的人才剛開一段新對話。
     let loose = reader.unsorted(job, &Talk::default(), &[])?;
-    let sorted = said::list(&reader.sorted(job)?, &loose, false);
+    let entries = reader.sorted(job)?;
+    let sorted = said::list(&entries, &loose, false);
     if !sorted.is_empty() {
         out.push("\n## 他說過的，分好類".to_string());
         out.extend(sorted);
+    }
+    // 沒有「定了」就整節不印：沒談定的工作接手內容不多東西。
+    if entries.iter().any(|e| e.kind == SETTLED) {
+        out.push("\n## 談定的去了哪裡".to_string());
+        let view = reader.settled_of(job)?;
+        let (cmd, main_cmd) = (
+            |r: &str| command(ctx, r),
+            |r: &str| mainline_command(ctx, r),
+        );
+        out.extend(settled::list(&view, name, cmd, main_cmd));
     }
     out.push("\n## 上次談到哪".to_string());
     match talk {
@@ -397,6 +408,14 @@ pub fn command(ctx: &Ctx, rest: &str) -> String {
         format!(" --db {}", shell_word(&p.to_string_lossy()))
     });
     format!("{} job{db} {rest}", shell_word(&exe()))
+}
+
+/// 同 `command`，換成 `mainline …`。
+fn mainline_command(ctx: &Ctx, rest: &str) -> String {
+    let db = ctx.db_flag.as_ref().map_or(String::new(), |p| {
+        format!(" --db {}", shell_word(&p.to_string_lossy()))
+    });
+    format!("{} mainline {rest}{db}", shell_word(&exe()))
 }
 
 /// 指揮線：有一格開著、管底下工作的。

@@ -10,6 +10,7 @@ mod store_common;
 mod web_store;
 
 use foreman::cmd_job::said::parse;
+use foreman::cmd_job::shell_word;
 use foreman::store::said::REPLIED;
 use foreman_core::criteria::Report;
 use foreman_core::said::SORTS;
@@ -48,16 +49,28 @@ fn each_kind_is_kept_and_a_change_replaces_the_old_line() {
         - 「先加一個可以篩選門市的」→ 定了：加門市篩選\n\
         - 「辛苦了今天就先談到這裡」→ 隨口\n";
     let said = d.sort(file);
+    let look = format!(
+        "foreman job settled C1024 --db {}",
+        shell_word(d.db.to_str().unwrap())
+    );
     assert_eq!(
         said,
-        "記好了：工作 C1024 新分 6 句，改了 0 條。還在談 1 件，談定之前不能合併。\n"
+        format!(
+            "記好了：工作 C1024 新分 6 句，改了 0 條。還在談 1 件，談定之前不能合併。\n\
+             談定的 2 件還沒交代（S1、S5）：{look} 看內容與怎麼交代\n"
+        )
     );
     d.says("那個篩選不要了");
     d.says("沒貨的就排後面吧");
     let said = d.sort(
         "- 「那個篩選不要了」→ 不要了 S5\n- 「沒貨的就排後面吧」→ 定了 S2：沒貨的書排到後面\n",
     );
-    assert_eq!(said, "記好了：工作 C1024 新分 0 句，改了 2 條。\n");
+    assert_eq!(
+        said,
+        format!(
+            "記好了：工作 C1024 新分 0 句，改了 2 條。\n談定的 2 件還沒交代（S1、S2）：{look} 看內容與怎麼交代\n"
+        )
+    );
     let list = d.list();
     let want = "要講透（講清楚，不要一句帶過）\n  S4 庫存多久更新一次（12/29 21:04「庫存數字到底多久更新一次」）\n\
         已經懂（一句帶過）\n  S3 門市代碼不用解釋（12/29 21:03「門市代碼那個我已經知道了」）\n\
@@ -74,6 +87,48 @@ fn each_kind_is_kept_and_a_change_replaces_the_old_line() {
         before,
         store_common::dump(&d.db),
         "版本號、歷史、對話都不動"
+    );
+}
+
+/// 存完有還沒交代的「定了」就提醒；原本交代過、他後來改了的那條點名，一起交代的別條說是被哪條連累；
+/// 沒有「定了」的印的跟以前一字不差。
+#[test]
+fn saving_reminds_what_is_left_to_settle() {
+    let d = desk("said-left");
+    d.says("庫存只要顯示有或沒有就好");
+    d.says("沒貨的就排後面吧");
+    let said = d.sort(
+        "- 「庫存只要顯示有或沒有就好」→ 定了：庫存只寫有或沒有\n- 「沒貨的就排後面吧」→ 定了：沒貨的排後面\n",
+    );
+    let look = format!(
+        "foreman job settled C1024 --db {}",
+        shell_word(d.db.to_str().unwrap())
+    );
+    let head = format!("談定的 2 件還沒交代（S1、S2）：{look} 看內容與怎麼交代\n");
+    assert!(said.ends_with(&head), "{said}");
+
+    let file = d.w.dir.join("去處.md");
+    let text = "S1、S2 → 寫回主線「搜尋結果的庫存」：只顯示有或沒有；沒貨的排最後面";
+    std::fs::write(&file, text).unwrap();
+    let args = ["job", "settled", "C1024", "--file", file.to_str().unwrap()];
+    let (code, out) = d.run(d.command(&args, "editor"));
+    assert_eq!(code, Some(0), "{out}");
+
+    d.says("庫存還是要顯示有幾本");
+    let said = d.sort("- 「庫存還是要顯示有幾本」→ 定了 S1：庫存顯示有幾本\n");
+    let want = format!(
+        "記好了：工作 C1024 新分 0 句，改了 1 條。\n{head}\
+         S1 原本寫回主線「搜尋結果的庫存」，他後來改過了，那條現在不算數，要重新交代\n\
+         S2 跟 S1 是一起交代的「搜尋結果的庫存」，S1 他改過了，要一起重新交代\n"
+    );
+    assert_eq!(said, want);
+
+    let plain = desk("said-left-none");
+    plain.says(ASK);
+    let said = plain.sort(&format!("- 「{ASK}」→ 還在談：沒貨的書要不要排到後面\n"));
+    assert_eq!(
+        said,
+        "記好了：工作 C1024 新分 1 句，改了 0 條。還在談 1 件，談定之前不能合併。\n"
     );
 }
 
@@ -437,6 +492,8 @@ fn the_next_one_reads_the_sorted_words_first() {
     let said = takeover(&d);
     let (before, rest) = said.split_once(title).unwrap();
     let (part, _) = rest.split_once(last).unwrap();
+    // 有「定了」時後面接著「談定的去了哪裡」那節，這裡只看分好類這節。
+    let part = part.split("\n\n## ").next().unwrap();
     assert!(
         before.contains("\n存下一份：") && !before.contains("## "),
         "{said}"

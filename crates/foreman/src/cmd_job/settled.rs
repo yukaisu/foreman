@@ -3,12 +3,14 @@
 //! 編輯器裡的 AI 交代：好幾件工作都要守的寫回主線，只跟這件有關的寫只管這件。核對與寫入在資料檔那層（`store/settled.rs`），
 //! 這裡讀檔與挑字。一行一條：`S1、S2 → 寫回主線「主題」：內容`（主題後可接「（換掉舊的）」）、`S3 → 只管這件：理由`。
 
-use super::{Ctx, act, clock, open_reader, report};
+use super::{Ctx, act, clock, open_reader, report, shell_word};
 use crate::cmd_table::say;
 use crate::inbox::door::Door;
 use crate::store::read::Reader;
 use crate::store::sorted::short_quote;
-use crate::store::{JobId, SettledDone, SettledGo, SettledLine, SettledView, StoreError, WrapUp};
+use crate::store::{
+    JobId, Lapse, Lapsed, SettledDone, SettledGo, SettledLine, SettledView, StoreError, WrapUp,
+};
 use crate::taipei::day_clock;
 use foreman_core::said::plain;
 use std::path::Path;
@@ -133,17 +135,27 @@ fn show(ctx: &Ctx, job: JobId) -> u8 {
     let name = super::said::name(ctx, job);
     match reader.settled_of(job) {
         Ok(view) => {
-            list(&view, &name, |rest| ctx.cmd(rest))
-                .iter()
-                .for_each(|l| say(l));
+            list(
+                &view,
+                &name,
+                |rest| ctx.cmd(rest),
+                |rest| ctx.mainline_cmd(rest),
+            )
+            .iter()
+            .for_each(|l| say(l));
             0
         }
         Err(e) => report(ctx, &e),
     }
 }
 
-/// 談定的事各去了哪裡，印成幾行。`cmd` 把後半句接成一整行指令。
-pub fn list(view: &SettledView, name: &str, cmd: impl Fn(&str) -> String) -> Vec<String> {
+/// 談定的事各去了哪裡，印成幾行。`cmd` 把後半句接成一整行 `job` 指令，`main_cmd` 接成 `mainline` 指令。
+pub fn list(
+    view: &SettledView,
+    name: &str,
+    cmd: impl Fn(&str) -> String,
+    main_cmd: impl Fn(&str) -> String,
+) -> Vec<String> {
     if let Some(to) = &view.moved {
         let look = cmd(&format!("settled {to}"));
         return vec![format!("這件已經換成 {to}，去處看那件：{look}")];
@@ -186,15 +198,87 @@ pub fn list(view: &SettledView, name: &str, cmd: impl Fn(&str) -> String) -> Vec
         Some(line) => format!("主線「{line}」"),
         None => "這件（還沒有主線）".to_string(),
     };
-    match view.topics.is_empty() {
-        true => out.push(format!("{line}現在沒有定過的主題。")),
-        false => out.push(format!("{line}現在有的主題：{}", view.topics.join("、"))),
+    match (view.topics.is_empty(), &view.line) {
+        (true, _) => out.push(format!("{line}現在沒有定過的主題。")),
+        (false, Some(name)) => out.push(format!(
+            "{line}現在有的主題：{}；全文：{}",
+            view.topics.join("、"),
+            main_cmd(&format!("settled {}", shell_word(name)))
+        )),
+        (false, None) => out.push(format!("{line}現在有的主題：{}", view.topics.join("、"))),
     }
     if !view.left.is_empty() {
         out.push(format!(
             "交代：{}，{HOW}",
             cmd(&format!("settled {name} --file <檔>"))
         ));
+    }
+    out
+}
+
+/// `job show` 那一行：件數與全文去哪看。沒有分成「定了」的（`has_settled` 是假的）回 `None`。
+pub fn brief(
+    view: &SettledView,
+    has_settled: bool,
+    name: &str,
+    cmd: impl Fn(&str) -> String,
+) -> Option<String> {
+    if !has_settled {
+        return None;
+    }
+    if let Some(to) = &view.moved {
+        let look = cmd(&format!("settled {to}"));
+        return Some(format!("談定的事：這件已經換成 {to}，去處看那件：{look}"));
+    }
+    let main: usize = view.main.iter().map(|(ns, ..)| ns.len()).sum();
+    let here: usize = view.here.iter().map(|(ns, _)| ns.len()).sum();
+    Some(format!(
+        "談定的事：還沒交代 {} 條、寫回主線 {main} 條、只管這件 {here} 條；全文見 {}",
+        view.left.len(),
+        cmd(&format!("settled {name}"))
+    ))
+}
+
+/// `job said` 存完印的：還沒交代的有幾條、去哪看，與原本交代過、後來不算數的每一條為什麼。沒有還沒交代的回空的。
+pub fn left_lines(left: &[i64], lapsed: &[Lapsed], look: &str) -> Vec<String> {
+    if left.is_empty() {
+        return Vec::new();
+    }
+    let ns = |ns: &[i64]| {
+        let all: Vec<String> = ns.iter().map(|n| format!("S{n}")).collect();
+        all.join("、")
+    };
+    let mut out = vec![format!(
+        "談定的 {} 件還沒交代（{}）：{look} 看內容與怎麼交代",
+        left.len(),
+        ns(left)
+    )];
+    for l in lapsed {
+        let n = l.n;
+        let was = match &l.topic {
+            Some(topic) => format!("寫回主線「{}」", plain(topic)),
+            None => "寫只管這件".to_string(),
+        };
+        let with = match &l.topic {
+            Some(topic) => format!("「{}」", plain(topic)),
+            None => "只管這件".to_string(),
+        };
+        out.push(match &l.why {
+            Lapse::Changed => {
+                format!("S{n} 原本{was}，他後來改過了，那條現在不算數，要重新交代")
+            }
+            Lapse::WithChanged(others) => format!(
+                "S{n} 跟 {} 是一起交代的{with}，{} 他改過了，要一起重新交代",
+                ns(others),
+                ns(others)
+            ),
+            Lapse::WithRedone(others) => format!(
+                "S{n} 跟 {} 是一起交代的{with}，{} 已經重新交代到別處，S{n} 也要重新交代",
+                ns(others),
+                ns(others)
+            ),
+            Lapse::Gone => format!("S{n} 原本{was}，那條現在不算數了，要重新交代"),
+        });
     }
     out
 }

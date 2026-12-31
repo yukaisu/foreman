@@ -58,6 +58,8 @@ pub fn run(ctx: &Ctx, job: JobId, file: Option<&Path>) -> u8 {
             if d.taken.halted && alone {
                 say("控制程式沒開，正在合的可能停不下來：看一下 PR 合掉了沒。");
             }
+            // 存完另讀一次：有還沒交代的「定了」提醒去交代，原本交代過、這次被改掉的點名。
+            left_to_settle(ctx, job, &name).iter().for_each(|l| say(l));
             0
         }
         Err(e @ StoreError::NoReply { .. }) => {
@@ -66,6 +68,26 @@ pub fn run(ctx: &Ctx, job: JobId, file: Option<&Path>) -> u8 {
             super::code(&e)
         }
         Err(e) => report(ctx, &e),
+    }
+}
+
+/// 存完要印的還沒交代那幾行（`settled::left_lines`）。讀不到時說一聲、不改結束碼：存已經成功了。
+fn left_to_settle(ctx: &Ctx, job: JobId, name: &str) -> Vec<String> {
+    let look = ctx.cmd(&format!("settled {name}"));
+    let read = open_reader(&ctx.db).and_then(|r| {
+        let Some(r) = r else { return Ok(None) };
+        Ok(Some((r.settled_left(job)?, r.settled_lapsed(job)?)))
+    });
+    match read {
+        Ok(Some((left, lapsed))) => {
+            let ns: Vec<i64> = left.iter().map(|e| e.n).collect();
+            super::settled::left_lines(&ns, &lapsed, &look)
+        }
+        Ok(None) => Vec::new(),
+        Err(e) => {
+            eprintln!("存好了，但讀不出還有哪些談定的沒交代（{e}）：{look} 看一次");
+            Vec::new()
+        }
     }
 }
 

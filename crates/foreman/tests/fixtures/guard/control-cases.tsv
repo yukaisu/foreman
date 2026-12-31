@@ -212,6 +212,8 @@ no	foreman --weeks stats run
 no	foreman stats --weeks 8 show
 no	foreman job --weeks show reject 3
 ok	foreman job show 3 --db x.db
+ok	foreman mainline settled 店內找書主線 --db x.db
+no	foreman mainline set 店內找書主線 --project demo --db x.db
 no	systemctl --user restart foreman status
 no	curl http://127.0.0.1:7341/
 no	curl -X POST localhost:7345/api

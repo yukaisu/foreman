@@ -60,7 +60,8 @@ pub use apply::mainline::fix as mainline_fix;
 pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET, too_new};
 /// 談定的事寫回主線、只管這件。
 pub use apply::settled::{
-    Gone, MainFact, SettledDone, SettledGo, SettledLine, SettledView, SettledWrite, topic_key,
+    Gone, Lapse, Lapsed, MainFact, MainSettled, SettledDone, SettledGo, SettledLine, SettledView,
+    SettledWrite, topic_key,
 };
 pub use apply::waits::{WHAT_MAX as WAIT_WHAT_MAX, WaitRow};
 
