@@ -102,7 +102,7 @@ impl LoanWrite {
 pub enum LoanDone {
     /// `applied` 是工作那一列寫完的樣子；只改了 `code_loans`（同一個分頁再拿一次、換分頁、開始還原）時是 `None`。
     Done {
-        applied: Option<Applied>,
+        applied: Option<Box<Applied>>,
         loan: Loan,
     },
     Refused(String),
@@ -321,7 +321,7 @@ fn take(
     )?;
     let loan = open(tx, job)?.ok_or(StoreError::Refused(decide::Refusal::NotNow))?;
     Ok(LoanDone::Done {
-        applied: Some(applied),
+        applied: Some(Box::new(applied)),
         loan,
     })
 }
@@ -458,7 +458,7 @@ fn hand_back(
         ..l
     };
     Ok(LoanDone::Done {
-        applied: Some(applied),
+        applied: Some(Box::new(applied)),
         loan,
     })
 }
@@ -540,7 +540,7 @@ fn end_drop(
         ..l
     };
     Ok(LoanDone::Done {
-        applied: Some(applied),
+        applied: Some(Box::new(applied)),
         loan,
     })
 }
