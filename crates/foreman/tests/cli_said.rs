@@ -123,6 +123,24 @@ fn saving_reminds_what_is_left_to_settle() {
     );
     assert_eq!(said, want);
 
+    // 一起交代的別條被他改成不要了：那條不用再交代，只叫還在名單上的重新交代。
+    let gone = desk("said-left-dropped");
+    gone.says("庫存只要顯示有或沒有就好");
+    gone.says("沒貨的就排後面吧");
+    gone.sort(
+        "- 「庫存只要顯示有或沒有就好」→ 定了：庫存只寫有或沒有\n- 「沒貨的就排後面吧」→ 定了：沒貨的排後面\n",
+    );
+    let file = gone.w.dir.join("去處.md");
+    std::fs::write(&file, text).unwrap();
+    let args = ["job", "settled", "C1024", "--file", file.to_str().unwrap()];
+    assert_eq!(gone.run(gone.command(&args, "editor")).0, Some(0));
+    gone.says("沒貨的那個先不要了");
+    let said = gone.sort("- 「沒貨的那個先不要了」→ 不要了 S2\n");
+    let want =
+        "S1 跟 S2 是一起交代的「搜尋結果的庫存」，S2 他改過了、現在不用交代，S1 要重新交代\n";
+    assert!(said.ends_with(want), "{said}");
+    assert!(said.contains("談定的 1 件還沒交代（S1）"), "{said}");
+
     let plain = desk("said-left-none");
     plain.says(ASK);
     let said = plain.sort(&format!("- 「{ASK}」→ 還在談：沒貨的書要不要排到後面\n"));

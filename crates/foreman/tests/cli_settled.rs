@@ -1,5 +1,6 @@
 //! `foreman job settled`：談定的事交代去處。檔的寫法對與錯、一行不合格整份不存、同主題印舊的全文、
 //! 工作裡的 AI 下的不收。規則本身由 `store_settled.rs` 測，這裡只看指令讀檔、印字與誰能下。
+//! 另外看查得到的地方：`foreman mainline settled` 用名字、舊名字、舊代號查與印法，`job show` 那一行。
 //!
 //! 邊界：真的執行檔、真的資料檔；分好類的那幾列直接寫進資料檔。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -391,7 +392,7 @@ fn job_show_has_one_settled_line() {
     let db = shell_word(d.db.to_str().unwrap());
     let line = |left: usize, main: usize, here: usize| {
         format!(
-            "談定的事：還沒交代 {left} 條、寫回主線 {main} 條、只管這件 {here} 條；全文見 foreman job settled C1024 --db {db}\n"
+            "談定的事：還沒交代 {left} 件、寫回主線 {main} 件、只管這件 {here} 件；全文見 foreman job settled C1024 --db {db}\n"
         )
     };
     assert!(

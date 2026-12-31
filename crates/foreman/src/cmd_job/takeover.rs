@@ -123,7 +123,7 @@ fn gives_plan(table: &Table, step: usize) -> bool {
     matches!(body, Some(Body::Ai { gives, .. }) if gives.iter().any(|g| g == PLAN))
 }
 
-/// 讀完再開口、存下一份的整行指令（`--seen` 填好）、他說過的分成哪幾種（`said.rs`，沒有就整節不印）、上次談到哪。`plan_at` 是現在這份計畫的題目何時交給 AI（`plan_asked_at`）。筆記每行縮排，抄了哪一行都不會被當成這份自己的。
+/// 讀完再開口、存下一份的整行指令（`--seen` 填好）、他說過的分成哪幾種（`said.rs`，沒有就整節不印）、談定的去了哪裡（有「定了」才印，`settled.rs` 的 `list`）、上次談到哪。`plan_at` 是現在這份計畫的題目何時交給 AI（`plan_asked_at`）。筆記每行縮排，抄了哪一行都不會被當成這份自己的。
 fn last_talk(
     ctx: &Ctx,
     reader: &Reader,

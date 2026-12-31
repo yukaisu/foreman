@@ -912,7 +912,7 @@ fn settled_brief(
         return Ok(None);
     }
     let view = reader.settled_of(job)?;
-    Ok(super::settled::brief(&view, has, name, |rest| {
+    Ok(Some(super::settled::brief(&view, name, |rest| {
         ctx.cmd(rest)
-    }))
+    })))
 }

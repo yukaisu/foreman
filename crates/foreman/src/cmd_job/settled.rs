@@ -216,27 +216,19 @@ pub fn list(
     out
 }
 
-/// `job show` 那一行：件數與全文去哪看。沒有分成「定了」的（`has_settled` 是假的）回 `None`。
-pub fn brief(
-    view: &SettledView,
-    has_settled: bool,
-    name: &str,
-    cmd: impl Fn(&str) -> String,
-) -> Option<String> {
-    if !has_settled {
-        return None;
-    }
+/// `job show` 那一行：件數與全文去哪看。沒有分成「定了」的不要叫（`show.rs` 先判）。
+pub fn brief(view: &SettledView, name: &str, cmd: impl Fn(&str) -> String) -> String {
     if let Some(to) = &view.moved {
         let look = cmd(&format!("settled {to}"));
-        return Some(format!("談定的事：這件已經換成 {to}，去處看那件：{look}"));
+        return format!("談定的事：這件已經換成 {to}，去處看那件：{look}");
     }
     let main: usize = view.main.iter().map(|(ns, ..)| ns.len()).sum();
     let here: usize = view.here.iter().map(|(ns, _)| ns.len()).sum();
-    Some(format!(
-        "談定的事：還沒交代 {} 條、寫回主線 {main} 條、只管這件 {here} 條；全文見 {}",
+    format!(
+        "談定的事：還沒交代 {} 件、寫回主線 {main} 件、只管這件 {here} 件；全文見 {}",
         view.left.len(),
         cmd(&format!("settled {name}"))
-    ))
+    )
 }
 
 /// `job said` 存完印的：還沒交代的有幾條、去哪看，與原本交代過、後來不算數的每一條為什麼。沒有還沒交代的回空的。
@@ -267,11 +259,28 @@ pub fn left_lines(left: &[i64], lapsed: &[Lapsed], look: &str) -> Vec<String> {
             Lapse::Changed => {
                 format!("S{n} 原本{was}，他後來改過了，那條現在不算數，要重新交代")
             }
-            Lapse::WithChanged(others) => format!(
-                "S{n} 跟 {} 是一起交代的{with}，{} 他改過了，要一起重新交代",
-                ns(others),
-                ns(others)
-            ),
+            Lapse::WithChanged(others) => {
+                // 被改的那條改成不要了、還在談的，已經不用交代：只叫還在名單上的一起重新交代。
+                let mut again: Vec<i64> = others
+                    .iter()
+                    .copied()
+                    .filter(|o| left.contains(o))
+                    .collect();
+                let tail = if again.len() == others.len() {
+                    "，要一起重新交代".to_string()
+                } else if again.is_empty() {
+                    format!("、現在不用交代，S{n} 要重新交代")
+                } else {
+                    again.push(n);
+                    again.sort_unstable();
+                    format!("，{} 要一起重新交代", ns(&again))
+                };
+                format!(
+                    "S{n} 跟 {} 是一起交代的{with}，{} 他改過了{tail}",
+                    ns(others),
+                    ns(others)
+                )
+            }
             Lapse::WithRedone(others) => format!(
                 "S{n} 跟 {} 是一起交代的{with}，{} 已經重新交代到別處，S{n} 也要重新交代",
                 ns(others),
