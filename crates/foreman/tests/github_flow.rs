@@ -21,6 +21,7 @@
 //! 按過之後主分支往前走、併好的那一版紅了又綠都不用再按，
 //! 按過又退回或按〔停〕的要再按（拿掉 `merge.rs` 那道、`waits_for_your_press`、`pressed_head` 的退回那段會紅）。
 //! 審程式時只差檢查結果的完成條件：等檢查那格由程式回答、不停下來問，開著〔做到好〕的自己合，沒開的停在合併。
+//! 檢查沒過退回實作時，題目有沒過那一版的紀錄；之後推了新的一版，寫明那是舊的（各種搭配印什麼在 `ci_in_prompt.rs`）。
 //! GitHub 沒開機器時，「跑檢查」那格的結果經資料檔、派工單帶到等檢查與合併（各種不成立的在 `github_local_pass.rs`）。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
@@ -268,6 +269,7 @@ impl Services for InPlace {
             // 正式的 `foreman program` 也是讀完才補上（派工單裡不寫）。
             order.dir = Some(dir.clone());
             no_machines(&order);
+            red_with_log(&order);
             main_moves(&order);
             let stop = Arc::new(AtomicBool::new(false));
             let mut behind = self.behind.borrow_mut();
@@ -300,6 +302,11 @@ impl Services for InPlace {
         {
             full["summary"]["look_first"] = said.into();
         }
+        if order.step_name == "implement" && order.entry == 2 && flag(&order, "key-in-pr").exists()
+        {
+            full["texts"][0]["body"] =
+                format!("說明 {}abc123", workspace_common::fake_gitleaks::MARK).into();
+        }
         let (form, bad) = FormSaid::read(Some(&full));
         assert!(bad.is_empty(), "測試給的表格不合格：{bad:?}");
         let finish = Finish {
@@ -308,7 +315,12 @@ impl Services for InPlace {
             model_asked: None,
             format: FORMAT,
             run: Some(order.run),
-            outcome: Outcome::Passed { children: None },
+            outcome: match order.step_name == "review" && flag(&order, "review-says-no").exists() {
+                true => Outcome::Failed {
+                    reason: "少一支測試".to_string(),
+                },
+                false => Outcome::Passed { children: None },
+            },
             conversation_id: None,
             ai_error: None,
             api_key_source: None,
@@ -408,6 +420,41 @@ fn no_machines(order: &program_message::ProgramOrder) {
                 std::thread::sleep(Duration::from_millis(10));
             }
         });
+    }
+}
+
+/// 場地資料夾的 `red-with-log` 寫幾次，等檢查那格就有幾次看到真的沒過、抓得到紀錄的一關，每次的紀錄不一樣（種子那個數字）；
+/// 最後一次之後審程式都說不過。
+fn red_with_log(order: &program_message::ProgramOrder) {
+    let github = order.workspace.as_ref().and_then(|w| w.github.as_ref());
+    let Some((hub, pr)) = github.and_then(|g| Some((g.fake.as_ref()?, g.pr.as_ref()?))) else {
+        return;
+    };
+    let times = hub.with_file_name("red-with-log");
+    let left = std::fs::read_to_string(&times).map_or(0, |t| t.parse::<u32>().unwrap());
+    if order.action != "wait-ci" || left == 0 {
+        return;
+    }
+    std::fs::write(&times, (left - 1).to_string()).unwrap();
+    let job = 900 + left;
+    let row = serde_json::json!([{"__typename": "CheckRun", "name": "test", "workflowName": "CI",
+        "status": "COMPLETED", "conclusion": "FAILURE",
+        "detailsUrl": format!("https://github.com/fake/demo/actions/runs/7001/job/{job}")}]);
+    let log = workspace_common::no_machine::fixture("ci-log-rust.txt");
+    assert!(log.contains("1798473069"), "樣本換過");
+    let log = log.replace("1798473069", &format!("還剩{}次", left - 1));
+    let none = serde_json::json!({"total_count": 0, "jobs": []});
+    fake::with_state(hub, |st| {
+        st.faults.rows.insert(pr.head.clone(), row);
+        st.faults.api = [
+            (workspace_common::no_machine::RUN.to_string(), vec![none]),
+            (format!("actions/jobs/{job}/logs"), vec![log.into()]),
+        ]
+        .into();
+    })
+    .unwrap();
+    if left == 1 {
+        std::fs::write(hub.with_file_name("review-says-no"), "").unwrap();
     }
 }
 
@@ -3319,4 +3366,99 @@ fn a_condition_that_only_waits_for_checks_reaches_the_merge_by_itself() {
             assert!(evidence.contains(part), "少了「{part}」：{evidence}");
         }
     }
+}
+
+/// 沒過的那一版的紀錄放進實作的題目；之後推了新的一版、被別的格子退回來，題目寫明那是舊的一版。
+#[test]
+fn the_red_log_reaches_the_ai_and_is_called_old_after_a_new_push() {
+    use foreman::worker::parts::CI_TITLE;
+    use foreman::worker::run::prompt_text;
+    let mut r = Rig::new("ghf-log-told");
+    let review = "[[step]]\nid = \"review\"\nkind = \"ai\"\nprompt = \"p/review.md\"\ngives = [\"review\"]\n\
+                  on_fail = { back_to = \"implement\", max = 1 }\n\n";
+    let wait = "[[step]]\nid = \"wait-ci\"";
+    let table = flow_table("合併後看一下").replace(wait, &format!("{review}{wait}"));
+    std::fs::write(r.site.dir.join("red-with-log"), "2").unwrap();
+    let job = r.open_with(snap_of(&table));
+    let (step, _) = r.stopped(job);
+    assert_eq!(step, "review");
+    r.retry(job);
+    r.stopped(job);
+    let mut heads = Vec::new();
+    let mut seen = Vec::new();
+    for row in Reader::open(&r.db).unwrap().runs(job).unwrap() {
+        let dir = run_dir(&foreman::cmd_run::runs_dir(&r.db), job, row.run);
+        let Ok(Some(order)) = read_order(&dir) else {
+            continue;
+        };
+        let p = prompt_text(&order);
+        if order.step_name != "implement" {
+            assert!(!p.contains(CI_TITLE), "審程式的不該有：{p}");
+            continue;
+        }
+        let ci = order.brief.unwrap().ci;
+        assert_eq!(ci.is_some(), p.contains(CI_TITLE));
+        if let Some(ci) = &ci {
+            heads.push((ci.said.clone(), ci.head.clone()));
+        }
+        let old = p.contains("是舊的一版，之後推了");
+        seen.push((old, p.contains("種子 還剩1次"), p.contains("種子 還剩0次")));
+    }
+    // 第 1 次開始做、第一版沒過、第二版沒過、審程式退回、審程式停下後按〔再試〕、審程式又退回（按了之後退回次數重算）。
+    let old = (true, false, true);
+    assert_eq!(
+        seen,
+        [
+            (false, false, false),
+            (false, true, false),
+            (false, false, true),
+            old,
+            old,
+            old,
+        ]
+    );
+    let [first, second, later @ ..] = &heads[..] else {
+        panic!("{heads:?}");
+    };
+    assert_eq!((&first.0, &second.0), (&first.1, &second.1));
+    assert_ne!(first.0, second.0);
+    let mut before = &second.1;
+    for (said, head) in later {
+        assert_eq!(said, &second.0, "說的都是第二版");
+        assert_ne!(head, before, "每次都推了新的一版：{heads:?}");
+        before = head;
+    }
+    assert_ne!(before, &r.pr(job).2[..7], "最後那次寫完又推了一版");
+}
+
+/// 沒過之後新的一版推上去了、開 PR 那格卻因為說明裡有金鑰退回：題目照樣寫沒過的是舊的一版（拿掉 `push.rs` 交回的那張 PR 會紅）。
+#[test]
+fn a_new_push_makes_the_red_version_old_even_when_the_pr_text_is_refused() {
+    use foreman::worker::run::prompt_text;
+    let mut r = Rig::new("ghf-log-refused");
+    let table = flow_table("合併後看一下").replace(
+        "action = \"open-pr\"",
+        "action = \"open-pr\"\non_fail = { back_to = \"implement\", max = 2 }",
+    );
+    std::fs::write(r.site.dir.join("red-with-log"), "1").unwrap();
+    std::fs::write(r.site.dir.join("key-in-pr"), "").unwrap();
+    let job = r.open_with(snap_of(&table));
+    r.until_gate(job, "approve-merge");
+    let runs = Reader::open(&r.db).unwrap().runs(job).unwrap();
+    let orders: Vec<Order> = (runs.iter())
+        .filter_map(|row| {
+            read_order(&run_dir(&foreman::cmd_run::runs_dir(&r.db), job, row.run)).unwrap()
+        })
+        .collect();
+    let [_, red, refused] = &orders[..] else {
+        panic!("實作該做三次：{}", orders.len());
+    };
+    let ci = |o: &Order| o.brief.as_ref().unwrap().ci.clone().unwrap();
+    assert_eq!(ci(red).said, ci(red).head);
+    let (said, head) = (ci(refused).said, ci(refused).head);
+    assert_eq!(said, ci(red).said);
+    assert_ne!(said, head);
+    let told = format!("版本 {said} 是舊的一版，之後推了 {head}。");
+    let p = prompt_text(refused);
+    assert!(p.contains(&told), "{p}");
 }

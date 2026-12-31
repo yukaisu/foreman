@@ -87,7 +87,7 @@ use super::talks::{read_talks, talks_path};
 use crate::cmd_stage::practice_only;
 use crate::engine::program::check_words::{NEEDS_MOCKUP, words_in};
 use crate::engine::program::github;
-use crate::engine::program::github::ci_log;
+use crate::engine::program::github::ci_log::{self, OrderCi};
 use crate::engine::program::github::title::{self, SaidTitle};
 use crate::engine::program::message::{
     self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
@@ -1584,7 +1584,21 @@ impl<V: Services> Watcher<V> {
         } else {
             None
         };
+        let ci = if gives.iter().any(|g| g == PR)
+            && let Some(pr) = self.reader.pr_row(job).map_err(later)?
+        {
+            let log = self.reader.ci_log(job).map_err(later)?;
+            // 讀不懂當成沒存下來，題目會說。
+            OrderCi::of(
+                &feedback,
+                &pr,
+                log.and_then(|t| serde_json::from_str(&t).ok()),
+            )
+        } else {
+            None
+        };
         let brief = OrderBrief {
+            ci,
             title: r.row.title.clone(),
             purpose,
             about,

@@ -39,6 +39,37 @@ fn main_of(s: &Site) -> String {
     s.remote_branch("main").unwrap()
 }
 
+/// 推上去的那一刻就交回 PR 現在是哪一版：剛推完、上次推完才被砍都是；還沒有 PR 的、已經合併的不交。
+#[test]
+fn a_push_says_which_version_the_pr_is_at() {
+    let s = site("gh-push-told");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let push = |run: u64, pr: Option<PrSaid>| match s.gh_act(&s.gh_order(
+        1,
+        run,
+        "push-branch",
+        pr,
+        &[],
+    )) {
+        ProgramOutcome::Passed { pr, .. } => pr,
+        other => panic!("該過：{other:?}"),
+    };
+    let told = |pr: Option<PrSaid>| pr.map(|p| (p.number, p.head, p.state));
+    assert_eq!(told(push(4, None)), None);
+    let old = opened_pr(&s);
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
+    assert_passed(s.act(1, 6, "collect-changes"));
+    let now = Some((old.number, head(&s), "checking".to_string()));
+    assert_ne!(old.head, head(&s));
+    assert_eq!(told(push(7, Some(old.clone()))), now, "剛推完");
+    assert_eq!(told(push(8, Some(old.clone()))), now, "遠端已經是這一版");
+    let merged = PrSaid {
+        state: "merged".to_string(),
+        ..old
+    };
+    assert_eq!(told(push(9, Some(merged))), None);
+}
+
 #[test]
 fn push_goes_forward_only_and_never_overwrites_someone_elses_commit() {
     let s = site("gh-push");
