@@ -679,8 +679,16 @@ const NESTED: &[(&str, T)] = &[
     (
         "snapshot.new_job",
         Obj(&[
-            ("projects", Arr(&Obj(&[("name", Str), ("why", Opt(&Str))]))),
+            (
+                "projects",
+                Arr(&Obj(&[
+                    ("name", Str),
+                    ("why", Opt(&Str)),
+                    ("line", Opt(&Str)),
+                ])),
+            ),
             ("types", Arr(&Str)),
+            ("mainlines", Arr(&Str)),
         ]),
     ),
     (

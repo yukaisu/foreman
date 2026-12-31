@@ -126,12 +126,12 @@ function quietLead(job, st) {
 
 // 整包 → {cards, lanes, projects, need, open, ended}。
 //   cards：每件沒結束的一張；統籌工作平常執行中（含等底下的做完）只當子專案的名字，其他時候照樣出卡（見 quietLead）
-//   lanes：[{id, name, project, done}]，id 是統籌工作的編號
+//   lanes：[{id, name, project, stream, done}]，id 是統籌工作的編號，stream 是它掛的主線
 export function modelOf(snapshot, { now, tz, left = new Map() }) {
   const stalled = Number.isFinite(snapshot?.stalled_since);
   const all = objects(snapshot?.jobs).filter((j) => Number.isFinite(j.id)).map((job) => ({ job, st: statusOf(job, { tz, stalled, left: left.get(job.id) }) }));
   const lanes = new Map(all.filter(({ job, st }) => job.kind === 'umbrella' && st.kind !== 'done')
-    .map(({ job }) => [job.id, { id: job.id, name: nameOf(job), project: str(job.project) ?? '沒寫專案', done: 0 }]));
+    .map(({ job }) => [job.id, { id: job.id, name: nameOf(job), project: str(job.project) ?? '沒寫專案', stream: str(job.stream) ?? null, done: 0 }]));
   const laneOf = (job) => (lanes.has(job.id) ? job.id : lanes.has(job.parent?.id) ? job.parent.id : null);
   const cards = [];
   const ended = [];

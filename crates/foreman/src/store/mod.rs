@@ -244,6 +244,8 @@ pub struct LaneNew {
     pub title: String,
     pub purpose: String,
     pub project: String,
+    /// 選「不分專案（某條主線）」時那條的名字；其他是 `None`，由專案或子專案帶。
+    pub stream: Option<String>,
     /// `foreman_core::card::WORK_TYPES` 的代號。
     pub work_type: String,
     /// 放進哪個子專案。
@@ -714,12 +716,25 @@ pub struct LeftoverRow {
 }
 
 /// 停在收尾的工作，剩下的事現在怎樣。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WrapUp {
     /// 沒交過清單（換版過來才會）：不知道有沒有剩，要人看過再核准。
     NoList,
     /// 還有幾件沒處理；0 還停著的是不在本週、或沒按開始。
     Open(i64),
+    /// 剩下的事都處理完了（或沒交過清單），但談定的事還沒交代去處，或（交過清單的）還有在談的：程式不自己結束。
+    Settled(SettledPending),
+}
+
+/// 停在收尾、還差的那幾句（`settled.rs` 的 `pending`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettledPending {
+    /// 「定了」、還沒交代去處的幾件。
+    pub left: usize,
+    /// 還在談的幾件（沒交過清單的不數，見 `pending`）。
+    pub talking: usize,
+    /// 第一條的白話：沒交代的優先，沒有才拿還在談的。
+    pub first: String,
 }
 
 /// 人按的時候看到的是哪一份：寫入那一筆交易裡跟資料檔現在的比，對不上回 `Stale`、什麼都不寫。
@@ -2432,6 +2447,8 @@ pub enum StoreError {
     },
     /// 按了就會合進去，卻還有沒談定的事（`sorted.rs`）；字串是整句：哪幾件、怎麼談定。這次確定沒寫。
     StillTalking(String),
+    /// 談定的事還沒交代去處，工作不能結束（只擋結束，放棄、併進別件照收）；字串是整句：哪幾件、怎麼補（`settled.rs` 的 `holds`）。這次確定沒寫。
+    SettledLeft(String),
     /// 還有 `count` 件剩下的事沒處理，工作不能結束（核准、放棄、併進別件都不收）。這次確定沒寫。
     LeftoversOpen {
         job: JobId,
@@ -2696,7 +2713,9 @@ impl fmt::Display for StoreError {
                 "你在〔對話〕說的話有 {count} 句沒有人看過談定了沒。在編輯器跑 foreman job said {job} 分好，\
                  或到新首頁打開工作 {job}，看過那幾句再按；資料檔沒有改"
             ),
-            StoreError::StillTalking(why) => write!(f, "{why}；資料檔沒有改"),
+            StoreError::StillTalking(why) | StoreError::SettledLeft(why) => {
+                write!(f, "{why}；資料檔沒有改")
+            }
             StoreError::ReportRefused { report, why } => {
                 write!(f, "回報 {report} 這次不收：{why}；資料檔沒有改")
             }
