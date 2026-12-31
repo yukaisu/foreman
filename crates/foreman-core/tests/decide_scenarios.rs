@@ -902,7 +902,7 @@ fn s_recover_reruns_the_same_step() {
         to: 0,
         how: RecoverHow::Again,
     };
-    assert_eq!(w.notes[w.notes.len() - 2], recovered, "接著才是重新進格");
+    assert_eq!(w.notes[w.notes.len() - 2], recovered, "先記程式重跑");
 
     // 程式格子不過、退回次數用完：從原格重新判，不退回 `back_to`，次數不清。
     let p = format!(
