@@ -702,7 +702,7 @@ fn every_error() -> Vec<StoreError> {
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 62];
+    let mut seen = [false; 63];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -771,7 +771,7 @@ fn every_error() -> Vec<StoreError> {
             StoreError::Unsorted { .. } => 58,
             StoreError::NoMainline { .. } => 59,
             StoreError::MainlineRefused(_) => 60,
-            StoreError::SpokenRefused { .. } => 61,
+            StoreError::SpokenRefused { .. } => 62,
         };
         seen[i] = true;
     }

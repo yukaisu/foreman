@@ -466,6 +466,10 @@ fn sending_back_only_needs_which_job_and_something_to_change() {
         "38",
         "#38",
         "C1038 38",
+        // 編號去掉字母、前面補 0 也是這件。
+        "1038",
+        "１０３８",
+        "038",
     ] {
         last(send_back(), &[(5, You(text))], Some(No::Nothing));
     }

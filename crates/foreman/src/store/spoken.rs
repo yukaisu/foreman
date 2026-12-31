@@ -194,7 +194,7 @@ pub fn check<'a>(ask: &Ask<'a>) -> Result<&'a Message, No> {
         if unsure(&text) {
             return Err(No::Unsure);
         }
-    } else if nothing_said(&text, ask.job) {
+    } else if nothing_said(&text, ask.job, ask.code) {
         return Err(No::Nothing);
     }
     // 五、說得出是哪一件。
@@ -304,9 +304,10 @@ fn unsure(text: &str) -> bool {
 }
 
 /// 退回時他只叫了這件、沒說要改什麼：拿掉開場的「接手」這類字之後，剩下的只有編號
-/// （「接手 C1038」「C1038」「接手 c1038」「Ｃ１０３８」）、這件的內部數字（「1038」），或開場後面緊接的數字（「接手 1038」）。
-/// 其他字都算說了要改什麼：AI 問改第幾點時他回「3」、回「v2」都收。全形英數字先換成半形再認。
-fn nothing_said(text: &str, job: JobId) -> bool {
+/// （「接手 C1038」「C1038」「接手 c1038」「Ｃ１０３８」）、這件的數字（編號去掉字母的「1038」、內部數字，前面補 0 也算），
+/// 或開場後面緊接的數字（「接手 1038」）。其他字都算說了要改什麼：AI 問改第幾點時他回「3」、回「v2」都收；
+/// 只有那個數字剛好是這件的（內部數字是 3 的工作，他回「3」）會被擋，他多講一個字就收。全形英數字先換成半形再認。
+fn nothing_said(text: &str, job: JobId, code: Option<Code>) -> bool {
     let text: String = text
         .trim()
         .chars()
@@ -316,11 +317,12 @@ fn nothing_said(text: &str, job: JobId) -> bool {
         Some(rest) => (true, rest),
         None => (false, text.as_str()),
     };
-    let id = job.to_string();
+    let this = |n: i64| n == job || code.is_some_and(|(_, num)| num == n);
     let words = rest.split(|c: char| !c.is_alphanumeric());
     (words.filter(|w| !w.is_empty()).enumerate()).all(|(i, w)| {
         let digits = w.bytes().all(|b| b.is_ascii_digit());
-        parse(w).is_some() || w == id || (started && i == 0 && digits)
+        let number = digits.then(|| w.parse::<i64>().ok()).flatten();
+        parse(w).is_some() || number.is_some_and(this) || (started && i == 0 && digits)
     })
 }
 
