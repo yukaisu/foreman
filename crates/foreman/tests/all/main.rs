@@ -102,6 +102,8 @@ mod cli_selfcheck;
 mod cli_settled;
 #[path = "../cli_stats.rs"]
 mod cli_stats;
+#[path = "../cli_subproject.rs"]
+mod cli_subproject;
 #[path = "../cli_table.rs"]
 mod cli_table;
 #[path = "../cli_takeover.rs"]
@@ -476,6 +478,8 @@ mod store_web_marks;
 mod store_words;
 #[path = "../stuck_hundred.rs"]
 mod stuck_hundred;
+#[path = "../subproject.rs"]
+mod subproject;
 #[path = "../switch_forty.rs"]
 mod switch_forty;
 #[path = "../table_real.rs"]

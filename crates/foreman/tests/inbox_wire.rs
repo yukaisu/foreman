@@ -999,8 +999,8 @@ fn all_lines() -> Vec<String> {
 
 /// 寫死的原文。紅了先把 `wire::FORMAT` 加一，再換成紅的訊息裡印的那份。
 const SAMPLES: &str = r#"
-{"format":45,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書","brief":{"purpose":"目標","about":"說明","risk_why":"理由","issue":412,"know":"some","depth":"deep","work_type":"measure","came_from":410},"under":20}}}
-{"format":45,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null,"brief":{"purpose":null,"about":null,"risk_why":null,"issue":null,"know":null,"depth":null,"work_type":null,"came_from":null},"under":null}}}
+{"format":45,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書","brief":{"purpose":"目標","about":"說明","risk_why":"理由","issue":412,"know":"some","depth":"deep","work_type":"measure","came_from":410,"sub":"後台"},"under":20}}}
+{"format":45,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null,"brief":{"purpose":null,"about":null,"risk_why":null,"issue":null,"know":null,"depth":null,"work_type":null,"came_from":null,"sub":null},"under":null}}}
 {"format":45,"schema":13,"ask":{"move":{"job":1,"mv":"start","seen":2}}}
 {"format":45,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"undecided"},"seen":2}}}
 {"format":45,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"later"},"seen":2}}}
@@ -1046,6 +1046,7 @@ const SAMPLES: &str = r#"
 {"format":45,"schema":13,"ask":{"block":{"talk":{"block":5,"note":"先看圖"}}}}
 {"format":45,"schema":13,"ask":{"auto_start_off":{"project":"demo"}}}
 {"format":45,"schema":13,"ask":{"set_mainline":{"name":"書店","projects":["demo"],"olds":[["P1","書店主線"]]}}}
+{"format":45,"schema":13,"ask":{"set_subproject":{"project":"demo","name":"後台","scopes":["admin","admin-*"],"projects":["demo-qa"],"rest":"ask"}}}
 {"format":45,"schema":13,"ask":{"sorted":{"job":1,"lines":[{"line":1,"quote":"我再想想","kind":"talking","on":null,"gist":"沒貨的排哪"},{"line":3,"quote":"沒貨的就排後面吧","kind":"settled","on":2,"gist":null}]}}}
 {"format":45,"schema":13,"ask":{"job_talk":{"job":1,"note":"談定：先做手機版","seen":2}}}
 {"format":45,"schema":13,"ask":{"conclusion_seen":{"job":1,"n":2,"said":"可以"}}}
@@ -1071,6 +1072,7 @@ const SAMPLES: &str = r#"
 {"ok":{"added":4,"changed":1,"talking":2,"taken":{"agreed":true,"halted":false},"done":9,"at_wrap_up":false}}
 {"ok":{"main":1,"here":1,"line":"店內找書","left":0,"gone":[{"topic":"排序","body":"照書名","job":"C903"}],"done":null,"at_wrap_up":true}}
 {"ok":{"new":true,"moved":[["demo","舊的"]],"unheard":["demo-qa"],"filled":[{"job":3,"code":"C3","version":5}],"skipped":[[4,null]]}}
+{"ok":{"new":false,"moved":[{"scope":{"word":"admin","was":"本體"}},{"rest":{"was":"本體"}},{"project":{"project":"demo-qa","home":"tool","was":"測試"}}],"unheard":["demo-qa"]}}
 {"refused":"控制程式的版本跟這支指令不一樣，先重啟控制程式"}
 {"err":{"locked":{"lock_file":"/x/foreman.db.lock"}}}
 {"err":{"too_new":{"file":10,"program":9}}}
@@ -1138,6 +1140,10 @@ const SAMPLES: &str = r#"
 {"err":{"unsorted":{"job":3,"count":2}}}
 {"err":{"no_mainline":{"project":"demo","given":"找輸","all":["書店"]}}}
 {"err":{"mainline_refused":"撞名"}}
+{"err":{"no_sub":{"project":"demo","given":"後抬","all":["後台"],"why":"not_listed"}}}
+{"err":{"no_sub":{"project":"demo","given":"後台","all":[],"why":"lead"}}}
+{"err":{"no_sub":{"project":"demo","given":"後台","all":[],"why":"none_here"}}}
+{"err":{"subproject_refused":"成圈"}}
 {"err":{"lent":{"job":3,"taken_at":1798700000000}}}
 {"err":{"refused":"finished"}}
 {"err":{"refused":"not_now"}}
@@ -1156,8 +1162,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 49 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 49, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 50 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 50, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]
