@@ -60,7 +60,7 @@ function layoutFaults() {
   return [...new Set(bad)].slice(0, 6);
 }
 
-export function workCheck({ openPage, measure, snap, refetch, base, out }) {
+export function workCheck({ openPage, setClock, measure, snap, refetch, base, out }) {
   const openWork = (b, width, f, opts = {}) => openPage(b, width, `${base}?f=${f}`, opts);
   // 攔下整包換成 tweak 過的；之後改 box.edit 再叫 catchUp 就是「資料更新了」。
   const serve = (box) => async (page) => {
@@ -950,9 +950,9 @@ export function workCheck({ openPage, measure, snap, refetch, base, out }) {
     const raw = (id) => structuredClone(snapshot.jobs.find((j) => j.id === id));
     const new_job = { projects: [{ name: 'findmybook', why: null }], types: ['feature', 'fix'] };
     const box = { sent: [], gate: null, answer: null, paused: null };
-    const open = async (fixture, go) => {
+    const open = async (fixture, go, { clock = false } = {}) => {
       Object.assign(box, { sent: [], gate: null, answer: null, edit: null, paused: null });
-      const p = await openWork(b, width, fixture, { expectNet: true, before: async (page) => {
+      const p = await openWork(b, width, fixture, { expectNet: true, clock, before: async (page) => {
         await serve(box)(page);
         await page.route('**/api/press*', async (x) => {
           const body = x.request().postDataJSON();
@@ -1132,11 +1132,11 @@ export function workCheck({ openPage, measure, snap, refetch, base, out }) {
       await close.click();
       ok(!box.sent.length && (await close.innerText()) === '確定收掉？', '第一下只該變成確認');
       // 離第一下太近的不算第二下：把頁面的時鐘撥過去，不真的等。
-      await page.clock.setFixedTime((await page.evaluate(() => Date.now())) + 1000);
+      await setClock(page, (await page.evaluate(() => Date.now())) + 1000);
       await close.click();
       await has('.dfoot', '測試');
       ok(box.sent.length === 1 && box.sent[0].action === 'conclusion_accept' && box.sent[0].check.conclusion === '9c1f27aa', `〔收掉〕送的不對：${JSON.stringify(box.sent)}`);
-    });
+    }, { clock: true });
 
     // 自動開始：擋著的是哪幾件、為什麼。
     await open('normal', async ({ page, text, look }) => {
