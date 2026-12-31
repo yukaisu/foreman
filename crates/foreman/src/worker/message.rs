@@ -38,8 +38,19 @@ pub const ORDER_FILE: &str = "order.json";
 pub const BEAT_FILE: &str = "beat.json";
 pub const RESULT_FILE: &str = "result.json";
 pub const STDERR_FILE: &str = "ai-stderr.log";
-/// 工人每到一個階段追加一行時間（`run.rs` 的 `step`）。只給測試與人工查問題讀，控制程式不讀。
+/// 工人每到一個階段追加一行時間（`run.rs` 的 `step`）。給測試、人工查問題與看有沒有卡住的那包（`stall.rs`）讀。
 pub const STEPS_FILE: &str = "worker-steps.log";
+
+/// `STEPS_FILE` 的一行（不含換行）：「毫秒時刻 階段」。讀法是 `step_at`，兩支放一起。
+pub fn step_line(at: Millis, what: &str) -> String {
+    format!("{at} {what}")
+}
+
+/// 拆出 `step_line` 寫的那一行的時刻與階段；開頭不是時刻的回 `None`。
+pub fn step_at(line: &str) -> Option<(Millis, &str)> {
+    let (at, what) = line.split_once(' ')?;
+    Some((at.parse().ok()?, what))
+}
 /// 你說的話（插話）放在這個子資料夾，一句一個 `<chat 編號>.json`：控制程式寫、工人讀。
 pub const SAY_DIR: &str = "say";
 /// AI 讀到了哪幾句：工人寫、控制程式讀。

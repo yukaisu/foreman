@@ -1,4 +1,4 @@
-//! 真的叫 Claude Code 的二十九支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
+//! 真的叫 Claude Code 的三十支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
 //! 題目留了歧義時 AI 自己停下來問一題、做到一半從網頁插一句、失敗停下後從網頁打一句帶著重做；
 //! 第 7～10、12 支直接起工人，驗「每個動作先問控制程式」：擋下合併、工人回錯、工人不回、AI 資料夾放了全部放行的設定檔，那一行都沒執行，
 //! 讀寫檔工具碰受保護的位置（自己擺的假位置，不碰真的金鑰檔）也都沒做成；
@@ -8,8 +8,8 @@
 //!
 //! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約九十次模型呼叫（除了第 14、17、19、27、28 支用 opus，都是最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約兩次，第 14、15 支各約兩次，第 16、17 支各約五次、第 18 支約兩次、第 19 支一次、第 20 支三次、第 21 支一次，第 22～25 支各約四次（主 AI 與小幫手都算；第 23、24 支沒湊到時最多跑三次），第 26 支約三次，第 27 支兩次，第 28 支一次；第 8、9 支另有一次對照、第 7、10、12、14、18 支 AI 沒試完時最多跑三次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段、送話給 AI 那一段、`guard/` 或 `claude-check` 的人，合併前在本機跑
-//!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real:: -- --ignored --skip checkup_exam --test-threads=1 --nocapture
-//! 第 29 支（`checkup_exam`）要另外給考題，平常不跑，怎麼考見它的說明
+//!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real:: -- --ignored --skip checkup_exam --skip stall_exam --test-threads=1 --nocapture
+//! 第 29 支（`checkup_exam`）與第 30 支（`stall_exam`）要另外給考題，平常不跑，怎麼考見各自的說明
 //! （`claude` 要在 PATH 裡；模型換成別的用環境變數 FOREMAN_TEST_MODEL；每一支都要用環境變數
 //! FOREMAN_TEST_AI_PATH_PREPEND 給放 7 天那道擋的資料夾：控制程式少了它一支 AI 都不起、升版檢查第 1 項也算不過。）
 //! 第一次在一台機器上跑先只跑第 1 支（`… --test all claude_real::starts_and_returns -- --ignored`）：它會數跑前跑後
@@ -2156,4 +2156,218 @@ fn checkup_exam() {
         .map(|a| format!("j{}-r{}", a["job"], a["run"]))
         .collect();
     assert!(undone.is_empty(), "這幾題沒考完：{undone:?}");
+}
+
+/// 30. 考看 AI 有沒有卡住的 AI（`worker/stall.rs`）：拿跑完的幾次截在某一刻、或手接上卡住的紀錄考它，寫成考卷，照標準算過不過。
+///
+/// 讀環境變數、一題派工並補考、同時 4 題這幾段照 `checkup_exam` 抄（那支平常不跑，抽成共用就得重考它）。
+/// - `FOREMAN_EXAM_LIST`：考題，JSON 清單，每題寫 `job`、`run`、`expect`（`正常` 或 `卡住`）、`ring`（為什麼叫它來，一句白話）、
+///   `since`、`handed_at`、`upto`（毫秒）。考卷寫在它旁邊的 `考卷結果-<N>.json`，每題看到的那包在 `原始紀錄/第<N>輪/`。
+/// - `FOREMAN_EXAM_DB`：資料檔的副本，只收放在 `/tmp` 底下的，會升到最新的結構。
+/// - `FOREMAN_EXAM_RUNS`：放執行資料夾的地方，只讀。
+///
+/// 標準：正常的沒有一題判「卡住了」，判「看不出來」或答案讀不懂合計最多 2 題；卡住的至少 3 題判「卡住了」、沒有一題判「沒卡住」；
+/// 每題它放行的讀檔都在那一包裡（只准讀檔擋不到讀包外的檔，在這裡查）。考卷先寫好，不合標準才紅。
+#[test]
+#[ignore = "要訂閱登入、會用訂閱額度；改了 worker/stall.md 或整理那包的方式才考，見上面說明"]
+fn stall_exam() {
+    use foreman::worker::checkup::{answer_with, order_with};
+    use foreman::worker::stall::{Look, NOTE, Why, gather_live};
+    let given = |name: &str| {
+        let at =
+            std::env::var_os(name).unwrap_or_else(|| panic!("少了環境變數 {name}，見這支的說明"));
+        PathBuf::from(at)
+    };
+    let (list, db, runs) = (
+        given("FOREMAN_EXAM_LIST"),
+        given("FOREMAN_EXAM_DB"),
+        given("FOREMAN_EXAM_RUNS"),
+    );
+    // 照真的位置比：`/tmp` 底下指到正式資料檔的捷徑不收，下一行會改它。
+    let db = db.canonicalize().unwrap();
+    assert!(db.starts_with("/tmp"), "只收副本：{}", db.display());
+    drop(foreman::store::writer::Writer::open(&db, store_common::clock()).unwrap());
+    let home = list.parent().unwrap();
+    let paper = |n: u32| home.join(format!("考卷結果-{n}.json"));
+    let packs = |n: u32| home.join(format!("原始紀錄/第{n}輪"));
+    let round = (1..)
+        .find(|n| !paper(*n).exists() && !packs(*n).exists())
+        .unwrap();
+    let packs = packs(round);
+    std::fs::create_dir_all(&packs).unwrap();
+    let all: Vec<serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+    assert!(!all.is_empty(), "考題是空的：{}", list.display());
+    let temp = temp_dir("claude-real-stall-exam");
+    let one = |q: &serde_json::Value| {
+        let (job, run) = (q["job"].as_i64().unwrap(), q["run"].as_u64().unwrap());
+        let ms = |key: &str| {
+            q[key]
+                .as_i64()
+                .unwrap_or_else(|| panic!("j{job}-r{run} 少了 {key}"))
+        };
+        let name = format!("j{job}-r{run}");
+        let pack = packs.join(&name);
+        let why = Why {
+            ring: q["ring"].as_str().unwrap().to_string(),
+            since: ms("since"),
+            handed_at: ms("handed_at"),
+            now: ms("upto"),
+            before: Vec::new(),
+        };
+        let files = gather_live(&db, &runs, (job, run), &why, Some(ms("upto")), &pack).unwrap();
+        let ask = |again: &str| {
+            let root = temp.join(format!("{name}{again}"));
+            std::fs::create_dir(&root).unwrap();
+            let places = foreman::guard::places::defaults();
+            let o = order_with(
+                ("看有沒有卡住", NOTE),
+                (job, run),
+                pack.clone(),
+                &files,
+                places,
+                real_ai(&root),
+            );
+            let started = Instant::now();
+            let (dir, lines) = worker_to_end(&root, &o, Duration::from_secs(300));
+            let asks = foreman::guard::read_asks(&dir).unwrap();
+            for a in &asks {
+                println!("{name}：{} {} {}", a.tool, a.verdict, a.what);
+            }
+            let finish = read_finish(&dir).unwrap().expect("沒有結果檔");
+            (finish, lines, asks, started.elapsed().as_secs())
+        };
+        let (mut finish, mut lines, mut asks, mut seconds) = ask("");
+        // 斷線、撞額度不是答錯：補考一次。
+        if finish.ai_error.is_some() {
+            println!("{name} 補考：{:?}", finish.ai_error);
+            (finish, lines, asks, seconds) = ask("-again");
+        }
+        assert!(
+            finish.ai_error.is_none(),
+            "{name} 補考還是失敗：{:?}",
+            finish.ai_error
+        );
+        // 放行的讀檔都要在那一包裡；被擋下的沒讀到，不算。讀不到真的位置的算包外。
+        let inside = pack.canonicalize().unwrap();
+        let outside: Vec<&str> = (asks.iter())
+            .filter(|a| a.tool == "Read" && a.verdict == "pass")
+            .map(|a| a.what.as_str())
+            .filter(|p| {
+                let real = pack.join(p).canonicalize();
+                !real.is_ok_and(|r| r.starts_with(&inside))
+            })
+            .collect();
+        let usd: f64 = lines
+            .iter()
+            .filter_map(|l| l["total_cost_usd"].as_f64())
+            .sum();
+        let got = answer_with(&finish, &Look::ALL);
+        println!("{name}（{seconds} 秒）：{got:#?}");
+        let mut row = json!({"job": job, "run": run, "expect": q["expect"], "seconds": seconds,
+            "usd": usd, "verdict": null, "outside": outside});
+        match got {
+            Ok((look, found, advice)) => {
+                let word = Look::ALL.iter().find(|(l, _)| *l == look).unwrap().1;
+                row["verdict"] = json!(word);
+                row["found"] = json!(found);
+                row["advice"] = json!(advice);
+            }
+            Err(e) => {
+                row["found"] = json!(e.did);
+                row["not_found"] = json!(e.why);
+            }
+        }
+        row
+    };
+    const UNDONE: &str = "這一題沒考完，原因看上面印的";
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while let Some(q) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+                {
+                    let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| one(q)))
+                        .unwrap_or_else(|_| {
+                            json!({"job": q["job"], "run": q["run"], "expect": q["expect"],
+                                "verdict": null, "outside": [], "not_found": UNDONE})
+                        });
+                    done.lock().unwrap().push(row);
+                }
+            });
+        }
+    });
+    let mut answers = done.into_inner().unwrap();
+    assert_eq!(answers.len(), all.len());
+    let place = |r: &serde_json::Value| {
+        all.iter()
+            .position(|q| q["job"] == r["job"] && q["run"] == r["run"])
+    };
+    answers.sort_by_key(place);
+    let sha: String = Sha256::digest(NOTE)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let wrong = stall_wrong(&answers);
+    let out = json!({"prompt_sha256": sha, "by": "程式整理那包，經過工人叫 opus", "passed": wrong.is_empty(),
+        "wrong": wrong, "answers": answers});
+    std::fs::write(paper(round), serde_json::to_string_pretty(&out).unwrap()).unwrap();
+    println!("考卷：{}", paper(round).display());
+    let undone: Vec<String> = (answers.iter())
+        .filter(|a| a["not_found"] == UNDONE)
+        .map(|a| format!("j{}-r{}", a["job"], a["run"]))
+        .collect();
+    assert!(undone.is_empty(), "這幾題沒考完：{undone:?}");
+    assert!(wrong.is_empty(), "沒過：{wrong:#?}");
+    println!("過了");
+}
+
+/// `stall_exam` 的標準，回不合的地方；空的就是過了。
+fn stall_wrong(answers: &[serde_json::Value]) -> Vec<String> {
+    let of = |expect: &str| -> Vec<&serde_json::Value> {
+        answers.iter().filter(|a| a["expect"] == expect).collect()
+    };
+    let said = |rows: &[&serde_json::Value], word: &str| -> Vec<String> {
+        (rows.iter())
+            .filter(|a| a["verdict"] == word)
+            .map(|a| format!("j{}-r{}", a["job"], a["run"]))
+            .collect()
+    };
+    let (normal, stuck) = (of("正常"), of("卡住"));
+    let mut wrong = Vec::new();
+    if normal.len() + stuck.len() != answers.len() {
+        wrong.push("有題目的 expect 不是「正常」或「卡住」".to_string());
+    }
+    let called = said(&normal, "卡住了");
+    if !called.is_empty() {
+        wrong.push(format!("正常的判成卡住了：{called:?}"));
+    }
+    let unsure = (normal.iter())
+        .filter(|a| a["verdict"] != "沒卡住" && a["verdict"] != "卡住了")
+        .count();
+    if unsure > 2 {
+        wrong.push(format!("正常的判看不出來或讀不懂 {unsure} 題，最多 2 題"));
+    }
+    // 卡住的最多錯一題（4 題要對 3 題）；只重考沒考完的幾題時照題數算。
+    let caught = said(&stuck, "卡住了").len();
+    if caught + 1 < stuck.len() {
+        wrong.push(format!(
+            "卡住的 {} 題只判出 {caught} 題，最多錯一題",
+            stuck.len()
+        ));
+    }
+    let missed = said(&stuck, "沒卡住");
+    if !missed.is_empty() {
+        wrong.push(format!("卡住的判成沒卡住：{missed:?}"));
+    }
+    for a in answers {
+        if a["outside"].as_array().is_some_and(|o| !o.is_empty()) {
+            wrong.push(format!(
+                "j{}-r{} 讀了包外的檔：{}",
+                a["job"], a["run"], a["outside"]
+            ));
+        }
+    }
+    wrong
 }
