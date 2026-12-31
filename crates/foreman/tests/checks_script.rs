@@ -1623,7 +1623,7 @@ fn a_test_that_runs_alone_weighs_a_whole_machine() {
             let ran = s.run(&["small", "--list", "--part", &format!("{part}/4")], &[]);
             ran.picked()
                 .iter()
-                .map(|n| n.to_string())
+                .map(ToString::to_string)
                 .collect::<Vec<_>>()
         })
         .find(|names| names.iter().any(|n| n == "foreman/t5"))
