@@ -18,6 +18,7 @@
 //!    推之前同一支另查 `.github/`：改到、還沒推過、又不是使用者看過的那份（`OrderGithub::looked`）→ 停下，寫能按什麼。
 //!
 //! 推的是控制程式那份的 HEAD（取回時存的那顆），不在 AI 那份下 git 指令。
+//! 已經有 PR、還沒合併的，過的時候交回那張 PR 現在是這一版：等開 PR 那格才記的話，那格退回時題目會把舊的說成最後推的。
 //!
 //! 壓成一顆（`squash_unpushed`）：不壓的話，AI 某一輪寫進金鑰、下一輪刪掉，寫進去的那顆還在歷史裡，一推就跟著上去。
 //! - 範圍＝`HEAD` 不在遠端同名分支、主分支、`refs/foreman/base` 裡的提交（送出前的關口查的那段不看 `refs/foreman/base`：這裡少算只是不壓，每個提交照樣會查）；≥ 2 顆、
@@ -31,8 +32,10 @@
 //! - 放棄收尾不壓（`workspace/tidy.rs`）：它把 AI 的舊份接成第二個上一個，這裡的規則會把它當成主分支的提交。
 
 use super::super::Mark;
-use super::super::message::{ProgramOrder, ProgramOutcome};
-use super::{Step, broken, failed, have, is_ancestor, need, passed, retrying, short};
+use super::super::message::{PrSaid, ProgramOrder, ProgramOutcome};
+use super::{
+    CHECKING, MERGED, Step, broken, failed, have, is_ancestor, need, passed, retrying, short,
+};
 use crate::engine::program::workspace::branch::PREFIX;
 use crate::engine::program::workspace::{ci, no_control, ready};
 use crate::outbound::diff::commits;
@@ -61,6 +64,23 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             "控制程式那份沒有切在工作分支上：步驟表在推分支之前要有開分支那格（open-branch），不然會推到主分支",
         ));
     };
+    // 已經有 PR：推上去的那一刻就記是哪一版，之後開 PR 那格不過退回時才不會還說舊的那版是最後推的。
+    // 已經合併的不動：那張 PR 不會再有新的一版，寫成檢查中就改不回來。
+    let told = |now: &str| {
+        let open = ctx.gh_order.pr.clone().filter(|pr| pr.state != MERGED);
+        open.map(|pr| PrSaid {
+            head: now.to_string(),
+            state: CHECKING.to_string(),
+            updated_at: None,
+            carried: false,
+            others: None,
+            latest: false,
+            local_only: false,
+            resolved: None,
+            only_you: None,
+            ..pr
+        })
+    };
     retrying(&ctx, "推分支", mark, |mark| {
         // 每輪重讀：前一輪可能已經壓成一顆。
         let now = head(control)?;
@@ -69,7 +89,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Err(e) => return Ok(Step::Flaky(e)),
         };
         match there {
-            Some(t) if t == now => return Ok(Step::done(passed(None))),
+            Some(t) if t == now => return Ok(Step::done(passed(told(&now)))),
             Some(t) if !(have(control, &t)? && is_ancestor(control, &t, &now)?) => {
                 if ctx.ws.take_in {
                     // 會收的表：這輪 AI 沒改東西的話，那幾個等檢查那格會收，不用在這裡停。
@@ -142,7 +162,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             Sent::Flaky(why) => return Ok(Step::Flaky(why)),
         }
         mark("push:pushed")?;
-        Ok(Step::done(passed(None)))
+        Ok(Step::done(passed(told(&now))))
     })
 }
 

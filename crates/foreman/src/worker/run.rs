@@ -2279,13 +2279,15 @@ fn put_from_user(work: &Path, from: &Path, sub: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 題目＝提示詞全文，接派工單帶的那幾段（`parts.rs`）；有退回原因時後面接一段「上次被退回的原因：」逐條列；
+/// 題目＝提示詞全文，接派工單帶的那幾段（`parts.rs`）；有退回原因時後面接一段「上次被退回的原因：」逐條列，
+/// 自動檢查沒過而退回的前面先放沒過的紀錄（`parts::push_ci`）；
 /// 上一次被中斷（`interrupted`）時再接一段請 AI 先看做到哪；要對改檔清單（`check_files`）時最後講清楚 files 列哪一段
 /// （跟取回比的期間一樣：這一格這一次被派到、第一次開始之前）。
 pub fn prompt_text(order: &Order) -> String {
     let mut text = order.prompt.clone();
     parts::push(&mut text, order);
     if !order.feedback.is_empty() {
+        parts::push_ci(&mut text, order);
         text.push_str("\n\n上次被退回的原因：\n");
         for reason in &order.feedback {
             text.push_str(&format!("- {reason}\n"));
