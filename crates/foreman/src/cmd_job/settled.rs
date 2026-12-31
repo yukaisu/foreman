@@ -1,0 +1,213 @@
+//! `foreman job settled <編號> [--file <檔>]`：使用者談定的事（分成「定了」的）各去了哪裡，與還沒交代的有哪幾條。
+//!
+//! 編輯器裡的 AI 交代：好幾件工作都要守的寫回主線，只跟這件有關的寫只管這件。核對與寫入在資料檔那層（`store/settled.rs`），
+//! 這裡讀檔與挑字。一行一條：`S1、S2 → 寫回主線「主題」：內容`（主題後可接「（換掉舊的）」）、`S3 → 只管這件：理由`。
+
+use super::{Ctx, clock, open_reader, report};
+use crate::cmd_table::say;
+use crate::inbox::door::Door;
+use crate::store::sorted::short_quote;
+use crate::store::{JobId, SettledDone, SettledGo, SettledLine, SettledView, StoreError};
+use crate::taipei::day_clock;
+use foreman_core::said::plain;
+use std::path::Path;
+
+/// 檔的兩種寫法，看不懂時印。
+const HOW: &str = "一行一條：S1、S2 → 寫回主線「主題」：內容（要換掉同主題舊的，主題後面加「（換掉舊的）」）／S3 → 只管這件：理由";
+
+pub fn run(ctx: &Ctx, job: JobId, file: Option<&Path>) -> u8 {
+    let Some(file) = file else {
+        return show(ctx, job);
+    };
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("讀不到 {}：{e}", file.display());
+            return 2;
+        }
+    };
+    let lines = match parse(text.trim_start_matches('\u{feff}')) {
+        Ok(lines) => lines,
+        Err(why) => {
+            eprintln!("{why}");
+            return 2;
+        }
+    };
+    let door = Door::open_existing(&ctx.db, clock());
+    let done = door.and_then(|d| d.settle_to(job, lines));
+    let name = super::said::name(ctx, job);
+    match done {
+        Ok(d) => {
+            told(ctx, &name, &d);
+            0
+        }
+        Err(e @ StoreError::NoReply { .. }) => {
+            let look = ctx.cmd(&format!("settled {name}"));
+            eprintln!("{e}；先 {look} 看有沒有進去，再決定要不要重送");
+            super::code(&e)
+        }
+        Err(e) => report(ctx, &e),
+    }
+}
+
+/// 存好之後印的。
+fn told(ctx: &Ctx, name: &str, d: &SettledDone) {
+    let line = match &d.line {
+        Some(line) => format!("寫回 {line} {} 條", d.main),
+        None if d.main > 0 => format!(
+            "寫回主線 {} 條（這件還沒有主線，先記在這件上，補上主線之後列進那條）",
+            d.main
+        ),
+        None => "寫回主線 0 條".to_string(),
+    };
+    let left = match d.left {
+        0 => "都交代了。".to_string(),
+        n => format!(
+            "還有 {n} 條沒交代：{} 看是哪幾條。",
+            ctx.cmd(&format!("settled {name}"))
+        ),
+    };
+    say(&format!("記好了：{line}，只管這件 {} 條。{left}", d.here));
+    for g in &d.gone {
+        say(&format!(
+            "「{}」現在沒有定案：以前是 {}（{}）；還算數就在那件重新交代",
+            g.topic, g.body, g.job
+        ));
+    }
+}
+
+fn show(ctx: &Ctx, job: JobId) -> u8 {
+    let reader = match open_reader(&ctx.db) {
+        Ok(Some(r)) => r,
+        Ok(None) => return super::no_db(job),
+        Err(e) => return report(ctx, &e),
+    };
+    match reader.job(job) {
+        Ok(Some(_)) => {}
+        Ok(None) => return report(ctx, &StoreError::NoSuchJob(job)),
+        Err(e) => return report(ctx, &e),
+    }
+    let name = super::said::name(ctx, job);
+    match reader.settled_of(job) {
+        Ok(view) => {
+            list(&view, &name, |rest| ctx.cmd(rest))
+                .iter()
+                .for_each(|l| say(l));
+            0
+        }
+        Err(e) => report(ctx, &e),
+    }
+}
+
+/// 談定的事各去了哪裡，印成幾行。`cmd` 把後半句接成一整行指令。
+pub fn list(view: &SettledView, name: &str, cmd: impl Fn(&str) -> String) -> Vec<String> {
+    if let Some(to) = &view.moved {
+        let look = cmd(&format!("settled {to}"));
+        return vec![format!("這件已經換成 {to}，去處看那件：{look}")];
+    }
+    let mut out = Vec::new();
+    if view.left.is_empty() && view.main.is_empty() && view.here.is_empty() {
+        out.push("沒有分成定了的話，不用交代。".to_string());
+    }
+    let ns = |ns: &[i64]| {
+        let all: Vec<String> = ns.iter().map(|n| format!("S{n}")).collect();
+        all.join("、")
+    };
+    if !view.left.is_empty() {
+        out.push(format!("談定的 {} 件還沒交代：", view.left.len()));
+        for e in &view.left {
+            let (at, quote) = (day_clock(e.said_at), short_quote(&e.quote));
+            out.push(format!("  S{} {}（{at}「{quote}」）", e.n, plain(&e.gist)));
+        }
+    }
+    if !view.main.is_empty() {
+        out.push("寫回主線的：".to_string());
+        for (said, f, line) in &view.main {
+            // 併進別件前在自己主線寫的，留在那條：標出來，免得 AI 以為寫在這件的主線上、又重新交代一次。
+            let at = line.as_ref().filter(|l| view.line.as_ref() != Some(*l));
+            let head = at.map_or(String::new(), |l| format!(" 主線「{l}」的"));
+            let (topic, body) = (&f.topic, plain(&f.body));
+            out.push(format!("  {} →{head}「{topic}」：{body}", ns(said)));
+            if at.is_some() {
+                out.push("    （併進前在那條寫的；他沒說要搬就不要重新交代）".to_string());
+            }
+        }
+    }
+    if !view.here.is_empty() {
+        out.push("只管這件的：".to_string());
+        for (said, why) in &view.here {
+            out.push(format!("  {}：{}", ns(said), plain(why)));
+        }
+    }
+    let line = match &view.line {
+        Some(line) => format!("主線「{line}」"),
+        None => "這件（還沒有主線）".to_string(),
+    };
+    match view.topics.is_empty() {
+        true => out.push(format!("{line}現在沒有定過的主題。")),
+        false => out.push(format!("{line}現在有的主題：{}", view.topics.join("、"))),
+    }
+    if !view.left.is_empty() {
+        out.push(format!(
+            "交代：{}，{HOW}",
+            cmd(&format!("settled {name} --file <檔>"))
+        ));
+    }
+    out
+}
+
+/// 讀一份交代的檔：空行略過，其餘每行都要看得懂。
+pub fn parse(text: &str) -> Result<Vec<SettledLine>, String> {
+    let mut out = Vec::new();
+    for (line, raw) in (1..)
+        .zip(text.lines())
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
+        let row = read_line(line, raw.trim()).ok_or_else(|| {
+            let start: String = raw.trim().chars().take(60).collect();
+            format!("第 {line} 行看不懂：{start}\n{HOW}")
+        })?;
+        if let Some(why) = row.trouble() {
+            return Err(format!("第 {line} 行{why}"));
+        }
+        out.push(row);
+    }
+    if out.is_empty() {
+        return Err(format!("這份檔是空的，沒有東西可以交代。{HOW}"));
+    }
+    Ok(out)
+}
+
+fn read_line(line: usize, raw: &str) -> Option<SettledLine> {
+    let raw = raw.strip_prefix('-').unwrap_or(raw).trim_start();
+    let (head, rest) = raw.split_once('→')?;
+    let said = head
+        .split(['、', ',', '，', ' '])
+        .filter(|w| !w.trim().is_empty())
+        .map(|w| w.trim().strip_prefix('S')?.parse().ok())
+        .collect::<Option<Vec<i64>>>()?;
+    let rest = rest.trim_start();
+    let to = if let Some(rest) = rest.strip_prefix("寫回主線") {
+        let (topic, rest) = rest.trim_start().strip_prefix('「')?.split_once('」')?;
+        let rest = rest.trim_start();
+        let (replace, rest) = match ["（換掉舊的）", "(換掉舊的)"]
+            .iter()
+            .find_map(|mark| rest.strip_prefix(mark))
+        {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, rest),
+        };
+        let body = rest.strip_prefix(['：', ':'])?.trim();
+        SettledGo::Main {
+            topic: topic.trim().to_string(),
+            body: body.to_string(),
+            replace,
+        }
+    } else {
+        let why = rest.strip_prefix("只管這件")?.trim_start();
+        SettledGo::Here {
+            why: why.strip_prefix(['：', ':'])?.trim().to_string(),
+        }
+    };
+    Some(SettledLine { line, said, to })
+}

@@ -17,12 +17,19 @@ const LISTED: &[(&str, &str)] = &[
         "engine/program/run_checks.rs",
         "跑檢查腳本，在背景的格子裡、時限由那一格管",
     ),
-    ("github/gh.rs", "走 run_limited 不設時限，在背景的格子裡"),
+    (
+        "github/gh.rs",
+        "走 run_limited，在背景的格子裡；抓檢查的紀錄設時限與大小，其他不設",
+    ),
     ("notify/chat.rs", "叫 curl 送通知，走 run_limited"),
     ("outbound/gitleaks.rs", "查金鑰，走 run_limited"),
     (
         "pace_watch.rs",
         "叫 cswap 讀用量，走 run_limited、自己一條執行緒",
+    ),
+    (
+        "worker/checkup.rs",
+        "叫 journalctl 讀服務紀錄，走 run_limited",
     ),
     ("worker/fake_ai.rs", "假 AI 自己，在工人裡"),
     (

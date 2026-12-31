@@ -14,7 +14,9 @@ mod worker_common;
 
 use foreman::digest::{Digest, State, brief};
 use foreman::store::writer::Writer;
-use foreman::store::{By, IGNORE_PACE, JobId, Move, Publish, Read, START_WHEN_MET, Words};
+use foreman::store::{
+    By, IGNORE_PACE, JobId, MainlineSet, Move, Publish, Read, START_WHEN_MET, Words,
+};
 use foreman::web::source::Ask;
 use foreman::web::{data, press};
 use foreman::worker::gate::Gate;
@@ -608,6 +610,28 @@ fn a_failed_open_leaves_nothing_and_can_be_retried() {
     }
 }
 
+/// 認不出主線的：〔現在就想試〕只寫原因。〔變成工作〕也一樣開不成，不叫人去按。
+#[test]
+fn no_mainline_does_not_send_you_to_a_button_that_fails_too() {
+    let p = Page::new("digest-no-mainline");
+    p.publish_topic();
+    let line = MainlineSet {
+        name: Words::new("書店線").unwrap(),
+        projects: Vec::new(),
+        olds: Vec::new(),
+    };
+    p.w.h.set_mainline(line).unwrap();
+    let why = "專案「foreman」還沒對到主線";
+    let reply = p.now(TODAY, "a", true);
+    assert_eq!(
+        reply["raw"],
+        json!(format!("反應記下了，但工作沒開成：{why}"))
+    );
+    let reply = p.to_job(TODAY, "a");
+    assert_eq!(reply["raw"], json!(why));
+    assert_eq!(p.jobs(), 0);
+}
+
 /// 日報的字只出現在給 AI 的題目兩處：引用區塊裡（前面有只當資料讀那句），與一行、最多 30 個字的標題。
 /// 兩顆鈕各開一件、讀回存下來的、照工人的組法組出整份題目來比。
 #[test]
@@ -763,4 +787,66 @@ fn on_off_on_within_five_seconds_ends_on() {
     let sql = "SELECT sum(total) FROM press_days";
     let n = p.w.sql.query_row(sql, [], |r| r.get::<_, i64>(0));
     assert_eq!(n.unwrap(), 9, "看過不算");
+}
+
+/// 從每日整理開的討論放棄後重新開啟：同一則不會再開第二件；已經另外開了一件的，原本那件不收並說原因。
+#[test]
+fn reopening_one_from_the_digest_never_makes_two() {
+    use foreman::store::{Actor, ReopenAct, Reopening};
+    let p = Page::new("digest-reopen");
+    p.publish_topic();
+    let id = |v: Value| v["job"]["id"].as_i64().unwrap_or_else(|| panic!("{v}"));
+    let give_up = |job| {
+        let reason = Words::new("先不看").unwrap();
+        p.w.mv(job, Move::Drop { reason });
+    };
+    let reopen = |job| {
+        let actor = Actor::Web {
+            seen: p.row(job).version,
+        };
+        p.w.h.reopen(ReopenAct { job, actor }).unwrap()
+    };
+    let opened = |job| match reopen(job) {
+        Reopening::Done(d) => d.job,
+        Reopening::Refused(why) => panic!("{why}"),
+    };
+    let taken = || p.shown(TODAY, "a")["taken"]["id"].as_i64();
+
+    // 沒開始過的接回原本那件。
+    let first = id(p.to_job(TODAY, "a"));
+    give_up(first);
+    assert_eq!(opened(first), first);
+    assert_eq!(taken(), Some(first));
+
+    // 放棄期間又開了一件：原本那件開不回來。
+    give_up(first);
+    let second = id(p.to_job(TODAY, "a"));
+    assert_ne!(second, first);
+    let before = store_common::dump(&p.w.db);
+    let got = reopen(first);
+    let want = format!("已經另外開成工作 {second}");
+    assert!(
+        matches!(&got, Reopening::Refused(why) if why.contains(&want)),
+        "{got:?}"
+    );
+    assert_eq!(store_common::dump(&p.w.db), before);
+
+    // 開始過的另開一件：那一則算新的那件的。
+    store_common::bring_in_and_start(&p.w.h, second);
+    give_up(second);
+    let third = opened(second);
+    assert_ne!(third, second);
+    assert_eq!(taken(), Some(third));
+    assert_eq!(p.to_job(TODAY, "a")["job"], Value::Null, "又多開一件");
+
+    // 開始過、放棄期間同一則又開了一件：原本那件不另開。
+    p.w.mv(third, Move::Start);
+    give_up(third);
+    let fourth = id(p.to_job(TODAY, "a"));
+    let got = reopen(third);
+    let want = format!("已經另外開成工作 {fourth}");
+    assert!(
+        matches!(&got, Reopening::Refused(why) if why.contains(&want)),
+        "{got:?}"
+    );
 }

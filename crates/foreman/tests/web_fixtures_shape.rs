@@ -702,6 +702,17 @@ const NESTED: &[(&str, T)] = &[
         ]),
     ),
     (
+        "snapshot.chores",
+        Arr(&Obj(&[
+            ("id", Int),
+            ("project", Str),
+            ("what", Str),
+            ("from", Arr(&NAMED)),
+            ("job", Opt(&NAMED)),
+            ("waits", Opt(&Str)),
+        ])),
+    ),
+    (
         "snapshot.wrap_up",
         Obj(&[
             (
@@ -845,7 +856,19 @@ const NESTED: &[(&str, T)] = &[
             ("by", Opt(&Code("look.by"))),
         ]),
     ),
-    ("job.words", Arr(&Obj(&[("at", Time), ("text", Str)]))),
+    (
+        "job.words",
+        Arr(&Obj(&[("at", Time), ("text", Str), ("read", Bool)])),
+    ),
+    (
+        "job.talking",
+        Arr(&Obj(&[
+            ("n", Int),
+            ("gist", Str),
+            ("quote", Str),
+            ("at", Time),
+        ])),
+    ),
     (
         "job.held",
         Arr(&Obj(&[
@@ -988,6 +1011,14 @@ const DETAILS: &[(&str, T)] = &[
         ]),
     ),
     ("child_cancelled", Obj(&[("count", Int)])),
+    ("first_take", Obj(&[("shows_conclusion", Bool)])),
+    (
+        "conclusion",
+        Obj(&[
+            ("n", Int),
+            ("seen", Opt(&Obj(&[("at", Time), ("said", Str)]))),
+        ]),
+    ),
     (
         "by_hand",
         Obj(&[
@@ -1193,7 +1224,7 @@ problem_kinds![
     WaitingStart,
     // 被併走（`merged_into` 有值）卻不在放棄
     MergedNotDropped,
-    // `waits_for` 有值卻沒在等任何東西，或排定時間已經過了
+    // `waits_for` 有值卻沒在等任何東西，或排定時間已經過了；放著等別件、等日期的卻是 null
     WaitsFor,
     // 按鈕編號不是 B01～Bnn 範圍內的
     ButtonUnknown,
@@ -1840,6 +1871,18 @@ impl Checker<'_> {
                 format!("被併走了，去處是 {place:?}"),
             );
         }
+        // 要等的都好了、還沒被推下一步的那一小段也是 null，範例裡沒有這種。
+        let set = |k: &str| job.pointer(&format!("/card/wait/{k}"));
+        if matches!(set("kind").and_then(Value::as_str), Some("job" | "date"))
+            && set("met_at").is_some_and(Value::is_null)
+            && job.get("waits_for").is_some_and(Value::is_null)
+        {
+            self.push(
+                &format!("{at}.waits_for"),
+                ProblemKind::WaitsFor,
+                "放著等別件、等日期的，等的東西也要填在這裡",
+            );
+        }
         if let Some(w) = job.get("waits_for").filter(|w| w.is_object()) {
             let no_jobs = w
                 .get("jobs")
@@ -2040,7 +2083,8 @@ impl Checker<'_> {
             }
             let obj = b.as_object().unwrap();
             for k in obj.keys() {
-                if !["can", "check", "why", "settles", "ahead"].contains(&k.as_str()) {
+                if !["can", "check", "why", "settles", "drops_list", "ahead"].contains(&k.as_str())
+                {
                     self.push(
                         &format!("{here}.{k}"),
                         ProblemKind::Extra,
@@ -2127,8 +2171,11 @@ impl Checker<'_> {
         }
         if reply.get("ok") == Some(&Value::Bool(true)) {
             let same = reply.pointer("/job/id") == sent.get("job");
-            // 〔拿回來〕例外：是頁面層，但要回另開的、或剩下它的那件。
-            let gives = item.get("button").and_then(Value::as_str) == Some("B81");
+            // 〔拿回來〕〔新增工作〕例外：是頁面層，但要回另開的、剩下它的或新開的那件。
+            let gives = matches!(
+                item.get("button").and_then(Value::as_str),
+                Some("B81" | "B92")
+            );
             if (page_level && null_at(reply, "job") == gives) || (!page_level && !same) {
                 self.push(
                     at,
@@ -2389,6 +2436,11 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             b("normal", Some(423), |j| j["waits_for"]["until"] = json!(1)),
             b("normal", Some(434), |j| {
                 j["waits_for"]["leftovers"] = json!(0)
+            }),
+            b("act-replies", None, |f| {
+                let all = f["replies"].as_array_mut().unwrap();
+                let it = all.iter_mut().find(|r| r["button"] == "B87").unwrap();
+                it["reply"]["job"]["waits_for"] = json!(null);
             }),
         ],
         ButtonUnknown => vec![

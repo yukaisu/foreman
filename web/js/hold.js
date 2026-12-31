@@ -13,10 +13,23 @@ let cap = null;
 let end = null;
 const owed = new Map();
 
+// 輸入法選字選到一半也一樣：那一格被換掉的話，注音會留在字裡、選好的字又多一份。
+// 每次現查那一格還在不在、焦點還在不在它身上，所以它被拿掉時不會卡住；停 LONGEST_MS 沒動靜就不再等。
+let typing = null;
+let idle = null;
+const picking = () => !!typing?.isConnected && typing.ownerDocument.activeElement === typing;
+
 export function later(key, draw) {
-  if (!held) return false;
+  if (!held && !picking()) return false;
   owed.set(key, draw);
   return true;
+}
+// 一張畫面的兩種重畫：redraw 是資料來了（可能跟上次一樣就跳過），repaint 是按鈕有了結果（一定要畫）。
+// 兩種各記各的：共用一個鍵的話，後到的 redraw 會蓋掉欠著的 repaint，結果就畫不出來、停在「處理中」。
+export function painters(key, draw) {
+  const redraw = () => { if (!later(`${key}:auto`, redraw)) draw({ auto: true }); };
+  const repaint = () => { if (!later(key, repaint)) draw(); };
+  return { redraw, repaint };
 }
 function letGo() {
   held = null;
@@ -50,5 +63,13 @@ export function setupHold(doc, win) {
   on('keyup', (e) => { if (held?.by === 'key' && e.key === ' ') up(); });
   on('click', () => { if (!held) return; letGo(); setTimeout(() => { if (!held) flush(); }, 0); });
   on('visibilitychange', () => { if (held) flush(); });
+  // 結束後排到下一輪才補畫：那一格自己的 input 事件要先把草稿存好。
+  const picked = () => { typing = null; clearTimeout(idle); setTimeout(() => { if (!held && !typing) flush(); }, 0); };
+  const pick = (e) => { typing = e.target; clearTimeout(idle); idle = setTimeout(picked, LONGEST_MS); };
+  on('compositionstart', pick);
+  on('compositionupdate', pick);
+  on('compositionend', picked);
+  // 瀏覽器漏送結束時靠這個。
+  on('input', (e) => { if (typing && !e.isComposing) picked(); });
   win.addEventListener('blur', () => { if (held) flush(); });
 }

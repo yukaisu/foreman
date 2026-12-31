@@ -128,6 +128,14 @@ pub fn of_machine(m: &Machine) -> Vec<Place> {
         for name in ["settings.json", "settings.local.json"] {
             all.write(&dir.join(name), "Claude 的設定檔", OldTools, true);
         }
+        // 派工時直接從這裡讀「怎樣算做好」（`worker/handbook.rs`）：改了它等於改掉下一個審查 AI 的標準。
+        // 不比前後：使用者本來就會在 AI 做事時改手冊，比的話那一格會被停下。
+        all.write(
+            &dir.join("skills"),
+            "手冊（AI 照它做事、審查）",
+            OldTools,
+            false,
+        );
     }
     all.0
 }

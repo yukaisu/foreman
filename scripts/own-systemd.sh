@@ -10,6 +10,8 @@
 #   不能為了那幾支打開分組：自己這一組開了之後就不能再直接放程式，foreman 會搬不進來，重跑時停在「關不住」。
 # 在哪裡叫得動：自己這一組是你的才行（foreman 起的單位、`systemd-run --user -p Delegate=memory` 起的）。
 #   登入的終端機、一般的 AI 對話那一組是系統的，會是結束碼 3。
+# 它開的服務看不到工作記號（FOREMAN_JOB、FOREMAN_RUN）：工作裡的 AI 跑測試時環境有這兩個，傳進去的話，
+#   測試起的工人會被當成 AI 下的、一啟動就不收。直接在這支底下跑的指令照樣看得到。
 # 只載入這裡寫的幾個單位，不載入你桌面的、也不載入你裝的服務；指令看得到的 XDG_RUNTIME_DIR 是暫存的。
 #
 # 結束碼：照那個指令的；沒帶指令 2；systemd 起不來 3，那時指令沒有跑。
@@ -86,6 +88,7 @@ unset DBUS_SESSION_BUS_ADDRESS
   echo "$BASHPID" > "$box/cgroup.procs" || exit 1
   # XDG_CONFIG_HOME：不讀你的 systemd 設定。單位只從暫存的四個位置找。
   exec env -u SYSTEMD_EXEC_PID -u NOTIFY_SOCKET -u INVOCATION_ID -u MANAGERPID \
+    -u FOREMAN_JOB -u FOREMAN_RUN \
     XDG_CONFIG_HOME="$home/config" \
     SYSTEMD_UNIT_PATH="$home/run/systemd/transient:$home/run/systemd/user:$home/config/systemd/user:$units" \
     /usr/lib/systemd/systemd --user --unit=own.target

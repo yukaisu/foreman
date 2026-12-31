@@ -1,5 +1,5 @@
 //! 使用者同意過合併（按過〔合併〕、或勾著〔檢查過了就自己合〕）之後，只因為跟主分支衝突而換了一版：檢查過、審過就照先前的同意過關
-//! （`store/grant.rs` 的 `conflict_agreed`）。該停的一種一列：〔做到好〕的十種、認不出多了什麼、比的不是這兩版、
+//! （`store/grant.rs` 的 `conflict_agreed`）。該停的一種一列：〔做到好〕的十種（還在談、剛談定在 `store_still_talking.rs`）、認不出多了什麼、比的不是這兩版、
 //! 同意之後你又按過或說過什麼、升級前就開的。過關之後、還沒合掉時：改完成條件、取消勾當場停下；暫停再開始、說過話不再算；
 //! 〔放行重跑〕接著合。首頁〔檢查過了就自己合〕那格什麼時候勾著也在這裡。
 //!
@@ -224,6 +224,7 @@ fn pass(w: &World, id: JobId, how: &How) {
                 let met = |_: &String| Line {
                     verdict: Verdict::Met,
                     evidence: "看過".to_string(),
+                    by_checks: None,
                 };
                 report.judged = Some(Judged {
                     version: l.version,
@@ -414,7 +415,7 @@ fn a_resolved_conflict_passes_on_the_earlier_agreement() {
     }
 }
 
-/// 〔做到好〕的十種停下，每一種都只靠 `through_stop` 擋（同意算是剛剛才給的）。
+/// 〔做到好〕的十種停下（另外兩種見檔頭），每一種都只靠 `through_stop` 擋（同意算是剛剛才給的）。
 #[test]
 fn each_of_the_ten_stops_still_stops() {
     let mut w = World::empty("agreed_nine");
@@ -531,9 +532,10 @@ fn anything_you_press_or_say_after_agreeing_takes_it_back() {
         ("換步驟表", |w, id| {
             note(w, id, "program", r#"{"kind":"table_switched"}"#);
         }),
-        ("說過一句、AI 讀過了", |w, id| {
+        ("說過一句、AI 讀過也分過了", |w, id| {
             w.you_said(id, "先不要合");
             w.all_heard(id);
+            w.all_sorted(id);
         }),
         ("按重試", |w, id| {
             let event = Event::Broken {
@@ -787,6 +789,7 @@ fn after_passing_only_a_retry_keeps_the_agreement() {
     broken(&w, id);
     w.you_said(id, "先不要合");
     w.all_heard(id);
+    w.all_sorted(id);
     retry(&w, id);
     has(&w, id, "說過話再放行重跑", false);
 }

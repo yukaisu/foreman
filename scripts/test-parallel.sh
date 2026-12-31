@@ -20,6 +20,9 @@
 # 兩種跑法都能再帶其中一個（scripts/checks.sh 用），檔裡一行一個顯示名（foreman/store_open）；名字不認得就結束碼 2：
 #   --skip 檔   這幾個不跑，總結多寫「N 個留給大檢查」。空的檔等於全跑。
 #   --only 檔   只跑這幾個，文件裡的範例測試也不跑。空的檔結束碼 2，不當成過。
+# 分好幾台跑時（checks.sh 的 --part）再帶這兩個。編的還是全部：每台都跑得到「直接執行別的執行檔」的測試。不能跟 --only 一起。
+#   --elsewhere 檔   這幾個別的地方會跑，這裡不跑，總結多寫「N 個別處跑」。寫法同 --skip，兩個可以一起帶。
+#   --no-doc         文件裡的範例測試不跑（只有第一台跑）。
 # 都能再帶 --leave 檔：這幾支測試不跑（scripts/checks-leave.txt），一行一支「foreman/<測試檔>::<測試名>」，# 開頭是註解。
 #   只能寫編進 all 的測試檔裡的；名字不認得、或一個檔全部被拿掉，結束碼 2。這次沒要跑的檔（--only 沒點到）寫了沒關係。
 # 有測試檔不過時，名字寫進 target/checks/red-tests.txt（一行一個，跑完才一次換上去，開跑先刪舊的）；
@@ -45,7 +48,7 @@ ran_file=${red%/*}/ran.txt
 usage() {
   rm -f "$red" "$ran_file"
   echo "$1" >&2
-  echo "用法：bash scripts/test-parallel.sh [--list 檔 [--expect 數字]] [--skip 檔 | --only 檔] [--leave 檔]" >&2
+  echo "用法：bash scripts/test-parallel.sh [--list 檔 [--expect 數字]] [--skip 檔 | --only 檔] [--elsewhere 檔] [--no-doc] [--leave 檔]" >&2
   exit 2
 }
 list_file=""
@@ -53,6 +56,8 @@ expect=""
 skip_file=""
 only_file=""
 leave_file=""
+elsewhere_file=""
+want_doc=yes
 while [ $# -gt 0 ]; do
   case "$1" in
     --list)
@@ -67,13 +72,15 @@ while [ $# -gt 0 ]; do
       expect=$2
       shift 2
       ;;
-    --skip | --only | --leave)
+    --no-doc) want_doc=no; shift ;;
+    --skip | --only | --leave | --elsewhere)
       [ $# -ge 2 ] || usage "$1 後面要接名單檔"
       [ -f "$2" ] || usage "找不到名單檔：$2"
       case "$1" in
         --skip) skip_file=$(realpath "$2") ;;
         --only) only_file=$(realpath "$2") ;;
         --leave) leave_file=$(realpath "$2") ;;
+        --elsewhere) elsewhere_file=$(realpath "$2") ;;
       esac
       shift 2
       ;;
@@ -84,9 +91,19 @@ if [ -n "$expect" ] && [ -z "$list_file" ]; then
   usage "--expect 只能跟 --list 一起用"
 fi
 if [ -n "$skip_file" ] && [ -n "$only_file" ]; then usage "--skip 與 --only 只能擇一"; fi
+if [ -n "$only_file" ] && { [ -n "$elsewhere_file" ] || [ "$want_doc" = no ]; }; then usage "--elsewhere、--no-doc 不能跟 --only 一起用"; fi
 if [ -n "$only_file" ] && ! grep -q . "$only_file"; then usage "--only 的名單是空的：$only_file"; fi
 named=""
 if [ -n "$skip_file$only_file" ]; then named=$(grep . "${skip_file:-$only_file}" || true); fi
+other=0
+if [ -n "$elsewhere_file" ]; then
+  # 兩份名單都寫了的算留給大檢查：別處也不跑它。
+  away=$(grep . "$elsewhere_file" | sort -u | grep -vxF -f <(printf '%s\n' "$named" | grep .) || true)
+  if [ -n "$away" ]; then
+    other=$(printf '%s\n' "$away" | wc -l)
+    named+="${named:+$'\n'}$away"
+  fi
+fi
 if grep -qx '\*' <<< "$named"; then usage "上次有說不出是哪個檔的紅（名單裡的 *），要整套重跑"; fi
 # 刪上一次的紅名單：這次停在參數、編譯或哪裡，都不會被當成這次紅的。名單先讀進來才刪，拿紅名單當 --only 也行。
 rm -f "$red" "$ran_file"
@@ -110,12 +127,16 @@ export TEST_PARALLEL_FILE_MAX
 # stuck_hundred 單獨跑只要 16 秒，但吃 CPU，在 GitHub 上跟別人一起跑要 30～75 秒；太晚起的話最後只剩它在跑。
 # claude_check 真的等滿一次 60 秒，所以也排前面。
 # redteam_run 在 GitHub 上最久（同時 8 個時 100 秒），照字母排要到第 101 秒才起，最後 24 秒只剩它在跑；store_open、web_press_table 也是排在後面的久的。
-first=(stuck_hundred redteam_run claude_check stage_four_walk run_and_worker_kill swap_kill store_open web_press_table cli_run_claude check_alongside run_kill service_install claude_versions worker_kill worker_systemd)
+first=(stuck_hundred redteam_run claude_check stage_four_walk run_and_worker_kill swap_kill store_open web_press_table cli_run_claude check_alongside service_install claude_versions worker_kill)
 # 等其他都跑完才一個一個單獨跑；名字也在 first 裡時以這裡為準。單獨跑還是紅，是它本身的問題，另外查，不要調這支腳本。
 # guard_control 量「判一行很長的指令不能超過 20 秒」，很吃 CPU：在 GitHub 上同時 8 個、機器慢時被擠到 20.6 秒，自己跑只要幾秒。
-# 以前放過 run_restart（鎖被剛起的子程式短暫帶走）與 worker_systemd（問系統時偶爾回連不上），測試都改好了（#115），
-# 單獨放最後在 GitHub 上多花約 16 秒，所以拿掉了。哪個檔同時跑才會紅、又一時修不好，再放進來。
-alone=(guard_control)
+# worker_systemd 看叫停的工人有沒有準時消失：foreman 跑檢查時，私用的 systemd（own-systemd.sh）跟同時在跑的測試搶同一份 CPU，
+# 收一個工人從幾十毫秒變成好幾秒（限五顆核心、旁邊 14 支，交替各 10 輪：一起跑紅 5 輪，排最後都過；連著 3 輪沒紅也碰過，不代表好了）。單獨跑約 11 秒。
+# 它以前也放過，那時紅的是另一個原因（問系統時偶爾回連不上），修好（#115）後拿掉（#128）；檢查改用私用的 systemd（#546）後變成最常紅的，再放回來。
+# run_kill 隨機砍控制程式 60 次，至少要有 30 次砍之前有往前走：一輪被拖慢，就還沒往前走先被砍了。GitHub 分 4 台跑（#590）之後，
+# 它固定跟同一批最久的一起起，從 36～68 秒變成 84～140 秒，5 輪紅 3 輪。限兩顆核心跑同一份：一起跑 88 秒，單獨跑 24 秒，那一份總共多 35 秒。
+# 以前也放過 run_restart（鎖被剛起的子程式短暫帶走），測試改好了就拿掉了。哪個檔同時跑才會紅、又一時修不好，再放進來。
+alone=(guard_control worker_systemd run_kill)
 
 # 程序 $1 有沒有拿著鎖。只看「檔開著、而且系統記它拿到了」，還在排隊的不算；不看程式叫什麼名字，哪種寫法拿的都認得。
 holds_lock() {
@@ -257,7 +278,7 @@ if [ -n "$named" ]; then
     echo "照名單拿掉之後一個測試檔都不剩" >&2
     exit 2
   fi
-  if [ -n "$skip_file" ]; then later=$(sort -u "$run/named" | grep -c . || true); else echo "只跑名單上的 $(printf '%s\n' "$list" | wc -l) 個測試檔"; fi
+  if [ -z "$only_file" ]; then later=$(($(sort -u "$run/named" | grep -c .) - other)); else echo "只跑名單上的 $(printf '%s\n' "$list" | wc -l) 個測試檔"; fi
 fi
 total=$(printf '%s\n' "$list" | wc -l)
 
@@ -420,7 +441,7 @@ fi
 
 doc=""
 doc_ok=yes
-if [ -z "$list_file" ] && [ -z "$only_file" ]; then
+if [ -z "$list_file" ] && [ -z "$only_file" ] && [ "$want_doc" = yes ]; then
   # 文件裡的範例測試，cargo test 原本最後會跑的那段。
   # 只把 cargo 的輸出收進檔案；連 together 一起轉的話，被叫停時那句話也會跑進檔案裡。
   if together bash -c 'exec cargo test --workspace --locked --doc > "$1" 2>&1' _ "$logs/doc.log"; then doc="過"; else doc="不過"; doc_ok=no; fi
@@ -449,6 +470,7 @@ echo "標了 ignore、這次沒直接跑：$(awk -F'\t' '{ n += $5 } END { print
 summary="$total 個測試檔：$((total - fail)) 過、$fail 不過；"
 if [ -n "$doc" ]; then summary+="文件裡的範例測試：$doc；"; fi
 if [ "$later" -gt 0 ]; then summary+="$later 個留給大檢查；"; fi
+if [ "$other" -gt 0 ]; then summary+="$other 個別處跑；"; fi
 echo "${summary}跑了 $secs 秒（最多同時 $jobs 個）"
 mkdir -p "${red%/*}"
 echo "$total" > "$ran_file"

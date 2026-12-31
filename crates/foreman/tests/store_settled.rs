@@ -1,0 +1,1028 @@
+//! 談定的事交代去處、主線查得到（`store/settled.rs`）。
+//!
+//! 每一例都看兩樣：哪幾條還沒交代（`settled_left`）、主線列出什麼（`settled_in`）。他說過的話分好類的那幾列
+//! 由測試直接寫進 `said_sorted`（怎麼分、引的是不是他的話由 `store_said` 那幾支測），交代走真的寫入執行緒。
+//! 最容易錯的是 AI 重寫自己寫錯的一條、他只收回一條裡的一半、改口之後又談定：除了逐例列舉，
+//! 最後一支隨機操作幾百組，拿一份照規則另外算的答案比。
+//!
+//! 邊界：真的資料檔與寫入的執行緒；沒有指令（`cli_settled.rs` 測）。併進走真的併進（交代過的跟著過去），這裡看算在哪條主線、
+//! 之後收回與重新交代；每一條換到別件的路都帶得過去由 `store_follow.rs` 測，重新開啟也在那邊。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod store_common;
+mod web_store;
+
+use foreman::store::{
+    Actor, Edit, EditAct, JobId, MainFact, MainlineSet, Move, SettledDone, SettledGo, SettledLine,
+    SettledWrite, StoreError, Words, topic_key,
+};
+use foreman_core::said::{DROPPED, SETTLED, TALKING};
+use rusqlite::params;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use web_store::{FLOW, World};
+
+struct Desk {
+    w: World,
+    /// 他說的時間，每句晚一點。
+    t: Cell<i64>,
+}
+
+impl Desk {
+    fn new(test: &str) -> Desk {
+        Desk {
+            w: World::empty(test),
+            t: Cell::new(1_000),
+        }
+    }
+
+    /// 開一件掛在 `line` 的工作（`None` 是主線空白）。
+    fn job(&mut self, key: &'static str, line: Option<&str>) -> JobId {
+        let line = line.map(str::to_string);
+        self.w.open_with(key, "搜尋結果加上庫存", FLOW, false, |j| {
+            j.stream = line.as_deref().and_then(Words::new);
+        })
+    }
+
+    /// 他說了一句，分成第 `n` 條的 `kind`（新的一條或改那一條）；回那一列的 `seq`。
+    fn say(&self, job: JobId, n: i64, kind: &str) -> i64 {
+        let t = self.t.get() + 1;
+        self.t.set(t);
+        let sql = "INSERT INTO said_sorted (job_id, seq, n, kind, gist, quote, src, said_at, at) \
+             VALUES (?1, (SELECT coalesce(max(seq), 0) + 1 FROM said_sorted WHERE job_id = ?1), \
+                     ?2, ?3, ?4, ?5, ?6, ?7, ?7)";
+        let (gist, quote, src) = (
+            format!("第 {n} 條"),
+            format!("他說的第 {t} 句"),
+            format!("chat:1#{t}"),
+        );
+        self.w.exec(sql, params![job, n, kind, gist, quote, src, t]);
+        let sql = "SELECT max(seq) FROM said_sorted WHERE job_id = ?1";
+        self.w.sql.query_row(sql, [job], |r| r.get(0)).unwrap()
+    }
+
+    fn write(&self, job: JobId, lines: Vec<SettledLine>) -> Result<SettledDone, StoreError> {
+        self.w.h.settle_to(SettledWrite { job, lines })
+    }
+
+    /// 照這份交代，要收。
+    fn settle(&self, job: JobId, lines: Vec<SettledLine>) -> SettledDone {
+        self.write(job, lines).unwrap()
+    }
+
+    /// 照這份交代，要不收、而且兩張表都沒動；回為什麼。
+    fn refused(&self, job: JobId, lines: Vec<SettledLine>) -> String {
+        let before = self.count();
+        let e = self.write(job, lines).unwrap_err();
+        assert!(matches!(e, StoreError::SaidRefused { .. }), "{e}");
+        assert_eq!(self.count(), before, "不收卻寫了：{e}");
+        e.to_string()
+    }
+
+    fn count(&self) -> (i64, i64) {
+        let n = |t: &str| {
+            let sql = format!("SELECT count(*) FROM {t}");
+            self.w.sql.query_row(&sql, [], |r| r.get(0)).unwrap()
+        };
+        (n("mainline_settled"), n("settled_to"))
+    }
+
+    fn left(&self, job: JobId) -> Vec<i64> {
+        let left = self.w.reader.settled_left(job).unwrap();
+        left.iter().map(|e| e.n).collect()
+    }
+
+    fn facts(&self, line: &str) -> Vec<MainFact> {
+        self.w.reader.settled_in(line).unwrap()
+    }
+
+    /// 主線列出的：主題 → 內容。
+    fn shown(&self, line: &str) -> BTreeMap<String, String> {
+        let facts = self.facts(line);
+        facts.into_iter().map(|f| (f.topic, f.body)).collect()
+    }
+}
+
+/// 寫回主線：內容就寫「<主題>：<what>」，看得出是哪一次寫的。
+fn main(said: &[i64], topic: &str, what: &str, replace: bool) -> SettledLine {
+    SettledLine {
+        line: 1,
+        said: said.to_vec(),
+        to: SettledGo::Main {
+            topic: topic.to_string(),
+            body: what.to_string(),
+            replace,
+        },
+    }
+}
+
+fn here(said: &[i64]) -> SettledLine {
+    SettledLine {
+        line: 1,
+        said: said.to_vec(),
+        to: SettledGo::Here {
+            why: "只有這次示範用".to_string(),
+        },
+    }
+}
+
+/// 第二行起照順序編行號。
+fn lines(mut all: Vec<SettledLine>) -> Vec<SettledLine> {
+    for (i, l) in all.iter_mut().enumerate() {
+        l.line = i + 1;
+    }
+    all
+}
+
+fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    (pairs.iter())
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+const LINE: &str = "店內找書";
+const STOCK: &str = "搜尋結果的庫存";
+
+/// 一件已經在主線上寫過「庫存」的舊工作，與一件新的；回（舊的, 新的）。
+fn old_and_new(d: &mut Desk) -> (JobId, JobId) {
+    let old = d.job("old", Some(LINE));
+    d.say(old, 1, SETTLED);
+    d.settle(old, vec![main(&[1], STOCK, "顯示有幾本", false)]);
+    let new = d.job("new", Some(LINE));
+    (old, new)
+}
+
+/// 沒交代、只管這件、寫回：一條「定了」不是列在還沒交代，就是有去處；不是「定了」的不用交代。
+#[test]
+fn every_settled_one_is_left_or_has_a_place() {
+    let mut d = Desk::new("settled-basic");
+    let job = d.job("a", Some(LINE));
+    assert_eq!(d.left(job), Vec::<i64>::new(), "沒分過就沒有要交代的");
+    d.say(job, 1, SETTLED);
+    d.say(job, 2, SETTLED);
+    d.say(job, 3, SETTLED);
+    d.say(job, 4, TALKING);
+    assert_eq!(d.left(job), [1, 2, 3]);
+
+    let done = d.settle(
+        job,
+        lines(vec![
+            main(&[1, 2], STOCK, "只顯示有或沒有", false),
+            here(&[3]),
+        ]),
+    );
+    assert_eq!((done.main, done.here, done.left), (1, 1, 0));
+    assert_eq!(done.line.as_deref(), Some(LINE));
+    assert_eq!(d.left(job), Vec::<i64>::new());
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]));
+    let f = &d.facts(LINE)[0];
+    assert_eq!(f.job, job);
+    let quotes: Vec<&str> = f.said.iter().map(|(q, _)| q.as_str()).collect();
+    assert_eq!(
+        quotes,
+        ["他說的第 1001 句", "他說的第 1002 句"],
+        "原話從分好類的那幾句抄"
+    );
+
+    let view = d.w.reader.settled_of(job).unwrap();
+    assert_eq!(view.main.len(), 1);
+    assert_eq!(view.main[0].0, [1, 2]);
+    assert_eq!(view.here, [(vec![3], "只有這次示範用".to_string())]);
+    assert_eq!(view.topics, [STOCK]);
+
+    // 還在談的不用交代：寫了不收。
+    let why = d.refused(job, vec![here(&[4])]);
+    assert!(why.contains("S4 現在是還在談，只有定了的要交代"), "{why}");
+}
+
+/// 他改成不要了、還在談、改了內容：靠它寫回的那條就不列，也不會退回更早定的；要重新交代才算交代完。
+#[test]
+fn when_he_changes_his_mind_the_line_goes_and_the_older_does_not_come_back() {
+    for to in [DROPPED, TALKING, SETTLED] {
+        let mut d = Desk::new(&format!("settled-recant-{to}"));
+        let (_, new) = old_and_new(&mut d);
+        d.say(new, 1, SETTLED);
+        d.settle(new, vec![main(&[1], STOCK, "只顯示有或沒有", true)]);
+        assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]));
+
+        d.say(new, 1, to);
+        assert_eq!(
+            d.shown(LINE),
+            map(&[]),
+            "{to}：舊的「顯示有幾本」不會跑回來"
+        );
+        let want: &[i64] = if to == SETTLED { &[1] } else { &[] };
+        assert_eq!(d.left(new), want, "{to}");
+        if to == SETTLED {
+            // 改了內容、寫回同主題：寫不寫「換掉舊的」都收，換掉過列得出他前一次定的。
+            for replace in [false, true] {
+                d.settle(
+                    new,
+                    vec![main(&[1], STOCK, "有或沒有，沒貨的排後面", replace)],
+                );
+                assert_eq!(d.shown(LINE), map(&[(STOCK, "有或沒有，沒貨的排後面")]));
+            }
+            let olds: Vec<String> = d.facts(LINE)[0]
+                .olds
+                .iter()
+                .map(|o| o.body.clone())
+                .collect();
+            assert_eq!(olds, ["只顯示有或沒有", "顯示有幾本"]);
+        }
+    }
+}
+
+/// 審查一次替同一條寫兩列：交代時記的是最後那一列，照樣算交代完。同主題寫三次，前兩次都在換掉過。
+#[test]
+fn two_rows_for_one_line_and_three_times_on_one_topic() {
+    let mut d = Desk::new("settled-rows");
+    let (old, new) = old_and_new(&mut d);
+    d.say(new, 1, SETTLED);
+    d.say(new, 1, SETTLED);
+    d.settle(new, vec![main(&[1], STOCK, "只顯示有或沒有", true)]);
+    assert_eq!(d.left(new), Vec::<i64>::new());
+    let third = d.job("third", Some(LINE));
+    d.say(third, 1, SETTLED);
+    d.settle(
+        third,
+        vec![main(&[1], STOCK, "有幾本，五本以上寫很多", true)],
+    );
+    let f = &d.facts(LINE)[0];
+    assert_eq!((f.job, f.body.as_str()), (third, "有幾本，五本以上寫很多"));
+    let olds: Vec<(JobId, &str)> = f.olds.iter().map(|o| (o.job, o.body.as_str())).collect();
+    assert_eq!(olds, [(new, "只顯示有或沒有"), (old, "顯示有幾本")]);
+}
+
+/// AI 把寫錯的一條改寫成只管這件、換主題、拆成兩條：主線列出現在還算數的，被它蓋掉的舊定案會回來。
+#[test]
+fn rewriting_a_wrong_line_brings_back_what_it_covered() {
+    let mut d = Desk::new("settled-rewrite");
+    let (_, new) = old_and_new(&mut d);
+    d.say(new, 1, SETTLED);
+    d.say(new, 2, SETTLED);
+    d.settle(
+        new,
+        vec![main(&[1, 2], STOCK, "只顯示有或沒有；沒貨的排後面", true)],
+    );
+
+    // 寫錯了：S1、S2 其實只管這件。
+    d.settle(new, vec![here(&[1, 2])]);
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "顯示有幾本")]));
+
+    // 主題寫錯再改對：寫到「排序」，再改回「庫存」。
+    d.settle(new, vec![main(&[1, 2], "排序", "沒貨的排後面", false)]);
+    assert_eq!(
+        d.shown(LINE),
+        map(&[(STOCK, "顯示有幾本"), ("排序", "沒貨的排後面")])
+    );
+    d.settle(new, vec![main(&[1, 2], STOCK, "只顯示有或沒有", true)]);
+    assert_eq!(
+        d.shown(LINE),
+        map(&[(STOCK, "只顯示有或沒有")]),
+        "排序那列重寫過，當成沒寫過"
+    );
+
+    // 一列引兩條再拆開。
+    d.settle(
+        new,
+        lines(vec![
+            main(&[1], STOCK, "只顯示有或沒有", true),
+            main(&[2], "排序", "沒貨的排後面", false),
+        ]),
+    );
+    assert_eq!(
+        d.shown(LINE),
+        map(&[(STOCK, "只顯示有或沒有"), ("排序", "沒貨的排後面")])
+    );
+    assert_eq!(d.left(new), Vec::<i64>::new());
+}
+
+/// AI 重寫自己那列：不用寫「換掉舊的」；那列當初換掉過別人的，舊的那列先算回來了，要再寫一次。
+#[test]
+fn rewriting_own_line_needs_replace_only_when_it_covered_another() {
+    let mut d = Desk::new("settled-own");
+    let job = d.job("a", Some(LINE));
+    d.say(job, 1, SETTLED);
+    d.settle(job, vec![main(&[1], STOCK, "只顯示有或沒有", false)]);
+    d.settle(
+        job,
+        vec![main(&[1], STOCK, "只顯示有或沒有（含門市）", false)],
+    );
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有（含門市）")]));
+
+    let mut d = Desk::new("settled-own-covered");
+    let (_, new) = old_and_new(&mut d);
+    d.say(new, 1, SETTLED);
+    d.settle(new, vec![main(&[1], STOCK, "只顯示有或沒有", true)]);
+    let why = d.refused(
+        new,
+        vec![main(&[1], STOCK, "只顯示有或沒有（含門市）", false)],
+    );
+    assert!(
+        why.contains("已經有「搜尋結果的庫存」：顯示有幾本"),
+        "{why}"
+    );
+    d.settle(
+        new,
+        vec![main(&[1], STOCK, "只顯示有或沒有（含門市）", true)],
+    );
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有（含門市）")]));
+}
+
+/// 別件比較晚說的已經改成不要了，再寫同主題：照收、不用換掉，也不會讓更早的回來。
+#[test]
+fn a_later_dropped_one_does_not_block_or_bring_back() {
+    let mut d = Desk::new("settled-later-dropped");
+    let (_, mid) = old_and_new(&mut d);
+    let late = d.job("late", Some(LINE));
+    d.say(mid, 1, SETTLED);
+    d.say(late, 1, SETTLED);
+    d.settle(late, vec![main(&[1], STOCK, "不顯示", true)]);
+    d.say(late, 1, DROPPED);
+    assert_eq!(d.shown(LINE), map(&[]));
+    d.settle(mid, vec![main(&[1], STOCK, "只顯示有或沒有", false)]);
+    assert_eq!(
+        d.shown(LINE),
+        map(&[(STOCK, "只顯示有或沒有")]),
+        "之後才寫的蓋不掉"
+    );
+}
+
+/// 一列引兩條、他只收回一條：另一條改成只管這件、換到別的主題、寫回同主題，更早定的都不會回來。
+#[test]
+fn he_takes_back_half_of_a_line() {
+    for next in ["here", "other", "same"] {
+        let mut d = Desk::new(&format!("settled-half-{next}"));
+        let (_, new) = old_and_new(&mut d);
+        d.say(new, 1, SETTLED);
+        d.say(new, 2, SETTLED);
+        d.settle(
+            new,
+            vec![main(&[1, 2], STOCK, "只顯示有或沒有；沒貨的排後面", true)],
+        );
+        d.say(new, 1, DROPPED);
+        assert_eq!(d.left(new), [2], "{next}：同一列的另一條也要重新交代");
+        assert_eq!(d.shown(LINE), map(&[]), "{next}");
+        match next {
+            "here" => drop(d.settle(new, vec![here(&[2])])),
+            "other" => drop(d.settle(new, vec![main(&[2], "排序", "沒貨的排後面", false)])),
+            _ => drop(d.settle(new, vec![main(&[2], STOCK, "沒貨的排後面", false)])),
+        }
+        let want = match next {
+            "here" => map(&[]),
+            "other" => map(&[("排序", "沒貨的排後面")]),
+            _ => map(&[(STOCK, "沒貨的排後面")]),
+        };
+        assert_eq!(d.shown(LINE), want, "{next}：「顯示有幾本」不會回來");
+        assert_eq!(d.left(new), Vec::<i64>::new());
+    }
+}
+
+/// 他先說再想想、後來談定成別的，或直接改了內容，接著寫到別的主題或只管這件：更早定的不會回來。
+#[test]
+fn after_talking_or_changing_the_older_stays_gone() {
+    for (via, next) in [
+        (TALKING, "other"),
+        (TALKING, "here"),
+        (SETTLED, "other"),
+        (SETTLED, "here"),
+    ] {
+        let mut d = Desk::new(&format!("settled-after-{via}-{next}"));
+        let (_, new) = old_and_new(&mut d);
+        d.say(new, 1, SETTLED);
+        d.settle(new, vec![main(&[1], STOCK, "只顯示有或沒有", true)]);
+        if via == TALKING {
+            d.say(new, 1, TALKING);
+        }
+        d.say(new, 1, SETTLED);
+        assert_eq!(d.left(new), [1], "{via}：改了要重新交代");
+        match next {
+            "other" => drop(d.settle(new, vec![main(&[1], "排序", "沒貨的排後面", false)])),
+            _ => drop(d.settle(new, vec![here(&[1])])),
+        }
+        assert!(!d.shown(LINE).contains_key(STOCK), "{via} {next}");
+    }
+}
+
+/// 寫錯主題換掉別件的、他又改了那句：那個主題變成沒有定案，回覆帶出舊的；在原本那件重新交代就回來。
+#[test]
+fn a_topic_left_empty_is_named_with_its_old_text() {
+    let mut d = Desk::new("settled-gone");
+    let (old, new) = old_and_new(&mut d);
+    d.say(new, 1, SETTLED);
+    d.settle(new, vec![main(&[1], STOCK, "排序照書名", true)]);
+    d.say(new, 1, SETTLED);
+    let done = d.settle(new, vec![main(&[1], "排序", "照書名", false)]);
+    assert_eq!(d.shown(LINE), map(&[("排序", "照書名")]));
+    let gone: Vec<(&str, &str)> = done
+        .gone
+        .iter()
+        .map(|g| (g.topic.as_str(), g.body.as_str()))
+        .collect();
+    assert_eq!(gone, [(STOCK, "顯示有幾本")]);
+    assert!(
+        done.gone[0].job.ends_with(&old.to_string()),
+        "{:?}",
+        done.gone
+    );
+
+    d.settle(old, vec![main(&[1], STOCK, "顯示有幾本", false)]);
+    assert_eq!(
+        d.shown(LINE),
+        map(&[(STOCK, "顯示有幾本"), ("排序", "照書名")])
+    );
+}
+
+/// 寫入不收的幾種，整份都沒寫進去。
+#[test]
+fn refused_writes_keep_nothing() {
+    let mut d = Desk::new("settled-refused");
+    let (old, new) = old_and_new(&mut d);
+    d.say(new, 1, SETTLED);
+    d.say(new, 2, SETTLED);
+
+    let why = d.refused(new, vec![main(&[1], STOCK, "只顯示有或沒有", false)]);
+    assert!(
+        why.contains("已經有「搜尋結果的庫存」：顯示有幾本（"),
+        "{why}"
+    );
+    assert!(
+        why.contains("寫成「寫回主線「搜尋結果的庫存」（換掉舊的）：…」"),
+        "{why}"
+    );
+
+    let why = d.refused(new, vec![main(&[1], "排序", "沒貨的排後面", true)]);
+    assert!(
+        why.contains("沒有「排序」這個主題，不用寫「（換掉舊的）」"),
+        "{why}"
+    );
+
+    // 同一份裡兩行同主題（只差括號註記與全形）；一行不合格，前面合格的那行也不存。
+    let both = lines(vec![
+        here(&[2]),
+        main(&[1], STOCK, "只顯示有或沒有", true),
+        main(&[2], "搜尋結果的庫存（12/29 定）", "x", true),
+    ]);
+    let why = d.refused(new, both);
+    assert!(
+        why.contains("第 3 行") && why.contains("S2 在這份裡寫了兩次"),
+        "{why}"
+    );
+    let same = lines(vec![
+        main(&[1], STOCK, "只顯示有或沒有", true),
+        main(&[2], "搜尋結果的庫存（12/29 定）", "x", true),
+    ]);
+    assert!(d.refused(new, same).contains("跟第 1 行是同一個主題"));
+
+    // 同一件另一條已經寫了同主題。
+    d.settle(new, vec![main(&[1], STOCK, "只顯示有或沒有", true)]);
+    let why = d.refused(new, vec![main(&[2], STOCK, "沒貨的排後面", false)]);
+    assert!(
+        why.contains("已經有「搜尋結果的庫存」：只顯示有或沒有"),
+        "{why}"
+    );
+
+    // 拿他比較早說的話去換比較晚說的。
+    let early = d.job("early", Some(LINE));
+    let sql = "INSERT INTO said_sorted VALUES (?1, 1, 1, 'settled', '早', '他很早說的', 'chat:9#0', 5, 5)";
+    d.w.exec(sql, [early]);
+    let why = d.refused(early, vec![main(&[1], STOCK, "顯示有幾本", true)]);
+    assert!(
+        why.contains("是他後來在") && why.contains("改寫成只管這件"),
+        "{why}"
+    );
+
+    // 整個主題都在括號裡、沒有這條、空的。
+    let why = d.refused(new, vec![main(&[2], "（暫定）", "x", false)]);
+    assert!(why.contains("整個在括號裡"), "{why}");
+    assert!(d.refused(new, vec![here(&[9])]).contains("沒有 S9 這一條"));
+    assert!(
+        d.refused(new, vec![main(&[2], STOCK, " ", true)])
+            .contains("內容是空的")
+    );
+    let long = "長".repeat(41);
+    assert!(
+        d.refused(new, vec![main(&[2], &long, "x", false)])
+            .contains("主題最多 40 字，現在 41 字")
+    );
+    let _ = old;
+}
+
+/// 主題怎麼比：跟舊看板同規則。
+#[test]
+fn topics_compare_like_the_old_board() {
+    let same = [
+        "搜尋結果的庫存",
+        "**搜尋結果的庫存**",
+        "搜尋結果的庫存（2026-12-29，C1090）",
+        "搜尋結果的庫存 (12/29) (改過)",
+        "`搜尋結果的庫存`",
+    ];
+    for t in same {
+        assert_eq!(topic_key(t), "搜尋結果的庫存", "{t}");
+    }
+    assert_eq!(topic_key("ＣＩ　設定"), "ci 設定");
+    assert_eq!(topic_key("（暫定）"), "");
+    assert_eq!(topic_key("a (b (c))"), "a (b (c))", "括號裡還有括號的不拿");
+}
+
+/// 主線空白的照樣交代得完；之後補上主線，那條主線就查得到。換主線，跟著新的走。
+#[test]
+fn a_job_without_a_mainline_still_settles() {
+    let mut d = Desk::new("settled-blank");
+    let job = d.job("a", None);
+    d.say(job, 1, SETTLED);
+    let done = d.settle(job, vec![main(&[1], STOCK, "只顯示有或沒有", false)]);
+    assert_eq!((done.line, done.left), (None, 0));
+    assert_eq!(d.left(job), Vec::<i64>::new());
+    let view = d.w.reader.settled_of(job).unwrap();
+    assert_eq!((view.line, view.topics), (None, vec![STOCK.to_string()]));
+
+    // 另一件也空白：不算同一條，同主題照收。
+    let other = d.job("b", None);
+    d.say(other, 1, SETTLED);
+    d.settle(other, vec![main(&[1], STOCK, "不顯示", false)]);
+
+    d.w.exec(
+        "UPDATE jobs SET stream = ?1, version = version + 1 WHERE id = ?2",
+        params![LINE, job],
+    );
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]));
+    d.w.exec(
+        "UPDATE jobs SET stream = '門市主線', version = version + 1 WHERE id = ?1",
+        [job],
+    );
+    assert_eq!(d.shown(LINE), map(&[]));
+    assert_eq!(d.shown("門市主線"), map(&[(STOCK, "只顯示有或沒有")]));
+}
+
+/// 走寫入那層的兩條路換主線，談定的事也跟著走：登記主線時補上的、`job edit --stream` 改的。
+#[test]
+fn filling_or_editing_the_mainline_carries_what_was_settled() {
+    let mut d = Desk::new("settled-filled");
+    let job = d.job("a", None);
+    d.say(job, 1, SETTLED);
+    d.settle(job, vec![main(&[1], STOCK, "只顯示有或沒有", false)]);
+    let sql = "SELECT project FROM jobs WHERE id = ?1";
+    let project: String = d.w.sql.query_row(sql, [job], |r| r.get(0)).unwrap();
+    assert_eq!(d.shown(LINE), map(&[]));
+    let line = |name: &str, projects: Vec<Words>| MainlineSet {
+        name: Words::new(name).unwrap(),
+        projects,
+        olds: Vec::new(),
+    };
+    let done =
+        d.w.h
+            .set_mainline(line(LINE, vec![Words::new(&project).unwrap()]));
+    assert_eq!(done.unwrap().filled.len(), 1);
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]));
+
+    d.w.h.set_mainline(line("門市主線", Vec::new())).unwrap();
+    let sql = "SELECT version FROM jobs WHERE id = ?1";
+    let seen = d.w.sql.query_row(sql, [job], |r| r.get(0)).unwrap();
+    let to = Edit::Stream(Words::new("門市主線"));
+    d.w.h
+        .edit_job(EditAct::new(job, to, Actor::Cli { seen }))
+        .unwrap();
+    assert_eq!(d.shown(LINE), map(&[]));
+    assert_eq!(d.shown("門市主線"), map(&[(STOCK, "只顯示有或沒有")]));
+}
+
+/// 把一件工作換到 `line`（`None` 是改成空白）。
+fn move_to(d: &Desk, job: JobId, line: Option<&str>) {
+    d.w.exec(
+        "UPDATE jobs SET stream = ?1, version = version + 1 WHERE id = ?2",
+        params![line, job],
+    );
+}
+
+/// 他在別處改口的那列，之後才補上或換到這條主線：只讓它當初換掉過的失效，
+/// 這條主線上別件寫的定案照樣查得到、照樣算交代完。
+#[test]
+fn a_recant_elsewhere_does_not_wipe_the_new_mainline() {
+    for from in [None, Some("門市主線")] {
+        let mut d = Desk::new(&format!("settled-move-recant-{}", from.is_some()));
+        let (old, _) = old_and_new(&mut d);
+        let moving = d.job("moving", from);
+        d.say(moving, 1, SETTLED);
+        d.settle(moving, vec![main(&[1], STOCK, "不顯示", false)]);
+        d.say(moving, 1, DROPPED);
+        move_to(&d, moving, Some(LINE));
+        assert_eq!(
+            d.shown(LINE),
+            map(&[(STOCK, "顯示有幾本")]),
+            "{from:?}：別處的改口不會蓋掉這條主線上的"
+        );
+        assert_eq!(
+            d.left(old),
+            Vec::<i64>::new(),
+            "{from:?}：寫回的那件照樣算交代完"
+        );
+    }
+}
+
+/// 在這條主線換掉別件的那列，他改口之後那件換去別條主線：被換掉的舊定案不會在這條跑回來。
+#[test]
+fn a_recanted_line_that_moves_away_does_not_bring_back_what_it_covered() {
+    let mut d = Desk::new("settled-move-away");
+    let (_, new) = old_and_new(&mut d);
+    d.say(new, 1, SETTLED);
+    d.settle(new, vec![main(&[1], STOCK, "只顯示有或沒有", true)]);
+    d.say(new, 1, DROPPED);
+    move_to(&d, new, Some("門市主線"));
+    assert_eq!(d.shown(LINE), map(&[]), "他不要的舊定案不會回來");
+    assert_eq!(d.shown("門市主線"), map(&[]));
+}
+
+/// 併進別件：主線空白的算進併進的那件的主線；自己有主線的照自己的；併進之後不能再在原本那件交代。
+/// 併進的那件兩條都算交代過，列出時帶著各自算在哪條主線（自己有主線的那條跟這件不同，`cli_settled.rs` 看標示）。
+#[test]
+fn a_merged_job_counts_where_it_belongs() {
+    let mut d = Desk::new("settled-merge");
+    let into = d.job("into", Some(LINE));
+    let blank = d.job("blank", None);
+    let own = d.job("own", Some("門市主線"));
+    for (job, what) in [(blank, "只顯示有或沒有"), (own, "顯示有幾本")] {
+        d.say(job, 1, SETTLED);
+        d.settle(job, vec![main(&[1], STOCK, what, false)]);
+        d.w.mv(job, Move::MergeInto { into });
+    }
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]));
+    assert_eq!(d.shown("門市主線"), map(&[(STOCK, "顯示有幾本")]));
+    let why = d.refused(blank, vec![here(&[1])]);
+    assert!(why.contains("這件已經換成"), "{why}");
+
+    assert_eq!(d.left(into), Vec::<i64>::new());
+    let view = d.w.reader.settled_of(into).unwrap();
+    let went: Vec<(Vec<i64>, &str, Option<&str>)> = (view.main.iter())
+        .map(|(ns, f, line)| (ns.clone(), f.body.as_str(), line.as_deref()))
+        .collect();
+    let want = [
+        (vec![1], "只顯示有或沒有", Some(LINE)),
+        (vec![2], "顯示有幾本", Some("門市主線")),
+    ];
+    assert_eq!(went, want);
+    assert_eq!(view.line.as_deref(), Some(LINE));
+}
+
+/// 併進之後他在新的那件收回其中一條：主線就不列那條，被它換掉過的更早的也不回來，跟沒併進時一樣。
+#[test]
+fn taking_one_back_after_the_merge_does_not_bring_back_the_older() {
+    let mut d = Desk::new("settled-merge-recant");
+    let (_, mover) = old_and_new(&mut d);
+    d.say(mover, 1, SETTLED);
+    d.settle(mover, vec![main(&[1], STOCK, "只顯示有或沒有", true)]);
+    let into = d.job("into", Some(LINE));
+    d.say(into, 1, SETTLED);
+    d.settle(into, vec![here(&[1])]);
+    d.w.mv(mover, Move::MergeInto { into });
+    assert_eq!(d.left(into), Vec::<i64>::new());
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]));
+
+    d.say(into, 2, DROPPED);
+    assert_eq!(d.shown(LINE), map(&[]), "被它換掉過的不回來");
+    assert_eq!(d.left(into), Vec::<i64>::new(), "不要了的不用交代");
+}
+
+/// 主線空白時寫的，併進有主線的那件、或之後補上主線：同主題比主線原有的晚說，直接算數，不用寫「（換掉舊的）」，
+/// 原有的列在換掉過；他之後收回晚說的那條，主線原有的回來（他從沒說過要換掉它）。
+#[test]
+fn a_blank_one_joining_a_mainline_wins_when_said_later() {
+    for merged in [true, false] {
+        let mut d = Desk::new(&format!("settled-blank-joins-{merged}"));
+        let (_, into) = old_and_new(&mut d);
+        let blank = d.job("blank", None);
+        d.say(blank, 1, SETTLED);
+        d.settle(blank, vec![main(&[1], STOCK, "只顯示有或沒有", false)]);
+        let job = match merged {
+            true => {
+                d.w.mv(blank, Move::MergeInto { into });
+                into
+            }
+            false => {
+                move_to(&d, blank, Some(LINE));
+                blank
+            }
+        };
+        assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]), "{merged}");
+        let olds: Vec<String> = d.facts(LINE)[0]
+            .olds
+            .iter()
+            .map(|o| o.body.clone())
+            .collect();
+        assert_eq!(olds, ["顯示有幾本"], "{merged}：原有的在換掉過");
+        assert_eq!(d.left(job), Vec::<i64>::new(), "{merged}");
+
+        d.say(job, 1, DROPPED);
+        assert_eq!(
+            d.shown(LINE),
+            map(&[(STOCK, "顯示有幾本")]),
+            "{merged}：原有的回來"
+        );
+    }
+}
+
+/// 併進前在自己主線寫的，AI 在新的那件重新交代到這件的主線：算 AI 改寫，原本那條回到更早定的那筆，
+/// 新的寫在這件的主線。
+#[test]
+fn settling_it_again_after_the_merge_moves_it_and_brings_back_the_older() {
+    let mut d = Desk::new("settled-merge-again");
+    let first = d.job("first", Some("門市主線"));
+    d.say(first, 1, SETTLED);
+    d.settle(first, vec![main(&[1], STOCK, "最早定的", false)]);
+    let own = d.job("own", Some("門市主線"));
+    d.say(own, 1, SETTLED);
+    d.settle(own, vec![main(&[1], STOCK, "顯示有幾本", true)]);
+    let into = d.job("into", Some(LINE));
+    d.w.mv(own, Move::MergeInto { into });
+    let line = |d: &Desk| d.w.reader.settled_of(into).unwrap().main[0].2.clone();
+    assert_eq!(line(&d).as_deref(), Some("門市主線"));
+    assert_eq!(d.left(into), Vec::<i64>::new());
+
+    d.settle(into, vec![main(&[1], STOCK, "顯示有幾本", false)]);
+    assert_eq!(d.shown("門市主線"), map(&[(STOCK, "最早定的")]));
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "顯示有幾本")]));
+    assert_eq!(line(&d).as_deref(), Some(LINE));
+    assert_eq!(d.left(into), Vec::<i64>::new());
+}
+
+/// 登記過的主線，用舊名字、舊代號查也查得到；工作上寫的是舊名字也算進那條。
+#[test]
+fn old_names_find_the_same_mainline() {
+    let mut d = Desk::new("settled-olds");
+    let job = d.job("a", Some("P9001"));
+    d.w.put(
+        "mainlines",
+        serde_json::json!({"name": LINE, "created_at": 1}),
+    );
+    d.w.put(
+        "mainline_olds",
+        serde_json::json!({"code": "P9001", "label": "店內找書主線", "mainline": LINE}),
+    );
+    d.say(job, 1, SETTLED);
+    d.settle(job, vec![main(&[1], STOCK, "只顯示有或沒有", false)]);
+    for name in [LINE, "P9001", "店內找書主線"] {
+        assert_eq!(d.shown(name), map(&[(STOCK, "只顯示有或沒有")]), "{name}");
+    }
+}
+
+/// 背景的寫入執行緒以外沒有別條路：工作結束的時機跟現在一樣，有還沒交代的照樣放棄得掉（這一段還不擋）。
+#[test]
+fn left_ones_do_not_stop_a_job_yet() {
+    let mut d = Desk::new("settled-not-yet");
+    let job = d.job("a", Some(LINE));
+    d.say(job, 1, SETTLED);
+    d.w.mv(
+        job,
+        foreman::store::Move::Drop {
+            reason: Words::new("不做了").unwrap(),
+        },
+    );
+    assert_eq!(d.left(job), [1], "放棄了照樣列得出來");
+    d.settle(job, vec![here(&[1])]);
+    assert_eq!(d.left(job), Vec::<i64>::new(), "結束了的也收");
+}
+
+/// 固定種子的亂數（splitmix64），跟 `github_random.rs` 同一份。
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn chance(&mut self, pct: u64) -> bool {
+        self.below(100) < pct
+    }
+    fn pick<T: Copy>(&mut self, all: &[T]) -> T {
+        all[usize::try_from(self.below(all.len() as u64)).unwrap()]
+    }
+}
+
+/// 照規則另外算的那份：每一筆交代、哪幾列被他改口（`flag`）、哪幾列被改口的那列蓋掉之後不能再算數（`ban`）。
+#[derive(Default)]
+struct Book {
+    /// （編號, 哪件, 第幾條, 那時的最後一列, 寫回的那列）
+    cites: Vec<(i64, JobId, i64, i64, Option<i64>)>,
+    flag: BTreeSet<i64>,
+    ban: BTreeSet<i64>,
+}
+
+impl Book {
+    fn read(d: &Desk) -> Vec<(i64, JobId, i64, i64, Option<i64>)> {
+        let sql = "SELECT id, job_id, n, seq, settled FROM settled_to ORDER BY id";
+        let mut stmt = d.w.sql.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        });
+        rows.unwrap().map(Result::unwrap).collect()
+    }
+
+    fn last(&self, job: JobId, n: i64) -> Option<(i64, JobId, i64, i64, Option<i64>)> {
+        self.cites
+            .iter()
+            .rev()
+            .find(|c| c.1 == job && c.2 == n)
+            .copied()
+    }
+
+    /// 引這列的某一條後面還有下一次交代。
+    fn rewritten(&self, row: i64) -> bool {
+        (self.cites.iter().filter(|c| c.4 == Some(row))).any(|c| {
+            self.cites
+                .iter()
+                .any(|o| o.1 == c.1 && o.2 == c.2 && o.0 > c.0)
+        })
+    }
+}
+
+/// 那列引的話裡，他最晚說的時間。
+fn said_at(d: &Desk, row: i64) -> i64 {
+    let sql = "SELECT max(s.said_at) FROM settled_to t JOIN said_sorted s \
+         ON s.job_id = t.job_id AND s.seq = t.seq WHERE t.settled = ?1";
+    d.w.sql.query_row(sql, [row], |r| r.get(0)).unwrap()
+}
+
+fn key_of(d: &Desk, row: i64) -> String {
+    let sql = "SELECT key FROM mainline_settled WHERE id = ?1";
+    d.w.sql.query_row(sql, [row], |r| r.get(0)).unwrap()
+}
+
+/// 那一條現在的最後一列：（seq, 哪一種）。
+fn cur(d: &Desk, job: JobId, n: i64) -> Option<(i64, String)> {
+    let sql =
+        "SELECT seq, kind FROM said_sorted WHERE job_id = ?1 AND n = ?2 ORDER BY seq DESC LIMIT 1";
+    let row =
+        d.w.sql
+            .query_row(sql, params![job, n], |r| Ok((r.get(0)?, r.get(1)?)));
+    row.ok()
+}
+
+/// 這件說過的每一條，照編號。
+fn ns_of(d: &Desk, job: JobId) -> Vec<i64> {
+    let sql = "SELECT DISTINCT n FROM said_sorted WHERE job_id = ?1 ORDER BY n";
+    let mut stmt = d.w.sql.prepare(sql).unwrap();
+    stmt.query_map([job], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// 隨機一步：他對第幾條說一句。說之前那條還算交代完、寫回了主線的話，那列記成他改口，
+/// 同主題比它早寫、他說得不比它晚的都記成不能再算數。
+fn random_say(d: &Desk, r: &mut Rng, book: &mut Book, job: JobId) {
+    // 從這件現有的條裡挑（併進之後含抄過來的），不到 3 條時也可能開新的一條。
+    let top = ns_of(d, job).last().copied().unwrap_or(0).max(3);
+    let n = i64::try_from(r.below(u64::try_from(top).unwrap())).unwrap() + 1;
+    let now = cur(d, job, n);
+    if now.as_ref().is_some_and(|(_, k)| k == DROPPED) {
+        return;
+    }
+    if let (Some((seq, _)), Some(c)) = (&now, book.last(job, n))
+        && let Some(row) = c.4
+        && c.3 == *seq
+    {
+        book.flag.insert(row);
+        let k = key_of(d, row);
+        let sql = "SELECT id FROM mainline_settled WHERE key = ?1 AND id < ?2";
+        let mut stmt = d.w.sql.prepare(sql).unwrap();
+        let older: Vec<i64> = (stmt.query_map(params![k, row], |r| r.get(0)).unwrap())
+            .map(Result::unwrap)
+            .collect();
+        let top = said_at(d, row);
+        book.ban
+            .extend(older.into_iter().filter(|m| said_at(d, *m) <= top));
+    }
+    let kind = match now {
+        None => SETTLED,
+        Some(_) => r.pick(&[SETTLED, SETTLED, TALKING, DROPPED]),
+    };
+    d.say(job, n, kind);
+}
+
+/// 隨機一步：挑這件幾條現在「定了」的，寫回甲或乙兩個主題之一，或只管這件；收不收都行。
+fn random_settle(d: &Desk, r: &mut Rng, book: &mut Book, job: JobId, topics: [&str; 2]) {
+    let mut ns: Vec<i64> = (ns_of(d, job).into_iter())
+        .filter(|n| cur(d, job, *n).is_some_and(|(_, k)| k == SETTLED))
+        .collect();
+    if ns.is_empty() {
+        return;
+    }
+    let keep = usize::try_from(r.below(ns.len() as u64)).unwrap() + 1;
+    while ns.len() > keep {
+        let at = usize::try_from(r.below(ns.len() as u64)).unwrap();
+        ns.remove(at);
+    }
+    let line = match r.chance(75) {
+        true => {
+            let topic = if r.chance(50) { topics[0] } else { topics[1] };
+            main(&ns, topic, "x", r.chance(60))
+        }
+        false => here(&ns),
+    };
+    let _ = d.write(job, vec![line]);
+    book.cites = Book::read(d);
+}
+
+/// 主線列出的現在算數的：沒被他改口、沒重寫過、沒被改口的那列蓋掉。
+fn check_shown(d: &Desk, book: &Book, line: &str, seed: u64) {
+    for f in d.facts(line) {
+        assert!(
+            !book.flag.contains(&f.id),
+            "種子 {seed}：他改口的那列列成算數的"
+        );
+        assert!(!book.rewritten(f.id), "種子 {seed}：重寫過的那列列成算數的");
+        assert!(
+            !book.ban.contains(&f.id),
+            "種子 {seed}：他不要的舊定案跑回來"
+        );
+    }
+}
+
+/// 一件的還沒交代跟另外算的一樣；都交代了的，主題要列得出來，或之後有他改口的同主題那列。
+fn check_left(d: &Desk, book: &Book, job: JobId, shown: &BTreeSet<String>, seed: u64) {
+    let mut want = Vec::new();
+    for n in ns_of(d, job) {
+        let (seq, kind) = cur(d, job, n).unwrap();
+        if kind != SETTLED {
+            continue;
+        }
+        let c = book.last(job, n);
+        let counts = c.is_some_and(|c| {
+            c.3 == seq
+                && c.4
+                    .is_none_or(|row| !book.flag.contains(&row) && !book.rewritten(row))
+        });
+        if !counts {
+            want.push(n);
+            continue;
+        }
+        if let Some(row) = c.and_then(|c| c.4) {
+            let k = key_of(d, row);
+            let why = book.flag.iter().any(|m| *m > row && key_of(d, *m) == k);
+            assert!(shown.contains(&k) || why, "種子 {seed}：交代了卻查不到 {k}");
+        }
+    }
+    assert_eq!(d.left(job), want, "種子 {seed}：還沒交代的不一樣");
+}
+
+/// 隨機說話、改分類、交代、把一件併進另一件，每一步拿照規則另外算的答案比：被他改口的那列蓋掉、比它早寫的，
+/// 不能列成現在算數的；都交代了的主題要列得出來，或以前有過他改口的；還沒交代的跟另外算的一樣。
+/// 併進之後只對新的那件說話與交代（換走的那件不收，`Desk::say` 不擋，這裡自己守），條號從新的那件現有的條裡挑，
+/// 才測得到抄過去的條被改口。種子固定，跑 200 組，每組 14 步。
+/// 併進那一步自己算新的那件還沒交代的該是哪幾條（原本的，加上舊的那件的每條加位移），不讀資料庫：`carry` 漏抄、抄錯都會紅。
+#[test]
+fn random_steps_never_bring_back_what_he_took_back() {
+    let mut d = Desk::new("settled-random");
+    let mut checked = 0;
+    for seed in 0..200u64 {
+        let mut r = Rng(seed);
+        let line = format!("主線{seed}");
+        let (a, b) = (format!("甲{seed}"), format!("乙{seed}"));
+        let jobs = [d.job_leak(&line), d.job_leak(&line)];
+        let mut book = Book::default();
+        let mut merged = false;
+        for _ in 0..14 {
+            let live = if merged { &jobs[1..] } else { &jobs[..] };
+            let job = r.pick(live);
+            if !merged && r.chance(10) {
+                let last = ns_of(&d, jobs[1]).last().copied().unwrap_or(0);
+                let mut want = d.left(jobs[1]);
+                want.extend(d.left(jobs[0]).into_iter().map(|n| n + last));
+                d.w.mv(jobs[0], Move::MergeInto { into: jobs[1] });
+                assert_eq!(
+                    d.left(jobs[1]),
+                    want,
+                    "種子 {seed}：併進之後還沒交代的不一樣"
+                );
+                merged = true;
+                book.cites = Book::read(&d);
+            } else if r.chance(45) {
+                random_say(&d, &mut r, &mut book, job);
+            } else {
+                random_settle(&d, &mut r, &mut book, job, [&a, &b]);
+            }
+            check_shown(&d, &book, &line, seed);
+            let shown: BTreeSet<String> =
+                d.facts(&line).iter().map(|f| topic_key(&f.topic)).collect();
+            for job in jobs {
+                check_left(&d, &book, job, &shown, seed);
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 4_000, "比了 {checked} 次");
+}
+
+impl Desk {
+    /// 隨機那支一組開兩件：鍵要 `'static`，名字用不到，借一份不收回。
+    fn job_leak(&mut self, line: &str) -> JobId {
+        let key: &'static str = Box::leak(format!("{line}-{}", self.w.ids.len()).into_boxed_str());
+        self.job(key, Some(line))
+    }
+}

@@ -10,19 +10,22 @@
 //! - 失敗都當暫時的，下一分鐘再讀、不設上限：只讀不寫外面，重做沒有副作用。
 //! - 看過 `cswap` 0.26 的程式：`list` 不更新正在登入的那個帳號的登入資料（只更新沒在用的），不影響正在跑的 AI。
 
-use crate::cmd_job::args::days_from_civil;
 use crate::run_limited::{self, Ran};
 use crate::store::writer::Handle;
-use crate::store::{Millis, PaceWrite, StoreError};
+use crate::store::{Millis, PaceWrite, StoreError, too_new};
+use crate::taipei::instant;
+use crate::worker::run::now_ms;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-/// 隔多久讀一次。`cswap` 自己幾分鐘才真的問一次外面，叫得勤不會多問。
+/// 隔多久讀一次。`cswap` 自己幾分鐘才真的問一次外面，叫得勤不會多問。一分鐘沒有量過；
+/// 什麼時候放寬：`cswap` 改成每次都真的去問外面，或起它開始拖慢這台電腦。
 const EVERY: Duration = Duration::from_secs(60);
-/// 一次最多等多久；有快取時 0.1 秒內回來，要問外面時幾秒。
+/// 一次最多等多久；有快取時 0.1 秒內回來，要問外面時幾秒。20 秒沒有量過；
+/// 什麼時候放寬：紀錄裡常出現「cswap 20 秒沒回來」，手動跑卻跑得完。
 const LIMIT: Duration = Duration::from_secs(20);
 const DAY: Millis = 86_400_000;
 const WEEK: Millis = 7 * DAY;
@@ -97,12 +100,12 @@ pub fn reading(json: &[u8]) -> Result<Reading, String> {
     }
     let week = (a.usage.and_then(|u| u.seven_day)).ok_or("cswap 沒給 7 天用量")?;
     let used = week.pct.ok_or("cswap 沒給 7 天用了幾 %")?;
-    let read_at = (a.usage_fetched_at.as_deref().and_then(instant))
+    let read_at = (a.usage_fetched_at.as_deref().and_then(second))
         .ok_or("cswap 沒說這份用量是什麼時候讀的")?;
     let expected = match week.expected_pct {
         Some(e) => Some(e),
         None => {
-            let reset = (week.resets_at.as_deref().and_then(instant))
+            let reset = (week.resets_at.as_deref().and_then(second))
                 .ok_or("cswap 沒給到現在該用幾 %，也看不出什麼時候重算")?;
             // 這一輪過了多久：重算時間往前推整數個 7 天，跟 cswap 自己的算法一樣。
             if (read_at - reset).rem_euclid(WEEK) >= DAY {
@@ -119,37 +122,9 @@ pub fn reading(json: &[u8]) -> Result<Reading, String> {
     })
 }
 
-/// 「2026-12-28T04:55:02Z」「2026-12-28T06:50:00.917725+00:00」這種寫法的時刻；別的寫法回 `None`。
-fn instant(text: &str) -> Option<Millis> {
-    let (date, rest) = text.split_once('T')?;
-    let num = |s: &str| -> Option<i64> {
-        let digits = !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        digits.then(|| s.parse().ok()).flatten()
-    };
-    let three = |s: &str, by: char| -> Option<(i64, i64, i64)> {
-        let mut it = s.split(by).map(num);
-        let all = (it.next()??, it.next()??, it.next()??);
-        it.next().is_none().then_some(all)
-    };
-    let (time, offset) = match rest.strip_suffix('Z') {
-        Some(time) => (time, 0),
-        None => {
-            let at = rest.rfind(['+', '-'])?;
-            let (time, zone) = rest.split_at(at);
-            let (h, m) = zone.get(1..)?.split_once(':')?;
-            let minutes = num(h)? * 60 + num(m)?;
-            let sign = if zone.starts_with('-') { -1 } else { 1 };
-            (time, sign * minutes)
-        }
-    };
-    let time = time.split_once('.').map_or(time, |(whole, _)| whole);
-    let (y, mo, d) = three(date, '-')?;
-    let (h, mi, s) = three(time, ':')?;
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
-        return None;
-    }
-    let seconds = days_from_civil(y, mo, d) * 86_400 + h * 3_600 + (mi - offset) * 60 + s;
-    Some(seconds * 1_000)
+/// 那個時刻，只算到秒：用量不必更細。
+fn second(text: &str) -> Option<Millis> {
+    Some(instant(text)?.div_euclid(1_000) * 1_000)
 }
 
 /// 叫一次 `cswap list --json`。
@@ -166,6 +141,26 @@ pub fn read(cswap: &Path, limit: Duration) -> Result<Reading, String> {
         }
         Ok(Ran::TooLong { .. }) => Err(format!("cswap {} 秒沒回來", limit.as_secs())),
         Err(e) => Err(format!("cswap 起不來：{e}")),
+    }
+}
+
+/// 這次讀到的要存什麼；第二個是讀不到的原因（要印的），讀得到是 `None`。時間在未來的也算讀不到，跟存的那邊同一個判斷。
+pub fn to_write(now: Millis, got: Result<Reading, String>) -> (PaceWrite, Option<String>) {
+    let got = got.and_then(|r| match too_new(now, r.read_at) {
+        Some(why) => Err(why.to_string()),
+        None => Ok(r),
+    });
+    match got {
+        Ok(r) => {
+            let write = PaceWrite::Read {
+                account: r.account,
+                used: r.used,
+                expected: r.expected,
+                read_at: r.read_at,
+            };
+            (write, None)
+        }
+        Err(why) => (PaceWrite::Missed { why: why.clone() }, Some(why)),
     }
 }
 
@@ -199,18 +194,8 @@ pub fn start(cswap: PathBuf, h: Handle, say: fn(&str)) -> std::io::Result<Watch>
         .spawn(move || {
             let mut said = None;
             loop {
-                let (write, why) = match read(&cswap, LIMIT) {
-                    Ok(r) => {
-                        let write = PaceWrite::Read {
-                            account: r.account,
-                            used: r.used,
-                            expected: r.expected,
-                            read_at: r.read_at,
-                        };
-                        (write, None)
-                    }
-                    Err(why) => (PaceWrite::Missed { why: why.clone() }, Some(why)),
-                };
+                let got = read(&cswap, LIMIT);
+                let (write, why) = to_write(now_ms(), got);
                 if h.pace(write) == Err(StoreError::Closed) {
                     return;
                 }

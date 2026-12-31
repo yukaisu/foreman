@@ -2,6 +2,8 @@
 // 結果檔不在或讀不懂、跑到一半被停、測的不是這一筆，都不能標綠；查不到 GitHub 時不能說「有綠點」；只在自己的電腦綠過的不能說「在 GitHub 上也綠」；叫完一輪接著等時，不能拿上一輪的結果交差。
 // 急修（rc/ 分支）另外防兩件：混進不是從主分支挑過來的，就不跑、不標綠；正式版急修過的，換上去的版本少了要說得出是哪幾筆。
 //
+// 合併前的小檢查花多久（ci）：時間要從第一台算到最後一台，沒跑後端測試的那幾輪不能算進來拉低。
+//
 // 做法：判斷的函式直接叫；子指令起真的那支，複製到暫存 repo（另建一個光禿 repo 當 origin），PATH 前面放假的 gh、cargo、jq。
 // 假的 gh 照 GitHub 原本的格式回，寫進去的狀態記在檔案裡、下一次問得到。
 // 保護不到：GitHub 真的回的格式變了；工作流程設定有沒有照順序叫它（在 crates/foreman/tests/ci_files.rs）；誰定時叫 local（batch-local.test.mjs）；大檢查裡跑哪些（checks_script.rs）。
@@ -12,7 +14,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isDue, report, stateOf, verdict } from '../../scripts/batch.mjs';
+import { isDue, median, readLog, report, stateOf, verdict } from '../../scripts/batch.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../../scripts/batch.mjs', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'foreman-batch-'));
@@ -223,15 +225,64 @@ test('green --github：只認在 GitHub 上綠的；在自己的電腦綠的不�
   }
 });
 
+test('state：那一筆到哪了，每一種的結束碼與印的字；在哪裡跑的分得出來，查不到不說成別種', async () => {
+  const s = site();
+  const a = 'a'.repeat(40);
+  const by = (state, targetUrl, description = '說明', min = 1) => [[live('b'.repeat(40), 'PENDING'), { ...live(a, state, min), status: { context: { ...live(a, state, min).status.context, targetUrl, description } } }]];
+  for (const [plan, code, out] of [
+    [by('SUCCESS', RUN), 0, `全過（在 GitHub，${RUN}）\n`],
+    [by('SUCCESS', null), 0, '全過（只在自己的電腦，換正式版前還要在 GitHub 全過）\n'],
+    [by('FAILURE', RUN, '紅：測試（guard）'), 1, `紅了：測試（guard）（在 GitHub，${RUN}）\n`],
+    [by('FAILURE', null, '在自己的電腦跑：紅：測試（guard）'), 1, '紅了：測試（guard）（在自己的電腦）\n'],
+    [by('PENDING', RUN), 3, `在跑（在 GitHub，${RUN}）\n`],
+    [by('PENDING', null), 3, '在跑（在自己的電腦）\n'],
+    [by('PENDING', RUN, '在跑', 91), 4, '還沒測\n'],
+    [by('ERROR', RUN), 4, '沒跑完\n'],
+    // 別筆在跑、它自己沒標過：不能說成在跑。
+    [[[live('b'.repeat(40), 'PENDING'), live(a)]], 4, '還沒測\n'],
+    [['down'], 2, ''],
+  ]) {
+    const r = await s.run(['state', a], plan);
+    assert.deepEqual([r.code, r.out, r.asked], [code, out, 1], r.err);
+  }
+});
+
+test('state --wait-start：等剛叫的那一輪開始；綠的、紅的馬上回，等不到照現在的說', async () => {
+  const s = site();
+  const a = 'a'.repeat(40);
+  const [none, runs, green, red, broken] = [undefined, 'PENDING', 'SUCCESS', 'FAILURE', 'ERROR'].map((x) => [live(a, x)]);
+  const many = (n, x) => Array(n).fill(x);
+  for (const [name, plan, code, asked, waited] of [
+    ['已經在跑', [runs], 3, 1, false],
+    ['已經全過', [green], 0, 1, false],
+    ['已經紅了：不等', [red], 1, 1, false],
+    ['還沒測，後來在跑', [none, none, runs], 3, 3, true],
+    ['上次沒跑完，重叫後在跑', [broken, runs], 3, 2, true],
+    ['等的時候紅了', [none, red], 1, 2, true],
+    ['一直沒開始', [none], 4, 7, true],
+    ['中間斷線幾次照等，不算它沒開始', [none, ...many(5, 'down'), ...many(5, none), runs], 3, 12, true],
+    ['第一次就查不到', ['down'], 2, 1, false],
+    ['等的時候一直斷線', [none, 'down'], 2, 7, true],
+  ]) {
+    const r = await s.run(['state', a, '--wait-start'], plan, { BATCH_TICK_MS: '1' });
+    assert.deepEqual([r.code, r.asked], [code, asked], `${name}：${r.out}${r.err}`);
+    // 等之前說一句，免得看起來像卡住；只說一次，而且不混進給 stage.sh 讀的那一行。
+    assert.equal(r.err.split('最多等約 3 分鐘').length - 1, waited ? 1 : 0, name);
+    assert.equal(r.out.split('\n').length, code === 2 ? 1 : 2, name);
+  }
+  // 沒帶就只問一次。
+  assert.equal((await s.run(['state', a], [none, runs])).asked, 1);
+});
+
 test('參數寫錯印用法、結束碼 2，什麼都沒問', async () => {
   const s = site();
   for (const args of [
     [], ['stauts'], ['status', '--wiat'], ['status', 'main'], ['status', '--wait', 'rc/x'], ['due'], ['local', 'x'], ['green', 'a', 'b'], ['green', ''], ['green', '--github'], ['green', '--github', ''], ['green', '--github', 'a', 'b'],
-    ['picked'], ['picked', 'a', 'b'], ['keeps', 'a'], ['keeps', 'a', 'b', 'c'],
+    ['state'], ['state', '--wait-start'], ['state', 'a', 'b'], ['state', 'a', '--wait-start', 'b'], ['picked'], ['picked', 'a', 'b'], ['keeps', 'a'], ['keeps', 'a', 'b', 'c'], ['ci', 'x'],
   ]) {
     const r = await s.run(args, [[]]);
     assert.equal(r.code, 2, String(args));
-    assert.match(r.err, /^node scripts\/batch\.mjs due [^]*batch\.mjs status \[rc\/<名字>\] \[--wait\]\n[^]*batch\.mjs keeps [^\n]*\n[^\n]*2 查不出\n$/, String(args));
+    assert.match(r.err, /^node scripts\/batch\.mjs due [^]*batch\.mjs status \[rc\/<名字>\] \[--wait\]\n[^]*batch\.mjs keeps [^\n]*\n[^\n]*2 查不出\n[^\n]*batch\.mjs ci [^\n]*\n$/, String(args));
     assert.deepEqual(s.read('calls'), [], String(args));
   }
 });
@@ -523,4 +574,93 @@ test('status：沒給分支問主分支，給了 rc/ 就問那條；沒有那條
   const r = await s.run(['status', 'rc/x'], [null]);
   assert.deepEqual([r.code, r.out], [2, '']);
   assert.match(r.err, /沒有 rc\/x 這條分支/);
+});
+
+// 一台的紀錄，GitHub 原本的樣子：每行前面有時間。steps 是每一步的那行，files 是測試檔的那幾行。
+const ciLog = (kind, lines) => [`這次算：${kind}`, '後端測試跑 40 個、留給大檢查 220 個', ...lines].map((l) => `2026-12-30T02:20:11.1234567Z ${l}`).join('\n');
+const testsLog = (kind, build, tests, files) => ciLog(kind, [
+  '==== 測試', ...files.map(([n, name]) => `過    ${n} 秒  foreman/${name}`), `43 個測試檔：43 過、0 不過；跑了 ${tests} 秒（最多同時 6 個）`, `---- 測試：過，${build + tests} 秒`, '==== 結果', `測試：過，${build + tests} 秒`, '第 2 份過（共 4 份）',
+]);
+
+test('小檢查花多久：從紀錄讀出這次算哪一種、慢在編譯還是測試、最久的 3 個檔', () => {
+  const files = [['6.1', 'a'], ['61.7', 'checks_script'], ['48.0', 'stage_script_readme'], ['7.0', 'b']];
+  assert.deepEqual(readLog(testsLog('只改網頁', 95, 62, files), 187), {
+    kind: '只改網頁',
+    steps: [['編譯測試', 95], ['測試', 62], ['準備機器', 30]],
+    files: [['checks_script', 62], ['stage_script_readme', 48], ['b', 7]],
+  });
+  assert.deepEqual(readLog(ciLog('一般改動', ['---- 排版：過，2 秒', '---- clippy：過，64 秒', '---- 網頁測試：過，24 秒']), 100).steps, [['clippy', 64], ['網頁測試', 24], ['準備機器', 10], ['排版', 2]]);
+  // 舊的那版、不認得的字、還沒跑到任何一步、整份是空的：都是讀不出來，不能猜一種。
+  for (const text of ['---- clippy：過，64 秒', ciLog('不認得', ['---- clippy：過，64 秒']), ciLog('constructor', ['---- clippy：過，64 秒']), ciLog('只改網頁', []), '']) assert.equal(readLog(text, 100).kind, null, text);
+  // 只改文件：哪一台最後結束都一樣不算。
+  for (const lines of [[], ['---- 測試分類：過，1 秒', '---- 排版：過，0 秒']]) assert.deepEqual(readLog(ciLog('一般改動', ['只改文件，不跑測試', ...lines]), 40), { skip: true });
+  assert.deepEqual([[3], [1, 9, 2], [2, 3], [2.6, 2.7, 9, 1]].map(median), [3, 2, 2.5, 2.7]);
+});
+
+// 假的 gh：照 ci.json 回。每一輪有 test 那台與 4 台 rust；最後結束的是第 4 台，只有它的紀錄拿得到。
+// browser 是瀏覽器那幾台 [第幾秒結束, 紀錄]，比 rust 晚結束。沒帶 --allow-escape-sequences 就不給看紀錄，跟真的 gh 一樣。
+const GH_CI = `#!${process.execPath}
+const w = JSON.parse(require('node:fs').readFileSync(process.env.FAKE + '/ci.json', 'utf8'));
+const path = process.argv.slice(2).find((a) => a.startsWith('repos'));
+const say = (x) => console.log(JSON.stringify(x));
+const at = (r, s) => new Date(r.at + s * 1000).toISOString();
+if (w.down) { console.error('連不上 api.github.com'); process.exit(1); }
+const id = Number(/\\/(?:runs|jobs)\\/(\\d+)/.exec(path)?.[1]);
+if (path.includes('/variables')) say({ variables: w.prTests ? [{ name: 'PR_TESTS', value: w.prTests }] : [] });
+else if (path.includes('/workflows/ci.yml/runs?status=success')) say({ workflow_runs: w.rounds.map((r) => ({ id: r.id, created_at: at(r, -99), run_started_at: at(r, 0), run_attempt: r.again ? 2 : 1, html_url: 'https://x/runs/' + r.id })) });
+else if (path.endsWith('/logs')) {
+  if (!process.argv.includes('--allow-escape-sequences')) { console.error('refusing to print: response contains escape sequences'); process.exit(1); }
+  const web = w.rounds.flatMap((x) => (x.browser ?? []).map(([, log], i) => [x.id * 10 + 5 + i, log])).find(([n]) => n === id);
+  if (web) { console.log(web[1]); process.exit(0); }
+  const r = w.rounds.find((x) => x.id * 10 + 4 === id);
+  if (!r || r.gone) { console.error('gh: Not Found (HTTP 404)'); process.exit(1); }
+  console.log(r.log);
+} else if (path.includes('/jobs')) {
+  const r = w.rounds.find((x) => x.id === id);
+  const job = (n, name, from, to, conclusion = 'success') => ({ id: r.id * 10 + n, name, conclusion, started_at: at(r, from), completed_at: at(r, to) });
+  // 開工時間錯開：從第一台開工（test，第 5 秒）算到最後一台結束，不是最久那台自己花的。
+  say({ jobs: [job(0, 'test', 5, 60), ...(r.noRust ? [job(9, 'rust', 0, 0, 'skipped')] : [1, 2, 3, 4].map((n) => job(n, 'rust (' + n + ')', 20, n === 4 ? 5 + r.min * 60 : 70))), ...(r.browser ?? []).map(([end], i) => job(5 + i, 'browser (' + i + ')', 20, end))] });
+} else say({ private: !!w.private });
+`;
+
+test('小檢查花多久：兩類各印量了幾輪、中位數、目標、最近一輪慢在哪；沒跑後端測試、讀不出來、只改文件、按過重跑的不算', async () => {
+  const s = site();
+  s.put(join(s.bin, 'gh'), GH_CI, 0o755);
+  const T = Date.parse('2026-12-30T02:20:00Z');
+  const round = (id, min, kind, more = {}) => ({ id, at: T - id * 3_600_000, min, log: testsLog(kind, 95, 30, [[`${10 + id}.0`, 'checks_script'], ['5.0', 'web_pair']]), ...more });
+  const see = async (rounds, more = {}) => { writeFileSync(join(s.dir, 'ci.json'), JSON.stringify({ rounds, ...more })); return s.run(['ci'], [[]]); };
+  const web = [2.5, 2.9, 3.4, 2.6, 2.7].map((min, i) => round(i + 1, min, '只改網頁'));
+  const rest = [5, 9, 4].map((min, i) => round(i + 11, min, '一般改動'));
+  const odd = [round(21, 0.9, '只改網頁', { noRust: true }), round(22, 0.8, '只改網頁', { gone: true }), round(23, 0.7, '舊的'), round(24, 99, '只改網頁', { again: true }), round(25, 0.6, '一般改動', { log: ciLog('一般改動', ['只改文件，不跑測試', '---- 測試分類：過，1 秒', '---- 排版：過，0 秒']) })];
+  let r = await see([...web, ...rest, ...odd]);
+  assert.equal(r.code, 0, r.err);
+  const lines = r.out.split('\n');
+  assert.equal(lines[0], '只改網頁：量了 5 輪，中位數 2.7 分鐘（目標 3 分鐘，達到）');
+  assert.equal(lines[1], '  最近一輪主要慢在編譯測試（95 秒）');
+  assert.equal(lines[2], '  12/30 09:20  2.5 分鐘　慢在編譯測試（95 秒）　https://x/runs/1');
+  assert.equal(lines[7], '一般改動：量了 3 輪，中位數 5.0 分鐘（目標 6 分鐘，還不到 5 輪，先不下結論）');
+  assert.equal(lines.length, 7 + 2 + 3 + 1, r.out);
+
+  // 最後結束的是瀏覽器那台：讀得出類別與最慢的一步。那幾台什麼都沒跑時，慢在哪看前一台，分鐘數照舊算到真正最後結束的。
+  const none = ciLog('一般改動', ['==== 結果', '沒跑：瀏覽器，沒改到畫面與送給它的資料', '瀏覽器這一種過（real）']);
+  r = await see([
+    round(1, 2, '一般改動', { browser: [[245, ciLog('只改網頁', ['==== 瀏覽器配假資料', '---- 瀏覽器配假資料：過，180 秒'])], [125, none]] }),
+    round(2, 2, '一般改動', { browser: [[185, none], [184, none]] }),
+  ]);
+  assert.match(r.out, /^只改網頁：量了 1 輪，中位數 4\.0 分鐘.*\n  最近一輪主要慢在瀏覽器配假資料（180 秒）\n/);
+  assert.match(r.out, /\n一般改動：量了 1 輪，中位數 3\.0 分鐘.*\n  最近一輪主要慢在編譯測試（95 秒）\n/);
+
+  // 超過目標：結束碼 1、寫差多少。慢在測試時寫得出是哪幾個檔。
+  const slow = web.map((x) => ({ ...x, min: x.min + 1, log: testsLog('只改網頁', 20, 130, [['62.1', 'checks_script'], ['48.2', 'stage_script_readme']]) }));
+  r = await see(slow);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /^只改網頁：量了 5 輪，中位數 3\.7 分鐘（目標 3 分鐘，超過 0\.7 分鐘）\n  最近一輪主要慢在測試：checks_script 62 秒、stage_script_readme 48 秒\n/);
+  assert.match(r.out, /\n一般改動：最近 40 輪裡沒有（目標 6 分鐘）\n$/);
+
+  for (const more of [{ private: true }, { prTests: 'No' }, { private: true, prTests: 'yes' }]) {
+    r = await see(slow, more);
+    assert.deepEqual([r.code, /^GitHub 現在不跑後端測試/.test(r.out)], [0, true], JSON.stringify(more));
+  }
+  r = await see(slow, { down: true });
+  assert.deepEqual([r.code, r.out], [2, '']);
 });

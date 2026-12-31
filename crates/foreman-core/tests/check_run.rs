@@ -1,9 +1,9 @@
 //! 一輪檢查怎麼判（`foreman_core::check_run`）：判定表每一列各一例，加邊界——重跑的紅不是第一次紅的子集合、
-//! 跟之前不穩過的有交集、共 0 個但結束碼 0、只有跳過、挑一部分那輪共 0 個不停。
+//! 跟之前不穩過的有交集、共 0 個但結束碼 0、只有跳過、挑一部分那輪共 0 個後面接全套就看全套、只剩挑一部分那輪共 0 個也停。
 //!
 //! 邊界：只餵寫在這裡的回報與輸出，沒有真的跑腳本（真的跑在 `crates/foreman/tests/run_checks.rs`）。
 //! 保護不到：腳本有沒有照實回報（把紅的寫成沒有，這裡看不出來）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::check_report::CheckReport;
 use foreman_core::check_run::{
@@ -11,7 +11,7 @@ use foreman_core::check_run::{
 };
 
 fn names(list: &[&str]) -> Vec<String> {
-    list.iter().map(|n| n.to_string()).collect()
+    list.iter().map(ToString::to_string).collect()
 }
 
 fn report(total: u32, red: &[&str], skipped: &[&str]) -> CheckReport {
@@ -20,6 +20,7 @@ fn report(total: u32, red: &[&str], skipped: &[&str]) -> CheckReport {
         total,
         red: names(red),
         skipped: names(skipped),
+        left: Vec::new(),
     }
 }
 
@@ -170,8 +171,8 @@ fn nonzero_exit_without_red_is_unusable() {
 }
 
 #[test]
-fn zero_tests_or_all_skipped_stop_only_on_the_full_round() {
-    // 共 0 個、結束碼 0：第一次跑算乾淨，全套那輪停下。
+fn zero_tests_or_all_skipped_stop_on_the_last_round() {
+    // 共 0 個、結束碼 0：第一次跑算乾淨，最後一輪停下。
     assert_eq!(
         first(&attempt(0, Ok(report(0, &[], &[])), "")).unwrap(),
         First::Clean
@@ -183,15 +184,24 @@ fn zero_tests_or_all_skipped_stop_only_on_the_full_round() {
     );
     let skipped = judge(&[one(report(2, &[], &["a", "b"]), None, true)], &[]);
     assert_eq!(skipped, Verdict::Stop("2 個全部跳過".to_string()));
-    // 挑一部分那輪共 0 個：不停，接著跑的全套有測試就過。
+    // 挑一部分那輪共 0 個、後面接了全套：看全套那輪，有測試就過。
     let rounds = [
         one(report(0, &[], &[]), None, false),
         one(report(7, &[], &["z"]), None, true),
     ];
     assert_eq!(judge(&rounds, &[]), Verdict::Pass);
-    // 只跑了挑一部分那輪（沒全套）也不停。
+    // 只剩挑一部分那輪（跑檢查那格該接全套卻沒接）：共 0 個、全部跳過一樣停下，不判成過。
     assert_eq!(
         judge(&[one(report(0, &[], &[]), None, false)], &[]),
+        Verdict::Stop("一個測試都沒跑到（共 0 個）".to_string())
+    );
+    assert_eq!(
+        judge(&[one(report(3, &[], &["a", "b", "c"]), None, false)], &[]),
+        Verdict::Stop("3 個全部跳過".to_string())
+    );
+    // 挑一部分那輪有測到東西就過，不必有全套。
+    assert_eq!(
+        judge(&[one(report(4, &[], &["a"]), None, false)], &[]),
         Verdict::Pass
     );
 }

@@ -4,9 +4,9 @@
 //! AI 交的條件與逐條結果直接放進 `Event::Passed.report`（工人怎麼從 AI 的結果檔讀出來、抄錯怎麼補正在
 //! `crates/foreman/tests/worker_criteria.rs`）。比對歷史的種類與狀態，原因只比關鍵字。
 //! 保護不到：誰能送「改條件」（只准人，資料檔那層擋，`crates/foreman/tests/job_criteria.rs`）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
-use foreman_core::criteria::{Check, Judged, Report, Verdict};
+use foreman_core::criteria::{ByChecks, Check, Judged, Report, Verdict};
 use foreman_core::decide::{
     Event, Job, Note, Refusal, Status, Why, decide, new_job, shown_criteria,
 };
@@ -149,7 +149,7 @@ impl W {
     }
     fn broken_reason(&self) -> String {
         match self.why() {
-            Why::Broken { reason } => reason.clone(),
+            Why::Broken { reason, .. } => reason.clone(),
             other => panic!("不是沒做完：{other:?}"),
         }
     }
@@ -162,6 +162,7 @@ fn judged(version: u32, verdicts: &[Verdict]) -> Report {
         .map(|(k, v)| Check {
             verdict: *v,
             evidence: format!("證據{}", k + 1),
+            by_checks: None,
         })
         .collect();
     Report {
@@ -797,4 +798,139 @@ fn locked_criteria_can_be_changed_in_every_unfinished_state() {
     w.judge(n, &[Verdict::Met]);
     w.go("done");
     probe(&mut w, &mut n); // 等你：關卡
+}
+
+// ───────────── 只差「檢查有沒有過」：由等檢查那格回答 ─────────────
+
+const CI: &str = "[[step]]\nid = \"ci\"\nkind = \"program\"\naction = \"wait-ci\"\non_fail = { back_to = \"code\", max = 2 }\n";
+
+/// 走到審查那格在跑，審查後面接 `after`；條件鎖成 `two()` 第 1 版。
+fn review_then(after: &str) -> W {
+    let mut w = W::new(table(&format!("{PLAN}{LOCK}{CODE}{REVIEW}{after}")));
+    w.ok(Event::Start);
+    w.go("plan");
+    w.give(two());
+    w.go("ok");
+    w.approve();
+    w.go("code");
+    w.pass(Report::default());
+    w.go("review");
+    w
+}
+
+/// 第 `marked` 條（從 0 算）標了只差檢查結果的逐條結果。
+fn with_marks(verdicts: &[Verdict], marked: &[usize]) -> Report {
+    let mut report = judged(1, verdicts);
+    for at in marked {
+        report.judged.as_mut().unwrap().checks[*at].by_checks = Some(ByChecks {
+            rest: "看了 a.rs:3".to_string(),
+            runs: Vec::new(),
+        });
+    }
+    report
+}
+
+/// 最近一筆 `Judged` 的（達到, 沒達到, 看不出來, 由程式查的）。
+fn counts(w: &W) -> Option<(u32, u32, u32, u32)> {
+    w.notes.iter().rev().find_map(|n| match n {
+        Note::Judged {
+            met,
+            not_met,
+            cant_tell,
+            by_checks,
+            ..
+        } => Some((*met, *not_met, *cant_tell, *by_checks)),
+        _ => None,
+    })
+}
+
+#[test]
+fn only_checks_missing_goes_on_to_the_ci_step() {
+    use Verdict::{CantTell, Met};
+    for (verdicts, marked, want) in [
+        ([Met, CantTell], &[1][..], (1, 0, 1, 1)),
+        ([CantTell, CantTell], &[0, 1][..], (0, 0, 2, 2)),
+    ] {
+        let mut w = review_then(&format!("{CI}{DONE}"));
+        w.pass(with_marks(&verdicts, marked));
+        assert_eq!(counts(&w), Some(want));
+        assert_eq!(w.job.status, Status::Ready { step: 4 }, "沒有往下走");
+        w.go("ci");
+        assert!(w.job.backs.is_empty());
+    }
+}
+
+#[test]
+fn anything_else_unsure_still_stops() {
+    use Verdict::{CantTell, Met, NotMet};
+    let ci = format!("{CI}{DONE}");
+    let maybe = format!("{CI}when = [{{ fact = \"low\", op = \"eq\", value = false }}]\n{DONE}");
+    // 說明、審查後面接的、兩條的判定、標了哪幾條、停下（不然是退回）。
+    type Row<'a> = (&'a str, &'a str, [Verdict; 2], &'a [usize], bool);
+    let rows: [Row; 5] = [
+        (
+            "還有別條看不出來又沒標",
+            &ci,
+            [CantTell, CantTell],
+            &[1],
+            true,
+        ),
+        ("一條都沒標", &ci, [Met, CantTell], &[], true),
+        ("有一條沒達到", &ci, [NotMet, CantTell], &[1], false),
+        ("後面沒有等檢查那格", DONE, [Met, CantTell], &[1], true),
+        (
+            "那格寫了條件、可能被跳過",
+            &maybe,
+            [Met, CantTell],
+            &[1],
+            true,
+        ),
+    ];
+    for (what, after, verdicts, marked, stops) in rows {
+        let mut w = review_then(after);
+        w.pass(with_marks(&verdicts, marked));
+        assert_eq!(counts(&w).unwrap().3, 0, "{what}：記成由程式查");
+        if stops {
+            assert_eq!(w.at(), "review", "{what}");
+            let Why::Failed { reason } = w.why() else {
+                panic!("{what}：{:?}", w.why());
+            };
+            assert!(reason.contains("看不出來"), "{what}：{reason}");
+        } else {
+            assert_eq!(w.job.status, Status::Ready { step: 2 }, "{what}：沒退回");
+        }
+    }
+}
+
+/// 等檢查那格交回的逐條結果收、記得到歷史；條件在等的時候改過的不記、照過；別的程式格子交了照舊算沒做完。
+#[test]
+fn the_ci_step_hands_in_the_answer() {
+    use Verdict::{CantTell, Met};
+    let to_ci = || {
+        let mut w = review_then(&format!("{CI}{DONE}"));
+        w.pass(with_marks(&[Met, CantTell], &[1]));
+        w.go("ci");
+        w
+    };
+    let mut w = to_ci();
+    w.pass(with_marks(&[Met, Met], &[1]));
+    assert_eq!(counts(&w), Some((2, 0, 0, 0)));
+    assert_eq!(w.at(), "done");
+
+    let mut w = to_ci();
+    w.pass(Report::default());
+    assert_eq!((counts(&w), w.at()), (None, "done"), "沒有要回答的照過");
+
+    let mut w = to_ci();
+    w.set(vec!["換過的".to_string(), "乙".to_string()], "改了")
+        .unwrap();
+    w.pass(with_marks(&[Met, Met], &[1]));
+    assert_eq!((counts(&w), w.at()), (None, "done"), "拿新條件配舊的判定");
+
+    let push = CI.replace("wait-ci", "push-branch");
+    let mut w = review_then(&format!("{push}{DONE}"));
+    w.judge(1, &[Met, Met]);
+    w.go("ci");
+    w.judge(1, &[Met, Met]);
+    assert!(w.broken_reason().contains("不是逐條判的格子"));
 }

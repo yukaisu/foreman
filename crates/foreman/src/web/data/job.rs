@@ -7,6 +7,7 @@ use crate::engine::program::message::RetryNote;
 use crate::store::facts;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
+use crate::store::sorted::short_quote;
 use crate::store::{
     AiNow, JobId, Millis, OtherCommit, Read, Readable, ThroughStop, Unreadable, WrapUp, You,
     grant_head_current, skip_kind,
@@ -18,33 +19,9 @@ use foreman_core::criteria::Verdict;
 use foreman_core::decide::{MergeDoubt, Status, Why, can_skip, merge_doubt};
 use foreman_core::needs_you::{Waiting, YouKind, YouNeed, touches_ui};
 use foreman_core::place::Place;
-use foreman_core::table::{Body, Table};
+use foreman_core::table::{Body, CONCLUSION, FactType, Step, Table};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-
-pub fn id_of(read: &Read) -> JobId {
-    match read {
-        Read::Ok(r) => r.row.id,
-        Read::Unreadable(u) => u.id,
-    }
-}
-
-/// 這幾件提到的別件工作（誰開的、併進哪件、在等哪幾件）：它們的標題要另外查。
-pub fn mentioned(reads: &[Read]) -> Vec<JobId> {
-    let mut ids = Vec::new();
-    for read in reads {
-        match read {
-            Read::Ok(r) => {
-                ids.extend(r.row.parent.map(|(id, _)| id));
-                ids.extend(r.row.merged_into);
-                ids.extend(r.row.came_from);
-                ids.extend(&r.row.waits);
-            }
-            Read::Unreadable(u) => ids.extend([u.parent_job, u.merged_into].into_iter().flatten()),
-        }
-    }
-    ids
-}
 
 /// 讀不讀得出來都有的那幾欄（直接存在 `jobs` 表上）。
 struct Stored<'a> {
@@ -209,9 +186,12 @@ pub fn one(
         "look": side.look,
         // 上面的統籌工作勾著〔子線計畫審過就直接做〕，而且管得到這件（`grant.rs` 的 `lead_plan`）。
         "lead_plan": side.lead_plan,
-        // 你說過、還沒有 AI 照做的話：只有按了就會合進去的卡才有，跟按鈕的 `check.said` 同一份（`Seen::words`）。
+        // 你說過、還沒有 AI 照做的話，與 AI 讀過、沒有人分過的（`read` 真）：只有按了就會合進去的卡才有，跟按鈕的 `check.said` 同一份（`Seen::words`）。
         "words": seen(read, side, now).words().iter()
-            .map(|w| json!({"at": w.at, "text": w.text})).collect::<Vec<_>>(),
+            .map(|w| json!({"at": w.line.at, "text": w.line.text, "read": w.read})).collect::<Vec<_>>(),
+        // 你說過、還沒談定的事，有這些按〔合併〕不收：什麼時候給跟 `words` 一樣。
+        "talking": seen(read, side, now).talking().iter()
+            .map(|e| json!({"n": e.n, "gist": e.gist, "quote": short_quote(&e.quote), "at": e.said_at})).collect::<Vec<_>>(),
         // 按了先等 10 秒的選擇（`web/press/held.rs`）；畫面照它畫倒數與〔復原〕。
         "held": held::listed(&side.held),
         "intended": extra.said("intended"),
@@ -490,7 +470,7 @@ fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
             json!({ "questions": list })
         }
         Waiting::MissingFact { fact, ty } => {
-            json!({"fact": fact, "type": ty.map(|t| t.as_str()), "why": null})
+            json!({"fact": fact, "type": ty.map(FactType::as_str), "why": null})
         }
         Waiting::ChildCancelled { count } => json!({ "count": count }),
         Waiting::Failed { how, raw } => {
@@ -507,6 +487,16 @@ fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
                     MergeDoubt::Unseen => "unseen",
                 }),
             })
+        }
+        Waiting::Gate { .. } if need.kind() == YouKind::Conclusion => {
+            json!(side.conclusion.as_ref().map(|c| json!({
+                "n": c.n,
+                "seen": c.seen.as_ref().map(|(said, at)| json!({"at": at, "said": said})),
+            })))
+        }
+        // 按了之後會不會再停下給你看結論：按鈕旁邊那句照它寫。
+        Waiting::Gate { .. } if need.kind() == YouKind::FirstTake => {
+            json!({"shows_conclusion": seen.gate_ahead(CONCLUSION)})
         }
         Waiting::Gate { .. }
         | Waiting::GateUnknown
@@ -567,9 +557,9 @@ fn stopped<'a>(r: &'a Readable, side: &Side, extra: &Extra) -> Option<Stopped<'a
     Some(Stopped {
         why: Some(why),
         step: Some(step.shown_name()),
-        retry_from: table.steps.get(to).map(|s| s.shown_name()),
+        retry_from: table.steps.get(to).map(Step::shown_name),
         count,
-        skip: can_skip(table, &r.row.job).then(|| skip_kind(table, step)),
+        skip: can_skip(table, &r.row.job).then(|| skip_kind(step)),
         judged: Some(fresh),
     })
 }

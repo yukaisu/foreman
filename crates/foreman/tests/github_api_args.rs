@@ -3,11 +3,12 @@
 //!
 //! 邊界：這支測試程式自己的 `PATH` 前面多一支假 `gh`（把收到的參數一行一個記下來），所以單獨一個檔、只有一支測試，
 //! 不跟別的測試共用行程的環境。保護不到：真的 GitHub 收不收這個路徑。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 mod workspace_common;
 
 use foreman::github::gh::{Gh, Mode};
+use std::time::Duration;
 use workspace_common::{exec_file, scratch};
 
 #[test]
@@ -42,6 +43,39 @@ fn gh_api_puts_the_repo_in_the_path_and_other_commands_keep_the_flag() {
         ]
     );
 
+    // 問專案公不公開：結尾沒有斜線（`repos/o/r/` 真的 GitHub 回 404）。
+    let out = gh.visibility().unwrap();
+    assert_eq!((out.code, out.stdout.as_str()), (0, "{}\n"));
+    assert_eq!(args(), ["api", "repos/o/r"]);
+
     gh.call(&["pr", "view", "1"], None).unwrap();
     assert_eq!(args(), ["pr", "view", "1", "--repo", "o/r"]);
+
+    // 檢查的紀錄：沒帶那個旗標時，真的 `gh`（2.106）整份拒絕。
+    let put = |body: &str| exec_file::write(&dir.join("gh"), &format!("#!/bin/sh\n{body}"));
+    let log = |limit: u64, max: usize| gh.job_log(9, Duration::from_millis(limit), max);
+    put(&format!(
+        "printf '%s\\n' \"$@\" > '{}'\n\
+         case \" $* \" in *' --allow-escape-sequences '*) printf '\\033[31m紅\\n' ;;\n\
+         *) echo 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway' >&2; exit 1 ;; esac\n",
+        seen.display()
+    ));
+    let out = log(60_000, 1_000).unwrap();
+    assert_eq!((out.code, out.stdout.as_str()), (0, "\u{1b}[31m紅\n"));
+    assert_eq!(
+        args(),
+        [
+            "api",
+            "--allow-escape-sequences",
+            "repos/o/r/actions/jobs/9/logs"
+        ]
+    );
+
+    // 印太多的：收到上限多一個位元組就停（總共印約 3 MB，上限壞掉時不會吃光記憶體）。
+    put("exec seq 400000\n");
+    assert_eq!(log(60_000, 1_000).unwrap().stdout.len(), 1_001);
+    // 一直不回的：到時限就回錯；沒照時限收的話會等它自己結束、回「做完」。
+    put("exec sleep 20\n");
+    let why = log(300, 1_000).unwrap_err();
+    assert!(why.contains("等不到 gh"), "{why}");
 }

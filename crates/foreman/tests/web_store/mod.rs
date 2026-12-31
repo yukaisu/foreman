@@ -5,7 +5,7 @@
 //! 時鐘由測試撥：每件事發生在 `NOW` 前幾分鐘寫死，同樣的程式每次做出一模一樣的資料檔。
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
-use super::store_common::{NOW, new_job, passed, readable, send, snapshot_of, temp_dir};
+use super::store_common::{self, NOW, new_job, passed, readable, send, snapshot_of, temp_dir};
 use foreman::engine::program::github::NOT_PRESSED;
 use foreman::engine::program::workspace::ci::{CiFile, CiHot, CiNote};
 use foreman::store::read::Reader;
@@ -13,8 +13,9 @@ use foreman::store::said::{Gave, Said, SaidLeftover};
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
     Act, Actor, By, CheckResult, Edit, EditAct, GrantAct, GrantWhat, ItemVerdict, JobId, Ledger,
-    LedgerAct, Millis, Move, MoveAct, NewChild, NewItem, NewJob, OpenChildren, Opening, Publish,
-    Read, Shelf, Skipped, UpgradeOpening, UpgradeWrite, WaitOn, WaitWrite, Words,
+    LedgerAct, LeftoverDone, LeftoverWrite, Millis, Move, MoveAct, NewChild, NewItem, NewJob,
+    OpenChildren, Opening, Publish, Read, Shelf, Skipped, UpgradeOpening, UpgradeWrite, WaitOn,
+    WaitWrite, Words,
 };
 use foreman_core::criteria::{Check, Judged, Report, Verdict};
 use foreman_core::decide::{Effect, Event, Status};
@@ -284,7 +285,7 @@ on_fail = { back_to = "wait-ci", max = 3 }
 "#;
 
 /// 交接時交剩下的事、都處理完才結束。
-const WRAP_FLOW: &str = r#"format = 7
+pub const WRAP_FLOW: &str = r#"format = 7
 name = "wrap-flow"
 title = "交接到收尾"
 
@@ -468,6 +469,71 @@ kind = "program"
 action = "push-branch"
 "#;
 
+/// 收掉前看結論：寫結論 → 停下給你看 → 後面還有一格。
+pub const SEE_FLOW: &str = r#"format = 17
+name = "see-flow"
+title = "收掉前看結論"
+
+[[step]]
+id = "conclude"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["handoff"]
+progress = "conclude"
+
+[[step]]
+id = "see"
+kind = "gate"
+title = "看結論"
+ask = "conclusion"
+reject_to = "conclude"
+progress = "conclude"
+
+[[step]]
+id = "after"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+/// 想一想 → 看看法 → 寫結論 → 看結論 → 收尾。
+pub const TOPIC_SEEN: &str = r#"format = 17
+name = "topic-seen"
+title = "討論一件事"
+no_changes = true
+
+[[step]]
+id = "talk"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["take"]
+
+[[step]]
+id = "look"
+kind = "gate"
+title = "看 AI 的看法"
+ask = "first_take"
+reject_to = "talk"
+
+[[step]]
+id = "conclude"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["handoff", "leftovers"]
+
+[[step]]
+id = "see"
+kind = "gate"
+title = "看結論"
+ask = "conclusion"
+reject_to = "conclude"
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
 /// 少一項資料的流程：改不改畫面由程式算，但那格這次被跳過（開工作時 `look` 給否），下一格要用就停下問你。
 const NEEDS_UI: &str = r#"format = 2
 name = "needs-ui"
@@ -551,6 +617,8 @@ pub fn left(what: &str, kind: &str, advice: &str) -> SaidLeftover {
         block: None,
         block_why: None,
         join_block: None,
+        same_as: None,
+        other_project: None,
     }
 }
 
@@ -649,6 +717,26 @@ impl World {
         self.say(job, run, says);
     }
 
+    /// 在跑的那格交回「過」，帶一份文字與剩下的事。
+    pub fn give(&self, job: JobId, kind: &str, body: &str, list: Vec<SaidLeftover>) {
+        let event = Event::Passed {
+            run: self.run(job),
+            facts: BTreeMap::new(),
+            children: None,
+            report: Report::default(),
+        };
+        let gave = Gave {
+            texts: vec![(kind.to_string(), body.to_string())],
+            leftovers: Some(list),
+            ..Gave::default()
+        };
+        let act = Act {
+            said: Some(Said::Gave(gave)),
+            ..Act::new(job, event, P)
+        };
+        self.h.apply(act).unwrap();
+    }
+
     pub fn say(&self, job: JobId, run: u64, says: Value) {
         for (name, value) in says.as_object().unwrap() {
             self.put("lines", json!({"job_id": job, "run": run, "name": name, "value": value.to_string(), "at": self.time()}));
@@ -665,6 +753,11 @@ impl World {
     pub fn all_heard(&self, job: JobId) {
         let sql = "UPDATE chat SET run = 1, delivered_at = at WHERE job_id = ?1 AND who = 'you'";
         self.exec(sql, [job]);
+    }
+
+    /// 你說過的每一句都有人分過類（隨口）。
+    pub fn all_sorted(&self, job: JobId) {
+        store_common::sort_the_rest(&self.sql, &self.reader, job);
     }
 
     /// 你在網頁按核准。
@@ -738,6 +831,12 @@ impl World {
             self.sql.execute(sql, args).unwrap() > 0,
             "一列都沒動：{sql}"
         );
+    }
+
+    /// 現在的資料檔另存一份：在副本上跑會改資料的指令，這份不變。
+    pub fn exec_copy(&self, to: &std::path::Path) {
+        let to = to.to_str().unwrap();
+        self.sql.execute("VACUUM INTO ?1", [to]).unwrap();
     }
 
     /// 這件的產出資料夾（建好、登記好）。
@@ -843,6 +942,33 @@ impl World {
         (job, ids)
     }
 
+    /// 小事清單上的一件：交剩下的事的那件工作照樣走完。專案登記過才收得進清單，所以另外放一個專案。
+    fn small_things(&mut self) {
+        self.at(470);
+        let list = vec![left("說明頁的連結少一個字", "ai", "補上")];
+        let name = "docs".to_string();
+        let project = foreman::store::Project {
+            name: name.clone(),
+            path: "/work/docs".to_string(),
+            remote: None,
+            branch: "main".to_string(),
+            checks: None,
+            ui_paths: None,
+            lessons: None,
+            pick: None,
+            pr_title: None,
+            keep_running: None,
+            only_you: None,
+        };
+        self.h.set_project(project, By::Cli).unwrap();
+        let id = self.wrap_in("small_thing", "說明頁換成新的網址", list, |job| {
+            job.project = name;
+        });
+        let item = self.reader.leftovers(id).unwrap()[0].id;
+        let done = self.h.leftover(LeftoverWrite::Open { item }).unwrap();
+        assert!(matches!(done, LeftoverDone::Listed { .. }), "{done:?}");
+    }
+
     /// 每一種情況各一件。
     pub fn full(test: &str) -> World {
         let mut w = World::empty(test);
@@ -862,6 +988,8 @@ impl World {
         w.leads();
         w.publish_lead();
         w.waiting_outside();
+        w.small_things();
+        w.see_conclusion();
         w
     }
 
@@ -967,7 +1095,17 @@ impl World {
 
     /// 一件程式合併了、交了 `list` 這幾件剩下的事、停在收尾的。
     pub fn wrap(&mut self, key: &'static str, title: &str, list: Vec<SaidLeftover>) -> JobId {
-        let id = self.open(key, title, WRAP_FLOW, true);
+        self.wrap_in(key, title, list, |_| {})
+    }
+
+    fn wrap_in(
+        &mut self,
+        key: &'static str,
+        title: &str,
+        list: Vec<SaidLeftover>,
+        edit: impl FnOnce(&mut NewJob),
+    ) -> JobId {
+        let id = self.open_with(key, title, WRAP_FLOW, true, edit);
         let said = Some(Said::Gave(Gave {
             leftovers: Some(list),
             prevent: Some(super::store_common::no_lesson()),
@@ -1251,6 +1389,36 @@ impl World {
         );
         let body = serde_json::to_string(&note).unwrap();
         self.text(id, i64::try_from(run).unwrap(), "ci_files", &body);
+    }
+
+    /// 討論寫好結論，停下等你看過才收：一件還沒看過，一件在編輯器裡看過了。開在最後面。
+    fn see_conclusion(&mut self) {
+        self.concluded("conclusion", "搜尋要不要換引擎");
+        let id = self.concluded("conclusion_seen", "首頁要不要放暢銷榜");
+        self.at(380);
+        let seen = foreman::store::SeenWrite {
+            job: id,
+            n: 1,
+            said: "可以，就這樣".to_string(),
+        };
+        self.h.conclusion_seen(seen).unwrap();
+    }
+
+    fn concluded(&mut self, key: &'static str, title: &str) -> JobId {
+        self.at(400);
+        let id = self.open(key, title, SEE_FLOW, true);
+        self.pass(
+            id,
+            Report::default(),
+            json!({"want": "決定搜尋要不要換引擎", "delivered": "先不換，把排序改好就夠"}),
+        );
+        self.text(
+            id,
+            1,
+            "handoff",
+            "先不換引擎：慢的是排序那段，改好就夠快。\n",
+        );
+        id
     }
 
     /// 停在各種關卡的。
@@ -1771,13 +1939,7 @@ impl World {
         );
         self.at(640);
         let title = Edit::Title(Words::new("搜尋條件要留著").unwrap());
-        self.h
-            .edit_job(EditAct {
-                job: id,
-                edit: title,
-                actor: P,
-            })
-            .unwrap();
+        self.h.edit_job(EditAct::new(id, title, P)).unwrap();
         self.at(620);
         self.mv(id, Move::MergeInto { into });
     }
@@ -1893,7 +2055,7 @@ impl World {
         );
     }
 
-    fn publish(&self, snapshot: foreman_core::snapshot::Snapshot) -> foreman::store::Published {
+    pub fn publish(&self, snapshot: foreman_core::snapshot::Snapshot) -> foreman::store::Published {
         let p = Publish {
             snapshot,
             trial: false,
@@ -2066,9 +2228,9 @@ impl World {
     }
 }
 
-fn criteria(items: &[&str]) -> Report {
+pub fn criteria(items: &[&str]) -> Report {
     Report {
-        criteria: Some(items.iter().map(|s| s.to_string()).collect()),
+        criteria: Some(items.iter().map(ToString::to_string).collect()),
         judged: None,
     }
 }
@@ -2084,6 +2246,7 @@ fn judged(verdicts: &[Verdict]) -> Report {
                 Verdict::NotMet => "有兩筆是空的，換不過來".to_string(),
                 Verdict::CantTell => "前一條沒做到，這條還看不出來".to_string(),
             },
+            by_checks: None,
         })
         .collect();
     Report {

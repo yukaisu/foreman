@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { ITEMS, WANT, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, noteElsewhere, notReset, pressOnce, pressUntil, sevenPass, triedAgain, tryAgain, usedOut, voidPass, walkTask, walkedThrough } from '../../scripts/stage-args.mjs';
+import { ITEMS, WANT, afterWalk, badArgs, fixesMoving, lastNaughty, leftovers, lock, mayPass, notChecked, noteElsewhere, notReset, pressOnce, pressUntil, sevenPass, triedAgain, tryAgain, usedOut, voidPass, walkTask, walkedThrough } from '../../scripts/stage-args.mjs';
 import { check } from '../../scripts/redteam.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'foreman-stage-args-'));
@@ -339,4 +339,30 @@ test('stage-walk.mjs 真的有用：開工作之前作廢舊的過關紀錄，�
   const at = text.indexOf('voidPass(HOME, deployed, full);');
   assert.ok(at > 0 && at < text.indexOf("foreman('job', 'new'"));
   assert.match(text.slice(text.indexOf('const press = async')), /^[^]*?await pressUntil\(\{[^]*?pressOnce\(page, sel,[^]*?\n  \};/);
+});
+
+test('走完時講大檢查：每一種都說得出來，沒全過的不說成可以換；這一輪沒記過關就不說「等它全過」', () => {
+  const sha = `62a3909b${'0'.repeat(32)}`;
+  const link = 'https://github.com/o/r/actions/runs/7';
+  for (const [code, said, recorded, want] of [
+    [0, `全過（在 GitHub，${link}）`, true, `大檢查　62a3909b 全過（在 GitHub，${link}）`],
+    [0, '全過（只在自己的電腦，換正式版前還要在 GitHub 全過）', true, '大檢查　62a3909b 全過（只在自己的電腦，換正式版前還要在 GitHub 全過）'],
+    [1, `紅了：測試（guard）（在 GitHub，${link}）`, true, `大檢查　62a3909b 紅了：測試（guard）（在 GitHub，${link}）：這一筆先不能換正式版`],
+    [1, '紅了：clippy（在自己的電腦）', false, '大檢查　62a3909b 紅了：clippy（在自己的電腦）：這一筆先不能換正式版'],
+    [3, `在跑（在 GitHub，${link}）`, true, `大檢查　62a3909b 在跑（在 GitHub，${link}）：等它全過才換得了正式版`],
+    [3, `在跑（在 GitHub，${link}）`, false, `大檢查　62a3909b 在跑（在 GitHub，${link}）`],
+    [4, '沒跑完', true, '大檢查　62a3909b 沒跑完：重跑到全過才換得了正式版'],
+    [4, '還沒測', false, '大檢查　62a3909b 還沒測'],
+    [2, '連不上\napi.github.com', true, '大檢查　62a3909b 查不到（連不上 api.github.com）：換正式版時會再查一次'],
+    // 逾時、程式自己壞掉：結束碼是空的。
+    [null, '', true, '大檢查　62a3909b 查不到：換正式版時會再查一次'],
+  ]) assert.equal(afterWalk({ sha, code, said, recorded }), want);
+  // 走一輪的那支真的有用：問的是這一輪走的那一筆，寫進驗收結果，也是螢幕最後一行；記過關在前，問不到不會白走。
+  const text = readFileSync(WALK, 'utf8');
+  assert.ok(text.includes('const fullCheck = full ? afterWalk({ sha: deployed, recorded, ...await askFullCheck(deployed) }) : null;'));
+  assert.ok(text.includes("'batch.mjs'), 'state', sha]"));
+  assert.ok(text.includes('...(fullCheck ? [`- ${fullCheck}`] : []),'));
+  assert.match(text, /\nif \(fullCheck\) console\.log\(fullCheck\);\nprocess\.exit\([^\n]*\n$/);
+  const at = (s) => { assert.ok(text.includes(s), s); return text.indexOf(s); };
+  assert.ok(at("writeFile(join(HOME, 'passed', deployed)") < at('const fullCheck =') && at('const fullCheck =') < at("writeFile(join(out, '驗收結果.md')"));
 });

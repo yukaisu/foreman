@@ -11,7 +11,7 @@ mod web_store;
 use foreman::store::said::{Gave, Said};
 use foreman::store::{
     Act, Actor, By, GrantAct, GrantWhat, JobId, LookAct, Mark, Move, MoveAct, Off, Publish,
-    Readable, Shelf, StoreError, SwitchAct, SwitchBack, SwitchHow, Words,
+    Readable, Shelf, StoreError, SwitchAct, SwitchBack, SwitchHow, WhichPlan, WillStop, Words,
 };
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Note, Refusal, Status, Why};
@@ -864,4 +864,149 @@ fn moving_back_to_the_plan_gate_stops_when_marked() {
     };
     w.h.switch_table(back).unwrap();
     assert_eq!(at(&w, id), "停 ok");
+}
+
+/// 眼前這份、之後寫的那份會不會停。
+fn will(w: &World, id: JobId) -> (WillStop, WillStop) {
+    let r = now(w, id);
+    let ask = |which| w.reader.plan_will_stop(&r, which).unwrap();
+    (ask(WhichPlan::Now), ask(WhichPlan::Later))
+}
+
+/// 說會不會停，跟真的走到底停沒停一樣：風險低、每一種授權、標了的、都沒有的。過了那一關就不再問。
+#[test]
+fn what_is_said_about_stopping_is_what_happens() {
+    use WillStop::{Passes, Past, Stops};
+    let through = Some(GrantWhat::Through);
+    let plan = Some(GrantWhat::Plan);
+    let cases = [
+        ("high", "high", None, false, Stops),
+        ("low", "low", None, false, Passes),
+        ("plan", "high", plan, false, Passes),
+        ("through", "high", through, false, Passes),
+        ("held-low", "low", None, true, Stops),
+        ("held-plan", "high", plan, true, Stops),
+        ("held-through", "high", through, true, Stops),
+    ];
+    let mut w = World::empty("will-stop");
+    for (key, risk, what, held, want) in cases {
+        let id = open(&mut w, key, risk, ASKS);
+        to_direction(&w, id, true);
+        if let Some(what) = what {
+            grant(&w, id, what);
+        }
+        if held {
+            hold(&w, id);
+        }
+        assert_eq!(will(&w, id), (want, want), "{key} 寫計畫時");
+        give(&w, id, true, None);
+        assert_eq!(will(&w, id), (want, want), "{key} 審計畫時");
+        give(&w, id, true, Some("不用"));
+        let stopped = at(&w, id) == "停 ok";
+        assert_eq!(
+            stopped,
+            want == Stops,
+            "{key} 說的跟做的不同：{}",
+            at(&w, id)
+        );
+        let then = if stopped { Stops } else { Past };
+        assert_eq!(will(&w, id).0, then, "{key} 審完");
+    }
+}
+
+/// 計畫交了才勾〔計畫審過就直接做〕：眼前這份會停，退回重寫的那份不會。
+#[test]
+fn ticking_after_the_plan_came_in_only_covers_the_next_one() {
+    use WillStop::{Passes, Stops};
+    let mut w = World::empty("will-stop-late");
+    let id = open(&mut w, "late", "high", ASKS);
+    to_direction(&w, id, true);
+    give(&w, id, true, None);
+    grant(&w, id, GrantWhat::Plan);
+    assert_eq!(will(&w, id), (Stops, Passes));
+    give(&w, id, true, Some("不用"));
+    assert_eq!(
+        (at(&w, id).as_str(), will(&w, id)),
+        ("停 ok", (Stops, Passes))
+    );
+    let run = w.run(id);
+    let note = "再想想".to_string();
+    w.event(id, Event::Reject { run, note }, web(&w, id));
+    assert_eq!(will(&w, id), (Passes, Passes));
+    plan_reviewed(&w, id, Some("不用"));
+    assert_eq!(at(&w, id), "code");
+}
+
+/// 完成條件鎖過、重寫後交了不同的：〔做到好〕、風險低都不代過，眼前這份會停。
+#[test]
+fn a_rewrite_that_changes_locked_criteria_is_said_to_stop() {
+    use WillStop::{Passes, Stops};
+    let table = TABLE
+        .replace(
+            "gives = [\"plan\"]\n",
+            "gives = [\"plan\"]\ngives_criteria = true\n",
+        )
+        .replace(
+            "ask = \"approve_plan\"\n",
+            "ask = \"approve_plan\"\nlocks_criteria = true\n",
+        );
+    let mut w = World::empty("will-stop-criteria");
+    for (key, risk) in [("through", "high"), ("low", "low")] {
+        let id = w.open_with(key, "條件會換", &table, true, |j| {
+            j.given = BTreeMap::from([("risk".to_string(), Fact::Str(risk.to_string()))]);
+            j.snapshot = snapshot_of(&table, ASKS);
+            j.brief.risk_why = Words::new("改字而已");
+        });
+        let plan = |item: &str| {
+            assert_eq!(at(&w, id), "plan", "{key}");
+            w.pass(id, web_store::criteria(&[item]), serde_json::json!({}));
+        };
+        to_direction(&w, id, true);
+        let through = || {
+            if risk == "high" {
+                grant(&w, id, GrantWhat::Through);
+            }
+        };
+        through();
+        plan("看得到庫存");
+        give(&w, id, true, Some("不用"));
+        assert_eq!(at(&w, id), "code", "{key}");
+        give(&w, id, true, None);
+        assert_eq!(at(&w, id), "停 merge", "{key}");
+        let (run, note) = (w.run(id), "改條件".to_string());
+        w.event(id, Event::Reject { run, note }, web(&w, id));
+        // 退回會連〔做到好〕一起收掉。
+        through();
+        plan("看得到數量");
+        assert_eq!(will(&w, id), (Stops, Passes), "{key}");
+        give(&w, id, true, Some("不用"));
+        assert_eq!(at(&w, id), "停 ok", "{key}");
+    }
+}
+
+/// 沒有核准計畫那一關、那一關要看之後才有的資料。
+#[test]
+fn a_gate_that_is_missing_or_not_decided_yet_is_said_so() {
+    use WillStop::{NoGate, Passes, Unsure};
+    let mut w = World::empty("will-stop-table");
+    let none = TABLE.replace("ask = \"approve_plan\"\n", "");
+    let id = w.open_with("none", "沒有那一關", &none, true, |j| {
+        j.given = BTreeMap::from([("risk".to_string(), Fact::Str("high".to_string()))]);
+    });
+    assert_eq!(will(&w, id), (NoGate, NoGate));
+    let count = "id = \"count\"\nkind = \"program\"\naction = \"fake-facts\"\nsets = [\"size\"]\n\n[[step]]\nid = \"ok\"";
+    let size = "[facts.size]\ntype = \"string\"\n";
+    let later = sized()
+        .replace(
+            &format!("{size}given = true"),
+            &format!("{size}set_by = \"count\""),
+        )
+        .replace("id = \"ok\"", count);
+    let id = w.open_with("sized", "之後才知道", &later, true, |j| {
+        j.given = BTreeMap::from([("risk".to_string(), Fact::Str("high".to_string()))]);
+        j.snapshot = snapshot_of(&later, ASKS);
+    });
+    assert_eq!(will(&w, id), (Unsure, Unsure));
+    grant(&w, id, GrantWhat::Plan);
+    assert_eq!(will(&w, id), (Passes, Passes));
 }

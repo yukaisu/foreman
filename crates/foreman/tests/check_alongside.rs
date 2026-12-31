@@ -103,6 +103,7 @@ impl Scene {
         c.env("FOREMAN_TEST_LINGER_MS", "15000");
         c.env("FOREMAN_TEST_PRESSURE", &self.dir)
             .env("FOREMAN_TEST_MEMINFO", self.dir.join("meminfo"));
+        claude_fake::put_handbook(&self.bin);
         c.env("HOME", &self.dir)
             .env_remove("XDG_DATA_HOME")
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
@@ -304,7 +305,7 @@ fn killed_while_both_kinds_of_workers_run_then_restart_cleans_up_and_switches() 
     );
     assert_eq!(
         read_record(&s.paths).unwrap(),
-        (before.clone(), None),
+        (before, None),
         "紀錄沒寫半套"
     );
 

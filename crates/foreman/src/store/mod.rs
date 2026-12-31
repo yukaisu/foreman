@@ -5,7 +5,9 @@
 //!   寫入由一條專門的執行緒一次做一件。整個 repo 只有 `writer.rs` 開「可寫」的連線，
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
 //!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）、
-//!   `reopen.rs`（已結束的重新開啟）、`prevent.rs`（避免再犯）、`codes.rs`（給人看的編號）十個檔，後九個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
+//!   `reopen.rs`（已結束的重新開啟）、`codes.rs`（給人看的編號）、`chores.rs`（小事清單）、
+//!   `waits.rs`（放著等什麼）、`pace.rs`（每天額度與開關）、`mainline.rs`（有哪些主線）、
+//!   `prevent.rs`（避免再犯）十四個檔，後十三個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 //! - `wake`：統籌工作底下有哪些還沒給 AI 看過的事、現在能不能叫；只讀，寫入前後都問它。
 
@@ -24,11 +26,19 @@ pub mod risk;
 pub mod said;
 pub mod schema;
 pub mod snap;
+pub mod sorted;
+pub mod talks;
 mod wake;
 pub mod writer;
 
+/// 換目標與說明。
+pub use apply::brief::{BriefLook, GoalChanged, MOVED_HEAD, is_ours, said_before};
+/// 給寫交接的 AI 看的：要改別的專案的檔的小事能歸到哪裡。
+pub use apply::chore_home::Elsewhere;
+/// 結論現在是第幾版、給使用者看過沒有。
+pub use apply::conclusion::{Conclusion, SAID_MAX, SeenWrite};
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
-pub use apply::grant::{ThroughStop, through_stop};
+pub use apply::grant::{ThroughStop, is_plan_review, through_stop};
 pub use apply::lane::{
     LaneChoices, LaneProject, PURPOSE_MAX as LANE_PURPOSE_MAX, SAME_MS as LANE_SAME_MS,
     TABLES as LANE_TABLES, TITLE_MAX as LANE_TITLE_MAX,
@@ -39,14 +49,20 @@ pub use apply::lead_add::{
 };
 pub use apply::lead_waits::{CHANGE_EACH, CHANGE_FIELDS, CHANGE_KIND};
 /// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
-pub use apply::leftovers::{SMALL_FIX, skip_kind, unstopped};
+pub use apply::leftovers::{PUT_BACK, SMALL_FIX, skip_kind, unstopped};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
-    EDITOR as LOOK_EDITOR, Look, Mark, Off, REVIEW as LOOK_REVIEW, YOU as LOOK_YOU, asks_to_look,
-    at_plan_gate, page_may_mark, plan_passed, review_may_hold,
+    EDITOR as LOOK_EDITOR, Look, Mark, Off, PlanStops, REVIEW as LOOK_REVIEW, WhichPlan, WillStop,
+    YOU as LOOK_YOU, at_plan_gate, page_may_mark, plan_passed, review_may_hold, step_of,
 };
 
-pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET};
+/// 專案還沒對到主線時怎麼補。
+pub use apply::mainline::fix as mainline_fix;
+pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET, too_new};
+/// 談定的事寫回主線、只管這件。
+pub use apply::settled::{
+    Gone, MainFact, SettledDone, SettledGo, SettledLine, SettledView, SettledWrite, topic_key,
+};
 pub use apply::prevent::asks_here;
 pub use apply::prevent::{
     Added, AddedHow, CHECK_MUST, CHECK_TABLE, PreventAct, PreventDone, PreventWrite, RuleAt,
@@ -84,6 +100,9 @@ pub struct EffectRow {
     pub created_at: Millis,
 }
 
+/// 不屬於哪個專案的工作，專案那欄寫的字。
+pub const NO_PROJECT: &str = "不分專案";
+
 /// 開一件工作要給的東西。`snapshot` 由送要求的人先凍結好（寫入的執行緒不讀檔），寫入前會再驗一次。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewJob {
@@ -100,12 +119,65 @@ pub struct NewJob {
     pub moved_from: Option<Words>,
     /// 開出來放哪：使用者明說要做的直接本週並開始，其他還沒決定。
     pub opening: Opening,
-    /// 主線；沒有是 `None`。
+    /// 主線；沒給是 `None`，由寫入那層照專案帶上（`mainline.rs` 的 `settle`）。
     pub stream: Option<Words>,
     /// 誰開的；開工作那次寫入的歷史記成他。
     pub by: By,
     /// 目標、說明、風險的理由；都選填。
     pub brief: Brief,
+}
+
+/// 登記一條主線要給的東西。JSON 長相是指令通道格式的一部分（`inbox/wire.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MainlineSet {
+    pub name: Words,
+    /// 屬於它的專案；原本屬於別條的改過來。
+    pub projects: Vec<Words>,
+    /// 舊看板上現在算它的主線：（代號, 原本的名字）。
+    pub olds: Vec<(Words, Words)>,
+}
+
+/// 登記好之後：是不是新的一條、哪些專案從哪條改過來、哪些專案名沒登記過也沒有工作用過、
+/// 這一刻補上主線的工作、存的狀態讀不出來沒補的工作（工作, 代號）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MainlineDone {
+    pub new: bool,
+    pub moved: Vec<(String, String)>,
+    pub unheard: Vec<String>,
+    pub filled: Vec<Filled>,
+    pub skipped: Vec<(JobId, Option<String>)>,
+}
+
+/// 登記主線時補上主線的一件：代號給人看，版本號給開著的畫面知道它變了。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Filled {
+    pub job: JobId,
+    pub code: Option<String>,
+    pub version: i64,
+}
+
+/// 一條主線與它在舊看板上的（代號, 原本的名字）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mainline {
+    pub name: String,
+    pub olds: Vec<(String, String)>,
+}
+
+/// `mainline list` 的一條：屬於它的專案、掛在它底下幾件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainlineRow {
+    pub line: Mainline,
+    pub projects: Vec<String>,
+    pub jobs: i64,
+}
+
+/// 主線空白（`said` 是 `None`）、或寫的不是現在名單上名字的一件工作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OffLine {
+    pub job: JobId,
+    pub code: Option<String>,
+    pub said: Option<String>,
 }
 
 /// 開工作時寫給 AI 看的三句、對應的 GitHub 工作單、使用者懂多少與要懂到多深，都選填。
@@ -380,6 +452,20 @@ pub struct LookAct {
     pub editor: bool,
 }
 
+/// 換掉目標、說明（至少給一樣）。收不收都在 `store/brief.rs`，跟寫入同一筆交易。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BriefAct {
+    pub job: JobId,
+    pub purpose: Option<Words>,
+    pub about: Option<Words>,
+    /// 照舊目標寫好的哪裡對不上；有寫好的東西時一定要有。
+    pub clash: Option<Words>,
+    pub why: Words,
+    pub actor: Actor,
+    /// 編輯器裡的 AI 下的（同 `Act::editor`）：只記進歷史，一樣收。
+    pub editor: bool,
+}
+
 /// 授權那幾格裡接上的四格（資料檔 `grants.what` 的字）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrantWhat {
@@ -387,7 +473,7 @@ pub enum GrantWhat {
     Plan,
     /// 檢查過了就自己合（先同意合併）：只對勾的那一版 PR 有效。
     Merge,
-    /// 做到好：從計畫一路自己走到合併，示意圖、計畫、合併這幾關不停；不綁哪一版，合併另有八種照停。
+    /// 做到好：從計畫一路自己走到合併，示意圖、計畫、合併這幾關不停；不綁哪一版，合併另有十三種照停。
     Through,
     /// 子線計畫審過就直接做：勾在統籌工作上，管它底下的每一件（`store/grant.rs` 的 `lead_ticked`）。
     ChildrenPlan,
@@ -524,8 +610,10 @@ pub struct BlockRow {
 /// 巡查對剩下的事的寫入（規則在 `leftovers.rs`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeftoverWrite {
-    /// 把這一件「AI 做得了」的開成一件小修。
+    /// 把這一件「AI 做得了」的收進小事清單，或「時候沒到」的開成一件小修。
     Open { item: i64 },
+    /// 把這個專案清單上最舊的幾件湊成一批，開成一件小修（規則在 `chores.rs`）。
+    Batch { project: String },
 }
 
 /// `LeftoverWrite` 之後。
@@ -537,10 +625,49 @@ pub enum LeftoverDone {
         version: i64,
         job: JobId,
     },
+    /// 收進小事清單了；`from`、`version` 同上。
+    Listed { from: JobId, version: i64 },
+    /// 清單湊成的一批開成了 `job`。
+    Batched { job: JobId },
+    /// 這一批現在開不成，原因寫在清單那幾件上：過一陣子再試。
+    Stuck,
     /// 現在開不成，原因寫在那一件上：過一陣子再試，或已經改成交給使用者。
     Held { from: JobId, version: i64 },
     /// 寫入前又變了（處理過了、移出本週、名額滿了）：什麼都沒寫。
     NotNow,
+}
+
+/// 用指令從小事清單拿掉一件（規則在 `chores.rs`）。`editor`：編輯器裡的 AI 下的，要記下是誰拿的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoreDrop {
+    pub chore: i64,
+    pub why: Words,
+    pub editor: bool,
+}
+
+/// 拿掉之後：是什麼、哪幾件工作碰到的（「工作 17、工作 18」），印回去讓人看得出號打錯。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChoreDropped {
+    pub chore: i64,
+    pub what: String,
+    pub from: String,
+}
+
+/// 小事清單的一件（還沒清掉的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoreRow {
+    pub id: i64,
+    pub project: String,
+    pub what: String,
+    /// 哪幾件工作碰到：「工作 17、工作 18」。
+    pub from: String,
+    /// 同 `from`，給網頁點的編號。
+    pub sources: Vec<JobId>,
+    /// 現在在哪一批裡做；放回清單的不算，是空的。
+    pub job: Option<JobId>,
+    /// 在哪一批，或在等什麼。
+    pub status: String,
 }
 
 /// 一件剩下的事（`leftovers` 一列，加上它指到的工作的標題）。
@@ -571,10 +698,16 @@ pub struct LeftoverRow {
     pub actor: Option<String>,
     /// 寫給人看的一句：為什麼還沒自動開、拿回來的理由。
     pub note: Option<String>,
-    /// AI 做得了、現在沒去開的原因：在排隊，或原本那件不在本週。讀的時候現算，不存。
+    /// AI 寫要改的是哪個別的專案的檔；自己專案的是空的。
+    pub other_project: Option<String>,
+    /// 收進小事清單的第幾件；不在清單上了的，後面是一句去了哪裡。
+    pub chore: Option<(i64, Option<String>)>,
+    /// 程式會接手、現在卻沒去做的原因：原本那件不在本週。讀的時候現算，不存。
     pub queue: Option<String>,
     /// 變成的那件工作動手前，AI 說不該自己做的原因。
     pub not_alone: Option<String>,
+    /// 換日子時另外那件開不成：程式寫的一句，不是 AI 說的。
+    pub not_made: Option<String>,
     /// 到了日子看過、還沒到，現在換到下一個日子等著（看過幾次、看到什麼寫在 `note`）。
     pub looked: bool,
 }
@@ -617,12 +750,28 @@ pub enum Edit {
     Type(String),
 }
 
-/// 一次「改這件工作的標題、主線或類型」。
+/// 一次「改這件工作的標題、主線或類型」。`why`、`editor` 只有改主線時記進歷史（使用者為什麼要改、
+/// 是不是編輯器裡的 AI 下的）；`editor` 由收的一方認，不信送來的。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditAct {
     pub job: JobId,
     pub edit: Edit,
     pub actor: Actor,
+    pub why: Option<Words>,
+    pub editor: bool,
+}
+
+impl EditAct {
+    /// 沒有原因、不是編輯器下的。
+    pub fn new(job: JobId, edit: Edit, actor: Actor) -> EditAct {
+        EditAct {
+            job,
+            edit,
+            actor,
+            why: None,
+            editor: false,
+        }
+    }
 }
 
 /// 發布一份步驟表：成為現行版，或帶 `trial` 成為試用版。表名從凍結內容讀回的表拿，不另給。
@@ -1489,7 +1638,7 @@ pub struct Resolved {
     pub places: Vec<ResolvedIn>,
 }
 
-/// 這台電腦最近一次整套檢查，結論是過（`Reader::last_full_local`）。等檢查與合併碰到 GitHub 沒開機器時看它能不能代替
+/// 這台電腦最近一次檢查，結論是過（`Reader::last_full_local`）；只挑一部分的那種 `picked` 是 true。等檢查與合併碰到 GitHub 沒開機器時看它能不能代替
 /// （`engine/program/github/local_pass.rs`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalPass {
@@ -1505,6 +1654,14 @@ pub struct LocalPass {
     pub re_registered: bool,
     /// 跑完的時間。
     pub at: Millis,
+    /// 那次腳本留給 GitHub 跑的關名（`checks.left_to`）：有名字就是只查了排版與語法、沒跑測試，不能代替 GitHub 的檢查。
+    /// 空的是什麼都沒留（含舊資料與合併那格的重跑）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+    /// 那次只跑了專案登記的 `pick` 挑出來的那幾類（`checks.full = 0`），整套沒跑：過了也不能代替 GitHub 的檢查，
+    /// 等檢查那格照「只查了排版和語法」那樣處理（`local_pass::Not::OnlyPicked`）。沒寫（舊的派工單）當整套。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picked: bool,
 }
 
 /// 這台電腦最近一次整套檢查，結論是沒過（`Reader::last_full_local`）：等檢查那格看內容一樣就直接退給 AI。
@@ -1562,7 +1719,7 @@ pub struct Act {
     pub changed: Option<String>,
     /// 這一格照紀錄還原控制程式那份時另存了提交：頁頂那一句，同一筆開提醒（`ALERT_PUT_BACK`）；事件被拒就不開。
     pub put_back: Option<String>,
-    /// 合併卡上看到的最後一句是哪一句（`chat` 表的編號）：會合進去的那一下，這句與更早、還沒有 AI 照做的都算你說不用了
+    /// 合併卡上看到的最後一句是哪一句（`chat` 表的編號）：會合進去的那一下，這句與更早的，還沒有 AI 照做的算你說不用了、沒有人分過的算你看過了
     /// （`apply.rs` 的 `words_left`）。只有網頁帶。
     pub words_seen: Option<i64>,
     /// 編輯器裡的 AI 下的（指令那兩頭照 `who` 認出來填，不看送的一方自己說的）。核准、退回只准它在改版工作停在
@@ -2219,6 +2376,11 @@ pub enum StoreError {
         job: JobId,
         why: String,
     },
+    /// 目標、說明不能這樣改（`job edit`）。`why` 是原因。這次確定沒寫。
+    BriefRefused {
+        job: JobId,
+        why: String,
+    },
     /// 新面板的〔新增工作〕〔升級成子專案〕不收；字串是給使用者看的整句原因。這次確定沒寫。
     LaneRefused(String),
     /// 專案登記過、還沒查過跑不跑得起來（或查過沒過）：不開會碰程式碼的工作。`why` 是現在怎樣，怎麼辦由印的一方接（`probe::next_steps`）。
@@ -2226,6 +2388,15 @@ pub enum StoreError {
         project: String,
         why: String,
     },
+    /// 看不出這件掛哪條主線：沒寫、專案也沒對到（`given` 是 `None`），或寫的名單上沒有。`all` 是登記過的；
+    /// 怎麼補由印的一方接（`cmd_job` 的 `report`、`new.rs`）。這次確定沒寫。
+    NoMainline {
+        project: String,
+        given: Option<String>,
+        all: Vec<String>,
+    },
+    /// 主線不能這樣登記（撞名）；字串是原因。這次確定沒寫。
+    MainlineRefused(String),
     /// 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（指令都帶不了）：請到網頁按。這次確定沒寫。
     MergeOnWeb {
         job: JobId,
@@ -2239,11 +2410,27 @@ pub enum StoreError {
     CiOnWeb {
         job: JobId,
     },
+    /// 停在看結論那關，核准卻沒帶你看到的是哪一份（指令都帶不了）：請到網頁按。這次確定沒寫。
+    ConclusionOnWeb {
+        job: JobId,
+    },
+    /// 記不下「這一版結論給使用者看過了」（`job conclusion-seen`）。`why` 是原因。這次確定沒寫。
+    ConclusionRefused {
+        job: JobId,
+        why: String,
+    },
     /// 按了就會合進去，你說過的話卻還有 `count` 句沒有 AI 照做、你也沒看過（指令都帶不了）：請到網頁看過再按。這次確定沒寫。
     WordsWaiting {
         job: JobId,
         count: usize,
     },
+    /// 按了就會合進去，你說過的話卻有 `count` 句 AI 讀過、沒有人分過談定了沒（只有指令會收到）。這次確定沒寫。
+    Unsorted {
+        job: JobId,
+        count: usize,
+    },
+    /// 按了就會合進去，卻還有沒談定的事（`sorted.rs`）；字串是整句：哪幾件、怎麼談定。這次確定沒寫。
+    StillTalking(String),
     /// 還有 `count` 件剩下的事沒處理，工作不能結束（核准、放棄、併進別件都不收）。這次確定沒寫。
     LeftoversOpen {
         job: JobId,
@@ -2260,6 +2447,27 @@ pub enum StoreError {
         item: i64,
         detail: String,
     },
+    /// 這件談到哪已經存到第 `current` 份，帶的是看過第 `seen` 份：先讀過新的再存。這次確定沒寫。
+    TalkStale {
+        job: JobId,
+        current: i64,
+        seen: i64,
+    },
+    /// 談到哪那份太長（上限 `talks::TALK_MAX`）。這次確定沒寫。
+    TalkTooLong {
+        job: JobId,
+        chars: usize,
+    },
+    /// 分類的第 `line` 行不收，整份都沒有存（`sorted.rs`）。`why` 是哪裡不對、怎麼改。
+    SaidRefused {
+        line: usize,
+        why: String,
+    },
+    /// 小事清單的這一件現在拿不掉（在一批裡、已經清掉、沒有這個號）。這次確定沒寫。
+    ChoreRefused {
+        chore: i64,
+        why: String,
+    },
     /// 「避免再犯」沒有這一筆。
     NoSuchPrevent(i64),
     /// 「避免再犯」這一筆在你看過之後改過了。這次確定沒寫。
@@ -2269,6 +2477,10 @@ pub enum StoreError {
 }
 
 impl fmt::Display for StoreError {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "每一種錯誤配一句給人看的話，寫在一起才看得出哪種沒講清楚"
+    )]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             StoreError::Locked { lock_file } => write!(
@@ -2286,7 +2498,7 @@ impl fmt::Display for StoreError {
             ),
             StoreError::BadSnapshot(e) => write!(f, "凍結的步驟表讀不回來：{e}"),
             StoreError::OldTable(problems) => {
-                let all: Vec<String> = problems.iter().map(|p| p.to_string()).collect();
+                let all: Vec<String> = problems.iter().map(ToString::to_string).collect();
                 write!(
                     f,
                     "這份步驟表過不了現在開工作要過的查表：{}；先發布改好的那份再開",
@@ -2394,6 +2606,19 @@ impl fmt::Display for StoreError {
                     "第 {item} 件剩下的事不能這樣處理：{detail}；資料檔沒有改"
                 )
             }
+            StoreError::TalkStale { job, current, seen } => write!(
+                f,
+                "工作 {job} 談到哪已經是第 {current} 份，你看過的是第 {seen} 份；資料檔沒有改"
+            ),
+            StoreError::TalkTooLong { job, chars } => write!(
+                f,
+                "工作 {job} 談到哪這份有 {chars} 個字，上限 {} 個字；資料檔沒有改",
+                talks::TALK_MAX
+            ),
+            StoreError::SaidRefused { line, why } => {
+                write!(f, "第 {line} 行{why}；整份都沒有存")
+            }
+            StoreError::ChoreRefused { chore, why } => write!(f, "清單 {chore} {why}"),
             StoreError::NoSuchPrevent(id) => write!(f, "「避免再犯」沒有第 {id} 筆"),
             StoreError::PreventStale(id) => write!(
                 f,
@@ -2404,6 +2629,21 @@ impl fmt::Display for StoreError {
                 let cmd = |rest: &str| format!("foreman project {rest}");
                 write!(f, "{why}。{}", probe::next_steps(project, cmd))
             }
+            // 「不分專案」不是一個能對到主線的專案，換個說法。
+            StoreError::NoMainline {
+                project,
+                given: None,
+                ..
+            } if project == NO_PROJECT => write!(f, "「{project}」看不出屬於哪條主線"),
+            StoreError::NoMainline {
+                project,
+                given: None,
+                ..
+            } => write!(f, "專案「{project}」還沒對到主線"),
+            StoreError::NoMainline {
+                given: Some(said), ..
+            } => write!(f, "沒有叫「{said}」的主線"),
+            StoreError::MainlineRefused(why) => write!(f, "{why}"),
             StoreError::BadUnder { under, why } => {
                 write!(f, "不能加在工作 {under} 底下：{why}；這件沒有開")
             }
@@ -2419,6 +2659,9 @@ impl fmt::Display for StoreError {
             }
             StoreError::LookRefused { job, why } => {
                 write!(f, "工作 {job} 不能這樣標：{why}；什麼都沒改")
+            }
+            StoreError::BriefRefused { job, why } => {
+                write!(f, "工作 {job} 的目標和說明不能這樣改：{why}；什麼都沒改")
             }
             StoreError::LaneRefused(why) => write!(f, "{why}"),
             StoreError::MergeOnWeb { job, pr } => write!(
@@ -2436,11 +2679,23 @@ impl fmt::Display for StoreError {
                 "這一步只在網頁收，請到新首頁打開工作 {job}，看過改到 .github/ 的內容再按〔看過了，推上去〕。\
                  指令記不下你看到的是哪一份，所以不收；資料檔沒有改"
             ),
+            StoreError::ConclusionOnWeb { job } => write!(
+                f,
+                "看結論這一關只在網頁按〔收掉〕才收。請到新首頁打開工作 {job}；\
+                 指令記不下你看到的是哪一版，資料檔沒有改"
+            ),
+            StoreError::ConclusionRefused { why, .. } => write!(f, "{why}"),
             StoreError::WordsWaiting { job, count } => write!(
                 f,
                 "你在〔對話〕說的話還有 {count} 句沒有 AI 照做，請到新首頁打開工作 {job}，看過那幾句再按。\
                  指令記不下你看到的是哪幾句，所以不收；資料檔沒有改"
             ),
+            StoreError::Unsorted { job, count } => write!(
+                f,
+                "你在〔對話〕說的話有 {count} 句沒有人看過談定了沒。在編輯器跑 foreman job said {job} 分好，\
+                 或到新首頁打開工作 {job}，看過那幾句再按；資料檔沒有改"
+            ),
+            StoreError::StillTalking(why) => write!(f, "{why}；資料檔沒有改"),
             StoreError::ReportRefused { report, why } => {
                 write!(f, "回報 {report} 這次不收：{why}；資料檔沒有改")
             }

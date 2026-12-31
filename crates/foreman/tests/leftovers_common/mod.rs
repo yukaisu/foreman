@@ -3,14 +3,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use super::engine_common::{Crash, DyingStore, FakeClock, Point, log_path, tables_dir};
-use super::store_common::{self, NOW, passed, readable, snapshot_of, temp_dir};
+use super::store_common::{self, NOW, drop_job, passed, readable, send, snapshot_of, temp_dir};
 use foreman::engine::outside::AppendLog;
 use foreman::engine::{Engine, NoHand, Report};
 use foreman::store::read::Reader;
-use foreman::store::said::{Gave, Said, SaidLeftover};
+use foreman::store::said::{Gave, Said, SaidLeftover, StartCheck};
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Act, Actor, By, Check, JobId, NewJob, Opening, Project, Publish, Words};
-use foreman_core::decide::{Event, Status, Why};
+use foreman::store::{
+    Act, Actor, By, Check, ChoreRow, JobId, NewJob, Opening, Project, Publish, Words,
+};
+use foreman::store::{SwitchAct, SwitchHow};
+use foreman_core::criteria;
+use foreman_core::decide::{Event, NOT_MERGED, Status, Why};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -57,6 +61,21 @@ kind = "gate"
 title = "收尾"
 ask = "wrap_up"
 "#;
+
+/// 小修的縮小版，另外交完成條件、按〔開始〕時鎖住（停著等你時改得了條件）。
+pub fn small_with_criteria() -> String {
+    SMALL
+        .replacen(
+            "[\"direction\"]\n",
+            "[\"direction\"]\ngives_criteria = true\n",
+            1,
+        )
+        .replacen(
+            "reject_to = \"brief\"\n",
+            "reject_to = \"brief\"\nlocks_criteria = true\n",
+            1,
+        )
+}
 
 pub const MINUTE: i64 = 60_000;
 
@@ -155,10 +174,141 @@ pub fn item(what: &str, kind: &str) -> SaidLeftover {
         block: None,
         block_why: None,
         join_block: None,
+        same_as: None,
+        other_project: None,
+    }
+}
+
+pub fn same(what: &str, kind: &str, chore: i64) -> SaidLeftover {
+    SaidLeftover {
+        same_as: Some(chore),
+        ..item(what, kind)
+    }
+}
+
+/// 小修的縮小版，按〔開始〕鎖住完成條件、交接之前有合併那格。
+pub fn merging() -> String {
+    let handoff = "[[step]]\nid = \"handoff\"";
+    let merge = "[[step]]\nid = \"merge\"\nkind = \"program\"\naction = \"merge\"\n";
+    small_with_criteria().replacen(handoff, &format!("{merge}{handoff}"), 1)
+}
+
+pub const THREE: [(&str, &str); 3] = [("甲", "ai"), ("乙", "ai"), ("丙", "ai")];
+
+/// 工作 1 交了三件，湊成一批是工作 2，停在第一格。
+pub fn batch(name: &str) -> T {
+    let mut t = bare(name);
+    t.publish(&merging());
+    t.wrapped(&THREE);
+    assert_eq!(t.ticks(4), [2]);
+    t
+}
+
+/// 「時候沒到」、在等工作 `after` 的一件。
+pub fn due(what: &str, after: JobId) -> SaidLeftover {
+    SaidLeftover {
+        wait_job: Some(after),
+        ..item(what, "later")
     }
 }
 
 impl T {
+    pub fn list(&self) -> Vec<ChoreRow> {
+        self.reader().chores(self.now).unwrap()
+    }
+
+    pub fn column(&self, sql: &str) -> Vec<String> {
+        let conn = rusqlite::Connection::open(&self.db).unwrap();
+        let mut stmt = conn.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    }
+
+    /// 每一批每一件怎麼交代的：「2/1 failed」。
+    pub fn results(&self) -> Vec<String> {
+        self.column(
+            "SELECT job_id || '/' || chore_id || ' ' || coalesce(result, '-') FROM chore_batches ORDER BY 1",
+        )
+    }
+
+    /// 按過〔開始〕、合併了，正在交接。
+    pub fn begin(&self, job: JobId) {
+        self.checked(job, 1, None);
+        self.start(job);
+        let Status::Running { run, .. } = self.status(job) else {
+            panic!("{:?}", self.status(job));
+        };
+        send(&self.h, job, passed(run, None), Actor::Program).unwrap();
+        assert!(matches!(self.status(job), Status::Running { step: 3, .. }));
+    }
+
+    pub fn run(&self, job: JobId) -> u64 {
+        self.status(job).run().unwrap()
+    }
+
+    pub fn drop_it(&self, job: JobId) {
+        let seen = self.row(job).version;
+        drop_job(&self.h, job, "不做", Actor::Cli { seen }).unwrap();
+    }
+
+    pub fn states(&self) -> String {
+        self.column("SELECT state FROM chores ORDER BY id")
+            .join(" ")
+    }
+
+    /// 停在收尾的那件退回交接重做、再交一次。`to` 是剛發布的第幾版。
+    pub fn again(
+        &self,
+        job: JobId,
+        to: i64,
+        list: Vec<SaidLeftover>,
+        done: &[i64],
+        skipped: &[i64],
+    ) {
+        self.publish(&merging().replace(
+            "title = \"收尾\"\nask",
+            &format!("title = \"收尾{to}\"\nask"),
+        ));
+        let act = SwitchAct {
+            job,
+            to,
+            how: SwitchHow::MoveBack {
+                to: "handoff".to_string(),
+            },
+            why: words("重寫交接"),
+            seen: self.row(job).version,
+            by: By::Cli,
+        };
+        self.h.switch_table(act).unwrap();
+        self.accounts(job, self.run(job), list, done, skipped);
+    }
+
+    /// 停在收尾的那件其實沒合併：收尾問過 GitHub 才知道，直接把狀態寫成停在那裡。
+    pub fn unmerged(&self, job: JobId) {
+        self.unmerged_at(job, 2);
+    }
+
+    /// 同上；`to` 是這次發布會變成第幾版。
+    pub fn unmerged_at(&self, job: JobId, to: i64) {
+        let tidy = "[[step]]\nid = \"cleanup\"\nkind = \"program\"\naction = \"cleanup\"\n";
+        let wrap = "[[step]]\nid = \"wrap-up\"";
+        self.publish(&merging().replacen(wrap, &format!("{tidy}{wrap}"), 1));
+        let how = SwitchHow::MoveBack {
+            to: "cleanup".to_string(),
+        };
+        let act = SwitchAct {
+            job,
+            to,
+            how,
+            why: words("再收一次"),
+            seen: self.row(job).version,
+            by: By::Cli,
+        };
+        self.h.switch_table(act).unwrap();
+        let (run, reason) = (self.run(job), format!("{NOT_MERGED}：PR #1 還開著"));
+        send(&self.h, job, Event::Broken { run, reason }, Actor::Program).unwrap();
+    }
+
     pub fn publish(&self, table: &str) {
         let publish = Publish {
             snapshot: snapshot_of(table, "做一件事"),
@@ -180,6 +330,50 @@ impl T {
     /// 同 `wrapped`，每件怎麼填由測試自己寫。
     pub fn left(&self, list: Vec<SaidLeftover>) -> JobId {
         self.left_in("foreman", list)
+    }
+
+    /// 交「時候沒到」的，要等的那件已經做完：巡查一件開成一件小修、馬上開始（「AI 做得了」的是收進小事清單）。
+    /// 先開一件做完的給它們等，所以來源的號是下一號，開出來的從再下一號起。
+    pub fn soon(&self, list: &[&str]) -> JobId {
+        let over = self.wrapped(&[]);
+        assert_eq!(self.status(over), Status::Done);
+        self.left((list.iter()).map(|what| due(what, over)).collect())
+    }
+
+    /// 小事湊成的一批按〔開始〕、走到交接，交 `list` 與做完、這次沒動手的號。
+    pub fn hand_over(
+        &self,
+        job: JobId,
+        list: Vec<SaidLeftover>,
+        chores_done: &[i64],
+        chores_skipped: &[i64],
+    ) {
+        self.written(job);
+        self.start(job);
+        let Status::Running { run, .. } = self.status(job) else {
+            panic!("{:?}", self.status(job));
+        };
+        self.accounts(job, run, list, chores_done, chores_skipped);
+    }
+
+    /// 交接的第 `run` 次執行說過了，交 `list` 與逐件的交代。
+    pub fn accounts(
+        &self,
+        job: JobId,
+        run: u64,
+        list: Vec<SaidLeftover>,
+        chores_done: &[i64],
+        chores_skipped: &[i64],
+    ) {
+        let gave = Gave {
+            leftovers: Some(list),
+            chores_done: chores_done.to_vec(),
+            chores_skipped: chores_skipped.to_vec(),
+            ..Gave::default()
+        };
+        let act = Act::new(job, passed(run, None), Actor::Program);
+        let said = Some(Said::Gave(gave));
+        self.h.apply(Act { said, ..act }).unwrap();
     }
 
     fn left_in(&self, project: &str, list: impl IntoIterator<Item = SaidLeftover>) -> JobId {
@@ -273,6 +467,32 @@ impl T {
         let said = Some(Said::Gave(gave));
         self.h.apply(Act { said, ..act }).unwrap();
         assert!(self.at_start(job), "{:?}", self.status(job));
+    }
+
+    /// 寫要改什麼那格的第 `run` 次執行說過了；`go` 是能不能自己做（`None` 是沒交）。
+    pub fn checked(&self, job: JobId, run: u64, go: Option<bool>) {
+        let gave = Gave {
+            texts: vec![("direction".to_string(), "把提示改對".to_string())],
+            start_check: go.map(|go| StartCheck {
+                go,
+                why: "要使用者選".to_string(),
+                look_on: None,
+            }),
+            ..Gave::default()
+        };
+        let report = criteria::Report {
+            criteria: Some(vec!["提示是對的".to_string()]),
+            judged: None,
+        };
+        let event = Event::Passed {
+            run,
+            facts: BTreeMap::new(),
+            children: None,
+            report,
+        };
+        let said = Some(Said::Gave(gave));
+        let act = Act::new(job, event, Actor::Program);
+        self.h.apply(Act { said, ..act }).unwrap();
     }
 
     /// 替使用者在網頁按〔開始〕：帶著看到的是哪一份。

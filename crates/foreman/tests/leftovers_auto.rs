@@ -1,4 +1,4 @@
-//! 「AI 做得了」的剩事由巡查自己開成小修：開幾件、接幾層、開不成時怎麼辦、砍在開的前後。
+//! 剩事由巡查自己接手：開成小修、同時幾件、接幾層、開不成時怎麼辦、砍在開的前後。收進小事清單之後的在 `leftovers_list.rs`。
 //!
 //! 邊界：資料檔、巡查、`job show` 是真的；沒有工人（`NoHand`），開出來的工作停在第一格「在跑」，要它往下走時由測試直接送結果。
 //! 用假 AI 從頭走到停下的在檔尾那幾支（`flow`）。指令登記與拿回來在 `leftovers_settle.rs`。
@@ -24,45 +24,52 @@ use leftovers_common::*;
 use std::collections::BTreeMap;
 use store_common::{drop_job, dump, mark_checked, move_to, passed, snapshot_of};
 
-/// 只開「AI 做得了」的；新工作帶著原本那件的專案、主線與為什麼；其他種類、拿回來的都不開。
+/// 「AI 做得了」的收進小事清單、不開工作；「時候沒到」的開成小修，帶著原本那件的專案、主線與為什麼。
+/// 其他種類、拿回來的都不開。
 #[test]
-fn only_what_ai_can_do_is_opened_with_its_story() {
+fn only_what_the_program_can_do_is_taken_with_its_story() {
     let mut t = t("story");
-    let list = [
-        ("示意圖", "you"),
-        ("另一頁的提示\n也寫錯", "ai"),
-        ("等新版", "later"),
-        ("舊文案", "drop"),
-    ];
-    let from = t.wrapped(&list);
-    assert_eq!(t.ticks(4), [2]);
-    let row = t.row(2);
+    let over = t.wrapped(&[]);
+    let from = t.left(vec![
+        item("示意圖", "you"),
+        item("提示的顏色", "ai"),
+        due("另一頁的提示\n也寫錯", over),
+        item("舊文案", "drop"),
+    ]);
+    assert_eq!(t.ticks(4), [3]);
+    let listed = t.reader().chores(t.now).unwrap();
+    assert_eq!(listed.len(), 1);
+    let chore = (listed[0].what.as_str(), listed[0].from.as_str());
+    assert_eq!(chore, ("提示的顏色", "工作 2"));
+    let row = t.row(3);
     let (title, project) = (row.title.as_str(), row.project.as_str());
     assert_eq!((title, project), ("另一頁的提示 也寫錯", "foreman"));
     assert_eq!(row.stream.as_deref(), Some("首頁"));
     assert_eq!(row.purpose.as_deref(), Some("另一頁的提示\n也寫錯"));
-    let about = "工作 1「改存檔失敗的提示」做完後剩下的。為什麼要處理：會看錯。建議：照畫面改";
-    assert_eq!(row.about.as_deref(), Some(about));
+    let about = "工作 2「改存檔失敗的提示」做完後剩下的。為什麼要處理：會看錯。建議：照畫面改";
+    let said = row.about.unwrap();
+    assert!(said.contains(about), "{said}");
     assert!(matches!(row.job.status, Status::Running { step: 0, .. }));
     assert_eq!((row.place, row.started), (Place::ThisWeek, true));
     let want = [
-        "還有 2 件剩下的事沒處理",
-        "  2 變成工作：另一頁的提示 也寫錯（工作 2「另一頁的提示 也寫錯」）",
+        "還有 1 件剩下的事沒處理",
+        "  2 在小事清單第 1 件：提示的顏色",
+        "  3 變成工作：另一頁的提示 也寫錯（工作 3「另一頁的提示 也寫錯」）",
     ];
     t.shows(from, &want);
 
     // 開出來的那件放棄了、又拿回來：放回清單留給使用者，不會又被自動開走（寫入那一刻也自己查）。
-    let seen = t.row(2).version;
-    drop_job(&t.h, 2, "不做", Actor::Cli { seen }).unwrap();
+    let seen = t.row(3).version;
+    drop_job(&t.h, 3, "不做", Actor::Cli { seen }).unwrap();
     let act = TakeBackAct {
-        item: 2,
+        item: 3,
         why: words("還是要改"),
         by: By::Cli,
     };
     t.h.take_back(act).unwrap();
-    t.shows(from, &["  2 AI 做得了", "拿回來了：還是要改"]);
+    t.shows(from, &["  3 時候沒到", "拿回來了：還是要改"]);
     assert!(t.ticks(3).is_empty());
-    let done = t.h.leftover(LeftoverWrite::Open { item: 2 }).unwrap();
+    let done = t.h.leftover(LeftoverWrite::Open { item: 3 }).unwrap();
     assert_eq!(done, LeftoverDone::NotNow);
 }
 
@@ -70,12 +77,12 @@ fn only_what_ai_can_do_is_opened_with_its_story() {
 #[test]
 fn opening_the_last_one_ends_the_job_it_came_from() {
     let mut t = t("last");
-    let from = t.wrapped(&[("提示", "ai")]);
-    assert_eq!(t.ticks(1), [2]);
+    let from = t.soon(&["提示"]);
+    assert_eq!(t.ticks(1), [3]);
     assert_eq!(t.status(from), Status::Done);
 }
 
-/// 同時最多三件在跑；滿了巡查什麼都不寫。停下等你、問了你一題、放棄、移到以後，都讓出名額。
+/// 自動開的同時最多三件在跑；滿了不再開一批，什麼都不寫。停下等你、問了你一題、放棄、移到以後，都讓出名額。
 #[test]
 fn at_most_three_run_and_whatever_stops_frees_a_slot() {
     type Free = fn(&T, JobId);
@@ -117,25 +124,29 @@ fn at_most_three_run_and_whatever_stops_frees_a_slot() {
             move_to(&t.h, job, Move::To(Shelf::Later), Actor::Cli { seen }).unwrap();
         }),
     ];
+    let three = [("甲", "ai"), ("乙", "ai"), ("丙", "ai")];
     for (name, free) in ways {
         let mut t = t(&format!("slots-{name}"));
-        let from = t.wrapped(&[("甲", "ai"), ("乙", "ai"), ("丙", "ai"), ("丁", "ai")]);
-        // 一輪開一件。
-        assert_eq!([t.ticks(1), t.ticks(1), t.ticks(1)], [[2], [3], [4]]);
-        assert!(t.ticks(2).is_empty(), "{name}");
-        t.shows(from, &["在排隊：自動開的已經有 3 件在做"]);
+        // 同一個專案一次只有一批，所以分在四個專案。工作 1～4 是來源。
+        let from = ["一", "二", "三", "四"].map(|p| t.wrapped_in(p, &three));
+        assert_eq!(t.ticks(12).len(), 3, "{name}");
+        // 名額滿了照樣收進清單，來源走得完。
+        assert_eq!(from.map(|j| t.status(j)), [(); 4].map(|()| Status::Done));
+        let waiting = |t: &T| t.reader().chores(t.now).unwrap().pop().unwrap();
+        let last = waiting(&t);
+        assert_eq!(last.status, "在排隊：自動開的已經有 3 件在做", "{name}");
         let before = dump(&t.db);
         assert!(t.ticks(3).is_empty(), "{name}");
-        // 列出來之後才滿、才被處理掉的：寫入那一刻自己再查一次。
-        for item in [4, 1] {
-            let done = t.h.leftover(LeftoverWrite::Open { item }).unwrap();
-            assert_eq!(done, LeftoverDone::NotNow, "{name}");
-        }
+        // 列出來之後才滿的：寫入那一刻自己再查一次。
+        let project = last.project;
+        let batch = LeftoverWrite::Batch { project };
+        let done = t.h.leftover(batch).unwrap();
+        assert_eq!(done, LeftoverDone::NotNow, "{name}");
         assert_eq!(dump(&t.db), before, "{name}：名額滿了還寫東西");
 
-        free(&t, 3);
-        assert_eq!(t.ticks(3), [5], "{name}");
-        assert_eq!(t.status(from), Status::Done);
+        free(&t, 6);
+        assert_eq!(t.ticks(3), [8], "{name}");
+        assert!(waiting(&t).status.starts_with("這一批，工作"), "{name}");
     }
 }
 
@@ -143,13 +154,7 @@ fn at_most_three_run_and_whatever_stops_frees_a_slot() {
 #[test]
 fn jobs_people_registered_do_not_take_a_slot() {
     let mut t = t("people");
-    let from = t.wrapped(&[
-        ("甲", "you"),
-        ("乙", "ai"),
-        ("丙", "ai"),
-        ("丁", "ai"),
-        ("戊", "ai"),
-    ]);
+    t.wrapped(&[("甲", "you")]);
     let other = NewJob {
         snapshot: snapshot_of(WRAP, "做一件事"),
         given: BTreeMap::new(),
@@ -164,29 +169,30 @@ fn jobs_people_registered_do_not_take_a_slot() {
         by: By::Cli,
     };
     t.h.settle(settle).unwrap();
-    assert_eq!(t.ticks(6), [3, 4, 5]);
-    t.shows(from, &["在排隊"]);
+    for p in ["一", "二", "三", "四"] {
+        t.wrapped_in(p, &[("甲", "ai"), ("乙", "ai"), ("丙", "ai")]);
+    }
+    assert_eq!(t.ticks(15), [7, 8, 9], "登記的那件還在跑，仍開得出三批");
 }
 
-/// 自動接著做兩層：第三層剩下的留給你看。人登記的不算一層。名額滿著時存的，也當場寫明，不印成在排隊。
+/// 自動接著做兩層：第三層剩下的留給你看。人登記的不算一層。
 #[test]
 fn the_third_layer_is_left_to_you() {
     let mut t = t("layers");
-    let list = [("下一頁", "ai")];
-    t.wrapped(&list);
-    assert_eq!(t.ticks(2), [2]);
-    t.finish(2, &list);
-    assert_eq!(t.ticks(2), [3], "第一層做完剩的還會開");
-    // 先把名額占滿，第二層那件才交。
-    t.wrapped(&[("甲", "ai"), ("乙", "ai")]);
-    assert_eq!(t.ticks(3), [5, 6]);
-    t.finish(3, &[("再下一頁", "ai"), ("要你選", "you")]);
+    let list = || vec![item("甲", "ai"), item("乙", "ai"), item("丙", "ai")];
+    t.left(list());
+    assert_eq!(t.ticks(4), [2]);
+    t.hand_over(2, list(), &[1, 2, 3], &[]);
+    assert_eq!(t.ticks(4), [3], "第一批做完剩的還會湊成一批");
+    t.hand_over(
+        3,
+        vec![item("再下一頁", "ai"), item("要你選", "you")],
+        &[4, 5, 6],
+        &[],
+    );
     let note = "已經是自動接著做的第 2 層，交給你看";
-    let said = t.shows(3, &[note, "AI 做得了：再下一頁"]);
-    assert!(!said.contains("在排隊"), "{said}");
-    let seen = t.row(5).version;
-    drop_job(&t.h, 5, "不做", Actor::Cli { seen }).unwrap();
-    assert!(t.ticks(3).is_empty(), "第二層剩的不再開");
+    t.shows(3, &[note, "AI 做得了：再下一頁"]);
+    assert!(t.ticks(3).is_empty(), "第二批剩的不再收進清單");
 
     // 寫入那一刻也自己查一次層數，不靠存的時候標過。
     let conn = rusqlite::Connection::open(&t.db).unwrap();
@@ -194,19 +200,21 @@ fn the_third_layer_is_left_to_you() {
     assert_eq!(conn.execute(sql, []).unwrap(), 2);
     assert!(t.ticks(3).is_empty());
     t.shows(3, &[note]);
+    assert!(t.reader().chores(t.now).unwrap().is_empty());
 
     // 人登記的那件：它剩下的從頭算。
-    let by_hand = t.wrapped(&list);
-    let settle = |item, how| SettleAct {
+    let by_hand = t.left(list());
+    let how = SettleHow::Job { id: by_hand };
+    let (said, by) = (None, By::Cli);
+    let item = t.reader().leftovers(3).unwrap()[1].id;
+    let act = SettleAct {
         item,
         how,
-        said: None,
-        by: By::Cli,
+        said,
+        by,
     };
-    let item = t.reader().leftovers(3).unwrap()[1].id;
-    t.h.settle(settle(item, SettleHow::Job { id: by_hand }))
-        .unwrap();
-    assert_eq!(t.ticks(3).len(), 1, "人接過手的不算自動接著做");
+    t.h.settle(act).unwrap();
+    assert_eq!(t.ticks(4).len(), 1, "人接過手的不算自動接著做");
 }
 
 /// 小修流程沒發布：不開、寫明原因，十分鐘試一次；發布之後自己補開。重開程式馬上再試。
@@ -214,7 +222,7 @@ fn the_third_layer_is_left_to_you() {
 fn an_unpublished_flow_waits_and_recovers() {
     for restart in [false, true] {
         let mut t = bare(&format!("unpublished-{restart}"));
-        let from = t.wrapped(&[("提示", "ai")]);
+        let from = t.soon(&["提示"]);
         assert!(t.ticks(2).is_empty());
         t.shows(
             from,
@@ -223,10 +231,10 @@ fn an_unpublished_flow_waits_and_recovers() {
         t.publish(SMALL);
         if restart {
             t.engine = engine(&t.dir, &t.h, None);
-            assert_eq!(t.ticks(1), [2]);
+            assert_eq!(t.ticks(1), [3]);
         } else {
             assert!(t.tick_after(9 * MINUTE).opened.is_empty(), "還沒到十分鐘");
-            assert_eq!(t.tick_after(MINUTE).opened, [2]);
+            assert_eq!(t.tick_after(MINUTE).opened, [3]);
             let row = &t.reader().leftovers(from).unwrap()[0];
             assert_eq!(row.note, None, "開成了，舊的原因要清掉");
         }
@@ -249,27 +257,28 @@ fn a_project_not_checked_yet_waits() {
         By::Cli,
     )
     .unwrap();
-    let from = t.wrapped(&[("提示", "ai")]);
-    t.wrapped_in("別的專案", &[("文案", "ai")]);
+    let from = t.soon(&["提示"]);
+    let three = [("甲", "ai"), ("乙", "ai"), ("丙", "ai")];
+    t.wrapped_in("別的專案", &three);
     mark_checked(&t.db, "別的專案");
-    assert_eq!(t.ticks(2), [3]);
+    assert_eq!(t.ticks(5), [4]);
     t.shows(from, &["還沒自動開：", "還沒查過跑不跑得起來"]);
     mark_checked(&t.db, "foreman");
-    assert_eq!(t.tick_after(10 * MINUTE).opened, [4]);
+    assert_eq!(t.tick_after(10 * MINUTE).opened, [5]);
 }
 
 /// 原本那件移出本週：不開、寫明要怎樣才會開；放回來按開始就開。
 #[test]
 fn it_waits_until_the_job_is_back_this_week() {
     let mut t = t("shelf");
-    let from = t.wrapped(&[("提示", "ai")]);
+    let from = t.soon(&["提示"]);
     move_to(&t.h, from, Move::To(Shelf::Later), Actor::Program).unwrap();
     assert!(t.ticks(2).is_empty());
-    t.shows(from, &["工作 1 放回本週、按開始之後才會開"]);
+    t.shows(from, &["工作 2 放回本週、按開始之後才會開"]);
     move_to(&t.h, from, Move::To(Shelf::ThisWeek), Actor::Program).unwrap();
     assert!(t.ticks(2).is_empty(), "還沒按開始");
     move_to(&t.h, from, Move::Start, Actor::Program).unwrap();
-    assert_eq!(t.ticks(1), [2]);
+    assert_eq!(t.ticks(1), [3]);
 }
 
 /// 砍在開的前後，重開都只有一件。
@@ -277,7 +286,7 @@ fn it_waits_until_the_job_is_back_this_week() {
 fn a_kill_around_opening_still_opens_exactly_one() {
     for (point, before) in [(Point::BeforeLeftover, 0), (Point::AfterLeftover, 1)] {
         let mut t = t(&format!("kill-{point:?}"));
-        let from = t.wrapped(&[("提示", "ai")]);
+        let from = t.soon(&["提示"]);
         t.engine = engine(&t.dir, &t.h, Some((point, 1)));
         t.now += 1_000;
         let report = t.engine.tick(t.now);
@@ -286,27 +295,12 @@ fn a_kill_around_opening_still_opens_exactly_one() {
         assert_eq!(made(&t), before == 1, "{point:?}");
         t.engine = engine(&t.dir, &t.h, None);
         assert_eq!(t.ticks(4).len(), 1 - before, "{point:?}");
-        assert!(made(&t) && t.reader().job(3).unwrap().is_none());
+        assert!(made(&t) && t.reader().job(4).unwrap().is_none());
         assert_eq!(t.status(from), Status::Done);
     }
 }
 
 // ---- 動手前再看一次、不等你按〔開始〕 ----
-
-/// 小修的縮小版，另外交完成條件、按〔開始〕時鎖住（停著等你時改得了條件）。
-fn small_with_criteria() -> String {
-    SMALL
-        .replacen(
-            "[\"direction\"]\n",
-            "[\"direction\"]\ngives_criteria = true\n",
-            1,
-        )
-        .replacen(
-            "reject_to = \"brief\"\n",
-            "reject_to = \"brief\"\nlocks_criteria = true\n",
-            1,
-        )
-}
 
 impl T {
     /// 開好一件自動開的小修，停在寫要改什麼；專案登記過、`auto_start` 是 `on`。
@@ -317,35 +311,9 @@ impl T {
         if on {
             auto_on(&t.db);
         }
-        t.wrapped(&[("提示", "ai")]);
-        assert_eq!(t.ticks(1), [2]);
-        (t, 2)
-    }
-
-    /// 寫要改什麼那格的第 `run` 次執行說過了；`go` 是能不能自己做（`None` 是沒交）。
-    fn checked(&self, job: JobId, run: u64, go: Option<bool>) {
-        let gave = Gave {
-            texts: vec![("direction".to_string(), "把提示改對".to_string())],
-            start_check: go.map(|go| StartCheck {
-                go,
-                why: "要使用者選".to_string(),
-                look_on: None,
-            }),
-            ..Gave::default()
-        };
-        let report = criteria::Report {
-            criteria: Some(vec!["提示是對的".to_string()]),
-            judged: None,
-        };
-        let event = Event::Passed {
-            run,
-            facts: BTreeMap::new(),
-            children: None,
-            report,
-        };
-        let said = Some(Said::Gave(gave));
-        let act = Act::new(job, event, Actor::Program);
-        self.h.apply(Act { said, ..act }).unwrap();
+        t.soon(&["提示"]);
+        assert_eq!(t.ticks(1), [3]);
+        (t, 3)
     }
 
     fn sql(&self, sql: &str) {
@@ -419,7 +387,7 @@ fn it_starts_by_itself_only_when_everything_agrees() {
             t.shows(job, &["開始", "由程式過了：AI 看過說能自己做"]);
         }
         if go == Some(false) {
-            for id in [1, job] {
+            for id in [2, job] {
                 t.shows(id, &["AI 看過，說不該自己做：要使用者選"]);
             }
         }
@@ -436,14 +404,14 @@ fn no_other_gate_is_passed_for_you() {
         t.publish(&small_with_criteria().replacen(wrap, &format!("{gate}{wrap}"), 1));
         t.h.set_project(project(), By::Cli).unwrap();
         auto_on(&t.db);
-        t.wrapped(&[("提示", "ai")]);
-        assert_eq!(t.ticks(1), [2]);
-        t.checked(2, 1, Some(true));
-        let Status::Running { step: 2, run, .. } = t.status(2) else {
-            panic!("{ask}：該自己開工：{:?}", t.status(2));
+        t.soon(&["提示"]);
+        assert_eq!(t.ticks(1), [3]);
+        t.checked(3, 1, Some(true));
+        let Status::Running { step: 2, run, .. } = t.status(3) else {
+            panic!("{ask}：該自己開工：{:?}", t.status(3));
         };
-        t.give(2, run, &[]);
-        let status = t.status(2);
+        t.give(3, run, &[]);
+        let status = t.status(3);
         let why = Why::Gate;
         assert!(
             matches!(&status, Status::WaitingYou { step: 3, why: w, .. } if *w == why),
@@ -504,7 +472,7 @@ fn a_later_step_cannot_change_the_check() {
     let said = Some(Said::Gave(gave));
     t.h.apply(Act { said, ..act }).unwrap();
     assert_eq!(t.status(job), Status::Done);
-    t.shows(1, &["AI 看過，說不該自己做：要使用者選"]);
+    t.shows(2, &["AI 看過，說不該自己做：要使用者選"]);
 }
 
 /// 真的派工單、題目、收結果（AI 是測試的函式）：只有自動開的那件、第一個 AI 格被要求先看；
@@ -522,9 +490,9 @@ fn the_ai_is_asked_first_and_the_job_runs_or_waits() {
             if o.check_first {
                 form["start_check"] = serde_json::json!({"go": go, "why": "看過了"});
             }
-            if o.job == 1 && o.step_name == "handoff" {
-                form["leftovers"] = serde_json::json!([{"what": "提示", "why": "寫錯", "kind": "ai",
-                    "kind_why": "改字", "advice": "照畫面"}]);
+            if o.job == 2 && o.step_name == "handoff" {
+                form["leftovers"] = serde_json::json!([{"what": "提示", "why": "寫錯", "kind": "later",
+                    "kind_why": "等工作 1", "advice": "照畫面", "wait_job": 1}]);
             }
             Answer::passed(form)
         });
@@ -539,19 +507,25 @@ fn the_ai_is_asked_first_and_the_job_runs_or_waits() {
             auto_on(&f.db);
         }
         let read = |_: &str| Ok("做一件事".to_string());
-        f.open(WRAP, &read, &[], Brief::default());
-        f.until_it_stops(1);
+        for id in [1, 2] {
+            f.open(WRAP, &read, &[], Brief::default());
+            f.until_it_stops(id);
+        }
         f.tick_after(1_000);
-        let end = f.until_it_stops(2);
+        let end = f.until_it_stops(3);
         assert_eq!(end == Status::Done, on && go, "{name}：{end:?}");
         if end != Status::Done {
-            f.until_gate(2, "start-ok");
+            f.until_gate(3, "start-ok");
         }
         // 每一格的題目：只有自動開的那件的 brief 有這一段。
         let steps: Vec<(String, bool)> = (f.sys.asked.borrow().iter())
             .map(|(s, _, text)| (s.clone(), text.contains(ASK)))
             .collect();
-        let mut want = vec![("handoff".to_string(), false), ("brief".to_string(), true)];
+        let mut want = vec![
+            ("handoff".to_string(), false),
+            ("handoff".to_string(), false),
+            ("brief".to_string(), true),
+        ];
         want.extend((end == Status::Done).then(|| ("handoff".to_string(), false)));
         assert_eq!(steps, want, "{name}");
         assert!(
@@ -570,7 +544,7 @@ fn the_ai_is_asked_first_and_the_job_runs_or_waits() {
 #[test]
 fn an_unregistered_project_never_opens_a_small_fix() {
     let mut t = t("no-project");
-    let from = t.wrapped(&[("提示", "ai")]);
+    let from = t.soon(&["提示"]);
     rusqlite::Connection::open(&t.db)
         .unwrap()
         .execute("DELETE FROM projects", [])
@@ -578,7 +552,7 @@ fn an_unregistered_project_never_opens_a_small_fix() {
     assert!(t.ticks(2).is_empty());
     t.shows(from, &["還沒自動開：專案 foreman 還沒登記"]);
     t.h.set_project(project(), By::Cli).unwrap();
-    assert_eq!(t.tick_after(10 * MINUTE).opened, [2]);
+    assert_eq!(t.tick_after(10 * MINUTE).opened, [3]);
 }
 
 /// 剩下的事寫了 `Fix #12`、開成會開 PR 的小修：標題插「工作單」，目標照原文。
@@ -597,9 +571,9 @@ fn a_leftover_that_would_close_an_issue_opens_with_a_rewritten_title() {
     };
     t.h.set_project(shop, By::Cli).unwrap();
     mark_checked(&t.db, "foreman");
-    t.wrapped(&[("Fix #12 登入頁的錯字", "ai")]);
-    assert_eq!(t.ticks(1), [2]);
-    let row = t.row(2);
+    t.soon(&["Fix #12 登入頁的錯字"]);
+    assert_eq!(t.ticks(1), [3]);
+    let row = t.row(3);
     assert_eq!(row.title, "Fix 工作單 #12 登入頁的錯字");
     assert_eq!(row.purpose.as_deref(), Some("Fix #12 登入頁的錯字"));
 }

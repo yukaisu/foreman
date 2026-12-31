@@ -867,7 +867,7 @@ fn a_repo_without_a_remote_uses_its_local_main() {
     let mut p = s.project();
     p.remote = None;
     let mut order = s.order(1, 1, "open-workspace");
-    order.workspace.as_mut().unwrap().project = p.clone();
+    order.workspace.as_mut().unwrap().project = p;
     assert_passed(workspace_common::act_with(&order, &mut |_| Ok(())).unwrap());
     assert_eq!(
         std::fs::read_to_string(s.ai(1).join("README.md")).unwrap(),

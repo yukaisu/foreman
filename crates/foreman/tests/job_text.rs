@@ -18,6 +18,7 @@ use foreman::store::helpers::{HelperEnd, HelperNote, HelperRow, LINE, REPLY, ROU
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{Actor, By, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError, WrapUp};
+use foreman_core::decide::Swap;
 use foreman_core::decide::{
     EditorPick, Event, Note, Refusal, ResolvedIn, Skip, Status, WakeWhy, Why,
 };
@@ -57,6 +58,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Retitled { .. } => "retitled",
         Note::StreamChanged { .. } => "stream_changed",
         Note::TypeChanged { .. } => "type_changed",
+        Note::BriefChanged { .. } => "brief_changed",
         Note::ChildAdded { .. } => "child_added",
         Note::AddRefused { .. } => "add_refused",
         Note::Attached { .. } => "attached",
@@ -299,6 +301,8 @@ fn every_history_note_reads_as_a_chinese_line() {
             Note::StreamChanged {
                 from: None,
                 to: Some("找書".into()),
+                why: None,
+                editor: false,
             },
             "設了主線「找書」",
         ),
@@ -428,6 +432,7 @@ fn every_history_note_reads_as_a_chinese_line() {
                 met: 1,
                 not_met: 0,
                 cant_tell: 1,
+                by_checks: 0,
             },
             "第 3 格 final 照完成條件第 2 版逐條判：達到 1 條、沒達到 0 條、看不出來 1 條",
         ),
@@ -445,6 +450,19 @@ fn every_history_note_reads_as_a_chinese_line() {
                 risk_from: Some("low".into()),
             },
             "審計畫的 AI 標了，計畫要使用者本人看：會刪資料（風險從低改成高）",
+        ),
+        (
+            Note::BriefChanged {
+                who: "editor".into(),
+                purpose: Some(Swap {
+                    from: None,
+                    to: "新目標".into(),
+                }),
+                about: None,
+                why: "他說改成\n看哪家店".into(),
+                clash: None,
+            },
+            "編輯器裡的 AI 改了目標，原因：「他說改成 看哪家店」",
         ),
         (
             Note::PlanLookCleared {
@@ -540,7 +558,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
     ];
-    covers(&samples, note_kind, 52);
+    covers(&samples, note_kind, 53);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -595,6 +613,20 @@ fn every_history_note_reads_as_a_chinese_line() {
         to: Place::Undecided,
     };
     assert_eq!(text::note(&back, &steps), "改回還沒決定哪週做");
+    // 看不出來的只差檢查結果、往下走了：要說得出誰會去查。
+    let judged = Note::Judged {
+        step: 2,
+        run: 6,
+        version: 2,
+        met: 0,
+        not_met: 0,
+        cant_tell: 2,
+        by_checks: 2,
+    };
+    assert!(
+        text::note(&judged, &steps)
+            .ends_with("看不出來 2 條（其中 2 條只差檢查結果，等自動檢查跑完由程式查）")
+    );
     // 〔做到好〕是按鈕：不說「勾了」。
     let through = |on| Note::Granted {
         what: "through".into(),
@@ -629,6 +661,8 @@ fn every_history_note_reads_as_a_chinese_line() {
     let stream = |from: Option<&str>, to: Option<&str>| Note::StreamChanged {
         from: from.map(str::to_string),
         to: to.map(str::to_string),
+        why: None,
+        editor: false,
     };
     let lines = [
         (stream(None, Some("找書")), "設了主線「找書」"),
@@ -638,6 +672,16 @@ fn every_history_note_reads_as_a_chinese_line() {
             "主線從「找書」改成「vfa」",
         ),
         (stream(None, None), "主線改成沒有"),
+        // `job edit --stream` 記的原因與誰下的接在後面。
+        (
+            Note::StreamChanged {
+                from: Some("找書".into()),
+                to: Some("vfa".into()),
+                why: Some("選錯了".into()),
+                editor: true,
+            },
+            "編輯器裡的 AI 改的：主線從「找書」改成「vfa」，原因：「選錯了」",
+        ),
         (
             Note::TypeChanged {
                 from: None,
@@ -706,6 +750,7 @@ fn every_status_why_skip_and_place_reads_as_chinese() {
         (
             Why::Broken {
                 reason: "逾時".into(),
+                doubt: None,
             },
             "沒做完：逾時",
         ),

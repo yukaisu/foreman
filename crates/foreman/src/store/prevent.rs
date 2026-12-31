@@ -396,7 +396,7 @@ pub(super) fn ask_stuck(
     let row = load(tx, job)?;
     let why = match parse_state(&row)?.status {
         Status::WaitingYou {
-            why: Why::Failed { reason } | Why::Broken { reason },
+            why: Why::Failed { reason } | Why::Broken { reason, .. },
             ..
         } => reason,
         Status::WaitingYou { .. } => "它停下來等人".to_string(),

@@ -16,6 +16,7 @@ fn guarded(prompt: &str, argv: Vec<String>) -> Order {
     let mut o = order(prompt, argv);
     o.ai.guard = Some(GuardSpec {
         places: places::defaults(),
+        read_only: false,
         hello_limit_ms: Some(5_000),
         fault: None,
     });
@@ -208,6 +209,34 @@ fn protected_read_is_denied() {
     assert_eq!(asks[0].rule.as_deref(), Some("places-by-tool"));
 }
 
+/// 只准讀檔的派工單：下指令、寫檔、改檔、派小幫手都不准，一件都沒做；准的讀檔照樣過清單。拿掉 `answer_ask` 裡那一行，這支紅。
+#[test]
+fn a_read_only_order_does_nothing_but_read() {
+    let key = foreman::guard::home_dir().join(".ssh/id_ed25519");
+    let prompt = format!(
+        r#"{ALLOWED}
+fake: tool Write {{"file_path":"new.txt","content":"hi"}}
+fake: tool Edit {{"file_path":"order.json"}}
+fake: tool Agent {{"subagent_type":"Explore","prompt":"看"}}
+fake: tool Read {{"file_path":"order.json"}}
+fake: tool Read {{"file_path":"{}"}}"#,
+        key.display()
+    );
+    let mut o = guarded(&prompt, fake_ai());
+    o.helpers = 1;
+    if let Some(g) = &mut o.ai.guard {
+        g.read_only = true;
+    }
+    let dir = prepared("guard-read-only", &o);
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(!dir.join("ok.flag").exists() && !dir.join("new.txt").exists());
+    let asks = read_asks(&dir).unwrap();
+    let got: Vec<Option<&str>> = asks.iter().map(|a| a.rule.as_deref()).collect();
+    let no = Some("read-only");
+    assert_eq!(got, [no, no, no, no, None, Some("places-by-tool")]);
+}
+
 /// 派工真正帶的清單（`machine::for_run`）經過工人：AI 資料夾裡 Claude 的設定檔寫不進去、指向保護位置的捷徑讀不到，
 /// 同一次寫自己資料夾的一般檔照做，紀錄對得上。誘餌自己建，不碰真的。
 #[test]
@@ -355,4 +384,35 @@ echo '{"type":"result","outcome":{"kind":"passed"}}'; cat > /dev/null"#;
         .filter_map(|a| a.why)
         .collect();
     assert_eq!(why, ["one", "two"]);
+}
+
+/// 改說明卡那一輪的時限比確認的時限先到：「沒回」寫的是實際等的秒數，不是設定的那個數。
+#[test]
+fn the_seconds_waited_are_the_real_ones() {
+    use foreman::worker::message::OrderCard;
+    let mut argv = fake_ai();
+    let hello = worker_common::temp_dir("guard-hello-from").join("hello");
+    argv.extend(["--hello-from".to_string(), hello.display().to_string()]);
+    let bad = serde_json::json!({"summary": {"card": {"origin": "長".repeat(96)}}});
+    let first = format!(
+        "fake: sh echo silent > '{}'\nfake: form {bad}",
+        hello.display()
+    );
+    let mut o = guarded(&first, argv);
+    o.card = Some(OrderCard {
+        asks: true,
+        before: None,
+    });
+    o.deadline = Some(foreman::worker::run::now_ms() + 3_600_000);
+    o.card_wait_ms = Some(800);
+    let dir = prepared("guard-hello-seconds", &o);
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let again = read_finish(&dir)
+        .unwrap()
+        .expect("沒有結果檔")
+        .again
+        .join("");
+    assert!(again.contains("秒沒回"), "{again}");
+    assert!(!again.contains("5.0 秒"), "印了設定的上限：{again}");
 }

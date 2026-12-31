@@ -26,12 +26,12 @@ const gaps = (p) => [
   ['沒收進來', str(p.not_in) ? `AI 那份還有改動沒收進來，在 ${p.not_in}` : null],
 ].filter(([, v]) => v);
 
-// 卡上的列：[小標, 字, 照貼的指令]。沒開過分支的是空的。
-export function pausedRows(job, data) {
+// 卡上的列：[小標, 字, 照貼的指令]。沒開過分支的是空的。reloads：那一頁停好後會自己重抓（新面板的 watchSettle）。
+export function pausedRows(job, data, reloads = false) {
   const p = pausedWork(job, data);
   if (!p) return [];
   const rows = [['做到哪', stoppedText(job)]];
-  if (p.state === 'stopping') rows.push(['改到一半的', 'AI 正在停下，約半分鐘後重開這張卡']);
+  if (p.state === 'stopping') rows.push(['改到一半的', reloads ? 'AI 正在停下，約半分鐘，停好後這裡會自己換成怎麼把程式抓回你的電腦' : 'AI 正在停下，約半分鐘後重開這張卡']);
   else if (p.state === 'ready') {
     rows.push(
       ['程式在哪', `分支 ${p.branch}，在 ${p.at}`],
@@ -74,7 +74,7 @@ export function pausedText(job, data) {
     !pushed && p.unsaved ? '最後一個提交是暫停時 AI 改到一半的' : null,
     ...gaps(p).map(([k, v]) => `${k}：${v}`),
     prLine(job.pr, p.branch),
-    '在這裡接手之後，不要再到 foreman 按〔回本週〕：foreman 會從暫停時的樣子接著做',
+    '在這裡接手之後，不要再到 foreman 按〔繼續〕：foreman 會從暫停時的樣子接著做',
   ];
   return [
     head.filter(Boolean).join('\n'),

@@ -3,7 +3,7 @@
 //! 邊界：這支測試程式自己的 `PATH` 前面多一支假 `gh`（把環境變數的名字記下來就回錯），所以單獨一個檔、只有一支測試，
 //! 不跟別的測試共用行程的環境。動作是正式的開 PR 那格，叫 `gh` 那條路（派工單沒寫假 GitHub）。
 //! 保護不到：真的 `gh` 用那份登入打不打得通 GitHub。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 mod workspace_common;
 

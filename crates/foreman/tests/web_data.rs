@@ -89,12 +89,7 @@ fn one_read_sees_one_moment_even_when_someone_writes() {
             // 寫入的那一支真的寫完一筆才往下讀。
             let edit = Edit::Title(Words::new("改過的標題").unwrap());
             let actor = Actor::Program;
-            w.h.edit_job(EditAct {
-                job: id,
-                edit,
-                actor,
-            })
-            .unwrap();
+            w.h.edit_job(EditAct::new(id, edit, actor)).unwrap();
             w.say(id, 1, json!({"want": "寫到一半加的"}));
             assert!(
                 s.sides(&[id], NOW)?[&id].lines.is_empty(),
@@ -308,6 +303,28 @@ fn panel_tests_carry_full_script_changed_and_outcome() {
     add(r#"["a","b"]"#, 1, "passed");
     let t = panel(&w, merge)["tests"].clone();
     assert_eq!(t["skipped_before"], 2, "比的是再前一次全套的 2 個");
+}
+
+/// 面板的 `tests.left`：最近一次檢查留給 GitHub 的關名（合併卡與「測試」那列靠它換句）；舊資料、空的都給空陣列
+/// （資料檔擋掉不是 JSON 的字，讀不懂那條路走不到）。
+#[test]
+fn panel_tests_carry_the_names_left_to_github() {
+    let w = World::full("web-data-tests-left");
+    let merge = w.ids["merge"];
+    assert_eq!(
+        panel(&w, merge)["tests"]["left"],
+        json!([]),
+        "舊資料沒有這欄"
+    );
+    let set = |raw: &str| {
+        w.exec(
+            "UPDATE checks SET left_to = ?2 WHERE job_id = ?1 AND run = (SELECT max(run) FROM checks WHERE job_id = ?1)",
+            rusqlite::params![merge, raw],
+        );
+        panel(&w, merge)["tests"]["left"].clone()
+    };
+    assert_eq!(set(r#"["test","rust (1)"]"#), json!(["test", "rust (1)"]));
+    assert_eq!(set("[]"), json!([]));
 }
 
 #[test]
@@ -1178,6 +1195,52 @@ action = "run-checks"
     assert_eq!(ai(&w), (json!(true), Value::Null));
 }
 
+/// 跑檢查那格在等這台別的本機檢查：兩種代號（在跑、握著的那條可能卡住）照原文送出，`running` 是 null、照樣算在做。
+#[test]
+fn a_check_waiting_for_local_checks_says_which_kind() {
+    const CHECKS: &str = r#"format = 1
+name = "checks"
+title = "只跑檢查"
+
+[[step]]
+id = "checks"
+kind = "program"
+action = "run-checks"
+"#;
+    let mut w = World::empty("web-data-local-checks");
+    let id = w.open("local", "跑檢查", CHECKS, true);
+    let gate = Gate::new(true);
+    for (why, code, raw) in [
+        (
+            Why::LocalChecks,
+            "local_checks",
+            "這台有別的檢查在跑（checks.sh near，13:42 開始），跑完就換這件",
+        ),
+        (
+            Why::LocalChecksStuck,
+            "local_checks_stuck",
+            "這台有別的檢查在跑（程序 4242），它握著位置卻 10 分鐘沒在跑，可能卡住",
+        ),
+    ] {
+        gate.publish(BTreeMap::from([(
+            id,
+            Blocked {
+                why,
+                until: None,
+                raw: raw.to_string(),
+            },
+        )]));
+        let home = data::home_gated(&w.reader, NOW, &gate).unwrap();
+        let j = job(&home, id);
+        assert_eq!(j["state"], "working", "{code}");
+        assert_eq!(j["ai"]["running"], Value::Null, "{code}");
+        assert_eq!(
+            j["ai"]["blocked"],
+            json!({"why": code, "until": null, "raw": raw})
+        );
+    }
+}
+
 /// 備份提醒寫不進資料檔：首頁先寫新的那則、舊的不列；要收掉那次沒寫進去，舊的也不再冒出來；寫進去之後只剩資料檔那則。
 #[test]
 fn a_backup_alert_that_cannot_be_written_still_shows() {
@@ -1306,6 +1369,9 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     stop("審的人沒答", "look_first", Value::Null);
     look("不用");
     stop("一種都沒中", "other", Value::Null);
+    w.you_said(id, "沒貨的排在後面好不好");
+    w.all_heard(id);
+    stop("讀過的沒有人分過", "unsorted", Value::Null);
     w.you_said(id, "按鈕改成藍色");
     stop("說的話沒人照做", "words_waiting", Value::Null);
     pr("only_you = '{\"files\":[\"hooks/gate.py\"],\"total\":1}'");
@@ -1350,7 +1416,7 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     let turn_on = |id: JobId| {
         let sql = "INSERT INTO grants (job_id, what, given, head, actor, at) VALUES (?1, 'through', 1, NULL, 'web', ?2)";
         w.exec(sql, [id, ago(300)]);
-        job(&home(&w), id).clone()
+        job(&home(&w), id)
     };
     let held = turn_on(w.ids["merge_unpressed"]);
     assert_eq!(held["you"]["kind"], "failed", "{held}");
@@ -1359,7 +1425,7 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     // 移到暫停又拉回本週、還沒按開始：變成還沒開始，原因照樣在（首頁統籌工作底下的小列靠它寫）。
     w.shelve(w.ids["merge_unpressed"], foreman::store::Shelf::Paused);
     w.shelve(w.ids["merge_unpressed"], foreman::store::Shelf::ThisWeek);
-    let back = job(&home(&w), w.ids["merge_unpressed"]).clone();
+    let back = job(&home(&w), w.ids["merge_unpressed"]);
     assert_eq!(back["state"], "not_started", "{back}");
     assert_eq!(&back["through"]["stopped"], stopped, "{back}");
     let done = turn_on(w.ids["finished"]);

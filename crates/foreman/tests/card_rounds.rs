@@ -14,8 +14,10 @@ mod worker_common;
 use claude_fake::HELLO_SH;
 use flow_common::{Answer, brief, flow};
 use foreman::claude_versions::looks_like_key;
+use foreman::guard::prints::{Spot, Watch};
 use foreman::guard::{ASKS_FILE, GuardSpec, places};
 use foreman::worker::decoy;
+use foreman::worker::helpers::HELPERS_FILE;
 use foreman::worker::message::{
     AI_SAID_FILE, AiKind, ChatLine, Finish, FormSaid, Order, OrderCard, OrderCriteria, Outcome,
     SaidCheck, read_finish, read_heard, write_order, write_say,
@@ -66,6 +68,7 @@ fn case(name: &str, turns: &[String]) -> Case {
     let mut order = order("寫計畫", ai);
     order.ai.guard = Some(GuardSpec {
         places: places::defaults(),
+        read_only: false,
         hello_limit_ms: Some(5_000),
         fault: None,
     });
@@ -231,6 +234,7 @@ fn kinds() -> [Kind; 2] {
         quote: "a.txt 在".to_string(),
         verdict: foreman_core::criteria::Verdict::Met,
         evidence: "看過了".to_string(),
+        only_checks: None,
     }]);
     [
         (
@@ -424,6 +428,94 @@ fn what_you_say_meanwhile_is_left_for_the_next_ai() {
     assert!(c.dir.join("say/9.json").exists());
     let heard = read_heard(&c.dir).unwrap().unwrap_or_default().heard;
     assert!(heard.iter().all(|h| h.id != 9), "{heard:?}");
+}
+
+/// 備註可以不寫：說它太長、AI 這次沒交，就是拿掉了，不拿舊的補回來再說一次不合格。
+#[test]
+fn a_note_that_is_too_long_can_be_dropped() {
+    let mut long = json!(card_example(true));
+    long["note"] = "長".repeat(61).into();
+    let mut both = long.clone();
+    both["origin"] = "長".repeat(96).into();
+    let origin = json!({"origin": card_example(true).origin});
+    for (i, (bad, fixed)) in [(long, json!({"note": ""})), (both, origin)]
+        .iter()
+        .enumerate()
+    {
+        let c = case(&format!("note-{i}"), &[form(bad), form(fixed)]);
+        let f = c.run();
+        let want = Card {
+            note: None,
+            ..card_example(true)
+        };
+        assert_eq!((c.starts(), card(&f)), (2, want), "{fixed}");
+        assert_eq!(f.again, [""; 0], "{fixed}");
+    }
+    // 不合格的是別格：備註沒交照舊留著。
+    let mut both = too_long();
+    both["note"] = "給接手的人".into();
+    let c = case(
+        "note-kept",
+        &[form(&both), form(&json!({"origin": "找不到書。"}))],
+    );
+    assert_eq!(card(&c.run()).note, text("給接手的人"));
+}
+
+/// 改說明卡那一輪動到盯著的檔：這是「寫壞也照過」的例外，這一格算沒做完、停下等人。
+#[test]
+fn touching_a_watched_file_while_fixing_stops_the_step() {
+    let mut c = case("watched", &[]);
+    let watched = c.top.join("watched");
+    std::fs::write(&watched, "原本").unwrap();
+    let touch = format!("fake: sh echo x > '{}'", watched.display());
+    let fixed = form(&json!({"origin": "找不到書。"}));
+    let turns = format!("{}\n---\n{touch}\n{fixed}", form(&too_long()));
+    std::fs::write(c.top.join("turns"), turns).unwrap();
+    c.order.watch = Some(Watch {
+        spots: vec![Spot {
+            path: watched,
+            committed_ok: false,
+            settings: false,
+        }],
+        ..Watch::default()
+    });
+    let f = c.run();
+    assert_eq!(c.starts(), 2);
+    let Outcome::Broken { reason } = &f.outcome else {
+        panic!("改了盯著的檔還算過：{f:?}");
+    };
+    assert!(reason.contains("watched"), "{reason}");
+}
+
+/// 每次要問之前都看時限：第一次還夠、改完一輪就不夠了，不問第二次。
+#[test]
+fn the_time_left_is_looked_at_before_every_round() {
+    let slow = format!("fake: work 2500\n{}", form(&too_long()));
+    let mut c = case("late-second", &[form(&too_long()), slow]);
+    // 問之前至少要剩 240 秒。
+    c.order.deadline = Some(now_ms() + 242_000);
+    let f = c.run();
+    assert_eq!(c.starts(), 2);
+    assert!(card(&f).incomplete);
+    assert!(f.again[0].contains("離這一格的時限太近"), "{:?}", f.again);
+}
+
+/// 改說明卡時想派小幫手：不准，也不當成有小幫手還沒回來，那一輪交的照樣算數、第三輪照問。
+#[test]
+fn a_helper_asked_for_while_fixing_is_not_waited_for() {
+    let spawn = r#"fake: tool Agent {"description":"找","prompt":"找","subagent_type":"Explore","run_in_background":false}"#;
+    let mut c = case(
+        "helper",
+        &[
+            form(&too_long()),
+            format!("{spawn}\n{}", form(&too_long())),
+            form(&json!({"origin": "找不到書。"})),
+        ],
+    );
+    c.order.helpers = 2;
+    let f = c.run();
+    assert_eq!((c.starts(), card(&f).origin), (3, text("找不到書。")));
+    assert_eq!(c.lines(HELPERS_FILE), 0);
 }
 
 // ---- 從派工走起 ----

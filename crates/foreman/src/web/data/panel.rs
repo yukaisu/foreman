@@ -14,7 +14,7 @@ use crate::store::{HistoryRow, JobId, Millis, Read, Readable, StoreError};
 use crate::web::files::encode;
 use foreman_core::decide::{Note, Status, Why, locks_criteria, shown_criteria};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
-use foreman_core::said::TAKE;
+use foreman_core::said::{HANDOFF, TAKE};
 use foreman_core::table::{Body, CI_FILES, Value as Fact};
 use serde_json::{Value, json};
 
@@ -63,7 +63,7 @@ pub fn read(
     let on_screen = r.row.job.facts.get(UI_CHANGED) == Some(&Fact::Bool(true));
     let shots = extra.shots.as_ref().filter(|_| on_screen).map(pictures);
     let panel = json!({
-        "summary": summary(&r, &side, &extra, review.map(|v| v.text.run), swapped, texts.iter().find(|t| t.kind == TAKE).map(|t| t.body.as_str()), s.deleted_tests(id, table.as_ref())?),
+        "summary": summary(&r, &side, &extra, review.map(|v| v.text.run), swapped, &texts, s.deleted_tests(id, table.as_ref())?),
         "about": r.row.about,
         "direction": text("direction"),
         "plan": text("plan"),
@@ -120,7 +120,7 @@ fn chat(s: &Snap, id: JobId) -> Result<Value, StoreError> {
         .into_iter()
         .map(|c| {
             let read = c.who != "you" || c.delivered_at.is_some();
-            json!({"who": c.who, "at": c.at, "text": c.text, "read": read, "settled": c.settled_at.is_some()})
+            json!({"who": c.who, "at": c.at, "text": c.text, "read": read, "settled": c.waived()})
         })
         .collect();
     Ok(Value::Array(rows))
@@ -223,7 +223,7 @@ fn summary(
     extra: &Extra,
     review_run: Option<i64>,
     swapped: Option<(u32, u32)>,
-    take: Option<&str>,
+    texts: &[TextRow],
     mut deleted: Vec<(String, String)>,
 ) -> Value {
     // 跟全文同一次交的才給：不然審程式的全文旁邊寫的是審計畫那一句。
@@ -255,6 +255,8 @@ fn summary(
         })
         .collect();
     let rest = side.children.iter().filter(|c| !c.cancelled);
+    let text = |kind: &str| Some(texts.iter().find(|t| t.kind == kind)?.body.as_str());
+    let at_conclusion = matches!(stopped_gate(r), Some((GateKind::Conclusion, _)));
     let (done, total) = (rest.clone().filter(|c| c.done).count(), rest.count());
     json!({
         "want": extra.said("want"),
@@ -265,7 +267,8 @@ fn summary(
         "changes": extra.said("changes"),
         "deleted": deleted,
         // 回報還沒有來源；合併後本機沒更新寫在頁頂的提醒（`local_repo/`），不放這裡。
-        "take": take,
+        "take": text(TAKE),
+        "conclusion": text(HANDOFF).filter(|_| at_conclusion),
         "report": null,
         "steps": null,
         "cancelled": (!cancelled.is_empty()).then_some(cancelled),
@@ -318,9 +321,16 @@ fn tests(side: &Side, extra: &Extra) -> Value {
             "total": c.total, "red": t.red, "skipped": t.skipped, "flaky": once_each(&t.flaky),
             "skipped_before": c.skipped_before, "at": c.at,
             "full": c.full, "script_changed": c.script_changed, "outcome": c.outcome,
+            "left": left_of(c.left_to.as_deref()),
         }),
         _ => Value::Null,
     }
+}
+
+/// 那次檢查留給 GitHub 跑的關名（`checks.left_to` 的 JSON 字串陣列）；空的、讀不懂都當成沒留（畫面照舊句）。
+fn left_of(raw: Option<&str>) -> Vec<String> {
+    raw.and_then(|r| serde_json::from_str(r).ok())
+        .unwrap_or_default()
 }
 
 /// 同一個測試在挑一部分與全套兩輪都不穩時名單有兩個同名（那種會停下）；畫面數幾個、列幾行，只留一次，跟 `job show` 一樣。

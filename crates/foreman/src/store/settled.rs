@@ -1,0 +1,786 @@
+//! 談定的事去了哪裡（`055_mainline_settled.sql`）：寫回主線（`mainline_settled`），或只管這一件（`settled_to` 的 `why`）。
+//! 是 `apply.rs` 的子模組；`write_settled` 只收寫入那條連線，自己開交易。
+//!
+//! 刻意這樣，改之前先讀：
+//! - 只算使用者說過、分成「定了」的（`said_sorted`，`sorted.rs`）；AI 自己拿的主意不算。原話從那裡接，AI 寫不了。
+//! - 兩張表只加不改。一條 S 去了哪裡看它最後一筆 `settled_to`；要算數，那筆的 `seq` 還得是那條現在的最後一列：
+//!   他改成不要了、還在談、換了內容都會多一列，原本的交代就不算了，要重新交代。
+//! - 一列 `mainline_settled` 不算數有兩種，要分開，混在一起不是主題整個不見，就是他不要的舊定案跑回來：
+//!   - 他改口（`recanted`）：引它的任一筆，`seq` 跟同一條下一次交代的不同（沒有下一次的跟那條現在的最後一列比）。
+//!     之後再怎麼重新交代，這一列都還是他改口。它寫入時換掉的（`over`）、再一路往前換掉的也不會回來
+//!     （`covered`、`now`）；沒被它一路換掉過的不受影響，工作換主線後新主線上別件寫的也一樣。
+//!   - 重寫過（`rewritten`）：沒有他改口，但引它的某一條後面還有下一次交代（`seq` 一樣，是 AI 自己重寫）。
+//!     整列當成沒寫過，被它蓋掉的會回來。
+//!
+//!   一列引好幾條、只動一條，整列都算：那段文字講了好幾件事，其他條也要重新交代。
+//! - 主線不存：讀的時候照寫它的那件往下找（`home`）的 `jobs.stream` 現查，換主線、之後才補上主線都自動對。
+//!   主線空白的只跟同一件（`home` 一樣的）比。
+//! - 核對與寫入同一個函式、同一筆交易（`write_settled`），有一行不合格就整份不存；先把整份寫進表再比，
+//!   AI 重寫自己那一列時舊的那列已經是重寫過，不用寫「（換掉舊的）」。拿掉檢查 `tests/store_settled.rs` 會紅。
+//! - 不加工作的版本號、不寫歷史、不改工作的狀態，理由同 `sorted.rs`；做完、放棄的工作也收。
+//! - 工作換到另一件（併進、重新開啟、改到別天做）時，`sorted.rs` 的 `follow` 叫 `carry` 把每一筆 `settled_to`
+//!   照順序抄到新的那件、指向同一列 `mainline_settled`：主線不多一列，上面兩種不算數照舊逐筆判。
+//!   主線本來空白的那件，補上主線或併進有主線的那件時不問「（換掉舊的）」：那一刻沒有 AI 可以問。
+//!   同主題照他說的時間比，晚說的算數，原有的列在換掉過。
+//!
+//! 這規則在規劃時拿最小原型隨機跑過幾千組操作，`tests/store_settled.rs` 的隨機那支照同樣的方式比。
+
+use super::mainline;
+use crate::store::codes::{code_of, label};
+use crate::store::read::Reader;
+use crate::store::sorted::{self, Entry};
+use crate::store::{JobId, Millis, StoreError};
+use crate::taipei::month_day;
+use foreman_core::said::{SETTLED, plain, sort_name};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// 主題、內容、理由最多幾個字。內容照完成條件一條的上限；理由只要說得出為什麼只管這件。
+/// 只管 AI 用指令寫的；把舊看板定過的事搬進來時不套這幾個上限（那邊最長一條三千多字），由搬的那一步自己定。
+pub const TOPIC_MAX: usize = 40;
+pub const BODY_MAX: usize = 500;
+pub const WHY_MAX: usize = 200;
+/// 照重新開啟、併進往下找最多幾步：鏈不會真的這麼長，只防資料檔被手改成繞圈。
+const HOPS: usize = 20;
+
+/// 要存的一行：哪幾條（`S2` 的 2）去哪裡。`line` 是檔裡第幾行。JSON 長相是指令通道格式的一部分（`inbox/wire.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettledLine {
+    pub line: usize,
+    pub said: Vec<i64>,
+    pub to: SettledGo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SettledGo {
+    /// 寫回主線；`replace` 是寫了「（換掉舊的）」。
+    Main {
+        topic: String,
+        body: String,
+        replace: bool,
+    },
+    /// 只管這件。
+    Here { why: String },
+}
+
+impl SettledLine {
+    /// 這一行寫法哪裡不對；對的是 `None`。讀檔時先問一次，寫入時再問一次（通道可以不經指令送）。
+    pub fn trouble(&self) -> Option<String> {
+        if self.said.is_empty() {
+            return Some("：要寫交代的是哪幾條（S 編號）".to_string());
+        }
+        match &self.to {
+            SettledGo::Main { topic, body, .. } => (too_long(topic, "主題", TOPIC_MAX))
+                .or_else(|| too_long(body, "內容", BODY_MAX))
+                .or_else(|| {
+                    let empty = topic_key(topic).is_empty();
+                    empty.then(|| {
+                        format!("：主題「{topic}」整個在括號裡，比不出是哪個主題，括號拿掉")
+                    })
+                }),
+            SettledGo::Here { why } => too_long(why, "理由", WHY_MAX),
+        }
+    }
+}
+
+fn too_long(text: &str, name: &str, max: usize) -> Option<String> {
+    let n = text.trim().chars().count();
+    if plain(text).trim().is_empty() {
+        Some(format!("：{name}是空的"))
+    } else {
+        (n > max).then(|| format!("：{name}最多 {max} 字，現在 {n} 字"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettledWrite {
+    pub job: JobId,
+    pub lines: Vec<SettledLine>,
+}
+
+/// 存好了：寫回主線幾條、只管這件幾條、算在哪條主線（空白是 `None`）、還有幾條沒交代，
+/// 與這一份動到、存完變成沒有定案的主題。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettledDone {
+    pub main: usize,
+    pub here: usize,
+    pub line: Option<String>,
+    pub left: usize,
+    pub gone: Vec<Gone>,
+}
+
+/// 現在沒有定案、以前有過的主題：最近一次還站得住的那列（都被他改口了才用改口的那列）的全文與哪件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gone {
+    pub topic: String,
+    pub body: String,
+    pub job: String,
+}
+
+/// 主線定過的一件。`said` 是引的那幾句（原話, 他說的時間），舊的在前；`job` 是在哪件談定的；
+/// `olds` 是同主題換掉過的（沒重寫過的才列），新的在前，它們自己的 `olds` 是空的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainFact {
+    pub id: i64,
+    pub topic: String,
+    pub body: String,
+    pub said: Vec<(String, Millis)>,
+    pub job: JobId,
+    pub code: Option<String>,
+    pub at: Millis,
+    pub olds: Vec<MainFact>,
+}
+
+impl MainFact {
+    /// 他說的時間：引的那幾句裡最晚的。
+    pub fn said_at(&self) -> Millis {
+        self.said.iter().map(|(_, at)| *at).max().unwrap_or(self.at)
+    }
+
+    /// 一行看得懂的：「內容（12/29，C1090）」。
+    pub fn shown(&self) -> String {
+        let job = label(self.job, self.code.as_deref());
+        format!("{}（{}，{job}）", self.body, month_day(self.said_at()))
+    }
+}
+
+/// 一件工作談定的事各去了哪裡（`job settled`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettledView {
+    /// 換到別件了：那件的編號，其餘都是空的（去處跟過去了，看那件）。
+    pub moved: Option<String>,
+    /// 「定了」、還沒有算數的去處的。
+    pub left: Vec<Entry>,
+    /// 寫回主線的：哪幾條、寫的那列（`olds` 是空的）、那列算在哪條主線（空白是 `None`）。
+    /// 併進別件前在自己主線寫的，留在原本那條，跟 `line` 不同。
+    pub main: Vec<(Vec<i64>, MainFact, Option<String>)>,
+    /// 只管這件的：哪幾條、理由。
+    pub here: Vec<(Vec<i64>, String)>,
+    pub line: Option<String>,
+    /// 這條主線（主線空白時是這件自己）現在有定案的主題。
+    pub topics: Vec<String>,
+}
+
+/// 比主題用的鍵，跟舊看板 `wf` 的 `fact_key` 同規則：去掉 `**`、`~~`、反引號、結尾的括號註記，
+/// 全形英數換半形，合併空白、不分大小寫。少了完整的 NFKC（只換全形英數與全形空白），不為它多加套件。
+pub fn topic_key(topic: &str) -> String {
+    let half: String = topic
+        .chars()
+        .map(|c| match c {
+            '\u{3000}' => ' ',
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(c) - 0xfee0).unwrap_or(c),
+            c => c,
+        })
+        .collect();
+    let mut s = half.replace("**", "").replace("~~", "").replace('`', "");
+    // 結尾的括號註記一層一層拿掉：「每日數字（2026-10-27，T51）」算「每日數字」。
+    loop {
+        let t = s.trim_end();
+        let Some(open) = t.strip_suffix(')').and_then(|b| b.rfind('(')) else {
+            break;
+        };
+        if t[open + 1..t.len() - 1].contains(')') {
+            break;
+        }
+        s = t[..open].to_string();
+    }
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// 比主題的範圍：有主線的照主線，空白的只跟同一件（`home`）比。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Scope {
+    Line(String),
+    Home(JobId),
+}
+
+/// 一筆交代：哪件的第幾條，交代時那條的最後一列。
+struct Cite {
+    id: i64,
+    job: JobId,
+    n: i64,
+    seq: i64,
+}
+
+fn cites(conn: &Connection, row: i64) -> Result<Vec<Cite>, StoreError> {
+    let sql = "SELECT id, job_id, n, seq FROM settled_to WHERE settled = ?1 ORDER BY id";
+    let mut stmt = conn.prepare(sql)?;
+    let all = stmt.query_map([row], |r| {
+        Ok(Cite {
+            id: r.get(0)?,
+            job: r.get(1)?,
+            n: r.get(2)?,
+            seq: r.get(3)?,
+        })
+    })?;
+    Ok(all.collect::<Result<_, _>>()?)
+}
+
+/// 那一條現在的最後一列。
+fn last_seq(conn: &Connection, job: JobId, n: i64) -> Result<Option<i64>, StoreError> {
+    let sql = "SELECT max(seq) FROM said_sorted WHERE job_id = ?1 AND n = ?2";
+    Ok(conn.query_row(sql, params![job, n], |r| r.get(0))?)
+}
+
+/// 同一條的下一次交代，那時的最後一列。
+fn next_seq(conn: &Connection, c: &Cite) -> Result<Option<i64>, StoreError> {
+    let sql =
+        "SELECT seq FROM settled_to WHERE job_id = ?1 AND n = ?2 AND id > ?3 ORDER BY id LIMIT 1";
+    Ok(conn
+        .query_row(sql, params![c.job, c.n, c.id], |r| r.get(0))
+        .optional()?)
+}
+
+/// 他改口了：引它的某一條在下一次交代之前（沒有下一次的，到現在）多了一列。
+fn recanted(conn: &Connection, row: i64) -> Result<bool, StoreError> {
+    for c in cites(conn, row)? {
+        let after = match next_seq(conn, &c)? {
+            Some(seq) => Some(seq),
+            None => last_seq(conn, c.job, c.n)?,
+        };
+        if after != Some(c.seq) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 引它的某一條後面還有下一次交代。
+fn rewritten(conn: &Connection, row: i64) -> Result<bool, StoreError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM settled_to a JOIN settled_to b \
+           ON b.job_id = a.job_id AND b.n = a.n AND b.id > a.id WHERE a.settled = ?1)";
+    Ok(conn.query_row(sql, [row], |r| r.get(0))?)
+}
+
+/// AI 自己重寫掉的：整列當成沒寫過。
+fn moved(conn: &Connection, row: i64) -> Result<bool, StoreError> {
+    Ok(!recanted(conn, row)? && rewritten(conn, row)?)
+}
+
+fn stands(conn: &Connection, row: i64) -> Result<bool, StoreError> {
+    Ok(!recanted(conn, row)? && !rewritten(conn, row)?)
+}
+
+/// 他說的時間：引的那幾句裡最晚的。
+fn said_at(conn: &Connection, row: i64) -> Result<Millis, StoreError> {
+    let sql = "SELECT coalesce(max(s.said_at), 0) FROM settled_to t \
+         JOIN said_sorted s ON s.job_id = t.job_id AND s.seq = t.seq WHERE t.settled = ?1";
+    Ok(conn.query_row(sql, [row], |r| r.get(0))?)
+}
+
+/// 一列算在哪件的主線：被重新開啟成另一件的換成新的那件；併進別件的，自己主線空白才換成併進的那件。
+pub(in crate::store) fn home(conn: &Connection, job: JobId) -> Result<JobId, StoreError> {
+    let mut at = job;
+    for _ in 0..HOPS {
+        let Some(w) = sorted::went(conn, at)? else {
+            break;
+        };
+        let blank = w.stream.as_deref().is_none_or(|s| s.trim().is_empty());
+        match (w.reopened, w.merged) {
+            (Some(to), _) => at = to,
+            (None, Some(to)) if blank => at = to,
+            _ => break,
+        }
+    }
+    Ok(at)
+}
+
+fn scope_line(scope: &Scope) -> Option<String> {
+    match scope {
+        Scope::Line(name) => Some(name.clone()),
+        Scope::Home(_) => None,
+    }
+}
+
+fn scope_of(conn: &Connection, job: JobId) -> Result<Scope, StoreError> {
+    let home = home(conn, job)?;
+    let sql = "SELECT stream FROM jobs WHERE id = ?1";
+    let stream: Option<Option<String>> = conn.query_row(sql, [home], |r| r.get(0)).optional()?;
+    match stream.flatten().filter(|s| !s.trim().is_empty()) {
+        Some(said) => Ok(Scope::Line(mainline::named(conn, &said)?)),
+        None => Ok(Scope::Home(home)),
+    }
+}
+
+/// 範圍裡的每一列（只看 `key` 的那幾列，`None` 是全部）：（編號, 鍵），照編號。
+fn rows_in(
+    conn: &Connection,
+    scope: &Scope,
+    key: Option<&str>,
+) -> Result<Vec<(i64, String)>, StoreError> {
+    let sql =
+        "SELECT id, job_id, key FROM mainline_settled WHERE ?1 IS NULL OR key = ?1 ORDER BY id";
+    let mut stmt = conn.prepare(sql)?;
+    let all = stmt.query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let all: Vec<(i64, JobId, String)> = all.collect::<Result<_, _>>()?;
+    let mut scopes: BTreeMap<JobId, Scope> = BTreeMap::new();
+    let mut out = Vec::new();
+    for (id, job, key) in all {
+        let here = match scopes.get(&job) {
+            Some(s) => s.clone(),
+            None => scope_of(conn, job)?,
+        };
+        if &here == scope {
+            out.push((id, key));
+        }
+        scopes.insert(job, here);
+    }
+    Ok(out)
+}
+
+/// 範圍裡這個主題沒重寫過的每一列，`skip` 的除外。
+fn past(conn: &Connection, scope: &Scope, key: &str, skip: &[i64]) -> Result<Vec<i64>, StoreError> {
+    let mut out = Vec::new();
+    for (id, _) in rows_in(conn, scope, Some(key))? {
+        if !skip.contains(&id) && !moved(conn, id)? {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+/// 這個主題現在算數的那列；沒有是 `None`。照他說的時間由晚到早看，第一列站得住的就是它。
+/// 被他改口的那列換掉過的（`covered`）先拿掉：他說不要了，不代表要回到舊的；
+/// 但只拿掉它一路換掉過的，蓋不掉之後才寫的；工作換主線之後新主線上別件寫的，沒被它換掉過就不受影響。
+fn now(
+    conn: &Connection,
+    scope: &Scope,
+    key: &str,
+    skip: &[i64],
+) -> Result<Option<i64>, StoreError> {
+    let gone = covered(conn, key, skip)?;
+    let mut rows = Vec::new();
+    for id in past(conn, scope, key, skip)? {
+        if !gone.contains(&id) {
+            rows.push((said_at(conn, id)?, id));
+        }
+    }
+    rows.sort_unstable_by(|a, b| b.cmp(a));
+    for (_, id) in rows {
+        if !recanted(conn, id)? {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+/// 這個主題裡，被他改口的那幾列寫入當下換掉的列，再一路往前追它們換掉的。
+/// 不分現在算在哪條主線：寫的那件之後換了主線，他不要的舊定案也不會在原本那條跑回來。
+fn covered(conn: &Connection, key: &str, skip: &[i64]) -> Result<BTreeSet<i64>, StoreError> {
+    let sql = "SELECT id, over FROM mainline_settled WHERE key = ?1";
+    let mut stmt = conn.prepare(sql)?;
+    let all = stmt.query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let over: BTreeMap<i64, Option<i64>> = all.collect::<Result<_, _>>()?;
+    let mut out = BTreeSet::new();
+    for &id in over.keys() {
+        if skip.contains(&id) || !recanted(conn, id)? {
+            continue;
+        }
+        let mut at = over.get(&id).copied().flatten();
+        while let Some(o) = at {
+            if !out.insert(o) {
+                break;
+            }
+            at = over.get(&o).copied().flatten();
+        }
+    }
+    Ok(out)
+}
+
+/// 一列的內容；`olds` 留空。
+fn fact(conn: &Connection, row: i64) -> Result<MainFact, StoreError> {
+    let sql = "SELECT job_id, topic, body, at FROM mainline_settled WHERE id = ?1";
+    let (job, topic, body, at): (JobId, String, String, Millis) =
+        conn.query_row(sql, [row], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
+    // `follow` 抄過去的那幾筆引的是同一句，只列一次。
+    let sql = "SELECT DISTINCT s.quote, s.said_at FROM settled_to t \
+         JOIN said_sorted s ON s.job_id = t.job_id AND s.seq = t.seq WHERE t.settled = ?1 ORDER BY s.said_at, s.quote";
+    let mut stmt = conn.prepare(sql)?;
+    let said = stmt.query_map([row], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(MainFact {
+        id: row,
+        topic,
+        body,
+        said: said.collect::<Result<_, _>>()?,
+        job,
+        code: code_of(conn, job)?,
+        at,
+        olds: Vec::new(),
+    })
+}
+
+/// 現在沒有定案、以前有過時，要提醒的那列：最近一次還站得住的，都被他改口了才用改口的。
+fn gone(conn: &Connection, scope: &Scope, key: &str) -> Result<Option<MainFact>, StoreError> {
+    if now(conn, scope, key, &[])?.is_some() {
+        return Ok(None);
+    }
+    let mut rows = Vec::new();
+    for id in past(conn, scope, key, &[])? {
+        rows.push((stands(conn, id)?, said_at(conn, id)?, id));
+    }
+    rows.sort_unstable();
+    rows.last().map(|(.., id)| fact(conn, *id)).transpose()
+}
+
+/// 一條現在算數的去處：（寫回主線的那列, 只管這件的理由, 交代的時間）。
+type Place = (Option<i64>, Option<String>, Millis);
+
+/// 沒有、或不算數了是 `None`。
+fn standing(conn: &Connection, job: JobId, n: i64) -> Result<Option<Place>, StoreError> {
+    let sql = "SELECT seq, settled, why, at FROM settled_to WHERE job_id = ?1 AND n = ?2 ORDER BY id DESC LIMIT 1";
+    let last: Option<(i64, Option<i64>, Option<String>, Millis)> = conn
+        .query_row(sql, params![job, n], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .optional()?;
+    let Some((seq, row, why, at)) = last else {
+        return Ok(None);
+    };
+    if last_seq(conn, job, n)? != Some(seq) {
+        return Ok(None);
+    }
+    if let Some(row) = row
+        && !stands(conn, row)?
+    {
+        return Ok(None);
+    }
+    Ok(Some((row, why, at)))
+}
+
+/// 還沒交代的：分成「定了」、沒有算數的去處的，照編號。
+pub(in crate::store) fn left(conn: &Connection, job: JobId) -> Result<Vec<Entry>, StoreError> {
+    let mut out = Vec::new();
+    for e in sorted::entries(conn, job)? {
+        if e.kind == SETTLED && standing(conn, job, e.n)?.is_none() {
+            out.push(e);
+        }
+    }
+    Ok(out)
+}
+
+/// 範圍裡現在有定案的每一件，新的在前；`olds` 照填。
+fn facts_in(conn: &Connection, scope: &Scope) -> Result<Vec<MainFact>, StoreError> {
+    let keys: BTreeSet<String> = rows_in(conn, scope, None)?
+        .into_iter()
+        .map(|(_, k)| k)
+        .collect();
+    let mut out = Vec::new();
+    for key in keys {
+        let Some(top) = now(conn, scope, &key, &[])? else {
+            continue;
+        };
+        let mut f = fact(conn, top)?;
+        for id in past(conn, scope, &key, &[top])? {
+            f.olds.push(fact(conn, id)?);
+        }
+        f.olds
+            .sort_by_key(|o| std::cmp::Reverse((o.said_at(), o.id)));
+        out.push(f);
+    }
+    out.sort_by_key(|f| std::cmp::Reverse((f.said_at(), f.id)));
+    Ok(out)
+}
+
+/// 工作換到另一件時，把舊的那件交代過的每一筆照順序抄到新的那件（`sorted.rs` 的 `follow` 叫）。
+/// `last` 是第幾條要加的位移、`seqs` 是舊的每一列抄成新的哪一列，都跟 `follow` 抄分好的那份同一套。
+/// 指向主線同一列、理由與時間照抄：同一條看最後一筆、AI 重寫過、只管這件照（時間, 理由）分組，在新的那件判出來都一樣。
+/// 對不到新列的不抄（交代時那列一定在，不該發生）：那條在新的那件列成還沒交代，寧可多擋、不錯列成交代過。
+pub(in crate::store) fn carry(
+    conn: &Connection,
+    (old, new): (JobId, JobId),
+    last: i64,
+    seqs: &BTreeMap<i64, i64>,
+) -> Result<(), StoreError> {
+    let sql = "SELECT n, seq, settled, why, at FROM settled_to WHERE job_id = ?1 ORDER BY id";
+    let mut stmt = conn.prepare(sql)?;
+    let all = stmt.query_map([old], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    })?;
+    type Row = (i64, i64, Option<i64>, Option<String>, Millis);
+    let all: Vec<Row> = all.collect::<Result<_, _>>()?;
+    let sql =
+        "INSERT INTO settled_to (job_id, n, seq, settled, why, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+    for (n, seq, row, why, at) in all {
+        if let Some(to) = seqs.get(&seq) {
+            conn.execute(sql, params![new, n + last, to, row, why, at])?;
+        }
+    }
+    Ok(())
+}
+
+/// 一行不收：第幾行、為什麼；整份都不存（字見 `StoreError::SaidRefused`）。
+fn refuse<T>(line: usize, why: String) -> Result<T, StoreError> {
+    Err(StoreError::SaidRefused { line, why })
+}
+
+/// 核對並存下一份交代。檢查與寫入都在這一筆交易裡、由這支依序叫（檔頭）：
+/// 先逐行核對、再整份寫進去、再拿新寫的跟其餘的比並記下換掉了哪列，有一處不收就整筆不 commit。
+pub(in crate::store) fn write_settled(
+    conn: &mut Connection,
+    now_ms: Millis,
+    w: &SettledWrite,
+) -> Result<SettledDone, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let job = w.job;
+    if sorted::went(&tx, job)?.is_none() {
+        return Err(StoreError::NoSuchJob(job));
+    }
+    let first = w.lines.first().map_or(1, |l| l.line);
+    if let Some(to) = sorted::moved_to(&tx, job)? {
+        let to = label(to, code_of(&tx, to)?.as_deref());
+        return refuse(
+            first,
+            format!("：這件已經換成 {to}，交代過的都跟過去了；還沒交代的在那件交代"),
+        );
+    }
+    if w.lines.is_empty() {
+        return refuse(1, "：這份是空的，沒有東西可以交代".to_string());
+    }
+    let scope = scope_of(&tx, job)?;
+    let touched = check_lines(&tx, job, &w.lines)?;
+    let put = insert_lines(&tx, job, now_ms, &w.lines)?;
+    cover_older(&tx, &scope, &put.new)?;
+    let lost = topics_left_empty(&tx, &scope, &touched)?;
+    let left = left(&tx, job)?.len();
+    tx.commit()?;
+    Ok(SettledDone {
+        main: put.main,
+        here: put.here,
+        line: scope_line(&scope),
+        left,
+        gone: lost,
+    })
+}
+
+/// 逐行核對：引的每條要是這件現在「定了」的、一份裡不重複、同主題寫成同一行。
+/// 回這一份動到的主題（新寫的，與這次重寫掉的那幾列的），存完要看它們有沒有變成沒定案。
+fn check_lines(
+    conn: &Connection,
+    job: JobId,
+    lines: &[SettledLine],
+) -> Result<BTreeSet<String>, StoreError> {
+    let entries = sorted::entries(conn, job)?;
+    let mut touched: BTreeSet<String> = BTreeSet::new();
+    let (mut ns, mut keys) = (BTreeSet::new(), BTreeMap::new());
+    for l in lines {
+        let no = |why: String| refuse(l.line, why);
+        if let Some(why) = l.trouble() {
+            return no(why);
+        }
+        for n in &l.said {
+            let Some(e) = entries.iter().find(|e| e.n == *n) else {
+                return no(format!("：沒有 S{n} 這一條"));
+            };
+            if e.kind != SETTLED {
+                let was = sort_name(&e.kind);
+                return no(format!("：S{n} 現在是{was}，只有定了的要交代"));
+            }
+            if !ns.insert(*n) {
+                return no(format!("：S{n} 在這份裡寫了兩次，一條只交代一次"));
+            }
+            let sql = "SELECT m.key FROM settled_to t JOIN mainline_settled m ON m.id = t.settled \
+                 WHERE t.job_id = ?1 AND t.n = ?2 ORDER BY t.id DESC LIMIT 1";
+            let was: Option<String> = conn
+                .query_row(sql, params![job, n], |r| r.get(0))
+                .optional()?;
+            touched.extend(was);
+        }
+        if let SettledGo::Main { topic, .. } = &l.to {
+            let key = topic_key(topic);
+            if let Some(other) = keys.insert(key.clone(), l.line) {
+                return no(format!("：跟第 {other} 行是同一個主題，寫成同一行"));
+            }
+            touched.insert(key);
+        }
+    }
+    Ok(touched)
+}
+
+/// 整份寫進去之後：新寫回主線的每一列（列號與它那一行），寫回幾條、只管這件幾條。
+struct Inserted<'a> {
+    new: Vec<(i64, &'a SettledLine)>,
+    main: usize,
+    here: usize,
+}
+
+/// 把整份寫進去：寫回主線的一行一列，每條引到的話記它交代到哪。
+fn insert_lines<'a>(
+    conn: &Connection,
+    job: JobId,
+    now_ms: Millis,
+    lines: &'a [SettledLine],
+) -> Result<Inserted<'a>, StoreError> {
+    let mut put = Inserted {
+        new: Vec::new(),
+        main: 0,
+        here: 0,
+    };
+    for l in lines {
+        let (row, why) = match &l.to {
+            SettledGo::Main { topic, body, .. } => {
+                let sql = "INSERT INTO mainline_settled (job_id, topic, key, body, at) VALUES (?1, ?2, ?3, ?4, ?5)";
+                let (topic, body) = (topic.trim(), body.trim());
+                conn.execute(sql, params![job, topic, topic_key(topic), body, now_ms])?;
+                put.main += 1;
+                (Some(conn.last_insert_rowid()), None)
+            }
+            SettledGo::Here { why } => {
+                put.here += 1;
+                (None, Some(why.trim()))
+            }
+        };
+        for n in &l.said {
+            let seq = last_seq(conn, job, *n)?;
+            let sql = "INSERT INTO settled_to (job_id, n, seq, settled, why, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+            conn.execute(sql, params![job, n, seq, row, why, now_ms])?;
+        }
+        if let Some(row) = row {
+            put.new.push((row, l));
+        }
+    }
+    Ok(put)
+}
+
+/// 拿新寫的每一列跟這份以外的比：同主題已有定案要寫「（換掉舊的）」、不能拿較早說的換較晚說的、
+/// 寫了換掉卻沒有那個主題多半是打錯。收的話把換掉的那列記進 `over`，他之後改口時只讓它失效（`covered`）。
+fn cover_older(
+    conn: &Connection,
+    scope: &Scope,
+    new: &[(i64, &SettledLine)],
+) -> Result<(), StoreError> {
+    let skip: Vec<i64> = new.iter().map(|(row, _)| *row).collect();
+    let place = match scope {
+        Scope::Line(name) => format!("主線「{name}」"),
+        Scope::Home(_) => "這件".to_string(),
+    };
+    for (row, l) in new {
+        let SettledGo::Main { topic, replace, .. } = &l.to else {
+            continue;
+        };
+        let key = topic_key(topic);
+        let old = now(conn, scope, &key, &skip)?;
+        match old {
+            Some(old) if !replace => {
+                let old = fact(conn, old)?;
+                return refuse(
+                    l.line,
+                    format!(
+                        "：{place}已經有「{}」：{}。要換掉就寫成「寫回主線「{}」（換掉舊的）：…」，還算數的部分自己抄進去；不是同一件事就換個主題",
+                        old.topic,
+                        old.shown(),
+                        topic.trim()
+                    ),
+                );
+            }
+            Some(old) if said_at(conn, *row)? < said_at(conn, old)? => {
+                let old = fact(conn, old)?;
+                let by = label(old.job, old.code.as_deref());
+                return refuse(
+                    l.line,
+                    format!(
+                        "：{place}的「{}」是他後來在 {by} 改的：{}。這幾條改寫成只管這件，理由寫「{by} 後來改過了」",
+                        old.topic,
+                        old.shown()
+                    ),
+                );
+            }
+            None if *replace && past(conn, scope, &key, &skip)?.is_empty() => {
+                return refuse(
+                    l.line,
+                    format!(
+                        "：{place}沒有「{topic}」這個主題，不用寫「（換掉舊的）」；多半是主題打錯"
+                    ),
+                );
+            }
+            _ => {}
+        }
+        if let Some(old) = old {
+            let sql = "UPDATE mainline_settled SET over = ?1 WHERE id = ?2";
+            conn.execute(sql, params![old, row])?;
+        }
+    }
+    Ok(())
+}
+
+/// 這一份動到的主題裡，存完變成沒有定案的，帶出舊的全文。
+fn topics_left_empty(
+    conn: &Connection,
+    scope: &Scope,
+    touched: &BTreeSet<String>,
+) -> Result<Vec<Gone>, StoreError> {
+    let mut lost = Vec::new();
+    for key in touched {
+        if let Some(f) = gone(conn, scope, key)? {
+            let job = label(f.job, f.code.as_deref());
+            lost.push(Gone {
+                topic: f.topic,
+                body: f.body,
+                job,
+            });
+        }
+    }
+    Ok(lost)
+}
+
+impl Reader {
+    /// 一條主線現在定過的事，新的在前（舊名字、舊代號也認）。〔定過的事〕與審計畫時逐條對都讀這支。
+    pub fn settled_in(&self, mainline: &str) -> Result<Vec<MainFact>, StoreError> {
+        let conn = self.conn();
+        facts_in(conn, &Scope::Line(mainline::named(conn, mainline)?))
+    }
+
+    /// 還沒交代的：分成「定了」、沒有算數的去處的。
+    pub fn settled_left(&self, job: JobId) -> Result<Vec<Entry>, StoreError> {
+        left(self.conn(), job)
+    }
+
+    /// 一件工作談定的事各去了哪裡。
+    pub fn settled_of(&self, job: JobId) -> Result<SettledView, StoreError> {
+        let conn = self.conn();
+        let mut view = SettledView {
+            moved: None,
+            left: Vec::new(),
+            main: Vec::new(),
+            here: Vec::new(),
+            line: None,
+            topics: Vec::new(),
+        };
+        if let Some(to) = sorted::moved_to(conn, job)? {
+            view.moved = Some(label(to, code_of(conn, to)?.as_deref()));
+            return Ok(view);
+        }
+        let (mut main, mut here) = (BTreeMap::new(), BTreeMap::new());
+        for e in sorted::entries(conn, job)? {
+            if e.kind != SETTLED {
+                continue;
+            }
+            match standing(conn, job, e.n)? {
+                None => view.left.push(e),
+                Some((Some(row), ..)) => main.entry(row).or_insert_with(Vec::new).push(e.n),
+                Some((None, why, at)) => {
+                    let why = why.unwrap_or_default();
+                    here.entry((at, why)).or_insert_with(Vec::new).push(e.n)
+                }
+            }
+        }
+        for (row, ns) in main {
+            let f = fact(conn, row)?;
+            let line = scope_line(&scope_of(conn, f.job)?);
+            view.main.push((ns, f, line));
+        }
+        view.here = here.into_iter().map(|((_, why), ns)| (ns, why)).collect();
+        let scope = scope_of(conn, job)?;
+        view.line = scope_line(&scope);
+        let facts = facts_in(conn, &scope)?;
+        view.topics = facts.into_iter().map(|f| f.topic).collect();
+        Ok(view)
+    }
+}

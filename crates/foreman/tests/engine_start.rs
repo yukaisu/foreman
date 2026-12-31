@@ -99,6 +99,7 @@ fn timed_out_after(minutes: u32, run: u64) -> Status {
         run,
         why: Why::Broken {
             reason: format!("做超過時限 {minutes} 分鐘"),
+            doubt: None,
         },
     }
 }
@@ -345,7 +346,7 @@ fn program_step_failing_across_rounds_times_out() {
         crash,
     };
     let mut e = Engine::new(
-        h.clone(),
+        h,
         Reader::open(&db).unwrap(),
         ScriptHand::default(),
         outside,
@@ -395,7 +396,7 @@ fn stops_at(
         if !r.timed_out.is_empty() {
             return match status(&db, job) {
                 Status::WaitingYou {
-                    why: Why::Broken { reason },
+                    why: Why::Broken { reason, .. },
                     ..
                 } => (at, reason),
                 other => panic!("{other:?}"),
@@ -465,7 +466,7 @@ fn a_change_of_crowd_is_reported_once_and_unknown_is_not_crowded() {
         (crowded(60), false),
         (unknown.clone(), true),
         (Load::Free, true),
-        (unknown.clone(), true),
+        (unknown, true),
     ];
     for (i, (load, told)) in (0..).zip(steps) {
         *now.lock().unwrap() = load.clone();
@@ -568,7 +569,7 @@ fn a_start_that_can_never_succeed_is_reported_once_and_not_resent() {
     }
     let applies = Rc::new(Cell::new(0));
     let store = Counting {
-        inner: h.clone(),
+        inner: h,
         applies: Rc::clone(&applies),
     };
     let mut e = Engine::new(
@@ -626,7 +627,7 @@ fn a_timeout_that_can_never_be_sent_is_reported_once_and_not_resent() {
     let applies = Rc::new(Cell::new(0));
     let mut e = Engine::new(
         Counting {
-            inner: h.clone(),
+            inner: h,
             applies: Rc::clone(&applies),
         },
         Reader::open(&db).unwrap(),

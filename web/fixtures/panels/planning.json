@@ -3,7 +3,7 @@
   "scenario": "planning",
   "jobs": {
     "418": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": {"text":"# 書目頁的作者連結改成可點\n\n作者名字改成連結，點了到作者頁；兩個作者各自一個連結。\n","sha":"b81c2e04"},
@@ -19,7 +19,7 @@
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "421": {
-      "summary": {"want":"量一次首頁從打開到看得到書卡要多久，當之後改版的基準。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"量一次首頁從打開到看得到書卡要多久，當之後改版的基準。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -35,7 +35,7 @@
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "424": {
-      "summary": {"want":"書單頁可以照書名、加入日期排序。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"書單頁可以照書名、加入日期排序。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -51,7 +51,7 @@
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "440": {
-      "summary": {"want":"會員登入不用密碼，改成寄一個登入連結到信箱。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"會員登入不用密碼，改成寄一個登入連結到信箱。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -67,7 +67,7 @@
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "441": {
-      "summary": {"want":"書目頁底下列出相似的書。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"書目頁底下列出相似的書。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -83,7 +83,7 @@
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "442": {
-      "summary": {"want":"影像辨識改用顯卡跑，一張照片從 2 秒降到 0.3 秒。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"影像辨識改用顯卡跑，一張照片從 2 秒降到 0.3 秒。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -99,7 +99,7 @@
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "445": {
-      "summary": {"want":"書的庫存剩一本時通知採購。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"書的庫存剩一本時通知採購。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -115,7 +115,7 @@
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "446": {
-      "summary": {"want":"後台可以匯出每月銷售報表。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"後台可以匯出每月銷售報表。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -131,7 +131,7 @@
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "447": {
-      "summary": {"want":"過期的優惠碼從資料表清掉。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"過期的優惠碼從資料表清掉。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -147,7 +147,7 @@
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "470": {
-      "summary": {"want":"量測腳本一次吃好幾支影片，報告逐支列出時間。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"量測腳本一次吃好幾支影片，報告逐支列出時間。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -163,7 +163,7 @@
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "471": {
-      "summary": {"want":"通知改成一天彙整一次寄出，不再每件寄一封。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"通知改成一天彙整一次寄出，不再每件寄一封。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -179,7 +179,7 @@
       "judged": null, "denied": null, "ci_files": null, "paused_work": null
     },
     "472": {
-      "summary": {"want":"搜尋紀錄只留 30 天，過期的每天自動刪掉。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"搜尋紀錄只留 30 天，過期的每天自動刪掉。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": {"text":"# 搜尋紀錄保留 30 天\n\n每天凌晨刪掉 30 天前的搜尋紀錄；刪之前先數一次筆數寫進日誌。\n","sha":"5c1e7a90"},

@@ -9,7 +9,7 @@
 //! 「拒絕時工作沒動」不在這裡測：`decide` 只拿得到 `&Job`、拒絕時不回新的一份，這件事由簽名保證。
 //! 保護不到：存資料、計時、真的叫 AI 或開子工作（之後的線）；一長串亂序事件下的不變量在
 //! `decide_random.rs`。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::criteria::Report;
 use foreman_core::decide::{
@@ -960,7 +960,7 @@ fn merged(tail: &str) -> W {
 }
 
 /// 合併後的格子做不完，按跳過：記一筆、往下一格走，那格的不見次數歸零。三個條件缺一個都不收：
-/// 停的是 AI 或程式格子、程式已經合併（停在合併那格不算；不改檔的表停在交剩下的事那格也算）、後面有收尾那關。
+/// 停的是 AI 或程式格子、程式已經合併（停在合併那格不算）、後面有收尾那關。
 fn s_skip_after_merge() {
     let end = "[[step]]\nid = \"w\"\nkind = \"gate\"\ntitle = \"收尾\"\nask = \"wrap_up\"\n";
     // 交接沒做完、AI 自己說不過，都收；停在下一格等走。
@@ -1032,6 +1032,25 @@ fn s_skip_after_merge() {
             w.ok(Event::SkipAfterMerge { run });
         }
     }
+    // 帶種類的一樣，看種類不看字：說還沒合併就不收，問不到照收。
+    for doubt in [MergeDoubt::NotMerged, MergeDoubt::Unseen] {
+        let mut w = merged(end);
+        w.through(&["m", "h"]);
+        w.go("c");
+        let run = w.run();
+        w.ok(Event::Unmerged {
+            run,
+            reason: "字換過了".to_string(),
+            doubt,
+        });
+        let run = w.run();
+        assert_eq!(merge_doubt(&w.job.status), Some(doubt));
+        if doubt == MergeDoubt::NotMerged {
+            assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
+        } else {
+            w.ok(Event::SkipAfterMerge { run });
+        }
+    }
     // 後面沒有收尾那關（舊版步驟表）：留下的剩事沒有地方處理，不收。
     let mut w = merged("");
     w.through(&["m"]);
@@ -1040,29 +1059,27 @@ fn s_skip_after_merge() {
     let run = w.run();
     assert!(!can_skip(&w.t, &w.job));
     assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
-    // 討論與量測（不收 AI 改的檔）沒有合併這回事：停在交剩下的事那格就收；停在別格、改程式又沒合併的照舊不收。
-    for (no_changes, stop, can) in [(true, "h", true), (true, "a", false), (false, "h", false)] {
+    // 後面有看結論那一關：交結論那格跳過了就沒有東西可看，不收；同一張表拿掉那一關就收。
+    for see in [true, false] {
+        let gate = "[[step]]\nid = \"s\"\nkind = \"gate\"\ntitle = \"看結論\"\nask = \"conclusion\"\nreject_to = \"h\"\n";
         let t = parse(&format!(
-            "format = 11\nname = \"t\"\ntitle = \"沒有合併\"\nno_changes = {no_changes}\n{}{}{end}",
-            "[[step]]\nid = \"a\"\nkind = \"ai\"\nprompt = \"a.md\"\n",
-            "[[step]]\nid = \"h\"\nkind = \"ai\"\nprompt = \"h.md\"\ngives = [\"leftovers\"]\n",
+            "format = 17\nname = \"t\"\ntitle = \"合併後寫結論\"\n{}{}{}{end}",
+            "[[step]]\nid = \"m\"\nkind = \"program\"\naction = \"merge\"\n",
+            "[[step]]\nid = \"h\"\nkind = \"ai\"\nprompt = \"h.md\"\ngives = [\"handoff\", \"leftovers\"]\n",
+            if see { gate } else { "" },
         ))
         .unwrap();
         let mut w = W::new(t, &[]);
         w.start();
-        if stop == "h" {
-            w.through(&["a"]);
-        }
-        w.go(stop);
+        w.through(&["m"]);
+        w.go("h");
         w.broke("逾時");
         let run = w.run();
-        assert_eq!(can_skip(&w.t, &w.job), can, "{no_changes} {stop}");
-        if can {
-            let step = w.idx(stop);
-            w.ok(Event::SkipAfterMerge { run });
-            assert_eq!(w.job.status, Status::Ready { step: step + 1 });
-        } else {
+        assert_eq!(can_skip(&w.t, &w.job), !see);
+        if see {
             assert_eq!(w.no(Event::SkipAfterMerge { run }), Refusal::NotNow);
+        } else {
+            w.ok(Event::SkipAfterMerge { run });
         }
     }
     // 停在開子工作那格（子工作開不成）：不是 AI 或程式格子，不收。
@@ -1922,8 +1939,8 @@ fn s_table_broken() {
     let mut job = new_job(&t, BTreeMap::new()).unwrap();
     job.status = Status::Ready { step: 99 };
     let mut w = W {
-        t: t.clone(),
-        job: job.clone(),
+        t,
+        job,
         notes: vec![],
         effects: vec![],
     };
@@ -2854,4 +2871,43 @@ fn wake_rules_hold_over_shuffled_events() {
         }
     }
     assert!(woken > 2_000 && stale > 2_000, "{woken} {stale}");
+}
+
+/// 停下的原因帶種類時只看種類，字換掉、字寫成另一種都不影響；舊紀錄沒有種類，照原本那兩句開頭認。
+#[test]
+fn merge_doubt_reads_the_kind_and_old_records_by_their_words() {
+    use MergeDoubt::{NotMerged, Unseen};
+    let not_merged = "GitHub 上還沒合併：PR 還開著";
+    let unseen = "問不到 GitHub 合併了沒：沒登入";
+    for (reason, doubt, want) in [
+        ("字換過了", Some(NotMerged), Some(NotMerged)),
+        ("字換過了", Some(Unseen), Some(Unseen)),
+        (unseen, Some(NotMerged), Some(NotMerged)),
+        (not_merged, Some(Unseen), Some(Unseen)),
+        (not_merged, None, Some(NotMerged)),
+        (unseen, None, Some(Unseen)),
+        ("逾時", None, None),
+        // 舊紀錄只認開頭：別的原因裡剛好提到這句的不算。
+        ("先查過：GitHub 上還沒合併", None, None),
+    ] {
+        let why = Why::Broken {
+            reason: reason.to_string(),
+            doubt,
+        };
+        let status = Status::WaitingYou {
+            step: 0,
+            run: 1,
+            why,
+        };
+        assert_eq!(merge_doubt(&status), want, "{reason} {doubt:?}");
+    }
+    // 不是停在沒做完的，字一樣也不算。
+    let failed = Status::WaitingYou {
+        step: 0,
+        run: 1,
+        why: Why::Failed {
+            reason: not_merged.to_string(),
+        },
+    };
+    assert_eq!(merge_doubt(&failed), None);
 }

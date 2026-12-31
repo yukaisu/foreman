@@ -149,7 +149,7 @@ fn t1_dropping_writes_state_place_and_reason_together() {
             reason: "不做了".into(),
             merged_into: None,
             from,
-            was: was.clone(),
+            was,
         };
         assert_eq!(
             tail,
@@ -639,18 +639,18 @@ fn t8_every_kind_of_drop_queues_the_cleanup_in_the_same_write() {
     )
     .unwrap();
     let seen = version_of(&conn, dropped);
-    h.edit_job(foreman::store::EditAct {
-        job: dropped,
-        edit: foreman::store::Edit::Title(Words::new("新標題").unwrap()),
-        actor: Actor::Cli { seen },
-    })
+    h.edit_job(foreman::store::EditAct::new(
+        dropped,
+        foreman::store::Edit::Title(Words::new("新標題").unwrap()),
+        Actor::Cli { seen },
+    ))
     .unwrap();
     let seen = version_of(&conn, dropped);
-    h.edit_job(foreman::store::EditAct {
-        job: dropped,
-        edit: foreman::store::Edit::Stream(Some(Words::new("主線").unwrap())),
-        actor: Actor::Cli { seen },
-    })
+    h.edit_job(foreman::store::EditAct::new(
+        dropped,
+        foreman::store::Edit::Stream(Some(Words::new("主線").unwrap())),
+        Actor::Cli { seen },
+    ))
     .unwrap();
     assert_eq!(
         tidy_of(&conn, dropped),

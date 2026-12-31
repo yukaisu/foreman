@@ -291,6 +291,10 @@ fn two_browsers_with_the_same_code_get_one_key() {
     for _ in 0..5 {
         let code = s.code();
         let got: Vec<Value> = std::thread::scope(|t| {
+            #[expect(
+                clippy::needless_collect,
+                reason = "先全部開起來再一起等；拿掉 collect 會變成一條做完才開下一條"
+            )]
             let all: Vec<_> = (0..4).map(|_| t.spawn(|| pair(at, &code))).collect();
             all.into_iter().map(|h| h.join().unwrap()).collect()
         });

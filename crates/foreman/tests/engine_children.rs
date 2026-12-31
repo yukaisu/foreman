@@ -33,8 +33,8 @@ use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said, SaidLeftover};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Act, Actor, By, JobId, JobRow, Move, NewJob, OpenChildren, Opened, Opening, Read, Shelf,
-    StoreError, Words,
+    Act, Actor, By, JobId, JobRow, MainlineSet, Move, NewJob, OpenChildren, Opened, Opening, Read,
+    Shelf, StoreError, Words,
 };
 use foreman_core::decide::{Event, Note, Refusal, Status, Why};
 use foreman_core::snapshot::freeze;
@@ -291,7 +291,7 @@ fn run_all(e: &mut TestEngine, db: &Path, from: i64) -> i64 {
 fn broken_reason(db: &Path, job: JobId) -> String {
     match status(db, job) {
         Status::WaitingYou {
-            why: Why::Broken { reason },
+            why: Why::Broken { reason, .. },
             ..
         } => reason,
         other => panic!("工作 {job} 應該停在沒做完，拿到 {other:?}"),
@@ -513,6 +513,29 @@ fn the_same_open_sent_twice_opens_once() {
     );
 }
 
+/// 認不出子工作掛哪條主線：一件都不開，大工作停下講原因，不會放著沒人知道卡在哪。
+#[test]
+fn children_without_a_mainline_stop_the_parent() {
+    let (db, writer) = setup("children-line");
+    let h = writer.handle();
+    let two = list(&[("prog2", "子一"), ("prog2", "子二")]);
+    let job = h.open_job(big("大工作", &two)).unwrap();
+    let act = MainlineSet {
+        name: Words::new("書店線").unwrap(),
+        projects: Vec::new(),
+        olds: Vec::new(),
+    };
+    h.set_mainline(act).unwrap();
+    let mut e = live(&db, &writer);
+    for round in 0..6 {
+        say(round, &e.tick(at(round)).unwrap());
+    }
+    let project = row(&db, job).project;
+    let want = format!("子工作開不成：專案「{project}」還沒對到主線");
+    assert_eq!(broken_reason(&db, job), want);
+    assert!(kids(&db, job).is_empty());
+}
+
 /// 大工作 1 開三件：prog2（很快做完）、ai1（一直在跑）、mid（再開兩件 ai1 孫工作）。巡到孫工作開出來。
 fn three_levels(db: &Path, writer: &Writer) -> (JobId, Vec<JobId>) {
     let h = writer.handle();
@@ -615,6 +638,8 @@ fn a_child_with_leftovers_is_not_dropped_with_its_parent() {
         block: None,
         block_why: None,
         join_block: None,
+        same_as: None,
+        other_project: None,
     };
     let failed = Event::Failed {
         run,

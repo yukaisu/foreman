@@ -3,7 +3,7 @@
 //! 就是被砍造成的停下（不超過該做完件數的 1%）；同一件對外的事最多做一次；同一件工作沒有同時兩個 AI、
 //! 兩個工人；工人沒被砍過的 AI 格子，換新版前後都不重做；每次換新版都接回還在跑的工人。
 //!
-//! 兩支：`swap_and_kill_small`（100 件，每次都跑）與 `swap_and_kill_thousand`（1,000 件，`#[ignore]`）。
+//! 兩支：`swap_and_kill_small`（100 件，平常就會跑）與 `swap_and_kill_thousand`（1,000 件，`#[ignore]`）。
 //! 千件版不在 GitHub 上跑：本機要幾分鐘，GitHub 的機器跑不跑得動沒量過；要換掉巡查、工人、資料檔
 //! 的寫法，或一個大階段做完時，在本機手動跑一次：
 //! `cargo build --locked -p foreman --example foreman-next` 之後
@@ -43,7 +43,7 @@
 //! 保護不到：控制程式裝成常駐服務時的換新版（這裡直接起 `foreman run`）；真的 Claude Code；
 //! 剛好砍在資料檔改版寫到一半（在 `migrate_kill.rs`）；控制程式被強制砍在一輪中間時，那一輪不會印「慢：」，
 //! 越長的輪越容易漏，靠客氣停下那幾支的最長值與系統服務變慢時的驗收補。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 mod kill_common;
 mod store_common;
@@ -226,7 +226,7 @@ struct Scale {
     end_limit: Duration,
 }
 
-/// 縮小版：每張 PR 都跑。動作 30 個左右，本機約 45 秒。
+/// 縮小版：改到有關的程式時，合併前就跑。動作 30 個左右，本機約 45 秒。
 /// 數量是千件版的十分之一；不連砍（被砍造成的停下要是 0 件），所以隨機砍工人避開已經砍過 3 次的工作。
 /// 等工作結束 2 分鐘，跟 tests/run_and_worker_kill.rs 一樣。
 const SMALL: Scale = Scale {
@@ -828,7 +828,9 @@ fn classify(
 
 /// 一支測試整串跑完：開工作、照動作串砍與換新版、等到每件結束，先印結果表再斷言。
 fn drive(scale: &Scale) {
-    let _one_at_a_time = STEPS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _one_at_a_time = STEPS_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     set_steps(MIGRATIONS);
     let seed = seed();
     println!(

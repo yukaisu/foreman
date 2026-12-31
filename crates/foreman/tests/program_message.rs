@@ -115,6 +115,8 @@ fn order() -> ProgramOrder {
                     script_changed: false,
                     re_registered: true,
                     at: 1400,
+                    left: Vec::new(),
+                    picked: false,
                 }),
                 // 舊的派工單沒有這一欄（`ORDER` 也沒寫），照讀。
                 local_red: None,
@@ -122,6 +124,8 @@ fn order() -> ProgramOrder {
                 poll_ms: Some(10),
                 no_checks_ms: Some(50),
                 errors_ms: None,
+                waiting: None,
+                left: Vec::new(),
             }),
         }),
         outbound: Some(foreman::outbound::OutboundSpec {
@@ -133,6 +137,7 @@ fn order() -> ProgramOrder {
         decoy: Some(PathBuf::from("/d/foreman.db-claude/decoy-gh")),
         path_prepend: None,
         said_title: None,
+        checks_lock: None,
         dir: None,
         watch: None,
     }
@@ -236,6 +241,7 @@ fn finishes_have_fixed_text_and_read_back() {
         head: "abc".to_string(),
         full: true,
         script_changed: true,
+        left: None,
     };
     let rows = [
         (
@@ -248,12 +254,16 @@ fn finishes_have_fixed_text_and_read_back() {
             r#"{"format":1,"run":3,"outcome":{"kind":"passed","facts":{"lines":12}}}"#,
         ),
         (
-            ProgramOutcome::Broken { reason: reason() },
+            ProgramOutcome::Broken {
+                reason: reason(),
+                doubt: None,
+            },
             Some(CheckReport {
                 format: 1,
                 total: 2,
                 red: Vec::new(),
                 skipped: Vec::new(),
+                left: Vec::new(),
             }),
             Some(facts),
             r#"{"format":1,"run":3,"outcome":{"kind":"broken","reason":"少了權限"},"report":{"format":1,"total":2,"red":[],"skipped":[]},"checks":{"place":"local","outcome":"stopped","flaky":["a","a"],"first_red":"a 紅了","head":"abc","full":true,"script_changed":true}}"#,
@@ -268,12 +278,16 @@ fn finishes_have_fixed_text_and_read_back() {
                 total: 2,
                 red: vec!["a".to_string()],
                 skipped: Vec::new(),
+                left: Vec::new(),
             }),
             None,
             r#"{"format":1,"run":3,"outcome":{"kind":"failed","reason":"少了權限"},"report":{"format":1,"total":2,"red":["a"],"skipped":[]}}"#,
         ),
         (
-            ProgramOutcome::Broken { reason: reason() },
+            ProgramOutcome::Broken {
+                reason: reason(),
+                doubt: None,
+            },
             None,
             None,
             r#"{"format":1,"run":3,"outcome":{"kind":"broken","reason":"少了權限"}}"#,
@@ -370,6 +384,7 @@ fn finishes_have_fixed_text_and_read_back() {
             ci: None,
             changed: None,
             compared: false,
+            judged: None,
         };
         write_finish(&dir, &want).unwrap();
         assert_eq!(
@@ -455,4 +470,30 @@ fn files_do_not_collide_with_the_workers() {
     let names = [ORDER_FILE, RESULT_FILE, WORKER_ORDER, WORKER_RESULT];
     let unique: std::collections::BTreeSet<_> = names.iter().collect();
     assert_eq!(unique.len(), names.len(), "{names:?}");
+}
+
+/// 等檢查那格要回答的完成條件（派工單）與回答（結果）：寫了讀得回來；沒有的舊檔照讀（上面每一列都沒有）。
+#[test]
+fn the_answered_criteria_read_back() {
+    let dir = temp_dir("program-judged");
+    let text = r#"{"format":1,"run":3,"outcome":{"kind":"passed"},"judged":{"version":2,"checks":[{"verdict":"met","evidence":"看了"},{"verdict":"met","evidence":"檢查全過。","by_checks":{"rest":"沒有其餘部分","runs":[{"command":"cargo test","place":"github","at":"ci.yml:12"}]}}]}}"#;
+    std::fs::write(dir.join(RESULT_FILE), text).unwrap();
+    let got = read_finish(&dir).unwrap().unwrap();
+    let judged = got.judged.clone().unwrap();
+    assert_eq!((judged.version, judged.checks.len()), (2, 2));
+    assert!(judged.checks[0].by_checks.is_none());
+    std::fs::remove_file(dir.join(RESULT_FILE)).unwrap();
+    write_finish(&dir, &got).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join(RESULT_FILE)).unwrap(),
+        text
+    );
+
+    let mut o = order();
+    let Some(github) = o.workspace.as_mut().and_then(|w| w.github.as_mut()) else {
+        panic!("樣本要有 GitHub 那段");
+    };
+    github.waiting = Some(judged);
+    write_order(&dir, &o).unwrap();
+    assert_eq!(read_order(&dir).unwrap(), Some(o));
 }

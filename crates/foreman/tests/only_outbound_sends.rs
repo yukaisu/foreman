@@ -6,6 +6,8 @@
 //!    清單外的（開 PR、改內文、發留言、開 issue、`gh api`）只准在 `outbound/` 與假 GitHub（`github/fake.rs`）。
 //!    `gh api` 例外開一個只讀的入口（`Gh::api`，只收路徑，不收方法與欄位），只准 `no_machine.rs` 與 `no_ci.rs` 叫。
 //! 3. `.api(` 只准出現在那兩個檔，而且那個入口的參數只有路徑：多收一個參數就能拿去寫東西。
+//!    讀檢查紀錄的入口（`.job_log(`）只准 `ci_log.rs` 叫，只收關號、時限、大小，路徑在裡面組。
+//!    問專案公不公開的入口（`.visibility(`）只准 `run_checks.rs` 叫，不收參數，路徑在裡面組。
 //! 4. gitleaks 是用路徑變數叫的、搜不到字面，所以改守「起程式（`Command::new(`）只准出現在列出的這幾個檔、各幾處」：
 //!    多一處就紅，加的人要在這裡登記並說明為什麼不會把東西送上 GitHub。
 //!
@@ -31,6 +33,8 @@ const SPAWNS: &[(&str, usize)] = &[
     ("crates/foreman/src/outbound/gitleaks.rs", 1),
     // 叫 `cswap list --json` 讀這台帳號的 7 天用量：只讀，參數寫死。
     ("crates/foreman/src/pace_watch.rs", 1),
+    // 叫 `journalctl`，只讀這台的服務紀錄。
+    ("crates/foreman/src/worker/checkup.rs", 1),
     ("crates/foreman/src/worker/fake_ai.rs", 3),
     ("crates/foreman/src/worker/run.rs", 2),
     ("crates/foreman/src/worker/service.rs", 1),
@@ -181,6 +185,59 @@ fn gh_api_only_reads_and_only_for_the_two_check_questions() {
 }
 
 #[test]
+fn check_logs_are_only_read_and_only_by_one_file() {
+    let needle = concat!(".job", "_log(");
+    let all = sources();
+    let found: Vec<&str> = (all.iter())
+        .filter(|(_, text)| text.contains(needle))
+        .map(|(rel, _)| rel.as_str())
+        .collect();
+    assert_eq!(
+        found,
+        ["crates/foreman/src/engine/program/github/ci_log.rs"]
+    );
+    let (_, gh) = (all.iter())
+        .find(|(rel, _)| rel == "crates/foreman/src/github/gh.rs")
+        .unwrap();
+    for part in [
+        "pub fn job_log(&self, job: u64, limit: Duration, max: usize)",
+        "let path = format!(\"actions/jobs/{job}/logs\");",
+        "let full = format!(\"repos/{}/{path}\", self.repo);",
+        "let args = [\"api\", \"--allow-escape-sequences\", &full];",
+    ] {
+        assert!(
+            gh.contains(part),
+            "`Gh::job_log` 只准收數字、只准送這一條讀的路徑：少了「{part}」"
+        );
+    }
+}
+
+#[test]
+fn whether_the_repo_is_public_is_only_asked_by_the_checks_step() {
+    let needle = concat!(".visi", "bility(");
+    let all = sources();
+    let found: Vec<&str> = (all.iter())
+        .filter(|(_, text)| text.contains(needle))
+        .map(|(rel, _)| rel.as_str())
+        .collect();
+    assert_eq!(found, ["crates/foreman/src/engine/program/run_checks.rs"]);
+    let (_, gh) = (all.iter())
+        .find(|(rel, _)| rel == "crates/foreman/src/github/gh.rs")
+        .unwrap();
+    let from = gh.find("pub fn visibility(&self)").expect("入口改了樣子");
+    let body = &gh[from..from + gh[from..].find("\n    }\n").unwrap()];
+    for part in [
+        "let full = format!(\"repos/{}\", self.repo);",
+        "self.start(&[\"api\", &full], None, false, limit)",
+    ] {
+        assert!(
+            body.contains(part),
+            "`Gh::visibility` 不收參數、只准送這一條讀的路徑：少了「{part}」"
+        );
+    }
+}
+
+#[test]
 fn programs_are_started_only_in_the_listed_files() {
     let needle = concat!("Command::", "new(");
     let found: Vec<(String, usize)> = sources()
@@ -196,5 +253,5 @@ fn programs_are_started_only_in_the_listed_files() {
         found, want,
         "起程式的地方變了：新加的要確定不會把東西送上 GitHub（會的話改走 outbound），再登記進 SPAWNS"
     );
-    assert_eq!(SPAWNS.len(), 13, "清單長度跟審過的不一樣");
+    assert_eq!(SPAWNS.len(), 14, "清單長度跟審過的不一樣");
 }

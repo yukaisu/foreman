@@ -106,6 +106,15 @@ pub fn check(
             ),
             Some(_) => {}
         }
+        // 小事湊成的一批：沒交代的不算修好，每一號都要講到。拿掉 tests/leftovers_list.rs「漏講一件」會紅。
+        let told = form.chores_told();
+        for (n, what) in order.brief.iter().flat_map(|b| &b.batch) {
+            if !told.contains(n) {
+                out.short.push(format!(
+                    "清單第 {n} 件怎麼了（{what}：做完寫進 chores_done、這次沒動手寫進 chores_skipped，其他列成一件剩下的事、same_as 寫 {n}）"
+                ));
+            }
+        }
     }
     prevent::check(order, form.prevent.as_ref(), work, &mut out);
     if order.check_first && form.start_check.is_none() {

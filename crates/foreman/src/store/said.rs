@@ -4,7 +4,8 @@
 
 use super::apply::{json_error, sql_int};
 use super::read::Reader;
-use super::{HistoryRow, JobId, JobRow, Millis, RunRow, StoreError};
+use super::sorted::Reviewed;
+use super::{By, HistoryRow, JobId, JobRow, Millis, RunRow, StoreError};
 use crate::taipei::morning;
 use foreman_core::criteria::{BLANK, Judged};
 use foreman_core::decide::{Note, Skip};
@@ -28,6 +29,8 @@ pub enum Said {
     Checks(CheckSaid),
     /// 取回那格算的 `.github/` 改動內容（JSON，`engine/program/workspace/ci.rs` 的 `CiNote`）：過了才寫一列 `texts`（`ci_files`）。
     CiFiles(String),
+    /// 等檢查那格抄來的紀錄（JSON，`ci_log::RedLog`）：不過才寫一列 `texts`（`ci_log`）。
+    CiLog(String),
 }
 
 /// 一格檢查要存的（資料檔 `checks` 一列，`017_check_head.sql`）。
@@ -46,6 +49,8 @@ pub struct CheckSaid {
     pub script_changed: Option<bool>,
     /// `passed`、`failed`、`stopped`；看不出來是空的。
     pub outcome: Option<String>,
+    /// 留給 GitHub 跑的關名（`CheckFacts::left`）；空的是舊的結果檔與合併那格的重跑，存成 `NULL`。
+    pub left_to: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -60,6 +65,9 @@ pub struct Gave {
     pub mockup_n: Option<i64>,
     /// 剩下的事，照交的順序；`None` 是沒交（或交得不合格），跟交空的（沒有剩下的）不同。怎麼存見 `leftovers.rs`。
     pub leftovers: Option<Vec<SaidLeftover>>,
+    /// 小事湊成的一批逐件交代的：做完的、這次沒動手的（清單的號）。沒做成、不用做、要使用者決定的寫在 `leftovers` 的 `same_as`。
+    pub chores_done: Vec<i64>,
+    pub chores_skipped: Vec<i64>,
     /// 動手前再看一次的結論：這件剩下的事 AI 能不能自己做。只有派工單的 `check_first` 要它交。
     pub start_check: Option<StartCheck>,
     /// AI 停下來問你的題，照問的順序：那次執行收尾成 `asked` 時一題寫成 `questions` 一列（`apply.rs` 的 `write_said`）。
@@ -68,6 +76,8 @@ pub struct Gave {
     pub prevent: Option<super::prevent_rows::Prevented>,
     /// AI 說「不過」那次的逐條結果；說「過」的跟著事件走（`Event::Passed` 的 `report`），這裡是空的。
     pub judged: Option<Judged>,
+    /// 審查的 AI 把使用者說過的話分成哪一種（`sorted::from_review`），過不過都存。
+    pub sorted: Vec<Reviewed>,
 }
 
 /// AI 交的一件剩下的事（型別放這裡的理由同 `SaidQuestion`）。`kind` 是 `said::LEFTOVER_KINDS`、
@@ -95,6 +105,12 @@ pub struct SaidLeftover {
     pub block_why: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join_block: Option<i64>,
+    /// 跟小事清單第幾件是同一件；在交代這一批時，是在說哪一件。程式查過才算（`chores.rs`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<i64>,
+    /// 要改的檔在哪個別的專案。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_project: Option<String>,
 }
 
 impl SaidLeftover {
@@ -287,11 +303,24 @@ pub struct Visit {
 pub const REPLIED: &str = "使用者回了一句";
 
 /// 見 `Reader::mockup_talk`。`by_you`：示意圖那關是使用者自己按過的（`false` 是〔做到好〕代過的）；還沒過是空的。
-/// `said`：他中途說過的話，舊的在前。
+/// `said`：他中途說過的話與何時說的，舊的在前。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MockupTalk {
     pub by_you: Option<bool>,
-    pub said: Vec<String>,
+    pub said: Vec<(Millis, String)>,
+}
+
+/// 使用者說過的一句（`Reader::all_said`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YouSaid {
+    pub at: Millis,
+    pub text: String,
+    /// 用指令下的：可能是編輯器裡的 AI 代下，不能當成他的原話。
+    pub by_cli: bool,
+    /// 還沒有 AI 讀到。
+    pub unsent: bool,
+    /// 他按過「不用了」。
+    pub settled: bool,
 }
 
 /// 前面一格交的，給後面那格的題目用。
@@ -477,7 +506,65 @@ impl Reader {
         }
         // 同一毫秒的照上面的先後。
         said.sort_by_key(|(at, _)| *at);
-        out.said = said.into_iter().map(|(_, text)| text).collect();
+        out.said = said;
+        Ok(out)
+    }
+
+    /// 從開工作起使用者說過的全部，舊的在前：〔對話〕裡說的、退回時寫的、答 AI 問的題、改完成條件動到的那幾條與原因。
+    /// 接手的人要看全部，所以不照 `mockup_talk` 從哪一關算起；程式自己寫的退回原因、到期照預設的題不算他說的。
+    pub fn all_said(&self, row: &JobRow) -> Result<Vec<YouSaid>, StoreError> {
+        let mut out: Vec<YouSaid> = (self.chat_of(row.id)?.into_iter())
+            .filter(|c| c.who == "you")
+            .map(|c| YouSaid {
+                at: c.at,
+                settled: c.waived(),
+                text: c.text,
+                by_cli: false,
+                unsent: c.delivered_at.is_none() && c.settled_at.is_none(),
+            })
+            .collect();
+        let runs = self.runs(row.id)?;
+        // 改之前的那一份，記法同 `mockup_talk`。
+        let (mut locked, mut draft): (Vec<String>, Vec<String>) = Default::default();
+        for h in self.history(row.id)? {
+            let text = match h.note {
+                Note::Rejected { note, .. } if note != REPLIED => note,
+                Note::QuestionAnswered {
+                    text, picked, how, ..
+                } if how == "chosen" => format!("問「{text}」，答「{picked}」"),
+                Note::CriteriaGiven { run, .. } => {
+                    draft = criteria_given(&runs, run);
+                    continue;
+                }
+                Note::CriteriaLocked { items, .. } => {
+                    locked = items;
+                    continue;
+                }
+                Note::CriteriaDraftEdited { items, why } => {
+                    let old = std::mem::replace(&mut draft, items);
+                    criteria_edit(&old, &draft, &why)
+                }
+                Note::CriteriaChanged { items, why, .. } => {
+                    let old = std::mem::replace(&mut locked, items);
+                    criteria_edit(&old, &locked, &why)
+                }
+                _ => continue,
+            };
+            let by_cli = match By::parse(&h.actor) {
+                Some(By::Web) => false,
+                Some(By::Cli) => true,
+                _ => continue,
+            };
+            out.push(YouSaid {
+                at: h.at,
+                text,
+                by_cli,
+                unsent: false,
+                settled: false,
+            });
+        }
+        // 同一毫秒的照上面的先後。
+        out.sort_by_key(|s| s.at);
         Ok(out)
     }
 
@@ -659,7 +746,7 @@ impl Reader {
     fn texts_of(&self, job: JobId, run: u64) -> Result<Vec<(String, String)>, StoreError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT kind, body FROM texts WHERE job_id = ?1 AND run = ?2 ORDER BY kind")?;
+            .prepare("SELECT kind, body FROM texts WHERE job_id = ?1 AND run = ?2 AND kind <> 'ci_log' ORDER BY kind")?;
         let rows = stmt
             .query_map(params![job, sql_int(run)?], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
@@ -705,7 +792,7 @@ pub(super) fn visit_note(out: &mut BTreeMap<String, Visit>, table: &Table, h: &H
                 // 同一筆資料寫了兩條條件時分不出是哪一條，都列。
                 Skip::CondFalse { fact } => (s.when.iter())
                     .filter(|c| c.fact == *fact)
-                    .map(|c| c.unmet())
+                    .map(foreman_core::table::Cond::unmet)
                     .collect::<Vec<_>>()
                     .join("，或 "),
             });

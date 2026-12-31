@@ -624,16 +624,16 @@ fn the_files_actor_check_matches_the_programs_list() {
         .find(|(n, _)| n == "table_publishes")
         .unwrap()
         .1;
-    let mut roles: Vec<String> = PUBLISH_ROLES.iter().map(|r| r.to_string()).collect();
+    let mut roles: Vec<String> = PUBLISH_ROLES.iter().map(ToString::to_string).collect();
     roles.sort();
     assert_eq!(words(roles_sql, "role").unwrap(), roles);
     let switches_sql = &tables.iter().find(|(n, _)| n == "job_switches").unwrap().1;
-    let mut hows: Vec<String> = SWITCH_HOWS.iter().map(|h| h.to_string()).collect();
+    let mut hows: Vec<String> = SWITCH_HOWS.iter().map(ToString::to_string).collect();
     hows.sort();
     assert_eq!(words(switches_sql, "how").unwrap(), hows);
     let items_sql = &tables.iter().find(|(n, _)| n == "upgrade_items").unwrap().1;
     let sorted = |list: &[&str]| {
-        let mut v: Vec<String> = list.iter().map(|w| w.to_string()).collect();
+        let mut v: Vec<String> = list.iter().map(ToString::to_string).collect();
         v.sort();
         v
     };

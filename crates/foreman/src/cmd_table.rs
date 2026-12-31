@@ -5,8 +5,8 @@
 use foreman_core::actions;
 use foreman_core::snapshot;
 use foreman_core::table::{
-    self, Body, CI_FILES, Cond, FileError, OUTSIDE, OVER_SIZE, Op, Problem, Step, Table, Value,
-    WRAP_UP,
+    self, Body, CI_FILES, CONCLUSION, Cond, FileError, OUTSIDE, OVER_SIZE, Op, Problem, Step,
+    Table, Value, WRAP_UP,
 };
 use std::io::Write;
 use std::path::Path;
@@ -103,6 +103,10 @@ fn who(step: &Step) -> &'static str {
 }
 
 /// 這一格的條件與細節，用中文講，各項用「；」隔開。
+#[expect(
+    clippy::too_many_lines,
+    reason = "每一種格子配一句中文，合在一起才看得出哪種少講了什麼"
+)]
 fn describe(step: &Step) -> String {
     let mut parts = Vec::new();
     let back = |parts: &mut Vec<String>, timeout: &Option<u32>, on_fail: &Option<table::BackTo>| {
@@ -207,6 +211,9 @@ fn describe(step: &Step) -> String {
                 Some(OVER_SIZE) => "只問一次，不能退回".to_string(),
                 Some(OUTSIDE) => "不能往下走也不能退回，只能移出本週或放棄".to_string(),
                 Some(CI_FILES) => format!("沒改到 .github/ 或看過的內容沒變就不停，退回 → {back}"),
+                Some(CONCLUSION) => {
+                    format!("這一版給你看過、在網頁按〔收掉〕才過，退回 → {back}")
+                }
                 _ => format!("退回 → {back}"),
             });
             if *locks_criteria {

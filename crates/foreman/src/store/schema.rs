@@ -192,8 +192,40 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/048_job_codes.sql"),
     ),
     (
-        "049_prevent",
-        include_str!("../../migrations/049_prevent.sql"),
+        "049_chores",
+        include_str!("../../migrations/049_chores.sql"),
+    ),
+    (
+        "050_job_talks",
+        include_str!("../../migrations/050_job_talks.sql"),
+    ),
+    (
+        "051_conclusion_seen",
+        include_str!("../../migrations/051_conclusion_seen.sql"),
+    ),
+    (
+        "052_said_sorted",
+        include_str!("../../migrations/052_said_sorted.sql"),
+    ),
+    (
+        "053_chat_must_sort",
+        include_str!("../../migrations/053_chat_must_sort.sql"),
+    ),
+    (
+        "054_mainlines",
+        include_str!("../../migrations/054_mainlines.sql"),
+    ),
+    (
+        "055_mainline_settled",
+        include_str!("../../migrations/055_mainline_settled.sql"),
+    ),
+    (
+        "056_checks_left",
+        include_str!("../../migrations/056_checks_left.sql"),
+    ),
+    (
+        "057_prevent",
+        include_str!("../../migrations/057_prevent.sql"),
     ),
 ];
 

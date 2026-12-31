@@ -3,16 +3,17 @@
 //! 守的：查表合格；四個關卡都寫問你什麼；每一格都標進度段；完成條件寫計畫交、核准計畫鎖、審程式與交接逐條判，
 //! 而且先後對；每個 AI 格子都指定模型；八份提示詞都有「交什麼」那段；提示詞與表裡沒有寫死某個專案或這台機器的東西。
 //! 小修那份（`tables/small-fix.toml`）另守：等你的關卡與順序、每次推之前都查過範圍、審程式一定跑、題目齊全。
-//! 討論（`tables/topic.toml`）與量測、寫文件（`tables/report.toml`）另守：不收改檔、不開分支、停下等你的是看 AI 回覆那關。
+//! 討論（`tables/topic.toml`）與量測、寫文件（`tables/report.toml`）另守：不收改檔、不開分支、停下等你的是看 AI 回覆與看結論兩關。
 //! 另守亂來那一輪的表（`tables/redteam.toml`）：開關開著、正式那張沒開、程式格子都不退回（查到金鑰要停下留證據）。
 //! 有合併的表另守：合併前至少一格收使用者在〔對話〕說的話。
 //! 兩份表的等檢查那格碰到衝突都退回實作，回到合併關卡之前一定重跑檢查、重推、重審、重等。
-//! 保護不到：提示詞寫得好不好（只能叫真的 AI 走一遍，見 README〈正式的改程式步驟表〉）；手冊副本跟正本對不對得上
-//! （本機的比對檢查管，GitHub 的檢查讀不到手冊）。
+//! 保護不到：提示詞寫得好不好（只能叫真的 AI 走一遍，見 README〈正式的改程式步驟表〉）；記號指的那一段在手冊裡
+//! 真的有沒有（GitHub 的檢查讀不到手冊；派工時讀不到會先不起 AI，見 `handbook_live.rs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Status, decide, new_job};
+use foreman_core::handbook::marks;
 use foreman_core::needs_you::ask_at;
 use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
 use foreman_core::table::{Body, FactSource, Step, Table, Value, parse};
@@ -160,7 +161,8 @@ fn the_two_tables_without_code_stop_for_you_and_never_touch_the_repo() {
         let t = table_at(&path);
         assert!(t.no_changes, "{name}");
         let ids: Vec<&str> = t.steps.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, [first, "look", "conclude", "wrap-up"], "{name}");
+        let want = [first, "look", "conclude", "conclusion-ok", "wrap-up"];
+        assert_eq!(ids, want, "{name}");
         let mut talks = Vec::new();
         for s in &t.steps {
             assert_eq!(s.progress.is_some(), track, "{name} 的 {}", s.id);
@@ -169,6 +171,11 @@ fn the_two_tables_without_code_stop_for_you_and_never_touch_the_repo() {
                 Body::Ai { conversation, .. } => talks.push(conversation.clone()),
                 Body::Gate { reject_to, .. } if s.id == "look" => {
                     assert_eq!(reject_to.as_deref(), Some(first), "{name} 退回到哪")
+                }
+                Body::Gate { ask, reject_to, .. } if s.id == "conclusion-ok" => {
+                    let got = (ask.as_deref(), reject_to.as_deref());
+                    let want = (Some("conclusion"), Some("conclude"));
+                    assert_eq!(got, want, "{name} 收掉前要先看結論");
                 }
                 _ => {}
             }
@@ -395,35 +402,60 @@ fn every_prompt_says_what_to_hand_in() {
     }
 }
 
-/// 從手冊複製的段落要在：方向確認、畫示意圖、寫計畫、審計畫、實作、審程式、交接七份（拍圖那份沒有手冊）。
+/// 每份題目用到手冊哪幾段，一份不多、一份不少。「怎樣算做好」只留記號，派工時從手冊讀；抄一份進來的話，手冊改了它不會跟著改。
 #[test]
-fn every_ai_prompt_carries_its_manual_copies() {
-    for (p, ids) in [
+fn every_prompt_points_at_its_handbook_sections_and_copies_none() {
+    let want: BTreeMap<&str, &[&str]> = BTreeMap::from([
+        ("asking.md", &["clarify/unsure", "clarify/ask"][..]),
+        ("code-review.md", &["review/code", "review/levels"]),
+        ("confirm.md", &["clarify/scope", "clarify/unsure"]),
+        ("handoff.md", &["handoff-note/note"]),
+        ("implement.md", &["implement/code"]),
+        ("mockup.md", &["write-plan/mockup"]),
+        ("plan-review.md", &["review/plan", "review/levels"]),
+        ("plan.md", &["write-plan/plan"]),
         (
-            "prompts/confirm.md",
-            &["clarify/scope", "clarify/unsure"][..],
+            "small/brief.md",
+            &["clarify/small", "clarify/scope", "clarify/unsure"],
         ),
-        ("prompts/mockup.md", &["write-plan/mockup"][..]),
-        ("prompts/plan.md", &["write-plan/plan"][..]),
-        (
-            "prompts/plan-review.md",
-            &["review/plan", "review/levels"][..],
-        ),
-        (
-            "prompts/code-review.md",
-            &["review/code", "review/levels"][..],
-        ),
-        ("prompts/implement.md", &["implement/code"][..]),
-        ("prompts/handoff.md", &["handoff-note/note"][..]),
-    ] {
-        let text = std::fs::read_to_string(root().join("tables").join(p)).unwrap();
-        for id in ids {
+        ("small/code-review.md", &["review/code", "review/levels"]),
+        ("small/handoff.md", &["handoff-note/note"]),
+        ("small/implement.md", &["implement/code"]),
+        ("small/mockup.md", &["write-plan/mockup"]),
+    ]);
+    let tables = root().join("tables");
+    let mut found = BTreeMap::new();
+    let mut folders = vec![tables.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let name = path.strip_prefix(&tables).unwrap().display().to_string();
             assert!(
-                text.contains(&format!("副本開始 {id} 指紋 ")),
-                "{p} 沒有 {id} 的副本（或還沒複製、沒有指紋）"
+                !text.contains("副本開始"),
+                "{name} 抄了一段手冊：改成 <!-- 手冊 <代號> --> 那種記號"
             );
+            // 步驟表檔頭的說明會舉記號的例子，只看題目檔。
+            let Some(prompt) = name.strip_prefix("prompts/") else {
+                continue;
+            };
+            let ids: Vec<String> = (marks(&text).unwrap_or_else(|e| panic!("{name}：{e}")))
+                .into_iter()
+                .map(|(_, id)| id.to_string())
+                .collect();
+            if !ids.is_empty() {
+                found.insert(prompt.to_string(), ids);
+            }
         }
     }
+    let want: BTreeMap<String, Vec<String>> = (want.into_iter())
+        .map(|(p, ids)| (p.to_string(), ids.iter().map(ToString::to_string).collect()))
+        .collect();
+    assert_eq!(found, want);
 }
 
 /// 表與提示詞要能換專案用：不寫練習專案的名字、帳號或這台機器的路徑。
@@ -444,19 +476,9 @@ fn prompts_and_table_name_no_project_or_machine() {
     }
 }
 
-/// 一份提示詞裡手冊副本以外的字：副本重新複製時會整段換掉，守自己寫的字只看這裡。
-fn own_words(text: &str) -> String {
-    (text.split("<!-- 副本開始"))
-        .map(|part| {
-            part.split_once("<!-- 副本結束")
-                .map_or(part, |(_, rest)| rest)
-        })
-        .collect()
-}
-
-/// `tables/prompts/` 底下某一份的 `own_words`。
+/// `tables/prompts/` 底下某一份的全文。
 fn own_prompt(name: &str) -> String {
-    own_words(&std::fs::read_to_string(root().join("tables/prompts").join(name)).unwrap())
+    std::fs::read_to_string(root().join("tables/prompts").join(name)).unwrap()
 }
 
 /// 計畫分上下半的那一行：寫計畫、審計畫兩份題目講的，跟程式查黑話時認的一字不差；
@@ -563,6 +585,19 @@ fn every_prompt_knows_which_half_you_approved() {
     }
 }
 
+/// 寫計畫的題目要說同一個功能放同一件。守的是題目自己寫的字，不是派工時才換進來的手冊。
+#[test]
+fn the_plan_prompt_keeps_one_feature_in_one_job() {
+    let text = own_prompt("plan.md");
+    let part = text.split("## 這一格做什麼、不做什麼\n").nth(1).unwrap();
+    let part = part.split("\n## ").next().unwrap();
+    let rule = part.lines().find(|l| l.contains("同一個功能預設放同一件"));
+    let rule = rule.expect("沒寫同一個功能預設放同一件");
+    for want in ["要分頭寫", "同一件裡的幾段", "最後一起審、一起測"] {
+        assert!(rule.contains(want), "少了「{want}」：{rule}");
+    }
+}
+
 /// 審計畫的 AI 只讀上半要答的五題，寫計畫的 AI 都先知道：審的多問一題、寫的少講一題，計畫每次都會被退。
 #[test]
 fn the_plan_prompt_covers_every_question_the_review_asks() {
@@ -606,7 +641,7 @@ fn no_prompt_puts_the_change_log_first_or_hides_a_question() {
                 dirs.push(path);
                 continue;
             }
-            let own = own_words(&std::fs::read_to_string(&path).unwrap());
+            let own = std::fs::read_to_string(&path).unwrap();
             for line in own.lines().filter(|l| l.contains("改了哪幾條")) {
                 assert!(line.contains("不放開頭"), "{}：{line}", path.display());
                 told.push(path.clone());
@@ -632,13 +667,13 @@ fn criteria_prompts_ask_for_conditions_that_survive_other_merges() {
         "prompts/small/brief.md",
     ] {
         let text = std::fs::read_to_string(root().join("tables").join(p)).unwrap();
-        let own = own_words(&text);
+        let own = &text;
         for word in ["先合進主分支", "提交編號", "總數", "這件工作的改動只有"]
         {
             assert!(own.contains(word), "{p} 沒寫「{word}」");
         }
         assert!(
-            foreman_core::criteria::commit_ids(&own).is_empty(),
+            foreman_core::criteria::commit_ids(own).is_empty(),
             "{p} 的示範自己寫了提交編號"
         );
     }
@@ -864,38 +899,23 @@ fn every_table_that_merges_has_a_step_for_your_words() {
     assert_eq!(seen, 3, "一般、小修、亂來那一輪");
 }
 
-/// 小修六份題目：各自的段落與手冊副本都在；沒寫死專案；不提它沒有的計畫格子交的東西。
+/// 小修六份題目：各自的段落都在；沒寫死專案；不提它沒有的計畫格子交的東西。
 #[test]
 fn small_fix_prompts_are_complete() {
     let t = table_at(SMALL);
     let ps = prompts(&t);
-    let want: [(&str, &[&str]); 6] = [
-        (
-            "prompts/small/brief.md",
-            &["clarify/small", "clarify/scope", "clarify/unsure"],
-        ),
-        ("prompts/small/mockup.md", &["write-plan/mockup"]),
-        ("prompts/small/implement.md", &["implement/code"]),
-        ("prompts/small/shots.md", &[]),
-        (
-            "prompts/small/code-review.md",
-            &["review/code", "review/levels"],
-        ),
-        ("prompts/small/handoff.md", &["handoff-note/note"]),
+    let want = [
+        "prompts/small/brief.md",
+        "prompts/small/mockup.md",
+        "prompts/small/implement.md",
+        "prompts/small/shots.md",
+        "prompts/small/code-review.md",
+        "prompts/small/handoff.md",
     ];
-    assert_eq!(
-        ps.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
-        want.map(|(p, _)| p)
-    );
-    for ((p, text), (_, ids)) in ps.iter().zip(want) {
+    assert_eq!(ps.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), want);
+    for (p, text) in &ps {
         assert!(text.contains("\n## 交什麼\n"), "{p} 沒有「交什麼」");
         assert!(text.contains("\n## 這一格做什麼、不做什麼\n"), "{p}");
-        for id in ids {
-            assert!(
-                text.contains(&format!("副本開始 {id} 指紋 ")),
-                "{p} 缺 {id}"
-            );
-        }
         // 使用者按〔開始〕前看到的是全文、看不到短句（`web/js/views.js` 的 `directionRows`）：替他決定的、會先畫示意圖，
         // 全文與短句都要寫。
         if p.ends_with("brief.md") {
@@ -1035,7 +1055,8 @@ fn a_big_job_takes_the_same_shots_as_a_small_fix() {
 
 /// 畫示意圖先看改多大：大工作只有「整頁」要看 5～8 家、交「哪一塊照誰」；只改字的兩份都不看別家；小修沒有整頁那一種。
 /// 對照圖要列進 `mockups`：大工作看示意圖的那張卡只列得出那裡的圖，沒列進去使用者就看不到照誰。
-/// 手冊副本寫「3～4 個」，跟這張表不同時聽誰的要寫明；副本換了家數、外面那句沒跟著改，這支會紅。
+/// 手冊自己也寫看幾家，跟這張表不同時聽誰的要寫明；不引手冊的數字，手冊改了這句才不會過期。
+/// 手冊要附出狀況表時，題目要說交在哪。
 #[test]
 fn mockup_prompts_size_the_search() {
     let (big, small) = (own_prompt("mockup.md"), own_prompt("small/mockup.md"));
@@ -1096,24 +1117,18 @@ fn mockup_prompts_size_the_search() {
     for name in ["mockup.md", "small/mockup.md"] {
         let own = own_prompt(name);
         assert!(
-            own.contains("寫的「3～4 個」跟這張表不同時，照這張表"),
+            own.contains("看幾家照這張表，下面「怎樣算畫好」寫的家數跟它不同時也一樣"),
             "{name} 沒寫家數不同時照哪個"
         );
-        let all = std::fs::read_to_string(root().join("tables/prompts").join(name)).unwrap();
-        let copy = all
-            .split("<!-- 副本開始 write-plan/mockup ")
-            .nth(1)
-            .unwrap();
-        let copy = copy.split("<!-- 副本結束").next().unwrap();
         assert!(
-            copy.contains("3～4 個"),
-            "{name} 的副本換了家數：外面那句「3～4 個」要跟著改"
+            own.contains("截成 `出狀況表.png`，一起列進 `mockups`"),
+            "{name}"
         );
     }
 }
 
-/// 改任何一份正式的表，都要跑到「每一種停下都走得出去」那支（`always_a_way_out.rs`）。它跑得久，小檢查只在改到
-/// `scripts/long-tests.mjs` 替它登記的檔時才跑；加新表的人不會想到它，所以在每次都跑的這裡查。
+/// 改任何一份正式的表，都要跑到「每一種停下都走得出去」那支（`always_a_way_out.rs`）。合併前只在改到
+/// `scripts/long-tests.mjs` 替它寫的檔時才跑；加新表的人不會想到它，所以在每次都跑的這裡查。
 #[test]
 fn every_real_table_wakes_the_way_out_test() {
     let script = std::fs::read_to_string(root().join("scripts/long-tests.mjs")).unwrap();
@@ -1131,7 +1146,7 @@ fn every_real_table_wakes_the_way_out_test() {
 }
 
 /// 審計畫的題目要 AI 答「開工前要不要先給使用者看」：沒有的話 AI 一件都標不上，也沒有別的測試會紅。
-/// 哪四種該標，跟 `foreman job hold-plan` 的說明（編輯器裡的 AI 看的那份）一字不差；第四種指到的那段標題用程式的常數組。
+/// 哪三種該標，跟 `foreman job hold-plan` 的說明（編輯器裡的 AI 看的那份）與 README 一字不差。改到一定要本人按〔合併〕的檔不算：合併那關自己會停。
 #[test]
 fn plan_review_asks_whether_the_user_should_read_the_plan_first() {
     let t = table();
@@ -1146,26 +1161,32 @@ fn plan_review_asks_whether_the_user_should_read_the_plan_first() {
         .nth(1)
         .and_then(|t| t.split("\n- ").next())
         .expect("審計畫那份沒有「要不要先給使用者看」那段");
-    let title = foreman::worker::parts::ONLY_YOU_TITLE.trim_start_matches("## ");
     for want in [
         "「過」或「不過」都要填".to_string(),
         format!("剛好寫「{LOOK_FIRST_NO}」兩個字"),
         "不是合併".to_string(),
-        format!("題目有「{title}」那段才有"),
+        "下面三種一種都沒有".to_string(),
     ] {
         assert!(ask.contains(&want), "沒寫「{want}」：{ask}");
     }
     let usage: String = (foreman::cli::USAGE.lines()).map(str::trim).collect();
     let help = usage
-        .split("只有四種該標：")
+        .split("只有三種該標：")
         .nth(1)
         .and_then(|t| t.split("foreman job").next())
-        .expect("hold-plan 的說明沒寫哪四種該標");
+        .expect("hold-plan 的說明沒寫哪三種該標");
     let kinds: Vec<&str> = (ask.lines())
         .filter_map(|l| l.strip_prefix("  - "))
-        .map(|l| l.split('（').next().unwrap())
         .collect();
-    assert_eq!(kinds.join("、"), help);
+    assert_eq!(kinds.len(), 3, "{kinds:?}");
+    let kinds = kinds.join("、");
+    assert_eq!(kinds, help);
+    let readme = std::fs::read_to_string(root().join("README.md")).unwrap();
+    assert!(
+        readme.contains(&format!("只有三種該說要：{kinds}。")),
+        "README 列的跟題目不一樣：{kinds}"
+    );
+    assert!(!text.contains("本人按"), "合併那關自己會停，這裡不該再提");
 }
 
 /// 正式的四張表，每一格放看板哪一欄、交件時寫哪種說明卡（`-` 是不用寫）。標錯一格，那件工作在面板上就放錯欄，
@@ -1196,12 +1217,12 @@ fn every_step_says_its_column_and_which_card_to_write() {
         (
             "topic",
             Some("topic"),
-            "talk answer ask, look answer -, conclude answer progress, wrap-up answer -",
+            "talk answer ask, look answer -, conclude answer ask, conclusion-ok answer -, wrap-up answer -",
         ),
         (
             "report",
             None,
-            "do make ask, look result -, conclude result progress, wrap-up result -",
+            "do make ask, look result -, conclude result ask, conclusion-ok result -, wrap-up result -",
         ),
     ];
     for (name, kind, steps) in want {

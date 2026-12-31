@@ -1,6 +1,8 @@
 //! 跑檢查那一格（`run-checks`）：在控制程式那份跑假的檢查腳本，演判定表的七種情況，各走到該走的地方；
-//! 挑一部分過了接著跑全套、改到沒列的路徑全跑、重跑的回報怎麼算數、測試途中改 HEAD 或已追蹤的檔不算過、
-//! 專案登記的腳本讀主分支那版、被砍在每個小步驟之間換執行編號重來結果一樣。
+//! 挑一部分過了就交出去、挑的那部分沒測到東西才接著跑全套、改到沒列的路徑全跑、重跑的回報怎麼算數、測試途中改 HEAD 或已追蹤的檔不算過、
+//! 專案登記的腳本讀主分支那版、被砍在每個小步驟之間換執行編號重來結果一樣、腳本留給 GitHub 的關名記進結果。
+//! 給不給腳本「可以只查語法」的開關：專案公開、步驟表有等檢查與合併兩格才給；私人、問不到、看不懂、單獨重跑都不給，
+//! 外面剛好設了也漏不進去，原因寫進執行資料夾。合併那格的補跑不給在 `github_left.rs`。
 //! 腳本還有別支程序開著寫入端（Text file busy）時短暫再試、放了就跑；一直不放、或起不來的是別種錯，照常退回。
 //! 另一組照一份步驟表真的走（資料檔、巡查、派工單、`foreman program` 都是真的，AI 是假的）：
 //! 第二次不穩停下後 `job show` 與網頁資料看得到不穩清單；送回去修退回實作、AI 收到那句話；
@@ -15,15 +17,19 @@ mod store_common;
 mod workspace_common;
 
 use flow_common::{Answer, Flow, flow, full};
+use foreman::checks_queue::{self, Free, HELD_ENV, LOCK_ENV};
 use foreman::engine::program::BackgroundDone;
 use foreman::engine::program::message::{
-    FlakyBefore, OrderPick, OrderScript, ProgramOrder, ProgramOutcome,
+    FlakyBefore, OrderGithub, OrderPick, OrderScript, ProgramOrder, ProgramOutcome, read_finish,
+    write_order,
 };
 use foreman::engine::program::run_checks::{self, BUSY_LIMIT, SCRIPT_CHANGED};
 use foreman::engine::program::workspace::rerun_mark::{self, note_of};
+use foreman::github::fake;
 use foreman::store::{Actor, By, JobId, Project};
+use foreman_core::check_report::MAY_LEAVE_ENV;
 use foreman_core::decide::{Event, Status, Why};
-use foreman_core::table::FileError;
+use foreman_core::table::{FileError, Value};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -34,13 +40,14 @@ use workspace_common::{Site, assert_passed, lines_of, sh_git, site, write_exec};
 
 /// 假的檢查腳本：每跑一次把次數記在 `<d>/n`，照 `<d>/plan` 第 n 行做（沒有第 n 行就照最後一行）。
 /// 一行是「結束碼|回報 JSON（NONE＝不寫回報）|跑之前多做的一句 sh（可空）」。順便把拿到的
-/// `FOREMAN_CHECKS` 存成 `<d>/checks-<n>`、`FOREMAN_ONLY` 那個檔抄成 `<d>/only-<n>`。
+/// `FOREMAN_CHECKS` 存成 `<d>/checks-<n>`、`FOREMAN_ONLY` 那個檔抄成 `<d>/only-<n>`、`FOREMAN_MAY_LEAVE` 存成 `<d>/may-<n>`。
 fn script(d: &Path) -> String {
     format!(
         r#"#!/bin/sh
 D='{}'
 n=$(cat "$D/n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$D/n"
 printf '%s' "${{FOREMAN_CHECKS:-}}" > "$D/checks-$n"
+printf '%s' "${{FOREMAN_MAY_LEAVE:-}}" > "$D/may-$n"
 if [ -n "${{FOREMAN_ONLY:-}}" ]; then cp "$FOREMAN_ONLY" "$D/only-$n"; fi
 line=$(sed -n "${{n}}p" "$D/plan")
 [ -n "$line" ] || line=$(tail -n 1 "$D/plan")
@@ -66,7 +73,7 @@ fn line(code: i32, report: &str) -> String {
 }
 
 fn names(list: &[&str]) -> Vec<String> {
-    list.iter().map(|n| n.to_string()).collect()
+    list.iter().map(ToString::to_string).collect()
 }
 
 /// 直接叫動作的場地：一件開好資料夾與分支的工作（編號 1），腳本的表演記在 `d`。
@@ -136,7 +143,7 @@ fn failed(d: &BackgroundDone) -> &str {
 
 fn stopped(d: &BackgroundDone) -> &str {
     match &d.outcome {
-        ProgramOutcome::Broken { reason } => reason,
+        ProgramOutcome::Broken { reason, .. } => reason,
         o => panic!("該停下等你：{o:?}"),
     }
 }
@@ -155,7 +162,7 @@ fn seven_cases_each_go_where_they_should() {
     assert_eq!(facts.flaky, names(&["a"]));
     assert_eq!((facts.outcome.as_str(), facts.full), ("passed", true));
     assert_eq!(facts.head, r.head(), "記下測的是控制程式那份現在這顆");
-    assert_eq!(done.report.clone().unwrap().total, 3);
+    assert_eq!(done.report.unwrap().total, 3);
     assert_eq!(r.file("only-2").as_deref(), Some("a\n"));
     assert!(facts.first_red.unwrap().contains("第 1 次跑"));
 
@@ -186,11 +193,21 @@ fn seven_cases_each_go_where_they_should() {
     assert!(why.contains("上次 a 逾時"), "{why}");
     assert_eq!(done.checks.unwrap().outcome, "stopped");
 
-    // 零個測試、全部跳過：停下（待決定第 2 題）。
+    // 零個測試、全部跳過：停下（待決定第 2 題）。本來就是全套那輪，不再多跑一輪。
     r.plan(&[line(0, &rep(0, &[], &[]))]);
     assert_eq!(stopped(&r.go(&r.order(13))), "一個測試都沒跑到（共 0 個）");
+    assert_eq!(
+        r.file("n").as_deref(),
+        Some("1\n"),
+        "全套那輪沒測到東西又跑了一輪"
+    );
     r.plan(&[line(0, &rep(2, &[], &["x", "y"]))]);
     assert_eq!(stopped(&r.go(&r.order(14))), "2 個全部跳過");
+    assert_eq!(
+        r.file("n").as_deref(),
+        Some("1\n"),
+        "全套那輪全部跳過又跑了一輪"
+    );
 
     // 整支起不來（沒寫回報）：退回給 AI（待決定第 1 題），附最後幾行輸出，不交回報。
     r.plan(&["2|NONE|echo 編譯失敗".to_string()]);
@@ -249,7 +266,7 @@ fn checks_that_touch_watched_files_stop() {
 
     r.plan(&[format!("{}{touch}", line(0, &rep(3, &[], &[])))]);
     let f = go(22);
-    let ProgramOutcome::Broken { reason } = &f.outcome else {
+    let ProgramOutcome::Broken { reason, .. } = &f.outcome else {
         panic!("該停下：{f:?}");
     };
     assert!(reason.contains(".git/config（內容變了）"), "{reason}");
@@ -265,7 +282,7 @@ fn checks_that_touch_watched_files_stop() {
 
     // git 設定每次跑之前都先整理好，再試不等於接受：那句話要說對；檢查每次都改的話每次都停。
     let stops = |run: u64| match go(run).outcome {
-        ProgramOutcome::Broken { reason } => reason,
+        ProgramOutcome::Broken { reason, .. } => reason,
         other => panic!("該停下：{other:?}"),
     };
     let again = "會再檢查一次。控制程式那份的 git 設定每次檢查之前都會先整理好";
@@ -299,7 +316,7 @@ fn checks_that_touch_watched_files_stop() {
 }
 
 #[test]
-fn pick_chooses_some_then_the_full_set_and_unlisted_paths_run_everything() {
+fn pick_runs_only_the_picked_unless_it_tests_nothing_and_unlisted_paths_run_everything() {
     let r = rig("pick");
     let pick = |o: &mut ProgramOrder| {
         o.pick = vec![OrderPick {
@@ -308,6 +325,20 @@ fn pick_chooses_some_then_the_full_set_and_unlisted_paths_run_everything() {
         }];
     };
     r.change(3, "web/a.js", "改畫面\n");
+    // 挑一部分那輪過了：交出去，不跑全套；存的是挑一部分那次（不算整套跑過）。
+    r.plan(&[line(0, &rep(9, &[], &["s"])), line(0, &rep(214, &[], &[]))]);
+    let mut o = r.order(9);
+    pick(&mut o);
+    let done = r.go(&o);
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "{done:?}"
+    );
+    assert_eq!(r.file("checks-1").as_deref(), Some("web"));
+    assert_eq!(r.file("n").as_deref(), Some("1\n"), "只跑一輪");
+    assert_eq!(done.report.unwrap().total, 9);
+    assert!(!done.checks.unwrap().full);
+
     // 挑一部分那輪共 0 個（那一類剛好沒測試）不停，接著跑全套；存的總數是全套那次。
     r.plan(&[line(0, &rep(0, &[], &[])), line(0, &rep(214, &[], &["s"]))]);
     let mut o = r.order(10);
@@ -320,6 +351,23 @@ fn pick_chooses_some_then_the_full_set_and_unlisted_paths_run_everything() {
     assert_eq!(r.file("checks-1").as_deref(), Some("web"));
     assert_eq!(r.file("checks-2").as_deref(), Some(""), "第二輪是全套");
     assert_eq!(done.report.unwrap().total, 214);
+    assert!(done.checks.unwrap().full);
+
+    // 挑一部分那輪全部跳過：跟共 0 個一樣等於沒測，接著跑全套。
+    r.plan(&[
+        line(0, &rep(2, &[], &["a", "b"])),
+        line(0, &rep(30, &[], &[])),
+    ]);
+    let mut o = r.order(13);
+    pick(&mut o);
+    let done = r.go(&o);
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "{done:?}"
+    );
+    assert_eq!(r.file("n").as_deref(), Some("2\n"), "挑的那輪加全套共兩次");
+    assert_eq!(r.file("checks-2").as_deref(), Some(""), "第二輪是全套");
+    assert_eq!(done.report.unwrap().total, 30);
     assert!(done.checks.unwrap().full);
 
     // 挑一部分那輪就紅：不跑全套，直接退回。
@@ -343,6 +391,246 @@ fn pick_chooses_some_then_the_full_set_and_unlisted_paths_run_everything() {
     r.go(&o);
     assert_eq!(r.file("checks-1").as_deref(), Some(""));
     assert_eq!(r.file("n").as_deref(), Some("1\n"));
+}
+
+/// 腳本回報留給 GitHub 的關名：跑檢查那格記進結果（`CheckFacts.left`），回報也照抄；沒寫的記成什麼都沒留（`Some([])`），
+/// 不是 `None`（那是合併那格的重跑與舊資料，`github_rerun.rs`）。第一次紅、單獨重跑才過的，名單照第一次那份。
+/// 記錯成空的，等檢查與合併兩格就不核對（`github/left.rs`）。
+#[test]
+fn the_names_left_to_github_are_kept() {
+    let r = rig("left");
+    let with = |total: u32, red: &[&str], left: &[&str]| {
+        serde_json::json!({"format": 1, "total": total, "red": red, "skipped": [], "left": left})
+            .to_string()
+    };
+    r.plan(&[line(0, &with(3, &[], &["test", "rust (1)"]))]);
+    let done = r.go(&r.order(10));
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "{done:?}"
+    );
+    assert_eq!(
+        done.checks.unwrap().left,
+        Some(names(&["test", "rust (1)"]))
+    );
+    assert_eq!(done.report.unwrap().left, names(&["test", "rust (1)"]));
+
+    r.plan(&[line(0, &rep(3, &[], &[]))]);
+    assert_eq!(r.go(&r.order(11)).checks.unwrap().left, Some(Vec::new()));
+
+    r.plan(&[
+        line(1, &with(3, &["a"], &["test"])),
+        line(0, &rep(1, &[], &[])),
+    ]);
+    let done = r.go(&r.order(12));
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "{done:?}"
+    );
+    assert_eq!(done.checks.unwrap().left, Some(names(&["test"])));
+}
+
+/// 假 GitHub 對「專案是不是公開」照 `answer` 回（`None` 是沒寫、回 404）。
+fn says_about_the_repo(state: &Path, repo: &str, answer: Option<serde_json::Value>) {
+    fake::with_state(state, |s| {
+        s.faults.api.clear();
+        if let Some(a) = answer {
+            s.faults.api.insert(format!("repos/{repo}"), vec![a]);
+        }
+    })
+    .unwrap();
+}
+
+/// 派工單帶著 `github` 時問一次專案公不公開：公開才給開關，其他一律不給、寫得出原因。點名重跑那次不給：
+/// 那次不照改動挑，給了會只查語法、被點名的紅測試沒跑卻回報沒有紅的。
+#[test]
+fn the_switch_is_given_only_for_a_public_repo() {
+    let r = rig("may-leave");
+    let state = r.site.dir.join("gh.json");
+    let order = |run: u64| {
+        let mut o = r.order(run);
+        let github: OrderGithub =
+            serde_json::from_value(serde_json::json!({"repo": "o/r", "fake": state})).unwrap();
+        o.workspace.as_mut().unwrap().github = Some(github);
+        o
+    };
+    let why = |o: &ProgramOrder| {
+        std::fs::read_to_string(o.dir.as_ref().unwrap().join("may-leave.txt")).unwrap()
+    };
+    let cases = [
+        (
+            Some(serde_json::json!({"private": false})),
+            "1",
+            "給了：專案公開",
+        ),
+        (
+            Some(serde_json::json!({"private": true})),
+            "",
+            "沒給：專案是私人的",
+        ),
+        (
+            Some(serde_json::Value::Null),
+            "",
+            "沒給：問不到（結束碼 1：error connecting",
+        ),
+        (
+            None,
+            "",
+            "沒給：問不到（結束碼 1：gh: Not Found (HTTP 404)）",
+        ),
+        (Some(serde_json::json!("<html>")), "", "沒給：回應看不懂"),
+        (Some(serde_json::json!({})), "", "沒給：回應看不懂"),
+    ];
+    for (run, (answer, may, said)) in (10..).zip(cases) {
+        says_about_the_repo(&state, "o/r", answer);
+        r.plan(&[line(0, &rep(1, &[], &[]))]);
+        let o = order(run);
+        r.go(&o);
+        assert_eq!(r.file("may-1").as_deref(), Some(may), "{said}");
+        assert!(why(&o).starts_with(said), "{said}：{}", why(&o));
+    }
+
+    says_about_the_repo(&state, "o/r", Some(serde_json::json!({"private": false})));
+    r.plan(&[line(1, &rep(3, &["a"], &[])), line(0, &rep(1, &[], &[]))]);
+    r.go(&order(20));
+    assert_eq!(r.file("may-1").as_deref(), Some("1"));
+    assert_eq!(r.file("may-2").as_deref(), Some(""), "點名重跑不給");
+}
+
+/// 控制程式外面剛好設了開關：不給的那次腳本收不到。拿掉 `env_remove` 會紅。
+#[test]
+fn a_switch_set_outside_never_reaches_the_script() {
+    let r = rig("may-outside");
+    r.plan(&[line(0, &rep(1, &[], &[]))]);
+    let order = r.order(10);
+    let dir = order.dir.clone().unwrap();
+    write_order(&dir, &order).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .arg("program")
+        .arg(&dir)
+        .env(MAY_LEAVE_ENV, "1")
+        .output()
+        .unwrap();
+    let done = read_finish(&dir).unwrap();
+    assert!(
+        matches!(
+            done.as_ref().map(|d| &d.outcome),
+            Some(ProgramOutcome::Passed { .. })
+        ),
+        "{done:?} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(r.file("may-1").as_deref(), Some(""));
+}
+
+/// 腳本跑之前多做的一句：記下這時別人拿不拿得到鎖（`flock -n` 的結束碼）、拿到的兩個排隊變數（沒有寫 none）。
+const QUEUE_SEEN: &str = "flock -n \"${FOREMAN_CHECKS_LOCK:-/nonexistent/x}\" true; echo $? > \"$D/flock-$n\"; \
+printf '%s' \"${FOREMAN_CHECKS_HELD_BY-none}\" > \"$D/held-$n\"; printf '%s' \"${FOREMAN_CHECKS_LOCK-none}\" > \"$D/lock-$n\"";
+
+/// 派工單帶了本機檢查的鎖檔：起腳本前握住，腳本跑的時候別人拿不到；告訴腳本誰握著、哪一把（它就不再排、不等自己）；
+/// 跑完放開、狀態檔收掉。拿掉 `take_turn` 或 Runner 給變數那段就紅。
+#[test]
+fn the_script_runs_while_the_place_is_held() {
+    let r = rig("queue-held");
+    let lock = r.site.dir.join("checks.lock");
+    r.plan(&[format!("0|{}|{QUEUE_SEEN}", rep(1, &[], &[]))]);
+    let mut order = r.order(10);
+    order.checks_lock = Some(lock.clone());
+    let done = r.go(&order);
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "{done:?}"
+    );
+    assert_eq!(
+        r.file("flock-1").as_deref(),
+        Some("1\n"),
+        "腳本跑的時候位置沒握著"
+    );
+    assert_eq!(r.file("held-1"), Some(std::process::id().to_string()));
+    assert_eq!(r.file("lock-1").as_deref(), lock.to_str());
+    assert_eq!(checks_queue::try_free(&lock), Free::Free, "跑完沒放");
+    assert!(
+        !checks_queue::state_path(&lock).exists(),
+        "跑完還留著狀態檔"
+    );
+}
+
+/// 派工單沒帶鎖檔（開發版、換版前派的）：不握，外面剛好設了那兩個變數也漏不進腳本（不然腳本會以為有人握著、不排）。
+#[test]
+fn without_a_lock_in_the_order_the_script_gets_no_queue_vars() {
+    let r = rig("queue-none");
+    r.plan(&[format!("0|{}|{QUEUE_SEEN}", rep(1, &[], &[]))]);
+    let order = r.order(10);
+    assert_eq!(order.checks_lock, None);
+    let dir = order.dir.clone().unwrap();
+    write_order(&dir, &order).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .arg("program")
+        .arg(&dir)
+        .env(HELD_ENV, "1")
+        .env(LOCK_ENV, r.site.dir.join("outside.lock"))
+        .output()
+        .unwrap();
+    let done = read_finish(&dir).unwrap();
+    assert!(
+        matches!(
+            done.as_ref().map(|d| &d.outcome),
+            Some(ProgramOutcome::Passed { .. })
+        ),
+        "{done:?} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(r.file("held-1").as_deref(), Some("none"));
+    assert_eq!(r.file("lock-1").as_deref(), Some("none"));
+}
+
+/// 上一層已經握著同一把（`flock -o 鎖 foreman program …`，只留上一層拿著）：不等自己，腳本照跑，告訴它握著的是上一層那支。
+/// 往上找那段壞了的話會一直等上一層放，這裡等到 120 秒就收掉、紅。
+#[test]
+fn a_parent_holding_the_place_is_not_waited_for() {
+    let r = rig("queue-parent");
+    let lock = r.site.dir.join("checks.lock");
+    r.plan(&[format!("0|{}|{QUEUE_SEEN}", rep(1, &[], &[]))]);
+    let mut order = r.order(10);
+    order.checks_lock = Some(lock.clone());
+    let dir = order.dir.clone().unwrap();
+    write_order(&dir, &order).unwrap();
+    let mut child = Command::new("flock")
+        .arg("-o")
+        .arg(&lock)
+        .arg(env!("CARGO_BIN_EXE_foreman"))
+        .arg("program")
+        .arg(&dir)
+        .env_remove(HELD_ENV)
+        .env_remove(LOCK_ENV)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let parent = child.id();
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        // 秒數只防卡死：正常幾秒內跑完；等自己的話永遠不會結束。
+        if started.elapsed() > Duration::from_secs(120) {
+            let _ = child.kill();
+            panic!("上一層握著時 foreman program 一直在等：{:?}", r.file("n"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let done = read_finish(&dir).unwrap();
+    assert!(
+        matches!(
+            done.as_ref().map(|d| &d.outcome),
+            Some(ProgramOutcome::Passed { .. })
+        ),
+        "{done:?}"
+    );
+    assert_eq!(
+        r.file("held-1"),
+        Some(parent.to_string()),
+        "握著的該是上一層那支"
+    );
+    assert_eq!(r.file("flock-1").as_deref(), Some("1\n"));
 }
 
 #[test]
@@ -654,7 +942,7 @@ fn the_rules_for_git_work_wherever_tmpdir_points() {
         assert!(ran.success(), "{tmp}");
         let got = read_finish(&dir).unwrap().unwrap().outcome;
         match (&got, want) {
-            (ProgramOutcome::Broken { reason }, None) => {
+            (ProgramOutcome::Broken { reason, .. }, None) => {
                 assert!(reason.contains("暫存資料夾"), "{reason}");
             }
             (_, want) => assert_eq!(Some(lines_of(&got)), want, "{tmp}"),
@@ -689,7 +977,7 @@ fn without_kept(all: &str) -> (String, Vec<String>) {
         (all.lines()).partition(|l| l.starts_with("refs/heads/kept-"));
     (
         rest.join("\n"),
-        kept.iter().map(|l| l.to_string()).collect(),
+        kept.iter().map(ToString::to_string).collect(),
     )
 }
 
@@ -1780,7 +2068,12 @@ fn walk_on(
             other => format!("（{other}）"),
         })
     };
-    let job = f.open(table, &read, &[], Default::default());
+    let given: &[(&str, Value)] = if table.contains("[facts.goes]") {
+        &[("goes", Value::Bool(true))]
+    } else {
+        &[]
+    };
+    let job = f.open(table, &read, given, Default::default());
     let places = foreman::workspace::Places::beside_work(&f.root.join("work"));
     Walk {
         f,
@@ -1810,7 +2103,7 @@ impl Walk {
         match self.f.until_it_stops(self.job) {
             Status::WaitingYou {
                 step,
-                why: Why::Broken { reason } | Why::Failed { reason },
+                why: Why::Broken { reason, .. } | Why::Failed { reason },
                 ..
             } => (self.f.step_name(self.job, step), reason),
             other => panic!("該停下：{other:?}"),
@@ -1849,7 +2142,7 @@ impl Walk {
 }
 
 /// 改了哪裡先跑哪種只看專案登記的：流程檔那格寫了 `pick`、專案沒登記，照樣一次跑全部；
-/// 專案登記了，先跑對到的那種、過了再跑全部。
+/// 專案登記了，只跑對到的那種，過了就交出去、不再跑全部。
 #[test]
 fn the_registered_picks_count_and_the_ones_in_the_table_do_not() {
     let table = TABLE.replace(
@@ -1871,7 +2164,7 @@ fn the_registered_picks_count_and_the_ones_in_the_table_do_not() {
         );
     for (name, picks, want) in [
         ("pick-none", None, vec![""]),
-        ("pick-set", Some("on-project"), vec!["on-project", ""]),
+        ("pick-set", Some("on-project"), vec!["on-project"]),
     ] {
         let mut w = walk_on(name, &table, changes_web);
         let project = w.f.reader().project("foreman").unwrap().unwrap();
@@ -1891,6 +2184,78 @@ fn the_registered_picks_count_and_the_ones_in_the_table_do_not() {
             .map_while(|n| std::fs::read_to_string(w.d.join(format!("checks-{n}"))).ok())
             .collect();
         assert_eq!(ran, want, "{name}");
+    }
+}
+
+/// 這次執行寫的 `may-leave.txt`（只有一次執行跑檢查）。
+fn may_leave_note(runs: &Path) -> String {
+    let mut folders = vec![runs.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.ends_with("may-leave.txt") {
+                return std::fs::read_to_string(path).unwrap();
+            }
+        }
+    }
+    panic!("{} 底下沒有 may-leave.txt", runs.display());
+}
+
+/// 步驟表有等檢查與合併兩格、專案公開：派工單帶 repo，腳本收到開關，留給 GitHub 的關名記進資料檔。
+/// 少了那兩格就沒有人會在 GitHub 沒跑時補跑：不帶、不給（拿掉 `watch.rs` 的 `hands_to_github` 條件會紅）。
+/// 停在兩格前面的關卡，後面那兩格不真的跑。
+#[test]
+fn the_switch_needs_both_the_wait_and_the_merge_steps() {
+    let rest = |ids: &[&str]| -> String {
+        let mut t = format!("{TABLE}\n[[step]]\nid = \"hold\"\nkind = \"gate\"\ntitle = \"停\"\n");
+        for id in ids {
+            t.push_str(&format!(
+                "\n[[step]]\nid = \"{id}\"\nkind = \"program\"\naction = \"{id}\"\n"
+            ));
+        }
+        t
+    };
+    // 合併那格帶條件：條件不成立就跳過，一樣沒有人補跑。
+    let conditional = rest(&["wait-ci", "merge"])
+        .replace(
+            "action = \"merge\"\n",
+            "action = \"merge\"\nwhen = [{ fact = \"goes\", op = \"eq\", value = true }]\n",
+        )
+        .replace(
+            "format = 4\n",
+            "format = 4\n\n[facts.goes]\ntype = \"bool\"\ngiven = true\n",
+        );
+    for (name, table, may) in [
+        ("may-conditional", conditional, false),
+        ("may-both", rest(&["wait-ci", "merge"]), true),
+        ("may-no-merge", rest(&["wait-ci"]), false),
+        ("may-no-wait", rest(&["merge"]), false),
+    ] {
+        let mut w = walk_on(name, &table, ai_passes());
+        says_about_the_repo(
+            &w.f.root.join("runs-fake-github.json"),
+            "fake/foreman",
+            Some(serde_json::json!({"private": false})),
+        );
+        let left = serde_json::json!({"format": 1, "total": 1, "red": [], "skipped": [], "left": ["test"]});
+        w.plan(&[line(0, &left.to_string())]);
+        w.f.until_gate(w.job, "hold");
+        let got = std::fs::read_to_string(w.d.join("may-1")).unwrap();
+        assert_eq!(got, if may { "1" } else { "" }, "{name}");
+        let said = may_leave_note(&w.f.root.join("runs"));
+        let want = if may {
+            "給了：專案公開"
+        } else {
+            "沒給：步驟表沒有等檢查與合併那兩步"
+        };
+        assert!(said.starts_with(want), "{name}：{said}");
+        assert_eq!(
+            w.f.sql("SELECT left_to FROM checks"),
+            ["[\"test\"]"],
+            "{name}"
+        );
     }
 }
 

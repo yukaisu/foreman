@@ -14,7 +14,9 @@ use foreman::store::{
     OpenChildren, Opened, Opening, Publish, SettleAct, SettleHow, Settled, Shelf, StoreError,
     SwitchAct, SwitchBack, SwitchHow, TakeBackAct, Words, WrapUp,
 };
-use foreman_core::decide::{Event, MERGE_UNSEEN, NOT_MERGED, Note, Refusal, Status, Why};
+use foreman_core::decide::{
+    Event, MERGE_UNSEEN, MergeDoubt, NOT_MERGED, Note, Refusal, Status, Why,
+};
 use foreman_core::place::Place;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -131,6 +133,8 @@ fn item(what: &str, kind: &str) -> SaidLeftover {
         block: None,
         block_why: None,
         join_block: None,
+        same_as: None,
+        other_project: None,
     }
 }
 
@@ -941,32 +945,40 @@ fn only_a_web_press_can_skip_and_only_after_the_merge() {
     refused(job, web(job));
 }
 
-/// 清資料夾那格停在「GitHub 上還沒合併」：放得掉，還沒處理的剩事同一筆記成不用做（誰放棄的就記誰）、已經處理的不動；
+/// 清資料夾那格停在「GitHub 上還沒合併」：放得掉（存了種類的看種類，只有文字的舊紀錄認開頭），還沒處理的剩事同一筆記成不用做（誰放棄的就記誰）、已經處理的不動；
 /// 版本號對不上的不收、什麼都沒寫。停在別的原因照舊被剩事擋下。
 #[test]
 fn dropping_a_job_github_never_merged_settles_its_leftovers() {
-    for (who, reason, drops) in [
-        ("cli", format!("{NOT_MERGED}：PR #1 還開著"), true),
-        ("program", format!("{NOT_MERGED}：PR #1 還開著"), true),
-        ("cli", format!("{MERGE_UNSEEN}：沒登入"), false),
-        ("cli", "GitHub 上的分支刪不掉".to_string(), false),
-    ] {
-        let t = t(&format!("unmerged-{who}-{}", reason.len()));
+    use MergeDoubt::{NotMerged, Unseen};
+    for (k, (who, reason, doubt, drops)) in [
+        // 舊紀錄：只有文字。
+        ("cli", format!("{NOT_MERGED}：PR #1 還開著"), None, true),
+        ("program", format!("{NOT_MERGED}：PR #1 還開著"), None, true),
+        ("cli", format!("{MERGE_UNSEEN}：沒登入"), None, false),
+        ("cli", "GitHub 上的分支刪不掉".to_string(), None, false),
+        // 帶種類的：字怎麼寫都不看。
+        ("cli", "PR #1 還開著".to_string(), Some(NotMerged), true),
+        ("program", "PR #1 還開著".to_string(), Some(NotMerged), true),
+        ("cli", "沒登入".to_string(), Some(Unseen), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let t = t(&format!("unmerged-{k}"));
         let job = t.open(WRAP);
         let list = vec![item("一", "you"), item("二", "ai"), item("三", "you")];
         t.give(job, passed(1, None), Some(list)).unwrap();
         let first = t.open_items(job)[0];
         t.done(first);
-        send(
-            &t.h,
-            job,
-            Event::Broken {
+        let event = match doubt {
+            Some(doubt) => Event::Unmerged {
                 run: 2,
-                reason: reason.clone(),
+                reason,
+                doubt,
             },
-            Actor::Program,
-        )
-        .unwrap();
+            None => Event::Broken { run: 2, reason },
+        };
+        send(&t.h, job, event, Actor::Program).unwrap();
         let seen = t.read(job).row.version;
         let actor = if who == "cli" {
             Actor::Cli { seen }

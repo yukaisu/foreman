@@ -116,7 +116,9 @@ exit 0
 
     fn cmd(&self) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
+        claude_fake::put_handbook(&self.dir.join(".claude"));
         c.env("HOME", &self.dir)
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("XDG_DATA_HOME")
             .env_remove("FOREMAN_JOB")
             .env_remove("FOREMAN_RUN")

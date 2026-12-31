@@ -72,11 +72,11 @@ fn some(all: &[&str]) -> Vec<Option<String>> {
 /// 隨便一次寫入：補號跟著任何一次寫入走。
 fn any_write(w: &Writer, job: JobId, title: &str) {
     w.handle()
-        .edit_job(EditAct {
+        .edit_job(EditAct::new(
             job,
-            actor: Actor::Program,
-            edit: Edit::Title(Words::new(title).unwrap()),
-        })
+            Edit::Title(Words::new(title).unwrap()),
+            Actor::Program,
+        ))
         .unwrap();
 }
 
@@ -106,6 +106,95 @@ fn each_kind_gets_its_letter() {
         assert_eq!(letter(None, Some(table)), want, "{table}");
     }
     assert_eq!(letter(None, None), 'C');
+}
+
+/// 沒指定類型的，類型與編號開頭照標題：每種步驟表各一件。之前發的編號一個都不變。
+#[test]
+fn the_title_decides_the_letter_only_for_code() {
+    let dir = temp_dir("codes-by-title");
+    let board = board(&dir, &["C10", "P10", "T10", "M10"], &[]);
+    let w = open_writer(&dir);
+    let h = w.handle();
+    let of = |table: &str, kind: &str, title: &str, said: Option<&str>| {
+        let kind = match kind {
+            "" => String::new(),
+            kind => format!("work_type = \"{kind}\"\n"),
+        };
+        let text = format!(
+            "format = 16\nname = \"{table}\"\ntitle = \"x\"\n{kind}\n[[step]]\nid = \"g\"\nkind = \"gate\"\ntitle = \"看\"\n"
+        );
+        let mut job = new_job(title);
+        job.snapshot = store_common::snapshot_of(&text, "");
+        job.given.clear();
+        job.brief.work_type = said.map(str::to_string);
+        h.open_job(job).unwrap()
+    };
+    // 以前開的：標題寫 docs，類型是步驟表的 fix。
+    of("small-fix", "fix", "docs(x): 舊的", Some("fix"));
+    h.number_jobs(Some(board)).unwrap();
+    assert_eq!(codes(&dir), some(&["C11"]));
+    let all = [
+        ("small-fix", "fix", "docs(x): 說明", None, "document", "P11"),
+        (
+            "code-change",
+            "feature",
+            "docs(x): 說明",
+            None,
+            "document",
+            "P12",
+        ),
+        (
+            "small-fix",
+            "fix",
+            "feat(x): 多一格",
+            None,
+            "feature",
+            "C12",
+        ),
+        ("code-change", "feature", "fix(x): 算錯", None, "fix", "C13"),
+        ("small-fix", "fix", "chore(x): 整理", None, "fix", "C14"),
+        ("code-change", "feature", "沒有開頭", None, "feature", "C15"),
+        ("topic", "topic", "feat(x): 要不要做", None, "topic", "T11"),
+        (
+            "report",
+            "",
+            "feat(x): 量",
+            Some("measure"),
+            "measure",
+            "M11",
+        ),
+        (
+            "report",
+            "",
+            "feat(x): 寫",
+            Some("document"),
+            "document",
+            "P13",
+        ),
+        ("lead", "", "docs(x): 統籌", None, "-", "P14"),
+        ("project-check", "", "docs(x): 查", None, "-", "M12"),
+        ("upgrade", "", "docs(x): 改版", None, "-", "M13"),
+        (
+            "small-fix",
+            "fix",
+            "docs(x): 指定的優先",
+            Some("fix"),
+            "fix",
+            "C16",
+        ),
+    ];
+    for (table, kind, title, said, want, code) in all {
+        let id = of(table, kind, title, said);
+        let row = Reader::open(&dir.join("foreman.db")).unwrap().job(id);
+        let row = store_common::readable(row.unwrap().unwrap()).row;
+        assert_eq!(
+            row.work_type.as_deref().unwrap_or("-"),
+            want,
+            "{table} {title}"
+        );
+        assert_eq!(row.code.as_deref(), Some(code), "{table} {title}");
+    }
+    assert_eq!(codes(&dir)[0].as_deref(), Some("C11"), "已經發的不變");
 }
 
 #[test]
@@ -200,6 +289,10 @@ fn both_sides_at_once_never_share_a_number() {
     let w = open_writer(&dir);
     w.handle().number_jobs(Some(board.clone())).unwrap();
     let theirs: Vec<String> = std::thread::scope(|s| {
+        #[expect(
+            clippy::needless_collect,
+            reason = "先全部開起來再一起等；拿掉 collect 會變成一條做完才開下一條"
+        )]
         let old: Vec<_> = (0..4)
             .map(|_| s.spawn(|| (0..40).map(|_| old_board_takes(&board)).collect::<Vec<_>>()))
             .collect();
@@ -238,11 +331,11 @@ fn old_jobs_are_numbered_in_order_and_reopening_changes_nothing() {
     assert_eq!(told, each, "補到的每件都要通知畫面");
     // 改種類不換號。
     w.handle()
-        .edit_job(EditAct {
-            job: 1,
-            actor: Actor::Cli { seen: 1 },
-            edit: Edit::Type("topic".to_string()),
-        })
+        .edit_job(EditAct::new(
+            1,
+            Edit::Type("topic".to_string()),
+            Actor::Cli { seen: 1 },
+        ))
         .unwrap();
     drop(w);
     let (names, rows) = (folders(&board), dump(&dir.join("foreman.db")));
@@ -390,7 +483,7 @@ fn when_the_table_cannot_be_written_no_folder_is_left() {
     assert_eq!(folders(&board), before);
     sql("DROP TRIGGER broken;");
     let w = open_writer(&dir);
-    w.handle().number_jobs(Some(board.clone())).unwrap();
+    w.handle().number_jobs(Some(board)).unwrap();
     assert_eq!(codes(&dir), some(&["C6", "C7", "C8"]));
 }
 

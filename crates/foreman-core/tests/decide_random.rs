@@ -4,7 +4,7 @@
 //! 事件全由這裡的固定種子亂數產生（自己寫的，不加套件），每次跑的是同一批；沒有真的 AI 或子工作。
 //! 下面的轉移表是對答案用的，照計畫手寫，程式裡沒有第二份。
 //! 保護不到：每一條規則的細節對不對（`decide_scenarios.rs` 逐條驗）；這裡只驗不管怎麼亂送都成立的事。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::criteria::Report;
 use foreman_core::decide::{
@@ -591,7 +591,7 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         if got_stop != want_stop {
             bail(format!("{old:?} → {new:?}，叫停的卻是 {got_stop:?}"));
         }
-        // 開了工作、去處換了、按了開始、放棄、改標題、改主線、底下加了、拿出工作是資料檔那層記的，`decide` 永遠不發。
+        // 開了工作、去處換了、按了開始、放棄、改標題、改主線、換目標、底下加了、拿出工作是資料檔那層記的，`decide` 永遠不發。
         if let Some(n) = d.notes.iter().find(|n| {
             matches!(
                 n,
@@ -603,6 +603,7 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
                     | Note::Retitled { .. }
                     | Note::StreamChanged { .. }
                     | Note::TypeChanged { .. }
+                    | Note::BriefChanged { .. }
                     | Note::ChildAdded { .. }
                     | Note::AddRefused { .. }
                     | Note::Attached { .. }

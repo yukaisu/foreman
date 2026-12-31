@@ -1,7 +1,7 @@
 //! 假 GitHub（`foreman fake-gh`，`gh.rs` 的 `Mode::Fake` 直接叫 `run`）：測試與 `foreman run --github fake` 用，跟 `fake-ai` 一樣算正式程式。
 //! 只演控制程式用到的九種：`pr list`、`pr create`、`pr edit`、`pr comment`、`pr view`、`pr merge`、`pr close`（放棄後的收尾）、
 //! `issue view <號> --json state,url`（號碼是 PR 時照真的 gh：成功，網址是 `/pull/`）、
-//! `api <路徑>`（只讀；路徑不含 `repos/<repo>/`，回什麼由測試寫在 `Faults::api`；沒寫時只演一顆提交的檢查數，見 `counted`）。
+//! `api <路徑>`（只讀；路徑不含 `repos/<repo>/`，只有問專案本身的 `repos/<repo>`（`Gh::visibility`）例外；回什麼由測試寫在 `Faults::api`；沒寫時只演一顆提交的檢查數，見 `counted`）。
 //!
 //! 欄位名與旗標照這台機器的 gh 2.106（12-18 對過 `gh pr view --help` 的 JSON FIELDS、`gh pr list --help`、`gh pr create --help`）；
 //! 真的長相存在 `tests/fixtures/gh/`，`tests/github_actions.rs` 拿假的輸出跟它比欄位。對不上以真的為準。
@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::gh::{GhOut, NOT_LOGGED_IN};
 
@@ -42,6 +43,9 @@ pub struct State {
     /// 每次 `api` 的路徑照順序記一筆。數「同一件事問了幾次」用。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<String>,
+    /// 抓檢查的紀錄時給的時限（毫秒），照順序記一筆。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_limits: Vec<u64>,
     /// 哪幾版跑過檢查：PR 跟主分支衝突時 GitHub 不跑檢查，所以沒在不衝突時被看過的那一版查不到任何檢查。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub ran: BTreeSet<String>,
@@ -125,7 +129,7 @@ pub struct Faults {
     /// 某顆提交的 `statusCheckRollup` 原樣；有列的不看 `ci`。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rows: BTreeMap<String, Value>,
-    /// `api` 的路徑 → 照順序回的回應；`null` 是斷線一次，剩最後一個就一直回它。沒列的照 `counted`，再沒有回 HTTP 404。
+    /// `api` 的路徑 → 照順序回的回應；`null` 是斷線一次，字串照原文回，`{"error": …}` 是回那句錯（抓紀錄時句子是 `SLOW` 就當成等不到），剩最後一個就一直回它。沒列的照 `counted`，再沒有回 HTTP 404。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub api: BTreeMap<String, Vec<Value>>,
     /// `mergeStateStatus` 照順序回的字，剩最後一個就一直回它；沒給時照那一版有沒有檢查：有是 `UNSTABLE`（有檢查沒過、但沒擋合併），一個都沒有是 `CLEAN`。
@@ -202,6 +206,26 @@ pub fn run(state: &Path, remote: &Path, repo: &str, args: &[&str], input: &str) 
     match with_state(state, |s| act(s, remote, repo, args, input)) {
         Ok(out) => out,
         Err(e) => fail(1, &e),
+    }
+}
+
+/// 抓紀錄等不到的那種錯。
+pub const SLOW: &str = "slow";
+
+/// 抓一關的紀錄，記下給的時限；等不到（`SLOW`）跟真的一樣回錯。
+pub fn job_log(
+    state: &Path,
+    remote: &Path,
+    repo: &str,
+    path: &str,
+    limit: Duration,
+) -> Result<GhOut, String> {
+    let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+    with_state(state, |s| s.log_limits.push(ms))?;
+    let out = run(state, remote, repo, &["api", path], "");
+    match out.stderr.trim_end() {
+        SLOW => Err("等不到 gh（假 GitHub 演的）".to_string()),
+        _ => Ok(out),
     }
 }
 
@@ -357,6 +381,10 @@ fn shown_head(s: &mut State, remote: &Path, i: usize) -> String {
 fn list(s: &mut State, remote: &Path, repo: &str, rest: &[&str]) -> GhOut {
     let head = flag(rest, "--head");
     let want = flag(rest, "--state").unwrap_or("open");
+    #[expect(
+        clippy::needless_collect,
+        reason = "下面走訪時要改 `s`，篩選還借著它，不先收起來編不過"
+    )]
     let idx: Vec<usize> = (0..s.prs.len())
         .filter(|&i| s.prs[i].repo == repo && head.is_none_or(|h| s.prs[i].head_ref == h))
         .filter(|&i| want == "all" || s.prs[i].state.eq_ignore_ascii_case(want))
@@ -522,6 +550,13 @@ fn api(s: &mut State, path: &str) -> GhOut {
             1,
             "error connecting to api.github.com（假 GitHub 演的斷線）",
         ),
+        // 檢查的紀錄不是 JSON：照原文回。
+        Some(Value::String(text)) => ok(text),
+        // 指定的錯：`{"error": "gh: … (HTTP 410)"}`。跟真的一樣，標準輸出還是有一小段字。
+        Some(v) if v["error"].is_string() => GhOut {
+            stdout: "<Error>假 GitHub 演的錯</Error>".to_string(),
+            ..fail(1, v["error"].as_str().unwrap_or(""))
+        },
         Some(v) => ok(format!("{v}\n")),
     }
 }

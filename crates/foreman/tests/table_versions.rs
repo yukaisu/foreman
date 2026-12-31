@@ -10,7 +10,7 @@
 //! 3. 子工作：表名發布過用現行版（資料夾的檔改過也一樣）、沒發布過照讀資料夾的檔；寫入時剛好有人發布，
 //!    這一輪記一筆錯、下一輪照新的現行版開成；現行版的凍結內容讀不回來，大工作停下等你、不一直重試。
 //! 4. 改版列清單（`old_unfinished`）：舊版還沒結束的工作配得到自己的版號，帶不帶工作單號碼都一樣。
-//!    整條改版的測試，沒改到改版程式時小檢查不跑；這支每次都跑：工作那張表加了欄、版號讀到別欄，這支紅。
+//!    整條改版的測試，沒改到改版程式時小檢查不跑；這支改到存資料的程式就跑：工作那張表加了欄、版號讀到別欄，這支紅。
 //! 5. 指令：`table publish／drop-trial／list`、`job new <表名> [--trial]` 印的字與結束碼。
 //!
 //! 保護不到：控制程式開著時走通道（`cli_job_inbox.rs` 的「table_commands」那支）；
@@ -499,7 +499,7 @@ fn run_big(
     }
     let job = h.open_job(big_job()).unwrap();
     let store = Racing {
-        inner: h.clone(),
+        inner: h,
         race: RefCell::new(race.map(frozen)),
     };
     let mut engine = Engine::new(
@@ -570,7 +570,7 @@ fn a_published_child_table_that_does_not_read_back_stops_the_parent() {
         .unwrap();
     let job = h.open_job(big_job()).unwrap();
     let mut engine = Engine::new(
-        h.clone(),
+        h,
         Reader::open(&db).unwrap(),
         NoHand,
         AppendLog::new(log_path(&db)),
@@ -581,7 +581,7 @@ fn a_published_child_table_that_does_not_read_back_stops_the_parent() {
     }
     match status(&db, job) {
         Status::WaitingYou {
-            why: foreman_core::decide::Why::Broken { reason },
+            why: foreman_core::decide::Why::Broken { reason, .. },
             ..
         } => assert!(
             reason.contains("第 1 件的表 leaf") && reason.contains("讀不回來"),
@@ -798,7 +798,7 @@ fn table_commands_refuse_bad_arguments() {
     }
     // 表本身不合格：列問題、結束碼 1，資料檔沒建。
     let bad = c.home.join("bad.toml");
-    std::fs::write(&bad, "format = 17\nname = \"x\"\ntitle = \"x\"\n").unwrap();
+    std::fs::write(&bad, "format = 19\nname = \"x\"\ntitle = \"x\"\n").unwrap();
     let (code, out, _) = c.run(&["table", "publish", bad.to_str().unwrap(), "--why", "x"]);
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("只讀得懂格式 1、2、3、4、5、6、7、8"), "{out}");
@@ -840,4 +840,37 @@ fn publishing_says_who_looks_when_the_upgrade_stops() {
         );
         assert_eq!(out.lines().nth(1), Some(want.as_str()), "{who}：{out}");
     }
+}
+
+/// 改版工作認不出主線：整次發布不算、印要先下哪道指令；對好再發一次，改版照開。吞掉照發的話，同一份再發算沒變，永遠不會補開。
+#[test]
+fn a_publish_whose_upgrade_has_no_mainline_does_not_count() {
+    let c = Cli::new("tv-line");
+    let old = examples().join("demo-gates.toml");
+    let new = examples().join("next/demo-gates.toml");
+    let run = |args: &[&str], want: i32| {
+        let (code, out, err) = c.run(args);
+        assert_eq!(code, Some(want), "{args:?}：{out}{err}");
+        out
+    };
+    let publish = |what: &[&str], want| {
+        let why = ["--why", "改版"];
+        run(&[&["table", "publish"], what, &why].concat(), want)
+    };
+    publish(&["--shipped", "upgrade"], 0);
+    publish(&[old.to_str().unwrap()], 0);
+    let job = ["--project", "p", "--title", "試", "--given", "extra=false"];
+    run(&[&["job", "new", "demo-gates"][..], &job].concat(), 0);
+    run(&["mainline", "set", "工具線"], 0);
+    let before = dump(&c.db);
+    let out = publish(&[new.to_str().unwrap()], 1);
+    let want = format!(
+        "沒有照做：專案「foreman」還沒對到主線。先 foreman mainline set <主線> --project foreman --db {}，再下一次\n",
+        c.db.display()
+    );
+    assert_eq!(out, want);
+    assert_eq!(dump(&c.db), before, "說沒有照做卻寫了東西");
+    run(&["mainline", "set", "工具線", "--project", "foreman"], 0);
+    let out = publish(&[new.to_str().unwrap()], 0);
+    assert!(out.contains("開了改版工作 2"), "{out}");
 }

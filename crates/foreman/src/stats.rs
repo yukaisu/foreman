@@ -130,7 +130,8 @@ fn held(why: &Why, step: Option<&StepIs>) -> Held {
     match why {
         Why::Gate => Held::Gate,
         Why::WrapUp => Held::WrapUp,
-        Why::Broken { reason }
+        // 舊寫法還在：這裡比對原因文字，新程式不要模仿，要分情況就用 enum 分種類（見 CLAUDE.md〈寫 Rust 時〉）。
+        Why::Broken { reason, .. }
             if reason.starts_with(NOT_PRESSED) && step.is_some_and(|s| s.merge) =>
         {
             Held::MergePress
@@ -195,6 +196,7 @@ fn press(note: &Note) -> Press {
         | Note::Reopened { .. }
         | Note::Retitled { .. }
         | Note::StreamChanged { .. }
+        | Note::BriefChanged { .. }
         | Note::TypeChanged { .. }
         | Note::ChildAdded { .. }
         | Note::AddRefused { .. }
@@ -230,6 +232,10 @@ fn press(note: &Note) -> Press {
 
 /// 算一件。`results` 是執行編號 → 怎麼結束的；`current` 是工作現在那份表的指紋；`tables` 是指紋 → 每一格，
 /// 歷史裡換過的每一份都要有，少了回錯誤（這件讀不出來，不猜）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "把一件工作的歷史從頭數到尾，一種紀錄一段，數到哪裡記在同一組變數"
+)]
 pub fn count(
     history: &[HistoryRow],
     results: &BTreeMap<u64, String>,
@@ -347,7 +353,6 @@ pub fn count(
                 | Note::Rejected { .. }
                 | Note::FactGiven { .. }
                 | Note::WaitsChanged { .. }
-                | Note::WaitSet { .. }
                 | Note::Halted { .. } => (now, left) = (None, true),
                 _ => {}
             }
@@ -358,6 +363,10 @@ pub fn count(
         let has = |f: &dyn Fn(&Note) -> bool| write.iter().any(|h| f(&h.note));
         let unsticks = was == Some(Held::Stuck) && has(&|n| press(n) == Press::Unsticks);
         if !unsticks && !has(&|n| !matches!(press(n), Press::No | Press::Unsticks)) {
+            continue;
+        }
+        // 重新開啟不算；放回的等待跟它同一次寫入，不是另外按的。
+        if has(&|n| matches!(n, Note::Reopened { .. })) {
             continue;
         }
         // 編輯器裡的 AI 代按的不算你按；只有代選（`EditorPicked`）而核准的是你，照算你按。

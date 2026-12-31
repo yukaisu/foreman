@@ -699,7 +699,7 @@ fn pair_code(stage: &Stage) -> String {
 
 #[test]
 fn scene_6_real_ai_service_reaches_claude_and_keeps_pairing_through_restart_kill_and_new_binary() {
-    use claude_fake::{fake_claude_version, seed_passed};
+    use claude_fake::{HANDBOOK_WORDS, fake_claude_version, put_handbook, seed_passed};
     use foreman::claude_versions::Paths;
     use foreman::worker::message::{read_order, run_dir};
     let stage = Stage::new("real-ai");
@@ -714,6 +714,14 @@ fn scene_6_real_ai_service_reaches_claude_and_keeps_pairing_through_restart_kill
     let port = free_port();
     let at: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     stage.log_to_file();
+    // 系統起的控制程式拿不到測試的環境變數：手冊讀假的那份，用補充設定指過去。
+    let config = stage.dir.join("config");
+    put_handbook(&config);
+    let set = format!(
+        "[Service]\nEnvironment=\"CLAUDE_CONFIG_DIR={}\"\n",
+        config.display()
+    );
+    std::fs::write(stage.extra().join("config.conf"), set).unwrap();
     // 工作先開（開完放掉寫入權），服務裡的控制程式才拿得到。
     let job = stage.open("做一件事");
     let install = |exe: &Path| {
@@ -780,7 +788,11 @@ fn scene_6_real_ai_service_reaches_claude_and_keeps_pairing_through_restart_kill
         || order.join("order.json").exists(),
         || stage.printed(),
     );
-    let ai = read_order(&order).unwrap().unwrap().ai;
+    let sent = read_order(&order).unwrap().unwrap();
+    // 補充設定沒生效時會讀到這台真的手冊、照樣派工，所以查假手冊才有的字。
+    let asking = sent.asking.expect("准問的派工單要帶全文");
+    assert!(asking.contains(HANDBOOK_WORDS), "{asking}");
+    let ai = sent.ai;
     assert_eq!(ai.argv, vec![copy.to_string_lossy().into_owned()]);
     assert_eq!(ai.env["PATH"], format!("{}:{path}", gate.display()));
 
@@ -1162,7 +1174,7 @@ fn add_down_notice_matches_a_fresh_install_and_mends_either_half() {
     assert_eq!(add(), (0, false), "都對了還動");
     std::fs::remove_file(&down).unwrap();
     assert_eq!(add(), (0, true), "只補送通知那份也要重新載入");
-    assert_eq!((read(&main), read(&down)), (new.clone(), notice.clone()));
+    assert_eq!((read(&main), read(&down)), (new, notice.clone()));
 
     let edited = notice.replace("Type=oneshot", "Type=exec");
     std::fs::write(&down, &edited).unwrap();

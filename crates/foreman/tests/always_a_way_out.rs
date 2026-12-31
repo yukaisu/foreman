@@ -12,8 +12,8 @@
 //! - 只有一關不找出路：改版的「先看 AI 怎麼判」。它的按鈕在首頁另一張改版報告上，由 `web_upgrade.rs` 查。
 //!
 //! 保護不到：
-//! - 有些按鈕看「沒做完」的原因開頭那幾個字決定給不給，現在三種（`NOT_PRESSED`、`NOT_MERGED`、`MERGE_UNSEEN`）都查。
-//!   在程式別處再多認一種開頭時，這支不會自己發現：要在 `Stop` 加一種，寫進 `stops_of` 與 `stopped`。
+//! - 有些按鈕看「沒做完」是哪一種決定給不給，現在三種都查：`MergeDoubt` 的兩種（多一種時 `doubted` 編不過），
+//!   與原因開頭是 `NOT_PRESSED` 的。在程式別處再多認一種開頭時，這支不會自己發現：要在 `Stop` 加一種，寫進 `stops_of` 與 `stopped`。
 //! - 只查有沒有路，不查這種卡該有哪幾顆（`web_press_table.rs`），也不查網頁有沒有畫出來（`scripts/web-check.mjs`）。
 //! - 合併之前大多有〔放棄〕，按一顆就算走得出去：只剩放棄這一條路好不好，這裡不管。
 //! - 沒查的情況：〔對話〕裡有話還沒人照做、〔做到好〕開著、收在「以後」、存的狀態或步驟表讀不出來。
@@ -33,14 +33,14 @@ use foreman::web::press::{self, held, table as buttons};
 use foreman_core::actions;
 use foreman_core::criteria::{Check, Judged, Report, Verdict};
 use foreman_core::decide::{
-    ChildSpec, Event, Job, MAX_LOST, MERGE_UNSEEN, MergeDoubt, NOT_MERGED, Status, Why, decide,
-    merge_doubt, new_job,
+    ChildSpec, Event, Job, MAX_LOST, MergeDoubt, Status, Why, decide, merge_doubt, new_job,
 };
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::place::Place;
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{
-    ASKS, Body, CI_FILES, Cond, FactSource, FactType, FileError, Op, Table, Value as Fact, WRAP_UP,
+    ASKS, Body, CI_FILES, CONCLUSION, Cond, FactSource, FactType, FileError, Op, Table,
+    Value as Fact, WRAP_UP,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -149,6 +149,7 @@ fn ask_word(ask: GateAsk) -> Option<&'static str> {
             GateKind::OverSize => "over_size",
             GateKind::Outside => "outside",
             GateKind::CiFiles => CI_FILES,
+            GateKind::Conclusion => CONCLUSION,
         },
     })
 }
@@ -271,13 +272,15 @@ prompt = "p/a.md"
 
 fn flows() -> Vec<Flow> {
     let mut all = real();
-    let snapshot = snapshot_of(SMALL, "做一件事");
-    let table =
-        foreman_core::snapshot::thaw(&snapshot.fingerprint, snapshot.body.as_bytes()).unwrap();
-    all.push(Flow {
-        table: table.table,
-        snapshot,
-    });
+    all.extend([SMALL].map(|text| {
+        let snapshot = snapshot_of(text, "做一件事");
+        let table =
+            foreman_core::snapshot::thaw(&snapshot.fingerprint, snapshot.body.as_bytes()).unwrap();
+        Flow {
+            table: table.table,
+            snapshot,
+        }
+    }));
     all
 }
 
@@ -359,6 +362,7 @@ fn judged(job: &Job, last: Verdict) -> Option<Judged> {
         .map(|_| Check {
             verdict: Verdict::Met,
             evidence: "照著操作一次，看到了".to_string(),
+            by_checks: None,
         })
         .collect();
     checks.last_mut().unwrap().verdict = last;
@@ -456,6 +460,11 @@ fn stopped(table: &Table, job: &Job, stop: Stop) -> Job {
         run,
         reason: format!("{reason}。停在這裡是測試造的"),
     };
+    let unmerged = |doubt| Event::Unmerged {
+        run,
+        reason: "GitHub 沒說合併了。停在這裡是測試造的".to_string(),
+        doubt,
+    };
     let event = match stop {
         Stop::Failed => {
             if let Body::Ai {
@@ -475,8 +484,8 @@ fn stopped(table: &Table, job: &Job, stop: Stop) -> Job {
         Stop::CantTell => passes(table, &job, &BTreeMap::new(), Verdict::CantTell),
         Stop::Broken => broken("逾時：這一格跑了 60 分鐘沒交回"),
         Stop::NotPressed => broken(NOT_PRESSED),
-        Stop::NotMerged => broken(NOT_MERGED),
-        Stop::MergeUnseen => broken(MERGE_UNSEEN),
+        Stop::NotMerged => unmerged(MergeDoubt::NotMerged),
+        Stop::MergeUnseen => unmerged(MergeDoubt::Unseen),
         Stop::Lost => {
             job.lost.insert(at, MAX_LOST);
             Event::Lost { run }
@@ -659,7 +668,7 @@ impl<'a> Bench<'a> {
 
     /// 按鈕會拿來比、來判斷的附帶資料：文字、示意圖、PR、沒答的題、沒處理的剩事。
     fn fill(&self, look: &Look, job: JobId, pr: Option<&str>) {
-        for kind in ["direction", "plan", "review", "take", CI_FILES] {
+        for kind in ["direction", "plan", "review", "take", "handoff", CI_FILES] {
             self.w.text(job, 1, kind, "給你看的那一份");
         }
         let sha = "0".repeat(64);
@@ -682,7 +691,10 @@ impl<'a> Bench<'a> {
         // 交接交過清單之後：放一件還沒處理的，工作就不能直接結束。
         let at = step_of(&look.job.status).unwrap();
         let steps = &self.table().steps;
-        if steps[..at].iter().any(|s| s.gives_leftovers()) {
+        if steps[..at]
+            .iter()
+            .any(foreman_core::table::Step::gives_leftovers)
+        {
             self.w.put(
                 "leftover_lists",
                 json!({"job_id": job, "run": 1, "at": NOW}),

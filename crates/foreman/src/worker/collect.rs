@@ -182,6 +182,10 @@ impl Collector for CopyChanged {
             .map_err(|e| format!("底寫不進 {}：{e}", dir.join(&name).display()))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "拿起點跟現在的檔比出改了什麼，掃檔、算數、寫清單用的是同一份結果"
+    )]
     fn after(&self, order: &Order, root: &Path, run_dir: &Path) -> Result<Collected, String> {
         let cwd = ai_dir(order, root)?;
         let dir = base_dir(root, order.job);

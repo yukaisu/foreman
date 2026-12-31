@@ -52,6 +52,7 @@ test('沒推的：全推了、只剩改到一半的、看不出來、沒有 GitH
 test('正在停下、看不出來：寫原因與資料夾，不給複製', () => {
   const stopping = data({ state: 'stopping', branch: null, at: null, fetch: null });
   assert.deepEqual(pausedRows(job(), stopping).at(-1), ['改到一半的', 'AI 正在停下，約半分鐘後重開這張卡']);
+  assert.deepEqual(pausedRows(job(), stopping, true).at(-1), ['改到一半的', 'AI 正在停下，約半分鐘，停好後這裡會自己換成怎麼把程式抓回你的電腦'], '會自己重抓的那頁不叫人重開');
   const unknown = data({ state: 'unknown', branch: null, fetch: null, why: '超過 10 秒還沒讀完' });
   assert.deepEqual(pausedRows(job(), unknown).at(-1), ['改到一半的', '看不出來怎麼抓回來：超過 10 秒還沒讀完。程式在 /srv/repos/j412']);
   for (const d of [stopping, unknown]) assert.equal(pausedText(job(), d), null);
@@ -66,7 +67,7 @@ ${FETCH}
 改過名字的，推的時候用 git push origin ${BRANCH}-2:${BRANCH}
 沒推的：3 個提交還沒推上 GitHub，最後一個是暫停時 AI 改到一半的
 PR：#77 https://github.com/example/shop/pull/77，還開著，推到 ${BRANCH} 就會更新它
-在這裡接手之後，不要再到 foreman 按〔回本週〕：foreman 會從暫停時的樣子接著做
+在這裡接手之後，不要再到 foreman 按〔繼續〕：foreman 會從暫停時的樣子接著做
 
 怎樣算做完：
 1. 結帳頁選得到門市

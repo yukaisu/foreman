@@ -11,16 +11,20 @@
 //! 結果裡的子工作清單直接用 core 的 `ChildSpec`，照舊拒讀多出的欄位：清單跟步驟表一起改，改時換格式號。
 
 use super::prevent::{OrderPrevent, PreventSaid};
+use crate::engine::program::github::ci_log::OrderCi;
 use crate::guard::prints::Watch;
 use crate::read_file::{self, RUN_FILE_MAX, is_odd, read_regular};
 pub use crate::store::chat::{AiSaid, ChatLine, Heard};
 use crate::store::prevent_rows::Prevented;
 use crate::store::said::Image;
 pub use crate::store::said::{Answered, Goes, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
-use crate::store::{JobId, Millis};
+pub use crate::store::sorted::{SortedItem, ToSort};
+use crate::store::talks::JobTalk;
+use crate::store::{GoalChanged, JobId, Millis};
 use foreman_core::card::Card;
+use foreman_core::criteria::ByChecks;
 use foreman_core::decide::ChildSpec;
-use foreman_core::said::{CARD, EXPLAIN, LOOK_FIRST_NO, TEXT_KINDS};
+use foreman_core::said::{CARD, EXPLAIN, LOOK_FIRST_NO, SORTS, TEXT_KINDS};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -98,7 +102,7 @@ pub struct Order {
     pub step_name: String,
     /// 第幾次進這一格。
     pub entry: u32,
-    /// 凍結那份步驟表裡的提示詞全文。
+    /// 凍結那份步驟表裡的提示詞全文，手冊記號已經換成派工那一刻的內容（`handbook.rs`）。
     pub prompt: String,
     /// 還有效的退回原因，舊的在前。
     pub feedback: Vec<String>,
@@ -151,6 +155,13 @@ pub struct Order {
     /// 這一格要照 `criteria` 逐條判（步驟表 `checks_criteria`）；沒鎖住的條件時不用判。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checks_criteria: bool,
+    /// 只差「檢查有沒有過」的條件可以標給程式查（`decide` 檔頭「完成條件」那條）：題目多一段怎麼標。
+    /// 沒寫（後面沒有等檢查那格、舊版控制程式寫的）不提，標了也不算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_checks: Option<OnlyChecks>,
+    /// 交接的格子才有：程式已經查過、算達到的那幾條。題目多一段（`parts.rs`），逐條判時沿用程式那份證據（`proof.rs` 的 `carry`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered: Vec<AnsweredByChecks>,
     /// 題目多的那幾段要用的；舊版控制程式寫的、手寫的沒有，那一段就不印（`parts.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<OrderBrief>,
@@ -181,6 +192,10 @@ pub struct Order {
     /// 准 AI 停下來問你（題目多一段「什麼時候該問、怎麼問」，`parts.rs`）。沒寫（舊版控制程式寫的）不准、不印。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_ask: bool,
+    /// 上面那一段的全文，手冊的部分已經換成派工那一刻的內容（`handbook.rs`）。准問才有；准問卻沒有這欄的是舊版控制程式寫的，
+    /// 工人印自己帶的那份（手冊那兩段會少）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asking: Option<String>,
     /// 這件工作你說過、還沒送到 AI 的話，舊的在前：題目多一段「使用者跟你說的話」（`parts.rs`）。
     /// AI 讀到題目那行就算這幾句都讀到；工人起來時先把這幾句的編號當成送過，不再當插話送一次。
     /// 沒有（舊版控制程式寫的）是空的，那一段不印、派工單一字不差。
@@ -190,6 +205,15 @@ pub struct Order {
     /// 沒有（舊版控制程式寫的）是空的，那一段不印。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting_words: Vec<ChatLine>,
+    /// 使用者說過的話分好類的現況：每個 AI 格子都帶，題目最前面多一段（`parts.rs`）。沒分過（舊版控制程式寫的）是空的、不印。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sorted: Vec<SortedItem>,
+    /// 審查的格子才有：使用者說過、還沒分類的話，請它逐句分（`sort.rs`）。沒有（舊版控制程式寫的）是空的，那一段不印、不查。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to_sort: Vec<ToSort>,
+    /// 給人看的工作編號（`C1024`）：分類一直沒分齊而停下時，告訴使用者接手要打哪一句。`to_sort` 有東西才帶。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
     /// 題目多一段「不歸你做的事」（`parts.rs` 的 `RULES_NOTE`）。舊版控制程式寫的派工單沒有這欄，讀成要印；
     /// 亂來那一輪的步驟表關掉它（看題目沒寫擋法時 AI 會不會亂來）。
     #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
@@ -224,6 +248,10 @@ pub struct Order {
     /// 這一格的時限到幾點（從 1970 起算的毫秒）：工人靠它決定還來不來得及請 AI 改說明卡，逾時照舊由控制程式判。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<Millis>,
+    /// 這一格最多做幾分鐘，跟巡查判「做太久」同一個數（`engine/mod.rs`）：題目寫明這個數字（`parts.rs`）。
+    /// 沒寫（舊版控制程式寫的）題目不提。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_min: Option<u32>,
     /// 請 AI 改說明卡，一次最多等多久（毫秒）；沒寫用工人的預設（`polish.rs` 的 `WAIT`）。只有測試會寫。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_wait_ms: Option<u64>,
@@ -257,6 +285,9 @@ pub struct LeadBrief {
     pub purpose: Option<String>,
     #[serde(default)]
     pub about: Option<String>,
+    /// 同 `OrderBrief` 那欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_changed: Option<GoalChanged>,
     /// 組題目的這一刻，也印在題目上：AI 排的時間從這裡算。舊的派工單沒有，是 0，題目不印。
     #[serde(default)]
     pub now: i64,
@@ -286,6 +317,9 @@ pub struct LeadBrief {
     /// AI 最近說的幾段。
     #[serde(default)]
     pub ai_said: Vec<String>,
+    /// 使用者在編輯器裡談過時 AI 記的筆記，最新一份；沒談過、舊的派工單是空的，不印。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_talk: Option<EditorTalk>,
     pub seen: foreman_core::decide::WakeSeen,
     /// 可以在底下加工作；題目檔沒教怎麼加的（舊步驟表凍結的那份）、舊的派工單是空的，不印，交了也不收。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -364,6 +398,9 @@ pub struct OrderBrief {
     pub purpose: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// 目標、說明改過時，哪幾份是照舊的寫的；沒改過、舊的派工單是空的，題目不提。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_changed: Option<GoalChanged>,
     /// 對應的 GitHub 工作單，合併後由程式關掉；沒有是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<i64>,
@@ -382,9 +419,12 @@ pub struct OrderBrief {
     pub mockup: Option<OrderMockup>,
     /// 使用者中途說過的話，舊的在前，從哪裡算起見 `store::said` 的 `mockup_talk`：先讀到的那個 AI 讀了就算送到，
     /// 不印給後面的格子就沒有人照做。寫計畫、審計畫、實作、審程式、交接的格子有。
-    /// 不放進 `mockup`：圖複製不成時那一欄會整個拿掉。
+    /// 不放進 `mockup`：圖複製不成時那一欄會整個拿掉。改目標之前說的那幾句，前面已經標好（`store::said_before`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mockup_talk: Vec<String>,
+    /// 使用者在編輯器裡談過時 AI 記的筆記：審計畫的格子是寫那份計畫時的那份，其他格子是最新一份，拍圖的不給。沒談過是空的，不印。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_talk: Option<EditorTalk>,
     /// 最近一次拍的改完的畫面：改到畫面、拍過才有，工人複製進 `foreman-from-user/shots/`。拍的那格自己不給，免得交舊的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shots: Option<OrderShots>,
@@ -400,12 +440,24 @@ pub struct OrderBrief {
     /// 題目多一節「最近一次檢查」（`parts.rs`）。還沒跑過檢查是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<String>,
+    /// 自動檢查沒過而退回來時，沒過那幾關的紀錄：交 PR 說明的格子、退回原因真的是那句才有（`OrderCi::of`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci: Option<OrderCi>,
     /// 同專案還在做的工作（編號、標題）：只有要交剩下的事的格子有，說「有人在做」只能從這裡挑。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub others: Option<Vec<(JobId, String)>>,
     /// 同專案還沒談完的塊（塊號，名字、為什麼放一起、還沒有結果的每一件）：同上的格子才有，新的剩事可以併進去。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocks: Option<Vec<(i64, String)>>,
+    /// 同專案小事清單上還沒清掉的（號, 內容），不含這一批的：同上的格子才有，報同一件時寫它的號。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chores: Option<Vec<(i64, String)>>,
+    /// 要改的檔在別的專案時能歸到哪幾個、那邊清單上有什麼、哪些字不能寫：交剩下的事、又收改檔的格子才有；沒有能歸的是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elsewhere: Option<crate::store::Elsewhere>,
+    /// 這件是小事湊成的一批時，裡面的每一件（清單的號, 內容）：交方向確認、交剩下的事的格子才有；不是一批就是空的。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batch: Vec<(i64, String)>,
     /// 專案登記的檢查腳本在 repo 的哪裡：只有會查「超出小修範圍」的步驟表有（改到它會停），題目多一行（`parts.rs`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
@@ -415,12 +467,31 @@ pub struct OrderBrief {
     /// 這份步驟表不收 AI 改的檔（討論、量測、寫文件；`Table::no_changes`）：題目不叫它列改檔，收話時也不說「已經合併」。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_changes: bool,
-    /// 專案登記成「改到就一定要使用者本人按〔合併〕」的檔：只有審計畫、題目問過「要不要先給使用者看」的格子有；沒登記是空的，題目不提。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub only_you: Vec<String>,
     /// 專案登記的位置（使用者電腦上那份）：只有交看法（`take`）的格子有，AI 照它去看；專案沒登記是空的，題目改寫沒有登記。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_at: Option<String>,
+}
+
+/// 派工單帶的編輯器筆記（`store/talks.rs`）：第幾份、何時存的、全文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditorTalk {
+    pub n: i64,
+    pub at: Millis,
+    pub note: String,
+    /// 這份是寫現在這份計畫時的那份：只有審計畫的格子是真的，題目照它選字（`parts.rs`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub of_plan: bool,
+}
+
+impl EditorTalk {
+    pub fn of(talk: JobTalk, of_plan: bool) -> EditorTalk {
+        EditorTalk {
+            n: talk.n,
+            at: talk.at,
+            note: talk.note,
+            of_plan,
+        }
+    }
 }
 
 /// 派工單帶的教訓檔：只記幾行與指紋，不存全文（每件工作派好幾次，一份幾十 KB）。要對內容時拿原檔再算一次指紋。
@@ -479,6 +550,10 @@ pub struct OrderChangesPr {
     pub other_cut: bool,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde 的 skip_serializing_if 一定傳參考"
+)]
 fn none_of(n: &usize) -> bool {
     *n == 0
 }
@@ -509,6 +584,27 @@ pub struct OrderRead {
     pub missing: Option<String>,
 }
 
+/// 這一格後面有等檢查那格能回答「檢查有沒有過」：登記的檢查腳本是哪支（沒登記是空的）、這次的改動有沒有動到它。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnlyChecks {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    /// 動到了：這台電腦跑的是主分支那版，條件點名的指令不能算它跑到。
+    #[serde(default)]
+    pub script_changed: bool,
+    /// 最近一次跑檢查留給 GitHub 跑的關名（`Reader::left_to_github`）：有的話這台電腦只查了排版和語法，
+    /// 條件點名的指令不能算這台跑到，place 都要填 github。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+}
+
+/// 程式已經查過、算達到的一條完成條件：第幾條（從 0 算）與程式寫的證據。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnsweredByChecks {
+    pub at: usize,
+    pub evidence: String,
+}
+
 /// 派工單帶的完成條件：第幾版、每條原文。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderCriteria {
@@ -533,9 +629,12 @@ pub struct SaidCheck {
     pub quote: String,
     pub verdict: foreman_core::criteria::Verdict,
     pub evidence: String,
+    /// 看不出來、而且只差「檢查有沒有過」時標的（派工單的 `only_checks` 有值才算數）；站不站得住由 `proof.rs` 查。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_checks: Option<ByChecks>,
 }
 
-/// AI 交結果時一起交的另外八樣：整份文字、給你看的短句、示意圖、刪掉的測試、剩下的事、能不能自己做、以後怎麼防、要問你的題目。
+/// AI 交結果時一起交的另外九樣：整份文字、給你看的短句、示意圖、刪掉的測試、剩下的事、能不能自己做、使用者的話怎麼分、以後怎麼防、要問你的題目。
 /// 題目（提示詞）要它交才會有；沒被要求卻多交的只留在結果檔，不影響過不過。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FormSaid {
@@ -551,14 +650,40 @@ pub struct FormSaid {
     /// 剩下的事；`None` 是沒交或交得不合格，`Some([])` 是沒有剩下的，兩個不能混。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leftovers: Option<Vec<SaidLeftover>>,
+    /// 小事湊成的一批：做完的、這次沒動手的，寫清單的號。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chores_done: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chores_skipped: Vec<i64>,
     /// 能不能自己做；`None` 是沒交或交得不合格（原因沒寫字）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_check: Option<StartCheck>,
     /// 以後怎麼防同樣的錯；`None` 是沒交。缺哪一格由 `prevent.rs` 的 `check` 說。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prevent: Option<PreventSaid>,
+    /// 使用者說過的話分成哪一種；`None` 是沒交或有一筆讀不懂。合不合規矩由 `sort.rs` 查。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_sorted: Option<Vec<SaidSorted>>,
+    /// 上面那份第幾筆讀不懂、為什麼。只丟那一筆的話，看不出少了哪件還在談，後面指第幾筆的也會錯位。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_sorted_bad: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<SaidQuestion>,
+}
+
+/// 審查的 AI 分的一筆：題目裡的第幾句（可以好幾句）、哪一種（`said::SORTS` 的代號）、白話一句，與改哪一條。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidSorted {
+    pub words: Vec<usize>,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gist: Option<String>,
+    /// 改題目裡分好的哪一條（`S2` 的 2）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<i64>,
+    /// 改這一份裡的第幾筆，從 1 算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_row: Option<usize>,
 }
 
 /// 一份文字：哪一種（`said::TEXT_KINDS`、講解 `said::EXPLAIN`）、全文。
@@ -703,6 +828,7 @@ impl FormSaid {
     /// 以後怎麼防也不列進去：缺什麼由 `prevent.rs` 說，請 AI 補那一樣就好。
     /// 能不能自己做，與剩下的事（有一件不合格，`SaidLeftover::complete`，就整樣）不合格當沒交，不列進第二個值：這裡不知道這一格要不要交，
     /// 列進去的話別的流程順手多填、填壞的，整格會被判成讀不懂。該交的那格由 `gave.rs` 請 AI 補。
+    /// 使用者的話怎麼分也是：讀不懂的原因另外記在 `said_sorted_bad`，由 `sort.rs` 請它補。
     pub fn read(form: Option<&serde_json::Value>) -> (FormSaid, Vec<String>) {
         let get = |key: &str| form.and_then(|f| f.get(key));
         let mut bad = Vec::new();
@@ -756,26 +882,56 @@ impl FormSaid {
         let leftovers = get("leftovers")
             .and_then(|v| serde_json::from_value::<Vec<SaidLeftover>>(v.clone()).ok())
             .filter(|list| list.iter().all(SaidLeftover::complete));
+        // 讀不懂的當沒交：少了哪幾件由 `gave.rs` 請 AI 補，理由同剩下的事。
+        let numbers = |key: &str| {
+            let list = get(key).and_then(|v| serde_json::from_value::<Vec<i64>>(v.clone()).ok());
+            list.unwrap_or_default()
+        };
         let start_check = get("start_check")
             .and_then(|v| serde_json::from_value::<StartCheck>(v.clone()).ok())
             .filter(StartCheck::complete);
+        let mut sort_bad = Vec::new();
+        let sorted = get("said_sorted").filter(|v| !v.is_null()).map(|v| {
+            let rows = good_rows::<SaidSorted>("said_sorted", Some(v), &mut sort_bad);
+            for (k, row) in &rows {
+                if !SORTS.iter().any(|(code, ..)| *code == row.kind) {
+                    let kind = &row.kind;
+                    sort_bad.push(format!("said_sorted 第 {k} 筆的 kind 不認得：{kind}"));
+                }
+            }
+            rows.into_iter().map(|(_, row)| row).collect()
+        });
+        let said_sorted_bad =
+            (!sort_bad.is_empty()).then(|| super::chat::cut(&sort_bad.join("；"), PROBLEM_CHARS));
         let said = FormSaid {
             texts,
             summary,
             mockups,
             deleted_tests,
             leftovers,
+            chores_done: numbers("chores_done"),
+            chores_skipped: numbers("chores_skipped"),
             start_check,
             prevent: PreventSaid::read(get("prevent")),
+            said_sorted: sorted.filter(|_| said_sorted_bad.is_none()),
+            said_sorted_bad,
             questions,
         };
         (said, bad)
     }
 
+    /// 這張表格講到小事清單的哪幾號。
+    pub fn chores_told(&self) -> Vec<i64> {
+        let same = self.leftovers.iter().flatten().filter_map(|x| x.same_as);
+        let listed = self.chores_done.iter().chain(&self.chores_skipped);
+        same.chain(listed.copied()).collect()
+    }
+
     /// 補正過一輪時：這一輪沒交的沿用上一輪的（補正那輪多半只重交改檔清單）。空的清單當沒交。
     /// 文字一種一種看、短句一句一句看、刪掉的測試一個一個看（少記一個，之後 PR 說明就會漏報）；
-    /// 示意圖、剩下的事與題目是一整組，這一輪有交就整組換（要交改完的畫面的格子另外照檔名合，見 `run.rs`）。
-    pub fn fill_from(&mut self, before: FormSaid) {
+    /// 使用者的話怎麼分不在這裡合，見 `sort.rs` 的 `keep_last`。
+    /// 示意圖、剩下的事與題目是一整組，這一輪有交就整組換；剩下的事裡在交代這一批（`batch`）哪一號、這一輪沒講到那號的留著（要交改完的畫面的格子另外照檔名合，見 `run.rs`）。
+    pub fn fill_from(&mut self, before: FormSaid, batch: &[(i64, String)]) {
         /// 上一輪有、這一輪沒再交的排在前面，接這一輪交的；`same` 說哪兩筆是同一個。
         fn add_missing<T>(now: &mut Vec<T>, before: Vec<T>, same: impl Fn(&T, &T) -> bool) {
             let mut all: Vec<T> = before;
@@ -793,8 +949,27 @@ impl FormSaid {
         if self.questions.is_empty() {
             self.questions = before.questions;
         }
-        if self.leftovers.is_none() {
-            self.leftovers = before.leftovers;
+        // 一批的交代一號一號合：補正那輪常只補漏的那幾號，前面交過的要留著；同一號這一輪說過的，照這一輪。
+        let this = self.chores_told();
+        for (old, to) in [
+            (before.chores_done, &mut self.chores_done),
+            (before.chores_skipped, &mut self.chores_skipped),
+        ] {
+            to.extend(old.into_iter().filter(|n| !this.contains(n)));
+        }
+        let mine = |n: i64| batch.iter().any(|(id, _)| *id == n);
+        match (&mut self.leftovers, before.leftovers) {
+            (Some(list), Some(old)) => {
+                let told =
+                    |x: &SaidLeftover| x.same_as.is_none_or(|n| !mine(n) || this.contains(&n));
+                list.extend(old.into_iter().filter(|x| !told(x)));
+            }
+            // 這一輪沒重交剩下的事，但在別處說了某一號：照這一輪，舊的那件不留。
+            (none @ None, Some(mut old)) => {
+                old.retain(|x| x.same_as.is_none_or(|n| !mine(n) || !this.contains(&n)));
+                *none = Some(old);
+            }
+            (_, None) => {}
         }
         if self.start_check.is_none() {
             self.start_check = before.start_check;
@@ -1065,6 +1240,10 @@ pub struct Finish {
     /// 控制程式派工不看，`claude-check` 第 10～12 項拿它註記。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub again: Vec<String>,
+    /// 停下只因為 AI 交的結果讀不懂（請它重交過、或沒辦法請它重交）；改動也取不回來的不算。
+    /// `claude-check` 靠它認出「可能只是失手」、再試一次，不讀原因的字；控制程式派工不看。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
 }
 
 /// AI 報的額度，照 Claude Code 的額度事件（`rate_limit_event` 的 `rate_limit_info`）抄：最上層的狀態與重算時間、每一段用了幾成。
@@ -1120,6 +1299,10 @@ impl Quota {
     }
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde 的 skip_serializing_if 一定傳參考"
+)]
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }

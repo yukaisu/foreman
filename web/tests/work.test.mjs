@@ -6,7 +6,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { classify, tabCount } from '../js/board.js';
 import { okHere } from '../js/dom.js';
 import { BLOCKED_LABEL, KIND_LABEL } from '../js/text.js';
-import { columnOf, detailOf, footOf, hits, lanesOf, modelOf, statusOf, SYS_MAX, visible } from '../js/work-data.js';
+import { columnOf, detailOf, footOf, hits, lanesOf, leftOf, modelOf, statusOf, SYS_MAX, visible } from '../js/work-data.js';
 import { wrapOf } from '../js/wrap.js';
 
 const tz = 'Asia/Taipei';
@@ -45,7 +45,7 @@ test('每種狀態算成什麼、卡上寫什麼、你要做的寫什麼', () =>
     [{ place: 'done', state: null }, 'done', '已結束', none],
     [{ place: 'dropped', state: null }, 'done', '已結束', none],
     [{ state: 'finished' }, 'done', '已結束', none],
-    [{ place: 'paused', state: null }, 'paused', '暫停', '想繼續時移回本週'],
+    [{ place: 'paused', state: null }, 'paused', '暫停', '想繼續就按〔繼續〕'],
     [{ place: 'undecided', state: null }, 'wait', '等你通知・還沒決定要不要做', '決定要不要做'],
     [{ place: 'later', state: null }, 'wait', '等你通知・以後再做', '想做的時候移回本週'],
     [{ state: 'needs_you', you: you('approve_plan') }, 'need', '需要你處理・核准計畫', '計畫寫好了，等你核准'],
@@ -72,14 +72,17 @@ test('每種狀態算成什麼、卡上寫什麼、你要做的寫什麼', () =>
   assert.equal(st({ state: 'ai_gone' }, { stalled: true }).todo, '等控制程式恢復');
 });
 
-test('沒叫 AI 的九種原因：四種要人處理，五種會自己好；不認得的請你去看', () => {
-  const todo = { quota: 0, quota_unknown: 0, quota_near: 0, busy: 0, queued: 0, no_age_gate: 1, claude_unverified: 1, editor_open: 1, bad_guard: 1 };
+test('沒叫 AI 的十三種原因：六種要人處理，六種會自己好，握著位置可能卡住的請你看原因；為什麼照原文接在後面；不認得的請你去看', () => {
+  const todo = { quota: 0, quota_unknown: 0, quota_near: 0, busy: 0, queued: 0, local_checks: 0, local_checks_stuck: 2, no_age_gate: 1, claude_unverified: 1, editor_open: 1, bad_guard: 1, bad_handbook: 1, bad_handbook_part: 1 };
   assert.deepEqual(Object.keys(todo).sort(), Object.keys(BLOCKED_LABEL).sort());
   for (const [why, you] of Object.entries(todo)) {
-    const s = st({ ai: { blocked: { why } } });
-    assert.deepEqual([s.kind, s.say, s.spin, s.todo], ['run', BLOCKED_LABEL[why], undefined, you ? `要你處理：${BLOCKED_LABEL[why]}` : '目前不需要處理'], why);
+    const s = st({ ai: { blocked: { why, raw: '在 …/skills/review 找不到那段' } } });
+    assert.equal(s.val, '在 …/skills/review 找不到那段', why);
+    const want = [`目前不需要處理`, `要你處理：${BLOCKED_LABEL[why]}`, '看下面的原因'][you];
+    assert.deepEqual([s.kind, s.say, s.spin, s.todo], ['run', BLOCKED_LABEL[why], undefined, want], why);
   }
   assert.equal(st({ ai: { blocked: { why: 'toString' } } }).todo, '看下面的原因');
+  assert.equal(st({ ai: { blocked: { why: 'busy' } } }).val, null, '沒給原文就只寫哪一種');
 });
 
 test('在哪一欄：後端給的優先，沒給才照進度估', () => {
@@ -180,6 +183,16 @@ test('需要處理的排最前、等越久越前；七天以上標最重', () =>
   assert.deepEqual(m.cards.map((c) => c.age && [c.age.text, c.age.level]), [['已等 8 天', 3], ['已等 3 天', 2], ['已等 2 小時', 1], null, null]);
 });
 
+test('做到好：開著、停下來、沒按過，帶到卡片上的各不一樣', () => {
+  const through = (o) => model(job(o)).cards[0].through;
+  assert.equal(through({ through: { at: now, stopped: null } }), 'on');
+  assert.equal(through({ state: 'needs_you', you: you('merge'), through: { at: now, stopped: { why: 'criteria_changed', raw: null } } }), 'stopped');
+  for (const o of [{}, { through: null }]) assert.equal(through(o), null);
+  // 停在要使用者處理的卡、但〔做到好〕本身沒停；收進暫停的：照樣算開著。
+  assert.equal(through({ state: 'needs_you', you: you('choose'), through: { at: now, stopped: null } }), 'on');
+  assert.equal(through({ place: 'paused', state: null, through: { at: now, stopped: null } }), 'on');
+});
+
 test('已結束照結束時間新的在上；本週做完的看最後有變的時間；結論、放棄原因、併進都寫', () => {
   const m = model(
     job({ id: 1, place: 'done', state: null, place_since: now - 9 * HOUR, delivered: '做好了' }),
@@ -227,6 +240,40 @@ test('頁尾：系統提醒寫得出原因，按鈕沒開也寫，換新版不�
   assert.deepEqual([f.sys.bold, f.sys.more, f.fresh], ['系統提醒：', '等 2 則', true]);
   assert.match(foot({}, { transport: 'down' }).sys.bold, /^連不上，資料停在/);
   assert.equal(foot({ revisions: [{ id: 1 }], reports: [{ id: 1, job: null, seen: false }, { id: 2, job: null, seen: true }] }).other, 2);
+});
+
+// 停在收尾、還有事要使用者決定的：算在來源那張卡上，頁尾不再算一次。
+const wrapped = (items, ...jobs) => {
+  const s = { jobs, wrap_up: { blocks: [{ id: 1, name: '塊', items: items.map((x, i) => ({ id: i + 1, live: true, you: true, job: null, ...x })) }], dropped: [], done: [] } };
+  return leftOf(wrapOf(s));
+};
+const ending = (o = {}) => job({ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: 2 }, ...o });
+test('剩下的事有要你決定的，來源那件算需要你處理；全是 AI 會做的照舊等著', () => {
+  const see = (left, j = ending()) => { const s = statusOf(j, { tz, left: left.get(j.id) }); return [...said(s), s.todo, s.left ?? 0]; };
+  const one = { from: { id: 1 }, what: '示意圖要不要換' };
+  assert.deepEqual(see(wrapped([one], ending())), ['need', '需要你處理・剩 1 件事要你決定', '決定：示意圖要不要換', 1]);
+  assert.deepEqual(see(wrapped([one, { ...one, what: '乙' }], ending())), ['need', '需要你處理・剩 2 件事要你決定', '決定剩下的 2 件事', 2]);
+  const waiting = ['wait', '等你通知・剩 2 件事沒處理', '處理剩下的 2 件事', 0];
+  assert.deepEqual(see(wrapped([{ ...one, you: false }], ending())), waiting);
+  // 變成的那件工作自己有卡；放棄了的又回到使用者手上。
+  const became = (o) => wrapped([{ ...one, job: { id: 2 } }], ending(), job({ id: 2, ...o }));
+  assert.deepEqual(see(became({ state: 'needs_you', you: you('merge') })), waiting);
+  assert.equal(see(became({ place: 'dropped', state: null }))[3], 1);
+  // 暫停的不算在卡上，頁尾才不會少算。
+  assert.deepEqual(see(wrapped([one], ending()), ending({ place: 'paused' })).filter((_, i) => i !== 2), ['paused', '暫停', 0]);
+  const m = modelOf({ jobs: [ending()] }, { now, tz, left: wrapped([one], ending()) });
+  assert.deepEqual([m.need, m.cards[0].left, m.cards[0].age], [1, 1, null]);
+  const d = detailOf(ending(), { now, tz, left: wrapped([one], ending()).get(1) });
+  assert.deepEqual([d.status.kind, d.left, d.rows.at(-1).text], ['need', 1, '決定：示意圖要不要換']);
+});
+
+test('收尾那份假資料：603 號卡 3 件，來源已經結束的 3 件不出卡、留給頁尾', () => {
+  const s = fixtures.find(([f]) => f === 'wrap-up.json')[1].snapshot;
+  const wrap = wrapOf(s);
+  const m = modelOf(s, { now, tz, left: leftOf(wrap) });
+  assert.deepEqual(m.cards.filter((c) => c.left).map((c) => [c.id, c.kind, c.left]), [[603, 'need', 3]]);
+  assert.equal(m.cards.find((c) => c.id === 601).kind, 'wait');
+  assert.equal(wrap.count - wrap.jobs.size - 3, 3);
 });
 
 test('同站連結只收新面板、避免再犯與原本的首頁', () => {

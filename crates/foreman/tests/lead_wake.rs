@@ -15,6 +15,7 @@ use foreman::engine::outside::AppendLog;
 use foreman::engine::{Dispatch, Engine, Hand, NoHand, Store};
 use foreman::store::read::Reader;
 use foreman::store::said::{Gave, Said, SaidOption, SaidQuestion};
+use foreman::store::talks::TalkWrite;
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, By, CHANGE_KIND, JobId, MarkAct, Millis, Move, NewJob, Opening, Publish, Rearrange,
@@ -432,7 +433,7 @@ fn moving_it_out_of_this_week_stops_only_the_look() {
     let h = w.writer.handle();
     move_to(&h, lead, Move::To(Shelf::Later), P).unwrap();
     let halted = Some("halted".to_string());
-    assert_eq!(w.results(lead), [None, halted.clone()]);
+    assert_eq!(w.results(lead), [None, halted]);
     assert_eq!((w.job(lead).status, w.running(lead)), (status, None));
     // 不在本週時又結束一件：不叫；移回來按開始才叫，兩件都在。
     w.end(kids[1]);
@@ -895,6 +896,33 @@ fn due_time_is_told_as_planned_only_before_it_comes() {
     assert_eq!(told(at), None);
 }
 
+/// 編輯器裡談過的筆記：下次叫醒時帶最新一份，存了不會多叫醒一次。
+#[test]
+fn an_editor_note_is_read_on_the_next_look_and_wakes_nobody() {
+    let (mut w, lead, _, _) = planned("editor-note");
+    let reader = Reader::open(&w.db).unwrap();
+    let row = readable(reader.job(lead).unwrap().unwrap());
+    let told = || brief(&reader, w.now, &row, "").unwrap().0.editor_talk;
+    assert_eq!(told(), None);
+    for (seen, note) in [(0, "談定：先做匯出"), (1, "談定：先做匯入")] {
+        let note = Words::new(note).unwrap();
+        let write = TalkWrite {
+            job: lead,
+            note,
+            seen,
+        };
+        w.writer.handle().job_talk(write).unwrap();
+    }
+    let got = told().unwrap();
+    assert_eq!(
+        (got.n, got.note.as_str(), got.of_plan),
+        (2, "談定：先做匯入", false)
+    );
+    let before = w.woken(lead).len();
+    w.tick(5);
+    assert_eq!(w.woken(lead).len(), before, "存筆記叫醒了它");
+}
+
 /// 還沒到就因為別的事先看了一次：沒重寫就取消。
 #[test]
 fn due_time_not_written_again_is_dropped() {
@@ -981,6 +1009,10 @@ impl Hand for Looker {
             })
             .collect();
         // 加了的話，底下還在等別件的都多等新加的那件；一樣不看改過沒。
+        #[expect(
+            clippy::needless_collect,
+            reason = "迴圈裡要改 `add`，篩選還借著它，不先收起來編不過"
+        )]
         for kid in f
             .under
             .iter()
@@ -1233,4 +1265,75 @@ fn killed_anywhere_what_it_changes_is_changed_once() {
         );
         died
     });
+}
+
+/// AI 問了題、你設了放著等的，不算卡住：再久也不叫統籌的 AI。沒設等待的那件照樣叫。
+/// 用問題題測：停在關卡的設了等待就不算按過開始，本來就排除了，測不到這道。
+#[test]
+fn one_put_aside_to_wait_is_not_stuck() {
+    use foreman::store::{WaitOn, WaitWrite};
+    let (mut w, lead, _) = World::new("stuck-waits", LEAD, 0);
+    let (aside, asked) = (w.add(lead, MAKE), w.add(lead, MAKE));
+    w.tick(0);
+    w.ask(aside);
+    let run = w.ask(asked);
+    let read = Reader::open(&w.db).unwrap().job(aside).unwrap().unwrap();
+    let seen = readable(read).row.version;
+    let on = WaitOn::Notice("設備到貨".to_string());
+    let set = WaitWrite::Set {
+        job: aside,
+        seen,
+        on,
+    };
+    w.writer.handle().wait(set).unwrap();
+    w.tick(24 * 60);
+    assert_eq!(w.woken(lead), [vec![stuck(asked, run)]]);
+}
+
+/// 換過目標的統籌：下次叫醒時只有新的目標，換之前說的話有標記，寫明底下的沒有跟著改；沒換過的不提。
+#[test]
+fn a_changed_goal_is_told_on_the_next_look() {
+    let (mut w, lead, _, _) = planned("goal");
+    let text = |w: &World| {
+        let reader = Reader::open(&w.db).unwrap();
+        let row = readable(reader.job(lead).unwrap().unwrap());
+        let mut text = String::new();
+        let told = brief(&reader, w.now, &row, "").unwrap().0;
+        foreman::worker::lead::push(&mut text, &told);
+        (row.row.version, text)
+    };
+    let change = |w: &World, to: &str| {
+        let act = foreman::store::BriefAct {
+            job: lead,
+            purpose: Words::new(to),
+            about: None,
+            clash: None,
+            why: Words::new("他說的").unwrap(),
+            actor: Actor::Cli { seen: text(w).0 },
+            editor: true,
+        };
+        w.writer.handle().edit_brief(act).unwrap();
+    };
+    let plain = text(&w).1;
+    assert!(!plain.contains("改過"), "{plain}");
+    w.tick(1);
+    let woken = w.woken(lead).len();
+    change(&w, "先做匯出");
+    w.tick(1);
+    change(&w, "先做匯入");
+    w.tick(1);
+    assert_eq!(w.woken(lead).len(), woken, "換目標叫醒了它");
+    w.say(lead, "客戶在催");
+    let told = text(&w).1;
+    let day = foreman::taipei::month_day(w.now);
+    for want in [
+        format!(
+            "為什麼要做：先做匯入\n（目標在 {day} 改過，上面是現在的。標題，或標了（改目標之前說的）的話跟它不同時，照上面的。底下已經開的工作沒有跟著改。）\n"
+        ),
+        format!("- {day}（改目標之前說的）：開始吧\n"),
+        format!("- {day}：客戶在催\n"),
+    ] {
+        assert!(told.contains(&want), "少了：{want}\n{told}");
+    }
+    assert!(!told.contains("先做匯出"), "{told}");
 }

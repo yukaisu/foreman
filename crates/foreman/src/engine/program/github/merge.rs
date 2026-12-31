@@ -37,7 +37,8 @@
 //!    紅 → `at` 在控制程式那份裡（AI 改得到）就不過、照步驟表退回等 CI，不在就停下（AI 改不到別人推的）；
 //!    全部跳過 → 停下；從這次執行第一次看到 `at` 沒有檢查起、一段時間（同等 CI 那格）都沒有 → 看專案是不是真的沒有自動檢查
 //!    （`no_ci.rs`）：沒有的跟沒開機器一樣走（看這台電腦的結果、要的話重跑），有的、看不清楚的停下。等檢查那格已經靠這台電腦判過的
-//!    （派工單的 `local_only`）不再等這段時間，專案有自動檢查的照等。跟第 9 步在同一個函式，
+//!    （派工單的 `local_only`）不再等這段時間，專案有自動檢查的照等。判綠之後還要逐台核對留給 GitHub 跑的關（派工單的 `left`，
+//!    `left.rs`）：被跳過、沒出現、一直排隊的跟沒開機器一樣走（從這次執行第一次看到 `at` 起算，等檢查那格判過的同一版不再等）。跟第 9 步在同一個函式，
 //!    被砍重來、按重試、等一輪重查都會經過（`tests/github_catch_up.rs` 推完後再叫一次那列守）。
 //! 9. `gh pr merge <號> --squash --match-head-commit <at> --subject "<PR 標題> (#<號>)" --body-file -`（內文見 `merge_message.rs`）：GitHub 那一側再比一次，查完到合併之間有人推了也會拒合。
 //!    要排隊合併的 repo → 停下（還不支援）。GitHub 說專案的規則不准合（`held`）：這句話不講是哪條規則，走到這裡檢查剛看過是綠的，
@@ -76,6 +77,7 @@ use super::super::{BackgroundDone, Watched};
 use super::local_pass::{Gap, Stand};
 use super::no_ci::{self, Look};
 use super::no_machine::{Known, settle};
+use super::only_checks::{self, Relied};
 use super::push::{remote_head, work_branch};
 use super::wait_ci::Ci;
 use super::{
@@ -112,6 +114,10 @@ const MAX_CHAIN: usize = 60;
 /// 常常一次衝突超過 20 個檔、AI 只看前面幾個就漏解時再加大。
 const MAX_LISTED: usize = 20;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "合併那格的每一道檢查照順序走，等檢查的那一圈共用一組記到哪裡的變數"
+)]
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     let ctx = match need(order) {
         Ok(c) => c,
@@ -149,6 +155,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     // 這次執行第一次看到 PR 現在那一版一個檢查都沒有的時刻：「多久沒出現檢查」從這裡算
     // （自己併的那個提交可能早就做好、推送被拖延，不用提交時間）。
     let mut first_seen: Option<(String, i64)> = None;
+    // 這次執行第一次看到 PR 現在那一版的時刻：留給 GitHub 的那幾關沒出現、一直排隊，從這裡算多久（`left.rs`）。
+    let mut met: Option<(String, i64)> = None;
     // PR 裡不是控制程式推的提交（`others.rs`）：從資料檔記的那份開始，每輪接著累積。
     let mut known = pr.others.clone().unwrap_or_default();
     // 這次執行已經查過、沒有金鑰的提交：編號對應的內容不會變，等 CI 時每 15 秒一輪不必重查。重試、被砍重來是新的執行，會重查。
@@ -162,6 +170,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     let mut rounds: Vec<Round> = Vec::new();
     let mut last = Last::default();
     let mut again = false;
+    // 這次執行下過合併的那一版與當時靠哪一邊判過：合了之後回答只差檢查結果的條件（`only_checks::after_merge`）。
+    // 下了合併、再查一次剛好斷線、下一輪才看到已合併的也算這次執行。
+    let mut merging: Option<(String, Relied)> = None;
     let outcome = retrying(&ctx, "合併", mark, |mark| {
         let n = pr.number.to_string();
         // 起點也在這裡校正：上次重跑檢查被砍、GitHub 又自己綠了的，這裡不會再跑檢查，不校正的話合完要交接才停。
@@ -330,12 +341,23 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let ci = match settle(&ctx, &checks, &at, &mut asked) {
+        let met_at = match &met {
+            Some((h, t)) if *h == at => *t,
+            _ => met.insert((at.clone(), now_ms())).1,
+        };
+        // 等檢查那格已經等過這一版、是靠這台電腦判的：不再等。剛併主分支推出的新版照等，它的檢查要重新排隊。
+        let wait_from = if ctx.gh_order.local_only && at == pr.head {
+            0
+        } else {
+            met_at
+        };
+        let ci = match settle(&ctx, &checks, &at, wait_from, &mut asked) {
             Ok(ci) => ci,
             Err(step) => return Ok(step),
         };
         let ci = match ci {
             Ci::NotStarted(off) => Err(Gap::NotStarted(off)),
+            Ci::NotRun(names) => Err(Gap::NotRun(names)),
             Ci::Nothing => {
                 let since = match &first_seen {
                     Some((h, t)) if *h == at => *t,
@@ -366,16 +388,16 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             }
             other => Ok(other),
         };
-        let ci = match ci {
-            Ok(ci) => ci,
+        let (ci, relied) = match ci {
+            Ok(ci) => (ci, Relied::Github),
             Err(gap) => {
                 let fresh = last.pass.as_ref();
                 match local_pass::stand_in(&ctx, pr.number, &at, &gap, fresh, &mut posted, mark)? {
                     Stand::Step(step) => return Ok(step),
-                    Stand::Green => Ci::Green,
-                    // `Red` 走不到：派工單不帶沒過的那欄（`watch.rs`）。帶了會一直重跑到時限，不會合。
+                    Stand::Green => (Ci::Green, Relied::Here),
+                    // `Red` 走不到：派工單不帶沒過的那欄（`watch.rs`）。帶了會一直重跑到時限，不會合。`Later` 只給等檢查那格。
                     // 過了也只回「等一輪」：跑了很久，手上的檢查、主分支都舊了，下一輪整個重問才留言、才合。
-                    Stand::Rerun | Stand::Red(_) => {
+                    Stand::Rerun | Stand::Red(_) | Stand::Later => {
                         let one = Rerun {
                             ctx: &ctx,
                             order,
@@ -395,7 +417,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             Ci::Green => {}
             Ci::Running => return Ok(Step::Wait),
             // 上面換掉了，走不到；真的走到就停下，不當成過。
-            Ci::NotStarted(_) | Ci::Nothing => {
+            Ci::NotStarted(_) | Ci::NotRun(_) | Ci::Nothing => {
                 return Ok(Step::done(broken(format!(
                     "PR #{} {which}（{}）在 GitHub 上沒有檢查結果，不算過；到 PR 頁看過再按重試",
                     pr.number,
@@ -455,6 +477,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             ),
         );
         mark("merge:checked")?;
+        merging = Some((at.clone(), relied));
         let out = ctx.gh.call(
             &[
                 "pr",
@@ -507,12 +530,21 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             pr.number
         )))
     })?;
+    let judged = match (&outcome, merging, &ctx.gh_order.waiting) {
+        (ProgramOutcome::Passed { pr: Some(p), .. }, Some((at, relied)), Some(waiting))
+            if p.state == MERGED && p.head == at =>
+        {
+            only_checks::after_merge(waiting, relied, &at)
+        }
+        _ => None,
+    };
     Ok(BackgroundDone {
         outcome,
         report: last.report,
         checks: last.checks,
         probe: None,
         ci: None,
+        judged,
         watched: Watched {
             changed: last.changed,
             compared: keeper.compared(),
@@ -587,6 +619,9 @@ impl Rerun<'_> {
                     "請 GitHub 跑：處理好付款，在 PR 頁的 Checks 按 Re-run jobs，看到檢查開始跑了再按〔放行重跑〕。"
                 }
                 Gap::NoChecks => "看過就自己在 GitHub 上合併，再按〔放行重跑〕。",
+                Gap::NotRun(_) => {
+                    "請 GitHub 跑：在 PR 頁的 Checks 看沒跑的那幾台，按 Re-run jobs，看到開始跑了再按〔放行重跑〕。"
+                }
             };
             return Ok(self.stop(&format!(
                 "這一版是別人推的，跟控制程式那份不一樣，這台電腦不跑它。{way}"
@@ -614,9 +649,22 @@ impl Rerun<'_> {
                 "到這一步的時間上限還沒跑完，這次結果不算。按〔放行重跑〕會重新算時間、重新檢查。"
                     .to_string()
             }
+            Ok(Full::QueueLate) => {
+                "排隊等本機檢查到了合併那格的時限，檢查沒有跑：這台一直有別的檢查在跑。按〔放行重跑〕會重新算時間、重新排。"
+                    .to_string()
+            }
             Ok(Full::Done(_, Some(away))) => format!(
                 "檢查途中控制程式那份變成{away}，這次結果不算；已經換回工作分支。\n{AFTER_ODD}"
             ),
+            // 腳本自己說還留了測試給 GitHub：這台沒跑完測試，不能當成補跑過。結果也不記，免得之後被當成整套過的那一次。
+            Ok(Full::Done(done, None))
+                if done.report.as_ref().is_some_and(|r| !r.left.is_empty()) =>
+            {
+                let left = done.report.map(|r| r.left.join("、")).unwrap_or_default();
+                format!(
+                    "檢查腳本沒有把測試跑完：它說還留給 GitHub 跑（{left}），這次補跑不算數；整套跑時不該留，先看腳本。\n{AFTER_STUCK}"
+                )
+            }
             Ok(Full::Done(done, None)) => {
                 let flaky = rounds.last().map_or(0, |r| r.flaky.len());
                 last.report = done.report;
@@ -632,6 +680,8 @@ impl Rerun<'_> {
                             script_changed: false,
                             re_registered: false,
                             at: now_ms(),
+                            left: Vec::new(),
+                            picked: false,
                         });
                         mark("merge:rerun")?;
                         return Ok(Step::Wait);
@@ -639,7 +689,7 @@ impl Rerun<'_> {
                     (ProgramOutcome::Failed { reason, .. }, _) => {
                         return self.red(&reason, last, again);
                     }
-                    (ProgramOutcome::Broken { reason }, _) => format!("{reason}\n{AFTER_ODD}"),
+                    (ProgramOutcome::Broken { reason, .. }, _) => format!("{reason}\n{AFTER_ODD}"),
                     (other, _) => format!("檢查回了看不懂的結果：{other:?}"),
                 }
             }
@@ -668,6 +718,7 @@ impl Rerun<'_> {
                 total: 0,
                 red: Vec::new(),
                 skipped: Vec::new(),
+                left: Vec::new(),
             });
             last.checks = Some(CheckFacts {
                 place: CheckPlace::Local,
@@ -677,6 +728,7 @@ impl Rerun<'_> {
                 head: self.at.to_string(),
                 full: true,
                 script_changed: false,
+                left: None,
             });
         }
         let main = if self.ours {
@@ -697,7 +749,7 @@ impl Rerun<'_> {
     fn say(&self, why: &str) -> String {
         let cause = match self.gap {
             Gap::NotStarted(_) => "GitHub 沒有開機器檢查",
-            Gap::NoChecks => self.gap.cause(),
+            Gap::NoChecks | Gap::NotRun(_) => self.gap.cause(),
         };
         format!(
             "PR #{} 沒有合併：{cause}，{}（{}）改在這台電腦檢查。\n{why}",

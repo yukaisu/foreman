@@ -22,6 +22,7 @@
 //! 9. 亂來那一輪的步驟表：帶測試環境記號的資料檔會起 AI，一般資料檔不會、停在那一格。
 //!
 //! 10. 資料檔給相對路徑時，背景做的兩格（開資料夾、跑檢查）真的走完；要使用者層 systemd。
+//!     開發版不排本機檢查：外面設了鎖檔變數、那把又被握著，跑檢查照樣走完、派工單沒有鎖檔。
 //!
 //! 保護不到：真的強制砍（`run_kill.rs`）；巡一輪裡做了什麼（`engine_*` 那幾支）；程式格子（跑檢查腳本那種）拿到的
 //! PATH（跟工人用同一份設定，在練習專案真的跑檢查腳本時驗過）。
@@ -29,6 +30,7 @@
 
 mod claude_fake;
 mod engine_common;
+mod lock_common;
 mod store_common;
 
 use claude_fake::exec_file;
@@ -1481,7 +1483,61 @@ fn a_redteam_table_only_starts_the_ai_on_a_stage_data_file() {
 /// 把 `cmd_run.rs` 算資料夾那段改回照抄相對路徑，第一格會以「工人連續不見」停下。
 #[test]
 fn a_relative_db_still_opens_the_workspace_and_runs_the_checks() {
-    let dir = temp_dir("relative-db");
+    let (_, show, lines) = open_then_check("relative-db", &[]);
+    assert!(
+        show.lines().next().unwrap().contains("走完了"),
+        "{show}\n{lines}"
+    );
+    assert!(show.contains("共 1 個，過 1、跳過 0"), "{show}");
+}
+
+/// 開發版不排本機檢查、不讀任何變數：外面設了 `FOREMAN_CHECKS_LOCK` 而且那把被別人握著，跑檢查那格照樣起、走完，
+/// 派工單裡沒有鎖檔。讀了那個變數的話，派工單會帶著它，跑檢查那格也會一直等別人放。
+#[test]
+fn the_dev_build_ignores_the_local_checks_lock() {
+    let lock = temp_dir("dev-lock").join("checks.lock");
+    let _holder = lock_common::Holder::sleeping(&lock);
+    let (dir, show, lines) =
+        open_then_check("dev-lock-run", &[("FOREMAN_CHECKS_LOCK", lock.as_path())]);
+    let orders = orders_in(&dir.join("f.db-runs"));
+    let checks: Vec<_> = orders.iter().filter(|o| o.action == "run-checks").collect();
+    assert!(
+        !checks.is_empty(),
+        "找不到跑檢查那格的派工單：{show}\n{lines}"
+    );
+    for o in &checks {
+        assert_eq!(o.checks_lock, None, "派工單鎖檔是空的");
+    }
+    assert!(
+        show.lines().next().unwrap().contains("走完了"),
+        "{show}\n{lines}"
+    );
+}
+
+/// `runs` 底下每一份程式格子的派工單。
+fn orders_in(runs: &Path) -> Vec<foreman::engine::program::message::ProgramOrder> {
+    let mut out = Vec::new();
+    let mut todo = vec![runs.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            if e.path().is_dir() {
+                todo.push(e.path());
+            }
+        }
+        if let Ok(Some(o)) = foreman::engine::program::message::read_order(&d) {
+            out.push(o);
+        }
+    }
+    out
+}
+
+/// 開一件「開資料夾、跑檢查」兩格的工作，起 `foreman run`（資料檔給相對路徑，多設 `env`）等它走完或停下。
+/// 回暫存資料夾、`job show` 印的、`foreman run` 印的。
+fn open_then_check(name: &str, env: &[(&str, &Path)]) -> (PathBuf, String, String) {
+    let dir = temp_dir(name);
     let repo = dir.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::write(repo.join("a"), "a").unwrap();
@@ -1552,6 +1608,7 @@ fn a_relative_db_still_opens_the_workspace_and_runs_the_checks() {
         "f.db",
     ]);
     let child = here(&run_args("f.db", "ledger.log", "tables"))
+        .envs(env.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -1569,12 +1626,8 @@ fn a_relative_db_still_opens_the_workspace_and_runs_the_checks() {
     };
     run.signal("TERM");
     let _ = run.wait();
-    assert!(
-        show.lines().next().unwrap().contains("走完了"),
-        "{show}\n{:#?}",
-        run.lines()
-    );
-    assert!(show.contains("共 1 個，過 1、跳過 0"), "{show}");
+    let lines = format!("{:#?}", run.lines());
+    (dir, show, lines)
 }
 
 /// 第 `at` 輪收工人結果時卡住，等人放行。
@@ -1655,8 +1708,8 @@ fn a_stuck_patrol_says_since_when_and_the_time_does_not_move() {
 fn failing(errors: &[&str], claims: &[&str], deferred: u32) -> Report {
     let all = claims.iter().chain(errors);
     Report {
-        errors: all.map(|e| e.to_string()).collect(),
-        claim_errors: claims.iter().map(|e| e.to_string()).collect(),
+        errors: all.map(ToString::to_string).collect(),
+        claim_errors: claims.iter().map(ToString::to_string).collect(),
         deferred,
         ..Report::default()
     }

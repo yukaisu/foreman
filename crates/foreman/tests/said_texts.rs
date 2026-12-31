@@ -296,6 +296,46 @@ fn still_missing_after_one_try_fails_the_step() {
     );
 }
 
+/// 小事湊成的一批：漏講一件就請 AI 補，題目寫是哪一號；補的那輪只講漏的，前面講過的留著、改口的照新的。
+/// 補了還少就停在這一格。
+#[test]
+fn a_batch_item_nobody_mentioned_is_asked_for_once() {
+    let batch = |o: &mut Order| {
+        let brief = serde_json::json!({"title": "一次清掉 4 件小事",
+            "batch": [[3, "錯字"], [5, "空行"], [8, "舊圖"], [9, "名單"]]});
+        o.brief = Some(serde_json::from_value(brief).unwrap());
+    };
+    let left = |n: i64, kind: &str| {
+        format!(
+            r#"{{"what":"第 {n} 件","why":"會看錯","kind":"{kind}","kind_why":"試過","advice":"再試","same_as":{n}}}"#
+        )
+    };
+    let (three, five) = (left(3, "ai"), left(5, "you"));
+    let first = format!(r#"{{"leftovers":[{three},{five}],"chores_done":[8]}}"#);
+    // 補的那輪：漏的 9 說做完；5 改口成這次沒動手。
+    let fix = r#"{"leftovers":[],"chores_done":[9],"chores_skipped":[5]}"#;
+    let (f, asked) = worked_with("batch", &["leftovers"], &first, fix, true, batch);
+    assert_eq!(f.outcome, Outcome::Passed { children: None });
+    assert!(asked.contains("- 清單第 9 件怎麼了（名單："), "{asked}");
+    assert!(!asked.contains("清單第 3 件"), "講過的不用再列：{asked}");
+    let form = f.form.unwrap();
+    let kept: Vec<_> = (form.leftovers.iter().flatten())
+        .map(|x| x.same_as)
+        .collect();
+    assert_eq!(kept, [Some(3)]);
+    assert_eq!(
+        (form.chores_done, form.chores_skipped),
+        (vec![9, 8], vec![5])
+    );
+
+    let (f, _) = worked_with("batch-short", &["leftovers"], &first, "{}", true, batch);
+    let why = failed(&f);
+    assert!(
+        why.starts_with("請 AI 補過一次還是少了：清單第 9 件怎麼了"),
+        "{why}"
+    );
+}
+
 /// 剩下的事：沒交、有一件填壞都請 AI 補一次；交空的算交了。
 #[test]
 fn a_missing_or_broken_leftover_list_is_asked_for_once() {

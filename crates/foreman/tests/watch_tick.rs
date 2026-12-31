@@ -36,9 +36,9 @@ use foreman::worker::collect::base_dir;
 use foreman::worker::gate as watch_gate;
 use foreman::worker::helpers::{EndFrom, HELPERS_FILE, HelperEnd, HelperLine};
 use foreman::worker::message::{
-    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, HeardFile, ORDER_FILE, Order, Outcome,
-    Quota, QuotaWindow, RESULT_FILE, SAY_DIR, append_ai_said, read_order, run_dir, write_beat,
-    write_finish, write_heard, write_order,
+    AiKind, BEAT_FILE, Beat, CollectKind, FORMAT, Finish, FormSaid, HeardFile, ORDER_FILE, Order,
+    Outcome, Quota, QuotaWindow, RESULT_FILE, SAY_DIR, append_ai_said, read_order, run_dir,
+    write_beat, write_finish, write_heard, write_order,
 };
 use foreman::worker::service::{
     STOP_GRACE, ServiceError, Services, Started, Systemd, WorkerCommand,
@@ -50,6 +50,7 @@ use foreman_core::decide::{Event, Status, Why};
 use foreman_core::snapshot::freeze;
 use foreman_core::table::FileError;
 use rusqlite::Connection;
+use serde_json::json;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -512,6 +513,16 @@ impl Rig {
         account: Option<&str>,
         quota: Option<Quota>,
     ) {
+        self.finish_with(job, run, |f| Finish {
+            outcome,
+            account: account.map(str::to_string),
+            quota,
+            ..f
+        });
+    }
+
+    /// 扮演工人交結果，`set` 改要改的那幾欄。
+    fn finish_with(&self, job: JobId, run: u64, set: impl FnOnce(Finish) -> Finish) {
         let dir = self.dir(job, run);
         std::fs::create_dir_all(&dir).unwrap();
         let f = Finish {
@@ -519,15 +530,15 @@ impl Rig {
             model_asked: None,
             format: FORMAT,
             run: Some(run),
-            outcome,
+            outcome: passed(),
             conversation_id: None,
             ai_error: None,
             api_key_source: None,
             result_line_at: None,
-            account: account.map(str::to_string),
+            account: None,
             compactions: 0,
             no_model_rules: false,
-            quota,
+            quota: None,
             files_said: None,
             files_check: None,
             criteria_said: None,
@@ -541,8 +552,9 @@ impl Rig {
             changed: None,
             compared: false,
             again: Vec::new(),
+            unreadable: false,
         };
-        write_finish(&dir, &f).unwrap();
+        write_finish(&dir, &set(f)).unwrap();
     }
 
     /// 扮演工人回報。
@@ -644,7 +656,7 @@ impl Rig {
     fn why(&self, job: JobId) -> String {
         match self.status(job) {
             Status::WaitingYou {
-                why: Why::Broken { reason },
+                why: Why::Broken { reason, .. },
                 ..
             } => reason,
             other => panic!("工作 {job} 沒有因為沒做完停下等你：{other:?}"),
@@ -2411,7 +2423,7 @@ fn row_62_set_ai_env_only_changes_orders_written_after_it() {
     let mut r = rig("r62");
     let first = r.open(AI1);
     r.tick();
-    let before = r.order(first, 1).ai.env.clone();
+    let before = r.order(first, 1).ai.env;
     let mut env = before.clone();
     env.insert(
         "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_string(),
@@ -2536,7 +2548,7 @@ fn row_64_background_program_step_gets_its_own_order_and_program() {
     assert_eq!(Some(o.started_at), Some(r.run_row(job, 1).started_at));
     let cmd = r.sys.w().commands[0].clone();
     assert_eq!(cmd[..2], [OsString::from("/opt/foreman"), "program".into()]);
-    assert_eq!(cmd[2], dir.clone().into_os_string(), "執行資料夾接在最後");
+    assert_eq!(cmd[2], dir.into_os_string(), "執行資料夾接在最後");
     assert_eq!(
         r.run_row(job, 1).worker.as_deref(),
         Some(r.unit(job, 1).as_str()),
@@ -2565,6 +2577,7 @@ fn hand_in_pass(r: &Rig, job: JobId, run: u64) {
             ci: None,
             changed: None,
             compared: false,
+            judged: None,
         },
     )
     .unwrap();
@@ -3328,6 +3341,81 @@ fn waiting_words_are_shown_to_a_review_without_counting_as_heard() {
     assert!(next.waiting_words.is_empty(), "{:?}", next.waiting_words);
 }
 
+/// 他說過、還沒分的只請審查那格分，讀過、沒讀過的都列；分好的每一格都帶。
+#[test]
+fn only_a_review_is_asked_to_sort_what_you_said() {
+    let table = AI2.replace("format = 1", "format = 4").replacen(
+        "id = \"y\"\nkind = \"ai\"\nprompt = \"p/a.md\"",
+        "id = \"y\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]",
+        1,
+    );
+    let mut r = rig("sort-asked");
+    let job = r.open(&table);
+    Connection::open(&r.db)
+        .unwrap()
+        .execute(
+            "INSERT INTO said_sorted (job_id, seq, n, kind, gist, quote, src, said_at, at) \
+             VALUES (?1, 1, 1, 'settled', '只顯示有沒有貨', '只要有沒有貨就好', 'talk:t#1', 5, 5)",
+            [job],
+        )
+        .unwrap();
+    say_line(&r, job, "欄位順序照畫面上的");
+    r.tick();
+    let first = r.order(job, 1);
+    assert_eq!(first.chat.len(), 1);
+    assert!(first.to_sort.is_empty() && first.code.is_none());
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    say_line(&r, job, "按鈕都改成藍色的");
+    r.tick();
+    r.tick();
+    assert_eq!(r.status(job), Status::Running { step: 1, run: 2 });
+    let review = r.order(job, 2);
+    let asked: Vec<&str> = review.to_sort.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(asked, ["欄位順序照畫面上的", "按鈕都改成藍色的"]);
+    assert!(review.code.is_some(), "停下時要寫得出接手哪一件");
+    for order in [&first, &review] {
+        let gists: Vec<&str> = order.sorted.iter().map(|s| s.gist.as_str()).collect();
+        assert_eq!(gists, ["只顯示有沒有貨"]);
+    }
+}
+
+/// 審查交的分類收下時存進資料檔，過、不過都存；沒分好的整份不存。
+#[test]
+fn what_a_review_sorted_is_kept_when_its_result_is_taken() {
+    let table = AI2.replace("format = 1", "format = 4").replacen(
+        "id = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"",
+        "id = \"x\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]",
+        1,
+    );
+    let failed = || Outcome::Failed {
+        reason: "少一個測試".to_string(),
+    };
+    for (name, outcome, words, want) in [
+        ("sort-passed", passed(), 1, vec!["排哪"]),
+        ("sort-failed", failed(), 1, vec!["排哪"]),
+        ("sort-wrong", failed(), 9, vec![]),
+    ] {
+        let mut r = rig(name);
+        let job = r.open(&table);
+        say_line(&r, job, "沒貨的要不要排後面我再想想");
+        r.tick();
+        assert_eq!(r.order(job, 1).to_sort.len(), 1);
+        let row = json!({"words": [words], "kind": "talking", "gist": "排哪"});
+        let (form, _) = FormSaid::read(Some(&json!({ "said_sorted": [row] })));
+        r.finish_with(job, 1, |f| Finish {
+            outcome,
+            form: Some(form),
+            ..f
+        });
+        r.die(job, 1);
+        r.tick();
+        let kept = Reader::open(&r.db).unwrap().sorted(job).unwrap();
+        let kept: Vec<&str> = kept.iter().map(|e| e.gist.as_str()).collect();
+        assert_eq!(kept, want, "{name}");
+    }
+}
+
 /// 收結果那輪先讀讀到紀錄：AI 讀到、交結果落在同一輪，那句照樣記成這次讀到，下一格的派工單不再帶。
 /// 拿掉 `take_result` 裡先讀 `heard.json` 的那段，那句會一直是沒送到，下一格派工單又帶一次，這列紅。
 #[test]
@@ -3980,11 +4068,11 @@ fn a_changed_file_lights_the_top_line_until_you_act() {
     let you = |r: &Rig| Actor::Web {
         seen: r.version(job).0,
     };
-    r.h.edit_job(foreman::store::EditAct {
+    r.h.edit_job(foreman::store::EditAct::new(
         job,
-        edit: foreman::store::Edit::Title(foreman::store::Words::new("換個標題").unwrap()),
-        actor: you(&r),
-    })
+        foreman::store::Edit::Title(foreman::store::Words::new("換個標題").unwrap()),
+        you(&r),
+    ))
     .unwrap();
     assert_eq!(guard_alerts(&r), lit, "改標題不收");
     let run = r.status(job).run().unwrap();
@@ -4102,7 +4190,7 @@ fn a_pipe_in_place_of_the_ask_log_does_not_hang_the_round() {
     assert!(made.unwrap().success());
     // 卡住的話由這支放行，測試才會紅、不會一直等。
     let (tx, rx) = std::sync::mpsc::channel::<()>();
-    let pipe = file.clone();
+    let pipe = file;
     let rescue = std::thread::spawn(move || {
         let late = std::time::Duration::from_secs(10);
         let stuck = rx.recv_timeout(late) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
@@ -4324,7 +4412,7 @@ fn a_pipe_in_the_control_git_config_stops_only_that_job() {
     r.die(other, 1);
     // 時限是 10 秒，20 秒還沒回來才算卡住，由這支放行。
     let (tx, rx) = std::sync::mpsc::channel::<()>();
-    let pipe = config.clone();
+    let pipe = config;
     let t = std::thread::spawn(move || {
         let mut stuck = false;
         while rx

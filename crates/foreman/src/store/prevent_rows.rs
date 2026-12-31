@@ -675,7 +675,7 @@ fn setback(
         ),
         Note::Stopped {
             step,
-            why: Why::Failed { reason } | Why::Broken { reason },
+            why: Why::Failed { reason } | Why::Broken { reason, .. },
             ..
         } => (
             *step,

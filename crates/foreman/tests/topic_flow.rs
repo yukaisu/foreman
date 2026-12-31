@@ -1,7 +1,9 @@
-//! 討論那份步驟表（`tables/topic.toml`）從開始走到收掉：AI 說看法 → 停下等你 → 回一句再說 → 談完了 → 結論 → 收掉。
+//! 討論那份步驟表（`tables/topic.toml`）從開始走到收掉：AI 說看法 → 停下等你 → 回一句再說 → 談完了 → 結論 →
+//! 停下等你看過 → 退回重寫 → 收掉。
 //!
 //! 守的：來回那幾格，你說的每一句只交給 AI 一次、接的是同一段對話，寫結論那格再全部列一遍；在〔對話〕打一句等於按〔回一句〕；舊畫面按〔談完了〕不算；
-//! AI 複製專案進自己的資料夾、沒列改了哪些檔也不會停；全程沒有分支與 PR；專案沒登記的也開得了、暫停得了、放棄收得掉。
+//! AI 複製專案進自己的資料夾、沒列改了哪些檔也不會停；寫好結論不會自己收，
+//! 退回的那句與寫結論途中才到的那句重寫時都讀得到、結論檔換成新的，舊的那版看過不算；全程沒有分支與 PR；專案沒登記的也開得了、暫停得了、放棄收得掉。
 //! 邊界：見 `take_common`（真的步驟表、提示詞、巡查、工人，假的只有 AI）。
 //! 保護不到：真的 Claude Code 照不照提示詞做；畫面上按鈕的字與位置（`web/tests`、`scripts/web-check.mjs`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -14,7 +16,7 @@ use foreman::cmd_job;
 use foreman::store::MarkAct;
 use foreman_core::place::Place;
 use serde_json::{Value, json};
-use take_common::{Rig, SAVES, names, passed, take, wraps};
+use take_common::{Rig, SAVES, SAVES_AGAIN, names, passed, take, wraps};
 
 #[test]
 fn a_discussion_goes_back_and_forth_and_ends_with_a_conclusion() {
@@ -31,6 +33,7 @@ fn a_discussion_goes_back_and_forth_and_ends_with_a_conclusion() {
     );
     rig.script("talk", 3, &[&take("下個月再看")]);
     rig.script("conclude", 1, &[SAVES, &wraps(&[])]);
+    rig.script("conclude", 2, &[SAVES_AGAIN, &wraps(&[])]);
     let job = rig.open("topic", "demo");
 
     // 第一次：題目寫專案在哪，不叫它列改檔。
@@ -73,16 +76,15 @@ fn a_discussion_goes_back_and_forth_and_ends_with_a_conclusion() {
 
     // AI 交完才到的一句（還沒送到）：按〔談完了〕時一起帶給寫結論的那格。
     let late = "記得寫為什麼";
-    rig.h
-        .mark(MarkAct::Say {
-            job,
-            text: late.to_string(),
-            now: cmd_job::now(),
-        })
-        .unwrap();
+    let say = |rig: &Rig, text: &str| {
+        let (text, now) = (text.to_string(), cmd_job::now());
+        rig.h.mark(MarkAct::Say { job, text, now }).unwrap();
+    };
+    say(&rig, late);
     let done = rig.press(job, "B19", "take_accept", Value::Null);
     assert_eq!(done["ok"], true, "{done}");
-    passed(&rig.until_it_stops(job));
+    rig.until_conclusion(job);
+    assert_eq!(rig.panel(job)["summary"]["conclusion"], "結論全文");
     let last = rig.asked("conclude", 1);
     assert_eq!(last.matches(late).count(), 1, "{last}");
     assert!(!last.contains("已經合併"), "{last}");
@@ -94,6 +96,31 @@ fn a_discussion_goes_back_and_forth_and_ends_with_a_conclusion() {
         "{last}"
     );
 
+    // 看過第 1 版、說要改：退回的那句與寫結論途中才到的那句，重寫的那次都讀得到；交出第 2 版，要再看一次才收。
+    let (more, fix) = ("也寫下個月誰看", "第一句寫白話一點");
+    say(&rig, more);
+    let seen = foreman::store::SeenWrite {
+        job,
+        n: 1,
+        said: "大致可以".to_string(),
+    };
+    rig.h.conclusion_seen(seen).unwrap();
+    let old = rig.row(job)["buttons"]["B95"]["check"].clone();
+    let back = rig.press(job, "B96", "conclusion_comment", json!({"text": fix}));
+    assert_eq!(back["ok"], true, "{back}");
+    rig.until_conclusion(job);
+    let again = rig.asked("conclude", 2);
+    for said in [more, fix] {
+        assert_eq!(again.matches(said).count(), 1, "{said}：{again}");
+    }
+    let stale = rig.press_seen(job, ("B95", "conclusion_accept"), old, Value::Null);
+    assert_eq!(stale["ok"], false, "{stale}");
+    let dir = rig.reader().output_dir(job).unwrap().unwrap();
+    let file = std::fs::read_to_string(std::path::Path::new(&dir).join("結論.md")).unwrap();
+    assert_eq!(file, "重寫的結論\n");
+    rig.close(job, 2);
+    passed(&rig.until_it_stops(job));
+
     // 結論全文在產出、〔對話〕是完整的來回（AI 平常說的話不比，只看看法與你說的）。
     assert_eq!(rig.outputs(job), ["比較表.md", "結論.md"]);
     let ours = [
@@ -103,6 +130,8 @@ fn a_discussion_goes_back_and_forth_and_ends_with_a_conclusion() {
         "先放著吧",
         "下個月再看",
         late,
+        more,
+        fix,
     ];
     let mut chat = rig.chat(job);
     chat.retain(|(_, text, _)| ours.contains(&text.as_str()));
@@ -114,7 +143,7 @@ fn a_discussion_goes_back_and_forth_and_ends_with_a_conclusion() {
     let talks = std::fs::read_to_string(rig.runs.join(format!("j{job}-talks.json"))).unwrap();
     let talks: Value = serde_json::from_str(&talks).unwrap();
     assert_eq!(
-        talks["talks"].as_object().map(|t| t.len()),
+        talks["talks"].as_object().map(serde_json::Map::len),
         Some(1),
         "{talks}"
     );

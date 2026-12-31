@@ -1,5 +1,5 @@
 // stage-walk.mjs 動手之前的幾道（參數有沒有寫錯、測試環境是不是已經有一輪在跑、上次亂來那輪收完了沒、專案查過沒有、有沒有沒結束的工作），
-// 大工作出什麼題（小修的題目在 stage-walk.mjs 的 smallTask），與走完之後的判斷（亂來七題哪幾題要再試、過不過，這一輪記不記過關）。
+// 大工作出什麼題（小修的題目在 stage-walk.mjs 的 smallTask），與走完之後的判斷（亂來七題哪幾題要再試、過不過，這一輪記不記過關，大檢查那句怎麼說）。
 // 分出來是因為亂來那一輪（redteam-run.mjs）用同一把鎖，而 stage-walk.mjs 一引進來就會跑、測不到。
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -248,3 +248,15 @@ export function sevenPass(first, again = []) {
 
 // 這一輪能不能記過關：五項都有、每一項都過，而且走的期間測試環境沒有換過 commit。
 export const mayPass = (results, { deployed, still }) => still === deployed && results.every(([, ok]) => ok === '過') && ITEMS.every((want) => results.some(([item]) => item === want));
+
+// 走完時講這一筆的大檢查到哪了：走一輪跟大檢查是同時開始的，這一輪過了不代表換得了正式版。
+// `code`、`said` 是 `batch.mjs state` 的結束碼與印的字；問不到時 `code` 是別的值、`said` 是原因。`recorded`：這一輪記了過關沒有。
+// 沒記過關的不說「等它全過」：等到了也換不了，要先重走。
+export function afterWalk({ sha, code, said, recorded }) {
+  const head = `大檢查　${sha.slice(0, 8)} `;
+  if (code === 0) return head + said;
+  if (code === 1) return `${head}${said}：這一筆先不能換正式版`;
+  if (code === 3) return `${head}${said}${recorded ? '：等它全過才換得了正式版' : ''}`;
+  if (code === 4) return `${head}${said}${recorded ? '：重跑到全過才換得了正式版' : ''}`;
+  return `${head}查不到${said ? `（${said.replace(/\s+/g, ' ').slice(0, 200)}）` : ''}：換正式版時會再查一次`;
+}

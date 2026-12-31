@@ -4,7 +4,7 @@
 //! - `undo [--code <碼>]`：搬進來、還沒動過的整批放棄（`undo.rs`）；沒帶碼只印會退哪幾件。
 //!
 //! 看板只讀（`read.rs`）；怎麼搬全在 `plan.rs`，不碰磁碟與資料檔。不改資料檔的結構：搬來的靠 `moved_from`
-//! 與說明的開頭認（`plan::is_ours`）。
+//! 與說明的開頭認（`crate::store::is_ours`）。
 //!
 //! 結束碼：0 照做了或沒有要做的；1 沒帶碼、碼對不上，或資料檔不收；2 參數、看板資料夾錯，或不收這個人下的；
 //! 3 另一個搬看板的指令正在跑；其他照 `cmd_job::code`。
@@ -18,7 +18,7 @@ use crate::cmd_job::{self, Ctx, open_reader, report, shell_word};
 use crate::cmd_table::say;
 use crate::exit::{BAD_INPUT, BUSY, NOT_DONE, OK};
 use crate::store::read::Reader;
-use crate::store::{JobId, Read, Shelf, StoreError};
+use crate::store::{JobId, NO_PROJECT, Read, Shelf, StoreError, mainline_fix};
 use crate::taipei;
 use crate::who::{self, Kind};
 use foreman_core::decide::Status;
@@ -210,6 +210,19 @@ fn known(reader: Option<&Reader>) -> Result<Known, StoreError> {
             out.projects.insert(p.name.clone(), (p, check));
         }
     }
+    let (lines, _) = reader.mainlines()?;
+    out.any_line = !lines.is_empty();
+    for row in lines {
+        let name = row.line.name;
+        for (code, label) in row.line.olds {
+            out.olds.insert(code, name.clone());
+            out.names.insert(label, name.clone());
+        }
+        for project in row.projects {
+            out.lines.insert(project, name.clone());
+        }
+        out.names.insert(name.clone(), name);
+    }
     for read in reader.jobs()? {
         let Some((old, moved)) = moved(&read) else {
             continue;
@@ -228,7 +241,7 @@ fn moved(read: &Read) -> Option<(String, Moved)> {
     let (job, old, about, reason, now) = match read {
         Read::Ok(r) => {
             let row = &r.row;
-            let ours = plan::is_ours(row.moved_from.as_deref(), row.about.as_deref());
+            let ours = crate::store::is_ours(row.moved_from.as_deref(), row.about.as_deref());
             let now = match (row.place, &row.job.status) {
                 (Place::Dropped, _) | (_, Status::Cancelled) => MovedNow::Dropped,
                 (_, Status::Done) => MovedNow::Done,
@@ -252,7 +265,7 @@ fn moved(read: &Read) -> Option<(String, Moved)> {
             (u.id, &u.moved_from, &u.about, &u.dropped_reason, now)
         }
     };
-    let ours = plan::is_ours(old.as_deref(), about.as_deref());
+    let ours = crate::store::is_ours(old.as_deref(), about.as_deref());
     if ours && reason.as_deref() == Some(UNDONE) {
         return None;
     }
@@ -321,7 +334,8 @@ fn print_plan(ctx: &Ctx, args: &Args, plan: &Plan) {
         say(&format!("會搬 {} 件：", todo.len()));
         let cells = todo.iter().map(|r| {
             let place = place_text(r, now);
-            [&r.id, r.word, &r.project, &place, &r.title].map(str::to_string)
+            let stream = r.stream.as_deref().unwrap_or("沒有主線");
+            [&r.id, r.word, &r.project, stream, &place, &r.title].map(str::to_string)
         });
         columns(cells.collect()).iter().for_each(|l| say(l));
     }
@@ -423,6 +437,43 @@ fn stay_text(ctx: &Ctx, stay: &Stay) -> String {
         Stay::Kept => "你點名留下".to_string(),
         Stay::Mainline(Some(label)) => format!("主線，變成標籤「{label}」"),
         Stay::Mainline(None) => "主線，標題空白，底下的沒有標籤".to_string(),
+        // 只講它自己：底下各件照自己的專案也可能掛別條，看表上那件的主線欄。
+        Stay::MainlineIs(Some(name)) => format!("主線，登記成「{name}」"),
+        Stay::MainlineIs(None) => "主線，還沒登記".to_string(),
+        // 標題空白：`--old P1=` 會被擋（名字不能空白），補法裡的名字留給他取；舊代號那層照代號找、不看名字。
+        // 「不分專案」登記不了（`mainline set` 不收），不另教登記專案。
+        Stay::NoMainline {
+            top: Some((code, name)),
+            project,
+        } if name.trim().is_empty() => {
+            let old = shell_word(&format!("{code}=<替它取的名字>"));
+            let or = (project != NO_PROJECT).then(|| {
+                let fix = mainline_fix(project, |rest| ctx.mainline_cmd(rest));
+                format!("；或{}", fix.trim_start_matches('先'))
+            });
+            format!(
+                "舊看板主線 {code} 的標題空白：先 {} 併進現有的一條{}，再跑一次",
+                ctx.mainline_cmd(&format!("set <主線> --old {old}")),
+                or.unwrap_or_default()
+            )
+        }
+        Stay::NoMainline {
+            top: Some((code, name)),
+            ..
+        } => format!(
+            "舊看板主線 {code}「{name}」還沒登記：先 {} 併進現有的一條，再跑一次",
+            ctx.mainline_cmd(&format!(
+                "set <主線> --old {}",
+                shell_word(&format!("{code}={name}"))
+            ))
+        ),
+        Stay::NoMainline { top: None, project } if project == NO_PROJECT => {
+            format!("{NO_PROJECT}又沒掛主線：先在舊看板替它掛一條主線，再跑一次")
+        }
+        Stay::NoMainline { top: None, project } => format!(
+            "專案 {project} 還沒對到主線：{}，再跑一次",
+            mainline_fix(project, |rest| ctx.mainline_cmd(rest))
+        ),
         Stay::Held => "有人正在做，放掉之後再跑一次就會搬".to_string(),
         Stay::HalfDone { pr } => {
             let pr = pr.map(|n| format!("、PR {n}")).unwrap_or_default();

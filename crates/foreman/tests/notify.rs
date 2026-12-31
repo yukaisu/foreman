@@ -264,7 +264,7 @@ fn another_matter_gets_its_own_four_tries_and_an_answer_is_not_one() {
 fn a_refused_message_waits_for_another_webhook() {
     let mut n = ready();
     let one = vec![wait(1, T0)];
-    n.next(T0 + MIN, ROOM, Some(one.clone()), None).unwrap();
+    n.next(T0 + MIN, ROOM, Some(one), None).unwrap();
     n.done(T0 + MIN, &Sent::Refused("回 404".to_string()));
     let more = vec![wait(1, T0), wait(2, T0 + 5 * MIN)];
     for m in 2..200 {
@@ -651,6 +651,8 @@ fn only_reasons_that_stop_every_ai_count_as_halted() {
         (Why::NoAgeGate, true),
         (Why::ClaudeUnverified, true),
         (Why::BadGuard, true),
+        (Why::BadHandbook, true),
+        (Why::BadHandbookPart, false),
         (Why::Quota, false),
         (Why::QuotaUnknown, false),
         (Why::QuotaNear, false),

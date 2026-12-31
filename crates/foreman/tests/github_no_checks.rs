@@ -157,7 +157,7 @@ fn both_gates_go_on_with_one_comment_and_one_merge() {
     let want = format!(
         "這個專案在 GitHub 上沒有自動檢查，foreman 改看跑 foreman 那台電腦上的結果：過了。\n\n\
          - 這一版：{head}\n\
-         - 跑了什麼：專案登記的檢查腳本 `scripts/checks.sh`，主分支上那一版，整套\n\
+         - 跑了什麼：專案登記的檢查腳本 `scripts/checks.sh`，主分支上那一版\n\
          - 結果：共 312 個，過 309 個，跳過 3 個；2026-12-24 21:10（台北時間）跑完\n\n\
          <!-- foreman 本機檢查 {head} -->\n"
     );
@@ -317,7 +317,7 @@ fn a_local_result_that_does_not_count_is_not_used() {
         ),
         (
             "沒有整套過的",
-            NoResult("最近一次整套檢查沒有過"),
+            NoResult("最近一次專案登記的檢查沒有過"),
             |r| {
                 r.d.local = None;
             },
@@ -596,7 +596,10 @@ fn a_red_rerun_goes_back_to_the_ai_at_once() {
     assert!(!pr_of(&o).local_only);
     assert_eq!(
         failed(o),
-        "PR #1 的檢查沒過：這個專案在 GitHub 上沒有自動檢查，同樣的內容剛才在這台電腦檢查，沒過的是 a::b。輸出在合併那一步退回的原因裡"
+        format!(
+            "PR #1 版本 {} 的檢查沒過：這個專案在 GitHub 上沒有自動檢查，同樣的內容剛才在這台電腦檢查，沒過的是 a::b。輸出在合併那一步退回的原因裡",
+            &made.head[..7]
+        )
     );
     let first = r.first.clone();
     r.just_red(&first);

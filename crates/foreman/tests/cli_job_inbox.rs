@@ -881,6 +881,7 @@ fn the_control_program_side_refuses_bad_lines_and_keeps_going() {
     let title = Ask::Edit {
         job: 2,
         edit: Edit::Title(words("新標題")),
+        why: None,
         seen: 1,
     };
     assert_eq!(ok(send_ask(&sock, title)).version, 2);
@@ -1463,25 +1464,94 @@ fn the_labels_match_the_web_page() {
     let js = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/js/text.js"))
         .unwrap();
     let block = js.split_once("BLOCKED_LABEL = {\n").unwrap().1;
-    let web: Vec<&str> = (block.split_once("};").unwrap().0.lines())
-        .map(str::trim)
-        .collect();
+    let web = (block.split_once("};").unwrap().0.lines()).map(str::trim);
     let all = [
         Why::Quota,
         Why::QuotaUnknown,
         Why::QuotaNear,
         Why::Busy,
         Why::Queued,
+        Why::LocalChecks,
+        Why::LocalChecksStuck,
         Why::NoAgeGate,
         Why::ClaudeUnverified,
         Why::EditorOpen,
         Why::BadGuard,
+        Why::BadHandbook,
+        Why::BadHandbookPart,
     ];
     let mut ours: Vec<String> = (all.iter())
         .map(|w| format!("{}: '{}',", w.code(), w.label()))
         .collect();
-    let mut web: Vec<String> = web.into_iter().map(String::from).collect();
+    let mut web: Vec<String> = web.map(String::from).collect();
     web.sort();
     ours.sort();
     assert_eq!(ours, web);
+}
+
+/// 拿掉小事清單的一件：控制程式開著時也收，誰拿的照連進來的是誰記；工作裡的 AI 下的不收。
+#[test]
+fn taking_a_chore_off_records_who_did_it_through_the_inbox() {
+    let s = site("small-drop");
+    s.with_writer(|_| ());
+    let conn = rusqlite::Connection::open(&s.db).unwrap();
+    for what in ["甲", "乙", "丙"] {
+        let sql = "INSERT INTO chores (project, what, why, advice, at, since, state) VALUES ('demo', ?1, 'x', 'y', 1, 1, 'open')";
+        conn.execute(sql, [what]).unwrap();
+    }
+    let daemon = s.daemon();
+    let run = |who: &str, chore: &str| {
+        let mut cmd = s.command(&["small", "drop", chore, "--why", "不用做"]);
+        let out = cmd.env("FOREMAN_TEST_AS", who).output().unwrap();
+        out.status.code()
+    };
+    assert_eq!(run("job", "1"), Some(2));
+    assert_eq!(run("editor", "1"), Some(0));
+    assert_eq!(run("person", "2"), Some(0));
+    assert_eq!(run("person", "2"), Some(1), "拿掉過的不收");
+    let sql = "SELECT id || ' ' || state || ' ' || coalesce(how, '-') FROM chores ORDER BY id";
+    let mut stmt = conn.prepare(sql).unwrap();
+    let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+    let now: Vec<String> = rows.collect::<Result<_, _>>().unwrap();
+    let want = [
+        "1 dropped 編輯器裡的 AI 拿掉：不用做",
+        "2 dropped 你用指令拿掉：不用做",
+        "3 open -",
+    ];
+    assert_eq!(now, want);
+    drop(daemon);
+}
+
+/// 控制程式開著時改主線：原因照收，是不是編輯器裡的 AI 下的照連進來的是誰記，不信送來的。
+#[test]
+fn changing_the_mainline_through_the_inbox_records_who_did_it() {
+    let s = site("edit-stream");
+    s.with_writer(|_| ());
+    s.new_job("gates", &["--given", "extra=false", "--stream", "甲線"]);
+    let daemon = s.daemon();
+    for (who, to, seen) in [("editor", "乙線", "1"), ("person", "丙線", "2")] {
+        let mut cmd = s.command(&[
+            "job",
+            "edit",
+            "1",
+            "--stream",
+            to,
+            "--seen",
+            seen,
+            "--why",
+            "選錯了",
+        ]);
+        let out = cmd.env("FOREMAN_TEST_AS", who).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{who}：{out:?}");
+    }
+    drop(daemon);
+    let notes: Vec<Note> = s.history(1).into_iter().map(|h| h.note).collect();
+    let changed = |from: &str, to: &str, editor: bool| Note::StreamChanged {
+        from: Some(from.to_string()),
+        to: Some(to.to_string()),
+        why: Some("選錯了".to_string()),
+        editor,
+    };
+    assert!(notes.contains(&changed("甲線", "乙線", true)), "{notes:?}");
+    assert!(notes.contains(&changed("乙線", "丙線", false)), "{notes:?}");
 }

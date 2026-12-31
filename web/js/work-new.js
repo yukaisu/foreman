@@ -69,6 +69,10 @@ let form = emptyForm();
 let bad = {};
 let now = null; // {view, choices, lanes, env}：最近一次重畫拿到的
 let open = null; // 開著的那張：{box, parts, seen, focus}
+let told = null; // 最近一次在開著的表裡畫出來過的結果
+// 打開時已經有的結果，哪些算舊的、不用再寫：成功的，與畫給使用者看過的「沒成功」。
+// 關著的時候才到的「沒成功」要寫出來；送出中的也照寫，結果到了才接得上。
+export const oldResult = (r, shown) => (r?.phase === 'ok' || (r?.phase === 'bad' && r === shown) ? r : null);
 const $ = (id) => document.getElementById(id);
 
 // 每次重畫叫一次：入口在不在、開著的表跟著更新。model 是 modelOf 的結果，還沒拿到資料是 null。
@@ -147,7 +151,7 @@ function build() {
   });
   // 不經過上面那幾條的關法（例如手機的返回）。
   box.addEventListener('close', () => { if (open?.box === box) gone(); });
-  open = { box, parts, seen: resultFor(SCOPE), keys: {}, last: null };
+  open = { box, parts, seen: oldResult(resultFor(SCOPE), told), keys: {}, last: null };
   $('new-work').append(box);
   paint();
 }
@@ -192,6 +196,7 @@ function foot(view, env) {
   // 只寫這次打開之後的結果：上一件的「完成」不留到下一張。
   const r = resultFor(SCOPE);
   const said = r && r !== open.seen ? rs.res : null;
+  if (said) told = r;
   const read = (start) => () => {
     const got = readForm(form, now.choices);
     bad = got.bad ?? {};

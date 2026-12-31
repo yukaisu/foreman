@@ -152,6 +152,7 @@ pub fn words(kind: YouKind) -> &'static str {
         YouKind::MissingFact => "缺一項資料要你補",
         YouKind::Mockup => "等你看示意圖",
         YouKind::FirstTake => "等你看第一版",
+        YouKind::Conclusion => "結論寫好了，等你看過才收掉",
         YouKind::Scope => "改的範圍超出原本說的，等你決定",
         YouKind::CiFiles => "改到 GitHub 的自動流程，等你看過",
         YouKind::ChildCancelled => "有子工作取消了，等你決定",
@@ -434,6 +435,10 @@ impl Notifier {
     /// 現在要送的那一則；沒有要送的、還不到時候是 `None`。`space` 是現在的收訊網址的短碼，
     /// `waits` 是現在在等你的（讀不到資料檔時給 `None`，照上次的），`stalled` 是巡查從幾點起沒動。
     /// 回了 `Some` 就要接著叫 `done` 或 `cancel`。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "把每一種要送的事湊成一則：該不該送、寫什麼、記住送過，看的是同一組條件"
+    )]
     pub fn next(
         &mut self,
         now: Millis,

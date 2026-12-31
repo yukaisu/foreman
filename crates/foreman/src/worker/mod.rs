@@ -26,6 +26,7 @@
 //! - `message`：三種訊息的長相與讀寫。
 //! - `line`：假 AI 的行格式：AI 的一行輸出是哪一種；送進 AI 輸入的那一行怎麼組與解。
 //! - `launch`：「怎麼啟動 AI」那一塊，工人本體只認它；換一種 AI 換這裡。
+//! - `handbook`：派工那一刻從手冊讀「怎樣算做好」，換進提示詞的記號。
 //! - `lessons`：專案登記的教訓檔（以前踩過的坑）：哪幾格給、怎麼讀、怎麼放進 AI 資料夾。
 //! - `lead`：叫統籌工作的 AI 起來看：題目印什麼、交回的換成哪件事。
 //! - `claude`：真的 Claude Code 的啟動參數、行格式與被砍判定。
@@ -38,8 +39,10 @@
 //! - `compare`：AI 說「過」時，拿它交的改檔清單對取回的清單；對不上工人先補正一輪、再錯停下等人。
 //! - `decoy`：起 AI 前最後一關：環境沒有像金鑰的變數、`gh` 會讀到的誘餌登入寫好了。
 //! - `proof`：AI 逐條判完成條件時寫的證據是不是空的、說跑過的指令有沒有真的跑過。
+//! - `sort`：審查的 AI 把使用者說過的話分類：分齊了沒、合不合規矩、換回是哪一句。
 //! - `polish`：說明卡不合格時請 AI 改：什麼時候問、問幾次、收哪一張。
 //! - `queue`：看電腦放行：好幾件的重步驟同時要起時誰先起、隔多久起一件。
+//! - `checkup`：查停下原因的 AI：準備紀錄、派工單、讀答案。
 //! - `run`：工人本體。
 //! - `fake_ai`：測試用的假 AI（`foreman fake-ai`），指令表寫在它的檔頭。
 //! - `name`：工人在系統裡的名字，只在這裡組。
@@ -48,6 +51,7 @@
 
 pub mod account_switch;
 pub mod chat;
+pub mod checkup;
 pub mod claude;
 pub mod collect;
 pub mod compare;
@@ -56,6 +60,7 @@ pub mod editor;
 pub mod fake_ai;
 pub mod gate;
 pub mod gave;
+pub mod handbook;
 pub mod helpers;
 pub mod launch;
 pub mod lead;
@@ -72,6 +77,7 @@ pub mod queue;
 pub mod quote;
 pub mod run;
 pub mod service;
+pub mod sort;
 pub mod talks;
 pub mod watch;
 

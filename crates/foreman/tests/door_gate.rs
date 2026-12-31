@@ -4,16 +4,18 @@
 //!
 //! 邊界：用開發版的「當成誰」開關（這支測試自己的環境）換身分；整個檔只有一支測試，改環境變數不會跟別支搶。
 //! 給的參數不必合理：判斷在照表檢查之前，放過的那些回什麼錯都不管，只看是不是「不收：」。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 mod store_common;
 
 use foreman::inbox::door::{Door, NoteSent, send_note};
+use foreman::store::sorted::SortLine;
+use foreman::store::talks::TalkWrite;
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Act, Actor, BlockWrite, By, DropTrial, Edit, EditAct, Move, MoveAct, PickAct, Project, Publish,
-    Rearrange, RearrangeAct, SettleAct, SettleHow, StoreError, SwitchAct, SwitchBack, SwitchHow,
-    TakeBackAct, UndoAct, Words,
+    Act, Actor, BlockWrite, By, DropTrial, Edit, EditAct, MainlineSet, Move, MoveAct, PickAct,
+    Project, Publish, Rearrange, RearrangeAct, SeenWrite, SettleAct, SettleHow, StoreError,
+    SwitchAct, SwitchBack, SwitchHow, TakeBackAct, UndoAct, Words,
 };
 use foreman_core::decide::Event;
 use foreman_core::snapshot::Snapshot;
@@ -112,10 +114,18 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
             "edit_job",
             false,
             refused(
-                door.edit_job(EditAct {
-                    job: 1,
-                    edit: Edit::Title(w("新")),
-                    actor: cli,
+                door.edit_job(EditAct::new(1, Edit::Title(w("新")), cli))
+                    .map(drop),
+            ),
+        ),
+        (
+            "set_mainline",
+            false,
+            refused(
+                door.set_mainline(MainlineSet {
+                    name: w("書店線"),
+                    projects: Vec::new(),
+                    olds: Vec::new(),
                 })
                 .map(drop),
             ),
@@ -221,6 +231,44 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
             "block",
             false,
             refused(door.block(BlockWrite::Split { item: 1 }).map(drop)),
+        ),
+        (
+            "job_talk",
+            false,
+            refused(
+                door.job_talk(TalkWrite {
+                    job: 1,
+                    note: w("談定"),
+                    seen: 0,
+                })
+                .map(drop),
+            ),
+        ),
+        (
+            "conclusion_seen",
+            false,
+            refused(door.conclusion_seen(SeenWrite {
+                job: 1,
+                n: 1,
+                said: "可以".into(),
+            })),
+        ),
+        (
+            "sort_said",
+            false,
+            refused(
+                door.sort_said(
+                    1,
+                    vec![SortLine {
+                        line: 1,
+                        quote: "我再想想".into(),
+                        kind: "talking".into(),
+                        on: None,
+                        gist: Some("排序".into()),
+                    }],
+                )
+                .map(drop),
+            ),
         ),
         (
             // 只有改版那關寫得進去，歸開工作那欄。

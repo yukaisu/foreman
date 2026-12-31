@@ -3,16 +3,18 @@
 //! 正本是 `foreman-core` 的型別（`decide.rs`、`place.rs`）；這裡每一種各寫一句，`match` 寫滿、不寫 `_ =>`，
 //! 那邊多一種時這裡編譯不過，不會悄悄印不出來。
 
+use super::Ctx;
 use crate::guard::BY_AUTO_MODE;
 use crate::inbox::wire::Waiting;
 use crate::store::ADD_AGAIN_MIN;
+use crate::store::PUT_BACK;
 use crate::store::codes::label;
 use crate::store::denials::DeniedRow;
 use crate::store::helpers::{HelperRow, ROUND};
 use crate::store::snap::AccountRow;
 use crate::store::{
-    By, JobId, LOOK_EDITOR, LOOK_YOU, LeftoverRow, Mark, Millis, Read, Readable, RunRow,
-    StoreError, WrapUp,
+    By, Conclusion, JobId, LOOK_EDITOR, LOOK_YOU, LeftoverRow, Mark, Millis, NO_PROJECT, Read,
+    Readable, RunRow, StoreError, WrapUp, mainline_fix,
 };
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
@@ -246,8 +248,23 @@ fn who(actor: Option<&str>) -> &'static str {
     }
 }
 
+/// 清單上寫的原因；原因是專案還沒對到主線時，接上怎麼補。原因存著、也印在網頁上，所以裡面沒有指令，只在這裡接。
+pub fn with_fix(ctx: &Ctx, project: &str, note: &str) -> String {
+    let no_line = StoreError::NoMainline {
+        project: project.to_string(),
+        given: None,
+        all: Vec::new(),
+    };
+    // 「不分專案」對不到主線，沒有指令可以補。
+    if project == NO_PROJECT || !note.ends_with(&no_line.to_string()) {
+        return plain(note);
+    }
+    let fix = mainline_fix(project, |rest| ctx.mainline_cmd(rest));
+    plain(&format!("{note}，{fix}"))
+}
+
 /// 剩下的事那一段，一件一到三行；沒有就是空的。AI 寫的字過 `plain`（只佔一行、不帶控制字元）。
-pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
+pub fn leftover_lines(ctx: &Ctx, project: &str, all: &[LeftoverRow]) -> Vec<String> {
     if all.is_empty() {
         return Vec::new();
     }
@@ -258,7 +275,13 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
     let mut out = vec![format!("剩下的事（{} 件）：", all.len())];
     for l in all {
         let how = plain(l.how.as_deref().unwrap_or_default());
+        let listed = l.chore.as_ref().map(|(n, over)| match over {
+            Some(over) => format!("小事清單第 {n} 件{}", plain(over)),
+            None => format!("在小事清單第 {n} 件"),
+        });
         let kind = match (l.state.as_str(), l.kind.as_str()) {
+            ("done", _) if listed.is_some() => listed.as_deref().unwrap_or_default(),
+            ("done", _) if how.starts_with(PUT_BACK) => "沒做成",
             ("done", _) => "做完了",
             ("dropped", _) => "劃掉了",
             ("job", _) => "變成工作",
@@ -282,6 +305,7 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
                 .as_ref()
                 .map(|j| format!("（{}）", named(j)))
                 .unwrap_or_default(),
+            "done" if l.chore.is_some() => String::new(),
             "done" | "dropped" => format!("（{how}；{}）", who(l.actor.as_deref())),
             _ => String::new(),
         };
@@ -294,13 +318,16 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
             ));
         }
         if let Some(note) = l.note.as_deref().filter(|_| l.state == "open" || l.looked) {
-            out.push(format!("     {}", plain(note)));
+            out.push(format!("     {}", with_fix(ctx, project, note)));
         }
         if let Some(queue) = &l.queue {
             out.push(format!("     {queue}"));
         }
         if let Some(why) = &l.not_alone {
             out.push(format!("     AI 看過，說不該自己做：{}", plain(why)));
+        }
+        if let Some(why) = &l.not_made {
+            out.push(format!("     {}", with_fix(ctx, project, why)));
         }
         if let Some(d) = &l.doubt {
             out.push(format!("     AI 說有人在做，查不到：{}", plain(d)));
@@ -317,7 +344,7 @@ pub fn why_text(w: &Why) -> String {
         Why::Gate => "關卡".into(),
         Why::WrapUp => "等剩下的事處理完".into(),
         Why::Failed { reason } => format!("不過，沒得退了：{reason}"),
-        Why::Broken { reason } => format!("沒做完：{reason}"),
+        Why::Broken { reason, .. } => format!("沒做完：{reason}"),
         Why::MissingFact { fact } => format!("缺資料 {fact}"),
         Why::ChildCancelled { count } => format!("{count} 件子工作被取消"),
         Why::AfterCancelled { count, .. } => format!("要等的工作有 {count} 件被取消"),
@@ -374,7 +401,24 @@ pub fn plan_mark(mark: &Mark) -> String {
     out
 }
 
+/// 停在看結論時那一行：第幾版、給使用者看過沒有。那句是 AI 記的，要讓使用者看得出來。
+pub fn conclusion_line(c: &Conclusion) -> String {
+    match &c.seen {
+        Some((said, at)) => format!(
+            "結論第 {} 版給使用者看過（{}，AI 記的：{}）",
+            c.n,
+            taipei::day_clock(*at),
+            plain(said)
+        ),
+        None => format!("結論第 {} 版，還沒給使用者看過", c.n),
+    }
+}
+
 /// 歷史的一筆。
+#[expect(
+    clippy::too_many_lines,
+    reason = "每一種歷史紀錄配一段字，拆開反而找不到哪種配哪句"
+)]
 pub fn note(n: &Note, steps: &Steps) -> String {
     match n {
         Note::Opened => "開了".into(),
@@ -470,19 +514,28 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             from: Some(from),
             to,
         } => format!("類型從「{}」改成「{}」", type_name(from), type_name(to)),
+        // 全文太長，改前改後由 `brief_lines` 另外印。
+        Note::BriefChanged {
+            who,
+            purpose,
+            about,
+            why,
+            ..
+        } => {
+            let who = match who.as_str() {
+                LOOK_EDITOR => "編輯器裡的 AI ",
+                _ => "使用者",
+            };
+            let what = brief_what(purpose.is_some(), about.is_some());
+            format!("{who}改了{what}，原因：「{}」", plain(why))
+        }
         Note::Retitled { from, to } => format!("標題從「{from}」改成「{to}」"),
         Note::StreamChanged {
-            from: None,
-            to: Some(to),
-        } => format!("設了主線「{to}」"),
-        Note::StreamChanged {
-            from: Some(from),
-            to: None,
-        } => format!("拿掉主線「{from}」"),
-        Note::StreamChanged {
-            from: Some(from),
-            to: Some(to),
-        } => format!("主線從「{from}」改成「{to}」"),
+            from,
+            to,
+            why,
+            editor,
+        } => stream_changed(from.as_deref(), to.as_deref(), why.as_deref(), *editor),
         Note::WakeStarted { why, .. } => format!("叫 AI 起來看：{}", wake_why(why)),
         Note::WakeResumed { .. } => "接著看（同一次）".to_string(),
         Note::WakeDone {
@@ -691,11 +744,20 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             met,
             not_met,
             cant_tell,
+            by_checks,
             ..
-        } => format!(
-            "{} 照完成條件第 {version} 版逐條判：達到 {met} 條、沒達到 {not_met} 條、看不出來 {cant_tell} 條",
-            steps.name(*step)
-        ),
+        } => {
+            let mut s = format!(
+                "{} 照完成條件第 {version} 版逐條判：達到 {met} 條、沒達到 {not_met} 條、看不出來 {cant_tell} 條",
+                steps.name(*step)
+            );
+            if *by_checks > 0 {
+                s.push_str(&format!(
+                    "（其中 {by_checks} 條只差檢查結果，等自動檢查跑完由程式查）"
+                ));
+            }
+            s
+        }
         Note::RiskSet { from, to } => format!("風險從{}改成{}", risk(from), risk(to)),
         Note::PlanLookSet {
             who,
@@ -791,12 +853,73 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             "default" => format!("「{text}」沒回，照預設選了 {picked}"),
             _ => format!("「{text}」你選了 {picked}"),
         },
-        // 資料檔那層改成一樣的不收，不會寫這種；寫滿不留 `_ =>`。
-        Note::StreamChanged {
-            from: None,
-            to: None,
-        } => "主線改成沒有".into(),
     }
+}
+
+/// 主線改了的那筆：誰改的、原因接在後面；登記主線時程式補的兩個都沒有。
+fn stream_changed(from: Option<&str>, to: Option<&str>, why: Option<&str>, editor: bool) -> String {
+    let what = match (from, to) {
+        (None, Some(to)) => format!("設了主線「{to}」"),
+        (Some(from), None) => format!("拿掉主線「{from}」"),
+        (Some(from), Some(to)) => format!("主線從「{from}」改成「{to}」"),
+        // 資料檔那層改成一樣的不收，不會寫這種。
+        (None, None) => "主線改成沒有".into(),
+    };
+    let who = if editor {
+        "編輯器裡的 AI 改的："
+    } else {
+        ""
+    };
+    match why {
+        Some(why) => format!("{who}{what}，原因：「{}」", plain(why)),
+        None => format!("{who}{what}"),
+    }
+}
+
+/// 改了哪幾樣。
+pub fn brief_what(purpose: bool, about: bool) -> &'static str {
+    match (purpose, about) {
+        (true, true) => "目標和說明",
+        (false, true) => "說明",
+        _ => "目標",
+    }
+}
+
+/// 一段文字，前面接 `head`：一行的接在後面，好幾行的另起、每行縮排（抄了哪一行都不會被當成這份自己的）。
+pub fn block(head: &str, body: &str) -> Vec<String> {
+    if body.lines().count() < 2 {
+        return vec![format!("{head}：{}", plain(body))];
+    }
+    let mut out = vec![format!("{head}：")];
+    out.extend(
+        super::discuss::lines_plain(body)
+            .into_iter()
+            .map(|l| format!("  {l}")),
+    );
+    out
+}
+
+/// 換目標、說明那筆歷史的全文：改前、改後、照舊目標寫的哪裡對不上。別種是空的。
+pub fn brief_lines(n: &Note) -> Vec<String> {
+    let Note::BriefChanged {
+        purpose,
+        about,
+        clash,
+        ..
+    } = n
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (name, swap) in [("目標", purpose), ("說明", about)] {
+        if let Some(s) = swap {
+            let from = s.from.as_deref().unwrap_or("（沒寫）");
+            out.extend(block(&format!("{name}改前"), from));
+            out.extend(block(&format!("{name}改後"), &s.to));
+        }
+    }
+    out.extend(clash.iter().flat_map(|c| block("對不上的", c)));
+    out
 }
 
 /// 授權那格的按鈕字：`plan`、`merge`、`through` 寫成畫面上的字，其他照原字（只有手改的資料會有）。
@@ -864,7 +987,7 @@ pub fn checks_lines(c: &crate::store::snap::CheckRow, now: Millis) -> Vec<String
     let place = if c.place == "ci" { "GitHub" } else { "本機" };
     let mut how = vec![place.to_string(), ago(now, c.at)];
     match c.full {
-        Some(true) => how.push("全套".to_string()),
+        Some(true) => how.push("專案登記的檢查".to_string()),
         Some(false) => how.push("只挑一部分".to_string()),
         None => {}
     }
@@ -903,6 +1026,14 @@ pub fn checks_lines(c: &crate::store::snap::CheckRow, now: Millis) -> Vec<String
         out.push(format!(
             "  {}",
             crate::engine::program::run_checks::SCRIPT_CHANGED
+        ));
+    }
+    let left = (c.left_to.as_deref()).and_then(list).unwrap_or_default();
+    if !left.is_empty() {
+        out.push(format!(
+            "  {}（{}）",
+            crate::engine::program::github::body::LEFT_LINE,
+            left.join("、")
         ));
     }
     out

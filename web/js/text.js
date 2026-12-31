@@ -129,17 +129,21 @@ export function idle(at, now) {
 }
 
 // 為什麼現在沒去叫 AI（`ai.blocked.why`）→ 列上的標籤字。格式說明「### `ai`」那段 `why` 的第二份（format-sync 測試比代號）。
-// 額度擋住的會自己接著做，寫〔等額度〕；電腦忙、或前一件剛起，也會自己接著做，寫〔等電腦〕〔等前一件〕；你在編輯器開著那段對話，關掉就接著做，寫〔等你關對話〕；其他是少了東西、要人補，寫〔沒起 AI〕。
+// 額度擋住的會自己接著做，寫〔等額度〕；電腦忙、或前一件剛起，也會自己接著做，寫〔等電腦〕〔等前一件〕；這台有別的本機檢查在跑，跑完就換這件，寫〔等這台的檢查〕（握著的那條可能卡住時也是這個標籤，卡片另寫看原因）；你在編輯器開著那段對話，關掉就接著做，寫〔等你關對話〕；其他是少了東西、要人補，寫〔沒起 AI〕。
 export const BLOCKED_LABEL = {
   quota: '等額度',
   quota_unknown: '等額度',
   quota_near: '等額度',
   busy: '等電腦',
   queued: '等前一件',
+  local_checks: '等這台的檢查',
+  local_checks_stuck: '等這台的檢查',
   no_age_gate: '沒起 AI',
   claude_unverified: '沒起 AI',
   editor_open: '等你關對話',
   bad_guard: '沒起 AI',
+  bad_handbook: '沒起 AI',
+  bad_handbook_part: '沒起 AI',
 };
 export const blockedLabel = (why) => own(BLOCKED_LABEL, why) ?? '沒起 AI';
 
@@ -184,7 +188,7 @@ export function clock(ms, timeZone) {
   return `${get('month')}/${get('day')} ${get('hour')}:${get('minute')}`;
 }
 
-// 等你的十六類加 other 的字。格式說明 `you.kind` 表的第二份（format-sync 測試比代號）。
+// 等你的十七類加 other 的字。格式說明 `you.kind` 表的第二份（format-sync 測試比代號）。
 export const KIND_LABEL = {
   choose: '選一個',
   confirm_direction: '方向確認',
@@ -193,6 +197,7 @@ export const KIND_LABEL = {
   missing_fact: '補資料',
   mockup: '看示意圖',
   first_take: '看 AI 的回覆',
+  conclusion: '看結論',
   scope: '超出小修範圍',
   ci_files: '推上去前看一眼',
   child_cancelled: '子工作被取消',
@@ -212,11 +217,28 @@ export const OTHER_LABEL = {
   after_cancelled: '這件原本要等的那件被取消了，還要做嗎？',
 };
 // 停著等你看 AI 回覆（first_take）那張卡的字：討論（進度條是討論那種）與量測、寫文件用同一張卡、同兩顆按鈕，只有字不同。
-const TAKE_TOPIC = { says: 'AI 的看法', ok: '談完了', back: '回一句', box: '回 AI 一句', hint: '想問什麼、哪裡不同意？寫了按〔回一句〕', note: '〔談完了〕按兩下才送出；AI 會寫下結論就收掉，要接著談得另開一件。', send: '送出後它接著回你，跟按〔回一句〕一樣' };
-const TAKE_WORK = { says: 'AI 的說明', ok: '可以', back: '退回重做', box: '哪裡要改', hint: '哪裡要改？寫了按〔退回重做〕', note: '〔可以〕按兩下才送出；AI 會寫下結論就收掉，要再改得另開一件。', send: '送出後它照著重做，跟按〔退回重做〕一樣' };
-export const takeWords = (job) => (job?.progress?.track === 'topic' ? TAKE_TOPIC : TAKE_WORK);
+// `noteSeen`：步驟表後面還有看結論那一關（後端標 `detail.shows_conclusion`）時的說明。看結論（conclusion）也用這張卡，字另一組。
+const TAKE_TOPIC = { says: 'AI 的看法', ok: '談完了', back: '回一句', box: '回 AI 一句', hint: '想問什麼、哪裡不同意？寫了按〔回一句〕', note: '〔談完了〕按兩下才送出；AI 會寫下結論就收掉，要接著談得另開一件。', noteSeen: '〔談完了〕按兩下才送出；AI 會寫下結論，再停下等你看過才收掉。', send: '送出後它接著回你，跟按〔回一句〕一樣' };
+const TAKE_WORK = { says: 'AI 的說明', ok: '可以', back: '退回重做', box: '哪裡要改', hint: '哪裡要改？寫了按〔退回重做〕', note: '〔可以〕按兩下才送出；AI 會寫下結論就收掉，要再改得另開一件。', noteSeen: '〔可以〕按兩下才送出；AI 會寫下結論，再停下等你看過才收掉。', send: '送出後它照著重做，跟按〔退回重做〕一樣' };
+const CONCLUSION = { ok: '收掉', back: '退回重寫', box: '哪裡要改', hint: '哪裡要改？寫了按〔退回重寫〕', send: '送出後它會整份重寫、變下一版；要收掉請按〔收掉〕，還沒有那顆就先在編輯器看過' };
+export function takeWords(job) {
+  const d = job?.you?.detail;
+  if (job?.you?.kind === 'conclusion') return { ...CONCLUSION, says: Number.isFinite(d?.n) ? `結論（第 ${d.n} 版）` : '結論' };
+  const say = job?.progress?.track === 'topic' ? TAKE_TOPIC : TAKE_WORK;
+  return d?.shows_conclusion === true ? { ...say, note: say.noteSeen } : say;
+}
+// 看結論那張卡按鈕旁邊的說明：這一版給你看過沒有（AI 在編輯器裡記的，連它記的那句話一起印），還有沒有你說了、AI 沒讀到的話。
+// chat 是面板的對話；還沒抓到就先不寫那句。
+export function conclusionNotes(job, chat, tz) {
+  const seen = job?.you?.detail?.seen;
+  const out = [seen && job.buttons?.B95
+    ? `這一版在編輯器裡給你看過（${clock(seen.at, tz)}，AI 記下你說：「${seen.said}」）。〔收掉〕按兩下才送出，要接著談得另開一件。`
+    : `還不能收掉：在編輯器的對話貼「接手 ${job.code ?? job.id}」，AI 會把這份結論給你看；你說可以之後，這裡才有〔收掉〕。`];
+  if (listOf(chat).some((m) => m.who === 'you' && m.read === false && m.settled !== true)) out.push(unreadText(job));
+  return out;
+}
 
-// 停在八種關卡、AI 沒寫在問什麼（asks 是 null）時那句：關卡是流程本來就要你點頭的地方，不是出事。
+// 停在九種關卡、AI 沒寫在問什麼（asks 是 null）時那句：關卡是流程本來就要你點頭的地方，不是出事。
 // 格式說明 `asks` 那格的第二份（format-sync 測試逐句比）。
 export const GATE_SAY = {
   confirm_direction: '方向寫好了，等你確認',
@@ -224,6 +246,7 @@ export const GATE_SAY = {
   mockup: '示意圖畫好了，等你看',
   approve_plan: '計畫寫好了，等你核准',
   first_take: 'AI 寫好了，等你看',
+  conclusion: '結論寫好了，等你看過才收掉',
   scope: '超出小修範圍，先停下了',
   ci_files: '改到 GitHub 自動跑的設定，推上去前等你看',
   merge: '做完了，等你決定要不要合併',
@@ -325,6 +348,7 @@ export function unreadText(job) {
       return '還沒送到：選了之後才會帶給它';
     // 它交了回覆之後才到的那句：等你按哪一顆都會帶。
     case 'reply':
+      if (job.you?.kind === 'conclusion') return '還沒送到：按〔退回重寫〕時一起帶給它；直接按〔收掉〕就不會有 AI 讀到';
       return `還沒送到：按〔${takeWords(job).back}〕或〔${takeWords(job).ok}〕時一起帶給它`;
     case 'wake':
       return '還沒送到：AI 下次起來看這件時會讀到';
@@ -426,10 +450,11 @@ export function waitText(w, timeZone) {
 }
 
 // 在等什麼：「等「A」做完，等到 12/11 09:00。」；null 是「馬上接著走。」。使用者設了等待的（wait 有值）照那一筆寫。
-export function waitsText(w, timeZone, wait = null) {
+// yours：剩下的事裡要使用者決定的幾件；跟總數不同時一起寫，兩個數字才不會像算錯。
+export function waitsText(w, timeZone, wait = null, yours = 0) {
   if (wait) return waitText(wait, timeZone);
   if (!w) return '馬上接著走。';
-  if (w.leftovers > 0) return `還有 ${w.leftovers} 件剩下的事沒處理。`;
+  if (w.leftovers > 0) return `還有 ${w.leftovers} 件剩下的事沒處理${yours > 0 && yours < w.leftovers ? `，其中 ${yours} 件要你決定` : ''}。`;
   if (w.leftovers === -1) return '沒有交過剩下的事清單，要你看過再核准。';
   const parts = [];
   const jobs = (Array.isArray(w.jobs) ? w.jobs : []).filter((j) => j && typeof j === 'object');
@@ -811,6 +836,12 @@ export function testsNote(t) {
 // GitHub 上沒有這一版完整的檢查結果、改看這台電腦的結果，而且這張卡按得到〔合併〕：按之前要先看到。
 export const onlyHere = (job) => !!job?.buttons?.B24 && job.pr?.local_only === true;
 export const ONLY_HERE = 'GitHub 上沒有這一版完整的檢查結果，改看跑 foreman 的那台電腦檢查的結果：沒有紅的。原因和檢查了什麼，寫在 PR 的留言。';
+// 同上，但這台電腦那次只查了排版和語法（`tests.left` 有關名）：測試還沒人跑，按下〔合併〕才在這台跑。
+export const NOT_TESTED = 'GitHub 沒有跑這一版的測試，這台只查過排版和語法。按〔合併〕後會先在這台跑完測試，過了才合，沒過會退回去修。';
+export const onlyHereText = (tests) => (leftToGithub(tests) ? NOT_TESTED : ONLY_HERE);
+// 最近一次檢查留給 GitHub 跑的關名有東西：這台只查了排版和語法。
+const leftToGithub = (t) => Array.isArray(t?.left) && t.left.length > 0;
+export const LEFT_LINE = '這台只查排版和語法；測試在 GitHub 跑';
 
 // ---- 合併前那三塊（誰說的）裡程式量到的幾列。畫成什麼樣在 views.js 的 sourceBlocks ----
 // 每一行是 [字, 要不要黃字]。這裡只收面板的 `facts`、`tests` 與首頁那包：AI 寫的句子不能進來。
@@ -825,13 +856,17 @@ export function testLines(t) {
   const total = Number.isInteger(t.total) ? t.total : 0;
   const nothing = !red.length && skipped.length >= total;
   const more = moreSkipped(t);
+  // 只查排版和語法的那次本來就沒跑測試：不說「一個都沒跑到」，改寫測試在 GitHub 跑；紅的（例如 clippy）、不穩的照列。
+  const onlySyntax = leftToGithub(t) && total === 0;
   return [
-    total === 0 ? ['一個測試都沒跑到', true]
+    onlySyntax ? null
+      : total === 0 ? ['一個測試都沒跑到', true]
       : nothing ? [`${total} 個全部跳過，等於沒檢查到`, true]
         : [`${total} 個，${red.length ? `有 ${red.length} 個沒過` : '沒有紅的'}${skipped.length ? '' : '，沒有跳過'}`, red.length > 0],
     red.length ? [`沒過：${nameSome(red)}`, true] : null,
     skipped.length && !nothing ? [`跳過 ${skipped.length} 個${more ? `（比上次多 ${skipped.length - t.skipped_before} 個）` : ''}：${nameSome(skipped)}`, more] : null,
     flaky.length ? [`${flaky.length} 個不穩（第一次沒過，重跑才過）：${nameSome(flaky)}`, true] : null,
+    leftToGithub(t) ? [LEFT_LINE, false] : null,
   ].filter(Boolean);
 }
 
@@ -979,12 +1014,17 @@ export const retryLast = (r, now, timeZone) => `${whenLabel(r.give_up_at, now, t
 
 // ---- 〔做到好〕（B83；每件的 through）----
 
-// 停在合併、沒自己合的原因（`through.stopped.why`）→ [沒有原話時的句子, 有原話時接在前面的字]。
+// 停在合併、沒自己合的原因（`through.stopped.why`）→ [沒有原話時的句子, 有原話時接在前面的字（或怎麼組）]。
 // 格式說明「### `through`」那段 `why` 的第二份（format-sync 測試比代號）。不認得的當 other。
 const WORDS_WAIT = `你在〔對話〕說的話${NOT_DONE}`;
 const WORDS_STOP = `${WORDS_WAIT}，看過再決定要不要合`;
 const WORDS_ABOVE = '停下來了：上面那幾句還沒有 AI 照做';
+const UNSORTED = '沒有人看過談定了沒';
+const UNSORTED_ABOVE = `停下來了：上面那幾句${UNSORTED}`;
+// 一行一件（後端的 `raw`）→ [幾件, 接成一句]。
+const each = (raw) => [raw.split('\n').length, raw.split('\n').join('；')];
 export const THROUGH_STOP = {
+  still_talking: ['還有事情沒談定', (raw) => `還有 ${each(raw)[0]} 件沒談定：${each(raw)[1]}`],
   not_latest: ['PR 上的不是最新那一版，按〔合併〕會合進這個舊版。要最新的就按〔退回去修〕，做到好會跟著停；主分支動過、合不成的，先按〔送回去修〕，再按〔退回去修〕'],
   not_reviewed: ['最後一次改完之後，還沒有另一個 AI 審過'],
   criteria_changed: ['審過之後你改了完成條件'],
@@ -994,43 +1034,72 @@ export const THROUGH_STOP = {
   ui_not_seen: ['改到畫面，開工前說不用畫示意圖：先看「改完的畫面」再決定'],
   others: ['PR 裡有別人推的提交，沒有審過'],
   only_you: ['改到你指定要自己按合併的檔'],
+  just_settled: ['剛談定的事，程式可能還沒照著改', (raw) => `剛談定 ${each(raw)[0]} 件，程式可能還沒照著改：${each(raw)[1]}`],
   words_waiting: [WORDS_STOP],
+  unsorted: [`你在〔對話〕說的話${UNSORTED}，看過再決定要不要合`],
   other: ['停在合併，等你按'],
 };
 export function throughStopText(stopped) {
   const [bare, lead] = own(THROUGH_STOP, stopped?.why) ?? THROUGH_STOP.other;
   const raw = typeof stopped?.raw === 'string' ? stopped.raw.trim() : '';
-  return lead && raw ? `${lead}${raw}` : bare;
+  if (!lead || !raw) return bare;
+  return typeof lead === 'function' ? lead(raw) : `${lead}${raw}`;
 }
 
 // 開著從幾點起；沒開、時間讀不懂是 null。
 export const throughSince = (job, timeZone) => (isTime(job?.through?.at) ? `${clock(job.through.at, timeZone)} 起` : null);
 
-// 按了就會合進去時，你在〔對話〕說過、還沒有 AI 照做的話（整包的 `words`）；其他時候後端給空的。
+// 按了就會合進去時，你在〔對話〕說過、還沒處理好的話（整包的 `words`）：還沒有 AI 照做的，與 AI 讀過、沒有人分過談定了沒的（`read` 真）。其他時候後端給空的。
 export const waitingWords = (job) => listOf(job?.words);
-// 會合進去的那顆叫什麼：有這種話時前面加「這幾句不用了，」，沒有就照原字。引用按鈕名的句子也用它，兩邊才對得上。
-export const settleLabel = (job, label) => (waitingWords(job).length ? `這幾句不用了，${label}` : label);
+// 其中還沒有 AI 照做的：退回去修時會帶給 AI 的只有這些。
+export const unreadWords = (job) => waitingWords(job).filter((w) => w.read !== true);
+// 卡片最上面那塊的標題，與每句後面要不要註明是哪一種（兩種都有才註明）：[標題, (w) => 註明或 null]。
+export function wordsHead(job) {
+  const [all, unread] = [waitingWords(job).length, unreadWords(job).length];
+  if (unread === all) return [`你說過、${NOT_DONE}的（${all} 句）`, () => null];
+  if (!unread) return [`你說過、${UNSORTED}的（${all} 句）`, () => null];
+  return [`你說過、還沒處理好的（${all} 句）`, (w) => (w.read === true ? `（AI 讀過，${UNSORTED}）` : null)];
+}
+// 按了就會合進去、卻還有你說過沒談定的事（整包的 `talking`）：〔合併〕按了不收，先寫是哪幾件、怎麼解。沒有是 null。
+export function talkingLine(job, now, timeZone) {
+  const list = listOf(job?.talking);
+  if (!list.length) return null;
+  const all = list.map((t) => `${t.gist}（${whenLabel(t.at, now, timeZone)}「${t.quote}」）`).join('；');
+  const back = atMerge(job) ? '退回去修' : job.buttons?.B77 ? '送回去修' : null;
+  const how = `在編輯器打「接手 ${job.code ?? job.id}」談定`;
+  return `還有 ${list.length} 件沒談定，先不合：${all}。${back ? `在〔對話〕說你的決定、再按〔${back}〕；或${how}` : `${how}它`}，再回來按。`;
+}
+
+// 會合進去的那顆叫什麼：還有沒有 AI 照做的，前面加「這幾句不用了，」；只剩沒人分過的加「這幾句看過了，」；都沒有就照原字。引用按鈕名的句子也用它，兩邊才對得上。
+export const settleLabel = (job, label) => (unreadWords(job).length ? `這幾句不用了，${label}` : waitingWords(job).length ? `這幾句看過了，${label}` : label);
+
+// 按了〔繼續〕（B38）的結果：回到本週還不會動，接著要按哪顆照後端回的那件寫。
+export const resumedText = (job) => `回到本週了，再按${job?.approved_waiting_start === true ? '〔開始寫程式〕，然後按〔開始〕，' : '〔開始〕'}就從停下的地方接著走`;
 
 // 摘要最上面「做到好」那格：停下的原因、開著，或移出本週了要怎麼接著做、怎麼停。沒開是 null。
 // 還沒人照做的話列在這格上面（`waitingWords`），這裡不再講一次；引用的按鈕名跟卡上的一樣。
 export function throughLine(job, timeZone) {
   const since = throughSince(job, timeZone);
   if (!since) return null;
+  if (job.place === 'paused') return '開著，按〔繼續〕再按〔開始〕才接著做；要停先按〔繼續〕。';
   if (job.place !== 'this_week') return '開著，移回本週才接著做；要停先移回本週。';
   if (!job.through.stopped) return `開著（${since}）`;
-  if (waitingWords(job).length) {
+  if (waitingWords(job).length && job.through.stopped.why !== 'still_talking') {
     const { why } = job.through.stopped;
     if (why === 'words_waiting') return WORDS_ABOVE;
+    if (why === 'unsorted') return UNSORTED_ABOVE;
     if (why === 'not_latest') return `停下來了：PR 上的不是最新那一版，按〔${settleLabel(job, '合併')}〕會合進這個舊版。要最新的就按〔${atMerge(job) ? '退回去修' : '送回去修'}〕，做到好會跟著停`;
   }
   return `停下來了：${throughStopText(job.through.stopped)}`;
 }
 
-// 摘要最上面「自己合」那格：沒開〔做到好〕、勾了〔檢查過了就自己合〕，卻停在合併卡：還有話沒照做、或改到你指定的檔（你按過〔合併〕、還算數的不是因為它）
+// 摘要最上面「自己合」那格：沒開〔做到好〕、勾了〔檢查過了就自己合〕，卻停在合併卡：還有事沒談定、有話沒照做、或改到你指定的檔（你按過〔合併〕、還算數的不是因為它）
 // （`facts` 是面板的，還沒抓好時不知道）。其他是 null。
 export function agreedLine(job, facts) {
   if (job.grants?.merge !== true || job.through || !atMerge(job)) return null;
-  if (waitingWords(job).length) return WORDS_ABOVE;
+  const talks = listOf(job.talking).map((t) => t.gist);
+  if (talks.length) return `停下來了：${throughStopText({ why: 'still_talking', raw: talks.join('\n') })}`;
+  if (waitingWords(job).length) return unreadWords(job).length ? WORDS_ABOVE : UNSORTED_ABOVE;
   const yours = facts?.only_you;
   return yours?.total > 0 && !yours.pressed ? `停下來了：${throughStopText({ why: 'only_you' })}` : null;
 }

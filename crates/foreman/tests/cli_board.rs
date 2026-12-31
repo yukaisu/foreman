@@ -8,12 +8,11 @@
 
 mod store_common;
 
-use foreman::cmd_board::plan;
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{
     Actor, Brief, By, Edit, EditAct, JobId, JobRow, MarkAct, Move, MoveAct, NewJob, Opening,
-    Project, Shelf, Words,
+    Project, Shelf, Words, is_ours,
 };
 use foreman_core::place::Place;
 use foreman_core::table::Value;
@@ -258,10 +257,10 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
 }
 
 const SHOW: &str = "會搬 4 件：
-  T902  討論  不分專案  本週，還沒開始                                 plan(shop): 選一套報表工具
-  C903  程式  shop      以後；等 T902 做完；還在等 C906（留在舊看板）  feat(web): 首頁多一個搜尋框
-  M904  量測  shop      1/20 10:00 自己開始                            measure(web): 改版一個月後重量速度
-  P905  文件  不分專案  暫停：等設備到貨                               docs(shop): 寫安裝說明
+  T902  討論  不分專案  商店主線  本週，還沒開始                                 plan(shop): 選一套報表工具
+  C903  程式  shop      商店主線  以後；等 T902 做完；還在等 C906（留在舊看板）  feat(web): 首頁多一個搜尋框
+  M904  量測  shop      沒有主線  1/20 10:00 自己開始                            measure(web): 改版一個月後重量速度
+  P905  文件  不分專案  沒有主線  暫停：等設備到貨                               docs(shop): 寫安裝說明
 不搬 4 件：
   P900  主線，變成標籤「商店主線」                 chore(shop): 商店主線
   C906  做到一半（有分支、PR 12），留在舊流程做完  feat(pay): 結帳頁改版
@@ -345,7 +344,7 @@ fn import_writes_every_field_the_same_with_the_daemon_on_or_off() {
             assert_eq!(what(r), want, "{id}");
             let title = lines().into_iter().find(|l| l["id"] == id).unwrap();
             assert_eq!(r.title, title["title"].as_str().unwrap());
-            assert!(plan::is_ours(Some(id), r.about.as_deref()), "{:?}", r.about);
+            assert!(is_ours(Some(id), r.about.as_deref()), "{:?}", r.about);
             assert_eq!(reader.runs(r.id).unwrap(), [], "{id} 不該跑起來");
             // 只有寫了日期的記成按過開始。
             assert_eq!(r.started, id == "M904", "{id}");
@@ -386,6 +385,93 @@ fn import_writes_every_field_the_same_with_the_daemon_on_or_off() {
         seen.push(all.values().map(plain).collect::<Vec<_>>());
     }
     assert_eq!(seen[0], seen[1]);
+}
+
+/// 登記過主線：最上層那條的舊代號登記過就掛它，不然看專案，再不然看最上層那條的名字或舊名字；看不出來的列在「不搬」寫怎麼補、其他照搬，補好再跑一次接著搬。
+#[test]
+fn import_needs_a_mainline_for_each_line() {
+    let s = site("line");
+    let set = |args: &[&str]| {
+        let o = s.run(&[&["mainline", "set"], args].concat());
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    };
+    set(&["工具線", "--project", "shop"]);
+    let o = s.board("show", &[]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    for want in [
+        "  C903  程式  shop  工具線",
+        "  P900  主線，還沒登記",
+        "  T902  舊看板主線 P900「商店主線」還沒登記：先 foreman mainline set <主線> --old 'P900=商店主線' --db <場地>/f.db 併進現有的一條，再跑一次",
+        "  P905  不分專案又沒掛主線：先在舊看板替它掛一條主線，再跑一次",
+    ] {
+        assert!(o.out.contains(want), "少了「{want}」：{}", o.out);
+    }
+    assert!(!o.out.contains("--project 不分專案"), "{}", o.out);
+    let import = || {
+        let o = s.board("import", &["--code", &s.code()]);
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    };
+    import();
+    assert_eq!(s.rows().len(), 2);
+
+    // 只照名字登記（沒有 --old）：最上層那條的名字對得上就掛它。
+    set(&["商店主線"]);
+    import();
+    assert_eq!(s.live()["T902"].stream.as_deref(), Some("商店主線"));
+    // 舊名字登記在別的代號底下，照名字也認得；標題空白的不印照抄會被擋的 `--old P800=`。
+    s.line(&json!({"id": "P800", "kind": "plan", "state": "active", "stream": "x", "title": "chore: 舊名主線"}));
+    s.line(&json!({"id": "T912", "kind": "topic", "state": "idea", "parent": "P800", "title": "plan(x): 舊名底下的"}));
+    s.line(&json!({"id": "P700", "kind": "plan", "state": "active", "stream": "x", "title": ""}));
+    s.line(&json!({"id": "T913", "kind": "topic", "state": "idea", "parent": "P700", "title": "plan(x): 空白底下的"}));
+    s.line(&json!({"id": "T914", "kind": "topic", "state": "idea", "parent": "P700", "repo": "api", "title": "plan(x): 空白底下有專案的"}));
+    let o = s.board("show", &[]);
+    let old =
+        "foreman mainline set <主線> --old 'P700=<替它取的名字>' --db <場地>/f.db 併進現有的一條";
+    let blank = format!("  T913  舊看板主線 P700 的標題空白：先 {old}，再跑一次");
+    assert!(o.out.contains(&blank), "{}", o.out);
+    let with = format!(
+        "  T914  舊看板主線 P700 的標題空白：先 {old}；或 foreman mainline set <主線> --project api --db <場地>/f.db，再跑一次"
+    );
+    assert!(o.out.contains(&with), "{}", o.out);
+    set(&["新名主線", "--old", "P1=舊名主線"]);
+    import();
+    assert_eq!(s.live()["T912"].stream.as_deref(), Some("新名主線"));
+    // 只有舊代號對得上（標題空白、名字也是隨便取的）：照代號掛。
+    set(&["工具線", "--old", "P700=隨便取的"]);
+    import();
+    let live = s.live();
+    assert_eq!(live["T913"].stream.as_deref(), Some("工具線"));
+    assert_eq!(live["T914"].stream.as_deref(), Some("工具線"));
+
+    set(&["商店主線", "--old", "P900=商店主線"]);
+    let o = s.board("show", &[]);
+    assert!(
+        o.out.contains("  P900  主線，登記成「商店主線」"),
+        "{}",
+        o.out
+    );
+    let live = s.live();
+    let streams = ["T902", "C903", "M904"].map(|id| live[id].stream.as_deref());
+    assert_eq!(streams, [Some("商店主線"), Some("工具線"), Some("工具線")]);
+    assert!(!live.contains_key("P905"));
+}
+
+/// 搬來的小修沒寫類型：照標題判，編號仍是原號。
+#[test]
+fn a_moved_docs_line_is_a_document_and_keeps_its_number() {
+    let s = site("docs");
+    let at = s.dir.join("t/small-fix.toml");
+    let text = table("small-fix").replace("format = 9", "format = 16\nwork_type = \"fix\"");
+    std::fs::write(&at, text).unwrap();
+    let o = s.run(&["table", "publish", at.to_str().unwrap(), "--why", "試"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    s.line(&json!({"id": "C910", "kind": "code", "state": "planned", "trivial": true, "repo": "shop", "title": "docs(shop): 改說明"}));
+    s.import();
+    std::fs::write(s.board.join(".board.lock"), "").unwrap();
+    s.with(|w| w.handle().number_jobs(Some(s.board.clone())).unwrap());
+    let row = &s.live()["C910"];
+    assert_eq!(row.work_type.as_deref(), Some("document"));
+    assert_eq!(row.code.as_deref(), Some("C910"));
 }
 
 /// 看板上寫了 GitHub 工作單的：會開 PR 的才帶著號碼搬，合併後那張單自動關。
@@ -619,7 +705,7 @@ fn undo_takes_back_only_what_nobody_touched() {
         let edit = Edit::Title(Words::new("換了").unwrap());
         let actor = Actor::Web { seen: 2 };
         let job = id("T951");
-        w.handle().edit_job(EditAct { job, edit, actor }).unwrap();
+        w.handle().edit_job(EditAct::new(job, edit, actor)).unwrap();
         let say = MarkAct::Say {
             job: id("T952"),
             text: "先等等".to_string(),
@@ -900,7 +986,7 @@ fn a_change_from_the_command_line_counts_as_touched() {
     for (job, seen) in [(1, 2), (3, 1)] {
         let edit = Edit::Title(Words::new("換了").unwrap());
         let actor = Actor::Cli { seen };
-        s.with(|w| w.handle().edit_job(EditAct { job, edit, actor }).unwrap());
+        s.with(|w| w.handle().edit_job(EditAct::new(job, edit, actor)).unwrap());
     }
     // 使用者自己開的在等會被退掉的那件，也要說。
     let topic = s.dir.join("t/topic.toml");
@@ -932,4 +1018,41 @@ fn a_folder_that_cannot_be_entered_is_listed_and_an_empty_keep_is_refused() {
     let o = s.board("show", &["--keep", ","]);
     assert_eq!(o.code, Some(2), "{}", o.out);
     assert!(o.err.contains("--keep 後面要接一個值"), "{}", o.err);
+}
+
+/// 搬來的那件換說明（`job edit`）：開頭那句拿掉的不收；留著的換得了，再搬一次不會多一件，整批退掉時算動過、留下。
+#[test]
+fn a_moved_job_can_be_rewritten_and_is_still_known() {
+    let s = site("rewritten");
+    let code = s.code();
+    s.import();
+    let file = s.dir.join("about.md");
+    let edit = |body: &str| {
+        std::fs::write(&file, body).unwrap();
+        let about = file.to_str().unwrap();
+        let why = ["--why", "他說的", "--seen", "2"];
+        s.run(&[&["job", "edit", "4", "--about-file", about], &why[..]].concat())
+    };
+    let old = s.rows().pop().unwrap().about.unwrap();
+    let before = dump(&s.db);
+    let o = edit("只剩新的說明");
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert!(o.out.contains("說明的開頭要留著"), "{}", o.out);
+    assert_eq!(dump(&s.db), before);
+    let (head, _) = old.split_once('。').unwrap();
+    let o = edit(&format!("{head}。新的說明"));
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let o = s.board("import", &["--code", &code]);
+    assert!(
+        o.out.starts_with("沒有新的要搬：4 件之前搬過了\n"),
+        "{}",
+        o.out
+    );
+    assert_eq!(s.rows().len(), 4);
+    let o = s.undo();
+    assert!(
+        o.out.starts_with("退掉了 3 件：工作 1、2、3。"),
+        "{}",
+        o.out
+    );
 }

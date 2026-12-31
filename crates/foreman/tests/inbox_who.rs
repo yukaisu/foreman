@@ -72,6 +72,7 @@ impl Site {
             .arg("--db")
             .arg(&self.db)
             .env("HOME", &self.dir)
+            .env_remove("CLAUDE_CONFIG_DIR")
             .stdout(std::fs::File::create(&self.log).unwrap())
             .stderr(Stdio::null())
             .stdin(Stdio::null())
@@ -199,6 +200,19 @@ fn a_job_ai_connecting_to_the_channel_itself_is_refused() {
         !s.said().contains("指令：取配對碼 → 照做了"),
         "{}",
         s.said()
+    );
+
+    // 記「結論給你看過了」：記得下的話，等於自己把關卡打開。
+    let seen = line_of(Ask::ConclusionSeen {
+        job: 1,
+        n: 1,
+        said: "可以".to_string(),
+    });
+    let (code, said) = in_unit(&[BIN, "fake-ai", "raw-ask", sock, &seen]);
+    assert_eq!(code, 0, "{said}");
+    assert!(
+        said.starts_with(r#"{"refused":"不收：這是工作裡的 AI"#),
+        "{said}"
     );
 
     // 試跑結果（另一種要求，不經 `Ask`）：一樣不收、頁頂提醒沒開。拿掉 `serve_note` 開頭那道這段紅。
@@ -338,4 +352,56 @@ fn an_editor_ai_cannot_shorten_the_files_that_wait_for_you_through_the_channel()
     }
     let (code, said) = set("person", &["--no-only-you"]);
     assert_eq!((code, now()), (0, None), "{said}");
+}
+
+/// 控制程式從連進來那支程式的環境認出它在哪段對話，只對那一段裡他打的：引別段對話的話不收，沒有對話編號的也不收。
+/// 拿掉 `Peer` 帶對話編號那段這支紅。
+#[test]
+fn the_channel_knows_which_editor_talk_is_asking() {
+    const HERE: &str = "11112222-aaaa-4444-5555-666677778888";
+    const THERE: &str = "11112222-bbbb-4444-5555-666677778888";
+    let s = Site::new("inbox-who-talk");
+    at_gate(&s);
+    let logs = s.dir.join(".claude/projects/-work-demo");
+    std::fs::create_dir_all(&logs).unwrap();
+    for (talk, text) in [
+        (HERE, "庫存只要顯示有或沒有就好"),
+        (THERE, "沒貨的要不要排後面我再想想"),
+    ] {
+        let line = serde_json::json!({
+            "type": "user", "uuid": "u1", "origin": {"kind": "human"},
+            "timestamp": "2026-12-29T13:00:00.000Z",
+            "message": {"role": "user", "content": text},
+        });
+        std::fs::write(logs.join(format!("{talk}.jsonl")), format!("{line}\n")).unwrap();
+    }
+    let _d = s.daemon();
+    let sort = |talk: Option<&str>, text: &str| {
+        let file = s.dir.join("sorted.md");
+        std::fs::write(&file, text).unwrap();
+        let mut c = Command::new(BIN);
+        c.args(["job", "said", "1", "--file"])
+            .arg(&file)
+            .arg("--db")
+            .arg(&s.db)
+            .env("HOME", &s.dir)
+            .env("XDG_DATA_HOME", &s.dir)
+            .env("FOREMAN_TEST_AS", "editor")
+            .env_remove("CLAUDE_CODE_SESSION_ID");
+        if let Some(talk) = talk {
+            c.env("CLAUDE_CODE_SESSION_ID", talk);
+        }
+        let o = c.output().unwrap();
+        let both = [o.stdout, o.stderr].concat();
+        (o.status.code(), String::from_utf8(both).unwrap())
+    };
+    let theirs = "- 「沒貨的要不要排後面我再想想」→ 還在談：沒貨的要不要排後面\n";
+    let (code, said) = sort(Some(HERE), theirs);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("不是使用者說過的話"), "{said}");
+    let (code, said) = sort(None, theirs);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("不是在編輯器的對話裡下的"), "{said}");
+    let (code, said) = sort(Some(THERE), theirs);
+    assert_eq!(code, Some(0), "{said}");
 }

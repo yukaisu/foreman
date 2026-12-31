@@ -1370,10 +1370,12 @@ fn t15_criteria_and_judged_go_into_returned_and_not_met_closes_as_failed() {
             Check {
                 verdict: Verdict::Met,
                 evidence: "看了".to_string(),
+                by_checks: None,
             },
             Check {
                 verdict: Verdict::NotMet,
                 evidence: "沒做".to_string(),
+                by_checks: None,
             },
         ],
     };
@@ -1445,7 +1447,11 @@ fn t15b_a_handover_closes_as_passed_and_keeps_the_verdicts() {
         let evidence = "看了".to_string();
         let judged = Some(Judged {
             version: 1,
-            checks: vec![Check { verdict, evidence }],
+            checks: vec![Check {
+                verdict,
+                evidence,
+                by_checks: None,
+            }],
         });
         let left: SaidLeftover = serde_json::from_str(
             r#"{"what":"甲沒達到","why":"會看錯","kind":"you","kind_why":"要選","advice":"照畫面改"}"#,

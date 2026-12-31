@@ -167,13 +167,62 @@ fn without_db_the_commands_do_not_carry_it() {
     );
 }
 
+/// 一塊裡混了別件的事，那件的結論還沒收掉：寫先不談，其他的照談。
+#[test]
+fn an_item_whose_conclusion_is_not_closed_waits() {
+    let t = t("discuss-conclusion");
+    t.left(vec![item("甲", "you")]);
+    let see = "[[step]]\nid = \"see\"\nkind = \"gate\"\ntitle = \"看結論\"\nask = \"conclusion\"\nreject_to = \"handoff\"\n";
+    let table = WRAP
+        .replace("format = 7", "format = 17")
+        .replace("[\"leftovers\"]", "[\"handoff\", \"leftovers\"]")
+        .replace(
+            "[[step]]\nid = \"wrap-up\"",
+            &format!("{see}[[step]]\nid = \"wrap-up\""),
+        );
+    let project = "foreman".to_string();
+    let snapshot = store_common::snapshot_of(&table, "做一件事");
+    let new = store_common::new_job("還沒收掉的");
+    let opening = foreman::store::Opening::StartNow;
+    let given = Default::default();
+    let job = NewJob {
+        project,
+        snapshot,
+        opening,
+        given,
+        ..new
+    };
+    let job = t.h.open_job(job).unwrap();
+    let joined = SaidLeftover {
+        join_block: Some(1),
+        block_why: Some("一起看".to_string()),
+        ..item("乙", "you")
+    };
+    let gave = Gave {
+        texts: vec![("handoff".to_string(), "先不換。".to_string())],
+        leftovers: Some(vec![joined]),
+        ..Gave::default()
+    };
+    let act = Act::new(job, passed(1, None), Actor::Program);
+    let said = Some(Said::Gave(gave));
+    t.h.apply(Act { said, ..act }).unwrap();
+
+    let said = discuss(&t.db, &["1"]);
+    let now = |what: &str| {
+        let rest = said.split_once(what).unwrap().1;
+        rest.split("現在：").nth(1).unwrap().lines().next().unwrap()
+    };
+    assert_eq!(now("甲"), "要他決定", "{said}");
+    let want = format!("工作 {job} 的結論還沒收掉，先不談");
+    assert_eq!(now("乙"), want, "{said}");
+}
+
 /// 每一件都寫現在停在哪：要他決定、等他按、在做、放棄了、移走了、有結果了，AI 才分得出哪幾件要談。
 #[test]
 fn every_item_says_where_it_stands() {
     let mut t = t("discuss-now");
-    // 自動開的同時最多三件在跑，停下來的不占：開一件就讓它停到要的地方，再開下一件。
     let fixed = |t: &mut T, what: &str| -> (i64, JobId) {
-        t.left(vec![item(what, "ai")]);
+        t.soon(&[what]);
         let job = *t.ticks(2).first().unwrap();
         (t.reader().blocks(None).unwrap().last().unwrap().id, job)
     };
@@ -246,7 +295,10 @@ fn every_item_says_where_it_stands() {
         (start, "停在〔開始〕"),
         (busy, "AI 在做，不用跟他談"),
         (gone, "放棄了：改別的做法。要他決定"),
-        (away, "移到「暫停」了，不用跟他談"),
+        (
+            away,
+            "移到「暫停」了，不用跟他談；要接著做就請他按〔繼續〕、再按〔開始〕",
+        ),
         (back, "還沒按〔開始〕，請他在首頁按"),
         (into, "併進工作 1 了"),
         (asked, "放棄了：真的嗎？要他決定"),

@@ -28,7 +28,7 @@ use crate::store::JobId;
 use crate::store::probe::{PROBE_PROJECT, ProbeSaid};
 use crate::store::said::{Said, ToCheck};
 use foreman_core::check_report::CheckReport;
-use foreman_core::criteria::Report;
+use foreman_core::criteria::{Judged, Report};
 use foreman_core::decide::Event;
 use foreman_core::table::{RUN_CHECKS, Value};
 use std::collections::BTreeMap;
@@ -119,6 +119,8 @@ pub struct BackgroundDone {
     pub probe: Option<ProbeSaid>,
     /// 意思同 `message::ProgramFinish::ci`。
     pub ci: Option<String>,
+    /// 意思同 `message::ProgramFinish::judged`。
+    pub judged: Option<Judged>,
     /// 那格自己比了盯著的檔（`watches_itself`）時的結果；別格由 `cmd_program.rs` 在外面比，這裡是空的。
     pub watched: Watched,
 }
@@ -138,6 +140,7 @@ impl From<message::ProgramOutcome> for BackgroundDone {
             checks: None,
             probe: None,
             ci: None,
+            judged: None,
             watched: Watched::default(),
         }
     }
@@ -161,7 +164,7 @@ pub const BACKGROUND: &[(&str, Background)] = &[
         github::push::run(o, m).map(Into::into)
     }),
     ("open-pr", |o, m| github::open_pr::run(o, m).map(Into::into)),
-    ("wait-ci", |o, m| github::wait_ci::run(o, m).map(Into::into)),
+    ("wait-ci", github::wait_ci::run),
     ("merge", github::merge::run),
     ("cleanup", |o, m| {
         workspace::cleanup::run(o, m).map(Into::into)
@@ -197,10 +200,15 @@ pub fn run_background(order: &message::ProgramOrder, mark: Mark) -> BackgroundDo
     match found {
         Some((_, program)) => match program(order, mark) {
             Ok(done) => done,
-            Err(reason) => message::ProgramOutcome::Broken { reason }.into(),
+            Err(reason) => message::ProgramOutcome::Broken {
+                reason,
+                doubt: None,
+            }
+            .into(),
         },
         None => message::ProgramOutcome::Broken {
             reason: format!("動作 {} 不能在背景做", order.action),
+            doubt: None,
         }
         .into(),
     }

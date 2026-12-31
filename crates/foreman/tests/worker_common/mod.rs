@@ -123,8 +123,12 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         quota_pause: false,
         answers: Vec::new(),
         may_ask: false,
+        asking: None,
         chat: Vec::new(),
         waiting_words: Vec::new(),
+        sorted: Vec::new(),
+        to_sort: Vec::new(),
+        code: None,
         rules_note: false,
         check_first: false,
         explain: false,
@@ -135,10 +139,13 @@ pub fn order(prompt: &str, argv: Vec<String>) -> Order {
         lead: None,
         card: None,
         deadline: None,
+        limit_min: None,
         card_wait_ms: None,
         prevent: None,
         must_criteria: Vec::new(),
         shared_rules: Vec::new(),
+        answered: Vec::new(),
+        only_checks: None,
     }
 }
 

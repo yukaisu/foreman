@@ -410,6 +410,10 @@ fn what_cannot_be_wrapped_says_why() {
 #[test]
 fn the_form_lists_every_project_and_the_types_that_open() {
     let w = World::bare("lane-choices");
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "照建議寫 `Snap::new_job` 編不過，理由同 `Reader::accounts`"
+    )]
     let choices = || {
         let r = Reader::open(&w.db).unwrap();
         r.one_read(|s| s.new_job()).unwrap()
@@ -426,4 +430,69 @@ fn the_form_lists_every_project_and_the_types_that_open() {
         .collect();
     let raw = "專案 raw 還沒查過跑不跑得起來";
     assert_eq!(projects, [("demo", None), ("raw", Some(raw))]);
+}
+
+/// 標題、專案、子專案名字只收一行、看得見的字；前後空白去掉。「為什麼要做」可以好幾行。
+#[test]
+fn names_are_one_line_of_visible_words() {
+    let w = World::new("lane-words");
+    let title = |t: &str| LaneNew {
+        title: t.to_string(),
+        ..new("topic")
+    };
+    let project = |p: &str| LaneNew {
+        project: p.to_string(),
+        ..new("topic")
+    };
+    for bad in ["封面\u{200b}頁", "封面\n頁"] {
+        let why = |what: &str| format!("{what}要寫成一行，也不能有看不見的字");
+        w.no_new(title(bad), &why("要做什麼"));
+        w.no_new(project(bad), &why("專案"));
+    }
+    w.no_new(title("\u{200b}"), "要做什麼還沒寫");
+    let kept = LaneNew {
+        title: "\u{a0}封面 ".to_string(),
+        purpose: "第一行\n第二行".to_string(),
+        ..project(" demo\u{2003}")
+    };
+    let job = w.open(kept.clone());
+    let row = w.job(job).row;
+    assert_eq!((row.title.as_str(), row.project.as_str()), ("封面", "demo"));
+    assert_eq!(row.purpose.as_deref(), Some("第一行\n第二行"));
+    let again = w.w.handle().open_lane_job(kept).unwrap();
+    assert_eq!((again.job, again.new), (job, false), "空白不同也是同一件");
+    let name = "子專案的名字要寫成一行，也不能有看不見的字";
+    w.no_wrap(job, "改\u{200b}版", name);
+}
+
+/// 剛開過一樣的，這次改選了子專案：不另開也不假裝放進去了，說明原本那件在哪。這次沒選的照舊回原本那件。
+#[test]
+fn the_same_again_into_another_lane_says_it_is_not_there() {
+    let w = World::new("lane-same-under");
+    let lane = |title: &str| {
+        let topic = LaneNew {
+            title: format!("{title}的第一件"),
+            ..new("topic")
+        };
+        w.wrap(w.open(topic), title).unwrap()
+    };
+    let (one, two) = (lane("首頁改版"), lane("書目改版"));
+    let under = |parent| LaneNew {
+        parent,
+        ..new("fix")
+    };
+    let no = |job| {
+        format!(
+            "剛剛開過一樣的工作 {job}，它不在你選的子專案底下，所以沒有另開；真的要再開一件，把標題改一下"
+        )
+    };
+    let alone = w.open(under(None));
+    w.no_new(under(Some(one)), &no(alone));
+    drop_job(&w.w.handle(), alone, "不做了", Actor::Program).unwrap();
+    let kid = w.open(under(Some(one)));
+    w.no_new(under(Some(two)), &no(kid));
+    for parent in [Some(one), None] {
+        let o = w.w.handle().open_lane_job(under(parent)).unwrap();
+        assert_eq!((o.job, o.new), (kid, false));
+    }
 }

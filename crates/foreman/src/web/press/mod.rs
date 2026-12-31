@@ -35,6 +35,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use dedupe::{Enter, Key};
 use foreman_core::decide::Event;
+use foreman_core::said::HANDOFF;
 use foreman_core::table::{CI_FILES, FactType, Value as Fact};
 use serde_json::Value;
 use std::path::Path;
@@ -179,6 +180,10 @@ pub fn once_gated(
 
 /// 照順序：找那一列 → 讀這一件 → 比版本號 → 判斷 → 比對值 → 寫入 → 讀回這一件。
 /// 成功回（回應, 寫完後的版本號；頁面層的與系統通知是 `None`）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "按一顆按鈕的每一道檢查照順序排，順序決定使用者看到哪一種「不能按」"
+)]
 fn press(
     db: &Path,
     h: &Handle,
@@ -490,7 +495,7 @@ fn press(
         }
         Go::Type => {
             let edit = Edit::Type(input["type"].as_str().unwrap_or_default().to_string());
-            h.edit_job(EditAct { job, edit, actor }).map(ver)
+            h.edit_job(EditAct::new(job, edit, actor)).map(ver)
         }
         Go::Wrap => {
             let title = input["title"].as_str().unwrap_or_default().to_string();
@@ -617,6 +622,10 @@ fn checked(row: &Row, seen: &table::Seen, sent: &Value) -> Option<Option<Check>>
         CheckOf::None | CheckOf::Words => None,
         CheckOf::Direction => Some(Check::Texts(vec![text("direction")?])),
         CheckOf::Take => Some(Check::Texts(vec![text("take")?])),
+        CheckOf::Conclusion => {
+            let (_, sha) = text("conclusion")?;
+            Some(Check::Texts(vec![(HANDOFF.to_string(), sha)]))
+        }
         CheckOf::Plan => Some(Check::Texts(vec![text("plan")?, text("review")?])),
         CheckOf::CiFiles => Some(Check::Texts(vec![text(CI_FILES)?])),
         CheckOf::Mockup => match sent.get("mockup")? {

@@ -11,7 +11,7 @@
 
 use super::{
     Applied, Loaded, change_state, checked, current_table, lead_waits, leftovers::one_line,
-    leftovers::unstopped, load, parse_state,
+    leftovers::unstopped, load, mainline, parse_state,
 };
 use crate::store::read::project_in;
 use crate::store::wake::open_run;
@@ -270,7 +270,7 @@ fn add_one(
         not_before: None,
         moved_from: None,
         opening: Opening::StartNow,
-        stream: stream.as_deref().and_then(Words::new),
+        stream: mainline::inherited(tx, stream.as_deref())?,
         by: By::Program,
         brief: Brief {
             purpose: Some(goal),

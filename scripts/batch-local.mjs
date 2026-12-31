@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 大檢查在這台電腦跑的那一半：定時看一次，紅綠變了叫人、輪到這台跑就跑一輪、每天記 GitHub 用了幾分鐘。標結果與查結果在 batch.mjs。
+// 大檢查在這台電腦跑的那一半：定時看一次，紅綠變了叫人、輪到這台跑就跑一輪、每天記 GitHub 用了幾分鐘、每小時看一次合併前的小檢查有沒有變慢。標結果與查結果在 batch.mjs。
 //
 //   node scripts/batch-local.mjs round             現在就在這台跑一輪（主分支最新那一筆），不看電腦擠不擠。結束碼同 batch.mjs local；3 也可能是這台已經有一輪在跑
 //   node scripts/batch-local.mjs on [--cpus 12-19]  裝定時（systemd 使用者排程，每 10 分鐘），--cpus 是只准用哪幾顆核心
@@ -17,7 +17,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import { cpus as cores, homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BEGAN, HOME, LOGS, REPO, STALE_MIN, STATE, gh, isDue, line, recent, report, run, stateOf, why } from './batch.mjs';
+import { BEGAN, ENOUGH, GOALS, HOME, LOGS, LOOKS, REPO, STALE_MIN, STATE, clock, gh, greenRuns, isDue, line, measured, median, recent, report, run, stateOf, timeOf, why } from './batch.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const CONFIG = join(homedir(), '.config/foreman');
@@ -40,8 +40,8 @@ const MAX_ERRORS = 6;
 // 主分支有沒測過的改動、這麼久都沒有新結果，首頁就寫。GitHub 的定時實際隔 5～10 小時才跑一次，太短多半會自己好。
 const NO_RESULT = 24 * HOUR;
 // 首頁那幾句：`alerts` 的鍵只有這些，控制程式照同一份名單讀（batch_watch.rs 的 KEYS 多一個 quiet）。
-// 句子裡不放次數、百分比：字一變，使用者收起的那行會又冒出來。
-export const ALERTS = ['result', 'untested', 'late', 'stuck', 'offline', 'minutes'];
+// 句子裡不放一直在變的次數、百分比：字一變，使用者收起的那行會又冒出來。`slow` 的分鐘數是亮起那一刻量的，收掉之前不換。
+export const ALERTS = ['result', 'untested', 'late', 'stuck', 'offline', 'minutes', 'slow'];
 // 夾在句子中間的提交標題、錯誤原文最多留 200 字，後面「請 AI 做什麼」一定留著。
 const short = (text) => { const chars = [...text.replace(/\s+/g, ' ')]; return chars.length > 200 ? `${chars.slice(0, 199).join('')}…` : chars.join(''); };
 const alertsOf = (state) => (state.alerts ??= {});
@@ -226,6 +226,52 @@ function minutes(state, now = new Date(process.env.BATCH_NOW ?? Date.now())) {
   state.counted = today;
 }
 
+// ---- 合併前的小檢查變慢 ----
+const NO_TIME = '讀不到';
+// rounds 舊到新，每筆 { at, kind, min, slow }，kind 是 null 的是讀不出時間。lit 是現在亮著的：哪一類 → 那一段話，亮起時寫定、收掉之前不換。
+// 同一類連續 ENOUGH 輪超過目標才亮，有一輪回到目標內就收。
+export function judge(rounds, lit = {}, now = Date.now()) {
+  const next = { ...lit };
+  const last = (list) => (list.length >= ENOUGH ? list.slice(-ENOUGH) : null);
+  if (rounds.at(-1)?.kind) delete next[NO_TIME];
+  else if (last(rounds)?.every((r) => !r.kind)) next[NO_TIME] ??= `讀不到合併前的小檢查花多久：最近 ${ENOUGH} 輪都讀不出時間，現在不知道有沒有變慢。`;
+  for (const [kind, goal] of Object.entries(GOALS)) {
+    const mine = rounds.filter((r) => r.kind === kind);
+    const five = last(mine);
+    if (mine.length && mine.at(-1).min <= goal) delete next[kind];
+    else if (five?.every((r) => r.min > goal)) {
+      next[kind] ??= `${kind}的最近 ${ENOUGH} 輪都超過目標 ${goal} 分鐘（${clock(now)} 量到中位數 ${median(five.map((r) => r.min)).toFixed(1)} 分鐘），主要慢在${five.at(-1).slow}。`;
+    }
+  }
+  return next;
+}
+const SEE_ROUNDS = '請編輯器裡的 AI 在 foreman 資料夾跑 node scripts/batch.mjs ci 看每一輪。';
+export function slowText(lit) {
+  if (lit[NO_TIME]) return `${lit[NO_TIME]}${SEE_ROUNDS}`;
+  const kinds = Object.keys(GOALS).filter((k) => lit[k]);
+  return kinds.length ? `合併前的小檢查變慢了：${kinds.map((k) => lit[k]).join('')}${SEE_ROUNDS}` : undefined;
+}
+// 每小時看一次。查不到只印一行、下一次定時再看，不動紅綠那幾則，也不算「定時沒做完」。
+function smallChecks(state, now) {
+  const seen = state.small ?? {};
+  if (now - (seen.at ?? 0) >= 0 && now - (seen.at ?? 0) < HOUR) return;
+  try {
+    // GitHub 不跑後端測試時沒有時間可看：收掉，換回來之後從那一刻重新數。
+    if (!measured()) {
+      state.small = { at: now };
+      alertsOf(state).slow = undefined;
+      return;
+    }
+    const since = seen.since ?? now; // 第一次看：之前的輪次是舊的樣子，不算
+    const had = new Map((seen.rounds ?? []).map((r) => [r.id, r]));
+    const fresh = greenRuns().filter((r) => !had.has(r.id) && Date.parse(r.run_started_at ?? r.created_at) >= since).map(timeOf);
+    const rounds = [...had.values(), ...fresh].sort((a, b) => a.at - b.at).slice(-LOOKS);
+    const lit = judge(rounds.filter((r) => !r.skip), seen.lit, now);
+    state.small = { at: now, since, rounds, lit };
+    alertsOf(state).slow = slowText(lit);
+  } catch (e) { console.error(`這次沒看成合併前的小檢查花多久，下次再看：${why(e)}`); }
+}
+
 // 首頁「等太久」「起不來」兩句：真的開始測了、或不用這台跑了才收。
 const unstick = (state) => Object.assign(alertsOf(state), { late: undefined, stuck: undefined });
 // 等多久、沒跑起來幾次、叫過沒：不用這台跑時全部重算，留著的話下一次該叫的不叫、不該叫的亂叫。
@@ -243,6 +289,7 @@ async function tick() {
   try {
     let commits = recent();
     tellFlip(state, commits);
+    smallChecks(state, now);
     const newest = stateOf(commits[0]);
     const since = now - (state.began ?? 0);
     if (where() !== 'local') {

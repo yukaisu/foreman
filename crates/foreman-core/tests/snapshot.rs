@@ -7,7 +7,7 @@
 //! 真的讀檔、連結指到外面（`read_under`，同樣在 `cli_table.rs`）；
 //! `to_json` 遇到小數、日期的那條錯誤路徑（那些值過不了查表，走不到）；
 //! 凍結時自己排序鍵的那幾行（現在的設定下兩個套件本來就照鍵排，拿掉不會紅，防的是之後打開 preserve_order）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::snapshot::{Frozen, Snapshot, ThawError, fingerprint, freeze, thaw};
 use foreman_core::table::{Body, FileError, ProblemCode, Table, parse_with_files};
@@ -238,6 +238,21 @@ fn freeze_fails_with_the_same_problems_the_table_check_gives() {
     }
 }
 
+/// 有手冊記號的提示詞凍結進去的還是記號：手冊改了，步驟表的指紋不變，也不必重新發布。
+#[test]
+fn handbook_marks_are_frozen_as_they_are_written() {
+    let prompt = "# 題目\n<!-- 手冊 review/code -->\n";
+    let text = swap(SMALL, "format = 1", "format = 18");
+    let (snapshot, frozen) = freeze_with(&text, &files(prompt, SCRIPT));
+    assert_eq!(frozen.files["p/a.md"], prompt);
+    assert_eq!(
+        thaw(&snapshot.fingerprint, snapshot.body.as_bytes())
+            .unwrap()
+            .files["p/a.md"],
+        prompt
+    );
+}
+
 #[test]
 fn both_examples_freeze_and_count_each_file_once() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/tables");
@@ -411,7 +426,7 @@ fn content_not_shaped_like_a_snapshot_is_malformed_even_with_a_matching_fingerpr
 #[test]
 fn a_table_the_current_check_rejects_does_not_read_back() {
     let (snapshot, _) = small();
-    let (stored, body) = rewritten(&snapshot.body, "\"format\":1", "\"format\":17");
+    let (stored, body) = rewritten(&snapshot.body, "\"format\":1", "\"format\":19");
     match thaw(&stored, body.as_bytes()) {
         Err(ThawError::BadTable(problems)) => {
             let codes: Vec<ProblemCode> = problems.iter().map(|p| p.code).collect();
@@ -536,9 +551,8 @@ action = "fake-wait"
     let read = |rel: &str| prompt.get(rel).cloned().ok_or(FileError::Missing);
     match freeze(&text, &read) {
         Err(problems) => {
-            let codes: Vec<ProblemCode> = problems.iter().map(|p| p.code).collect();
             assert!(
-                codes.contains(&ProblemCode::CollectFlowInvalid),
+                (problems.iter()).any(|p| p.code == ProblemCode::CollectFlowInvalid),
                 "{problems:#?}"
             );
         }

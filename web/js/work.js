@@ -1,15 +1,16 @@
 // 新面板的進入點：拿資料、記住畫面現在的樣子、接事件、重畫。按鈕怎麼送在 act.js，放哪裡在 work-act.js。
-import { later, setupHold } from './hold.js';
+import { painters, setupHold } from './hold.js';
 import { dropStale, markSeen, setupAct } from './act.js';
 import { act, load, merged, nowMs, pair, scenarioOf, viewNow, watch, webVersionChanged } from './source.js';
 import { answerLeft, dueDelay, hasHeld, heldText, nextDue, sysLines } from './text.js';
 import { bindPair, openPair, renderPairOnly } from './topbar.js';
 import { jobView, loadJob, setupViews } from './views.js';
 import { closePop, forgetJob, WAITS } from './work-act.js';
-import { detailOf, footOf, lanesOf, modelOf } from './work-data.js';
+import { detailOf, footOf, lanesOf, leftOf, modelOf } from './work-data.js';
 import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFoot, renderNone, renderPrevent, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
 import { renderNew, wrapForm } from './work-new.js';
+import { renderSmall } from './work-small.js';
 import { openOther, otherView, renderOther, wrapLeft } from './work-other.js';
 
 const TZ = 'Asia/Taipei';
@@ -31,6 +32,7 @@ function home(job = null) {
 }
 
 const env = {
+  layout: '1', pick: { project: null, lanes: new Set(), need: false }, query: '', folds: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, small: false, home,
   prevent: () => `./prevent.html${fake ? `?f=${encodeURIComponent(fake)}` : ''}`,
   layout: '1', pick: { project: null, lanes: new Set(), need: false }, query: '', folds: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, home,
   // 〔升級成子專案〕的輸入框與按鈕：(job, ctx, rs) => 元素；沒接上時那一格是空的。
@@ -46,7 +48,7 @@ const env = {
       if (env.openId !== id) { env.tab = 'sum'; forgetJob(); }
       env.openId = id;
       env.other = null;
-      env.ended.open = false;
+      env.ended.open = env.small = false;
       draw({ enter });
       // 每次打開都重抓內容；打開就記成看過這件。
       loadJob(job);
@@ -60,7 +62,7 @@ const env = {
       const enter = env.openId === null && env.other === null;
       forgetJob();
       Object.assign(env, { openId: null, other: key, tab: 'sum' });
-      env.ended.open = false;
+      env.ended.open = env.small = false;
       openOther(key);
       draw({ enter });
       $('drawer').querySelector('[data-k="bar:prev"], [data-k="bar:close"]')?.focus({ preventScroll: true });
@@ -107,7 +109,7 @@ function remember() {
       if (at[0] !== null) try { now.setSelectionRange(...at); } catch {}
     };
   }
-  const near = (e) => e.closest('#drawer, #ended, #auto')?.id;
+  const near = (e) => e.closest('#drawer, #ended, #small, #auto')?.id;
   const box = near(el);
   const back = () => (d.k ? find(d.k) : d.button ? [...document.querySelectorAll('[data-button]')].find((e) => e.dataset.button === d.button && e.dataset.option === d.option && e.dataset.item === d.item && e.type === el.type && near(e) === box) : null);
   return () => { if (document.activeElement === document.body || !document.activeElement) back()?.focus({ preventScroll: true }); };
@@ -126,8 +128,11 @@ function draw({ enter = false, auto = false } = {}) {
   view.now = viewNow();
   const s = view.snapshot;
   const wrap = wrapOf(s);
-  const foot = { ...footOf(view, wrap ? wrap.count - wrap.jobs.size : 0, TZ), rest: wrapLeft(s) };
-  const model = s ? modelOf(s, { now: view.now, tz: TZ }) : null;
+  const left = leftOf(wrap);
+  const model = s ? modelOf(s, { now: view.now, tz: TZ, left }) : null;
+  // 已經算在卡片上的，頁尾不再算一次。
+  const onCards = (model?.cards ?? []).reduce((n, c) => n + c.left, 0);
+  const foot = { ...footOf(view, wrap ? wrap.count - wrap.jobs.size - onCards : 0, TZ), rest: wrapLeft(s) };
   renderNew(view, model, env);
   // 篩選的對象已經不在（那個專案、那個統籌全結束了，或子專案那排已經沒有那個名稱）：回到看得到東西的樣子，不停在空的一頁。
   if (model && env.pick.project !== null && !model.projects.some((p) => p.name === env.pick.project)) env.pick = { ...env.pick, project: null, lanes: new Set() };
@@ -137,12 +142,12 @@ function draw({ enter = false, auto = false } = {}) {
   }
   const job = env.openId === null ? null : s?.jobs?.find((j) => j?.id === env.openId) ?? null;
   if (!job) env.openId = null;
-  const detail = job && detailOf(job, { now: view.now, tz: TZ, stalled: Number.isFinite(s.stalled_since) });
+  const detail = job && detailOf(job, { now: view.now, tz: TZ, stalled: Number.isFinite(s.stalled_since), left: left.get(job.id) });
   const none = s ? null : sysLines(view, TZ)[0];
   // 說明開著時，那件的按鈕、題目、授權變了也要重畫；AI 每次輸出都會變的那幾欄不算。
   const inside = job && [job.version, job.buttons, job.held, job.you, job.grants, job.look, job.through, job.children, job.pr];
   const beside = env.other && [env.other, s?.revisions, s?.reports, s?.wrap_up];
-  const looks = JSON.stringify([beside, model, foot, detail, none, inside, view.transport, s?.paired, s?.buttons_open, s?.when_met, s?.prevent]);
+  const looks = JSON.stringify([beside, model, foot, detail, none, inside, view.transport, s?.paired, s?.buttons_open, s?.when_met, s?.chores, s?.prevent]);
   if (auto && looks === last) return;
   last = looks;
   dropStale();
@@ -153,6 +158,7 @@ function draw({ enter = false, auto = false } = {}) {
     renderTop(model, env);
     renderBoard(model, env);
     renderEnded(model, env);
+    renderSmall(s, env);
     renderAuto(view, env);
     renderPairOnly(view);
   } else renderNone(none, env);
@@ -184,16 +190,9 @@ function tickHeld() {
   }
 }
 
-// 不是使用者點出來的重畫都走這裡：正按著東西時先記下，放開才畫。
-function redraw() {
-  if (later('work', redraw)) return;
-  draw({ auto: true });
-}
-
-// 按鈕有了結果、內容讀到了：一律重畫，不看「跟上次一樣就跳過」。
-function repaint() {
-  if (!later('work', repaint)) draw();
-}
+// 不是使用者點出來的重畫都走這兩個：正按著東西時先記下，放開才畫。
+// 按鈕有了結果、內容讀到了用 repaint：一律重畫，不看「跟上次一樣就跳過」。
+const { redraw, repaint } = painters('work', draw);
 
 // 同一時間只抓一次：抓到一半又有人要，抓完再抓一次。抓不到時留著手上那包，頁尾寫資料停在什麼時候。
 let running = null;
@@ -227,6 +226,12 @@ async function catchUp() {
 
 function toggleEnded(open = !env.ended.open) {
   env.ended.open = open;
+  env.small = false;
+  draw();
+}
+function toggleSmall(open = !env.small) {
+  env.small = open;
+  env.ended.open = false;
   draw();
 }
 function setQuery(text) {
@@ -239,7 +244,7 @@ setupAct({ send: act, redraw: repaint, reload, now: nowMs, getView: () => view, 
 setupViews({
   getView: () => view, tz: TZ, reload, catchUp,
   host: {
-    key: () => (env.openId === null ? env.other : `job:${env.openId}`), redraw: repaint, close: () => env.on.close(), snoozed: repaint, picks: true, waits: WAITS,
+    key: () => (env.openId === null ? env.other : `job:${env.openId}`), redraw: repaint, close: () => env.on.close(), snoozed: repaint, picks: true, waits: WAITS, reloads: true, yours: (id) => leftOf(wrapOf(view.snapshot)).get(id)?.n,
     show: (tab) => { env.tab = tab; repaint(); },
   },
 });
@@ -254,10 +259,14 @@ document.addEventListener('click', (e) => {
   else if (moved) { e.preventDefault(); e.stopImmediatePropagation(); }
 }, true);
 $('corner').addEventListener('click', () => toggleEnded());
+$('small-btn').addEventListener('click', () => toggleSmall());
 // 點清單外面就收：先記下來（點到的按鈕處理完就被重畫換掉了，那時才問會問不到），那一下沒有重畫到才自己畫。
-document.addEventListener('click', (e) => { if (!e.target.closest('#ended, #corner')) env.ended.open = false; }, true);
 document.addEventListener('click', (e) => {
-  if (!env.ended.open && !$('ended').hidden) draw();
+  if (!e.target.closest('#ended, #corner')) env.ended.open = false;
+  if (!e.target.closest('#small, #small-btn')) env.small = false;
+}, true);
+document.addEventListener('click', (e) => {
+  if ((!env.ended.open && !$('ended').hidden) || (!env.small && !$('small').hidden)) draw();
   if (!e.target.closest('.dfoot') && closePop()) draw();
   // 按的那顆可能已經被重畫換掉：照按下當時在哪裡算。
   if (env.auto && !e.composedPath().includes($('auto'))) { env.auto = false; draw(); }
@@ -272,6 +281,7 @@ addEventListener('keydown', (e) => {
   if (closePop()) draw();
   else if (env.auto) env.on.auto();
   else if (env.ended.open) toggleEnded(false);
+  else if (env.small) toggleSmall(false);
   else if (env.openId !== null || env.other !== null) env.on.close();
   else {
     search.value = '';

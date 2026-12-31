@@ -407,6 +407,7 @@ fn verdicts_that_do_not_match_the_number_of_criteria_are_not_kept() {
         let line = CheckLine {
             verdict: Verdict::NotMet,
             evidence: "沒有總數".to_string(),
+            by_checks: None,
         };
         let judged = Some(Judged {
             version: 1,

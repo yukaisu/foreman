@@ -249,17 +249,22 @@ fn digest_press(
     if which != "now" || !on || item.researched.is_some() {
         return Ok(reply::ok(Value::Null));
     }
+    let told = |why: &str| reply::server(format!("反應記下了，但工作沒開成：{why}"));
     let why = match open() {
         Ok(Some(job)) => return Ok(reply::ok(job)),
         Ok(None) => NO_TOPIC.to_string(),
+        // 按〔變成工作〕也一樣開不成，不叫人去按。
+        Err(e @ StoreError::NoMainline { .. }) => return Err(told(&e.to_string())),
         Err(e) => e.to_string(),
     };
-    Err(reply::server(format!(
-        "反應記下了，但工作沒開成：{why}。請按〔變成工作〕"
-    )))
+    Err(told(&format!("{why}。請按〔變成工作〕")))
 }
 
 /// 做一筆。成功回（回應, 改版工作寫完後的修改次數；通知、剩事沒有）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "不屬於某件工作的那幾顆按鈕，每顆怎麼查、怎麼寫各一段"
+)]
 pub fn press(
     db: &Path,
     h: &Handle,

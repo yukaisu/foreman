@@ -1,7 +1,7 @@
 // 新面板（work.html）的資料：整包首頁資料進、要畫的結構出。純函式，不碰畫面、不讀真的時鐘；時間與時區由呼叫端給。
 // 每件多一包 `card`（類型、在哪一欄、說明各列）時用它；沒有時只寫現有欄位說得出來的，說不出來的不給、畫面就不畫。
 import { isOpenNotice } from './board.js';
-import { blockedLabel, headline, HELD_BY, KIND_LABEL, monthDay, sysLines, TRACKS, waited, waitsText, waitText } from './text.js';
+import { blockedLabel, headline, HELD_BY, KIND_LABEL, monthDay, sysLines, throughSince, TRACKS, waited, waitsText, waitText } from './text.js';
 
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -23,9 +23,10 @@ export function columnOf(job) {
 export const jobCode = (job) => str(job?.code) ?? `#${job?.id}`;
 const nameOf = (job) => str(job.card?.name) ?? str(job.title) ?? jobCode(job);
 const NONE = '目前不需要處理';
-// 這幾種沒叫 AI 的原因要人處理；其他認得的（額度、排隊、電腦忙）會自己恢復。
-const FIX_BLOCKED = ['no_age_gate', 'bad_guard', 'claude_unverified', 'editor_open'];
-const SELF_BLOCKED = ['quota', 'quota_unknown', 'quota_near', 'busy', 'queued'];
+// 這幾種沒叫 AI 的原因要人處理；SELF_BLOCKED 那幾種（額度、排隊、電腦忙、等這台的檢查）會自己恢復；
+// 其他（等這台的檢查但握著的那條可能卡住）不一定，卡片寫看下面的原因。
+const FIX_BLOCKED = ['no_age_gate', 'bad_guard', 'bad_handbook', 'bad_handbook_part', 'claude_unverified', 'editor_open'];
+const SELF_BLOCKED = ['quota', 'quota_unknown', 'quota_near', 'busy', 'queued', 'local_checks'];
 
 const WAIT_SAY = {
   outside: (w) => ['ext', '等待外部', str(w.what)],
@@ -37,8 +38,9 @@ const HELD_SAY = { pace: '等每天額度', pace_turn: '排隊中', pace_unknown
 
 // 這件現在算什麼、卡上寫什麼、要使用者做什麼。由上往下第一個符合的。
 //   kind：need 需要你處理、run 執行中那區、wait 等待中、paused 暫停、done 已結束
+//   left 這件剩下的事裡要使用者決定的（leftOf 給的那一筆），算在這張卡上的件數也叫 left
 //   say 主要的字、val 接在後面的；todo 說明裡「你要做的」；spin 有沒有轉圈；icon 等待那種的圖示
-export function statusOf(job, { tz, stalled = false } = {}) {
+export function statusOf(job, { tz, stalled = false, left = null } = {}) {
   const you = typeof job.you?.kind === 'string' ? job.you.kind : null;
   const need = (say) => ({ kind: 'need', say: '需要你處理', val: say, todo: headline(job) });
   const wait = (icon, say, val, todo = NONE) => ({ kind: 'wait', icon, say, val, todo });
@@ -51,7 +53,7 @@ export function statusOf(job, { tz, stalled = false } = {}) {
     const [icon, say, val] = own(WAIT_SAY, w.kind)?.(w, tz) ?? ['bell', '等待中', null];
     return wait(icon, say, val, w.kind === 'outside' || w.kind === 'notice' ? '等到了就按〔不再等待〕' : NONE);
   }
-  if (job.place === 'paused') return { kind: 'paused', icon: 'pause', say: '暫停', val: null, todo: '想繼續時移回本週' };
+  if (job.place === 'paused') return { kind: 'paused', icon: 'pause', say: '暫停', val: null, todo: '想繼續就按〔繼續〕' };
   if (job.place === 'undecided') return wait('bell', '等你通知', '還沒決定要不要做', '決定要不要做');
   if (job.place === 'later') return wait('bell', '等你通知', '以後再做', '想做的時候移回本週');
   // 停在任何一種關卡（按開始、合併都算）等使用者的，一律算需要你處理。
@@ -69,6 +71,9 @@ export function statusOf(job, { tz, stalled = false } = {}) {
     const jobs = objects(w?.jobs);
     if (jobs.length) return wait('link', '等另一件', jobs.length > 1 ? `${jobCode(jobs[0])} 等 ${jobs.length} 件` : jobCode(jobs[0]));
     if (Number.isFinite(w?.until)) return wait('cal', '等到某日', monthDay(w.until, tz));
+    if (w?.leftovers > 0 && left) {
+      return { kind: 'need', say: '需要你處理', val: `剩 ${left.n} 件事要你決定`, todo: left.n === 1 ? `決定：${left.what}` : `決定剩下的 ${left.n} 件事`, left: left.n };
+    }
     if (w?.leftovers > 0) return wait('bell', '等你通知', `剩 ${w.leftovers} 件事沒處理`, `處理剩下的 ${w.leftovers} 件事`);
     if (w?.leftovers === -1) return wait('bell', '等你通知', '看過剩下的事', '看過剩下的事再核准');
     return { kind: 'run', say: '馬上接著走', val: null, todo: NONE };
@@ -78,9 +83,21 @@ export function statusOf(job, { tz, stalled = false } = {}) {
     const why = job.ai.blocked.why;
     const say = blockedLabel(why);
     const todo = FIX_BLOCKED.includes(why) ? `要你處理：${say}` : SELF_BLOCKED.includes(why) ? NONE : '看下面的原因';
-    return { kind: 'run', off: true, say, val: null, todo };
+    return { kind: 'run', off: true, say, val: str(job.ai.blocked.raw), todo };
   }
   return { kind: 'run', spin: true, say: 'AI 執行中', val: null, todo: NONE };
+}
+
+// 剩下的事裡要使用者決定的，各是哪件工作剩的：wrapOf 的結果 → Map(那件的編號 → {n, what})，what 是第一件的內容。
+// 已經變成工作、還在走的不算：那件工作自己有一張卡。
+export function leftOf(wrap) {
+  const out = new Map();
+  for (const { item, job, same } of (wrap?.blocks ?? []).flatMap((b) => b.items)) {
+    if (same || (job && job.place !== 'dropped')) continue;
+    const id = item.from?.id;
+    out.set(id, { n: (out.get(id)?.n ?? 0) + 1, what: out.get(id)?.what ?? str(item.what) ?? '剩下的事' });
+  }
+  return out;
 }
 
 // 停在哪一格（現在那格的顏色跟欄名同一欄）：{names, at}；沒有進度、格式外的回 null。
@@ -88,6 +105,9 @@ function trackOf(job) {
   const names = own(TRACKS, job.progress?.track);
   return names?.[job.progress.at] ? { names, at: job.progress.at, columns: names.map((_, i) => (i === job.progress.at ? columnOf(job) : job.progress.track === 'topic' ? 'answer' : BY_WORK[i])) } : null;
 }
+
+// 〔做到好〕：on 開著、stopped 按過但停下來等使用者、null 沒按過。有沒有開跟右側說明用同一個判斷（throughSince）。
+const throughOf = (job, tz) => (throughSince(job, tz) ? (job.through.stopped ? 'stopped' : 'on') : null);
 
 // 等你多久：「已等 3 天」，level 2 是三天以上、3 是七天以上（顏色一級比一級重）。
 function ageOf(since, now) {
@@ -107,9 +127,9 @@ function quietLead(job, st) {
 // 整包 → {cards, lanes, projects, need, open, ended}。
 //   cards：每件沒結束的一張；統籌工作平常執行中（含等底下的做完）只當子專案的名字，其他時候照樣出卡（見 quietLead）
 //   lanes：[{id, name, project, done}]，id 是統籌工作的編號
-export function modelOf(snapshot, { now, tz }) {
+export function modelOf(snapshot, { now, tz, left = new Map() }) {
   const stalled = Number.isFinite(snapshot?.stalled_since);
-  const all = objects(snapshot?.jobs).filter((j) => Number.isFinite(j.id)).map((job) => ({ job, st: statusOf(job, { tz, stalled }) }));
+  const all = objects(snapshot?.jobs).filter((j) => Number.isFinite(j.id)).map((job) => ({ job, st: statusOf(job, { tz, stalled, left: left.get(job.id) }) }));
   const lanes = new Map(all.filter(({ job, st }) => job.kind === 'umbrella' && st.kind !== 'done')
     .map(({ job }) => [job.id, { id: job.id, name: nameOf(job), project: str(job.project) ?? '沒寫專案', done: 0 }]));
   const laneOf = (job) => (lanes.has(job.id) ? job.id : lanes.has(job.parent?.id) ? job.parent.id : null);
@@ -126,8 +146,8 @@ export function modelOf(snapshot, { now, tz }) {
     const since = st.kind === 'need' && Number.isFinite(job.you?.since) ? job.you.since : null;
     const track = trackOf(job);
     cards.push({
-      id: job.id, code: jobCode(job), kind: st.kind, say: st.say, val: st.val, spin: st.spin === true, off: st.off === true, icon: st.icon ?? null, since, age: since === null ? null : ageOf(since, now),
-      name: nameOf(job), type: str(job.card?.type), step: track ? track.names[track.at] : null, column: columnOf(job),
+      id: job.id, code: jobCode(job), kind: st.kind, say: st.say, val: st.val, spin: st.spin === true, off: st.off === true, icon: st.icon ?? null, left: st.left ?? 0, since, age: since === null ? null : ageOf(since, now),
+      name: nameOf(job), type: str(job.card?.type), step: track ? track.names[track.at] : null, through: throughOf(job, tz), column: columnOf(job),
       lane, laneName: lane === null ? null : lanes.get(lane).name, project: str(job.project) ?? '沒寫專案', title: str(job.title) ?? '',
     });
   }
@@ -169,8 +189,8 @@ export function hits(card, query) {
 }
 
 // 右側說明。rows：[{key, label, text}]，沒有字的列不給。
-export function detailOf(job, { now, tz, stalled = false }) {
-  const st = statusOf(job, { tz, stalled });
+export function detailOf(job, { now, tz, stalled = false, left = null }) {
+  const st = statusOf(job, { tz, stalled, left });
   const c = job.card && typeof job.card === 'object' ? job.card : {};
   const ended = st.kind === 'done';
   const reason = [st.say, st.val].filter(Boolean).join('・');
@@ -191,14 +211,14 @@ export function detailOf(job, { now, tz, stalled = false }) {
   ];
   return {
     id: job.id, code: jobCode(job), name: nameOf(job), change: str(c.change) ?? str(job.intended), project: str(job.project), type: str(c.type), column: columnOf(job), track: trackOf(job),
-    status: st, age: st.kind === 'need' && Number.isFinite(job.you?.since) ? ageOf(job.you.since, now) : null, incomplete: c.incomplete === true,
+    status: st, left: st.left ?? 0, age: st.kind === 'need' && Number.isFinite(job.you?.since) ? ageOf(job.you.since, now) : null, incomplete: c.incomplete === true,
     rows: rows.filter((r) => r[2]).map(([key, label, text]) => ({ key, label, text })), note: str(c.note),
     from: Number.isFinite(c.came_from?.id) ? { id: c.came_from.id, code: jobCode(c.came_from), title: str(c.came_from.title) } : null,
   };
 }
 
 // 頁尾：另有幾件不是工作的要處理（改版報告、系統通知、收尾剩下的事），與系統狀況的第一則。
-// wrapLeft 是收尾那區「要你、但不是工作」的件數，由呼叫端算好給。
+// wrapLeft 是收尾那區「要你、但不是工作」的件數，已經算在卡片上的（leftOf）扣掉，由呼叫端算好給。
 export const SYS_MAX = 40;
 const PREVENT = 'prevent.html';
 export function footOf(view, wrapLeft = 0, tz = undefined) {

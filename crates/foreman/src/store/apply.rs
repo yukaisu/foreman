@@ -49,12 +49,21 @@
 //!   改條件不動狀態，所以不收尾在跑的那一次執行。
 //! - 合併那關的核准一定要帶你看到的是 PR 哪一版（`unseen_merge`）：只有網頁〔合併〕帶，指令核准回 `MergeOnWeb`、
 //!   什麼都不寫。檢查在 `apply_in`、跟寫入同一筆交易，指令自己寫或交給控制程式寫都經過；拿掉 `tests/merge_on_web.rs` 會紅。
-//! - 按了就會合進去的核准與重試，你說過、還沒有 AI 照做的話要先看過（`words_left`）：帶你看到的最後一句是哪一句，
-//!   那句與更早的收成不用了，還有剩就不收。會不會合進去只問 `github::merges_next`，畫面列不列也問它。
+//! - 看結論那關的核准，除了帶你看到的是哪一份，那一版還要記過給你看過（`conclusion.rs`）；拿掉 `tests/conclusion.rs` 會紅。
+//! - 按了就會合進去的核准與重試，你說過、還沒有 AI 照做的話，與 AI 讀過、沒有人分過的話要先看過（`words_left`）：
+//!   帶你看到的最後一句是哪一句，那句與更早的收掉，還有剩就不收。會不會合進去只問 `github::merges_next`，畫面列不列也問它。
 //!   照勾過關（`grant.rs`）不經過這裡，它自己看 `unsent`。拿掉 `tests/store_words.rs` 會紅。
 
 #[path = "attach.rs"]
 mod attach;
+#[path = "brief.rs"]
+pub(super) mod brief;
+#[path = "chore_home.rs"]
+pub(super) mod chore_home;
+#[path = "chores.rs"]
+pub(super) mod chores;
+#[path = "conclusion.rs"]
+pub(super) mod conclusion;
 #[path = "digest.rs"]
 pub(super) mod digest;
 #[path = "grant.rs"]
@@ -69,6 +78,8 @@ pub(super) mod lead_waits;
 pub(super) mod leftovers;
 #[path = "look.rs"]
 pub(super) mod look;
+#[path = "mainline.rs"]
+pub(super) mod mainline;
 #[path = "pace.rs"]
 pub(super) mod pace;
 #[path = "prevent.rs"]
@@ -77,6 +88,8 @@ pub(super) mod prevent;
 pub(super) mod rearrange;
 #[path = "reopen.rs"]
 pub(super) mod reopen;
+#[path = "settled.rs"]
+pub(super) mod settled;
 #[path = "waits.rs"]
 pub(super) mod waits;
 
@@ -98,7 +111,7 @@ use foreman_core::decide::{
 };
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
-use foreman_core::said::{CI_FILES, EXPLAIN, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
+use foreman_core::said::{CI_FILES, CI_LOG, EXPLAIN, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate, Waited};
 use foreman_core::switch::{self, How};
@@ -135,6 +148,8 @@ struct Change {
     merged_into: Option<JobId>,
     title: Option<String>,
     stream: Option<Option<String>>,
+    /// 目標、說明；`None` 是那樣不改。
+    brief: Option<(Option<String>, Option<String>)>,
     notes: Vec<Note>,
     effects: Vec<Effect>,
     /// 這次要收尾的執行；多半是空的或一次，統籌工作正在看時被放棄、核准才有兩次。
@@ -191,6 +206,10 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
 }
 
 /// `apply` 寫進外面開好的交易、不提交：改版工作的寫入把格子的結果跟它要記的東西放同一筆。
+#[expect(
+    clippy::too_many_lines,
+    reason = "一筆寫入裡先擋、再算、再寫附帶的東西，同一筆交易裡的先後不能換"
+)]
 fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreError> {
     let mut row = load(tx, act.job)?;
     // 人看到的那一份（計畫、示意圖、PR 那一版）跟現在的不一樣：他同意的不是現在這份，什麼都不寫。
@@ -232,6 +251,13 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     } else if unseen_start(tx, &row, act)? {
         // 小修的〔開始〕同理：沒帶看到的是哪一份就不收。拿掉 tests/small_fix_flow.rs「指令按〔開始〕」會紅。
         Err(StoreError::StartOnWeb { job: act.job })
+    } else if let Some(e) = conclusion::unseen(tx, &row, act)? {
+        // 看結論那關：沒帶看到的是哪一份、或那一版還沒給他看過就不收。拿掉 tests/conclusion.rs 會紅。
+        Err(e)
+    } else if let Some(e) = talks_left(tx, &row, act)? {
+        // 他說過、還沒談定的。排在「還沒有 AI 照做」前面：不收時整筆丟掉，按鈕帶的「這幾句不用了」也不算。
+        // 拿掉 tests/store_still_talking.rs 按〔合併〕、重試那幾例會紅。
+        Err(e)
     } else if let Some(e) = words_left(tx, now, &row, act)? {
         // 按了就會合進去，你說過的話卻還有沒有 AI 照做、你也沒看過的。拿掉 tests/store_words.rs 會紅。
         Err(e)
@@ -304,6 +330,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             Event::Passed { run, .. }
             | Event::Failed { run, .. }
             | Event::Broken { run, .. }
+            | Event::Unmerged { run, .. }
             | Event::Conflicted { run, .. }
             | Event::Lost { run }
             | Event::QuotaHit { run }
@@ -341,7 +368,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     if let Some(what) = sent_back {
         grant::take_back(tx, now, act.job, act.actor, what)?;
     }
-    let applied = match &event {
+    let mut applied = match &event {
         Event::SetCriteria { .. } => grant::criteria_changed(tx, now, act.job)?.unwrap_or(applied),
         // 統籌工作的 AI 看完、要在底下加工作或改先後：同一筆做，不合規矩只記原因。
         Event::WakeDone { add, may_add, .. } if !add.is_empty() => {
@@ -351,6 +378,16 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     };
     if let (Some(said), Some(closed)) = (&act.said, closed) {
         write_said(tx, now, (act.job, &row.fingerprint), closed, said)?;
+        // 審查分出還在談的，可能把剛走到的合併叫停、版本又加一次（`sorted::from_review`）：重讀才是現在的樣子。
+        let row = load(tx, act.job)?;
+        if row.version != applied.version {
+            applied = Applied {
+                version: row.version,
+                job: parse_state(&row)?,
+                place: row.place,
+                started: row.started,
+            };
+        }
     }
     if let (Some(pr), Some(_)) = (&act.pr, closed) {
         write_pr(tx, now, act.job, pr)?;
@@ -474,8 +511,19 @@ fn unseen_ci(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, StoreErr
     stopped_at(tx, row, run, GateKind::CiFiles)
 }
 
+/// 這一下會合進去（`merges_next`）、卻還有沒談定的事：回要回的錯。
+fn talks_left(tx: &Transaction, row: &Loaded, act: &Act) -> Result<Option<StoreError>, StoreError> {
+    if !matches!(act.event, Event::Approve { .. } | Event::Retry { .. }) || !merging(tx, row)? {
+        return Ok(None);
+    }
+    let left = super::sorted::still_talking(tx, act.job)?;
+    Ok(left.map(|t| StoreError::StillTalking(t.why())))
+}
+
 /// 這一下會合進去（`merges_next`）時：先把你看過的那幾句（`act.words_seen` 與更早的）收成「不用了」，再看還有沒有剩，
-/// 有剩就回要回的錯。收掉與查放同一支：分開的話，之後多一個入口會只收掉、沒有查。
+/// 有剩就回要回的錯。那幾句是還沒有 AI 照做的，加上 AI 讀過、沒有人分過的（`sorted::to_look_at`），跟卡上列的同一批。
+///
+/// 收掉與查放同一支：分開的話，之後多一個入口會只收掉、沒有查。
 /// 編號不是這件裡你說的一句就當成沒帶：隨便給一個大的編號，不能把你沒看過的也收掉。
 /// 回錯時整筆交易丟掉，收掉的也不算。
 fn words_left(
@@ -487,18 +535,20 @@ fn words_left(
     if !matches!(act.event, Event::Approve { .. } | Event::Retry { .. }) || !merging(tx, row)? {
         return Ok(None);
     }
+    let mut left = super::sorted::to_look_at(tx, act.job)?;
     if let Some(seen) = act.words_seen {
-        tx.execute(
-            "UPDATE chat SET settled_at = ?1 WHERE job_id = ?2 AND who = 'you' AND id <= ?3 \
-             AND delivered_at IS NULL AND settled_at IS NULL \
-             AND EXISTS (SELECT 1 FROM chat WHERE id = ?3 AND job_id = ?2 AND who = 'you')",
-            params![now, act.job, seen],
-        )?;
+        let sql = "SELECT 1 FROM chat WHERE id = ?1 AND job_id = ?2 AND who = 'you'";
+        let yours = (tx.query_row(sql, [seen, act.job], |_| Ok(())).optional()?).is_some();
+        for w in left.iter().filter(|w| yours && w.line.id <= seen) {
+            let sql = "UPDATE chat SET settled_at = ?1 WHERE id = ?2";
+            tx.execute(sql, params![now, w.line.id])?;
+        }
+        left.retain(|w| !yours || w.line.id > seen);
     }
-    let count = super::chat::unsent(tx, act.job)?.len();
-    if count == 0 {
+    if left.is_empty() {
         return Ok(None);
     }
+    let unread = left.iter().filter(|w| !w.read).count();
     Ok(Some(match act.actor {
         // 畫面重抓，看得到新的那句。
         Actor::Web { seen } => StoreError::Stale {
@@ -506,9 +556,13 @@ fn words_left(
             current: row.version,
             seen,
         },
-        _ => StoreError::WordsWaiting {
+        _ if unread > 0 => StoreError::WordsWaiting {
             job: act.job,
-            count,
+            count: unread,
+        },
+        _ => StoreError::Unsorted {
+            job: act.job,
+            count: left.len(),
         },
     }))
 }
@@ -674,6 +728,7 @@ fn change_of(row: &Loaded, (d, close): (Decision, Vec<Close>)) -> Change {
         merged_into: None,
         title: None,
         stream: None,
+        brief: None,
         notes: d.notes,
         effects: d.effects,
         close,
@@ -755,12 +810,19 @@ pub(super) fn edit_job(
 ) -> Result<Applied, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = load(&tx, act.job)?;
-    let computed = plan_edit(&tx, &row, &act.edit);
+    let computed = plan_edit(&tx, &row, &act.edit, act.why.as_ref(), act.editor);
     commit(tx, now, act.job, act.actor, &row, computed)
 }
 
 /// 改成跟現在一樣的不收（白白加版本號會讓別人的畫面過期）。標題、主線不讀表、不看狀態：做完、放棄了的都改得了。
-fn plan_edit(tx: &Transaction, row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
+/// `why`、`editor`（為什麼改、是不是編輯器裡的 AI 下的）只記進改主線那筆歷史。
+fn plan_edit(
+    tx: &Transaction,
+    row: &Loaded,
+    edit: &Edit,
+    why: Option<&Words>,
+    editor: bool,
+) -> Result<Change, StoreError> {
     let (title, stream, note) = match edit {
         Edit::Title(to) => {
             if to.as_str() == row.title {
@@ -773,13 +835,18 @@ fn plan_edit(tx: &Transaction, row: &Loaded, edit: &Edit) -> Result<Change, Stor
             (Some(to.as_str().to_string()), None, note)
         }
         Edit::Stream(to) => {
-            let to = to.as_ref().map(|w| w.as_str().to_string());
+            // 登記過主線之後不能改成空的、沒登記的；舊名字存成現在那條。拿掉 tests/store_edit.rs 會紅。
+            let sql = "SELECT project FROM jobs WHERE id = ?1";
+            let project: String = tx.query_row(sql, [row.id], |r| r.get(0))?;
+            let to = mainline::edited(tx, &project, to.as_ref().map(Words::as_str))?;
             if to == row.stream {
                 return Err(StoreError::Refused(Refusal::NotNow));
             }
             let note = Note::StreamChanged {
                 from: row.stream.clone(),
                 to: to.clone(),
+                why: why.map(|w| w.as_str().to_string()),
+                editor,
             };
             (None, Some(to), note)
         }
@@ -794,6 +861,7 @@ fn plan_edit(tx: &Transaction, row: &Loaded, edit: &Edit) -> Result<Change, Stor
         merged_into: None,
         title,
         stream,
+        brief: None,
         notes: vec![note],
         effects: Vec::new(),
         close: Vec::new(),
@@ -849,6 +917,7 @@ fn unchanged(row: &Loaded, note: Note) -> Change {
         merged_into: None,
         title: None,
         stream: None,
+        brief: None,
         notes: vec![note],
         effects: Vec::new(),
         close: Vec::new(),
@@ -1071,7 +1140,9 @@ fn walk(
             // 擋 1：這一批還有沒結束的不收。不要求件數 > 0：沒開過子工作的（測試直接送）照收。
             Event::ChildrenDone { .. } if batch(tx, row.id, run, true)? > 0 => return not_now,
             // 擋 2：這一批開出來之後不收沒做完（按再試會照同一份清單再開一批，跟舊批同時跑）。
-            Event::Broken { .. } if batch(tx, row.id, run, false)? > 0 => return not_now,
+            Event::Broken { .. } | Event::Unmerged { .. } if batch(tx, row.id, run, false)? > 0 => {
+                return not_now;
+            }
             // 開著的格子用核准結束（別的等子工作的格子 `decide` 不收核准）：同擋 3，不能往下走時不收。
             Event::Approve { .. } if !go => return not_now,
             // 同擋 1，這一批還有沒結束的不收：收下的話底下還在做，統籌工作卻已經走完。
@@ -1212,7 +1283,7 @@ fn closing_own(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close
                 // 交回的東西跟表對不上，被判成沒做完：原因取停下那一筆的。
                 let reason = d.notes.iter().find_map(|n| match n {
                     Note::Stopped {
-                        why: Why::Broken { reason },
+                        why: Why::Broken { reason, .. },
                         ..
                     } => Some(reason.as_str()),
                     _ => None,
@@ -1221,7 +1292,9 @@ fn closing_own(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close
             }
         }
         Event::Failed { reason, .. } => close("failed", Some(reason), None),
-        Event::Broken { reason, .. } => close("broken", Some(reason), None),
+        Event::Broken { reason, .. } | Event::Unmerged { reason, .. } => {
+            close("broken", Some(reason), None)
+        }
         // 跟主分支衝突：結果字照不過記（`runs.result` 的 CHECK 不另開一個字）；原因是給 AI 的那句（列衝突的檔）。
         Event::Conflicted { reason, .. } => close("failed", Some(reason), None),
         Event::ChildrenDone { cancelled, .. } => {
@@ -1306,6 +1379,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 merged_into: None,
                 title: None,
                 stream: None,
+                brief: None,
                 notes: Vec::new(),
                 effects: Vec::new(),
                 close: Vec::new(),
@@ -1342,6 +1416,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 merged_into: None,
                 title: None,
                 stream: None,
+                brief: None,
                 notes: vec![Note::StartPressed],
                 effects: Vec::new(),
                 // 開始只從等開始、被停掉、該走下一格走，都沒有還沒結束的執行。
@@ -1415,6 +1490,7 @@ fn drop_change(
         merged_into,
         title: None,
         stream: None,
+        brief: None,
         notes,
         effects: d.effects,
         close,
@@ -1427,7 +1503,7 @@ fn drop_change(
 }
 
 /// 併進的對象：要是別件、存在、還沒被放棄（做完的可以）。回它現在的標題。
-/// 不看對象的狀態：狀態讀不出來的對象也併得進去（它只是被指到，不會被改）。
+/// 不看對象的狀態：狀態讀不出來的對象也併得進去。併過去之後分好類的話會接到它後面，還在談的會收回它的同意（`sorted.rs` 的 `follow`）。
 /// 查和寫在同一筆 IMMEDIATE 交易、寫入只有一條執行緒，中間不會被改掉。
 fn merge_target(tx: &Transaction, id: JobId, into: JobId) -> Result<String, StoreError> {
     let bad = |detail: &str| StoreError::BadMergeTarget {
@@ -1451,6 +1527,10 @@ fn merge_target(tx: &Transaction, id: JobId, into: JobId) -> Result<String, Stor
 
 /// 比對版本號和它保護的寫入放在同一個函式：UPDATE 的條件就是比對，改到的不是剛好 1 列就什麼都不寫、回 `None`。
 /// 成功回寫完後的版本號、去處、按過開始沒。新狀態是取消時一律改成放棄（放棄、併進、關卡退回取消都會走到）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "比對版本號與它保護的每一句寫入要放在一起，拆開就可能有人繞過比對"
+)]
 fn write(
     tx: &Transaction,
     now: Millis,
@@ -1469,17 +1549,22 @@ fn write(
     }
     // 還有剩下的事沒處理，工作不能結束：改狀態的每條路（照表走、放棄、換版、換回）都經過這裡。
     // 拿掉 tests/store_leftovers.rs 會紅。
-    // 例外只有一個：停在「GitHub 上還沒合併」時放棄（或併進別件、跟著上層一起放棄）。剩事是照「已經合併」列的，沒合併就不成立，
-    // 工作寫好之後同一筆記成不用做（`leftovers::drop_unmerged`），不然這張卡沒有出口。
+    // 例外只有兩個，都是放棄（或併進別件、跟著上層一起放棄），工作寫好之後同一筆把剩事記成不用做（`leftovers::drop_unmerged`），
+    // 不然那張卡沒有出口：
+    // - 停在「GitHub 上還沒合併」：剩事是照「已經合併」列的，沒合併就不成立。
+    // - 結論還沒收掉（`unread`）：剩事也還沒給他看過。跟上一種分開記：那種還會讓一批小事「說做完的不算數」（`chores::given_up`）。
     let unmerged = c.notes.iter().any(|n| {
         matches!(n, Note::Dropped { was, .. }
             if decide::merge_doubt(was) == Some(decide::MergeDoubt::NotMerged))
     });
+    let mut unread = false;
     if !unmerged
         && (c.state.as_ref()).is_some_and(|j| matches!(j.status, Status::Done | Status::Cancelled))
     {
         let count = leftovers::open_count(tx, job)?;
-        if count > 0 {
+        // 拿掉 tests/conclusion.rs 會紅。
+        unread = count > 0 && conclusion::dropped_before(tx, job, &c.notes)?;
+        if count > 0 && !unread {
             return Err(StoreError::LeftoversOpen { job, count });
         }
     }
@@ -1524,10 +1609,12 @@ fn write(
          place = ?3, place_since = ?4, started = ?5, version = version + 1, updated_at = ?6, \
          dropped_reason = coalesce(?9, dropped_reason), merged_into = coalesce(?10, merged_into), \
          title = coalesce(?11, title), stream = CASE WHEN ?12 THEN ?13 ELSE stream END, \
+         purpose = coalesce(?19, purpose), about = coalesce(?20, about), \
          {set_seat}know = coalesce(?15, know), depth = coalesce(?16, depth), \
          work_type = CASE WHEN ?18 THEN ?17 ELSE coalesce(work_type, ?17) END \
          WHERE id = ?7 AND version = ?8{no_fp}"
     );
+    let (purpose, about) = c.brief.unzip();
     // 舊去處：從別的去處變成放棄的那一筆才排進收尾（下面）。不用 `c.place` 判：對已經放棄的工作改標題，它也是放棄。
     let was = seat_of(tx, job)?;
     let changed = tx.execute(
@@ -1552,7 +1639,9 @@ fn write(
             c.work_type.as_ref().map(|t| match t {
                 NewType::Fill(t) | NewType::Set(t) => t,
             }),
-            matches!(c.work_type, Some(NewType::Set(_)))
+            matches!(c.work_type, Some(NewType::Set(_))),
+            purpose.flatten(),
+            about.flatten()
         ],
     )?;
     if changed != 1 {
@@ -1566,7 +1655,14 @@ fn write(
         tx.execute("DELETE FROM waits WHERE job_id = ?1", [job])?;
     }
     if unmerged {
-        leftovers::drop_unmerged(tx, now, job, actor.by())?;
+        leftovers::drop_unmerged(tx, now, job, actor.by(), leftovers::UNMERGED)?;
+    }
+    if unread {
+        leftovers::drop_unmerged(tx, now, job, actor.by(), leftovers::UNREAD)?;
+    }
+    // 小事湊成的一批做完了：沒交代的放回清單。拿掉 tests/leftovers_list.rs「跳過交接」那支會紅。
+    if (c.state.as_ref()).is_some_and(|j| matches!(j.status, Status::Done)) {
+        chores::ended(tx, now, job)?;
     }
     // 放棄（放棄、併進、關卡退回變取消、上層放棄時子工作跟著取消都走這裡）同一筆排進收尾：巡查下一輪關 PR、推沒推的、
     // 刪兩份資料夾（`worker/watch.rs` 的 `tidy_round`）。排進收尾跟改去處放在一起，拿掉這句 `store_drop` 紅。
@@ -1578,6 +1674,10 @@ fn write(
             params![job, now],
         )?;
         leftovers::give_back(tx, job, c.merged_into)?;
+        if let Some(into) = c.merged_into {
+            super::sorted::follow(tx, now, job, into)?;
+        }
+        chores::given_up(tx, now, job, c.merged_into, unmerged)?;
         // 選了選項、還在等 10 秒：工作放棄了，那個選擇一起取消，不然到時送不出去、頁頂跳一則提醒。
         // 只收選項那種：到時的〔併進〕自己就走這裡變成放棄，收掉的話標不成「送出」。
         tx.execute(
@@ -1697,8 +1797,8 @@ fn write_checks(
     let list = |v: &Vec<String>| serde_json::to_string(v).map_err(json_error);
     tx.execute(
         "INSERT OR REPLACE INTO checks \
-         (job_id, run, place, total, red, skipped, flaky, at, head, full, script_changed, first_red, outcome) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+         (job_id, run, place, total, red, skipped, flaky, at, head, full, script_changed, first_red, outcome, left_to) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             job,
             sql_int(run)?,
@@ -1713,6 +1813,7 @@ fn write_checks(
             c.script_changed,
             c.first_red,
             c.outcome,
+            c.left_to.as_ref().map(list).transpose()?,
         ],
     )?;
     Ok(())
@@ -1721,7 +1822,14 @@ fn write_checks(
 /// 逐條結果寫進 `runs.returned` 的樣子。
 fn judged_json(j: &Judged) -> serde_json::Value {
     let checks: Vec<_> = (j.checks.iter())
-        .map(|c| serde_json::json!({"verdict": c.verdict, "evidence": c.evidence}))
+        .map(|c| {
+            let mut one = serde_json::json!({"verdict": c.verdict, "evidence": c.evidence});
+            // 沒有就不寫這一欄，跟加它之前存的一字不差。
+            if let Some(b) = &c.by_checks {
+                one["by_checks"] = serde_json::json!(b);
+            }
+            one
+        })
         .collect();
     serde_json::json!({"version": j.version, "checks": checks})
 }
@@ -1761,6 +1869,10 @@ fn write_failed_judged(
 ///   看收尾寫的結果、不看 AI 交的：交回的東西跟表對不上時，`decide` 會把「過」改判成沒做完。
 /// - 講解（`EXPLAIN`）只有「過」才寫：AI 說過、逐條判定沒全達到的那次在這裡已經算不過。
 /// - 示意圖與改完的畫面只有「過」才寫，不過的那次不佔版號；是哪一種照步驟表那一格的 `gives`，不看 AI 說的。
+#[expect(
+    clippy::too_many_lines,
+    reason = "AI 一起交的每一種東西各寫進哪張表，先後照註解寫的理由排"
+)]
 fn write_said(
     tx: &Transaction,
     now: Millis,
@@ -1776,7 +1888,7 @@ fn write_said(
     if result == "asked" {
         return match said {
             Said::Gave(gave) => write_asked(tx, now, job, run, gave),
-            Said::Words { .. } | Said::Checks(_) | Said::CiFiles(_) => Ok(()),
+            Said::Words { .. } | Said::Checks(_) | Said::CiFiles(_) | Said::CiLog(_) => Ok(()),
         };
     }
     if !matches!(result, "passed" | "failed") {
@@ -1786,7 +1898,7 @@ fn write_said(
         Said::Gave(gave) => Some(gave),
         Said::Words { runs } => return write_words(tx, job, runs),
         Said::Checks(_) => return Ok(()),
-        Said::CiFiles(_) => None,
+        Said::CiFiles(_) | Said::CiLog(_) => None,
     };
     let run = sql_int(run)?;
     let at: Option<(i64, i64)> = tx
@@ -1808,11 +1920,17 @@ fn write_said(
     let id = at.id.as_str();
     let Some(gave) = gave else {
         // 種類字不在 `TEXT_KINDS`：AI 交的走不到這裡，卡上「程式算的改動」只會是程式寫的。
-        if let (Said::CiFiles(body), "passed") = (said, result) {
+        // 改動內容過了才寫，檢查的紀錄不過才寫。
+        let row = match (said, result) {
+            (Said::CiFiles(body), "passed") => Some((CI_FILES, body)),
+            (Said::CiLog(body), "failed") => Some((CI_LOG, body)),
+            _ => None,
+        };
+        if let Some((kind, body)) = row {
             tx.execute(
                 "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![job, run, CI_FILES, id, entry, body, sha256(body), now],
+                params![job, run, kind, id, entry, body, sha256(body), now],
             )?;
         }
         return Ok(());
@@ -1820,10 +1938,11 @@ fn write_said(
     if let ("failed", Some(j)) = (result, &gave.judged) {
         write_failed_judged(tx, job, run, j)?;
     }
+    // 不過的也存：他說過的話跟程式改得對不對無關。要在 `pass_by_grant` 之前，這一筆分成還在談的才擋得到緊接著的自動過關。
+    super::sorted::from_review(tx, now, job, &gave.sorted)?;
     // 不過的也存：合併之後才交接，不過的那次列的剩事一樣是真的。
     if at.gives_leftovers() {
-        let list = gave.leftovers.as_deref();
-        leftovers::save(tx, now, (job, run), result == "passed", list)?;
+        leftovers::save(tx, now, (job, run), result == "passed", gave)?;
     }
     if result == "passed" && prevent::asks_here(&table, at) {
         prevent::save(tx, now, (job, run), &table, gave.prevent.as_ref())?;
@@ -2033,6 +2152,7 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
             merged_into: None,
             title: None,
             stream: None,
+            brief: None,
             notes: vec![note],
             effects: Vec::new(),
             close: Vec::new(),
@@ -2209,7 +2329,7 @@ pub(super) fn question(
                     let a = Answer {
                         job: *job,
                         question: *question,
-                        key: q.default.clone(),
+                        key: q.default,
                         how: AnswerHow::Default,
                         text: None,
                     };
@@ -2347,6 +2467,10 @@ pub(super) fn switch_table(
 
 /// `switch_table` 寫進外面開好的交易、不提交，另回這筆換版紀錄的編號（改版工作記在它換的那件上）。
 /// 回錯時不保證交易裡什麼都沒寫（改每次執行的序號在比修改次數之後）：外面要丟掉整筆或退回存檔點。
+#[expect(
+    clippy::too_many_lines,
+    reason = "換步驟表的檢查與寫入在同一筆交易，照順序看才知道哪一步之後不能回頭"
+)]
 fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied, i64), StoreError> {
     let row = load(tx, act.job)?;
     let stale = StoreError::Stale {
@@ -2439,11 +2563,12 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
         merged_into: None,
         title: None,
         stream: None,
+        brief: None,
         notes: d.notes,
         effects: d.effects,
         close: Vec::new(),
         fingerprint: Some(to_fp.clone()),
-        work_type: new.table.work_type.clone().map(NewType::Fill),
+        work_type: new.table.work_type.map(NewType::Fill),
         waiting_since: keep_waiting,
         grasp: None,
         seat: Seat::Keep,
@@ -2777,6 +2902,7 @@ fn put_back(
         merged_into: None,
         title: None,
         stream: None,
+        brief: None,
         notes,
         effects: p.d.effects,
         close: p.close,
@@ -2846,6 +2972,10 @@ fn undone_entries(tx: &Transaction, job: JobId) -> Result<BTreeMap<String, u32>,
 /// （`apply_in`，比執行編號）；改版工作換了執行編號、已經結束、不在本週，整筆丟掉、回 `Refused`。
 /// 換別件（apply）走 `switch_in`，每件包在自己的存檔點裡：被拒絕就退回那件的存檔點、記成沒換，其他件照常；
 /// 資料檔本身的錯整筆丟掉。
+#[expect(
+    clippy::too_many_lines,
+    reason = "改版的每一種寫入各記什麼，記完接同一段把結果送給工作"
+)]
 pub(super) fn upgrade(
     conn: &mut Connection,
     now: Millis,
@@ -2978,6 +3108,10 @@ pub const KEPT_BY_YOU: &str = "你在核准前留在舊版";
 /// 再判一輪（只一輪）：自己不是補判時，列出時 AI 正在跑的（`running`）與判斷後動過、沒換的記 `again = 1`，
 /// 同一筆寫入開一件補判（`open_again`）等它們停下再判；換不過去、選的做法對不上、被手動換過的不記。
 /// 補判自己留下的在跑、動過的不記、不再開，照舊版走，要換用 `job switch`。回被換的每件，最後附開出的補判。
+#[expect(
+    clippy::too_many_lines,
+    reason = "每一件舊工作依判斷換、不換或記成動過，各種結果排在一起才看得出沒漏"
+)]
 fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>, StoreError> {
     let (to, again_of): (i64, Option<JobId>) = tx.query_row(
         "SELECT to_version, again_of FROM upgrades WHERE job_id = ?1",
@@ -3148,7 +3282,7 @@ fn current_table(tx: &Connection, name: &str) -> Result<Option<Snapshot>, StoreE
 /// apply 記完要再判的之後，在同一筆交易開補判，回它的編號。照順序判斷開不開：
 /// 1. 要再判的（`read::again_targets`）全都做完或被手動換掉：不開。
 /// 2. 同一張表有編號比自己大、還沒結束的改版工作（新改版在排）：不開，交給它（報告寫）。
-/// 3. 改版用的表沒發布過、開不成工作（`BadGiven`）：不開，`summary` 後面補一句原因，換照樣算數。
+/// 3. 改版用的表沒發布過、開不成工作（`BadGiven`）、foreman 專案認不出主線：不開，`summary` 後面補一句原因，換照樣算數。
 /// 4. 開：照 `open_upgrade` 的樣子（專案 foreman、事實 `table`、`to`、本週並開始、程式開的、改版用的表用現行版），
 ///    `upgrades` 寫 `again_of`。
 ///
@@ -3199,6 +3333,11 @@ fn open_again(tx: &Transaction, now: Millis, job: JobId) -> Result<Option<JobId>
         Err(StoreError::BadGiven(detail)) => {
             tx.execute_batch("ROLLBACK TO open_again; RELEASE open_again")?;
             note(format!("改版用的表開不成補判（{detail}），沒開補判"))?;
+            return Ok(None);
+        }
+        Err(e @ StoreError::NoMainline { .. }) => {
+            tx.execute_batch("ROLLBACK TO open_again; RELEASE open_again")?;
+            note(format!("{e}，沒開補判"))?;
             return Ok(None);
         }
         Err(e) => return Err(e),
@@ -3502,6 +3641,10 @@ fn who_looked(tx: &Transaction, me: &Loaded) -> Result<(bool, Looked), StoreErro
 /// 只看 `stop` 不夠：check 在沒有要判的件時直接交 `stop = false`（舊工作全在跑），所以要第二樣；
 /// 一件可判的都沒有、但有跳過的件也寫（不然只剩終端機看得到）。在先看那關被你退回、AI 重判後全判得出來（`stop` 變 false）也寫：最後換的那份你沒看過。
 /// 補判照同一條。字由 `foreman_core::upgrade::notice` 組。
+#[expect(
+    clippy::too_many_lines,
+    reason = "湊通知要用的資料一樣一樣查齊，最後一次交給寫字的那支"
+)]
 fn write_notice(tx: &Transaction, now: Millis, job: JobId) -> Result<(), StoreError> {
     let me = load(tx, job)?;
     let state = parse_state(&me)?;
@@ -3683,6 +3826,10 @@ pub(super) fn notice_seen(conn: &Connection, now: Millis, report: i64) -> Result
 ///    狀態跟「本週、按過開始」並存）；其他不動。
 /// 8. 換過去之後新開的執行改回舊版序號（舊版沒有的改成 `GONE_STEP` 加序號），之前的照原紀錄改回。
 /// 9. 寫（`put_back`）：有連走時「從何時開始等你」照新狀態算，沒有寫換之前的。
+#[expect(
+    clippy::too_many_lines,
+    reason = "換回去的檢查與寫入照說明編號一步一步做，任一步不過就整筆不寫"
+)]
 pub(super) fn undo_upgrade(
     conn: &mut Connection,
     now: Millis,
@@ -3875,6 +4022,10 @@ pub(super) fn undo_upgrade(
 /// - 到時送出：照存的動作走 `plan_move`＋`checked`（跟網頁直接按同一條路，所以照樣比版本號），
 ///   送出與標 `sent` 同一筆；被拒（版本號變了、對象被放棄）標 `refused` 並開一則提醒，也同一筆。
 ///   資料庫出錯整筆丟掉、那筆還開著，下一輪再送。拿掉「先看還沒結束」那句，`tests/store_held.rs` 的「同一筆送兩次」會紅。
+#[expect(
+    clippy::too_many_lines,
+    reason = "按下、復原、到時送出三種寫入擺在一起，才看得出判斷是同一套"
+)]
 pub(super) fn held(
     conn: &mut Connection,
     now: Millis,

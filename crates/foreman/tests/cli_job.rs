@@ -544,7 +544,7 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
     );
     let (depth_later, know_later) = (grasp(&["--depth", "deep"]), grasp(&["--know", "none"]));
     let needs_now = "--know、--depth 要跟 --now 一起給：";
-    let cases: [(&[&str], &str); 39] = [
+    let cases: [(&[&str], &str); 37] = [
         (
             &wrong_depth,
             "--depth 要寫 skip（不用管）、gist（抓重點）、edit（要能自己改）、deep（懂透）其中一個，收到「all」",
@@ -555,8 +555,6 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
         ),
         (&depth_later, needs_now),
         (&know_later, needs_now),
-        (&["job", "--help"], "不認得 --help"),
-        (&["job", "show", "1", "--help"], "不認得 --help"),
         (
             &["job", "start", "1", "--seen=1"],
             "--seen=1：旗標跟值之間用空白隔開，寫成 --seen 1",
@@ -1104,11 +1102,11 @@ fn a_merged_job_points_at_the_job_it_went_into() {
     p.new_demo("被併進的", false);
     p.new_demo("留下的", false);
     with_writer(&p.db, |h| {
-        let act = EditAct {
-            job: 1,
-            edit: Edit::Stream(Some(Words::new("找書").unwrap())),
-            actor: Actor::Cli { seen: 1 },
-        };
+        let act = EditAct::new(
+            1,
+            Edit::Stream(Some(Words::new("找書").unwrap())),
+            Actor::Cli { seen: 1 },
+        );
         h.edit_job(act).unwrap();
         let act = MoveAct {
             job: 1,
@@ -1133,11 +1131,11 @@ fn a_merged_job_points_at_the_job_it_went_into() {
 
     // 那件改了標題：印它現在的標題。
     with_writer(&p.db, |h| {
-        let act = EditAct {
-            job: 2,
-            edit: Edit::Title(Words::new("找書搜尋改版").unwrap()),
-            actor: Actor::Cli { seen: 1 },
-        };
+        let act = EditAct::new(
+            2,
+            Edit::Title(Words::new("找書搜尋改版").unwrap()),
+            Actor::Cli { seen: 1 },
+        );
         h.edit_job(act).unwrap();
     });
     let o = p.run(&["job", "show", "1"]);
@@ -2221,6 +2219,14 @@ fn show_points_to_the_web_when_waiting_words_hold_the_merge() {
     let seen = store_common::readable(w.reader.job(id).unwrap().unwrap())
         .row
         .version;
+    // AI 讀過、沒有人分過的也一樣不叫人跑它：跑了不收。
+    w.all_heard(id);
+    let o = p.run(&["job", "show", &id.to_string()]);
+    assert!(!o.out.contains(&format!("job retry {id} ")), "{}", o.out);
+    let want = "要它往下走：你在〔對話〕說的話有 1 句沒有人看過談定了沒";
+    assert!(o.out.contains(want), "{}", o.out);
+    let unheard = "UPDATE chat SET run = NULL, delivered_at = NULL WHERE job_id = ?1";
+    w.exec(unheard, [id]);
     // 放掉寫入權，指令才寫得進去。
     drop(w);
     let o = p.run(&["job", "retry", &id.to_string(), "--seen", &seen.to_string()]);
@@ -2453,6 +2459,17 @@ fn new_keeps_which_kind_of_work_it_is() {
         assert_eq!(o.code, Some(0), "{flags:?}：{}{}", o.out, o.err);
         assert_eq!(kind(), want, "{flags:?}");
         assert!(o.out.contains(&format!("「量一次」{said}")), "{}", o.out);
+    }
+    // 沒給時看標題：印的跟存的是同一種。
+    let small = table("small-fix");
+    for (title, want, said) in [
+        ("docs(x): 說明", "document", "文件與視覺產出"),
+        ("算錯", "fix", "修正錯誤"),
+    ] {
+        let o = p.run(&["job", "new", &small, "--project", "demo", "--title", title]);
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+        assert_eq!(kind(), want);
+        assert!(o.out.contains(&format!("「{title}」，{said}")), "{}", o.out);
     }
 }
 
@@ -2942,6 +2959,102 @@ fn hold_plan_marks_shows_and_only_the_user_takes_it_off() {
     assert!(show.contains(left), "{show}");
 }
 
+/// `job conclusion-seen` 從指令走一遍：少給一樣、空白、太長、舊的版號各說原因；工作裡的 AI 不收，編輯器裡的 AI 收；
+/// `job show` 印第幾版、看過沒有、AI 記的那句；停在這一關時核准指令連使用者本人下的也不收。
+#[test]
+fn conclusion_seen_is_recorded_shown_and_never_approves_by_command() {
+    let mut w = web_store::World::empty("cli-job-conclusion");
+    let id = w.open("a", "搜尋要不要換引擎", web_store::SEE_FLOW, true);
+    w.pass(id, Default::default(), serde_json::json!({}));
+    w.text(id, 1, "handoff", "先不換引擎。");
+    w.text(id, 2, "handoff", "先不換引擎：慢的是排序。");
+    let p = Site {
+        dir: w.dir.clone(),
+        db: w.db.clone(),
+    };
+    drop(w);
+    let version = || {
+        let r = readable(Reader::open(&p.db).unwrap().job(id).unwrap().unwrap());
+        (r.row.version, r.row.job.status)
+    };
+    let before = version();
+    let job = id.to_string();
+    let show = || p.run(&["job", "show", &job]).out;
+    assert!(
+        show().contains("\n結論第 2 版，還沒給使用者看過\n"),
+        "{}",
+        show()
+    );
+
+    let base = ["job", "conclusion-seen", &job];
+    let long = "長".repeat(501);
+    let bad: [(&str, &[&str], i32, &str); 8] = [
+        ("editor", &["--said", "可以"], 2, "要給 --n"),
+        ("editor", &["--n", "2"], 2, "要給 --said"),
+        ("editor", &["--n", "二", "--said", "可以"], 2, "正整數"),
+        ("editor", &["--n", "2", "--said", " "], 1, "空白"),
+        ("editor", &["--n", "2", "--said", &long], 1, "最多 500 個"),
+        (
+            "editor",
+            &["--n", "1", "--said", "可以"],
+            1,
+            "沒有照做：現在是第 2 版，先再接手一次、把新的那版給他看。\n",
+        ),
+        (
+            "job",
+            &["--n", "2", "--said", "可以"],
+            2,
+            "工作裡的 AI 下的指令",
+        ),
+        (
+            "editor",
+            &["--n", "2", "--said", "可以", "--off"],
+            2,
+            "--off",
+        ),
+    ];
+    for (who, more, code, says) in bad {
+        let o = p.run_by(who, &[&base[..], more].concat());
+        let all = format!("{}{}", o.out, o.err);
+        assert_eq!(o.code, Some(code), "{who} {more:?}：{all}");
+        assert!(all.contains(says), "{who} {more:?}：{all}");
+    }
+    assert!(show().contains("還沒給使用者看過"), "不收卻記了");
+
+    let good = [&base[..], &["--n", "2", "--said", "可以"]].concat();
+    let o = p.run_by("editor", &good);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let first = o.first().to_string();
+    assert!(
+        first.starts_with("記好了：工作 ")
+            && first.ends_with(" 的結論第 2 版給使用者看過了。這不算收掉，請他到面板按〔收掉〕。"),
+        "{first}"
+    );
+    let line = show();
+    let line = (line.lines()).find(|l| l.starts_with("結論第")).unwrap();
+    assert!(
+        line.starts_with("結論第 2 版給使用者看過（") && line.ends_with("，AI 記的：可以）"),
+        "{line}"
+    );
+
+    let seen = before.0.to_string();
+    for (who, code, says) in [
+        (
+            "person",
+            1,
+            "沒有照做：看結論這一關只在網頁按〔收掉〕才收。",
+        ),
+        ("editor", 2, "編輯器裡的 AI 下的指令"),
+        ("job", 2, "工作裡的 AI 下的指令"),
+    ] {
+        let o = p.run_by(who, &["job", "approve", &job, "--seen", &seen]);
+        let all = format!("{}{}", o.out, o.err);
+        assert_eq!(o.code, Some(code), "{who}：{all}");
+        assert!(all.contains(says), "{who}：{all}");
+    }
+    assert_eq!(version(), before, "工作不該有任何變動");
+}
+
 /// 計畫已經過了才標：指令與 `job show` 都講明正在做的不受影響、退回重寫才停。
 #[test]
 fn hold_plan_after_the_plan_passed_says_so() {
@@ -3014,4 +3127,119 @@ fn taking_the_mark_off_with_the_plan_ticked_does_not_promise_a_stop() {
             }
         }
     }
+}
+
+/// 主線從登記到開工作每一句印的字：照專案帶的、明寫的、舊名字、看不出來的。
+#[test]
+fn a_new_job_says_which_mainline_it_took() {
+    let p = site("mainline");
+    let db = p.db.display().to_string();
+    let run = |args: &[&str], code: i32| {
+        let o = p.run(args);
+        assert_eq!(o.code, Some(code), "{args:?}：{}{}", o.out, o.err);
+        o.out
+    };
+    let set = |args: &[&str]| run(&[&["mainline", "set"], args].concat(), 0);
+    let table = demo();
+    let new = |project: &str, more: &[&str], code: i32| {
+        let mut args = vec!["job", "new", table.to_str().unwrap(), "--title", "試"];
+        args.extend(["--given", "extra=false", "--project", project]);
+        run(&[&args, more].concat(), code)
+    };
+
+    assert_eq!(
+        run(&["mainline", "list"], 0),
+        format!(
+            "還沒登記過主線，開工作時不查。登記：foreman mainline set <名字> --project <專案> --db {db}\n"
+        )
+    );
+    let out = new("書店", &[], 0);
+    assert!(!out.contains("主線"), "一條都沒登記過就不提：{out}");
+
+    assert_eq!(
+        set(&["書店線", "--project", "書店", "--old", "P1=舊書店線"]),
+        // 登記之前開的那件主線空白，同一筆補上。
+        "登記好了，新的一條：書店線，書店 沒寫主線的新工作都掛這條\n補上主線 1 件：1\n"
+    );
+    assert_eq!(set(&["工具線"]), "登記好了，新的一條：工具線\n");
+    // 同一個寫兩次，只印一次。
+    let twice = ["--project", "打錯", "--project", "書店"].repeat(2);
+    assert_eq!(
+        set(&[&["工具線"][..], &twice].concat()),
+        "登記好了：工具線，打錯、書店 沒寫主線的新工作都掛這條\n書店 從「書店線」改過來\n\
+         還沒有這個專案：打錯。照樣登記了，檢查有沒有打錯\n"
+    );
+    set(&["書店線", "--project", "書店"]);
+
+    let head = "開好了：工作";
+    for (n, more, want) in [
+        (2, &[][..], "書店線（照專案帶的）"),
+        (3, &["--stream", "工具線"], "工具線"),
+        (4, &["--stream", "舊書店線"], "書店線"),
+    ] {
+        let out = new("書店", more, 0);
+        let want = format!("{head} {n}「試」，主線 {want}，還沒決定哪週做");
+        assert!(out.starts_with(&want), "{out}");
+    }
+
+    let all = "\n      現有：書店線、工具線";
+    let again = "加 --stream <主線> 再下一次，並告訴使用者選了哪條。";
+    let before = store_common::dump(&p.db);
+    let none = format!("沒有開：「不分專案」看不出屬於哪條主線。{again}{all}\n");
+    assert_eq!(new("不分專案", &[], 1), none);
+    let wrong = format!("沒有開：沒有叫「書點線」的主線。{again}{all}\n");
+    assert_eq!(new("書店", &["--stream", "書點線"], 1), wrong);
+    let unknown = format!(
+        "沒有開：專案「新店」還沒對到主線。{again}{all}\n      \
+         這個專案以後都掛同一條的話，先 foreman mainline set <主線> --project '新店' --db {db}\n"
+    );
+    assert_eq!(new("新店", &[], 1), unknown);
+    assert_eq!(store_common::dump(&p.db), before, "說沒有開，資料檔卻變了");
+
+    let sql = "UPDATE jobs SET stream = '舊書店線', version = version + 1 WHERE id = 3";
+    let conn = rusqlite::Connection::open(&p.db).unwrap();
+    assert_eq!(conn.execute(sql, []).unwrap(), 1);
+    // 第 1 件登記時補上了；繞過程式弄成空白，看「沒寫主線」那行。
+    let sql = "UPDATE jobs SET stream = NULL, version = version + 1 WHERE id = 1";
+    assert_eq!(conn.execute(sql, []).unwrap(), 1);
+    assert_eq!(
+        run(&["mainline", "list"], 0),
+        "書店線　專案：書店　舊看板：P1 舊書店線　2 件\n工具線　專案：打錯　舊看板：沒有　0 件\n\
+         沒寫主線的工作：1\n寫的主線不在上面的工作：3（舊書店線）\n"
+    );
+}
+
+/// 登記主線：參數寫錯的、撞名的、工作裡的 AI 下的都不收，什麼都沒寫。編輯器裡的 AI 能登記。
+#[test]
+fn a_mainline_is_not_registered_by_mistake_or_by_a_job() {
+    let p = site("mainline-no");
+    let set = |who: &str, args: &[&str]| p.run_by(who, &[&["mainline", "set"], args].concat());
+    let o = set("editor", &["書店線", "--old", "P1=舊書店線"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let before = store_common::dump(&p.db);
+    for (args, why) in [
+        (&["工具線", "--old", "P2"][..], "--old 要寫成"),
+        (&["工具線", "--old", "=舊的"], "--old 的代號 不能是空白"),
+        (&["  "], "主線的名字 不能是空白"),
+        (&["兩\n行"], "主線的名字 只能寫成一行"),
+        (&["工具線", "--project"], "--project 後面要接內容"),
+        (&["工具線", "--stream", "x"], "mainline 不收 --stream"),
+        (&["工具線", "多的"], "mainline 只收 list 與 set"),
+        (&[], "mainline 只收 list 與 set"),
+    ] {
+        let o = set("person", args);
+        assert_eq!(o.code, Some(2), "{args:?}：{}", o.out);
+        assert!(o.first_err().contains(why), "{args:?}：{}", o.err);
+    }
+    let o = set("person", &["舊書店線"]);
+    assert_eq!(
+        (o.code, o.first()),
+        (
+            Some(1),
+            "沒有照做：「舊書店線」已經登記成「書店線」的舊名字或舊代號"
+        )
+    );
+    let o = set("job", &["工具線"]);
+    assert_ne!(o.code, Some(0), "工作裡的 AI 登記得了：{}", o.out);
+    assert_eq!(store_common::dump(&p.db), before, "不收卻寫了");
 }

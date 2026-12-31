@@ -13,6 +13,8 @@
 //! 例：`--test all worker_kill:: -- --skip run_and_worker_kill::`。
 // 每個測試檔各自載入共用模組（`mod store_common;`），獨立一支與併進來兩種都能編，所以同一個檔會載入很多次。
 #![allow(clippy::duplicate_mod)]
+// 測試函式不限 100 行：多半是一長串步驟，拆開更難讀。寫在這裡，下面每個檔都算。
+#![allow(clippy::too_many_lines)]
 
 #[path = "../access_watch.rs"]
 mod access_watch;
@@ -30,6 +32,8 @@ mod backup_work;
 mod batch_watch;
 #[path = "../board_plan.rs"]
 mod board_plan;
+#[path = "../build_sweep.rs"]
+mod build_sweep;
 #[path = "../card_rounds.rs"]
 mod card_rounds;
 #[path = "../chat_flow.rs"]
@@ -40,10 +44,16 @@ mod check_alongside;
 mod check_words;
 #[path = "../checks_leftovers.rs"]
 mod checks_leftovers;
+#[path = "../checks_queue.rs"]
+mod checks_queue;
 #[path = "../checks_script.rs"]
 mod checks_script;
+#[path = "../checkup.rs"]
+mod checkup;
 #[path = "../ci_files.rs"]
 mod ci_files;
+#[path = "../ci_in_prompt.rs"]
+mod ci_in_prompt;
 #[path = "../ci_look.rs"]
 mod ci_look;
 #[path = "../claude_check.rs"]
@@ -62,8 +72,12 @@ mod cli_backup;
 mod cli_board;
 #[path = "../cli_discuss.rs"]
 mod cli_discuss;
+#[path = "../cli_help.rs"]
+mod cli_help;
 #[path = "../cli_job.rs"]
 mod cli_job;
+#[path = "../cli_job_edit.rs"]
+mod cli_job_edit;
 #[path = "../cli_job_fix.rs"]
 mod cli_job_fix;
 #[path = "../cli_job_inbox.rs"]
@@ -80,14 +94,22 @@ mod cli_project;
 mod cli_run;
 #[path = "../cli_run_claude.rs"]
 mod cli_run_claude;
+#[path = "../cli_said.rs"]
+mod cli_said;
 #[path = "../cli_selfcheck.rs"]
 mod cli_selfcheck;
+#[path = "../cli_settled.rs"]
+mod cli_settled;
 #[path = "../cli_stats.rs"]
 mod cli_stats;
 #[path = "../cli_table.rs"]
 mod cli_table;
+#[path = "../cli_takeover.rs"]
+mod cli_takeover;
 #[path = "../cli_walk.rs"]
 mod cli_walk;
+#[path = "../conclusion.rs"]
+mod conclusion;
 #[path = "../control_lines.rs"]
 mod control_lines;
 #[path = "../core_deps.rs"]
@@ -134,14 +156,22 @@ mod github_catch_up;
 mod github_crash;
 #[path = "../github_flow.rs"]
 mod github_flow;
+#[path = "../github_left.rs"]
+mod github_left;
 #[path = "../github_local_pass.rs"]
 mod github_local_pass;
 #[path = "../github_no_checks.rs"]
 mod github_no_checks;
 #[path = "../github_no_machine.rs"]
 mod github_no_machine;
+#[path = "../github_only_checks.rs"]
+mod github_only_checks;
 #[path = "../github_others.rs"]
 mod github_others;
+#[path = "../github_random.rs"]
+mod github_random;
+#[path = "../github_red_log.rs"]
+mod github_red_log;
 #[path = "../github_refused.rs"]
 mod github_refused;
 #[path = "../github_rerun.rs"]
@@ -172,6 +202,8 @@ mod guard_model;
 mod guard_shell;
 #[path = "../guard_touch.rs"]
 mod guard_touch;
+#[path = "../handbook_live.rs"]
+mod handbook_live;
 #[path = "../helpers.rs"]
 mod helpers;
 #[path = "../inbox_who.rs"]
@@ -206,10 +238,16 @@ mod ledger_tail;
 mod leftovers_auto;
 #[path = "../leftovers_blocks.rs"]
 mod leftovers_blocks;
+#[path = "../leftovers_elsewhere.rs"]
+mod leftovers_elsewhere;
 #[path = "../leftovers_flow.rs"]
 mod leftovers_flow;
 #[path = "../leftovers_later.rs"]
 mod leftovers_later;
+#[path = "../leftovers_list.rs"]
+mod leftovers_list;
+#[path = "../leftovers_reopen.rs"]
+mod leftovers_reopen;
 #[path = "../leftovers_settle.rs"]
 mod leftovers_settle;
 #[path = "../lessons.rs"]
@@ -222,6 +260,10 @@ mod load;
 mod local_repo;
 #[path = "../local_update.rs"]
 mod local_update;
+#[path = "../mainline.rs"]
+mod mainline;
+#[path = "../mainline_ways.rs"]
+mod mainline_ways;
 #[path = "../merge_facts.rs"]
 mod merge_facts;
 #[path = "../merge_message.rs"]
@@ -346,6 +388,8 @@ mod stage_four_walk;
 mod stage_mark;
 #[path = "../stage_script.rs"]
 mod stage_script;
+#[path = "../stage_script_readme.rs"]
+mod stage_script_readme;
 #[path = "../stats.rs"]
 mod stats;
 #[path = "../store_agreed.rs"]
@@ -354,6 +398,8 @@ mod store_agreed;
 mod store_apply;
 #[path = "../store_attach.rs"]
 mod store_attach;
+#[path = "../store_brief.rs"]
+mod store_brief;
 #[path = "../store_chat.rs"]
 mod store_chat;
 #[path = "../store_children_schema.rs"]
@@ -368,6 +414,8 @@ mod store_edit;
 mod store_effects;
 #[path = "../store_flush.rs"]
 mod store_flush;
+#[path = "../store_follow.rs"]
+mod store_follow;
 #[path = "../store_grant_pass.rs"]
 mod store_grant_pass;
 #[path = "../store_held.rs"]
@@ -378,6 +426,8 @@ mod store_helpers;
 mod store_lane;
 #[path = "../store_lead_grant.rs"]
 mod store_lead_grant;
+#[path = "../store_left.rs"]
+mod store_left;
 #[path = "../store_leftovers.rs"]
 mod store_leftovers;
 #[path = "../store_lock.rs"]
@@ -408,14 +458,20 @@ mod store_reopen;
 mod store_reserved;
 #[path = "../store_runs.rs"]
 mod store_runs;
+#[path = "../store_settled.rs"]
+mod store_settled;
 #[path = "../store_single_writer.rs"]
 mod store_single_writer;
 #[path = "../store_stage_four.rs"]
 mod store_stage_four;
 #[path = "../store_start.rs"]
 mod store_start;
+#[path = "../store_still_talking.rs"]
+mod store_still_talking;
 #[path = "../store_through.rs"]
 mod store_through;
+#[path = "../store_unsorted.rs"]
+mod store_unsorted;
 #[path = "../store_waits.rs"]
 mod store_waits;
 #[path = "../store_web_marks.rs"]
@@ -436,6 +492,8 @@ mod test_parallel_script;
 mod timer_watch;
 #[path = "../topic_flow.rs"]
 mod topic_flow;
+#[path = "../typed_words.rs"]
+mod typed_words;
 #[path = "../upgrade_code_change_real.rs"]
 mod upgrade_code_change_real;
 #[path = "../upgrade_hundred.rs"]
@@ -512,6 +570,8 @@ mod worker_queue;
 mod worker_run;
 #[path = "../worker_service.rs"]
 mod worker_service;
+#[path = "../worker_sort.rs"]
+mod worker_sort;
 #[path = "../worker_systemd.rs"]
 mod worker_systemd;
 #[path = "../workspace_cleanup.rs"]

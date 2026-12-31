@@ -31,20 +31,23 @@
 
 use super::codes::Numbering;
 use super::schema;
+use super::sorted::{self, SortDone, SortWrite};
+use super::talks::{self, TalkWrite};
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
-    BlockWrite, Brief, By, Changed, DigestOpened, DropTrial, Dropped, EditAct, EffectId, GrantAct,
-    HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened, LaneWrap, LaneWrapped, Ledger,
-    LedgerAct, LeftoverDone, LeftoverWrite, LookAct, MarkAct, Marked, Millis, MoveAct, NewJob,
-    NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PaceWrite, PickAct, PreventAct,
-    PreventDone, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite,
-    RearrangeAct, ReopenAct, Reopening, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
-    TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone,
-    UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words, apply, probe,
+    BlockWrite, Brief, BriefAct, By, Changed, ChoreDrop, ChoreDropped, DigestOpened, DropTrial,
+    Dropped, EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened,
+    LaneWrap, LaneWrapped, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, LookAct, MainlineDone,
+    MainlineSet, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, OpenDigest,
+    Opened, Opening, PaceWrite, PickAct, PreventAct, PreventDone, Project, Publish, PublishOutcome, Published, QuestionDone,
+    QuestionWrite, RearrangeAct, ReopenAct, Reopening, SeenWrite, SettleAct, Settled, SettledDone,
+    SettledWrite, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState,
+    TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite,
+    WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
-use foreman_core::card::WORK_TYPES;
+use foreman_core::card::{WORK_TYPES, type_for};
 use foreman_core::decide::{self, Effect, Event, Job, Note, Refusal, Status};
 use foreman_core::place::{self, Place};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
@@ -112,6 +115,7 @@ enum Request {
     Edit(Box<EditAct>, SyncSender<Result<Applied, StoreError>>),
     /// 標上、拿掉「計畫要使用者本人看」（規則在 `look.rs`）。
     Look(Box<LookAct>, SyncSender<Result<Applied, StoreError>>),
+    Brief(Box<BriefAct>, SyncSender<Result<Applied, StoreError>>),
     /// 勾或取消勾授權（規則與照授權過關在 `grant.rs`）。
     Grant(Box<GrantAct>, SyncSender<Result<Applied, StoreError>>),
     /// 收掉一件剩下的事（規則在 `leftovers.rs`）。
@@ -126,7 +130,18 @@ enum Request {
     LaneWrap(Box<LaneWrap>, SyncSender<Result<LaneWrapped, StoreError>>),
     /// 把處理過的一件拿回來（規則在 `leftovers.rs`）。
     TakeBack(Box<TakeBackAct>, SyncSender<Result<TookBack, StoreError>>),
+    /// 從小事清單拿掉一件（規則在 `chores.rs`）。
+    DropChore(ChoreDrop, SyncSender<Result<ChoreDropped, StoreError>>),
     Block(BlockWrite, SyncSender<Result<BlockDone, StoreError>>),
+    JobTalk(TalkWrite, SyncSender<Result<i64, StoreError>>),
+    /// 記下哪一版結論給使用者看過了（規則在 `conclusion.rs`）。
+    ConclusionSeen(SeenWrite, SyncSender<Result<i64, StoreError>>),
+    SortSaid(Box<SortWrite>, SyncSender<Result<SortDone, StoreError>>),
+    /// 交代談定的事去了哪裡（規則在 `settled.rs`）。
+    SettledTo(
+        Box<SettledWrite>,
+        SyncSender<Result<SettledDone, StoreError>>,
+    ),
     /// 巡查把一件剩下的事開成工作（規則在 `leftovers.rs`）。
     Leftover(
         Box<LeftoverWrite>,
@@ -186,6 +201,11 @@ enum Request {
     ),
     /// 登記專案（同名的整列換掉）。不動工作、不發通知。
     SetProject(Box<(Project, By, bool)>, SyncSender<Result<(), StoreError>>),
+    /// 登記主線（規則在 `mainline.rs`）。同一筆補上舊工作的主線，補了的發通知。只有人會做。
+    SetMainline(
+        Box<MainlineSet>,
+        SyncSender<Result<MainlineDone, StoreError>>,
+    ),
     /// 專案自動開的小修改回要等你按〔開始〕；回有沒有這個專案。只有人會做。
     AutoStartOff(String, SyncSender<Result<bool, StoreError>>),
     /// 打開網頁按鈕；關掉並讓配過的全部作廢（回作廢幾個）；存一把新鑰匙的指紋（按鈕關著就不存、回 `false`）。
@@ -473,6 +493,11 @@ impl Handle {
         self.ask(|reply| Request::Look(Box::new(act), reply))
     }
 
+    /// 換掉目標、說明。帶他看到的版本號，對不上回 `Stale`；不收回 `BriefRefused`。被拒絕時什麼都沒寫、不發通知。
+    pub fn edit_brief(&self, act: BriefAct) -> Result<Applied, StoreError> {
+        self.ask(|reply| Request::Brief(Box::new(act), reply))
+    }
+
     /// 勾或取消勾一格授權；停在那格授權管的關卡、照勾過得了的，同一筆過關。不收回 `Refused`，比對值對不上回 `Stale`；
     /// 被拒絕時什麼都沒寫、不發通知。
     pub fn grant(&self, act: GrantAct) -> Result<Applied, StoreError> {
@@ -501,6 +526,11 @@ impl Handle {
         self.ask(|reply| Request::LaneWrap(Box::new(act), reply))
     }
 
+    /// 從小事清單拿掉一件；拿不掉回 `ChoreRefused`。成功發整頁的通知：碰到它的工作，剩事那一行會變。
+    pub fn drop_chore(&self, act: ChoreDrop) -> Result<ChoreDropped, StoreError> {
+        self.ask(|reply| Request::DropChore(act, reply))
+    }
+
     /// 把處理過的一件剩下的事拿回來；原本那件已經結束時另開一件小修。成功發兩件的通知（另開的那件有才發）。
     pub fn take_back(&self, act: TakeBackAct) -> Result<TookBack, StoreError> {
         self.ask(|reply| Request::TakeBack(Box::new(act), reply))
@@ -511,7 +541,28 @@ impl Handle {
         self.ask(|reply| Request::Block(w, reply))
     }
 
-    /// 巡查把一件「AI 做得了」的剩事開成小修。開成了發兩件的通知；寫了原因的發原本那件的。
+    /// 存一件工作在編輯器裡談到哪，回第幾份。不發通知：工作沒有變，畫面也不列它。
+    pub fn job_talk(&self, w: TalkWrite) -> Result<i64, StoreError> {
+        self.ask(|reply| Request::JobTalk(w, reply))
+    }
+
+    /// 記下第幾版結論給使用者看過了；不收回 `ConclusionRefused`。成功發那件的通知（版本號沒變）：網頁這時才多出〔收掉〕。
+    pub fn conclusion_seen(&self, w: SeenWrite) -> Result<(), StoreError> {
+        self.ask(|reply| Request::ConclusionSeen(w, reply))
+            .map(|_| ())
+    }
+
+    /// 把使用者說過的話分類；有一行不收就整份不存。不發通知的理由同 `job_talk`。
+    pub fn sort_said(&self, w: SortWrite) -> Result<SortDone, StoreError> {
+        self.ask(|reply| Request::SortSaid(Box::new(w), reply))
+    }
+
+    /// 交代談定的事去了哪裡；有一行不收就整份不存。不發通知：網頁還沒有地方列它。
+    pub fn settle_to(&self, w: SettledWrite) -> Result<SettledDone, StoreError> {
+        self.ask(|reply| Request::SettledTo(Box::new(w), reply))
+    }
+
+    /// 巡查接手一件剩事（收進小事清單或開成小修），或把清單湊成一批。動到哪幾件就發哪幾件的通知。
     pub fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
         self.ask(|reply| Request::Leftover(Box::new(w), reply))
     }
@@ -714,6 +765,11 @@ impl Handle {
         self.ask(|reply| Request::SetProject(Box::new((p, by, person)), reply))
     }
 
+    /// 登記一條主線：沒有就建，有就加上專案與舊名字；同一筆補上主線空白、寫舊名字的工作。
+    pub fn set_mainline(&self, act: MainlineSet) -> Result<MainlineDone, StoreError> {
+        self.ask(|reply| Request::SetMainline(Box::new(act), reply))
+    }
+
     /// 專案自動開的小修改回要等你按〔開始〕；沒登記過的專案回 `false`、什麼都不寫。
     /// 刻意沒有打開的那一支：打開是先同意，指令不能做（`tests/merge_on_web.rs`）；測試直接寫資料檔。
     pub fn auto_start_off(&self, project: &str) -> Result<bool, StoreError> {
@@ -765,6 +821,10 @@ impl Drop for DbLock {
 
 /// 寫入的執行緒。`lock` 拿在這裡，連線關掉之後才放。人按的寫成功後等磁碟才回覆（`Out::answer`）；
 /// 等磁碟出錯或搬日誌那條報錯就跳出迴圈，之後的要求都回 `Closed`。
+#[expect(
+    clippy::too_many_lines,
+    reason = "寫入的執行緒收到的每一種要求各接到做它的那一支，鎖與連線要拿到最後"
+)]
 fn serve(
     mut conn: Connection,
     lock: DbLock,
@@ -819,6 +879,10 @@ fn serve(
                 let result = apply::edit_job(&mut conn, clock(), &act);
                 out.answer(&mut conn, reply, result, job_of(act.job));
             }
+            Request::Brief(act, reply) => {
+                let result = apply::brief::write_brief(&mut conn, clock(), &act);
+                out.answer(&mut conn, reply, result, job_of(act.job));
+            }
             Request::Look(act, reply) => {
                 let (result, kin) = with_kin(&mut conn, act.job, |c| {
                     apply::look::write_look(c, clock(), &act)
@@ -863,6 +927,10 @@ fn serve(
                     ]
                 });
             }
+            Request::DropChore(act, reply) => {
+                let result = apply::chores::remove(&mut conn, clock(), &act);
+                out.answer(&mut conn, reply, result, |_| vec![Changed::Page]);
+            }
             Request::TakeBack(act, reply) => {
                 let result = apply::leftovers::take_back(&mut conn, clock(), &act);
                 out.answer(&mut conn, reply, result, |t| {
@@ -878,14 +946,34 @@ fn serve(
                     vec![job_changed(b.job, b.version)]
                 });
             }
+            Request::JobTalk(w, reply) => {
+                let result = talks::write_talk(&mut conn, clock(), &w);
+                out.answer(&mut conn, reply, result, |_| Vec::new());
+            }
+            Request::ConclusionSeen(w, reply) => {
+                let result = apply::conclusion::write_seen(&mut conn, clock(), &w);
+                out.answer(&mut conn, reply, result, |v| vec![job_changed(w.job, *v)]);
+            }
+            Request::SortSaid(w, reply) => {
+                let result = sorted::write_sorted(&mut conn, clock(), &w);
+                out.answer(&mut conn, reply, result, |_| Vec::new());
+            }
+            Request::SettledTo(w, reply) => {
+                let result = apply::settled::write_settled(&mut conn, clock(), &w);
+                out.answer(&mut conn, reply, result, |_| Vec::new());
+            }
             Request::Leftover(w, reply) => {
                 let result = apply::leftovers::write(&mut conn, clock(), &w);
                 out.answer(&mut conn, reply, result, |d| match d {
                     LeftoverDone::Opened { from, version, job } => {
                         vec![job_changed(*from, *version), job_changed(*job, 1)]
                     }
-                    LeftoverDone::Held { from, version } => vec![job_changed(*from, *version)],
-                    LeftoverDone::NotNow => Vec::new(),
+                    LeftoverDone::Held { from, version }
+                    | LeftoverDone::Listed { from, version } => {
+                        vec![job_changed(*from, *version)]
+                    }
+                    LeftoverDone::Batched { job } => vec![job_changed(*job, 1)],
+                    LeftoverDone::Stuck | LeftoverDone::NotNow => Vec::new(),
                 });
             }
             Request::Prevent(act, reply) => {
@@ -1077,6 +1165,17 @@ fn serve(
                 // 不動工作、不發通知：首頁的內容裡沒有專案登記。
                 let result = set_project(&mut conn, clock(), &p, person);
                 out.answer(&mut conn, reply, result, |()| Vec::new());
+            }
+            Request::SetMainline(act, reply) => {
+                let result = apply::mainline::set(&mut conn, clock(), &act);
+                // 補上主線的那幾件版本號變了，開著的畫面要知道。
+                let told = |d: &MainlineDone| {
+                    d.filled
+                        .iter()
+                        .map(|f| job_changed(f.job, f.version))
+                        .collect()
+                };
+                out.answer(&mut conn, reply, result, told);
             }
             Request::AutoStartOff(project, reply) => {
                 let sql = "UPDATE projects SET auto_start = 0 WHERE name = ?1";
@@ -1352,7 +1451,9 @@ impl Mover {
 
     /// 執行緒已經結束（還沒叫停就結束，是出錯或當掉）。
     pub fn finished(&self) -> bool {
-        self.thread.as_ref().is_none_or(|t| t.is_finished())
+        self.thread
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
     }
 
     fn halt(&mut self) {
@@ -1388,6 +1489,7 @@ impl Request {
             Request::Move(a, _) => a.actor.by(),
             Request::Edit(a, _) => a.actor.by(),
             Request::Look(a, _) => a.actor.by(),
+            Request::Brief(a, _) => a.actor.by(),
             Request::Grant(a, _) => a.actor.by(),
             Request::Settle(a, _) => a.by,
             Request::TakeBack(a, _) => a.by,
@@ -1416,9 +1518,15 @@ impl Request {
             },
             // 只有人會做：終端機的指令、網頁的配對列、網頁的〔看完了〕。
             Request::Block(..)
+            | Request::JobTalk(..)
+            | Request::ConclusionSeen(..)
+            | Request::SortSaid(..)
+            | Request::SettledTo(..)
+            | Request::DropChore(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
             | Request::AddKey(..)
+            | Request::SetMainline(..)
             | Request::AutoStartOff(..) => By::Cli,
             Request::NoticeSeen(..)
             | Request::OpenDigest(..)
@@ -1469,13 +1577,19 @@ impl Request {
             | Request::Move(..)
             | Request::Edit(..)
             | Request::Look(..)
+            | Request::Brief(..)
             | Request::Grant(..)
             | Request::Settle(..)
             | Request::OpenDigest(..)
             | Request::LaneNew(..)
             | Request::LaneWrap(..)
             | Request::TakeBack(..)
+            | Request::DropChore(..)
             | Request::Block(..)
+            | Request::JobTalk(..)
+            | Request::ConclusionSeen(..)
+            | Request::SortSaid(..)
+            | Request::SettledTo(..)
             | Request::Leftover(..)
             | Request::Prevent(..)
             | Request::OpenAsk(..)
@@ -1496,6 +1610,7 @@ impl Request {
             | Request::Publish(..)
             | Request::DropTrial(..)
             | Request::SetProject(..)
+            | Request::SetMainline(..)
             | Request::AutoStartOff(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
@@ -2151,13 +2266,18 @@ pub(super) fn insert_job_under(
             why,
         });
     }
+    let given = new.stream.as_ref().map(Words::as_str);
+    let stream = match under {
+        Some(lead) => apply::mainline::pick(tx, given, lead, &new.project)?,
+        None => given.map(str::to_string),
+    };
     let fields = JobFields {
         project: &new.project,
         title: &new.title,
         snapshot: &new.snapshot,
         not_before: new.not_before,
         moved_from: new.moved_from.as_ref().map(Words::as_str),
-        stream: new.stream.as_ref().map(Words::as_str),
+        stream: stream.as_deref(),
         parent,
         listed: false,
         by: new.by,
@@ -2376,6 +2496,8 @@ fn write_job(
     p: &Prepared,
 ) -> Result<JobId, StoreError> {
     check_published(tx, &p.table.name, &f.snapshot.fingerprint, f.listed)?;
+    // 開工作一定有主線：寫進 jobs 只有這一處，哪條路都繞不過。拿掉 tests/mainline_ways.rs 會紅。
+    let stream = apply::mainline::settle(tx, f.project, f.stream)?;
     // 標題會進主分支的提交訊息，GitHub 照著關單。`job new` 打的先擋過了；程式自己開的（剩下的事、子工作、舊看板）在這裡改寫。
     // 拿掉這段，tests/leftovers_auto.rs、engine_children.rs、cli_board.rs、pr_issue.rs 各有一支會紅。
     let project = super::read::project_in(tx, f.project)?;
@@ -2389,8 +2511,9 @@ fn write_job(
         "INSERT OR IGNORE INTO snapshots (fingerprint, body, created_at) VALUES (?1, ?2, ?3)",
         params![f.snapshot.fingerprint, f.snapshot.body.as_bytes(), now],
     )?;
-    // 沒給用表寫的。放在這裡，子工作、剩下的事自動開的、統籌加的才都會有；都沒寫是空的，面板不標類型。
-    let work_type = f.brief.work_type.as_ref().or(p.table.work_type.as_ref());
+    // 沒給就看標題、再用表寫的。放在這裡，子工作、剩下的事自動開的、統籌加的才都會有；都沒寫是空的，面板不標類型。
+    let (said, of_table) = (f.brief.work_type.as_deref(), p.table.work_type.as_deref());
+    let work_type = type_for(said, f.title, of_table);
     if let Some(t) = work_type.filter(|t| !WORK_TYPES.iter().any(|(code, _)| code == t)) {
         return Err(StoreError::BadGiven(format!("工作類型「{t}」不認得")));
     }
@@ -2419,7 +2542,7 @@ fn write_job(
             p.place.as_str(),
             now,
             p.started,
-            f.stream,
+            stream,
             parent_job,
             parent_step,
             parent_run,
@@ -2455,7 +2578,7 @@ fn write_job(
 ///    不能往下走（不在本週或沒按過開始）回 `NotNow`，什麼都不寫：移出本週不換編號，比編號擋不到。
 /// 2. 這一批已經開過（同一件、同一次執行已有子工作）：只標那筆做完、回 `Already`。
 ///    拿掉這一步，第二次開會撞唯一索引回 `Db`（`tests/engine_children.rs` 的「同一筆開兩次」紅）。
-/// 3. 每件照開工作同一套算（驗凍結、驗給的資料、開始並連走），去處本週、算按過開始，專案、主線取大工作的。
+/// 3. 每件照開工作同一套算（驗凍結、驗給的資料、開始並連走），去處本週、算按過開始，專案、主線取大工作的（主線不認得就看專案）。
 ///    第 i 件給的資料不對回 `BadGiven("第 i 件：…")`，會跳過核准計畫回 `NoRiskWhy`，整筆丟掉。
 fn open_children(
     conn: &mut Connection,
@@ -2506,6 +2629,7 @@ fn open_children(
         tx.commit()?;
         return Ok(Opened::Already);
     }
+    let stream = apply::mainline::inherited(&tx, stream.as_deref())?;
     let mut ids = Vec::with_capacity(req.children.len());
     for (index, child) in req.children.iter().enumerate() {
         let nth = |e: StoreError| match e {
@@ -2526,7 +2650,7 @@ fn open_children(
             snapshot: &child.snapshot,
             not_before: None,
             moved_from: None,
-            stream: stream.as_deref(),
+            stream: stream.as_ref().map(Words::as_str),
             parent: Some(Parent {
                 job: req.parent,
                 step,
@@ -2621,6 +2745,10 @@ fn record_publish(
 /// | 其他、帶 | 試用換成它（舊的試用版紀錄留著） |
 ///
 /// 號碼只在真的要記的時候發：不收、沒記的不佔號。
+#[expect(
+    clippy::too_many_lines,
+    reason = "說明那張表的每一種情況一段，合在一起才對得上那張表"
+)]
 fn publish_table(
     conn: &mut Connection,
     now: Millis,
@@ -2742,6 +2870,7 @@ fn publish_table(
 /// 3. 改版用的表沒發布過：不開，說原因（README 寫怎麼發布它）。
 /// 4. 開：專案 foreman、本週並開始；同一張表前一件改版還沒結束就等它（`after`），輪到時目標版已經不是
 ///    現行版的由 list 那格直接結束。改版用的表開不成工作（開工作的資料對不上）不開、說原因，發布照樣算數。
+///    foreman 專案認不出主線時整次發布不算：照發的話，同一份再發一次會被當成沒變，改版工作就永遠不會開。
 fn open_upgrade(
     tx: &Transaction,
     now: Millis,

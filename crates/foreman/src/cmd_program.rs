@@ -126,6 +126,7 @@ fn settle_checks(order: &ProgramOrder) -> Option<String> {
 fn broken(reason: &str) -> BackgroundDone {
     ProgramOutcome::Broken {
         reason: reason.to_string(),
+        doubt: None,
     }
     .into()
 }
@@ -142,7 +143,7 @@ fn say_if_out_of_memory(mut done: BackgroundDone) -> BackgroundDone {
     let Some(why) = out_of_memory() else {
         return done;
     };
-    if let ProgramOutcome::Failed { reason, .. } | ProgramOutcome::Broken { reason } =
+    if let ProgramOutcome::Failed { reason, .. } | ProgramOutcome::Broken { reason, .. } =
         &mut done.outcome
     {
         *reason = format!("{why}\n{reason}");
@@ -191,7 +192,7 @@ fn finish(dir: &Path, run: u64, keeper: &Keeper, done: BackgroundDone) -> u8 {
         Err(stop) => {
             let was = match &done.outcome {
                 ProgramOutcome::Failed { reason, .. }
-                | ProgramOutcome::Broken { reason }
+                | ProgramOutcome::Broken { reason, .. }
                 | ProgramOutcome::Conflict { reason, .. } => reason.as_str(),
                 ProgramOutcome::Passed { .. } => "",
             };
@@ -206,6 +207,7 @@ fn finish(dir: &Path, run: u64, keeper: &Keeper, done: BackgroundDone) -> u8 {
         checks: done.checks,
         probe: done.probe,
         ci: done.ci,
+        judged: done.judged,
         changed: changed.or(done.watched.changed),
         compared: keeper.compared() || done.watched.compared,
     };

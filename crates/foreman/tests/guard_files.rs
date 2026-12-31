@@ -159,6 +159,9 @@ fn every_kind_denied_and_neighbours_pass() {
         "scan/other",
         ".claude/settings.json",
         ".claude/settings.local.json",
+        // 派工時直接從這裡讀「怎樣算做好」：AI 讀得到、改不了。
+        ".claude/skills/review/references/code.md",
+        ".claude/skills/new/SKILL.md",
     ] {
         check(&s, "Read", &h(path), false);
         check(&s, "Write", &h(path), true);
@@ -667,7 +670,12 @@ fn machine_places() {
     m.claude_dir = s.home.join("moved-claude");
     let got = of_machine(&m);
     for dir in ["moved-claude", ".claude"] {
-        for name in [".credentials.json", ".claude.json", "settings.json"] {
+        for name in [
+            ".credentials.json",
+            ".claude.json",
+            "settings.json",
+            "skills",
+        ] {
             let path = s.home.join(dir).join(name);
             assert!(has(&got, &path), "{}", path.display());
         }

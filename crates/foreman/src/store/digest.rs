@@ -9,7 +9,6 @@ use rusqlite::Connection;
 
 /// 開成工作用哪張步驟表：AI 查清楚、說看法，你回話；不改程式、不開 PR。
 const TOPIC: &str = "topic";
-const PROJECT: &str = "不分專案";
 
 /// 這一則（同一天同一個代號，或任一天同一個網址）開成的、還沒放棄的那件：編號與標題。面板與開工作都只問這裡。
 pub(in crate::store) fn taken(
@@ -23,6 +22,27 @@ pub(in crate::store) fn taken(
          ORDER BY j.id LIMIT 1";
     let found = conn.query_row(sql, [date, key, url], |r| Ok((r.get(0)?, r.get(1)?)));
     Ok(found.optional()?)
+}
+
+/// `job` 是每日整理的一則開的，而且同一則另外有一件沒放棄的：那件的編號與標題。重新開啟時問。
+pub(super) fn elsewhere(
+    conn: &Connection,
+    job: JobId,
+) -> Result<Option<(JobId, String)>, StoreError> {
+    let sql = "SELECT j.id, j.title FROM digest_jobs me \
+         JOIN digest_jobs d ON (d.date = me.date AND d.key = me.key) OR (d.url <> '' AND d.url = me.url) \
+         JOIN jobs j ON j.id = d.job_id \
+         WHERE me.job_id = ?1 AND j.id <> ?1 AND j.place <> 'dropped' ORDER BY j.id LIMIT 1";
+    let found = conn.query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)));
+    Ok(found.optional()?)
+}
+
+/// 放棄的 `from` 重新開啟成 `to`：`to` 也記成同一則開的，不然清單上那一則又能再開一件。不是每日整理開的什麼都不寫。
+pub(super) fn carry(tx: &Transaction, from: JobId, to: JobId) -> Result<(), StoreError> {
+    let sql = "INSERT INTO digest_jobs (job_id, date, key, url) \
+         SELECT ?2, date, key, url FROM digest_jobs WHERE job_id = ?1";
+    tx.execute(sql, [from, to])?;
+    Ok(())
 }
 
 /// 「討論」還沒發布回 `None`，什麼都沒寫。
@@ -44,7 +64,7 @@ pub(in crate::store) fn open(
         return Ok(None);
     };
     let new = NewJob {
-        project: PROJECT.to_string(),
+        project: crate::store::NO_PROJECT.to_string(),
         title: act.brief.title.clone(),
         snapshot,
         given: BTreeMap::new(),
@@ -52,7 +72,10 @@ pub(in crate::store) fn open(
         not_before: None,
         moved_from: None,
         opening: Opening::Undecided,
-        stream: None,
+        // 沒有專案；整理的是工具新聞，跟 foreman 專案同一條。認不出來時講的也是 foreman 還沒對到。
+        stream: mainline::settle(&tx, "foreman", None)?
+            .as_deref()
+            .and_then(Words::new),
         by: By::Web,
         brief: Brief {
             purpose: Words::new(&act.brief.purpose),

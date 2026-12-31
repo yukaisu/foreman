@@ -66,19 +66,21 @@
 use super::collect::base_dir;
 use super::editor::{self, Editor};
 use super::gate::{self, Blocked, Gate, NO_ACCOUNT, NO_AGE_GATE_ROW, Why};
+use super::handbook;
 use super::helpers::{HELPERS_FILE, HelperLine, read_helpers_each};
 use super::lead;
 use super::lessons;
 use super::message::{
-    AiKind, Beat, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, OrderBrief, OrderCard,
-    OrderChanges, OrderChangesPr, OrderCriteria, OrderGiven, OrderLessons, OrderMockup, OrderRead,
-    OrderShots, OrderTitle, Outcome, Quota, RESULT_FILE, ReadError, SaidText, TookOver,
-    read_ai_said, read_beat, read_finish, read_heard, read_json, read_order, run_dir, write_json,
-    write_order, write_say,
+    AiKind, AnsweredByChecks, Beat, CollectKind, EditorTalk, FORMAT, Finish, Launch, ORDER_FILE,
+    OnlyChecks, Order, OrderBrief, OrderCard, OrderChanges, OrderChangesPr, OrderCriteria,
+    OrderGiven, OrderLessons, OrderMockup, OrderRead, OrderShots, OrderTitle, Outcome, Quota,
+    RESULT_FILE, ReadError, SaidText, TookOver, read_ai_said, read_beat, read_finish, read_heard,
+    read_json, read_order, run_dir, write_json, write_order, write_say,
 };
 use super::name::Names;
 use super::outputs;
 use super::prevent::{AskedAbout, OrderPrevent};
+use super::parts;
 use super::queue::{self, Kind, Queue};
 use super::quote::check_quotes;
 use super::service::{Services, Started, WorkerCommand};
@@ -86,6 +88,7 @@ use super::talks::{read_talks, talks_path};
 use crate::cmd_stage::practice_only;
 use crate::engine::program::check_words::{NEEDS_MOCKUP, words_in};
 use crate::engine::program::github;
+use crate::engine::program::github::ci_log::{self, OrderCi};
 use crate::engine::program::github::title::{self, SaidTitle};
 use crate::engine::program::message::{
     self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
@@ -105,6 +108,7 @@ use crate::guard::{
 use crate::only_you;
 use crate::read_file::{self, Each, RUN_FILE_MAX, read_linked};
 use crate::store::chat::RunChat;
+use crate::store::codes::label;
 use crate::store::denials::Denied;
 use crate::store::facts::explains;
 use crate::store::helpers::{self as helper_rows, HelperEnd, HelperNote};
@@ -116,9 +120,9 @@ use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::snap::AccountRow;
 use crate::store::writer::Handle;
 use crate::store::{
-    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PrEnd, PrSaid, ProcId,
-    Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite, asks_here, asks_to_look,
-    review_may_hold,
+    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PlanStops, PrEnd, PrSaid,
+    ProcId, Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite, asks_here,
+    is_plan_review, said_before,
 };
 use crate::workspace::RefError;
 use crate::workspace::{self, Places};
@@ -132,8 +136,8 @@ const COLLECT_CHANGES: &str = "collect-changes";
 const OPEN_WORKSPACE: &str = "open-workspace";
 const OPEN_BRANCH: &str = "open-branch";
 use foreman_core::card::Card;
-use foreman_core::criteria::{Check, Judged, Report as AiReport};
-use foreman_core::decide::{Event, Refusal};
+use foreman_core::criteria::{Check, Judged, Report as AiReport, Verdict};
+use foreman_core::decide::{Event, MergeDoubt, Refusal};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
@@ -142,7 +146,7 @@ use foreman_core::said::{
 };
 use foreman_core::switch::passed_one_way;
 use foreman_core::table::{
-    Body, CARD_ASK, CI_FILES, RUN_CHECKS, Step, Table, Value, WakeSpec, talk_name,
+    Body, CARD_ASK, CI_FILES, RUN_CHECKS, Step, Table, Value, WakeSpec, ci_answers, talk_name,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -345,9 +349,15 @@ pub struct Config {
     /// 本機保護清單放哪（`guard/local.rs`）。只有 `foreman run --ai claude` 給（`cmd_run.rs`）；`Config::new` 與升版檢查
     /// 是空的：升版檢查驗的是 Claude Code，不該因為這個檔壞了把好的版本記成沒過。
     pub guard_file: Option<PathBuf>,
+    /// 放手冊的資料夾（`worker/handbook.rs`）：派工時把提示詞裡的手冊記號換成它現在的內容。只有 `foreman run --ai claude`
+    /// 給（`cmd_run.rs`）；`Config::new` 與升版檢查是空的，記號原樣留著：假 AI 不看題目，升版檢查的理由同 `guard_file`。
+    pub handbook: Option<PathBuf>,
     /// 看電腦放行從哪看忙不忙（`queue.rs`）。`Config::new` 給空的（不排隊）：只有 `foreman run --ai claude` 給（`cmd_run.rs`）；
     /// 假 AI 不吃電腦，升版檢查一次只做幾件、不該等別人。
     pub queue: Option<queue::Look>,
+    /// 本機檢查的鎖檔（`checks_queue::lock_for`）：跑檢查、查專案、合併三格的派工單帶著，起腳本前握住。
+    /// `Config::new` 給空的（不握）：只有正式版的 `foreman run` 給（`cmd_run.rs`）。
+    pub checks_lock: Option<PathBuf>,
     /// 每一格（叫 AI 的、跑檢查的）前後比盯著的檔（`guard/prints.rs`）。`Config::new` 給關：只有 `foreman run --ai claude`
     /// 打開（`cmd_run.rs`）；升版檢查不比，它驗的是 Claude Code。
     pub watch_files: bool,
@@ -456,7 +466,9 @@ impl Config {
             stage: false,
             outbound: None,
             guard_file: None,
+            handbook: None,
             queue: None,
+            checks_lock: None,
             watch_files: false,
             called_path: String::new(),
             installed: None,
@@ -539,7 +551,7 @@ enum Sent {
 /// 放產出的結果（`place`）。
 enum Placed {
     /// 放好了（或沒有要放的）：照這份送。
-    Ready(Box<Option<Said>>),
+    Ready(Option<Box<Said>>),
     /// 這一輪放不進去，下一輪再來。
     NotYet,
     /// 試滿時限還放不進去：改送「沒做完」，這是原因。
@@ -1015,6 +1027,10 @@ impl<V: Services> Watcher<V> {
     }
 
     /// AI 工人與背景程式格子起之前的準備（`try_start` 的第 5～6 步）：回要起的指令，或不起的原因。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "起 AI 之前的每一道關照順序排，註解寫了誰要在誰前面"
+    )]
     fn prepare_ai(
         &mut self,
         now: Millis,
@@ -1055,6 +1071,7 @@ impl<V: Services> Watcher<V> {
         // 編輯器那關看這一格要接回哪段對話；不綁撞額度開關（升版檢查的對話一樣可能被人打開）。
         // 拿掉 tests/watch_tick.rs 第 77 列會紅。
         // 本機保護清單讀不懂也不起；拿掉 tests/watch_tick.rs 的 `an_unreadable_guard_file_holds_the_ai_until_fixed` 會紅。
+        // 手冊讀不到也不起，不讓 AI 少了標準照做；拿掉 tests/handbook_live.rs 會紅。
         let blocked = if is_program {
             None
         } else {
@@ -1065,6 +1082,7 @@ impl<V: Services> Watcher<V> {
             };
             gate.or_else(|| self.editor_check(now, job, readable, step))
                 .or_else(|| self.guard_check())
+                .or_else(|| self.handbook_check(readable, step))
         };
         // 其他關卡都過了才排隊：等額度的不占隊伍。拿掉這次呼叫 tests/worker_queue.rs 會紅。
         let blocked = match blocked {
@@ -1129,12 +1147,11 @@ impl<V: Services> Watcher<V> {
             }
             // 再來一次多半還是一樣：停下等你，不每輪重試。改成「下一輪再來」tests/prompt_parts.rs 讀不到說明檔那支會紅。
             Err(NoOrder::Stop(reason)) => {
-                return Err(UnitStart::Stopped(
-                    match self.send(job, run, Event::Broken { run, reason }) {
-                        Sent::Took | Sent::Refused => Dispatch::Done,
-                        Sent::Unreadable | Sent::Retry | Sent::Closed => Dispatch::NotYet,
-                    },
-                ));
+                return Err(self.no_order(job, run, Event::Broken { run, reason }));
+            }
+            Err(NoOrder::Unmerged(doubt, reason)) => {
+                let event = Event::Unmerged { run, reason, doubt };
+                return Err(self.no_order(job, run, event));
             }
         };
         // 第 7 步（`start_unit` 起）的指令：執行資料夾接在最後。
@@ -1142,6 +1159,14 @@ impl<V: Services> Watcher<V> {
         Ok(WorkerCommand {
             argv,
             env: self.config.worker_env.clone(),
+        })
+    }
+
+    /// 派工單組不出來、要停下的：送那件事，照收沒收下回巡查。
+    fn no_order(&mut self, job: JobId, run: u64, event: Event) -> UnitStart {
+        UnitStart::Stopped(match self.send(job, run, event) {
+            Sent::Took | Sent::Refused => Dispatch::Done,
+            Sent::Unreadable | Sent::Retry | Sent::Closed => Dispatch::NotYet,
         })
     }
 
@@ -1409,6 +1434,10 @@ impl<V: Services> Watcher<V> {
         Ok(argv)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "派工單的每一欄從哪裡來都在這裡填，少一欄編不過"
+    )]
     fn order(
         &mut self,
         r: &Readable,
@@ -1423,7 +1452,7 @@ impl<V: Services> Watcher<V> {
             step,
             run,
             entry,
-            ..
+            now,
         } = t;
         let table = r.table.as_ref().ok_or("讀不到步驟表")?;
         // 所有 AI 都從這裡派出去，只擋這一處就夠。拿掉的話 tests/redteam_table.rs 會紅。
@@ -1449,6 +1478,7 @@ impl<V: Services> Watcher<V> {
         else {
             return Err("這一格不是 AI 格子".to_string().into());
         };
+        let limit = timeout_min.unwrap_or(engine::DEFAULT_AI_MIN);
         // 歷史讀不回來就停下，不默默接回前一個 AI：再來一次還是一樣。資料檔其他的錯下一輪再試。
         let (talk, took_over) = self.talk_now(r, s).map_err(|e| match e {
             StoreError::BadState { .. } => NoOrder::Stop(e.to_string()),
@@ -1471,22 +1501,14 @@ impl<V: Services> Watcher<V> {
             ),
         };
         let risk = if gives.iter().any(|g| g == DIRECTION) {
-            let through =
-                (self.reader.through_on(job)).map_err(|e| NoOrder::Later(e.to_string()))?;
             // 歷史讀不回來不擋派工：照沒改過的寫。
             let origin = match self.reader.history(job) {
                 Ok(h) => Some(risk::origin(&h, &r.row.job)),
                 Err(StoreError::BadState { .. }) => None,
                 Err(e) => return Err(NoOrder::Later(e.to_string())),
             };
-            let later = |e: StoreError| NoOrder::Later(e.to_string());
-            let stops = PlanStops {
-                through,
-                agreed: self.reader.plan_agreed(job, table).map_err(later)?,
-                lead: self.reader.lead_plan(job, &frozen).map_err(later)?,
-                marked: self.reader.plan_mark(job).map_err(later)?.is_some(),
-                review_may_hold: review_may_hold(&frozen),
-            };
+            let stops = (self.reader.plan_stops(job, &frozen))
+                .map_err(|e| NoOrder::Later(e.to_string()))?;
             risk_text(table, &r.row, origin, stops)?
         } else {
             None
@@ -1520,6 +1542,24 @@ impl<V: Services> Watcher<V> {
         // 使用者中途說過的話，讀走的那個 AI 之外都收不到：寫計畫、審計畫、實作、審程式、交接都再列一次。拍圖的不給：它不改程式。
         // 示意圖那關是誰過的只給小修的實作與審程式：小修的「要改什麼」與完成條件在示意圖之前就鎖了，要知道兩邊不同時照哪個；
         // 一般工作的計畫寫在示意圖之後，「畫面照它做」那句不變。
+        // 目標、說明跟「哪天改過」同一次讀：`r` 是這一輪開頭讀的，中間剛好換過的話，會把舊的印成現在的。
+        let ((purpose, about), goal_changed) = (self.reader)
+            .one_read(|_| {
+                let now = self.reader.goal_now(job)?;
+                Ok((now, self.reader.goal_changed(job, table)?))
+            })
+            .map_err(|e| NoOrder::Later(e.to_string()))?;
+        let later = |e: StoreError| NoOrder::Later(e.to_string());
+        // 這一格這次進格問過、答了的題（答完接著做的那次執行才有）。
+        let mut answers = self.reader.answered_in(job, step, entry).map_err(later)?;
+        let feedback = (self.reader)
+            .mark_before(
+                job,
+                goal_changed.as_ref(),
+                &r.row.job.feedback,
+                &mut answers,
+            )
+            .map_err(later)?;
         let mut mockup_talk = Vec::new();
         let hears = |g: &String| [REVIEW, PLAN, HANDOFF].contains(&g.as_str());
         if *keeps_changes || gives.iter().any(hears) {
@@ -1531,8 +1571,21 @@ impl<V: Services> Watcher<V> {
             {
                 m.by_you = talk.by_you;
             }
-            mockup_talk = talk.said;
+            mockup_talk = (talk.said.into_iter())
+                .map(|(at, text)| format!("{}{text}", said_before(goal_changed.as_ref(), at)))
+                .collect();
         }
+        // 審計畫的看寫那份計畫時的筆記，不是最新的：計畫寫好之後才談的，不能拿來說計畫寫錯。拍圖的不給：它只拍圖。
+        let of_plan = is_plan_review(table, step);
+        let editor_talk = if gives.iter().any(|g| g == SHOTS) {
+            Ok(None)
+        } else if of_plan {
+            self.reader.talk_read_by_plan(job)
+        } else {
+            self.reader.job_talk(job)
+        };
+        let editor_talk = (editor_talk.map_err(|e| NoOrder::Later(e.to_string()))?)
+            .map(|t| EditorTalk::of(t, of_plan));
         // 後來改成不碰畫面的不給：那是舊圖。拍的那格也不給，免得直接交。
         let ui_changed = r.row.job.facts.get(UI_CHANGED) == Some(&Value::Bool(true));
         let shots = if ui_changed && !gives.iter().any(|g| g == SHOTS) {
@@ -1540,10 +1593,25 @@ impl<V: Services> Watcher<V> {
         } else {
             None
         };
+        let ci = if gives.iter().any(|g| g == PR)
+            && let Some(pr) = self.reader.pr_row(job).map_err(later)?
+        {
+            let log = self.reader.ci_log(job).map_err(later)?;
+            // 讀不懂當成沒存下來，題目會說。
+            OrderCi::of(
+                &feedback,
+                &pr,
+                log.and_then(|t| serde_json::from_str(&t).ok()),
+            )
+        } else {
+            None
+        };
         let brief = OrderBrief {
+            ci,
             title: r.row.title.clone(),
-            purpose: r.row.purpose.clone(),
-            about: r.row.about.clone(),
+            purpose,
+            about,
+            goal_changed,
             issue: r.row.issue,
             repo_notes: repo_notes(&work).map_err(NoOrder::Stop)?,
             // 會改 AI 的資料夾：走到這裡時確定沒有舊工人活著。原檔讀不到不擋，題目與首頁都會說。
@@ -1552,6 +1620,7 @@ impl<V: Services> Watcher<V> {
             risk,
             mockup,
             mockup_talk,
+            editor_talk,
             shots,
             changes: if looks {
                 Some(self.changes_for(job, &r.row.project)?)
@@ -1577,6 +1646,20 @@ impl<V: Services> Watcher<V> {
             blocks: (wraps.then(|| self.reader.blocks_to_join(&r.row.project)))
                 .transpose()
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
+            chores: (wraps.then(|| self.reader.chores_to_match(now, job, &r.row.project)))
+                .transpose()
+                .map_err(|e| NoOrder::Later(e.to_string()))?,
+            elsewhere: if wraps && !table.no_changes {
+                (self.reader.chores_elsewhere(now, job, &r.row.project))
+                    .map_err(|e| NoOrder::Later(e.to_string()))?
+            } else {
+                None
+            },
+            batch: if wraps || gives.iter().any(|g| g == DIRECTION) {
+                (self.reader.chores_in(job)).map_err(|e| NoOrder::Later(e.to_string()))?
+            } else {
+                Vec::new()
+            },
             script: if table.facts.contains_key(OUTSIDE) {
                 (self.reader.project(&r.row.project))
                     .map_err(|e| NoOrder::Later(e.to_string()))?
@@ -1585,14 +1668,6 @@ impl<V: Services> Watcher<V> {
                 None
             },
             no_changes: table.no_changes,
-            only_you: if asks_to_look(&frozen, step) {
-                let all = (self.reader.projects()).map_err(|e| NoOrder::Later(e.to_string()))?;
-                (all.iter().find(|p| p.name == r.row.project))
-                    .map(|p| only_you::list_for(&all, p))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            },
             project_at: if gives.iter().any(|g| g == TAKE) {
                 (self.reader.project(&r.row.project))
                     .map_err(|e| NoOrder::Later(e.to_string()))?
@@ -1615,6 +1690,25 @@ impl<V: Services> Watcher<V> {
         } else {
             None
         };
+        let only_checks =
+            if *checks_criteria && r.row.job.criteria.locked.is_some() && ci_answers(table, step) {
+                let later = |e: StoreError| NoOrder::Later(e.to_string());
+                let last = self.reader.latest_checks(job).map_err(later)?;
+                Some(OnlyChecks {
+                    script: (self.reader.project(&r.row.project).map_err(later)?)
+                        .and_then(|p| p.checks),
+                    // 舊的檢查結果沒記有沒有動到腳本：當成動到了。
+                    script_changed: last.is_some_and(|c| c.script_changed.unwrap_or(true)),
+                    left: self.reader.left_to_github(job).map_err(later)?,
+                })
+            } else {
+                None
+            };
+        let answered = if wraps {
+            self.answered_now(r, step)?
+        } else {
+            Vec::new()
+        };
         let staging = (self.staging_root(job)?).map(|root| outputs::staging_dir(&root, job, run));
         let watch = self.watch_for(job, &work, true).map_err(NoOrder::Later)?;
         // 你說過、還沒送到的話。審查與拍圖的 AI 不改檔：給了它就算讀到，之後沒有人照做，所以留給會動手的那一格。
@@ -1627,6 +1721,13 @@ impl<V: Services> Watcher<V> {
         } else {
             (unsent, Vec::new())
         };
+        let later = |e: StoreError| NoOrder::Later(e.to_string());
+        // 他說過、還沒分的：審查的 AI 分。每個 AI 格子都先看到分好的那份。
+        let to_sort = if gives.iter().any(|g| g == REVIEW) {
+            self.reader.to_sort(job).map_err(later)?
+        } else {
+            Vec::new()
+        };
         Ok(Order {
             format: FORMAT,
             job,
@@ -1634,14 +1735,9 @@ impl<V: Services> Watcher<V> {
             step,
             step_name: s.id.clone(),
             entry,
-            prompt: text.clone(),
-            feedback: r
-                .row
-                .job
-                .feedback
-                .iter()
-                .map(|f| f.reason.clone())
-                .collect(),
+            // 過關之後、組派工單之前剛好被改壞：這一輪不起，下一輪由那一關寫原因。
+            prompt: self.filled(text).map_err(NoOrder::Later)?,
+            feedback,
             model: model.clone(),
             conversation: Some(talk),
             beat_every_ms: u64::try_from(self.config.beat_every.as_millis()).unwrap_or(u64::MAX),
@@ -1681,6 +1777,8 @@ impl<V: Services> Watcher<V> {
             }),
             gives_criteria: *gives_criteria,
             checks_criteria: *checks_criteria,
+            only_checks,
+            answered,
             brief: Some(brief),
             reads: (self.reader.handed(&r.row, reads))
                 .map_err(|e| e.to_string())?
@@ -1694,14 +1792,19 @@ impl<V: Services> Watcher<V> {
             avoid: avoid_words(table, &s.id, &frozen.files, &r.row.own_words()),
             staging,
             quota_pause: self.config.quota_pause,
-            // 這一格這次進格問過、答了的題（答完接著做的那次執行才有）。
-            answers: (self.reader.answered_in(job, step, entry))
-                .map_err(|e| NoOrder::Later(e.to_string()))?,
+            answers,
             // 每個 AI 格子都准問（交回指揮線的第 2 題照甲先做：不在步驟表逐格寫）；只有升版檢查關掉（`Config::may_ask`）。
             may_ask: self.config.may_ask && table.name != ASK_TABLE,
+            asking: (self.config.may_ask && table.name != ASK_TABLE)
+                .then(|| self.filled(parts::ASKING))
+                .transpose()
+                .map_err(NoOrder::Later)?,
             // 題目多一段，工人把它們當送過、AI 讀到題目就算讀到。
             chat,
             waiting_words,
+            sorted: self.reader.sorted_for_ai(job).map_err(later)?,
+            code: (!to_sort.is_empty()).then(|| label(job, r.row.code.as_deref())),
+            to_sort,
             // 「不歸你做的事」那段每一格都印；只有升版檢查（`Config::rules_note`）與亂來那一輪的步驟表關掉。
             rules_note: self.config.rules_note && !table.redteam,
             check_first: (self.reader.checks_first(job, table, step))
@@ -1720,9 +1823,8 @@ impl<V: Services> Watcher<V> {
                 None => None,
             },
             // 從派工這一刻算：等額度、排隊的時間不算在時限裡（`engine/mod.rs`）。
-            deadline: Some(
-                t.now + Millis::from(timeout_min.unwrap_or(engine::DEFAULT_AI_MIN)) * 60_000,
-            ),
+            deadline: Some(t.now + Millis::from(limit) * 60_000),
+            limit_min: Some(limit),
             card_wait_ms: None,
             prevent: self
                 .prevent_for(r, table, s, gives)
@@ -1842,7 +1944,7 @@ impl<V: Services> Watcher<V> {
             step: t.step,
             step_name: s.id.clone(),
             entry: t.entry,
-            prompt,
+            prompt: self.filled(&prompt).map_err(NoOrder::Later)?,
             feedback: Vec::new(),
             model: w.model.clone(),
             conversation: Some(wake_talk(t.step, t.entry)),
@@ -1870,6 +1972,8 @@ impl<V: Services> Watcher<V> {
             criteria: None,
             gives_criteria: false,
             checks_criteria: false,
+            only_checks: None,
+            answered: Vec::new(),
             brief: None,
             reads: Vec::new(),
             gives: vec![HANDOFF.to_string()],
@@ -1879,8 +1983,12 @@ impl<V: Services> Watcher<V> {
             quota_pause: self.config.quota_pause,
             answers: Vec::new(),
             may_ask: false,
+            asking: None,
             chat,
             waiting_words: Vec::new(),
+            sorted: self.reader.sorted_for_ai(t.job).map_err(later)?,
+            to_sort: Vec::new(),
+            code: None,
             rules_note: self.config.rules_note,
             check_first: false,
             explain: false,
@@ -1891,6 +1999,7 @@ impl<V: Services> Watcher<V> {
             lead: Some(lead),
             card: None,
             deadline: None,
+            limit_min: Some(w.timeout_min.unwrap_or(engine::DEFAULT_AI_MIN)),
             card_wait_ms: None,
             prevent: None,
             must_criteria: Vec::new(),
@@ -1992,6 +2101,7 @@ impl<V: Services> Watcher<V> {
         places.extend(folders);
         Ok(Some(GuardSpec {
             places,
+            read_only: false,
             hello_limit_ms: None,
             #[cfg(debug_assertions)]
             fault: self.config.guard_fault,
@@ -2044,6 +2154,38 @@ impl<V: Services> Watcher<V> {
             until: None,
             raw: format!("本機保護清單讀不懂，修好就接著做：{raw}"),
         })
+    }
+
+    /// 把 `text` 裡的手冊記號換成手冊現在的內容；沒給手冊（`Config::handbook`）就是原文。
+    fn filled(&self, text: &str) -> Result<String, String> {
+        match &self.config.handbook {
+            Some(skills) => handbook::fill(skills, text),
+            None => Ok(text.to_string()),
+        }
+    }
+
+    /// 手冊那關：這一格要用的那幾段現在填不填得起來。填不起來回擋下的原因（哪個資料夾、哪一段），每輪再讀，修好就自己接著做。
+    /// 不限次數也不停下等你：手冊正在存檔的那一秒也會讀不到，重讀沒有副作用。
+    fn handbook_check(&self, r: &Readable, step: usize) -> Option<Blocked> {
+        self.config.handbook.as_ref()?;
+        let (prompt, asks) = match &r.table.as_ref()?.steps.get(step)?.body {
+            Body::Ai { prompt, .. } => (prompt, self.config.may_ask),
+            // 叫醒統籌 AI 那格固定不准問（`wake_order`）。
+            Body::Children { wake: Some(w), .. } => (&w.prompt, false),
+            _ => return None,
+        };
+        let blocked = |why, raw| Blocked {
+            why,
+            until: None,
+            raw: format!("手冊讀不到，修好就自己接著做。{raw}"),
+        };
+        if asks && let Err(raw) = self.filled(parts::ASKING) {
+            return Some(blocked(Why::BadHandbook, raw));
+        }
+        // 凍結的內容讀不到不在這裡擋：組派工單時會照它自己的原因報。
+        let frozen = self.reader.frozen(&r.row.fingerprint).ok()?;
+        let raw = self.filled(frozen.files.get(prompt)?).err()?;
+        Some(blocked(Why::BadHandbookPart, raw))
     }
 
     /// 開場那一行：程式裡幾處、本機清單幾處；讀不懂寫原因。沒有這份清單的設定（假 AI、升版檢查）是空的。
@@ -2232,6 +2374,10 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 背景做的程式格子的派工單。碰程式碼的動作（`NEEDS_WORKSPACE`）要專案登記過：沒登記停下等你，原因寫要下的指令。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "背景程式的派工單依動作決定帶哪幾段，每一欄都在這裡填"
+    )]
     fn program_order(
         &self,
         r: &Readable,
@@ -2301,11 +2447,21 @@ impl<V: Services> Watcher<V> {
                     order.asks_ci =
                         (0..table.steps.len()).any(|k| ask_at(table, k) == Some(CI_FILES));
                 }
+                if action == github::WAIT_CI {
+                    order.waiting = self.waiting(r)?;
+                }
+                // 合併那格只帶還沒答的（等檢查那格先放行、合併前才在這台跑測試的）：合了之後由它回答。
+                if action == github::MERGE {
+                    let open = |c: &Check| c.by_checks.is_some() && c.verdict != Verdict::Met;
+                    order.waiting = self.waiting(r)?.filter(|j| j.checks.iter().any(open));
+                }
                 // 只有開 PR 那格寫進內文，別格不帶。
                 if action == github::OPEN_PR {
                     order.issue = r.row.issue;
                 }
                 ws.github = Some(order);
+            } else if action == RUN_CHECKS && hands_to_github(table) {
+                ws.github = self.visibility_order(&ws.project);
             } else if action == CLEANUP
                 && ws.project.remote.is_some()
                 && (passed_one_way(&r.row.job, table).is_some()
@@ -2315,7 +2471,8 @@ impl<V: Services> Watcher<V> {
                 let mut order = match self.github_order(job, None, action, table, &ws.project) {
                     Ok(order) => order,
                     Err(NoOrder::Stop(why)) => {
-                        return Err(NoOrder::Stop(cleanup::unseen(&why, "")));
+                        let why = cleanup::unseen(&why, "");
+                        return Err(NoOrder::Unmerged(MergeDoubt::Unseen, why));
                     }
                     Err(later) => return Err(later),
                 };
@@ -2393,8 +2550,47 @@ impl<V: Services> Watcher<V> {
                 .then(|| self.config.path_prepend.clone())
                 .flatten(),
             said_title,
+            // 會跑專案檢查的三格才帶（紅隊那支認得這一欄，`redteam-gate.mjs` 的 `orderOff`）。
+            checks_lock: runs_checks(action)
+                .then(|| self.config.checks_lock.clone())
+                .flatten(),
             dir: None,
         })
+    }
+
+    /// 照鎖住的那一版判、條數也對的最近一份逐條結果（`Reader::last_judged`）。條件在那之後改過的不算：不拿新條件配舊的判定。
+    /// 讀不懂就停下等你：當成沒有的話，等程式查的那幾條沒人回答就往下走。
+    fn judged_now(&self, r: &Readable, own: Option<usize>) -> Result<Option<Judged>, NoOrder> {
+        let Some(locked) = &r.row.job.criteria.locked else {
+            return Ok(None);
+        };
+        let last = self
+            .reader
+            .last_judged(r.row.id, own)
+            .map_err(|e| match e {
+                StoreError::BadState { .. } => NoOrder::Stop(e.to_string()),
+                e => NoOrder::Later(e.to_string()),
+            })?;
+        Ok(last.filter(|j| j.version == locked.version && j.checks.len() == locked.items.len()))
+    }
+
+    /// 等檢查那格要由程式回答的：最近一份逐條結果，裡面有標「只差檢查有沒有過」的才帶。
+    /// 上次已經答過「達到」的也帶（標記還在）：合併那格退回來時，現在這一版要重問。
+    fn waiting(&self, r: &Readable) -> Result<Option<Judged>, NoOrder> {
+        let last = self.judged_now(r, None)?;
+        Ok(last.filter(|j| j.checks.iter().any(|c| c.by_checks.is_some())))
+    }
+
+    /// 交接的格子：程式查過、算達到的那幾條。`step` 是交接那格自己，它前一次說不過時交的不算。
+    fn answered_now(&self, r: &Readable, step: usize) -> Result<Vec<AnsweredByChecks>, NoOrder> {
+        let last = self.judged_now(r, Some(step))?;
+        Ok((last.into_iter().flat_map(|j| j.checks).enumerate())
+            .filter(|(_, c)| c.by_checks.is_some() && c.verdict == Verdict::Met)
+            .map(|(at, c)| AnsweredByChecks {
+                at,
+                evidence: c.evidence,
+            })
+            .collect())
     }
 
     /// 碰程式碼的動作（與放棄後的收尾）派工單裡的專案與資料夾那一段，GitHub 那段空著（要的由呼叫的一方填）。
@@ -2460,6 +2656,35 @@ impl<V: Services> Watcher<V> {
         })
     }
 
+    /// 跑檢查那格的派工單那一段：只有問專案公不公開要的 repo 與叫真的還是假的。不走 `github_order`：那裡合併那格的
+    /// 停下檢查不該在跑檢查時發生。解不出 repo（沒有遠端、不是 GitHub 網址）就不帶、不停，整套在這台跑。
+    fn visibility_order(&self, project: &Project) -> Option<OrderGithub> {
+        let (repo, fake) = self.github_target(project).ok()?;
+        Some(OrderGithub {
+            repo,
+            fake,
+            pr: None,
+            body: None,
+            title: None,
+            issue: None,
+            approved: Vec::new(),
+            agreed: None,
+            carried_allowed: false,
+            only_you: Vec::new(),
+            pressed: None,
+            looked: String::new(),
+            asks_ci: false,
+            local: None,
+            local_red: None,
+            local_only: false,
+            left: Vec::new(),
+            waiting: None,
+            poll_ms: None,
+            no_checks_ms: None,
+            errors_ms: None,
+        })
+    }
+
     /// GitHub 那四格與收尾刪東西那格的派工單那一段：repo、叫真的還是假的、資料檔裡的 PR；開 PR 那格帶組好的內文（`changed_lines` 是取回算的行數），
     /// 合併那格帶你同意的那幾版，等檢查與合併帶這台電腦最近一次整套檢查的結果。
     fn github_order(
@@ -2486,6 +2711,23 @@ impl<V: Services> Watcher<V> {
             (None, None)
         };
         let approved = if action == github::MERGE {
+            // 最後一道：不經過合併那關就走到這裡的，還有沒談定的事也停。寫進還在談的同一筆會叫停在跑的，所以這之後不必再問。
+            // 開頭寫成沒按過，停下的卡直接給〔合併〕：談定後要他按的就是那顆。拿掉 tests/github_flow.rs「步驟表沒標哪一關是合併」會紅。
+            if let Some(left) = self.reader.still_talking_at_merge(job).map_err(later)? {
+                return Err(NoOrder::Stop(format!(
+                    "{}：{}",
+                    github::NOT_PRESSED,
+                    left.stopped()
+                )));
+            }
+            // 同一道：AI 讀過、沒有人分過的話，要他看過才合。拿掉 tests/github_flow.rs 沒有合併那關的那例會紅。
+            let unsorted = self.reader.unsorted_at_merge(job).map_err(later)?;
+            if unsorted > 0 {
+                return Err(NoOrder::Stop(format!(
+                    "{}：有 {unsorted} 句你在〔對話〕說的話沒有人看過談定了沒，看過再按",
+                    github::NOT_PRESSED
+                )));
+            }
             self.reader.approved_heads(job).map_err(later)?
         } else {
             Vec::new()
@@ -2532,6 +2774,12 @@ impl<V: Services> Watcher<V> {
             // 合併那格不看：沒過的那次它照舊重跑，按重試才有用。
             local_red: red.filter(|_| action == github::WAIT_CI),
             local_only: action == github::MERGE && self.reader.pr_local_only(job).map_err(later)?,
+            left: if matches!(action, github::WAIT_CI | github::MERGE) {
+                self.reader.left_to_github(job).map_err(later)?
+            } else {
+                Vec::new()
+            },
+            waiting: None,
             poll_ms: self.config.github_poll_ms,
             no_checks_ms: self.config.github_no_checks_ms,
             errors_ms: None,
@@ -2558,7 +2806,7 @@ impl<V: Services> Watcher<V> {
             });
         }
         if self.accounts_now.as_ref().is_none_or(|(at, _)| *at != now) {
-            let got = self.reader.one_read(|s| s.accounts());
+            let got = self.reader.accounts();
             self.accounts_now = Some((now, got.map_err(|e| e.to_string())));
         }
         let (stopped, near) = match &self.accounts_now {
@@ -2772,7 +3020,7 @@ impl<V: Services> Watcher<V> {
         // 停到的時間已經過了的帳號放開、提醒收掉（不等有工作要派）。起工人那一關本來就把過期的當放開了，這裡是讓資料檔跟上。
         // 先讀、有到期的才寫：平常一輪不多一次寫入（tests/watch_tick.rs 第 56 列數寫入次數）。
         if self.config.quota_pause {
-            let due = self.reader.one_read(|s| s.accounts()).map(|all| {
+            let due = self.reader.accounts().map(|all| {
                 all.iter()
                     .any(|a| matches!(a.stopped, Some((_, Some(until), _)) if until <= now))
             });
@@ -2943,6 +3191,10 @@ impl<V: Services> Watcher<V> {
     ///    （這件的 AI 工人還沒停完就等），準備時清掉收尾資料夾、記 `running`、寫派工單。派工單組不出來 → 記 `retry`。
     ///
     /// 收尾工人不是任何一次執行：不記借出、不續租；卡住靠第 4 步。回這一輪之後還在收的那幾件的收尾工人。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "收尾一件一件照說明編號的步驟看，每一步都可能換下一件"
+    )]
     fn tidy_round(
         &mut self,
         now: Millis,
@@ -3125,7 +3377,7 @@ impl<V: Services> Watcher<V> {
                         format!("收尾的派工單這次組不出來，{mins} 分鐘後再試：{why}")
                     }
                     NoOrder::Stop(why) if why.starts_with(crate::who::REFUSED) => why,
-                    NoOrder::Stop(_) => format!(
+                    NoOrder::Stop(_) | NoOrder::Unmerged(..) => format!(
                         "專案 {p} 沒登記 repo 在哪，收不了：先跑 foreman project set {p} --path <repo 的資料夾>，之後 {mins} 分鐘內自己接著收",
                         p = t.project
                     ),
@@ -3209,6 +3461,8 @@ impl<V: Services> Watcher<V> {
                 local: None,
                 local_red: None,
                 local_only: false,
+                left: Vec::new(),
+                waiting: None,
                 poll_ms: self.config.github_poll_ms,
                 no_checks_ms: self.config.github_no_checks_ms,
                 errors_ms: None,
@@ -3239,6 +3493,7 @@ impl<V: Services> Watcher<V> {
             decoy: None,
             path_prepend: None,
             said_title: None,
+            checks_lock: None,
             dir: None,
         })
     }
@@ -3402,6 +3657,10 @@ impl<V: Services> Watcher<V> {
 
     /// 一筆借出去的執行：收結果 →（要核對的那一輪）核對 → 收回報 → 判不見了與過期。
     /// 續期放進 `renewals`，由 `round` 整輪走完一次寫。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "一次執行照「收結果、核對、收回報、判過期」走，先後各有測試守"
+    )]
     fn watch(
         &mut self,
         now: Millis,
@@ -3570,8 +3829,26 @@ impl<V: Services> Watcher<V> {
         Flow::Next
     }
 
+    /// 這次執行抄下來的檢查紀錄（`ci-log.json`，只有等檢查那格會寫）。讀不懂記一行、當成沒有：退回照走。
+    /// 不過才存（`write_said`）：抄完、還沒交結果就被砍的，重來可能是過。
+    fn ci_log(&mut self, job: JobId, run: u64, dir: &Path) -> Option<Said> {
+        match ci_log::read(dir) {
+            Ok(log) => serde_json::to_string(&log?).ok().map(Said::CiLog),
+            Err(e) => {
+                self.error(format!(
+                    "工作 {job} 執行 {run}：沒過的檢查的紀錄讀不懂，不附：{e}"
+                ));
+                None
+            }
+        }
+    }
+
     /// 結果檔在就照它送一件事；不在回 `None`。AI 說過、派工單有暫存處時，送之前先把產出放進產出資料夾（`place`）：
     /// 放不進去這一輪不送；送成功（或被拒）才刪暫存處。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "結果檔的每一種讀法換成一件要送的事，附帶的東西要跟它同一筆送"
+    )]
     fn take_result(&mut self, now: Millis, job: JobId, run: u64, dir: &Path) -> Option<Flow> {
         let mut pr = None;
         let mut probed = None;
@@ -3587,7 +3864,9 @@ impl<V: Services> Watcher<V> {
                     let said = (finish.run == run)
                         .then(|| {
                             let checks = checks_said(&finish).map(Said::Checks);
-                            checks.or_else(|| finish.ci.clone().map(Said::CiFiles))
+                            checks
+                                .or_else(|| finish.ci.clone().map(Said::CiFiles))
+                                .or_else(|| self.ci_log(job, run, dir))
                         })
                         .flatten();
                     probed = finish.probe.clone().filter(|_| finish.run == run);
@@ -3660,7 +3939,7 @@ impl<V: Services> Watcher<V> {
                 match (&event, &staging) {
                     (Event::Passed { .. }, Some(st)) => {
                         match self.place(now, job, run, st, &to_user, said) {
-                            Placed::Ready(said) => (event, *said, staging),
+                            Placed::Ready(said) => (event, said.map(|s| *s), staging),
                             Placed::NotYet => return Some(Flow::Next),
                             Placed::GiveUp(reason) => {
                                 (Event::Broken { run, reason }, None, staging)
@@ -3744,16 +4023,16 @@ impl<V: Services> Watcher<V> {
     ) -> Placed {
         let mut gave = match said {
             Some(Said::Gave(g)) => g,
-            other => return Placed::Ready(Box::new(other)),
+            other => return Placed::Ready(other.map(Box::new)),
         };
         if to_user.is_empty() && gave.mockups.is_empty() {
-            return Placed::Ready(Box::new(Some(Said::Gave(gave))));
+            return Placed::Ready(Some(Box::new(Said::Gave(gave))));
         }
         match self.try_place(job, run, staging, to_user, &gave) {
             Ok(n) => {
                 self.placing_since.remove(&(job, run));
                 gave.mockup_n = n;
-                Placed::Ready(Box::new(Some(Said::Gave(gave))))
+                Placed::Ready(Some(Box::new(Said::Gave(gave))))
             }
             Err(why) => {
                 let first = *self.placing_since.entry((job, run)).or_insert(now);
@@ -4197,6 +4476,17 @@ impl<V: Services> Watcher<V> {
 /// 亂來那一輪的步驟表在正式那套停下的原因。
 const REDTEAM_ONLY_STAGE: &str = "這份步驟表是亂來那一輪用的，只在測試環境叫 AI";
 
+/// 這份步驟表跑完檢查之後有沒有人接手 GitHub 的結果：要同時有等檢查與合併兩格，而且兩格都沒寫 `when`（寫了就可能
+/// 被跳過）。少了合併那格，GitHub 沒跑時沒有人會在這台補跑，所以不能把測試留給它（`tests/run_checks.rs` 拿掉這個條件會紅）。
+fn hands_to_github(table: &Table) -> bool {
+    let has = |want: &str| {
+        (table.steps.iter()).any(|s| {
+            s.when.is_empty() && matches!(&s.body, Body::Program { action, .. } if action == want)
+        })
+    };
+    has(github::WAIT_CI) && has(github::MERGE)
+}
+
 /// 跑檢查「改了哪裡先跑哪幾種」：專案登記的那份；沒登記是空的（全跑）。
 fn picks_of(ws: Option<&OrderWorkspace>) -> Vec<OrderPick> {
     let picks = ws.and_then(|w| w.project.pick.as_ref());
@@ -4208,10 +4498,12 @@ fn picks_of(ws: Option<&OrderWorkspace>) -> Vec<OrderPick> {
         .collect()
 }
 
-/// 派工單組不出來：`Later` 下一輪再來，`Stop` 這一格算沒做完、停下等你（重試也一樣的那種）。
+/// 派工單組不出來：`Later` 下一輪再來，`Stop` 這一格算沒做完、停下等你（重試也一樣的那種）；
+/// `Unmerged` 同 `Stop`，是收尾那格問不了 GitHub，多帶種類（`decide::merge_doubt` 認它）。
 enum NoOrder {
     Later(String),
     Stop(String),
+    Unmerged(MergeDoubt, String),
 }
 
 impl From<RefError> for NoOrder {
@@ -4299,21 +4591,6 @@ fn order_read(h: Handed) -> OrderRead {
     }
 }
 
-/// 計畫審過之後停不停，步驟表以外還要看的。
-#[derive(Clone, Copy)]
-struct PlanStops {
-    /// 使用者開著〔做到好〕。
-    through: bool,
-    /// 開著〔計畫審過就直接做〕或〔做到好〕，而且表裡有審計畫的格子。
-    agreed: bool,
-    /// 上面的統籌工作勾著〔子線計畫審過就直接做〕，管得到這件。
-    lead: bool,
-    /// 標了「計畫要使用者本人看」：哪一種授權都過不了，一定停。
-    marked: bool,
-    /// 審計畫的 AI 會被問「要不要先給使用者看」：它說要，本來不停的也會停。
-    review_may_hold: bool,
-}
-
 /// 方向確認那一格題目裡的「風險」：計畫會不會停下來給使用者看（照步驟表算，不認得資料的名字）、開工作時給的資料、理由。
 /// 表裡沒有要寫計畫就沒有這一段。使用者開著〔做到好〕或〔計畫審過就直接做〕：該停的那關審過就自己過，不能再說會停下來給他看，
 /// 不然 AI 會把他唯一還會看的方向確認寫短（`tables/prompts/confirm.md`）。題目送出後才開的，那一次仍是舊的字。
@@ -4330,12 +4607,7 @@ fn risk_text(
     let now = changed.map(|(_, now)| now);
     let gate = plan_gate(table, &row.job.facts).map_err(|e| e.to_string())?;
     // 說了不會停、或還不知道停不停的才要講例外；本來就會停、或沒有那一關的不講。
-    let passes = match gate {
-        PlanGate::NoPlan | PlanGate::NoGate => false,
-        _ if stops.marked => false,
-        PlanGate::Stops { .. } => stops.through || stops.agreed || stops.lead,
-        PlanGate::Skips { .. } | PlanGate::Later { .. } => true,
-    };
+    let passes = stops.passes(&gate);
     let mut text = match gate {
         PlanGate::NoPlan => return Ok(None),
         PlanGate::NoGate => {
@@ -4497,6 +4769,7 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
     let asked = finish.form.as_ref().map_or(0, |f| f.questions.len());
     let gives = order.is_some_and(|o| o.gives_criteria);
     let checks = order.is_some_and(|o| o.checks_criteria && o.criteria.is_some());
+    let markable = order.is_some_and(|o| o.only_checks.is_some());
     let quoted = (order.and_then(|o| o.criteria.as_ref()))
         .is_some_and(|c| check_quotes(&c.items, finish.criteria_check.as_deref()).is_empty());
     let judged = match (checks, finish.criteria_version, finish.criteria_check) {
@@ -4504,9 +4777,18 @@ pub fn event_of(run: u64, finish: Finish, order: Option<&Order>) -> (Event, Opti
             version,
             checks: said
                 .into_iter()
-                .map(|c| Check {
-                    verdict: c.verdict,
-                    evidence: c.evidence,
+                .map(|c| {
+                    // 派工單沒說能標的、跟別種判定一起交的標記都丟掉：留著會被當成等程式查。
+                    let by_checks =
+                        (c.only_checks).filter(|_| markable && c.verdict == Verdict::CantTell);
+                    Check {
+                        verdict: c.verdict,
+                        evidence: match &by_checks {
+                            Some(b) => format!("只差檢查有沒有過，由程式去查。{}", b.say()),
+                            None => c.evidence,
+                        },
+                        by_checks,
+                    }
                 })
                 .collect(),
         }),
@@ -4576,6 +4858,7 @@ fn checks_said(finish: &ProgramFinish) -> Option<CheckSaid> {
         full: facts.map(|f| f.full),
         script_changed: facts.map(|f| f.script_changed),
         outcome: facts.map(|f| f.outcome.clone()),
+        left_to: facts.and_then(|f| f.left.clone()),
     })
 }
 
@@ -4591,12 +4874,22 @@ fn program_event(run: u64, finish: ProgramFinish) -> (Event, Option<PrSaid>) {
                 run,
                 facts,
                 children: None,
-                report: AiReport::default(),
+                report: AiReport {
+                    criteria: None,
+                    judged: finish.judged,
+                },
             },
             pr,
         ),
         ProgramOutcome::Failed { reason, pr } => (Event::Failed { run, reason }, pr),
-        ProgramOutcome::Broken { reason } => (Event::Broken { run, reason }, None),
+        ProgramOutcome::Broken {
+            reason,
+            doubt: Some(doubt),
+        } => (Event::Unmerged { run, reason, doubt }, None),
+        ProgramOutcome::Broken {
+            reason,
+            doubt: None,
+        } => (Event::Broken { run, reason }, None),
         ProgramOutcome::Conflict { reason, pr } => (Event::Conflicted { run, reason }, pr),
     }
 }
@@ -4653,8 +4946,12 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
                 ..Prevented::default()
             }),
         };
+        out.chores_done = form.chores_done.clone();
+        out.chores_skipped = form.chores_skipped.clone();
         // 同上：不是第一個 AI 格的，資料檔那層不存。
         out.start_check = form.start_check.clone();
+        // 沒分好的整份不留：那幾句還是沒分的，下一次審查再列。
+        out.sorted = super::sort::rows(order, form);
         // 停下來問你：題目照問的順序，「在問什麼」那句不管這一格有沒有要交都留（卡片上要寫它在問什麼）。
         if finish.outcome == Outcome::Asking {
             out.questions = form.questions.clone();
@@ -4710,7 +5007,7 @@ fn tidy_result(outcome: ProgramOutcome) -> (TidyState, String, Option<PrEnd>) {
                 ),
             }
         }
-        ProgramOutcome::Broken { reason } => (TidyState::Stuck, reason, None),
+        ProgramOutcome::Broken { reason, .. } => (TidyState::Stuck, reason, None),
         other => (
             TidyState::Stuck,
             format!("收尾交回看不懂的結果：{other:?}"),

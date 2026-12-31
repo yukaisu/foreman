@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { waitingWords, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, snoozeText, testNames, onlyHere, ONLY_HERE, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { waitingWords, unreadWords, wordsHead, talkingLine, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, conclusionNotes, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, onlyHereText, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
 import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
 import * as homePanel from './panel.js';
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
@@ -16,14 +16,15 @@ import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
 import { pausedReady, pausedRows, pausedText } from './paused.js';
 
-// 面板摘要的十四個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
-export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'deleted', 'take', 'report', 'cancelled', 'others', 'steps', 'did', 'scope'];
+// 面板摘要的十五個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
+export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'deleted', 'take', 'conclusion', 'report', 'cancelled', 'others', 'steps', 'did', 'scope'];
 
 // openList：打開左欄某一類清單（lists.js 的 openList；由 main.js 交進來，這支不 import lists.js，免得兩支互相 import）。
 // flashLine：總表某一行亮一下（table.js 的 flashLine；同上由 main.js 交進來）。
 // host：這些內容畫在哪個外框裡。預設是原本首頁的右側面板；新面板（work.js）交自己的一份。
 //   key() 現在開著哪個、redraw() 重畫、show(分頁)、close()、snoozed() 選好晚點提醒之後、picks 選項由外框自己畫、
-//   waits 這幾顆也要等內容讀到才按得動（NEEDS_PANEL 以外的）
+//   waits 這幾顆也要等內容讀到才按得動（NEEDS_PANEL 以外的）、
+//   reloads 內容還沒定下來時（暫停後正在停下）那個外框會自己重抓、yours(編號) 那件剩下的事裡幾件要使用者決定（外框自己有寫這個數字才給）
 const HOME = {
   key: homePanel.panelKey, redraw: homePanel.redrawPanel, show: homePanel.showTab, close: homePanel.closePanel,
   // 面板關掉、總表「晚點提醒 N 件」那行亮一下，看得到那件去了哪。
@@ -168,14 +169,16 @@ export function openJobPanel(job, tab = null, from = null) {
 }
 
 // 新面板用：同一件的分頁、內容、按鈕區，外框與標題自己畫。parts() 是還沒排版的按鈕區；停在〔對話〕時不要叫它，
-// 叫了就會記成「這一版畫給他看過了」。沒有這件回 null。
+// 叫了就會記成「這一版畫給他看過了」。
+// data、state 是抓到的面板內容與抓得怎樣（loading、ok、bad）；重抓時 data 是上次的。沒有這件回 null。
 export function jobView(id) {
   const view = deps.getView();
   const spec = jobSpec(id);
   if (!spec) return null;
   const job = view.snapshot.jobs.find((j) => j?.id === id);
   const ctx = ctxOf(view);
-  return { tabs: spec.tabs, body: spec.body, foot: spec.foot, ctx, parts: () => footParts(job, ctx, cache.get(`job:${id}`)) };
+  const entry = cache.get(`job:${id}`);
+  return { tabs: spec.tabs, body: spec.body, foot: spec.foot, ctx, data: entry?.data ?? null, state: entry?.state ?? 'loading', parts: () => footParts(job, ctx, cache.get(`job:${id}`)) };
 }
 // 打開一件時叫：抓面板內容（每次打開都重抓），上次的提醒不留。
 export function loadJob(job) {
@@ -289,12 +292,13 @@ function directionRows(S, data, w) {
   return [kv('你要的', S.want, w), kv('做完看到', S.outcome, w), kv('不做', S.not_doing, w), kv('打算怎麼做', S.how, w)];
 }
 
-// 你在〔對話〕說過、還沒有 AI 照做的話：合併卡、停在合併那格的卡都列出來。跟按鈕帶的編號是整包裡的同一份，不從面板的 chat 算。
+// 你在〔對話〕說過、還沒有 AI 照做的話，與 AI 讀過、沒有人分過談定了沒的：合併卡、停在合併那格的卡都列出來。跟按鈕帶的編號是整包裡的同一份，不從面板的 chat 算。
 function wordsBlock(job, ctx) {
   const words = waitingWords(job);
   if (!words.length) return null;
-  return h('div', { class: 'kv full words' }, h('span', { class: 'k' }, `你說過、還沒有 AI 照做的（${words.length} 句）`),
-    h('ul', { class: 'v' }, words.map((w) => h('li', {}, h('span', { class: 'at' }, whenLabel(w.at, ctx.now, ctx.tz)), h('span', {}, w.text)))));
+  const [title, note] = wordsHead(job);
+  return h('div', { class: 'kv full words' }, h('span', { class: 'k' }, title),
+    h('ul', { class: 'v' }, words.map((w) => h('li', {}, h('span', { class: 'at' }, whenLabel(w.at, ctx.now, ctx.tz)), h('span', {}, w.text, note(w))))));
 }
 
 // ---- 誰說的：合併卡、停在合併那格的卡、勾得到〔檢查過了就自己合〕的摘要共用這三塊 ----
@@ -419,8 +423,11 @@ function summaryBody(job, data, ctx) {
         kv('AI 說', job.buttons?.B71 ? S.did : null), kv('完成條件', criteriaBlock(job, data?.criteria, ctx, false)));
       break;
     case 'first_take':
-      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv(takeWords(job).says, str(S.take) ? renderMd(S.take) : null, none), aboutRow(data));
+    case 'conclusion': {
+      const text = str(kind === 'conclusion' ? S.conclusion : S.take);
+      rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), kv(takeWords(job).says, text ? renderMd(text) : null, none), aboutRow(data));
       break;
+    }
     case 'failed':
       rows.push(...failedRows(job, d, asks, planned, data, ctx));
       break;
@@ -468,7 +475,7 @@ function summaryBody(job, data, ctx) {
   // 做到好放最上面（沒開的是「自己合」，兩格不會同時有）。
   // 按得到〔合併〕、GitHub 上又沒有完整檢查結果的那句接在後面，排在三塊上面：放塊裡不捲就看不到，〔合併〕卻按得到。
   rows.splice(top, 0,
-    kv('做到好', throughLine(job, ctx.tz)), kv('自己合', agreedLine(job, data?.facts)), kv('檢查', onlyHere(job) ? warn(ONLY_HERE) : null));
+    kv('做到好', throughLine(job, ctx.tz)), kv('自己合', agreedLine(job, data?.facts)), kv('檢查', onlyHere(job) ? warn(onlyHereText(data?.tests)) : null));
   // 沒人照做的話排最上面：按鈕寫「這幾句不用了」，一打開就要看得到是哪幾句。
   rows.splice(top, 0, wordsBlock(job, ctx));
   rows.push(...deniedBlock(job, data?.denied, ctx));
@@ -698,7 +705,7 @@ const pasteLine = (say, line) => h('div', { class: 'paste' }, h('div', {}, say),
 
 // 暫停的工作做到一半的程式在哪、怎麼抓回去，加〔複製給編輯器的 AI〕（B84，只在畫面上動）。字在 paused.js。
 function pausedBlock(job, data) {
-  const rows = pausedRows(job, data).map(([k, say, line]) => kv(k, str(line) ? pasteLine(say, line) : say));
+  const rows = pausedRows(job, data, deps.host.reloads).map(([k, say, line]) => kv(k, str(line) ? pasteLine(say, line) : say));
   const text = pausedText(job, data);
   if (!text) return rows;
   const key = `paused:${job.id}`;
@@ -800,7 +807,7 @@ function generalRows(job, S, data, ctx) {
     kv('現在在做', retry ? retryDoing(job, retry) : job.state === 'working' || job.state === 'ai_gone' ? str(job.ai?.doing) ?? (kidsBar(job) ? null : childLine(job.children)) : null),
     ...leadRows(job, data, ctx),
     kv('卡在哪', retry ? retryBox(retry, ctx) : null),
-    kv('在等什麼', slot === 'waiting' && (job.place === 'this_week' || job.card?.wait) ? waitsText(job.waits_for, ctx.tz, job.card?.wait) : null),
+    kv('在等什麼', slot === 'waiting' && (job.place === 'this_week' || job.card?.wait) ? waitsText(job.waits_for, ctx.tz, job.card?.wait, deps.host.yours?.(job.id)) : null),
     kv('做出了', job.delivered),
     ...(job.buttons?.B25 ? sourceBlocks(job, data, ctx, 'ahead') : []),
     kv('PR', prLine(job)),
@@ -875,8 +882,8 @@ function sayTo(job, key, rs) {
 }
 
 // 面板內容還沒抓好（剛打開、這件換了一版正在重抓）或抓不到時，這幾顆先按不動：
-// 它們是看著面板上的計畫、示意圖、AI 的回覆、檢查結果、方向才按的，面板上可能還是上一版。
-export const NEEDS_PANEL = new Set(['B14', 'B17', 'B19', 'B20', 'B24', 'B57', 'B71']);
+// 它們是看著面板上的計畫、示意圖、AI 的回覆、結論、檢查結果、方向才按的，面板上可能還是上一版。
+export const NEEDS_PANEL = new Set(['B14', 'B17', 'B19', 'B20', 'B24', 'B57', 'B71', 'B95', 'B96']);
 // 這幾顆也是同意，但第一次打開、內容還沒到就按得動；面板上已經有字、卻是上一版的時候才按不動。勾〔檢查過了就自己合〕也是（見 mergeAhead）。
 const NOT_ON_OLD = new Set(['B51', 'B72', 'B73', 'B82']);
 // 推上去前看一眼的那兩顆：比對值跟著整包來、改動另外抓，要兩邊是同一份才按得下去，不然會放行沒看過的那一版。
@@ -910,12 +917,12 @@ export function sendBackFromOthers(to, again = '放行重跑', through = null, u
 }
 
 // 〔檢查過了就自己合〕：兩處面板同一格。`listed`：專案登記了要你自己按〔合併〕的檔；面板還沒抓好時不知道，照沒登記寫。
-const mergeAhead = (job, ctx, rs, listed, opts) => checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge, { ...opts, sure: `檢查一過就合，不會再停下來問你${listed ? '，改到你指定的檔除外' : ''}；你在〔對話〕說的話還沒有 AI 照做時會先停下。` });
+const mergeAhead = (job, ctx, rs, listed, opts) => checkbox(ctx, rs, job, 'B25', '檢查過了就自己合', job.grants?.merge, { ...opts, sure: `檢查一過就合，不會再停下來問你${listed ? '，改到你指定的檔除外' : ''}；你在〔對話〕說的話還沒有 AI 照做、或沒有人看過談定了沒時會先停下。` });
 
 // 〔合併〕的提醒：合併卡、停在合併那格只缺你按的失敗卡共用。
 const mergeNote = (job) => `按了會變成〔確定${settleLabel(job, '合併')}？〕，再按一次才送出；合併後收不回來。`;
 
-// ---- 你說過、還沒有 AI 照做的話（waitingWords）列在卡上時，合併那兩張卡換的字 ----
+// ---- 你說過、還沒有 AI 照做的話（unreadWords）列在卡上時，合併那兩張卡換的字 ----
 
 // 退回時先填好的那句：他要說的已經在〔對話〕說過了，不用再打一次。
 const AS_SAID = '照我在對話說的改';
@@ -938,7 +945,7 @@ function goLabel(job) {
 // 他自己先到 GitHub 上合掉的那句。沒有這種話時照舊只有停在合併的卡寫短的；卡上沒有那一顆（暫停中的）就不寫，不叫他按不存在的按鈕。
 function mergedOutside(job, merging) {
   const go = settleLabel(job, goLabel(job));
-  if (!waitingWords(job).length) return merging ? `已經在 GitHub 上合掉的，改按〔${go}〕。` : '';
+  if (!unreadWords(job).length) return merging ? `已經在 GitHub 上合掉的，改按〔${go}〕。` : '';
   if (!merging && !job.buttons?.B21) return '';
   const back = job.you?.kind === 'merge' ? '退回去修' : job.buttons?.B77 ? '送回去修' : null;
   return `已經在 GitHub 上合掉的，按〔${go}〕接著收尾${back ? `，不要按〔${back}〕` : ''}；那幾句還要做，就另開一件。合進去的不是這一版會再停下，那就只能〔放棄〕。`;
@@ -946,7 +953,7 @@ function mergedOutside(job, merging) {
 // 〔送回去修〕那格先填好的字：一張卡只填一次，他清掉就不再填回來；話處理掉之後沒改過的收掉，別留到下一張卡（他自己打的不收）。
 const prefilled = new Set();
 function prefill(job, key) {
-  if (!waitingWords(job).length) return dropFilled(key);
+  if (!unreadWords(job).length) return dropFilled(key);
   const card = `${key}|${job.version}`;
   if (prefilled.has(card)) return;
   prefilled.add(card);
@@ -1003,8 +1010,8 @@ export const sentBackSay = (job) => (job.through ? () => '完成：做到好停�
 // 沒停下等你的工作的〔暫停〕：正在做的會把 AI 停下來，其他的只是移開。
 export function pauseNote(job) {
   return ['working', 'ai_gone'].includes(job.state)
-    ? '〔暫停〕：AI 停下來，做到一半的留著，移到左欄「暫停」；之後按〔回本週〕再按〔開始〕，從這一步重新做。'
-    : `〔暫停〕：移到左欄「暫停」；要做時按〔回本週〕${job.approved_waiting_start === true ? '、〔開始寫程式〕，' : ''}再按〔開始〕。`;
+    ? '〔暫停〕：AI 停下來，做到一半的留著，移到左欄「暫停」；之後按〔繼續〕再按〔開始〕，從這一步重新做。'
+    : `〔暫停〕：移到左欄「暫停」；要做時按〔繼續〕${job.approved_waiting_start === true ? '、〔開始寫程式〕，' : ''}再按〔開始〕。`;
 }
 
 // 〔放棄〕旁邊寫的幾句；那件沒有這顆就是空的。從剩事來的要寫那件剩事會去哪：後端在那顆標了 settles 的一起記成不用做，
@@ -1031,6 +1038,7 @@ export function dropNotes(job, ctx) {
   else if (merging || ['draft', 'checking', 'mergeable'].includes(job.pr?.state)) {
     out.push(`放棄會關掉 PR，改動還留在 GitHub 的分支上。${mergedOutside(job, merging)}`);
   } else if (mergedOutside(job, merging)) out.push(mergedOutside(job, merging));
+  if (drop.drops_list === true) out.push('放棄的話，結論列的剩下的事會一起記成不用做。');
   const kids = job.children;
   if (kids && kids.done + kids.cancelled < kids.total) out.push('還沒做完的子工作會一起放棄，停在收尾的不會。');
   out.push('放棄要寫一句原因，按兩下才送出。');
@@ -1118,12 +1126,14 @@ export function footParts(job, ctx, entry = null) {
     case 'merge': {
       more.push(criteriaEditor(job, ctx, rs, b));
       // 有話還沒人照做：〔退回去修〕排第一、藍的那顆，原因先填好；〔合併〕改叫〔這幾句不用了，合併〕。
-      const words = waitingWords(job).length > 0;
+      const words = unreadWords(job).length > 0;
+      // 還有沒談定的：〔合併〕照留、按了不收，第一句先寫是哪一件。
+      const talks = [talkingLine(job, ctx.now, ctx.tz)].filter(Boolean);
       const back = b('B26', '退回去修', { ...(words ? { cls: '', fill: AS_SAID } : {}), reason: true, okText: sentBackSay(job) });
       if (words) line.push(back);
       if (job.buttons?.B24) {
         line.push(b('B24', settleLabel(job, '合併'), { cls: words ? 'line' : '' }));
-        notes.push(...(words ? [WORDS_RETURN] : []), mergeNote(job));
+        notes.push(...talks, ...(words ? [WORDS_RETURN] : []), mergeNote(job));
       } else more.push(ahead());
       line.push(b('B51', '併回 main', { cls: '', input: { on: true } }));
       if (job.buttons?.B51) notes.push('按了會變成〔確定併回 main？〕，再按一次才送出；開跑後收不回來。');
@@ -1148,18 +1158,23 @@ export function footParts(job, ctx, entry = null) {
       line.push(b('B18', '送意見', sayTo(job, k, rs)));
       break;
     }
-    case 'first_take': {
-      const k = `take:${job.id}`;
+    case 'first_take':
+    case 'conclusion': {
+      // 兩關各記各的草稿：看法那關打了沒送出的字，不能跑進〔退回重寫〕的框。
+      const k = `${kind === 'conclusion' ? kind : 'take'}:${job.id}`;
       const say = takeWords(job);
-      line.push(b('B19', say.ok, { cls: '' }));
-      if (job.buttons?.B20) more.push(textBox(k, say.box, say.hint));
-      line.push(b('B20', say.back, sayTo(job, k, rs)));
+      const [ok, back] = kind === 'conclusion' ? ['B95', 'B96'] : ['B19', 'B20'];
+      line.push(b(ok, say.ok, { cls: '' }));
+      if (job.buttons?.[back]) more.push(textBox(k, say.box, say.hint));
+      line.push(b(back, say.back, sayTo(job, k, rs)));
       line.push(b('B22', '暫停', { okText: () => '完成：移到「暫停」' }), b('B23', '放棄', { reason: true }));
-      if (job.buttons?.B19) notes.push(say.note);
+      if (kind === 'conclusion') notes.push(...conclusionNotes(job, entry?.data?.chat, ctx.tz));
+      else if (job.buttons?.B19) notes.push(say.note);
       notes.push(...dropNotes(job, ctx));
       break;
     }
     case 'failed': {
+      notes.push(...[talkingLine(job, ctx.now, ctx.tz)].filter(Boolean));
       // 控制程式自己停下、表裡寫了退回到哪：多一格寫一句與〔送回去修〕，〔重試〕改叫〔放行重跑〕。
       const back = job.buttons?.B77 ? `back:${job.id}` : null;
       // 停在合併那格、只缺你按〔合併〕：後端這時給 B24、不給 B21，〔送回去修〕照給、改成次要的那顆。
@@ -1167,7 +1182,7 @@ export function footParts(job, ctx, entry = null) {
       // 停在合併那格、PR 裡有別人推的提交：下一步是處理好再重查，所以〔放行重跑〕是主要的那顆。
       const others = !press && rechecks(job);
       // 按了就會合進去、有話還沒人照做：〔送回去修〕排第一、藍的那顆，連那幾句直接交給 AI。
-      const words = waitingWords(job).length > 0;
+      const words = unreadWords(job).length > 0;
       if (back) prefill(job, back);
       const fromMerge = press || d.at_merge === true ? sendBackFromMerge(d.send_back_to, job) : null;
       if (back) more.push(words ? textBox(back, '要改什麼', '寫一句要改什麼，連同上面那幾句交給 AI') : others && unseenOf(job).length ? textBox(back, '要改什麼', '先記一句要改什麼（不一定用得到）') : fromMerge ? textBox(back, '要改什麼', fromMerge[1]) : textBox(back, '要 AI 修什麼', '寫一句要 AI 修什麼，按〔送回去修〕'));
@@ -1271,7 +1286,7 @@ export function footParts(job, ctx, entry = null) {
       if (job.buttons?.B25 && !isYou) more.push(ahead());
       if (job.look) more.push(look());
       if (job.kind === 'umbrella' && slot !== 'finished') more.push(checkbox(ctx, rs, job, 'B16', '子線計畫審過就直接做', job.grants?.children_plan), checkbox(ctx, rs, job, 'B55', '子線審過就自己合', job.grants?.children_merge));
-      line.push(b('B38', '回本週', { cls: '', okText: () => '完成：移到本週' }), b('B39', '→ 本週', { cls: '', okText: () => '完成：移到本週' }));
+      line.push(b('B38', '繼續', { cls: '', okText: (r) => `完成：${resumedText(r.job)}` }), b('B39', '→ 本週', { cls: '', okText: () => '完成：移到本週' }));
       if (job.place === 'undecided' && (job.buttons?.B31 || mergeHeld(job))) line.push(...newJobActs(job, ctx, rs));
       // 還沒合併的都停得掉；哪些有哪顆由後端給（press/table.rs）。
       line.push(b('B22', '暫停', { okText: () => '完成：移到「暫停」' }), b('B23', '放棄', { reason: true }));

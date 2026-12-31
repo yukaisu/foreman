@@ -17,6 +17,7 @@
 //! - 大檢查沒過、或它的定時停了，頁頂亮提醒（`batch_watch.rs`）；只有資料檔在預設位置時看。
 //! - 電腦上其他定時工作停了、沒做成，頁頂亮提醒（`timer_watch.rs`，另一條執行緒讀）；也只有資料檔在預設位置時看。
 //! - 這台電腦多了你沒認過的登入鑰匙、開機自動執行，頁頂亮提醒（`access.rs`，另一條執行緒看）；也只有資料檔在預設位置時看。
+//! - 停著等你滿 2 小時的工作，清掉它的編譯結果（`build_sweep.rs`）；在巡查這條搬走，另一條執行緒刪。
 //! - 工作停下等你、這支停過、卡住時送一則到 Google Chat（`notify/`，另一條執行緒）；沒貼收訊網址就不送。
 //! - 重試：每一輪本身就是重試，哪些錯會停見 `engine/mod.rs` 檔頭（只有寫入的那一支停了才停）。
 //! - 網頁跟著開（`web/`，預設 `http://127.0.0.1:7341/`，`--web-port` 換）。起不來（埠被佔）印一行「網頁開不了」，巡查照跑。
@@ -39,6 +40,8 @@
 use crate::access;
 use crate::backup_daily::Daily;
 use crate::batch_watch::BatchWatch;
+use crate::build_sweep::BuildSweep;
+use crate::checks_queue;
 use crate::claude_keeper::{
     self, IDLE_HEAD, Idle, Keeper, Pinned, Real, Whereabouts, check_cmd, said_key, why_text,
 };
@@ -176,6 +179,10 @@ enum Launch {
 }
 
 /// 讀 `run` 後面的參數。每個旗標接一個值、給兩次算打錯；全部錯一起回。
+#[expect(
+    clippy::too_many_lines,
+    reason = "`run` 的每個旗標讀一次、查一次，錯的收在同一份清單一次回完"
+)]
 pub fn parse(args: &[OsString]) -> Result<Opts, Vec<String>> {
     let (mut ledger, mut tables, mut db, mut every, mut ai, mut prepend, mut claude_every) =
         (None, None, None, None, None, None, None);
@@ -370,6 +377,10 @@ pub fn parse_port(v: &OsStr) -> Result<u16, String> {
 }
 
 /// `args` 是 `run` 後面的參數。回結束碼。
+#[expect(
+    clippy::too_many_lines,
+    reason = "控制程式起來與收掉的順序都在這裡，拿到的鎖與連線要活到最後、照反順序放"
+)]
 pub fn main(args: &[OsString], usage: &str) -> u8 {
     let opts = match parse(args) {
         Ok(o) => o,
@@ -691,6 +702,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     );
     let mut daily = Daily::new(&db, opts.backups.as_deref(), settings.as_deref());
     let mut locals = LocalRepos::new(&db);
+    let mut builds = BuildSweep::new(&db, crate::workspace::Places::beside_work(&work));
     // 跟大檢查一樣，只有預設位置那一套看這台的定時工作。
     let list = settings
         .filter(|_| usual_place)
@@ -713,6 +725,10 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         // 合併後更新你電腦上那份：在另一條執行緒做，這裡只收結果。
         let mut tell = |project: &str, open| put_alert(&alerts, ALERT_LOCAL_REPO, project, open);
         for l in locals.patrol(now, Instant::now(), &mut tell) {
+            say(&l);
+        }
+        // 停著等你滿 2 小時的，清掉編譯結果：在這裡搬走，另一條執行緒刪。
+        for l in builds.patrol(now, Instant::now()) {
             say(&l);
         }
         // 這一版附的步驟表發布了沒有。
@@ -1260,6 +1276,8 @@ fn watcher(
         // 派工只看這一格，開著時換版也只改它；換上去的一定在同一個 `bin/` 底下（路徑跟這一份一樣是 UTF-8）。
         config.ai_program = slot.cloned();
     }
+    // 本機檢查排隊：正式版才排，開發版不讀任何變數、不握（見 `checks_queue.rs` 檔頭）。
+    let checks_lock = checks_queue::lock_for(!cfg!(debug_assertions));
     #[cfg(debug_assertions)]
     if test_guard() {
         config.guard_fake = true;
@@ -1271,20 +1289,36 @@ fn watcher(
             std::env::var_os("PATH").map_or_else(String::new, |p| p.to_string_lossy().into_owned());
         config.installed = Some(Installed::of(&exe, db, tables));
         config.own_places = own_places(db, exe, (tables, ledger, backups), &config);
+        let claude_dir = config.ai_env.get("CLAUDE_CONFIG_DIR").map(String::as_str);
+        // 找不到就不開場：默默不讀的話，AI 會少了「怎樣算做好」照做。放這裡不放 `claude_config`：升版檢查也叫那支。
+        let claude_dir = config_dir(claude_dir).ok_or(
+            "找不到家目錄（沒有設 HOME），不知道手冊放在哪：設好 HOME 或 CLAUDE_CONFIG_DIR 再開",
+        )?;
+        config.handbook = Some(claude_dir.join("skills"));
         config.guard_file = guard::local::default_file(
             std::env::var_os("XDG_CONFIG_HOME"),
             std::env::var_os("HOME"),
         );
-        config.queue = Some(queue::Look {
-            pressure: pressure_dir(),
-            meminfo: meminfo_file(),
-        });
+        config.queue = Some(queue_look(checks_lock.clone()));
+        // 假 AI 不排（README〈同時做幾件〉）：起工人前那道關卡不看鎖，格子裡也不握。
+        config.checks_lock = checks_lock;
     }
+
     config.worker_env = unit_env(&config.ai_env, std::env::var_os("PATH"));
     config.gate = gate.clone();
     let reader = Reader::open(db).map_err(|e| e.to_string())?;
     Watcher::new(writer.handle(), reader, Systemd::default(), config)
         .map_err(|e| format!("每次執行的資料夾 {} 讀不到：{e}", runs.display()))
+}
+
+/// 看電腦放行從哪看：等硬碟、等處理器的資料夾、記憶體那個檔，與本機檢查的鎖檔（開發版是空的）。
+fn queue_look(checks_lock: Option<PathBuf>) -> queue::Look {
+    queue::Look {
+        pressure: pressure_dir(),
+        meminfo: meminfo_file(),
+        checks_lock,
+        checks_rule: Default::default(),
+    }
 }
 
 /// 測試用：假 AI 也走擋法（`tests/stage_five_walk.rs`）。不讀這台機器的本機清單，結果才不會每台不同。
@@ -1563,7 +1597,7 @@ pub fn line(round: u64, r: &Report, seen: &mut Seen) -> Option<String> {
             }
         );
         if !unreadable.is_empty() {
-            let ids: Vec<String> = unreadable.iter().map(|j| j.to_string()).collect();
+            let ids: Vec<String> = unreadable.iter().map(ToString::to_string).collect();
             text.push_str(&format!(
                 "；跳過讀不回來的 {} 件（工作 {}）",
                 ids.len(),

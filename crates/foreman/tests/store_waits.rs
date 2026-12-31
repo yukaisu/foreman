@@ -12,8 +12,8 @@ use foreman::store::said::{Gave, Goes, Said, SaidLeftover, SaidOption, SaidQuest
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, Answer, AnswerHow, Applied, By, FireAct, HeldDone, HeldWrite, JobId, Millis, Move,
-    Opening, PaceHeld, PaceWrite, QuestionDone, QuestionWrite, Rearrange, RearrangeAct, Shelf,
-    StoreError, WaitDone, WaitOn, WaitWrite, Words,
+    Opening, PaceHeld, PaceWrite, QuestionDone, QuestionWrite, Rearrange, RearrangeAct, ReopenAct,
+    Reopening, Shelf, StoreError, WaitDone, WaitOn, WaitWrite, Words,
 };
 use foreman_core::decide::{Event, Note, Status, Was, Why};
 use foreman_core::place::Place;
@@ -411,7 +411,7 @@ fn a_question_waits_with_its_clock_stopped() {
         question: 1,
         now: T0 + 2 * DAY,
     };
-    assert_eq!(h.question(due.clone()).unwrap(), QuestionDone::Nothing);
+    assert_eq!(h.question(due).unwrap(), QuestionDone::Nothing);
     assert_eq!(t.question(job), asked);
 
     t.clock.set(T0 + 3 * DAY);
@@ -543,6 +543,8 @@ fn wrap_up_and_later_can_wait_too() {
         block: None,
         block_why: None,
         join_block: None,
+        same_as: None,
+        other_project: None,
     };
     let act = Act {
         said: Some(Said::Gave(Gave {
@@ -876,4 +878,272 @@ fn a_wait_set_before_answering_does_not_block_the_first_of_two() {
     assert_eq!(t.open_questions(job).len(), 1);
     t.choose(job, "a").unwrap();
     assert!(t.open_questions(job).is_empty());
+}
+
+impl T {
+    fn drop_it(&self, job: JobId) {
+        drop_job(&self.w.handle(), job, "先不做", Actor::Program).unwrap();
+    }
+
+    fn reopen(&self, job: JobId) -> Reopening {
+        let seen = self.row(job).version;
+        let actor = Actor::Web { seen };
+        self.w.handle().reopen(ReopenAct { job, actor }).unwrap()
+    }
+
+    /// 接回來是原本那件、還沒開始。
+    fn back(&self, job: JobId) {
+        match self.reopen(job) {
+            Reopening::Done(d) => assert_eq!(d.job, job, "另開了一件"),
+            Reopening::Refused(why) => panic!("{why}"),
+        }
+        assert_eq!(self.status(job), Status::Pending);
+        assert!(!self.row(job).started);
+    }
+
+    fn waits_on(&self, job: JobId) -> Option<WaitOn> {
+        let r = Reader::open(&self.db).unwrap();
+        r.wait_of(job).unwrap().map(|w| w.on)
+    }
+
+    fn last_note(&self, job: JobId) -> Note {
+        let all = Reader::open(&self.db).unwrap().history(job).unwrap();
+        all.into_iter().last().unwrap().note
+    }
+
+    fn shelve(&self, job: JobId, to: Shelf) {
+        move_to(&self.w.handle(), job, Move::To(to), Actor::Program).unwrap();
+    }
+}
+
+/// 還在等的時候放棄、再接回：四種等待都還在，連著兩次也一樣；到了那天照樣自己開始。
+#[test]
+fn coming_back_from_a_drop_keeps_the_wait() {
+    let t = T::new("waits_back");
+    let other = t.pending();
+    for on in [
+        WaitOn::Outside("設備到貨".into()),
+        WaitOn::Notice("驗收過了".into()),
+        WaitOn::Date(T0 + DAY),
+        WaitOn::Job(other),
+    ] {
+        let job = t.pending();
+        t.set(job, on.clone()).unwrap();
+        for _ in 0..2 {
+            t.drop_it(job);
+            assert!(!t.waiting(job));
+            t.back(job);
+            assert_eq!(t.row(job).place, Place::Paused);
+            assert_eq!(t.waits_on(job), Some(on.clone()));
+        }
+        if let WaitOn::Date(_) = on {
+            t.clock.set(T0 + DAY);
+            let a = applied(t.arrive(job).unwrap());
+            assert!(matches!(a.job.status, Status::Running { step: 0, .. }));
+            t.clock.set(T0);
+        }
+    }
+}
+
+/// 接回時條件已經過了、等的那件已經結束：只回「暫停」、不自己開始，經過寫得出原因。
+/// 放棄時沒在等的不會冒出更早的等待：移走過的、上次接回沒放回的。
+#[test]
+fn a_wait_that_is_over_does_not_come_back() {
+    let t = T::new("waits_back_over");
+    let over = |why: &str, job| Note::WaitOver {
+        why: why.to_string(),
+        job,
+    };
+    let dated = t.pending();
+    t.set(dated, WaitOn::Date(T0 + DAY)).unwrap();
+    t.drop_it(dated);
+    t.clock.set(T0 + DAY);
+    t.back(dated);
+    assert_eq!(
+        (t.row(dated).place, t.waits_on(dated)),
+        (Place::Paused, None)
+    );
+    assert_eq!(t.last_note(dated), over("met", None));
+
+    let (job, other) = (t.pending(), t.pending());
+    t.set(job, WaitOn::Job(other)).unwrap();
+    t.drop_it(job);
+    t.drop_it(other);
+    t.back(job);
+    assert_eq!(t.waits_on(job), None);
+    assert_eq!(t.last_note(job), over("cancelled", Some(other)));
+    // 等的那件又接回來了，這件再放棄、再接回：它放棄時沒在等。
+    t.back(other);
+    t.drop_it(job);
+    t.back(job);
+    assert_eq!(t.waits_on(job), None);
+
+    // 等的那件被使用者併進別件：當成放棄了，不追過去。
+    // 更早被程式放棄過、又接回來的也一樣，看的是併走那一次。
+    let (job, other, into) = (t.pending(), t.pending(), t.pending());
+    t.set(job, WaitOn::Job(other)).unwrap();
+    t.drop_it(job);
+    let h = t.w.handle();
+    drop_job(&h, other, "跟著上面那件放棄", Actor::Program).unwrap();
+    t.back(other);
+    let seen = t.row(other).version;
+    move_to(&h, other, Move::MergeInto { into }, Actor::Web { seen }).unwrap();
+    t.back(job);
+    assert_eq!(t.waits_on(job), None);
+    assert_eq!(t.last_note(job), over("cancelled", Some(other)));
+
+    let moved = t.pending();
+    t.set(moved, WaitOn::Notice("好了".into())).unwrap();
+    t.shelve(moved, Shelf::Later);
+    t.shelve(moved, Shelf::Paused);
+    t.drop_it(moved);
+    t.back(moved);
+    assert_eq!(t.waits_on(moved), None);
+
+    // 舊的歷史：以前接回來不放回等待，也沒有記。
+    let old = t.pending();
+    t.set(old, WaitOn::Notice("好了".into())).unwrap();
+    t.drop_it(old);
+    t.back(old);
+    let conn = rusqlite::Connection::open(&t.db).unwrap();
+    conn.execute("DELETE FROM waits WHERE job_id = ?1", [old])
+        .unwrap();
+    let sql = "DELETE FROM history WHERE job_id = ?1 AND kind = 'wait_set' \
+         AND seq > (SELECT max(seq) FROM history WHERE job_id = ?1 AND kind = 'reopened')";
+    assert_eq!(conn.execute(sql, [old]).unwrap(), 1);
+    t.drop_it(old);
+    t.back(old);
+    assert_eq!(t.waits_on(old), None);
+}
+
+/// 放棄的期間，等的那件（隔著別件）變成在等它：接回來會互相等，不收、什麼都不寫。
+#[test]
+fn a_wait_put_back_into_a_circle_is_refused() {
+    let t = T::new("waits_back_circle");
+    let (job, other) = (t.pending(), t.pending());
+    let mut new = started(AI1, "排在它後面");
+    new.after = vec![job];
+    let middle = t.w.handle().open_job(new).unwrap();
+    t.set(job, WaitOn::Job(other)).unwrap();
+    t.drop_it(job);
+    t.set(other, WaitOn::Job(middle)).unwrap();
+    let before = dump(&t.db);
+    let got = t.reopen(job);
+    let want = format!("它要等工作 {other}，接回來會互相等");
+    assert!(
+        matches!(&got, Reopening::Refused(why) if why.contains(&want)),
+        "{got:?}"
+    );
+    assert_eq!(dump(&t.db), before);
+}
+
+/// 等的那件被放棄而停下、一格都沒做過就放棄：接回的是原本那件，按開始之後走得到最後，執行編號不重用。
+/// 開工作時就排好要等的（不是後來設的等待），接回後按開始照現有規則再停一次、等你按〔照樣開始〕。
+#[test]
+fn one_stopped_before_it_began_comes_back_as_itself() {
+    let t = T::new("waits_back_stopped");
+    let h = t.w.handle();
+    let start = |job| move_to(&h, job, Move::Start, Actor::Program).unwrap();
+    let other = t.pending();
+    let mut new = started(GATED, "放著等的");
+    new.opening = Opening::Undecided;
+    let waited = h.open_job(new.clone()).unwrap();
+    t.set(waited, WaitOn::Job(other)).unwrap();
+    new.after = vec![other];
+    new.opening = Opening::StartNow;
+    let queued = h.open_job(new).unwrap();
+    t.drop_it(other);
+    t.arrive(waited).unwrap();
+    let gone = Event::AfterCancelled { count: 1 };
+    send(&h, queued, gone.clone(), Actor::Program).unwrap();
+    for job in [waited, queued] {
+        let used = t.status(job).run().unwrap();
+        assert!(matches!(t.status(job), Status::WaitingYou { .. }));
+        t.drop_it(job);
+        t.back(job);
+        assert_eq!((t.row(job).place, t.waits_on(job)), (Place::ThisWeek, None));
+        start(job);
+        if job == queued {
+            assert_eq!(t.status(job), Status::Pending);
+            send(&h, job, gone.clone(), Actor::Program).unwrap();
+            t.approve(job);
+        }
+        let run = t.status(job).run().unwrap();
+        assert!(run > used, "編號重用了");
+        send(&h, job, passed(run, None), Actor::Program).unwrap();
+        t.approve(job);
+        let run = t.status(job).run().unwrap();
+        send(&h, job, passed(run, None), Actor::Program).unwrap();
+        assert_eq!(t.status(job), Status::Done);
+    }
+}
+
+/// 開著〔做到好〕、停在看示意圖那關，等的那件被放棄：回到同一關等你，不照勾過關。條件真的到了才照勾過。
+#[test]
+fn a_dropped_job_never_passes_the_gate_for_you() {
+    for dropped in [true, false] {
+        let t = T::new(&format!("waits_through_{dropped}"));
+        let job = t.open(&GATED.replace("approve_plan", "mockup"));
+        let run = t.status(job).run().unwrap();
+        send(&t.w.handle(), job, passed(run, None), Actor::Program).unwrap();
+        let was = t.status(job);
+        assert!(matches!(was, Status::WaitingYou { step: 1, .. }));
+        let other = t.pending();
+        let on = if dropped {
+            WaitOn::Job(other)
+        } else {
+            WaitOn::Date(T0 + DAY)
+        };
+        t.set(job, on).unwrap();
+        // 直接寫資料檔：開著時走到關卡當場就過了，放著等的時候又不收，用按的湊不出「停在這關、開著」。
+        let conn = rusqlite::Connection::open(&t.db).unwrap();
+        let sql = "INSERT INTO grants (job_id, what, given, actor, at) VALUES (?1, 'through', 1, 'web', ?2)";
+        conn.execute(sql, [job, T0]).unwrap();
+        t.drop_it(other);
+        t.clock.set(T0 + DAY);
+        let now = applied(t.arrive(job).unwrap()).job.status;
+        if dropped {
+            assert_eq!(now, was);
+        } else {
+            assert!(matches!(now, Status::Running { step: 2, .. }), "{now:?}");
+        }
+    }
+}
+
+/// 統籌工作等到那天會叫它的 AI 起來看，一樣要先問額度：讀不到用量就留在原地。
+#[test]
+fn a_lead_also_asks_the_pace_before_it_comes_back() {
+    let t = T::new("waits_lead_pace");
+    let h = t.w.handle();
+    let (job, _, _) = to_children(&h, &t.db, "大工作");
+    let why = "壞了".to_string();
+    h.pace(PaceWrite::Missed { why }).unwrap();
+    t.set(job, WaitOn::Date(T0 + DAY)).unwrap();
+    let was = t.row(job);
+    t.clock.set(T0 + DAY);
+    assert_eq!(t.arrive(job).unwrap(), WaitDone::Held { noted: true });
+    assert_eq!(t.row(job), was);
+}
+
+/// 「在等什麼」收不收，跟 AI 交題時同一個規則：不一樣的話，交得出來的選項選了會做不成。
+#[test]
+fn the_words_follow_the_same_rule_as_the_ones_an_ai_hands_in() {
+    let t = T::new("waits_words");
+    for (what, ok) in [
+        ("設備到貨".to_string(), true),
+        ("\u{a0}設備到貨\u{2003}".to_string(), true),
+        ("設備到貨📦".to_string(), true),
+        ("字".repeat(60), true),
+        ("字".repeat(61), false),
+        ("  \u{3000}".to_string(), false),
+        ("\u{200b}".to_string(), false),
+        ("設備\u{200b}到貨".to_string(), false),
+        ("設備\n到貨".to_string(), false),
+        ("……？".to_string(), false),
+    ] {
+        let asked = ask_to("要等嗎", Goes::Outside { what: what.clone() });
+        assert_eq!(asked.trouble().is_none(), ok, "交題：{what:?}");
+        let set = t.set(t.pending(), WaitOn::Outside(what.clone()));
+        assert_eq!(set.is_ok(), ok, "設等待：{what:?} {set:?}");
+    }
 }

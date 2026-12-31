@@ -6,14 +6,14 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import {
   pairText,
-  ago, askedQuestion, chatHint, takeWords, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, judgedWhen, kidsText, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
+  ago, askedQuestion, chatHint, conclusionNotes, takeWords, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, judgedWhen, kidsText, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, connText, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
-  blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict, onlyHere, ONLY_HERE, testLines, reviewedLine, returnedText, allMet,
+  blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict, onlyHere, ONLY_HERE, NOT_TESTED, onlyHereText, LEFT_LINE, testLines, reviewedLine, returnedText, allMet,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
   criteriaChanges, criteriaHead, decided, howRow, howTop, planHalves, returnAsk, criteriaStale, criteriaVerdict, unreviewedText, seenText, othersOf, unseenOf,
   deniedAct, deniedWho,
-  THROUGH_STOP, agreedLine, throughLine, throughStopText, throughSure, lookLine, lookOff, planTip,
+  THROUGH_STOP, agreedLine, settleLabel, talkingLine, wordsHead, throughLine, throughStopText, throughSure, lookLine, lookOff, planTip,
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -165,6 +165,8 @@ test('在等什麼：等工作、等時間、兩樣都有、都沒有', () => {
   assert.equal(waitsText({ jobs: [{ id: 1, title: 'A' }, { id: 2, title: 'B' }], until: NOW }, TZ), '等「A」、「B」做完，等到 12/9 10:00。');
   assert.equal(waitsText(null, TZ), '馬上接著走。');
   assert.equal(waitsText({ jobs: [], until: null, leftovers: 2 }, TZ), '還有 2 件剩下的事沒處理。');
+  assert.equal(waitsText({ jobs: [], until: null, leftovers: 5 }, TZ, null, 2), '還有 5 件剩下的事沒處理，其中 2 件要你決定。');
+  assert.equal(waitsText({ jobs: [], until: null, leftovers: 2 }, TZ, null, 2), '還有 2 件剩下的事沒處理。', '全部都是就不重複寫');
   assert.equal(waitsText({ jobs: [], until: null, leftovers: -1 }, TZ), '沒有交過剩下的事清單，要你看過再核准。');
   assert.equal(waitsText({ jobs: [{ id: 1, title: 'A' }], until: null, leftovers: null }, TZ), '等「A」做完。');
 });
@@ -488,6 +490,29 @@ test('看 AI 的回覆：討論跟量測、寫文件的字不同，對話提示�
   }
 });
 
+// 後面有看結論那一關的才寫「再停下」：照舊流程走的寫了卻不會停，等於騙人。
+test('看 AI 的回覆：後面還要不要看結論，按鈕旁邊那句寫的不一樣', () => {
+  const j = (track, shows) => ({ progress: { track, at: 1 }, you: { kind: 'first_take', detail: { shows_conclusion: shows } } });
+  assert.equal(takeWords(j('topic', false)).note, '〔談完了〕按兩下才送出；AI 會寫下結論就收掉，要接著談得另開一件。');
+  assert.equal(takeWords(j('topic', true)).note, '〔談完了〕按兩下才送出；AI 會寫下結論，再停下等你看過才收掉。');
+  assert.match(takeWords(j('work', true)).note, /^〔可以〕.*再停下等你看過才收掉。$/);
+});
+
+test('看結論：沒看過寫怎麼看，看過了寫 AI 記下的那句；你說了、AI 沒讀到的話要提醒', () => {
+  const job = (seen) => ({ id: 1024, code: 'C1024', you: { kind: 'conclusion', detail: { n: 2, seen } }, ai: { chat_mode: 'reply' }, buttons: seen ? { B95: { can: true } } : {} });
+  const seen = { at: Date.parse('2026-12-29T14:40:00Z'), said: '可以' };
+  assert.equal(takeWords(job(null)).says, '結論（第 2 版）');
+  assert.match(chatHint(job(null)), /整份重寫、變下一版；要收掉請按〔收掉〕/);
+  const tz = 'Asia/Taipei';
+  assert.deepEqual(conclusionNotes(job(null), [], tz), ['還不能收掉：在編輯器的對話貼「接手 C1024」，AI 會把這份結論給你看；你說可以之後，這裡才有〔收掉〕。']);
+  assert.match(conclusionNotes({ ...job(null), code: null }, [], tz)[0], /「接手 1024」/);
+  assert.deepEqual(conclusionNotes(job(seen), null, tz), ['這一版在編輯器裡給你看過（12/29 22:40，AI 記下你說：「可以」）。〔收掉〕按兩下才送出，要接著談得另開一件。']);
+  const late = '還沒送到：按〔退回重寫〕時一起帶給它；直接按〔收掉〕就不會有 AI 讀到';
+  assert.equal(unreadText(job(seen)), late);
+  const said = (over) => conclusionNotes(job(seen), [{ who: 'you', read: false, settled: false, ...over }], tz).includes(late);
+  assert.deepEqual([said({}), said({ read: true }), said({ settled: true }), said({ who: 'ai' })], [true, false, false, false]);
+});
+
 // 額度那塊與被擋那列的字：同一天只寫時刻、別天加日期；沒見過的原因代號照「沒起 AI」寫，段名不認得照原值。
 test('額度：幾點重算、停到幾點、標籤字', () => {
   const tz = 'Asia/Taipei';
@@ -504,6 +529,8 @@ test('額度：幾點重算、停到幾點、標籤字', () => {
   assert.equal(blockedLabel('queued'), '等前一件');
   assert.equal(blockedLabel('no_age_gate'), '沒起 AI');
   assert.equal(blockedLabel('bad_guard'), '沒起 AI');
+  assert.equal(blockedLabel('bad_handbook'), '沒起 AI');
+  assert.equal(blockedLabel('bad_handbook_part'), '沒起 AI');
   assert.equal(blockedLabel('constructor'), '沒起 AI');
   assert.equal(spanLabel('five_hour'), '5 小時');
   assert.equal(spanLabel('seven_day'), '7 天');
@@ -560,6 +587,14 @@ test('按得到〔合併〕、檢查又是靠這台電腦判過的才寫明', ()
   assert.equal(onlyHere({ buttons: { B24 }, pr: null }), false);
 });
 
+test('這台只查過排版和語法、GitHub 又沒跑：合併卡改說按下去才跑測試；其他情況原句不變', () => {
+  assert.match(NOT_TESTED, /GitHub 沒有跑這一版的測試.*只查過排版和語法.*按〔合併〕後會先在這台跑完測試.*沒過會退回去修/);
+  assert.equal(onlyHereText({ total: 0, left: ['test', 'rust (1)'] }), NOT_TESTED);
+  assert.equal(onlyHereText({ total: 312, left: [] }), ONLY_HERE);
+  assert.equal(onlyHereText({ total: 312 }), ONLY_HERE);
+  assert.equal(onlyHereText(null), ONLY_HERE);
+});
+
 test('合併前「測試」那列：平常一行，有紅的、跳過變多、不穩才多黃字；一個都沒跑到不寫「沒有紅的」', () => {
   const t = (o) => ({ total: 35, red: [], skipped: [], flaky: [], skipped_before: 0, ...o });
   assert.deepEqual(testLines(t()), [['35 個，沒有紅的，沒有跳過', false]]);
@@ -570,6 +605,17 @@ test('合併前「測試」那列：平常一行，有紅的、跳過變多、�
   assert.deepEqual(testLines(t({ total: 0 })), [['一個測試都沒跑到', true]]);
   assert.deepEqual(testLines(t({ total: 2, skipped: ['a', 'b'] })), [['2 個全部跳過，等於沒檢查到', true]]);
   assert.deepEqual(testLines(null), []);
+});
+
+test('合併前「測試」那列：只查排版和語法的那次寫測試在 GitHub 跑，不說一個都沒跑到', () => {
+  const t = (o) => ({ total: 0, red: [], skipped: [], flaky: [], skipped_before: 0, left: ['test'], ...o });
+  assert.match(LEFT_LINE, /這台只查排版和語法；測試在 GitHub 跑/);
+  assert.deepEqual(testLines(t()), [[LEFT_LINE, false]]);
+  assert.deepEqual(testLines(t({ total: 3 })), [['3 個，沒有紅的，沒有跳過', false], [LEFT_LINE, false]]);
+  assert.deepEqual(testLines(t({ left: [] })), [['一個測試都沒跑到', true]]);
+  // 只查語法那次也有紅的（clippy 這類）或不穩的：照列黃字，不被那句蓋掉。
+  assert.deepEqual(testLines(t({ red: ['clippy'] })), [['沒過：clippy', true], [LEFT_LINE, false]]);
+  assert.deepEqual(testLines(t({ flaky: ['排版'] })), [['1 個不穩（第一次沒過，重跑才過）：排版', true], [LEFT_LINE, false]]);
 });
 
 test('合併前「審程式」那列：沒審過、改完沒再審、最後沒過、有別人推的都是黃字；不知道有沒有再改就不寫「沒有再改」', () => {
@@ -909,7 +955,8 @@ test('throughLine：摘要那行寫開著、停下的原因、移出本週要怎
   assert.equal(throughLine(job(null), TZ), null);
   assert.equal(throughLine(job({ at: NOW, stopped: null }), TZ), `開著（${clock(NOW, TZ)} 起）`);
   assert.equal(throughLine(job({ at: NOW, stopped: { why: 'criteria_changed', raw: null } }), TZ), '停下來了：審過之後你改了完成條件');
-  assert.equal(throughLine(job({ at: NOW, stopped: null }, 'paused'), TZ), '開著，移回本週才接著做；要停先移回本週。');
+  assert.equal(throughLine(job({ at: NOW, stopped: null }, 'paused'), TZ), '開著，按〔繼續〕再按〔開始〕才接著做；要停先按〔繼續〕。');
+  assert.equal(throughLine(job({ at: NOW, stopped: null }, 'later'), TZ), '開著，移回本週才接著做；要停先移回本週。');
   // 有話還沒人照做：那幾句就列在上面，這格不再講一次；為了別的停下照寫原因。
   const words = [{ at: NOW, text: '先別合' }];
   const held = (why, kind) => ({ ...job({ at: NOW, stopped: { why, raw: null } }), you: { kind }, words });
@@ -918,6 +965,36 @@ test('throughLine：摘要那行寫開著、停下的原因、移出本週要怎
   // 引用的按鈕名要跟卡上的一樣。
   assert.equal(throughLine(held('not_latest', 'merge'), TZ), '停下來了：PR 上的不是最新那一版，按〔這幾句不用了，合併〕會合進這個舊版。要最新的就按〔退回去修〕，做到好會跟著停');
   assert.match(throughLine(held('not_latest', 'failed'), TZ), /要最新的就按〔送回去修〕，做到好會跟著停$/);
+});
+
+test('還有沒談定的：合併卡寫是哪幾件、怎麼解；〔做到好〕〔檢查過了就自己合〕寫停下的原因', () => {
+  const talking = [{ n: 2, gist: '沒貨的排哪', quote: '我再想想', at: NOW }, { n: 3, gist: '字多大', quote: '字先不要決定', at: NOW }];
+  assert.equal(talkingLine({ id: 7, talking: [] }, NOW, TZ), null);
+  const when = whenLabel(NOW, NOW, TZ);
+  assert.equal(talkingLine({ id: 7, code: 'C1024', talking }, NOW, TZ), `還有 2 件沒談定，先不合：沒貨的排哪（${when}「我再想想」）；字多大（${when}「字先不要決定」）。在編輯器打「接手 C1024」談定它，再回來按。`);
+  // 不開編輯器的走法：引用的按鈕要是這張卡上有的那顆。
+  const at = (more) => talkingLine({ id: 7, code: 'C1024', talking, ...more }, NOW, TZ);
+  assert.match(at({ you: { kind: 'merge' } }), /。在〔對話〕說你的決定、再按〔退回去修〕；或在編輯器打「接手 C1024」談定，再回來按。$/);
+  assert.match(at({ you: { kind: 'failed' }, buttons: { B77: { can: true } } }), /再按〔送回去修〕；或在編輯器打/);
+  const job = (why, raw, more = {}) => ({ place: 'this_week', you: { kind: 'merge' }, through: { at: NOW, stopped: { why, raw } }, ...more });
+  // 還有話沒照做時，先講沒談定的。
+  const words = [{ at: NOW, text: '先別合' }];
+  assert.equal(throughLine(job('still_talking', '沒貨的排哪\n字多大', { words, talking }), TZ), '停下來了：還有 2 件沒談定：沒貨的排哪；字多大');
+  assert.equal(throughLine(job('just_settled', '沒貨的排後面'), TZ), '停下來了：剛談定 1 件，程式可能還沒照著改：沒貨的排後面');
+  const ticked = { you: { kind: 'merge' }, grants: { merge: true }, through: null, words, talking };
+  assert.equal(agreedLine(ticked), '停下來了：還有 2 件沒談定：沒貨的排哪；字多大');
+});
+
+test('AI 讀過、沒有人分過的話：標題、按鈕與停下的原因換字；兩種都有時每句註明，按鈕照舊', () => {
+  const [unread, read] = [{ at: NOW, text: '先別合', read: false }, { at: NOW, text: '我再想想', read: true }];
+  const job = (...words) => ({ place: 'this_week', you: { kind: 'merge' }, grants: { merge: true }, through: null, words });
+  const shown = (j) => { const [title, note] = wordsHead(j); return [title, ...j.words.map(note), settleLabel(j, '合併'), agreedLine(j)]; };
+  assert.deepEqual(shown(job(unread)), ['你說過、還沒有 AI 照做的（1 句）', null, '這幾句不用了，合併', '停下來了：上面那幾句還沒有 AI 照做']);
+  assert.deepEqual(shown(job(read)), ['你說過、沒有人看過談定了沒的（1 句）', null, '這幾句看過了，合併', '停下來了：上面那幾句沒有人看過談定了沒']);
+  assert.deepEqual(shown(job(unread, read)), ['你說過、還沒處理好的（2 句）', null, '（AI 讀過，沒有人看過談定了沒）', '這幾句不用了，合併', '停下來了：上面那幾句還沒有 AI 照做']);
+  assert.equal(settleLabel(job(), '合併'), '合併');
+  const through = { at: NOW, stopped: { why: 'unsorted', raw: null } };
+  assert.equal(throughLine({ ...job(read), through }, TZ), '停下來了：上面那幾句沒有人看過談定了沒');
 });
 
 test('agreedLine：只勾〔檢查過了就自己合〕、停在合併、有話沒照做或改到指定的檔才寫為什麼停', () => {

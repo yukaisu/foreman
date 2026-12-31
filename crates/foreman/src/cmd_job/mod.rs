@@ -13,10 +13,16 @@ pub mod act;
 pub mod args;
 pub mod criteria;
 pub mod discuss;
+pub mod edit;
 pub mod leftover;
 pub mod list;
 pub mod new;
+pub mod restream;
+pub mod said;
+pub mod settled;
 pub mod show;
+pub mod takeover;
+pub mod talk;
 pub mod text;
 
 use crate::cmd_table::say;
@@ -60,6 +66,17 @@ impl Ctx {
         }
     }
 
+    /// 同 `cmd`，換成 `foreman mainline …`。
+    pub fn mainline_cmd(&self, rest: &str) -> String {
+        match &self.db_flag {
+            Some(p) => format!(
+                "foreman mainline {rest} --db {}",
+                shell_word(&p.to_string_lossy())
+            ),
+            None => format!("foreman mainline {rest}"),
+        }
+    }
+
     /// 同 `cmd`，換成 `foreman account …`。
     pub fn account_cmd(&self, rest: &str) -> String {
         match &self.db_flag {
@@ -84,6 +101,10 @@ impl Ctx {
 }
 
 /// `args` 是 `job` 後面的參數。
+#[expect(
+    clippy::too_many_lines,
+    reason = "讀好參數之後，每個子指令一行接到做它的那一支"
+)]
 pub fn run(args: &[OsString], usage: &str) -> u8 {
     let args = match with_ids(args) {
         Ok(args) => args,
@@ -101,6 +122,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Start { db, .. }
         | Cmd::Drop { db, .. }
         | Cmd::Show { db, .. }
+        | Cmd::Takeover { db, .. }
         | Cmd::List { db }
         | Cmd::Approve { db, .. }
         | Cmd::Reject { db, .. }
@@ -112,9 +134,14 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Detach { db, .. }
         | Cmd::Wait { db, .. }
         | Cmd::HoldPlan { db, .. }
+        | Cmd::Edit { db, .. }
+        | Cmd::ConclusionSeen { db, .. }
         | Cmd::Settle { db, .. }
         | Cmd::TakeBack { db, .. }
         | Cmd::Block { db, .. }
+        | Cmd::JobTalk { db, .. }
+        | Cmd::Said { db, .. }
+        | Cmd::Settled { db, .. }
         | Cmd::Blocks { db, .. }
         | Cmd::Discuss { db, .. }
         | Cmd::Criteria { db, .. } => db.clone(),
@@ -132,6 +159,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             job, seen, reason, ..
         } => act::drop(&ctx, job, seen, &reason),
         Cmd::Show { job, .. } => show::run(&ctx, job),
+        Cmd::Takeover { job, .. } => takeover::run(&ctx, job),
         Cmd::List { .. } => list::run(&ctx),
         Cmd::Approve { job, seen, .. } => act::approve(&ctx, job, seen),
         Cmd::Reject {
@@ -181,12 +209,19 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             why,
             ..
         } => act::wait(&ctx, job, seen, Rearrange::Wait { after, not_after }, why),
+        Cmd::Edit { job, cmd, .. } => edit::run(&ctx, job, &cmd),
         Cmd::HoldPlan { job, seen, why, .. } => act::hold_plan(&ctx, job, seen, why),
+        Cmd::ConclusionSeen { job, n, said, .. } => act::conclusion_seen(&ctx, job, n, said),
         Cmd::Settle {
             item, how, said, ..
         } => leftover::settle(&ctx, item, how, said),
         Cmd::TakeBack { item, why, .. } => leftover::take_back(&ctx, item, why),
         Cmd::Block { write, .. } => leftover::block(&ctx, write),
+        Cmd::JobTalk {
+            job, file, seen, ..
+        } => talk::save(&ctx, job, &file, seen),
+        Cmd::Said { job, file, .. } => said::run(&ctx, job, file.as_deref()),
+        Cmd::Settled { job, file, .. } => settled::run(&ctx, job, file.as_deref()),
         Cmd::Blocks { one, .. } => leftover::blocks(&ctx, one),
         Cmd::Discuss { about, .. } => discuss::run(&ctx, about),
         Cmd::Criteria { job, set: None, .. } => criteria::show(&ctx, job),
@@ -332,17 +367,28 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::BadUnder { .. }
         | StoreError::RearrangeRefused { .. }
         | StoreError::LookRefused { .. }
+        | StoreError::BriefRefused { .. }
         | StoreError::LaneRefused(_)
         | StoreError::WaitRefused { .. }
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
         | StoreError::CiOnWeb { .. }
+        | StoreError::ConclusionOnWeb { .. }
+        | StoreError::ConclusionRefused { .. }
         | StoreError::WordsWaiting { .. }
+        | StoreError::Unsorted { .. }
+        | StoreError::StillTalking(_)
         | StoreError::LeftoversOpen { .. }
         | StoreError::NoSuchLeftover(_)
         | StoreError::NoSuchBlock(_)
         | StoreError::LeftoverSettled(_)
         | StoreError::BadLeftover { .. }
+        | StoreError::TalkStale { .. }
+        | StoreError::TalkTooLong { .. }
+        | StoreError::SaidRefused { .. }
+        | StoreError::ChoreRefused { .. }
+        | StoreError::NoMainline { .. }
+        | StoreError::MainlineRefused(_)
         | StoreError::NoSuchPrevent(_)
         | StoreError::PreventStale(_)
         | StoreError::PreventRefused(_)
@@ -372,6 +418,7 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
             "沒有照做：工作 {job} 現在是第 {current} 版，你帶的是第 {seen} 版，你看到的已經是舊的；先 {} 再決定",
             ctx.cmd(&format!("show {job}"))
         ),
+        StoreError::ChoreRefused { .. } => format!("沒有拿掉：{e}"),
         StoreError::NoSuchJob(job) => format!("沒有照做：工作 {job} 不存在"),
         StoreError::Locked { lock_file } => format!(
             "有人在寫這個資料檔，這次沒寫；等它結束再試（鎖檔 {}）",
@@ -390,6 +437,28 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
         StoreError::ProjectNotReady { project, why } => format!(
             "沒有照做：{why}。{}",
             crate::store::probe::next_steps(project, |rest| ctx.project_cmd(rest))
+        ),
+        // 程式自己開的（查專案、改版）沒地方寫主線，只能先對好；`job new` 自己印另一種（`new.rs`）。
+        // 「不分專案」不能對到主線（`mainline set` 不收），只講原因。
+        StoreError::NoMainline {
+            project,
+            given: None,
+            ..
+        } if project != crate::store::NO_PROJECT => format!(
+            "沒有照做：{e}。{}，再下一次",
+            crate::store::mainline_fix(project, |rest| ctx.mainline_cmd(rest))
+        ),
+        // `job new` 自己印、搬舊看板印表時就列在「不搬」：只有同一次搬家算完表、還沒寫進去之前，別的對話剛好改了主線名單
+        // 才走到這裡（之後才改的，碼會對不上、整批不搬）。時間差太窄，刻意不寫測試。
+        StoreError::NoMainline {
+            given: Some(said), ..
+        } => format!(
+            "沒有照做：{e}。先 {} 登記它，或 {} 併進現有的一條，再下一次",
+            ctx.mainline_cmd(&format!("set {}", shell_word(said))),
+            ctx.mainline_cmd(&format!(
+                "set <主線> --old {}",
+                shell_word(&format!("<舊看板代號>={said}"))
+            ))
         ),
         // 認出不是該收的人下的（`who`）：那句話本身就講清楚了，照原樣印，不套「控制程式不收」
         // （指令那頭自己擋的時候根本沒連控制程式）。

@@ -15,7 +15,7 @@
 //! | `fake: files <JSON>` | 結果行一起交的「做了什麼、改了哪些檔」（`FilesSaid` 的長相，例 `{"did":"…","files":[{"path":"a.txt","change":"added"}]}`） | 不交 |
 //! | `fake: criteria <JSON>` | 結果行一起交的完成條件（字串陣列） | 不交 |
 //! | `fake: check <JSON>` | 結果行一起交的逐條結果（`SaidCheck` 的陣列，例 `[{"quote":"…","verdict":"met","evidence":"…"}]`） | 不交 |
-//! | `fake: form <JSON>` | 結果行一起交的文字、短句、示意圖、刪掉的測試、題目（`FormSaid` 的長相，例 `{"texts":[{"kind":"plan","body":"…"}]}`）；內容不合格照樣印，學 AI 交錯。題目要說明卡、這裡沒寫 `summary.card` 時自己補一張合格的，不然每一格都會被請回來改；要演沒交就寫 `"card":{}` | 不交 |
+//! | `fake: form <JSON>` | 結果行一起交的文字、短句、示意圖、刪掉的測試、題目（`FormSaid` 的長相，例 `{"texts":[{"kind":"plan","body":"…"}]}`）；內容不合格照樣印，學 AI 交錯。題目要說明卡、這裡沒寫 `summary.card` 時自己補一張合格的，不然每一格都會被請回來改；要演沒交就寫 `"card":{}`。題目有要分類的話、這裡沒寫 `said_sorted` 時，要分的全部填隨口；要演沒交就寫 `"said_sorted":null` | 不交 |
 //! | `fake: exit <結束碼>` | 最後的結束碼 | 0 |
 //! | `fake: linger <毫秒>` | 輸入被關之後再留多久才結束 | 0 |
 //! | `fake: background <毫秒>` | 開始做事時另開一個活這麼久的背景程式（學 AI 自己開的背景工作），不等它、不收它 | 不開 |
@@ -159,6 +159,10 @@ struct Opts {
     turns: Option<String>,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "假 AI 照腳本從頭演到尾，每個動作的先後就是在學真的那一支"
+)]
 pub fn main(args: &[OsString]) -> u8 {
     if let [first, sock, line] = args
         && first == "raw-ask"
@@ -674,6 +678,23 @@ fn add_prevent(form: &mut Option<serde_json::Value>, text: &str) {
     });
 }
 
+/// 題目請它分類、劇本沒寫怎麼分的：一定要分的每一句都填隨口。
+fn add_sorted(form: &mut Option<serde_json::Value>, text: &str) {
+    let Some((_, asked)) = text.split_once(super::parts::TO_SORT_TITLE) else {
+        return;
+    };
+    // 編號的那幾行接著標題下的一兩行說明；空一行就是下一段。
+    let lines = (asked.lines().skip(1)).take_while(|l| !l.is_empty());
+    let numbers: Vec<usize> = (lines.filter(|l| !l.ends_with(super::parts::MAY_SKIP)))
+        .filter_map(|l| l.split_once(".（")?.0.parse().ok())
+        .collect();
+    let form = form.get_or_insert_with(|| serde_json::json!({}));
+    if let Some(form) = form.as_object_mut().filter(|_| !numbers.is_empty()) {
+        form.entry("said_sorted")
+            .or_insert_with(|| serde_json::json!([{ "words": numbers, "kind": "casual" }]));
+    }
+}
+
 /// 鎖住 `<檔>.lock`，讀 `<檔>.n`（沒有是 0）拿那一段、寫回加一。段用完了一直拿最後一段。
 fn take_turn(path: &Path) -> Result<String, String> {
     if !path.is_absolute() {
@@ -806,6 +827,7 @@ fn parse_lines(text: &str) -> Result<Script, String> {
     {
         add_prevent(&mut script.form, text);
     }
+    add_sorted(&mut script.form, text);
     Ok(script)
 }
 

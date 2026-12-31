@@ -24,15 +24,15 @@ test('後端沒給 wrap_up：不畫；給了空的：兩區都沒東西', () => 
 test('要你的照塊列；AI 在做、時候沒到、晚點提醒、移到暫停的只算不用你的，後端說要你也一樣', () => {
   const jobs = [
     merge(11), at(12), at(13, { state: 'waiting', waits_for: { jobs: [], until: Date.UTC(2027, 0, 15, 1), leftovers: null } }),
-    merge(14, { state: 'snoozed', snooze: { until: null, on_news: true } }), merge(15, { place: 'paused' }),
+    merge(14, { state: 'snoozed', snooze: { until: null, on_news: true } }), merge(15, { place: 'paused' }), merge(16, { place: 'later' }),
   ];
   const mine = [left({ what: '要你' }), became(11, { what: '等合併' })];
-  const rest = [became(12, { you: false }), became(13, { you: false }), became(14), became(15), left({ you: false }), left({ you: false, note: '在排隊' })];
+  const rest = [became(12, { you: false }), became(13, { you: false }), became(14), became(15), became(16), left({ you: false }), left({ you: false, note: '在排隊' })];
   const gone = left({ you: false, live: false, state: 'done' });
   const w = wrapOf(snap(jobs, [block(5, [...mine, ...rest, gone])]));
   assert.deepEqual(what(w.blocks[0].items), ['要你', '等合併']);
   assert.deepEqual([w.count, w.blocks[0].count, [...w.jobs]], [2, 2, [11]]);
-  assert.deepEqual(w.idle.map((x) => idleLine(x, TZ)), ['AI 在做', '等到 1/15 09:00', '有新動靜再說', '你移到「暫停」了，要接著做就拉回本週、再按〔開始〕', 'AI 會自己開始', '在排隊']);
+  assert.deepEqual(w.idle.map((x) => idleLine(x, TZ)), ['AI 在做', '等到 1/15 09:00', '有新動靜再說', '你移到「暫停」了，要接著做就按〔繼續〕、再按〔開始〕', '你移到「以後」了，要接著做就拉回本週、再按〔開始〕', 'AI 會自己開始', '在排隊']);
 });
 
 test('沒有人在做的不寫「AI 在做」：拉回本週還沒按開始、還沒決定哪週做、讀不出來', () => {
@@ -124,4 +124,5 @@ test('收尾：有話還沒人照做的不直接給〔合併〕，要先打開�
   const shown = (j) => buttonsOf({ item: { job: { id: 1 } }, job: j }).map((b) => b[1]);
   assert.deepEqual(shown(job), ['看摘要', '合併']);
   assert.deepEqual(shown({ ...job, words: [{ at: 1, text: '先別合' }] }), ['看摘要再合併']);
+  assert.deepEqual(shown({ ...job, talking: [{ n: 1, gist: '排序', quote: '我再想想', at: 1 }] }), ['看摘要再合併']);
 });

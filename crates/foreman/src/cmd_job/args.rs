@@ -5,6 +5,7 @@
 //! 打錯回一句中文，由呼叫的一方印用法、結束碼 2。
 //! `--not-before` 只在這裡認格式；「+2h」從現在算幾點，由開工作那一段用它的時鐘算。
 
+use super::edit::EditCmd;
 use crate::engine::program::github::issue;
 use crate::store::codes::{self, Code};
 use crate::store::{BlockWrite, JobId, Millis, SettleHow, Words};
@@ -34,6 +35,11 @@ pub enum Cmd {
         db: Option<PathBuf>,
     },
     Show {
+        job: JobId,
+        db: Option<PathBuf>,
+    },
+    /// 編輯器裡的 AI 接手一件工作要讀的全部內容。
+    Takeover {
         job: JobId,
         db: Option<PathBuf>,
     },
@@ -105,6 +111,19 @@ pub enum Cmd {
         why: Option<Words>,
         db: Option<PathBuf>,
     },
+    /// 第 `n` 版結論在編輯器裡給使用者看過了；`said` 還沒擋空白，收不收由資料檔那層判斷。
+    ConclusionSeen {
+        job: JobId,
+        n: i64,
+        said: String,
+        db: Option<PathBuf>,
+    },
+    /// 換掉目標、說明；沒給 `--seen` 只看。
+    Edit {
+        job: JobId,
+        cmd: EditCmd,
+        db: Option<PathBuf>,
+    },
     Give {
         job: JobId,
         seen: i64,
@@ -129,6 +148,29 @@ pub enum Cmd {
     /// 把一件剩下的事拿出來，或記下一塊談到哪。
     Block {
         write: BlockWrite,
+        db: Option<PathBuf>,
+    },
+    /// 存一件工作在編輯器裡談到哪。
+    JobTalk {
+        job: JobId,
+        /// 還沒讀。
+        file: PathBuf,
+        /// 看過第幾份；還沒有人存過是 0。
+        seen: i64,
+        db: Option<PathBuf>,
+    },
+    /// 使用者對這件說過的話：看分好的與還沒分的；`file` 有值是照那份檔分類。
+    Said {
+        job: JobId,
+        /// 還沒讀。
+        file: Option<PathBuf>,
+        db: Option<PathBuf>,
+    },
+    /// 這件談定的事各去了哪裡；`file` 有值是照那份檔交代。
+    Settled {
+        job: JobId,
+        /// 還沒讀。
+        file: Option<PathBuf>,
         db: Option<PathBuf>,
     },
     /// 首頁〔帶我討論〕〔討論結果〕複製的那句。
@@ -256,8 +298,14 @@ struct Raw {
     drop: Option<String>,
     job: Option<String>,
     said: Option<String>,
-    /// `--set` 的檔路徑，原樣留著（不一定是 UTF-8）。
+    n: Option<String>,
+    /// `--set`、`--note-file`、`--file` 的檔路徑，原樣留著（不一定是 UTF-8）。
     set: Option<OsString>,
+    note_file: Option<OsString>,
+    file: Option<OsString>,
+    purpose_file: Option<OsString>,
+    about_file: Option<OsString>,
+    clash_file: Option<OsString>,
     under: Option<String>,
     given: Vec<String>,
     after: Vec<String>,
@@ -267,10 +315,10 @@ struct Raw {
 }
 
 /// 不接值的旗標。
-const SWITCHES: [&str; 4] = ["--now", "--trial", "--no-issue", "--off"];
+pub const SWITCHES: [&str; 4] = ["--now", "--trial", "--no-issue", "--off"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 29] = [
+const FLAGS: [&str; 35] = [
     "--db",
     "--project",
     "--title",
@@ -279,6 +327,11 @@ const FLAGS: [&str; 29] = [
     "--stream",
     "--reason",
     "--note",
+    "--note-file",
+    "--file",
+    "--purpose-file",
+    "--about-file",
+    "--clash-file",
     "--moved-from",
     "--after",
     "--not-after",
@@ -299,10 +352,15 @@ const FLAGS: [&str; 29] = [
     "--drop",
     "--job",
     "--said",
+    "--n",
     "--under",
 ];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "每個子指令一段，收哪些旗標、怎麼轉成要求寫在一起才對得上"
+)]
 pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
     let mut raw = read_flags(args)?;
     if raw.positional.is_empty() {
@@ -336,14 +394,25 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "retry" => &["--db", "--seen", "--send-back"],
         "reject" => &["--db", "--seen", "--note"],
         "drop" => &["--db", "--seen", "--reason"],
-        "show" | "list" | "split" | "blocks" => &["--db"],
-        "talk" => &["--db", "--note"],
+        "show" | "takeover" | "list" | "split" | "blocks" => &["--db"],
+        "talk" => &["--db", "--note", "--job", "--note-file", "--seen"],
+        "said" | "settled" => &["--db", "--file"],
         "discuss" => &["--db", "--job"],
         "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
         "switch-back" | "detach" => &["--db", "--seen", "--why"],
         "attach" => &["--db", "--under", "--seen", "--why"],
         "wait" => &["--db", "--seen", "--after", "--not-after", "--why"],
         "hold-plan" => &["--db", "--seen", "--why", "--off"],
+        "edit" => &[
+            "--db",
+            "--purpose-file",
+            "--about-file",
+            "--clash-file",
+            "--stream",
+            "--why",
+            "--seen",
+        ],
+        "conclusion-seen" => &["--db", "--n", "--said"],
         "criteria" => &["--db", "--set", "--why", "--seen"],
         "settle" => &["--db", "--done", "--drop", "--job", "--said"],
         "take-back" => &["--db", "--why"],
@@ -509,6 +578,66 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 db: raw.db.map(PathBuf::from),
             })
         }
+        "conclusion-seen" => {
+            let [job] = take(raw.positional, "job conclusion-seen 後面要接工作編號")?;
+            let n = (raw.n).ok_or("job conclusion-seen 要給 --n <給他看的是第幾版>")?;
+            let said = (raw.said).ok_or("job conclusion-seen 要給 --said <他看完說的那句>")?;
+            let nth = n.parse::<i64>().ok().filter(|n| *n > 0);
+            Ok(Cmd::ConclusionSeen {
+                job: job_id(&job)?,
+                n: nth.ok_or(format!("--n 要是正整數（第幾版），收到「{n}」"))?,
+                said,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "edit" => {
+            let [job] = take(raw.positional, "job edit 後面要接工作編號")?;
+            let files = [&raw.purpose_file, &raw.about_file, &raw.clash_file];
+            let stream = match raw.stream.as_deref() {
+                // 一起給時一樣改了、一樣被擋，會變成改了一半。
+                Some(_) if files.iter().any(|f| f.is_some()) => {
+                    return Err(
+                        "job edit 的 --stream 要單獨下，不跟 --purpose-file、--about-file、--clash-file 一起給"
+                            .to_string(),
+                    );
+                }
+                // 登記過主線之後本來就不能改成空的；沒登記時也沒有要拿掉的理由。
+                Some(said) => Some(Words::new(said).ok_or("job edit 的 --stream 不能是空白")?),
+                None if raw.purpose_file.is_none() && raw.about_file.is_none() => {
+                    return Err(
+                        "job edit 要給 --purpose-file <寫著新目標的檔> 或 --about-file <寫著新說明的檔>，至少一個；改主線給 --stream <主線>"
+                            .to_string(),
+                    );
+                }
+                None => None,
+            };
+            let write = match raw.seen {
+                // 只看時多給的當打錯：帶的人以為改了。
+                None if raw.why.is_some() || raw.clash_file.is_some() => {
+                    return Err(
+                        "job edit 要改才給 --why、--clash-file，而且要跟 --seen <你看到的版本號> 一起給"
+                            .to_string(),
+                    );
+                }
+                None => None,
+                Some(n) => {
+                    let why = (raw.why.as_deref().and_then(Words::new))
+                        .ok_or("job edit 給了 --seen 就要給 --why <他為什麼要改>，不能是空白")?;
+                    Some((seen(Some(n), "job edit")?, why))
+                }
+            };
+            Ok(Cmd::Edit {
+                job: job_id(&job)?,
+                cmd: EditCmd {
+                    purpose: raw.purpose_file.map(PathBuf::from),
+                    about: raw.about_file.map(PathBuf::from),
+                    clash: raw.clash_file.map(PathBuf::from),
+                    stream,
+                    write,
+                },
+                db: raw.db.map(PathBuf::from),
+            })
+        }
         "switch" | "switch-back" | "attach" | "detach" | "wait" => {
             let what = format!("job {sub}");
             let [job] = take(raw.positional, &format!("{what} 後面要接工作編號"))?;
@@ -615,8 +744,12 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 db: raw.db.map(PathBuf::from),
             })
         }
+        "talk" if raw.job.is_some() => job_talk(raw),
         "talk" => {
-            let [block] = take(raw.positional, "job talk 後面要接塊號")?;
+            let [block] = take(raw.positional, "job talk 後面要接塊號，或 --job <工作編號>")?;
+            if raw.note_file.is_some() || raw.seen.is_some() {
+                return Err("--note-file、--seen 要跟 --job <工作編號> 一起給".to_string());
+            }
             Ok(Cmd::Block {
                 write: BlockWrite::Talk {
                     block: block_id(&block)?,
@@ -689,8 +822,48 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 db: raw.db.map(PathBuf::from),
             })
         }
+        "said" => {
+            let [job] = take(raw.positional, "job said 後面要接工作編號")?;
+            Ok(Cmd::Said {
+                job: job_id(&job)?,
+                file: raw.file.map(PathBuf::from),
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "settled" => {
+            let [job] = take(raw.positional, "job settled 後面要接工作編號")?;
+            Ok(Cmd::Settled {
+                job: job_id(&job)?,
+                file: raw.file.map(PathBuf::from),
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "takeover" => {
+            let [job] = take(raw.positional, "job takeover 後面要接工作編號")?;
+            Ok(Cmd::Takeover {
+                job: job_id(&job)?,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
         other => Err(format!("job 底下沒有「{other}」這個指令")),
     }
+}
+
+/// `job talk --job <編號> --note-file <檔> --seen <看過第幾份>`。
+fn job_talk(raw: Raw) -> Result<Cmd, String> {
+    if !raw.positional.is_empty() || raw.note.is_some() {
+        return Err("job talk 的 <塊號> --note 與 --job --note-file 是兩種寫法，選一種".into());
+    }
+    let need = "job talk --job 要給 --seen <看過第幾份>（job takeover 印的那行填好了，沒存過是 0）";
+    let seen = raw.seen.ok_or(need)?;
+    let ok = seen.parse::<i64>().ok().filter(|n| *n >= 0);
+    Ok(Cmd::JobTalk {
+        job: job_id(&raw.job.unwrap_or_default().into())?,
+        file: (raw.note_file.map(PathBuf::from))
+            .ok_or("job talk --job 要給 --note-file <寫著談到哪的檔>")?,
+        seen: ok.ok_or(format!("--seen 要是 0 或正整數，收到「{seen}」"))?,
+        db: raw.db.map(PathBuf::from),
+    })
 }
 
 /// 第一個參數不是工作編號的指令：後面不接東西，或接的是步驟表、件號、塊號，長得像編號也不換。
@@ -811,7 +984,13 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--drop" => once(&mut raw.drop, lossy()).ok_or_else(twice)?,
             "--job" => once(&mut raw.job, lossy()).ok_or_else(twice)?,
             "--said" => once(&mut raw.said, lossy()).ok_or_else(twice)?,
+            "--n" => once(&mut raw.n, lossy()).ok_or_else(twice)?,
             "--set" => once(&mut raw.set, value.clone()).ok_or_else(twice)?,
+            "--file" => once(&mut raw.file, value.clone()).ok_or_else(twice)?,
+            "--note-file" => once(&mut raw.note_file, value.clone()).ok_or_else(twice)?,
+            "--purpose-file" => once(&mut raw.purpose_file, value.clone()).ok_or_else(twice)?,
+            "--about-file" => once(&mut raw.about_file, value.clone()).ok_or_else(twice)?,
+            "--clash-file" => once(&mut raw.clash_file, value.clone()).ok_or_else(twice)?,
             "--given" => raw.given.push(lossy()),
             "--after" => raw.after.push(lossy()),
             "--not-after" => raw.not_after.push(lossy()),

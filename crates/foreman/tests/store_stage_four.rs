@@ -458,7 +458,7 @@ fn program_alerts_refuse_blank_keep_since_and_reopen_as_new() {
     assert_eq!(h.alert(set("甲")), Ok(false), "一樣的不算變");
     assert_eq!(h.alert(set("乙")), Ok(true));
     assert_eq!(h.alert(clear.clone()), Ok(true));
-    assert_eq!(h.alert(clear.clone()), Ok(false), "沒開著的收不到");
+    assert_eq!(h.alert(clear), Ok(false), "沒開著的收不到");
     assert_eq!(h.alert(set("丙")), Ok(true));
     drop(h);
     drop(w);

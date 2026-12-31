@@ -17,12 +17,15 @@
 //! 網頁那件寫出來（README「程式格子重試時」）。拿掉寫檔那段 `tests/github_retry_note.rs` 會紅。
 
 pub mod body;
+pub mod ci_log;
 pub mod issue;
+mod left;
 mod local_pass;
 pub mod merge;
 pub mod merge_message;
 mod no_ci;
 mod no_machine;
+mod only_checks;
 pub mod open_pr;
 pub mod others;
 pub mod push;
@@ -54,8 +57,7 @@ use trouble::Kind;
 /// 四個動作的名字（動作名單正本在 `foreman_core::actions`）。
 pub const PUSH_BRANCH: &str = "push-branch";
 pub const OPEN_PR: &str = "open-pr";
-pub const WAIT_CI: &str = "wait-ci";
-pub const MERGE: &str = "merge";
+pub use foreman_core::table::{MERGE, WAIT_CI};
 pub const ACTIONS: &[&str] = &[PUSH_BRANCH, OPEN_PR, WAIT_CI, MERGE];
 
 /// 合併那格因為沒有你按〔合併〕的紀錄停下時，原因開頭的幾個字：`merge` 寫、網頁按鈕表（`web/press/table.rs`）
@@ -69,7 +71,7 @@ pub const NOT_PRESSED: &str = "沒有你在網頁按〔合併〕的紀錄";
 pub fn needs_merge_press(status: &Status, table: Option<&Table>, pr: Option<&str>) -> bool {
     let Status::WaitingYou {
         step,
-        why: Why::Broken { reason },
+        why: Why::Broken { reason, .. },
         ..
     } = status
     else {
@@ -309,6 +311,7 @@ pub(crate) fn need(order: &ProgramOrder) -> Result<Ctx<'_>, ProgramOutcome> {
 pub(crate) fn broken(reason: impl Into<String>) -> ProgramOutcome {
     ProgramOutcome::Broken {
         reason: reason.into(),
+        doubt: None,
     }
 }
 

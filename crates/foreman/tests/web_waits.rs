@@ -67,6 +67,37 @@ impl T {
         press::once(&self.db, &self.w.handle(), &all, self.now.get()).0
     }
 
+    /// AI 做到一半問了一題，停著等你答。
+    fn asking(&self) -> JobId {
+        let h = self.w.handle();
+        let job = h.open_job(started(AI1, "問一題")).unwrap();
+        let option = |key: &str| SaidOption {
+            key: key.to_string(),
+            text: key.to_string(),
+            outcome: "照做".to_string(),
+            recommended: key == "a",
+            goes: None,
+        };
+        let q = SaidQuestion {
+            text: "用哪一種？".to_string(),
+            context: None,
+            options: vec![option("a"), option("b")],
+            default: "a".to_string(),
+            due_hours: 24,
+            undoable: true,
+        };
+        let said = Said::Gave(Gave {
+            questions: vec![q],
+            ..Gave::default()
+        });
+        h.apply(Act {
+            said: Some(said),
+            ..Act::new(job, Event::Asked { run: 1, count: 1 }, Actor::Program)
+        })
+        .unwrap();
+        job
+    }
+
     fn wait(&self, job: JobId, kind: &str, what: Value, until: Value, on: Value) -> Value {
         let input = json!({"kind": kind, "what": what, "until": until, "job": on});
         self.press("B87", "wait_set", Some(job), input)
@@ -129,7 +160,7 @@ fn a_job_at_a_gate_shows_what_it_waits_for_and_comes_back() {
         (
             "job",
             none.clone(),
-            none.clone(),
+            none,
             json!(other),
             named.clone(),
             json!({"jobs": [named], "until": null, "leftovers": null}),
@@ -165,38 +196,39 @@ fn a_job_at_a_gate_shows_what_it_waits_for_and_comes_back() {
 #[test]
 fn a_question_that_waits_is_not_shown_as_needing_you() {
     let t = T::new("web_waits_question");
-    let h = t.w.handle();
-    let job = h.open_job(started(AI1, "問一題")).unwrap();
-    let option = |key: &str| SaidOption {
-        key: key.to_string(),
-        text: key.to_string(),
-        outcome: "照做".to_string(),
-        recommended: key == "a",
-        goes: None,
-    };
-    let q = SaidQuestion {
-        text: "用哪一種？".to_string(),
-        context: None,
-        options: vec![option("a"), option("b")],
-        default: "a".to_string(),
-        due_hours: 24,
-        undoable: true,
-    };
-    let said = Said::Gave(Gave {
-        questions: vec![q],
-        ..Gave::default()
-    });
-    h.apply(Act {
-        said: Some(said),
-        ..Act::new(job, Event::Asked { run: 1, count: 1 }, Actor::Program)
-    })
-    .unwrap();
+    let job = t.asking();
     assert!(can(&t.job(job), "B12"));
     t.wait(job, "notice", json!("想清楚"), Value::Null, Value::Null);
     let j = t.job(job);
     assert_eq!(j["place"], "this_week");
     assert_eq!((&j["state"], &j["you"]), (&json!("waiting"), &Value::Null));
     assert!(j["buttons"]["B12"].is_null() && can(&j, "B88"));
+}
+
+/// 停在答題時按〔暫停〕：那題不留；移回本週按〔開始〕，AI 從那一步重新跑一次，不會停在舊的那題。
+#[test]
+fn pausing_at_a_question_drops_it_and_the_step_runs_again() {
+    let t = T::new("web_waits_pause_question");
+    let job = t.asking();
+    assert!(can(&t.job(job), "B22"));
+    let back = t.press("B22", "place_pause", Some(job), Value::Null);
+    assert_eq!(back["ok"], true, "{back}");
+    let j = &back["job"];
+    assert_eq!((&j["place"], &j["you"]), (&json!("paused"), &Value::Null));
+    assert!(j["buttons"]["B12"].is_null() && can(j, "B38"), "{j}");
+    let back = t.press("B38", "place_this_week", Some(job), Value::Null);
+    assert_eq!(back["ok"], true, "{back}");
+    assert_eq!(back["job"]["you"], Value::Null, "舊的那題不會回來");
+    let back = t.press("B33", "job_start", Some(job), Value::Null);
+    assert_eq!(back["ok"], true, "{back}");
+    let row = readable(Reader::open(&t.db).unwrap().job(job).unwrap().unwrap()).row;
+    let entered: Vec<_> = row.job.entries.keys().copied().collect();
+    assert_eq!(
+        (row.job.last_run, entered),
+        (2, vec![0]),
+        "同一步、第二次執行"
+    );
+    assert_eq!(back["job"]["state"], "working", "{back}");
 }
 
 /// 不收的原因照寫給人看，前面不加「照步驟表算出來做不了」（`told`）；沒選日期、沒選哪件也是。
