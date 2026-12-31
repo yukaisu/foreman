@@ -109,6 +109,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     // 送出去不等於畫好了：電腦忙時頁面晚一點才收到，只等固定的時間會讀到舊畫面。等不到就照讀，由後面比的那句報。
     // 上限只防卡死，平常不到 1 秒；要比 hold.js 按住時的保險短，不然按住時該不該重畫會跟保險補畫的混在一起。
     if (box.homes !== n) await page.waitForFunction((nth) => window.__drawn >= nth, box.homes, { timeout: LONGEST_MS / 2 }).catch(() => {});
+    // 故意斷線時沒有新的一包可等：等頁面自己寫出「連不上」。
+    if (box.down) await page.waitForFunction(() => document.querySelector('#sys')?.textContent.includes('連不上'), null, { timeout: LONGEST_MS / 2 }).catch(() => {});
     await page.waitForTimeout(150);
   };
   const finish = async ({ page, consoleErrors }, r) => {
@@ -438,7 +440,6 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     p.consoleErrors.length = 0;
     box.down = true;
     await changed(page, box);
-    await page.waitForTimeout(300);
     ok((await text('#sys'))?.includes('連不上') && (await shown()) === want.open.length, '連不上時卡片該還在、頁尾寫連不上');
     p.consoleErrors.length = 0; // 故意斷線，瀏覽器自己會印一行
     await finish(p, r);
