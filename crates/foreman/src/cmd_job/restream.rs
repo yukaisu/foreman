@@ -37,6 +37,14 @@ pub fn run(ctx: &Ctx, job: JobId, to: &Words, write: Option<&(i64, Words)>) -> u
         look(ctx, &now, to, will.as_deref());
         return 0;
     };
+    // 寫舊名字等於現在那條時，跟只看那次講同一句，不印通用的「狀態不收」。
+    if will == now.stream {
+        say(&format!(
+            "沒有照做：工作 {} 的主線本來就是這條，不用改。",
+            now.name
+        ));
+        return 1;
+    }
     let mut act = EditAct::new(
         job,
         Edit::Stream(Some(to.clone())),

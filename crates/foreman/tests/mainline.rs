@@ -7,7 +7,7 @@
 mod store_common;
 
 use foreman::store::read::Reader;
-use foreman::store::{Actor, MainlineDone, MainlineSet, NewJob, StoreError, Words};
+use foreman::store::{Actor, Changed, MainlineDone, MainlineSet, NewJob, StoreError, Words};
 use foreman_core::decide::Note;
 use store_common::{drop_job, dump, new_job, open_writer, temp_dir};
 
@@ -220,7 +220,19 @@ fn registering_fills_blank_and_old_named_jobs_once() {
         &["書店"],
         &[("P1", "舊書店主線"), ("P2", "書店主線")],
     );
+    let rx = h.subscribe().unwrap();
     let done = h.set_mainline(act.clone()).unwrap();
+    // 補上的每一件發一則「資料變了」，開著的畫面才知道版本號變了。
+    let told: Vec<Changed> = (rx.try_iter())
+        .filter(|c| matches!(c, Changed::Job { .. }))
+        .collect();
+    let want: Vec<Changed> = (done.filled.iter())
+        .map(|f| Changed::Job {
+            job: f.job,
+            version: f.version,
+        })
+        .collect();
+    assert_eq!(told, want);
     let filled: Vec<_> = done.filled.iter().map(|f| f.job).collect();
     assert_eq!(filled, [blank, old_label, old_code, dropped]);
     assert_eq!(
@@ -260,4 +272,25 @@ fn registering_fills_blank_and_old_named_jobs_once() {
         [broken]
     );
     assert_eq!(dump(&db), snap);
+}
+
+/// 補舊的時遇到存的狀態壞掉以外的錯（這裡用觸發器擋下其中一件的寫入）：整筆不收，主線沒登記、其他件也沒補。
+#[test]
+fn a_failure_while_filling_keeps_nothing() {
+    let dir = temp_dir("mainline-fill-fail");
+    let db = dir.join("foreman.db");
+    let writer = open_writer(&dir);
+    let h = writer.handle();
+    h.open_job(new_job("先開的")).unwrap();
+    let stuck = h.open_job(new_job("寫不進去")).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let sql = format!(
+        "CREATE TRIGGER stuck BEFORE UPDATE OF stream ON jobs WHEN NEW.id = {stuck} \
+         BEGIN SELECT RAISE(ABORT, '寫不進去'); END"
+    );
+    conn.execute(&sql, []).unwrap();
+    let before = dump(&db);
+    let got = h.set_mainline(line("甲線", &["foreman"], &[]));
+    assert!(matches!(got, Err(StoreError::Db(_))), "{got:?}");
+    assert_eq!(dump(&db), before);
 }

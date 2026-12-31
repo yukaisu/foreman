@@ -2,7 +2,7 @@
 //! 照舊目標寫的要不要重寫、請使用者按哪一顆、正在做的 AI 讀的是哪一份。
 //!
 //! 邊界：資料檔、指令是真的；沒有工人、沒有控制程式。要寫的都跑在副本上，這邊還占著寫入的鎖。
-//! 保護不到：AI 照著談得順不順、清單寫得對不對。收不收的每一種在 `store_brief.rs`。
+//! 保護不到：AI 照著談得順不順、清單寫得對不對。換目標、說明收不收的每一種在 `store_brief.rs`，改主線的在 `store_edit.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -510,6 +510,26 @@ fn the_mainline_can_be_changed_and_a_wrong_name_lists_the_real_ones() {
     let show = String::from_utf8(show.stdout).unwrap();
     let want = "編輯器裡的 AI 改的：主線從「工具與流程」改成「書店線」，原因：「他說這件算書店的」";
     assert!(show.contains(want), "{show}");
+
+    // 改成現在那條（寫舊名字也一樣）：只看、要寫都說不用改，要寫的結束碼 1、什麼都沒寫。
+    let before = dump(&s.db);
+    let v = (v + 1).to_string();
+    let (code, said) = s.run(&s.db, "editor", &[&id, "--stream", "書店線"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("主線本來就是這條，不用改"), "{said}");
+    let write = [
+        &*id,
+        "--stream",
+        "書店線",
+        "--seen",
+        &v,
+        "--why",
+        "再改一次",
+    ];
+    let (code, said) = s.run(&s.db, "editor", &write);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("主線本來就是這條，不用改"), "{said}");
+    assert_eq!(dump(&s.db), before);
 }
 
 fn said_of(s: &Site, id: &str) -> String {

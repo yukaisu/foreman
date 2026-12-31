@@ -74,7 +74,7 @@ const TESTS = {
   cli_discuss: ['README.md', `${SRC}cmd_job/`, `${SRC}store/leftovers`, 'tables/code-change.toml', 'tables/small-fix.toml', `${SRC}cli.rs`],
   cli_help: [`${SRC}cli.rs`, `${SRC}cmd_job/args.rs`, 'examples/tables/demo-gates.toml'],
   cli_job: [
-    `${SRC}taipei.rs`, 'README.md', `${CORE}card.rs`, `${SRC}cli.rs`, `${SRC}cmd_job/`, `${SRC}cmd_mainline.rs`, `${SRC}engine/program/github/mod.rs`, `${SRC}store/denials.rs`, `${SRC}store/helpers.rs`,
+    `${SRC}taipei.rs`, 'README.md', `${CORE}card.rs`, `${SRC}cli.rs`, `${SRC}cmd_job/`, `${SRC}cmd_mainline.rs`, `${SRC}store/mainline.rs`, `${SRC}engine/program/github/mod.rs`, `${SRC}store/denials.rs`, `${SRC}store/helpers.rs`,
     `${SRC}store/schema.rs`, `${SRC}worker/account_switch.rs`, 'examples/tables/code-change.toml', 'examples/tables/demo-gates.toml', 'examples/tables/next/demo-gates.toml',
     'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml',
   ],
