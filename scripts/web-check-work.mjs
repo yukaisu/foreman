@@ -217,7 +217,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.locator('#main [data-id]').first().click();
     await page.waitForTimeout(400);
     for (const f of await page.evaluate(layoutFaults)) r.bad.push(`長字 寬 ${width} 開著說明：${f}`);
-    if ((await page.locator('#main .leadbar .lead').count()) !== 12) r.bad.push(`長字 寬 ${width}：指揮線那排該有 12 格`);
+    if ((await page.locator('#main .leadbar .lead').count()) < 12) r.bad.push(`長字 寬 ${width}：指揮線那排該至少有塞進去的 12 格`);
     await finish(p, r);
     return r;
   }
@@ -710,7 +710,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       try { await go(at, p); } catch (e) { r.bad.push(`按鈕：走到一半停下：${String(e?.message ?? e).split('\n').slice(0, 3).join(' ')}`); }
       await finish(p, r);
     };
-    const [N, E] = [want.need.length, want.ended.length];
+    const [N, E] = [want.need.length + want.needLeads.length, want.ended.length];
 
     // 選一個：字跟著去向、資料更新後選到的還在、送出後倒數與〔復原〕、選「不做」就移到已結束、從兩個地方重新開啟。
     const goes = (s) => { const j = s.jobs.find((x) => x.id === 413); j.held = []; const q = j.you.detail.questions[0]; q.options = [{ ...q.options[0], text: '延後', goes: { to: 'outside', what: '設備到貨' } }, { ...q.options[1], text: '開始' }, { key: 'c', text: '不做', outcome: '維持現狀', recommended: false, goes: { to: 'end' } }]; j.you.detail.questions = [q]; };
