@@ -97,6 +97,9 @@ fn note_kind(n: &Note) -> &'static str {
         Note::WakeResumed { .. } => "wake_resumed",
         Note::WakeDone { .. } => "wake_done",
         Note::WakeFailed { .. } => "wake_failed",
+        Note::TakenToEditor { .. } => "taken_to_editor",
+        Note::HandedBack { .. } => "handed_back",
+        Note::EditorDropped { .. } => "editor_dropped",
     }
 }
 
@@ -476,6 +479,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             Note::Granted {
                 what: "plan".into(),
                 on: true,
+                label: None,
             },
             "勾了〔計畫審過就直接做〕",
         ),
@@ -559,8 +563,23 @@ fn every_history_note_reads_as_a_chinese_line() {
             },
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
+        (
+            Note::TakenToEditor { step: 1 },
+            "第 2 格 extra-check 拿到編輯器改",
+        ),
+        (
+            Note::HandedBack {
+                step: 1,
+                note: "按鈕字\n改短".into(),
+            },
+            "第 2 格 extra-check 從編輯器交還，編輯器的 AI 記的改了什麼：按鈕字 改短",
+        ),
+        (
+            Note::EditorDropped { step: 1 },
+            "第 2 格 extra-check 在編輯器說不改了",
+        ),
     ];
-    covers(&samples, note_kind, 53);
+    covers(&samples, note_kind, 56);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -633,6 +652,7 @@ fn every_history_note_reads_as_a_chinese_line() {
     let through = |on| Note::Granted {
         what: "through".into(),
         on,
+        label: None,
     };
     assert_eq!(text::note(&through(true), &steps), "按了〔做到好〕");
     assert_eq!(text::note(&through(false), &steps), "〔做到好〕停了");

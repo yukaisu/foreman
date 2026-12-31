@@ -226,7 +226,11 @@ fn press(note: &Note) -> Press {
         | Note::EditorPicked { .. }
         | Note::CriteriaDraftEdited { .. }
         | Note::Asked { .. }
-        | Note::Answered { .. } => Press::No,
+        | Note::Answered { .. }
+        // 拿到編輯器改、交還、不改了：你自己想改的，跟排到哪週一樣不算要你按。
+        | Note::TakenToEditor { .. }
+        | Note::HandedBack { .. }
+        | Note::EditorDropped { .. } => Press::No,
     }
 }
 
@@ -353,7 +357,9 @@ pub fn count(
                 | Note::Rejected { .. }
                 | Note::FactGiven { .. }
                 | Note::WaitsChanged { .. }
-                | Note::Halted { .. } => (now, left) = (None, true),
+                | Note::Halted { .. }
+                // 交還：離開了原本停的地方，從寫程式或取回那格接著走。
+                | Note::HandedBack { .. } => (now, left) = (None, true),
                 _ => {}
             }
         }
