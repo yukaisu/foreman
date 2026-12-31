@@ -196,12 +196,8 @@ fn a_person_is_answered_after_the_disk() {
             let (h, seen) = (h.clone(), version(db, job));
             Box::new(move |by| {
                 let edit = Edit::Title(words("新標題"));
-                h.edit_job(EditAct {
-                    job,
-                    edit,
-                    actor: actor(by, seen),
-                })
-                .map(drop)
+                h.edit_job(EditAct::new(job, edit, actor(by, seen)))
+                    .map(drop)
             })
         }),
         ("換版", |h, db, n| {

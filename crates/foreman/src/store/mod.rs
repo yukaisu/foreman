@@ -131,12 +131,23 @@ pub struct MainlineSet {
     pub olds: Vec<(Words, Words)>,
 }
 
-/// 登記好之後：是不是新的一條、哪些專案從哪條改過來、哪些專案名沒登記過也沒有工作用過。
+/// 登記好之後：是不是新的一條、哪些專案從哪條改過來、哪些專案名沒登記過也沒有工作用過、
+/// 這一刻補上主線的工作、存的狀態讀不出來沒補的工作（工作, 代號）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MainlineDone {
     pub new: bool,
     pub moved: Vec<(String, String)>,
     pub unheard: Vec<String>,
+    pub filled: Vec<Filled>,
+    pub skipped: Vec<(JobId, Option<String>)>,
+}
+
+/// 登記主線時補上主線的一件：代號給人看，版本號給開著的畫面知道它變了。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Filled {
+    pub job: JobId,
+    pub code: Option<String>,
+    pub version: i64,
 }
 
 /// 一條主線與它在舊看板上的（代號, 原本的名字）。
@@ -732,12 +743,28 @@ pub enum Edit {
     Type(String),
 }
 
-/// 一次「改這件工作的標題、主線或類型」。
+/// 一次「改這件工作的標題、主線或類型」。`why`、`editor` 只有改主線時記進歷史（使用者為什麼要改、
+/// 是不是編輯器裡的 AI 下的）；`editor` 由收的一方認，不信送來的。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditAct {
     pub job: JobId,
     pub edit: Edit,
     pub actor: Actor,
+    pub why: Option<Words>,
+    pub editor: bool,
+}
+
+impl EditAct {
+    /// 沒有原因、不是編輯器下的。
+    pub fn new(job: JobId, edit: Edit, actor: Actor) -> EditAct {
+        EditAct {
+            job,
+            edit,
+            actor,
+            why: None,
+            editor: false,
+        }
+    }
 }
 
 /// 發布一份步驟表：成為現行版，或帶 `trial` 成為試用版。表名從凍結內容讀回的表拿，不另給。

@@ -17,6 +17,7 @@ pub mod edit;
 pub mod leftover;
 pub mod list;
 pub mod new;
+pub mod restream;
 pub mod said;
 pub mod settled;
 pub mod show;

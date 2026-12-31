@@ -879,6 +879,7 @@ fn the_control_program_side_refuses_bad_lines_and_keeps_going() {
     let title = Ask::Edit {
         job: 2,
         edit: Edit::Title(words("新標題")),
+        why: None,
         seen: 1,
     };
     assert_eq!(ok(send_ask(&sock, title)).version, 2);

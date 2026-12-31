@@ -666,7 +666,7 @@ fn undo_takes_back_only_what_nobody_touched() {
         let edit = Edit::Title(Words::new("換了").unwrap());
         let actor = Actor::Web { seen: 2 };
         let job = id("T951");
-        w.handle().edit_job(EditAct { job, edit, actor }).unwrap();
+        w.handle().edit_job(EditAct::new(job, edit, actor)).unwrap();
         let say = MarkAct::Say {
             job: id("T952"),
             text: "先等等".to_string(),
@@ -947,7 +947,7 @@ fn a_change_from_the_command_line_counts_as_touched() {
     for (job, seen) in [(1, 2), (3, 1)] {
         let edit = Edit::Title(Words::new("換了").unwrap());
         let actor = Actor::Cli { seen };
-        s.with(|w| w.handle().edit_job(EditAct { job, edit, actor }).unwrap());
+        s.with(|w| w.handle().edit_job(EditAct::new(job, edit, actor)).unwrap());
     }
     // 使用者自己開的在等會被退掉的那件，也要說。
     let topic = s.dir.join("t/topic.toml");

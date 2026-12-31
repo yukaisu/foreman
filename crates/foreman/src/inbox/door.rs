@@ -211,15 +211,16 @@ impl Door {
         }
     }
 
-    pub fn edit_job(&self, act: EditAct) -> Result<Applied, StoreError> {
+    pub fn edit_job(&self, mut act: EditAct) -> Result<Applied, StoreError> {
         let seen = act.actor.seen();
         let job = act.job;
         let ask = Ask::Edit {
             job,
             edit: act.edit.clone(),
+            why: act.why.clone(),
             seen: seen.unwrap_or_default(),
         };
-        self.gate(&ask, None)?;
+        act.editor = self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().edit_job(act),
             Door::Daemon { .. } => {

@@ -1937,13 +1937,7 @@ impl World {
         );
         self.at(640);
         let title = Edit::Title(Words::new("搜尋條件要留著").unwrap());
-        self.h
-            .edit_job(EditAct {
-                job: id,
-                edit: title,
-                actor: P,
-            })
-            .unwrap();
+        self.h.edit_job(EditAct::new(id, title, P)).unwrap();
         self.at(620);
         self.mv(id, Move::MergeInto { into });
     }

@@ -13,8 +13,8 @@ mod store_common;
 mod web_store;
 
 use foreman::store::{
-    JobId, MainFact, Move, SettledDone, SettledGo, SettledLine, SettledWrite, StoreError, Words,
-    topic_key,
+    Actor, Edit, EditAct, JobId, MainFact, MainlineSet, Move, SettledDone, SettledGo, SettledLine,
+    SettledWrite, StoreError, Words, topic_key,
 };
 use foreman_core::said::{DROPPED, SETTLED, TALKING};
 use rusqlite::params;
@@ -552,6 +552,38 @@ fn a_job_without_a_mainline_still_settles() {
         "UPDATE jobs SET stream = '門市主線', version = version + 1 WHERE id = ?1",
         [job],
     );
+    assert_eq!(d.shown(LINE), map(&[]));
+    assert_eq!(d.shown("門市主線"), map(&[(STOCK, "只顯示有或沒有")]));
+}
+
+/// 走寫入那層的兩條路換主線，談定的事也跟著走：登記主線時補上的、`job edit --stream` 改的。
+#[test]
+fn filling_or_editing_the_mainline_carries_what_was_settled() {
+    let mut d = Desk::new("settled-filled");
+    let job = d.job("a", None);
+    d.say(job, 1, SETTLED);
+    d.settle(job, vec![main(&[1], STOCK, "只顯示有或沒有", false)]);
+    let sql = "SELECT project FROM jobs WHERE id = ?1";
+    let project: String = d.w.sql.query_row(sql, [job], |r| r.get(0)).unwrap();
+    assert_eq!(d.shown(LINE), map(&[]));
+    let line = |name: &str, projects: Vec<Words>| MainlineSet {
+        name: Words::new(name).unwrap(),
+        projects,
+        olds: Vec::new(),
+    };
+    let done =
+        d.w.h
+            .set_mainline(line(LINE, vec![Words::new(&project).unwrap()]));
+    assert_eq!(done.unwrap().filled.len(), 1);
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]));
+
+    d.w.h.set_mainline(line("門市主線", Vec::new())).unwrap();
+    let sql = "SELECT version FROM jobs WHERE id = ?1";
+    let seen = d.w.sql.query_row(sql, [job], |r| r.get(0)).unwrap();
+    let to = Edit::Stream(Words::new("門市主線"));
+    d.w.h
+        .edit_job(EditAct::new(job, to, Actor::Cli { seen }))
+        .unwrap();
     assert_eq!(d.shown(LINE), map(&[]));
     assert_eq!(d.shown("門市主線"), map(&[(STOCK, "只顯示有或沒有")]));
 }

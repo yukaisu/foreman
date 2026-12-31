@@ -215,11 +215,11 @@ fn on_news_comes_back_when_the_job_changes() {
     assert_eq!(z["snooze"]["on_news"], true, "沒動靜就一直收著");
     let v = z["version"].as_i64().unwrap();
     at.store(NOW + 2_000, std::sync::atomic::Ordering::SeqCst);
-    t.h.edit_job(EditAct {
-        job: id,
-        edit: Edit::Title(Words::new("首頁的圖先不載入").unwrap()),
-        actor: Actor::Cli { seen: v },
-    })
+    t.h.edit_job(EditAct::new(
+        id,
+        Edit::Title(Words::new("首頁的圖先不載入").unwrap()),
+        Actor::Cli { seen: v },
+    ))
     .unwrap();
     let back = job(&home(&t, NOW + DAY), id);
     assert_eq!(back["snooze"], Value::Null, "這件變了就回來");

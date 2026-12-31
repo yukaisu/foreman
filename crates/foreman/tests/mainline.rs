@@ -1,4 +1,4 @@
-//! 有哪些主線、哪個專案屬於哪條：登記、撞名不收，與一件新工作照名單該掛哪條。
+//! 有哪些主線、哪個專案屬於哪條：登記、撞名不收、登記時補上舊工作，與一件新工作照名單該掛哪條。
 //!
 //! 邊界：真的在暫存資料夾開資料檔，用 `Handle` 登記與開工作；主線與專案的名字都是編的。
 //! 保護不到：每一條開工作的路有沒有接上（`mainline_ways.rs`）、指令印的字（`cli_job.rs`、`cli_project.rs`）。
@@ -7,8 +7,9 @@
 mod store_common;
 
 use foreman::store::read::Reader;
-use foreman::store::{MainlineDone, MainlineSet, NewJob, StoreError, Words};
-use store_common::{dump, new_job, open_writer, temp_dir};
+use foreman::store::{Actor, MainlineDone, MainlineSet, NewJob, StoreError, Words};
+use foreman_core::decide::Note;
+use store_common::{drop_job, dump, new_job, open_writer, temp_dir};
 
 fn w(s: &str) -> Words {
     Words::new(s).unwrap()
@@ -94,18 +95,31 @@ fn registering_adds_moves_and_refuses_clashes() {
     let writer = open_writer(&dir);
     let h = writer.handle();
     h.open_job(new_job("試")).unwrap();
+    let elsewhere = NewJob {
+        project: "別的".to_string(),
+        ..new_job("別的專案")
+    };
+    h.open_job(elsewhere).unwrap();
     let first = line(
         "甲線",
         &["foreman", "打錯"],
         &[("P1", "舊甲"), ("P2", "甲線")],
     );
     let done = h.set_mainline(first.clone()).unwrap();
-    let want = MainlineDone {
-        new: true,
-        moved: vec![],
-        unheard: vec!["打錯".to_string()],
-    };
-    assert_eq!(done, want);
+    let MainlineDone {
+        new,
+        moved,
+        unheard,
+        filled,
+        skipped,
+    } = done;
+    assert_eq!(
+        (new, moved, unheard),
+        (true, vec![], vec!["打錯".to_string()])
+    );
+    // 專案屬於這條、主線空白的那件同一筆補上；別的專案那件不動。
+    assert_eq!(filled.iter().map(|f| f.job).collect::<Vec<_>>(), [1]);
+    assert_eq!(skipped, []);
     // 同一份再登記一次是沒變。
     let before = dump(&db);
     assert!(!h.set_mainline(first).unwrap().new);
@@ -147,9 +161,10 @@ fn registering_adds_moves_and_refuses_clashes() {
         off.iter()
             .map(|o| (o.job, o.said.clone()))
             .collect::<Vec<_>>(),
-        [(1, None)]
+        [(2, None)]
     );
-    assert_eq!(reader.mainline_of(1).unwrap(), None);
+    assert_eq!(reader.mainline_of(1).unwrap().unwrap().name, "甲線");
+    assert_eq!(reader.mainline_of(2).unwrap(), None);
     let id = h.open_job(new_job("新的")).unwrap();
     assert_eq!(reader.mainline_of(id).unwrap().unwrap().name, "乙線");
     // 登記之前開的、寫著舊名字的，現在算登記它的那條；名單外的不算。
@@ -160,4 +175,89 @@ fn registering_adds_moves_and_refuses_clashes() {
         let got = reader.mainline_of(id).unwrap().map(|m| m.name);
         assert_eq!(got.as_deref(), want, "{said}");
     }
+}
+
+/// 登記的那一刻補上舊工作：專案屬於這條、主線空白的，與寫著這條舊名字、舊代號的，不管做完沒有。
+/// 寫著不認得的字、已經是這條、「不分專案」的不動；存的狀態讀不出來的跳過並列出、其他照補。
+/// 每件多一筆記成程式改的歷史、版本號加一；同一道再下一次是 0 件、什麼都沒寫。
+#[test]
+fn registering_fills_blank_and_old_named_jobs_once() {
+    let dir = temp_dir("mainline-fill");
+    let db = dir.join("foreman.db");
+    let writer = open_writer(&dir);
+    let h = writer.handle();
+    let open = |project: &str, stream: Option<&str>| {
+        let new = NewJob {
+            project: project.to_string(),
+            stream: stream.map(w),
+            ..new_job("舊的")
+        };
+        h.open_job(new).unwrap()
+    };
+    let blank = open("書店", None);
+    let old_label = open("書店", Some("舊書店主線"));
+    let old_code = open("別的", Some("P1"));
+    let unknown = open("書店", Some("沒聽過"));
+    let no_project = open("不分專案", None);
+    let already = open("書店", Some("書店主線"));
+    let dropped = open("書店", None);
+    drop_job(&h, dropped, "不要了", Actor::Program).unwrap();
+    let broken = open("書店", None);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let sql = "UPDATE jobs SET state = '{\"x\":1}', version = version + 1 WHERE id = ?1";
+    conn.execute(sql, [broken]).unwrap();
+    let state = |job| {
+        let sql = "SELECT stream, version FROM jobs WHERE id = ?1";
+        let got: (Option<String>, i64) = conn
+            .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        got
+    };
+    let before: Vec<_> = (1..=broken).map(state).collect();
+
+    let act = line(
+        "書店主線",
+        &["書店"],
+        &[("P1", "舊書店主線"), ("P2", "書店主線")],
+    );
+    let done = h.set_mainline(act.clone()).unwrap();
+    let filled: Vec<_> = done.filled.iter().map(|f| f.job).collect();
+    assert_eq!(filled, [blank, old_label, old_code, dropped]);
+    assert_eq!(
+        done.skipped.iter().map(|s| s.0).collect::<Vec<_>>(),
+        [broken]
+    );
+    let reader = Reader::open(&db).unwrap();
+    for (i, job) in (1..=broken).enumerate() {
+        let (was, version) = before[i].clone();
+        let now = state(job);
+        if filled.contains(&job) {
+            assert_eq!(now, (Some("書店主線".to_string()), version + 1), "{job}");
+            let f = done.filled.iter().find(|f| f.job == job).unwrap();
+            assert_eq!(f.version, version + 1, "{job} 回的版本號");
+            let last = reader.history(job).unwrap().pop().unwrap();
+            let note = Note::StreamChanged {
+                from: was,
+                to: Some("書店主線".to_string()),
+                why: None,
+                editor: false,
+            };
+            assert_eq!((last.note, last.actor.as_str()), (note, "program"), "{job}");
+        } else {
+            assert_eq!(now, (was, version), "{job} 不該動");
+        }
+    }
+    assert_eq!(state(unknown).0.as_deref(), Some("沒聽過"));
+    assert_eq!(state(no_project).0, None);
+    assert_eq!(state(already).1, before[already as usize - 1].1);
+
+    // 同一道再下一次：沒有要補的，壞掉的那件照樣列出，什麼都沒寫。
+    let snap = dump(&db);
+    let again = h.set_mainline(act).unwrap();
+    assert_eq!(again.filled, []);
+    assert_eq!(
+        again.skipped.iter().map(|s| s.0).collect::<Vec<_>>(),
+        [broken]
+    );
+    assert_eq!(dump(&db), snap);
 }

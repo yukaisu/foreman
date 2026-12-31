@@ -267,11 +267,7 @@ fn since_is_when_the_last_one_ended_and_nothing_else_moves_it() {
     settle(&w, three);
     assert_eq!(since(&w, lead), Some(ago(700)), "談完零碎事");
     let title = Edit::Title(Words::new("換個名字").unwrap());
-    let edit = EditAct {
-        job: one,
-        edit: title,
-        actor: P,
-    };
+    let edit = EditAct::new(one, title, P);
     w.h.edit_job(edit).unwrap();
     assert_eq!(since(&w, lead), Some(ago(700)), "改標題");
     w.exec(

@@ -79,6 +79,7 @@ pub const USAGE: &str = "用法：
   foreman job hold-plan <編號> --seen <版本號> --off
                                       拿掉；只有使用者本人能拿掉
   foreman job edit <編號> [--purpose-file <檔>] [--about-file <檔>] [--clash-file <檔> --why <原因> --seen <版本號>]
+  foreman job edit <編號> --stream <主線> [--why <原因> --seen <版本號>]
                                       換掉目標、說明（至少給一樣，內容寫在檔裡）。不帶 --seen 只看：印改前改後、
                                       照舊目標寫好的有哪幾份、會不會被擋；帶了才寫。已經有方向、計畫這類寫好的，
                                       要用 --clash-file 附上哪裡對不上。計畫、完成條件不跟著動
