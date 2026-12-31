@@ -15,7 +15,8 @@
 mod engine_common;
 mod store_common;
 
-use engine_common::{AI1, FakeClock, at, started};
+pub(crate) use engine_common::AI1;
+use engine_common::{FakeClock, at, started};
 use foreman::engine::program::github::{MERGEABLE, NOT_PRESSED};
 use foreman::store::checkup::{Action, Checkup, State};
 use foreman::store::read::Reader;
@@ -36,10 +37,6 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use store_common::{send, snapshot_of, temp_dir};
-
-/// 查完之後照答案動手那一半，用這裡的 `Rig`。
-#[path = "recover_flow.rs"]
-mod recover_flow;
 
 const SEC: Millis = 1_000;
 const MIN: Millis = 60 * SEC;
@@ -101,7 +98,12 @@ impl Services for Sys {
 }
 
 /// 整理紀錄：當場寫一個檔。
-fn quick(_: &Path, _: &Path, _: (JobId, u64), into: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn quick(
+    _: &Path,
+    _: &Path,
+    _: (JobId, u64),
+    into: &Path,
+) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(into).unwrap();
     std::fs::write(into.join("log.txt"), "測試紅了").unwrap();
     Ok(vec!["log.txt".to_string()])
@@ -131,11 +133,12 @@ fn broken(_: &Path, _: &Path, _: (JobId, u64), _: &Path) -> Result<Vec<String>, 
     Err("服務紀錄讀不到".to_string())
 }
 
-struct Rig {
-    db: PathBuf,
+/// `recover_flow.rs` 也用這套（`pub(crate)` 的那幾個）。
+pub(crate) struct Rig {
+    pub(crate) db: PathBuf,
     runs: PathBuf,
     _writer: Writer,
-    h: Handle,
+    pub(crate) h: Handle,
     clock: FakeClock,
     sys: Sys,
     cfg: Config,
@@ -143,7 +146,7 @@ struct Rig {
     t: Millis,
 }
 
-fn rig(name: &str, gather: foreman::worker::watch::Gather) -> Rig {
+pub(crate) fn rig(name: &str, gather: foreman::worker::watch::Gather) -> Rig {
     let dir = temp_dir(&format!("checkup-flow-{name}"));
     let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
     std::fs::create_dir_all(&runs).unwrap();
@@ -206,7 +209,7 @@ impl Rig {
         self.watcher.tick(self.t);
     }
 
-    fn tick(&mut self) {
+    pub(crate) fn tick(&mut self) {
         self.tick_after(SEC);
     }
 
@@ -216,7 +219,7 @@ impl Rig {
     }
 
     /// 開一件照 `table` 走、第 0 格在跑的工作。
-    fn open_with(&self, table: &str) -> JobId {
+    pub(crate) fn open_with(&self, table: &str) -> JobId {
         let mut job = started(AI1, "會停下的那件");
         job.snapshot = snapshot_of(table, "做一件事");
         self.h.open_job(job).unwrap()
@@ -234,21 +237,21 @@ impl Rig {
         self.stop_run(job)
     }
 
-    fn status(&self, job: JobId) -> (Status, i64) {
+    pub(crate) fn status(&self, job: JobId) -> (Status, i64) {
         match Reader::open(&self.db).unwrap().job(job).unwrap().unwrap() {
             Read::Ok(r) => (r.row.job.status, r.row.version),
             Read::Unreadable(u) => panic!("{}", u.error),
         }
     }
 
-    fn stop_run(&self, job: JobId) -> u64 {
+    pub(crate) fn stop_run(&self, job: JobId) -> u64 {
         match self.status(job).0 {
             Status::WaitingYou { run, .. } => run,
             other => panic!("應該停下等你，拿到 {other:?}"),
         }
     }
 
-    fn row(&self, job: JobId, run: u64) -> Option<Checkup> {
+    pub(crate) fn row(&self, job: JobId, run: u64) -> Option<Checkup> {
         Reader::open(&self.db).unwrap().checkup(job, run).unwrap()
     }
 
@@ -256,7 +259,7 @@ impl Rig {
         self.row(job, run).expect("沒排進去").state
     }
 
-    fn sql(&self, sql: &str) {
+    pub(crate) fn sql(&self, sql: &str) {
         Connection::open(&self.db)
             .unwrap()
             .execute(sql, [])
@@ -283,7 +286,7 @@ impl Rig {
         self.row(job, run).unwrap()
     }
 
-    fn until_running(&mut self, job: JobId, run: u64) {
+    pub(crate) fn until_running(&mut self, job: JobId, run: u64) {
         assert_eq!(self.until_left(job, run).state, State::Running);
     }
 
@@ -302,7 +305,7 @@ impl Rig {
     }
 
     /// 查的工人交「查到」：查到的寫「原因」。
-    fn found(&self, job: JobId, run: u64, take: &str) {
+    pub(crate) fn found(&self, job: JobId, run: u64, take: &str) {
         self.answer(job, run, passed(), "原因", Some(take));
     }
 
@@ -428,7 +431,7 @@ fn redteam_and_upgrade_are_not_queued() {
     assert_eq!(r.state(job, run), State::Todo);
 }
 
-const MERGE1: &str = r#"title = "一格合併"
+pub(crate) const MERGE1: &str = r#"title = "一格合併"
 name = "merge1"
 format = 1
 

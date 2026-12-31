@@ -334,6 +334,8 @@ mod readme_actions;
 mod readme_guard;
 #[path = "../readme_who.rs"]
 mod readme_who;
+#[path = "../recover_flow.rs"]
+mod recover_flow;
 #[path = "../redteam_run.rs"]
 mod redteam_run;
 #[path = "../redteam_table.rs"]

@@ -1,15 +1,21 @@
 //! 查停下原因的 AI 查完之後，巡查照答案動手（`store/checkup.rs` 的 `act`）：判「碰巧」就由程式重跑停下那一格，
 //! 同一格自動重跑過、你還沒按過就等你；其他答案與一律等你的幾種只記為什麼。
 //!
-//! 邊界：掛在 `checkup_flow.rs` 底下、用它的 `Rig`（假的系統、時間、查的工人；真的資料檔、寫入、`Watcher`）。
+//! 邊界：用 `checkup_flow.rs` 的 `Rig`（假的系統、時間、查的工人；真的資料檔、寫入、`Watcher`）。
 //! 判斷表每一格的例子在 `foreman-core/tests/recover_rules.rs`，這裡只演資料檔那層查得對、送得到、記得下。
 //! 保護不到：資料檔暫時寫不進去、下一輪再判那條路（要讓寫入那支中途出錯，這套假的做不到）。
 
-use super::*;
-use foreman::store::Act;
-use foreman::store::checkup::{Action, REFUSED};
-use foreman_core::decide::Note;
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use crate::checkup_flow::{AI1, MERGE1, Rig, quick, rig};
+use foreman::store::checkup::{Action, Checkup, REFUSED};
+use foreman::store::read::Reader;
+use foreman::store::{Act, Actor, JobId};
+use foreman_core::decide::{Event, Note, Status};
 use foreman_core::recover::Hold;
+use store_common::send;
+
+mod store_common;
 
 const AGAIN: &str = "判斷：碰巧\n重跑";
 
