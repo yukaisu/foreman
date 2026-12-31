@@ -613,6 +613,9 @@ test('合併前「測試」那列：只查排版和語法的那次寫測試在 G
   assert.deepEqual(testLines(t()), [[LEFT_LINE, false]]);
   assert.deepEqual(testLines(t({ total: 3 })), [['3 個，沒有紅的，沒有跳過', false], [LEFT_LINE, false]]);
   assert.deepEqual(testLines(t({ left: [] })), [['一個測試都沒跑到', true]]);
+  // 只查語法那次也有紅的（clippy 這類）或不穩的：照列黃字，不被那句蓋掉。
+  assert.deepEqual(testLines(t({ red: ['clippy'] })), [['沒過：clippy', true], [LEFT_LINE, false]]);
+  assert.deepEqual(testLines(t({ flaky: ['排版'] })), [['1 個不穩（第一次沒過，重跑才過）：排版', true], [LEFT_LINE, false]]);
 });
 
 test('合併前「審程式」那列：沒審過、改完沒再審、最後沒過、有別人推的都是黃字；不知道有沒有再改就不寫「沒有再改」', () => {

@@ -854,10 +854,11 @@ export function testLines(t) {
   const total = Number.isInteger(t.total) ? t.total : 0;
   const nothing = !red.length && skipped.length >= total;
   const more = moreSkipped(t);
-  // 只查排版和語法的那次本來就沒跑測試：不說「一個都沒跑到」。
-  if (leftToGithub(t) && total === 0) return [[LEFT_LINE, false]];
+  // 只查排版和語法的那次本來就沒跑測試：不說「一個都沒跑到」，改寫測試在 GitHub 跑；紅的（例如 clippy）、不穩的照列。
+  const onlySyntax = leftToGithub(t) && total === 0;
   return [
-    total === 0 ? ['一個測試都沒跑到', true]
+    onlySyntax ? null
+      : total === 0 ? ['一個測試都沒跑到', true]
       : nothing ? [`${total} 個全部跳過，等於沒檢查到`, true]
         : [`${total} 個，${red.length ? `有 ${red.length} 個沒過` : '沒有紅的'}${skipped.length ? '' : '，沒有跳過'}`, red.length > 0],
     red.length ? [`沒過：${nameSome(red)}`, true] : null,
