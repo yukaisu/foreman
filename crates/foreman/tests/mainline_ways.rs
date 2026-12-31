@@ -178,6 +178,7 @@ fn from_the_page(t: &mut T, _: Option<&str>, ready: &dyn Fn(&T)) -> Got {
         title: "書目頁加上封面".to_string(),
         purpose: "讀者認封面比較快".to_string(),
         project: "foreman".to_string(),
+        stream: None,
         work_type: "topic".to_string(),
         parent: None,
         start: false,

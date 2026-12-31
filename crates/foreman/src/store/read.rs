@@ -1112,6 +1112,16 @@ impl Reader {
         super::apply::look::plan_will_stop(&self.conn, r.row.id, &frozen, &r.row.job, which)
     }
 
+    /// 方向還沒確認、按〔方向對〕時會照標籤替使用者勾上〔計畫審過就直接做〕的：回標籤（`look.rs` 的 `label_ahead`）。
+    /// 步驟表讀不出來是 `None`。
+    pub fn label_ahead(&self, r: &Readable) -> Result<Option<&'static str>, StoreError> {
+        if r.table.is_none() {
+            return Ok(None);
+        }
+        let frozen = self.frozen(&r.row.fingerprint)?;
+        super::apply::look::label_ahead(&self.conn, r.row.id, &frozen, &r.row.job)
+    }
+
     /// 這件的計畫標成要使用者本人看：誰標的、為什麼；沒標是 `None`。
     pub fn plan_mark(&self, job: JobId) -> Result<Option<Mark>, StoreError> {
         super::apply::look::mark_of(&self.conn, job)
@@ -1300,6 +1310,11 @@ impl Reader {
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([job], run_row)?.collect::<Result<_, _>>()?;
         Ok(rows)
+    }
+
+    /// 這件每一次拿到編輯器改的紀錄，照第幾次排（`apply/loan.rs`）：派工前看最近一次交還，派工單列每次交還說的話。
+    pub fn loans(&self, job: JobId) -> Result<Vec<super::Loan>, StoreError> {
+        super::apply::loan::all(&self.conn, job)
     }
 
     /// 別件工作從 `from` 到 `to` 之間結束、沒過或沒做完的執行，照結束的先後。

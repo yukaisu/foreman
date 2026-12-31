@@ -1542,6 +1542,47 @@ fn after_merging_only_the_handoff_still_reads_the_note() {
     }
 }
 
+/// 標「抓重點」、方向還沒確認的：存筆記之前提醒他確認方向之後不會停下；沒帶記號核准過方向的、標「懂透」的不提醒。
+#[test]
+fn saving_warns_first_when_a_light_label_will_pass_the_plan() {
+    let mut w = World::empty("takeover-label");
+    let review =
+        "[[step]]\nid = \"check\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]\n\n";
+    let ok = "[[step]]\nid = \"ok\"";
+    let table = web_store::DIR_RISK.replace(ok, &format!("{review}{ok}"));
+    let open = |w: &mut World, key: &'static str, depth: &str| {
+        w.open_with(key, "庫存", &table, true, |j| {
+            let high = foreman_core::table::Value::Str("high".to_string());
+            j.given = [("risk".to_string(), high)].into();
+            j.snapshot = store_common::snapshot_of(&table, "審一次，交 `look_first`。");
+            j.brief.depth = Some(depth.to_string());
+        })
+    };
+    let of = |w: &World, job: i64| {
+        let all = takeover(&w.db, &job.to_string()).1;
+        let how = part(&all, "怎麼帶使用者談").to_string();
+        let warn = how.lines().find(|l| l.starts_with("- 存之前先跟他說："));
+        warn.map(str::to_string)
+    };
+    let gist = open(&mut w, "gist", "gist");
+    let line = of(&w, gist).expect("要提醒");
+    let want = "筆記會影響之後寫的計畫，而計畫在他確認方向之後，審過就直接做，不會停下給他看（除非審計畫的 AI 說要先給他看）";
+    assert!(line.contains(want), "{line}");
+    let deep = open(&mut w, "deep", "deep");
+    assert_eq!(of(&w, deep), None, "懂透照停");
+    w.pass(gist, Default::default(), serde_json::json!({}));
+    let run = w.run(gist);
+    let seen = store_common::readable(w.reader.job(gist).unwrap().unwrap())
+        .row
+        .version;
+    w.event(
+        gist,
+        foreman_core::decide::Event::Approve { run },
+        Actor::Web { seen },
+    );
+    assert_eq!(of(&w, gist), None, "沒帶記號核准過方向");
+}
+
 /// 計畫審過不會停下等他的，存筆記之前先提醒；印的那道指令真的能標成要停，標了就不再提醒。
 /// 題目已經交出去的，說眼前這份讀不到；交了之後才勾授權的，說重寫的那份才不停。
 #[test]
@@ -1685,4 +1726,82 @@ fn cli_show(db: &Path, job: &str) -> String {
     let show = ["job", "show", job, "--db"];
     let out = Command::new(EXE).args(show).arg(db).output().unwrap();
     String::from_utf8(out.stdout).unwrap()
+}
+
+/// 他說的一句分成「定了」的第 1 條（怎麼分由 `store_said` 那幾支測）。
+fn settled_said(w: &World, job: i64) {
+    let sql = "INSERT INTO said_sorted (job_id, seq, n, kind, gist, quote, src, said_at, at) \
+         VALUES (?1, 1, 1, 'settled', '庫存只顯示有或沒有', '庫存只要顯示有或沒有就好', 'chat:1#1', 1, 1)";
+    w.exec(sql, [job]);
+}
+
+/// 談定的事還差交代：停在收尾、不在本週、統籌三種，接手都印沒交代的逐條、交代的整行指令與補完會怎樣。
+#[test]
+fn the_guide_lists_what_is_left_to_settle() {
+    let mut w = World::empty("takeover-settled");
+    let wrap = w.wrap(
+        "wrap",
+        "搜尋結果加上庫存",
+        vec![left("示意圖要不要換", "you", "重畫")],
+    );
+    settled_said(&w, wrap);
+    let later = w.wrap(
+        "later",
+        "門市頁加上地圖",
+        vec![left("示意圖要不要換", "you", "重畫")],
+    );
+    settled_said(&w, later);
+    for job in [wrap, later] {
+        let item: i64 = w
+            .sql
+            .query_row("SELECT id FROM leftovers WHERE job_id = ?1", [job], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let sql = "UPDATE leftovers SET state = 'dropped', how = '不用了', actor = 'cli', settled_at = 1 WHERE id = ?1";
+        w.exec(sql, [item]);
+    }
+    w.shelve(later, Shelf::Later);
+    let lead = w.open("lead", "統籌找書這一季", LEAD, true);
+    settled_said(&w, lead);
+    let common = [
+        "  - 沒交代：S1 庫存只顯示有或沒有（",
+        "「庫存只要顯示有或沒有就好」）",
+        "settled ",
+        " --file <檔>",
+    ];
+    for (job, then) in [
+        (
+            wrap,
+            "補完之後：還有 1 件談定的事沒交代，補完之後就自己結束",
+        ),
+        (
+            later,
+            "補完之後：還有 1 件談定的事沒交代，補完之後拉回本週按開始就結束",
+        ),
+        (
+            lead,
+            "補完之後：還有 1 件談定的事沒交代，補完之後再按一次〔結束這件〕",
+        ),
+    ] {
+        let (code, all) = takeover(&w.db, &job.to_string());
+        assert_eq!(code, Some(0), "{all}");
+        let how = part(&all, "怎麼帶使用者談");
+        for want in common.iter().chain([&then]) {
+            assert!(how.contains(want), "{job} 少了「{want}」：{how}");
+        }
+        assert!(!how.contains("這件只剩收尾"), "{job}：{how}");
+    }
+    // 沒有談定的事：照舊印只剩收尾。
+    let plain = w.wrap(
+        "plain",
+        "會員頁的生日",
+        vec![left("示意圖要不要換", "you", "重畫")],
+    );
+    let (_, all) = takeover(&w.db, &plain.to_string());
+    let how = part(&all, "怎麼帶使用者談");
+    assert!(
+        how.contains("這件只剩收尾") && !how.contains("沒交代"),
+        "{how}"
+    );
 }

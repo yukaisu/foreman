@@ -19,7 +19,7 @@ export const NOT_DRAWN = new Map([
   ['B37', '對話的送出：在〔對話〕分頁'],
   ['B44', '每週回顧選去處：在原本的首頁按'],
   ['B71', '改完成條件：在內容裡完成條件旁邊'],
-  ['B91', '升級成子專案：畫在〔更多〕最後的 data-slot="wrap"'],
+  ['B91', '開指揮線：畫在〔更多〕最後的 data-slot="wrap"'],
 ]);
 
 // 內容沒讀到（或抓不到）時也按不動的：併回 main、這次照樣審完合併。這裡打開就看得到按鈕，手快會沒看就送出。
@@ -224,14 +224,14 @@ export const reopenButton = (job, ctx, rs, env, opts = {}) => button(ctx, rs, jo
   },
 });
 
-// 原本在子專案底下的，重新開啟不會放進去。放棄的有些會接回原本那件、還在底下（store/reopen.rs 的 `never_began`），
-// 網頁分不出是哪種，所以只講另開的會怎樣。子專案也結束了的不用講。
+// 原本在指揮線底下的，重新開啟不會放進去。放棄的有些會接回原本那件、還在底下（store/reopen.rs 的 `never_began`），
+// 網頁分不出是哪種，所以只講另開的會怎樣。指揮線也結束了的不用講。
 export function laneNote(job, snapshot) {
   if (!job.buttons?.B90 || !Number.isFinite(job.parent?.id)) return null;
   const lane = objects(snapshot?.jobs).find((j) => j.id === job.parent.id);
   if (lane?.kind !== 'umbrella' || ['done', 'dropped'].includes(lane.place) || lane.state === 'finished') return null;
-  const again = job.place === 'dropped' ? '重新開啟後如果是另開一件，就不會放進子專案' : '重新開啟會另開一件，不會放進子專案';
-  return `原本在子專案「${lane.card?.name || lane.title || jobCode(lane)}」底下；${again}。`;
+  const again = job.place === 'dropped' ? '重新開啟後如果是另開一件，就不會放在它底下' : '重新開啟會另開一件，不會放在它底下';
+  return `原本在指揮線「${lane.card?.name || lane.title || jobCode(lane)}」底下；${again}。`;
 }
 
 let copied = null; // {id, text, more, alone}；more 是暫停的另外要講的那句，照現在的內容重寫，見 copiedText
@@ -333,7 +333,7 @@ export function renderAct(job, view, tab, env) {
   const wrap = job.buttons?.B91 ? env.wrapForm?.(job, ctx, rs) ?? null : null;
   if (model || type || cut.rest.length || job.buttons?.B91) {
     pops.more = [others.filter((el) => !has(el, 'reason')), row(type), row(model), row(buttons), others.filter((el) => has(el, 'reason')), cut.says.rest.map(note), h('div', { 'data-slot': 'wrap' }, wrap)];
-    // 〔升級成子專案〕的輸入框還沒接上、又沒有別的：不畫一個空的〔更多〕。
+    // 〔開指揮線〕的輸入框還沒接上、又沒有別的：不畫一個空的〔更多〕。
     if (!model && !type && !cut.rest.length && !wrap) pops.more = null;
   }
   if (ui.pop && !pops[ui.pop]) closePop();

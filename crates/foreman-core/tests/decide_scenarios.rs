@@ -297,8 +297,8 @@ impl W {
 
 // ───────────── 「收／不收」表 ─────────────
 
-/// 十九種事的名字，順序同下面每列的 0/1。
-const EVENTS: [&str; 19] = [
+/// 二十種事的名字，順序同下面每列的 0/1。
+const EVENTS: [&str; 20] = [
     "Start",
     "Next",
     "Passed",
@@ -318,6 +318,7 @@ const EVENTS: [&str; 19] = [
     "Asked",
     "Answered",
     "SkipAfterMerge",
+    "HandBack",
 ];
 
 /// 帶著現在的編號（沒有就用 1）造一件事。`Passed` 交回的東西剛好對得上在跑的那一格；`GiveFact` 補的是缺的那個。
@@ -360,6 +361,7 @@ fn event(name: &str, w: &W) -> Event {
         "Asked" => Event::Asked { run, count: 1 },
         "Answered" => Event::Answered { run },
         "AfterCancelled" => Event::AfterCancelled { count: 1 },
+        "HandBack" => Event::HandBack { collected: true },
         "SetCriteria" => Event::SetCriteria {
             items: vec!["x".into()],
             why: "x".into(),
@@ -457,32 +459,33 @@ fn reach(state: &str) -> W {
     }
 }
 
-/// 每一列：狀態、十九種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
+/// 每一列：狀態、二十種事各收（1）不收（0），順序同 `EVENTS`。照計畫上半兩張表手寫。
 /// 「停下」「工人不見」只有在跑的收：等子工作、等你、等開始的都沒有 AI 在這件工作上跑。
 /// 「要等的被取消」（倒數第二欄、最後一列）是後來加的：等開始、做到一半放著的（該走下一格、被停掉）收；停下後只收核准與取消。
 /// 「撞額度」（倒數第三欄）跟「工人不見」一樣只有在跑的收。
 /// 「問了題」「題答完」（最後兩欄）也只有在跑的收：問題那次結束後工作照樣算在跑，答完才換編號。
 /// 「改完成條件」（倒數第二欄）也是後來加的：這裡的表都沒有鎖住的條件，所以哪種狀態都不收；
 /// 鎖住之後每種沒結束的狀態都收，在 `criteria_rules.rs`。
-/// 「跳過合併後的格子」（最後一欄）這裡全是 0：這些表都沒有合併那格；收的那幾種在 `s_skip_after_merge`。
+/// 「跳過合併後的格子」（倒數第二欄）這裡全是 0：這些表都沒有合併那格；收的那幾種在 `s_skip_after_merge`。
+/// 「交還」（最後一欄）這裡全是 0：這些表都沒有寫程式那格（標 `keeps_changes`、下一格是取回）；收的那幾種在 `s_hand_back`。
 #[rustfmt::skip]
-const ACCEPTS: [(&str, [u8; 19]); 14] = [
-    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost AftC SetC Quota Ask Ans Skip
-    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0,   0,   0,   0]),
-    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0,   0,   0,   0]),
-    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1,   1,   0,   0,   1,   1,   1,   0]),
-    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
-    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0,   0,   0,   0]),
-    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0,   0,   0,   0]),
-    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0,   0,   0,   0]),
-    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
+const ACCEPTS: [(&str, [u8; 20]); 14] = [
+    //                    Start Next Pass Fail Brok Kids Appr Rej Retry Give Cancel Halt Lost AftC SetC Quota Ask Ans Skip Hand
+    ("等開始",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0,   0,   0,   0,   0]),
+    ("該走下一格",         [0,   1,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0,   0,   0,   0,   0]),
+    ("在跑",               [0,   0,   1,   1,   1,   0,   0,   0,  0,    0,   1,     1,   1,   0,   0,   1,   1,   1,   0,   0]),
+    ("等子工作",           [0,   0,   0,   0,   1,   1,   0,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0,   0]),
+    ("被停掉",             [1,   0,   0,   0,   0,   0,   0,   0,  0,    0,   1,     0,   0,   1,   0,   0,   0,   0,   0,   0]),
+    ("做完",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0,   0,   0,   0,   0]),
+    ("取消",               [0,   0,   0,   0,   0,   0,   0,   0,  0,    0,   0,     0,   0,   0,   0,   0,   0,   0,   0,   0]),
+    ("等你:關卡",          [0,   0,   0,   0,   0,   0,   1,   1,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0,   0]),
     // 收尾不收退回：沒寫退回到哪的退回等於取消，程式卻已經合併了。
-    ("等你:收尾",          [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
-    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
-    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
-    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
-    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
-    ("等你:要等的被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0]),
+    ("等你:收尾",          [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0,   0]),
+    ("等你:不過",          [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0,   0]),
+    ("等你:沒做完",        [0,   0,   0,   0,   0,   0,   0,   0,  1,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0,   0]),
+    ("等你:缺資料",        [0,   0,   0,   0,   0,   0,   0,   0,  0,    1,   1,     0,   0,   0,   0,   0,   0,   0,   0,   0]),
+    ("等你:子工作被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0,   0]),
+    ("等你:要等的被取消",  [0,   0,   0,   0,   0,   0,   1,   0,  0,    0,   1,     0,   0,   0,   0,   0,   0,   0,   0,   0]),
 ];
 
 #[test]
@@ -511,7 +514,7 @@ fn each_state_accepts_exactly_its_events() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 14 * 19);
+    assert_eq!(checked, 14 * 20);
 }
 
 /// 不吃表的 `cancel` 跟照表算的 `decide(Cancel)` 對每種狀態結果一樣（收的新狀態、歷史、要做的事；不收的原因）。
@@ -1259,6 +1262,95 @@ fn s_retry_goes_where_it_says() {
         w.retry();
         assert_eq!(w.at(), want, "按下去真的去的那格：{why:?}");
     }
+}
+
+/// 計畫 → 寫程式（留改動）→ 取回 → 審查（不過退回寫程式，一次）→ 核准 → 合併 → 交接。
+fn hand_back_table() -> W {
+    let t = parse(&format!(
+        "format = 4\nname = \"t\"\ntitle = \"交還\"\n{}{}keeps_changes = true\n{}{}{}{}{}",
+        ai("p"),
+        ai("code"),
+        "[[step]]\nid = \"collect\"\nkind = \"program\"\naction = \"collect-changes\"\n",
+        ai_back("review", "code", 1),
+        gate("g", Some("code")),
+        "[[step]]\nid = \"m\"\nkind = \"program\"\naction = \"merge\"\n",
+        ai("after"),
+    ))
+    .unwrap();
+    let mut w = W::new(t, &[]);
+    w.start();
+    w
+}
+
+/// 交還（使用者在編輯器改完程式）：停在寫程式那格、第一次寫還沒取回過，同一次進格換編號接著做；
+/// 其他停的位置（審查不過、關卡、退回後再寫）一律從取回那格走，路上的退回次數重新算。
+/// 還沒開始寫（停在計畫）、正在跑、合併過的不收。
+fn s_hand_back() {
+    let hand = |collected: bool| Event::HandBack { collected };
+    // 停在計畫：寫程式那格在後面，不收。
+    let mut w = hand_back_table();
+    w.go("p");
+    assert_eq!(w.no(hand(false)), Refusal::NotNow, "在跑的不收");
+    w.ok(Event::Halt);
+    assert_eq!(w.no(hand(false)), Refusal::NotNow, "還沒開始寫");
+
+    // 第一次寫到一半被停掉、還沒取回過：同一次進格、換編號。
+    let mut w = hand_back_table();
+    w.through(&["p"]);
+    w.go("code");
+    let (code, run) = (w.idx("code"), w.run());
+    w.ok(Event::Halt);
+    w.ok(hand(false));
+    assert!(
+        matches!(w.job.status, Status::Running { step, run: r, .. } if step == code && r > run),
+        "{:?}",
+        w.job.status
+    );
+    assert_eq!(w.job.entries.get(&code), Some(&1), "同一次進格");
+    // 取回過了再交還（同一格停著）：從取回那格走。
+    w.ok(Event::Halt);
+    w.ok(hand(true));
+    assert_eq!(w.job.status, Status::Ready { step: code + 1 });
+
+    // 審查不過、退回次數用完停下：交還從取回走，退回次數歸零，下一次不過照樣退回寫程式。
+    let mut w = hand_back_table();
+    w.through(&["p", "code", "collect"]);
+    w.go("review");
+    w.fail("x");
+    w.through(&["code", "collect"]);
+    w.go("review");
+    w.fail("x");
+    assert!(matches!(w.why(), Why::Failed { .. }), "{:?}", w.job.status);
+    let review = w.idx("review");
+    w.ok(hand(true));
+    assert_eq!(w.job.status, Status::Ready { step: code + 1 });
+    assert_eq!(w.job.backs.get(&review), None, "退回次數重新算");
+    w.through(&["collect"]);
+    w.go("review");
+    w.fail("x");
+    assert_eq!(w.at(), "code", "退回次數歸零後照樣退回");
+    // 退回後第二次寫到一半交還（取回過）：從取回走，不再同一次進格。
+    w.go("code");
+    w.ok(Event::Halt);
+    w.ok(hand(true));
+    assert_eq!(w.job.status, Status::Ready { step: code + 1 });
+
+    // 停在核准關卡：從取回走。
+    let mut w = hand_back_table();
+    w.through(&["p", "code", "collect", "review"]);
+    w.go("g");
+    w.ok(hand(true));
+    assert_eq!(w.job.status, Status::Ready { step: code + 1 });
+
+    // 合併過了：不收。
+    let mut w = hand_back_table();
+    w.through(&["p", "code", "collect", "review"]);
+    w.go("g");
+    w.approve();
+    w.through(&["m"]);
+    w.go("after");
+    w.ok(Event::Halt);
+    assert_eq!(w.no(hand(true)), Refusal::NotNow, "合併過的不收");
 }
 
 fn s_halt_then_start_reruns_same_entry() {
@@ -2215,6 +2307,10 @@ const SCENARIOS: &[(&str, fn())] = &[
         s_skip_after_merge,
     ),
     ("〔重試〕去的那格跟畫面寫的一樣", s_retry_goes_where_it_says),
+    (
+        "交還：第一次寫接著做、其他從取回走，還沒寫與合併過的不收",
+        s_hand_back,
+    ),
     (
         "被停掉：叫停、開始從同一格重做不換 entry",
         s_halt_then_start_reruns_same_entry,

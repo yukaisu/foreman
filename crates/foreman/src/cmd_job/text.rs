@@ -23,6 +23,7 @@ use foreman_core::decide::{
     Note, RecoverHow, STUCK_HOURS, Skip, Status, WakeWhy, Why, wake_again_after,
 };
 use foreman_core::place::Place;
+use foreman_core::said::depth_name;
 use foreman_core::start::Waited;
 use foreman_core::table::{Body, Table, Value};
 use std::collections::BTreeMap;
@@ -170,9 +171,10 @@ pub fn status(s: &Status, steps: &Steps) -> String {
 /// 一件工作在哪一步（不看在等什麼，那個見 `where_at`）：按過開始、還在等開始的寫「按過開始、在等」，
 /// 其他照 `status`。
 /// 停在收尾的（`wrap_up` 有值）寫剩幾件，不寫等你。
+/// 談定的事還差交代、還在談的寫幾件、第一條是什麼（補完會怎樣由 `job show`、接手另外印）。
 pub fn row_status(
     s: &Status,
-    wrap_up: Option<WrapUp>,
+    wrap_up: Option<&WrapUp>,
     place: Place,
     started: bool,
     steps: &Steps,
@@ -182,6 +184,16 @@ pub fn row_status(
         return match w {
             WrapUp::Open(0) => "剩下的事都處理完了，拉回本週按開始就結束".into(),
             WrapUp::Open(n) => format!("{done}，還有 {n} 件剩下的事沒處理"),
+            WrapUp::Settled(p) if p.left > 0 => {
+                format!(
+                    "{done}，談定的 {} 件還沒交代（{}）",
+                    p.left,
+                    plain(&p.first)
+                )
+            }
+            WrapUp::Settled(p) => {
+                format!("{done}，還有 {} 件還在談（{}）", p.talking, plain(&p.first))
+            }
             WrapUp::NoList if place == Place::ThisWeek && started => {
                 format!("{done}，沒有交過剩下的事清單，看過再核准")
             }
@@ -216,7 +228,7 @@ pub fn where_at(r: &Readable, w: Option<&Waiting>, steps: &Steps) -> String {
     let row = &r.row;
     let status = &row.job.status;
     w.and_then(|w| waiting_status(status, w, steps))
-        .unwrap_or_else(|| row_status(status, r.wrap_up, row.place, row.started, steps))
+        .unwrap_or_else(|| row_status(status, r.wrap_up.as_ref(), row.place, row.started, steps))
 }
 
 /// 統籌工作底下的一件：編號（右對齊 4 格）、停在哪、標題。換行換成空格，一件只佔一行。
@@ -489,6 +501,16 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         } => "改回還沒決定哪週做".into(),
         Note::Moved { to } => format!("移到{}", place(*to)),
         Note::StartPressed => "按了開始".into(),
+        Note::TakenToEditor { step } => format!("{} 拿到編輯器改", steps.name(*step)),
+        Note::HandedBack { step, note } => format!(
+            "{} 從編輯器交還，編輯器的 AI 記的改了什麼：{}",
+            steps.name(*step),
+            plain(note)
+        ),
+        Note::EditorDropped { step } => format!(
+            "{} 在編輯器說不改了，資料夾還原成拿走時的樣子",
+            steps.name(*step)
+        ),
         Note::Dropped {
             reason,
             merged_into: Some(into),
@@ -791,11 +813,20 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             None => "拿掉了「計畫要使用者本人看」".to_string(),
         },
         // 〔做到好〕是按鈕，不是勾選框。
-        Note::Granted { what, on } if what == "through" => match on {
+        Note::Granted { what, on, .. } if what == "through" => match on {
             true => format!("按了{}", grant_name(what)),
             false => format!("{}停了", grant_name(what)),
         },
-        Note::Granted { what, on } => {
+        Note::Granted {
+            what,
+            label: Some(label),
+            ..
+        } => format!(
+            "按〔方向對〕時一起勾了{}（標籤是「{}」）",
+            grant_name(what),
+            depth_name(label).unwrap_or(label)
+        ),
+        Note::Granted { what, on, .. } => {
             let did = if *on { "勾了" } else { "取消勾" };
             format!("{did}{}", grant_name(what))
         }

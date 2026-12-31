@@ -275,8 +275,12 @@ const PINNED: &[(&str, &str)] = &[
         "f13b822ee69210642aa27c5618c5907eceba9aa940740967009e4d938a077ca9",
     ),
     (
-        "058_checkup_actions",
-        "4c9db05aa9a16fc64629c2f462c055af99a4988aef836a7f9b31403f89a96d84",
+        "058_code_loans",
+        "56c1534c21c30fc7a4245bfb201d13f06e285cf0808527259925e3be8d5c9638",
+    ),
+    (
+        "059_checkup_actions",
+        "abdd567e7c79d8291e6ba1d565b9d4824273b50d1ab94c5fb9189b9c34772219",
     ),
 ];
 
@@ -403,6 +407,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (56, BUILT_V18),
     (57, BUILT_V18),
     (58, BUILT_V18),
+    (59, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1369,6 +1374,8 @@ UPDATE jobs SET version = version + 1, came_from = 5 WHERE id = 14;
 UPDATE runs SET doing = '跑測試' WHERE job_id = 2 AND run = 1;
 UPDATE runs SET retry = '{\"format\":1,\"action\":\"merge\",\"attempt\":2,\"since\":1,\"next_at\":2,\"give_up_at\":3,\"raw\":\"gh: HTTP 502\"}' WHERE job_id = 2 AND run = 1;
 UPDATE tidies SET state = 'retry', detail = '連不上', tries = 2, failing_since = 1, next_at = 4 WHERE job_id = 6;
+INSERT INTO code_loans VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '按鈕字改短', 4),
+  (2, 2, 'talk-b', 4, 0, 5, NULL, NULL, NULL, NULL);
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
@@ -2080,7 +2087,7 @@ fn checkup_checks_match_the_code() {
     assert_eq!(listed("verdict"), verdicts);
 }
 
-/// 第 58 版加的「做了什麼」CHECK 是抄 `Action::ALL` 的；升到這一版時已經查完的列填 `before`（上線前查完的不補判），
+/// 第 59 版加的「做了什麼」CHECK 是抄 `Action::ALL` 的；升到這一版時已經查完的列填 `before`（上線前查完的不補判），
 /// 還沒查完的留空、查完照常判。拿掉遷移檔那句 UPDATE，這裡紅。
 #[test]
 fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
@@ -2088,16 +2095,16 @@ fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
     let dir = temp_dir("mig-checkup-actions");
     let path = dir.join("foreman.db");
     let mut conn = Connection::open(&path).unwrap();
-    migrate(&mut conn, &MIGRATIONS[..57]).unwrap();
-    // 第 57 版的樣本裡那件停下的（工作 14，第 2 次在 todo）另補一列查完的。
-    conn.execute_batch(&std::fs::read_to_string(sample_path(57)).unwrap())
+    migrate(&mut conn, &MIGRATIONS[..58]).unwrap();
+    // 第 58 版的樣本裡那件停下的（工作 14，第 2 次在 todo）另補一列查完的。
+    conn.execute_batch(&std::fs::read_to_string(sample_path(58)).unwrap())
         .unwrap();
     conn.execute(
         "INSERT INTO checkups (job_id, run, ran, state, verdict, at) VALUES (14, 9, 8, 'done', 'again', 5)",
         [],
     )
     .unwrap();
-    migrate(&mut conn, &MIGRATIONS[..58]).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..59]).unwrap();
     let got: Vec<(i64, Option<String>)> = conn
         .prepare("SELECT run, action FROM checkups ORDER BY run")
         .unwrap()

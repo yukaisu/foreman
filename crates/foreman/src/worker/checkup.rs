@@ -2,6 +2,7 @@
 //! 讀回它的判斷、查到的原因與建議（`answer`）。說明在 `checkup.md`。
 //!
 //! 只做到「叫得動、讀得回來」：現在只有測試與考試（`tests/claude_real.rs` 的 `checkup_exam`）會叫，巡查、資料檔、畫面都不碰。
+//! 整理 AI 格子那幾份（`ai_parts`）、派工單（`order_with`）、讀答案（`answer_with`）跟看有沒有卡住的那份（`stall.rs`）共用。
 //!
 //! 規矩：
 //! - 執行資料夾的檔 AI 改得到：一律走 `read_regular`，不跟捷徑，免得把那一包以外的東西帶進來。
@@ -111,7 +112,7 @@ pub fn gather(
 
     let dir = run_dir(runs, job, run);
     let asks = if dir.join(ORDER_FILE).exists() {
-        Some(ai_parts(&mut pack, &dir)?)
+        Some(ai_parts(&mut pack, &dir, None)?)
     } else {
         program_parts(&mut pack, &dir)?;
         None
@@ -126,14 +127,14 @@ pub fn gather(
 }
 
 /// 正在寫的那一包。
-struct Pack<'a> {
-    into: &'a Path,
-    names: Vec<String>,
+pub(super) struct Pack<'a> {
+    pub(super) into: &'a Path,
+    pub(super) names: Vec<String>,
 }
 
 impl Pack<'_> {
     /// 寫一份：遮字、太長砍前面；讀不到的寫原因。
-    fn put(&mut self, name: &str, text: Result<String, String>) -> Result<(), String> {
+    pub(super) fn put(&mut self, name: &str, text: Result<String, String>) -> Result<(), String> {
         let text = mask(&text.unwrap_or_else(|why| format!("讀不到：{why}")));
         let over = text.chars().count().saturating_sub(PART_MAX);
         let text = if over > 0 {
@@ -149,7 +150,7 @@ impl Pack<'_> {
 }
 
 /// 「12-28 17:37:27」：同一分鐘裡誰先誰後要看得出來。
-fn when(at: Option<Millis>) -> String {
+pub(super) fn when(at: Option<Millis>) -> String {
     at.map_or_else(
         || "（沒有時間）".to_string(),
         |at| {
@@ -169,7 +170,7 @@ fn head(text: Option<&str>, max: usize) -> String {
 }
 
 /// 一行一筆；一筆都沒有寫「沒有」。
-fn lines(rows: impl Iterator<Item = String>) -> String {
+pub(super) fn lines(rows: impl Iterator<Item = String>) -> String {
     let all: Vec<String> = rows.collect();
     if all.is_empty() {
         "沒有".to_string()
@@ -179,7 +180,7 @@ fn lines(rows: impl Iterator<Item = String>) -> String {
 }
 
 /// 執行資料夾裡一個檔的全文。
-fn text_of(dir: &Path, name: &str) -> Result<String, String> {
+pub(super) fn text_of(dir: &Path, name: &str) -> Result<String, String> {
     match read_regular(&dir.join(name), RUN_FILE_MAX) {
         Ok((bytes, _)) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!("沒有 {name} 這個檔")),
@@ -193,6 +194,18 @@ fn json_of(dir: &Path, name: &str) -> Result<Value, String> {
 
 /// 停下原因：這件工作是什麼、哪一格、幾點到幾點、原因全文。
 fn why_text(reader: &Reader, this: &RunRow) -> String {
+    let (about, step) = job_text(reader, this);
+    format!(
+        "{about}\n\n停在{step}，{} 開始、{} 結束，結果 {}\n\n原因全文：\n{}\n",
+        when(Some(this.started_at)),
+        when(this.ended_at),
+        result(this),
+        this.reason.as_deref().unwrap_or("沒寫")
+    )
+}
+
+/// 這件工作是什麼（工作、目標、完成條件，讀不到的寫原因）與「「<id>」這一格」；讀的是工作現在的樣子。
+pub(super) fn job_text(reader: &Reader, this: &RunRow) -> (String, String) {
     let mut step = format!("第 {} 格", this.step);
     let about = match reader.job(this.job) {
         Ok(Some(Read::Ok(r))) => {
@@ -219,17 +232,18 @@ fn why_text(reader: &Reader, this: &RunRow) -> String {
         Ok(None) => "工作：讀不到：資料檔裡沒有這件".to_string(),
         Err(e) => format!("工作：讀不到：{e}"),
     };
-    format!(
-        "{about}\n\n停在{step}，{} 開始、{} 結束，結果 {}\n\n原因全文：\n{}\n",
-        when(Some(this.started_at)),
-        when(this.ended_at),
-        result(this),
-        this.reason.as_deref().unwrap_or("沒寫")
-    )
+    (about, step)
 }
 
 /// AI 做的那種：題目、說過的、做過的動作、交的結果、錯誤輸出。回做過的動作，給「變了的檔」數。
-fn ai_parts(pack: &mut Pack, dir: &Path) -> Result<Result<Vec<AskLine>, String>, String> {
+/// `upto` 給了：只留那一刻以前的行，沒有逐行時間的不給（拿跑完的執行考試時，不能讓它看到後來的事）。
+/// 截的判斷放在讀每一份的地方，不另外事後過濾：漏截一份就洩題。
+pub(super) fn ai_parts(
+    pack: &mut Pack,
+    dir: &Path,
+    upto: Option<Millis>,
+) -> Result<Result<Vec<AskLine>, String>, String> {
+    let before = |at: Millis| upto.is_none_or(|u| at <= u);
     let order = json_of(dir, ORDER_FILE).map(|o| {
         let back = o["feedback"].as_array().into_iter().flatten();
         let back = lines(back.filter_map(Value::as_str).map(str::to_string));
@@ -237,12 +251,15 @@ fn ai_parts(pack: &mut Pack, dir: &Path) -> Result<Result<Vec<AskLine>, String>,
         format!("{prompt}\n\n之前被退回的原因：\n{back}\n")
     });
     pack.put("題目.md", order)?;
-    // 一行一段；讀不懂的行照原樣留著。
+    // 一行一段；讀不懂的行照原樣留著。截在某一刻時丟掉：讀不出時刻就不知道在不在那一刻以前。
     let said = text_of(dir, AI_SAID_FILE).map(|t| {
-        lines(t.lines().map(|l| match serde_json::from_str::<AiSaid>(l) {
-            Ok(s) => format!("{}：{}", when(Some(s.at)), s.text),
-            Err(_) => l.to_string(),
-        }))
+        lines(
+            t.lines()
+                .filter_map(|l| match serde_json::from_str::<AiSaid>(l) {
+                    Ok(s) => before(s.at).then(|| format!("{}：{}", when(Some(s.at)), s.text)),
+                    Err(_) => upto.is_none().then(|| l.to_string()),
+                }),
+        )
     });
     pack.put("說過的.md", said)?;
     // 紀錄有一行讀不懂就不能說「都沒提到」：照樣列讀得懂的，另外講明少了幾行。
@@ -253,7 +270,8 @@ fn ai_parts(pack: &mut Pack, dir: &Path) -> Result<Result<Vec<AskLine>, String>,
     };
     let (text, asks) = match asks {
         Ok(each) => {
-            let good = last_of_each(each.good.into_iter().map(|(_, a)| a).collect());
+            let good = (each.good.into_iter().map(|(_, a)| a)).filter(|a| before(a.at));
+            let good = last_of_each(good.collect());
             let mut text = lines(good.iter().map(|a| {
                 let cut = if cut(a) { "（只留了開頭）" } else { "" };
                 let at = when(Some(a.at));
@@ -268,14 +286,22 @@ fn ai_parts(pack: &mut Pack, dir: &Path) -> Result<Result<Vec<AskLine>, String>,
         Err(e) => (Err(e.clone()), Err(e)),
     };
     pack.put("做過的動作.md", text)?;
-    let result = json_of(dir, RESULT_FILE).and_then(|mut v| {
-        if let Some(o) = v.as_object_mut() {
-            o.remove("account");
-        }
-        serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
-    });
+    let result = match upto {
+        None => json_of(dir, RESULT_FILE).and_then(|mut v| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("account");
+            }
+            serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
+        }),
+        // 跟真的還在跑、還沒有這個檔時一字不差。
+        Some(_) => Err(format!("沒有 {RESULT_FILE} 這個檔")),
+    };
     pack.put("交的結果.json", result)?;
-    pack.put("錯誤輸出.txt", text_of(dir, STDERR_FILE))?;
+    let stderr = match upto {
+        None => text_of(dir, STDERR_FILE),
+        Some(_) => Err("沒有逐行時間，截在某一刻時不給".to_string()),
+    };
+    pack.put("錯誤輸出.txt", stderr)?;
     Ok(asks)
 }
 
@@ -422,6 +448,18 @@ fn around(text: &str, at: Millis) -> Vec<String> {
 /// 派工單：在那一包（`pack`，裡面有 `files`）裡讀、只准讀檔、連不上就算沒查出來。
 /// 程式、環境變數由叫的人放在 `ai`，受保護的位置放在 `places`；工作資料夾與「只准讀檔」在這裡定，叫的人改不到。
 pub fn order(
+    at: (JobId, u64),
+    pack: PathBuf,
+    files: &[String],
+    places: Vec<Place>,
+    ai: Launch,
+) -> Order {
+    order_with(("查停下的原因", NOTE), at, pack, files, places, ai)
+}
+
+/// 同上，步驟名與說明由叫的人給（看有沒有卡住的那份用）。只准讀檔與工作資料夾照樣在這裡定。
+pub fn order_with(
+    (step_name, note): (&str, &str),
     (job, run): (JobId, u64),
     pack: PathBuf,
     files: &[String],
@@ -433,9 +471,9 @@ pub fn order(
         job,
         run,
         step: 0,
-        step_name: "查停下的原因".to_string(),
+        step_name: step_name.to_string(),
         entry: 1,
-        prompt: format!("{NOTE}\n目前的資料夾有：{}。\n", files.join("、")),
+        prompt: format!("{note}\n目前的資料夾有：{}。\n", files.join("、")),
         feedback: Vec::new(),
         model: Some("opus".to_string()),
         conversation: None,
@@ -535,6 +573,19 @@ pub struct NotFound {
 
 /// 讀查的 AI 交的結果。判斷只收那三種字，其他一律沒查出來。
 pub fn answer(finish: &Finish) -> Result<Found, NotFound> {
+    let (verdict, found, advice) = answer_with(finish, &Verdict::ALL)?;
+    Ok(Found {
+        verdict,
+        found,
+        advice,
+    })
+}
+
+/// 讀查的 AI 交的結果，判斷只收 `words` 裡的字：回（判斷、查到的、建議）。其他一律沒查出來。
+pub fn answer_with<V: Copy>(
+    finish: &Finish,
+    words: &[(V, &str)],
+) -> Result<(V, String, String), NotFound> {
     let did = (finish.files_said.as_ref())
         .map(|f| f.did.trim().to_string())
         .filter(|d| !d.is_empty());
@@ -553,14 +604,14 @@ pub fn answer(finish: &Finish) -> Result<Found, NotFound> {
         let said = (first.trim().strip_prefix("判斷"))
             .and_then(|s| s.strip_prefix(['：', ':']))
             .map(str::trim);
-        let (verdict, _) = (Verdict::ALL.into_iter())
+        let (verdict, _) = (words.iter())
             .find(|(_, word)| said == Some(*word))
             .ok_or_else(|| format!("看不懂它的判斷：{}", head(Some(first), 100)))?;
-        Ok(Found {
-            verdict,
-            found: did.clone().ok_or("沒寫查到的原因")?,
-            advice: advice.trim().to_string(),
-        })
+        Ok((
+            *verdict,
+            did.clone().ok_or("沒寫查到的原因")?,
+            advice.trim().to_string(),
+        ))
     };
     read().map_err(|why: String| NotFound {
         why,

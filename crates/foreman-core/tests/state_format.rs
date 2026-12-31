@@ -1004,15 +1004,40 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             ),
         ),
         (
+            Note::TakenToEditor { step: 6 },
+            r#"{"kind":"taken_to_editor","step":6}"#,
+        ),
+        (
+            Note::HandedBack {
+                step: 6,
+                note: "按鈕字改短".into(),
+            },
+            r#"{"kind":"handed_back","step":6,"note":"按鈕字改短"}"#,
+        ),
+        (
+            Note::EditorDropped { step: 6 },
+            r#"{"kind":"editor_dropped","step":6}"#,
+        ),
+        (
             Note::PlanLookCleared { risk_to: None },
             r#"{"kind":"plan_look_cleared"}"#,
         ),
         (
+            // 沒照標籤勾的（舊的歷史也是這樣）不寫 `label`，照樣讀得回來。
             Note::Granted {
                 what: "merge".into(),
                 on: true,
+                label: None,
             },
             r#"{"kind":"granted","what":"merge","on":true}"#,
+        ),
+        (
+            Note::Granted {
+                what: "plan".into(),
+                on: true,
+                label: Some("gist".into()),
+            },
+            r#"{"kind":"granted","what":"plan","on":true,"label":"gist"}"#,
         ),
         (
             Note::GrantPassed {
@@ -1224,7 +1249,10 @@ fn note_index(note: &Note) -> usize {
         Note::Reopened { .. } => 56,
         Note::TypeChanged { .. } => 57,
         Note::BriefChanged { .. } => 58,
-        Note::Recovered { .. } => 59,
+        Note::TakenToEditor { .. } => 59,
+        Note::HandedBack { .. } => 60,
+        Note::EditorDropped { .. } => 61,
+        Note::Recovered { .. } => 62,
     }
 }
 
@@ -1278,7 +1306,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 60, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 63, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

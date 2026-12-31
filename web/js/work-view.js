@@ -2,7 +2,7 @@
 // 每個會重畫的按鈕帶 data-k：重畫後靠它把鍵盤焦點還回去。
 import { fill, h, icon } from './dom.js';
 import { autoArea, choices, renderAct, reopenRow } from './work-act.js';
-import { COLUMNS, hits, lanesOf, visible } from './work-data.js';
+import { COLUMNS, hits, kidsLine, leadsShown, visible } from './work-data.js';
 
 const $ = (id) => document.getElementById(id);
 const COLUMN = { goal: '定目標', answer: '找答案', make: '做出來', result: '看結果' };
@@ -77,27 +77,31 @@ function columnHead(name, i, cards, cls) {
     h('span', { class: 'cnt' }, h('b', {}, cards.length), need ? [sep(), h('span', { class: 'hs' }, `需要你處理 ${need}`)] : wait ? [sep(), h('span', {}, `等待中 ${wait}`)] : null));
 }
 
-function chips(model, env) {
-  const lanes = lanesOf(model, env.pick.project);
-  if (!lanes.some((l) => l.id !== null)) return null;
-  return h('div', { class: 'subbar', role: 'group', 'aria-label': '子專案' }, lanes.map((l) => {
-    const on = !env.pick.need && env.pick.lanes.has(l.id);
-    return h('button', { class: `lchip${on ? ' on' : ''}`, type: 'button', 'aria-pressed': String(on), 'data-lane': l.id ?? 'none', 'data-k': `lane:${l.id}`, on: { click: () => env.on.lane(l.id) } },
-      h('span', { class: 'lc-n' }, l.name), h('span', { class: 'lc-m' }, `未結束 ${l.open}`, l.done === null ? null : [sep(), `已完成 ${l.done}`]));
+// 指揮線那排：一條一格，點了打開它的說明（上一件、下一件與焦點還原跟卡片同一套）。一條都沒有時整排不畫。
+// 篩著只看它底下的那一格加 on；「等底下的工作做完」是平常的樣子，不寫。
+function leadsRow(model, env) {
+  const shown = leadsShown(model, env.pick);
+  if (!shown.length) return null;
+  return h('div', { class: 'leadbar', role: 'group', 'aria-label': '指揮線' }, h('span', { class: 'rowname' }, '指揮線'), shown.map((l) => {
+    const el = shell(l, 'lead', env, h('span', { class: 'ttl' }, l.name), h('span', { class: 'id' }, l.code), h('span', { class: 'ld-k' }, kidsLine(l.kids)),
+      l.st.say === '等底下的工作做完' ? null : h('span', { class: 'ld-s' }, state(l.st)), age(l.age));
+    if (env.pick.lead === l.id) el.classList.add('on');
+    return el;
   }));
 }
 
 export function renderBoard(model, env) {
-  const cards = visible(model.cards, env.pick, env.layout);
-  const empty = cards.length ? null : h('p', { class: 'empty' }, env.pick.need ? '現在沒有要你處理的工作。' : '這裡沒有還沒結束的工作。');
+  const cards = visible(model.cards, env.pick);
+  const leads = leadsRow(model, env);
+  const empty = cards.length || (env.pick.need && leads) ? null : h('p', { class: 'empty' }, env.pick.need ? '現在沒有要你處理的工作。' : '這裡沒有還沒結束的工作。');
   let body;
   if (env.layout === '2') {
-    const all = [...model.lanes, { id: null, name: '未歸屬子專案', done: null }];
-    body = h('div', { class: 'L L2' }, empty, all.map((l) => {
-      const mine = cards.filter((c) => c.lane === l.id);
-      return mine.length ? h('section', { class: 'grp', 'data-lane': l.id ?? 'none' },
-        h('header', { class: 'g-h' }, icon('w-down', ''), h('h2', { class: 'g-n' }, l.name), h('span', { class: 'g-m' }, `未結束 ${mine.length}`, l.done === null ? null : [sep(), `已完成 ${l.done}`])),
-        upper(mine).map((c) => row(c, env)), folds(l.id, mine, env, row)) : null;
+    // 一個專案一組，照上面那排的順序。
+    body = h('div', { class: 'L L2' }, leads, empty, model.projects.map(({ name }) => {
+      const mine = cards.filter((c) => c.project === name);
+      return mine.length ? h('section', { class: 'grp', 'data-project': name },
+        h('header', { class: 'g-h' }, icon('w-down', ''), h('h2', { class: 'g-n' }, name), h('span', { class: 'g-m' }, `未結束 ${mine.length}`)),
+        upper(mine).map((c) => row(c, env)), folds(name, mine, env, row)) : null;
     }));
   } else {
     const one = env.layout === '1';
@@ -106,7 +110,7 @@ export function renderBoard(model, env) {
       const inside = [upper(mine).map((c) => card(c, env)), folds(name, mine, env, mini)];
       return h('section', { class: one ? 'tray' : 'band', 'data-col': name }, columnHead(name, i, mine, one ? 'tray-h' : 'band-h'), one ? inside : h('div', { class: 'band-g' }, inside));
     });
-    body = h('div', { class: `L L${env.layout}` }, chips(model, env), empty, h('div', { class: one ? 'board' : 'bands' }, boxes));
+    body = h('div', { class: `L L${env.layout}` }, leads, empty, h('div', { class: one ? 'board' : 'bands' }, boxes));
   }
   document.body.classList.toggle('dim', !!env.query.trim());
   fill($('main'), body);
@@ -184,7 +188,15 @@ export function sheet(view, tab, env) {
     h('div', { class: `sb t-${tab}`, id: 'sheet-body', role: keys.length > 1 ? 'tabpanel' : null, 'aria-labelledby': keys.length > 1 ? `wtab-${tab}` : null }, body));
 }
 
-// 右側說明。d 是 detailOf 的結果；it 是 {job, view, tab}（那件、views.js 的內容、現在的分頁）；nav 是 {prev, next}（上一件、下一件的編號或 undefined）；enter 是剛打開（滑進來）。
+// 指揮線說明裡的〔在看板只看底下沒結束的 N 件〕；已經在篩時是〔不只看底下的〕。
+// 底下全部結束後還篩著時也要留著，不然會停在空的看板、沒地方按回來。
+function underBtn(it, env) {
+  const on = env.pick.lead === it.job.id;
+  if (it.job.kind !== 'umbrella' || !(it.under > 0 || on)) return null;
+  return h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'under', on: { click: () => env.on.lead(it.job.id) } }, on ? '不只看底下的' : `在看板只看底下沒結束的 ${it.under} 件`));
+}
+
+// 右側說明。d 是 detailOf 的結果；it 是 {job, view, tab, under}（那件、views.js 的內容、現在的分頁、看板上掛在它底下的張數）；nav 是 {prev, next}（上一件、下一件的編號或 undefined）；enter 是剛打開（滑進來）。
 export function renderDrawer(d, it, nav, env, enter) {
   const box = $('drawer');
   const top = box.querySelector('.cards')?.scrollTop ?? 0;
@@ -204,7 +216,7 @@ export function renderDrawer(d, it, nav, env, enter) {
       d.track ? h('div', { class: 'sts' }, d.track.names.map((n, i) => h('span', { class: `${tone(d.track.columns[i])} ${i < d.track.at ? 'past' : i === d.track.at ? 'cur' : ''}` }, n))) : null),
     h('div', { class: 'cards' }, h('section', { class: `story${need ? ' mine' : ''}` },
       h('div', { class: 'now-h' }, state(d.status), age(d.age)), h('dl', {}, d.rows.map(line)),
-      d.left ? h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'left', on: { click: () => env.on.other('list') } }, '看剩下的事')) : null, choices(it.job, env),
+      d.left ? h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'left', on: { click: () => env.on.other('list') } }, '看剩下的事')) : null, underBtn(it, env), choices(it.job, env),
       d.note ? h('div', { class: 'memo', 'data-row': 'note' }, h('span', {}, '備註'), h('p', {}, d.note)) : null), sheet(it.view, it.tab, env)),
     renderAct(it.job, it.view, it.tab, env)));
   if (old === String(d.id)) box.querySelector('.cards').scrollTop = top;

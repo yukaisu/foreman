@@ -33,7 +33,7 @@ use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, JobId, Millis, NewJob, Read, RunRow};
 use foreman::worker::fake_ai::{RecordEntry, RecordEvent, read_record};
-use foreman::worker::message::{STEPS_FILE, read_beat, run_dir};
+use foreman::worker::message::{STEPS_FILE, read_beat, run_dir, step_at};
 use foreman::worker::name::Names;
 use foreman::worker::service::{STOP_GRACE, Services, Systemd};
 use foreman::worker::watch::{self, Config, Watcher};
@@ -719,11 +719,8 @@ fn explain_lost(rig: &Rig, t: &Tally, job: JobId, run: &RunRow) -> String {
         |e| format!("讀不到：{e}"),
         |text| {
             text.lines()
-                .map(|l| match l.split_once(' ') {
-                    Some((at, what)) => match at.parse::<Millis>() {
-                        Ok(at) => format!("{what} {}", rel(at)),
-                        Err(_) => l.to_string(),
-                    },
+                .map(|l| match step_at(l) {
+                    Some((at, what)) => format!("{what} {}", rel(at)),
                     None => l.to_string(),
                 })
                 .collect::<Vec<_>>()
