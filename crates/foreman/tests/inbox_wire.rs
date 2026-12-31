@@ -671,6 +671,7 @@ fn every_error() -> Vec<StoreError> {
             why: "：沒有 S9 這一條".to_string(),
         },
         StoreError::StillTalking("還有 1 件沒談定".to_string()),
+        StoreError::SettledLeft("還有 1 件談定的事沒交代".to_string()),
         StoreError::Unsorted { job: 3, count: 2 },
         StoreError::NoMainline {
             project: "demo".to_string(),
@@ -682,7 +683,7 @@ fn every_error() -> Vec<StoreError> {
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 61];
+    let mut seen = [false; 62];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -747,6 +748,7 @@ fn every_error() -> Vec<StoreError> {
             StoreError::ConclusionOnWeb { .. } => 54,
             StoreError::ConclusionRefused { .. } => 55,
             StoreError::StillTalking(_) => 57,
+            StoreError::SettledLeft(_) => 61,
             StoreError::Unsorted { .. } => 58,
             StoreError::NoMainline { .. } => 59,
             StoreError::MainlineRefused(_) => 60,
@@ -908,6 +910,8 @@ fn all_lines() -> Vec<String> {
             agreed: true,
             halted: false,
         },
+        done: Some(9),
+        at_wrap_up: false,
     })));
     out.push(text(&Reply::Ok(SettledDone {
         main: 1,
@@ -919,6 +923,8 @@ fn all_lines() -> Vec<String> {
             body: "照書名".to_string(),
             job: "C903".to_string(),
         }],
+        done: None,
+        at_wrap_up: true,
     })));
     out.push(text(&Reply::Ok(MainlineDone {
         new: true,
@@ -1009,8 +1015,8 @@ const SAMPLES: &str = r#"
 {"ok":{"job":12,"version":9,"what":"示意圖","left":1,"applied":null}}
 {"ok":{"job":12,"version":9,"what":"示意圖","left":0,"opened":15}}
 {"ok":{"chore":7,"what":"示意圖","from":"工作 12"}}
-{"ok":{"added":4,"changed":1,"talking":2,"taken":{"agreed":true,"halted":false}}}
-{"ok":{"main":1,"here":1,"line":"店內找書","left":0,"gone":[{"topic":"排序","body":"照書名","job":"C903"}]}}
+{"ok":{"added":4,"changed":1,"talking":2,"taken":{"agreed":true,"halted":false},"done":9,"at_wrap_up":false}}
+{"ok":{"main":1,"here":1,"line":"店內找書","left":0,"gone":[{"topic":"排序","body":"照書名","job":"C903"}],"done":null,"at_wrap_up":true}}
 {"ok":{"new":true,"moved":[["demo","舊的"]],"unheard":["demo-qa"],"filled":[{"job":3,"code":"C3","version":5}],"skipped":[[4,null]]}}
 {"refused":"控制程式的版本跟這支指令不一樣，先重啟控制程式"}
 {"err":{"locked":{"lock_file":"/x/foreman.db.lock"}}}
@@ -1075,6 +1081,7 @@ const SAMPLES: &str = r#"
 {"err":{"conclusion_refused":{"job":1,"why":"現在是第 2 版"}}}
 {"err":{"said_refused":{"line":2,"why":"：沒有 S9 這一條"}}}
 {"err":{"still_talking":"還有 1 件沒談定"}}
+{"err":{"settled_left":"還有 1 件談定的事沒交代"}}
 {"err":{"unsorted":{"job":3,"count":2}}}
 {"err":{"no_mainline":{"project":"demo","given":"找輸","all":["書店"]}}}
 {"err":{"mainline_refused":"撞名"}}
@@ -1096,7 +1103,7 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
     // 樣本是照第 47 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 47, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    assert_eq!(FORMAT, 48, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

@@ -3,11 +3,12 @@
 //! 編輯器裡的 AI 交代：好幾件工作都要守的寫回主線，只跟這件有關的寫只管這件。核對與寫入在資料檔那層（`store/settled.rs`），
 //! 這裡讀檔與挑字。一行一條：`S1、S2 → 寫回主線「主題」：內容`（主題後可接「（換掉舊的）」）、`S3 → 只管這件：理由`。
 
-use super::{Ctx, clock, open_reader, report};
+use super::{Ctx, act, clock, open_reader, report};
 use crate::cmd_table::say;
 use crate::inbox::door::Door;
+use crate::store::read::Reader;
 use crate::store::sorted::short_quote;
-use crate::store::{JobId, SettledDone, SettledGo, SettledLine, SettledView, StoreError};
+use crate::store::{JobId, SettledDone, SettledGo, SettledLine, SettledView, StoreError, WrapUp};
 use crate::taipei::day_clock;
 use foreman_core::said::plain;
 use std::path::Path;
@@ -38,7 +39,7 @@ pub fn run(ctx: &Ctx, job: JobId, file: Option<&Path>) -> u8 {
     let name = super::said::name(ctx, job);
     match done {
         Ok(d) => {
-            told(ctx, &name, &d);
+            told(ctx, job, &name, &d);
             0
         }
         Err(e @ StoreError::NoReply { .. }) => {
@@ -50,8 +51,32 @@ pub fn run(ctx: &Ctx, job: JobId, file: Option<&Path>) -> u8 {
     }
 }
 
+/// 談定的事還差交代（或停在收尾還在談）時印的那句：補完之後會怎樣（`store/settled.rs` 的 `then`），
+/// 還有沒交代的再接交代的整行指令。都不差是 `None`。`job show`、剩事的回話、存完都印這句。
+pub fn after(
+    ctx: &Ctx,
+    reader: &Reader,
+    job: JobId,
+    wrap: Option<&WrapUp>,
+) -> Result<Option<String>, StoreError> {
+    let left = reader.settled_left(job)?.len();
+    let talking = matches!(wrap, Some(WrapUp::Settled(p)) if p.talking > 0);
+    if left == 0 && !talking {
+        return Ok(None);
+    }
+    let then = plain(&reader.settled_then(job)?);
+    Ok(Some(match left {
+        0 => format!("{then}。"),
+        _ => {
+            let name = super::said::name(ctx, job);
+            let cmd = ctx.cmd(&format!("settled {name} --file <檔>"));
+            format!("{then}。交代：{cmd}")
+        }
+    }))
+}
+
 /// 存好之後印的。
-fn told(ctx: &Ctx, name: &str, d: &SettledDone) {
+fn told(ctx: &Ctx, job: JobId, name: &str, d: &SettledDone) {
     let line = match &d.line {
         Some(line) => format!("寫回 {line} {} 條", d.main),
         None if d.main > 0 => format!(
@@ -68,6 +93,21 @@ fn told(ctx: &Ctx, name: &str, d: &SettledDone) {
         ),
     };
     say(&format!("記好了：{line}，只管這件 {} 條。{left}", d.here));
+    // 交代完讓停在收尾的結束了，或還沒結束、還差什麼。
+    if let Some(v) = d.done {
+        say(&format!(
+            "工作 {name} 談定的都交代了，跟著結束（第 {v} 版）。"
+        ));
+    } else if d.left > 0 || d.at_wrap_up {
+        let wrap = (open_reader(&ctx.db).ok().flatten()).and_then(|r| {
+            after(ctx, &r, job, act::read_row(ctx, job).ok()?.wrap_up.as_ref())
+                .ok()
+                .flatten()
+        });
+        if let Some(next) = wrap {
+            say(&next);
+        }
+    }
     for g in &d.gone {
         say(&format!(
             "「{}」現在沒有定案：以前是 {}（{}）；還算數就在那件重新交代",
