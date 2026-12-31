@@ -22,8 +22,9 @@ use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, BriefAct, By, ChoreDrop, ChoreDropped,
     DropTrial, Dropped, EditAct, JobId, LookAct, MainlineDone, MainlineSet, MoveAct, NewJob,
-    PickAct, Project, Publish, Published, RearrangeAct, SeenWrite, SettleAct, Settled, StoreError,
-    SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct, Words,
+    PickAct, Project, Publish, Published, RearrangeAct, SeenWrite, SettleAct, Settled, SettledDone,
+    SettledLine, SettledWrite, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
+    Words,
 };
 use crate::typed;
 use crate::web::pair::PairCode;
@@ -532,6 +533,23 @@ impl Door {
                 let talk = typed::read(typed::my_talk().as_deref());
                 own.handle().sort_said(SortWrite { job, lines, talk })
             }
+            Door::Daemon { .. } => self.ask(Some(job), ask),
+        }
+    }
+
+    /// 交代談定的事去了哪裡。
+    pub fn settle_to(
+        &self,
+        job: JobId,
+        lines: Vec<SettledLine>,
+    ) -> Result<SettledDone, StoreError> {
+        let ask = Ask::SettledTo {
+            job,
+            lines: lines.clone(),
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(own) => own.handle().settle_to(SettledWrite { job, lines }),
             Door::Daemon { .. } => self.ask(Some(job), ask),
         }
     }

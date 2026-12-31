@@ -1,6 +1,6 @@
 # 你在 foreman 的工作裡時
 
-先跑 `echo "$FOREMAN_JOB"`：印出數字，就是 foreman 在背景派你來做的，只看這一節，不看下面〈foreman 開 PR 的步驟〉。印空的，只看這一節最後的〈寫 Rust 時〉，這一節其他的跳過。
+先跑 `echo "$FOREMAN_JOB"`：印出數字，就是 foreman 在背景派你來做的，只看這一節，不看下面〈foreman 開 PR 的步驟〉。印空的，只看這一節最後的〈改到一半時〉與〈寫 Rust 時〉，這一節其他的跳過。
 
 - 不提交、不推、不開 PR、不標可以審：你做完之後由 foreman 做。
 - 交出去之前跑這幾樣，都過才交：
@@ -12,6 +12,13 @@
 - 不用跑整套，也不用跑 `scripts/checks.sh`：你交出去之後，跑檢查那一格會跑跟這次改動有關的，紅的會退回來給你。
 - 測試說連不到系統服務（`Failed to connect to bus`、`systemd-run` 失敗）：前面加 `bash scripts/own-systemd.sh` 再跑一次，例如 `bash scripts/own-systemd.sh cargo test --locked -p foreman --test all worker_kill::`。`scripts/checks-leave.txt` 列的那幾支這樣也跑不了，不用管它們。
 - 要畫面截圖：`node scripts/web-check.mjs --out <資料夾>`。
+
+## 改到一半時
+
+寫的人自己照做；審程式的人看不到你中間跑了什麼，不審這段。
+
+- 改到一半想知道寫得對不對（型別、借用、少了 `use`），跑 `cargo check --workspace --locked`：只檢查、不產出執行檔，改一行之後幾秒就好，編整套測試要二十秒上下。改到測試檔，或改了測試會用到的函式、型別長什麼樣（名稱、參數、回傳型別、欄位、拿掉 `pub`）時，加 `--all-targets` 連測試一起檢查：會慢一些，最慢跟編測試差不多。
+- 要跑測試時才編測試，只跑要跑的那個檔：`cargo test --locked -p foreman --test all <檔名>::`（自己編成一支的用 `--test <檔名>`，名單在 `crates/foreman/Cargo.toml`）。這道會把合成一支的測試整支編一次（二十秒上下），所以只在真的要跑測試時用；不為了確認語法去編測試：`cargo test --no-run`、`cargo build --tests` 一樣是在編測試，也不用它們確認語法。
 
 ## 寫 Rust 時
 

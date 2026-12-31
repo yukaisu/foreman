@@ -50,7 +50,7 @@
 //                                                   同時走的還有新面板那段（web-check-work-real.mjs，自己另起一支）：從選延後按到自己開始，截圖 work-real-*.png
 //   node scripts/web-check.mjs --stage-four <執行檔>  只走整關驗收那段（截圖寫到 --out 或 target/web-shots-real/）
 //   node scripts/web-check.mjs --work-real <執行檔>   只走新面板那段
-//   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，四類壞示範都要報得出來；另查請求還沒回來時不再攔、關頁不會讓整支當掉
+//   node scripts/web-check.mjs --self-test         開 web/tests/pages/bad-contrast.html，五類壞示範都要報得出來；另查請求還沒回來時不再攔、關頁不會讓整支當掉、停時鐘時頁面不會讀到 1970 年
 //
 // 要 playwright：先找一般 import 找得到的，再找環境變數 FOREMAN_PLAYWRIGHT（playwright 套件資料夾），
 // 再找家目錄 npm 快取（~/.npm/_npx/*/node_modules/playwright）裡最新一份。
@@ -281,9 +281,19 @@ function measureInPage({ minPx, minRatio }) {
   return { findings, checked };
 }
 
+// 要停住頁面時鐘的頁：打開網址之前先裝好（openPage 帶 clock: true），之後只用 setClock 改時間。
+// 頁面開著才第一次停的話，Playwright 分兩步做，中間頁面讀到的是 1970 年；剛好在那時重抓整包，畫面上的「現在」就差了 56 年，
+// 之後再重抓一次又跳回來，跟著時間走的字換了長短、按鈕跟著移。GitHub 上 2026-12-31 紅過一次。
+const clocked = new WeakSet();
+export async function setClock(page, ms) {
+  if (!clocked.has(page)) throw new Error('要停時鐘的頁，openPage 要帶 clock: true');
+  await page.clock.setFixedTime(ms);
+}
+
 // expectNet：這一頁故意讓請求失敗（中斷送出、要不存在的面板），瀏覽器自己印的「Failed to load resource」不算主控台錯誤。
 // before：開網址之前要先裝的（攔請求、換掉頁面裡的東西）。
-export async function openPage(browser, width, url, { expectNet = false, touch = false, before = async () => {} } = {}) {
+// clock：這一頁之後要停時鐘，先裝好假時鐘；時間照常走，用 setClock 才會停。
+export async function openPage(browser, width, url, { expectNet = false, touch = false, clock = false, before = async () => {} } = {}) {
   const page = closeQuietly(await browser.newPage({ viewport: { width, height: HEIGHT }, hasTouch: touch }));
   const consoleErrors = [];
   page.on('console', (m) => m.type() === 'error' && !(expectNet && m.text().startsWith('Failed to load resource')) && consoleErrors.push(m.text()));
@@ -299,6 +309,10 @@ export async function openPage(browser, width, url, { expectNet = false, touch =
     window.__cspHits = [];
     document.addEventListener('securitypolicyviolation', (e) => window.__cspHits.push(`${e.violatedDirective} ${e.blockedURI}`));
   });
+  if (clock) {
+    await page.clock.install();
+    clocked.add(page);
+  }
   await before(page);
   await page.goto(url, { waitUntil: 'load' });
   return { page, consoleErrors, presses };
@@ -1168,7 +1182,7 @@ const openBtn = (id) => `#board [data-job="${id}"] [data-button="B10"]`;
 async function openHeld(browser, base, { f = 'normal', width = WIDTHS[0], touch = false, expectNet = false, tweak = () => {} } = {}) {
   const st = { n: 0, jobs: [], down: false, sent: [], panelBad: false, panelGate: null, homeGate: null };
   const got = await openPage(browser, width, `${base}?f=${f}`, {
-    touch, expectNet,
+    touch, expectNet, clock: true,
     before: async (page) => {
       page.setDefaultTimeout(SLOW_MS);
       page.on('request', (r) => {
@@ -1252,9 +1266,9 @@ async function openHeld(browser, base, { f = 'normal', width = WIDTHS[0], touch 
     // 停住頁面的時鐘；之後 pass 往前撥。
     freeze: async () => {
       at.ms = await page.evaluate(() => Date.now());
-      await page.clock.setFixedTime(at.ms);
+      await setClock(page, at.ms);
     },
-    pass: async (ms) => page.clock.setFixedTime((at.ms += ms)),
+    pass: async (ms) => setClock(page, (at.ms += ms)),
     // 壓住一種回應，回放行的那一下。
     gate: (key) => {
       let free;
@@ -1762,6 +1776,7 @@ const FOLDS = new Set(['B76 改成低', 'B76 拿掉']);
 async function openPlace(browser, base, f, width, tweak = null) {
   const got = await openPage(browser, width, `${base}?f=${f}`, {
     expectNet: true, // 有幾份假資料沒有面板內容，打開會是 404
+    clock: true,
     before: async (page) => {
       page.setDefaultTimeout(SLOW_MS);
       // 送出在頁面裡就攔下：按下去的那一刻就數得到，不必等網路。給了 __answer 照它回，沒給當成斷線。
@@ -1808,7 +1823,7 @@ async function openPlace(browser, base, f, width, tweak = null) {
   const { page } = got;
   if (!(await waitReady(page))) throw new Error('頁面沒畫完');
   let ms = await page.evaluate(() => Date.now());
-  const pass = (n) => page.clock.setFixedTime((ms += n));
+  const pass = (n) => setClock(page, (ms += n));
   await pass(0);
   await page.evaluate(async (twice) => {
     const act = await import('/js/act.js');
@@ -2387,7 +2402,7 @@ async function checkSlip(browser, base) {
   const bad = [];
   const consoleErrors = [];
   const open = async (name, code, pick) => {
-    const got = await openPage(browser, WIDTHS[0], `${base}?f=${name}`);
+    const got = await openPage(browser, WIDTHS[0], `${base}?f=${name}`, { clock: true });
     const sent = { n: 0 };
     got.page.on('request', (r) => {
       if (r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/api/press') && r.postDataJSON()?.button === code) sent.n++;
@@ -2409,7 +2424,7 @@ async function checkSlip(browser, base) {
     await page.keyboard.down('Enter');
     await gap(page);
     for (let i = 0; i < 10; i++) {
-      if (at !== null) await page.clock.setFixedTime(at + CONFIRM_GAP_MS + 100 + 30 * i);
+      if (at !== null) await setClock(page, at + CONFIRM_GAP_MS + 100 + 30 * i);
       await page.keyboard.down('Enter');
       await page.waitForTimeout(30);
     }
@@ -2418,7 +2433,7 @@ async function checkSlip(browser, base) {
   // 要驗「第一下之後馬上」的，先把頁面的時鐘停住：電腦忙時光是打字、移焦點就超過 0.6 秒，那一下是真的第二下，本來就該送。
   const freeze = async (page) => {
     const at = await page.evaluate(() => Date.now());
-    await page.clock.setFixedTime(at);
+    await setClock(page, at);
     return at;
   };
   const merge = '#panel .pf button[data-button="B24"]';
@@ -7170,7 +7185,7 @@ async function runFixtures(chromium, part = null) {
     const loadFx = async (n) => JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${n}.json`), 'utf8'));
     const flows = [
       ...oldFlows({ url: srv.url, quick: quick.url, doc, loadFx, out }),
-      ...workCheck({ openPage, measure, snap, refetch, base: srv.url, out }).map((t) => ({ kind: 'work', ...t })),
+      ...workCheck({ openPage, setClock, measure, snap, refetch, base: srv.url, out }).map((t) => ({ kind: 'work', ...t })),
     ].map((f) => ({ ...f, run: async (b) => (f.got = await f.go(b)), result: () => f.got }));
     const scenes = [
       ...names.map((name) => ({ kind: 'scene', name, run: (b) => checkOne(b, name) })),
@@ -8757,10 +8772,37 @@ async function selfTestRoutes(browser) {
   return kept === '<p>慢</p>';
 }
 
+// 停時鐘那一刻，頁面不能讀到 1970 年：頁面一直讀時間，記下最小的那個。
+async function selfTestClock(browser) {
+  const { page } = await openPage(browser, 1000, toUrl(join(WEB_ROOT, 'tests', 'pages', 'bad-contrast.html')), { clock: true });
+  await page.evaluate(() => {
+    const c = (window.__keep = new MessageChannel());
+    window.__low = Infinity;
+    window.__reads = 0;
+    c.port1.onmessage = () => {
+      window.__reads++;
+      window.__low = Math.min(window.__low, Date.now());
+      c.port2.postMessage(0);
+    };
+    c.port2.postMessage(0);
+  });
+  const at = await page.evaluate(() => Date.now());
+  await setClock(page, at);
+  const got = await page.evaluate(() => ({ low: window.__low, reads: window.__reads }));
+  await page.close();
+  if (!got.reads) {
+    console.log('自我檢查：停時鐘時頁面一次時間都沒讀到，等於沒驗');
+    return false;
+  }
+  console.log(`自我檢查：停時鐘時頁面讀了 ${got.reads} 次時間，最早的是 ${new Date(got.low).toISOString()}（不能是 1970 年）`);
+  return new Date(got.low).getUTCFullYear() !== 1970;
+}
+
 async function selfTest(chromium) {
   const browser = await chromium.launch();
   try {
     const routes = await selfTestRoutes(browser);
+    const clock = await selfTestClock(browser);
     const { page } = await openPage(browser, 1000, toUrl(join(WEB_ROOT, 'tests', 'pages', 'bad-contrast.html')));
     const { findings } = await measure(page);
     const count = (where, type) => findings.filter((f) => f.where === where && f.type === type).length;
@@ -8777,7 +8819,7 @@ async function selfTest(chromium) {
         `下拉字太小 ${got.selectSmall} 處、下拉對比不夠 ${got.selectContrast} 處、合格那段 ${got.ok} 處（前五類都要至少 1，合格那段要 0）`,
     );
     report(findings.filter((f) => f.where === 'ok').map((f) => `合格那段被報了：${f.label} ${f.detail}`));
-    return routes && got.contrast > 0 && got.small > 0 && got.overlay > 0 && got.selectSmall > 0 && got.selectContrast > 0 && got.ok === 0;
+    return routes && clock && got.contrast > 0 && got.small > 0 && got.overlay > 0 && got.selectSmall > 0 && got.selectContrast > 0 && got.ok === 0;
   } finally {
     await browser.close();
   }

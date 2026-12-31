@@ -66,7 +66,7 @@ pub const FIXED: &[&str] = &[
     // 准哪些工具：一個逗號字串，拆成好幾個值啟動會失敗（2.1.333 起）。
     // 沒有 Bash：auto 開著時整個 Bash 的放行本來就不算；auto 萬一沒開著，少了它指令會自動拒絕，不會照跑（2026-12-22 實測）。
     "--allowedTools",
-    "Read,Write,Edit",
+    ALLOWED,
     // 沒人回答詢問：會跳詢問的動作一律自動拒絕，不會卡著等人。被擋的動作列在結果行 `permission_denials`。
     "--permission-prompts",
     "none",
@@ -80,6 +80,13 @@ pub const FIXED: &[&str] = &[
 
 /// 給 AI 的工具（`--tools` 的值）。
 pub const TOOLS: &str = "Bash,Read,Write,Edit";
+
+/// 事先放行的工具（`--allowedTools` 的值）。
+const ALLOWED: &str = "Read,Write,Edit";
+
+/// 派工單寫只准讀檔（`GuardSpec::read_only`）時，上面兩項都換成它。沒算進驗過紀錄的指紋（`cmd_claude_check::check_parts`）：
+/// 這一組壞了只是查不出停下的原因，不值得讓 Claude Code 換不了版。
+const LOOK_TOOLS: &str = "Read";
 
 /// 步驟表准派小幫手的格子（派工單 `helpers` 大於 0）給的工具。小幫手的每個動作一樣先問控制程式、一樣經過模型判斷
 /// （2026-12-27 用 2.1.358 實測），所以給得起。
@@ -150,6 +157,7 @@ impl Launcher for ClaudeCode {
         let mut argv = vec![program.clone()];
         let helpers = order.helpers > 0;
         argv.extend(FIXED.iter().map(|s| match *s {
+            TOOLS | ALLOWED if spec.read_only => LOOK_TOOLS.to_string(),
             TOOLS if helpers => TOOLS_WITH_HELPERS.to_string(),
             other => other.to_string(),
         }));

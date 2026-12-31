@@ -12,7 +12,7 @@
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、`Brief`、
 //! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、`Project`、`ProjectPick`、
 //! `Published`、`PublishOutcome`、`UpgradeOpening`、`NoUpgrade`、`DropTrial`、`Dropped`、`TableRefusal`、
-//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`、`SortLine`、`SortDone`、`MainlineSet`、`MainlineDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
+//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`、`SortLine`、`SortDone`、`MainlineSet`、`MainlineDone`、`SettledLine`、`SettledDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
 //! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。下指令的是誰不信要求裡寫的，
@@ -27,6 +27,7 @@
 //! 刻意不處理：版本不同時不試著轉換舊長相（叫人重啟控制程式就好，兩邊是同一支程式）；不壓縮、不分段
 //! （一行最多 16 MiB，本機送幾毫秒）。
 
+use crate::store::SettledLine;
 use crate::store::schema;
 use crate::store::sorted::SortLine;
 use crate::store::{
@@ -87,7 +88,8 @@ use std::collections::BTreeMap;
 /// 43：`StoreError` 多 `Unsorted`（會合進去的重試，還有 AI 讀過、沒有人分過的話就不收）。
 /// 44：`ProblemCode` 多 `HandbookMark`（步驟表格式 18）。
 /// 45：多了登記主線的要求（回 `MainlineDone`），`StoreError` 多 `NoMainline`、`MainlineRefused`。
-pub const FORMAT: u32 = 45;
+/// 46：多了交代談定的事去了哪裡的要求（`SettledTo`，回 `SettledDone`）。
+pub const FORMAT: u32 = 46;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -282,6 +284,11 @@ pub enum Ask {
         job: JobId,
         lines: Vec<SortLine>,
     },
+    /// 交代談定的事去了哪裡：寫回主線，或只管這件。
+    SettledTo {
+        job: JobId,
+        lines: Vec<SettledLine>,
+    },
     /// 從小事清單拿掉一件：`chore` 是清單的號，沒有版本號可比。誰拿的由收的一方認，不寫在要求裡。
     SmallDrop {
         chore: i64,
@@ -328,6 +335,7 @@ impl Ask {
             | Ask::JobTalk { job, .. }
             | Ask::ConclusionSeen { job, .. }
             | Ask::Sorted { job, .. }
+            | Ask::SettledTo { job, .. }
             | Ask::UndoUpgrade { job, .. }
             | Ask::SetCriteria { job, .. } => Some(*job),
             Ask::PickUpgrade { upgrade, .. } => Some(*upgrade),
@@ -383,6 +391,7 @@ impl Ask {
             Ask::JobTalk { .. } => "記下這件談到哪",
             Ask::ConclusionSeen { .. } => "記下結論給你看過了",
             Ask::Sorted { .. } => "分類使用者的話",
+            Ask::SettledTo { .. } => "交代談定的事",
             Ask::SmallDrop { .. } => "拿掉小事清單的一件",
             Ask::AutoStartOff { .. } => "改回要等你按〔開始〕",
             Ask::SetMainline(_) => "登記主線",
@@ -411,6 +420,7 @@ impl Ask {
             | Ask::JobTalk { .. }
             | Ask::ConclusionSeen { .. }
             | Ask::Sorted { .. }
+            | Ask::SettledTo { .. }
             | Ask::SmallDrop { .. }
             | Ask::Rearrange { .. }
             | Ask::AutoStartOff { .. }

@@ -70,7 +70,7 @@ pub fn run(ctx: &Ctx, job: JobId, file: Option<&Path>) -> u8 {
 }
 
 /// 給人看的編號；讀不到就用數字。
-fn name(ctx: &Ctx, job: JobId) -> String {
+pub(super) fn name(ctx: &Ctx, job: JobId) -> String {
     let read = open_reader(&ctx.db).ok().flatten();
     let read = read.and_then(|r| r.job(job).ok().flatten());
     match read {

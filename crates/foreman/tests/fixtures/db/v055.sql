@@ -124,7 +124,7 @@ INSERT INTO "mockups" ("job_id", "n", "run", "images", "sha", "at", "kind") VALU
 INSERT INTO "snoozes" ("job_id", "until", "on_news", "pressed_at") VALUES (3, 9, 0, 2);
 INSERT INTO "seen" ("job_id", "at") VALUES (3, 2);
 INSERT INTO "prs" ("job_id", "number", "url", "head", "state", "approved_head", "approved_at", "carried_head", "updated_at", "others", "latest", "local_only", "agreed_head", "agreed_seq", "agreed_chat", "resolved", "agreed_passed", "agreed_hit", "only_you") VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4, '[{"sha":"fed987","title":"補抽查用的商品照清單"}]', 1, 1, 'abc123', 7, 0, '{"from":"abc123","at":"abc123","main":"b0b0b0","places":[{"path":"src/a.rs","n":2,"lines":14}]}', 'abc123', 1, '{"files":["hooks/gate.py"],"total":1,"pressed":"abc123"}');
-INSERT INTO "checks" ("job_id", "run", "place", "total", "red", "skipped", "flaky", "at", "head", "full", "script_changed", "first_red", "outcome", "left_to") VALUES (14, 1, 'local', 12, '[]', '["t_skip"]', '["t_flaky","t_flaky"]', 1796774400000, 'abc123', 1, 0, 't_flaky 逾時', 'stopped', '["rust (1)"]');
+INSERT INTO "checks" ("job_id", "run", "place", "total", "red", "skipped", "flaky", "at", "head", "full", "script_changed", "first_red", "outcome") VALUES (14, 1, 'local', 12, '[]', '["t_skip"]', '["t_flaky","t_flaky"]', 1796774400000, 'abc123', 1, 0, 't_flaky 逾時', 'stopped');
 INSERT INTO "outputs" ("job_id", "dir", "at") VALUES (2, '/work/out/2', 1796774400000);
 INSERT INTO "accounts" ("account", "stopped_at", "stopped_until", "stopped_raw", "read_at") VALUES ('a@example.com', 2, 9, 'rejected', 2);
 INSERT INTO "account_usage" ("account", "span", "used", "resets_at") VALUES ('a@example.com', 'five_hour', 23, 9);
@@ -189,3 +189,6 @@ INSERT INTO "said_sorted" ("job_id", "seq", "n", "kind", "gist", "quote", "src",
 INSERT INTO "mainlines" ("name", "created_at") VALUES ('書店', 2);
 INSERT INTO "mainline_projects" ("project", "mainline") VALUES ('p', '書店');
 INSERT INTO "mainline_olds" ("code", "label", "mainline") VALUES ('P1', '書店主線', '書店');
+INSERT INTO "mainline_settled" ("id", "job_id", "topic", "key", "body", "at", "over") VALUES (1, 5, '手機版', '手機版', '先做手機版', 4, NULL);
+INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VALUES (1, 5, 1, 1, 1, NULL, 4);
+INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VALUES (2, 5, 1, 1, NULL, '只有這件', 5);

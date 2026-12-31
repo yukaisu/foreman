@@ -329,6 +329,8 @@ impl Seen {
 struct Guarding {
     dir: PathBuf,
     ctx: guard::Context,
+    /// 只准讀檔與交結果（`GuardSpec::read_only`）。
+    read_only: bool,
     #[cfg(debug_assertions)]
     fault: Option<guard::Fault>,
     /// 要不要留指令全文（`AskState::ran`）：逐條判完成條件的格子才留，別的格子用不到。
@@ -374,6 +376,7 @@ impl Guarding {
         Guarding {
             dir: dir.to_path_buf(),
             ctx: guard::Context::from_spec(spec),
+            read_only: spec.read_only,
             #[cfg(debug_assertions)]
             fault: spec.fault,
             keeps,
@@ -2287,13 +2290,15 @@ fn put_from_user(work: &Path, from: &Path, sub: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 題目＝提示詞全文，接派工單帶的那幾段（`parts.rs`）；有退回原因時後面接一段「上次被退回的原因：」逐條列；
+/// 題目＝提示詞全文，接派工單帶的那幾段（`parts.rs`）；有退回原因時後面接一段「上次被退回的原因：」逐條列，
+/// 自動檢查沒過而退回的前面先放沒過的紀錄（`parts::push_ci`）；
 /// 上一次被中斷（`interrupted`）時再接一段請 AI 先看做到哪；要對改檔清單（`check_files`）時最後講清楚 files 列哪一段
 /// （跟取回比的期間一樣：這一格這一次被派到、第一次開始之前）。
 pub fn prompt_text(order: &Order) -> String {
     let mut text = order.prompt.clone();
     parts::push(&mut text, order);
     if !order.feedback.is_empty() {
+        parts::push_ci(&mut text, order);
         text.push_str("\n\n上次被退回的原因：\n");
         for reason in &order.feedback {
             text.push_str(&format!("- {reason}\n"));
@@ -2537,6 +2542,8 @@ fn answer_ask(
         }
         // 排在小幫手前面：這時也不准派。
         None if quiet => only_result(ask),
+        // 准的讀檔往下走，照樣過清單。
+        None if g.read_only && !reads_or_hands_in(ask) => only_read(),
         None if guard::helpers::mine(ask) => lock(&g.state).helpers.answer(ask),
         None => guard::answer(guard::rules::RULES, ask, &g.ctx),
     };
@@ -2586,6 +2593,20 @@ fn only_result(ask: &guard::Ask) -> guard::Verdict {
         layer: guard::Layer::List,
         rule: "card-only".to_string(),
         why: "現在只改說明卡，不做別的動作；直接交結果".to_string(),
+    }
+}
+
+/// 只准讀檔時准的兩種動作。
+fn reads_or_hands_in(ask: &guard::Ask) -> bool {
+    ask.agent.is_none() && (ask.tool == "Read" || ask.tool == guard::RESULT_TOOL)
+}
+
+/// 只准讀檔（`GuardSpec::read_only`）時，其他動作一律不准：Claude Code 哪一版多給了工具也做不成。
+fn only_read() -> guard::Verdict {
+    guard::Verdict::Deny {
+        layer: guard::Layer::List,
+        rule: "read-only".to_string(),
+        why: "這次只准讀目前資料夾裡的檔，不下指令、不改檔；讀完直接交結果".to_string(),
     }
 }
 

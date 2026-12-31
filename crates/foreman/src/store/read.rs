@@ -1203,6 +1203,18 @@ impl Reader {
         })
     }
 
+    /// 等檢查那格最近一次抄來的紀錄（`ci_log::RedLog` 的 JSON）；沒有是 `None`。
+    pub fn ci_log(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT body FROM texts WHERE job_id = ?1 AND kind = 'ci_log' ORDER BY run DESC LIMIT 1",
+                [job],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// AI 最新一份 PR 說明；還沒交過是 `None`。
     pub fn pr_text(&self, job: JobId) -> Result<Option<String>, StoreError> {
         Ok(self
@@ -1256,6 +1268,22 @@ impl Reader {
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([job], run_row)?.collect::<Result<_, _>>()?;
         Ok(rows)
+    }
+
+    /// 別件工作從 `from` 到 `to` 之間結束、沒過或沒做完的執行，照結束的先後。
+    pub fn stopped_beside(
+        &self,
+        job: JobId,
+        from: Millis,
+        to: Millis,
+    ) -> Result<Vec<RunRow>, StoreError> {
+        let sql = format!(
+            "SELECT {RUN_COLUMNS} FROM runs WHERE job_id <> ?1 AND ended_at BETWEEN ?2 AND ?3 \
+             AND result IN ('failed', 'broken') ORDER BY ended_at, job_id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([job, from, to], run_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// 全部還沒結束的執行，照工作、編號排（給巡查用）。

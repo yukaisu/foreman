@@ -263,8 +263,12 @@ const PINNED: &[(&str, &str)] = &[
         "c26359218d10d46e99f0286a941aad53ae513444523e92f7d54990c82477ea1f",
     ),
     (
-        "055_checks_left",
-        "087f5df5d2c6eb9e2cc8b9cfcad0aaa9bc0b1931cb691975bde232a7adbdfa98",
+        "055_mainline_settled",
+        "d273481aa44042bdfcb83e5480c6fbd657b448664bda6a5af72c2b591f275269",
+    ),
+    (
+        "056_checks_left",
+        "d07711b6801dd996ecd59cc92c7204e2ddfa1c5ee9cc9cbeae2694248fa23065",
     ),
 ];
 
@@ -388,6 +392,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (53, BUILT_V18),
     (54, BUILT_V18),
     (55, BUILT_V18),
+    (56, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1335,6 +1340,8 @@ INSERT INTO mainlines VALUES ('書店', 2);
 INSERT INTO mainline_projects VALUES ('p', '書店');
 INSERT INTO mainline_olds VALUES ('P1', '書店主線', '書店');
 INSERT INTO said_sorted VALUES (5, 1, 1, 'talking', '手機版要不要先做', '我再想想', 'chat:1#0', 3, 4);
+INSERT INTO mainline_settled VALUES (1, 5, '手機版', '手機版', '先做手機版', 4, NULL);
+INSERT INTO settled_to VALUES (1, 5, 1, 1, 1, NULL, 4), (2, 5, 1, 1, NULL, '只有這件', 5);
 INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go, wait_job, look_on, looks, block_id, chore_id, same_as, other_project)
   VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4, 1, NULL, NULL, NULL, NULL, 0, 5, 5, 6, 'q'),
   (5, 1, 2, '提示的錯字', '看的人會看錯', 'drop', '工作 2 在改', '等它合併', 'taken', 2, '工作 2 現在沒在做', 'job', 2, NULL, NULL, 'program', 3, 4, 0, '要你選哪一種', 0, 4, '2026-12-24', 2, 5, NULL, NULL, NULL);
@@ -1496,7 +1503,7 @@ fn build_sample(db: &Path) -> String {
             full: Some(true),
             script_changed: Some(false),
             outcome: Some("stopped".to_string()),
-            // 第 55 版起：腳本留給 GitHub 的關名。
+            // 第 56 版起：腳本留給 GitHub 的關名。
             left_to: Some(vec!["rust (1)".to_string()]),
         });
         let reason = "t_flaky 這件工作第二次時好時壞".to_string();

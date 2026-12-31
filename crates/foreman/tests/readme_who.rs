@@ -56,6 +56,9 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
         "job said --file" => {
             r#"{"sorted":{"job":1,"lines":[{"line":1,"quote":"x","kind":"casual","on":null,"gist":null}]}}"#
         }
+        "job settled --file" => {
+            r#"{"settled_to":{"job":1,"lines":[{"line":1,"said":[1],"to":{"here":{"why":"x"}}}]}}"#
+        }
         "table publish" => {
             r#"{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試"}}"#
         }
@@ -84,7 +87,7 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
     }))
 }
 
-const COMMANDS: [&str; 42] = [
+const COMMANDS: [&str; 43] = [
     "job new",
     "job start",
     "job retry",
@@ -100,6 +103,7 @@ const COMMANDS: [&str; 42] = [
     "job talk",
     "job talk --job",
     "job said --file",
+    "job settled --file",
     "small drop",
     "job attach",
     "job detach",
@@ -216,7 +220,7 @@ fn the_readme_table_matches_the_code() {
 #[test]
 fn the_check_catches_each_mistake() {
     let good = "### 誰下的指令收不收\n\n| 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |\n|---|---|---|---|\n";
-    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`mainline set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |\n";
+    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`mainline set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |\n";
     let draft = "| `job criteria --set`（草稿） | 收 | 收 | 不收 |\n";
     let only_you = "| `job approve`、`job reject`、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`board undo`、`access accept` | 收 | 不收 | 不收 |\n";
     let look =

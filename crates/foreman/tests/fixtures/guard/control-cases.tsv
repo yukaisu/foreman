@@ -1289,6 +1289,8 @@ no	foreman job talk 3 --note x --db ../../foreman.db
 no	foreman job talk --job C1024 --note-file x.md --seen 0 --db ../../foreman.db
 no	foreman job said C1024 --db ../../foreman.db
 no	foreman job said C1024 --file x.md --db ../../foreman.db
+no	foreman job settled C1024 --db ../../foreman.db
+no	foreman job settled C1024 --file x.md --db ../../foreman.db
 no	foreman job edit C1024 --purpose-file x.md --db ../../foreman.db
 no	foreman job edit C1024 --purpose-file x.md --why y --seen 3 --db ../../foreman.db
 no	foreman job conclusion-seen C1024 --n 1 --said 可以 --db ../../foreman.db

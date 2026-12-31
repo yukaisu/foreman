@@ -26,6 +26,15 @@ fn known(conn: &Connection, said: &str) -> Result<Option<String>, StoreError> {
     }
 }
 
+/// 寫在工作上、或查的時候給的主線名現在算哪條：登記過的換成現在的名字（舊名字、舊代號也認），
+/// 不認得的照寫的（一條都沒登記過時也是）。談定的事照這個歸到主線（`settled.rs`）。
+pub(in crate::store) fn named(conn: &Connection, said: &str) -> Result<String, StoreError> {
+    if none_yet(conn)? {
+        return Ok(said.to_string());
+    }
+    Ok(known(conn, said)?.unwrap_or_else(|| said.to_string()))
+}
+
 /// 這個舊名字或舊代號現在算哪條。
 fn old(conn: &Connection, said: &str) -> Result<Option<String>, StoreError> {
     let sql = "SELECT mainline FROM mainline_olds WHERE label = ?1 OR code = ?1";
