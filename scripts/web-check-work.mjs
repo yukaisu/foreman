@@ -119,6 +119,19 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     r.consoleErrors.push(...consoleErrors);
     await page.close();
   };
+  // 〔新增工作〕的表量版面再截圖：橫向捲動、字級、對比、表裡有沒有東西超出畫面。
+  const lookNew = async (page, r, at, what, width) => {
+    await page.waitForTimeout(300); // 滑進來的過場做完再量
+    const { hscroll, csp, findings } = await measure(page, MIN_PX);
+    if (hscroll) r.bad.push(`${at} ${what}：橫向捲動`);
+    for (const c of csp) r.bad.push(`${at} ${what}：安全設定攔截 ${c}`);
+    // 手機寬度的三顆排法只剩圖示、字收成 0（名字在 aria-label），不算字太小。
+    for (const f of findings.filter((x) => !(width < 640 && x.detail === '0px')).slice(0, 5)) r.bad.push(`${at} ${what}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
+    const over = await page.$$eval('.nw *', (els) => els.filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > innerWidth + 1).map((e) => e.className));
+    if (over.length) r.bad.push(`${at} ${what}：超出畫面 ${over}`);
+    r.n++;
+    await snap(page, { path: join(out, `work-new-${what}-${width}.png`) });
+  };
 
   // 一頁三種排法各量一次；each(排法) 是那種排法另外要對的。
   async function measureAll(page, where, r, { shot = null, each = async () => {} } = {}) {
@@ -573,17 +586,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok((await page.evaluate(() => document.activeElement.id)) === 'nw-title', '打開時游標該在第一格');
     await page.waitForTimeout(300);
 
-    const look = async (what) => {
-      await page.waitForTimeout(300); // 滑進來的過場做完再量
-      const { hscroll, csp, findings } = await measure(page, MIN_PX);
-      if (hscroll) r.bad.push(`${at} ${what}：橫向捲動`);
-      for (const c of csp) r.bad.push(`${at} ${what}：安全設定攔截 ${c}`);
-      for (const f of findings.slice(0, 5)) r.bad.push(`${at} ${what}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
-      const over = await page.$$eval('.nw *', (els) => els.filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > innerWidth + 1).map((e) => e.className));
-      if (over.length) r.bad.push(`${at} ${what}：超出畫面 ${over}`);
-      r.n++;
-      await snap(page, { path: join(out, `work-new-${what}-${width}.png`) });
-    };
+    const look = (what) => lookNew(page, r, at, what, width);
     // 什麼都沒填就按：不送，每格寫原因。
     await page.click('[data-k="new:start"]');
     ok(sent.length === 0 && (await page.$$eval('.nw-bad', (e) => e.filter((x) => x.textContent).length)) === 3, '沒填就按，不該送出、三格都要寫原因');
@@ -630,7 +633,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.click('[data-k="new:start"]');
     await page.waitForSelector('.drawer[data-job="9500"]', { timeout: 5000 }).catch(() => {});
     ok((await count('dialog.nw')) === 0 && (await count('.drawer[data-job="9500"]')) === 1, '成功該關掉表、打開新的那件');
-    const want = { title: '搜尋結果加上庫存', purpose: '顧客搜到書，還要再點進去才知道這家店有沒有。', project: 'findmybook', type: 'feature', parent: lead.id };
+    const want = { title: '搜尋結果加上庫存', purpose: '顧客搜到書，還要再點進去才知道這家店有沒有。', project: 'findmybook', stream: null, type: 'feature', parent: lead.id };
     ok(JSON.stringify(sent.map((x) => [x.action, x.job, x.input])) === JSON.stringify([['job_new', null, { ...want, start: false }], ['job_new', null, { ...want, start: true }]]), `送出的內容不對：${JSON.stringify(sent)}`);
     await page.keyboard.press('Escape');
     await page.click('#new-open');
@@ -656,6 +659,54 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.click('[data-button="B91"]');
     await page.waitForFunction(() => document.querySelector('#drawer')?.innerText.includes('「結帳改版」了'), null, { timeout: 5000 }).catch(() => {});
     ok((await page.locator('#drawer').innerText()).includes('完成：開了指揮線「結帳改版」，這件放在它底下了') && JSON.stringify(sent.map((x) => [x.action, x.job, x.input])) === JSON.stringify([['lane_wrap', one.id, { title: '結帳改版' }]]), `開指揮線該送出那件與名字、寫完成：${JSON.stringify(sent)}`);
+    await finish(p, r);
+    return r;
+  }
+
+  // 登記了主線的〔新增工作〕：不分專案一條主線一項、沒對到主線的專案選不到並寫原因、表單沒多一格；
+  // 選了掛著名單上主線的子專案，沒對到主線的專案改成選得到。送出用攔下來的回應，後端收不收由 tests/web_lane.rs 守。
+  async function mainlines(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const at = `新增工作有主線 寬 ${width}`;
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
+    const lines = ['工具與流程主線', '找書', '個人事務與生活雜項主線'];
+    const unmapped = (name) => `專案「${name}」還沒對到主線`;
+    const types = ['feature', 'fix', 'topic', 'measure', 'document'];
+    const new_job = { projects: [{ name: 'findmybook', why: null, line: null }, { name: 'vfa', why: null, line: unmapped('vfa') }], types, mainlines: lines };
+    const box = { edit: (s) => { s.new_job = new_job; } };
+    const p = await openWork(b, width, 'normal', { expectNet: true, before: serve(box) });
+    const { page } = p;
+    const sent = [];
+    await page.route('**/api/press*', async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.button !== 'B92') return route.continue();
+      sent.push(body);
+      await route.fulfill({ json: { format: 4, ok: false, error: 'refused', reason: 'told', raw: '這裡只看送了什麼' } });
+    });
+    await ready(page);
+    await page.click('#new-open');
+    await page.locator('.nw-type', { hasText: '討論與選型' }).click();
+    const options = () => page.$$eval('#nw-project option', (els) => els.map((e) => [e.textContent, e.disabled]));
+    const want = [['選一個', false], ['findmybook', false], ['vfa（選不到）', true], ...lines.map((m) => [`不分專案（${m}）`, false])];
+    ok(JSON.stringify(await options()) === JSON.stringify(want), `選單的項目不對：${JSON.stringify(await options())}`);
+    ok((await page.locator('.nw-whys').innerText()).includes(unmapped('vfa')), '沒對到主線的專案該寫原因');
+    ok((await page.locator('dialog.nw .nw-f').count()) === 5, '表單不該多一格');
+    await page.fill('#nw-title', '整理每週回顧的格式');
+    await page.fill('#nw-purpose', '每週回顧越寫越長，想固定成幾段。');
+    await page.selectOption('#nw-project', { label: `不分專案（${lines[2]}）` });
+    await lookNew(page, r, at, '主線', width);
+    await page.click('[data-k="new:hold"]');
+    await page.waitForFunction(() => document.querySelector('.nw-said')?.textContent.includes('沒成功'), null, { timeout: 5000 }).catch(() => {});
+    const input = sent[0]?.input ?? {};
+    ok(input.project === '不分專案' && input.stream === lines[2], `選不分專案（某條）該把那條送出：${JSON.stringify(input)}`);
+    // findmybook 也沒對到主線；選指揮線 435（findmybook，掛著「找書」）之後跟著指揮線，改成選得到。
+    box.edit = (s) => { s.new_job = { ...new_job, projects: [{ name: 'findmybook', why: null, line: unmapped('findmybook') }, new_job.projects[1]] }; };
+    await changed(page, box);
+    const off = () => page.locator('#nw-project option[value="findmybook"]').evaluate((e) => e.disabled);
+    ok((await off()) && (await page.locator('.nw-whys').innerText()).includes(unmapped('findmybook')), '沒選指揮線時 findmybook 該選不到');
+    await page.selectOption('#nw-parent', '435');
+    ok(!(await off()) && !(await page.locator('.nw-whys').innerText()).includes(unmapped('findmybook')), '選了掛著登記過主線的指揮線，findmybook 該選得到、不再寫原因');
+    ok((await page.inputValue('#nw-project')) === 'findmybook', '選了指揮線，專案該帶成它的');
     await finish(p, r);
     return r;
   }
@@ -1499,6 +1550,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     { name: '選字選到一半收到新資料', go: picking },
     { name: '新面板的按鈕', go: presses },
     ...[390, 1200].map((w) => ({ name: `新面板看得到原因 寬 ${w}`, go: (b) => reasons(b, w) })),
+    ...[390, 1200].map((w) => ({ name: `新面板新增工作有主線 寬 ${w}`, go: (b) => mainlines(b, w) })),
     ...WIDTHS.flatMap((w) => ['normal', 'trouble', 'wrap-up', 'unpaired'].map((f) => ({ name: `新面板 ${f} 每件點開 寬 ${w}`, go: (b) => every(b, f, w) }))),
     ...WIDTHS.map((w) => ({ name: `新面板其他要處理的事 寬 ${w}`, go: (b) => others(b, w) })),
     ...WIDTHS.flatMap((w) => [...['normal', 'trouble', 'many', 'offline'].map((f) => ({ name: `新面板 ${f} 寬 ${w}`, go: (b) => fixture(b, f, w) })), { name: `新面板長字 寬 ${w}`, go: (b) => long(b, w) }, { name: `新面板新增工作 寬 ${w}`, go: (b) => adding(b, w) }]),

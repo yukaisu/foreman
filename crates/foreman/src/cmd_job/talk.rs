@@ -117,6 +117,15 @@ pub struct Panel {
     pub conclusion: Option<Conclusion>,
     /// 按下去就會合進去，而他說過的還有沒談定的：那顆按了不收。
     pub talking: bool,
+    /// 談定的事還差交代去處（停在收尾的還在談也算）：接手印的清單與補完會怎樣。`Panel::of` 不填，`takeover.rs` 讀資料檔後填。
+    pub settled: Option<SettledGuide>,
+}
+
+/// 接手時印在〈怎麼帶使用者談〉的那段：每一條一行，與補完之後會怎樣（`settled.rs` 的 `then`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettledGuide {
+    pub lines: Vec<String>,
+    pub then: String,
 }
 
 impl Panel {
@@ -128,6 +137,7 @@ impl Panel {
             unsorted: !seen.unread() && !seen.words().is_empty(),
             conclusion: (side.conclusion.clone()).filter(|_| at_conclusion(read)),
             talking: !seen.talking().is_empty(),
+            settled: None,
         }
     }
 

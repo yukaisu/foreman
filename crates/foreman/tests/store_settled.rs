@@ -12,11 +12,17 @@
 mod store_common;
 mod web_store;
 
+use foreman::store::sorted::{SortDone, SortLine, SortWrite};
 use foreman::store::{
-    Actor, Edit, EditAct, JobId, MainFact, MainlineSet, Move, SettledDone, SettledGo, SettledLine,
-    SettledWrite, StoreError, Words, topic_key,
+    Actor, Applied, By, Changed, Edit, EditAct, JobId, MainFact, MainlineSet, Move, SettleAct,
+    SettleHow, SettledDone, SettledGo, SettledLine, SettledWrite, StoreError, Words, WrapUp,
+    topic_key,
 };
+use foreman::typed::Talk;
+use foreman_core::decide::{Event, Status};
 use foreman_core::said::{DROPPED, SETTLED, TALKING};
+use foreman_core::snapshot::{Snapshot, freeze};
+use foreman_core::table::{FileError, Value as Fact};
 use rusqlite::params;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1025,4 +1031,505 @@ impl Desk {
         let key: &'static str = Box::leak(format!("{line}-{}", self.w.ids.len()).into_boxed_str());
         self.job(key, Some(line))
     }
+}
+
+// ---- 談定的事沒交代就不能結束（`settled.rs` 的 `holds`、`pending`、`then`）----
+
+/// 照 `tables/<name>.toml` 凍結的正式表。
+fn real(name: &str) -> Snapshot {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
+    let read = |path: &str| std::fs::read_to_string(dir.join(path)).map_err(|_| FileError::Missing);
+    let text = std::fs::read_to_string(dir.join(format!("{name}.toml"))).unwrap();
+    freeze(&text, &read).unwrap().0
+}
+
+/// 最後一格是一般關卡（不是收尾）的表：沒有收尾那一關，結束時不擋。
+const PLAIN_GATE: &str = r#"format = 4
+name = "plain-gate"
+title = "只有一個關卡"
+[[step]]
+id = "ok"
+kind = "gate"
+title = "看一下"
+"#;
+
+impl Desk {
+    /// 開一件照凍結內容 `snap` 的工作：按過開始、在本週，主線「店內找書」。
+    fn open_snap(&mut self, key: &'static str, snap: Snapshot) -> JobId {
+        self.open_given(key, snap, BTreeMap::new())
+    }
+
+    /// 同上，帶開工作時要給的資料。
+    fn open_given(
+        &mut self,
+        key: &'static str,
+        snap: Snapshot,
+        given: BTreeMap<String, Fact>,
+    ) -> JobId {
+        self.w
+            .open_with(key, "搜尋結果加上庫存", PLAIN_GATE, true, |j| {
+                j.snapshot = snap;
+                j.given = given;
+                j.stream = Words::new(LINE);
+            })
+    }
+
+    /// 照 `tables/<table>.toml` 開一件；那份表開工作時要給的資料照填（值隨便，狀態之後直接改）。
+    fn open_real(&mut self, key: &'static str, table: &str) -> JobId {
+        let str = |k: &str, v: &str| (k.to_string(), Fact::Str(v.to_string()));
+        let given = match table {
+            "code-change" => BTreeMap::from([
+                str("risk", "high"),
+                ("touches_ui".to_string(), Fact::Bool(false)),
+            ]),
+            "upgrade" => {
+                BTreeMap::from([str("table", "small-fix"), ("to".to_string(), Fact::Int(2))])
+            }
+            "redteam" => BTreeMap::from([("with_plan".to_string(), Fact::Bool(true))]),
+            _ => BTreeMap::new(),
+        };
+        self.open_given(key, real(table), given)
+    }
+
+    /// 直接改狀態（`status` 那段 JSON），版本加一。
+    fn put_status(&self, job: JobId, status: &str) {
+        let sql = format!(
+            "UPDATE jobs SET state = json_set(state, '$.status', json('{status}')), version = version + 1 WHERE id = ?1"
+        );
+        self.w.exec(&sql, [job]);
+    }
+
+    /// 照正式表 `table` 開一件、直接改成停在收尾（收尾要 AI 真的走過才到得了）；`listed` 是交過一份空的剩事清單。
+    fn at_wrap(&mut self, key: &'static str, table: &str, listed: bool) -> JobId {
+        let job = self.open_real(key, table);
+        let r = store_common::readable(self.w.reader.job(job).unwrap().unwrap());
+        let steps = &r.table.as_ref().unwrap().steps;
+        let wrap = steps.iter().position(|s| s.id == "wrap-up").unwrap();
+        self.put_status(
+            job,
+            &format!(
+                r#"{{"kind":"waiting_you","step":{wrap},"run":9,"why":{{"kind":"wrap_up"}}}}"#
+            ),
+        );
+        if listed {
+            let sql = "INSERT INTO leftover_lists (job_id, run, at) VALUES (?1, 9, 1)";
+            self.w.exec(sql, [job]);
+        }
+        job
+    }
+
+    /// 照正式的統籌表開一件，直接改成停在開著的那格。
+    fn lead(&mut self, key: &'static str) -> JobId {
+        let job = self.open_real(key, "lead");
+        self.put_status(
+            job,
+            r#"{"kind":"waiting_children","step":0,"run":9,"open":true}"#,
+        );
+        job
+    }
+
+    fn status(&self, job: JobId) -> Status {
+        store_common::readable(self.w.reader.job(job).unwrap().unwrap())
+            .row
+            .job
+            .status
+    }
+
+    fn wrap_up(&self, job: JobId) -> Option<WrapUp> {
+        store_common::readable(self.w.reader.job(job).unwrap().unwrap()).wrap_up
+    }
+
+    /// 使用者在終端機下核准（收尾、統籌的〔結束這件〕都是核准）。
+    fn end(&self, job: JobId) -> Result<Applied, StoreError> {
+        let r = store_common::readable(self.w.reader.job(job).unwrap().unwrap());
+        let run = r.row.job.status.run().unwrap();
+        let actor = Actor::Cli {
+            seen: r.row.version,
+        };
+        store_common::send(&self.w.h, job, Event::Approve { run }, actor)
+    }
+
+    /// 核准要被擋下、什麼都沒寫；回整句。
+    fn held(&self, job: JobId) -> String {
+        let before = store_common::readable(self.w.reader.job(job).unwrap().unwrap()).row;
+        let e = self.end(job).unwrap_err();
+        assert!(matches!(e, StoreError::SettledLeft(_)), "{e}");
+        let after = store_common::readable(self.w.reader.job(job).unwrap().unwrap()).row;
+        assert_eq!(after.version, before.version, "擋下卻寫了：{e}");
+        e.to_string()
+    }
+
+    /// 他在〔對話〕說一句、AI 讀到了，再由編輯器的 AI 把第 `on` 條改成 `kind`（走真的寫入執行緒）。
+    fn resort(&self, job: JobId, on: i64, kind: &str, text: &str) -> SortDone {
+        self.w.you_said(job, text);
+        self.w.all_heard(job);
+        let line = SortLine {
+            line: 1,
+            quote: text.to_string(),
+            kind: kind.to_string(),
+            on: Some(on),
+            gist: None,
+        };
+        let w = SortWrite {
+            job,
+            lines: vec![line],
+            talk: Talk::default(),
+        };
+        self.w.h.sort_said(w).unwrap()
+    }
+}
+
+/// 有收尾那一關的表：定了沒交代時，剩事都處理完也不自己結束，硬核准也擋，說得出哪一條、怎麼補；交代完同一筆結束。
+fn holds_until_settled(table: &str) {
+    let mut d = Desk::new(&format!("hold-{table}"));
+    let job = d.at_wrap("a", table, true);
+    d.say(job, 1, SETTLED);
+    assert!(
+        matches!(d.wrap_up(job), Some(WrapUp::Settled(ref p)) if p.left == 1 && p.talking == 0 && p.first == "第 1 條"),
+        "{table}：{:?}",
+        d.wrap_up(job)
+    );
+    let why = d.held(job);
+    for want in [
+        "還有 1 件談定的事沒交代",
+        "S1 第 1 條",
+        "接手",
+        "補完之後就自己結束",
+    ] {
+        assert!(why.contains(want), "{table} 少了「{want}」：{why}");
+    }
+    let done = d.settle(job, vec![here(&[1])]);
+    assert!(done.done.is_some(), "{table}：交代完要同一筆結束：{done:?}");
+    assert_eq!(d.status(job), Status::Done, "{table}");
+}
+
+#[test]
+fn hold_topic_until_settled() {
+    holds_until_settled("topic");
+}
+
+#[test]
+fn hold_report_until_settled() {
+    holds_until_settled("report");
+}
+
+#[test]
+fn hold_small_fix_until_settled() {
+    holds_until_settled("small-fix");
+}
+
+#[test]
+fn hold_code_change_until_settled() {
+    holds_until_settled("code-change");
+}
+
+/// 統籌按〔結束這件〕也擋，寫明補完要再按一次；補完不自己結束（統籌本來就要人按），再按就結束。
+#[test]
+fn hold_lead_until_settled_then_press_again() {
+    let mut d = Desk::new("hold-lead");
+    let job = d.lead("lead");
+    d.say(job, 1, SETTLED);
+    let why = d.held(job);
+    assert!(why.contains("再按一次〔結束這件〕"), "{why}");
+    let then = d.w.reader.settled_then(job).unwrap();
+    assert!(then.contains("再按一次〔結束這件〕"), "{then}");
+    let done = d.settle(job, vec![here(&[1])]);
+    assert_eq!(done.done, None, "統籌不自己結束");
+    d.end(job).unwrap();
+    assert_eq!(d.status(job), Status::Done);
+}
+
+/// 沒有分類過的話：每種表照現在的時機結束（核准就結束）；放棄、併進別件有沒交代的也照做得到。
+#[test]
+fn hold_nothing_sorted_ends_as_before_and_drop_is_never_held() {
+    let mut d = Desk::new("hold-none");
+    for (key, table) in [
+        ("topic", "topic"),
+        ("report", "report"),
+        ("small", "small-fix"),
+        ("code", "code-change"),
+    ] {
+        let job = d.at_wrap(key, table, false);
+        assert_eq!(d.wrap_up(job), Some(WrapUp::NoList), "{table}");
+        d.end(job).unwrap();
+        assert_eq!(d.status(job), Status::Done, "{table}");
+    }
+    let lead = d.lead("lead");
+    d.end(lead).unwrap();
+    assert_eq!(d.status(lead), Status::Done);
+    // 放棄、併進：有沒交代的也不擋。
+    let gone = d.at_wrap("gone", "topic", true);
+    d.say(gone, 1, SETTLED);
+    d.w.mv(
+        gone,
+        Move::Drop {
+            reason: Words::new("不做了").unwrap(),
+        },
+    );
+    let into = d.job("into", Some(LINE));
+    let merged = d.at_wrap("merged", "report", true);
+    d.say(merged, 1, SETTLED);
+    d.w.mv(merged, Move::MergeInto { into });
+    let lead2 = d.lead("lead2");
+    d.say(lead2, 1, SETTLED);
+    d.w.mv(
+        lead2,
+        Move::Drop {
+            reason: Words::new("不做了").unwrap(),
+        },
+    );
+    assert_eq!(d.left(gone), [1], "放棄了照樣列得出來");
+}
+
+/// 沒有收尾那一關的表不擋（最後一格是程式的那幾種、或最後是一般關卡）。
+#[test]
+fn hold_tables_without_wrap_up_do_not_hold() {
+    let mut d = Desk::new("hold-no-wrap");
+    let job = d.open_snap("plain", store_common::snapshot_of(PLAIN_GATE, ""));
+    d.say(job, 1, SETTLED);
+    d.end(job).unwrap();
+    assert_eq!(d.status(job), Status::Done, "一般關卡核准照樣結束");
+    for (key, table) in [
+        ("check", "project-check"),
+        ("up", "upgrade"),
+        ("red", "redteam"),
+    ] {
+        let job = d.open_real(key, table);
+        d.say(job, 1, SETTLED);
+        let then = d.w.reader.settled_then(job).unwrap();
+        assert_eq!(
+            then, "還有 1 件談定的事沒交代；這種工作結束時不擋，補上的照樣記",
+            "{table}"
+        );
+    }
+}
+
+/// 沒交過清單的：交代完不自己結束（本來就要人看過再核准），改成要他在終端機核准，再按就結束。
+#[test]
+fn hold_without_a_list_needs_approve_after_settling() {
+    let mut d = Desk::new("hold-no-list");
+    let job = d.at_wrap("a", "topic", false);
+    d.say(job, 1, SETTLED);
+    assert!(matches!(d.wrap_up(job), Some(WrapUp::Settled(_))));
+    let why = d.held(job);
+    assert!(why.contains("foreman job approve"), "{why}");
+    let done = d.settle(job, vec![here(&[1])]);
+    assert_eq!(done.done, None);
+    assert!(done.at_wrap_up);
+    assert_eq!(d.wrap_up(job), Some(WrapUp::NoList));
+    d.end(job).unwrap();
+    assert_eq!(d.status(job), Status::Done);
+}
+
+/// 交代完一條還差一條：不結束、通知整頁；最後一條交代完同一筆結束、通知那件；不在收尾的什麼都不發。
+#[test]
+fn hold_last_settled_one_ends_and_tells_the_page() {
+    let mut d = Desk::new("hold-tell");
+    let job = d.at_wrap("a", "topic", true);
+    d.say(job, 1, SETTLED);
+    d.say(job, 2, SETTLED);
+    let other = d.job("b", Some(LINE));
+    d.say(other, 1, SETTLED);
+    let rx = d.w.h.subscribe().unwrap();
+    let drain = || rx.try_iter().collect::<Vec<Changed>>();
+
+    let one = d.settle(job, vec![here(&[1])]);
+    assert_eq!((one.done, one.at_wrap_up), (None, true));
+    assert_eq!(drain(), [Changed::Page], "還停在收尾：卡上的件數要換");
+    let two = d.settle(job, vec![here(&[2])]);
+    let v = two.done.expect("最後一條交代完要結束");
+    assert_eq!(drain(), [Changed::Job { job, version: v }]);
+    assert_eq!(d.status(job), Status::Done);
+
+    let elsewhere = d.settle(other, vec![here(&[1])]);
+    assert_eq!((elsewhere.done, elsewhere.at_wrap_up), (None, false));
+    assert_eq!(drain(), Vec::<Changed>::new(), "沒停在收尾的不發通知");
+}
+
+/// 最後一條沒交代的改成不要了：停在收尾的同一筆結束、回覆帶版本、通知那件。
+#[test]
+fn hold_last_one_dropped_ends_it() {
+    let mut d = Desk::new("hold-dropped");
+    let job = d.at_wrap("a", "small-fix", true);
+    d.say(job, 1, SETTLED);
+    let rx = d.w.h.subscribe().unwrap();
+    let done = d.resort(job, 1, DROPPED, "那個庫存的事不要了");
+    let v = done.done.expect("改成不要了要結束");
+    assert_eq!(d.status(job), Status::Done);
+    let told: Vec<Changed> = rx.try_iter().collect();
+    assert!(told.contains(&Changed::Job { job, version: v }), "{told:?}");
+}
+
+/// 還在談的（交過清單的）：程式不自己結束；交代完一條另一條還在談也不結束；使用者硬核准照樣結束。
+#[test]
+fn hold_talking_waits_but_he_can_still_approve() {
+    let mut d = Desk::new("hold-talking");
+    let job = d.at_wrap("a", "topic", true);
+    d.say(job, 1, SETTLED);
+    d.say(job, 2, TALKING);
+    let done = d.settle(job, vec![here(&[1])]);
+    assert_eq!(done.done, None, "還有一件還在談");
+    assert!(
+        matches!(d.wrap_up(job), Some(WrapUp::Settled(ref p)) if p.left == 0 && p.talking == 1),
+        "{:?}",
+        d.wrap_up(job)
+    );
+    let then = d.w.reader.settled_then(job).unwrap();
+    assert_eq!(then, "還有 1 件還在談，談定或說不要了才會結束");
+    // 交代過的那條改成還在談：也不會讓它結束。
+    let again = d.resort(job, 1, TALKING, "庫存那件我還要再想一下");
+    assert_eq!(again.done, None);
+    assert!(again.at_wrap_up);
+    assert!(
+        matches!(d.wrap_up(job), Some(WrapUp::Settled(ref p)) if p.talking == 2),
+        "{:?}",
+        d.wrap_up(job)
+    );
+    d.end(job).unwrap();
+    assert_eq!(d.status(job), Status::Done, "還在談不擋他本人核准");
+}
+
+/// 處理完最後一件剩事，但還有還在談的：不結束，回話接著說還差什麼。
+#[test]
+fn hold_last_leftover_with_talking_does_not_end() {
+    let mut d = Desk::new("hold-leftover");
+    let job = d.w.wrap(
+        "wrap",
+        "搜尋結果加上庫存",
+        vec![web_store::left("示意圖要不要換", "you", "照現在的畫面重畫")],
+    );
+    d.say(job, 1, TALKING);
+    let item: i64 =
+        d.w.sql
+            .query_row("SELECT id FROM leftovers WHERE job_id = ?1", [job], |r| {
+                r.get(0)
+            })
+            .unwrap();
+    let s =
+        d.w.h
+            .settle(SettleAct {
+                item,
+                how: SettleHow::Dropped {
+                    why: Words::new("不用了").unwrap(),
+                },
+                said: None,
+                by: By::Cli,
+            })
+            .unwrap();
+    assert!(s.applied.is_none(), "還有還在談的，不結束");
+    assert!(matches!(d.wrap_up(job), Some(WrapUp::Settled(_))));
+}
+
+/// 補完之後會怎樣，九種各一格（由上往下第一個符合的）。
+#[test]
+fn hold_then_says_what_happens_next() {
+    let mut d = Desk::new("hold-then");
+    let then = |d: &Desk, job| d.w.reader.settled_then(job).unwrap();
+    // 1. 已經結束。
+    let ended = d.job("ended", Some(LINE));
+    d.say(ended, 1, SETTLED);
+    d.w.mv(
+        ended,
+        Move::Drop {
+            reason: Words::new("不做了").unwrap(),
+        },
+    );
+    assert_eq!(then(&d, ended), "這件已經結束，補上的照樣記");
+    // 2. 這種表不擋：見 hold_tables_without_wrap_up_do_not_hold。
+    let plain = d.open_snap("plain", store_common::snapshot_of(PLAIN_GATE, ""));
+    d.say(plain, 1, SETTLED);
+    assert!(then(&d, plain).ends_with("這種工作結束時不擋，補上的照樣記"));
+    // 3. 還沒走到收尾。
+    let early = d.open_real("early", "topic");
+    d.say(early, 1, SETTLED);
+    assert_eq!(
+        then(&d, early),
+        "還有 1 件談定的事沒交代，走到最後之前要補完，不然結束不了"
+    );
+    // 4. 還有剩事。
+    let rest = d.w.wrap(
+        "rest",
+        "剩事",
+        vec![web_store::left("示意圖要不要換", "you", "重畫")],
+    );
+    d.say(rest, 1, SETTLED);
+    assert_eq!(
+        then(&d, rest),
+        "還有 1 件談定的事沒交代，補完之後剩下的 1 件事也處理完才會結束"
+    );
+    // 5. 還在談。
+    let talk = d.at_wrap("talk", "topic", true);
+    d.say(talk, 1, SETTLED);
+    d.say(talk, 2, TALKING);
+    assert_eq!(
+        then(&d, talk),
+        "還有 1 件談定的事沒交代，補完之後還有 1 件還在談，談定或說不要了才會結束"
+    );
+    // 6. 統籌：底下還有在做的、沒有的。
+    let lead = d.lead("lead6");
+    let kid = d.job("kid6", Some(LINE));
+    let sql = "UPDATE jobs SET parent_job = ?1, parent_step = 0, parent_run = 9, parent_index = 0, \
+         version = version + 1 WHERE id = ?2";
+    d.w.exec(sql, [lead, kid]);
+    d.say(lead, 1, SETTLED);
+    assert_eq!(
+        then(&d, lead),
+        "還有 1 件談定的事沒交代，補完之後底下都結束後再按〔結束這件〕"
+    );
+    let idle = d.lead("idle");
+    d.say(idle, 1, SETTLED);
+    assert_eq!(
+        then(&d, idle),
+        "還有 1 件談定的事沒交代，補完之後再按一次〔結束這件〕"
+    );
+    // 7. 不在本週。
+    let later = d.at_wrap("later", "topic", true);
+    d.say(later, 1, SETTLED);
+    d.w.shelve(later, foreman::store::Shelf::Later);
+    assert_eq!(
+        then(&d, later),
+        "還有 1 件談定的事沒交代，補完之後拉回本週按開始就結束"
+    );
+    // 8. 沒交過清單。
+    let nolist = d.at_wrap("nolist", "topic", false);
+    d.say(nolist, 1, SETTLED);
+    let v = store_common::readable(d.w.reader.job(nolist).unwrap().unwrap())
+        .row
+        .version;
+    assert!(
+        then(&d, nolist).contains(&format!("foreman job approve {nolist} --seen {v}")),
+        "{}",
+        then(&d, nolist)
+    );
+    // 9. 其他：補完就自己結束；都補完了單獨成句。
+    let itself = d.at_wrap("itself", "topic", true);
+    d.say(itself, 1, SETTLED);
+    assert_eq!(
+        then(&d, itself),
+        "還有 1 件談定的事沒交代，補完之後就自己結束"
+    );
+}
+
+/// 程式自己送核准的地方都要先問 `wrap_up`：數 `store/` 裡寫成 `walk(…, &Event::Approve { run })` 的，跟名單比。
+#[test]
+fn hold_every_program_approve_asks_wrap_up_first() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store");
+    let mut found = BTreeMap::new();
+    for f in std::fs::read_dir(&dir).unwrap() {
+        let path = f.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let n = text.matches("&Event::Approve { run })").count();
+        if n > 0 {
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            found.insert(name, n);
+        }
+    }
+    let known = BTreeMap::from([("grant.rs".to_string(), 1), ("leftovers.rs".to_string(), 2)]);
+    assert_eq!(
+        found, known,
+        "新加的自動核准先問 `wrap_up`，再加進這份名單與 `conclusion.rs` 檔頭的清單"
+    );
 }

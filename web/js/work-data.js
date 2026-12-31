@@ -132,12 +132,13 @@ const kidsOf = (job) => {
 // 整包 → {cards, leads, projects, need, open, ended}。
 //   cards：每件沒結束、不是指揮線的一張
 //   leads：每條沒結束的指揮線，不管在走、停下等你、暫停，都只在指揮線那排出現、不出卡；照編號排
+//   stream 是指揮線掛的主線（〔新增工作〕選「不分專案」的指揮線時連主線一起帶）
 //   need：卡片加指揮線裡要你處理的；open 與各專案的件數只算卡片（只有指揮線的專案照樣列，件數 0）
 export function modelOf(snapshot, { now, tz, left = new Map() }) {
   const stalled = Number.isFinite(snapshot?.stalled_since);
   const all = objects(snapshot?.jobs).filter((j) => Number.isFinite(j.id)).map((job) => ({ job, st: statusOf(job, { tz, stalled, left: left.get(job.id) }) }));
   const leads = new Map(all.filter(({ job, st }) => job.kind === 'umbrella' && st.kind !== 'done').map(({ job, st }) => [job.id, {
-    id: job.id, code: jobCode(job), kind: st.kind, name: nameOf(job), title: str(job.title) ?? '', project: str(job.project) ?? '沒寫專案', st,
+    id: job.id, code: jobCode(job), kind: st.kind, name: nameOf(job), title: str(job.title) ?? '', project: str(job.project) ?? '沒寫專案', stream: str(job.stream) ?? null, st,
     age: st.kind === 'need' && Number.isFinite(job.you?.since) ? ageOf(job.you.since, now) : null, kids: kidsOf(job),
   }]));
   const cards = [];

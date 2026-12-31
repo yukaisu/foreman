@@ -2,7 +2,7 @@
 // 自己另起一支控制程式與暫存資料檔，AI 是假的（題目裡 `fake:` 那幾行，見 crates/foreman/src/worker/fake_ai.rs），7 天用量由一支假 cswap 固定回「超過每天進度」。
 //   選項：選延後 → 10 秒內復原 → 再選 → 收進等待中 → 不再等待 → AI 接著做；選不做 → 已結束
 //   要求修改；暫不處理的五種各設一次、各回來一次
-//   新增工作：先放等待中、新增並開始；開指揮線
+//   新增工作：先放等待中、新增並開始；開指揮線；最後登記一條主線，選「不分專案（那條）」開一件
 //   重新開啟：從清單（開始過的，另開一件）、從說明（沒開始過的，接回原本那件）
 //   自動開始：等的那件做完 → 開關關著不動 → 打開後卡在額度 → 打開「不管每天額度」才自己開始
 // 每按一下查三件：說明還留著而且換成新狀態、卡片在對的那一堆、重新整理後一樣。寬 845 走全部；1200、1920 只截圖與查橫向捲動。截圖 work-real-*.png。
@@ -278,6 +278,24 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     await until('不管每天額度：該自己開始', async () => (await jobOf(parked))?.you?.kind === 'choose', HELD_MS);
     await see(parked);
     await asked(parked, '自己開始之後');
+
+    // ---- 登記主線之後：選單多出「不分專案（那條）」，選了開出來就掛那條 ----
+    // 一登記就取消不掉，所以放在最後：前面各步都在沒登記主線時走。用〔先放等待中〕開，不多一件 AI 在跑。
+    await cli('mainline', 'set', '網頁檢查主線');
+    await close();
+    await page.reload({ waitUntil: 'load' });
+    await ready();
+    await page.click('#new-open');
+    await page.fill('#nw-title', '掛主線的');
+    await page.fill('#nw-purpose', '走一遍要用');
+    await page.locator('.nw-type input[value="topic"]').check({ force: true });
+    const unscoped = '不分專案（網頁檢查主線）';
+    ok((await page.locator('#nw-project option', { hasText: unscoped }).count()) === 1, `登記主線後選單該有「${unscoped}」`);
+    await page.selectOption('#nw-project', { label: unscoped });
+    await tap(page.locator('[data-k="new:hold"]'));
+    await until('新增「掛主線的」：該打開新的那件', async () => (await text('.drawer h3')) === '掛主線的');
+    const lined = Number(await page.getAttribute('.drawer', 'data-job'));
+    ok((await jobOf(lined))?.stream === '網頁檢查主線', `選了「${unscoped}」開出來的該掛那條：${(await jobOf(lined))?.stream}`);
 
     for (const width of [845, 1200, 1920]) {
       await page.setViewportSize({ width, height: 900 });

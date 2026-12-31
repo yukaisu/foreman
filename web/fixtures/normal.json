@@ -15,7 +15,7 @@
     "last_seen_all_at": 1796731200000,
     "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B06": {"can": true}, "B68": {"can": true}, "B69": {"can": true}, "B92": {"can": true}, "B93": {"can": true}, "B94": {"can": true}},
     "when_met": {"on": true, "ignore_pace": false, "held": 0, "pace": {"account": "main", "used": 30.0, "expected": 41.6, "read_at": 1796781600000, "why": null}},
-    "new_job": {"projects": [{"name": "claude-config", "why": null}, {"name": "findmybook", "why": null}, {"name": "foreman", "why": null}, {"name": "vfa", "why": null}], "types": ["feature", "fix", "topic", "measure", "document"]},
+    "new_job": {"projects": [{"name": "claude-config", "why": null, "line": null}, {"name": "findmybook", "why": null, "line": null}, {"name": "foreman", "why": null, "line": null}, {"name": "vfa", "why": null, "line": null}], "types": ["feature", "fix", "topic", "measure", "document"], "mainlines": []},
     "revisions": [{"id": 3, "table": "code-change", "title": "改一段程式", "from": 4, "to": 5, "summary": "審查改成兩輪：第一輪只看計畫有沒有漏，第二輪才看程式碼", "count": 3, "since": 1796767200000}],
     "web_version": "w-20261209-01",
     "upgrade_raw": null,

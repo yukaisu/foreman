@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { emptyForm, NO_PROJECT, oldResult, prefill, projectNow, projectsOf, PURPOSE_MAX, readForm, TITLE_MAX, typesOf, withLead } from '../js/work-new.js';
+import { emptyForm, fromKey, keyOf, NO_PROJECT, oldResult, prefill, projectNow, projectsOf, PURPOSE_MAX, readForm, TITLE_MAX, typesOf, withLead } from '../js/work-new.js';
 
 const choices = { projects: [{ name: 'findmybook', why: null }, { name: 'vfa', why: '專案 vfa 還沒查過跑不跑得起來' }], types: ['feature', 'fix', 'topic', 'measure', 'document'] };
 const leads = [{ id: 9, name: '門市庫存上線', project: 'findmybook' }, { id: 10, name: '辨識加速', project: 'vfa' }];
@@ -11,7 +11,7 @@ const filled = (o = {}) => ({ ...emptyForm(), title: '搜尋結果加上庫存',
 
 test('改程式的兩種選不到還不能開工作的專案，也沒有不分專案；其他三種都選得到', () => {
   for (const type of ['feature', 'fix']) {
-    assert.deepEqual(projectsOf(choices, type), choices.projects, type);
+    assert.deepEqual(projectsOf(choices, type), choices.projects.map((p) => ({ ...p, stream: null })), type);
     assert.equal(projectNow(filled({ type, project: 'vfa' }), choices), '', type);
     assert.equal(projectNow(filled({ type, project: NO_PROJECT }), choices), '', type);
   }
@@ -33,7 +33,7 @@ test('缺字、太長、沒選專案都不送，原因寫在那一格', () => {
 });
 
 test('送出的那包：頭尾空白拿掉、沒選指揮線是 null', () => {
-  assert.deepEqual(readForm(filled({ title: ' 甲 ', purpose: '乙\n' }), choices).input, { title: '甲', purpose: '乙', project: 'findmybook', type: 'feature', parent: null });
+  assert.deepEqual(readForm(filled({ title: ' 甲 ', purpose: '乙\n' }), choices).input, { title: '甲', purpose: '乙', project: 'findmybook', stream: null, type: 'feature', parent: null });
   assert.equal(readForm(filled({ parent: 9 }), choices).input.parent, 9);
 });
 
@@ -66,4 +66,57 @@ test('再打開時，關著才到的沒成功要寫；看過的與成功的不�
   assert.equal(oldResult(bad, bad), bad, '看過了');
   assert.equal(oldResult(ok, null), ok, '成功的不留到下一張');
   assert.equal(oldResult(pending, pending), null, '還在送');
+});
+
+// 登記了兩條主線；demo 還沒對到主線。
+const MAIN = '工具與流程主線';
+const SHOP = '店內找書主線';
+const lined = {
+  projects: [{ name: 'findmybook', why: null, line: null }, { name: 'demo', why: null, line: '專案「demo」還沒對到主線' }],
+  types: ['feature', 'fix', 'topic', 'measure', 'document'],
+  mainlines: [MAIN, SHOP],
+};
+const names = (list) => list.map((p) => [p.stream ? `${p.name}（${p.stream}）` : p.name, p.why]);
+
+test('有主線名單時不分專案一條一項；沒對到主線的專案每種類型都選不到、寫原因', () => {
+  const why = '專案「demo」還沒對到主線';
+  assert.deepEqual(names(projectsOf(lined, 'topic')), [['findmybook', null], ['demo', why], [`${NO_PROJECT}（${MAIN}）`, null], [`${NO_PROJECT}（${SHOP}）`, null]]);
+  assert.deepEqual(names(projectsOf(lined, 'feature')), [['findmybook', null], ['demo', why]]);
+  // 名單是空的：跟改之前一樣只有一項不分專案，line 不看。
+  const empty = { ...lined, mainlines: [] };
+  assert.deepEqual(names(projectsOf({ ...empty, projects: [{ name: 'demo', why: null, line: null }] }, 'topic')), [['demo', null], [NO_PROJECT, null]]);
+  for (const type of ['topic', 'feature']) assert.equal(projectNow(filled({ type, project: 'demo' }), lined), '', type);
+});
+
+test('選的指揮線掛著名單上的主線就選得到沒對到主線的專案；指揮線沒主線、或主線不在名單上的照擋', () => {
+  for (const type of ['topic', 'fix']) {
+    assert.equal(projectsOf(lined, type, SHOP).find((p) => p.name === 'demo').why, null, type);
+    for (const under of [null, '舊名字']) assert.equal(projectsOf(lined, type, under).find((p) => p.name === 'demo').why, '專案「demo」還沒對到主線', `${type} ${under}`);
+  }
+  const lane = { id: 11, name: '店內改版', project: 'demo', stream: SHOP };
+  const f = withLead(filled({ type: 'topic', project: '' }), lane, lined);
+  assert.deepEqual([f.parent, f.project, f.stream, f.under], [11, 'demo', null, SHOP]);
+  const bare = withLead(filled({ type: 'topic', project: '' }), { ...lane, stream: null }, lined);
+  assert.deepEqual([bare.project, bare.under], ['', null]);
+});
+
+test('選項的值拆得回專案與主線；送出時帶那條，一般專案帶 null', () => {
+  for (const p of projectsOf(lined, 'topic')) assert.deepEqual(fromKey(keyOf(p)), { project: p.name, stream: p.stream });
+  const picked = filled({ type: 'topic', project: NO_PROJECT, stream: SHOP });
+  assert.equal(projectNow(picked, lined), `${NO_PROJECT}\t${SHOP}`);
+  assert.deepEqual([readForm(picked, lined).input].map((i) => [i.project, i.stream]), [[NO_PROJECT, SHOP]]);
+  assert.deepEqual([readForm(filled({ type: 'topic' }), lined).input].map((i) => [i.project, i.stream]), [['findmybook', null]]);
+  // 不分專案沒帶主線、帶名單外的：算還沒選。
+  for (const stream of [null, '名單外']) assert.deepEqual(readForm(filled({ type: 'topic', project: NO_PROJECT, stream }), lined).bad, { project: '選一個專案' });
+});
+
+test('選不分專案的指揮線帶它那條主線；換到一般專案的指揮線時主線清掉', () => {
+  const unscoped = { id: 12, name: '整理流程', project: NO_PROJECT, stream: MAIN };
+  const one = withLead(filled({ type: 'topic', project: '' }), unscoped, lined);
+  assert.deepEqual([one.project, one.stream, one.under], [NO_PROJECT, MAIN, MAIN]);
+  const two = withLead(one, { id: 9, name: '門市庫存上線', project: 'findmybook', stream: SHOP }, lined);
+  assert.deepEqual([two.parent, two.project, two.stream, two.under], [9, 'findmybook', null, SHOP]);
+  // 名單是空的：不分專案的子專案照舊選上那一項，不因為它寫著主線就對不上。
+  const empty = withLead(filled({ type: 'topic', project: '' }), unscoped, { ...lined, mainlines: [] });
+  assert.deepEqual([empty.project, empty.stream], [NO_PROJECT, null]);
 });
