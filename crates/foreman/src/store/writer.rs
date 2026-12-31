@@ -779,7 +779,7 @@ impl Handle {
     }
 
     /// 這個專案之後新工作的產出放在 `dir`（絕對路徑，不含 `lines/`）；`None` 清掉、改回 `--outputs` 那個上層。
-    /// 回原本設的。資料夾寫不寫得進去由下指令的一方先試（`cmd_project.rs`），這裡只記。
+    /// 回原本設的。資料夾寫不寫得進去由下指令的一方先試（`cmd_outputs.rs`），這裡只記。
     pub fn project_outputs(
         &self,
         project: &str,

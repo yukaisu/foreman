@@ -1178,7 +1178,7 @@ fn set_goes_through_the_inbox_while_the_control_program_runs() {
 }
 
 /// 各專案的產出放哪：設、列、改、清；認不得的專案名、給成 `lines`、資料夾不在、寫不進去都不收、資料檔不動。
-/// 開過工作、沒登記 repo 的專案名也認得（「不分專案」就是這種）。拿掉 `try_home` 那列「寫不進去」會紅；
+/// 「不分專案」還沒有工作也認得，開過工作、沒登記 repo 的專案名也認得。拿掉 `try_home` 那列「寫不進去」會紅；
 /// 拿掉認專案名那段「nope」那列會紅。
 #[test]
 fn outputs_are_set_listed_changed_and_cleared() {
@@ -1254,18 +1254,20 @@ fn outputs_are_set_listed_changed_and_cleared() {
         assert!(left.is_empty(), "{} 留了試寫的檔：{left:?}", d.display());
     }
 
-    // 開過工作、沒登記 repo 的專案名也收。
+    // 「不分專案」還沒有任何工作也收；開過工作、沒登記 repo 的專案名也收。
+    let o = s.run(&["project", "outputs", "不分專案", h2]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     {
         let w = foreman::store::writer::Writer::open(&s.db, store_common::clock()).unwrap();
-        let mut job = store_common::new_job("不分專案的一件");
-        job.project = "不分專案".to_string();
+        let mut job = store_common::new_job("練習的一件");
+        job.project = "練習".to_string();
         w.handle().open_job(job).unwrap();
     }
-    let o = s.run(&["project", "outputs", "不分專案", h2]);
+    let o = s.run(&["project", "outputs", "練習", h2]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     let o = s.run(&["project", "outputs"]);
     let want = format!(
-        "first  {h}/lines/\n不分專案  {h2}/lines/\n沒列的專案放在控制程式 --outputs 那個資料夾底下；已經開好的產出資料夾不會跟著改\n"
+        "first  {h}/lines/\n不分專案  {h2}/lines/\n練習  {h2}/lines/\n沒列的專案放在控制程式 --outputs 那個資料夾底下；已經開好的產出資料夾不會跟著改\n"
     );
     assert_eq!(
         (o.code, o.out.as_str()),
@@ -1290,7 +1292,10 @@ fn outputs_are_set_listed_changed_and_cleared() {
     let o = s.run(&["project", "outputs", "first", "--none"]);
     assert_eq!(o.code, Some(0), "{}", o.err);
     assert!(o.out.starts_with("本來就沒設：first"), "{}", o.out);
-    assert_eq!(table(&s.db), vec![format!("不分專案|{h2}")]);
+    assert_eq!(
+        table(&s.db),
+        vec![format!("不分專案|{h2}"), format!("練習|{h2}")]
+    );
 }
 
 /// 工作裡的 AI 設不了產出位置，而且在試寫之前就擋：不替它建 `lines/`。列出來照准（AI 下的那一層由保護規則擋）。

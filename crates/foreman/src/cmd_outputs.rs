@@ -5,14 +5,14 @@
 //!   先試建 `lines/` 與暫存處、試寫、試建硬連結（`worker/outputs.rs` 的 `try_home`），不行就不收、印原因。
 //! - `<專案> --none`：清掉，改回放控制程式 `--outputs` 那個上層。
 //!
-//! 已經開好的產出資料夾不跟著搬（一件工作記過的 `outputs.dir` 不變）。專案名要是登記過的、或開過工作的
-//! （「不分專案」這種沒登記 repo 的也算），擋打錯字。收的人同 `project set`：你本人、編輯器裡的 AI；
+//! 已經開好的產出資料夾不跟著搬（一件工作記過的 `outputs.dir` 不變）。專案名要是登記過的、開過工作的，或「不分專案」，
+//! 擋打錯字。收的人同 `project set`：你本人、編輯器裡的 AI；
 //! 工作裡的 AI 下的不收，而且在試寫之前就擋（不替它建資料夾）。寫入一律經 `Door`。
 
 use crate::cmd_job::{self, Ctx, open_reader, report};
 use crate::cmd_table::say;
 use crate::inbox::door::Door;
-use crate::store::StoreError;
+use crate::store::{NO_PROJECT, StoreError};
 use crate::who::{self, Kind};
 use crate::worker::outputs::{self, LINES};
 use std::path::{Path, PathBuf};
@@ -160,7 +160,8 @@ fn unknown_project(ctx: &Ctx, project: &str) -> Option<u8> {
         Ok(n) => n,
         Err(e) => return Some(report(ctx, &e)),
     };
-    if names.iter().any(|n| n == project) {
+    // 「不分專案」一律認得：上線第一步就要設它，那時資料檔裡不一定已經有它底下的工作。
+    if project == NO_PROJECT || names.iter().any(|n| n == project) {
         return None;
     }
     let known = if names.is_empty() {

@@ -284,7 +284,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "060_project_outputs",
-        "d4e496038e55d9b623c7a2f0ccfdf6ea6b637944a40437e49f5b0ed1f2ee44a1",
+        "f5bb7c2be6b9ba9c6775caa5c9cda9b1aae808e3627baf7aca1b62b6e9774a5d",
     ),
 ];
 

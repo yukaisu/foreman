@@ -62,9 +62,18 @@ pub fn try_home(dir: &Path) -> Result<(), String> {
     }
     let name = format!(".foreman-try-{}", std::process::id());
     let (probe, linked) = (staging.join(&name), lines.join(&name));
-    std::fs::write(&probe, b"").map_err(|e| fail(&staging, e))?;
-    let link = std::fs::hard_link(&probe, &linked);
+    // 只刪自己這次建成的：上次試到一半留下的同名檔（pid 重複）先清掉再試，連不上時不去刪 `lines/` 裡不是這次建的檔。
     let _ = std::fs::remove_file(&linked);
+    let _ = std::fs::remove_file(&probe);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .map_err(|e| fail(&staging, e))?;
+    let link = std::fs::hard_link(&probe, &linked);
+    if link.is_ok() {
+        std::fs::remove_file(&linked).map_err(|e| fail(&lines, e))?;
+    }
     std::fs::remove_file(&probe).map_err(|e| fail(&staging, e))?;
     link.map_err(|e| {
         format!(
