@@ -237,6 +237,8 @@ pub struct LaneNew {
     pub title: String,
     pub purpose: String,
     pub project: String,
+    /// 選「不分專案（某條主線）」時那條的名字；其他是 `None`，由專案或子專案帶。
+    pub stream: Option<String>,
     /// `foreman_core::card::WORK_TYPES` 的代號。
     pub work_type: String,
     /// 放進哪個子專案。

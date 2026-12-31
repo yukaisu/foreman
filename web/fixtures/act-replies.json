@@ -18,7 +18,7 @@
     "web_version": "w-20261209-01",
     "upgrade_raw": null,
     "health": [],
-    "when_met": {"on": true, "ignore_pace": false, "held": 0, "pace": null}, "new_job": {"projects": [{"name": "findmybook", "why": null}], "types": ["feature", "fix"]},
+    "when_met": {"on": true, "ignore_pace": false, "held": 0, "pace": null}, "new_job": {"projects": [{"name": "findmybook", "why": null, "line": null}], "types": ["feature", "fix"], "mainlines": []},
     "accounts": [],
     "week": null,
     "standup": null,

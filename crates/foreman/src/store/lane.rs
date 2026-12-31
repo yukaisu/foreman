@@ -6,7 +6,7 @@
 //!   規則本身還是別處那一份（`insert_job_under`、`attach.rs` 的 `plan_attach`），這裡只換句子。
 //! - 從這裡開的「功能開發」一律當成風險高（`risk::cautious`），所以一定停下給使用者看計畫。
 //! - 同樣的內容 10 分鐘內再送一次，回原本那件（`same_as_before`）：斷線後重按不會多開。防連按（`web/press/dedupe.rs`）只記 5 秒。
-//!   只比標題、為什麼、類型、專案。按的是另一顆（開始、先放著）也回原本那件，不替使用者改它。
+//!   只比標題、為什麼、類型、專案、這次會存的主線（算好的那條，不是送來的值：選一般專案時送來的是空的）。按的是另一顆（開始、先放著）也回原本那件，不替使用者改它。
 //!   這次選了子專案、原本那件不在它底下的不收並說明：回原本那件的話，使用者會以為放進去了。
 //! - 升級是另開一件統籌、把原本那件收進去，不改原本那件的步驟表：改了會打斷正在跑的 AI。
 //!
@@ -46,6 +46,8 @@ pub struct LaneChoices {
     pub projects: Vec<LaneProject>,
     /// 步驟表發布了、開得了的類型。
     pub types: Vec<&'static str>,
+    /// 登記過的主線，照登記的先後；空的是一條都沒登記（「不分專案」照舊一項）。
+    pub mainlines: Vec<String>,
 }
 
 /// 登記過的專案；`why` 是現在不能開改程式的工作的原因，能開是空的。
@@ -53,6 +55,9 @@ pub struct LaneChoices {
 pub struct LaneProject {
     pub name: String,
     pub why: Option<String>,
+    /// 主線名單不空、這個專案又沒對到時的原因；每種類型都選不到（選了掛著登記過主線的子專案除外，
+    /// 畫面那份判斷在 `web/js/work-new.js` 的 `projectsOf`，先後照 `mainline::pick`）。
+    pub line: Option<String>,
 }
 
 fn no<T>(why: impl Into<String>) -> Result<T, StoreError> {
@@ -127,7 +132,8 @@ pub(in crate::store) fn open_new(
         return no(format!("專案「{named}」沒有登記，不能開改程式的工作"));
     }
     title_is_safe(&title, &frozen.table, project.as_ref())?;
-    if let Some(job) = same_as_before(&tx, now, act, named, &title, &purpose)? {
+    let stream = will_store(&tx, act, named)?;
+    if let Some(job) = same_as_before(&tx, now, act, named, &title, &purpose, stream.as_deref())? {
         if let Some(lane) = act.parent
             && rearrange::parent_of(&tx, job)?.0 != Some(lane)
         {
@@ -156,7 +162,7 @@ pub(in crate::store) fn open_new(
         } else {
             Opening::Undecided
         },
-        stream: None,
+        stream: stream.as_deref().and_then(Words::new),
         by: By::Web,
         brief: Brief {
             purpose: Some(purpose),
@@ -196,7 +202,26 @@ fn title_is_safe(
     }
 }
 
-/// 剛開過一樣的、沒放棄的那件。
+/// 這件會存的主線：送來的只有空白當沒給，有字的只能一行（一條都沒登記時會原樣存）；
+/// 有子專案照 `pick`，沒有照 `settle`，認不出回 `NoMainline`、什麼都沒寫。
+/// 開的時候 `write_job` 會再判一次，給的是已認得的名字，結果一樣。
+fn will_store(
+    tx: &Transaction,
+    act: &LaneNew,
+    project: &str,
+) -> Result<Option<String>, StoreError> {
+    let given = match act.stream.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(said) => Some(one_line("主線", said, TITLE_MAX)?),
+    };
+    let given = given.as_ref().map(Words::as_str);
+    match act.parent {
+        Some(lane) => mainline::pick(tx, given, lane, project),
+        None => mainline::settle(tx, project, given),
+    }
+}
+
+/// 剛開過一樣的、沒放棄的那件。主線用 `IS` 比：一條都沒登記時算出來是空的。
 fn same_as_before(
     tx: &Transaction,
     now: Millis,
@@ -204,15 +229,18 @@ fn same_as_before(
     project: &str,
     title: &Words,
     purpose: &Words,
+    stream: Option<&str>,
 ) -> Result<Option<JobId>, StoreError> {
     let sql = "SELECT id FROM jobs WHERE created_at > ?1 AND title = ?2 AND purpose = ?3 \
-         AND work_type = ?4 AND project = ?5 AND place <> 'dropped' ORDER BY id DESC LIMIT 1";
+         AND work_type = ?4 AND project = ?5 AND stream IS ?6 AND place <> 'dropped' \
+         ORDER BY id DESC LIMIT 1";
     let key = params![
         now - SAME_MS,
         title.as_str(),
         purpose.as_str(),
         act.work_type,
-        project
+        project,
+        stream
     ];
     Ok(tx.query_row(sql, key, |r| r.get(0)).optional()?)
 }
@@ -324,12 +352,35 @@ pub(in crate::store) fn choices(conn: &Connection) -> Result<Option<LaneChoices>
     if types.is_empty() {
         return Ok(None);
     }
+    let mainlines = mainline::names(conn)?;
     let mut projects = Vec::new();
     for p in projects_in(conn)? {
         let check = probe::read(conn, &p.name)?;
         let why = (check.zip(coding.as_ref()))
             .and_then(|(check, table)| probe::not_ready(&p.name, &check, table));
-        projects.push(LaneProject { name: p.name, why });
+        let line = match mainline::of_project(conn, &p.name)? {
+            None if !mainlines.is_empty() => Some(no_line(&p.name, &mainlines)),
+            _ => None,
+        };
+        projects.push(LaneProject {
+            name: p.name,
+            why,
+            line,
+        });
     }
-    Ok(Some(LaneChoices { projects, types }))
+    Ok(Some(LaneChoices {
+        projects,
+        types,
+        mainlines,
+    }))
+}
+
+/// 專案沒對到主線的原因：跟開的時候被拒的同一句（`StoreError::NoMainline`）。
+fn no_line(project: &str, all: &[String]) -> String {
+    StoreError::NoMainline {
+        project: project.to_string(),
+        given: None,
+        all: all.to_vec(),
+    }
+    .to_string()
 }
