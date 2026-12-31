@@ -137,11 +137,17 @@ impl Site {
 
     /// 用指令開一件、直接開始；回編號。
     fn open(&self, title: &str, risk: &str) -> i64 {
+        self.open_with(title, risk, &[])
+    }
+
+    /// 同 `open`，多帶幾個參數（例如 `--depth`）。
+    fn open_with(&self, title: &str, risk: &str, more: &[&str]) -> i64 {
         let mut c = Command::new(BIN);
         c.args(["job", "new"])
             .arg(self.table.join("table.toml"))
             .args(["--project", "shop", "--title", title, "--now"])
             .args(["--given", &format!("risk={risk}")])
+            .args(more)
             .args(["--risk-why", "只改購物車頁的排法，不動結帳與付款"])
             .arg("--db")
             .arg(&self.db);
@@ -414,6 +420,66 @@ fn raising_risk_at_the_direction_gate_makes_the_plan_stop() {
     assert_eq!(
         went["approved_waiting_start"], true,
         "沒勾的跳過核准：{went}"
+    );
+}
+
+/// 標「抓重點」的：卡上拿到 `label_pass`，〔方向對〕帶 `plan_pass` 就照標籤勾上、計畫審過不停；沒帶照停。
+/// 標「懂透」的硬送 `plan_pass`：整次不收，方向還停在那裡。
+#[test]
+fn a_light_label_passes_the_plan_only_when_the_card_sends_the_mark() {
+    let s = Site::up("web-press-http-label");
+    // 標籤只在審計畫的題目問過「要不要先給使用者看」時算數：這個站的題目改成問、假 AI 答「不用」。
+    let review = s.table.join("prompts/review.md");
+    let text = std::fs::read_to_string(&review).unwrap();
+    let text = text
+        .replacen("審計畫。", "審計畫，交 `look_first`。", 1)
+        .replacen(
+            r#""review_note":"#,
+            r#""look_first":"不用","review_note":"#,
+            1,
+        );
+    std::fs::write(&review, text).unwrap();
+    let gist = ["--know", "full", "--depth", "gist"];
+    let sent = s.open_with("購物車改排法（帶了）", "high", &gist);
+    let unsent = s.open_with("購物車改排法（沒帶）", "high", &gist);
+    let deep = s.open_with(
+        "購物車改排法（懂透）",
+        "high",
+        &["--know", "full", "--depth", "deep"],
+    );
+    for id in [sent, unsent, deep] {
+        s.wait_kind(id, "confirm_direction");
+    }
+    assert_eq!(s.job(sent)["label_pass"], "gist");
+    assert_eq!(s.job(deep)["label_pass"], Value::Null);
+    let forced = s.press(deep, "B57", "direction_ok", json!({"plan_pass": true}));
+    assert_eq!(forced["ok"], false, "懂透硬送要退回：{forced}");
+    assert_eq!(
+        s.job(deep)["you"]["kind"],
+        "confirm_direction",
+        "硬送不能核准方向"
+    );
+    let pass = |id: i64, input: Value| {
+        ok(&s.press(id, "B57", "direction_ok", input), "方向對");
+        s.wait_kind(id, "mockup");
+        ok(
+            &s.press(id, "B17", "mockup_accept", Value::Null),
+            "示意圖可以",
+        );
+        s.wait(id, "停下或往下", |j| {
+            j["you"]["kind"] == "approve_plan" || j["approved_waiting_start"] == true
+        })
+    };
+    let went = pass(sent, json!({"plan_pass": true}));
+    assert_eq!(
+        went["approved_waiting_start"], true,
+        "帶了記號計畫審過不停：{went}"
+    );
+    assert_eq!(went["grants"]["plan"], true, "{went}");
+    let stopped = pass(unsent, Value::Null);
+    assert_eq!(
+        stopped["you"]["kind"], "approve_plan",
+        "沒帶照停：{stopped}"
     );
 }
 

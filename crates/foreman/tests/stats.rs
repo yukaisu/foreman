@@ -129,6 +129,7 @@ fn granted(on: bool) -> Note {
     Note::Granted {
         what: "through".to_string(),
         on,
+        label: None,
     }
 }
 

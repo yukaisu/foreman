@@ -142,6 +142,11 @@ pub fn one(
             "total": side.children.len(),
         })
     });
+    // 放在外面：下面那份一個 `json!` 已經到巨集展開的上限。
+    let merged_into = s.merged_into.and_then(|id| {
+        let head = heads.get(&id)?;
+        Some(json!({"id": id, "code": head.code, "title": head.title, "at": s.place_since}))
+    });
     json!({
         "id": s.id,
         "code": s.code,
@@ -186,6 +191,8 @@ pub fn one(
         "look": side.look,
         // 上面的統籌工作勾著〔子線計畫審過就直接做〕，而且管得到這件（`grant.rs` 的 `lead_plan`）。
         "lead_plan": side.lead_plan,
+        // 標「不用管」「抓重點」、按〔方向對〕會一起勾上〔計畫審過就直接做〕的標籤（`look.rs` 的 `label_pass`）；其他是 null。
+        "label_pass": side.label_pass,
         // 你說過、還沒有 AI 照做的話，與 AI 讀過、沒有人分過的（`read` 真）：只有按了就會合進去的卡才有，跟按鈕的 `check.said` 同一份（`Seen::words`）。
         "words": seen(read, side, now).words().iter()
             .map(|w| json!({"at": w.line.at, "text": w.line.text, "read": w.read})).collect::<Vec<_>>(),
@@ -200,10 +207,7 @@ pub fn one(
         "seen_at": side.seen_at,
         "touches_ui": live.touches_ui,
         "approved_waiting_start": live.waiting_start,
-        "merged_into": s.merged_into.and_then(|id| {
-            let head = heads.get(&id)?;
-            Some(json!({"id": id, "code": head.code, "title": head.title, "at": s.place_since}))
-        }),
+        "merged_into": merged_into,
         "merged_in": merged_in,
         "goal": null,
         "review_pick": null,

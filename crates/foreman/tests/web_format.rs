@@ -454,10 +454,11 @@ fn version_section_and_replies_cover_everything() {
             "lead_plan",
             "look.off",
             "look.by",
+            "label_pass",
         ],
         "「版本號」那節不讓它加一的那張表"
     );
-    for count in ["不讓它加一的十一個欄位", "前八樣", "最後三樣"] {
+    for count in ["不讓它加一的十二個欄位", "前八樣", "最後四樣"] {
         assert!(version.contains(count), "「版本號」那節要寫「{count}」");
     }
 

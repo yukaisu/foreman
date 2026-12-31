@@ -40,6 +40,9 @@
 //!   （`sent_back`，寫入在 `apply_in`）。
 //! - 十三種停下只在過關那一刻判。過了之後還可能變的三種：PR 換了一版（別人又推、分支被倒回舊版），合併那格比版本時擋，
 //!   退回等檢查、回到這一關重判；改完成條件，由 `apply_in` 叫 `criteria_changed` 收回那一版的同意；還沒談定的事由 `withdraw` 收回全部的同意。
+//! - 標「不用管」「抓重點」的，網頁按〔方向對〕時帶了 `plan_pass`（卡上畫了那行字才帶）就同一筆勾上 plan（`tick_by_label`）：
+//!   之後照一般的 plan 勾走，停下條件不另寫。判斷問 `look::label_pass`，跟畫面同一支；帶了卻不該勾的整筆不收。
+//!   不在後端看到標籤就勾：後端分不出按的人有沒有看到那行字（舊分頁、指令、代按），結果是多停一次，不會誤放行。
 //! - 取消勾 merge 的同一筆清掉 `prs.carried_head`（`migrations/015_stage_four.sql` 的 `prs` 註解）：
 //!   不清的話，併過主分支之後收回同意會沒有用。
 
@@ -52,8 +55,9 @@ use crate::engine::program::github::{MERGE, MERGED, NOT_PRESSED};
 use crate::engine::program::workspace::collect::{GUARDED, OUTSIDE, UI_CHANGED};
 use crate::store::sorted::{Entry, Taken, just_settled, still_talking, unsorted_read};
 use crate::store::{
-    Actor, Applied, By, GrantAct, GrantWhat, JobId, Millis, Move, OnlyYou, OtherCommit, Resolved,
-    StoreError, chat, grant_head_current, read::listed_child, snap::Side,
+    Act, Actor, Applied, By, GrantAct, GrantWhat, JobId, Millis, Move, OnlyYou, OtherCommit,
+    Resolved, StoreError, WhichPlan, WillStop, chat, grant_head_current, read::listed_child,
+    snap::Side,
 };
 use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why, replaces_locked};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, merge_ahead};
@@ -251,7 +255,51 @@ pub(super) fn granted(what: GrantWhat, on: bool) -> Note {
     Note::Granted {
         what: what.as_str().to_string(),
         on,
+        label: None,
     }
+}
+
+/// 網頁按〔方向對〕帶了 `plan_pass`：照標籤替他勾上〔計畫審過就直接做〕，回要記在核准前面的那筆歷史。沒帶回 `None`。
+/// 要在算下一步之前叫（走過方向那關就判不出來），寫 `grants` 也在這裡；後面被拒時整筆交易丟掉。
+/// 不收回 `NotNow`，交給 `checked` 先比版本號。只收網頁按的核准：指令、程式（以後的代按也一樣）帶了都不收。
+/// 卡上沒畫那行字、卻本來就不會停的（畫面開著時上面的統籌工作剛勾上，版本號不變）：略過記號照常核准，跟他看到的一樣不停。
+/// 拿掉判斷 `tests/store_grant_pass.rs`「標了懂透硬送」會紅。
+pub(super) fn tick_by_label(
+    tx: &Transaction,
+    now: Millis,
+    row: &Loaded,
+    act: &Act,
+) -> Result<Option<Note>, StoreError> {
+    if !act.plan_pass {
+        return Ok(None);
+    }
+    let not_now = || Err(StoreError::Refused(Refusal::NotNow));
+    if !matches!(
+        (act.actor, &act.event),
+        (Actor::Web { .. }, Event::Approve { .. })
+    ) {
+        return not_now();
+    }
+    let (frozen, state) = match (frozen(tx, &row.fingerprint), parse_state(row)) {
+        (Ok(f), Ok(s)) => (f, s),
+        (Err(e @ (StoreError::Db(_) | StoreError::Io(_))), _) => return Err(e),
+        _ => return not_now(),
+    };
+    let Some(label) = look::label_pass(tx, row.id, &frozen, &state)? else {
+        let passes = look::at_direction(&frozen.table, &state)
+            && look::plan_will_stop(tx, row.id, &frozen, &state, WhichPlan::Now)?
+                == WillStop::Passes;
+        return if passes { Ok(None) } else { not_now() };
+    };
+    tx.execute(
+        "INSERT OR REPLACE INTO grants (job_id, what, given, head, actor, at) VALUES (?1, ?2, 1, NULL, ?3, ?4)",
+        params![row.id, GrantWhat::Plan.as_str(), act.actor.by().as_str(), now],
+    )?;
+    Ok(Some(Note::Granted {
+        what: GrantWhat::Plan.as_str().to_string(),
+        on: true,
+        label: Some(label.to_string()),
+    }))
 }
 
 /// 按〔做到好〕：只收網頁按的（指令不收，免得工作裡的 AI 替使用者答應）。要在本週、不是照清單開出來的子工作（`listed_child`）、

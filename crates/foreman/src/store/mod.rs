@@ -404,7 +404,8 @@ pub struct MoveAct {
     pub mv: Move,
     pub actor: Actor,
     /// 網頁新工作那排（〔本週做〕〔放棄〕）一起送的懂多少、要懂到多深：跟去處同一筆寫進 `jobs.know`、`jobs.depth`。
-    /// 只有「懂透」會影響做法（審程式時多交一份講解，`facts::explains`），其餘只存；其他入口一律 `None`（不動已經存的）。不序列化，指令通道格式不動。
+    /// 「懂透」審程式時多交一份講解（`facts::explains`）；「不用管」「抓重點」在方向確認卡上按〔方向對〕時一起勾上
+    /// 〔計畫審過就直接做〕（`look.rs` 的 `by_label`）；「要能自己改」只存。其他入口一律 `None`（不動已經存的）。不序列化，指令通道格式不動。
     pub grasp: Option<Grasp>,
 }
 
@@ -1719,6 +1720,9 @@ pub struct Act {
     /// 編輯器裡的 AI 下的（指令那兩頭照 `who` 認出來填，不看送的一方自己說的）。核准、退回只准它在改版工作停在
     /// 「先看 AI 怎麼判」那關時下（`apply.rs` 的 `for_you_at_look`）。
     pub editor: bool,
+    /// 網頁〔方向對〕帶的：卡上畫了「計畫審過就直接做」那行字，按下去同一筆照標籤勾上〔計畫審過就直接做〕
+    /// （`grant.rs` 的 `tick_by_label`）。不該勾時整筆不收。只有網頁帶。
+    pub plan_pass: bool,
 }
 
 impl Act {
@@ -1738,6 +1742,7 @@ impl Act {
             put_back: None,
             words_seen: None,
             editor: false,
+            plan_pass: false,
         }
     }
 }

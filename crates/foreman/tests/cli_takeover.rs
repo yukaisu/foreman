@@ -1542,6 +1542,47 @@ fn after_merging_only_the_handoff_still_reads_the_note() {
     }
 }
 
+/// 標「抓重點」、方向還沒確認的：存筆記之前提醒他確認方向之後不會停下；沒帶記號核准過方向的、標「懂透」的不提醒。
+#[test]
+fn saving_warns_first_when_a_light_label_will_pass_the_plan() {
+    let mut w = World::empty("takeover-label");
+    let review =
+        "[[step]]\nid = \"check\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]\n\n";
+    let ok = "[[step]]\nid = \"ok\"";
+    let table = web_store::DIR_RISK.replace(ok, &format!("{review}{ok}"));
+    let open = |w: &mut World, key: &'static str, depth: &str| {
+        w.open_with(key, "庫存", &table, true, |j| {
+            let high = foreman_core::table::Value::Str("high".to_string());
+            j.given = [("risk".to_string(), high)].into();
+            j.snapshot = store_common::snapshot_of(&table, "審一次，交 `look_first`。");
+            j.brief.depth = Some(depth.to_string());
+        })
+    };
+    let of = |w: &World, job: i64| {
+        let all = takeover(&w.db, &job.to_string()).1;
+        let how = part(&all, "怎麼帶使用者談").to_string();
+        let warn = how.lines().find(|l| l.starts_with("- 存之前先跟他說："));
+        warn.map(str::to_string)
+    };
+    let gist = open(&mut w, "gist", "gist");
+    let line = of(&w, gist).expect("要提醒");
+    let want = "筆記會影響之後寫的計畫，而計畫在他確認方向之後，審過就直接做，不會停下給他看（除非審計畫的 AI 說要先給他看）";
+    assert!(line.contains(want), "{line}");
+    let deep = open(&mut w, "deep", "deep");
+    assert_eq!(of(&w, deep), None, "懂透照停");
+    w.pass(gist, Default::default(), serde_json::json!({}));
+    let run = w.run(gist);
+    let seen = store_common::readable(w.reader.job(gist).unwrap().unwrap())
+        .row
+        .version;
+    w.event(
+        gist,
+        foreman_core::decide::Event::Approve { run },
+        Actor::Web { seen },
+    );
+    assert_eq!(of(&w, gist), None, "沒帶記號核准過方向");
+}
+
 /// 計畫審過不會停下等他的，存筆記之前先提醒；印的那道指令真的能標成要停，標了就不再提醒。
 /// 題目已經交出去的，說眼前這份讀不到；交了之後才勾授權的，說重寫的那份才不停。
 #[test]

@@ -147,7 +147,7 @@ use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
     CARD, EXPLAIN, HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, PR, REVIEW, SHOTS,
-    TAKE, lines_for, reviews,
+    TAKE, depth_name, lines_for, reviews,
 };
 use foreman_core::switch::passed_one_way;
 use foreman_core::table::{
@@ -4587,6 +4587,10 @@ fn risk_text(
         ),
         PlanGate::Stops { title } if stops.lead => format!(
             "上面的統籌工作勾了〔子線計畫審過就直接做〕：計畫審過就往下做，不會停在「{title}」給使用者看；範圍要在方向確認裡寫清楚。\n"
+        ),
+        PlanGate::Stops { title } if stops.label.is_some() => format!(
+            "這件標了「{}」：使用者按了〔方向對〕之後，計畫審過就往下做，不會停在「{title}」給使用者看；範圍要在方向確認裡寫清楚。\n",
+            stops.label.and_then(depth_name).unwrap_or_default()
         ),
         PlanGate::Stops { title } => {
             let by_you = if now == Some(risk::HIGH) {

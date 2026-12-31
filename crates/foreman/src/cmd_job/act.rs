@@ -913,7 +913,9 @@ fn after_hold(ctx: &Ctx, job: JobId) -> (bool, Option<&'static str>) {
             && risk::will_stop(table, &r.row.job) == Some(true)
             && !reader.plan_agreed(job, table)?
             && (!reader.lead_plan(job, &reader.frozen(&r.row.fingerprint)?)?
-                || reader.stops_for_old_goal(&r)?);
+                || reader.stops_for_old_goal(&r)?)
+            // 標「不用管」「抓重點」、方向還沒確認的：按〔方向對〕時可能一起勾上，不能說照舊停下。
+            && reader.label_ahead(&r)?.is_none();
         Ok((late, still.then_some("風險還是高，")))
     };
     read().unwrap_or_default()
