@@ -232,8 +232,12 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/058_code_loans.sql"),
     ),
     (
-        "059_checkup_retry",
-        include_str!("../../migrations/059_checkup_retry.sql"),
+        "059_output_files",
+        include_str!("../../migrations/059_output_files.sql"),
+    ),
+    (
+        "060_checkup_retry",
+        include_str!("../../migrations/060_checkup_retry.sql"),
     ),
 ];
 

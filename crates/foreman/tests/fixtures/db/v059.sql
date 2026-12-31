@@ -192,9 +192,8 @@ INSERT INTO "mainline_olds" ("code", "label", "mainline") VALUES ('P1', '書店�
 INSERT INTO "mainline_settled" ("id", "job_id", "topic", "key", "body", "at", "over") VALUES (1, 5, '手機版', '手機版', '先做手機版', 4, NULL);
 INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VALUES (1, 5, 1, 1, 1, NULL, 4);
 INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VALUES (2, 5, 1, 1, NULL, '只有這件', 5);
-INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at", "next_at", "tries", "fault") VALUES (5, 10, 1, 'gave_up', NULL, NULL, NULL, '查超過 20 分鐘', 3, 3, NULL, 1, 'own');
-INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at", "next_at", "tries", "fault") VALUES (5, 11, 1, 'gave_up', NULL, NULL, NULL, '停下 30 分鐘還沒派出去', 3, NULL, NULL, 0, 'outside');
-INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at", "next_at", "tries", "fault") VALUES (5, 12, 1, 'gave_up', NULL, NULL, NULL, '舊版記的', 3, 3, NULL, 0, NULL);
-INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at", "next_at", "tries", "fault") VALUES (14, 2, 1, 'todo', NULL, NULL, NULL, '連不上 AI 伺服器（連線斷了）', 1796774400000, NULL, 5, 1, NULL);
+INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at") VALUES (14, 2, 1, 'todo', NULL, NULL, NULL, NULL, 1796774400000, NULL);
 INSERT INTO "code_loans" ("job_id", "n", "talk", "taken_at", "was_going", "dropping_at", "ended_at", "how", "note", "handed_run") VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '按鈕字改短', 4);
 INSERT INTO "code_loans" ("job_id", "n", "talk", "taken_at", "was_going", "dropping_at", "ended_at", "how", "note", "handed_run") VALUES (2, 2, 'talk-b', 4, 0, 5, NULL, NULL, NULL, NULL);
+INSERT INTO "output_files" ("job_id", "name", "base", "n", "size", "mtime_us", "run", "at") VALUES (2, '回覆草稿-2.md', '回覆草稿.md', 2, 98, 1796774460000000, 1, 1796774400000);
+INSERT INTO "output_files" ("job_id", "name", "base", "n", "size", "mtime_us", "run", "at") VALUES (2, '回覆草稿.md', '回覆草稿.md', 1, 120, 1796774400000000, 1, 1796774400000);

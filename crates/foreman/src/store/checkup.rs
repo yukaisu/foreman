@@ -1,4 +1,4 @@
-//! 查停下原因那一列（`checkups`，`migrations/057_checkups.sql`、`059_checkup_retry.sql`）：哪些停下要排、排進去、寫查到的、讀回來。
+//! 查停下原因那一列（`checkups`，`migrations/057_checkups.sql`、`060_checkup_retry.sql`）：哪些停下要排、排進去、寫查到的、讀回來。
 //! 派查的 AI、收答案在 `worker/watch/checkup_round.rs`；查的 AI 本身在 `worker/checkup.rs`。
 //!
 //! 規矩：
@@ -166,7 +166,7 @@ pub struct Checkup {
     pub next_at: Option<Millis>,
     /// 派出去幾次。
     pub tries: u32,
-    /// 沒查出來是誰的原因；只有 `GaveUp` 有，第 59 版之前記的是 `None`。
+    /// 沒查出來是誰的原因；只有 `GaveUp` 有，第 60 版之前記的是 `None`。
     pub fault: Option<Fault>,
 }
 

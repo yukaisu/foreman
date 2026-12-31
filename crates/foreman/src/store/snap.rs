@@ -571,7 +571,7 @@ impl<'a> Snap<'a> {
     }
 
     /// 查停下原因的這一套自己連續 `CHECKUP_FAILING_RUNS` 次沒查成（`CHECKUP_FAILING_DAYS` 天內）：最近那幾列查完的
-    /// 與算它自己的沒查出來（`fault = 'own'`）都是沒查出來才回。外面的原因與第 59 版之前記的（`fault` 是空的）
+    /// 與算它自己的沒查出來（`fault = 'own'`）都是沒查出來才回。外面的原因與第 60 版之前記的（`fault` 是空的）
     /// 被查詢濾掉：跳過、不打斷連續，所以斷線一小時期間停 3 件不會響。拿掉 `fault` 那個條件或 7 天 tests/checkup_flow.rs 紅。
     pub fn checkups_failing(&self, now: Millis) -> Result<Option<CheckupFailing>, StoreError> {
         let from = now.saturating_sub(CHECKUP_FAILING_DAYS * 86_400_000);
