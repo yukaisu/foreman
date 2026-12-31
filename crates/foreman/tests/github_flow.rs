@@ -22,6 +22,7 @@
 //! 按過又退回或按〔停〕的要再按（拿掉 `merge.rs` 那道、`waits_for_your_press`、`pressed_head` 的退回那段會紅）。
 //! 審程式時只差檢查結果的完成條件：等檢查那格由程式回答、不停下來問，開著〔做到好〕的自己合，沒開的停在合併。
 //! GitHub 沒開機器時，「跑檢查」那格的結果經資料檔、派工單帶到等檢查與合併（各種不成立的在 `github_local_pass.rs`）。
+//! 「跑檢查」那格的腳本留給 GitHub 的關名經資料檔帶進等檢查與合併兩格的派工單，別格不帶。
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
 //! 照正式的程式在測試行程裡當場跑完寫結果（不起 systemd、不起 `foreman program`）；AI 格子由測試當場改 AI 那份的檔、寫結果。
@@ -1531,6 +1532,54 @@ fn a_project_without_checks_goes_all_the_way() {
     assert_eq!(
         told,
         [("merge".to_string(), true), ("wait-ci".to_string(), false)]
+    );
+}
+
+/// 「跑檢查」那格的腳本留了關給 GitHub：名單經資料檔帶進等檢查與合併兩格的派工單（`left`），別格不帶。
+/// GitHub 上那一關綠了照常停在合併、按了就合。名單帶丟了，兩格就不核對（`github/left.rs`），沒人測過的也會合進去。
+#[test]
+fn the_names_left_to_github_reach_the_two_checking_steps() {
+    let mut r = Rig::new("ghf-left");
+    let script = "#!/bin/sh\nprintf '{\"format\":1,\"total\":5,\"red\":[],\"skipped\":[],\"left\":[\"test\"]}' > \"$FOREMAN_REPORT\"\n";
+    r.site
+        .on_main("checks", &[("check.sh", Some(script.as_bytes()))]);
+    let mut project = r.site.project();
+    project.checks = Some("check.sh".to_string());
+    r.h.set_project(project, By::Program).unwrap();
+    store_common::mark_checked(&r.db, "demo");
+    r.publish_snap(checks_first());
+    let job = r.open_with(checks_first());
+    r.until_gate(job, "approve-merge");
+    r.press_merge(job);
+    r.until_gate(job, "after");
+    assert_eq!(r.site.hub_state().calls, ["opened 1", "merged 1"]);
+    let runs = std::fs::read_dir(foreman::cmd_run::runs_dir(&r.db)).unwrap();
+    let orders = runs.filter_map(|d| {
+        program_message::read_order(&d.unwrap().path())
+            .ok()
+            .flatten()
+    });
+    let mut told: Vec<(String, Vec<String>)> = orders
+        .filter_map(|o| {
+            let github = o.workspace?.github?;
+            Some((o.action, github.left))
+        })
+        .collect();
+    told.sort();
+    told.dedup();
+    let test = vec!["test".to_string()];
+    for (action, left) in &told {
+        let want = if ["wait-ci", "merge"].contains(&action.as_str()) {
+            test.clone()
+        } else {
+            Vec::new()
+        };
+        assert_eq!(left, &want, "{action}：{told:?}");
+    }
+    let seen: Vec<&str> = told.iter().map(|(a, _)| a.as_str()).collect();
+    assert!(
+        seen.contains(&"wait-ci") && seen.contains(&"merge"),
+        "{told:?}"
     );
 }
 

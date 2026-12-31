@@ -1,6 +1,6 @@
 //! 跑檢查那一格（`run-checks`）：在控制程式那份跑假的檢查腳本，演判定表的七種情況，各走到該走的地方；
 //! 挑一部分過了接著跑全套、改到沒列的路徑全跑、重跑的回報怎麼算數、測試途中改 HEAD 或已追蹤的檔不算過、
-//! 專案登記的腳本讀主分支那版、被砍在每個小步驟之間換執行編號重來結果一樣。
+//! 專案登記的腳本讀主分支那版、被砍在每個小步驟之間換執行編號重來結果一樣、腳本留給 GitHub 的關名記進結果。
 //! 腳本還有別支程序開著寫入端（Text file busy）時短暫再試、放了就跑；一直不放、或起不來的是別種錯，照常退回。
 //! 另一組照一份步驟表真的走（資料檔、巡查、派工單、`foreman program` 都是真的，AI 是假的）：
 //! 第二次不穩停下後 `job show` 與網頁資料看得到不穩清單；送回去修退回實作、AI 收到那句話；
@@ -343,6 +343,43 @@ fn pick_chooses_some_then_the_full_set_and_unlisted_paths_run_everything() {
     r.go(&o);
     assert_eq!(r.file("checks-1").as_deref(), Some(""));
     assert_eq!(r.file("n").as_deref(), Some("1\n"));
+}
+
+/// 腳本回報留給 GitHub 的關名：跑檢查那格記進結果（`CheckFacts.left`），回報也照抄；沒寫的記成什麼都沒留（`Some([])`），
+/// 不是 `None`（那是合併那格的重跑與舊資料，`github_rerun.rs`）。第一次紅、單獨重跑才過的，名單照第一次那份。
+/// 記錯成空的，等檢查與合併兩格就不核對（`github/left.rs`）。
+#[test]
+fn the_names_left_to_github_are_kept() {
+    let r = rig("left");
+    let with = |total: u32, red: &[&str], left: &[&str]| {
+        serde_json::json!({"format": 1, "total": total, "red": red, "skipped": [], "left": left})
+            .to_string()
+    };
+    r.plan(&[line(0, &with(3, &[], &["test", "rust (1)"]))]);
+    let done = r.go(&r.order(10));
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "{done:?}"
+    );
+    assert_eq!(
+        done.checks.unwrap().left,
+        Some(names(&["test", "rust (1)"]))
+    );
+    assert_eq!(done.report.unwrap().left, names(&["test", "rust (1)"]));
+
+    r.plan(&[line(0, &rep(3, &[], &[]))]);
+    assert_eq!(r.go(&r.order(11)).checks.unwrap().left, Some(Vec::new()));
+
+    r.plan(&[
+        line(1, &with(3, &["a"], &["test"])),
+        line(0, &rep(1, &[], &[])),
+    ]);
+    let done = r.go(&r.order(12));
+    assert!(
+        matches!(done.outcome, ProgramOutcome::Passed { .. }),
+        "{done:?}"
+    );
+    assert_eq!(done.checks.unwrap().left, Some(names(&["test"])));
 }
 
 #[test]

@@ -3,7 +3,8 @@
 //! 名單讀成空的，等檢查與合併兩格就不核對，沒人測過的也會合進去。
 //!
 //! 邊界：經由寫入程式真的寫進資料檔（`Said::Checks`，跟背景程式交回結果時同一條路），再用 `Reader` 讀。
-//! 派工單怎麼組在 `watch.rs`（`tests/watch_tick.rs`），兩格怎麼用名單在 `tests/github_left.rs`。
+//! 跑檢查那格怎麼從腳本回報記下名單在 `tests/run_checks.rs`（`the_names_left_to_github_are_kept`），名單怎麼經派工單帶進
+//! 等檢查與合併兩格在 `tests/github_flow.rs`（`the_names_left_to_github_reach_the_two_checking_steps`），兩格怎麼用名單在 `tests/github_left.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
