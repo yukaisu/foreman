@@ -298,7 +298,15 @@ pub(super) fn act(
     else {
         return Ok(None);
     };
-    let plan = judge(&tx, &c)?;
+    // 判不成（表或狀態讀不回來）也收成等你：留著的話每輪都再判一次、每輪都記一筆錯。
+    let plan = match judge(&tx, &c) {
+        Ok(p) => p,
+        Err(e) if passing(&e) => return Err(e),
+        Err(e) => {
+            drop(tx);
+            return refused(conn, now, &c, &e);
+        }
+    };
     let (action, why) = match plan {
         None => (Action::Moved, None),
         Some(Plan::Wait(hold)) => (Action::Wait, Some(hold.code().to_string())),
@@ -342,7 +350,7 @@ fn passing(e: &StoreError) -> bool {
     )
 }
 
-/// 寫入那一下被拒：另開一筆只記等你與拒絕的代號，不重送（多半是你正在處理，重送會跟你打架）。
+/// 寫入那一下被拒、或判不成：另開一筆只記等你與拒絕的代號，不重送（多半是你正在處理，重送會跟你打架）。
 fn refused(
     conn: &mut Connection,
     now: Millis,

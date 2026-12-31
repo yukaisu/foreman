@@ -37,6 +37,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use store_common::{send, snapshot_of, temp_dir};
 
+/// 查完之後照答案動手那一半，用這裡的 `Rig`。
+#[path = "recover_flow.rs"]
+mod recover_flow;
+
 const SEC: Millis = 1_000;
 const MIN: Millis = 60 * SEC;
 
