@@ -62,6 +62,9 @@ pub const BUTTONS: &[Button] = &[
     send_back("pr_return", GateKind::Merge),
 ];
 
+/// 名單外的按鈕、停在名單外的關卡（含小修的〔開始〕）不收時的原因。
+pub const NOT_LISTED: &str = "這一關不能代按";
+
 /// 停在 `at` 這一關時，`action` 這顆能不能替他按。
 pub fn button(action: &str, at: GateKind) -> Option<&'static Button> {
     BUTTONS.iter().find(|b| b.action == action && b.at == at)
@@ -379,6 +382,8 @@ pub fn quoted(m: &Message) -> String {
 }
 
 /// 核對過的那一下要在多久之內按下去：核對與按下去是同一個要求裡接著做的，久了就是別的路拿舊的一列來用。
+/// 為什麼是 60 秒：正常隔幾毫秒，寫入那支排隊時最多慢到幾秒；一分鐘夠寬、又不讓舊的一列留著能用。
+/// 什麼時候放開：核對與寫入拆成兩個要求（例如中間要等使用者再確認一次）時。
 pub const FRESH_MS: Millis = 60_000;
 
 /// 核對過的那一下（`Handle::spoken`）：按哪件的哪一顆、他的哪一則。

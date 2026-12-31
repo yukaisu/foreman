@@ -431,10 +431,24 @@ fn every_listed_button_presses_once_and_history_keeps_his_words() {
     s.you("計畫第三點拿掉");
     s.press(b, "plan_return", "計畫第三點拿掉", None).unwrap();
     pressed_for_you(&s, b, "計畫第三點拿掉");
-    // 網頁按的那幾下照舊記成網頁：代按用的是複本，沒漏到原本那支。
-    let all = s.history(b);
-    let web = (all.iter()).filter(|h| matches!(h.note, Note::Approved { .. }) && h.actor == "web");
-    assert_eq!(web.count(), 2, "{all:?}");
+    // 代按過之後，用原本那支走網頁按鈕同一條路按一下，照舊記成網頁：代按用的是複本，沒漏到原本那支。
+    s.pass(b);
+    let now = ago(s.minute);
+    let reader = Reader::open(&s.w.db).unwrap();
+    let (read, side) = data::for_press(&reader, b, now).unwrap().unwrap();
+    let row = (table::ROWS.iter())
+        .find(|r| r.action == "plan_approve")
+        .unwrap();
+    let check = (row.check_now(&data::seen(&read, &side, now))).unwrap_or_else(|| json!({}));
+    let version = readable(&s.w, b).row.version;
+    let all = json!({"button": row.button, "action": row.action, "job": b, "version": version, "check": check, "input": {}});
+    let (reply, done) = once_gated(&s.w.db, &s.w.h, &Gate::new(true), &all, now);
+    assert!(done.is_some(), "{reply}");
+    let history = s.history(b);
+    let last = (history.iter().rev())
+        .find(|h| matches!(h.note, Note::Approved { .. }))
+        .unwrap();
+    assert_eq!(last.actor, "web", "{history:?}");
 }
 
 /// 複本記成代按，原本那支照舊記成網頁。
@@ -551,6 +565,8 @@ fn the_small_fix_start_is_not_pressed_for_you_even_with_everything_right() {
         ago(s.minute),
     );
     assert_eq!(done, None, "{reply}");
+    // 回的是代按不收、原因跟名單那一道同一句（不是「請到網頁按」那種畫面收不到的錯）。
+    assert_eq!(reply["why"], "這一關不能代按", "{reply}");
     assert_eq!(s.history(a).len(), before.len(), "不收卻寫了");
     // 同一段程式、網頁自己按的照收：擋的是代按，不是這一顆壞了。
     let (reply, done) = once_gated(&s.w.db, &s.w.h, &Gate::new(true), &all, ago(s.minute));

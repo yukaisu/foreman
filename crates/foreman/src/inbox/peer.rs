@@ -17,7 +17,7 @@ use std::ffi::OsString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 連進來的那支程式：認出是誰、它的編號。
 pub struct Peer {
@@ -27,6 +27,9 @@ pub struct Peer {
     pub talk: Option<String>,
     /// 環境看起來是背景對話起的（`typed::env_background`）；環境讀不到也當是。
     pub background: bool,
+    /// 它的 Claude Code 設定資料夾（對話紀錄在底下）：環境的 `CLAUDE_CONFIG_DIR`，沒設是 `$HOME/.claude`。
+    /// 從它的環境認、不用控制程式自己的：編輯器設了別的資料夾時，指令自己跑和走通道才讀同一份紀錄。
+    pub config: Option<PathBuf>,
 }
 
 /// 認連進 `stream` 的是誰；判不出來回原因。
@@ -37,13 +40,14 @@ pub fn asker(stream: &UnixStream) -> Result<Peer, String> {
         None => return Err("連進來的程式已經結束".to_string()),
     };
     let roots = Roots::real();
-    let (asker, talk, background) = match environ(&roots.proc, pid) {
+    let (asker, talk, background, config) = match environ(&roots.proc, pid) {
         Ok(env) => (
             who::who(pid, &roots, &|name| env.get(name).cloned()),
             env.get(TALK_ENV).and_then(|id| talk_id(id)),
             env_background(&|name| env.get(name).cloned()),
+            config_of(&env),
         ),
-        Err(why) => (Asker::JobAi { why }, None, true),
+        Err(why) => (Asker::JobAi { why }, None, true, None),
     };
     // 認的途中結束了：讀到的可能是同編號的另一支，不算數。
     if pid_of(&fd)? != Some(pid) {
@@ -54,7 +58,16 @@ pub fn asker(stream: &UnixStream) -> Result<Peer, String> {
         pid,
         talk,
         background,
+        config,
     })
+}
+
+/// 環境裡的 Claude Code 設定資料夾，規則同 `worker::editor::config_dir`。
+fn config_of(env: &HashMap<String, OsString>) -> Option<PathBuf> {
+    match env.get("CLAUDE_CONFIG_DIR") {
+        Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
+        _ => Some(PathBuf::from(env.get("HOME")?).join(".claude")),
+    }
 }
 
 /// 拿連進來那支程式的 pidfd。

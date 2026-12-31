@@ -2,7 +2,8 @@
 //! 認得出是不是他開著的分頁、舊看板那條線結束了沒。
 //!
 //! 情境表一列一種說法，寫錯規則會紅的是「不收」與「要收」兩邊都有的那些：只驗不收的話，全部擋掉也會是綠的。
-//! 邊界：這裡只有純函式。按下去寫什麼、名單對不對得上面板的按鈕不在這裡。
+//! 邊界：六件檢查與名單是純函式；讀對話紀錄、認分頁、查舊看板會讀暫存資料夾裡的檔與 `/proc`。
+//! 按下去寫什麼（寫入那一筆的保護）、名單對不對得上面板的按鈕、整條路由 `spoken_press.rs` 守。
 //! `fixtures/talk/editor-tab.jsonl` 抄自真的前台分頁（2.1.358），欄位留著、字全部換掉；Claude Code 換了寫法這裡不會知道。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -676,6 +677,15 @@ fn only_the_ai_in_this_tab_speaking_counts() {
     assert!(
         matches!(&got[..], [What::Asked(t)] if t.contains("C1039 要重試嗎") && t.contains('要'))
     );
+    // 小幫手看到的票不算印過：它的工具結果混進主對話的檔時也一樣。
+    let printed = |sidechain: bool| {
+        let v = json!({"type": "user", "isSidechain": sidechain, "timestamp": "2026-12-31T01:05:00.000Z",
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x",
+                "content": "代按票：C1038-7-aaaaaaaa"}]}});
+        Home::new("sidechain-ticket", &format!("{v}\n")).scene().did
+    };
+    assert_eq!(printed(false).len(), 1, "主對話的照算");
+    assert_eq!(printed(true), [], "小幫手的");
 }
 
 #[test]

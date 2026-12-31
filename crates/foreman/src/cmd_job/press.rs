@@ -20,7 +20,8 @@ use crate::typed::TICKET;
 use crate::web::data;
 use crate::web::press::table;
 
-/// 他那句話的檔最多讀多大。
+/// 他那句話的檔最多讀多大。為什麼是 64 KiB：要核對的是他打的一則訊息，真的打字很少超過幾 KB；
+/// 太大的多半是帶錯檔，讀了也對不到。什麼時候放開：真的有他打的整則超過這個大小、因此不收時。
 const SAID_MAX: u64 = 64 * 1024;
 
 pub fn run(

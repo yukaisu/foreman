@@ -14,7 +14,9 @@
 use super::wire::PressAsk;
 use crate::store::codes::{label, parse};
 use crate::store::read::Reader;
-use crate::store::spoken::{self, Ask, Named, No, SpokenWrite, gate_of, quoted, ticket};
+use crate::store::spoken::{
+    self, Ask, NOT_LISTED, Named, No, SpokenWrite, gate_of, quoted, ticket,
+};
 use crate::store::writer::Handle;
 use crate::store::{JobId, Millis, Read, StoreError};
 use crate::typed;
@@ -115,9 +117,6 @@ pub fn press(
     }
 }
 
-/// 名單外的按鈕、停在名單外的關卡（含小修的〔開始〕）。
-const NOT_LISTED: &str = "這一關不能代按";
-
 /// 退回去改時送出的字：他說的整則，AI 補充的另起一段。做事的 AI 兩段都讀得到。
 pub fn send_back(said: &str, note: Option<&str>) -> String {
     match note.map(str::trim).filter(|n| !n.is_empty()) {
@@ -126,21 +125,19 @@ pub fn send_back(said: &str, note: Option<&str>) -> String {
     }
 }
 
-/// 網頁那條路回的不收換成資料檔的錯。
+/// 網頁那條路回的不收換成資料檔的錯。種類照回應的 `error` 與 `why` 欄（`web/press/reply.rs`），不比對整句的字。
 fn refused(job: JobId, reply: &Value) -> StoreError {
     let raw = reply["raw"].as_str().unwrap_or_default();
-    match reply["error"].as_str() {
-        Some("stale") => StoreError::SpokenRefused {
-            job,
-            why: No::Changed.why().to_string(),
-        },
-        Some("server") => StoreError::Db(raw.to_string()),
-        // 寫入那一筆不收時，原文已經是「不替使用者按工作 N：…」，只留冒號後面。
-        _ => StoreError::SpokenRefused {
-            job,
-            why: (raw.strip_prefix(&format!("不替使用者按工作 {job}：")))
-                .unwrap_or(raw)
-                .to_string(),
-        },
+    let no = |why: &str| StoreError::SpokenRefused {
+        job,
+        why: why.to_string(),
+    };
+    match (reply["error"].as_str(), reply["why"].as_str()) {
+        (Some("stale"), _) => no(No::Changed.why()),
+        // 寫入那一筆不收代按（`take`、小修的〔開始〕）：只帶原因，前面的「不替使用者按」由這裡的錯再加一次。
+        (_, Some(why)) => no(why),
+        (Some("server"), _) => StoreError::Db(raw.to_string()),
+        // 面板也會擋的（判不過、不能按）：整句照給。
+        _ => no(raw),
     }
 }

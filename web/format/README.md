@@ -858,7 +858,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `RearrangeRefused` | 這件不能從統籌工作底下拿出來（`foreman job detach`）：已經結束、不在誰底下、是照清單一次開好的，或上面那件沒停在管著它的那一格；或收不進統籌工作底下（`foreman job attach`）；或不能這樣改要等誰（`foreman job wait`）：已經開始做、會互相等這類 | 畫面收不到：網頁〔升級成子專案〕換成 `LaneRefused`，其他只有指令能做 |
 | `TalkStale`、`TalkTooLong` | 存「在編輯器裡談到哪」（`foreman job talk --job`）不收：別人先存了新的一份、太長 | 畫面收不到：只有指令能存 |
 | `SaidRefused` | 把你說過的話分類（`foreman job said --file`）不收：引的不是你說過的、短到對不出是哪一句、改分好的卻沒引你後來說的話、寫法不對；整份都沒有存 | 畫面收不到：只有指令能分 |
-| `SpokenRefused` | 編輯器裡的 AI 替你按（`foreman job press`）不收：你那句話核對不過（不是前台分頁、不是你打的整則、內容換過版、像問句或在猶豫、看不出是哪一件、已經用過），或寫入那一刻找不到剛核對過的那一筆；這次沒寫 | 做不了：`refused`＋`told`，`raw` 寫原文（網頁自己按的不會收到）
+| `SpokenRefused` | 編輯器裡的 AI 替你按（`foreman job press`）不收：你那句話核對不過（不是前台分頁、不是你打的整則、內容換過版、像問句或在猶豫、看不出是哪一件、已經用過），或寫入那一刻找不到剛核對過的那一筆；這次沒寫 | 做不了：`refused`＋`told`，`raw` 寫原文、`why` 只寫原因（網頁自己按的不會收到） |
 | `MergeOnWeb` | 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（`foreman job approve`） | 畫面收不到：網頁的〔合併〕（B24）一定帶 |
 | `StartOnWeb` | 停在小修的〔開始〕，核准卻沒帶你看到的是哪一份（`foreman job approve`） | 畫面收不到：網頁的〔開始〕（B57）一定帶 |
 | `CiOnWeb` | 停在推上去前看一眼，核准卻沒帶你看到的是哪一份改動（`foreman job approve`） | 畫面收不到：網頁的〔看過了，推上去〕（B73）一定帶 |

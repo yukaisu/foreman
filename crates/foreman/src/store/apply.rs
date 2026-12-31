@@ -249,7 +249,14 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         Err(StoreError::CiOnWeb { job: act.job })
     } else if unseen_start(tx, &row, act)? {
         // 小修的〔開始〕同理：沒帶看到的是哪一份就不收。拿掉 tests/small_fix_flow.rs「指令按〔開始〕」會紅。
-        Err(StoreError::StartOnWeb { job: act.job })
+        // 替使用者按的另回代按不收：請他到網頁按也一樣，但原因要跟名單那一道講的同一句。
+        Err(match act.actor {
+            Actor::Spoken { .. } => StoreError::SpokenRefused {
+                job: act.job,
+                why: super::spoken::NOT_LISTED.to_string(),
+            },
+            _ => StoreError::StartOnWeb { job: act.job },
+        })
     } else if let Some(e) = conclusion::unseen(tx, &row, act)? {
         // 看結論那關：沒帶看到的是哪一份、或那一版還沒給他看過就不收。拿掉 tests/conclusion.rs 會紅。
         Err(e)
