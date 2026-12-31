@@ -93,6 +93,7 @@ use super::quote;
 use super::sort;
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
+use crate::engine::program::github::ci_now;
 use crate::guard;
 use crate::guard::prints::{Keeper, Who, joined};
 use crate::run_limited::{self, Ran};
@@ -655,6 +656,11 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
     }
     // 起 AI 之前讀這次用哪個帳號；讀不到照樣起（帳號欄空著），原因印在錯誤輸出。
     let account = read_account(dir, &order, launcher.as_ref());
+    // 沒過的檢查退回來的：AI 起來之前問一次 GitHub 最新一版（最多 10 秒），問不到照樣起，題目照問到的寫（`ci_now.rs`）。
+    // 放在起 AI 之前：起了才問，AI 會空等題目。
+    if let Some(asked) = ci_now::fill(&mut order) {
+        step(dir, &asked);
+    }
     let said = Said {
         account: account.clone(),
         ..Said::default()

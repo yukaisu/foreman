@@ -92,7 +92,9 @@ use super::talks::{read_talks, talks_path};
 use crate::cmd_stage::practice_only;
 use crate::engine::program::check_words::{NEEDS_MOCKUP, words_in};
 use crate::engine::program::github;
+use crate::engine::program::github::NoMode;
 use crate::engine::program::github::ci_log::{self, OrderCi};
+use crate::engine::program::github::ci_now::CiAsk;
 use crate::engine::program::github::title::{self, SaidTitle};
 use crate::engine::program::message::{
     self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
@@ -1607,11 +1609,14 @@ impl<V: Services> Watcher<V> {
             && let Some(pr) = self.reader.pr_row(job).map_err(later)?
         {
             let log = self.reader.ci_log(job).map_err(later)?;
+            let project = self.reader.project(&r.row.project).map_err(later)?;
             // 讀不懂當成沒存下來，題目會說。
             OrderCi::of(
                 &feedback,
                 &pr,
                 log.and_then(|t| serde_json::from_str(&t).ok()),
+                // 工人在 AI 起來之前怎麼問 GitHub；組不出來是原因，題目寫問不到。
+                self.ci_ask(project.as_ref(), job).map_err(later)?,
             )
         } else {
             None
@@ -2570,6 +2575,34 @@ impl<V: Services> Watcher<V> {
                 (repo, None)
             }
         })
+    }
+
+    /// 工人在 AI 起來之前問 GitHub 用的（`ci_now.rs`）：repo、真的還是假的、留給 GitHub 跑的關名。
+    /// 組不出來（沒有遠端、遠端不是 GitHub、假 GitHub 遠端卻在網路上）回 `Err(原因)`，不停下：寫程式那格不能因為問不了 GitHub 而停。
+    fn ci_ask(
+        &self,
+        project: Option<&Project>,
+        job: JobId,
+    ) -> Result<Result<CiAsk, String>, StoreError> {
+        let Some(project) = project else {
+            return Ok(Err("專案沒有登記".to_string()));
+        };
+        let (repo, fake) = match self.github_target(project) {
+            Ok(target) => target,
+            Err(NoOrder::Later(why) | NoOrder::Stop(why) | NoOrder::Unmerged(_, why)) => {
+                return Ok(Err(why));
+            }
+        };
+        let mode = match github::mode_of(fake.as_deref(), project.remote.as_deref()) {
+            Ok(mode) => mode,
+            Err(NoMode::NoRemote) => return Ok(Err("專案沒有遠端".to_string())),
+            Err(NoMode::FakeFar(remote)) => {
+                return Ok(Err(format!(
+                    "用的是假 GitHub，專案的遠端卻在網路上（{remote}）"
+                )));
+            }
+        };
+        Ok(Ok(CiAsk::of(repo, mode, self.reader.left_to_github(job)?)))
     }
 
     /// 跑檢查那格的派工單那一段：只有問專案公不公開要的 repo 與叫真的還是假的。不走 `github_order`：那裡合併那格的
