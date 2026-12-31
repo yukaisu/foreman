@@ -1631,6 +1631,7 @@ impl<V: Services> Watcher<V> {
             repo_notes: repo_notes(&work).map_err(NoOrder::Stop)?,
             // 會改 AI 的資料夾：走到這裡時確定沒有舊工人活著。原檔讀不到不擋，題目與首頁都會說。
             lessons: self.lessons_for(&r.row.project, gives, &work)?,
+            uploads: self.uploads_for(&r.row.project)?,
             style,
             risk,
             mockup,
@@ -1960,6 +1961,17 @@ impl<V: Services> Watcher<V> {
         Ok((talk_name(conversation, turn.swaps), took_over))
     }
 
+    /// 專案設了產出位置、底下有 `上傳/` 時回它的路徑（派工單的 `brief.uploads`）；沒設、沒有那個資料夾回 `None`。
+    /// 只看在不在，不讀裡面：檔名不進題目。
+    fn uploads_for(&self, project: &str) -> Result<Option<String>, NoOrder> {
+        let set =
+            (self.reader.project_output(project)).map_err(|e| NoOrder::Later(e.to_string()))?;
+        Ok(set
+            .map(|dir| Path::new(&dir).join(outputs::UPLOADS))
+            .filter(|up| up.is_dir())
+            .and_then(|up| up.to_str().map(str::to_string)))
+    }
+
     /// 把登記的教訓檔抄進 AI 的資料夾（`lessons.rs`）；這一格不給的只刪掉上一格留的那份。
     /// 放不進：要給的這一輪不起、下一輪再試；不給的（多半是沒登記）只記錯、照樣派，不因為這個功能多擋。
     fn lessons_for(
@@ -2122,17 +2134,33 @@ impl<V: Services> Watcher<V> {
         Some(format!("保護位置：程式裡 {own} 處，本機清單 {local}"))
     }
 
-    /// 放這件工作暫存處的上層：記過產出資料夾就用它的上層（之後改了 `--outputs` 也跟著舊工作走，硬連結不會跨磁碟），
-    /// 沒記過用現在設的位置；都沒有回 `None`（不複製、不放）。
+    /// 放這件工作暫存處的上層：記過產出資料夾就用它的上層（之後改了 `--outputs` 或專案的產出位置也跟著舊工作走，
+    /// 硬連結不會跨磁碟），沒記過用現在該開在哪（`outputs_home`）；都沒有回 `None`（不複製、不放）。
+    /// 上層叫 `lines` 時暫存處放再上一層（`outputs::staging_root`）。
     fn staging_root(&self, job: JobId) -> Result<Option<PathBuf>, String> {
         let recorded = self.reader.output_dir(job).map_err(|e| e.to_string())?;
         Ok(match recorded {
             Some(dir) => Path::new(&dir).parent().map(outputs::staging_root),
             None => self
-                .config
-                .outputs_root
+                .outputs_home(job)?
                 .as_deref()
                 .map(outputs::staging_root),
+        })
+    }
+
+    /// 這件工作的產出資料夾還沒開時要開在哪個上層：專案設過產出位置（`foreman project outputs`）是 `<那裡>/lines`，
+    /// 沒設是 `--outputs`；都沒有回 `None`。工人把檔複製進暫存處之後、放之前才改設定的，暫存處與產出資料夾
+    /// 可能不在同一顆磁碟，那一格放不進去、照現成那條路停下寫原因。
+    fn outputs_home(&self, job: JobId) -> Result<Option<PathBuf>, String> {
+        let project = match self.reader.job(job) {
+            Ok(Some(Read::Ok(r))) => r.row.project.clone(),
+            Ok(_) => return Ok(self.config.outputs_root.clone()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let set = (self.reader.project_output(&project)).map_err(|e| e.to_string())?;
+        Ok(match set {
+            Some(dir) => Some(Path::new(&dir).join(outputs::LINES)),
+            None => self.config.outputs_root.clone(),
         })
     }
 
@@ -4032,7 +4060,7 @@ impl<V: Services> Watcher<V> {
         Ok(Some(n))
     }
 
-    /// 這件工作的產出資料夾：記過就用（被刪了照原路徑重建）；沒記過在 `outputs_root` 底下建一個再記帳，以資料檔記的為準。
+    /// 這件工作的產出資料夾：記過就用（被刪了照原路徑重建）；沒記過在 `outputs_home` 底下找或建一個再記帳，以資料檔記的為準。
     fn output_dir(&self, job: JobId, run: u64) -> Result<PathBuf, String> {
         let recorded = self.reader.output_dir(job).map_err(|e| e.to_string())?;
         if let Some(dir) = recorded {
@@ -4041,13 +4069,14 @@ impl<V: Services> Watcher<V> {
                 .map_err(|e| format!("產出資料夾 {} 建不了：{e}", dir.display()))?;
             return Ok(dir);
         }
-        let root = (self.config.outputs_root.as_deref())
-            .ok_or("沒設產出資料夾放哪（foreman run --outputs）")?;
+        let home =
+            (self.outputs_home(job)?).ok_or("沒設產出資料夾放哪（foreman run --outputs）")?;
         let title = match self.reader.job(job) {
             Ok(Some(Read::Ok(r))) => r.row.title.clone(),
             _ => String::new(),
         };
-        let made = outputs::make_dir(root, job, &title)?;
+        let code = self.reader.code(job).map_err(|e| e.to_string())?;
+        let made = outputs::make_dir(&home, job, code.as_deref(), &title)?;
         let text = made
             .to_str()
             .ok_or_else(|| format!("產出資料夾的路徑不是文字：{}", made.display()))?;

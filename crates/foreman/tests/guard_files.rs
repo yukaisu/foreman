@@ -840,3 +840,40 @@ fn backups_are_read_only_and_never_looked_up() {
     }
     check(&s, "Read", &backups.join(note), false);
 }
+
+/// 產出資料夾只擋寫（本機清單照 `guard.toml` 那樣寫）：AI 用 `cp` 把「上傳」裡的檔複製到自己的 `foreman-from-user/` 照准、
+/// 讀檔工具照准，往裡面複製、寫檔都擋。題目叫 AI 先複製再開圖片與 PDF（`parts.rs` 的 `push_uploads`），靠的就是這條。
+#[test]
+fn uploads_can_be_copied_out_but_not_written() {
+    let s = scene("uploads");
+    let outputs = s.home.join("workspace/tooling-outputs");
+    let up = outputs.join("上傳/考核表.pdf");
+    create_dir_all(up.parent().unwrap()).unwrap();
+    write(&up, "私人").unwrap();
+    let mut own = of_machine(&machine(&s.home, &s.at));
+    own.push(Place::write_only(
+        &outputs,
+        "使用者放成品的資料夾",
+        PlaceKind::OldTools,
+        false,
+    ));
+    let ctx = Context {
+        home: s.home.clone(),
+        places: for_run(&s.home, &own, Some(&s.work)),
+    };
+    let s = Scene { ctx, ..s };
+    let bash = |command: String| match answer(
+        RULES,
+        &ask("Bash", &s.work, json!({ "command": command })),
+        &s.ctx,
+    ) {
+        Verdict::Deny { rule, .. } => Some(rule),
+        Verdict::Pass => None,
+    };
+    let quoted = format!("'{}'", up.display());
+    assert_eq!(bash(format!("cp {quoted} foreman-from-user/")), None);
+    assert_eq!(bash(format!("cp {quoted} foreman-from-user/a.pdf")), None);
+    assert!(bash(format!("cp a.pdf '{}'", outputs.join("上傳").display())).is_some());
+    check(&s, "Read", &up, false);
+    check(&s, "Write", &up, true);
+}

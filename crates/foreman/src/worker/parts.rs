@@ -176,7 +176,20 @@ pub fn push(text: &mut String, order: &Order) {
     if order.explain {
         text.push_str(EXPLAIN_ASK);
     }
+    if let Some(up) = order.brief.as_ref().and_then(|b| b.uploads.as_deref()) {
+        push_uploads(text, up);
+    }
     push_gives(text, order);
+}
+
+/// 使用者放給 AI 看的檔在哪（「上傳」資料夾）。只寫位置、不列檔名：裡面可能有考核表這類私人檔。
+/// 請它被提到時才去看，這是請它照做、不是擋住；寫不進去靠保護位置（產出資料夾只准讀）。
+fn push_uploads(text: &mut String, at: &str) {
+    text.push_str(&format!(
+        "\n\n## 使用者放給你看的檔\n使用者要給你看的檔放在 {at}/。目標、說明或使用者的話提到檔案時才去那裡找，沒提到就不用看。\
+         要開圖片或 PDF，先用 cp 複製到目前所在資料夾最上層的 {FROM_USER}/ 再開。\
+         這些檔的檔名與內容不要寫進 PR、commit、issue 或程式碼。\n"
+    ));
 }
 
 /// 你說過、還沒送到的話（失敗後打一句帶著重做、停著時存的、上一次輸入關了才到的）。

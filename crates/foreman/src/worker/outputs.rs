@@ -7,7 +7,7 @@
 //! 2. 巡查收結果時（`watch.rs` 的 `take_result`）用硬連結放進產出資料夾（同一顆磁碟上給同一個檔多一個名字，瞬間完成、
 //!    不多佔空間），放好才把結果送給資料檔（先放檔再記帳：資料檔說有第 n 版示意圖，圖就一定在）。
 //!
-//! 暫存處跟產出資料夾在同一個上層底下，一定同一顆磁碟。一般檔先連到暫存處的 `placing/`、再改名搬進產出資料夾最上層：
+//! 暫存處跟產出資料夾在同一個上層底下（上層是 `lines/` 時放再上一層，`staging_root`），一定同一顆磁碟。一般檔先連到暫存處的 `placing/`、再改名搬進產出資料夾最上層：
 //! 產出資料夾裡不會出現暫存名（網頁清單看不到半成品）。每份搬進去之前先把大小與修改時間寫進暫存處 `placed/`，
 //! 判定不放的舊稿記在 `dropped/`，同一個暫存處重放（送結果失敗、示意圖放不進去會重來）照那兩份走，跟第一次一樣。
 //!
@@ -31,12 +31,48 @@ const PLACED: &str = "placed";
 /// 暫存處裡判定「舊稿原樣放回來、不放」的那幾份各一個空檔（檔名同 `files/` 裡的），重放照樣不放（`drop_old_copies`）。
 const DROPPED: &str = "dropped";
 
-/// 產出資料夾名字裡標題最多取幾個字。
+/// 產出資料夾名字裡短名最多取幾個字（跟舊看板一樣）。
 const TITLE_CHARS: usize = 30;
 
-/// 放產出資料夾的上層 `root` 旁的暫存處上層。
-pub fn staging_root(root: &Path) -> PathBuf {
-    root.join(STAGING)
+/// 設過產出位置的專案（`project_outputs`），新工作的產出資料夾開在 `<那個資料夾>/lines/` 底下，跟舊看板同一處。
+pub const LINES: &str = "lines";
+/// 使用者放檔給 AI 看的資料夾，在專案產出位置的最上層（跟 `lines/` 同一層）；只告訴 AI 位置（`brief.uploads`）。
+pub const UPLOADS: &str = "上傳";
+
+/// 放產出資料夾的上層 `home` 旁的暫存處上層。`home` 叫 `lines` 時放再上一層：舊看板把 `lines/` 底下每個資料夾
+/// 當成一條線，暫存處放在裡面會被列成一條。
+pub fn staging_root(home: &Path) -> PathBuf {
+    match home.parent() {
+        Some(up) if home.file_name().is_some_and(|n| n == LINES) => up.join(STAGING),
+        _ => home.join(STAGING),
+    }
+}
+
+/// 設產出位置之前先試一次：`<dir>/lines/` 與暫存處上層建得起來，暫存處寫得進檔、連得到 `lines/`（產出靠硬連結從暫存處放進去）。
+/// 建了試寫的兩個檔就刪掉；`lines/` 與暫存處上層留著（之後本來就要用）。不行回給人看的原因。
+pub fn try_home(dir: &Path) -> Result<(), String> {
+    if dir.to_str().is_none() {
+        return Err(format!("路徑不是 UTF-8，資料檔記不下：{}", dir.display()));
+    }
+    let lines = dir.join(LINES);
+    let staging = staging_root(&lines);
+    let fail = |at: &Path, e: std::io::Error| format!("{} 寫不進去：{e}", at.display());
+    for d in [&lines, &staging] {
+        std::fs::create_dir_all(d).map_err(|e| fail(d, e))?;
+    }
+    let name = format!(".foreman-try-{}", std::process::id());
+    let (probe, linked) = (staging.join(&name), lines.join(&name));
+    std::fs::write(&probe, b"").map_err(|e| fail(&staging, e))?;
+    let link = std::fs::hard_link(&probe, &linked);
+    let _ = std::fs::remove_file(&linked);
+    std::fs::remove_file(&probe).map_err(|e| fail(&staging, e))?;
+    link.map_err(|e| {
+        format!(
+            "{} 與 {} 之間不能建硬連結（產出靠它放進去）：{e}；兩邊要在同一顆本機一般磁碟上",
+            staging.display(),
+            lines.display()
+        )
+    })
 }
 
 /// 一次執行的暫存處。
@@ -44,29 +80,71 @@ pub fn staging_dir(staging_root: &Path, job: JobId, run: u64) -> PathBuf {
     staging_root.join(format!("j{job}-r{run}"))
 }
 
-/// 產出資料夾的名字：`<工作編號>-<標題前 30 個字>`，拿掉 `/`、`\`、控制字元、開頭的點，空白換成 `-`。
-pub fn dir_name(job: JobId, title: &str) -> String {
-    let mut short: String = title
-        .trim()
-        .chars()
-        .filter(|c| !matches!(c, '/' | '\\') && !c.is_control())
-        .map(|c| if c.is_whitespace() { '-' } else { c })
-        .take(TITLE_CHARS)
-        .collect();
-    while short.starts_with('.') {
-        short.remove(0);
-    }
+/// 產出資料夾名字的開頭：給人看的編號（`C1038`）；還沒編到號用 `工作<內部數字>`，前面加字才不會被當成編號。
+fn head(job: JobId, code: Option<&str>) -> String {
+    code.map_or_else(|| format!("工作{job}"), str::to_string)
+}
+
+/// 產出資料夾的名字：`<編號>-<短名>`，短名是空的只用編號。
+pub fn dir_name(job: JobId, code: Option<&str>, title: &str) -> String {
+    let head = head(job, code);
+    let short = short_name(title);
     if short.is_empty() {
-        job.to_string()
+        head
     } else {
-        format!("{job}-{short}")
+        format!("{head}-{short}")
     }
 }
 
-/// 在 `root` 底下建這件工作的產出資料夾，回它的路徑。同名的已經在而且不是空的就接 `-2`、`-3`；
-/// 空的照用（上次建好、還沒記帳就被砍）。
-pub fn make_dir(root: &Path, job: JobId, title: &str) -> Result<PathBuf, String> {
-    let base = dir_name(job, title);
+/// 標題取短名，規則照舊看板（`wfboard.py` 的 `short_name`，第二份，只影響好不好看，認同一件靠編號開頭）：
+/// 拿掉開頭的 `type(scope):`、切在第一個「，：（(」之前（「、」不切）、只留文字數字底線與 `-`、最多 30 字。
+/// 結果不會有冒號、括號、`/`、`.`、空白：聊天裡的連結點得開，也只會有一層。
+pub fn short_name(title: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let text = title.trim();
+    let rest = strip_type(text, word).unwrap_or(text);
+    rest.split(['，', '：', '（', '('])
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| word(*c) || *c == '-')
+        .take(TITLE_CHARS)
+        .collect()
+}
+
+/// `feat(scope)!: 描述` 拿掉開頭那段回「描述」；開頭不是這種樣子回 `None`。
+fn strip_type(text: &str, word: impl Fn(char) -> bool) -> Option<&str> {
+    let end = text.find(|c: char| !word(c))?;
+    if end == 0 {
+        return None;
+    }
+    let mut rest = &text[end..];
+    if let Some(inner) = rest.strip_prefix('(')
+        && let Some(close) = inner.find(')')
+    {
+        rest = &inner[close + 1..];
+    }
+    let rest = rest.strip_prefix('!').unwrap_or(rest);
+    Some(rest.strip_prefix(':')?.trim_start())
+}
+
+/// 在 `home` 底下找或建這件工作的產出資料夾，回它的路徑。
+/// - 有編號：`home` 第一層已經有叫 `<編號>` 或 `<編號>-…` 的資料夾就用它（同編號就是同一件，例如從舊看板搬來的；
+///   好幾個時照舊看板取名字排序第一個），沒有才建 `<編號>-<短名>`。裡面原有的檔不會被蓋（`target_for`）。
+/// - 還沒編到號：建 `工作<內部數字>-<短名>`；同名的已經在而且不是空的就接 `-2`、`-3`（內部數字不是每份資料檔都不同），
+///   空的照用（上次建好、還沒記帳就被砍）。
+pub fn make_dir(
+    home: &Path,
+    job: JobId,
+    code: Option<&str>,
+    title: &str,
+) -> Result<PathBuf, String> {
+    if let Some(code) = code
+        && let Some(found) = same_code(home, code)?
+    {
+        return Ok(found);
+    }
+    let base = dir_name(job, code, title);
     let mut n = 1;
     loop {
         let name = if n == 1 {
@@ -74,7 +152,7 @@ pub fn make_dir(root: &Path, job: JobId, title: &str) -> Result<PathBuf, String>
         } else {
             format!("{base}-{n}")
         };
-        let dir = root.join(&name);
+        let dir = home.join(&name);
         match std::fs::read_dir(&dir).map(|mut d| d.next().is_some()) {
             Ok(true) => n += 1,
             Ok(false) => return Ok(dir),
@@ -86,6 +164,28 @@ pub fn make_dir(root: &Path, job: JobId, title: &str) -> Result<PathBuf, String>
             Err(e) => return Err(format!("產出資料夾 {} 讀不了：{e}", dir.display())),
         }
     }
+}
+
+/// `home` 第一層叫 `<編號>` 或 `<編號>-…` 的資料夾（捷徑指到資料夾也算），名字排序第一個；`home` 還不在回 `None`。
+fn same_code(home: &Path, code: &str) -> Result<Option<PathBuf>, String> {
+    let entries = match std::fs::read_dir(home) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{} 讀不了：{e}", home.display())),
+    };
+    let dash = format!("{code}-");
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name == code || name.starts_with(&dash)
+        })
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    found.sort();
+    Ok(found.into_iter().next())
 }
 
 /// 放到一半失敗：`placed` 是失敗前已經放好的（要照樣記帳，不然下一次會被當成使用者改過或不是程式放的），`why` 是原因。
