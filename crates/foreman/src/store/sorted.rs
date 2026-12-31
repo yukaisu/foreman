@@ -481,18 +481,30 @@ pub(super) fn follow(
 
 /// 這件換成了哪一件：併進的那件（日子沒到換一天也是），或重新開啟另開的那件。沒換走是 `None`。換走之後才照舊編號分的，
 /// `follow` 已經抄過、不會再抄：收下的話，還在談只留在舊的這件，新的那件照樣合得進去。
-fn moved_to(conn: &Connection, job: JobId) -> Result<Option<JobId>, StoreError> {
-    let sql = "SELECT merged_into FROM jobs WHERE id = ?1 AND merged_into IS NOT NULL \
-         UNION ALL SELECT max(j.id) FROM jobs j WHERE j.came_from = ?1 \
+pub(super) fn moved_to(conn: &Connection, job: JobId) -> Result<Option<JobId>, StoreError> {
+    Ok(went(conn, job)?.and_then(|w| w.merged.or(w.reopened)))
+}
+
+/// 這件換到哪裡，分開是哪一種：談定的事算哪條主線時，併進的要看自己的主線空不空（`settled.rs` 的 `home`）。
+pub(super) struct Went {
+    pub stream: Option<String>,
+    pub merged: Option<JobId>,
+    pub reopened: Option<JobId>,
+}
+
+/// 沒有這件是 `None`。
+pub(super) fn went(conn: &Connection, job: JobId) -> Result<Option<Went>, StoreError> {
+    let sql = "SELECT stream, merged_into, (SELECT max(j.id) FROM jobs j WHERE j.came_from = ?1 \
            AND EXISTS (SELECT 1 FROM history h WHERE h.job_id = j.id AND h.kind = 'reopened' \
-             AND json_extract(h.note, '$.from') = ?1)";
-    let mut stmt = conn.prepare(sql)?;
-    let all = stmt.query_map([job], |r| r.get::<_, Option<JobId>>(0))?;
-    Ok(all
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .next())
+             AND json_extract(h.note, '$.from') = ?1)) FROM jobs WHERE id = ?1";
+    let row = conn.query_row(sql, [job], |r| {
+        Ok(Went {
+            stream: r.get(0)?,
+            merged: r.get(1)?,
+            reopened: r.get(2)?,
+        })
+    });
+    Ok(row.optional()?)
 }
 
 fn count(lines: &[SortLine], same: impl Fn(&SortLine) -> bool) -> usize {

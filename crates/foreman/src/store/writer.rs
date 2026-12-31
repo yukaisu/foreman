@@ -40,10 +40,10 @@ use super::{
     LaneWrap, LaneWrapped, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, LookAct, MainlineDone,
     MainlineSet, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, OpenDigest,
     Opened, Opening, PaceWrite, PickAct, Project, Publish, PublishOutcome, Published, QuestionDone,
-    QuestionWrite, RearrangeAct, ReopenAct, Reopening, SeenWrite, SettleAct, Settled, StoreError,
-    SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words,
-    apply, probe,
+    QuestionWrite, RearrangeAct, ReopenAct, Reopening, SeenWrite, SettleAct, Settled, SettledDone,
+    SettledWrite, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState,
+    TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite,
+    WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -137,6 +137,11 @@ enum Request {
     /// 記下哪一版結論給使用者看過了（規則在 `conclusion.rs`）。
     ConclusionSeen(SeenWrite, SyncSender<Result<i64, StoreError>>),
     SortSaid(Box<SortWrite>, SyncSender<Result<SortDone, StoreError>>),
+    /// 交代談定的事去了哪裡（規則在 `settled.rs`）。
+    SettledTo(
+        Box<SettledWrite>,
+        SyncSender<Result<SettledDone, StoreError>>,
+    ),
     /// 巡查把一件剩下的事開成工作（規則在 `leftovers.rs`）。
     Leftover(
         Box<LeftoverWrite>,
@@ -546,6 +551,11 @@ impl Handle {
         self.ask(|reply| Request::SortSaid(Box::new(w), reply))
     }
 
+    /// 交代談定的事去了哪裡；有一行不收就整份不存。不發通知：網頁還沒有地方列它。
+    pub fn settle_to(&self, w: SettledWrite) -> Result<SettledDone, StoreError> {
+        self.ask(|reply| Request::SettledTo(Box::new(w), reply))
+    }
+
     /// 巡查接手一件剩事（收進小事清單或開成小修），或把清單湊成一批。動到哪幾件就發哪幾件的通知。
     pub fn leftover(&self, w: LeftoverWrite) -> Result<LeftoverDone, StoreError> {
         self.ask(|reply| Request::Leftover(Box::new(w), reply))
@@ -925,6 +935,10 @@ fn serve(
             }
             Request::SortSaid(w, reply) => {
                 let result = sorted::write_sorted(&mut conn, clock(), &w);
+                out.answer(&mut conn, reply, result, |_| Vec::new());
+            }
+            Request::SettledTo(w, reply) => {
+                let result = apply::settled::write_settled(&mut conn, clock(), &w);
                 out.answer(&mut conn, reply, result, |_| Vec::new());
             }
             Request::Leftover(w, reply) => {
@@ -1462,6 +1476,7 @@ impl Request {
             | Request::JobTalk(..)
             | Request::ConclusionSeen(..)
             | Request::SortSaid(..)
+            | Request::SettledTo(..)
             | Request::DropChore(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
@@ -1528,6 +1543,7 @@ impl Request {
             | Request::JobTalk(..)
             | Request::ConclusionSeen(..)
             | Request::SortSaid(..)
+            | Request::SettledTo(..)
             | Request::Leftover(..)
             | Request::Switch(..)
             | Request::SwitchBack(..)

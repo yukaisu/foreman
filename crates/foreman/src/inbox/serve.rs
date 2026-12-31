@@ -32,8 +32,8 @@ use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
     ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, BriefAct, By,
     ChoreDrop, ChoreDropped, Dropped, EditAct, JobId, LookAct, MainlineDone, MoveAct, PickAct,
-    Published, RearrangeAct, SeenWrite, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
-    TakeBackAct, TookBack, UndoAct,
+    Published, RearrangeAct, SeenWrite, SettleAct, Settled, SettledDone, SettledWrite, StoreError,
+    SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
 };
 use crate::typed;
 use crate::web::pair::{PairCode, Pairing};
@@ -303,6 +303,10 @@ fn serve_one(
             format!("照做了（工作 {job} 還在談 {} 件）", d.talking),
             wire::line(&Reply::Ok(d)),
         ),
+        Ok(Answer::SettledTo(job, d)) => (
+            format!("照做了（工作 {job} 還有 {} 件沒交代）", d.left),
+            wire::line(&Reply::Ok(d)),
+        ),
         Ok(Answer::ChoreDropped(c)) => (
             format!("照做了（清單 {}）", c.chore),
             wire::line(&Reply::Ok(c)),
@@ -475,6 +479,8 @@ enum Answer {
     Conclusion(JobId, i64),
     /// 哪一件、分好之後怎樣。
     Sorted(JobId, SortDone),
+    /// 哪一件、交代完之後怎樣。
+    SettledTo(JobId, SettledDone),
     ChoreDropped(ChoreDropped),
     /// 放開的帳號、它原本有沒有停著。
     Released(String, bool),
@@ -544,6 +550,10 @@ fn to_store(
             let talk = typed::read(peer.talk.as_deref());
             let done = h.sort_said(SortWrite { job, lines, talk });
             return done.map(|d| Answer::Sorted(job, d));
+        }
+        Ask::SettledTo { job, lines } => {
+            let done = h.settle_to(SettledWrite { job, lines });
+            return done.map(|d| Answer::SettledTo(job, d));
         }
         Ask::SmallDrop { chore, why } => {
             return (h.drop_chore(ChoreDrop { chore, why, editor })).map(Answer::ChoreDropped);

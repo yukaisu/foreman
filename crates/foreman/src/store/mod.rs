@@ -57,6 +57,10 @@ pub use apply::look::{
 /// 專案還沒對到主線時怎麼補。
 pub use apply::mainline::fix as mainline_fix;
 pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET, too_new};
+/// 談定的事寫回主線、只管這件。
+pub use apply::settled::{
+    Gone, MainFact, SettledDone, SettledGo, SettledLine, SettledView, SettledWrite, topic_key,
+};
 pub use apply::waits::{WHAT_MAX as WAIT_WHAT_MAX, WaitRow};
 
 use crate::cmd_job::shell_word;

@@ -88,6 +88,8 @@ mod cli_run_claude;
 mod cli_said;
 #[path = "../cli_selfcheck.rs"]
 mod cli_selfcheck;
+#[path = "../cli_settled.rs"]
+mod cli_settled;
 #[path = "../cli_stats.rs"]
 mod cli_stats;
 #[path = "../cli_table.rs"]
@@ -434,6 +436,8 @@ mod store_reopen;
 mod store_reserved;
 #[path = "../store_runs.rs"]
 mod store_runs;
+#[path = "../store_settled.rs"]
+mod store_settled;
 #[path = "../store_single_writer.rs"]
 mod store_single_writer;
 #[path = "../store_stage_four.rs"]
