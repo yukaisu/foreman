@@ -51,7 +51,7 @@ const QUOTE_MIN: usize = 8;
 /// 所以不准拿來開「定了」。引短句時一併記下他在回哪一句之後，可以放開。
 pub const SHORT_MAX: usize = 5;
 /// 短句裡有這些字的，照樣列進「還沒分的」：多半是還沒談定。
-const UNSURE: &[&str] = &[
+pub(super) const UNSURE: &[&str] = &[
     "再想",
     "想想",
     "想一下",
@@ -643,8 +643,8 @@ const NOT_HIS: &[&str] = &[
     "local-command-stdout",
 ];
 
-/// 一則切成一句一句：拿掉不是他打的與 `>` 開頭的引用行，照換行與「。！？!?」切。規矩同舊看板。
-pub fn split(text: &str) -> Vec<String> {
+/// 拿掉不是他打的，沒有切句。
+pub(super) fn his(text: &str) -> String {
     let mut text = text.to_string();
     for name in NOT_HIS {
         let (open, close) = (format!("<{name}"), format!("</{name}"));
@@ -661,7 +661,12 @@ pub fn split(text: &str) -> Vec<String> {
         }
     }
     let text = text.replace("<command-args>", "\n");
-    let text = text.replace("</command-args>", "\n");
+    text.replace("</command-args>", "\n")
+}
+
+/// 一則切成一句一句：拿掉不是他打的與 `>` 開頭的引用行，照換行與「。！？!?」切。規矩同舊看板。
+pub fn split(text: &str) -> Vec<String> {
+    let text = his(text);
     let own = |l: &&str| !l.trim_start().starts_with(['>', '＞']);
     let lines = text.lines().filter(own).flat_map(|l| l.split(ENDS));
     (lines.map(str::trim).filter(|s| !s.is_empty()))
@@ -675,7 +680,7 @@ pub fn short(text: &str) -> bool {
 }
 
 /// 拿掉「接手 C1024」這種起手句，後面接著交代的留著。
-fn after_start(text: &str) -> &str {
+pub(super) fn after_start(text: &str) -> &str {
     let verbs = ["接手", "規劃", "開始做", "討論"];
     let Some(rest) = verbs.iter().find_map(|v| text.strip_prefix(v)) else {
         return text;

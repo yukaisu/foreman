@@ -25,6 +25,7 @@ pub mod said;
 pub mod schema;
 pub mod snap;
 pub mod sorted;
+pub mod spoken;
 pub mod talks;
 mod wake;
 pub mod writer;

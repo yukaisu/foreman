@@ -350,6 +350,8 @@ mod service_unit;
 mod shipped_tables;
 #[path = "../small_fix_flow.rs"]
 mod small_fix_flow;
+#[path = "../spoken_rules.rs"]
+mod spoken_rules;
 #[path = "../src_has_no_inline_tests.rs"]
 mod src_has_no_inline_tests;
 #[path = "../stage_five_walk.rs"]

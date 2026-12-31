@@ -250,6 +250,7 @@ const TESTS = {
     `${SRC}store/said.rs`, `${SRC}web/data/`, `${SRC}web/press/`, `${SRC}worker/collect.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/watch.rs`,
     `${SRC}workspace/`, 'tables/checks/', 'tables/code-change.toml', 'tables/prompts/', 'tables/small-fix.toml', 'tables/style/',
   ],
+  spoken_rules: [`${SRC}cmd_board/read.rs`, `${SRC}store/codes.rs`, `${SRC}store/sorted.rs`, `${SRC}store/spoken.rs`, `${SRC}typed.rs`, `${SRC}worker/editor.rs`],
   stage_five_walk: [`${SRC}cmd_run.rs`, `${SRC}guard/control.rs`, `${SRC}guard/github.rs`, `${SRC}outbound/mod.rs`, `${SRC}worker/fake_ai.rs`, 'tables/code-change.toml', 'tables/prompts/'],
   stage_four_walk: [CORE, `${SRC}engine/program/`, `${SRC}github/`, `${SRC}store/chat.rs`, `${SRC}store/grant.rs`, `${SRC}web/press/`, `${SRC}worker/collect.rs`, `${SRC}worker/run.rs`, `${SRC}worker/watch.rs`, 'tables/checks/', 'tables/code-change.toml', 'tables/prompts/', 'tables/style/'],
   stage_mark: [`${SRC}cmd_stage.rs`, `${SRC}store/read.rs`],

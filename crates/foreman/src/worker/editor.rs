@@ -101,6 +101,25 @@ fn one(path: &Path, session: &str) -> Result<Option<u32>, String> {
     Ok((proc_start(pid).as_deref() == Some(start)).then_some(pid))
 }
 
+/// 這段對話是不是使用者開著的分頁：登記寫 `interactive`、程序還活著。同一段另有活著的背景登記時不算。
+/// 讀不到、讀不懂的都不算（跟 `check` 相反：那裡是照常起 AI，這裡是替使用者按，寧可不收）。
+pub fn is_tab(sessions: &Path, session: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(sessions) else {
+        return false;
+    };
+    let kinds = entries.flatten().filter_map(|e| {
+        let path = e.path();
+        let json = path.extension().and_then(|x| x.to_str()) == Some("json");
+        if !json || !matches!(one(&path, session), Ok(Some(_))) {
+            return None;
+        }
+        let v: Value = serde_json::from_slice(&read_regular(&path, RUN_FILE_MAX).ok()?.0).ok()?;
+        Some(v["kind"] == "interactive")
+    });
+    let kinds: Vec<bool> = kinds.collect();
+    !kinds.is_empty() && kinds.iter().all(|tab| *tab)
+}
+
 /// 登記資料夾裡 `session` 這段對話那一筆的 `entrypoint`（不管程序還在不在）；沒有、或讀不懂回空的。
 /// 升版檢查第 13 項拿它驗「程式開的那一側登記還讀得懂、還寫 `sdk-cli`」。
 pub fn entry_of(sessions: &Path, session: &str) -> Option<String> {

@@ -1,5 +1,5 @@
 //! 使用者在編輯器這段對話裡親手打過什麼：讀 Claude Code 自己的對話紀錄（`<設定資料夾>/projects/*/<對話編號>.jsonl`）。
-//! 核對 AI 引的是不是他的原話用（`store/sorted.rs`）。只讀，不寫任何東西。
+//! 核對 AI 引的是不是他的原話（`store/sorted.rs`）、能不能替他按（`Scene`，`store/spoken.rs`）用。只讀，不寫任何東西。
 //!
 //! 算他打的（`by_hand`）照抄編輯器那側的回覆檢查，兩邊沒有東西會自動比：那邊之後多認出一種程式代送的，這裡最壞是多收一句。
 //! 對話編號從連進來那支程式的環境拿（`inbox/peer.rs`），不收指令帶的：不讓 AI 順手填錯一段。
@@ -11,10 +11,10 @@
 
 use crate::store::Millis;
 use crate::taipei::instant;
-use crate::worker::editor::config_dir;
+use crate::worker::editor::{self, config_dir};
 use serde_json::Value;
-use std::collections::BTreeSet;
-use std::ffi::OsStr;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -66,7 +66,7 @@ pub fn read(talk: Option<&str>) -> Talk {
     out.talk = id.to_string();
     // 對話中途換過資料夾時，同一段會有兩份紀錄：都讀，照那則的編號去掉重複的。
     let (mut seen, mut found, mut human) = (BTreeSet::new(), false, false);
-    for file in files(id) {
+    for file in config_dir(None).map_or_else(Vec::new, |c| files(&c, id)) {
         found |= read_file(&file, &mut out, &mut seen, &mut human).is_ok();
     }
     if found {
@@ -76,9 +76,8 @@ pub fn read(talk: Option<&str>) -> Talk {
     out
 }
 
-fn files(id: &str) -> Vec<PathBuf> {
-    let Some(dirs) = config_dir(None).and_then(|c| std::fs::read_dir(c.join("projects")).ok())
-    else {
+fn files(config: &Path, id: &str) -> Vec<PathBuf> {
+    let Ok(dirs) = std::fs::read_dir(config.join("projects")) else {
         return Vec::new();
     };
     let name = format!("{id}.jsonl");
@@ -95,24 +94,17 @@ fn read_file(
     seen: &mut BTreeSet<String>,
     human: &mut bool,
 ) -> std::io::Result<()> {
-    let mut file = BufReader::new(File::open(path)?);
-    let mut raw = Vec::new();
-    loop {
-        raw.clear();
-        if file.read_until(b'\n', &mut raw)? == 0 {
-            return Ok(());
-        }
+    each_line(path, |line| {
         // 先用字串篩：幾十 MB 的紀錄多半是工具印的，不必每行都拆。
-        let line = String::from_utf8_lossy(&raw);
         let has = |what: &str| line.contains(what);
         let mine = has("\"human\"");
         let ran = !mine && has("\"assistant\"") && has("foreman");
         if !mine && !ran {
-            continue;
+            return;
         }
         // 正在寫的最後一行可能只有一半。
-        let Ok(rec) = serde_json::from_slice::<Value>(&raw) else {
-            continue;
+        let Ok(rec) = serde_json::from_str::<Value>(line) else {
+            return;
         };
         if ran {
             let before = out.typed.len();
@@ -122,14 +114,27 @@ fn read_file(
         {
             out.typed.push(m);
         }
+    })
+}
+
+fn each_line(path: &Path, mut each: impl FnMut(&str)) -> std::io::Result<()> {
+    let mut file = BufReader::new(File::open(path)?);
+    let mut raw = Vec::new();
+    while file.read_until(b'\n', &mut raw)? != 0 {
+        each(&String::from_utf8_lossy(&raw));
+        raw.clear();
     }
+    Ok(())
+}
+
+fn blocks(rec: &Value) -> &[Value] {
+    let blocks = rec["message"]["content"].as_array();
+    blocks.map_or(&[][..], Vec::as_slice)
 }
 
 /// AI 在這一則裡下的 `foreman job` 指令。
 fn commands(rec: &Value) -> impl Iterator<Item = String> {
-    let blocks = rec["message"]["content"].as_array();
-    let blocks = blocks.map_or(&[][..], Vec::as_slice);
-    (blocks.iter())
+    (blocks(rec).iter())
         .filter(|b| b["type"] == "tool_use")
         .filter_map(|b| b["input"]["command"].as_str())
         .filter(|c| c.contains("foreman") && c.contains(" job"))
@@ -198,6 +203,146 @@ impl Talk {
         let from = typed.into_iter().chain(ran).min();
         from.map_or(&[], |from| &self.typed[from..])
     }
+}
+
+/// 給 AI 看現在這一版時，印在內容最後那張票前面的字。
+pub const TICKET: &str = "代按票：";
+
+/// 一段對話從頭到尾：他打的每一則，與 AI 那一側說了什麼、下過什麼指令、看到哪些票，都帶時間。
+/// 核對能不能替他按時用（`store/spoken.rs`）。
+///
+/// 先後一律比時間、不比第幾行：他趁 AI 忙時打的，寫進紀錄的位置比打字的時間晚。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scene {
+    pub talk: Talk,
+    /// 哪幾則是趁 AI 忙時打的（`Message::id`）。
+    pub queued: BTreeSet<String>,
+    /// 哪一則幾點按下送出。AI 還在忙時送出的，紀錄寫的時間會晚十幾秒，拿那個比會以為他聽完才說。
+    pub sent: BTreeMap<String, Millis>,
+    pub did: Vec<Did>,
+    /// 紀錄裡有一行標著背景對話。
+    pub background: bool,
+}
+
+/// AI 那一側的一件事。小幫手（subagent）的不算。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Did {
+    pub at: Millis,
+    pub what: What,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum What {
+    /// 對他說的字。
+    Said(String),
+    /// 跳出來讓他點選的題目與選項。
+    Asked(String),
+    /// 下過的 `foreman job` 指令，整行。
+    Ran(String),
+    /// 工具印給它看的內容裡有這張票。
+    Printed(String),
+}
+
+/// 讀這段對話；`config` 是 Claude Code 的設定資料夾。讀不到就是空的：一句都對不到，什麼都不收。
+pub fn scene(config: &Path, talk: &str) -> Scene {
+    let mut out = Scene::default();
+    out.talk.talk = talk.to_string();
+    let (mut seen, mut human) = (BTreeSet::new(), false);
+    for file in files(config, talk) {
+        // 讀到一半出錯的照讀到的算：少了的只會多問一次。
+        let _ = each_line(&file, |line| out.take(line, &mut seen, &mut human));
+    }
+    out
+}
+
+impl Scene {
+    fn take(&mut self, line: &str, seen: &mut BTreeSet<String>, human: &mut bool) {
+        let has = |what: &str| line.contains(what);
+        let ai = has("\"assistant\"");
+        if !ai && !has("\"human\"") && !has(TICKET) && !has("\"sessionKind\"") {
+            return;
+        }
+        let Ok(rec) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        self.background |= rec["sessionKind"] == "bg";
+        if let Some(m) = typed(&rec, human) {
+            if seen.insert(m.id.clone()) {
+                if rec["type"] != "user" {
+                    self.queued.insert(m.id.clone());
+                }
+                if let Some(at) = rec["sentAtMs"].as_i64() {
+                    self.sent.insert(m.id.clone(), at.min(m.at));
+                }
+                self.talk.typed.push(m);
+            }
+            return;
+        }
+        if rec["isSidechain"] == Value::Bool(true) {
+            return;
+        }
+        let Some(at) = rec["timestamp"].as_str().and_then(instant) else {
+            return;
+        };
+        let mut add = |what: What| self.did.push(Did { at, what });
+        if rec["type"] == "user" {
+            // 只看 AI 真的看得到的那一欄：太長時它只看得到開頭，全文在旁邊的 `toolUseResult`。
+            let results = blocks(&rec).iter().filter(|b| b["type"] == "tool_result");
+            for text in results.flat_map(|b| words(&b["content"])) {
+                tickets(text).for_each(|t| add(What::Printed(t.to_string())));
+            }
+        }
+        if rec["type"] != "assistant" {
+            return;
+        }
+        commands(&rec).for_each(|c| add(What::Ran(c)));
+        for b in blocks(&rec) {
+            if b["type"] == "tool_use" && b["name"] == "AskUserQuestion" {
+                add(What::Asked(words(&b["input"]).join("\n")));
+            }
+            // 連不上時 Claude Code 自己補的錯誤訊息，不是 AI 開口說的。
+            let own = rec["isApiErrorMessage"] != Value::Bool(true)
+                && rec["message"]["model"] != "<synthetic>";
+            let said = b["text"].as_str().filter(|t| !t.trim().is_empty());
+            if let (true, true, Some(text)) = (own, b["type"] == "text", said) {
+                add(What::Said(text.to_string()));
+            }
+        }
+    }
+
+    /// 這一則他幾點送出的。
+    pub fn at(&self, m: &Message) -> Millis {
+        self.sent.get(&m.id).copied().unwrap_or(m.at)
+    }
+
+    /// 是不是他開著的編輯器分頁。讀不到、對不上的都當不是。
+    /// `sessions` 是登記資料夾；`env` 是連進來那支程式的環境（`env_background`）看起來像不像背景對話。
+    pub fn front(&self, sessions: &Path, env: bool) -> bool {
+        !env && !self.background && editor::is_tab(sessions, &self.talk.talk)
+    }
+}
+
+/// 這個環境是背景對話給它起的程式的。
+pub fn env_background(env: &dyn Fn(&str) -> Option<OsString>) -> bool {
+    env("CLAUDE_JOB_DIR").is_some() || env("CLAUDE_CODE_SESSION_KIND").is_some_and(|k| k == "bg")
+}
+
+/// 裡面的每一段字，照順序。
+fn words(v: &Value) -> Vec<&str> {
+    match v {
+        Value::String(s) => vec![s],
+        Value::Array(all) => all.iter().flat_map(words).collect(),
+        Value::Object(all) => all.values().flat_map(words).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// 印出來的每一張票。票不一定在行首：讀存下來的檔時前面有行號。
+fn tickets(text: &str) -> impl Iterator<Item = &str> {
+    let end = |c: char| !c.is_ascii_alphanumeric() && c != '-';
+    (text.split(TICKET).skip(1))
+        .filter_map(move |rest| rest.split(end).next())
+        .filter(|t| !t.is_empty())
 }
 
 /// `text` 裡有整個字相等的 `word`：`C1024` 不算在 `C10245` 裡。

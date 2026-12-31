@@ -2323,7 +2323,7 @@ fn write_words(tx: &Transaction, job: JobId, runs: &[(u64, bool)]) -> Result<(),
     Ok(())
 }
 
-fn sha256(text: &str) -> String {
+pub(super) fn sha256(text: &str) -> String {
     foreman_core::snapshot::fingerprint(text.as_bytes())
 }
 
