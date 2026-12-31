@@ -3,7 +3,6 @@
 先跑 `echo "$FOREMAN_JOB"`：印出數字，就是 foreman 在背景派你來做的，只看這一節，不看下面〈foreman 開 PR 的步驟〉。印空的，跳過這一節。
 
 - 不提交、不推、不開 PR、不標可以審：你做完之後由 foreman 做。
-- `cargo`、`node` 直接跑，不要在指令前接 `PATH`：派你來時缺的資料夾已經接好。某一道真的回 `command not found` 才只在那一道前面補（`cargo` 在 `~/.cargo/bin`，`node` 在 `~/.nvm/versions/node/` 底下最新版的 `bin`）。
 - 交出去之前跑這幾樣，都過才交：
   - `cargo fmt --all --check`
   - `cargo clippy --workspace --all-targets --locked -- -D warnings`
@@ -30,7 +29,7 @@ repo 是公開還是私人，做法不一樣：
    - 公開時它只跑跟「上次推上去之後的改動」有關的測試，最後一行是「有關的都過（完整的那輪在 GitHub 跑）」。改到畫面時照樣開瀏覽器檢查：GitHub 那輪也會跑，本機先跑一次可以早點看到壞在哪。
    - 私人時（或變數 `PR_TESTS` 設成 `no`、查不到、挑不出有關的測試）它自己改跑完整的小檢查，並印原因；GitHub 那輪不跑後端測試與瀏覽器檢查，這次沒跑就等於合併前沒人跑過。
    - 同一份內容跑過就不用再跑（鎖住的驗收裡有它時，那一次就算）。它拿 `origin/` 上的分支比，久沒更新就先 `git fetch origin`。它會把每一步都跑完再一起列哪幾步紅；只想看會跑什麼加 `--list`。
-   `cargo`、`node` 直接跑，不用先查、也不要在指令前接 `PATH`。某一道真的回 `command not found`（例如重啟過的背景對話）才補，只補在那一道前面：`cargo` 在 `~/.cargo/bin`，`node` 在 `~/.nvm/versions/node/` 底下最新版的 `bin`。
+   `cargo`、`node` 直接跑，不用先查、也不要在指令前接 `PATH`。某一道真的回 `command not found`（例如重啟過的背景對話）才補，只補在那一道前面：`cargo` 在 `~/.cargo/bin`，`node` 在 `~/.nvm/versions/node/` 底下最新版的 `bin`。`checks.sh` 中途印出 `command not found` 也算：停掉、補了再重跑。
    另外要 `jq`，改到畫面時還要 playwright，也要找得到。補了還找不到就停下回報。
 3. **什麼時候標成可以審**：
    - **公開**：送審的同時就標成可以審，讓 GitHub 那輪跟審查一起跑，不用等一邊完才開始另一邊。免審的小改動推完就標。
