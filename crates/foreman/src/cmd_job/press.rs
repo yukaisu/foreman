@@ -138,7 +138,7 @@ fn look(ctx: &Ctx, job: JobId, action: &str) -> Result<u8, StoreError> {
         why: why.to_string(),
     };
     let f = read(ctx, job)?.ok_or_else(|| no("這件現在沒停在要你按的關卡"))?;
-    let button = spoken::button(action, f.gate).ok_or_else(|| no("這一關不能代按"))?;
+    let button = spoken::button(action, f.gate).ok_or_else(|| no(spoken::NOT_LISTED))?;
     if !button.approves {
         say("退回不用先看：把使用者打的整則用 --said-file 帶上送出。");
         return Ok(0);

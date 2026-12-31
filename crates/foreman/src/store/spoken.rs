@@ -13,7 +13,7 @@
 use super::apply::sha256;
 use super::codes::{Code, parse};
 use super::read::Reader;
-use super::sorted::{UNSURE, after_start, his};
+use super::sorted::{START_VERBS, UNSURE, his};
 use super::{JobId, Millis, Readable, StoreError};
 use crate::cmd_board::read::still_open;
 use crate::typed::{Message, Scene, What};
@@ -303,23 +303,25 @@ fn unsure(text: &str) -> bool {
         || (UNSURE.iter().chain(NOT_YES)).any(|w| text.contains(w))
 }
 
-/// 退回時他只叫了這件、沒說要改什麼：拿掉開場的「接手」這類字之後，剩下的字只有編號或數字
-/// （「接手 C1038」「C1038」「接手 c1038」「接手 1038」）。說了別的字（「C1038 第三點拿掉」）就不是。
+/// 退回時他只叫了這件、沒說要改什麼：拿掉開場的「接手」這類字之後，剩下的只有這件的編號
+/// （「接手 C1038」「C1038」「接手 c1038」「Ｃ１０３８」），或開場後面緊接的內部數字（「接手 1038」）。
+/// 其他字都算說了要改什麼：AI 問改第幾點時他回「3」、回「v2」都收。全形英數字先換成半形再認。
 fn nothing_said(text: &str) -> bool {
-    let rest = after_start(text.trim());
-    let rest = START_VERBS
-        .iter()
-        .find_map(|v| rest.strip_prefix(v))
-        .unwrap_or(rest);
-    let only_number = |w: &str| {
-        let digits = w.trim_start_matches(|c: char| c.is_ascii_alphabetic());
-        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    let text: String = (text.trim().chars())
+        .map(|c| match c {
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(u32::from(c) - 0xFEE0).unwrap_or(c),
+            _ => c,
+        })
+        .collect();
+    let (started, rest) = match START_VERBS.iter().find_map(|v| text.strip_prefix(v)) {
+        Some(rest) => (true, rest),
+        None => (false, text.as_str()),
     };
-    (rest.split(|c: char| !c.is_alphanumeric())).all(|w| w.is_empty() || only_number(w))
+    let words = rest.split(|c: char| !c.is_alphanumeric());
+    (words.filter(|w| !w.is_empty()).enumerate()).all(|(i, w)| {
+        parse(w).is_some() || (started && i == 0 && w.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
-
-/// 開場的動詞，同 `sorted::after_start` 認的那幾個。
-const START_VERBS: [&str; 4] = ["接手", "規劃", "開始做", "討論"];
 
 /// 話裡的每個編號（`C1038`）；夾在別的英數字裡的不算。
 fn codes(text: &str) -> impl Iterator<Item = Code> {

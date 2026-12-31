@@ -699,10 +699,12 @@ pub fn short(text: &str) -> bool {
     text.chars().filter(|c| c.is_alphanumeric()).count() <= SHORT_MAX
 }
 
+/// 起手句開頭的動詞（「接手 C1038」）；`store/spoken.rs` 認退回沒說話時也用這份。
+pub(super) const START_VERBS: [&str; 4] = ["接手", "規劃", "開始做", "討論"];
+
 /// 拿掉「接手 C1024」這種起手句，後面接著交代的留著。
 pub(super) fn after_start(text: &str) -> &str {
-    let verbs = ["接手", "規劃", "開始做", "討論"];
-    let Some(rest) = verbs.iter().find_map(|v| text.strip_prefix(v)) else {
+    let Some(rest) = START_VERBS.iter().find_map(|v| text.strip_prefix(v)) else {
         return text;
     };
     let rest = rest.trim_start();

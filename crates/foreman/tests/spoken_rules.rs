@@ -416,8 +416,19 @@ fn sending_back_only_needs_which_job_and_something_to_change() {
         "C1038 退回，首頁先不要動",
         "接手 C1038，把第三點拿掉",
         "C1038 退回，為什麼要三步？改成一步",
+        "C1038 3",
+        "接手 C1038 v2",
+        "接手 C1038 討論",
     ] {
         last(send_back(), &[(5, You(text))], None);
+    }
+    // AI 問改哪裡，他只回一個數字或版號：算說了要改什麼。
+    for text in ["3", "#3", "3、5", "v2", "１２３"] {
+        last(
+            send_back(),
+            &[ran(), (3, Said("要改第幾點？")), (5, You(text))],
+            None,
+        );
     }
     last(
         send_back(),
@@ -448,6 +459,8 @@ fn sending_back_only_needs_which_job_and_something_to_change() {
         "c1038",
         "接手 c1038",
         "接手 1038",
+        "Ｃ１０３８",
+        "接手 Ｃ１０３８",
     ] {
         last(send_back(), &[(5, You(text))], Some(No::Nothing));
     }
