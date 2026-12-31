@@ -954,6 +954,7 @@ fn the_door_turns_away_everyone_but_the_front_tab_ai() {
     let start = std::time::Instant::now();
     while !said().contains("指令通道：") {
         assert!(
+            // 秒數只防卡死：等控制程式印出通道那一行，正常不到一秒。
             start.elapsed() < std::time::Duration::from_secs(10),
             "控制程式 10 秒還沒開好通道：\n{}",
             said()
