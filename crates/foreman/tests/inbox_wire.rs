@@ -694,6 +694,10 @@ fn every_error() -> Vec<StoreError> {
             all: vec!["書店".to_string()],
         },
         StoreError::MainlineRefused("撞名".to_string()),
+        StoreError::Lent {
+            job: 3,
+            taken_at: 1_798_700_000_000,
+        },
         StoreError::SpokenRefused {
             job: 1,
             why: "內容變了，重講一次".to_string(),
@@ -702,7 +706,7 @@ fn every_error() -> Vec<StoreError> {
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 63];
+    let mut seen = [false; 64];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -771,7 +775,8 @@ fn every_error() -> Vec<StoreError> {
             StoreError::Unsorted { .. } => 58,
             StoreError::NoMainline { .. } => 59,
             StoreError::MainlineRefused(_) => 60,
-            StoreError::SpokenRefused { .. } => 62,
+            StoreError::Lent { .. } => 62,
+            StoreError::SpokenRefused { .. } => 63,
         };
         seen[i] = true;
     }
@@ -1107,6 +1112,7 @@ const SAMPLES: &str = r#"
 {"err":{"unsorted":{"job":3,"count":2}}}
 {"err":{"no_mainline":{"project":"demo","given":"找輸","all":["書店"]}}}
 {"err":{"mainline_refused":"撞名"}}
+{"err":{"lent":{"job":3,"taken_at":1798700000000}}}
 {"err":{"spoken_refused":{"job":1,"why":"內容變了，重講一次"}}}
 {"err":{"refused":"finished"}}
 {"err":{"refused":"not_now"}}
@@ -1125,8 +1131,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 49 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 49, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 50 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 50, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

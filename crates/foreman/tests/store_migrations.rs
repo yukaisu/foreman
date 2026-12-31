@@ -275,8 +275,12 @@ const PINNED: &[(&str, &str)] = &[
         "f13b822ee69210642aa27c5618c5907eceba9aa940740967009e4d938a077ca9",
     ),
     (
-        "058_spoken",
-        "7cea98760bd053a7efe1c2555f247df54e1006360efb50cdafcb718a7e8c7031",
+        "058_code_loans",
+        "56c1534c21c30fc7a4245bfb201d13f06e285cf0808527259925e3be8d5c9638",
+    ),
+    (
+        "059_spoken",
+        "ace4de26ee467cffe0f4c0ae979b4474a15b496be7e74a002e90cd60a14e6d59",
     ),
 ];
 
@@ -403,6 +407,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (56, BUILT_V18),
     (57, BUILT_V18),
     (58, BUILT_V18),
+    (59, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1370,6 +1375,8 @@ UPDATE jobs SET version = version + 1, came_from = 5 WHERE id = 14;
 UPDATE runs SET doing = '跑測試' WHERE job_id = 2 AND run = 1;
 UPDATE runs SET retry = '{\"format\":1,\"action\":\"merge\",\"attempt\":2,\"since\":1,\"next_at\":2,\"give_up_at\":3,\"raw\":\"gh: HTTP 502\"}' WHERE job_id = 2 AND run = 1;
 UPDATE tidies SET state = 'retry', detail = '連不上', tries = 2, failing_since = 1, next_at = 4 WHERE job_id = 6;
+INSERT INTO code_loans VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '按鈕字改短', 4),
+  (2, 2, 'talk-b', 4, 0, 5, NULL, NULL, NULL, NULL);
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、

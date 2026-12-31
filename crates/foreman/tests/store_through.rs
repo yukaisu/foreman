@@ -977,7 +977,8 @@ fn pressing_before_the_start_also_starts_it() {
     assert!(notes.contains(&Note::StartPressed));
     assert!(notes.contains(&Note::Granted {
         what: "through".to_string(),
-        on: true
+        on: true,
+        label: None,
     }));
 }
 
@@ -1138,6 +1139,7 @@ fn stopped_note() -> Note {
     Note::Granted {
         what: "through".to_string(),
         on: false,
+        label: None,
     }
 }
 
@@ -1398,6 +1400,7 @@ fn sending_back_takes_the_merge_tick_away_even_when_nothing_changed() {
     let off = Note::Granted {
         what: "merge".to_string(),
         on: false,
+        label: None,
     };
     let taken = |w: &World, id| {
         assert_eq!(given(w, id, "merge"), Some(false));

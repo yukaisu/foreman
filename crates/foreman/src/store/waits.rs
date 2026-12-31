@@ -286,6 +286,8 @@ fn plan_set(
     if wait_of(tx, row.id)?.is_some() {
         return refuse("它已經在等了，要改等別的，先按〔不再等待〕".to_string());
     }
+    // 拿到編輯器改、還沒交還：設等待不收（等到了會被派出去）。拿掉 tests/code_loan.rs「拿走期間不動」會紅。
+    super::loan::not_lent(tx, row.id)?;
     let on = can_wait(tx, now, row, &job.status, on)?;
     let (what, until, on_job) = on.parts();
     let note = Note::WaitSet {
@@ -362,7 +364,11 @@ fn bad_target(
 }
 
 /// 停著等你答題：狀態是「在跑」，而且這次執行問的還有沒答的。
-fn asking(tx: &Transaction, row: &Loaded, status: &Status) -> Result<bool, StoreError> {
+pub(in crate::store) fn asking(
+    tx: &Transaction,
+    row: &Loaded,
+    status: &Status,
+) -> Result<bool, StoreError> {
     let Status::Running { run, .. } = status else {
         return Ok(false);
     };

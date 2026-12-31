@@ -380,6 +380,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::BriefRefused { .. }
         | StoreError::LaneRefused(_)
         | StoreError::WaitRefused { .. }
+        | StoreError::Lent { .. }
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
         | StoreError::SpokenRefused { .. }

@@ -278,6 +278,7 @@ fn press(
         Go::Approve { run } => h
             .apply(Act {
                 words_seen,
+                plan_pass: input["plan_pass"] == true, // 不是 true 當沒帶（`Act::plan_pass`）
                 ..act(job, Event::Approve { run }, actor, check)
             })
             .map(ver),

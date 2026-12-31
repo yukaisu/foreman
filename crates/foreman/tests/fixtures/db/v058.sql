@@ -193,5 +193,5 @@ INSERT INTO "mainline_settled" ("id", "job_id", "topic", "key", "body", "at", "o
 INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VALUES (1, 5, 1, 1, 1, NULL, 4);
 INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VALUES (2, 5, 1, 1, NULL, '只有這件', 5);
 INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at") VALUES (14, 2, 1, 'todo', NULL, NULL, NULL, NULL, 1796774400000, NULL);
-INSERT INTO "spoken" ("id", "job_id", "action", "said_id", "said", "said_at", "at", "used_at") VALUES (1, 5, 'plan_approve', 'u1', '可以', 3, 4, 4);
-INSERT INTO "spoken" ("id", "job_id", "action", "said_id", "said", "said_at", "at", "used_at") VALUES (2, 5, 'plan_return', 'u2', '首頁先不要動', 5, 6, NULL);
+INSERT INTO "code_loans" ("job_id", "n", "talk", "taken_at", "was_going", "dropping_at", "ended_at", "how", "note", "handed_run") VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '按鈕字改短', 4);
+INSERT INTO "code_loans" ("job_id", "n", "talk", "taken_at", "was_going", "dropping_at", "ended_at", "how", "note", "handed_run") VALUES (2, 2, 'talk-b', 4, 0, 5, NULL, NULL, NULL, NULL);

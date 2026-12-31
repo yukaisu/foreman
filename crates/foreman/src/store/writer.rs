@@ -40,13 +40,13 @@ use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
     BlockWrite, Brief, BriefAct, By, Changed, ChoreDrop, ChoreDropped, DigestOpened, DropTrial,
     Dropped, EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened,
-    LaneWrap, LaneWrapped, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, LookAct, MainlineDone,
-    MainlineSet, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade, OpenChildren, OpenDigest,
-    Opened, Opening, PaceWrite, PickAct, Project, Publish, PublishOutcome, Published, QuestionDone,
-    QuestionWrite, RearrangeAct, ReopenAct, Reopening, SeenWrite, SettleAct, Settled, SettledDone,
-    SettledWrite, StoreError, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState,
-    TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite,
-    WaitDone, WaitWrite, Words, apply, probe,
+    LaneWrap, LaneWrapped, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, LoanDone, LoanWrite,
+    LookAct, MainlineDone, MainlineSet, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade,
+    OpenChildren, OpenDigest, Opened, Opening, PaceWrite, PickAct, Project, Publish,
+    PublishOutcome, Published, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct, Reopening,
+    SeenWrite, SettleAct, Settled, SettledDone, SettledWrite, StoreError, SwitchAct, SwitchBack,
+    TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone,
+    UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -236,6 +236,7 @@ enum Request {
     ),
     /// 查停下原因那一列查到哪（`CheckupWrite`）。不動工作、不加版本號。回有沒有改到。
     Checkup(Box<CheckupWrite>, SyncSender<Result<bool, StoreError>>),
+    Loan(Box<LoanWrite>, SyncSender<Result<LoanDone, StoreError>>),
     Shutdown,
 }
 
@@ -716,6 +717,11 @@ impl Handle {
         self.ask(|reply| Request::Checkup(Box::new(w), reply))
     }
 
+    /// 拿到編輯器改、交還、開始還原、不改了（`store/loan.rs`）。不收回 `LoanDone::Refused`（帶 `LoanRefusal`），什麼都沒寫。
+    pub fn loan(&self, w: LoanWrite) -> Result<LoanDone, StoreError> {
+        self.ask(|reply| Request::Loan(Box::new(w), reply))
+    }
+
     /// 等 10 秒的選擇：按下、復原、到時送出、清提醒。
     pub fn held(&self, w: HeldWrite) -> Result<HeldDone, StoreError> {
         self.ask(|reply| Request::Held(Box::new(w), reply))
@@ -1182,6 +1188,19 @@ fn serve(
             }
             // 改到就發整頁的（不碰版本號，所以不會把按過「有新動靜再說」的叫回來）：卡片那一列與頁頂提醒都是每次組整包現算的。
             // 拿掉 tests/checkup_flow.rs 數通知那支紅。
+            Request::Loan(w, reply) => {
+                let job = w.job();
+                let (result, kin) =
+                    with_kin(&mut conn, job, |c| apply::loan::write(c, clock(), &w));
+                out.answer(&mut conn, reply, result, |done| match done {
+                    LoanDone::Done {
+                        applied: Some(a), ..
+                    } => told_kin(job, kin)(a),
+                    // 只改了拿走那一列：叫網頁重拿。
+                    LoanDone::Done { applied: None, .. } => vec![Changed::Page],
+                    LoanDone::Refused(_) => Vec::new(),
+                });
+            }
             Request::Checkup(w, reply) => {
                 let result = checkup::write(&mut conn, &w);
                 out.answer(&mut conn, reply, result, |changed| {
@@ -1567,7 +1586,9 @@ impl Request {
             | Request::WebOff(..)
             | Request::AddKey(..)
             | Request::SetMainline(..)
-            | Request::AutoStartOff(..) => By::Cli,
+            | Request::AutoStartOff(..)
+            // 只有使用者開著的編輯器分頁或本人在終端機會下。
+            | Request::Loan(..) => By::Cli,
             Request::NoticeSeen(..)
             | Request::OpenDigest(..)
             | Request::LaneNew(..)
@@ -1652,6 +1673,7 @@ impl Request {
             | Request::SetProject(..)
             | Request::SetMainline(..)
             | Request::AutoStartOff(..)
+            | Request::Loan(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
             | Request::AddKey(..)

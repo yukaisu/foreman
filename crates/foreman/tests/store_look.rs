@@ -1010,3 +1010,309 @@ fn a_gate_that_is_missing_or_not_decided_yet_is_said_so() {
     grant(&w, id, GrantWhat::Plan);
     assert_eq!(will(&w, id), (Passes, Passes));
 }
+
+/// 照 `open` 開，另外標要懂到多深（`jobs.depth`）。
+fn open_labeled(
+    w: &mut World,
+    key: &'static str,
+    risk: &str,
+    prompt: &str,
+    depth: Option<&str>,
+) -> JobId {
+    w.open_with(key, "計畫要不要看", TABLE, true, |j| {
+        j.given = BTreeMap::from([("risk".to_string(), Fact::Str(risk.to_string()))]);
+        j.snapshot = snapshot_of(TABLE, prompt);
+        j.brief.risk_why = Words::new("改字而已");
+        j.brief.depth = depth.map(str::to_string);
+    })
+}
+
+/// 方向確認卡上按〔方向對〕；`card` 是真時帶記號（卡上畫了「計畫」那列才帶）。
+fn press_direction(w: &World, id: JobId, actor: Actor, card: bool) -> Result<(), StoreError> {
+    let run = w.run(id);
+    w.h.apply(Act {
+        plan_pass: card,
+        ..Act::new(id, Event::Approve { run }, actor)
+    })
+    .map(|_| ())
+}
+
+/// 畫面拿到的 `label_pass`，與編輯器問的 `label_ahead`。
+fn label(w: &World, id: JobId) -> (Option<&'static str>, Option<&'static str>) {
+    let side = w
+        .reader
+        .one_read(|s| s.sides(&[id], store_common::NOW))
+        .unwrap();
+    (
+        side[&id].label_pass,
+        w.reader.label_ahead(&now(w, id)).unwrap(),
+    )
+}
+
+/// 照標籤勾上的那筆歷史。
+fn ticked_by_label(w: &World, id: JobId) -> Vec<Note> {
+    let history = w.reader.history(id).unwrap();
+    (history.into_iter().map(|h| h.note))
+        .filter(|n| matches!(n, Note::Granted { label: Some(_), .. }))
+        .collect()
+}
+
+/// 標「不用管」「抓重點」的，從方向確認卡按〔方向對〕之後，計畫審過就直接往下做，歷史寫是照標籤勾的、排在核准前面；
+/// 沒標、「要能自己改」「懂透」的照舊停在核准計畫，硬送記號整筆不收（方向沒核准、歷史沒多）。
+/// 拿掉 `grant.rs` 的 `tick_by_label` 那道判斷，「懂透硬送」會紅；不勾，前兩列會停在核准計畫。
+#[test]
+fn a_light_label_passes_the_plan_after_direction_ok_on_the_card() {
+    let mut w = World::empty("label-pass");
+    let cases = [
+        ("skip", Some("skip"), true),
+        ("gist", Some("gist"), true),
+        ("edit", Some("edit"), false),
+        ("deep", Some("deep"), false),
+        ("none", None, false),
+    ];
+    for (key, depth, passes) in cases {
+        let id = open_labeled(&mut w, key, "high", ASKS, depth);
+        assert_eq!(
+            label(&w, id),
+            (None, depth.filter(|_| passes)),
+            "{key} 方向還在寫"
+        );
+        give(&w, id, true, None);
+        assert_eq!(at(&w, id), "停 dir");
+        let want = depth.filter(|_| passes);
+        assert_eq!(label(&w, id), (want, want), "{key} 停在方向確認");
+        if !passes {
+            let before = w.reader.history(id).unwrap().len();
+            let forced = press_direction(&w, id, web(&w, id), true);
+            assert!(
+                matches!(forced, Err(StoreError::Refused(Refusal::NotNow))),
+                "{key} 硬送：{forced:?}"
+            );
+            assert_eq!(at(&w, id), "停 dir", "{key} 硬送不能核准方向");
+            assert_eq!(
+                w.reader.history(id).unwrap().len(),
+                before,
+                "{key} 硬送不能留歷史"
+            );
+        }
+        press_direction(&w, id, web(&w, id), passes).unwrap();
+        assert_eq!(label(&w, id), (None, None), "{key} 按過之後");
+        plan_reviewed(&w, id, Some("不用"));
+        let end = if passes { "code" } else { "停 ok" };
+        assert_eq!(at(&w, id), end, "{key}");
+        let history: Vec<Note> = (w.reader.history(id).unwrap().into_iter())
+            .map(|h| h.note)
+            .collect();
+        let tick = history
+            .iter()
+            .position(|n| matches!(n, Note::Granted { label: Some(_), .. }));
+        if passes {
+            let tick = tick.expect("歷史要寫是照標籤勾的");
+            assert_eq!(
+                history[tick],
+                Note::Granted {
+                    what: "plan".to_string(),
+                    on: true,
+                    label: depth.map(str::to_string),
+                },
+                "{key}"
+            );
+            assert!(
+                matches!(history[tick + 1], Note::Approved { .. }),
+                "{key} 勾上要排在方向核准前面：{:?}",
+                history[tick + 1]
+            );
+        } else {
+            assert_eq!(tick, None, "{key}");
+        }
+    }
+}
+
+/// 標了「抓重點」也照停的：審計畫的 AI 說要先看、按之前勾了先停下給我看、按之後才標要使用者看、
+/// 指令核准方向（沒有記號）、沒帶記號的舊分頁。
+#[test]
+fn a_light_label_still_stops_when_someone_asks_or_the_card_was_not_seen() {
+    let mut w = World::empty("label-stops");
+    // 審計畫的 AI 說要先看。
+    let id = open_labeled(&mut w, "review", "high", ASKS, Some("gist"));
+    to_direction(&w, id, false);
+    press_direction(&w, id, web(&w, id), true).unwrap();
+    plan_reviewed(&w, id, Some("會動到正式帳號"));
+    assert_eq!(at(&w, id), "停 ok", "審計畫的 AI 說要先看");
+
+    // 按之前勾了〔計畫寫好先停下給我看〕：卡上沒那行字，硬送不收，沒帶照停。
+    let id = open_labeled(&mut w, "held-before", "high", ASKS, Some("gist"));
+    to_direction(&w, id, false);
+    look(&w, id, true, None, web(&w, id), false).unwrap();
+    assert_eq!(label(&w, id), (None, None), "標了要你看");
+    let forced = press_direction(&w, id, web(&w, id), true);
+    assert!(
+        matches!(forced, Err(StoreError::Refused(Refusal::NotNow))),
+        "{forced:?}"
+    );
+    press_direction(&w, id, web(&w, id), false).unwrap();
+    plan_reviewed(&w, id, Some("不用"));
+    assert_eq!(at(&w, id), "停 ok", "按之前勾了先停下給我看");
+
+    // 按之後才標要使用者看。
+    let id = open_labeled(&mut w, "held-after", "high", ASKS, Some("gist"));
+    to_direction(&w, id, false);
+    press_direction(&w, id, web(&w, id), true).unwrap();
+    hold(&w, id);
+    plan_reviewed(&w, id, Some("不用"));
+    assert_eq!(at(&w, id), "停 ok", "按之後才標");
+
+    // 指令核准：帶了記號不收，沒帶照停。
+    let id = open_labeled(&mut w, "cli", "high", ASKS, Some("gist"));
+    to_direction(&w, id, false);
+    let forced = press_direction(&w, id, cli(&w, id), true);
+    assert!(
+        matches!(forced, Err(StoreError::Refused(Refusal::NotNow))),
+        "{forced:?}"
+    );
+    press_direction(&w, id, cli(&w, id), false).unwrap();
+    assert_eq!(label(&w, id), (None, None), "沒帶記號核准過方向");
+    plan_reviewed(&w, id, Some("不用"));
+    assert_eq!(at(&w, id), "停 ok", "指令核准");
+    assert!(ticked_by_label(&w, id).is_empty());
+
+    // 換版前就開著的舊分頁：不帶記號，照停。
+    let id = open_labeled(&mut w, "old-tab", "high", ASKS, Some("skip"));
+    to_direction(&w, id, false);
+    press_direction(&w, id, web(&w, id), false).unwrap();
+    plan_reviewed(&w, id, Some("不用"));
+    assert_eq!(at(&w, id), "停 ok", "舊分頁");
+}
+
+/// 卡上那行字只在按下去真的會放行時出現；不出現的硬送整筆不收。本來就不會停的（開著〔做到好〕、風險低）略過記號照常核准、不另外勾。
+#[test]
+fn the_label_only_counts_when_pressing_would_tick() {
+    let mut w = World::empty("label-when");
+    // 審計畫的題目沒問「要不要先給使用者看」。
+    let id = open_labeled(&mut w, "silent", "high", SILENT, Some("gist"));
+    to_direction(&w, id, false);
+    assert_eq!(label(&w, id), (None, None), "題目沒問過");
+    assert!(press_direction(&w, id, web(&w, id), true).is_err());
+
+    // 取消過〔計畫審過就直接做〕。
+    let id = open_labeled(&mut w, "untick", "high", ASKS, Some("gist"));
+    grant(&w, id, GrantWhat::Plan);
+    let act = GrantAct {
+        job: id,
+        what: GrantWhat::Plan,
+        on: false,
+        head: None,
+        actor: web(&w, id),
+        check: None,
+    };
+    w.h.grant(act).unwrap();
+    to_direction(&w, id, false);
+    assert_eq!(label(&w, id), (None, None), "取消過勾");
+    assert!(press_direction(&w, id, web(&w, id), true).is_err());
+
+    // 表裡沒有核准計畫那一關。
+    let none = TABLE.replace("ask = \"approve_plan\"\n", "");
+    let id = w.open_with("no-gate", "沒有那一關", &none, true, |j| {
+        j.given = BTreeMap::from([("risk".to_string(), Fact::Str("high".to_string()))]);
+        j.snapshot = snapshot_of(&none, ASKS);
+        j.brief.depth = Some("gist".to_string());
+    });
+    to_direction(&w, id, false);
+    assert_eq!(label(&w, id), (None, None), "沒有核准計畫那一關");
+    assert!(press_direction(&w, id, web(&w, id), true).is_err());
+
+    // 表裡沒有方向確認那一關：不會有人看到那行字。
+    let no_dir = TABLE.replace(
+        "[[step]]\nid = \"dir\"\nkind = \"gate\"\ntitle = \"方向確認\"\nask = \"confirm_direction\"\nreject_to = \"say\"\n\n",
+        "",
+    );
+    assert_ne!(no_dir, TABLE);
+    let id = w.open_with("no-dir", "沒有方向那一關", &no_dir, true, |j| {
+        j.given = BTreeMap::from([("risk".to_string(), Fact::Str("high".to_string()))]);
+        j.snapshot = snapshot_of(&no_dir, ASKS);
+        j.brief.depth = Some("gist".to_string());
+    });
+    assert_eq!(label(&w, id), (None, None), "沒有方向確認那一關");
+
+    // 本來就不會停：略過記號、照常核准，不另外勾。
+    for (key, risk, through) in [("through", "high", true), ("low", "low", false)] {
+        let id = open_labeled(&mut w, key, risk, ASKS, Some("gist"));
+        if through {
+            grant(&w, id, GrantWhat::Through);
+        }
+        to_direction(&w, id, false);
+        assert_eq!(label(&w, id), (None, None), "{key}");
+        press_direction(&w, id, web(&w, id), true).unwrap();
+        assert_eq!(at(&w, id), "plan", "{key}");
+        assert!(ticked_by_label(&w, id).is_empty(), "{key}");
+        plan_reviewed(&w, id, Some("不用"));
+        assert_eq!(at(&w, id), "code", "{key}");
+    }
+}
+
+/// 照標籤勾上之後，計畫重寫、完成條件跟核准過的不同：照停。
+#[test]
+fn a_light_label_stops_when_the_rewrite_changes_locked_criteria() {
+    let table = TABLE
+        .replace(
+            "gives = [\"plan\"]\n",
+            "gives = [\"plan\"]\ngives_criteria = true\n",
+        )
+        .replace(
+            "ask = \"approve_plan\"\n",
+            "ask = \"approve_plan\"\nlocks_criteria = true\n",
+        );
+    let mut w = World::empty("label-criteria");
+    let id = w.open_with("gist", "條件會換", &table, true, |j| {
+        j.given = BTreeMap::from([("risk".to_string(), Fact::Str("high".to_string()))]);
+        j.snapshot = snapshot_of(&table, ASKS);
+        j.brief.risk_why = Words::new("改字而已");
+        j.brief.depth = Some("gist".to_string());
+    });
+    let plan = |item: &str| {
+        assert_eq!(at(&w, id), "plan");
+        w.pass(id, web_store::criteria(&[item]), serde_json::json!({}));
+    };
+    to_direction(&w, id, false);
+    press_direction(&w, id, web(&w, id), true).unwrap();
+    plan("看得到庫存");
+    give(&w, id, true, Some("不用"));
+    assert_eq!(at(&w, id), "code");
+    give(&w, id, true, None);
+    assert_eq!(at(&w, id), "停 merge");
+    let (run, note) = (w.run(id), "改條件".to_string());
+    w.event(id, Event::Reject { run, note }, web(&w, id));
+    plan("看得到數量");
+    give(&w, id, true, Some("不用"));
+    assert_eq!(at(&w, id), "停 ok", "完成條件變了");
+}
+
+/// 拿掉「要你先看」的標記：有標籤、方向還沒確認的，畫面不說照舊停（`rule`），按〔方向對〕時帶記號就不停；
+/// 沒帶記號核准過方向的，畫面說照舊停（`high`），最後也真的停在核准計畫。
+#[test]
+fn taking_it_off_with_a_light_label_says_what_will_happen() {
+    let mut w = World::empty("label-off");
+    let off = |w: &World, id: JobId| look(w, id, false, None, web(w, id), false).unwrap();
+
+    let id = open_labeled(&mut w, "writing", "low", ASKS, Some("gist"));
+    hold(&w, id);
+    assert_eq!(shown(&w, id), (false, Off::Rule), "方向還在寫");
+    off(&w, id);
+    assert_eq!(
+        (at(&w, id), risk(&w, id)),
+        ("say".to_string(), "high".to_string())
+    );
+    give(&w, id, true, None);
+    assert_eq!(label(&w, id).0, Some("gist"));
+    press_direction(&w, id, web(&w, id), true).unwrap();
+    plan_reviewed(&w, id, Some("不用"));
+    assert_eq!(at(&w, id), "code", "方向還在寫時拿掉");
+
+    let id = open_labeled(&mut w, "planning", "low", ASKS, Some("gist"));
+    hold(&w, id);
+    to_direction(&w, id, true);
+    assert_eq!(shown(&w, id), (false, Off::High), "沒帶記號核准過方向");
+    off(&w, id);
+    plan_reviewed(&w, id, Some("不用"));
+    assert_eq!(at(&w, id), "停 ok", "沒帶記號核准過方向後拿掉");
+}
