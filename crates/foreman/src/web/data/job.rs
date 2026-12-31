@@ -4,6 +4,7 @@ use super::extra::Extra;
 use super::sort;
 use crate::engine::program::github::{MERGE, MERGED, needs_merge_press};
 use crate::engine::program::message::RetryNote;
+use crate::store::checkup::{self, AtStop};
 use crate::store::facts;
 use crate::store::read::ai_of;
 use crate::store::snap::{Head, Side};
@@ -488,6 +489,7 @@ fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
                     MergeDoubt::NotMerged => "not_merged",
                     MergeDoubt::Unseen => "unseen",
                 }),
+                "checkup": extra.checkup.as_ref().map(checkup_json),
             })
         }
         Waiting::Gate { .. } if need.kind() == YouKind::Conclusion => {
@@ -505,6 +507,18 @@ fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
         | Waiting::AllDone
         | Waiting::AfterCancelled { .. } => Value::Null,
     }
+}
+
+/// 另一個 AI 查這次停下的原因（格式說明 `failed.checkup`）：`state` 是給人看的五種，`verdict` 只有查完才有，
+/// `due_at` 是最晚幾點有結果（查完、沒查出來是 null）。查的 AI 寫的字照原樣給，網頁當純文字放。
+fn checkup_json(c: &AtStop) -> Value {
+    let row = &c.row;
+    json!({
+        "state": c.shown.code(),
+        "verdict": row.verdict.map(checkup::verdict_code),
+        "found": row.found, "advice": row.advice, "why": row.why,
+        "due_at": c.due,
+    })
 }
 
 /// 失敗停下的真正原因、停在哪格、〔重試〕從哪格重來（格式說明 `failed` 那列）；步驟表讀不出來時全空。
