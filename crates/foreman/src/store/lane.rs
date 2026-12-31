@@ -202,8 +202,10 @@ fn title_is_safe(
     }
 }
 
-/// 這件會存的主線：送來的只有空白當沒給，有字的只能一行（一條都沒登記時會原樣存）；
-/// 有子專案照 `pick`，沒有照 `settle`，認不出回 `NoMainline`、什麼都沒寫。
+/// 這件會存的主線：送來的只有空白當沒給，有字的只能一行、不能有看不見的字（一條都沒登記時會原樣存）；
+/// 不像標題要有字母或數字：主線名由指令登記，只有表情符號、標點的也登記得了。
+/// 有子專案照 `pick`，沒有照 `settle`，認不出回 `NoMainline`、什麼都沒寫；
+/// 選的子專案根本不在時改說子專案不在了（原本是開的時候才判，那句比主線的先出來）。
 /// 開的時候 `write_job` 會再判一次，給的是已認得的名字，結果一樣。
 fn will_store(
     tx: &Transaction,
@@ -212,12 +214,21 @@ fn will_store(
 ) -> Result<Option<String>, StoreError> {
     let given = match act.stream.as_deref().map(str::trim) {
         None | Some("") => None,
-        Some(said) => Some(one_line("主線", said, TITLE_MAX)?),
+        Some(said) if plain(said) != said => {
+            return no("主線要寫成一行，也不能有看不見的字");
+        }
+        Some(said) => Some(said),
     };
-    let given = given.as_ref().map(Words::as_str);
-    match act.parent {
-        Some(lane) => mainline::pick(tx, given, lane, project),
-        None => mainline::settle(tx, project, given),
+    let Some(lane) = act.parent else {
+        return mainline::settle(tx, project, given);
+    };
+    match mainline::pick(tx, given, lane, project) {
+        Err(StoreError::NoMainline { .. })
+            if matches!(load(tx, lane), Err(StoreError::NoSuchJob(_))) =>
+        {
+            no(closed_lane(tx, lane)?)
+        }
+        other => other,
     }
 }
 

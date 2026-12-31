@@ -524,9 +524,24 @@ fn an_unscoped_job_goes_on_the_mainline_picked() {
     assert_eq!(w.stream(lane).as_deref(), Some("書店"));
     let kid = w.open(LaneNew {
         parent: Some(lane),
-        ..raw
+        ..raw.clone()
     });
     assert_eq!(w.stream(kid).as_deref(), Some("書店"));
+    // 選的子專案不在了：說子專案，不叫人去改專案。
+    let gone = LaneNew {
+        title: "子專案不在了".to_string(),
+        parent: Some(99_999),
+        ..raw
+    };
+    w.no_new(gone, "選的子專案不在了，換一個");
+
+    // 主線名由指令登記，只有表情符號、標點的也收。
+    w.mainline("🎯", &[]);
+    let odd = w.open(LaneNew {
+        title: "表情符號主線".to_string(),
+        ..unscoped(Some("🎯"))
+    });
+    assert_eq!(w.stream(odd).as_deref(), Some("🎯"));
 }
 
 /// 登記主線之後重按：比的是會存的那條，選一般專案、子專案底下照樣回原本那件；換一條主線是另一件。
