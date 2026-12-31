@@ -1294,3 +1294,272 @@ fn review_does_not_start_without_the_changes() {
         }
     }
 }
+
+// ---- 改過的草稿不蓋掉 ----
+
+/// 走完整條：AI 交了草稿、你在產出資料夾改了它、退回重畫。重畫的 AI 在 `foreman-from-user/outputs/` 拿得到你改的那份、
+/// 題目點名它；交回的同名檔另存成 `草稿-2.md`，你那份一個字都沒變。再退回一次（你沒再改）：題目不點名舊稿，
+/// 新的蓋掉 `草稿-2.md`，不多出 `-3`。畫圖那格本來不帶前面的檔，這裡是因為你改過才帶。
+#[test]
+fn a_draft_the_user_edited_is_kept_and_the_rewrite_is_saved_beside_it() {
+    let mut rig = Rig::new("outputs-edited");
+    let seen = rig.site.dir.join("seen-edited.txt");
+    // 每一版畫一張新名字的圖：沿用同名的圖算「改了」不算「加了」，改檔清單會對不上。
+    let deliver = |text: &str, w: u32, before: Option<String>| {
+        let pic = png(&rig.site, &format!("{w}.png"), w, 20);
+        let mut lines: Vec<String> = before.into_iter().collect();
+        lines.push("fake: sh mkdir -p foreman-to-user".to_string());
+        lines.push(format!("fake: sh echo {text} > foreman-to-user/草稿.md"));
+        lines.extend(draw(&pic, &format!("{w}.png")));
+        lines
+    };
+    rig.script("draw", 1, &strs(&deliver("AI第一版", 10, None)));
+    let look = format!(
+        "fake: sh cat foreman-from-user/outputs/草稿.md > '{}'",
+        seen.display()
+    );
+    rig.script("draw", 2, &strs(&deliver("AI第二版", 11, Some(look))));
+    rig.script("draw", 3, &strs(&deliver("AI第三版", 12, None)));
+    let job = rig.open("回覆草稿");
+    rig.until_gate(job);
+    let out = rig.output_dir(job);
+    assert!(
+        !rig.asked("draw", 1).contains("前面幾格給使用者看的檔"),
+        "沒改過的不帶"
+    );
+
+    std::fs::write(out.join("草稿.md"), "使用者改過的字\n").unwrap();
+    rig.reject(job, "語氣再軟一點");
+    rig.until_gate(job);
+    assert_eq!(
+        std::fs::read_to_string(out.join("草稿.md")).unwrap(),
+        "使用者改過的字\n",
+        "你改的那份不能被蓋掉"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("草稿-2.md")).unwrap(),
+        "AI第二版\n"
+    );
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "使用者改過的字\n");
+    let second = rig.asked("draw", 2);
+    assert!(
+        second.contains("使用者改過這幾份：草稿.md。要重寫時從他改過的那份接著改"),
+        "{second}"
+    );
+
+    rig.reject(job, "再短一點");
+    rig.until_gate(job);
+    let third = rig.asked("draw", 3);
+    assert!(!third.contains("使用者改過這幾份"), "{third}");
+    assert_eq!(listing(&out), ["mockups", "草稿-2.md", "草稿.md"]);
+    assert_eq!(
+        std::fs::read_to_string(out.join("草稿-2.md")).unwrap(),
+        "AI第三版\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("草稿.md")).unwrap(),
+        "使用者改過的字\n"
+    );
+}
+
+/// 直接叫 `place_files` 與 `edited` 的小場地：一個產出資料夾、每次交件一個暫存處，資料檔記的那幾列由這裡照樣記
+/// （同 `Ledger::OutputFiles`：同名整列換掉）。
+struct Desk {
+    root: PathBuf,
+    out: PathBuf,
+    known: Vec<foreman::store::OutputFile>,
+    run: u64,
+}
+
+impl Desk {
+    fn new(name: &str) -> Desk {
+        let root = store_common::temp_dir(name);
+        let out = root.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        Desk {
+            root,
+            out,
+            known: Vec::new(),
+            run: 0,
+        }
+    }
+
+    /// 開一次執行：記下開始時間，回這次的暫存處（還沒放檔）。
+    fn start(&mut self) -> (PathBuf, i64) {
+        // 跟前一次使用者改檔隔開幾毫秒，理由同 `user`。
+        std::thread::sleep(Duration::from_millis(25));
+        self.run += 1;
+        let started = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let staging = self.root.join(format!("stage-r{}", self.run));
+        std::fs::create_dir_all(staging.join("files")).unwrap();
+        (staging, started)
+    }
+
+    /// 只放、不記帳（記帳前被砍的情況），回放成什麼名字。
+    fn place_only(
+        &self,
+        staging: &Path,
+        files: &[(&str, &str)],
+    ) -> Vec<foreman::store::PlacedFile> {
+        for (name, text) in files {
+            let at = staging.join("files").join(name);
+            if !at.exists() {
+                std::fs::write(at, text).unwrap();
+            }
+        }
+        let names: Vec<String> = files.iter().map(|(n, _)| (*n).to_string()).collect();
+        let known: Vec<_> = self.known.iter().map(|k| k.file.clone()).collect();
+        foreman::worker::outputs::place_files(staging, &self.out, &names, &known).unwrap()
+    }
+
+    fn record(&mut self, placed: &[foreman::store::PlacedFile], started: i64) {
+        for f in placed {
+            self.known.retain(|k| k.file.name != f.name);
+            self.known.push(foreman::store::OutputFile {
+                file: f.clone(),
+                run: self.run,
+                run_started_at: started,
+            });
+        }
+    }
+
+    /// AI 交一次（開始、放、記帳），回放成什麼名字。
+    fn give(&mut self, files: &[(&str, &str)]) -> Vec<String> {
+        let (staging, started) = self.start();
+        let placed = self.place_only(&staging, files);
+        self.record(&placed, started);
+        placed.into_iter().map(|p| p.name).collect()
+    }
+
+    /// 使用者改一份。先等一下：檔案的修改時間用系統的粗時鐘（差幾毫秒），緊接在執行開始之後寫，可能被記成比開始還早。
+    fn user(&self, name: &str, text: &str) {
+        std::thread::sleep(Duration::from_millis(25));
+        std::fs::write(self.out.join(name), text).unwrap();
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.out.join(name)).unwrap()
+    }
+
+    fn edited(&self) -> Vec<String> {
+        foreman::worker::outputs::edited(&self.out, &self.known)
+    }
+}
+
+const DRAFT: &str = "草稿.md";
+
+#[test]
+fn an_untouched_draft_is_replaced_and_an_edited_one_is_kept() {
+    let mut d = Desk::new("draft-kept");
+    assert_eq!(d.give(&[(DRAFT, "A1")]), [DRAFT]);
+    assert_eq!(d.give(&[(DRAFT, "A2")]), [DRAFT], "沒改過：照舊換新");
+    assert_eq!(d.read(DRAFT), "A2");
+    assert!(d.edited().is_empty());
+
+    d.user(DRAFT, "使用者改的");
+    assert_eq!(d.edited(), [DRAFT]);
+    assert_eq!(d.give(&[(DRAFT, "A3")]), ["草稿-2.md"], "改過：另存");
+    assert_eq!(d.read(DRAFT), "使用者改的");
+    assert!(d.edited().is_empty(), "AI 已經照他改的交了，沒再改就不點名");
+    assert_eq!(d.give(&[(DRAFT, "A4")]), ["草稿-2.md"], "沒再改：換新 -2");
+    assert_eq!(d.read("草稿-2.md"), "A4");
+
+    d.user(DRAFT, "回頭改舊的");
+    assert_eq!(d.edited(), [DRAFT], "回頭改舊檔：點名舊檔");
+    d.user("草稿-2.md", "改新的");
+    assert_eq!(d.edited(), ["草稿-2.md"], "好幾份都改了：取最晚改的");
+    assert_eq!(
+        d.give(&[("草稿-2.md", "A5")]),
+        ["草稿-3.md"],
+        "AI 直接交 -2 的名字：認回原名、往下接"
+    );
+    assert_eq!(d.read(DRAFT), "回頭改舊的");
+    assert_eq!(d.read("草稿-2.md"), "改新的");
+    assert_eq!(listing(&d.out), ["草稿-2.md", "草稿-3.md", "草稿.md"]);
+}
+
+#[test]
+fn a_same_named_file_nobody_recorded_is_left_alone_and_not_called_edited() {
+    let mut d = Desk::new("draft-unrecorded");
+    d.user(DRAFT, "舊看板留下的");
+    assert_eq!(d.give(&[(DRAFT, "A")]), ["草稿-2.md"]);
+    assert_eq!(d.read(DRAFT), "舊看板留下的");
+    assert!(d.edited().is_empty(), "不知道是誰放的，不說使用者改過");
+}
+
+#[test]
+fn an_old_draft_given_back_with_the_new_one_is_not_placed_again() {
+    let mut d = Desk::new("draft-copy-back");
+    d.give(&[(DRAFT, "A")]);
+    d.user(DRAFT, "U");
+    assert_eq!(d.give(&[(DRAFT, "B")]), ["草稿-2.md"]);
+    // AI 交新的，又把給它看的舊稿原樣放回來。
+    assert_eq!(d.give(&[(DRAFT, "新"), ("草稿-2.md", "B")]), ["草稿-2.md"]);
+    assert_eq!(d.read("草稿-2.md"), "新");
+    assert_eq!(d.read(DRAFT), "U");
+    assert_eq!(listing(&d.out), ["草稿-2.md", "草稿.md"]);
+}
+
+#[test]
+fn placing_again_after_a_crash_before_recording_adds_no_copy() {
+    let mut d = Desk::new("draft-crash");
+    d.give(&[(DRAFT, "A")]);
+    d.user(DRAFT, "U");
+    let (staging, started) = d.start();
+    let first = d.place_only(&staging, &[(DRAFT, "B")]);
+    assert_eq!(first[0].name, "草稿-2.md");
+    // 沒記帳就被砍；下一輪拿同一個暫存處再放一次。
+    let again = d.place_only(&staging, &[(DRAFT, "B")]);
+    assert_eq!(again, first);
+    d.record(&again, started);
+    assert_eq!(listing(&d.out), ["草稿-2.md", "草稿.md"]);
+
+    // 照舊蓋掉的那種也一樣：沒改過的 -2 被蓋掉、還沒記到就被砍。
+    let (staging, started) = d.start();
+    let first = d.place_only(&staging, &[(DRAFT, "C")]);
+    assert_eq!(first[0].name, "草稿-2.md");
+    let again = d.place_only(&staging, &[(DRAFT, "C")]);
+    assert_eq!(again, first);
+    d.record(&again, started);
+    assert_eq!(listing(&d.out), ["草稿-2.md", "草稿.md"]);
+    assert_eq!(d.read("草稿-2.md"), "C");
+}
+
+#[test]
+fn a_save_during_the_rewrite_is_named_next_time() {
+    let mut d = Desk::new("draft-midway");
+    d.give(&[(DRAFT, "A")]);
+    d.user(DRAFT, "U");
+    let (staging, started) = d.start();
+    d.user(DRAFT, "AI 在寫的時候他又存了一次");
+    let placed = d.place_only(&staging, &[(DRAFT, "B")]);
+    d.record(&placed, started);
+    assert_eq!(d.edited(), [DRAFT], "比這次開始晚改的，下次要點名");
+    d.give(&[(DRAFT, "C")]);
+    assert!(d.edited().is_empty(), "之後沒再改就不點名");
+}
+
+#[test]
+fn another_file_already_called_dash_two_is_not_overwritten() {
+    let mut d = Desk::new("draft-other-two");
+    d.give(&[("X.md", "1"), ("X-2.md", "另一份")]);
+    d.user("X.md", "U");
+    assert_eq!(d.give(&[("X.md", "2")]), ["X-3.md"]);
+    assert_eq!(d.read("X-2.md"), "另一份");
+    assert_eq!(d.read("X.md"), "U");
+}
+
+#[test]
+fn copies_are_named_before_the_extension() {
+    use foreman::worker::outputs::named;
+    assert_eq!(named("草稿.md", 1), "草稿.md");
+    assert_eq!(named("草稿.md", 2), "草稿-2.md");
+    assert_eq!(named("README", 3), "README-3");
+    assert_eq!(named("a.tar.gz", 2), "a.tar-2.gz");
+}

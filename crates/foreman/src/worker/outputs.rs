@@ -8,11 +8,15 @@
 //!    不多佔空間），放好才把結果送給資料檔（先放檔再記帳：資料檔說有第 n 版示意圖，圖就一定在）。
 //!
 //! 暫存處跟產出資料夾在同一個上層底下，一定同一顆磁碟。一般檔先連到暫存處的 `placing/`、再改名搬進產出資料夾最上層：
-//! 改名會蓋掉同名的舊檔，產出資料夾裡不會出現暫存名（網頁清單看不到半成品）。
+//! 產出資料夾裡不會出現暫存名（網頁清單看不到半成品）。
+//!
+//! 同名的檔只蓋掉程式自己放、使用者沒動過的那份。使用者改過的（大小或修改時間跟資料檔 `output_files` 記的不一樣）、
+//! 不是程式放的同名檔一律不碰，新的另存成 `草稿-2.md`、`草稿-3.md`，號碼最大的是 AI 最新的一份（`target_for`）。
 
-use crate::store::JobId;
 use crate::store::said::Image;
+use crate::store::{JobId, OutputFile, PlacedFile};
 use crate::workspace::remove_tree;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 /// 暫存處的上層，放在產出資料夾旁邊（點開頭：網頁與 VSCode 預設不顯示）。
@@ -79,27 +83,247 @@ pub fn make_dir(root: &Path, job: JobId, title: &str) -> Result<PathBuf, String>
     }
 }
 
-/// 暫存處 `files/` 底下的 `names` 放進產出資料夾最上層，同名的蓋掉。
-pub fn place_files(staging: &Path, out: &Path, names: &[String]) -> Result<(), String> {
+/// 暫存處 `files/` 底下的 `names` 放進產出資料夾最上層，回實際放成什麼名字（給資料檔記，`Ledger::OutputFiles`）。
+/// `known` 是資料檔記過的每一份。放在哪個名字由 `target_for` 決定：使用者改過的、不是程式放的同名檔不蓋，另存成 `-2`、`-3`。
+/// 同一次交了好幾個同原名的（AI 把給它的舊稿一起放回來），內容跟同原名既有某份一樣的不放（`drop_old_copies`）。
+pub fn place_files(
+    staging: &Path,
+    out: &Path,
+    names: &[String],
+    known: &[PlacedFile],
+) -> Result<Vec<PlacedFile>, String> {
     if names.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     std::fs::create_dir_all(out)
         .map_err(|e| format!("產出資料夾 {} 建不了：{e}", out.display()))?;
     let placing = staging.join(PLACING);
     std::fs::create_dir_all(&placing)
         .map_err(|e| format!("暫存處 {} 建不了：{e}", placing.display()))?;
-    for name in names {
+    let wanted: Vec<(&str, String)> = names
+        .iter()
+        .map(|name| {
+            let base = known
+                .iter()
+                .find(|k| &k.name == name)
+                .map_or_else(|| name.clone(), |k| k.base.clone());
+            (name.as_str(), base)
+        })
+        .collect();
+    let wanted = drop_old_copies(staging, out, wanted, known)?;
+    let mut used: Vec<String> = Vec::new();
+    let mut placed = Vec::new();
+    for (name, base) in wanted {
         let from = staging.join(FILES).join(name);
-        let mid = placing.join(name);
-        remove_tree(&mid)?;
-        std::fs::hard_link(&from, &mid)
-            .map_err(|e| format!("{} 連不到 {}：{e}", from.display(), mid.display()))?;
-        let to = out.join(name);
-        std::fs::rename(&mid, &to)
-            .map_err(|e| format!("{} 放不進產出資料夾 {}：{e}", name, out.display()))?;
+        let to = target_for(&base, known, out, &from, &used)?;
+        if !to.already {
+            let mid = placing.join(name);
+            remove_tree(&mid)?;
+            std::fs::hard_link(&from, &mid)
+                .map_err(|e| format!("{} 連不到 {}：{e}", from.display(), mid.display()))?;
+            std::fs::rename(&mid, out.join(&to.name))
+                .map_err(|e| format!("{} 放不進產出資料夾 {}：{e}", name, out.display()))?;
+        }
+        let (size, mtime_ns) = stamp(&out.join(&to.name))
+            .ok_or_else(|| format!("{} 放好卻讀不到：{}", to.name, out.display()))?;
+        used.push(to.name.clone());
+        placed.push(PlacedFile {
+            name: to.name,
+            base,
+            n: to.n,
+            size,
+            mtime_ns,
+        });
     }
-    Ok(())
+    Ok(placed)
+}
+
+/// 一份要放的檔落在哪個名字、第幾份；`already` 是上次已經放好（記帳前被砍），這次不用再放。
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    name: String,
+    n: i64,
+    already: bool,
+}
+
+/// 原名 `base` 的第 `n` 份叫什麼：第 1 份就是原名，之後在副檔名前接 `-n`（`草稿.md` → `草稿-2.md`；沒有副檔名接在最後）。
+pub fn named(base: &str, n: i64) -> String {
+    if n <= 1 {
+        return base.to_string();
+    }
+    match base.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem}-{n}.{ext}"),
+        _ => format!("{base}-{n}"),
+    }
+}
+
+/// 產出資料夾裡一個名字現在的（大小, 修改時間的奈秒）；不在、或不是一般檔（使用者換成資料夾、捷徑）回 `None`。
+fn stamp(path: &Path) -> Option<(i64, i64)> {
+    let m = std::fs::symlink_metadata(path).ok()?;
+    if !m.file_type().is_file() {
+        return None;
+    }
+    let size = i64::try_from(m.size()).unwrap_or(i64::MAX);
+    Some((
+        size,
+        m.mtime()
+            .saturating_mul(1_000_000_000)
+            .saturating_add(m.mtime_nsec()),
+    ))
+}
+
+/// 這個名字上有東西、而且不是程式放好之後沒動過的那份：沒有紀錄（使用者放的、舊看板留下的）、不是一般檔、
+/// 大小或修改時間跟記的不一樣（使用者改過）。不算內容指紋：檔可到 500 MB，會拖慢巡查；誤判只會多存一份，不會蓋掉。
+fn touched(out: &Path, name: &str, record: Option<&PlacedFile>) -> bool {
+    if std::fs::symlink_metadata(out.join(name)).is_err() {
+        return false;
+    }
+    match (record, stamp(&out.join(name))) {
+        (Some(r), Some((size, mtime_ns))) => r.size != size || r.mtime_ns != mtime_ns,
+        _ => true,
+    }
+}
+
+/// 原名 `base` 這次放哪：
+/// 1. 同原名的每個候選名（第 1 份到記過的最新一份，再往上到第一個空的名字）有跟暫存處同一份（同一個 inode）的，
+///    就是上次放好、還沒記到就被砍：直接用它，不多出一份。
+/// 2. 否則從最新那份開始：沒被改過就蓋掉它；被改過、有沒紀錄的東西、別的原名記過這個名字（AI 本來就交過叫 `X-2.md` 的另一份）、
+///    或這一次已經放過這個名字，就往下一個號碼找。
+///
+/// 改成一律用原名（照舊蓋掉），tests/job_outputs.rs「改過的草稿」那幾支會紅。
+fn target_for(
+    base: &str,
+    known: &[PlacedFile],
+    out: &Path,
+    from: &Path,
+    used: &[String],
+) -> Result<Target, String> {
+    let staged = std::fs::metadata(from).map_err(|e| format!("{} 讀不到：{e}", from.display()))?;
+    let latest = (known.iter())
+        .filter(|k| k.base == base)
+        .map(|k| k.n)
+        .max()
+        .unwrap_or(1);
+    let mut k = 1;
+    loop {
+        let name = named(base, k);
+        let here = std::fs::symlink_metadata(out.join(&name)).ok();
+        if here.is_none() && k >= latest {
+            break;
+        }
+        if here.is_some_and(|m| m.dev() == staged.dev() && m.ino() == staged.ino())
+            && !used.contains(&name)
+        {
+            return Ok(Target {
+                name,
+                n: k,
+                already: true,
+            });
+        }
+        k += 1;
+    }
+    let mut n = latest;
+    loop {
+        let name = named(base, n);
+        let record = known.iter().find(|k| k.name == name);
+        let other = record.is_some_and(|r| r.base != base);
+        if !used.contains(&name) && !other && !touched(out, &name, record) {
+            return Ok(Target {
+                name,
+                n,
+                already: false,
+            });
+        }
+        n += 1;
+    }
+}
+
+/// 同一次交了兩個以上同原名的（例：AI 交新的 `草稿.md`，又把給它看的舊稿 `草稿-2.md` 原樣放回來）：
+/// 內容跟同原名記過、還在的某一份一模一樣的不放，其餘照順序放（第二個會取下一個號碼）。只交一個的不比，照常放。
+fn drop_old_copies<'a>(
+    staging: &Path,
+    out: &Path,
+    wanted: Vec<(&'a str, String)>,
+    known: &[PlacedFile],
+) -> Result<Vec<(&'a str, String)>, String> {
+    let mut kept = Vec::with_capacity(wanted.len());
+    for (name, base) in &wanted {
+        if wanted.iter().filter(|(_, b)| b == base).count() < 2 {
+            kept.push((*name, base.clone()));
+            continue;
+        }
+        let from = staging.join(FILES).join(name);
+        let mut old = false;
+        for k in known.iter().filter(|k| &k.base == base) {
+            if same_content(&from, &out.join(&k.name))? {
+                old = true;
+                break;
+            }
+        }
+        if !old {
+            kept.push((*name, base.clone()));
+        }
+    }
+    Ok(kept)
+}
+
+/// 兩個檔內容一不一樣；`b` 不在或不是一般檔算不一樣。先比大小，一樣才一段段比。
+fn same_content(a: &Path, b: &Path) -> Result<bool, String> {
+    use std::io::Read as _;
+    let Some((size_b, _)) = stamp(b) else {
+        return Ok(false);
+    };
+    let size_a = std::fs::metadata(a)
+        .map_err(|e| format!("{} 讀不到：{e}", a.display()))?
+        .len();
+    if i64::try_from(size_a).ok() != Some(size_b) {
+        return Ok(false);
+    }
+    let open =
+        |p: &Path| std::fs::File::open(p).map_err(|e| format!("{} 讀不到：{e}", p.display()));
+    let (mut fa, mut fb) = (open(a)?, open(b)?);
+    let (mut ba, mut bb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        let na = fa
+            .read(&mut ba)
+            .map_err(|e| format!("{} 讀不到：{e}", a.display()))?;
+        if na == 0 {
+            return Ok(true);
+        }
+        fb.read_exact(&mut bb[..na])
+            .map_err(|e| format!("{} 讀不到：{e}", b.display()))?;
+        if ba[..na] != bb[..na] {
+            return Ok(false);
+        }
+    }
+}
+
+/// 使用者改過、題目要點名的檔（`OrderGiven::edited`），照檔名排。每個原名最多一份：
+/// 被改過（`touched`），而且修改時間比「交出這個原名最新那份的那次執行」開始的時間晚。
+/// 所以 AI 照他改的交了 `-2` 之後沒再改就退回，題目不再點名舊稿；AI 重寫途中他才存的，下次會點名。好幾份都算時取最晚改的。
+/// 沒紀錄的檔不在這裡：不知道是誰放的，只是不蓋。
+pub fn edited(out: &Path, known: &[OutputFile]) -> Vec<String> {
+    let mut bases: Vec<&str> = known.iter().map(|k| k.file.base.as_str()).collect();
+    bases.sort_unstable();
+    bases.dedup();
+    let mut names = Vec::new();
+    for base in bases {
+        let family: Vec<&OutputFile> = known.iter().filter(|k| k.file.base == base).collect();
+        let Some(last) = family.iter().max_by_key(|k| k.run) else {
+            continue;
+        };
+        // 比到毫秒（執行開始時間只記到毫秒）：同一毫秒裡改的不算晚，免得 AI 照他改的交了之後還被點名。
+        let newest = (family.iter())
+            .filter(|k| touched(out, &k.file.name, Some(&k.file)))
+            .filter_map(|k| stamp(&out.join(&k.file.name)).map(|(_, at)| (at, &k.file.name)))
+            .filter(|(at, _)| at / 1_000_000 > last.run_started_at)
+            .max();
+        if let Some((_, name)) = newest {
+            names.push(name.clone());
+        }
+    }
+    names.sort();
+    names
 }
 
 /// 第 `n` 版示意圖的位置：`<產出資料夾>/mockups/<n>/`。拼法的正本在網頁那邊（`files::mockup_dir`），放與給用同一支。

@@ -125,9 +125,9 @@ use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::snap::AccountRow;
 use crate::store::writer::Handle;
 use crate::store::{
-    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PlanStops, PrEnd, PrSaid,
-    ProcId, Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite, is_plan_review,
-    said_before,
+    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PlacedFile, PlanStops,
+    PrEnd, PrSaid, ProcId, Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite,
+    is_plan_review, said_before,
 };
 use crate::workspace::RefError;
 use crate::workspace::{self, Places};
@@ -1643,11 +1643,8 @@ impl<V: Services> Watcher<V> {
                 None
             },
             // 不收改檔的表：每次進格 `foreman-to-user/` 會先清空，被退回時要從這裡拿上一版接著改。
-            given: if looks || table.no_changes {
-                self.given_for(job)?
-            } else {
-                None
-            },
+            // 其他格子在使用者改過產出時也給，題目點名哪份改過（`given_for`）。
+            given: self.given_for(job, looks || table.no_changes)?,
             checks: if gives.iter().any(|g| g == "review") {
                 (self.reader.latest_checks(job))
                     .map_err(|e| NoOrder::Later(e.to_string()))?
@@ -2216,12 +2213,22 @@ impl<V: Services> Watcher<V> {
         Ok(OrderChanges { main, pr })
     }
 
-    /// 「前面幾格給使用者看的檔」那段要的：記過的產出資料夾；沒記過回 `None`。在不在、有沒有檔由工人看（`run.rs` 的 `before_ai`）。
-    fn given_for(&self, job: JobId) -> Result<Option<OrderGiven>, String> {
-        let dir = self.reader.output_dir(job).map_err(|e| e.to_string())?;
-        Ok(dir.map(|d| OrderGiven {
-            dir: PathBuf::from(d),
+    /// 「前面幾格給使用者看的檔」那段要的：記過的產出資料夾與使用者改過哪幾份（`outputs::edited`）；沒記過回 `None`。
+    /// `wanted` 是這一格本來就要看前面的檔（看結果的格子、不收改檔的表）；不要的格子只在使用者改過檔時才給，
+    /// 讓重寫的 AI 拿得到他改過的那份。在不在、有沒有檔由工人看（`run.rs` 的 `before_ai`）。
+    fn given_for(&self, job: JobId, wanted: bool) -> Result<Option<OrderGiven>, String> {
+        let Some(dir) = self.reader.output_dir(job).map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let known = self.reader.output_files(job).map_err(|e| e.to_string())?;
+        let edited = outputs::edited(Path::new(&dir), &known);
+        if !wanted && edited.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(OrderGiven {
+            dir: PathBuf::from(dir),
             files: Vec::new(),
+            edited,
         }))
     }
 
@@ -4019,7 +4026,23 @@ impl<V: Services> Watcher<V> {
         gave: &Gave,
     ) -> Result<Option<i64>, String> {
         let out = self.output_dir(job, run)?;
-        outputs::place_files(staging, &out, to_user)?;
+        let known: Vec<PlacedFile> = (self.reader.output_files(job))
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|k| k.file)
+            .collect();
+        let files = outputs::place_files(staging, &out, to_user, &known)?;
+        // 先放檔再記帳：記不上這一輪算放不進去、下一輪重來，`target_for` 認得出上次放好的那份，不多出一份。
+        if !files.is_empty() {
+            let act = LedgerAct {
+                job,
+                run,
+                write: Ledger::OutputFiles { files },
+            };
+            self.handle
+                .ledger(act)
+                .map_err(|e| format!("放好的檔記不上：{e}"))?;
+        }
         if gave.mockups.is_empty() {
             return Ok(None);
         }

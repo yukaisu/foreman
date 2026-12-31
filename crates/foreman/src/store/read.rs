@@ -13,9 +13,10 @@ use super::schema;
 use super::snap::Snap;
 use super::wake;
 use super::{
-    AiNow, EffectRow, HistoryRow, ITEM_OUTCOMES, ItemRow, JobId, JobRow, Mark, Millis, PlanStops,
-    ProcId, Project, Read, Readable, ReportRow, RunRow, StoreError, TableMark, TableRow,
-    TableVersion, Unreadable, UpgradeRow, VERDICTS, WebState, WhichPlan, WillStop, You,
+    AiNow, EffectRow, HistoryRow, ITEM_OUTCOMES, ItemRow, JobId, JobRow, Mark, Millis, OutputFile,
+    PlacedFile, PlanStops, ProcId, Project, Read, Readable, ReportRow, RunRow, StoreError,
+    TableMark, TableRow, TableVersion, Unreadable, UpgradeRow, VERDICTS, WebState, WhichPlan,
+    WillStop, You,
 };
 use crate::web::files::encode;
 use foreman_core::check_run;
@@ -854,6 +855,29 @@ impl Reader {
     pub fn output_dir(&self, job: JobId) -> Result<Option<String>, StoreError> {
         let sql = "SELECT dir FROM outputs WHERE job_id = ?1";
         Ok(self.conn.query_row(sql, [job], |r| r.get(0)).optional()?)
+    }
+
+    /// 這件工作產出資料夾裡記過的每一份檔，照檔名排；帶放它的那次執行什麼時候開始（那一列不在是 0）。
+    pub fn output_files(&self, job: JobId) -> Result<Vec<OutputFile>, StoreError> {
+        let sql = "SELECT f.name, f.base, f.n, f.size, f.mtime_ns, f.run, coalesce(r.started_at, 0) \
+                   FROM output_files f LEFT JOIN runs r ON r.job_id = f.job_id AND r.run = f.run \
+                   WHERE f.job_id = ?1 ORDER BY f.name";
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([job], |r| {
+            let run: i64 = r.get(5)?;
+            Ok(OutputFile {
+                file: PlacedFile {
+                    name: r.get(0)?,
+                    base: r.get(1)?,
+                    n: r.get(2)?,
+                    size: r.get(3)?,
+                    mtime_ns: r.get(4)?,
+                },
+                run: u64::try_from(run).unwrap_or(0),
+                run_started_at: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// 這件工作最新一版示意圖：第幾版與那一版的圖（`mockups.images` 原文，`[{name, sha, w, h}]`）；沒有回 `None`。

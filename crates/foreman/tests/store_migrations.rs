@@ -32,8 +32,8 @@ use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, MarkAct, Move, NewChild,
-    NewJob, OpenChildren, Opened, Opening, PaceWrite, ProcId, Publish, QuestionWrite, Shelf,
-    StoreError, WaitOn, WaitWrite, Words,
+    NewJob, OpenChildren, Opened, Opening, PaceWrite, PlacedFile, ProcId, Publish, QuestionWrite,
+    Shelf, StoreError, WaitOn, WaitWrite, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -274,6 +274,10 @@ const PINNED: &[(&str, &str)] = &[
         "057_checkups",
         "f13b822ee69210642aa27c5618c5907eceba9aa940740967009e4d938a077ca9",
     ),
+    (
+        "058_output_files",
+        "d265cc1b3d060c1a48aac3216f7174705fdee639829390f19ce7ffd3954be0e5",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -398,6 +402,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (55, BUILT_V18),
     (56, BUILT_V18),
     (57, BUILT_V18),
+    (58, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1591,6 +1596,31 @@ fn build_sample(db: &Path) -> String {
         // 產出資料夾：巡查第一次放產出時記的那一筆。
         let write = Ledger::OutputDir {
             dir: "/work/out/2".to_string(),
+        };
+        h.ledger(LedgerAct {
+            job: 2,
+            run: 1,
+            write,
+        })
+        .unwrap();
+        // 產出資料夾裡放好的檔（第 58 版起）：使用者改過原名那份，AI 重交的另存成 -2。
+        let write = Ledger::OutputFiles {
+            files: vec![
+                PlacedFile {
+                    name: "回覆草稿.md".to_string(),
+                    base: "回覆草稿.md".to_string(),
+                    n: 1,
+                    size: 120,
+                    mtime_ns: 1_796_774_400_000_000_000,
+                },
+                PlacedFile {
+                    name: "回覆草稿-2.md".to_string(),
+                    base: "回覆草稿.md".to_string(),
+                    n: 2,
+                    size: 98,
+                    mtime_ns: 1_796_774_460_000_000_000,
+                },
+            ],
         };
         h.ledger(LedgerAct {
             job: 2,
