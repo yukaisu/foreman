@@ -134,20 +134,20 @@ fn each_hold_stops_again_on_its_own() {
 fn always_wait_comes_before_the_answer() {
     let t = table();
     let s = at(&t, "prog", broken());
+    let all = |n| Seen {
+        tools_changed: n > 2,
+        no_tests: n > 1,
+        done_once: true,
+        ..clear()
+    };
     for answer in [Answer::Again, Answer::Fixable, Answer::You] {
-        let tools = Seen {
-            tools_changed: true,
-            no_tests: true,
-            done_once: true,
-            ..clear()
-        };
-        assert_eq!(plan(&t, &s, answer, &tools), Plan::Wait(Hold::ToolsChanged));
-        let tests = Seen {
-            no_tests: true,
-            done_once: true,
-            ..clear()
-        };
-        assert_eq!(plan(&t, &s, answer, &tests), Plan::Wait(Hold::NoTests));
+        for (n, hold) in [
+            (3, Hold::ToolsChanged),
+            (2, Hold::NoTests),
+            (1, Hold::DoneOnce),
+        ] {
+            assert_eq!(plan(&t, &s, answer, &all(n)), Plan::Wait(hold));
+        }
     }
 }
 
