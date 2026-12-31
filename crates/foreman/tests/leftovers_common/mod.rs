@@ -369,6 +369,7 @@ impl T {
             leftovers: Some(list),
             chores_done: chores_done.to_vec(),
             chores_skipped: chores_skipped.to_vec(),
+            prevent: Some(Box::new(super::store_common::no_lesson())),
             ..Gave::default()
         };
         let act = Act::new(job, passed(run, None), Actor::Program);

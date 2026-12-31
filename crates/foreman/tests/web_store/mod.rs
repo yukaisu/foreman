@@ -725,9 +725,11 @@ impl World {
             children: None,
             report: Report::default(),
         };
+        // 交剩下的事那格也要答以後怎麼防，沒答資料檔不收。
         let gave = Gave {
             texts: vec![(kind.to_string(), body.to_string())],
             leftovers: Some(list),
+            prevent: Some(Box::new(super::store_common::no_lesson())),
             ..Gave::default()
         };
         let act = Act {
