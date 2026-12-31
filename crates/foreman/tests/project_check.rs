@@ -1224,3 +1224,26 @@ fn printed_commands_can_be_copied_as_they_are() {
     let (code, said) = copy(&text);
     assert!(code == 0 && said.contains("工作 1"), "{said}");
 }
+
+/// 排隊等過一陣子才輪到時，跑得完的照樣過：每一段的時限從輪到之後才算，排隊的時間不能把它吃掉、說成測試太慢。
+/// 第一段時限改回從排隊前算，這支會紅。
+#[test]
+fn a_wait_in_the_local_checks_line_does_not_eat_the_test_time() {
+    let script = says(
+        "sleep 4",
+        0,
+        r#"{"format":1,"total":1,"red":[],"skipped":[]}"#,
+    );
+    let (s, mut o) = opened("queue-then-run", &script);
+    let lock = s.dir.join("checks.lock");
+    o.checks_lock = Some(lock.clone());
+    let holder = lock_common::Holder::sleeping(&lock);
+    let t = std::thread::spawn(move || {
+        // 秒數證明沒發生：握著 3 秒再放，排隊的時間加腳本 4 秒會超過時限 6 秒，但腳本自己不會。
+        std::thread::sleep(Duration::from_secs(3));
+        drop(holder);
+    });
+    let found = go(&o, Duration::from_secs(6));
+    t.join().unwrap();
+    assert!(found.missing.is_empty(), "{found:?}");
+}

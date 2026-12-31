@@ -140,9 +140,10 @@ fn run_script(
     let (control, p) = (&ws.control, &ws.project);
     let git = git_dir(control);
     // 跟真的跑檢查一樣排本機檢查的位置；排到這一段的時限還沒輪到就不跑，說原因。
-    // 排隊的時間算進第一段的時限：這一格的總時限（tables/project-check.toml）才裝得下。
-    let first_until = Instant::now() + limit;
-    let Ok(turn) = take_turn(order, control, "查專案", Some(first_until)) else {
+    // 排隊最多等 `limit`；每一段的時限從輪到之後才算，「太多種就不再開始下一種」那道從排隊前算，這一格的總時限
+    // （tables/project-check.toml）才裝得下。
+    let queued_at = Instant::now();
+    let Ok(turn) = take_turn(order, control, "查專案", Some(queued_at + limit)) else {
         queue_late(found, limit);
         return Ok(());
     };
@@ -155,7 +156,7 @@ fn run_script(
     std::fs::write(git.join(PROBED), "")
         .map_err(|e| format!("寫不進 {}：{e}", git.join(PROBED).display()))?;
     mark("probe:marked")?;
-    let ran = run_all(&mut runner, control, p, (limit, first_until), found, mark);
+    let ran = run_all(&mut runner, control, p, (limit, queued_at), found, mark);
     // 不管跑成什麼樣都先收光：之後的核對與比對才作數。
     runner.shut()?;
     ran?;
@@ -183,7 +184,7 @@ fn run_all(
     runner: &mut Runner,
     control: &Path,
     p: &Project,
-    (limit, first_until): (Duration, Instant),
+    (limit, queued_at): (Duration, Instant),
     found: &mut Found,
     mark: Mark,
 ) -> Result<(), String> {
@@ -212,8 +213,7 @@ fn run_all(
         )
     };
 
-    // 第一段的時限從排隊之前算（`first_until`），排隊等的時間也算在裡面。
-    let (got, late) = go(runner, &[], first_until)?;
+    let (got, late) = go(runner, &[], began + limit)?;
     if let Some(why) = full_problem(&[], &got, late, "測試", limit) {
         found.missing.push(why);
         found.unchecked.extend(left(0, "全部跑一次還沒過"));
@@ -233,7 +233,8 @@ fn run_all(
         for (i, kind) in kinds.iter().enumerate() {
             // 這一格的時限（tables/project-check.toml）要裝得下還沒開始的這一次與最後那一趟：太多種又都慢時自己停下說原因，
             // 不等巡查判逾時（那樣專案一直停在「還沒查」）。
-            if began.elapsed() > limit * 3 {
+            // 從排隊前算：排隊等的時間也占這一格的總時限。
+            if queued_at.elapsed() > limit * 3 {
                 (found.missing).push(
                     "登記的種類太多，一種一種跑查不完：把幾種併成一種再登記（--pick）".to_string(),
                 );
