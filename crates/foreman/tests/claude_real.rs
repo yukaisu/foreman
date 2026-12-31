@@ -2052,6 +2052,7 @@ fn checkup_exam() {
     std::fs::create_dir_all(&packs).unwrap();
     let text = std::fs::read_to_string(&list).unwrap();
     let all: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+    assert!(!all.is_empty(), "考題是空的：{}", list.display());
     let temp = temp_dir("claude-real-exam");
     let one = |q: &serde_json::Value| {
         let (job, run) = (q["job"].as_i64().unwrap(), q["run"].as_u64().unwrap());
@@ -2082,6 +2083,12 @@ fn checkup_exam() {
             println!("{name} 補考：{:?}", finish.ai_error);
             (finish, lines, seconds) = ask("-again");
         }
+        // 補考還是斷線、撞額度：算沒考完，不能記成它答不出來。
+        assert!(
+            finish.ai_error.is_none(),
+            "{name} 補考還是失敗：{:?}",
+            finish.ai_error
+        );
         let usd: f64 = lines
             .iter()
             .filter_map(|l| l["total_cost_usd"].as_f64())
