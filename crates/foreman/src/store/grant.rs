@@ -542,6 +542,11 @@ pub(super) fn pass_one(
     only: Option<GrantWhat>,
 ) -> Result<Option<(Applied, usize)>, StoreError> {
     let row = load(tx, job)?;
+    // 拿到編輯器改、還沒交還：照勾也不過（回沒過，不回錯：不然勾也存不進去）。交還、不改了先關列才叫這裡。
+    // 拿掉 tests/code_loan.rs「停在合併時打勾還停在那關」會紅。
+    if super::loan::lent(tx, job)? {
+        return Ok(None);
+    }
     // 先看停在哪：大多數寫入不是停在關卡，不必解凍整張表。
     let state = match parse_state(&row) {
         Ok(s) => s,
@@ -1110,7 +1115,18 @@ pub(in crate::store) fn code_reviewed(
     let reviews = reviews_code(table);
     let changed = last_passed(conn, job, &changes)?;
     let reviewed = last_passed(conn, job, &reviews)?;
-    let fresh = matches!((changed, reviewed), (Some(c), Some(r)) if c < r);
+    // 使用者在編輯器改完交還，等於又改過一次：交還那筆歷史（第幾筆）與當時最大的執行編號，都要早於審的那次才算新。
+    let handed_seq: Option<i64> = conn.query_row(
+        "SELECT max(seq) FROM history WHERE job_id = ?1 AND json_extract(note, '$.kind') = 'handed_back'",
+        [job],
+        |r| r.get(0),
+    )?;
+    let handed_run = (super::loan::all(conn, job)?.iter().rev())
+        .find(|l| l.how == Some(super::loan::LoanEnd::HandedBack))
+        .and_then(|l| l.handed_run)
+        .and_then(|h| i64::try_from(h).ok());
+    let fresh = matches!((changed, reviewed), (Some(c), Some(r)) if c < r)
+        && reviewed.is_some_and(|r| handed_seq.is_none_or(|h| h < r));
     // 不過的那次在歷史裡是退回或停下，不帶執行編號，所以從 `runs` 數；同一件的執行編號只會變大，比編號就是比先後。
     let mut stmt = conn.prepare(
         "SELECT step, run, result = 'passed' FROM runs \
@@ -1127,7 +1143,9 @@ pub(in crate::store) fn code_reviewed(
         fresh,
         times: u32::try_from(returned.len()).unwrap_or(u32::MAX),
         last: last.map(|(_, _, passed)| *passed),
-        stale: changed.zip(last).is_some_and(|(c, r)| c.1 > r.1),
+        stale: last.is_some_and(|r| {
+            changed.is_some_and(|c| c.1 > r.1) || handed_run.is_some_and(|h| h >= r.1)
+        }),
         reviews,
     })
 }

@@ -1302,6 +1302,11 @@ impl Reader {
         Ok(rows)
     }
 
+    /// 這件每一次拿到編輯器改的紀錄，照第幾次排（`apply/loan.rs`）：派工前看最近一次交還，派工單列每次交還說的話。
+    pub fn loans(&self, job: JobId) -> Result<Vec<super::Loan>, StoreError> {
+        super::apply::loan::all(&self.conn, job)
+    }
+
     /// 別件工作從 `from` 到 `to` 之間結束、沒過或沒做完的執行，照結束的先後。
     pub fn stopped_beside(
         &self,

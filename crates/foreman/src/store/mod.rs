@@ -49,6 +49,7 @@ pub use apply::lead_add::{
 pub use apply::lead_waits::{CHANGE_EACH, CHANGE_FIELDS, CHANGE_KIND};
 /// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
 pub use apply::leftovers::{PUT_BACK, SMALL_FIX, skip_kind, unstopped};
+pub use apply::loan::{Loan, LoanDone, LoanEnd, LoanRefusal, LoanWrite};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
     EDITOR as LOOK_EDITOR, Look, Mark, Off, PlanStops, REVIEW as LOOK_REVIEW, WhichPlan, WillStop,
@@ -2380,6 +2381,12 @@ pub enum StoreError {
         what: RearrangeWhat,
         why: String,
     },
+    /// 這件拿到編輯器改、還沒交還（`store/loan.rs`）：foreman 不派 AI 動它，〔開始〕、核准、退回、重試、換步驟表、設等待都不收。
+    /// `taken_at` 是拿走的時間。這次確定沒寫。
+    Lent {
+        job: JobId,
+        taken_at: Millis,
+    },
     /// 不能這樣放著等（日期已過、互相等、那件已經放棄）。`why` 是原因。這次確定沒寫。
     WaitRefused {
         job: JobId,
@@ -2661,6 +2668,11 @@ impl fmt::Display for StoreError {
             StoreError::WaitRefused { job, why } => {
                 write!(f, "工作 {job} 不能這樣等：{why}；什麼都沒改")
             }
+            StoreError::Lent { job, taken_at } => write!(
+                f,
+                "工作 {job} {} 拿到編輯器改，還沒交還。到編輯器說「交還」或「不改了」；什麼都沒改",
+                crate::taipei::day_clock(*taken_at)
+            ),
             StoreError::LookRefused { job, why } => {
                 write!(f, "工作 {job} 不能這樣標：{why}；什麼都沒改")
             }
