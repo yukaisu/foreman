@@ -14,11 +14,12 @@ use super::apply::sha256;
 use super::codes::{Code, parse};
 use super::read::Reader;
 use super::sorted::{UNSURE, after_start, his};
-use super::{JobId, Millis};
+use super::{JobId, Millis, Readable, StoreError};
 use crate::cmd_board::read::still_open;
 use crate::typed::{Message, Scene, What};
-use foreman_core::needs_you::GateKind;
-use rusqlite::Connection;
+use foreman_core::decide::{Note, Status, Why};
+use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value;
 use std::path::Path;
 
@@ -320,30 +321,121 @@ fn in_command(command: &str) -> impl Iterator<Item = Named> {
 }
 
 impl Reader {
-    /// 有這件、而且還沒結束：資料檔與舊看板（`board`，沒給就不查）有一邊是就算。
-    /// 查的時候出錯當成還沒結束：多問使用者一次，不會按錯件。
+    /// 有這件、而且還沒結束。資料檔有這件就看它；沒有的編號再查舊看板（`board`）。
+    /// 不知道舊看板在哪（`None`）時，資料檔沒有的編號一律當成還沒結束的別件；查的時候出錯也是：多問使用者一次，不會按錯件。
     pub fn still_open(&self, named: Named, board: Option<&Path>) -> bool {
-        let here = open_here(self.conn(), named).unwrap_or(true);
-        let there =
-            |(letter, num): Code| board.is_some_and(|b| still_open(b, &format!("{letter}{num}")));
-        here || matches!(named, Named::Code(c) if there(c))
+        match (open_here(self.conn(), named), named) {
+            (Ok(Some(true)) | Err(_), _) => true,
+            (Ok(_), Named::Id(_)) => false,
+            (Ok(here), Named::Code((letter, num))) => match board {
+                Some(b) => still_open(b, &format!("{letter}{num}")),
+                None => here.is_none(),
+            },
+        }
     }
 }
 
-fn open_here(conn: &Connection, named: Named) -> rusqlite::Result<bool> {
-    // 狀態讀不出來的當成還沒結束。
+/// 資料檔有沒有這件、還沒結束沒有：沒有是 `None`。狀態讀不出來的當成還沒結束。
+fn open_here(conn: &Connection, named: Named) -> rusqlite::Result<Option<bool>> {
     let open = "coalesce(status, '') NOT IN ('done', 'cancelled') AND place <> 'dropped'";
-    match named {
+    let found = match named {
         Named::Id(id) => {
-            let sql = format!("SELECT EXISTS (SELECT 1 FROM jobs WHERE id = ?1 AND {open})");
+            let sql = format!("SELECT {open} FROM jobs WHERE id = ?1");
             conn.query_row(&sql, [id], |r| r.get(0))
         }
         Named::Code((letter, num)) => {
             let sql = format!(
-                "SELECT EXISTS (SELECT 1 FROM job_codes c JOIN jobs ON jobs.id = c.job_id \
-                 WHERE c.letter = ?1 AND c.num = ?2 AND {open})"
+                "SELECT {open} FROM job_codes c JOIN jobs ON jobs.id = c.job_id \
+                 WHERE c.letter = ?1 AND c.num = ?2"
             );
             conn.query_row(&sql, (letter.to_string(), num), |r| r.get(0))
         }
+    };
+    found.optional()
+}
+
+/// 停在哪一種關卡；沒停在關卡、讀不出步驟表、沒標種類是 `None`。名單（`button`）照這個認。
+pub fn gate_of(r: &Readable) -> Option<GateKind> {
+    let Status::WaitingYou {
+        step,
+        why: Why::Gate,
+        ..
+    } = r.row.job.status
+    else {
+        return None;
+    };
+    match gate_ask(ask_at(r.table.as_ref()?, step)) {
+        GateAsk::Kind(kind) => Some(kind),
+        _ => None,
+    }
+}
+
+/// 他那則要存進歷史的字：拿掉編輯器塞的標記、整則。
+pub fn quoted(m: &Message) -> String {
+    his(&m.text)
+}
+
+/// 核對過的那一下要在多久之內按下去：核對與按下去是同一個要求裡接著做的，久了就是別的路拿舊的一列來用。
+pub const FRESH_MS: Millis = 60_000;
+
+/// 核對過的那一下（`Handle::spoken`）：按哪件的哪一顆、他的哪一則。
+#[derive(Debug, Clone)]
+pub struct SpokenWrite {
+    pub job: JobId,
+    pub action: String,
+    /// 那則在對話紀錄裡的編號（`Message::id`）。
+    pub said_id: String,
+    /// 他打的整則，拿掉編輯器塞的標記（`his`）。
+    pub said: String,
+    /// 他按下送出的時間（`Scene::at`）。
+    pub said_at: Millis,
+}
+
+pub(super) fn write_spoken(
+    conn: &Connection,
+    now: Millis,
+    w: &SpokenWrite,
+) -> Result<i64, StoreError> {
+    conn.execute(
+        "INSERT INTO spoken (job_id, action, said_id, said, said_at, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![w.job, w.action, w.said_id, w.said, w.said_at, now],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// 寫入那一筆替他按時叫（`apply.rs` 的 `write`）：那一列要在、沒用過、是這件、`FRESH_MS` 內記的。
+/// 過了就同一筆記成用掉，回要排在歷史最前面的那筆；不過回 `SpokenRefused`，整筆不寫。
+pub(super) fn take(tx: &Transaction, now: Millis, job: JobId, id: i64) -> Result<Note, StoreError> {
+    let sql = "SELECT job_id, said, said_at, at, used_at FROM spoken WHERE id = ?1";
+    type Row = (JobId, String, Millis, Millis, Option<Millis>);
+    let row: Option<Row> = tx.query_row(sql, [id], |r| Row::try_from(r)).optional()?;
+    let no = |why: &str| StoreError::SpokenRefused {
+        job,
+        why: why.to_string(),
+    };
+    let (of, said, said_at, at, used) = row.ok_or_else(|| no("沒有核對過使用者那句話"))?;
+    if of != job {
+        return Err(no("核對過的那句話是別件的"));
+    }
+    if used.is_some() {
+        return Err(no(No::Used.why()));
+    }
+    if now - at > FRESH_MS {
+        return Err(no("核對完太久了，重送一次"));
+    }
+    tx.execute(
+        "UPDATE spoken SET used_at = ?2 WHERE id = ?1",
+        params![id, now],
+    )?;
+    Ok(Note::PressedForYou { said, said_at })
+}
+
+impl Reader {
+    /// 用掉過的：（他的哪一則, 用在哪件）。記了沒按成的不算。
+    pub fn spoken_used(&self) -> Result<Vec<(String, JobId)>, StoreError> {
+        let sql = "SELECT said_id, job_id FROM spoken WHERE used_at IS NOT NULL";
+        let mut stmt = self.conn().prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 }

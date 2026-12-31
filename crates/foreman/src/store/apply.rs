@@ -484,8 +484,11 @@ fn unseen_start(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, Store
     let Event::Approve { run } = act.event else {
         return Ok(false);
     };
+    // 替使用者按的也不收：小修的〔開始〕還不能代按（`spoken::BUTTONS` 是第一道）。
+    // 拿掉 tests/spoken_press.rs「小修的〔開始〕」會紅。
     if let Some(Check::Texts(seen)) = &act.check
         && (seen.iter()).any(|(kind, sha)| kind == "direction" && sha.is_some())
+        && !matches!(act.actor, Actor::Spoken { .. })
     {
         return Ok(false);
     }
@@ -1521,6 +1524,11 @@ fn write(
     actor: Actor,
     mut c: Change,
 ) -> Result<Option<(i64, Place, bool)>, StoreError> {
+    // 替使用者按的：核對過他那句話的那一列要在、沒用過、是這件、剛記的，同一筆用掉、歷史寫原話。
+    // 走到這裡的每一種寫入都經過，之後多一個入口也擋得到。拿掉 tests/spoken_press.rs 會紅。
+    if let Actor::Spoken { id, .. } = actor {
+        c.notes.insert(0, super::spoken::take(tx, now, job, id)?);
+    }
     if c.state
         .as_ref()
         .is_some_and(|j| matches!(j.status, Status::Cancelled))

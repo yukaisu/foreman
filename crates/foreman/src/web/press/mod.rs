@@ -259,7 +259,7 @@ fn press(
         Err(why) => return Err(refuse(why)),
     };
     let check = checked(row, &seen, &all["check"]).ok_or_else(|| reply::stale(Some(current)))?;
-    let actor = Actor::Web { seen: version };
+    let actor = h.actor(version);
     let input = &all["input"];
     // 卡上列的最後一句是哪一句。沒帶、不是整數就當沒帶：會合進去的那一下由寫入那筆擋（`store/apply.rs` 的 `words_left`）。
     let words_seen = all["check"]["said"].as_i64();

@@ -29,9 +29,11 @@
 //! - 搬寫入日誌（WAL 檔裡的新頁抄回主檔）：交給旁邊的 `Mover`，滿 1,000 頁才搬，寫入的這條不自己搬
 //!   （搬的時候要等磁碟，在這條做會讓那一輪卡住）。`Mover` 另開一條可寫連線，但只搬頁、不寫資料。
 
+use super::Actor;
 use super::codes::Numbering;
 use super::schema;
 use super::sorted::{self, SortDone, SortWrite};
+use super::spoken::SpokenWrite;
 use super::talks::{self, TalkWrite};
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
@@ -136,6 +138,7 @@ enum Request {
     JobTalk(TalkWrite, SyncSender<Result<i64, StoreError>>),
     /// 記下哪一版結論給使用者看過了（規則在 `conclusion.rs`）。
     ConclusionSeen(SeenWrite, SyncSender<Result<i64, StoreError>>),
+    Spoken(SpokenWrite, SyncSender<Result<i64, StoreError>>),
     SortSaid(Box<SortWrite>, SyncSender<Result<SortDone, StoreError>>),
     /// 交代談定的事去了哪裡（規則在 `settled.rs`）。
     SettledTo(
@@ -175,6 +178,8 @@ enum Request {
     MarkDone(EffectId, SyncSender<Result<(), StoreError>>),
     /// 打開發號，參數是舊看板的資料夾（規則在 `codes.rs`）。只有常駐的 `foreman run` 送。
     NumberJobs(Option<PathBuf>, SyncSender<Result<(), StoreError>>),
+    /// 發號用的舊看板資料夾（`number_jobs` 給的）；沒打開發號是 `None`。
+    Board(SyncSender<Result<Option<PathBuf>, StoreError>>),
     Subscribe(Sender<Changed>),
     /// 等到這個要求之前寫的都真的進磁碟（巡查每輪列完要做的事之後送）。
     Flush(SyncSender<Result<(), StoreError>>),
@@ -245,6 +250,8 @@ pub struct Handle {
     tx: Sender<Request>,
     spent: Arc<Spent>,
     stopped: StopReason,
+    /// 替使用者按的那一份複本才有：核對過他那句話記下的那一列（`for_spoken`）。
+    spoken: Option<i64>,
 }
 
 /// 寫入那支因為等磁碟或搬日誌出錯而停下時，停下的原因（所有 `Handle` 共用）。之後的要求只會拿到 `Closed`，
@@ -431,6 +438,7 @@ impl Writer {
             tx: self.tx.clone(),
             spent: Arc::clone(&self.spent),
             stopped: Arc::clone(&self.stopped),
+            spoken: None,
         }
     }
 }
@@ -445,6 +453,27 @@ impl Drop for Writer {
 }
 
 impl Handle {
+    /// 替使用者按這一下用的複本：用它送的按鈕記成 `Actor::Spoken`。用完就丟，別的寫入照舊用原本那支。
+    pub fn for_spoken(&self, id: i64) -> Handle {
+        Handle {
+            spoken: Some(id),
+            ..self.clone()
+        }
+    }
+
+    /// 按鈕送出時記成誰：替使用者按的那份複本是 `Spoken`，其他是網頁。
+    pub fn actor(&self, seen: i64) -> Actor {
+        match self.spoken {
+            Some(id) => Actor::Spoken { seen, id },
+            None => Actor::Web { seen },
+        }
+    }
+
+    /// 記下核對過的那一下，回那一列的編號；按下去那筆寫入才用掉它（`spoken::take`）。不發通知：工作沒有變。
+    pub fn spoken(&self, w: SpokenWrite) -> Result<i64, StoreError> {
+        self.ask(|reply| Request::Spoken(w, reply))
+    }
+
     /// 開一件工作。`Opening::Undecided` 停在「等開始」、去處還沒決定；`Opening::StartNow` 去處本週、
     /// 算按過開始，同一筆寫入裡就開始走。回新工作的編號。
     pub fn open_job(&self, new: NewJob) -> Result<JobId, StoreError> {
@@ -780,6 +809,11 @@ impl Handle {
         self.ask(|reply| Request::NumberJobs(board, reply))
     }
 
+    /// 發號用的舊看板資料夾；沒打開發號是 `None`。替使用者按時拿它查別件結束了沒（`inbox/spoken.rs`）。
+    pub fn board(&self) -> Result<Option<PathBuf>, StoreError> {
+        self.ask(Request::Board)
+    }
+
     /// 之後每次寫成功都收到一則通知。
     pub fn subscribe(&self) -> Result<Receiver<Changed>, StoreError> {
         let (tx, rx) = mpsc::channel();
@@ -936,6 +970,10 @@ fn serve(
             Request::ConclusionSeen(w, reply) => {
                 let result = apply::conclusion::write_seen(&mut conn, clock(), &w);
                 out.answer(&mut conn, reply, result, |v| vec![job_changed(w.job, *v)]);
+            }
+            Request::Spoken(w, reply) => {
+                let result = super::spoken::write_spoken(&conn, clock(), &w);
+                out.answer(&mut conn, reply, result, |_| Vec::new());
             }
             Request::SortSaid(w, reply) => {
                 let result = sorted::write_sorted(&mut conn, clock(), &w);
@@ -1149,6 +1187,9 @@ fn serve(
             Request::NumberJobs(board, reply) => {
                 *out.codes = Some(Numbering::new(board));
                 out.answer(&mut conn, reply, Ok(()), |()| Vec::new());
+            }
+            Request::Board(reply) => {
+                let _ = reply.send(Ok(out.codes.as_ref().and_then(Numbering::board)));
             }
             Request::Subscribe(tx) => subscribers.push(tx),
             Request::Flush(reply) => {
@@ -1481,6 +1522,7 @@ impl Request {
             Request::Block(..)
             | Request::JobTalk(..)
             | Request::ConclusionSeen(..)
+            | Request::Spoken(..)
             | Request::SortSaid(..)
             | Request::SettledTo(..)
             | Request::DropChore(..)
@@ -1519,6 +1561,7 @@ impl Request {
             | Request::Ledger(..)
             | Request::LedgerMany(..)
             | Request::NumberJobs(..)
+            | Request::Board(..)
             | Request::Subscribe(..)
             | Request::Flush(..)
             | Request::FlushSoon
@@ -1548,6 +1591,7 @@ impl Request {
             | Request::Block(..)
             | Request::JobTalk(..)
             | Request::ConclusionSeen(..)
+            | Request::Spoken(..)
             | Request::SortSaid(..)
             | Request::SettledTo(..)
             | Request::Leftover(..)
@@ -1581,6 +1625,7 @@ impl Request {
             | Request::NumberJobs(..)
             | Request::Tidy(..) => true,
             Request::Subscribe(..)
+            | Request::Board(..)
             | Request::Flush(..)
             | Request::FlushSoon
             | Request::Shutdown => false,

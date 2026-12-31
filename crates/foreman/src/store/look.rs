@@ -190,7 +190,9 @@ fn refuse<T>(act: &LookAct, why: &str) -> Result<T, StoreError> {
             job: act.job,
             why: why.to_string(),
         },
-        Actor::Web { .. } | Actor::Program => StoreError::Refused(Refusal::NotNow),
+        Actor::Web { .. } | Actor::Spoken { .. } | Actor::Program => {
+            StoreError::Refused(Refusal::NotNow)
+        }
     })
 }
 

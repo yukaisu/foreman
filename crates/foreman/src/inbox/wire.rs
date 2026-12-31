@@ -89,7 +89,7 @@ use std::collections::BTreeMap;
 /// 44：`ProblemCode` 多 `HandbookMark`（步驟表格式 18）。
 /// 45：多了登記主線的要求（回 `MainlineDone`），`StoreError` 多 `NoMainline`、`MainlineRefused`。
 /// 46：多了交代談定的事去了哪裡的要求（`SettledTo`，回 `SettledDone`）。
-pub const FORMAT: u32 = 46;
+pub const FORMAT: u32 = 47;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -300,6 +300,19 @@ pub enum Ask {
     },
     /// 登記一條主線：不動工作，沒有版本號可比。
     SetMainline(MainlineSet),
+    /// 使用者在編輯器親口說了，替他按一顆（`job press`）。在哪段對話裡、是不是他開著的分頁不寫在要求裡，
+    /// 由收的一方從連進來那支程式的環境認；版本號也由收的一方讀，核准靠票對得上現在這一版。
+    Press(PressAsk),
+}
+
+/// 替使用者按的那一下：哪件、哪一顆、他打的整則、AI 看過內容時拿到的票（核准才要）、AI 補充的退回原因。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PressAsk {
+    pub job: JobId,
+    pub action: String,
+    pub said: String,
+    pub ticket: Option<String>,
+    pub note: Option<String>,
 }
 
 impl Ask {
@@ -337,6 +350,7 @@ impl Ask {
             | Ask::Sorted { job, .. }
             | Ask::SettledTo { job, .. }
             | Ask::UndoUpgrade { job, .. }
+            | Ask::Press(PressAsk { job, .. })
             | Ask::SetCriteria { job, .. } => Some(*job),
             Ask::PickUpgrade { upgrade, .. } => Some(*upgrade),
         }
@@ -395,6 +409,7 @@ impl Ask {
             Ask::SmallDrop { .. } => "拿掉小事清單的一件",
             Ask::AutoStartOff { .. } => "改回要等你按〔開始〕",
             Ask::SetMainline(_) => "登記主線",
+            Ask::Press(_) => "替你按",
         }
     }
 
@@ -442,6 +457,7 @@ impl Ask {
             | Ask::UndoUpgrade { .. }
             | Ask::WebPair => is(Kind::Authority),
             Ask::WebPairStage => is(Kind::StagePair),
+            Ask::Press(_) => is(Kind::Spoken),
             Ask::SetCriteria { job, .. } => Column::Criteria(*job),
         }
     }

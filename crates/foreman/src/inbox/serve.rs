@@ -250,7 +250,12 @@ fn serve_one(
     let Some(peer) = admitted(&stream, &what, kind_of(&req.ask, db)) else {
         return;
     };
-    let (said, line) = match to_store(req.ask, h, pairing, stage, &peer) {
+    // 替使用者按：要讀那段對話、走網頁按鈕那條路，不經 `to_store`。
+    let answer = match req.ask {
+        Ask::Press(ask) => press(db, h, gate, &peer, &ask).map(|v| Answer::Pressed(ask.job, v)),
+        ask => to_store(ask, h, pairing, stage, &peer),
+    };
+    let (said, line) = match answer {
         Ok(Answer::Opened(id)) => (format!("開好了工作 {id}"), wire::line(&Reply::Ok(id))),
         Ok(Answer::Applied(a)) => (
             format!("照做了（第 {} 版）", a.version),
@@ -302,6 +307,10 @@ fn serve_one(
         Ok(Answer::Conclusion(job, n)) => (
             format!("照做了（工作 {job} 第 {n} 版結論）"),
             wire::line(&Reply::Ok(())),
+        ),
+        Ok(Answer::Pressed(job, v)) => (
+            format!("替你按了（工作 {job} 第 {v} 版）"),
+            wire::line(&Reply::Ok(v)),
         ),
         Ok(Answer::Sorted(job, d)) => (
             format!("照做了（工作 {job} 還在談 {} 件）", d.talking),
@@ -488,6 +497,25 @@ enum Answer {
     ChoreDropped(ChoreDropped),
     /// 放開的帳號、它原本有沒有停著。
     Released(String, bool),
+    /// 替你按的那件、按完第幾版。
+    Pressed(JobId, i64),
+}
+
+/// 替你按（`inbox/spoken.rs`）：在哪段對話、像不像背景、舊看板在哪都由這一側認，不信要求裡寫的。
+fn press(
+    db: &Path,
+    h: &Handle,
+    gate: &Gate,
+    peer: &Peer,
+    ask: &wire::PressAsk,
+) -> Result<i64, StoreError> {
+    let board = h.board()?;
+    let from = super::spoken::From {
+        talk: peer.talk.as_deref(),
+        background: peer.background,
+        board: board.as_deref(),
+    };
+    super::spoken::press(db, h, gate, &from, ask, crate::cmd_job::now())
 }
 
 /// 通道的要求轉成寫入的唯一一處。身分一律寫成指令：通道的格式裡沒有「是誰」，由這裡填。
@@ -566,6 +594,8 @@ fn to_store(
         Ask::SmallDrop { chore, why } => {
             return (h.drop_chore(ChoreDrop { chore, why, editor })).map(Answer::ChoreDropped);
         }
+        // 在 `serve_one` 就分出去了（`press`）。
+        Ask::Press(_) => return Err(StoreError::Inbox("替你按沒有接到這裡".to_string())),
         Ask::WebPair => return pairing.issue(h).map(Answer::Code),
         // 指令那一側因為資料檔帶記號而沒查「是不是人」：通道可能被接到別支控制程式（捷徑、換路徑），
         // 所以由給碼的這一端再看自己的資料檔，不帶記號就不給。拿掉這道 tests/web_pair.rs 會紅。

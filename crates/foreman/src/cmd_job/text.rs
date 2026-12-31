@@ -828,6 +828,10 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         Note::ByEditor { step } => {
             format!("{} 由編輯器裡的 AI 代按", steps.name(*step))
         }
+        Note::PressedForYou { said, said_at } => format!(
+            "由編輯器裡的 AI 代按，你 {} 說「{said}」",
+            crate::taipei::day_clock(*said_at)
+        ),
         Note::EditorPicked { step, picks } => {
             let list: Vec<String> = picks
                 .iter()
