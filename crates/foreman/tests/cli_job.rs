@@ -3224,8 +3224,11 @@ fn a_mainline_is_not_registered_by_mistake_or_by_a_job() {
         (&["兩\n行"], "主線的名字 只能寫成一行"),
         (&["工具線", "--project"], "--project 後面要接內容"),
         (&["工具線", "--stream", "x"], "mainline 不收 --stream"),
-        (&["工具線", "多的"], "mainline 只收 list 與 set"),
-        (&[], "mainline 只收 list 與 set"),
+        (
+            &["工具線", "多的"],
+            "mainline 只收 list、settled <主線> 與 set",
+        ),
+        (&[], "mainline 只收 list、settled <主線> 與 set"),
     ] {
         let o = set("person", args);
         assert_eq!(o.code, Some(2), "{args:?}：{}", o.out);
