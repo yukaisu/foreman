@@ -6,7 +6,7 @@
 //! - 內容：`snapshot` 出來的內容編號與量的時候拿哪一版當起點（`from`）；起點一起存、第二段照它量
 //!   （「被 `.gitignore` 略過卻進了版控」的檔，起點不同會算出不同編號）。沒有控制程式那份時改成整個資料夾往裡走一遍。
 //! - 帶不走的檔：太大的、特殊檔記名字、大小、修改時間；裡面另開的 git repo 往裡走一遍。
-//! - git 的樣子：`.git/HEAD`、`refs/heads/*`、`refs/stash`（散的與 `packed-refs` 合起來）、`.git/logs/HEAD` 的長度與雜湊、
+//! - git 的樣子：`.git/HEAD`、`refs/heads/*`、`refs/notes/*`、`refs/stash`（散的與 `packed-refs` 合起來）、`.git/logs/HEAD` 的長度與雜湊、
 //!   `.git/worktrees/` 底下每一個的 `HEAD`。只讀 `.git` 裡的檔，不在 AI 那份下 git 指令。標籤、`refs/foreman/*`、`refs/remotes/*` 不比：
 //!   平常的 `git fetch` 就會動它們，在這份做新提交一定會動到前面幾樣。
 //!
@@ -17,6 +17,7 @@ use crate::workspace::{Snap, Stuck, git_dir, snapshot};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -72,12 +73,14 @@ pub struct Content {
     pub from: String,
 }
 
-/// 往裡走一遍：檔數、總大小、最晚的修改時間（奈秒）。只看檔與捷徑本身，不看資料夾的時間，不跟捷徑走。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// 往裡走一遍：檔數、總大小、最晚的修改時間（奈秒），加上每個檔的（路徑, 大小, 修改時間）排好後的雜湊。
+/// 只看檔與捷徑本身，不看資料夾的時間，不跟捷徑走。前三樣認不出改檔名、刪一個再放一個同大小的，所以另記清單的雜湊。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Walk {
     pub files: u64,
     pub bytes: u64,
     pub newest: i128,
+    pub list: String,
 }
 
 /// 帶不走的檔。
@@ -280,6 +283,7 @@ fn mtime(m: &std::fs::Metadata) -> i128 {
 /// 往裡走一遍（見 `Walk`）。略過另開的 repo 自己的 `.git/index`：只下 `git status` 就會變。打不開的資料夾回錯。
 pub fn walk(dir: &Path) -> Result<Walk, String> {
     let mut w = Walk::default();
+    let mut list: Vec<(Vec<u8>, u64, i128)> = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
         let entries = std::fs::read_dir(&d).map_err(|e| format!("打不開 {}：{e}", d.display()))?;
@@ -298,8 +302,19 @@ pub fn walk(dir: &Path) -> Result<Walk, String> {
             w.files += 1;
             w.bytes = w.bytes.saturating_add(m.len());
             w.newest = w.newest.max(mtime(&m));
+            let rel = path.strip_prefix(dir).unwrap_or(&path);
+            list.push((rel.as_os_str().as_bytes().to_vec(), m.len(), mtime(&m)));
         }
     }
+    list.sort();
+    let mut all = Vec::new();
+    for (rel, bytes, at) in &list {
+        all.extend_from_slice(rel);
+        all.push(0);
+        all.extend_from_slice(&bytes.to_le_bytes());
+        all.extend_from_slice(&at.to_le_bytes());
+    }
+    w.list = hash(&all);
     Ok(w)
 }
 
@@ -333,6 +348,7 @@ pub fn git_look(dir: &Path) -> Result<Option<GitLook>, String> {
         }
     }
     loose_refs(&git, "refs/heads", &mut refs)?;
+    loose_refs(&git, "refs/notes", &mut refs)?;
     if let Some(stash) = read(&git.join("refs/stash"))? {
         refs.insert("refs/stash".to_string(), text(Some(stash)));
     }
@@ -358,10 +374,10 @@ pub fn git_look(dir: &Path) -> Result<Option<GitLook>, String> {
 }
 
 fn kept_ref(name: &str) -> bool {
-    name.starts_with("refs/heads/") || name == "refs/stash"
+    name.starts_with("refs/heads/") || name.starts_with("refs/notes/") || name == "refs/stash"
 }
 
-/// `refs/heads` 底下散的記號（不跟捷徑走）。
+/// `refs/heads`、`refs/notes` 底下散的記號（不跟捷徑走）。
 fn loose_refs(git: &Path, under: &str, refs: &mut BTreeMap<String, String>) -> Result<(), String> {
     let mut todo = vec![under.to_string()];
     while let Some(rel) = todo.pop() {
@@ -440,9 +456,11 @@ pub fn differ(control: &Path, was: &Shape, now: &Shape) -> Vec<String> {
         match (was.copy(name), now.copy(name)) {
             (Some(a), Some(b)) if a == b => {}
             (Some(a), Some(b)) if a.here && !b.here => out.push(format!("{label}不見了")),
-            (Some(a), Some(b)) if !a.here && b.here => out.push(format!("多了{label}")),
+            (Some(a), Some(b)) if !a.here && b.here => {
+                out.push(format!("多了{}", label.trim_end()))
+            }
             (Some(a), Some(b)) => out.push(format!("{label}{}", one_differ(control, a, b))),
-            (None, Some(b)) if b.here => out.push(format!("多了{label}")),
+            (None, Some(b)) if b.here => out.push(format!("多了{}", label.trim_end())),
             (Some(a), None) if a.here => out.push(format!("{label}不見了")),
             _ => {}
         }
@@ -457,6 +475,7 @@ fn label(name: &str) -> String {
     match name {
         AI => "AI 那份".to_string(),
         CONTROL => "foreman 那份".to_string(),
+        // 後面接中文時隔開名字；「多了…」後面直接接逗號，那兩處去掉尾巴的空格。
         other => format!("舊份 {other} "),
     }
 }
@@ -470,11 +489,11 @@ fn one_differ(control: &Path, a: &Copy, b: &Copy) -> String {
         }
         _ => {}
     }
-    if let (Some(x), Some(y)) = (a.walk, b.walk)
+    if let (Some(x), Some(y)) = (&a.walk, &b.walk)
         && x != y
     {
         said.push(if x.files == y.files {
-            "有檔改過".to_string()
+            "有檔改過或改了名".to_string()
         } else {
             format!("檔數從 {} 變成 {}", x.files, y.files)
         });
@@ -525,7 +544,11 @@ fn git_differ(a: &GitLook, b: &GitLook) -> String {
         let short = name.strip_prefix("refs/heads/").unwrap_or(name);
         match a.refs.get(name) {
             None if name == "refs/stash" => said.push("多了 git stash".to_string()),
+            None if name.starts_with("refs/notes/") => said.push("多了 git notes".to_string()),
             None => said.push(format!("多了分支 {short}")),
+            Some(old) if old != sha && name.starts_with("refs/notes/") => {
+                said.push("git notes 動過".to_string());
+            }
             Some(old) if old != sha => said.push(format!("分支 {short} 動過")),
             Some(_) => {}
         }

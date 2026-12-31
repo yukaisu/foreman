@@ -20,6 +20,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "複製資料檔、歸屬記號與打包檔，都不執行",
     ),
     ("cli_board.rs", 1, "資料夾權限"),
+    ("drop_tidy.rs", 2, "資料夾權限：量不到的資料夾，量完放回"),
     (
         "cli_notify.rs",
         1,
@@ -124,5 +125,5 @@ fn only_exec_file_writes_files_to_run() {
 #[test]
 fn allowed_list_is_what_was_reviewed() {
     let total: usize = ALLOWED.iter().map(|(_, n, _)| n).sum();
-    assert_eq!((ALLOWED.len(), total), (23, 39));
+    assert_eq!((ALLOWED.len(), total), (24, 41));
 }

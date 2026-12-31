@@ -121,7 +121,9 @@ pub const LIMIT: Duration = Duration::from_secs(30 * 60);
 const REF_FROM: &str = "refs/foreman/tidy-from";
 /// 第二段比過了、正在刪（見檔頭第二段第 2 步）。
 const REF_DELETING: &str = "refs/foreman/tidy-deleting";
-/// 第一段第 2、3 步最多來回幾次（資料夾一直在變就交 `retry`）。
+/// 第一段第 2、3 步最多來回幾次（資料夾一直在變就交 `retry`）。3 次：剛按放棄時 AI 可能正好寫完最後一筆，
+/// 重存一兩次就停；超過還在變的多半是有程式一直在寫，再試下去只是佔著收尾工人，交給 5 分鐘後那次。
+/// 調大只會讓這種情況多佔一點時間，不影響刪不刪（刪之前第二段照樣整份比過）。
 const SETTLE_ROUNDS: u32 = 3;
 
 /// 控制程式那份還原不了時，為什麼停。
@@ -189,10 +191,11 @@ fn save(order: &ProgramOrder, ws: &OrderWorkspace, mark: Mark) -> Result<Program
     let mut unmeasured = None;
     let mut unwritable = None;
     // 控制程式那份讀不出在哪一版的也不量：關完 PR 就會照原本的那句停下（`head` 那道）。
-    let readable = !git_dir(control).is_dir() || head(control).is_ok();
+    // 已經擋下的（含 git 設定整理不了）不下 `git rev-parse`：設定檔被換成管道時 git 會一直等，PR 就關不掉。
+    let readable = || !git_dir(control).is_dir() || head(control).is_ok();
     if let Some(d) = &ws.dropped
         && cannot.is_none()
-        && readable
+        && readable()
     {
         match left::load(&d.keep) {
             Ok(Some(f)) if f.since == d.since => {}

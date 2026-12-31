@@ -1,11 +1,15 @@
-//! 放棄後的收尾程式（`tidy-dropped`）：關掉開著的 PR、沒推的改動（控制程式那份的提交、AI 那份沒取回的、改名留著的舊份）
-//! 推到 GitHub 上這件工作的分支、刪兩份資料夾；推不上去、再試也一樣的停下附指令；連不上、沒登入的交「再試」。
+//! 放棄後的收尾程式（`tidy-dropped`），分兩段：第一段關掉開著的 PR、沒推的改動（控制程式那份的提交、AI 那份沒取回的、
+//! 改名留著的舊份）推到 GitHub 上這件工作的分支、記下資料夾當時的樣子，不刪；第二段（一天後）整份比過、跟存好那刻一樣才刪，
+//! 不一樣就停下、資料夾都留著。推不上去、再試也一樣的停下附指令；連不上、沒登入的交「再試」。
 //! 紀錄的 PR 號碼與狀態可能是假的或舊的：照 GitHub 的回答走，別人的 PR 一律不碰。
 //!
-//! 邊界：直接叫收尾程式（`tidy::run`），兩份資料夾、遠端（同一台機器上的裸 repo）、假 GitHub 照 tests/workspace_common 造。
-//! 派收尾的那一層（排進收尾、起收尾工人、30 分鐘、5 分鐘再試）在 tests/drop_tidy_flow.rs。
+//! 邊界：直接叫收尾程式（`tidy::run`），兩段用同一張派工單、第二段只把 `delete` 打開（`run_both`）；兩份資料夾、
+//! 遠端（同一台機器上的裸 repo）、假 GitHub 照 tests/workspace_common 造。
+//! 派收尾的那一層（排進收尾、起收尾工人、存好後等一天才派第二段、30 分鐘、5 分鐘再試）在 tests/drop_tidy_flow.rs。
 //!
 //! 保護不到：真的 GitHub（權限、分支保護、合併後自動刪分支的時間差）；這裡用遠端上直接刪分支模擬。
+//! 第二段工人自己那道「有程式待在資料夾裡就先不刪」看的是真的 `/proc`，這裡造不出別的程式待在裡面（巡查那層同一道在
+//! tests/drop_tidy_flow.rs 測）；兩道都只看兩份資料夾，不看改名留著的舊份。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod workspace_common;
@@ -2502,7 +2506,7 @@ type Touch = fn(&Site);
 /// 第一段之後動過哪一份，一天後都不刪、停下，資料夾都在，原因寫得出是哪一份；GitHub 上什麼都沒多。
 #[test]
 fn anything_touched_after_saving_keeps_the_folders() {
-    let cases: [(&str, Touch, &str); 15] = [
+    let cases: [(&str, Touch, &str); 17] = [
         (
             "AI 那份改檔",
             |s| ai_writes(s, "src/lib.rs", "pub fn a() { 9; }\n"),
@@ -2566,6 +2570,20 @@ fn anything_touched_after_saving_keeps_the_folders() {
                 meddle(s, &[&["stash", "-q"]]);
             },
             "多了 git stash",
+        ),
+        (
+            "多一份舊份",
+            |s| {
+                let k = s.places.work.join("j1.kept-9");
+                std::fs::create_dir_all(&k).unwrap();
+                std::fs::write(k.join("x.txt"), "x\n").unwrap();
+            },
+            "多了舊份 j1.kept-9\n",
+        ),
+        (
+            "foreman 那份加 git notes",
+            |s| meddle(s, &[&["notes", "add", "-m", "記一筆", "HEAD"]]),
+            "多了 git notes",
         ),
         (
             "foreman 那份提交後退回",
@@ -2906,6 +2924,37 @@ fn a_job_with_only_the_ai_copy_waits_a_day_too() {
     assert_eq!(got.state, "stuck", "{got:?}");
     assert!(got.detail.contains("AI 那份有檔改過"), "{got:?}");
     assert!(s.ai(1).exists());
+
+    // 檔數、總大小、最晚修改時間都不變的兩種動法：改檔名；刪一個、另放一個同大小又帶舊修改時間的。都要認得出來、不刪。
+    let s = planning("keep-ai-only-renamed");
+    said(tidy::run(&order(&s, 10, None), &mut |_| Ok(())).unwrap());
+    std::fs::rename(s.ai(1).join("plan.md"), s.ai(1).join("plan-v1.md")).unwrap();
+    let got = said(tidy::run(&to_delete(order(&s, 12, None)), &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "stuck", "改名：{got:?}");
+    assert!(got.detail.contains("改了名"), "{got:?}");
+    assert!(s.ai(1).exists());
+
+    let s = planning("keep-ai-only-swapped");
+    let old_file = s.ai(1).join("plan.md");
+    let was = std::fs::metadata(&old_file).unwrap().modified().unwrap();
+    said(tidy::run(&order(&s, 10, None), &mut |_| Ok(())).unwrap());
+    std::fs::remove_file(&old_file).unwrap();
+    let new_file = s.ai(1).join("note.md");
+    std::fs::write(&new_file, "另一份草\n").unwrap();
+    assert_eq!(
+        std::fs::metadata(&new_file).unwrap().len(),
+        "計畫草稿\n".len() as u64,
+        "造情境：新檔要跟舊檔一樣大"
+    );
+    std::fs::File::options()
+        .write(true)
+        .open(&new_file)
+        .unwrap()
+        .set_modified(was)
+        .unwrap();
+    let got = said(tidy::run(&to_delete(order(&s, 12, None)), &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "stuck", "換掉一個檔：{got:?}");
+    assert!(s.ai(1).join("note.md").exists());
 
     let s = planning("keep-ai-only-count");
     said(tidy::run(&order(&s, 10, None), &mut |_| Ok(())).unwrap());
