@@ -415,6 +415,10 @@ pub struct OrderBrief {
     /// 使用者在編輯器裡談過時 AI 記的筆記：審計畫的格子是寫那份計畫時的那份，其他格子是最新一份，拍圖的不給。沒談過是空的，不印。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor_talk: Option<EditorTalk>,
+    /// 使用者在編輯器改過程式再交還的每一次，舊的在前（`store/apply/loan.rs`）：標 `keeps_changes` 的（實作）、
+    /// 交審查（`review`）與交接（`handoff`）的格子才有，`parts.rs` 印在編輯器筆記後面。沒交還過是空的，不印。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub editor_edits: Vec<EditorEdit>,
     /// 最近一次拍的改完的畫面：改到畫面、拍過才有，工人複製進 `foreman-from-user/shots/`。拍的那格自己不給，免得交舊的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shots: Option<OrderShots>,
@@ -482,6 +486,17 @@ impl EditorTalk {
             of_plan,
         }
     }
+}
+
+/// 派工單帶的一次交還：何時交還、編輯器的 AI 記的改了什麼與為什麼（不是使用者的原話）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditorEdit {
+    pub at: Millis,
+    pub note: String,
+    /// 交還時這一格這次進格已經開始了（實作被拿走、交還後同一次進格接著做）：`run.rs` 叫它 files 也列使用者改的檔。
+    /// 收過之後退回實作是新的一次進格，開始時的底已經含他改的，不算：加了 `compare.rs` 會判成沒變、多補正一輪。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub this_entry: bool,
 }
 
 /// 派工單帶的教訓檔：只記幾行與指紋，不存全文（每件工作派好幾次，一份幾十 KB）。要對內容時拿原檔再算一次指紋。

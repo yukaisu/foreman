@@ -142,14 +142,6 @@ pub fn all(conn: &Connection, job: JobId) -> Result<Vec<Loan>, StoreError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// 最近一次交還的那一列（`restore_for` 看 `handed_run`、審過算不算新）；沒交還過是 `None`。
-pub fn last_handed(conn: &Connection, job: JobId) -> Result<Option<Loan>, StoreError> {
-    let sql = format!(
-        "SELECT {COLUMNS} FROM code_loans WHERE job_id = ?1 AND how = 'handed_back' ORDER BY n DESC LIMIT 1"
-    );
-    Ok(conn.query_row(&sql, [job], loan_row).optional()?)
-}
-
 /// 拿走期間不動：有沒結束的列就回 `Lent`。跟它保護的寫入放同一筆交易（見檔頭）。
 pub(in crate::store) fn not_lent(tx: &Connection, job: JobId) -> Result<(), StoreError> {
     match open(tx, job)? {
@@ -232,10 +224,9 @@ fn cannot_take(tx: &Transaction, row: &Loaded) -> Result<Option<String>, StoreEr
         (_, Some(s)) => s,
         (_, None) => return Ok(Some(not_yet.to_string())),
     };
-    let Some(k) = decide::code_step(&table, s).filter(|k| job.entries.contains_key(k)) else {
+    if !decide::code_step(&table, s).is_some_and(|k| job.entries.contains_key(&k)) {
         return Ok(Some(not_yet.to_string()));
-    };
-    let _ = k;
+    }
     let one_way = |i: usize| {
         matches!(table.steps.get(i).map(|st| &st.body), Some(Body::Program { action, .. })
             if foreman_core::actions::find(action).is_some_and(|a| a.one_way))

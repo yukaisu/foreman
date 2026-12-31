@@ -478,20 +478,16 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         } => "改回還沒決定哪週做".into(),
         Note::Moved { to } => format!("移到{}", place(*to)),
         Note::StartPressed => "按了開始".into(),
-        Note::TakenToEditor { step } => {
-            format!("停在{}時拿到編輯器改", steps.name(*step))
-        }
+        Note::TakenToEditor { step } => format!("{} 拿到編輯器改", steps.name(*step)),
         Note::HandedBack { step, note } => format!(
-            "停在{}時從編輯器交還，編輯器的 AI 記的改了什麼：{}",
+            "{} 從編輯器交還，編輯器的 AI 記的改了什麼：{}",
             steps.name(*step),
             plain(note)
         ),
-        Note::EditorDropped { step } => {
-            format!(
-                "停在{}時在編輯器說不改了，資料夾還原成拿走時的樣子",
-                steps.name(*step)
-            )
-        }
+        Note::EditorDropped { step } => format!(
+            "{} 在編輯器說不改了，資料夾還原成拿走時的樣子",
+            steps.name(*step)
+        ),
         Note::Dropped {
             reason,
             merged_into: Some(into),

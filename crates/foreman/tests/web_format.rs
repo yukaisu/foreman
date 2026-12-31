@@ -210,6 +210,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::MainlineRefused(_) => "MainlineRefused",
         StoreError::StillTalking(_) => "StillTalking",
         StoreError::Unsorted { .. } => "Unsorted",
+        StoreError::Lent { .. } => "Lent",
     }
 }
 
@@ -337,9 +338,13 @@ fn store_section_names_every_store_error() {
             project: "p".to_string(),
             why: "w".to_string(),
         },
+        StoreError::Lent {
+            job: 1,
+            taken_at: 0,
+        },
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 50, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 51, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()

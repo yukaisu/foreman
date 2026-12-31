@@ -1369,6 +1369,8 @@ UPDATE jobs SET version = version + 1, came_from = 5 WHERE id = 14;
 UPDATE runs SET doing = '跑測試' WHERE job_id = 2 AND run = 1;
 UPDATE runs SET retry = '{\"format\":1,\"action\":\"merge\",\"attempt\":2,\"since\":1,\"next_at\":2,\"give_up_at\":3,\"raw\":\"gh: HTTP 502\"}' WHERE job_id = 2 AND run = 1;
 UPDATE tidies SET state = 'retry', detail = '連不上', tries = 2, failing_since = 1, next_at = 4 WHERE job_id = 6;
+INSERT INTO code_loans VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '按鈕字改短', 4),
+  (2, 2, 'talk-b', 4, 0, 5, NULL, NULL, NULL, NULL);
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、

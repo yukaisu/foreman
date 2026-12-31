@@ -2511,6 +2511,8 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
     if act.seen != row.version {
         return Err(stale);
     }
+    // 拿到編輯器改的不換：改版逐件換（`apply_items`）也經過這裡，換不過去照記「換不過去：原因」。
+    loan::not_lent(tx, act.job)?;
     let old = frozen(tx, &row.fingerprint)?;
     let job = parse_state(&row)?;
     let name = old.table.name.clone();
@@ -2746,6 +2748,7 @@ pub(super) fn switch_back(
     if act.seen != row.version {
         return Err(stale);
     }
+    loan::not_lent(&tx, act.job)?;
     type Last = (
         i64,
         String,
@@ -3874,6 +3877,7 @@ pub(super) fn undo_upgrade(
             seen: act.seen,
         });
     }
+    loan::not_lent(&tx, act.job)?;
     let refuse = |why: String| StoreError::UpgradeRefused { job: act.job, why };
     // 1.
     let sid: Option<Option<i64>> = tx
