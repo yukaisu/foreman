@@ -240,9 +240,17 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         row.held = true;
         row.state.clone_from(state);
     }
+    // 按〔方向對〕時照標籤替他勾〔計畫審過就直接做〕：走過方向那關就判不出來，要在算下一步之前。不收的整筆不寫。
+    // 拿掉判斷 tests/store_look.rs `a_light_label_passes_the_plan_after_direction_ok_on_the_card` 會紅。
+    let (ticked, tick_refused) = match grant::tick_by_label(tx, now, &row, act) {
+        Ok(note) => (note, None),
+        Err(e) => (None, Some(e)),
+    };
     // 合併那關：核准一定要帶你看到的是 PR 哪一版（只有網頁〔合併〕帶），不然走到合併那格會停住。
     // 拿掉這道 tests/merge_on_web.rs 會紅。
-    let computed = if let Some(pr) = unseen_merge(tx, &row, act)? {
+    let computed = if let Some(e) = tick_refused {
+        Err(e)
+    } else if let Some(pr) = unseen_merge(tx, &row, act)? {
         Err(StoreError::MergeOnWeb { job: act.job, pr })
     } else if unseen_ci(tx, &row, act)? {
         // 推上去前看一眼：沒帶看到的是哪一份就不收。拿掉 tests/small_fix_flow.rs「指令核准不收」會紅。
@@ -355,6 +363,8 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             .extend(sent_back.map(|what| grant::granted(what, false)));
         c.notes.splice(0..0, for_you);
         c.notes.splice(0..0, looked.iter().map(|(.., n)| n.clone()));
+        // 勾上的那筆排在核准前面：`grant.rs` 的 `plan_reviewed` 比筆數，勾要早於之後交的計畫。
+        c.notes.splice(0..0, ticked);
         c
     });
     let closed = (computed.as_ref().ok())

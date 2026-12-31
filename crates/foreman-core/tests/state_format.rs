@@ -1000,11 +1000,21 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"plan_look_cleared"}"#,
         ),
         (
+            // 沒照標籤勾的（舊的歷史也是這樣）不寫 `label`，照樣讀得回來。
             Note::Granted {
                 what: "merge".into(),
                 on: true,
+                label: None,
             },
             r#"{"kind":"granted","what":"merge","on":true}"#,
+        ),
+        (
+            Note::Granted {
+                what: "plan".into(),
+                on: true,
+                label: Some("gist".into()),
+            },
+            r#"{"kind":"granted","what":"plan","on":true,"label":"gist"}"#,
         ),
         (
             Note::GrantPassed {

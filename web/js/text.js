@@ -1119,6 +1119,9 @@ export function lookLine(look) {
 
 // 計畫會自己過的例外：審計畫的 AI 每一輪都能說要先給你看。
 export const UNLESS_ASKED = '除非審計畫的 AI 說要先給你看';
+// 方向確認卡「計畫」那列（`label_pass` 有值才有）：標了「不用管」「抓重點」，按〔方向對〕等於一起勾上〔計畫審過就直接做〕。
+// `name` 是標籤的字、`button` 是那顆的字、`but` 是完成條件核准過時多的那句（沒有是空字串）。
+export const labelPassText = (name, button, but) => `這件標了「${name}」：按〔${button}〕等於同時勾上〔計畫審過就直接做〕，計畫由另一個 AI 審過後就直接寫程式，不停下給你看，${UNLESS_ASKED}。${but}想先看計畫，先勾下面的〔計畫寫好先停下給我看〕再按。`;
 // 沒標時計畫審過就會自己過，是因為什麼（多一種授權時加在 `PASSED_BY`，「風險」那列與拿掉前那句一起跟著）；沒有是 null。
 // 上面的統籌工作勾的（`lead_plan`）排最後：這件自己有放行時寫自己的。
 const byLead = (job) => `${typeof job.parent?.title === 'string' ? `「${job.parent.title}」` : '上面的統籌工作'}勾了〔子線計畫審過就直接做〕`;

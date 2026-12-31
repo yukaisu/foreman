@@ -761,6 +761,9 @@ pub enum Note {
     Granted {
         what: String,
         on: bool,
+        /// 按〔方向對〕時照標籤一起勾上的才有：`skip`、`gist`（`foreman` 的 `store/grant.rs` 的 `tick_by_label`）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
     },
     /// 第 `step` 格關卡照 `what` 那格授權由程式過了（`through` 是〔做到好〕）；同一次寫入後面接 `Approved`。資料檔那層記的，`decide` 不發。
     GrantPassed {

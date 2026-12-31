@@ -239,8 +239,13 @@ fn pass_line(reader: &Reader, r: &Readable) -> Result<Option<&'static str>, Stor
         reader.plan_will_stop(r, WhichPlan::NowIfEdited)?,
         reader.plan_will_stop(r, WhichPlan::Later)?,
     );
+    // 標「不用管」「抓重點」、方向還沒確認的：他按〔方向對〕時會一起勾上〔計畫審過就直接做〕。
+    let label = reader.label_ahead(r)?.is_some();
     Ok(match (now, later) {
         (WillStop::Passes, _) => Some("這件的計畫審過就直接做，不會停下給他看"),
+        (WillStop::Stops, _) if label => {
+            Some("他按了〔方向對〕之後，這件的計畫審過就直接做，不會停下給他看")
+        }
         (WillStop::Unsure, _) => Some("這件的計畫審過之後不一定會停下給他看"),
         (WillStop::Stops, WillStop::Passes) => {
             Some("現在這份計畫審過會停下等他核准；審不過退回重寫的那份，審過就直接做")
