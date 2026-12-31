@@ -142,15 +142,16 @@ impl Rig {
                 assert!(why.contains("還沒有結果"), "{at}：{why}");
                 assert_eq!((self.d.merges(), self.ran()), (0, 0), "{at}");
             }
-            Want::NotRun(list) if gate == "wait-ci" => {
-                let why = broken(self.act(gate));
-                let start = format!("PR #1：GitHub 沒有跑留給它的測試：{list}。\n");
-                assert!(why.starts_with(&start), "{at}：{why}");
-                assert!(
-                    why.contains("這台電腦那次只查了排版和語法，測試留給 GitHub 跑"),
-                    "{at}：{why}"
+            // 測試還沒人跑：先放行、記成靠這台判的（合併卡換一句），不留言、不在這台跑；合併那格補跑。
+            Want::NotRun(_) if gate == "wait-ci" => {
+                let pr = pr_of(&self.act(gate));
+                assert_eq!(
+                    (pr.state.as_str(), &pr.head, pr.local_only),
+                    ("mergeable", &head, true),
+                    "{at}"
                 );
                 assert_eq!((self.d.merges(), self.ran()), (0, 0), "{at}");
+                assert_eq!(self.comments(), [""; 0], "{at}：補跑過才留言");
             }
             Want::NotRun(list) => {
                 let pr = pr_of(&self.act(gate));
@@ -180,7 +181,7 @@ enum Want {
     Pass,
     /// 還沒有結果，等到時限。
     Waits,
-    /// 這幾台沒跑：等檢查那格停下，合併那格在這台跑過、過了才合。
+    /// 這幾台沒跑：等檢查那格先放行（`Stand::Later`），合併那格在這台跑過、過了才合。
     NotRun(&'static str),
 }
 

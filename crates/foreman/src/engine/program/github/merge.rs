@@ -391,9 +391,9 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
                 match local_pass::stand_in(&ctx, pr.number, &at, &gap, fresh, &mut posted, mark)? {
                     Stand::Step(step) => return Ok(step),
                     Stand::Green => Ci::Green,
-                    // `Red` 走不到：派工單不帶沒過的那欄（`watch.rs`）。帶了會一直重跑到時限，不會合。
+                    // `Red` 走不到：派工單不帶沒過的那欄（`watch.rs`）。帶了會一直重跑到時限，不會合。`Later` 只給等檢查那格。
                     // 過了也只回「等一輪」：跑了很久，手上的檢查、主分支都舊了，下一輪整個重問才留言、才合。
-                    Stand::Rerun | Stand::Red(_) => {
+                    Stand::Rerun | Stand::Red(_) | Stand::Later => {
                         let one = Rerun {
                             ctx: &ctx,
                             order,
@@ -639,6 +639,15 @@ impl Rerun<'_> {
             Ok(Full::Done(_, Some(away))) => format!(
                 "檢查途中控制程式那份變成{away}，這次結果不算；已經換回工作分支。\n{AFTER_ODD}"
             ),
+            // 腳本自己說還留了測試給 GitHub：這台沒跑完測試，不能當成補跑過。結果也不記，免得之後被當成整套過的那一次。
+            Ok(Full::Done(done, None))
+                if done.report.as_ref().is_some_and(|r| !r.left.is_empty()) =>
+            {
+                let left = done.report.map(|r| r.left.join("、")).unwrap_or_default();
+                format!(
+                    "檢查腳本沒有把測試跑完：它說還留給 GitHub 跑（{left}），這次在這台補跑不算數。\n{AFTER_ODD}"
+                )
+            }
             Ok(Full::Done(done, None)) => {
                 let flaky = rounds.last().map_or(0, |r| r.flaky.len());
                 last.report = done.report;

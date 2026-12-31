@@ -147,7 +147,8 @@ fn wait(
         };
         match v["state"].as_str() {
             Some("MERGED") if at == want => {
-                *judged = (ctx.gh_order.waiting.as_ref()).and_then(only_checks::take_back);
+                *judged = (ctx.gh_order.waiting.as_ref())
+                    .and_then(|w| only_checks::take_back(w, only_checks::MERGED_FIRST));
                 return Ok(Step::done(passed(Some(said(&want, MERGED, None)))));
             }
             Some("MERGED") => return Ok(Step::done(merged_elsewhere(pr.number))),
@@ -208,6 +209,8 @@ fn wait(
         };
         // 綠是靠這台電腦的結果判的：合併卡要寫明。
         let mut local_only = false;
+        // 先放行、合併那格才在這台跑測試（`Stand::Later`）：只差檢查結果的條件這次不回答。
+        let mut later = false;
         // 紅是哪一條路來的：決定有沒有 GitHub 的紀錄可抓（`ci_log.rs`）。
         let mut red_from = RedFrom::Github;
         let mut due = true;
@@ -255,6 +258,11 @@ fn wait(
                         local_only = true;
                         Ci::Green
                     }
+                    Stand::Later => {
+                        local_only = true;
+                        later = true;
+                        Ci::Green
+                    }
                     Stand::Red(names) => {
                         red_from = RedFrom::NotRun;
                         Ci::Red(vec![red_here(&gap, &names)])
@@ -266,6 +274,11 @@ fn wait(
         };
         // 審程式時只差檢查結果的條件：這一刻由程式回答（`only_checks.rs`）。排在算紅綠之前，這台電腦沒過的才照紅的走。
         let ci = match (&ctx.gh_order.waiting, ci) {
+            // 測試還沒人跑：不回答，上次答過的收回；合併那格合了之後再答（`merge.rs`）。
+            (Some(waiting), Ci::Green) if later => {
+                *judged = only_checks::take_back(waiting, only_checks::RUN_AT_MERGE);
+                Ci::Green
+            }
             (Some(waiting), Ci::Green) if git_dir(control).is_dir() => {
                 match only_checks::answer(&ctx, waiting, &want, local_only)? {
                     Answer::Met(all) => {

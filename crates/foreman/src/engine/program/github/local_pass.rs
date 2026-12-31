@@ -126,6 +126,9 @@ pub(super) enum Stand {
     Red(Vec<String>),
     /// 只差沒有能用的結果：在這台電腦跑一次。只有合併那格會拿到，等檢查那格照舊停下。
     Rerun,
+    /// 這台電腦那次只查了排版和語法、內容跟這一版一樣，GitHub 又沒跑測試：先放行，合併那格在這台跑完測試才合。
+    /// 只有等檢查那格會拿到（合併那格同樣情況拿 `Rerun`）。
+    Later,
 }
 
 /// 見檔頭。`at` 是 PR 現在那一版；`fresh` 是這次執行剛跑過的結果（合併那格才有），有就用它、不用派工單帶的；`posted` 是這次執行替哪一版留過言，GitHub 的清單晚一點才列出來時不會每一輪再留一則。
@@ -170,6 +173,10 @@ pub(super) fn stand_in(
     if let Err(why) = &found
         && ctx.action != MERGE
     {
+        // 專案沒有自動檢查的不走這條：GitHub 永遠不會跑，留給它的測試沒人跑。
+        if matches!(why, Not::OnlySyntax) && !matches!(gap, Gap::NoChecks) {
+            return Ok(Stand::Later);
+        }
         return stop(Some(&no(why.text())), More::NoResult);
     }
     let n = number.to_string();

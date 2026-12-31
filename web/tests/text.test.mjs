@@ -8,7 +8,7 @@ import {
   pairText,
   ago, askedQuestion, chatHint, conclusionNotes, takeWords, unreadText, childLine, clock, dayLabel, goalDone, headline, idle, idleFrom, judgedWhen, kidsText, leftoverCounts, monthDay, pickResult, planSentence, prText, resultText, REVIEW_PICK,
   reviewSentence, snoozeChoices, snoozeText, standupHead, connText, sysLines, unpickedNote, waited, waitsText, weekRange, whyText, quizDoneText,
-  blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict, onlyHere, ONLY_HERE, testLines, reviewedLine, returnedText, allMet,
+  blockedLabel, resetLabel, spanLabel, whenLabel, testsNote, testsVerdict, onlyHere, ONLY_HERE, NOT_TESTED, onlyHereText, LEFT_LINE, testLines, reviewedLine, returnedText, allMet,
   heldText, mergeHeld, nextDue, stoppedBecause, NO_ASKS, GATE_SAY,
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
   criteriaChanges, criteriaHead, decided, howRow, howTop, planHalves, returnAsk, criteriaStale, criteriaVerdict, unreviewedText, seenText, othersOf, unseenOf,
@@ -587,6 +587,14 @@ test('按得到〔合併〕、檢查又是靠這台電腦判過的才寫明', ()
   assert.equal(onlyHere({ buttons: { B24 }, pr: null }), false);
 });
 
+test('這台只查過排版和語法、GitHub 又沒跑：合併卡改說按下去才跑測試；其他情況原句不變', () => {
+  assert.match(NOT_TESTED, /GitHub 沒有跑這一版的測試.*只查過排版和語法.*按〔合併〕後會先在這台跑完測試.*沒過會退回去修/);
+  assert.equal(onlyHereText({ total: 0, left: ['test', 'rust (1)'] }), NOT_TESTED);
+  assert.equal(onlyHereText({ total: 312, left: [] }), ONLY_HERE);
+  assert.equal(onlyHereText({ total: 312 }), ONLY_HERE);
+  assert.equal(onlyHereText(null), ONLY_HERE);
+});
+
 test('合併前「測試」那列：平常一行，有紅的、跳過變多、不穩才多黃字；一個都沒跑到不寫「沒有紅的」', () => {
   const t = (o) => ({ total: 35, red: [], skipped: [], flaky: [], skipped_before: 0, ...o });
   assert.deepEqual(testLines(t()), [['35 個，沒有紅的，沒有跳過', false]]);
@@ -597,6 +605,14 @@ test('合併前「測試」那列：平常一行，有紅的、跳過變多、�
   assert.deepEqual(testLines(t({ total: 0 })), [['一個測試都沒跑到', true]]);
   assert.deepEqual(testLines(t({ total: 2, skipped: ['a', 'b'] })), [['2 個全部跳過，等於沒檢查到', true]]);
   assert.deepEqual(testLines(null), []);
+});
+
+test('合併前「測試」那列：只查排版和語法的那次寫測試在 GitHub 跑，不說一個都沒跑到', () => {
+  const t = (o) => ({ total: 0, red: [], skipped: [], flaky: [], skipped_before: 0, left: ['test'], ...o });
+  assert.match(LEFT_LINE, /這台只查排版和語法；測試在 GitHub 跑/);
+  assert.deepEqual(testLines(t()), [[LEFT_LINE, false]]);
+  assert.deepEqual(testLines(t({ total: 3 })), [['3 個，沒有紅的，沒有跳過', false], [LEFT_LINE, false]]);
+  assert.deepEqual(testLines(t({ left: [] })), [['一個測試都沒跑到', true]]);
 });
 
 test('合併前「審程式」那列：沒審過、改完沒再審、最後沒過、有別人推的都是黃字；不知道有沒有再改就不寫「沒有再改」', () => {
