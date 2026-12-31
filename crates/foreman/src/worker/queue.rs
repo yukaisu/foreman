@@ -11,9 +11,14 @@
 //! 量不到（系統沒開、檔壞了）照不忙的走，寧可多起也不停住。
 //! 只放記憶體：控制程式重開後接回來的舊工人不在裡面，所以重開後第一件會馬上起，同一時間最多多一件。
 //!
+//! 跑檢查另外還要這台沒人握著本機檢查的位置（`checks_queue.rs`，編輯器裡的 AI 跑 `checks.sh` 也拿同一把）：
+//! 別人握著就不起，記在 `lock_waiting`、不放進 `waiting`（忙的時候 `waiting` 是叫 AI 與跑檢查一起排，放進去會讓編號比它大的
+//! AI 步驟全部等它）。鎖空出來時，等鎖的裡面編號小的先。開發版沒有鎖檔（`Look::checks_lock` 是空的）整段跳過。
+//!
 //! 五個數字與怎麼看要不要調寫在 README〈同時做幾件〉。tests/worker_queue.rs 守。
 
 use super::gate::{Blocked, Why};
+use crate::checks_queue::{self, Doing, Free, Idle, Rule, Seen};
 use crate::load::{self, Load};
 use crate::store::probe::PROBE_PROJECT;
 use crate::store::{JobId, Millis};
@@ -44,6 +49,10 @@ pub const MEMINFO: &str = "/proc/meminfo";
 pub struct Look {
     pub pressure: PathBuf,
     pub meminfo: PathBuf,
+    /// 本機檢查的鎖檔（`checks_queue::lock_for`）；空的是不看（開發版）。
+    pub checks_lock: Option<PathBuf>,
+    /// 判握著位置的那條是不是卡住的幾個數；正式用 `Rule::default()`。
+    pub checks_rule: Rule,
 }
 
 /// 要排的兩種步驟。
@@ -97,6 +106,10 @@ pub struct Queue {
     waiting: BTreeMap<JobId, (Kind, Millis)>,
     /// 這一輪量到的忙不忙（綁這一輪的時間，一輪只量一次）。
     crowd: Option<(Millis, Option<String>)>,
+    /// 在等本機檢查位置的跑檢查：最近一次來問是幾點。
+    lock_waiting: BTreeMap<JobId, Millis>,
+    /// 握著位置的那條有沒有在跑。
+    idle: Idle,
 }
 
 impl Queue {
@@ -123,7 +136,15 @@ impl Queue {
             .map(|(_, (_, at, _))| *at)
             .max();
         if ahead == 0 && last.is_none_or(|at| passed(now, at, gap)) {
+            if kind == Kind::Check
+                && let Some(lock) = &from.checks_lock
+                && let Some(blocked) = self.local_checks(job, lock, &from.checks_rule, now)
+            {
+                self.waiting.remove(&job);
+                return Some(blocked);
+            }
             self.waiting.remove(&job);
+            self.lock_waiting.remove(&job);
             return None;
         }
         let blocked = blocked(crowd, kind, ahead);
@@ -131,11 +152,33 @@ impl Queue {
         Some(blocked)
     }
 
+    /// 跑檢查輪到了，還要這台沒人握著本機檢查的位置：別人握著回原因、記成在等鎖；鎖空了但等鎖的裡面有編號更小的，
+    /// 讓它先。都沒有回空的。
+    fn local_checks(&mut self, job: JobId, lock: &Path, rule: &Rule, now: Millis) -> Option<Blocked> {
+        if checks_queue::try_free(lock) == Free::Held {
+            self.lock_waiting.insert(job, now);
+            let seen = self.idle.look(lock, rule, now);
+            return Some(local_checks(&seen, rule, now));
+        }
+        self.idle.forget();
+        let before = (self.lock_waiting.range(..job)).any(|(_, asked)| !passed(now, *asked, ASK_OLD));
+        if before {
+            self.lock_waiting.insert(job, now);
+            return Some(Blocked {
+                why: Why::LocalChecks,
+                until: None,
+                raw: "這台的檢查剛空出來，等鎖的裡面編號小的那件先跑".to_string(),
+            });
+        }
+        None
+    }
+
     /// 起了（`sure`），或叫系統起、它沒說清楚起了沒：記著，後面的照它算隔多久。沒說清楚的只記第一次：
     /// 一直起不來的那件每輪重試，時間跟著往後的話後面的永遠輪不到。頭一次確定起了才換成那一刻：回錯之後可能又排了很久。
     /// 確定之後不再動：借出記不上時每輪都會再叫一次。
     pub fn started(&mut self, job: JobId, run: u64, kind: Kind, now: Millis, sure: bool) {
         self.waiting.remove(&job);
+        self.lock_waiting.remove(&job);
         let known = self.running.entry((job, run)).or_insert((kind, now, sure));
         if sure && !known.2 {
             *known = (kind, now, true);
@@ -145,18 +188,47 @@ impl Queue {
     /// 不排了：被別的關卡擋下，或不用等電腦。
     pub fn leave(&mut self, job: JobId) {
         self.waiting.remove(&job);
+        self.lock_waiting.remove(&job);
     }
 
     /// 每輪結尾：做的只留還沒結束的執行，等的只留還在等起工人的工作（放棄、暫停的就不占位置）。
     pub fn keep(&mut self, open: impl Fn(&(JobId, u64)) -> bool, waits: impl Fn(&JobId) -> bool) {
         self.running.retain(|run, _| open(run));
         self.waiting.retain(|job, _| waits(job));
+        self.lock_waiting.retain(|job, _| waits(job));
     }
 }
 
 /// 從 `at` 到現在滿 `gap` 了沒；時鐘往回調（`at` 在未來）當成滿了，不會一直等。
 fn passed(now: Millis, at: Millis, gap: Millis) -> bool {
     now < at || now - at >= gap
+}
+
+/// 別人握著本機檢查位置時首頁那一句：只寫開始時間、不寫已跑幾分（同下面 `blocked`，字不能每輪變）。
+fn local_checks(seen: &Seen, rule: &Rule, now: Millis) -> Blocked {
+    let state = seen.state.as_ref();
+    let what = match (state.and_then(|s| s.what.as_deref()), seen.pid) {
+        (Some(what), _) => what.to_string(),
+        (None, Some(pid)) => format!("程序 {pid}"),
+        (None, None) => "看不出是哪一支".to_string(),
+    };
+    let since = (state.and_then(|s| s.since))
+        .map(|at| format!("，{} 開始", crate::taipei::clock(now, at.saturating_mul(1000))))
+        .unwrap_or_default();
+    let head = format!("這台有別的檢查在跑（{what}{since}）");
+    let (why, raw) = match seen.doing {
+        Doing::Stuck => {
+            let minutes = rule.idle_after / 60_000;
+            let raw = format!("{head}，它握著位置卻 {minutes} 分鐘沒在跑，可能卡住");
+            (Why::LocalChecksStuck, raw)
+        }
+        Doing::Running | Doing::WaitingTests => (Why::LocalChecks, format!("{head}，跑完就換這件")),
+    };
+    Blocked {
+        why,
+        until: None,
+        raw,
+    }
 }
 
 /// 首頁那一句。同一個原因的字不能每輪變（`Gate::publish` 字變了就通知網頁重拿）。手機寬度要放得下。

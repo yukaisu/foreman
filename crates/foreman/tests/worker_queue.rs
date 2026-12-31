@@ -145,6 +145,8 @@ fn rig(name: &str) -> Rig {
     config.queue = Some(Look {
         pressure: dir.clone(),
         meminfo: dir.join("meminfo"),
+        checks_lock: None,
+        checks_rule: Default::default(),
     });
     let claude = AiProgram::new(config.ai_argv.first().cloned());
     config.ai_program = Some(claude.clone());

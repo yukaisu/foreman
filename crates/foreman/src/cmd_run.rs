@@ -41,6 +41,7 @@ use crate::access;
 use crate::backup_daily::Daily;
 use crate::batch_watch::BatchWatch;
 use crate::build_sweep::BuildSweep;
+use crate::checks_queue;
 use crate::claude_keeper::{
     self, IDLE_HEAD, Idle, Keeper, Pinned, Real, Whereabouts, check_cmd, said_key, why_text,
 };
@@ -1264,6 +1265,8 @@ fn watcher(
         // 派工只看這一格，開著時換版也只改它；換上去的一定在同一個 `bin/` 底下（路徑跟這一份一樣是 UTF-8）。
         config.ai_program = slot.cloned();
     }
+    // 本機檢查排隊：正式版才排，開發版不讀任何變數、不握（見 `checks_queue.rs` 檔頭）。
+    let checks_lock = checks_queue::lock_for(!cfg!(debug_assertions));
     #[cfg(debug_assertions)]
     if test_guard() {
         config.guard_fake = true;
@@ -1288,8 +1291,11 @@ fn watcher(
         config.queue = Some(queue::Look {
             pressure: pressure_dir(),
             meminfo: meminfo_file(),
+            checks_lock: checks_lock.clone(),
+            checks_rule: Default::default(),
         });
     }
+    config.checks_lock = checks_lock;
     config.worker_env = unit_env(&config.ai_env, std::env::var_os("PATH"));
     config.gate = gate.clone();
     let reader = Reader::open(db).map_err(|e| e.to_string())?;

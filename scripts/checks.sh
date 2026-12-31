@@ -35,6 +35,8 @@
 #   回報裡的名字：測試檔是 foreman/<檔>，其他是步驟名；總數是測試檔數加步驟數加跳過的支數。
 #   結束碼 2 而且沒有回報：環境變數或名單不對、不知道測試跑了幾個檔、只重跑時私用的 systemd 起不來。
 #
+# 這台一次只跑一條（full、--list 除外）：前面有人時排隊，每分鐘印前面是誰；外面已經握著位置就直接跑。
+#   排滿 4 小時還沒輪到結束碼 75。怎麼排、怎麼看出握著卻沒在跑，見 scripts/queue.sh。
 # 前面紅了後面照跑，一輪看到全部問題。結束碼：全過 0、有一步紅 1、參數錯 2。
 # 結果另存 target/checks/result.txt：一步一行，最後一行是「全過」或「紅：…」；沒跑完就沒有這份檔。
 # 先裝好 cargo、node、jq；瀏覽器那幾步另要 playwright（找法見 scripts/web-check.mjs 開頭）。
@@ -51,6 +53,16 @@ usage() {
   exit 2
 }
 cd "$(dirname "$0")/.." || exit 2
+# 這台一次只跑一條本機檢查：第一個步驟之前排隊（queue_take），怎麼排見 scripts/queue.sh。
+# 分支比主分支舊、還沒有那支時不排（foreman 跑的是主分支那版這支，資料夾卻是分支的）。
+if [ -f scripts/queue.sh ]; then
+  # shellcheck source=queue.sh
+  source scripts/queue.sh
+else
+  queue_take() { echo "沒有 scripts/queue.sh（分支比主分支舊），這次不排隊" >&2; }
+  queue_step() { :; }
+  queue_let_go() { :; }
+fi
 
 # GitHub 上小檢查的每一台（.github/workflows/ci.yml 的關，matrix 展開後的名字）。只查排版和語法時，測試留給這幾台跑，
 # 回報寫進 left，foreman 逐台核對都綠了才算檢查過（README〈檢查腳本怎麼回報〉）。改 ci.yml 的關名或台數時這裡一起改，
@@ -188,7 +200,7 @@ if [ "$beside" = checks.sh ]; then beside=""; fi
 
 # 檢查本身：改到這些的那次不能把測試留給 GitHub——改鬆了，GitHub 照改鬆的那份跑，這台又不跑。
 # scripts/long-tests.mjs 另外判（見 self_changed）。漏列了哪一支由 tests/checks_script.rs 抓。
-SELF='^(\.github/.*|scripts/(checks\.sh|test-parallel\.sh|own-systemd\.sh|checks-leave\.txt|control-lines\.sh))$'
+SELF='^(\.github/.*|scripts/(checks\.sh|queue\.sh|test-parallel\.sh|own-systemd\.sh|checks-leave\.txt|control-lines\.sh))$'
 
 # 這次改到的檔寫進 $tmp/changed（用 NUL 隔開，中文檔名、空白都不會走樣），還沒提交的也算。
 # 一步一步看結束碼：包成一句 `git diff $(git merge-base …)` 時，裡面失敗了整句照樣是 0，會以為什麼都沒改。
@@ -352,7 +364,8 @@ together() {
     exec {to}> "$pipe"
   fi
   set -m
-  if [ -n "$to" ]; then "$@" >&"$to" 2>&1 {to}>&- & else "$@" & fi
+  # 步驟起的程式拿不到排隊的鎖檔代號：留在背景也不會把位置帶走（不能寫 exec "$@"：有的步驟是這支裡的函式）。
+  if [ -n "$to" ]; then (queue_let_go; "$@") >&"$to" 2>&1 {to}>&- & else (queue_let_go; "$@") & fi
   group=$!
   set +m
   wait "$group" || rc=$?
@@ -383,6 +396,7 @@ step() {
   wanted "$name" || return 0
   count=$((count + 1))
   echo "==== $name"
+  queue_step "$name"
   if [ "$mode" = job ]; then
     copy=$tmp/said-$name # 最後要再列紅的那幾步
   fi
@@ -458,6 +472,12 @@ real_steps() {
   if [ "$ui" = yes ] || [ "$data" = yes ]; then step 瀏覽器接真的控制程式 same real_browser; fi
   if [ "$ui$data" = nono ]; then left+=("沒跑：瀏覽器，沒改到畫面與送給它的資料"); elif [ "$ui" = no ]; then left+=("沒跑：瀏覽器另外兩種，沒改到畫面"); fi
 }
+# 排隊：near 要不要改跑 small 都判完了（改跑的那支走到這裡自己排）。full 不排（挑電腦閒時跑、測試那段另有一把鎖）；
+# foreman 叫的那種只有它帶了 FOREMAN_CHECKS_HELD_BY（握著位置）才走這裡，不然是還不會握鎖的舊版 foreman，照舊不排，
+# 免得排隊的時間算進那一格的時限。
+if [ "$list" = no ] && [ "$mode" != full ] && { [ "$mode" != job ] || [ -n "${FOREMAN_CHECKS_HELD_BY:-}" ]; }; then
+  queue_take "checks.sh $mode" || exit $? # 排滿上限還沒輪到是 75
+fi
 if [ -n "$part" ]; then
   rust_step
 elif [ "$kind" = real ]; then

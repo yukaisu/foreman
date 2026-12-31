@@ -17,7 +17,7 @@
 
 use super::message::{ProgramOrder, ProgramOutcome};
 use super::pen::Stuck;
-use super::run_checks::{Runner, moved, on_main, one_round, put_script};
+use super::run_checks::{Runner, moved, on_main, one_round, put_script, take_turn};
 use super::workspace::open::{checkout_main, fetch_main};
 use super::workspace::{broken, need};
 use super::{BackgroundDone, Mark};
@@ -111,12 +111,22 @@ pub fn probe(order: &ProgramOrder, limit: Duration, mark: Mark) -> Result<Backgr
                 .unchecked
                 .push("套件與測試（沒有檢查腳本可跑）".to_string());
         }
-        Ok(script) => {
+        Ok(script) => 'ran: {
+            // 跟真的跑檢查一樣排本機檢查的位置；排到這一段的時限還沒輪到就不跑，說原因。
+            let Ok(turn) = take_turn(order, control, "查專案", Some(Instant::now() + limit)) else {
+                found.missing.push(format!(
+                    "排隊等本機檢查到了查專案的時限（{} 分鐘），沒有跑：這台一直有別的檢查在跑，晚點再查一次",
+                    minutes(limit)
+                ));
+                found.unchecked.push("套件與測試（排隊沒輪到）".to_string());
+                break 'ran;
+            };
             let before = GitSettings::of(control)?;
             let placed = put_script(control, dir, &script, mark)?;
             let tested = head(control)?;
             // 先開關住腳本的那一組：開不出時腳本還沒跑，排除原因後可以直接再試。
             let mut runner = Runner::new(order, &placed, control, dir)?;
+            runner.queue = turn.held().cloned();
             std::fs::write(git.join(PROBED), "")
                 .map_err(|e| format!("寫不進 {}：{e}", git.join(PROBED).display()))?;
             mark("probe:marked")?;

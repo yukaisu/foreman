@@ -90,6 +90,10 @@ pub struct ProgramOrder {
     /// （`github/title.rs` 的 `refuse`）。沒有就不查。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said_title: Option<SaidTitle>,
+    /// 本機檢查的鎖檔（`checks_queue`）：跑檢查、查專案、合併三格起腳本前握住，跑完才放。正式版才有；開發版、換版前派的沒有，
+    /// 那時不握，跟以前一樣跟別人同時跑。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks_lock: Option<std::path::PathBuf>,
     /// 這次執行的資料夾：背景程式讀派工單之後自己填，不寫進檔（跑檢查把腳本、回報、輸出放這裡）。
     #[serde(skip)]
     pub dir: Option<std::path::PathBuf>,

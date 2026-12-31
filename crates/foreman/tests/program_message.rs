@@ -136,6 +136,7 @@ fn order() -> ProgramOrder {
         decoy: Some(PathBuf::from("/d/foreman.db-claude/decoy-gh")),
         path_prepend: None,
         said_title: None,
+        checks_lock: None,
         dir: None,
         watch: None,
     }

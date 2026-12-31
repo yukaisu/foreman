@@ -14,6 +14,7 @@ pub mod build_sweep;
 pub mod card_view;
 pub mod claude_keeper;
 pub mod claude_versions;
+pub mod checks_queue;
 pub mod cli;
 pub mod cmd_access;
 pub mod cmd_account;
