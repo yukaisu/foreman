@@ -43,6 +43,11 @@ fn gh_api_puts_the_repo_in_the_path_and_other_commands_keep_the_flag() {
         ]
     );
 
+    // 問專案公不公開：結尾沒有斜線（`repos/o/r/` 真的 GitHub 回 404）。
+    let out = gh.visibility().unwrap();
+    assert_eq!((out.code, out.stdout.as_str()), (0, "{}\n"));
+    assert_eq!(args(), ["api", "repos/o/r"]);
+
     gh.call(&["pr", "view", "1"], None).unwrap();
     assert_eq!(args(), ["pr", "view", "1", "--repo", "o/r"]);
 

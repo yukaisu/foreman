@@ -24,6 +24,7 @@ const SCRIPT: &str = "scripts/checks.sh";
 const CHECKS: &str = r#"#!/bin/sh
 D=$(cd "$(dirname "$FOREMAN_REPORT")/.." && pwd)
 echo x >> "$D/ran"
+echo "may=${FOREMAN_MAY_LEAVE:-}" >> "$D/may"
 red=; [ -e "$D/red" ] && red='"a::b"'
 left=; [ -e "$D/left" ] && left=',"left":["test"]'
 printf '{"format":1,"total":3,"red":[%s],"skipped":[]%s}' "$red" "$left" > "$FOREMAN_REPORT"
@@ -493,6 +494,9 @@ fn unanswered_criteria_get_an_answer_after_the_run_here() {
         "{said}"
     );
     assert_eq!((r.d.merges(), r.ran()), (1, 1));
+    // 合併那格的補跑一律整套：就是因為 GitHub 沒跑才補，給了開關就沒人測了。
+    let may = std::fs::read_to_string(r.d.site.dir.join("runs/may")).unwrap();
+    assert_eq!(may, "may=\n");
 }
 
 /// 放行之後 GitHub 才全綠：合併那格照 GitHub 的結果合，條件照樣有答案，證據寫測試在 GitHub 全過。

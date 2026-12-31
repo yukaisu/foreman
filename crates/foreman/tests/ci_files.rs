@@ -6,7 +6,7 @@
 //! 後端測試那 4 台要不要開（看 repo 是不是私人與變數 `PR_TESTS`）那句條件，照原文取出來用 node 算；瀏覽器那 4 台是同一句。
 //! 瀏覽器那幾台「有要跑的才裝瀏覽器」那一步也照原文取出來跑，裝與檢查都是假的。
 //!
-//! 另守 `CLAUDE.md` 教 AI 等檢查的那段指令：沒綠的不會當成綠，那段照原文取出來跑；開 PR 的步驟分公開、私人兩種寫。
+//! 另守 `CLAUDE.md` 教 AI 等檢查的那段指令：沒綠的、有幾台沒跑的不會當成綠，那段照原文取出來跑；開 PR 的步驟分公開、私人兩種寫。
 //!
 //! 邊界：三份設定只看字面，不解析 YAML；那句條件換成 node 的寫法算（GitHub 比字串不分大小寫，先轉成小寫）。等檢查那段用假的 `gh`，回 GitHub 原本格式的 JSON，再用真的 `jq` 套篩選；
 //! 假的 `sleep` 不等。需要機器上有 bash、jq 與 node。腳本裡跑哪幾步在 `checks_script.rs`。
@@ -459,6 +459,8 @@ fn the_guide_tells_public_and_private_apart() {
     has(public, &["- **公開", "送審的同時", "標成可以審"]);
     has(private, &["審查沒剩問題", "才標成可以審"]);
     has(&three, &["最後一版", "審過", "檢查綠了"]);
+    // 有幾台沒跑（等法的結束碼 3）時要在這台跑完整的小檢查。
+    has(&three, &["結束碼 3", "bash scripts/checks.sh small"]);
 
     let readme = read("README.md");
     let part = readme
@@ -551,28 +553,57 @@ fn the_full_one_runs_in_batches_and_always_marks_the_commit() {
     );
 }
 
-/// `CLAUDE.md`〈標可以審後的等法〉那段照原文跑：`replies` 是第 1、2… 次查到的結論（`-` 是斷線，用完一直回最後一個），
-/// 回（結束碼, 查了幾次, 印的字）。
-fn wait_for_ci(name: &str, replies: &[&str]) -> (Option<i32>, usize, String) {
+/// GitHub 上小檢查的每一台（`checks.sh names` 印的）。
+fn every_run() -> Vec<String> {
+    let out = Command::new("bash")
+        .arg(repo_file("scripts/checks.sh"))
+        .arg("names")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    text.lines().map(ToString::to_string).collect()
+}
+
+/// 一次查到的那幾列，逗號隔開：`<關名>=<結論>` 一列；`running` 是還沒跑完的；`all` 是每一台都 `success`；
+/// `but:<關名>` 是除了那一台每一台都 `success`。
+fn check_runs(reply: &str) -> Vec<Value> {
+    let done = |name: &str, conclusion: &str| json!({"status": "completed", "conclusion": conclusion, "name": name, "html_url": "u"});
+    let mut out = Vec::new();
+    for token in reply.split(',').filter(|t| !t.is_empty()) {
+        if token == "running" {
+            out.push(json!({"status": "in_progress", "conclusion": null, "name": "test"}));
+        } else if token == "all" || token.starts_with("but:") {
+            let but = token.strip_prefix("but:").unwrap_or("");
+            let runs = every_run().into_iter().filter(|n| n != but);
+            out.extend(runs.map(|n| done(&n, "success")));
+        } else {
+            let (name, conclusion) = token.split_once('=').expect(token);
+            out.push(done(name, conclusion));
+        }
+    }
+    out
+}
+
+/// `CLAUDE.md`〈標可以審後的等法〉那段照原文在 `at` 底下跑：`replies` 是第 1、2… 次查到的結論（`-` 是斷線，
+/// 用完一直回最後一個），回（結束碼, 查了幾次, 印的字）。
+fn wait_for_ci_at(at: &Path, name: &str, replies: &[&str]) -> (Option<i32>, usize, String) {
     let dir = scratch::make("foreman-name", &format!("ci-wait-{name}"));
     let bin = dir.join("bin");
     std::fs::create_dir(&bin).unwrap();
     for (i, reply) in replies.iter().enumerate() {
-        let runs: Vec<Value> = (reply.split(' ').filter(|r| !r.is_empty()))
-            .map(|r| match r {
-                "running" => json!({"status": "in_progress", "conclusion": null}),
-                done => json!({"status": "completed", "conclusion": done, "name": "test", "html_url": "u"}),
-            })
-            .collect();
-        let text = json!({ "check_runs": runs }).to_string();
-        let text = if *reply == "-" { String::new() } else { text };
+        let text = if *reply == "-" {
+            String::new()
+        } else {
+            json!({ "check_runs": check_runs(reply) }).to_string()
+        };
         std::fs::write(dir.join(format!("{}.json", i + 1)), text).unwrap();
     }
     exec_file::write(
         &bin.join("gh"),
         r#"#!/bin/sh
 [ "$1 $2" = "pr ready" ] && exit 0
-[ "$#" = 4 ] && [ "$1 $2 $3" = "api repos/{owner}/{repo}/commits/aaaa/check-runs --jq" ] || { echo "$*" >>"$FAKE/odd"; exit 1; }
+[ "$#" = 4 ] && [ "$1 $2 $3" = "api repos/{owner}/{repo}/commits/aaaa/check-runs?per_page=100 --jq" ] || { echo "$*" >>"$FAKE/odd"; exit 1; }
 echo x >>"$FAKE/asked"
 n=$(wc -l <"$FAKE/asked")
 [ "$n" -le "$LAST" ] || n=$LAST
@@ -587,6 +618,7 @@ jq -r "$4" "$FAKE/$n.json"
     let block = part.split("```\n").nth(1).unwrap().replace("<N>", "1");
     let out = Command::new("bash")
         .args(["-c", &block])
+        .current_dir(at)
         .env(
             "PATH",
             format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -601,42 +633,98 @@ jq -r "$4" "$FAKE/$n.json"
         std::fs::read_to_string(dir.join("odd"))
     );
     let asked = std::fs::read_to_string(dir.join("asked"))
-        .unwrap()
-        .lines()
-        .count();
+        .map(|a| a.lines().count())
+        .unwrap_or(0);
     let said = [out.stdout, out.stderr].concat();
     (out.status.code(), asked, String::from_utf8(said).unwrap())
 }
 
-/// 只有真的跑完、全綠才是結束碼 0；跳過的那筆排在前面後面都不算數。紅的那次多查一次，把沒過的列出來。
+fn wait_for_ci(name: &str, replies: &[&str]) -> (Option<i32>, usize, String) {
+    wait_for_ci_at(&repo_file(""), name, replies)
+}
+
+/// 每一台都真的跑完、全綠才是結束碼 0；跳過的那筆排在前面後面都不算數。紅的那次多查一次，把沒過的列出來。
+/// 有幾台被跳過、或等滿 15 分鐘沒出現是結束碼 3，印是哪幾台。
 #[test]
 fn waiting_for_checks_never_takes_anything_else_for_green() {
     let mut cut = vec!["running"; 94];
-    cut.extend(["-", "success"]);
+    cut.extend(["-", "all"]);
+    let tests = "rust (1)、rust (2)、rust (3)、rust (4)";
+    let browsers = "browser (fake 1/3)、browser (fake 2/3)、browser (fake 3/3)、browser (real)";
+    let private = format!("這幾台沒跑：{tests}、{browsers}。推之前");
+    // 整關跳過時 GitHub 只列一列 `rust`。
+    let whole = format!(
+        "test=success,rust=skipped,{}",
+        browsers
+            .split('、')
+            .map(|n| format!("{n}=success"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let tests_only = format!("這幾台沒跑：{tests}。推之前");
     for (name, replies, code, asked, word) in [
         (
             "green",
-            &["skipped", "", "skipped running", "skipped success"][..],
+            &[
+                "test=skipped",
+                "",
+                "test=skipped,running",
+                "test=skipped,all",
+            ][..],
             0,
             4,
-            "綠",
+            "CI 綠了",
         ),
-        ("red", &["failure skipped"][..], 1, 2, "test failure u"),
+        (
+            "red",
+            &["test=failure,rust=skipped"][..],
+            1,
+            2,
+            "test failure u",
+        ),
         (
             "cancelled",
-            &["cancelled success"][..],
+            &["test=cancelled,all"][..],
             1,
             2,
             "test cancelled u",
         ),
-        ("only-skipped", &["skipped"][..], 1, 90, "還沒有檢查"),
+        ("only-skipped", &["test=skipped"][..], 1, 90, "還沒有檢查"),
         ("offline", &["-"][..], 1, 90, "還沒有檢查"),
         ("slow", &["running"][..], 1, 240, "還沒跑完"),
         // 檢查出現過之後斷線一次：接著等，不當成沒有檢查。
-        ("cut-once", &cut[..], 0, 96, "綠"),
+        ("cut-once", &cut[..], 0, 96, "CI 綠了"),
+        // 專案私人時只有 `test` 一台綠、其他整關跳過。
+        (
+            "private",
+            &["test=success,rust=skipped,browser=skipped"][..],
+            3,
+            1,
+            private.as_str(),
+        ),
+        (
+            "whole-skipped",
+            &[whole.as_str()][..],
+            3,
+            1,
+            tests_only.as_str(),
+        ),
+        // 少一台沒出現：等滿 15 分鐘（90 次）才算沒跑。
+        (
+            "missing",
+            &["but:browser (real)"][..],
+            3,
+            90,
+            "這幾台沒跑：browser (real)。推之前",
+        ),
     ] {
         let got = wait_for_ci(name, replies);
         assert_eq!((got.0, got.1), (Some(code), asked), "{name}：{}", got.2);
         assert!(got.2.contains(word), "{name}：{}", got.2);
     }
+    // 列不出該跑哪幾台（不在這條分支的資料夾裡）：名單是空的時什麼都不缺，不能當成綠。
+    let elsewhere = scratch::make("foreman-name", "ci-wait-elsewhere");
+    let got = wait_for_ci_at(&elsewhere, "elsewhere-run", &["test=success"]);
+    assert_eq!((got.0, got.1), (Some(1), 0), "{}", got.2);
+    assert!(got.2.contains("列不出該跑哪幾台"), "{}", got.2);
 }
