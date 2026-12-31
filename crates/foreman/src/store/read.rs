@@ -5,6 +5,7 @@
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
 use super::apply::{GONE_STEP, chore_home, chores, conclusion, grant, leftovers};
+use super::checkup;
 use super::codes::{code_of, label};
 use super::probe::{PROBE_TABLE, ProjectCheck};
 use super::said::{LineRow, TextRow};
@@ -1028,6 +1029,16 @@ impl Reader {
             "SELECT {TIDY_COLUMNS} FROM tidies t JOIN jobs j ON j.id = t.job_id WHERE t.job_id = ?1"
         );
         Ok(self.conn.query_row(&sql, [job], tidy_row).optional()?)
+    }
+
+    /// 一件工作某次停下的查原因那一列（`job show` 與卡片印查到的、測試看）；沒排過回 `None`。
+    pub fn checkup(&self, job: JobId, run: u64) -> Result<Option<checkup::Checkup>, StoreError> {
+        checkup::one(&self.conn, job, run)
+    }
+
+    /// 還沒查完的查原因那幾列（`todo`、`running`），照停下的先後（巡查的工人層每輪走一次）。
+    pub fn open_checkups(&self) -> Result<Vec<checkup::Checkup>, StoreError> {
+        checkup::open(&self.conn)
     }
 
     /// 這件工作現在開著〔做到好〕沒。

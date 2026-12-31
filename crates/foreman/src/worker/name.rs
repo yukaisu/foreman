@@ -36,6 +36,12 @@ impl Names {
         format!("{}j{job}-rtidy.service", self.all_prefix())
     }
 
+    /// 查停下原因的工人（`worker/watch/checkup_round.rs`）：`foreman-<8 字>-j<工作>-rcheck.service`。開頭同 `job_prefix`：
+    /// 同一件同時最多一個工人照樣管到它，使用者按重試時新執行會先請它收。
+    pub fn check_unit(&self, job: JobId) -> String {
+        format!("{}j{job}-rcheck.service", self.all_prefix())
+    }
+
     /// 一件工作所有執行共同的開頭。含到 `-r`：工作 1 的開頭才對不到工作 12 的名字
     /// （拿掉 `-r` 的話 tests/worker_name.rs 工作 1 對 12 那列會紅）。
     pub fn job_prefix(&self, job: JobId) -> String {

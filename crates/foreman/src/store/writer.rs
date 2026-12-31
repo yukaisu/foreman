@@ -29,6 +29,7 @@
 //! - 搬寫入日誌（WAL 檔裡的新頁抄回主檔）：交給旁邊的 `Mover`，滿 1,000 頁才搬，寫入的這條不自己搬
 //!   （搬的時候要等磁碟，在這條做會讓那一輪卡住）。`Mover` 另開一條可寫連線，但只搬頁、不寫資料。
 
+use super::checkup::{self, CheckupWrite};
 use super::codes::Numbering;
 use super::schema;
 use super::sorted::{self, SortDone, SortWrite};
@@ -228,6 +229,8 @@ enum Request {
         Box<TidyWrite>,
         SyncSender<Result<(Option<i64>, bool), StoreError>>,
     ),
+    /// 查停下原因那一列查到哪（`CheckupWrite`）。不動工作、不加版本號。回有沒有改到。
+    Checkup(Box<CheckupWrite>, SyncSender<Result<bool, StoreError>>),
     Shutdown,
 }
 
@@ -677,6 +680,11 @@ impl Handle {
     pub fn tidy(&self, w: TidyWrite) -> Result<(), StoreError> {
         self.ask(|reply| Request::Tidy(Box::new(w), reply))
             .map(|_| ())
+    }
+
+    /// 查停下原因那一列查到哪（巡查的工人層寫）。只改還沒查完的，回有沒有改到。
+    pub fn checkup(&self, w: CheckupWrite) -> Result<bool, StoreError> {
+        self.ask(|reply| Request::Checkup(Box::new(w), reply))
     }
 
     /// 等 10 秒的選擇：按下、復原、到時送出、清提醒。
@@ -1129,6 +1137,14 @@ fn serve(
                     told
                 });
             }
+            // 改到就發整頁的（不碰版本號，所以不會把按過「有新動靜再說」的叫回來）：卡片那一列與頁頂提醒都是每次組整包現算的。
+            // 拿掉 tests/checkup_flow.rs 數通知那支紅。
+            Request::Checkup(w, reply) => {
+                let result = checkup::write(&mut conn, &w);
+                out.answer(&mut conn, reply, result, |changed| {
+                    Vec::from_iter(changed.then_some(Changed::Page))
+                });
+            }
             Request::SetProject(p, reply) => {
                 let (p, _, person) = *p;
                 // 不動工作、不發通知：首頁的內容裡沒有專案登記。
@@ -1516,6 +1532,7 @@ impl Request {
             | Request::MarkDone(..)
             | Request::Alert(..)
             | Request::Tidy(..)
+            | Request::Checkup(..)
             | Request::Ledger(..)
             | Request::LedgerMany(..)
             | Request::NumberJobs(..)
@@ -1579,7 +1596,8 @@ impl Request {
             | Request::Held(..)
             | Request::Question(..)
             | Request::NumberJobs(..)
-            | Request::Tidy(..) => true,
+            | Request::Tidy(..)
+            | Request::Checkup(..) => true,
             Request::Subscribe(..)
             | Request::Flush(..)
             | Request::FlushSoon
