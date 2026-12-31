@@ -1,12 +1,13 @@
 //! 查專案跑不跑得起來：照 `tables/project-check.toml` 真的走（資料檔、巡查、派工單、`foreman program` 都是真的），
 //! 檢查腳本是推在假遠端主分支上的小 shell 檔。會擋的每一種各查一次：說得出缺什麼、那件工作照樣做完、專案開不了工作。
-//! 另外守：查過才開得了；不改程式的工作不管登記了沒、查得怎樣都開得了；`project list <名字>` 說得出缺什麼、什麼開得了；一份資料夾只查一次；查到一半改登記不算數；到時間整組收掉；別處的設定變了專案狀態不動。
+//! 另外守：查過才開得了；不改程式的工作不管登記了沒、查得怎樣都開得了；`project list <名字>` 說得出缺什麼、什麼開得了；一份資料夾只查一次；查到一半改登記不算數；到時間整組收掉；排本機檢查的位置排到時限沒輪到就不跑、說原因；別處的設定變了專案狀態不動。
 //!
 //! 邊界：只在暫存資料夾裡造的 repo 跑。套件裝不起來是腳本自己印一行錯、不寫回報（不連網路）。
 //! 保護不到：真的套件工具裝不起來時印什麼（合併後在練習專案試一次）；腳本悄悄少跑一塊、又沒列進跳過的。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod flow_common;
+mod lock_common;
 mod store_common;
 mod workspace_common;
 
@@ -510,6 +511,36 @@ fn the_newest_main_is_checked() {
     );
     s.on_main("later", &[(CHECKS, Some(red.as_bytes()))]);
     assert!(go(&o, LONG).missing[0].contains("新的"));
+}
+
+/// 這台一直有別的檢查握著本機檢查的位置，排到查專案的時限還沒輪到：說是排隊沒輪到、套件與測試寫沒查，腳本不跑。
+/// 排不到的那次不算查過：放開之後同一份資料夾照樣查得起來。
+#[test]
+fn waiting_for_local_checks_past_the_limit_runs_nothing_and_says_why() {
+    // 腳本一起來就在回報旁邊留記號：記號在就是跑過。
+    let script = format!(
+        "#!/bin/sh\ntouch \"$(dirname \"$FOREMAN_REPORT\")/ran\"\n{}",
+        GOOD.strip_prefix("#!/bin/sh\n").unwrap()
+    );
+    let (s, mut o) = opened("queue-late", &script);
+    let lock = s.dir.join("checks.lock");
+    o.checks_lock = Some(lock.clone());
+    let holder = lock_common::Holder::sleeping(&lock);
+    let found = go(&o, Duration::from_secs(2));
+    assert_eq!(found.missing.len(), 1, "{found:?}");
+    assert!(
+        (found.missing[0]).starts_with("排隊等本機檢查到了查專案的時限（1 分鐘），沒有跑"),
+        "{found:?}"
+    );
+    assert_eq!(found.unchecked, ["套件與測試（排隊沒輪到）"]);
+    assert!(!o.dir.unwrap().join("ran").exists(), "沒輪到卻跑了腳本");
+
+    drop(holder);
+    let mut again = order(&s, 3);
+    again.checks_lock = Some(lock);
+    let found = go(&again, LONG);
+    assert!(found.missing.is_empty(), "{found:?}");
+    assert!(again.dir.unwrap().join("ran").exists(), "放開之後沒跑腳本");
 }
 
 fn alive(pid: &str) -> bool {

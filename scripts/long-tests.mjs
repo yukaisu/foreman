@@ -225,7 +225,7 @@ const TESTS = {
   practice_only: [`${SRC}cmd_access.rs`, `${SRC}cmd_backup.rs`, `${SRC}cmd_claude_check.rs`, `${SRC}cmd_run.rs`, `${SRC}cmd_selfcheck.rs`, `${SRC}cmd_stage.rs`, `${SRC}store/writer.rs`, 'examples/tables/demo-gates.toml', `${SRC}cli.rs`],
   program_background: [`${SRC}cmd_program.rs`, `${SRC}engine/mod.rs`, `${SRC}engine/program/`, `${SRC}worker/watch.rs`],
   program_message: [`${SRC}engine/program/message.rs`, `${SRC}guard/prints.rs`, `${SRC}store/mod.rs`, `${SRC}store/probe.rs`, 'scripts/redteam-gate.mjs'],
-  project_check: [`${SRC}cmd_project.rs`, `${SRC}engine/program/probe.rs`, `${SRC}engine/program/run_checks.rs`, `${SRC}guard/prints.rs`, `${SRC}store/probe.rs`, `${SRC}store/writer.rs`, 'tables/project-check.toml'],
+  project_check: [`${SRC}checks_queue.rs`, `${SRC}cmd_project.rs`, `${SRC}engine/program/probe.rs`, `${SRC}engine/program/run_checks.rs`, `${SRC}guard/prints.rs`, `${SRC}store/probe.rs`, `${SRC}store/writer.rs`, 'tables/project-check.toml'],
   prompt_parts: [`${SRC}store/chat.rs`, `${SRC}store/grant.rs`, `${SRC}store/look.rs`, `${SRC}store/read.rs`, `${SRC}store/said.rs`, `${SRC}store/talks.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/run.rs`, `${SRC}worker/watch.rs`, 'tables/prompts/'],
   questions_flow: [`${SRC}engine/mod.rs`, `${SRC}store/apply.rs`, `${SRC}store/read.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/watch.rs`],
   quota: [`${SRC}cmd_account.rs`, `${SRC}cmd_run.rs`, `${SRC}worker/`, `${SRC}cli.rs`],

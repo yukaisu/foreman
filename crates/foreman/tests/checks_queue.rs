@@ -334,13 +334,22 @@ fn holder_pid(err: &str) -> String {
 }
 
 /// 握著的一直在吃處理器：排了超過門檻也不印「異常：」。
+/// 門檻放寬到 8 秒內用滿 1 秒處理器：機器很忙時，一直吃處理器的那支 3 秒內可能真的分不到 1 秒，會被判成沒在跑。
 #[test]
 fn a_busy_holder_is_not_called_out() {
     let p = place("idle-busy");
     let holder = Holder::busy(&p.lock);
-    let b = p.spawn("b", idle_quick(p.queue(&["true"])));
-    // 門檻 3 秒：排到第 5 秒那圈時，前面至少判過一次。
-    until("排了 5 秒", || waited(&b.err()) >= 5, || b.err());
+    // 先等它真的用掉 1 秒處理器（100 個時脈）再開始排：機器忙到連這都等很久，下面那段也分得到才算數。
+    until(
+        "握著的那支吃掉 1 秒處理器",
+        || ticks(holder.pid) > 100,
+        || ticks(holder.pid).to_string(),
+    );
+    let mut cmd = idle_quick(p.queue(&["true"]));
+    cmd.env("FOREMAN_QUEUE_IDLE_SEC", "8");
+    let b = p.spawn("b", cmd);
+    // 門檻 8 秒：排到第 10 秒那圈時，前面至少判過一次。
+    until("排了 10 秒", || waited(&b.err()) >= 10, || b.err());
     drop(holder);
     let (code, err) = b.end();
     assert_eq!(code, Some(0), "{err}");

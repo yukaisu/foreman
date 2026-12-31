@@ -1219,7 +1219,7 @@ action = "run-checks"
         (
             Why::LocalChecks,
             "local_checks",
-            "這台有別的檢查在跑（checks.sh near（/home/me/foreman），14:05 開始），跑完就換這件",
+            "這台有別的檢查在跑（checks.sh near，13:42 開始），跑完就換這件",
         ),
         (
             Why::LocalChecksStuck,
