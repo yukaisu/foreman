@@ -91,6 +91,7 @@ pub(super) mod settled;
 #[path = "waits.rs"]
 pub(super) mod waits;
 
+use super::checkup;
 use super::said::{Goes, Said, SaidOption, checks_words_of};
 use super::wake;
 use super::writer::Parent;
@@ -807,12 +808,19 @@ pub(super) fn edit_job(
 ) -> Result<Applied, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = load(&tx, act.job)?;
-    let computed = plan_edit(&tx, &row, &act.edit);
+    let computed = plan_edit(&tx, &row, &act.edit, act.why.as_ref(), act.editor);
     commit(tx, now, act.job, act.actor, &row, computed)
 }
 
 /// 改成跟現在一樣的不收（白白加版本號會讓別人的畫面過期）。標題、主線不讀表、不看狀態：做完、放棄了的都改得了。
-fn plan_edit(tx: &Transaction, row: &Loaded, edit: &Edit) -> Result<Change, StoreError> {
+/// `why`、`editor`（為什麼改、是不是編輯器裡的 AI 下的）只記進改主線那筆歷史。
+fn plan_edit(
+    tx: &Transaction,
+    row: &Loaded,
+    edit: &Edit,
+    why: Option<&Words>,
+    editor: bool,
+) -> Result<Change, StoreError> {
     let (title, stream, note) = match edit {
         Edit::Title(to) => {
             if to.as_str() == row.title {
@@ -825,13 +833,18 @@ fn plan_edit(tx: &Transaction, row: &Loaded, edit: &Edit) -> Result<Change, Stor
             (Some(to.as_str().to_string()), None, note)
         }
         Edit::Stream(to) => {
-            let to = to.as_ref().map(|w| w.as_str().to_string());
+            // 登記過主線之後不能改成空的、沒登記的；舊名字存成現在那條。拿掉 tests/store_edit.rs 會紅。
+            let sql = "SELECT project FROM jobs WHERE id = ?1";
+            let project: String = tx.query_row(sql, [row.id], |r| r.get(0))?;
+            let to = mainline::edited(tx, &project, to.as_ref().map(Words::as_str))?;
             if to == row.stream {
                 return Err(StoreError::Refused(Refusal::NotNow));
             }
             let note = Note::StreamChanged {
                 from: row.stream.clone(),
                 to: to.clone(),
+                why: why.map(|w| w.as_str().to_string()),
+                editor,
             };
             (None, Some(to), note)
         }
@@ -1675,6 +1688,15 @@ fn write(
              WHERE job_id = ?1 AND ended IS NULL AND slot LIKE 'question:%'",
             params![job, now],
         )?;
+    }
+    // 這一筆真的停下了（有 `Note::Stopped`，而且是出錯的那種）：同一筆排進「要查原因」（`worker/watch/checkup_round.rs`）。
+    // 看 notes 不看狀態：改完成條件、換版也會把同樣的停下狀態再寫一次，那不是新的停下。拿掉 checkup_flow 紅。
+    // 解表失敗照排：停下本身一定要寫得進去，多查一件無害。
+    if let Some(stop) = checkup::stopped(&c.notes) {
+        let table = checkup::fingerprint_of(tx, job).and_then(|fp| frozen(tx, &fp));
+        if table.ok().is_none_or(|f| checkup::wants(&f.table)) {
+            checkup::queue(tx, now, job, stop)?;
+        }
     }
     // 這件動過了：它之前等 10 秒、送不出去的提醒同一筆收掉（使用者看到這件已經換了樣子，提醒過時了）。
     tx.execute(

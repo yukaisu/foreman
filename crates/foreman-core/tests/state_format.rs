@@ -744,6 +744,8 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             Note::StreamChanged {
                 from: None,
                 to: Some("找書".into()),
+                why: None,
+                editor: false,
             },
             r#"{"kind":"stream_changed","from":null,"to":"找書"}"#,
         ),
@@ -751,8 +753,19 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             Note::StreamChanged {
                 from: Some("找書".into()),
                 to: None,
+                why: None,
+                editor: false,
             },
             r#"{"kind":"stream_changed","from":"找書","to":null}"#,
+        ),
+        (
+            Note::StreamChanged {
+                from: Some("找書".into()),
+                to: Some("工具".into()),
+                why: Some("選錯了".into()),
+                editor: true,
+            },
+            r#"{"kind":"stream_changed","from":"找書","to":"工具","why":"選錯了","editor":true}"#,
         ),
         (
             Note::ChildAdded {

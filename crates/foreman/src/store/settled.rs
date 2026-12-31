@@ -8,7 +8,7 @@
 //! - 一列 `mainline_settled` 不算數有兩種，要分開，混在一起不是主題整個不見，就是他不要的舊定案跑回來：
 //!   - 他改口（`recanted`）：引它的任一筆，`seq` 跟同一條下一次交代的不同（沒有下一次的跟那條現在的最後一列比）。
 //!     之後再怎麼重新交代，這一列都還是他改口。它寫入時換掉的（`over`）、再一路往前換掉的也不會回來
-//!     （`covered`、`now`）；沒被它換掉過的不受影響，工作換主線後也不會波及新主線上別件寫的。
+//!     （`covered`、`now`）；沒被它一路換掉過的不受影響，工作換主線後新主線上別件寫的也一樣。
 //!   - 重寫過（`rewritten`）：沒有他改口，但引它的某一條後面還有下一次交代（`seq` 一樣，是 AI 自己重寫）。
 //!     整列當成沒寫過，被它蓋掉的會回來。
 //!
@@ -18,6 +18,10 @@
 //! - 核對與寫入同一個函式、同一筆交易（`write_settled`），有一行不合格就整份不存；先把整份寫進表再比，
 //!   AI 重寫自己那一列時舊的那列已經是重寫過，不用寫「（換掉舊的）」。拿掉檢查 `tests/store_settled.rs` 會紅。
 //! - 不加工作的版本號、不寫歷史、不改工作的狀態，理由同 `sorted.rs`；做完、放棄的工作也收。
+//! - 工作換到另一件（併進、重新開啟、改到別天做）時，`sorted.rs` 的 `follow` 叫 `carry` 把每一筆 `settled_to`
+//!   照順序抄到新的那件、指向同一列 `mainline_settled`：主線不多一列，上面兩種不算數照舊逐筆判。
+//!   主線本來空白的那件，補上主線或併進有主線的那件時不問「（換掉舊的）」：那一刻沒有 AI 可以問。
+//!   同主題照他說的時間比，晚說的算數，原有的列在換掉過。
 //!
 //! 這規則在規劃時拿最小原型隨機跑過幾千組操作，`tests/store_settled.rs` 的隨機那支照同樣的方式比。
 
@@ -150,8 +154,9 @@ pub struct SettledView {
     pub moved: Option<String>,
     /// 「定了」、還沒有算數的去處的。
     pub left: Vec<Entry>,
-    /// 寫回主線的：哪幾條、寫的那列（`olds` 是空的）。
-    pub main: Vec<(Vec<i64>, MainFact)>,
+    /// 寫回主線的：哪幾條、寫的那列（`olds` 是空的）、那列算在哪條主線（空白是 `None`）。
+    /// 併進別件前在自己主線寫的，留在原本那條，跟 `line` 不同。
+    pub main: Vec<(Vec<i64>, MainFact, Option<String>)>,
     /// 只管這件的：哪幾條、理由。
     pub here: Vec<(Vec<i64>, String)>,
     pub line: Option<String>,
@@ -342,7 +347,7 @@ fn past(conn: &Connection, scope: &Scope, key: &str, skip: &[i64]) -> Result<Vec
 
 /// 這個主題現在算數的那列；沒有是 `None`。照他說的時間由晚到早看，第一列站得住的就是它。
 /// 被他改口的那列換掉過的（`covered`）先拿掉：他說不要了，不代表要回到舊的；
-/// 但只拿掉它真的換掉過的，蓋不掉之後才寫的，也蓋不掉工作換主線之後新主線上別件寫的。
+/// 但只拿掉它一路換掉過的，蓋不掉之後才寫的；工作換主線之後新主線上別件寫的，沒被它換掉過就不受影響。
 fn now(
     conn: &Connection,
     scope: &Scope,
@@ -482,6 +487,33 @@ fn facts_in(conn: &Connection, scope: &Scope) -> Result<Vec<MainFact>, StoreErro
     }
     out.sort_by_key(|f| std::cmp::Reverse((f.said_at(), f.id)));
     Ok(out)
+}
+
+/// 工作換到另一件時，把舊的那件交代過的每一筆照順序抄到新的那件（`sorted.rs` 的 `follow` 叫）。
+/// `last` 是第幾條要加的位移、`seqs` 是舊的每一列抄成新的哪一列，都跟 `follow` 抄分好的那份同一套。
+/// 指向主線同一列、理由與時間照抄：同一條看最後一筆、AI 重寫過、只管這件照（時間, 理由）分組，在新的那件判出來都一樣。
+/// 對不到新列的不抄（交代時那列一定在，不該發生）：那條在新的那件列成還沒交代，寧可多擋、不錯列成交代過。
+pub(in crate::store) fn carry(
+    conn: &Connection,
+    (old, new): (JobId, JobId),
+    last: i64,
+    seqs: &BTreeMap<i64, i64>,
+) -> Result<(), StoreError> {
+    let sql = "SELECT n, seq, settled, why, at FROM settled_to WHERE job_id = ?1 ORDER BY id";
+    let mut stmt = conn.prepare(sql)?;
+    let all = stmt.query_map([old], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    })?;
+    type Row = (i64, i64, Option<i64>, Option<String>, Millis);
+    let all: Vec<Row> = all.collect::<Result<_, _>>()?;
+    let sql =
+        "INSERT INTO settled_to (job_id, n, seq, settled, why, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+    for (n, seq, row, why, at) in all {
+        if let Some(to) = seqs.get(&seq) {
+            conn.execute(sql, params![new, n + last, to, row, why, at])?;
+        }
+    }
+    Ok(())
 }
 
 /// 一行不收：第幾行、為什麼；整份都不存（字見 `StoreError::SaidRefused`）。
@@ -740,7 +772,9 @@ impl Reader {
             }
         }
         for (row, ns) in main {
-            view.main.push((ns, fact(conn, row)?));
+            let f = fact(conn, row)?;
+            let line = scope_line(&scope_of(conn, f.job)?);
+            view.main.push((ns, f, line));
         }
         view.here = here.into_iter().map(|((_, why), ns)| (ns, why)).collect();
         let scope = scope_of(conn, job)?;

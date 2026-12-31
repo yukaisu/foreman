@@ -6,12 +6,16 @@
 //!
 //! 結束碼照 `gh help exit-codes`：0 成功、1 一般失敗、2 取消、4 沒登入；找不到 `gh` 這裡回 127（`NOT_INSTALLED`）。
 //! 這裡不判讀，交給呼叫的一方（`engine/program/github/`）。
+//!
+//! `peek_until`：工人在 AI 起來之前問一次 PR 現在怎樣（`ci_now.rs`）用的。設了之後每次只用剩下的時間、輸出最多 2 MB，
+//! 時間用完不起 `gh`；只准 `pr view` 與 `api`。在假 GitHub 裡「有時限」同時代表「只讀」：走 `fake::peek`，
+//! 在狀態的複本上演、什麼都不寫回去（只記問了什麼、給了多少時間）。背景格子叫的不設：時限由那一格管。
 
 use super::fake;
 use crate::run_limited::{self, Ran};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// `gh` 說「沒登入」的結束碼。
 pub const NOT_LOGGED_IN: i32 = 4;
@@ -35,7 +39,12 @@ pub enum Mode {
 pub struct Gh {
     mode: Mode,
     repo: String,
+    /// 只讀、最晚到這一刻（見檔頭）；空的是不設時限。
+    peek_until: Option<Instant>,
 }
+
+/// 設了 `peek_until` 時，標準輸出最多收幾個位元組。
+const PEEK_MAX: usize = 2 << 20;
 
 /// 跑完的結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +71,15 @@ impl Gh {
         Gh {
             mode,
             repo: repo.to_string(),
+            peek_until: None,
+        }
+    }
+
+    /// 只讀、最晚問到 `at`（見檔頭）。
+    pub fn peek_until(self, at: Instant) -> Gh {
+        Gh {
+            peek_until: Some(at),
+            ..self
         }
     }
 
@@ -72,13 +90,7 @@ impl Gh {
     /// 跑一次。`input` 送進標準輸入（`--body-file -`）。起不來回錯；結束碼不是 0 照樣回 `Ok`。
     pub fn call(&self, args: &[&str], input: Option<&str>) -> Result<GhOut, String> {
         match &self.mode {
-            Mode::Fake { state, remote } => Ok(fake::run(
-                state,
-                remote,
-                &self.repo,
-                args,
-                input.unwrap_or(""),
-            )),
+            Mode::Fake { state, remote } => self.fake(state, remote, args, input.unwrap_or("")),
             Mode::Gh => self.real(args, input, true),
         }
     }
@@ -86,9 +98,7 @@ impl Gh {
     /// 讀 `repos/<這個 repo>/<path>`。只讀：不收方法與欄位（`tests/only_outbound_sends.rs` 守只有 `no_machine.rs` 與 `no_ci.rs` 叫）。
     pub fn api(&self, path: &str) -> Result<GhOut, String> {
         match &self.mode {
-            Mode::Fake { state, remote } => {
-                Ok(fake::run(state, remote, &self.repo, &["api", path], ""))
-            }
+            Mode::Fake { state, remote } => self.fake(state, remote, &["api", path], ""),
             Mode::Gh => {
                 let full = format!("repos/{}/{path}", self.repo);
                 self.real(&["api", &full], None, false)
@@ -128,9 +138,35 @@ impl Gh {
         }
     }
 
-    /// `repo`：要不要在最後接 `--repo`。不設時限：叫它的都在背景的格子裡，時限由那一格管。
+    /// 假 GitHub：設了 `peek_until` 走只讀的 `fake::peek`，不然 `fake::run`。
+    fn fake(
+        &self,
+        state: &std::path::Path,
+        remote: &std::path::Path,
+        args: &[&str],
+        input: &str,
+    ) -> Result<GhOut, String> {
+        match self.peek_until {
+            None => Ok(fake::run(state, remote, &self.repo, args, input)),
+            Some(at) => {
+                let left = peek_left(at, args)?;
+                fake::peek(state, remote, &self.repo, args, left)
+            }
+        }
+    }
+
+    /// `repo`：要不要在最後接 `--repo`。沒設 `peek_until` 時不設時限：叫它的都在背景的格子裡，時限由那一格管。
     fn real(&self, args: &[&str], input: Option<&str>, repo: bool) -> Result<GhOut, String> {
-        self.start(args, input, repo, None)
+        let Some(at) = self.peek_until else {
+            return self.start(args, input, repo, None);
+        };
+        let left = peek_left(at, args)?;
+        let out = self.start(args, None, repo, Some((left, PEEK_MAX)))?;
+        // 超過的不交給叫的一方去解：解不懂時整份輸出會被當成原因寫出去。
+        if out.stdout.len() > PEEK_MAX {
+            return Err(format!("gh 的輸出太大（超過 {} MB）", PEEK_MAX >> 20));
+        }
+        Ok(out)
     }
 
     /// `most`：最多跑多久、標準輸出最多收幾個位元組；給了就不送輸入。
@@ -175,4 +211,19 @@ impl Gh {
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         })
     }
+}
+
+/// 只讀的那次還剩多少時間；不是 `pr view`、`api`，或時間用完，回錯、不起 `gh`。
+fn peek_left(at: Instant, args: &[&str]) -> Result<Duration, String> {
+    if !matches!(args, ["pr", "view", ..] | ["api", ..]) {
+        return Err(format!(
+            "只讀的 gh 只准 pr view 與 api，不准 {}",
+            args.iter().take(2).copied().collect::<Vec<_>>().join(" ")
+        ));
+    }
+    let left = at.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err("等不到 gh（時間用完了）".to_string());
+    }
+    Ok(left)
 }

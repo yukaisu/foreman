@@ -706,11 +706,11 @@ fn an_upgrade_job_judges_rechecks_stops_for_you_and_switches_only_what_did_not_m
 
     // 你在看的時候：改了 j1 的標題（不算動過）、手動把 j9 換到第 3 版。
     let seen = r.row(j1).version;
-    r.h.edit_job(EditAct {
-        job: j1,
-        edit: Edit::Title(words("改過標題")),
-        actor: Actor::Cli { seen },
-    })
+    r.h.edit_job(EditAct::new(
+        j1,
+        Edit::Title(words("改過標題")),
+        Actor::Cli { seen },
+    ))
     .unwrap();
     r.h.switch_table(SwitchAct {
         job: j9,

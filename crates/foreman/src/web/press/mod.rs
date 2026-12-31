@@ -495,7 +495,7 @@ fn press(
         }
         Go::Type => {
             let edit = Edit::Type(input["type"].as_str().unwrap_or_default().to_string());
-            h.edit_job(EditAct { job, edit, actor }).map(ver)
+            h.edit_job(EditAct::new(job, edit, actor)).map(ver)
         }
         Go::Wrap => {
             let title = input["title"].as_str().unwrap_or_default().to_string();

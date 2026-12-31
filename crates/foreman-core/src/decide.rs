@@ -568,10 +568,15 @@ pub enum Note {
         from: String,
         to: String,
     },
-    /// 主線改了；`None` 是沒有主線。資料檔那層記的，`decide` 不發。
+    /// 主線改了；`None` 是沒有主線。`why` 是使用者為什麼要改，`editor` 是編輯器裡的 AI 下的；
+    /// 登記主線時程式補的兩個都沒有，舊紀錄缺了照讀。資料檔那層記的，`decide` 不發。
     StreamChanged {
         from: Option<String>,
         to: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        editor: bool,
     },
     /// 目標、說明換了；`None` 是那樣沒動。`who` 是 `you`、`editor`（使用者、編輯器裡的 AI）；`clash` 是照舊目標寫的
     /// 哪裡對不上，沒有寫好的東西時可以沒有。資料檔那層記的（`foreman` 的 `store/brief.rs`），`decide` 不發。

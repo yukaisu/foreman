@@ -122,13 +122,15 @@ pub fn list(view: &SettledView, name: &str, cmd: impl Fn(&str) -> String) -> Vec
     }
     if !view.main.is_empty() {
         out.push("寫回主線的：".to_string());
-        for (said, f) in &view.main {
-            out.push(format!(
-                "  {} →「{}」：{}",
-                ns(said),
-                f.topic,
-                plain(&f.body)
-            ));
+        for (said, f, line) in &view.main {
+            // 併進別件前在自己主線寫的，留在那條：標出來，免得 AI 以為寫在這件的主線上、又重新交代一次。
+            let at = line.as_ref().filter(|l| view.line.as_ref() != Some(*l));
+            let head = at.map_or(String::new(), |l| format!(" 主線「{l}」的"));
+            let (topic, body) = (&f.topic, plain(&f.body));
+            out.push(format!("  {} →{head}「{topic}」：{body}", ns(said)));
+            if at.is_some() {
+                out.push("    （併進前在那條寫的；他沒說要搬就不要重新交代）".to_string());
+            }
         }
     }
     if !view.here.is_empty() {

@@ -89,7 +89,9 @@ use std::collections::BTreeMap;
 /// 44：`ProblemCode` 多 `HandbookMark`（步驟表格式 18）。
 /// 45：多了登記主線的要求（回 `MainlineDone`），`StoreError` 多 `NoMainline`、`MainlineRefused`。
 /// 46：多了交代談定的事去了哪裡的要求（`SettledTo`，回 `SettledDone`）。
-pub const FORMAT: u32 = 47;
+/// 47：改工作多 `why`（改主線的原因），`MainlineDone` 多 `filled`、`skipped`（登記時補上主線的工作）。
+/// 48：多了替使用者按的要求（`Press`），`StoreError` 多 `SpokenRefused`。
+pub const FORMAT: u32 = 48;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -182,6 +184,7 @@ pub enum Ask {
     Edit {
         job: JobId,
         edit: Edit,
+        why: Option<Words>,
         seen: i64,
     },
     /// 發布步驟表、取消試用：不動工作，沒有版本號可比。

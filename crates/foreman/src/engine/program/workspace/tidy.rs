@@ -50,7 +50,7 @@
 use super::super::Mark;
 use super::super::github::push::{remote_head, taken_out};
 use super::super::github::{
-    Step, fetch_branch, gh_json, gh_ok, have, is_ancestor, is_local, short,
+    NoMode, Step, fetch_branch, gh_json, gh_ok, have, is_ancestor, mode_of, short,
 };
 use super::super::message::{OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcome};
 use super::branch::{PREFIX, named_for};
@@ -59,7 +59,7 @@ use super::{
     CI_DIR, MERGED, PrNow, PrState, ci, merged_own, merged_with, need, origin_url, pr_now,
     rerun_mark,
 };
-use crate::github::gh::{Gh, Mode};
+use crate::github::gh::Gh;
 use crate::outbound::{self, Ci, Sent};
 use crate::store::{PrEnd, TidyState};
 use crate::workspace::git::Git;
@@ -418,23 +418,15 @@ fn close_pr(gh: &Gh, number: i64, now: PrNow, unsure: bool) -> Result<PrSeen, St
 /// 叫 `gh` 的那一個：假 GitHub 時遠端要是本機資料夾（同 `github::need`）。
 fn gh_of(ws: &OrderWorkspace) -> Result<Gh, String> {
     let g = ws.github.as_ref().ok_or("派工單沒有 GitHub 那段")?;
-    let remote = ws
-        .project
-        .remote
-        .as_deref()
-        .ok_or("專案沒有遠端，卻有 PR")?;
-    let mode = match &g.fake {
-        Some(state) if is_local(remote) => Mode::Fake {
-            state: state.clone(),
-            remote: remote.strip_prefix("file://").unwrap_or(remote).into(),
-        },
-        Some(_) => {
+    let mode = match mode_of(g.fake.as_deref(), ws.project.remote.as_deref()) {
+        Ok(mode) => mode,
+        Err(NoMode::NoRemote) => return Err("專案沒有遠端，卻有 PR".to_string()),
+        Err(NoMode::FakeFar(remote)) => {
             return Err(format!(
                 "用的是假 GitHub，專案 {} 的遠端卻在網路上（{remote}），沒辦法關 PR",
                 ws.project.name
             ));
         }
-        None => Mode::Gh,
     };
     Ok(Gh::new(mode, &g.repo))
 }

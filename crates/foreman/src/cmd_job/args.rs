@@ -430,6 +430,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--purpose-file",
             "--about-file",
             "--clash-file",
+            "--stream",
             "--why",
             "--seen",
         ],
@@ -613,12 +614,25 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         }
         "edit" => {
             let [job] = take(raw.positional, "job edit 後面要接工作編號")?;
-            if raw.purpose_file.is_none() && raw.about_file.is_none() {
-                return Err(
-                    "job edit 要給 --purpose-file <寫著新目標的檔> 或 --about-file <寫著新說明的檔>，至少一個"
-                        .to_string(),
-                );
-            }
+            let files = [&raw.purpose_file, &raw.about_file, &raw.clash_file];
+            let stream = match raw.stream.as_deref() {
+                // 一起給時一樣改了、一樣被擋，會變成改了一半。
+                Some(_) if files.iter().any(|f| f.is_some()) => {
+                    return Err(
+                        "job edit 的 --stream 要單獨下，不跟 --purpose-file、--about-file、--clash-file 一起給"
+                            .to_string(),
+                    );
+                }
+                // 登記過主線之後本來就不能改成空的；沒登記時也沒有要拿掉的理由。
+                Some(said) => Some(Words::new(said).ok_or("job edit 的 --stream 不能是空白")?),
+                None if raw.purpose_file.is_none() && raw.about_file.is_none() => {
+                    return Err(
+                        "job edit 要給 --purpose-file <寫著新目標的檔> 或 --about-file <寫著新說明的檔>，至少一個；改主線給 --stream <主線>"
+                            .to_string(),
+                    );
+                }
+                None => None,
+            };
             let write = match raw.seen {
                 // 只看時多給的當打錯：帶的人以為改了。
                 None if raw.why.is_some() || raw.clash_file.is_some() => {
@@ -640,6 +654,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     purpose: raw.purpose_file.map(PathBuf::from),
                     about: raw.about_file.map(PathBuf::from),
                     clash: raw.clash_file.map(PathBuf::from),
+                    stream,
                     write,
                 },
                 db: raw.db.map(PathBuf::from),

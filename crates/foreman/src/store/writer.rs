@@ -30,6 +30,7 @@
 //!   （搬的時候要等磁碟，在這條做會讓那一輪卡住）。`Mover` 另開一條可寫連線，但只搬頁、不寫資料。
 
 use super::Actor;
+use super::checkup::{self, CheckupWrite};
 use super::codes::Numbering;
 use super::schema;
 use super::sorted::{self, SortDone, SortWrite};
@@ -200,7 +201,7 @@ enum Request {
     ),
     /// 登記專案（同名的整列換掉）。不動工作、不發通知。
     SetProject(Box<(Project, By, bool)>, SyncSender<Result<(), StoreError>>),
-    /// 登記主線（規則在 `mainline.rs`）。不動工作、不發通知。只有人會做。
+    /// 登記主線（規則在 `mainline.rs`）。同一筆補上舊工作的主線，補了的發通知。只有人會做。
     SetMainline(
         Box<MainlineSet>,
         SyncSender<Result<MainlineDone, StoreError>>,
@@ -233,6 +234,8 @@ enum Request {
         Box<TidyWrite>,
         SyncSender<Result<(Option<i64>, bool), StoreError>>,
     ),
+    /// 查停下原因那一列查到哪（`CheckupWrite`）。不動工作、不加版本號。回有沒有改到。
+    Checkup(Box<CheckupWrite>, SyncSender<Result<bool, StoreError>>),
     Shutdown,
 }
 
@@ -708,6 +711,11 @@ impl Handle {
             .map(|_| ())
     }
 
+    /// 查停下原因那一列查到哪（巡查的工人層寫）。只改還沒查完的，回有沒有改到。
+    pub fn checkup(&self, w: CheckupWrite) -> Result<bool, StoreError> {
+        self.ask(|reply| Request::Checkup(Box::new(w), reply))
+    }
+
     /// 等 10 秒的選擇：按下、復原、到時送出、清提醒。
     pub fn held(&self, w: HeldWrite) -> Result<HeldDone, StoreError> {
         self.ask(|reply| Request::Held(Box::new(w), reply))
@@ -777,7 +785,7 @@ impl Handle {
         self.ask(|reply| Request::SetProject(Box::new((p, by, person)), reply))
     }
 
-    /// 登記一條主線：沒有就建，有就加上專案與舊名字。不動任何工作，不發通知。
+    /// 登記一條主線：沒有就建，有就加上專案與舊名字；同一筆補上主線空白、寫舊名字的工作。
     pub fn set_mainline(&self, act: MainlineSet) -> Result<MainlineDone, StoreError> {
         self.ask(|reply| Request::SetMainline(Box::new(act), reply))
     }
@@ -1167,6 +1175,14 @@ fn serve(
                     told
                 });
             }
+            // 改到就發整頁的（不碰版本號，所以不會把按過「有新動靜再說」的叫回來）：卡片那一列與頁頂提醒都是每次組整包現算的。
+            // 拿掉 tests/checkup_flow.rs 數通知那支紅。
+            Request::Checkup(w, reply) => {
+                let result = checkup::write(&mut conn, &w);
+                out.answer(&mut conn, reply, result, |changed| {
+                    Vec::from_iter(changed.then_some(Changed::Page))
+                });
+            }
             Request::SetProject(p, reply) => {
                 let (p, _, person) = *p;
                 // 不動工作、不發通知：首頁的內容裡沒有專案登記。
@@ -1175,7 +1191,14 @@ fn serve(
             }
             Request::SetMainline(act, reply) => {
                 let result = apply::mainline::set(&mut conn, clock(), &act);
-                out.answer(&mut conn, reply, result, |_| Vec::new());
+                // 補上主線的那幾件版本號變了，開著的畫面要知道。
+                let told = |d: &MainlineDone| {
+                    d.filled
+                        .iter()
+                        .map(|f| job_changed(f.job, f.version))
+                        .collect()
+                };
+                out.answer(&mut conn, reply, result, told);
             }
             Request::AutoStartOff(project, reply) => {
                 let sql = "UPDATE projects SET auto_start = 0 WHERE name = ?1";
@@ -1558,6 +1581,7 @@ impl Request {
             | Request::MarkDone(..)
             | Request::Alert(..)
             | Request::Tidy(..)
+            | Request::Checkup(..)
             | Request::Ledger(..)
             | Request::LedgerMany(..)
             | Request::NumberJobs(..)
@@ -1623,7 +1647,8 @@ impl Request {
             | Request::Held(..)
             | Request::Question(..)
             | Request::NumberJobs(..)
-            | Request::Tidy(..) => true,
+            | Request::Tidy(..)
+            | Request::Checkup(..) => true,
             Request::Subscribe(..)
             | Request::Board(..)
             | Request::Flush(..)

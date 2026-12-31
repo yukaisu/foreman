@@ -1722,7 +1722,8 @@ fn a_moved_main_goes_all_the_way() {
     }
 }
 
-/// 帶給等檢查與合併的只看最近一次整套：過的放過的那欄，沒過的放沒過的那欄、帶測試名，停下的兩欄都空；只挑一部分的不看；
+/// 帶給等檢查與合併的看最近一次：整套過的放過的那欄，沒過的放沒過的那欄、帶測試名，停下的兩欄都空；
+/// 只挑一部分過了的放過的那欄、標成只挑一部分（不能代替 GitHub），沒過、停下兩欄都空，不帶更早那次整套的；
 /// 開跑之後重新登記過要看得出來。
 #[test]
 fn only_the_latest_full_pass_is_carried() {
@@ -1739,11 +1740,12 @@ fn only_the_latest_full_pass_is_carried() {
                 p.flaky,
                 p.script_changed,
                 p.re_registered,
+                p.picked,
             )
         });
         (pass, red)
     };
-    let good = (Some((5, 1, 0, false, false)), None);
+    let good = (Some((5, 1, 0, false, false, false)), None);
     assert_eq!(read(), good);
 
     // 開跑那一刻、跑到一半、跑完之後重新登記都算；開跑之前的不算。
@@ -1757,14 +1759,16 @@ fn only_the_latest_full_pass_is_carried() {
     }
     r.sql(&format!("UPDATE projects SET updated_at = {began} - 1"));
 
-    // 之後又跑了一次：只挑一部分的不看；整套的看它，紅了、停下就不帶前一次的，對不到那次執行當成重新登記過。
+    // 之後又跑了一次：看最新那次，紅了、停下就不帶前一次的，對不到那次執行當成重新登記過。
+    // 只挑一部分過了的帶成只挑一部分；只挑一部分沒過的不放進沒過那欄（那欄只放整套的）。
     let red = ("x".to_string(), vec!["r".to_string()], true);
     for (full, outcome, want) in [
-        (0, "passed", good.clone()),
-        (0, "failed", good.clone()),
+        (0, "passed", (Some((9, 0, 1, false, true, true)), None)),
+        (0, "failed", (None, None)),
+        (0, "stopped", (None, None)),
         (1, "failed", (None, Some(red))),
         (1, "stopped", (None, None)),
-        (1, "passed", (Some((9, 0, 1, false, true)), None)),
+        (1, "passed", (Some((9, 0, 1, false, true, false)), None)),
     ] {
         r.sql(&format!(
             "INSERT OR REPLACE INTO checks (job_id, run, place, total, red, skipped, flaky, at, head, full, script_changed, outcome) \
@@ -1774,7 +1778,7 @@ fn only_the_latest_full_pass_is_carried() {
     }
     // 看不出改沒改到腳本，當成改了；GitHub 上跑的不算這台電腦的。
     r.sql("UPDATE checks SET script_changed = NULL WHERE run = 900");
-    assert_eq!(read(), (Some((9, 0, 1, true, true)), None));
+    assert_eq!(read(), (Some((9, 0, 1, true, true, false)), None));
     r.sql("UPDATE checks SET place = 'ci' WHERE run = 900");
     assert_eq!(read(), good);
 }
@@ -3575,4 +3579,54 @@ fn a_new_push_makes_the_red_version_old_even_when_the_pr_text_is_refused() {
     let told = format!("版本 {said} 是舊的一版，之後推了 {head}。");
     let p = prompt_text(refused);
     assert!(p.contains(&told), "{p}");
+}
+
+/// 第一版沒過 → 推第二版 → 第二版在 GitHub 上過了 → 審程式退回：寫程式那格的題目寫最新一版過了、第一版是舊的、不用再修。
+/// 這裡寫程式那格是測試演的、不經過真的工人，所以等整件停下之後，才從執行資料夾讀回派工單、照工人的做法叫 `ci_now::fill`
+/// 問假 GitHub（工人真的在 AI 起來之前叫、題目真的寫進去的在 `ci_in_prompt.rs`）。拿那句說的版本跟哪一版比，由那邊的表格測試抓。
+#[test]
+fn after_a_newer_version_passed_the_old_failure_is_marked_old() {
+    use foreman::engine::program::github::ci_now::fill;
+    use foreman::worker::run::prompt_text;
+    let mut r = Rig::new("ghf-log-passed");
+    let review = "[[step]]\nid = \"review\"\nkind = \"ai\"\nprompt = \"p/review.md\"\ngives = [\"review\"]\n\
+                  on_fail = { back_to = \"implement\", max = 1 }\n\n";
+    let wait = "[[step]]\nid = \"wait-ci\"";
+    let table = flow_table("合併後看一下").replace(wait, &format!("{review}{wait}"));
+    std::fs::write(r.site.dir.join("red-with-log"), "1").unwrap();
+    let job = r.open_with(snap_of(&table));
+    let (step, _) = r.stopped(job);
+    assert_eq!(step, "review");
+    let runs = Reader::open(&r.db).unwrap().runs(job).unwrap();
+    let mut orders: Vec<Order> = (runs.iter())
+        .filter_map(|row| {
+            read_order(&run_dir(&foreman::cmd_run::runs_dir(&r.db), job, row.run)).unwrap()
+        })
+        .filter(|o| o.step_name == "implement")
+        .collect();
+    let mut last = orders.pop().expect("實作做過");
+    let ci = last
+        .brief
+        .as_ref()
+        .and_then(|b| b.ci.clone())
+        .expect("退回原因有那句");
+    assert_ne!(ci.said, ci.head, "審程式退回時已經推了新的一版");
+    assert!(ci.log.is_some(), "第一版的紀錄存下來了");
+    let (number, _, now, _) = r.pr(job);
+    let asked = fill(&mut last).expect("有那句就問");
+    assert!(asked.starts_with("問過 GitHub（"), "{asked}");
+    let p = prompt_text(&last);
+    for part in [
+        format!(
+            "開始前剛問過 GitHub：PR #{number} 現在是 {}，檢查都過了。",
+            &now[..7]
+        ),
+        format!(
+            "版本 {} 是舊的一版，它在 GitHub 上沒過的地方已經不用再修；退回原因裡有別的意見就照那些改。",
+            ci.said
+        ),
+    ] {
+        assert!(p.contains(&part), "少了「{part}」：{p}");
+    }
+    assert!(!p.contains("先看沒過的是不是這次改壞的"), "{p}");
 }

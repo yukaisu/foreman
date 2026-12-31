@@ -3,9 +3,10 @@
 //!
 //! 一輪分兩小段：第一次跑（`first`），有紅的就只把紅的那幾個單獨再跑一次（`rerun`）。重跑就過的記成「不穩」，
 //! 這一輪照樣算過；同一個測試在這件工作裡第二次不穩就停下等你（`judge`）。
-//! 步驟表照改了哪些路徑只挑一部分檢查時，那部分過了還要接著跑全套，所以一格可能有兩輪；`judge` 看全部幾輪一起判。
+//! 步驟表照改了哪些路徑只挑一部分檢查時，那部分過了就交出去、不跑全套（全套由專案在主分支上自己跑）；
+//! 挑到的那部分一個都沒測到（`ran_nothing`）才接著跑全套，所以一格可能有兩輪；`judge` 看全部幾輪一起判。
 //!
-//! 判的先後（`judge`）：第二次不穩（不管過不過都停）→ 重跑後還紅（不過）→ 全套那輪共 0 個或全部跳過（停）→ 過。
+//! 判的先後（`judge`）：第二次不穩（不管過不過都停）→ 重跑後還紅（不過）→ 最後一輪共 0 個或全部跳過（停，不管是不是全套）→ 過。
 //! 腳本起不來（沒寫回報、回報讀不懂、結束碼不是 0 卻沒有紅的）在 `first`、`rerun` 就回原因，背景動作照它退回給 AI。
 
 use crate::check_report::CheckReport;
@@ -206,7 +207,7 @@ pub fn round(
     }
 }
 
-/// 好幾輪併成一份：總數、跳過照最後一輪（有接著跑全套的就是全套那輪）的第一次跑；還紅的照最後一輪；不穩每輪接起來。
+/// 好幾輪併成一份：總數、跳過照最後一輪（挑的那部分沒測到東西、接著跑了全套的，就是全套那輪）的第一次跑；還紅的照最後一輪；不穩每輪接起來。
 pub fn saved(rounds: &[Round]) -> Option<Saved> {
     let last = rounds.last()?;
     let flaky: Vec<String> = rounds.iter().flat_map(|r| r.flaky.clone()).collect();
@@ -239,16 +240,23 @@ pub fn judge(rounds: &[Round], before: &[Before]) -> Verdict {
             s.red.join("、")
         ));
     }
-    // 只看全套那輪：挑一部分時那一類剛好沒有測試，照樣接著跑全套，不在這裡停。
-    if s.full {
-        if s.total == 0 {
-            return Verdict::Stop("一個測試都沒跑到（共 0 個）".to_string());
-        }
-        if usize::try_from(s.total).is_ok_and(|t| t == s.skipped.len()) {
-            return Verdict::Stop(format!("{} 個全部跳過", s.total));
-        }
+    // 最後一輪不管是不是全套都看：挑出來的那輪沒測到東西時跑檢查那格會接全套，走到這裡還是沒測到就是沒測。
+    if let Some(why) = ran_nothing(s.total, s.skipped.len()) {
+        return Verdict::Stop(why);
     }
     Verdict::Pass
+}
+
+/// 一輪有沒有真的測到東西：共 0 個、或全部跳過回原因，其他回 `None`。
+/// 判過不過（`judge`）與跑檢查那格決定要不要接著跑全套都叫這支，條件只寫一份。
+pub fn ran_nothing(total: u32, skipped: usize) -> Option<String> {
+    if total == 0 {
+        return Some("一個測試都沒跑到（共 0 個）".to_string());
+    }
+    if usize::try_from(total).is_ok_and(|t| t == skipped) {
+        return Some(format!("{total} 個全部跳過"));
+    }
+    None
 }
 
 /// 有沒有測試第二次不穩：跟之前的有交集，或這一格裡同一個名字不穩兩次。有就回停下的原因。

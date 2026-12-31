@@ -18,6 +18,7 @@
 
 pub mod body;
 pub mod ci_log;
+pub mod ci_now;
 pub mod issue;
 mod left;
 mod local_pass;
@@ -270,24 +271,20 @@ pub(crate) fn need(order: &ProgramOrder) -> Result<Ctx<'_>, ProgramOutcome> {
             order.action
         ))
     })?;
-    let mode = match (&g.fake, ws.project.remote.as_deref()) {
-        (_, None) => {
+    let mode = match mode_of(g.fake.as_deref(), ws.project.remote.as_deref()) {
+        Ok(mode) => mode,
+        Err(NoMode::NoRemote) => {
             return Err(broken(format!(
                 "專案 {} 沒有遠端（登記時用了 --local），推不上 GitHub：先跑 foreman project set {} --path {} --remote <GitHub 網址>，再按重試",
                 ws.project.name, ws.project.name, ws.project.path
             )));
         }
-        (Some(state), Some(remote)) if is_local(remote) => Mode::Fake {
-            state: state.clone(),
-            remote: remote.strip_prefix("file://").unwrap_or(remote).into(),
-        },
-        (Some(_), Some(remote)) => {
+        Err(NoMode::FakeFar(remote)) => {
             return Err(broken(format!(
                 "用的是假 GitHub，專案 {} 的遠端卻在網路上（{remote}）：要真的推請用 --github gh 重開控制程式",
                 ws.project.name
             )));
         }
-        (None, Some(_)) => Mode::Gh,
     };
     let ms = |v: Option<u64>, d: Duration| v.map_or(d, Duration::from_millis);
     let deadline = order.deadline.unwrap_or_else(|| {
@@ -305,6 +302,29 @@ pub(crate) fn need(order: &ProgramOrder) -> Result<Ctx<'_>, ProgramOutcome> {
         dir: order.dir.as_deref(),
         outbound: order.outbound.as_ref(),
     })
+}
+
+/// `mode_of` 組不出叫 `gh` 的方式時是哪一種。只分種類、不帶給人看的字：各處照自己的情境寫。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NoMode {
+    /// 專案沒有遠端。
+    NoRemote,
+    /// 用的是假 GitHub，遠端卻在網路上（帶那個網址）。
+    FakeFar(String),
+}
+
+/// 叫真的還是假的 GitHub：`fake` 是假 GitHub 的狀態檔（真的時是空的），`remote` 是專案的遠端。
+/// 假 GitHub 時遠端要是本機資料夾。等檢查這幾格（`need`）、收尾關 PR（`workspace/tidy.rs`）、工人問最新狀態（`watch.rs` 組 `CiAsk`）共用。
+pub(crate) fn mode_of(fake: Option<&Path>, remote: Option<&str>) -> Result<Mode, NoMode> {
+    let remote = remote.ok_or(NoMode::NoRemote)?;
+    match fake {
+        Some(state) if is_local(remote) => Ok(Mode::Fake {
+            state: state.to_path_buf(),
+            remote: remote.strip_prefix("file://").unwrap_or(remote).into(),
+        }),
+        Some(_) => Err(NoMode::FakeFar(remote.to_string())),
+        None => Ok(Mode::Gh),
+    }
 }
 
 /// 停下等你的那種結果。

@@ -192,5 +192,4 @@ INSERT INTO "mainline_olds" ("code", "label", "mainline") VALUES ('P1', '書店�
 INSERT INTO "mainline_settled" ("id", "job_id", "topic", "key", "body", "at", "over") VALUES (1, 5, '手機版', '手機版', '先做手機版', 4, NULL);
 INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VALUES (1, 5, 1, 1, 1, NULL, 4);
 INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VALUES (2, 5, 1, 1, NULL, '只有這件', 5);
-INSERT INTO "spoken" ("id", "job_id", "action", "said_id", "said", "said_at", "at", "used_at") VALUES (1, 5, 'plan_approve', 'u1', '可以', 3, 4, 4);
-INSERT INTO "spoken" ("id", "job_id", "action", "said_id", "said", "said_at", "at", "used_at") VALUES (2, 5, 'plan_return', 'u2', '首頁先不要動', 5, 6, NULL);
+INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at") VALUES (14, 2, 1, 'todo', NULL, NULL, NULL, NULL, 1796774400000, NULL);

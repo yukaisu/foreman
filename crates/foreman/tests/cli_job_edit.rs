@@ -1,14 +1,14 @@
-//! `foreman job edit`：編輯器裡的 AI 換掉一件工作的目標、說明。不帶版本號只是看，印的那一行照抄就能寫；寫完說得出
+//! `foreman job edit`：編輯器裡的 AI 換掉一件工作的目標、說明，或改它掛的主線。不帶版本號只是看，印的那一行照抄就能寫；寫完說得出
 //! 照舊目標寫的要不要重寫、請使用者按哪一顆、正在做的 AI 讀的是哪一份。
 //!
 //! 邊界：資料檔、指令是真的；沒有工人、沒有控制程式。要寫的都跑在副本上，這邊還占著寫入的鎖。
-//! 保護不到：AI 照著談得順不順、清單寫得對不對。收不收的每一種在 `store_brief.rs`。
+//! 保護不到：AI 照著談得順不順、清單寫得對不對。換目標、說明收不收的每一種在 `store_brief.rs`，改主線的在 `store_edit.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
 mod web_store;
 
-use foreman::store::{Act, Actor, Check};
+use foreman::store::{Act, Actor, Check, MainlineSet, Words};
 use foreman_core::criteria::Report;
 use foreman_core::decide::Event;
 use serde_json::json;
@@ -423,4 +423,122 @@ fn wrong_arguments_are_told_apart_and_write_nothing() {
         assert!(said.contains(says), "{args:?}：{said}");
     }
     assert_eq!(dump(&s.db), before);
+}
+
+/// 改主線：只看印改前改後與照抄的那行、什麼都沒寫；照抄寫得進去，原因與編輯器裡的 AI 下的記進歷史。
+/// 認不得的名字只看、要寫都結束碼 1、列出現有主線、不教人登記（登記了刪不掉）；
+/// 跟換目標的旗標一起給、空白、要寫沒給原因都是結束碼 2。每種不收的都什麼都沒寫。
+#[test]
+fn the_mainline_can_be_changed_and_a_wrong_name_lists_the_real_ones() {
+    let mut w = World::empty("edit-stream");
+    let job = w.open("a", "庫存", FLOW, false);
+    let line = |name: &str, projects: &[&str]| MainlineSet {
+        name: Words::new(name).unwrap(),
+        projects: projects.iter().map(|p| Words::new(p).unwrap()).collect(),
+        olds: Vec::new(),
+    };
+    w.h.set_mainline(line("工具與流程", &["foreman"])).unwrap();
+    w.h.set_mainline(line("書店線", &[])).unwrap();
+    let s = Site::new(w);
+    let id = job.to_string();
+    let before = dump(&s.db);
+    let v = s.version(job);
+
+    let (code, said) = s.run(&s.db, "editor", &[&id, "--stream", "書店線"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.starts_with(&format!("還沒改：工作 {id}「庫存」（第 {v} 版）")),
+        "{said}"
+    );
+    assert!(said.contains("主線：工具與流程 → 書店線"), "{said}");
+    assert_eq!(said.lines().last(), Some(END), "{said}");
+    assert_eq!(dump(&s.db), before, "只看不寫");
+
+    for args in [
+        vec![&*id, "--stream", "書點線"],
+        vec![&*id, "--stream", "書點線", "--seen", "1", "--why", "他說的"],
+    ] {
+        let (code, said) = s.run(&s.db, "editor", &args);
+        assert_eq!(code, Some(1), "{args:?}：{said}");
+        assert!(said.contains("沒有叫「書點線」的主線"), "{said}");
+        assert!(said.contains("工具與流程、書店線"), "{said}");
+        assert!(!said.contains("mainline set"), "不教人登記：{said}");
+        assert_eq!(dump(&s.db), before, "{args:?}");
+    }
+    let target = ["--purpose-file", "新 目標.txt"];
+    for (args, says) in [
+        (
+            vec![&*id, "--stream", "書店線", target[0], target[1]],
+            "要單獨下",
+        ),
+        (vec![&*id, "--stream", " "], "不能是空白"),
+        (
+            vec![&*id, "--stream", "書店線", "--seen", "1"],
+            "就要給 --why",
+        ),
+        (
+            vec![&*id, "--stream", "書店線", "--why", "他說的"],
+            "要改才給 --why",
+        ),
+    ] {
+        let (code, said) = s.run(&s.db, "editor", &args);
+        assert_eq!(code, Some(2), "{args:?}：{said}");
+        assert!(said.contains(says), "{args:?}：{said}");
+        assert_eq!(dump(&s.db), before, "{args:?}");
+    }
+
+    // 照抄只看時印的那行。
+    let printed = said_line(&said_of(&s, &id));
+    let out = Command::new("sh")
+        .args(["-c", &printed.replace("<他的話>", "他說這件算書店的")])
+        .current_dir(&s.w.dir)
+        .env("FOREMAN_TEST_AS", "editor")
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{printed}\n{said}");
+    let want = format!(
+        "改好了：工作 {id} 的主線：工具與流程 → 書店線（現在是第 {} 版）",
+        v + 1
+    );
+    assert!(said.starts_with(&want), "{said}");
+    let show = Command::new(EXE)
+        .args(["job", "show", &id, "--db"])
+        .arg(&s.db)
+        .output()
+        .unwrap();
+    let show = String::from_utf8(show.stdout).unwrap();
+    let want = "編輯器裡的 AI 改的：主線從「工具與流程」改成「書店線」，原因：「他說這件算書店的」";
+    assert!(show.contains(want), "{show}");
+
+    // 改成現在那條（寫舊名字也一樣）：只看、要寫都說不用改，要寫的結束碼 1、什麼都沒寫。
+    let before = dump(&s.db);
+    let v = (v + 1).to_string();
+    let (code, said) = s.run(&s.db, "editor", &[&id, "--stream", "書店線"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("主線本來就是這條，不用改"), "{said}");
+    let write = [
+        &*id,
+        "--stream",
+        "書店線",
+        "--seen",
+        &v,
+        "--why",
+        "再改一次",
+    ];
+    let (code, said) = s.run(&s.db, "editor", &write);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("主線本來就是這條，不用改"), "{said}");
+    assert_eq!(dump(&s.db), before);
+}
+
+fn said_of(s: &Site, id: &str) -> String {
+    s.run(&s.db, "editor", &[id, "--stream", "書店線"]).1
+}
+
+fn said_line(said: &str) -> String {
+    said.lines()
+        .find_map(|l| l.strip_prefix("他說要改就下："))
+        .unwrap_or_else(|| panic!("沒有照抄的指令：{said}"))
+        .to_string()
 }

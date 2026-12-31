@@ -12,9 +12,10 @@
 use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, PressAsk, RESTART, Reply, Request};
 use foreman::store::sorted::{SortDone, SortLine, Taken};
 use foreman::store::{
-    Applied, BlockWrite, ChoreDropped, DropTrial, Dropped, Edit, MainlineSet, Move, NoUpgrade,
-    Opening, Publish, PublishOutcome, Published, Rearrange, RearrangeWhat, SettleHow, Settled,
-    Shelf, StoreError, SwitchHow, TableRefusal, TookBack, UpgradeOpening, Words,
+    Applied, BlockWrite, ChoreDropped, DropTrial, Dropped, Edit, Filled, MainlineDone, MainlineSet,
+    Move, NoUpgrade, Opening, Publish, PublishOutcome, Published, Rearrange, RearrangeWhat,
+    SettleHow, Settled, Shelf, StoreError, SwitchHow, TableRefusal, TookBack, UpgradeOpening,
+    Words,
 };
 use foreman::store::{Gone, SettledDone, SettledGo, SettledLine};
 use foreman::web::pair::PairCode;
@@ -142,21 +143,25 @@ fn every_ask() -> Vec<Ask> {
         Ask::Edit {
             job: 1,
             edit: Edit::Title(words("新標題")),
+            why: None,
             seen: 2,
         },
         Ask::Edit {
             job: 1,
             edit: Edit::Stream(Some(words("找書"))),
+            why: Some(words("選錯了")),
             seen: 2,
         },
         Ask::Edit {
             job: 1,
             edit: Edit::Stream(None),
+            why: None,
             seen: 2,
         },
         Ask::Edit {
             job: 1,
             edit: Edit::Type("fix".to_string()),
+            why: None,
             seen: 2,
         },
         Ask::PublishTable(Publish {
@@ -935,6 +940,17 @@ fn all_lines() -> Vec<String> {
             job: "C903".to_string(),
         }],
     })));
+    out.push(text(&Reply::Ok(MainlineDone {
+        new: true,
+        moved: vec![("demo".to_string(), "舊的".to_string())],
+        unheard: vec!["demo-qa".to_string()],
+        filled: vec![Filled {
+            job: 3,
+            code: Some("C3".to_string()),
+            version: 5,
+        }],
+        skipped: vec![(4, None)],
+    })));
     out.push(text(&Reply::<()>::Refused(RESTART.to_string())));
     for e in every_error() {
         out.push(text(&Reply::<()>::Err(e)));
@@ -958,10 +974,10 @@ const SAMPLES: &str = r#"
 {"format":45,"schema":13,"ask":{"retry":{"job":1,"run":4,"seen":2}}}
 {"format":45,"schema":13,"ask":{"send_back":{"job":1,"run":4,"note":"把去背修穩","seen":2}}}
 {"format":45,"schema":13,"ask":{"give":{"job":1,"run":4,"fact":"size","value":5,"seen":2}}}
-{"format":45,"schema":13,"ask":{"edit":{"job":1,"edit":{"title":"新標題"},"seen":2}}}
-{"format":45,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"seen":2}}}
-{"format":45,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":null},"seen":2}}}
-{"format":45,"schema":13,"ask":{"edit":{"job":1,"edit":{"type":"fix"},"seen":2}}}
+{"format":45,"schema":13,"ask":{"edit":{"job":1,"edit":{"title":"新標題"},"why":null,"seen":2}}}
+{"format":45,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"why":"選錯了","seen":2}}}
+{"format":45,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":null},"why":null,"seen":2}}}
+{"format":45,"schema":13,"ask":{"edit":{"job":1,"edit":{"type":"fix"},"why":null,"seen":2}}}
 {"format":45,"schema":13,"ask":{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試新版"}}}
 {"format":45,"schema":13,"ask":{"drop_trial":{"name":"demo","why":"不試了"}}}
 {"format":45,"schema":13,"ask":{"switch_table":{"job":1,"to":2,"how":"move_on","why":"照新版","seen":2}}}
@@ -1017,6 +1033,7 @@ const SAMPLES: &str = r#"
 {"ok":{"chore":7,"what":"示意圖","from":"工作 12"}}
 {"ok":{"added":4,"changed":1,"talking":2,"taken":{"agreed":true,"halted":false}}}
 {"ok":{"main":1,"here":1,"line":"店內找書","left":0,"gone":[{"topic":"排序","body":"照書名","job":"C903"}]}}
+{"ok":{"new":true,"moved":[["demo","舊的"]],"unheard":["demo-qa"],"filled":[{"job":3,"code":"C3","version":5}],"skipped":[[4,null]]}}
 {"refused":"控制程式的版本跟這支指令不一樣，先重啟控制程式"}
 {"err":{"locked":{"lock_file":"/x/foreman.db.lock"}}}
 {"err":{"too_new":{"file":10,"program":9}}}
@@ -1102,7 +1119,7 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
     // 樣本是照第 47 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 47, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    assert_eq!(FORMAT, 48, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]
