@@ -3278,6 +3278,20 @@ fn a_new_job_says_which_subproject_it_took() {
     let lone =
         |project: &str| format!("沒有開：「{project}」沒有登記子專案，拿掉 --sub 再下一次\n");
     assert_eq!(new("shop", "改首頁", &["--sub", "admin"], 1), lone("shop"));
+    // 空白的（含全形空白）在碰資料檔之前就擋。
+    let before = store_common::dump(&p.db);
+    for blank in ["", "　", "  "] {
+        let mut args = vec!["job", "new", table.to_str().unwrap(), "--title", "改首頁"];
+        args.extend(["--given", "extra=false", "--project", "shop", "--sub", blank]);
+        let o = p.run(&args);
+        assert_eq!(
+            (o.code, o.err.trim()),
+            (Some(2), "子專案（--sub）不能是空白"),
+            "{blank:?}：{}",
+            o.out
+        );
+    }
+    assert_eq!(store_common::dump(&p.db), before, "空白的 --sub 寫了資料檔");
 
     let set = |args: &[&str]| {
         let o = p.run(&[&["subproject", "set"], args].concat());
@@ -3306,7 +3320,7 @@ fn a_new_job_says_which_subproject_it_took() {
             4,
             "shop",
             "改首頁",
-            &["--sub", "admin"],
+            &["--sub", " admin "],
             "子專案 admin（你選的）",
         ),
         (5, "tools", "換工具", &[], "子專案 shop／prep（照專案分的）"),

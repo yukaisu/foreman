@@ -185,7 +185,7 @@ pub const CHANGES: &[(&str, &str)] = &[
     ("mainline", " set "),
     ("subproject", " set "),
     ("upgrade", " pick undo "),
-    ("project", " set check auto-start "),
+    ("project", " set check auto-start outputs "),
     ("board", " import undo "),
     ("account", " release "),
     ("access", " accept "),

@@ -327,6 +327,14 @@ fn every_ask() -> Vec<Ask> {
         Ask::AutoStartOff {
             project: "demo".to_string(),
         },
+        Ask::ProjectOutputs {
+            project: "demo".to_string(),
+            dir: Some("/work/demo-outputs".to_string()),
+        },
+        Ask::ProjectOutputs {
+            project: "不分專案".to_string(),
+            dir: None,
+        },
         Ask::SetMainline(MainlineSet {
             name: words("書店"),
             projects: vec![words("demo")],
@@ -391,7 +399,7 @@ fn every_ask() -> Vec<Ask> {
         },
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 42];
+    let mut seen = [false; 43];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -429,8 +437,9 @@ fn every_ask() -> Vec<Ask> {
             Ask::Settle { .. } => 25,
             Ask::TakeBack { .. } => 26,
             Ask::AutoStartOff { .. } => 27,
+            Ask::ProjectOutputs { .. } => 41,
             Ask::SetMainline(_) => 39,
-            Ask::SetSubproject(_) => 41,
+            Ask::SetSubproject(_) => 42,
             Ask::Block(_) => 28,
             Ask::Rearrange { how, .. } => match how {
                 Rearrange::Detach => 29,
@@ -1045,6 +1054,8 @@ const SAMPLES: &str = r#"
 {"format":45,"schema":13,"ask":{"block":{"split":{"item":31}}}}
 {"format":45,"schema":13,"ask":{"block":{"talk":{"block":5,"note":"先看圖"}}}}
 {"format":45,"schema":13,"ask":{"auto_start_off":{"project":"demo"}}}
+{"format":45,"schema":13,"ask":{"project_outputs":{"project":"demo","dir":"/work/demo-outputs"}}}
+{"format":45,"schema":13,"ask":{"project_outputs":{"project":"不分專案","dir":null}}}
 {"format":45,"schema":13,"ask":{"set_mainline":{"name":"書店","projects":["demo"],"olds":[["P1","書店主線"]]}}}
 {"format":45,"schema":13,"ask":{"set_subproject":{"project":"demo","name":"後台","scopes":["admin","admin-*"],"projects":["demo-qa"],"rest":"ask"}}}
 {"format":45,"schema":13,"ask":{"sorted":{"job":1,"lines":[{"line":1,"quote":"我再想想","kind":"talking","on":null,"gist":"沒貨的排哪"},{"line":3,"quote":"沒貨的就排後面吧","kind":"settled","on":2,"gist":null}]}}}
@@ -1162,8 +1173,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 50 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 50, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 51 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 51, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

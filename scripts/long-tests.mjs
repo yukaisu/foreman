@@ -85,7 +85,7 @@ const TESTS = {
   cli_job_inbox: [`${SRC}cmd_job/`, `${SRC}cmd_small.rs`, `${SRC}cmd_upgrade.rs`, `${SRC}cmd_versions.rs`, `${SRC}inbox/`, `${SRC}worker/gate.rs`, 'tables/lead.toml', 'tables/upgrade.toml', 'web/js/text.js', `${SRC}cli.rs`],
   cli_job_lead: ['README.md', `${SRC}cli.rs`, `${SRC}cmd_job/`, `${SRC}store/lead_`, 'tables/lead.toml'],
   cli_notify: [`${SRC}cmd_notify.rs`, `${SRC}cmd_run.rs`, `${SRC}notify/`, `${SRC}worker/gate.rs`, 'examples/tables/demo-program.toml', `${SRC}cli.rs`, `${SRC}exit.rs`],
-  cli_project: [`${SRC}cli.rs`, `${SRC}cmd_mainline.rs`, `${SRC}cmd_project.rs`, `${SRC}engine/program/github/title.rs`, `${SRC}only_you.rs`, `${SRC}store/probe.rs`, `${SRC}store/writer.rs`, `${SRC}worker/lessons.rs`, 'tables/small-fix.toml'],
+  cli_project: [`${SRC}cli.rs`, `${SRC}cmd_mainline.rs`, `${SRC}cmd_outputs.rs`, `${SRC}cmd_project.rs`, `${SRC}engine/program/github/title.rs`, `${SRC}only_you.rs`, `${SRC}store/probe.rs`, `${SRC}store/writer.rs`, `${SRC}worker/lessons.rs`, 'tables/small-fix.toml'],
   cli_run: ['README.md', `${SRC}cli.rs`, `${SRC}cmd_run.rs`, `${SRC}exit.rs`, `${SRC}load.rs`, `${SRC}pace_watch.rs`, `${SRC}store/codes.rs`, `${SRC}worker/watch.rs`, 'examples/tables/demo-program.toml'],
   cli_run_claude: [`${SRC}claude_`, `${SRC}cmd_claude_check.rs`, `${SRC}cmd_run.rs`, `${SRC}guard/machine.rs`, `${SRC}guard/places.rs`, `${SRC}worker/claude`, `${SRC}worker/decoy.rs`, `${SRC}cli.rs`, `${SRC}exit.rs`],
   cli_selfcheck: ['crates/foreman/migrations/', `${SRC}cli.rs`, `${SRC}cmd_selfcheck.rs`, `${SRC}inbox/door.rs`, `${SRC}inbox/serve.rs`, `${SRC}store/aside.rs`, `${SRC}store/read.rs`, `${SRC}store/schema.rs`, 'examples/tables/demo-gates.toml', `${SRC}exit.rs`],

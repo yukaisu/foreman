@@ -1,4 +1,4 @@
-//! `foreman job new <步驟表檔或表名> [--trial] --project … --title … [--stream 主線] [--moved-from 舊線代號] [--now]
+//! `foreman job new <步驟表檔或表名> [--trial] --project … --title … [--stream 主線] [--sub 子專案] [--moved-from 舊線代號] [--now]
 //! [--given 名字=值]… [--after 編號]… [--under 編號] [--not-before 時間] [--purpose 目標] [--about 說明] [--risk-why 理由]
 //! [--know 懂多少] [--depth 要懂到多深] [--type 哪一種] [--issue 單號 | --no-issue]`：開一件工作。
 //! 目標、說明、理由是寫給後面的 AI 看的，都選填；會跳過核准計畫的工作沒寫理由開不了（`writer.rs` 的 `prepare_job` 擋）。
@@ -83,7 +83,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
     let Ok(sub) = words(sub.as_deref(), "子專案（--sub）不能是空白") else {
         return 2;
     };
-    let sub = sub.map(|w| w.as_str().to_string());
+    let sub = sub.map(String::from);
     let Ok(purpose) = words(purpose.as_deref(), "目標（--purpose）不能是空白") else {
         return 2;
     };
