@@ -8,7 +8,8 @@
 //!    不多佔空間），放好才把結果送給資料檔（先放檔再記帳：資料檔說有第 n 版示意圖，圖就一定在）。
 //!
 //! 暫存處跟產出資料夾在同一個上層底下，一定同一顆磁碟。一般檔先連到暫存處的 `placing/`、再改名搬進產出資料夾最上層：
-//! 產出資料夾裡不會出現暫存名（網頁清單看不到半成品）。
+//! 產出資料夾裡不會出現暫存名（網頁清單看不到半成品）。每份搬進去之前先把放成什麼名字、大小與修改時間寫進暫存處 `placed/`，
+//! 同一個暫存處重放（送結果失敗、示意圖放不進去會重來）照那份記。
 //!
 //! 同名的檔只蓋掉程式自己放、使用者沒動過的那份。使用者改過的（大小或修改時間跟資料檔 `output_files` 記的不一樣）、
 //! 不是程式放的同名檔一律不碰，新的另存成 `草稿-2.md`、`草稿-3.md`，號碼最大的是 AI 最新的一份（`target_for`）。
@@ -25,6 +26,8 @@ pub const STAGING: &str = ".foreman-staging";
 pub const FILES: &str = "files";
 pub const MOCKUPS: &str = "mockups";
 const PLACING: &str = "placing";
+/// 暫存處裡每份一般檔放好時記的大小與修改時間（檔名同 `files/` 裡的），重放照這份記，不從硬碟重量（`Stamped`）。
+const PLACED: &str = "placed";
 
 /// 產出資料夾名字裡標題最多取幾個字。
 const TITLE_CHARS: usize = 30;
@@ -83,23 +86,43 @@ pub fn make_dir(root: &Path, job: JobId, title: &str) -> Result<PathBuf, String>
     }
 }
 
+/// 放到一半失敗：`placed` 是失敗前已經放好的（要照樣記帳，不然下一次會被當成使用者改過或不是程式放的），`why` 是原因。
+#[derive(Debug)]
+pub struct Partial {
+    pub placed: Vec<PlacedFile>,
+    pub why: String,
+}
+
+impl From<String> for Partial {
+    fn from(why: String) -> Partial {
+        Partial {
+            placed: Vec::new(),
+            why,
+        }
+    }
+}
+
 /// 暫存處 `files/` 底下的 `names` 放進產出資料夾最上層，回實際放成什麼名字（給資料檔記，`Ledger::OutputFiles`）。
 /// `known` 是資料檔記過的每一份。放在哪個名字由 `target_for` 決定：使用者改過的、不是程式放的同名檔不蓋，另存成 `-2`、`-3`。
 /// 同一次交了好幾個同原名的（AI 把給它的舊稿一起放回來），內容跟同原名既有某份一樣的不放（`drop_old_copies`）。
+/// 放到一半失敗時錯誤帶著已放好的那幾份（`Partial`）。
 pub fn place_files(
     staging: &Path,
     out: &Path,
     names: &[String],
     known: &[PlacedFile],
-) -> Result<Vec<PlacedFile>, String> {
+) -> Result<Vec<PlacedFile>, Partial> {
     if names.is_empty() {
         return Ok(Vec::new());
     }
     std::fs::create_dir_all(out)
         .map_err(|e| format!("產出資料夾 {} 建不了：{e}", out.display()))?;
     let placing = staging.join(PLACING);
-    std::fs::create_dir_all(&placing)
-        .map_err(|e| format!("暫存處 {} 建不了：{e}", placing.display()))?;
+    let stamped = staging.join(PLACED);
+    for dir in [&placing, &stamped] {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("暫存處 {} 建不了：{e}", dir.display()))?;
+    }
     let wanted: Vec<(&str, String)> = names
         .iter()
         .map(|name| {
@@ -114,28 +137,91 @@ pub fn place_files(
     let mut used: Vec<String> = Vec::new();
     let mut placed = Vec::new();
     for (name, base) in wanted {
-        let from = staging.join(FILES).join(name);
-        let to = target_for(&base, known, out, &from, &used)?;
-        if !to.already {
-            let mid = placing.join(name);
+        match place_one(staging, out, name, &base, known, &used) {
+            Ok(to) => {
+                used.push(to.name.clone());
+                placed.push(PlacedFile { base, ..to });
+            }
+            Err(why) => return Err(Partial { placed, why }),
+        }
+    }
+    Ok(placed)
+}
+
+/// 放一份：決定名字（`target_for`）→ 先把要記的大小與時間寫進暫存處 `placed/` → 連到 `placing/` → 改名搬進產出資料夾。
+/// 回的 `base` 是空的，由呼叫的一方填。
+///
+/// 大小與時間量暫存處那份：硬連結同一個檔，搬過去不變。先寫再搬，所以搬好的每一份都有記；
+/// 上次已經放好的（`already`）照記的那份回，不從硬碟重量：放好到重放之間使用者就地改了它（VSCode、`echo >` 都不換檔），
+/// 重量會把他改的當成程式放的，下次 AI 交同名檔就蓋掉。拿掉這段，tests/job_outputs.rs「兩次放之間使用者改了」那支會紅。
+fn place_one(
+    staging: &Path,
+    out: &Path,
+    name: &str,
+    base: &str,
+    known: &[PlacedFile],
+    used: &[String],
+) -> Result<PlacedFile, String> {
+    let from = staging.join(FILES).join(name);
+    let to = target_for(base, known, out, &from, used)?;
+    let note = staging.join(PLACED).join(name);
+    let (size, mtime_us) = match (to.already, Stamped::read(&note, &to.name)) {
+        (true, Some(s)) => (s.size, s.mtime_us),
+        // 舊版放的（還沒有這份紀錄）：只能量硬碟上的。
+        (true, None) => stamp(&out.join(&to.name))
+            .ok_or_else(|| format!("{} 放好卻讀不到：{}", to.name, out.display()))?,
+        (false, _) => {
+            let (size, mtime_us) =
+                stamp(&from).ok_or_else(|| format!("{} 讀不到或不是一般檔", from.display()))?;
+            Stamped {
+                name: to.name.clone(),
+                size,
+                mtime_us,
+            }
+            .write(&note)?;
+            let mid = staging.join(PLACING).join(name);
             remove_tree(&mid)?;
             std::fs::hard_link(&from, &mid)
                 .map_err(|e| format!("{} 連不到 {}：{e}", from.display(), mid.display()))?;
             std::fs::rename(&mid, out.join(&to.name))
                 .map_err(|e| format!("{} 放不進產出資料夾 {}：{e}", name, out.display()))?;
+            (size, mtime_us)
         }
-        let (size, mtime_us) = stamp(&out.join(&to.name))
-            .ok_or_else(|| format!("{} 放好卻讀不到：{}", to.name, out.display()))?;
-        used.push(to.name.clone());
-        placed.push(PlacedFile {
-            name: to.name,
-            base,
-            n: to.n,
-            size,
-            mtime_us,
-        });
+    };
+    Ok(PlacedFile {
+        name: to.name,
+        base: String::new(),
+        n: to.n,
+        size,
+        mtime_us,
+    })
+}
+
+/// 暫存處 `placed/<原檔名>` 的內容：放成什麼名字、放好時的大小與修改時間（微秒），一行一個。
+struct Stamped {
+    name: String,
+    size: i64,
+    mtime_us: i64,
+}
+
+impl Stamped {
+    fn write(&self, path: &Path) -> Result<(), String> {
+        let text = format!("{}\n{}\n{}\n", self.name, self.size, self.mtime_us);
+        std::fs::write(path, text).map_err(|e| format!("暫存處 {} 寫不了：{e}", path.display()))
     }
-    Ok(placed)
+
+    /// 讀回記的那份；沒有、讀不懂、或記的名字不是 `name`（上次放到別的名字）回 `None`。
+    fn read(path: &Path, name: &str) -> Option<Stamped> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let mut lines = text.lines();
+        let (got, size, mtime_us) = (lines.next()?, lines.next()?, lines.next()?);
+        (got == name).then_some(())?;
+        Some(Stamped {
+            name: got.to_string(),
+            size: size.parse().ok()?,
+            mtime_us: mtime_us.parse().ok()?,
+        })
+    }
 }
 
 /// 一份要放的檔落在哪個名字、第幾份；`already` 是上次已經放好（記帳前被砍），這次不用再放。
@@ -185,7 +271,8 @@ fn touched(out: &Path, name: &str, record: Option<&PlacedFile>) -> bool {
     }
 }
 
-/// 原名 `base` 這次放哪：
+/// 原名 `base` 這次放哪（「沒動過就蓋掉」：判完到改名之間的幾微秒裡使用者剛好存檔，那一次會被蓋掉。
+/// 先不處理：要擋得用 `renameat2` 的 `RENAME_NOREPLACE` 改寫放法，機率小到不值得；README〈產出資料夾〉同寫）：
 /// 1. 同原名的每個候選名（第 1 份到記過的最新一份，再往上到第一個空的名字）有跟暫存處同一份（同一個 inode）的，
 ///    就是上次放好、還沒記到就被砍：直接用它，不多出一份。
 /// 2. 否則從最新那份開始：沒被改過就蓋掉它；被改過、有沒紀錄的東西、別的原名記過這個名字（AI 本來就交過叫 `X-2.md` 的另一份）、
@@ -241,6 +328,8 @@ fn target_for(
 
 /// 同一次交了兩個以上同原名的（例：AI 交新的 `草稿.md`，又把給它看的舊稿 `草稿-2.md` 原樣放回來）：
 /// 內容跟同原名記過、還在的某一份一模一樣的不放，其餘照順序放（第二個會取下一個號碼）。只交一個的不比，照常放。
+/// 同原名有一份跟暫存處的就是同一個檔（同一個 inode）的，是上次自己放好、還沒記到就被砍：一定留著，交給 `target_for` 補記；
+/// 不然重放時會把自己剛放的當成舊稿丟掉、少記一份（tests/job_outputs.rs「重放兩份同原名的」那支會紅）。
 fn drop_old_copies<'a>(
     staging: &Path,
     out: &Path,
@@ -254,8 +343,19 @@ fn drop_old_copies<'a>(
             continue;
         }
         let from = staging.join(FILES).join(name);
+        let staged =
+            std::fs::metadata(&from).map_err(|e| format!("{} 讀不到：{e}", from.display()))?;
+        let family: Vec<&PlacedFile> = known.iter().filter(|k| &k.base == base).collect();
+        let ours = family.iter().any(|k| {
+            std::fs::symlink_metadata(out.join(&k.name))
+                .is_ok_and(|m| m.dev() == staged.dev() && m.ino() == staged.ino())
+        });
+        if ours {
+            kept.push((*name, base.clone()));
+            continue;
+        }
         let mut old = false;
-        for k in known.iter().filter(|k| &k.base == base) {
+        for k in family {
             if same_content(&from, &out.join(&k.name))? {
                 old = true;
                 break;

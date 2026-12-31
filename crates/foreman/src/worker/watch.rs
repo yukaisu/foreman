@@ -4031,17 +4031,27 @@ impl<V: Services> Watcher<V> {
             .into_iter()
             .map(|k| k.file)
             .collect();
-        let files = outputs::place_files(staging, &out, to_user, &known)?;
+        let (files, failed) = match outputs::place_files(staging, &out, to_user, &known) {
+            Ok(files) => (files, None),
+            Err(p) => (p.placed, Some(p.why)),
+        };
         // 先放檔再記帳：記不上這一輪算放不進去、下一輪重來，`target_for` 認得出上次放好的那份，不多出一份。
+        // 放到一半失敗也先記已放好的：滿 `outputs_give_up` 放棄後暫存處會刪掉，沒記的那幾份下次會被當成使用者改過。
         if !files.is_empty() {
             let act = LedgerAct {
                 job,
                 run,
                 write: Ledger::OutputFiles { files },
             };
-            self.handle
-                .ledger(act)
-                .map_err(|e| format!("放好的檔記不上：{e}"))?;
+            if let Err(e) = self.handle.ledger(act) {
+                return Err(match failed {
+                    Some(why) => format!("{why}；已放好的檔也記不上：{e}"),
+                    None => format!("放好的檔記不上：{e}"),
+                });
+            }
+        }
+        if let Some(why) = failed {
+            return Err(why);
         }
         if gave.mockups.is_empty() {
             return Ok(None);

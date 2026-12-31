@@ -11,6 +11,12 @@
 //! 「放檔後、記帳前被砍」用留下的殘局代替真的砍：先記好產出資料夾、在第 1 版的位置放一張不該在的圖，再照常走，
 //! 看第 1 版只剩這次交的圖（`outputs::place_mockup` 不先清掉殘留的會紅）。
 //!
+//! 「改過的草稿不蓋掉」除了走整條流程那一支，其餘用小場地 `Desk`：直接叫 `outputs::place_files` 與 `outputs::edited`，
+//! 產出資料夾、暫存處、檔案的大小與修改時間是真的（時間用 `File::set_modified` 設成假時鐘），資料檔記的那幾列由 `Desk`
+//! 照 `Ledger::OutputFiles` 的規矩自己記。所以 `Desk` 保護不到：資料檔真的怎麼記（`writer.rs` 同名整列換掉的 `ON CONFLICT`）、
+//! 讀回時帶的執行開始時間（`read.rs` 的 `LEFT JOIN runs`）、巡查放到一半失敗時先記已放好的再回錯（`watch.rs` 的 `try_place`），
+//! 前兩樣只有整條流程那一支守，最後一樣沒有測試守（工人每格清空暫存處，整條流程做不出「第二份才失敗」）。
+//!
 //! 保護不到：真的 Claude Code 放不放檔（之後讓真的 AI 走一遍的那條看）；網頁畫面點不點得開（只驗網頁拿得到的資料）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -1363,12 +1369,14 @@ fn a_draft_the_user_edited_is_kept_and_the_rewrite_is_saved_beside_it() {
 }
 
 /// 直接叫 `place_files` 與 `edited` 的小場地：一個產出資料夾、每次交件一個暫存處，資料檔記的那幾列由這裡照樣記
-/// （同 `Ledger::OutputFiles`：同名整列換掉）。
+/// （同 `Ledger::OutputFiles`：同名整列換掉）。時間用假的時鐘：執行開始、AI 交的檔、使用者存檔各往後撥一秒，
+/// 檔案的修改時間用 `File::set_modified` 設成那個時間，不靠真時鐘、不用睡。
 struct Desk {
     root: PathBuf,
     out: PathBuf,
     known: Vec<foreman::store::OutputFile>,
     run: u64,
+    clock: i64,
 }
 
 impl Desk {
@@ -1381,41 +1389,59 @@ impl Desk {
             out,
             known: Vec::new(),
             run: 0,
+            clock: 1_800_000_000_000,
         }
+    }
+
+    /// 假時鐘往後撥一秒，回撥完的毫秒。
+    fn tick(&mut self) -> i64 {
+        self.clock += 1_000;
+        self.clock
+    }
+
+    /// 寫一個檔，修改時間設成假時鐘的下一秒。就地寫（不換 inode），同 VSCode 存檔與 `echo >`。
+    fn write_at(&mut self, path: &Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+        let at = std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(self.tick()).unwrap());
+        (std::fs::File::options().write(true).open(path))
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
     }
 
     /// 開一次執行：記下開始時間，回這次的暫存處（還沒放檔）。
     fn start(&mut self) -> (PathBuf, i64) {
-        // 跟前一次使用者改檔隔開幾毫秒，理由同 `user`。
-        std::thread::sleep(Duration::from_millis(25));
         self.run += 1;
-        let started = i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis(),
-        )
-        .unwrap();
+        let started = self.tick();
         let staging = self.root.join(format!("stage-r{}", self.run));
         std::fs::create_dir_all(staging.join("files")).unwrap();
         (staging, started)
     }
 
-    /// 只放、不記帳（記帳前被砍的情況），回放成什麼名字。
-    fn place_only(
-        &self,
-        staging: &Path,
-        files: &[(&str, &str)],
-    ) -> Vec<foreman::store::PlacedFile> {
+    /// 把要交的檔寫進暫存處（已經在的不重寫：同一個暫存處重放），回檔名。
+    fn stage(&mut self, staging: &Path, files: &[(&str, &str)]) -> Vec<String> {
         for (name, text) in files {
             let at = staging.join("files").join(name);
             if !at.exists() {
-                std::fs::write(at, text).unwrap();
+                self.write_at(&at, text);
             }
         }
-        let names: Vec<String> = files.iter().map(|(n, _)| (*n).to_string()).collect();
-        let known: Vec<_> = self.known.iter().map(|k| k.file.clone()).collect();
-        foreman::worker::outputs::place_files(staging, &self.out, &names, &known).unwrap()
+        files.iter().map(|(n, _)| (*n).to_string()).collect()
+    }
+
+    fn known_files(&self) -> Vec<foreman::store::PlacedFile> {
+        self.known.iter().map(|k| k.file.clone()).collect()
+    }
+
+    /// 只放、不記帳（記帳前被砍的情況），回放成什麼名字。
+    fn place_only(
+        &mut self,
+        staging: &Path,
+        files: &[(&str, &str)],
+    ) -> Vec<foreman::store::PlacedFile> {
+        let names = self.stage(staging, files);
+        foreman::worker::outputs::place_files(staging, &self.out, &names, &self.known_files())
+            .unwrap()
     }
 
     fn record(&mut self, placed: &[foreman::store::PlacedFile], started: i64) {
@@ -1437,10 +1463,10 @@ impl Desk {
         placed.into_iter().map(|p| p.name).collect()
     }
 
-    /// 使用者改一份。先等一下：檔案的修改時間用系統的粗時鐘（差幾毫秒），緊接在執行開始之後寫，可能被記成比開始還早。
-    fn user(&self, name: &str, text: &str) {
-        std::thread::sleep(Duration::from_millis(25));
-        std::fs::write(self.out.join(name), text).unwrap();
+    /// 使用者在產出資料夾就地改一份。
+    fn user(&mut self, name: &str, text: &str) {
+        let at = self.out.join(name);
+        self.write_at(&at, text);
     }
 
     fn read(&self, name: &str) -> String {
@@ -1543,6 +1569,66 @@ fn a_save_during_the_rewrite_is_named_next_time() {
     assert_eq!(d.edited(), [DRAFT], "比這次開始晚改的，下次要點名");
     d.give(&[(DRAFT, "C")]);
     assert!(d.edited().is_empty(), "之後沒再改就不點名");
+}
+
+/// 放好、記了帳之後同一個暫存處又放一次（送結果失敗、示意圖放不進去會重來），中間使用者就地改了剛放的檔：
+/// 重放記的還是第一次放好時的大小與時間，他改的那份下次不會被當成程式放的蓋掉。
+#[test]
+fn a_user_edit_between_two_placements_of_the_same_staging_is_not_taken_as_ours() {
+    let mut d = Desk::new("draft-replay-edit");
+    d.give(&[(DRAFT, "A")]);
+    let (staging, started) = d.start();
+    let first = d.place_only(&staging, &[(DRAFT, "B")]);
+    assert_eq!(first[0].name, DRAFT, "A 沒改過：B 蓋掉它");
+    d.record(&first, started);
+    d.user(DRAFT, "U");
+    let again = d.place_only(&staging, &[(DRAFT, "B")]);
+    assert_eq!(again, first, "重放記的跟第一次一樣，不從硬碟重量");
+    d.record(&again, started);
+    assert_eq!(d.give(&[(DRAFT, "C")]), ["草稿-2.md"]);
+    assert_eq!(d.read(DRAFT), "U", "他改的那份不能被蓋掉");
+}
+
+/// 一次交兩份同原名的，第一份蓋掉沒改過的 `-2`、第二份放成 `-3`，記帳前被砍。重放時第一份跟硬碟上的 `-2`
+/// 是同一個檔（上次自己放的），不能當成「把舊稿原樣放回來」丟掉：兩份都照第一次的記，之後不點名 AI 自己的檔。
+#[test]
+fn replaying_two_same_named_files_keeps_the_one_already_placed() {
+    let mut d = Desk::new("draft-replay-two");
+    d.give(&[(DRAFT, "A")]);
+    d.user(DRAFT, "U");
+    assert_eq!(d.give(&[(DRAFT, "B")]), ["草稿-2.md"]);
+    let (staging, started) = d.start();
+    let files = [(DRAFT, "新"), ("草稿-2.md", "AI 改過的 B")];
+    let first = d.place_only(&staging, &files);
+    let names: Vec<&str> = first.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["草稿-2.md", "草稿-3.md"]);
+    let again = d.place_only(&staging, &files);
+    assert_eq!(again, first, "重放不少記一份");
+    d.record(&again, started);
+    assert!(d.edited().is_empty(), "{:?}", d.edited());
+    assert_eq!(d.read("草稿-2.md"), "新");
+    assert_eq!(d.read(DRAFT), "U");
+}
+
+/// 一次交兩份，第一份蓋掉沒改過的 `草稿.md`、第二份放失敗：錯誤帶著已放好的第一份，照樣記帳
+/// （巡查 `try_place` 先記這幾份再回錯）。下一次 AI 交 `草稿.md` 照常蓋掉，不被當成使用者改過另存 `-2`。
+/// 第二份用暫存處裡不在的檔代替磁碟滿：工人每格會清空暫存處，整條流程裡做不出「第二份才失敗」。
+#[test]
+fn a_batch_failing_halfway_still_reports_what_was_placed() {
+    let mut d = Desk::new("draft-halfway");
+    d.give(&[(DRAFT, "A")]);
+    let (staging, started) = d.start();
+    let mut names = d.stage(&staging, &[(DRAFT, "B")]);
+    names.push("不在暫存處.md".to_string());
+    let failed = foreman::worker::outputs::place_files(&staging, &d.out, &names, &d.known_files())
+        .unwrap_err();
+    assert!(failed.why.contains("不在暫存處.md"), "{}", failed.why);
+    let placed: Vec<&str> = failed.placed.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(placed, [DRAFT], "失敗前放好的要帶回來記帳");
+    d.record(&failed.placed, started);
+    assert!(d.edited().is_empty(), "{:?}", d.edited());
+    assert_eq!(d.give(&[(DRAFT, "C")]), [DRAFT], "沒改過：照常蓋掉");
+    assert_eq!(listing(&d.out), [DRAFT]);
 }
 
 #[test]
