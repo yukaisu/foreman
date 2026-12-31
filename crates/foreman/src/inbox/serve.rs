@@ -277,6 +277,10 @@ fn serve_one(
             .to_string(),
             wire::line(&Reply::Ok(hit)),
         ),
+        Ok(Answer::Outputs(project, was)) => (
+            format!("照做了（專案 {project} 的產出位置）"),
+            wire::line(&Reply::Ok(was)),
+        ),
         // 只印照做了，不印碼：系統紀錄 AI 讀得到。
         Ok(Answer::Code(c)) => ("照做了".to_string(), wire::line(&Reply::Ok(c))),
         Ok(Answer::WebOff(n)) => (
@@ -481,6 +485,8 @@ enum Answer {
     Mainline(String, MainlineDone),
     /// 有沒有這個專案。
     Found(bool),
+    /// 設產出位置：哪個專案、原本設的。
+    Outputs(String, Option<String>),
     Code(PairCode),
     WebOff(usize),
     Settled(Box<Settled>),
@@ -539,6 +545,10 @@ fn to_store(
             return h.set_mainline(act).map(|d| Answer::Mainline(name, d));
         }
         Ask::AutoStartOff { project } => return h.auto_start_off(&project).map(Answer::Found),
+        Ask::ProjectOutputs { project, dir } => {
+            let was = h.project_outputs(&project, dir.as_deref())?;
+            return Ok(Answer::Outputs(project, was));
+        }
         Ask::Settle { item, how, said } => {
             let by = By::Cli;
             let act = SettleAct {

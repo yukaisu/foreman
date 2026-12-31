@@ -24,6 +24,7 @@ pub mod cmd_claude_check;
 pub mod cmd_job;
 pub mod cmd_mainline;
 pub mod cmd_notify;
+pub mod cmd_outputs;
 pub mod cmd_prevent;
 pub mod cmd_program;
 pub mod cmd_project;
