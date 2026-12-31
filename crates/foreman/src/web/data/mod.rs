@@ -18,7 +18,6 @@ pub(crate) mod files;
 mod job;
 mod panel;
 mod sort;
-mod wrap;
 
 pub use crate::upgrade_view::{RevisionNow, looking};
 pub use extra::LABELS;
@@ -156,7 +155,7 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "upgrade_raw": upgrade_raw,
             "health": health,
             "accounts": accounts,
-            "wrap_up": wrap::wrap_up(s, now)?,
+            "wrap_up": crate::wrap_view::wrap_up(s, now)?,
             "chores": chores::chores(s, now)?,
             "new_job": s.new_job()?,
             "when_met": when_met,

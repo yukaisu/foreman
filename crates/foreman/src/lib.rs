@@ -67,3 +67,4 @@ pub mod web;
 pub mod who;
 pub mod worker;
 pub mod workspace;
+pub mod wrap_view;

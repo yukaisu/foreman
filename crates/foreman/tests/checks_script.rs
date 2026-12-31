@@ -2325,14 +2325,15 @@ fn a_job_runs_only_what_the_change_touches() {
         };
         assert_eq!((job.red(), job.total()), (red.to_vec(), total), "{file}");
     }
-    // 送資料給畫面的那三處，正好這三處。
+    // 送資料給畫面、放在 web/ 外面的那三處，正好這三處。
     for (file, opens) in [
         ("crates/foreman/src/card_view.rs", true),
         ("crates/foreman/src/upgrade_view.rs", true),
+        ("crates/foreman/src/wrap_view.rs", true),
         ("crates/foreman/src/store/card_view.rs", false),
     ] {
-        let rows =
-            "\n  asks: ['crates/foreman/src/card_view.rs', 'crates/foreman/src/upgrade_view.rs'],";
+        let rows = "\n  asks: ['crates/foreman/src/card_view.rs', 'crates/foreman/src/upgrade_view.rs', \
+                    'crates/foreman/src/wrap_view.rs'],";
         s.tables(&format!("{TESTS}{rows}"), EVERY, BUILD);
         s.write("crates/foreman/tests/asks.rs", "");
         s.commit("多一個測試");
