@@ -315,11 +315,11 @@ fn alone_one_starts_after_all_others_end() {
     }
 }
 
-/// `worker_systemd`、`run_kill` 在腳本真正的名單上是單獨跑的：跟別的擠在一起時會變慢，冤枉變紅。
+/// `worker_systemd`、`run_kill`、`guard_github` 在腳本真正的名單上是單獨跑的：跟別的擠在一起時會變慢，冤枉變紅。
 /// 用腳本原本的名單（不換成假的），從名單拿掉哪一支就紅。
 #[test]
 fn slow_sensitive_ones_wait_for_all_others() {
-    for name in ["worker_systemd", "run_kill"] {
+    for name in ["worker_systemd", "run_kill", "guard_github"] {
         let ran = run_fakes(
             &format!("tp-alone-{name}"),
             &[

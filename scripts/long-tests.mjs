@@ -585,7 +585,6 @@ const SECONDS = {
   run_checks: 44,
   github_catch_up: 43,
   engine_crash: 41,
-  guard_github: 40,
   stage_script: 40,
   check_alongside: 38,
   cli_takeover: 36,
@@ -647,6 +646,7 @@ const SECONDS = {
   worker_compare: 11,
   workspace_cleanup: 11,
   cli_board: 10,
+  guard_github: 10,
   read_file: 10,
   worker_systemd: 10,
 };
