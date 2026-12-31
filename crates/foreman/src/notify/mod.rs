@@ -435,6 +435,10 @@ impl Notifier {
     /// 現在要送的那一則；沒有要送的、還不到時候是 `None`。`space` 是現在的收訊網址的短碼，
     /// `waits` 是現在在等你的（讀不到資料檔時給 `None`，照上次的），`stalled` 是巡查從幾點起沒動。
     /// 回了 `Some` 就要接著叫 `done` 或 `cancel`。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "把每一種要送的事湊成一則：該不該送、寫什麼、記住送過，看的是同一組條件"
+    )]
     pub fn next(
         &mut self,
         now: Millis,

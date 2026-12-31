@@ -81,6 +81,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     Ok(done)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "收回改動的每一步都留記號，被砍掉重來照這個順序認做到哪"
+)]
 fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ws = match need(order) {
         Ok(ws) => ws,
@@ -171,7 +175,11 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let snap = snapshot(control, ai, from)?;
     mark("collect:snapshot")?;
     if !snap.stuck.is_empty() {
-        let list: Vec<String> = snap.stuck.iter().map(|s| s.say()).collect();
+        let list: Vec<String> = snap
+            .stuck
+            .iter()
+            .map(crate::workspace::Stuck::say)
+            .collect();
         return Ok(back(
             format!(
                 "有 {} 個檔搬不了：{}。不用送出去就刪掉或寫進 .gitignore",

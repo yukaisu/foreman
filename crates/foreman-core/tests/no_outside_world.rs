@@ -6,7 +6,7 @@
 //! 這樣不用再抄一份「哪裡是字串、哪裡是註解」的程式。
 //! 保護不到：不經過 `std::` 這幾個字就碰到外界的寫法（例如 `core::`、`alloc::` 開頭的路徑、
 //! 外部套件自己去讀檔）；外部套件由 `crates/foreman/tests/core_deps.rs` 的短名單管。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use std::path::PathBuf;
 

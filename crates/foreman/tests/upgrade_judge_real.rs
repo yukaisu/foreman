@@ -454,7 +454,7 @@ fn one_round(round: u32) -> Result<(String, Vec<Got>), String> {
         Err(p) => Err(p
             .downcast_ref::<String>()
             .cloned()
-            .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+            .or_else(|| p.downcast_ref::<&str>().map(ToString::to_string))
             .unwrap_or_else(|| "panic（讀不出原因）".to_string())),
     }
 }

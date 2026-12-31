@@ -103,6 +103,10 @@ fn who(step: &Step) -> &'static str {
 }
 
 /// 這一格的條件與細節，用中文講，各項用「；」隔開。
+#[expect(
+    clippy::too_many_lines,
+    reason = "每一種格子配一句中文，合在一起才看得出哪種少講了什麼"
+)]
 fn describe(step: &Step) -> String {
     let mut parts = Vec::new();
     let back = |parts: &mut Vec<String>, timeout: &Option<u32>, on_fail: &Option<table::BackTo>| {

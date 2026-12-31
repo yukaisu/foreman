@@ -313,6 +313,10 @@ pub fn position(job: &Job, old: &Table, new: &Table, diff: &Diff) -> Position {
 }
 
 /// 照換法檢查做不做得到；做得到回換過去的狀態與序號對照，做不到一次回全部原因。
+#[expect(
+    clippy::too_many_lines,
+    reason = "換表的檢查一條接一條，都過了才拿同一份對照表試走；拆開要把整組中間結果傳來傳去"
+)]
 pub fn plan(job: &Job, old: &Frozen, new: &Frozen, how: &How) -> Result<Plan, Vec<SwitchProblem>> {
     let (ot, nt) = (&old.table, &new.table);
     let mut problems = Vec::new();
@@ -381,7 +385,7 @@ pub fn plan(job: &Job, old: &Frozen, new: &Frozen, how: &How) -> Result<Plan, Ve
             None => problems.push(SwitchProblem::NoSuchStep { step: to.clone() }),
             Some(t) if stopped.is_none() || t > edge => problems.push(SwitchProblem::NotBehind {
                 step: to.clone(),
-                at: stopped.and(edge_name.clone()),
+                at: stopped.and(edge_name),
             }),
             Some(_) => {}
         },

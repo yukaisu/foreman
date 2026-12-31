@@ -4,7 +4,7 @@
 //!
 //! 邊界：用開發版的「當成誰」開關（這支測試自己的環境）換身分；整個檔只有一支測試，改環境變數不會跟別支搶。
 //! 給的參數不必合理：判斷在照表檢查之前，放過的那些回什麼錯都不管，只看是不是「不收：」。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 mod store_common;
 

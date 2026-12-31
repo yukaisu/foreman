@@ -13,13 +13,13 @@
 //! `serde` 的 `deny_unknown_fields` 對內部帶種類、又沒有欄位的那幾種不生效。
 //! 另外 `stream_changed` 少了 `from` 或 `to` 照樣讀得進來、讀成沒有主線（`serde` 對 `Option` 欄位缺了就給 `None`）。
 //! `today_these_slip_through` 把這些缺口釘住：哪天 serde 修掉了會紅，到時把它們搬進拒絕的那張表。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::criteria::{Criteria, Locked};
 use foreman_core::decide::Swap;
 use foreman_core::decide::{
-    ChildSpec, EditorPick, Effect, Feedback, Job, Note, ResolvedIn, Skip, Status, Wake, WakeSeen,
-    WakeWhy, Was, Why,
+    ChildSpec, EditorPick, Effect, Feedback, Job, MergeDoubt, Note, ResolvedIn, Skip, Status, Wake,
+    WakeSeen, WakeWhy, Was, Why,
 };
 use foreman_core::place::Place;
 use foreman_core::table::Value;
@@ -82,6 +82,7 @@ fn cases() -> Vec<(Status, &'static str)> {
         (
             wait(Why::Broken {
                 reason: "逾時".to_string(),
+                doubt: None,
             }),
             r#"{"kind":"waiting_you","step":2,"run":7,"why":{"kind":"broken","reason":"逾時"}}"#,
         ),
@@ -444,7 +445,7 @@ fn criteria_may_be_missing_and_is_left_out_when_empty() {
     assert!(job.criteria.is_empty());
     assert_eq!(serde_json::to_string(&job).unwrap(), old, "{CHANGED}");
     // 有值時的寫法：鎖住的與草稿各自沒有就不寫。
-    let mut full = job.clone();
+    let mut full = job;
     full.criteria = Criteria {
         locked: Some(Locked {
             version: 2,
@@ -478,6 +479,40 @@ fn criteria_may_be_missing_and_is_left_out_when_empty() {
         r#""last_run":0,"criteria":{"lock":null}}"#,
     );
     assert!(serde_json::from_str::<Job>(&bad).is_err(), "{bad}");
+}
+
+/// 收尾那格停下的種類（`Why::Broken.doubt`）是後來加的，舊資料沒有：少了照樣讀得進來、再寫出去一字不差，空的時候不寫出來；
+/// 有的時候寫成 `not_merged`、`unseen`，不認得的字要拒絕。
+#[test]
+fn doubt_is_pinned_and_left_out_when_missing() {
+    let whole = |why: &str| {
+        format!(r#"{{"status":{{"kind":"waiting_you","step":2,"run":7,"why":{why}}},{EMPTY_TAIL}"#)
+    };
+    for (doubt, why) in [
+        (
+            None,
+            r#"{"kind":"broken","reason":"GitHub 上還沒合併：PR 還開著"}"#,
+        ),
+        (
+            Some(MergeDoubt::NotMerged),
+            r#"{"kind":"broken","reason":"GitHub 上還沒合併：PR 還開著","doubt":"not_merged"}"#,
+        ),
+        (
+            Some(MergeDoubt::Unseen),
+            r#"{"kind":"broken","reason":"GitHub 上還沒合併：PR 還開著","doubt":"unseen"}"#,
+        ),
+    ] {
+        let text = whole(why);
+        let want = job(wait(Why::Broken {
+            reason: "GitHub 上還沒合併：PR 還開著".to_string(),
+            doubt,
+        }));
+        assert_eq!(serde_json::to_string(&want).unwrap(), text, "{CHANGED}");
+        let back: Job = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, want);
+    }
+    let odd = whole(r#"{"kind":"broken","reason":"x","doubt":"maybe"}"#);
+    assert!(serde_json::from_str::<Job>(&odd).is_err());
 }
 
 #[test]

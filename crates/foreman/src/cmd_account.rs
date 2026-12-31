@@ -85,7 +85,7 @@ fn list(ctx: &Ctx) -> u8 {
         }
         Err(e) => return report(ctx, &e),
     };
-    let all = match reader.one_read(|s| s.accounts()) {
+    let all = match reader.accounts() {
         Ok(a) => a,
         Err(e) => return report(ctx, &e),
     };
@@ -108,7 +108,7 @@ fn list(ctx: &Ctx) -> u8 {
 /// 放開一個帳號。沒記過這個帳號算打錯（結束碼 2）；記過但沒停著照樣成功、說一聲。
 fn release(ctx: &Ctx, account: &str) -> u8 {
     let known = match open_reader(&ctx.db) {
-        Ok(Some(r)) => match r.one_read(|s| s.accounts()) {
+        Ok(Some(r)) => match r.accounts() {
             Ok(all) => all.into_iter().any(|a| a.account == account),
             Err(e) => return report(ctx, &e),
         },

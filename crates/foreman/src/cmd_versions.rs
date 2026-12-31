@@ -88,6 +88,10 @@ struct Parsed {
     db: Option<PathBuf>,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "每個子指令收哪些旗標寫在一起，才看得出哪個旗標給錯了子指令"
+)]
 fn parse(args: &[OsString]) -> Result<Parsed, String> {
     let sub = args
         .first()

@@ -180,6 +180,10 @@ pub fn once_gated(
 
 /// 照順序：找那一列 → 讀這一件 → 比版本號 → 判斷 → 比對值 → 寫入 → 讀回這一件。
 /// 成功回（回應, 寫完後的版本號；頁面層的與系統通知是 `None`）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "按一顆按鈕的每一道檢查照順序排，順序決定使用者看到哪一種「不能按」"
+)]
 fn press(
     db: &Path,
     h: &Handle,

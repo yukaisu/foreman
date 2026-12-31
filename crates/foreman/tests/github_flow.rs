@@ -60,7 +60,7 @@ use foreman::worker::message::{
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{Config, GithubMode, Watcher};
 use foreman_core::criteria::{ByChecks, Verdict};
-use foreman_core::decide::{Event, Status, Why};
+use foreman_core::decide::{Event, MergeDoubt, Status, Why};
 use foreman_core::said::{SETTLED, TALKING};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::FileError;
@@ -334,6 +334,7 @@ impl Services for InPlace {
             changed: None,
             compared: false,
             again: Vec::new(),
+            unreadable: false,
         };
         write_finish(&dir, &finish).unwrap();
         Ok(Started::Started)
@@ -670,7 +671,7 @@ impl Rig {
         match self.until_it_stops(job) {
             Status::WaitingYou {
                 step,
-                why: Why::Failed { reason } | Why::Broken { reason },
+                why: Why::Failed { reason } | Why::Broken { reason, .. },
                 ..
             } => (self.step_name(job, step), reason),
             other => panic!("該停在不過或沒做完：{other:?}"),
@@ -961,10 +962,7 @@ fn review_and_handoff_orders_carry_the_pr_from_the_store() {
             .as_ref()
             .and_then(|b| b.changes.as_ref())
             .and_then(|c| c.pr.clone());
-        seen.push((
-            order.step_name.clone(),
-            pr.map(|p| (p.number, p.url, p.state)),
-        ));
+        seen.push((order.step_name, pr.map(|p| (p.number, p.url, p.state))));
     }
     let want = |s: &str| Some((number, url.clone(), s.to_string()));
     assert_eq!(
@@ -2558,12 +2556,14 @@ fn cleanup_deletes_only_what_github_says_is_merged() {
             continue;
         }
         let Status::WaitingYou {
-            why: Why::Broken { reason },
+            why: Why::Broken { reason, doubt },
             ..
         } = &status
         else {
             panic!("{name}：該停在收尾：{status:?}");
         };
+        // 種類要真的存進去：只看字的話，舊紀錄那條路（`old_merge_doubt`）會補上，漏帶了也看不出來。
+        assert_eq!(*doubt, Some(MergeDoubt::NotMerged), "{name}：{status:?}");
         assert!(
             reason.starts_with("GitHub 上還沒合併："),
             "{name}：{reason}"
@@ -2588,12 +2588,13 @@ fn cleanup_stops_when_the_remote_is_not_on_github() {
     r.approve(job);
     let status = r.until_it_stops(job);
     let Status::WaitingYou {
-        why: Why::Broken { reason },
+        why: Why::Broken { reason, doubt },
         ..
     } = &status
     else {
         panic!("該停在收尾：{status:?}");
     };
+    assert_eq!(*doubt, Some(MergeDoubt::Unseen), "{status:?}");
     assert!(
         reason.starts_with("問不到 GitHub 合併了沒：") && reason.contains("不是 GitHub 的網址"),
         "{reason}"
@@ -2917,7 +2918,7 @@ impl Rig {
         let project = foreman::store::Project {
             name: name.to_string(),
             ui_paths: Some(vec!["web/".to_string()]),
-            only_you: Some(items.iter().map(|i| i.to_string()).collect()),
+            only_you: Some(items.iter().map(ToString::to_string).collect()),
             ..self.site.project()
         };
         self.h.set_project(project, By::Program).unwrap();
@@ -3224,7 +3225,7 @@ fn moving_a_submodule_pointer_counts_as_touching_it() {
     let judge = |items: &[&str], pressed: Option<&str>| {
         let mut order = s.gh_order(1, 6, "wait-ci", Some(pr.clone()), &[]);
         let gh = order.workspace.as_mut().unwrap().github.as_mut().unwrap();
-        gh.only_you = items.iter().map(|i| i.to_string()).collect();
+        gh.only_you = items.iter().map(ToString::to_string).collect();
         gh.pressed = pressed.map(str::to_string);
         workspace_common::pr_of(&s.gh_act(&order)).only_you
     };

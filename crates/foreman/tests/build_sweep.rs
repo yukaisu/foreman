@@ -466,7 +466,7 @@ fn a_tracked_file_is_seen_before_the_first_collect() {
     send(&w.handle(), job, passed(1, Some(Vec::new())), P).unwrap();
     let proc = s.dir.join("proc");
     std::fs::create_dir(&proc).unwrap();
-    let mut sweep = BuildSweep::with(&db, s.places.clone(), &proc);
+    let mut sweep = BuildSweep::with(&db, s.places, &proc);
     assert_eq!(look(&mut sweep, LONG_AFTER, Instant::now()), NOTHING);
     for copy in two {
         assert!(copy.join("target/debug/deps/a.rlib").is_file());

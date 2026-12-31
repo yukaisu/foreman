@@ -149,7 +149,7 @@ fn t1_dropping_writes_state_place_and_reason_together() {
             reason: "不做了".into(),
             merged_into: None,
             from,
-            was: was.clone(),
+            was,
         };
         assert_eq!(
             tail,

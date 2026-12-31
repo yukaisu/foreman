@@ -483,6 +483,10 @@ pub(in crate::store) fn pass_by_grant(
 
 /// 過一關，回寫完的樣子與這一筆最多過幾關。判斷跟寫入在這一個函式（見檔頭）。
 /// `only` 有值時，只有照那一格授權過得了的才過。
+#[expect(
+    clippy::too_many_lines,
+    reason = "答應過的關能不能自己過，條件一條一條擋，判斷跟寫入要在同一處"
+)]
 pub(super) fn pass_one(
     tx: &Transaction,
     now: Millis,
@@ -590,7 +594,7 @@ pub(super) fn pass_one(
     if what == GrantWhat::ChildrenPlan
         && let Some(lead) = lead_ticked(tx, job)?
     {
-        let title = row.title.clone();
+        let title = row.title;
         note_on_lead(
             tx,
             now,

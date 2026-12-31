@@ -2234,7 +2234,7 @@ impl World {
 
 pub fn criteria(items: &[&str]) -> Report {
     Report {
-        criteria: Some(items.iter().map(|s| s.to_string()).collect()),
+        criteria: Some(items.iter().map(ToString::to_string).collect()),
         judged: None,
     }
 }

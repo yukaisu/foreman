@@ -828,7 +828,7 @@ fn passes_from_another_check_do_not_count() {
     ] {
         let mut r = Record::empty();
         r.pass(Passed {
-            check_print: print.clone(),
+            check_print: print,
             ..passed("2.1.346", NOW - HOUR)
         });
         assert!(r.passed("2.1.346").is_none(), "{what}");

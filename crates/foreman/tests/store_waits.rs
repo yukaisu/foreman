@@ -411,7 +411,7 @@ fn a_question_waits_with_its_clock_stopped() {
         question: 1,
         now: T0 + 2 * DAY,
     };
-    assert_eq!(h.question(due.clone()).unwrap(), QuestionDone::Nothing);
+    assert_eq!(h.question(due).unwrap(), QuestionDone::Nothing);
     assert_eq!(t.question(job), asked);
 
     t.clock.set(T0 + 3 * DAY);

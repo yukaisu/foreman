@@ -1459,6 +1459,10 @@ fn survives_huge_commands() {
             let rows = table.iter().skip(part).step_by(4);
             s.spawn(move || rows.filter_map(one).collect::<Vec<_>>())
         };
+        #[expect(
+            clippy::needless_collect,
+            reason = "先全部開起來再一起等；拿掉 collect 會變成一條做完才開下一條"
+        )]
         let all: Vec<_> = (0..4).map(work).collect();
         all.into_iter().flat_map(|t| t.join().unwrap()).collect()
     });
