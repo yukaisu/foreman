@@ -47,6 +47,25 @@ use crate::workspace::{
 };
 use std::path::Path;
 
+/// 推完交回的那張 PR：已經有 PR，就換成剛推的那一版、狀態寫檢查中；沒有 PR、已經合併的是 `None`。
+/// 推上去的那一刻就記，之後開 PR 那格不過退回時才不會還說舊的那版是最後推的。
+/// 已經合併的不動：那張 PR 不會再有新的一版，寫成檢查中就改不回來。
+fn pr_at(pr: Option<&PrSaid>, now: &str) -> Option<PrSaid> {
+    let open = pr.filter(|pr| pr.state != MERGED)?;
+    Some(PrSaid {
+        head: now.to_string(),
+        state: CHECKING.to_string(),
+        updated_at: None,
+        carried: false,
+        others: None,
+        latest: false,
+        local_only: false,
+        resolved: None,
+        only_you: None,
+        ..open.clone()
+    })
+}
+
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ctx = match need(order) {
         Ok(c) => c,
@@ -64,23 +83,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             "控制程式那份沒有切在工作分支上：步驟表在推分支之前要有開分支那格（open-branch），不然會推到主分支",
         ));
     };
-    // 已經有 PR：推上去的那一刻就記是哪一版，之後開 PR 那格不過退回時才不會還說舊的那版是最後推的。
-    // 已經合併的不動：那張 PR 不會再有新的一版，寫成檢查中就改不回來。
-    let told = |now: &str| {
-        let open = ctx.gh_order.pr.clone().filter(|pr| pr.state != MERGED);
-        open.map(|pr| PrSaid {
-            head: now.to_string(),
-            state: CHECKING.to_string(),
-            updated_at: None,
-            carried: false,
-            others: None,
-            latest: false,
-            local_only: false,
-            resolved: None,
-            only_you: None,
-            ..pr
-        })
-    };
+    let told = |now: &str| pr_at(ctx.gh_order.pr.as_ref(), now);
     retrying(&ctx, "推分支", mark, |mark| {
         // 每輪重讀：前一輪可能已經壓成一顆。
         let now = head(control)?;
