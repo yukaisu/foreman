@@ -32,8 +32,8 @@ use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, MarkAct, Move, NewChild,
-    NewJob, OpenChildren, Opened, Opening, PaceWrite, ProcId, Publish, QuestionWrite, Shelf,
-    StoreError, WaitOn, WaitWrite, Words,
+    NewJob, OpenChildren, Opened, Opening, PaceWrite, PlacedFile, ProcId, Publish, QuestionWrite,
+    Shelf, StoreError, WaitOn, WaitWrite, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -279,8 +279,12 @@ const PINNED: &[(&str, &str)] = &[
         "56c1534c21c30fc7a4245bfb201d13f06e285cf0808527259925e3be8d5c9638",
     ),
     (
-        "059_project_merge_behind",
-        "dc17cb68b438a705ae5e01cd48b1f1f5ea39fad5516ba0294d44272ece3cb76e",
+        "059_output_files",
+        "e5e2bd6afa100435cbea9e8ca4d0767af675f4c0c943754b4eaf2b7335438a6b",
+    ),
+    (
+        "060_project_merge_behind",
+        "6051c3937477083e5d5de3f07c5b92cb1a898dd85d8be0fcaab4cdac3cca1db8",
     ),
 ];
 
@@ -408,6 +412,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (57, BUILT_V18),
     (58, BUILT_V18),
     (59, BUILT_V18),
+    (60, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -940,11 +945,11 @@ fn registered_projects_stay_and_name_no_file_that_waits_for_you() {
     assert_eq!(p.only_you, None);
 }
 
-/// 第 59 版的 `projects` 多 `merge_behind`：第 58 版登記的專案升上來都還在、原本的欄位照舊，落後主分支照合都是關。
+/// 第 60 版的 `projects` 多 `merge_behind`：第 59 版登記的專案升上來都還在、原本的欄位照舊，落後主分支照合都是關。
 #[test]
 fn registered_projects_stay_and_do_not_merge_behind() {
     let db = temp_dir("mig-merge-behind").join("foreman.db");
-    load_sample_then_upgrade(&db, 58, MIGRATIONS);
+    load_sample_then_upgrade(&db, 59, MIGRATIONS);
     let all = Reader::open(&db).unwrap().projects().unwrap();
     assert!(!all.is_empty(), "樣本裡沒有專案");
     let p = all.iter().find(|p| p.name == "p").unwrap();
@@ -1616,6 +1621,31 @@ fn build_sample(db: &Path) -> String {
         // 產出資料夾：巡查第一次放產出時記的那一筆。
         let write = Ledger::OutputDir {
             dir: "/work/out/2".to_string(),
+        };
+        h.ledger(LedgerAct {
+            job: 2,
+            run: 1,
+            write,
+        })
+        .unwrap();
+        // 產出資料夾裡放好的檔（第 59 版起）：使用者改過原名那份，AI 重交的另存成 -2。
+        let write = Ledger::OutputFiles {
+            files: vec![
+                PlacedFile {
+                    name: "回覆草稿.md".to_string(),
+                    base: "回覆草稿.md".to_string(),
+                    n: 1,
+                    size: 120,
+                    mtime_us: 1_796_774_400_000_000,
+                },
+                PlacedFile {
+                    name: "回覆草稿-2.md".to_string(),
+                    base: "回覆草稿.md".to_string(),
+                    n: 2,
+                    size: 98,
+                    mtime_us: 1_796_774_460_000_000,
+                },
+            ],
         };
         h.ledger(LedgerAct {
             job: 2,
