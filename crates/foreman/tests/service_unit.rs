@@ -440,7 +440,7 @@ fn install_args(dir: &Path, db: &Path, extra: &[&str]) -> Vec<String> {
         "--db".to_string(),
         db.to_string_lossy().into_owned(),
     ];
-    a.extend(extra.iter().map(|s| s.to_string()));
+    a.extend(extra.iter().map(ToString::to_string));
     a
 }
 
@@ -766,7 +766,7 @@ fn systemd_hands_the_program_every_path_unchanged() {
             "--tables".to_string(),
             u.tables.clone(),
             "--db".to_string(),
-            u.db.clone(),
+            u.db,
             "--web-port".to_string(),
             "0".to_string(),
         ]

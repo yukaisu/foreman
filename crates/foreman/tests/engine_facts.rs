@@ -179,7 +179,7 @@ fn a_broken_script_stops_and_says_which_file() {
         let job = h.open_job(job_of(frozen(FACTS, script))).unwrap();
         one_round(&db, &h);
         let Status::WaitingYou {
-            why: Why::Broken { reason },
+            why: Why::Broken { reason, .. },
             ..
         } = status(&db, job)
         else {

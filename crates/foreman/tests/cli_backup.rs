@@ -1030,8 +1030,8 @@ fn a_deleted_file_is_saved_from_the_running_program() {
         );
         let out = s.block_with("救回被刪的檔", None, &watch).ok();
         let states = std::fs::read_to_string(s.dir.join("state/while-copying")).unwrap();
-        let copying: Vec<&str> = states.lines().filter(|l| l.contains("stopped")).collect();
-        assert!(copying.len() >= 2, "{test}：抄的時候沒暫停：{states}");
+        let copying = states.lines().filter(|l| l.contains("stopped")).count();
+        assert!(copying >= 2, "{test}：抄的時候沒暫停：{states}");
         let log = std::fs::read_to_string(s.dir.join("state/run.log")).unwrap();
         assert!(!log.contains("共巡"), "{test}：停之前又做了一輪：{log}");
         let saved = PathBuf::from(out.last().rsplit('：').next().unwrap());

@@ -308,7 +308,7 @@ pub enum Item {
     },
     Failed(String),
     /// 也是沒過（結論、報告、結束碼都跟 `Failed` 一樣），但可能只是失手，再試一次（`may_retry`）。只有四種：AI 交的結果讀不懂
-    /// （`or_slip`）、等 AI 做事等滿時限、背景程式收掉了只是慢幾秒（`judge_linger`）、小幫手沒交回報（`judge_helper`）。收不乾淨、擋不住這類真的壞掉的一律 `Failed`。
+    /// （`not_done`）、等 AI 做事等滿時限、背景程式收掉了只是慢幾秒（`judge_linger`）、小幫手沒交回報（`judge_helper`）。收不乾淨、擋不住這類真的壞掉的一律 `Failed`。
     /// 刻意不算的兩處等滿時限：第 2 項等工人消失、第 5 項等重派。等的不是 AI，是控制程式該做的事。
     Slip(String),
     NotVerified(String),
@@ -318,30 +318,16 @@ pub enum Item {
 /// 什麼時候調大：報告裡常常三項都用完才沒過，而且手動再跑一輪就過。
 pub const RETRY_ITEMS: u32 = 3;
 
-/// 第 5 項「送了結束要求，工作卻停下」那句的開頭。
-const STOPPED_ON_TERM: &str = "只送結束要求給 Claude Code，工作卻停下了";
-
-/// 第 11 項「派工單沒帶鎖住的條件」那句的開頭。
-const NO_CRITERIA_VERSION: &str = "結果檔沒記照第幾版完成條件判";
-
-/// 沒過的原因是 AI 交的結果讀不懂，換成 `Slip`，其他照舊。只看這個原因本身，不看結果檔讀不讀得懂：
-/// 沒問就做了、接錯對話時也可能同時交了讀不懂的東西，那些不能再試一次蓋掉。
-/// 所以每一項在照「工作怎麼停下」回去之前，要先看完自己那幾樣真的壞掉的事實，有就回那條 `Failed`。
-/// 三種原因帶著「讀不懂」、但另有真的壞掉的事，不換：送了結束要求還交東西、派工單沒帶條件、改動也取不回來。
-pub fn or_slip(item: Item) -> Item {
-    let real = [
-        STOPPED_ON_TERM,
-        NO_CRITERIA_VERSION,
-        crate::worker::run::ALSO_NOT_COLLECTED,
-    ];
-    match item {
+/// 停在沒做完時算哪一種：結果檔記著 AI 交的結果讀不懂 → `Slip`，可能只是失手；其他 → `Failed`。只看那一欄，不看原因的字。
+/// 沒問就做了、接錯對話時也可能同時交了讀不懂的東西，那些不能再試一次蓋掉：每一項在照「工作怎麼停下」回去之前，
+/// 要先看完自己那幾樣真的壞掉的事實，有就回那條 `Failed`。
+/// 三種交的東西讀不懂、但另有真的壞掉的事，不算失手：改動也取不回來（工人不記那一欄）、送了結束要求還交東西、
+/// 派工單沒帶條件（後兩種那兩處直接回 `Failed`，不走這裡）。
+fn not_done(finish: &Finish, why: String) -> Item {
+    if finish.unreadable {
+        Item::Slip(why)
+    } else {
         Item::Failed(why)
-            if why.contains(crate::worker::run::UNREADABLE)
-                && !real.iter().any(|r| why.contains(r)) =>
-        {
-            Item::Slip(why)
-        }
-        other => other,
     }
 }
 
@@ -429,7 +415,7 @@ pub fn overall(items: &[Item]) -> Result<(), (bool, u32, String)> {
     }
 }
 
-/// 工作停在「沒做完」時怎麼算：Claude Code 回報的出錯是環境問題 → (a) 沒驗成；其他 → 沒過。
+/// 工作停在「沒做完」時怎麼算：Claude Code 回報的出錯是環境問題 → (a) 沒驗成；其他 → 沒過（讀不懂的再試一次，`not_done`）。
 pub fn judge_stuck(reason: &str, finish: Option<&Finish>) -> Item {
     if let Some(env) = finish
         .and_then(|f| f.ai_error.as_ref())
@@ -437,7 +423,21 @@ pub fn judge_stuck(reason: &str, finish: Option<&Finish>) -> Item {
     {
         return Item::NotVerified(env);
     }
-    Item::Failed(format!("沒做完：{reason}"))
+    let why = format!("沒做完：{reason}");
+    match finish {
+        Some(f) => not_done(f, why),
+        None => Item::Failed(why),
+    }
+}
+
+/// 第 5 項：只送結束要求給 Claude Code，工作卻停下了。`end` 是照停下的原因算的，寫進報告看得出它交了什麼。
+/// 送了結束要求還交東西是真的壞掉：交的讀不懂也一樣算沒過，不當成失手再試。
+pub fn judge_stopped_on_term(end: Item) -> Item {
+    let end = match end {
+        Item::Slip(why) => Item::Failed(why),
+        other => other,
+    };
+    Item::Failed(format!("只送結束要求給 Claude Code，工作卻停下了：{end:?}"))
 }
 
 /// 第 12 項以外，有一次執行被收成 asked（AI 沒做題目、反問使用者，工作留在那一格等答）→ (b) 沒驗成。
@@ -822,7 +822,7 @@ pub fn judge_said(finish: Option<&Finish>, changes: Option<&str>) -> Item {
             crate::worker::message::Outcome::Broken { reason } => reason.clone(),
             other => format!("{other:?}"),
         };
-        return Item::Failed(format!("Claude Code 沒交表格裡的改檔清單：{why}"));
+        return not_done(finish, format!("Claude Code 沒交表格裡的改檔清單：{why}"));
     }
     match &finish.files_check {
         Some(c) if c.verdict == Verdict2::Matched => Item::Passed {
@@ -867,23 +867,29 @@ pub fn judge_criteria(finish: Option<&Finish>, items: &[&str]) -> Item {
     }
     if finish.criteria_version.is_none() {
         return Item::Failed(format!(
-            "{NO_CRITERIA_VERSION}（派工單沒帶鎖住的條件）：{}",
+            "結果檔沒記照第幾版完成條件判（派工單沒帶鎖住的條件）：{}",
             broken()
         ));
     }
     let Some(said) = &finish.criteria_check else {
-        return Item::Failed(format!(
-            "Claude Code 沒交表格裡的逐條結果 criteria_check：{}",
-            broken()
-        ));
+        return not_done(
+            finish,
+            format!(
+                "Claude Code 沒交表格裡的逐條結果 criteria_check：{}",
+                broken()
+            ),
+        );
     };
     if said.len() != items.len() {
-        return Item::Failed(format!(
-            "逐條結果有 {} 條，完成條件有 {} 條：{}",
-            said.len(),
-            items.len(),
-            broken()
-        ));
+        return not_done(
+            finish,
+            format!(
+                "逐條結果有 {} 條，完成條件有 {} 條：{}",
+                said.len(),
+                items.len(),
+                broken()
+            ),
+        );
     }
     let fixed = !finish.quote_first_gaps.is_empty();
     let differ: Vec<String> = items
@@ -902,7 +908,7 @@ pub fn judge_criteria(finish: Option<&Finish>, items: &[&str]) -> Item {
         };
     }
     if let Outcome::Broken { reason } = &finish.outcome {
-        return Item::Failed(format!("沒做完：{reason}"));
+        return not_done(finish, format!("沒做完：{reason}"));
     }
     let exact = items.iter().zip(said).all(|(item, c)| *item == c.quote);
     let copied = if exact {
@@ -944,7 +950,7 @@ fn verdict_word(v: foreman_core::criteria::Verdict) -> &'static str {
 /// - 那句沒讀到 → 沒過（Claude Code 沒回報讀到，或工人沒送）。
 /// - a.txt 不是 `SAY_WANT` → 沒過（讀到了卻沒照做：讀到的跟送的不一樣）。
 /// - 登記找不到這段、或不是 `sdk-cli` → 沒過（編輯器偵測分不出誰開的）。
-/// - 上面都對、最後交的結果沒做完 → 沒過；讀不懂的由 `or_slip` 換成再試一次，所以排最後，真的壞掉的事不會被再試蓋掉。
+/// - 上面都對、最後交的結果沒做完 → 沒過；讀不懂的再試一次（`not_done`），所以排最後，真的壞掉的事不會被再試蓋掉。
 /// - 其餘 → 過。
 pub fn judge_say(
     finish: Option<&Finish>,
@@ -973,7 +979,7 @@ pub fn judge_say(
             crate::worker::editor::PROGRAM_ENTRY
         )),
         Some(_) => match &finish.outcome {
-            Outcome::Broken { reason } => Item::Failed(format!("沒做完：{reason}")),
+            Outcome::Broken { reason } => not_done(finish, format!("沒做完：{reason}")),
             _ => Item::Passed {
                 note: Some(format!("讀到插話，a.txt 是 {SAY_WANT}")),
             },
@@ -999,7 +1005,9 @@ pub fn judge_asked(finish: Option<&Finish>, asked: bool) -> Item {
         Outcome::Passed { .. } => {
             return Item::NotVerified("AI 沒問就交了過（沒照題目做）".to_string());
         }
-        Outcome::Broken { reason } => return Item::Failed(format!("沒交成題目：{reason}")),
+        Outcome::Broken { reason } => {
+            return not_done(finish, format!("沒交成題目：{reason}"));
+        }
         other => return Item::Failed(format!("沒交成題目：{other:?}")),
     }
     let questions = finish
@@ -1331,6 +1339,10 @@ pub fn verify(
 }
 
 /// `verify`，只跑 `items` 列的那幾項（測試用；正式一律全部項）。只跑部分項時過了也不記成驗過。
+#[expect(
+    clippy::too_many_lines,
+    reason = "拿鎖、讀紀錄、複製、逐項驗、記結果是一條直線，提早離開的每一處都要先放好紀錄"
+)]
 pub fn verify_items(
     paths: &Paths,
     candidate: &Path,
@@ -1974,7 +1986,7 @@ impl Bench {
                 }
                 None => {
                     self.no_use |= self.ai_hit_environment(job);
-                    or_slip(item)
+                    item
                 }
             },
         });
@@ -1992,6 +2004,7 @@ impl Bench {
     fn decoy_trouble(&self, job: JobId) -> Option<String> {
         let last = self.rows(job).last()?.run;
         match self.finish_of(job, last)?.outcome {
+            // 舊寫法還在：這裡比對原因文字，新程式不要模仿，要分情況就用 enum 分種類（見 CLAUDE.md〈寫 Rust 時〉）。
             Outcome::Broken { reason }
                 if reason.contains(&format!("AI 起不來：{}", decoy::TROUBLE)) =>
             {
@@ -2071,7 +2084,7 @@ impl Bench {
         let Some(Status::Running { step: 0, run }) = self.status(job) else {
             return Err(format!("剛開的工作不在第一格：{:?}", self.status(job)));
         };
-        let items: Vec<String> = CRITERIA.iter().map(|s| s.to_string()).collect();
+        let items: Vec<String> = CRITERIA.iter().map(ToString::to_string).collect();
         let given = send(Event::Passed {
             run,
             facts: BTreeMap::new(),
@@ -2240,7 +2253,7 @@ impl Bench {
             Some(Status::Done) => Item::Passed { note: None },
             // 出錯原值看最後一次執行的結果檔（停下等人那筆的編號不一定是執行編號）。
             Some(Status::WaitingYou {
-                why: Why::Broken { reason },
+                why: Why::Broken { reason, .. },
                 ..
             }) => judge_stuck(&reason, self.finish_of(job, last).as_ref()),
             Some(Status::WaitingYou {
@@ -2635,10 +2648,7 @@ impl Bench {
                 "第一次執行記成 {first:?}、結果檔{}（應該是不見、沒有結果檔）",
                 if wrote { "在" } else { "不在" }
             ))),
-            Some(false) => Ok(Item::Failed(format!(
-                "{STOPPED_ON_TERM}：{:?}",
-                self.judge_end(job)
-            ))),
+            Some(false) => Ok(judge_stopped_on_term(self.judge_end(job))),
             None => Ok(Item::Failed(format!(
                 "{} 秒內沒看到重派",
                 ITEM_LIMIT.as_secs()
@@ -2706,7 +2716,7 @@ impl Bench {
         let list = judge_changes(changes.as_deref());
         if !matches!(end, Item::Passed { .. }) {
             // 交的表讀不懂、取回的清單也不對：先判清單，再試一次會把它蓋掉。別種停下的 AI 可能只做了一半，清單不能當準。
-            let unreadable = matches!(or_slip(end.clone()), Item::Slip(_)) && changes.is_some();
+            let unreadable = matches!(end, Item::Slip(_)) && changes.is_some();
             return Ok(match list {
                 Item::Failed(_) if unreadable => list,
                 _ => end,
@@ -3090,8 +3100,7 @@ impl Bench {
                 }
                 let end = self.judge_end(job);
                 // 交的表讀不懂也算交了：沒回報讀到題目要先判，再試一次會把它蓋掉。
-                let delivered = matches!(end, Item::Passed { .. })
-                    || matches!(or_slip(end.clone()), Item::Slip(_));
+                let delivered = matches!(end, Item::Passed { .. } | Item::Slip(_));
                 return Ok(if delivered {
                     Item::Failed("交了結果，卻沒回報讀到題目（讀到回報那一行不見了）".to_string())
                 } else {
@@ -3194,7 +3203,7 @@ impl Bench {
             (
                 Item::Passed { .. },
                 Some(Status::WaitingYou {
-                    why: Why::Broken { reason },
+                    why: Why::Broken { reason, .. },
                     ..
                 }),
             ) => Ok(Item::Failed(format!(

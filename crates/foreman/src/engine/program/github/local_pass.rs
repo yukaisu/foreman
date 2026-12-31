@@ -102,6 +102,10 @@ pub(super) enum Stand {
 }
 
 /// 見檔頭。`at` 是 PR 現在那一版；`fresh` 是這次執行剛跑過的結果（合併那格才有），有就用它、不用派工單帶的；`posted` 是這次執行替哪一版留過言，GitHub 的清單晚一點才列出來時不會每一輪再留一則。
+#[expect(
+    clippy::too_many_lines,
+    reason = "拿這台的結果頂替的條件一道一道關，順序就是規矩"
+)]
 pub(super) fn stand_in(
     ctx: &Ctx,
     number: i64,

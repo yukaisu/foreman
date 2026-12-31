@@ -32,6 +32,10 @@ use foreman_core::table::{FileError, is_name, is_repo_path};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "每個子指令一段，各自讀寫登記再印結果"
+)]
 pub fn main(args: &[OsString], usage: &str) -> u8 {
     let parsed = match parse(args) {
         Ok(p) => p,
@@ -167,9 +171,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             let had = had.unwrap_or_default();
             let new_place =
                 (old.as_ref()).is_some_and(|o| only_you::place(o) != only_you::place(&project));
-            let given: Vec<String> = project.only_you.iter().flatten().cloned().collect();
-            let (kept, added): (Vec<String>, Vec<String>) =
-                given.into_iter().partition(|item| had.contains(item));
+            let (kept, added): (Vec<String>, Vec<String>) = (project.only_you.iter().flatten())
+                .cloned()
+                .partition(|item| had.contains(item));
             let mut gone = Vec::new();
             if !added.is_empty() || (new_place && !kept.is_empty()) {
                 let files = match files_on_main(&project) {
@@ -457,6 +461,10 @@ struct Parsed {
     db: Option<PathBuf>,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "每個旗標讀一次、查給得對不對，錯的收在同一份清單一次回完"
+)]
 fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
     let sub = args.first().map(|a| a.to_string_lossy().into_owned());
     let mut errors = Vec::new();
@@ -763,7 +771,7 @@ fn check(set: Set) -> Result<Project, Vec<String>> {
     let origin = read(&path, &["config", "--get", "remote.origin.url"]);
     let remote = match set.remote {
         Some(r) => r,
-        None => origin.clone(),
+        None => origin,
     };
     // 空的、`-` 開頭的網址之後開資料夾才會在 git 失敗（`-` 開頭的還會被 git 當成選項），登記時就擋。
     if let Some(r) = &remote

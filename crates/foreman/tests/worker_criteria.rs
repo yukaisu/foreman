@@ -149,6 +149,7 @@ fn bare() -> Finish {
         changed: None,
         compared: false,
         again: Vec::new(),
+        unreadable: false,
     }
 }
 
@@ -523,7 +524,7 @@ fn only_what_the_order_asked_for_is_passed_on() {
     assert_eq!(report(&give).criteria, Some(vec!["放寬".to_string()]));
     assert!(report(&give).judged.is_none());
     // 逐條判、但派工單沒帶鎖住的條件（還沒鎖）：不轉。
-    let mut check = plain.clone();
+    let mut check = plain;
     check.checks_criteria = true;
     assert!(report(&check).judged.is_none());
     check.criteria = Some(OrderCriteria {
@@ -810,6 +811,7 @@ fn proof_case(name: &str, first: &str, fix: &str) -> (PathBuf, Order) {
     o.ai.argv[2] = format!(r#"IFS= read -r _; echo '{{"type":"hello","ok":true}}'; {script}"#);
     o.ai.guard = Some(GuardSpec {
         places: places::defaults(),
+        read_only: false,
         hello_limit_ms: Some(5_000),
         fault: None,
     });
@@ -922,14 +924,7 @@ fn a_command_said_to_have_run_must_be_in_the_record() {
             cant,
         ),
         ("we-denied", ours.clone(), String::new(), RAN, true, cant),
-        (
-            "claude-denied",
-            theirs.clone(),
-            String::new(),
-            RAN,
-            true,
-            cant,
-        ),
+        ("claude-denied", theirs, String::new(), RAN, true, cant),
         (
             "denied-then-ran",
             format!("{ours}{}", ask("t2", run)),

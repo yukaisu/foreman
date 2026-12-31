@@ -133,6 +133,10 @@ fn last_talk(
     Ok(out)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "接手要讀的每一段照固定順序排，集中才看得出先後"
+)]
 fn readable(
     ctx: &Ctx,
     reader: &Reader,
@@ -439,6 +443,10 @@ fn plan_note(
 }
 
 /// 照這件現在的樣子挑說明。叫他按的都先問 `panel` 現在按不按得下。
+#[expect(
+    clippy::too_many_lines,
+    reason = "停在哪裡對到哪一段說明，分開就看不出漏了哪一種"
+)]
 fn guide(
     ctx: &Ctx,
     r: &Readable,

@@ -761,7 +761,7 @@ fn taking_in_counts_as_reviewed_only_after_it_was_collected() {
     let x = s.push_other(BRANCH, "x.txt");
     let there = PrSaid {
         head: x.clone(),
-        ..pr.clone()
+        ..pr
     };
     let (reason, back) = taken(taking(&s, "merge", &there, false));
     assert!(reason.contains("1 個別人推的提交還沒審過"), "{reason}");
@@ -874,7 +874,7 @@ fn taking_in_waits_for_github_to_catch_up() {
     let x = s.push_other(BRANCH, "x.txt");
     let there = PrSaid {
         head: x.clone(),
-        ..pr.clone()
+        ..pr
     };
     set_ci(&s, &x, FakeCi::Running);
     let mut y = String::new();
@@ -1171,7 +1171,7 @@ fn taking_in_lists_the_files_of_each_commit() {
         std::fs::write(tmp.join(format!("f{i:02}")), "x\n").unwrap();
     }
     s.push_from(&tmp, BRANCH, "很多");
-    let mut old = pr.clone();
+    let mut old = pr;
     old.others = Some(vec![OtherCommit {
         sha: first,
         title: "改名".into(),

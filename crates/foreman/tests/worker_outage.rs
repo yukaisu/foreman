@@ -71,6 +71,7 @@ cat > /dev/null
     o.ai.kind = AiKind::ClaudeCode;
     o.ai.guard = Some(GuardSpec {
         places: places::defaults(),
+        read_only: false,
         hello_limit_ms: Some(5_000),
         fault: None,
     });

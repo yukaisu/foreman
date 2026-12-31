@@ -3,7 +3,7 @@
 //! 全部在暫存資料夾自己擺一套假的家目錄與 git，不碰真的設定檔與程式資料夾。
 //! 保護不到：工人與背景程式什麼時候叫（tests/worker_prints.rs、run_checks.rs）、派工單挑哪些（tests/watch_tick.rs）、
 //! 停電時起點檔寫一半（`write_json` 等磁碟，靠它的測試）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 mod exec_file;
 mod scratch;

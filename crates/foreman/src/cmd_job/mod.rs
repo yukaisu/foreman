@@ -100,6 +100,10 @@ impl Ctx {
 }
 
 /// `args` 是 `job` 後面的參數。
+#[expect(
+    clippy::too_many_lines,
+    reason = "讀好參數之後，每個子指令一行接到做它的那一支"
+)]
 pub fn run(args: &[OsString], usage: &str) -> u8 {
     let args = match with_ids(args) {
         Ok(args) => args,

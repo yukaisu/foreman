@@ -26,7 +26,7 @@ pub use files::mockup_dir;
 pub use job::{named, seen};
 
 use crate::paused_work::Asked;
-use crate::store::read::Reader;
+use crate::store::read::{Reader, mentioned};
 use crate::store::snap::{Head, Side, Snap, TidyFailing};
 use crate::store::{IGNORE_PACE, JobId, Millis, Read, START_WHEN_MET, StoreError};
 use crate::upgrade_view as upgrade;
@@ -52,6 +52,10 @@ pub fn home(reader: &Reader, now: Millis) -> Result<Value, StoreError> {
 /// 首頁一整包。`boot`、`paired`、`buttons_open`、`buttons_off_raw`、`web_version`、`discuss` 六欄不在裡面：
 /// 那是「這個瀏覽器、這次開機」的事，由送出去的那一層補。
 /// `gate` 是看工人的那一塊最近一輪算的起 AI 前那幾關：每件的 `ai.blocked` 與沒設擋的那則 `health` 從它現算，不存。
+#[expect(
+    clippy::too_many_lines,
+    reason = "首頁一整包的每一塊在同一次讀取裡算出來，各塊的數字才對得起來"
+)]
 pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, StoreError> {
     // 讀日報的檔不佔著唯讀交易。
     let digest = gate.digest().map(|d| d.home(now));
@@ -63,7 +67,7 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
         let hidden: Vec<JobId> = looking.iter().map(|(r, _)| r.row.id).collect();
         let reads: Vec<Read> = all
             .into_iter()
-            .filter(|r| !hidden.contains(&job::id_of(r)))
+            .filter(|r| !hidden.contains(&r.id()))
             .collect();
         let (jobs, bad) = jobs(s, &reads, now, gate)?;
         let (mut health, mut upgrade_raw) = (Vec::new(), None::<String>);
@@ -226,15 +230,15 @@ fn jobs(
     now: Millis,
     gate: &Gate,
 ) -> Result<(Vec<Value>, Vec<Bad>), StoreError> {
-    let ids: Vec<JobId> = reads.iter().map(job::id_of).collect();
+    let ids: Vec<JobId> = reads.iter().map(Read::id).collect();
     let mut sides = s.sides(&ids, now)?;
-    let mut named = job::mentioned(reads);
+    let mut named = mentioned(reads);
     named.extend(sides.values().filter_map(|s| s.wait.as_ref()?.on.parts().2));
     let heads: BTreeMap<JobId, Head> = s.heads(&named)?;
     let mut bad = Vec::new();
     let mut out = Vec::new();
     for read in reads {
-        let id = job::id_of(read);
+        let id = read.id();
         let side = sides.remove(&id).unwrap_or_default();
         let mut extra = Extra::new(id, &side, &mut bad);
         if let Read::Ok(r) = read {

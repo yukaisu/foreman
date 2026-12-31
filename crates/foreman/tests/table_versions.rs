@@ -492,7 +492,7 @@ fn run_big(
     }
     let job = h.open_job(big_job()).unwrap();
     let store = Racing {
-        inner: h.clone(),
+        inner: h,
         race: RefCell::new(race.map(frozen)),
     };
     let mut engine = Engine::new(
@@ -563,7 +563,7 @@ fn a_published_child_table_that_does_not_read_back_stops_the_parent() {
         .unwrap();
     let job = h.open_job(big_job()).unwrap();
     let mut engine = Engine::new(
-        h.clone(),
+        h,
         Reader::open(&db).unwrap(),
         NoHand,
         AppendLog::new(log_path(&db)),
@@ -574,7 +574,7 @@ fn a_published_child_table_that_does_not_read_back_stops_the_parent() {
     }
     match status(&db, job) {
         Status::WaitingYou {
-            why: foreman_core::decide::Why::Broken { reason },
+            why: foreman_core::decide::Why::Broken { reason, .. },
             ..
         } => assert!(
             reason.contains("第 1 件的表 leaf") && reason.contains("讀不回來"),

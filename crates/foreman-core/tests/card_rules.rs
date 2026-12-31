@@ -2,7 +2,7 @@
 //!
 //! 邊界：拿 repo 裡四張正式的步驟表，狀態是手填的（停在哪一格、為什麼停），不經資料檔。
 //! 保護不到：AI 真的交得出來、退回改說明那一輪：這兩樣還沒做。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::card::{Card, FIELDS, check, column, fresh, shown, type_for};
 use foreman_core::decide::{Job, Status, Why, new_job};
@@ -389,7 +389,14 @@ fn what_to_do_only_shows_at_the_gate() {
     let gate = at(stopped(&t, "approve-merge", Why::Gate));
     assert_eq!((gate.stuck, gate.todo), (good().stuck, good().todo));
     let reason = "檢查沒跑完".to_string();
-    let broken = at(stopped(&t, "wait-ci", Why::Broken { reason }));
+    let broken = at(stopped(
+        &t,
+        "wait-ci",
+        Why::Broken {
+            reason,
+            doubt: None,
+        },
+    ));
     assert_eq!((broken.stuck, broken.todo), (None, None));
     assert_eq!(broken.progress, good().progress);
 }

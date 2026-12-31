@@ -3,13 +3,13 @@
 //!
 //! 邊界：回報的內容寫在這裡，沒有真的跑腳本。
 //! 保護不到：腳本有沒有照實寫（把紅的寫成沒有，讀的一方看不出來）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::check_report::{CHECKS_ENV, CheckReport, ONLY_ENV, REPORT_ENV, parse};
 
 #[test]
 fn good_reports_are_read() {
-    let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let names = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
     let rows = [
         (
             r#"{"format":1,"total":120,"red":["a b","c"],"skipped":["d"]}"#,

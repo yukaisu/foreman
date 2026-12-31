@@ -410,7 +410,7 @@ impl PlanStops {
     }
 
     /// 有一種授權會代使用者過核准計畫那一關（不看標記）。
-    fn agreed_by_any(&self) -> bool {
+    fn agreed_by_any(self) -> bool {
         self.through || self.agreed || self.lead
     }
 

@@ -495,7 +495,7 @@ fn drop_extra(control: &Path, want: &BTreeMap<String, String>) -> Result<(), Str
     for name in want.keys() {
         for root in [git.clone(), git.join("logs")] {
             // 上層是捷徑或一般的檔：拿掉它自己，不順著進去。
-            let mut above = root.clone();
+            let mut above = root;
             let parts: Vec<&str> = name.split('/').collect();
             for part in &parts[..parts.len() - 1] {
                 above.push(part);

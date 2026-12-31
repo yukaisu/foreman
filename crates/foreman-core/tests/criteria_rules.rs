@@ -4,7 +4,7 @@
 //! AI 交的條件與逐條結果直接放進 `Event::Passed.report`（工人怎麼從 AI 的結果檔讀出來、抄錯怎麼補正在
 //! `crates/foreman/tests/worker_criteria.rs`）。比對歷史的種類與狀態，原因只比關鍵字。
 //! 保護不到：誰能送「改條件」（只准人，資料檔那層擋，`crates/foreman/tests/job_criteria.rs`）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::criteria::{ByChecks, Check, Judged, Report, Verdict};
 use foreman_core::decide::{
@@ -149,7 +149,7 @@ impl W {
     }
     fn broken_reason(&self) -> String {
         match self.why() {
-            Why::Broken { reason } => reason.clone(),
+            Why::Broken { reason, .. } => reason.clone(),
             other => panic!("不是沒做完：{other:?}"),
         }
     }

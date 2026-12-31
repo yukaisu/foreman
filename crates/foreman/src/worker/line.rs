@@ -77,6 +77,10 @@ pub enum Line {
     ToolDone(Vec<ToolBack>),
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Claude Code 印的每一種行認成什麼，一種一段"
+)]
 pub fn classify(line: &str) -> Line {
     let line = line.trim_end_matches(['\n', '\r']);
     let Ok(value) = serde_json::from_str::<Value>(line) else {

@@ -3,7 +3,7 @@
 //! 邊界：這支測試程式自己的 `PATH` 換成只放 `git` 的資料夾（真的找不到 `gh`），所以單獨一個檔、只有一支測試，
 //! 不跟別的測試共用行程的環境。動作是正式的開 PR 那格，叫真的 `gh` 那條路（派工單沒寫假 GitHub）。
 //! 保護不到：`gh` 在但壞掉起不來（不是「沒這個檔」，照一般回錯重試）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 mod workspace_common;
 

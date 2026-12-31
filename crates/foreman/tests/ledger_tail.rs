@@ -75,7 +75,7 @@ fn long_half_line_alone_is_cut_to_empty() {
 
     // 半行前面有整行、半行跨過一塊：切到最後一個換行之後。
     let path = ledger("long-half-after-whole", &format!("{WHOLE}{half}"));
-    let mut log = AppendLog::new(path.clone());
+    let mut log = AppendLog::new(path);
     log.record("2:0:1").unwrap();
     assert_eq!(
         log.keys().unwrap(),
@@ -100,7 +100,7 @@ fn a_tail_of_zero_bytes_counts_as_half() {
 #[test]
 fn a_half_line_followed_by_zero_bytes_counts_as_half() {
     let path = ledger("half-then-zero", &format!("{WHOLE}{HALF}\0\0\0"));
-    let mut log = AppendLog::new(path.clone());
+    let mut log = AppendLog::new(path);
     assert_eq!(log.keys().unwrap(), vec!["1:0:1".to_string()]);
     log.record("1:1:1").unwrap();
     assert_eq!(
@@ -162,7 +162,7 @@ fn every_cut_of_a_real_line_after_the_first_digit_counts_as_half() {
     assert!(line.starts_with("{\"at\":"), "寫出來的一行：{line}");
     for cut in 1..=line.len() {
         let path = ledger("real-line-cut", &format!("{WHOLE}{}", &line[..cut]));
-        let mut log = AppendLog::new(path.clone());
+        let mut log = AppendLog::new(path);
         if cut < "{\"at\":1".len() {
             assert!(log.keys().is_err(), "斷在第 {cut} 個字要回錯");
             continue;

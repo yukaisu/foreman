@@ -521,7 +521,7 @@ pub fn assert_passed(o: ProgramOutcome) {
 /// 「沒做完」的原因；不是沒做完就紅。
 pub fn broken(o: ProgramOutcome) -> String {
     match o {
-        ProgramOutcome::Broken { reason } => reason,
+        ProgramOutcome::Broken { reason, .. } => reason,
         other => panic!("該是沒做完：{other:?}"),
     }
 }
@@ -563,7 +563,7 @@ pub fn fingerprint(root: &Path) -> BTreeMap<String, String> {
             let what = if meta.file_type().is_symlink() {
                 format!("捷徑→{}", std::fs::read_link(&path).unwrap().display())
             } else if meta.is_dir() {
-                todo.push(path.clone());
+                todo.push(path);
                 format!("資料夾 {mode:o}")
             } else {
                 let hash: String = Sha256::digest(std::fs::read(&path).unwrap())

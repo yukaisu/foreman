@@ -462,7 +462,7 @@ impl Case {
         self.waits("land");
         match self.now().row.job.status {
             Status::WaitingYou {
-                why: Why::Broken { reason },
+                why: Why::Broken { reason, .. },
                 ..
             } => assert!(reason.contains(why), "{reason}"),
             other => panic!("{other:?}"),

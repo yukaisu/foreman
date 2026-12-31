@@ -223,6 +223,10 @@ fn digest_press(
 }
 
 /// 做一筆。成功回（回應, 改版工作寫完後的修改次數；通知、剩事沒有）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "不屬於某件工作的那幾顆按鈕，每顆怎麼查、怎麼寫各一段"
+)]
 pub fn press(
     db: &Path,
     h: &Handle,

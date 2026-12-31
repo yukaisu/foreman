@@ -204,6 +204,10 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
 }
 
 /// `apply` 寫進外面開好的交易、不提交：改版工作的寫入把格子的結果跟它要記的東西放同一筆。
+#[expect(
+    clippy::too_many_lines,
+    reason = "一筆寫入裡先擋、再算、再寫附帶的東西，同一筆交易裡的先後不能換"
+)]
 fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreError> {
     let mut row = load(tx, act.job)?;
     // 人看到的那一份（計畫、示意圖、PR 那一版）跟現在的不一樣：他同意的不是現在這份，什麼都不寫。
@@ -324,6 +328,7 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             Event::Passed { run, .. }
             | Event::Failed { run, .. }
             | Event::Broken { run, .. }
+            | Event::Unmerged { run, .. }
             | Event::Conflicted { run, .. }
             | Event::Lost { run }
             | Event::QuotaHit { run }
@@ -1117,7 +1122,9 @@ fn walk(
             // 擋 1：這一批還有沒結束的不收。不要求件數 > 0：沒開過子工作的（測試直接送）照收。
             Event::ChildrenDone { .. } if batch(tx, row.id, run, true)? > 0 => return not_now,
             // 擋 2：這一批開出來之後不收沒做完（按再試會照同一份清單再開一批，跟舊批同時跑）。
-            Event::Broken { .. } if batch(tx, row.id, run, false)? > 0 => return not_now,
+            Event::Broken { .. } | Event::Unmerged { .. } if batch(tx, row.id, run, false)? > 0 => {
+                return not_now;
+            }
             // 開著的格子用核准結束（別的等子工作的格子 `decide` 不收核准）：同擋 3，不能往下走時不收。
             Event::Approve { .. } if !go => return not_now,
             // 同擋 1，這一批還有沒結束的不收：收下的話底下還在做，統籌工作卻已經走完。
@@ -1258,7 +1265,7 @@ fn closing_own(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close
                 // 交回的東西跟表對不上，被判成沒做完：原因取停下那一筆的。
                 let reason = d.notes.iter().find_map(|n| match n {
                     Note::Stopped {
-                        why: Why::Broken { reason },
+                        why: Why::Broken { reason, .. },
                         ..
                     } => Some(reason.as_str()),
                     _ => None,
@@ -1267,7 +1274,9 @@ fn closing_own(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close
             }
         }
         Event::Failed { reason, .. } => close("failed", Some(reason), None),
-        Event::Broken { reason, .. } => close("broken", Some(reason), None),
+        Event::Broken { reason, .. } | Event::Unmerged { reason, .. } => {
+            close("broken", Some(reason), None)
+        }
         // 跟主分支衝突：結果字照不過記（`runs.result` 的 CHECK 不另開一個字）；原因是給 AI 的那句（列衝突的檔）。
         Event::Conflicted { reason, .. } => close("failed", Some(reason), None),
         Event::ChildrenDone { cancelled, .. } => {
@@ -1500,6 +1509,10 @@ fn merge_target(tx: &Transaction, id: JobId, into: JobId) -> Result<String, Stor
 
 /// 比對版本號和它保護的寫入放在同一個函式：UPDATE 的條件就是比對，改到的不是剛好 1 列就什麼都不寫、回 `None`。
 /// 成功回寫完後的版本號、去處、按過開始沒。新狀態是取消時一律改成放棄（放棄、併進、關卡退回取消都會走到）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "比對版本號與它保護的每一句寫入要放在一起，拆開就可能有人繞過比對"
+)]
 fn write(
     tx: &Transaction,
     now: Millis,
@@ -1830,6 +1843,10 @@ fn write_failed_judged(
 ///   看收尾寫的結果、不看 AI 交的：交回的東西跟表對不上時，`decide` 會把「過」改判成沒做完。
 /// - 講解（`EXPLAIN`）只有「過」才寫：AI 說過、逐條判定沒全達到的那次在這裡已經算不過。
 /// - 示意圖與改完的畫面只有「過」才寫，不過的那次不佔版號；是哪一種照步驟表那一格的 `gives`，不看 AI 說的。
+#[expect(
+    clippy::too_many_lines,
+    reason = "AI 一起交的每一種東西各寫進哪張表，先後照註解寫的理由排"
+)]
 fn write_said(
     tx: &Transaction,
     now: Millis,
@@ -2283,7 +2300,7 @@ pub(super) fn question(
                     let a = Answer {
                         job: *job,
                         question: *question,
-                        key: q.default.clone(),
+                        key: q.default,
                         how: AnswerHow::Default,
                         text: None,
                     };
@@ -2421,6 +2438,10 @@ pub(super) fn switch_table(
 
 /// `switch_table` 寫進外面開好的交易、不提交，另回這筆換版紀錄的編號（改版工作記在它換的那件上）。
 /// 回錯時不保證交易裡什麼都沒寫（改每次執行的序號在比修改次數之後）：外面要丟掉整筆或退回存檔點。
+#[expect(
+    clippy::too_many_lines,
+    reason = "換步驟表的檢查與寫入在同一筆交易，照順序看才知道哪一步之後不能回頭"
+)]
 fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied, i64), StoreError> {
     let row = load(tx, act.job)?;
     let stale = StoreError::Stale {
@@ -2518,7 +2539,7 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
         effects: d.effects,
         close: Vec::new(),
         fingerprint: Some(to_fp.clone()),
-        work_type: new.table.work_type.clone().map(NewType::Fill),
+        work_type: new.table.work_type.map(NewType::Fill),
         waiting_since: keep_waiting,
         grasp: None,
         seat: Seat::Keep,
@@ -2922,6 +2943,10 @@ fn undone_entries(tx: &Transaction, job: JobId) -> Result<BTreeMap<String, u32>,
 /// （`apply_in`，比執行編號）；改版工作換了執行編號、已經結束、不在本週，整筆丟掉、回 `Refused`。
 /// 換別件（apply）走 `switch_in`，每件包在自己的存檔點裡：被拒絕就退回那件的存檔點、記成沒換，其他件照常；
 /// 資料檔本身的錯整筆丟掉。
+#[expect(
+    clippy::too_many_lines,
+    reason = "改版的每一種寫入各記什麼，記完接同一段把結果送給工作"
+)]
 pub(super) fn upgrade(
     conn: &mut Connection,
     now: Millis,
@@ -3054,6 +3079,10 @@ pub const KEPT_BY_YOU: &str = "你在核准前留在舊版";
 /// 再判一輪（只一輪）：自己不是補判時，列出時 AI 正在跑的（`running`）與判斷後動過、沒換的記 `again = 1`，
 /// 同一筆寫入開一件補判（`open_again`）等它們停下再判；換不過去、選的做法對不上、被手動換過的不記。
 /// 補判自己留下的在跑、動過的不記、不再開，照舊版走，要換用 `job switch`。回被換的每件，最後附開出的補判。
+#[expect(
+    clippy::too_many_lines,
+    reason = "每一件舊工作依判斷換、不換或記成動過，各種結果排在一起才看得出沒漏"
+)]
 fn apply_items(tx: &Transaction, now: Millis, job: JobId) -> Result<Vec<Changed>, StoreError> {
     let (to, again_of): (i64, Option<JobId>) = tx.query_row(
         "SELECT to_version, again_of FROM upgrades WHERE job_id = ?1",
@@ -3583,6 +3612,10 @@ fn who_looked(tx: &Transaction, me: &Loaded) -> Result<(bool, Looked), StoreErro
 /// 只看 `stop` 不夠：check 在沒有要判的件時直接交 `stop = false`（舊工作全在跑），所以要第二樣；
 /// 一件可判的都沒有、但有跳過的件也寫（不然只剩終端機看得到）。在先看那關被你退回、AI 重判後全判得出來（`stop` 變 false）也寫：最後換的那份你沒看過。
 /// 補判照同一條。字由 `foreman_core::upgrade::notice` 組。
+#[expect(
+    clippy::too_many_lines,
+    reason = "湊通知要用的資料一樣一樣查齊，最後一次交給寫字的那支"
+)]
 fn write_notice(tx: &Transaction, now: Millis, job: JobId) -> Result<(), StoreError> {
     let me = load(tx, job)?;
     let state = parse_state(&me)?;
@@ -3764,6 +3797,10 @@ pub(super) fn notice_seen(conn: &Connection, now: Millis, report: i64) -> Result
 ///    狀態跟「本週、按過開始」並存）；其他不動。
 /// 8. 換過去之後新開的執行改回舊版序號（舊版沒有的改成 `GONE_STEP` 加序號），之前的照原紀錄改回。
 /// 9. 寫（`put_back`）：有連走時「從何時開始等你」照新狀態算，沒有寫換之前的。
+#[expect(
+    clippy::too_many_lines,
+    reason = "換回去的檢查與寫入照說明編號一步一步做，任一步不過就整筆不寫"
+)]
 pub(super) fn undo_upgrade(
     conn: &mut Connection,
     now: Millis,
@@ -3956,6 +3993,10 @@ pub(super) fn undo_upgrade(
 /// - 到時送出：照存的動作走 `plan_move`＋`checked`（跟網頁直接按同一條路，所以照樣比版本號），
 ///   送出與標 `sent` 同一筆；被拒（版本號變了、對象被放棄）標 `refused` 並開一則提醒，也同一筆。
 ///   資料庫出錯整筆丟掉、那筆還開著，下一輪再送。拿掉「先看還沒結束」那句，`tests/store_held.rs` 的「同一筆送兩次」會紅。
+#[expect(
+    clippy::too_many_lines,
+    reason = "按下、復原、到時送出三種寫入擺在一起，才看得出判斷是同一套"
+)]
 pub(super) fn held(
     conn: &mut Connection,
     now: Millis,

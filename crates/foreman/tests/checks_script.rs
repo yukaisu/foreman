@@ -338,7 +338,7 @@ impl Site {
         let ran = self.run(&["small", "--list"], &[]);
         assert_eq!(ran.code, Some(0), "{}", ran.all);
         assert!(ran.log.is_empty(), "--list 不該跑東西：{:?}", ran.log);
-        ran.picked().iter().map(|n| n.to_string()).collect()
+        ran.picked().iter().map(ToString::to_string).collect()
     }
 }
 
@@ -1513,14 +1513,14 @@ fn the_parts_together_are_the_whole() {
     s.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     s.write("crates/foreman/src/store/mod.rs", "// 改了\n");
     let whole = s.run(&["small", "--list"], &[]);
-    let want: Vec<String> = whole.picked().iter().map(|n| n.to_string()).collect();
+    let want: Vec<String> = whole.picked().iter().map(ToString::to_string).collect();
     assert_eq!(want.len(), 11, "{}", whole.all);
     let mut seen = Vec::new();
     for part in 1..=4 {
         let which = format!("{part}/4");
         let ran = s.run(&["small", "--part", &which, "--list"], &[]);
         assert!(ran.says("後端測試跑 11 個、留給大檢查 1 個"), "{}", ran.all);
-        let mine: Vec<String> = ran.picked().iter().map(|n| n.to_string()).collect();
+        let mine: Vec<String> = ran.picked().iter().map(ToString::to_string).collect();
         assert!(!mine.is_empty(), "{which} 沒有東西跑");
         // 真的跑時交給測試那支的是「不跑哪些」：留給大檢查的一份、在別份的一份。不認得的測試不在名單上，照跑。
         let others: Vec<&str> = (want.iter().map(String::as_str))
@@ -2228,9 +2228,9 @@ fn a_job_runs_only_what_the_change_touches() {
     let skip = |names: &[&str]| format!("{leave} --skip {}", names.join(" "));
     // 排版、clippy、測試、行數、網頁測試，加上瀏覽器那幾步。
     let steps = |tests: String, browser: &[&str]| -> Vec<String> {
-        let mut all: Vec<String> = SMALL.iter().map(|l| l.to_string()).collect();
+        let mut all: Vec<String> = SMALL.iter().map(ToString::to_string).collect();
         all[2] = tests;
-        all.extend(browser.iter().map(|l| l.to_string()));
+        all.extend(browser.iter().map(ToString::to_string));
         all
     };
     let (none, real, every): (&[&str], _, _) = (&[], &FULL[7..], &FULL[5..]);
