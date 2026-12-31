@@ -283,8 +283,12 @@ const PINNED: &[(&str, &str)] = &[
         "e5e2bd6afa100435cbea9e8ca4d0767af675f4c0c943754b4eaf2b7335438a6b",
     ),
     (
-        "060_checkup_retry",
-        "7734552c243b61db554d1c7bfb31dd20813faffd94eae9169596159ed97ca6c1",
+        "060_project_outputs",
+        "f5bb7c2be6b9ba9c6775caa5c9cda9b1aae808e3627baf7aca1b62b6e9774a5d",
+    ),
+    (
+        "061_checkup_retry",
+        "954be1fac90d628e9e441b660fb848d5d0e2523c4145deaecddcea590f968c9c",
     ),
 ];
 
@@ -413,6 +417,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (58, BUILT_V18),
     (59, BUILT_V18),
     (60, BUILT_V18),
+    (61, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1645,6 +1650,11 @@ fn build_sample(db: &Path) -> String {
             write,
         })
         .unwrap();
+        // 各專案的產出放哪（第 60 版起）：一個設了又改、一個設了又清掉。
+        h.project_outputs("p", Some("/work/old-outputs")).unwrap();
+        h.project_outputs("p", Some("/work/p-outputs")).unwrap();
+        h.project_outputs("不分專案", Some("/work/x")).unwrap();
+        h.project_outputs("不分專案", None).unwrap();
         // 對話（第 20 版起有程式寫）：在跑那件你說一句、AI 讀到了，AI 說了一段、在做什麼記上。
         h.mark(MarkAct::Say {
             job: 2,
@@ -2122,7 +2132,7 @@ fn checkup_checks_match_the_code() {
     assert_eq!(listed("verdict"), verdicts);
 }
 
-/// 第 60 版加的「沒查出來是誰的原因」CHECK 也是抄的：正本是 `Fault::ALL`（經 `Fault::code`）。
+/// 第 61 版加的「沒查出來是誰的原因」CHECK 也是抄的：正本是 `Fault::ALL`（經 `Fault::code`）。
 /// 程式多一種、資料檔沒跟著加，寫進去會被拒；兩邊要一字不差。
 #[test]
 fn checkup_fault_check_matches_the_code() {
