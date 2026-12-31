@@ -310,6 +310,28 @@ fn panel_tests_carry_full_script_changed_and_outcome() {
     assert_eq!(t["skipped_before"], 2, "比的是再前一次全套的 2 個");
 }
 
+/// 面板的 `tests.left`：最近一次檢查留給 GitHub 的關名（合併卡與「測試」那列靠它換句）；舊資料、空的都給空陣列
+/// （資料檔擋掉不是 JSON 的字，讀不懂那條路走不到）。
+#[test]
+fn panel_tests_carry_the_names_left_to_github() {
+    let w = World::full("web-data-tests-left");
+    let merge = w.ids["merge"];
+    assert_eq!(
+        panel(&w, merge)["tests"]["left"],
+        json!([]),
+        "舊資料沒有這欄"
+    );
+    let set = |raw: &str| {
+        w.exec(
+            "UPDATE checks SET left_to = ?2 WHERE job_id = ?1 AND run = (SELECT max(run) FROM checks WHERE job_id = ?1)",
+            rusqlite::params![merge, raw],
+        );
+        panel(&w, merge)["tests"]["left"].clone()
+    };
+    assert_eq!(set(r#"["test","rust (1)"]"#), json!(["test", "rust (1)"]));
+    assert_eq!(set("[]"), json!([]));
+}
+
 #[test]
 fn each_panel_has_the_sentences_it_needs() {
     let w = World::full("web-data-panels");

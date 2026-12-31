@@ -131,7 +131,7 @@ const TESTS = {
   'foreman-core/table_redteam': [`${CORE}table.rs`],
   'foreman-core/upgrade_rules': [`${CORE}switch.rs`, `${CORE}upgrade.rs`],
   gate_summary: [`${CORE}said.rs`, `${SRC}engine/program/check_words.rs`, `${SRC}store/said.rs`, 'examples/tables/code-change.toml', 'examples/tables/style/jargon.txt'],
-  github_actions: [`${SRC}engine/program/github`, `${SRC}engine/program/workspace/ci.rs`, `${SRC}github/`, `${SRC}outbound/`],
+  github_actions: [`${SRC}engine/program/github`, `${SRC}engine/program/workspace/ci.rs`, `${SRC}github/`, `${SRC}outbound/`, `${SRC}cmd_job/text.rs`, 'web/js/text.js'],
   github_api_args: [`${SRC}github/gh.rs`, `${SRC}run_limited.rs`],
   github_catch_up: [`${SRC}engine/program/github`, `${SRC}github/`, `${SRC}workspace/merge_tree.rs`, `${SRC}workspace/mod.rs`],
   github_crash: [`${SRC}engine/program/github`, `${SRC}engine/program/workspace/collect.rs`, `${SRC}github/`, `${SRC}worker/collect.rs`, `${SRC}workspace/`],

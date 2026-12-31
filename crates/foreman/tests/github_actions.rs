@@ -1149,3 +1149,46 @@ fn a_base_changed_right_at_the_merge_is_noticed_afterwards() {
     .unwrap();
     assert!(broken(o).contains("合進了 release"));
 }
+
+/// 「這台只查排版和語法；測試在 GitHub 跑」在 PR 內文、`job show` 與網頁各寫一次：三處同一句。
+/// `job show` 只在那次留了關給 GitHub 時才多這一行，空的、讀不懂的都不寫。
+#[test]
+fn the_left_line_is_the_same_on_the_web_and_in_job_show() {
+    use foreman::engine::program::github::body::LEFT_LINE;
+    let js = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/js/text.js"))
+        .unwrap();
+    assert!(
+        js.contains(&format!("export const LEFT_LINE = '{LEFT_LINE}';")),
+        "網頁 text.js 的 LEFT_LINE 跟 body.rs 那句不一樣"
+    );
+    let row = |left_to: Option<&str>| foreman::store::snap::CheckRow {
+        run: 3,
+        place: "local".to_string(),
+        total: 0,
+        red: "[]".to_string(),
+        skipped: "[]".to_string(),
+        flaky: "[]".to_string(),
+        skipped_before: None,
+        at: 1_000,
+        head: Some("abc123".to_string()),
+        full: Some(true),
+        script_changed: Some(false),
+        first_red: None,
+        outcome: Some("passed".to_string()),
+        left_to: left_to.map(str::to_string),
+    };
+    let shown = |left_to| foreman::cmd_job::text::checks_lines(&row(left_to), 1_000);
+    let line = format!("  {LEFT_LINE}（test、rust (1)）");
+    assert!(
+        shown(Some(r#"["test","rust (1)"]"#)).contains(&line),
+        "{:?}",
+        shown(Some(r#"["test","rust (1)"]"#))
+    );
+    for none in [None, Some("[]"), Some("不是 JSON")] {
+        let lines = shown(none);
+        assert!(
+            !lines.iter().any(|l| l.contains(LEFT_LINE)),
+            "{none:?}：{lines:?}"
+        );
+    }
+}
