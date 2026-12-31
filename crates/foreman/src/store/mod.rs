@@ -1820,6 +1820,9 @@ pub enum Ledger {
     /// 這件工作的產出資料夾（絕對路徑）：巡查第一次要放產出時建好資料夾才記。一件工作一記就不變（寫入那句 SQL
     /// `ON CONFLICT DO NOTHING`，不靠呼叫的一方先讀）；記過了照樣回成功，呼叫的一方重讀一次、以資料檔的為準。
     OutputDir { dir: String },
+    /// 這次放進產出資料夾最上層的檔（`worker/outputs.rs` 的 `place_files` 回的）。同一個檔名記過的整列換成這次的
+    /// （AI 重交、蓋掉了那份）；沒放到的檔名不動。放好才記：記帳前被砍，下次放時認得出是自己放的（硬連結同一份）。
+    OutputFiles { files: Vec<PlacedFile> },
     /// 這次執行讀到了哪幾句、AI 說的話、在做什麼（`store/apply.rs` 的 `write_run`）。讀到與 AI 說的話在執行結束後也寫
     /// （那是已經發生的事）；在做什麼只寫還沒結束的那一列。
     Chat(chat::RunChat),
@@ -2089,6 +2092,25 @@ pub struct ProcId {
     pub started: u64,
 }
 
+/// 產出資料夾最上層的一份檔（`output_files` 一列，不含是哪次執行）：真的檔名、AI 交的原名、第幾份、放好時量的大小與修改時間。
+/// 硬碟上的大小或修改時間跟這裡記的不一樣，就當成使用者改過（`worker/outputs.rs` 的 `touched`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedFile {
+    pub name: String,
+    pub base: String,
+    pub n: i64,
+    pub size: i64,
+    pub mtime_us: i64,
+}
+
+/// 讀回的 `output_files` 一列，加放它的那次執行與那次執行什麼時候開始（`runs.started_at`；那次執行的列不在是 0）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputFile {
+    pub file: PlacedFile,
+    pub run: u64,
+    pub run_started_at: Millis,
+}
+
 /// 一次記帳：哪件工作的哪一次執行、寫什麼。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerAct {
@@ -2216,7 +2238,7 @@ pub struct TidyWrite {
     /// 記 `retry` 時算好的下次派的時間（記的時間加 `tidy_retry`）；其他狀態不看。
     /// 寫 `retry` 的那幾處都走 `worker/watch.rs` 的 `tidy_write`，由它填，漏填 `tests/drop_tidy_flow.rs` 會紅。
     pub next_at: Option<Millis>,
-    /// 記 `todo` 時一定要帶：（存好之後那句, 幾點可以刪），同一筆寫進 `saved`、`delete_at`（`migrations/059_tidy_keep.sql`）。
+    /// 記 `todo` 時一定要帶：（存好之後那句, 幾點可以刪），同一筆寫進 `saved`、`delete_at`（`migrations/060_tidy_keep.sql`）。
     /// 沒帶就拒寫（`StoreError::TidyNotSaved`）；其他狀態不看、不動這兩欄。
     pub kept: Option<(String, Millis)>,
 }

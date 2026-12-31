@@ -555,7 +555,7 @@ fn tidy_states_match_the_eighteenth_migration() {
     assert!(err.contains("CHECK constraint failed"), "{err}");
 }
 
-/// 第 59 版的收尾兩欄（存好的那句、幾點刪）：記 `todo` 一定帶著兩欄同一筆寫、重試那串歸零；沒帶的回 `TidyNotSaved`、什麼都不改。
+/// 第 60 版的收尾兩欄（存好的那句、幾點刪）：記 `todo` 一定帶著兩欄同一筆寫、重試那串歸零；沒帶的回 `TidyNotSaved`、什麼都不改。
 /// 記其他狀態不動這兩欄；重新放棄（`apply.rs`）清空。
 #[test]
 fn a_saved_tidy_keeps_its_sentence_and_delete_time_together() {
