@@ -235,9 +235,13 @@ fn run_all(
             // 不等巡查判逾時（那樣專案一直停在「還沒查」）。
             // 從排隊前算：排隊等的時間也占這一格的總時限。
             if queued_at.elapsed() > limit * 3 {
-                (found.missing).push(
-                    "登記的種類太多，一種一種跑查不完：把幾種併成一種再登記（--pick）".to_string(),
-                );
+                // 不算排隊就還來得及：是排隊吃掉的，不叫人併種類。
+                let why = if began.elapsed() <= limit * 3 {
+                    "前面排隊等本機檢查等太久，剩下的時間不夠一種一種跑完：晚點再查一次"
+                } else {
+                    "登記的種類太多，一種一種跑查不完：把幾種併成一種再登記（--pick）"
+                };
+                found.missing.push(why.to_string());
                 found.unchecked.extend(left(i, "時間用完"));
                 return Ok(());
             }
