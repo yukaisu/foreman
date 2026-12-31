@@ -2,6 +2,8 @@
 //! 被跳過、沒出現、一直排隊都不算過。等檢查那格先放行、記成靠這台判的（不留言、不在這台跑）；合併那格在這台電腦整套跑過、
 //! 過了才合，沒過退回。只差檢查結果的條件在哪一格、怎麼回答也在這裡測。
 //! 名單是空的（沒留東西給 GitHub）照舊。
+//! 這台那次只跑了專案登記 `pick` 挑出來的那幾類（`LocalPass::picked`）時同一套：等檢查那格先放行、合併那格整套補跑，
+//! GitHub 全綠時條件照樣答成達到（`picked_` 開頭那幾支）。
 //!
 //! 邊界：直接叫兩格的函式，git、檢查腳本、假 GitHub 都是真的在跑；派工單的 `left` 與「這台電腦最近一次檢查」由這裡給
 //! （從資料檔讀出來那段在 `store_left.rs`）。關名照 GitHub 上實際的寫法（`rust (1)`；整關跳過時只列一列 `rust`）。
@@ -61,6 +63,16 @@ fn rig(name: &str) -> Rig {
         waited: false,
         left: names(&LEFT),
     }
+}
+
+/// 同 `rig`，但這台那次跑了全部測試裡挑出來的那幾類、過了（沒留東西給 GitHub）。
+fn picked_rig(name: &str) -> Rig {
+    let mut r = rig(name);
+    let local = r.d.local.as_mut().unwrap();
+    local.left = Vec::new();
+    local.picked = true;
+    r.left = Vec::new();
+    r
 }
 
 fn names(list: &[&str]) -> Vec<String> {
@@ -666,4 +678,57 @@ fn merged_then_cut_off_is_still_answered() {
     let said = answered(&done, &was);
     assert!(said.contains("測試在 GitHub 全過"), "{said}");
     assert_eq!(r.d.merges(), 1);
+}
+
+/// GitHub 付款失敗沒開機器、這台同樣內容只跑了挑出來的那幾類：等檢查那格先放行（不在這台跑、不留言），
+/// 合併那格在這台整套跑一次、過了才合。拿掉 `local_pass.rs` 的 `local.picked` 那段，等檢查那格會拿只挑一部分的那次
+/// 直接當整套過、留言；拿掉 `partial` 裡的 `OnlyPicked`，等檢查那格會停下。
+#[test]
+fn picked_pass_here_with_payment_trouble_waits_for_the_full_run_at_merge() {
+    let mut r = picked_rig("picked-payment");
+    let head = r.d.head();
+    r.d.show(&Scene::whole(&head));
+    let pr = pr_of(&r.act("wait-ci"));
+    assert_eq!(
+        (pr.state.as_str(), &pr.head, pr.local_only),
+        ("mergeable", &head, true)
+    );
+    assert_eq!((r.d.merges(), r.ran()), (0, 0), "等檢查那格不在這台跑");
+    assert_eq!(r.comments(), [""; 0], "整套跑過才留言");
+
+    r.waited = true;
+    let pr = pr_of(&r.act("merge"));
+    assert_eq!(pr.state.as_str(), "merged");
+    assert_eq!((r.d.merges(), r.ran()), (1, 1), "合併前在這台整套跑一次");
+    let said = r.comments();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("過了"), "{said:?}");
+}
+
+/// GitHub 全綠、這台同樣內容只跑了挑出來的那幾類：等檢查那格把只差檢查結果的條件答成達到，證據寫測試在 GitHub 跑、
+/// 這台只跑了改到的那幾類。拿掉 `only_checks.rs` 認 `OnlyPicked` 那段，這種工作會停在等檢查那格。
+#[test]
+fn picked_pass_here_and_github_all_green_answers_the_criteria() {
+    let mut r = picked_rig("picked-answer");
+    r.show(rows(&[
+        ("test", "SUCCESS"),
+        ("rust (1)", "SUCCESS"),
+        ("rust (2)", "SUCCESS"),
+    ]));
+    let was = waiting(Verdict::CantTell);
+    let done = r.wait_with(was);
+    let pr = pr_of(&done.outcome);
+    assert_eq!(
+        (pr.state.as_str(), pr.local_only),
+        ("mergeable", false),
+        "{done:?}"
+    );
+    let judged = done.judged.expect("GitHub 全綠卻沒回答");
+    assert_eq!(judged.checks[1].verdict, Verdict::Met);
+    let said = &judged.checks[1].evidence;
+    assert!(
+        said.contains("測試在 GitHub 跑；這台電腦只跑了改到的那幾類"),
+        "{said}"
+    );
+    assert_eq!(r.ran(), 0);
 }
