@@ -25,6 +25,7 @@
 //   … node scripts/long-tests.mjs near --base <提交> --to <資料夾> [--list]
 //       推之前本機跑的：沒挑到的寫進 elsewhere（GitHub 那輪會跑）。挑不出來時印原因、結束碼 3。
 //   node scripts/long-tests.mjs --problems     這份清單自己有沒有寫錯、寫漏；有就一行一個印出來、結束碼 1；沒有就印分類了幾個
+//   node scripts/long-tests.mjs --longest      照 SECONDS 由久到短印測試檔名，一行一個：test-parallel.sh 照它決定哪幾個先起
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, resolve } from 'node:path';
@@ -557,61 +558,103 @@ const BUILD_ONLY = {
   [`${SRC}lib.rs`]: '只登記模組，錯了編不過',
 };
 
-// 每個測試檔在大檢查裡要幾秒，分台跑時照它分得勻一點。只列 5 秒以上的，沒列的當 3 秒；寫錯只影響快慢，不影響跑不跑。
-// 數字是大檢查在自己的電腦跑的那次量的，GitHub 上會慢一些，比例差不多。分出來每份差超過一分鐘時，照紀錄裡的秒數改。
+// 每個測試檔在 GitHub 的小檢查裡要幾秒，分台跑時照它分得勻一點。只列 10 秒以上的，沒列的當 3 秒；寫錯只影響快慢，不影響跑不跑。
+// 數字是最近幾十輪小檢查的中位數。不能拿自己電腦量的填：有的檔兩邊一樣，有的差 10 倍以上，分出來會有一台特別久。
+// 四台跑測試的時間差超過 100 秒時重填，怎麼查秒數見 README〈小檢查花多久〉。
 const SECONDS = {
-  claude_check: 74,
-  stage_four_walk: 68,
-  redteam_run: 65,
-  run_and_worker_kill: 52,
-  swap_kill: 44,
-  github_local_pass: 31,
-  github_rerun: 31,
-  project_check: 31,
-  run_kill: 31,
-  check_alongside: 30,
-  stage_script: 30,
-  service_install: 23,
-  stage_script_readme: 22,
-  web_press_table: 22,
+  drop_tidy: 165,
+  redteam_run: 155,
+  web_press_table: 126,
+  github_crash: 121,
+  stuck_hundred: 119,
+  small_fix_flow: 118,
+  github_flow: 106,
+  checks_script: 103,
+  store_open: 98,
+  github_rerun: 89,
+  github_no_checks: 86,
+  claude_check: 79,
+  stage_four_walk: 71,
+  github_local_pass: 70,
+  cli_run_claude: 68,
+  always_a_way_out: 67,
+  worker_queue: 65,
+  run_and_worker_kill: 63,
+  backup_put_back: 60,
+  swap_kill: 54,
+  project_check: 44,
+  run_checks: 44,
+  github_catch_up: 43,
+  engine_crash: 41,
+  stage_script: 40,
+  check_alongside: 38,
+  cli_takeover: 36,
+  run_kill: 36,
+  watch_tick: 36,
+  backup_work: 34,
+  github_others: 33,
+  store_migrations: 30,
+  lead_wake: 28,
+  review_swap: 27,
+  local_update: 26,
+  github_random: 25,
+  github_red_log: 25,
+  store_through: 25,
+  web_data: 25,
+  merge_facts: 24,
+  service_install: 24,
+  job_upgrade: 23,
+  upgrade_hundred: 23,
+  github_since_agreed: 22,
+  paused_work: 22,
+  cli_notify: 21,
+  program_background: 21,
   claude_versions: 20,
-  store_open: 20,
-  stuck_hundred: 20,
-  checks_script: 19,
-  program_background: 18,
-  watch_tick: 18,
-  cli_notify: 17,
-  cli_run_claude: 16,
-  worker_kill: 16,
-  github_crash: 15,
-  github_catch_up: 14,
-  github_random: 14,
-  github_flow: 13,
-  worker_systemd: 11,
-  quota: 10,
+  digest: 19,
+  github_wait_conflict: 19,
+  store_lead_grant: 19,
+  workspace_crash: 19,
+  stage_script_readme: 18,
+  ci_files: 17,
+  leftovers_elsewhere: 17,
+  cli_backup: 16,
+  github_actions: 16,
+  guard_shell: 16,
+  web_upgrade: 16,
+  checks_leftovers: 15,
+  cli_job: 15,
+  guard_prints: 15,
+  notify: 15,
+  prompt_parts: 15,
+  github_no_machine: 14,
+  worker_kill: 14,
+  workspace_origin: 13,
+  engine_children: 12,
+  outbound_scan: 12,
+  outbound_squash: 12,
+  test_parallel_script: 12,
+  worker_collect: 12,
+  workspace_git: 12,
+  'foreman-core/decide_random': 11,
+  build_sweep: 11,
+  cli_job_inbox: 11,
+  github_refused: 11,
+  job_outputs: 11,
+  leftovers_auto: 11,
+  power_loss: 11,
+  quota: 11,
+  stage_five_walk: 11,
+  worker_compare: 11,
+  workspace_cleanup: 11,
+  cli_board: 10,
+  guard_github: 10,
   read_file: 10,
-  small_fix_flow: 10,
-  worker_compare: 10,
-  guard_github: 8,
-  run_restart: 8,
-  worker_service: 8,
-  github_wait_conflict: 7,
-  job_upgrade: 7,
-  checks_leftovers: 6,
-  cli_job_inbox: 6,
-  cli_run: 6,
-  digest: 6,
-  engine_crash: 6,
-  github_others: 6,
-  service_unit: 6,
-  stage_five_walk: 6,
-  store_migrations: 6,
-  cli_job_lead: 5,
-  github_refused: 5,
-  upgrade_hundred: 5,
-  web_upgrade: 5,
+  worker_systemd: 10,
 };
 const USUAL = 3;
+// test-parallel.sh 的 alone 是最後一個一個單獨跑的：跑它時整台沒跑別的，占的時間等於平常同時跑 6 個（GitHub 那幾台的 jobs）。
+const AT_ONCE = 6;
+const aloneOnes = () => (/^alone=\((.*)\)$/m.exec(read('scripts/test-parallel.sh'))?.[1] ?? '').split(' ').filter(Boolean).map(nameOf);
 const DOC = 10; // 文件裡的範例測試只在第 1 份跑，所以那一份先算上它
 
 // 影響全部測試的檔：全部都跑。
@@ -888,7 +931,8 @@ function pick(changed, base) {
 // 分成 total 份：由久到短，每次放進目前最輕的那份。同秒數照名字排，每台算出來才會一樣。
 function split(run, total) {
   const cost = new Map(Object.entries(SECONDS).map(([k, s]) => [nameOf(k), s]));
-  const of = (n) => cost.get(n) ?? USUAL;
+  const alone = aloneOnes();
+  const of = (n) => (cost.get(n) ?? USUAL) * (alone.includes(n) ? AT_ONCE : 1);
   const parts = Array.from({ length: total }, (_, i) => ({ sum: i ? 0 : DOC, names: [] }));
   for (const n of [...run].sort((a, b) => of(b) - of(a) || (a < b ? -1 : 1))) {
     const least = parts.reduce((x, y) => (y.sum < x.sum ? y : x));
@@ -1001,7 +1045,9 @@ function main(mode, args) {
   return 0;
 }
 
-if (process.argv[2] === '--problems') {
+if (process.argv[2] === '--longest') {
+  for (const n of new Set(Object.entries(SECONDS).sort((a, b) => b[1] - a[1]).map(([k]) => k.split('/').pop()))) console.log(n);
+} else if (process.argv[2] === '--problems') {
   const found = problems();
   for (const line of found) console.log(line);
   if (!found.length) console.log(`${everyTest().length} 個測試檔都分類了，每次都跑 ${Object.keys(EVERY_TIME).length} 個（上限 ${EVERY_TIME_MAX}）`);

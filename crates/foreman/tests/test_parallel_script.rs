@@ -12,7 +12,8 @@
 //! 邊界：把 repo 裡那支腳本複製到這支測試自己的暫存資料夾再跑（整套正在跑時，才不會寫到外面那次的
 //! 結果檔與 target/test-logs/），帶 `--list` 給它一份清單，清單上的測試檔是小 sh 腳本。
 //! 排隊的測試用自己的鎖檔（`FOREMAN_TEST_LOCK`），不碰真的那把。
-//! 需要機器上有 bash、GNU xargs、awk、flock、ps（CI 的執行機與開發機都有）。
+//! 先起順序用假的 `long-tests.mjs` 驗；真的那支 `--longest` 印得對不對由 `checks_script.rs` 守。
+//! 需要機器上有 bash、GNU xargs、awk、flock、ps、node（CI 的執行機與開發機都有）。
 //! 保護不到：真的 cargo 清單抓得對不對（靠腳本自己對數、CI 日誌裡的兩個數字、整套真的跑一次）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -314,11 +315,11 @@ fn alone_one_starts_after_all_others_end() {
     }
 }
 
-/// `worker_systemd`、`run_kill` 在腳本真正的名單上是單獨跑的：跟別的擠在一起時會變慢，冤枉變紅。
+/// `worker_systemd`、`run_kill`、`guard_github` 在腳本真正的名單上是單獨跑的：跟別的擠在一起時會變慢，冤枉變紅。
 /// 用腳本原本的名單（不換成假的），從名單拿掉哪一支就紅。
 #[test]
 fn slow_sensitive_ones_wait_for_all_others() {
-    for name in ["worker_systemd", "run_kill"] {
+    for name in ["worker_systemd", "run_kill", "guard_github"] {
         let ran = run_fakes(
             &format!("tp-alone-{name}"),
             &[
@@ -357,6 +358,45 @@ fn alone_one_whose_wrapper_is_killed_still_gets_a_summary() {
         ran.last_line().starts_with("2 個測試檔：1 過、1 不過"),
         "{}",
         ran.all
+    );
+}
+
+/// 先起哪幾個照 `long-tests.mjs --longest` 印的順序；問不到時照名單順序全部跑，並說一聲。
+#[test]
+fn the_longest_start_first() {
+    let dir = scratch("tp-longest");
+    let fakes = [
+        fake("a", "exit 0"),
+        fake("b", "exit 0"),
+        fake("c", "exit 0"),
+    ];
+    let list = write_fakes(&dir, &fakes);
+    let go = || {
+        let mut cmd = clean("bash");
+        cmd.env("FOREMAN_TEST_JOBS", "1")
+            .arg(dir.join("scripts/test-parallel.sh"))
+            .arg("--list")
+            .arg(&list);
+        let ran = finish(&dir, cmd);
+        assert_eq!(ran.code, Some(0), "{}", ran.all);
+        let started: Vec<String> = (ran.stdout.lines())
+            .filter_map(|l| l.strip_prefix("起"))
+            .map(|l| l.trim().to_string())
+            .collect();
+        (started, ran.all)
+    };
+    let picker = dir.join("scripts/long-tests.mjs");
+    std::fs::write(&picker, "console.log('c');\nconsole.log('b');\n").unwrap();
+    let (started, all) = go();
+    assert_eq!(started, ["fake/c", "fake/b", "fake/a"], "{all}");
+    assert!(!all.contains("讀不到"), "{all}");
+
+    std::fs::remove_file(&picker).unwrap();
+    let (started, all) = go();
+    assert_eq!(started, ["fake/a", "fake/b", "fake/c"], "{all}");
+    assert!(
+        all.contains("讀不到哪幾個最久，照名單順序跑（只影響快慢）"),
+        "{all}"
     );
 }
 
