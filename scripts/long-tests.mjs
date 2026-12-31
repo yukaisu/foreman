@@ -147,6 +147,7 @@ const TESTS = {
   github_only_checks: [`${SRC}engine/program/github/ci_log.rs`, `${SRC}engine/program/github/local_pass.rs`, `${SRC}engine/program/github/no_machine.rs`, `${SRC}engine/program/github/only_checks.rs`, `${SRC}engine/program/github/wait_ci.rs`],
   github_others: [`${SRC}engine/program/github`, `${SRC}engine/program/run_checks.rs`, `${SRC}engine/program/workspace/collect.rs`, `${SRC}engine/program/workspace/rerun_mark.rs`, `${SRC}github/`, `${SRC}outbound/`, `${SRC}worker/collect.rs`, `${SRC}workspace/`],
   github_own_login: [`${SRC}cmd_run.rs`, `${SRC}github/gh.rs`, `${SRC}worker/decoy.rs`, `${SRC}worker/watch.rs`],
+  github_random: [`${SRC}engine/program/github`, `${SRC}engine/program/workspace`, `${SRC}github/`, `${SRC}outbound/`, `${SRC}worker/collect`, `${SRC}workspace/`],
   github_red_log: [`${SRC}engine/program/github/ci_log.rs`, `${SRC}engine/program/github/no_machine.rs`, `${SRC}engine/program/github/wait_ci.rs`, `${SRC}github/`, `${SRC}outbound/gitleaks.rs`, `${SRC}run_limited.rs`],
   github_refused: [`${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/mod.rs`, `${SRC}engine/program/github/open_pr.rs`, `${SRC}engine/program/github/push.rs`, `${SRC}engine/program/github/trouble.rs`, `${SRC}engine/program/github/wait_ci.rs`, `${SRC}outbound/mod.rs`],
   github_rerun: [
@@ -580,6 +581,7 @@ const SECONDS = {
   worker_kill: 16,
   github_crash: 15,
   github_catch_up: 14,
+  github_random: 14,
   github_flow: 13,
   worker_systemd: 11,
   quota: 10,
