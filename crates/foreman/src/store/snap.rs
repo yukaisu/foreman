@@ -95,6 +95,41 @@ pub struct CheckupFailing {
 pub const CHECKUP_FAILING_RUNS: usize = 3;
 pub const CHECKUP_FAILING_DAYS: Millis = 7;
 
+impl TidyFailing {
+    /// 網頁頁頂那則：「放棄的工作 #N「標題」收尾還沒收完（從 HH:MM 起試了 N 次，下次 HH:MM）：<收尾程式那句>」；
+    /// 正在重派那一下括號寫「正在試第 N+1 次」，那則照樣留著，不會先消失又冒出來。句子整句由後端給（`health` 只有原文）。
+    pub fn raw(&self, now: Millis) -> String {
+        let since = self
+            .since
+            .map_or_else(|| "之前".to_string(), |at| crate::taipei::clock(now, at));
+        let next = if self.running {
+            format!("正在試第 {} 次", self.tries + 1)
+        } else {
+            match self.next_at {
+                Some(at) => format!("下次 {}", crate::taipei::clock(now, at)),
+                None => "下次時間不明".to_string(),
+            }
+        };
+        let detail = self.detail.as_deref().unwrap_or("沒寫原因");
+        format!(
+            "放棄的工作 #{}「{}」收尾還沒收完（從 {since} 起試了 {} 次，{next}）：{detail}",
+            self.job, self.title, self.tries
+        )
+    }
+}
+
+impl CheckupFailing {
+    /// 網頁頁頂那則：寫要看是哪一種（不咬定它壞了：它老實說沒查出來也算），接最近一次是哪件、原因原文。
+    pub fn raw(&self) -> String {
+        let why = self.why.as_deref().unwrap_or("沒寫原因");
+        format!(
+            "查停下原因的 AI 連續 {CHECKUP_FAILING_RUNS} 次沒查出來，要看是它自己壞了（例如 Claude Code 換版後只准讀檔那組設定起不來）\
+             還是給它的紀錄不夠；最近一次是工作 #{}「{}」：{why}",
+            self.job, self.title
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnoozeRow {
     pub until: Option<Millis>,

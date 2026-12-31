@@ -101,7 +101,7 @@ const TESTS = {
   digest: [`${SRC}cmd_run.rs`, `${SRC}digest.rs`, `${SRC}store/digest.rs`, `${SRC}store/reopen.rs`, `${SRC}taipei.rs`, `${SRC}web/data/mod.rs`, `${SRC}web/press/`, `${SRC}worker/parts.rs`],
   door_gate: [`${SRC}inbox/door.rs`, `${SRC}who.rs`],
   drop_tidy: [`${SRC}engine/program/github/push.rs`, `${SRC}engine/program/workspace`, `${SRC}workspace/`],
-  drop_tidy_flow: [`${SRC}engine/program/message.rs`, `${SRC}engine/program/workspace/tidy.rs`, `${SRC}store/apply.rs`, `${SRC}store/read.rs`, `${SRC}store/writer.rs`, `${SRC}web/data/mod.rs`, `${SRC}worker/watch.rs`],
+  drop_tidy_flow: [`${SRC}engine/program/message.rs`, `${SRC}engine/program/workspace/tidy.rs`, `${SRC}store/apply.rs`, `${SRC}store/read.rs`, `${SRC}store/snap.rs`, `${SRC}store/writer.rs`, `${SRC}web/data/mod.rs`, `${SRC}worker/watch.rs`],
   engine_children: [`${CORE}decide.rs`, `${SRC}engine/mod.rs`, `${SRC}engine/program/fake_facts.rs`, `${SRC}engine/program/github/issue.rs`, `${SRC}store/apply.rs`, `${SRC}store/writer.rs`],
   engine_claim: [`${SRC}engine/mod.rs`, `${SRC}engine/outside.rs`, `${SRC}engine/program/mod.rs`],
   engine_crash: [CORE, `${SRC}engine/mod.rs`, `${SRC}engine/outside.rs`, `${SRC}engine/program/mod.rs`, `${SRC}store/apply`, `${SRC}web/press/held.rs`],
