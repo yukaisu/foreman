@@ -297,7 +297,7 @@ pub fn shown(c: &Checkup, running: usize) -> Option<Shown> {
 }
 
 /// 最晚幾點有結果：還沒派出去是停下後排隊上限＋查的上限，在查是開始查後查的上限；查完、沒查出來、略過是 `None`。
-/// 過了這時間巡查會記成沒查出來，所以還沒結果只會是控制程式沒在跑。
+/// 過了這時間巡查會記成沒查出來，所以還沒結果是控制程式沒在跑，或不是用 `foreman run --ai claude` 開的（只有那樣巡查才派人查）。
 pub fn due_at(c: &Checkup) -> Option<Millis> {
     let ms = |d: Duration| Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX);
     match c.state {

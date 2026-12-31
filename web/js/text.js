@@ -1203,7 +1203,7 @@ export const CHECKUP_STATE = {
 };
 export const CHECKUP_VERDICT = { again: '再跑一次多半會過', fixable: '做事的 AI 改得了', you: '要你決定' };
 // 失敗卡「另一個 AI」那列的字，帶換行（畫面照原樣換行，當純文字放）；沒有那一筆、認不得的狀態回 null（不畫那列）。
-// 還沒結果的寫最晚幾點；過了還沒結果（控制程式沒在跑才會）寫已經過了預計時間。
+// 還沒結果的寫最晚幾點；過了還沒結果（控制程式沒在跑、或不是用 --ai claude 開的才會）寫已經過了預計時間。
 export function checkupText(c, now, tz) {
   if (!c || typeof c !== 'object') return null;
   const head = own(CHECKUP_STATE, c.state);
@@ -1214,7 +1214,7 @@ export function checkupText(c, now, tz) {
     return [`${head}：${verdict}（原本的原因照舊在上下兩列）`, text(c.found) && `查到：${c.found}`, text(c.advice) && `建議：${c.advice}`].filter(Boolean).join('\n');
   }
   if (c.state === 'not_found') {
-    return [`${head}：${text(c.why)?.replace(/。$/, '') ?? '（沒寫原因）'}。`, text(c.found) && `查到一半寫下的：${c.found}`].filter(Boolean).join('\n');
+    return [`${head}：${text(c.why)?.trim().replace(/。$/, '') ?? '（沒寫原因）'}。`, text(c.found) && `查到一半寫下的：${c.found}`].filter(Boolean).join('\n');
   }
   if (!isTime(c.due_at) || (isTime(now) && now >= c.due_at)) return `${head}，已經過了預計時間，還沒有結果。`;
   return `${head}，最晚 ${clock(c.due_at, tz)} 會有結果。`;

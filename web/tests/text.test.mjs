@@ -1039,6 +1039,7 @@ test('失敗卡「另一個 AI」那列：五種狀態、三種判斷、過了�
   assert.equal(say({ state: 'not_found', why: '查超過 20 分鐘', found: null }), '沒查出來：查超過 20 分鐘。');
   assert.equal(say({ state: 'not_found', why: '查超過 20 分鐘。', found: '看了測試紀錄' }), '沒查出來：查超過 20 分鐘。\n查到一半寫下的：看了測試紀錄');
   assert.equal(say({ state: 'not_found', why: null }), '沒查出來：（沒寫原因）。');
+  assert.equal(say({ state: 'not_found', why: '查超過 20 分鐘。\n ' }), '沒查出來：查超過 20 分鐘。');
   // 沒有那一筆、認不得的狀態：不畫那列。
   for (const c of [null, undefined, 'found', {}, { state: 'skipped' }, { state: 'toString' }]) assert.equal(say(c), null, JSON.stringify(c));
   assert.equal(Object.keys(CHECKUP_STATE).length, 5);

@@ -17,7 +17,7 @@ mod store_common;
 
 use engine_common::{AI1, FakeClock, at, started};
 use foreman::engine::program::github::{MERGEABLE, NOT_PRESSED};
-use foreman::store::checkup::{Checkup, State};
+use foreman::store::checkup::{Checkup, Shown, State};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, By, Changed, JobId, Millis, ProcId, Project, Read};
@@ -522,6 +522,19 @@ fn at_most_two_at_once() {
         State::Todo,
         "第 3 件擠進去了"
     );
+    // `job show` 與失敗卡看得出第 3 件是在排隊（在查的已經滿了），不是單純等著。
+    let (j3, r3) = three[2];
+    let (status, _) = r.status(j3);
+    let reader = Reader::open(&r.db).unwrap();
+    let shown = |status: &Status| {
+        (reader.checkup_at_stop(j3, status, None, None).unwrap()).map(|c| c.shown)
+    };
+    assert_eq!(shown(&status), Some(Shown::Queued));
+    assert!(
+        r.checkup_part(j3)
+            .starts_with("另一個 AI：排隊等著查原因（同時只查 2 件），")
+    );
+    assert_eq!(r.state(j3, r3), State::Todo);
     let (job, run) = three[0];
     r.found(job, run, "判斷：修得了\n退回去");
     r.tick();
