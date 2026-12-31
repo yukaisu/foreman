@@ -195,5 +195,5 @@ INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VA
 INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at") VALUES (14, 2, 1, 'todo', NULL, NULL, NULL, NULL, 1796774400000, NULL);
 INSERT INTO "code_loans" ("job_id", "n", "talk", "taken_at", "was_going", "dropping_at", "ended_at", "how", "note", "handed_run") VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '按鈕字改短', 4);
 INSERT INTO "code_loans" ("job_id", "n", "talk", "taken_at", "was_going", "dropping_at", "ended_at", "how", "note", "handed_run") VALUES (2, 2, 'talk-b', 4, 0, 5, NULL, NULL, NULL, NULL);
-INSERT INTO "spoken" ("id", "job_id", "action", "said_id", "said", "said_at", "at", "used_at") VALUES (1, 5, 'plan_approve', 'u1', '可以', 3, 4, 4);
-INSERT INTO "spoken" ("id", "job_id", "action", "said_id", "said", "said_at", "at", "used_at") VALUES (2, 5, 'plan_return', 'u2', '首頁先不要動', 5, 6, NULL);
+INSERT INTO "output_files" ("job_id", "name", "base", "n", "size", "mtime_us", "run", "at") VALUES (2, '回覆草稿-2.md', '回覆草稿.md', 2, 98, 1796774460000000, 1, 1796774400000);
+INSERT INTO "output_files" ("job_id", "name", "base", "n", "size", "mtime_us", "run", "at") VALUES (2, '回覆草稿.md', '回覆草稿.md', 1, 120, 1796774400000000, 1, 1796774400000);
