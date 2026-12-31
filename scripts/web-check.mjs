@@ -4531,13 +4531,27 @@ async function checkFixes(browser, srvUrl, doc) {
       { how: 'card', job: pick('merge', true), here: true },
       { how: 'press', job: pick('failed', true), here: true },
       { how: 'github', job: pick('merge', false), here: false },
+      // 這台那次只查了排版和語法（`tests.left` 有關名）：黃字換成「GitHub 沒有跑這一版的測試」，「測試」那列寫測試在 GitHub 跑。
+      { how: 'left', job: pick('merge', true), here: true, left: ['test', 'rust (1)'] },
     ];
     if (cards.some((c) => !c.job)) return ['from-store 找不到靠這台電腦檢查過的合併卡、缺你按的卡或 GitHub 檢查過的合併卡，重產情境了嗎'];
     const HERE = 'GitHub 上沒有這一版完整的檢查結果';
+    const LEFT = 'GitHub 沒有跑這一版的測試';
     for (const width of WIDTHS) {
       await page.setViewportSize({ width, height: 900 });
-      for (const { how, job, here } of cards) {
-        const no = (s) => bad.push(`寬 ${width} #${job.id}：${s}`);
+      for (const { how, job, here, left } of cards) {
+        const no = (s) => bad.push(`寬 ${width} #${job.id}${left ? '（只查了排版和語法）' : ''}：${s}`);
+        await page.unrouteAll({ behavior: 'ignoreErrors' });
+        if (left) {
+          await page.route('**/api/panel?*', async (r) => {
+            const res = await refetch(r);
+            if (!res) return;
+            const body = await res.json();
+            const panel = body.panel ?? body;
+            panel.tests = { ...panel.tests, total: 0, red: [], skipped: [], flaky: [], skipped_before: 0, left };
+            await r.fulfill({ response: res, json: body });
+          });
+        }
         await page.goto(at('from-store'));
         if (!(await waitReady(page)) || !(await openJob(page, job.id)) || !(await appear(page, '#panel .pf button[data-button="B24"]'))) {
           no('面板沒打開，或沒有〔合併〕');
@@ -4554,13 +4568,20 @@ async function checkFixes(browser, srvUrl, doc) {
         });
         const texts = got.notes.map((n) => n.text);
         // 後面的黃字是「測試」那列的，跟這句無關；這句要排第一、只有一次。
-        if (texts.filter((t) => t.startsWith(HERE)).length !== (here ? 1 : 0) || (here && !texts[0].startsWith(HERE))) no(`黃字是 ${JSON.stringify(texts)}`);
+        const first = left ? LEFT : HERE;
+        if (texts.filter((t) => t.startsWith(first)).length !== (here ? 1 : 0) || (here && !texts[0].startsWith(first))) no(`黃字是 ${JSON.stringify(texts)}`);
+        if (left && texts.some((t) => t.startsWith(HERE))) no(`只查了排版和語法，還寫「${HERE}」`);
+        if (left) {
+          const tests = await page.$$eval('#panel .src .kv', (els) => els.find((e) => e.querySelector('.k')?.textContent === '測試')?.querySelector('.v')?.innerText ?? null);
+          if (tests !== '這台只查排版和語法；測試在 GitHub 跑') no(`「測試」那列是「${tests}」`);
+        }
         if (how === 'press' && got.first !== '檢查') no(`第一格是「${got.first}」`);
         if (here && got.notes[0] && (got.notes[0].top < got.top || got.notes[0].end > got.end)) no(`不捲動看不到整句：黃字 ${Math.round(got.notes[0].top)}～${Math.round(got.notes[0].end)}，看得到 ${Math.round(got.top)}～${Math.round(got.end)}`);
         const m = await measure(page);
         if (m.hscroll || m.findings.length) no(`橫向捲動 ${m.hscroll}、字級或對比 ${m.findings.map((f) => `${f.detail}：${f.label}`).join('；')}`);
         await shot(page, `only-here-${how}-${width}`);
       }
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
       await page.route('**/api/home*', async (r) => {
         const res = await refetch(r);
         if (!res) return;
