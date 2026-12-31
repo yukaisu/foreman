@@ -108,7 +108,7 @@ fn an_ai_run_becomes_a_masked_pack() {
     s.file(
         2,
         "ai-said.jsonl",
-        r#"{"n":1,"at":1798450600000,"text":"我改好了"}"#,
+        "{\"n\":1,\"at\":1798450600000,\"text\":\"我改好了\"}\n讀不懂的一行\n",
     );
     let ask = |id: &str, what: &str, verdict: &str| {
         json!({"n": 1, "at": AT, "tool_use_id": id, "tool": "Bash", "what": what, "agent": null,
@@ -161,8 +161,12 @@ fn an_ai_run_becomes_a_masked_pack() {
         beside.contains("別件也停了") && beside.lines().count() == 1,
         "{beside}"
     );
-    assert!(p["題目.md"].contains("去做") && p["題目.md"].contains("漏了一格"));
-    assert_eq!(p["說過的.md"], "2026-12-28 17:36:40：我改好了");
+    assert_eq!(p["題目.md"], "去做\n\n之前被退回的原因：\n漏了一格\n");
+    // 讀不懂的行照原樣留：紀錄壞了要讓查的 AI 看得到，不能當成沒發生。
+    assert_eq!(
+        p["說過的.md"],
+        "2026-12-28 17:36:40：我改好了\n讀不懂的一行"
+    );
     assert_eq!(
         p["做過的動作.md"],
         format!(

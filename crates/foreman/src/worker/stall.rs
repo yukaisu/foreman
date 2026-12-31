@@ -82,7 +82,8 @@ pub fn gather_live(
         names: Vec::new(),
     };
     let (about, step) = job_text(&reader, this);
-    let minutes = (why.now - why.handed_at).div_euclid(60_000);
+    // 叫的人給的時刻前後顛倒時寫 0 分鐘，不寫負的。
+    let minutes = (why.now - why.handed_at).max(0).div_euclid(60_000);
     let called = format!(
         "{about}\n\n在{step}，{} 交給 AI 做，現在 {}（做了 {minutes} 分鐘）\n為什麼叫你來：{}（從 {} 起）\n",
         when(Some(why.handed_at)),
