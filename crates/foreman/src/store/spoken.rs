@@ -326,10 +326,11 @@ impl Reader {
     pub fn still_open(&self, named: Named, board: Option<&Path>) -> bool {
         match (open_here(self.conn(), named), named) {
             (Ok(Some(true)) | Err(_), _) => true,
-            (Ok(_), Named::Id(_)) => false,
-            (Ok(here), Named::Code((letter, num))) => match board {
+            // 資料檔查得到、已經結束的就照資料檔，不再問舊看板（兩邊都有時舊看板可能沒更新）。
+            (Ok(Some(false)), _) | (Ok(None), Named::Id(_)) => false,
+            (Ok(None), Named::Code((letter, num))) => match board {
                 Some(b) => still_open(b, &format!("{letter}{num}")),
-                None => here.is_none(),
+                None => true,
             },
         }
     }

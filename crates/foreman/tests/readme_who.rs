@@ -231,7 +231,8 @@ fn the_check_catches_each_mistake() {
         "| `upgrade pick`、`job approve`、`job reject`（改版工作停在那關時） | 收 | 收 | 不收 |\n";
     let locked = "| `job criteria --set`（核准之後） | 收 | 不收 | 不收 |\n";
     let stage = "| `web pair`（測試環境） | 收 | 收 | 不收 |\n";
-    let ok = format!("{good}{all_open}{draft}{look}{only_you}{locked}{stage}");
+    let press = "| `job press` | 不收 | 收 | 不收 |\n";
+    let ok = format!("{good}{all_open}{draft}{look}{only_you}{locked}{stage}{press}");
     assert_eq!(problems(&ok), Vec::<String>::new());
     // 核准寫成編輯器裡的 AI 也收。
     let wrong = ok.replacen("| 收 | 不收 | 不收 |", "| 收 | 收 | 不收 |", 1);
