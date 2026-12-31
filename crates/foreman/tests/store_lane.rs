@@ -533,11 +533,11 @@ fn an_unscoped_job_goes_on_the_mainline_picked() {
     assert_eq!(w.stream(kid).as_deref(), Some("書店"));
     // 選的子專案不在了：說子專案，不叫人去改專案。
     let gone = LaneNew {
-        title: "子專案不在了".to_string(),
+        title: "指揮線不在了".to_string(),
         parent: Some(99_999),
         ..raw
     };
-    w.no_new(gone, "選的子專案不在了，換一個");
+    w.no_new(gone, "選的指揮線不在了，換一條");
 
     // 主線名由指令登記，只有表情符號、標點的也收。
     w.mainline("🎯", &[]);
