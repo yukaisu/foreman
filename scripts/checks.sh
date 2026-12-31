@@ -191,7 +191,7 @@ wanted() {
 UI='^(web/(js|css|assets|fixtures)/|web/((index|work|prevent)\.html|security-headers\.json)$|scripts/(web-(check|check-work|check-work-real|check-prevent|dev)|job-id)\.mjs$)'
 
 # 改到這些，畫面拿到的資料可能不一樣：foreman 叫的那次要接真的控制程式看一遍。
-DATA='^crates/foreman/src/(web/|(card_view|upgrade_view|wrap_view)\.rs$)'
+DATA='^crates/foreman/src/(web/|(card_view|upgrade_view|wrap_view|prevent_view)\.rs$)'
 
 # 工作改到這支時，foreman 把主分支那版換個名字放在旁邊跑（run_checks.rs 的 Placed）：那份不是這次的改動。
 # 直接跑 repo 裡這支時不排除，改到它要算數。

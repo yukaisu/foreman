@@ -79,7 +79,14 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     };
     match done {
         Ok(()) => exit::OK,
-        Err(e) => report(&ctx, &e),
+        Err(e) => {
+            let code = report(&ctx, &e);
+            // 做成檢查、只有一個專案的規則開工作時認不出主線：也可以這次直接指定（`discuss.md` 叫 AI 等這句）。
+            if matches!(e, StoreError::NoMainline { .. }) {
+                say("認不出主線：問使用者這件掛哪條主線，加 --mainline <主線> 再下一次");
+            }
+            code
+        }
     }
 }
 

@@ -165,7 +165,7 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
       const fetched = ime.page.waitForResponse((r) => r.url().includes('api/panel'));
       await ime.page.evaluate(() => window.__events.dispatchEvent(new Event('changed')));
       await (await fetched).finished();
-      // 秒數證明沒發生：組字途中收到新資料，不該重畫換掉那一格
+      // 秒數證明沒發生：組字途中收到新資料，不該重畫換掉那一格。資料到了之後重畫排在下一個畫格，200 毫秒夠排完十幾個畫格
       await ime.page.waitForTimeout(200);
       eq(`${which}：組字途中收到新資料，還是原本那一格`, await cell.evaluate((el) => el.__mine === true && el === document.activeElement), true);
       await compose('你');

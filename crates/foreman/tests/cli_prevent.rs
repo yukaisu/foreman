@@ -357,3 +357,35 @@ fn job_show_says_what_was_answered() {
     t.act(PreventWrite::Waive { job: going }).unwrap();
     assert_eq!(show(&t.db, going), "以後怎麼防：使用者說不用補答");
 }
+
+/// 做成檢查認不出主線：指令印出 `discuss.md` 叫 AI 等的那句與 `--mainline`，加了就開得成。
+#[test]
+fn no_mainline_says_how_to_pick_one() {
+    let db = {
+        let t = rig("cli-no-mainline");
+        t.publish(CODE);
+        t.publish(&small());
+        store_common::mark_checked(&t.db, "foreman");
+        t.done_with("第一件", vec![seen("測試拿秒數判斷")]);
+        let words = |s: &str| foreman::store::Words::new(s).unwrap();
+        let act = foreman::store::MainlineSet {
+            name: words("丙線"),
+            projects: Vec::new(),
+            olds: Vec::new(),
+        };
+        t.h.set_mainline(act).unwrap();
+        t.db
+    };
+    let id = item_apart(&db);
+    let (code, said) = cli_as("person", &db, &["decide", &id, "--check"]);
+    assert_eq!(code, Some(1), "{said}");
+    let discuss = include_str!("../src/cmd_prevent/discuss.md");
+    assert!(discuss.contains("印「認不出主線」"), "說明改了，這裡跟著改");
+    for want in ["認不出主線", "--mainline <主線>", "foreman mainline set"] {
+        assert!(said.contains(want), "{want}：{said}");
+    }
+    let n: i64 = id.parse().unwrap();
+    assert_eq!(item(&db, n).state, "open", "那筆不動");
+    cli(&db, &["decide", &id, "--check", "--mainline", "丙線"]);
+    assert_eq!(item(&db, n).state, "job", "指定主線就開得成");
+}

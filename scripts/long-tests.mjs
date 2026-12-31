@@ -223,7 +223,7 @@ const TESTS = {
   outbound_squash: [`${SRC}engine/program/github/merge.rs`, `${SRC}engine/program/github/push.rs`, `${SRC}engine/program/workspace/collect.rs`, `${SRC}outbound/`],
   own_systemd: ['scripts/own-systemd.sh'],
   pace_watch: [`${SRC}pace_watch.rs`],
-  panel_together: [`${SRC}engine/mod.rs`, `${SRC}store/lane.rs`, `${SRC}store/pace.rs`, `${SRC}store/reopen.rs`, `${SRC}store/waits.rs`, `${SRC}web/data/`, `${SRC}wrap_view.rs`, `${SRC}web/press/`],
+  panel_together: [`${SRC}engine/mod.rs`, `${SRC}store/lane.rs`, `${SRC}store/pace.rs`, `${SRC}store/reopen.rs`, `${SRC}store/waits.rs`, `${SRC}web/data/`, `${SRC}wrap_view.rs`, `${SRC}prevent_view.rs`, `${SRC}web/press/`],
   paused_work: [`${SRC}engine/program/workspace/rerun_mark.rs`, `${SRC}paused_work.rs`, `${SRC}workspace/`],
   power_loss: [`${SRC}engine/mod.rs`, `${SRC}engine/outside.rs`, `${SRC}store/writer.rs`, `${SRC}worker/watch.rs`],
   pr_issue: [`${SRC}cmd_job/args.rs`, `${SRC}cmd_job/new.rs`, `${SRC}engine/program/github/body.rs`, `${SRC}engine/program/github/issue.rs`, 'examples/tables/demo-gates.toml', 'tables/small-fix.toml'],
@@ -325,7 +325,7 @@ const TESTS = {
   upgrade_table: [`${CORE}actions.rs`, `${CORE}table.rs`, `${SRC}cmd_table.rs`, `${SRC}engine/program/mod.rs`, `${SRC}store/mod.rs`, 'tables/prompts/upgrade-judge.md', 'tables/upgrade.md', 'tables/upgrade.toml', 'web/format/README.md'],
   watch_tick: [`${SRC}cmd_run.rs`, `${SRC}store/chat.rs`, `${SRC}worker/editor.rs`, `${SRC}worker/gate.rs`, `${SRC}worker/talks.rs`, `${SRC}worker/watch`, 'tables/project-check.toml'],
   web_actions: [`${CORE}said.rs`, 'web/fixtures/', 'web/format/README.md'],
-  web_data: [CORE, `${SRC}card_view.rs`, `${SRC}cmd_job/text.rs`, `${SRC}engine/program/message.rs`, `${SRC}paused_work.rs`, `${SRC}store/facts.rs`, `${SRC}store/read.rs`, `${SRC}store/snap.rs`, `${SRC}upgrade_view.rs`, `${SRC}web/`, `${SRC}wrap_view.rs`, `${SRC}worker/gate.rs`, 'examples/tables/next/demo-gates.toml', 'tables/prompts/upgrade', 'tables/upgrade.toml', 'web/format/'],
+  web_data: [CORE, `${SRC}card_view.rs`, `${SRC}cmd_job/text.rs`, `${SRC}engine/program/message.rs`, `${SRC}paused_work.rs`, `${SRC}store/facts.rs`, `${SRC}store/read.rs`, `${SRC}store/snap.rs`, `${SRC}upgrade_view.rs`, `${SRC}web/`, `${SRC}wrap_view.rs`, `${SRC}prevent_view.rs`, `${SRC}worker/gate.rs`, 'examples/tables/next/demo-gates.toml', 'tables/prompts/upgrade', 'tables/upgrade.toml', 'web/format/'],
   web_fixtures_many: ['web/fixtures/', 'web/format/README.md'],
   web_fixtures_shape: ['web/fixtures/', 'web/format/README.md'],
   web_fixtures_store: [

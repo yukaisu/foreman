@@ -994,8 +994,10 @@ fn serve(
             Request::OpenAsk(ask, reply) => {
                 let (job, table) = *ask;
                 let result = apply::prevent::open_ask(&mut conn, clock(), job, table);
+                // 認不出主線記成補不到（`None`）也改了「沒補答到」那框：一律叫網頁重抓。
                 out.answer(&mut conn, reply, result, |d| {
-                    d.iter().map(|id| job_changed(*id, 1)).collect()
+                    let opened = d.iter().map(|id| job_changed(*id, 1));
+                    std::iter::once(Changed::Page).chain(opened).collect()
                 });
             }
             Request::Switch(act, reply) => {

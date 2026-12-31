@@ -1006,7 +1006,7 @@ fn open_rule(
 
 /// 開出來的工作掛哪條主線，照 `mainline::pick` 的先後：明寫的；這一筆在選定專案最近一次發生的那件的
 /// （跨專案的那筆只看選定專案的那幾次）；都沒有留空，交給 `write_job` 的 `settle` 用專案唯一的那條。
-/// 都認不出來時 `settle` 回 `NoMainline`，`open` 把它當成開不了、整筆不寫、原因回給畫面。
+/// 都認不出來時 `settle` 回 `NoMainline`，`open` 照原種類往上丟：整筆不寫，畫面回原因，指令教怎麼補。
 fn stream_for(
     tx: &Transaction,
     item: i64,
@@ -1066,7 +1066,9 @@ fn open(
         },
     };
     match crate::store::writer::insert_job_in(tx, now, &new) {
-        Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => Err(e),
+        // 認不出主線照原種類往上丟：指令印得出怎麼補（`cmd_prevent` 多教 `--mainline`），網頁回原因；交易沒寫完，整筆不寫。
+        // 拿掉 `NoMainline` 這一種 tests/cli_prevent.rs 的 `no_mainline_says_how_to_pick_one` 會紅。
+        Err(e @ (StoreError::Db(_) | StoreError::Io(_) | StoreError::NoMainline { .. })) => Err(e),
         Err(e) => no(format!("開不了工作：{e}")),
         Ok(id) => Ok(id),
     }

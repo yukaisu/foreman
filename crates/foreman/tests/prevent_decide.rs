@@ -186,7 +186,11 @@ fn check_job_follows_the_mainline() {
                 assert_eq!(t.row(job).stream.as_deref(), Some(line), "{}", c.name);
             }
             Err(says) => {
-                let why = refused(got);
+                // 認不出主線照原種類回（指令靠它教怎麼補 `--mainline`），不壓成一句文字。
+                let why = match got {
+                    Err(e @ foreman::store::StoreError::NoMainline { .. }) => e.to_string(),
+                    other => panic!("{}：該回認不出主線：{other:?}", c.name),
+                };
                 assert!(why.contains(says), "{}：{why}", c.name);
                 let item = t.item(id);
                 assert_eq!(
