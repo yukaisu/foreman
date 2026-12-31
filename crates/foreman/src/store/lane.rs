@@ -1,12 +1,12 @@
-//! 新面板的〔新增工作〕與〔升級成子專案〕，各自整件同一筆寫入。是 `apply.rs` 的子模組，自己不下寫入的 SQL。
-//! 「子專案」在資料上就是一件統籌工作（`tables/lead.toml`），底下的掛在它的那一格。
+//! 新面板的〔新增工作〕與〔開指揮線〕（程式裡是把一件收進新開的統籌工作），各自整件同一筆寫入。是 `apply.rs` 的子模組，自己不下寫入的 SQL。
+//! 面板上的「指揮線」在資料上就是一件統籌工作（`tables/lead.toml`），底下的掛在它的那一格。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 不收的一律回 `StoreError::LaneRefused`，句子直接給使用者看，所以不帶指令、不用內部的講法。
 //!   規則本身還是別處那一份（`insert_job_under`、`attach.rs` 的 `plan_attach`），這裡只換句子。
 //! - 從這裡開的「功能開發」一律當成風險高（`risk::cautious`），所以一定停下給使用者看計畫。
 //! - 同樣的內容 10 分鐘內再送一次，回原本那件（`same_as_before`）：斷線後重按不會多開。防連按（`web/press/dedupe.rs`）只記 5 秒。
-//!   只比標題、為什麼、類型、專案。按的是另一顆（開始、先放著）也回原本那件，不替使用者改它。
+//!   只比標題、為什麼、類型、專案、這次會存的主線（算好的那條，不是送來的值：選一般專案時送來的是空的）。按的是另一顆（開始、先放著）也回原本那件，不替使用者改它。
 //!   這次選了子專案、原本那件不在它底下的不收並說明：回原本那件的話，使用者會以為放進去了。
 //! - 升級是另開一件統籌、把原本那件收進去，不改原本那件的步驟表：改了會打斷正在跑的 AI。
 //!
@@ -46,6 +46,8 @@ pub struct LaneChoices {
     pub projects: Vec<LaneProject>,
     /// 步驟表發布了、開得了的類型。
     pub types: Vec<&'static str>,
+    /// 登記過的主線，照登記的先後；空的是一條都沒登記（「不分專案」照舊一項）。
+    pub mainlines: Vec<String>,
 }
 
 /// 登記過的專案；`why` 是現在不能開改程式的工作的原因，能開是空的。
@@ -53,6 +55,9 @@ pub struct LaneChoices {
 pub struct LaneProject {
     pub name: String,
     pub why: Option<String>,
+    /// 主線名單不空、這個專案又沒對到時的原因；每種類型都選不到（選了掛著登記過主線的子專案除外，
+    /// 畫面那份判斷在 `web/js/work-new.js` 的 `projectsOf`，先後照 `mainline::pick`）。
+    pub line: Option<String>,
 }
 
 fn no<T>(why: impl Into<String>) -> Result<T, StoreError> {
@@ -127,12 +132,13 @@ pub(in crate::store) fn open_new(
         return no(format!("專案「{named}」沒有登記，不能開改程式的工作"));
     }
     title_is_safe(&title, &frozen.table, project.as_ref())?;
-    if let Some(job) = same_as_before(&tx, now, act, named, &title, &purpose)? {
+    let stream = will_store(&tx, act, named)?;
+    if let Some(job) = same_as_before(&tx, now, act, named, &title, &purpose, stream.as_deref())? {
         if let Some(lane) = act.parent
             && rearrange::parent_of(&tx, job)?.0 != Some(lane)
         {
             return no(format!(
-                "剛剛開過一樣的工作 {job}，它不在你選的子專案底下，所以沒有另開；真的要再開一件，把標題改一下"
+                "剛剛開過一樣的工作 {job}，它不在你選的指揮線底下，所以沒有另開；真的要再開一件，把標題改一下"
             ));
         }
         let version = load(&tx, job)?.version;
@@ -156,7 +162,7 @@ pub(in crate::store) fn open_new(
         } else {
             Opening::Undecided
         },
-        stream: None,
+        stream: stream.as_deref().and_then(Words::new),
         by: By::Web,
         brief: Brief {
             purpose: Some(purpose),
@@ -196,7 +202,37 @@ fn title_is_safe(
     }
 }
 
-/// 剛開過一樣的、沒放棄的那件。
+/// 這件會存的主線：送來的只有空白當沒給，有字的只能一行、不能有看不見的字（一條都沒登記時會原樣存）；
+/// 不像標題要有字母或數字：主線名由指令登記，只有表情符號、標點的也登記得了。
+/// 有子專案照 `pick`，沒有照 `settle`，認不出回 `NoMainline`、什麼都沒寫；
+/// 選的子專案根本不在時改說子專案不在了（原本是開的時候才判，那句比主線的先出來）。
+/// 開的時候 `write_job` 會再判一次，給的是已認得的名字，結果一樣。
+fn will_store(
+    tx: &Transaction,
+    act: &LaneNew,
+    project: &str,
+) -> Result<Option<String>, StoreError> {
+    let given = match act.stream.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(said) if plain(said) != said => {
+            return no("主線要寫成一行，也不能有看不見的字");
+        }
+        Some(said) => Some(said),
+    };
+    let Some(lane) = act.parent else {
+        return mainline::settle(tx, project, given);
+    };
+    match mainline::pick(tx, given, lane, project) {
+        Err(StoreError::NoMainline { .. })
+            if matches!(load(tx, lane), Err(StoreError::NoSuchJob(_))) =>
+        {
+            no(closed_lane(tx, lane)?)
+        }
+        other => other,
+    }
+}
+
+/// 剛開過一樣的、沒放棄的那件。主線用 `IS` 比：一條都沒登記時算出來是空的。
 fn same_as_before(
     tx: &Transaction,
     now: Millis,
@@ -204,44 +240,47 @@ fn same_as_before(
     project: &str,
     title: &Words,
     purpose: &Words,
+    stream: Option<&str>,
 ) -> Result<Option<JobId>, StoreError> {
     let sql = "SELECT id FROM jobs WHERE created_at > ?1 AND title = ?2 AND purpose = ?3 \
-         AND work_type = ?4 AND project = ?5 AND place <> 'dropped' ORDER BY id DESC LIMIT 1";
+         AND work_type = ?4 AND project = ?5 AND stream IS ?6 AND place <> 'dropped' \
+         ORDER BY id DESC LIMIT 1";
     let key = params![
         now - SAME_MS,
         title.as_str(),
         purpose.as_str(),
         act.work_type,
-        project
+        project,
+        stream
     ];
     Ok(tx.query_row(sql, key, |r| r.get(0)).optional()?)
 }
 
-/// 為什麼加不進這個子專案。
+/// 為什麼加不進這條指揮線（統籌工作）。
 fn closed_lane(tx: &Transaction, lane: JobId) -> Result<String, StoreError> {
     let row = match load(tx, lane) {
-        Err(StoreError::NoSuchJob(_)) => return Ok("選的子專案不在了，換一個".to_string()),
+        Err(StoreError::NoSuchJob(_)) => return Ok("選的指揮線不在了，換一條".to_string()),
         other => other?,
     };
     let title = &row.title;
     Ok(match parse_state(&row)?.status {
         Status::Done | Status::Cancelled => {
-            format!("子專案「{title}」已經結束了，加不進去，換一個或不選")
+            format!("指揮線「{title}」已經結束了，加不進去，換一條或不選")
         }
-        _ => format!("「{title}」現在還不能加工作：它還沒開始，或不是子專案"),
+        _ => format!("「{title}」現在還不能加工作：它還沒開始，或不是指揮線"),
     })
 }
 
-/// 另開一件子專案，把這件收進去。哪一步不過兩件都不留下改動。
+/// 另開一條指揮線（統籌工作），把這件收進去。哪一步不過兩件都不留下改動。
 pub(in crate::store) fn wrap(
     conn: &mut Connection,
     now: Millis,
     act: &LaneWrap,
 ) -> Result<LaneWrapped, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let title = one_line("子專案的名字", &act.title, TITLE_MAX)?;
+    let title = one_line("指揮線的名字", &act.title, TITLE_MAX)?;
     let Some((snapshot, _)) = current(&tx, LEAD)? else {
-        return no("子專案的步驟表還沒發布，現在升級不了");
+        return no("指揮線的步驟表還沒發布，現在開不了指揮線");
     };
     let row = load(&tx, act.job)?;
     let (project, purpose): (String, Option<String>) = tx.query_row(
@@ -267,7 +306,7 @@ pub(in crate::store) fn wrap(
         },
     };
     let lane = super::super::writer::insert_job_in(&tx, now, &new)?;
-    let Some(why) = Words::new("升級成子專案") else {
+    let Some(why) = Words::new("開了指揮線，收在它底下") else {
         return no("原因是空的");
     };
     let attach = RearrangeAct {
@@ -294,16 +333,16 @@ pub(in crate::store) fn wrap(
 /// 收不進去的原因換成畫面上的講法；不在這幾種裡的照原文。
 fn cannot_wrap(tx: &Transaction, row: &Loaded, why: String) -> Result<String, StoreError> {
     if matches!(parse_state(row)?.status, Status::Done | Status::Cancelled) {
-        return Ok("這件已經結束了，不能升級".to_string());
+        return Ok("這件已經結束了，不能放進新的指揮線".to_string());
     }
     if let (Some(above), _) = rearrange::parent_of(tx, row.id)? {
         let title = load(tx, above)?.title;
-        return Ok(format!("這件已經在「{title}」底下，不能再升級"));
+        return Ok(format!("這件已經在「{title}」底下，不能放進新的指揮線"));
     }
     if thaw(tx, row)?.0.leads() {
-        return Ok("這件自己就是子專案".to_string());
+        return Ok("這件自己就是指揮線".to_string());
     }
-    Ok(format!("這件不能升級：{why}"))
+    Ok(format!("這件不能放進新的指揮線：{why}"))
 }
 
 /// 〔新增工作〕的表能選什麼；一種都開不了回 `None`，畫面不放入口。
@@ -324,12 +363,35 @@ pub(in crate::store) fn choices(conn: &Connection) -> Result<Option<LaneChoices>
     if types.is_empty() {
         return Ok(None);
     }
+    let mainlines = mainline::names(conn)?;
     let mut projects = Vec::new();
     for p in projects_in(conn)? {
         let check = probe::read(conn, &p.name)?;
         let why = (check.zip(coding.as_ref()))
             .and_then(|(check, table)| probe::not_ready(&p.name, &check, table));
-        projects.push(LaneProject { name: p.name, why });
+        let line = match mainline::of_project(conn, &p.name)? {
+            None if !mainlines.is_empty() => Some(no_line(&p.name, &mainlines)),
+            _ => None,
+        };
+        projects.push(LaneProject {
+            name: p.name,
+            why,
+            line,
+        });
     }
-    Ok(Some(LaneChoices { projects, types }))
+    Ok(Some(LaneChoices {
+        projects,
+        types,
+        mainlines,
+    }))
+}
+
+/// 專案沒對到主線的原因：跟開的時候被拒的同一句（`StoreError::NoMainline`）。
+fn no_line(project: &str, all: &[String]) -> String {
+    StoreError::NoMainline {
+        project: project.to_string(),
+        given: None,
+        all: all.to_vec(),
+    }
+    .to_string()
 }

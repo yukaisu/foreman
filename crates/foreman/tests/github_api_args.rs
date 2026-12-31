@@ -8,7 +8,7 @@
 mod workspace_common;
 
 use foreman::github::gh::{Gh, Mode};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use workspace_common::{exec_file, scratch};
 
 #[test]
@@ -78,4 +78,30 @@ fn gh_api_puts_the_repo_in_the_path_and_other_commands_keep_the_flag() {
     put("exec sleep 20\n");
     let why = log(300, 1_000).unwrap_err();
     assert!(why.contains("等不到 gh"), "{why}");
+
+    // 只讀、有時限的那一個（工人在 AI 起來之前問用，`Gh::peek_until`）：參數照舊，到時限收掉、回錯，不等它自己結束。
+    let peek =
+        |ms: u64| Gh::new(Mode::Gh, "o/r").peek_until(Instant::now() + Duration::from_millis(ms));
+    put(&format!(
+        "printf '%s\\n' \"$@\" > '{}'\necho '{{}}'\n",
+        seen.display()
+    ));
+    let out = peek(60_000).call(&["pr", "view", "1"], None).unwrap();
+    assert_eq!((out.code, out.stdout.as_str()), (0, "{}\n"));
+    assert_eq!(args(), ["pr", "view", "1", "--repo", "o/r"]);
+    peek(60_000).api("commits/abc/check-runs").unwrap();
+    assert_eq!(args(), ["api", "repos/o/r/commits/abc/check-runs"]);
+    put("exec sleep 20\n");
+    // 沒照時限收的話，sleep 自己結束後 gh 回「做完」，這裡拿不到錯。
+    let why = peek(300).call(&["pr", "view", "1"], None).unwrap_err();
+    assert!(why.contains("等不到 gh"), "{why}");
+    // 會寫東西的、時間已經用完的：不起 gh。
+    let why = peek(60_000).call(&["pr", "merge", "1"], None).unwrap_err();
+    assert!(why.contains("只准 pr view 與 api"), "{why}");
+    let why = peek(0).call(&["pr", "view", "1"], None).unwrap_err();
+    assert!(why.contains("時間用完"), "{why}");
+    // 印太多的：超過 2 MB 在這一層就回錯，不把整份輸出交給叫的一方。
+    put("exec seq 2000000\n");
+    let why = peek(60_000).call(&["pr", "view", "1"], None).unwrap_err();
+    assert!(why.contains("輸出太大"), "{why}");
 }

@@ -209,7 +209,9 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::NoMainline { .. } => "NoMainline",
         StoreError::MainlineRefused(_) => "MainlineRefused",
         StoreError::StillTalking(_) => "StillTalking",
+        StoreError::SettledLeft(_) => "SettledLeft",
         StoreError::Unsorted { .. } => "Unsorted",
+        StoreError::Lent { .. } => "Lent",
     }
 }
 
@@ -326,6 +328,7 @@ fn store_section_names_every_store_error() {
         },
         StoreError::WordsWaiting { job: 1, count: 1 },
         StoreError::StillTalking(String::new()),
+        StoreError::SettledLeft(String::new()),
         StoreError::Unsorted { job: 1, count: 1 },
         StoreError::NoMainline {
             project: "p".to_string(),
@@ -337,9 +340,13 @@ fn store_section_names_every_store_error() {
             project: "p".to_string(),
             why: "w".to_string(),
         },
+        StoreError::Lent {
+            job: 1,
+            taken_at: 0,
+        },
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 50, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 52, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()
@@ -454,10 +461,11 @@ fn version_section_and_replies_cover_everything() {
             "lead_plan",
             "look.off",
             "look.by",
+            "label_pass",
         ],
         "「版本號」那節不讓它加一的那張表"
     );
-    for count in ["不讓它加一的十一個欄位", "前八樣", "最後三樣"] {
+    for count in ["不讓它加一的十二個欄位", "前八樣", "最後四樣"] {
         assert!(version.contains(count), "「版本號」那節要寫「{count}」");
     }
 

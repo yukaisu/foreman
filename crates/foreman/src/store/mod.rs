@@ -49,6 +49,7 @@ pub use apply::lead_add::{
 pub use apply::lead_waits::{CHANGE_EACH, CHANGE_FIELDS, CHANGE_KIND};
 /// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
 pub use apply::leftovers::{PUT_BACK, SMALL_FIX, skip_kind, unstopped};
+pub use apply::loan::{Loan, LoanDone, LoanEnd, LoanRefusal, LoanWrite};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
     EDITOR as LOOK_EDITOR, Look, Mark, Off, PlanStops, REVIEW as LOOK_REVIEW, WhichPlan, WillStop,
@@ -237,6 +238,8 @@ pub struct LaneNew {
     pub title: String,
     pub purpose: String,
     pub project: String,
+    /// 選「不分專案（某條主線）」時那條的名字；其他是 `None`，由專案或子專案帶。
+    pub stream: Option<String>,
     /// `foreman_core::card::WORK_TYPES` 的代號。
     pub work_type: String,
     /// 放進哪個子專案。
@@ -404,7 +407,8 @@ pub struct MoveAct {
     pub mv: Move,
     pub actor: Actor,
     /// 網頁新工作那排（〔本週做〕〔放棄〕）一起送的懂多少、要懂到多深：跟去處同一筆寫進 `jobs.know`、`jobs.depth`。
-    /// 只有「懂透」會影響做法（審程式時多交一份講解，`facts::explains`），其餘只存；其他入口一律 `None`（不動已經存的）。不序列化，指令通道格式不動。
+    /// 「懂透」審程式時多交一份講解（`facts::explains`）；「不用管」「抓重點」在方向確認卡上按〔方向對〕時一起勾上
+    /// 〔計畫審過就直接做〕（`look.rs` 的 `by_label`）；「要能自己改」只存。其他入口一律 `None`（不動已經存的）。不序列化，指令通道格式不動。
     pub grasp: Option<Grasp>,
 }
 
@@ -707,12 +711,25 @@ pub struct LeftoverRow {
 }
 
 /// 停在收尾的工作，剩下的事現在怎樣。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WrapUp {
     /// 沒交過清單（換版過來才會）：不知道有沒有剩，要人看過再核准。
     NoList,
     /// 還有幾件沒處理；0 還停著的是不在本週、或沒按開始。
     Open(i64),
+    /// 剩下的事都處理完了（或沒交過清單），但談定的事還沒交代去處，或（交過清單的）還有在談的：程式不自己結束。
+    Settled(SettledPending),
+}
+
+/// 停在收尾、還差的那幾句（`settled.rs` 的 `pending`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettledPending {
+    /// 「定了」、還沒交代去處的幾件。
+    pub left: usize,
+    /// 還在談的幾件（沒交過清單的不數，見 `pending`）。
+    pub talking: usize,
+    /// 第一條的白話：沒交代的優先，沒有才拿還在談的。
+    pub first: String,
 }
 
 /// 人按的時候看到的是哪一份：寫入那一筆交易裡跟資料檔現在的比，對不上回 `Stale`、什麼都不寫。
@@ -1724,6 +1741,9 @@ pub struct Act {
     /// 編輯器裡的 AI 下的（指令那兩頭照 `who` 認出來填，不看送的一方自己說的）。核准、退回只准它在改版工作停在
     /// 「先看 AI 怎麼判」那關時下（`apply.rs` 的 `for_you_at_look`）。
     pub editor: bool,
+    /// 網頁〔方向對〕帶的：卡上畫了「計畫審過就直接做」那行字，按下去同一筆照標籤勾上〔計畫審過就直接做〕
+    /// （`grant.rs` 的 `tick_by_label`）。不該勾時整筆不收。只有網頁帶。
+    pub plan_pass: bool,
 }
 
 impl Act {
@@ -1743,6 +1763,7 @@ impl Act {
             put_back: None,
             words_seen: None,
             editor: false,
+            plan_pass: false,
         }
     }
 }
@@ -2365,6 +2386,12 @@ pub enum StoreError {
         what: RearrangeWhat,
         why: String,
     },
+    /// 這件拿到編輯器改、還沒交還（`store/loan.rs`）：foreman 不派 AI 動它，〔開始〕、核准、退回、重試、換步驟表、設等待都不收。
+    /// `taken_at` 是拿走的時間。這次確定沒寫。
+    Lent {
+        job: JobId,
+        taken_at: Millis,
+    },
     /// 不能這樣放著等（日期已過、互相等、那件已經放棄）。`why` 是原因。這次確定沒寫。
     WaitRefused {
         job: JobId,
@@ -2430,6 +2457,8 @@ pub enum StoreError {
     },
     /// 按了就會合進去，卻還有沒談定的事（`sorted.rs`）；字串是整句：哪幾件、怎麼談定。這次確定沒寫。
     StillTalking(String),
+    /// 談定的事還沒交代去處，工作不能結束（只擋結束，放棄、併進別件照收）；字串是整句：哪幾件、怎麼補（`settled.rs` 的 `holds`）。這次確定沒寫。
+    SettledLeft(String),
     /// 還有 `count` 件剩下的事沒處理，工作不能結束（核准、放棄、併進別件都不收）。這次確定沒寫。
     LeftoversOpen {
         job: JobId,
@@ -2644,6 +2673,11 @@ impl fmt::Display for StoreError {
             StoreError::WaitRefused { job, why } => {
                 write!(f, "工作 {job} 不能這樣等：{why}；什麼都沒改")
             }
+            StoreError::Lent { job, taken_at } => write!(
+                f,
+                "工作 {job} {} 拿到編輯器改，還沒交還。到編輯器說「交還」或「不改了」；什麼都沒改",
+                crate::taipei::day_clock(*taken_at)
+            ),
             StoreError::LookRefused { job, why } => {
                 write!(f, "工作 {job} 不能這樣標：{why}；什麼都沒改")
             }
@@ -2682,7 +2716,9 @@ impl fmt::Display for StoreError {
                 "你在〔對話〕說的話有 {count} 句沒有人看過談定了沒。在編輯器跑 foreman job said {job} 分好，\
                  或到新首頁打開工作 {job}，看過那幾句再按；資料檔沒有改"
             ),
-            StoreError::StillTalking(why) => write!(f, "{why}；資料檔沒有改"),
+            StoreError::StillTalking(why) | StoreError::SettledLeft(why) => {
+                write!(f, "{why}；資料檔沒有改")
+            }
             StoreError::ReportRefused { report, why } => {
                 write!(f, "回報 {report} 這次不收：{why}；資料檔沒有改")
             }

@@ -426,6 +426,12 @@ pub enum Event {
         add: Vec<ChildSpec>,
         may_add: bool,
     },
+    /// 使用者在編輯器改完程式、交還了：從寫程式那格或取回那格接著走（`hand_back`）。
+    /// `collected` 是最後一次開分支之後取回那格過過沒有，由資料檔那層查好帶進來（這裡只看得到進格次數）。
+    /// 只收資料檔那層交還那筆交易送的（`foreman` 的 `store/loan.rs`），一般入口送的拒絕（同 `Answered`）。
+    HandBack {
+        collected: bool,
+    },
 }
 
 /// 接下來要做的事。動手的一方自己從表讀提示詞、時限，這裡不抄。
@@ -761,6 +767,9 @@ pub enum Note {
     Granted {
         what: String,
         on: bool,
+        /// 按〔方向對〕時照標籤一起勾上的才有：`skip`、`gist`（`foreman` 的 `store/grant.rs` 的 `tick_by_label`）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
     },
     /// 第 `step` 格關卡照 `what` 那格授權由程式過了（`through` 是〔做到好〕）；同一次寫入後面接 `Approved`。資料檔那層記的，`decide` 不發。
     GrantPassed {
@@ -851,6 +860,20 @@ pub enum Note {
         run: u64,
         nth: u32,
         reason: String,
+    },
+    /// 使用者把停在第 `step` 格的程式拿到編輯器改。資料檔那層記的，`decide` 不發。
+    TakenToEditor {
+        step: usize,
+    },
+    /// 改完交還了；`note` 是編輯器的 AI 寫的改了什麼、為什麼（不是使用者的原話）。資料檔那層記的，`decide` 不發；
+    /// 同一次寫入後面接 `HandBack` 走出來的那幾筆。
+    HandedBack {
+        step: usize,
+        note: String,
+    },
+    /// 不改了：資料夾還原成拿走時的樣子，停在第 `step` 格照拿走前的走法接著走。資料檔那層記的，`decide` 不發。
+    EditorDropped {
+        step: usize,
     },
 }
 
@@ -972,7 +995,8 @@ impl Event {
             | Event::Halt
             | Event::Wake { .. }
             | Event::AfterCancelled { .. }
-            | Event::SetCriteria { .. } => None,
+            | Event::SetCriteria { .. }
+            | Event::HandBack { .. } => None,
         }
     }
 }
@@ -1157,6 +1181,26 @@ pub fn can_skip(table: &Table, job: &Job) -> bool {
         && crate::switch::passed_one_way(job, table).is_some()
         && (step + 1..table.steps.len()).any(wraps)
         && !(step + 1..table.steps.len()).any(shows_conclusion)
+}
+
+/// 停在第 `s` 格時，前面（含 `s`）最後一格寫程式的格子：標 `keeps_changes`、緊接的下一格是不帶 `when` 的取回。
+/// 沒有這種格子（討論、量測），或它在 `s` 後面（還沒開始寫）是 `None`。交還（`hand_back`）與資料檔那層判能不能拿都問它。
+pub fn code_step(table: &Table, s: usize) -> Option<usize> {
+    let collects = |i: usize| {
+        table.steps.get(i).is_some_and(|st| {
+            st.when.is_empty()
+                && matches!(&st.body, Body::Program { action, .. } if action == crate::table::COLLECT_CHANGES)
+        })
+    };
+    (0..=s).rev().find(|&i| {
+        matches!(
+            table.steps.get(i).map(|st| &st.body),
+            Some(Body::Ai {
+                keeps_changes: true,
+                ..
+            })
+        ) && collects(i + 1)
+    })
 }
 
 /// 走一步時的草稿。中途拒絕就整份丟掉，所以拒絕時工作一定沒動。
@@ -1455,6 +1499,20 @@ impl<'a> Walk<'a> {
             (S::Halted { step }, Event::Start) => {
                 self.notes.push(Note::Started);
                 self.rerun(step)?;
+            }
+            // 收尾關卡停在合併之後，`hand_back` 的合併過那道也擋得到；這裡先排除，免得它跟關卡核准混在一起。
+            (
+                S::Halted { step } | S::Ready { step } | S::WaitingYou { step, .. },
+                Event::HandBack { collected },
+            ) if !matches!(
+                self.job.status,
+                S::WaitingYou {
+                    why: Why::WrapUp,
+                    ..
+                }
+            ) =>
+            {
+                self.hand_back(step, *collected)?;
             }
             (_, Event::SetCriteria { items, why }) => self.set_criteria(items, why)?,
             (_, Event::Cancel) => {
@@ -2327,6 +2385,34 @@ impl<'a> Walk<'a> {
                 doubt: None,
             },
         )
+    }
+
+    /// 交還：停在第 `s` 格，從寫程式那格（`k`，標 `keeps_changes`、下一格是取回）或取回那格接著走。
+    /// 第一次寫、還沒取回過（`s == k` 而且 `collected` 是否）：同一次進格換編號，AI 把剩下的做完；其他一律從取回那格走。
+    /// `s < k`（還沒開始寫，或計畫退回重寫）與合併過的不收：放行的話交還會跳過核准計畫那關、或改到已經合進去的。
+    /// 資料檔那層拿走時已經擋過一次，這裡是第二道；拿掉 `tests/decide_scenarios.rs` 的交還那組會紅。
+    /// 從接著走的那格到 `s` 的退回次數、工人不見次數重新算（你出手過，同重試）。
+    fn hand_back(&mut self, s: usize, collected: bool) -> Result<(), Refusal> {
+        let Some(k) = code_step(self.table, s) else {
+            return Err(Refusal::NotNow);
+        };
+        if crate::switch::passed_one_way(&self.job, self.table).is_some()
+            || !self.job.entries.contains_key(&k)
+        {
+            return Err(Refusal::NotNow);
+        }
+        let again = s == k && !collected;
+        let to = if again { k } else { k + 1 };
+        for i in to.min(s)..=s.max(to) {
+            self.job.backs.remove(&i);
+            self.job.lost.remove(&i);
+        }
+        if again {
+            self.rerun(k)
+        } else {
+            self.job.status = Status::Ready { step: to };
+            Ok(())
+        }
     }
 
     /// 同一次進格再做一次：entry 不加、只換編號（鑰匙同一把，見檔頭）。沒做完再試、被停掉後開始、工人不見重派共用。

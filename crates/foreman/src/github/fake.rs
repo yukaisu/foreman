@@ -2,6 +2,7 @@
 //! 只演控制程式用到的九種：`pr list`、`pr create`、`pr edit`、`pr comment`、`pr view`、`pr merge`、`pr close`（放棄後的收尾）、
 //! `issue view <號> --json state,url`（號碼是 PR 時照真的 gh：成功，網址是 `/pull/`）、
 //! `api <路徑>`（只讀；路徑不含 `repos/<repo>/`，只有問專案本身的 `repos/<repo>`（`Gh::visibility`）例外；回什麼由測試寫在 `Faults::api`；沒寫時只演一顆提交的檢查數，見 `counted`）。
+//! 另有只讀的入口 `peek`（`Gh::peek_until` 設了時走，工人在 AI 起來之前問一次用）：在狀態的複本上演，不動任何東西。
 //!
 //! 欄位名與旗標照這台機器的 gh 2.106（12-18 對過 `gh pr view --help` 的 JSON FIELDS、`gh pr list --help`、`gh pr create --help`）；
 //! 真的長相存在 `tests/fixtures/gh/`，`tests/github_actions.rs` 拿假的輸出跟它比欄位。對不上以真的為準。
@@ -52,6 +53,11 @@ pub struct State {
     /// 工作單：號碼 → `OPEN`、`CLOSED`。合併時照 PR 內文與提交訊息關（`closes`）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub issues: BTreeMap<i64, String>,
+    /// 只讀的那幾次（`peek`）照順序記一筆指令，與給的剩餘時限（毫秒）。只有這兩欄會被 `peek` 改到。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peeked: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peek_limits: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +162,9 @@ pub struct Faults {
     /// 留言收了，`comments` 卻一直不列。
     #[serde(default)]
     pub hide_comments: bool,
+    /// 只讀的那幾次（`peek`）一律回錯：`SLOW` 演等不到，別的字照原文回結束碼 1。不會被用掉。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peek_fault: Option<String>,
 }
 
 /// 讀狀態檔；不在是空的。
@@ -210,6 +219,48 @@ pub fn run(state: &Path, remote: &Path, repo: &str, args: &[&str], input: &str) 
         Ok(out) => out,
         Err(e) => fail(1, &e),
     }
+}
+
+/// 只讀地演一次（`Gh::peek_until` 設了時走這裡）：只准 `pr view` 與 `api`。在鎖裡只記 `peeked`、`peek_limits`，
+/// 再複製一份狀態，之後在複本上演、用完就丟：排好的毛病（`fail_next`、`red_next_new`、`lag`、`faults.api` 的回應）、
+/// `calls`、`asked`、`ran` 一樣都不動，之後有人在 `view` 加新的會用掉的毛病也一樣。
+/// 不然工人多問的這一次會吃掉測試替後面那幾格排好的毛病。`fail_next` 這類也不看：要演問不到用 `peek_fault`。
+pub fn peek(
+    state: &Path,
+    remote: &Path,
+    repo: &str,
+    args: &[&str],
+    limit: Duration,
+) -> Result<GhOut, String> {
+    let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+    let mut copy = with_state(state, |s| {
+        s.peeked.push(args.join(" "));
+        s.peek_limits.push(ms);
+        s.clone()
+    })?;
+    let s = &mut copy;
+    match s.faults.peek_fault.as_deref() {
+        Some(SLOW) => return Err("等不到 gh（假 GitHub 演的）".to_string()),
+        Some(why) => return Ok(fail(1, why)),
+        None => {}
+    }
+    if s.faults.logged_out {
+        return Ok(fail(
+            NOT_LOGGED_IN,
+            "To get started with GitHub CLI, please run:  gh auth login",
+        ));
+    }
+    Ok(match args {
+        ["pr", "view", n, rest @ ..] => match find(s, repo, n) {
+            Some(i) => view(s, remote, i, rest),
+            None => fail(1, &format!("no pull requests found for {n}")),
+        },
+        ["api", path] => api(s, path),
+        _ => fail(
+            1,
+            &format!("只讀的假 GitHub 不演這個指令：{}", args.join(" ")),
+        ),
+    })
 }
 
 /// 抓紀錄等不到的那種錯。

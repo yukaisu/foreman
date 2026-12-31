@@ -53,15 +53,20 @@ pub(in crate::store) fn open_count(conn: &Connection, job: JobId) -> Result<i64,
     Ok(conn.query_row(sql, [job], |r| r.get(0))?)
 }
 
-/// 停在收尾的工作現在怎樣：沒交過清單，或還有幾件。
+/// 停在收尾的工作現在怎樣：還有幾件剩事、談定的事還差交代（或還在談），或沒交過清單。
+/// 程式自己核准的路都先問這支（`pass_if_settled` 只在 `Open(0)` 時過），所以不會撞上 `write` 擋沒交代的那道。
 pub(in crate::store) fn wrap_up(conn: &Connection, job: JobId) -> Result<WrapUp, StoreError> {
     let sql = "SELECT EXISTS (SELECT 1 FROM leftover_lists WHERE job_id = ?1)";
     let listed: bool = conn.query_row(sql, [job], |r| r.get(0))?;
     let open = open_count(conn, job)?;
-    Ok(if listed || open > 0 {
-        WrapUp::Open(open)
-    } else {
-        WrapUp::NoList
+    if open > 0 {
+        return Ok(WrapUp::Open(open));
+    }
+    // 有沒交代的，或還在談的：程式不自己結束。拿掉 tests/store_settled.rs 會紅。
+    Ok(match super::settled::pending(conn, job, listed)? {
+        Some(p) => WrapUp::Settled(p),
+        None if listed => WrapUp::Open(0),
+        None => WrapUp::NoList,
     })
 }
 
@@ -1055,10 +1060,11 @@ fn job_target(tx: &Transaction, item: i64, job: JobId, to: JobId) -> Result<(), 
     Err(StoreError::BadLeftover { item, detail })
 }
 
-/// 停在收尾、能往下走（在本週、按過開始）、交過清單、沒有沒處理的：同一筆交易由程式核准，工作結束。
+/// 停在收尾、能往下走（在本週、按過開始）、交過清單、沒有沒處理的、談定的都交代了也沒有還在談的（`wrap_up` 是 `Open(0)`）：
+/// 同一筆交易由程式核准，工作結束。剩事收完、交代完（`settled.rs`）、分類改完（`sorted.rs`）都叫這支。
 /// 回寫完的樣子；沒過回 `None`（什麼都沒寫）。寫法同 `grant.rs` 的 `pass_by_grant`。
 /// 不在本週的先不過：做完的工作移不動，在「以後」變做完的，每週收工也管不到。
-pub(super) fn pass_if_settled(
+pub(in crate::store) fn pass_if_settled(
     tx: &Transaction,
     now: Millis,
     job: JobId,

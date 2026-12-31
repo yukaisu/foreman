@@ -582,6 +582,75 @@ fn the_explanation_is_one_extra_section_and_nothing_else_changes() {
     assert!(!list.contains("講解"), "{list}");
 }
 
+/// 使用者在編輯器改過再交還（`editor_edits`）：說明照每次印、標明是那邊的 AI 記的；實作要重讀、不改回去，
+/// 審程式的照常全審、衝突填看不出來，交接只知道有這回事；沒交還過一句都不印。
+#[test]
+fn hand_backs_are_worded_for_each_step() {
+    let edits = serde_json::json!({"title": "t", "editor_edits": [
+        {"at": NOW, "note": "按鈕字改短\n順手修錯字"},
+        {"at": NOW + 60_000, "note": "加一欄"},
+    ]});
+    let head = "在編輯器改過程式再交還，改了什麼、為什麼如下（那邊的 AI 記的，不是他的原話）";
+    let notes = [
+        "交還時寫的：\n  按鈕字改短\n  順手修錯字\n",
+        "交還時寫的：\n  加一欄\n",
+        "（交還的說明到這裡）",
+    ];
+    let reread = "檔案跟你上次看到的可能不一樣，先重讀；他改的不要改回去，非改不可寫在交的說明裡。";
+    let judge = "照常全部審。跟鎖住的完成條件衝突的那條填看不出來（cant_tell），證據寫是哪一處。";
+    for (gives, want) in [
+        ("pr", Some(reread)),
+        ("review", Some(judge)),
+        ("handoff", None),
+    ] {
+        let text = told(gives, edits.clone());
+        has(&text, &[head]);
+        has(&text, &notes);
+        for line in [reread, judge] {
+            assert_eq!(text.contains(line), want == Some(line), "{gives}：{text}");
+        }
+    }
+    let plain = told("pr", serde_json::json!({"title": "t"}));
+    assert!(!plain.contains("交還"), "{plain}");
+}
+
+/// files 那句：同一次進格中間被拿去改再交還（`this_entry`、重試過）才多「也包含使用者在編輯器改的」；
+/// 收過之後退回實作是新的一次進格，開始時的底已經含他改的，照舊那句（加了會被判成沒變、多補正一輪）。
+#[test]
+fn files_count_hand_backs_only_in_the_same_entry() {
+    let said = |this_entry: bool, retried: bool| {
+        let mut o = worker_common::order("照下面做。", Vec::new());
+        let brief = serde_json::json!({"title": "t", "editor_edits": [
+            {"at": NOW, "note": "加一欄", "this_entry": this_entry},
+        ]});
+        o.brief = Some(serde_json::from_value(brief).unwrap());
+        o.gives = vec!["pr".to_string()];
+        o.check_files = true;
+        o.retried = retried;
+        prompt_text(&o)
+    };
+    let theirs = "交結果時 files 要包含前面那幾次改的檔，也包含使用者在編輯器改的。";
+    let before = "交結果時 files 要包含前面那幾次改的檔。";
+    let only = "交結果時 files 只列收到這段題目之後你改的檔。";
+    for (this_entry, retried, want) in [
+        (true, true, theirs),
+        (false, true, before),
+        (false, false, only),
+        (true, false, only),
+    ] {
+        let text = said(this_entry, retried);
+        let got: Vec<&str> = [theirs, before, only]
+            .into_iter()
+            .filter(|l| text.contains(l))
+            .collect();
+        assert_eq!(
+            got,
+            [want],
+            "this_entry={this_entry} retried={retried}：{text}"
+        );
+    }
+}
+
 /// 小修的「要改什麼」在示意圖之前就鎖了，兩邊不同時照哪個看示意圖那關是誰過的：他自己按過的照圖，〔做到好〕代過的照他看過的字。
 /// 沒寫是誰過的（一般工作）照舊「畫面照它做」；拍改完的畫面的只拿來對照。每種只印自己那一句，不打架。
 #[test]
@@ -1440,6 +1509,58 @@ fn the_risk_line_knows_about_marks_and_the_plan_tick() {
             assert_eq!(text.contains(other), want, "{name}「{other}」：{text}");
         }
         assert!(text.contains(stop), "{name} 少了「{stop}」：{text}");
+        assert_eq!(text.contains(unless), but, "{name}：{text}");
+    }
+}
+
+/// 標「不用管」「抓重點」的：寫按了〔方向對〕之後不會停、範圍要寫清楚，補審計畫的例外。另外兩種標籤、標了要使用者看、
+/// 審計畫的題目沒問過的，照舊寫會停（後兩種照它們原本的寫）。
+#[test]
+fn the_risk_line_knows_about_a_light_label() {
+    let stops = "計畫寫好後會停在「核准計畫」給使用者看。\n";
+    let marked = "這份計畫標了要使用者本人看：寫好、審過後一定會停在「核准計畫」給使用者看。\n";
+    let label = |name: &str| {
+        format!(
+            "這件標了「{name}」：使用者按了〔方向對〕之後，計畫審過就往下做，不會停在「核准計畫」給使用者看；範圍要在方向確認裡寫清楚。\n"
+        )
+    };
+    let unless = "例外：審計畫的 AI 說要先給使用者看時，會先停下。\n";
+    let (gist, skip) = (label("抓重點"), label("不用管"));
+    // （名字, 標籤, 標了沒, 題目, 停不停那句, 有沒有例外）
+    let cases = [
+        ("gist", "gist", false, "asks.md", gist.as_str(), true),
+        ("skip", "skip", false, "asks.md", skip.as_str(), true),
+        ("edit", "edit", false, "asks.md", stops, false),
+        ("deep", "deep", false, "asks.md", stops, false),
+        ("gist-marked", "gist", true, "asks.md", marked, false),
+        ("gist-old", "gist", false, "r.md", stops, false),
+    ];
+    for (name, depth, mark, prompt, stop, but) in cases {
+        let mut r = rig(&format!("label-{name}"));
+        let b = Brief {
+            depth: Some(depth.to_string()),
+            ..brief("匯出", "", "只加一個指令")
+        };
+        let job = r.open(&reviewed(prompt), "high", b);
+        if mark {
+            let seen = r.row(job).version;
+            r.h.look(LookAct {
+                job,
+                on: true,
+                why: Words::new("會刪資料"),
+                actor: Actor::Cli { seen },
+                editor: true,
+            })
+            .unwrap();
+        }
+        let text = r.prompt(job);
+        for other in [stops, marked, gist.as_str(), skip.as_str()] {
+            assert_eq!(
+                text.contains(other),
+                other == stop,
+                "{name}「{other}」：{text}"
+            );
+        }
         assert_eq!(text.contains(unless), but, "{name}：{text}");
     }
 }

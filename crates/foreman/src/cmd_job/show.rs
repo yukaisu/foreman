@@ -65,6 +65,11 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     let waiting = super::waiting(&ctx.db, &reader, &[&read]);
     let status = text::where_at(&read, waiting.get(&job), &steps);
     say(&first_line(row, &status));
+    // 談定的事還差交代：補完之後會怎樣、怎麼交代。
+    match super::settled::after(ctx, &reader, job, read.wrap_up.as_ref()) {
+        Ok(next) => next.iter().for_each(|l| say(l)),
+        Err(e) => return report(ctx, &e),
+    }
     if let Some(into) = row.merged_into {
         match merged_line(&reader, into) {
             Ok(line) => say(&line),

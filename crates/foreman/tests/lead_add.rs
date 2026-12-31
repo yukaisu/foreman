@@ -341,7 +341,7 @@ fn one_is_opened_under_the_lead_and_both_say_why() {
     assert_eq!(row.project, "foreman");
     assert_eq!(row.stream.as_deref(), Some("首頁"), "主線跟著統籌工作");
     assert_eq!(row.purpose.as_deref(), Some("手機看得到整句提醒"));
-    let about = "統籌工作 1 的 AI 加的，因為：21 只在桌機看過。看 390 寬";
+    let about = "指揮線 1 的 AI 加的，因為：21 只在桌機看過。看 390 寬";
     assert_eq!(row.about.as_deref(), Some(about));
     // 風險與會不會改到畫面由程式填最小心的那種。
     assert_eq!(row.job.facts["risk"], Value::Str("high".into()));

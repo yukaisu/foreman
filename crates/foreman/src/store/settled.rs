@@ -17,7 +17,13 @@
 //!   主線空白的只跟同一件（`home` 一樣的）比。
 //! - 核對與寫入同一個函式、同一筆交易（`write_settled`），有一行不合格就整份不存；先把整份寫進表再比，
 //!   AI 重寫自己那一列時舊的那列已經是重寫過，不用寫「（換掉舊的）」。拿掉檢查 `tests/store_settled.rs` 會紅。
-//! - 不加工作的版本號、不寫歷史、不改工作的狀態，理由同 `sorted.rs`；做完、放棄的工作也收。
+//! - 不加工作的版本號、不寫歷史，理由同 `sorted.rs`；做完、放棄的工作也收。
+//!   只有一種會改狀態：交代完讓停在收尾的工作結束（`write_settled` 最後同一筆叫 `pass_if_settled`），那時照核准加版本號、寫歷史。
+//! - 談定的事沒交代去處，工作不能結束（`holds`，擋在 `apply.rs` 的 `write`，只擋做完、不擋放棄與併進）。
+//!   只擋有收尾那一關、或開著的格子（統籌）的步驟表：別的表最後一格是程式，沒有人會補交代，擋了就永遠結束不了。
+//!   程式自己核准的路都先問 `leftovers::wrap_up`，它看到還差交代就不過，所以不會撞上 `write` 的擋、把整筆一起退掉；
+//!   多一條自己核准的路要先問它（`tests/store_settled.rs` 掃原始碼那支會紅）。
+//!   被擋時接下來會怎樣、怎麼補，各處都照 `then` 那一句印。
 //! - 工作換到另一件（併進、重新開啟、改到別天做）時，`sorted.rs` 的 `follow` 叫 `carry` 把每一筆 `settled_to`
 //!   照順序抄到新的那件、指向同一列 `mainline_settled`：主線不多一列，上面兩種不算數照舊逐筆判。
 //!   主線本來空白的那件，補上主線或併進有主線的那件時不問「（換掉舊的）」：那一刻沒有 AI 可以問。
@@ -25,13 +31,16 @@
 //!
 //! 這規則在規劃時拿最小原型隨機跑過幾千組操作，`tests/store_settled.rs` 的隨機那支照同樣的方式比。
 
-use super::mainline;
+use super::{frozen, load, mainline, parse_state};
 use crate::store::codes::{code_of, label};
-use crate::store::read::Reader;
-use crate::store::sorted::{self, Entry};
-use crate::store::{JobId, Millis, StoreError};
+use crate::store::read::{Reader, child_busy};
+use crate::store::sorted::{self, Entry, short_quote};
+use crate::store::{JobId, Millis, SettledPending, StoreError};
 use crate::taipei::month_day;
+use foreman_core::decide::{Status, Why};
+use foreman_core::place;
 use foreman_core::said::{SETTLED, plain, sort_name};
+use foreman_core::table::{Body, Table, WRAP_UP};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -103,6 +112,7 @@ pub struct SettledWrite {
 
 /// 存好了：寫回主線幾條、只管這件幾條、算在哪條主線（空白是 `None`）、還有幾條沒交代，
 /// 與這一份動到、存完變成沒有定案的主題。
+/// `done` 是這一份讓停在收尾的工作結束了、結束後是第幾版；`at_wrap_up` 是存完還停在收尾（卡上的字要跟著換）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettledDone {
     pub main: usize,
@@ -110,6 +120,8 @@ pub struct SettledDone {
     pub line: Option<String>,
     pub left: usize,
     pub gone: Vec<Gone>,
+    pub done: Option<i64>,
+    pub at_wrap_up: bool,
 }
 
 /// 現在沒有定案、以前有過的主題：最近一次還站得住的那列（都被他改口了才用改口的那列）的全文與哪件。
@@ -550,6 +562,9 @@ pub(in crate::store) fn write_settled(
     cover_older(&tx, &scope, &put.new)?;
     let lost = topics_left_empty(&tx, &scope, &touched)?;
     let left = left(&tx, job)?.len();
+    // 最後一條交代完，停在收尾的就該結束；沒有別的事會再推它。拿掉 tests/store_settled.rs 會紅。
+    let done = super::leftovers::pass_if_settled(&tx, now_ms, job)?.map(|a| a.version);
+    let at_wrap_up = still_wrapping(&tx, job)?;
     tx.commit()?;
     Ok(SettledDone {
         main: put.main,
@@ -557,6 +572,202 @@ pub(in crate::store) fn write_settled(
         line: scope_line(&scope),
         left,
         gone: lost,
+        done,
+        at_wrap_up,
+    })
+}
+
+/// 這件現在停在收尾（`write_settled`、`write_sorted` 存完問，決定要不要叫畫面整頁重抓）。
+pub(in crate::store) fn still_wrapping(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
+    let sql = format!(
+        "SELECT {} FROM jobs WHERE id = ?1",
+        crate::store::read::wrapping("jobs")
+    );
+    let at: Option<bool> = conn.query_row(&sql, [job], |r| r.get(0)).optional()?;
+    Ok(at.unwrap_or(false))
+}
+
+/// 給人看的那一條：白話，沒有白話用引的那段。
+fn gist_of(e: &Entry) -> String {
+    match plain(&e.gist).trim() {
+        "" => short_quote(&e.quote),
+        g => g.to_string(),
+    }
+}
+
+/// 還在談的那幾件（不管 PR 合了沒）。
+fn talking(conn: &Connection, job: JobId) -> Result<Vec<Entry>, StoreError> {
+    Ok(sorted::still_talking(conn, job)?.map_or_else(Vec::new, |t| t.list))
+}
+
+/// 停在收尾、剩下的事都處理完時還差的：沒交代的，與還在談的；都沒有回 `None`（`leftovers::wrap_up` 叫）。
+/// `listed` 是假的（沒交過剩下的事清單）時不看還在談：那種本來就要使用者看過再核准，他按的當下自己知道。
+pub(in crate::store) fn pending(
+    conn: &Connection,
+    job: JobId,
+    listed: bool,
+) -> Result<Option<SettledPending>, StoreError> {
+    let left = left(conn, job)?;
+    let talking = if listed {
+        talking(conn, job)?
+    } else {
+        Vec::new()
+    };
+    let Some(first) = left.first().or(talking.first()) else {
+        return Ok(None);
+    };
+    Ok(Some(SettledPending {
+        left: left.len(),
+        talking: talking.len(),
+        first: gist_of(first),
+    }))
+}
+
+/// 這種步驟表結束時擋不擋沒交代的：有收尾那一關，或有開著的格子（統籌）。
+fn blocks(table: &Table) -> bool {
+    let wraps = |s: &foreman_core::table::Step| matches!(&s.body, Body::Gate { ask: Some(a), .. } if a == WRAP_UP);
+    table.leads() || table.steps.iter().any(wraps)
+}
+
+/// 這件要變成做完時問（`apply.rs` 的 `write`）：談定的事還有沒交代的、而且這種步驟表會擋，回要回的錯；不擋回 `None`。
+/// 只看沒交代的、不看還在談：還在談時使用者本人在終端機核准照樣結束。讀的是寫入前的那一列（同一筆交易，還沒改）。
+pub(in crate::store) fn holds(
+    conn: &Connection,
+    job: JobId,
+) -> Result<Option<StoreError>, StoreError> {
+    let left = left(conn, job)?;
+    if left.is_empty() {
+        return Ok(None);
+    }
+    let row = load(conn, job)?;
+    if !blocks(&frozen(conn, &row.fingerprint)?.table) {
+        return Ok(None);
+    }
+    let name = label(job, code_of(conn, job)?.as_deref());
+    let each: Vec<String> = (left.iter())
+        .map(|e| format!("S{} {}", e.n, gist_of(e)))
+        .collect();
+    let next = next(conn, job)?;
+    Ok(Some(StoreError::SettledLeft(format!(
+        "不收：還有 {} 件談定的事沒交代（{}）。在編輯器貼「接手 {name}」補完，補完之後{}",
+        left.len(),
+        each.join("；"),
+        tail(&next, &name, true)
+    ))))
+}
+
+/// 補完交代之後會怎樣（`then` 的九種，由上往下第一個符合的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Next {
+    /// 已經做完或放棄。
+    Ended,
+    /// 這種步驟表結束時不擋。
+    NoBlock,
+    /// 還沒走到收尾或統籌那格。
+    Early,
+    /// 停在收尾、還有幾件剩下的事。
+    Leftovers(i64),
+    /// 停在收尾、交過清單、還有幾件還在談。
+    Talking(usize),
+    /// 統籌停在開著的那格：底下還有沒結束的嗎。
+    Lead { busy: bool },
+    /// 停在收尾、不在本週或沒按開始；`listed` 是交過清單。
+    NotNow { listed: bool },
+    /// 停在收尾、沒交過清單：要使用者本人核准，`version` 是現在第幾版。
+    NoList { version: i64 },
+    /// 停在收尾、什麼都不差：補完就自己結束。
+    Itself,
+}
+
+fn next(conn: &Connection, job: JobId) -> Result<Next, StoreError> {
+    let row = load(conn, job)?;
+    let status = parse_state(&row)?.status;
+    if matches!(status, Status::Done | Status::Cancelled) || row.place == place::Place::Dropped {
+        return Ok(Next::Ended);
+    }
+    if !blocks(&frozen(conn, &row.fingerprint)?.table) {
+        return Ok(Next::NoBlock);
+    }
+    match status {
+        Status::WaitingChildren {
+            run, open: true, ..
+        } => {
+            let sql = format!(
+                "SELECT EXISTS (SELECT 1 FROM jobs WHERE parent_job = ?1 AND parent_run = ?2 AND {})",
+                child_busy("jobs")
+            );
+            let run = i64::try_from(run).unwrap_or(i64::MAX);
+            let busy = conn.query_row(&sql, rusqlite::params![job, run], |r| r.get(0))?;
+            return Ok(Next::Lead { busy });
+        }
+        Status::WaitingYou {
+            why: Why::WrapUp, ..
+        } => {}
+        _ => return Ok(Next::Early),
+    }
+    let open = super::leftovers::open_count(conn, job)?;
+    if open > 0 {
+        return Ok(Next::Leftovers(open));
+    }
+    let sql = "SELECT EXISTS (SELECT 1 FROM leftover_lists WHERE job_id = ?1)";
+    let listed: bool = conn.query_row(sql, [job], |r| r.get(0))?;
+    let talking = talking(conn, job)?.len();
+    Ok(if listed && talking > 0 {
+        Next::Talking(talking)
+    } else if !place::may_go(row.place, row.started) {
+        Next::NotNow { listed }
+    } else if !listed {
+        Next::NoList {
+            version: row.version,
+        }
+    } else {
+        Next::Itself
+    })
+}
+
+/// 接在「補完之後」（`after` 為真）或單獨成句的那半句。`Ended`、`NoBlock`、`Early` 由 `then` 自己寫。
+fn tail(next: &Next, name: &str, after: bool) -> String {
+    match next {
+        Next::Ended => "這件已經結束，補上的照樣記".to_string(),
+        Next::NoBlock => "這種工作結束時不擋，補上的照樣記".to_string(),
+        Next::Early => "走到最後才會結束".to_string(),
+        Next::Leftovers(n) if after => format!("剩下的 {n} 件事也處理完才會結束"),
+        Next::Leftovers(n) => format!("剩下的 {n} 件事處理完才會結束"),
+        Next::Talking(n) => format!("還有 {n} 件還在談，談定或說不要了才會結束"),
+        Next::Lead { busy: true } if after => "底下都結束後再按〔結束這件〕".to_string(),
+        Next::Lead { busy: true } => "底下都結束後按〔結束這件〕就結束".to_string(),
+        Next::Lead { busy: false } if after => "再按一次〔結束這件〕".to_string(),
+        Next::Lead { busy: false } => "按〔結束這件〕就結束".to_string(),
+        Next::NotNow { listed: true } => "拉回本週按開始就結束".to_string(),
+        Next::NotNow { listed: false } => {
+            "拉回本週按開始，再由使用者在自己的終端機核准才會結束（沒交過剩下的事清單；網頁在收尾沒有核准的按鈕）"
+                .to_string()
+        }
+        Next::NoList { version } => format!(
+            "要使用者在自己的終端機下 foreman job approve {name} --seen {version} 才會結束\
+             （沒交過剩下的事清單；網頁在收尾沒有核准的按鈕，編輯器裡的 AI 也下不了）"
+        ),
+        Next::Itself if after => "就自己結束".to_string(),
+        Next::Itself => "會自己結束".to_string(),
+    }
+}
+
+/// 談定的事補完之後會怎樣，整句：被擋時、`job settled` 存完、`job show`、接手、剩事的回話都印這一句。
+/// 還有沒交代的，前面先寫「還有 N 件談定的事沒交代，補完之後」。
+pub(in crate::store) fn then(conn: &Connection, job: JobId) -> Result<String, StoreError> {
+    let n = left(conn, job)?.len();
+    let next = next(conn, job)?;
+    let name = label(job, code_of(conn, job)?.as_deref());
+    Ok(match (&next, n) {
+        (_, 0) | (Next::Ended, _) => tail(&next, &name, false),
+        (Next::NoBlock, _) => format!("還有 {n} 件談定的事沒交代；{}", tail(&next, &name, false)),
+        (Next::Early, _) => {
+            format!("還有 {n} 件談定的事沒交代，走到最後之前要補完，不然結束不了")
+        }
+        _ => format!(
+            "還有 {n} 件談定的事沒交代，補完之後{}",
+            tail(&next, &name, true)
+        ),
     })
 }
 
@@ -740,6 +951,16 @@ impl Reader {
     /// 還沒交代的：分成「定了」、沒有算數的去處的。
     pub fn settled_left(&self, job: JobId) -> Result<Vec<Entry>, StoreError> {
         left(self.conn(), job)
+    }
+
+    /// 還在談的（不管 PR 合了沒；停在收尾時接手印的）。
+    pub fn settled_talking(&self, job: JobId) -> Result<Vec<Entry>, StoreError> {
+        talking(self.conn(), job)
+    }
+
+    /// 談定的事補完之後會怎樣，整句（`then`）。
+    pub fn settled_then(&self, job: JobId) -> Result<String, StoreError> {
+        then(self.conn(), job)
     }
 
     /// 一件工作談定的事各去了哪裡。

@@ -90,8 +90,10 @@ use std::collections::BTreeMap;
 /// 45：多了登記主線的要求（回 `MainlineDone`），`StoreError` 多 `NoMainline`、`MainlineRefused`。
 /// 46：多了交代談定的事去了哪裡的要求（`SettledTo`，回 `SettledDone`）。
 /// 47：改工作多 `why`（改主線的原因），`MainlineDone` 多 `filled`、`skipped`（登記時補上主線的工作）。
-/// 48：登記專案（`SetProject`）的 `Project` 多 `merge_behind`（落後主分支照合）。
-pub const FORMAT: u32 = 48;
+/// 48：`SortDone`、`SettledDone` 多 `done`、`at_wrap_up`（交代完、分類改完讓停在收尾的工作結束），`StoreError` 多 `SettledLeft`。
+/// 49：`StoreError` 多 `Lent`（拿到編輯器改的這段時間不收）。
+/// 50：登記專案（`SetProject`）的 `Project` 多 `merge_behind`（落後主分支照合）。
+pub const FORMAT: u32 = 50;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。

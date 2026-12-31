@@ -76,11 +76,11 @@ use super::helpers::{HELPERS_FILE, HelperLine, read_helpers_each};
 use super::lead;
 use super::lessons;
 use super::message::{
-    AiKind, AnsweredByChecks, Beat, CollectKind, EditorTalk, FORMAT, Finish, Launch, ORDER_FILE,
-    OnlyChecks, Order, OrderBrief, OrderCard, OrderChanges, OrderChangesPr, OrderCriteria,
-    OrderGiven, OrderLessons, OrderMockup, OrderRead, OrderShots, OrderTitle, Outcome, Quota,
-    RESULT_FILE, ReadError, SaidText, TookOver, read_ai_said, read_beat, read_finish, read_heard,
-    read_json, read_order, run_dir, write_json, write_order, write_say,
+    AiKind, AnsweredByChecks, Beat, CollectKind, EditorEdit, EditorTalk, FORMAT, Finish, Launch,
+    ORDER_FILE, OnlyChecks, Order, OrderBrief, OrderCard, OrderChanges, OrderChangesPr,
+    OrderCriteria, OrderGiven, OrderLessons, OrderMockup, OrderRead, OrderShots, OrderTitle,
+    Outcome, Quota, RESULT_FILE, ReadError, SaidText, TookOver, read_ai_said, read_beat,
+    read_finish, read_heard, read_json, read_order, run_dir, write_json, write_order, write_say,
 };
 use super::name::Names;
 use super::outputs;
@@ -92,7 +92,9 @@ use super::talks::{read_talks, talks_path};
 use crate::cmd_stage::practice_only;
 use crate::engine::program::check_words::{NEEDS_MOCKUP, words_in};
 use crate::engine::program::github;
+use crate::engine::program::github::NoMode;
 use crate::engine::program::github::ci_log::{self, OrderCi};
+use crate::engine::program::github::ci_now::CiAsk;
 use crate::engine::program::github::title::{self, SaidTitle};
 use crate::engine::program::message::{
     self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
@@ -123,9 +125,9 @@ use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::snap::AccountRow;
 use crate::store::writer::Handle;
 use crate::store::{
-    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PlanStops, PrEnd, PrSaid,
-    ProcId, Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite, is_plan_review,
-    said_before,
+    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, LoanEnd, Millis, PlanStops, PrEnd,
+    PrSaid, ProcId, Project, Read, Readable, RunRow, StoreError, Tidy, TidyState, TidyWrite,
+    is_plan_review, said_before,
 };
 use crate::workspace::RefError;
 use crate::workspace::{self, Places};
@@ -145,7 +147,7 @@ use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
     CARD, EXPLAIN, HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, PR, REVIEW, SHOTS,
-    TAKE, lines_for, reviews,
+    TAKE, depth_name, lines_for, reviews,
 };
 use foreman_core::switch::passed_one_way;
 use foreman_core::table::{
@@ -1540,7 +1542,7 @@ impl<V: Services> Watcher<V> {
             return Err(NoOrder::Stop(base_gone(&control, &main)));
         }
         let restore = if use_git {
-            self.restore_for(t, table, &control, branched)?
+            restore_for(&self.reader, t, table, &control, branched)?
         } else {
             false
         };
@@ -1607,11 +1609,14 @@ impl<V: Services> Watcher<V> {
             && let Some(pr) = self.reader.pr_row(job).map_err(later)?
         {
             let log = self.reader.ci_log(job).map_err(later)?;
+            let project = self.reader.project(&r.row.project).map_err(later)?;
             // 讀不懂當成沒存下來，題目會說。
             OrderCi::of(
                 &feedback,
                 &pr,
                 log.and_then(|t| serde_json::from_str(&t).ok()),
+                // 工人在 AI 起來之前怎麼問 GitHub；組不出來是原因，題目寫問不到。
+                self.ci_ask(project.as_ref(), job).map_err(later)?,
             )
         } else {
             None
@@ -1631,6 +1636,7 @@ impl<V: Services> Watcher<V> {
             mockup,
             mockup_talk,
             editor_talk,
+            editor_edits: self.editor_edits_for(t, *keeps_changes, gives)?,
             shots,
             changes: if looks {
                 Some(self.changes_for(job, &r.row.project)?)
@@ -2211,6 +2217,42 @@ impl<V: Services> Watcher<V> {
         Ok(OrderChanges { main, pr })
     }
 
+    /// 派工單的 `editor_edits`：標 `keeps_changes` 的、交審查與交接的格子才有，每次交還一筆。
+    /// `this_entry`：交還那一刻這一格這次進格已經開始了（同一次進格的第一個執行編號不大於交還時記的 `handed_run`）。
+    fn editor_edits_for(
+        &self,
+        t: Ticket,
+        keeps_changes: bool,
+        gives: &[String],
+    ) -> Result<Vec<EditorEdit>, NoOrder> {
+        let looks = gives.iter().any(|g| g == REVIEW || g == HANDOFF);
+        if !keeps_changes && !looks {
+            return Ok(Vec::new());
+        }
+        let later = |e: StoreError| NoOrder::Later(e.to_string());
+        let loans = self.reader.loans(t.job).map_err(later)?;
+        let handed: Vec<_> = (loans.into_iter())
+            .filter(|l| l.how == Some(LoanEnd::HandedBack))
+            .collect();
+        if handed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let runs = self.reader.runs(t.job).map_err(later)?;
+        let entry_from = (runs.iter())
+            .filter(|r| r.step == t.step && r.entry == t.entry)
+            .map(|r| r.run)
+            .min()
+            .unwrap_or(t.run);
+        Ok(handed
+            .into_iter()
+            .map(|l| EditorEdit {
+                at: l.ended_at.unwrap_or(l.taken_at),
+                note: l.note.unwrap_or_default(),
+                this_entry: keeps_changes && l.handed_run.is_some_and(|h| h >= entry_from),
+            })
+            .collect())
+    }
+
     /// 「前面幾格給使用者看的檔」那段要的：記過的產出資料夾；沒記過回 `None`。在不在、有沒有檔由工人看（`run.rs` 的 `before_ai`）。
     fn given_for(&self, job: JobId) -> Result<Option<OrderGiven>, String> {
         let dir = self.reader.output_dir(job).map_err(|e| e.to_string())?;
@@ -2218,75 +2260,6 @@ impl<V: Services> Watcher<V> {
             dir: PathBuf::from(d),
             files: Vec::new(),
         }))
-    }
-
-    /// 這一格開始前要不要把 AI 那份還原成上次取回的內容（`Order::restore`）。分支開好了（`branched`，`ai_order` 算好的）之後，兩個都成立才還原：
-    /// 上一個在這個資料夾做事的 AI 格子沒標 `keeps_changes`；標了的格子做過的，都已經被後來過了的取回收走
-    /// （沒取回就還原會把改動丟掉；舊表的順序可能是這樣）。上一格在現在這版表裡找不到時不還原：寧可多留，不丟改動。
-    /// 改成一律還原，tests/workspace_flow.rs「實作說不過再進一次」那段會紅；一律不還原，「審查退回實作」那段會紅；
-    /// 第二條（標了的都已取回）只擋得到 `table::check_new` 之前開的舊順序工作：新表開不出「實作後面不緊接取回」，
-    /// 測試造不出這種工作，沒有測試守，靠審查。
-    ///
-    /// 開分支之前沒有要留的改動：上一個真的開始過的 AI 格子不是這一格就還原（還原成主分支的樣子）；是這一格
-    /// （示意圖被退回重畫）就留著，AI 照意見接著改上一版。開始過＝那次進格的 ref 在（工人還原完、起 AI 之前記的）：
-    /// 沒動手就死掉的不算，重派那次照樣還原。這三件拿掉任一件，tests/workspace_flow.rs「換到別格就從主分支開始」那支會紅。
-    /// 換版後這版表裡沒有的格子也還原（看不出是誰改的）：這一種沒有測試守，靠審查。
-    fn restore_for(
-        &self,
-        t: Ticket,
-        table: &Table,
-        control: &Path,
-        branched: bool,
-    ) -> Result<bool, NoOrder> {
-        let Ticket { job, run, .. } = t;
-        let rows = self.reader.runs(job).map_err(|e| e.to_string())?;
-        let body = |step: usize| table.steps.get(step).map(|s| &s.body);
-        let before: Vec<_> = rows.iter().filter(|r| r.run < run).collect();
-        let mut ai_runs = before.iter().rev().filter(|r| {
-            !matches!(
-                body(r.step),
-                Some(Body::Program { .. } | Body::Gate { .. } | Body::Children { .. })
-            )
-        });
-        if !branched {
-            for r in ai_runs {
-                let Some(step) = table.steps.get(r.step) else {
-                    return Ok(true);
-                };
-                let start = workspace::entry_ref(&step.id, r.entry);
-                if workspace::read_ref_soon(control, &start)?.is_some() {
-                    return Ok(r.step != t.step);
-                }
-            }
-            return Ok(false);
-        }
-        let last_ai = ai_runs.next();
-        match last_ai.map(|r| body(r.step)) {
-            Some(Some(Body::Ai {
-                keeps_changes: false,
-                ..
-            })) => {}
-            _ => return Ok(false),
-        }
-        let collected_after = |at: u64| {
-            before.iter().any(|c| {
-                c.run > at
-                    && c.result.as_deref() == Some("passed")
-                    && matches!(body(c.step), Some(Body::Program { action, .. }) if action == COLLECT_CHANGES)
-            })
-        };
-        Ok(before
-            .iter()
-            .filter(|r| {
-                matches!(
-                    body(r.step),
-                    Some(Body::Ai {
-                        keeps_changes: true,
-                        ..
-                    })
-                )
-            })
-            .all(|r| collected_after(r.run)))
     }
 
     /// 背景做的程式格子的派工單。碰程式碼的動作（`NEEDS_WORKSPACE`）要專案登記過：沒登記停下等你，原因寫要下的指令。
@@ -2570,6 +2543,34 @@ impl<V: Services> Watcher<V> {
                 (repo, None)
             }
         })
+    }
+
+    /// 工人在 AI 起來之前問 GitHub 用的（`ci_now.rs`）：repo、真的還是假的、留給 GitHub 跑的關名。
+    /// 組不出來（沒有遠端、遠端不是 GitHub、假 GitHub 遠端卻在網路上）回 `Err(原因)`，不停下：寫程式那格不能因為問不了 GitHub 而停。
+    fn ci_ask(
+        &self,
+        project: Option<&Project>,
+        job: JobId,
+    ) -> Result<Result<CiAsk, String>, StoreError> {
+        let Some(project) = project else {
+            return Ok(Err("專案沒有登記".to_string()));
+        };
+        let (repo, fake) = match self.github_target(project) {
+            Ok(target) => target,
+            Err(NoOrder::Later(why) | NoOrder::Stop(why) | NoOrder::Unmerged(_, why)) => {
+                return Ok(Err(why));
+            }
+        };
+        let mode = match github::mode_of(fake.as_deref(), project.remote.as_deref()) {
+            Ok(mode) => mode,
+            Err(NoMode::NoRemote) => return Ok(Err("專案沒有遠端".to_string())),
+            Err(NoMode::FakeFar(remote)) => {
+                return Ok(Err(format!(
+                    "用的是假 GitHub，專案的遠端卻在網路上（{remote}）"
+                )));
+            }
+        };
+        Ok(Ok(CiAsk::of(repo, mode, self.reader.left_to_github(job)?)))
     }
 
     /// 跑檢查那格的派工單那一段：只有問專案公不公開要的 repo 與叫真的還是假的。不走 `github_order`：那裡合併那格的
@@ -4556,6 +4557,10 @@ fn risk_text(
         PlanGate::Stops { title } if stops.lead => format!(
             "上面的統籌工作勾了〔子線計畫審過就直接做〕：計畫審過就往下做，不會停在「{title}」給使用者看；範圍要在方向確認裡寫清楚。\n"
         ),
+        PlanGate::Stops { title } if stops.label.is_some() => format!(
+            "這件標了「{}」：使用者按了〔方向對〕之後，計畫審過就往下做，不會停在「{title}」給使用者看；範圍要在方向確認裡寫清楚。\n",
+            stops.label.and_then(depth_name).unwrap_or_default()
+        ),
         PlanGate::Stops { title } => {
             let by_you = if now == Some(risk::HIGH) {
                 "使用者把風險改成高，"
@@ -4660,6 +4665,104 @@ struct Seen {
     retried: bool,
     /// 上一次停下來問你、你剛答了。
     answered: bool,
+}
+
+/// 這一格開始前要不要把 AI 那份還原成上次取回的內容（`Order::restore`）。收 `Reader`，不是 `Watcher` 的方法：
+/// 拿到編輯器改的「不改了」整理資料夾時也要問同一份。
+///
+/// 最前面一道：使用者在編輯器改完交還（最近一次交還的 `handed_run`）之後，還沒有過了的取回就不還原：他改的只在
+/// AI 那份資料夾裡，還原就沒了（例：審過之後拿去改、交還，取回沒過退回實作）。拿掉這道，tests/workspace_flow.rs
+/// 「交還後取回不過退回實作」那支會紅。
+///
+/// 分支開好了（`branched`，`ai_order` 算好的）之後，先拿掉進格記號不在的 AI 那幾列（還在排隊、沒動過手；
+/// 格子在現在這版表裡找不到的照留，看不出是什麼），剩下的兩個都成立才還原：
+/// 上一個在這個資料夾做事的 AI 格子沒標 `keeps_changes`；標了的格子做過的，都已經被後來過了的取回收走
+/// （沒取回就還原會把改動丟掉；舊表的順序可能是這樣）。上一格在現在這版表裡找不到時不還原：寧可多留，不丟改動。
+/// 兩處都用拿掉之後的：只改前一處，排隊中的實作沒取回過，後一處還是會說不還原。拿掉這一步，tests/workspace_flow.rs
+/// 「審不過、實作排隊中暫停再繼續」那支會紅（審的 AI 留的檔混進下一輪實作）。
+/// 改成一律還原，「實作說不過再進一次」那段會紅；一律不還原，「審查退回實作」那段會紅；
+/// 第二條（標了的都已取回）只擋得到 `table::check_new` 之前開的舊順序工作：新表開不出「實作後面不緊接取回」，
+/// 測試造不出這種工作，沒有測試守，靠審查。
+///
+/// 開分支之前沒有要留的改動：上一個真的開始過的 AI 格子不是這一格就還原（還原成主分支的樣子）；是這一格
+/// （示意圖被退回重畫）就留著，AI 照意見接著改上一版。開始過＝那次進格的 ref 在（工人還原完、起 AI 之前記的，
+/// 控制程式不刪）：沒動手就死掉的不算，重派那次照樣還原。這三件拿掉任一件，tests/workspace_flow.rs
+/// 「換到別格就從主分支開始」那支會紅。換版後這版表裡沒有的格子也還原（看不出是誰改的）：這一種沒有測試守，靠審查。
+fn restore_for(
+    reader: &Reader,
+    t: Ticket,
+    table: &Table,
+    control: &Path,
+    branched: bool,
+) -> Result<bool, NoOrder> {
+    let Ticket { job, run, .. } = t;
+    let rows = reader.runs(job).map_err(|e| e.to_string())?;
+    let body = |step: usize| table.steps.get(step).map(|s| &s.body);
+    let before: Vec<_> = rows.iter().filter(|r| r.run < run).collect();
+    let collected_after = |at: u64| {
+        before.iter().any(|c| {
+            c.run > at
+                && c.result.as_deref() == Some("passed")
+                && matches!(body(c.step), Some(Body::Program { action, .. }) if action == COLLECT_CHANGES)
+        })
+    };
+    let loans = reader.loans(job).map_err(|e| e.to_string())?;
+    let handed_run = (loans.iter().rev())
+        .find(|l| l.how == Some(LoanEnd::HandedBack))
+        .and_then(|l| l.handed_run);
+    // 使用者在編輯器改完交還、還沒取回：那份只有 AI 的資料夾裡有，還原就沒了。
+    if handed_run.is_some_and(|at| !collected_after(at)) {
+        return Ok(false);
+    }
+    let is_ai = |r: &&&RunRow| {
+        !matches!(
+            body(r.step),
+            Some(Body::Program { .. } | Body::Gate { .. } | Body::Children { .. })
+        )
+    };
+    // 那次進格動過手沒有：工人還原完、起 AI 之前記進格的 ref。格子認不出來的回 `None`。
+    let begun = |r: &RunRow| -> Result<Option<bool>, NoOrder> {
+        let Some(step) = table.steps.get(r.step) else {
+            return Ok(None);
+        };
+        let start = workspace::entry_ref(&step.id, r.entry);
+        Ok(Some(workspace::read_ref_soon(control, &start)?.is_some()))
+    };
+    if !branched {
+        for r in before.iter().rev().filter(is_ai) {
+            match begun(r)? {
+                None => return Ok(true),
+                Some(true) => return Ok(r.step != t.step),
+                Some(false) => {}
+            }
+        }
+        return Ok(false);
+    }
+    let mut ai_runs: Vec<&RunRow> = Vec::new();
+    for r in before.iter().filter(is_ai) {
+        if begun(r)? != Some(false) {
+            ai_runs.push(r);
+        }
+    }
+    match ai_runs.last().map(|r| body(r.step)) {
+        Some(Some(Body::Ai {
+            keeps_changes: false,
+            ..
+        })) => {}
+        _ => return Ok(false),
+    }
+    Ok(ai_runs
+        .iter()
+        .filter(|r| {
+            matches!(
+                body(r.step),
+                Some(Body::Ai {
+                    keeps_changes: true,
+                    ..
+                })
+            )
+        })
+        .all(|r| collected_after(r.run)))
 }
 
 /// 要做的是哪件工作、哪一格、哪一次執行、第幾次進格，與派的這一刻。

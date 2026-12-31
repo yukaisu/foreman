@@ -228,8 +228,12 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/057_checkups.sql"),
     ),
     (
-        "058_project_merge_behind",
-        include_str!("../../migrations/058_project_merge_behind.sql"),
+        "058_code_loans",
+        include_str!("../../migrations/058_code_loans.sql"),
+    ),
+    (
+        "059_project_merge_behind",
+        include_str!("../../migrations/059_project_merge_behind.sql"),
     ),
 ];
 

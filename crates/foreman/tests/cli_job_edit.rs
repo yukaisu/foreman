@@ -289,6 +289,59 @@ fn a_plan_that_will_not_stop_is_said_before_changing() {
     assert!(quiet(&s.look(job)), "標了還問");
 }
 
+/// 標「抓重點」、方向還沒確認的：改之前先講他按了〔方向對〕之後不會停下；沒帶記號核准過方向的、標「要能自己改」的不講。
+/// 方向還在寫時拿掉「要你先看」的標記，不說照舊停下。
+#[test]
+fn a_light_label_is_said_before_the_direction_is_confirmed() {
+    let mut w = World::empty("edit-label");
+    let review =
+        "[[step]]\nid = \"check\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]\n\n";
+    let ok = "[[step]]\nid = \"ok\"";
+    let table = web_store::DIR_RISK.replace(ok, &format!("{review}{ok}"));
+    let open = |w: &mut World, key: &'static str, depth: &str| {
+        w.open_with(key, "庫存", &table, true, |j| {
+            let high = foreman_core::table::Value::Str("high".to_string());
+            j.given = [("risk".to_string(), high)].into();
+            j.snapshot = store_common::snapshot_of(&table, "審一次，交 `look_first`。");
+            j.brief.depth = Some(depth.to_string());
+        })
+    };
+    let gist = open(&mut w, "gist", "gist");
+    let edit = open(&mut w, "edit", "edit");
+    let held = open(&mut w, "held", "gist");
+    let past = open(&mut w, "past", "gist");
+    w.pass(past, Report::default(), json!({}));
+    let run = w.run(past);
+    let seen = store_common::readable(w.reader.job(past).unwrap().unwrap())
+        .row
+        .version;
+    w.event(past, Event::Approve { run }, Actor::Web { seen });
+    let s = Site::new(w);
+    let quiet = |said: &str| !said.contains("問他要不要停");
+    let said = s.look(gist);
+    let line = said.lines().find(|l| l.contains("問他要不要停"));
+    let want = "- 他按了〔方向對〕之後，這件的計畫審過就直接做，不會停下給他看。問他要不要停；";
+    assert!(line.is_some_and(|l| l.starts_with(want)), "{said}");
+    assert!(quiet(&s.look(edit)), "標要能自己改的不講");
+    assert!(quiet(&s.look(past)), "沒帶記號核准過方向的不講");
+    let hold = |more: &[&str], who: &str| {
+        let (job, seen) = (held.to_string(), s.version(held).to_string());
+        let out = Command::new(EXE)
+            .args(["job", "hold-plan", &job, "--seen", &seen])
+            .args(more)
+            .arg("--db")
+            .arg(&s.db)
+            .env("FOREMAN_TEST_AS", who)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    hold(&["--why", "先看"], "editor");
+    let said = hold(&["--off"], "person");
+    assert!(!said.contains("計畫照舊停下等使用者核准"), "{said}");
+}
+
 /// 指揮線的勾過不了照舊目標寫的那份：正在寫計畫時，先講眼前這份會停、重寫的那份不會；還沒走到寫計畫的，換了也不會停。
 #[test]
 fn a_plan_the_lead_would_let_through_is_said_to_stop_once() {

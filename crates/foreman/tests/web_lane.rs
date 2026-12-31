@@ -7,7 +7,7 @@
 mod store_common;
 mod web_store;
 
-use foreman::store::{Actor, By, JobId, Publish, Words};
+use foreman::store::{Actor, By, JobId, MainlineSet, Publish, Words};
 use foreman::web::data;
 use foreman::web::press;
 use serde_json::{Value, json};
@@ -190,4 +190,37 @@ fn the_home_carries_the_form_choices() {
     let w = world("web-lane-choices");
     assert_eq!(home(&w)["types"], json!(["topic", "measure", "document"]));
     assert!(home(&w)["projects"].is_array());
+    assert_eq!(home(&w)["mainlines"], json!([]));
+    let line = MainlineSet {
+        name: Words::new("書店").unwrap(),
+        projects: Vec::new(),
+        olds: Vec::new(),
+    };
+    w.h.set_mainline(line).unwrap();
+    assert_eq!(home(&w)["mainlines"], json!(["書店"]));
+}
+
+/// 選「不分專案（某條）」送出的主線收得到（`outer.rs` 讀 `stream` 那一行），沒帶的照錯誤本身的字回。
+#[test]
+fn a_new_job_carries_the_mainline_picked() {
+    let w = world("web-lane-mainline");
+    for name in ["工具與流程", "書店"] {
+        let line = MainlineSet {
+            name: Words::new(name).unwrap(),
+            projects: Vec::new(),
+            olds: Vec::new(),
+        };
+        w.h.set_mainline(line).unwrap();
+    }
+    let before = dump(&w.db);
+    let said = press_new(&w, topic("選哪個地圖"));
+    let raw = "「不分專案」看不出屬於哪條主線";
+    let want = json!({"format": 4, "ok": false, "error": "refused", "reason": "told", "raw": raw});
+    assert_eq!(said, want);
+    assert_eq!(dump(&w.db), before);
+    let mut input = topic("選哪個地圖");
+    input["stream"] = json!("書店");
+    let got = press_new(&w, input);
+    assert_eq!(got["ok"], true, "{got}");
+    assert_eq!(got["job"]["stream"], "書店");
 }

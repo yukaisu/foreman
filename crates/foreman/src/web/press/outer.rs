@@ -96,7 +96,9 @@ pub const OUTER_ROWS: &[Outer] = &[
         button: "B92",
         action: "job_new",
         check_fields: &[],
-        input: &["title", "purpose", "project", "type", "parent", "start"],
+        input: &[
+            "title", "purpose", "project", "stream", "type", "parent", "start",
+        ],
     },
     Outer {
         button: "B93",
@@ -265,13 +267,14 @@ pub fn press(
         let (true, Some(start)) = (parent.is_null() || parent.is_i64(), start) else {
             return Err(reply::refused(
                 "failed",
-                "送出的內容沒寫要不要馬上開始，或子專案寫的不是編號",
+                "送出的內容沒寫要不要馬上開始，或指揮線寫的不是編號",
             ));
         };
         let act = LaneNew {
             title: text("title"),
             purpose: text("purpose"),
             project: text("project"),
+            stream: input["stream"].as_str().map(str::to_string),
             work_type: text("type"),
             parent: parent.as_i64(),
             start,

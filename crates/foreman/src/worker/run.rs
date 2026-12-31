@@ -84,7 +84,8 @@ use super::line::Line;
 use super::message::{
     AiError, AiKind, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, FormSaid, Launch,
     Note, ORDER_FILE, OnlyChecks, Order, OrderGiven, Outcome, Quota, RESULT_FILE, STDERR_FILE,
-    STEPS_FILE, Verdict, head, prompt_uuid, read_beat, read_order, write_beat, write_finish,
+    STEPS_FILE, Verdict, head, prompt_uuid, read_beat, read_order, step_line, write_beat,
+    write_finish,
 };
 use super::parts;
 use super::polish;
@@ -93,6 +94,7 @@ use super::quote;
 use super::sort;
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
+use crate::engine::program::github::ci_now;
 use crate::guard;
 use crate::guard::prints::{Keeper, Who, joined};
 use crate::run_limited::{self, Ran};
@@ -655,6 +657,11 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
     }
     // 起 AI 之前讀這次用哪個帳號；讀不到照樣起（帳號欄空著），原因印在錯誤輸出。
     let account = read_account(dir, &order, launcher.as_ref());
+    // 沒過的檢查退回來的：AI 起來之前問一次 GitHub 最新一版（最多 10 秒），問不到照樣起，題目照問到的寫（`ci_now.rs`）。
+    // 放在起 AI 之前：起了才問，AI 會空等題目。
+    if let Some(asked) = ci_now::fill(&mut order) {
+        step(dir, &asked);
+    }
     let said = Said {
         account: account.clone(),
         ..Said::default()
@@ -2334,7 +2341,12 @@ pub fn prompt_text(order: &Order) -> String {
         text.push_str("\n\n這一格上一次做到一半被中斷了。先看哪些已經做完，只補還沒做完的。\n");
     }
     if order.check_files {
-        text.push_str(if order.retried {
+        // 同一次進格中間被拿到編輯器改過再交還：他改的也在這次的底之後，files 要列。新的一次進格不加（見 `EditorEdit::this_entry`）。
+        let edited =
+            (order.brief.as_ref()).is_some_and(|b| b.editor_edits.iter().any(|e| e.this_entry));
+        text.push_str(if order.retried && edited {
+            "\n\n這一格前面被中斷或出錯重試過，交結果時 files 要包含前面那幾次改的檔，也包含使用者在編輯器改的。\n"
+        } else if order.retried {
             "\n\n這一格前面被中斷或出錯重試過，交結果時 files 要包含前面那幾次改的檔。\n"
         } else {
             "\n\n交結果時 files 只列收到這段題目之後你改的檔。\n"
@@ -2923,7 +2935,7 @@ pub(super) fn step(dir: &Path, what: &str) {
         .append(true)
         .open(dir.join(STEPS_FILE))
     {
-        let _ = writeln!(f, "{} {what}", now_ms());
+        let _ = writeln!(f, "{}", step_line(now_ms(), what));
     }
 }
 
