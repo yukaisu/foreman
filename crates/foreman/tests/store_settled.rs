@@ -5,8 +5,8 @@
 //! 最容易錯的是 AI 重寫自己寫錯的一條、他只收回一條裡的一半、改口之後又談定：除了逐例列舉，
 //! 最後一支隨機操作幾百組，拿一份照規則另外算的答案比。
 //!
-//! 邊界：真的資料檔與寫入的執行緒；沒有指令（`cli_settled.rs` 測）。併進只測算在哪條主線；交代過的跟著併進、重新開啟過去，
-//! 由接著做那一段的測試測。
+//! 邊界：真的資料檔與寫入的執行緒；沒有指令（`cli_settled.rs` 測）。併進走真的併進（交代過的跟著過去），這裡看算在哪條主線、
+//! 之後收回與重新交代；每一條換到別件的路都帶得過去由 `store_follow.rs` 測，重新開啟也在那邊。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -603,6 +603,7 @@ fn a_recanted_line_that_moves_away_does_not_bring_back_what_it_covered() {
 }
 
 /// 併進別件：主線空白的算進併進的那件的主線；自己有主線的照自己的；併進之後不能再在原本那件交代。
+/// 併進的那件兩條都算交代過，列出時帶著各自算在哪條主線（自己有主線的那條跟這件不同，`cli_settled.rs` 看標示）。
 #[test]
 fn a_merged_job_counts_where_it_belongs() {
     let mut d = Desk::new("settled-merge");
@@ -618,6 +619,99 @@ fn a_merged_job_counts_where_it_belongs() {
     assert_eq!(d.shown("門市主線"), map(&[(STOCK, "顯示有幾本")]));
     let why = d.refused(blank, vec![here(&[1])]);
     assert!(why.contains("這件已經換成"), "{why}");
+
+    assert_eq!(d.left(into), Vec::<i64>::new());
+    let view = d.w.reader.settled_of(into).unwrap();
+    let went: Vec<(Vec<i64>, &str, Option<&str>)> = (view.main.iter())
+        .map(|(ns, f, line)| (ns.clone(), f.body.as_str(), line.as_deref()))
+        .collect();
+    let want = [
+        (vec![1], "只顯示有或沒有", Some(LINE)),
+        (vec![2], "顯示有幾本", Some("門市主線")),
+    ];
+    assert_eq!(went, want);
+    assert_eq!(view.line.as_deref(), Some(LINE));
+}
+
+/// 併進之後他在新的那件收回其中一條：主線就不列那條，被它換掉過的更早的也不回來，跟沒併進時一樣。
+#[test]
+fn taking_one_back_after_the_merge_does_not_bring_back_the_older() {
+    let mut d = Desk::new("settled-merge-recant");
+    let (_, mover) = old_and_new(&mut d);
+    d.say(mover, 1, SETTLED);
+    d.settle(mover, vec![main(&[1], STOCK, "只顯示有或沒有", true)]);
+    let into = d.job("into", Some(LINE));
+    d.say(into, 1, SETTLED);
+    d.settle(into, vec![here(&[1])]);
+    d.w.mv(mover, Move::MergeInto { into });
+    assert_eq!(d.left(into), Vec::<i64>::new());
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]));
+
+    d.say(into, 2, DROPPED);
+    assert_eq!(d.shown(LINE), map(&[]), "被它換掉過的不回來");
+    assert_eq!(d.left(into), Vec::<i64>::new(), "不要了的不用交代");
+}
+
+/// 主線空白時寫的，併進有主線的那件、或之後補上主線：同主題比主線原有的晚說，直接算數，不用寫「（換掉舊的）」，
+/// 原有的列在換掉過；他之後收回晚說的那條，主線原有的回來（他從沒說過要換掉它）。
+#[test]
+fn a_blank_one_joining_a_mainline_wins_when_said_later() {
+    for merged in [true, false] {
+        let mut d = Desk::new(&format!("settled-blank-joins-{merged}"));
+        let (_, into) = old_and_new(&mut d);
+        let blank = d.job("blank", None);
+        d.say(blank, 1, SETTLED);
+        d.settle(blank, vec![main(&[1], STOCK, "只顯示有或沒有", false)]);
+        let job = match merged {
+            true => {
+                d.w.mv(blank, Move::MergeInto { into });
+                into
+            }
+            false => {
+                move_to(&d, blank, Some(LINE));
+                blank
+            }
+        };
+        assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]), "{merged}");
+        let olds: Vec<String> = d.facts(LINE)[0]
+            .olds
+            .iter()
+            .map(|o| o.body.clone())
+            .collect();
+        assert_eq!(olds, ["顯示有幾本"], "{merged}：原有的在換掉過");
+        assert_eq!(d.left(job), Vec::<i64>::new(), "{merged}");
+
+        d.say(job, 1, DROPPED);
+        assert_eq!(
+            d.shown(LINE),
+            map(&[(STOCK, "顯示有幾本")]),
+            "{merged}：原有的回來"
+        );
+    }
+}
+
+/// 併進前在自己主線寫的，AI 在新的那件重新交代到這件的主線：算 AI 改寫，原本那條回到更早定的那筆，
+/// 新的寫在這件的主線。
+#[test]
+fn settling_it_again_after_the_merge_moves_it_and_brings_back_the_older() {
+    let mut d = Desk::new("settled-merge-again");
+    let first = d.job("first", Some("門市主線"));
+    d.say(first, 1, SETTLED);
+    d.settle(first, vec![main(&[1], STOCK, "最早定的", false)]);
+    let own = d.job("own", Some("門市主線"));
+    d.say(own, 1, SETTLED);
+    d.settle(own, vec![main(&[1], STOCK, "顯示有幾本", true)]);
+    let into = d.job("into", Some(LINE));
+    d.w.mv(own, Move::MergeInto { into });
+    let line = |d: &Desk| d.w.reader.settled_of(into).unwrap().main[0].2.clone();
+    assert_eq!(line(&d).as_deref(), Some("門市主線"));
+    assert_eq!(d.left(into), Vec::<i64>::new());
+
+    d.settle(into, vec![main(&[1], STOCK, "顯示有幾本", false)]);
+    assert_eq!(d.shown("門市主線"), map(&[(STOCK, "最早定的")]));
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "顯示有幾本")]));
+    assert_eq!(line(&d).as_deref(), Some(LINE));
+    assert_eq!(d.left(into), Vec::<i64>::new());
 }
 
 /// 登記過的主線，用舊名字、舊代號查也查得到；工作上寫的是舊名字也算進那條。
@@ -750,7 +844,9 @@ fn ns_of(d: &Desk, job: JobId) -> Vec<i64> {
 /// 隨機一步：他對第幾條說一句。說之前那條還算交代完、寫回了主線的話，那列記成他改口，
 /// 同主題比它早寫、他說得不比它晚的都記成不能再算數。
 fn random_say(d: &Desk, r: &mut Rng, book: &mut Book, job: JobId) {
-    let n = i64::try_from(r.below(3)).unwrap() + 1;
+    // 從這件現有的條裡挑（併進之後含抄過來的），不到 3 條時也可能開新的一條。
+    let top = ns_of(d, job).last().copied().unwrap_or(0).max(3);
+    let n = i64::try_from(r.below(u64::try_from(top).unwrap())).unwrap() + 1;
     let now = cur(d, job, n);
     if now.as_ref().is_some_and(|(_, k)| k == DROPPED) {
         return;
@@ -843,8 +939,10 @@ fn check_left(d: &Desk, book: &Book, job: JobId, shown: &BTreeSet<String>, seed:
     assert_eq!(d.left(job), want, "種子 {seed}：還沒交代的不一樣");
 }
 
-/// 隨機說話、改分類、交代，每一步拿照規則另外算的答案比：被他改口的那列蓋掉、比它早寫的，不能列成現在算數的；
-/// 都交代了的主題要列得出來，或以前有過他改口的；還沒交代的跟另外算的一樣。種子固定，跑 200 組，每組 14 步。
+/// 隨機說話、改分類、交代、把一件併進另一件，每一步拿照規則另外算的答案比：被他改口的那列蓋掉、比它早寫的，
+/// 不能列成現在算數的；都交代了的主題要列得出來，或以前有過他改口的；還沒交代的跟另外算的一樣。
+/// 併進之後只對新的那件說話與交代（換走的那件不收，`Desk::say` 不擋，這裡自己守），條號從新的那件現有的條裡挑，
+/// 才測得到抄過去的條被改口。種子固定，跑 200 組，每組 14 步。
 #[test]
 fn random_steps_never_bring_back_what_he_took_back() {
     let mut d = Desk::new("settled-random");
@@ -855,9 +953,15 @@ fn random_steps_never_bring_back_what_he_took_back() {
         let (a, b) = (format!("甲{seed}"), format!("乙{seed}"));
         let jobs = [d.job_leak(&line), d.job_leak(&line)];
         let mut book = Book::default();
+        let mut merged = false;
         for _ in 0..14 {
-            let job = r.pick(&jobs);
-            if r.chance(45) {
+            let live = if merged { &jobs[1..] } else { &jobs[..] };
+            let job = r.pick(live);
+            if !merged && r.chance(10) {
+                d.w.mv(jobs[0], Move::MergeInto { into: jobs[1] });
+                merged = true;
+                book.cites = Book::read(&d);
+            } else if r.chance(45) {
                 random_say(&d, &mut r, &mut book, job);
             } else {
                 random_settle(&d, &mut r, &mut book, job, [&a, &b]);
