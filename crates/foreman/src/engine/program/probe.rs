@@ -230,17 +230,19 @@ fn run_all(
     }
 
     if kinds.len() > 1 {
+        let kinds_from = Instant::now();
         for (i, kind) in kinds.iter().enumerate() {
             // 這一格的時限（tables/project-check.toml）要裝得下還沒開始的這一次與最後那一趟：太多種又都慢時自己停下說原因，
             // 不等巡查判逾時（那樣專案一直停在「還沒查」）。
-            // 從排隊前算：排隊等的時間也占這一格的總時限。
-            if queued_at.elapsed() > limit * 3 {
-                // 不算排隊就還來得及：是排隊吃掉的，不叫人併種類。
-                let why = if began.elapsed() <= limit * 3 {
-                    "前面排隊等本機檢查等太久，剩下的時間不夠一種一種跑完：晚點再查一次"
-                } else {
-                    "登記的種類太多，一種一種跑查不完：把幾種併成一種再登記（--pick）"
-                };
+            let per_kind =
+                (i > 0).then(|| kinds_from.elapsed() / u32::try_from(i).unwrap_or(u32::MAX));
+            let clock = KindsClock {
+                since_queued: queued_at.elapsed(),
+                since_began: began.elapsed(),
+                per_kind,
+                left: kinds.len() - i,
+            };
+            if let Some(why) = kinds_out_of_time(limit, &clock) {
                 found.missing.push(why.to_string());
                 found.unchecked.extend(left(i, "時間用完"));
                 return Ok(());
@@ -291,6 +293,41 @@ fn run_all(
     took = took.max(start.elapsed());
     found.took_min = Some(minutes(took));
     Ok(())
+}
+
+/// 一種一種跑時、開始下一種之前量到的時間（`kinds_out_of_time` 用）。
+#[derive(Debug, Clone, Copy)]
+pub struct KindsClock {
+    /// 從排隊前算到現在：排隊等的時間也占這一格的總時限。
+    pub since_queued: Duration,
+    /// 從輪到之後算到現在。
+    pub since_began: Duration,
+    /// 已經跑完的那幾種平均一種多久；還一種都沒跑完是空的。
+    pub per_kind: Option<Duration>,
+    /// 還沒跑的有幾種，含接下來這一種。
+    pub left: usize,
+}
+
+/// 開始下一種之前：這一格的總時限（`limit` 的 3 倍，從排隊前算）用完了沒。沒用完是空的；用完了回要寫給人看的原因。
+/// 用完了才分說法，擋不擋只看總時限：不算排隊、照已跑完那幾種的平均，剩下的每一種都還開始得了，才說是排隊吃掉的，
+/// 叫人晚點再查；不然就是種類真的太多，叫人併。還一種都沒跑完時估不了，算排隊（總時限是第一段的 3 倍，
+/// 排隊最多等一段，走到這裡只會是排隊很久）。tests/project_check.rs 的 `kinds_out_of_time_tells_queue_from_too_many_kinds` 守。
+pub fn kinds_out_of_time(limit: Duration, c: &KindsClock) -> Option<&'static str> {
+    let total = limit * 3;
+    if c.since_queued <= total {
+        return None;
+    }
+    let rest = u32::try_from(c.left.saturating_sub(1)).unwrap_or(u32::MAX);
+    let last_starts = (c.per_kind).map_or(Some(c.since_began), |d| {
+        d.checked_mul(rest)
+            .and_then(|r| r.checked_add(c.since_began))
+    });
+    Some(match last_starts {
+        Some(at) if at <= total => {
+            "前面排隊等本機檢查等太久，剩下的時間不夠一種一種跑完：晚點再查一次（不是種類太多，不用改登記）"
+        }
+        _ => "登記的種類太多，一種一種跑查不完：把幾種併成一種再登記（--pick）",
+    })
 }
 
 /// 排本機檢查的位置排到時限還沒輪到：查到的寫進 `found`，腳本沒跑。

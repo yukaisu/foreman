@@ -601,36 +601,41 @@ fn too_many_slow_kinds_stop_and_say_why() {
     );
 }
 
-/// 前面排隊等本機檢查等了一陣子才輪到、接著一種一種跑到時間用完：是排隊吃掉的時間，說「晚點再查」，不叫人併種類。
-/// 拿掉 `probe.rs` 裡「不算排隊就還來得及」那個判斷，這支會紅（會說種類太多）。
+/// 一種一種跑到總時限（時限的 3 倍，從排隊前算）用完時說哪一句：不算排隊、照平均剩下的都還開始得了才說是排隊吃掉的，
+/// 種類真的太多（就算沒排隊也跑不完）照樣叫人併。拿掉估剩下幾種那段，「排隊很久、種類也真的太多」那列會紅。
 #[test]
-fn time_eaten_by_the_local_checks_line_is_not_called_too_many_kinds() {
-    let ok = r#"{"format":1,"total":1,"red":[],"skipped":[]}"#;
-    let slow = says("[ -z \"$FOREMAN_CHECKS\" ] || sleep 1", 0, ok);
-    let (s, mut o) = opened("queue-kinds", &slow);
-    let names: Vec<String> = (0..20).map(|n| format!("k{n}")).collect();
-    let picks: Vec<(&str, &str)> = names.iter().map(|n| ("web/", n.as_str())).collect();
-    o.workspace.as_mut().unwrap().project.pick = picks_of(&picks);
-    let lock = s.dir.join("checks.lock");
-    o.checks_lock = Some(lock.clone());
-    let holder = lock_common::Holder::sleeping(&lock);
-    let t = std::thread::spawn(move || {
-        // 秒數：時限 5 秒，排隊約 4 秒（要比時限短才輪得到）、每一種約 1 秒。排隊加一種一種跑在總時限 15 秒前後用完時，
-        // 不算排隊的只用了約 11 秒，還沒到 15 秒；排隊要比一種跑一次久，才不會兩邊同時超過。
-        std::thread::sleep(Duration::from_secs(4));
-        drop(holder);
-    });
-    let found = go(&o, Duration::from_secs(5));
-    t.join().unwrap();
-    assert_eq!(found.missing.len(), 1, "{found:?}");
-    assert!(
-        (found.missing[0]).starts_with("前面排隊等本機檢查等太久"),
-        "{found:?}"
-    );
-    assert!(
-        (found.unchecked.last().unwrap()) == "k19 這一種（時間用完）",
-        "{found:?}"
-    );
+fn kinds_out_of_time_tells_queue_from_too_many_kinds() {
+    const QUEUE: &str = "前面排隊等本機檢查等太久";
+    const MANY: &str = "登記的種類太多";
+    let m = |n: u64| Duration::from_secs(n * 60);
+    let limit = m(30);
+    // （從排隊前、從輪到後、平均一種、還剩幾種含這一種，要的開頭；None 是還沒用完）
+    type Row = (u64, u64, Option<u64>, usize, Option<&'static str>);
+    let rows: [Row; 8] = [
+        (90, 75, Some(10), 3, None),
+        (91, 80, Some(10), 2, Some(QUEUE)),
+        (91, 80, Some(10), 3, Some(MANY)),
+        (95, 80, Some(10), 14, Some(MANY)),
+        (91, 90, Some(10), 1, Some(QUEUE)),
+        (91, 91, Some(10), 1, Some(MANY)),
+        (95, 90, None, 5, Some(QUEUE)),
+        (95, 91, None, 5, Some(MANY)),
+    ];
+    for (queued, began, per, left, want) in rows {
+        let clock = probe::KindsClock {
+            since_queued: m(queued),
+            since_began: m(began),
+            per_kind: per.map(m),
+            left,
+        };
+        let got = probe::kinds_out_of_time(limit, &clock);
+        let ok = match (got, want) {
+            (None, None) => true,
+            (Some(g), Some(w)) => g.starts_with(w),
+            _ => false,
+        };
+        assert!(ok, "{clock:?}：要 {want:?}，拿到 {got:?}");
+    }
 }
 
 /// 裝套件很久、測試很快的專案：真的工作只裝一次，不能算成裝兩次就擋下。接在那一種後面再全跑會紅的，要看得出來。
@@ -1271,7 +1276,8 @@ fn a_wait_in_the_local_checks_line_does_not_eat_the_test_time() {
     o.checks_lock = Some(lock.clone());
     let holder = lock_common::Holder::sleeping(&lock);
     let t = std::thread::spawn(move || {
-        // 秒數證明沒發生：握著 3 秒再放，排隊的時間加腳本 4 秒會超過時限 6 秒，但腳本自己不會。
+        // 秒數證明沒發生：握著 3 秒再放；排隊那邊每 2 秒才試一次拿鎖（`checks_queue.rs` 的 `HOLD_RETRY`），實際排隊至少 2 秒，
+        // 加上腳本 4 秒一定超過時限 6 秒，但腳本自己不會。
         std::thread::sleep(Duration::from_secs(3));
         drop(holder);
     });
