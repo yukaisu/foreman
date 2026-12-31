@@ -2,7 +2,6 @@
 //! 整包與面板都從這裡拿，所以面板才看得到的那幾格壞了，頁頂一樣有提醒。
 
 use crate::engine::program::message::RetryNote;
-use crate::store::checkup::AtStop;
 use crate::store::said::{Goes, LineRow};
 use crate::store::snap::{QuestionRow, Side};
 use crate::store::{JobId, Millis};
@@ -76,7 +75,7 @@ pub struct Extra {
     /// 停在審查不過時，接手審的 AI 換過幾個（`Snap::swaps_at_stop`）；組整包時另外填，`new` 一律給 0。
     pub swaps: u32,
     /// 另一個 AI 查這次停下的原因（`Snap::checkup_at_stop`）；組整包時另外填，`new` 一律給 `None`。
-    pub checkup: Option<AtStop>,
+    pub checkup: Option<crate::store::checkup::AtStop>,
 }
 
 /// 畫面要的每一句，與提醒裡怎麼叫它：頁頂是給人看的，不寫資料檔裡的英文名。

@@ -284,6 +284,21 @@ pub struct AtStop {
     pub due: Option<Millis>,
 }
 
+impl AtStop {
+    /// 網頁失敗卡的 `detail.checkup`（格式說明 `failed.checkup`）：`state` 是給人看的五種，`verdict` 只有查完才有，
+    /// `due_at` 是最晚幾點有結果（查完、沒查出來是 null）。查的 AI 寫的字照原樣給，網頁當純文字放。
+    /// 放在這裡不放 `web/`：網頁後端只接線（`scripts/control-lines.sh` 的上限）。
+    pub fn json(&self) -> serde_json::Value {
+        let row = &self.row;
+        serde_json::json!({
+            "state": self.shown.code(),
+            "verdict": row.verdict.map(verdict_code),
+            "found": row.found, "advice": row.advice, "why": row.why,
+            "due_at": self.due,
+        })
+    }
+}
+
 /// `running` 是現在在查的件數。略過的不給人看（回 `None`）。不帶萬用分支：狀態多一種就編不過，得想它給人看是哪種。
 pub fn shown(c: &Checkup, running: usize) -> Option<Shown> {
     Some(match c.state {
