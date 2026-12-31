@@ -9,29 +9,32 @@ mod store_common;
 mod web_store;
 
 use foreman::cmd_job::settled::parse;
-use foreman::store::SettledGo;
+use foreman::store::{Move, SettledGo, SettledLine, SettledWrite, Words};
 use said_common::Desk;
 
 /// 一件 C1024，他談定了三條、還在談一條。
 fn desk(test: &str) -> Desk {
-    Desk::new(test, |w, job| {
-        let rows = [
-            (
-                1,
-                "settled",
-                "庫存只顯示有或沒有",
-                "庫存只要顯示有或沒有就好",
-            ),
-            (2, "settled", "沒貨的書排在最後面", "沒貨的就排後面吧"),
-            (3, "settled", "示範用 12/20 的資料", "這次先拿 12/20 的就好"),
-            (4, "talking", "手機版要不要先做", "手機版我再想想"),
-        ];
-        for (n, kind, gist, quote) in rows {
-            let sql = "INSERT INTO said_sorted VALUES (?1, ?2, ?2, ?3, ?4, ?5, 'chat:1#0', ?6, ?6)";
-            let at: i64 = 1_798_000_000_000 + i64::from(n) * 60_000;
-            w.exec(sql, rusqlite::params![job, n, kind, gist, quote, at]);
-        }
-    })
+    Desk::new(test, said)
+}
+
+/// C1024 分好的那四條。
+fn said(w: &mut web_store::World, job: foreman::store::JobId) {
+    let rows = [
+        (
+            1,
+            "settled",
+            "庫存只顯示有或沒有",
+            "庫存只要顯示有或沒有就好",
+        ),
+        (2, "settled", "沒貨的書排在最後面", "沒貨的就排後面吧"),
+        (3, "settled", "示範用 12/20 的資料", "這次先拿 12/20 的就好"),
+        (4, "talking", "手機版要不要先做", "手機版我再想想"),
+    ];
+    for (n, kind, gist, quote) in rows {
+        let sql = "INSERT INTO said_sorted VALUES (?1, ?2, ?2, ?3, ?4, ?5, 'chat:1#0', ?6, ?6)";
+        let at: i64 = 1_798_000_000_000 + i64::from(n) * 60_000;
+        w.exec(sql, rusqlite::params![job, n, kind, gist, quote, at]);
+    }
 }
 
 fn settled(d: &Desk, text: Option<&str>, who: &str) -> (Option<i32>, String) {
@@ -159,4 +162,46 @@ fn a_job_ai_may_not_settle() {
     assert!(out.starts_with("不收：這是工作裡的 AI"), "{out}");
     assert_eq!(count(&d), 0);
     assert_eq!(settled(&d, Some(GOOD), "person").0, Some(0));
+}
+
+/// 另一件在自己的主線（門市主線）談定、寫回之後併進 C1024：接在 S4 後面成了 S5，算交代過；
+/// 列出時標出它留在門市主線，免得 AI 以為寫在這件的主線上、又重新交代一次。這件自己主線上的不標。
+#[test]
+fn one_merged_from_its_own_mainline_is_marked() {
+    let d = Desk::new("settled-cli-merged", |w, job| {
+        said(w, job);
+        let own = w.open_with("own", "門市的庫存", web_store::FLOW, false, |j| {
+            j.stream = Words::new("門市主線");
+        });
+        let sql = "INSERT INTO said_sorted VALUES (?1, 1, 1, 'settled', '顯示有幾本', '要顯示有幾本', 'chat:1#0', ?2, ?2)";
+        w.exec(sql, rusqlite::params![own, 1_797_000_000_000_i64]);
+        let lines = vec![SettledLine {
+            line: 1,
+            said: vec![1],
+            to: SettledGo::Main {
+                topic: "搜尋結果的庫存".to_string(),
+                body: "顯示有幾本".to_string(),
+                replace: false,
+            },
+        }];
+        w.h.settle_to(SettledWrite { job: own, lines }).unwrap();
+        w.mv(own, Move::MergeInto { into: job });
+    });
+    let (code, out) = settled(&d, None, "editor");
+    assert_eq!(code, Some(0), "{out}");
+    let mark = "寫回主線的：\n  S5 → 主線「門市主線」的「搜尋結果的庫存」：顯示有幾本\n    （併進前在那條寫的；他沒說要搬就不要重新交代）";
+    assert!(out.contains(mark), "{out}");
+    assert!(
+        out.contains("談定的 3 件還沒交代："),
+        "S5 不算還沒交代：\n{out}"
+    );
+
+    let text = "S1、S2 → 寫回主線「首頁的庫存」：只顯示有或沒有\nS3 → 只管這件：只有這次示範用";
+    assert_eq!(settled(&d, Some(text), "editor").0, Some(0));
+    let (_, out) = settled(&d, None, "editor");
+    assert!(
+        out.contains("  S1、S2 →「首頁的庫存」：只顯示有或沒有\n"),
+        "這件自己主線上的不標：\n{out}"
+    );
+    assert!(out.contains(mark), "{out}");
 }

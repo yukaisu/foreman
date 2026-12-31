@@ -276,7 +276,7 @@ const TESTS = {
   store_edit: [`${SRC}store/apply.rs`, `${SRC}store/writer.rs`],
   store_effects: [`${SRC}store/apply.rs`, `${SRC}store/read.rs`],
   store_flush: [`${SRC}store/writer.rs`],
-  store_follow: [`${SRC}engine/program/github/mod.rs`, `${SRC}store/apply.rs`, `${SRC}store/grant.rs`, `${SRC}store/leftovers`, `${SRC}store/reopen.rs`, `${SRC}store/sorted.rs`, `${SRC}web/press/held.rs`],
+  store_follow: [`${SRC}engine/program/github/mod.rs`, `${SRC}store/apply.rs`, `${SRC}store/grant.rs`, `${SRC}store/leftovers`, `${SRC}store/reopen.rs`, `${SRC}store/settled.rs`, `${SRC}store/sorted.rs`, `${SRC}web/press/held.rs`],
   store_grant_pass: [`${SRC}store/apply.rs`, `${SRC}store/grant.rs`],
   store_held: [`${SRC}store/apply.rs`, `${SRC}web/press/held.rs`],
   store_helpers: [`${SRC}store/chat.rs`, `${SRC}store/helpers.rs`, `${SRC}store/read.rs`],
