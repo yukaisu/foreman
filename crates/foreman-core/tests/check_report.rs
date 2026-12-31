@@ -38,9 +38,16 @@ fn good_reports_are_read() {
             total,
             red,
             skipped,
+            left: Vec::new(),
         };
         assert_eq!(parse(text).unwrap(), want, "{text}");
     }
+    // 留給 GitHub 的關名照讀；跟測試名同名不算重複（一邊是測試、一邊是 GitHub 的關）。
+    let text = r#"{"format":1,"total":4,"red":[],"skipped":["test"],"left":["test","rust (1)"]}"#;
+    assert_eq!(parse(text).unwrap().left, names(&["test", "rust (1)"]));
+    // 沒留的不寫這一欄：別的專案的腳本、舊的結果檔跟加它之前一字不差。
+    let none = parse(r#"{"format":1,"total":0,"red":[],"skipped":[]}"#).unwrap();
+    assert!(!serde_json::to_string(&none).unwrap().contains("left"));
 }
 
 #[test]
@@ -75,6 +82,22 @@ fn bad_reports_say_what_is_wrong() {
         (
             r#"{"format":1,"total":5,"red":["a\nb"],"skipped":[]}"#,
             "有換行",
+        ),
+        (
+            r#"{"format":1,"total":5,"red":[],"skipped":[],"left":[""]}"#,
+            "關名有一個是空白",
+        ),
+        (
+            r#"{"format":1,"total":5,"red":[],"skipped":[],"left":["rust\n(1)"]}"#,
+            "關名有換行",
+        ),
+        (
+            r#"{"format":1,"total":5,"red":[],"skipped":[],"left":["test","test"]}"#,
+            "關名 test 寫了兩次",
+        ),
+        (
+            r#"{"format":1,"total":5,"red":[],"skipped":[],"left":"test"}"#,
+            "欄位不對",
         ),
     ];
     for (text, words) in rows {

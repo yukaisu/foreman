@@ -303,6 +303,7 @@ impl Site {
             no_checks_ms: Some(2_000),
             errors_ms: None,
             waiting: None,
+            left: Vec::new(),
         });
         o
     }

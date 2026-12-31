@@ -193,7 +193,13 @@ fn wait(
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let ci = match settle(&ctx, &checks, &want, &mut known) {
+        // 同樣的內容剛在這台電腦沒過（合併那格補跑完退回來的）：留給 GitHub 的那幾關沒跑時不再等，直接交給下面退回 AI。
+        let wait_from = if local_pass::just_failed(&ctx, &want)?.is_some() {
+            0
+        } else {
+            since
+        };
+        let ci = match settle(&ctx, &checks, &want, wait_from, &mut known) {
             Ok(ci) => ci,
             Err(step) => return Ok(step),
         };
@@ -204,6 +210,7 @@ fn wait(
         let mut due = true;
         let ci = match ci {
             Ci::NotStarted(off) => Err(Gap::NotStarted(off)),
+            Ci::NotRun(names) => Err(Gap::NotRun(names)),
             Ci::Nothing => {
                 due = now_ms() - since >= no_checks;
                 // 還沒等滿就看，只為了合併那格剛檢查沒過、退回來的：交回時重算了等的時間，不先看會白等。
@@ -342,7 +349,7 @@ fn wait(
             }
             Ci::Running => Step::Wait,
             // 上面換掉了，走不到；真的走到就停下，不當成過。
-            Ci::NotStarted(_) | Ci::Nothing => Step::done(broken(format!(
+            Ci::NotStarted(_) | Ci::NotRun(_) | Ci::Nothing => Step::done(broken(format!(
                 "PR #{} 在 GitHub 上沒有檢查結果，不算過；到 PR 頁看過再按重試",
                 pr.number
             ))),
@@ -428,6 +435,9 @@ pub enum Ci {
     Running,
     /// 沒有真的紅，但有幾關 GitHub 沒開機器跑（只有 `no_machine::settle` 會回）。要當成過只准走 `local_pass::stand_in`。
     NotStarted(Off),
+    /// 留給 GitHub 跑的關（派工單的 `left`）有幾台沒跑：被跳過、沒出現、一直排隊（只有 `left.rs` 會回）。帶那幾台的名字。
+    /// 要當成過只准走 `local_pass::stand_in`。
+    NotRun(Vec<String>),
     AllSkipped,
     Nothing,
 }

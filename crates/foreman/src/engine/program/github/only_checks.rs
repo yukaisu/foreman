@@ -45,7 +45,7 @@ pub(super) fn answer(
     }
     let local = match usable(ctx, want, None)? {
         Ok(local) => local,
-        Err(why) => return Ok(Answer::Stop(stopped(&marked(None), &why))),
+        Err(why) => return Ok(Answer::Stop(stopped(&marked(None), why.text()))),
     };
     let on_github = marked(Some(RunPlace::Github));
     if local_only && !on_github.is_empty() {

@@ -167,6 +167,68 @@ fn the_small_one_runs_for_every_pr_that_is_ready() {
     assert!(!jobs.contains("needs:"), "{jobs}");
 }
 
+/// `ci.yml` 每一關展開 matrix 之後在 GitHub 上顯示的名字，照檔裡的順序：`rust` 帶 `part: [1, 2]` 是 `rust (1)`、`rust (2)`。
+fn ci_runs(yml: &str) -> Vec<String> {
+    let jobs = top(yml, "jobs");
+    let mut out = Vec::new();
+    let lines: Vec<&str> = jobs.lines().collect();
+    for (i, l) in lines.iter().enumerate() {
+        let Some(job) = l.strip_prefix("  ").and_then(|l| l.strip_suffix(':')) else {
+            continue;
+        };
+        if job.starts_with(' ') {
+            continue;
+        }
+        let body = lines[i + 1..].iter().take_while(|l| l.starts_with("   "));
+        let values = body
+            .skip_while(|l| l.trim() != "matrix:")
+            .nth(1)
+            .and_then(|l| l.split(['[', ']']).nth(1));
+        match values {
+            Some(v) => out.extend(
+                v.split(", ")
+                    .map(|v| format!("{job} ({})", v.trim_matches('\''))),
+            ),
+            None => out.push(job.to_string()),
+        }
+    }
+    out
+}
+
+/// 只查排版和語法時，腳本把測試留給 GitHub 上這幾台（`checks.sh` 的 `GITHUB_RUNS`），foreman 逐台核對都綠才算檢查過。
+/// 那份名單是抄 `ci.yml` 的：多一台、少一台、改名都要紅，不然每件都會等滿 10 分鐘才在這台補跑，或少核對一台。
+#[test]
+fn the_runs_left_to_github_are_exactly_the_small_ones() {
+    let out = Command::new("bash")
+        .arg(repo_file("scripts/checks.sh"))
+        .arg("names")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let listed: Vec<String> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(ToString::to_string)
+        .collect();
+    let want = ci_runs(&workflow("ci.yml"));
+    let extra: Vec<&String> = listed.iter().filter(|n| !want.contains(n)).collect();
+    let missing: Vec<&String> = want.iter().filter(|n| !listed.contains(n)).collect();
+    assert!(
+        extra.is_empty() && missing.is_empty(),
+        "checks.sh 的 GITHUB_RUNS 跟 ci.yml 不一樣：多了 {extra:?}、少了 {missing:?}"
+    );
+    assert_eq!(listed, want, "順序也照 ci.yml 寫");
+    // 展開的寫法本身：看得到分份的每一台。
+    assert!(want.contains(&"rust (4)".to_string()), "{want:?}");
+    assert!(want.contains(&"browser (fake 3/3)".to_string()), "{want:?}");
+    assert_eq!(
+        ci_runs(
+            "on: x\njobs:\n  a:\n    x: 1\n  b:\n    strategy:\n      matrix:\n        n: [1, 'two']\n"
+        ),
+        ["a", "b (1)", "b (two)"]
+    );
+}
+
 /// 4 台後端測試那句條件照原文算：草稿不開；私人的整關不開，`PR_TESTS` 蓋得過；寫錯字、讀不到時寧可多跑。
 #[test]
 fn a_private_repo_leaves_tests_out_unless_told_otherwise() {

@@ -18,7 +18,7 @@
 //! 全部只讀。`gh` 自己回錯（斷線、限流、404）照 `retrying` 重試，不當成哪一種。
 
 use super::wait_ci::{Ci, Flows, Newer, Off, judge, judge_except, name, newer, place, word};
-use super::{Ctx, Step, broken, gh_json};
+use super::{Ctx, Step, broken, gh_json, left};
 use crate::guard::prints::AGAIN;
 use serde_json::Value;
 use std::collections::btree_map::Entry;
@@ -77,14 +77,22 @@ enum Asked {
 
 /// 一輪檢查的結論。這一輪之前就記著「沒開機器」、又判成沒開機器的，忘掉重問一次再算（只重一次）：記住的那筆可能剛被重跑，
 /// 拿它往下走會合進正在重跑的一版（`tests/github_local_pass.rs` 留言後變成重跑中那支）。回別種結論的照舊用記住的，不多問。
-pub(super) fn settle(ctx: &Ctx, rows: &[Value], at: &str, known: &mut Known) -> Result<Ci, Step> {
+/// 最後核對留給 GitHub 的那幾關（`left.rs`）；`since` 是這一版從哪一刻開始等，給 0 是不用等。
+pub(super) fn settle(
+    ctx: &Ctx,
+    rows: &[Value],
+    at: &str,
+    since: i64,
+    known: &mut Known,
+) -> Result<Ci, Step> {
     let had = known.has_off(at);
-    let ci = settle_once(ctx, rows, at, known)?;
+    let mut ci = settle_once(ctx, rows, at, known)?;
     if had && matches!(ci, Ci::NotStarted(_)) {
         known.forget_off(at);
-        return settle_once(ctx, rows, at, known);
+        ci = settle_once(ctx, rows, at, known)?;
     }
-    Ok(ci)
+    // 留給 GitHub 的那幾關要真的綠；拿掉這行，tests/github_left.rs 會紅。
+    Ok(left::check(ctx, rows, since, ci))
 }
 
 /// `judge` 沒判紅就原樣交回，不多問 GitHub；判紅才逐關問，把沒開機器的拿掉再判一次。

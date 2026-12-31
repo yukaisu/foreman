@@ -153,6 +153,8 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
     // 這次執行第一次看到 PR 現在那一版一個檢查都沒有的時刻：「多久沒出現檢查」從這裡算
     // （自己併的那個提交可能早就做好、推送被拖延，不用提交時間）。
     let mut first_seen: Option<(String, i64)> = None;
+    // 這次執行第一次看到 PR 現在那一版的時刻：留給 GitHub 的那幾關沒出現、一直排隊，從這裡算多久（`left.rs`）。
+    let mut met: Option<(String, i64)> = None;
     // PR 裡不是控制程式推的提交（`others.rs`）：從資料檔記的那份開始，每輪接著累積。
     let mut known = pr.others.clone().unwrap_or_default();
     // 這次執行已經查過、沒有金鑰的提交：編號對應的內容不會變，等 CI 時每 15 秒一輪不必重查。重試、被砍重來是新的執行，會重查。
@@ -334,12 +336,23 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let ci = match settle(&ctx, &checks, &at, &mut asked) {
+        let met_at = match &met {
+            Some((h, t)) if *h == at => *t,
+            _ => met.insert((at.clone(), now_ms())).1,
+        };
+        // 等檢查那格已經等過這一版、是靠這台電腦判的：不再等。剛併主分支推出的新版照等，它的檢查要重新排隊。
+        let wait_from = if ctx.gh_order.local_only && at == pr.head {
+            0
+        } else {
+            met_at
+        };
+        let ci = match settle(&ctx, &checks, &at, wait_from, &mut asked) {
             Ok(ci) => ci,
             Err(step) => return Ok(step),
         };
         let ci = match ci {
             Ci::NotStarted(off) => Err(Gap::NotStarted(off)),
+            Ci::NotRun(names) => Err(Gap::NotRun(names)),
             Ci::Nothing => {
                 let since = match &first_seen {
                     Some((h, t)) if *h == at => *t,
@@ -399,7 +412,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
             Ci::Green => {}
             Ci::Running => return Ok(Step::Wait),
             // 上面換掉了，走不到；真的走到就停下，不當成過。
-            Ci::NotStarted(_) | Ci::Nothing => {
+            Ci::NotStarted(_) | Ci::NotRun(_) | Ci::Nothing => {
                 return Ok(Step::done(broken(format!(
                     "PR #{} {which}（{}）在 GitHub 上沒有檢查結果，不算過；到 PR 頁看過再按重試",
                     pr.number,
@@ -592,6 +605,9 @@ impl Rerun<'_> {
                     "請 GitHub 跑：處理好付款，在 PR 頁的 Checks 按 Re-run jobs，看到檢查開始跑了再按〔放行重跑〕。"
                 }
                 Gap::NoChecks => "看過就自己在 GitHub 上合併，再按〔放行重跑〕。",
+                Gap::NotRun(_) => {
+                    "請 GitHub 跑：在 PR 頁的 Checks 看沒跑的那幾台，按 Re-run jobs，看到開始跑了再按〔放行重跑〕。"
+                }
             };
             return Ok(self.stop(&format!(
                 "這一版是別人推的，跟控制程式那份不一樣，這台電腦不跑它。{way}"
@@ -637,6 +653,7 @@ impl Rerun<'_> {
                             script_changed: false,
                             re_registered: false,
                             at: now_ms(),
+                            left: Vec::new(),
                         });
                         mark("merge:rerun")?;
                         return Ok(Step::Wait);
@@ -704,7 +721,7 @@ impl Rerun<'_> {
     fn say(&self, why: &str) -> String {
         let cause = match self.gap {
             Gap::NotStarted(_) => "GitHub 沒有開機器檢查",
-            Gap::NoChecks => self.gap.cause(),
+            Gap::NoChecks | Gap::NotRun(_) => self.gap.cause(),
         };
         format!(
             "PR #{} 沒有合併：{cause}，{}（{}）改在這台電腦檢查。\n{why}",

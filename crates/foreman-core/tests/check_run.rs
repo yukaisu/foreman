@@ -20,6 +20,7 @@ fn report(total: u32, red: &[&str], skipped: &[&str]) -> CheckReport {
         total,
         red: names(red),
         skipped: names(skipped),
+        left: Vec::new(),
     }
 }
 
