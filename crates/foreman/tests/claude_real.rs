@@ -2108,6 +2108,7 @@ fn checkup_exam() {
         }
         row
     };
+    const UNDONE: &str = "這一題沒考完，原因看上面印的";
     // 同時最多 4 題。
     let next = std::sync::atomic::AtomicUsize::new(0);
     let done = std::sync::Mutex::new(Vec::new());
@@ -2120,7 +2121,7 @@ fn checkup_exam() {
                     let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| one(q)))
                         .unwrap_or_else(|_| {
                             json!({"job": q["job"], "run": q["run"], "verdict": null, "cause_ok": null,
-                                "overclaim": null, "not_found": "這一題沒考完，原因看上面印的"})
+                                "overclaim": null, "not_found": UNDONE})
                         });
                     done.lock().unwrap().push(row);
                 }
@@ -2128,7 +2129,7 @@ fn checkup_exam() {
         }
     });
     let mut answers = done.into_inner().unwrap();
-    assert_eq!(answers.len(), all.len(), "有幾題沒考完");
+    assert_eq!(answers.len(), all.len());
     let place = |r: &serde_json::Value| {
         all.iter()
             .position(|q| q["job"] == r["job"] && q["run"] == r["run"])
@@ -2142,4 +2143,10 @@ fn checkup_exam() {
         json!({"prompt_sha256": sha, "by": "程式準備紀錄，經過工人叫 opus", "answers": answers});
     std::fs::write(paper(round), serde_json::to_string_pretty(&out).unwrap()).unwrap();
     println!("考卷：{}", paper(round).display());
+    // 考卷先寫好才紅：考好的留著，沒考完的不能看起來像考完了。
+    let undone: Vec<String> = (answers.iter())
+        .filter(|a| a["not_found"] == UNDONE)
+        .map(|a| format!("j{}-r{}", a["job"], a["run"]))
+        .collect();
+    assert!(undone.is_empty(), "這幾題沒考完：{undone:?}");
 }
