@@ -1289,8 +1289,10 @@ fn watcher(
             std::env::var_os("HOME"),
         );
         config.queue = Some(queue_look(checks_lock.clone()));
+        // 假 AI 不排（README〈同時做幾件〉）：起工人前那道關卡不看鎖，格子裡也不握。
+        config.checks_lock = checks_lock;
     }
-    config.checks_lock = checks_lock;
+
     config.worker_env = unit_env(&config.ai_env, std::env::var_os("PATH"));
     config.gate = gate.clone();
     let reader = Reader::open(db).map_err(|e| e.to_string())?;

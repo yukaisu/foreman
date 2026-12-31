@@ -15,9 +15,9 @@
 //! 刻意不處理：檢查腳本自己悄悄少跑一塊、又沒列進跳過的，這裡看不出來（結果印總數讓人對）；
 //! 分不出「連不上網」與「套件壞了」，兩種都算沒過，連上後重查。
 
-use super::message::{ProgramOrder, ProgramOutcome};
+use super::message::{OrderWorkspace, ProgramOrder, ProgramOutcome};
 use super::pen::Stuck;
-use super::run_checks::{Runner, moved, on_main, one_round, put_script, take_turn};
+use super::run_checks::{Runner, Script, moved, on_main, one_round, put_script, take_turn};
 use super::workspace::open::{checkout_main, fetch_main};
 use super::workspace::{broken, need};
 use super::{BackgroundDone, Mark};
@@ -111,39 +111,7 @@ pub fn probe(order: &ProgramOrder, limit: Duration, mark: Mark) -> Result<Backgr
                 .unchecked
                 .push("套件與測試（沒有檢查腳本可跑）".to_string());
         }
-        Ok(script) => 'ran: {
-            // 跟真的跑檢查一樣排本機檢查的位置；排到這一段的時限還沒輪到就不跑，說原因。
-            let Ok(turn) = take_turn(order, control, "查專案", Some(Instant::now() + limit))
-            else {
-                queue_late(&mut found, limit);
-                break 'ran;
-            };
-            let before = GitSettings::of(control)?;
-            let placed = put_script(control, dir, &script, mark)?;
-            let tested = head(control)?;
-            // 先開關住腳本的那一組：開不出時腳本還沒跑，排除原因後可以直接再試。
-            let mut runner = Runner::new(order, &placed, control, dir)?;
-            runner.queue = turn.held().cloned();
-            std::fs::write(git.join(PROBED), "")
-                .map_err(|e| format!("寫不進 {}：{e}", git.join(PROBED).display()))?;
-            mark("probe:marked")?;
-            let ran = run_all(&mut runner, control, p, limit, &mut found, mark);
-            // 不管跑成什麼樣都先收光：之後的核對與比對才作數。
-            runner.shut()?;
-            ran?;
-            if let Some(why) = moved(control, &tested)? {
-                (found.missing).push(format!(
-                    "裝套件或跑測試會改到進了版控的檔，真的工作跑到這裡也會停：{why}"
-                ));
-            }
-            let changed = before.changed(&GitSettings::of(control)?);
-            if !changed.is_empty() {
-                found.missing.push(format!(
-                    "裝套件或跑測試會改 git 的設定，真的工作跑到這裡也會停：{}。多半是裝套件的工具順手改的，在檢查腳本裡把那一步關掉",
-                    changed.join("、")
-                ));
-            }
-        }
+        Ok(script) => run_script(order, ws, dir, &script, limit, &mut found, mark)?,
     }
     mark("probe:done")?;
     Ok(BackgroundDone {
@@ -159,6 +127,53 @@ pub fn probe(order: &ProgramOrder, limit: Duration, mark: Mark) -> Result<Backgr
     })
 }
 
+/// 有檢查腳本時：排本機檢查的位置、擺好腳本、跑三段（`run_all`）、收光、看有沒有改到進版控的檔與 git 設定。查到的寫進 `found`。
+fn run_script(
+    order: &ProgramOrder,
+    ws: &OrderWorkspace,
+    dir: &Path,
+    script: &Script,
+    limit: Duration,
+    found: &mut Found,
+    mark: Mark,
+) -> Result<(), String> {
+    let (control, p) = (&ws.control, &ws.project);
+    let git = git_dir(control);
+    // 跟真的跑檢查一樣排本機檢查的位置；排到這一段的時限還沒輪到就不跑，說原因。
+    // 排隊的時間算進第一段的時限：這一格的總時限（tables/project-check.toml）才裝得下。
+    let first_until = Instant::now() + limit;
+    let Ok(turn) = take_turn(order, control, "查專案", Some(first_until)) else {
+        queue_late(found, limit);
+        return Ok(());
+    };
+    let before = GitSettings::of(control)?;
+    let placed = put_script(control, dir, script, mark)?;
+    let tested = head(control)?;
+    // 先開關住腳本的那一組：開不出時腳本還沒跑，排除原因後可以直接再試。
+    let mut runner = Runner::new(order, &placed, control, dir)?;
+    runner.queue = turn.held().cloned();
+    std::fs::write(git.join(PROBED), "")
+        .map_err(|e| format!("寫不進 {}：{e}", git.join(PROBED).display()))?;
+    mark("probe:marked")?;
+    let ran = run_all(&mut runner, control, p, (limit, first_until), found, mark);
+    // 不管跑成什麼樣都先收光：之後的核對與比對才作數。
+    runner.shut()?;
+    ran?;
+    if let Some(why) = moved(control, &tested)? {
+        (found.missing).push(format!(
+            "裝套件或跑測試會改到進了版控的檔，真的工作跑到這裡也會停：{why}"
+        ));
+    }
+    let changed = before.changed(&GitSettings::of(control)?);
+    if !changed.is_empty() {
+        found.missing.push(format!(
+            "裝套件或跑測試會改 git 的設定，真的工作跑到這裡也會停：{}。多半是裝套件的工具順手改的，在檢查腳本裡把那一步關掉",
+            changed.join("、")
+        ));
+    }
+    Ok(())
+}
+
 /// 三段，查到的寫進 `found`：全部跑一次；登記兩種以上時每一種各跑一次（說得出是哪一種）；最後照真的跑檢查的走法走一趟
 /// ——登記的合成一次跑、接著在同一份裡全部跑，兩次合起來不能超過 `limit`。時間只認走這一趟量到的，不拿前面的加加減減去估：
 /// 套件誰裝、裝幾次每個專案不同，估的會把跑得完的擋下。只改到其中幾種的時間不會比合起來久。
@@ -168,7 +183,7 @@ fn run_all(
     runner: &mut Runner,
     control: &Path,
     p: &Project,
-    limit: Duration,
+    (limit, first_until): (Duration, Instant),
     found: &mut Found,
     mark: Mark,
 ) -> Result<(), String> {
@@ -197,7 +212,8 @@ fn run_all(
         )
     };
 
-    let (got, late) = go(runner, &[], began + limit)?;
+    // 第一段的時限從排隊之前算（`first_until`），排隊等的時間也算在裡面。
+    let (got, late) = go(runner, &[], first_until)?;
     if let Some(why) = full_problem(&[], &got, late, "測試", limit) {
         found.missing.push(why);
         found.unchecked.extend(left(0, "全部跑一次還沒過"));

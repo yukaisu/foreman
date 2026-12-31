@@ -33,9 +33,11 @@ pub const LOCK_ENV: &str = "FOREMAN_CHECKS_LOCK";
 pub const IDLE_AFTER: Millis = 600_000;
 /// 握著的那支往下整串，在 `IDLE_AFTER` 這段時間裡用不到這麼多處理器就算沒在跑。
 pub const IDLE_CPU: Duration = Duration::from_secs(10);
-/// 首頁那邊多久掃一次 `/proc`（每輪只做 `try_free`）。
+/// 首頁那邊多久掃一次 `/proc`（每輪只做 `try_free`）。判卡住要 10 分鐘的紀錄，一分鐘一筆就夠；掃一次要讀全部程序，
+/// 不能每輪（約一秒）掃。首頁「可能卡住」常常晚出現好幾分鐘時縮短。
 pub const LOOK_EVERY: Millis = 60_000;
-/// `hold` 拿不到時多久再試一次。
+/// `hold` 拿不到時多久再試一次：搶鎖的快慢與一直開檔的負擔之間取的數。合併那格常常排到截止時間才拿到時縮短
+/// （編輯器那邊是擋住在等、放開就醒，這邊每 2 秒才看一次，比較搶不到）。
 const HOLD_RETRY: Duration = Duration::from_secs(2);
 /// `/proc/<pid>/stat` 的時間單位：Linux 給程式看的一律是每秒 100（USER_HZ），跟核心設定無關。
 const TICKS_PER_SEC: u64 = 100;

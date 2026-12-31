@@ -33,7 +33,10 @@ QUEUE_LOCK=$(realpath -m "${FOREMAN_CHECKS_LOCK:-/tmp/foreman-checks.lock}")
 QUEUE_TEST_LOCK=$(realpath -m "${FOREMAN_TEST_LOCK:-/tmp/foreman-full-test.lock}")
 QUEUE_IDLE_SEC=${FOREMAN_QUEUE_IDLE_SEC:-600}
 QUEUE_IDLE_CPU=${FOREMAN_QUEUE_IDLE_CPU:-10}
+# 每分鐘印一次：夠看出有沒有在動，排一小時也只印 60 行。嫌吵再拉長。
 QUEUE_TICK=${FOREMAN_QUEUE_TICK:-60}
+# 排滿 4 小時還沒輪到就停（結束碼 75）：4 小時與 75 沿用 2026-12-31 定的手動包法（flock -E 75 -w 14400）。
+# 最慢的一次完整小檢查約 40 分鐘，4 小時是前面排了好幾條還等得到；常常排滿才輪到時先查為什麼一直有人握著。
 QUEUE_MAX_WAIT=${FOREMAN_QUEUE_MAX_WAIT:-14400}
 QUEUE_FD=""     # 自己拿的鎖檔代號
 QUEUE_IN=""     # 1：排到了（自己拿的，或外面已經握著）
@@ -67,7 +70,10 @@ queue_field() { sed -n "s/^$1=//p" "$QUEUE_LOCK.who" 2> /dev/null | head -n 1; }
 
 # 寫整份狀態檔：先寫暫存檔再換上去，讀的人不會讀到寫一半的。寫不成不算錯，排隊的人只是少看到幾個字。
 queue_write() {
-  local tmp
+  local tmp v vals=()
+  # 一欄一行：值裡的換行換成空白（跟 checks_queue.rs 的 write_state 一樣），不然會多出一欄。
+  for v in "$@"; do vals+=("${v//$'\n'/ }"); done
+  set -- "${vals[@]}"
   tmp=$(mktemp "$QUEUE_LOCK.who.XXXXXX" 2> /dev/null) || return 0
   if printf 'pid=%s\ndir=%s\nwhat=%s\nsince=%s\nstep=%s\nstep_since=%s\n' "$@" > "$tmp"; then
     mv -f "$tmp" "$QUEUE_LOCK.who" 2> /dev/null || rm -f "$tmp"
@@ -92,7 +98,7 @@ queue_holder() {
       echo "$pid"
       return
     fi
-  done < <(find /proc/[0-9]*/fd -maxdepth 1 -lname "$QUEUE_LOCK" 2> /dev/null)
+  done < <(find /proc/[0-9]*/fd -maxdepth 1 -lname "$(printf '%s' "$QUEUE_LOCK" | sed 's/[][*?\\]/\\&/g')" 2> /dev/null)
 }
 
 # 一行說明握著的那支：狀態檔對得上就寫它是什麼、在哪、幾點開始、在哪一步；對不上只寫程序編號與資料夾。
