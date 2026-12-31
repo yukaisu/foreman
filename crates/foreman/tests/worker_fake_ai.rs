@@ -687,6 +687,10 @@ fn turns_take_the_next_part_each_time_and_stay_on_the_last() {
     let many = format!("fake: turns {}", cwd.join("many.turns").display());
     std::fs::write(cwd.join("many.turns.n"), "4\n").unwrap();
     let got: Vec<String> = std::thread::scope(|s| {
+        #[expect(
+            clippy::needless_collect,
+            reason = "先全部開起來再一起等；拿掉 collect 會變成一條做完才開下一條"
+        )]
         let hands: Vec<_> = (0..8)
             .map(|_| s.spawn(|| said(&play(&cwd, &[], &many).1)))
             .collect();

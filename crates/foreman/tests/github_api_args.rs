@@ -3,7 +3,7 @@
 //!
 //! 邊界：這支測試程式自己的 `PATH` 前面多一支假 `gh`（把收到的參數一行一個記下來），所以單獨一個檔、只有一支測試，
 //! 不跟別的測試共用行程的環境。保護不到：真的 GitHub 收不收這個路徑。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 mod workspace_common;
 

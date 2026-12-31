@@ -488,6 +488,15 @@ impl Reader {
         Ok(out)
     }
 
+    /// 每個訂閱帳號（`Snap::accounts`）：只要這一樣的從這裡拿。
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "`one_read` 要收得下任何一次讀取的快照，照建議寫 `Snap::accounts` 只認得其中一次，編不過"
+    )]
+    pub fn accounts(&self) -> Result<Vec<super::snap::AccountRow>, StoreError> {
+        self.one_read(|s| s.accounts())
+    }
+
     /// 網頁能顯示的整份文字：這幾件工作每種最後一份，照種類排。能不能給人看只在這一句的 `WHERE` 濾（沒查過黑話、
     /// 沒過的不給），先濾再取執行編號最大的；倒過來的話，不能看的新版會讓能看的舊版一起消失。
     pub fn texts_shown(&self, ids: &[JobId]) -> Result<BTreeMap<JobId, Vec<TextRow>>, StoreError> {
@@ -740,6 +749,16 @@ impl Reader {
     /// 登記的專案；沒登記回 `None`。
     pub fn project(&self, name: &str) -> Result<Option<Project>, StoreError> {
         project_in(&self.conn, name)
+    }
+
+    /// 這件工作掛在哪條登記過的主線，連它的舊看板代號；沒寫、寫的不在名單上是 `None`。
+    pub fn mainline_of(&self, job: JobId) -> Result<Option<super::Mainline>, StoreError> {
+        super::apply::mainline::of_job(&self.conn, job)
+    }
+
+    /// 全部登記過的主線，與主線空白、寫的不是現在名字的工作。
+    pub fn mainlines(&self) -> Result<(Vec<super::MainlineRow>, Vec<super::OffLine>), StoreError> {
+        super::apply::mainline::list(&self.conn)
     }
 
     /// 全部登記的專案，照名字排。
@@ -1667,6 +1686,8 @@ impl Reader {
             let note: Option<String> = r.get(16)?;
             let looked: bool = r.get(19)?;
             let state: String = r.get(10)?;
+            let alone = note.as_deref().filter(|_| go == Some(false));
+            let (not_alone, not_made) = alone.map(leftovers::split_note).unzip();
             Ok(super::LeftoverRow {
                 queue: None,
                 other_project: r.get(26)?,
@@ -1690,7 +1711,8 @@ impl Reader {
                 how: r.get(13)?,
                 said: r.get(14)?,
                 actor: r.get(15)?,
-                not_alone: note.clone().filter(|_| go == Some(false)),
+                not_alone: not_alone.map(str::to_string),
+                not_made: not_made.flatten().map(str::to_string),
                 note,
                 looked,
             })
@@ -1712,10 +1734,14 @@ impl Reader {
         Ok(leftovers::first_ai(table) == Some(step) && leftovers::opened_alone(&self.conn, job)?)
     }
 
-    /// 這件是程式從剩下的事開的、AI 看過說不該自己做：回原因。
-    pub fn not_alone(&self, job: JobId) -> Result<Option<String>, StoreError> {
+    /// 這件是程式從剩下的事開的、AI 看過說不該自己做：回原因，與程式接在後面的一句（`not_made`）。
+    pub fn not_alone(&self, job: JobId) -> Result<Option<(String, Option<String>)>, StoreError> {
         let sql = "SELECT note FROM leftovers WHERE became_job = ?1 AND state = 'job' AND go = 0";
-        Ok(self.conn.query_row(sql, [job], |r| r.get(0)).optional()?)
+        let note: Option<String> = self.conn.query_row(sql, [job], |r| r.get(0)).optional()?;
+        Ok(note.map(|note| {
+            let (why, not_made) = leftovers::split_note(&note);
+            (why.to_string(), not_made.map(str::to_string))
+        }))
     }
 
     /// 因為這件在做而劃掉、現在還劃著的：（件號, 內容, 哪件工作剩下的）。這件放棄了才印。
@@ -2152,6 +2178,10 @@ impl Reader {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "資料檔的一列逐欄讀成一件工作，每一欄讀不出來都要說是哪一件"
+    )]
     fn readable(&self, raw: &RawRow) -> Result<Readable, StoreError> {
         let id = raw.id;
         let bad = |detail: String| StoreError::BadState { job: id, detail };
@@ -2431,6 +2461,32 @@ fn is_ai(read: &Readable, step: usize) -> Option<bool> {
         Body::Program { .. } => Some(false),
         Body::Gate { .. } | Body::Children { .. } => None,
     }
+}
+
+impl Read {
+    pub fn id(&self) -> JobId {
+        match self {
+            Read::Ok(r) => r.row.id,
+            Read::Unreadable(u) => u.id,
+        }
+    }
+}
+
+/// 這幾件提到的別件工作（誰開的、併進哪件、在等哪幾件）：它們的標題要另外查。
+pub fn mentioned(reads: &[Read]) -> Vec<JobId> {
+    let mut ids = Vec::new();
+    for read in reads {
+        match read {
+            Read::Ok(r) => {
+                ids.extend(r.row.parent.map(|(id, _)| id));
+                ids.extend(r.row.merged_into);
+                ids.extend(r.row.came_from);
+                ids.extend(&r.row.waits);
+            }
+            Read::Unreadable(u) => ids.extend([u.parent_job, u.merged_into].into_iter().flatten()),
+        }
+    }
+    ids
 }
 
 /// 讀得出來的一件，AI 現在在不在（規則見 `ai_now`）。`open` 是它還沒結束的那次執行；

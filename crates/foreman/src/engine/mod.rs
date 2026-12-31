@@ -379,6 +379,10 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
 
     /// 一輪巡查。時間由叫它的一方傳（測試傳固定的）。只有寫入的執行緒停了（`Closed`，或列完清單後
     /// 等磁碟出錯）回 `Err`。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "巡查一輪的每一步照順序排在這裡，先後是刻意的，拆開就看不出來"
+    )]
     pub fn tick(&mut self, now: Millis) -> Result<Report, StoreError> {
         let began = Instant::now();
         let wrote = self.store.spent();
@@ -921,6 +925,10 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
     }
 
     /// 處理一筆，回它的去向。外層的 `Err` 只有讀資料檔本身出錯（下一輪再來）與 `Closed`。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "領一筆要做的事：先核對還該不該做，再依格子的種類交給誰，每個出口都回去向"
+    )]
     fn claim(&mut self, now: Millis, row: &EffectRow) -> Result<Outcome, StoreError> {
         let effect = match &row.effect {
             Ok(e) => e,
@@ -1136,10 +1144,11 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             // 已在開的那筆寫入裡標過做完，外層再標一次無害。
             Ok(Opened::Opened(_) | Opened::Already) => Outcome::Done,
             Ok(Opened::NotNow) => Outcome::NotYet,
-            // 子工作那一邊不對（給的資料、表連走時對不上、會跳過核准計畫）：重送結果不會變，大工作停下等你。
+            // 子工作那一邊不對（給的資料、表連走時對不上、認不出主線、會跳過核准計畫）：重送結果不會變，大工作停下等你。
             Err(
                 e @ (StoreError::BadGiven(_)
                 | StoreError::BadSnapshot(_)
+                | StoreError::NoMainline { .. }
                 | StoreError::NoRiskWhy { .. }),
             ) => {
                 let reason = format!("子工作開不成：{e}");
@@ -1211,7 +1220,7 @@ impl<S: Store, H: Hand, O: Outside> Engine<S, H, O> {
             FileError::Unreadable(why) => format!("的表 {name} 讀不了：{why}"),
         })?;
         snapshot::freeze(&text, &read).map_err(|problems| {
-            let all: Vec<String> = problems.iter().map(|p| p.to_string()).collect();
+            let all: Vec<String> = problems.iter().map(ToString::to_string).collect();
             format!("的表 {name} 有錯：{}", all.join("；"))
         })
     }

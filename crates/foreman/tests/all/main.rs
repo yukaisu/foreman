@@ -13,6 +13,8 @@
 //! 例：`--test all worker_kill:: -- --skip run_and_worker_kill::`。
 // 每個測試檔各自載入共用模組（`mod store_common;`），獨立一支與併進來兩種都能編，所以同一個檔會載入很多次。
 #![allow(clippy::duplicate_mod)]
+// 測試函式不限 100 行：多半是一長串步驟，拆開更難讀。寫在這裡，下面每個檔都算。
+#![allow(clippy::too_many_lines)]
 
 #[path = "../access_watch.rs"]
 mod access_watch;
@@ -156,6 +158,8 @@ mod github_no_machine;
 mod github_only_checks;
 #[path = "../github_others.rs"]
 mod github_others;
+#[path = "../github_random.rs"]
+mod github_random;
 #[path = "../github_red_log.rs"]
 mod github_red_log;
 #[path = "../github_refused.rs"]
@@ -246,6 +250,10 @@ mod load;
 mod local_repo;
 #[path = "../local_update.rs"]
 mod local_update;
+#[path = "../mainline.rs"]
+mod mainline;
+#[path = "../mainline_ways.rs"]
+mod mainline_ways;
 #[path = "../merge_facts.rs"]
 mod merge_facts;
 #[path = "../merge_message.rs"]

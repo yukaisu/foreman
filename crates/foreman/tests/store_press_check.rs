@@ -153,10 +153,7 @@ fn accepting_an_older_mockup_is_stale() {
         "mockups",
         json!({"job_id": id, "n": 2, "run": 1, "images": "[]", "sha": "1".repeat(64), "at": 1}),
     );
-    let old = Check::Mockup {
-        n: 1,
-        sha: sha.clone(),
-    };
+    let old = Check::Mockup { n: 1, sha };
     assert!(is_stale(&approve(&w, id, old)), "第 1 版要擋");
     assert_eq!(version(&w, id), before);
     let same_n = Check::Mockup {

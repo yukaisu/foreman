@@ -191,6 +191,10 @@ pub(super) fn work_branch(control: &Path) -> Result<Option<String>, String> {
 pub const REF_SQUASH_FROM: &str = "refs/foreman/squash-from";
 
 /// 還沒推的自己的提交壓成一顆（見檔頭）；回壓完（或不用壓）的 HEAD。`there` 是遠端同名分支那顆（控制程式那份有的才給），`repo` 是使用者的 repo。
+#[expect(
+    clippy::too_many_lines,
+    reason = "先分出哪些提交能壓、哪些不能動，再壓成一顆；兩段看的是同一份清單"
+)]
 pub fn squash_unpushed(
     control: &Path,
     repo: &Path,

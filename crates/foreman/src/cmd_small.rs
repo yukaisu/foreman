@@ -2,7 +2,7 @@
 //! `foreman small drop <清單的號> --why <為什麼不用做>`：從清單拿掉一件。在一批裡的不收。
 //! 清單的規則在 `store/chores.rs`；這裡只讀參數、印字。
 
-use crate::cmd_job::text::plain;
+use crate::cmd_job::text::{plain, with_fix};
 use crate::cmd_job::{self, Ctx, open_reader};
 use crate::cmd_table::say;
 use crate::exit;
@@ -104,7 +104,7 @@ fn list(ctx: &Ctx) -> u8 {
             project = &c.project;
             say(&plain(project));
         }
-        let (what, status) = (plain(&c.what), plain(&c.status));
+        let (what, status) = (plain(&c.what), with_fix(ctx, &c.project, &c.status));
         say(&format!("  {} {what}　{}　{status}", c.id, c.from));
     }
     exit::OK

@@ -535,6 +535,7 @@ fn a_bad_form_twice_stops_with_the_field() {
         reason,
         "AI 交的結果讀不懂，請它重交過一次還是不行：\n- deleted_tests 第 1 筆的 test 是空的"
     );
+    assert!(f.unreadable, "沒記下交的結果讀不懂：{f:?}");
     assert_eq!(f.again.len(), 1);
     assert!(f.files_said.is_none(), "讀不懂的不能看起來像交好了：{f:?}");
     let rounds = std::fs::read_to_string(c.work.join("n.txt")).unwrap();
@@ -558,6 +559,7 @@ fn a_bad_form_is_not_handed_in_again_when_changes_cannot_be_collected() {
         "{reason}"
     );
     assert!(reason.contains("改動也取不回來"), "{reason}");
+    assert!(!f.unreadable, "改動也取不回來的不算只是讀不懂：{f:?}");
     assert_eq!(prompt(&dir, 2), "", "又叫了一次 AI");
     assert!(f.again.is_empty() && f.files_said.is_none(), "{f:?}");
 }
@@ -795,7 +797,7 @@ fn no_session_cannot_fix() {
             act("echo a > a.txt", &passed_with("[]"))
         )),
     );
-    o.ai.cwd = Some(c.work.clone());
+    o.ai.cwd = Some(c.work);
     o.collect = CollectKind::Copy;
     o.check_files = true;
     write_order(&dir, &o).unwrap();
@@ -882,7 +884,7 @@ fn fake_ai_files() {
         &format!("fake: sh echo a > a.txt\nfake: files {{\"did\":\"寫 a\",\"files\":{LIST_A}}}"),
         fake_ai(),
     );
-    o.ai.cwd = Some(c.work.clone());
+    o.ai.cwd = Some(c.work);
     o.collect = CollectKind::Copy;
     o.check_files = true;
     write_order(&dir, &o).unwrap();
@@ -895,7 +897,7 @@ fn fake_ai_files() {
     let dir = c.runs.join("j7-r2");
     std::fs::create_dir_all(&dir).unwrap();
     o.prompt = "fake: sh echo a > a.txt\nfake: files {\"did\":\"沒寫\",\"files\":[]}".to_string();
-    o.ai.cwd = Some(c.work.clone());
+    o.ai.cwd = Some(c.work);
     write_order(&dir, &o).unwrap();
     run_worker(&dir);
     let Outcome::Broken { reason } = finish(&dir).outcome else {

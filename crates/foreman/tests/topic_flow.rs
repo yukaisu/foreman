@@ -143,7 +143,7 @@ fn a_discussion_goes_back_and_forth_and_ends_with_a_conclusion() {
     let talks = std::fs::read_to_string(rig.runs.join(format!("j{job}-talks.json"))).unwrap();
     let talks: Value = serde_json::from_str(&talks).unwrap();
     assert_eq!(
-        talks["talks"].as_object().map(|t| t.len()),
+        talks["talks"].as_object().map(serde_json::Map::len),
         Some(1),
         "{talks}"
     );

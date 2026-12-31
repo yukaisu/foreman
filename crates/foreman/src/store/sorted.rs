@@ -192,6 +192,7 @@ pub struct Old<'a> {
     pub said_at: Millis,
 }
 
+#[expect(clippy::too_many_lines, reason = "一次分類要在同一個交易裡查完再寫完")]
 pub(super) fn write_sorted(
     conn: &mut Connection,
     now: Millis,

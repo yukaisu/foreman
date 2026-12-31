@@ -183,7 +183,7 @@ fn a_row_that_breaks_a_rule_is_named() {
         ),
         (
             vec![
-                talk.clone(),
+                talk,
                 json!({"words": [4], "kind": "known", "change_row": 1}),
             ],
             "只能填定了",

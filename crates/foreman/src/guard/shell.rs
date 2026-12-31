@@ -232,7 +232,7 @@ fn twins(all: &[brush_parser::Token]) -> usize {
     }
     let all: Vec<&str> = all
         .iter()
-        .map(|t| t.to_str())
+        .map(brush_parser::Token::to_str)
         .filter(|t| *t != "\n")
         .collect();
     let twin = |open: &[Open]| open.iter().any(|o| matches!(o, Open::Twin));
@@ -863,7 +863,7 @@ fn search(words: &[Word], name: &str, guess: bool) -> Vec<(Vec<Word>, bool)> {
         out: Vec::new(),
     };
     f.at(0, true);
-    let Some(first) = words.first().map(|w| w.base()) else {
+    let Some(first) = words.first().map(Word::base) else {
         return f.out;
     };
     let asks = words.get(1).is_some_and(|w| w.is("-v") || w.is("-V"));
@@ -2204,6 +2204,10 @@ impl Reader {
     }
 
     /// `cd`、`export`、`read` 這類改到後面的內建指令。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "shell 內建的每個指令改到什麼各一段，都記在同一份狀態上"
+    )]
     fn built_in(&mut self, words: &[Word]) -> Done {
         self.walked |= !named(words, "popd").is_empty();
         let leaves = ["popd", "break", "continue"];
@@ -2769,6 +2773,10 @@ impl Reader {
         Ok(Word::from_parts(parts))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "`${…}` 的每一種寫法各展開成什麼，一種一段"
+    )]
     fn parameter(&mut self, e: &ParameterExpr, quoted: bool) -> Done<Alts<Bit>> {
         use ParameterExpr as E;
         let unknown = || values(vec![Word::unknown()], quoted);
@@ -3376,6 +3384,10 @@ fn shell_args(args: &[Word]) -> ShellArgs {
 }
 
 /// 除了 `bash` 那幾個，帶著一段指令字串的程式：外殼名、那段、確不確定。
+#[expect(
+    clippy::too_many_lines,
+    reason = "帶著一段指令字串的程式，每一支怎麼找出那段字各寫一小段"
+)]
 fn carried(words: &[Word]) -> Vec<(&'static str, Word, bool)> {
     let mut out = Vec::new();
     let mut add = |name, list: &[Word], sure| {

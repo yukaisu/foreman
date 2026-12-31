@@ -8,7 +8,7 @@
 //! 格式 2 的表另有一份假表，六種關卡標的字（`ask`）與一格沒標的各停一次，比分到的類別與等不等你按開始。
 //! 保護不到：讀資料檔、從何時開始等你、經資料檔真的送出收不收（`crates/foreman/tests/store_read_each.rs`）；
 //! 回的類別跟畫面格式說明對不對得上（`crates/foreman/tests/needs_you_format.rs`）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::criteria::Locked;
 use foreman_core::criteria::Report;
@@ -652,7 +652,12 @@ fn format_2_gates_split_by_what_they_ask() {
             you,
             "「{id}」分錯"
         );
-        assert_eq!(got.as_ref().and_then(|n| n.other()), other, "「{id}」");
+        assert_eq!(
+            got.as_ref()
+                .and_then(foreman_core::needs_you::YouNeed::other),
+            other,
+            "「{id}」"
+        );
         if let Some(n) = &got {
             assert_eq!(
                 n.can,

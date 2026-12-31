@@ -132,7 +132,7 @@ fn without_hand_the_ai_effect_stays() {
     let h = writer.handle();
     h.open_job(started(AI1, "AI")).unwrap();
     let mut e = Engine::new(
-        h.clone(),
+        h,
         Reader::open(&db).unwrap(),
         NoHand,
         AppendLog::new(log_path(&db)),

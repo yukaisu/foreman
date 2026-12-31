@@ -7,7 +7,7 @@
 //! 真的讀檔、連結指到外面（`read_under`，同樣在 `cli_table.rs`）；
 //! `to_json` 遇到小數、日期的那條錯誤路徑（那些值過不了查表，走不到）；
 //! 凍結時自己排序鍵的那幾行（現在的設定下兩個套件本來就照鍵排，拿掉不會紅，防的是之後打開 preserve_order）。
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use foreman_core::snapshot::{Frozen, Snapshot, ThawError, fingerprint, freeze, thaw};
 use foreman_core::table::{Body, FileError, ProblemCode, Table, parse_with_files};
@@ -551,9 +551,8 @@ action = "fake-wait"
     let read = |rel: &str| prompt.get(rel).cloned().ok_or(FileError::Missing);
     match freeze(&text, &read) {
         Err(problems) => {
-            let codes: Vec<ProblemCode> = problems.iter().map(|p| p.code).collect();
             assert!(
-                codes.contains(&ProblemCode::CollectFlowInvalid),
+                (problems.iter()).any(|p| p.code == ProblemCode::CollectFlowInvalid),
                 "{problems:#?}"
             );
         }

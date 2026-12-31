@@ -12,7 +12,7 @@
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、`Brief`、
 //! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、`Project`、`ProjectPick`、
 //! `Published`、`PublishOutcome`、`UpgradeOpening`、`NoUpgrade`、`DropTrial`、`Dropped`、`TableRefusal`、
-//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`、`SortLine`、`SortDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
+//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`、`SortLine`、`SortDone`、`MainlineSet`、`MainlineDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
 //! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。下指令的是誰不信要求裡寫的，
@@ -30,8 +30,8 @@
 use crate::store::schema;
 use crate::store::sorted::SortLine;
 use crate::store::{
-    BlockWrite, Brief, DropTrial, Edit, JobId, Millis, Move, NewJob, Opening, Project, Publish,
-    Rearrange, SettleHow, StoreError, SwitchHow, Words,
+    BlockWrite, Brief, DropTrial, Edit, JobId, MainlineSet, Millis, Move, NewJob, Opening, Project,
+    Publish, Rearrange, SettleHow, StoreError, SwitchHow, Words,
 };
 use crate::who::Kind;
 use foreman_core::snapshot::Snapshot;
@@ -86,7 +86,8 @@ use std::collections::BTreeMap;
 /// 42：多了把使用者說過的話分類的要求（回 `SortDone`），`StoreError` 多 `SaidRefused`、`StillTalking`。
 /// 43：`StoreError` 多 `Unsorted`（會合進去的重試，還有 AI 讀過、沒有人分過的話就不收）。
 /// 44：`ProblemCode` 多 `HandbookMark`（步驟表格式 18）。
-pub const FORMAT: u32 = 44;
+/// 45：多了登記主線的要求（回 `MainlineDone`），`StoreError` 多 `NoMainline`、`MainlineRefused`。
+pub const FORMAT: u32 = 45;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -290,6 +291,8 @@ pub enum Ask {
     AutoStartOff {
         project: String,
     },
+    /// 登記一條主線：不動工作，沒有版本號可比。
+    SetMainline(MainlineSet),
 }
 
 impl Ask {
@@ -304,6 +307,7 @@ impl Ask {
             | Ask::WebOff
             | Ask::SetProject(_)
             | Ask::AutoStartOff { .. }
+            | Ask::SetMainline(_)
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
             | Ask::Block(_)
@@ -381,6 +385,7 @@ impl Ask {
             Ask::Sorted { .. } => "分類使用者的話",
             Ask::SmallDrop { .. } => "拿掉小事清單的一件",
             Ask::AutoStartOff { .. } => "改回要等你按〔開始〕",
+            Ask::SetMainline(_) => "登記主線",
         }
     }
 
@@ -409,6 +414,7 @@ impl Ask {
             | Ask::SmallDrop { .. }
             | Ask::Rearrange { .. }
             | Ask::AutoStartOff { .. }
+            | Ask::SetMainline(_)
             | Ask::WebOff => is(Kind::Open),
             // 標上只會多停一次，誰都能標；拿掉等於替使用者說「不用看」。
             Ask::HoldPlan { on: true, .. } => is(Kind::Open),

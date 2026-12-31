@@ -9,7 +9,6 @@ use rusqlite::Connection;
 
 /// 開成工作用哪張步驟表：AI 查清楚、說看法，你回話；不改程式、不開 PR。
 const TOPIC: &str = "topic";
-const PROJECT: &str = "不分專案";
 
 /// 這一則（同一天同一個代號，或任一天同一個網址）開成的、還沒放棄的那件：編號與標題。面板與開工作都只問這裡。
 pub(in crate::store) fn taken(
@@ -65,7 +64,7 @@ pub(in crate::store) fn open(
         return Ok(None);
     };
     let new = NewJob {
-        project: PROJECT.to_string(),
+        project: crate::store::NO_PROJECT.to_string(),
         title: act.brief.title.clone(),
         snapshot,
         given: BTreeMap::new(),
@@ -73,7 +72,10 @@ pub(in crate::store) fn open(
         not_before: None,
         moved_from: None,
         opening: Opening::Undecided,
-        stream: None,
+        // 沒有專案；整理的是工具新聞，跟 foreman 專案同一條。認不出來時講的也是 foreman 還沒對到。
+        stream: mainline::settle(&tx, "foreman", None)?
+            .as_deref()
+            .and_then(Words::new),
         by: By::Web,
         brief: Brief {
             purpose: Words::new(&act.brief.purpose),

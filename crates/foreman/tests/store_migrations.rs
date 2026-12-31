@@ -258,6 +258,10 @@ const PINNED: &[(&str, &str)] = &[
         "053_chat_must_sort",
         "ea08c299200e9bddb58951e077edfefa56e72221e613264c0068ee78cc708ec7",
     ),
+    (
+        "054_mainlines",
+        "c26359218d10d46e99f0286a941aad53ae513444523e92f7d54990c82477ea1f",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -378,6 +382,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (51, BUILT_V18),
     (52, BUILT_V18),
     (53, BUILT_V18),
+    (54, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1321,6 +1326,9 @@ INSERT INTO chores VALUES (5, 'p', '提示的錯字', '看的人會看錯', '照
 INSERT INTO chore_batches VALUES (5, 5, 'failed'), (5, 6, 'done');
 INSERT INTO job_talks VALUES (5, 1, '談定：先做手機版', 4);
 INSERT INTO conclusion_seen VALUES (5, 1, '可以', 4);
+INSERT INTO mainlines VALUES ('書店', 2);
+INSERT INTO mainline_projects VALUES ('p', '書店');
+INSERT INTO mainline_olds VALUES ('P1', '書店主線', '書店');
 INSERT INTO said_sorted VALUES (5, 1, 1, 'talking', '手機版要不要先做', '我再想想', 'chat:1#0', 3, 4);
 INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go, wait_job, look_on, looks, block_id, chore_id, same_as, other_project)
   VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4, 1, NULL, NULL, NULL, NULL, 0, 5, 5, 6, 'q'),
@@ -1689,6 +1697,7 @@ fn build_sample(db: &Path) -> String {
             run: 1,
             why: foreman_core::decide::Why::Broken {
                 reason: String::new(),
+                doubt: None,
             },
         },
         Status::Running { step: 0, run: 1 },

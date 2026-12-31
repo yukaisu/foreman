@@ -552,7 +552,7 @@ fn code(
             line.date().unwrap_or_default().to_string(),
             format!("{:?}", r.given),
         ];
-        cells.extend(waits[id].iter().map(|w| w.to_string()));
+        cells.extend(waits[id].iter().map(ToString::to_string));
         all.push(cells);
     }
     all.push(want.keep.iter().cloned().collect());

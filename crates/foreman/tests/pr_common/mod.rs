@@ -204,7 +204,7 @@ impl Rig {
     /// 停在哪一格沒做完或沒過，原因。
     pub fn stopped_at(&mut self, job: JobId, step: usize) -> String {
         match self.stop(job) {
-            Some((at, Why::Failed { reason } | Why::Broken { reason })) if at == step => reason,
+            Some((at, Why::Failed { reason } | Why::Broken { reason, .. })) if at == step => reason,
             other => panic!("應該停在第 {step} 格：{other:?}"),
         }
     }

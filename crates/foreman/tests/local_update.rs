@@ -587,7 +587,7 @@ fn only_python_running_your_files_holds_it() {
 /// 登記了 `keep` 不用等，看一次：結果與印的行。
 fn look_keeping(s: &Site, keep: &[&str]) -> (Result<(String, bool), Miss>, Vec<String>) {
     let mut p = s.project();
-    p.keep_running = Some(keep.iter().map(|k| k.to_string()).collect());
+    p.keep_running = Some(keep.iter().map(ToString::to_string).collect());
     let (door, mut said) = (Door::default(), Vec::new());
     let got = once(&p, &proc(s), &note(s), &door, &mut |l| said.push(l));
     (got, said)
@@ -1384,7 +1384,7 @@ fn lines_a_filter_hides_are_not_overwritten() {
         let before = mine(&s);
         let got = look(&s);
         if goes {
-            assert_eq!(got, Ok((tip.clone(), true)), "{name}");
+            assert_eq!(got, Ok((tip, true)), "{name}");
             assert!(text(&s, "cfg").starts_with("top=2"), "{name}");
             continue;
         }

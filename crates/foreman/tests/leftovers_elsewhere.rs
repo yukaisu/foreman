@@ -662,7 +662,7 @@ fn a_number_that_just_moved_is_followed() {
         same_as: Some(1),
         ..to("shop", "店名錯字")
     };
-    t.left(vec![x.clone()]);
+    t.left(vec![x]);
     t.ticks(1);
     t.gave(late, 1, vec![same("也是甲", "ai", 1)]);
     t.ticks(1);

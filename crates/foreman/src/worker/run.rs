@@ -228,6 +228,8 @@ struct Said {
     quote_first_gaps: Vec<String>,
     /// 這次執行自己處理過、沒停下的事（`Finish::again`）；換輪不清。
     again: Vec<String>,
+    /// 最後還是讀不懂、改動有收回來（`Finish::unreadable`）：由 `main` 填。
+    unreadable: bool,
 }
 
 impl Said {
@@ -501,6 +503,10 @@ pub fn main(dir: &Path) -> u8 {
 }
 
 /// 工人做的事，回結束碼。看帳號的執行緒起了就放進 `switches`，由 `main` 收。
+#[expect(
+    clippy::too_many_lines,
+    reason = "工人從起 AI 到寫結果的整個過程，補正那一圈要記住上一輪的每一樣東西"
+)]
 fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
     // 只給控制程式起：工作裡的 AI 下的不做，要在寫任何檔之前（`step` 會寫）。
     if let Err(why) =
@@ -1040,7 +1046,8 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
             ai,
         );
         // 收不回改動（`wrap_up` 只有這時會換掉結果）：重交了也收不回來，不請它重交。
-        if outcome != was {
+        let collected = outcome == was;
+        if !collected {
             problems.clear();
         }
         // 只為了提交編號才多問的那一輪沒交好：用第一輪那份，不能因為多問一句把本來過的弄停。
@@ -1259,6 +1266,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
         let mut said = lock(&seen).said.clone();
         said.files_said = files_said;
         said.files_check = Some(check);
+        said.unreadable = unread && collected;
         said.criteria = crit;
         said.form = form;
         if gave.short.is_empty() && gave.broken.is_none() {
@@ -1675,8 +1683,8 @@ fn outage_reason(what: &str, waited: bool, raw: &str) -> String {
     format!("連不上 Claude 的伺服器（{what}）{how}\n{raw}")
 }
 
-/// 結果表讀不懂時停下的原因開頭那幾個字。`claude-check` 靠它認出「可能只是失手」、再試一次（`cmd_claude_check.rs` 的 `or_slip`）。
-pub const UNREADABLE: &str = "AI 交的結果讀不懂";
+/// 結果表讀不懂時停下的原因開頭那幾個字，只給人看；程式看 `Finish::unreadable`。
+const UNREADABLE: &str = "AI 交的結果讀不懂";
 
 /// 結果表讀不懂時停下的原因，逐條寫哪一格。`again` 是已經請它重交過一次；沒重交過就停下的，是沒有對話編號可以接回
 /// （`talk` 是假的），或改動收不回來（`not_collected` 接在後面說）。
@@ -1853,8 +1861,8 @@ fn proof_gaps(
     )
 }
 
-/// AI 交的本來就讀不懂、改動又收不回來時接在原因後面的那幾個字。`claude-check` 靠它認出不是失手（`cmd_claude_check.rs` 的 `or_slip`）。
-pub const ALSO_NOT_COLLECTED: &str = "改動也取不回來";
+/// AI 交的本來就讀不懂、改動又收不回來時接在原因後面的那幾個字，只給人看。這種不算 `Finish::unreadable`。
+const ALSO_NOT_COLLECTED: &str = "改動也取不回來";
 
 /// 交條件的格子說過時，哪幾條寫了提交編號（`commit_ids`），一條一句。照抄鎖住那版的不查：那是使用者核准過的字。
 fn pinned_ids(order: &Order, outcome: &Outcome, crit: &CriteriaSaid) -> Vec<String> {
@@ -2847,6 +2855,7 @@ fn deliver(
         changed,
         compared: keeper.compared(),
         again: said.again,
+        unreadable: said.unreadable,
     };
     match write_finish(dir, &finish) {
         Ok(()) => {

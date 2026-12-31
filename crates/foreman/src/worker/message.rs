@@ -539,6 +539,10 @@ pub struct OrderChangesPr {
     pub other_cut: bool,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde 的 skip_serializing_if 一定傳參考"
+)]
 fn none_of(n: &usize) -> bool {
     *n == 0
 }
@@ -1210,6 +1214,10 @@ pub struct Finish {
     /// 控制程式派工不看，`claude-check` 第 10～12 項拿它註記。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub again: Vec<String>,
+    /// 停下只因為 AI 交的結果讀不懂（請它重交過、或沒辦法請它重交）；改動也取不回來的不算。
+    /// `claude-check` 靠它認出「可能只是失手」、再試一次，不讀原因的字；控制程式派工不看。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
 }
 
 /// AI 報的額度，照 Claude Code 的額度事件（`rate_limit_event` 的 `rate_limit_info`）抄：最上層的狀態與重算時間、每一段用了幾成。
@@ -1265,6 +1273,10 @@ impl Quota {
     }
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde 的 skip_serializing_if 一定傳參考"
+)]
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }

@@ -31,9 +31,9 @@ use crate::store::talks::TalkWrite;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
     ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, BriefAct, By,
-    ChoreDrop, ChoreDropped, Dropped, EditAct, JobId, LookAct, MoveAct, PickAct, Published,
-    RearrangeAct, SeenWrite, SettleAct, Settled, StoreError, SwitchAct, SwitchBack, TakeBackAct,
-    TookBack, UndoAct,
+    ChoreDrop, ChoreDropped, Dropped, EditAct, JobId, LookAct, MainlineDone, MoveAct, PickAct,
+    Published, RearrangeAct, SeenWrite, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
+    TakeBackAct, TookBack, UndoAct,
 };
 use crate::typed;
 use crate::web::pair::{PairCode, Pairing};
@@ -193,6 +193,10 @@ fn accept(
 }
 
 /// 一個連線：讀一行要求 → 寫 → 印一行 → 回一行。
+#[expect(
+    clippy::too_many_lines,
+    reason = "一個連線從讀到回，每一種讀壞、逾時都在當場回掉"
+)]
 fn serve_one(
     stream: UnixStream,
     h: &Handle,
@@ -261,6 +265,9 @@ fn serve_one(
             wire::line(&Reply::Ok(d)),
         ),
         Ok(Answer::Project(name)) => (format!("照做了（專案 {name}）"), wire::line(&Reply::Ok(()))),
+        Ok(Answer::Mainline(name, done)) => {
+            (format!("照做了（{name}）"), wire::line(&Reply::Ok(done)))
+        }
         Ok(Answer::Found(hit)) => (
             if hit {
                 "照做了"
@@ -457,6 +464,8 @@ enum Answer {
     Dropped(Dropped),
     /// 登記好的專案名。
     Project(String),
+    /// 登記好的主線名。
+    Mainline(String, MainlineDone),
     /// 有沒有這個專案。
     Found(bool),
     Code(PairCode),
@@ -478,6 +487,10 @@ enum Answer {
 /// 通道的要求轉成寫入的唯一一處。身分一律寫成指令：通道的格式裡沒有「是誰」，由這裡填。
 /// `stage`：這支控制程式的資料檔帶測試環境記號（`cmd_stage::is_stage`）。
 /// `peer`：連進來的是誰（`admitted` 認的）、在哪段對話裡。是編輯器裡的 AI 時，改版那關的核准、退回、選做法要記，改要等誰不能跳過核准，計畫要使用者本人看的標記拿不掉，登記專案不能讓一定要本人按合併的檔變少，從小事清單拿掉要記是它拿的。
+#[expect(
+    clippy::too_many_lines,
+    reason = "通道的每一種要求對到一種寫入，只有這裡能填「是誰」，集中才看得全"
+)]
 fn to_store(
     ask: Ask,
     h: &Handle,
@@ -503,6 +516,10 @@ fn to_store(
             return h
                 .set_project_as(p, By::Cli, !editor)
                 .map(|()| Answer::Project(name));
+        }
+        Ask::SetMainline(act) => {
+            let name = act.name.as_str().to_string();
+            return h.set_mainline(act).map(|d| Answer::Mainline(name, d));
         }
         Ask::AutoStartOff { project } => return h.auto_start_off(&project).map(Answer::Found),
         Ask::Settle { item, how, said } => {

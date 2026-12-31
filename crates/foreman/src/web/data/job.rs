@@ -19,33 +19,9 @@ use foreman_core::criteria::Verdict;
 use foreman_core::decide::{MergeDoubt, Status, Why, can_skip, merge_doubt};
 use foreman_core::needs_you::{Waiting, YouKind, YouNeed, touches_ui};
 use foreman_core::place::Place;
-use foreman_core::table::{Body, CONCLUSION, Table};
+use foreman_core::table::{Body, CONCLUSION, FactType, Step, Table};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-
-pub fn id_of(read: &Read) -> JobId {
-    match read {
-        Read::Ok(r) => r.row.id,
-        Read::Unreadable(u) => u.id,
-    }
-}
-
-/// 這幾件提到的別件工作（誰開的、併進哪件、在等哪幾件）：它們的標題要另外查。
-pub fn mentioned(reads: &[Read]) -> Vec<JobId> {
-    let mut ids = Vec::new();
-    for read in reads {
-        match read {
-            Read::Ok(r) => {
-                ids.extend(r.row.parent.map(|(id, _)| id));
-                ids.extend(r.row.merged_into);
-                ids.extend(r.row.came_from);
-                ids.extend(&r.row.waits);
-            }
-            Read::Unreadable(u) => ids.extend([u.parent_job, u.merged_into].into_iter().flatten()),
-        }
-    }
-    ids
-}
 
 /// 讀不讀得出來都有的那幾欄（直接存在 `jobs` 表上）。
 struct Stored<'a> {
@@ -494,7 +470,7 @@ fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
             json!({ "questions": list })
         }
         Waiting::MissingFact { fact, ty } => {
-            json!({"fact": fact, "type": ty.map(|t| t.as_str()), "why": null})
+            json!({"fact": fact, "type": ty.map(FactType::as_str), "why": null})
         }
         Waiting::ChildCancelled { count } => json!({ "count": count }),
         Waiting::Failed { how, raw } => {
@@ -581,7 +557,7 @@ fn stopped<'a>(r: &'a Readable, side: &Side, extra: &Extra) -> Option<Stopped<'a
     Some(Stopped {
         why: Some(why),
         step: Some(step.shown_name()),
-        retry_from: table.steps.get(to).map(|s| s.shown_name()),
+        retry_from: table.steps.get(to).map(Step::shown_name),
         count,
         skip: can_skip(table, &r.row.job).then(|| skip_kind(step)),
         judged: Some(fresh),
