@@ -410,6 +410,10 @@ fn what_cannot_be_wrapped_says_why() {
 #[test]
 fn the_form_lists_every_project_and_the_types_that_open() {
     let w = World::bare("lane-choices");
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "照建議寫 `Snap::new_job` 編不過，理由同 `Reader::accounts`"
+    )]
     let choices = || {
         let r = Reader::open(&w.db).unwrap();
         r.one_read(|s| s.new_job()).unwrap()

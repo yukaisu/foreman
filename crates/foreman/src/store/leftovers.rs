@@ -80,6 +80,10 @@ pub(super) fn stuck_on(
 
 /// 存第 `run` 次執行交的清單（跟收下結果同一筆交易）。清單是 `None` 是沒交：說「過」的整筆拒絕（工人會先請它補，
 /// 這裡是底線），不過的什麼都不寫。較早那幾次還沒處理的先劃掉，換成這一份。
+#[expect(
+    clippy::too_many_lines,
+    reason = "AI 交的每件剩事依種類決定歸誰、存成什麼，逐件判完同一筆寫入"
+)]
 pub(super) fn save(
     tx: &Transaction,
     now: Millis,
@@ -297,7 +301,7 @@ pub(super) fn skipped(tx: &Transaction, now: Millis, before: &Loaded) -> Result<
     let Status::WaitingYou {
         step,
         run,
-        why: Why::Failed { reason } | Why::Broken { reason },
+        why: Why::Failed { reason } | Why::Broken { reason, .. },
     } = &job.status
     else {
         return Err(StoreError::Refused(Refusal::NotNow));
@@ -648,8 +652,8 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
     };
     let job = match made {
         Ok(job) => job,
-        Err(why) => {
-            let why = format!("還沒自動開：{why}");
+        Err(e) => {
+            let why = format!("還沒自動開：{e}");
             if note.as_deref() != Some(why.as_str()) {
                 let sql = "UPDATE leftovers SET note = ?1 WHERE id = ?2";
                 tx.execute(sql, params![why, item])?;
@@ -798,6 +802,10 @@ pub(super) fn list_it(
 
 /// 把處理過的一件拿回來：登記錯了，或 AI 自己劃錯了。原本那件還沒結束就放回清單，並標成交給使用者（`yours`），
 /// 不然又會被自動開走；已經結束的不重新打開，另開一件小修。另開的記成 `act.by` 開的，所以一定停在〔開始〕。
+#[expect(
+    clippy::too_many_lines,
+    reason = "拿回一件先擋掉每一種不能拿的，再分放回清單或另開一件，都在同一筆交易"
+)]
 pub(in crate::store) fn take_back(
     conn: &mut Connection,
     now: Millis,
@@ -879,11 +887,8 @@ pub(in crate::store) fn take_back(
             story: Some(format!("本來處理過，又拿回來：{}", act.why.as_str())),
             ..When::default()
         };
-        let id = open_fix(&tx, now, item, act.by, when)?.map_err(|why| {
-            bad(format!(
-                "工作 {job} 已經結束，要另開一件小修卻開不成：{why}"
-            ))
-        })?;
+        let id = open_fix(&tx, now, item, act.by, when)?
+            .map_err(|e| bad(format!("工作 {job} 已經結束，要另開一件小修卻開不成：{e}")))?;
         let settle = SettleAct {
             item,
             how: SettleHow::Job { id },
@@ -935,6 +940,17 @@ struct When {
     story: Option<String>,
 }
 
+/// 換日子時另外那件開不成，程式接在 AI 那句後面的。讀的時候從這裡切開（`split_note`），不會印成是 AI 說的。
+const NOT_MADE: &str = "\n沒有另外排一件：";
+
+/// 備註分成 AI 說的、程式接在後面的兩句。
+pub(in crate::store) fn split_note(note: &str) -> (&str, Option<&str>) {
+    match note.rfind(NOT_MADE) {
+        Some(at) => (&note[..at], Some(note[at..].trim_start())),
+        None => (note, None),
+    }
+}
+
 /// 把一件剩下的事開成小修（現行版的 `SMALL_FIX`）、放本週直接開始，不提交、也不動那件剩下的事。
 /// 開不成（沒發布、專案沒登記、沒查過）回裡面那層的原因，什麼都沒留下；資料檔本身的錯往外丟。
 /// 包在存檔點裡的理由同 `open_again`：先插 `jobs` 再寫歷史，只吞錯會留下半件。
@@ -946,10 +962,10 @@ fn open_fix(
     when: When,
 ) -> Result<Result<JobId, String>, StoreError> {
     let Some(snapshot) = current_table(tx, SMALL_FIX)? else {
-        let why = format!("小修的步驟表（{SMALL_FIX}）還沒發布");
-        return Ok(Err(why));
+        return Ok(Err(format!("小修的步驟表（{SMALL_FIX}）還沒發布")));
     };
-    let new = tx.query_row(
+    let mut stream = None;
+    let mut new = tx.query_row(
         "SELECT l.what, l.why, l.advice, j.id, j.title, j.project, j.stream, \
                 EXISTS (SELECT 1 FROM prs WHERE job_id = j.id) \
          FROM leftovers l JOIN jobs j ON j.id = l.job_id WHERE l.id = ?1",
@@ -957,6 +973,7 @@ fn open_fix(
         |r| {
             let text = |i: usize| r.get::<_, String>(i);
             let (what, why, advice, from) = (text(0)?, text(1)?, text(2)?, r.get::<_, JobId>(3)?);
+            stream = r.get::<_, Option<String>>(6)?;
             // 沒有 PR 的（討論、量測、寫文件）沒有合併這回事。
             let when_left = if r.get(7)? { "合併後" } else { "做完後" };
             let mut about = format!(
@@ -977,10 +994,7 @@ fn open_fix(
                 not_before: when.not_before,
                 moved_from: None,
                 opening: Opening::StartNow,
-                stream: r
-                    .get::<_, Option<String>>(6)?
-                    .as_deref()
-                    .and_then(Words::new),
+                stream: None,
                 by,
                 brief: Brief {
                     purpose: Words::new(&what),
@@ -990,6 +1004,7 @@ fn open_fix(
             })
         },
     )?;
+    new.stream = mainline::inherited(tx, stream.as_deref())?;
     insert_fix(tx, now, &new)
 }
 
@@ -1000,6 +1015,7 @@ fn unregistered(tx: &Transaction, project: &str) -> Result<Option<String>, Store
 }
 
 /// 開一件小修、不提交；開不成回原因，什麼都沒留下。
+/// 原因會印在網頁上，那裡下不了指令：怎麼補由印的指令自己接（`cmd_job/text.rs` 的 `with_fix`）。
 pub(super) fn insert_fix(
     tx: &Transaction,
     now: Millis,
@@ -1095,16 +1111,18 @@ pub(super) fn save_check(
     let look_on = said
         .filter(|s| first && !s.go)
         .and_then(|s| s.look_on.as_ref());
+    // 存成一行：程式接的那句從換行認（`split_note`），AI 自己換行寫出同一句才不會被當成程式說的。
+    let why = said.map(|s| one_line(&s.why));
     tx.execute(
         "UPDATE leftovers SET go = ?1, note = ?2, look_on = ?4 \
          WHERE became_job = ?3 AND state = 'job' AND actor = 'program'",
-        params![said.map(|s| s.go), said.map(|s| &s.why), job, look_on],
+        params![said.map(|s| s.go), why, job, look_on],
     )?;
     Ok(())
 }
 
 /// 到了那天 AI 看過、說在等的事還沒發生：另開一件排到下一個日子，這件併進去。同一筆寫入，砍在哪裡都不會兩件都在或都不在。
-/// 開不成（小修沒發布）就不換日子，照常停在〔開始〕等人。
+/// 開不成（小修沒發布、認不出主線）就不換日子，照常停在〔開始〕等人，原因接在備註後面。
 pub(super) fn look_again(
     tx: &Transaction,
     now: Millis,
@@ -1129,10 +1147,15 @@ pub(super) fn look_again(
         not_before: next,
         story: Some(format!("時候沒到，在等：{}。{story}", unstopped(&wait))),
     };
-    let Ok(id) = open_fix(tx, now, item, By::Program, when)? else {
-        // 同一筆清掉日子：這裡每次寫入都會跑，留著的話，使用者之後按〔開始〕那一筆會把它併掉。
-        tx.execute("UPDATE leftovers SET look_on = NULL WHERE id = ?1", [item])?;
-        return Ok(None);
+    let id = match open_fix(tx, now, item, By::Program, when)? {
+        Ok(id) => id,
+        Err(e) => {
+            // 同一筆清掉日子：這裡每次寫入都會跑，留著的話，使用者之後按〔開始〕那一筆會把它併掉。
+            let note = format!("{seen}{NOT_MADE}{e}");
+            let sql = "UPDATE leftovers SET look_on = NULL, note = ?1 WHERE id = ?2";
+            tx.execute(sql, params![note, item])?;
+            return Ok(None);
+        }
     };
     let settle = SettleAct {
         item,

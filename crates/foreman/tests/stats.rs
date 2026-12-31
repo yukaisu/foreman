@@ -84,7 +84,13 @@ fn stopped(step: usize, why: Why) -> Note {
 
 fn broken(step: usize) -> Note {
     let reason = "逾時".to_string();
-    stopped(step, Why::Broken { reason })
+    stopped(
+        step,
+        Why::Broken {
+            reason,
+            doubt: None,
+        },
+    )
 }
 
 fn retried(step: usize) -> Note {
@@ -259,6 +265,7 @@ fn getting_a_stuck_job_moving_is_a_rescue() {
         },
         Why::Broken {
             reason: "逾時".to_string(),
+            doubt: None,
         },
         Why::MissingFact {
             fact: "ui".to_string(),
@@ -595,6 +602,7 @@ fn starting_or_switching_while_the_merge_waits_is_not_agreeing_to_it() {
     ] {
         let why = Why::Broken {
             reason: reason.clone(),
+            doubt: None,
         };
         let c = counted(&[("program", vec![stopped(MERGE, why)]), (actor, vec![note])]);
         assert_eq!((presses(&c), rescued(&c)), ((0, 1, 0), (0, 0)));
@@ -606,7 +614,13 @@ fn merging_is_an_agreement_even_when_recorded_as_a_retry() {
     let reason = format!("{NOT_PRESSED}：先不合");
     let not_pressed = |step| {
         let reason = reason.clone();
-        stopped(step, Why::Broken { reason })
+        stopped(
+            step,
+            Why::Broken {
+                reason,
+                doubt: None,
+            },
+        )
     };
     let c = counted(&[
         ("program", vec![not_pressed(MERGE)]),
@@ -812,7 +826,16 @@ fn waiting_at_a_gate_does_not_leave_it() {
     assert_eq!(presses(&c), (1, 2, 0));
     let reason = format!("{NOT_PRESSED}：先不合");
     let c = counted(&[
-        ("program", vec![stopped(MERGE, Why::Broken { reason })]),
+        (
+            "program",
+            vec![stopped(
+                MERGE,
+                Why::Broken {
+                    reason,
+                    doubt: None,
+                },
+            )],
+        ),
         ("web", vec![wait_set()]),
         ("web", vec![wait_over()]),
     ]);

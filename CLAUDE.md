@@ -1,6 +1,6 @@
 # 你在 foreman 的工作裡時
 
-先跑 `echo "$FOREMAN_JOB"`：印出數字，就是 foreman 在背景派你來做的，只看這一節，不看下面〈foreman 開 PR 的步驟〉。印空的，跳過這一節。
+先跑 `echo "$FOREMAN_JOB"`：印出數字，就是 foreman 在背景派你來做的，只看這一節，不看下面〈foreman 開 PR 的步驟〉。印空的，只看這一節最後的〈寫 Rust 時〉，這一節其他的跳過。
 
 - 不提交、不推、不開 PR、不標可以審：你做完之後由 foreman 做。
 - 交出去之前跑這幾樣，都過才交：
@@ -12,6 +12,17 @@
 - 不用跑整套，也不用跑 `scripts/checks.sh`：你交出去之後，跑檢查那一格會跑跟這次改動有關的，紅的會退回來給你。
 - 測試說連不到系統服務（`Failed to connect to bus`、`systemd-run` 失敗）：前面加 `bash scripts/own-systemd.sh` 再跑一次，例如 `bash scripts/own-systemd.sh cargo test --locked -p foreman --test all worker_kill::`。`scripts/checks-leave.txt` 列的那幾支這樣也跑不了，不用管它們。
 - 要畫面截圖：`node scripts/web-check.mjs --out <資料夾>`。
+
+## 寫 Rust 時
+
+寫的人照做。審程式的人看到違反，算「中度」、退回重改，不當成寫法偏好放過。clippy 抓得到的不列在這裡。
+
+- 編譯器抱怨資料歸誰、活多久時，先想該由誰持有、別人是借用還是拿走，再決定要不要 `clone`。不拿 `clone` 來消掉錯誤。
+- 呼叫的人要依錯誤種類做不同的事，就用 enum 分種類，不比對錯誤文字。文字只給人看。
+- 改到舊的文字錯誤那一段時，順手換成種類；只換改到的那一段。已經存下來的舊紀錄要照樣讀得懂。
+- 加 `Mutex` 前，先說得出哪兩條執行緒要共用這份資料。說不出來就不要加，改用傳參數。
+- 函式超過 100 行，拆成每一段都叫得出名字的幾個函式；不為了湊行數切成「前半、後半」。
+- 要替 clippy 開例外，用 `#[expect(…, reason = "…")]` 掛在那一個函式或那一行，不整個檔放開。原因寫這裡為什麼不適用，不寫「先讓它過」。
 
 # foreman 開 PR 的步驟
 
@@ -29,10 +40,8 @@ repo 是公開還是私人，做法不一樣：
    - 公開時它只跑跟「上次推上去之後的改動」有關的測試，最後一行是「有關的都過（完整的那輪在 GitHub 跑）」。改到畫面時照樣開瀏覽器檢查：GitHub 那輪也會跑，本機先跑一次可以早點看到壞在哪。
    - 私人時（或變數 `PR_TESTS` 設成 `no`、查不到、挑不出有關的測試）它自己改跑完整的小檢查，並印原因；GitHub 那輪不跑後端測試與瀏覽器檢查，這次沒跑就等於合併前沒人跑過。
    - 同一份內容跑過就不用再跑（鎖住的驗收裡有它時，那一次就算）。它拿 `origin/` 上的分支比，久沒更新就先 `git fetch origin`。它會把每一步都跑完再一起列哪幾步紅；只想看會跑什麼加 `--list`。
-   先跑 `command -v cargo; command -v node`，兩個都印出路徑就不用補。要分開查：寫成 `command -v cargo node` 時只要找到一個就算成功。
-   有一個沒印出路徑（例如重啟過的背景對話）才跑：
-   `export PATH="$HOME/.cargo/bin:$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -1):$PATH"`
-   另外要 `jq`，改到畫面時還要 playwright，也要找得到。加完還找不到就停下回報。
+   `cargo`、`node` 直接跑，不用先查、也不要在指令前接 `PATH`。某一道真的回 `command not found`（例如重啟過的背景對話）才補，只補在那一道前面：`cargo` 在 `~/.cargo/bin`，`node` 在 `~/.nvm/versions/node/` 底下最新版的 `bin`。`checks.sh` 中途印出 `command not found` 也算：停掉、補了再重跑。
+   另外要 `jq`，改到畫面時還要 playwright，也要找得到。補了還找不到就停下回報。
 3. **什麼時候標成可以審**：
    - **公開**：送審的同時就標成可以審，讓 GitHub 那輪跟審查一起跑，不用等一邊完才開始另一邊。免審的小改動推完就標。
    - **私人**：審查沒剩問題時才標成可以審（免審的小改動是驗收跑完時），省分鐘數。

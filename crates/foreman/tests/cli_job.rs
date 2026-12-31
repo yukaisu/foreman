@@ -3128,3 +3128,114 @@ fn taking_the_mark_off_with_the_plan_ticked_does_not_promise_a_stop() {
         }
     }
 }
+
+/// 主線從登記到開工作每一句印的字：照專案帶的、明寫的、舊名字、看不出來的。
+#[test]
+fn a_new_job_says_which_mainline_it_took() {
+    let p = site("mainline");
+    let db = p.db.display().to_string();
+    let run = |args: &[&str], code: i32| {
+        let o = p.run(args);
+        assert_eq!(o.code, Some(code), "{args:?}：{}{}", o.out, o.err);
+        o.out
+    };
+    let set = |args: &[&str]| run(&[&["mainline", "set"], args].concat(), 0);
+    let table = demo();
+    let new = |project: &str, more: &[&str], code: i32| {
+        let mut args = vec!["job", "new", table.to_str().unwrap(), "--title", "試"];
+        args.extend(["--given", "extra=false", "--project", project]);
+        run(&[&args, more].concat(), code)
+    };
+
+    assert_eq!(
+        run(&["mainline", "list"], 0),
+        format!(
+            "還沒登記過主線，開工作時不查。登記：foreman mainline set <名字> --project <專案> --db {db}\n"
+        )
+    );
+    let out = new("書店", &[], 0);
+    assert!(!out.contains("主線"), "一條都沒登記過就不提：{out}");
+
+    assert_eq!(
+        set(&["書店線", "--project", "書店", "--old", "P1=舊書店線"]),
+        "登記好了，新的一條：書店線，書店 沒寫主線的新工作都掛這條\n"
+    );
+    assert_eq!(set(&["工具線"]), "登記好了，新的一條：工具線\n");
+    // 同一個寫兩次，只印一次。
+    let twice = ["--project", "打錯", "--project", "書店"].repeat(2);
+    assert_eq!(
+        set(&[&["工具線"][..], &twice].concat()),
+        "登記好了：工具線，打錯、書店 沒寫主線的新工作都掛這條\n書店 從「書店線」改過來\n\
+         還沒有這個專案：打錯。照樣登記了，檢查有沒有打錯\n"
+    );
+    set(&["書店線", "--project", "書店"]);
+
+    let head = "開好了：工作";
+    for (n, more, want) in [
+        (2, &[][..], "書店線（照專案帶的）"),
+        (3, &["--stream", "工具線"], "工具線"),
+        (4, &["--stream", "舊書店線"], "書店線"),
+    ] {
+        let out = new("書店", more, 0);
+        let want = format!("{head} {n}「試」，主線 {want}，還沒決定哪週做");
+        assert!(out.starts_with(&want), "{out}");
+    }
+
+    let all = "\n      現有：書店線、工具線";
+    let again = "加 --stream <主線> 再下一次，並告訴使用者選了哪條。";
+    let before = store_common::dump(&p.db);
+    let none = format!("沒有開：「不分專案」看不出屬於哪條主線。{again}{all}\n");
+    assert_eq!(new("不分專案", &[], 1), none);
+    let wrong = format!("沒有開：沒有叫「書點線」的主線。{again}{all}\n");
+    assert_eq!(new("書店", &["--stream", "書點線"], 1), wrong);
+    let unknown = format!(
+        "沒有開：專案「新店」還沒對到主線。{again}{all}\n      \
+         這個專案以後都掛同一條的話，先 foreman mainline set <主線> --project '新店' --db {db}\n"
+    );
+    assert_eq!(new("新店", &[], 1), unknown);
+    assert_eq!(store_common::dump(&p.db), before, "說沒有開，資料檔卻變了");
+
+    let sql = "UPDATE jobs SET stream = '舊書店線', version = version + 1 WHERE id = 3";
+    let conn = rusqlite::Connection::open(&p.db).unwrap();
+    assert_eq!(conn.execute(sql, []).unwrap(), 1);
+    assert_eq!(
+        run(&["mainline", "list"], 0),
+        "書店線　專案：書店　舊看板：P1 舊書店線　2 件\n工具線　專案：打錯　舊看板：沒有　0 件\n\
+         沒寫主線的工作：1\n寫的主線不在上面的工作：3（舊書店線）\n"
+    );
+}
+
+/// 登記主線：參數寫錯的、撞名的、工作裡的 AI 下的都不收，什麼都沒寫。編輯器裡的 AI 能登記。
+#[test]
+fn a_mainline_is_not_registered_by_mistake_or_by_a_job() {
+    let p = site("mainline-no");
+    let set = |who: &str, args: &[&str]| p.run_by(who, &[&["mainline", "set"], args].concat());
+    let o = set("editor", &["書店線", "--old", "P1=舊書店線"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let before = store_common::dump(&p.db);
+    for (args, why) in [
+        (&["工具線", "--old", "P2"][..], "--old 要寫成"),
+        (&["工具線", "--old", "=舊的"], "--old 的代號 不能是空白"),
+        (&["  "], "主線的名字 不能是空白"),
+        (&["兩\n行"], "主線的名字 只能寫成一行"),
+        (&["工具線", "--project"], "--project 後面要接內容"),
+        (&["工具線", "--stream", "x"], "mainline 不收 --stream"),
+        (&["工具線", "多的"], "mainline 只收 list 與 set"),
+        (&[], "mainline 只收 list 與 set"),
+    ] {
+        let o = set("person", args);
+        assert_eq!(o.code, Some(2), "{args:?}：{}", o.out);
+        assert!(o.first_err().contains(why), "{args:?}：{}", o.err);
+    }
+    let o = set("person", &["舊書店線"]);
+    assert_eq!(
+        (o.code, o.first()),
+        (
+            Some(1),
+            "沒有照做：「舊書店線」已經登記成「書店線」的舊名字或舊代號"
+        )
+    );
+    let o = set("job", &["工具線"]);
+    assert_ne!(o.code, Some(0), "工作裡的 AI 登記得了：{}", o.out);
+    assert_eq!(store_common::dump(&p.db), before, "不收卻寫了");
+}

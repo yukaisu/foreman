@@ -119,7 +119,7 @@ pub fn blocks(ctx: &Ctx, one: Option<i64>) -> u8 {
     }
     for b in &all {
         if one.is_some() {
-            print(b, None);
+            print(ctx, b, None);
         } else {
             head(b).iter().for_each(|l| say(l));
         }
@@ -128,12 +128,12 @@ pub fn blocks(ctx: &Ctx, one: Option<i64>) -> u8 {
 }
 
 /// 一塊印完整：頭幾行，接每件的前因後果與建議。`now` 有給的話，每件多一行「現在：」（照 `items` 的順序）。
-pub fn print(b: &BlockRow, now: Option<&[String]>) {
+pub fn print(ctx: &Ctx, b: &BlockRow, now: Option<&[String]>) {
     head(b).iter().for_each(|l| say(l));
     for (n, l) in b.items.iter().enumerate() {
         let (job, title) = (l.from.0, plain(&l.from.1));
         say(&format!("工作 {job}「{title}」剩下的："));
-        leftover_lines(std::slice::from_ref(l))
+        leftover_lines(ctx, &b.project, std::slice::from_ref(l))
             .iter()
             .skip(1)
             .for_each(|l| say(l));

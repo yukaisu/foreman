@@ -67,6 +67,7 @@ pub(super) fn need(order: &ProgramOrder) -> Result<&OrderWorkspace, ProgramOutco
         .as_ref()
         .ok_or_else(|| ProgramOutcome::Broken {
             reason: format!("動作 {} 要知道專案與資料夾，派工單裡沒有", order.action),
+            doubt: None,
         })
 }
 
@@ -78,6 +79,7 @@ pub(super) const CI_DIR: &str = ".github/";
 pub(super) fn broken(reason: impl Into<String>) -> ProgramOutcome {
     ProgramOutcome::Broken {
         reason: reason.into(),
+        doubt: None,
     }
 }
 

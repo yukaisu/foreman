@@ -51,7 +51,7 @@ use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 use workspace_common::{Site, act_with, now_ms, sh_git, site};
 
@@ -601,7 +601,7 @@ impl Walk {
                 self.keep(pr);
                 self.turned_back("跟主分支衝突", &reason, At::Ai)
             }
-            Ok(ProgramOutcome::Broken { reason }) | Err(reason) => self.stopped(&reason, wild),
+            Ok(ProgramOutcome::Broken { reason, .. }) | Err(reason) => self.stopped(&reason, wild),
         }
     }
 
@@ -867,7 +867,7 @@ static WHOLE: Mutex<Whole> = Mutex::new(Whole {
 });
 
 fn whole() -> MutexGuard<'static, Whole> {
-    WHOLE.lock().unwrap_or_else(|e| e.into_inner())
+    WHOLE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// 一份做完（或中途出錯）就把自己的結果加進總數；最後一份印。

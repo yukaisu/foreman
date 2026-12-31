@@ -21,9 +21,9 @@ use crate::store::talks::TalkWrite;
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, BriefAct, By, ChoreDrop, ChoreDropped,
-    DropTrial, Dropped, EditAct, JobId, LookAct, MoveAct, NewJob, PickAct, Project, Publish,
-    Published, RearrangeAct, SeenWrite, SettleAct, Settled, StoreError, SwitchAct, SwitchBack,
-    TakeBackAct, TookBack, UndoAct, Words,
+    DropTrial, Dropped, EditAct, JobId, LookAct, MainlineDone, MainlineSet, MoveAct, NewJob,
+    PickAct, Project, Publish, Published, RearrangeAct, SeenWrite, SettleAct, Settled, StoreError,
+    SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct, Words,
 };
 use crate::typed;
 use crate::web::pair::PairCode;
@@ -69,7 +69,7 @@ impl Door {
         }
     }
 
-    /// 資料檔一定要已經在：路徑打錯不建出空檔。只有會開新資料檔的指令（`job new`、`project set`、
+    /// 資料檔一定要已經在：路徑打錯不建出空檔。只有會開新資料檔的指令（`job new`、`project set`、`mainline set`、
     /// `table publish`）用 `open`；改既有工作、不先讀的指令（`job switch`、`job switch-back`、`upgrade pick`、
     /// `upgrade undo`）用這支。拿掉這個檢查 `tests/cli_job.rs` 打錯路徑那支會紅。
     pub fn open_existing(db: &Path, clock: Clock) -> Result<Door, StoreError> {
@@ -185,6 +185,7 @@ impl Door {
             | Event::Passed { .. }
             | Event::Failed { .. }
             | Event::Broken { .. }
+            | Event::Unmerged { .. }
             | Event::Conflicted { .. }
             | Event::ChildrenDone { .. }
             | Event::Cancel
@@ -370,6 +371,16 @@ impl Door {
         let editor = self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().set_project_as(p, By::Cli, !editor),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 登記一條主線：沒有就建，有就加。
+    pub fn set_mainline(&self, act: MainlineSet) -> Result<MainlineDone, StoreError> {
+        let ask = Ask::SetMainline(act.clone());
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().set_mainline(act),
             Door::Daemon { .. } => self.ask(None, ask),
         }
     }

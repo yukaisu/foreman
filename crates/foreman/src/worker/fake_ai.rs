@@ -159,6 +159,10 @@ struct Opts {
     turns: Option<String>,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "假 AI 照腳本從頭演到尾，每個動作的先後就是在學真的那一支"
+)]
 pub fn main(args: &[OsString]) -> u8 {
     if let [first, sock, line] = args
         && first == "raw-ask"

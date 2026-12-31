@@ -68,6 +68,10 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
 }
 
 /// `judged` 是判綠那一輪回答的完成條件（`only_checks.rs`）；每一輪重算，不留上一輪的。
+#[expect(
+    clippy::too_many_lines,
+    reason = "等檢查那一圈每一輪看 GitHub 一次、依結果分路，共用一組看過什麼的變數"
+)]
 fn wait(
     order: &ProgramOrder,
     judged: &mut Option<Judged>,

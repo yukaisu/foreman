@@ -3,6 +3,7 @@
 //! 正本是 `foreman-core` 的型別（`decide.rs`、`place.rs`）；這裡每一種各寫一句，`match` 寫滿、不寫 `_ =>`，
 //! 那邊多一種時這裡編譯不過，不會悄悄印不出來。
 
+use super::Ctx;
 use crate::guard::BY_AUTO_MODE;
 use crate::inbox::wire::Waiting;
 use crate::store::ADD_AGAIN_MIN;
@@ -12,8 +13,8 @@ use crate::store::denials::DeniedRow;
 use crate::store::helpers::{HelperRow, ROUND};
 use crate::store::snap::AccountRow;
 use crate::store::{
-    By, Conclusion, JobId, LOOK_EDITOR, LOOK_YOU, LeftoverRow, Mark, Millis, Read, Readable,
-    RunRow, StoreError, WrapUp,
+    By, Conclusion, JobId, LOOK_EDITOR, LOOK_YOU, LeftoverRow, Mark, Millis, NO_PROJECT, Read,
+    Readable, RunRow, StoreError, WrapUp, mainline_fix,
 };
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
@@ -247,8 +248,23 @@ fn who(actor: Option<&str>) -> &'static str {
     }
 }
 
+/// 清單上寫的原因；原因是專案還沒對到主線時，接上怎麼補。原因存著、也印在網頁上，所以裡面沒有指令，只在這裡接。
+pub fn with_fix(ctx: &Ctx, project: &str, note: &str) -> String {
+    let no_line = StoreError::NoMainline {
+        project: project.to_string(),
+        given: None,
+        all: Vec::new(),
+    };
+    // 「不分專案」對不到主線，沒有指令可以補。
+    if project == NO_PROJECT || !note.ends_with(&no_line.to_string()) {
+        return plain(note);
+    }
+    let fix = mainline_fix(project, |rest| ctx.mainline_cmd(rest));
+    plain(&format!("{note}，{fix}"))
+}
+
 /// 剩下的事那一段，一件一到三行；沒有就是空的。AI 寫的字過 `plain`（只佔一行、不帶控制字元）。
-pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
+pub fn leftover_lines(ctx: &Ctx, project: &str, all: &[LeftoverRow]) -> Vec<String> {
     if all.is_empty() {
         return Vec::new();
     }
@@ -302,13 +318,16 @@ pub fn leftover_lines(all: &[LeftoverRow]) -> Vec<String> {
             ));
         }
         if let Some(note) = l.note.as_deref().filter(|_| l.state == "open" || l.looked) {
-            out.push(format!("     {}", plain(note)));
+            out.push(format!("     {}", with_fix(ctx, project, note)));
         }
         if let Some(queue) = &l.queue {
             out.push(format!("     {queue}"));
         }
         if let Some(why) = &l.not_alone {
             out.push(format!("     AI 看過，說不該自己做：{}", plain(why)));
+        }
+        if let Some(why) = &l.not_made {
+            out.push(format!("     {}", with_fix(ctx, project, why)));
         }
         if let Some(d) = &l.doubt {
             out.push(format!("     AI 說有人在做，查不到：{}", plain(d)));
@@ -325,7 +344,7 @@ pub fn why_text(w: &Why) -> String {
         Why::Gate => "關卡".into(),
         Why::WrapUp => "等剩下的事處理完".into(),
         Why::Failed { reason } => format!("不過，沒得退了：{reason}"),
-        Why::Broken { reason } => format!("沒做完：{reason}"),
+        Why::Broken { reason, .. } => format!("沒做完：{reason}"),
         Why::MissingFact { fact } => format!("缺資料 {fact}"),
         Why::ChildCancelled { count } => format!("{count} 件子工作被取消"),
         Why::AfterCancelled { count, .. } => format!("要等的工作有 {count} 件被取消"),
@@ -396,6 +415,10 @@ pub fn conclusion_line(c: &Conclusion) -> String {
 }
 
 /// 歷史的一筆。
+#[expect(
+    clippy::too_many_lines,
+    reason = "每一種歷史紀錄配一段字，拆開反而找不到哪種配哪句"
+)]
 pub fn note(n: &Note, steps: &Steps) -> String {
     match n {
         Note::Opened => "開了".into(),

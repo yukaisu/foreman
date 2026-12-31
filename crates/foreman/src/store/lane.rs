@@ -259,7 +259,7 @@ pub(in crate::store) fn wrap(
         moved_from: None,
         // 開始之後才停在收得了工作的那一格；沒有勾任何授權，所以不會替使用者核准計畫。
         opening: Opening::StartNow,
-        stream: row.stream.as_deref().and_then(Words::new),
+        stream: mainline::inherited(&tx, row.stream.as_deref())?,
         by: By::Web,
         brief: Brief {
             purpose: purpose.as_deref().and_then(Words::new),

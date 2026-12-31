@@ -490,7 +490,7 @@ fn bad_version(r: &Record) -> Option<String> {
         .chain(r.unverified.keys());
     versions
         .filter(|v| parse_version(v).as_deref() != Some(v.as_str()))
-        .map(|v| v.to_string())
+        .map(ToString::to_string)
         .next()
 }
 

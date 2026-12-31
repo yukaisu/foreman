@@ -425,7 +425,7 @@ pub(super) fn open_batch(
     };
     let (job, note) = match made {
         Ok(job) => (Some(job), None),
-        Err(why) => (None, Some(format!("還沒開成一批：{why}"))),
+        Err(e) => (None, Some(format!("還沒開成一批：{e}"))),
     };
     for id in picked {
         if let Some(job) = job {

@@ -24,9 +24,9 @@ use foreman::store::read::Reader;
 use foreman::store::writer::{DiskHooks, Handle, Writer};
 use foreman::store::{
     Act, Actor, Applied, Brief, By, Changed, CheckResult, Edit, EditAct, ItemRow, ItemVerdict,
-    JobId, JobRow, KeepAct, LookAct, Millis, Move, MoveAct, NewItem, NewJob, NoUpgrade, Opening,
-    PickAct, Publish, PublishOutcome, Published, Read, ReportRow, Shelf, Skipped, StoreError,
-    SwitchAct, SwitchHow, UndoAct, UpgradeOpening, UpgradeWrite, Words,
+    JobId, JobRow, KeepAct, LookAct, MainlineSet, Millis, Move, MoveAct, NewItem, NewJob,
+    NoUpgrade, Opening, PickAct, Publish, PublishOutcome, Published, Read, ReportRow, Shelf,
+    Skipped, StoreError, SwitchAct, SwitchHow, UndoAct, UpgradeOpening, UpgradeWrite, Words,
 };
 use foreman::worker::collect::base_dir;
 use foreman::worker::talks::talks_path;
@@ -1304,7 +1304,7 @@ fn a_pipe_as_the_answer_stops_the_upgrade_job_not_the_round() {
     let Status::WaitingYou {
         step: 3,
         run,
-        why: Why::Broken { reason },
+        why: Why::Broken { reason, .. },
     } = status(&r.db, up)
     else {
         panic!("{:?}", status(&r.db, up));
@@ -2546,6 +2546,37 @@ fn a_lone_running_job_still_gets_a_follow_up() {
         status(&r.db, j),
         Status::WaitingYou { step: 1, .. }
     ));
+}
+
+/// 補判也要有主線：foreman 專案對到哪條就掛哪條；認不出來不開，報告寫原因，換過的照樣算數。
+#[test]
+fn a_follow_up_needs_a_mainline_too() {
+    for project in [Some("foreman"), None] {
+        let r = rig(&format!("again-line-{}", project.is_some()));
+        let ai = r.ai();
+        r.publish(&d(1), false);
+        old_jobs(&r, &ai, 1, &[2]);
+        r.publish_snap(upgrade_snapshot(None), false);
+        let (up, _) = opened(&r.publish(&d(3), false));
+        // 改版工作開好之後才登記主線。
+        let act = MainlineSet {
+            name: words("工具線"),
+            projects: project.into_iter().map(words).collect(),
+            olds: Vec::new(),
+        };
+        r.h.set_mainline(act).unwrap();
+        r.drive(&ai, Crash::armed(None), &|r| finished(r, up));
+        if project.is_some() {
+            let up2 = follow_up(&r, up);
+            assert_eq!(r.row(up2).stream.as_deref(), Some("工具線"));
+        } else {
+            assert_eq!(again_by(&r, up), None);
+            assert_eq!(r.jobs(), 2, "說沒開卻多了一件");
+            let shown = r.show(up);
+            let want = "專案「foreman」還沒對到主線，沒開補判";
+            assert!(shown.contains(want), "{shown}");
+        }
+    }
 }
 
 #[test]

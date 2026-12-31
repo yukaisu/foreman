@@ -69,7 +69,7 @@ fn block(ctx: &Ctx, reader: &Reader, id: i64) -> Result<u8, StoreError> {
     let now = (b.items.iter())
         .map(|l| now(reader, l))
         .collect::<Result<Vec<_>, _>>()?;
-    leftover::print(&b, Some(&now));
+    leftover::print(ctx, &b, Some(&now));
     Ok(0)
 }
 

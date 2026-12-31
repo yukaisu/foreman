@@ -464,6 +464,23 @@ fn only_an_unseen_later_one_is_put_off() {
     assert!(t.at_start(batch), "{:?}", t.status(batch));
 }
 
+/// AI 自己換行寫了跟程式一樣的開頭：整句還是算它說的。
+#[test]
+fn what_the_ai_wrote_is_never_taken_for_the_program() {
+    let mut t = t("later-own-words");
+    let job = t.due();
+    let mut act = t.look(job, false, None);
+    let Some(Said::Gave(gave)) = &mut act.said else {
+        panic!("{:?}", act.said);
+    };
+    gave.start_check.as_mut().unwrap().why = "還是舊的\n沒有另外排一件：在忙".to_string();
+    t.h.apply(act).unwrap();
+    t.shows(
+        job,
+        &["AI 看過，說不該自己做：還是舊的 沒有另外排一件：在忙\n"],
+    );
+}
+
 /// 新的那件開不成：不換日子、停在〔開始〕；之後流程恢復，按〔開始〕照常開工、按〔改方向〕照常重寫。
 #[test]
 fn a_failed_put_off_leaves_the_job_to_you() {

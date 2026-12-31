@@ -1,8 +1,10 @@
 //! 只有一條寫入的路：`crates/foreman/src/` 裡開「可寫」連線的只有 `store/writer.rs` 兩處——寫入的執行緒那條、
 //! 搬寫入日誌那條（`Mover`：只把寫好的頁抄回主檔、不改資料，所以不會跟寫入那條互相蓋掉）——
 //! 其他地方都用只能讀的方式開；寫入的 SQL 只准出現在 `store/writer.rs`、`store/apply.rs` 與它的子模組 `store/grant.rs`、
-//! `store/leftovers.rs`、`store/digest.rs`、`store/probe.rs`、`store/look.rs`、`store/waits.rs`、`store/pace.rs`、`store/reopen.rs`、`store/codes.rs`、`store/chores.rs`、`store/talks.rs`、`store/conclusion.rs`、`store/sorted.rs`（後十四者只收前者開好的連線）。另驗只能讀的連線寫不進去。
+//! `store/leftovers.rs`、`store/digest.rs`、`store/probe.rs`、`store/look.rs`、`store/waits.rs`、`store/pace.rs`、`store/reopen.rs`、`store/codes.rs`、`store/chores.rs`、`store/talks.rs`、`store/conclusion.rs`、`store/sorted.rs`、`store/mainline.rs`（後十五者只收前者開好的連線）。另驗只能讀的連線寫不進去。
 //! `store/read.rs` 的 `copy_to` 在唯讀連線上跑 `VACUUM INTO`：它寫的是另一個新檔（試跑用的副本），不算寫資料檔。
+//!
+//! 另守：會組一件新工作（`NewJob {`）的地方就 `OPENS` 那幾處，每處的主線從哪來都有測試。
 //!
 //! 邊界：掃的是原始碼文字（每個 .rs 一行一行看），第二支拿幾行寫在這裡的樣本驗掃描認得出違規。
 //! 第三支驗的是 SQLite 的唯讀旗標真的擋寫入；`Reader` 用的是不是這個旗標，由第一支的掃描守。
@@ -47,14 +49,38 @@ const TALKS: &str = "store/talks.rs";
 const SORTED: &str = "store/sorted.rs";
 /// 哪一版結論給使用者看過：同 `GRANT`，也是 `apply.rs` 的子模組。
 const CONCLUSION: &str = "store/conclusion.rs";
+/// 有哪些主線：同 `GRANT`，也是 `apply.rs` 的子模組。
+const MAINLINE: &str = "store/mainline.rs";
 /// 准寫入的檔就這些；加一個檔只改這裡，錯誤訊息跟著變。
-const MAY_WRITE: [&str; 15] = [
+const MAY_WRITE: [&str; 16] = [
     WRITER, APPLY, GRANT, LEFTOVERS, DIGEST, PROBE, LOOK, WAITS, PACE, REOPEN, CODES, CHORES,
-    TALKS, CONCLUSION, SORTED,
+    TALKS, CONCLUSION, SORTED, MAINLINE,
 ];
 /// 會改資料或結構的 SQL 開頭的字。
 const WRITES: [&str; 7] = [
     "INSERT", "UPDATE", "DELETE", "REPLACE", "DROP", "CREATE", "ALTER",
+];
+
+/// 會開工作的地方：檔、有幾處、它的主線對不對由哪支測試守。多一處就在那支補一個情況，再來改這裡；
+/// 沒補的話，主線空白或看不出來時那條路會怎麼樣沒有人看過。
+const OPENS: [(&str, usize, &str); 13] = [
+    ("cmd_board/import.rs", 1, "cli_board.rs"),
+    ("cmd_claude_check.rs", 1, "用自己的暫存資料檔，沒有主線"),
+    ("cmd_job/new.rs", 1, "mainline_ways.rs"),
+    ("cmd_project.rs", 1, "cli_project.rs"),
+    ("store/apply.rs", 1, "job_upgrade.rs"),
+    ("store/chores.rs", 1, "mainline_ways.rs"),
+    ("store/digest.rs", 1, "mainline_ways.rs"),
+    ("store/lane.rs", 2, "mainline_ways.rs"),
+    ("store/lead_add.rs", 1, "mainline_ways.rs"),
+    ("store/leftovers.rs", 1, "mainline_ways.rs"),
+    ("store/reopen.rs", 1, "mainline_ways.rs"),
+    ("store/writer.rs", 1, "mainline_ways.rs"),
+    (
+        "inbox/wire.rs",
+        1,
+        "把通道收到的還原成原本那件，不是另一條路",
+    ),
 ];
 
 /// 一行裡有沒有以這個字開頭的字串（不分大小寫，前面可以有空白）。只有這個字的不算：那是子指令的名字。
@@ -138,6 +164,36 @@ fn only_the_writer_opens_a_writable_connection() {
     let found = violations(&files);
     assert!(found.is_empty(), "{}", found.join("\n"));
     println!("掃了 {} 個檔，沒有別的寫入路", files.len());
+}
+
+/// 每一條會開出工作的路都列在 `OPENS`。大工作拆的不組 `NewJob`，也在 `mainline_ways.rs`。
+#[test]
+fn every_way_to_open_a_job_is_listed() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rs_files(&src, &src, &mut files);
+    let builds = |line: &str| {
+        let code = line.trim_start();
+        // 型別的定義、回傳型別、拆開來讀的不是在開工作。
+        let other = ["//", "pub struct", "let NewJob {"];
+        code.contains("NewJob {")
+            && !code.contains("-> NewJob {")
+            && !other.iter().any(|o| code.starts_with(o))
+    };
+    let mut found = Vec::new();
+    for (path, text) in &files {
+        let n = text.lines().filter(|l| builds(l)).count();
+        if n > 0 {
+            found.push((path.as_str(), n));
+        }
+    }
+    found.sort_unstable();
+    let mut want = OPENS.map(|(path, n, _)| (path, n));
+    want.sort_unstable();
+    assert_eq!(
+        found, want,
+        "開工作的地方跟 OPENS 不一樣：多的那處先補主線的測試"
+    );
 }
 
 #[test]

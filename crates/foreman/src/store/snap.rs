@@ -635,6 +635,10 @@ impl<'a> Snap<'a> {
 
     /// 這幾件工作附帶的東西，每件一份（什麼都沒有的也有一份空的）。
     /// `now` 給 `wait` 用：條件到了的現在能不能自己開始，跟寫入那筆交易問同一支（`pace.rs` 的 `may_start`）。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "工作附帶的每一樣東西一句查詢，全在同一次讀取裡，不會前後對不起來"
+    )]
     pub fn sides(&self, ids: &[JobId], now: Millis) -> Result<BTreeMap<JobId, Side>, StoreError> {
         let mut all: BTreeMap<JobId, Side> = ids.iter().map(|id| (*id, Side::default())).collect();
         for (id, lines) in self.reader.lines_shown(ids)? {
@@ -991,7 +995,11 @@ impl<'a> Snap<'a> {
             let left = still_talking(self.reader.conn(), id)?;
             all.entry(id).or_default().talking = left.map(|l| l.list).unwrap_or_default();
         }
-        let held = self.reader.may_start(now)?.err().map(|h| h.code());
+        let held = self
+            .reader
+            .may_start(now)?
+            .err()
+            .map(super::apply::pace::Held::code);
         let waiting = std::cell::RefCell::new(Vec::new());
         self.each(
             &format!("SELECT job_id FROM waits WHERE job_id {THESE}"),

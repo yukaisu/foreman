@@ -341,6 +341,7 @@ fn presses_nobody_can_place_and_words_are_listed_apart() {
         run: 1,
         why: Why::Broken {
             reason: "逾時".to_string(),
+            doubt: None,
         },
     };
     let retried = Note::Retried {
