@@ -78,63 +78,48 @@ fn stop_answer_and_cell() {
 #[test]
 fn each_hold_stops_again_on_its_own() {
     let t = table();
-    let rows: [(&str, &str, Seen, Option<Hold>); 6] = [
+    type Set = fn(&mut Seen);
+    let rows: [(&str, &str, Set, Option<Hold>); 6] = [
         (
             "不該動的檔變了",
             "prog",
-            Seen {
-                tools_changed: true,
-                ..clear()
-            },
+            |s| s.tools_changed = true,
             Some(Hold::ToolsChanged),
         ),
         (
             "一個測試都沒跑到",
             "prog",
-            Seen {
-                no_tests: true,
-                ..clear()
-            },
+            |s| s.no_tests = true,
             Some(Hold::NoTests),
         ),
         (
             "這一格自動重跑過",
             "prog",
-            Seen {
-                done_once: true,
-                ..clear()
-            },
+            |s| s.done_once = true,
             Some(Hold::DoneOnce),
         ),
         (
             "不在本週或沒按開始",
             "prog",
-            Seen {
-                may_go: false,
-                ..clear()
-            },
+            |s| s.may_go = false,
             Some(Hold::NotThisWeek),
         ),
         (
             "合併那格沒按過這一版",
             "merge",
-            Seen {
-                merge_pressed: false,
-                ..clear()
-            },
+            |s| s.merge_pressed = false,
             Some(Hold::MergeNotPressed),
         ),
         (
             "別的格子不看合併按過沒",
             "prog",
-            Seen {
-                merge_pressed: false,
-                ..clear()
-            },
+            |s| s.merge_pressed = false,
             None,
         ),
     ];
-    for (name, cell, seen, hold) in rows {
+    for (name, cell, set, hold) in rows {
+        let mut seen = clear();
+        set(&mut seen);
         for why in [failed(), broken()] {
             let got = plan(&t, &at(&t, cell, why), Answer::Again, &seen);
             assert_eq!(got, hold.map_or(Plan::Again, Plan::Wait), "{name}");
