@@ -7,7 +7,7 @@ mod store_common;
 
 use foreman::guard::places;
 use foreman::store::Millis;
-use foreman::worker::checkup::{Found, Verdict, answer, gather, order};
+use foreman::worker::checkup::{Found, NOTE, Verdict, answer, gather, order};
 use foreman::worker::message::{Finish, Launch};
 use foreman::worker::run::prompt_text;
 use rusqlite::{Connection, params};
@@ -147,15 +147,13 @@ fn an_ai_run_becomes_a_masked_pack() {
     ];
     want.sort_unstable();
     assert_eq!(names, want);
-    let why = &p["停下原因.md"];
-    for w in [
-        "工作：查這件",
-        "2026-12-28 17:37:27 結束",
-        "broken",
-        "壞在這裡 〔長字串 32 字〕",
-    ] {
-        assert!(why.contains(w), "少了 {w}：{why}");
-    }
+    // 逐字比對：整理那包的程式跟看有沒有卡住的那份共用，共用之後停下這份寫出來的要一字不差。
+    assert_eq!(
+        p["停下原因.md"],
+        "工作：查這件\n目標：沒寫\n完成條件：還沒定\n\n\
+         停在「a」這一格，2026-12-28 17:36:27 開始、2026-12-28 17:37:27 結束，結果 broken\n\n\
+         原因全文：\n壞在這裡 〔長字串 32 字〕\n"
+    );
     assert!(p["前幾次.md"].contains("上次的原因"));
     assert_eq!(p["使用者說過的話.md"], "2026-12-28 17:36:27：先做匯出");
     let beside = &p["同時停下的.md"];
@@ -164,18 +162,19 @@ fn an_ai_run_becomes_a_masked_pack() {
         "{beside}"
     );
     assert!(p["題目.md"].contains("去做") && p["題目.md"].contains("漏了一格"));
-    assert!(p["說過的.md"].contains("我改好了"));
-    let done: Vec<&str> = p["做過的動作.md"].lines().collect();
-    assert_eq!(done.len(), 3, "{done:?}");
-    assert!(done[1].ends_with("Bash deny rm x"), "{done:?}");
+    assert_eq!(p["說過的.md"], "2026-12-28 17:36:40：我改好了");
     assert_eq!(
-        [0, 1, 2].map(|n| done[n].ends_with("（只留了開頭）")),
-        [false, false, true]
+        p["做過的動作.md"],
+        format!(
+            "2026-12-28 17:37:27 Bash pass ls\n2026-12-28 17:37:27 Bash deny rm x\n\
+             2026-12-28 17:37:27 Bash pass {}（只留了開頭）",
+            "x".repeat(300)
+        )
     );
-    assert!(!p["交的結果.json"].contains("某個帳號"));
+    assert_eq!(p["交的結果.json"], "{\n  \"outcome\": \"passed\"\n}");
     let err = &p["錯誤輸出.txt"];
     assert!(
-        err.starts_with("（前面砍掉 ") && err.ends_with("寄給 〔email〕 尾巴"),
+        *err == format!("（前面砍掉 13 字）\n{}寄給 〔email〕 尾巴", "前".repeat(59_987)),
         "{}",
         &err[err.len() - 60..]
     );
@@ -344,6 +343,11 @@ fn the_order_only_reads_the_pack() {
     let guard = o.ai.guard.as_ref().unwrap();
     assert!(guard.read_only && guard.places == places::defaults());
     assert!(!o.may_ask && o.helpers == 0 && o.outage_wait_ms == Some(0));
+    assert_eq!(o.step_name, "查停下的原因");
+    assert_eq!(
+        o.prompt,
+        format!("{NOTE}\n目前的資料夾有：停下原因.md、題目.md。\n")
+    );
     let text = prompt_text(&o);
     assert!(
         text.contains("目前的資料夾有：停下原因.md、題目.md。"),
@@ -408,3 +412,4 @@ fn only_three_verdicts_are_taken() {
         "{got:?}"
     );
 }
+
