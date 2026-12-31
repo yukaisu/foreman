@@ -139,13 +139,7 @@ fn rig(name: &str, gather: foreman::worker::watch::Gather) -> Rig {
     checkups.gather = gather;
     cfg.checkups = Some(checkups);
     let sys = Sys::default();
-    let watcher = Watcher::new(
-        h.clone(),
-        Reader::open(&db).unwrap(),
-        sys.clone(),
-        cfg.clone(),
-    )
-    .unwrap();
+    let watcher = watch(&h, &db, &sys, &cfg);
     let p = Project {
         name: "foreman".to_string(),
         path: "/srv/repo".to_string(),
@@ -173,6 +167,16 @@ fn rig(name: &str, gather: foreman::worker::watch::Gather) -> Rig {
     }
 }
 
+fn watch(h: &Handle, db: &Path, sys: &Sys, cfg: &Config) -> Watcher<Sys> {
+    Watcher::new(
+        h.clone(),
+        Reader::open(db).unwrap(),
+        sys.clone(),
+        cfg.clone(),
+    )
+    .unwrap()
+}
+
 impl Rig {
     fn tick_after(&mut self, gap: Millis) {
         self.t += gap;
@@ -186,9 +190,7 @@ impl Rig {
 
     /// 控制程式砍掉重開：新的 `Watcher`（整理到一半的表是空的），資料檔與系統照舊。
     fn restart(&mut self) {
-        let reader = Reader::open(&self.db).unwrap();
-        self.watcher =
-            Watcher::new(self.h.clone(), reader, self.sys.clone(), self.cfg.clone()).unwrap();
+        self.watcher = watch(&self.h, &self.db, &self.sys, &self.cfg);
     }
 
     /// 開一件照 `table` 走、第 0 格在跑的工作。
@@ -247,15 +249,38 @@ impl Rig {
         self.sys.w().alive.contains(&self.unit(job))
     }
 
-    /// 巡到這件在查（整理紀錄在另一條執行緒，最多等 5 秒）。
-    fn until_running(&mut self, job: JobId, run: u64) {
+    /// 巡到這件不再是 todo（整理紀錄在另一條執行緒，最多等 5 秒），回那一列。
+    fn until_left(&mut self, job: JobId, run: u64) -> Checkup {
         let end = Instant::now() + Duration::from_secs(5);
         while self.state(job, run) == State::Todo {
             assert!(Instant::now() < end, "5 秒還沒派出去");
             std::thread::sleep(Duration::from_millis(20));
             self.tick();
         }
-        assert_eq!(self.state(job, run), State::Running);
+        self.row(job, run).unwrap()
+    }
+
+    fn until_running(&mut self, job: JobId, run: u64) {
+        assert_eq!(self.until_left(job, run).state, State::Running);
+    }
+
+    /// 沒查出來或跳過的原因。
+    fn why(&self, job: JobId, run: u64) -> String {
+        self.row(job, run).unwrap().why.expect("沒寫原因")
+    }
+
+    /// 按重試，回新的那次編號。
+    fn retried(&self, job: JobId, run: u64) -> u64 {
+        send(&self.h, job, Event::Retry { run }, Actor::Program).unwrap();
+        match self.status(job).0 {
+            Status::Running { run, .. } => run,
+            other => panic!("按了重試應該在跑，拿到 {other:?}"),
+        }
+    }
+
+    /// 查的工人交「查到」：查到的寫「原因」。
+    fn found(&self, job: JobId, run: u64, take: &str) {
+        self.answer(job, run, passed(), "原因", Some(take));
     }
 
     /// 查的工人交結果：`outcome` 是結果的種類，`take` 是交的判斷那段。
@@ -351,10 +376,7 @@ fn only_a_real_stop_is_queued() {
     assert_eq!(r.stop_run(job), run);
     assert_eq!(r.row(job, run), None, "改條件補排了");
 
-    send(&r.h, job, Event::Retry { run }, Actor::Program).unwrap();
-    let Status::Running { run: again, .. } = r.status(job).0 else {
-        panic!("{:?}", r.status(job));
-    };
+    let again = r.retried(job, run);
     let next = r.fail(job, again);
     assert_eq!(
         r.row(job, next).map(|c| (c.state, c.ran)),
@@ -403,9 +425,8 @@ fn only_waiting_for_the_merge_press_is_skipped() {
         jobs.push((job, r.stop_run(job)));
     }
     r.until_running(jobs[1].0, jobs[1].1);
-    let row = r.row(jobs[0].0, jobs[0].1).unwrap();
-    assert_eq!(row.state, State::Skipped);
-    assert!(row.why.unwrap().contains("〔合併〕"));
+    assert_eq!(r.state(jobs[0].0, jobs[0].1), State::Skipped);
+    assert!(r.why(jobs[0].0, jobs[0].1).contains("〔合併〕"));
 }
 
 /// 查的時候按重試、放棄：跳過、請查的工人收（新執行才起得來），晚到的答案不存。
@@ -424,7 +445,7 @@ fn retry_while_checking_steps_aside() {
         "這件還有工人擋著新執行"
     );
 
-    r.answer(job, run, passed(), "晚到", Some("判斷：碰巧\n重試"));
+    r.found(job, run, "判斷：碰巧\n重試");
     r.tick();
     let row = r.row(job, run).unwrap();
     assert_eq!(
@@ -449,9 +470,8 @@ fn too_long_and_never_sent_give_up() {
     let (job, run) = r.stopped();
     r.until_running(job, run);
     r.tick_after(20 * MIN);
-    let row = r.row(job, run).unwrap();
-    assert_eq!(row.state, State::GaveUp);
-    assert!(row.why.unwrap().contains("查超過 20 分鐘"));
+    assert_eq!(r.state(job, run), State::GaveUp);
+    assert!(r.why(job, run).contains("查超過 20 分鐘"));
     assert!(!r.up(job), "查太久的工人沒收掉");
 
     let (other, stop) = r.stopped();
@@ -465,9 +485,8 @@ fn too_long_and_never_sent_give_up() {
     // 也還沒開始整理紀錄：整理要讀那次的資料夾，舊工人還在寫。
     assert!(!check_dir(&r.runs, other).exists(), "別的工人還在就整理了");
     r.tick_after(30 * MIN);
-    let row = r.row(other, stop).unwrap();
-    assert_eq!(row.state, State::GaveUp);
-    assert!(row.why.unwrap().contains("停下 30 分鐘還沒派出去"));
+    assert_eq!(r.state(other, stop), State::GaveUp);
+    assert!(r.why(other, stop).contains("停下 30 分鐘還沒派出去"));
 }
 
 /// 同時最多 2 件：第 3 件等到前面查完有空位才派。
@@ -486,7 +505,7 @@ fn at_most_two_at_once() {
         "第 3 件擠進去了"
     );
     let (job, run) = three[0];
-    r.answer(job, run, passed(), "原因", Some("判斷：修得了\n退回去"));
+    r.found(job, run, "判斷：修得了\n退回去");
     r.tick();
     r.until_running(three[2].0, three[2].1);
 }
@@ -497,15 +516,8 @@ fn refused_start_gives_up_in_the_same_round() {
     let mut r = rig("refuse", quick);
     let (job, run) = r.stopped();
     r.sys.w().refuse = true;
-    let end = Instant::now() + Duration::from_secs(5);
-    while r.state(job, run) == State::Todo {
-        assert!(Instant::now() < end);
-        std::thread::sleep(Duration::from_millis(20));
-        r.tick();
-    }
-    let row = r.row(job, run).unwrap();
-    assert_eq!(row.state, State::GaveUp, "{row:?}");
-    assert!(row.why.unwrap().contains("起查的工人時系統回錯"));
+    assert_eq!(r.until_left(job, run).state, State::GaveUp);
+    assert!(r.why(job, run).contains("起查的工人時系統回錯"));
 }
 
 /// 整理紀錄放在另一條執行緒：故意慢的整理不拖住巡查。整理出錯直接放手。
@@ -526,50 +538,40 @@ fn gathering_does_not_hold_the_round() {
 
     let mut r = rig("broken-gather", broken);
     let (job, run) = r.stopped();
-    let end = Instant::now() + Duration::from_secs(5);
-    while r.state(job, run) == State::Todo {
-        assert!(Instant::now() < end);
-        std::thread::sleep(Duration::from_millis(20));
-        r.tick();
-    }
-    let row = r.row(job, run).unwrap();
-    assert_eq!(row.state, State::GaveUp);
-    assert!(row.why.unwrap().contains("服務紀錄讀不到"));
+    assert_eq!(r.until_left(job, run).state, State::GaveUp);
+    assert!(r.why(job, run).contains("服務紀錄讀不到"));
     assert!(r.sys.w().starts.is_empty());
 }
 
 /// 查的 AI 怎麼失敗都記沒查出來、原因寫清楚，它寫過的發現照存，工作不動。
 #[test]
 fn every_failure_gives_up_with_a_reason() {
-    let take = Some("判斷：碰巧\n重試");
-    let cases: [(&str, Value, Option<&str>, &str); 6] = [
+    // （名字, 結果的種類, 交的判斷，空的是沒交, 原因要有的字）
+    let t = "判斷：碰巧\n重試";
+    let cases: [(&str, Value, &str, &str); 6] = [
         (
             "failed",
             json!({"kind": "failed", "reason": "看不完"}),
-            take,
+            t,
             "它說沒查完：看不完",
         ),
         (
             "broken",
             json!({"kind": "broken", "reason": "當掉"}),
-            take,
+            t,
             "沒做完：當掉",
         ),
-        ("quota", json!({"kind": "quota_hit"}), take, "撞到額度"),
-        ("asking", json!({"kind": "asking"}), take, "它反問了問題"),
-        (
-            "unread",
-            passed(),
-            Some("判斷：大概吧\n重試"),
-            "看不懂它的判斷",
-        ),
-        ("no-take", passed(), None, "沒交判斷"),
+        ("quota", json!({"kind": "quota_hit"}), t, "撞到額度"),
+        ("asking", json!({"kind": "asking"}), t, "它反問了問題"),
+        ("unread", passed(), "判斷：大概吧\n重試", "看不懂它的判斷"),
+        ("no-take", passed(), "", "沒交判斷"),
     ];
     for (name, outcome, take, want) in cases {
         let mut r = rig(name, quick);
         let (job, run) = r.stopped();
         let before = r.status(job);
         r.until_running(job, run);
+        let take = (!take.is_empty()).then_some(take);
         r.answer(job, run, outcome, "看了一半", take);
         r.tick();
         let row = r.row(job, run).unwrap();
@@ -593,7 +595,7 @@ fn every_failure_gives_up_with_a_reason() {
     .unwrap();
     r.answer_with(job, &f);
     r.tick();
-    let why = r.row(job, run).unwrap().why.unwrap();
+    let why = r.why(job, run);
     assert!(
         why.contains("Claude Code 出錯") && why.contains("529"),
         "{why}"
@@ -605,23 +607,11 @@ fn every_failure_gives_up_with_a_reason() {
     r.until_running(job, run);
     r.sys.w().alive.clear();
     r.tick();
-    assert!(
-        r.row(job, run)
-            .unwrap()
-            .why
-            .unwrap()
-            .contains("沒交結果就不在了")
-    );
+    assert!(r.why(job, run).contains("沒交結果就不在了"));
     let (job, run) = r.stopped();
     r.sql("UPDATE checkups SET ran = NULL WHERE state = 'todo'");
     r.tick();
-    assert!(
-        r.row(job, run)
-            .unwrap()
-            .why
-            .unwrap()
-            .contains("找不到真的跑過的那次")
-    );
+    assert!(r.why(job, run).contains("找不到真的跑過的那次"));
 }
 
 /// 控制程式在每個交界被砍掉重開：排進去還沒派、派了還沒回、答案寫好還沒收。最後都收得到、不派第二次。
@@ -634,12 +624,12 @@ fn a_restart_at_each_point_ends_once() {
             r.until_running(job, run);
         }
         if point == "answered" {
-            r.answer(job, run, passed(), "原因", Some("判斷：等使用者\n看一下"));
+            r.found(job, run, "判斷：等使用者\n看一下");
         }
         r.restart();
         r.until_running(job, run);
         if point != "answered" {
-            r.answer(job, run, passed(), "原因", Some("判斷：等使用者\n看一下"));
+            r.found(job, run, "判斷：等使用者\n看一下");
         }
         r.tick();
         let row = r.row(job, run).unwrap();
@@ -667,10 +657,7 @@ fn a_restart_adopts_only_its_own_worker() {
 
     // 上一次停下的工人還活著：這一次的排進來時，先請它收。
     r.sql("DELETE FROM checkups");
-    send(&r.h, job, Event::Retry { run }, Actor::Program).unwrap();
-    let Status::Running { run: again, .. } = r.status(job).0 else {
-        panic!();
-    };
+    let again = r.retried(job, run);
     let next = r.fail(job, again);
     r.tick();
     assert_eq!(
