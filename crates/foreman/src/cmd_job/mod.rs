@@ -445,7 +445,7 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
             "沒有照做：{e}。{}，再下一次",
             crate::store::mainline_fix(project, |rest| ctx.mainline_cmd(rest))
         ),
-        // 只有搬舊看板走到這裡（`job new` 自己印）：舊看板的主線原名還沒登記。
+        // `job new` 自己印、搬舊看板印表時就列在「不搬」：只有印完表之後才登記或改了主線、再照那張表搬時才走到這裡。
         StoreError::NoMainline {
             given: Some(said), ..
         } => format!(

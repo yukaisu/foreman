@@ -400,7 +400,7 @@ fn import_needs_a_mainline_for_each_line() {
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     for want in [
         "  C903  程式  shop  工具線",
-        "  P900  主線，還沒登記，底下的各自寫怎麼補",
+        "  P900  主線，還沒登記",
         "  T902  舊看板主線 P900「商店主線」還沒登記：先 foreman mainline set <主線> --old 'P900=商店主線' --db <場地>/f.db 併進現有的一條，再跑一次",
         "  P905  不分專案又沒掛主線：先在舊看板替它掛一條主線，再跑一次",
     ] {
@@ -414,14 +414,29 @@ fn import_needs_a_mainline_for_each_line() {
     import();
     assert_eq!(s.rows().len(), 2);
 
+    // 只照名字登記（沒有 --old）：最上層那條的名字對得上就掛它。
+    set(&["商店主線"]);
+    import();
+    assert_eq!(s.live()["T902"].stream.as_deref(), Some("商店主線"));
+    // 舊名字登記在別的代號底下，照名字也認得；標題空白的不印照抄會被擋的 `--old P800=`。
+    s.line(&json!({"id": "P800", "kind": "plan", "state": "active", "stream": "x", "title": "chore: 舊名主線"}));
+    s.line(&json!({"id": "T912", "kind": "topic", "state": "idea", "parent": "P800", "title": "plan(x): 舊名底下的"}));
+    s.line(&json!({"id": "P700", "kind": "plan", "state": "active", "stream": "x", "title": ""}));
+    s.line(&json!({"id": "T913", "kind": "topic", "state": "idea", "parent": "P700", "title": "plan(x): 空白底下的"}));
+    let o = s.board("show", &[]);
+    let blank = "  T913  舊看板主線 P700 的標題空白：先在舊看板替它寫標題，再跑一次";
+    assert!(o.out.contains(blank), "{}", o.out);
+    set(&["新名主線", "--old", "P1=舊名主線"]);
+    import();
+    assert_eq!(s.live()["T912"].stream.as_deref(), Some("新名主線"));
+
     set(&["商店主線", "--old", "P900=商店主線"]);
     let o = s.board("show", &[]);
     assert!(
-        o.out.contains("  P900  主線，底下的掛「商店主線」"),
+        o.out.contains("  P900  主線，登記成「商店主線」"),
         "{}",
         o.out
     );
-    import();
     let live = s.live();
     let streams = ["T902", "C903", "M904"].map(|id| live[id].stream.as_deref());
     assert_eq!(streams, [Some("商店主線"), Some("工具線"), Some("工具線")]);
