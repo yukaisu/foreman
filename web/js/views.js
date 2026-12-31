@@ -250,8 +250,7 @@ export function stopText(job, criteria = null) {
   const d = job.you?.detail ?? {};
   const at = `「${d.step}」`;
   // 問不到 GitHub 時還不知道合了沒：不寫已經合併。
-  // 討論與量測停在寫結論的也跳得過去，那種沒有合併過程式。
-  const merged = job.buttons?.B82 && d.skip !== 'conclude' && !d.merge_doubt ? '程式已經合併進主分支' : '';
+  const merged = job.buttons?.B82 && !d.merge_doubt ? '程式已經合併進主分支' : '';
   const lead = merged ? `${merged}。` : '';
   switch (d.why_stopped) {
     case 'cant_tell': {
@@ -985,7 +984,6 @@ export function retryNote(d, again = '重試') {
 export function skipSay(d) {
   const next = '工作往下走到「收尾」，那裡多一件';
   if (d?.skip === 'handoff') return ['跳過交接，記成剩下的事', `〔跳過交接〕：${next}「交接沒寫成」等你決定；處理完，這件工作才算結束。`];
-  if (d?.skip === 'conclude') return ['跳過結論，記成剩下的事', `〔跳過結論〕：${next}「結論沒寫成」等你決定；處理完，這件工作才算結束。`];
   if (d?.skip === 'cleanup') return ['先不清，記成剩下的事', `〔先不清〕：資料夾與 GitHub 上的分支都留著，${next}「資料夾與分支沒清」等你決定；處理完，這件工作才算結束。`];
   const step = str(d?.step) ? `「${d.step}」` : '這一步';
   return [`跳過${step}，記成剩下的事`, `〔跳過${step}〕：${next}事等你決定：${step}沒做完。處理完，這件工作才算結束。`];

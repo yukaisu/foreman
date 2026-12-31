@@ -90,45 +90,45 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     if (!(await page.locator('.three').count())) await page.click('.list .pick'); // 手機上再點一次是收起來
     await page.click('[data-k="how:check"]');
     await look('做成檢查', '-check');
-    if (await page.locator('[data-button="B95"]').isDisabled()) r.bad.push(`${name}：只在一個專案發生的，〔確定，開這件工作〕按不動`);
+    if (await page.locator('[data-button="B97"][data-k$=":check"]').isDisabled()) r.bad.push(`${name}：只在一個專案發生的，〔確定，開這件工作〕按不動`);
     await page.click('[data-k="how:rule"]');
     const line = page.locator('[data-draft="rule:1"]');
     eq('規則先填好建議', await line.inputValue(), open[0].proposal);
     await line.fill('第一行\n第二行');
     eq('有換行時寫的', await texts('.ask .bad'), ['規則有換行，只收一行']);
-    if (!(await page.locator('[data-button="B96"]').isDisabled())) r.bad.push(`${name}：規則有換行，〔寫進去〕還按得動`);
+    if (!(await page.locator('[data-button="B97"][data-k$=":rule"]').isDisabled())) r.bad.push(`${name}：規則有換行，〔寫進去〕還按得動`);
     await look('規則有換行', '-rule-bad');
     await line.fill('字'.repeat(201));
     eq('太長時寫的', await texts('.ask .bad'), ['規則有 201 個字，最多 200 字']);
     await line.fill(open[0].proposal);
     await look('寫成規則', '-rule');
     // 後端不收：原因寫在按鈕旁邊，打的字還在。
-    await page.click('[data-button="B96"]');
+    await page.click('[data-button="B97"][data-k$=":rule"]');
     await page.waitForSelector('.res.bad');
     if (!(await page.locator('.res.bad').textContent()).includes('還沒發布')) r.bad.push(`${name}：沒收的原因沒寫出來`);
     eq('沒收之後字還在', await line.inputValue(), open[0].proposal);
     await page.click('[data-k="how:no"]');
-    if (!(await page.locator('[data-button="B97"]').isDisabled())) r.bad.push(`${name}：沒寫理由，〔不要，留下理由〕還按得動`);
+    if (!(await page.locator('[data-button="B97"][data-k$=":no"]').isDisabled())) r.bad.push(`${name}：沒寫理由，〔不要，留下理由〕還按得動`);
     const why = page.locator('[data-draft="no:1"]');
     await why.click();
     await page.keyboard.type('這幾支之後會整批換掉，不值得另外做檢查。');
     eq('打字時游標不掉', await why.inputValue(), '這幾支之後會整批換掉，不值得另外做檢查。');
     await look('不要', '-no');
-    await page.click('[data-button="B97"]');
+    await page.click('[data-button="B97"][data-k$=":no"]');
     await page.waitForSelector('.said');
 
     // 牽涉兩個專案的，做成檢查要選做在哪個。
     await page.locator('.list .pick').nth(1).click();
     await page.click('[data-k="how:check"]');
-    if (!(await page.locator('[data-button="B95"]').isDisabled())) r.bad.push(`${name}：沒選專案就能開工作`);
+    if (!(await page.locator('[data-button="B97"][data-k$=":check"]').isDisabled())) r.bad.push(`${name}：沒選專案就能開工作`);
     await page.selectOption('#at-2', 'foreman');
-    if (await page.locator('[data-button="B95"]').isDisabled()) r.bad.push(`${name}：選了專案還按不動`);
+    if (await page.locator('[data-button="B97"][data-k$=":check"]').isDisabled()) r.bad.push(`${name}：選了專案還按不動`);
 
     // 已決定：分三段，連到那件工作，拿得回來的才有那顆。
     await page.click('[data-k="tab:decided"]');
     eq('三段', await texts('.groups h2'), ['做成檢查 2', '寫成規則 2', '不要 1']);
     eq('牌子', await texts('.badge'), ['還在做', '擋得住，已結案', '寫好了', '寫好了', '不要']);
-    eq('拿回來', await page.locator('[data-button="B98"]').count(), items.filter((i) => i.back).length);
+    eq('拿回來', await page.locator('[data-button="B97"][data-k$=":back"]').count(), items.filter((i) => i.back).length);
     eq('連到工作', await page.locator('.groups a').first().getAttribute('href'), './?job=1006&f=prevent');
     await look('已決定', '-decided');
     const { consoleErrors } = p;
@@ -176,7 +176,7 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     // 組到一半直接按送出：瀏覽器這時才把字定下來，送的要是最後的字，不是上次畫的。
     await compose('好');
     const sent = ime.page.waitForRequest((q) => q.method() === 'POST' && q.url().includes('api/press'));
-    await ime.page.click('[data-button="B96"]');
+    await ime.page.click('[data-button="B97"][data-k$=":rule"]');
     eq('組到一半就按〔寫進去〕，送出的字', (await sent).postDataJSON().input.text, `${open[0].proposal}你好`);
     r.consoleErrors.push(...ime.consoleErrors);
     await ime.page.close();

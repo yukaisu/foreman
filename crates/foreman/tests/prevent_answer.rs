@@ -135,7 +135,11 @@ fn no_answer_does_not_pass() {
             "{name}：{r:?}"
         );
         assert!(matches!(t.status(job), Status::Running { .. }), "{name}");
-        // 工人補一次還沒有：那格算不過，停下。
+        if table.no_changes {
+            // 討論與量測不會停在這裡：工人補過還沒有就交「沒答成」，見 `skipping_goes_to_the_background`。
+            continue;
+        }
+        // 改程式與小修：工人補一次還沒有，那格算不過，停下，按得到〔跳過交接〕。
         let reason = "請 AI 補過一次還是少了：以後怎麼防同樣的錯".to_string();
         let run = t.run(job);
         send(
@@ -150,19 +154,9 @@ fn no_answer_does_not_pass() {
             "{name}"
         );
         let row = page_row(&t, job);
-        let kind = if table.no_changes {
-            "conclude"
-        } else {
-            "handoff"
-        };
-        assert_eq!(row["you"]["detail"]["skip"], kind, "{name}");
+        assert_eq!(row["you"]["detail"]["skip"], "handoff", "{name}");
         assert_eq!(row["buttons"]["B82"]["can"], true, "{name}：按得到跳過");
-        // 討論與量測沒有合併，〔放棄〕照留；合併過的不給。
-        assert_eq!(
-            row["buttons"]["B23"].is_object(),
-            table.no_changes,
-            "{name}：放棄"
-        );
+        assert!(!row["buttons"]["B23"].is_object(), "{name}：合併過的不給放棄");
     }
     // 真的工人：第一輪沒答，在同一段對話請它補一次。
     let bare = json!({"leftovers": []});
@@ -192,6 +186,15 @@ fn no_answer_does_not_pass() {
     };
     assert!(reason.contains("以後怎麼防"), "{reason}");
     assert_eq!(f.prevent, None);
+    // 討論、量測、寫文件的派工單准照收：補過還沒有，照過、交「沒答成」，資料檔那層不存答案。拿掉 `let_through` 會紅。
+    let lets = OrderPrevent {
+        let_through: true,
+        ..OrderPrevent::default()
+    };
+    let (f, asked) = worked("let-through", lets, &bare, &json!({"leftovers": [], "x": 1}));
+    assert!(!asked.is_empty(), "照收之前也要先請它補一次");
+    assert_eq!(f.outcome, Outcome::Passed { children: None });
+    assert!(f.prevent.is_some_and(|p| p.gave_up && p.items.is_empty()));
 }
 
 fn page_row(t: &T, job: JobId) -> Value {
@@ -203,51 +206,68 @@ fn page_row(t: &T, job: JobId) -> Value {
         .unwrap_or_default()
 }
 
-/// 按了跳過就往下走，那件結束後改成在背景補答。
+/// 答不出來之後：改程式與小修按了〔跳過交接〕往下走；討論與量測照收結論往下走（使用者 12-31 選的）。
+/// 兩種都是那件結束後才在背景補答，停在看結論那關時還沒有。
 #[test]
 fn skipping_goes_to_the_background() {
     for name in TABLES {
         let mut t = checks_ready(&format!("skip-{name}"));
         let (job, table, step) = at_handoff(&t, name);
-        let reason = "少了：以後怎麼防".to_string();
-        let run = t.run(job);
-        send(
-            &t.h,
-            job,
-            Event::Failed { run, reason },
-            foreman::store::Actor::Program,
-        )
-        .unwrap();
-        let row = page_row(&t, job);
-        let sent = json!({"format": 4, "button": "B82", "action": "skip_after_merge", "job": job,
-            "version": row["version"], "check": row["buttons"]["B82"]["check"], "input": null});
-        let got = foreman::web::press::once(&t.db, &t.h, &sent, t.now).0;
-        assert_eq!(got["ok"], true, "{name}：{got}");
-        assert!(
-            !matches!(t.status(job), Status::WaitingYou { step: at, .. } if at == step),
-            "{name} 沒往下走"
-        );
-        // 改程式的後面還有清資料夾那格。
-        if matches!(t.status(job), Status::Running { .. }) {
-            t.pass(job, Gave::default()).unwrap();
-        }
-        let left = t.reader().leftovers(job).unwrap();
-        let what = if table.no_changes {
-            "結論沒寫成"
+        if table.no_changes {
+            let gave_up = Gave {
+                leftovers: Some(Vec::new()),
+                prevent: Some(Prevented {
+                    gave_up: true,
+                    ..Prevented::default()
+                }),
+                ..Gave::default()
+            };
+            t.pass(job, gave_up).unwrap();
+            assert!(
+                matches!(t.status(job), Status::WaitingYou { step: at, .. } if at > step),
+                "{name} 沒往下走到看結論：{:?}",
+                t.status(job)
+            );
+            assert!(t.answer(job).is_none(), "{name}：沒答成不存答案");
+            assert!(t.owed().is_empty(), "{name}：還沒結束就記了欠答");
+            assert!(t.ticks(1).is_empty(), "{name}：還沒結束就開了補答");
+            t.drop_it(job);
         } else {
-            "交接沒寫成"
-        };
-        assert!(left[0].what.contains(what), "{name}：{}", left[0].what);
-        t.h.settle(foreman::store::SettleAct {
-            item: left[0].id,
-            how: foreman::store::SettleHow::Done {
-                how: said("看過了"),
-            },
-            said: None,
-            by: By::Cli,
-        })
-        .unwrap();
-        assert_eq!(t.status(job), Status::Done, "{name}");
+            let reason = "少了：以後怎麼防".to_string();
+            let run = t.run(job);
+            send(
+                &t.h,
+                job,
+                Event::Failed { run, reason },
+                foreman::store::Actor::Program,
+            )
+            .unwrap();
+            let row = page_row(&t, job);
+            let sent = json!({"format": 4, "button": "B82", "action": "skip_after_merge", "job": job,
+                "version": row["version"], "check": row["buttons"]["B82"]["check"], "input": null});
+            let got = foreman::web::press::once(&t.db, &t.h, &sent, t.now).0;
+            assert_eq!(got["ok"], true, "{name}：{got}");
+            assert!(
+                !matches!(t.status(job), Status::WaitingYou { step: at, .. } if at == step),
+                "{name} 沒往下走"
+            );
+            // 改程式的後面還有清資料夾那格。
+            if matches!(t.status(job), Status::Running { .. }) {
+                t.pass(job, Gave::default()).unwrap();
+            }
+            let left = t.reader().leftovers(job).unwrap();
+            assert!(left[0].what.contains("交接沒寫成"), "{name}：{}", left[0].what);
+            t.h.settle(foreman::store::SettleAct {
+                item: left[0].id,
+                how: foreman::store::SettleHow::Done {
+                    how: said("看過了"),
+                },
+                said: None,
+                by: By::Cli,
+            })
+            .unwrap();
+            assert_eq!(t.status(job), Status::Done, "{name}");
+        }
         assert_eq!(t.owed()[0].job, job, "{name}");
         let ask = t.ticks(1);
         assert_eq!(ask.len(), 1, "{name} 沒開補答");

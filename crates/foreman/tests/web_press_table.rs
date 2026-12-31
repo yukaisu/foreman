@@ -864,65 +864,6 @@ fn give_up(w: &World, name: &str) -> JobId {
     id
 }
 
-/// 不改檔的：交剩下的事 → 收尾。跟討論、量測寫結論那段同一個樣子。
-const CONCLUDES: &str = r#"format = 11
-name = "concludes"
-title = "只寫結論"
-no_changes = true
-
-[[step]]
-id = "conclude"
-kind = "ai"
-prompt = "p/a.md"
-gives = ["leftovers"]
-
-[[step]]
-id = "wrap-up"
-kind = "gate"
-title = "收尾"
-ask = "wrap_up"
-"#;
-
-/// 討論與量測停在寫結論那格：〔跳過〕與〔放棄〕兩顆都在、都按得動。跳過的往下走到收尾，留一件「結論沒寫成」。
-#[test]
-fn a_talk_stuck_at_its_conclusion_can_be_skipped_or_dropped() {
-    for (button, action, input) in [
-        ("B82", "skip_after_merge", Value::Null),
-        (
-            "B23",
-            "place_drop",
-            json!({"reason": GIVE_UP, "know": "some", "depth": "gist"}),
-        ),
-    ] {
-        let mut w = World::empty(&format!("web-press-conclude-{button}"));
-        let id = w.open("talk", "要不要換一套", CONCLUDES, true);
-        let reason = "逾時".to_string();
-        w.event(
-            id,
-            Event::Broken {
-                run: w.run(id),
-                reason,
-            },
-            Actor::Program,
-        );
-        let home = home(&w);
-        let job = job_of(&home, id);
-        for b in ["B82", "B23"] {
-            assert_eq!(job["buttons"][b]["can"], true, "{b}：{}", job["buttons"]);
-        }
-        let all = json!({"format": 4, "button": button, "action": action, "job": id,
-            "version": job["version"], "check": job["buttons"][button]["check"], "input": input});
-        let (reply, _) = press::once(&w.db, &w.h, &all, NOW);
-        assert_eq!(reply["ok"], true, "{button}：{reply}");
-        let left = w.reader.leftovers(id).unwrap();
-        assert_eq!(
-            left.len(),
-            usize::from(button == "B82"),
-            "{button}：{left:?}"
-        );
-    }
-}
-
 /// 開一件交了 `jobs.len()` 件剩事的，第 n 件登記成第 n 件工作；最後多一件沒處理，來源才不會跟著結束。回件號。
 fn turned_into(w: &mut World, jobs: &[JobId]) -> Vec<i64> {
     let n = jobs.len() + 1;
@@ -1437,7 +1378,7 @@ fn table_rows_match_the_format_doc() {
 #[test]
 fn outer_rows_match_the_format_doc() {
     let doc = readme_rows();
-    for o in press::outer::OUTER_ROWS {
+    for o in press::outer::all_rows() {
         let key = (o.button.to_string(), o.action.to_string());
         let Some((check, input, bumps)) = doc.get(&key) else {
             panic!("格式說明動作表沒有 {} {}", o.button, o.action);

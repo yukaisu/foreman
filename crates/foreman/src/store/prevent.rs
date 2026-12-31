@@ -212,7 +212,7 @@ pub(super) fn save(
             "工作 {job} 第 {run} 次執行說過了，卻沒回答以後怎麼防：不收"
         )));
     };
-    if said.not_asked {
+    if said.not_asked || said.gave_up {
         return Ok(());
     }
     let (of, how) = if is_ask(table) {

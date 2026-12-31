@@ -2,7 +2,7 @@
 //! 系統通知的〔看完了〕（B27 `notice_seen`）、「收尾」裡劃掉的剩事的〔拿回來〕（B81），
 //! 新面板的〔新增工作〕（B92 `job_new`，內容放在 `input`，規則在 `store/lane.rs`），
 //! 新面板的兩個開關〔條件到了自己開始〕〔不管每天額度〕（B93、B94，規則在 `store/pace.rs`），
-//! 「避免再犯」那一頁的六顆（B95～B99，內容在 `prevent_press.rs`、規則在 `store/prevent.rs`），
+//! 「避免再犯」那一頁的六顆（B97、B98，設定與內容在 `prevent_press.rs`、規則在 `store/prevent.rs`），
 //! 與每日整理的反應、看過、〔變成工作〕（B49、B54；是哪一則放在 `input`）。
 //! 格式說明「按鈕放在哪」：這幾顆送出時 `job`、`version` 是 null，改版報告那三顆的「哪一份、第幾版」放在
 //! `check {revision, version}`，通知放在 `check {report}`，剩事放在 `check {leftover}`。
@@ -112,42 +112,6 @@ pub const OUTER_ROWS: &[Outer] = &[
         check_fields: &[],
         input: &["on"],
     },
-    Outer {
-        button: "B95",
-        action: "prevent_check",
-        check_fields: &["item", "rev"],
-        input: &["project"],
-    },
-    Outer {
-        button: "B96",
-        action: "prevent_rule",
-        check_fields: &["item", "rev"],
-        input: &["text", "at", "project"],
-    },
-    Outer {
-        button: "B97",
-        action: "prevent_no",
-        check_fields: &["item", "rev"],
-        input: &["why"],
-    },
-    Outer {
-        button: "B98",
-        action: "prevent_back",
-        check_fields: &["item", "rev"],
-        input: &[],
-    },
-    Outer {
-        button: "B99",
-        action: "prevent_again",
-        check_fields: &["owed"],
-        input: &[],
-    },
-    Outer {
-        button: "B99",
-        action: "prevent_waive",
-        check_fields: &["owed"],
-        input: &[],
-    },
 ];
 
 /// 網頁拿回剩事時記的原因（畫面沒有地方寫）。
@@ -155,11 +119,14 @@ const TOOK_BACK: &str = "你在網頁按了〔拿回來〕";
 
 const NO_TOPIC: &str = "討論的步驟表還沒發布";
 
+/// 走這裡的全部：這張小表加上「避免再犯」那幾顆（`prevent_press::ROWS`）。
+pub fn all_rows() -> impl Iterator<Item = &'static Outer> {
+    OUTER_ROWS.iter().chain(prevent_press::ROWS)
+}
+
 /// 這顆、這個動作是不是走這裡。
 pub fn find(button: &str, action: &str) -> Option<&'static Outer> {
-    OUTER_ROWS
-        .iter()
-        .find(|o| o.button == button && o.action == action)
+    all_rows().find(|o| o.button == button && o.action == action)
 }
 
 /// 防連按與摘要行用的「哪一件」：改版報告那三顆是改版工作編號；通知與其他是 `None`。

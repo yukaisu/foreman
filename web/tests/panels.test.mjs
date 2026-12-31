@@ -447,10 +447,6 @@ test('失敗卡「發生什麼」照真正原因寫；合併之後才停的先�
   }
   // 後端算不出原因時不猜，尤其不寫次數用完。
   assert.equal(say({ why_stopped: null, how: 'not_passed' }), '這一步沒過。');
-  // 討論與量測停在寫結論：一樣有〔跳過〕，但沒有合併過程式，不能寫已經合併。
-  const talk = say({ why_stopped: 'no_way_back', step: '寫結論', skip: 'conclude' }, { merged: true });
-  assert.equal(talk, '「寫結論」沒過。步驟表沒寫這一步沒過要退回哪裡，所以直接停下。');
-  assert.match(say({ why_stopped: 'no_way_back', step: '交接', skip: 'handoff' }, { merged: true }), /^程式已經合併進主分支/);
   assert.equal(say({ why_stopped: null, how: 'not_finished' }), '這一步沒做完，原因在下面。');
 });
 
@@ -459,7 +455,6 @@ test('〔重試〕〔跳過〕〔暫停〕旁邊寫的：從哪一步重來、�
   assert.equal(retryNote({ step: '交接', retry_from: '交接' }), '〔重試〕：只重做「交接」這一步。');
   assert.equal(retryNote({ step: null, retry_from: null }), null);
   assert.deepEqual(skipSay({ skip: 'handoff', step: '交接' }), ['跳過交接，記成剩下的事', '〔跳過交接〕：工作往下走到「收尾」，那裡多一件「交接沒寫成」等你決定；處理完，這件工作才算結束。']);
-  assert.deepEqual(skipSay({ skip: 'conclude', step: '寫結論' }), ['跳過結論，記成剩下的事', '〔跳過結論〕：工作往下走到「收尾」，那裡多一件「結論沒寫成」等你決定；處理完，這件工作才算結束。']);
   assert.match(skipSay({ skip: 'cleanup' })[1], /資料夾與 GitHub 上的分支都留著.*「資料夾與分支沒清」等你決定/);
   assert.equal(skipSay({ skip: 'other', step: '通知' })[0], '跳過「通知」，記成剩下的事');
   for (const state of ['working', 'ai_gone']) assert.match(pauseNote({ state }), /^〔暫停〕：AI 停下來，做到一半的留著/);

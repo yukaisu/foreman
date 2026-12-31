@@ -170,18 +170,12 @@ impl<'a> Seen<'a> {
         kind_is(self, YouKind::Merge) || self.needs_merge_press()
     }
 
-    /// 停下的那一格跳得過去（`decide::can_skip`）：給〔跳過〕。收尾問過 GitHub、說其實沒合的不算。
+    /// 停在合併後的格子做不完、跳得過去（`decide::can_skip`）：給〔跳過〕、不給〔放棄〕（程式都合進去了，記成放棄是錯的）。
+    /// 收尾問過 GitHub、說其實沒合的不算：給〔放棄〕、不給〔跳過〕。
     fn can_skip(&self) -> bool {
         kind_is(self, YouKind::Failed)
             && (self.ok())
                 .is_some_and(|r| r.table.as_ref().is_some_and(|t| can_skip(t, &r.row.job)))
-    }
-
-    /// 跳得過去、而且程式已經合併：不給〔放棄〕（都合進去了，記成放棄是錯的）。討論與量測停在寫結論的沒有合併，兩顆都給。
-    /// 拿掉 `no_changes` 那句 tests/web_press_table.rs「停在寫結論」會紅。
-    fn merged_already(&self) -> bool {
-        let no_changes = |r: &Readable| r.table.as_ref().is_some_and(|t| t.no_changes);
-        self.can_skip() && !self.ok().is_some_and(no_changes)
     }
 
     /// 表裡現在這格或後面有沒有問 `ask` 的關卡。
@@ -1105,7 +1099,7 @@ pub static ROWS: &[Row] = &[
                         | YouKind::Scope
                         | YouKind::CiFiles
                 )
-            ) && !s.merged_already()
+            ) && !s.can_skip()
                 || matches!(s.read, Read::Unreadable(_))
                 || not_wanted(s)
                 || drop_shows(s)
@@ -1438,7 +1432,7 @@ pub static ROWS: &[Row] = &[
         input: NONE,
         bumps: true,
         only_if_can: false,
-        // 收不收的規則正本在 `decide.rs` 的 `can_skip`，寫入那筆再判一次；停在合併之後的有它就沒有 B23。
+        // 收不收的規則正本在 `decide.rs` 的 `can_skip`，寫入那筆再判一次；有它就沒有 B23。
         shows: |s| s.can_skip(),
         judge: |s| s.run().map(|run| Go::Skip { run }).ok_or(Why::NotNow),
     },

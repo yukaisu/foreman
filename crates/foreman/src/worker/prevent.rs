@@ -48,6 +48,10 @@ pub struct OrderPrevent {
     /// 補答才有：那件是什麼、怎麼結束的、交過什麼。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<AskedAbout>,
+    /// 補一輪還沒答好時照收這一格（`let_through`）：討論、量測、寫文件的表（`no_changes`），不是補答。
+    /// 這幾種寫完結論還要給你看過才收，不給〔跳過〕（`decide.rs` 的 `can_skip`），答不出來時不能停在這裡。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub let_through: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -215,6 +219,26 @@ pub fn check(order: &Order, said: Option<&PreventSaid>, work: &Path, out: &mut G
         out.prevent = Some(done);
     }
 }
+
+/// 最後一輪（補過了、或接不回對話沒法補）還沒答好：派工單准照收的（`OrderPrevent::let_through`），拿掉缺這一題的那幾句、
+/// 交「沒答成」的標記，這一格照過。資料檔那層不存答案，那件結束時照一般規則記欠答、在背景補答（使用者 12-31 選的）。
+/// 其他的照舊算沒交齊、停在那格。回要不要記一行步驟紀錄。
+pub fn let_through(order: &Order, gave: &mut Gave, last: bool) -> bool {
+    let lets = order.prevent.as_ref().is_some_and(|p| p.let_through);
+    if !last || !lets || gave.prevent_short.is_empty() {
+        return false;
+    }
+    let mine = std::mem::take(&mut gave.prevent_short);
+    gave.short.retain(|s| !mine.contains(s));
+    gave.prevent = Some(Prevented {
+        gave_up: true,
+        ..Prevented::default()
+    });
+    true
+}
+
+/// 照收時記的步驟紀錄。
+pub const LET_THROUGH: &str = "以後怎麼防補過一次還沒答好：照收結論，這件結束後在背景補答";
 
 fn read_item(
     order: &Order,

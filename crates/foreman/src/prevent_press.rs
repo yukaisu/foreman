@@ -4,7 +4,34 @@
 
 use crate::store::writer::Handle;
 use crate::store::{By, JobId, PreventAct, PreventWrite, RuleAt, StoreError};
+use crate::web::press::outer::Outer;
 use serde_json::Value;
+
+/// 這六顆送什麼（抄格式說明動作表那幾列，`tests/web_press_table.rs` 對回正本）。按鈕編號固定三碼、空號不多，
+/// 照 B47 的先例一個號碼對好幾個動作：B97 是對一筆做決定的四個（`check` 帶那一筆的 `{item, rev}`），
+/// B98 是「沒補答到」的兩個（`check` 帶 `{owed}`）。辨認按鍵與防連按都看按鈕加動作。
+pub const ROWS: &[Outer] = &[
+    row("B97", "prevent_check", &["item", "rev"], &["project"]),
+    row("B97", "prevent_rule", &["item", "rev"], &["text", "at", "project"]),
+    row("B97", "prevent_no", &["item", "rev"], &["why"]),
+    row("B97", "prevent_back", &["item", "rev"], &[]),
+    row("B98", "prevent_again", &["owed"], &[]),
+    row("B98", "prevent_waive", &["owed"], &[]),
+];
+
+const fn row(
+    button: &'static str,
+    action: &'static str,
+    check_fields: &'static [&'static str],
+    input: &'static [&'static str],
+) -> Outer {
+    Outer {
+        button,
+        action,
+        check_fields,
+        input,
+    }
+}
 
 /// 送出的內容少了一格：畫面接錯了才會遇到。
 pub enum Bad {

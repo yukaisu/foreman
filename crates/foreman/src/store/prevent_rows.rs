@@ -206,6 +206,9 @@ pub struct Prevented {
     /// 派工單沒問（舊版控制程式寫的，換版時正好在跑）：不存，等那件結束再補問。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_asked: bool,
+    /// 討論、量測、寫文件的表補一輪還沒答好，照收結論（`worker/prevent.rs` 的 `let_through`）：不存，等那件結束再補問。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gave_up: bool,
 }
 
 /// 結束了不問的步驟表：改版、查專案、補答自己，與亂來那一輪用的（表頭 `redteam = true`）。其他一律要答。

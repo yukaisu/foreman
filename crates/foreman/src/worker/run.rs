@@ -77,6 +77,7 @@ use super::chat::{self, Chat, Talker};
 use super::collect::{self, Collector, Counts};
 use super::compare;
 use super::decoy;
+use super::prevent;
 use super::gave::{self, Gave};
 use super::helpers::Helpers;
 use super::launch::{Launcher, Talk, new_talk_id, pick};
@@ -1116,7 +1117,11 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
         };
         // 這一格要交的文字、短句、示意圖少了哪幾樣（`gave.rs`）。
         let work = order.ai.cwd.as_deref().unwrap_or(dir);
-        let gave = gave::check(&order, &outcome, &form, &crit, work, &retaken);
+        let mut gave = gave::check(&order, &outcome, &form, &crit, work, &retaken);
+        // 討論、量測、寫文件補過還沒答好以後怎麼防：照收結論，結束後在背景補答（`prevent::let_through`）。
+        if prevent::let_through(&order, &mut gave, round2 || session.is_none()) {
+            step(dir, prevent::LET_THROUGH);
+        }
         for note in &gave.notes {
             step(dir, note);
         }

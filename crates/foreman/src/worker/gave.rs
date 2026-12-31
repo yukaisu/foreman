@@ -60,6 +60,8 @@ pub struct Gave {
     pub same_as_drawn: Vec<String>,
     /// 以後怎麼防的答案，查過的；沒問、沒交齊是空的。
     pub prevent: Option<Prevented>,
+    /// `short` 裡哪幾句是以後怎麼防那一題缺的：最後一輪照收時拿掉（`prevent::let_through`）。
+    pub prevent_short: Vec<String>,
 }
 
 impl Gave {
@@ -116,7 +118,9 @@ pub fn check(
             }
         }
     }
+    let before = out.short.len();
     prevent::check(order, form.prevent.as_ref(), work, &mut out);
+    out.prevent_short = out.short[before..].to_vec();
     if order.check_first && form.start_check.is_none() {
         out.short.push(
             "能不能自己做（放進 start_check：go 與 why 都要寫，填了 look_on 就要是真的有的日子）"

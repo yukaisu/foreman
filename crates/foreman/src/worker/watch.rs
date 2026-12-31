@@ -1908,6 +1908,7 @@ impl<V: Services> Watcher<V> {
             known: self.reader.prevent_known()?,
             covers,
             texts,
+            let_through: table.no_changes && ask_for.is_none(),
             about,
         }))
     }

@@ -107,7 +107,7 @@ function choose(i) {
     return h('div', { class: 'ask' },
       h('p', {}, `會直接開一件工作：「做成檢查：${i.title}」${where ? `，專案 ${where}` : ''}。做完並證明擋得住，這一筆才結案。`),
       projectPick(i, '做在哪個專案'),
-      h('div', { class: 'acts' }, button('B95', '確定，開這件工作', { pri: true, scope, check, off: !where, input: { project: where }, onOk: decided(i, '開了工作，在「已決定」寫「還在做」。') }), cancel));
+      h('div', { class: 'acts' }, button('B97', '確定，開這件工作', { pri: true, scope, key: 'check', action: 'prevent_check', check, off: !where, input: { project: where }, onOk: decided(i, '開了工作，在「已決定」寫「還在做」。') }), cancel));
   }
   if (how === 'rule') {
     const key = `rule:${i.id}`;
@@ -123,7 +123,7 @@ function choose(i) {
         one('project', needsProject(i) ? '只有一個專案用得到：寫進那個專案的規則' : `只有 ${i.projects[0]} 用得到：寫進 ${i.projects[0]} 專案的規則`),
         one('all', '每個專案都用得到：寫進每次派 AI 都附上的那份')),
       at.rule === 'project' ? projectPick(i, '哪個專案') : null,
-      h('div', { class: 'acts' }, button('B96', '寫進去', {
+      h('div', { class: 'acts' }, button('B97', '寫進去', { key: 'rule', action: 'prevent_rule',
         pri: true, scope, check, off: !!bad || needs, draftKeys: [key],
         input: () => ({ text: draft(key), at: at.rule, project: at.rule === 'project' ? where : null }),
         onOk: () => { started.delete(key); decided(i, at.rule === 'all' ? '寫好了，之後派的每一個 AI 都會收到。' : '開了一件小修把那一句加進去，合進去之後才算寫好。')(); },
@@ -134,7 +134,7 @@ function choose(i) {
     const text = typed(key, 3);
     return h('div', { class: 'ask' },
       h('label', { class: 'lead', for: key }, '為什麼不要（一定要寫，之後查得到）'), text,
-      h('div', { class: 'acts' }, button('B97', '不要，留下理由', { pri: true, scope, check, off: !/[\p{L}\p{N}]/u.test(draft(key)), draftKeys: [key], input: () => ({ why: draft(key) }), onOk: decided(i, '理由留在「已決定」，之後查得到。') }), cancel));
+      h('div', { class: 'acts' }, button('B97', '不要，留下理由', { pri: true, scope, key: 'no', action: 'prevent_no', check, off: !/[\p{L}\p{N}]/u.test(draft(key)), draftKeys: [key], input: () => ({ why: draft(key) }), onOk: decided(i, '理由留在「已決定」，之後查得到。') }), cancel));
   }
   return null;
 }
@@ -210,7 +210,7 @@ function owedBox(owed) {
     const [title, rest] = owedOf(o);
     const scope = `owed:${o.job.id}`;
     return h('li', { 'data-owed': o.job.id }, h('p', {}, h('b', {}, title), rest),
-      h('div', { class: 'acts' }, button('B99', '再補答一次', { scope, key: 'again', action: 'prevent_again', check: { owed: o.job.id } }), button('B99', '不用補', { scope, key: 'waive', action: 'prevent_waive', check: { owed: o.job.id } })), result(scope));
+      h('div', { class: 'acts' }, button('B98', '再補答一次', { scope, key: 'again', action: 'prevent_again', check: { owed: o.job.id } }), button('B98', '不用補', { scope, key: 'waive', action: 'prevent_waive', check: { owed: o.job.id } })), result(scope));
   })));
 }
 
@@ -225,7 +225,7 @@ function decidedList(p) {
       h('div', { class: 'txt' }, h('span', { class: 'ttl' }, i.title), h('p', {}, before, job ? jobLink(job) : null, after),
         d.by_ai ? h('p', { class: 'by' }, h('span', { class: 'mk' }, 'AI 代你記的'), d.said ? ` 你說：「${d.said}」` : null) : null,
         i.state === 'job' ? h('p', {}, '放棄那件工作就會回來。') : null,
-        i.back ? h('div', { class: 'acts' }, button('B98', '拿回來', { scope, check: { item: i.id, rev: i.rev }, onOk: () => { said = { id: i.id, text: '拿回來了，在「等你決定」。' }; } })) : null, result(scope)),
+        i.back ? h('div', { class: 'acts' }, button('B97', '拿回來', { scope, key: 'back', action: 'prevent_back', check: { item: i.id, rev: i.rev }, onOk: () => { said = { id: i.id, text: '拿回來了，在「等你決定」。' }; } })) : null, result(scope)),
       h('span', { class: `badge b-${tone}` }, word));
   };
   return h('div', { class: 'groups' }, groupsOf(p.items).map((g) => h('section', { class: 'panel', 'data-group': g.key }, h('h2', {}, `${g.name} ${g.items.length}`), h('ul', {}, g.items.map(row)))));
