@@ -4640,6 +4640,7 @@ fn checks_said(finish: &ProgramFinish) -> Option<CheckSaid> {
         full: facts.map(|f| f.full),
         script_changed: facts.map(|f| f.script_changed),
         outcome: facts.map(|f| f.outcome.clone()),
+        left_to: facts.and_then(|f| f.left.clone()),
     })
 }
 

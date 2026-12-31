@@ -1757,8 +1757,8 @@ fn write_checks(
     let list = |v: &Vec<String>| serde_json::to_string(v).map_err(json_error);
     tx.execute(
         "INSERT OR REPLACE INTO checks \
-         (job_id, run, place, total, red, skipped, flaky, at, head, full, script_changed, first_red, outcome) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+         (job_id, run, place, total, red, skipped, flaky, at, head, full, script_changed, first_red, outcome, left_to) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             job,
             sql_int(run)?,
@@ -1773,6 +1773,7 @@ fn write_checks(
             c.script_changed,
             c.first_red,
             c.outcome,
+            c.left_to.as_ref().map(list).transpose()?,
         ],
     )?;
     Ok(())

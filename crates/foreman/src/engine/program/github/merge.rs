@@ -669,6 +669,7 @@ impl Rerun<'_> {
                 total: 0,
                 red: Vec::new(),
                 skipped: Vec::new(),
+                left: Vec::new(),
             });
             last.checks = Some(CheckFacts {
                 place: CheckPlace::Local,
@@ -678,6 +679,7 @@ impl Rerun<'_> {
                 head: self.at.to_string(),
                 full: true,
                 script_changed: false,
+                left: None,
             });
         }
         let main = if self.ours {

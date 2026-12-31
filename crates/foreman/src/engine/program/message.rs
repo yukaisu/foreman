@@ -287,6 +287,10 @@ pub struct CheckFacts {
     /// 這次的改動有動到專案登記的檢查腳本（跑的是主分支那版）。
     #[serde(default)]
     pub script_changed: bool,
+    /// 跑檢查那格才有：腳本說留給 GitHub 跑的關名（回報的 `left`），空的是什麼都沒留。合併那格的重跑與舊的結果檔沒有
+    /// （資料檔存成 `NULL`，不當名單）。存進 `checks.left_to`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<Vec<String>>,
 }
 
 /// 過（帶算出來的資料）、不過（照步驟表退回）、沒做完（停下等你）。
