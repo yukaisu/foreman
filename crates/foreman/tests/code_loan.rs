@@ -1,5 +1,5 @@
 //! 拿到編輯器改（`store/apply/loan.rs`）：停在哪裡拿得走、拿不走的什麼都沒寫、拿走期間什麼都不派、交還後從哪一格接、
-//! 不改了照拿走前的走法、只有拿走的那個分頁能交還與還原、工作放棄時跟著關，與交還後審過的不算新。
+//! 不改了照拿走前的走法、只有拿走的那個分頁能交還與還原、工作放棄時跟著關、在編輯器代按的也要等交還，與交還後審過的不算新。
 //!
 //! 邊界：真的資料檔與寫入的執行緒，AI 與程式格子的結果由測試交；拿、交還的指令還沒有（下一條做），直接送 `Handle::loan`。
 //! 保護不到：誰是開著的編輯器分頁（呼叫的一方判）；AI 那份資料夾真的留著改的內容在 `workspace_flow.rs`；
@@ -9,6 +9,7 @@
 mod store_common;
 mod web_store;
 
+use foreman::store::spoken::SpokenWrite;
 use foreman::store::{
     Act, Actor, By, Check, GrantAct, GrantWhat, JobId, LoanDone, LoanEnd, LoanRefusal, LoanWrite,
     Move, PrSaid, Readable, Shelf, StoreError, SwitchAct, SwitchHow, ThroughStop, UndoAct, WaitOn,
@@ -562,6 +563,69 @@ fn nothing_is_dispatched_while_lent() {
     // 先按過〔繼續〕的也還得回來。
     done(&hand_back(&w, id, TAB));
     assert_eq!(at(&w, id), "running collect");
+}
+
+/// 在編輯器說了、AI 替他按的（`Actor::Spoken`）也算人送的：拿走期間核准、退回都不收，
+/// 什麼都沒寫、核對過的那一列也沒被算成用掉；不改了之後同一列照收。
+/// 擋的條件是「不是程式送的」，改成只列網頁、指令兩種時這支會紅。
+#[test]
+fn pressing_for_you_waits_for_the_loan_too() {
+    let mut w = World::empty("loan_spoken");
+    let id = open(&mut w, "spoken", "gate merge");
+    let said = SpokenWrite {
+        job: id,
+        action: "plan_approve".to_string(),
+        said_id: "line-lent".to_string(),
+        said: "可以".to_string(),
+        said_at: web_store::ago(3_000),
+    };
+    let row = w.h.spoken(said).unwrap();
+    let press = |w: &World, event: Event| {
+        let check = Check::Pr {
+            number: 7,
+            head: w.reader.pr_row(id).unwrap().map(|p| p.head),
+            approve: matches!(event, Event::Approve { .. }),
+        };
+        let actor = Actor::Spoken {
+            seen: seen(w, id),
+            id: row,
+        };
+        w.h.apply(Act {
+            check: Some(check),
+            ..Act::new(id, event, actor)
+        })
+    };
+
+    done(&take(&w, id, TAB));
+    let before = mark(&w, id);
+    let run = w.run(id);
+    for event in [
+        Event::Approve { run },
+        Event::Reject {
+            run,
+            note: "按鈕字改短".to_string(),
+        },
+    ] {
+        let e = press(&w, event).unwrap_err();
+        assert!(
+            matches!(e, StoreError::Lent { job, .. } if job == id),
+            "{e:?}"
+        );
+    }
+    assert_eq!(mark(&w, id), before, "拿走期間代按寫了東西");
+    assert!(
+        w.reader.spoken_used().unwrap().is_empty(),
+        "不收卻用掉了那一列"
+    );
+
+    done(&end_drop(&w, id, Some(TAB)));
+    assert_eq!(at(&w, id), "gate merge");
+    press(&w, Event::Approve { run: w.run(id) }).unwrap();
+    assert_eq!(at(&w, id), "running land");
+    assert_eq!(
+        w.reader.spoken_used().unwrap(),
+        vec![("line-lent".to_string(), id)]
+    );
 }
 
 /// 換過步驟表的工作拿走之後，換回也不收。

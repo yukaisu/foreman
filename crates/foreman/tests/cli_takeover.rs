@@ -1570,7 +1570,7 @@ fn saving_warns_first_when_a_light_label_will_pass_the_plan() {
     };
     let gist = open(&mut w, "gist", "gist");
     let line = of(&w, gist).expect("要提醒");
-    let want = "筆記會影響之後寫的計畫，而計畫在他確認方向之後，審過就直接做，不會停下給他看（除非審計畫的 AI 說要先給他看）";
+    let want = "筆記會影響之後寫的計畫，而計畫在他自己到面板確認方向之後（你替他代按的不算），審過就直接做，不會停下給他看（除非審計畫的 AI 說要先給他看）";
     assert!(line.contains(want), "{line}");
     let deep = open(&mut w, "deep", "deep");
     assert_eq!(of(&w, deep), None, "懂透照停");
