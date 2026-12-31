@@ -427,3 +427,47 @@ fn job_show_has_one_settled_line() {
         format!("談定的事：這件已經換成 C1030，去處看那件：foreman job settled C1030 --db {db}\n");
     assert!(out.contains(&want), "{out}");
 }
+
+/// 一起交代的別條被他改了：別條都還要交代時一起重交；都不用交代時只叫這條；混合時只列還在名單上的。
+#[test]
+fn left_lines_names_only_what_is_still_left() {
+    use foreman::cmd_job::settled::left_lines;
+    use foreman::store::{Lapse, Lapsed};
+    let with = |n: i64, others: Vec<i64>| Lapsed {
+        n,
+        topic: Some("搜尋結果的庫存".to_string()),
+        why: Lapse::WithChanged(others),
+    };
+    for (left, lapsed, want) in [
+        (
+            vec![1, 2],
+            with(1, vec![2]),
+            "S1 跟 S2 是一起交代的「搜尋結果的庫存」，S2 他改過了，要一起重新交代",
+        ),
+        (
+            vec![1],
+            with(1, vec![2]),
+            "S1 跟 S2 是一起交代的「搜尋結果的庫存」，S2 他改過了、現在不用交代，S1 要重新交代",
+        ),
+        (
+            vec![2, 3],
+            with(3, vec![1, 2]),
+            "S3 跟 S1、S2 是一起交代的「搜尋結果的庫存」，S1、S2 他改過了，S2、S3 要一起重新交代",
+        ),
+    ] {
+        let out = left_lines(&left, &[lapsed], "看");
+        assert_eq!(out.last().map(String::as_str), Some(want), "{left:?}");
+    }
+    assert!(left_lines(&[], &[with(1, vec![2])], "看").is_empty());
+}
+
+/// 一條主線都還沒登記過時分不出打錯：照「還沒有定過的事」回 0（README 寫的例外）。
+#[test]
+fn mainline_settled_before_any_is_registered() {
+    let d = desk("settled-main-none");
+    let (code, out) = mainline(&d, "工具與留程");
+    assert_eq!(
+        (code, out.as_str()),
+        (Some(0), "主線「工具與留程」還沒有定過的事。\n")
+    );
+}
