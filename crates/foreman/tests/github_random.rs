@@ -48,6 +48,7 @@ use foreman::worker::collect::{Collector, GitChanged};
 use foreman::worker::message::CollectKind;
 use foreman::workspace::read_ref;
 use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
@@ -71,36 +72,50 @@ const PATIENCE: i64 = 12_000;
 const BRANCH: &str = "foreman/1217-1";
 const ONE: &str = "GITHUB_RANDOM_ONE";
 
-/// 還沒修的錯：碰到就不走那條路，改走別的。修好一個就拿掉那一列。
+/// 碰到還沒修的錯時改走哪條路。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Instead {
+    /// 不按〔送回去修〕。
+    NotSentBack,
+    /// 不按重試，把還沒收進來的從 PR 拿掉。
+    TakenOut,
+}
+
+/// 還沒修的錯：碰到就不走那條路，改走別的。修好一個就拿掉那一列，那條路就會開始走，
+/// 用到那種 `Instead` 的地方也可以一起拿掉。
 struct Skip {
+    instead: Instead,
     what: &'static str,
     why: &'static str,
     hit: fn(&Site) -> bool,
 }
 
-const SKIPS: [Skip; 2] = [HALF_SQUASHED, APART];
-
-const HALF_SQUASHED: Skip = Skip {
-    what: "推分支把提交壓成一個、還沒做完就送回去修",
-    why: "AI 又改了內容，之後推分支每次都說「壓成一顆做到一半……內容卻不一樣」，或取回每次都說「AI 那份沒跟上」，重試沒有用。改成重來",
-    // 看狀態、不看停在哪一步：重來時停在更前面的步驟，這個記號還在，一樣會卡住。
-    hit: |s| read_ref(&s.control(1), REF_SQUASH_FROM).unwrap().is_some(),
-};
-
-const APART: Skip = Skip {
-    what: "使用者從 PR 拿掉提交之後又有人推，PR 跟控制程式那份分岔，照停下的字重試",
-    why: "合併只寫「看過 PR 上的提交再按重試」、舊步驟表的等檢查只寫「先不往下」，都沒寫要先拿掉新推的那幾個，重試每次都停在同一句。改成從 PR 拿掉",
-    // 只看狀態、不看字：#482 那個錯停下的是同一句，那時兩邊沒有分岔，不能一起跳過。
-    hit: |s| {
-        let pr = seen(&s.remote, &format!("refs/heads/{BRANCH}"));
-        let ours = seen(&s.control(1), "HEAD");
-        !ours.commits.contains(&pr.head) && !pr.commits.contains(&ours.head)
+const SKIPS: &[Skip] = &[
+    Skip {
+        instead: Instead::NotSentBack,
+        what: "推分支把提交壓成一個、還沒做完就送回去修",
+        why: "AI 又改了內容，之後推分支每次都說「壓成一顆做到一半……內容卻不一樣」，或取回每次都說「AI 那份沒跟上」，重試沒有用。改成重來，或留著別人那段",
+        // 看狀態、不看停在哪一步：重來時停在更前面的步驟，這個記號還在，一樣會卡住。
+        hit: |s| read_ref(&s.control(1), REF_SQUASH_FROM).unwrap().is_some(),
     },
-};
+    Skip {
+        instead: Instead::TakenOut,
+        what: "使用者從 PR 拿掉提交之後又有人推，PR 跟控制程式那份分岔，照停下的字重試",
+        why: "合併只寫「看過 PR 上的提交再按重試」、舊步驟表的等檢查只寫「先不往下」，都沒寫要先拿掉新推的那幾個，重試每次都停在同一句。改成從 PR 拿掉",
+        // 只看狀態、不看字：#482 那個錯停下的是同一句，那時兩邊沒有分岔，不能一起跳過。
+        hit: |s| {
+            let pr = seen(&s.remote, &format!("refs/heads/{BRANCH}"));
+            let ours = seen(&s.control(1), "HEAD");
+            !ours.commits.contains(&pr.head) && !pr.commits.contains(&ours.head)
+        },
+    },
+];
+/// 每一列碰到幾次。
+type Skipped = [u64; SKIPS.len()];
 
 impl Skip {
     fn say(&self) -> String {
-        format!("（跳過還沒修的錯：{}。{}）", self.what, self.why)
+        format!("跳過還沒修的錯：{}。{}", self.what, self.why)
     }
 }
 
@@ -236,6 +251,7 @@ struct Walk {
     said: (String, usize),
     log: Vec<String>,
     tally: Tally,
+    skipped: Skipped,
     end: &'static str,
 }
 
@@ -285,6 +301,7 @@ impl Walk {
             said: (String::new(), 0),
             log: Vec::new(),
             tally: Tally::default(),
+            skipped: Skipped::default(),
             end: "",
         }
     }
@@ -568,6 +585,9 @@ impl Walk {
                 self.note(format!("{name} 過"));
                 self.at = self.at.next();
                 if self.at == At::Done {
+                    if !self.merged() {
+                        return Err(format!("{name}說過了，GitHub 上的 PR 卻沒有合併"));
+                    }
                     self.end = "合併了";
                 }
                 Ok(())
@@ -647,8 +667,8 @@ impl Walk {
     fn obey(&mut self, reason: &str) -> Result<(), String> {
         if reason.contains("從 PR 拿掉了，先不推回去") {
             // 還沒選過：一半不要、一半要留。送不回去修（跳過清單）就只能留。
-            let drop_it = self.rng.chance(50) && !self.dropping && !(HALF_SQUASHED.hit)(&self.s);
-            if drop_it {
+            let drop_it = self.rng.chance(50) && !self.dropping;
+            if drop_it && !self.skip(Instead::NotSentBack) {
                 self.dropping = true;
                 let had = seen(&self.s.control(1), "HEAD").commits;
                 for o in &mut self.others {
@@ -676,13 +696,23 @@ impl Walk {
                 self.send_back() == Some(At::WaitCi) && reason.contains("〔退回去修〕");
             return Ok(());
         }
-        if matches!(self.at, At::WaitCi | At::Merge) && (APART.hit)(&self.s) {
-            self.note(APART.say());
+        if matches!(self.at, At::WaitCi | At::Merge) && self.skip(Instead::TakenOut) {
             self.take_out_theirs();
             return Ok(());
         }
         self.note("使用者按重試".to_string());
         Ok(())
+    }
+
+    /// 現在碰到的是不是還沒修的錯、要改走 `instead`；是就記一次。
+    fn skip(&mut self, instead: Instead) -> bool {
+        let hit = |k: &Skip| k.instead == instead && (k.hit)(&self.s);
+        let Some(i) = SKIPS.iter().position(hit) else {
+            return false;
+        };
+        self.skipped[i] += 1;
+        self.note(SKIPS[i].say());
+        true
     }
 
     /// 別人推的、還沒收進控制程式那份的，從 PR 拿掉。
@@ -731,8 +761,7 @@ impl Walk {
     /// 按〔送回去修〕；回走到哪，在跳過清單上就不按、改成重來。
     /// 合併那格按一次只退到等檢查，卡上有使用者說過的話時才直接交給 AI。
     fn send_back(&mut self) -> Option<At> {
-        if (HALF_SQUASHED.hit)(&self.s) {
-            self.note(HALF_SQUASHED.say());
+        if self.skip(Instead::NotSentBack) {
             return None;
         }
         self.tally[SENT_BACK] += 1;
@@ -772,6 +801,10 @@ impl Walk {
             let there = main.files.contains(&o.file);
             if o.out && (there || main.commits.contains(&o.commit)) {
                 return Err(format!("使用者從 PR 拿掉的 {} 進了主分支", o.file));
+            }
+            // 使用者選了不要、AI 已經刪掉的，提交會進歷史，檔不能跟著進去。
+            if merged && o.unwanted && there {
+                return Err(format!("使用者不要的 {} 進了主分支", o.file));
             }
             // PR 一合掉，還在的都要進主分支，不看合的是哪一版。
             if merged && !o.out && !o.unwanted && !there {
@@ -819,6 +852,7 @@ struct Whole {
     began: Option<Instant>,
     lines: Vec<(u64, String)>,
     tally: Tally,
+    skipped: Skipped,
     /// 有一份中途出錯：總數不完整。
     broken: bool,
 }
@@ -828,6 +862,7 @@ static WHOLE: Mutex<Whole> = Mutex::new(Whole {
     began: None,
     lines: Vec::new(),
     tally: [0; COUNTED.len()],
+    skipped: [0; SKIPS.len()],
     broken: false,
 });
 
@@ -840,6 +875,7 @@ fn whole() -> MutexGuard<'static, Whole> {
 struct Share {
     lines: Vec<(u64, String)>,
     tally: Tally,
+    skipped: Skipped,
     finished: bool,
 }
 
@@ -850,6 +886,9 @@ impl Drop for Share {
         all.broken |= !self.finished;
         all.lines.append(&mut self.lines);
         for (sum, n) in all.tally.iter_mut().zip(self.tally) {
+            *sum += n;
+        }
+        for (sum, n) in all.skipped.iter_mut().zip(self.skipped) {
             *sum += n;
         }
         if all.shares == SHARES {
@@ -867,8 +906,8 @@ impl Whole {
         for (name, n) in COUNTED.iter().zip(self.tally) {
             out.push(format!("{name}：{n}"));
         }
-        for k in &SKIPS {
-            out.push(k.say());
+        for (k, n) in SKIPS.iter().zip(self.skipped) {
+            out.push(format!("（{}。碰到 {n} 次）", k.say()));
         }
         if self.broken {
             out.push("有一份中途出錯，上面的總數不完整。".to_string());
@@ -885,16 +924,24 @@ fn share(n: u64) {
         .ok()
         .map(|v| v.parse::<u64>().expect("GITHUB_RANDOM_ONE 要是一個編號"));
     let ids = match one {
-        Some(id) => id..id + 1,
-        None => FIRST..FIRST + COUNT,
+        Some(id) => id..=id,
+        None => FIRST..=FIRST + COUNT - 1,
     };
     whole().began.get_or_insert_with(Instant::now);
     let mut mine = Share::default();
     let mut red = Vec::new();
     for id in ids.filter(|id| id % SHARES == n) {
         let mut w = Walk::new(id);
-        let done = w.go();
+        // 當掉也算這一種沒過：印得出是哪一種、走到哪，同一份後面的照走。
+        let done = catch_unwind(AssertUnwindSafe(|| w.go())).unwrap_or_else(|e| {
+            let text = e.downcast_ref::<String>().map(String::as_str);
+            let text = text.or_else(|| e.downcast_ref::<&str>().copied());
+            Err(format!("中途當掉：{}", w.plain(text.unwrap_or("沒有字"))))
+        });
         for (sum, n) in mine.tally.iter_mut().zip(w.tally) {
+            *sum += n;
+        }
+        for (sum, n) in mine.skipped.iter_mut().zip(w.skipped) {
             *sum += n;
         }
         let steps = w.log.join("\n  ");
