@@ -616,7 +616,7 @@ fn pressing_for_you_waits_for_the_loan_too() {
     done(&end_drop(&w, id, Some(TAB)));
     assert_eq!(at(&w, id), "gate merge");
     send_back(&w).unwrap();
-    assert_ne!(at(&w, id), "gate merge", "代按退回沒有退");
+    assert_eq!(at(&w, id), "running code", "代按退回沒有退回寫程式那格");
     assert_eq!(
         w.reader.spoken_used().unwrap(),
         vec![("line-lent".to_string(), id)]
