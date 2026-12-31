@@ -194,7 +194,7 @@ pub fn check<'a>(ask: &Ask<'a>) -> Result<&'a Message, No> {
         if unsure(&text) {
             return Err(No::Unsure);
         }
-    } else if nothing_said(&text) {
+    } else if nothing_said(&text, ask.job) {
         return Err(No::Nothing);
     }
     // 五、說得出是哪一件。
@@ -303,23 +303,24 @@ fn unsure(text: &str) -> bool {
         || (UNSURE.iter().chain(NOT_YES)).any(|w| text.contains(w))
 }
 
-/// 退回時他只叫了這件、沒說要改什麼：拿掉開場的「接手」這類字之後，剩下的只有這件的編號
-/// （「接手 C1038」「C1038」「接手 c1038」「Ｃ１０３８」），或開場後面緊接的內部數字（「接手 1038」）。
+/// 退回時他只叫了這件、沒說要改什麼：拿掉開場的「接手」這類字之後，剩下的只有編號
+/// （「接手 C1038」「C1038」「接手 c1038」「Ｃ１０３８」）、這件的內部數字（「1038」），或開場後面緊接的數字（「接手 1038」）。
 /// 其他字都算說了要改什麼：AI 問改第幾點時他回「3」、回「v2」都收。全形英數字先換成半形再認。
-fn nothing_said(text: &str) -> bool {
-    let text: String = (text.trim().chars())
-        .map(|c| match c {
-            '\u{FF01}'..='\u{FF5E}' => char::from_u32(u32::from(c) - 0xFEE0).unwrap_or(c),
-            _ => c,
-        })
+fn nothing_said(text: &str, job: JobId) -> bool {
+    let text: String = text
+        .trim()
+        .chars()
+        .map(super::apply::chore_home::half)
         .collect();
     let (started, rest) = match START_VERBS.iter().find_map(|v| text.strip_prefix(v)) {
         Some(rest) => (true, rest),
         None => (false, text.as_str()),
     };
+    let id = job.to_string();
     let words = rest.split(|c: char| !c.is_alphanumeric());
     (words.filter(|w| !w.is_empty()).enumerate()).all(|(i, w)| {
-        parse(w).is_some() || (started && i == 0 && w.bytes().all(|b| b.is_ascii_digit()))
+        let digits = w.bytes().all(|b| b.is_ascii_digit());
+        parse(w).is_some() || w == id || (started && i == 0 && digits)
     })
 }
 

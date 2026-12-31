@@ -417,6 +417,7 @@ fn sending_back_only_needs_which_job_and_something_to_change() {
         "接手 C1038，把第三點拿掉",
         "C1038 退回，為什麼要三步？改成一步",
         "C1038 3",
+        "接手 C1038 3",
         "接手 C1038 v2",
         "接手 C1038 討論",
     ] {
@@ -461,6 +462,10 @@ fn sending_back_only_needs_which_job_and_something_to_change() {
         "接手 1038",
         "Ｃ１０３８",
         "接手 Ｃ１０３８",
+        // 這件的內部數字（38）也只是叫這件。
+        "38",
+        "#38",
+        "C1038 38",
     ] {
         last(send_back(), &[(5, You(text))], Some(No::Nothing));
     }

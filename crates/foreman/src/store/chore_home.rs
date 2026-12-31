@@ -203,7 +203,8 @@ fn plain(text: &str) -> String {
     text.to_lowercase()
 }
 
-fn half(c: char) -> char {
+/// 全形的英文與數字換成半形，其他字照舊（`store/spoken.rs` 認編號也用）。
+pub(in crate::store) fn half(c: char) -> char {
     let ascii = u32::from(c).checked_sub(0xFEE0).and_then(char::from_u32);
     ascii.filter(char::is_ascii_alphanumeric).unwrap_or(c)
 }
