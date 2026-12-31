@@ -283,8 +283,12 @@ const PINNED: &[(&str, &str)] = &[
         "e5e2bd6afa100435cbea9e8ca4d0767af675f4c0c943754b4eaf2b7335438a6b",
     ),
     (
-        "060_project_merge_behind",
-        "6051c3937477083e5d5de3f07c5b92cb1a898dd85d8be0fcaab4cdac3cca1db8",
+        "060_project_outputs",
+        "f5bb7c2be6b9ba9c6775caa5c9cda9b1aae808e3627baf7aca1b62b6e9774a5d",
+    ),
+    (
+        "061_project_merge_behind",
+        "e78213ec5007e680a1e7d1e631969decbcfe6745141e766b69cf4cdf3345e1fa",
     ),
 ];
 
@@ -413,6 +417,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (58, BUILT_V18),
     (59, BUILT_V18),
     (60, BUILT_V18),
+    (61, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -945,11 +950,11 @@ fn registered_projects_stay_and_name_no_file_that_waits_for_you() {
     assert_eq!(p.only_you, None);
 }
 
-/// 第 60 版的 `projects` 多 `merge_behind`：第 59 版登記的專案升上來都還在、原本的欄位照舊，落後主分支照合都是關。
+/// 第 61 版的 `projects` 多 `merge_behind`：第 60 版登記的專案升上來都還在、原本的欄位照舊，落後主分支照合都是關。
 #[test]
 fn registered_projects_stay_and_do_not_merge_behind() {
     let db = temp_dir("mig-merge-behind").join("foreman.db");
-    load_sample_then_upgrade(&db, 59, MIGRATIONS);
+    load_sample_then_upgrade(&db, 60, MIGRATIONS);
     let all = Reader::open(&db).unwrap().projects().unwrap();
     assert!(!all.is_empty(), "樣本裡沒有專案");
     let p = all.iter().find(|p| p.name == "p").unwrap();
@@ -1653,6 +1658,11 @@ fn build_sample(db: &Path) -> String {
             write,
         })
         .unwrap();
+        // 各專案的產出放哪（第 60 版起）：一個設了又改、一個設了又清掉。
+        h.project_outputs("p", Some("/work/old-outputs")).unwrap();
+        h.project_outputs("p", Some("/work/p-outputs")).unwrap();
+        h.project_outputs("不分專案", Some("/work/x")).unwrap();
+        h.project_outputs("不分專案", None).unwrap();
         // 對話（第 20 版起有程式寫）：在跑那件你說一句、AI 讀到了，AI 說了一段、在做什麼記上。
         h.mark(MarkAct::Say {
             job: 2,

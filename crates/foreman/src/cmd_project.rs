@@ -1,4 +1,4 @@
-//! `foreman project set|check|auto-start|list`：告訴控制程式你的 repo 在哪（每個專案做一次）、查它跑不跑得起來。開工作時寫的專案只是一個名字，
+//! `foreman project set|check|auto-start|outputs|list`：告訴控制程式你的 repo 在哪（每個專案做一次）、查它跑不跑得起來。開工作時寫的專案只是一個名字，
 //! 走到開資料夾那一格才照這裡登記的找 repo；沒登記就停下，原因寫要下的指令。
 //!
 //! `set` 沒給的從 repo 讀：主分支看 `origin/HEAD`，讀不到就要求給 `--branch`；遠端看 origin 的網址（`--local` 表示不用遠端）。
@@ -14,6 +14,7 @@
 //! 兩個都只會開新的一件，不動舊的：放棄只收你本人，編輯器裡的 AI 補好之後才重查得了。查什麼見 `engine/program/probe.rs`。
 //! `auto-start --off`：這個專案自動開的小修改回要等你按〔開始〕。`--on` 不收：打開是先同意，指令通道沒有這種要求（`inbox/wire.rs`）。
 //! 刻意不做成 `set` 的一個參數：那樣關一次也會白白重查一次專案。
+//! `outputs`：各專案的產出放哪（`cmd_outputs.rs`）。也不做成 `set` 的參數：「不分專案」沒有 repo 可登記，一樣要能設。
 //! 工作裡的 AI 下的不收（`Door` 先認是誰下的，見 `who`），免得 AI 把工作指到別的 repo；你本人、編輯器裡的 AI 收。
 //! 寫入一律經 `Door`：控制程式開著就走指令通道。
 
@@ -84,6 +85,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 Ok(Some(_)) => recheck(&ctx, &door, &name),
             }
         }
+        Sub::Outputs(sub) => crate::cmd_outputs::run(&ctx, sub),
         Sub::AutoStartOff(name) => {
             let hit = Door::open_existing(&ctx.db, cmd_job::clock())
                 .and_then(|door| door.auto_start_off(&name));
@@ -437,6 +439,8 @@ enum Sub {
     Check(String),
     /// 改回要等你按〔開始〕的專案。
     AutoStartOff(String),
+    /// 各專案的產出放哪。
+    Outputs(crate::cmd_outputs::Sub),
     /// 帶名字就只印那一個，連查到的每一項。
     List(Option<String>),
 }
@@ -485,7 +489,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
         match text.as_str() {
             "--local" | "--no-checks" | "--no-pick" | "--no-ui" | "--no-lessons"
             | "--no-pr-title" | "--no-keep-running" | "--no-only-you" | "--merge-behind"
-            | "--no-merge-behind" | "--on" | "--off" => flags.push((text, None)),
+            | "--no-merge-behind" | "--on" | "--off" | "--none" => flags.push((text, None)),
             "--db" | "--path" | "--branch" | "--remote" | "--checks" | "--pick" | "--ui-paths"
             | "--lessons" | "--pr-title" | "--keep-running" | "--only-you" => match it.next() {
                 Some(v) if !v.to_string_lossy().starts_with("--") => {
@@ -542,6 +546,21 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
             }
             Sub::Check(positional.first().cloned().unwrap_or_default())
         }
+        Some("outputs") => {
+            if flags
+                .iter()
+                .any(|(f, _)| !["--db", "--none"].contains(&f.as_str()))
+            {
+                errors.push("project outputs 只收 --none 與 --db".to_string());
+            }
+            match crate::cmd_outputs::parse(&positional, has("--none")) {
+                Ok(sub) => Sub::Outputs(sub),
+                Err(more) => {
+                    errors.extend(more);
+                    Sub::Outputs(crate::cmd_outputs::Sub::List)
+                }
+            }
+        }
         Some("auto-start") => {
             let (on, off) = (has("--on"), has("--off"));
             if flags
@@ -566,6 +585,9 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
         Some("set") => {
             if has("--on") || has("--off") {
                 errors.push("--on、--off 是 project auto-start 的".to_string());
+            }
+            if has("--none") {
+                errors.push("--none 是 project outputs 的".to_string());
             }
             let name = match positional.as_slice() {
                 [one] if !one.trim().is_empty() => one.trim().to_string(),
@@ -680,7 +702,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
             }))
         }
         _ => {
-            errors.push("project 後面要接 set、check、auto-start 或 list".to_string());
+            errors.push("project 後面要接 set、check、auto-start、outputs 或 list".to_string());
             Sub::List(None)
         }
     };

@@ -880,6 +880,36 @@ impl Reader {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// 各專案的產出放哪（`project_outputs`）：專案名與資料夾，照專案名排。
+    pub fn project_outputs(&self) -> Result<Vec<(String, String)>, StoreError> {
+        let sql = "SELECT project, dir FROM project_outputs ORDER BY project";
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// 這個專案的產出設在哪個資料夾（不含 `lines/`）；沒設回 `None`。
+    pub fn project_output(&self, project: &str) -> Result<Option<String>, StoreError> {
+        let sql = "SELECT dir FROM project_outputs WHERE project = ?1";
+        Ok(self
+            .conn
+            .query_row(sql, [project], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// 認得的專案名：登記過的，加開過工作的（「不分專案」這種沒登記 repo 的也在），照名字排。
+    /// 設產出位置時拿來擋打錯字（`foreman project outputs`）。
+    pub fn project_names(&self) -> Result<Vec<String>, StoreError> {
+        let sql = "SELECT name FROM projects UNION SELECT project FROM jobs ORDER BY 1";
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
     /// 這件工作最新一版示意圖：第幾版與那一版的圖（`mockups.images` 原文，`[{name, sha, w, h}]`）；沒有回 `None`。
     pub fn latest_mockup(&self, job: JobId) -> Result<Option<(i64, String)>, StoreError> {
         let sql = "SELECT n, images FROM mockups WHERE job_id = ?1 AND kind = 'mockup' ORDER BY n DESC LIMIT 1";
