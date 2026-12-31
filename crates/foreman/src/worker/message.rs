@@ -391,6 +391,7 @@ pub struct HeardFile {
 }
 
 /// 派工單帶的「這件工作」與每格都一樣的那幾段。派工單就是「當時給了 AI 什麼」的紀錄，所以放全文、不放路徑。
+/// 例外：`ci.now`（工人在 AI 起來之前問 GitHub 問到的）不寫進派工單，AI 真的看到的那句在步驟紀錄「問過 GitHub」那行與 AI 的對話紀錄裡。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderBrief {
     pub title: String,

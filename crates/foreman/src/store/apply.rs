@@ -93,6 +93,7 @@ pub(super) mod settled;
 #[path = "waits.rs"]
 pub(super) mod waits;
 
+use super::checkup;
 use super::said::{Goes, Said, SaidOption, checks_words_of};
 use super::wake;
 use super::writer::Parent;
@@ -1685,6 +1686,15 @@ fn write(
              WHERE job_id = ?1 AND ended IS NULL AND slot LIKE 'question:%'",
             params![job, now],
         )?;
+    }
+    // 這一筆真的停下了（有 `Note::Stopped`，而且是出錯的那種）：同一筆排進「要查原因」（`worker/watch/checkup_round.rs`）。
+    // 看 notes 不看狀態：改完成條件、換版也會把同樣的停下狀態再寫一次，那不是新的停下。拿掉 checkup_flow 紅。
+    // 解表失敗照排：停下本身一定要寫得進去，多查一件無害。
+    if let Some(stop) = checkup::stopped(&c.notes) {
+        let table = checkup::fingerprint_of(tx, job).and_then(|fp| frozen(tx, &fp));
+        if table.ok().is_none_or(|f| checkup::wants(&f.table)) {
+            checkup::queue(tx, now, job, stop)?;
+        }
     }
     // 這件動過了：它之前等 10 秒、送不出去的提醒同一筆收掉（使用者看到這件已經換了樣子，提醒過時了）。
     tx.execute(

@@ -1,6 +1,7 @@
 //! 自動檢查沒過、要退回給 AI 時，把沒過那幾關的紀錄抄下來：抓 → 清掉控制字元 → 查金鑰 → 挑出沒過的那幾段。
 //! `wait_ci.rs` 在確定回「不過」的那一刻叫 `keep`；寫成執行資料夾的 `ci-log.json`，巡查收結果時存進資料檔（`texts` 的 `ci_log`），
-//! 回到寫程式那格時放進派工單（`OrderCi`）、排進題目（`worker/parts.rs` 的 `push_ci`）。
+//! 回到寫程式那格時放進派工單（`OrderCi`）、排進題目（`worker/parts.rs` 的 `push_ci`）；AI 起來之前工人再問一次 GitHub 最新一版過了沒（`ci_now.rs`），
+//! 題目照問到的寫，不把舊的失敗講成現在的。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 抓不到一律照樣退回，只寫原因（`RedCheck::why`），不走 `retrying`：走了 GitHub 一壞，本來該退回的就變成停下等你。
@@ -12,6 +13,7 @@
 //!
 //! 只讀 GitHub。每一條規則由 `tests/github_red_log.rs` 守。
 
+use super::ci_now::{CiAsk, CiNow};
 use super::no_machine::Known;
 use super::wait_ci::{name, place, word};
 use super::{Ctx, MARGIN, ms, short};
@@ -117,22 +119,42 @@ pub(super) enum RedFrom {
     GithubGreen,
 }
 
-/// 派工單帶的：退回原因說的是哪一版沒過、現在最後推上去的是哪一版、那一版的紀錄（沒存下來是空的）。
+/// 派工單帶的：退回原因說的是哪一版沒過、現在最後推上去的是哪一版、那一版的紀錄（沒存下來是空的），
+/// 與工人在 AI 起來之前怎麼問 GitHub（`ask`）、問到什麼（`now`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderCi {
+    /// PR 號碼（題目寫「PR #N」）。舊的派工單沒有，是 0。
+    #[serde(default)]
+    pub number: i64,
     /// 退回原因寫的那一版（短號）。
     pub said: String,
     /// 最後推上去的那一版（短號）。
     pub head: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<RedLog>,
+    /// 工人怎麼問 GitHub；組不出來是原因（題目寫問不到與這個原因）。舊的派工單沒有，讀成不問。
+    #[serde(default = "no_ask")]
+    pub ask: Result<CiAsk, String>,
+    /// 工人在 AI 起來之前問到的（`ci_now::fill`）。不寫進派工單：派工單是巡查寫的，這是工人當場問的。
+    #[serde(skip)]
+    pub now: Option<CiNow>,
+}
+
+fn no_ask() -> Result<CiAsk, String> {
+    Err("這版派工單沒帶怎麼問".to_string())
 }
 
 impl OrderCi {
     /// 退回原因裡沒有「檢查沒過」那句就是 `None`：別的原因退回的，舊的失敗不附，免得看成現在的。
-    pub fn of(feedback: &[String], pr: &PrSaid, log: Option<RedLog>) -> Option<OrderCi> {
+    pub fn of(
+        feedback: &[String],
+        pr: &PrSaid,
+        log: Option<RedLog>,
+        ask: Result<CiAsk, String>,
+    ) -> Option<OrderCi> {
         let said = (feedback.iter().rev()).find_map(|f| version_in(f, pr.number))?;
         Some(OrderCi {
+            number: pr.number,
             log: log.filter(|l| {
                 l.number == pr.number
                     && short(&l.head) == said
@@ -140,6 +162,8 @@ impl OrderCi {
             }),
             said: said.to_string(),
             head: short(&pr.head).to_string(),
+            ask,
+            now: None,
         })
     }
 }

@@ -14,6 +14,7 @@
 mod apply;
 pub(crate) mod aside;
 pub mod chat;
+pub mod checkup;
 pub mod codes;
 pub mod denials;
 pub mod facts;

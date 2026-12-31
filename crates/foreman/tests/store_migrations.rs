@@ -271,8 +271,12 @@ const PINNED: &[(&str, &str)] = &[
         "d07711b6801dd996ecd59cc92c7204e2ddfa1c5ee9cc9cbeae2694248fa23065",
     ),
     (
-        "057_prevent",
-        "49cec05c98b72075a228af17716da62c9b5ba13bce0c04ff4c364526f62b80c2",
+        "057_checkups",
+        "f13b822ee69210642aa27c5618c5907eceba9aa940740967009e4d938a077ca9",
+    ),
+    (
+        "058_prevent",
+        "c2708a77956a935f61912ee43fa14f5c37e8b9c48529936f7297dfc8da1e50fd",
     ),
 ];
 
@@ -398,6 +402,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (55, BUILT_V18),
     (56, BUILT_V18),
     (57, BUILT_V18),
+    (58, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -2047,4 +2052,38 @@ fn a_failed_rebuild_of_jobs_leaves_the_file_as_it_was() {
     limit(&conn, pages + 1000);
     migrate(&mut conn, &MIGRATIONS[..45]).unwrap();
     assert_eq!(all(&conn), before);
+}
+
+/// 查停下原因那張表的 CHECK 是抄的：狀態的正本是 `State::ALL`，判斷的正本是 `Verdict::ALL`（經 `verdict_code` 轉成代號）。
+/// 程式多一種、資料檔沒跟著加，寫進去會被拒；兩邊要一字不差。
+#[test]
+fn checkup_checks_match_the_code() {
+    use foreman::store::checkup::{State, verdict_code};
+    use foreman::worker::checkup::Verdict;
+    let dir = temp_dir("mig-checkups");
+    drop(Writer::open(&dir.join("foreman.db"), clock()).unwrap());
+    let conn = Connection::open(dir.join("foreman.db")).unwrap();
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'checkups'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let listed = |column: &str| -> Vec<String> {
+        let start = format!("{column} IN (");
+        let at = sql.find(&start).unwrap_or_else(|| panic!("{sql}")) + start.len();
+        let end = at + sql[at..].find(')').unwrap();
+        sql[at..end]
+            .split(',')
+            .map(|w| w.trim().trim_matches('\'').to_string())
+            .collect()
+    };
+    let states: Vec<String> = State::ALL.iter().map(|s| s.as_str().to_string()).collect();
+    assert_eq!(listed("state"), states);
+    let verdicts: Vec<String> = Verdict::ALL
+        .iter()
+        .map(|(v, _)| verdict_code(*v).to_string())
+        .collect();
+    assert_eq!(listed("verdict"), verdicts);
 }
