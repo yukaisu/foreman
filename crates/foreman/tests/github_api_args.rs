@@ -92,14 +92,9 @@ fn gh_api_puts_the_repo_in_the_path_and_other_commands_keep_the_flag() {
     peek(60_000).api("commits/abc/check-runs").unwrap();
     assert_eq!(args(), ["api", "repos/o/r/commits/abc/check-runs"]);
     put("exec sleep 20\n");
-    let began = Instant::now();
+    // 沒照時限收的話，sleep 自己結束後 gh 回「做完」，這裡拿不到錯。
     let why = peek(300).call(&["pr", "view", "1"], None).unwrap_err();
     assert!(why.contains("等不到 gh"), "{why}");
-    assert!(
-        began.elapsed() < Duration::from_secs(10),
-        "沒照時限收：{:?}",
-        began.elapsed()
-    );
     // 會寫東西的、時間已經用完的：不起 gh。
     let why = peek(60_000).call(&["pr", "merge", "1"], None).unwrap_err();
     assert!(why.contains("只准 pr view 與 api"), "{why}");

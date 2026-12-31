@@ -164,14 +164,18 @@ pub fn ask(gh: &Gh, number: i64, left_to_github: &[String]) -> CiNow {
 
 fn look(gh: &Gh, number: i64, left_to_github: &[String]) -> Result<CiNow, String> {
     let n = number.to_string();
-    let args = [
-        "pr",
-        "view",
-        &n,
-        "--json",
-        "state,headRefOid,statusCheckRollup",
-    ];
-    let v = gh_json(gh.call(&args, None)).map_err(step_why)?;
+    // 參數寫成字面：`tests/only_outbound_sends.rs` 掃 `gh.call(&[…])` 的前兩個字，放進變數就掃不到。
+    let v = gh_json(gh.call(
+        &[
+            "pr",
+            "view",
+            &n,
+            "--json",
+            "state,headRefOid,statusCheckRollup",
+        ],
+        None,
+    ))
+    .map_err(step_why)?;
     match v["state"].as_str() {
         Some("OPEN") => {}
         Some("MERGED") => return Ok(CiNow::Merged),
@@ -184,8 +188,9 @@ fn look(gh: &Gh, number: i64, left_to_github: &[String]) -> Result<CiNow, String
         }
     }
     let head = (v["headRefOid"].as_str())
-        .filter(|h| !h.is_empty())
-        .ok_or("GitHub 回的沒有版本號")?
+        // 外來的字：不是 16 進位的不收（取短號是照位元組切，中文會讓工人當掉；換行會把題目第一句拆開）。
+        .filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_hexdigit()))
+        .ok_or("GitHub 回的沒有版本號，或版本號認不得")?
         .to_string();
     let rows = (v["statusCheckRollup"].as_array())
         .ok_or("GitHub 回的沒有檢查清單")?
