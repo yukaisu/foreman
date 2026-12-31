@@ -194,7 +194,7 @@ pub fn check<'a>(ask: &Ask<'a>) -> Result<&'a Message, No> {
         if unsure(&text) {
             return Err(No::Unsure);
         }
-    } else if !after_start(text.trim()).contains(char::is_alphanumeric) {
+    } else if nothing_said(&text) {
         return Err(No::Nothing);
     }
     // 五、說得出是哪一件。
@@ -303,21 +303,41 @@ fn unsure(text: &str) -> bool {
         || (UNSURE.iter().chain(NOT_YES)).any(|w| text.contains(w))
 }
 
+/// 退回時他只叫了這件、沒說要改什麼：拿掉開場的「接手」這類字之後，剩下的字只有編號或數字
+/// （「接手 C1038」「C1038」「接手 c1038」「接手 1038」）。說了別的字（「C1038 第三點拿掉」）就不是。
+fn nothing_said(text: &str) -> bool {
+    let rest = after_start(text.trim());
+    let rest = START_VERBS
+        .iter()
+        .find_map(|v| rest.strip_prefix(v))
+        .unwrap_or(rest);
+    let only_number = |w: &str| {
+        let digits = w.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    };
+    (rest.split(|c: char| !c.is_alphanumeric())).all(|w| w.is_empty() || only_number(w))
+}
+
+/// 開場的動詞，同 `sorted::after_start` 認的那幾個。
+const START_VERBS: [&str; 4] = ["接手", "規劃", "開始做", "討論"];
+
 /// 話裡的每個編號（`C1038`）；夾在別的英數字裡的不算。
 fn codes(text: &str) -> impl Iterator<Item = Code> {
     let words = text.split(|c: char| !c.is_ascii_alphanumeric());
     words.filter_map(parse)
 }
 
-/// 一道指令裡提到的工作：編號整行都認；內部的數字只認緊接在 `foreman job <子指令>` 後面那個，
-/// 不然 `2>&1`、`head -60` 會被當成別件。
+/// 一道指令裡提到的工作：編號整行都認；內部的數字只認緊接在 `foreman job <子指令>` 後面那個
+/// （前面可以有引號，後面接空白、引號、分號、管線），不然 `2>&1`、`head -60` 會被當成別件。
+/// 數字後面緊接 `>`、`<` 的不認：`39>檔` 在 shell 裡是把第 39 號輸出轉向，跟 `2>&1` 同一種寫法。
 fn in_command(command: &str) -> impl Iterator<Item = Named> {
     let words: Vec<&str> = command.split_whitespace().collect();
     let ids: Vec<Named> = (words.windows(4))
         .filter(|w| w[0].ends_with("foreman") && w[1] == "job")
         .filter_map(|w| {
-            let digits = w[3].bytes().take_while(u8::is_ascii_digit).count();
-            let (id, rest) = w[3].split_at(digits);
+            let word = w[3].trim_start_matches(['"', '\'']);
+            let digits = word.bytes().take_while(u8::is_ascii_digit).count();
+            let (id, rest) = word.split_at(digits);
             let ends = rest.is_empty() || rest.starts_with([';', '|', '&', ')', '"', '\'']);
             ends.then(|| id.parse().ok().map(Named::Id)).flatten()
         })

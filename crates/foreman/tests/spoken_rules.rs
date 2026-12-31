@@ -271,11 +271,13 @@ fn a_yes_without_a_number_needs_a_round_about_this_job_only() {
         &[told(), ask(), (4, Ran("foreman job show C1039")), good()],
         which,
     );
-    last(
-        approve(),
-        &[told(), ask(), (4, Ran("foreman job show 39; ls")), good()],
-        which,
-    );
+    for command in ["foreman job show 39; ls", "foreman job show \"39\""] {
+        last(
+            approve(),
+            &[told(), ask(), (4, Ran(command)), good()],
+            which,
+        );
+    }
     // 只在話裡提到、沒為它下過指令；C1070 只在舊看板。
     last(
         approve(),
@@ -437,7 +439,16 @@ fn sending_back_only_needs_which_job_and_something_to_change() {
         ],
         None,
     );
-    for text in ["接手 C1038", "接手 C1038。", "規劃C1038", "  接手 C1038\n"] {
+    for text in [
+        "接手 C1038",
+        "接手 C1038。",
+        "規劃C1038",
+        "  接手 C1038\n",
+        "C1038",
+        "c1038",
+        "接手 c1038",
+        "接手 1038",
+    ] {
         last(send_back(), &[(5, You(text))], Some(No::Nothing));
     }
     let which = Some(No::WhichOne);

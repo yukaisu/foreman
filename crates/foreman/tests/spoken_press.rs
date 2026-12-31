@@ -881,3 +881,147 @@ fn the_command_turns_away_everyone_but_the_front_tab_ai() {
         "{after:?}"
     );
 }
+
+/// 方向確認之後只剩一個不問種類的關卡：通道那支測試按下去之後沒有 AI 格子要起。
+const TABLE_THEN_GATE: &str = r#"format = 4
+name = "spoken-door"
+title = "代按走通道"
+
+[[step]]
+id = "say"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["direction"]
+
+[[step]]
+id = "dir"
+kind = "gate"
+title = "方向確認"
+ask = "confirm_direction"
+reject_to = "say"
+
+[[step]]
+id = "end"
+kind = "gate"
+title = "收尾"
+"#;
+
+/// 跑著的控制程式；測試中途紅了也一定收掉。
+struct Daemon(std::process::Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// 控制程式開著時，指令把代按交給通道，由控制程式認連進來的是誰、讀那支程式環境裡的設定資料夾：
+/// 背景對話送的、設定資料夾指到別處的、工作裡的 AI 送的都不收，什麼都沒寫；前台分頁的 AI 送的收。
+/// 控制程式自己的 `HOME` 底下沒有對話紀錄，所以只照它自己的環境認的話，前台那次也會不收。
+#[test]
+fn the_door_turns_away_everyone_but_the_front_tab_ai() {
+    let mut s = Stage::new("door");
+    let a = s.w.open("a", "匯入的欄名", TABLE_THEN_GATE, true);
+    s.pass(a);
+    let (db, dir, home) = (s.w.db.clone(), s.w.dir.clone(), s.home.clone());
+    // 控制程式要拿寫入權：先放掉這支測試的（換一個用不到的進來，對話紀錄照樣寫得了）。
+    drop(std::mem::replace(
+        &mut s.w,
+        World::empty("spoken-press-door-spare"),
+    ));
+    let elsewhere = dir.join("not-claude");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir_all(dir.join("t")).unwrap();
+    let log = dir.join("run.out");
+    let child = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args(["run", "--web-port", "0", "--every", "100", "--ledger"])
+        .arg(dir.join("ledger"))
+        .arg("--tables")
+        .arg(dir.join("t"))
+        .arg("--db")
+        .arg(&db)
+        .env("HOME", &dir)
+        .env("XDG_DATA_HOME", &dir)
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .stdout(std::fs::File::create(&log).unwrap())
+        .stderr(Stdio::null())
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _d = Daemon(child);
+    let said = || std::fs::read_to_string(&log).unwrap_or_default();
+    let start = std::time::Instant::now();
+    while !said().contains("指令通道：") {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "控制程式 10 秒還沒開好通道：\n{}",
+            said()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let job = a.to_string();
+    // 控制程式開著時看的那步也走通道（它會替這件編上號，票跟著換名字）：AI 拿印出來的票講給他聽，他說可以。
+    let o = Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args([
+            "job",
+            "press",
+            &job,
+            "direction_ok",
+            "--db",
+            db.to_str().unwrap(),
+        ])
+        .env("HOME", &dir)
+        .env("FOREMAN_TEST_AS", "editor")
+        .env("CLAUDE_CONFIG_DIR", &home)
+        .env("CLAUDE_CODE_SESSION_ID", TALK)
+        .output()
+        .unwrap();
+    let look = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert_eq!(o.status.code(), Some(0), "{look}");
+    let t = (look.lines().last().and_then(|l| l.strip_prefix("代按票："))).expect(&look);
+    s.round();
+    s.you(&format!("接手 {a}"));
+    s.ran(&format!("foreman job press {a} direction_ok"));
+    s.result(&look);
+    s.said("這件要改匯入的欄名，照這個方向做嗎？");
+    s.you("可以");
+    let before = Reader::open(&db).unwrap().history(a).unwrap().len();
+    let run = |who: &str, config: &Path, bg: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_foreman"));
+        c.args(["job", "press", &job, "direction_ok", "--ticket", t])
+            .args(["--said", "可以", "--db", db.to_str().unwrap()]);
+        c.env("HOME", &dir).env("FOREMAN_TEST_AS", who);
+        c.env("CLAUDE_CONFIG_DIR", config)
+            .env("CLAUDE_CODE_SESSION_ID", TALK);
+        c.env_remove("CLAUDE_JOB_DIR")
+            .env_remove("CLAUDE_CODE_SESSION_KIND");
+        if bg {
+            c.env("CLAUDE_CODE_SESSION_KIND", "bg");
+        }
+        let o = c.output().unwrap();
+        let text =
+            String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        (o.status.code(), text)
+    };
+    for (who, config, bg) in [
+        ("editor", &home, true),
+        ("editor", &elsewhere, false),
+        ("job", &home, false),
+    ] {
+        let (got, text) = run(who, config, bg);
+        assert_ne!(got, Some(0), "{who} {} {bg}：{text}", config.display());
+    }
+    let reader = Reader::open(&db).unwrap();
+    assert_eq!(reader.history(a).unwrap().len(), before, "不收卻寫了");
+    let (got, text) = run("editor", &home, false);
+    assert_eq!(got, Some(0), "{text}\n控制程式：\n{}", said());
+    assert!(said().contains("替你按"), "沒走通道：\n{}", said());
+    let after = reader.history(a).unwrap();
+    assert!(
+        after
+            .iter()
+            .any(|h| matches!(&h.note, Note::PressedForYou { said, .. } if said == "可以")),
+        "{after:?}"
+    );
+}
