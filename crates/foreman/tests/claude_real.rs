@@ -2037,12 +2037,18 @@ fn checkup_exam() {
         given("FOREMAN_EXAM_DB"),
         given("FOREMAN_EXAM_RUNS"),
     );
+    // 照真的位置比：`/tmp` 底下指到正式資料檔的捷徑不收，下一行會改它。
+    let db = db.canonicalize().unwrap();
     assert!(db.starts_with("/tmp"), "只收副本：{}", db.display());
     drop(foreman::store::writer::Writer::open(&db, store_common::clock()).unwrap());
     let home = list.parent().unwrap();
     let paper = |n: u32| home.join(format!("考卷結果-{n}.json"));
-    let round = (1..).find(|n| !paper(*n).exists()).unwrap();
-    let packs = home.join(format!("原始紀錄/第{round}輪"));
+    let packs = |n: u32| home.join(format!("原始紀錄/第{n}輪"));
+    // 考到一半停掉的那輪只留下資料夾：編號不重用。
+    let round = (1..)
+        .find(|n| !paper(*n).exists() && !packs(*n).exists())
+        .unwrap();
+    let packs = packs(round);
     std::fs::create_dir_all(&packs).unwrap();
     let text = std::fs::read_to_string(&list).unwrap();
     let all: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
@@ -2110,7 +2116,12 @@ fn checkup_exam() {
             s.spawn(|| {
                 while let Some(q) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
                 {
-                    let row = one(q);
+                    // 一題出事不能丟掉別題已經花額度考好的：那一題記沒查出來。
+                    let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| one(q)))
+                        .unwrap_or_else(|_| {
+                            json!({"job": q["job"], "run": q["run"], "verdict": null, "cause_ok": null,
+                                "overclaim": null, "not_found": "這一題沒考完，原因看上面印的"})
+                        });
                     done.lock().unwrap().push(row);
                 }
             });

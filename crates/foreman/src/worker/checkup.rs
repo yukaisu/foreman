@@ -23,6 +23,7 @@ use crate::store::{JobId, Millis, Read, RunRow};
 use crate::taipei;
 use foreman_core::said::TAKE;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -162,8 +163,9 @@ fn result(r: &RunRow) -> &str {
     r.result.as_deref().unwrap_or("還沒結束")
 }
 
+/// 開頭幾個字，先遮再截。
 fn head(text: Option<&str>, max: usize) -> String {
-    text.unwrap_or_default().chars().take(max).collect()
+    mask(text.unwrap_or_default()).chars().take(max).collect()
 }
 
 /// 一行一筆；一筆都沒有寫「沒有」。
@@ -251,7 +253,7 @@ fn ai_parts(pack: &mut Pack, dir: &Path) -> Result<Result<Vec<AskLine>, String>,
     };
     let (text, asks) = match asks {
         Ok(each) => {
-            let good: Vec<AskLine> = each.good.into_iter().map(|(_, a)| a).collect();
+            let good = last_of_each(each.good.into_iter().map(|(_, a)| a).collect());
             let mut text = lines(good.iter().map(|a| {
                 let cut = if cut(a) { "（只留了開頭）" } else { "" };
                 let at = when(Some(a.at));
@@ -275,6 +277,16 @@ fn ai_parts(pack: &mut Pack, dir: &Path) -> Result<Result<Vec<AskLine>, String>,
     pack.put("交的結果.json", result)?;
     pack.put("錯誤輸出.txt", text_of(dir, STDERR_FILE))?;
     Ok(asks)
+}
+
+/// 同一個動作寫了好幾行時只留最後一行（我們放行、Claude Code 再擋下會有兩行）；沒有編號的各算各的。
+fn last_of_each(asks: Vec<AskLine>) -> Vec<AskLine> {
+    let mut seen = BTreeSet::new();
+    let mut kept: Vec<AskLine> = (asks.into_iter().rev())
+        .filter(|a| a.tool_use_id.is_empty() || seen.insert(a.tool_use_id.clone()))
+        .collect();
+    kept.reverse();
+    kept
 }
 
 /// 這個動作只留了開頭（`AskLine::what` 的上限）。
@@ -325,8 +337,11 @@ fn changed_text(
     };
     let mine = modified(db).ok().map(|(_, uid)| uid);
     let mut out = String::new();
-    // 一行一個：「- 路徑（怎麼變的）」；「另有 N 處」那行沒有括號。
-    for line in reason.lines().filter_map(|l| l.strip_prefix("- ")) {
+    // 一行一個：「- 路徑（怎麼變的）」；「另有 N 處」那行沒有括號。只看緊接在那一句後面的：
+    // 後面可能接著這一格本來沒過的原因（`prints::joined`），那裡的清單不是變了的檔。
+    let list = (reason.lines().skip_while(|l| !l.contains(CHANGED)).skip(1))
+        .map_while(|l| l.strip_prefix("- "));
+    for line in list {
         let Some((path, how)) = line.rsplit_once('（') else {
             out.push_str(&format!("{line}（原因裡沒寫是哪幾個）\n\n"));
             continue;

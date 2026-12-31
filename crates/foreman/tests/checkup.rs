@@ -20,6 +20,11 @@ use store_common::{new_job, open_writer, temp_dir};
 const AT: Millis = 1_798_450_647_000;
 const MIN: Millis = 60_000;
 
+/// 遮字會當成金鑰的 32 個字，臨時拼的。
+fn long_word() -> String {
+    "Abcdef0123456789".repeat(2)
+}
+
 struct Scene {
     root: PathBuf,
     db: PathBuf,
@@ -27,7 +32,7 @@ struct Scene {
     job: i64,
 }
 
-/// 兩件工作的資料檔；第一件是要查的，已經有第 1 次執行（開工作時開的，還沒結束）。
+/// 兩件工作的資料檔，都還沒有執行過；第一件是要查的。
 fn scene(name: &str) -> Scene {
     let root = temp_dir(name);
     let writer = open_writer(&root);
@@ -51,10 +56,6 @@ impl Scene {
 
     /// 一次結束了的執行。
     fn run(&self, job: i64, run: i64, ended: Millis, result: &str, reason: &str) {
-        self.sql(
-            "DELETE FROM runs WHERE job_id = ?1 AND run = ?2",
-            [job, run],
-        );
         self.sql(
             "INSERT INTO runs (job_id, run, step, entry, started_at, ended_at, result, reason) \
              VALUES (?1, ?2, 0, 1, ?3, ?4, ?5, ?6)",
@@ -82,10 +83,9 @@ impl Scene {
 #[test]
 fn an_ai_run_becomes_a_masked_pack() {
     let s = scene("checkup-ai");
-    // 像金鑰的字，臨時拼的。
-    let key = &"Abcdef0123456789".repeat(2);
+    let long = &long_word();
     s.run(s.job, 1, AT - 60 * MIN, "failed", "上次的原因");
-    s.run(s.job, 2, AT, "broken", &format!("壞在這裡 {key}"));
+    s.run(s.job, 2, AT, "broken", &format!("壞在這裡 {long}"));
     s.run(2, 5, AT - 10 * MIN, "failed", "別件也停了");
     s.run(2, 6, AT - 40 * MIN, "failed", "太早的");
     s.run(2, 7, AT - 5 * MIN, "passed", "過的不算");
@@ -110,15 +110,18 @@ fn an_ai_run_becomes_a_masked_pack() {
         "ai-said.jsonl",
         r#"{"n":1,"at":1798450600000,"text":"我改好了"}"#,
     );
-    let ask = |what: &str| {
-        json!({"n": 1, "at": AT, "tool_use_id": "a", "tool": "Bash", "what": what, "agent": null,
-            "verdict": "pass", "layer": null, "rule": null, "why": null})
+    let ask = |id: &str, what: &str, verdict: &str| {
+        json!({"n": 1, "at": AT, "tool_use_id": id, "tool": "Bash", "what": what, "agent": null,
+            "verdict": verdict, "layer": null, "rule": null, "why": null})
     };
-    s.file(
-        2,
-        "asks.jsonl",
-        &format!("{}\n{}\n", ask("ls"), ask(&"x".repeat(300))),
-    );
+    // 第二個動作我們放行、Claude Code 再擋下：同一個編號兩行，只算最後那行。
+    let asks = [
+        ask("a", "ls", "pass"),
+        ask("b", "rm x", "pass"),
+        ask("b", "rm x", "deny"),
+        ask("c", &"x".repeat(300), "pass"),
+    ];
+    s.file(2, "asks.jsonl", &asks.map(|a| format!("{a}\n")).concat());
     s.file(
         2,
         "result.json",
@@ -162,11 +165,13 @@ fn an_ai_run_becomes_a_masked_pack() {
     );
     assert!(p["題目.md"].contains("去做") && p["題目.md"].contains("漏了一格"));
     assert!(p["說過的.md"].contains("我改好了"));
-    let cut: Vec<bool> = p["做過的動作.md"]
-        .lines()
-        .map(|l| l.ends_with("（只留了開頭）"))
-        .collect();
-    assert_eq!(cut, [false, true]);
+    let done: Vec<&str> = p["做過的動作.md"].lines().collect();
+    assert_eq!(done.len(), 3, "{done:?}");
+    assert!(done[1].ends_with("Bash deny rm x"), "{done:?}");
+    assert_eq!(
+        [0, 1, 2].map(|n| done[n].ends_with("（只留了開頭）")),
+        [false, false, true]
+    );
     assert!(!p["交的結果.json"].contains("某個帳號"));
     let err = &p["錯誤輸出.txt"];
     assert!(
@@ -176,8 +181,36 @@ fn an_ai_run_becomes_a_masked_pack() {
     );
     for text in p.values() {
         assert!(
-            !text.contains(key.as_str()) && !text.contains("a.b@example.com"),
+            !text.contains(long.as_str()) && !text.contains("a.b@example.com"),
             "沒遮：{text}"
+        );
+    }
+}
+
+/// 「前幾次」「同時停下的」只留原因的開頭：金鑰、email 剛好在截斷的地方也要整個遮掉，不能留半截。先截再遮，這支紅。
+#[test]
+fn a_secret_on_the_cut_is_masked_whole() {
+    let s = scene("checkup-cut");
+    let long = long_word();
+    // 截在 600 字與 200 字：讓金鑰、email 都有一半在外面。
+    let on = |cut: usize, secret: &str| format!("{} {secret}", "前".repeat(cut - 17));
+    let mail = "someone@example.com";
+    s.run(s.job, 1, AT - 60 * MIN, "failed", &on(600, &long));
+    s.run(s.job, 2, AT - 50 * MIN, "failed", &on(600, mail));
+    s.run(2, 1, AT - 10 * MIN, "failed", &on(200, &long));
+    s.run(2, 2, AT - 9 * MIN, "failed", &on(200, mail));
+    s.run(s.job, 3, AT, "broken", "停了");
+    let p = s.pack(3, "");
+    for name in ["前幾次.md", "同時停下的.md"] {
+        let text = &p[name];
+        assert_eq!(text.lines().count(), 2, "{text}");
+        assert!(
+            text.contains("〔長字串") && text.contains("〔email〕"),
+            "{name}：{text}"
+        );
+        assert!(
+            !text.contains("Abcdef") && !text.contains("someone"),
+            "{name} 留了半截：{text}"
         );
     }
 }
@@ -250,7 +283,8 @@ fn the_service_log_is_taken_around_the_change() {
         AT + 50 * MIN,
         "broken",
         &format!(
-            "這一格跑的時候，不該動的檔變了 3 處，改動先不收：\n- {}（內容變了）\n- …很長/x（多出來的）\n- 另有 1 處\n可能是 AI 改的",
+            "這一格跑的時候，不該動的檔變了 3 處，改動先不收：\n- {}（內容變了）\n- …很長/x（多出來的）\n- 另有 1 處\n可能是 AI 改的\n\
+             另外，這一格本來就沒過：審查列了：\n- /etc/passwd（這行要改）",
             unit.display()
         ),
     );
@@ -288,6 +322,7 @@ fn the_service_log_is_taken_around_the_change() {
     ] {
         assert!(text.contains(w), "少了 {w}：{text}");
     }
+    assert!(!text.contains("/etc/passwd"), "沒變的檔也列了：{text}");
     std::fs::remove_dir_all(s.root.join("pack-2")).unwrap();
     let many = near(&s.pack(2, &log(1))["變了的檔.md"]);
     assert_eq!((many.len(), many[0]), (60, 120), "{many:?}");
