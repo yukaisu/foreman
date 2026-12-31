@@ -32,14 +32,14 @@ fn told(reasons: &[&str], now: &str, log: Option<&str>) -> Option<OrderCi> {
     let pr: PrSaid =
         serde_json::from_value(json!({"number": 1, "url": "u", "head": now, "state": "checking"}))
             .unwrap();
-    let reasons: Vec<String> = reasons.iter().map(|r| r.to_string()).collect();
+    let reasons: Vec<String> = reasons.iter().map(ToString::to_string).collect();
     let log: Option<RedLog> = log.and_then(|l| serde_json::from_str(l).ok());
     OrderCi::of(&reasons, &pr, log)
 }
 
 fn prompt(reasons: &[&str], ci: Option<&OrderCi>) -> String {
     let mut o = worker_common::order("照下面做。", Vec::new());
-    o.feedback = reasons.iter().map(|r| r.to_string()).collect();
+    o.feedback = reasons.iter().map(ToString::to_string).collect();
     o.brief = Some(serde_json::from_value(json!({"title": "t", "ci": ci})).unwrap());
     prompt_text(&o)
 }
