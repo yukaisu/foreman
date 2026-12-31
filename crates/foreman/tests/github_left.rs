@@ -374,16 +374,36 @@ fn a_new_version_after_catching_up_with_main_waits() {
     assert_eq!((r.d.merges(), r.ran()), (0, 0));
 }
 
-/// 別家用舊式狀態回報、剛好跟被跳過的那台同名：不能頂替，那台照樣算沒跑。
+/// 不是 GitHub Actions 跑的、剛好跟被跳過的那台同名：舊式狀態回報、別家 App 建的檢查（沒有工作流程名稱）、
+/// 沒寫是哪一種的列，都不能頂替，那台照樣算沒跑。
 #[test]
-fn a_status_with_the_same_name_does_not_stand_for_a_skipped_job() {
-    let mut list = rows(&[
-        ("test", "SUCCESS"),
-        ("rust (1)", "SUCCESS"),
-        ("rust (2)", "SKIPPED"),
-    ]);
-    list.push(json!({"__typename": "StatusContext", "context": "rust (2)", "state": "SUCCESS"}));
-    let mut r = rig("status-same-name");
-    r.show(list);
-    r.goes("wait-ci", &Want::NotRun("rust (2)"), "同名的舊式狀態");
+fn a_check_with_the_same_name_from_elsewhere_does_not_stand_for_a_skipped_job() {
+    let others = [
+        (
+            "status",
+            json!({"__typename": "StatusContext", "context": "rust (2)", "state": "SUCCESS"}),
+        ),
+        (
+            "other-app",
+            json!({"__typename": "CheckRun", "name": "rust (2)", "workflowName": "",
+                   "status": "COMPLETED", "conclusion": "SUCCESS"}),
+        ),
+        (
+            "no-typename",
+            json!({"name": "rust (2)", "status": "COMPLETED", "conclusion": "SUCCESS"}),
+        ),
+    ];
+    for (case, other) in others {
+        for gate in GATES {
+            let mut list = rows(&[
+                ("test", "SUCCESS"),
+                ("rust (1)", "SUCCESS"),
+                ("rust (2)", "SKIPPED"),
+            ]);
+            list.push(other.clone());
+            let mut r = rig(&format!("same-name-{case}-{gate}"));
+            r.show(list);
+            r.goes(gate, &Want::NotRun("rust (2)"), case);
+        }
+    }
 }
