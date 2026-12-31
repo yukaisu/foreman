@@ -136,6 +136,20 @@ fn set(ctx: &Ctx, act: MainlineSet) -> u8 {
             "還沒有這個專案：{all}。照樣登記了，檢查有沒有打錯"
         ));
     }
+    let filled: Vec<String> = (done.filled.iter())
+        .map(|f| label(f.job, f.code.as_deref()))
+        .collect();
+    if let Some(all) = joined(filled.iter().map(String::as_str)) {
+        say(&format!("補上主線 {} 件：{all}", filled.len()));
+    }
+    let skipped: Vec<String> = (done.skipped.iter())
+        .map(|(job, code)| label(*job, code.as_deref()))
+        .collect();
+    if let Some(all) = joined(skipped.iter().map(String::as_str)) {
+        say(&format!(
+            "存的狀態讀不出來、沒補：{all}。先到面板處理，再登記同一條一次就會補上"
+        ));
+    }
     exit::OK
 }
 

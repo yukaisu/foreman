@@ -50,6 +50,8 @@ mod checks_queue;
 mod checks_script;
 #[path = "../checkup.rs"]
 mod checkup;
+#[path = "../checkup_flow.rs"]
+mod checkup_flow;
 #[path = "../ci_files.rs"]
 mod ci_files;
 #[path = "../ci_in_prompt.rs"]

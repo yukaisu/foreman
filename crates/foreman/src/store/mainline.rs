@@ -9,7 +9,7 @@
 //! - 錯誤只講原因，怎麼補由印的一方接：網頁上的人下不了指令。
 
 use super::*;
-use crate::store::{Mainline, MainlineDone, MainlineRow, MainlineSet, NO_PROJECT, OffLine};
+use crate::store::{Filled, Mainline, MainlineDone, MainlineRow, MainlineSet, NO_PROJECT, OffLine};
 
 /// 一條都還沒登記過。
 fn none_yet(conn: &Connection) -> Result<bool, StoreError> {
@@ -69,6 +69,27 @@ pub(in crate::store) fn settle(
     Err(StoreError::NoMainline {
         project: project.to_string(),
         given: given.map(str::to_string),
+        all: names(conn)?,
+    })
+}
+
+/// 改一件工作的主線（`job edit --stream`）時要存的：一條都沒登記過時照給的（`None` 是拿掉）；
+/// 登記過之後不能改成空的、沒登記的名字，舊名字、舊代號存成現在那條。不走 `settle`：
+/// 給 `None` 時它會改看專案，「改成空的」就被悄悄換成專案那條。
+pub(in crate::store) fn edited(
+    conn: &Connection,
+    project: &str,
+    to: Option<&str>,
+) -> Result<Option<String>, StoreError> {
+    if none_yet(conn)? {
+        return Ok(to.map(str::to_string));
+    }
+    if let Some(found) = to.map(|said| known(conn, said)).transpose()?.flatten() {
+        return Ok(Some(found));
+    }
+    Err(StoreError::NoMainline {
+        project: project.to_string(),
+        given: to.map(str::to_string),
         all: names(conn)?,
     })
 }
@@ -172,12 +193,53 @@ pub(in crate::store) fn set(
             unheard.push(project.to_string());
         }
     }
+    let (filled, skipped) = fill(&tx, now, name)?;
     tx.commit()?;
     Ok(MainlineDone {
         new,
         moved,
         unheard,
+        filled,
+        skipped,
     })
+}
+
+/// 存的狀態讀不出來、沒補的那件：（工作, 代號）。
+type Skipped = (JobId, Option<String>);
+
+/// 登記的同一筆交易裡補上舊工作：專案屬於這條、主線空白的，與寫著這條舊名字、舊代號的，改成這條。
+/// 寫著不認得的字的不猜。每件走改主線同一條路（`plan_edit` → `checked`），記成程式改的、不寫原因：
+/// 看得出是登記時補的，退回舊版程式時這幾件的歷史也照樣讀得懂。
+/// 存的狀態讀不出來的那件跳過（`checked` 在寫之前就回錯，那件什麼都沒寫），其他錯整筆不收。
+fn fill(
+    tx: &Transaction,
+    now: Millis,
+    name: &str,
+) -> Result<(Vec<Filled>, Vec<Skipped>), StoreError> {
+    let sql = "SELECT id FROM jobs WHERE \
+         (stream IS NULL AND project IN (SELECT project FROM mainline_projects WHERE mainline = ?1)) \
+         OR (stream <> ?1 AND stream IN (SELECT label FROM mainline_olds WHERE mainline = ?1 \
+             UNION SELECT code FROM mainline_olds WHERE mainline = ?1)) \
+         ORDER BY id";
+    let mut stmt = tx.prepare(sql)?;
+    let ids = stmt.query_map([name], |r| r.get(0))?;
+    let ids: Vec<JobId> = ids.collect::<Result<_, _>>()?;
+    let (mut filled, mut skipped) = (Vec::new(), Vec::new());
+    for job in ids {
+        let row = load(tx, job)?;
+        let computed = plan_edit(tx, &row, &Edit::Stream(Words::new(name)), None, false);
+        let code = crate::store::codes::code_of(tx, job)?;
+        match checked(tx, now, job, Actor::Program, &row, computed) {
+            Ok(applied) => filled.push(Filled {
+                job,
+                code,
+                version: applied.version,
+            }),
+            Err(StoreError::BadState { .. }) => skipped.push((job, code)),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((filled, skipped))
 }
 
 /// 一條主線與它的舊看板代號。

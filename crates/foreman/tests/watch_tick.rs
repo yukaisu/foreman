@@ -4110,11 +4110,11 @@ fn a_changed_file_lights_the_top_line_until_you_act() {
     let you = |r: &Rig| Actor::Web {
         seen: r.version(job).0,
     };
-    r.h.edit_job(foreman::store::EditAct {
+    r.h.edit_job(foreman::store::EditAct::new(
         job,
-        edit: foreman::store::Edit::Title(foreman::store::Words::new("換個標題").unwrap()),
-        actor: you(&r),
-    })
+        foreman::store::Edit::Title(foreman::store::Words::new("換個標題").unwrap()),
+        you(&r),
+    ))
     .unwrap();
     assert_eq!(guard_alerts(&r), lit, "改標題不收");
     let run = r.status(job).run().unwrap();

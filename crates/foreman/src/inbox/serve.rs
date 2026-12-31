@@ -618,10 +618,17 @@ fn to_store(
             why,
             seen,
         } => h.apply(act(job, Event::SetCriteria { items, why }, seen)),
-        Ask::Edit { job, edit, seen } => h.edit_job(EditAct {
+        Ask::Edit {
+            job,
+            edit,
+            why,
+            seen,
+        } => h.edit_job(EditAct {
             job,
             edit,
             actor: cli(seen),
+            why,
+            editor,
         }),
         Ask::SwitchTable {
             job,

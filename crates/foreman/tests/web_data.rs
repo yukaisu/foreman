@@ -89,12 +89,7 @@ fn one_read_sees_one_moment_even_when_someone_writes() {
             // 寫入的那一支真的寫完一筆才往下讀。
             let edit = Edit::Title(Words::new("改過的標題").unwrap());
             let actor = Actor::Program;
-            w.h.edit_job(EditAct {
-                job: id,
-                edit,
-                actor,
-            })
-            .unwrap();
+            w.h.edit_job(EditAct::new(id, edit, actor)).unwrap();
             w.say(id, 1, json!({"want": "寫到一半加的"}));
             assert!(
                 s.sides(&[id], NOW)?[&id].lines.is_empty(),

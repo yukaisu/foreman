@@ -175,8 +175,9 @@ fn run_script(
     Ok(())
 }
 
-/// 三段，查到的寫進 `found`：全部跑一次；登記兩種以上時每一種各跑一次（說得出是哪一種）；最後照真的跑檢查的走法走一趟
-/// ——登記的合成一次跑、接著在同一份裡全部跑，兩次合起來不能超過 `limit`。時間只認走這一趟量到的，不拿前面的加加減減去估：
+/// 三段，查到的寫進 `found`：全部跑一次；登記兩種以上時每一種各跑一次（說得出是哪一種）；最後照真的跑檢查最久的走法走一趟
+/// ——登記的合成一次跑、接著在同一份裡全部跑（真的工作只在挑的那輪一個都沒測到時才接全套，這裡量最壞的情況），
+/// 兩次合起來不能超過 `limit`。時間只認走這一趟量到的，不拿前面的加加減減去估：
 /// 套件誰裝、裝幾次每個專案不同，估的會把跑得完的擋下。只改到其中幾種的時間不會比合起來久。
 /// 每一段開始前先回到剛開好的樣子（`clean`）：真的工作是在全新的一份裡跑，靠前一段裝好的套件才跑得動的要看得出來。
 /// 拿掉清檔 tests/project_check.rs「每一種要自己裝得起來」會紅。
@@ -385,9 +386,9 @@ fn full_problem(
     }
 }
 
-/// 有沒有真的跑到測試：一個都沒有、全部跳過都不算。
+/// 有沒有真的跑到測試：一個都沒有、全部跳過都不算（條件跟跑檢查那格共用 `check_run::ran_nothing`）。
 fn ran_some(round: &Round) -> bool {
-    usize::try_from(round.report.total).is_ok_and(|t| t > round.report.skipped.len())
+    foreman_core::check_run::ran_nothing(round.report.total, round.report.skipped.len()).is_none()
 }
 
 impl Found {

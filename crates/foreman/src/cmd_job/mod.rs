@@ -17,6 +17,7 @@ pub mod edit;
 pub mod leftover;
 pub mod list;
 pub mod new;
+pub mod restream;
 pub mod said;
 pub mod settled;
 pub mod show;
@@ -444,7 +445,8 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
             "沒有照做：{e}。{}，再下一次",
             crate::store::mainline_fix(project, |rest| ctx.mainline_cmd(rest))
         ),
-        // 只有搬舊看板走到這裡（`job new` 自己印）：舊看板的主線原名還沒登記。
+        // `job new` 自己印、搬舊看板印表時就列在「不搬」：只有同一次搬家算完表、還沒寫進去之前，別的對話剛好改了主線名單
+        // 才走到這裡（之後才改的，碼會對不上、整批不搬）。時間差太窄，刻意不寫測試。
         StoreError::NoMainline {
             given: Some(said), ..
         } => format!(

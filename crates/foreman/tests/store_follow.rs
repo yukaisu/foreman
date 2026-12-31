@@ -1,7 +1,9 @@
-//! 工作換到另一件時，分好類的整份跟著過去，還在談的到了那邊一樣不能合併（`store/sorted.rs` 的 `follow`）。
+//! 工作換到另一件時，分好類的整份跟著過去，還在談的到了那邊一樣不能合併（`store/sorted.rs` 的 `follow`）；
+//! 談定的事交代過的去處也跟著過去，新的那件不會列成還沒交代（`store/settled.rs` 的 `carry`）。
 //!
 //! 換過去的路一條一例：用指令併進、網頁按〔併進〕等 10 秒、日子沒到換一天再看、重新開啟。
-//! 把 `apply.rs` 的 `write`、`reopen.rs` 的 `open_copy` 裡叫 `follow` 的那句拿掉，對應的就會紅。
+//! 把 `apply.rs` 的 `write`、`reopen.rs` 的 `open_copy` 裡叫 `follow` 的那句拿掉，對應的就會紅；
+//! 拿掉 `follow` 裡叫 `carry` 的那句，交代過的那幾例會紅。
 //!
 //! 邊界：真的資料檔與寫入的執行緒；換日子那一例加上巡查，AI 交的結果由測試直接送。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -15,7 +17,8 @@ mod web_store;
 use foreman::engine::Report;
 use foreman::store::said::{Gave, Said, SaidLeftover, StartCheck};
 use foreman::store::{
-    Act, Actor, GrantWhat, HeldWrite, JobId, Move, ReopenAct, Reopening, StoreError, ThroughStop,
+    Act, Actor, GrantWhat, HeldWrite, JobId, Move, ReopenAct, Reopening, SettledGo, SettledLine,
+    SettledWrite, StoreError, ThroughStop,
 };
 use foreman::taipei::date;
 use foreman::web::press::held;
@@ -37,6 +40,64 @@ fn switch(c: &mut Case) -> JobId {
 fn merge(c: &Case, from: JobId) {
     c.later();
     c.w.mv(from, Move::MergeInto { into: c.id });
+}
+
+const LINE: &str = "店內找書";
+const STOCK: &str = "搜尋結果的庫存";
+
+fn to_main(line: usize, said: &[i64], body: &str) -> SettledLine {
+    SettledLine {
+        line,
+        said: said.to_vec(),
+        to: SettledGo::Main {
+            topic: STOCK.to_string(),
+            body: body.to_string(),
+            replace: false,
+        },
+    }
+}
+
+fn to_here(line: usize, said: &[i64], why: &str) -> SettledLine {
+    SettledLine {
+        line,
+        said: said.to_vec(),
+        to: SettledGo::Here {
+            why: why.to_string(),
+        },
+    }
+}
+
+/// 編輯器裡的 AI 照這份交代，要收。
+fn settle(c: &Case, lines: Vec<SettledLine>) {
+    c.later();
+    c.w.h.settle_to(SettledWrite { job: c.id, lines }).unwrap();
+}
+
+fn stream(c: &Case, job: JobId, line: &str) {
+    let sql = "UPDATE jobs SET stream = ?1, version = version + 1 WHERE id = ?2";
+    c.w.exec(sql, rusqlite::params![line, job]);
+}
+
+/// 還沒交代的那幾條。
+fn left(r: &foreman::store::read::Reader, job: JobId) -> Vec<i64> {
+    r.settled_left(job).unwrap().iter().map(|e| e.n).collect()
+}
+
+/// 主線上寫回的有幾列；抄去處不抄定案，換到別件前後一樣多。
+fn facts(db: &std::path::Path) -> i64 {
+    let conn = Connection::open(db).unwrap();
+    let sql = "SELECT count(*) FROM mainline_settled";
+    conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+/// 這件每一筆交代指到的那列，第幾條都跟交代的那條對得上：`seq` 換成抄過去的那一列，不是照抄舊的。
+fn cites_point_home(db: &std::path::Path, job: JobId) -> (i64, i64) {
+    let conn = Connection::open(db).unwrap();
+    let all = "SELECT count(*) FROM settled_to WHERE job_id = ?1";
+    let home = "SELECT count(*) FROM settled_to t JOIN said_sorted s \
+         ON s.job_id = t.job_id AND s.seq = t.seq AND s.n = t.n WHERE t.job_id = ?1";
+    let n = |sql: &str| conn.query_row(sql, [job], |r| r.get(0)).unwrap();
+    (n(all), n(home))
 }
 
 /// 每一列：第幾條、哪一種、出處、他說的時間、記下的時間。
@@ -218,6 +279,95 @@ fn the_button_that_waits_ten_seconds_carries_it() {
     c.refused(Case::press);
 }
 
+/// 談定三條、兩條寫回主線一條只管這件，再併進一件自己已經有 S1、S2 的：抄過去的成了 S3～S5，都算交代過，
+/// 寫回的照舊算在同一條主線、主線沒有多一列；新的那件自己交代的不受影響。
+#[test]
+fn merging_carries_where_the_settled_ones_went() {
+    let mut c = Case::new("follow-settled-to");
+    stream(&c, c.id, LINE);
+    for gist in [
+        "庫存只顯示有或沒有",
+        "沒貨的排最後面",
+        "示範用 12/20 的資料",
+    ] {
+        c.sort(SETTLED, None, Some(gist));
+    }
+    let lines = vec![
+        to_main(1, &[1, 2], "只顯示有或沒有；沒貨的排最後面"),
+        to_here(2, &[3], "只有這次示範用"),
+    ];
+    settle(&c, lines);
+    let old = switch(&mut c);
+    stream(&c, c.id, LINE);
+    c.sort(SETTLED, None, Some("書名放大"));
+    c.sort(SETTLED, None, Some("按鈕改成藍色"));
+    settle(&c, vec![to_here(1, &[1, 2], "只改這一頁")]);
+    let before = facts(&c.w.db);
+
+    merge(&c, old);
+    let r = &c.w.reader;
+    assert_eq!(left(r, c.id), Vec::<i64>::new(), "抄過去的不算還沒交代");
+    let view = r.settled_of(c.id).unwrap();
+    assert_eq!(view.main.len(), 1);
+    let (ns, f, line) = &view.main[0];
+    assert_eq!(
+        (ns.as_slice(), f.job, line.as_deref()),
+        (&[3, 4][..], old, Some(LINE))
+    );
+    assert_eq!(f.body, "只顯示有或沒有；沒貨的排最後面");
+    let here = [
+        (vec![5], "只有這次示範用".to_string()),
+        (vec![1, 2], "只改這一頁".to_string()),
+    ];
+    assert_eq!(view.here, here);
+    assert_eq!(facts(&c.w.db), before, "主線沒有多一列");
+    assert_eq!(cites_point_home(&c.w.db, c.id), (5, 5));
+    let shown = r.settled_in(LINE).unwrap();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].said.len(), 2, "抄過去的引的是同一句，只列一次");
+    assert_eq!(left(r, old), Vec::<i64>::new(), "舊的那件照舊");
+}
+
+/// 交代完、放棄了再重新開啟：另開的那件算交代過；寫回的跟著新的那件，之後新的那件換主線也跟著換。
+#[test]
+fn opening_it_again_carries_where_they_went() {
+    let c = Case::new("follow-settled-reopen");
+    c.w.publish(snapshot_of(TABLE, "做一件事"));
+    stream(&c, c.id, LINE);
+    c.sort(SETTLED, None, Some("庫存只顯示有或沒有"));
+    settle(&c, vec![to_main(1, &[1], "只顯示有或沒有")]);
+    c.go("merge");
+    let reason = foreman::store::Words::new("先不做").unwrap();
+    c.w.mv(c.id, Move::Drop { reason });
+    c.later();
+    let act = ReopenAct {
+        job: c.id,
+        actor: c.web(),
+    };
+    let Reopening::Done(new) = c.w.h.reopen(act).unwrap() else {
+        panic!("該開得回來");
+    };
+    let r = &c.w.reader;
+    assert_eq!(left(r, new.job), Vec::<i64>::new());
+    let view = r.settled_of(new.job).unwrap();
+    assert_eq!(view.main.len(), 1);
+    assert_eq!(
+        (&view.main[0].0, view.main[0].2.as_deref()),
+        (&vec![1], Some(LINE))
+    );
+
+    stream(&c, new.job, "門市主線");
+    assert_eq!(r.settled_in(LINE).unwrap(), []);
+    let moved = r.settled_in("門市主線").unwrap();
+    assert_eq!(
+        moved.iter().map(|f| f.body.as_str()).collect::<Vec<_>>(),
+        ["只顯示有或沒有"]
+    );
+    let view = r.settled_of(new.job).unwrap();
+    assert_eq!(view.main[0].2.as_deref(), Some("門市主線"));
+    assert_eq!(left(r, new.job), Vec::<i64>::new());
+}
+
 /// 開始過、放棄了再重新開啟：另開的那件走到合併一樣停。
 #[test]
 fn opening_it_again_carries_it() {
@@ -266,6 +416,7 @@ fn putting_it_off_carries_it_with_the_words() {
     told(3, "按鈕改成藍色的好了", true);
     // 隔一陣子又說了一模一樣的一則：各分各的，到了那邊也各指各的。
     told(4, &format!("字放大一點點比較好。{SAID}"), true);
+    told(5, "示範只用這一天的資料", true);
     let line = |line| foreman::store::sorted::SortLine {
         line,
         quote: SAID.to_string(),
@@ -273,12 +424,22 @@ fn putting_it_off_carries_it_with_the_words() {
         on: None,
         gist: Some(GIST.to_string()),
     };
+    let demo = foreman::store::sorted::SortLine {
+        line: 3,
+        quote: "示範只用這一天的資料".to_string(),
+        kind: SETTLED.to_string(),
+        on: None,
+        gist: Some("示範只用這一天".to_string()),
+    };
     let write = foreman::store::sorted::SortWrite {
         job,
-        lines: vec![line(1), line(2)],
+        lines: vec![line(1), line(2), demo],
         talk: Default::default(),
     };
     t.h.sort_said(write).unwrap();
+    // 談定的那條交代成只管這件：換到別天之後跟著過去，不用重來。
+    let lines = vec![to_here(1, &[3], "只有這次示範用")];
+    t.h.settle_to(SettledWrite { job, lines }).unwrap();
     for (n, days) in [(1, 9), (2, 20)] {
         let Status::Running { run, .. } = t.status(job) else {
             panic!("沒在跑：{:?}", t.status(job));
@@ -305,8 +466,12 @@ fn putting_it_off_carries_it_with_the_words() {
         let chat = reader.chat_of(job).unwrap();
         let both = chat.iter().filter(|c| c.text.contains(SAID));
         let both: Vec<String> = both.map(|c| format!("chat:{}#1", c.id)).collect();
-        let srcs: Vec<String> = rows(&t.db, job).into_iter().map(|r| r.2).collect();
+        let srcs = rows(&t.db, job).into_iter().filter(|r| r.1 == TALKING);
+        let srcs: Vec<String> = srcs.map(|r| r.2).collect();
         assert_eq!(srcs, both);
+        assert_eq!(left(&reader, job), Vec::<i64>::new(), "第 {n} 次");
+        let here = [(vec![3], "只有這次示範用".to_string())];
+        assert_eq!(reader.settled_of(job).unwrap().here, here, "第 {n} 次");
         let left: Vec<String> = (reader.to_sort(job).unwrap().into_iter())
             .map(|s| s.text)
             .collect();

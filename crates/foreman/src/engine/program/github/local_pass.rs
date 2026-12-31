@@ -7,13 +7,15 @@
 //! 照順序查，任一項不成立或查不出來就停下、寫為什麼，不合。只有第 4 項不成立時，合併那格改成在這台電腦重跑（`Stand::Rerun`），
 //! 而且要第 5 項也成立才跑：不該跑的先擋掉，免得跑了二十分鐘才說不准合。第 4 項只因為「那次只查了排版和語法」不成立、
 //! 缺口是留給 GitHub 的沒跑或付款那種時，等檢查那格不停下，先放行（`Stand::Later`），測試由合併那格在這台補跑。
+//! 第 4 項只因為「那次只跑了挑出來的那幾類」不成立時一樣（`Not::OnlyPicked`）：整套由合併那格在這台補跑。
 //! 第 3 項之後、第 4 項之前先看反過來的：等檢查那格的派工單帶了「最近一次整套沒過」（`local_red`），內容跟 PR 這一版一模一樣、
 //! 之後沒重新登記過 → 直接當沒過（`Stand::Red`），不問 GitHub 准不准合：多半是合併那格剛檢查完退回來的，再等也不會好。
 //! 1. 沒開機器的，每一關都是付款那句。別關跑完了沒在 `settle` 就擋過了。沒有自動檢查的由叫的一方先問過 `no_ci::look`。
 //! 2. 專案登記了檢查腳本，這次沒改到它：跑的一律是主分支那一版，新版還沒人驗過。
 //! 3. 沒改到 `.github/`：GitHub 上的檢查設定，腳本驗不到。
 //! 4. 手上有能用的結果：最近一次整套的結論是過、從那次開跑起沒重新登記過、那次跑的內容跟 PR 這一版一模一樣
-//!    （比 `tree_of`：推之前會把提交壓成一顆，編號不同、內容相同），而且那次不是只查排版和語法（腳本沒留東西給 GitHub）。
+//!    （比 `tree_of`：推之前會把提交壓成一顆，編號不同、內容相同），而且那次不是只查排版和語法（腳本沒留東西給 GitHub）、
+//!    也不是只跑專案登記挑出來的那幾類（`LocalPass::picked`）。
 //! 5. 重問一次 GitHub：還是這一版、沒有自動檢查的仍一個檢查都沒有（變了就等一輪重判），而且沒擋這張 PR（`mergeStateStatus`，不認得的字一律停）。
 //! 6. 這一版在 PR 留過言。沒有就查金鑰、留言，然後等一輪：查金鑰最久兩分鐘，手上的檢查已經舊了，
 //!    下一輪整個重問、重查一遍才算數。留言認裡面藏的記號，被砍重來、換到合併那格都不會再留一則。
@@ -105,6 +107,8 @@ const NOT_RUN: &str = "GitHub 沒有跑留給它的測試";
 pub(super) enum Not {
     /// 那次只查了排版和語法，測試留給 GitHub：內容一樣也不算測過。排在最後查，走到這裡就只差這一樣。
     OnlySyntax,
+    /// 那次只跑了專案登記挑出來的那幾類，整套沒跑：內容一樣也不算整套測過。跟 `OnlySyntax` 一樣排在最後查。
+    OnlyPicked,
     Other(String),
 }
 
@@ -112,8 +116,14 @@ impl Not {
     pub(super) fn text(&self) -> &str {
         match self {
             Not::OnlySyntax => "這台電腦那次只查了排版和語法，測試留給 GitHub 跑",
+            Not::OnlyPicked => "這台電腦那次只跑了改到的那幾類檢查，整套沒跑",
             Not::Other(why) => why,
         }
+    }
+
+    /// 只差「那次沒跑完整套」這一樣：等檢查那格可以先放行、GitHub 全綠時可以算測過（`only_checks.rs`）。
+    pub(super) fn partial(&self) -> bool {
+        matches!(self, Not::OnlySyntax | Not::OnlyPicked)
     }
 }
 
@@ -175,7 +185,7 @@ pub(super) fn stand_in(
         && ctx.action != MERGE
     {
         // 專案沒有自動檢查的不走這條：GitHub 永遠不會跑，留給它的測試沒人跑。
-        if matches!(why, Not::OnlySyntax) && !matches!(gap, Gap::NoChecks) {
+        if why.partial() && !matches!(gap, Gap::NoChecks) {
             return Ok(Stand::Later);
         }
         return stop(Some(&no(why.text())), More::NoResult);
@@ -331,6 +341,10 @@ pub(super) fn usable<'a>(
     // 拿掉這段 tests/github_left.rs 會紅。
     if !local.left.is_empty() {
         return Ok(Err(Not::OnlySyntax));
+    }
+    // 同上：只挑一部分過了不算整套測過。拿掉這段 tests/github_left.rs 的 `picked_` 那幾支會紅。
+    if local.picked {
+        return Ok(Err(Not::OnlyPicked));
     }
     Ok(Ok(local))
 }

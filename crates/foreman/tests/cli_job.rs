@@ -1102,11 +1102,11 @@ fn a_merged_job_points_at_the_job_it_went_into() {
     p.new_demo("被併進的", false);
     p.new_demo("留下的", false);
     with_writer(&p.db, |h| {
-        let act = EditAct {
-            job: 1,
-            edit: Edit::Stream(Some(Words::new("找書").unwrap())),
-            actor: Actor::Cli { seen: 1 },
-        };
+        let act = EditAct::new(
+            1,
+            Edit::Stream(Some(Words::new("找書").unwrap())),
+            Actor::Cli { seen: 1 },
+        );
         h.edit_job(act).unwrap();
         let act = MoveAct {
             job: 1,
@@ -1131,11 +1131,11 @@ fn a_merged_job_points_at_the_job_it_went_into() {
 
     // 那件改了標題：印它現在的標題。
     with_writer(&p.db, |h| {
-        let act = EditAct {
-            job: 2,
-            edit: Edit::Title(Words::new("找書搜尋改版").unwrap()),
-            actor: Actor::Cli { seen: 1 },
-        };
+        let act = EditAct::new(
+            2,
+            Edit::Title(Words::new("找書搜尋改版").unwrap()),
+            Actor::Cli { seen: 1 },
+        );
         h.edit_job(act).unwrap();
     });
     let o = p.run(&["job", "show", "1"]);
@@ -3158,7 +3158,8 @@ fn a_new_job_says_which_mainline_it_took() {
 
     assert_eq!(
         set(&["書店線", "--project", "書店", "--old", "P1=舊書店線"]),
-        "登記好了，新的一條：書店線，書店 沒寫主線的新工作都掛這條\n"
+        // 登記之前開的那件主線空白，同一筆補上。
+        "登記好了，新的一條：書店線，書店 沒寫主線的新工作都掛這條\n補上主線 1 件：1\n"
     );
     assert_eq!(set(&["工具線"]), "登記好了，新的一條：工具線\n");
     // 同一個寫兩次，只印一次。
@@ -3197,6 +3198,9 @@ fn a_new_job_says_which_mainline_it_took() {
 
     let sql = "UPDATE jobs SET stream = '舊書店線', version = version + 1 WHERE id = 3";
     let conn = rusqlite::Connection::open(&p.db).unwrap();
+    assert_eq!(conn.execute(sql, []).unwrap(), 1);
+    // 第 1 件登記時補上了；繞過程式弄成空白，看「沒寫主線」那行。
+    let sql = "UPDATE jobs SET stream = NULL, version = version + 1 WHERE id = 1";
     assert_eq!(conn.execute(sql, []).unwrap(), 1);
     assert_eq!(
         run(&["mainline", "list"], 0),

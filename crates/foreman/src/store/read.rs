@@ -5,6 +5,7 @@
 //! 每件各讀回一次凍結的表、不快取：1,000 件同一份表量過不慢（`tests/store_read_each.rs` 的計時測試）。
 
 use super::apply::{GONE_STEP, chore_home, chores, conclusion, grant, leftovers};
+use super::checkup;
 use super::codes::{code_of, label};
 use super::probe::{PROBE_TABLE, ProjectCheck};
 use super::said::{LineRow, TextRow};
@@ -756,6 +757,15 @@ impl Reader {
         super::apply::mainline::of_job(&self.conn, job)
     }
 
+    /// 把工作 `job` 的主線改成 `to` 會存成什麼；登記過主線後認不得的回 `NoMainline`。
+    /// 規則跟寫的時候同一支（`mainline::edited`），`job edit --stream` 只看的那次問它。
+    pub fn stream_for(&self, job: JobId, to: &str) -> Result<Option<String>, StoreError> {
+        let sql = "SELECT project FROM jobs WHERE id = ?1";
+        let project: Option<String> = self.conn.query_row(sql, [job], |r| r.get(0)).optional()?;
+        let project = project.ok_or(StoreError::NoSuchJob(job))?;
+        super::apply::mainline::edited(&self.conn, &project, Some(to))
+    }
+
     /// 全部登記過的主線，與主線空白、寫的不是現在名字的工作。
     pub fn mainlines(&self) -> Result<(Vec<super::MainlineRow>, Vec<super::OffLine>), StoreError> {
         super::apply::mainline::list(&self.conn)
@@ -950,8 +960,9 @@ impl Reader {
         serde_json::from_value(value).map(Some).map_err(bad)
     }
 
-    /// 這台電腦最近一次整套檢查：過的只有前者，沒過的只有後者，停下的、看不出結論的兩個都空。
-    /// 先挑最新的再看結論：最近一次紅了，不能拿前一次過的。
+    /// 這台電腦最近一次檢查：過的只有前者，沒過的只有後者，停下的、看不出結論的兩個都空。
+    /// 先挑最新的再看結論：最近一次紅了，不能拿前一次過的。只挑一部分的那次也算最新的一次：過了帶成 `picked`
+    /// （不能代替 GitHub，見 `LocalPass::picked`），沒過、停下兩個都空（沒過的那欄只放整套的，跟以前一樣）。
     /// `re_registered` 比的是那次執行開始的時間，不是跑完的（`checks.at`）：用哪支腳本在開跑時就定了。
     pub fn last_full_local(
         &self,
@@ -961,8 +972,8 @@ impl Reader {
                    (SELECT count(DISTINCT value) FROM json_each(c.flaky)), coalesce(c.script_changed, 1), \
                    coalesce((SELECT p.updated_at >= r.started_at FROM runs r JOIN jobs j ON j.id = r.job_id \
                      JOIN projects p ON p.name = j.project WHERE r.job_id = c.job_id AND r.run = c.run), 1), \
-                   c.at, coalesce(c.outcome, ''), c.red, coalesce(c.left_to, '[]') \
-                   FROM checks c WHERE c.job_id = ?1 AND c.place = 'local' AND c.full = 1 AND c.head IS NOT NULL \
+                   c.at, coalesce(c.outcome, ''), c.red, coalesce(c.left_to, '[]'), c.full \
+                   FROM checks c WHERE c.job_id = ?1 AND c.place = 'local' AND c.head IS NOT NULL \
                    ORDER BY c.run DESC LIMIT 1";
         let row = self.conn.query_row(sql, [job], |r| {
             let pass = super::LocalPass {
@@ -974,6 +985,7 @@ impl Reader {
                 re_registered: r.get(5)?,
                 at: r.get(6)?,
                 left: Vec::new(),
+                picked: !r.get::<_, bool>(10)?,
             };
             let texts = (r.get::<_, String>(7)?, r.get::<_, String>(8)?);
             Ok((pass, texts, r.get::<_, String>(9)?))
@@ -984,7 +996,7 @@ impl Reader {
         pass.left = names_of(job, &left)?;
         Ok(match outcome.as_str() {
             check_run::PASSED => (Some(pass), None),
-            check_run::FAILED => {
+            check_run::FAILED if !pass.picked => {
                 let red = super::LocalRed {
                     head: pass.head,
                     names: names_of(job, &red)?,
@@ -1028,6 +1040,16 @@ impl Reader {
             "SELECT {TIDY_COLUMNS} FROM tidies t JOIN jobs j ON j.id = t.job_id WHERE t.job_id = ?1"
         );
         Ok(self.conn.query_row(&sql, [job], tidy_row).optional()?)
+    }
+
+    /// 一件工作某次停下的查原因那一列（`job show` 與卡片印查到的、測試看）；沒排過回 `None`。
+    pub fn checkup(&self, job: JobId, run: u64) -> Result<Option<checkup::Checkup>, StoreError> {
+        checkup::one(&self.conn, job, run)
+    }
+
+    /// 還沒查完的查原因那幾列（`todo`、`running`），照停下的先後（巡查的工人層每輪走一次）。
+    pub fn open_checkups(&self) -> Result<Vec<checkup::Checkup>, StoreError> {
+        checkup::open(&self.conn)
     }
 
     /// 這件工作現在開著〔做到好〕沒。

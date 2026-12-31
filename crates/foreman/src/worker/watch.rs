@@ -63,6 +63,11 @@
 //! - 重開那一輪有一筆結果檔讀不到：核對留到下一輪，讀不到多久就每輪多問一次主程序，不設上限。
 //! - 已經記了借出、卻沒記過主程序的（這個功能上線前起的工人）一律算對不上，收掉重派一次。
 
+mod checkup_round;
+
+use checkup_round::Gathering;
+pub use checkup_round::{Checkups, Gather, check_dir};
+
 use super::collect::base_dir;
 use super::editor::{self, Editor};
 use super::gate::{self, Blocked, Gate, NO_ACCOUNT, NO_AGE_GATE_ROW, Why};
@@ -325,6 +330,9 @@ pub struct Config {
     /// 放棄後的收尾連不上、沒登入、工人沒交結果，隔多久再派；收尾一次做超過多久就收掉（`tidy.rs` 的 `RETRY_AFTER`、`LIMIT`）。測試調短。
     pub tidy_retry: Duration,
     pub tidy_limit: Duration,
+    /// 出錯停下時派查原因的 AI（`checkup_round.rs`）。`Config::new` 給空的（假 AI 與只用假系統的舊測試不派）；
+    /// `foreman run --ai claude` 開（`cmd_run::watcher`）。
+    pub checkups: Option<Checkups>,
     /// Claude Code 的登記資料夾（`editor.rs`）：有值時起 AI 前先查「你在編輯器開著要接回的那段對話沒」。
     /// `Config::new` 給空的（假 AI 不登記、測試不讀這台機器真的登記）；Claude Code 模式由 `cmd_run::claude_config` 給。
     pub editor_sessions: Option<PathBuf>,
@@ -455,6 +463,7 @@ impl Config {
             tidy_retry: tidy::RETRY_AFTER,
             tidy_limit: tidy::LIMIT,
             editor_sessions: None,
+            checkups: None,
             may_ask: true,
             rules_note: true,
             no_model_rules: false,
@@ -520,6 +529,8 @@ pub struct Report {
     pub expired: Vec<Mark>,
     /// 這一輪判工人不見了的執行（不在系統名單上、也沒交結果；認出不是當初那一支的也算）。
     pub gone: Vec<Mark>,
+    /// 這一輪查完、沒查出來、跳過的查停下原因，一件一句（`checkup_round.rs` 的 `check_end`）。
+    pub checked: Vec<String>,
 }
 
 /// 一筆執行在某一輪發生的一件事：借出、判過期或判不見。
@@ -632,6 +643,9 @@ pub struct Watcher<V: Services> {
     /// （工作, 執行編號）→ 對話已經記進資料檔的（讀到的哪幾句、AI 說到第幾段、在做什麼）：只寫新的。
     /// 收結果時清掉；重開就忘，重寫一次無害（讀到只填還沒送到的、AI 說的同一段只寫一次）。
     chat_kept: BTreeMap<(JobId, u64), ChatKept>,
+    /// 正在整理紀錄或整理好、還沒派的查原因（`checkup_round.rs`），照（工作, 停下那次）。只有巡查這條執行緒讀寫，不加鎖；
+    /// 控制程式重開時是空的，還沒派的照從頭整理。
+    gathering: BTreeMap<(JobId, u64), Gathering>,
 }
 
 /// 起的時候回錯的單位，問得到的名單上一直沒有它、累計滿這麼久之前，同一件工作不起別的名字。
@@ -818,6 +832,7 @@ impl<V: Services> Watcher<V> {
             quota_said: BTreeMap::new(),
             queue: Queue::default(),
             chat_kept: BTreeMap::new(),
+            gathering: BTreeMap::new(),
         })
     }
 
@@ -3044,7 +3059,16 @@ impl<V: Services> Watcher<V> {
             },
             None => None,
         };
-        if let (Some(alive), Some(tidying)) = (&alive, tidying) {
+        // 第 3.6 步：出錯停下的查原因（`checkup_round.rs`）。回還在查的工人，第 4 步同樣不收；列不出時同上整個跳過。
+        let checking = match &alive {
+            Some(alive) => match self.checkup_round(now, alive) {
+                Ok(c) => Some(c),
+                Err(Flow::Closed) => return,
+                Err(_) => None,
+            },
+            None => None,
+        };
+        if let (Some(alive), Some(tidying), Some(checking)) = (&alive, tidying, checking) {
             // 第 4 步：沒人管的單位。比法是把每一筆還沒結束的執行組成單位名再比，不拆字串。
             // 剛起、還沒記借出的單位不會被誤收：它的執行在它起之前就已經開了那一列。拿掉這段第 20 列會紅。
             // 收尾工人不是任何一次執行：還在收（`running`）的那幾件另外加進來，不然剛起就被收掉（drop_tidy_flow 守）。
@@ -3052,6 +3076,7 @@ impl<V: Services> Watcher<V> {
                 .iter()
                 .map(|r| self.names.unit(r.job, r.run))
                 .chain(tidying)
+                .chain(checking)
                 .collect();
             for unit in alive {
                 if !units.contains(unit) {
@@ -4938,6 +4963,7 @@ impl<V: Services> Hand for Watcher<V> {
         for e in &r.errors {
             report.errors.push(e.clone());
         }
+        report.checked.extend(r.checked.iter().cloned());
         report.claim_errors.extend(r.claim_errors.iter().cloned());
         for j in &r.unreadable {
             if !report.unreadable.contains(j) {

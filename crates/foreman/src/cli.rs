@@ -82,6 +82,8 @@ pub const USAGE: &str = "用法：
                                       換掉目標、說明（至少給一樣，內容寫在檔裡）。不帶 --seen 只看：印改前改後、
                                       照舊目標寫好的有哪幾份、會不會被擋；帶了才寫。已經有方向、計畫這類寫好的，
                                       要用 --clash-file 附上哪裡對不上。計畫、完成條件不跟著動
+  foreman job edit <編號> --stream <主線> [--why <原因> --seen <版本號>]
+                                      改掛的主線，單獨下。不帶 --seen 只看改前改後；登記過主線之後只收登記過的名字
   foreman job conclusion-seen <編號> --n <第幾版> --said <使用者的原話>
                                       給編輯器裡的 AI 用的：停在看結論時，記下第幾版結論給使用者看過、他說了什麼。
                                       這不算收掉，也不算核准；結論重寫就要再給他看一次、再記一次
@@ -129,7 +131,7 @@ pub const USAGE: &str = "用法：
                   [--only-you <路徑,路徑> | --no-only-you] [--merge-behind | --no-merge-behind]
                                       告訴控制程式這個專案的 repo 在哪（每個專案一次；同名的換掉）。沒給的從 repo 讀：
                                       主分支看 origin/HEAD，遠端看 origin；--local 表示不用遠端。工人起的 AI 下這個指令不收
-                                      --pick web/=web：改到這些路徑時先跑檢查腳本的這幾種，過了再全跑；沒登記就全跑
+                                      --pick web/=web：改到的都在這些路徑時只跑檢查腳本的這幾種，一個測試都沒跑到才全跑；沒登記就全跑
                                       --ui-paths web/：這些檔算畫面，改到就要拍改完的畫面；沒有畫面的專案寫 --no-ui
                                       --lessons <檔>：以前踩過的坑記在這份檔（在 repo 外面也行），寫方向、寫計畫、實作、審查的 AI 開工時拿得到一份
                                       --pr-title conventional：PR 標題由 AI 照「type(範圍): 描述」寫，程式查過才開 PR；沒登記就用工作標題

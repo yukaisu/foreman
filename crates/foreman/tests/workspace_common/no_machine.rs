@@ -183,6 +183,7 @@ pub fn ready(name: &str, on_main: &[(&str, Option<&[u8]>)], edit: fn(&Path)) -> 
         re_registered: false,
         at: AT,
         left: Vec::new(),
+        picked: false,
     };
     let desk = Desk {
         site,

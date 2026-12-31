@@ -692,6 +692,7 @@ impl Rerun<'_> {
                             re_registered: false,
                             at: now_ms(),
                             left: Vec::new(),
+                            picked: false,
                         });
                         mark("merge:rerun")?;
                         return Ok(Step::Wait);

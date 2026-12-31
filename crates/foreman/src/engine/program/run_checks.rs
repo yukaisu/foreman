@@ -14,7 +14,8 @@
 //!    最前面先照上一次留的紀錄還原（`rerun_mark::undo`）；沒有紀錄、分支卻跟上次取回的對不上就停下（`not_as_collected`）。
 //! 4. 已追蹤的檔還原成 HEAD（上一次被砍在測試途中留下的改動不算到這次；被忽略的編譯結果留著），記下 HEAD；
 //!    再把分支、提交與全部記號記在控制程式那份的外面（`rerun_mark::write`）。
-//! 5. 第一次跑；有紅的就只重跑紅的（`FOREMAN_ONLY`）。挑了一部分而且過了，同一格接著跑全套。
+//! 5. 第一次跑；有紅的就只重跑紅的（`FOREMAN_ONLY`）。挑了一部分而且過了就交出去，不跑全套（全套由專案在主分支上
+//!    自己跑）；挑到的那部分一個都沒測到（共 0 個或全部跳過，`check_run::ran_nothing`）才同一格接著跑全套。
 //! 6. 把腳本留在背景的程式全部收掉（`pen.rs`）；收不掉就停下，這次結果不算。不管第 5 步跑成什麼樣都收：
 //!    之後的核對、與 `cmd_program.rs` 比盯著的檔才作數。中間不收，第一次跑起的服務重跑時還用得到。
 //! 7. 核對 HEAD 還是第 4 步那顆、已追蹤的檔沒被改；不符算腳本起不來。
@@ -426,7 +427,7 @@ fn judged(
         return Err("一輪檢查都沒跑".to_string());
     };
     let code = verdict.code().to_string();
-    // 最後一輪第一次跑的回報：單獨重跑紅的那次不寫名單，挑了一部分的那輪之後一定還有全套那輪。
+    // 最後一輪第一次跑的回報：單獨重跑紅的那次不寫名單。挑了一部分而且測到東西就停在那一輪，名單照那輪的。
     let left = (rounds.last()).map(|r| r.report.left.clone());
     let outcome = match verdict {
         Verdict::Pass => ProgramOutcome::Passed {
@@ -465,28 +466,27 @@ fn judged(
     })
 }
 
-/// 這一格要跑的幾輪：挑了一部分就先跑那部分，過了再跑全套；有紅的就停在那一輪。裡層的 `Err` 同 `one_round`。
+/// 這一格要跑的幾輪：沒挑就跑一輪全套；挑了一部分就跑那部分，過了或紅了都停在那一輪，
+/// 只有那部分一個都沒測到（`check_run::ran_nothing`）才接著跑全套。裡層的 `Err` 同 `one_round`。
 fn all_rounds(
     runner: &mut Runner,
     picked: Option<Vec<String>>,
     mark: Mark,
 ) -> Result<Result<Vec<Round>, String>, String> {
-    let mut rounds: Vec<Round> = Vec::new();
-    let mut phases = vec![picked];
-    if phases[0].is_some() {
-        phases.push(None);
-    }
-    for picked in phases {
-        let full = picked.is_none();
-        let checks = picked.unwrap_or_default();
-        let r = match one_round(runner, &checks, full, mark)? {
-            Ok(r) => r,
+    let full = picked.is_none();
+    let checks = picked.unwrap_or_default();
+    let first = match one_round(runner, &checks, full, mark)? {
+        Ok(r) => r,
+        Err(why) => return Ok(Err(why)),
+    };
+    // 挑出來的那幾種過了、紅了都交出去；一個都沒測到才接一輪全套，不然等於沒跑就過。最多兩輪，不用迴圈。
+    let nothing = check_run::ran_nothing(first.report.total, first.report.skipped.len()).is_some();
+    let then_full = !full && first.red.is_empty() && nothing;
+    let mut rounds = vec![first];
+    if then_full {
+        match one_round(runner, &[], true, mark)? {
+            Ok(r) => rounds.push(r),
             Err(why) => return Ok(Err(why)),
-        };
-        let red = !r.red.is_empty();
-        rounds.push(r);
-        if red {
-            break;
         }
     }
     Ok(Ok(rounds))
