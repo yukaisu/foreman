@@ -491,7 +491,7 @@ fn paused_first_goes_on_after_hand_back_and_stays_paused_after_drop() {
 }
 
 /// 拿走期間〔開始〕、重試、設等待、換步驟表都不收，沒有 AI 被派出去；〔繼續〕只換去處照收，之後還交還得回來。
-/// 按〔開始〕不收時的原因寫得出哪時拿走、到編輯器說哪兩句。
+/// 按〔開始〕不收時的原因寫得出哪時拿走、到編輯器說哪兩句，面板收到的是做不了（`told`）加這整句。
 #[test]
 fn nothing_is_dispatched_while_lent() {
     let mut w = World::empty("loan_frozen");
@@ -511,6 +511,13 @@ fn nothing_is_dispatched_while_lent() {
         );
         let say = e.to_string();
         assert!(say.contains("交還") && say.contains("不改了"), "{say}");
+        // 面板按下去收到的：做不了（told），原因整句照給。
+        let reply = foreman::web::press::reply::of_store(&e);
+        assert_eq!(
+            (&reply["error"], &reply["reason"], &reply["raw"]),
+            (&json!("refused"), &json!("told"), &json!(say)),
+            "{reply}"
+        );
     };
 
     // 〔繼續〕只換去處：照收，還是不派。
