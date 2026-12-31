@@ -20,24 +20,46 @@ const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'ob
 const size = (s) => [...s.trim()].length;
 const tooLong = (s, max) => (size(s) > max ? `最多 ${max} 個字，現在 ${size(s)} 個` : null);
 
-export const emptyForm = () => ({ title: '', purpose: '', type: null, project: '', parent: null });
+// stream：選了「不分專案（某條主線）」時那條；under：選的子專案掛的主線。
+export const emptyForm = () => ({ title: '', purpose: '', type: null, project: '', stream: null, parent: null, under: null });
 
 export const typesOf = (choices) => TYPES.filter(([k]) => Array.isArray(choices?.types) && choices.types.includes(k));
 
-// 這種類型的專案選單：[{name, why}]，why 有值是現在選不到的原因。
-export function projectsOf(choices, type) {
+const linesOf = (choices) => (Array.isArray(choices?.mainlines) ? choices.mainlines.filter((m) => typeof m === 'string') : []);
+
+// 選項的值：一般專案是專案名；「不分專案（某條主線）」是不分專案接一個 tab 再接主線名（專案名不會有 tab，後端不收）。
+export const keyOf = (p) => (p.stream ? `${p.name}\t${p.stream}` : p.name);
+export function fromKey(key) {
+  const at = key.indexOf('\t');
+  return at < 0 ? { project: key, stream: null } : { project: key.slice(0, at), stream: key.slice(at + 1) };
+}
+// 存回表單的兩個值；空字串是還沒選。
+const chosen = (key) => (key ? fromKey(key) : { project: '', stream: null });
+
+// 這種類型的專案選單：[{name, stream, why}]，why 有值是現在選不到的原因。
+// 主線名單不空時「不分專案」一條主線一項，沒對到主線的專案每種類型都選不到（line）。
+// 選的子專案掛著名單上的主線時不看 line：主線跟著子專案。先後抄後端 store/mainline.rs 的 pick（明寫 → 上面那件 → 專案）。
+export function projectsOf(choices, type, under = null) {
   const all = objects(choices?.projects).filter((p) => typeof p.name === 'string');
-  if (CODING.has(type)) return all.map((p) => ({ name: p.name, why: p.why ?? null }));
-  return [...all.map((p) => ({ name: p.name, why: null })), { name: NO_PROJECT, why: null }];
+  const lines = linesOf(choices);
+  const line = (p) => (under !== null && lines.includes(under) ? null : p.line ?? null);
+  if (CODING.has(type)) return all.map((p) => ({ name: p.name, stream: null, why: line(p) ?? p.why ?? null }));
+  const none = lines.length ? lines.map((m) => ({ name: NO_PROJECT, stream: m, why: null })) : [{ name: NO_PROJECT, stream: null, why: null }];
+  return [...all.map((p) => ({ name: p.name, stream: null, why: line(p) })), ...none];
 }
 
-// 現在算選了哪個專案；換了類型、或專案變成選不到，就當成還沒選。
-export const projectNow = (form, choices) => (projectsOf(choices, form.type).some((p) => p.name === form.project && !p.why) ? form.project : '');
+// 現在算選了哪一項（回選項的值）；換了類型、或那項變成選不到，就當成還沒選。
+export function projectNow(form, choices) {
+  const key = keyOf({ name: form.project, stream: form.stream });
+  return projectsOf(choices, form.type, form.under).some((p) => keyOf(p) === key && !p.why) ? key : '';
+}
 
-// 選了子專案就把專案帶成它的；那個選不到就留空給使用者選。
+// 選了子專案就把專案帶成它的，「不分專案」的子專案連主線一起帶；那項選不到就留空給使用者選。
 export function withLane(form, lane, choices) {
-  const next = { ...form, parent: lane?.id ?? null };
-  return lane ? { ...next, project: projectNow({ ...next, project: lane.project }, choices) } : next;
+  const next = { ...form, parent: lane?.id ?? null, under: lane?.stream ?? null };
+  if (!lane) return next;
+  const stream = lane.project === NO_PROJECT && linesOf(choices).includes(lane.stream) ? lane.stream : null;
+  return { ...next, ...chosen(projectNow({ ...next, project: lane.project, stream }, choices)) };
 }
 
 // 剛打開時先選好的：類型是第一種；看板正篩著一個專案、一個子專案時照帶。使用者填過的不動。
@@ -45,7 +67,7 @@ export function prefill(form, choices, lanes, pick) {
   const type = typesOf(choices).some(([k]) => k === form.type) ? form.type : typesOf(choices)[0]?.[0] ?? null;
   let next = { ...form, type };
   if (form.title.trim() || form.purpose.trim() || form.project || form.parent !== null) return next;
-  if (pick?.project) next = { ...next, project: projectNow({ ...next, project: pick.project }, choices) };
+  if (pick?.project) next = { ...next, ...chosen(projectNow({ ...next, project: pick.project, stream: null }, choices)) };
   const lane = pick?.lanes?.size === 1 ? lanes.find((l) => pick.lanes.has(l.id)) : null;
   return lane ? withLane(next, lane, choices) : next;
 }
@@ -60,7 +82,7 @@ export function readForm(form, choices) {
   if (purpose) bad.purpose = purpose;
   if (!project) bad.project = '選一個專案';
   if (Object.keys(bad).length) return { bad };
-  return { input: { title: form.title.trim(), purpose: form.purpose.trim(), project, type: form.type, parent: form.parent } };
+  return { input: { title: form.title.trim(), purpose: form.purpose.trim(), ...fromKey(project), type: form.type, parent: form.parent } };
 }
 
 // ---- 表 ----
@@ -110,7 +132,8 @@ function gone() {
 const FIELDS = ['title', 'purpose', 'project'];
 // 改了那一格，那格的錯誤就先收掉；按送出才再查一次。
 function change(key, value) {
-  form = key === 'parent' ? withLane(form, now.lanes.find((l) => String(l.id) === value), now.choices) : { ...form, [key]: value };
+  form = key === 'parent' ? withLane(form, now.lanes.find((l) => String(l.id) === value), now.choices)
+    : key === 'project' ? { ...form, ...chosen(value) } : { ...form, [key]: value };
   delete bad[key];
   if (form.project) delete bad.project;
   paint();
@@ -170,9 +193,10 @@ function paint() {
   const types = typesOf(choices);
   once('types', types, () => fill(parts.types, types.map(([key, name]) => h('label', { class: 'nw-type' },
     h('input', { type: 'radio', name: 'nw-type', value: key, checked: key === form.type, on: { change: () => change('type', key) } }), h('span', {}, name)))));
-  const projects = projectsOf(choices, form.type);
+  const projects = projectsOf(choices, form.type, form.under);
   once('projects', projects, () => {
-    fill(parts.project, h('option', { value: '' }, '選一個'), projects.map((p) => h('option', { value: p.name, disabled: !!p.why }, p.why ? `${p.name}（選不到）` : p.name)));
+    const label = (p) => `${p.stream ? `${p.name}（${p.stream}）` : p.name}${p.why ? '（選不到）' : ''}`;
+    fill(parts.project, h('option', { value: '' }, '選一個'), projects.map((p) => h('option', { value: keyOf(p), disabled: !!p.why }, label(p))));
     fill(parts.whys, projects.filter((p) => p.why).map((p) => h('li', {}, p.why)));
   });
   parts.project.value = projectNow(form, choices);

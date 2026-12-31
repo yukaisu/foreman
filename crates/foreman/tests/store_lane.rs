@@ -11,7 +11,8 @@ use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{
     Actor, By, Changed, JobId, LANE_PURPOSE_MAX, LANE_SAME_MS, LANE_TABLES, LANE_TITLE_MAX,
-    LaneNew, LaneWrap, Move, Project, Publish, Readable, Shelf, StoreError, Words, risk,
+    LaneNew, LaneWrap, MainlineSet, Move, Project, Publish, Readable, Shelf, StoreError, Words,
+    risk,
 };
 use foreman_core::card::WORK_TYPES;
 use foreman_core::decide::Status;
@@ -135,6 +136,31 @@ impl World {
     fn no_wrap(&self, job: JobId, title: &str, want: &str) {
         self.refused(|| self.wrap(job, title), want);
     }
+
+    /// 登記一條主線，`projects` 屬於它。
+    fn mainline(&self, name: &str, projects: &[&str]) {
+        let act = MainlineSet {
+            name: Words::new(name).unwrap(),
+            projects: projects.iter().map(|p| Words::new(p).unwrap()).collect(),
+            olds: Vec::new(),
+        };
+        self.w.handle().set_mainline(act).unwrap();
+    }
+
+    /// 認不出主線不開、什麼都沒寫；網頁照錯誤本身的字回（`web/press/reply.rs`）。
+    fn no_line(&self, new: LaneNew, want: &str) {
+        let before = dump(&self.db);
+        let got = self.w.handle().open_lane_job(new);
+        let Err(e @ StoreError::NoMainline { .. }) = got else {
+            panic!("應該不收：{want}，卻是 {got:?}");
+        };
+        assert_eq!(e.to_string(), want);
+        assert_eq!(dump(&self.db), before, "「{want}」被拒卻寫了東西");
+    }
+
+    fn stream(&self, job: JobId) -> Option<String> {
+        self.job(job).row.stream
+    }
 }
 
 fn new(work_type: &str) -> LaneNew {
@@ -142,9 +168,19 @@ fn new(work_type: &str) -> LaneNew {
         title: "書目頁加上封面".to_string(),
         purpose: "讀者認封面比認書名快".to_string(),
         project: "demo".to_string(),
+        stream: None,
         work_type: work_type.to_string(),
         parent: None,
         start: true,
+    }
+}
+
+/// 「不分專案（某條）」那幾項送來的。
+fn unscoped(stream: Option<&str>) -> LaneNew {
+    LaneNew {
+        project: "不分專案".to_string(),
+        stream: stream.map(str::to_string),
+        ..new("topic")
     }
 }
 
@@ -430,6 +466,109 @@ fn the_form_lists_every_project_and_the_types_that_open() {
         .collect();
     let raw = "專案 raw 還沒查過跑不跑得起來";
     assert_eq!(projects, [("demo", None), ("raw", Some(raw))]);
+    let lines = |got: &foreman::store::LaneChoices| -> Vec<(String, Option<String>)> {
+        (got.projects.iter())
+            .map(|p| (p.name.clone(), p.line.clone()))
+            .collect()
+    };
+    assert!(got.mainlines.is_empty());
+    assert_eq!(lines(&got), [("demo".into(), None), ("raw".into(), None)]);
+
+    // 登記之後只有沒對到的寫原因，字跟開的時候被拒的同一句。
+    w.mainline("工具與流程", &["demo"]);
+    w.mainline("書店", &[]);
+    let got = choices().unwrap();
+    assert_eq!(got.mainlines, ["工具與流程", "書店"]);
+    let why = Some("專案「raw」還沒對到主線".to_string());
+    assert_eq!(lines(&got), [("demo".into(), None), ("raw".into(), why)]);
+    assert_eq!(
+        got.projects[1].why.as_deref(),
+        Some(raw),
+        "why 照舊只講改不改得了程式"
+    );
+}
+
+/// 登記主線之後：「不分專案」要帶一條登記過的，一般專案、子專案底下照它們的；認不出的不開、什麼都沒寫。
+#[test]
+fn an_unscoped_job_goes_on_the_mainline_picked() {
+    let w = World::new("lane-mainline");
+    w.mainline("工具與流程", &["demo"]);
+    w.mainline("書店", &[]);
+    let job = w.open(unscoped(Some("書店")));
+    assert_eq!(w.stream(job).as_deref(), Some("書店"));
+    w.no_line(
+        LaneNew {
+            title: "沒帶".to_string(),
+            ..unscoped(None)
+        },
+        "「不分專案」看不出屬於哪條主線",
+    );
+    w.no_line(
+        LaneNew {
+            title: "只有空白".to_string(),
+            ..unscoped(Some("  "))
+        },
+        "「不分專案」看不出屬於哪條主線",
+    );
+    w.no_line(unscoped(Some("名單外")), "沒有叫「名單外」的主線");
+    let mapped = w.open(new("topic"));
+    assert_eq!(w.stream(mapped).as_deref(), Some("工具與流程"));
+    let raw = LaneNew {
+        project: "raw".to_string(),
+        ..new("measure")
+    };
+    w.no_line(raw.clone(), "專案「raw」還沒對到主線");
+
+    // 子專案掛著「書店」：底下的跟著它，專案沒對到也開得出來。
+    let lane = w.wrap(job, "店內改版").unwrap();
+    assert_eq!(w.stream(lane).as_deref(), Some("書店"));
+    let kid = w.open(LaneNew {
+        parent: Some(lane),
+        ..raw.clone()
+    });
+    assert_eq!(w.stream(kid).as_deref(), Some("書店"));
+    // 選的子專案不在了：說子專案，不叫人去改專案。
+    let gone = LaneNew {
+        title: "子專案不在了".to_string(),
+        parent: Some(99_999),
+        ..raw
+    };
+    w.no_new(gone, "選的子專案不在了，換一個");
+
+    // 主線名由指令登記，只有表情符號、標點的也收。
+    w.mainline("🎯", &[]);
+    let odd = w.open(LaneNew {
+        title: "表情符號主線".to_string(),
+        ..unscoped(Some("🎯"))
+    });
+    assert_eq!(w.stream(odd).as_deref(), Some("🎯"));
+}
+
+/// 登記主線之後重按：比的是會存的那條，選一般專案、子專案底下照樣回原本那件；換一條主線是另一件。
+#[test]
+fn sending_the_same_again_with_mainlines() {
+    let w = World::new("lane-same-mainline");
+    w.mainline("工具與流程", &["demo"]);
+    w.mainline("書店", &[]);
+    let h = w.w.handle();
+    let again = |new: LaneNew, want: JobId| {
+        let o = h.open_lane_job(new).unwrap();
+        assert_eq!((o.job, o.new), (want, false));
+    };
+    let plain = w.open(new("topic"));
+    again(new("topic"), plain);
+    let first = w.open(unscoped(Some("書店")));
+    again(unscoped(Some("書店")), first);
+    let other = w.open(unscoped(Some("工具與流程")));
+    assert_ne!(other, first);
+    let lane = w.wrap(plain, "首頁改版").unwrap();
+    let under = LaneNew {
+        title: "底下的".to_string(),
+        parent: Some(lane),
+        ..new("fix")
+    };
+    let kid = w.open(under.clone());
+    again(under, kid);
 }
 
 /// 標題、專案、子專案名字只收一行、看得見的字；前後空白去掉。「為什麼要做」可以好幾行。
@@ -450,6 +589,21 @@ fn names_are_one_line_of_visible_words() {
         w.no_new(project(bad), &why("專案"));
     }
     w.no_new(title("\u{200b}"), "要做什麼還沒寫");
+    // 一條都沒登記時主線照送來的存，所以一樣只收一行看得見的字；只有空白當沒給。
+    for bad in ["書店\u{200b}線", "書店\n線"] {
+        let line = LaneNew {
+            stream: Some(bad.to_string()),
+            ..new("topic")
+        };
+        w.no_new(line, "主線要寫成一行，也不能有看不見的字");
+    }
+    let blank = LaneNew {
+        title: "主線空白".to_string(),
+        stream: Some(" \u{3000}".to_string()),
+        ..new("topic")
+    };
+    let job = w.open(blank);
+    assert_eq!(w.stream(job), None);
     let kept = LaneNew {
         title: "\u{a0}封面 ".to_string(),
         purpose: "第一行\n第二行".to_string(),
