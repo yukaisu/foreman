@@ -84,7 +84,8 @@ use super::line::Line;
 use super::message::{
     AiError, AiKind, Beat, CriteriaSaid, FORMAT, FilesCheck, FilesSaid, Finish, FormSaid, Launch,
     Note, ORDER_FILE, OnlyChecks, Order, OrderGiven, Outcome, Quota, RESULT_FILE, STDERR_FILE,
-    STEPS_FILE, Verdict, head, prompt_uuid, read_beat, read_order, write_beat, write_finish,
+    STEPS_FILE, Verdict, head, prompt_uuid, read_beat, read_order, step_line, write_beat,
+    write_finish,
 };
 use super::parts;
 use super::polish;
@@ -2929,7 +2930,7 @@ pub(super) fn step(dir: &Path, what: &str) {
         .append(true)
         .open(dir.join(STEPS_FILE))
     {
-        let _ = writeln!(f, "{} {what}", now_ms());
+        let _ = writeln!(f, "{}", step_line(now_ms(), what));
     }
 }
 

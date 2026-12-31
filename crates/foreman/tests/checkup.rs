@@ -174,7 +174,10 @@ fn an_ai_run_becomes_a_masked_pack() {
     assert_eq!(p["交的結果.json"], "{\n  \"outcome\": \"passed\"\n}");
     let err = &p["錯誤輸出.txt"];
     assert!(
-        *err == format!("（前面砍掉 13 字）\n{}寄給 〔email〕 尾巴", "前".repeat(59_987)),
+        *err == format!(
+            "（前面砍掉 13 字）\n{}寄給 〔email〕 尾巴",
+            "前".repeat(59_987)
+        ),
         "{}",
         &err[err.len() - 60..]
     );
@@ -412,4 +415,3 @@ fn only_three_verdicts_are_taken() {
         "{got:?}"
     );
 }
-

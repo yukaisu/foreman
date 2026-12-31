@@ -1,0 +1,127 @@
+//! 看 AI 有沒有卡住的 AI：一支 AI 還在跑時，把那次執行到某一刻為止的紀錄整理成一包檔（`gather_live`），
+//! 派一個只准讀檔的 AI 去看（`checkup::order_with` 帶 `NOTE`），讀回「卡住了／沒卡住／看不出來」與查到的、建議
+//! （`checkup::answer_with` 帶 `Look::ALL`）。說明在 `stall.md`。
+//!
+//! 只做到「叫得動、讀得回來」：現在只有測試與考試（`tests/claude_real.rs` 的 `stall_exam`）會叫。
+//!
+//! 規矩：
+//! - 整理 AI 格子那幾份、遮字、讀不到寫原因，跟查停下原因的那份（`checkup.rs`）共用，照它的規矩。
+//! - 那次執行的結果、停下原因、結束時刻不放進包：要看的是「那一刻」它在做什麼，不是後來怎麼了。
+//! - 給了 `upto` 只放那一刻以前的紀錄（考試用跑完的執行，不能讓它看到後來的事）。
+
+use super::checkup::{Pack, ai_parts, job_text, lines, text_of, when};
+use super::message::{STEPS_FILE, run_dir, step_at};
+use crate::store::read::Reader;
+use crate::store::{JobId, Millis};
+use std::path::Path;
+
+/// 給 AI 的說明；有哪些檔由 `checkup::order_with` 接在後面。改了要重考（`stall_exam`），測試釘了指紋。
+pub const NOTE: &str = include_str!("stall.md");
+
+/// 看完的判斷。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// 照紀錄它不會自己往前走。
+    Stuck,
+    /// 照紀錄它在往前走。
+    Fine,
+    /// 紀錄不夠判斷。
+    Unsure,
+}
+
+impl Look {
+    /// 判斷字的正本；`stall.md` 裡寫的是給 AI 看的第二份，測試核兩邊一致。
+    pub const ALL: [(Look, &'static str); 3] = [
+        (Look::Stuck, "卡住了"),
+        (Look::Fine, "沒卡住"),
+        (Look::Unsure, "看不出來"),
+    ];
+}
+
+/// 存進資料檔用的代號。
+pub fn look_code(look: Look) -> &'static str {
+    match look {
+        Look::Stuck => "stuck",
+        Look::Fine => "fine",
+        Look::Unsure => "unsure",
+    }
+}
+
+/// 為什麼叫它來看：叫的人寫，原樣帶給查的 AI。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Why {
+    /// 一句白話，例如「15 分鐘沒有新動作」。訊號種類的正本在叫的人那側，這裡只把話帶過去。
+    pub ring: String,
+    /// 那個訊號從幾點算起。
+    pub since: Millis,
+    /// 這一格交給工人的時刻。
+    pub handed_at: Millis,
+    /// 現在幾點（考試時等於 `upto`）。
+    pub now: Millis,
+    /// 這次執行前幾次看過的結果，一列一行。
+    pub before: Vec<String>,
+}
+
+/// 把第 `job` 件第 `run` 次執行到現在（給了 `upto` 就到那一刻）為止的紀錄整理成一包，放進還不存在的資料夾 `into`；
+/// 回檔名，照名字排。`db`、`runs` 只讀。不看那次結束了沒：考題取自跑完的執行。
+pub fn gather_live(
+    db: &Path,
+    runs: &Path,
+    (job, run): (JobId, u64),
+    why: &Why,
+    upto: Option<Millis>,
+    into: &Path,
+) -> Result<Vec<String>, String> {
+    let reader = Reader::open(db).map_err(|e| e.to_string())?;
+    let all = reader.runs(job).map_err(|e| e.to_string())?;
+    let this = (all.iter().find(|r| r.run == run))
+        .ok_or_else(|| format!("第 {job} 件沒有第 {run} 次執行"))?;
+    std::fs::create_dir(into).map_err(|e| format!("{} 建不起來：{e}", into.display()))?;
+    let mut pack = Pack {
+        into,
+        names: Vec::new(),
+    };
+    let (about, step) = job_text(&reader, this);
+    let minutes = (why.now - why.handed_at).div_euclid(60_000);
+    let called = format!(
+        "{about}\n\n在{step}，{} 交給 AI 做，現在 {}（做了 {minutes} 分鐘）\n為什麼叫你來：{}（從 {} 起）\n",
+        when(Some(why.handed_at)),
+        when(Some(why.now)),
+        why.ring,
+        when(Some(why.since)),
+    );
+    pack.put("為什麼叫你來.md", Ok(called))?;
+    let until = upto.unwrap_or(why.now);
+    let said = reader.chat_of(job).map(|chat| {
+        let yours = chat.iter().filter(|c| c.who == "you" && c.at <= until);
+        lines(yours.map(|c| format!("{}：{}", when(Some(c.at)), c.text)))
+    });
+    pack.put("使用者說過的話.md", said.map_err(|e| e.to_string()))?;
+    let dir = run_dir(runs, job, run);
+    // 回的做過的動作是給停下那份數「變了的檔」用的，這裡用不到。
+    let _asks = ai_parts(&mut pack, &dir, upto)?;
+    pack.put(
+        "工人步驟.md",
+        text_of(&dir, STEPS_FILE).map(|t| steps(&t, upto)),
+    )?;
+    let before = if why.before.is_empty() {
+        "這次執行還沒看過".to_string()
+    } else {
+        why.before.join("\n")
+    };
+    pack.put("這次之前看過的.md", Ok(before))?;
+    pack.names.sort();
+    Ok(pack.names)
+}
+
+/// 工人步驟每行的時刻換成看得懂的；給了 `upto` 只留那一刻以前的，拆不出時刻的丟掉（不知道在不在那一刻以前），
+/// 沒給時拆不出時刻的照原樣留。
+fn steps(text: &str, upto: Option<Millis>) -> String {
+    lines(text.lines().filter_map(|l| match (step_at(l), upto) {
+        (Some((at, what)), _) if upto.is_none_or(|u| at <= u) => {
+            Some(format!("{} {what}", when(Some(at))))
+        }
+        (None, None) => Some(l.to_string()),
+        _ => None,
+    }))
+}
