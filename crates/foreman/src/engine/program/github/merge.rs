@@ -26,12 +26,16 @@
 //!    不會收的表（換版前開的）照舊：列在合併卡上，你再按一次就合。
 //! 7. M 不是 `at` 的祖先（主分支往前走了）→ 併主分支（`catch_up`），做完回到第 1 步重查。GitHub 說 `CONFLICTING`
 //!    但 M 已經是祖先 → 等一輪（GitHub 還在算），衝突只看本機算的。
+//!    專案登記了落後主分支照合（`Project::merge_behind`），本機算 `at` 與 M 沒衝突、GitHub 也沒說 `CONFLICTING` → 不併主分支、不推，
+//!    直接往第 8、9 步看 `at` 自己的檢查、合（GitHub 合的時候自己把兩邊合起來；各自沒事、合起來才壞的，由主分支上攢一批跑的完整檢查抓）。
+//!    有衝突、或兩邊說法不一樣（本機沒衝突、GitHub 說衝突）照上面併主分支，寧可慢、不合錯。
 //! 8. 再看一次 CI，不分情況：等檢查那格過了之後，同一版也可能重跑變紅；自己併出來的、有別人推的提交的、
 //!    退回到你先前同意過的那一版的，等檢查那格更是沒判過。綠才往下；在跑就等；
 //!    GitHub 沒開機器跑（`no_machine.rs`）→ 這台電腦跑過同樣的內容而且過了就照綠的走（`local_pass.rs`）；
 //!    沒有能用的結果（多半是主分支剛併進來，內容變了）→ 在這台電腦整套跑一次（`Rerun`）：過了等一輪、從第 1 步整個重問，
 //!    主分支又動就再併、再跑。沒過（單獨重跑還是紅、腳本沒寫出看得懂的回報）→ 不過，照步驟表退回等 CI，那格看到同樣的內容
-//!    剛剛沒過就再退給 AI；退之前主分支又動了就先併新的再跑一次（一次執行只多給一次），免得白叫 AI。不分是不是主分支自己壞的，
+//!    剛剛沒過就再退給 AI；退之前主分支又動了就先併新的再跑一次（一次執行只多給一次），免得白叫 AI。
+//!    專案登記了落後主分支照合的不多給：不併主分支，再跑也是同一份內容。不分是不是主分支自己壞的，
 //!    一樣叫 AI 在這件裡修。結果不能信的（時好時壞、一個都沒跑到、到時限、檔變了、收不光）停下，寫是哪一種：
 //!    不一定是程式寫錯，AI 改了也沒用。不准代替的不管是誰推的都停下，不跑；
 //!    紅 → `at` 在控制程式那份裡（AI 改得到）就不過、照步驟表退回等 CI，不在就停下（AI 改不到別人推的）；
@@ -303,7 +307,13 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
                 pr: Some(said(&at, CHECKING, false, Some(known.clone()))),
             }));
         }
-        if !is_ancestor(control, &tip, &at)? {
+        let behind = !is_ancestor(control, &tip, &at)?;
+        // 專案登記了落後主分支照合、GitHub 沒說衝突、本機算也沒衝突：不併主分支，直接看這一版的檢查、合（檔頭第 7 點）。
+        let go_behind = behind
+            && ctx.ws.project.merge_behind
+            && !github_conflict
+            && merge_tree(control, &at, &tip)?.clean();
+        if behind && !go_behind {
             // 主分支往前走了：從 PR 現在那一版（你同意的）把它併進來。沒衝突就推上去、回到開頭重查；
             // 文字衝突把帶記號的內容放進 AI 那份、交回「衝突」（步驟表 on_conflict）；別種衝突停下。
             let step = catch_up(&ctx, &at, &tip, known.last().map(|c| c.sha.as_str()), mark)?;
@@ -325,6 +335,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         }
         if github_conflict {
             // 本機算主分支已經併進來了，GitHub 還說衝突：它還沒算完新的那一版，下一輪再看。
+            // 落後的走不到這裡：GitHub 說衝突時上面一律併主分支（`go_behind` 要它沒說衝突）。
             return Ok(Step::Wait);
         }
         if looked {
@@ -698,11 +709,13 @@ impl Rerun<'_> {
 
     /// 沒過：交回「不過」，照步驟表退到等檢查、再到 AI。主分支又動了就先併新的再檢查，免得白叫 AI；
     /// 一次執行只多給一次（`again`）：主分支很忙時，不限的話永遠輪不到 AI。
+    /// 專案登記了落後主分支照合的不多給：下一輪不併主分支，跑的還是同一份內容，時好時壞的測試第二次剛好過還會直接合下去。
     fn red(&self, reason: &str, last: &mut Last, again: &mut bool) -> Result<Step, String> {
         let control = &self.ctx.ws.control;
         let main = &self.ctx.ws.project.branch;
         // 抓不到就不管主分支，直接交出去。
         if !*again
+            && !self.ctx.ws.project.merge_behind
             && fetch_main(control, main).is_ok()
             && !is_ancestor(control, &format!("refs/remotes/origin/{main}"), self.at)?
         {

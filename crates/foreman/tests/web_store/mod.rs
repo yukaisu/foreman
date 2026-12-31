@@ -959,6 +959,7 @@ impl World {
             pr_title: None,
             keep_running: None,
             only_you: None,
+            merge_behind: false,
         };
         self.h.set_project(project, By::Cli).unwrap();
         let id = self.wrap_in("small_thing", "說明頁換成新的網址", list, |job| {

@@ -165,6 +165,7 @@ impl Rig {
             pr_title: None,
             keep_running: None,
             only_you: None,
+            merge_behind: false,
         };
         self.h.set_project(p, By::Program).unwrap();
     }

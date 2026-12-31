@@ -23,6 +23,7 @@ fn project(name: &str, remote: &str, only_you: &[&str]) -> Project {
         pr_title: None,
         keep_running: None,
         only_you: (!only_you.is_empty()).then(|| words(only_you)),
+        merge_behind: false,
     }
 }
 

@@ -143,6 +143,7 @@ fn register(w: &World, name: &str) {
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
         pick: None,
     };
     w.h.set_project(p, By::Cli).unwrap();

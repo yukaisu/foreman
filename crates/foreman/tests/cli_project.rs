@@ -1166,3 +1166,119 @@ fn set_goes_through_the_inbox_while_the_control_program_runs() {
     let said = std::fs::read_to_string(&log).unwrap();
     assert!(said.contains("登記主線"), "沒有經過控制程式：{said}");
 }
+
+/// 落後主分支照合：AI 下打開不收、什麼都沒寫（已有的專案與新登記都一樣）；本人下的收、列表印出來；
+/// 關掉誰都收；沒給就沿用；AI 換了位置或遠端變回關並說一聲，本人換位置同時打開照收；兩個一起給報錯。
+#[test]
+fn only_you_turn_merge_behind_on_and_another_repo_turns_it_off() {
+    let s = site("merge-behind");
+    let (repo, alone) = (s.repo.to_str().unwrap(), s.alone.to_str().unwrap());
+    let set = |who: &str, name: &str, path: &str, more: &[&str]| {
+        let base = ["project", "set", name, "--path", path];
+        let mut cmd = s.command(&[&base[..], more].concat());
+        cmd.env("FOREMAN_TEST_AS", who);
+        out(cmd)
+    };
+    let on = |name: &str| {
+        let r = foreman::store::read::Reader::open(&s.db).unwrap();
+        r.project(name).unwrap().map(|p| p.merge_behind)
+    };
+    let list = || s.run(&["project", "list"]).out;
+    let said = "落後主分支照合：主分支往前走、跟這件沒衝突時不併主分支、不重等檢查\n";
+    let refused = "不收：打開之後主分支往前走也不重等檢查，只收使用者本人";
+
+    // 新登記帶著打開：AI 下的不收、什麼都沒寫。
+    for who in ["editor", "job"] {
+        let o = set(who, "demo", repo, &["--merge-behind"]);
+        assert_eq!(o.code, Some(2), "{who}：{}", o.out);
+        assert_eq!(on("demo"), None, "{who}：不收卻寫了");
+    }
+    let o = set("editor", "demo", repo, &[]);
+    assert_eq!((o.code, on("demo")), (Some(0), Some(false)), "{}", o.err);
+    assert!(!o.out.contains("落後主分支照合"), "{}", o.out);
+    // 已有的專案：AI 下打開不收，資料檔整個沒變。
+    let before = dump(&s.db);
+    let o = set("editor", "demo", repo, &["--merge-behind"]);
+    assert_eq!(o.code, Some(2), "{}", o.out);
+    assert!(o.err.contains(refused), "{}", o.err);
+    assert_eq!(dump(&s.db), before, "不收卻寫了");
+
+    // 本人下的收，列表印出來；照貼的那行不帶它。
+    let o = set("person", "demo", repo, &["--merge-behind"]);
+    assert_eq!((o.code, on("demo")), (Some(0), Some(true)), "{}", o.err);
+    assert!(o.out.contains(said), "{}", o.out);
+    assert!(
+        list().contains("等你登記），落後主分支照合；自動開"),
+        "{}",
+        list()
+    );
+    let r = foreman::store::read::Reader::open(&s.db).unwrap();
+    let words = r.project("demo").unwrap().unwrap().set_words().join(" ");
+    assert!(!words.contains("--merge-behind"), "{words}");
+    // 沒給就沿用（AI 下的也一樣）；開著再給一次也收。
+    let o = set("editor", "demo", repo, &["--no-ui"]);
+    assert_eq!((o.code, on("demo")), (Some(0), Some(true)), "{}", o.err);
+    assert!(o.out.contains(said), "{}", o.out);
+    let o = set("editor", "demo", repo, &["--merge-behind"]);
+    assert_eq!((o.code, on("demo")), (Some(0), Some(true)), "{}", o.err);
+    // 關掉誰都收。
+    let o = set("editor", "demo", repo, &["--no-merge-behind"]);
+    assert_eq!((o.code, on("demo")), (Some(0), Some(false)), "{}", o.err);
+    assert!(!o.out.contains("落後主分支照合"), "{}", o.out);
+    assert!(!list().contains("落後主分支照合"), "{}", list());
+
+    // AI 換了遠端或位置（給了 --merge-behind 也一樣）：變回關、說一聲。
+    let gone = "換了 repo，落後主分支照合已關掉：要開請使用者本人";
+    for more in [
+        &["--remote", "https://example.com/other.git"][..],
+        &[
+            "--remote",
+            "https://example.com/other.git",
+            "--merge-behind",
+        ],
+    ] {
+        set("person", "demo", repo, &["--merge-behind"]);
+        let o = set("editor", "demo", repo, more);
+        assert_eq!(
+            (o.code, on("demo")),
+            (Some(0), Some(false)),
+            "{more:?}：{}",
+            o.err
+        );
+        assert!(o.out.contains(gone), "{more:?}：{}", o.out);
+    }
+    set("person", "demo", repo, &["--merge-behind"]);
+    let o = set("editor", "demo", alone, &["--local", "--branch", "trunk"]);
+    assert_eq!((o.code, on("demo")), (Some(0), Some(false)), "{}", o.err);
+    assert!(o.out.contains(gone), "{}", o.out);
+    // 本人換位置：沒給一樣變回關；同時給 --merge-behind 照樣打開。
+    set("person", "demo", repo, &["--merge-behind"]);
+    let o = set("person", "demo", alone, &["--local", "--branch", "trunk"]);
+    assert_eq!((o.code, on("demo")), (Some(0), Some(false)), "{}", o.err);
+    assert!(o.out.contains(gone), "{}", o.out);
+    let o = set(
+        "person",
+        "demo",
+        repo,
+        &[
+            "--remote",
+            "https://example.com/other.git",
+            "--merge-behind",
+        ],
+    );
+    assert_eq!((o.code, on("demo")), (Some(0), Some(true)), "{}", o.err);
+
+    let o = set(
+        "person",
+        "demo",
+        repo,
+        &["--merge-behind", "--no-merge-behind"],
+    );
+    assert_eq!(o.code, Some(2));
+    assert!(
+        o.err
+            .contains("--merge-behind 與 --no-merge-behind 只能給一個"),
+        "{}",
+        o.err
+    );
+}
