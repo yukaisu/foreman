@@ -494,6 +494,11 @@ pub(super) fn pass_one(
     only: Option<GrantWhat>,
 ) -> Result<Option<(Applied, usize)>, StoreError> {
     let row = load(tx, job)?;
+    // 拿到編輯器改、還沒交還：照勾也不過（回沒過，不回錯：不然勾也存不進去）。交還、不改了先關列才叫這裡。
+    // 拿掉 tests/code_loan.rs「停在合併時打勾還停在那關」會紅。
+    if super::loan::lent(tx, job)? {
+        return Ok(None);
+    }
     // 先看停在哪：大多數寫入不是停在關卡，不必解凍整張表。
     let state = match parse_state(&row) {
         Ok(s) => s,

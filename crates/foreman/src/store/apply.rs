@@ -76,6 +76,8 @@ pub(super) mod lead_add;
 pub(super) mod lead_waits;
 #[path = "leftovers.rs"]
 pub(super) mod leftovers;
+#[path = "loan.rs"]
+pub(super) mod loan;
 #[path = "look.rs"]
 pub(super) mod look;
 #[path = "mainline.rs"]
@@ -211,6 +213,21 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
 )]
 fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreError> {
     let mut row = load(tx, act.job)?;
+    // 拿到編輯器改、還沒交還：人送的核准、退回、重試、送回、跳過、補資料都不收，不然 AI 會被派出去、兩邊同時改。
+    // 改完成條件、留話照收。跟寫入同一筆交易；拿掉 tests/code_loan.rs「拿走期間不動」會紅。
+    if act.actor != Actor::Program
+        && matches!(
+            act.event,
+            Event::Approve { .. }
+                | Event::Reject { .. }
+                | Event::Retry { .. }
+                | Event::SendBack { .. }
+                | Event::SkipAfterMerge { .. }
+                | Event::GiveFact { .. }
+        )
+    {
+        loan::not_lent(tx, act.job)?;
+    }
     // 人看到的那一份（計畫、示意圖、PR 那一版）跟現在的不一樣：他同意的不是現在這份，什麼都不寫。
     // 跟寫入同一筆交易比，中間那一瞬間 AI 交了新版也擋得到。拿掉 tests/store_press_check.rs「版本號一樣、指紋不同」會紅。
     if let Some(check) = &act.check
@@ -318,6 +335,9 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             // 題答完只由寫答案那筆交易自己送（`answer`），一般入口一律不收：不然沒答題就能叫起 AI。
             // 拿掉這句 tests/store_questions.rs「從一般入口送答完被拒」會紅。
             Event::Answered { .. } => Err(StoreError::Refused(Refusal::NotNow)),
+            // 交還同理，只由交還那筆交易自己送（`loan.rs`）：不然沒拿走也能叫 AI 從取回那格走。
+            // 拿掉這句 tests/code_loan.rs「一般入口送交還被拒」會紅。
+            Event::HandBack { .. } => Err(StoreError::Refused(Refusal::NotNow)),
             // 問了題要帶題目、件數對得上：沒題目的話那一格停著等、卻沒有題可答，永遠卡住。
             Event::Asked { count, .. } if !asks_match(act, count) => {
                 Err(StoreError::Refused(Refusal::NotNow))
@@ -1317,7 +1337,9 @@ fn closing_own(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close
         | Event::SkipAfterMerge { .. }
         | Event::GiveFact { .. }
         | Event::AfterCancelled { .. }
-        | Event::SetCriteria { .. } => return Ok(None),
+        | Event::SetCriteria { .. }
+        // 交還只從被停掉、該走下一格、停著等你走，沒有在跑的那一次。
+        | Event::HandBack { .. } => return Ok(None),
     };
     Ok(Some(c))
 }
@@ -1422,31 +1444,9 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 grasp: None,
                 seat: Seat::Keep,
             };
-            // 〔開始〕按在各種狀態上做什麼（web/format/README.md「〔開始〕（B33）按了各狀態會怎樣」）。
-            let d = match job.status {
-                // 還要等（要等的沒做完、時間沒到、有被取消的）：只記按過開始，巡查等到了再送開始或停下。
-                Status::Pending if start_gate(tx, row.id, now)? != Gate::Go => None,
-                Status::Pending | Status::Halted { .. } => {
-                    let (table, job) = thaw(tx, row)?;
-                    let d =
-                        decide::decide(&table, &job, &Event::Start).map_err(StoreError::Refused)?;
-                    Some(walk_on(&table, d, true)?)
-                }
-                Status::Ready { .. } => {
-                    let (table, job) = thaw(tx, row)?;
-                    let d = Decision {
-                        job,
-                        notes: Vec::new(),
-                        effects: Vec::new(),
-                    };
-                    Some(walk_on(&table, d, true)?)
-                }
-                // 停著等你、等子工作：只記按過開始，狀態與從何時開始等你都不動（要等的被取消而停下的也是）。
-                Status::WaitingYou { .. } | Status::WaitingChildren { .. } => None,
-                // 在跑的一定在本週而且按過開始（資料檔擋），走不到這裡。
-                Status::Running { .. } | Status::Done | Status::Cancelled => return not_now(),
-            };
-            if let Some(d) = d {
+            // 拿到編輯器改、還沒交還：不收，不然兩邊同時改。跟寫入同一筆交易；拿掉 tests/code_loan.rs「拿走期間不動」會紅。
+            loan::not_lent(tx, row.id)?;
+            if let Some(d) = start_from(tx, now, row, &job)? {
                 change.notes.extend(d.notes);
                 change.effects = d.effects;
                 change.state = Some(d.job);
@@ -1454,6 +1454,40 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
             Ok(change)
         }
     }
+}
+
+/// 〔開始〕按在各種狀態上做什麼（web/format/README.md「〔開始〕（B33）按了各狀態會怎樣」）：`None` 是只記按過開始、狀態不動。
+/// 不改了（`loan.rs` 的 `end_drop`）放回拿走前在走的樣子也用它，兩邊走法才不會兩套。
+fn start_from(
+    tx: &Transaction,
+    now: Millis,
+    row: &Loaded,
+    job: &Job,
+) -> Result<Option<Decision>, StoreError> {
+    Ok(match job.status {
+        // 還要等（要等的沒做完、時間沒到、有被取消的）：只記按過開始，巡查等到了再送開始或停下。
+        Status::Pending if start_gate(tx, row.id, now)? != Gate::Go => None,
+        Status::Pending | Status::Halted { .. } => {
+            let (table, job) = thaw(tx, row)?;
+            let d = decide::decide(&table, &job, &Event::Start).map_err(StoreError::Refused)?;
+            Some(walk_on(&table, d, true)?)
+        }
+        Status::Ready { .. } => {
+            let (table, job) = thaw(tx, row)?;
+            let d = Decision {
+                job,
+                notes: Vec::new(),
+                effects: Vec::new(),
+            };
+            Some(walk_on(&table, d, true)?)
+        }
+        // 停著等你、等子工作：只記按過開始，狀態與從何時開始等你都不動（要等的被取消而停下的也是）。
+        Status::WaitingYou { .. } | Status::WaitingChildren { .. } => None,
+        // 在跑的一定在本週而且按過開始（資料檔擋），走不到這裡。
+        Status::Running { .. } | Status::Done | Status::Cancelled => {
+            return Err(StoreError::Refused(Refusal::NotNow));
+        }
+    })
 }
 
 /// 放棄、併進要寫的：照 `decide::cancel` 算新狀態（在跑、等子工作的多一筆叫停、那一次執行收尾成取消），
@@ -1669,6 +1703,8 @@ fn write(
             params![job, now],
         )?;
         leftovers::give_back(tx, job, c.merged_into)?;
+        // 拿到編輯器改的同一筆關掉：不然工作沒了，紀錄還寫「在編輯器手上」。拿掉 tests/code_loan.rs「上層放棄」會紅。
+        loan::job_ended(tx, now, job)?;
         if let Some(into) = c.merged_into {
             super::sorted::follow(tx, now, job, into)?;
         }
