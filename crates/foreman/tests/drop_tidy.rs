@@ -24,6 +24,7 @@ use foreman::workspace::{
     REF_TAKEN, renew_ai, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use workspace_common::{Site, assert_passed, now_ms, pr_of, sh_git, site};
 
@@ -2960,16 +2961,26 @@ fn a_job_with_only_the_ai_copy_waits_a_day_too() {
     // 同一個檔改內容（大小不變），再把修改時間設回去（`cp -p`、`touch -r` 會這樣）：狀態改變時間設不回去，認得出來。
     let s = planning("keep-ai-only-rewritten");
     let file = s.ai(1).join("plan.md");
-    let was = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let before = std::fs::metadata(&file).unwrap();
+    let was = before.modified().unwrap();
     said(tidy::run(&order(&s, 10, None), &mut |_| Ok(())).unwrap());
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    std::fs::write(&file, "另一份草\n").unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(&file)
-        .unwrap()
-        .set_modified(was)
-        .unwrap();
+    // 檔案系統的時間有粒度：重寫到狀態改變時間真的跟存之前不一樣為止（最多試 10 萬次）。
+    let changed = |m: &std::fs::Metadata| (m.ctime(), m.ctime_nsec());
+    let mut tries = 0;
+    loop {
+        std::fs::write(&file, "另一份草\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(was)
+            .unwrap();
+        tries += 1;
+        if changed(&std::fs::metadata(&file).unwrap()) != changed(&before) {
+            break;
+        }
+        assert!(tries < 100_000, "狀態改變時間一直沒變");
+    }
     let got = said(tidy::run(&to_delete(order(&s, 12, None)), &mut |_| Ok(())).unwrap());
     assert_eq!(got.state, "stuck", "改內容再設回修改時間：{got:?}");
     assert!(file.exists());
