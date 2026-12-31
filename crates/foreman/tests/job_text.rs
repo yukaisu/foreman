@@ -20,7 +20,7 @@ use foreman::store::writer::Writer;
 use foreman::store::{Actor, By, Move, MoveAct, NewJob, Opening, Read, Shelf, StoreError, WrapUp};
 use foreman_core::decide::Swap;
 use foreman_core::decide::{
-    EditorPick, Event, Note, Refusal, ResolvedIn, Skip, Status, WakeWhy, Why,
+    EditorPick, Event, Note, RecoverHow, Refusal, ResolvedIn, Skip, Status, WakeWhy, Why,
 };
 use foreman_core::place::Place;
 use foreman_core::table::{Table, parse};
@@ -46,6 +46,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Approved { .. } => "approved",
         Note::Rejected { .. } => "rejected",
         Note::Retried { .. } => "retried",
+        Note::Recovered { .. } => "recovered",
         Note::FactGiven { .. } => "fact_given",
         Note::Finished => "finished",
         Note::Cancelled => "cancelled",
@@ -232,6 +233,14 @@ fn every_history_note_reads_as_a_chinese_line() {
         (
             Note::Retried { step: 2, to: 0 },
             "第 3 格 final 再試，從第 1 格 look 重做",
+        ),
+        (
+            Note::Recovered {
+                step: 1,
+                to: 1,
+                how: RecoverHow::Again,
+            },
+            "第 2 格 extra-check 查原因的 AI 判「再跑一次多半會過」，程式自己重跑第 2 格 extra-check",
         ),
         (
             Note::FactGiven {

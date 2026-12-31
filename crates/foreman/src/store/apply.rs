@@ -1313,6 +1313,7 @@ fn closing_own(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close
         | Event::Next
         | Event::Reject { .. }
         | Event::Retry { .. }
+        | Event::Recover { .. }
         | Event::SendBack { .. }
         | Event::SkipAfterMerge { .. }
         | Event::GiveFact { .. }

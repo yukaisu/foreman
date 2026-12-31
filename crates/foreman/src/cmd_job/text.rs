@@ -19,7 +19,9 @@ use crate::store::{
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
 use foreman_core::card::type_name;
-use foreman_core::decide::{Note, STUCK_HOURS, Skip, Status, WakeWhy, Why, wake_again_after};
+use foreman_core::decide::{
+    Note, RecoverHow, STUCK_HOURS, Skip, Status, WakeWhy, Why, wake_again_after,
+};
 use foreman_core::place::Place;
 use foreman_core::start::Waited;
 use foreman_core::table::{Body, Table, Value};
@@ -469,6 +471,15 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         Note::Retried { step, to } => {
             format!("{} 再試，從{} 重做", steps.name(*step), steps.name(*to))
         }
+        Note::Recovered {
+            step,
+            to,
+            how: RecoverHow::Again,
+        } => format!(
+            "{} 查原因的 AI 判「再跑一次多半會過」，程式自己重跑{}",
+            steps.name(*step),
+            steps.name(*to)
+        ),
         Note::FactGiven { step, fact } => format!("{} 補上資料 {fact}", steps.name(*step)),
         Note::Finished => "走完了".into(),
         Note::Cancelled => "取消了".into(),

@@ -182,6 +182,8 @@ fn press(note: &Note) -> Press {
             ..
         }
         | Note::Opened
+        // 程式照查到的答案重跑：不是你按的。
+        | Note::Recovered { .. }
         | Note::Entered { .. }
         | Note::Passed { .. }
         | Note::WentBack { .. }
@@ -350,6 +352,7 @@ pub fn count(
                 Note::Skipped { .. }
                 | Note::Approved { .. }
                 | Note::Retried { .. }
+                | Note::Recovered { .. }
                 | Note::Rejected { .. }
                 | Note::FactGiven { .. }
                 | Note::WaitsChanged { .. }
