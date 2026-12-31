@@ -278,8 +278,7 @@ fn press(
         Go::Approve { run } => h
             .apply(Act {
                 words_seen,
-                // 〔方向對〕卡上畫了照標籤勾上那行字才帶；不是 true 當沒帶（`store/grant.rs` 的 `tick_by_label`）。
-                plan_pass: input["plan_pass"] == true,
+                plan_pass: input["plan_pass"] == true, // 不是 true 當沒帶（`Act::plan_pass`）
                 ..act(job, Event::Approve { run }, actor, check)
             })
             .map(ver),
