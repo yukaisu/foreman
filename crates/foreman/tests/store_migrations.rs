@@ -304,7 +304,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "065_stall_checks",
-        "fb1a9c5397210cf1995c2136568cc28ac9bb3fe221543205ccc5c1d5e3d01a60",
+        "711653cb6ada2fa3cf22ad0528f641dd30d7dec00491886b3b7558b0f0ea8e2b",
     ),
 ];
 

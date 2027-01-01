@@ -10,7 +10,7 @@ use super::{Flow, Watcher};
 use crate::store::stall::{Key, StallWrite, State};
 use crate::store::{JobId, Millis, Read, RunRow, StoreError};
 use crate::worker::service::Services;
-use crate::worker::stall::{self as looker, LOOKS_MAX, Live, rings};
+use crate::worker::stall::{LOOKS_MAX, Live, rings};
 use foreman_core::table::Body;
 use std::collections::BTreeSet;
 
@@ -33,16 +33,17 @@ impl<V: Services> Watcher<V> {
         };
         let open: BTreeSet<(JobId, u64)> = runs.iter().map(|r| (r.job, r.run)).collect();
         self.rung.retain(|k, _| open.contains(k));
-        // 先用不讀檔的判法篩：交給工人一定在開始之後，照開始時刻算都還不到就一定不響。平常一輪一次都不多讀。
-        let quiet = looker::QUIET_MIN * 60_000;
-        let maybe: Vec<&RunRow> = (runs.iter())
-            .filter(|r| r.worker.is_some())
-            .filter(|r| {
-                let since = r.last_output_at.unwrap_or(r.started_at).max(r.started_at);
-                now.saturating_sub(since.max(self.back_at)) >= quiet
+        // 先照開始時刻算一次（交給工人一定在開始之後，照它算都不響就一定不響）：平常一輪不多讀。
+        let lent: Vec<&RunRow> = runs.iter().filter(|r| r.worker.is_some()).collect();
+        let early: Vec<Live> = (lent.iter())
+            .map(|r| Live {
+                job: r.job,
+                run: r.run,
+                handed_at: r.started_at,
+                last_output_at: r.last_output_at,
             })
             .collect();
-        if maybe.is_empty() {
+        if rings(now, self.back_at, &early).is_empty() {
             return;
         }
         let handed = match self.reader.handed_times() {
@@ -53,7 +54,7 @@ impl<V: Services> Watcher<V> {
             }
         };
         let mut live = Vec::new();
-        for r in maybe {
+        for r in lent {
             // 還沒交給工人：排隊的時間不算。
             let Some(&handed_at) = handed.get(&(r.job, r.run)) else {
                 continue;

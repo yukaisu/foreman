@@ -9,7 +9,7 @@
 //!   不經巡查（`Engine`），直接叫 `Watcher::tick`。
 //!
 //! 保護不到：派看卡住的 AI、收答案（這一版還沒有）；統籌工作起來看那格（要整套統籌工作才演得出來，`ai_at_work` 只認 AI 格子）；
-//! 響的時間邊界本身（tests/stall.rs 用純函式測）。
+//! 響的時間邊界本身（tests/stall.rs 用純函式測）；「那格已經不在跑」那道（執行列還開著、工作已經換格的那一瞬間演不出來）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
@@ -344,6 +344,9 @@ fn fifteen_quiet_minutes_queue_one_row() {
 #[test]
 fn only_a_quiet_handed_ai_step_is_queued() {
     let mut r = rig("kinds");
+    // 測試環境才會叫紅隊練習的 AI（正式的控制程式讓它停在「只在測試環境叫 AI」，根本不會在跑）。
+    r.cfg.stage = true;
+    r.restart();
     let (job, run) = r.handed(AI1);
     let program = r.handed(NO_CODE1);
     let redteam = r.handed(&AI1.replace("format = 1\n", "format = 6\nredteam = true\n"));
