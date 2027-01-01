@@ -2859,6 +2859,53 @@ async function checkCheckup(browser, base, out) {
   return { bad, consoleErrors };
 }
 
+// 正在做的工作摘要「另一個 AI」那列（另一個 AI 看做事的 AI 有沒有卡住）：正在看、看完、沒看成三種，桌機與手機寬各一張。
+// 摘要那塊（#panel .pb）要找得到那列與該有的字、是一塊純文字（查的 AI 寫的 <b> 不當標籤），不能有橫向捲動；那列捲進畫面再截。
+async function checkStall(browser, base, out) {
+  const bad = [];
+  const consoleErrors = [];
+  const views = [
+    ['looking', 'normal', 418, '派它去看有沒有卡住，正在看，最晚'],
+    ['seen', 'trouble', 458, '看完：卡住了。這是它的看法。\n查到：最後一個動作是 Bash「flock'],
+    ['not_seen', 'trouble', 461, '沒看成：看超過 20 分鐘。\n看到一半寫下的：它在等 <b>git push</b> 的回應\n這次執行已經看過 1 次。'],
+  ];
+  const rowOf = () => {
+    const v = [...document.querySelectorAll('#panel .pb .kv')].find((r) => r.querySelector('.k')?.textContent === '另一個 AI')?.querySelector('.v');
+    return v ? { text: v.textContent, plain: v.children.length === 1 && v.firstElementChild.matches('.doc') && v.firstElementChild.children.length === 0 } : null;
+  };
+  for (const width of [1280, 390]) {
+    for (const [name, fx, id, want] of views) {
+      const say = (s) => bad.push(`看卡住 ${name} 寬 ${width}：${s}`);
+      const { page, consoleErrors: errs } = await openPage(browser, width, `${base}?f=${fx}`);
+      if (!(await waitReady(page)) || !(await openJob(page, id))) say('面板沒打開');
+      else {
+        await page.evaluate(async () => {
+          for (let e, n = 0; (e = document.querySelector('#sys [data-fold]')) && n < 20; n++) e.click();
+          (await import('/js/main.js')).redraw();
+        });
+        const row = await page.evaluate(rowOf);
+        if (row === null) say('摘要沒有「另一個 AI」那列');
+        else {
+          if (!row.text.includes(want)) say(`那列寫的是「${row.text}」，該有「${want}」`);
+          if (!row.plain) say('那列不是一塊純文字');
+        }
+        if (await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) say('有橫向捲動');
+        await page.evaluate(() => [...document.querySelectorAll('#panel .pb .kv .k')].find((k) => k.textContent === '另一個 AI')?.scrollIntoView({ block: 'start' }));
+        await snap(page, { path: join(out, `stall-${name}-${width}.png`) });
+      }
+      consoleErrors.push(...errs);
+      await page.close();
+    }
+  }
+  // 在做、但這次執行沒看過的（460 是程式在重試）不畫那列。
+  const { page, consoleErrors: errs } = await openPage(browser, 1280, `${base}?f=normal`);
+  if (!(await waitReady(page)) || !(await openJob(page, 460))) bad.push('看卡住：460 的面板沒打開');
+  else if (await page.evaluate(() => [...document.querySelectorAll('#panel .pb .kv .k')].some((k) => k.textContent === '另一個 AI'))) bad.push('看卡住：沒看過的 460 也畫了那列');
+  consoleErrors.push(...errs);
+  await page.close();
+  return { bad, consoleErrors };
+}
+
 // 統籌工作的〔子線計畫審過就直接做〕：框勾著、按一下就送；底下那件的「風險」與拿掉標記前那句，寫得出是哪一件勾的。
 async function checkLead(browser, base, out) {
   const bad = [];
@@ -7281,6 +7328,7 @@ export function oldFlows({ url, quick, doc, loadFx, out }) {
     { kind: 'press', name: '做到好', go: (b) => checkThrough(b, home, out) },
     { kind: 'press', name: '要你本人看', go: (b) => checkLook(b, home, out) },
     { kind: 'press', name: '另一個 AI 查到的', go: (b) => checkCheckup(b, home, out) },
+    { kind: 'press', name: '另一個 AI 看卡住', go: (b) => checkStall(b, home, out) },
     { kind: 'press', name: '統籌工作的勾', go: (b) => checkLead(b, home, out) },
     { kind: 'press', name: '統籌工作全部結束', go: (b) => checkLeadDone(b, home, out) },
     { kind: 'press', name: '原因框', go: async (b) => checkReason(b, `${home}?f=trouble`, await loadFx('trouble')) },

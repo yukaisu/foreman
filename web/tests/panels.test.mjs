@@ -30,12 +30,15 @@ const KINDS = codesIn(PANEL.find((r) => r.name === 'outputs').mean.split('`kind`
 const CRITERIA_VERDICTS = codesIn(PANEL.find((r) => r.name === 'criteria').mean.split('`verdict` 是')[1].split('，或')[0]);
 const RISKS = codesIn(PANEL.find((r) => r.name === 'risk').mean.split('`value` 是')[1].split('，')[0]);
 const DENIED_LAYERS = codesIn(PANEL.find((r) => r.name === 'denied').mean.split('`layer` 誰擋的：')[1].split('，')[0]);
+const STALL_STATES = codesIn(PANEL.find((r) => r.name === 'stall').mean.split('`stall.state` 是')[1].split('；')[0]);
+const STALL_RINGS = codesIn(PANEL.find((r) => r.name === 'stall').mean.split('`stall.ring` 是')[1].split('；')[0]);
+const STALL_LOOKS = codesIn(PANEL.find((r) => r.name === 'stall').mean.split('`stall.look` 是')[1].split('。')[0]);
 const CI_WHAT = codesIn(PANEL.find((r) => r.name === 'ci_files').mean.split('`what` 是')[1].split('，')[0]);
 const PAUSED = codesIn(PANEL.find((r) => r.name === 'paused_work').mean.split('`state` 是')[1].split('，後兩種')[0]);
 const VERDICTS = codesIn(REV_ITEM.find((r) => r.name === 'verdict').mean);
 
 test('從格式說明讀到的表不是空的', () => {
-  assert.equal(PANEL.length, 18);
+  assert.equal(PANEL.length, 19);
   assert.equal(SUMMARY.length, 15);
   assert.ok(REV_ITEM.length >= 12, `改版報告每件只讀到 ${REV_ITEM.length} 欄`);
   assert.deepEqual(KINDS, ['text', 'table', 'image', 'other']);
@@ -46,6 +49,9 @@ test('從格式說明讀到的表不是空的', () => {
   assert.deepEqual(RISKS, ['low', 'high']);
   assert.deepEqual(DENIED_LAYERS, ['list', 'claude_code']);
   assert.deepEqual(CI_WHAT, ['added', 'changed', 'deleted']);
+  assert.deepEqual(STALL_STATES, ['waiting', 'looking', 'seen', 'not_seen', 'capped']);
+  assert.deepEqual(STALL_RINGS, ['quiet', 'long', 'repeat']);
+  assert.deepEqual(STALL_LOOKS, ['stuck', 'fine', 'unsure']);
   assert.deepEqual(PAUSED, ['ready', 'stopping', 'unknown']);
 });
 
@@ -175,6 +181,14 @@ function checkPanel(p, where) {
       assert.ok(isInt(d.at) && [d.tool, d.what, d.layer].every(isStr) && [d.by, d.rule, d.why].every((v) => v === null || isStr(v)), `${where}.denied.recent 的型別`);
       assert.ok(DENIED_LAYERS.includes(d.layer), `${where} 誰擋的 ${d.layer}`);
     }
+  }
+  if (p.stall) {
+    const s = p.stall;
+    keysAre(s, ['state', 'ring', 'mark', 'look', 'found', 'advice', 'why', 'at', 'ended_at', 'due_at', 'looked', 'capped'], `${where}.stall`);
+    assert.ok(STALL_STATES.includes(s.state) && isInt(s.looked) && typeof s.capped === 'boolean', `${where}.stall`);
+    assert.ok(s.state === 'capped' || (STALL_RINGS.includes(s.ring) && isInt(s.mark) && isInt(s.at)), `${where}.stall 的原因與時間`);
+    assert.ok(s.look === null || STALL_LOOKS.includes(s.look), `${where}.stall 的判斷 ${s.look}`);
+    assert.ok([s.found, s.advice, s.why].every((v) => v === null || isStr(v)) && [s.ended_at, s.due_at].every((v) => v === null || isInt(v)), `${where}.stall 的型別`);
   }
   if (p.ci_files) {
     const c = p.ci_files;
@@ -350,6 +364,8 @@ test('面板新加的每一樣至少有一筆：逐條結果四種、檢查、�
   const denied = jobs.map((p) => p.denied).filter(Boolean);
   assert.ok(denied.some((d) => d.total > 5) && denied.some((d) => d.total > 1 && d.total <= 5), '被擋超過 5 次、5 次以內');
   assert.ok(denied.some((d) => d.recent.some((r) => r.what.includes('<img'))), '被擋的指令裡帶網頁程式');
+  const stalls = new Set(jobs.map((p) => p.stall?.state).filter(Boolean));
+  for (const st of ['looking', 'seen', 'not_seen']) assert.ok(stalls.has(st), `另一個 AI 看卡住：${st}`);
 });
 
 test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合併過的不說「只收掉這次的修改」，沒有這顆就不寫', () => {

@@ -257,6 +257,102 @@ fn panel_denied_gives_raw_values_and_keeps_the_words() {
     );
 }
 
+/// 另一個 AI 看有沒有卡住：正在做的那件給這次執行最近一次的結果；停下、按重試換了執行、只有不用看了的、沒看過的都是 null。
+/// 查的 AI 寫的字每行洗掉控制字元與改方向的字，換行照留。拿掉只在正在做時讀那道、只讀現在那次執行那道都紅。
+#[test]
+fn panel_stall_is_only_the_run_going_now() {
+    use foreman::store::stall::{Key, Ring, StallWrite, State};
+    let w = World::full("web-data-stall");
+    assert_eq!(panel(&w, w.ids["merge"])["stall"], Value::Null, "沒在做");
+    let id = w.ids["working"];
+    assert_eq!(
+        panel(&w, id)["stall"],
+        json!({
+            "state": "seen", "ring": "quiet", "mark": ago(35), "look": "fine",
+            "found": "它在一個一個讀分享頁的樣板，\n每個檔都很大，讀得慢但有在往前。", "advice": "不用動它。", "why": null,
+            "at": ago(20), "ended_at": ago(17), "due_at": null, "looked": 1, "capped": false,
+        })
+    );
+    // 停下：那次執行的結果不再掛著。
+    let run = w.run(id);
+    w.at(10);
+    let reason = "沒做完".to_string();
+    w.event(id, Event::Broken { run, reason }, Actor::Program);
+    assert_eq!(panel(&w, id)["stall"], Value::Null, "停下後還掛著");
+    // 按重試換了執行：舊的那次不算。
+    w.event(id, Event::Retry { run: w.run(id) }, Actor::Program);
+    let now_run = w.run(id);
+    assert_ne!(now_run, run);
+    assert_eq!(panel(&w, id)["stall"], Value::Null, "換了執行還掛著舊的");
+    let key = |mark| Key {
+        job: id,
+        run: now_run,
+        ring: Ring::Quiet,
+        mark,
+    };
+    let set = |key, state, found: Option<&str>, why: Option<&str>| StallWrite::Set {
+        key,
+        state,
+        look: None,
+        found: found.map(str::to_string),
+        advice: None,
+        why: why.map(str::to_string),
+        now: ago(1),
+    };
+    // 只有不用看了的：不畫。
+    assert!(
+        w.h.stall(StallWrite::Queue {
+            key: key(ago(9)),
+            now: ago(8)
+        })
+        .unwrap()
+    );
+    assert!(
+        w.h.stall(set(key(ago(9)), State::Skipped, None, None))
+            .unwrap()
+    );
+    assert_eq!(panel(&w, id)["stall"], Value::Null, "只有不用看了的也畫了");
+    // 沒看成：字帶換行、Esc、方向字元。
+    assert!(
+        w.h.stall(StallWrite::Queue {
+            key: key(ago(7)),
+            now: ago(6)
+        })
+        .unwrap()
+    );
+    assert!(
+        w.h.stall(set(key(ago(7)), State::Running, None, None))
+            .unwrap()
+    );
+    let found = Some("在等\u{1b}[2J鎖\n\n\u{202e}第二行 ");
+    assert!(
+        w.h.stall(set(
+            key(ago(7)),
+            State::GaveUp,
+            found,
+            Some("看超過 20 分鐘")
+        ))
+        .unwrap()
+    );
+    let s = panel(&w, id)["stall"].clone();
+    assert_eq!(
+        (
+            &s["state"],
+            &s["found"],
+            &s["why"],
+            &s["looked"],
+            &s["ended_at"]
+        ),
+        (
+            &json!("not_seen"),
+            &json!("在等 [2J鎖\n第二行"),
+            &json!("看超過 20 分鐘"),
+            &json!(0),
+            &json!(ago(1))
+        )
+    );
+}
+
 /// 面板的 `tests` 帶出全套沒有、改了腳本沒有、這一格的結論；停下而且有不穩的，結論是 stopped；不穩同名（挑一部分與全套兩輪都不穩）只列一次。
 /// 「上一次跳過幾個」只跟上一次全套的比：中間只挑一部分那次跳過再多也不算。
 #[test]

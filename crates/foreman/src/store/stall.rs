@@ -340,3 +340,42 @@ pub fn due_at(c: &StallCheck) -> Option<Millis> {
         State::Done | State::GaveUp | State::Skipped | State::Capped => None,
     }
 }
+
+/// 查的 AI 寫的一段字：照換行分行、每行洗掉控制字元與改方向的字（整段一起洗會黏成一行），空的那行丟掉；全空是 `None`。
+fn said(text: Option<&str>) -> Option<String> {
+    let lines: Vec<String> = (text.unwrap_or_default().lines())
+        .map(foreman_core::said::plain)
+        .filter(|l| !l.is_empty())
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// 網頁點開一件正在做的工作，摘要「另一個 AI」那列（格式說明「面板的欄位」`stall`）。`rows` 是工作現在在跑的那次執行的列。
+/// 取還沒派出去、正在看、看完、沒看成裡響得最晚的那列當「最近一次」，另給這次執行看完幾次、有沒有滿 3 次不再派；
+/// 兩樣都沒有（沒看過、只有不用看了的）回 `None`。只有滿 3 次那列時 `state` 是 `capped`，其他欄是 null。
+/// 放在這裡不放 `web/`：網頁後端只接線（`scripts/control-lines.sh` 的上限）。
+pub fn panel(rows: &[StallCheck]) -> Option<serde_json::Value> {
+    let latest = (rows.iter())
+        .filter(|c| !matches!(shown(c), None | Some(Shown::Capped)))
+        .max_by_key(|c| (c.at, c.key));
+    let capped = rows.iter().any(|c| c.state == State::Capped);
+    if latest.is_none() && !capped {
+        return None;
+    }
+    let looked = rows.iter().filter(|c| c.state == State::Done).count();
+    let state = latest.and_then(shown).unwrap_or(Shown::Capped);
+    Some(serde_json::json!({
+        "state": state.as_str(),
+        "ring": latest.map(|c| c.key.ring.as_str()),
+        "mark": latest.map(|c| c.key.mark),
+        "look": latest.and_then(|c| c.look).map(look_code),
+        "found": latest.and_then(|c| said(c.found.as_deref())),
+        "advice": latest.and_then(|c| said(c.advice.as_deref())),
+        "why": latest.and_then(|c| said(c.why.as_deref())),
+        "at": latest.map(|c| c.at),
+        "ended_at": latest.and_then(|c| c.ended_at),
+        "due_at": latest.and_then(due_at),
+        "looked": looked,
+        "capped": capped,
+    }))
+}
