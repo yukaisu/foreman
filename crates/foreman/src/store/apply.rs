@@ -2236,7 +2236,7 @@ fn write_asked(
         let options = serde_json::to_string(&q.options).map_err(json_error)?;
         let held = picks::held_why(table.as_ref().map(|(t, s)| (t, *s)), q);
         // 使用者改選過、AI 又一字不差問回同一題：一直等他，不到期照建議蓋掉他改的（`held_why` 存空的，
-        // 不加第八種原因；卡片只看 `undoable`）。拿掉 `tests/store_picks.rs`「改選過的同一題再問」會紅。
+        // 不加第八種原因；卡片只看 `undoable`）。拿掉 `tests/store_repick.rs`「改選過的同一題再問」會紅。
         let repicked: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM questions WHERE job_id = ?1 AND question = ?2 AND was IS NOT NULL)",
             params![job, q.text],
@@ -2418,12 +2418,14 @@ struct Repickable {
     options: Vec<SaidOption>,
     answer: String,
     redo: Option<String>,
+    /// AI 原本建議的 key：改選過的是 `was`，還沒改過的就是現在的答案。
+    ai: String,
 }
 
 fn repickable(tx: &Transaction, job: JobId, id: i64) -> Result<Option<Repickable>, StoreError> {
     let row = tx
         .query_row(
-            "SELECT run, question, coalesce(options, '[]'), answer, redo FROM questions \
+            "SELECT run, question, coalesce(options, '[]'), answer, redo, coalesce(was, answer) FROM questions \
              WHERE id = ?1 AND job_id = ?2 AND answer IS NOT NULL \
              AND (answered_as = 'default' OR was IS NOT NULL)",
             params![id, job],
@@ -2434,11 +2436,12 @@ fn repickable(tx: &Transaction, job: JobId, id: i64) -> Result<Option<Repickable
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, Option<String>>(4)?,
+                    r.get::<_, String>(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((run, text, options, answer, redo)) = row else {
+    let Some((run, text, options, answer, redo, ai)) = row else {
         return Ok(None);
     };
     Ok(Some(Repickable {
@@ -2447,6 +2450,7 @@ fn repickable(tx: &Transaction, job: JobId, id: i64) -> Result<Option<Repickable
         options: options_of(&options)?,
         answer,
         redo,
+        ai,
     }))
 }
 
@@ -2523,9 +2527,12 @@ fn repick(
     if key == q.answer {
         return Err(not_now());
     }
-    let was_text = (q.options.iter())
-        .find(|o| o.key == q.answer)
-        .map_or_else(|| q.answer.clone(), |o| o.text.clone());
+    let text_of = |k: &str| {
+        (q.options.iter())
+            .find(|o| o.key == k)
+            .map_or_else(|| k.to_string(), |o| o.text.clone())
+    };
+    let was_text = text_of(&q.answer);
     let (table, state) = thaw(tx, &row)?;
     let (can, _) = repick_at(tx, &row, q.run, &state, &table)?;
     let changed = tx.execute(
@@ -2553,12 +2560,23 @@ fn repick(
                 .as_deref()
                 .map(|r| format!("，照這個重做{r}"))
                 .unwrap_or_default();
+            // 歷史的 `was` 寫這次改之前的答案；給 AI 的這句比的是 AI 原本的建議（改第二次以上時兩者不同）。
+            let said = if key == q.ai {
+                format!(
+                    "使用者把「{}」這題改回你原本建議的「{}」（中間改選過「{was_text}」）{redo}。",
+                    q.text, picked.text
+                )
+            } else {
+                format!(
+                    "使用者把「{}」這題改成「{}」（原本照你的建議是「{}」）{redo}。",
+                    q.text,
+                    picked.text,
+                    text_of(&q.ai)
+                )
+            };
             let event = Event::Redo {
                 to: *to,
-                note: format!(
-                    "使用者把「{}」這題改成「{}」（原本照你的建議是「{was_text}」）{redo}。",
-                    q.text, picked.text
-                ),
+                note: said,
             };
             let sent_back = grant::sent_back(tx, &row, &event)?;
             let computed = walk(tx, &row, &event).map(|w| {

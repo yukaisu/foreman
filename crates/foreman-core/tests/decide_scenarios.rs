@@ -1238,9 +1238,19 @@ fn s_redo() {
     w.go("a");
     w.through(&["a", "b"]);
     w.go("g");
+    // 回到的那格到現在這格（1..=2）的退回次數、衝突次數重新算，現在這格的工人不見次數清掉；範圍外的照留。
+    // 不清的話，審程式那格退回次數用完後改選回去，再不過就直接停下、不再退回。
+    for k in [0, 1, 2] {
+        w.job.backs.insert(k, 1);
+        w.job.conflicts.insert(k, 1);
+        w.job.lost.insert(k, 1);
+    }
     w.ok(redo(1, "y"));
     assert!(!w.effects.iter().any(|e| matches!(e, Effect::Stop { .. })));
     assert_eq!(w.at(), "b");
+    assert_eq!(w.job.backs, BTreeMap::from([(0, 1)]));
+    assert_eq!(w.job.conflicts, BTreeMap::from([(0, 1)]));
+    assert_eq!(w.job.lost, BTreeMap::from([(0, 1), (1, 1)]));
 
     // 合併走過、停在交接那格不過：回到合併或更前面不收，回到交接自己收。
     let mut w = merged("");

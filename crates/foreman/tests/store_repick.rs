@@ -11,7 +11,7 @@
 //! 7. 接手看的「你說過的話」與合併前那段都收到「問「…」，答「…」」。
 //! 8. 派工單「AI 先替使用者選的」那段讀到的：照建議的、改選過的；問那題那次進格的不列。
 //!
-//! 保護不到：那段印成什麼字（`prompt_parts.rs`）、真的走一遍時每一格都帶（`picks_flow.rs`）；畫面（`web/tests/`）。
+//! 保護不到：那段印成什麼字（`prompt_parts.rs`）、真的走一遍時每一格都帶（`picks_flow.rs`）；畫面（這張還沒有，面板與〔改選〕按鈕另一張做，測試跟著放 `web/tests/`）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -343,6 +343,13 @@ fn repicking_goes_back_to_the_step_that_asked_and_stops_the_running_one() {
         Note::QuestionAnswered { was: Some(was), key, .. } if was == "選 b" && key == "a"
     )));
     assert_eq!(redone(&w, id), [(review, CODE), (CODE, CODE)]);
+    // 給 AI 的那句比的是 AI 原本的建議，不是上一次改選的：改回 a 就寫改回原本的建議。
+    let feedback = now(&w, id).row.job.feedback;
+    let said = (feedback.iter().find(|f| f.from == CODE))
+        .map(|f| f.reason.clone())
+        .unwrap_or_default();
+    assert!(said.contains("改回你原本建議的「選 a」"), "{said}");
+    assert!(!said.contains("原本照你的建議是「選 b」"), "{said}");
 }
 
 /// 同一次執行還有別題沒答：直接換答案，不叫停、不回頭；另一題答完那次才換編號接著做。

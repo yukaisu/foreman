@@ -373,6 +373,7 @@ fn push_picks(text: &mut String, picks: &[Picked]) {
     ));
     for p in picks {
         let how = match &p.was {
+            Some(was) if *was == p.picked => "使用者改選過，最後選回你原本的建議".to_string(),
             Some(was) => format!("使用者改選的，原本是「{was}」"),
             None => "照建議，使用者還沒改".to_string(),
         };

@@ -910,6 +910,12 @@ fn picks_are_printed_after_the_answers() {
             picked: "放第二個".to_string(),
             was: None,
         },
+        // 改選過又改回 AI 原本的建議：`was` 跟現在的一樣，不寫成「原本是」自己。
+        Picked {
+            text: "要不要附封面".to_string(),
+            picked: "要".to_string(),
+            was: Some("要".to_string()),
+        },
     ];
     let text = prompt_text(&o);
     has(
@@ -918,6 +924,7 @@ fn picks_are_printed_after_the_answers() {
             "## AI 先替使用者選的\n",
             "- 「暢銷」照哪一個榜算？ → 全通路週榜（使用者改選的，原本是「這家門市近 30 天賣最多的」）\n",
             "- 排序放第幾個 → 放第二個（照建議，使用者還沒改）\n",
+            "- 要不要附封面 → 要（使用者改選過，最後選回你原本的建議）\n",
             "使用者改選過的照他選的做，不要再問同一題",
         ],
     );
