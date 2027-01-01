@@ -169,6 +169,13 @@ fn press(at: SocketAddr, key: Option<&str>) -> Value {
     post(at, "/api/press", key, &body).json()
 }
 
+/// 頁頂〔記下〕（B01，`job` 是 null）：跟工作的按鈕過同一道門。
+fn note(at: SocketAddr, key: Option<&str>) -> Value {
+    let body = json!({"format": 4, "button": "B01", "action": "note_add", "job": null,
+        "version": null, "check": null, "input": {"text": "配對前後各記一句"}});
+    post(at, "/api/press", key, &body).json()
+}
+
 /// 一定跟 `code` 不一樣的 8 位數。
 fn wrong(code: &str) -> String {
     format!("{:08}", (code.parse::<u32>().unwrap() + 1) % 100_000_000)
@@ -183,6 +190,7 @@ fn a_code_pairs_one_browser_and_the_key_lives_until_buttons_are_turned_off() {
     // 還沒開按鈕：配不了、按不動。
     assert_eq!(pair(at, "12345678")["error"], "buttons_off");
     assert_eq!(press(at, None)["error"], "not_paired");
+    assert_eq!(note(at, None)["error"], "not_paired");
 
     let (code, said) = s.web("pair", &[]);
     assert_eq!(code, 0, "{said}");
@@ -213,6 +221,12 @@ fn a_code_pairs_one_browser_and_the_key_lives_until_buttons_are_turned_off() {
     );
     // 過了門交給按鈕處理那一層：這份資料檔沒有工作 1。
     assert_eq!(passed["raw"], "工作 1 不存在");
+    assert_eq!(
+        note(at, None)["error"],
+        "not_paired",
+        "開了按鈕、沒配對的照樣不收"
+    );
+    assert_eq!(note(at, Some(&first))["ok"], true);
     let long = first.repeat(50);
     for bad in [None, Some("x"), Some(long.as_str()), Some(&first[1..])] {
         assert_eq!(press(at, bad)["error"], "not_paired", "{bad:?}");
@@ -261,6 +275,7 @@ fn a_code_pairs_one_browser_and_the_key_lives_until_buttons_are_turned_off() {
     assert!(said.contains("配過的 2 個瀏覽器一起失效"), "{said}");
     for key in [&first, &second] {
         assert_eq!(press(at, Some(key))["error"], "not_paired");
+        assert_eq!(note(at, Some(key))["error"], "not_paired");
         assert_eq!(home(at, Some(key))["paired"], false);
     }
     assert_eq!(home(at, None)["buttons_open"], false);

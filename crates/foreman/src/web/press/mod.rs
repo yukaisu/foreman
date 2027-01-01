@@ -139,6 +139,12 @@ fn label(all: &Value) -> String {
                 .as_str()
                 .map_or(n(&which["item"]), str::to_string);
             format!("{} {} 每日整理 {on}", o.button, o.action)
+        } else if o.action.starts_with("note_") {
+            let which = &all["input"];
+            let on = which["note"]
+                .as_i64()
+                .map_or_else(|| "一句".to_string(), |n| n.to_string());
+            format!("{} {} 記下的事 {on}", o.button, o.action)
         } else if o.action == "job_new" {
             format!(
                 "{} {}「{}」",
