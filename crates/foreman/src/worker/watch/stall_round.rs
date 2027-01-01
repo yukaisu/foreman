@@ -138,36 +138,14 @@ impl<V: Services> Watcher<V> {
             .and_then(|rows| rows.into_iter().find(|c| c.key == key))
             .is_some_and(|c| c.state == State::Capped);
         if capped {
-            self.stall_note(
-                now,
-                &key,
-                State::Capped,
-                &format!("這次執行已經看完 {LOOKS_MAX} 次"),
-                None,
-            );
+            self.current.checked.push(format!(
+                "看有沒有卡住：工作 {} 第 {} 次執行（{}）→ 滿 3 次不派：這次執行已經看完 {LOOKS_MAX} 次",
+                key.job,
+                key.run,
+                key.ring.words()
+            ));
         }
         Ok(())
-    }
-
-    /// 巡查紀錄那行：工作、執行、訊號、結果、判斷或原因、花多久。
-    fn stall_note(
-        &mut self,
-        now: Millis,
-        k: &Key,
-        state: State,
-        said: &str,
-        started: Option<Millis>,
-    ) {
-        let took = started.map_or_else(String::new, |s| {
-            format!("，看了 {} 秒", now.saturating_sub(s) / 1_000)
-        });
-        self.current.checked.push(format!(
-            "看有沒有卡住：工作 {} 第 {} 次執行（{}）→ {}：{said}{took}",
-            k.job,
-            k.run,
-            k.ring.words(),
-            ended_word(state)
-        ));
     }
 
     /// 寫那一列。寫入那支停了回 `Closed`（這一輪停）；其他錯記一筆、回沒寫到（下一輪照資料檔的再來一次）。
@@ -183,16 +161,5 @@ impl<V: Services> Watcher<V> {
                 Ok(false)
             }
         }
-    }
-}
-
-/// 巡查紀錄那行寫的結局。
-fn ended_word(state: State) -> &'static str {
-    match state {
-        State::Done => "看完",
-        State::GaveUp => "沒看成",
-        State::Skipped => "不用看了",
-        State::Capped => "滿 3 次不派",
-        State::Todo | State::Running => "還在看",
     }
 }
