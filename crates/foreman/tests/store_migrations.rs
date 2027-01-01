@@ -29,6 +29,7 @@ use foreman::store::helpers::{HelperEnd, HelperNote};
 use foreman::store::read::Reader;
 use foreman::store::said::{CheckSaid, Gave, Image, Said, SaidOption, SaidQuestion};
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
+use foreman::store::snap::RESULTS_BACK;
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, MarkAct, Move, NewChild,
@@ -1222,6 +1223,26 @@ fn every_old_leftover_gets_its_own_block() {
     let same = "SELECT count(*) FROM leftovers l JOIN jobs j ON j.id = l.job_id JOIN blocks b ON b.id = l.block_id \
          WHERE b.id = l.id AND b.project = j.project AND b.name = l.what AND b.why IS NULL AND b.alone = 0";
     assert_eq!(count(same), all);
+}
+
+/// 第 68 版：〔收尾〕結果的起點由寫入的執行緒第一次開檔時寫「開檔當下 − 3 天」，之後再開（時鐘往後走了）不動它；
+/// 不然每次重開，三天前交接、還沒按〔看完了〕的結果就會掉出〔收尾〕。
+#[test]
+fn results_start_is_written_once_when_the_writer_first_opens() {
+    let db = temp_dir("mig-results-start").join("foreman.db");
+    load_sample_then_upgrade(&db, 67, MIGRATIONS);
+    let start = || -> Vec<(i64, i64)> {
+        let conn = Connection::open(&db).unwrap();
+        let mut stmt = conn.prepare("SELECT id, at FROM results_start").unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(start(), [], "只升版、寫入的還沒開過，不該有起點");
+    drop(Writer::open(&db, clock()).unwrap());
+    assert_eq!(start(), [(1, NOW - RESULTS_BACK)]);
+    let later = NOW + 10 * 86_400_000;
+    drop(Writer::open(&db, Box::new(move || later)).unwrap());
+    assert_eq!(start(), [(1, NOW - RESULTS_BACK)], "再開一次不該改起點");
 }
 
 /// 第 30 版重建授權那張表：升級前勾的每一格原樣搬過去。

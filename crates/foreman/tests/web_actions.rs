@@ -306,16 +306,36 @@ fn panels(name: &str) -> Value {
         .map_or(Value::Null, |t| serde_json::from_str(&t).unwrap())
 }
 
-/// 列在整包某一欄、用 `check` 裡的編號認那一則的：（按鈕、動作名、整包的哪一欄、`check` 裡的欄名）。
+/// 列在整包某一欄、用 `check` 裡的編號認那一則的：（按鈕、動作名、整包的哪一欄、`check` 裡的欄名、那一則的編號在哪）。
 /// 系統通知那種回報沒有所屬工作，是頁面層送出；有所屬工作的回報與考題送出帶那件，
 /// 那件身上沒有這顆時（例如已經做完的工作附的考題）也到這裡找。
-const CHECK_ITEMS: &[(&str, &str, &str, &str)] = &[
-    ("B27", "notice_seen", "reports", "report"),
-    ("B27", "report_seen", "reports", "report"),
-    ("B28", "quiz_", "quizzes", "quiz"),
-    ("B81", "leftover_take_back", "wrap_up/dropped", "leftover"),
-    ("B97", "leftover_done", "wrap_up/blocks/*/items", "leftover"),
-    ("B98", "leftover_drop", "wrap_up/blocks/*/items", "leftover"),
+/// 做完的結果（`wrap_up.done`）沒有自己的編號，認的是那件工作的 `job.id`。
+const CHECK_ITEMS: &[(&str, &str, &str, &str, &str)] = &[
+    ("B27", "notice_seen", "reports", "report", "/id"),
+    ("B27", "report_seen", "reports", "report", "/id"),
+    ("B28", "quiz_", "quizzes", "quiz", "/id"),
+    (
+        "B81",
+        "leftover_take_back",
+        "wrap_up/dropped",
+        "leftover",
+        "/id",
+    ),
+    (
+        "B97",
+        "leftover_done",
+        "wrap_up/blocks/*/items",
+        "leftover",
+        "/id",
+    ),
+    (
+        "B98",
+        "leftover_drop",
+        "wrap_up/blocks/*/items",
+        "leftover",
+        "/id",
+    ),
+    ("B99", "result_seen", "wrap_up/done", "job", "/job/id"),
 ];
 
 /// 照 `check` 裡的編號到整包那一欄找那一則；不是 `CHECK_ITEMS` 的動作回 `Ok(None)`。
@@ -326,9 +346,9 @@ fn check_item<'a>(
     action: &str,
     check: &Value,
 ) -> Result<Option<&'a Value>, String> {
-    let Some((_, _, list, key)) = CHECK_ITEMS
+    let Some((_, _, list, key, id_at)) = CHECK_ITEMS
         .iter()
-        .find(|(b, p, _, _)| *b == button && action.starts_with(p))
+        .find(|(b, p, _, _, _)| *b == button && action.starts_with(p))
     else {
         return Ok(None);
     };
@@ -343,7 +363,7 @@ fn check_item<'a>(
             .map_or_else(Vec::new, |a| a.iter().collect()),
     });
     rows.into_iter()
-        .find(|item| item["id"] == *id)
+        .find(|item| item.pointer(id_at) == Some(id))
         .map(Some)
         .ok_or_else(|| format!("{action} 的 check.{key} 是 {id}，整包的 {list} 裡找不到那一則"))
 }

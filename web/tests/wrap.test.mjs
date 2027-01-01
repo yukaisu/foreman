@@ -2,7 +2,7 @@
 // 假的部分：工作與剩事是這裡手造的最小幾件。守不到：畫上畫面的樣子與真的按下去（web-check 守）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { backText, buttonsOf, closedText, doneLine, idleLine, sentence, wrapGroupsOf, wrapOf, youLine } from '../js/wrap.js';
+import { backText, buttonsOf, closedText, doneLine, idleLine, resultWhen, sentence, wrapGroupsOf, wrapOf, youLine } from '../js/wrap.js';
 import { fromLeftover } from '../js/board.js';
 
 const TZ = 'Asia/Taipei';
@@ -88,6 +88,16 @@ test('剛做完：剩幾件寫在上面哪一塊；都不用你就說不用你�
   const w = wrapOf(snap(jobs, [block(5, [left(from(1)), left({ you: false, ...from(1) }), left({ you: false, ...from(2) })])], { done }));
   assert.equal(doneLine({ ...w.done[0], left: 1 }), '能搜尋了。剩 1 件，在上面「塊 5」');
   assert.deepEqual(w.done.map(doneLine), ['能搜尋了。剩 2 件，要你的在上面「塊 5」', '剩 1 件現在不用你', '做好了']);
+});
+
+test('做完的結果：誰合的照後端給的寫，〔看完了〕原樣帶著；看不懂的合法當沒有合併那步', () => {
+  const seen = (id) => ({ B99: { can: true, check: { job: id } } });
+  const at0 = Date.UTC(2026, 11, 30, 4);
+  const done = [['you', 1], ['auto', 2], [null, 3], ['robot', 4]].map(([merged, id]) => ({ job: { id, title: `工作 ${id}` }, at: at0, merged, left: 0, blocks: [], buttons: id === 4 ? null : seen(id) }));
+  const w = wrapOf(snap([], [], { done }));
+  assert.deepEqual(w.done.map((d) => resultWhen(d, TZ)), ['你 12/30 合併的。', '12/30 自動合併的。', '12/30 做完。', '12/30 做完。']);
+  assert.deepEqual(w.done.map((d) => d.buttons?.B99?.check.job ?? null), [1, 2, 3, null], '沒給按鈕的那件不畫〔看完了〕');
+  assert.equal(resultWhen({ at: null, merged: 'you' }, TZ), '做完了。', '沒有時間就不寫日子');
 });
 
 test('複製的那句：帶塊號與兩個位置，路徑有空白、單引號也跑得動；資料檔在平常那裡不寫，後端沒給就用 foreman', () => {

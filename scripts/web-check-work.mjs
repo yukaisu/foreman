@@ -1500,7 +1500,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok((await w.page.locator('.drawer[data-job]').count()) === 1, '點名字該打開那件的說明');
     await w.page.keyboard.press('Escape');
     await w.page.click('[data-k="entry:wrap"]');
-    await w.page.waitForTimeout(400);
+    await w.page.locator('.drawer [data-item="7"][data-button="B98"]').waitFor();
     // 〔不用做〕：送出那件的件號，成功後那列不見、收尾最上面寫結果；那塊空了，它的結果改照專案放。
     w.box.edit = (s) => { for (const b of s.wrap_up.blocks) b.items = b.items.filter((x) => x.id !== 7); s.wrap_up.blocks = s.wrap_up.blocks.filter((b) => b.items.length); };
     const drop = await w.press('.drawer [data-item="7"][data-button="B98"]');
@@ -1510,9 +1510,14 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok((await w.page.locator('.drawer [data-block="4"] [data-done="602"]').count()) === 1, '那塊空了，它的結果該改掛到剩事所在的下一塊');
     await w.page.evaluate(() => { document.querySelector('.drawer .cards').scrollTop = 0; });
     await look(w.page, '收尾按完');
+    // 〔看完了〕：送那件工作的編號，成功後那件結果不再列、最上面寫看完了。
+    w.box.edit = (s) => { s.wrap_up.done = s.wrap_up.done.filter((d) => d.job.id !== 601); };
+    const looked = await w.press('.drawer [data-done="601"] [data-button="B99"]');
+    ok(looked?.action === 'result_seen' && looked.check.job === 601 && looked.job === null, `看完了送的不對：${JSON.stringify(looked)}`);
+    await changed(w.page, w.box);
+    ok((await w.page.locator('.drawer [data-done="601"]').count()) === 0 && (await w.text('.drawer .took')).endsWith('看完了，收掉'), `按完那件結果該不見、最上面寫看完了，現在寫「${await w.text('.drawer .took')}」`);
     await w.page.click('[data-k="bar:big"]');
-    await w.page.waitForTimeout(300);
-    ok((await w.page.locator('.drawer.wide').count()) === 1, '〔展開〕該變整頁');
+    ok(await w.page.locator('.drawer.wide').waitFor({ timeout: 5000 }).then(() => true, () => false), '〔展開〕該變整頁');
     await look(w.page, '收尾展開');
     await w.page.click('[data-k="bar:big"]');
     await w.page.click('[data-k="bar:close"]');
