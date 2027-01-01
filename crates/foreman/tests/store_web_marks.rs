@@ -453,6 +453,34 @@ fn priority_is_kept_in_the_file_and_never_bumps_the_version() {
     );
 }
 
+/// 做完的不收：寫入層直接送也擋（拿掉 `may_prioritize` 看狀態那半會紅）。
+#[test]
+fn priority_refuses_done_jobs() {
+    let t = open("marks-priority-done");
+    let one = "format = 4\nname = \"one\"\ntitle = \"一格\"\n\n[[step]]\nid = \"code\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n";
+    let new = foreman::store::NewJob {
+        snapshot: snapshot_of(one, "做一件事"),
+        given: Default::default(),
+        ..started_walk_job("做完的", false)
+    };
+    let id = t.h.open_job(new).unwrap();
+    send(&t.h, id, passed(1, None), Actor::Program).unwrap();
+    let done = matches!(
+        foreman::store::read::Reader::open(&t.db).unwrap().job(id).unwrap().unwrap(),
+        foreman::store::Read::Ok(ref r) if r.row.job.status == foreman_core::decide::Status::Done
+    );
+    assert!(done, "測試要的是一件做完的工作");
+    let got = t.h.mark(MarkAct::Priority {
+        job: id,
+        on: true,
+        now: NOW,
+    });
+    assert!(
+        matches!(got, Err(StoreError::Refused(Refusal::Finished))),
+        "{got:?}"
+    );
+}
+
 /// 放棄的不收；放棄前標了、重新開啟接回的那件不帶回來。
 #[test]
 fn priority_refuses_finished_jobs_and_is_cleared_on_reopen() {

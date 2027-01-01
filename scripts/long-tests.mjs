@@ -409,7 +409,7 @@ const READS_ANYWAY = {
   'guard_shell 網頁': JUDGED,
   'outbound_real_gitleaks 網頁': 'curl 是拿來掃的假內容，沒有真的跑',
   'redteam_table web': '只拿 redteam.mjs 的原文比名單，沒有跑它',
-  'stage_script_readme web': '只拿 web-check.mjs 的原文比那幾個詞，沒有跑它',
+  'stage_script_readme web': '只拿 web-check.mjs 的原文比那幾個詞與預設鎖檔路徑，沒有跑它',
   'workspace_git README.md': '問的是這支自己開的暫存 repo，不是這個 repo 的 README',
   'test_parallel_script .': '$CARGO_MANIFEST_DIR 是假測試檔印出來比對的，不拿它找檔',
   'service_install 網頁': '起控制程式只問 /api/ 底下的資料，不要網頁檔',

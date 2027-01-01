@@ -178,6 +178,7 @@ fn rig_on(name: &str, rule: Option<Rule>) -> Rig {
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
     };
     h.set_project(project, By::Program).unwrap();
     let mut r = Rig {
@@ -835,8 +836,10 @@ fn unmarking_goes_back_to_number_order() {
     r.pass(2 * SEC);
     assert!(r.raw(low).ends_with("；前面還有 1 件"), "{}", r.raw(low));
     r.mark(high, false);
-    r.pass(2 * SEC);
+    // 取消那一輪：high 看到 low 排在前面，不算自己上一輪留的那列（算進去會寫 2 件）。
+    r.after(SEC);
     assert!(r.raw(high).ends_with("；前面還有 1 件"), "{}", r.raw(high));
+    r.after(SEC);
     assert!(r.raw(low).ends_with("放一件"), "{}", r.raw(low));
     r.pass(CROWDED_GAP);
     assert_eq!(r.ups(&[low, high]), [low]);

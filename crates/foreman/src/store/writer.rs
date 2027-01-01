@@ -3229,6 +3229,8 @@ fn move_outputs(
 /// 拿掉 tests/project_check.rs「改了登記就要重查」會紅。
 /// 一定要本人按合併的檔會變少（`only_you::lost`）、又不是本人下的（`person`）就不收、什麼都不寫。查跟寫在同一筆交易：
 /// 分開的話，中間別人剛加的那幾項會被默默蓋掉。拿掉 tests/cli_project.rs 與 tests/inbox_who.rs 會紅。
+/// 落後主分支照合（`merge_behind`）同一套：原本關、這次要開，又不是本人 → 不收。換了 repo 又不是本人就寫成關，
+/// 不然 AI 把專案指到別的 repo，開關會跟著帶過去；本人換位置同時打開照收。拿掉 tests/cli_project.rs 會紅。
 fn set_project(
     conn: &mut Connection,
     now: Millis,
@@ -3240,7 +3242,16 @@ fn set_project(
         crate::cmd_stage::practice_only(p).map_err(StoreError::Inbox)?;
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let lost = only_you::lost(&super::read::projects_in(&tx)?, p);
+    let all = super::read::projects_in(&tx)?;
+    // 打開落後主分支照合是放寬合併的把關（不併主分支就合）：原本關、或還沒登記，這次要打開，只收本人。
+    let was_behind = all.iter().any(|o| o.name == p.name && o.merge_behind);
+    if !person && p.merge_behind && !was_behind {
+        return Err(StoreError::Inbox(format!(
+            "{}打開之後主分支往前走也不重等檢查，只收使用者本人在自己的終端機下（--merge-behind）。",
+            crate::who::REFUSED
+        )));
+    }
+    let lost = only_you::lost(&all, p);
     if !person && !lost.is_empty() {
         return Err(StoreError::Inbox(format!(
             "{}這樣登記之後，改到 {} 就不會等使用者按〔合併〕了。清單改短、換到別的 repo（只用本機的專案換資料夾、接上遠端也算）只收使用者本人：請他在自己的終端機下這個指令。",
@@ -3254,13 +3265,14 @@ fn set_project(
          AND checks IS excluded.checks AND pick IS excluded.pick";
     tx.execute(
         &format!(
-            "INSERT INTO projects (name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title, keep_running, only_you, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+            "INSERT INTO projects (name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title, keep_running, only_you, merge_behind, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
              ON CONFLICT(name) DO UPDATE SET \
                check_state = CASE WHEN {SAME} THEN check_state END, \
                check_found = CASE WHEN {SAME} THEN check_found END, \
                check_at = CASE WHEN {SAME} THEN check_at END, \
                auto_start = CASE WHEN {SAME_REPO} THEN auto_start ELSE 0 END, \
+               merge_behind = CASE WHEN {SAME_REPO} OR ?14 THEN excluded.merge_behind ELSE 0 END, \
                path = excluded.path, remote = excluded.remote, branch = excluded.branch, \
                checks = excluded.checks, pick = excluded.pick, ui_paths = excluded.ui_paths, \
                lessons = excluded.lessons, pr_title = excluded.pr_title, \
@@ -3278,7 +3290,9 @@ fn set_project(
             p.pr_title,
             list_text(&p.keep_running)?,
             list_text(&p.only_you)?,
-            now
+            p.merge_behind,
+            now,
+            person
         ],
     )?;
     tx.commit()?;
