@@ -33,6 +33,7 @@ use super::checkup::{self, CheckupWrite};
 use super::codes::Numbering;
 use super::schema;
 use super::sorted::{self, SortDone, SortWrite};
+use super::stall::{self, StallWrite};
 use super::talks::{self, TalkWrite};
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
@@ -242,6 +243,8 @@ enum Request {
     ),
     /// 查停下原因那一列查到哪（`CheckupWrite`）。不動工作、不加版本號。回有沒有改到。
     Checkup(Box<CheckupWrite>, SyncSender<Result<bool, StoreError>>),
+    /// 看 AI 有沒有卡住那一列（`StallWrite`）。不動工作、不加版本號。回有沒有真的多一列或換狀態。
+    Stall(Box<StallWrite>, SyncSender<Result<bool, StoreError>>),
     Loan(Box<LoanWrite>, SyncSender<Result<LoanDone, StoreError>>),
     Shutdown,
 }
@@ -697,6 +700,11 @@ impl Handle {
     /// 查停下原因那一列查到哪（巡查的工人層寫）。只改還沒查完的，回有沒有改到。
     pub fn checkup(&self, w: CheckupWrite) -> Result<bool, StoreError> {
         self.ask(|reply| Request::Checkup(Box::new(w), reply))
+    }
+
+    /// 看 AI 有沒有卡住那一列：排進去或改看到哪（巡查的工人層寫）。回有沒有真的多一列或換狀態。
+    pub fn stall(&self, w: StallWrite) -> Result<bool, StoreError> {
+        self.ask(|reply| Request::Stall(Box::new(w), reply))
     }
 
     /// 拿到編輯器改、交還、開始還原、不改了（`store/loan.rs`）。不收回 `LoanDone::Refused`（帶 `LoanRefusal`），什麼都沒寫。
@@ -1196,6 +1204,13 @@ fn serve(
                     Vec::from_iter(changed.then_some(Changed::Page))
                 });
             }
+            // 同上：只在真的多一列或換狀態時發。同一段安靜每秒都會再響，拿掉 tests/stall_flow.rs `a_quiet_stretch_is_written_once` 紅。
+            Request::Stall(w, reply) => {
+                let result = stall::write(&mut conn, &w);
+                out.answer(&mut conn, reply, result, |changed| {
+                    Vec::from_iter(changed.then_some(Changed::Page))
+                });
+            }
             Request::SetProject(p, reply) => {
                 let (p, _, person) = *p;
                 // 不動工作、不發通知：首頁的內容裡沒有專案登記。
@@ -1615,6 +1630,7 @@ impl Request {
             | Request::Alert(..)
             | Request::Tidy(..)
             | Request::Checkup(..)
+            | Request::Stall(..)
             | Request::Ledger(..)
             | Request::LedgerMany(..)
             | Request::NumberJobs(..)
@@ -1682,7 +1698,8 @@ impl Request {
             | Request::Question(..)
             | Request::NumberJobs(..)
             | Request::Tidy(..)
-            | Request::Checkup(..) => true,
+            | Request::Checkup(..)
+            | Request::Stall(..) => true,
             Request::Subscribe(..)
             | Request::Flush(..)
             | Request::FlushSoon

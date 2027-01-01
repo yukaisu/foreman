@@ -388,6 +388,8 @@ mod stage_script;
 mod stage_script_readme;
 #[path = "../stall.rs"]
 mod stall;
+#[path = "../stall_flow.rs"]
+mod stall_flow;
 #[path = "../stats.rs"]
 mod stats;
 #[path = "../store_agreed.rs"]

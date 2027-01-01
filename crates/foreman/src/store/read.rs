@@ -11,6 +11,7 @@ use super::probe::{PROBE_TABLE, ProjectCheck};
 use super::said::{LineRow, TextRow};
 use super::schema;
 use super::snap::Snap;
+use super::stall;
 use super::wake;
 use super::{
     AiNow, EffectRow, HistoryRow, ITEM_OUTCOMES, ItemRow, JobId, JobRow, Mark, Millis, OutputFile,
@@ -1141,6 +1142,16 @@ impl Reader {
     /// 還沒查完的查原因那幾列（`todo`、`running`），照停下的先後（巡查的工人層每輪走一次）。
     pub fn open_checkups(&self) -> Result<Vec<checkup::Checkup>, StoreError> {
         checkup::open(&self.conn)
+    }
+
+    /// 一次執行所有「看有沒有卡住」的列，照響的先後（巡查第一次碰到這次執行時讀回排過哪些、印出來、測試看）。
+    pub fn stall_checks(&self, job: JobId, run: u64) -> Result<Vec<stall::StallCheck>, StoreError> {
+        stall::of_run(&self.conn, job, run)
+    }
+
+    /// 兩種查的 AI（查停下原因、看有沒有卡住）現在記著在看的合計幾支（起查的工人前判空位）。
+    pub fn running_lookers(&self) -> Result<usize, StoreError> {
+        stall::running_lookers(&self.conn)
     }
 
     /// 這件工作現在開著〔做到好〕沒。
