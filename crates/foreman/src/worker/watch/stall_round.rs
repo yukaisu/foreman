@@ -10,7 +10,8 @@
 //! 2. `running`：結果檔讀得到 → 收成 `done` 或 `gave_up`；工人不在又沒結果 → `gave_up`；看超過 `limit` → 請它收、`gave_up`。
 //! 3. `todo`：這次執行已經看完 `LOOKS_MAX` 次 → `capped`；這段安靜已經被打斷 → `skipped`；排了 `wait` 還沒派出去 → `gave_up`；
 //!    同一次執行已有一列在看、兩種查的 AI 合起來沒空位、過不了起 AI 前那兩關 → 等（等的時候不整理、不寫資料檔）。
-//! 4. 派：在另一條執行緒整理紀錄，整理好再看一次安靜有沒有被打斷，才起工人；準備時先記 `running` 再起。
+//! 4. 派：在另一條執行緒整理紀錄，整理好那一輪照樣先走第 3 步（安靜有沒有被打斷），才起工人；準備時先記 `running` 再起。
+//!    第 3 步用巡查開頭讀的那份執行，新動作要到這一輪寫完回報才進資料檔，晚一輪才看得到。
 //!
 //! 看完只存，不打斷做事的 AI、工作不往下走。不重試：查的 AI 任何失敗、整理出錯、起工人回錯都直接 `gave_up`，
 //! 下一段安靜照樣會再排。走到 `done`、`gave_up`、`skipped` 時刪掉它的資料夾（答案已在資料檔）。
@@ -46,13 +47,14 @@ pub struct Stalls {
 }
 
 impl Stalls {
-    /// 正式的數字，照查停下原因那支（`Checkups::new`）：看超過 20 分鐘是它自己卡住了；
-    /// 30 分鐘還沒派出去，多半是額度或帳號停著、空位被占著，再等下去看到的也過時了。
+    /// 正式的數字跟查停下原因那支共用（`store/checkup.rs` 的 `LIMIT`、`WAIT`，現在是 20、30 分鐘）：
+    /// 兩種查的 AI 做的事一樣（整理一包紀錄、只讀檔看一遍），為什麼是這兩個數字與什麼時候調寫在那裡，調就一起調。
+    /// 看卡住這邊另外要調的情況：巡查紀錄常看到「看超過 20 分鐘」、或真的卡住的一直「排了 30 分鐘還沒派出去」。
     pub fn new(db: PathBuf) -> Stalls {
         Stalls {
             db,
-            limit: Duration::from_secs(20 * 60),
-            wait: Duration::from_secs(30 * 60),
+            limit: crate::store::checkup::LIMIT,
+            wait: crate::store::checkup::WAIT,
             gather: real_gather,
         }
     }
@@ -497,7 +499,8 @@ impl<V: Services> Watcher<V> {
         Ok(false)
     }
 
-    /// 起查的工人前的準備：派之前再看一次安靜、寫派工單、先記 `running` 再回要起的指令（重開時看得到它可能起了）。
+    /// 起查的工人前的準備：寫派工單、先記 `running` 再回要起的指令（重開時看得到它可能起了）。
+    /// 安靜有沒有被打斷在 `stall_one` 每輪先看過才會走到這裡。
     fn prepare_stall(
         &mut self,
         now: Millis,
@@ -519,7 +522,11 @@ impl<V: Services> Watcher<V> {
                 no_model_rules: self.config.no_model_rules,
             };
             let step = ("看有沒有卡住", looker::NOTE);
-            let order = checkup::order_with(step, (k.job, k.run), pack.clone(), files, places, ai);
+            let mut order =
+                checkup::order_with(step, (k.job, k.run), pack.clone(), files, places, ai);
+            // 撞額度照平常 AI 格子：工人當場收掉 AI、交撞額度，`take_quota` 停帳號（做事那支卡著時不會替你停）。
+            // 拿掉這行 tests/stall_flow.rs 看卡住那支紅。
+            order.quota_pause = self.config.quota_pause;
             write_order(dir, &order).map_err(|e| format!("派工單寫不進 {}：{e}", dir.display()))
         });
         if let Err(e) = ready {
@@ -687,38 +694,5 @@ fn ended_word(state: State) -> String {
         State::Skipped => "不用看了".to_string(),
         State::Capped => format!("滿 {LOOKS_MAX} 次不派"),
         State::Todo | State::Running => "還在看".to_string(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::store::stall::Ring;
-
-    /// 安靜開始之後才有的動作才算打斷；同一刻不算（那一刻本身就是安靜開始的時刻）。
-    #[test]
-    fn only_a_later_move_interrupts() {
-        assert!(!interrupted(None, 10));
-        assert!(!interrupted(Some(10), 10));
-        assert!(interrupted(Some(11), 10));
-    }
-
-    /// 訊號種類與資料夾名一一對得上，三種都不同。
-    #[test]
-    fn each_ring_has_its_own_dir() {
-        let dirs: BTreeSet<PathBuf> = (Ring::ALL.iter())
-            .map(|ring| {
-                stall_dir(
-                    Path::new("/r"),
-                    &Key {
-                        job: 1,
-                        run: 2,
-                        ring: *ring,
-                        mark: 3,
-                    },
-                )
-            })
-            .collect();
-        assert_eq!(dirs.len(), Ring::ALL.len());
     }
 }

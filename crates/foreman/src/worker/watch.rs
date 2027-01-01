@@ -1015,8 +1015,9 @@ impl<V: Services> Watcher<V> {
     /// 這件工作還有別的單位活著（`job_prefix` 開頭、不是 `unit` 本身）就回 `Busy`，不叫 `prepare`。
     /// 兩種查的 AI 合起來的空位不在這裡判：它們整理紀錄前就判（`lookers_full`），記在看是在起工人那一刻，
     /// 同一輪後面那支數得到前面那支，這裡再判一次永遠輪不到。
-    /// `Beside` 跟做事的 AI 同時在，不算那件工作的工人：不看 `job_prefix`、不讀也不寫 `unsure`
-    /// （清掉的話，做事那支「上次起的時候回錯」的紀錄會被抹掉，同一件可能同時起兩支；tests/stall_flow.rs 守）。
+    /// `Beside` 跟做事的 AI 同時在，不算那件工作的工人：不看 `job_prefix`、不讀也不寫 `unsure`。
+    /// 寫了會擋住做事那支下一次起（tests/stall_flow.rs 守）；清掉的話，做事那支「上次起的時候回錯」的紀錄會被抹掉，
+    /// 同一件可能同時起兩支（兩者同時成立演不出來，沒有測試守，見 tests/stall_flow.rs 檔頭）。
     /// 檢查一定在 `prepare` 之前：AI 那支的準備會搬資料夾，舊工人活著時不能做。拿掉這個檢查 tests/watch_tick.rs 第 2、6 列
     /// 與 tests/worker_kill.rs 劇本一會紅。`prepare` 回要起的指令，或不起的原因（`NotYet`、`Stopped`）。
     /// 起不來時資料檔什麼都沒記，tick 不會把它當成不見了。同名的已經在也算起了。
@@ -1070,7 +1071,12 @@ impl<V: Services> Watcher<V> {
                         },
                     );
                 }
-                self.error(format!("工作 {job} 這一步還沒開始做，下一輪再試：{e}"));
+                let next = if of_job {
+                    "這一步還沒開始做，下一輪再試"
+                } else {
+                    "看有沒有卡住的工人起不來，這一列不看了"
+                };
+                self.error(format!("工作 {job} {next}：{e}"));
                 return UnitStart::Unclear;
             }
         }

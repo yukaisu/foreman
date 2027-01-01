@@ -22,7 +22,7 @@ use foreman::store::stall::{Key, Ring, StallCheck, StallWrite, State};
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, By, Changed, JobId, Millis, ProcId, Project, Read};
 use foreman::worker::message::{
-    Beat, FORMAT, Finish, RESULT_FILE, run_dir, write_beat, write_finish,
+    Beat, FORMAT, Finish, RESULT_FILE, read_order, run_dir, write_beat, write_finish,
 };
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::stall::{Look, Why};
@@ -638,6 +638,7 @@ fn stall_lookers_take_checkup_places() {
 fn a_quiet_ai_is_looked_at_beside_it() {
     let mut r = rig("look");
     r.cfg.stalls.as_mut().unwrap().gather = slow;
+    r.cfg.quota_pause = true;
     r.restart();
     let (job, run) = r.handed(AI1);
     let key = quiet_key(job, run, r.t);
@@ -646,6 +647,8 @@ fn a_quiet_ai_is_looked_at_beside_it() {
     assert_eq!(r.state(key), State::Todo, "整理還沒好就派了");
     GO.store(true, Ordering::SeqCst);
     r.until("整理好了還不派", |r| r.state(key) == State::Running);
+    let order = read_order(&stall_dir(&r.runs, &key)).unwrap().unwrap();
+    assert!(order.quota_pause, "查的 AI 的派工單沒開撞額度開關");
     r.ticks(&[(job, run)], 3, None);
     {
         let w = r.sys.w();
