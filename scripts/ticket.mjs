@@ -233,7 +233,8 @@ function handOver(fd, { file, owner, hold, log, what, where, waited }) {
   const kid = spawn('sh', ['-c', script], {
     detached: true,
     stdio: ['ignore', 'ignore', 'ignore', fd],
-    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOLD: String(hold), OWNER: owner, SINCE: String(nowS()), WHO: `${file}.who`, LOG: log, WHERE: oneField(where), WHAT: oneField(what), WAITED: String(waited) },
+    // TZ 照帶：結束那行的 date 要跟 localStamp 用同一個時區，同一份紀錄的時間才對得上。
+    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...(process.env.TZ ? { TZ: process.env.TZ } : {}), HOLD: String(hold), OWNER: owner, SINCE: String(nowS()), WHO: `${file}.who`, LOG: log, WHERE: oneField(where), WHAT: oneField(what), WAITED: String(waited) },
   });
   // 起不來（找不到 sh、系統不給開程式）時 node 丟的是事件：不接的話整支當掉。起不來的後果由 take 看鎖有沒有被握住判。
   kid.once('error', () => {});

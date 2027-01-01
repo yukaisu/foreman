@@ -133,6 +133,21 @@ test('主人被 kill -9：牌放出來，紀錄寫主人結束、一筆一行', 
   assert.ok(!existsSync(join(b.dir, 'slot-0.who')), '放出來時 .who 要刪掉');
 });
 
+test('設了 TZ：拿牌小程式那行跟 node 寫的那行用同一個時區', async () => {
+  // 這台平常是 +8；設成 +14 的時區：拿牌小程式那行（sh 的 date）要照同一個 TZ 寫，跟 node 寫的那行對得上。
+  const tz = 'Pacific/Kiritimati';
+  const hour = () => spawnSync('date', ['+%F %H'], { env: { ...process.env, TZ: tz }, encoding: 'utf8' }).stdout.trim();
+  const before = hour();
+  const b = box(1);
+  const o = owner();
+  assert.equal(await take(b, o.pid, [], { TZ: tz }).done, 0);
+  kill9(o);
+  await until(() => lines(b).length === 1, '紀錄那一行');
+  const at = lines(b)[0].match(/^at=(\S+ \S+)\t/)[1];
+  // 前後各量一次：剛好跨過整點時兩個都算對。
+  assert.ok([before, hour()].includes(at.slice(0, 13)), `紀錄的時間 ${at} 不是 ${tz} 的時間（${before}）`);
+});
+
 test('主人結束但留下背景程式：牌照樣放出來', async () => {
   const b = box(1);
   const bg = join(b.dir, 'bg');
