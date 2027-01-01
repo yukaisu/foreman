@@ -30,6 +30,8 @@
 //! - 計畫重寫後完成條件跟核准過的不同（`decide::replaces_locked`）：做到好、〔計畫審查通過後直接執行〕都不過，停著等你親手核准。
 //! - 做到好開著時：示意圖、等你按〔開始實作〕直接過；計畫最後一次審過晚於最後一次交就過（不看按的時間）；
 //!   合併只看 `through_stop` 的十三種停下，不看 `merge` 那格：看了的話，兩個都勾著時十三種停下會整個被跳過，
+//!   審程式的題目問過「有沒有把檢查或權限放鬆」、之後沒換過步驟表的（`asked_loosened`），十三種裡改到檢查設定、改到指定的檔兩種不看
+//!   （`by_lists`），改看審的人有沒有說放鬆了、多做了（`look_first`，也收「不用：動到…」）；
 //!   而且做到好開著時那個勾在畫面上是藏起來的。過的同一筆把 PR 那一版寫進它的 `head`。方向、小修的〔開始〕、推上去前看一眼（`.github/`）照停。
 //! - 一筆最多過一關：過了之後連走又停進另一關，不再判（下一次寫入會判到）。做到好開著時例外，接著判到停住為止：
 //!   後面那關等不到下一次寫入。
@@ -62,7 +64,7 @@ use crate::store::{
 use foreman_core::decide::{Event, Job, Note, Recover, Refusal, Status, Why, replaces_locked};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, merge_ahead};
 use foreman_core::place::Place;
-use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
+use foreman_core::said::{LOOK_FIRST, LOOSENED, look_no, look_tail};
 use foreman_core::snapshot::Frozen;
 use foreman_core::table::{Body, Table, Value};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -1197,14 +1199,16 @@ pub fn through_stop(
     {
         return Ok(Some(ThroughStop::CriteriaChanged));
     }
+    // 用新題目審過的，改到哪個檔不停，放鬆了才停（審的人答的那句，`look_first`）；其他照舊看兩份清單。
+    let by_lists = !through_on(conn, job)? || !asked_loosened(conn, job)?;
     match (state.facts.get(GUARDED), state.facts.get(OUTSIDE)) {
         (None, None) => return Ok(Some(ThroughStop::OldTable)),
-        (Some(Value::Str(file)), _) if file.is_empty() => {}
+        (Some(Value::Str(file)), _) if file.is_empty() || !by_lists => {}
         (Some(Value::Str(file)), _) => return Ok(Some(ThroughStop::Guarded(file.clone()))),
         (None, Some(Value::Bool(false))) => {}
         _ => return Ok(Some(ThroughStop::Guarded(String::new()))),
     }
-    if let Some(said) = look_first(conn, job, &reviews)? {
+    if let Some(said) = look_first(conn, job, &reviews, !by_lists)? {
         return Ok(Some(ThroughStop::LookFirst(said)));
     }
     if ui_not_seen(conn, job, state)? {
@@ -1214,7 +1218,7 @@ pub fn through_stop(
         return Ok(Some(ThroughStop::Others));
     }
     // 排在別的原因後面：別的卡上沒有別處寫，這個有「指定的檔」那一列。
-    if waits_for_your_press(conn, job)? {
+    if by_lists && waits_for_your_press(conn, job)? {
         return Ok(Some(ThroughStop::OnlyYou));
     }
     let settled = just_settled(conn, job)?;
@@ -1229,7 +1233,53 @@ pub fn through_stop(
     Ok(unsorted.then_some(ThroughStop::Unsorted))
 }
 
+/// 這件審程式的題目問的是「有沒有把檢查或權限放鬆」，而且最後一次審過是用它審的：至少一格審程式、每一格凍結的題目都有
+/// `LOOSENED`、最後一次審程式過晚於最後一次換步驟表（同 `reviewed_as_is` 的比法）。凍結的是現在這一版表的題目，換版時不重審，
+/// 只看題目的話，舊題目審的「不用」會被當成答過新題。讀不出凍結內容、讀不出這件當成沒問過（照舊看清單，多停一次）。
+/// 真的時開著〔做到好〕的不再看兩份清單（`through_stop`），合併那格也照它認〔做到好〕那一版（`through_head`）。
+pub(in crate::store) fn asked_loosened(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
+    let fingerprint: Option<String> = conn
+        .query_row("SELECT fingerprint FROM jobs WHERE id = ?1", [job], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(Ok(frozen)) = fingerprint.map(|f| frozen(conn, &f)) else {
+        return Ok(false);
+    };
+    let reviews = reviews_code(&frozen.table);
+    if reviews.is_empty() || !reviews.iter().all(|s| look::asked(&frozen, *s, LOOSENED)) {
+        return Ok(false);
+    }
+    let reviewed = last_passed(conn, job, &reviews)?;
+    let switched: Option<i64> = conn.query_row(
+        "SELECT max(seq) FROM history WHERE job_id = ?1 AND json_extract(note, '$.kind') = 'table_switched'",
+        [job],
+        |r| r.get(0),
+    )?;
+    Ok(reviewed.is_some_and(|r| switched.is_none_or(|s| s < r)))
+}
+
+/// 〔做到好〕過合併那關時的那一版（`grants` 裡 through 的 `head`），開著、而且用問「有沒有放鬆」的題目審過才回（`asked_loosened`）。
+/// 派工單的 `through` 讀這支：舊題目的工作過了合併那關之後才登記清單的，合併那格照舊停。按〔停〕會清掉 `head`。
+pub(in crate::store) fn through_head(
+    conn: &Connection,
+    job: JobId,
+) -> Result<Option<String>, StoreError> {
+    let head: Option<Option<String>> = conn
+        .query_row(
+            "SELECT head FROM grants WHERE job_id = ?1 AND what = 'through' AND given = 1",
+            [job],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match head.flatten() {
+        Some(h) if asked_loosened(conn, job)? => Ok(Some(h)),
+        _ => Ok(None),
+    }
+}
+
 /// PR 現在那一版改到專案指定的檔，要停下等使用者本人按〔合併〕（`prs.only_you`，等檢查那格判綠時算的）。
+/// 存的只有其他把關檔、沒有指定檔案時不停（`OnlyYou::watched` 只給合併後列出來）。
 /// 本人按過、蓋得到這一版就不用再停；按的就是這一版時，存的可能是按之前算的，所以直接比。跟現在的 `pressed_head` 再比一次：算完之後還可能按〔停止〕或退回。讀不懂當成要停。
 /// 這裡停是為了早一步講清楚；真的不准合是合併那格自己再算一次（`github/merge.rs` 檔頭第 5 點）。
 pub(in crate::store) fn waits_for_your_press(
@@ -1246,6 +1296,10 @@ pub(in crate::store) fn waits_for_your_press(
     let Ok(kept) = serde_json::from_str::<OnlyYou>(&text) else {
         return Ok(true);
     };
+    // 只改到檢查腳本、`.github/` 這類把關檔、沒有指定的檔：記著是為了合併後列出來，不停。
+    if kept.files.is_empty() {
+        return Ok(false);
+    }
     let Some(pressed) = pressed_head(conn, job)? else {
         return Ok(true);
     };
@@ -1279,7 +1333,9 @@ fn ui_not_seen(conn: &Connection, job: JobId, state: &Job) -> Result<bool, Store
     Ok(conn.query_row(sql, [job], |r| r.get(0))?)
 }
 
-/// 審程式那幾格交回過或不過的每一輪都要答「不用」；第一輪沒這樣答的回它的原話（沒答是空的）。
+/// 審程式那幾格交回過或不過的每一輪都要答「不用」；第一輪沒這樣答的回它的原話（沒答是空的；`不用：` 開頭的拿掉這三個字，
+/// 卡上才不會寫「說要先給你看——不用：…」）。`with_tail` 時「不用：動到…」也算不用（`said::look_no`）：只有用新題目審過、
+/// 開著〔做到好〕的才給真（`through_stop` 的 `by_lists`），解完衝突照先前同意過關的、舊題目的，看到它照停。
 /// 使用者按過〔合併〕的只看之後那幾輪：之前的他看過了。比時間不比歷史筆數：換版會重編 `runs.step`、
 /// 不改歷史裡的格子序號。同一毫秒算之後，寧可多停。換版拿掉或改名的格子（`GONE_STEP` 以後）認不出是不是審程式，
 /// 答過這句的才算：不然改個格名，之前說的「要」就不見了。
@@ -1287,6 +1343,7 @@ fn look_first(
     conn: &Connection,
     job: JobId,
     reviews: &[usize],
+    with_tail: bool,
 ) -> Result<Option<String>, StoreError> {
     let mut stmt = conn.prepare(
         "SELECT r.step, l.value FROM runs r \
@@ -1304,8 +1361,9 @@ fn look_first(
         // 存的是 JSON 字串；不是字串的照原文當成沒答「不用」。
         let value = value.unwrap_or_default();
         let said = serde_json::from_str::<String>(&value).unwrap_or(value);
-        if said.trim() != LOOK_FIRST_NO {
-            return Ok(Some(said.trim().to_string()));
+        if !look_no(&said, with_tail) {
+            let shown = look_tail(&said).unwrap_or(said.trim());
+            return Ok(Some(shown.to_string()));
         }
     }
     Ok(None)

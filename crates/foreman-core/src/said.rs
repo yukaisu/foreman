@@ -91,6 +91,37 @@ pub const LINE_NAMES: &[&str] = &[
 pub const LOOK_FIRST: &str = "look_first";
 pub const LOOK_FIRST_NO: &str = "不用";
 
+/// 審查的題目問「有沒有把檢查或權限放鬆」時一定有的這幾個字（`tables/prompts/` 三份審查題目的定義段）。
+/// 程式靠凍結的題目裡有沒有它，認出這件是不是用新題目審的（`foreman` 的 `store/look.rs` 的 `asked`）：
+/// 用新題目審過的，開著〔做到好〕時不再因為改到哪個檔停。改題目時這幾個字要留著，`table_real` 會對。
+pub const LOOSENED: &str = "把檢查或權限放鬆";
+
+/// 算不算答了「不用」。剛好 `LOOK_FIRST_NO` 是。`with_tail` 時，`不用：`（全形冒號）開頭、後面有字，
+/// 而且那段哪裡都沒寫「放鬆了」「多做了」的也是：新題目叫審的人動到管權限的程式、沒有放鬆時這樣寫。
+/// 尾巴裡寫了那兩種（「不用：放鬆了…」「不用：動到…；但放鬆了…」）自相矛盾，當成要停；
+/// 只找這兩個完整的寫法，不找「放鬆」兩個字：「沒有放鬆」是題目教的正常答法。「不用，但…」「不用停」都不是。
+/// 只有用新題目審過、開著〔做到好〕的才收尾巴（`store/grant.rs`）；其他地方照舊只認剛好兩個字。
+pub fn look_no(text: &str, with_tail: bool) -> bool {
+    let text = text.trim();
+    if text == LOOK_FIRST_NO {
+        return true;
+    }
+    if !with_tail {
+        return false;
+    }
+    let Some(tail) = look_tail(text) else {
+        return false;
+    };
+    let said = tail.trim_start_matches('：').trim();
+    !said.is_empty() && !tail.contains("放鬆了") && !tail.contains("多做了")
+}
+
+/// `不用：` 後面那段（去掉頭尾空白）；不是這樣開頭的回 `None`。給人看時拿掉前面兩個字用。
+pub fn look_tail(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix(LOOK_FIRST_NO)?;
+    rest.strip_prefix('：').map(str::trim)
+}
+
 /// 小修寫「要改什麼」的 AI 答「要不要先畫示意圖」的那句短句：剛好寫 `LOOK_FIRST_NO` 是不用畫，寫別的、漏答都畫
 /// （`foreman` 的 `check_words.rs`）。不放進 `LINES_FOR`：一般工作的方向確認也交 `direction`，放了會連它也要交；
 /// 補問也容易得到順手的「不用」。題目有問的格子才留下這句（`foreman` 的 `worker/watch.rs`）。

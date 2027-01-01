@@ -27,7 +27,8 @@ function needsYou(item, job) {
 // 回 null（後端沒給這欄），或：
 //   blocks  有要你的塊 [{id, name, why, count, items: [{item, job, same}]}]，只帶要你的；same 是排在前面、指到同一件工作的那件剩事
 //   idle    現在不用你的 [{item, job}]；dropped 最近劃掉的
-//   done    剛做完的 [{id, code, title, project, at, merged, delivered, left, blocks, where, yours, buttons}]，yours 是剩下的裡面要你的幾件，where 是它們在上面哪幾塊（塊名），
+//   done    剛做完的 [{id, code, title, project, at, merged, delivered, left, blocks, where, yours, buttons, touched}]，yours 是剩下的裡面要你的幾件，where 是它們在上面哪幾塊（塊名），
+//           touched 是合進去時動到的把關檔 {files, total, said}（沒有是 null），
 //           blocks 是後端給的塊號，merged 是 you（你按的合併）、auto（自己合的）或 null，buttons 放〔標示已讀〕（B100）
 //   count   要你的件數（同一件工作只算一次）；jobs 那幾件的工作編號，總表的等你組不再列
 export function wrapOf(snapshot) {
@@ -66,6 +67,7 @@ export function wrapOf(snapshot) {
       id: d.job.id, code: str(job?.code) || `#${d.job.id}`, title: str(d.job.title), project: str(d.project), at: d.at, delivered: str(job?.delivered), left: d.left,
       blocks: Array.isArray(d.blocks) ? d.blocks : [], where: where.map((b) => b.name), yours: where.reduce((n, b) => n + from(b), 0),
       merged: ['you', 'auto'].includes(d.merged) ? d.merged : null, buttons: d.buttons && typeof d.buttons === 'object' ? d.buttons : null,
+      touched: touchedOf(d.touched),
     };
   });
   return out;
@@ -115,9 +117,28 @@ export function idleLine({ item, job }, tz, here = BELOW) {
   return say.replace(/。$/, '');
 }
 
+// 後端給的 touched 只留認得的欄位；檔名與那句都沒有就當沒給。
+function touchedOf(t) {
+  if (!t || typeof t !== 'object') return null;
+  const files = Array.isArray(t.files) ? t.files.filter((f) => typeof f === 'string' && f) : [];
+  const said = str(t.said);
+  if (!files.length && !said) return null;
+  return { files, total: Number.isInteger(t.total) ? t.total : files.length, said };
+}
+
+// 合進去時審程式的 AI 說動到什麼、程式比對出來動到哪些把關檔；都沒有是空字串。漏判「放鬆」時靠這句發現。
+export function touchedLine(d) {
+  const t = d.touched;
+  if (!t) return '';
+  const files = t.files.length ? `變更的受保護檔案：${t.files.join('、')}${t.total > t.files.length ? ` 等 ${t.total} 個` : ''}` : '';
+  const said = t.said ? open(`審查 AI 表示${t.said}`) : '';
+  return [said, files].filter(Boolean).join('。');
+}
+
 export function doneLine(d) {
   const left = !(d.left > 0) ? '' : d.where.length ? `尚餘 ${d.left} 件，${d.yours < d.left ? '需要處理的' : ''}在上方${d.where.map((n) => `「${n}」`).join('')}` : `尚餘 ${d.left} 件，目前無需處理`;
-  return left ? stop(d.delivered) + left : open(d.delivered);
+  const rest = [left, touchedLine(d)].filter(Boolean).join('。');
+  return rest ? stop(d.delivered) + rest : open(d.delivered);
 }
 
 // 一件該畫哪幾顆 [編號, 字, 樣式]：沒變成工作的、放棄了的用談的，沒有按鈕。
@@ -318,8 +339,9 @@ function resultRow(d, cx, alone) {
     cls: 'line', list: d.buttons, scope, attrs: { 'data-item': scope }, okText: () => `完成：「${shortName(d.title)}」已標示為已讀`, onOk: () => { lastTold = scope; },
   }) : null;
   const left = alone && d.left > 0 ? `尚餘 ${d.left} 件，目前無需處理。` : '';
+  const touched = touchedLine(d) ? stop(touchedLine(d)) : '';
   const acts = t || seen ? h('div', { class: 'acts' }, whyLine(rs), rs.res, t?.acts, seen) : null;
-  return h('li', { 'data-done': d.id }, h('div', { class: 'wt' }, h('b', {}, d.title), h('span', {}, `${stop(d.delivered)}${d.code}，${resultWhen(d, cx.tz)}${left}`)), acts, t?.raw);
+  return h('li', { 'data-done': d.id }, h('div', { class: 'wt' }, h('b', {}, d.title), h('span', {}, `${stop(d.delivered)}${d.code}，${resultWhen(d, cx.tz)}${left}${touched}`)), acts, t?.raw);
 }
 
 function groupBox(g, cx) {

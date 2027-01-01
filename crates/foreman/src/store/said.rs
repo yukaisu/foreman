@@ -167,8 +167,12 @@ pub struct SaidQuestion {
     /// 你不回時照哪個選項（它的 `key`）。
     pub default: String,
     pub due_hours: u32,
-    /// 做了之後退得掉：到期照 `default` 走；退不掉的一直等你。
+    /// AI 標做了之後退得掉：程式沒別的理由擋就到期照 `default` 走（`picks::held_why`）；退不掉的一直等你。
     pub undoable: bool,
+    /// 要不要你動手、或答案只有你知道。AI 沒答是 `None`，跟 `Some(true)` 一樣一直等你（`picks::held_why`）。
+    /// 沒寫不退回（`trouble` 不查它）：寧可多等一題，不因為漏一欄整次重做。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_you: Option<bool>,
 }
 
 /// 一題的一個選項。
@@ -240,7 +244,7 @@ impl Goes {
 
 impl SaidQuestion {
     /// 哪裡讓這一題答不了；答得了回 `None`。答得了：有問題、至少兩個選項、選項的字與後果都有寫、代號不空也不重複、
-    /// 預設是其中一個、期限至少一小時、寫了去向的寫得完整，而且到期會自己照做的那個不帶去向。
+    /// 預設是其中一個、期限至少一小時、寫了去向的寫得完整，而且 AI 標退得掉（可能到期自己照做）的題預設那個不帶去向。
     pub fn trouble(&self) -> Option<&'static str> {
         let keys: Vec<&str> = self.options.iter().map(|o| o.key.trim()).collect();
         let once = |k: &&str| !k.is_empty() && keys.iter().filter(|other| *other == k).count() == 1;
@@ -261,7 +265,7 @@ impl SaidQuestion {
             && (self.options.iter()).any(|o| o.key == self.default && o.goes.is_some())
         {
             // 沒人按，工作就自己結束或收進等待。
-            Some("undoable 是 true 時到期會自己照 default 做，default 那個選項不能寫 goes")
+            Some("undoable 是 true 的題可能到期照 default 做，default 那個選項不能寫 goes")
         } else {
             (self.options.iter()).find_map(|o| o.goes.as_ref().and_then(Goes::trouble))
         }

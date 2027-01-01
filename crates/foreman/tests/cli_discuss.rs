@@ -341,6 +341,7 @@ fn ask(t: &T, job: JobId) {
         default: "a".to_string(),
         due_hours: 4,
         undoable: false,
+        needs_you: None,
     };
     let gave = Gave {
         lines: vec![("asks".to_string(), serde_json::json!("用哪一種"))],

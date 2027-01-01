@@ -12,11 +12,11 @@ use super::said::{LineRow, TextRow};
 use super::sorted::{Entry, ToLook, still_talking};
 use super::wake::Judged;
 use super::{
-    Conclusion, HistoryRow, ItemRow, JobId, Look, Millis, Read, Readable, ReportRow, RunRow,
-    StoreError, ThroughStop, UpgradeRow, WaitOn,
+    Conclusion, HistoryRow, ItemRow, JobId, Look, Millis, OnlyYou, Read, Readable, ReportRow,
+    RunRow, StoreError, ThroughStop, UpgradeRow, WaitOn,
 };
 use foreman_core::decide::{Status, Why};
-use foreman_core::said::{HANDOFF, MOCKUP, SHOTS};
+use foreman_core::said::{HANDOFF, LOOK_FIRST, MOCKUP, SHOTS, look_no, look_tail};
 use foreman_core::snapshot::Frozen;
 use foreman_core::start::{Gate, gate};
 use foreman_core::table::Table;
@@ -39,6 +39,46 @@ pub struct ResultRow {
     /// `Some("you")` 是你在合併那關按的〔合併〕；`Some("auto")` 是照你勾的〔檢查通過後自動合併〕或〔做到好〕自己合的；
     /// 沒有合併那步（討論、報告，或 PR 沒合）是 `None`。
     pub merged: Option<&'static str>,
+    /// 合進去的才有：動到哪些把關檔、審程式的 AI 說動到什麼（`touched_of`）。都沒有是 `None`。
+    pub touched: Option<Touched>,
+}
+
+/// 合進去的工作動到的把關檔（指定要本人按的檔、登記的檢查腳本、`.github/`，`prs.only_you` 的 `watched`），
+/// 與最後一輪審程式答「不用：動到…」時後面那句。漏判「放鬆」時，使用者靠這行發現。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Touched {
+    /// 最多 `only_you::SHOWN` 個。
+    pub files: Vec<String>,
+    /// 全部幾個。
+    pub total: usize,
+    /// 「不用：」後面那句；最後一輪不是這樣答的是 `None`。
+    pub said: Option<String>,
+}
+
+/// 讀 `prs.only_you`（存的是等檢查那格判綠時算的，合併時留著，見 `apply.rs` 的 `write_pr`）與最後一句 `look_first`。
+/// 讀不懂的當沒有：這行只是提醒，停不停不看它。最後一句 `look_first` 不分是哪一格答的：合進去的工作，審程式一定在審計畫之後。
+fn touched_of(conn: &rusqlite::Connection, job: JobId) -> Result<Option<Touched>, StoreError> {
+    let kept: Option<Option<String>> = conn
+        .query_row("SELECT only_you FROM prs WHERE job_id = ?1", [job], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let kept = kept
+        .flatten()
+        .and_then(|t| serde_json::from_str::<OnlyYou>(&t).ok());
+    let (files, total) = kept.map_or_else(Default::default, |y| (y.watched, y.watched_total));
+    let last: Option<String> = conn
+        .query_row(
+            "SELECT value FROM lines WHERE job_id = ?1 AND name = ?2 ORDER BY run DESC LIMIT 1",
+            rusqlite::params![job, LOOK_FIRST],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let said = last
+        .map(|v| serde_json::from_str::<String>(&v).unwrap_or(v))
+        .filter(|s| look_no(s, true))
+        .and_then(|s| look_tail(&s).map(str::to_string));
+    Ok((!files.is_empty() || said.is_some()).then_some(Touched { files, total, said }))
 }
 
 /// 〔收尾〕的結果從什麼時候起算：升上第 73 版時補的那一列（換版那一刻往前三天，見 `migrations/073_results_start_fill.sql`）；沒有那一列是新開的資料檔，沒有更早的結果要藏，不設起點。
@@ -788,8 +828,7 @@ impl<'a> Snap<'a> {
         let left = handed_over_in(conn, start, None, Unseen::Only)?;
         let ids: Vec<JobId> = left.iter().map(|d| d.job).collect();
         let sides = self.sides(&ids, now)?;
-        Ok(left
-            .into_iter()
+        left.into_iter()
             .map(|done| {
                 let side = sides.get(&done.job);
                 let merged = side.filter(|s| s.pr.as_ref().is_some_and(|p| p.state == "merged"));
@@ -797,9 +836,16 @@ impl<'a> Snap<'a> {
                     "pr_merge" => "you",
                     _ => "auto",
                 });
-                ResultRow { done, merged }
+                Ok(ResultRow {
+                    touched: match merged {
+                        Some(_) => touched_of(conn, done.job)?,
+                        None => None,
+                    },
+                    done,
+                    merged,
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// 每個訂閱帳號，照名字排；用量照段名排（5 小時在 7 天前面）。

@@ -14,7 +14,8 @@
 //!    同一筆把 PR 那一版記成新的、狀態改回檢查中：新那一版的 CI 綠了、你重按之後才合。
 //!    「算你同意的」＝在 `approved` 裡，或是自己併主分支做出的那一版（`mine`）而且派工單的 `carried_allowed` 是真。
 //! 5. 專案登記了「改到就一定要本人按」的檔（派工單的 `only_you`）而且這次改到了 → 只認本人在網頁按過的那一版（`pressed`），
-//!    或程式從那一版接著併主分支做出的；其他的（〔做到好〕、〔檢查通過後自動合併〕、解完衝突照先前的同意）都停下，
+//!    或程式從那一版接著併主分支做出的；開著〔做到好〕、審程式的題目問過「有沒有把檢查或權限放鬆」的，〔做到好〕過合併那關的
+//!    那一版（派工單的 `through`）也一樣算。其他的（舊題目的〔做到好〕、〔檢查通過後自動合併〕、解完衝突照先前的同意）都停下，
 //!    原因同樣用 `NOT_PRESSED` 開頭。等檢查那格判綠時用同一支（`only_you_in`）先算好，多半在合併那關就停下了；這一道照留：
 //!    等檢查開始之後才登記的清單、之後多一種自動過關的路，靠它擋。每一輪都查，早一點停，才不會先併主分支、等檢查十幾分鐘才說要按。
 //! 6. PR 裡有不是控制程式推的提交（`others.rs`）→ 逐個查金鑰（`outbound::keys_in`）；查到、沒查完、沒給工具 → 停下。
@@ -73,7 +74,8 @@ use super::super::Mark;
 use super::super::message::{
     CheckFacts, CheckPlace, LocalPass, PrSaid, ProgramOrder, ProgramOutcome, clear_retry,
 };
-use super::super::run_checks::{self, Full, MERGED_MAIN};
+use super::super::run_checks::{self, Full, MERGED_MAIN, git_path};
+use super::super::workspace::collect::judging_files;
 use super::super::workspace::open::{fetch_main, fetch_main_and_settle};
 use super::super::workspace::ready;
 use super::super::workspace::rerun_mark::not_on_work_branch;
@@ -273,8 +275,11 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<BackgroundDone, String> {
         // 改到登記成「一定要本人按」的檔（檔頭第 5 點）：只認本人在網頁按過的那一版，與程式接著併主分支的；先答應過的都不算。
         // 跟 `gh pr merge` 同一個函式、同一個 `at`：哪條路走到合併都經過這裡。
         // 每一輪自己算，不讀等檢查那格存的：清單可能是停下之後才登記的。
+        // 開著〔做到好〕、用問「有沒有放鬆」的題目審過的，〔做到好〕過合併那關的那一版也蓋得到（派工單的 `through`）。
         if let Some(y) = only_you_in(&ctx, &at)?
+            && !y.files.is_empty()
             && y.pressed.is_none()
+            && !covers(&ctx, ctx.gh_order.through.as_deref(), &at)?
         {
             return Ok(Step::done(broken(format!(
                 "{NOT_PRESSED}：這次改到你指定要自己按的檔（{}），看過再按；PR #{}",
@@ -950,36 +955,55 @@ fn say_keys(
     Ok(lines.join("\n"))
 }
 
-/// `at` 改到幾個專案指定要使用者本人按〔合併〕的檔，本人按過的那一下蓋不蓋得到它（檔頭第 5 點）。沒登記、沒改到是 `None`。
+/// `at` 改到幾個專案指定要使用者本人按〔合併〕的檔，本人按過的那一下蓋不蓋得到它（檔頭第 5 點），
+/// 與改到哪些把關檔（指定的檔、登記的檢查腳本、`.github/` 底下的，專案沒登記清單也算）。兩樣都沒改到是 `None`。
 /// 合併那格與等檢查那格（判綠時，存給合併那關看）都叫這一支：兩邊各寫一份的話，會一處說要停、一處說不用。
-/// 控制程式那份要有主分支與 `at`（叫之前都抓過了）。
+/// 停不停只看 `files`：只有把關檔、沒有指定的檔的，呼叫的一方不停。控制程式那份要有主分支與 `at`（叫之前都抓過了）。
 pub(super) fn only_you_in(ctx: &Ctx, at: &str) -> Result<Option<OnlyYou>, String> {
     let order = ctx.gh_order;
-    if order.only_you.is_empty() {
-        return Ok(None);
-    }
     let control = &ctx.ws.control;
     let main = &ctx.ws.project.branch;
-    let mut files = only_you::hit(&order.only_you, &changed_paths_all(control, main, at)?);
-    if files.is_empty() {
+    let paths = changed_paths_all(control, main, at)?;
+    let mut files = only_you::hit(&order.only_you, &paths);
+    let script = ctx.ws.project.checks.as_deref().map(git_path);
+    let (ci, checks) = judging_files(&paths, script.as_deref());
+    let mut watched: Vec<String> = (paths.iter())
+        .filter(|p| files.contains(p) || ci.contains(&p.as_str()) || checks.contains(&p.as_str()))
+        .cloned()
+        .collect();
+    if files.is_empty() && watched.is_empty() {
         return Ok(None);
     }
     let total = files.len();
     files.truncate(only_you::SHOWN);
-    let covers = match &order.pressed {
-        Some(p) if p == at => true,
-        Some(p) if order.carried_allowed => {
-            let tip = format!("refs/remotes/origin/{main}");
-            mine(control, std::slice::from_ref(p), &tip, at)?
-        }
-        _ => false,
+    let watched_total = watched.len();
+    watched.truncate(only_you::SHOWN);
+    let pressed = if covers(ctx, order.pressed.as_deref(), at)? {
+        order.pressed.clone()
+    } else {
+        None
     };
-    let pressed = order.pressed.clone().filter(|_| covers);
     Ok(Some(OnlyYou {
         files,
         total,
         pressed,
+        watched,
+        watched_total,
     }))
+}
+
+/// `head` 那一版（本人按〔合併〕時看到的、或〔做到好〕過合併那關的）蓋不蓋得到 `at`：就是它，
+/// 或程式從它接著併主分支做出的（派工單的 `carried_allowed` 是真才算）。沒有 `head` 是蓋不到。
+fn covers(ctx: &Ctx, head: Option<&str>, at: &str) -> Result<bool, String> {
+    let order = ctx.gh_order;
+    Ok(match head {
+        Some(p) if p == at => true,
+        Some(p) if order.carried_allowed => {
+            let tip = format!("refs/remotes/origin/{}", ctx.ws.project.branch);
+            mine(&ctx.ws.control, &[p.to_string()], &tip, at)?
+        }
+        _ => false,
+    })
 }
 
 /// `at` 是合併那格自己併主分支做出的那一版，而且一路往回是你同意的那一版：`refs/foreman/carried` 指著它（或它往回的路上），

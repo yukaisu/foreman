@@ -311,6 +311,7 @@ fn question_scenario(
             default: "csv".to_string(),
             due_hours: 12,
             undoable: true,
+            needs_you: Some(false),
         }],
         ..Gave::default()
     });

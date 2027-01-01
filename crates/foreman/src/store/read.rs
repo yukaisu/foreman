@@ -1308,6 +1308,11 @@ impl Reader {
         grant::pressed_head(&self.conn, job)
     }
 
+    /// 〔做到好〕過合併那關的那一版，開著、用問「有沒有放鬆」的題目審過才有（規則正本是 `grant::through_head`）。
+    pub fn through_head(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        grant::through_head(&self.conn, job)
+    }
+
     /// 合併那格能不能把「程式自己併主分支做出的那一版」當成你同意的（派工單的 `carried_allowed`）。
     /// 你收回同意（〔先同意合併〕取消勾、〔做到好〕按了停，`grants` 的 merge、through 兩格都沒開著）之後沒再按過〔合併〕（`prs.approved_at` 比最晚那次取消早或沒有）→ 不能：
     /// 照 015 的 `prs` 註解，收回同意要有用。其他時候能（之前同意的那一版合併那格會另外查）。

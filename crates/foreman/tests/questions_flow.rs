@@ -56,9 +56,9 @@ fn questions() -> serde_json::Value {
         "summary": {"asks": "匯出前要問兩件事"},
         "questions": [
             {"text": FORMAT_Q, "context": "你只說「表格檔」", "options": options(("csv", "CSV"), ("xlsx", "Excel")),
-             "default": "csv", "due_hours": 12, "undoable": true},
+             "default": "csv", "due_hours": 12, "undoable": true, "needs_you": false},
             {"text": DONE_Q, "options": options(("all", "一起匯出"), ("open", "只匯出沒做完的")),
-             "default": "all", "due_hours": 12, "undoable": true},
+             "default": "all", "due_hours": 12, "undoable": true, "needs_you": false},
         ],
     })
 }

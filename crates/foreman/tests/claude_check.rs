@@ -727,6 +727,7 @@ fn judge_asked_cases() {
         default: default.to_string(),
         due_hours: 24,
         undoable: true,
+        needs_you: None,
     };
     let finish = |outcome: Outcome, questions: Vec<SaidQuestion>| Finish {
         model: None,

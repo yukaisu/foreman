@@ -617,25 +617,26 @@ pub fn step_of(status: &Status) -> Option<usize> {
 
 /// 這件有審計畫的格子，而且那格的題目問過「要不要先給使用者看」：答「要」就會停。
 pub fn review_may_hold(frozen: &Frozen) -> bool {
-    (grant::reviews_plan(&frozen.table).into_iter()).any(|s| asked(frozen, s))
+    (grant::reviews_plan(&frozen.table).into_iter()).any(|s| asked(frozen, s, LOOK_FIRST))
 }
 
 /// 至少有一格審計畫，而且每一格的題目都問過：統籌工作的勾只代過這種（`grant.rs` 的 `lead_plan`），沒問過的照停。
 pub(super) fn every_review_asks(frozen: &Frozen) -> bool {
     let reviews = grant::reviews_plan(&frozen.table);
-    !reviews.is_empty() && reviews.into_iter().all(|s| asked(frozen, s))
+    !reviews.is_empty() && reviews.into_iter().all(|s| asked(frozen, s, LOOK_FIRST))
 }
 
 /// 第 `step` 格是審計畫、題目問過「要不要先給使用者看」。
 fn asks_to_look(frozen: &Frozen, step: usize) -> bool {
-    grant::reviews_plan(&frozen.table).contains(&step) && asked(frozen, step)
+    grant::reviews_plan(&frozen.table).contains(&step) && asked(frozen, step, LOOK_FIRST)
 }
 
-/// 這件凍結的題目問過「要不要先給使用者看」。舊版題目沒問的，沒答不算漏答。
-fn asked(frozen: &Frozen, step: usize) -> bool {
+/// 第 `step` 格凍結的題目裡有 `word`：有 `LOOK_FIRST` 是問過「要不要先給使用者看」（舊版題目沒問的，沒答不算漏答）；
+/// 有 `said::LOOSENED` 是問的是「有沒有把檢查或權限放鬆」（`grant.rs` 的 `asked_loosened`）。不是 AI 格、讀不到題目都是假的。
+pub(super) fn asked(frozen: &Frozen, step: usize, word: &str) -> bool {
     match frozen.table.steps.get(step).map(|s| &s.body) {
         Some(Body::Ai { prompt, .. }) => {
-            (frozen.files.get(prompt)).is_some_and(|text| text.contains(LOOK_FIRST))
+            (frozen.files.get(prompt)).is_some_and(|text| text.contains(word))
         }
         _ => false,
     }
