@@ -417,6 +417,7 @@ fn stop_reasons_read_cleanly() {
         ended_at: None,
         action: None,
         no_fault: false,
+        detail: None,
     };
     let gave_up = row(1, State::GaveUp, None, Some("查的 AI 出錯。"));
     assert!(stop_reason(&gave_up, &[]).ends_with("沒看成：查的 AI 出錯。"));

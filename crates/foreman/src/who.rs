@@ -76,6 +76,9 @@ pub enum Kind {
     /// 替你按（`job press`）：只收編輯器裡的 AI，收了之後控制程式再核對你那句話（`store/spoken.rs`）。
     /// 你本人直接在面板按就好，不用經過這道。
     Spoken,
+    /// 拿程式到編輯器改、交還：編輯器裡的 AI 收（是不是前台分頁由 `inbox::loan` 再判）；
+    /// 你本人只收不改了（`drop`），給編輯器那邊認不出分頁時當出口。
+    Loan { drop: bool },
 }
 
 /// 讀程式資訊的兩個根目錄：正式是 `/proc`、`/sys`，開發版可換成假的（測試認人那段本身用）。
@@ -111,9 +114,14 @@ pub fn allowed(kind: Kind, asker: &Asker) -> Result<(), String> {
             "{REFUSED}這道是給編輯器裡的 AI 替你按的；你本人請直接在面板按"
         ));
     }
+    if let (Kind::Loan { drop: false }, Asker::Person) = (kind, asker) {
+        return Err(format!(
+            "{REFUSED}拿過來、交還只收編輯器分頁裡的 AI；你在終端機只能下 `foreman job drop-code <編號>`（不改了）"
+        ));
+    }
     let only_you = match kind {
         Kind::Authority | Kind::Criteria { locked: true } | Kind::Gate { look: false } => true,
-        Kind::Spoken => false,
+        Kind::Spoken | Kind::Loan { .. } => false,
         Kind::Open
         | Kind::StagePair
         | Kind::Criteria { locked: false }

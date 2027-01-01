@@ -297,8 +297,12 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/075_question_held.sql"),
     ),
     (
-        "076_stall_act",
-        include_str!("../../migrations/076_stall_act.sql"),
+        "076_stall_detail",
+        include_str!("../../migrations/076_stall_detail.sql"),
+    ),
+    (
+        "077_stall_act",
+        include_str!("../../migrations/077_stall_act.sql"),
     ),
 ];
 

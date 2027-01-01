@@ -15,7 +15,9 @@
 //! 刻意不處理：不重試、不重送（重送 `job new` 會開出第二件；帶版本號的由人重下，寫過了會被擋成舊的）。
 
 use super::serve::sock_path;
-use super::wire::{self, Ask, AskWaiting, LIMIT, NewAsk, PressAsk, Reply, Request, Waiting};
+use super::wire::{
+    self, Ask, AskWaiting, LIMIT, LoanAsk, LoanReply, NewAsk, PressAsk, Reply, Request, Waiting,
+};
 use crate::store::sorted::{SortDone, SortLine, SortWrite};
 use crate::store::talks::TalkWrite;
 use crate::store::writer::{Clock, Writer};
@@ -647,6 +649,28 @@ impl Door {
                 super::spoken::press(db, &own.handle(), &gate, &from, &ask, now)
             }
             Door::Daemon { .. } => self.ask(Some(ask.job), wire),
+        }
+    }
+
+    /// 拿程式到編輯器改、交還、不改了（`inbox/loan.rs`）。控制程式開著時交給它，在哪段對話、像不像背景由它從這支程式的環境認；
+    /// 沒開時照自己的環境判同一套。
+    pub fn loan(&self, db: &Path, ask: LoanAsk) -> Result<LoanReply, StoreError> {
+        let wire = Ask::Loan(ask.clone());
+        self.gate(&wire, None)?;
+        match self {
+            Door::Own(own) => {
+                let me = who::me();
+                let talk = typed::my_talk();
+                let config = crate::worker::editor::config_dir(None);
+                let from = super::loan::From {
+                    asker: &me,
+                    talk: talk.as_deref(),
+                    background: typed::env_background(&|name| std::env::var_os(name)),
+                    config: config.as_deref(),
+                };
+                super::loan::loan(&own.handle(), db, &from, &ask)
+            }
+            Door::Daemon { .. } => self.ask(Some(ask.job()), wire),
         }
     }
 

@@ -347,8 +347,12 @@ const PINNED: &[(&str, &str)] = &[
         "c61b124aeed76f25641b03569145affe4d3315c9217aace9c55c893fcda17e5c",
     ),
     (
-        "076_stall_act",
-        "996b58471c150337f93716e9213f6fc093f74f7357e02e17ed4b634666180583",
+        "076_stall_detail",
+        "334b1a0c726bd1c046be42c6e2f0e17ebd6f94bf03ce13151ef101717f9ba9fd",
+    ),
+    (
+        "077_stall_act",
+        "990d0e74094928c3dbca01d712ed716332d2eed7bd183d58e83dca8f2d6a57d3",
     ),
 ];
 
@@ -493,6 +497,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (74, BUILT_V18),
     (75, BUILT_V18),
     (76, BUILT_V18),
+    (77, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1837,6 +1842,7 @@ fn build_sample(db: &Path) -> String {
             h.stall(StallWrite::Queue {
                 key: first,
                 now: NOW,
+                detail: None,
             })
             .unwrap();
             h.stall(set(State::Running, None)).unwrap();
@@ -1845,6 +1851,22 @@ fn build_sample(db: &Path) -> String {
             h.stall(StallWrite::Queue {
                 key: again,
                 now: NOW,
+                detail: None,
+            })
+            .unwrap();
+            // 第 76 版起多一欄細節：同一個動作同樣的結果滿 6 次，排了一列還在等派。
+            let repeat = Key {
+                ring: Ring::Repeat,
+                ..key(NOW - 5 * 60_000)
+            };
+            h.stall(StallWrite::Queue {
+                key: repeat,
+                now: NOW,
+                detail: Some(
+                    "同一個動作、同樣的結果出現了 6 次，最近一次在 12-31 10:53:41。\
+                     動作：Bash cargo test。回來的開頭：「test result: FAILED」"
+                        .to_string(),
+                ),
             })
             .unwrap();
         }
@@ -2346,15 +2368,15 @@ fn stall_checks_match_the_code() {
     assert_eq!(listed("action"), actions);
 }
 
-/// 升到第 76 版時，這一版之前就走到最後的列（看完、沒看成、滿 3 次）記 `before`、不補動手，還沒走到最後的留空。
+/// 升到第 77 版時，這一版之前就走到最後的列（看完、沒看成、滿 3 次）記 `before`、不補動手，還沒走到最後的留空。
 /// 拿掉遷移檔補 `before` 那句這裡紅。
 #[test]
 fn old_looked_rows_are_not_acted_on() {
     let dir = temp_dir("mig-stall-before");
     let mut conn = Connection::open(dir.join("foreman.db")).unwrap();
-    migrate(&mut conn, &MIGRATIONS[..75]).unwrap();
-    // 第 75 版的樣本有工作 2 第 1 次的一列看完、一列 todo；另補其他幾種。
-    conn.execute_batch(&std::fs::read_to_string(sample_path(75)).unwrap())
+    migrate(&mut conn, &MIGRATIONS[..76]).unwrap();
+    // 第 76 版的樣本有工作 2 第 1 次的一列看完、兩列 todo（安靜、重複各一）；另補其他幾種。
+    conn.execute_batch(&std::fs::read_to_string(sample_path(76)).unwrap())
         .unwrap();
     for (mark, state) in [
         (1, "gave_up"),
@@ -2368,7 +2390,7 @@ fn old_looked_rows_are_not_acted_on() {
         )
         .unwrap();
     }
-    migrate(&mut conn, &MIGRATIONS[..76]).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..77]).unwrap();
     let got: Vec<(String, Option<String>)> = conn
         .prepare("SELECT state, action FROM stall_checks ORDER BY mark")
         .unwrap()
@@ -2383,6 +2405,7 @@ fn old_looked_rows_are_not_acted_on() {
         old("running", None),
         old("skipped", None),
         old("done", Some("before")),
+        old("todo", None),
         old("todo", None),
     ];
     assert_eq!(got, want);

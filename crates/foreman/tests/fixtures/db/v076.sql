@@ -208,8 +208,9 @@ INSERT INTO "subproject_rules" ("project", "kind", "word", "name") VALUES ('p', 
 INSERT INTO "subproject_rules" ("project", "kind", "word", "name") VALUES ('p', 'scope', 'admin-*', '後台');
 INSERT INTO "spoken" ("id", "job_id", "action", "said_id", "said", "said_at", "at", "used_at") VALUES (1, 5, 'plan_approve', 'u1', '可以', 3, 4, 4);
 INSERT INTO "spoken" ("id", "job_id", "action", "said_id", "said", "said_at", "at", "used_at") VALUES (2, 5, 'plan_return', 'u2', '首頁先不要動', 5, 6, NULL);
-INSERT INTO "stall_checks" ("job_id", "run", "ring", "mark", "state", "look", "found", "advice", "why", "at", "started_at", "ended_at", "action", "acted_at", "no_fault") VALUES (2, 1, 'quiet', 1796772000000, 'done', 'stuck', '等鎖的指令一直沒回', '停掉重做', NULL, 1796774400000, 1796774400000, 1796774400000, NULL, NULL, 0);
-INSERT INTO "stall_checks" ("job_id", "run", "ring", "mark", "state", "look", "found", "advice", "why", "at", "started_at", "ended_at", "action", "acted_at", "no_fault") VALUES (2, 1, 'quiet', 1796773800000, 'todo', NULL, NULL, NULL, NULL, 1796774400000, NULL, NULL, NULL, NULL, 0);
+INSERT INTO "stall_checks" ("job_id", "run", "ring", "mark", "state", "look", "found", "advice", "why", "at", "started_at", "ended_at", "detail") VALUES (2, 1, 'quiet', 1796772000000, 'done', 'stuck', '等鎖的指令一直沒回', '停掉重做', NULL, 1796774400000, 1796774400000, 1796774400000, NULL);
+INSERT INTO "stall_checks" ("job_id", "run", "ring", "mark", "state", "look", "found", "advice", "why", "at", "started_at", "ended_at", "detail") VALUES (2, 1, 'quiet', 1796773800000, 'todo', NULL, NULL, NULL, NULL, 1796774400000, NULL, NULL, NULL);
+INSERT INTO "stall_checks" ("job_id", "run", "ring", "mark", "state", "look", "found", "advice", "why", "at", "started_at", "ended_at", "detail") VALUES (2, 1, 'repeat', 1796774100000, 'todo', NULL, NULL, NULL, NULL, 1796774400000, NULL, NULL, '同一個動作、同樣的結果出現了 6 次，最近一次在 12-31 10:53:41。動作：Bash cargo test。回來的開頭：「test result: FAILED」');
 INSERT INTO "settled_wait" ("job_id", "run", "lines", "seqs", "at", "since", "done_at", "refused") VALUES (2, 1, '[]', '{}', 3, 2, 3, NULL);
 INSERT INTO "settled_wait" ("job_id", "run", "lines", "seqs", "at", "since", "done_at", "refused") VALUES (2, 2, '[]', '{}', 5, 4, NULL, NULL);
 INSERT INTO "priority" ("job_id", "at") VALUES (3, 2);

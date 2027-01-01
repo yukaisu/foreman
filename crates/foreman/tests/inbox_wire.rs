@@ -9,7 +9,7 @@
 //! 保護不到：`Job` 裡 `Status`、`Why` 每一種沒逐一列（那兩個的長相由資料檔格式的測試釘著，改了資料檔也要升版）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, PressAsk, RESTART, Reply, Request};
+use foreman::inbox::wire::{self, Ask, FORMAT, LoanAsk, NewAsk, PressAsk, RESTART, Reply, Request};
 use foreman::store::prevent_rows::{Evidence, SeenNew};
 use foreman::store::sorted::{SortDone, SortLine, Taken};
 use foreman::store::{
@@ -502,6 +502,19 @@ fn every_ask() -> Vec<Ask> {
             ticket: None,
             note: Some("他指的是第 2 節".to_string()),
         }),
+        Ask::Loan(LoanAsk::Take {
+            job: 1,
+            switch: true,
+        }),
+        Ask::Loan(LoanAsk::HandBack {
+            job: 1,
+            note: "按鈕改成「送出」".to_string(),
+        }),
+        Ask::Loan(LoanAsk::DropBegin { job: 1 }),
+        Ask::Loan(LoanAsk::DropEnd {
+            job: 1,
+            unchanged: true,
+        }),
         Ask::SettledTo {
             job: 1,
             lines: vec![
@@ -525,7 +538,7 @@ fn every_ask() -> Vec<Ask> {
         },
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 46];
+    let mut seen = [false; 50];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -583,6 +596,12 @@ fn every_ask() -> Vec<Ask> {
             Ask::ConclusionSeen { .. } => 37,
             Ask::Press(_) => 44,
             Ask::SetDue { .. } => 45,
+            Ask::Loan(l) => match l {
+                LoanAsk::Take { .. } => 46,
+                LoanAsk::HandBack { .. } => 47,
+                LoanAsk::DropBegin { .. } => 48,
+                LoanAsk::DropEnd { .. } => 49,
+            },
         };
         seen[i] = true;
     }
@@ -1242,6 +1261,10 @@ const SAMPLES: &str = r#"
 {"format":45,"schema":13,"ask":{"conclusion_seen":{"job":1,"n":2,"said":"可以"}}}
 {"format":45,"schema":13,"ask":{"press":{"job":1,"action":"plan_approve","said":"可以","ticket":"1-4-0a1b2c3d","note":null}}}
 {"format":45,"schema":13,"ask":{"press":{"job":1,"action":"plan_return","said":"首頁先不要動","ticket":null,"note":"他指的是第 2 節"}}}
+{"format":45,"schema":13,"ask":{"loan":{"take":{"job":1,"switch":true}}}}
+{"format":45,"schema":13,"ask":{"loan":{"hand_back":{"job":1,"note":"按鈕改成「送出」"}}}}
+{"format":45,"schema":13,"ask":{"loan":{"drop_begin":{"job":1}}}}
+{"format":45,"schema":13,"ask":{"loan":{"drop_end":{"job":1,"unchanged":true}}}}
 {"format":45,"schema":13,"ask":{"settled_to":{"job":1,"lines":[{"line":1,"said":[1,2],"to":{"main":{"topic":"搜尋結果的庫存","body":"只顯示有或沒有","replace":true}}},{"line":2,"said":[3],"to":{"here":{"why":"只有這次示範用"}}}]}}}
 {"ok":7}
 {"ok":{"version":4,"job":{"status":{"kind":"done"},"facts":{"n":1},"lists":{},"entries":{"0":1},"backs":{},"feedback":[],"last_run":2,"conflicts":{"0":1},"looked":"ab"},"place":"this_week","started":true}}
@@ -1365,8 +1388,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 57 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 57, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 58 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 58, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

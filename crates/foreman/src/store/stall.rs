@@ -1,11 +1,11 @@
-//! 看 AI 有沒有卡住那一列（`stall_checks`，`migrations/068_stall_checks.sql`）：排進去、寫看到哪、讀回來。
+//! 看 AI 有沒有卡住那一列（`stall_checks`，`migrations/068_stall_checks.sql`、`076_stall_detail.sql`、`077_stall_act.sql`）：排進去、寫看到哪、讀回來。
 //! 排進去、派查的 AI、收答案在 `worker/watch/stall_round.rs`；什麼時候響、查的 AI 本身在 `worker/stall.rs`。
 //!
 //! 規矩：
 //! - 排進去只在那一列還沒有時寫（同一段安靜每秒都會再響，不重寫）；寫入那一刻這次執行已經真的看完
 //!   `LOOKS_MAX` 次就直接記 `capped`，不派。起不來、沒看成、不用看了都不算「看完」。
 //! - 寫看到哪只改還沒看完的那一列（`todo`、`running`）：那次執行結束後晚到的答案不存。
-//! - 看完之後照答案動手（`act`，`migrations/076_stall_act.sql`）：重讀那一列與工作、判、照一般寫入的路送事件、
+//! - 看完之後照答案動手（`act`，`migrations/077_stall_act.sql`）：重讀那一列與工作、判、照一般寫入的路送事件、
 //!   記做了什麼，同一筆交易。送出去被拒（工作換了樣子）整筆丟掉、另記 `moved`，不重送；資料檔暫時出錯的留著下一輪再判。
 
 use super::{Act, Actor, Applied, JobId, Millis, StoreError};
@@ -64,7 +64,7 @@ pub enum Ring {
     Quiet,
     /// 一格做太久（之後的改動才產生，先放好免得重建表）。
     Long,
-    /// 一直做同一個動作、得到同樣結果（同上）。
+    /// 同一個動作得到同樣結果出現滿 `stall::REPEAT_MIN` 次；第幾回是那一種第一次回來的時刻。
     Repeat,
 }
 
@@ -127,10 +127,12 @@ pub struct StallCheck {
     pub action: Option<Action>,
     /// 沒看成是額度的事（排不到、看的 AI 自己撞額度），不是那件工作的事。
     pub no_fault: bool,
+    /// 為什麼響的細節（第 76 版起）：只有 `Repeat` 那種寫一行白話，派查的 AI 時原樣帶給它；其他是空的。
+    pub detail: Option<String>,
 }
 
 const COLUMNS: &str = "job_id, run, ring, mark, state, look, found, advice, why, at, started_at, ended_at, \
-                       action, no_fault";
+                       action, no_fault, detail";
 
 fn to_i64(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
@@ -177,6 +179,7 @@ fn row(r: &Row) -> rusqlite::Result<StallCheck> {
         ended_at: r.get(11)?,
         action,
         no_fault: r.get::<_, i64>(13)? == 1,
+        detail: r.get(14)?,
     })
 }
 
@@ -221,8 +224,12 @@ pub(super) fn running_lookers(conn: &Connection) -> Result<usize, StoreError> {
 /// 寫看 AI 有沒有卡住那一列（巡查的工人層寫）。不動工作、不加版本號。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StallWrite {
-    /// 響了：還沒有這一列才寫。
-    Queue { key: Key, now: Millis },
+    /// 響了：還沒有這一列才寫。`detail` 是為什麼響的細節（只有 `Repeat` 那種有）。
+    Queue {
+        key: Key,
+        now: Millis,
+        detail: Option<String>,
+    },
     /// 改看到哪：只改還沒看完的。記 `running` 時同一句記開始看的時間，走到最後記結束的時間。
     /// `no_fault`：沒看成是額度的事（排不到、看的 AI 自己撞額度），照答案動手時不停下（`act`）。
     Set {
@@ -241,7 +248,7 @@ pub enum StallWrite {
 pub(super) fn write(conn: &mut Connection, w: &StallWrite) -> Result<bool, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let changed = match w {
-        StallWrite::Queue { key, now } => {
+        StallWrite::Queue { key, now, detail } => {
             // 只數真的看完的：起不來、沒看成、不用看了都不算。拿掉 tests/stall_flow.rs 滿 3 次那支紅。
             let looked: i64 = tx.query_row(
                 "SELECT count(*) FROM stall_checks WHERE job_id = ?1 AND run = ?2 AND state = 'done'",
@@ -256,8 +263,8 @@ pub(super) fn write(conn: &mut Connection, w: &StallWrite) -> Result<bool, Store
                 (State::Todo, None, None)
             };
             tx.execute(
-                "INSERT INTO stall_checks (job_id, run, ring, mark, state, why, at, ended_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING",
+                "INSERT INTO stall_checks (job_id, run, ring, mark, state, why, at, ended_at, detail) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT DO NOTHING",
                 params![
                     key.job,
                     to_i64(key.run),
@@ -266,7 +273,8 @@ pub(super) fn write(conn: &mut Connection, w: &StallWrite) -> Result<bool, Store
                     state.as_str(),
                     why,
                     now,
-                    ended
+                    ended,
+                    detail
                 ],
             )?
         }
