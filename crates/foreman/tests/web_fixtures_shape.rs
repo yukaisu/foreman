@@ -256,6 +256,18 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
         "`action` 是哪個動作：",
     ),
     (
+        "step.kind",
+        "### `ai`",
+        "`step` 是現在停在哪種步驟",
+        "`kind` 是哪種步驟：",
+    ),
+    (
+        "step.action",
+        "### `ai`",
+        "`step` 是現在停在哪種步驟",
+        "`action` 是控制程式做哪個動作：",
+    ),
+    (
         "retry.after_you",
         "### `ai`",
         "`retry` 是控制程式自己做的那一格",
@@ -828,6 +840,14 @@ const NESTED: &[(&str, T)] = &[
                     ("next_at", Time),
                     ("give_up_at", Time),
                     ("raw", Str),
+                ])),
+            ),
+            (
+                "step",
+                Opt(&Obj(&[
+                    ("kind", Code("step.kind")),
+                    ("action", Opt(&Code("step.action"))),
+                    ("since", Opt(&Time)),
                 ])),
             ),
         ]),

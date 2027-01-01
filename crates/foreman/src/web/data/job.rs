@@ -309,6 +309,41 @@ fn retry_of(note: Option<&RetryNote>, side: &Side) -> Value {
     })
 }
 
+/// 現在停在哪種步驟（格式說明「ai」那節的 `step`）：面板靠它分 AI 在做、控制程式自己在做、等底下的工作、
+/// 照理說馬上要開始。狀態與格子都逐種寫、不寫 `_`：多一種時這裡編不過，逼著想清楚面板要怎麼寫。
+/// `since` 只有 `start` 有：要等的都到了的那刻（`Side::start_due`）；面板從它與 `changed_at` 較晚的那個算停了多久。
+fn step_of(r: &Readable, side: &Side) -> Value {
+    let step = match r.row.job.status {
+        Status::Running { step, .. }
+        | Status::Ready { step }
+        | Status::WaitingChildren { step, .. } => step,
+        // 按過開始、要等的都到了、還沒開始（沒按開始、還在等的 `start_due` 是空的）。
+        Status::Pending => {
+            return side.start_due.map_or(
+                Value::Null,
+                |at| json!({"kind": "start", "action": null, "since": Some(at).filter(|a| *a > 0)}),
+            );
+        }
+        Status::WaitingYou { .. } | Status::Halted { .. } | Status::Done | Status::Cancelled => {
+            return Value::Null;
+        }
+    };
+    match r
+        .table
+        .as_ref()
+        .and_then(|t| t.steps.get(step))
+        .map(|s| &s.body)
+    {
+        Some(Body::Ai { .. }) => json!({"kind": "ai", "action": null, "since": null}),
+        // 格式說明的代號只用底線，跟 `retry.action` 一樣。
+        Some(Body::Program { action, .. }) => {
+            json!({"kind": "program", "action": action.replace('-', "_"), "since": null})
+        }
+        Some(Body::Children { .. }) => json!({"kind": "children", "action": null, "since": null}),
+        Some(Body::Gate { .. }) | None => Value::Null,
+    }
+}
+
 fn unreadable(read: &Read, u: &Unreadable, side: &Side, now: Millis) -> Live {
     Live {
         changed_at: u.updated_at,
@@ -320,7 +355,7 @@ fn unreadable(read: &Read, u: &Unreadable, side: &Side, now: Millis) -> Live {
         waits_for: Value::Null,
         ai: json!({
             "running": null, "last_output_at": null, "run_started_at": null, "doing": null,
-            "blocked": null, "chat_mode": null, "retry": null,
+            "blocked": null, "chat_mode": null, "retry": null, "step": null,
         }),
         snooze: snooze(side, u.updated_at, now),
         progress: Value::Null,
@@ -390,6 +425,7 @@ fn readable(
             "blocked": blocked,
             "chat_mode": chat_mode,
             "retry": retry_of(extra.retry.as_ref(), side),
+            "step": step_of(r, side),
         }),
         snooze,
         progress: r.progress.as_ref().map_or(

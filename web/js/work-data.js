@@ -1,7 +1,7 @@
 // 新面板（work.html）的資料：整包首頁資料進、要畫的結構出。純函式，不碰畫面、不讀真的時鐘；時間與時區由呼叫端給。
 // 每件多一包 `card`（類型、在哪一欄、說明各列）時用它；沒有時只寫現有欄位說得出來的，說不出來的不給、畫面就不畫。
 import { isOpenNotice } from './board.js';
-import { ago, blockedLabel, headline, HELD_BY, idleFrom, KIND_LABEL, monthDay, resetText, spanLabel, sysLines, throughSince, TRACKS, waited, waitsText, waitText, whenLabel, withCodes } from './text.js';
+import { ago, blockedLabel, headline, HELD_BY, idleFrom, KIND_LABEL, lasted, monthDay, resetText, retryName, retrySentence, spanLabel, stepSay, sysLines, throughSince, TRACKS, waited, waitsText, waitText, whenLabel, withCodes } from './text.js';
 
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -61,10 +61,8 @@ export const effort = (ask) => (QUICK.includes(ask) ? '按一下就好' : '要�
 
 // AI 在跑的多久沒動靜：取 AI 最後輸出、這輪開始、工作狀態變的時間最晚那個。
 //   不到 24 小時給 moved（「12 分鐘前還有動靜」），滿 24 小時給 halt（停了幾天）；沒給 now 或三個時間都沒有就都不給。
-//   重試中照原本首頁寫第幾次，不算停了。只放字與天數，不放毫秒：AI 每次輸出不會讓整頁重畫。
+//   只給 AI 在做的（重試中、控制程式在做的步驟不經過這裡）。只放字與天數，不放毫秒：AI 每次輸出不會讓整頁重畫。
 function pulse(job, now) {
-  const r = job.ai?.retry;
-  if (r && typeof r === 'object' && Number.isFinite(r.attempt)) return { moved: `重試中・第 ${r.attempt} 次` };
   const times = [idleFrom(job.ai), job.changed_at].filter(Number.isFinite);
   if (!Number.isFinite(now) || !times.length) return {};
   const gap = Math.max(0, now - Math.max(...times));
@@ -75,12 +73,32 @@ function pulse(job, now) {
 // 停了幾天那句：沒在跑的（等額度、AI 沒在跑）原因照寫，後面接天數；其他整句換掉。
 export const haltText = (st) => (st.off ? `停了 ${st.halt} 天` : `停了 ${st.halt} 天，沒有進展`);
 
+// 照理說馬上要往下走的（要等的都到了、交出去還沒起來、狀態不認得）停多久算看不出在等什麼。
+// 控制程式每秒巡查一輪，機器忙時一輪最慢量過約一分鐘；整個控制程式停住 2 分鐘頁頂就會亮，所以單件停 10 分鐘已經不是正常的慢。
+export const ODD_AFTER = 10 * MIN;
+const ODD_TODO = '按〔到編輯器處理〕，把這件交給編輯器裡的 AI 查';
+const isRetry = (job) => job.state === 'working' && Number.isFinite(job.ai?.retry?.attempt);
+// 控制程式自己做的那一格正在做（不是排隊、不是重試）。
+const isProgram = (job) => job.state === 'working' && job.ai?.step?.kind === 'program' && job.ai?.running === true;
+
+// 認得的等法都對不上時：控制程式整個停住寫等它恢復；從這件最後有變化、或要等的剛到齊（`ai.step.since`）那刻起
+// 不到 ODD_AFTER 寫馬上接著走；滿了（或兩個時間都沒有）算看不出在等什麼，是新的事、算進需要你處理。沒給 now 時不判，照舊馬上接著走。
+function settle(job, { now, stalled }) {
+  if (stalled) return { kind: 'run', off: true, say: '等控制程式恢復', val: null, todo: NONE };
+  const times = [job.changed_at, job.ai?.step?.since].filter(Number.isFinite);
+  const from = times.length ? Math.max(...times) : null;
+  if (!Number.isFinite(now) || (from !== null && now - from < ODD_AFTER)) return { kind: 'run', say: '馬上接著走', val: null, todo: NONE };
+  return { kind: 'need', odd: true, say: '需要你處理', val: '看不出在等什麼', since: from, todo: ODD_TODO, ask: 'odd' };
+}
+
 // 這件現在算什麼、卡上寫什麼、要使用者做什麼。由上往下第一個符合的。
 //   kind：need 需要你處理、run 執行中那區、wait 等待中、paused 暫停、done 已結束
 //   left 這件剩下的事裡要使用者決定的（leftOf 給的那一筆），算在這張卡上的件數也叫 left
 //   say 主要的字、val 接在後面的；todo 說明裡「你要做的」；spin 有沒有轉圈；icon 等待那種的圖示
 //   ask 需要你處理的是哪一種（you.kind，或 decide 要不要做、start 按開始、left 剩下的事）；moved、halt 見 pulse
 //   all 是整包的 last_seen_all_at、fresh 是詳細面板開著時照舊算新的那幾件：開好沒人動過的，看過就回等待中
+//   odd 是看不出在等什麼（settle），since 是它從什麼時候停住
+//   認得的等法列在前面；都對不上的走 settle，之後多一種等法沒在這裡補，10 分鐘後會被標成看不出在等什麼。
 export function statusOf(job, { tz, stalled = false, left = null, now = null, all = null, fresh = null } = {}) {
   const you = typeof job.you?.kind === 'string' ? job.you.kind : null;
   const need = (say) => ({ kind: 'need', say: '需要你處理', val: say, todo: headline(job), ask: you });
@@ -120,7 +138,7 @@ export function statusOf(job, { tz, stalled = false, left = null, now = null, al
     }
     if (w?.leftovers > 0) return wait('bell', '等你通知', `剩 ${w.leftovers} 件事沒處理`, `處理剩下的 ${w.leftovers} 件事`);
     if (w?.leftovers === -1) return wait('bell', '等你通知', '看過剩下的事', '看過剩下的事再核准');
-    return { kind: 'run', say: '馬上接著走', val: null, todo: NONE };
+    return settle(job, { now, stalled });
   }
   // 指揮線多半在等底下的做完，後端照樣給 working；AI 真的起來看的那幾分鐘才寫執行中。
   // 不知道 AI 在不在（null）的照舊寫執行中：等底下做完時後端一定給 false（store/read.rs 的 ai_now）。
@@ -140,14 +158,21 @@ export function statusOf(job, { tz, stalled = false, left = null, now = null, al
     const todo = FIX_BLOCKED.includes(why) ? `要你處理：${say}` : SELF_BLOCKED.includes(why) ? NONE : '看下面的原因';
     return beat({ kind: 'run', off: true, say, val: str(withCodes(job.ai.blocked.raw)), todo });
   }
-  return beat({ kind: 'run', spin: true, say: 'AI 執行中', val: null, todo: NONE });
+  // 控制程式那一格一直回錯、正在重試：試到期限還不行會自己停下，卡片照停下的規則變成需要你處理。
+  if (isRetry(job)) return { kind: 'run', off: true, say: `${retryName(job.ai.retry.action)}・一直回錯`, val: null, todo: NONE };
+  // 控制程式自己在做的步驟沒有 AI 輸出，不寫多久前還有動靜；開始多久寫在說明「卡在哪裡」。
+  if (isProgram(job)) return { kind: 'run', spin: true, say: stepSay(job.ai.step.action), val: null, todo: NONE };
+  const step = job.state === 'working' ? job.ai?.step : null;
+  if (step?.kind === 'ai' && job.ai?.running === true) return beat({ kind: 'run', spin: true, say: 'AI 執行中', val: null, todo: NONE });
+  if (step?.kind === 'children') return { kind: 'run', say: '等底下的工作做完', val: null, todo: NONE };
+  return settle(job, { now, stalled });
 }
 
-// 需要你處理的從什麼時候開始等你（只拿來判新舊）：有 you 的用 you.since；開好沒人動過的用開工作的時間；
+// 需要你處理的從什麼時候開始等你（只拿來判新舊）：看不出在等什麼的從停住那刻；有 you 的用 you.since；開好沒人動過的用開工作的時間；
 // 剩下的事要決定的、讀不出來又沒時間的只能用 changed_at（改標題也會動，刻意接受）。
-const sinceOf = (job, st) => (st.kind !== 'need' ? null : Number.isFinite(job.you?.since) ? job.you.since : ['decide', 'start'].includes(st.ask) ? job.created_at : Number.isFinite(job.changed_at) ? job.changed_at : null);
-// 卡片上「已等多久」從什麼時候算：有 you 的與開好沒人動過的才寫。
-const shownSince = (job, st) => (st.kind !== 'need' ? null : Number.isFinite(job.you?.since) ? job.you.since : ['decide', 'start'].includes(st.ask) && Number.isFinite(job.created_at) ? job.created_at : null);
+const sinceOf = (job, st) => (st.kind !== 'need' ? null : st.odd ? st.since : Number.isFinite(job.you?.since) ? job.you.since : ['decide', 'start'].includes(st.ask) ? job.created_at : Number.isFinite(job.changed_at) ? job.changed_at : null);
+// 卡片上「已等多久」從什麼時候算：看不出在等什麼的、有 you 的與開好沒人動過的才寫。
+const shownSince = (job, st) => (st.kind !== 'need' ? null : st.odd ? st.since : Number.isFinite(job.you?.since) ? job.you.since : ['decide', 'start'].includes(st.ask) && Number.isFinite(job.created_at) ? job.created_at : null);
 
 // 這件算什麼、從什麼時候等你、新的還是看過：卡片、指揮線那排、右側說明、點開時的判斷都只走這裡，參數才不會各湊各的。
 // ctx：{now, tz, stalled, left（那件自己的那筆）, all（last_seen_all_at）, fresh}
@@ -357,6 +382,16 @@ export function detailOf(job, { now, tz, stalled = false, left = null, all = nul
   const c = job.card && typeof job.card === 'object' ? job.card : {};
   const ended = st.kind === 'done';
   const reason = [st.say, st.val].filter(Boolean).join('・');
+  // 控制程式知道的事（停住、重試、在做哪一步）比卡片上 AI 寫的「卡在哪裡」新，先寫它。
+  const live = () => {
+    if (st.odd) return `已經 ${lasted(st.since, now) ?? '不知道多久'}沒往下走。不是在等你、等額度、等電腦、等 GitHub，也不是在等別件工作，照理說幾秒內就會接著走，可能是控制程式漏接了這件。`;
+    if (isRetry(job)) return retrySentence(job.ai.retry, now, tz);
+    if (isProgram(job)) {
+      const at = job.ai.run_started_at;
+      return Number.isFinite(at) ? `${st.say}，${whenLabel(at, now, tz)} 開始，已經 ${lasted(at, now)}` : st.say;
+    }
+    return null;
+  };
   const stuck = () => {
     if (st.kind === 'need' || ended) return null;
     if (st.kind === 'run') return Number.isFinite(st.halt) ? (st.off ? `${reason}，${haltText(st)}` : haltText(st)) : st.off ? reason : '無';
@@ -368,8 +403,8 @@ export function detailOf(job, { now, tz, stalled = false, left = null, all = nul
   ] : [
     ['origin', '起因', str(c.origin)],
     ['progress', '目前進度', str(c.progress) ?? str(job.ai?.doing)],
-    ['stuck', '卡在哪裡', str(c.stuck) ?? stuck()],
-    ['todo', '你要做的', (st.kind === 'need' ? str(c.todo) : null) ?? st.todo],
+    ['stuck', '卡在哪裡', live() ?? str(c.stuck) ?? stuck()],
+    ['todo', '你要做的', (st.kind === 'need' && !st.odd ? str(c.todo) : null) ?? st.todo],
     ['after', st.kind === 'need' ? '完成之後' : '接下來', str(c.after)],
   ];
   return {
