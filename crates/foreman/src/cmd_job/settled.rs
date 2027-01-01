@@ -181,14 +181,15 @@ pub fn list(
         out.push(plain(missed));
     }
     // 停在看結論那一關：結論那段交了去處的條，按〔收掉〕就寫進去，不用先補（`settle_wait::at_close`）。
-    let close = view.at_close.clone().unwrap_or_default();
+    let close = view.at_close.as_ref();
+    let writes = |n: i64| close.is_some_and(|c| c.write.contains(&n));
     if !view.left.is_empty() {
         out.push(format!("談定的 {} 件還沒交代：", view.left.len()));
         for e in &view.left {
             let (at, quote) = (day_clock(e.said_at), short_quote(&e.quote));
-            let mark = if close.write.contains(&e.n) {
+            let mark = if writes(e.n) {
                 "：結論那段有寫，按〔收掉〕就寫進去"
-            } else if close.skip.contains(&e.n) {
+            } else if close.is_some_and(|c| c.skip.contains(&e.n)) {
                 "：結論那段那一行收掉時不寫（編輯器先動過）"
             } else {
                 ""
@@ -232,11 +233,9 @@ pub fn list(
         )),
         (false, None) => out.push(format!("{line}現在有的主題：{}", view.topics.join("、"))),
     }
-    let owed = (view.left.iter())
-        .filter(|e| !close.write.contains(&e.n))
-        .count();
+    let owed = (view.left.iter()).filter(|e| !writes(e.n)).count();
     if owed > 0 {
-        let only = if close.write.is_empty() {
+        let only = if close.is_none_or(|c| c.write.is_empty()) {
             ""
         } else {
             "（標「按〔收掉〕就寫進去」的不用）"

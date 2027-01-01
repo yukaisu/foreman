@@ -274,10 +274,10 @@ pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Appli
         Ok(note) => (note, None),
         Err(e) => (None, Some(e)),
     };
-    // 合併那關：核准一定要帶你看到的是 PR 哪一版（只有網頁〔合併〕帶），不然走到合併那格會停住。
-    // 拿掉這道 tests/merge_on_web.rs 會紅。
     // 停在看結論那一關按〔收掉〕：收下後狀態就換了，要先問是哪一次執行交的結論（`conclusion::closing`）。
     let closing = conclusion::closing(tx, &row, act)?;
+    // 合併那關：核准一定要帶你看到的是 PR 哪一版（只有網頁〔合併〕帶），不然走到合併那格會停住。
+    // 拿掉這道 tests/merge_on_web.rs 會紅。
     let computed = if let Some(e) = tick_refused {
         Err(e)
     } else if let Some(pr) = unseen_merge(tx, &row, act)? {
@@ -421,7 +421,7 @@ pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Appli
     let applied = checked(tx, now, act.job, act.actor, &row, computed)?;
     // 按〔收掉〕收下了：同一筆把結論那格交的去處寫進主線。要在 `pass_if_settled` 之前，不然收尾會先被判成還有沒交代的；
     // 放在這裡、不緊貼它，之後有人在中間插會讓工作結束的也不會搶在寫入前面。
-    // 拿掉 tests/conclusion.rs `settle_at_close_` 那幾支會紅。
+    // 拿掉 tests/store_settled.rs `settle_at_close_` 那幾支會紅。
     if let Some(run) = closing {
         settle_wait::apply(tx, now, act.job, run)?;
     }

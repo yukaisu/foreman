@@ -282,20 +282,28 @@ pub(in crate::store) fn missed_at_close(
     if !super::conclusion::has_gate(&super::frozen(conn, &row.fingerprint)?.table) {
         return Ok(None);
     }
-    let sql = "SELECT lines, refused FROM settled_wait WHERE job_id = ?1 AND done_at IS NOT NULL \
+    let sql = "SELECT lines, refused, done_at FROM settled_wait WHERE job_id = ?1 AND done_at IS NOT NULL \
                ORDER BY run DESC LIMIT 1";
-    let last: Option<(String, Option<String>)> = conn
-        .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+    let last: Option<(String, Option<String>, Millis)> = conn
+        .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
-    let Some((lines, None)) = last else {
+    let Some((lines, None, done_at)) = last else {
         return Ok(None);
     };
     let lines: Vec<SettledLine> = serde_json::from_str(&lines).map_err(super::json_error)?;
     let cited: BTreeSet<i64> = lines.iter().flat_map(|l| l.said.iter().copied()).collect();
-    let missed: Vec<String> = (super::settled::left(conn, job)?.iter())
-        .filter(|e| cited.contains(&e.n))
-        .map(|e| format!("S{}", e.n))
-        .collect();
+    // 收掉那一筆寫進去的條（`settled_to` 的時間就是那一刻），之後才又變成沒交代的（他改了內容），不算收掉時被跳過。
+    // 拿掉這道 tests/store_settled.rs `settle_at_close_written_then_changed_is_not_called_skipped` 會紅。
+    let written =
+        "SELECT EXISTS (SELECT 1 FROM settled_to WHERE job_id = ?1 AND n = ?2 AND at = ?3)";
+    let mut missed = Vec::new();
+    for e in super::settled::left(conn, job)? {
+        if cited.contains(&e.n)
+            && !conn.query_row(written, params![job, e.n, done_at], |r| r.get(0))?
+        {
+            missed.push(format!("S{}", e.n));
+        }
+    }
     if missed.is_empty() {
         return Ok(None);
     }

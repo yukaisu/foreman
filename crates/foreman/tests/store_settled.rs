@@ -16,9 +16,9 @@ mod web_store;
 use foreman::store::said::{Gave, GaveSettled, Said};
 use foreman::store::sorted::{Reviewed, Sentence, SortDone, SortLine, SortWrite};
 use foreman::store::{
-    Act, Actor, Applied, By, Changed, Check, Edit, EditAct, JobId, Lapse, Lapsed, MainFact,
-    MainlineSet, Move, SeenWrite, SettleAct, SettleHow, SettledDone, SettledGo, SettledLine,
-    SettledWrite, StoreError, Words, WrapUp, topic_key,
+    Act, Actor, Applied, By, Changed, Edit, EditAct, JobId, Lapse, Lapsed, MainFact, MainlineSet,
+    Move, SettleAct, SettleHow, SettledDone, SettledGo, SettledLine, SettledWrite, StoreError,
+    Words, WrapUp, topic_key,
 };
 use foreman::typed::Talk;
 use foreman_core::decide::{Event, Status};
@@ -2007,22 +2007,7 @@ impl Desk {
 
     /// 寫結論那格交「過」：結論全文、`rest` 件剩下的事、這份去處；之後停在看結論。
     fn conclude(&self, job: JobId, settled: Vec<GaveSettled>, rest: usize) {
-        let leftovers = (0..rest)
-            .map(|i| web_store::left(&format!("通知倉庫 {i}"), "you", "寄一封信"))
-            .collect();
-        let gave = Gave {
-            texts: vec![("handoff".to_string(), "先不換引擎。".to_string())],
-            leftovers: Some(leftovers),
-            settled,
-            prevent: Some(Box::new(store_common::no_lesson())),
-            ..Gave::default()
-        };
-        let event = store_common::passed(self.w.run(job), None);
-        let act = Act {
-            said: Some(Said::Gave(gave)),
-            ..Act::new(job, event, Actor::Program)
-        };
-        self.w.h.apply(act).unwrap();
+        self.w.conclude(job, "先不換引擎。", settled, rest);
     }
 
     /// 最新一版結論全文（看結論那一關卡片顯示的那份）。
@@ -2034,32 +2019,7 @@ impl Desk {
 
     /// 給他看過、網頁按〔收掉〕（帶他看到的那一份）。
     fn close(&self, job: JobId) {
-        let n = self.w.reader.conclusion(job).unwrap().unwrap().n;
-        let seen = SeenWrite {
-            job,
-            n,
-            said: "可以".to_string(),
-        };
-        self.w.h.conclusion_seen(seen).unwrap();
-        let shown = self.w.reader.texts_shown(&[job]).unwrap();
-        let sha = shown[&job].iter().find(|t| t.kind == "handoff").unwrap();
-        let seen = store_common::readable(self.w.reader.job(job).unwrap().unwrap())
-            .row
-            .version;
-        let act = Act {
-            check: Some(Check::Texts(vec![(
-                "handoff".into(),
-                Some(sha.sha.clone()),
-            )])),
-            ..Act::new(
-                job,
-                Event::Approve {
-                    run: self.w.run(job),
-                },
-                Actor::Web { seen },
-            )
-        };
-        self.w.h.apply(act).unwrap();
+        self.w.close_conclusion(job);
     }
 
     /// 網頁按〔退回重寫〕。
@@ -2362,4 +2322,19 @@ fn settle_at_close_the_editor_before_the_hand_in_shows_as_not_written() {
         ),
         "{text}"
     );
+}
+
+/// 收掉那一下寫進去的條，之後他改了內容又變成沒交代：照舊要補，但不說成「收掉時沒寫進去」。
+#[test]
+fn settle_at_close_written_then_changed_is_not_called_skipped() {
+    let mut d = Desk::new("close-written-changed");
+    let job = d.concluding("written");
+    let s1 = d.say(job, 1, SETTLED);
+    d.conclude(job, vec![gave(&[(1, s1)], to_here())], 1);
+    d.close(job);
+    assert_eq!(d.left(job), Vec::<i64>::new());
+    d.say(job, 1, SETTLED);
+    assert_eq!(d.left(job), [1]);
+    let then = d.w.reader.settled_then(job).unwrap();
+    assert!(!then.contains("沒寫進去"), "{then}");
 }

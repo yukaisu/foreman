@@ -803,8 +803,8 @@ impl World {
         self.h.apply(act).unwrap();
     }
 
-    /// 寫結論那格交「過」：結論全文、一件剩下的事、這份談定的事去處（S 幾與那條交件時的最後一列）。
-    pub fn conclude(&self, job: JobId, body: &str, settled: Vec<GaveSettled>) {
+    /// 寫結論那格交「過」：結論全文、`rest` 件剩下的事、這份談定的事去處（S 幾與那條交件時的最後一列）。
+    pub fn conclude(&self, job: JobId, body: &str, settled: Vec<GaveSettled>, rest: usize) {
         let event = Event::Passed {
             run: self.run(job),
             facts: BTreeMap::new(),
@@ -813,7 +813,11 @@ impl World {
         };
         let gave = Gave {
             texts: vec![("handoff".to_string(), body.to_string())],
-            leftovers: Some(vec![left("通知倉庫", "you", "寄一封信")]),
+            leftovers: Some(
+                (0..rest)
+                    .map(|i| left(&format!("通知倉庫 {i}"), "you", "寄一封信"))
+                    .collect(),
+            ),
             settled,
             prevent: Some(Box::new(super::store_common::no_lesson())),
             ..Gave::default()

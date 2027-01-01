@@ -1923,11 +1923,11 @@ fn settle_at_close_the_guide_says_closing_writes_it() {
             why: "只有這次示範用".to_string(),
         },
     };
-    w.conclude(job, "先不換引擎。", vec![here]);
+    w.conclude(job, "先不換引擎。", vec![here], 1);
     let bare = w.open("b", "首頁要不要放暢銷榜", web_store::TOPIC_SEEN, true);
     w.give(bare, "take", "先不要放", Vec::new());
     w.approve(bare);
-    w.conclude(bare, "先不放。", Vec::new());
+    w.conclude(bare, "先不放。", Vec::new(), 1);
     let (code, all) = takeover(&w.db, &job.to_string());
     assert_eq!(code, Some(0), "{all}");
     let went = part(&all, "談定的去了哪裡");
