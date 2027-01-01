@@ -1784,8 +1784,11 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
         delete waits.buttons.B33;
         at(422).state = 'ai_gone';
         s.when_met = { on: false, ignore_pace: false, held: 1, pace: null };
-        // 最後一個畫面：沒有一件需要處理。
-        if (box.calm) for (const j of s.jobs) if (['needs_you', 'failed'].includes(j.state)) Object.assign(j, { state: 'working', you: null });
+        // 最後一個畫面：沒有一件需要處理。還沒決定要不要做的新工作也算需要處理，整件拿掉。
+        if (box.calm) {
+          for (const j of s.jobs) if (['needs_you', 'failed'].includes(j.state)) Object.assign(j, { state: 'working', you: null });
+          s.jobs = s.jobs.filter((j) => j.place !== 'undecided');
+        }
       },
     };
     // 打開一件會自動送「看過了」，假後端回的是原本的那件，會蓋掉上面換過的：不讓它送到。
