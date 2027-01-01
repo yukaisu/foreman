@@ -87,7 +87,7 @@ fn action_rows() -> Vec<Row> {
             assert_eq!(c.len(), 9, "動作表這一列不是 9 格：{line}");
             Row {
                 button: button_id(&c[0])
-                    .unwrap_or_else(|| panic!("動作表「按鈕」欄要用 B 加兩位數開頭：{line}")),
+                    .unwrap_or_else(|| panic!("動作表「按鈕」欄要用 B 加至少兩位數開頭：{line}")),
                 label: c[0].clone(),
                 action: c[1].trim_matches('`').to_string(),
                 retreat: c[2].clone(),
