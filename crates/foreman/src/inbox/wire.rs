@@ -102,7 +102,8 @@ use std::collections::BTreeMap;
 /// 56：多了改截止日的要求（`SetDue`，回 `DueSet`），開工作的 `Brief` 多 `due`，`StoreError` 多 `DueRefused`。
 /// 57：多了對「避免再犯」做事的要求（`PreventWrite`，回 `PreventDone`），`StoreError` 多 `NoSuchPrevent`、`PreventStale`、`PreventRefused`。
 /// 58：多了拿程式到編輯器改、交還、不改了的要求（`Loan`，回 `LoanReply`）。
-pub const FORMAT: u32 = 58;
+/// 59：改一件工作（`Edit`）多了改子專案（`Sub`）。
+pub const FORMAT: u32 = 59;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -472,6 +473,7 @@ impl Ask {
                 Edit::Title(_) => "改標題",
                 Edit::Stream(_) => "改主線",
                 Edit::Type(_) => "改類型",
+                Edit::Sub(_) => "改子專案",
             },
             Ask::PublishTable(_) => "發布步驟表",
             Ask::DropTrial(_) => "取消試用",

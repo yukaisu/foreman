@@ -20,7 +20,7 @@ const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'ob
 const size = (s) => [...s.trim()].length;
 const tooLong = (s, max) => (size(s) > max ? `最多 ${max} 個字，現在 ${size(s)} 個` : null);
 
-// stream：選了「不分專案（某條主線）」時那條；under：選的子專案掛的主線。
+// stream：選了「不分專案（某條主線）」時那條；under：選的指揮線掛的主線。
 export const emptyForm = () => ({ title: '', purpose: '', type: null, project: '', stream: null, parent: null, under: null });
 
 export const typesOf = (choices) => TYPES.filter(([k]) => Array.isArray(choices?.types) && choices.types.includes(k));
@@ -38,7 +38,7 @@ const chosen = (key) => (key ? fromKey(key) : { project: '', stream: null });
 
 // 這種類型的專案選單：[{name, stream, why}]，why 有值是現在選不到的原因。
 // 主線名單不空時「不分專案」一條主線一項，沒對到主線的專案每種類型都選不到（line）。
-// 選的子專案掛著名單上的主線時不看 line：主線跟著子專案。先後抄後端 store/mainline.rs 的 pick（明寫 → 上面那件 → 專案）。
+// 選的指揮線掛著名單上的主線時不看 line：主線跟著指揮線。先後抄後端 store/mainline.rs 的 pick（明寫 → 上面那件 → 專案）。
 export function projectsOf(choices, type, under = null) {
   const all = objects(choices?.projects).filter((p) => typeof p.name === 'string');
   const lines = linesOf(choices);

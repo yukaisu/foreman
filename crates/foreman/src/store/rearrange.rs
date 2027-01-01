@@ -65,7 +65,7 @@ pub(in crate::store) fn rearrange(
     Ok(done)
 }
 
-/// 同 `rearrange`，不提交：升級成子專案（`lane.rs`）跟「開一件統籌」同一筆。
+/// 同 `rearrange`，不提交：開指揮線（`lane.rs`）跟「開一件統籌」同一筆。
 pub(super) fn rearrange_in(
     tx: &Transaction,
     now: Millis,
@@ -176,6 +176,7 @@ fn plan_detach(tx: &Transaction, row: &Loaded, why: &str) -> Result<Plan, StoreE
     Ok(Plan {
         change: Change {
             seat: Seat::Out,
+            sub: None,
             ..unchanged(row, own)
         },
         lead: Some((

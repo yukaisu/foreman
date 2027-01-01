@@ -1,5 +1,6 @@
 //! 子專案：分法照案例檔逐列比、登記先後無關；挑的子專案在寫入那一層守（名單外、指揮線、沒登記的專案不收）；
-//! 沒挑的不存、照標題現算；登記不收的與改過來的；`list` 的件數不算指揮線與放棄的。
+//! 沒挑的不存、照標題現算；登記不收的與改過來的；`list` 的件數不算指揮線與放棄的；網頁整包每件的子專案與頂層名單，
+//! 件數跟 `list` 對得上；事後改子專案（`Edit::Sub`）收與不收的幾種、歷史多一筆。
 //!
 //! 邊界：真的在暫存資料夾開資料檔，用 `Handle` 登記與開工作（直接送 `NewJob`，不經 `job new`），用 `Reader` 讀；
 //! 專案、子專案、標題都是編的。
@@ -12,14 +13,17 @@ mod store_common;
 use foreman::store::read::Reader;
 use foreman::store::writer::Handle;
 use foreman::store::{
-    Actor, Brief, NewJob, NoSubWhy, Opening, StoreError, Sub, SubHow, SubMoved, SubRest,
-    SubprojectSet, Words,
+    Actor, Brief, Edit, EditAct, NewJob, NoSubWhy, Opening, StoreError, Sub, SubHow, SubMoved,
+    SubRest, SubprojectSet, Words,
 };
-use foreman_core::decide::{Event, Status};
+use foreman_core::decide::{Event, Note, Refusal, Status};
 use foreman_core::table::Value;
+use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 use std::path::Path;
-use store_common::{drop_job, dump, new_job, open_writer, readable, send, snapshot_of, temp_dir};
+use store_common::{
+    NOW, drop_job, dump, new_job, open_writer, readable, send, snapshot_of, temp_dir,
+};
 
 const CASES: &str = include_str!("fixtures/subproject-cases.tsv");
 
@@ -485,4 +489,207 @@ fn list_counts_open_and_done_jobs_but_not_leads_or_dropped() {
         BTreeMap::from([("admin".to_string(), 3), ("main".to_string(), 2)])
     );
     assert_eq!(said(reader.sub_of(a1).unwrap()), "shop/admin:rule");
+}
+
+/// 做完一件不是指揮線的（兩道關卡，核准第一道就做完）。
+fn done_plain(h: &Handle, db: &Path, title: &str) -> i64 {
+    let plain = NewJob {
+        snapshot: snapshot_of(
+            &(LEAD_QUICK.replace("lead-quick", "two-gates")).replace(
+                "kind = \"children\"\nopen = true\n",
+                "kind = \"gate\"\ntitle = \"再看\"\n",
+            ),
+            "x",
+        ),
+        ..lead_in(LEAD_QUICK, HOME, title, None)
+    };
+    let id = h.open_job(plain).unwrap();
+    finish_quick_lead(h, db, id);
+    id
+}
+
+/// 網頁整包裡編號 `id` 那件的 `sub`。
+fn sub_in(home: &Json, id: i64) -> Json {
+    let jobs = home["jobs"].as_array().unwrap();
+    let job = jobs.iter().find(|j| j["id"] == id);
+    job.unwrap_or_else(|| panic!("整包裡沒有工作 {id}"))["sub"].clone()
+}
+
+/// 網頁整包：每件帶分到的子專案（挑的、照規則、其他都算這個、整個算進來的專案），指揮線（沒結束、做完的）與沒登記的
+/// 專案是 null，挑過的 `auto` 寫改回照標題會分到哪；頂層名單照登記先後。每個子專案沒結束加做完（不含放棄的）
+/// 等於 `list` 的件數：面板按鈕上的數字跟 `subproject list` 對得上。
+#[test]
+fn the_snapshot_carries_each_jobs_sub_and_matches_list() {
+    let dir = temp_dir("sub-snapshot");
+    let db = dir.join("foreman.db");
+    let writer = open_writer(&dir);
+    let h = writer.handle();
+    h.set_subproject(sub_set(HOME, "admin", &["admin"], &[], None))
+        .unwrap();
+    h.set_subproject(sub_set(HOME, "main", &[], &["tools"], Some(SubRest::Plain)))
+        .unwrap();
+    let open = |new: NewJob| h.open_job(new).unwrap();
+    let rule_job = open(job_in(HOME, "feat(admin): 一", None));
+    let picked = open(job_in(HOME, "feat: 二", Some("admin")));
+    let rest = open(job_in(HOME, "feat: 三", None));
+    let covered = open(job_in("tools", "feat: 四", None));
+    let dropped = open(job_in(HOME, "feat(admin): 不要了", None));
+    drop_job(&h, dropped, "不要了", Actor::Program).unwrap();
+    let lead_open = open(lead(HOME, "feat(admin): 還在統籌", None));
+    let lead_done = open(lead_in(LEAD_QUICK, HOME, "feat(admin): 統籌完了", None));
+    finish_quick_lead(&h, &db, lead_done);
+    let done = done_plain(&h, &db, "feat(admin): 做完的");
+    let other = open(job_in("other", "feat(admin): 別的專案", None));
+
+    let reader = Reader::open(&db).unwrap();
+    let home = foreman::web::data::home(&reader, NOW).unwrap();
+    let sub = |project: &str, name: &str, picked: bool, auto: &str| json!({"project": project, "name": name, "picked": picked, "auto": auto});
+    assert_eq!(sub_in(&home, rule_job), sub(HOME, "admin", false, "admin"));
+    assert_eq!(sub_in(&home, picked), sub(HOME, "admin", true, "main"));
+    assert_eq!(sub_in(&home, rest), sub(HOME, "main", false, "main"));
+    assert_eq!(sub_in(&home, covered), sub(HOME, "main", false, "main"));
+    assert_eq!(sub_in(&home, done), sub(HOME, "admin", false, "admin"));
+    assert_eq!(sub_in(&home, dropped), sub(HOME, "admin", false, "admin"));
+    for id in [lead_open, lead_done, other] {
+        assert_eq!(sub_in(&home, id), Json::Null, "工作 {id} 不該有子專案");
+    }
+    assert_eq!(
+        home["subprojects"],
+        json!([{"project": HOME, "covers": ["tools"], "rest": 1, "names": [
+            {"name": "admin", "scopes": ["admin"]},
+            {"name": "main", "scopes": []},
+        ]}])
+    );
+
+    let mut counted: BTreeMap<String, i64> = BTreeMap::new();
+    for job in home["jobs"].as_array().unwrap() {
+        let name = job["sub"]["name"].as_str();
+        if let Some(name) = name.filter(|_| job["place"] != "dropped") {
+            *counted.entry(name.to_string()).or_default() += 1;
+        }
+    }
+    let listed: BTreeMap<String, i64> = (reader.subprojects().unwrap().into_iter())
+        .map(|r| (r.name, r.jobs))
+        .collect();
+    assert_eq!(counted, listed);
+    assert_eq!(
+        listed,
+        BTreeMap::from([("admin".into(), 3), ("main".into(), 2)])
+    );
+
+    // 〔改子專案〕（B103）只給沒結束、不是指揮線、專案登記過子專案的（整個算進來的也算）。
+    let has = |id: i64| {
+        let jobs = home["jobs"].as_array().unwrap();
+        let job = jobs.iter().find(|j| j["id"] == id).unwrap();
+        !job["buttons"]["B103"].is_null()
+    };
+    for (id, want) in [
+        (rest, true),
+        (covered, true),
+        (lead_open, false),
+        (done, false),
+        (dropped, false),
+        (other, false),
+    ] {
+        assert_eq!(has(id), want, "工作 {id} 的 B103");
+    }
+    // 按下去：沒帶 `sub` 這一欄不當成改回、什麼都不寫；帶了名字照改，件數跟著變。
+    let version = readable(reader.job(rest).unwrap().unwrap()).row.version;
+    let body = |input: Json| {
+        json!({"format": 4, "button": "B103", "action": "sub_set", "job": rest, "version": version,
+               "check": null, "input": input})
+    };
+    let before = dump(&db);
+    let (reply, _) = foreman::web::press::once(&db, &h, &body(json!({})), NOW);
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(dump(&db), before, "沒帶 sub 卻寫了東西");
+    let (reply, _) = foreman::web::press::once(&db, &h, &body(json!({"sub": "admin"})), NOW);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(said(reader.sub_of(rest).unwrap()), "shop/admin:picked");
+    let listed: BTreeMap<String, i64> = (reader.subprojects().unwrap().into_iter())
+        .map(|r| (r.name, r.jobs))
+        .collect();
+    assert_eq!(
+        listed,
+        BTreeMap::from([("admin".into(), 4), ("main".into(), 1)])
+    );
+}
+
+/// 事後改子專案：名單內的（含整個算進來的專案挑那個專案的名字）、改回照標題算照收，歷史多一筆；名單外、指揮線、
+/// 結束的、跟存著的一樣的不收、什麼都沒寫。比的是存著的，不是照標題分到的：分到 main 的挑成 main 照收。
+#[test]
+fn changing_a_sub_checks_the_list_and_keeps_history() {
+    let dir = temp_dir("sub-edit");
+    let db = dir.join("foreman.db");
+    let writer = open_writer(&dir);
+    let h = writer.handle();
+    h.set_subproject(sub_set(HOME, "admin", &["admin"], &[], None))
+        .unwrap();
+    h.set_subproject(sub_set(HOME, "main", &[], &["tools"], Some(SubRest::Plain)))
+        .unwrap();
+    let job = h.open_job(job_in(HOME, "feat: 改首頁", None)).unwrap();
+    let tools = h.open_job(job_in("tools", "feat: 換工具", None)).unwrap();
+    let lead_id = h.open_job(lead(HOME, "統籌", None)).unwrap();
+    let done = done_plain(&h, &db, "feat: 做完的");
+    let reader = Reader::open(&db).unwrap();
+    let version = |id| readable(reader.job(id).unwrap().unwrap()).row.version;
+    let edit = |id, to: Option<&str>| {
+        let mut act = EditAct::new(
+            id,
+            Edit::Sub(to.map(str::to_string)),
+            Actor::Cli { seen: version(id) },
+        );
+        act.why = Some(w("分錯了"));
+        h.edit_job(act)
+    };
+    let refused = |id, to: Option<&str>, want: &str| {
+        let before = dump(&db);
+        let got = edit(id, to);
+        let said = match &got {
+            Err(StoreError::Refused(Refusal::NotNow)) => "not_now",
+            Err(StoreError::Refused(Refusal::Finished)) => "finished",
+            Err(StoreError::NoSub {
+                why: NoSubWhy::NotListed,
+                ..
+            }) => "not_listed",
+            other => panic!("工作 {id} 改成 {to:?} 應該不收（{want}），拿到 {other:?}"),
+        };
+        assert_eq!(said, want, "工作 {id} 改成 {to:?}");
+        assert_eq!(dump(&db), before, "工作 {id} 改成 {to:?} 不收卻寫了東西");
+    };
+    let last = |id| reader.history(id).unwrap().pop().unwrap().note;
+    let changed = |from: Option<&str>, to: Option<&str>| Note::SubChanged {
+        from: from.map(str::to_string),
+        to: to.map(str::to_string),
+        why: Some("分錯了".to_string()),
+        editor: false,
+    };
+
+    refused(job, Some("nope"), "not_listed");
+    refused(job, None, "not_now");
+    // 照標題分到 main、沒挑過：挑成 main 照收，之後分法改了它才不會跟著跑。
+    let before = version(job);
+    edit(job, Some("main")).unwrap();
+    assert_eq!(version(job), before + 1);
+    assert_eq!(stored_sub(&db, job).as_deref(), Some("main"));
+    assert_eq!(last(job), changed(None, Some("main")));
+    assert_eq!(said(reader.sub_of(job).unwrap()), "shop/main:picked");
+    refused(job, Some("main"), "not_now");
+    edit(job, Some("admin")).unwrap();
+    assert_eq!(said(reader.sub_of(job).unwrap()), "shop/admin:picked");
+    // 改回照標題算：存空的、照標題重算。
+    edit(job, None).unwrap();
+    assert_eq!(stored_sub(&db, job), None);
+    assert_eq!(last(job), changed(Some("admin"), None));
+    assert_eq!(said(reader.sub_of(job).unwrap()), "shop/main:rest");
+    // 整個算進 shop 的專案挑 shop 名單上的名字照收。
+    edit(tools, Some("admin")).unwrap();
+    assert_eq!(said(reader.sub_of(tools).unwrap()), "shop/admin:picked");
+    refused(lead_id, Some("admin"), "not_now");
+    refused(done, Some("main"), "finished");
+    let home = foreman::web::data::home(&reader, NOW).unwrap();
+    assert_eq!(
+        sub_in(&home, tools),
+        json!({"project": HOME, "name": "admin", "picked": true, "auto": "main"})
+    );
 }

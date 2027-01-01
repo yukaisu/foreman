@@ -72,6 +72,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Retitled { .. } => "retitled",
         Note::StreamChanged { .. } => "stream_changed",
         Note::TypeChanged { .. } => "type_changed",
+        Note::SubChanged { .. } => "sub_changed",
         Note::BriefChanged { .. } => "brief_changed",
         Note::ChildAdded { .. } => "child_added",
         Note::AddRefused { .. } => "add_refused",
@@ -344,6 +345,15 @@ fn every_history_note_reads_as_a_chinese_line() {
                 editor: false,
             },
             "設了主線「找書」",
+        ),
+        (
+            Note::SubChanged {
+                from: None,
+                to: Some("後台".into()),
+                why: Some("標題沒寫括號".into()),
+                editor: false,
+            },
+            "子專案挑成「後台」，原因：「標題沒寫括號」",
         ),
         (
             Note::ChildAdded {
@@ -625,7 +635,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 2 格 extra-check 在編輯器說不改了",
         ),
     ];
-    covers(&samples, note_kind, 61);
+    covers(&samples, note_kind, 62);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -770,6 +780,25 @@ fn every_history_note_reads_as_a_chinese_line() {
                 to: "fix".into(),
             },
             "類型設成「修正錯誤」",
+        ),
+        // 子專案改回照標題算、換一個，原因與誰下的照主線那樣接。
+        (
+            Note::SubChanged {
+                from: Some("後台".into()),
+                to: None,
+                why: Some("挑錯了".into()),
+                editor: true,
+            },
+            "編輯器裡的 AI 改的：子專案從「後台」改回照標題算，原因：「挑錯了」",
+        ),
+        (
+            Note::SubChanged {
+                from: Some("後台".into()),
+                to: Some("找書本體".into()),
+                why: None,
+                editor: false,
+            },
+            "子專案從「後台」改成「找書本體」",
         ),
     ];
     for (n, want) in &lines {

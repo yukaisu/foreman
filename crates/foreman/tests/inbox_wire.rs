@@ -168,6 +168,18 @@ fn every_ask() -> Vec<Ask> {
             why: None,
             seen: 2,
         },
+        Ask::Edit {
+            job: 1,
+            edit: Edit::Sub(Some("後台".to_string())),
+            why: Some(words("標題沒寫括號")),
+            seen: 2,
+        },
+        Ask::Edit {
+            job: 1,
+            edit: Edit::Sub(None),
+            why: Some(words("挑錯了")),
+            seen: 2,
+        },
         Ask::PublishTable(Publish {
             snapshot: Snapshot {
                 fingerprint: "cd".to_string(),
@@ -538,7 +550,7 @@ fn every_ask() -> Vec<Ask> {
         },
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 50];
+    let mut seen = [false; 51];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -556,6 +568,7 @@ fn every_ask() -> Vec<Ask> {
                 Edit::Title(_) => 9,
                 Edit::Stream(_) => 10,
                 Edit::Type(_) => 33,
+                Edit::Sub(_) => 50,
             },
             Ask::PublishTable(_) => 11,
             Ask::DropTrial(_) => 12,
@@ -1210,6 +1223,8 @@ const SAMPLES: &str = r#"
 {"format":45,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":"找書"},"why":"選錯了","seen":2}}}
 {"format":45,"schema":13,"ask":{"edit":{"job":1,"edit":{"stream":null},"why":null,"seen":2}}}
 {"format":45,"schema":13,"ask":{"edit":{"job":1,"edit":{"type":"fix"},"why":null,"seen":2}}}
+{"format":45,"schema":13,"ask":{"edit":{"job":1,"edit":{"sub":"後台"},"why":"標題沒寫括號","seen":2}}}
+{"format":45,"schema":13,"ask":{"edit":{"job":1,"edit":{"sub":null},"why":"挑錯了","seen":2}}}
 {"format":45,"schema":13,"ask":{"publish_table":{"snapshot":{"fingerprint":"cd","body":"{}"},"trial":true,"why":"試新版"}}}
 {"format":45,"schema":13,"ask":{"drop_trial":{"name":"demo","why":"不試了"}}}
 {"format":45,"schema":13,"ask":{"switch_table":{"job":1,"to":2,"how":"move_on","why":"照新版","seen":2}}}
@@ -1388,8 +1403,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 58 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 58, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 59 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 59, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

@@ -175,6 +175,8 @@ struct Change {
     grasp: Option<Grasp>,
     /// 掛在誰底下。只有 `rearrange.rs`、`attach.rs` 會改。
     seat: Seat,
+    /// 挑的子專案（`jobs.sub`）；外層 `None` 不改，`Some(None)` 是改回照標題算。只有 `plan_sub` 給值。
+    sub: Option<Option<String>>,
 }
 
 /// 工作類型怎麼寫。分兩種：換版帶來的只能補空的，不能蓋掉使用者講過的。
@@ -817,6 +819,7 @@ fn change_of(row: &Loaded, (d, close): (Decision, Vec<Close>)) -> Change {
         waiting_since: None,
         grasp: None,
         seat: Seat::Keep,
+        sub: None,
     }
 }
 
@@ -931,6 +934,7 @@ fn plan_edit(
             (None, Some(to), note)
         }
         Edit::Type(to) => return plan_type(tx, row, to),
+        Edit::Sub(to) => return plan_sub(tx, row, to.as_deref(), why, editor),
     };
     Ok(Change {
         state: None,
@@ -950,6 +954,7 @@ fn plan_edit(
         waiting_since: None,
         grasp: None,
         seat: Seat::Keep,
+        sub: None,
     })
 }
 
@@ -973,6 +978,39 @@ fn plan_type(tx: &Transaction, row: &Loaded, to: &str) -> Result<Change, StoreEr
     };
     Ok(Change {
         work_type: Some(NewType::Set(to.to_string())),
+        ..unchanged(row, note)
+    })
+}
+
+/// 改挑的子專案（`None` 是改回照標題算）：結束的不收；指揮線、跟存著的 `jobs.sub` 一樣的不收。比存下來的、不比照標題
+/// 分到的：沒挑過、照標題剛好分到後台的，挑成後台要收，之後分法改了它才不會跟著跑。名字要在名單上，交給
+/// `subproject::checked`（名單外回 `NoSub`）；拿掉那一句 `tests/subproject.rs` 會紅。
+fn plan_sub(
+    tx: &Transaction,
+    row: &Loaded,
+    to: Option<&str>,
+    why: Option<&Words>,
+    editor: bool,
+) -> Result<Change, StoreError> {
+    let (table, job) = thaw(tx, row)?;
+    if matches!(job.status, Status::Done | Status::Cancelled) {
+        return Err(StoreError::Refused(Refusal::Finished));
+    }
+    let sql = "SELECT project, sub FROM jobs WHERE id = ?1";
+    let (project, from): (String, Option<String>) =
+        tx.query_row(sql, [row.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if table.leads() || from.as_deref() == to {
+        return Err(StoreError::Refused(Refusal::NotNow));
+    }
+    let to = subproject::checked(tx, &project, to, false)?;
+    let note = Note::SubChanged {
+        from,
+        to: to.clone(),
+        why: why.map(|w| w.as_str().to_string()),
+        editor,
+    };
+    Ok(Change {
+        sub: Some(to),
         ..unchanged(row, note)
     })
 }
@@ -1006,6 +1044,7 @@ fn unchanged(row: &Loaded, note: Note) -> Change {
         waiting_since: None,
         grasp: None,
         seat: Seat::Keep,
+        sub: None,
     }
 }
 
@@ -1474,6 +1513,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 waiting_since: None,
                 grasp: None,
                 seat: Seat::Keep,
+                sub: None,
             };
             // 移出本週等於停下：在跑的 AI 叫停，狀態記成被停掉，那一次執行收尾成被移出本週。
             // 統籌工作正在看時也送：狀態不變，只叫停那個 AI。
@@ -1512,6 +1552,7 @@ fn plan_move(tx: &Transaction, now: Millis, row: &Loaded, mv: &Move) -> Result<C
                 waiting_since: None,
                 grasp: None,
                 seat: Seat::Keep,
+                sub: None,
             };
             // 拿到編輯器改、還沒交還：不收，不然兩邊同時改。跟寫入同一筆交易；拿掉 tests/code_loan.rs「拿走期間不動」會紅。
             loan::not_lent(tx, row.id)?;
@@ -1597,6 +1638,7 @@ fn drop_change(
         waiting_since: None,
         grasp: None,
         seat: Seat::Keep,
+        sub: None,
     })
 }
 
@@ -1720,7 +1762,8 @@ fn write(
          title = coalesce(?11, title), stream = CASE WHEN ?12 THEN ?13 ELSE stream END, \
          purpose = coalesce(?19, purpose), about = coalesce(?20, about), \
          {set_seat}know = coalesce(?15, know), depth = coalesce(?16, depth), \
-         work_type = CASE WHEN ?18 THEN ?17 ELSE coalesce(work_type, ?17) END \
+         work_type = CASE WHEN ?18 THEN ?17 ELSE coalesce(work_type, ?17) END, \
+         sub = CASE WHEN ?21 THEN ?22 ELSE sub END \
          WHERE id = ?7 AND version = ?8{no_fp}"
     );
     let (purpose, about) = c.brief.unzip();
@@ -1750,7 +1793,9 @@ fn write(
             }),
             matches!(c.work_type, Some(NewType::Set(_))),
             purpose.flatten(),
-            about.flatten()
+            about.flatten(),
+            c.sub.is_some(),
+            c.sub.flatten()
         ],
     )?;
     if changed != 1 {
@@ -2635,6 +2680,7 @@ fn keep_change(row: &Loaded, note: Note) -> Change {
         waiting_since: None,
         grasp: None,
         seat: Seat::Keep,
+        sub: None,
     }
 }
 
@@ -3060,6 +3106,7 @@ fn switch_in(tx: &Transaction, now: Millis, act: &SwitchAct) -> Result<(Applied,
         waiting_since: keep_waiting,
         grasp: None,
         seat: Seat::Keep,
+        sub: None,
     };
     let actor = actor_of(act.by, act.seen);
     let (version, place, started) =
@@ -3401,6 +3448,7 @@ fn put_back(
         waiting_since: Some(p.waiting_since),
         grasp: None,
         seat: Seat::Keep,
+        sub: None,
     };
     let stale = StoreError::Stale {
         job: row.id,

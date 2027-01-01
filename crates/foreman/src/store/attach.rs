@@ -87,6 +87,7 @@ pub(super) fn plan_attach(
     Ok(Plan {
         change: Change {
             seat: Seat::Under(seat),
+            sub: None,
             ..unchanged(row, own)
         },
         lead: Some((under, theirs)),
@@ -157,6 +158,7 @@ pub(super) fn follow(
     };
     let change = Change {
         seat: Seat::Under(seat),
+        sub: None,
         ..unchanged(&row, own)
     };
     checked(tx, now, new, Actor::Program, &row, Ok(change))?;

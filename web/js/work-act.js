@@ -214,6 +214,25 @@ function typePick(job, ctx, rs) {
   if (idle()) send.disabled = true;
   return [h('span', { class: 'n' }, '類型'), draftSelect(key, '工作類型', TYPES, { first: now ? null : '選一個', def: now, disabled: off, onPick: () => { send.disabled = off || idle(); } }), send];
 }
+// 改子專案：名單照整包頂層 `subprojects`（那件歸到的專案那份）。選項的值前面加 `name:`，跟「自動」分得開，
+// 叫「auto」的子專案也不會撞名。選「自動」送 null：改回照標題算（store/apply.rs 的 `plan_sub`）。
+export function subPick(job, ctx, rs) {
+  if (!job.buttons?.B103) return null;
+  const home = job.sub?.project ?? job.project;
+  const entry = objects(ctx.snapshot?.subprojects).find((g) => g.project === home || (Array.isArray(g.covers) && g.covers.includes(home)));
+  const names = objects(entry?.names).map((n) => n.name).filter((n) => typeof n === 'string');
+  const auto = job.sub?.auto ? `自動（照標題：${job.sub.auto}）` : '自動（照標題分不到）';
+  const choices = [['auto', auto], ...names.map((n) => [`name:${n}`, n])];
+  const key = `sub:${job.id}`;
+  const now = job.sub?.picked ? `name:${job.sub.name}` : 'auto';
+  const picked = (v) => (v === 'auto' ? null : v.slice(5));
+  const said = (i) => (i.sub === null ? '完成：改回照標題算' : `完成：改成「${i.sub}」`);
+  const send = button(ctx, rs, job, 'B103', '改子專案', { input: () => (draft(key) && draft(key) !== now ? { sub: picked(draft(key)) } : null), draftKeys: [key], okText: (_r, i) => said(i) });
+  const idle = () => !draft(key) || draft(key) === now;
+  const off = send.disabled;
+  if (idle()) send.disabled = true;
+  return [h('span', { class: 'n' }, '子專案'), draftSelect(key, '子專案', choices, { def: now, disabled: off, onPick: () => { send.disabled = off || idle(); } }), send];
+}
 // 重新開啟：接回原本那件，或另開一件；回來的那件就是接下來要看的。
 const carried = new Map(); // 新的那件 → 從哪件另開的（給人看的編號）
 export const reopenButton = (job, ctx, rs, env, opts = {}) => button(ctx, rs, job, 'B90', '重新開啟', {
@@ -329,13 +348,14 @@ export function renderAct(job, view, tab, env) {
   };
   const model = modelPick(job, ctx, rs);
   const type = typePick(job, ctx, rs);
+  const sub = subPick(job, ctx, rs);
   const buttons = cut.rest.filter((el) => has(el, 'btn'));
   const others = cut.rest.filter((el) => !has(el, 'btn'));
   const wrap = job.buttons?.B91 ? env.wrapForm?.(job, ctx, rs) ?? null : null;
-  if (model || type || cut.rest.length || job.buttons?.B91) {
-    pops.more = [others.filter((el) => !has(el, 'reason')), row(type), row(model), row(buttons), others.filter((el) => has(el, 'reason')), cut.says.rest.map(note), h('div', { 'data-slot': 'wrap' }, wrap)];
+  if (model || type || sub || cut.rest.length || job.buttons?.B91) {
+    pops.more = [others.filter((el) => !has(el, 'reason')), row(type), row(sub), row(model), row(buttons), others.filter((el) => has(el, 'reason')), cut.says.rest.map(note), h('div', { 'data-slot': 'wrap' }, wrap)];
     // 〔開指揮線〕的輸入框還沒接上、又沒有別的：不畫一個空的〔更多〕。
-    if (!model && !type && !cut.rest.length && !wrap) pops.more = null;
+    if (!model && !type && !sub && !cut.rest.length && !wrap) pops.more = null;
   }
   if (ui.pop && !pops[ui.pop]) closePop();
   const toggle = (key, label) => pops[key] && h('button', { class: 'go', type: 'button', 'aria-expanded': String(ui.pop === key), 'data-k': `pop:${key}`, on: { click: () => { const open = ui.pop === key; closePop(); if (!open) ui.pop = key; env.on.redraw(); } } }, label, icon('w-down', ''));

@@ -202,6 +202,7 @@ fn press(note: &Note) -> Press {
         | Note::Reopened { .. }
         | Note::Retitled { .. }
         | Note::StreamChanged { .. }
+        | Note::SubChanged { .. }
         | Note::BriefChanged { .. }
         | Note::TypeChanged { .. }
         | Note::ChildAdded { .. }

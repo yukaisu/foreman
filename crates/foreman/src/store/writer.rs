@@ -132,7 +132,7 @@ enum Request {
         Box<OpenDigest>,
         SyncSender<Result<Option<DigestOpened>, StoreError>>,
     ),
-    /// 新面板開一件工作、把一件升級成子專案（規則在 `lane.rs`）。
+    /// 新面板開一件工作、替一件開指揮線（規則在 `lane.rs`）。
     LaneNew(Box<LaneNew>, SyncSender<Result<LaneOpened, StoreError>>),
     LaneWrap(Box<LaneWrap>, SyncSender<Result<LaneWrapped, StoreError>>),
     /// 把處理過的一件拿回來（規則在 `leftovers.rs`）。
@@ -589,7 +589,7 @@ impl Handle {
         self.ask(|reply| Request::LaneNew(Box::new(act), reply))
     }
 
-    /// 把一件升級成子專案。修改次數對不上回 `Stale`，不收回 `LaneRefused`，都什麼都沒寫。成功發兩件的通知。
+    /// 替一件開指揮線。修改次數對不上回 `Stale`，不收回 `LaneRefused`，都什麼都沒寫。成功發兩件的通知。
     pub fn wrap_lane(&self, act: LaneWrap) -> Result<LaneWrapped, StoreError> {
         self.ask(|reply| Request::LaneWrap(Box::new(act), reply))
     }

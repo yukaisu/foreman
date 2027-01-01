@@ -801,6 +801,24 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"stream_changed","from":"找書","to":"工具","why":"選錯了","editor":true}"#,
         ),
         (
+            Note::SubChanged {
+                from: None,
+                to: Some("後台".into()),
+                why: Some("標題沒寫括號".into()),
+                editor: true,
+            },
+            r#"{"kind":"sub_changed","to":"後台","why":"標題沒寫括號","editor":true}"#,
+        ),
+        (
+            Note::SubChanged {
+                from: Some("後台".into()),
+                to: None,
+                why: None,
+                editor: false,
+            },
+            r#"{"kind":"sub_changed","from":"後台"}"#,
+        ),
+        (
             Note::ChildAdded {
                 job: 21,
                 title: "派小幫手".into(),
@@ -1307,6 +1325,7 @@ fn note_index(note: &Note) -> usize {
         Note::PressedForYou { .. } => 63,
         Note::Stalled { .. } => 64,
         Note::Redone { .. } => 65,
+        Note::SubChanged { .. } => 66,
     }
 }
 
@@ -1360,7 +1379,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 66, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 67, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

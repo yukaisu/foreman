@@ -87,6 +87,9 @@ pub const USAGE: &str = "用法：
                                       要用 --clash-file 附上哪裡對不上。計畫、完成條件不跟著動
   foreman job edit <編號> --stream <主線> [--why <原因> --seen <版本號>]
                                       改掛的主線，單獨下。不帶 --seen 只看改前改後；登記過主線之後只收登記過的名字
+  foreman job edit <編號> (--sub <子專案> | --sub-auto) [--why <原因> --seen <版本號>]
+                                      改挑的子專案，單獨下；--sub-auto 是改回照標題算。不帶 --seen 只看改前改後；
+                                      只收那個專案登記過的名字，結束的、指揮線不收
   foreman job edit <編號> --due <2027-01-08 或 無> --why <原因> --seen <版本號>
                                       改、拿掉（寫「無」）截止日，單獨下、一定要寫。已經過了的日期不收；
                                       工作本身不算有動靜，版本號不變
