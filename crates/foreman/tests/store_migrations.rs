@@ -318,6 +318,10 @@ const PINNED: &[(&str, &str)] = &[
         "068_stall_checks",
         "ae996a8b1b9fcef6595d4eae146cf50fb5bb0f41fa3ef8a41d07a3d275e48cfd",
     ),
+    (
+        "069_settled_wait",
+        "f24e33edfcc95502ea0a56143b94d26a1386a18531d3a4b7d03e533e993cf47f",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -453,6 +457,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (66, BUILT_V18),
     (67, BUILT_V18),
     (68, BUILT_V18),
+    (69, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1443,6 +1448,8 @@ INSERT INTO checkups (job_id, run, ran, state, why, at, started_at, tries, fault
   VALUES (5, 10, 1, 'gave_up', '查超過 20 分鐘', 3, 3, 1, 'own'),
   (5, 11, 1, 'gave_up', '停下 30 分鐘還沒派出去', 3, NULL, 0, 'outside'),
   (5, 12, 1, 'gave_up', '舊版記的', 3, 3, 0, NULL);
+INSERT INTO settled_wait VALUES (2, 1, '[]', '{}', 3, 2, 3, NULL),
+  (2, 2, '[]', '{}', 5, 4, NULL, NULL);
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
@@ -1491,6 +1498,7 @@ fn build_sample(db: &Path) -> String {
             questions: Vec::new(),
             judged: None,
             sorted: Vec::new(),
+            settled: Vec::new(),
         });
         h.apply(Act {
             said: Some(said),

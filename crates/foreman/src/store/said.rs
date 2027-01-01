@@ -76,6 +76,17 @@ pub struct Gave {
     pub judged: Option<Judged>,
     /// 審查的 AI 把使用者說過的話分成哪一種（`sorted::from_review`），過不過都存。
     pub sorted: Vec<Reviewed>,
+    /// 最後一格的 AI 交的談定的事去了哪裡，一行一筆（`settle_wait.rs`）；只有過的才存。
+    pub settled: Vec<GaveSettled>,
+}
+
+/// 最後一格的 AI 交的一行去處。`said` 是引的已有的條（S 編號, 組派工單時那條的最後一列）；
+/// `rows` 是引這次分類的第幾筆（`Gave::sorted` 的位置，從 0 算；新分出來的還沒有 S 編號，存的時候才換）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GaveSettled {
+    pub said: Vec<(i64, i64)>,
+    pub rows: Vec<usize>,
+    pub to: super::SettledGo,
 }
 
 /// AI 交的一件剩下的事（型別放這裡的理由同 `SaidQuestion`）。`kind` 是 `said::LEFTOVER_KINDS`、

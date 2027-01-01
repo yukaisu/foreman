@@ -129,9 +129,9 @@ use crate::store::snap::AccountRow;
 use crate::store::stall::Ring;
 use crate::store::writer::Handle;
 use crate::store::{
-    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, LoanEnd, Millis, PlacedFile,
-    PlanStops, PrEnd, PrSaid, ProcId, Project, Read, Readable, RunRow, StoreError, Tidy, TidyState,
-    TidyWrite, is_plan_review, said_before,
+    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, LoanEnd, Millis, OrderSettle,
+    PlacedFile, PlanStops, PrEnd, PrSaid, ProcId, Project, Read, Readable, RunRow, StoreError,
+    Tidy, TidyState, TidyWrite, is_plan_review, said_before,
 };
 use crate::workspace::RefError;
 use crate::workspace::{self, Places};
@@ -155,7 +155,8 @@ use foreman_core::said::{
 };
 use foreman_core::switch::passed_one_way;
 use foreman_core::table::{
-    Body, CARD_ASK, CI_FILES, RUN_CHECKS, Step, Table, Value, WakeSpec, ci_answers, talk_name,
+    Body, CARD_ASK, CI_FILES, CONCLUSION, RUN_CHECKS, Step, Table, Value, WakeSpec, ci_answers,
+    talk_name,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1655,7 +1656,7 @@ impl<V: Services> Watcher<V> {
         } else {
             None
         };
-        let brief = OrderBrief {
+        let mut brief = OrderBrief {
             ci,
             title: r.row.title.clone(),
             purpose,
@@ -1723,6 +1724,8 @@ impl<V: Services> Watcher<V> {
             } else {
                 None
             },
+            // 要等分類那份（`to_sort`）組好才知道要不要帶，在下面補。
+            settle: None,
         };
         let pr_title = if gives.iter().any(|g| g == PR) {
             let later = |e: StoreError| NoOrder::Later(e.to_string());
@@ -1770,12 +1773,16 @@ impl<V: Services> Watcher<V> {
             (unsent, Vec::new())
         };
         let later = |e: StoreError| NoOrder::Later(e.to_string());
-        // 他說過、還沒分的：審查的 AI 分。每個 AI 格子都先看到分好的那份。
-        let to_sort = if gives.iter().any(|g| g == REVIEW) {
+        // 他說過、還沒分的：審查的 AI 分，交剩下的事那一格（最後一格）再分一次審查之後才說的。
+        // 討論、量測沒有審查那一格，〔對話〕說的話只有這裡分得到，談定了也才交代得到。每個 AI 格子都先看到分好的那份。
+        let to_sort = if gives.iter().any(|g| g == REVIEW || g == LEFTOVERS) {
             self.reader.to_sort(job).map_err(later)?
         } else {
             Vec::new()
         };
+        if wraps {
+            brief.settle = self.settle_for(job, table, !to_sort.is_empty(), &work)?;
+        }
         Ok(Order {
             format: FORMAT,
             job,
@@ -2029,6 +2036,33 @@ impl<V: Services> Watcher<V> {
                 Ok(None)
             }
         }
+    }
+
+    /// 最後一格要交代的談定的事（`OrderBrief::settle`）：有還沒交代的、或有要分的話才帶，主線現有主題的全文放進
+    /// `foreman-from-user/定過的事.md`（要在 `lessons_for` 之後，它會先刪整個資料夾）。放不進去照帶，題目不提那個檔。
+    /// 有看結論那一關的表（討論、量測）先不帶：AI 交的要等按〔收掉〕才算數，還沒做；照舊停在收尾等人在編輯器補。
+    fn settle_for(
+        &mut self,
+        job: JobId,
+        table: &Table,
+        sorting: bool,
+        work: &Path,
+    ) -> Result<Option<OrderSettle>, NoOrder> {
+        if (0..table.steps.len()).any(|i| ask_at(table, i) == Some(CONCLUSION)) {
+            return Ok(None);
+        }
+        let later = |e: StoreError| NoOrder::Later(e.to_string());
+        let Some((mut settle, text)) = self.reader.settle_brief(job, sorting).map_err(later)?
+        else {
+            return Ok(None);
+        };
+        if !text.is_empty() {
+            match lessons::put_settled(work, &text) {
+                Ok(file) => settle.file = Some(file),
+                Err(why) => self.error(format!("定過的事放不進 AI 那份：{why}")),
+            }
+        }
+        Ok(Some(settle))
     }
 
     /// 這一格前後要比的檔：這次派工的保護位置裡挑的，加兩份程式碼裡 git 的設定（`prints::watch_of`）。沒打開是空的。
@@ -5163,7 +5197,10 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
         // 同上：不是第一個 AI 格的，資料檔那層不存。
         out.start_check = form.start_check.clone();
         // 沒分好的整份不留：那幾句還是沒分的，下一次審查再列。
-        out.sorted = super::sort::rows(order, form);
+        let (sorted, place) = super::sort::placed(order, form);
+        out.sorted = sorted;
+        // 談定的事的去處：交代得對才留，引的筆換成存的那份的位置（`settle.rs`）。資料檔那層只存過的。
+        out.settled = super::settle::gave(order, form, &place);
         // 停下來問你：題目照問的順序，「在問什麼」那句不管這一格有沒有要交都留（卡片上要寫它在問什麼）。
         if finish.outcome == Outcome::Asking {
             out.questions = form.questions.clone();
