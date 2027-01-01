@@ -6,7 +6,7 @@ import { answerLeft, dueDelay, hasHeld, heldText, nextDue, sysLines } from './te
 import { bindPair, openPair, renderPairOnly } from './topbar.js';
 import { jobView, loadJob, setupViews } from './views.js';
 import { closePop, forgetJob, WAITS } from './work-act.js';
-import { detailOf, footOf, leftOf, leftOnBoard, modelOf } from './work-data.js';
+import { detailOf, footOf, judge, leftOf, leftOnBoard, modelOf } from './work-data.js';
 import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFoot, renderNone, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
 import { renderNew, wrapForm } from './work-new.js';
@@ -32,7 +32,7 @@ function home(job = null) {
 }
 
 const env = {
-  layout: '1', pick: { project: null, need: false, lead: null }, query: '', folds: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, small: false, home,
+  layout: '1', pick: { project: null, turn: null, lead: null }, query: '', folds: new Set(), fresh: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, small: false, home,
   // 〔開指揮線〕的輸入框與按鈕：(job, ctx, rs) => 元素；沒接上時那一格是空的。
   wrapForm,
   reopen: (id, draw) => draw(jobOf(id), { up: view.transport === 'up', snapshot: view.snapshot }, env),
@@ -43,6 +43,11 @@ const env = {
       if (enter) moved = true;
       const job = jobOf(id);
       if (!job) return;
+      // 點開時是新的，就在關掉前照舊算新的：卡片不往下跳，〔下一件〕才走得過每一件新的。
+      // 照當下整包算，不靠上次畫面的結果：剛開好的那件、網址帶編號打開的，中間都還沒重畫過。
+      if (judge(job, { ...seenCtx(view.snapshot), left: leftOf(wrapOf(view.snapshot)).get(id) ?? null }).turn === 'new') env.fresh.add(id);
+      // 從一件換到另一件：原本那件又停下來過的話，這時才記成看過。
+      if (env.openId !== null && env.openId !== id) markSeen(jobOf(env.openId));
       if (env.openId !== id) { env.tab = 'sum'; forgetJob(); }
       env.openId = id;
       env.other = null;
@@ -53,11 +58,12 @@ const env = {
       markSeen(job);
       if (enter || !$('drawer').contains(document.activeElement)) $('drawer').querySelector('[data-k="bar:close"]')?.focus({ preventScroll: true });
     },
-    close: () => { moved = true; const k = env.other === null ? `job:${env.openId}` : 'other'; env.openId = null; env.other = null; forgetJob(); draw(); find(k)?.focus({ preventScroll: true }); },
+    close: () => { moved = true; const k = env.other === null ? `job:${env.openId}` : 'other'; leave(); env.openId = null; env.other = null; forgetJob(); draw(); find(k)?.focus({ preventScroll: true }); },
     // 不是工作的那幾件：list 是清單，rev:編號、report:編號 是其中一份的內容（每次打開都重抓）。
     other: (key) => {
       moved = true;
       const enter = env.openId === null && env.other === null;
+      leave();
       forgetJob();
       Object.assign(env, { openId: null, other: key, tab: 'sum' });
       env.ended.open = env.small = false;
@@ -68,14 +74,15 @@ const env = {
     wide: () => { moved = true; env.wide = !env.wide; draw(); },
     moved: () => { moved = true; },
     fold: (key) => { if (!env.folds.delete(key)) env.folds.add(key); draw(); },
-    project: (name) => { env.pick = { project: name, need: false, lead: null }; draw(); },
-    need: () => { env.pick = { ...env.pick, need: !env.pick.need, lead: null }; draw(); },
+    project: (name) => { env.pick = { project: name, turn: null, lead: null }; draw(); },
+    // 只看新的（〔需要你處理〕）或看過還沒回的；再按同一顆回到原本的專案。
+    turn: (which) => { env.pick = { ...env.pick, turn: env.pick.turn === which ? null : which, lead: null }; draw(); },
     // 只看這條指揮線底下的；再按一次回到它那個專案。正在只看需要你處理時按也算數。按了關掉說明，才看得到看板。
     lead: (id) => {
       const job = jobOf(id);
       if (!job) return;
       const project = typeof job.project === 'string' && job.project.trim() ? job.project.trim() : '沒寫專案';
-      env.pick = { project, need: false, lead: env.pick.lead === id ? null : id };
+      env.pick = { project, turn: null, lead: env.pick.lead === id ? null : id };
       env.on.close();
     },
     // 換一件展開時，舊的那件收起來的通知可能後到，不能把新的洗掉。
@@ -98,6 +105,14 @@ let moved = false;
 const find = (k) => [...document.querySelectorAll('[data-k]')].find((e) => e.dataset.k === k);
 
 const jobOf = (id) => view.snapshot?.jobs?.find((j) => j?.id === id);
+// 判新舊要的那幾樣，卡片與點開時用同一份。
+const seenCtx = (s) => ({ now: view.now, tz: TZ, stalled: Number.isFinite(s?.stalled_since), all: Number.isFinite(s?.last_seen_all_at) ? s.last_seen_all_at : null });
+// 離開開著的那件（關掉、換到不是工作的面板）：那件開著時又停下來過的話這時才記成看過（版本號變了才會真的送），
+// 點開時留著算新的那幾件也一起放掉。
+function leave() {
+  if (env.openId !== null) markSeen(jobOf(env.openId));
+  env.fresh.clear();
+}
 const findDraft = (key) => [...document.querySelectorAll('[data-draft]')].find((e) => e.dataset.draft === key);
 
 // 重畫前焦點在哪：打字格連游標一起記；按鈕照 data-k，或照按鈕編號加選項。
@@ -134,7 +149,7 @@ function draw({ enter = false, auto = false } = {}) {
   const s = view.snapshot;
   const wrap = wrapOf(s);
   const left = leftOf(wrap);
-  const model = s ? modelOf(s, { now: view.now, tz: TZ, left }) : null;
+  const model = s ? modelOf(s, { now: view.now, tz: TZ, left, fresh: env.fresh }) : null;
   // 已經算在卡片與指揮線上的，頁尾不再算一次。
   const onCards = leftOnBoard(model);
   const foot = { ...footOf(view, wrap ? wrap.count - wrap.jobs.size - onCards : 0, TZ), rest: wrapLeft(s) };
@@ -143,8 +158,9 @@ function draw({ enter = false, auto = false } = {}) {
   if (model && env.pick.lead !== null && !model.leads.some((l) => l.id === env.pick.lead)) env.pick = { ...env.pick, lead: null };
   if (model && env.pick.project !== null && !model.projects.some((p) => p.name === env.pick.project)) env.pick = { ...env.pick, project: null };
   const job = env.openId === null ? null : s?.jobs?.find((j) => j?.id === env.openId) ?? null;
-  if (!job) env.openId = null;
-  const detail = job && detailOf(job, { now: view.now, tz: TZ, stalled: Number.isFinite(s.stalled_since), left: left.get(job.id) });
+  // 開著的那件從整包不見了：關掉，點開時留著算新的也放掉，不然會一直亮成新的。
+  if (!job) { env.openId = null; env.fresh.clear(); }
+  const detail = job && detailOf(job, { ...seenCtx(s), left: left.get(job.id) ?? null, fresh: env.fresh });
   const none = s ? null : sysLines(view, TZ)[0];
   // 說明開著時，那件的按鈕、題目、授權變了也要重畫；AI 每次輸出都會變的那幾欄不算。
   const inside = job && [job.version, job.buttons, job.held, job.you, job.grants, job.look, job.through, job.children, job.pr];
