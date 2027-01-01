@@ -12,7 +12,7 @@
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、`Brief`、
 //! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、`Project`、`ProjectPick`、
 //! `Published`、`PublishOutcome`、`UpgradeOpening`、`NoUpgrade`、`DropTrial`、`Dropped`、`TableRefusal`、
-//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`、`SortLine`、`SortDone`、`MainlineSet`、`MainlineDone`、`SettledLine`、`SettledDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
+//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`、`SortLine`、`SortDone`、`MainlineSet`、`MainlineDone`、`SubprojectSet`、`SubprojectDone`、`SettledLine`、`SettledDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
 //! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。下指令的是誰不信要求裡寫的，
@@ -32,7 +32,7 @@ use crate::store::schema;
 use crate::store::sorted::SortLine;
 use crate::store::{
     BlockWrite, Brief, DropTrial, Edit, JobId, MainlineSet, Millis, Move, NewJob, Opening, Project,
-    Publish, Rearrange, SettleHow, StoreError, SwitchHow, Words,
+    Publish, Rearrange, SettleHow, StoreError, SubprojectSet, SwitchHow, Words,
 };
 use crate::who::Kind;
 use foreman_core::snapshot::Snapshot;
@@ -93,8 +93,9 @@ use std::collections::BTreeMap;
 /// 48：`SortDone`、`SettledDone` 多 `done`、`at_wrap_up`（交代完、分類改完讓停在收尾的工作結束），`StoreError` 多 `SettledLeft`。
 /// 49：`StoreError` 多 `Lent`（拿到編輯器改的這段時間不收）。
 /// 50：多了設專案產出放哪的要求（`ProjectOutputs`，回原本設的）。
-/// 51：登記專案（`SetProject`）的 `Project` 多 `merge_behind`（落後主分支照合）。
-pub const FORMAT: u32 = 51;
+/// 51：多了登記子專案的要求（回 `SubprojectDone`），開工作的 `Brief` 多 `sub`（挑的子專案），`StoreError` 多 `NoSub`、`SubprojectRefused`。
+/// 52：登記專案（`SetProject`）的 `Project` 多 `merge_behind`（落後主分支照合）。
+pub const FORMAT: u32 = 52;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -311,6 +312,8 @@ pub enum Ask {
     },
     /// 登記一條主線：不動工作，沒有版本號可比。
     SetMainline(MainlineSet),
+    /// 登記一個子專案：不動工作，沒有版本號可比。
+    SetSubproject(SubprojectSet),
 }
 
 impl Ask {
@@ -327,6 +330,7 @@ impl Ask {
             | Ask::AutoStartOff { .. }
             | Ask::ProjectOutputs { .. }
             | Ask::SetMainline(_)
+            | Ask::SetSubproject(_)
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
             | Ask::Block(_)
@@ -408,6 +412,7 @@ impl Ask {
             Ask::AutoStartOff { .. } => "改回要等你按〔開始〕",
             Ask::ProjectOutputs { .. } => "設產出放哪",
             Ask::SetMainline(_) => "登記主線",
+            Ask::SetSubproject(_) => "登記子專案",
         }
     }
 
@@ -439,6 +444,7 @@ impl Ask {
             | Ask::AutoStartOff { .. }
             | Ask::ProjectOutputs { .. }
             | Ask::SetMainline(_)
+            | Ask::SetSubproject(_)
             | Ask::WebOff => is(Kind::Open),
             // 標上只會多停一次，誰都能標；拿掉等於替使用者說「不用看」。
             Ask::HoldPlan { on: true, .. } => is(Kind::Open),

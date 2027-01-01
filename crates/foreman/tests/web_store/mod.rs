@@ -700,6 +700,32 @@ impl World {
         r.row.job.status.run().unwrap()
     }
 
+    /// 另一個 AI 查完這件現在停著的那一次：先記在查、再記查完（判斷「要你決定」），同巡查寫的順序。
+    fn checked(&self, job: JobId, found: &str, advice: &str) {
+        use foreman::store::checkup::{CheckupWrite, State};
+        let run = self.run(job);
+        for (state, verdict) in [
+            (State::Running, None),
+            (State::Done, Some(foreman::worker::checkup::Verdict::You)),
+        ] {
+            let done = state == State::Done;
+            let w = CheckupWrite {
+                job,
+                run,
+                state,
+                verdict,
+                found: done.then(|| found.to_string()),
+                advice: done.then(|| advice.to_string()),
+                why: None,
+                now: self.time(),
+            };
+            assert!(
+                self.h.checkup(w).unwrap(),
+                "工作 {job} 這次停下沒排進查原因"
+            );
+        }
+    }
+
     pub fn event(&self, job: JobId, event: Event, actor: Actor) {
         send(&self.h, job, event, actor).unwrap();
     }
@@ -1664,6 +1690,13 @@ impl World {
             );
         }
         self.pr(id, 61, "draft", 210);
+        // 另一個 AI 查過這次停下（失敗卡與 `job show` 的「另一個 AI」）；其他停下的照舊只排著（等著查）。
+        self.at(195);
+        self.checked(
+            id,
+            "兩筆舊價格本來就是空的，換整數時沒有規則可算；這次改動沒有弄丟資料。",
+            "決定空的價格要算 0 還是先不上架，寫進完成條件再按〔重試〕。",
+        );
 
         let id = self.open("broken", "每週報表改用新資料", FLOW, true);
         self.at(150);

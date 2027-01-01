@@ -1191,3 +1191,31 @@ export function deniedWho(d) {
   if (!d.by) return 'Claude Code 自己擋的';
   return d.by === 'auto_mode' ? '模型判斷擋的' : `${d.by} 擋的`;
 }
+
+// 另一個 AI 查這次停下的原因（格式說明 `failed.checkup`）：給人看的五種開頭那句、三種判斷的白話。
+// 排隊那句不寫同時查幾件：那個數字只放控制程式那一份。
+export const CHECKUP_STATE = {
+  waiting: '等著查原因',
+  queued: '排隊等著查原因（同時查的已經滿了）',
+  checking: '正在查原因',
+  found: '它的看法',
+  not_found: '沒查出來',
+};
+export const CHECKUP_VERDICT = { again: '再跑一次多半會過', fixable: '做事的 AI 改得了', you: '要你決定' };
+// 失敗卡「另一個 AI」那列的字，帶換行（畫面照原樣換行，當純文字放）；沒有那一筆、認不得的狀態回 null（不畫那列）。
+// 還沒結果的寫最晚幾點；過了還沒結果（控制程式沒在跑、或不是用 --ai claude 開的才會）寫已經過了預計時間。
+export function checkupText(c, now, tz) {
+  if (!c || typeof c !== 'object') return null;
+  const head = own(CHECKUP_STATE, c.state);
+  if (!head) return null;
+  const text = (v) => (typeof v === 'string' && v.trim() ? v : null);
+  if (c.state === 'found') {
+    const verdict = own(CHECKUP_VERDICT, c.verdict) ?? '（判斷讀不出來）';
+    return [`${head}：${verdict}（原本的原因照舊在上下兩列）`, text(c.found) && `查到：${c.found}`, text(c.advice) && `建議：${c.advice}`].filter(Boolean).join('\n');
+  }
+  if (c.state === 'not_found') {
+    return [`${head}：${text(c.why)?.trim().replace(/。$/, '') ?? '（沒寫原因）'}。`, text(c.found) && `查到一半寫下的：${c.found}`].filter(Boolean).join('\n');
+  }
+  if (!isTime(c.due_at) || (isTime(now) && now >= c.due_at)) return `${head}，已經過了預計時間，還沒有結果。`;
+  return `${head}，最晚 ${clock(c.due_at, tz)} 會有結果。`;
+}

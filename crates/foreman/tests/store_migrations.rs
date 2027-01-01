@@ -287,8 +287,12 @@ const PINNED: &[(&str, &str)] = &[
         "f5bb7c2be6b9ba9c6775caa5c9cda9b1aae808e3627baf7aca1b62b6e9774a5d",
     ),
     (
-        "061_project_merge_behind",
-        "e78213ec5007e680a1e7d1e631969decbcfe6745141e766b69cf4cdf3345e1fa",
+        "061_subprojects",
+        "6f91432e7c1f40d573add4929529efdf62ff3a44bef8a9b1b8788bcd1d43366a",
+    ),
+    (
+        "062_project_merge_behind",
+        "98f04e0a23edd191b10a1139d5dbfa1c0ecfcc13df7e9864dd981060c42b8cdf",
     ),
 ];
 
@@ -418,6 +422,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (59, BUILT_V18),
     (60, BUILT_V18),
     (61, BUILT_V18),
+    (62, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -950,11 +955,11 @@ fn registered_projects_stay_and_name_no_file_that_waits_for_you() {
     assert_eq!(p.only_you, None);
 }
 
-/// 第 61 版的 `projects` 多 `merge_behind`：第 60 版登記的專案升上來都還在、原本的欄位照舊，落後主分支照合都是關。
+/// 第 62 版的 `projects` 多 `merge_behind`：第 61 版登記的專案升上來都還在、原本的欄位照舊，落後主分支照合都是關。
 #[test]
 fn registered_projects_stay_and_do_not_merge_behind() {
     let db = temp_dir("mig-merge-behind").join("foreman.db");
-    load_sample_then_upgrade(&db, 60, MIGRATIONS);
+    load_sample_then_upgrade(&db, 61, MIGRATIONS);
     let all = Reader::open(&db).unwrap().projects().unwrap();
     assert!(!all.is_empty(), "樣本裡沒有專案");
     let p = all.iter().find(|p| p.name == "p").unwrap();
@@ -1399,6 +1404,9 @@ UPDATE runs SET retry = '{\"format\":1,\"action\":\"merge\",\"attempt\":2,\"sinc
 UPDATE tidies SET state = 'retry', detail = '連不上', tries = 2, failing_since = 1, next_at = 4 WHERE job_id = 6;
 INSERT INTO code_loans VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '按鈕字改短', 4),
   (2, 2, 'talk-b', 4, 0, 5, NULL, NULL, NULL, NULL);
+INSERT INTO subprojects VALUES ('p', '後台', 0), ('p', '本體', 2);
+INSERT INTO subproject_rules VALUES ('p', 'scope', 'admin-*', '後台'), ('p', 'project', 'q', '本體');
+UPDATE jobs SET version = version + 1, sub = '後台' WHERE id = 1;
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
