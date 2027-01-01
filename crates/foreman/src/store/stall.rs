@@ -158,7 +158,7 @@ fn row(r: &Row) -> rusqlite::Result<StallCheck> {
     let action: Option<String> = r.get(12)?;
     let action = match action {
         Some(code) => {
-            Some(Action::parse(&code).ok_or_else(|| bad(12, format!("做了什麼 {code} 讀不懂")))?)
+            Some(Action::parse(&code).ok_or_else(|| bad(12, format!("執行動作 {code} 無法解析")))?)
         }
         None => None,
     };
