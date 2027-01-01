@@ -1114,9 +1114,12 @@ const CHECK_FIRST: &str = "\n\n## 先看這件是不是真的能自己做
 ";
 
 /// 要交方向、計畫、完成條件或看法（討論）的格子：先搜以前做過什麼，再寫。
+/// 只准讀檔的（查停下原因的 AI，`guard.read_only`）下不了指令，不叫它搜。
 fn searches_first(order: &Order) -> bool {
-    order.gives_criteria
-        || (order.gives.iter()).any(|g| ["direction", PLAN, TAKE].contains(&g.as_str()))
+    let may_run = !(order.ai.guard.as_ref()).is_some_and(|g| g.read_only);
+    may_run
+        && (order.gives_criteria
+            || (order.gives.iter()).any(|g| ["direction", PLAN, TAKE].contains(&g.as_str())))
 }
 
 /// 「先搜以前做過什麼」那段的標題；題目有沒有這段由測試拿它找。
