@@ -74,6 +74,7 @@ impl Drop for Holder {
             return;
         };
         let until = Instant::now() + LIMIT;
+        // 秒數只防卡死：等佔鎖那組程序死掉、放開鎖，正常幾毫秒就等到。
         while Instant::now() < until {
             if file.try_lock().is_ok() {
                 let _ = file.unlock();
