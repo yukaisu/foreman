@@ -159,3 +159,9 @@ fn a_write_protected_project_can_be_read_and_copied() {
 fn settle_at_end_a_measurement_sorts_a_chat_line_when_concluding() {
     take_common::a_chat_line_is_sorted_at_the_end("report", "do");
 }
+
+/// 量測寫結論的 AI 交代談定的事：結論最後列出來，網頁按〔收掉〕才寫進去。
+#[test]
+fn settle_at_close_a_measurement_tells_where_and_closing_writes_it() {
+    take_common::a_settled_line_is_told_at_close("report", "do");
+}

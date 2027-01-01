@@ -3,7 +3,8 @@
 //!
 //! 刻意這樣，改之前先讀：
 //! - 先記一列（`wait`），再寫進主線（`apply`）：沒有看結論那一關的（改程式、小修）同一筆當場寫；
-//!   有的（討論、量測）等他按〔收掉〕才寫。記在交的那次執行上：退回重寫的舊列永遠不寫。
+//!   有的（討論、量測）等他按〔收掉〕才寫：`apply_in` 收下那一關時同一筆叫 `apply`（`conclusion::closing`）。
+//!   記在交的那次執行上：退回重寫的舊列永遠不寫，問進度也只看最新一版結論那次（`at_close`），不拿 run 最大的那列。
 //! - 編輯器那邊先動的算數：這一格開始之後，在編輯器交代過的條、他改過內容的條（最後一列不是交件時那列）、
 //!   這件從編輯器寫過的主題，AI 那份裡碰到它們的整行跳過，其餘行照寫。只拿掉一行裡的一條不行：
 //!   那段內容講的是整行的幾條，剩下的會掛著已經不對的內容（同 `settled.rs` 檔頭「一列引好幾條、只動一條，整列都算」）。
@@ -15,6 +16,9 @@ use super::settled::{SettledGo, SettledLine, settle_in};
 use crate::store::said::GaveSettled;
 use crate::store::sorted::Reviewed;
 use crate::store::{JobId, Millis, StoreError};
+use foreman_core::decide::{Status, Why};
+use foreman_core::needs_you::ask_at;
+use foreman_core::table::CONCLUSION;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -115,14 +119,13 @@ fn last_seq(conn: &Connection, job: JobId, n: i64) -> Result<i64, StoreError> {
     Ok(conn.query_row(sql, params![job, n], |r| r.get(0))?)
 }
 
-/// 照記的那一列寫進主線（檔頭）。沒有那一列、已經寫過的回空的 `SettleDoneAtEnd`。
-pub(super) fn apply(
-    tx: &Transaction,
-    now: Millis,
-    job: JobId,
-    run: i64,
-) -> Result<SettleDoneAtEnd, StoreError> {
-    let row: Option<(String, String, Millis)> = tx
+/// 會寫的行與會跳過的行（附原因）。
+type Judged = (Vec<SettledLine>, Vec<(SettledLine, &'static str)>);
+
+/// 那次執行記的、還沒寫的那列，現在寫的話哪幾行會寫、哪幾行會跳過（`skip_why`）。只讀；沒有那列、已經寫過是 `None`。
+/// `apply` 與問進度（`at_close`）、交結論時全文那段（`apply.rs` 的 `settle_at_end`）共用這一份判斷。
+pub(super) fn judge(conn: &Connection, job: JobId, run: i64) -> Result<Option<Judged>, StoreError> {
+    let row: Option<(String, String, Millis)> = conn
         .query_row(
             "SELECT lines, seqs, since FROM settled_wait WHERE job_id = ?1 AND run = ?2 AND done_at IS NULL",
             params![job, run],
@@ -130,17 +133,36 @@ pub(super) fn apply(
         )
         .optional()?;
     let Some((lines, seqs, since)) = row else {
-        return Ok(SettleDoneAtEnd::default());
+        return Ok(None);
     };
     let lines: Vec<SettledLine> = serde_json::from_str(&lines).map_err(super::json_error)?;
     let seqs: BTreeMap<i64, i64> = serde_json::from_str(&seqs).map_err(super::json_error)?;
-    let mut done = SettleDoneAtEnd::default();
+    let (mut write, mut skip) = (Vec::new(), Vec::new());
     for line in lines {
-        match skip_why(tx, job, since, &seqs, &line)? {
-            Some(why) => done.skipped.push((line, why)),
-            None => done.written.push(line),
+        match skip_why(conn, job, since, &seqs, &line)? {
+            Some(why) => skip.push((line, why)),
+            None => write.push(line),
         }
     }
+    Ok(Some((write, skip)))
+}
+
+/// 照記的那一列寫進主線（檔頭）。沒有那一列、已經寫過的回空的 `SettleDoneAtEnd`，那一列不動
+/// （同一次執行第二次叫時，不把記下的「沒存進去」原因蓋掉）。
+pub(super) fn apply(
+    tx: &Transaction,
+    now: Millis,
+    job: JobId,
+    run: i64,
+) -> Result<SettleDoneAtEnd, StoreError> {
+    let Some((written, skipped)) = judge(tx, job, run)? else {
+        return Ok(SettleDoneAtEnd::default());
+    };
+    let mut done = SettleDoneAtEnd {
+        written,
+        skipped,
+        refused: None,
+    };
     if !done.written.is_empty() {
         tx.execute_batch("SAVEPOINT settle_wait")?;
         match settle_in(tx, now, job, &done.written) {
@@ -203,6 +225,87 @@ pub(in crate::store) fn refused(
     Ok((!super::settled::left(conn, job)?.is_empty()).then_some(why))
 }
 
+/// 停在看結論那一關時，最新一版結論交的去處按〔收掉〕會怎樣：還沒交代的條裡，收掉會寫的（`write`）、
+/// 那一行收掉時會跳過的（`skip`，多半是編輯器先動過）。那次沒交去處兩組都空。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AtClose {
+    pub write: Vec<i64>,
+    pub skip: Vec<i64>,
+}
+
+/// 停在看結論那一關才是 `Some`（`AtClose`）。只看最新一版結論那次執行（`conclusion::latest_run`）：
+/// 拿 run 最大的那列的話，退回重寫後新版沒交去處時，會拿舊版的講成「按〔收掉〕就寫進去」，`tests/store_settled.rs` 會紅。
+pub(in crate::store) fn at_close(
+    conn: &Connection,
+    job: JobId,
+) -> Result<Option<AtClose>, StoreError> {
+    let row = super::load(conn, job)?;
+    let status = super::parse_state(&row)?.status;
+    let Status::WaitingYou {
+        step,
+        why: Why::Gate,
+        ..
+    } = status
+    else {
+        return Ok(None);
+    };
+    let table = super::frozen(conn, &row.fingerprint)?.table;
+    if ask_at(&table, step) != Some(CONCLUSION) {
+        return Ok(None);
+    }
+    let judged = match super::conclusion::latest_run(conn, job)? {
+        Some(run) => judge(conn, job, run)?,
+        None => None,
+    };
+    let Some((written, skipped)) = judged else {
+        return Ok(Some(AtClose::default()));
+    };
+    let left: BTreeSet<i64> = (super::settled::left(conn, job)?.iter())
+        .map(|e| e.n)
+        .collect();
+    let pick = |lines: &mut dyn Iterator<Item = &SettledLine>| -> Vec<i64> {
+        let ns: BTreeSet<i64> = lines.flat_map(|l| l.said.iter().copied()).collect();
+        ns.intersection(&left).copied().collect()
+    };
+    let write = pick(&mut written.iter());
+    let skip = pick(&mut skipped.iter().map(|(l, _)| l));
+    Ok(Some(AtClose { write, skip }))
+}
+
+/// 按〔收掉〕時 AI 那份有幾條被跳過（編輯器先動過）、現在還沒交代：回「結論最後那段是…以這裡列的為準」那句。
+/// 這件沒有看結論那一關、最近那列還沒寫、存不進去（`refused` 那句已經講了）、跳過的都補完了是 `None`。
+pub(in crate::store) fn missed_at_close(
+    conn: &Connection,
+    job: JobId,
+) -> Result<Option<String>, StoreError> {
+    let row = super::load(conn, job)?;
+    if !super::conclusion::has_gate(&super::frozen(conn, &row.fingerprint)?.table) {
+        return Ok(None);
+    }
+    let sql = "SELECT lines, refused FROM settled_wait WHERE job_id = ?1 AND done_at IS NOT NULL \
+               ORDER BY run DESC LIMIT 1";
+    let last: Option<(String, Option<String>)> = conn
+        .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((lines, None)) = last else {
+        return Ok(None);
+    };
+    let lines: Vec<SettledLine> = serde_json::from_str(&lines).map_err(super::json_error)?;
+    let cited: BTreeSet<i64> = lines.iter().flat_map(|l| l.said.iter().copied()).collect();
+    let missed: Vec<String> = (super::settled::left(conn, job)?.iter())
+        .filter(|e| cited.contains(&e.n))
+        .map(|e| format!("S{}", e.n))
+        .collect();
+    if missed.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "結論最後那段是按〔收掉〕前 AI 交的，有 {} 條沒寫進去（{}），以這裡列的為準",
+        missed.len(),
+        missed.join("、")
+    )))
+}
+
 /// 交接全文最後接的那段。`line` 是主線名（空白是 `None`）；`title` 寫什麼時候算數。
 pub(super) fn section(done: &SettleDoneAtEnd, line: Option<&str>, title: &str) -> String {
     let ns = |l: &SettledLine| {
@@ -251,5 +354,10 @@ impl crate::store::read::Reader {
     /// 最近一次最後一格交的去處沒存進去的原因（`refused`）；`job settled`、接手、`job show` 印。
     pub fn settle_refused(&self, job: JobId) -> Result<Option<String>, StoreError> {
         refused(self.conn(), job)
+    }
+
+    /// 停在看結論那一關時，按〔收掉〕會寫與會跳過的條（`at_close`）；接手用。
+    pub fn settle_at_close(&self, job: JobId) -> Result<Option<AtClose>, StoreError> {
+        at_close(self.conn(), job)
     }
 }

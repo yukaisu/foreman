@@ -9,13 +9,13 @@ use super::store_common::{self, NOW, new_job, passed, readable, send, snapshot_o
 use foreman::engine::program::github::NOT_PRESSED;
 use foreman::engine::program::workspace::ci::{CiFile, CiHot, CiNote};
 use foreman::store::read::Reader;
-use foreman::store::said::{Gave, Said, SaidLeftover};
+use foreman::store::said::{Gave, GaveSettled, Said, SaidLeftover};
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
     Act, Actor, By, CheckResult, Edit, EditAct, GrantAct, GrantWhat, ItemVerdict, JobId, Ledger,
     LedgerAct, LeftoverDone, LeftoverWrite, Millis, Move, MoveAct, NewChild, NewItem, NewJob,
-    OpenChildren, Opening, Publish, Read, Shelf, Skipped, UpgradeOpening, UpgradeWrite, WaitOn,
-    WaitWrite, Words,
+    OpenChildren, Opening, Publish, Read, SeenWrite, Shelf, Skipped, UpgradeOpening, UpgradeWrite,
+    WaitOn, WaitWrite, Words,
 };
 use foreman_core::criteria::{Check, Judged, Report, Verdict};
 use foreman_core::decide::{Effect, Event, Status};
@@ -799,6 +799,47 @@ impl World {
         let act = Act {
             said: Some(Said::Gave(gave)),
             ..Act::new(job, event, P)
+        };
+        self.h.apply(act).unwrap();
+    }
+
+    /// 寫結論那格交「過」：結論全文、一件剩下的事、這份談定的事去處（S 幾與那條交件時的最後一列）。
+    pub fn conclude(&self, job: JobId, body: &str, settled: Vec<GaveSettled>) {
+        let event = Event::Passed {
+            run: self.run(job),
+            facts: BTreeMap::new(),
+            children: None,
+            report: Report::default(),
+        };
+        let gave = Gave {
+            texts: vec![("handoff".to_string(), body.to_string())],
+            leftovers: Some(vec![left("通知倉庫", "you", "寄一封信")]),
+            settled,
+            prevent: Some(Box::new(super::store_common::no_lesson())),
+            ..Gave::default()
+        };
+        let act = Act {
+            said: Some(Said::Gave(gave)),
+            ..Act::new(job, event, P)
+        };
+        self.h.apply(act).unwrap();
+    }
+
+    /// 停在看結論：記下給他看過，再照網頁按〔收掉〕（帶他看到的那一份）。
+    pub fn close_conclusion(&self, job: JobId) {
+        let n = self.reader.conclusion(job).unwrap().unwrap().n;
+        let said = "可以".to_string();
+        self.h.conclusion_seen(SeenWrite { job, n, said }).unwrap();
+        let shown = self.reader.texts_shown(&[job]).unwrap();
+        let sha = (shown[&job].iter().find(|t| t.kind == "handoff")).map(|t| t.sha.clone());
+        let seen = readable(self.reader.job(job).unwrap().unwrap()).row.version;
+        let act = Act {
+            check: Some(foreman::store::Check::Texts(vec![("handoff".into(), sha)])),
+            ..Act::new(
+                job,
+                Event::Approve { run: self.run(job) },
+                Actor::Web { seen },
+            )
         };
         self.h.apply(act).unwrap();
     }
