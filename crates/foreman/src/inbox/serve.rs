@@ -254,6 +254,16 @@ fn serve_one(
     // 替使用者按：要讀那段對話、走網頁按鈕那條路，不經 `to_store`。
     let answer = match req.ask {
         Ask::Press(ask) => press(db, h, gate, &peer, &ask).map(|v| Answer::Pressed(ask.job, v)),
+        // 拿到編輯器改：要讀那段對話判是不是前台分頁，也不經 `to_store`。
+        Ask::Loan(ask) => {
+            let from = super::loan::From {
+                asker: &peer.asker,
+                talk: peer.talk.as_deref(),
+                background: peer.background,
+                config: peer.config.as_deref(),
+            };
+            super::loan::loan(h, db, &from, &ask).map(|r| Answer::Loan(ask.job(), r))
+        }
         ask => to_store(ask, h, pairing, stage, &peer),
     };
     let (said, line) = match answer {
@@ -336,6 +346,13 @@ fn serve_one(
         Ok(Answer::Pressed(job, v)) => (
             format!("替你按了（工作 {job} 第 {v} 版）"),
             wire::line(&Reply::Ok(v)),
+        ),
+        Ok(Answer::Loan(job, r)) => (
+            match &r {
+                wire::LoanReply::Done { n, .. } => format!("照做了（工作 {job} 第 {n} 次拿到編輯器）"),
+                wire::LoanReply::Refused(why) => format!("沒照做（工作 {job}）：{why}"),
+            },
+            wire::line(&Reply::Ok(r)),
         ),
         Ok(Answer::Sorted(job, d)) => (
             format!("照做了（工作 {job} 還在談 {} 件）", d.talking),
@@ -533,6 +550,8 @@ enum Answer {
     Released(String, bool),
     /// 替你按的那件、按完第幾版。
     Pressed(JobId, i64),
+    /// 拿到編輯器改的那件、寫完的樣子或不收的原因。
+    Loan(JobId, wire::LoanReply),
 }
 
 /// 替你按（`inbox/spoken.rs`）：在哪段對話、像不像背景、舊看板在哪都由這一側認，不信要求裡寫的。
@@ -668,6 +687,11 @@ fn to_store(
         }
         // 在 `serve_one` 就分出去了（`press`）。
         Ask::Press(_) => return Err(StoreError::Inbox("替你按沒有接到這裡".to_string())),
+        Ask::Loan(_) => {
+            return Err(StoreError::Inbox(
+                "拿到編輯器改沒有接到這裡".to_string(),
+            ));
+        }
         Ask::WebPair => return pairing.issue(h).map(Answer::Code),
         // 指令那一側因為資料檔帶記號而沒查「是不是人」：通道可能被接到別支控制程式（捷徑、換路徑），
         // 所以由給碼的這一端再看自己的資料檔，不帶記號就不給。拿掉這道 tests/web_pair.rs 會紅。

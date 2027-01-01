@@ -101,7 +101,8 @@ use std::collections::BTreeMap;
 /// 55：登記專案（`SetProject`）的 `Project` 多 `merge_behind`（落後主分支照合）。
 /// 56：多了改截止日的要求（`SetDue`，回 `DueSet`），開工作的 `Brief` 多 `due`，`StoreError` 多 `DueRefused`。
 /// 57：多了對「避免再犯」做事的要求（`PreventWrite`，回 `PreventDone`），`StoreError` 多 `NoSuchPrevent`、`PreventStale`、`PreventRefused`。
-pub const FORMAT: u32 = 57;
+/// 58：多了拿程式到編輯器改、交還、不改了的要求（`Loan`，回 `LoanReply`）。
+pub const FORMAT: u32 = 58;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -338,6 +339,57 @@ pub enum Ask {
     /// 使用者在編輯器親口說了，替他按一顆（`job press`）。在哪段對話裡、是不是他開著的分頁不寫在要求裡，
     /// 由收的一方從連進來那支程式的環境認；版本號也由收的一方讀，核准靠票對得上現在這一版。
     Press(PressAsk),
+    /// 拿程式到編輯器改、交還、不改了（`job take-code`、`job hand-back`）。在哪段對話、是不是他開著的分頁
+    /// 由收的一方從連進來那支程式的環境認（`inbox/loan.rs`），不寫在要求裡。
+    Loan(LoanAsk),
+}
+
+/// 拿到編輯器改的四種要求，對到 `store::LoanWrite` 那四種；少了「哪個分頁」。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum LoanAsk {
+    /// 拿去改；`switch`：已經在別的分頁手上時，他說好了要換到這個分頁。
+    Take { job: JobId, switch: bool },
+    /// 改完交還；`note` 是改了什麼、為什麼。
+    HandBack { job: JobId, note: String },
+    /// 不改了，開始還原。
+    DropBegin { job: JobId },
+    /// 還原好了，或交還時沒改到東西（`unchanged`）：關掉那列、照拿走前的走法接著走。
+    DropEnd { job: JobId, unchanged: bool },
+}
+
+impl LoanAsk {
+    pub fn job(&self) -> JobId {
+        match self {
+            LoanAsk::Take { job, .. }
+            | LoanAsk::HandBack { job, .. }
+            | LoanAsk::DropBegin { job }
+            | LoanAsk::DropEnd { job, .. } => *job,
+        }
+    }
+
+    /// 你本人在終端機也收的那兩種（不改了）：沒改到的交還不算。
+    pub fn is_drop(&self) -> bool {
+        matches!(
+            self,
+            LoanAsk::DropBegin { .. } | LoanAsk::DropEnd { unchanged: false, .. }
+        )
+    }
+}
+
+/// 拿到編輯器改的回覆：那一列寫完的樣子，或不收的原因（整句給人看，什麼都沒寫）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum LoanReply {
+    Done {
+        /// 這件第幾次拿。
+        n: i64,
+        taken_at: Millis,
+        dropping_at: Option<Millis>,
+        /// 這次才開的那一列（不是同一個分頁再拿一次、也不是換分頁）。
+        fresh: bool,
+    },
+    Refused(String),
 }
 
 /// 替使用者按的那一下：哪件、哪一顆、他打的整則、AI 看過內容時拿到的票（核准才要）、AI 補充的退回原因。
@@ -393,6 +445,7 @@ impl Ask {
             | Ask::Press(PressAsk { job, .. })
             | Ask::SetCriteria { job, .. } => Some(*job),
             Ask::PickUpgrade { upgrade, .. } => Some(*upgrade),
+            Ask::Loan(l) => Some(l.job()),
         }
     }
 
@@ -463,6 +516,9 @@ impl Ask {
             Ask::SetMainline(_) => "登記主線",
             Ask::SetSubproject(_) => "登記子專案",
             Ask::Press(_) => "替你按",
+            Ask::Loan(LoanAsk::Take { .. }) => "拿程式到編輯器改",
+            Ask::Loan(LoanAsk::HandBack { .. }) => "交還編輯器改的程式",
+            Ask::Loan(LoanAsk::DropBegin { .. } | LoanAsk::DropEnd { .. }) => "編輯器不改了",
         }
     }
 
@@ -516,6 +572,9 @@ impl Ask {
             | Ask::WebPair => is(Kind::Authority),
             Ask::WebPairStage => is(Kind::StagePair),
             Ask::Press(_) => is(Kind::Spoken),
+            Ask::Loan(l) => is(Kind::Loan {
+                drop: l.is_drop(),
+            }),
             Ask::SetCriteria { job, .. } => Column::Criteria(*job),
         }
     }

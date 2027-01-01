@@ -176,6 +176,24 @@ pub enum Cmd {
         note: Option<String>,
         db: Option<PathBuf>,
     },
+    /// 拿程式到編輯器改（`loan.rs`）；`switch`：已經在別的分頁手上時，使用者說好了要換到這個分頁（`--move`）。
+    TakeCode {
+        job: JobId,
+        switch: bool,
+        db: Option<PathBuf>,
+    },
+    /// 改完交還；`note_file` 寫改了什麼、為什麼（還沒讀）。
+    HandBack {
+        job: JobId,
+        note_file: PathBuf,
+        db: Option<PathBuf>,
+    },
+    /// 不改了；`list` 只列會丟掉哪些檔。
+    DropCode {
+        job: JobId,
+        list: bool,
+        db: Option<PathBuf>,
+    },
     /// 這件談定的事各去了哪裡；`file` 有值是照那份檔交代。
     Settled {
         job: JobId,
@@ -323,6 +341,9 @@ struct Raw {
     off: Option<()>,
     /// `--all` 給了沒（不接值）。
     all: Option<()>,
+    /// `--move`、`--list` 給了沒（不接值）。
+    move_tab: Option<()>,
+    list: Option<()>,
     read: Option<String>,
     send_back: Option<String>,
     done: Option<String>,
@@ -348,7 +369,15 @@ struct Raw {
 }
 
 /// 不接值的旗標。
-pub const SWITCHES: [&str; 5] = ["--now", "--trial", "--no-issue", "--off", "--all"];
+pub const SWITCHES: [&str; 7] = [
+    "--now",
+    "--trial",
+    "--no-issue",
+    "--off",
+    "--all",
+    "--move",
+    "--list",
+];
 
 /// 後面接一個值的旗標。
 const FLAGS: [&str; 40] = [
@@ -438,6 +467,9 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "talk" => &["--db", "--note", "--job", "--note-file", "--seen"],
         "said" | "settled" => &["--db", "--file"],
         "press" => &["--db", "--said", "--said-file", "--ticket", "--note"],
+        "take-code" => &["--db", "--move"],
+        "hand-back" => &["--db", "--note-file"],
+        "drop-code" => &["--db", "--list"],
         "discuss" => &["--db", "--job"],
         "search" => &["--db", "--all", "--project", "--read"],
         "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
@@ -916,6 +948,34 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 db: raw.db.map(PathBuf::from),
             })
         }
+        "take-code" => {
+            let [job] = take(raw.positional, "job take-code 後面要接工作編號")?;
+            Ok(Cmd::TakeCode {
+                job: job_id(&job)?,
+                switch: raw.move_tab.is_some(),
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "hand-back" => {
+            let [job] = take(raw.positional, "job hand-back 後面要接工作編號")?;
+            let note_file = raw
+                .note_file
+                .map(PathBuf::from)
+                .ok_or("job hand-back 要帶 --note-file <檔>：改了什麼、為什麼")?;
+            Ok(Cmd::HandBack {
+                job: job_id(&job)?,
+                note_file,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
+        "drop-code" => {
+            let [job] = take(raw.positional, "job drop-code 後面要接工作編號")?;
+            Ok(Cmd::DropCode {
+                job: job_id(&job)?,
+                list: raw.list.is_some(),
+                db: raw.db.map(PathBuf::from),
+            })
+        }
         "takeover" => {
             let [job] = take(raw.positional, "job takeover 後面要接工作編號")?;
             Ok(Cmd::Takeover {
@@ -1036,6 +1096,8 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
                 "--trial" => &mut raw.trial,
                 "--no-issue" => &mut raw.no_issue,
                 "--all" => &mut raw.all,
+                "--move" => &mut raw.move_tab,
+                "--list" => &mut raw.list,
                 _ => &mut raw.off,
             };
             once(slot, ()).ok_or_else(|| format!("{flag} 給了兩次"))?;

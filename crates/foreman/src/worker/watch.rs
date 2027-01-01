@@ -5081,6 +5081,28 @@ struct Seen {
 /// （示意圖被退回重畫）就留著，AI 照意見接著改上一版。開始過＝那次進格的 ref 在（工人還原完、起 AI 之前記的，
 /// 控制程式不刪）：沒動手就死掉的不算，重派那次照樣還原。這三件拿掉任一件，tests/workspace_flow.rs
 /// 「換到別格就從主分支開始」那支會紅。換版後這版表裡沒有的格子也還原（看不出是誰改的）：這一種沒有測試守，靠審查。
+/// 編輯器拿走時（`cmd_job/loan.rs`）問：停在 `step` 這格、下一次派工前會不會先把 AI 那份還原成 `ai-tree`。
+/// 分支開了沒只看起點在不在（拿走前已經把上一次檢查被砍的還原過）。
+pub fn restores_before(
+    reader: &Reader,
+    job: JobId,
+    step: usize,
+    table: &Table,
+    control: &Path,
+) -> Result<bool, String> {
+    let branched = workspace::read_ref(control, workspace::REF_BASE)?.is_some();
+    let t = Ticket {
+        job,
+        step,
+        run: u64::MAX,
+        entry: 0,
+        now: 0,
+    };
+    restore_for(reader, t, table, control, branched).map_err(|e| match e {
+        NoOrder::Later(why) | NoOrder::Stop(why) | NoOrder::Unmerged(_, why) => why,
+    })
+}
+
 fn restore_for(
     reader: &Reader,
     t: Ticket,

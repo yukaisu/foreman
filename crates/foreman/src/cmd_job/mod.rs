@@ -17,6 +17,7 @@ pub mod due;
 pub mod edit;
 pub mod leftover;
 pub mod list;
+pub mod loan;
 pub mod new;
 pub mod press;
 pub mod restream;
@@ -168,6 +169,9 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::JobTalk { db, .. }
         | Cmd::Said { db, .. }
         | Cmd::Press { db, .. }
+        | Cmd::TakeCode { db, .. }
+        | Cmd::HandBack { db, .. }
+        | Cmd::DropCode { db, .. }
         | Cmd::Settled { db, .. }
         | Cmd::Blocks { db, .. }
         | Cmd::Search { db, .. }
@@ -258,6 +262,9 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             ..
         } => press::run(&ctx, job, action.as_deref(), said, ticket, note),
         Cmd::Settled { job, file, .. } => settled::run(&ctx, job, file.as_deref()),
+        Cmd::TakeCode { job, switch, .. } => loan::take(&ctx, job, switch),
+        Cmd::HandBack { job, note_file, .. } => loan::hand_back(&ctx, job, &note_file),
+        Cmd::DropCode { job, list, .. } => loan::drop(&ctx, job, list),
         Cmd::Blocks { one, .. } => leftover::blocks(&ctx, one),
         Cmd::Search { ask, .. } => search::run(&ctx, &ask),
         Cmd::Discuss { about, .. } => discuss::run(&ctx, about),

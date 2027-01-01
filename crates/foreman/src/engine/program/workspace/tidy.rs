@@ -144,6 +144,22 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             return Ok(outcome(TidyState::Retry, detail, None));
         }
     }
+    // 編輯器拿走、還在整理或還原的那道指令（`cmd_job/loan.rs`）握著同一個鎖：握到整支跑完，不然下面清鎖檔、存舊份
+    // 會跟它撞在一起。拿不到、開不了都晚點再收；還沒有 `.git` 的沒有東西要鎖。
+    let _loan = if git_dir(&ws.control).is_dir() {
+        match workspace::loan_lock(&ws.control) {
+            Ok(Some(lock)) => Some(lock),
+            Ok(None) | Err(_) => {
+                let mins = RETRY_AFTER.as_secs() / 60;
+                let detail = format!(
+                    "這件的程式還在編輯器手上的指令處理中，什麼都沒動；{mins} 分鐘內自己接著收"
+                );
+                return Ok(outcome(TidyState::Retry, detail, None));
+            }
+        }
+    } else {
+        None
+    };
     match ws.dropped.as_ref().filter(|d| d.delete) {
         Some(d) => delete_if_as_left(order, ws, d, mark),
         None => save(order, ws, mark),

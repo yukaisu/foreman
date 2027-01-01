@@ -26,6 +26,8 @@
 //! - `refs/foreman/taken`：最後一次帶進來的別人的提交是哪一個（直接收的記 PR 那一版），含解衝突、併主分支帶進來的，不分表都記；
 //!   推分支那格靠它認出「收進來又被拿掉」。
 //! - `refs/foreman/paused-work`：暫停時要給使用者抓的那一顆（AI 改到一半的也在裡面）；只有 `paused_work.rs` 寫，工作接著走不看它。
+//! - `refs/foreman/lent/<n>`、`refs/foreman/dropped/<n>`：編輯器第 n 次拿走時整理好的內容、不改了時另存的內容（`cmd_job/loan.rs`）。
+//!   工作接著走不看它們；收尾與備份照樣帶著（都接在控制程式那份的歷史後面，備份不會多包整個專案）。
 //! - `refs/foreman/entry/<格子名>-<第幾次進格>`：那次進格開始時 AI 那份的內容（工人取回時比對用，`worker/collect.rs` 的 `GitChanged`）。
 //!
 //! 專案的測試碰得到這一份：跑之前把分支與上面全部的記號記在旁邊的 `j12.checking`（檔），跑完或下次接著做時照它還原
@@ -74,6 +76,14 @@ pub const REF_HANDING_TAKEN: &str = "refs/foreman/handing-taken";
 pub const REF_COLLECTED: &str = "refs/foreman/collected";
 /// 最後一次帶進來的別人的提交是哪一個（直接收的記 PR 那一版），不分表都記；推之前看它還在不在 PR（見檔頭）。
 pub const REF_TAKEN: &str = "refs/foreman/taken";
+/// 編輯器第 n 次拿走時整理好的 AI 那份（`refs/foreman/lent/<n>`，`cmd_job/loan.rs`）：提交接在控制程式那份的 HEAD 後面，
+/// 說明裡記 stash 紀錄幾行、帶不走的檔。交還比它判有沒有改到，不改了還原成它。
+pub const REF_LENT: &str = "refs/foreman/lent";
+/// 不改了時另存的內容（`refs/foreman/dropped/<n>`）：第一份接在 `lent/<n>` 後面，再存接在上一份後面。
+pub const REF_DROPPED: &str = "refs/foreman/dropped";
+/// 拿到編輯器改的指令與放棄的收尾共用的檔案鎖，放在控制程式那份的 `.git` 裡。
+/// 副檔名不能是 `.lock`：`git.rs` 的 `clear_locks` 會刪掉 `.git` 底下所有 `.lock`，整理到一半就把自己的鎖刪了。
+pub const LOAN_LOCK: &str = "foreman-loan.flock";
 /// 暫停時要給使用者抓的那一顆（見檔頭）。
 pub const REF_PAUSED_WORK: &str = "refs/foreman/paused-work";
 
@@ -857,6 +867,51 @@ pub fn safe_to_drop(
             out.stderr.trim()
         )),
     }
+}
+
+/// 拿這件的檔案鎖（`LOAN_LOCK`），不等：拿到回 `Some`（丟掉就放開），別人拿著回 `None`。
+/// 控制程式那份的 `.git` 不在回錯：還沒開資料夾，沒有東西要鎖。鎖檔不在就建。
+pub fn loan_lock(control: &Path) -> Result<Option<std::fs::File>, String> {
+    let dir = git_dir(control);
+    if !dir.is_dir() {
+        return Err(format!("控制程式那份 {} 還沒有 .git", control.display()));
+    }
+    let path = dir.join(LOAN_LOCK);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("開不了鎖檔 {}：{e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(format!("拿不到鎖 {}：{e}", path.display()))
+        }
+    }
+}
+
+/// AI 那份上次同步的內容（`ai-tree`；沒記過用 HEAD 的）。
+pub fn synced_tree(control: &Path) -> Result<String, String> {
+    match read_ref(control, REF_AI_TREE)? {
+        Some(t) => Ok(t),
+        None => tree_of(control, &head(control)?),
+    }
+}
+
+/// 控制程式換檔換到一半被停（`REF_PLACING` 在）就換完；`restore` 時不管有沒有都照 `synced_tree` 還原。回同步的那份內容。
+/// 工人起 AI 前（`worker/collect.rs`）與編輯器拿走時（`cmd_job/loan.rs`）共用。
+pub fn finish_placing(control: &Path, ai: &Path, restore: bool) -> Result<String, String> {
+    let synced = synced_tree(control)?;
+    let placing = read_ref(control, REF_PLACING)?.is_some();
+    if restore || placing {
+        put_back(control, ai, &synced)?;
+    }
+    if placing {
+        delete_ref(control, REF_PLACING)?;
+    }
+    Ok(synced)
 }
 
 /// 兩份內容差在哪：每個改過的路徑與新增、改過、刪掉（只改權限的算改過）。
