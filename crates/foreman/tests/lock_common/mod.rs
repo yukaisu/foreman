@@ -7,7 +7,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,8 @@ pub struct Holder {
     _out: BufReader<ChildStdout>,
     /// 握著的那支 bash 的程序編號。
     pub pid: u32,
+    /// 握著的鎖檔：丟掉時等到它真的空了才回來。
+    lock: PathBuf,
 }
 
 impl Holder {
@@ -44,6 +46,7 @@ impl Holder {
             child,
             _out: out,
             pid,
+            lock: lock.to_path_buf(),
         }
     }
 
@@ -58,12 +61,33 @@ impl Holder {
     }
 }
 
+/// 整組收掉之後，等到鎖檔空了、或整組都不在了才回來：`sleeping` 每秒起的 `sleep 1` 也拿著同一把鎖，
+/// `wait` 只等得到 bash 本身，那支 `sleep` 可能還沒死；機器忙時下一輪就會看到鎖還被握著、又認不出是誰。
+/// 不只等鎖空：有別支在排這把鎖時，這組一死它就拿走，鎖不會空，要靠「整組都不在了」回來。
 impl Drop for Holder {
     fn drop(&mut self) {
         let _ = Command::new("kill")
             .args(["-KILL", "--", &format!("-{}", self.pid)])
             .status();
         let _ = self.child.wait();
+        let Ok(file) = std::fs::File::open(&self.lock) else {
+            return;
+        };
+        let until = Instant::now() + LIMIT;
+        while Instant::now() < until {
+            if file.try_lock().is_ok() {
+                let _ = file.unlock();
+                return;
+            }
+            let group = Command::new("kill")
+                .args(["-0", "--", &format!("-{}", self.pid)])
+                .stderr(Stdio::null())
+                .status();
+            if !group.is_ok_and(|s| s.success()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
