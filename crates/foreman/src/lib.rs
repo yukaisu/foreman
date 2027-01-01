@@ -60,6 +60,7 @@ pub mod shipped;
 pub mod stats;
 pub mod store;
 pub mod taipei;
+pub mod ticket;
 pub mod timer_watch;
 pub mod typed;
 pub mod upgrade_view;

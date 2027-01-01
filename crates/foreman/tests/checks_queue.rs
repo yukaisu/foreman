@@ -2,12 +2,15 @@
 //! - 兩條同時：後到的排隊、印「排隊：」，兩段不重疊。
 //! - 外面已經握著（上一層握著、`FOREMAN_CHECKS_HELD_BY` 指到真的握著的）不等自己；指到沒握著的照排。
 //! - 包的指令留在背景的程式、被 `kill -9` 的握著的，都不會把位置帶走。
-//! - 握著卻沒在跑：只剩睡覺印「異常：」，一直吃處理器不印，在等測試那把鎖印那句、不算異常；Rust 的 `Idle` 判法一樣。
+//! - 握著卻沒在跑：只剩睡覺印「異常：」，一直吃處理器不印，在等測試那把鎖、截圖那把鎖、在排號碼牌各印那句、不算異常；
+//!   Rust 的 `Idle` 判法一樣。號碼牌的 foreman 那份（`ticket.rs`）數得對空牌與排隊的。
 //! - 逾時：排滿上限結束碼 75、說前面是誰；排隊時被外層停掉說檢查沒有跑。
-//! - 狀態檔兩邊讀得懂對方寫的；預設的鎖檔路徑、門檻兩份一樣。
+//! - 狀態檔兩邊讀得懂對方寫的；預設的鎖檔路徑、門檻兩份一樣；號碼牌的資料夾、張數、欄位名三份
+//!   （`ticket.mjs`、`cargo-ticket`、`ticket.rs`）一樣。
 //! - `Guard` 放鎖時先明講放：別條執行緒剛複製出來的子程序手上還有這個檔，也馬上拿得到。
 //!
-//! 邊界：每支用自己暫存資料夾裡的鎖檔（`FOREMAN_CHECKS_LOCK`、`FOREMAN_TEST_LOCK` 指過去），不碰真的那把；
+//! 邊界：每支用自己暫存資料夾裡的鎖檔與牌資料夾（`FOREMAN_CHECKS_LOCK`、`FOREMAN_TEST_LOCK`、`FOREMAN_BROWSER_LOCK`、
+//! `FOREMAN_TICKETS` 指過去），不碰真的那把；在排號碼牌用自己寫的排隊檔扮演，不起 `ticket.mjs`；
 //! 握著的另一方是 `lock_common::Holder` 起的 bash。門檻與每圈間隔用腳本的測試變數縮短。
 //! 保護不到：真的 `checks.sh` 接上排隊（`checks_script.rs`）、foreman 巡查看鎖（`worker_queue.rs`）、
 //! 起腳本前握住（`run_checks.rs`）；`try_free` 放鎖先明講放（它自己拿、自己放，中間撞不到別人複製）。
@@ -18,8 +21,10 @@ mod lock_common;
 mod scratch;
 
 use foreman::checks_queue::{
-    self, Doing, Free, HELD_ENV, IDLE_AFTER, IDLE_CPU, Idle, LOCK, LOCK_ENV, Late, Rule, TEST_LOCK,
+    self, BROWSER_LOCK, Doing, Free, HELD_ENV, IDLE_AFTER, IDLE_CPU, Idle, LOCK, LOCK_ENV, Late,
+    Rule, TEST_LOCK,
 };
+use foreman::ticket;
 use lock_common::{Holder, KillLater, until};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -34,11 +39,13 @@ fn repo_file(path: &str) -> PathBuf {
         .join(path)
 }
 
-/// 一支測試自己的資料夾：鎖檔、測試那把鎖都在裡面。
+/// 一支測試自己的資料夾：鎖檔、測試那把鎖、截圖那把鎖、牌資料夾都在裡面。
 struct Place {
     dir: PathBuf,
     lock: PathBuf,
     test_lock: PathBuf,
+    browser_lock: PathBuf,
+    tickets: PathBuf,
 }
 
 fn place(name: &str) -> Place {
@@ -48,6 +55,8 @@ fn place(name: &str) -> Place {
     Place {
         lock: dir.join("checks.lock"),
         test_lock: dir.join("test.lock"),
+        browser_lock: dir.join("browser.lock"),
+        tickets: dir.join("tickets"),
         dir,
     }
 }
@@ -73,6 +82,8 @@ impl Place {
             .current_dir(&self.dir)
             .env(LOCK_ENV, &self.lock)
             .env("FOREMAN_TEST_LOCK", &self.test_lock)
+            .env("FOREMAN_BROWSER_LOCK", &self.browser_lock)
+            .env("FOREMAN_TICKETS", &self.tickets)
             .env_remove(HELD_ENV)
             .env_remove("GITHUB_ACTIONS")
             .env_remove("FOREMAN_QUEUE_IDLE_SEC")
@@ -105,7 +116,41 @@ impl Place {
             idle_cpu: Duration::from_millis(200),
             look_every: 0,
             test_lock: self.test_lock.clone(),
+            browser_lock: self.browser_lock.clone(),
+            tickets: self.tickets.clone(),
         }
+    }
+
+    /// 握著位置的那支自己寫一個排隊檔（`wait/<毫秒>-<自己>-<起始時間>`）之後只會睡：扮演在排號碼牌。
+    fn ticket_waiter(&self) -> Holder {
+        let body = format!(
+            "w='{}/wait' && mkdir -p \"$w\" && s=$(sed 's/.*) //' /proc/$$/stat | cut -d ' ' -f 20) \
+             && : > \"$w/1-$$-$s\" && while :; do sleep 1; done",
+            self.tickets.display()
+        );
+        let holder = Holder::start(&self.lock, &body);
+        until(
+            "排隊檔寫好",
+            || ticket::waiting(&self.tickets) == [holder.pid],
+            || format!("{:?}", ticket::waiting(&self.tickets)),
+        );
+        holder
+    }
+
+    /// 握著位置的那支在等截圖那把鎖（另一支握著它）。丟掉時兩支一起收。
+    fn browser_waiter(&self) -> (Holder, Holder) {
+        let shots = Holder::sleeping(&self.browser_lock);
+        let body = format!(
+            "flock '{}' true; while :; do sleep 1; done",
+            self.browser_lock.display()
+        );
+        let holder = Holder::start(&self.lock, &body);
+        until(
+            "有程序在等截圖那把鎖",
+            || !checks_queue::waiters(&self.browser_lock).is_empty(),
+            String::new,
+        );
+        (holder, shots)
     }
 }
 
@@ -376,6 +421,32 @@ fn a_holder_waiting_for_the_test_lock_is_not_called_out() {
     assert!(!err.contains("異常："), "{err}");
 }
 
+/// 握著的那串在等截圖那把鎖（別人在截圖）：印那句，不算異常。認不出來的話整串都在睡，會印「異常：」。
+#[test]
+fn a_holder_waiting_for_the_browser_lock_is_not_called_out() {
+    let p = place("idle-browser");
+    let held = p.browser_waiter();
+    let b = p.spawn("b", idle_quick(p.queue(&["true"])));
+    b.says("在等截圖那把鎖");
+    drop(held);
+    let (code, err) = b.end();
+    assert_eq!(code, Some(0), "{err}");
+    assert!(!err.contains("異常："), "{err}");
+}
+
+/// 握著的那串在排號碼牌（這台的重活排滿了）：印那句，不算異常。
+#[test]
+fn a_holder_waiting_for_a_ticket_is_not_called_out() {
+    let p = place("idle-ticket");
+    let holder = p.ticket_waiter();
+    let b = p.spawn("b", idle_quick(p.queue(&["true"])));
+    b.says("在排號碼牌");
+    drop(holder);
+    let (code, err) = b.end();
+    assert_eq!(code, Some(0), "{err}");
+    assert!(!err.contains("異常："), "{err}");
+}
+
 /// Rust 的 `Idle`，同上面三種：只剩睡覺是 `Stuck`、一直吃處理器是 `Running`、在等測試那把鎖是 `WaitingTests`。
 /// 時間由這裡給（第一次看在 0、第二次在門檻那麼久之後），處理器時間是真的量。
 #[test]
@@ -425,6 +496,56 @@ fn idle_tells_sleeping_from_running_and_from_waiting_for_tests() {
     assert_eq!(look(&holder, &|| {}), Doing::WaitingTests);
     drop(holder);
     drop(tests);
+
+    let held = p.browser_waiter();
+    assert_eq!(look(&held.0, &|| {}), Doing::WaitingBrowser);
+    drop(held);
+
+    let holder = p.ticket_waiter();
+    assert_eq!(look(&holder, &|| {}), Doing::WaitingTicket);
+    drop(holder);
+}
+
+/// 號碼牌的 foreman 那份：空牌數照真的鎖算（另一支拿著的不算空）、張數 0 是不擋、沒有資料夾是 3 張都空；
+/// 排隊的只算那支還在、起始時間對得上的，照先後排。
+#[test]
+fn ticket_counts_free_slots_and_live_waiters() {
+    let p = place("ticket-count");
+    let dir = &p.tickets;
+    assert_eq!(ticket::free(dir), ticket::SLOTS_DEFAULT, "沒有資料夾");
+    std::fs::create_dir_all(dir.join("wait")).unwrap();
+    std::fs::write(dir.join("slots"), "2\n").unwrap();
+    let holder = Holder::sleeping(&dir.join("slot-1"));
+    assert_eq!(ticket::free(dir), 1);
+    std::fs::write(dir.join("slots"), "0").unwrap();
+    assert_eq!(ticket::free(dir), usize::MAX, "張數 0 是關掉排隊");
+    std::fs::write(dir.join("slots"), "亂寫").unwrap();
+    assert_eq!(ticket::slots(dir), ticket::SLOTS_DEFAULT);
+    std::fs::write(dir.join("slots"), "300").unwrap();
+    assert_eq!(ticket::slots(dir), ticket::SLOTS_MAX);
+
+    let start = |pid: u32| {
+        let t = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        t[t.rfind(") ").unwrap() + 2..]
+            .split_whitespace()
+            .nth(19)
+            .unwrap()
+            .to_string()
+    };
+    let me = std::process::id();
+    let wait = dir.join("wait");
+    for name in [
+        format!("20-{me}-{}", start(me)),
+        format!("10-{}-{}", holder.pid, start(holder.pid)),
+        format!("5-{me}-1"),
+        format!("6-{me}-{}.{me}.tmp", start(me)),
+        "壞檔".to_string(),
+    ] {
+        std::fs::write(wait.join(name), "").unwrap();
+    }
+    assert_eq!(ticket::waiting(dir), [holder.pid, me]);
+    drop(holder);
+    assert_eq!(ticket::waiting(dir), [me], "排隊的那支結束了就不算");
 }
 
 /// 程序自己用掉的處理器時間（`/proc/<pid>/stat` 第 14–17 欄，時脈數）。
@@ -552,6 +673,50 @@ fn the_defaults_match_the_script() {
     );
     assert_eq!(Rule::default().idle_after, IDLE_AFTER);
     assert_eq!(Rule::default().test_lock, Path::new(TEST_LOCK));
+    let web_check = std::fs::read_to_string(repo_file("scripts/web-check.mjs")).unwrap();
+    assert_eq!(default_of(&queue, "FOREMAN_BROWSER_LOCK"), BROWSER_LOCK);
+    assert!(
+        web_check.contains(&format!("const BROWSER_LOCK = '{BROWSER_LOCK}';")),
+        "web-check.mjs 的截圖鎖跟 Rust 那份不一樣"
+    );
+    assert_eq!(Rule::default().browser_lock, Path::new(BROWSER_LOCK));
+    assert_eq!(Rule::default().tickets, Path::new(ticket::DIR));
+}
+
+/// 號碼牌三份（`ticket.mjs` 發牌、`cargo-ticket` 快查、`ticket.rs` 首頁看）的資料夾、張數、欄位名一樣；`queue.sh` 看排隊的
+/// 那份資料夾也一樣。改了一邊沒改另一邊，首頁與 cargo 會看錯資料夾、當成沒人拿。
+#[test]
+fn the_ticket_defaults_match_the_scripts() {
+    let mjs = std::fs::read_to_string(repo_file("scripts/ticket.mjs")).unwrap();
+    let sh = std::fs::read_to_string(repo_file("scripts/cargo-ticket")).unwrap();
+    let queue = std::fs::read_to_string(repo_file("scripts/queue.sh")).unwrap();
+    let constant = |name: &str| -> String {
+        let head = format!("const {name} = ");
+        let (_, rest) =
+            (mjs.split_once(&head)).unwrap_or_else(|| panic!("ticket.mjs 找不到 {head}"));
+        rest.split(';')
+            .next()
+            .unwrap()
+            .trim_matches('\'')
+            .to_string()
+    };
+    assert_eq!(constant("DIR"), ticket::DIR);
+    assert_eq!(constant("SLOTS_DEFAULT"), ticket::SLOTS_DEFAULT.to_string());
+    assert_eq!(constant("SLOTS_MAX"), ticket::SLOTS_MAX.to_string());
+    assert_eq!(default_of(&sh, "FOREMAN_TICKETS"), ticket::DIR);
+    assert_eq!(default_of(&queue, "FOREMAN_TICKETS"), ticket::DIR);
+    // cargo-ticket 快查時讀的欄位，ticket.mjs 都有寫。
+    let fields = constant("WHO_FIELDS");
+    for name in ["owner", "owner_start", "holder"] {
+        assert!(
+            sh.contains(&format!("{name}=")),
+            "cargo-ticket 沒讀 {name}（快查改了要一起看這格）"
+        );
+        assert!(
+            fields.contains(&format!("'{name}'")),
+            "ticket.mjs 的 WHO_FIELDS 沒有 {name}：{fields}"
+        );
+    }
 }
 
 /// 握著時別條執行緒剛好開新程式：複製出來的子程序在換程式之前手上也有鎖檔。這時丟掉 `Guard`，別的程序要馬上拿得到
