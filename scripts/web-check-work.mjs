@@ -83,7 +83,7 @@ function expected(s, now) {
 function layoutFaults() {
   const bad = [];
   const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
-  for (const el of document.querySelectorAll('.due, .behind, .soon-n, .ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b), #find :is(.fh b, .fnm, .fst), .entry, .wg :is(h4, h5, .n, .btn), .nt-add .btn, .nt-g > summary :is(b, .n), .nt-g .it .btn, .alert :is(.at, .go), .quota :is(b, .qn, .qs)')) {
+  for (const el of document.querySelectorAll('.dline, .drawer .due, .behind, .soon-n, .ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b), #find :is(.fh b, .fnm, .fst), .entry, .wg :is(h4, h5, .n, .btn), .nt-add .btn, .nt-g > summary :is(b, .n), .nt-g .it .btn, .alert :is(.at, .go), .quota :is(b, .qn, .qs)')) {
     if (!el.getClientRects().length) continue;
     const r = el.getBoundingClientRect();
     const holder = el.closest('.card, .mini, .lrow, .lead, .leadbar, .tray, .band, .grp, .drawer, .foot, #ended, #small, #find, .scope, #entries, .alert') ?? document.body;
@@ -293,6 +293,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       edit(s) {
         for (const j of s.jobs) {
           if (bare[j.id]) { j.progress = null; j.through = null; j.card = { column: bare[j.id] }; }
+          // 416 的說明裡放一段「做到好，停下來了」的長原因（class 叫 due），截止日的樣式不能蓋到它。
+          if (j.id === 416) j.through = { at: s.at, stopped: { why: 'look_first', raw: '很長的停下原因'.repeat(20) } };
           if (set[j.id]) j.card = { ...j.card, due: set[j.id][0], behind: set[j.id][1] };
         }
       },
@@ -308,7 +310,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       narrow: width < 640,
       each: async (l, at) => {
         const got = await page.$$eval('#main [data-id]:not(.lead)', (els) => els.flatMap((e) => {
-          const due = e.querySelector('.due');
+          const due = e.querySelector('.dline');
           const behind = e.querySelector('.behind');
           return due || behind ? [[Number(e.dataset.id), due?.textContent ?? '', due?.classList.contains('soon') ?? false, behind?.textContent ?? '', e.classList.contains('mini')]] : [];
         }));
@@ -319,7 +321,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
         });
         const sorted = (rows) => JSON.stringify(rows.sort((x, y) => x[0] - y[0]));
         if (sorted(got) !== sorted(want)) r.bad.push(`${at}：卡上的截止日與後面幾件該是 ${sorted(want)}，現在 ${sorted(got)}`);
-        const reds = await page.$$eval('#main .due', (els) => els.map((e) => getComputedStyle(e).backgroundColor === 'rgb(122, 43, 40)' ? 1 : 0).reduce((a, b) => a + b, 0));
+        const reds = await page.$$eval('#main .dline', (els) => els.map((e) => getComputedStyle(e).backgroundColor === 'rgb(122, 43, 40)' ? 1 : 0).reduce((a, b) => a + b, 0));
         if (reds !== soon.length) r.bad.push(`${at}：紅底的截止日框該有 ${soon.length} 個（剩 3 天以內、過了），現在 ${reds}`);
         // 收著的標題：只有裡面有快到期的那一個寫幾件（420 在等待中；443 剩 8 天，暫停那組不寫）。
         const heads = await page.$$eval('#main .fold', (els) => els.map((e) => [e.querySelector('.soon-n')?.textContent ?? '', !!e.querySelector('[data-id="420"]')]));
@@ -328,9 +330,16 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       },
     });
     await page.click('#main [data-id="414"]');
-    await page.waitForTimeout(400);
-    const row = (await page.locator('.drawer').innerText().catch(() => '')).replace(/\s+/g, ' ');
+    // 秒數只防卡死：等點開的內容畫出截止日那列；沒等到由下一句報。
+    await page.waitForFunction(() => document.querySelector('.drawer')?.innerText.includes('截止日'), null, { timeout: 10_000 }).catch(() => {});
+    const row = (await page.locator('.drawer').innerText()).replace(/\s+/g, ' ');
     ok(row.includes('截止日 剩 2 天（12/11）・後面 2 件在等它'), `點開 414 該有截止日那列，現在「${row.slice(0, 120)}」`);
+    await page.keyboard.press('Escape');
+    await page.click('#main [data-id="416"]');
+    // 秒數只防卡死：等說明畫出停下原因那段；沒等到由下一句報。
+    await page.waitForFunction(() => document.querySelector('.drawer')?.innerText.includes('停下來了'), null, { timeout: 10_000 }).catch(() => {});
+    const held = await page.$$eval('.drawer .due', (els) => els.map((e) => e.scrollWidth - e.clientWidth));
+    ok(held.length > 0 && held.every((over) => over <= 1), `說明裡的停下原因該換行、不超出框，現在各超出 ${JSON.stringify(held)}`);
     await finish(p, r);
     return r;
   }

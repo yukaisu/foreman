@@ -120,14 +120,15 @@ main{padding-bottom:calc(var(--footh) + 20px)}
 .through{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px 0 7px;border:1px solid var(--edge-3);border-radius:11px;background:rgba(170,198,224,.12);font-size:12px;font-weight:600;white-space:nowrap}
 .through .ic{width:12px;height:12px}
 .through.stopped{border-style:dashed;background:none}
-/* 截止日框（剩 3 天以內紅底）與「後面 N 件在等它」（沒有框，靠鏈結圖示跟截止日分開） */
-.due,.behind{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px 0 6px;border:1px solid var(--edge-3);border-radius:5px;font-size:12px;font-weight:600;color:var(--ink);white-space:nowrap}
-:is(.due,.behind) .ic{width:12px;height:12px}
-.due.soon{border-color:#FF9C94;background:#7A2B28;color:#fff}
+/* 名字不叫 due：rows.js 畫進右側說明的幾段字已經叫 due。
+   截止日框（剩 3 天以內紅底）與「後面 N 件在等它」（沒有框，靠鏈結圖示跟截止日分開） */
+.dline,.behind{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px 0 6px;border:1px solid var(--edge-3);border-radius:5px;font-size:12px;font-weight:600;color:var(--ink);white-space:nowrap}
+:is(.dline,.behind) .ic{width:12px;height:12px}
+.dline.soon{border-color:#FF9C94;background:#7A2B28;color:#fff}
 .behind{border:0;padding:0 2px}
 .fold-h .soon-n{color:#FFB0A8;font-weight:600}
 /* 有標示、一行放不下時換到下一行 */
-:is(.m2,.nmc):has(.through,.due){flex-wrap:wrap;row-gap:5px}
+:is(.m2,.nmc):has(.through,.dline){flex-wrap:wrap;row-gap:5px}
 .step{font-size:12.5px;font-weight:600;white-space:nowrap}
 .id{flex:none;font-size:12.5px;font-variant-numeric:tabular-nums;color:var(--ink-2);white-space:nowrap}
 .ttl{min-width:0;font-weight:600;overflow-wrap:anywhere}

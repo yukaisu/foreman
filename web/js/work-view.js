@@ -52,7 +52,7 @@ const code = (c) => {
 };
 const head = (c) => h('span', { class: 'c1' }, h('span', { class: 'ttl' }, newb(c), c.name), code(c));
 // 截止日框（剩 3 天以內紅底）與「後面 N 件在等它」；卡片、清單那列共用，小卡只放截止日。
-const due = (c) => c.due && h('span', { class: `due${c.due.soon ? ' soon' : ''}` }, icon('w-cal', ''), c.due.text);
+const due = (c) => c.due && h('span', { class: `dline${c.due.soon ? ' soon' : ''}` }, icon('w-cal', ''), c.due.text);
 const behind = (c) => (c.behind ? h('span', { class: 'behind' }, icon('w-link', ''), `後面 ${c.behind} 件在等它`) : null);
 function card(c, env) {
   const end = c.through || c.step;
