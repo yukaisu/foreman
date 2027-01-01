@@ -8,7 +8,7 @@
 //! 3. `todo`，查的工人活著（重開前起的）：派工單是這一次的、還沒交結果 → 當成 `running`；派工單是這一次的、
 //!    結果已經交了（上一次試的工人還沒退出）或是上一次停下留下的 → 請它收，等它不在才派。
 //! 4. `todo`：停下滿 `wait` 還沒查成 → `gave_up`；還沒到 `next_at` → 等；找不到真的跑過的那次 → `gave_up`；
-//!    這件還有別的工人活著、已經 `most` 件在查、過不了起 AI 前那兩關（額度與帳號、本機保護清單）→ 等。
+//!    這件還有別的工人活著、兩種查的 AI 合起來已經有 `store/checkup.rs` 的 `MOST` 支在看、過不了起 AI 前那兩關（額度與帳號、本機保護清單）→ 等。
 //! 5. 派：在另一條執行緒整理紀錄（整理要叫 `journalctl`，同步做會讓巡查停住），整理好才先記 `running`、再起工人。
 //!
 //! 6. 查完、還沒判做什麼的（`action` 空的）：照答案動手（`store/checkup.rs` 的 `act`），判、送、記同一筆；
@@ -51,13 +51,12 @@ pub struct Checkups {
     pub wait: Duration,
     /// 暫時的失敗（連不上、撞額度、起工人回錯）隔多久再派。
     pub retry: Duration,
-    /// 同時最多查幾件。
-    pub most: usize,
     pub gather: Gather,
 }
 
 impl Checkups {
-    /// 正式的數字：照 `store/checkup.rs` 的 `LIMIT`、`WAIT`、`MOST`（為什麼是這幾個數字寫在那裡；`job show` 與網頁算「最晚幾點有結果」也用那份）。
+    /// 正式的數字：照 `store/checkup.rs` 的 `LIMIT`、`WAIT`（為什麼是這幾個數字寫在那裡；`job show` 與網頁算「最晚幾點有結果」也用那份）。
+    /// 同時幾支見同一檔的 `MOST`（兩種查的 AI 合起來數）。
     /// 再派隔 5 分鐘：跟放棄後的收尾連不上時一樣（`tidy::RETRY_AFTER`），30 分鐘內最多派 6 次；連不上時 AI 沒對話就交結果，
     /// 幾乎不花額度，撞額度時帳號停著、起 AI 前那關擋住不會真的派出去。
     /// 什麼時候放寬：巡查紀錄常看到斷線、撞額度的那幾件派滿 30 分鐘才查成、或一直放手，才拉長間隔或 30 分鐘；
@@ -68,7 +67,6 @@ impl Checkups {
             limit: checkup_store::LIMIT,
             wait: checkup_store::WAIT,
             retry: tidy::RETRY_AFTER,
-            most: checkup_store::MOST,
             gather: real_gather,
         }
     }
@@ -124,10 +122,9 @@ impl<V: Services> Watcher<V> {
         };
         let keys: BTreeSet<(JobId, u64)> = open.iter().map(|c| (c.job, c.run)).collect();
         self.gathering.retain(|k, _| keys.contains(k));
-        let mut busy = open.iter().filter(|c| c.state == State::Running).count();
         let mut checking = BTreeSet::new();
         for c in open {
-            if self.checkup_one(now, &cfg, &c, alive, &mut busy)? {
+            if self.checkup_one(now, &cfg, &c, alive)? {
                 checking.insert(self.names.check_unit(c.job));
             }
         }
@@ -168,7 +165,6 @@ impl<V: Services> Watcher<V> {
         cfg: &Checkups,
         c: &Checkup,
         alive: &BTreeSet<String>,
-        busy: &mut usize,
     ) -> Result<bool, Flow> {
         let unit = self.names.check_unit(c.job);
         let up = alive.contains(&unit);
@@ -199,7 +195,6 @@ impl<V: Services> Watcher<V> {
             let spent = ours && dir.join(RESULT_FILE).exists();
             if ours && !spent {
                 self.put_check(write_of(c, To::Adopted, now))?;
-                *busy += 1;
                 return Ok(true);
             }
             self.wind_down(now, &unit);
@@ -229,11 +224,12 @@ impl<V: Services> Watcher<V> {
         };
         let prefix = self.names.job_prefix(c.job);
         let others = alive.iter().any(|u| u.starts_with(&prefix) && *u != unit);
-        if others || *busy >= cfg.most || self.check_blocked(now) {
+        // 空位兩種查的 AI 一起數（`lookers_full`）。拿掉 tests/checkup_flow.rs 同時 2 件、tests/stall_flow.rs 看卡住占位那兩支紅。
+        if others || self.lookers_full() || self.check_blocked(now) {
             return Ok(false);
         }
         // 第 5 步。
-        self.start_check(now, cfg, c, ran, &dir, busy)
+        self.start_check(now, cfg, c, ran, &dir)
     }
 
     /// 工作現在是不是還停在這次；只差按〔合併〕的（判法同網頁那顆〔合併〕）算不是。
@@ -393,7 +389,6 @@ impl<V: Services> Watcher<V> {
         c: &Checkup,
         ran: u64,
         dir: &Path,
-        busy: &mut usize,
     ) -> Result<bool, Flow> {
         let key = (c.job, c.run);
         let files = match self.gathering.remove(&key) {
@@ -423,10 +418,7 @@ impl<V: Services> Watcher<V> {
         match self.start_unit(now, c.job, &unit, |me| {
             me.prepare_check(now, c, &files, dir)
         }) {
-            UnitStart::Started => {
-                *busy += 1;
-                Ok(true)
-            }
+            UnitStart::Started => Ok(true),
             UnitStart::Stopped(_) => Err(Flow::Closed),
             UnitStart::Unclear => self.start_failed(now, cfg, c),
             UnitStart::Busy(_) | UnitStart::NotYet => {

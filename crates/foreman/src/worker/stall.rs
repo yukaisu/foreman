@@ -2,7 +2,7 @@
 //! 派一個只准讀檔的 AI 去看（`checkup::order_with` 帶 `NOTE`），讀回「卡住了／沒卡住／看不出來」與查到的、建議
 //! （`checkup::answer_with` 帶 `Look::ALL`）。說明在 `stall.md`。
 //!
-//! 只做到「叫得動、讀得回來」：現在只有測試與考試（`tests/claude_real.rs` 的 `stall_exam`）會叫。
+//! 什麼時候響（`rings`）也在這裡；排進去在 `worker/watch/stall_round.rs`（派它、收答案之後也放那裡），考試在 `tests/claude_real.rs` 的 `stall_exam`。
 //!
 //! 規矩：
 //! - 整理 AI 格子那幾份、遮字、讀不到寫原因，跟查停下原因的那份（`checkup.rs`）共用，照它的規矩。
@@ -12,6 +12,7 @@
 use super::checkup::{Pack, ai_parts, job_text, lines, text_of, when};
 use super::message::{STEPS_FILE, run_dir, step_at};
 use crate::store::read::Reader;
+use crate::store::stall::Ring;
 use crate::store::{JobId, Millis};
 use std::path::Path;
 
@@ -125,4 +126,42 @@ fn steps(text: &str, upto: Option<Millis>) -> String {
         (None, None) => Some(l.to_string()),
         _ => None,
     }))
+}
+
+/// 滿幾分鐘沒有新動作就派人去看。使用者 2026-12-31 定；2026-12-19～12-29 共 214 次 AI 執行，兩個動作之間最久 10.1 分鐘，
+/// 照那些紀錄回推一次都不會響。什麼時候調：判成「沒卡住」的同一種累積多了、使用者說要改時。
+pub const QUIET_MIN: i64 = 15;
+
+/// 同一次執行最多真的看完幾次，再響記 `capped`、不派（起不來、沒看成、不用看了都不算）。使用者 2026-12-31 定：
+/// 看了 3 次還在卡，該由人決定，不是再派一次。
+pub const LOOKS_MAX: usize = 3;
+
+/// 一支在跑、已經交給工人的 AI（判訊號用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Live {
+    pub job: JobId,
+    pub run: u64,
+    /// 交給工人的時刻。
+    pub handed_at: Millis,
+    /// 最後一次有動作（工人回報的最後輸出）；還沒有過是 `None`。
+    pub last_output_at: Option<Millis>,
+}
+
+/// 這一輪該排的：每支在跑的 AI 看有沒有安靜太久，回（工作, 執行, 訊號, 第幾回）。純函式，不讀檔、不看系統，測試直接餵時刻。
+///
+/// 安靜從「最後一次有動作，沒有過用交給工人的時刻」算；但最早只算到 `back_at`（控制程式停過、剛起來那一刻）：
+/// 停著的時間工人的回報沒人讀，不算成 AI 沒動作。第幾回用安靜開始的時刻，不含 `back_at`：同一段安靜重開後還是同一列。
+pub fn rings(now: Millis, back_at: Millis, live: &[Live]) -> Vec<(JobId, u64, Ring, Millis)> {
+    let quiet = QUIET_MIN * 60_000;
+    live.iter()
+        .filter_map(|l| {
+            let since = l.last_output_at.unwrap_or(l.handed_at).max(l.handed_at);
+            (now.saturating_sub(since.max(back_at)) >= quiet).then_some((
+                l.job,
+                l.run,
+                Ring::Quiet,
+                since,
+            ))
+        })
+        .collect()
 }

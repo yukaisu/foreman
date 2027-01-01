@@ -267,6 +267,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "067_project_merge_behind",
         include_str!("../../migrations/067_project_merge_behind.sql"),
     ),
+    (
+        "068_stall_checks",
+        include_str!("../../migrations/068_stall_checks.sql"),
+    ),
 ];
 
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。
