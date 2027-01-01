@@ -125,7 +125,8 @@ INSERT INTO "snoozes" ("job_id", "until", "on_news", "pressed_at") VALUES (3, 9,
 INSERT INTO "seen" ("job_id", "at") VALUES (3, 2);
 INSERT INTO "prs" ("job_id", "number", "url", "head", "state", "approved_head", "approved_at", "carried_head", "updated_at", "others", "latest", "local_only", "agreed_head", "agreed_seq", "agreed_chat", "resolved", "agreed_passed", "agreed_hit", "only_you") VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4, '[{"sha":"fed987","title":"補抽查用的商品照清單"}]', 1, 1, 'abc123', 7, 0, '{"from":"abc123","at":"abc123","main":"b0b0b0","places":[{"path":"src/a.rs","n":2,"lines":14}]}', 'abc123', 1, '{"files":["hooks/gate.py"],"total":1,"pressed":"abc123"}');
 INSERT INTO "checks" ("job_id", "run", "place", "total", "red", "skipped", "flaky", "at", "head", "full", "script_changed", "first_red", "outcome", "left_to") VALUES (14, 1, 'local', 12, '[]', '["t_skip"]', '["t_flaky","t_flaky"]', 1796774400000, 'abc123', 1, 0, 't_flaky 逾時', 'stopped', '["rust (1)"]');
-INSERT INTO "outputs" ("job_id", "dir", "at") VALUES (2, '/work/out/2', 1796774400000);
+INSERT INTO "outputs" ("job_id", "dir", "at", "was") VALUES (1, '/work/p-outputs/lines/C1-搬過來', 1796774400000, '/work/out/1');
+INSERT INTO "outputs" ("job_id", "dir", "at", "was") VALUES (2, '/work/out/2', 1796774400000, NULL);
 INSERT INTO "accounts" ("account", "stopped_at", "stopped_until", "stopped_raw", "read_at") VALUES ('a@example.com', 2, 9, 'rejected', 2);
 INSERT INTO "account_usage" ("account", "span", "used", "resets_at") VALUES ('a@example.com', 'five_hour', 23, 9);
 INSERT INTO "alerts" ("id", "kind", "subject", "raw", "since", "cleared_at") VALUES (1, 'account', 'a@example.com', 'rejected', 2, 9);
@@ -205,5 +206,3 @@ INSERT INTO "subprojects" ("project", "name", "rest") VALUES ('p', '後台', 0);
 INSERT INTO "subprojects" ("project", "name", "rest") VALUES ('p', '本體', 2);
 INSERT INTO "subproject_rules" ("project", "kind", "word", "name") VALUES ('p', 'project', 'q', '本體');
 INSERT INTO "subproject_rules" ("project", "kind", "word", "name") VALUES ('p', 'scope', 'admin-*', '後台');
-INSERT INTO "settled_wait" ("job_id", "run", "lines", "seqs", "at", "since", "done_at", "refused") VALUES (2, 1, '[]', '{}', 3, 2, 3, NULL);
-INSERT INTO "settled_wait" ("job_id", "run", "lines", "seqs", "at", "since", "done_at", "refused") VALUES (2, 2, '[]', '{}', 5, 4, NULL, NULL);

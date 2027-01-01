@@ -342,6 +342,8 @@ fn the_inbox_has_no_way_to_agree_ahead() {
             "auto_start_off",
             // 設產出放哪：改設定，不是替之後的核准、合併先點頭。
             "project_outputs",
+            // 改一件工作的產出資料夾位置：搬檔案，不是替之後的核准、合併先點頭。
+            "outputs_move",
             // 登記主線與它有哪些專案：不動任何工作，不碰任何一種同意。
             "set_mainline",
             // 登記子專案怎麼分：不動任何工作，不碰任何一種同意。

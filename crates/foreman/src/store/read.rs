@@ -882,6 +882,14 @@ impl Reader {
         Ok(self.conn.query_row(sql, [job], |r| r.get(0)).optional()?)
     }
 
+    /// 每件記過產出資料夾的工作：編號、資料夾、搬之前在哪（`outputs.was`，沒搬過是 `None`），照編號排。
+    pub fn outputs_all(&self) -> Result<Vec<(JobId, String, Option<String>)>, StoreError> {
+        let sql = "SELECT job_id, dir, was FROM outputs ORDER BY job_id";
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// 這件工作產出資料夾裡記過的每一份檔，照檔名排；帶放它的那次執行什麼時候開始（那一列不在是 0）。
     pub fn output_files(&self, job: JobId) -> Result<Vec<OutputFile>, StoreError> {
         let sql = "SELECT f.name, f.base, f.n, f.size, f.mtime_us, f.run, coalesce(r.started_at, 0) \

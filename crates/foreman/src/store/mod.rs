@@ -749,6 +749,27 @@ pub struct ChoreDropped {
     pub from: String,
 }
 
+/// 把一件工作記的產出資料夾從 `from` 改成 `to`（`foreman outputs move|back`，資料夾本身由下指令的一方先對調好）。
+/// `was` 是要記進 `outputs.was` 的舊位置：搬過去時是 `from`，搬回時是 `None`。JSON 長相是指令通道格式的一部分。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutputsMove {
+    pub job: JobId,
+    pub from: String,
+    pub to: String,
+    pub was: Option<String>,
+}
+
+/// 改了沒：改好了；這件有還沒結束的執行（暫存處跟著產出資料夾的上層走，跑到一半換位置會放不進去），沒改；
+/// 資料檔記的已經不是 `from`（`now` 是現在記的，沒記過是 `None`），沒改。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum OutputsMoved {
+    Done,
+    Running,
+    Changed { now: Option<String> },
+}
+
 /// 小事清單的一件（還沒清掉的）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChoreRow {

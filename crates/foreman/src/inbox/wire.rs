@@ -31,8 +31,9 @@ use crate::store::SettledLine;
 use crate::store::schema;
 use crate::store::sorted::SortLine;
 use crate::store::{
-    BlockWrite, Brief, DropTrial, Edit, JobId, MainlineSet, Millis, Move, NewJob, Opening, Project,
-    Publish, Rearrange, SettleHow, StoreError, SubprojectSet, SwitchHow, Words,
+    BlockWrite, Brief, DropTrial, Edit, JobId, MainlineSet, Millis, Move, NewJob, Opening,
+    OutputsMove, Project, Publish, Rearrange, SettleHow, StoreError, SubprojectSet, SwitchHow,
+    Words,
 };
 use crate::who::Kind;
 use foreman_core::snapshot::Snapshot;
@@ -95,7 +96,8 @@ use std::collections::BTreeMap;
 /// 50：多了設專案產出放哪的要求（`ProjectOutputs`，回原本設的）。
 /// 51：多了登記子專案的要求（回 `SubprojectDone`），開工作的 `Brief` 多 `sub`（挑的子專案），`StoreError` 多 `NoSub`、`SubprojectRefused`。
 /// 52：`StoreError` 多 `TidyNotSaved`（收尾記要刪卻沒帶存好的那句與幾點刪）。
-pub const FORMAT: u32 = 52;
+/// 53：多了改一件工作記的產出資料夾的要求（`OutputsMove`，回 `OutputsMoved`）。
+pub const FORMAT: u32 = 53;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -310,6 +312,9 @@ pub enum Ask {
         project: String,
         dir: Option<String>,
     },
+    /// 改一件工作記的產出資料夾（搬家、搬回）：資料夾已經由下指令的一方對調好，這裡只記。
+    /// 比的是記的路徑與有沒有在跑，不比版本號（不動工作本身）。
+    OutputsMove(OutputsMove),
     /// 登記一條主線：不動工作，沒有版本號可比。
     SetMainline(MainlineSet),
     /// 登記一個子專案：不動工作，沒有版本號可比。
@@ -329,6 +334,7 @@ impl Ask {
             | Ask::SetProject(_)
             | Ask::AutoStartOff { .. }
             | Ask::ProjectOutputs { .. }
+            | Ask::OutputsMove(_)
             | Ask::SetMainline(_)
             | Ask::SetSubproject(_)
             | Ask::Settle { .. }
@@ -411,6 +417,7 @@ impl Ask {
             Ask::SmallDrop { .. } => "拿掉小事清單的一件",
             Ask::AutoStartOff { .. } => "改回要等你按〔開始〕",
             Ask::ProjectOutputs { .. } => "設產出放哪",
+            Ask::OutputsMove(_) => "改產出資料夾的位置",
             Ask::SetMainline(_) => "登記主線",
             Ask::SetSubproject(_) => "登記子專案",
         }
@@ -443,6 +450,7 @@ impl Ask {
             | Ask::Rearrange { .. }
             | Ask::AutoStartOff { .. }
             | Ask::ProjectOutputs { .. }
+            | Ask::OutputsMove(_)
             | Ask::SetMainline(_)
             | Ask::SetSubproject(_)
             | Ask::WebOff => is(Kind::Open),

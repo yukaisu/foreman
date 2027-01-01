@@ -155,6 +155,11 @@ pub const USAGE: &str = "用法：
   foreman board import <看板資料夾> --code <碼> [--no-repo <專案名>] [--keep <舊代號,舊代號>]
                                       照看過的那張表搬；碼對不上就不搬、重印。斷在一半再下一次會接著搬。不改舊看板
   foreman board undo [--code <碼>]    搬進來、還沒動過的整批放棄；不帶碼只印會退哪幾件
+  foreman outputs show                舊的產出資料夾會搬到哪（專案設過產出位置的搬進那裡的 lines/，名字改成編號開頭）、
+                                      不搬的為什麼；只看，印出這張清單的碼
+  foreman outputs move --code <碼>    照看過的那張清單搬，舊位置留指到新位置的捷徑；碼對不上就不搬、重印。
+                                      停在一半再下一次會接著做。工人起的 AI 下這個指令不收
+  foreman outputs back <編號>         搬過的那件搬回原處（同一招反過來）。工人起的 AI 下這個指令不收
   foreman account                     每個訂閱帳號一行：5 小時與 7 天各用了幾成、幾點重算、停到幾點
   foreman account release <帳號>      放開撞額度停著的帳號（沒說幾點重算、或額度狀態沒見過的要人放開）；
                                       工人起的 AI 下這個指令不收
@@ -253,7 +258,7 @@ pub const USAGE: &str = "用法：
   foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|view|merge> …
                                       測試用的假 GitHub：照 gh 的參數演一次，狀態記在 --state 那個檔
   foreman --version
-job、upgrade、project、mainline、subproject、board、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、small、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job、upgrade、project、mainline、subproject、board、outputs、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、small、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 /// 總覽：每個第一層指令一句。`USAGE` 多一個第一層指令時這裡也要加，漏了 `tests/cli_help.rs` 會紅。
@@ -264,6 +269,7 @@ const OVERVIEW: &[(&str, &str)] = &[
     ("stats", "每週合併的工作：按了幾次、重做幾次、花多久"),
     ("project", "登記專案的 repo 在哪、查它的測試跑不跑得起來"),
     ("board", "把舊看板上還開著的搬進來"),
+    ("outputs", "把舊的產出資料夾搬到該放的地方、改成編號開頭"),
     ("account", "看每個訂閱帳號用了多少、放開停著的帳號"),
     ("access", "把這台電腦現在的登入鑰匙記成你認得的"),
     ("run", "在前景跑控制程式"),
@@ -445,6 +451,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         ["claude-check", ..] => crate::cmd_claude_check::main(&raw[1..], &usage),
         ["project", ..] => crate::cmd_project::main(&raw[1..], &usage),
         ["board", ..] => crate::cmd_board::main(&raw[1..], &usage),
+        ["outputs", ..] => crate::cmd_outputs_move::main(&raw[1..], &usage),
         ["access", ..] => crate::cmd_access::main(&raw[1..], &usage),
         ["account", ..] => crate::cmd_account::main(&raw[1..], &usage),
         ["mainline", ..] => crate::cmd_mainline::main(&raw[1..], &usage),
