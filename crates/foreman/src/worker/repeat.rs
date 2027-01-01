@@ -161,9 +161,14 @@ fn content_text(content: &Value) -> String {
     }
 }
 
+/// 會讓一行斷開的字：`\n` 以外，單獨的 `\r`（cargo、npm 的進度列）與 Unicode 的換行也算，接成一行時才不會留下來。
+fn breaks_line(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+}
+
 /// 前幾行（空行不算）接成一行。
 fn head_lines(text: &str) -> String {
-    (text.lines())
+    (text.split(breaks_line))
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .take(SHOWN_LINES)
@@ -172,7 +177,7 @@ fn head_lines(text: &str) -> String {
 }
 
 fn one_line(text: &str) -> String {
-    (text.lines())
+    (text.split(breaks_line))
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()

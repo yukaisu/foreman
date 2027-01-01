@@ -237,6 +237,26 @@ fn long_text_is_cut_and_lines_are_joined() {
     assert_eq!(top.result, "第一行 / 第二行 / 第三行");
 }
 
+/// 單獨的 `\r`（進度列）與 Unicode 的換行也斷行：只照 `\n` 切的話會原樣留在那一行裡。
+#[test]
+fn carriage_returns_and_unicode_breaks_are_joined_too() {
+    let mut r = Repeats::default();
+    let result = "編譯 1/3\r編譯 3/3\u{2028}紅了\u{0085}不會出現";
+    for (id, at) in [("a", 1), ("b", 2)] {
+        did(
+            &mut r,
+            id,
+            "Bash",
+            bash("cargo build\recho x"),
+            json!(result),
+            at,
+        );
+    }
+    let top = &r.top(REPORT_KINDS)[0];
+    assert_eq!(top.action, "Bash cargo build / echo x");
+    assert_eq!(top.result, "編譯 1/3 / 編譯 3/3 / 紅了");
+}
+
 #[test]
 fn a_result_made_of_parts_is_read_as_text() {
     let mut r = Repeats::default();

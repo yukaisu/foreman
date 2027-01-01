@@ -4052,7 +4052,8 @@ impl<V: Services> Watcher<V> {
         }
         // 新回報帶的重複換掉舊的，巡完之後 `ring_stalls` 看有沒有滿門檻（`stall_round.rs`）。
         // 拿掉這段 tests/stall_flow.rs 滿 6 次排一列那支紅。
-        if let Some(b) = fresh {
+        // 沒開「看卡住」時不記：執行結束時丟掉的那段在 `ring_stalls` 沒開就提早回之後，記了會一直留到重開。
+        if let Some(b) = fresh.filter(|_| self.config.stalls.is_some()) {
             if b.repeats.is_empty() {
                 self.repeats.remove(&key);
             } else {

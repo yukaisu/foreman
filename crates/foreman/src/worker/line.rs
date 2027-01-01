@@ -47,7 +47,7 @@ pub enum Line {
     BadResult(Box<BadForm>),
     /// AI 讀到我們送的一句，帶那句的 uuid（`message::chat_uuid`、`prompt_uuid`）。
     Heard(String),
-    /// AI 說的一段話（不含工具呼叫）；`text` 可以是空的（只有工具呼叫的那種），這時 `doing` 是工具呼叫的說明。
+    /// AI 說的一段話；`text` 可以是空的（只有工具呼叫的那種），這時 `doing` 是工具呼叫的說明。
     /// 工人拿它寫 `ai-said.jsonl` 與回報的「在做什麼」（`run.rs` 的 `note_said`）。
     /// `calls` 是同一行裡的工具呼叫，給工人數「同一個動作同樣的結果」（`repeat.rs`）；只有呼叫、沒說話也沒說明時
     /// `text` 空、`doing` 空，`note_said` 照舊什麼都不寫。

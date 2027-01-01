@@ -119,6 +119,7 @@ impl<V: Services> Watcher<V> {
         self.rung.retain(|k, _| open.contains(k));
         self.repeats.retain(|k, _| open.contains(k));
         // 先照開始時刻算一次（交給工人一定在開始之後，照它算都不響就一定不響）：平常一輪不多讀。
+        // 重複那種已經排過的（記在 `rung`）也不算：不然排過一列之後每秒都要多讀兩次資料檔。
         let lent: Vec<&RunRow> = runs.iter().filter(|r| r.worker.is_some()).collect();
         let early: Vec<Live> = (lent.iter())
             .map(|r| Live {
@@ -133,7 +134,13 @@ impl<V: Services> Watcher<V> {
             .collect();
         maybe.extend(
             (self.repeats.iter())
-                .filter(|(_, reps)| reps.iter().any(|r| r.times >= REPEAT_MIN))
+                .filter(|(k, reps)| {
+                    let rung = self.rung.get(*k);
+                    (reps.iter()).any(|r| {
+                        r.times >= REPEAT_MIN
+                            && !rung.is_some_and(|s| s.contains(&(Ring::Repeat, r.first_at)))
+                    })
+                })
                 .map(|(k, _)| *k),
         );
         if maybe.is_empty() {
