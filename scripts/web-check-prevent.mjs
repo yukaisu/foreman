@@ -109,7 +109,7 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     // 後端不收：原因寫在按鈕旁邊，打的字還在。
     await page.click('[data-button="B101"][data-k$=":rule"]');
     await page.waitForSelector('.res.bad');
-    if (!(await page.locator('.res.bad').textContent()).includes('還沒發布')) r.bad.push(`${name}：沒收的原因沒寫出來`);
+    if (!(await page.locator('.res.bad').textContent()).includes('尚未發布')) r.bad.push(`${name}：沒收的原因沒寫出來`);
     eq('沒收之後字還在', await line.inputValue(), open[0].proposal);
     await page.click('[data-k="how:no"]');
     if (!(await page.locator('[data-button="B101"][data-k$=":no"]').isDisabled())) r.bad.push(`${name}：沒寫理由，〔不要，留下理由〕還按得動`);
