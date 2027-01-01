@@ -147,7 +147,7 @@ export function statusOf(job, { tz, stalled = false, left = null, now = null, al
     }
     if (w?.leftovers > 0) return wait('bell', '等你通知', `剩 ${w.leftovers} 件事沒處理`, `處理剩下的 ${w.leftovers} 件事`);
     if (w?.leftovers === -1) return wait('bell', '等你通知', '看過剩下的事', '看過剩下的事再核准');
-    // 停在收尾、剩下的事都收了、還有話沒談定：在等你到〔收尾〕那區談完。
+    // 沒有 `settled` 時的退路：後端停在收尾、還差交代或還在談時一定給 `settled`（上面那支），照理走不到這裡。
     if (job.ai?.step?.kind === 'wrap_up') return wait('bell', '等你通知', '收尾還有事沒談定', '到〔收尾〕把還沒談定的事交代完');
     return settle(job, { now, stalled });
   }

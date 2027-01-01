@@ -2579,6 +2579,10 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             b("normal", Some(437), |j| {
                 j["waits_for"]["until"] = json!(1_900_000_000_000_u64)
             }),
+            b("normal", Some(436), |j| {
+                j["waits_for"]["jobs"] =
+                    json!([{"id": 412, "code": null, "title": "搜尋結果加上庫存"}]);
+            }),
             b("act-replies", None, |f| {
                 let all = f["replies"].as_array_mut().unwrap();
                 let it = all.iter_mut().find(|r| r["button"] == "B87").unwrap();
