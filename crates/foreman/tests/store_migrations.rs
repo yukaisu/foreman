@@ -31,9 +31,9 @@ use foreman::store::said::{CheckSaid, Gave, Image, Said, SaidOption, SaidQuestio
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, MarkAct, Move, NewChild,
-    NewJob, OpenChildren, Opened, Opening, OutputsMove, OutputsMoved, PaceWrite, PlacedFile,
-    ProcId, Publish, QuestionWrite, Shelf, StoreError, WaitOn, WaitWrite, Words,
+    Act, Actor, Answer, AnswerHow, By, DropTrial, DueAct, Ledger, LedgerAct, MarkAct, Move,
+    NewChild, NewJob, OpenChildren, Opened, Opening, OutputsMove, OutputsMoved, PaceWrite,
+    PlacedFile, ProcId, Publish, QuestionWrite, Shelf, StoreError, WaitOn, WaitWrite, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -314,6 +314,10 @@ const PINNED: &[(&str, &str)] = &[
         "067_project_merge_behind",
         "dca1a63b4d1fa517d6c47236e9afe806c16f106262204be4ebd7bd5f4c01b5b5",
     ),
+    (
+        "068_dues",
+        "6ef5d4b0199e4d0fd64a8f16a4b0b2080c5d0bb96586113cca44d52b1675d347",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -448,6 +452,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (65, BUILT_V18),
     (66, BUILT_V18),
     (67, BUILT_V18),
+    (68, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1720,6 +1725,23 @@ fn build_sample(db: &Path) -> String {
             was: Some("/work/out/1".to_string()),
         });
         assert_eq!(moved.unwrap(), OutputsMoved::Done);
+        // 截止日（第 68 版起）：工作 1 填了又改，留兩列，最新那列算數。改截止日不加版本號，兩次比的是同一個。
+        let seen = readable(Reader::open(db).unwrap().job(1).unwrap().unwrap())
+            .row
+            .version;
+        for (due, why) in [
+            ("2027-01-08", "1/8 Mac 要到手"),
+            ("2027-01-15", "Mac 晚一週到"),
+        ] {
+            h.set_due(DueAct {
+                job: 1,
+                due: Some(due.to_string()),
+                why: Words::new(why).unwrap(),
+                seen,
+                editor: false,
+            })
+            .unwrap();
+        }
         // 對話（第 20 版起有程式寫）：在跑那件你說一句、AI 讀到了，AI 說了一段、在做什麼記上。
         h.mark(MarkAct::Say {
             job: 2,

@@ -59,7 +59,7 @@ fn every_ask() -> Vec<Ask> {
             work_type: Some("measure".to_string()),
             came_from: Some(410),
             sub: Some("後台".to_string()),
-            due: None,
+            due: Some("2027-01-08".to_string()),
         },
         under: Some(20),
     };
@@ -1070,8 +1070,8 @@ fn all_lines() -> Vec<String> {
 
 /// 寫死的原文。紅了先把 `wire::FORMAT` 加一，再換成紅的訊息裡印的那份。
 const SAMPLES: &str = r#"
-{"format":45,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書","brief":{"purpose":"目標","about":"說明","risk_why":"理由","issue":412,"know":"some","depth":"deep","work_type":"measure","came_from":410,"sub":"後台"},"under":20}}}
-{"format":45,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null,"brief":{"purpose":null,"about":null,"risk_why":null,"issue":null,"know":null,"depth":null,"work_type":null,"came_from":null,"sub":null},"under":null}}}
+{"format":45,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{"n":3,"ok":true,"s":"x"},"after":[1,2],"not_before":5,"moved_from":"C1","opening":"start_now","stream":"找書","brief":{"purpose":"目標","about":"說明","risk_why":"理由","issue":412,"know":"some","depth":"deep","work_type":"measure","came_from":410,"sub":"後台","due":"2027-01-08"},"under":20}}}
+{"format":45,"schema":13,"ask":{"open_job":{"project":"foreman","title":"試","snapshot":{"fingerprint":"ab","body":"{}"},"given":{},"after":[],"not_before":null,"moved_from":null,"opening":"undecided","stream":null,"brief":{"purpose":null,"about":null,"risk_why":null,"issue":null,"know":null,"depth":null,"work_type":null,"came_from":null,"sub":null,"due":null},"under":null}}}
 {"format":45,"schema":13,"ask":{"move":{"job":1,"mv":"start","seen":2}}}
 {"format":45,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"undecided"},"seen":2}}}
 {"format":45,"schema":13,"ask":{"move":{"job":1,"mv":{"to":"later"},"seen":2}}}
@@ -1100,6 +1100,8 @@ const SAMPLES: &str = r#"
 {"format":45,"schema":13,"ask":{"hold_plan":{"job":21,"on":true,"why":"會用到正式帳號","seen":3}}}
 {"format":45,"schema":13,"ask":{"hold_plan":{"job":21,"on":false,"why":null,"seen":4}}}
 {"format":45,"schema":13,"ask":{"edit_brief":{"job":21,"purpose":"看得到哪家店有貨","about":null,"clash":"計畫第 2 節","why":"改了主意","seen":4}}}
+{"format":45,"schema":13,"ask":{"set_due":{"job":21,"due":"2027-01-08","why":"1/8 Mac 要到手","seen":4}}}
+{"format":45,"schema":13,"ask":{"set_due":{"job":21,"due":null,"why":"不趕了","seen":5}}}
 {"format":45,"schema":13,"ask":{"pick_upgrade":{"upgrade":4,"job":3,"choice":"a","seen":4}}}
 {"format":45,"schema":13,"ask":{"undo_upgrade":{"upgrade":4,"job":2,"why":"不用補看","seen":5}}}
 {"format":45,"schema":13,"ask":{"set_project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":null,"pick":null,"ui_paths":null,"lessons":null,"pr_title":null,"keep_running":null,"only_you":null,"merge_behind":false}}}
@@ -1228,6 +1230,7 @@ const SAMPLES: &str = r#"
 {"err":{"subproject_refused":"成圈"}}
 {"err":{"lent":{"job":3,"taken_at":1798700000000}}}
 {"err":{"spoken_refused":{"job":1,"why":"內容變了，重講一次"}}}
+{"err":{"due_refused":{"job":3,"why":"2027-02-30 這天不存在"}}}
 {"err":{"refused":"finished"}}
 {"err":{"refused":"not_now"}}
 {"err":{"refused":{"stale_run":{"current":3,"got":2}}}}
@@ -1245,8 +1248,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 55 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 55, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 56 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 56, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]
