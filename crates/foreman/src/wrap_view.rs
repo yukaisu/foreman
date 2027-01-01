@@ -25,9 +25,12 @@ pub fn wrap_up(s: &Snap, now: Millis) -> Result<Value, StoreError> {
             }
             let count = left.len();
             left.dedup();
+            let touched = r
+                .touched
+                .map(|t| json!({"files": t.files, "total": t.total, "said": t.said}));
             json!({
                 "job": named(job, &d.title), "project": d.project, "at": d.at, "merged": r.merged,
-                "left": count, "blocks": left,
+                "left": count, "blocks": left, "touched": touched,
                 "buttons": {"B100": {"can": true, "check": {"job": job}}},
             })
         })

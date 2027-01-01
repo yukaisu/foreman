@@ -198,6 +198,11 @@ pub struct OrderGithub {
     /// `approved` 混著程式自己記的，分不出是不是本人按的，所以另開一欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressed: Option<String>,
+    /// 有 `only_you`、開著〔做到好〕、而且審程式的題目問過「有沒有把檢查或權限放鬆」才帶：〔做到好〕過合併那關時的那一版
+    /// （`grants` 裡 `through` 的 `head`，`Reader::through_head`）。合併那格改到指定的檔時，`pressed` 或它蓋得到就合。
+    /// 跟 `pressed` 分兩欄：混在一起的話，卡上「本人按過」會說謊。按〔停〕之後就沒有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<String>,
     /// 推分支那格才有：你看過的那份 `.github/` 改動的指紋（`Job::looked`）。沒寫（沒看過、舊的派工單）當空的：改到就不推。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub looked: String,

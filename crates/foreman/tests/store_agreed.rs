@@ -22,7 +22,7 @@ use foreman_core::criteria::{Check as Line, Judged, Report, Verdict};
 use foreman_core::decide::{Effect, Event, Note, ResolvedIn, Status, Why};
 use foreman_core::table::{Body, Value as Fact};
 use std::collections::BTreeMap;
-use store_common::readable;
+use store_common::{readable, snapshot_of};
 use web_store::World;
 
 /// 開資料夾與分支 → 計畫 → 核准（鎖條件）→ 實作 → 收回 → 審程式 → 等檢查 → 合併那關 → 合併。
@@ -268,6 +268,8 @@ fn pass(w: &World, id: JobId, how: &How) {
                 files: vec!["hooks/gate.py".to_string()],
                 total: 1,
                 pressed: None,
+                watched: Vec::new(),
+                watched_total: 0,
             })
         }),
     });
@@ -336,8 +338,15 @@ fn conflict(w: &World, id: JobId) {
 
 /// 開一件走到停在合併那關，按〔合併〕，合併那格碰到衝突、退回實作。`then` 是怎麼再同意一次。
 fn pressed(w: &mut World, key: &str, table: &str) -> JobId {
+    pressed_asking(w, key, table, "做一件事")
+}
+
+/// 同上，每一格的題目換成 `prompt`。
+fn pressed_asking(w: &mut World, key: &str, table: &str, prompt: &str) -> JobId {
     let key: &'static str = Box::leak(key.to_string().into_boxed_str());
-    let id = w.open(key, "解衝突", table, true);
+    let id = w.open_with(key, "解衝突", table, true, |job| {
+        job.snapshot = snapshot_of(table, prompt);
+    });
     go(w, id, "land", &first());
     w.approve(id);
     go(w, id, "land", &first());
@@ -478,6 +487,45 @@ fn each_of_the_ten_stops_still_stops() {
         stopped(&w, id, name);
         assert_eq!(stop(&w, id), Some(want), "{name}");
     }
+}
+
+/// 審程式的題目問了「有沒有把檢查或權限放鬆」也一樣：解完衝突照先前同意過關的沒開〔做到好〕，改到檢查設定、
+/// 要本人按的檔照停，審的人答「不用：動到…」也算要先看（只有開著〔做到好〕才收這種答法）。
+#[test]
+fn the_new_review_prompt_does_not_loosen_a_resolved_conflict() {
+    let mut w = World::empty("agreed_loosened");
+    let bad = |edit: fn(&mut How)| {
+        let mut how = fine();
+        edit(&mut how);
+        how
+    };
+    let prompt = "做一件事。合併前寫有沒有把檢查或權限放鬆";
+    use ThroughStop::*;
+    let cases = [
+        (
+            "改到檢查設定",
+            bad(|h| h.guarded = ".github/ci.yml"),
+            Guarded(".github/ci.yml".to_string()),
+        ),
+        ("改到要本人按的檔", bad(|h| h.yours = true), OnlyYou),
+        (
+            "答動到",
+            bad(|h| h.look = "不用：動到合併判斷，沒有放鬆"),
+            LookFirst("動到合併判斷，沒有放鬆".to_string()),
+        ),
+    ];
+    for (name, how, want) in cases {
+        let id = pressed_asking(&mut w, name, TABLE, prompt);
+        go(&w, id, "ci", &how);
+        agree_again(&w, id);
+        pass(&w, id, &how);
+        stopped(&w, id, name);
+        assert_eq!(stop(&w, id), Some(want), "{name}");
+    }
+    // 對照：一樣的題目、什麼都沒中就照先前的同意過關。
+    let id = pressed_asking(&mut w, "都好", TABLE, prompt);
+    go(&w, id, "land", &fine());
+    running(&w, id, "land", "都好");
 }
 
 /// 認不出多了什麼、或比的不是「同意的那一版」與「PR 現在那一版」：停。升級前就開的（沒記過同意）也停。

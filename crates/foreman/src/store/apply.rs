@@ -717,6 +717,8 @@ fn stopped_at(
 
 /// GitHub 那幾格交回的 PR 寫進 `prs`：沒有那列就新增，有就只改號碼、網址、這一版、狀態、時間、是不是最新那一版、檢查是不是靠這台電腦判的與改到哪幾個要本人按的檔，
 /// 不動你同意過的那幾版（`approved_head`、`approved_at`、`carried_head`）。跟收下事件同一筆，事件被拒就不寫。
+/// 改到哪些要本人按的檔（`only_you`）每次整個換掉；交回已合併、又沒帶它的留著原本的：合併那格自己併主分支不改 PR 改到哪些檔，
+/// 等檢查那格算的就是對的，合併後「剛做完」那行要列它（`Snap::handed_over`）。
 fn write_pr(
     tx: &Transaction,
     now: Millis,
@@ -735,7 +737,8 @@ fn write_pr(
         "INSERT INTO prs (job_id, number, url, head, state, updated_at, latest, local_only, resolved, only_you) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT (job_id) DO UPDATE SET number = excluded.number, url = excluded.url,
            head = excluded.head, state = excluded.state, updated_at = excluded.updated_at, latest = excluded.latest,
-           local_only = excluded.local_only, resolved = excluded.resolved, only_you = excluded.only_you",
+           local_only = excluded.local_only, resolved = excluded.resolved,
+           only_you = CASE WHEN excluded.state = 'merged' AND excluded.only_you IS NULL THEN prs.only_you ELSE excluded.only_you END",
         params![job, pr.number, pr.url, pr.head, pr.state, now, pr.latest, pr.local_only, resolved, only_you],
     )?;
     // 程式自己併主分支做出的那一版：合併那格交回時才有。照 015 的 `prs` 註解，只在併之前那一版是你同意的才寫（合併那格查過）。

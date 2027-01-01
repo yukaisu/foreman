@@ -90,6 +90,29 @@ test('剛做完：剩幾件寫在上面哪一塊；都不用你就說不用你�
   assert.deepEqual(w.done.map(doneLine), ['能搜尋了。剩 2 件，要你的在上面「塊 5」', '剩 1 件現在不用你', '做好了']);
 });
 
+test('剛做完：合進去時動到的把關檔與審程式的 AI 說動到什麼接在後面；超過五個寫共幾個；沒動到、給的看不懂都不寫', () => {
+  const jobs = [1, 2, 3, 4, 5, 6].map((id) => at(id, { delivered: '四欄一樣長了。' }));
+  const five = ['scripts/checks.sh', '.github/workflows/ci.yml', 'crates/foreman/src/store/grant.rs', 'crates/foreman/src/engine/program/github/merge.rs', 'hooks/gate.py'];
+  const touched = {
+    1: { files: ['scripts/checks.sh'], total: 1, said: '動到網頁檢查腳本，多查一項、沒拿掉原本的' },
+    2: { files: five, total: 7, said: null },
+    3: null,
+    4: { files: [], total: 0, said: '動到合併判斷' },
+    5: { files: 'scripts/checks.sh', total: 'x', said: 5 },
+    6: { files: ['scripts/checks.sh'], total: 1, said: null },
+  };
+  const done = jobs.map(({ id }) => ({ job: { id, title: `工作 ${id}` }, at: 0, merged: 'auto', left: id === 6 ? 2 : 0, blocks: [], touched: touched[id] }));
+  const w = wrapOf(snap(jobs, [block(5, [left({ from: { id: 6, title: '工作 6' } }), left({ you: false, from: { id: 6, title: '工作 6' } })])], { done }));
+  assert.deepEqual(w.done.map(doneLine), [
+    '四欄一樣長了。審程式的 AI 說動到網頁檢查腳本，多查一項、沒拿掉原本的。動到的把關檔：scripts/checks.sh',
+    `四欄一樣長了。動到的把關檔：${five.join('、')} 等 7 個`,
+    '四欄一樣長了',
+    '四欄一樣長了。審程式的 AI 說動到合併判斷',
+    '四欄一樣長了',
+    '四欄一樣長了。剩 2 件，要你的在上面「塊 5」。動到的把關檔：scripts/checks.sh',
+  ]);
+});
+
 test('做完的結果：誰合的照後端給的寫，〔看完了〕原樣帶著；看不懂的合法當沒有合併那步', () => {
   const seen = (id) => ({ B100: { can: true, check: { job: id } } });
   const at0 = Date.UTC(2026, 11, 30, 4);

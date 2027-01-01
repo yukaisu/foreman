@@ -771,6 +771,14 @@ const NESTED: &[(&str, T)] = &[
                     ("left", Int),
                     ("blocks", Arr(&Int)),
                     (
+                        "touched",
+                        Opt(&Obj(&[
+                            ("files", Arr(&Str)),
+                            ("total", Int),
+                            ("said", Opt(&Str)),
+                        ])),
+                    ),
+                    (
                         "buttons",
                         Obj(&[(
                             "B100",

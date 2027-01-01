@@ -131,6 +131,7 @@ const TESTS = {
   'foreman-core/plan_gate': [`${CORE}plan_gate.rs`],
   'foreman-core/progress': [`${CORE}progress.rs`],
   'foreman-core/recover_rules': [`${CORE}decide.rs`, `${CORE}recover.rs`, `${CORE}table.rs`],
+  'foreman-core/said_rules': [`${CORE}said.rs`],
   'foreman-core/snapshot': [`${CORE}snapshot.rs`, `${CORE}table.rs`, 'examples/tables/'],
   'foreman-core/start_gate': [`${CORE}start.rs`],
   'foreman-core/state_format': [`${CORE}criteria.rs`, `${CORE}decide.rs`, `${CORE}place.rs`, `${CORE}switch.rs`, `${CORE}table.rs`],

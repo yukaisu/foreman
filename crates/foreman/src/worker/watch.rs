@@ -2824,6 +2824,7 @@ impl<V: Services> Watcher<V> {
             carried_allowed: false,
             only_you: Vec::new(),
             pressed: None,
+            through: None,
             looked: String::new(),
             asks_ci: false,
             local: None,
@@ -2895,6 +2896,12 @@ impl<V: Services> Watcher<V> {
         } else {
             self.reader.pressed_head(job).map_err(later)?
         };
+        // 合併那格才用：改到指定的檔時，〔做到好〕那一版蓋得到也合。
+        let through = if only_you.is_empty() || action != github::MERGE {
+            None
+        } else {
+            self.reader.through_head(job).map_err(later)?
+        };
         // 等檢查那格只拿它算本人按過的蓋不蓋得到這一版，沒有清單就用不到。
         let carried_allowed = (action == github::MERGE || !only_you.is_empty())
             && self.reader.carried_allowed(job).map_err(later)?;
@@ -2920,6 +2927,7 @@ impl<V: Services> Watcher<V> {
             carried_allowed,
             only_you,
             pressed,
+            through,
             looked: String::new(),
             asks_ci: false,
             local,
@@ -3652,6 +3660,7 @@ impl<V: Services> Watcher<V> {
                 carried_allowed: false,
                 only_you: Vec::new(),
                 pressed: None,
+                through: None,
                 looked: String::new(),
                 asks_ci: false,
                 local: None,

@@ -292,6 +292,7 @@ impl Site {
             carried_allowed: action == "merge",
             only_you: Vec::new(),
             pressed: None,
+            through: None,
             // 當成使用者看過現在這份 `.github/` 改動；要驗沒看過的，測試自己改這一欄。
             looked: if action == "push-branch" {
                 ci::fingerprint(&self.control(job), "main").unwrap_or_default()
