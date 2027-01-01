@@ -229,7 +229,7 @@ fn long_function_excuse_recognises_what_it_guards() {
 
 /// 現在放行的長函式剛好幾個。新寫的不能自己掛個例外就過：要多放行一個，就得改這個數字。
 /// 比「剛好」不比「最多」：改短一個、拿掉例外後不改小，就會空出一格讓下一個混過去。
-const LONG_EXCUSED: usize = 75;
+const LONG_EXCUSED: usize = 74;
 
 #[test]
 fn long_functions_in_src_are_excused_one_by_one_with_a_reason() {
