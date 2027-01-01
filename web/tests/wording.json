@@ -1499,5 +1499,6 @@
   {"file":"web/js/text.js","old":"`查到：${}`","new":"`發現：${}`"},
   {"file":"web/js/text.js","old":"`看到一半寫下的：${}`","new":"`調查中途記錄：${}`"},
   {"file":"web/js/text.js","old":"'已經過了預計時間，還沒有結果'","new":"'已超過預計時間，尚無結果'"},
-  {"file":"web/js/text.js","old":"`最晚 ${} 會有結果`","new":"`預計最晚 ${} 產生結果`"}
+  {"file":"web/js/text.js","old":"`最晚 ${} 會有結果`","new":"`預計最晚 ${} 產生結果`"},
+  {"file":"web/js/views.js","old":"kv('另一個 AI', job.state === 'working'","new":"kv('卡住檢查', job.state === 'working'"}
 ]

@@ -821,7 +821,7 @@ function generalRows(job, S, data, ctx) {
     aboutRow(data),
     kv('目前執行', retry ? retryDoing(job, retry) : job.state === 'working' || job.state === 'ai_gone' ? str(job.ai?.doing) ?? (kidsBar(job) ? null : childLine(job.children)) : null),
     // 另一個 AI 看有沒有卡住：只在正在做時畫，寫這次執行最近一次的結果（面板資料 `stall`，工作不在做是 null）。
-    kv('另一個 AI', job.state === 'working' ? maybeDoc(stallText(data?.stall, ctx.now, ctx.tz)) : null),
+    kv('卡住檢查', job.state === 'working' ? maybeDoc(stallText(data?.stall, ctx.now, ctx.tz)) : null),
     ...leadRows(job, data, ctx),
     kv('阻礙', retry ? retryBox(retry, ctx) : null),
     kv('等待事項', slot === 'waiting' && (job.place === 'this_week' || job.card?.wait) ? waitsText(job.waits_for, ctx.tz, job.card?.wait, deps.host.yours?.(job.id)) : null),
