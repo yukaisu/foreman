@@ -12,7 +12,7 @@ import { wrapOf } from '../js/wrap.js';
 const tz = 'Asia/Taipei';
 const now = 1796781600000;
 const HOUR = 3_600_000;
-const job = (o = {}) => ({ id: 1, title: '甲', project: 'foreman', kind: 'work', parent: null, place: 'this_week', state: 'working', you: null, waits_for: null, ai: { running: true, doing: null, blocked: null }, snooze: null, progress: null, changed_at: now, place_since: now, ...o });
+const job = (o = {}) => ({ id: 1, title: '甲', project: 'foreman', kind: 'work', parent: null, place: 'this_week', state: 'working', you: null, waits_for: null, ai: { running: true, doing: null, blocked: null, step: { kind: 'ai', action: null, since: null } }, snooze: null, progress: null, changed_at: now, place_since: now, ...o });
 const you = (kind, o = {}) => ({ kind, since: now - HOUR, asks: null, other: null, detail: null, ...o });
 const st = (o, more = {}) => statusOf(job(o), { tz, ...more });
 const model = (...jobs) => modelOf({ jobs }, { now, tz });
@@ -61,8 +61,9 @@ test('每種狀態算成什麼、卡上寫什麼、待辦事項寫什麼', () =>
     [{ state: 'waiting', waits_for: { jobs: [], until: null, leftovers: -1 } }, 'wait', '等待通知・檢視遺留事項', '檢視遺留事項後核准'],
     [{ state: 'ai_gone' }, 'run', 'AI 已停止', '按〔重新開始〕'],
     [{ state: 'working' }, 'run', 'AI 執行中', none],
-    [{ state: 'constructor' }, 'run', 'AI 執行中', none],
-    [{ state: 'needs_you', you: null }, 'run', 'AI 執行中', none],
+    // 認得的等法都對不上的：沒給現在時間不判，照舊即將繼續（停多久的判法見下一支）。
+    [{ state: 'constructor' }, 'run', '即將繼續', none],
+    [{ state: 'needs_you', you: null }, 'run', '即將繼續', none],
   ];
   const at = new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'numeric', day: 'numeric' }).format(day);
   for (const [o, kind, text, todo] of rows) {
@@ -128,8 +129,8 @@ test('每份假資料：沒結束的每件剛好出現一次（指揮線在那�
     assert.equal(leadsShown(m, pick()).length, leads.length, f);
     const wrap = wrapOf(s);
     const left = wrap ? wrap.count - wrap.jobs.size : 0;
-    // 原本首頁不算開好沒人動過的（要不要做、按開始），其他一件不能多、不能少。
-    const untouched = [...m.cards, ...m.leads].filter((c) => ['decide', 'start'].includes(c.ask)).length;
+    // 原本首頁不算開好沒人動過的（要不要做、按開始）與無法判定等待原因的，其他一件不能多、不能少。
+    const untouched = [...m.cards, ...m.leads].filter((c) => ['decide', 'start', 'odd'].includes(c.ask)).length;
     // 剩事不在頁尾了：要你、自己沒有卡、也沒算在來源卡上的算在〔收尾〕（扣掉做完的結果那部分）。
     const inWrap = wrapCountOf(wrap, leftOnBoard(m)) - (wrap?.done.length ?? 0);
     assert.equal(m.need + m.seen - untouched + noticeCount(s) + inWrap, tabCount(classify(s), left), f);
@@ -174,13 +175,13 @@ test('指揮線不管在走、停著、暫停、等待都在那排，不出卡�
 
 test('指揮線的狀態字：沒有 AI 在跑寫等底下的工作做完；AI 在跑、被擋、不見了各寫各的', () => {
   const lead = (o) => st({ kind: 'umbrella', ...o });
-  const ai = (o) => ({ running: false, doing: null, blocked: null, ...o });
+  const ai = (o) => ({ running: false, doing: null, blocked: null, step: { kind: 'ai', action: null, since: null }, ...o });
   assert.deepEqual([...said(lead({ ai: ai() })), lead({ ai: ai() }).spin, lead({ ai: ai() }).off, lead({ ai: ai() }).todo], ['run', '等待子工作完成', undefined, undefined, '目前不需要處理']);
   assert.deepEqual(said(lead({ ai: ai({ running: true }) })), ['run', 'AI 執行中']);
-  assert.deepEqual(said(lead({ ai: null })), ['run', 'AI 執行中'], '不知道 AI 在不在的照舊寫執行中');
+  assert.deepEqual(said(lead({ ai: null })), ['run', '即將繼續'], '不知道停在哪一步的不算認得的等法');
   assert.deepEqual(said(lead({ ai: ai({ blocked: { why: 'quota' } }) })), ['run', BLOCKED_LABEL.quota]);
   assert.deepEqual(said(lead({ state: 'ai_gone', ai: ai() })), ['run', 'AI 已停止']);
-  assert.deepEqual(said(st({ ai: ai() })), ['run', 'AI 執行中'], '一般工作不受影響');
+  assert.deepEqual(said(st({ ai: ai() })), ['run', '即將繼續'], '一般工作停在 AI 那格、AI 卻不在，不算認得的等法');
   // 「卡在哪裡」寫「無」，不是當成停住。
   assert.equal(detailOf(job({ kind: 'umbrella', ai: ai() }), { now, tz }).rows.find((r) => r.key === 'stuck')?.text, '無');
 });
@@ -343,7 +344,7 @@ test('右側說明：沒有的整列不出現，補了資料照補的寫', () =>
   }
   const card = { type: 'fix', name: '短名', change: '變快', origin: '起', progress: '進', stuck: '卡', todo: '做', after: '後', note: '註', incomplete: true };
   const d = detail({ ...need, card });
-  assert.deepEqual(d.rows.map((r) => [r.label, r.text]), [['起因', '起'], ['目前進度', '進'], ['阻礙', '卡'], ['待辦事項', '做'], ['後續步驟', '後']]);
+  assert.deepEqual(d.rows.map((r) => [r.label, r.text]), [['起因', '起'], ['目前進度', '進'], ['阻礙', '卡'], ['待辦事項', '做'], ['完成後', '後']]);
   assert.deepEqual([d.name, d.change, d.type, d.note, d.incomplete], ['短名', '變快', 'fix', '註', true]);
   assert.deepEqual(rowsOf(detail({ ai: { doing: '正在改測試' } })), { progress: '正在改測試', stuck: '無', todo: '目前不需要處理' });
   assert.deepEqual(rowsOf(detail({ state: 'not_started' })), { stuck: '等待通知・待開始', todo: '按〔開始〕後 AI 才會執行' });
@@ -570,7 +571,8 @@ test('按一下就好只有合併、按開始、全部結束三種；其他每�
 
 test('AI 在跑的多久沒動靜：剛剛、幾分鐘、幾小時，滿一天寫停了幾天', () => {
   const MIN = 60_000;
-  const at = (gap, o = {}) => statusOf(job({ changed_at: now - 99 * 24 * HOUR, ai: { running: true, last_output_at: now - gap, run_started_at: null, doing: null, blocked: null }, ...o }), { tz, now });
+  const step = { kind: 'ai', action: null, since: null };
+  const at = (gap, o = {}) => statusOf(job({ changed_at: now - 99 * 24 * HOUR, ai: { running: true, last_output_at: now - gap, run_started_at: null, doing: null, blocked: null, step }, ...o }), { tz, now });
   const show = (s) => [s.moved ?? null, s.halt ?? null, s.spin ?? false];
   assert.deepEqual(show(at(59_000)), ['剛剛仍有活動', null, true]);
   assert.deepEqual(show(at(MIN)), ['1 分鐘前仍有活動', null, true]);
@@ -581,18 +583,83 @@ test('AI 在跑的多久沒動靜：剛剛、幾分鐘、幾小時，滿一天�
   assert.deepEqual(show(at(50 * HOUR)), [null, 2, false]);
   // 這輪開始、工作狀態變的時間也算：程式自己等外面的結果時沒有 AI 輸出。
   assert.deepEqual(show(at(50 * HOUR, { changed_at: now - 5 * MIN })), ['5 分鐘前仍有活動', null, true]);
-  assert.deepEqual(show(at(50 * HOUR, { ai: { running: true, last_output_at: null, run_started_at: now - 2 * HOUR, blocked: null } })), ['2 小時前仍有活動', null, true]);
+  assert.deepEqual(show(at(50 * HOUR, { ai: { running: true, last_output_at: null, run_started_at: now - 2 * HOUR, blocked: null, step } })), ['2 小時前仍有活動', null, true]);
   // 沒在跑的原因留著，後面才接停了幾天。
   const quota = at(72 * HOUR, { ai: { running: null, last_output_at: now - 72 * HOUR, blocked: { why: 'quota' } } });
   assert.deepEqual([quota.say, quota.off, quota.halt], [BLOCKED_LABEL.quota, true, 3]);
   assert.equal(rowsOf(detailOf(job({ changed_at: now - 72 * HOUR, ai: { running: null, last_output_at: null, blocked: { why: 'quota' } } }), { now, tz })).stuck, `${BLOCKED_LABEL.quota}，已持續 3 天`);
   assert.equal(rowsOf(detailOf(job({ changed_at: now - 72 * HOUR }), { now, tz })).stuck, '已 3 天無進展');
-  // 重試中照寫第幾次，不算停了；等底下的工作做完的指揮線、沒給現在時間的，都不寫。
-  assert.deepEqual(show(at(72 * HOUR, { ai: { running: true, last_output_at: now - 72 * HOUR, blocked: null, retry: { action: 'merge', attempt: 3 } } })), ['重試中・第 3 次', null, true]);
+  // 重試中寫哪一步一直回錯，不算停了；等底下的工作做完的指揮線、沒給現在時間的，都不寫。
+  const retry = at(72 * HOUR, { ai: { running: true, last_output_at: now - 72 * HOUR, blocked: null, retry: { action: 'merge', attempt: 3 }, step: { kind: 'program', action: 'merge', since: null } } });
+  assert.deepEqual([...show(retry), retry.say], [null, null, false, '合併・持續發生錯誤']);
   assert.deepEqual(show(at(72 * HOUR, { kind: 'umbrella', children: { total: 3, done: 1, cancelled: 0 } })), [null, null, true]);
   assert.deepEqual(show(statusOf(job({ changed_at: now - 72 * HOUR }), { tz })), [null, null, true]);
-  assert.deepEqual(show(statusOf(job({ changed_at: null, ai: { running: true } }), { tz, now })), [null, null, true]);
+  assert.deepEqual(show(statusOf(job({ changed_at: null, ai: { running: true, step } }), { tz, now })), [null, null, true]);
   // 卡片只放字與天數。
   const c = modelOf({ jobs: [job({ changed_at: now - 3 * MIN })] }, { now, tz }).cards[0];
   assert.deepEqual([c.moved, c.halt], ['3 分鐘前仍有活動', null]);
+});
+
+// 認得的等法列完、剩下的停 10 分鐘就標無法判定等待原因（格式說明「`ai`」的 `step`）。
+test('控制程式在做的步驟寫步驟名；重試中寫哪步一直回錯；等底下的寫等底下；其他停滿 10 分鐘算無法判定等待原因', () => {
+  const MIN = 60_000;
+  const prog = (action, o = {}) => ({ running: true, doing: null, blocked: null, retry: null, step: { kind: 'program', action, since: null }, ...o });
+  const at = (o, more = {}) => statusOf(job(o), { tz, now, ...more });
+  assert.deepEqual([...said(at({ ai: prog('wait_ci') })), at({ ai: prog('wait_ci') }).spin], ['run', '等待 GitHub 自動檢查', true]);
+  assert.deepEqual(said(at({ ai: prog('brand_new') })), ['run', '系統執行中：brand_new'], '面板還沒取名的動作');
+  assert.equal(at({ ai: prog('wait_ci'), changed_at: now - 80 * MIN }).moved, undefined, '控制程式的步驟不寫多久前還有動靜');
+  // 控制程式那格還沒跑起來（running 不是 true）不算在做，照停多久判。
+  for (const running of [false, null]) assert.deepEqual(said(at({ ai: prog('wait_ci', { running }), changed_at: now - 11 * MIN })), ['need', '需要處理・無法判定等待原因'], String(running));
+  const retry = at({ ai: prog('push_branch', { retry: { action: 'push_branch', attempt: 3, next_at: now + MIN } }) });
+  assert.deepEqual([...said(retry), retry.off, retry.todo], ['run', '推送分支至 GitHub・持續發生錯誤', true, '目前不需要處理']);
+  assert.deepEqual(said(at({ ai: prog('merge', { retry: { action: 'merge', attempt: 'x' } }) })), ['run', '合併中'], '重試的形狀不對當沒在重試');
+  assert.deepEqual(said(at({ ai: { running: false, blocked: null, step: { kind: 'children', action: null, since: null } }, changed_at: now - 99 * HOUR })), ['run', '等待子工作完成']);
+
+  const stuck = (o, gap) => at({ changed_at: now - gap, ...o });
+  const rows = [
+    [{ state: 'waiting' }, 9 * MIN, '即將繼續'],
+    [{ state: 'waiting' }, 11 * MIN, '無法判定等待原因'],
+    [{ state: 'waiting', ai: { running: false, step: { kind: 'wrap_up', action: null, since: null } } }, 99 * HOUR, '收尾尚有未定案事項'],
+    [{ state: 'waiting', ai: { running: false, step: { kind: 'start', action: null, since: now - 5 * MIN } } }, 30 * MIN, '即將繼續'],
+    [{ state: 'waiting', ai: { running: false, step: { kind: 'start', action: null, since: now - 11 * MIN } } }, 30 * MIN, '無法判定等待原因'],
+    [{ ai: { running: null, blocked: null, step: { kind: 'ai', action: null, since: null } } }, 11 * MIN, '無法判定等待原因'],
+    [{ ai: { running: true, blocked: null, step: null } }, 11 * MIN, '無法判定等待原因'],
+    [{ state: 'constructor' }, 11 * MIN, '無法判定等待原因'],
+    [{ state: 'needs_you', you: null }, 11 * MIN, '無法判定等待原因'],
+  ];
+  for (const [o, gap, want] of rows) {
+    const s = stuck(o, gap);
+    assert.equal(s.val ?? s.say, want, `${JSON.stringify(o)} ${gap / MIN} 分鐘`);
+  }
+  const odd = stuck({ state: 'waiting' }, 25 * MIN);
+  assert.deepEqual([odd.kind, odd.odd, odd.since, odd.todo, odd.ask], ['need', true, now - 25 * MIN, '請按〔到編輯器處理〕，交由編輯器中的 AI 調查', 'odd']);
+  assert.equal(at({ state: 'waiting', changed_at: null }).val, '無法判定等待原因', '沒有時間可比的也算');
+  assert.match(rowsOf(detailOf(job({ state: 'waiting', changed_at: null }), { now, tz })).stuck, /^已有一段時間未繼續執行。/);
+  const wrap = at({ state: 'waiting', ai: { running: false, step: { kind: 'wrap_up', action: null, since: null } }, changed_at: now - 99 * HOUR });
+  assert.deepEqual([wrap.kind, wrap.todo], ['wait', '請至〔收尾〕完成未定案事項']);
+  // 控制程式整個停住時不標，寫等它恢復。
+  assert.deepEqual(said(statusOf(job({ state: 'waiting', changed_at: now - 25 * MIN }), { tz, now, stalled: true })), ['run', '等待系統恢復']);
+});
+
+test('無法判定等待原因算進需要你處理、從停住那刻算已等多久；點開看過退到看過還沒回，計時不歸零', () => {
+  const MIN = 60_000;
+  const gone = job({ id: 5, state: 'waiting', changed_at: now - 25 * MIN });
+  const m = model(gone);
+  assert.deepEqual([m.need, m.cards[0].turn, m.cards[0].since, m.cards[0].age?.text], [1, 'new', now - 25 * MIN, '已等待 25 分鐘']);
+  const seen = model({ ...gone, seen_at: now - MIN });
+  assert.deepEqual([seen.need, seen.seen, seen.cards[0].since], [0, 1, now - 25 * MIN]);
+  assert.equal(model(job({ id: 5, state: 'waiting', changed_at: now - 9 * MIN })).need, 0);
+});
+
+test('右側說明：無法判定等待原因寫為什麼算異常、你要做的；控制程式的步驟寫開始多久；重試中照原本首頁那句', () => {
+  const MIN = 60_000;
+  const odd = rowsOf(detailOf(job({ state: 'waiting', changed_at: now - 25 * MIN, card: { stuck: 'AI 寫的舊句子', todo: 'AI 寫的舊待辦' } }), { now, tz }));
+  assert.equal(odd.stuck, '已 25 分鐘未繼續執行。並非等待核准、額度、電腦、GitHub 或其他工作，應在數秒內繼續，可能是系統遺漏了此工作。');
+  assert.equal(odd.todo, '請按〔到編輯器處理〕，交由編輯器中的 AI 調查');
+  const started = now - 12 * MIN;
+  const hm = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(started);
+  const prog = rowsOf(detailOf(job({ ai: { running: true, blocked: null, run_started_at: started, step: { kind: 'program', action: 'wait_ci', since: null } }, card: { stuck: '無' } }), { now, tz }));
+  assert.equal(prog.stuck, `等待 GitHub 自動檢查，${hm} 開始，已進行 12 分鐘`);
+  const retry = rowsOf(detailOf(job({ ai: { running: true, blocked: null, retry: { action: 'push_branch', attempt: 3, next_at: now + 5 * MIN, after_you: null }, step: { kind: 'program', action: 'push_branch', since: null } } }), { now, tz }));
+  assert.match(retry.stuck, /^推送分支至 GitHub 時持續發生錯誤：已重試 3 次，將於 .* 再次重試。$/);
 });

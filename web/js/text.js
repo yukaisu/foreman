@@ -146,6 +146,9 @@ function span(from, now) {
   return `${Math.floor(hr / 24)} 天`;
 }
 
+// 「3 小時」：從 from 到 now 過了多久；不是數字回 null。
+export const lasted = (from, now) => span(from, now);
+
 // 「已等待 3 小時」
 export function waited(since, now) {
   const s = span(since, now);
@@ -1037,6 +1040,27 @@ export const RETRY_ACTION = {
   wait_ci: ['等待自動檢查', '取得結果'],
   merge: ['合併', '合併完成'],
 };
+// 控制程式自己做的那一格在做哪個動作（`ai.step.action`）→ 卡上那句；重試中的卡用 `retryName`，跟說明那句接得上。
+// 格式說明「`ai`」那節 `step` 的 `action` 的第二份（format-sync 測試比代號）；名單外的寫「系統執行中：<代號>」。
+export const STEP_SAY = {
+  upgrade_wait: '等待更新前執行中的工作停止',
+  upgrade_list: '列出需更新版本的舊工作',
+  upgrade_check: '檢查版本更新判斷',
+  upgrade_apply: '將舊工作更新至新版',
+  open_workspace: '準備工作資料夾',
+  open_branch: '建立工作分支',
+  check_words: '檢查用字',
+  run_checks: '本機執行檢查中',
+  probe_project: '首次檢查專案',
+  collect_changes: '收集變更',
+  push_branch: '推送至 GitHub',
+  open_pr: '建立 PR',
+  wait_ci: '等待 GitHub 自動檢查',
+  merge: '合併中',
+  cleanup: '清理工作資料夾',
+};
+export const stepSay = (action) => own(STEP_SAY, action) ?? `系統執行中：${typeof action === 'string' && action ? action : '未知步驟'}`;
+
 // 這個動作是你按了什麼才跑的（`ai.retry.after_you`）→ [已按／已勾選, 按鈕名]。同上那段 `after_you` 的第二份；不認得的當成 null。
 export const RETRY_AFTER_YOU = {
   pr_merge: ['已按', '合併'],

@@ -117,8 +117,8 @@ test('工作說明用字：各列、分頁、按兩次的提示、新增工作�
   assert.ok(sheet(content, 'sum', env()).textContent.includes('確認事項'));
   assert.ok(renderAct(job, content, 'sum', env()).textContent.includes('需再按一次〔確定核准？〕才會送出。'));
   const card = { stuck: '計畫需核准', todo: '核准計畫', after: '開始實作' };
-  assert.deepEqual(detailOf({ ...job, card }, { now, tz: TZ }).rows.map((r) => r.label), ['阻礙', '待辦事項', '後續步驟']);
-  assert.deepEqual(detailOf({ ...job, state: 'working', you: null, card }, { now, tz: TZ }).rows.filter((r) => r.key !== 'progress').map((r) => r.label), ['阻礙', '待辦事項', '後續步驟']);
+  assert.deepEqual(detailOf({ ...job, card }, { now, tz: TZ }).rows.map((r) => r.label), ['阻礙', '待辦事項', '完成後']);
+  assert.deepEqual(detailOf({ ...job, state: 'working', you: null, ai: { running: true, blocked: null, step: { kind: 'ai', action: null, since: null } }, card }, { now, tz: TZ }).rows.filter((r) => r.key !== 'progress').map((r) => r.label), ['阻礙', '待辦事項', '後續步驟']);
 
   const lanes = { lanes: [], cards: [] };
   const on = { moved() {}, open() {} };

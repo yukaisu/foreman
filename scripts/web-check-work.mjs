@@ -34,10 +34,32 @@ const MIN_PX = 12;
 const ready = (page) => page.waitForSelector('body[data-ready="yes"]', { timeout: 20_000 });
 const loadFx = async (name) => JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${name}.json`), 'utf8'));
 
-// 期望值從假資料原文算，不經過 work-data.js。
-function expected(s) {
+// 無法判定等待原因：本週、沒有自己那句的狀態（在等待、在做、不認得的狀態、停在關卡卻沒有 you），也對不上任何認得的等法
+// （要等的東西、收尾在等你談完、被擋、重試中、AI 或控制程式真的在跑、等底下的工作），
+// 從 changed_at 與 ai.step.since 較晚那刻起停滿 10 分鐘（格式說明「`ai`」的 `step`）。
+const ODD_MS = 10 * 60_000;
+function odd(j, now) {
+  if (!Number.isFinite(now) || j.you || j.card?.wait) return false;
+  // 有自己那句的去處與狀態；其他（含不認得的狀態、停在關卡卻沒有 you）往下照停在哪一步判。
+  if (['done', 'dropped', 'paused', 'undecided', 'later'].includes(j.place) || ['not_started', 'snoozed', 'ai_gone', 'finished', 'checking'].includes(j.state)) return false;
+  const w = j.waits_for;
+  const a = j.ai ?? {};
+  if (j.state === 'waiting') {
+    if (w?.jobs?.length || Number.isFinite(w?.until) || w?.leftovers || a.step?.kind === 'wrap_up') return false;
+  } else {
+    if (j.kind === 'umbrella' && a.running === false && !a.blocked) return false;
+    if (a.blocked) return false;
+    if (j.state === 'working' && (Number.isFinite(a.retry?.attempt) || a.step?.kind === 'children' || (['ai', 'program'].includes(a.step?.kind) && a.running === true))) return false;
+  }
+  const times = [j.changed_at, a.step?.since].filter(Number.isFinite);
+  return !times.length || now - Math.max(...times) >= ODD_MS;
+}
+
+// 期望值從假資料原文算，不經過 work-data.js。now 是那份假資料的 now（畫面照它算停了多久）。
+function expected(s, now) {
   const unreadable = (j) => j.state === 'failed' && j.you?.kind === 'unreadable';
-  const need = (j) => unreadable(j) || (['needs_you', 'failed'].includes(j.state) && !!j.you);
+  const stuck = (j) => !Number.isFinite(s.stalled_since) && odd(j, now);
+  const need = (j) => unreadable(j) || (['needs_you', 'failed'].includes(j.state) && !!j.you) || stuck(j);
   const over = (j) => !unreadable(j) && (['done', 'dropped'].includes(j.place) || j.state === 'finished');
   // 新的：停下等你、還沒看過這一輪的（看過＝這件的 seen_at 與整包的 last_seen_all_at 較晚那個晚於開始等你的時間）；
   // 開好沒人動過（沒搬來、去處沒換過）、也還沒看過的也算。已讀未回覆：停下等你、看過了的。
@@ -45,7 +67,8 @@ function expected(s) {
   const unseen = (j, since) => !marks(j).length || (Number.isFinite(since) && Math.max(...marks(j)) < since);
   const untouched = (j) => !j.card?.wait && j.moved_from === null && j.place_since <= j.created_at && unseen(j, j.created_at)
     && (j.place === 'undecided' || (j.place === 'this_week' && j.state === 'not_started' && j.approved_waiting_start !== true));
-  const fresh = (j) => untouched(j) || (need(j) && unseen(j, Number.isFinite(j.you?.since) ? j.you.since : j.changed_at));
+  const since = (j) => (stuck(j) ? Math.max(...[j.changed_at, j.ai?.step?.since].filter(Number.isFinite)) : Number.isFinite(j.you?.since) ? j.you.since : j.changed_at);
+  const fresh = (j) => untouched(j) || (need(j) && unseen(j, since(j)));
   const seen = (j) => need(j) && !fresh(j);
   // 指揮線不出卡，在自己那排；need、fresh、seen 只算卡片，needLeads、freshLeads、seenLeads 是那排裡的。
   const open = s.jobs.filter((j) => !over(j) && j.kind !== 'umbrella');
@@ -176,8 +199,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
 
   async function fixture(b, name, width) {
     const r = { bad: [], consoleErrors: [], n: 0 };
-    const { snapshot } = await loadFx(name);
-    const want = expected(snapshot);
+    const { snapshot, now } = await loadFx(name);
+    const want = expected(snapshot, now);
     const p = await openWork(b, width, name);
     const { page } = p;
     await ready(page);
@@ -260,9 +283,9 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const r = { bad: [], consoleErrors: [], n: 0 };
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`操作：${what}`); };
     const card = { type: 'document', column: 'goal', name: '補好的短名', change: '改完會更快', origin: '起因那句', progress: '進度那句', stuck: '卡住那句', todo: '要做那句\n'.repeat(60), after: '之後那句', note: '備註那句', incomplete: true };
-    const { snapshot } = await loadFx('normal');
-    const want = expected(snapshot);
-    const merge = want.need.find((j) => j.you.kind === 'merge');
+    const { snapshot, now } = await loadFx('normal');
+    const want = expected(snapshot, now);
+    const merge = want.need.find((j) => j.you?.kind === 'merge');
     const lead = snapshot.jobs.find((j) => j.kind === 'umbrella' && snapshot.jobs.some((k) => k.parent?.id === j.id));
     const box = { edit: (s) => { for (const j of s.jobs) j.card = null; } };
     const p = await openWork(b, 1200, 'normal', { before: serve(box) });
@@ -808,7 +831,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`按鈕：${what}`); };
     const fx = await loadFx('normal');
     const { snapshot } = fx;
-    const want = expected(snapshot);
+    const want = expected(snapshot, fx.now);
     const raw = (id) => structuredClone(snapshot.jobs.find((j) => j.id === id));
     const can = (...codes) => Object.fromEntries(codes.map((c) => [c, { can: true }]));
     const wait = (o) => ({ kind: 'outside', what: null, until: null, job: null, set_by: 'user', picked: null, since: fx.now, met_at: null, held_by: null, ...o });
@@ -1047,7 +1070,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       hold = null;
       await page.waitForFunction(() => document.querySelector('#drawer [data-button="B14"]')?.disabled === false);
       await page.waitForTimeout(900);
-      box.answer = () => back(bump(raw(412), { version: raw(412).version + 3, state: 'working', you: null, ai: { running: true, doing: null, blocked: null }, buttons: can('B10', 'B87') }));
+      box.answer = () => back(bump(raw(412), { version: raw(412).version + 3, state: 'working', you: null, ai: { running: true, doing: null, blocked: null, step: { kind: 'ai', action: null, since: null } }, buttons: can('B10', 'B87') }));
       await at.btn('B14').click();
       await page.waitForTimeout(800);
       await at.btn('B14').click();
@@ -1078,7 +1101,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       await box1.fill('保留第一件');
       await snap(page, { path: join(out, 'work-act-revise.png') });
       await page.waitForFunction(() => document.querySelector('#drawer .pop [data-button="B70"]')?.disabled === false);
-      box.answer = () => back(bump(raw(412), { state: 'working', you: null, buttons: can('B10', 'B87') }));
+      box.answer = () => back(bump(raw(412), { state: 'working', you: null, ai: { ...raw(412).ai, running: true, step: { kind: 'ai', action: null, since: null } }, buttons: can('B10', 'B87') }));
       await at.btn('B70').click();
       await page.waitForTimeout(800);
       ok(box.sent.length === 1 && (await at.count('.pop')) === 1, '〔退回重寫〕第一下不該送出，框還開著');
@@ -1924,7 +1947,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const r = { bad: [], consoleErrors: [], n: 0 };
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`新舊（寬 ${width}）：${what}`); };
     const { snapshot, now } = await loadFx('normal');
-    const want = expected(snapshot);
+    const want = expected(snapshot, now);
     const DAY = 86_400_000;
     const stall = want.open.find((j) => j.state === 'working' && j.ai?.running === true && !j.ai?.retry && !j.ai?.blocked);
     const marked = new Map();

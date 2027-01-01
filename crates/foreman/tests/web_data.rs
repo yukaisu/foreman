@@ -2045,3 +2045,76 @@ fn every_place_an_option_can_go_reaches_the_page() {
         assert_eq!(got[0].get("goes"), Some(&Value::Null), "{got}");
     }
 }
+
+/// `ai.step`：在跑、判斷做不做、等底下時照停的那一格給種類（控制程式的動作名換成底線）；
+/// 按過開始、要等的都到了的給 `start` 與條件到的那刻；停在收尾、還有剩事給 `wrap_up`（剩事都處理完是 null）；停在其他關卡、沒按開始、條件還沒到、做完、格子不在都是 null。
+#[test]
+fn step_shows_what_kind_of_step() {
+    let w = World::full("web-data-step");
+    let step = |id: JobId| job(&home(&w), id)["ai"]["step"].clone();
+    let kind = |id: JobId| step(id)["kind"].clone();
+    assert_eq!(
+        step(w.ids["merging_now"]),
+        json!({"kind": "program", "action": "merge", "since": null})
+    );
+    assert_eq!(
+        step(w.ids["going_pr"]),
+        json!({"kind": "ai", "action": null, "since": null})
+    );
+    assert_eq!(kind(w.ids["lead_going"]), "children");
+    // 停在收尾、還有剩事：面板靠它認出在等你談完，不當成沒人在動。剩事都刪光還停著的是漏接，給 null。
+    assert_eq!(
+        step(w.ids["wrap_up"]),
+        json!({"kind": "wrap_up", "action": null, "since": null})
+    );
+    w.exec(
+        "DELETE FROM leftovers WHERE job_id = ?1",
+        rusqlite::params![w.ids["wrap_up"]],
+    );
+    assert_eq!(step(w.ids["wrap_up"]), Value::Null, "剩事都處理完");
+    for key in [
+        "approve_plan",
+        "merge",
+        "finished",
+        "halted",
+        "not_started",
+        "unreadable",
+    ] {
+        assert_eq!(step(w.ids[key]), Value::Null, "{key}");
+    }
+
+    // 判斷做不做（Ready）照樣給那一格；格子不在步驟表裡是 null。資料檔規定 Ready 不會是本週按過開始的，所以一起拿掉按過開始。
+    let id = w.ids["going_pr"];
+    let status = |v: Value| {
+        w.exec(
+            "UPDATE jobs SET version = version + 1, started = 0, state = json_set(state, '$.status', json(?1)) WHERE id = ?2",
+            rusqlite::params![v.to_string(), id],
+        );
+    };
+    status(json!({"kind": "ready", "step": 3}));
+    assert_eq!(kind(id), "ai");
+    status(json!({"kind": "ready", "step": 99}));
+    assert_eq!(step(id), Value::Null, "格子不在");
+
+    // 沒按開始是 null；按過開始、條件到了是 start，since 是條件到的那刻；時間還沒到是 null。
+    let id = w.ids["not_started"];
+    let set = |started: i64, not_before: Option<i64>| {
+        w.exec(
+            "UPDATE jobs SET version = version + 1, started = ?1, not_before = ?2 WHERE id = ?3",
+            rusqlite::params![started, not_before, id],
+        );
+    };
+    set(1, Some(ago(5)));
+    assert_eq!(
+        step(id),
+        json!({"kind": "start", "action": null, "since": ago(5)})
+    );
+    set(1, None);
+    assert_eq!(
+        step(id),
+        json!({"kind": "start", "action": null, "since": null}),
+        "本來就沒有要等的"
+    );
+    set(1, Some(ago(-5)));
+    assert_eq!(step(id), Value::Null, "時間還沒到");
+}
