@@ -257,6 +257,193 @@ fn panel_denied_gives_raw_values_and_keeps_the_words() {
     );
 }
 
+/// 另一個 AI 看有沒有卡住：正在做的那件給這次執行最近一次的結果；停下、按重試換了執行、只有不用看了的、沒看過的都是 null。
+/// 查的 AI 寫的字每行洗掉控制字元與改方向的字，換行照留、空行拿掉。拿掉只在正在做時讀那道、只讀現在那次執行那道都紅。
+#[test]
+fn panel_stall_is_only_the_run_going_now() {
+    use foreman::store::stall::{Key, Ring, StallWrite, State};
+    let w = World::full("web-data-stall");
+    assert_eq!(panel(&w, w.ids["merge"])["stall"], Value::Null, "沒在做");
+    let id = w.ids["working"];
+    assert_eq!(
+        panel(&w, id)["stall"],
+        json!({
+            "state": "seen", "ring": "quiet", "mark": ago(35), "look": "fine",
+            "found": "它在一個一個讀分享頁的樣板，\n每個檔都很大，讀得慢但有在往前。", "advice": "不用動它。", "why": null, "detail": null,
+            "at": ago(20), "ended_at": ago(17), "due_at": null, "looked": 1, "capped": false,
+        })
+    );
+    // 停下：那次執行的結果不再掛著。
+    let run = w.run(id);
+    w.at(10);
+    let reason = "沒做完".to_string();
+    w.event(id, Event::Broken { run, reason }, Actor::Program);
+    assert_eq!(panel(&w, id)["stall"], Value::Null, "停下後還掛著");
+    // 按重試換了執行：舊的那次不算。
+    w.event(id, Event::Retry { run: w.run(id) }, Actor::Program);
+    let now_run = w.run(id);
+    assert_ne!(now_run, run);
+    assert_eq!(panel(&w, id)["stall"], Value::Null, "換了執行還掛著舊的");
+    let key = |mark| Key {
+        job: id,
+        run: now_run,
+        ring: Ring::Quiet,
+        mark,
+    };
+    let set = |key, state, found: Option<&str>, why: Option<&str>| StallWrite::Set {
+        key,
+        state,
+        look: None,
+        found: found.map(str::to_string),
+        advice: None,
+        why: why.map(str::to_string),
+        no_fault: false,
+        now: ago(1),
+    };
+    // 只有不用看了的：不畫。
+    assert!(
+        w.h.stall(StallWrite::Queue {
+            detail: None,
+            key: key(ago(9)),
+            now: ago(8)
+        })
+        .unwrap()
+    );
+    assert!(
+        w.h.stall(set(key(ago(9)), State::Skipped, None, None))
+            .unwrap()
+    );
+    assert_eq!(panel(&w, id)["stall"], Value::Null, "只有不用看了的也畫了");
+    // 沒看成：字帶換行、Esc、方向字元。
+    assert!(
+        w.h.stall(StallWrite::Queue {
+            detail: None,
+            key: key(ago(7)),
+            now: ago(6)
+        })
+        .unwrap()
+    );
+    assert!(
+        w.h.stall(set(key(ago(7)), State::Running, None, None))
+            .unwrap()
+    );
+    let found = Some("在等\u{1b}[2J鎖\n\n\u{202e}第二行 ");
+    assert!(
+        w.h.stall(set(
+            key(ago(7)),
+            State::GaveUp,
+            found,
+            Some("看超過 20 分鐘")
+        ))
+        .unwrap()
+    );
+    let s = panel(&w, id)["stall"].clone();
+    assert_eq!(
+        (
+            &s["state"],
+            &s["found"],
+            &s["why"],
+            &s["looked"],
+            &s["ended_at"]
+        ),
+        (
+            &json!("not_seen"),
+            &json!("在等 [2J鎖\n第二行"),
+            &json!("看超過 20 分鐘"),
+            &json!(0),
+            &json!(ago(1))
+        )
+    );
+    // 一直重複同一動作那種：帶響的細節，動作與回來的開頭是做事的 AI 的，一樣每行洗過。
+    let repeat = Key {
+        ring: Ring::Repeat,
+        ..key(ago(5))
+    };
+    let detail = "同一個動作出現了 6 次\n動作：Bash make\u{1b}[2J".to_string();
+    let queued = w.h.stall(StallWrite::Queue {
+        detail: Some(detail),
+        key: repeat,
+        now: ago(5),
+    });
+    assert!(queued.unwrap());
+    let s = panel(&w, id)["stall"].clone();
+    assert_eq!(
+        (&s["state"], &s["ring"], &s["detail"]),
+        (
+            &json!("waiting"),
+            &json!("repeat"),
+            &json!("同一個動作出現了 6 次\n動作：Bash make [2J")
+        )
+    );
+}
+
+/// 同一次執行看過好幾次：給響得最晚那一列、數看完幾次；滿 3 次又響那列不搶「最近一次」，只把 `capped` 打開。
+/// 拿掉挑最晚（改挑最早）、`capped` 恆 false 都紅。
+#[test]
+fn panel_stall_takes_the_latest_and_counts_looks() {
+    use foreman::store::stall::{Key, Ring, StallWrite, State};
+    let w = World::full("web-data-stall-many");
+    let id = w.ids["working"];
+    let run = w.run(id);
+    let key = |mark| Key {
+        job: id,
+        run,
+        ring: Ring::Quiet,
+        mark,
+    };
+    let queue = |mark, now| {
+        let queued = w.h.stall(StallWrite::Queue {
+            detail: None,
+            key: key(mark),
+            now,
+        });
+        assert!(queued.unwrap());
+    };
+    let done = |mark, now| {
+        for state in [State::Running, State::Done] {
+            let set = w.h.stall(StallWrite::Set {
+                key: key(mark),
+                state,
+                look: None,
+                found: None,
+                advice: None,
+                why: None,
+                no_fault: false,
+                now,
+            });
+            assert!(set.unwrap());
+        }
+    };
+    let brief = |s: &Value| {
+        (
+            s["state"].clone(),
+            s["at"].clone(),
+            s["looked"].clone(),
+            s["capped"].clone(),
+        )
+    };
+    // 劇本裡這次執行已經看完一次（ago(20) 響）；再響一次、還沒派出去：最近一次是新響的那列。
+    queue(ago(16), ago(15));
+    assert_eq!(
+        brief(&panel(&w, id)["stall"]),
+        (json!("waiting"), json!(ago(15)), json!(1), json!(false))
+    );
+    // 再看完兩次：滿 3 次，還沒有滿了那列。
+    done(ago(16), ago(14));
+    queue(ago(13), ago(12));
+    done(ago(13), ago(11));
+    assert_eq!(
+        brief(&panel(&w, id)["stall"]),
+        (json!("seen"), json!(ago(12)), json!(3), json!(false))
+    );
+    // 又響：記成滿了不派。最近一次還是看完的那列，另說滿了。
+    queue(ago(10), ago(9));
+    assert_eq!(
+        brief(&panel(&w, id)["stall"]),
+        (json!("seen"), json!(ago(12)), json!(3), json!(true))
+    );
+}
+
 /// 面板的 `tests` 帶出全套沒有、改了腳本沒有、這一格的結論；停下而且有不穩的，結論是 stopped；不穩同名（挑一部分與全套兩輪都不穩）只列一次。
 /// 「上一次跳過幾個」只跟上一次全套的比：中間只挑一部分那次跳過再多也不算。
 #[test]

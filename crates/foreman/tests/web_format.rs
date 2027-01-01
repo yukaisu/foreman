@@ -810,6 +810,20 @@ fn shared_codes_match_the_program() {
         after("`checkup.verdict` 是", "`checkup.verdict` 是"),
         verdicts
     );
+    // 另一個 AI 看卡住：給人看的五種照 `Shown::ALL`，原因三種照 `Ring::ALL`，判斷三種照 `Look::ALL` 經存進資料檔的代號，判斷的字也一樣。
+    use foreman::store::stall::{Ring, Shown as StallShown};
+    use foreman::worker::stall::{Look, look_code};
+    let shown: Vec<&str> = StallShown::ALL.iter().map(|s| s.as_str()).collect();
+    assert_eq!(after("`stall.state` 是", "`stall.state` 是"), shown);
+    let rings: Vec<&str> = Ring::ALL.iter().map(|r| r.as_str()).collect();
+    assert_eq!(after("`stall.ring` 是", "`stall.ring` 是"), rings);
+    let looks: Vec<&str> = Look::ALL.iter().map(|(l, _)| look_code(*l)).collect();
+    assert_eq!(after("`stall.look` 是", "`stall.look` 是"), looks);
+    let pairs: Vec<String> = (Look::ALL.iter())
+        .map(|(l, word)| format!("`{}` {word}", look_code(*l)))
+        .collect();
+    let line = doc.lines().find(|l| l.contains("`stall.look` 是")).unwrap();
+    assert!(line.contains(&pairs.join("、")), "{pairs:?}");
     // 給人看的短句每一句都有地方放：首頁那包的工作、`you`，或面板的摘要。刪掉的測試在摘要叫 `deleted`；
     // 「檢查」那句是 AI 寫的，合併卡改放程式量的（面板 `tests`、`facts`）；「要不要先給你看」帶在停在合併的原因裡（`ThroughStop::LookFirst`），面板不另放。
     let mut places = field_names(&doc, "### 欄位", "| 欄位 |");
