@@ -990,7 +990,7 @@ fn prs(table: &Table, at: usize) -> Vec<Option<&'static str>> {
 }
 
 /// （按鈕, 動作）→ 中文名：格式說明〈每顆按鈕的動作〉一列長「| B21 重試 | `job_retry` | …」。
-/// 同一顆開著、關著叫不同名字的（〔做到好〕〔停〕）兩個都寫。
+/// 同一顆開著、關著叫不同名字的（〔做到好〕〔停止〕）兩個都寫。
 fn names() -> BTreeMap<(String, String), String> {
     let text = include_str!("../../../web/format/README.md");
     let row = |line: &str| {

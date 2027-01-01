@@ -250,11 +250,11 @@ fn refusals_at_wrap_up_say_how_many_are_left() {
     assert!(wraps(&f.until_it_stops(id)));
     let left = "還有 2 件剩下的事沒處理";
     let has = |out: String, want: &str| assert!(out.contains(want), "少了「{want}」：\n{out}");
-    has(press(&f, "approve", id, &[]), "還有 2 件剩下的事");
+    has(press(&f, "approve", id, &[]), "尚有 2 項遺留事項待處理");
     has(press(&f, "reject", id, &["--note", "重做"]), left);
     has(
         press(&f, "drop", id, &["--reason", "不做"]),
-        "還有 2 件剩下的事",
+        "尚有 2 項遺留事項待處理",
     );
 
     store_common::move_to(&f.h, id, Move::To(Shelf::Later), Actor::Program).unwrap();

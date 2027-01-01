@@ -1,7 +1,7 @@
-//! 使用者同意過合併（按過〔合併〕、或勾著〔檢查過了就自己合〕）之後，只因為跟主分支衝突而換了一版：檢查過、審過就照先前的同意過關
+//! 使用者同意過合併（按過〔合併〕、或勾著〔檢查通過後自動合併〕）之後，只因為跟主分支衝突而換了一版：檢查過、審過就照先前的同意過關
 //! （`store/grant.rs` 的 `conflict_agreed`）。該停的一種一列：〔做到好〕的十種（還在談、剛談定在 `store_still_talking.rs`）、認不出多了什麼、比的不是這兩版、
 //! 同意之後你又按過或說過什麼、升級前就開的。過關之後、還沒合掉時：改完成條件、取消勾當場停下；暫停再開始、說過話不再算；
-//! 〔放行重跑〕接著合。首頁〔檢查過了就自己合〕那格什麼時候勾著也在這裡。
+//! 〔放行重跑〕接著合。首頁〔檢查通過後自動合併〕那格什麼時候勾著也在這裡。
 //!
 //! 邊界：真的資料檔與寫入的執行緒；AI、GitHub 那幾格的結果由測試交，「只多了解衝突那幾處」直接給（`resolved`）。
 //! 保護不到：真的認不認得出來（`github_since_agreed.rs`）；整條走完、GitHub 收到幾次合併（`github_flow.rs`）。
@@ -348,7 +348,7 @@ fn pressed(w: &mut World, key: &str, table: &str) -> JobId {
     id
 }
 
-/// 同上，但按〔退回去修〕收回之後改勾〔檢查過了就自己合〕，等檢查時才碰到衝突。
+/// 同上，但按〔退回修改〕收回之後改勾〔檢查通過後自動合併〕，等檢查時才碰到衝突。
 fn ticked(w: &mut World, key: &str) -> JobId {
     let id = pressed(w, key, TABLE);
     go(w, id, "ci", &first());
@@ -516,7 +516,7 @@ fn anything_you_press_or_say_after_agreeing_takes_it_back() {
         ("取消勾", |w, id| {
             grant(w, id, GrantWhat::Merge, false);
         }),
-        ("按〔做到好〕又按〔停〕", |w, id| {
+        ("按〔做到好〕又按〔停止〕", |w, id| {
             grant(w, id, GrantWhat::Through, true);
             grant(w, id, GrantWhat::Through, false);
         }),
@@ -560,7 +560,7 @@ fn anything_you_press_or_say_after_agreeing_takes_it_back() {
     w.you_said(id, "先不要合");
     pass(&w, id, &fine());
     stopped(&w, id, "沒讀到");
-    // 停在合併那關按〔退回去修〕：再解好也停。
+    // 停在合併那關按〔退回修改〕：再解好也停。
     let id = pressed(&mut w, "退回去修", TABLE);
     let unseen = How {
         resolved: None,
@@ -794,7 +794,7 @@ fn after_passing_only_a_retry_keeps_the_agreement() {
     has(&w, id, "說過話再放行重跑", false);
 }
 
-/// 首頁〔檢查過了就自己合〕那格：解完衝突還勾著，走到合併停下等你才變回沒勾；沒碰過衝突的新版照舊沒勾。
+/// 首頁〔檢查通過後自動合併〕那格：解完衝突還勾著，走到合併停下等你才變回沒勾；沒碰過衝突的新版照舊沒勾。
 #[test]
 fn the_tick_stays_on_while_the_agreement_still_counts() {
     let mut w = World::empty("agreed_tick");

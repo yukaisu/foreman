@@ -10,16 +10,16 @@
 //! 按重試重跑那格；別人推的那一版跟主分支衝突、AI 全選這件的寫法也照樣記下主分支併進來了；取消〔先同意合併〕後自己併的不算、
 //! 再按一次〔合併〕又算。別人直接推上 PR 的提交：有金鑰就停、照印的指令拿掉後走得回合併卡；退回去修不蓋掉它；
 //! 衝突解完清單還在（直接叫動作的在 `github_others.rs`）。
-//! 同意過（按過〔合併〕、勾著〔檢查過了就自己合〕）之後碰到衝突：AI 解完、審過就自己合一次，歷史看得出照哪次同意；過關之後還沒合掉時
+//! 同意過（按過〔合併〕、勾著〔檢查通過後自動合併〕）之後碰到衝突：AI 解完、審過就自己合一次，歷史看得出照哪次同意；過關之後還沒合掉時
 //! 暫停再開始、說過話再〔放行重跑〕、取消勾都不合，只按〔放行重跑〕的照合。
-//! 等檢查時主分支就改了同一行：不停下來問，退回實作、解完重走一遍才停在關卡，按一次就合；先勾的〔檢查過了就自己合〕、
+//! 等檢查時主分支就改了同一行：不停下來問，退回實作、解完重走一遍才停在關卡，按一次就合；先勾的〔檢查通過後自動合併〕、
 //! 解之前那次本機檢查的「過」都不算數，開著〔做到好〕的重新審過才自己合；最多退兩次，第三次停下、按重試再退。
-//! 〔做到好〕自己走進合併那格、在等檢查時按〔停〕：GitHub 沒收到合併，之後檢查綠了、主分支往前走也不合，按〔合併〕才合一次。
+//! 〔做到好〕自己走進合併那格、在等檢查時按〔停止〕：GitHub 沒收到合併，之後檢查綠了、主分支往前走也不合，按〔合併〕才合一次。
 //! 開著〔做到好〕時：PR 被倒回這件更早推的一版停在合併（拿掉 `through_stop` 的 `NotLatest` 會紅），停下後的幾條路走得出去；
 //! 自己過關的舊版換了新版就不算同意過（拿掉 `approved_heads` 的篩選會紅）；改到 `.github/` 停在合併、帶得出檔名。
 //! 專案登記了「改到就一定要本人按」的檔：三種自動過關都停在「可以合併」那關，按了才合、只合一次；停下之後才登記的由合併那格擋；
 //! 按過之後主分支往前走、併好的那一版紅了又綠都不用再按，
-//! 按過又退回或按〔停〕的要再按（拿掉 `merge.rs` 那道、`waits_for_your_press`、`pressed_head` 的退回那段會紅）。
+//! 按過又退回或按〔停止〕的要再按（拿掉 `merge.rs` 那道、`waits_for_your_press`、`pressed_head` 的退回那段會紅）。
 //! 審程式時只差檢查結果的完成條件：等檢查那格由程式回答、不停下來問，開著〔做到好〕的自己合，沒開的停在合併。
 //! 檢查沒過退回實作時，題目有沒過那一版的紀錄；之後推了新的一版，寫明那是舊的（各種搭配印什麼在 `ci_in_prompt.rs`）。
 //! GitHub 沒開機器時，「跑檢查」那格的結果經資料檔、派工單帶到等檢查與合併（各種不成立的在 `github_local_pass.rs`）。
@@ -27,7 +27,7 @@
 //!
 //! 邊界：正式的巡查（`Engine` 裡的 `Watcher`）、資料檔、派工單與收結果都是真的；四個 GitHub 動作與碰程式碼的動作
 //! 照正式的程式在測試行程裡當場跑完寫結果（不起 systemd、不起 `foreman program`）；AI 格子由測試當場改 AI 那份的檔、寫結果。
-//! 按〔停〕那支例外：合併那格在另一條執行緒跑，叫停就停在下一個小步驟前、不寫結果。開 PR 時按〔暫停〕那支也是：
+//! 按〔停止〕那支例外：合併那格在另一條執行緒跑，叫停就停在下一個小步驟前、不寫結果。開 PR 時按〔暫停〕那支也是：
 //! PR 開好了才等著被收掉。
 //! 按〔合併〕照網頁送的寫法：核准關卡時帶「看到的是 PR 現在那一版」，收下的同一筆記成你同意的那一版（`prs.approved_head`）。
 //! 保護不到：背景程式在另一個行程被砍（tests/github_crash.rs 砍在每個小步驟）；真的 GitHub（練習 repo 那條線）；
@@ -166,7 +166,7 @@ fn snap_of(text: &str) -> Snapshot {
     freeze(text, &read).unwrap().0
 }
 
-/// 正式表那樣、關卡標了「這一關是合併」的表：指令核准不收，〔檢查過了就自己合〕也只認這種關卡。
+/// 正式表那樣、關卡標了「這一關是合併」的表：指令核准不收，〔檢查通過後自動合併〕也只認這種關卡。
 fn asks_merge() -> Snapshot {
     let text = flow_table("合併後看一下");
     let marked = text.replace("title = \"合併\"\n", "title = \"合併\"\nask = \"merge\"\n");
@@ -174,7 +174,7 @@ fn asks_merge() -> Snapshot {
     snap_of(&marked)
 }
 
-/// 正式表那樣、關卡標了合併而且寫了退回哪裡的表（〔退回去修〕帶著意見回實作）。
+/// 正式表那樣、關卡標了合併而且寫了退回哪裡的表（〔退回修改〕帶著意見回實作）。
 fn returns_to_implement() -> Snapshot {
     let text = flow_table("合併後看一下").replace(
         "title = \"合併\"\n",
@@ -1292,7 +1292,7 @@ fn a_marked_merge_gate_refuses_the_command_and_takes_the_web_press() {
 }
 
 impl Rig {
-    /// 走到等檢查那格剛開始、結果還沒讀進來（資料檔已經有 PR），在網頁勾〔檢查過了就自己合〕。
+    /// 走到等檢查那格剛開始、結果還沒讀進來（資料檔已經有 PR），在網頁勾〔檢查通過後自動合併〕。
     fn agree_while_checks_run(&mut self, table: Snapshot) -> JobId {
         self.publish_snap(table.clone());
         let job = self.open_with(table);
@@ -1319,7 +1319,7 @@ impl Rig {
         }
     }
 
-    /// 在網頁按〔做到好〕（`on`）或〔停〕：那顆要按得動、要收下。
+    /// 在網頁按〔做到好〕（`on`）或〔停止〕：那顆要按得動、要收下。
     fn through(&self, job: JobId, on: bool) {
         let seen = self.on_web(job);
         assert_eq!(seen["buttons"]["B83"]["can"], true, "{seen}");
@@ -1429,7 +1429,7 @@ fn dropping_while_the_pr_is_being_opened_still_closes_it() {
     }
 }
 
-/// 開著〔做到好〕自己過了合併那關，合併那格在背景等重跑的檢查時按〔停〕：那次執行被收掉，檢查綠了、主分支往前走
+/// 開著〔做到好〕自己過了合併那關，合併那格在背景等重跑的檢查時按〔停止〕：那次執行被收掉，檢查綠了、主分支往前走
 /// GitHub 都沒收到合併；按〔合併〕才合一次。停之前就已經合掉的（來不及收），按〔合併〕接著收尾，不合第二次。
 #[test]
 fn stop_while_the_merge_waits_for_checks_keeps_it_from_merging() {
@@ -1462,7 +1462,7 @@ fn stop_while_the_merge_waits_for_checks_keeps_it_from_merging() {
         assert_eq!(r.calls("merged "), usize::from(too_late));
         let (step, why) = r.stopped(job);
         assert_eq!(step, "merge");
-        assert!(why.contains("你按了〔停〕"), "{why}");
+        assert!(why.contains("已按〔停止〕"), "{why}");
         let b = r.on_web(job)["buttons"].clone();
         assert_eq!(b["B24"]["can"], true, "{b}");
         assert_eq!(r.press(job, "B24", serde_json::Value::Null)["ok"], true);
@@ -1508,7 +1508,7 @@ fn checks_first() -> Snapshot {
     snap_of(&text)
 }
 
-/// 登記一支會過的檢查腳本，開一件，GitHub 沒開機器替它跑檢查。`ahead` 先勾〔檢查過了就自己合〕。
+/// 登記一支會過的檢查腳本，開一件，GitHub 沒開機器替它跑檢查。`ahead` 先勾〔檢查通過後自動合併〕。
 fn without_machines(r: &mut Rig, ahead: bool) -> JobId {
     let script = "#!/bin/sh\nprintf '{\"format\":1,\"total\":5,\"red\":[],\"skipped\":[\"x\"]}' > \"$FOREMAN_REPORT\"\n";
     r.site
@@ -1526,7 +1526,7 @@ fn without_machines(r: &mut Rig, ahead: bool) -> JobId {
 }
 
 /// GitHub 沒開機器：「跑檢查」那格整套跑過的結果從資料檔帶到等檢查與合併，照常停下等你按、按了就合，留言一則。
-/// 先勾〔檢查過了就自己合〕的不停下來問，一樣留了言才合。
+/// 先勾〔檢查通過後自動合併〕的不停下來問，一樣留了言才合。
 #[test]
 fn a_job_github_never_checked_merges_on_the_local_result() {
     for ahead in [false, true] {
@@ -1786,7 +1786,7 @@ fn only_the_latest_full_pass_is_carried() {
     assert_eq!(read(), good);
 }
 
-/// 〔檢查過了就自己合〕：勾了之後沒有新改動，檢查一過就自己合，不停下等你。
+/// 〔檢查通過後自動合併〕：勾了之後沒有新改動，檢查一過就自己合，不停下等你。
 #[test]
 fn agreeing_ahead_merges_by_itself_when_nothing_new_was_pushed() {
     let mut r = Rig::new("ghf-ahead");
@@ -2144,7 +2144,7 @@ fn taking_the_key_out_with_the_printed_command_gets_back_to_the_merge_card() {
     assert!(r.main_file("news.txt").is_some());
 }
 
-/// 〔退回去修〕：AI 改完要推時，PR 上有別人的提交，停在推分支、不蓋掉它；把它拿掉後重跑，走回合併卡。
+/// 〔退回修改〕：AI 改完要推時，PR 上有別人的提交，停在推分支、不蓋掉它；把它拿掉後重跑，走回合併卡。
 #[test]
 fn sending_back_never_overwrites_someone_elses_commit() {
     let mut r = Rig::new("ghf-return");
@@ -2169,7 +2169,7 @@ fn sending_back_never_overwrites_someone_elses_commit() {
     assert_eq!(r.calls("merged "), 0);
 }
 
-/// 含別人提交的那一版檢查變紅而停下，按〔送回去修〕：退回等檢查、看到同一個紅、交給 AI、停在推分支，別人那個還在。
+/// 含別人提交的那一版檢查變紅而停下，按〔送回修正〕：退回等檢查、看到同一個紅、交給 AI、停在推分支，別人那個還在。
 /// 失敗卡上那句「AI 改不到別人推的提交」講的就是這個。
 #[test]
 fn sending_back_a_red_version_with_someone_elses_commit_stops_at_push() {
@@ -2232,7 +2232,7 @@ fn a_red_check_after_the_conflict_is_resolved_goes_back_to_the_ai() {
     assert_eq!(r.calls("merged "), 1);
 }
 
-/// 你先勾〔檢查過了就自己合〕同意了 H，之後別人推了帶金鑰的 F、H 那輪檢查沒過（常因此被取消）。照指令拿掉 F 退回到 H、
+/// 你先勾〔檢查通過後自動合併〕同意了 H，之後別人推了帶金鑰的 F、H 那輪檢查沒過（常因此被取消）。照指令拿掉 F 退回到 H、
 /// 按〔放行重跑〕：H 是你同意過的，但檢查沒過就不能合。
 #[test]
 fn going_back_to_a_version_you_agreed_to_still_needs_its_checks() {
@@ -2278,7 +2278,7 @@ fn a_conflict_found_while_waiting_for_checks_needs_only_one_press() {
     assert_eq!(text, "pub fn a() { 解好; }\n");
 }
 
-/// 先勾〔檢查過了就自己合〕、等檢查時碰到衝突、AI 解完是新的一版，而這份表沒有審程式那格：沒有人審過，停下等你按。
+/// 先勾〔檢查通過後自動合併〕、等檢查時碰到衝突、AI 解完是新的一版，而這份表沒有審程式那格：沒有人審過，停下等你按。
 #[test]
 fn agreeing_ahead_does_not_cover_a_conflict_the_ai_resolved() {
     let mut r = Rig::new("ghf-wait-conflict-ahead");
@@ -2390,7 +2390,7 @@ fn conflicts_while_waiting_stop_at_the_limit_and_retry_goes_on() {
     let web = r.on_web(job)["buttons"].clone();
     assert!(
         !web["B77"].is_null() && why.contains("按〔放行重跑〕"),
-        "有〔送回去修〕時，再試那顆按鈕叫〔放行重跑〕：{why}"
+        "有〔送回修正〕時，再試那顆按鈕叫〔放行重跑〕：{why}"
     );
     assert_eq!(r.reasons(job, "wait-ci").len(), 3);
     r.retry(job);
@@ -2406,7 +2406,7 @@ fn conflicts_while_waiting_stop_at_the_limit_and_retry_goes_on() {
     assert!(why.contains("步驟表沒寫衝突時退回哪裡"), "{why}");
 }
 
-/// 合併那格併過主分支、推上去後停下，按〔送回去修〕退到等檢查：控制程式自己併的不算別人推的；之後別人推一個，只列那一個。
+/// 合併那格併過主分支、推上去後停下，按〔送回修正〕退到等檢查：控制程式自己併的不算別人推的；之後別人推一個，只列那一個。
 #[test]
 fn our_own_merge_in_is_not_listed_after_going_back_to_waiting() {
     let mut r = Rig::new("ghf-back-carried");
@@ -2494,8 +2494,8 @@ fn through_stops_when_the_pr_is_put_back() {
     assert!(text.starts_with("pub fn a() { 1; }"), "{text}");
 }
 
-/// 倒回舊版時主分支又往前走過。改的是別的檔：按〔合併〕合不成舊版、停下，〔送回去修〕回到合併那關、〔退回去修〕重推新版，
-/// 再按一次合的是新版。改到同一行：停在等檢查，〔送回去修〕後 AI 解完、重新審過，自己合一次，合的是新版。
+/// 倒回舊版時主分支又往前走過。改的是別的檔：按〔合併〕合不成舊版、停下，〔送回修正〕回到合併那關、〔退回修改〕重推新版，
+/// 再按一次合的是新版。改到同一行：停在等檢查，〔送回修正〕後 AI 解完、重新審過，自己合一次，合的是新版。
 #[test]
 fn through_gets_out_after_main_moved() {
     let mut r = Rig::new("ghf-put-back-moved");
@@ -2526,7 +2526,7 @@ fn through_gets_out_after_main_moved() {
     let news = ("src/lib.rs", "pub fn a() { 主分支改的; }\n");
     let (job, first, _) = put_back_while_merging(&mut r, Some(news));
     let (step, why) = r.stopped(job);
-    let want = "退回較早的一版，又跟主分支衝突。按〔送回去修〕";
+    let want = "退回較早的一版，又跟主分支衝突。按〔送回修正〕";
     assert!(step == "wait-ci" && why.contains(want), "{step}：{why}");
     let reply = r.press(job, "B77", serde_json::json!({"text": "要最新的那一版"}));
     assert_eq!(reply["ok"], true, "{reply}");
@@ -2538,7 +2538,7 @@ fn through_gets_out_after_main_moved() {
 }
 
 /// 第一版自己過了合併那關、沒合成（檢查變紅），AI 改出第二版、審的人說要先給你看；你看過第二版按〔合併〕，
-/// PR 這時被倒回第一版：不合，重新等檢查、停在合併。先替第一版勾過〔檢查過了就自己合〕的也一樣（那個勾這時畫面上看不到）。
+/// PR 這時被倒回第一版：不合，重新等檢查、停在合併。先替第一版勾過〔檢查通過後自動合併〕的也一樣（那個勾這時畫面上看不到）。
 #[test]
 fn through_never_merges_an_old_version_you_did_not_see() {
     for ticked in [false, true] {
@@ -2750,7 +2750,7 @@ impl Rig {
             .collect()
     }
 
-    /// 表收得了的一件：勾著〔檢查過了就自己合〕、等檢查時碰到衝突、AI 解完審過、自己走進合併那格，停在那裡等檢查。
+    /// 表收得了的一件：勾著〔檢查通過後自動合併〕、等檢查時碰到衝突、AI 解完審過、自己走進合併那格，停在那裡等檢查。
     /// 回（工作, 勾的那一版）。
     fn merging_as_agreed(&mut self) -> (JobId, String) {
         self.screens_known();
@@ -2814,7 +2814,7 @@ impl Rig {
 }
 
 /// 同意過之後主分支動了撞到同一行：AI 解完、檢查過、審過就自己合，GitHub 只收到一次，歷史看得出照的是哪一版。
-/// 一種是先勾〔檢查過了就自己合〕、等檢查時碰到；一種是按了〔合併〕、合併那格才碰到。
+/// 一種是先勾〔檢查通過後自動合併〕、等檢查時碰到；一種是按了〔合併〕、合併那格才碰到。
 #[test]
 fn a_conflict_after_you_agreed_merges_without_another_press() {
     let mut r = Rig::new("ghf-agreed-tick");
@@ -3082,7 +3082,7 @@ impl Rig {
     }
 }
 
-/// 三種先答應過的（〔做到好〕、〔檢查過了就自己合〕、解完衝突照先前的同意）：改到清單上的檔都停在「可以合併」那關、
+/// 三種先答應過的（〔做到好〕、〔檢查通過後自動合併〕、解完衝突照先前的同意）：改到清單上的檔都停在「可以合併」那關、
 /// GitHub 收到 0 次合併，本人按一次各合一次、合併那格沒再停；沒改到的照舊自己合。清單登記在另一個名字下、工作開始後才登記，一樣算。
 #[test]
 fn files_only_you_may_merge_wait_for_your_press_whatever_was_agreed() {
@@ -3241,7 +3241,7 @@ fn a_solved_conflict_takes_your_press_away() {
     assert_eq!(r.calls("merged "), 1);
 }
 
-/// 本人按過、又按〔送回去修〕或〔退回去修〕：就算程式一行都沒變，先答應過的也不能讓它自己合，要再按一次。
+/// 本人按過、又按〔送回修正〕或〔退回修改〕：就算程式一行都沒變，先答應過的也不能讓它自己合，要再按一次。
 /// 沒登記清單的專案照舊自己合。
 #[test]
 fn sending_it_back_takes_your_press_away_even_when_nothing_changed() {
@@ -3278,7 +3278,7 @@ fn sending_it_back_takes_your_press_away_even_when_nothing_changed() {
     }
 }
 
-/// 本人按過、合併那格還在等檢查時按〔停〕：那一下不算了，要再按才合。
+/// 本人按過、合併那格還在等檢查時按〔停止〕：那一下不算了，要再按才合。
 #[test]
 fn stopping_takes_your_press_away() {
     let mut r = Rig::new("ghf-only-stop");
@@ -3298,7 +3298,7 @@ fn stopping_takes_your_press_away() {
     r.hub_ci(fake::Ci::Green);
     let (step, why) = r.stopped(job);
     assert!(
-        step == "merge" && why.contains("你按了〔停〕"),
+        step == "merge" && why.contains("已按〔停止〕"),
         "{step}：{why}"
     );
     let left = Reader::open(&r.db).unwrap().pressed_head(job).unwrap();

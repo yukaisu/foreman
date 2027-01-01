@@ -48,7 +48,7 @@ pub(super) fn plan_attach(
         return refuse(held_by(tx, row.id, above, under)?);
     }
     if is_upgrade(tx, row.id)? {
-        return refuse("它是步驟表改版的工作，先後由程式排".to_string());
+        return refuse("此為步驟表更新工作，順序由系統安排".to_string());
     }
     // 看凍結的表，不看現在停在哪：還沒開始的統籌工作也擋得到。
     if thaw(tx, row)?.0.leads() {
@@ -68,7 +68,7 @@ pub(super) fn plan_attach(
     if let Some(way) = way_to(tx, row.id, under)? {
         let hops: Vec<String> = way.iter().map(Hop::shown).collect();
         return refuse(format!(
-            "會互相等，永遠不會結束：{}，工作 {under} 又要等底下的都結束",
+            "會造成互相等待而無法結束：{}，工作 {under} 需等待子工作全部結束",
             hops.join(" → ")
         ));
     }
@@ -113,7 +113,7 @@ fn held_by(tx: &Transaction, job: JobId, above: JobId, under: JobId) -> Result<S
     })
 }
 
-/// 收進勾著〔子線計畫審過就直接做〕的統籌工作：停在核准計畫、審過的，同一筆往下走，跟勾上那一刻同一套規則。
+/// 收進勾著〔子工作計畫審查通過後直接執行〕的統籌工作：停在核准計畫、審過的，同一筆往下走，跟勾上那一刻同一套規則。
 /// 過了的話統籌又多一版，所以重讀它的版本號再回。
 pub(super) fn pass_now(
     tx: &Transaction,

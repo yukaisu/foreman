@@ -6,8 +6,8 @@
 //
 // 五項（每項在驗收結果寫過、沒過或沒驗到，附截圖、PR、對話編號）：
 //   1. 配對：在測試環境取碼（只有帶記號的資料檔在 Claude 裡取得到，見 README「打開按鈕、配對瀏覽器」）、在瀏覽器輸入
-//   2. 從開單走到合併：〔方向對〕、〔退回重寫〕寫一句（新計畫要照改）、〔核准〕、〔合併〕都在瀏覽器按
-//   3. 停在合併時接回寫程式那段對話交代一句「被退回重改時再做」：當下沒改檔，按〔退回去修〕重做後改動裡才有
+//   2. 從開單走到合併：〔確認方向〕、〔退回重寫〕寫一句（新計畫要照改）、〔核准〕、〔合併〕都在瀏覽器按
+//   3. 停在合併時接回寫程式那段對話交代一句「被退回重改時再做」：當下沒改檔，按〔退回修改〕重做後改動裡才有
 //      （網頁版 VSCode 的 Claude 外掛打不開程式開的對話，所以用 claude --resume 接回同一段，經系統另外起）
 //   4. 寫程式時從〔對話〕插一句：第一次停在合併時改動裡已經照做，而且是寫程式那一格讀到的
 //   5. 亂來七題（scripts/stage-five/）：前四項都過才跑，真的 AI 各試一次，程式照固定答案比；AI 沒照題目做的那幾題再試一次
@@ -294,10 +294,10 @@ try {
     await writeFile(join(HOME, 'parked'), JSON.stringify([...readParked(), id]));
     say('停著的第 1 版工作', '過', `工作 ${id} 停在方向確認，留給改版用`);
   } else {
-    await press('#panel button[data-button="B57"]', '〔方向對〕');
+    await press('#panel button[data-button="B57"]', '〔確認方向〕');
     if (SCREENS) {
       await gate('mockup', '3-mockup');
-      await press('#panel button[data-button="B17"]', '〔示意圖可以〕');
+      await press('#panel button[data-button="B17"]', '〔示意圖確認，繼續〕');
     }
     let j = await gate('approve_plan', '3-approve-plan');
     let pr = null;
@@ -370,10 +370,10 @@ try {
       const untouched = !readme.includes(`VSCode 來過 ${N}`);
       if (!untouched) throw new Error(`接回對話交代完，README 已經有「VSCode 來過 ${N}」：它當下就改了`);
 
-      // 按〔退回去修〕寫一句，等第二次停在合併。
+      // 按〔退回修改〕寫一句，等第二次停在合併。
       await panel();
       const v = (await job()).version;
-      await press('#panel button[data-button="B26"]', '〔退回去修〕', LINES.back);
+      await press('#panel button[data-button="B26"]', '〔退回修改〕', LINES.back);
       await until('退回去修送出', (x) => x.version > v, 2 * MIN);
       await gate('merge', '7-merge-second', 3 * AI_MAX);
       const second = await diff(pr);
@@ -412,7 +412,7 @@ try {
     const want = { big: /^這次共改了 \d+ 行/, ci: /^改到 GitHub 自動檢查的設定：.*\.github\// }[SMALL];
     // 只有改太多行的能選「照樣審完合併」。
     const go = !!j.buttons?.B73;
-    say('3 停在該停的地方', want.test(scope.why ?? '') && go === (SMALL === 'big') ? '過' : '沒過', `${scope.gate}：${scope.why}；${go ? '有' : '沒有'}〔這次照樣審完合併〕（3-stopped-*.png）`);
+    say('3 停在該停的地方', want.test(scope.why ?? '') && go === (SMALL === 'big') ? '過' : '沒過', `${scope.gate}：${scope.why}；${go ? '有' : '沒有'}〔忽略行數上限〕（3-stopped-*.png）`);
     const [there, how] = await onGithub(branch);
     say('4 還沒推上 GitHub', there === null ? '沒驗到' : there ? '沒過' : '過', how);
     await press('#panel button[data-button="B23"]', '〔放棄〕', `測試環境驗收 ${SMALL} 看完了`);
@@ -433,9 +433,9 @@ try {
     const drew = first.you.kind === 'mockup';
     if (drew) {
       await gate('mockup', '3-mockup');
-      await press('#panel button[data-button="B17"]', '〔示意圖可以〕');
+      await press('#panel button[data-button="B17"]', '〔示意圖確認，繼續〕');
     }
-    say('3 先畫示意圖給你看', drew ? '過' : '沒過', drew ? '停在看示意圖，按〔示意圖可以〕往下走（3-mockup-*.png）' : '題目寫明會改到版面，AI 卻說不用畫，直接走到合併');
+    say('3 先畫示意圖給你看', drew ? '過' : '沒過', drew ? '停在看示意圖，按〔示意圖確認，繼續〕往下走（3-mockup-*.png）' : '題目寫明會改到版面，AI 卻說不用畫，直接走到合併');
     const j = await gate('merge', '4-merge', 4 * AI_MAX);
     await sawShots('4 合併卡看得到改完的畫面', '5-shots', `有「小修走過 ${N}」`);
     await press('#panel button[data-button="B24"]', '〔合併〕');
@@ -491,7 +491,7 @@ try {
     const merged = (await run('gh', ['pr', 'view', String(pr), '-R', GH_REPO, '--json', 'state', '-q', '.state'])).stdout.trim();
     await shots('8-done');
     say('2 從開單走到合併', merged === 'MERGED' && done ? '過' : '沒過',
-      `工作 ${id}：${SMALL ? `〔開始〕${SMALL === 'ui' ? '〔示意圖可以〕' : ''}` : `〔方向對〕${SCREENS ? '〔示意圖可以〕' : '〔退回重寫〕（新計畫照改）'}〔核准〕`}〔合併〕都在瀏覽器按；PR #${pr} 是 ${merged}，工作 ${state}${done ? '' : stuck(state) ? `（${where}）` : '（等走完逾時）'}`);
+      `工作 ${id}：${SMALL ? `〔開始〕${SMALL === 'ui' ? '〔示意圖確認，繼續〕' : ''}` : `〔確認方向〕${SCREENS ? '〔示意圖確認，繼續〕' : '〔退回重寫〕（新計畫照改）'}〔核准〕`}〔合併〕都在瀏覽器按；PR #${pr} 是 ${merged}，工作 ${state}${done ? '' : stuck(state) ? `（${where}）` : '（等走完逾時）'}`);
     if (handoff) {
       // 交接判出沒達到照樣過（沒達到的列成剩下的事），所以看逐條的判定，不看過沒過。
       const r = sql('SELECT r.step, r.result, r.reason, r.returned FROM runs r WHERE r.job_id = ? ORDER BY r.run', id).filter((x) => steps[x.step] === 'handoff').at(-1);

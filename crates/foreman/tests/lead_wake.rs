@@ -701,7 +701,7 @@ fn stuck_time_survives_leaving_this_week() {
     assert_eq!(w.woken(lead).len(), 1, "同一次停又叫了");
 }
 
-/// 停在收尾的已經合併了，當成結束，不算停太久；按過〔晚點提醒〕的照算。
+/// 停在收尾的已經合併了，當成結束，不算停太久；按過〔稍後提醒〕的照算。
 #[test]
 fn stuck_skips_wrapping_up_but_not_snoozed() {
     let (mut w, lead, _) = World::new("stuck-which", LEAD, 0);

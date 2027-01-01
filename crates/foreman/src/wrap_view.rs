@@ -45,7 +45,7 @@ pub fn wrap_up(s: &Snap, now: Millis) -> Result<Value, StoreError> {
     let dropped: Vec<Value> = (s.leftovers_closed(since)?.iter())
         .map(|l| {
             let mut one = item(l);
-            // 〔拿回來〕：真的收不收由寫入那筆判斷，這裡一律畫。關掉的不會還收得了，蓋掉 B98、B99 不會漏。
+            // 〔取回〕：真的收不收由寫入那筆判斷，這裡一律畫。關掉的不會還收得了，蓋掉 B98、B99 不會漏。
             one["buttons"] = json!({"B81": {"can": true, "check": {"leftover": l.id}}});
             one
         })

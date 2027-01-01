@@ -3,13 +3,13 @@
 //!
 //! 刻意這樣，改之前先讀：
 //! - 每列的 `judge` 第一步先問「這件現在落在哪種卡、這種卡會不會畫這顆」（`shows`），對不上回 `not_now`：
-//!   例如停在「其他」卡時照步驟表也收核准，直接送〔方向對〕（B57）不能被收下。
-//! - 退回類（〔改方向〕〔送意見〕〔退回重寫〕〔退回去修〕）只在那一步寫了「退回到哪一步」時能按：
+//!   例如停在「其他」卡時照步驟表也收核准，直接送〔確認方向〕（B57）不能被收下。
+//! - 退回類（〔修改方向〕〔送出意見〕〔退回重寫〕〔退回修改〕）只在那一步寫了「退回到哪一步」時能按：
 //!   沒寫的那一步照步驟表退回會取消整件，不是你要的「退回去改」。`YouNeed.can` 把會取消的退回也算能退，所以另外查。
 //! - 停在合併後的格子做不完：給〔跳過〕（B82）、不給〔放棄〕。沒停下等你、還沒合併的給〔暫停〕〔放棄〕，
 //!   核准計畫、確認方向、看示意圖三關照舊沒有〔放棄〕（可以退回去改）。逐列的對照在 `tests/web_press_table.rs`。
-//! - 〔做到好〕〔停〕（B83）：畫的跟寫入那邊（`store/grant.rs` 的 `plan_through`）收的是同一批，少畫的三種見 `through_shows`。
-//!   開著時另外兩個勾選框（B15、B25）收起來：勾了也沒作用。〔計畫寫好先停下給我看〕（B76）照列：標了的，做到好也過不了。
+//! - 〔做到好〕〔停止〕（B83）：畫的跟寫入那邊（`store/grant.rs` 的 `plan_through`）收的是同一批，少畫的三種見 `through_shows`。
+//!   開著時另外兩個勾選框（B15、B25）收起來：勾了也沒作用。〔計畫完成後由我檢視〕（B76）照列：標了的，做到好也過不了。
 //! - 動作名、`check` 欄名、`input` 欄名、版本號加不加一抄自格式說明「每顆按鈕的動作」，
 //!   `tests/web_press_table.rs` 第二段逐列對回正本。
 //! - 畫面會畫、但歸後面幾條線的按鈕（`NOT_WIRED`）照樣列，標 `not_wired`；按了回「這顆按鈕還沒接上」。
@@ -160,7 +160,7 @@ impl<'a> Seen<'a> {
         })
     }
 
-    /// 〔做到好〕開著的那一格；沒開、按過〔停〕是 `None`。
+    /// 〔做到好〕開著的那一格；沒開、按過〔停止〕是 `None`。
     pub fn through(&self) -> Option<&'a GrantRow> {
         (self.side.grants.iter()).find(|g| g.what == GrantWhat::Through.as_str() && g.given)
     }
@@ -197,7 +197,7 @@ impl<'a> Seen<'a> {
         self.ok().and_then(|r| r.row.job.status.run())
     }
 
-    /// 這件還沒結束的〔併進〕那筆的到時時間；沒有是 `None`。
+    /// 這件還沒結束的〔併入〕那筆的到時時間；沒有是 `None`。
     fn merge_due(&self) -> Option<Millis> {
         let slot = held::merge_slot(self.ok()?.row.id);
         self.side
@@ -343,7 +343,7 @@ pub enum ChatMode {
     Program,
     /// 其他還沒結束的（關卡、等子工作、還沒開始、收著、暫停）：存著，下一次叫 AI 時帶。
     Later,
-    /// 停著等你看 AI 的回覆、看結論：送出就等於按〔回一句〕／〔退回重做〕／〔退回重寫〕，AI 接著同一段對話做。
+    /// 停著等你看 AI 的回覆、看結論：送出就等於按〔回覆〕／〔退回重做〕／〔退回重寫〕，AI 接著同一段對話做。
     Reply,
     /// 統籌工作在管著底下的：存著，巡查看到有新的話就叫 AI 起來看（`worker/lead.rs`）。
     Wake,
@@ -387,7 +387,7 @@ pub enum CheckOf {
     Pr {
         head: bool,
     },
-    /// 〔檢查過了就自己合〕：PR 號與現在那一版，比法同 `Pr { head: true }`，但不記成按了合併。
+    /// 〔檢查通過後自動合併〕：PR 號與現在那一版，比法同 `Pr { head: true }`，但不記成按了合併。
     PrAgree,
     /// 現在的風險值。
     Risk,
@@ -421,11 +421,11 @@ pub enum Go {
         ty: FactType,
     },
     To(Shelf),
-    /// 移去處，一起存懂多少、要懂到多深（新工作那排的〔本週做〕〔以後〕）。
+    /// 移去處，一起存懂多少、要懂到多深（新工作那排的〔排入本週〕〔延後〕）。
     ToGrasp(Shelf),
-    /// 先等 10 秒（`held.rs`）：新工作那排的〔併進〕。
+    /// 先等 10 秒（`held.rs`）：新工作那排的〔併入〕。
     Hold,
-    /// 收回在等的那筆：〔併進〕旁的〔復原〕。
+    /// 收回在等的那筆：〔併入〕旁的〔復原〕。
     Unhold,
     /// 送回去修：帶 `input.text` 那句退回表裡寫的那一格。
     SendBack {
@@ -498,7 +498,7 @@ pub struct Row {
     pub input: &'static [&'static str],
     /// 成功後版本號加一（格式說明「版本號」那欄寫「加一」）。
     pub bumps: bool,
-    /// 只在判斷說能按時才列（不能按就整顆不畫）：〔送回去修〕（B77）。
+    /// 只在判斷說能按時才列（不能按就整顆不畫）：〔送回修正〕（B77）。
     pub only_if_can: bool,
     shows: Shows,
     judge: fn(&Seen) -> Result<Go, Why>,
@@ -608,7 +608,7 @@ fn reject(s: &Seen, field: &'static str) -> Result<Go, Why> {
     }
 }
 
-/// 看法、看結論那兩關回一句：〔回一句〕〔退回重做〕〔退回重寫〕與〔對話〕送出走同一條。
+/// 看法、看結論那兩關回一句：〔回覆〕〔退回重做〕〔退回重寫〕與〔對話〕送出走同一條。
 fn reply(s: &Seen) -> Result<Go, Why> {
     match s.run() {
         Some(run) if s.can(Can::Reject) && s.rejects_back() => Ok(Go::Reply { run }),
@@ -636,7 +636,7 @@ fn pr_return(s: &Seen) -> Result<Go, Why> {
     reject(s, "reason")
 }
 
-/// 〔計畫寫好先停下給我看〕：標了的在方向確認、核准計畫、沒停下等你又還沒合併時拿得掉；沒標的跟寫入那邊問同一支。
+/// 〔計畫完成後由我檢視〕：標了的在方向確認、核准計畫、沒停下等你又還沒合併時拿得掉；沒標的跟寫入那邊問同一支。
 /// 停在方向確認時移到「以後」「暫停」的，寫入那邊收、這裡不列：那張卡沒在問方向。
 fn look_shows(s: &Seen) -> bool {
     let direction = kind_is(s, YouKind::ConfirmDirection);
@@ -731,7 +731,7 @@ fn drop_shows(s: &Seen) -> bool {
     (on_its_way(s) || shelved) && not_merged_yet(s)
 }
 
-/// 〔計畫審過就直接做〕：核准計畫那頁與還沒開始那排，而且表裡現在這格或後面有核准計畫那一關。
+/// 〔計畫審查通過後直接執行〕：核准計畫那頁與還沒開始那排，而且表裡現在這格或後面有核准計畫那一關。
 /// 標了要你本人看的不列：標記擋得住它，勾了也過不了。
 fn plan_pass_shows(s: &Seen) -> bool {
     s.through().is_none()
@@ -740,13 +740,13 @@ fn plan_pass_shows(s: &Seen) -> bool {
         && s.gate_ahead("approve_plan")
 }
 
-/// 〔檢查過了就自己合〕：在做的工作（沒停下等你，跟畫面 `views.js` 預設分支同一個判斷）、有沒合沒關的 PR、
+/// 〔檢查通過後自動合併〕：在做的工作（沒停下等你，跟畫面 `views.js` 預設分支同一個判斷）、有沒合沒關的 PR、
 /// 表裡現在這格或後面有合併那一關。走到合併頁時直接按〔合併〕，不畫它。
 fn merge_agree_shows(s: &Seen) -> bool {
     s.through().is_none() && s.you.is_none() && s.pr_open() && s.gate_ahead("merge")
 }
 
-/// 〔做到好〕／〔停〕：沒開時跟寫入那邊（`grant.rs` 的 `plan_through`）收的是同一批，只少「改到不能改的地方」那種卡；
+/// 〔做到好〕／〔停止〕：沒開時跟寫入那邊（`grant.rs` 的 `plan_through`）收的是同一批，只少「改到不能改的地方」那種卡；
 /// 開著時不在本週的不列（移回來才停得了），步驟表讀不出來的也不列。
 fn through_shows(s: &Seen) -> bool {
     let Some(r) = s.ok().filter(|r| r.row.place == Place::ThisWeek) else {
@@ -801,7 +801,7 @@ fn judged_and_failed(s: &Seen) -> bool {
     })
 }
 
-/// 〔改完成條件〕：核准計畫頁停的這一關會鎖條件、有草稿（或已經鎖了）；合併頁、判條件那格不過的失敗卡已經鎖了；
+/// 〔修改完成條件〕：核准計畫頁停的這一關會鎖條件、有草稿（或已經鎖了）；合併頁、判條件那格不過的失敗卡已經鎖了；
 /// 小修看示意圖那關也鎖了（〔開始〕在前面）：看圖改了主意，當場就能改。一般工作那關還沒鎖，不畫。
 /// 規則正本在 `decide.rs` 的 `set_criteria`（寫入那筆再判一次），這裡只決定畫不畫。
 fn criteria_edit_shows(s: &Seen) -> bool {
@@ -1084,7 +1084,7 @@ pub static ROWS: &[Row] = &[
         input: NONE,
         bumps: true,
         only_if_can: false,
-        // 超出小修範圍那種卡也有，字是〔交回 wf〕：程式與分支留著，移到「暫停」。
+        // 超出小修範圍那種卡也有，字是〔移交編輯器〕：程式與分支留著，移到「暫停」。
         shows: |s| {
             kind_is(s, YouKind::Failed)
                 || kind_is(s, YouKind::Scope)
@@ -1324,7 +1324,7 @@ pub static ROWS: &[Row] = &[
         input: NONE,
         bumps: false,
         only_if_can: false,
-        // 只在有〔併進〕在等時畫；到時了（巡查最多晚一秒送出）回 not_now。
+        // 只在有〔併入〕在等時畫；到時了（巡查最多晚一秒送出）回 not_now。
         shows: |s| undecided(s) && s.merge_due().is_some(),
         judge: |s| match s.merge_due() {
             Some(due) if due > s.now => Ok(Go::Unhold),
@@ -1361,14 +1361,14 @@ pub static ROWS: &[Row] = &[
         input: NONE,
         bumps: true,
         only_if_can: false,
-        // 超出小修範圍、照樣做得完的（改太多行）也用這顆，字是〔這次照樣審完合併〕；改到不能改的地方不收核准，不畫。
+        // 超出小修範圍、照樣做得完的（改太多行）也用這顆，字是〔忽略行數上限〕；改到不能改的地方不收核准，不畫。
         shows: |s| {
             s.other() == Some("gate_unknown") || (kind_is(s, YouKind::Scope) && s.can(Can::Approve))
         },
         judge: approve,
     },
     Row {
-        // 推上去前看一眼的〔看過了，推上去〕：一定帶看到的是哪一份，沒帶的寫入那邊不收（`store/apply.rs` 的 `unseen_ci`）。
+        // 推上去前看一眼的〔確認並推送〕：一定帶看到的是哪一份，沒帶的寫入那邊不收（`store/apply.rs` 的 `unseen_ci`）。
         button: "B73",
         action: "ci_pass",
         check: CheckOf::CiFiles,
@@ -1398,7 +1398,7 @@ pub static ROWS: &[Row] = &[
         input: &["held"],
         bumps: false,
         only_if_can: false,
-        // 只在有〔選項〕在等時畫（〔併進〕那筆的復原是 B66）。
+        // 只在有〔選項〕在等時畫（〔併入〕那筆的復原是 B66）。
         shows: |s| s.choosing() && s.question_held().next().is_some(),
         judge: undo_held,
     },
@@ -1429,7 +1429,7 @@ pub static ROWS: &[Row] = &[
         },
     },
     Row {
-        // 推上去前看一眼的〔退回重改〕：那是關卡，走退回，不是上面那種「控制程式停下、送回去修」。
+        // 推上去前看一眼的〔退回修改〕：那是關卡，走退回，不是上面那種「控制程式停下、送回去修」。
         button: "B77",
         action: "ci_return",
         check: CheckOf::CiFiles,
@@ -1460,7 +1460,7 @@ pub static ROWS: &[Row] = &[
         input: &["on"],
         bumps: true,
         only_if_can: false,
-        // 沒開時是〔做到好〕，開著時是〔停〕。停在核准計畫、示意圖按下去當場過：比的是整件的版本號，換了一份版本號一定變。
+        // 沒開時是〔做到好〕，開著時是〔停止〕。停在核准計畫、示意圖按下去當場過：比的是整件的版本號，換了一份版本號一定變。
         shows: through_shows,
         judge: |_| Ok(Go::Grant(GrantWhat::Through)),
     },
@@ -1552,7 +1552,7 @@ pub fn not_wired(button: &str) -> bool {
     NOT_WIRED.iter().any(|(b, _)| *b == button)
 }
 
-/// 整包裡這件的 `buttons`（不含〔看摘要〕B10）。同一顆有好幾列（B31）時，有一列能按就算能按。
+/// 整包裡這件的 `buttons`（不含〔檢視摘要〕B10）。同一顆有好幾列（B31）時，有一列能按就算能按。
 pub fn buttons(s: &Seen) -> Value {
     let mut out = serde_json::Map::new();
     for row in ROWS {
@@ -1574,7 +1574,7 @@ pub fn buttons(s: &Seen) -> Value {
                 if row.button == "B23" && written && s.gate_ahead(CONCLUSION) {
                     one["drops_list"] = json!(true);
                 }
-                // 〔做到好〕的確認句寫後面還有哪幾關；〔停〕沒有這欄。
+                // 〔做到好〕的確認句寫後面還有哪幾關；〔停止〕沒有這欄。
                 if row.button == "B83" && s.through().is_none() {
                     let ahead = |r: &Readable| Some(gates_ahead(r.table.as_ref()?, &r.row.job));
                     one["ahead"] = json!(s.ok().and_then(ahead).unwrap_or_default());

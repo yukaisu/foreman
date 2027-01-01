@@ -68,7 +68,7 @@ fn risk(w: &World, id: JobId) -> Option<String> {
     }
 }
 
-/// 網頁的〔計畫寫好先停下給我看〕：勾上、取消勾。
+/// 網頁的〔計畫完成後由我檢視〕：勾上、取消勾。
 fn tick(w: &World, id: JobId, on: bool, actor: Actor) -> Result<i64, StoreError> {
     w.h.look(LookAct {
         job: id,
@@ -214,7 +214,7 @@ fn merge_is_bound_to_the_head_you_saw() {
     assert!(at.is_some());
 }
 
-/// 〔本週做〕〔放棄〕一起送的懂多少、要懂到多深：跟去處同一筆寫；去處被拒就都不寫。
+/// 〔排入本週〕〔放棄〕一起送的懂多少、要懂到多深：跟去處同一筆寫；去處被拒就都不寫。
 #[test]
 fn grasp_is_written_with_the_place() {
     let w = World::full("press-check-grasp");

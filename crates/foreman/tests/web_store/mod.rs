@@ -100,7 +100,7 @@ progress = "merge"
 reject_to = "code"
 "#;
 
-/// 先確認方向、計畫寫好只在風險不是低時停下給你核准：方向確認那一關改得了風險（〔計畫寫好先停下給我看〕）。
+/// 先確認方向、計畫寫好只在風險不是低時停下給你核准：方向確認那一關改得了風險（〔計畫完成後由我檢視〕）。
 pub const DIR_RISK: &str = r#"format = 4
 name = "dir-risk"
 title = "先確認方向"
@@ -191,7 +191,7 @@ ask = "merge"
 reject_to = "code"
 "#;
 
-/// 第一步就是方向確認、而且沒寫退回到哪一步：照表退回會取消整件，〔改方向〕要畫成按不動。
+/// 第一步就是方向確認、而且沒寫退回到哪一步：照表退回會取消整件，〔修改方向〕要畫成按不動。
 pub const NO_REJECT_TO: &str = include_str!("../../../../examples/tables/next/demo-gates.toml");
 
 /// 改版那一塊用的表（格式 4，每格有給人看的中文名）：寫程式 → 核准 → 審查。
@@ -237,7 +237,7 @@ fn upgrade_snapshot() -> foreman_core::snapshot::Snapshot {
     freeze(&text, &read).unwrap().0
 }
 
-/// 寫程式再跑檢查：檢查那格是程式格子、表裡寫了不過退回寫程式那格（停在那格沒做完時能〔送回去修〕）。
+/// 寫程式再跑檢查：檢查那格是程式格子、表裡寫了不過退回寫程式那格（停在那格沒做完時能〔送回修正〕）。
 pub const BACK: &str = r#"format = 4
 name = "send-back"
 title = "寫程式再檢查"
@@ -1224,7 +1224,7 @@ impl World {
         self.shelve(id, Shelf::ThisWeek);
     }
 
-    /// 小修流程的四件：等你按開始、改太多行、改到畫面、改到 GitHub 自動檢查設定後按過〔交回 wf〕。跟 `merging` 一樣開在最後面。
+    /// 小修流程的四件：等你按開始、改太多行、改到畫面、改到 GitHub 自動檢查設定後按過〔移交編輯器〕。跟 `merging` 一樣開在最後面。
     fn small_fix(&mut self) {
         self.at(430);
         let id = self.open("confirm_start", "匯出的欄名寫錯", START_FLOW, true);
@@ -1716,7 +1716,7 @@ impl World {
             P,
         );
 
-        // 控制程式自己停下（檢查那格沒做完），表裡寫了退回寫程式那格：能〔送回去修〕。
+        // 控制程式自己停下（檢查那格沒做完），表裡寫了退回寫程式那格：能〔送回修正〕。
         self.at(145);
         let id = self.open("send_back", "書單匯出加上排序", BACK, true);
         self.pass(id, Report::default(), json!({}));
@@ -1875,7 +1875,7 @@ impl World {
         );
         let first = id;
 
-        // 在做、已經有 PR（還在跑檢查）：卡上有〔檢查過了就自己合〕。
+        // 在做、已經有 PR（還在跑檢查）：卡上有〔檢查通過後自動合併〕。
         self.at(710);
         let id = self.open("going_pr", "購物車照加入時間排", FLOW, true);
         self.pass(
@@ -1927,7 +1927,7 @@ impl World {
     }
 
     /// 沒在走的：還沒按開始、還沒決定、以後、暫停、併進別件。
-    /// 使用者放著等外部的：按〔不再等待〕才回來。
+    /// 使用者放著等外部的：按〔結束等待〕才回來。
     fn waiting_outside(&mut self) {
         self.at(30);
         let id = self.open("waits_outside", "換一種定位器", FLOW, true);
@@ -1953,7 +1953,7 @@ impl World {
         );
         self.mv(id, Move::To(Shelf::ThisWeek));
         self.open("undecided", "推薦書單每天換", FLOW, false);
-        // 新工作按了〔併進…〕、還在等 10 秒（還能按〔復原〕）。
+        // 新工作按了〔併入…〕、還在等 10 秒（還能按〔復原〕）。
         let into = self.ids["finished"];
         let id = self.open("merge_held", "書單頁加上分享鈕", FLOW, false);
         let press = json!({"format": 4, "button": "B31", "action": "job_merge_into", "job": id, "version": 1,

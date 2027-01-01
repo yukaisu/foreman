@@ -4,9 +4,9 @@
 //!    那幾句之後不再給任何 AI。
 //! 2. 停在合併那格沒做完（或不過、會原地重跑的）：重試一樣要帶；指令帶不了，回 `WordsWaiting`。
 //! 3. 不會合進去的不擋：PR 已經合掉、沒有 PR、合併那格不過而重試會先回到等檢查。
-//! 4. 〔做到好〕開著、正在合時說一句再按〔停〕：之後一樣要帶。
+//! 4. 〔做到好〕開著、正在合時說一句再按〔停止〕：之後一樣要帶。
 //! 5. 說了不用的，工人晚到的「讀到」不會改它。
-//! 6. 停在合併那格按〔送回去修〕：有話時直接到寫程式那格、〔做到好〕關掉；沒有話時照舊先回等檢查（`returned_at_gate` 拿掉會紅）。
+//! 6. 停在合併那格按〔送回修正〕：有話時直接到寫程式那格、〔做到好〕關掉；沒有話時照舊先回等檢查（`returned_at_gate` 拿掉會紅）。
 //!
 //! 會合進去是哪幾種由 `github::merges_next` 判，把 `words_left` 裡查剩幾句的那段拿掉，1、2、4 會紅；`merges_next` 永遠回真，3 會紅。
 //! 邊界：真的資料檔與寫入的執行緒，直接送寫入那層；格子的結果由測試交。網頁那個入口在 `web_press_table.rs`。
@@ -361,7 +361,7 @@ fn waiting_words_do_not_hold_a_retry_that_goes_back_before_the_merge_gate() {
     approve(&w, id, Some(line)).unwrap();
 }
 
-/// 〔做到好〕開著、正在合時說一句，按〔停〕停下：之後的重試一樣要帶。
+/// 〔做到好〕開著、正在合時說一句，按〔停止〕停下：之後的重試一樣要帶。
 #[test]
 fn waiting_words_said_while_merging_are_held_after_stop() {
     let mut w = World::empty("words-halt");
@@ -411,7 +411,7 @@ fn waiting_words_you_dropped_stay_dropped_when_a_late_report_comes() {
     assert!(all[0].settled_at.is_some());
 }
 
-/// 網頁按〔送回去修〕。
+/// 網頁按〔送回修正〕。
 fn send_back(w: &World, id: JobId) {
     let r = now(w, id);
     let event = Event::SendBack {
@@ -459,7 +459,7 @@ fn stuck_with_through(w: &mut World) -> JobId {
     id
 }
 
-/// 停在合併那格、有話還沒人照做：〔送回去修〕直接到寫程式那格，那幾句還在（派工單會帶），你寫的那句也帶著，〔做到好〕關掉。
+/// 停在合併那格、有話還沒人照做：〔送回修正〕直接到寫程式那格，那幾句還在（派工單會帶），你寫的那句也帶著，〔做到好〕關掉。
 #[test]
 fn waiting_words_sent_back_from_the_merge_step_go_straight_to_the_writer() {
     let mut w = World::empty("words-back-to-code");
@@ -488,7 +488,7 @@ fn without_waiting_words_sending_back_goes_to_the_checks_as_before() {
     assert!(through(&w, id));
 }
 
-/// 合併那格「工人不見」的次數跟著歸零，跟平常的〔送回去修〕一樣。
+/// 合併那格「工人不見」的次數跟著歸零，跟平常的〔送回修正〕一樣。
 #[test]
 fn waiting_words_sent_back_also_reset_the_lost_count_of_the_merge_step() {
     let mut w = World::empty("words-lost");

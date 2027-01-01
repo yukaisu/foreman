@@ -445,7 +445,7 @@ fn new_block(
 }
 
 fn replaced(item: i64) -> StoreError {
-    let detail = "它在換掉的舊清單裡，看新的那份".to_string();
+    let detail = "此項屬於已替換的舊清單，請查看新清單".to_string();
     StoreError::BadLeftover { item, detail }
 }
 
@@ -863,7 +863,7 @@ pub(in crate::store) fn take_back(
     let (job, what, state, became, gave_up, latest, chore, over) =
         found.ok_or(StoreError::NoSuchLeftover(item))?;
     if state == "open" {
-        return Err(bad("還沒處理，本來就在清單上".to_string()));
+        return Err(bad("尚未處理，仍在清單中".to_string()));
     }
     // 拿回來會變兩件：清單那件照樣會被湊進一批。
     if let Some(chore) = chore {
@@ -885,7 +885,7 @@ pub(in crate::store) fn take_back(
         return Err(replaced(item));
     }
     if let (Some(to), false) = (became, gave_up) {
-        return Err(bad(format!("已經變成工作 {to}，那件沒有放棄")));
+        return Err(bad(format!("已成為工作 {to}，該工作並未放棄")));
     }
     let source = load(&tx, job)?;
     let mut version = source.version;
@@ -899,7 +899,7 @@ pub(in crate::store) fn take_back(
             ..When::default()
         };
         let id = open_fix(&tx, now, item, act.by, when)?
-            .map_err(|e| bad(format!("工作 {job} 已經結束，要另開一件小修卻開不成：{e}")))?;
+            .map_err(|e| bad(format!("工作 {job} 已結束，但無法另建小修工作：{e}")))?;
         let settle = SettleAct {
             item,
             how: SettleHow::Job { id },
@@ -917,7 +917,7 @@ pub(in crate::store) fn take_back(
         // 換到沒有收尾那版的：放回去的話，最後一格的結果會一直被拒。`stuck_on` 數的是改完之後還有幾件，所以放在改之後查。
         if stuck_on(&tx, job, &frozen(&tx, &source.fingerprint)?.table)?.is_some() {
             return Err(bad(format!(
-                "工作 {job} 現在這一版步驟表沒有收尾關卡，放回去就結束不了；等它做完再拿回來"
+                "工作 {job} 目前的步驟表沒有收尾階段，移回後將無法結束；請於其完成後再取回"
             )));
         }
         None
@@ -1113,7 +1113,7 @@ pub(in crate::store) fn opened_alone(conn: &Connection, job: JobId) -> Result<bo
 }
 
 /// 記下 AI 動手前說能不能自己做。沒交就清掉上一次的：那是照改之前的「要改什麼」說的，不能拿來過〔開始〕。
-/// `first`：第一次進那一格（沒做完、工人不見重派的還算；不過之後按再試的不算，停在〔開始〕給使用者看）。下次哪天再看只在這時、而且說不能時才存（`look_again` 靠它）：使用者按過〔改方向〕就是要做了，不再換日子。
+/// `first`：第一次進那一格（沒做完、工人不見重派的還算；不過之後按再試的不算，停在〔開始〕給使用者看）。下次哪天再看只在這時、而且說不能時才存（`look_again` 靠它）：使用者按過〔修改方向〕就是要做了，不再換日子。
 pub(super) fn save_check(
     tx: &Transaction,
     job: JobId,
@@ -1279,7 +1279,7 @@ pub(in crate::store) const TAKEN: &str = "drop_as = 'taken' AND state = 'dropped
 /// 程式從剩下的事開的小修，走到〔開始〕那一筆由程式過，不等使用者按。全部成立才過：
 /// - 這一筆寫入才走到這關（`before` 是寫入前的樣子）。停著等人時的其他寫入（例如改完成條件）不能讓它開工。
 /// - AI 說能自己做，而且專案設了不用等人（`projects.auto_start`）。
-/// - 第一次到這關：使用者按過〔改方向〕的，第二次起一定等他。換步驟表時關卡改了名，次數會從頭算，所以完成條件鎖過的也算來過：
+/// - 第一次到這關：使用者按過〔修改方向〕的，第二次起一定等他。換步驟表時關卡改了名，次數會從頭算，所以完成條件鎖過的也算來過：
 ///   不然程式會自己換掉鎖住的條件。
 ///
 /// 每一條拿掉，`tests/leftovers_auto.rs` 各有一支會紅。

@@ -518,9 +518,9 @@ pub struct MoveAct {
     pub job: JobId,
     pub mv: Move,
     pub actor: Actor,
-    /// 網頁新工作那排（〔本週做〕〔放棄〕）一起送的懂多少、要懂到多深：跟去處同一筆寫進 `jobs.know`、`jobs.depth`。
-    /// 「懂透」審程式時多交一份講解（`facts::explains`）；「不用管」「抓重點」在方向確認卡上按〔方向對〕時一起勾上
-    /// 〔計畫審過就直接做〕（`look.rs` 的 `by_label`）；「要能自己改」只存。其他入口一律 `None`（不動已經存的）。不序列化，指令通道格式不動。
+    /// 網頁新工作那排（〔排入本週〕〔放棄〕）一起送的懂多少、要懂到多深：跟去處同一筆寫進 `jobs.know`、`jobs.depth`。
+    /// 「懂透」審程式時多交一份講解（`facts::explains`）；「不用管」「抓重點」在方向確認卡上按〔確認方向〕時一起勾上
+    /// 〔計畫審查通過後直接執行〕（`look.rs` 的 `by_label`）；「要能自己改」只存。其他入口一律 `None`（不動已經存的）。不序列化，指令通道格式不動。
     pub grasp: Option<Grasp>,
 }
 
@@ -1316,7 +1316,7 @@ pub struct ItemRow {
     pub picked_by_editor: bool,
     /// 這件要等它停下由補判再判一輪（列出時 AI 正在跑、判斷後動過沒換；apply 那格記）。
     pub again: bool,
-    /// 你在核准前按〔判錯了，退回〕把這件留在舊版（`keep_upgrade` 記）：核准時不管 AI 怎麼判都不換。
+    /// 你在核准前按〔判定有誤，退回〕把這件留在舊版（`keep_upgrade` 記）：核准時不管 AI 怎麼判都不換。
     pub kept_by_you: bool,
 }
 
@@ -1333,7 +1333,7 @@ pub struct PickAct {
     pub editor: bool,
 }
 
-/// 改版工作停在「先看 AI 怎麼判」那關時，把一件 AI 判要換的舊工作留在舊版（網頁 B61〔判錯了，退回〕）。
+/// 改版工作停在「先看 AI 怎麼判」那關時，把一件 AI 判要換的舊工作留在舊版（網頁 B61〔判定有誤，退回〕）。
 /// `seen` 是改版工作的修改次數；留了不加修改次數（跟選做法一樣），同一個數字可以連按好幾件。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeepAct {
@@ -1352,16 +1352,16 @@ pub fn keepable(
     kept_by_you: bool,
 ) -> Result<(), &'static str> {
     if outcome != ITEM_OUTCOMES[0] {
-        return Err("這件已經有結果（或列出時 AI 正在跑），不能留");
+        return Err("此工作已有結果（或列出時 AI 執行中），無法保留舊版");
     }
     if kept_by_you {
-        return Err("這件已經留在舊版了");
+        return Err("此工作已保留舊版");
     }
     match verdict.and_then(Verdict::parse) {
         Some(Verdict::MoveOn | Verdict::MoveBack) => Ok(()),
-        Some(Verdict::KeepOld) => Err("AI 已經判照舊做完，不用留"),
-        Some(Verdict::Unsure) => Err("這件拿不準，用選做法決定"),
-        None => Err("AI 還沒判這件"),
+        Some(Verdict::KeepOld) => Err("AI 已判定沿用舊版完成，無需保留"),
+        Some(Verdict::Unsure) => Err("此工作無法判定，請選擇處理方式"),
+        None => Err("AI 尚未判定此工作"),
     }
 }
 
@@ -2070,7 +2070,7 @@ pub type Marked = Option<i64>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeldWrite {
     /// 按下：記一筆，版本號不動。`seen` 是按下時畫面上的版本號，同一筆交易再比一次；
-    /// `into` 有值時（〔併進〕）先驗對象（不是自己、存在、沒放棄），不合當場回錯、不記。
+    /// `into` 有值時（〔併入〕）先驗對象（不是自己、存在、沒放棄），不合當場回錯、不記。
     /// 同一個 `slot` 還在等的那筆收成 `replaced`。
     Hold {
         job: JobId,
@@ -2103,7 +2103,7 @@ pub enum HeldWrite {
 /// 等 10 秒到時要送的動作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FireAct {
-    /// 〔併進〕這類改去處的：比按下時看到的版本號。
+    /// 〔併入〕這類改去處的：比按下時看到的版本號。
     Move(MoveAct),
     /// 〔選項〕答一題：不比版本號（連答兩題時第一題送出就讓版本號加一），只比「還沒答、題目原文沒變」。
     Answer(Answer),
@@ -2756,14 +2756,14 @@ impl fmt::Display for StoreError {
                 f,
                 "工作 {job} 現在是第 {current} 版，這次帶來的是第 {seen} 版：畫面上看到的已經是舊的，這次沒有照做"
             ),
-            StoreError::Refused(why) => write!(f, "這件事現在不收：{why}"),
+            StoreError::Refused(why) => write!(f, "目前無法執行：{why}"),
             StoreError::EmptyProject => write!(f, "專案不能是空的"),
             StoreError::BadState { job, detail } => {
                 write!(f, "工作 {job} 存的狀態讀不回來：{detail}")
             }
             StoreError::NoSuchEffect(id) => write!(f, "沒有第 {id} 筆要做的事"),
             StoreError::BadMergeTarget { into, detail } => {
-                write!(f, "不能併進工作 {into}：{detail}")
+                write!(f, "無法併入工作 {into}：{detail}")
             }
             StoreError::TidyNotSaved(job) => write!(
                 f,
@@ -2832,7 +2832,7 @@ impl fmt::Display for StoreError {
                 )
             }
             StoreError::UpgradeRefused { job, why } => {
-                write!(f, "工作 {job} 這次不收：{why}；資料檔沒有改")
+                write!(f, "工作 {job} 目前無法執行：{why}；資料未變更")
             }
             StoreError::Missing(path) => write!(
                 f,
@@ -2841,18 +2841,15 @@ impl fmt::Display for StoreError {
             ),
             StoreError::LeftoversOpen { job, count } => write!(
                 f,
-                "工作 {job} 還有 {count} 件剩下的事沒處理，要先一件件處理完才能結束；資料檔沒有改"
+                "工作 {job} 尚有 {count} 項遺留事項待處理，處理完畢才能結束；資料未變更"
             ),
             StoreError::NoSuchLeftover(id) => write!(f, "沒有第 {id} 件剩下的事"),
             StoreError::NoSuchBlock(id) => write!(f, "沒有第 {id} 塊剩下的事"),
             StoreError::LeftoverSettled(id) => {
-                write!(f, "第 {id} 件剩下的事已經處理過了；資料檔沒有改")
+                write!(f, "第 {id} 項遺留事項已處理；資料未變更")
             }
             StoreError::BadLeftover { item, detail } => {
-                write!(
-                    f,
-                    "第 {item} 件剩下的事不能這樣處理：{detail}；資料檔沒有改"
-                )
+                write!(f, "第 {item} 項遺留事項無法如此處理：{detail}；資料未變更")
             }
             StoreError::TalkStale { job, current, seen } => write!(
                 f,
@@ -2949,7 +2946,7 @@ impl fmt::Display for StoreError {
             ),
             StoreError::CiOnWeb { job } => write!(
                 f,
-                "這一步只在網頁收，請到新首頁打開工作 {job}，看過改到 .github/ 的內容再按〔看過了，推上去〕。\
+                "這一步只在網頁收，請到新首頁打開工作 {job}，看過改到 .github/ 的內容再按〔確認並推送〕。\
                  指令記不下你看到的是哪一份，所以不收；資料檔沒有改"
             ),
             StoreError::ConclusionOnWeb { job } => write!(

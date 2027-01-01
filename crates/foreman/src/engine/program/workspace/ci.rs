@@ -323,10 +323,10 @@ pub fn say_unseen(files: &[String], asks: bool, job: crate::store::JobId) -> Str
         super::collect::names(&files)
     );
     if asks {
-        return format!("{head}按〔送回去修〕、寫「照原樣再交一次」，就會走到給你看的那張卡。");
+        return format!("{head}按〔送回修正〕、寫「照原樣再交一次」，就會走到給你看的那張卡。");
     }
     format!(
-        "{head}不要這些改動：按〔送回去修〕，寫「拿掉 {CI_DIR} 的改動」。要留著：這件是照舊流程做的，沒有給你看的卡，要在終端機換到新版：foreman job switch {job} --seen <版本號> --to <新版> --back-to collect --why \"看 {CI_DIR} 的改動\"（版本號看 foreman job show {job}）。"
+        "{head}不要這些改動：按〔送回修正〕，寫「拿掉 {CI_DIR} 的改動」。要留著：這件是照舊流程做的，沒有給你看的卡，要在終端機換到新版：foreman job switch {job} --seen <版本號> --to <新版> --back-to collect --why \"看 {CI_DIR} 的改動\"（版本號看 foreman job show {job}）。"
     )
 }
 
@@ -354,6 +354,6 @@ pub fn lines(texts: &[TextRow]) -> Vec<String> {
             f.del
         ));
     }
-    out.push("要它往下走：到新首頁這件的面板看過改動，按〔看過了，推上去〕（指令核准不收）".into());
+    out.push("要它往下走：到新首頁這件的面板看過改動，按〔確認並推送〕（指令核准不收）".into());
     out
 }

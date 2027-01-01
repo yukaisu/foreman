@@ -4,7 +4,7 @@
 import { DOWN_TEXT, resultText } from './text.js';
 
 // 收到「沒配對」、重抓後卻是已配對（別的分頁剛配好，送出時帶的是舊鑰匙）：那顆旁邊寫這句。格式說明「沒配對」那列最後一個「」的第二份（format-sync 比）。
-export const REPAIRED_TEXT = '沒成功：這次沒送出，配對剛換過，再按一次';
+export const REPAIRED_TEXT = '操作失敗：配對已更新，此次未送出，請再按一次';
 
 // 按鈕編號 → 它的動作名。格式說明「每顆按鈕的動作」表的第二份（format-sync 測試逐項比）。
 export const ACTIONS = {
@@ -94,11 +94,11 @@ export const ACTIONS = {
   B102: ['prevent_again', 'prevent_waive'],
 };
 
-// 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列、B25 只有勾上、B83 只有〔做到好〕、B76 只有取消勾要兩下：紅色那顆寫〔改成低〕或〔拿掉〕）。
-export const TWICE = new Set(['B14', 'B19', 'B23', 'B24', 'B25 勾上', 'B26', 'B51', 'B70', 'B72', 'B73', 'B82', 'B44 放棄', 'B83 做到好', 'B76 改成低', 'B76 拿掉', 'B95']);
+// 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列、B25 只有啟用、B83 只有〔做到好〕、B76 只有取消勾要兩下：紅色那顆寫〔降為低風險〕或〔移除標記〕）。
+export const TWICE = new Set(['B14', 'B19', 'B23', 'B24', 'B25 啟用', 'B26', 'B51', 'B70', 'B72', 'B73', 'B82', 'B44 放棄', 'B83 做到好', 'B76 降為低風險', 'B76 移除標記', 'B95']);
 // 第一下之後等第二下多久；過了變回原字。照舊 now 看板。
 export const ARM_MS = 3000;
-// 取消勾〔計畫寫好先停下給我看〕等久一點：要看完會怎樣才決定，3 秒讀不完。
+// 取消勾〔計畫完成後由我檢視〕等久一點：要看完會怎樣才決定，3 秒讀不完。
 export const LOWER_MS = 30000;
 const armMs = (me) => (me.code === 'B76' && me.variant ? LOWER_MS : ARM_MS);
 // 離上一次按不到這麼久的不算第二下：手滑連點兩下，第二下不會剛好按到紅色那顆。
@@ -113,7 +113,7 @@ const isTwice = (code, variant) => TWICE.has(code) || (variant != null && TWICE.
 
 let deps = {
   send: async () => {
-    throw new Error('還沒 setupAct');
+    throw new Error('尚未呼叫 setupAct');
   },
   redraw: () => {},
   reload: async () => {},
@@ -136,13 +136,13 @@ export const idOf = (me) => [me.code, me.variant ?? '', scopeOf(me), me.key ?? '
 export const reasonKey = (me) => `reason:${me.code}${me.variant ? `:${me.variant}` : ''}:${me.scope ?? (me.job ? me.job.id : 'page')}`;
 
 // 成功後回來的那件換進去還不夠、要重抓整包的動作：看過的回報、答過的考題記在整包外層的 reports、quizzes，
-// 只換那件工作的話左欄件數與清單停在舊的。放棄、拿回剩事、剩事按〔做好了〕〔不用做〕會動到 wrap_up，不重抓的話「收尾」會閃一下「你放棄了…」；跳過合併後的步驟、收掉結論，「收尾」與「剛做完」要多一件。重新開啟可能另開一件，也可能動到「收尾」。
+// 只換那件工作的話左欄件數與清單停在舊的。放棄、拿回剩事、剩事按〔標示完成〕〔不用做〕會動到 wrap_up，不重抓的話「收尾」會閃一下「已放棄…」；跳過合併後的步驟、收掉結論，「收尾」與「剛做完」要多一件。重新開啟可能另開一件，也可能動到「收尾」。
 const OUTER = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_reveal', 'quiz_skip', 'place_drop', 'leftover_take_back', 'leftover_done', 'leftover_drop', 'result_seen', 'skip_after_merge', 'job_reopen', 'conclusion_accept']);
 
 const pending = new Set();
-// 同意的那幾顆：只能同意畫面上看到的那一版。要按兩下的，加上按一下就送的〔示意圖可以〕〔方向對〕〔結束這件〕。
+// 同意的那幾顆：只能同意畫面上看到的那一版。要按兩下的，加上按一下就送的〔示意圖確認，繼續〕〔確認方向〕〔結束工作〕。
 // 要寫原因的不算（打字要一陣子，中間換一版就收掉會害人白打）；B70 的原因寫在另一格，不帶 reason，所以點名。
-export const CHANGED_TEXT = '沒送出：內容剛更新，請再看一次';
+export const CHANGED_TEXT = '未送出：內容已更新，請重新確認';
 const ONE_TAP = new Set(['B17', 'B57', 'B85']);
 const agrees = (me) => ONE_TAP.has(me.code) || (isTwice(me.code, me.variant) && !me.reason && me.code !== 'B70');
 const seenOf = (me) => (agrees(me) ? JSON.stringify([me.job?.version ?? null, me.check ?? null]) : null);
@@ -216,7 +216,7 @@ export function disarm(me) {
     deps.redraw();
   }
 }
-// 「先寫一句原因再送」跟著原因框走：框收起來、或重新按第一下就忘掉。留著的話會改寫在按鈕下面，整排往上跳。
+// 「請輸入原因」跟著原因框走：框收起來、或重新按第一下就忘掉。留著的話會改寫在按鈕下面，整排往上跳。
 function forgetNeed() {
   for (const [key, r] of results) if (r?.text === NEED_REASON) {
     if (r.was) results.set(key, { ...r, phase: 'gone', text: '', look: 'bad' });
@@ -251,9 +251,9 @@ export function dropFilled(key) {
   if (filled.has(key)) setDraft(key, '');
 }
 
-// 沒送出、只提醒一句的字（「先寫一句再送」），只在面板底部看得到。跟結果分開記：旁邊還沒看過的「沒成功」、別顆的「處理中…」不能被它蓋掉。
+// 沒送出、只提醒一句的字（「請輸入內容」），只在面板底部看得到。跟結果分開記：旁邊還沒看過的「沒成功」、別顆的「處理中…」不能被它蓋掉。
 // 記下來才寫：只寫在畫面上的話，一重畫整行不見，按鈕就往下掉。box 是在叫人寫哪一格（打字格的鍵）：那格的字改過了，下次重畫就看不見。
-export const NEED_REASON = '先寫一句原因再送';
+export const NEED_REASON = '請輸入原因';
 const hints = new Map();
 export function hint(job, text, box = null) {
   const key = `job:${job.id}`;
@@ -295,7 +295,7 @@ function actionOf(code, action) {
 // 按下一顆會改東西的按鈕。me：{code, action, variant, key, job, check, input, reason, scope, draftKeys, onOk, onBad, okText}
 //   job 是那件工作（頁面層是 null）；input 是函式或值，函式回 null＝不送；reason 為 true 先出原因框；
 //   draftKeys 是送出成功後要清掉的打字格鍵；onOk(reply) 成功後再做的事；onBad() 沒成功時、重畫前再做的事；
-//   okText(reply, input) 成功時取代「完成」那兩個字，把話說完（例：「完成：已放到 12/10 09:00」）。
+//   okText(reply, input) 成功時取代「完成」那兩個字，把話說完（例：「完成：已延至 12/10 09:00」）。
 // 畫面上一次只留最近按的那顆的「完成」：按下一顆時，別顆成功的字清掉（「沒成功」留著，免得漏看）。
 // 回一個字說這次怎麼了：armed（第一下）、changed（同意類的，內容剛換過、沒送）、need_reason（原因空白）、busy（還在送）、no_input、ok、bad、unpaired。
 export async function press(me) {
@@ -367,7 +367,7 @@ export async function press(me) {
     reply = await deps.send(body);
     said = resultText(reply);
   } catch {
-    // 連不上或逾時：不自動重送（格式規定），寫「這次可能沒送到」。
+    // 連不上或逾時：不自動重送（格式規定），寫「可能未送出」。
     said = { phase: 'bad', text: DOWN_TEXT };
   }
   land(job?.id, flight);

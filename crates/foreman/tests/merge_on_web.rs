@@ -290,7 +290,7 @@ fn rejecting_at_the_merge_gate_by_command_still_works() {
     assert_eq!(o.status.code(), Some(0), "{o:?}");
 }
 
-/// 通道收得到的要求只有這幾種。**先同意類的授權（〔檢查過了就自己合〕〔計畫審過就直接做〕）不准加進通道**：
+/// 通道收得到的要求只有這幾種。**先同意類的授權（〔檢查通過後自動合併〕〔計畫審查通過後直接執行〕）不准加進通道**：
 /// 那是你先點頭，只有網頁收；加了這支會紅，不要只把名單補長。
 #[test]
 fn the_inbox_has_no_way_to_agree_ahead() {

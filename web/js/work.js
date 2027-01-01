@@ -373,7 +373,7 @@ new ResizeObserver(() => document.documentElement.style.setProperty('--footh', `
 try {
   await catchUp();
 } catch (e) {
-  renderNone({ bold: '畫面出錯。', text: String(e?.message ?? e) }, env);
+  renderNone({ bold: '畫面發生錯誤。', text: String(e?.message ?? e) }, env);
 }
 watch(catchUp);
 setInterval(redraw, TICK_MS);

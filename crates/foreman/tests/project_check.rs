@@ -149,13 +149,13 @@ fn work_opens_only_after_the_check_passes() {
     let mut r = rig("pass", Some(GOOD), &[("web/", "web"), ("todo/", "py")]);
     let why = r.work().unwrap_err();
     assert!(
-        why.contains("還沒查過") && why.contains("foreman project check foreman"),
+        why.contains("尚未檢查能否執行") && why.contains("foreman project check foreman"),
         "{why}"
     );
     let job = r.open();
     let why = r.work().unwrap_err();
     assert!(
-        why.contains(&format!("正在查跑不跑得起來（工作 {job}）")),
+        why.contains(&format!("正在檢查能否執行（工作 {job}）")),
         "{why}"
     );
     assert_eq!(r.f.until_it_stops(job), Status::Done);
@@ -259,7 +259,9 @@ fn every_reason_to_refuse_is_named_and_blocks_work() {
         let not_yet = name.starts_with("kind") || matches!(name, "install" | "red" | "gone");
         assert_eq!(!found.unchecked.is_empty(), not_yet, "{name}：{found:?}");
         assert!(
-            r.work().unwrap_err().contains("查過、還不能開工作"),
+            r.work()
+                .unwrap_err()
+                .contains("未通過檢查，目前無法建立工作"),
             "{name}"
         );
     }
@@ -288,14 +290,19 @@ fn work_that_changes_no_code_opens_whatever_the_check_says() {
     r.try_open(TALK, NAME).unwrap();
     let why = r.work().unwrap_err();
     assert!(
-        why.contains("專案 foreman 沒登記檢查腳本，開不了改程式的工作（討論、量測這類照樣開得了）")
-            && why.contains("foreman project list foreman"),
+        why.contains(
+            "專案 foreman 尚未登記檢查腳本，無法建立修改程式的工作（仍可建立討論、量測等工作）"
+        ) && why.contains("foreman project list foreman"),
         "{why}"
     );
     r.register(Some(CHECKS), &[]);
     failed(r.check());
     r.try_open(TALK, NAME).unwrap();
-    assert!(r.work().unwrap_err().contains("查過、還不能開工作"));
+    assert!(
+        r.work()
+            .unwrap_err()
+            .contains("未通過檢查，目前無法建立工作")
+    );
     r.try_open(TALK, "不分專案").unwrap();
     r.try_open(WORK, "不分專案").unwrap();
 }
@@ -1024,7 +1031,10 @@ fn from_the_command_line_register_fail_fix_and_check_again() {
     ];
     let (code, text) = cli.run(&new);
     assert_eq!(code, 1, "{text}");
-    assert!(text.starts_with("沒有照做：專案 demo 正在查"), "{text}");
+    assert!(
+        text.starts_with("沒有照做：專案 demo 正在檢查能否執行"),
+        "{text}"
+    );
 
     let ledger = s.dir.join("ledger");
     let mut cmd = cli.command(&[
@@ -1047,7 +1057,7 @@ fn from_the_command_line_register_fail_fix_and_check_again() {
     let (code, text) = cli.run(&new);
     assert_eq!(code, 1, "{text}");
     assert!(
-        text.starts_with("沒有照做：專案 demo 查過、還不能開工作。看查得怎樣、缺什麼："),
+        text.starts_with("沒有照做：專案 demo 未通過檢查，目前無法建立工作。看查得怎樣、缺什麼："),
         "{text}"
     );
 

@@ -15,13 +15,13 @@ import { nowMs } from './source.js';
 import { wrapOf, wrapRows } from './wrap.js';
 
 const $ = (id) => document.getElementById(id);
-const TITLES = { you: '等你', working: '在做', waiting: '在等', not_started: '還沒開始', finished: '做完', leftover: '上週沒選去處' };
+const TITLES = { you: '需要處理', working: '執行中', waiting: '等待中', not_started: '未開始', finished: '已完成', leftover: '上週沒選去處' };
 
 // 畫面自己的狀態：分組方式、搜尋字、攤開了哪些（key 例：finished、new、snoozed、kids:430、list:419、more:418、snooze:412）、
 // 只看某幾件（null、{kind: 'goal', id} 掛在某個本週目標底下的、
 // {kind: 'unpicked'} 回顧中還沒選去處的）。
 const ui = { by: 'state', query: '', allOpen: false, open: new Set(), closed: new Set(), only: null };
-// 只跟著這一列的小攤開（〔⋯〕、〔晚點提醒〕）不跟〔全部攤開〕、搜尋一起攤。
+// 只跟著這一列的小攤開（〔⋯〕、〔稍後提醒〕）不跟〔全部攤開〕、搜尋一起攤。
 const SMALL = /^((more|snooze|quiz):|wrap-)/;   // 只有自己點才攤開：〔全部攤開〕與搜尋不打開它們
 let view;
 let wrap = null; // 上面「收尾」「剛做完」兩區這次畫的（wrap.js）
@@ -111,8 +111,8 @@ function bottomLines(c, cx) {
     const open = isOpen('new');
     lines.push(h('div', { class: 'row', 'data-line': 'new' }, icon('q', 'q'),
       h('div', {},
-        h('div', { class: 'l1' }, h('span', { class: 'hd' }, `${c.newJobs.length} 件新工作等你決定去留`), h('span', { class: 'right' }, toggleButton('new', '攤開'))),
-        h('div', { class: 'l2' }, h('span', { class: 'tx' }, view.snapshot.mode === 'planning' ? '也列在右邊挑選欄的「還沒決定」。' : '還沒決定要不要做，攤開逐件選。')),
+        h('div', { class: 'l1' }, h('span', { class: 'hd' }, `${c.newJobs.length} 件新工作待決定去處`), h('span', { class: 'right' }, toggleButton('new', '攤開'))),
+        h('div', { class: 'l2' }, h('span', { class: 'tx' }, view.snapshot.mode === 'planning' ? '也列在右邊挑選欄的「未決定」。' : '還沒決定要不要做，攤開逐件選。')),
         open ? h('div', { class: 'exp' }, c.newJobs.map((j) => newJobRow(j, cx))) : null)));
   }
   if (c.snoozed.length) {
@@ -121,7 +121,7 @@ function bottomLines(c, cx) {
     const more = c.snoozed.length > 1 ? `；還有 ${c.snoozed.length - 1} 件` : '';
     lines.push(h('div', { class: 'row', 'data-line': 'snoozed' }, icon('wait', 'wait'),
       h('div', {},
-        h('div', { class: 'l1' }, h('span', { class: 'hd' }, `晚點提醒 ${c.snoozed.length} 件`), h('span', { class: 'right' }, toggleButton('snoozed', '攤開'))),
+        h('div', { class: 'l1' }, h('span', { class: 'hd' }, `稍後提醒 ${c.snoozed.length} 件`), h('span', { class: 'right' }, toggleButton('snoozed', '攤開'))),
         h('div', { class: 'l2' }, h('span', { class: 'tx' }, `${first.stream ?? first.project}・${first.title}，${snoozeText(first.snooze, timeZone)}${more}`)),
         open ? h('div', { class: 'exp' }, c.snoozed.map((j) => jobRow(j, 'snoozed', cx))) : null)));
   }
@@ -175,7 +175,7 @@ function byStreamGroups(c, cx) {
       g.items.map((it) => (it.rev ? revisionRow(it.rev, cx) : it.note ? noticeRow(it.note, cx) : jobRow(it.job, it.slot, cx)))));
   const tail = bottomLines(c, cx);
   // 這組裝的是兩行摘要（各自寫了件數），組頭不寫「N 件」：新工作不算總表件數，加起來對不上任何一處。
-  if (tail.length) out.push(section('tail', '新工作與晚點提醒', null, tail, { you: true }));
+  if (tail.length) out.push(section('tail', '新工作與稍後提醒', null, tail, { you: true }));
   return out;
 }
 
@@ -272,7 +272,7 @@ function drawWrap() {
 // 那份不藏收尾的工作，所以只加收尾裡不是工作的那幾件。
 function tabTitle(s) {
   const n = tabCount(classify(s), wrap ? wrap.count - wrap.jobs.size : 0);
-  document.title = n ? `${n} 件等你 · now` : 'now';
+  document.title = n ? `${n} 件需要處理 · now` : 'now';
 }
 
 export function renderTable(v, tz) {

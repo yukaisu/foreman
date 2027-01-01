@@ -165,7 +165,7 @@ test('反應鈕送的是按完要開還是關；〔現在就想試〕真的新�
   await open();
   reply = { ...OK, job: { id: 77, title: 'x', place: 'later' } };
   assert.deepEqual(await press('1-now'), { item: 1, reaction: 'now', on: true });
-  assert.match(text(), /已放到「以後」，按〔開始〕才會查/);
+  assert.match(text(), /已放到「延後」，按〔開始〕才會查/);
 });
 
 test('〔現在就想試〕〔變成工作〕沒開成：寫原因，也重抓那天（反應可能已經記下了）', async () => {

@@ -153,17 +153,17 @@ fn reopen_in(tx: &Transaction, now: Millis, act: &ReopenAct) -> Result<Reopened,
         },
     )?;
     if let Some(into) = kept.merged_into {
-        return Err(Stop::No(format!("已經併進 #{into}")));
+        return Err(Stop::No(format!("已併入 #{into}")));
     }
     if is_upgrade(tx, row.id)? {
         return Err(Stop::No(
-            "它是步驟表改版的工作，要不要再開由程式決定".to_string(),
+            "此為步驟表更新工作，是否重新開啟由系統決定".to_string(),
         ));
     }
     let table = frozen(tx, &row.fingerprint)?.table;
     if table.leads() {
         return Err(Stop::No(
-            "統籌工作結束了不能重開，要再做就另開一件".to_string(),
+            "統籌工作結束後無法重新開啟，如需繼續請另建工作".to_string(),
         ));
     }
     match never_began(tx, row.id, &job)? {
@@ -272,7 +272,7 @@ fn take_up(
         if let Some(way) = way_to(tx, id, row.id)? {
             let hops: Vec<String> = way.iter().map(Hop::shown).collect();
             return Err(Stop::No(format!(
-                "它要等工作 {id}，接回來會互相等、永遠不會開始：{}",
+                "此工作需等待工作 {id}，重新開啟會造成互相等待而無法開始：{}",
                 hops.join(" → ")
             )));
         }
@@ -337,7 +337,7 @@ fn tell_lead(
 fn one_per_item(tx: &Transaction, job: JobId) -> Result<(), Stop> {
     match digest::elsewhere(tx, job)? {
         Some((id, title)) => Err(Stop::No(format!(
-            "它是每日整理的一則開的，這一則已經另外開成工作 {id}「{title}」了"
+            "此工作由每日整理的項目建立，該項目已另建為工作 {id}「{title}」"
         ))),
         None => Ok(()),
     }
@@ -429,11 +429,11 @@ fn came_from_items(
     if !(state == "open" || gave_up || with_it) {
         let how = how.unwrap_or_default();
         let now_is = match (state.as_str(), became) {
-            (_, Some(other)) => format!("已經交給工作 {other} 了"),
-            ("done", _) => format!("已經記成做完：{how}"),
-            _ => format!("已經記成不用做：{how}"),
+            (_, Some(other)) => format!("已交由工作 {other} 處理"),
+            ("done", _) => format!("已標記為完成：{how}"),
+            _ => format!("已標記為不處理：{how}"),
         };
-        return Err(Stop::No(format!("它是剩下的事變來的，那件事{now_is}")));
+        return Err(Stop::No(format!("此工作由遺留事項建立，該事項{now_is}")));
     }
     // 網頁放棄時那一列的 `actor` 改成網頁了，所以照當初是誰開的。這件若是重新開啟另開的，它的第一筆是按的人，
     // 要看最原本那件的。
@@ -495,7 +495,7 @@ fn open_copy(
     }
     let Some(snapshot) = current_table(tx, table)? else {
         return Err(Stop::No(format!(
-            "它用的步驟表「{table}」現在沒有發布的版本"
+            "所用步驟表「{table}」目前沒有已發布的版本"
         )));
     };
     let newest = frozen(tx, &snapshot.fingerprint)?.table;
@@ -514,7 +514,7 @@ fn open_copy(
     }
     if !missing.is_empty() {
         return Err(Stop::No(format!(
-            "步驟表「{table}」現在的版本開工作時多要 {}，原本那件沒有；請另外開一件",
+            "步驟表「{table}」目前版本建立工作時需要 {}，原工作未提供；請另建工作",
             missing.join("、")
         )));
     }

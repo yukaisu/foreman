@@ -676,26 +676,26 @@ fn a_failing_tidy_shows_on_top_with_its_count_until_it_is_done() {
     assert_eq!(pages(&changes), 1);
     let line = |h: &[String]| {
         h.iter()
-            .find(|x| x.starts_with(&format!("放棄的工作 #{job}「收尾那件」收尾還沒收完")))
+            .find(|x| x.starts_with(&format!("已放棄的工作 #{job}「收尾那件」尚未完成收尾")))
             .cloned()
     };
     assert_eq!(
         line(&health(&r)),
         Some(format!(
-            "放棄的工作 #{job}「收尾那件」收尾還沒收完（從 {} 起試了 1 次，下次 {}）：{said}",
+            "已放棄的工作 #{job}「收尾那件」尚未完成收尾（自 {} 起已重試 1 次，下次 {}）：{said}",
             foreman::taipei::clock(r.t, first),
             foreman::taipei::clock(r.t, first + wait)
         ))
     );
 
-    // 時間到重派：那則還在，括號寫正在試第 2 次。
+    // 時間到重派：那則還在，括號寫正在進行第 2 次嘗試。
     r.tick_after(wait);
     assert_eq!(r.state(job), TidyState::Running);
     assert_eq!(r.tidy(job).tries, 1, "重派不動次數");
     assert_eq!(
         line(&health(&r)),
         Some(format!(
-            "放棄的工作 #{job}「收尾那件」收尾還沒收完（從 {} 起試了 1 次，正在試第 2 次）：{said}",
+            "已放棄的工作 #{job}「收尾那件」尚未完成收尾（自 {} 起已重試 1 次，正在進行第 2 次嘗試）：{said}",
             foreman::taipei::clock(r.t, first)
         ))
     );
@@ -710,7 +710,7 @@ fn a_failing_tidy_shows_on_top_with_its_count_until_it_is_done() {
         (t.tries, t.failing_since, t.next_at),
         (2, Some(first), Some(r.t + wait))
     );
-    assert!(line(&health(&r)).unwrap().contains("試了 2 次"));
+    assert!(line(&health(&r)).unwrap().contains("已重試 2 次"));
     assert_eq!(pages(&changes), 1);
 
     // 收好了：歸零、那則消失。

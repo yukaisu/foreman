@@ -390,7 +390,7 @@ pub fn count(
         let only_you = switched
             || has(&|n| matches!(n, Note::Approved { .. }))
             || (was == Some(Held::Gate) && has(&|n| matches!(n, Note::Rejected { .. })));
-        // 討論、寫文件的〔回一句〕也停在關卡、也記成退回，不是核准。
+        // 討論、寫文件的〔回覆〕也停在關卡、也記成退回，不是核准。
         let at_gate = was == Some(Held::Gate)
             && has(&|n| match n {
                 Note::Approved { .. } => true,

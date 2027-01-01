@@ -1,5 +1,5 @@
 //! 授權：人先替還沒走到的關卡打勾，走到時程式照勾直接過。`write_grant` 寫勾，`pass_by_grant` 照勾過關。
-//! 接四格：〔計畫審過就直接做〕（`plan`）、〔檢查過了就自己合〕（`merge`）、〔做到好〕（`through`）、統籌工作的〔子線計畫審過就直接做〕
+//! 接四格：〔計畫審查通過後直接執行〕（`plan`）、〔檢查通過後自動合併〕（`merge`）、〔做到好〕（`through`）、統籌工作的〔子工作計畫審查通過後直接執行〕
 //! （`children_plan`）。是 `apply.rs` 的子模組，
 //! 用它讀出、照表算、比版本號寫入那幾支，只收它開好的交易。
 //!
@@ -16,10 +16,10 @@
 //! - 合併只認勾的那一版：`prs.head` 等於勾的 `head`、PR 可合。不認 `carried_head`：程式自己併主分支發生在合併那格裡、
 //!   過關之後，過關不需要認它；認了的話「勾 A → 推 B → 你按合併 → 併成 C → C 的 CI 紅退回再綠」會照過期的勾過關。
 //!   合併那格照舊用 `approved_heads` 再擋一次。
-//! - 例外：解衝突。同意過（按過〔合併〕、或勾過〔檢查過了就自己合〕）之後只因為跟主分支衝突而換了一版，審過、檢查過就照先前的同意過
+//! - 例外：解衝突。同意過（按過〔合併〕、或勾過〔檢查通過後自動合併〕）之後只因為跟主分支衝突而換了一版，審過、檢查過就照先前的同意過
 //!   （`conflict_agreed`）：從同意的那一版起只多了主分支的內容與解衝突的那幾處，而且同意之後你沒再按過、說過什麼（`agreed`）。
 //!   過了之後、還沒合掉時也看同一支：暫停再開始時由 `Reader::approved_heads` 擋；改完成條件、取消勾，正在跑的合併當場停下。
-//! - 〔子線計畫審過就直接做〕勾在統籌工作上，底下的停在核准計畫時才看（`lead_plan`）：只看計畫審過沒有，不管勾的時間；
+//! - 〔子工作計畫審查通過後直接執行〕勾在統籌工作上，底下的停在核准計畫時才看（`lead_plan`）：只看計畫審過沒有，不管勾的時間；
 //!   審計畫的 AI 沒被問過「要不要先給使用者看」、或審過之後又換過步驟表、有人用指令改過完成條件草稿的，不代過：審的人看的不是現在這份。
 //!   計畫開始寫之後才換過目標、說明的也不代過（`brief.rs` 的 `plan_older`）；這件自己的勾、〔做到好〕不看這個，換之前先問過使用者。
 //!   那件自己的勾過得了就算它自己的；由統籌過的，同一筆在統籌的歷史記一筆。
@@ -27,16 +27,16 @@
 //!   勾上的同一筆也看底下已經停著的（`pass_waiting_children`），只推得動「停在核准計畫、只有統籌這個勾過得了」的：
 //!   那件自己開著〔做到好〕、換過步驟表而停在合併的，不會因為你勾了計畫的框就合進去。
 //! - 標了「計畫要使用者本人看」（`look.rs`）的，核准計畫那關哪一種授權都不過；示意圖、合併照舊。
-//! - 計畫重寫後完成條件跟核准過的不同（`decide::replaces_locked`）：做到好、〔計畫審過就直接做〕都不過，停著等你親手核准。
-//! - 做到好開著時：示意圖、等你按〔開始寫程式〕直接過；計畫最後一次審過晚於最後一次交就過（不看按的時間）；
+//! - 計畫重寫後完成條件跟核准過的不同（`decide::replaces_locked`）：做到好、〔計畫審查通過後直接執行〕都不過，停著等你親手核准。
+//! - 做到好開著時：示意圖、等你按〔開始實作〕直接過；計畫最後一次審過晚於最後一次交就過（不看按的時間）；
 //!   合併只看 `through_stop` 的十三種停下，不看 `merge` 那格：看了的話，兩個都勾著時十三種停下會整個被跳過，
 //!   而且做到好開著時那個勾在畫面上是藏起來的。過的同一筆把 PR 那一版寫進它的 `head`。方向、小修的〔開始〕、推上去前看一眼（`.github/`）照停。
 //! - 一筆最多過一關：過了之後連走又停進另一關，不再判（下一次寫入會判到）。做到好開著時例外，接著判到停住為止：
 //!   後面那關等不到下一次寫入。
 //! - 讀不出表或狀態、照表不收：不過、照停著等你，不讓整筆寫入失敗；資料庫、讀寫檔出錯照原樣回。
-//! - 〔停〕（做到好收回）同一筆收回三種合併的同意：做到好、〔檢查過了就自己合〕、按過的〔合併〕（`prs.approved_head`）。
-//!   只收一種的話，另外兩種在畫面上看不到卻還在，按了停仍然會自己合。〔計畫審過就直接做〕不動。
-//!   在合併那關按〔退回去修〕也關掉做到好與〔檢查過了就自己合〕；沒開做到好、只勾後者的，任何一格的〔送回去修〕也關掉它
+//! - 〔停止〕（做到好收回）同一筆收回三種合併的同意：做到好、〔檢查通過後自動合併〕、按過的〔合併〕（`prs.approved_head`）。
+//!   只收一種的話，另外兩種在畫面上看不到卻還在，按了停仍然會自己合。〔計畫審查通過後直接執行〕不動。
+//!   在合併那關按〔退回修改〕也關掉做到好與〔檢查通過後自動合併〕；沒開做到好、只勾後者的，任何一格的〔送回修正〕也關掉它
 //!   （`sent_back`，寫入在 `apply_in`）。
 //! - 十三種停下只在過關那一刻判。過了之後還可能變的三種：PR 換了一版（別人又推、分支被倒回舊版），合併那格比版本時擋，
 //!   退回等檢查、回到這一關重判；改完成條件，由 `apply_in` 叫 `criteria_changed` 收回那一版的同意；還沒談定的事由 `withdraw` 收回全部的同意。
@@ -68,7 +68,7 @@ use foreman_core::table::{Body, Table, Value};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 impl Side {
-    /// 合併那格是誰同意才跑的，給畫面寫：那格只在你按過〔合併〕、勾著〔檢查過了就自己合〕、或〔做到好〕自己過了合併那關時跑
+    /// 合併那格是誰同意才跑的，給畫面寫：那格只在你按過〔合併〕、勾著〔檢查通過後自動合併〕、或〔做到好〕自己過了合併那關時跑
     /// （`engine/program/github/merge.rs`）。做到好自己過的就是 PR 現在那一版、你沒按過那一版的〔合併〕算 `job_through`；
     /// 勾的那一版就是 PR 現在那一版算勾的（`pr_merge_agree`）；否則按過〔合併〕（`approved_head` 有值）算按的（`pr_merge`）；都不是是 `None`。
     /// `approved_head` 按過就不清，所以排最後：先在舊的一版按〔合併〕、PR 換版後改勾或自己過的，不算按的。
@@ -124,7 +124,7 @@ pub(in crate::store) fn write_grant(
         // 照先前的同意過了關的，正在跑的合併手上還帶著那次同意：當場停下。
         if passed_by_agreement(&tx, act.job)? {
             let row = load(&tx, act.job)?;
-            let why = "你取消勾了〔檢查過了就自己合〕";
+            let why = "已取消勾選〔檢查通過後自動合併〕";
             if let Some(halted) = halt_merge(&tx, &row, &parse_state(&row)?, why)? {
                 applied = checked(&tx, now, act.job, Actor::Program, &row, Ok(halted))?;
             }
@@ -135,7 +135,7 @@ pub(in crate::store) fn write_grant(
         )?;
     }
     if act.what == GrantWhat::Through && !act.on {
-        // 〔停〕收回三種合併的同意（見檔頭）；`plan` 那格不動。
+        // 〔停止〕收回三種合併的同意（見檔頭）；`plan` 那格不動。
         tx.execute(
             "UPDATE grants SET given = 0, head = NULL, actor = ?2, at = ?3 WHERE job_id = ?1 AND what = 'merge'",
             params![act.job, act.actor.by().as_str(), now],
@@ -155,7 +155,7 @@ pub(in crate::store) fn write_grant(
     Ok(applied)
 }
 
-/// 剛勾上〔子線計畫審過就直接做〕：底下已經停在核准計畫、照這個勾過得了的，同一筆往下走。別的關卡、靠自己的勾才過得了的都不動。
+/// 剛勾上〔子工作計畫審查通過後直接執行〕：底下已經停在核准計畫、照這個勾過得了的，同一筆往下走。別的關卡、靠自己的勾才過得了的都不動。
 fn pass_waiting_children(tx: &Transaction, now: Millis, lead: JobId) -> Result<(), StoreError> {
     let sql = "SELECT c.id FROM jobs p JOIN jobs c ON c.parent_job = p.id AND c.parent_run = p.run \
          WHERE p.id = ?1 AND c.status = 'waiting_you' ORDER BY c.id";
@@ -304,7 +304,7 @@ pub(super) fn tick_by_label(
 
 /// 按〔做到好〕：只收網頁按的（指令不收，免得工作裡的 AI 替使用者答應）。要在本週、不是照清單開出來的子工作（`listed_child`）、
 /// 合併那關還在前面、沒開著；已經停在合併那關的按〔合併〕，那顆會比他看到的是哪一版。
-/// 還沒按過開始的，同一筆一起開始。收回是〔停〕（`plan_stop`）。首頁那顆畫不畫是 `web/press/table.rs` 的 `through_shows`。
+/// 還沒按過開始的，同一筆一起開始。收回是〔停止〕（`plan_stop`）。首頁那顆畫不畫是 `web/press/table.rs` 的 `through_shows`。
 fn plan_through(
     tx: &Transaction,
     now: Millis,
@@ -343,9 +343,9 @@ fn plan_through(
     Ok(start)
 }
 
-/// 按〔停〕：開著、PR 還沒合掉就收，停在哪一格、放在哪個去處都收。合掉了再收，會清掉他按過〔合併〕的紀錄。
+/// 按〔停止〕：開著、PR 還沒合掉就收，停在哪一格、放在哪個去處都收。合掉了再收，會清掉他按過〔合併〕的紀錄。
 /// 正在跑合併那格的，同一筆停在那格等他按〔合併〕，並叫系統收掉那次執行：它手上的派工單還帶著收回前的同意，
-/// 不收掉就照樣合進去（拿掉 `tests/github_flow.rs`「在等檢查時按〔停〕」會紅）。
+/// 不收掉就照樣合進去（拿掉 `tests/github_flow.rs`「在等檢查時按〔停止〕」會紅）。
 fn plan_stop(
     tx: &Transaction,
     row: &Loaded,
@@ -361,7 +361,7 @@ fn plan_stop(
         return Err(StoreError::Refused(Refusal::NotNow));
     }
     let note = only_note(row, act);
-    Ok(match halt_merge(tx, row, job, "你按了〔停〕")? {
+    Ok(match halt_merge(tx, row, job, "已按〔停止〕")? {
         Some(mut halted) => {
             halted.notes.splice(0..0, note.notes);
             halted
@@ -391,7 +391,7 @@ fn halt_merge(
 }
 
 /// 剛改了完成條件：做到好、或先前的同意（`conflict_agreed`）已經自己過了合併那關、還沒合掉的，審的人看的是舊的那份，
-/// 沒有人看過這一版按〔合併〕。收回那一版的同意（〔檢查過了就自己合〕也一起，理由同十三種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
+/// 沒有人看過這一版按〔合併〕。收回那一版的同意（〔檢查通過後自動合併〕也一起，理由同十三種停下），正在跑的合併停下等人按。那一版你自己按過〔合併〕的不動。
 /// 做到好還開著，它的時間不動：畫面寫的「幾點起」是他按下去那時。
 pub(super) fn criteria_changed(
     tx: &Transaction,
@@ -471,10 +471,10 @@ pub(in crate::store) fn withdraw(
 /// 他按了要修，回要關掉哪一格同意（沒有要關的是 `None`），由 `apply_in` 跟這一筆一起寫（`take_back`）：改完要再問他一次。
 /// 不關的話，AI 這次沒改到程式時 PR 還是勾的那一版，檢查一過就照勾合進去。
 ///
-/// - 做到好開著：只有在合併那關退回才關。別種關卡的退回、合併那格出錯時的〔送回去修〕不關：後者是程式卡住，不是他不滿意。
+/// - 做到好開著：只有在合併那關退回才關。別種關卡的退回、合併那格出錯時的〔送回修正〕不關：後者是程式卡住，不是他不滿意。
 ///   你說過的話還沒有 AI 照做時例外：那一下當成在合併那關退回（`apply.rs` 的 `returned_at_gate`），所以會關。
-/// - 沒開、勾著〔檢查過了就自己合〕：合併那關的退回、哪一格的〔送回去修〕都關；程式照查到的原因退回去修（`Recover::Fix`）
-///   跟〔送回去修〕同一組，做到好開著時也不關。
+/// - 沒開、勾著〔檢查通過後自動合併〕：合併那關的退回、哪一格的〔送回修正〕都關；程式照查到的原因退回去修（`Recover::Fix`）
+///   跟〔送回修正〕同一組，做到好開著時也不關。
 pub(super) fn sent_back(
     tx: &Transaction,
     row: &Loaded,
@@ -500,7 +500,7 @@ pub(super) fn sent_back(
     Ok((asks_again && merge_on(tx, row.id)?).then_some(GrantWhat::Merge))
 }
 
-/// 關掉 `sent_back` 說的那一格。做到好連〔檢查過了就自己合〕一起關（做到好開著時那個勾在畫面上是藏起來的）。
+/// 關掉 `sent_back` 說的那一格。做到好連〔檢查通過後自動合併〕一起關（做到好開著時那個勾在畫面上是藏起來的）。
 /// 退回的可能是程式自己併主分支那版，它的同意也清掉。
 pub(super) fn take_back(
     tx: &Transaction,
@@ -687,7 +687,7 @@ pub(super) fn agree(tx: &Transaction, job: JobId, head: &str) -> Result<(), Stor
     Ok(())
 }
 
-/// 你最近一次同意合的是哪一版（按〔合併〕、勾〔檢查過了就自己合〕）；同意之後有人又按過任何會記進歷史的鈕、
+/// 你最近一次同意合的是哪一版（按〔合併〕、勾〔檢查通過後自動合併〕）；同意之後有人又按過任何會記進歷史的鈕、
 /// 換過步驟表、你在〔對話〕說過任何一句，就不算，回 `None`。同意還算不算數只問這一支。
 ///
 /// 不靠每個按鈕自己記得來清：之後多一種按鈕，沒處理到的結果是多停一次，不是照舊的同意合進去。
@@ -783,7 +783,7 @@ pub(super) fn plan_would_pass(
     Ok(by_lead.then_some(GrantWhat::ChildrenPlan))
 }
 
-/// 管著這件的統籌工作勾著〔子線計畫審過就直接做〕時，是哪一件。統籌放棄了、走過那一格了、這件拿出去了都是 `None`；
+/// 管著這件的統籌工作勾著〔子工作計畫審查通過後直接執行〕時，是哪一件。統籌放棄了、走過那一格了、這件拿出去了都是 `None`；
 /// 讀不懂統籌的狀態也是，不讓這件的寫入跟著失敗。
 /// 勾上之後才由編輯器裡的 AI 收進來的也是 `None`：不然它換個位置就等於替使用者核准計畫。
 fn lead_ticked(conn: &Connection, job: JobId) -> Result<Option<JobId>, StoreError> {
@@ -897,7 +897,7 @@ pub(in crate::store) fn stops_for_old_goal(
         && plan_passes_by(conn, job, frozen, status, false)?.is_none())
 }
 
-/// 眼前這份計畫交了才勾〔計畫審過就直接做〕：這個勾過不了這份，退回重寫的才會自己過。
+/// 眼前這份計畫交了才勾〔計畫審查通過後直接執行〕：這個勾過不了這份，退回重寫的才會自己過。
 /// `at` 是現在在第幾格：還沒走過交計畫的格子時，之後會再交一份，不算。
 fn agreed_after_plan(
     conn: &Connection,
@@ -991,7 +991,7 @@ pub(in crate::store) fn through_on(conn: &Connection, job: JobId) -> Result<bool
     given(conn, job, GrantWhat::Through)
 }
 
-/// 〔檢查過了就自己合〕勾著（不看勾的是哪一版）。
+/// 〔檢查通過後自動合併〕勾著（不看勾的是哪一版）。
 fn merge_on(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
     given(conn, job, GrantWhat::Merge)
 }
@@ -1230,7 +1230,7 @@ pub fn through_stop(
 }
 
 /// PR 現在那一版改到專案指定的檔，要停下等使用者本人按〔合併〕（`prs.only_you`，等檢查那格判綠時算的）。
-/// 本人按過、蓋得到這一版就不用再停；按的就是這一版時，存的可能是按之前算的，所以直接比。跟現在的 `pressed_head` 再比一次：算完之後還可能按〔停〕或退回。讀不懂當成要停。
+/// 本人按過、蓋得到這一版就不用再停；按的就是這一版時，存的可能是按之前算的，所以直接比。跟現在的 `pressed_head` 再比一次：算完之後還可能按〔停止〕或退回。讀不懂當成要停。
 /// 這裡停是為了早一步講清楚；真的不准合是合併那格自己再算一次（`github/merge.rs` 檔頭第 5 點）。
 pub(in crate::store) fn waits_for_your_press(
     conn: &Connection,

@@ -19,7 +19,7 @@ function tag(type) {
 const age = (a) => a && h('span', { class: `age d${a.level}` }, icon('w-clock', ''), a.text);
 
 // 按過〔做到好〕的標示；沒按過的不畫。停下來的換圖示、多寫一句，才不會以為它還會自己往下走。
-const THROUGH = { on: ['w-through', '做到好'], stopped: ['w-pause', '做到好，停下來了'] };
+const THROUGH = { on: ['w-through', '做到好'], stopped: ['w-pause', '做到好已停止'] };
 function through(c) {
   const t = THROUGH[c.through];
   return t && h('span', { class: `through ${c.through}` }, icon(t[0], ''), t[1]);
@@ -105,8 +105,8 @@ function leadsRow(model, env) {
 export function renderBoard(model, env) {
   const cards = visible(model.cards, env.pick);
   const leads = leadsRow(model, env);
-  const none = { new: '現在沒有要你處理的工作。', seen: '沒有看過還沒回的工作。' };
-  const empty = cards.length || (env.pick.turn && leads) ? null : h('p', { class: 'empty' }, none[env.pick.turn] ?? '這裡沒有還沒結束的工作。');
+  const none = { new: '目前沒有需要處理的工作。', seen: '沒有看過還沒回的工作。' };
+  const empty = cards.length || (env.pick.turn && leads) ? null : h('p', { class: 'empty' }, none[env.pick.turn] ?? '目前沒有未結束的工作。');
   let body;
   if (env.layout === '2') {
     // 一個專案一組，照上面那排的順序。
@@ -142,7 +142,7 @@ export function renderTop(model, env) {
     return h('button', { class: `seg${on ? ' on' : ''}`, type: 'button', 'aria-pressed': String(on), 'data-k': `project:${key}`, on: { click: () => env.on.project(key) } }, name, h('span', { class: 'n' }, n));
   };
   fill($('scope'), h('span', { class: 'thumb', 'aria-hidden': 'true' }),
-    h('button', { class: 'needbtn', type: 'button', id: 'only-need', 'aria-pressed': String(env.pick.turn === 'new'), 'data-k': 'need', on: { click: () => env.on.turn('new') } }, h('i', { class: 'dot' }), '需要你處理', h('span', { class: 'n' }, model.need)),
+    h('button', { class: 'needbtn', type: 'button', id: 'only-need', 'aria-pressed': String(env.pick.turn === 'new'), 'data-k': 'need', on: { click: () => env.on.turn('new') } }, h('i', { class: 'dot' }), '需要處理', h('span', { class: 'n' }, model.need)),
     // 0 件時照樣在，位置才不會跳。
     h('button', { class: `seg seenbtn${env.pick.turn === 'seen' ? ' on' : ''}`, type: 'button', id: 'only-seen', 'aria-pressed': String(env.pick.turn === 'seen'), 'data-k': 'seen', on: { click: () => env.on.turn('seen') } }, '看過還沒回', h('span', { class: 'n' }, model.seen)),
     h('i', { class: 'vr', 'aria-hidden': 'true' }),
@@ -163,12 +163,12 @@ export function placeThumb() {
 
 export function renderFoot(model, foot, env) {
   fill($('counts'),
-    model ? [h('span', { class: 'fn' }, `需要你處理 ${model.need}`), sep(), h('span', {}, `未結束 ${model.open}`)] : null,
-    model && foot.other ? [sep(), h('button', { type: 'button', id: 'other', 'data-k': 'other', on: { click: () => env.on.other('list') } }, `另有 ${foot.other} 件要處理`)] : null,
+    model ? [h('span', { class: 'fn' }, `需要處理 ${model.need}`), sep(), h('span', {}, `未結束 ${model.open}`)] : null,
+    model && foot.other ? [sep(), h('button', { type: 'button', id: 'other', 'data-k': 'other', on: { click: () => env.on.other('list') } }, `其他待處理事項 ${foot.other}`)] : null,
     model && foot.sys ? [sep(), h('a', { href: env.home(), id: 'sys', 'data-k': 'sys' }, h('b', {}, foot.sys.bold), foot.sys.text, foot.sys.more ? `（${foot.sys.more}）` : null)] : null,
     model && foot.late ? [sep(), h('a', { href: env.prevent(), id: 'late', 'data-k': 'late' }, h('b', {}, '系統提醒：'), foot.late)] : null,
-    model ? [sep(), h('a', { href: env.home(), id: 'old-home', 'data-k': 'old-home' }, '原本的首頁（每日整理、每週規劃、早會稿、回報等）')] : null,
-    foot.fresh ? [sep(), h('button', { type: 'button', id: 'fresh', 'data-k': 'fresh', on: { click: env.on.reload } }, '網頁換新版了，按這裡重新整理')] : null);
+    model ? [sep(), h('a', { href: env.home(), id: 'old-home', 'data-k': 'old-home' }, '舊版首頁（每日整理、每週規劃、早會稿、回報等）')] : null,
+    foot.fresh ? [sep(), h('button', { type: 'button', id: 'fresh', 'data-k': 'fresh', on: { click: env.on.reload } }, '網頁已更新，請按此重新整理')] : null);
   $('corner').hidden = !model;
   $('corner').setAttribute('aria-expanded', String(env.ended.open));
   if (model) fill($('corner'), '已結束 ', h('span', { class: 'n' }, model.ended.length));
@@ -241,7 +241,7 @@ export function sheet(view, tab, env) {
     env.on.tab(keys[(keys.indexOf(tab) + step + keys.length) % keys.length]);
   };
   let body;
-  try { body = view.body(tab); } catch (e) { body = h('p', {}, `這一頁畫不出來：${String(e?.message ?? e)}`); }
+  try { body = view.body(tab); } catch (e) { body = h('p', {}, `無法顯示此頁：${String(e?.message ?? e)}`); }
   return h('section', { class: 'sheet' },
     keys.length > 1 ? h('div', { class: 'tabs', role: 'tablist', 'aria-label': '內容分頁', on: { keydown: go } }, view.tabs.map((t) => h('button', { type: 'button', role: 'tab', id: `wtab-${t.key}`, 'aria-selected': String(t.key === tab), 'aria-controls': 'sheet-body', tabindex: t.key === tab ? 0 : -1, 'data-k': `tab:${t.key}`, on: { click: () => env.on.tab(t.key) } }, t.label))) : null,
     h('div', { class: `sb t-${tab}`, id: 'sheet-body', role: keys.length > 1 ? 'tabpanel' : null, 'aria-labelledby': keys.length > 1 ? `wtab-${tab}` : null }, body));
@@ -271,11 +271,11 @@ export function renderDrawer(d, it, nav, env, enter) {
     h('div', { class: 'dh' }, h('h3', {}, d.name), code(d), priorityButton(it.job, it.view)),
     h('div', { class: 'brief' }, d.change ? h('p', {}, d.change) : null,
       h('div', { class: 'm' }, d.project ? h('span', {}, d.project) : null, tag(d.type), h('span', { class: `ph2 ${tone(d.column)}` }, icon(`w-${d.column}`, 'ph'), COLUMN[d.column]), d.incomplete ? h('span', {}, '資料不完整') : null,
-        d.from ? h('button', { class: 'from', type: 'button', title: d.from.title, 'data-k': 'from', on: { click: () => env.on.open(d.from.id) } }, `從 ${d.from.code} 來`) : null),
+        d.from ? h('button', { class: 'from', type: 'button', title: d.from.title, 'data-k': 'from', on: { click: () => env.on.open(d.from.id) } }, `來源：${d.from.code}`) : null),
       d.track ? h('div', { class: 'sts' }, d.track.names.map((n, i) => h('span', { class: `${tone(d.track.columns[i])} ${i < d.track.at ? 'past' : i === d.track.at ? 'cur' : ''}` }, n))) : null),
     h('div', { class: 'cards' }, h('section', { class: `story${need ? ' mine' : ''}` },
       h('div', { class: 'now-h' }, state({ ...d.status, turn: d.turn }), age(d.age)), h('dl', {}, d.rows.map(line)),
-      d.left ? h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'left', on: { click: () => env.on.other('wrap') } }, '看剩下的事')) : null, underBtn(it, env), choices(it.job, env),
+      d.left ? h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'left', on: { click: () => env.on.other('wrap') } }, '檢視遺留事項')) : null, underBtn(it, env), choices(it.job, env),
       d.note ? h('div', { class: 'memo', 'data-row': 'note' }, h('span', {}, '備註'), h('p', {}, d.note)) : null), sheet(it.view, it.tab, env)),
     renderAct(it.job, it.view, it.tab, env)));
   if (old === String(d.id)) box.querySelector('.cards').scrollTop = top;

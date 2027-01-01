@@ -174,7 +174,7 @@ fn different_revision_reports_do_not_clear_each_other() {
         Enter::Again(r) => assert_eq!(r, first),
         _ => panic!("別份報告的按鈕不清這份的記錄"),
     }
-    // 系統通知的〔看完了〕沒有哪一件。
+    // 系統通知的〔標示已讀〕沒有哪一件。
     let seen =
         json!({"button": "B27", "action": "notice_seen", "job": null, "check": {"report": 5}});
     assert_eq!(Key::of(&seen).job, None);
@@ -192,7 +192,7 @@ fn seen_all() -> Key {
     )
 }
 
-/// 系統通知〔看完了〕成功不清別顆的記錄：5 秒內別顆的網路重送照樣拿回上次的結果。
+/// 系統通知〔標示已讀〕成功不清別顆的記錄：5 秒內別顆的網路重送照樣拿回上次的結果。
 /// 改回「沒有所屬工作就清全部」，這支會紅。
 #[test]
 fn notice_seen_does_not_clear_other_buttons() {
@@ -202,11 +202,11 @@ fn notice_seen_does_not_clear_other_buttons() {
     done(&d, notice_seen(5), T + 200, None);
     match d.enter(key("B21", 1, 3), T + 300) {
         Enter::Again(r) => assert_eq!(r, first, "回上次的結果"),
-        _ => panic!("〔看完了〕不該清掉別件的記錄"),
+        _ => panic!("〔標示已讀〕不該清掉別件的記錄"),
     }
     match d.enter(pick(41, 5, "a"), T + 300) {
         Enter::Again(r) => assert_eq!(r, report),
-        _ => panic!("〔看完了〕不該清掉改版報告的記錄"),
+        _ => panic!("〔標示已讀〕不該清掉改版報告的記錄"),
     }
     assert!(
         matches!(d.enter(notice_seen(5), T + 300), Enter::Again(_)),
@@ -214,7 +214,7 @@ fn notice_seen_does_not_clear_other_buttons() {
     );
 }
 
-/// 〔拿回來〕連按兩下只做一次；件號 7 不是工作 7：成功不清工作 7 的記錄。
+/// 〔取回〕連按兩下只做一次；件號 7 不是工作 7：成功不清工作 7 的記錄。
 #[test]
 fn taking_back_twice_is_one_and_never_mixes_with_a_job() {
     let d = Dedupe::new();

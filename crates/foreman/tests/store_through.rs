@@ -1,7 +1,7 @@
-//! 〔做到好〕（through）：按一次，示意圖、計畫、等你按〔開始寫程式〕、合併都由程式同一筆過；方向、小修的〔開始〕、
-//! 超出範圍照停。合併另有十種照樣停（還在談、剛談定另外兩種在 `store_still_talking.rs`），就算〔檢查過了就自己合〕也勾著同一版：PR 不是最新那一版、沒重審、審完改了完成條件、
+//! 〔做到好〕（through）：按一次，示意圖、計畫、等你按〔開始實作〕、合併都由程式同一筆過；方向、小修的〔開始〕、
+//! 超出範圍照停。合併另有十種照樣停（還在談、剛談定另外兩種在 `store_still_talking.rs`），就算〔檢查通過後自動合併〕也勾著同一版：PR 不是最新那一版、沒重審、審完改了完成條件、
 //! 舊步驟表、改到檢查設定、審的人說要先給使用者看、開工前說不用畫示意圖卻改到畫面、混進別人的提交、改到專案指定要本人按的檔、使用者在〔對話〕說的話還沒有 AI 讀到。沒按的時候每一關都停。哪幾版算你同意過（`approved_heads`）也在這裡。
-//! 〔停〕收回三種合併的同意、把正在跑的合併停在要你按〔合併〕；在合併那關退回去修也關掉它。只勾〔檢查過了就自己合〕的，
+//! 〔停止〕收回三種合併的同意、把正在跑的合併停在要你按〔合併〕；在合併那關退回去修也關掉它。只勾〔檢查通過後自動合併〕的，
 //! 退回去修、送回去修都把勾拿掉。
 //!
 //! 邊界：真的資料檔與寫入的執行緒，GitHub 那幾格的結果由測試交。按鈕還沒有（下一條做），這裡直接送寫入那層。
@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use store_common::readable;
 use web_store::World;
 
-/// 開資料夾與分支 → 方向 → 示意圖 → 計畫 → 審計畫 → 核准計畫 → 等你按〔開始寫程式〕 → 實作 → 收回 → 推 → 審程式 → 等檢查 → 合併。
+/// 開資料夾與分支 → 方向 → 示意圖 → 計畫 → 審計畫 → 核准計畫 → 等你按〔開始實作〕 → 實作 → 收回 → 推 → 審程式 → 等檢查 → 合併。
 const FULL: &str = r#"format = 5
 name = "through"
 title = "做到好走一遍"
@@ -459,7 +459,7 @@ fn head(w: &World, id: JobId) -> Option<String> {
 fn one_press_goes_from_the_plan_to_the_merge_and_only_stops_at_the_direction() {
     let mut w = World::empty("through_whole");
     let id = begin(&mut w, "on", FULL, true, "land", &FINE);
-    // 核准計畫與緊接著的〔開始寫程式〕是同一筆過的：中間沒有別的寫入來叫它。
+    // 核准計畫與緊接著的〔開始實作〕是同一筆過的：中間沒有別的寫入來叫它。
     running(&w, id, "land");
     let all = [
         ("look", "through"),
@@ -471,12 +471,12 @@ fn one_press_goes_from_the_plan_to_the_merge_and_only_stops_at_the_direction() {
     assert_eq!(head(&w, id).as_deref(), Some("a1"));
     assert_eq!(w.reader.approved_heads(id).unwrap(), ["a1"]);
     assert!(w.reader.carried_allowed(id).unwrap());
-    // 之前取消過〔檢查過了就自己合〕也一樣：現在開著的是做到好。
+    // 之前取消過〔檢查通過後自動合併〕也一樣：現在開著的是做到好。
     send(&w, id, GrantWhat::Merge, true, None).unwrap();
     send(&w, id, GrantWhat::Merge, false, None).unwrap();
     assert!(w.reader.carried_allowed(id).unwrap());
 
-    // 〔計畫審過就直接做〕也勾著：照它過，後面那關照樣接著過。
+    // 〔計畫審查通過後直接執行〕也勾著：照它過，後面那關照樣接著過。
     let both = w.open("both", "兩個都勾", FULL, true);
     send(&w, both, GrantWhat::Plan, true, None).unwrap();
     press(&w, both);
@@ -561,7 +561,7 @@ fn only_the_mockup_and_start_coding_gates_pass_without_looking_further() {
     }
 }
 
-/// 十種停下（另外兩種見檔頭），〔檢查過了就自己合〕沒勾、勾著同一版各跑一次。拿掉任何一種判斷，那一列會自己合。
+/// 十種停下（另外兩種見檔頭），〔檢查通過後自動合併〕沒勾、勾著同一版各跑一次。拿掉任何一種判斷，那一列會自己合。
 #[test]
 fn ten_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other_tick() {
     let mut w = World::empty("through_stops");
@@ -739,7 +739,7 @@ fn ten_reasons_with_your_words_last_still_stop_at_the_merge_even_with_the_other_
     assert_eq!(stop(&w, id), None);
 }
 
-/// 〔檢查過了就自己合〕勾著、沒開做到好：改到要本人按的檔照樣停，本人按過而且蓋得到的才過。
+/// 〔檢查通過後自動合併〕勾著、沒開做到好：改到要本人按的檔照樣停，本人按過而且蓋得到的才過。
 #[test]
 fn the_other_tick_alone_never_stands_in_for_your_press_on_your_files() {
     let mut w = World::empty("through_yours_tick");
@@ -762,7 +762,7 @@ fn the_other_tick_alone_never_stands_in_for_your_press_on_your_files() {
     }
 }
 
-/// 本人按過〔合併〕、程式接著併主分支做出的那一版再走到這一關：不用再按。等檢查算完之後才按〔停〕的，那一下不算了，再開也停。
+/// 本人按過〔合併〕、程式接著併主分支做出的那一版再走到這一關：不用再按。等檢查算完之後才按〔停止〕的，那一下不算了，再開也停。
 /// 存的內容讀不懂當成要停。
 #[test]
 fn your_press_counts_until_you_take_it_back_and_an_unreadable_record_stops() {
@@ -884,7 +884,7 @@ fn a_redone_version_is_reviewed_again_and_that_version_is_recorded() {
     assert_eq!(w.reader.approved_heads(id).unwrap(), ["b2"]);
 }
 
-/// 哪幾版算你同意過，PR 現在是 `now`。每列：做到好開著沒、它過的是哪一版、按過〔合併〕的、勾著〔檢查過了就自己合〕的、
+/// 哪幾版算你同意過，PR 現在是 `now`。每列：做到好開著沒、它過的是哪一版、按過〔合併〕的、勾著〔檢查通過後自動合併〕的、
 /// 程式併主分支做出的 → 算同意過的。程式自己過的、自己併的舊版沒有人看過，換了新版就不算。
 #[test]
 fn only_the_version_you_agreed_to_counts() {
@@ -1060,7 +1060,7 @@ fn under_a_lead(w: &mut World) -> (JobId, JobId) {
     (lead, w.h.open_job_under(kid, Some(lead)).unwrap())
 }
 
-/// 統籌工作底下的跟一般工作一樣：按一次走到合併，方向照停；〔停〕收得回。
+/// 統籌工作底下的跟一般工作一樣：按一次走到合併，方向照停；〔停止〕收得回。
 #[test]
 fn a_job_under_a_lead_goes_through_like_any_other() {
     let mut w = World::empty("through_under");
@@ -1115,7 +1115,7 @@ fn under_a_lead_the_stops_and_the_list_kind_stay_as_they_were() {
     at_gate(&w, id, "merge");
 }
 
-/// 按〔停〕。
+/// 按〔停止〕。
 fn halt(w: &World, id: JobId) -> Result<(), StoreError> {
     send(w, id, GrantWhat::Through, false, None)
 }
@@ -1143,7 +1143,7 @@ fn stopped_note() -> Note {
     }
 }
 
-/// 三種同意都在、合併那格正在跑時按〔停〕：停在那格等你按〔合併〕、叫系統收掉那次執行，三種都收回；按了又接著合。
+/// 三種同意都在、合併那格正在跑時按〔停止〕：停在那格等你按〔合併〕、叫系統收掉那次執行，三種都收回；按了又接著合。
 #[test]
 fn stop_takes_back_every_agreement_to_merge_and_halts_the_running_merge() {
     let mut w = World::empty("through_stop_land");
@@ -1213,7 +1213,7 @@ fn stop_takes_back_every_agreement_to_merge_and_halts_the_running_merge() {
     assert!(w.reader.carried_allowed(id).unwrap());
 }
 
-/// 自己過了合併那關、還在合的時候改完成條件：停下等你按〔合併〕，勾著〔檢查過了就自己合〕也停。你自己按過〔合併〕的照合。
+/// 自己過了合併那關、還在合的時候改完成條件：停下等你按〔合併〕，勾著〔檢查通過後自動合併〕也停。你自己按過〔合併〕的照合。
 #[test]
 fn changing_the_criteria_while_it_merges_by_itself_stops_it() {
     let mut w = World::empty("through_criteria");
@@ -1348,7 +1348,7 @@ fn sending_back_at_the_merge_gate_turns_it_off() {
     let notes = w.reader.history(id).unwrap();
     assert_eq!(notes.iter().filter(|h| h.note == stopped_note()).count(), 1);
 
-    // 先勾過〔檢查過了就自己合〕、AI 這次沒改到程式（PR 還是同一版）：一樣停下。
+    // 先勾過〔檢查通過後自動合併〕、AI 這次沒改到程式（PR 還是同一版）：一樣停下。
     let look = How { look: None, ..FINE };
     let id = begin(&mut w, "勾著", FULL, true, "ci", &look);
     send(&w, id, GrantWhat::Merge, true, None).unwrap();
@@ -1380,7 +1380,7 @@ fn sending_back_at_the_merge_gate_turns_it_off() {
     assert_eq!(given(&w, id, "through"), Some(true));
 }
 
-/// 只勾〔檢查過了就自己合〕、沒開做到好：在合併那關退回、在哪一格〔送回去修〕都把勾拿掉。
+/// 只勾〔檢查通過後自動合併〕、沒開做到好：在合併那關退回、在哪一格〔送回修正〕都把勾拿掉。
 /// AI 一行沒改、檢查又過（PR 還是勾的那一版）也停在合併等他再按一次。
 #[test]
 fn sending_back_takes_the_merge_tick_away_even_when_nothing_changed() {
@@ -1427,7 +1427,7 @@ fn sending_back_takes_the_merge_tick_away_even_when_nothing_changed() {
     assert!(w.reader.approved_heads(id).unwrap().is_empty());
     taken(&w, id);
 
-    // 合併那格、等檢查那格出錯，按〔送回去修〕。
+    // 合併那格、等檢查那格出錯，按〔送回修正〕。
     for (key, stuck) in [("合併那格", "land"), ("等檢查", "ci")] {
         let id = start(&mut w, key, "ci");
         send(&w, id, GrantWhat::Merge, true, None).unwrap();
@@ -1454,7 +1454,7 @@ fn sending_back_takes_the_merge_tick_away_even_when_nothing_changed() {
     assert_eq!(given(&w, id, "merge"), Some(true));
 }
 
-/// 做到好開著、合併那格出錯停下，按〔送回去修〕：會不會自己合看的是重跑之後的樣子，不是按下去當時的。
+/// 做到好開著、合併那格出錯停下，按〔送回修正〕：會不會自己合看的是重跑之後的樣子，不是按下去當時的。
 /// 所以卡上只要開著做到好就提醒「可能自己合」（`web/js/views.js` 的 `sendBackFromMerge`），不能照當時的原因說會停。
 #[test]
 fn sending_back_from_the_merge_step_goes_by_what_the_rerun_finds() {

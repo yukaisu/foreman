@@ -33,11 +33,11 @@ const SELF_BLOCKED = ['quota', 'quota_unknown', 'quota_near', 'busy', 'queued', 
 
 const WAIT_SAY = {
   outside: (w) => ['ext', '等待外部', str(w.what)],
-  notice: (w) => ['bell', '等你通知', str(w.what)],
-  date: (w, tz) => ['cal', '等到某日', Number.isFinite(w.until) ? monthDay(w.until, tz) : null],
-  job: (w) => ['link', '等另一件', w.job ? jobCode(w.job) : null],
+  notice: (w) => ['bell', '等待通知', str(w.what)],
+  date: (w, tz) => ['cal', '指定日期', Number.isFinite(w.until) ? monthDay(w.until, tz) : null],
+  job: (w) => ['link', '前置工作', w.job ? jobCode(w.job) : null],
 };
-const HELD_SAY = { pace: '等每天額度', pace_turn: '排隊中', pace_unknown: '讀不到用量', switch: '等你按開始' };
+const HELD_SAY = { pace: '等待每日額度', pace_turn: '排隊中', pace_unknown: '無法讀取用量', switch: '等待手動開始' };
 
 // 開好之後沒人動過：沒從舊看板搬來，去處也沒換過（會換去處的只有網頁、指令、等待條件到了，換了 place_since 就會晚於 created_at）。
 // 三個欄位缺任一個就當動過，照舊收在等待中。
@@ -78,13 +78,13 @@ export const haltText = (st) => (st.off ? `停了 ${st.halt} 天` : `停了 ${st
 // 這件現在算什麼、卡上寫什麼、要使用者做什麼。由上往下第一個符合的。
 //   kind：need 需要你處理、run 執行中那區、wait 等待中、paused 暫停、done 已結束
 //   left 這件剩下的事裡要使用者決定的（leftOf 給的那一筆），算在這張卡上的件數也叫 left
-//   say 主要的字、val 接在後面的；todo 說明裡「你要做的」；spin 有沒有轉圈；icon 等待那種的圖示
+//   say 主要的字、val 接在後面的；todo 說明裡「待辦事項」；spin 有沒有轉圈；icon 等待那種的圖示
 //   ask 需要你處理的是哪一種（you.kind，或 decide 要不要做、start 按開始、left 剩下的事）；moved、halt 見 pulse
 //   all 是整包的 last_seen_all_at、fresh 是詳細面板開著時照舊算新的那幾件：開好沒人動過的，看過就回等待中
 export function statusOf(job, { tz, stalled = false, left = null, now = null, all = null, fresh = null } = {}) {
   const you = typeof job.you?.kind === 'string' ? job.you.kind : null;
-  const need = (say) => ({ kind: 'need', say: '需要你處理', val: say, todo: headline(job), ask: you });
-  const asks = (ask, val, todo) => ({ kind: 'need', say: '需要你處理', val, todo, ask });
+  const need = (say) => ({ kind: 'need', say: '需要處理', val: say, todo: headline(job), ask: you });
+  const asks = (ask, val, todo) => ({ kind: 'need', say: '需要處理', val, todo, ask });
   const fresh0 = () => untouched(job) && unseen(job, job.created_at, { all, fresh });
   const wait = (icon, say, val, todo = NONE) => ({ kind: 'wait', icon, say, val, todo });
   if (job.state === 'failed' && you === 'unreadable') return need(KIND_LABEL.unreadable);
@@ -92,35 +92,35 @@ export function statusOf(job, { tz, stalled = false, left = null, now = null, al
   // 使用者設的等待：設了的那件去處存成 paused，所以要先看它，不然會寫成暫停。
   const w = job.card?.wait;
   if (w && typeof w === 'object') {
-    if (own(HELD_BY, w.held_by)) return wait('clock', '條件到了', HELD_SAY[w.held_by], w.held_by === 'switch' ? '想現在開始就按〔不再等待〕' : NONE);
+    if (own(HELD_BY, w.held_by)) return wait('clock', '條件已達成', HELD_SAY[w.held_by], w.held_by === 'switch' ? '按〔結束等待〕即可開始' : NONE);
     const [icon, say, val] = own(WAIT_SAY, w.kind)?.(w, tz) ?? ['bell', '等待中', null];
-    return wait(icon, say, val, w.kind === 'outside' || w.kind === 'notice' ? '等到了就按〔不再等待〕' : NONE);
+    return wait(icon, say, val, w.kind === 'outside' || w.kind === 'notice' ? '條件達成後按〔結束等待〕' : NONE);
   }
   if (job.place === 'paused') return { kind: 'paused', icon: 'pause', say: '暫停', val: null, todo: '想繼續就按〔繼續〕' };
-  if (job.place === 'undecided') return fresh0() ? asks('decide', '要不要做', '決定要不要做') : wait('bell', '等你通知', '還沒決定要不要做', '決定要不要做');
-  if (job.place === 'later') return wait('bell', '等你通知', '以後再做', '想做的時候移回本週');
+  if (job.place === 'undecided') return fresh0() ? asks('decide', '要不要做', '決定是否執行') : wait('bell', '等待通知', '尚未決定是否執行', '決定是否執行');
+  if (job.place === 'later') return wait('bell', '等待通知', '已延後', '移回本週即可執行');
   // 停在任何一種關卡（按開始、合併都算）等使用者的，一律算需要你處理。
   if (['needs_you', 'failed'].includes(job.state) && you) return need(own(KIND_LABEL, you) ?? KIND_LABEL.other);
   if (job.state === 'not_started') {
-    if (job.approved_waiting_start !== true && fresh0()) return asks('start', '按開始', '按開始，AI 才會動手');
-    const press = job.approved_waiting_start === true ? '按開始寫程式' : '按開始';
-    return wait('bell', '等你通知', press, `${press}，AI 才會動手`);
+    if (job.approved_waiting_start !== true && fresh0()) return asks('start', '待開始', '按〔開始〕後 AI 才會執行');
+    const [val, press] = job.approved_waiting_start === true ? ['待開始實作', '開始實作'] : ['待開始', '開始'];
+    return wait('bell', '等待通知', val, `按〔${press}〕後 AI 才會執行`);
   }
   if (job.state === 'snoozed') {
     const until = job.snooze?.until;
-    return Number.isFinite(until) ? wait('cal', '等到某日', monthDay(until, tz), headline(job)) : wait('bell', '等你通知', '有新動靜', headline(job));
+    return Number.isFinite(until) ? wait('cal', '指定日期', monthDay(until, tz), headline(job)) : wait('bell', '等待通知', '有新進展', headline(job));
   }
   if (job.state === 'waiting') {
     const w = job.waits_for;
     const jobs = objects(w?.jobs);
-    if (jobs.length) return wait('link', '等另一件', jobs.length > 1 ? `${jobCode(jobs[0])} 等 ${jobs.length} 件` : jobCode(jobs[0]));
-    if (Number.isFinite(w?.until)) return wait('cal', '等到某日', monthDay(w.until, tz));
+    if (jobs.length) return wait('link', '前置工作', jobs.length > 1 ? `${jobCode(jobs[0])} 等 ${jobs.length} 件` : jobCode(jobs[0]));
+    if (Number.isFinite(w?.until)) return wait('cal', '指定日期', monthDay(w.until, tz));
     if (w?.leftovers > 0 && left) {
-      return { kind: 'need', say: '需要你處理', val: `剩 ${left.n} 件事要你決定`, todo: left.n === 1 ? `決定：${left.what}` : `決定剩下的 ${left.n} 件事`, left: left.n, ask: 'left' };
+      return { kind: 'need', say: '需要處理', val: `${left.n} 項遺留事項待決定`, todo: left.n === 1 ? `決定：${left.what}` : `決定 ${left.n} 項遺留事項`, left: left.n, ask: 'left' };
     }
-    if (w?.leftovers > 0) return wait('bell', '等你通知', `剩 ${w.leftovers} 件事沒處理`, `處理剩下的 ${w.leftovers} 件事`);
-    if (w?.leftovers === -1) return wait('bell', '等你通知', '看過剩下的事', '看過剩下的事再核准');
-    return { kind: 'run', say: '馬上接著走', val: null, todo: NONE };
+    if (w?.leftovers > 0) return wait('bell', '等待通知', `${w.leftovers} 項遺留事項待處理`, `處理 ${w.leftovers} 項遺留事項`);
+    if (w?.leftovers === -1) return wait('bell', '等待通知', '檢視遺留事項', '檢視遺留事項後核准');
+    return { kind: 'run', say: '即將繼續', val: null, todo: NONE };
   }
   // 指揮線多半在等底下的做完，後端照樣給 working；AI 真的起來看的那幾分鐘才寫執行中。
   // 不知道 AI 在不在（null）的照舊寫執行中：等底下做完時後端一定給 false（store/read.rs 的 ai_now）。
@@ -133,11 +133,11 @@ export function statusOf(job, { tz, stalled = false, left = null, now = null, al
     if (Number.isFinite(p.halt)) return { ...st, spin: undefined, halt: p.halt };
     return p.moved && st.spin ? { ...st, moved: p.moved } : st;
   };
-  if (job.state === 'ai_gone') return beat({ kind: 'run', off: true, say: 'AI 沒在跑', val: null, todo: stalled ? '等控制程式恢復' : '按重新開始' });
+  if (job.state === 'ai_gone') return beat({ kind: 'run', off: true, say: 'AI 已停止', val: null, todo: stalled ? '等待系統恢復' : '按〔重新開始〕' });
   if (job.ai?.blocked) {
     const why = job.ai.blocked.why;
     const say = blockedLabel(why);
-    const todo = FIX_BLOCKED.includes(why) ? `要你處理：${say}` : SELF_BLOCKED.includes(why) ? NONE : '看下面的原因';
+    const todo = FIX_BLOCKED.includes(why) ? `需要處理：${say}` : SELF_BLOCKED.includes(why) ? NONE : '請見下方原因';
     return beat({ kind: 'run', off: true, say, val: str(withCodes(job.ai.blocked.raw)), todo });
   }
   return beat({ kind: 'run', spin: true, say: 'AI 執行中', val: null, todo: NONE });
@@ -177,7 +177,7 @@ export function leftOf(wrap) {
     if (!noCard(x)) continue;
     const { item } = x;
     const id = item.from?.id;
-    out.set(id, { n: (out.get(id)?.n ?? 0) + 1, what: out.get(id)?.what ?? str(item.what) ?? '剩下的事' });
+    out.set(id, { n: (out.get(id)?.n ?? 0) + 1, what: out.get(id)?.what ?? str(item.what) ?? '遺留事項' });
   }
   return out;
 }
@@ -191,9 +191,9 @@ function trackOf(job) {
 // 〔做到好〕：on 開著、stopped 按過但停下來等使用者、null 沒按過。有沒有開跟右側說明用同一個判斷（throughSince）。
 const throughOf = (job, tz) => (throughSince(job, tz) ? (job.through.stopped ? 'stopped' : 'on') : null);
 
-// 等你多久：「已等 3 天」，level 2 是三天以上、3 是七天以上（顏色一級比一級重）。
+// 等待使用者多久：「已等待 3 天」，level 2 是三天以上、3 是七天以上（顏色一級比一級重）。
 function ageOf(since, now) {
-  const text = waited(since, now)?.replace('等了', '已等');
+  const text = waited(since, now);
   if (!text) return null;
   const days = Math.floor((now - since) / DAY);
   return { text, level: days >= 7 ? 3 : days >= 3 ? 2 : 1 };
@@ -223,7 +223,7 @@ export function modelOf(snapshot, { now, tz, left = new Map(), fresh = null }) {
   const leads = new Map(all.filter(({ job, st }) => job.kind === 'umbrella' && st.kind !== 'done').map(({ job, st, turn }) => {
     const since = shownSince(job, st);
     return [job.id, {
-      id: job.id, code: jobCode(job), kind: st.kind, turn, ask: st.ask ?? null, name: nameOf(job), title: str(job.title) ?? '', project: str(job.project) ?? '沒寫專案', stream: str(job.stream) ?? null, st,
+      id: job.id, code: jobCode(job), kind: st.kind, turn, ask: st.ask ?? null, name: nameOf(job), title: str(job.title) ?? '', project: str(job.project) ?? '未指定專案', stream: str(job.stream) ?? null, st,
       age: since === null ? null : ageOf(since, now), kids: kidsOf(job),
     }];
   }));
@@ -254,7 +254,7 @@ export function modelOf(snapshot, { now, tz, left = new Map(), fresh = null }) {
       id: job.id, code: jobCode(job), kind: st.kind, turn, ask: st.ask ?? null, say: st.say, val: st.val, spin: st.spin === true, off: st.off === true, icon: st.icon ?? null,
       moved: st.moved ?? null, halt: st.halt ?? null, left: st.left ?? 0, since, age: since === null ? null : ageOf(since, now),
       name: nameOf(job), type: str(job.card?.type), step: track ? track.names[track.at] : null, through: throughOf(job, tz), column: columnOf(job),
-      lead, leadName: lead === null ? null : leads.get(lead).name, project: str(job.project) ?? '沒寫專案', title: str(job.title) ?? '',
+      lead, leadName: lead === null ? null : leads.get(lead).name, project: str(job.project) ?? '未指定專案', title: str(job.title) ?? '',
       priority: job.card?.priority === true,
     });
   }
@@ -273,13 +273,13 @@ export function modelOf(snapshot, { now, tz, left = new Map(), fresh = null }) {
 //   how：done 做完、dropped 放棄、merged 併進別件；say 是搜尋清單右邊那句（「12/30 做完」「併進「甲」」）。
 function endedOf(job, tz, leadName = null) {
   const at = job.place === 'this_week' ? job.changed_at : job.place_since;
-  const into = job.merged_into && typeof job.merged_into === 'object' ? `併進「${str(job.merged_into.title) ?? jobCode(job.merged_into)}」` : null;
+  const into = job.merged_into && typeof job.merged_into === 'object' ? `併入「${str(job.merged_into.title) ?? jobCode(job.merged_into)}」` : null;
   const why = str(job.dropped_reason);
   const how = into ? 'merged' : job.place === 'dropped' ? 'dropped' : 'done';
   const day = Number.isFinite(at) ? monthDay(at, tz) : '';
   return {
-    id: job.id, code: jobCode(job), name: nameOf(job), title: str(job.title) ?? '', leadName, how, say: how === 'merged' ? into : `${day} ${how === 'dropped' ? '放棄' : '做完'}`.trim(),
-    at: Number.isFinite(at) ? at : null, day, out: str(job.delivered) ?? into ?? (why ? `放棄：${why}` : '沒有寫結論'),
+    id: job.id, code: jobCode(job), name: nameOf(job), title: str(job.title) ?? '', leadName, how, say: how === 'merged' ? into : `${day} ${how === 'dropped' ? '放棄' : '已完成'}`.trim(),
+    at: Number.isFinite(at) ? at : null, day, out: str(job.delivered) ?? into ?? (why ? `放棄：${why}` : '未填寫結論'),
   };
 }
 
@@ -368,9 +368,9 @@ export function detailOf(job, { now, tz, stalled = false, left = null, all = nul
   ] : [
     ['origin', '起因', str(c.origin)],
     ['progress', '目前進度', str(c.progress) ?? str(job.ai?.doing)],
-    ['stuck', '卡在哪裡', str(c.stuck) ?? stuck()],
-    ['todo', '你要做的', (st.kind === 'need' ? str(c.todo) : null) ?? st.todo],
-    ['after', st.kind === 'need' ? '完成之後' : '接下來', str(c.after)],
+    ['stuck', '阻礙', str(c.stuck) ?? stuck()],
+    ['todo', '待辦事項', (st.kind === 'need' ? str(c.todo) : null) ?? st.todo],
+    ['after', '後續步驟', str(c.after)],
   ];
   return {
     id: job.id, code: jobCode(job), name: nameOf(job), change: str(c.change) ?? str(job.intended), project: str(job.project), type: str(c.type), column: columnOf(job), track: trackOf(job),

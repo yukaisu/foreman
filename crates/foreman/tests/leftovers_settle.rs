@@ -220,7 +220,7 @@ fn each_way_of_settling_and_the_last_one_ends_the_job() {
         "settle 1 --done 換好了 --said 換吧",
         "記好了：1「示意圖」做完了。工作 1 還有 2 件沒處理",
     );
-    t.no("settle 1 --drop 不換", 1, "已經處理過了");
+    t.no("settle 1 --drop 不換", 1, "遺留事項已處理");
     t.ok(
         "settle 2 --drop 沒人看",
         "記好了：2「提示」不用做。工作 1 還有 1 件沒處理",
@@ -278,7 +278,7 @@ fn a_job_that_was_given_up_can_be_settled_again() {
     let job = t.wrapped(&[("提示", "ai"), ("示意圖", "you")]);
     let first = t.with(|h| t.open(h, WRAP, "改提示"));
     t.run(&format!("settle 1 --job {first}"));
-    t.no("settle 1 --drop 不用改", 1, "已經處理過了");
+    t.no("settle 1 --drop 不用改", 1, "遺留事項已處理");
     let conn = rusqlite::Connection::open(&t.db).unwrap();
     conn.execute(
         "UPDATE leftovers SET go = 0, note = '要你選' WHERE id = 1",
@@ -301,7 +301,7 @@ fn a_job_that_was_given_up_can_be_settled_again() {
 fn take_back_puts_it_on_the_list_again() {
     let t = T::new("back");
     let job = t.wrapped(&[("錯字", "drop"), ("提示", "ai"), ("示意圖", "you")]);
-    t.no("take-back 2 --why 劃錯了", 1, "還沒處理");
+    t.no("take-back 2 --why 劃錯了", 1, "尚未處理，仍在清單中");
     t.ok(
         "take-back 1 --why 還沒改",
         "拿回來了：1「錯字」，工作 1 現在還有 3 件沒處理",
@@ -320,7 +320,7 @@ fn take_back_puts_it_on_the_list_again() {
     t.no(
         "take-back 2 --why 沒包含",
         1,
-        "已經變成工作 2，那件沒有放棄",
+        "已成為工作 2，該工作並未放棄",
     );
     t.give_up(other);
     t.ok(
@@ -379,7 +379,7 @@ fn an_item_from_a_replaced_list_stays_put() {
         give(h, job, seen.job.last_run, &[("新的", "you")]);
         job
     });
-    t.no("take-back 1 --why 還要", 1, "換掉的舊清單");
+    t.no("take-back 1 --why 還要", 1, "已替換的舊清單");
     t.shows(job, &["2 要你決定：新的"]);
 }
 

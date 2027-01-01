@@ -608,7 +608,7 @@ fn what_is_not_wired_yet_stays_out() {
     let e = World::empty("web-data-no-reports");
     assert_eq!(home(&e)["reports"], serde_json::json!([]));
     // 每件的按鈕由按鈕處理表算（逐顆按的在 tests/web_press_table.rs）；這裡只守格式說明規定一定要畫的：
-    // 做不下去的有〔放棄〕或〔跳過〕；讀不出來的沒有〔看摘要〕〔⋯〕。
+    // 做不下去的有〔放棄〕或〔跳過〕；讀不出來的沒有〔檢視摘要〕〔⋯〕。
     for j in h["jobs"].as_array().unwrap() {
         let buttons = j["buttons"].as_object().unwrap();
         let kind = j["you"]["kind"].as_str().unwrap_or("-");
@@ -625,7 +625,7 @@ fn what_is_not_wired_yet_stays_out() {
             || j["waits_for"]["leftovers"].is_number()
             || kind == "merge" && j["pr"]["state"] == "merged";
         assert!(!never || !has("B23"), "工作 {}", j["id"]);
-        // 〔看摘要〕〔⋯〕只在畫面上動，讀得出來的都有、讀不出來的都沒有（〔⋯〕裡的〔對話〕要開面板）。
+        // 〔檢視摘要〕〔⋯〕只在畫面上動，讀得出來的都有、讀不出來的都沒有（〔⋯〕裡的〔對話〕要開面板）。
         for b in ["B10", "B36"] {
             assert_eq!(
                 buttons.contains_key(b),
@@ -1013,7 +1013,7 @@ fn a_lead_counts_what_was_added_under_it() {
     assert_eq!(job(&all, one)["code"], "C2");
     let parent = json!({"id": lead, "code": "C1", "title": "統籌"});
     assert_eq!(job(&all, one)["parent"], parent);
-    // 畫面照 `kind` 決定列不列〔子線計畫審過就直接做〕。
+    // 畫面照 `kind` 決定列不列〔子工作計畫審查通過後直接執行〕。
     assert_eq!(
         (&job(&all, lead)["kind"], &job(&all, one)["kind"]),
         (&json!("umbrella"), &json!("work"))
@@ -1301,7 +1301,7 @@ fn trouble_is_a_reminder_and_stalled_since_is_left_out_until_it_stalls() {
     assert_eq!(news.try_iter().count(), 1, "變了才通知");
     assert_eq!(
         shown()["health"],
-        json!([{"raw": "控制程式有一件事一直做不成：流水帳讀不了", "since": ago(5)}])
+        json!([{"raw": "系統有一項作業持續失敗：流水帳讀不了", "since": ago(5)}])
     );
     gate.set_trouble(None);
     assert_eq!(shown()["health"], json!([]));
@@ -1412,7 +1412,7 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     let all = home(&w);
     assert_eq!(job(&all, w.ids["merge"])["through"], Value::Null, "沒開");
 
-    // 已經過了合併那關、停在合併那格只缺你按〔合併〕的，一樣寫得出原因；做完的不再列〔停〕。
+    // 已經過了合併那關、停在合併那格只缺你按〔合併〕的，一樣寫得出原因；做完的不再列〔停止〕。
     let turn_on = |id: JobId| {
         let sql = "INSERT INTO grants (job_id, what, given, head, actor, at) VALUES (?1, 'through', 1, NULL, 'web', ?2)";
         w.exec(sql, [id, ago(300)]);
@@ -1433,7 +1433,7 @@ fn every_through_stop_with_your_words_reaches_the_page() {
     assert!(done["buttons"].get("B83").is_none(), "{done}");
 }
 
-/// 背景程式重試中的那一格（`runs.retry`）寫成 `ai.retry`：合併那格照你是按〔合併〕還是勾〔檢查過了就自己合〕給
+/// 背景程式重試中的那一格（`runs.retry`）寫成 `ai.retry`：合併那格照你是按〔合併〕還是勾〔檢查通過後自動合併〕給
 /// `after_you`（先在舊的一版按〔合併〕、之後勾了現在這一版的，算勾的），推分支那格是 null；存的原文讀不懂只空這格、頁頂寫一則。
 #[test]
 fn retry_note_shows_with_who_asked_for_it() {

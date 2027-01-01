@@ -60,9 +60,9 @@ pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
                 dedupe::wait(rx).await;
             }
             Enter::Wait(rx) => {
-                let reply = dedupe::wait(rx).await.unwrap_or_else(|| {
-                    reply::server("同一次送出的上一筆做到一半當掉了，重新整理再按")
-                });
+                let reply = dedupe::wait(rx)
+                    .await
+                    .unwrap_or_else(|| reply::server("前一次送出執行中斷，請重新整理後再試"));
                 break (reply, true);
             }
             Enter::Go(ticket) => {
@@ -79,7 +79,7 @@ pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
                     reply
                 })
                 .await
-                .unwrap_or_else(|e| reply::server(format!("做到一半當掉了：{e}")));
+                .unwrap_or_else(|e| reply::server(format!("執行中斷：{e}")));
                 break (reply, false);
             }
         }
@@ -207,7 +207,7 @@ fn press(
         }
         ("B78", "job_seen") => {
             let Some(job) = all["job"].as_i64() else {
-                return Err(reply::refused("failed", "送出的內容沒寫是哪件工作"));
+                return Err(reply::refused("failed", "送出內容缺少工作編號"));
             };
             let version = h
                 .mark(MarkAct::Seen { job, now })
@@ -229,13 +229,13 @@ fn press(
         None if table::ROWS.iter().any(|r| r.button == button) => {
             return Err(reply::refused("failed", &format!("{button} 送了 {action}")));
         }
-        None => return Err(reply::refused("failed", "這顆按鈕還沒接上")),
+        None => return Err(reply::refused("failed", "此按鈕尚未支援")),
     };
     let Some(job) = all["job"].as_i64() else {
-        return Err(reply::refused("failed", "送出的內容沒寫是哪件工作"));
+        return Err(reply::refused("failed", "送出內容缺少工作編號"));
     };
     let Some(version) = all["version"].as_i64() else {
-        return Err(reply::refused("failed", "送出的內容沒帶版本號"));
+        return Err(reply::refused("failed", "送出內容缺少版本號"));
     };
     let reader = Reader::open(db).map_err(reply::server)?;
     let Some((read, side)) = data::for_press(&reader, job, now).map_err(|e| reply::server(&e))?
@@ -285,7 +285,7 @@ fn press(
             })
             .map(ver),
         Go::Reject { run, field } => {
-            let note = words(input, field, "先寫一句再送")?;
+            let note = words(input, field, "請輸入內容")?;
             let event = Event::Reject {
                 run,
                 note: note.as_str().to_string(),
@@ -302,7 +302,7 @@ fn press(
             .apply(act(job, Event::SkipAfterMerge { run }, actor, check))
             .map(ver),
         Go::SendBack { run } => {
-            let note = words(input, "text", "先寫一句要 AI 修什麼再送")?;
+            let note = words(input, "text", "請輸入修正說明")?;
             let event = Event::SendBack {
                 run,
                 note: note.as_str().to_string(),
@@ -327,7 +327,7 @@ fn press(
             grasp: with,
             settle,
         } => {
-            let reason = words(input, "reason", "先寫一句原因再送")?;
+            let reason = words(input, "reason", "請輸入原因")?;
             let grasp = if with { Some(grasp(input)?) } else { None };
             let mv = Move::Drop {
                 reason: reason.clone(),
@@ -340,7 +340,7 @@ fn press(
         }
         Go::Hold => {
             let Some(into) = input["into"].as_i64() else {
-                return Err(reply::refused("failed", "沒選要併進哪一件"));
+                return Err(reply::refused("failed", "請選擇要併入的工作"));
             };
             grasp(input)?;
             h.held(HeldWrite::Hold {
@@ -356,10 +356,10 @@ fn press(
         }
         Go::Choose { question } => {
             let Some(key) = input["key"].as_str() else {
-                return Err(reply::refused("failed", "送出的內容沒寫選哪一個"));
+                return Err(reply::refused("failed", "送出內容缺少所選項目"));
             };
             if !option_keys(&seen, question).iter().any(|k| k == key) {
-                return Err(reply::refused("failed", "選的不在這題的選項裡"));
+                return Err(reply::refused("failed", "選項無效"));
             }
             h.held(HeldWrite::Hold {
                 job,
@@ -374,7 +374,7 @@ fn press(
         }
         Go::Rediscuss { question } => {
             let Some(on) = input["on"].as_bool() else {
-                return Err(reply::refused("failed", "送出的內容沒寫要開還是關"));
+                return Err(reply::refused("failed", "送出內容缺少開啟或關閉"));
             };
             h.question(QuestionWrite::Rediscuss { job, question, on })
                 .map(|d| match d {
@@ -385,11 +385,11 @@ fn press(
         }
         Go::UndoHeld => {
             let Some(id) = input["held"].as_i64() else {
-                return Err(reply::refused("failed", "送出的內容沒寫要復原哪一筆"));
+                return Err(reply::refused("failed", "送出內容缺少要復原的項目"));
             };
-            // 要是這件、〔選項〕那種、還沒到時的那筆；別件的、〔併進〕的（B66 管）、已經送出的都不收。
+            // 要是這件、〔選項〕那種、還沒到時的那筆；別件的、〔併入〕的（B66 管）、已經送出的都不收。
             let Some(row) = seen.question_held().find(|r| r.id == id && r.due_at > now) else {
-                return Err(reply::refused("not_now", "這個選擇已經送出或收回了"));
+                return Err(reply::refused("not_now", "此選擇已送出或已復原"));
             };
             h.held(HeldWrite::Undo {
                 job,
@@ -409,7 +409,7 @@ fn press(
             .map(kept),
         Go::Look => {
             let Some(on) = input["on"].as_bool() else {
-                return Err(reply::refused("failed", "送出的內容沒寫要勾還是取消勾"));
+                return Err(reply::refused("failed", "送出內容缺少勾選或取消"));
             };
             let (why, editor) = (None, false);
             h.look(LookAct {
@@ -423,7 +423,7 @@ fn press(
         }
         Go::Grant(what) => {
             let Some(on) = input["on"].as_bool() else {
-                return Err(reply::refused("failed", "送出的內容沒寫要勾還是取消勾"));
+                return Err(reply::refused("failed", "送出內容缺少勾選或取消"));
             };
             // merge 那格勾的就是畫面上看到的那一版（比對值裡的 `head`，寫入那筆再比一次是不是 PR 現在那一版）。
             let head = match (&check, on) {
@@ -441,16 +441,16 @@ fn press(
             .map(ver)
         }
         Go::EditCriteria => {
-            let why = words(input, "reason", "先寫一句為什麼要改再送")?;
+            let why = words(input, "reason", "請輸入修改原因")?;
             let Some(items) = input["items"].as_array() else {
-                return Err(reply::refused("failed", "送出的內容沒有新的完成條件"));
+                return Err(reply::refused("failed", "送出內容缺少新的完成條件"));
             };
             let items: Option<Vec<String>> = items
                 .iter()
                 .map(|v| v.as_str().map(str::to_string))
                 .collect();
             let Some(items) = items else {
-                return Err(reply::refused("failed", "完成條件每一條要是一段字"));
+                return Err(reply::refused("failed", "每項完成條件須為文字"));
             };
             let event = Event::SetCriteria {
                 items,
@@ -475,7 +475,7 @@ fn press(
                 .map(|v| v.unwrap_or(current))
         }
         Go::Chat { retry } => {
-            let text = words(input, "text", "先打一句再送")?;
+            let text = words(input, "text", "請輸入內容")?;
             let text = text.as_str().to_string();
             match retry {
                 // AI 格子失敗停下：存那句與重試同一筆交易，重做那一格的題目就帶著它。
@@ -491,7 +491,7 @@ fn press(
             }
         }
         Go::Reply { run } => {
-            let text = words(input, "text", "先打一句再送")?;
+            let text = words(input, "text", "請輸入內容")?;
             // AI 該去哪裡讀他說的，寫在兩份提示詞裡。
             let event = Event::Reject {
                 run,
@@ -576,28 +576,31 @@ fn back(
     Ok((reply::ok(one.unwrap_or(Value::Null)), Some(version)))
 }
 
-/// 〔晚點提醒〕送來的 `{until, on_news}`：選時間的回 `Some(到幾點)`，「有新動靜再說」回 `None`。
+/// 〔稍後提醒〕送來的 `{until, on_news}`：選時間的回 `Some(到幾點)`，「有新動靜再說」回 `None`。
 /// 兩個都給、都沒給、時間不晚於現在，回做不了；AI 停著等你的不收「有新動靜再說」（它不會自己有動靜，
 /// 選了就永遠不回來），寫入那筆再驗一次（`store/apply.rs` 的 `may_snooze`）。
 fn snooze_until(input: &Value, seen: &table::Seen, now: Millis) -> Result<Option<Millis>, Value> {
     match (input["until"].as_i64(), input["on_news"].as_bool()) {
         (Some(until), Some(false) | None) if until > now => Ok(Some(until)),
-        (Some(_), Some(false) | None) => Err(reply::refused("failed", "提醒的時間要晚於現在")),
+        (Some(_), Some(false) | None) => Err(reply::refused("failed", "提醒時間須晚於目前時間")),
         (None, Some(true)) if seen.you.is_some_and(|y| y.need.blocks_ai()) => Err(reply::refused(
             "not_now",
-            "AI 停著等你，不會自己有動靜：選一個時間",
+            "AI 正在等待處理，不會自行產生進展：請選擇時間",
         )),
         (None, Some(true)) => Ok(None),
-        _ => Err(reply::refused("failed", "選一個時間，或選「有新動靜再說」")),
+        _ => Err(reply::refused(
+            "failed",
+            "請選擇時間，或選「有新進展時提醒」",
+        )),
     }
 }
 
 fn refuse(why: Why) -> Value {
     match why {
-        Why::NotWired => reply::refused("failed", "這顆按鈕還沒接上"),
-        Why::NotNow => reply::refused("not_now", "這件現在的狀態不收這個動作"),
-        Why::Finished => reply::refused("finished", "這件已經做完或放棄"),
-        Why::ChecksRunning => reply::refused("checks_running", "檢查還沒跑完"),
+        Why::NotWired => reply::refused("failed", "此按鈕尚未支援"),
+        Why::NotNow => reply::refused("not_now", "此工作目前無法執行這項操作"),
+        Why::Finished => reply::refused("finished", "此工作已完成或已放棄"),
+        Why::ChecksRunning => reply::refused("checks_running", "檢查尚未完成"),
     }
 }
 
@@ -659,7 +662,7 @@ fn checked(row: &Row, seen: &table::Seen, sent: &Value) -> Option<Option<Check>>
             },
             approve: head,
         }),
-        // 〔檢查過了就自己合〕：比同兩欄，但不記成按了合併。
+        // 〔檢查通過後自動合併〕：比同兩欄，但不記成按了合併。
         CheckOf::PrAgree => Some(Check::Pr {
             number: sent.get("pr")?.as_i64()?,
             head: Some(sent.get("head")?.as_str()?.to_string()),
@@ -703,7 +706,7 @@ fn grasp(input: &Value) -> Result<Grasp, Value> {
     let (know, depth) = (input["know"].as_str(), input["depth"].as_str());
     know.zip(depth)
         .and_then(|(k, d)| Grasp::new(k, d))
-        .ok_or_else(|| reply::refused("failed", "懂多少、要懂到多深沒選，或不是清單裡的字"))
+        .ok_or_else(|| reply::refused("failed", "請選擇熟悉程度與希望了解程度"))
 }
 
 /// 補的資料照表宣告的型別轉；轉不了回做不了（數字格只收整數）。
@@ -720,9 +723,9 @@ fn fact_value(v: &Value, ty: FactType) -> Result<Fact, Value> {
         let want = match ty {
             FactType::Bool => "是或否",
             FactType::Int => "整數",
-            FactType::String => "一個字或一句",
+            FactType::String => "文字",
         };
-        reply::refused("failed", &format!("補的資料不對：這一項只收{want}"))
+        reply::refused("failed", &format!("補充資料格式錯誤：此項僅接受{want}"))
     })
 }
 
@@ -734,11 +737,11 @@ fn wait_on(input: &Value) -> Result<WaitOn, Value> {
         Some("outside") => Ok(WaitOn::Outside(what())),
         Some("notice") => Ok(WaitOn::Notice(what())),
         Some("date") => {
-            (input["until"].as_i64().map(WaitOn::Date)).ok_or_else(|| missing("沒選要等到哪天"))
+            (input["until"].as_i64().map(WaitOn::Date)).ok_or_else(|| missing("請選擇等待日期"))
         }
         Some("job") => {
-            (input["job"].as_i64().map(WaitOn::Job)).ok_or_else(|| missing("沒選要等哪一件"))
+            (input["job"].as_i64().map(WaitOn::Job)).ok_or_else(|| missing("請選擇前置工作"))
         }
-        _ => Err(missing("送出的內容沒寫是哪一種等待")),
+        _ => Err(missing("送出內容缺少等待類型")),
     }
 }

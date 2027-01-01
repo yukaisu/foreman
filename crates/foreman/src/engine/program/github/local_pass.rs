@@ -73,7 +73,7 @@ impl Gap {
                 format!("用 foreman project set 的 --checks 登記檢查腳本，再{AGAIN}。")
             }
             // 這一格不重跑、之前也沒有整套跑過：按重試一定再停一次。
-            More::Unregistered { reruns: false } => "用 foreman project set 的 --checks 登記檢查腳本，再按〔送回去修〕，會從寫程式那步重走、重跑檢查。".to_string(),
+            More::Unregistered { reruns: false } => "用 foreman project set 的 --checks 登記檢查腳本，再按〔送回修正〕，會從寫程式那步重走、重跑檢查。".to_string(),
             More::Passed => format!(
                 "處理好再{AGAIN}；看過改動、確定要合，也可以自己在 GitHub 上合併，再{AGAIN}。"
             ),
@@ -81,7 +81,7 @@ impl Gap {
                 "到 PR 頁看是哪一條規則；要有人審過的，請人在 PR 上按 Approve，再{AGAIN}。你有略過這道規則的權限的話，也可以自己在 GitHub 上合併，再{AGAIN}。"
             ),
             More::NoResult => format!(
-                "要 AI 改的：按〔送回去修〕，寫上哪裡沒過。不用改的：看過改動，自己在 GitHub 上合併，再回這裡{AGAIN}。"
+                "要 AI 改的：按〔送回修正〕，寫上哪裡沒過。不用改的：看過改動，自己在 GitHub 上合併，再回這裡{AGAIN}。"
             ),
             More::NotChecked => format!("到 PR 頁看是什麼擋著；要有人審過的，請人在 PR 上按 Approve，處理好再{AGAIN}。"),
         };

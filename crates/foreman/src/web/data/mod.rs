@@ -108,7 +108,7 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             health.push(json!({"raw": raw, "since": since}));
         }
         if let Some((raw, since)) = gate.trouble() {
-            let raw = format!("控制程式有一件事一直做不成：{raw}");
+            let raw = format!("系統有一項作業持續失敗：{raw}");
             health.push(json!({"raw": raw, "since": since}));
         }
         if let Some((raw, since)) = backup.filter(|(raw, _)| !raw.is_empty()) {
@@ -204,7 +204,7 @@ pub fn stale_rate(total: i64, stale: i64) -> Option<String> {
     }
     let pct = (stale * 100 + total / 2) / total;
     Some(format!(
-        "最近 {STALE_DAYS} 天網頁按鈕按了 {total} 次，{stale} 次（{pct}%）回畫面過期，超過 5%，要回頭看版本號的比法"
+        "最近 {STALE_DAYS} 天的 {total} 次網頁操作中，{stale} 次（{pct}%）因畫面過期而失敗，超過 5%，需檢查版本比對方式"
     ))
 }
 
@@ -338,7 +338,7 @@ pub fn panel_gated(
     Ok((all, paused))
 }
 
-const NOT_WIRED: &str = "這一關還沒接上";
+const NOT_WIRED: &str = "此階段尚未支援";
 
 /// 每日整理的一天：檔在交易外面讀，交易裡只查哪幾則開成了工作。
 fn digest_panel(reader: &Reader, gate: &Gate, date: &str) -> Result<Value, Miss> {

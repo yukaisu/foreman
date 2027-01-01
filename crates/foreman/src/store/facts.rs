@@ -75,7 +75,7 @@ pub struct MergeFacts {
 /// 專案指定要使用者本人按〔合併〕的檔。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct OnlyYouShown {
-    /// 這個專案現在有沒有登記清單：勾〔檢查過了就自己合〕的說明照它寫。
+    /// 這個專案現在有沒有登記清單：勾〔檢查通過後自動合併〕的說明照它寫。
     pub listed: bool,
     /// PR 現在那一版改到的，最多 `only_you::SHOWN` 個；沒改到、還沒算過是空的。
     pub files: Vec<String>,
@@ -103,7 +103,7 @@ pub struct Reviewed {
 /// 誰退回寫程式那格的。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReturnedBy {
-    /// 你在關卡退回、或按〔送回去修〕。
+    /// 你在關卡退回、或按〔送回修正〕。
     You,
     /// 停下之後你按〔重試〕或在〔對話〕送一句，從寫程式那格重來（歷史裡是同一種）。
     Retry,

@@ -7,6 +7,7 @@
 //   新增工作：沒填、填好、沒成功各截一張，填到一半關掉再開、送出成功打開那件；說明裡的〔開指揮線〕
 //   看得到原因：送出途中關掉表、到編輯器處理、答題時暫停、按住時結果回來、另開的說明、改條件時的主要那顆、自動開始擋著哪幾件，寬 390 與 1200 各走一遍；截圖 work-why-*.png
 //   小事清單：四種寬度各打開量一次，點編號、收起來、資料變了跟著更新、空的、後端沒給；有事要決定的來源那張卡；寬 390 的標題與搜尋；截圖 work-small-*.png
+//   用字：看板、核准計畫、合併、〔暫不處理〕選單、新增工作、連線中斷六個畫面，寬 390 與 1280 各量橫向捲動與字超出框；截圖 work-words-*.png
 //   選字：注音選到一半收到新資料，兩個首頁的打字格都不被換掉（瀏覽器的模擬事件，不是真的輸入法）
 //   新的與看過的：連按〔下一件〕走過每一件新的、開著不跳走、關掉才變；看過還沒回篩得出來；停了幾天，寬 390 與 1200；截圖 work-turns-*.png
 //   搜尋清單：寬 390、845、1920 開著時量字級、對比、切字，不碰標題、搜尋框、〔新增工作〕、不超出畫面；截圖 work-find-*.png
@@ -191,7 +192,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
         // 〔做到好〕的標示：每張卡寫的字與圖示，跟假資料原文對。
         const marks = await page.$$eval('#main [data-id]', (els) => els.filter((e) => e.textContent.includes('做到好') || e.querySelector('.through, [href$="#i-w-through"]'))
           .map((e) => `${e.dataset.id} ${e.querySelector('.through')?.textContent} ${e.querySelector('.through use')?.getAttribute('href').split('#')[1]}`));
-        const due = want.open.filter((j) => j.through).map((j) => `${j.id} ${j.through.stopped ? '做到好，停下來了 i-w-pause' : '做到好 i-w-through'}`);
+        const due = want.open.filter((j) => j.through).map((j) => `${j.id} ${j.through.stopped ? '做到好已停止 i-w-pause' : '做到好 i-w-through'}`);
         if (marks.sort().join() !== due.sort().join()) r.bad.push(`${at}：〔做到好〕的標示該是「${due}」，現在「${marks}」`);
         if (l === '1' && width === 1920) {
           const trays = await page.$$eval('.tray', (els) => els.map((e) => { const b = e.getBoundingClientRect(); return { bottom: b.bottom, height: b.height }; }));
@@ -455,7 +456,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
 
     // 搜尋後去原本的首頁再按上一頁：搜尋框的字跟清單要一致。
     await page.fill('#search', `#${merge.id}`);
-    ok((await page.getAttribute('#old-home', 'href')) === './index.html?f=normal' && (await page.getAttribute('#old-home', 'target')) === null, '頁尾該連回原本的首頁、不另開分頁');
+    ok((await page.getAttribute('#old-home', 'href')) === './index.html?f=normal' && (await page.getAttribute('#old-home', 'target')) === null, '頁尾該連回舊版首頁、不另開分頁');
     await page.click('#old-home');
     await page.waitForSelector('#board');
     await page.goBack();
@@ -588,7 +589,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     p.consoleErrors.length = 0;
     box.down = true;
     await changed(page, box);
-    ok((await text('#sys'))?.includes('連不上') && (await shown()) === want.open.length, '連不上時卡片該還在、頁尾寫連不上');
+    ok((await text('#sys'))?.includes('連線中斷') && (await shown()) === want.open.length, '連不上時卡片該還在、頁尾寫連不上');
     p.consoleErrors.length = 0; // 故意斷線，瀏覽器自己會印一行
     await finish(p, r);
 
@@ -596,7 +597,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const cold = { down: true };
     const q = await openWork(b, 845, 'normal', { expectNet: true, before: serve(cold) });
     await ready(q.page);
-    ok((await q.page.locator('#main').innerText()).includes('拿不到資料') && (await q.page.locator('.tray').count()) === 0, '第一次就拿不到資料該寫原因、不畫空的四欄');
+    ok((await q.page.locator('#main').innerText()).includes('無法取得資料') && (await q.page.locator('.tray').count()) === 0, '第一次就無法取得資料該寫原因、不畫空的四欄');
     await snap(q.page, { path: join(out, 'work-no-data.png') });
     cold.down = false;
     await changed(q.page, cold);
@@ -606,8 +607,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     // 原本的首頁：有入口；帶編號打開就是那件；亂帶的不出錯。
     const h = await openPage(b, 1200, `${base}index.html?f=normal&job=${merge.id}`);
     await ready(h.page);
-    ok((await h.page.locator('#to-work').getAttribute('href')) === './', '原本的首頁該有〔新面板〕');
-    ok((await h.page.waitForSelector('#panel:not([hidden])', { timeout: 5000 }).then(() => true, () => false)) && (await h.page.locator('#panel').innerText()).includes(merge.title), '帶編號打開原本的首頁該直接打開那件');
+    ok((await h.page.locator('#to-work').getAttribute('href')) === './', '舊版首頁該有〔新面板〕');
+    ok((await h.page.waitForSelector('#panel:not([hidden])', { timeout: 5000 }).then(() => true, () => false)) && (await h.page.locator('#panel').innerText()).includes(merge.title), '帶編號打開舊版首頁該直接打開那件');
     await finish(h, r);
     for (const job of ['999999', 'abc', '']) {
       const x = await openPage(b, 1200, `${base}index.html?f=normal&job=${job}`);
@@ -645,7 +646,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const p = await openWork(b, width, 'normal', { expectNet: true, before: serve(box) }); // 新的那件是檢查造的，假後端沒有它的內容
     const { page } = p;
     const sent = [];
-    let reply = { format: 4, ok: false, error: 'refused', reason: 'told', raw: '指揮線「門市庫存上線」已經結束了，加不進去，換一條或不選' };
+    let reply = { format: 4, ok: false, error: 'refused', reason: 'told', raw: '指揮線「門市庫存上線」已結束，無法加入，請重新選擇或不指定' };
     let gate = null;
     await page.route('**/api/press*', async (route) => {
       const body = route.request().postDataJSON();
@@ -706,8 +707,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.click('[data-k="new:hold"]');
     ok(await page.$$eval('[data-k^="new:"]', (e) => e.length === 2 && e.every((x) => x.disabled)), '送出中兩顆都不該能按');
     free();
-    await page.waitForFunction(() => document.querySelector('.nw-said')?.textContent.includes('沒成功'), null, { timeout: 5000 }).catch(() => {});
-    ok((await page.locator('.nw-said').allInnerTexts()).join() === `沒成功：${reply.raw}` && (await filled()) === was, '沒成功該寫後端的原因、填的還在');
+    await page.waitForFunction(() => document.querySelector('.nw-said')?.textContent.includes('操作失敗'), null, { timeout: 5000 }).catch(() => {});
+    ok((await page.locator('.nw-said').allInnerTexts()).join() === `操作失敗：${reply.raw}` && (await filled()) === was, '沒成功該寫後端的原因、填的還在');
     await look('沒成功');
     // 成功：關掉表、打開新的那件；再開一張是空的，也沒有上一件的結果。
     gate = null;
@@ -770,7 +771,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.click('#new-open');
     await page.locator('.nw-type', { hasText: '討論與選型' }).click();
     const options = () => page.$$eval('#nw-project option', (els) => els.map((e) => [e.textContent, e.disabled]));
-    const want = [['選一個', false], ['findmybook', false], ['vfa（選不到）', true], ...lines.map((m) => [`不分專案（${m}）`, false])];
+    const want = [['請選擇', false], ['findmybook', false], ['vfa（選不到）', true], ...lines.map((m) => [`不分專案（${m}）`, false])];
     ok(JSON.stringify(await options()) === JSON.stringify(want), `選單的項目不對：${JSON.stringify(await options())}`);
     ok((await page.locator('.nw-whys').innerText()).includes(unmapped('vfa')), '沒對到主線的專案該寫原因');
     ok((await page.locator('dialog.nw .nw-f').count()) === 5, '表單不該多一格');
@@ -855,11 +856,11 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       await changed(page, box);
       await at.see(413);
       const pri = () => at.text('.dfoot .go.pri');
-      ok((await pri()) === '確定，收進等待中' && (await at.text('.op.on')).startsWith('延後'), '預選建議的「延後」，按鈕該寫收進等待中');
+      ok((await pri()) === '確定，移至等待中' && (await at.text('.op.on')).startsWith('延後'), '預選建議的「延後」，按鈕該寫移至等待中');
       await page.locator('.op').nth(1).click();
       ok((await pri()) === '確定，交回 AI', '改選「開始」該寫交回 AI');
       await page.locator('.op').nth(2).click();
-      ok((await pri()) === '確定，移到已結束', '改選「不做」該寫移到已結束');
+      ok((await pri()) === '確定，移至已結束', '改選「不做」該寫移至已結束');
       box.edit = (s) => { goes(s); s.jobs[0].title += '改'; s.jobs.find((j) => j.id === 413).version++; };
       await changed(page, box);
       ok((await at.text('.op.on')).startsWith('不做') && box.sent.length === 0, '資料更新後，選到的該還在');
@@ -888,7 +889,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       box.answer = () => back({ ...asked(), version: held.version + 3 });
       await at.btn('B90').click();
       await at.done(4);
-      ok((await at.need()) === N && (await at.text('.now-h')).includes('需要你處理'), '從說明重新開啟，該回到原本的位置');
+      ok((await at.need()) === N && (await at.text('.now-h')).includes('需要處理'), '從說明重新開啟，該回到原位置');
       // 選成功之後 0.6 秒內同一件不收第二個答案（防連點答到下一題）：這裡按得比人快，等過了再選。
       await page.waitForTimeout(NEXT_QUESTION_MS + 100);
       box.answer = () => back({ ...gone, version: held.version + 4 });
@@ -916,17 +917,17 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       await page.click('.dfoot .go.pri');
       await at.done(1);
       ok((await at.need()) === N - 1 && (await at.text('.now-h')).includes('等待外部'), '選「延後」：說明該留著、寫等待外部');
-      ok((await at.text('[data-row="stuck"]')).includes('你選了「延後」，等設備到貨'), '說明該寫選了延後、在等什麼');
-      ok(await page.locator('.dfoot .go.pri[data-button="B88"]').count(), '等待中主要的那顆該是〔不再等待〕');
+      ok((await at.text('[data-row="stuck"]')).includes('已選擇「延後」，等待設備到貨'), '說明該寫選了延後、等待事項');
+      ok(await page.locator('.dfoot .go.pri[data-button="B88"]').count(), '等待中主要的那顆該是〔結束等待〕');
       await snap(page, { path: join(out, 'work-act-waiting.png') });
       await at.off();
       await at.unfold();
-      ok((await at.text('#main [data-id="413"]')).includes('設備到貨'), '卡片該寫在等什麼');
+      ok((await at.text('#main [data-id="413"]')).includes('設備到貨'), '卡片該寫等待事項');
       await at.see(413);
       box.answer = () => back(bump(asked(), { version: raw(413).version + 5 }));
       await at.btn('B88').first().click();
       await at.done(2);
-      ok(box.sent[1].action === 'wait_clear' && (await at.need()) === N, '〔不再等待〕：該回到需要處理');
+      ok(box.sent[1].action === 'wait_clear' && (await at.need()) === N, '〔結束等待〕：該回到需要處理');
     });
 
     // 〔暫不處理〕五種各送一次；打到一半資料更新，字、游標、選單都還在。
@@ -939,7 +940,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       await page.click('[data-k="way:outside"]');
       ok(await page.evaluate(() => document.activeElement.dataset.draft === 'wait:outside:471'), '選了等待外部，游標該在那格');
       await page.keyboard.press('Enter');
-      ok(box.sent.length === 0 && (await at.text('.pop .res, .fa .res')).includes('先寫等誰'), '沒寫等誰：不送、寫一句');
+      ok(box.sent.length === 0 && (await at.text('.pop .res, .fa .res')).includes('請輸入等待對象'), '沒寫等誰：不送、寫一句');
       await page.keyboard.type('線上團隊');
       await page.keyboard.press('ArrowLeft');
       box.edit = (s) => { for (const j of s.jobs) { j.title += '改'; if (j.id === 471) j.version++; } };
@@ -952,11 +953,11 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       await at.done(1);
       await page.waitForTimeout(300);
       ok(box.sent.length === 1 && JSON.stringify(box.sent[0].input) === JSON.stringify({ kind: 'outside', what: '線上團隊', until: null, job: null }), '連點兩下該只送一次，內容是等誰');
-      ok((await at.count('.pop')) === 0 && (await at.text('.dfoot')).includes('等線上團隊') && (await at.need()) === N - 1, '送完選單該收起來、寫結果');
+      ok((await at.count('.pop')) === 0 && (await at.text('.dfoot')).includes('等待線上團隊') && (await at.need()) === N - 1, '送完選單該收起來、寫結果');
     });
     const day = await (async () => new Date(fx.now + 40 * 86_400_000 + 8 * 3_600_000).toISOString().slice(0, 10))();
     for (const [kind, value, shown, input] of [
-      ['notice', '主管看過', '主管看過', { what: '主管看過' }], ['date', day, '等到某日', { until: Date.parse(`${day}T00:00:00+08:00`) }], ['job', '#418', '#418', { job: 418 }], ['pause', null, '暫停', null],
+      ['notice', '主管看過', '主管看過', { what: '主管看過' }], ['date', day, '指定日期', { until: Date.parse(`${day}T00:00:00+08:00`) }], ['job', '#418', '#418', { job: 418 }], ['pause', null, '暫停', null],
     ]) {
       await open(1200, async (at) => {
         const { page } = at;
@@ -1104,9 +1105,9 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       ok((await at.count('.autop')) === 0, 'Esc 該收起開關');
       await page.click('#corner');
       await page.click('[data-ended="405"] summary');
-      box.answer = () => ({ format: 4, ok: false, error: 'refused', reason: 'told', raw: '已經併進 #12' });
+      box.answer = () => ({ format: 4, ok: false, error: 'refused', reason: 'told', raw: '已併入 #12' });
       await page.click('[data-ended="405"] [data-button="B90"]');
-      await page.waitForFunction(() => document.querySelector('[data-ended="405"]').textContent.includes('沒成功：已經併進 #12'));
+      await page.waitForFunction(() => document.querySelector('[data-ended="405"]').textContent.includes('操作失敗：已併入 #12'));
       ok(true, '');
       await page.keyboard.press('Escape');
       await at.see(421);
@@ -1121,7 +1122,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       box.down = true;
       await changed(page, box);
       await at.see(421);
-      ok((await page.locator('#drawer [data-button]:enabled').count()) === 0 && (await at.text('.dfoot')).includes('連不上'), '連不上時該按不動、寫原因');
+      ok((await page.locator('#drawer [data-button]:enabled').count()) === 0 && (await at.text('.dfoot')).includes('連線中斷'), '連不上時該按不動、寫原因');
       box.down = false;
       p.consoleErrors.length = 0; // 故意斷線，瀏覽器自己會印一行
     });
@@ -1200,7 +1201,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       await back;
       await page.waitForTimeout(200);
       await page.click('#new-open');
-      ok(await has('.nw-said', '沒成功：專案 findmybook 正在換版'), '關著時才沒成功的，再打開該看得到原因');
+      ok(await has('.nw-said', '操作失敗：專案 findmybook 正在換版'), '關著時才沒成功的，再打開該看得到原因');
       ok((await page.inputValue('#nw-title')) === '搜尋結果加上庫存', '填的字該還在');
       await look('新增沒成功');
       await page.keyboard.press('Escape');
@@ -1225,12 +1226,12 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       ok(await has('.dfoot', '抓回編輯器改：到〔摘要〕按〔複製給編輯器的 AI〕'), '停好後那句該跟著換');
       await look('停好了');
       await page.click('#sheet-body [data-button="B84"]');
-      ok(await has('#sheet-body', '已複製，貼到新對話'), '〔摘要〕那顆該按得到');
+      ok(await has('#sheet-body', '已複製，請貼至新對話'), '〔摘要〕那顆該按得到');
       ok(/暫停中[^]*git fetch \/repo feat\/shelf/.test(await clip()), '〔摘要〕那顆複製到的該有分支與抓回來的指令');
       // 〔繼續〕：核准過、還沒開始寫程式的那句最長，用它量。
       box.answer = () => ({ format: 4, ok: true, job: { ...raw(443), version: raw(443).version + 1, place: 'this_week', state: 'not_started', approved_waiting_start: true, buttons: { B10: { can: true }, B63: { can: true } } } });
       await page.click('.acts [data-button="B38"]');
-      ok(await has('.dfoot', '完成：回到本週了，再按〔開始寫程式〕，然後按〔開始〕，就從停下的地方接著走'), '按了〔繼續〕該寫接著要按哪兩顆');
+      ok(await has('.dfoot', '完成：回到本週了，再按〔開始實作〕，然後按〔開始〕，就從停下的地方接著走'), '按了〔繼續〕該寫接著要按哪兩顆');
       ok(box.sent.at(-1)?.action === 'place_this_week', '〔繼續〕送出的動作不變');
       await look('按了繼續');
     });
@@ -1241,7 +1242,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       ok(Number.isFinite(id), '該有一件停在答題、能暫停的');
       await see(id);
       await page.click('[data-k="pop:wait"]');
-      ok((await text('.pop [data-button="B22"]')).includes('這題不留，回來時 AI 從這一步重做') && (await text('.pop')).includes('要留著這題，選〔等你通知〕'), '暫停該寫明題目不留、留得住的是哪個');
+      ok((await text('.pop [data-button="B22"]')).includes('此題目不保留，恢復後 AI 從此步驟重新執行') && (await text('.pop')).includes('如需保留此題目，請選〔等待通知〕'), '暫停該寫明題目不留、留得住的是哪個');
       await look('答題時暫停');
     });
 
@@ -1264,7 +1265,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       ok((await text('.dfoot')).includes('處理中'), '按著時不該重畫');
       await page.mouse.move(more.x + 10, more.y - 60);
       await page.mouse.up();
-      ok(await has('.dfoot', '沒成功：現在開始不了'), '放開後該換成結果，不能停在處理中');
+      ok(await has('.dfoot', '操作失敗：現在開始不了'), '放開後該換成結果，不能停在處理中');
     });
 
     // 另開的那件：還沒開始才叫他按〔開始〕。
@@ -1277,11 +1278,11 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       await page.click('[data-ended="405"] [data-button="B90"]');
       await page.waitForSelector('.drawer[data-job="9600"]');
       await page.waitForTimeout(400);
-      ok((await text('.dfoot')).includes('從 #405 另開的，按〔開始〕才會動。'), '還沒開始的該叫他按〔開始〕');
+      ok((await text('.dfoot')).includes('由 #405 重新開啟，按〔開始〕後執行。'), '未開始的該叫他按〔開始〕');
       box.answer = () => ({ format: 4, ok: true, job: fresh({ state: 'working', version: raw(421).version + 1, buttons: { B10: { can: true }, B87: { can: true } } }) });
       await page.click('.dfoot .go.pri');
       await has('.dfoot', '完成');
-      ok((await text('.dfoot')).includes('從 #405 另開的。'), `開始之後不該還叫他按〔開始〕：${await text('.dfoot')}`);
+      ok((await text('.dfoot')).includes('由 #405 重新開啟。'), `開始之後不該還叫他按〔開始〕：${await text('.dfoot')}`);
       await look('另開的已開始');
     });
 
@@ -1330,7 +1331,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       box.edit = (s) => { for (const j of s.jobs) if ([421, 422].includes(j.id)) j.card = { ...j.card, wait: { kind: 'notice', what: '主管看過', until: null, job: null, set_by: 'you', picked: null, since: s.at, met_at: s.at, held_by: 'pace' } }; };
       await changed(page, box);
       await page.click('#auto-btn');
-      ok(/有 2 件條件到了、還沒開始：#422、#421。用量超過每天進度，降下來就自己開始。/.test(await text('.autop')), `該列出哪幾件、為什麼：${await text('.autop')}`);
+      ok(/2 件工作條件已達成，尚未開始：#422、#421。用量超過每日進度，回落後自動開始。/.test(await text('.autop')), `該列出哪幾件、為什麼：${await text('.autop')}`);
       await look('自動開始');
     });
     return r;
@@ -1407,7 +1408,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
   // 不是工作的那幾件：頁尾打開清單，步驟表換新版、系統通知、剩下的事都在說明裡看完、按完。
   async function others(b, width) {
     const r = { bad: [], consoleErrors: [], n: 0 };
-    const at = `其他要處理的事 寬 ${width}`;
+    const at = `其他待處理事項 寬 ${width}`;
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
     const look = async (page, what) => {
       const { hscroll, csp, findings } = await measure(page, MIN_PX);
@@ -1438,7 +1439,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     };
 
     const a = await start('normal');
-    ok((await a.text('#other')) === '另有 2 件要處理', '頁尾該寫另有 2 件');
+    ok((await a.text('#other')) === '其他待處理事項 2', '頁尾該寫另有 2 件');
     await a.page.click('#other');
     await a.page.waitForTimeout(400);
     ok((await a.page.locator('[data-rev]').count()) === 1 && (await a.page.locator('[data-report]').count()) === 1, '清單該有一份改版、一則通知');
@@ -1446,7 +1447,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     // 改版報告：沒選完按不動、選做法、退回、新舊對照。
     await a.page.locator('[data-rev] [data-button="B10"]').click();
     await a.page.waitForSelector('[data-rev-job]');
-    ok((await a.page.locator('.dfoot [data-button="B62"]').isDisabled()) && (await a.text('.dfoot')).includes('沒選做法'), '拿不準的還沒選，〔照這樣換〕該按不動、寫原因');
+    ok((await a.page.locator('.dfoot [data-button="B62"]').isDisabled()) && (await a.text('.dfoot')).includes('未選擇處理方式'), '拿不準的還沒選，〔套用新版〕該按不動、寫原因');
     await look(a.page, '改版');
     const pick = await a.press('[data-rev-job="422"] [data-button="B67"]');
     ok(pick?.action === 'upgrade_pick' && pick.input.job === 422 && pick.check.revision === 3, `選做法送的不對：${JSON.stringify(pick)}`);
@@ -1457,19 +1458,19 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     // 那份在別處處理掉了：退回清單，不留空白的說明。
     a.box.edit = (s) => { s.revisions = []; };
     await changed(a.page, a.box);
-    ok((await a.text('.dh')) === '其他要處理的事' && (await a.page.locator('[data-rev]').count()) === 0, '那份不在了該退回清單');
+    ok((await a.text('.dh')) === '其他待處理事項' && (await a.page.locator('[data-rev]').count()) === 0, '那份不在了該退回清單');
     // 系統通知：看全文、按看完了，退回清單寫得出剛才那則做完了。
     await a.page.locator('[data-report] button').first().click();
     // 全文打開才去抓，電腦忙時不只 400 毫秒。上限只防卡死，沒等到由下面那句報。
     await a.page.waitForFunction((t) => document.querySelector('.sb')?.innerText.includes(t), FULL_TEXT, { timeout: 10_000 }).catch(() => {});
     await a.page.waitForTimeout(400);
-    ok((await a.text('.sb')).includes(FULL_TEXT), '〔看全文〕該看得到全文');
+    ok((await a.text('.sb')).includes(FULL_TEXT), '〔檢視全文〕該看得到全文');
     await look(a.page, '通知');
     a.box.edit = (s) => { s.revisions = []; s.reports = s.reports.map((x) => (x.job === null ? { ...x, seen: true } : x)); };
     const seen = await a.press('.dfoot [data-button="B27"]');
     ok(seen?.action === 'notice_seen' && seen.check.report === 32, `看完了送的不對：${JSON.stringify(seen)}`);
     await changed(a.page, a.box);
-    ok((await a.text('[data-told="report:32"]')).includes('完成') && (await a.text('.sb')).includes('都處理完了'), '按完該退回清單、寫那則完成了');
+    ok((await a.text('[data-told="report:32"]')).includes('完成') && (await a.text('.sb')).includes('已全部處理完畢'), '按完該退回清單、寫那則完成了');
     await a.page.keyboard.press('Escape');
     ok((await a.page.locator('.drawer').count()) === 0 && (await a.page.locator('#other').count()) === 0, 'Esc 該關掉；沒有要處理的，頁尾那句該不見');
     await finish(a.p, r);
@@ -1483,7 +1484,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await w.page.waitForTimeout(400);
     ok((await w.text('.dh')) === '收尾' && (await w.page.locator('.drawer [data-block]').count()) === 6 && (await w.page.locator('.drawer [data-done]').count()) === 3, '收尾該有 6 塊、列出 3 件做完的結果');
     ok((await w.page.locator('.drawer [data-block="1"] [data-done]').count()) === 1 && (await w.text('.drawer [data-block="1"] .wh')).includes('1 件結果、4 件剩下的事'), '結果該掛在它剩事所在的塊，標題寫幾件結果、幾件剩事');
-    ok((await w.page.locator('.drawer [data-item="1"] [data-button="B98"]').count()) === 1 && (await w.page.locator('.drawer [data-item="2"] [data-button="B98"]').count()) === 0, '還沒變成工作的剩事該有〔做好了〕，變成工作的沒有');
+    ok((await w.page.locator('.drawer [data-item="1"] [data-button="B98"]').count()) === 1 && (await w.page.locator('.drawer [data-item="2"] [data-button="B98"]').count()) === 0, '還沒變成工作的剩事該有〔標示完成〕，變成工作的沒有');
     await w.page.locator('.auto summary').click();
     await look(w.page, '收尾');
     ok(!(await w.text('.auto')).includes('總表'), '這頁沒有總表，不該叫人去總表按');
@@ -1563,11 +1564,11 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
 
     await page.click('#small-btn');
     const parts = await page.$$eval('#small section', (els) => els.map((s) => [s.querySelector('h3').textContent, s.querySelector('.way').textContent, [...s.querySelectorAll('li')].map((x) => x.textContent)]));
-    const wait = '還差 1 件湊滿三件，或放滿三天（12/25（五））就開成一件工作';
+    const wait = '累積滿三件（尚差 1 件）或放置滿三天（12/25（五））後，將建立一件工作';
     ok(JSON.stringify(parts) === JSON.stringify([
-      ['findmybook', '在 #615 一起做', ['週報信裡的店名用簡稱#601 發現的', '平面圖說明的舊連結打不開#602 發現的']],
-      ['findmybook', wait, ['收藏頁的空白說明少一句#603、#601 發現的', 'README 補一句怎麼匯出#602 發現的']],
-      ['foreman', '等前一批合併：工作 #615', ['說明文件的步驟編號跳號#601 發現的']],
+      ['findmybook', '於 #615 一併處理', ['週報信裡的店名用簡稱#601 發現', '平面圖說明的舊連結打不開#602 發現']],
+      ['findmybook', wait, ['收藏頁的空白說明少一句#603、#601 發現', 'README 補一句怎麼匯出#602 發現']],
+      ['foreman', '等待前一批合併：工作 #615', ['說明文件的步驟編號跳號#601 發現']],
     ]), `清單寫的不對：${JSON.stringify(parts)}`);
     await look(page, '清單');
     // 開著時資料變了跟著更新，焦點留在同一顆。
@@ -1597,23 +1598,137 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok((await page.getAttribute('.drawer', 'data-job')) === '603', '點發現的編號該打開那件');
 
     // 603：剩 3 件要決定的算在它身上，〔收尾〕只算 3 件結果與來源已經結束的那 3 件；頁尾不算剩事。
-    ok((await text('#main [data-id="603"]')).includes('剩 3 件事要你決定') && (await text('[data-k="entry:wrap"] .n')) === '6' && !(await page.locator('#other').count()), `卡片該寫剩 3 件、〔收尾〕6 件、頁尾沒有另有幾件，現在〔收尾〕寫「${await text('[data-k="entry:wrap"]')}」`);
-    ok((await text('.now-h')).includes('剩 3 件事要你決定') && (await text('[data-row="todo"]')).includes('決定剩下的 3 件事'), '點開也該寫需要你處理');
-    ok((await text('.sb')).includes('還有 11 件剩下的事沒處理，其中 3 件要你決定'), '同一張說明的兩個數字該講得出關係');
+    ok((await text('#main [data-id="603"]')).includes('3 項遺留事項待決定') && (await text('[data-k="entry:wrap"] .n')) === '6' && !(await page.locator('#other').count()), `卡片該寫剩 3 件、〔收尾〕6 件、頁尾沒有另有幾件，現在〔收尾〕寫「${await text('[data-k="entry:wrap"]')}」`);
+    ok((await text('.now-h')).includes('3 項遺留事項待決定') && (await text('[data-row="todo"]')).includes('決定 3 項遺留事項'), '點開也該寫需要處理');
+    ok((await text('.sb')).includes('尚有 11 項遺留事項待處理，其中 3 項待決定'), '同一張說明的兩個數字該講得出關係');
     await look(page, '要你決定');
     await page.click('[data-k="left"]');
-    ok((await text('.dh')) === '收尾' && (await page.locator('.drawer [data-block]').count()) === 6, '〔看剩下的事〕該打開〔收尾〕');
+    ok((await text('.dh')) === '收尾' && (await page.locator('.drawer [data-block]').count()) === 6, '〔檢視遺留事項〕該打開〔收尾〕');
     await page.waitForTimeout(400);
     await page.keyboard.press('Escape');
 
     box.edit = (s) => { s.chores = []; };
     await changed(page, box);
     await page.click('#small-btn');
-    ok((await text('#small')).includes('現在沒有。'), '沒有小事時該寫說明');
+    ok((await text('#small')).includes('目前沒有小事。'), '沒有小事時該寫說明');
     await look(page, '空的');
     box.edit = (s) => { delete s.chores; };
     await changed(page, box);
     ok(!(await shown('#small-btn')) && !(await shown('#small')), '後端沒給這一欄，入口與框都不該在');
+    await finish(p, r);
+    return r;
+  }
+
+  // 說明、選單、新增工作裡的字：每一段都要在外框裡、也在自己那顆按鈕或格子裡。可以左右捲的那一塊（路徑、分頁列）裡面不算。
+  function textFaults(root) {
+    const bad = [];
+    const box = document.querySelector(root);
+    if (!box) return [`畫面上沒有 ${root}`];
+    const outer = box.getBoundingClientRect();
+    for (const el of [box, ...box.querySelectorAll('*')]) {
+      if (el.closest('svg') || !el.getClientRects().length) continue;
+      let scrolls = false;
+      for (let n = el; n && n !== box; n = n.parentElement) scrolls ||= ['auto', 'scroll'].includes(getComputedStyle(n).overflowX) && n.scrollWidth > n.clientWidth && !n.classList.contains('cards');
+      if (scrolls) continue;
+      const own = el.closest('button, label, .fld, td, th')?.getBoundingClientRect() ?? outer;
+      for (const node of el.childNodes) {
+        if (node.nodeType !== Node.TEXT_NODE || !node.textContent.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const r of range.getClientRects()) {
+          if (r.right > Math.min(own.right, outer.right) + 1 || r.left < Math.max(own.left, outer.left) - 1) { bad.push(`字超出框：${el.className || el.tagName}「${node.textContent.trim().slice(0, 20)}」`); break; }
+        }
+      }
+    }
+    return [...new Set(bad)].slice(0, 6);
+  }
+
+  // 用字最多的六個畫面，手機寬 390 與桌機寬 1280 各走一遍：看板、核准計畫、合併、〔暫不處理〕選單、新增工作、沒有資料又連線中斷。
+  // 每個畫面量橫向捲動與字超出框、截一張圖 work-words-<畫面>-<寬度>.png。
+  async function words(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`用字 寬 ${width}：${what}`); };
+    const card = (o) => ({ type: 'feature', column: null, name: null, change: null, origin: null, progress: null, stuck: null, todo: null, after: null, note: null, incomplete: false, wait: null, came_from: null, ...o });
+    const box = {
+      edit(s) {
+        s.jobs.forEach((j, i) => { j.code = `C${1001 + i}`; });
+        const at = (id) => s.jobs.find((j) => j.id === id);
+        at(412).card = card({ column: 'answer', name: '搜尋結果｜加上庫存', origin: '顧客查到書之後還要打電話問門市有沒有貨。', progress: '計畫已完成。', stuck: '每小時取得一次庫存需要核准。', todo: '檢視計畫並核准', after: '核准後 AI 開始實作。' });
+        at(416).card = card({ type: 'fix', column: 'result', name: '商品照｜去背毛邊', progress: '修改完成，檢查皆通過。', stuck: '合併後正式站才會使用新模型。', todo: '檢視對照圖並決定是否合併' });
+        const waits = at(421);
+        Object.assign(waits, { state: 'waiting', card: card({ column: 'make', name: '搜尋頁｜庫存篩選', origin: '顧客想先看哪些書現在買得到。', wait: { kind: 'date', what: null, until: s.at - 3_600_000, job: null, set_by: 'you', picked: null, since: s.at - 86_400_000, met_at: s.at - 3_600_000, held_by: 'switch' } }) });
+        waits.buttons = { ...waits.buttons, B88: { can: true }, B87: { can: true } };
+        delete waits.buttons.B33;
+        at(422).state = 'ai_gone';
+        s.when_met = { on: false, ignore_pace: false, held: 1, pace: null };
+        // 最後一個畫面：沒有一件需要處理。
+        if (box.calm) for (const j of s.jobs) if (['needs_you', 'failed'].includes(j.state)) Object.assign(j, { state: 'working', you: null });
+      },
+    };
+    // 打開一件會自動送「看過了」，假後端回的是原本的那件，會蓋掉上面換過的：不讓它送到。
+    const before = async (page) => { await serve(box)(page); await page.route('**/api/press*', (route) => route.abort()); };
+    const p = await openWork(b, width, 'normal', { before, expectNet: true });
+    const { page } = p;
+    await ready(page);
+    const text = async (sel) => ((await page.locator(sel).count()) ? page.locator(sel).first().innerText() : '');
+    const look = async (name, root = null) => {
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(450); // 說明滑進來、顏色換完再量
+      const { hscroll } = await measure(page, MIN_PX);
+      ok(!hscroll, `${name}：橫向捲動`);
+      for (const f of [...await page.evaluate(layoutFaults), ...(root ? await page.evaluate(textFaults, root) : [])]) ok(false, `${name}：${f}`);
+      // 看板四欄一個畫面放不下：先把視窗拉到整頁高再截，固定在底部的頁尾才不會蓋在中間。
+      const size = page.viewportSize();
+      if (name === '看板') await page.setViewportSize({ width, height: await page.evaluate(() => document.documentElement.scrollHeight) });
+      await snap(page, { path: join(out, `work-words-${name}-${width}.png`) });
+      await page.setViewportSize(size);
+    };
+    const says = async (name, sel, all) => { const got = await text(sel); for (const say of all) ok(got.replace(/\s+/g, '').includes(say.replace(/\s+/g, '')), `${name}該寫「${say}」，寫的是「${got.slice(0, 200)}」`); };
+    const shut = async () => { await page.keyboard.press('Escape'); await page.waitForTimeout(100); if (await page.locator('.drawer').count()) await page.keyboard.press('Escape'); };
+
+    while (await page.locator('.fold-h[aria-expanded="false"]').count()) await page.locator('.fold-h[aria-expanded="false"]').first().click();
+    await page.click('#auto-btn');
+    await says('看板', '#main', ['需求定義', '分析規劃', '開發執行', '驗收', '需要處理', '條件已達成', '等待手動開始', 'AI 已停止']);
+    await says('看板', '.autop', ['條件達成後自動開始', '忽略每日額度', '1 件工作條件已達成，尚未開始']);
+    await look('看板', '.autop');
+    await page.click('#auto-btn');
+
+    await page.click('#main [data-id="412"]');
+    await page.waitForSelector('#wtab-review');
+    await says('核准計畫', '.drawer', ['阻礙', '待辦事項', '後續步驟', '計畫審查全文', '確認事項', '需再按一次〔確定核准？〕才會送出。']);
+    await look('核准計畫', '.drawer');
+    await shut();
+
+    await page.click('#main [data-id="416"]');
+    await page.waitForSelector('#wtab-review');
+    await says('合併', '.drawer', ['程式審查全文', '原定目標', '系統檢測結果', '需再按一次〔確定合併？〕才會送出；合併後無法復原。']);
+    await look('合併', '.drawer');
+    await shut();
+
+    await page.click('#main [data-id="421"]');
+    await page.waitForSelector('[data-k="pop:wait"]');
+    await page.click('[data-k="pop:wait"]');
+    await page.click('[data-k="way:outside"]');
+    await page.click('.pop .ask [data-button="B87"]');
+    await says('暫不處理', '.drawer', ['等待外部', '等待通知', '指定日期', '前置工作', '暫停', '結束等待', '請輸入等待對象']);
+    await look('暫不處理', '.drawer');
+    ok((await page.evaluate(textFaults, '.pop')).length === 0, '〔暫不處理〕選單的字超出選單');
+    await shut();
+
+    await page.click('#new-open');
+    await page.click('.nw [data-k="new:start"]');
+    await says('新增工作', '.nw', ['工作名稱', '目的', '請輸入工作名稱', '請輸入目的，供 AI 判斷方向', '請選擇專案', '加入等待中']);
+    await look('新增工作', '.nw');
+    await page.keyboard.press('Escape');
+
+    box.calm = true;
+    await changed(page, box);
+    await page.click('#only-need');
+    box.down = true;
+    await changed(page, box);
+    await says('連線中斷', '#main', ['目前沒有需要處理的工作。']);
+    await says('連線中斷', '#counts', ['連線中斷，資料更新至', '舊版首頁（每日整理、每週規劃、早會稿、回報等）']);
+    await look('連線中斷');
     await finish(p, r);
     return r;
   }
@@ -1657,7 +1772,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const q = await openPage(b, 1200, `${base.replace(/work\.html$/, '')}index.html?f=normal&job=418`, { before: serve(old) });
     await q.page.waitForSelector('#panel [data-tab="chat"]');
     await q.page.click('#panel [data-tab="chat"]');
-    await run('原本的首頁〔對話〕', q, old, '#panel textarea[data-draft="chat:418"]', '#board [data-job="418"]');
+    await run('舊版首頁〔對話〕', q, old, '#panel textarea[data-draft="chat:418"]', '#board [data-job="418"]');
     return r;
   }
 
@@ -1787,12 +1902,13 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ...[390, 845, 1920].map((w) => ({ name: `新面板搜尋清單 寬 ${w}`, go: (b) => finding(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板新的與看過的 寬 ${w}`, go: (b) => turns(b, w) })),
     ...[390, 845, 1200, 1920].map((w) => ({ name: `新面板小事清單 寬 ${w}`, go: (b) => small(b, w) })),
+    ...[390, 1280].map((w) => ({ name: `新面板用字的六個畫面 寬 ${w}`, go: (b) => words(b, w) })),
     { name: '選字選到一半收到新資料', go: picking },
     { name: '新面板的按鈕', go: presses },
     ...[390, 1200].map((w) => ({ name: `新面板看得到原因 寬 ${w}`, go: (b) => reasons(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板新增工作有主線 寬 ${w}`, go: (b) => mainlines(b, w) })),
     ...WIDTHS.flatMap((w) => ['normal', 'trouble', 'wrap-up', 'unpaired'].map((f) => ({ name: `新面板 ${f} 每件點開 寬 ${w}`, go: (b) => every(b, f, w) }))),
-    ...[390, ...WIDTHS].map((w) => ({ name: `新面板其他要處理的事 寬 ${w}`, go: (b) => others(b, w) })),
+    ...[390, ...WIDTHS].map((w) => ({ name: `新面板其他待處理事項 寬 ${w}`, go: (b) => others(b, w) })),
     ...WIDTHS.flatMap((w) => [...['normal', 'trouble', 'many', 'offline'].map((f) => ({ name: `新面板 ${f} 寬 ${w}`, go: (b) => fixture(b, f, w) })), { name: `新面板長字 寬 ${w}`, go: (b) => long(b, w) }, { name: `新面板新增工作 寬 ${w}`, go: (b) => adding(b, w) }]),
   ];
 }

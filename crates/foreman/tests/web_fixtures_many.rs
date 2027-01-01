@@ -332,7 +332,7 @@ fn generate() -> String {
     let mut snapshot: Map<String, Value> = normal["snapshot"].as_object().unwrap().clone();
     snapshot.remove("jobs");
     snapshot.insert("revisions".to_string(), json!([]));
-    // 左欄清單照 normal 抄。工作身上的〔看完了〕（B27）、考題按鈕（B28）指到的那則，所屬工作換成第一件指到它的
+    // 左欄清單照 normal 抄。工作身上的〔標示已讀〕（B27）、考題按鈕（B28）指到的那則，所屬工作換成第一件指到它的
     // 複製品（一則只屬於一件）；同一個範本後面幾份拿掉那顆。沒有複製品認領、又有所屬工作的那則拿掉
     // （編號在這份指到別件）；系統通知照抄。每日整理給 null：這份沒有面板假資料，點開也要不到內文。
     let mut claimed: BTreeSet<(&str, String)> = BTreeSet::new();

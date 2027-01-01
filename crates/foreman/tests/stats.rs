@@ -843,7 +843,7 @@ fn wait_over() -> Note {
     }
 }
 
-/// 停在關卡時設過等待：還停在同一關，回來後的核准照算核准；停在〔合併〕時按〔不再等待〕不是同意合併。
+/// 停在關卡時設過等待：還停在同一關，回來後的核准照算核准；停在〔合併〕時按〔結束等待〕不是同意合併。
 #[test]
 fn waiting_at_a_gate_does_not_leave_it() {
     let approved = Note::Approved { step: GATE };

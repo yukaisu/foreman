@@ -1,4 +1,4 @@
-//! `foreman job discuss <塊號> | --job <工作編號>`：首頁〔帶我討論〕〔討論結果〕複製的那句，叫新對話的 AI 跑這支。
+//! `foreman job discuss <塊號> | --job <工作編號>`：首頁〔引導討論〕〔討論結果〕複製的那句，叫新對話的 AI 跑這支。
 //! 印怎麼帶使用者談（正本 `discuss.md`），接著印那一塊或那件工作的內容。只讀。
 //!
 //! `discuss.md` 用 `----` 分三段：談一塊、談一件剛做完的、兩種共用的「怎麼開新工作」。裡面的指令包在反引號裡，
@@ -139,7 +139,7 @@ fn now(reader: &Reader, l: &LeftoverRow) -> Result<String, StoreError> {
         None if row.job.status == Status::Pending => {
             format!("時候沒到，在等，不用跟他談（工作 {id}）")
         }
-        // 核准過、等他按〔開始寫程式〕的關卡不算等你處理的一類。
+        // 核准過、等他按〔開始實作〕的關卡不算等你處理的一類。
         None if matches!(row.job.status, Status::WaitingYou { .. }) => {
             format!("停下來等他在首頁按（工作 {id}）")
         }

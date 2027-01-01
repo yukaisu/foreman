@@ -440,7 +440,7 @@ fn one_put_under_a_lead_stays_there_when_put_off() {
     }
 }
 
-/// 你按過〔改方向〕的、不是「時候沒到」的：AI 填了日子也不換，停在〔開始〕。
+/// 你按過〔修改方向〕的、不是「時候沒到」的：AI 填了日子也不換，停在〔開始〕。
 #[test]
 fn only_an_unseen_later_one_is_put_off() {
     let mut t = t("later-redirect");
@@ -481,7 +481,7 @@ fn what_the_ai_wrote_is_never_taken_for_the_program() {
     );
 }
 
-/// 新的那件開不成：不換日子、停在〔開始〕；之後流程恢復，按〔開始〕照常開工、按〔改方向〕照常重寫。
+/// 新的那件開不成：不換日子、停在〔開始〕；之後流程恢復，按〔開始〕照常開工、按〔修改方向〕照常重寫。
 #[test]
 fn a_failed_put_off_leaves_the_job_to_you() {
     for approve in [true, false] {

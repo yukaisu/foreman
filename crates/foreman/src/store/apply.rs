@@ -251,7 +251,7 @@ pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Appli
     }
     // 編輯器裡的 AI 只按得過改版那關。拿掉 tests/job_upgrade.rs「代核別的工作」會紅。
     let for_you = for_you_at_look(tx, &row, act)?;
-    // 停在合併那格、你說過的話還沒有 AI 照做：〔送回去修〕當成在前面那道合併關卡退回，直接交給寫程式的 AI。
+    // 停在合併那格、你說過的話還沒有 AI 照做：〔送回修正〕當成在前面那道合併關卡退回，直接交給寫程式的 AI。
     // 以下看的都是換過的那件事與狀態。拿掉 tests/store_words.rs「送回去修」會紅。
     let event = match returned_at_gate(tx, &row, act)? {
         Some((state, event)) => {
@@ -555,7 +555,7 @@ fn unseen_start(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, Store
     stopped_at(tx, row, run, GateKind::ConfirmStart)
 }
 
-/// 停在「推上去前看一眼」，核准卻沒帶「你看到的是哪一份改動」：只有網頁〔看過了，推上去〕帶，指令一律不收，理由同 `unseen_start`。
+/// 停在「推上去前看一眼」，核准卻沒帶「你看到的是哪一份改動」：只有網頁〔確認並推送〕帶，指令一律不收，理由同 `unseen_start`。
 fn unseen_ci(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, StoreError> {
     let Event::Approve { run } = act.event else {
         return Ok(false);
@@ -624,7 +624,7 @@ fn words_left(
     }))
 }
 
-/// 停在合併那格收到〔送回去修〕、你說過的話還沒有 AI 照做時：回換成「停在前面那道合併關卡」的狀態，與在那一關退回那件事。
+/// 停在合併那格收到〔送回修正〕、你說過的話還沒有 AI 照做時：回換成「停在前面那道合併關卡」的狀態，與在那一關退回那件事。
 /// 之後照原路走：退到那一關寫的 `reject_to`、退回次數重算、做到好一起關掉（`grant::sent_back`）。其他回 `None`。
 /// 那幾句不在這裡收掉：寫程式的 AI 的派工單本來就帶 `unsent`。
 fn returned_at_gate(
@@ -650,7 +650,7 @@ fn returned_at_gate(
     let Status::WaitingYou { step, run: at, .. } = job.status else {
         return Ok(None);
     };
-    // 跟〔送回去修〕一樣，合併那格「工人不見」的次數重新算：不清的話，下次不見一次就停。
+    // 跟〔送回修正〕一樣，合併那格「工人不見」的次數重新算：不清的話，下次不見一次就停。
     job.lost.remove(&step);
     job.status = Status::WaitingYou {
         step: gate,
@@ -1597,7 +1597,7 @@ fn merge_target(tx: &Transaction, id: JobId, into: JobId) -> Result<String, Stor
         detail: detail.to_string(),
     };
     if into == id {
-        return Err(bad("不能併進自己"));
+        return Err(bad("不可併入自己"));
     }
     let target: Option<(String, String)> = tx
         .query_row("SELECT title, place FROM jobs WHERE id = ?1", [into], |r| {
@@ -1606,7 +1606,7 @@ fn merge_target(tx: &Transaction, id: JobId, into: JobId) -> Result<String, Stor
         .optional()?;
     let (title, place) = target.ok_or(StoreError::NoSuchJob(into))?;
     if parse_place(&place)? == Place::Dropped {
-        return Err(bad("那件已經放棄了"));
+        return Err(bad("該工作已放棄"));
     }
     Ok(title)
 }
@@ -1779,7 +1779,7 @@ fn write(
         }
         chores::given_up(tx, now, job, c.merged_into, unmerged)?;
         // 選了選項、還在等 10 秒：工作放棄了，那個選擇一起取消，不然到時送不出去、頁頂跳一則提醒。
-        // 只收選項那種：到時的〔併進〕自己就走這裡變成放棄，收掉的話標不成「送出」。
+        // 只收選項那種：到時的〔併入〕自己就走這裡變成放棄，收掉的話標不成「送出」。
         tx.execute(
             "UPDATE held SET ended = 'undone', ended_at = ?2 \
              WHERE job_id = ?1 AND ended IS NULL AND slot LIKE 'question:%'",
@@ -3595,15 +3595,15 @@ pub(super) fn pick_upgrade(conn: &mut Connection, act: &PickAct) -> Result<Appli
     };
     if outcome != ITEM_OUTCOMES[0] {
         return Err(refuse(
-            "這件已經有結果（或列出時 AI 正在跑），不能選".to_string(),
+            "此工作已有結果（或列出時 AI 執行中），無法選擇".to_string(),
         ));
     }
     if verdict.as_deref() != Some(Verdict::Unsure.as_str()) {
-        return Err(refuse("這件不是拿不準，沒有做法可選".to_string()));
+        return Err(refuse("此工作無需選擇處理方式".to_string()));
     }
     if kept {
         return Err(refuse(
-            "你已經把這件留在舊版，核准時不換；不用再選做法".to_string(),
+            "此工作已保留舊版，核准時不會更新，無需選擇".to_string(),
         ));
     }
     // 使用者自己選過的，編輯器裡的 AI 不能改。
@@ -3619,7 +3619,7 @@ pub(super) fn pick_upgrade(conn: &mut Connection, act: &PickAct) -> Result<Appli
         let row = load(&tx, act.job)?;
         if !unmoved(&row, act.upgrade, &from_fp, &listed)? {
             return Err(refuse(
-                "這件在判斷之後動過，換不了；要換用 job switch".to_string(),
+                "此工作在判定後已有變更，無法更新；如需更新請使用 job switch".to_string(),
             ));
         }
     }
@@ -3752,7 +3752,7 @@ fn at_look(
     Ok((me, state))
 }
 
-/// 核准前把一件留在舊版（網頁 B61〔判錯了，退回〕）。照順序：`at_look` 那三步 → 那件列出了 →
+/// 核准前把一件留在舊版（網頁 B61〔判定有誤，退回〕）。照順序：`at_look` 那三步 → 那件列出了 →
 /// `keepable`（結果還是列出、判換新版接著走或退回重做、還沒留過）→ 記 `kept_by_you = 1`。
 /// 檢查與寫入同一個函式、同一筆交易；任一不過回 `UpgradeRefused`（修改次數不同回 `Stale`），什麼都不寫。
 /// 不加修改次數、不記歷史（跟選做法 B67 同）；核准時 `apply_items` 跳過它。
@@ -4240,7 +4240,7 @@ pub(super) fn undo_upgrade(
 }
 
 /// 等 10 秒的選擇（`held` 表）。按下、復原、到時送出各一筆交易；判斷與寫入同一筆，從哪個入口送都一樣。
-/// - 按下：那件版本號要等於 `seen`（不讓版本號加一，所以按下那刻就要比）；〔併進〕先驗對象。
+/// - 按下：那件版本號要等於 `seen`（不讓版本號加一，所以按下那刻就要比）；〔併入〕先驗對象。
 /// - 到時送出：照存的動作走 `plan_move`＋`checked`（跟網頁直接按同一條路，所以照樣比版本號），
 ///   送出與標 `sent` 同一筆；被拒（版本號變了、對象被放棄）標 `refused` 並開一則提醒，也同一筆。
 ///   資料庫出錯整筆丟掉、那筆還開著，下一輪再送。拿掉「先看還沒結束」那句，`tests/store_held.rs` 的「同一筆送兩次」會紅。
@@ -4342,10 +4342,11 @@ pub(super) fn held(
                     end_held(&tx, *held, "refused", now)?;
                     let why = match (e, act) {
                         (StoreError::Refused(_) | StoreError::Stale { .. }, FireAct::Answer(_)) => {
-                            "這 10 秒內這題已經答了、換了，或那一格已經不在問，沒照你選的送出".to_string()
+                            "等待的 10 秒內，此題目已作答、已更換或已不再詢問，所選答案未送出"
+                                .to_string()
                         }
                         (StoreError::Stale { .. }, _) => {
-                            "這 10 秒內這件被別的按鈕或 AI 動過，沒照舊的意思做".to_string()
+                            "等待的 10 秒內，此工作已被其他操作或 AI 變更，此操作未執行".to_string()
                         }
                         (other, _) => other.to_string(),
                     };
@@ -4354,7 +4355,7 @@ pub(super) fn held(
                         .query_row("SELECT title FROM jobs WHERE id = ?1", [job], |r| r.get(0))
                         .optional()?;
                     let which = title.map_or(format!("工作 {job}"), |t| format!("「{t}」"));
-                    let raw = format!("{say}沒送出（{which}）：{why}");
+                    let raw = format!("{say}未送出（{which}）：{why}");
                     let subject = format!("held:{held}");
                     super::writer::set_alert(&tx, ALERT_HELD_REFUSED, &subject, &raw, now)?;
                     let version = tx

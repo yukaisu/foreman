@@ -392,7 +392,7 @@ fn every_history_note_reads_as_a_chinese_line() {
                 job: 21,
                 title: "派小幫手".into(),
             },
-            "底下的工作 21「派小幫手」計畫審過，照〔子線計畫審過就直接做〕由程式過了",
+            "底下的工作 21「派小幫手」計畫審過，照〔子工作計畫審查通過後直接執行〕由程式過了",
         ),
         (
             Note::WaitsChanged {
@@ -507,14 +507,14 @@ fn every_history_note_reads_as_a_chinese_line() {
                 on: true,
                 label: None,
             },
-            "勾了〔計畫審過就直接做〕",
+            "勾了〔計畫審查通過後直接執行〕",
         ),
         (
             Note::GrantPassed {
                 step: 2,
                 what: "merge".into(),
             },
-            "第 3 格 final 照〔檢查過了就自己合〕由程式過了",
+            "第 3 格 final 照〔檢查通過後自動合併〕由程式過了",
         ),
         (
             Note::AgreedPassed {
@@ -1313,17 +1313,17 @@ fn denied_lines_say_what_and_who() {
     let first = |d: Denied| text::denied_lines(&denied_row(2, 1, d), &steps)[0].clone();
     let place = format!("{}（執行編號 2）", steps.name(1));
     for (tool, what, want) in [
-        ("Bash", "gh pr merge 4", "想下指令：gh pr merge 4"),
-        ("Read", "/a", "想讀：/a"),
-        ("Write", "/a", "想寫：/a"),
-        ("Edit", "/a", "想改：/a"),
-        ("WebFetch", "", "想用 WebFetch"),
-        ("", "", "想做一件控制程式不認得的事"),
+        ("Bash", "gh pr merge 4", "嘗試執行指令：gh pr merge 4"),
+        ("Read", "/a", "嘗試讀取：/a"),
+        ("Write", "/a", "嘗試寫入：/a"),
+        ("Edit", "/a", "嘗試修改：/a"),
+        ("WebFetch", "", "嘗試使用 WebFetch"),
+        ("", "", "嘗試執行系統無法識別的操作"),
         // AI 寫的字不能動到終端機：換行、Esc、改變文字方向的字換成空白。
         (
             "Bash",
             "a\nb\u{1b}[2J\u{202e}c\u{61c}d",
-            "想下指令：a b [2J c d",
+            "嘗試執行指令：a b [2J c d",
         ),
     ] {
         assert_eq!(first(d(tool, what)), format!("{place}{want}"));
@@ -1334,7 +1334,7 @@ fn denied_lines_say_what_and_who() {
     };
     assert_eq!(
         text::denied_lines(&lost, &steps)[0],
-        "（執行編號 3）想讀：/a"
+        "（執行編號 3）嘗試讀取：/a"
     );
     // 小幫手下的寫得出是小幫手，其他字不變。
     let helper = Denied {
@@ -1343,7 +1343,7 @@ fn denied_lines_say_what_and_who() {
     };
     assert_eq!(
         first(helper),
-        format!("{place}小幫手想下指令：gh pr merge 4")
+        format!("{place}小幫手嘗試執行指令：gh pr merge 4")
     );
     let second = |layer: &str, by: Option<&str>, rule: Option<&str>, why: Option<&str>| {
         let row = Denied {
@@ -1358,27 +1358,30 @@ fn denied_lines_say_what_and_who() {
     for (got, want) in [
         (
             second("list", None, Some("demo-merge"), Some("合併由控制程式做")),
-            "控制程式的清單擋的：合併由控制程式做（規則 demo-merge）",
+            "由系統清單拒絕：合併由控制程式做（規則 demo-merge）",
         ),
         (
             second("claude_code", None, None, None),
-            "Claude Code 自己擋的",
+            "由 Claude Code 拒絕",
         ),
         (
             second("claude_code", Some("auto_mode"), None, Some("會改到別處")),
-            "模型判斷擋的：會改到別處",
+            "由模型判斷拒絕：會改到別處",
         ),
         (
             second("list", None, Some("model-off"), None),
-            "模型判斷沒開著（規則 model-off）",
+            "模型判斷未啟用（規則 model-off）",
         ),
-        (second("claude_code", Some("新的"), None, None), "新的 擋的"),
-        (second("別層", None, None, None), "別層 擋的"),
+        (
+            second("claude_code", Some("新的"), None, None),
+            "由 新的 拒絕",
+        ),
+        (second("別層", None, None, None), "由 別層 拒絕"),
         (
             second("claude_code", Some(""), None, None),
-            "Claude Code 自己擋的",
+            "由 Claude Code 拒絕",
         ),
-        (second("", None, None, None), "沒記到是誰擋的"),
+        (second("", None, None, None), "未記錄拒絕來源"),
     ] {
         assert_eq!(got, want);
     }

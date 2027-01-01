@@ -765,9 +765,9 @@ fn shared_codes_match_the_program() {
         assert_eq!(lines.len(), 1, "要剛好一行含「{has}」");
         codes_after(lines[0], lead)
     };
-    let know = "**懂多少、要懂到多深**";
-    assert_eq!(after(know, "你現在懂多少："), KNOW);
-    assert_eq!(after(know, "要懂到多深："), DEPTH);
+    let know = "**熟悉程度、希望了解程度**";
+    assert_eq!(after(know, "目前熟悉程度："), KNOW);
+    assert_eq!(after(know, "希望了解程度："), DEPTH);
     // 中文名也要一樣：指令打錯時印的是程式那份，畫面選單的由 `format-sync.test.mjs` 對這一行。
     let line = doc.lines().find(|l| l.contains(know)).unwrap();
     for (codes, names) in [(KNOW, KNOW_NAMES), (DEPTH, DEPTH_NAMES)] {

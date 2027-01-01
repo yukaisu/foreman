@@ -13,12 +13,12 @@ const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'ob
 
 // 後端給了、這裡卻不畫成按鈕的：每顆寫理由。別的沒畫出來，測試會紅。
 export const NOT_DRAWN = new Map([
-  ['B10', '看摘要：說明已經開著'],
-  ['B35', '掛本週目標：屬於每週規劃，在原本的首頁按'],
-  ['B36', '原本首頁攤開更多用的，裡面的補模型、對話這裡直接看得到'],
+  ['B10', '檢視摘要：說明已經開著'],
+  ['B35', '掛本週目標：屬於每週規劃，在舊版首頁按'],
+  ['B36', '舊版首頁展開更多用的，裡面的補充模型、對話這裡直接看得到'],
   ['B37', '對話的送出：在〔對話〕分頁'],
-  ['B44', '每週回顧選去處：在原本的首頁按'],
-  ['B71', '改完成條件：在內容裡完成條件旁邊'],
+  ['B44', '每週回顧選去處：在舊版首頁按'],
+  ['B71', '修改完成條件：在內容裡完成條件旁邊'],
   ['B91', '開指揮線：畫在〔更多〕最後的 data-slot="wrap"'],
   ['B97', '標優先：畫在詳細面板標題的編號旁（priorityButton）'],
 ]);
@@ -102,25 +102,25 @@ export function pickedOf(job, q) {
 export function goLabel(option) {
   const goes = option?.goes;
   if (goes === null || goes === undefined) return '確定，交回 AI';
-  if (goes.to === 'pause') return '確定，收進暫停';
-  if (goes.to === 'end') return '確定，移到已結束';
-  return ['outside', 'notice', 'date', 'job'].includes(goes.to) ? '確定，收進等待中' : '確定';
+  if (goes.to === 'pause') return '確定，移至暫停';
+  if (goes.to === 'end') return '確定，移至已結束';
+  return ['outside', 'notice', 'date', 'job'].includes(goes.to) ? '確定，移至等待中' : '確定';
 }
 export function choices(job, env) {
   const q = job.you?.kind === 'choose' ? askedQuestion(job) : null;
   if (!q || !objects(q.options).length) return null;
   const now = pickedOf(job, q);
-  return h('div', { class: 'ops', role: 'radiogroup', 'aria-label': String(q.text ?? '選一個') }, objects(q.options).map((o) => {
+  return h('div', { class: 'ops', role: 'radiogroup', 'aria-label': String(q.text ?? '請選擇') }, objects(q.options).map((o) => {
     const on = o === now;
     return h('button', { class: `op${on ? ' on' : ''}`, type: 'button', role: 'radio', 'aria-checked': String(on), 'data-k': `op:${o.key}`, on: { click: () => { picks.set(`${job.id}:${q.id}`, o.key); env.on.redraw(); } } },
-      h('i', {}), h('b', {}, o.text, o.recommended ? h('em', {}, '建議') : null), h('span', {}, o.outcome ?? '選了會怎樣，AI 沒寫'));
+      h('i', {}), h('b', {}, o.text, o.recommended ? h('em', {}, '建議') : null), h('span', {}, o.outcome ?? 'AI 未說明此選項的結果'));
   }));
 }
 function confirmPick(job, ctx, rs) {
   const q = askedQuestion(job);
   if (!q) return null;
   const o = pickedOf(job, q);
-  const el = button(ctx, rs, job, 'B12', goLabel(o), { cls: '', key: o?.key, input: o ? { key: o.key } : () => null, okText: () => `完成：你選了「${o.text}」`, attrs: { 'data-option': 'go' } });
+  const el = button(ctx, rs, job, 'B12', goLabel(o), { cls: '', key: o?.key, input: o ? { key: o.key } : () => null, okText: () => `完成：已選擇「${o.text}」`, attrs: { 'data-option': 'go' } });
   if (el && !o) el.disabled = true;
   return el;
 }
@@ -129,10 +129,10 @@ function confirmPick(job, ctx, rs) {
 
 export const WHAT_MAX = 60;
 const WAYS = [
-  ['outside', 'ext', '等待外部', '等其他人或外部單位', '等誰，例如 DevOps'],
-  ['notice', 'bell', '等你通知', '你說一聲才繼續', '等到什麼時候，例如：主管看過'],
-  ['date', 'cal', '等到某日', '到了那天自己恢復', ''],
-  ['job', 'link', '等另一件', '另一件做完就恢復', '工作編號，例如 C1004'],
+  ['outside', 'ext', '等待外部', '等待他人或外部單位回覆', '等待對象，例如 DevOps'],
+  ['notice', 'bell', '等待通知', '手動結束等待後繼續', '等待條件，例如：主管已審閱'],
+  ['date', 'cal', '指定日期', '到期後自動恢復', ''],
+  ['job', 'link', '前置工作', '前置工作完成後自動恢復', '工作編號，例如 C1004'],
 ];
 const waitKey = (job, kind) => `wait:${kind}:${job.id}`;
 // 台北那天的 0 點（毫秒）；格式不對是 NaN。
@@ -144,25 +144,25 @@ export function waitInput(kind, text, { job, jobs, now }) {
   const v = text.trim().replace(/\s+/g, ' ');
   const base = { kind, what: null, until: null, job: null };
   if (kind === 'outside' || kind === 'notice') {
-    if (!v) return { why: kind === 'outside' ? '先寫等誰' : '先寫等到什麼時候' };
+    if (!v) return { why: kind === 'outside' ? '請輸入等待對象' : '請輸入等待條件' };
     return [...v].length > WHAT_MAX ? { why: `最多 ${WHAT_MAX} 個字` } : { input: { ...base, what: v } };
   }
   if (kind === 'date') {
     const at = midnight(v);
-    if (!Number.isFinite(at)) return { why: '先選一天' };
-    return at < midnight(dayOf(now + DAY)) ? { why: '最早只能選明天' } : { input: { ...base, until: at } };
+    if (!Number.isFinite(at)) return { why: '請選擇日期' };
+    return at < midnight(dayOf(now + DAY)) ? { why: '最早可選明天' } : { input: { ...base, until: at } };
   }
   // 編號（C1004）或內部數字（27、#27）都收。
   const code = /^[a-z][1-9]\d*$/i.test(v) ? v.toUpperCase() : null;
   const id = Number(/^#?(\d+)$/.exec(v)?.[1] ?? NaN);
-  if (!code && !Number.isFinite(id)) return { why: '寫工作編號，例如 C1004' };
+  if (!code && !Number.isFinite(id)) return { why: '請輸入工作編號，例如 C1004' };
   const other = objects(jobs).find((j) => (code ? j.code === code : j.id === id));
-  if ((other?.id ?? id) === job.id) return { why: '不能等自己' };
+  if ((other?.id ?? id) === job.id) return { why: '不可等待此工作本身' };
   if (!other) return { why: `找不到 ${code ?? `#${id}`}` };
-  if (['done', 'dropped'].includes(other.place) || other.state === 'finished') return { why: `${jobCode(other)} 已經結束了` };
+  if (['done', 'dropped'].includes(other.place) || other.state === 'finished') return { why: `${jobCode(other)} 已結束` };
   return { input: { ...base, job: other.id } };
 }
-const waitSaid = (i, tz, jobs) => `完成：收進等待中，${{ outside: `等${i.what}`, notice: `等到${i.what}`, date: `等到 ${monthDay(i.until, tz)}`, job: `等 ${jobCode(objects(jobs).find((j) => j.id === i.job) ?? { id: i.job })}` }[i.kind]}`;
+const waitSaid = (i, tz, jobs) => `完成：已移至等待中，${{ outside: `等待${i.what}`, notice: `等到${i.what}`, date: `等到 ${monthDay(i.until, tz)}`, job: `等待 ${jobCode(objects(jobs).find((j) => j.id === i.job) ?? { id: i.job })}` }[i.kind]}`;
 
 function waitMenu(job, ctx, rs, pause, says, env) {
   const state = pressable({ up: ctx.up, snapshot: ctx.snapshot, button: job.buttons?.B87 });
@@ -186,7 +186,7 @@ function waitMenu(job, ctx, rs, pause, says, env) {
     };
     const send = button(ctx, rs, job, 'B87', '確定', { cls: '', key: kind, input: read, draftKeys: [key], okText: (_r, i) => waitSaid(i, ctx.tz, ctx.snapshot.jobs), attrs: { 'data-option': kind } });
     const field = h('input', {
-      class: 'fld', type: kind === 'date' ? 'date' : 'text', 'aria-label': `${name}：${hint || '哪一天'}`, placeholder: hint || null, value: draft(key), 'data-draft': key, maxlength: kind === 'date' ? null : WHAT_MAX,
+      class: 'fld', type: kind === 'date' ? 'date' : 'text', 'aria-label': `${name}：${hint || '日期'}`, placeholder: hint || null, value: draft(key), 'data-draft': key, maxlength: kind === 'date' ? null : WHAT_MAX,
       on: { input: (e) => setDraft(key, e.target.value), change: (e) => setDraft(key, e.target.value), keydown: (e) => { if (isEnter(e) && !e.repeat) { e.preventDefault(); send.click(); } } },
     });
     if (kind === 'date') field.min = dayOf(ctx.now + DAY);
@@ -195,8 +195,8 @@ function waitMenu(job, ctx, rs, pause, says, env) {
   if (pause) {
     const label = pause.textContent;
     const asking = job.you?.kind === 'choose';
-    rows.push(item(pause, 'pause', label, asking ? '這題不留，回來時 AI 從這一步重做' : label === '暫停' ? '沒有恢復時間' : '移到暫停，在編輯器裡接著做'));
-    if (asking && state) says = [...says, '要留著這題，選〔等你通知〕。'];
+    rows.push(item(pause, 'pause', label, asking ? '此題目不保留，恢復後 AI 從此步驟重新執行' : label === '暫停' ? '不設定恢復時間' : '移至暫停，於編輯器中繼續'));
+    if (asking && state) says = [...says, '如需保留此題目，請選〔等待通知〕。'];
   }
   return rows.length ? [rows, says.map((t) => h('p', { class: 'foot-note' }, t))] : null;
 }
@@ -208,16 +208,16 @@ function typePick(job, ctx, rs) {
   if (!job.buttons?.B89) return null;
   const key = `type:${job.id}`;
   const now = job.card?.type ?? '';
-  const send = button(ctx, rs, job, 'B89', '改類型', { input: () => (draft(key) && draft(key) !== now ? { type: draft(key) } : null), draftKeys: [key], okText: (_r, i) => `完成：改成「${TYPES.find(([k]) => k === i.type)?.[1] ?? i.type}」` });
+  const send = button(ctx, rs, job, 'B89', '變更類型', { input: () => (draft(key) && draft(key) !== now ? { type: draft(key) } : null), draftKeys: [key], okText: (_r, i) => `完成：已變更為「${TYPES.find(([k]) => k === i.type)?.[1] ?? i.type}」` });
   const idle = () => !draft(key) || draft(key) === now;
   const off = send.disabled;
   if (idle()) send.disabled = true;
-  return [h('span', { class: 'n' }, '類型'), draftSelect(key, '工作類型', TYPES, { first: now ? null : '選一個', def: now, disabled: off, onPick: () => { send.disabled = off || idle(); } }), send];
+  return [h('span', { class: 'n' }, '類型'), draftSelect(key, '工作類型', TYPES, { first: now ? null : '請選擇', def: now, disabled: off, onPick: () => { send.disabled = off || idle(); } }), send];
 }
 // 重新開啟：接回原本那件，或另開一件；回來的那件就是接下來要看的。
 const carried = new Map(); // 新的那件 → 從哪件另開的（給人看的編號）
 export const reopenButton = (job, ctx, rs, env, opts = {}) => button(ctx, rs, job, 'B90', '重新開啟', {
-  cls: '', okText: (r) => (r.job?.id === job.id ? '完成：重新開啟了，回到原本的位置' : `完成：另開了 ${jobCode(r.job)}`), ...opts,
+  cls: '', okText: (r) => (r.job?.id === job.id ? '完成：已重新開啟，回到原位置' : `完成：已建立新工作 ${jobCode(r.job)}`), ...opts,
   onOk: (r) => {
     if (!Number.isFinite(r.job?.id)) return;
     if (r.job.id !== job.id) carried.set(r.job.id, jobCode(job));
@@ -248,7 +248,7 @@ function fetchNote(job, data) {
   if (at === 'ready') return `要把程式抓回編輯器改：${press}`;
   return at === 'stopping' ? `要把程式抓回編輯器改：等 AI 停好（約半分鐘），再${press}` : '';
 }
-// 停好了不會有通知：說明開著、手上那份還是「正在停下」時，隔一會兒自己重抓，〔摘要〕才會換成抓回來那行與〔複製給編輯器的 AI〕。
+// 停好了不會有通知：說明開著、手上那份還是「正在停止」時，隔一會兒自己重抓，〔摘要〕才會換成抓回來那行與〔複製給編輯器的 AI〕。
 // 後端按了暫停後 40 秒內都回正在停下（paused_work.rs 的 SETTLING），10 秒是最多晚這麼久；SETTLING 改了、或嫌重抓太密時再調。
 export const SETTLE_MS = 10_000;
 let settle = null;
@@ -271,7 +271,7 @@ async function openSession(job, env) {
     await navigator.clipboard.writeText(text);
     copied = { id: job.id, text: '已複製，貼到編輯器的對話' };
   } catch {
-    copied = { id: job.id, text: `複製不了，請自己選起來：${text}`, alone: true };
+    copied = { id: job.id, text: `複製失敗，請手動選取：${text}`, alone: true };
   }
   env.on.redraw();
 }
@@ -298,7 +298,7 @@ export function forgetJob() {
 const row = (...xs) => { const all = flat(xs); return all.length ? h('div', { class: 'r' }, all) : null; };
 const note = (t) => h('p', { class: 'foot-note' }, t);
 // 這一筆成功後，可以按哪顆回到之前。選項的復原另有倒數（answerWaits），不在這裡。
-const BACK = { B87: ['B88', '不再等待'], B22: ['B38', '繼續', (r) => `完成：${resumedText(r.job)}`] };
+const BACK = { B87: ['B88', '結束等待'], B22: ['B38', '繼續', (r) => `完成：${resumedText(r.job)}`] };
 
 export function renderAct(job, view, tab, env) {
   if (ui.job !== job.id) { forgetJob(); ui.job = job.id; ui.seen = resultFor(job.id); }
@@ -307,17 +307,17 @@ export function renderAct(job, view, tab, env) {
   if (r?.phase === 'ok' && r !== ui.seen) closePop();
   ui.seen = r;
   watchSettle(job, view);
-  if (tab === 'chat') return h('div', { class: 'dfoot' }, h('div', { class: 'fa' }, view.foot('chat') ?? h('p', { class: 'foot-note' }, '這件現在不收對話。')));
+  if (tab === 'chat') return h('div', { class: 'dfoot' }, h('div', { class: 'fa' }, view.foot('chat') ?? h('p', { class: 'foot-note' }, '此工作目前無法對話。')));
   const { ctx } = view;
   const parts = view.parts();
   const { rs } = parts;
   // 這幾顆原本首頁畫在別處，或還沒有的。
-  if (job.buttons?.B88) parts.line.unshift(button(ctx, rs, job, 'B88', '不再等待', { cls: '' }));
+  if (job.buttons?.B88) parts.line.unshift(button(ctx, rs, job, 'B88', '結束等待', { cls: '' }));
   if (job.buttons?.B90) parts.line.push(reopenButton(job, ctx, rs, env));
   const through = flat(throughArea(job, ctx, rs));
   const cut = splitParts(parts, job, dropNotes(job, ctx));
   // 停在方向、示意圖、核准計畫、合併的也停得掉；原本的首頁那幾種卡沒有這顆，這裡自己畫。
-  if (!cut.pause && job.buttons?.B22) cut.pause = button(ctx, rs, job, 'B22', '暫停', { okText: () => '完成：移到「暫停」' });
+  if (!cut.pause && job.buttons?.B22) cut.pause = button(ctx, rs, job, 'B22', '暫停', { okText: () => '完成：已移至「暫停」' });
   const main = parts.kind === 'choose' ? confirmPick(job, ctx, rs) : cut.main;
   const dress = (el, pri) => { el.className = `go${pri ? ' pri' : ''}${has(el, 'confirm') ? ' confirm' : ''}`; return el; };
   // 改完成條件的框開著時，先把條件存好：主要那顆照樣按得到，但不搶眼。
@@ -351,7 +351,7 @@ export function renderAct(job, view, tab, env) {
     cut.says.above.map(note),
     all && any ? row(h('span', { class: 'res why' }, whyText(all)), all === 'unpaired' ? h('button', { class: 'btn sm line', type: 'button', 'data-k': 'to-pair', on: { click: env.on.pair } }, '輸入配對碼') : null) : null,
     row(whyLine(rs)),
-    from !== undefined ? note(`從 ${from} 另開的${job.state === 'not_started' ? '，按〔開始〕才會動' : ''}。`) : null,
+    from !== undefined ? note(`由 ${from} 重新開啟${job.state === 'not_started' ? '，按〔開始〕後執行' : ''}。`) : null,
     lane ? note(lane) : null,
     row(said, back), parts.tip?.text ? row(resultSpan(parts.tip)) : null,
     copied?.id === job.id ? note(copiedText(job, view)) : null,
@@ -389,14 +389,14 @@ export function reopenRow(job, ctx, env) {
 
 // ---- 自動開始的兩個開關（頁面層）----
 // 條件到了被擋著的是哪幾件、被什麼擋。擋著的原因控制程式只算一次、每件都一樣，取第一件的。
-// blind 是下面另外寫了「讀不到用量」那行：這裡就不再講一次。
+// blind 是下面另外寫了「無法讀取用量」那行：這裡就不再講一次。
 function heldLine(jobs, blind) {
   const held = objects(jobs).filter((j) => j.card?.wait?.held_by);
   if (!held.length) return null;
   const by = held[0].card.wait.held_by;
   const known = Object.hasOwn(HELD_BY, by) && !(by === 'pace_unknown' && blind) ? HELD_BY[by] : null;
-  const why = by === 'pace_turn' && held.length > 1 ? known.replace('就輪到它', '就接著輪') : known;
-  return h('p', {}, `有 ${held.length} 件條件到了、還沒開始：${held.map(jobCode).join('、')}。${why ? `${why}。` : ''}`);
+  const why = by === 'pace_turn' && held.length > 1 ? known.replace('輪到此工作', '依序開始') : known;
+  return h('p', {}, `${held.length} 件工作條件已達成，尚未開始：${held.map(jobCode).join('、')}。${why ? `${why}。` : ''}`);
 }
 export function autoArea(view, open, env) {
   const s = view.snapshot;
@@ -418,10 +418,10 @@ export function autoArea(view, open, env) {
   return [
     h('button', { class: 'go', type: 'button', id: 'auto-btn', 'aria-expanded': String(open), 'data-k': 'auto', on: { click: env.on.auto } }, `自動開始：${w.on === true ? '開' : '關'}`, icon('w-down', '')),
     open ? h('div', { class: 'autop', role: 'group', 'aria-label': '自動開始' },
-      sw('B93', w.on === true, '條件到了自己開始', '關掉後，等到了也會停著，由你按〔不再等待〕'),
-      sw('B94', w.ignore_pace === true, '不管每天額度', '打開後，超過每天進度也照樣開始'),
+      sw('B93', w.on === true, '條件達成後自動開始', '關閉時，條件達成後需手動按〔結束等待〕'),
+      sw('B94', w.ignore_pace === true, '忽略每日額度', '開啟時，用量超過每日進度仍會自動開始'),
       heldLine(s.jobs, blind),
-      blind ? h('p', {}, `讀不到用量：${blind}`) : null,
+      blind ? h('p', {}, `無法讀取用量：${blind}`) : null,
       all ? h('p', {}, whyText(all)) : row(whyLine(rs), rs.res.textContent ? rs.res : null)) : null,
   ];
 }

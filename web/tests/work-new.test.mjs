@@ -28,8 +28,8 @@ test('缺字、太長、沒選專案都不送，原因寫在那一格', () => {
   assert.deepEqual(Object.keys(readForm({ ...emptyForm(), type: 'feature', title: '  ' }, choices).bad), ['title', 'purpose', 'project']);
   // 後端照字算，不照位元組，也不照 UTF-16：表情符號算一個字。
   assert.ok(readForm(filled({ title: '😀'.repeat(TITLE_MAX), purpose: '字'.repeat(PURPOSE_MAX) }), choices).input);
-  assert.deepEqual(readForm(filled({ title: '字'.repeat(TITLE_MAX + 1), purpose: '字'.repeat(PURPOSE_MAX + 1) }), choices).bad, { title: '最多 100 個字，現在 101 個', purpose: '最多 2000 個字，現在 2001 個' });
-  assert.deepEqual(readForm(filled({ project: 'vfa' }), choices), { bad: { project: '選一個專案' } });
+  assert.deepEqual(readForm(filled({ title: '字'.repeat(TITLE_MAX + 1), purpose: '字'.repeat(PURPOSE_MAX + 1) }), choices).bad, { title: '最多 100 個字，目前 101 個', purpose: '最多 2000 個字，目前 2001 個' });
+  assert.deepEqual(readForm(filled({ project: 'vfa' }), choices), { bad: { project: '請選擇專案' } });
 });
 
 test('送出的那包：頭尾空白拿掉、沒選指揮線是 null', () => {
