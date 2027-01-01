@@ -107,9 +107,28 @@ pub enum Returned {
     Dropped { saved: Option<String> },
 }
 
+/// 下指令的這一邊：誰、在哪段對話，與把要求送出去的路。指令從自己的環境讀、經 `Door` 送（`Caller::env`）；
+/// 測試直接給，送的路接到 `inbox::loan::loan`，不用改整個測試程式的環境變數。
+pub struct Caller<'a> {
+    pub asker: Asker,
+    pub talk: Option<String>,
+    pub send: Box<dyn Fn(LoanAsk) -> Result<LoanReply, StoreError> + 'a>,
+}
+
+impl Caller<'_> {
+    fn env(ctx: &Ctx) -> Caller<'_> {
+        Caller {
+            asker: who::me(),
+            talk: typed::my_talk(),
+            send: Box::new(|ask| Door::open_existing(&ctx.db, super::clock())?.loan(&ctx.db, ask)),
+        }
+    }
+}
+
 pub fn take(ctx: &Ctx, job: JobId, switch: bool) -> u8 {
     let alive = |job| worker_alive(&ctx.db, job);
-    let done = take_code(ctx, job, switch, &alive, WAIT_STOP, &mut |_| Ok(()));
+    let me = Caller::env(ctx);
+    let done = take_code(ctx, &me, job, switch, &alive, WAIT_STOP, &mut |_| Ok(()));
     match done {
         Ok(t) => {
             print_taken(ctx, job, &t);
@@ -127,7 +146,7 @@ pub fn hand_back(ctx: &Ctx, job: JobId, note_file: &Path) -> u8 {
             return 2;
         }
     };
-    match hand_back_code(ctx, job, &note) {
+    match hand_back_code(ctx, &Caller::env(ctx), job, &note) {
         Ok(r) => {
             print_returned(ctx, job, &r);
             0
@@ -137,14 +156,15 @@ pub fn hand_back(ctx: &Ctx, job: JobId, note_file: &Path) -> u8 {
 }
 
 pub fn drop(ctx: &Ctx, job: JobId, list: bool) -> u8 {
+    let me = Caller::env(ctx);
     let done = if list {
-        list_code(ctx, job).map(|lines| {
+        list_code(ctx, &me, job).map(|lines| {
             for l in lines {
                 say(&l);
             }
         })
     } else {
-        drop_code(ctx, job, &mut |_| Ok(())).map(|r| print_returned(ctx, job, &r))
+        drop_code(ctx, &me, job, &mut |_| Ok(())).map(|r| print_returned(ctx, job, &r))
     };
     match done {
         Ok(()) => 0,
@@ -186,16 +206,15 @@ fn lock(site: &Site) -> Result<std::fs::File, Fail> {
     workspace::loan_lock(&site.control)?.ok_or_else(|| Fail::Later(BUSY.to_string()))
 }
 
-fn send(ctx: &Ctx, ask: LoanAsk) -> Result<(i64, bool), Fail> {
-    let door = Door::open_existing(&ctx.db, super::clock())?;
-    match door.loan(&ctx.db, ask)? {
+fn send(me: &Caller, ask: LoanAsk) -> Result<(i64, bool), Fail> {
+    match (me.send)(ask)? {
         LoanReply::Done { n, fresh, .. } => Ok((n, fresh)),
         LoanReply::Refused(why) => Err(Fail::No(why)),
     }
 }
 
 /// 拿到鎖之後重查：那列還開著、是下指令的這個分頁（你本人下的只收不改了，不看分頁）。
-fn still_mine(reader: &Reader, job: JobId, n: Option<i64>) -> Result<Loan, Fail> {
+fn still_mine(me: &Caller, reader: &Reader, job: JobId, n: Option<i64>) -> Result<Loan, Fail> {
     let open = reader
         .loans(job)?
         .into_iter()
@@ -208,14 +227,28 @@ fn still_mine(reader: &Reader, job: JobId, n: Option<i64>) -> Result<Loan, Fail>
             "這件的程式換了一次拿法，再下一次同一行".to_string(),
         ));
     }
-    let person = matches!(who::me(), Asker::Person);
-    if !person && typed::my_talk().as_deref() != Some(open.talk.as_str()) {
+    let person = matches!(me.asker, Asker::Person);
+    if !person && me.talk.as_deref() != Some(open.talk.as_str()) {
         return Err(Fail::No(format!(
             "這件的程式 {} 在另一個分頁拿的：要在這裡接著改，先問使用者，他說好再下 take-code 帶 --move",
             taipei::day_clock(open.taken_at)
         )));
     }
     Ok(open)
+}
+
+/// `job show`、`job talk` 存完多印的那行：程式還在編輯器手上、還沒交還；沒有就是 `None`。
+pub fn lent_line(reader: &Reader, job: JobId) -> Result<Option<String>, StoreError> {
+    Ok(reader
+        .loans(job)?
+        .into_iter()
+        .find(|l| l.ended_at.is_none())
+        .map(|l| {
+            format!(
+                "程式還在編輯器手上（{} 拿的），還沒交還",
+                taipei::day_clock(l.taken_at)
+            )
+        }))
 }
 
 fn lent_ref(n: i64) -> String {
@@ -230,18 +263,19 @@ fn dropped_ref(n: i64) -> String {
 /// `alive` 問這件還有沒有工人（問不到回錯，當成還在）；`mark` 在每一步之間叫（測試拿它模擬做到一半被砍）。
 pub fn take_code(
     ctx: &Ctx,
+    me: &Caller,
     job: JobId,
     switch: bool,
     alive: &dyn Fn(JobId) -> Result<bool, String>,
     wait: Duration,
     mark: Mark,
 ) -> Result<Taken, Fail> {
-    let (n, fresh) = send(ctx, LoanAsk::Take { job, switch })?;
+    let (n, fresh) = send(me, LoanAsk::Take { job, switch })?;
     mark("loan:taken")?;
     let reader = Reader::open(&ctx.db)?;
     let site = site(ctx, &reader, job)?;
     let _lock = lock(&site)?;
-    still_mine(&reader, job, Some(n))?;
+    still_mine(me, &reader, job, Some(n))?;
     let (step, step_name) = at_step(&reader, job)?;
     if read_ref(&site.control, &lent_ref(n))?.is_none() {
         wait_stopped(&reader, job, alive, wait)?;
@@ -477,7 +511,7 @@ fn conflict_files(site: &Site) -> Result<Vec<String>, String> {
 }
 
 /// 交還：拿鎖 → 重查 → `lent` 在就先查 stash → 跟 `lent` 一樣（或 `lent` 還不在）就放手，不一樣就交還。
-pub fn hand_back_code(ctx: &Ctx, job: JobId, note: &str) -> Result<Returned, Fail> {
+pub fn hand_back_code(ctx: &Ctx, me: &Caller, job: JobId, note: &str) -> Result<Returned, Fail> {
     if note.trim().is_empty() {
         return Err(Fail::No(
             "交還要寫改了什麼、為什麼（--note-file 那份檔是空的）".to_string(),
@@ -486,7 +520,7 @@ pub fn hand_back_code(ctx: &Ctx, job: JobId, note: &str) -> Result<Returned, Fai
     let reader = Reader::open(&ctx.db)?;
     let site = site(ctx, &reader, job)?;
     let _lock = lock(&site)?;
-    let open = still_mine(&reader, job, None)?;
+    let open = still_mine(me, &reader, job, None)?;
     let unchanged = match read_lent(&site.control, open.n)? {
         None => true,
         Some(lent) => {
@@ -503,7 +537,7 @@ pub fn hand_back_code(ctx: &Ctx, job: JobId, note: &str) -> Result<Returned, Fai
     };
     if unchanged {
         send(
-            ctx,
+            me,
             LoanAsk::DropEnd {
                 job,
                 unchanged: true,
@@ -512,7 +546,7 @@ pub fn hand_back_code(ctx: &Ctx, job: JobId, note: &str) -> Result<Returned, Fai
         return Ok(Returned::Unchanged);
     }
     send(
-        ctx,
+        me,
         LoanAsk::HandBack {
             job,
             note: note.to_string(),
@@ -522,16 +556,16 @@ pub fn hand_back_code(ctx: &Ctx, job: JobId, note: &str) -> Result<Returned, Fai
 }
 
 /// 不改了：拿鎖 → 重查 → 開始還原 → 內容跟 `lent`、跟 `dropped` 最新那份都不一樣才另存 → 還原成 `lent` → 關掉那列。
-pub fn drop_code(ctx: &Ctx, job: JobId, mark: Mark) -> Result<Returned, Fail> {
+pub fn drop_code(ctx: &Ctx, me: &Caller, job: JobId, mark: Mark) -> Result<Returned, Fail> {
     let reader = Reader::open(&ctx.db)?;
     let site = site(ctx, &reader, job)?;
     let _lock = lock(&site)?;
-    let open = still_mine(&reader, job, None)?;
-    send(ctx, LoanAsk::DropBegin { job })?;
+    let open = still_mine(me, &reader, job, None)?;
+    send(me, LoanAsk::DropBegin { job })?;
     mark("loan:drop-begun")?;
     let Some(lent) = read_lent(&site.control, open.n)? else {
         send(
-            ctx,
+            me,
             LoanAsk::DropEnd {
                 job,
                 unchanged: false,
@@ -556,7 +590,7 @@ pub fn drop_code(ctx: &Ctx, job: JobId, mark: Mark) -> Result<Returned, Fail> {
     put_back(&site.control, &site.ai, &lent.tree)?;
     mark("loan:restored")?;
     send(
-        ctx,
+        me,
         LoanAsk::DropEnd {
             job,
             unchanged: false,
@@ -567,11 +601,11 @@ pub fn drop_code(ctx: &Ctx, job: JobId, mark: Mark) -> Result<Returned, Fail> {
 }
 
 /// 不改了會丟掉哪些檔：跟 `lent` 比。不送通道、不動記號與資料夾（只會在控制程式那份的 git 多存檔案內容）。
-pub fn list_code(ctx: &Ctx, job: JobId) -> Result<Vec<String>, Fail> {
+pub fn list_code(ctx: &Ctx, me: &Caller, job: JobId) -> Result<Vec<String>, Fail> {
     let reader = Reader::open(&ctx.db)?;
     let site = site(ctx, &reader, job)?;
     let _lock = lock(&site)?;
-    let open = still_mine(&reader, job, None)?;
+    let open = still_mine(me, &reader, job, None)?;
     let Some(lent) = read_lent(&site.control, open.n)? else {
         return Ok(vec!["還沒整理好，沒有會丟的".to_string()]);
     };

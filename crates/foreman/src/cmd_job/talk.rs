@@ -65,6 +65,11 @@ pub fn save(ctx: &Ctx, job: JobId, file: &Path, seen: i64) -> u8 {
                 "下次接手會先看到。"
             };
             say(&format!("記好了：工作 {name} 談到哪，第 {n} 份。{then}"));
+            // 只提醒：拿到編輯器改的還沒交還，foreman 不會接著做。
+            if let Some(Ok(Some(line))) = (reader.as_ref()).map(|r| super::loan::lent_line(r, job))
+            {
+                say(&format!("{line}。"));
+            }
             if let Some(Ok(Some(line))) = live.map(|(reader, r, panel)| unheeded(reader, r, panel))
             {
                 say(&format!("{line}。"));

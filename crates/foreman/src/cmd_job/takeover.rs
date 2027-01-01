@@ -71,8 +71,6 @@ pub fn run(ctx: &Ctx, job: JobId) -> u8 {
     }
 }
 
-/// 談定的事還差交代時要印的那段：停在收尾、`wrap_up` 是 `Settled`（沒交代的與還在談的都列），
-/// 或統籌工作還有沒交代的（只列沒交代的：按〔結束這件〕不看還在談）。其他是 `None`。
 /// 這件的程式在不在編輯器手上、拿不拿得走；同分頁比這支指令自己的對話編號。
 fn loan_now(reader: &Reader, job: JobId) -> Result<LoanNow, StoreError> {
     if let Some(l) = reader
@@ -92,6 +90,8 @@ fn loan_now(reader: &Reader, job: JobId) -> Result<LoanNow, StoreError> {
     })
 }
 
+/// 談定的事還差交代時要印的那段：停在收尾、`wrap_up` 是 `Settled`（沒交代的與還在談的都列），
+/// 或統籌工作還有沒交代的（只列沒交代的：按〔結束這件〕不看還在談）。其他是 `None`。
 fn settled_guide(reader: &Reader, r: &Readable) -> Result<Option<SettledGuide>, StoreError> {
     let job = r.row.id;
     let talking = match &r.wrap_up {
