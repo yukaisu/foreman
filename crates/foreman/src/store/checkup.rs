@@ -18,7 +18,7 @@ use std::time::Duration;
 /// 查超過多久就收掉、算沒查出來。查的 AI 考試時每題約 20 秒，20 分鐘是它卡住了。
 /// 什麼時候放寬：巡查紀錄常看到「查超過 20 分鐘」而它寫過的發現看得出還在往下查，才拉長。
 pub const LIMIT: Duration = Duration::from_secs(20 * 60);
-/// 停下多久還沒派出去就放手：還沒派出去多半是額度或帳號停著，再等下去查到的也過時了。
+/// 停下多久還沒查成就放手（還沒派出去、或暫時的失敗一直沒好）：多半是額度或帳號停著、一直連不上，再等下去查到的也過時了。
 /// 放手的多半是額度或帳號停著、恢復時已經過了很久，才考慮拉長；拉長前先看停著的那段時間有沒有人已經自己處理掉。
 pub const WAIT: Duration = Duration::from_secs(30 * 60);
 /// 同時最多查幾件：它只讀檔、不編譯，跟寫程式的 AI 用同一份額度，多了會跟它們搶。
@@ -331,7 +331,7 @@ fn running(conn: &Connection) -> Result<usize, StoreError> {
 /// 給人看的五種（`job show` 與網頁失敗卡）；代號是網頁格式說明 `failed.checkup.state` 的正本。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shown {
-    /// 停下了，還沒派出去（等額度、等別的工人收掉、整理紀錄中都算）。
+    /// 停下了，還沒派出去、或上一次暫時的失敗正等著再派（等額度、等別的工人收掉、整理紀錄中都算）。
     Waiting,
     /// 還沒派出去，而且在查的已經滿了。
     Queued,
@@ -396,7 +396,7 @@ pub fn shown(c: &Checkup, running: usize) -> Option<Shown> {
     })
 }
 
-/// 最晚幾點有結果：還沒派出去是停下後排隊上限＋查的上限，在查是開始查後查的上限；查完、沒查出來、略過是 `None`。
+/// 最晚幾點有結果：等著查（還沒派出去、或等著再派）是停下後排隊上限＋查的上限（停下滿排隊上限就不再派，所以再派那次也在這之內），在查是開始查後查的上限；查完、沒查出來、略過是 `None`。
 /// 過了這時間巡查會記成沒查出來，所以還沒結果是控制程式沒在跑，或不是用 `foreman run --ai claude` 開的（只有那樣巡查才派人查）。
 pub fn due_at(c: &Checkup) -> Option<Millis> {
     let ms = |d: Duration| Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX);
