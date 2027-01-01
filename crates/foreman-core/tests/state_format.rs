@@ -1029,6 +1029,13 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             ),
         ),
         (
+            Note::DigestJoined {
+                key: "a".into(),
+                title: "看看「外掛」值不值得用".into(),
+            },
+            r#"{"kind":"digest_joined","key":"a","title":"看看「外掛」值不值得用"}"#,
+        ),
+        (
             Note::TakenToEditor { step: 6 },
             r#"{"kind":"taken_to_editor","step":6}"#,
         ),
@@ -1287,6 +1294,7 @@ fn note_index(note: &Note) -> usize {
         Note::Recovered { .. } => 62,
         Note::PressedForYou { .. } => 63,
         Note::Stalled { .. } => 64,
+        Note::DigestJoined { .. } => 65,
     }
 }
 
@@ -1340,7 +1348,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 65, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 66, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

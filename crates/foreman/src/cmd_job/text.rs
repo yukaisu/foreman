@@ -604,6 +604,12 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             format!("{who}改了{what}，原因：「{}」", plain(why))
         }
         Note::Retitled { from, to } => format!("標題從「{from}」改成「{to}」"),
+        Note::DigestJoined { title, .. } => {
+            format!(
+                "每日整理那天又按了一則〔現在就想試〕，加進這件：{}",
+                plain(title)
+            )
+        }
         Note::StreamChanged {
             from,
             to,

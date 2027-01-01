@@ -345,6 +345,9 @@ pub struct OpenDigest {
     /// 沒有是空字串。
     pub url: String,
     pub brief: crate::digest::Brief,
+    /// 按〔現在就想試〕開的是 true：同一天還沒開始的那件有的話加進去，不另開（`store/digest.rs` 的 `open`）。
+    /// 按〔變成工作〕是 false：使用者點名要單獨開一件。
+    pub gather: bool,
 }
 
 /// 從新面板開一件工作（`store/lane.rs`）。字照使用者打的，寫法對不對由那裡判。
@@ -389,12 +392,13 @@ pub struct LaneWrapped {
     pub lane_version: i64,
 }
 
-/// 開好的、或本來就開過的那件。
+/// 開好的、或本來就開過的那件。`new` 是剛開的，`joined` 是剛加進同一天那件的；兩個都不是就是本來就開過。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DigestOpened {
     pub job: JobId,
     pub version: i64,
     pub new: bool,
+    pub joined: bool,
 }
 
 /// 開一批子工作的結果。

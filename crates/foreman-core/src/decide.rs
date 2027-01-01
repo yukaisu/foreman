@@ -626,6 +626,13 @@ pub enum Note {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clash: Option<String>,
     },
+    /// 每日整理那天又按了一則〔現在就想試〕，加進這件（同一天還沒開始的那件）：`key` 是那一則的代號，`title` 是它自己開成
+    /// 一件時會用的標題。標題與說明跟著換成整批的，但不記成 `Retitled`、`BriefChanged`：那兩種是使用者或編輯器裡的 AI 改的，
+    /// 記了之後再按的一則會以為手改過而另開。資料檔那層記的（`foreman` 的 `store/digest.rs`），`decide` 不發。
+    DigestJoined {
+        key: String,
+        title: String,
+    },
     /// 工作類型改了（代號）；`from` 是 `None` 是原本沒標。資料檔那層記的，`decide` 不發。
     TypeChanged {
         #[serde(default, skip_serializing_if = "Option::is_none")]

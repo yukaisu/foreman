@@ -359,6 +359,10 @@ const PINNED: &[(&str, &str)] = &[
         "078_notes",
         "f2a2ee0ee5bb363734df042dba73e8193b69b3ce251671fa8337d5ac4f337004",
     ),
+    (
+        "079_digest_gather",
+        "f0ddec63c54dfe4c8b87cf3f29b9cd70edd56489d6c6751d827e9c5f732715e8",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -504,6 +508,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (76, BUILT_V18),
     (77, BUILT_V18),
     (78, BUILT_V18),
+    (79, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1308,6 +1313,38 @@ fn results_start_is_filled_from_the_last_update_and_left_alone() {
     assert_eq!(start(&empty), [], "新開的資料檔沒有更早的結果要藏");
 }
 
+/// 第 79 版重建每日整理那張表（一件能對到好幾則）：升級前的每一列原樣搬過去、沒有引用、不算攢的，每一則都還查得到開成哪件。
+#[test]
+fn old_digest_rows_survive_the_new_key() {
+    let db = temp_dir("mig-digest-gather").join("foreman.db");
+    load_sample_then_upgrade(&db, 78, &MIGRATIONS[..78]);
+    let mut conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "INSERT INTO digest_jobs (job_id, date, key, url) VALUES
+         (2, '2026-12-08', 'b', ''), (3, '2026-12-07', 'a', 'https://example.com/plugin');",
+    )
+    .unwrap();
+    let rows = |conn: &Connection, cols: &str| -> Vec<String> {
+        let sql = format!("SELECT {cols} FROM digest_jobs ORDER BY job_id");
+        let mut stmt = conn.prepare(&sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let cols = "job_id || '|' || date || '|' || key || '|' || url";
+    let before = rows(&conn, cols);
+    assert_eq!(before.len(), 3);
+    migrate(&mut conn, MIGRATIONS).unwrap();
+    assert_eq!(rows(&conn, cols), before);
+    let added = "coalesce(quote, '-') || gather";
+    assert_eq!(rows(&conn, added), vec!["-0"; 3]);
+    drop(conn);
+    let reader = Reader::open(&db).unwrap();
+    for (job, date, key, url) in [(1, "2026-12-09", "a", "x"), (2, "2026-12-08", "b", "")] {
+        let got = reader.one_read(|s| s.digest_taken(date, key, url)).unwrap();
+        assert_eq!(got.map(|(j, _)| j), Some(job), "{date} {key}");
+    }
+}
+
 /// 第 30 版重建授權那張表：升級前勾的每一格原樣搬過去。
 #[test]
 fn old_grants_survive_the_new_kind() {
@@ -1514,7 +1551,7 @@ INSERT INTO upgrades (job_id, table_name, to_version, at, skipped)
   VALUES (5, 'walk', 1, 2, '[{\"job\":9,\"title\":\"暫停\",\"raw\":\"讀不懂\"}]');
 INSERT INTO upgrade_items (upgrade, target, from_version, from_fp, listed, outcome, kept_by_you)
   SELECT 5, 8, 1, fingerprint, state, 'kept', 1 FROM jobs WHERE id = 8;
-INSERT INTO digest_jobs VALUES (1, '2026-12-09', 'a', 'https://example.com/plugin');
+INSERT INTO digest_jobs VALUES (1, '2026-12-09', 'a', 'https://example.com/plugin', '一句話：可以直接裝外掛', 1);
 INSERT INTO plan_looks VALUES (2, 'review', '會刪資料', NULL, 2);
 INSERT INTO prevent_items (title, make, scope, again, proposal, state, rev, decided_at, actor, by_editor, said, text, rule_at, project, became_job, must, proof)
   VALUES ('測試拿秒數判斷', 'check', 'project', '新寫的測試', '寫了就紅', 'closed', 4, 5, 'cli', 1, '做成檢查', NULL, NULL, 'p', 5, '放壞例子會紅', '放了，紅了');
