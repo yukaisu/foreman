@@ -13,7 +13,7 @@ import {
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
   criteriaChanges, criteriaHead, decided, howRow, howTop, planHalves, returnAsk, criteriaStale, criteriaVerdict, unreviewedText, seenText, othersOf, unseenOf,
   deniedAct, deniedWho,
-  CHECKUP_STATE, CHECKUP_VERDICT, checkupText,
+  CHECKUP_STATE, CHECKUP_VERDICT, checkupText, STALL_LOOK, STALL_STATE, stallText,
   THROUGH_STOP, agreedLine, settleLabel, talkingLine, wordsHead, throughLine, throughStopText, throughSure, lookLine, lookOff, planTip,
   setCodes, withCodes, withCodesFirstLine,
 } from '../js/text.js';
@@ -1092,4 +1092,43 @@ test('失敗卡「另一個 AI」那列：五種狀態、三種判斷、過了�
   // 沒有那一筆、認不得的狀態：不畫那列。
   for (const c of [null, undefined, 'found', {}, { state: 'skipped' }, { state: 'toString' }]) assert.equal(say(c), null, JSON.stringify(c));
   assert.equal(Object.keys(CHECKUP_STATE).length, 5);
+});
+
+test('摘要「另一個 AI」看卡住：五種狀態的句子、最晚幾點、滿 3 次換掉最後一行、空的欄位不印、認不得的狀態不畫', () => {
+  const say = (s, now = NOW) => stallText(s, now, TZ);
+  // 09:20 起沒動作、09:35 派它去看（假資料的現在是 12/9 10:00）。
+  const base = { ring: 'quiet', mark: NOW - 40 * MIN, at: NOW - 25 * MIN, look: null, found: null, advice: null, why: null, detail: null, ended_at: null, due_at: null, looked: 0, capped: false };
+  assert.equal(say({ ...base, state: 'waiting', due_at: NOW + 25 * MIN }), '09:20 之後沒有新動作，09:35 決定派它去看有沒有卡住，還沒派出去，最晚 10:25 會有結果。');
+  assert.equal(say({ ...base, state: 'looking', due_at: NOW + 15 * MIN }), '09:20 之後沒有新動作，09:35 派它去看有沒有卡住，正在看，最晚 10:15 會有結果。');
+  // 過了最晚時間（控制程式沒在跑才會）、時間讀不懂：不寫幾點。
+  assert.equal(say({ ...base, state: 'looking', due_at: NOW }), '09:20 之後沒有新動作，09:35 派它去看有沒有卡住，正在看，已經過了預計時間，還沒有結果。');
+  assert.equal(say({ ...base, state: 'waiting', due_at: null }), '09:20 之後沒有新動作，09:35 決定派它去看有沒有卡住，還沒派出去，已經過了預計時間，還沒有結果。');
+  // 看完：三種判斷各一，查到、建議照原樣換行，最後寫這次執行看完幾次。
+  const seen = { ...base, state: 'seen', ended_at: NOW - 23 * MIN, found: '最後是 flock\n之後沒輸出', advice: '停掉重做', looked: 1 };
+  const pairs = [['stuck', '卡住了'], ['fine', '沒卡住'], ['unsure', '看不出來'], [null, '（判斷讀不出來）'], ['later', '（判斷讀不出來）']];
+  assert.equal(pairs.length - 2, Object.keys(STALL_LOOK).length, '三種判斷要各有一個樣本');
+  for (const [look, word] of pairs) {
+    assert.equal(say({ ...seen, look }), `09:20 之後沒有新動作，09:35 派它去看有沒有卡住，09:37 看完：${word}。這是它的看法。\n查到：最後是 flock\n之後沒輸出\n建議：停掉重做\n這次執行已經看過 1 次。`, String(look));
+  }
+  // 空的欄位那行不印；看完 0 次（照理不會）不寫次數。
+  assert.equal(say({ ...seen, look: 'fine', found: ' ', advice: null, looked: 0 }), '09:20 之後沒有新動作，09:35 派它去看有沒有卡住，09:37 看完：沒卡住。這是它的看法。');
+  // 沒看成也接之前看過幾次（沒看成的不算進去）。
+  const gave = { ...base, state: 'not_seen', ended_at: NOW - 5 * MIN, why: '看超過 20 分鐘。', looked: 2 };
+  assert.equal(say(gave), '09:20 之後沒有新動作，09:35 派它去看有沒有卡住，沒看成：看超過 20 分鐘。\n這次執行已經看過 2 次。');
+  assert.equal(say({ ...gave, why: null, found: '它在等鎖', looked: 0 }), '09:20 之後沒有新動作，09:35 派它去看有沒有卡住，沒看成：（沒寫原因）。\n看到一半寫下的：它在等鎖');
+  // 滿 3 次：最近一次照印，最後一行換成不再派；只有滿 3 次那列時只寫那一行。
+  assert.equal(say({ ...seen, look: 'stuck', found: null, advice: null, looked: 3, capped: true }), '09:20 之後沒有新動作，09:35 派它去看有沒有卡住，09:37 看完：卡住了。這是它的看法。\n這次執行已經看過 3 次，又安靜下來也不再派它去看。');
+  assert.equal(say({ ...base, state: 'capped', ring: null, mark: null, at: null, looked: 3, capped: true }), '這次執行已經看過 3 次，又安靜下來也不再派它去看。');
+  // 另外兩種原因不寫幾點。
+  assert.equal(say({ ...base, state: 'waiting', ring: 'repeat', due_at: NOW + MIN }).split('，')[0], '一直做同一個動作、得到同樣結果');
+  // 重複那種帶了細節就用細節（接成一行、句尾的句號拿掉）；只有空白、或不是重複那種的細節不用。
+  const detail = '同一個動作、同樣的結果出現了 6 次，最近一次在 09:34:05。\n動作：Bash make。';
+  assert.equal(say({ ...base, state: 'waiting', ring: 'repeat', detail, due_at: NOW + MIN }), '同一個動作、同樣的結果出現了 6 次，最近一次在 09:34:05。 動作：Bash make，09:35 決定派它去看有沒有卡住，還沒派出去，最晚 10:01 會有結果。');
+  for (const blank of [' \n ', '。', '。。', '。\n。']) assert.equal(say({ ...base, state: 'waiting', ring: 'repeat', detail: blank, due_at: NOW + MIN }).split('，')[0], '一直做同一個動作、得到同樣結果', JSON.stringify(blank));
+  assert.equal(say({ ...base, state: 'waiting', detail, due_at: NOW + MIN }).split('，')[0], '09:20 之後沒有新動作');
+  assert.equal(say({ ...base, state: 'waiting', ring: 'repeat', detail: '動作：x。\n。', due_at: NOW + MIN }).split('，')[0], '動作：x');
+  // 沒有那一筆、認不得的狀態：不畫那列。
+  assert.equal(say(null), null);
+  assert.equal(say({ ...base, state: 'skipped' }), null);
+  assert.equal(Object.keys(STALL_STATE).length, 5);
 });

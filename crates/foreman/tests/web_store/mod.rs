@@ -728,6 +728,42 @@ impl World {
         self.h.checkup_act(job, run).unwrap();
     }
 
+    /// 另一個 AI 看過這件現在在跑的那次有沒有卡住：35 分鐘前起沒動作、20 分鐘前派、看完判「沒卡住」，同巡查寫的順序。
+    fn stall_seen(&self, job: JobId) {
+        use foreman::store::stall::{Key, Ring, StallWrite, State};
+        let key = Key {
+            job,
+            run: self.run(job),
+            ring: Ring::Quiet,
+            mark: ago(35),
+        };
+        assert!(
+            self.h
+                .stall(StallWrite::Queue {
+                    detail: None,
+                    key,
+                    now: ago(20)
+                })
+                .unwrap()
+        );
+        for (state, now) in [(State::Running, ago(19)), (State::Done, ago(17))] {
+            let done = state == State::Done;
+            let w = StallWrite::Set {
+                key,
+                state,
+                look: done.then_some(foreman::worker::stall::Look::Fine),
+                found: done.then(|| {
+                    "它在一個一個讀分享頁的樣板，\n每個檔都很大，讀得慢但有在往前。".to_string()
+                }),
+                advice: done.then(|| "不用動它。".to_string()),
+                why: None,
+                no_fault: false,
+                now,
+            };
+            assert!(self.h.stall(w).unwrap());
+        }
+    }
+
     pub fn event(&self, job: JobId, event: Event, actor: Actor) {
         send(&self.h, job, event, actor).unwrap();
     }
@@ -1873,6 +1909,7 @@ impl World {
             "job_id": id, "run": self.run(id), "n": 8, "at": ago(5), "tool": "WebFetch", "what": "",
             "layer": "claude_code", "by": "auto_mode", "rule": null, "why": "會把書單送到外面"}),
         );
+        self.stall_seen(id);
         let first = id;
 
         // 在做、已經有 PR（還在跑檢查）：卡上有〔檢查通過後自動合併〕。

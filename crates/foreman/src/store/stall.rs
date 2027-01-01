@@ -514,7 +514,7 @@ fn judge(tx: &Transaction, c: &StallCheck, doer_alive: bool) -> Result<Option<Pl
         Ring::Long | Ring::Repeat => {}
     }
     let plan = match (c.state, c.look) {
-        (State::Done, Some(Look::Stuck)) => Plan::Stalled(said(c)),
+        (State::Done, Some(Look::Stuck)) => Plan::Stalled(looked_said(c)),
         (State::Done, Some(Look::Fine)) => Plan::Nothing(Action::None),
         (State::Done, Some(Look::Unsure) | None) => Plan::Broken(stop_reason(c, &[])),
         (State::GaveUp, _) if c.no_fault => Plan::Nothing(Action::Unseen),
@@ -582,7 +582,7 @@ fn sentence(text: Option<&str>) -> String {
 }
 
 /// 看的 AI 查到的與建議，一段；兩樣都沒寫是空的。
-fn said(c: &StallCheck) -> String {
+fn looked_said(c: &StallCheck) -> String {
     let found = sentence(c.found.as_deref());
     let advice = sentence(c.advice.as_deref());
     if found.is_empty() && advice.is_empty() {
@@ -627,7 +627,7 @@ pub fn stop_reason(c: &StallCheck, rows: &[StallCheck]) -> String {
         }
         State::Done | State::Todo | State::Running | State::Skipped => format!(
             "另一個 AI 看它有沒有卡住，看不出來（叫它去看的原因：{ring}）。{}",
-            said(c)
+            looked_said(c)
         ),
     }
 }
@@ -645,4 +645,103 @@ pub fn before_line(c: &StallCheck) -> Option<String> {
         when(Some(c.at)),
         c.key.ring.words()
     ))
+}
+
+/// 給人看的五種（`job show` 歷史、網頁摘要；代號是網頁格式說明那份的正本）。`skipped` 不給人看。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// 響了、還沒派出去（排隊等空位也算：對看的人沒有差別）。
+    Waiting,
+    /// 查的 AI 在看。
+    Looking,
+    /// 看完。
+    Seen,
+    /// 沒看成，`why` 寫原因。
+    NotSeen,
+    /// 這次執行已經看完 `LOOKS_MAX` 次，不再派。
+    Capped,
+}
+
+impl Shown {
+    pub const ALL: [Shown; 5] = [
+        Shown::Waiting,
+        Shown::Looking,
+        Shown::Seen,
+        Shown::NotSeen,
+        Shown::Capped,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Shown::Waiting => "waiting",
+            Shown::Looking => "looking",
+            Shown::Seen => "seen",
+            Shown::NotSeen => "not_seen",
+            Shown::Capped => "capped",
+        }
+    }
+}
+
+/// 這一列給人看的樣子；不用看了（`skipped`）是 `None`。不帶萬用分支：狀態多一種就編不過。
+pub fn shown(c: &StallCheck) -> Option<Shown> {
+    match c.state {
+        State::Todo => Some(Shown::Waiting),
+        State::Running => Some(Shown::Looking),
+        State::Done => Some(Shown::Seen),
+        State::GaveUp => Some(Shown::NotSeen),
+        State::Capped => Some(Shown::Capped),
+        State::Skipped => None,
+    }
+}
+
+/// 最晚幾點有結果：還沒派出去是響的時刻＋最多等多久派出去＋最多看多久，在看是開始看的時刻＋最多看多久；
+/// 其他是 `None`。上限跟巡查用同一份（`store/checkup.rs` 的 `WAIT`、`LIMIT`，`worker/watch/stall_round.rs` 的 `Stalls::new`）。
+pub fn due_at(c: &StallCheck) -> Option<Millis> {
+    use super::checkup::{LIMIT, WAIT};
+    let ms = |d: std::time::Duration| i64::try_from(d.as_millis()).unwrap_or(i64::MAX);
+    match c.state {
+        State::Todo => Some(c.at.saturating_add(ms(WAIT)).saturating_add(ms(LIMIT))),
+        State::Running => Some(c.started_at.unwrap_or(c.at).saturating_add(ms(LIMIT))),
+        State::Done | State::GaveUp | State::Skipped | State::Capped => None,
+    }
+}
+
+/// 查的 AI 寫的一段字（為什麼響的細節也是：動作與回來的開頭是做事的 AI 的）：照換行分行、每行洗掉控制字元與改方向的字（整段一起洗會黏成一行），空的那行丟掉；全空是 `None`。
+pub(crate) fn said(text: Option<&str>) -> Option<String> {
+    let lines: Vec<String> = (text.unwrap_or_default().lines())
+        .map(foreman_core::said::plain)
+        .filter(|l| !l.is_empty())
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// 網頁點開一件正在做的工作，摘要「另一個 AI」那列（格式說明「面板的欄位」`stall`）。`rows` 是工作現在在跑的那次執行的列。
+/// 取還沒派出去、正在看、看完、沒看成裡響得最晚的那列當「最近一次」，另給這次執行看完幾次、有沒有滿 3 次不再派；
+/// 兩樣都沒有（沒看過、只有不用看了的）回 `None`。只有滿 3 次那列時 `state` 是 `capped`，其他欄是 null。
+/// 放在這裡不放 `web/`：網頁後端只接線（`scripts/control-lines.sh` 的上限）。
+pub fn panel(rows: &[StallCheck]) -> Option<serde_json::Value> {
+    let latest = (rows.iter())
+        .filter(|c| !matches!(shown(c), None | Some(Shown::Capped)))
+        .max_by_key(|c| (c.at, c.key));
+    let capped = rows.iter().any(|c| c.state == State::Capped);
+    if latest.is_none() && !capped {
+        return None;
+    }
+    let looked = rows.iter().filter(|c| c.state == State::Done).count();
+    let state = latest.and_then(shown).unwrap_or(Shown::Capped);
+    Some(serde_json::json!({
+        "state": state.as_str(),
+        "ring": latest.map(|c| c.key.ring.as_str()),
+        "mark": latest.map(|c| c.key.mark),
+        "look": latest.and_then(|c| c.look).map(look_code),
+        "found": latest.and_then(|c| said(c.found.as_deref())),
+        "advice": latest.and_then(|c| said(c.advice.as_deref())),
+        "why": latest.and_then(|c| said(c.why.as_deref())),
+        "detail": latest.and_then(|c| said(c.detail.as_deref())),
+        "at": latest.map(|c| c.at),
+        "ended_at": latest.and_then(|c| c.ended_at),
+        "due_at": latest.and_then(due_at),
+        "looked": looked,
+        "capped": capped,
+    }))
 }

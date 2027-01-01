@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { CHECKUP_STATE, CHECKUP_VERDICT, CHECK_KIND, GLOBAL_WHY, KIND_LABEL, NOTE_SOURCE, PR_STATES, REVIEW_PICK, PLAN_DETAIL, RULE_LABEL, STANDUP_PART, TRACKS, WHY } from '../js/text.js';
+import { CHECKUP_STATE, CHECKUP_VERDICT, STALL_LOOK, STALL_RING, STALL_STATE, CHECK_KIND, GLOBAL_WHY, KIND_LABEL, NOTE_SOURCE, PR_STATES, REVIEW_PICK, PLAN_DETAIL, RULE_LABEL, STANDUP_PART, TRACKS, WHY } from '../js/text.js';
 import { KIND_ORDER, PLACES, STATE_GROUP } from '../js/board.js';
 import { LOCAL_ONLY } from '../js/rules.js';
 import { ACTIONS, CHANGED_TEXT, CONFIRM_GAP_MS, REPAIRED_TEXT, TWICE } from '../js/act.js';
@@ -279,4 +279,13 @@ test('計畫分上下半的那一行跟控制程式認的一字不差', async ()
 test('失敗卡「另一個 AI」的五種狀態與三種判斷跟格式說明 `failed` 那列一樣', () => {
   assert.deepEqual(Object.keys(CHECKUP_STATE), codesIn('| `failed` | `{how', '`checkup.state` 是'));
   assert.deepEqual(Object.keys(CHECKUP_VERDICT), codesIn('| `failed` | `{how', '`checkup.verdict` 是'));
+});
+
+test('摘要「另一個 AI」看卡住的五種狀態、三種原因、三種判斷跟格式說明 `stall` 那列一樣，判斷的字也一樣', () => {
+  assert.deepEqual(Object.keys(STALL_STATE), codesIn('| `stall` |', '`stall.state` 是'));
+  assert.deepEqual(Object.keys(STALL_RING), codesIn('| `stall` |', '`stall.ring` 是'));
+  assert.deepEqual(Object.keys(STALL_LOOK), codesIn('| `stall` |', '`stall.look` 是'));
+  const line = doc.split('\n').find((l) => l.startsWith('| `stall` |'));
+  const pairs = Object.entries(STALL_LOOK).map(([code, word]) => `\`${code}\` ${word}`).join('、');
+  assert.ok(line.includes(pairs), `格式說明要寫「${pairs}」`);
 });

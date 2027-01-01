@@ -82,6 +82,7 @@ pub fn read(
         "risk": risk(s, &r, &side)?,
         "judged": s.judged(now, &r)?,
         "denied": denied(s, id)?,
+        "stall": s.stall_panel(&r)?,
         CI_FILES: ci(&r, &texts),
         "paused_work": null,
     });

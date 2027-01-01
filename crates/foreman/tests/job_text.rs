@@ -8,7 +8,7 @@
 
 mod store_common;
 
-use foreman::cmd_job::text::{self, Aside, DeniedItem, Steps};
+use foreman::cmd_job::text::{self, Aside, DeniedItem, StallItem, Steps};
 use foreman::cmd_job::{act, code, db_path};
 use foreman::guard::model::OFF_RULE;
 use foreman::guard::{BY_AUTO_MODE, Layer};
@@ -16,10 +16,12 @@ use foreman::inbox::door::Door;
 use foreman::store::denials::{Denied, DeniedRow};
 use foreman::store::helpers::{HelperEnd, HelperNote, HelperRow, LINE, REPLY, ROUND, RunPlace};
 use foreman::store::read::Reader;
+use foreman::store::stall::{self, Key, Ring, StallCheck, State};
 use foreman::store::writer::Writer;
 use foreman::store::{
     Actor, By, Move, MoveAct, NewJob, Opening, Read, SettledPending, Shelf, StoreError, WrapUp,
 };
+use foreman::worker::stall::Look;
 use foreman_core::decide::Swap;
 use foreman_core::decide::{
     EditorPick, Event, Note, RecoverHow, Refusal, ResolvedIn, Skip, Status, WakeWhy, Why,
@@ -1640,21 +1642,168 @@ fn asides_mix_denied_and_helpers_by_time() {
     only_end.helper.started_at = None;
     let started = helper(end(), None);
     let rows = vec![at(1, 59_000), at(2, 60_000), at(3, 67_000), at(4, 69_000)];
-    let got: Vec<(i64, &str)> = (text::asides(rows, vec![only_end, started]).iter())
+    let mut looked = stall_item(State::Done, 60_000);
+    looked.live = false;
+    let stalls = vec![looked, stall_item(State::Todo, 50_000)];
+    let got: Vec<(i64, &str)> = (text::asides(rows, vec![only_end, started], stalls).iter())
         .map(|(at, a)| match a {
             Aside::Helper(_) => (*at, "小幫手"),
             Aside::Denied(_) => (*at, "擋下"),
+            Aside::Stall(_) => (*at, "看卡住"),
         })
         .collect();
     let want = [
+        (50_000, "看卡住"),
         (59_000, "擋下"),
         (60_000, "小幫手"),
         (60_000, "擋下"),
+        (60_000, "看卡住"),
         (67_000, "擋下"),
         (68_000, "小幫手"),
         (69_000, "擋下"),
     ];
     assert_eq!(got, want);
+}
+
+/// 看卡住的一列：第 1 件第 12 次執行在第 0 格，10:00 起安靜、10:15:04 響。
+fn stall_item(state: State, at: i64) -> StallItem {
+    let row = StallCheck {
+        detail: None,
+        key: Key {
+            job: 1,
+            run: 12,
+            ring: Ring::Quiet,
+            mark: at - 904_000,
+        },
+        state,
+        look: None,
+        found: None,
+        advice: None,
+        why: None,
+        action: None,
+        no_fault: false,
+        at,
+        started_at: None,
+        ended_at: None,
+    };
+    StallItem {
+        step: Some(0),
+        shown: stall::shown(&row).expect("skipped 不給人看"),
+        row,
+        live: true,
+    }
+}
+
+/// 歷史裡一筆看卡住：五種給人看的樣子、三種判斷、三種原因、還沒結果的只在這次執行還在跑時寫最晚幾點、
+/// 過了預計時間、查的 AI 寫的多行字與控制字元。拿掉 `plain`、拿掉切行、改字都紅。
+#[test]
+fn stall_lines_cover_every_state() {
+    let table = demo_table();
+    let steps = Steps::new(Some(&table));
+    let place = format!("{}（執行編號 12）", steps.name(0));
+    let now = 1_000_000;
+    let lines = |item: &StallItem, now: i64| text::stall_lines(item, &steps, now);
+    let first = format!("{place}另一個 AI 看有沒有卡住：15 分 4 秒沒有新動作");
+
+    // 還沒派出去：最晚＝響的時刻＋30 分鐘＋20 分鐘。
+    let waiting = stall_item(State::Todo, now);
+    assert_eq!(
+        lines(&waiting, now),
+        [first.clone(), "還沒派出去，最晚 50 分後有結果".into()]
+    );
+    let late = now + 50 * 60_000;
+    assert_eq!(
+        lines(&waiting, late)[1],
+        "還沒派出去，已經過了預計時間，還沒有結果"
+    );
+    let mut old = waiting;
+    old.live = false;
+    assert_eq!(lines(&old, now)[1], "還沒派出去");
+
+    // 正在看：最晚＝開始看＋20 分鐘。
+    let mut looking = stall_item(State::Running, now);
+    looking.row.started_at = Some(now + 2 * 60_000);
+    assert_eq!(lines(&looking, now)[1], "正在看，最晚 22 分後有結果");
+    assert_eq!(
+        lines(&looking, now + 22 * 60_000)[1],
+        "正在看，已經過了預計時間，還沒有結果"
+    );
+
+    // 看完：三種判斷各一，字直接用 `Look::ALL`；查到、建議照換行分行、洗掉控制字元。
+    for (look, word) in Look::ALL {
+        let mut seen = stall_item(State::Done, now);
+        seen.row.look = Some(look);
+        seen.row.started_at = Some(now);
+        seen.row.ended_at = Some(now + 133_000);
+        seen.row.found = Some("最後是 flock\u{1b}[31m\n之後沒輸出\u{202e}".into());
+        seen.row.advice = Some("停掉重做".into());
+        assert_eq!(
+            lines(&seen, now),
+            [
+                first.clone(),
+                format!("看完（花 2 分 13 秒），判斷：{word}（這是它的看法）"),
+                "查到：最後是 flock [31m".into(),
+                "  之後沒輸出".into(),
+                "建議：停掉重做".into(),
+            ]
+        );
+    }
+    let mut blank = stall_item(State::Done, now);
+    blank.row.advice = Some(" \u{7} ".into());
+    assert_eq!(
+        lines(&blank, now)[1..],
+        ["看完，判斷：（判斷讀不出來）（這是它的看法）".to_string()]
+    );
+
+    // 沒看成：原因照記的那句，有看到一半寫下的接一行；沒寫原因寫「（沒寫原因）」。
+    let mut gave = stall_item(State::GaveUp, now);
+    gave.row.why = Some("看超過 20 分鐘".into());
+    assert_eq!(
+        lines(&gave, now)[1..],
+        ["沒看成：看超過 20 分鐘".to_string()]
+    );
+    gave.row.found = Some("它在等鎖".into());
+    assert_eq!(lines(&gave, now)[2], "看到一半寫下的：它在等鎖");
+    gave.row.why = None;
+    assert_eq!(lines(&gave, now)[1], "沒看成：（沒寫原因）");
+
+    // 滿 3 次。
+    let capped = stall_item(State::Capped, now);
+    assert_eq!(
+        lines(&capped, now)[1..],
+        ["這次執行已經看過 3 次，又安靜下來也不再派它去看".to_string()]
+    );
+
+    // 另外兩種原因的字照 `Ring::words`。
+    for ring in [Ring::Long, Ring::Repeat] {
+        let mut other = stall_item(State::Todo, now);
+        other.row.key.ring = ring;
+        let want = format!("{place}另一個 AI 看有沒有卡住：{}", ring.words());
+        assert_eq!(lines(&other, now)[0], want);
+    }
+
+    // 重複那種存了細節就用細節：動作與回來的開頭是做事的 AI 的，洗過控制字元、接成一行。
+    // 只有空白的細節照 `Ring::words`；安靜那種就算帶了細節也照算安靜多久。
+    let mut repeat = stall_item(State::Todo, now);
+    repeat.row.key.ring = Ring::Repeat;
+    repeat.row.detail = Some(
+        "同一個動作、同樣的結果出現了 6 次，最近一次在 10:15:00。\n動作：Bash make\u{1b}[2J。回來的開頭：「flock: failed」"
+            .to_string(),
+    );
+    assert_eq!(
+        lines(&repeat, now)[0],
+        format!(
+            "{place}另一個 AI 看有沒有卡住：同一個動作、同樣的結果出現了 6 次，最近一次在 10:15:00。 動作：Bash make [2J。回來的開頭：「flock: failed」"
+        )
+    );
+    repeat.row.detail = Some(" \n ".to_string());
+    assert_eq!(
+        lines(&repeat, now)[0],
+        format!("{place}另一個 AI 看有沒有卡住：{}", Ring::Repeat.words())
+    );
+    let mut quiet = stall_item(State::Todo, now);
+    quiet.row.detail = Some("不該印".to_string());
+    assert_eq!(lines(&quiet, now)[0], first);
 }
 
 #[test]
