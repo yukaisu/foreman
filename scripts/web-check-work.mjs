@@ -32,8 +32,9 @@ const MIN_PX = 12;
 const ready = (page) => page.waitForSelector('body[data-ready="yes"]', { timeout: 20_000 });
 const loadFx = async (name) => JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', `${name}.json`), 'utf8'));
 
-// 看不出在等什麼：在等待或在做、沒有要等的東西、也對不上任何認得的等法（被擋、重試中、AI 或控制程式真的在跑、
-// 等底下的工作），從 changed_at 與 ai.step.since 較晚那刻起停滿 10 分鐘（格式說明「`ai`」的 `step`）。
+// 看不出在等什麼：本週、沒有自己那句的狀態（在等待、在做、不認得的狀態、停在關卡卻沒有 you），也對不上任何認得的等法
+// （要等的東西、收尾在等你談完、被擋、重試中、AI 或控制程式真的在跑、等底下的工作），
+// 從 changed_at 與 ai.step.since 較晚那刻起停滿 10 分鐘（格式說明「`ai`」的 `step`）。
 const ODD_MS = 10 * 60_000;
 function odd(j, now) {
   if (!Number.isFinite(now) || j.you || j.card?.wait) return false;

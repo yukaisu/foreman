@@ -325,10 +325,17 @@ fn step_of(r: &Readable, side: &Side) -> Value {
             );
         }
         // 停在收尾：剩下的事集中在〔收尾〕那區談，沒有 `you`；清單收完、還有話沒談定時 `waits_for` 也是 null，
-        // 面板要靠這個認出它在等你談完，不然會當成沒人在動。
+        // 面板要靠這個認出它在等你談完，不然會當成沒人在動。剩事都處理完（`Open(0)`）的程式下一輪就自己往下走，
+        // 不算在等你：給 null，漏接時照停多久標異常。
         Status::WaitingYou {
             why: Why::WrapUp, ..
-        } => return json!({"kind": "wrap_up", "action": null, "since": null}),
+        } => {
+            return if matches!(r.wrap_up, Some(WrapUp::Open(0)) | None) {
+                Value::Null
+            } else {
+                json!({"kind": "wrap_up", "action": null, "since": null})
+            };
+        }
         Status::WaitingYou { .. } | Status::Halted { .. } | Status::Done | Status::Cancelled => {
             return Value::Null;
         }
