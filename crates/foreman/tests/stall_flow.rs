@@ -889,3 +889,29 @@ fn a_waiting_row_is_capped_when_the_third_look_ends() {
     assert_eq!((r.state(third), r.state(key)), (State::Done, State::Capped));
     assert!(!r.sys.w().starts.contains(&r.unit(key)), "湊滿 3 次還派");
 }
+
+/// 查的 AI 撞額度：照平常 AI 格子停帳號（做事那支卡著時不會替你停），這一列記沒看成「撞到額度」、不重派。
+#[test]
+fn a_looker_quota_hit_stops_the_account() {
+    let mut r = rig("lquota");
+    r.cfg.quota_pause = true;
+    r.restart();
+    let (job, run) = r.handed(AI1);
+    let key = quiet_key(job, run, 1);
+    r.looking(key);
+    let f: Finish = serde_json::from_value(json!({
+        "format": FORMAT, "run": run, "outcome": {"kind": "quota_hit"}, "account": "a@example.com",
+        "quota": {"status": "rejected", "resets_at": r.t + 20 * MIN, "raw": "測試：用量上限"},
+    }))
+    .unwrap();
+    let dir = stall_dir(&r.runs, &key);
+    std::fs::create_dir_all(&dir).unwrap();
+    write_finish(&dir, &f).unwrap();
+    r.tick_after(SEC);
+    let c = r.rows(job, run).remove(0);
+    assert_eq!(c.state, State::GaveUp);
+    assert!(c.why.as_deref().unwrap_or("").contains("撞到額度"), "{c:?}");
+    let accounts = Reader::open(&r.db).unwrap().accounts().unwrap();
+    let stopped = (accounts.iter()).any(|a| a.account == "a@example.com" && a.stopped.is_some());
+    assert!(stopped, "撞額度帳號沒停：{accounts:?}");
+}

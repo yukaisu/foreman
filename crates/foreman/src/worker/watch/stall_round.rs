@@ -525,7 +525,7 @@ impl<V: Services> Watcher<V> {
             let mut order =
                 checkup::order_with(step, (k.job, k.run), pack.clone(), files, places, ai);
             // 撞額度照平常 AI 格子：工人當場收掉 AI、交撞額度，`take_quota` 停帳號（做事那支卡著時不會替你停）。
-            // 拿掉這行 tests/stall_flow.rs 看卡住那支紅。
+            // 拿掉這行 tests/stall_flow.rs 的 `a_quiet_ai_is_looked_at_beside_it` 紅；停帳號由 `a_looker_quota_hit_stops_the_account` 守。
             order.quota_pause = self.config.quota_pause;
             write_order(dir, &order).map_err(|e| format!("派工單寫不進 {}：{e}", dir.display()))
         });
