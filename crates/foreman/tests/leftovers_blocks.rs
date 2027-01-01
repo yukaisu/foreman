@@ -626,6 +626,25 @@ fn result_seen_only_takes_results() {
         )
         .unwrap();
     assert_eq!(seen, 1, "只記了收下的那一件");
+    // 起點以後才交接的才算結果：新開的資料檔沒有起點，補一個在交接之後，那件不列、按了也不收。
+    let other = t.wrapped(&[]);
+    assert_eq!(t.home()["wrap_up"]["done"][0]["job"]["id"], other);
+    rusqlite::Connection::open(&t.db)
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO results_start (id, at) VALUES (1, ?1)",
+            [store_common::NOW + 30 * DAY],
+        )
+        .unwrap();
+    assert_eq!(
+        t.home()["wrap_up"]["done"],
+        serde_json::json!([]),
+        "起點以前交接的不列"
+    );
+    assert!(matches!(
+        t.h.result_seen(other, By::Web),
+        Err(StoreError::Refused(foreman_core::decide::Refusal::NotNow))
+    ));
 }
 
 /// 真的派工單、題目、收結果：第二件交接的題目列得出第一件的塊，照塊號併得進去；拿出來過的不列。

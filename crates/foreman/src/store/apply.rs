@@ -3986,7 +3986,7 @@ pub(super) fn result_seen(
     job: JobId,
     by: By,
 ) -> Result<(), StoreError> {
-    let start = super::snap::results_start_in(conn, now)?;
+    let start = super::snap::results_start_in(conn)?;
     if super::snap::handed_over_in(conn, start, Some(job))?.is_empty() {
         let there: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM jobs WHERE id = ?1)",

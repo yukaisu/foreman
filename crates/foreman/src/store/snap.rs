@@ -41,20 +41,18 @@ pub struct ResultRow {
     pub merged: Option<&'static str>,
 }
 
-/// 換上〔看完了〕那版之前沒有「看過」可記，起點設在開檔當下往前這麼久（跟原本首頁「剛做完」留的三天一樣）。
+/// 換上〔看完了〕那版之前沒有「看過」可記，起點設在換版那一刻往前這麼久（跟原本首頁「剛做完」留的三天一樣）。
+/// `migrations/071_results_start_fill.sql` 寫的是同一個數字。
 pub const RESULTS_BACK: Millis = 3 * 86_400_000;
 
-/// 〔收尾〕的結果從什麼時候起算：寫入的執行緒第一次開這版資料檔時寫的那一列；還沒寫過（只讀、寫入的還沒開過）照「現在 − 3 天」。
-pub(crate) fn results_start_in(
-    conn: &rusqlite::Connection,
-    now: Millis,
-) -> Result<Millis, StoreError> {
+/// 〔收尾〕的結果從什麼時候起算：升上第 71 版時補的那一列；沒有那一列是新開的資料檔，沒有更早的結果要藏，不設起點。
+pub(crate) fn results_start_in(conn: &rusqlite::Connection) -> Result<Millis, StoreError> {
     let at: Option<Millis> = conn
         .query_row("SELECT at FROM results_start WHERE id = 1", [], |r| {
             r.get(0)
         })
         .optional()?;
-    Ok(at.unwrap_or(now - RESULTS_BACK))
+    Ok(at.unwrap_or(Millis::MIN))
 }
 
 /// 交接過、交接時間在 `since` 以後的工作；`only` 有值時只看那一件（〔看完了〕收不收問同一支）。
@@ -743,7 +741,7 @@ impl<'a> Snap<'a> {
     /// 誰讓它合進去照合併那格的 `Side::merge_by`，跟說明裡「合併是誰同意的」同一支。
     pub fn results(&self, now: Millis) -> Result<Vec<ResultRow>, StoreError> {
         let conn = &self.reader.conn;
-        let start = results_start_in(conn, now)?;
+        let start = results_start_in(conn)?;
         let mut seen = conn.prepare("SELECT 1 FROM results_seen WHERE job_id = ?1")?;
         let mut left = Vec::new();
         for d in handed_over_in(conn, start, None)? {

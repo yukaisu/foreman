@@ -424,7 +424,6 @@ impl Writer {
         // 搬日誌交給 `Mover`；這條連線自己的門檻只當保險。
         conn.pragma_update(None, "wal_autocheckpoint", SELF_MOVE_AT_PAGES)?;
         schema::migrate(&mut conn, schema::steps())?;
-        results_start(&conn, clock())?;
         if let Some((_, first_job)) = mark {
             conn.execute(
                 "INSERT INTO sqlite_sequence (name, seq) VALUES ('jobs', ?1)",
@@ -469,23 +468,6 @@ impl Writer {
             spoken: None,
         }
     }
-}
-
-/// 〔收尾〕的結果從什麼時候起算（`migrations/070_results_seen.sql`）：第一次開到有這張表的資料檔時寫「現在 − 3 天」，
-/// 之後 `INSERT OR IGNORE` 不動它。換版測試會用比 68 舊的改版清單開檔，那時沒有這張表就不寫。
-fn results_start(conn: &Connection, now: Millis) -> Result<(), StoreError> {
-    let has: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'results_start')",
-        [],
-        |r| r.get(0),
-    )?;
-    if has {
-        conn.execute(
-            "INSERT OR IGNORE INTO results_start (id, at) VALUES (1, ?1)",
-            [now - super::snap::RESULTS_BACK],
-        )?;
-    }
-    Ok(())
 }
 
 impl Drop for Writer {

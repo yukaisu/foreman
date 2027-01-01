@@ -213,4 +213,3 @@ INSERT INTO "stall_checks" ("job_id", "run", "ring", "mark", "state", "look", "f
 INSERT INTO "settled_wait" ("job_id", "run", "lines", "seqs", "at", "since", "done_at", "refused") VALUES (2, 1, '[]', '{}', 3, 2, 3, NULL);
 INSERT INTO "settled_wait" ("job_id", "run", "lines", "seqs", "at", "since", "done_at", "refused") VALUES (2, 2, '[]', '{}', 5, 4, NULL, NULL);
 INSERT INTO "results_seen" ("job_id", "at", "actor") VALUES (5, 4, 'web');
-INSERT INTO "results_start" ("id", "at") VALUES (1, 1796515200000);
