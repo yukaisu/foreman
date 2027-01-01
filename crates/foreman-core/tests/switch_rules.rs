@@ -390,6 +390,7 @@ fn move_on_waiting_for_a_fact_needs_the_fact_in_the_new_version() {
         feedback: vec![],
         last_run: 1,
         lost: BTreeMap::new(),
+        stalled: BTreeMap::new(),
         criteria: Default::default(),
         conflicts: BTreeMap::new(),
         looked: String::new(),
@@ -820,6 +821,7 @@ fn move_on_moves_every_step_keyed_record_by_name_and_drops_removed_steps() {
         ],
         last_run: 5,
         lost: BTreeMap::from([(0, 1)]),
+        stalled: BTreeMap::from([(0, 2)]),
         criteria: Default::default(),
         conflicts: BTreeMap::from([(0, 2)]),
         looked: s("看過的"),
@@ -841,6 +843,11 @@ fn move_on_moves_every_step_keyed_record_by_name_and_drops_removed_steps() {
     assert_eq!(j.entries, BTreeMap::from([(2, 2), (1, 1)]));
     assert_eq!(j.backs, BTreeMap::from([(2, 1)]));
     assert_eq!(j.lost, BTreeMap::from([(2, 1)]));
+    assert_eq!(
+        j.stalled,
+        BTreeMap::from([(2, 2)]),
+        "卡住自動重做過跟著格子走"
+    );
     assert_eq!(
         j.conflicts,
         BTreeMap::from([(2, 2)]),
@@ -961,6 +968,7 @@ fn undo_goes_back_without_lowering_numbers_and_maps_steps_by_name() {
         feedback: Vec::new(),
         last_run,
         lost: BTreeMap::new(),
+        stalled: BTreeMap::new(),
         criteria: Criteria::default(),
         conflicts: BTreeMap::new(),
         looked: String::new(),

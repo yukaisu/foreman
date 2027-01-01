@@ -17,7 +17,8 @@
 mod engine_common;
 mod store_common;
 
-use engine_common::{AI1, FakeClock, NO_CODE1, at, started};
+pub(crate) use engine_common::AI1;
+use engine_common::{FakeClock, NO_CODE1, at, started};
 use foreman::store::read::Reader;
 use foreman::store::stall::{Key, Ring, StallCheck, StallWrite, State};
 use foreman::store::writer::{Handle, Writer};
@@ -40,25 +41,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use store_common::{send, snapshot_of, temp_dir};
 
-const SEC: Millis = 1_000;
-const MIN: Millis = 60 * SEC;
+pub(crate) const SEC: Millis = 1_000;
+pub(crate) const MIN: Millis = 60 * SEC;
 /// 隔多久巡一次：比「控制程式停過」的門檻（測試設 20 分鐘）、借出的期限（3 小時）都短，往後跳不會被當成停過或不見。
 const STEP: Millis = 5 * MIN;
 
 #[derive(Default)]
-struct World {
-    alive: BTreeSet<String>,
+pub(crate) struct World {
+    pub(crate) alive: BTreeSet<String>,
     starts: Vec<String>,
-    stops: Vec<String>,
+    pub(crate) stops: Vec<String>,
     /// 起看卡住的工人時系統回錯。
     fail_stall: bool,
 }
 
 #[derive(Clone, Default)]
-struct Sys(Rc<RefCell<World>>);
+pub(crate) struct Sys(Rc<RefCell<World>>);
 
 impl Sys {
-    fn w(&self) -> std::cell::RefMut<'_, World> {
+    pub(crate) fn w(&self) -> std::cell::RefMut<'_, World> {
         self.0.borrow_mut()
     }
 }
@@ -136,23 +137,23 @@ fn slow(
     quick_live(db, runs, key, why, into)
 }
 
-struct Rig {
-    db: PathBuf,
-    runs: PathBuf,
+pub(crate) struct Rig {
+    pub(crate) db: PathBuf,
+    pub(crate) runs: PathBuf,
     _writer: Writer,
-    h: Handle,
+    pub(crate) h: Handle,
     clock: FakeClock,
-    sys: Sys,
-    cfg: Config,
+    pub(crate) sys: Sys,
+    pub(crate) cfg: Config,
     watcher: Watcher<Sys>,
-    t: Millis,
+    pub(crate) t: Millis,
     /// 每次執行的回報序號（回報要比上一份新才算數）。
     seq: BTreeMap<(JobId, u64), u64>,
     /// 每次執行的回報帶的重複（`beat` 每次照這份寫）。
     reps: BTreeMap<(JobId, u64), Vec<Repeat>>,
 }
 
-fn rig(name: &str) -> Rig {
+pub(crate) fn rig(name: &str) -> Rig {
     let dir = temp_dir(&format!("stall-flow-{name}"));
     let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
     std::fs::create_dir_all(&runs).unwrap();
@@ -218,14 +219,14 @@ fn watch(h: &Handle, db: &Path, sys: &Sys, cfg: &Config) -> Watcher<Sys> {
 }
 
 impl Rig {
-    fn tick_after(&mut self, gap: Millis) {
+    pub(crate) fn tick_after(&mut self, gap: Millis) {
         self.t += gap;
         self.clock.set(self.t);
         self.watcher.tick(self.t);
     }
 
     /// 往後走 `total`，每 `STEP` 巡一輪；每輪之前做事那幾支各交一份回報，最後一次有動作照 `last`。
-    fn quiet(&mut self, runs: &[(JobId, u64)], total: Millis, last: Option<Millis>) {
+    pub(crate) fn quiet(&mut self, runs: &[(JobId, u64)], total: Millis, last: Option<Millis>) {
         let mut left = total;
         while left > 0 {
             let gap = left.min(STEP);
@@ -238,14 +239,14 @@ impl Rig {
     }
 
     /// 每秒巡一輪、巡 `n` 輪（回報同 `quiet`）。
-    fn ticks(&mut self, runs: &[(JobId, u64)], n: usize, last: Option<Millis>) {
+    pub(crate) fn ticks(&mut self, runs: &[(JobId, u64)], n: usize, last: Option<Millis>) {
         for _ in 0..n {
             self.quiet(runs, SEC, last);
         }
     }
 
     /// 過 1 秒（新的一輪，系統名單重問）再起做事那支的第 `run` 次。
-    fn start(&mut self, job: JobId, run: u64) -> foreman::engine::Dispatch {
+    pub(crate) fn start(&mut self, job: JobId, run: u64) -> foreman::engine::Dispatch {
         self.t += SEC;
         self.clock.set(self.t);
         let step = self.running(job).0;
@@ -253,24 +254,24 @@ impl Rig {
     }
 
     /// 控制程式砍掉重開：新的 `Watcher`，資料檔與系統照舊。
-    fn restart(&mut self) {
+    pub(crate) fn restart(&mut self) {
         self.watcher = watch(&self.h, &self.db, &self.sys, &self.cfg);
     }
 
-    fn open_with(&self, table: &str) -> JobId {
+    pub(crate) fn open_with(&self, table: &str) -> JobId {
         let mut job = started(table, "在跑的那件");
         job.snapshot = snapshot_of(table, "做一件事");
         self.h.open_job(job).unwrap()
     }
 
-    fn status(&self, job: JobId) -> Status {
+    pub(crate) fn status(&self, job: JobId) -> Status {
         match Reader::open(&self.db).unwrap().job(job).unwrap().unwrap() {
             Read::Ok(r) => r.row.job.status,
             Read::Unreadable(u) => panic!("{}", u.error),
         }
     }
 
-    fn running(&self, job: JobId) -> (usize, u64) {
+    pub(crate) fn running(&self, job: JobId) -> (usize, u64) {
         match self.status(job) {
             Status::Running { step, run } => (step, run),
             other => panic!("應該在跑，拿到 {other:?}"),
@@ -278,7 +279,7 @@ impl Rig {
     }
 
     /// 開一件照 `table` 走的工作，起它的工人、標交給工人了（時刻是現在）；回（工作, 執行）。
-    fn handed(&mut self, table: &str) -> (JobId, u64) {
+    pub(crate) fn handed(&mut self, table: &str) -> (JobId, u64) {
         let (job, run) = self.lent(table);
         self.sql(&format!(
             "UPDATE effects SET done_at = {} WHERE job_id = {job} AND done_at IS NULL \
@@ -320,7 +321,7 @@ impl Rig {
     }
 
     /// 等巡查把 `what` 做到（每次往後走 1 秒）。
-    fn until(&mut self, what: &str, done: impl Fn(&Rig) -> bool) {
+    pub(crate) fn until(&mut self, what: &str, done: impl Fn(&Rig) -> bool) {
         let end = Instant::now() + Duration::from_secs(5);
         while !done(self) {
             // 秒數只防卡死：等另一條執行緒把紀錄整理完。
@@ -340,13 +341,13 @@ impl Rig {
     }
 
     /// 演一支重開前就起了、還在看的查卡住工人。
-    fn looking(&self, key: Key) {
+    pub(crate) fn looking(&self, key: Key) {
         self.put(key, State::Running);
         self.sys.w().alive.insert(self.unit(key));
     }
 
     /// 查卡住的工人交結果：`outcome` 是結果的種類，`take` 是交的判斷那段。
-    fn answer(&self, key: Key, outcome: Value, take: &str) {
+    pub(crate) fn answer(&self, key: Key, outcome: Value, take: &str) {
         let f: Finish = serde_json::from_value(json!({
             "format": FORMAT, "run": key.run, "outcome": outcome,
             "files_said": {"did": "在等鎖", "files": []}, "form": {"texts": [{"kind": "take", "body": take}]},
@@ -386,21 +387,21 @@ impl Rig {
         self.running(job).1
     }
 
-    fn sql(&self, sql: &str) {
+    pub(crate) fn sql(&self, sql: &str) {
         Connection::open(&self.db)
             .unwrap()
             .execute(sql, [])
             .unwrap();
     }
 
-    fn rows(&self, job: JobId, run: u64) -> Vec<StallCheck> {
+    pub(crate) fn rows(&self, job: JobId, run: u64) -> Vec<StallCheck> {
         Reader::open(&self.db)
             .unwrap()
             .stall_checks(job, run)
             .unwrap()
     }
 
-    fn worker(&self, job: JobId, run: u64) -> String {
+    pub(crate) fn worker(&self, job: JobId, run: u64) -> String {
         self.watcher.names().unit(job, run)
     }
 
@@ -412,8 +413,9 @@ impl Rig {
             .collect()
     }
 
-    /// 直接寫一列「看有沒有卡住」走到 `state`（演之前看過的、正在看的）。
-    fn put(&self, key: Key, state: State) {
+    /// 直接寫一列「看有沒有卡住」走到 `state`（演之前看過的、正在看的）。看完的判「沒卡住」；
+    /// 沒看成的演排不到（不算那件的錯）：兩種都不動手，工作照跑。
+    pub(crate) fn put(&self, key: Key, state: State) {
         assert!(
             self.h
                 .stall(StallWrite::Queue {
@@ -434,6 +436,7 @@ impl Rig {
             found: None,
             advice: None,
             why: None,
+            no_fault: state == State::GaveUp,
             now: self.t,
         };
         assert!(self.h.stall(set(State::Running)).unwrap());
@@ -443,7 +446,7 @@ impl Rig {
     }
 }
 
-fn quiet_key(job: JobId, run: u64, mark: Millis) -> Key {
+pub(crate) fn quiet_key(job: JobId, run: u64, mark: Millis) -> Key {
     Key {
         job,
         run,
@@ -613,8 +616,9 @@ fn three_looks_cap_the_next_ring() {
     }
     let now = r.rows(job, run).into_iter().find(|c| c.key.mark == mark);
     assert_eq!(now.map(|c| c.state), Some(State::Capped));
-    assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(notes[0].contains("滿 3 次不派"), "{notes:?}");
+    // 前 3 列「照答案：不打斷」各一行；滿 3 次那行只寫一次。
+    let capped = notes.iter().filter(|n| n.contains("滿 3 次不派")).count();
+    assert_eq!(capped, 1, "{notes:?}");
 }
 
 /// 兩種查的 AI 合起來同時最多 2 支：看卡住的已經有 2 支在看，停下的那件查原因等著；剩 1 支時照派。
@@ -673,16 +677,17 @@ fn a_quiet_ai_is_looked_at_beside_it() {
         assert!(w.stops.is_empty(), "請走了：{:?}", w.stops);
     }
 
-    r.answer(key, json!({"kind": "passed"}), "判斷：卡住了\n停掉重做");
+    // 判「沒卡住」：不動手，同一次執行接著做，才看得到第 2 次（判卡住的動手在 stall_act_flow）。
+    r.answer(key, json!({"kind": "passed"}), "判斷：沒卡住\n再等等");
     r.tick_after(SEC);
     let c = r.rows(job, run).remove(0);
     assert_eq!(
         (c.state, c.look, c.found.as_deref(), c.advice.as_deref()),
         (
             State::Done,
-            Some(Look::Stuck),
+            Some(Look::Fine),
             Some("在等鎖"),
-            Some("停掉重做")
+            Some("再等等")
         )
     );
     assert!(
@@ -699,15 +704,15 @@ fn a_quiet_ai_is_looked_at_beside_it() {
     let before =
         std::fs::read_to_string(stall_dir(&r.runs, &second).join("pack/before.txt")).unwrap();
     assert!(
-        before.contains("判斷：卡住了") && before.contains("在等鎖"),
+        before.contains("判斷：沒卡住") && before.contains("在等鎖"),
         "{before}"
     );
 }
 
 /// 做事那支結束、按了重試：新的一次照樣起得來（看卡住的不算這件的工人），看卡住的被請走、記不用看了、晚到的答案不存。
-/// 起看卡住的時系統回錯：記沒看成、不派第二次，也不擋做事那支下一次起（不記成這件工作「起的時候回錯」）。
+/// 起看卡住的時系統回錯：記沒看成、不派第二次、停下等你，按重試後也不擋做事那支下一次起（不記成這件工作「起的時候回錯」）。
 #[test]
-fn the_looker_never_holds_up_the_worker() {
+fn a_failed_looker_stops_the_job_but_never_blocks_the_worker() {
     let mut r = rig("beside");
     let (job, run) = r.handed(AI1);
     let key = quiet_key(job, run, r.t);
@@ -738,7 +743,13 @@ fn the_looker_never_holds_up_the_worker() {
     assert!(c.why.as_deref().unwrap_or("").contains("系統回錯"), "{c:?}");
     r.ticks(&[(job, new)], 3, None);
     assert_eq!(r.rows(job, new).len(), 1, "派了第二次");
-    let third = r.retry(job, new);
+    // 看的 AI 沒看成會停下等你；按重試後做事那支照樣起得來。
+    let Status::WaitingYou { run: stopped, .. } = r.status(job) else {
+        panic!("沒看成應該停下等你");
+    };
+    r.sys.w().alive.remove(&r.worker(job, new));
+    send(&r.h, job, Event::Retry { run: stopped }, Actor::Program).unwrap();
+    let third = r.running(job).1;
     let got = r.start(job, third);
     assert_eq!(
         got,

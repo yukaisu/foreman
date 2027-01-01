@@ -1014,6 +1014,7 @@ fn applied() -> Applied {
             feedback: Vec::new(),
             last_run: 2,
             lost: BTreeMap::new(),
+            stalled: BTreeMap::new(),
             criteria: Default::default(),
             conflicts: BTreeMap::from([(0, 1)]),
             looked: "ab".to_string(),

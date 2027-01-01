@@ -150,7 +150,7 @@ impl Pack<'_> {
 }
 
 /// 「12-28 17:37:27」：同一分鐘裡誰先誰後要看得出來。
-pub(super) fn when(at: Option<Millis>) -> String {
+pub(crate) fn when(at: Option<Millis>) -> String {
     at.map_or_else(
         || "（沒有時間）".to_string(),
         |at| {

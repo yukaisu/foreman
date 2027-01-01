@@ -281,6 +281,7 @@ const TESTS = {
   stage_script: [`${SRC}claude_keeper.rs`, `${SRC}cmd_run.rs`, `${SRC}cmd_stage.rs`, `${SRC}guard/prints.rs`, 'scripts/stage'],
   stage_script_readme: ['README.md', `${SRC}guard/prints.rs`, 'scripts/stage', 'scripts/web-check.mjs'],
   stall: [`${SRC}worker/stall`, `${SRC}worker/checkup`, `${SRC}store/stall.rs`, `${SRC}worker/message.rs`, `${SRC}worker/watch`, `${SRC}guard/mod.rs`, `${SRC}store/read.rs`, `${SRC}store/chat.rs`, `${SRC}taipei.rs`],
+  stall_act_flow: [`${CORE}decide.rs`, `${SRC}store/apply.rs`, `${SRC}store/stall.rs`, `${SRC}store/writer.rs`, `${SRC}worker/stall`, `${SRC}worker/watch`],
   stall_flow: [`${SRC}worker/repeat.rs`, `${SRC}store/checkup.rs`, `${SRC}store/read.rs`, `${SRC}store/stall.rs`, `${SRC}store/writer.rs`, `${SRC}worker/checkup`, `${SRC}worker/message.rs`, `${SRC}worker/name.rs`, `${SRC}worker/stall`, `${SRC}worker/watch`],
   stats: [`${SRC}stats.rs`, 'tables/code-change.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml'],
   store_agreed: [`${SRC}engine/program/github/mod.rs`, `${SRC}store/apply.rs`, `${SRC}store/grant.rs`, `${SRC}web/data/job.rs`, `${SRC}web/data/mod.rs`],
