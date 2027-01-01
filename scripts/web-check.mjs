@@ -2817,9 +2817,9 @@ async function checkCheckup(browser, base, out) {
   const bad = [];
   const consoleErrors = [];
   const views = [
-    ['checking', 454, '正在查原因，最晚'],
+    ['checking', 454, '正在調查原因，預計最晚'],
     ['found', 463, '調查結果：重新執行可能通過（原始原因仍列於上下兩列）\n發現：紅的是 search::two_tabs 的分頁數'],
-    ['not_found', 453, '沒查出來：查超過 20 分鐘。'],
+    ['not_found', 453, '未查出原因：查超過 20 分鐘。'],
   ];
   for (const width of [1280, 390]) {
     for (const [name, id, want] of views) {

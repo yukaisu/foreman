@@ -45,7 +45,7 @@ pub fn reminder(s: &Snap, now: Millis) -> Result<Option<Value>, StoreError> {
         return Ok(None);
     };
     Ok(Some(json!({
-        "raw": format!("避免再犯有 {n} 筆等你決定，最久的放了 {days} 天"),
+        "raw": format!("避免再犯有 {n} 筆待決定，最久已等待 {days} 天"),
         "since": waiting.1,
         "link": "prevent.html",
     })))

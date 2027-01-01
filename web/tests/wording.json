@@ -1469,5 +1469,16 @@
   {"file":"web/js/work-view.js","old":"'網頁換新版了，按這裡重新整理'","new":"'網頁已更新，請按此重新整理'"},
   {"file":"web/js/work-view.js","old":"用了 ${}%","new":"已用 ${}%"},
   {"file":"web/js/work-view.js","old":"'複製好了'","new":"'已複製'"},
-  {"file":"web/js/work-view.js","old":"'複製不了，請自己選取'","new":"'無法複製，請手動選取'"}
+  {"file":"web/js/work-view.js","old":"'複製不了，請自己選取'","new":"'無法複製，請手動選取'"},
+  {"file":"web/js/lists.js","old":"'連不上，拿不到這件的內容'","new":"'連線中斷，無法取得內容'"},
+  {"file":"web/js/lists.js","old":"`拿不到這件的內容：${}`","new":"`無法取得內容：${}`"},
+  {"file":"web/js/lists.js","old":"'還沒有每日整理。'","new":"'尚無每日整理。'"},
+  {"file":"web/js/side.js","old":"`停到 ${}`","new":"`暫停至 ${}`"},
+  {"file":"web/js/side.js","old":"'停著，等你看'","new":"'已暫停，待檢視'"},
+  {"file":"web/js/side.js","old":"}讀到`","new":"}更新`"},
+  {"file":"crates/foreman/src/prevent_view.rs","old":"筆等你決定，最久的放了","new":"筆待決定，最久已等待"},
+  {"file":"crates/foreman/src/prevent_press.rs","old":"送出的內容沒寫是哪一筆，或少了要填的","new":"送出的內容未指定項目，或缺少必填欄位"},
+  {"file":"crates/foreman/src/store/apply.rs","old":"改版用的表沒發布過，沒開補判","new":"改版用的表尚未發布，未建立補判"},
+  {"file":"crates/foreman/src/store/apply.rs","old":"），沒開補判","new":"），未建立補判"},
+  {"file":"crates/foreman/src/store/settle_wait.rs","old":"\"只管這件：","new":"\"僅限此工作："}
 ]

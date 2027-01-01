@@ -238,7 +238,7 @@ pub(super) fn section(done: &SettleDoneAtEnd, line: Option<&str>, title: &str) -
             }
         }
         if !here.is_empty() {
-            out.push_str(&format!("只管這件：\n{here}"));
+            out.push_str(&format!("僅限此工作：\n{here}"));
         }
     }
     for (l, why) in &done.skipped {

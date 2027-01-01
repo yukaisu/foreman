@@ -3542,7 +3542,7 @@ fn open_again(tx: &Transaction, now: Millis, job: JobId) -> Result<Option<JobId>
         )
     };
     let Some(snapshot) = current_table(tx, UPGRADE_TABLE)? else {
-        note("改版用的表沒發布過，沒開補判".to_string())?;
+        note("改版用的表尚未發布，未建立補判".to_string())?;
         return Ok(None);
     };
     let new = NewJob {
@@ -3569,7 +3569,7 @@ fn open_again(tx: &Transaction, now: Millis, job: JobId) -> Result<Option<JobId>
         Ok(again) => again,
         Err(StoreError::BadGiven(detail)) => {
             tx.execute_batch("ROLLBACK TO open_again; RELEASE open_again")?;
-            note(format!("改版用的表開不成補判（{detail}），沒開補判"))?;
+            note(format!("改版用的表無法建立補判（{detail}），未建立補判"))?;
             return Ok(None);
         }
         Err(e @ StoreError::NoMainline { .. }) => {

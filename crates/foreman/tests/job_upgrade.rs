@@ -3122,9 +3122,9 @@ fn a_follow_up_that_cannot_open_does_not_block_switching() {
         .unwrap()
         .summary
         .unwrap();
-    assert!(summary.contains("改版用的表開不成補判"), "{summary}");
+    assert!(summary.contains("改版用的表無法建立補判"), "{summary}");
     let shown = r.show(up);
-    assert!(shown.contains("改版用的表開不成補判"), "{shown}");
+    assert!(shown.contains("改版用的表無法建立補判"), "{shown}");
     assert!(
         shown.contains(&format!(
             "工作 {j}「舊工作」停在 draft：列出時 AI 正在跑，沒開補判"

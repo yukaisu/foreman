@@ -1488,7 +1488,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await w.page.click('[data-k="entry:wrap"]');
     await w.page.waitForTimeout(400);
     ok((await w.text('.dh')) === '收尾' && (await w.page.locator('.drawer [data-block]').count()) === 6 && (await w.page.locator('.drawer [data-done]').count()) === 3, '收尾該有 6 塊、列出 3 件做完的結果');
-    ok((await w.page.locator('.drawer [data-block="1"] [data-done]').count()) === 1 && (await w.text('.drawer [data-block="1"] .wh')).includes('1 件結果、4 件剩下的事'), '結果該掛在它剩事所在的塊，標題寫幾件結果、幾件剩事');
+    ok((await w.page.locator('.drawer [data-block="1"] [data-done]').count()) === 1 && (await w.text('.drawer [data-block="1"] .wh')).includes('1 件結果、4 項遺留事項'), '結果該掛在它剩事所在的塊，標題寫幾件結果、幾件剩事');
     ok((await w.page.locator('.drawer [data-item="1"] [data-button="B98"]').count()) === 1 && (await w.page.locator('.drawer [data-item="2"] [data-button="B98"]').count()) === 0, '還沒變成工作的剩事該有〔標示完成〕，變成工作的沒有');
     await w.page.locator('.auto summary').click();
     await look(w.page, '收尾');
@@ -1512,7 +1512,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const drop = await w.press('.drawer [data-item="7"][data-button="B99"]');
     ok(drop?.action === 'leftover_drop' && drop.check.leftover === 7, `不用做送的不對：${JSON.stringify(drop)}`);
     await changed(w.page, w.box);
-    ok((await w.page.locator('.drawer li[data-item="7"]').count()) === 0 && (await w.text('.drawer .took')).endsWith('記成不用做'), `按完那列該不見、最上面寫記成不用做（602 早就結束了，不寫走完了），現在寫「${await w.text('.drawer .took')}」`);
+    ok((await w.page.locator('.drawer li[data-item="7"]').count()) === 0 && (await w.text('.drawer .took')).endsWith('已標記為不處理'), `按完那列該不見、最上面寫已標記為不處理（602 早就結束了，不寫走完了），現在寫「${await w.text('.drawer .took')}」`);
     ok((await w.page.locator('.drawer [data-block="4"] [data-done="602"]').count()) === 1, '那塊空了，它的結果該改掛到剩事所在的下一塊');
     await w.page.evaluate(() => { document.querySelector('.drawer .cards').scrollTop = 0; });
     await look(w.page, '收尾按完');
@@ -1521,7 +1521,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const looked = await w.press('.drawer [data-done="601"] [data-button="B100"]');
     ok(looked?.action === 'result_seen' && looked.check.job === 601 && looked.job === null, `看完了送的不對：${JSON.stringify(looked)}`);
     await changed(w.page, w.box);
-    ok((await w.page.locator('.drawer [data-done="601"]').count()) === 0 && (await w.text('.drawer .took')).endsWith('看完了，收掉'), `按完那件結果該不見、最上面寫看完了，現在寫「${await w.text('.drawer .took')}」`);
+    ok((await w.page.locator('.drawer [data-done="601"]').count()) === 0 && (await w.text('.drawer .took')).endsWith('已標示為已讀'), `按完那件結果該不見、最上面寫已標示為已讀，現在寫「${await w.text('.drawer .took')}」`);
     await w.page.click('[data-k="bar:big"]');
     ok(await w.page.locator('.drawer.wide').waitFor({ timeout: 5000 }).then(() => true, () => false), '〔展開〕該變整頁');
     await look(w.page, '收尾展開');

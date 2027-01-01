@@ -82,7 +82,7 @@ test('從左欄點都停在最新那天；拿到內容才送看過，送的是�
   const [old, fresh] = ['2026-12-08', '2026-12-09'];
   show({ date: old, count: 1, seen: false, note: null });
   await open();
-  assert.match(text(), /拿不到這件的內容/);
+  assert.match(text(), /無法取得內容/);
   assert.deepEqual(seen(), [], '拿不到內容不送');
 
   panels = { [old]: { items: [item()] } };
@@ -130,11 +130,11 @@ test('上面那行：今天的還沒出只寫在最新那天；那天自己的�
   show({ date: null, count: 0, seen: true, note: '找不到放每日整理的資料夾：/x。' });
   await open();
   assert.match(text(), /找不到放每日整理的資料夾：\/x。/);
-  assert.doesNotMatch(text(), /還沒有每日整理/);
+  assert.doesNotMatch(text(), /尚無每日整理/);
   closePanel();
   show(null);
   await open();
-  assert.match(text(), /還沒有每日整理。/);
+  assert.match(text(), /尚無每日整理。/);
 });
 
 test('那天的檔壞掉時不送看過：檔修好、同一頁再點左欄才送，黃點才消得掉', async () => {

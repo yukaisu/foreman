@@ -46,7 +46,7 @@ pub enum Bad {
 
 pub fn press(h: &Handle, action: &str, check: &Value, input: &Value) -> Result<Option<JobId>, Bad> {
     let what =
-        read(action, check, input).ok_or(Bad::Sent("送出的內容沒寫是哪一筆，或少了要填的"))?;
+        read(action, check, input).ok_or(Bad::Sent("送出的內容未指定項目，或缺少必填欄位"))?;
     let act = PreventAct {
         what,
         said: None,

@@ -52,7 +52,7 @@ globalThis.document = {
 globalThis.window = { matchMedia: () => ({ matches: false }), addEventListener() {} };
 
 const { answerWaits } = await import('../js/rows.js');
-const { draft, resetAct, resultFor, setDraft, setupAct } = await import('../js/act.js');
+const { confirmLabel, draft, resetAct, resultFor, setDraft, setupAct } = await import('../js/act.js');
 const { dueDelay, HELD_BY, resultText, waitText } = await import('../js/text.js');
 const { jobView, loadJob, setupViews } = await import('../js/views.js');
 const { h } = await import('../js/dom.js');
@@ -177,6 +177,9 @@ test('看結論：看過了主要那顆是〔接受結論〕，沒看過整顆�
   chat(true);
   for (const id of [461, 462]) await loadJob(jobOf(id));
   assert.deepEqual([461, 462].map((id) => pri(foot(id)).map(codeOf).join()), ['', 'B95']);
+  const accept = pri(foot(462))[0];
+  assert.equal(accept.textContent, '接受結論');
+  assert.equal(confirmLabel({ code: 'B95' }, accept.textContent), '確定接受結論？', '要按兩下：第一下後那顆寫〔確定接受結論？〕');
   for (const id of [461, 462]) {
     const box = popped(id, 'revise').querySelector('.p-revise');
     assert.deepEqual([codes(box), box.querySelectorAll('[data-draft]').length], [['B96'], 1], `#${id}`);

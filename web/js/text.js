@@ -195,7 +195,7 @@ export function resetLabel(ms, now, timeZone) {
   return isTime(now) && dayLabel(ms, timeZone) === dayLabel(now, timeZone) ? hourMin(ms, timeZone) : dayLabel(ms, timeZone);
 }
 
-// 「13:00 重算」「12/12（六）重算」：時刻後面空一格，全形括號後面不空。原本首頁左欄與新面板頁尾共用。
+// 「13:00 重置」「12/12（六）重置」：時刻後面空一格，全形括號後面不空。原本首頁左欄與新面板頁尾共用。
 export function resetText(at, now, timeZone) {
   const t = resetLabel(at, now, timeZone);
   return `${t}${/\d$/.test(t) ? ' ' : ''}重置`;

@@ -440,7 +440,7 @@ function droppedRow(env, job) {
 async function fetchInto(ck, q, field, panelAt, { redraw = true } = {}) {
   const prev = cache.get(ck);
   if (deps.getView()?.transport !== 'up') {
-    cache.set(ck, { state: 'bad', why: '連不上，拿不到這件的內容', data: prev?.data ?? null, down: true });
+    cache.set(ck, { state: 'bad', why: '連線中斷，無法取得內容', data: prev?.data ?? null, down: true });
     if (redraw && showing(panelAt)) deps.host.redraw();
     return;
   }
@@ -455,7 +455,7 @@ async function fetchInto(ck, q, field, panelAt, { redraw = true } = {}) {
   const data = reply?.ok === true ? reply[field] : null;
   cache.set(ck, data && typeof data === 'object'
     ? { state: 'ok', data }
-    : { state: 'bad', why: `拿不到這件的內容：${reply ? (reply.error === 'not_found' ? '後端沒有這份' : str(reply.raw) ?? '回應看不懂') : '連不上'}`, data: prev?.data ?? null, down: !reply });
+    : { state: 'bad', why: `無法取得內容：${reply ? (reply.error === 'not_found' ? '後端沒有此內容' : str(reply.raw) ?? '回應格式不符') : '連線中斷'}`, data: prev?.data ?? null, down: !reply });
   if (showing(panelAt)) deps.host.redraw();
 }
 
@@ -547,7 +547,7 @@ function digestDays(s) {
 function digestBody(env, s, tab, at) {
   const say = (t) => (str(t) ? h('p', { 'data-note': 'digest' }, t) : null);
   // 找不到放每日整理的資料夾：沒有日期，只有那一句。
-  if (!s.digest || typeof s.digest.date !== 'string') return say(s.digest?.note) ?? h('p', { class: 'hint', 'data-empty': 'digest' }, '還沒有每日整理。');
+  if (!s.digest || typeof s.digest.date !== 'string') return say(s.digest?.note) ?? h('p', { class: 'hint', 'data-empty': 'digest' }, '尚無每日整理。');
   const date = tab ?? s.digest.date;
   const ck = `digest:${date}`;
   const entry = ensure(ck, { digest: date }, 'digest_panel', at);

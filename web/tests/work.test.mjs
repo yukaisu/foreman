@@ -348,7 +348,7 @@ test('最上面的提醒：每則全文不截字，按鈕沒開、連不上也�
   const alerts = (o, v = {}) => alertsOf({ transport: 'up', now, snapshot: { ...base, ...o }, ...v }, tz);
   assert.deepEqual(alerts({ buttons_open: true, buttons_off_raw: null }), []);
   const long = '備份沒做成，'.repeat(34); // 200 字以上
-  const late = { raw: '避免再犯有 6 筆等你決定，最久的放了 9 天', since: now - 9 * 24 * HOUR, link: 'prevent.html' };
+  const late = { raw: '避免再犯有 6 筆待決定，最久已等待 9 天', since: now - 9 * 24 * HOUR, link: 'prevent.html' };
   const got = alerts({ buttons_open: true, buttons_off_raw: null, health: [{ raw: long, since: now }, late] }, { versionChanged: true });
   assert.deepEqual(got.map((l) => l.kind), ['health', 'health']);
   assert.ok(got[0].text.startsWith(long), '原文整段都要在，不截字');

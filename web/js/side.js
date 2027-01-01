@@ -125,7 +125,7 @@ function quotaSection(s, now) {
 
 function account(a, now) {
   const st = a.stopped && typeof a.stopped === 'object' ? a.stopped : null;
-  const state = !st ? null : Number.isFinite(st.until) ? `停到 ${whenLabel(st.until, now, zone)}` : '停著，等你看';
+  const state = !st ? null : Number.isFinite(st.until) ? `暫停至 ${whenLabel(st.until, now, zone)}` : '已暫停，待檢視';
   const spans = Array.isArray(a.usage) ? a.usage.filter((u) => u && Number.isFinite(u.used)) : [];
   return h('div', { class: 'acct', 'data-account': a.account },
     h('div', { class: 'ah' }, h('b', {}, a.account), state ? h('span', { class: 'hold-tx' }, state) : null),
@@ -136,11 +136,11 @@ function account(a, now) {
       fill.style.width = `${Math.min(Math.max(u.used, 0), 100)}%`;
       return h('div', { class: 'qr' },
         h('span', { class: 'qk' }, name),
-        h('span', { class: `bar${u.used >= 100 ? ' full' : ''}`, role: 'img', 'aria-label': `${name}用了 ${u.used}%` }, fill),
+        h('span', { class: `bar${u.used >= 100 ? ' full' : ''}`, role: 'img', 'aria-label': `${name}已用 ${u.used}%` }, fill),
         h('span', { class: 'qv' }, `${u.used}%`),
         h('span', { class: 'qt' }, Number.isFinite(u.resets_at) ? resetText(u.resets_at, now, zone) : '未提供重置時間'));
     }),
-    Number.isFinite(a.read_at) ? h('div', { class: 'qt' }, `${ago(a.read_at, now)}讀到`) : null);
+    Number.isFinite(a.read_at) ? h('div', { class: 'qt' }, `${ago(a.read_at, now)}更新`) : null);
 }
 
 // 本週目標：每個一行，名稱、下一行「做完 x／共 y」；左欄收成窄條時只剩兩個字（目標字的前兩個字）與「x／y」。

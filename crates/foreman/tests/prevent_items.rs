@@ -309,13 +309,13 @@ fn waiting_never_expires_and_reminds_after_seven_days() {
     t.done_with("甲", vec![seen("測試拿秒數判斷"), seen("字被切掉")]);
     assert_eq!(reminder(&t, 6), None);
     let told = reminder(&t, 7).expect("放滿 7 天沒提醒");
-    assert_eq!(told["raw"], "避免再犯有 2 筆等你決定，最久的放了 7 天");
+    assert_eq!(told["raw"], "避免再犯有 2 筆待決定，最久已等待 7 天");
     assert_eq!(told["link"], "prevent.html");
     assert!(
         reminder(&t, 9).unwrap()["raw"]
             .as_str()
             .unwrap()
-            .ends_with("放了 9 天")
+            .ends_with("已等待 9 天")
     );
     t.tick_after(365 * DAY);
     let open = t.items().iter().filter(|i| i.state == "open").count();

@@ -54,14 +54,14 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     // 等你決定：件數、次數多的在前、第一筆的內容。
     eq('入口的件數', await texts('#count'), [String(open.length)]);
     eq('清單的次數', await texts('.list .times b'), ['4', '3', '2', '2', '1', '1']);
-    eq('分頁', await texts('.tabs2 .ptab'), ['等你決定6', '已決定5']);
+    eq('分頁', await texts('.tabs2 .ptab'), ['待決定6', '已決定5']);
     // 只比字抓不到樣式不見：兩顆都要有框，選中的框色跟沒選的不一樣。
     const [on, off] = await page.$$eval('.tabs2 [aria-pressed]', (els) => els.map((e) => [e.getAttribute('aria-pressed'), getComputedStyle(e).borderTopWidth, getComputedStyle(e).borderTopColor]));
     eq('分頁看得出選中哪顆', [on[0], off[0], on[1], off[1], on[2] !== off[2]], ['true', 'false', '1px', '1px', true]);
     eq('專案', await texts('#scope .seg'), ['全部6', 'foreman4', 'findmybook1', 'vfa1', '跨專案1']);
-    eq('三段與每一次', await texts('.detail h3'), ['這次發生了什麼', '以後哪裡會再犯', '建議：做成檢查', '每一次在哪裡發生（4 次）']);
-    eq('三顆', await texts('.three .go'), ['做成檢查', '寫成規則', '不要']);
-    eq('討論那顆', await texts('#talk'), [`帶我討論這 ${open.length} 筆`]);
+    eq('三段與每一次', await texts('.detail h3'), ['本次發生經過', '可能再次發生之處', '建議：做成檢查', '歷次發生位置（4 次）']);
+    eq('三顆', await texts('.three .go'), ['做成檢查', '寫成規則', '不採用']);
+    eq('討論那顆', await texts('#talk'), [`引導討論這 ${open.length} 筆`]);
     await look('等你決定', '');
     await page.click('.seen li:nth-child(2) summary');
     if (!(await page.locator('.seen li:nth-child(2) details p').isVisible())) r.bad.push(`${name}：展開一次發生，看不到那次的說明`);
@@ -130,8 +130,8 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
 
     // 已決定：分三段，連到那件工作，拿得回來的才有那顆。
     await page.click('[data-k="tab:decided"]');
-    eq('三段', await texts('.groups h2'), ['做成檢查 2', '寫成規則 2', '不要 1']);
-    eq('牌子', await texts('.badge'), ['還在做', '擋得住，已結案', '寫好了', '寫好了', '不要']);
+    eq('三段', await texts('.groups h2'), ['做成檢查 2', '寫成規則 2', '不採用 1']);
+    eq('牌子', await texts('.badge'), ['進行中', '已驗證可攔截，已結案', '已寫入', '已寫入', '不採用']);
     eq('拿回來', await page.locator('[data-button="B101"][data-k$=":back"]').count(), items.filter((i) => i.back).length);
     eq('連到工作', await page.locator('.groups a').first().getAttribute('href'), './?job=1006&f=prevent');
     await look('已決定', '-decided');
