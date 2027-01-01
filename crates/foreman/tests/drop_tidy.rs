@@ -1,22 +1,30 @@
-//! 放棄後的收尾程式（`tidy-dropped`）：關掉開著的 PR、沒推的改動（控制程式那份的提交、AI 那份沒取回的、改名留著的舊份）
-//! 推到 GitHub 上這件工作的分支、刪兩份資料夾；推不上去、再試也一樣的停下附指令；連不上、沒登入的交「再試」。
+//! 放棄後的收尾程式（`tidy-dropped`），分兩段：第一段關掉開著的 PR、沒推的改動（控制程式那份的提交、AI 那份沒取回的、
+//! 改名留著的舊份）推到 GitHub 上這件工作的分支、記下資料夾當時的樣子，不刪；第二段（一天後）整份比過、跟存好那刻一樣才刪，
+//! 不一樣就停下、資料夾都留著。推不上去、再試也一樣的停下附指令；連不上、沒登入的交「再試」。
 //! 紀錄的 PR 號碼與狀態可能是假的或舊的：照 GitHub 的回答走，別人的 PR 一律不碰。
 //!
-//! 邊界：直接叫收尾程式（`tidy::run`），兩份資料夾、遠端（同一台機器上的裸 repo）、假 GitHub 照 tests/workspace_common 造。
-//! 派收尾的那一層（排進收尾、起收尾工人、30 分鐘、5 分鐘再試）在 tests/drop_tidy_flow.rs。
+//! 邊界：直接叫收尾程式（`tidy::run`），兩段用同一張派工單、第二段只把 `delete` 打開（`run_both`）；兩份資料夾、
+//! 遠端（同一台機器上的裸 repo）、假 GitHub 照 tests/workspace_common 造。
+//! 派收尾的那一層（排進收尾、起收尾工人、存好後等一天才派第二段、30 分鐘、5 分鐘再試）在 tests/drop_tidy_flow.rs。
 //!
 //! 保護不到：真的 GitHub（權限、分支保護、合併後自動刪分支的時間差）；這裡用遠端上直接刪分支模擬。
+//! 第二段工人自己那道「有程式待在資料夾裡就先不刪」看的是真的 `/proc`，這裡造不出別的程式待在裡面（巡查那層同一道在
+//! tests/drop_tidy_flow.rs 測）；兩道都只看兩份資料夾，不看改名留著的舊份。只有 AI 一份時量的是每個檔的路徑、大小與兩種時間，
+//! 不讀內容：有人連檔案狀態改變時間都改回去（要動系統時間或直接改磁碟）就認不出來。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod workspace_common;
 
-use foreman::engine::program::message::{OrderPr, PrSaid, ProgramOrder, ProgramOutcome};
+use foreman::engine::program::message::{
+    OrderDropped, OrderPr, PrSaid, ProgramOrder, ProgramOutcome,
+};
 use foreman::engine::program::workspace::{ci, rerun_mark, tidy};
 use foreman::workspace::{
     REF_AI_HEAD, REF_AI_TREE, REF_BASE, REF_BRANCH_DONE, REF_COLLECTED, REF_MERGING, REF_PLACING,
     REF_TAKEN, renew_ai, set_ref, snapshot, tree_of,
 };
 use foreman_core::table::Value;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use workspace_common::{Site, assert_passed, now_ms, pr_of, sh_git, site};
 
@@ -28,6 +36,8 @@ struct Said {
     state: String,
     detail: String,
     pr: Option<String>,
+    /// 第一段存好時交回的那句（`tidy_saved`）。
+    saved: Option<String>,
 }
 
 fn said(o: ProgramOutcome) -> Said {
@@ -43,6 +53,7 @@ fn said(o: ProgramOutcome) -> Said {
         state: text(tidy::STATE).expect("沒交 tidy_state"),
         detail: text(tidy::DETAIL).expect("沒交 tidy_detail"),
         pr: text(tidy::PR),
+        saved: text(tidy::SAVED),
     }
 }
 
@@ -57,11 +68,61 @@ fn order(s: &Site, run: u64, pr: Option<&PrSaid>) -> ProgramOrder {
         head: p.head.clone(),
     });
     ws.staging = Some(s.dir.join("out/.foreman-staging"));
+    ws.dropped = Some(OrderDropped {
+        keep: keep_path(s),
+        since: 1,
+        delete: false,
+    });
     o
 }
 
+/// 存好的檔放哪（不帶副檔名）。
+fn keep_path(s: &Site) -> std::path::PathBuf {
+    s.dir.join("foreman.db-dropped/j1-1")
+}
+
+/// 跑一次第一段；存好了（`todo`）就斷言資料夾都還在，再跑第二段。回兩段接起來的：狀態照第二段，
+/// 那句是第一段存好的那句接第二段的（同 `job show`），PR 結局照第一段。
 fn run(s: &Site, run_no: u64, pr: Option<&PrSaid>) -> Said {
-    said(tidy::run(&order(s, run_no, pr), &mut |_| Ok(())).unwrap())
+    run_both(s, order(s, run_no, pr))
+}
+
+/// 同 `run`，派工單由呼叫的人給（第二段用同一張、只把 `delete` 打開）。
+fn run_both(s: &Site, o: ProgramOrder) -> Said {
+    let before = [s.ai(1).exists(), s.control(1).exists()];
+    let first = said(tidy::run(&o, &mut |_| Ok(())).unwrap());
+    if first.state != "todo" {
+        return first;
+    }
+    assert_eq!(
+        [s.ai(1).exists(), s.control(1).exists()],
+        before,
+        "第一段不刪資料夾：{first:?}"
+    );
+    let second = said(tidy::run(&to_delete(o), &mut |_| Ok(())).unwrap());
+    let detail = [first.saved.clone().unwrap_or_default(), second.detail]
+        .into_iter()
+        .filter(|d| !d.is_empty())
+        .collect::<Vec<_>>()
+        .join("；");
+    Said {
+        state: second.state,
+        detail,
+        pr: first.pr.or(second.pr),
+        saved: first.saved,
+    }
+}
+
+/// 把第一段的派工單改成第二段的（一天後巡查派的那張）。
+fn to_delete(mut o: ProgramOrder) -> ProgramOrder {
+    o.workspace
+        .as_mut()
+        .unwrap()
+        .dropped
+        .as_mut()
+        .unwrap()
+        .delete = true;
+    o
 }
 
 fn head(s: &Site) -> String {
@@ -327,16 +388,19 @@ fn killed_after_every_step_it_still_ends_the_same_way() {
     // 先數這個局面一共叫幾次 `mark`。
     let (s, pr, _) = busy("tidy-crash-count");
     ai_writes(&s, "kept2.txt", "第二份舊份\n");
+    // 兩段串起來數：第二段（一天後）的 `mark` 接在第一段後面。
     let mut marks = Vec::new();
-    tidy::run(&order(&s, 10, Some(&pr)), &mut |m| {
+    let mut log = |m: &str| {
         marks.push(m.to_string());
         Ok(())
-    })
-    .unwrap();
+    };
+    tidy::run(&order(&s, 10, Some(&pr)), &mut log).unwrap();
+    tidy::run(&to_delete(order(&s, 10, Some(&pr))), &mut log).unwrap();
     for want in [
         "tidy:pr",
         "tidy:saved",
         "tidy:pushed",
+        "tidy:deleting",
         "cleanup:ai",
         "cleanup:control",
     ] {
@@ -345,16 +409,22 @@ fn killed_after_every_step_it_still_ends_the_same_way() {
     for k in 1..=marks.len() {
         let (s, pr, _) = busy(&format!("tidy-crash-{k}"));
         let mut n = 0;
-        let first = tidy::run(&order(&s, 10, Some(&pr)), &mut |m| {
+        let mut kill = |m: &str| {
             n += 1;
             if n == k {
                 Err(format!("砍在第 {k} 個（{m}）"))
             } else {
                 Ok(())
             }
-        });
-        assert!(first.is_err(), "第 {k} 個該被砍");
-        let got = run(&s, 11, Some(&pr));
+        };
+        // 砍在第一段：巡查從第一段重派、存好後照樣等一天；砍在第二段：`delete_at` 已經寫了，重派的還是第二段。
+        let got = if tidy::run(&order(&s, 10, Some(&pr)), &mut kill).is_err() {
+            run(&s, 11, Some(&pr))
+        } else {
+            let second = tidy::run(&to_delete(order(&s, 10, Some(&pr))), &mut kill);
+            assert!(second.is_err(), "第 {k} 個該被砍");
+            said(tidy::run(&to_delete(order(&s, 11, Some(&pr))), &mut |_| Ok(())).unwrap())
+        };
         assert_eq!(
             got.state,
             "done",
@@ -655,7 +725,7 @@ fn a_project_without_a_remote_never_writes_your_repo() {
     );
     let mut o = order(&s, 11, None);
     local(&mut o);
-    let got = said(tidy::run(&o, &mut |_| Ok(())).unwrap());
+    let got = run_both(&s, o);
     assert_eq!(got.state, "done", "{got:?}");
     assert!(gone(&s));
 }
@@ -963,7 +1033,7 @@ fn a_record_that_says_merged_is_asked_again_before_anything_is_dropped() {
     let ws = o.workspace.as_mut().unwrap();
     ws.github = None;
     ws.pr.as_mut().unwrap().head = head(&s);
-    let got = said(tidy::run(&o, &mut |_| Ok(())).unwrap());
+    let got = run_both(&s, o);
     assert_eq!(got.state, "done", "{got:?}");
     let tip = s.remote_branch(BRANCH).unwrap();
     assert!(file_on(&s, &tip, "late.txt").is_some(), "{got:?}");
@@ -978,7 +1048,7 @@ fn a_record_that_says_merged_is_asked_again_before_anything_is_dropped() {
     let ws = o.workspace.as_mut().unwrap();
     ws.github = None;
     ws.pr.as_mut().unwrap().head = head(&s);
-    let got = said(tidy::run(&o, &mut |_| Ok(())).unwrap());
+    let got = run_both(&s, o);
     assert_eq!(got.state, "done", "{got:?}");
     let tip = s.remote_branch(BRANCH).unwrap();
     assert!(file_on(&s, &tip, "late.txt").is_some(), "{got:?}");
@@ -1145,17 +1215,20 @@ fn killed_anywhere_with_a_wrong_number_someone_elses_pr_stays_open() {
                 if n == k { Err("砍".into()) } else { Ok(()) }
             });
             let done = first.is_ok();
-            if !done {
-                let got = run(&s, 11, Some(&row));
-                assert_eq!(got.state, "done", "第 {k} 步：{got:?}");
-            }
+            let got = if done {
+                // 第一段一步都沒砍到：接著跑第二段刪資料夾。
+                said(tidy::run(&to_delete(order(&s, 11, Some(&row))), &mut |_| Ok(())).unwrap())
+            } else {
+                run(&s, 11, Some(&row))
+            };
+            assert_eq!(got.state, "done", "第 {k} 步：{got:?}");
             assert_eq!(state_of(&s, 77), "OPEN", "第 {k} 步");
             let own = if merged { "MERGED" } else { "CLOSED" };
             assert_eq!(state_of(&s, pr.number), own, "第 {k} 步");
             assert_eq!(s.remote_branch(BRANCH).is_none(), merged, "第 {k} 步");
             assert!(gone(&s), "第 {k} 步");
             if done {
-                assert!(k > 2, "一步都沒砍到");
+                assert!(k > 1, "一步都沒砍到");
                 break;
             }
         }
@@ -2393,4 +2466,630 @@ fn a_commit_taken_out_of_the_pr_is_not_pushed_back_when_dropped() {
         assert_eq!(remote_refs(&s), was, "{got:?}");
         assert!(s.ai(1).exists() && s.control(1).exists());
     }
+}
+
+// ───── 放棄後留一天：第一段只存不刪，一天後的第二段跟存好那刻比過才刪 ─────
+
+/// 只跑第一段：交回 `todo`、帶存好的那句，兩份資料夾都還在。
+fn first_only(s: &Site, pr: Option<&PrSaid>) -> Said {
+    let got = said(tidy::run(&order(s, 10, pr), &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "todo", "{got:?}");
+    assert!(got.saved.is_some(), "存好了要交那句：{got:?}");
+    assert!(s.control(1).exists(), "第一段不刪：{got:?}");
+    got
+}
+
+/// 一天後的第二段。GitHub 一叫就算失敗（設成沒登入），遠端前後一樣、假 GitHub 沒有多記任何一筆。
+fn a_day_later(s: &Site, pr: Option<&PrSaid>) -> Said {
+    s.hub_set(|st| st.faults.logged_out = true);
+    let (refs, hub) = (remote_refs(s), s.hub_state());
+    let got = said(tidy::run(&to_delete(order(s, 12, pr)), &mut |_| Ok(())).unwrap());
+    let after = s.hub_state();
+    assert_eq!(remote_refs(s), refs, "第二段不碰遠端：{got:?}");
+    assert_eq!(
+        (after.calls, after.asked, after.peeked),
+        (hub.calls, hub.asked, hub.peeked),
+        "第二段不叫 gh：{got:?}"
+    );
+    s.hub_set(|st| st.faults.logged_out = false);
+    got
+}
+
+/// 在某一份資料夾下 git 指令（學你或別的程式在裡面動手）。
+fn git_in(dir: &Path, commands: &[&[&str]]) {
+    for c in commands {
+        sh_git(dir, c);
+    }
+}
+
+/// 第一段之後、到期之前在資料夾裡做的事。
+type Touch = fn(&Site);
+
+/// 第一段之後動過哪一份，一天後都不刪、停下，資料夾都在，原因寫得出是哪一份；GitHub 上什麼都沒多。
+#[test]
+fn anything_touched_after_saving_keeps_the_folders() {
+    let cases: [(&str, Touch, &str); 17] = [
+        (
+            "AI 那份改檔",
+            |s| ai_writes(s, "src/lib.rs", "pub fn a() { 9; }\n"),
+            "AI 那份改了 src/lib.rs",
+        ),
+        (
+            "AI 那份另開分支提交再切回來",
+            |s| {
+                git_in(
+                    &s.ai(1),
+                    &[
+                        &["checkout", "-q", "-b", "rescue"],
+                        &["commit", "-q", "--allow-empty", "-m", "救回來的"],
+                        &["checkout", "-q", "-"],
+                    ],
+                );
+            },
+            "AI 那份",
+        ),
+        (
+            "存過的舊份改檔",
+            |s| {
+                let k = s.places.work.join(&kept_names(s)[0]);
+                std::fs::write(k.join("kept.txt"), "又改了\n").unwrap();
+            },
+            "舊份 j1.kept-",
+        ),
+        (
+            "foreman 那份改檔不提交",
+            |s| std::fs::write(s.control(1).join("src/lib.rs"), "pub fn z() {}\n").unwrap(),
+            "foreman 那份改了 src/lib.rs",
+        ),
+        (
+            "foreman 那份多一個提交",
+            |s| meddle(s, &[&["commit", "-q", "--allow-empty", "-m", "多的"]]),
+            "foreman 那份",
+        ),
+        (
+            "foreman 那份停在另一條分支",
+            |s| meddle(s, &[&["checkout", "-q", "-b", "other"]]),
+            "foreman 那份切到別的分支或版本",
+        ),
+        (
+            "foreman 那份另開分支提交再切回來",
+            |s| {
+                meddle(
+                    s,
+                    &[
+                        &["checkout", "-q", "-b", "rescue"],
+                        &["commit", "-q", "--allow-empty", "-m", "救回來的"],
+                        &["checkout", "-q", "-"],
+                    ],
+                );
+            },
+            "多了分支 rescue",
+        ),
+        (
+            "foreman 那份 git stash",
+            |s| {
+                std::fs::write(s.control(1).join("src/lib.rs"), "pub fn s() {}\n").unwrap();
+                meddle(s, &[&["stash", "-q"]]);
+            },
+            "多了 git stash",
+        ),
+        (
+            "多一份舊份",
+            |s| {
+                let k = s.places.work.join("j1.kept-9");
+                std::fs::create_dir_all(&k).unwrap();
+                std::fs::write(k.join("x.txt"), "x\n").unwrap();
+            },
+            "多了舊份 j1.kept-9\n",
+        ),
+        (
+            "foreman 那份加 git notes",
+            |s| meddle(s, &[&["notes", "add", "-m", "記一筆", "HEAD"]]),
+            "多了筆記（git notes）",
+        ),
+        (
+            "foreman 那份提交後退回",
+            |s| {
+                meddle(
+                    s,
+                    &[
+                        &["commit", "-q", "--allow-empty", "-m", "後來退掉的"],
+                        &["reset", "-q", "--hard", "HEAD~1"],
+                    ],
+                );
+            },
+            "有新的 git 動作",
+        ),
+        (
+            "AI 那份放一個 51 MB 的檔",
+            |s| {
+                let f = std::fs::File::create(s.ai(1).join("big.bin")).unwrap();
+                f.set_len(51 * 1024 * 1024).unwrap();
+            },
+            "帶不走的檔",
+        ),
+        (
+            "改另開的 repo 裡的檔",
+            |s| std::fs::write(s.ai(1).join("vendor/lib/x.txt"), "改過\n").unwrap(),
+            "帶不走的檔",
+        ),
+        (
+            "git worktree 另開出去提交",
+            |s| {
+                let away = s.dir.join("away");
+                meddle(
+                    s,
+                    &[&["worktree", "add", "-q", "--detach", away.to_str().unwrap()]],
+                );
+                git_in(
+                    &away,
+                    &[&["commit", "-q", "--allow-empty", "-m", "在外面提交"]],
+                );
+            },
+            "git worktree",
+        ),
+        (
+            "弄壞記下的樣子",
+            |s| std::fs::write(tidy::left_file(&keep_path(s)), "亂字").unwrap(),
+            "記下的樣子讀不懂",
+        ),
+        (
+            "刪掉記下的樣子",
+            |s| std::fs::remove_file(tidy::left_file(&keep_path(s))).unwrap(),
+            "記下的樣子",
+        ),
+        (
+            "AI 那份整份刪掉",
+            |s| std::fs::remove_dir_all(s.ai(1)).unwrap(),
+            "AI 那份不見了",
+        ),
+    ];
+    for (i, (case, touch, why)) in cases.into_iter().enumerate() {
+        let (s, pr, _) = busy(&format!("keep-touch-{i}"));
+        nested_repo(&s);
+        first_only(&s, Some(&pr));
+        let pushed = s.remote_branch(BRANCH);
+        touch(&s);
+        let got = a_day_later(&s, Some(&pr));
+        assert_eq!(got.state, "stuck", "{case}：{got:?}");
+        assert!(got.detail.contains(why), "{case}：{got:?}");
+        assert!(s.control(1).exists(), "{case}：資料夾刪了");
+        assert_eq!(s.remote_branch(BRANCH), pushed, "{case}：GitHub 上多了東西");
+        assert!(
+            got.detail
+                .contains(&format!("{}", tidy::left_file(&keep_path(&s)).display())),
+            "{case}：自己刪的指令要帶記下的樣子：{got:?}"
+        );
+    }
+}
+
+/// AI 那份裡另開一個 repo（`vendor/lib`，帶不走、只記樣子）。
+fn nested_repo(s: &Site) {
+    let n = s.ai(1).join("vendor/lib");
+    std::fs::create_dir_all(&n).unwrap();
+    sh_git(&n, &["init", "-q"]);
+    std::fs::write(n.join("x.txt"), "另開的\n").unwrap();
+}
+
+/// 第一段之後只做不算動過的事：照樣刪得掉。
+#[test]
+fn looking_around_after_saving_does_not_keep_the_folders() {
+    let cases: [(&str, Touch); 6] = [
+        ("git status", |s| {
+            git_in(&s.ai(1), &[&["status", "--short"]]);
+            git_in(&s.ai(1).join("vendor/lib"), &[&["status", "--short"]]);
+            meddle(s, &[&["status", "--short"]]);
+        }),
+        ("git fetch 帶回新標籤", |s| {
+            sh_git(&s.remote, &["tag", "v9", "main"]);
+            meddle(s, &[&["fetch", "-q", "--tags", "origin"]]);
+        }),
+        ("git gc", |s| meddle(s, &[&["gc", "-q"]])),
+        ("編譯結果多了檔", |s| {
+            for dir in [s.ai(1), s.control(1)] {
+                std::fs::create_dir_all(dir.join("target/debug")).unwrap();
+                std::fs::write(dir.join("target/debug/app"), "編出來的").unwrap();
+            }
+        }),
+        ("編譯結果被清掉", |s| {
+            std::fs::remove_dir_all(s.ai(1).join("target")).unwrap();
+        }),
+        ("什麼都沒做", |_| {}),
+    ];
+    for (i, (case, touch)) in cases.into_iter().enumerate() {
+        let (s, pr, _) = busy(&format!("keep-look-{i}"));
+        nested_repo(&s);
+        std::fs::create_dir_all(s.ai(1).join("target")).unwrap();
+        std::fs::write(s.ai(1).join("target/old"), "舊的編譯結果").unwrap();
+        first_only(&s, Some(&pr));
+        touch(&s);
+        let got = a_day_later(&s, Some(&pr));
+        assert_eq!(got.state, "done", "{case}：{got:?}");
+        assert_eq!(got.detail, "兩份資料夾已刪", "{case}");
+        assert!(gone(&s), "{case}");
+        assert!(
+            !tidy::left_file(&keep_path(&s)).exists(),
+            "{case}：記下的樣子要一起刪"
+        );
+    }
+}
+
+/// 這一天裡你拿同一條分支開了新 PR、或在 GitHub 刪掉分支：一天後不關、不推，分支不會回來。
+#[test]
+fn what_you_did_on_github_during_the_day_is_left_alone() {
+    for deleted in [false, true] {
+        let (s, pr, _) = busy(&format!("keep-github-{deleted}"));
+        first_only(&s, Some(&pr));
+        if deleted {
+            sh_git(
+                &s.remote,
+                &["update-ref", "-d", &format!("refs/heads/{BRANCH}")],
+            );
+        } else {
+            let tip = s.remote_branch(BRANCH).unwrap();
+            s.hub_pr(2, BRANCH, None);
+            assert_eq!(s.remote_branch(BRANCH).as_deref(), Some(tip.as_str()));
+        }
+        let got = a_day_later(&s, Some(&pr));
+        assert_eq!(got.state, "done", "{got:?}");
+        if deleted {
+            assert_eq!(s.remote_branch(BRANCH), None, "分支不會回來");
+        } else {
+            assert_eq!(state_of(&s, 2), "OPEN", "你開的 PR 不關");
+        }
+    }
+}
+
+/// 推上去的途中（`tidy:pushed` 那一刻）又改了檔：AI 那份與舊份會再存一次、推上去的找得到；
+/// foreman 那份的檔存不了，一天後不刪。
+#[test]
+fn files_changed_while_pushing_are_never_taken_as_saved() {
+    for place in ["ai", "kept", "control"] {
+        let (s, pr, _) = busy(&format!("keep-midway-{place}"));
+        let mut once = true;
+        let got = said(
+            tidy::run(&order(&s, 10, Some(&pr)), &mut |m| {
+                if m == "tidy:pushed" && once {
+                    once = false;
+                    match place {
+                        "ai" => ai_writes(&s, "late.txt", "推的途中寫的\n"),
+                        "kept" => {
+                            let k = s.places.work.join(&kept_names(&s)[0]);
+                            std::fs::write(k.join("late.txt"), "推的途中寫的\n").unwrap();
+                        }
+                        _ => {
+                            std::fs::write(s.control(1).join("late.txt"), "推的途中寫的\n").unwrap()
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .unwrap(),
+        );
+        assert!(!once, "{place}：沒經過 tidy:pushed");
+        assert_eq!(got.state, "todo", "{place}：{got:?}");
+        let later = a_day_later(&s, Some(&pr));
+        if place == "control" {
+            assert_eq!(later.state, "stuck", "{place}：{later:?}");
+            assert!(later.detail.contains("foreman 那份"), "{later:?}");
+            assert!(s.control(1).join("late.txt").exists());
+            continue;
+        }
+        // 舊份存成接進分支的第二個上一顆，不在分支最前面的內容裡：整段歷史找。
+        let tip = s.remote_branch(BRANCH).unwrap();
+        let found = sh_git(&s.remote, &["log", "--format=%H", &format!("main..{tip}")])
+            .lines()
+            .any(|c| file_on(&s, c, "late.txt").as_deref() == Some("推的途中寫的\n"));
+        assert!(found, "{place}：再存一次、推上去了");
+        assert_eq!(later.state, "done", "{place}：{later:?}");
+    }
+}
+
+/// 第 1 步問 PR 那次斷線、沒登入（交 `retry`），等的時候在 foreman 那份動手，再接著跑完：一天後不刪
+/// （量是在問 GitHub 之前做的，斷線那段時間改的不會被當成原本就有的）。
+#[test]
+fn changes_made_while_offline_are_not_taken_as_saved() {
+    let touches: [(&str, Touch); 4] = [
+        ("改檔", |s| {
+            std::fs::write(s.control(1).join("src/lib.rs"), "pub fn o() {}\n").unwrap();
+        }),
+        ("另開分支提交再切回來", |s| {
+            meddle(
+                s,
+                &[
+                    &["checkout", "-q", "-b", "rescue"],
+                    &["commit", "-q", "--allow-empty", "-m", "救回來的"],
+                    &["checkout", "-q", "-"],
+                ],
+            );
+        }),
+        ("提交後退回", |s| {
+            meddle(
+                s,
+                &[
+                    &["commit", "-q", "--allow-empty", "-m", "後來退掉的"],
+                    &["reset", "-q", "--hard", "HEAD~1"],
+                ],
+            );
+        }),
+        ("stash", |s| {
+            std::fs::write(s.control(1).join("src/lib.rs"), "pub fn s() {}\n").unwrap();
+            meddle(s, &[&["stash", "-q"]]);
+        }),
+    ];
+    for offline in [true, false] {
+        for (i, (case, touch)) in touches.into_iter().enumerate() {
+            let (s, pr, _) = busy(&format!("keep-offline-{offline}-{i}"));
+            s.hub_set(|st| {
+                if offline {
+                    st.faults.fail_next = 1;
+                } else {
+                    st.faults.logged_out = true;
+                }
+            });
+            let got = said(tidy::run(&order(&s, 10, Some(&pr)), &mut |_| Ok(())).unwrap());
+            assert_eq!(got.state, "retry", "{case}：{got:?}");
+            s.hub_set(|st| st.faults.logged_out = false);
+            touch(&s);
+            let got = said(tidy::run(&order(&s, 11, Some(&pr)), &mut |_| Ok(())).unwrap());
+            assert_eq!(got.state, "todo", "{case}：{got:?}");
+            let later = a_day_later(&s, Some(&pr));
+            assert_eq!(later.state, "stuck", "{case}（斷線 {offline}）：{later:?}");
+            assert!(s.control(1).exists());
+        }
+    }
+}
+
+/// 寫了「正在刪」的記號、AI 那份還沒搬開就被砍，之後 AI 那份又被改：重新比、不刪。
+#[test]
+fn a_kill_before_anything_was_deleted_compares_again() {
+    let (s, pr, _) = busy("keep-deleting-kill");
+    first_only(&s, Some(&pr));
+    let mut killed = false;
+    let got = tidy::run(&to_delete(order(&s, 12, Some(&pr))), &mut |m| {
+        if m == "tidy:deleting" {
+            killed = true;
+            Err("砍".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(killed && got.is_err(), "{got:?}");
+    ai_writes(&s, "after.txt", "被砍之後寫的\n");
+    let got = a_day_later(&s, Some(&pr));
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert!(got.detail.contains("AI 那份"), "{got:?}");
+    assert!(s.ai(1).join("after.txt").exists());
+}
+
+/// 派工單沒有 `dropped` 那格（升級前排的）：當成第一段，只存、不刪。帶了 `delete` 卻沒記過樣子的：不刪。
+#[test]
+fn an_order_without_the_keep_part_never_deletes() {
+    let (s, pr, _) = busy("keep-old-order");
+    let mut o = order(&s, 10, Some(&pr));
+    o.workspace.as_mut().unwrap().dropped = None;
+    let got = said(tidy::run(&o, &mut |_| Ok(())).unwrap());
+    assert_ne!(got.state, "done", "{got:?}");
+    assert!(s.ai(1).exists() && s.control(1).exists(), "{got:?}");
+
+    let (s, pr, _) = busy("keep-never-measured");
+    let got = a_day_later(&s, Some(&pr));
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert!(s.ai(1).exists() && s.control(1).exists(), "{got:?}");
+}
+
+/// 放棄、存好、改檔、又放棄一次（`since` 不同）：第二次重新量，一天後照刪。
+#[test]
+fn dropped_again_is_measured_again() {
+    let (s, pr, _) = busy("keep-again");
+    first_only(&s, Some(&pr));
+    ai_writes(&s, "second.txt", "第二次放棄之前寫的\n");
+    let mut o = order(&s, 20, Some(&pr));
+    o.workspace
+        .as_mut()
+        .unwrap()
+        .dropped
+        .as_mut()
+        .unwrap()
+        .since = 2;
+    let got = said(tidy::run(&o, &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "todo", "{got:?}");
+    let tip = s.remote_branch(BRANCH).unwrap();
+    assert!(file_on(&s, &tip, "second.txt").is_some(), "第二次也存了");
+    let got = said(tidy::run(&to_delete(o), &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "done", "{got:?}");
+    assert!(gone(&s));
+}
+
+/// 沒有 foreman 那份、只有 AI 的資料夾（專案沒登記）：沒動過一天後刪、改過一個檔不刪；
+/// 沒動過的第二段每個 `mark` 各砍一次，再跑也刪得乾淨。
+#[test]
+fn a_job_with_only_the_ai_copy_waits_a_day_too() {
+    // 專案沒登記時 AI 的資料夾只是一般資料夾（沒有 `.git`），也沒有 foreman 那份。
+    let planning = |name: &str| {
+        let s = site(name);
+        ai_writes(&s, "plan.md", "計畫草稿\n");
+        s
+    };
+    let s = planning("keep-ai-only");
+    let got = said(tidy::run(&order(&s, 10, None), &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "todo", "{got:?}");
+    assert!(s.ai(1).exists());
+    let got = said(tidy::run(&to_delete(order(&s, 12, None)), &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "done", "{got:?}");
+    assert!(!s.ai(1).exists());
+
+    let s = planning("keep-ai-only-touched");
+    said(tidy::run(&order(&s, 10, None), &mut |_| Ok(())).unwrap());
+    ai_writes(&s, "plan.md", "又改了計畫\n");
+    let got = said(tidy::run(&to_delete(order(&s, 12, None)), &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert!(got.detail.contains("AI 那份有檔改過"), "{got:?}");
+    assert!(s.ai(1).exists());
+
+    // 檔數、總大小、最晚修改時間都不變的兩種動法：改檔名；刪一個、另放一個同大小又帶舊修改時間的。都要認得出來、不刪。
+    let s = planning("keep-ai-only-renamed");
+    said(tidy::run(&order(&s, 10, None), &mut |_| Ok(())).unwrap());
+    std::fs::rename(s.ai(1).join("plan.md"), s.ai(1).join("plan-v1.md")).unwrap();
+    let got = said(tidy::run(&to_delete(order(&s, 12, None)), &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "stuck", "改名：{got:?}");
+    assert!(got.detail.contains("改了名"), "{got:?}");
+    assert!(s.ai(1).exists());
+
+    let s = planning("keep-ai-only-swapped");
+    let old_file = s.ai(1).join("plan.md");
+    let was = std::fs::metadata(&old_file).unwrap().modified().unwrap();
+    said(tidy::run(&order(&s, 10, None), &mut |_| Ok(())).unwrap());
+    std::fs::remove_file(&old_file).unwrap();
+    let new_file = s.ai(1).join("note.md");
+    std::fs::write(&new_file, "另一份草\n").unwrap();
+    assert_eq!(
+        std::fs::metadata(&new_file).unwrap().len(),
+        "計畫草稿\n".len() as u64,
+        "造情境：新檔要跟舊檔一樣大"
+    );
+    std::fs::File::options()
+        .write(true)
+        .open(&new_file)
+        .unwrap()
+        .set_modified(was)
+        .unwrap();
+    let got = said(tidy::run(&to_delete(order(&s, 12, None)), &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "stuck", "換掉一個檔：{got:?}");
+    assert!(s.ai(1).join("note.md").exists());
+
+    // 同一個檔改內容（大小不變），再把修改時間設回去（`cp -p`、`touch -r` 會這樣）：狀態改變時間設不回去，認得出來。
+    let s = planning("keep-ai-only-rewritten");
+    let file = s.ai(1).join("plan.md");
+    let before = std::fs::metadata(&file).unwrap();
+    let was = before.modified().unwrap();
+    said(tidy::run(&order(&s, 10, None), &mut |_| Ok(())).unwrap());
+    // 檔案系統的時間有粒度：重寫到狀態改變時間真的跟存之前不一樣為止（最多試 10 萬次）。
+    let changed = |m: &std::fs::Metadata| (m.ctime(), m.ctime_nsec());
+    let mut tries = 0;
+    loop {
+        std::fs::write(&file, "另一份草\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(was)
+            .unwrap();
+        tries += 1;
+        if changed(&std::fs::metadata(&file).unwrap()) != changed(&before) {
+            break;
+        }
+        assert!(tries < 100_000, "狀態改變時間一直沒變");
+    }
+    let got = said(tidy::run(&to_delete(order(&s, 12, None)), &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "stuck", "改內容再設回修改時間：{got:?}");
+    assert!(file.exists());
+
+    let s = planning("keep-ai-only-count");
+    said(tidy::run(&order(&s, 10, None), &mut |_| Ok(())).unwrap());
+    let mut marks = 0;
+    said(
+        tidy::run(&to_delete(order(&s, 12, None)), &mut |_| {
+            marks += 1;
+            Ok(())
+        })
+        .unwrap(),
+    );
+    assert!(marks >= 2, "第二段至少記「正在刪」與搬開 AI 那份：{marks}");
+    for k in 1..=marks {
+        let s = planning(&format!("keep-ai-only-kill-{k}"));
+        said(tidy::run(&order(&s, 10, None), &mut |_| Ok(())).unwrap());
+        let mut n = 0;
+        let first = tidy::run(&to_delete(order(&s, 12, None)), &mut |_| {
+            n += 1;
+            if n == k { Err("砍".into()) } else { Ok(()) }
+        });
+        assert!(first.is_err(), "第 {k} 個該被砍");
+        let got = said(tidy::run(&to_delete(order(&s, 13, None)), &mut |_| Ok(())).unwrap());
+        assert_eq!(got.state, "done", "砍在第 {k} 個：{got:?}");
+        assert!(!s.ai(1).exists(), "砍在第 {k} 個");
+        let left: Vec<_> = std::fs::read_dir(&s.places.work)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("j1"))
+            .collect();
+        assert!(left.is_empty(), "砍在第 {k} 個：留下 {left:?}");
+    }
+}
+
+/// 存的時候 `.left.json` 寫不進去：PR 照關、交 `retry`、不往下存；好了之後接著存。
+/// 資料夾裡有打不開的資料夾：PR 照關、卡住，寫怎麼留、怎麼刪。
+#[test]
+fn a_shape_that_cannot_be_written_or_measured_still_closes_the_pr() {
+    use std::os::unix::fs::PermissionsExt;
+    // 先寫的暫存名被一個資料夾佔走：讀得到（還沒記過），寫不進去。
+    let (s, pr, _) = busy("keep-unwritable");
+    let part = std::path::PathBuf::from(format!("{}.left.json.part", keep_path(&s).display()));
+    std::fs::create_dir_all(part.join("x")).unwrap();
+    let got = said(tidy::run(&order(&s, 10, Some(&pr)), &mut |_| Ok(())).unwrap());
+    std::fs::remove_dir_all(&part).unwrap();
+    assert_eq!(got.state, "retry", "{got:?}");
+    assert_eq!(state_of(&s, pr.number), "CLOSED", "{got:?}");
+    assert!(s.ai(1).exists() && s.control(1).exists());
+    let got = run(&s, 11, Some(&pr));
+    assert_eq!(got.state, "done", "{got:?}");
+
+    let (s, pr, _) = busy("keep-unreadable");
+    let locked = s.ai(1).join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("x"), "x").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let got = said(tidy::run(&order(&s, 10, Some(&pr)), &mut |_| Ok(())).unwrap());
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert_eq!(state_of(&s, pr.number), "CLOSED", "{got:?}");
+    assert!(got.detail.contains("要留："), "{got:?}");
+    assert!(got.detail.contains("rm -rf"), "{got:?}");
+    assert!(s.ai(1).exists() && s.control(1).exists());
+}
+
+/// 放棄時 foreman 正在換 AI 那份的檔（`placing` 記號在）：那份存不了，照開始存之前量的記；之後改了它，一天後不刪。
+#[test]
+fn a_copy_being_swapped_when_dropped_is_compared_as_it_was() {
+    let (s, pr, _) = busy("keep-placing");
+    let at = head(&s);
+    set_ref(&s.control(1), REF_PLACING, &at).unwrap();
+    let got = said(tidy::run(&order(&s, 10, Some(&pr)), &mut |_| Ok(())).unwrap());
+    assert_eq!(got.state, "todo", "{got:?}");
+    ai_writes(&s, "after.txt", "換到一半之後寫的\n");
+    let got = a_day_later(&s, Some(&pr));
+    assert_eq!(got.state, "stuck", "{got:?}");
+    assert!(got.detail.contains("AI 那份"), "{got:?}");
+    assert!(s.ai(1).join("after.txt").exists());
+}
+
+/// 記下的樣子拿 `snapshot` 量 foreman 那份自己（AI 那格給同一個資料夾）：量完清單檔（`.git/index`）與裡面每個檔一字不變，
+/// 只多了 git 的物件。量的是現在的檔，改過沒提交的、新檔都算進去。
+#[test]
+fn measuring_the_control_copy_changes_nothing_in_it() {
+    let s = site("keep-snapshot-self");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let c = s.control(1);
+    std::fs::write(c.join("src/lib.rs"), "pub fn a() { 2; }\n").unwrap();
+    std::fs::write(c.join("new.txt"), "新檔\n").unwrap();
+    // git 的物件與 `snapshot` 自己的暫存清單（`foreman-ai-index`，每次都先照起點重讀）不算。
+    let outside_objects = |m: std::collections::BTreeMap<String, String>| {
+        m.into_iter()
+            .filter(|(k, _)| !k.starts_with(".git/objects") && k != ".git/foreman-ai-index")
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    // `git status` 自己會更新清單檔，先下完再記。
+    let status = sh_git(&c, &["status", "--porcelain"]);
+    let before = outside_objects(workspace_common::fingerprint(&c));
+    let from = tree_of(&c, "HEAD").unwrap();
+    let snap = snapshot(&c, &c, &from).unwrap();
+    assert_eq!(outside_objects(workspace_common::fingerprint(&c)), before);
+    assert_eq!(sh_git(&c, &["status", "--porcelain"]), status);
+    assert!(
+        status.contains("src/lib.rs") && status.contains("new.txt"),
+        "{status}"
+    );
+    let listed = tree_list(&c, &snap.tree);
+    assert!(listed.contains("new.txt"), "{listed}");
+    assert_ne!(snap.tree, from, "改過沒提交的要算進去");
 }

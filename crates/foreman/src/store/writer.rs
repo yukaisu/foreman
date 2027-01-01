@@ -1810,8 +1810,8 @@ fn release_one(tx: &Transaction, now: Millis, account: &str) -> Result<bool, Sto
 }
 
 /// 收尾那一列（規則見 `TidyWrite`），一個交易：PR 狀態跟它一起寫。
-/// 次數那三欄：記 `retry` 時次數加一、第一次的時間沒有才記、下次的時間照帶來的；`todo`、`running` 不動
-/// （重派途中頁頂那則照樣留著）；`done`、`stuck`、`skipped` 歸零。拿掉歸零那段 `tests/drop_tidy_flow.rs` 會紅。
+/// 次數那三欄：記 `retry` 時次數加一、第一次的時間沒有才記、下次的時間照帶來的；`running` 不動
+/// （重派途中頁頂那則照樣留著）；`todo`（存好了、等著刪）、`done`、`stuck`、`skipped` 歸零。拿掉歸零那段 `tests/drop_tidy_flow.rs` 會紅。
 /// 回（改了 PR 狀態時那件工作現在的版本號, 頁頂那則要不要重拿：重試那串前後有一邊有次數、而且狀態或次數變了）。
 fn tidy_write(conn: &mut Connection, w: &TidyWrite) -> Result<(Option<i64>, bool), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1847,7 +1847,16 @@ fn tidy_write(conn: &mut Connection, w: &TidyWrite) -> Result<(Option<i64>, bool
                 [w.job],
             )?;
         }
-        TidyState::Todo | TidyState::Running => {}
+        // 存好了、等著刪：那句與幾點刪同一筆寫，重試那串歸零（在等刪不是出錯，頁頂那則不留著）。
+        TidyState::Todo => {
+            let (saved, delete_at) = w.kept.as_ref().ok_or(StoreError::TidyNotSaved(w.job))?;
+            tx.execute(
+                "UPDATE tidies SET saved = ?2, delete_at = ?3, tries = 0, failing_since = NULL, next_at = NULL \
+                 WHERE job_id = ?1",
+                params![w.job, saved, delete_at],
+            )?;
+        }
+        TidyState::Running => {}
     }
     let after = seen(&tx)?;
     let page = before != after
