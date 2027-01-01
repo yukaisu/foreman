@@ -441,11 +441,12 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
     let code = code(e);
     let line = match e {
         StoreError::Stale { job, current, seen } => format!(
-            "沒有照做：工作 {job} 現在是第 {current} 版，你帶的是第 {seen} 版，你看到的已經是舊的；先 {} 再決定",
+            "沒有照做：工作 {} 現在是第 {current} 版，你帶的是第 {seen} 版，你看到的已經是舊的；先 {} 再決定",
+            ctx.name(*job),
             ctx.cmd(&format!("show {job}"))
         ),
         StoreError::ChoreRefused { .. } => format!("沒有拿掉：{e}"),
-        StoreError::NoSuchJob(job) => format!("沒有照做：工作 {job} 不存在"),
+        StoreError::NoSuchJob(job) => format!("沒有照做：工作 {} 不存在", ctx.name(*job)),
         StoreError::Locked { lock_file } => format!(
             "有人在寫這個資料檔，這次沒寫；等它結束再試（鎖檔 {}）",
             lock_file.display()
@@ -489,16 +490,43 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
         // 認出不是該收的人下的（`who`）：那句話本身就講清楚了，照原樣印，不套「控制程式不收」
         // （指令那頭自己擋的時候根本沒連控制程式）。
         StoreError::Inbox(why) if why.starts_with(crate::who::REFUSED) => why.clone(),
-        other if code == 1 => format!("沒有照做：{other}"),
-        other => format!("出錯：{other}"),
+        other if code == 1 => format!("沒有照做：{}", shown(ctx, other)),
+        other => format!("出錯：{}", shown(ctx, other)),
     };
-    let line = ctx.with_codes(&line);
     if code == 1 {
         say(&line);
     } else {
         eprintln!("{line}");
     }
     code
+}
+
+/// 錯誤那句照印；整句都是程式組的那幾種，裡面的內部數字換成編號（`Ctx::with_codes`）。
+/// 沒列的照印數字：夾著別人寫的字（AI 引的原話、使用者打的主線名、談到哪的摘要、各種「不收」的理由），
+/// 整句換會連那些字一起改掉。新加的錯誤種類預設不換，確定整句都是程式寫的才加進來。
+pub fn shown(ctx: &Ctx, e: &StoreError) -> String {
+    let program_only = matches!(
+        e,
+        StoreError::NoSuchJob(_)
+            | StoreError::Stale { .. }
+            | StoreError::NoSwitch { .. }
+            | StoreError::SwitchMoved { .. }
+            | StoreError::LeftoversOpen { .. }
+            | StoreError::TalkStale { .. }
+            | StoreError::TalkTooLong { .. }
+            | StoreError::Lent { .. }
+            | StoreError::MergeOnWeb { .. }
+            | StoreError::StartOnWeb { .. }
+            | StoreError::CiOnWeb { .. }
+            | StoreError::ConclusionOnWeb { .. }
+            | StoreError::WordsWaiting { .. }
+            | StoreError::Unsorted { .. }
+    );
+    if program_only {
+        ctx.with_codes(&e.to_string())
+    } else {
+        e.to_string()
+    }
 }
 
 /// 資料檔還沒建時讀的指令印的話。

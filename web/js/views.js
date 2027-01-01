@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { waitingWords, unreadWords, wordsHead, talkingLine, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, conclusionNotes, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, labelPassText, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, onlyHereText, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel, checkupText, withCodes } from './text.js';
+import { waitingWords, unreadWords, wordsHead, talkingLine, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, conclusionNotes, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, labelPassText, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, onlyHereText, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel, checkupText, withCodes, withCodesFirstLine } from './text.js';
 import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
 import * as homePanel from './panel.js';
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
@@ -281,7 +281,7 @@ function failedRows(job, d, asks, planned, data, ctx) {
     kv('另一個 AI', maybeDoc(checkupText(d.checkup, ctx.now, ctx.tz))),
     kv('AI 在問', asks),
     ...(d.at_merge === true ? [kv('原本想做', planned), ...sourceBlocks(job, data, ctx, 'press')] : [kv('完成條件', block)]),
-    kv('原文', !same && str(d.raw) ? doc(withCodes(d.raw)) : null),
+    kv('原文', !same && str(d.raw) ? doc(withCodesFirstLine(d.raw)) : null),
     kv('PR 草稿', Number.isFinite(d.pr_draft) ? `#${d.pr_draft}` : null),
   ];
 }
@@ -609,7 +609,7 @@ function testsBody(job, t, ctx) {
     : '第一次沒過，單獨重跑一次就過了，這一輪照樣算過。同一個測試下次再這樣，就停下來找你。');
   // 工作現在停著（停在檢查那格，或退回次數用完）就寫停下的原因；還在修就寫已退回。不寫第幾次：面板資料沒有退回次數。
   const halted = job.state === 'failed';
-  const stopWhy = halted ? str(withCodes(job.you?.detail?.raw))?.split('\n')[0] ?? null : null;
+  const stopWhy = halted ? str(withCodesFirstLine(job.you?.detail?.raw))?.split('\n')[0] ?? null : null;
   const redSec = sec('red', `沒過 ${red.length} 個`, 'bad', red, halted
     ? `單獨重跑一次也沒過，已停下等你${stopWhy ? `：${stopWhy}` : '。'}`
     : t.outcome === 'failed' ? '單獨重跑一次也沒過，已退回給 AI 修。' : null);

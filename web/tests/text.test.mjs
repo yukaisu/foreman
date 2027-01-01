@@ -15,7 +15,7 @@ import {
   deniedAct, deniedWho,
   CHECKUP_STATE, CHECKUP_VERDICT, checkupText,
   THROUGH_STOP, agreedLine, settleLabel, talkingLine, wordsHead, throughLine, throughStopText, throughSure, lookLine, lookOff, planTip,
-  setCodes, withCodes,
+  setCodes, withCodes, withCodesFirstLine,
 } from '../js/text.js';
 
 const TZ = 'Asia/Taipei';
@@ -353,8 +353,14 @@ test('工作編號：後端寫的內部數字換成編號，數東西的、查�
     assert.equal(withCodes('工作 9 與工作 820、工作 3。'), '工作 9 與工作 820、工作 T419。');
     assert.equal(withCodes('foreman job settle 82、foreman job switch-back 82 --seen 3'), 'foreman job settle 82、foreman job switch-back C1038 --seen 3');
     // 按鈕被拒、停下的原因都走這支。
-    assert.deepEqual(resultText({ ok: false, error: 'refused', reason: 'told', raw: '工作 82 底下還有 1 件沒結束' }), { phase: 'bad', text: '沒成功：工作 C1038 底下還有 1 件沒結束' });
+    assert.deepEqual(resultText({ ok: false, error: 'refused', reason: 'weird', raw: '工作 82 底下還有 1 件沒結束' }), { phase: 'bad', text: '沒成功：做不了（weird）：工作 C1038 底下還有 1 件沒結束' });
     assert.equal(stoppedBecause({ you: { kind: 'failed', detail: { raw: '等工作 3 做完等太久' } } }), '停下了：等工作 T419 做完等太久');
+    // 多位數不會只比中前幾位：820 查不到就整個照留，不會變成 C10380。
+    assert.equal(withCodes('工作 820 件、工作 820'), '工作 820 件、工作 820');
+    // 別人寫的字不換：told 的原文夾著使用者原話；停下原文第二行起是 AI 寫的。
+    assert.deepEqual(resultText({ ok: false, error: 'refused', reason: 'told', raw: '還有 1 件沒談定：（「工作 82 做完再合」）' }), { phase: 'bad', text: '沒成功：還有 1 件沒談定：（「工作 82 做完再合」）' });
+    assert.equal(withCodesFirstLine('等工作 82 做完\nAI 說：工作 82 要先看'), '等工作 C1038 做完\nAI 說：工作 82 要先看');
+    assert.equal(throughStopText({ why: 'look_first', raw: '工作 82 要先給你看' }), `${THROUGH_STOP.look_first[1]}工作 82 要先給你看`);
   } finally {
     setCodes([]);
   }
@@ -563,6 +569,13 @@ test('被擋住的在做那件，第二行寫擋住的原因', async () => {
   assert.equal(sentence(blocked, 'working', { tz: TZ }), raw);
   const free = { id: 2, title: '工作', ai: { doing: '在改檔', blocked: null } };
   assert.equal(sentence(free, 'working', { tz: TZ }), '在改檔');
+  // 原因裡寫的內部數字換成編號。
+  setCodes([{ id: 82, code: 'C1038' }]);
+  try {
+    assert.equal(sentence({ ...blocked, ai: { ...blocked.ai, blocked: { ...blocked.ai.blocked, raw: '等工作 82 做完' } } }, 'working', { tz: TZ }), '等工作 C1038 做完');
+  } finally {
+    setCodes([]);
+  }
   // 只管在做那組：在等的照舊寫在等什麼。
   assert.notEqual(sentence(blocked, 'waiting', { tz: TZ }), raw);
 });

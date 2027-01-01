@@ -8,10 +8,11 @@
 mod store_common;
 
 use foreman::cmd_board::UNDONE;
+use foreman::cmd_job::{Ctx, shown};
 use foreman::store::codes::{letter, parse, with_codes};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
-use foreman::store::{Actor, Changed, Edit, EditAct, JobId, NewJob, Read, Words};
+use foreman::store::{Actor, Changed, Edit, EditAct, JobId, NewJob, Read, StoreError, Words};
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -697,6 +698,7 @@ fn program_sentences_name_jobs_by_code() {
             "工作 820、工作 82a、工作 8、工作 ",
             "工作 820、工作 82a、工作 8、工作 ",
         ),
+        ("工作 820 件", "工作 820 件"),
         (
             "foreman job settle 82；foreman job switch-back 82；foreman job list 82",
             "foreman job settle 82；foreman job switch-back C1038；foreman job list 82",
@@ -748,12 +750,39 @@ fn replies_name_jobs_by_code() {
     // 使用者寫的標題裡的「工作 2」不換。
     let (_, text) = run(&["show", "C1004"]);
     assert!(text.starts_with("工作 C1004「接著工作 2 做」"), "{text}");
+    // 直接印的照抄那行（`Ctx::cmd`，沒經過 `report`）：不在本週的，後面接「要它動先 foreman job start …」。
+    let wait = [
+        "wait",
+        "C1005",
+        "--seen",
+        "1",
+        "--after",
+        "C1004",
+        "--why",
+        "先做完",
+    ];
+    let (code, text) = run(&wait);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("foreman job start C1005 --seen 2"), "{text}");
     // 做完的那句（`act.rs`）。
-    let (code, text) = run(&["drop", "C1005", "--seen", "1", "--reason", "不做了"]);
+    let (code, text) = run(&["drop", "C1005", "--seen", "2", "--reason", "不做了"]);
     assert_eq!(
         (code, text.trim()),
-        (0, "放棄了工作 C1005（第 2 版）：不做了")
+        (0, "放棄了工作 C1005（第 3 版）：不做了")
     );
+    // 錯誤那句：整句都是程式組的換；夾著別人寫的字的照原樣，不然會改到使用者原話、AI 引的句子。
+    let ctx = Ctx {
+        db: dir.join("foreman.db"),
+        db_flag: None,
+    };
+    assert_eq!(shown(&ctx, &StoreError::NoSuchJob(1)), "工作 C1004 不存在");
+    let said = "還有 1 件沒談定，先不合：（「工作 1 做完再合」）".to_string();
+    assert_eq!(
+        shown(&ctx, &StoreError::StillTalking(said.clone())),
+        format!("{said}；資料檔沒有改")
+    );
+    let lane = StoreError::LaneRefused("沒有叫「工作 1 那條」的".to_string());
+    assert_eq!(shown(&ctx, &lane), "沒有叫「工作 1 那條」的");
 }
 
 /// 正式版第一次補號之前，在副本上跑一次給人看：`FOREMAN_CODES_DB` 是資料檔的副本、`FOREMAN_CODES_BOARD` 是舊看板的

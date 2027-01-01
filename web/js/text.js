@@ -27,6 +27,13 @@ export function withCodes(text) {
   });
 }
 
+// 只換第一行：停下的原文第一行是程式寫的原因，第二行起可能是 AI 寫的（見格式說明 failed 的 raw）。
+export function withCodesFirstLine(text) {
+  if (typeof text !== 'string') return text;
+  const at = text.indexOf('\n');
+  return at < 0 ? withCodes(text) : `${withCodes(text.slice(0, at))}${text.slice(at)}`;
+}
+
 const WEEKDAY = { Sun: '日', Mon: '一', Tue: '二', Wed: '三', Thu: '四', Fri: '五', Sat: '六' };
 
 // 12/9（三）
@@ -423,7 +430,7 @@ export function headline(job) {
 export const STOPPED_MAX = 60;
 export function stoppedBecause(job) {
   if (job?.you?.kind !== 'failed') return null;
-  const first = typeof job.you.detail?.raw === 'string' ? withCodes(job.you.detail.raw).split('\n').map((l) => l.trim()).find(Boolean) : null;
+  const first = typeof job.you.detail?.raw === 'string' ? withCodesFirstLine(job.you.detail.raw).split('\n').map((l) => l.trim()).find(Boolean) : null;
   if (!first) return null;
   // 照一個個字切（表情符號這類兩格的字不切壞）。
   const chars = Array.from(first);
@@ -698,7 +705,8 @@ export function pairText(reply) {
 export function resultText(reply) {
   if (!reply || typeof reply !== 'object' || typeof reply.ok !== 'boolean') return { phase: 'bad', text: '沒成功：後端出錯：回應看不懂' };
   if (reply.ok) return { phase: 'ok', text: '完成' };
-  const raw = typeof reply.raw === 'string' ? withCodes(reply.raw) : '';
+  // 原因 told 的原文夾著使用者的原話、主線名這類別人寫的字，不換編號（見 withCodes）；其他是程式組的句子。
+  const raw = typeof reply.raw !== 'string' ? '' : reply.reason === 'told' ? reply.raw : withCodes(reply.raw);
   switch (reply.error) {
     case 'stale':
       return { phase: 'bad', text: '沒成功：畫面過期，重新整理再按' };
@@ -1063,7 +1071,7 @@ export const THROUGH_STOP = {
 };
 export function throughStopText(stopped) {
   const [bare, lead] = own(THROUGH_STOP, stopped?.why) ?? THROUGH_STOP.other;
-  const raw = typeof stopped?.raw === 'string' ? withCodes(stopped.raw).trim() : '';
+  const raw = typeof stopped?.raw === 'string' ? stopped.raw.trim() : '';
   if (!lead || !raw) return bare;
   return typeof lead === 'function' ? lead(raw) : `${lead}${raw}`;
 }
