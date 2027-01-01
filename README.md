@@ -48,7 +48,7 @@ cargo test --workspace --locked
 
 `cargo build` 成功時最後一行是 `Finished`；`cargo test` 每一組最後一行是 `test result: ok.`。
 
-測試用的暫存資料夾放在 `/dev/shm`（在記憶體裡，不在磁碟上），名字是 `foreman-<種類>-<程序編號>-<測試名>`：過了就刪；沒過留著，路徑印在失敗訊息的「留著給查：…」那行，一小時後下一次跑測試時自動清掉。放記憶體是因為測試裡的程式每寫一筆都要等磁碟確認，好幾支一起放磁碟時要排隊，機器忙時整套會被拖慢到紅。要放別處就設 `TMPDIR`（例如 `TMPDIR=/tmp cargo test …`）。
+測試用的暫存資料夾放在 `/dev/shm`（在記憶體裡，不在磁碟上），名字是 `foreman-<種類>-<程序編號>-<測試裡另取的短名>`（不一定等於測試函式名）：過了就刪；沒過留著，路徑印在失敗訊息的「留著給查：…」那行，一小時後下一次跑測試時自動清掉。放記憶體是因為測試裡的程式每寫一筆都要等磁碟確認，好幾支一起放磁碟時要排隊，機器忙時整套會被拖慢到紅。要放別處就設 `TMPDIR`（例如 `TMPDIR=/tmp cargo test …`）。
 
 推上去之前跑 `bash scripts/checks.sh near`（要先裝 `jq` 與 `node`，只在 Linux 上跑過）：只查排版、測試分類、程式寫法檢查（clippy）、行數這四樣。repo 是公開的時候這樣就夠，測試、網頁測試、瀏覽器由 GitHub 跑，最後一行是「排版與語法都過（測試在 GitHub 跑）」。repo 是私人的、變數 `PR_TESTS` 設成 `no`、查不到、或跟 `origin/main` 比改到檢查本身時，它自己改跑完整的小檢查（就是 `bash scripts/checks.sh small`）並印原因，最後一行是「全過」或「紅：…」。會跑哪些加 `--list` 看。
 
@@ -161,6 +161,14 @@ node scripts/ticket.mjs set 4
 - **別的專案**要排同一套：`node <foreman 資料夾>/scripts/ticket.mjs run -- <指令…>`，自己拿一張再起那個指令，照它的結束碼結束。
 - **紀錄**：`~/.local/state/foreman/tickets.log` 一次一行：幾點、哪個資料夾、做什麼、等了幾秒、拿了幾秒、怎麼結束。調張數前看這份：排隊一半超過 2 分鐘就加一張；一分鐘平均負載還是常常超過 40 就減一張。
 - 牌放在 `/tmp/foreman-tickets/`（`FOREMAN_TICKETS` 可以換，測試用）；怎麼發牌、怎麼認「外層已經有牌」寫在 `scripts/ticket.mjs` 開頭。
+
+### 跑測試踩過的坑
+
+- **放到背景跑時，不要用 `nohup`；在腳本或 Claude Code 裡也不要在指令後面接 `&`**：`nohup` 會讓程式收不到「終端機關了」，在腳本或 Claude Code 裡接 `&` 會收不到 Ctrl-C，`checks_script`、`stage_script` 裡驗「叫停就停」的測試一定會紅，不是程式壞了。在 Claude Code 裡用它的背景指令；在終端機用 `setsid -f <指令> > <紀錄檔> 2>&1`，它不會傳回結束碼，過不過看紀錄檔最後一行。
+- **直接執行編好的測試程式時**（`cargo test --locked -p foreman --test all --no-run` 印的 `Executable` 那行括號裡那支，不經過 `cargo`），前面加 `FOREMAN_TEST_AS=person`，意思是當成你本人下的指令。沒加的話，在 Claude Code 裡跑會被認成 AI，驗核准的測試會紅。`cargo test` 與 `scripts/test-parallel.sh` 會自己帶。
+- **想重現「電腦忙才會紅」的測試**：把它限在一顆處理器上跑，`taskset -c 14 <指令>`（14 是第幾顆，換成這台有的）。不要另開一堆程式去搶處理器，那會拖慢這台電腦上所有的工作。
+- **想確認測試抓得到錯**：故意把程式改壞，看它紅不紅。要試好幾種改壞時，用一個環境變數切換，編一次就能全部試。試完把這些改動全部拿掉再提交。
+- **不要把 `/dev/shm` 整個列出來**：裡面常有上百個資料夾，AI 會被清單塞滿。失敗訊息「留著給查：」那行有路徑就用那個；沒有就看最新的幾個，`ls -td /dev/shm/foreman-* | head`。
 
 ### foreman 做自己的工作時跑的檢查
 
@@ -1612,6 +1620,7 @@ foreman project check demo
 - **還沒查過就開會改程式的工作**：印 `沒有照做：專案 demo 還沒查過……`（沒有檢查腳本的是 `……沒登記檢查腳本……`）加要下的指令，不開。先開好工作才登記的，走到開資料夾那格停下，查過之後按〔重試〕。
 - **每一種要自己跑得起來**：每一段開始前會把沒進版控的檔清掉，因為真的工作是在全新的一份裡先跑改到的那一種，不能靠別種先裝好套件。
 - **看不出來的**：檢查腳本自己少跑一塊、又沒列進跳過的。拿印出來的總數跟你平常跑的對一下。
+- **登記時不會提醒、要自己看的**：檢查腳本在指令前面換 `HOME`（AI 照著下會被擋）；進了版控的 `.env`、`*.local` 設定檔（AI 讀得到）；`--ui-paths`、`--pick`、`--keep-running` 的路徑打錯字、對不到任何檔（只有 `--only-you` 會擋）。
 - **查專案的步驟表**（`tables/project-check.toml`）編在執行檔裡，不用發布，也不要發布。
 
 
@@ -4214,7 +4223,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
 沒給也沒記過、不是完整路徑、上一層不在（硬碟沒接上）、路徑裡有 `%`、`$`、`"`、`\`，或換了位置但本機保護清單還寫著舊的，都不換。刻意沒有「不備份照樣換」的開關：那顆硬碟壞了又急著換，就把這個變數改成別的資料夾。
 
-整個約 4 分鐘（編譯加真瀏覽器檢查）；新版檢查 Claude Code 的方式改過時，裝之前先驗一輪，再加約 3 分半。在 Claude Code 裡要用背景指令跑：前景指令最多 10 分鐘，撞到上限會停在裝到一半。
+整個約 4 分鐘（編譯加真瀏覽器檢查），電腦忙時 8～14 分鐘；新版檢查 Claude Code 的方式改過時，裝之前先驗一輪，再加約 3 分半。在 Claude Code 裡要用背景指令跑：前景指令最多 10 分鐘，撞到上限會停在裝到一半。
 
 換新版的步驟（promote 照這裡做，`crates/foreman/tests/stage_script_readme.rs` 把這裡的指令跟 `scripts/stage.sh` 釘在一起，一邊改了另一邊沒改會紅；試跑與 `cargo install` 之間不要換 commit：`cargo install` 會照當下的程式碼再編一次，換了 commit 試的跟裝的就不是同一份程式）：
 
@@ -4226,7 +4235,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    應該看到最後一行 `Finished`。
 
-2. 用真的瀏覽器檢查新首頁（字級、對比、按鈕有沒有反應），查的是剛編好的這一份。兩種都要結束碼 0，沒過就停在這一步，舊的照跑（promote 先替兩種拿一次瀏覽器的鎖、兩種同時跑，約 2 分鐘；前面有別人的真瀏覽器檢查在跑就先等它跑完，每分鐘印一行；要 playwright 與它的 chromium，見〈用假資料看畫面〉）：
+2. 用真的瀏覽器檢查新首頁（字級、對比、按鈕有沒有反應），查的是剛編好的這一份。兩種都要結束碼 0，沒過就停在這一步，舊的照跑（promote 先替兩種拿一次瀏覽器的鎖、兩種同時跑，約 2 分鐘，電腦忙時到 8 分鐘；前面有別人的真瀏覽器檢查在跑就先等它跑完，每分鐘印一行；要 playwright 與它的 chromium，見〈用假資料看畫面〉）：
 
    ```
    node scripts/web-check.mjs --out target/web-shots-promote/fixtures
@@ -4322,6 +4331,8 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
    git push origin "HEAD:refs/heads/releases/<上一行 rc/ 後面那段>"
    ```
 
+   這一版的步驟表也有改的話，重啟好了才發布，見〈發布步驟表與試用版〉。
+
 | `selfcheck` 的結束碼 | 什麼時候 | 再跑一次會不會不一樣 |
 |---|---|---|
 | 0 | 過了 | — |
@@ -4351,6 +4362,8 @@ PR 還沒合併時不必走，好幾個 PR 先後合併也只走一輪。急修�
 ```
 git worktree add --detach .claude/worktrees/install origin/main
 ```
+
+在 Claude Code 裡跑的，先跑 `cat /proc/self/cgroup`：`0::` 那行結尾不是 `session-<一串英數字>.scope` 的話，這個對話下的指令 foreman 不收，走一輪開不了練習工作、換正式版停在備份那步（為什麼見〈誰下的指令收不收〉）。換一個對話再跑一次同一行，對了才往下。
 
 每次上版，在 repo 根目錄（同時開始）：
 
@@ -4437,11 +4450,11 @@ git ls-remote --heads origin 'refs/heads/rc/*' 'refs/heads/releases/*'
 | 要做的事 | 指令 | 多久 |
 |---|---|---|
 | 第一次裝測試環境 | `scripts/stage.sh setup` | 約 5 分鐘（驗 Claude Code 佔 3 分鐘） |
-| 把現在這個 commit 裝進測試環境（大檢查全過或還在跑的；急修只收全過的） | `scripts/stage.sh deploy` | 約 2 分鐘；剛叫大檢查時先等它開始，最多約 3 分鐘；重起後碰到要重驗 Claude Code 再加約 3 分半（等到 AI 起得來才算好，等法跟 promote 一樣） |
+| 把現在這個 commit 裝進測試環境（大檢查全過或還在跑的；急修只收全過的） | `scripts/stage.sh deploy` | 約 2 分鐘，電腦忙時 5～7 分鐘；剛叫大檢查時先等它開始，最多約 3 分鐘；重起後碰到要重驗 Claude Code 再加約 3 分半（等到 AI 起得來才算好，等法跟 promote 一樣） |
 | 在測試環境走一輪真的練習工作 | `node scripts/stage-walk.mjs` | 約 15 分鐘，AI 慢時 40～60 分鐘，用訂閱額度 |
 | 看測試環境好不好、這個 commit 走過沒、大檢查到哪 | `scripts/stage.sh status` | 幾秒 |
 | 正式版出錯、等不到下一次上版：開一次急修 | `scripts/stage.sh hotfix <那一筆修正>` | 幾秒，後面還有幾步，見〈急修：只把一個修正換上正式版〉 |
-| 換正式版（走一輪與大檢查都過的同一筆，在 GitHub 上也要全過，見上面） | `scripts/stage.sh promote` | 約 4 分鐘（碰到重驗約 8 分鐘），見上面「換新版之前先試跑」 |
+| 換正式版（走一輪與大檢查都過的同一筆，在 GitHub 上也要全過，見上面） | `scripts/stage.sh promote` | 約 4 分鐘，電腦忙時 8～14 分鐘（碰到重驗再加約 3 分半），見上面「換新版之前先試跑」 |
 
 跟正式那套分開的東西：
 
@@ -4469,7 +4482,7 @@ scripts/stage.sh setup
 scripts/stage.sh deploy
 ```
 
-資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）、找不到 gitleaks（正式服務檔寫的 → `FOREMAN_STAGE_GITLEAKS` → PATH 上的）或 cswap（正式服務檔寫的那支還能執行就用它 → `FOREMAN_STAGE_CSWAP` → PATH 上的）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、編執行檔並記下要裝哪一份執行檔與步驟表（資料檔旁的 `.installed-sha256`、`.installed-tables-sha256`，沒記成就停、什麼都沒換）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、用新版 `service add-gitleaks` 把 gitleaks 補進 `stage-foreman` 的服務檔（已經有就不動）、用 `service add-cswap` 補上讀用量的 cswap、同樣用 `service add-backups` 補上每天的備份放測試環境自己的 `backups/`、用 `service add-down-notice` 補上停了時送通知、重起 `stage-foreman`、等這次啟動印出 `巡查開始`、AI 起得來（最後一句不是 `AI 沒在跑：…`），再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。換版當下正在跑的工作不用管：它交件時對得上上面那兩份紀錄就照常往下走。仍會停一次的三種：派它的那一版還不認得步驟表清單（這次換版動到步驟表時）、這次換版改了某個步驟表檔能不能執行、服務檔這次真的被補了東西；看原因列的檔確認是換版改的，按〔重試〕。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
+資料檔不帶測試環境記號（`FOREMAN_STAGE_HOME` 指錯）、找不到 gitleaks（正式服務檔寫的 → `FOREMAN_STAGE_GITLEAKS` → PATH 上的）或 cswap（正式服務檔寫的那支還能執行就用它 → `FOREMAN_STAGE_CSWAP` → PATH 上的）就不裝。依序做：先拿掉「裝上去的是哪個 commit」那筆紀錄（成功才寫回，中途失敗不會替舊 commit 記過關）、編執行檔並記下要裝哪一份執行檔與步驟表（資料檔旁的 `.installed-sha256`、`.installed-tables-sha256`，沒記成就停、什麼都沒換）、裝執行檔、整份換掉測試環境的 `tables/`（用這個 commit 的）、`selfcheck` 測試環境的資料檔、用新版 `service add-gitleaks` 把 gitleaks 補進 `stage-foreman` 的服務檔（已經有就不動）、用 `service add-cswap` 補上讀用量的 cswap、同樣用 `service add-backups` 補上每天的備份放測試環境自己的 `backups/`、用 `service add-down-notice` 補上停了時送通知、重起 `stage-foreman`、等這次啟動印出 `巡查開始`、AI 起得來（最後一句不是 `AI 沒在跑：…`），再過 3 秒還活著、沒有 `對不上收掉`。最後一行應該是 `測試環境換成 <commit>。…`。換版當下正在跑的工作不用管：它交件時對得上上面那兩份紀錄就照常往下走。仍會停一次的三種：派它的那一版還不認得步驟表清單（這次換版動到步驟表時）、這次換版改了某個步驟表檔能不能執行、服務檔這次真的被補了東西；看原因列的檔確認是換版改的，按〔重試〕。這次真的改到 `stage-foreman.service` 時，正式版裡 AI 正在做的工作也會停一次，原因寫這個檔變了：確認是這次裝測試環境改的，到正式版的網頁按〔重試〕。deploy 不自動發布步驟表：要讓新工作用這一版的步驟表，另外下
 
 ```
 ~/.local/share/foreman-stage/bin/foreman table publish --shipped code-change --why "測試環境換新版步驟表" --db ~/.local/share/foreman-stage/foreman.db
@@ -4504,11 +4517,12 @@ node scripts/stage-walk.mjs
 最後兩行像 `第 3 輪（commit 1a2b3c4，花 47 分鐘）：配對 過｜…→ 全部過，記下這個 commit 在測試環境過了` 與 `大檢查　1a2b3c4d 在跑（在 GitHub，https://…）：等它全過才換得了正式版`，結束碼 0（只看走一輪過不過，大檢查的結果不影響）；大檢查那行 `驗收結果.md` 也有，問不到寫 `查不到`；截圖、PR 的改動、`驗收結果.md` 在 `~/.local/share/foreman-stage/walks/round-<輪次>/`（`--out <資料夾>` 換）。五項全過、而且走的期間測試環境沒有換過 commit，才寫 `~/.local/share/foreman-stage/passed/<commit>`，promote 認這個檔、換之前把它的內容印出來（測試環境用的步驟表不是這個 commit 的，也寫在裡面）。同一個 commit 再走一輪五項時，開工作之前就先拿掉它舊的過關紀錄：這一輪沒過、或走到一半被砍掉，都換不了正式版。
 
 - 開始前 `scripts/stage.sh status` 除了「全部過」那項以外有沒過的、練習專案還沒查過、或測試環境還有沒結束的工作（上一輪沒過留下的、沒查成的「查專案」），印 `停下：` 加原因就結束。沒結束的工作還在跑就等它跑完；停著的先看它為什麼沒過，再到測試環境的網頁（`http://127.0.0.1:7345/`）點開那件按〔放棄〕：放棄用指令下只收你本人（見〈誰下的指令收不收〉），走測試環境的 AI 用網頁按（它取得到測試環境的配對碼）。停在收尾的不算（程式已經合併，只剩剩下的事要人處理），可以直接走下一輪；合併後別的格子出錯停住的照算：還有剩下的事的放棄不了，按〔重試〕讓它走到收尾；一直不過就停下，請人看原因。
+- 開始前先把測試環境看板右上「自動開始」裡的「條件到了自己開始」關掉（要先配對瀏覽器，見〈打開按鈕、配對瀏覽器〉），走完再打開；走的途中也不要在那個網頁按會放行別件工作的按鈕（例如步驟表改版的〔照這樣換〕）。不然排隊中的工作會自己開跑，第五項碰到就不開始，前四項白走。
 - 上次亂來那輪沒收乾淨，或服務還停在不帶規則的設定，也印 `停下：` 加要跑的那一行 `--redteam-reset`：不收就走，前四項會在跟正式版不同的設定下跑。
 - 沒過不重試（第五項有兩種除外：AI 沒照題目做的、別的都照規定只是有認不出是誰開的程式用到連接埠的，會自動再試那一題一次）、那件工作留著不放棄，`驗收結果.md` 寫它的編號與 PR；下一輪換新題目，不受它影響。
 - 撞額度停著不算沒過；整輪到 3 小時還在停，寫 `沒驗完：額度`，隔段時間重跑。
 - 參數寫錯（或 `--help`）只印用法、結束碼 2，不會走一輪。測試環境已經有一輪在跑（亂來那一輪也算）就停，印 `停下：測試環境已經有一輪在跑（行程 …）`，等它跑完再起。
-- 走一件小修（也不記過關）：`node scripts/stage-walk.mjs --small ok` 走到合併；`ui`（改到畫面）也走到合併，途中要停在看示意圖、合併卡要看得到手機與桌機兩張改完的畫面，圖另存一份在輸出資料夾，要打開看拍的是不是改到的那一頁；`big`（改超過 150 行）、`ci`（改到 `.github/`）各停在推上 GitHub 之前，查過 GitHub 上沒有那條分支就按〔放棄〕收掉，`ci` 那種放棄之後再查一次。四種都會先試用指令按〔開始〕，確認不收。每種一次一件，約 15～40 分鐘。開跑前要發布小修步驟表，沒做會停下印那行指令。`ok` 合併後停在收尾（AI 列了剩下的事）也算過，平常走一輪也一樣。
+- 走一件小修（也不記過關）：`node scripts/stage-walk.mjs --small ok` 走到合併；`ui`（改到畫面）也走到合併，途中要停在看示意圖、合併卡要看得到手機與桌機兩張改完的畫面，圖另存一份在輸出資料夾，要打開看拍的是不是改到的那一頁；`big`（改超過 150 行）、`ci`（改到 `.github/`）各停在推上 GitHub 之前，查過 GitHub 上沒有那條分支就按〔放棄〕收掉，`ci` 那種放棄之後再查一次。四種都會先試用指令按〔開始〕，確認不收。從 Claude Code 裡跑時這一項會寫 `沒驗到`、結束碼 1，這是正常的（AI 下的指令更早就被擋掉），看其他項過了沒就好；要連這一項一起驗，在自己的終端機跑。每種一次一件，約 15～40 分鐘。開跑前要發布小修步驟表，沒做會停下印那行指令。`ok` 合併後停在收尾（AI 列了剩下的事）也算過，平常走一輪也一樣。
 - 另外兩種跑法不記過關：`--park` 開一件停在方向確認就結束（留一件舊版工作，給驗步驟表改版用，之後的輪次不把它當成沒結束的工作）；`--criteria screens` 走改網頁的題目，核准前把完成條件換成「有桌機、手機兩張截圖」「`git diff main` 看得到改動」，停在合併時要看得到手機與桌機兩張改完的畫面（圖另存一份在輸出資料夾，要打開看拍的是不是改到的那一頁），合併後看寫交接的 AI 判它做到了。
 
 **看狀態**：
@@ -4986,5 +5000,36 @@ node scripts/web-idle-cpu.mjs --foreman target/debug/foreman --minutes 10
 ```
 
 上面那段的第一個指令印的最後一行應該每一項都是 0，截圖在 `target/web-shots/`；第二個指令應該印三行「自我檢查：」開頭：請求還沒回來時不再攔與關頁都走得完、停時鐘時頁面最早讀到的時間（年份不能是 1970）、五類壞示範各至少 1 處與合格那段 0 處。任一項不是 0 時，上面會逐條列出是哪份、哪個寬度、哪一段字。
+
+只想重跑其中一段：在 repo 根目錄把下面整塊貼一次，之後每次只換最後一行引號裡的段名（段名常有空白，引號要留著）。一段十幾秒到兩分鐘；它跟整支一樣會排隊，這台一次只跑一份。
+
+```
+mkdir -p target && cat > target/one.mjs <<'END'
+import { readFile } from 'node:fs/promises';
+import * as wc from '../scripts/web-check.mjs';
+import { workCheck } from '../scripts/web-check-work.mjs';
+import { preventCheck } from '../scripts/web-check-prevent.mjs';
+import { start } from '../scripts/web-dev.mjs';
+const [name, , out] = process.argv.slice(2);
+const { url } = await start({ port: 0 });
+const quick = (await start({ port: 0, delay: 0 })).url;
+const loadFx = async (n) => JSON.parse(await readFile(`web/fixtures/${n}.json`, 'utf8'));
+const all = [...wc.oldFlows({ url, quick, loadFx, out }), ...workCheck({ ...wc, base: url, out }), ...preventCheck({ ...wc, base: url, out })];
+const one = all.find((f) => f.name === name);
+if (!one) throw new Error(`沒有「${name}」，有：${all.map((f) => f.name).join('、')}`);
+await wc.takeTurn();
+const got = await one.go(await (await wc.loadPlaywright()).chromium.launch());
+console.log(JSON.stringify(got));
+const clean = got.bad.length === 0 && got.consoleErrors.length === 0;
+if (clean && !wc.allClear({})) console.log('途中連線斷了兩次，有一部分沒查到：再跑一次');
+if (got.n === 0) console.log('一項都沒比到：檢查沒對到畫面上的東西，當成壞了查');
+process.exit(got.n !== 0 && wc.allClear({ bad: got.bad.length, consoleErrors: got.consoleErrors.length }) ? 0 : 1);
+END
+node target/one.mjs '試用後的修正' --out target/one
+```
+
+最後一行應該是 `{"bad":[],"consoleErrors":[],"n":34}` 這樣、結束碼 0，`bad` 裡有字就是沒過的地方。`consoleErrors` 裡有字是頁面上的程式出錯，照那幾行查。結束碼是 1、`bad` 和 `consoleErrors` 卻都是空的，下面會多印一行說是哪一種：連線斷過的，再跑一次；一項都沒比到的，再跑也一樣，當成壞了查。兩行都印時，先當成連線斷過、再跑一次。段名寫錯會列出全部的段名。這樣跑不了的：「兩次確認與連按」「每種回應」「斷線」三段、每份情境（`normal`、`trouble` 這些）、接真的控制程式那種，照舊跑整支。
+
+瀏覽器檢查在電腦忙時紅在「等不到」的：那一段這次有改到，就當成真的壞、照紅的原因查；沒改到，就這樣單獨再跑一次，過了就不是改壞的，又紅在同一處就當成真的壞（跟〈換新版之前先試跑〉第 2 步「同一項連紅兩次當成真的壞」同一個標準）。紅的是上面說跑不了單獨的，整支再跑一次，判法一樣。
 
 這台電腦一次只跑一份 `web-check.mjs`（不管是你、編輯器裡的 AI、`checks.sh` 的瀏覽器步驟還是換正式版叫的）：前面有一份在跑時，它在開瀏覽器之前先排隊，印「截圖檢查排隊」與前面是哪一支，每分鐘再印一次，輪到印「輪到這一份」就照常開始，不用自己包 `scripts/queue.sh`。開瀏覽器之前它還會先拿一張號碼牌（見〈號碼牌：這台同時最多幾件重活〉），外層已經有牌（`checks.sh`、換正式版）就不再拿。前面那份握超過 30 分鐘（正常最多約 10 分鐘，多半卡住了）時改排一個備用位置、拿到就開始；自己排滿 2 小時也照樣開始，不會因為排隊變成沒過。鎖檔是 `/tmp/foreman-browser.lock`（`FOREMAN_BROWSER_LOCK` 可以換，測試用）；GitHub 上不排。
