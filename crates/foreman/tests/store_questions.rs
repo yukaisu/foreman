@@ -83,6 +83,8 @@ fn ask(text: &str, due_hours: u32, undoable: bool) -> SaidQuestion {
         default: "csv".to_string(),
         due_hours,
         undoable,
+        // 這個檔測的是「退得掉的到期照預設」那條路，一律答不用動手；要動手、沒答的在 store_picks.rs。
+        needs_you: Some(false),
     }
 }
 

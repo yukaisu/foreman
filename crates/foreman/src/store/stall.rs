@@ -1,4 +1,4 @@
-//! 看 AI 有沒有卡住那一列（`stall_checks`，`migrations/068_stall_checks.sql`、`075_stall_detail.sql`）：排進去、寫看到哪、讀回來。
+//! 看 AI 有沒有卡住那一列（`stall_checks`，`migrations/068_stall_checks.sql`、`076_stall_detail.sql`）：排進去、寫看到哪、讀回來。
 //! 排進去、派查的 AI、收答案在 `worker/watch/stall_round.rs`；什麼時候響、查的 AI 本身在 `worker/stall.rs`。
 //!
 //! 規矩：
@@ -118,7 +118,7 @@ pub struct StallCheck {
     pub started_at: Option<Millis>,
     /// 走到最後（看完、沒看成、不用看了、滿 3 次）的時間。
     pub ended_at: Option<Millis>,
-    /// 為什麼響的細節（第 75 版起）：只有 `Repeat` 那種寫一行白話，派查的 AI 時原樣帶給它；其他是空的。
+    /// 為什麼響的細節（第 76 版起）：只有 `Repeat` 那種寫一行白話，派查的 AI 時原樣帶給它；其他是空的。
     pub detail: Option<String>,
 }
 
