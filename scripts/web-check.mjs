@@ -140,12 +140,7 @@ function onSignal(name) {
   // 還在排隊：那支 flock 一起收掉，不然它之後拿到鎖、又馬上結束，白白佔一下。
   turn.waiting?.kill('SIGKILL');
   for (const { dir, kids } of leftBehind) {
-    for (const kid of kids) kid.kill('SIGKILL');
-    // 控制程式起的工人不是它的子程式，砍不到，會多活幾秒；走流程時叫的那幾支指令（開工作、發布步驟表）也沒有 own。
-    // 它們的指令列都帶著暫存資料夾，照這個找。沒找到也是結束碼 1，不管。
-    try {
-      execFileSync('pkill', ['-KILL', '-f', dir]);
-    } catch {}
+    killInside(dir, kids);
     try {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     } catch (e) {
@@ -153,6 +148,16 @@ function onSignal(name) {
     }
   }
   process.exit(SIGNALS[name]);
+}
+
+// 收掉還在暫存資料夾裡跑的程式（被停掉、走完收尾都先叫這支再刪）。
+// 控制程式起的工人不是它的子程式，砍不到，控制程式收掉之後還會多活幾秒、往資料夾裡寫，不先收掉，刪到一半撞到 ENOTEMPTY；
+// 走流程時叫的那幾支指令（開工作、發布步驟表）也沒有 own。它們的指令列都帶著暫存資料夾，照這個找。沒找到也是結束碼 1，不管。
+function killInside(dir, kids) {
+  for (const kid of kids) kid.kill('SIGKILL');
+  try {
+    execFileSync('pkill', ['-KILL', '-f', dir]);
+  } catch {}
 }
 
 // 開始接停止訊號。這支自己跑時一開始就接（配假資料那種沒有東西要收，結束碼照樣要對）；
@@ -173,7 +178,8 @@ export function tempHome(prefix) {
     return kid;
   };
   const drop = async () => {
-    await rm(one.dir, { recursive: true, force: true });
+    killInside(one.dir, one.kids);
+    await rm(one.dir, { recursive: true, force: true, maxRetries: 5 });
     leftBehind.delete(one);
   };
   return { dir: one.dir, own, drop };

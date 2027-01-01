@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { closeQuietly } from '../../scripts/web-check.mjs';
+import { closeQuietly, tempHome } from '../../scripts/web-check.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'foreman-web-check-crash-'));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -116,4 +116,23 @@ test('檢查裡不用會當掉的 page.unroute', () => {
 test('暫存資料夾只由 tempHome 開：自己開的，被停掉時沒人收', () => {
   const text = readFileSync(new URL(CHECK), 'utf8');
   assert.deepEqual(text.match(/\bmkdtemp(Sync)?\(/g), ['mkdtempSync(']);
+});
+
+// 走完收尾時控制程式起的工人可能還在寫（它不是檢查的子程式）：drop 先照資料夾把它收掉再刪，刪完資料夾不會又被寫回來。
+// 拿掉 drop 裡收程式那道，等不到工人結束，這支紅。工人寫檔用 touch：`: >` 寫失敗時 sh 自己就結束了，測不到。
+test('走完收尾：還在往暫存資料夾寫的工人先收掉，資料夾刪乾淨', async () => {
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = root;
+  const { dir, drop } = tempHome('foreman-drop-');
+  process.env.TMPDIR = before;
+  const worker = spawn('sh', ['-c', 'while :; do mkdir -p "$1/outputs/a"; touch "$1/outputs/a/$(date +%N)" 2> /dev/null; done', 'sh', dir], { stdio: 'ignore' });
+  await until(() => existsSync(join(dir, 'outputs', 'a')), '工人開始寫');
+  await drop();
+  try {
+    await until(() => worker.exitCode !== null || worker.signalCode !== null, '工人被收掉');
+  } finally {
+    worker.kill('SIGKILL');
+  }
+  // 工人已經不在，沒有人會再寫回來。
+  assert.equal(existsSync(dir), false, '資料夾又長回來了');
 });
