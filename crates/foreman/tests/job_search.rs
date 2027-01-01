@@ -1,8 +1,8 @@
-//! `foreman job search`：兩個來源（資料檔、每一步的紀錄）各放一個只出現一次的詞都搜得到；
-//! 已結束的工作也搜；用 foreman 的編號搜；好幾個詞只中一部分；還沒搜的產出資料夾寫明沒搜；
-//! 讀不到的來源照實寫、結束碼 5；執行資料夾裡的捷徑不跟；`--read` 印全文；整個搜一遍不改任何檔。
+//! `foreman job search`：四個來源（資料檔、每一步的紀錄、產出、舊看板）各放一個只出現一次的詞都搜得到；
+//! 已結束的工作與舊看板封存的線也搜；用 foreman 的編號與只在舊看板的編號搜；好幾個詞只中一部分；只有逐輪審查的線；
+//! 刻意不搜的寫明沒搜；讀不到的來源照實寫、結束碼 5；執行資料夾裡的捷徑不跟；`--read` 印全文；整個搜一遍不改任何檔。
 //!
-//! 邊界：真的執行檔、資料檔的副本；寫著字的每張表直接寫一列進去，執行資料夾、產出是自己建的假檔。
+//! 邊界：真的執行檔、資料檔的副本；寫著字的每張表直接寫一列進去，執行資料夾、產出、舊看板是自己建的假檔。
 //! 執行資料夾的位置與檔名是搜尋的來源（README〈搜以前做過什麼〉），改了這裡會紅。
 //! 保護不到：超過大小上限的檔（16 MB 的假檔太慢，只靠程式裡的上限）、`--db` 給相對路徑時印的位置；
 //! 工作裡的 AI 准不准下 `job search` 由 `guard_control` 守。
@@ -37,10 +37,46 @@ struct Place {
     d: Desk,
     /// 這件第一次執行的資料夾。
     run: PathBuf,
+    board: PathBuf,
 }
 
 fn place(test: &str) -> Place {
     let d = Desk::new(test, rows);
+    let board = d.w.dir.join("board");
+    let line = |dir: &Path, id: &str, state: &str, repo: Option<&str>| {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut item = json!({"id": id, "title": format!("舊線 {id}"), "state": state});
+        if let Some(r) = repo {
+            item["repo"] = json!(r);
+        }
+        std::fs::write(dir.join("item.json"), item.to_string()).unwrap();
+    };
+    line(&board.join("C9001"), "C9001", "active", Some("foreman"));
+    std::fs::write(
+        board.join("C9001/notes.md"),
+        "# 筆記\n\n## 定案\n- 產出資料夾搬家，舊位置留捷徑\n\n## 注意\n- 捷徑之外的事\n",
+    )
+    .unwrap();
+    line(&board.join("C9002"), "C9002", "active", None);
+    std::fs::write(
+        board.join("C9002/plan-review-r2.md"),
+        "# 審查\n只有審查裡有鸚鵡審查\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(board.join("C9002/深處")).unwrap();
+    std::fs::write(board.join("C9002/深處/x.md"), "子資料夾裡的孔雀深處\n").unwrap();
+    line(
+        &board.join("archive/T8001"),
+        "T8001",
+        "done",
+        Some("foreman"),
+    );
+    std::fs::write(
+        board.join("archive/T8001/plan.md"),
+        "# 計畫\n封存的松鼠封存\n",
+    )
+    .unwrap();
+    std::fs::write(d.w.dir.join("copy.db.board-at"), board.to_str().unwrap()).unwrap();
     // 每一步的紀錄。
     let run = d.w.dir.join(format!("copy.db-runs/j{}-r1", d.job));
     std::fs::create_dir_all(&run).unwrap();
@@ -48,7 +84,7 @@ fn place(test: &str) -> Place {
     std::fs::write(run.join("changes.json"), changes.to_string()).unwrap();
     let ask = json!({"n": 1, "tool": "Bash", "what": "grep 刺蝟指令 src", "verdict": "pass"});
     std::fs::write(run.join("asks.jsonl"), format!("{ask}\n")).unwrap();
-    Place { d, run }
+    Place { d, run, board }
 }
 
 /// 每張表寫一列有自己那個詞的；另開一件已經做完的 C1025。
@@ -120,6 +156,7 @@ fn rows(w: &mut web_store::World, job: foreman::store::JobId) {
     store_common::drop_job(&w.h, done, "不做了", foreman::store::Actor::Program).unwrap();
     let out = w.output_dir(job);
     std::fs::write(out.join("報告.md"), "# 報告\n產出裡的企鵝報告\n").unwrap();
+    std::fs::write(out.join("圖.json"), "{\"x\": \"json 裡的駱駝\"}").unwrap();
 }
 
 fn search(p: &Place, args: &[&str]) -> (Option<i32>, String) {
@@ -128,7 +165,7 @@ fn search(p: &Place, args: &[&str]) -> (Option<i32>, String) {
     p.d.run(p.d.command(&all, "editor"))
 }
 
-/// 每種來源各一個詞，都搜得到、印得出是哪一種；已結束的也搜到。
+/// 每種來源各一個詞，都搜得到、印得出是哪一種；已結束的、封存的也搜到。
 #[test]
 fn every_source_finds_its_own_word() {
     let p = place("search-sources");
@@ -136,6 +173,9 @@ fn every_source_finds_its_own_word() {
     words.extend([
         ("海豚改檔", "改了哪些檔（第 1 次執行）"),
         ("刺蝟指令", "下了什麼指令（第 1 次執行）"),
+        ("企鵝報告", "產出 報告.md"),
+        ("鸚鵡審查", "舊看板 plan-review-r2.md"),
+        ("松鼠封存", "舊看板 plan.md"),
         ("河馬做完", "標題、目標與說明"),
     ]);
     for (word, kind) in words {
@@ -149,7 +189,9 @@ fn every_source_finds_its_own_word() {
     }
     let (_, out) = search(&p, &["河馬做完"]);
     assert!(out.contains("C1025 做完的那件（foreman，放棄）"), "{out}");
-    assert!(out.contains("搜了 foreman 2 件，"), "{out}");
+    let (_, out) = search(&p, &["松鼠封存"]);
+    assert!(out.contains("T8001 舊線 T8001（舊看板，done）"), "{out}");
+    assert!(out.contains("搜了 foreman 2 件、舊看板 3 件"), "{out}");
     assert!(out.contains(search_cmd::NOT_SEARCHED), "{out}");
 }
 
@@ -157,17 +199,19 @@ mod search_cmd {
     pub use foreman::cmd_job::search::NOT_SEARCHED;
 }
 
-/// 還沒搜的（產出資料夾）搜不到，輸出最後一行前寫明沒搜哪些。
+/// 刻意不搜的（子資料夾、.json）搜不到，輸出最後一行前寫明沒搜哪些。
 #[test]
 fn skipped_kinds_are_not_searched_and_said() {
     let p = place("search-skipped");
-    let (code, out) = search(&p, &["企鵝報告"]);
-    assert_eq!(code, Some(1), "{out}");
-    assert!(out.contains("沒有找到"), "{out}");
-    assert!(out.contains("沒搜的：產出資料夾、舊看板"), "{out}");
+    for word in ["孔雀深處", "json 裡的駱駝"] {
+        let (code, out) = search(&p, &[word]);
+        assert_eq!(code, Some(1), "{word}：\n{out}");
+        assert!(out.contains("沒有找到"), "{out}");
+        assert!(out.contains("沒搜的：子資料夾、.json"), "{out}");
+    }
 }
 
-/// 用編號搜：打 C1024 不會被換成內部數字，列出那件自己的紀錄。
+/// 用編號搜：foreman 的（打 C1024 不會被換成內部數字）、只在舊看板的，都列出那件自己的紀錄。
 #[test]
 fn codes_find_their_own_records() {
     let p = place("search-codes");
@@ -186,6 +230,9 @@ fn codes_find_their_own_records() {
         out.contains("先列最相關的 2 段"),
         "開頭寫的段數要跟實際印的一樣：\n{out}"
     );
+    let (code, out) = search(&p, &["c9002"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("C9002 舊線 C9002（舊看板，active）"), "{out}");
 }
 
 /// 兩個詞：同一段都有的才列；只中一個的只寫件數，--all 才列；一段都沒中的詞寫出來。
@@ -201,6 +248,16 @@ fn several_words_need_the_same_section() {
     assert!(
         out.contains("計畫（第 1 次執行） 第 3–5 行"),
         "照標題切段：\n{out}"
+    );
+    let (code, out) = search(&p, &["產出資料夾", "捷徑"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("舊看板 notes.md 第 3–5 行"),
+        "舊看板的筆記也照標題切段：\n{out}"
+    );
+    assert!(
+        !out.contains("捷徑之外的事"),
+        "只中一個詞的那段不列：\n{out}"
     );
     let (code, out) = search(&p, &["紅松計畫", "風險"]);
     assert_eq!(code, Some(1), "同一份、不同段的兩個詞不算：\n{out}");
@@ -221,10 +278,16 @@ fn several_words_need_the_same_section() {
     assert!(out.contains("一段都沒中的詞：「沒有這個詞」"), "{out}");
 }
 
-/// `--project`：別的專案的不搜，每一步的紀錄也跟著篩。
+/// `--project`：別的專案的不搜，每一步的紀錄也跟著篩；舊看板沒寫專案的寫出幾件沒搜。
 #[test]
 fn project_narrows_what_it_searches() {
     let p = place("search-project");
+    let (code, out) = search(&p, &["鸚鵡審查", "--project", "foreman"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("舊看板另有 1 件沒寫專案，--project 時沒搜"),
+        "{out}"
+    );
     let (code, out) = search(&p, &["刺蝟指令", "--project", "別的"]);
     assert_eq!(code, Some(1), "{out}");
     let (code, out) = search(&p, &["紅松計畫", "--project", "別的"]);
@@ -238,7 +301,8 @@ fn project_narrows_what_it_searches() {
     );
 }
 
-/// 讀不到的照實寫、結束碼 5，找到的照樣印：執行資料夾進不去、資料檔壞了（`--read` 也一樣）。
+/// 讀不到的照實寫、結束碼 5，找到的照樣印：執行資料夾進不去、舊看板的檔讀不到、舊看板不知道在哪、
+/// 資料檔壞了（`--read` 也一樣）。
 #[test]
 fn unreadable_sources_say_so_and_exit_5() {
     use std::os::unix::fs::PermissionsExt;
@@ -258,6 +322,24 @@ fn unreadable_sources_say_so_and_exit_5() {
     );
     assert!(out.contains("-r2/asks.jsonl"), "{out}");
     assert_eq!(hidden, Some(5), "進不去的資料夾不能當成沒找到");
+    std::os::unix::fs::symlink(p.d.w.dir.join("不在"), p.board.join("C9001/handoff.md")).unwrap();
+    let (code, out) = search(&p, &["紅松計畫"]);
+    assert_eq!(code, Some(5), "{out}");
+    assert!(
+        out.contains("C9001/handoff.md"),
+        "斷掉的捷徑照實寫：\n{out}"
+    );
+    std::fs::remove_file(p.d.w.dir.join("copy.db.board-at")).unwrap();
+    let (code, out) = search(&p, &["紅松計畫"]);
+    assert_eq!(code, Some(5), "{out}");
+    assert!(out.contains("讀不到：舊看板：不知道在哪"), "{out}");
+    assert!(!out.contains("舊看板 3 件"), "{out}");
+    let (code, out) = search(&p, &["--read", "C1024/text/9-plan"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "舊看板不知道在哪，不影響資料檔的位置找不到：\n{out}"
+    );
     std::fs::write(p.d.w.dir.join("copy.db"), "不是資料檔").unwrap();
     let (code, out) = search(&p, &["--read", "C1024/text/1-plan"]);
     assert_eq!(code, Some(5), "{out}");
@@ -299,6 +381,10 @@ fn read_prints_the_whole_record() {
     let (code, out) = search(&p, &["--read", changes.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("    1  modified src/海豚改檔.rs"), "{out}");
+    let notes = p.board.join("C9001/notes.md");
+    let (code, out) = search(&p, &["--read", notes.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("捷徑之外的事"), "{out}");
     for bad in ["C1024/text/9-plan", "/etc/passwd"] {
         let (code, out) = search(&p, &["--read", bad]);
         assert_eq!(code, Some(1), "{bad}：{out}");
@@ -313,7 +399,7 @@ fn read_prints_the_whole_record() {
 fn searching_changes_nothing() {
     let p = place("search-readonly");
     let before = snapshot(&p.d.w.dir);
-    search(&p, &["紅松計畫", "海豚改檔", "--all"]);
+    search(&p, &["紅松計畫", "海豚改檔", "捷徑", "--all"]);
     search(&p, &["--read", "C1024/text/1-plan"]);
     assert_eq!(snapshot(&p.d.w.dir), before);
 }

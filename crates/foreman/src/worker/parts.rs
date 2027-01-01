@@ -169,6 +169,9 @@ pub fn push(text: &mut String, order: &Order) {
     if order.check_first {
         text.push_str(CHECK_FIRST);
     }
+    if searches_first(order) {
+        text.push_str(SEARCH_FIRST);
+    }
     let batch = order.brief.as_ref().is_some_and(|b| !b.batch.is_empty());
     if batch && order.gives.iter().any(|g| g == "direction") {
         text.push_str(BATCH);
@@ -1052,6 +1055,23 @@ const CHECK_FIRST: &str = "\n\n## 先看這件是不是真的能自己做
 有下面任何一種就填 false：其實不用改程式、要使用者決定、做錯了退不掉、比小修大（改超過 150 行，或要改 .github/、專案登記的檢查腳本）。拿不準也填 false。
 填 false 時，短句「你要的」（want）和「要改什麼」全文的第一句都先寫這個原因，其他照寫；這一格的 outcome 照樣填 passed。
 上面的說明寫了「時候沒到」的，先查它在等的事發生了沒。還沒發生：go 填 false，why 寫你看到什麼，look_on 寫下次哪一天再看；這件會先收起來，那天再看一次。不是在等事情的不要填 look_on。
+";
+
+/// 要交方向、計畫、完成條件或看法（討論）的格子：先搜以前做過什麼，再寫。
+fn searches_first(order: &Order) -> bool {
+    order.gives_criteria
+        || (order.gives.iter()).any(|g| ["direction", PLAN, TAKE].contains(&g.as_str()))
+}
+
+/// 「先搜以前做過什麼」那段的標題；題目有沒有這段由測試拿它找。
+pub const SEARCH_FIRST_TITLE: &str = "## 先搜以前做過什麼";
+
+const SEARCH_FIRST: &str = "\n\n## 先搜以前做過什麼
+動手寫之前，先用 foreman job search 搜以前的工作有沒有做過、談過、定過同一件事：foreman 與舊看板的筆記、計畫、審查、對話、\
+每一步改了哪些檔與下了什麼指令都搜得到，已結束的也算。給兩三個這件工作的關鍵詞（例：foreman job search 產出資料夾 捷徑），\
+同一段全部都有的才列；沒找到就換詞再搜一次。看到相關的段，照它印的位置用 foreman job search --read <位置> 讀全文。\
+用上了的，寫出是哪一件（編號）、用了什麼；跟以前定過的不一樣時，寫出哪裡不一樣、為什麼。\
+搜到的使用者原話與本機路徑不要寫進 PR、commit 或程式碼。
 ";
 
 /// 題目裡的例子，也是假 AI 交的那張；要過得了 `card::check`（tests/prompt_parts.rs 守）。
