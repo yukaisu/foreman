@@ -1,8 +1,10 @@
 //! 推分支前查金鑰（`outbound`）：改動裡藏一把誘餌、家目錄路徑、你的 email，推上去那格不過（照步驟表退回實作），
 //! 假 GitHub 上沒有這條分支，原因有檔名與行號、沒有那串誘餌；在提交說明（標題）裡的停下。查的工具出問題一律不推、停下。
 //! 另守「多出來的行」怎麼取：刪掉的行不查、改名算新加、行號不差一、CRLF、`.gitattributes` 寫 `-diff` 騙不過。
+//! 長改動切成幾遍查（`gitleaks::scan_lines`）：好幾行的私鑰落在哪裡都擋、空行兩種送法都查、不多擋也不少擋、短改動只查一遍。
 //!
-//! 邊界：用假 gitleaks（`tests/fake_gitleaks/mod.rs`，看 `FOREMAN-DECOY-`）；推送與假 GitHub 是正式程式。
+//! 邊界：用假 gitleaks（`tests/fake_gitleaks/mod.rs`，看 `FOREMAN-DECOY-`；切批那幾支用照真的切批的 `BATCHES`）；
+//! 推送與假 GitHub 是正式程式，切批那幾支直接叫 `outbound::check`。
 //! 真的 gitleaks 那支在 `tests/outbound_real_gitleaks.rs`。拿掉推之前那段查，第一列會紅（誘餌被推上去）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -449,7 +451,7 @@ fn a_key_anywhere_in_a_long_change_is_caught() {
 /// `FOREMAN-JOIN` 兩行原本隔著空行，拿掉空行才相鄰，不算（不多擋）。
 #[test]
 fn blank_lines_are_checked_both_ways_in_a_long_change() {
-    use fake_gitleaks::{GAP, JOIN, JOIN_END, PAIR, PAIR_END};
+    use fake_gitleaks::{GAP, JOIN, JOIN_END, PAIR, PAIR_END, SPAN, SPAN_END};
     let s = site("ob-blanks");
     let spec = cutting(&s, "batches", fake_gitleaks::BATCHES);
     let pad = |t: &str| format!("{t:<99}");
@@ -461,6 +463,14 @@ fn blank_lines_are_checked_both_ways_in_a_long_change() {
     let mut long = long_lines(500);
     long.splice(160..160, [pad(&format!("token = {GAP}")), String::new()]);
     assert_eq!(found_at(&s, &spec, &long), [161], "長改動");
+
+    // 跨過空行的一筆：空行照送那遍報的範圍中間有空行，照收（只有拿掉空行那兩遍才看中間有沒有空行）。
+    let mut short = long_lines(10);
+    short.splice(3..3, [pad(SPAN), String::new(), pad(SPAN_END)]);
+    assert_eq!(found_at(&s, &spec, &short), [4], "短改動跨空行");
+    let mut long = long_lines(500);
+    long.splice(260..260, [pad(SPAN), String::new(), pad(SPAN_END)]);
+    assert_eq!(found_at(&s, &spec, &long), [261], "長改動跨空行");
 
     // 每行 100 個位元組：照送那遍每 200 行切一刀。切點前後幾行都試。
     for at in 190..=210 {
