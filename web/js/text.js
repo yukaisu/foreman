@@ -1278,8 +1278,8 @@ export function stallText(s, now, tz) {
   const capped = s.capped === true ? `這次執行已經看過 ${looked} 次，${STALL_STATE.capped}。` : null;
   if (s.state === 'capped') return capped;
   const ring = own(STALL_RING, s.ring);
-  // 重複那種有存下細節（出現幾次、最近一次幾點、什麼動作、回來的開頭）就用細節，接成一行。
-  const detail = s.ring === 'repeat' ? text(text(s.detail)?.trim().replace(/\s*\n\s*/g, ' ').replace(/。$/, '')) : null;
+  // 重複那種有存下細節（出現幾次、最近一次幾點、什麼動作、回來的開頭）就用細節，接成一行、句尾的句號與空白拿掉；拿完是空的照原本那句。
+  const detail = s.ring === 'repeat' ? text(text(s.detail)?.replace(/\s*\n\s*/g, ' ').replace(/[。\s]+$/u, '').trim()) : null;
   const why = s.ring === 'quiet' ? `${at(s.mark)} ${ring}` : (detail ?? ring ?? '（原因讀不出來）');
   const head = `${why}，${at(s.at)} ${STALL_STATE[s.state]}`;
   const times = capped ?? (looked ? `這次執行已經看過 ${looked} 次。` : null);
