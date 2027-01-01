@@ -169,20 +169,23 @@ export function renderFind(found, env) {
   const at = found?.rows.some((r) => r.id === env.find.at) ? env.find.at : null;
   if (at === null) input.removeAttribute('aria-activedescendant');
   else input.setAttribute('aria-activedescendant', `find-${at}`);
-  if (!found) return fill(box);
+  const [fh, list, more] = [box.querySelector('.fh'), $('find-list'), box.querySelector('.fm')];
+  if (!found) return fill(list);
+  // 件數那句放在一直都在的那一格，字變了才換：讀螢幕軟體念的是這格的變化，連按上下鍵不重念。
+  const say = found.rows.length ? `找到 ${found.rows.length + found.more} 件，含已結束的` : `找不到「${found.query}」。已結束的也搜過了；舊看板的工作不在這裡，要到 now 網頁找。`;
+  if (fh.dataset.say !== say) {
+    fill(fh, h('b', {}, say), found.rows.length ? h('span', {}, '點一列就打開') : null);
+    fh.dataset.say = say;
+  }
   const top = box.scrollTop;
   const name = (r) => (r.mark ? [r.name.slice(0, r.mark[0]), h('mark', {}, r.name.slice(...r.mark)), r.name.slice(r.mark[1])] : r.name);
-  const list = found.rows.length ? h('div', { class: 'fl', role: 'listbox', id: 'find-list', 'aria-label': '搜尋結果' }, found.rows.map((r) => h('div', {
+  // 按下時不讓搜尋框失去焦點，由 work.js 在整個清單上擋；這裡放開才打開，點到一半移開就不算。
+  fill(list, found.rows.map((r) => h('div', {
     class: `fr${r.id === at ? ' on' : ''}`, role: 'option', id: `find-${r.id}`, 'aria-selected': String(r.id === at), 'data-k': `find:${r.id}`,
-    // 按下時不讓搜尋框失去焦點：放開才打開，點到一半移開就不算。
-    on: { mousedown: (e) => e.preventDefault(), click: () => env.on.open(r.id, { from: 'find' }) },
-  }, h('span', { class: 'id' }, r.code), h('span', { class: 'fnm' }, name(r)), h('span', { class: 'fst' }, r.status)))) : null;
-  fill(box,
-    h('div', { class: 'fh', role: 'status' }, found.rows.length
-      ? [h('b', {}, `找到 ${found.rows.length + found.more} 件，含已結束的`), h('span', {}, '點一列就打開')]
-      : h('b', {}, `找不到「${found.query}」。已結束的也搜過了；舊看板的工作不在這裡，要到 now 網頁找。`)),
-    list,
-    found.more ? h('p', { class: 'fm' }, `還有 ${found.more} 件沒列出來，多打幾個字縮小範圍`) : null);
+    on: { click: () => env.on.open(r.id, { from: 'find' }) },
+  }, h('span', { class: 'id' }, r.code), h('span', { class: 'fnm' }, name(r)), h('span', { class: 'fst' }, r.status))));
+  more.hidden = !found.more;
+  more.textContent = found.more ? `還有 ${found.more} 件沒列出來，多打幾個字縮小範圍` : '';
   box.scrollTop = top;
   // 選著那列捲進看得到的地方：只捲清單自己，不用 scrollIntoView（會連整頁一起捲）。上面留標題列的高度。
   const on = box.querySelector('.fr.on');

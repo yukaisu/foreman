@@ -425,6 +425,10 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.keyboard.press('Escape');
     await page.mouse.click(5, 300);
     ok(await page.isHidden('#find'), '點清單外面該收起來');
+    await page.focus('#search');
+    ok(await page.isVisible('#find'), '回到搜尋框、有字時清單該再出來');
+    await page.keyboard.press('Tab');
+    ok((await page.isHidden('#find')) && (await page.getAttribute('#search', 'aria-expanded')) === 'false', '按 Tab 離開搜尋框，清單該收起來');
     await unfold();
     await cardOf(merge.id).click();
     const board = await page.$$eval('#main [data-id]', (e) => e.map((x) => Number(x.dataset.id)));
@@ -1711,10 +1715,13 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
   async function finding(b, width) {
     const r = { bad: [], consoleErrors: [], n: 0 };
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`搜尋清單 寬 ${width}：${what}`); };
-    const p = await openWork(b, width, 'normal');
+    // 其中一件改成等外部、原因很長：狀態字再長，名稱欄也不能被擠掉。
+    const why = '等廠商回信確認第二批樣品的包裝尺寸與價格，之後再一起排進下個月的進貨計畫';
+    const box = { edit: (s) => { for (const j of s.jobs) if (j.title.includes('書目') && j.place === 'this_week' && j.state === 'working') { j.card = { ...(j.card ?? {}), wait: { kind: 'outside', what: why } }; break; } } };
+    const p = await openWork(b, width, 'normal', { before: serve(box) });
     const { page } = p;
     await ready(page);
-    for (const [what, q] of [['list', '書目'], ['none', '對不到任何工作的字']]) {
+    for (const [what, q] of [['list', '書目'], ['none', '對不到任何工作的字'], ['long', 'x'.repeat(120)]]) {
       await page.fill('#search', q);
       await page.mouse.move(0, 0);
       await page.waitForSelector('#find:not([hidden])');
@@ -1729,6 +1736,11 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
           ...[['標題', range], ['搜尋框', document.querySelector('.search')], ['〔新增工作〕', document.getElementById('new-open')]].filter(([, e]) => cross(e)).map(([n]) => `碰到${n}`)];
       });
       for (const h of hit) ok(false, `${what}：${h}`);
+      if (what === 'list') {
+        ok(await page.$$eval('#find .fst', (els, w) => els.some((e) => e.textContent.includes(w)), why), 'list：該有那件原因很長的等待中');
+        const narrow = await page.$$eval('#find .fnm', (els) => Math.min(...els.map((e) => e.getBoundingClientRect().width)));
+        ok(narrow >= 160, `list：狀態字很長時名稱欄只剩 ${Math.round(narrow)}px`);
+      }
       r.n++;
       await snap(page, { path: join(out, `work-find-${what}-${width}.png`) });
     }

@@ -60,15 +60,17 @@ h1{font-size:18px;font-weight:650;letter-spacing:.04em;white-space:nowrap}
 .finder{position:relative}
 #find{position:absolute;top:calc(100% + 8px);right:0;z-index:7;width:min(800px,calc(100vw - 188px));max-height:min(560px,calc(100vh - 140px));overflow:auto;border:1px solid rgba(190,214,238,.3);border-radius:12px;background:#1E2832;box-shadow:0 24px 48px -12px #000;overscroll-behavior:contain}
 #find .fh{position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;padding:12px 16px;border-bottom:1px solid var(--line);background:#1E2832;font-size:14px;line-height:1.5}
+#find .fh b{min-width:0;overflow-wrap:anywhere}
 #find .fh span{color:var(--ink-3)}
-.fr{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:16px;align-items:center;min-height:48px;padding:10px 16px;font-size:14.5px;cursor:pointer}
+.fr{display:grid;grid-template-columns:64px minmax(0,1fr) minmax(0,max-content);gap:16px;align-items:center;min-height:48px;padding:10px 16px;font-size:14.5px;cursor:pointer}
 .fr+.fr{border-top:1px solid var(--line)}
 .fr:hover{background:rgba(170,198,224,.08)}
 .fr.on{background:rgba(170,198,224,.17);box-shadow:inset 0 0 0 1px rgba(200,222,244,.2)}
 .fr .id{font-size:13px}
 .fnm{min-width:0;overflow-wrap:anywhere}
 .fr mark{padding:0 1px;border-radius:3px;background:rgba(200,222,244,.26);color:var(--ink)}
-.fst{font-weight:600;white-space:nowrap;text-align:right}
+/* 狀態字（等外部的原因、併進哪件）可能很長：最寬 20 字，再長就換行，名稱欄才不會被擠掉 */
+.fst{max-width:20em;font-weight:600;text-align:right;overflow-wrap:anywhere}
 #find .fm{padding:10px 16px 12px;border-top:1px solid var(--line);font-size:14px;color:var(--ink-3)}
 kbd{font-family:inherit;font-size:12px;font-weight:600;line-height:1;padding:4px 7px;border:1px solid var(--edge-2);border-radius:5px;color:var(--ink-2)}
 
@@ -349,7 +351,7 @@ dt::before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;
   .fr{grid-template-columns:52px minmax(0,1fr);grid-template-areas:"i n" ". s";row-gap:4px}
   .fr .id{grid-area:i}
   .fnm{grid-area:n}
-  .fst{grid-area:s;white-space:normal;text-align:left}
+  .fst{grid-area:s;max-width:none;text-align:left}
   .search kbd{display:none}
   .mock button{font-size:0;gap:0;padding:0 14px}
   .board,.band,.band-g,.L3 .wlist{grid-template-columns:minmax(0,1fr)}

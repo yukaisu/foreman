@@ -10,6 +10,7 @@ import { detailOf, findOf, footOf, judge, leftOf, leftOnBoard, modelOf } from '.
 import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFind, renderFoot, renderNone, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
 import { renderNew, wrapForm } from './work-new.js';
+import { isEnter } from './rows.js';
 import { renderSmall } from './work-small.js';
 import { openOther, otherView, renderOther, wrapLeft } from './work-other.js';
 
@@ -114,7 +115,8 @@ const env = {
     tab: (key) => { env.tab = key; draw(); find(`tab:${key}`)?.focus({ preventScroll: true }); },
     auto: () => { env.auto = !env.auto; draw(); },
     focus: (key) => findDraft(key)?.focus(),
-    pair: () => { env.on.close(); openPair(); draw(); scrollTo(0, 0); document.querySelector('#pairbar input')?.focus(); },
+    // 從搜尋清單打開的也不回搜尋框：焦點要去配對碼那格，清單不能又蓋上來。
+    pair: () => { env.from = null; env.on.close(); openPair(); draw(); scrollTo(0, 0); document.querySelector('#pairbar input')?.focus(); },
   },
 };
 // 這一下把說明打開、關掉或換了大小：連點兩下時，第二下會落在剛換上來的東西上（遮罩、下一件、連結、底下的卡），不算數。
@@ -281,8 +283,9 @@ function setQuery(text) {
   draw();
 }
 // 上下鍵換列（到頭、到底就停），Enter 打開選著那列；輸入法選字中的不搶。清單收著時按下鍵打開它。
+// Safari 用注音按 Enter 確定候選字時 isComposing 是 false、keyCode 是 229，一起擋（跟原本首頁的 isEnter 同一個判斷）。
 function findKey(e) {
-  if (e.isComposing || !['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return;
+  if (e.isComposing || e.keyCode === 229 || !['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return;
   if (!env.find.open) {
     if (e.key === 'ArrowDown' && env.query.trim()) { e.preventDefault(); env.find.open = true; draw(); }
     return;
@@ -291,7 +294,7 @@ function findKey(e) {
   if (!rows.length) return;
   e.preventDefault();
   const i = Math.max(0, rows.findIndex((r) => r.id === env.find.at));
-  if (e.key === 'Enter') return env.on.open(rows[i].id, { from: 'find' });
+  if (isEnter(e)) return env.on.open(rows[i].id, { from: 'find' });
   env.find.at = rows[Math.min(rows.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))].id;
   draw();
 }
@@ -313,6 +316,10 @@ search.addEventListener('input', () => setQuery(search.value));
 search.addEventListener('keydown', findKey);
 // 回到搜尋框時，有字就把清單再打開。
 search.addEventListener('focus', () => { if (env.query.trim() && !env.find.open) { env.find.open = true; draw(); } });
+// 焦點離開搜尋框（按 Tab、點別處）就收起來。點清單裡面不算：清單上按下時不讓搜尋框失去焦點。
+// 只收清單、不整頁重畫：按下滑鼠時就會失去焦點，這時重畫會把正要點的按鈕或連結換掉，放開時就點不到了。
+search.addEventListener('blur', (e) => { if (env.find.open && !e.relatedTarget?.closest('.finder')) { env.find.open = false; renderFind(null, env); } });
+$('find').addEventListener('mousedown', (e) => e.preventDefault());
 $('scrim').addEventListener('click', env.on.close);
 document.addEventListener('click', (e) => {
   if (e.detail < 2) moved = false;

@@ -308,15 +308,19 @@ const GROUP = { need: 1, run: 1, wait: 2, paused: 2 };
 export function findOf(model, query) {
   const q = query.trim().toLowerCase();
   if (!q || !model) return null;
+  // 轉小寫後長度變了的名稱（İ 這類字母會變兩個字）位置對不上原文，就不畫底色。
   const spot = (name) => {
-    const at = name.toLowerCase().indexOf(q);
+    const low = name.toLowerCase();
+    const at = low.length === name.length ? low.indexOf(q) : -1;
     return at < 0 ? null : [at, at + q.length];
   };
   const same = (c) => c.code.toLowerCase() === q || `#${c.id}` === q || String(c.id) === q.replace(/^#/, '');
-  // 右邊那句：「・」前面是在面板哪裡，後面是狀態；等待中的多接等什麼（「等到某日 1/4」）。
+  // 右邊那句：「・」前面是在面板哪裡，後面是狀態，跟卡片上寫的一樣：等待中的多接等什麼（「等到某日 1/4」），
+  // 很久沒動靜的寫停了幾天（haltText；AI 沒在跑的前面接原因）。
   const live = (c, lead) => {
     const st = lead ? c.st : c;
-    const say = c.kind === 'wait' ? [st.say, st.val].filter(Boolean).join(' ') : st.say;
+    const halt = Number.isFinite(st.halt) ? (st.off ? `${st.say}，${haltText(st)}` : haltText(st)) : null;
+    const say = c.kind === 'wait' ? [st.say, st.val].filter(Boolean).join(' ') : halt ?? st.say;
     const where = lead ? '指揮線' : c.kind === 'wait' ? '等待中' : COLUMN_NAME[c.column];
     return { c, group: GROUP[c.kind] ?? 2, slot: lead ? -1 : COLUMNS.indexOf(c.column), status: !lead && c.kind === 'paused' ? '暫停' : `${where}・${say}` };
   };

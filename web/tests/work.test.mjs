@@ -260,6 +260,13 @@ test('搜尋清單：找不到回空的列；空白、沒資料回 null；超過
   assert.deepEqual(findOf(model(), '清單'), { query: '清單', more: 0, rows: [] }, '0 件工作也寫找不到');
 });
 
+test('搜尋清單的狀態跟卡片寫的一樣：很久沒動靜的寫停了幾天；轉小寫長度會變的名稱不畫底色', () => {
+  const old = { changed_at: now - 5 * 24 * HOUR, place_since: now - 5 * 24 * HOUR };
+  const m = model(job({ id: 7, title: '停很久', ...old }), job({ id: 8, title: '停很久沒跑', state: 'ai_gone', ...old }), job({ id: 9, title: 'İstanbul x' }));
+  assert.deepEqual(findOf(m, '停很久').rows.map((r) => r.status), ['做出來・停了 5 天，沒有進展', '做出來・AI 沒在跑，停了 5 天']);
+  assert.equal(findOf(m, 'x').rows[0].mark, null);
+});
+
 test('搜尋清單不管上面選了哪個專案：別的專案的、不是需要你處理的都在', () => {
   const m = model(job({ id: 1, title: '搜尋', project: 'vfa' }), job({ id: 2, title: '搜尋', project: 'findmybook', state: 'needs_you', you: you('merge') }));
   assert.deepEqual(findOf(m, '搜尋').rows.map((r) => r.id).sort(), [1, 2]);
