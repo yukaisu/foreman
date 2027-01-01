@@ -297,6 +297,7 @@ fn panel_stall_is_only_the_run_going_now() {
         found: found.map(str::to_string),
         advice: None,
         why: why.map(str::to_string),
+        no_fault: false,
         now: ago(1),
     };
     // 只有不用看了的：不畫。
@@ -407,6 +408,7 @@ fn panel_stall_takes_the_latest_and_counts_looks() {
                 found: None,
                 advice: None,
                 why: None,
+                no_fault: false,
                 now,
             });
             assert!(set.unwrap());

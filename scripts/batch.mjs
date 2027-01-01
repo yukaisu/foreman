@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // 大檢查（scripts/checks.sh full）的結果記在 GitHub 那筆提交的狀態上，這支負責標與查。全過的那一筆叫綠點，正式版只換得上綠點；測試環境另外收大檢查還在跑的（scripts/stage.sh）。
 //
-//   node scripts/batch.mjs due <觸發的事件>   full.yml 用：這一筆（GITHUB_SHA）要不要跑，印 run=yes 或 run=no；要跑就先標「在跑」
-//   node scripts/batch.mjs end                full.yml 用：照 target/checks/result.txt 標綠、紅或沒跑完
+//   node scripts/batch.mjs due <觸發的事件>   full.yml 用：這一筆（GITHUB_SHA）要不要跑，印 run=yes 或 run=no；要跑就先標「在跑」。
+//                                             合進來自動看的（push）攢滿 BATCH_SIZE 件還沒測過、或最近一輪是紅的才跑
+//   node scripts/batch.mjs end                full.yml 用：收 9 台各自的結果（target/checks/all），合成一份寫進 target/checks/result.txt，標綠、紅或沒跑完
 //   node scripts/batch.mjs local              在這台電腦、現在這個資料夾跑一輪，結果標到現在這一筆（定時跑與專用資料夾在 batch-local.mjs）。0 綠、1 紅或停下、2 查不到、3 別處正在跑
 //   node scripts/batch.mjs green [[--github] <提交>]  印主分支最新的綠點；給了完整的提交編號就只問那一筆，--github 只認在 GitHub 上綠的。0 是、1 不是或還沒有、2 查不到
 //   node scripts/batch.mjs status [rc/<名字>] [--wait]
@@ -16,7 +17,7 @@
 //
 // 測試用的環境變數（平常不用給）：BATCH_TICK_MS --wait、--wait-start 每隔多久看一次（預設 30 秒）；BATCH_MAX_TICKS 最多看幾次（預設 200）。
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +25,15 @@ import { fileURLToPath } from 'node:url';
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const NAME = '大檢查';
 const RESULT = join(REPO, 'target/checks/result.txt');
+// full.yml 的 end 把每台的結果下載到這裡：一台一個資料夾，裡面 who.txt（第幾次跑、台名）與 result.txt（沒跑完就沒有）。
+const ALL = join(REPO, 'target/checks/all');
+// full.yml 分的 9 台，台名照 GitHub 上顯示的。改 full.yml 的關名或份數時一起改，不一樣的話 tests/ci_files.rs 會紅。
+export const MACHINES = ['basic', 'rust (1)', 'rust (2)', 'rust (3)', 'rust (4)', 'browser (fake 1/3)', 'browser (fake 2/3)', 'browser (fake 3/3)', 'browser (real)'];
+// 攢滿幾件還沒測過的合併才自動跑。2026-12-30 估的，調只改這裡（文件寫「BATCH_SIZE 件」，README 寫的「現在 N」有測試比對）。
+// 壞掉常常到上版那輪才發現、而且一輪裡混了好幾件分不出是誰，就調小；PR 的檢查常常因為大檢查佔著機器要排隊（排進去到開始超過 2 分鐘），就調大。
+export const BATCH_SIZE = 10;
+// 自動跑的那輪紅了、重跑沒過的那幾台時，那一筆標的「在跑」說明用這個開頭（batch-local.mjs 標）：數件數時它算紅，下一件合進來照樣跑。
+export const RERUN = '在跑（重跑';
 // 這台電腦自己跑時記東西的地方（scripts/batch-local.mjs 寫，status 讀）。
 export const HOME = join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'), 'foreman-batch');
 export const STATE = join(HOME, 'state.json');
@@ -40,7 +50,7 @@ const MAX_TICKS = Number(process.env.BATCH_MAX_TICKS ?? 200);
 export const run = (cmd, args, more = {}) => execFileSync(cmd, args, { cwd: REPO, encoding: 'utf8', maxBuffer: 1 << 26, ...more });
 // 問一次平常一兩秒；60 秒還沒回就是卡住了，不要拖住整輪。常常因為這個查不到，再放寬。
 export const gh = (...args) => run('gh', ['api', ...args], { timeout: 60_000, stdio: 'pipe' });
-const STATUS = `oid messageHeadline status{context(name:"${NAME}"){state description targetUrl createdAt}}`;
+const STATUS = `oid messageHeadline committedDate status{context(name:"${NAME}"){state description targetUrl createdAt}}`;
 const ask = (body, ...more) =>
   JSON.parse(gh('graphql', '-F', 'owner={owner}', '-F', 'name={repo}', ...more, '-f', `query=${body}`)).data.repository;
 const one = (sha) =>
@@ -61,26 +71,86 @@ export function stateOf(commit, now = Date.now()) {
 }
 const done = (state) => ['green', 'red', 'broken'].includes(state);
 
-// 定時的只跑還不知道好壞的；其他（手動叫）除了已經綠的都跑。
-// 只在這台電腦綠過的，手動叫照樣在 GitHub 再跑一次：換正式版要兩邊都過（scripts/stage.sh 的 need_github）。
-export const isDue = (event, state, onGitHub = true) => (event === 'schedule' ? ['none', 'broken'].includes(state) : state !== 'green' || !onGitHub);
+// 從第 at 筆往下（新的在前，主分支上一件合併一筆）數到第一筆有結果或在跑的為止：count 是中間幾筆（含第 at 筆），
+// lastRed 是停下的那筆紅了、或正在重跑紅的那幾台。沒跑完（broken）不知道好壞，接著往下數。
+// 一筆都沒有結果就當成 100 件（GitHub 一次最多給 100 筆，再往前看不到）：比 BATCH_SIZE 多，一定跑。
+export function pile(commits, at = 0, now = Date.now()) {
+  let count = 0;
+  for (const c of commits.slice(at)) {
+    const state = stateOf(c, now);
+    if (state === 'green' || state === 'red' || state === 'running') {
+      return { count, lastRed: state === 'red' || (state === 'running' && (c.status.context.description ?? '').startsWith(RERUN)) };
+    }
+    count += 1;
+  }
+  return { count: 100, lastRed: false };
+}
+
+// 合進來自動看的（push）：還不知道好壞，而且攢滿了、或最近一輪是紅的（修正一合進來就要知道好了沒）。pile 見 pile()。
+// 其他（手動叫）除了已經綠的都跑。只在這台電腦綠過的，手動叫照樣在 GitHub 再跑一次：換正式版要兩邊都過（scripts/stage.sh 的 need_github）。
+export const isDue = (event, state, onGitHub = true, { count = 0, lastRed = false } = {}) =>
+  event === 'push'
+    ? ['none', 'broken'].includes(state) && (count >= BATCH_SIZE || lastRed)
+    : state !== 'green' || !onGitHub;
 // 本機標的沒有連結，GitHub 標的一定有。
 export const onGitHub = (commit) => /\/actions\/runs\/\d/.test(commit?.status?.context?.targetUrl ?? '');
 
-// result.txt 的內容 → 要標的狀態與說明。只認最後一行是「全過」或「紅：…」；檔不在、讀不懂都是沒跑完，不能當成測過。
+const lastLine = (text) => text?.trimEnd().split('\n').at(-1) ?? '';
+// result.txt 的內容 → 要標的狀態與說明。只認最後一行是「全過」（或 end 合出來的「全過（… 重跑才過）」）或「紅：…」；
+// 「沒跑完：…」是 end 說得出少了哪幾台；檔不在、讀不懂都是沒跑完，不能當成測過。
 export function verdict(text) {
-  const last = text?.trimEnd().split('\n').at(-1) ?? '';
-  if (last === '全過') return { state: 'success', description: last };
-  if (!last.startsWith('紅：')) return { state: 'error', description: '沒跑完，沒有結果' };
-  return { state: 'failure', description: last };
+  const last = lastLine(text);
+  if (last === '全過' || /^全過（.+ 重跑才過）$/.test(last)) return { state: 'success', description: last };
+  if (last.startsWith('紅：')) return { state: 'failure', description: last };
+  return { state: 'error', description: last.startsWith('沒跑完：') ? last : '沒跑完，沒有結果' };
+}
+
+// 一台過了時最後一行該寫什麼（scripts/checks.sh），由台名推：basic 是「全過」、rust (N) 是「第 N 份過（共 M 份）」、browser (X) 是「瀏覽器這一種過（X）」。
+// 要跟台名對得上才算過：指令接錯（例如 4 台都帶 --part 1/4）時，有幾份根本沒跑，不能合成全過。
+function passLine(machine, machines) {
+  const rust = /^rust \((\d+)\)$/.exec(machine);
+  if (rust) return `第 ${rust[1]} 份過（共 ${machines.filter((m) => m.startsWith('rust (')).length} 份）`;
+  const browser = /^browser \((.+)\)$/.exec(machine);
+  return browser ? `瀏覽器這一種過（${browser[1]}）` : '全過';
+}
+// 9 台的結果 → 合起來的 result.txt。entries 每筆 { machine, attempt, text }，text 是那台的 result.txt（沒有就是 null）。
+// 每台取最後一次跑的；9 台都過才「全過」，更早一次紅、最後一次過的寫「重跑才過」；有一台紅就紅（少的另外寫）；只少不紅是沒跑完。
+export function combine(entries, machines = MACHINES) {
+  const out = [];
+  const [reds, missing, flaky] = [[], [], []];
+  for (const machine of machines) {
+    const mine = entries.filter((e) => e.machine === machine).sort((a, b) => a.attempt - b.attempt);
+    const last = lastLine(mine.at(-1)?.text);
+    out.push(`${machine}：${last || '沒有結果'}`);
+    if (last.startsWith('紅：')) reds.push(`${machine}：${last.slice(2)}`);
+    else if (last !== passLine(machine, machines)) missing.push(machine);
+    else if (mine.slice(0, -1).some((e) => lastLine(e.text).startsWith('紅：'))) flaky.push(machine);
+  }
+  const lacks = missing.length ? `沒跑完：${missing.join('、')}` : '';
+  if (reds.length) out.push(`紅：${reds.join('；')}${lacks && `；${lacks}`}`);
+  else if (lacks) out.push(lacks);
+  else out.push(flaky.length ? `全過（${flaky.join('、')} 重跑才過）` : '全過');
+  return `${out.join('\n')}\n`;
+}
+// 下載下來的每台結果。沒有 who.txt 的說不出是哪一台，不算。
+function gather(dir = ALL) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).flatMap((name) => {
+    const at = join(dir, name);
+    if (!existsSync(join(at, 'who.txt'))) return [];
+    const [attempt, machine] = readFileSync(join(at, 'who.txt'), 'utf8').trim().split('\n');
+    const text = existsSync(join(at, 'result.txt')) ? readFileSync(join(at, 'result.txt'), 'utf8') : null;
+    return [{ machine: machine?.trim(), attempt: Number(attempt), text }];
+  });
 }
 const cut = (text) => { const chars = [...text]; return chars.length > 140 ? `${chars.slice(0, 139).join('')}…` : text; }; // GitHub 的說明欄最多 140 字
 const result = () => verdict(existsSync(RESULT) ? readFileSync(RESULT, 'utf8') : null);
 
-// id 是 GitHub 那一輪的編號，有才帶連結。
-function mark(sha, { state, description }, id = process.env.GITHUB_RUN_ID) {
+// id 是 GitHub 那一輪的編號，有才帶連結。url 是在 GitHub 外面標時（batch-red.mjs）直接給的完整連結。
+export function mark(sha, { state, description }, id = process.env.GITHUB_RUN_ID, url = undefined) {
   const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repo } = process.env;
-  const link = id ? ['-f', `target_url=${server}/${repo}/actions/runs/${id}`] : [];
+  const to = url ?? (id ? `${server}/${repo}/actions/runs/${id}` : undefined);
+  const link = to ? ['-f', `target_url=${to}`] : [];
   gh(`repos/{owner}/{repo}/statuses/${sha}`, '-f', `state=${state}`, '-f', `context=${NAME}`, '-f', `description=${cut(description)}`, ...link);
 }
 
@@ -88,8 +158,8 @@ export const clock = (t) => new Date(t).toLocaleString('zh-TW', { timeZone: 'Asi
 export const line = (c) => `${c.oid.slice(0, 8)}  ${c.messageHeadline}`;
 const WORD = { red: '紅　　', broken: '沒跑完', running: '在跑　', none: '　　　' };
 
-// 主分支那幾筆（新的在前）→ 要印的字與結束碼。installed 是 [哪一套, 提交編號]，沒有紀錄的不給。
-export function report(commits, installed = [], now = Date.now()) {
+// 主分支那幾筆（新的在前）→ 要印的字與結束碼。installed 是 [哪一套, 提交編號]，沒有紀錄的不給。main 是不是主分支：急修的 rc 不數件數。
+export function report(commits, installed = [], now = Date.now(), main = true) {
   const state = (c) => stateOf(c, now);
   const at = commits.findIndex((c) => state(c) === 'green');
   const newer = at < 0 ? commits : commits.slice(0, at);
@@ -103,6 +173,11 @@ export function report(commits, installed = [], now = Date.now()) {
   const running = commits.find((c) => state(c) === 'running');
   if (last) out.push(`最近跑完的一輪：${last.status.context.description}${last.status.context.targetUrl ? `　${last.status.context.targetUrl}` : ''}`);
   if (running) out.push(`正在跑：${line(running)}　${running.status.context.targetUrl ?? '（在本機跑）'}`);
+  const { count, lastRed } = pile(commits, 0, now);
+  if (main && count) {
+    const piled = count >= 100 ? `最近 ${count} 筆都沒有結果，該跑了` : count >= BATCH_SIZE ? `上一輪之後又合了 ${count} 件，已滿 ${BATCH_SIZE} 件，該跑了` : `上一輪之後又合了 ${count} 件，滿 ${BATCH_SIZE} 件會自己跑`;
+    out.push(`${piled}${lastRed && count < BATCH_SIZE ? '；最近一輪是紅的，下一件合進來就跑' : ''}`);
+  }
   out.push(...installed.map(([which, sha]) => `${which}：${sha.slice(0, 8)}`));
   return { text: out.join('\n'), code: running ? 3 : last && state(last) !== 'green' ? 1 : 0 };
 }
@@ -128,8 +203,8 @@ function here(commits) {
   if (state.at) out.push(`${min > STALE_MIN ? '⚠ 這台的定時很久沒動靜，去看 systemctl --user status foreman-batch.timer；上次是 ' : '這台的定時：'}${min} 分鐘前，${state.note}`);
   return out;
 }
-function show(commits) {
-  const { text, code } = report(commits, installed());
+function show(commits, main = true) {
+  const { text, code } = report(commits, installed(), Date.now(), main);
   console.log([text, ...here(commits)].join('\n'));
   return code;
 }
@@ -208,7 +283,20 @@ function due(event) {
     }
   }
   let yes = true;
-  try { const c = one(sha); yes = isDue(event, stateOf(c), onGitHub(c)); } catch (e) { console.error(`查不到這一筆測過沒，當成要跑：${why(e)}`); }
+  try {
+    if (event === 'push') {
+      // 合進來自動看的要數件數：拿主分支最近那幾筆，從這一筆往下數。
+      const commits = recent();
+      const at = commits.findIndex((c) => c.oid === sha);
+      if (at < 0) throw new Error('主分支最近 100 筆裡沒有這一筆');
+      const got = pile(commits, at);
+      yes = isDue(event, stateOf(commits[at]), onGitHub(commits[at]), got);
+      if (!yes) console.error(done(stateOf(commits[at])) || stateOf(commits[at]) === 'running' ? '這一筆已經有結果或在跑' : `上一輪之後合了 ${got.count} 件，滿 ${BATCH_SIZE} 件才跑`);
+    } else {
+      const c = one(sha);
+      yes = isDue(event, stateOf(c), onGitHub(c));
+    }
+  } catch (e) { console.error(`查不到這一筆測過沒，當成要跑：${why(e)}`); }
   if (yes) {
     try { mark(sha, { state: 'pending', description: '在跑' }); } catch (e) { console.error(`「在跑」沒標上去，照樣跑：${why(e)}`); }
   }
@@ -217,7 +305,11 @@ function due(event) {
 }
 
 function end() {
-  const got = result();
+  // 先寫下合起來的結果：那一輪的摘要頁照它寫，標不上去也看得到紅在哪一台。
+  const text = combine(gather());
+  mkdirSync(dirname(RESULT), { recursive: true });
+  writeFileSync(RESULT, text);
+  const got = verdict(text);
   mark(head(), got);
   console.log(`標成：${got.description}`);
   return 0;
@@ -399,10 +491,10 @@ async function main([what, arg, ...rest]) {
   if (what === 'status') {
     const all = arg === undefined ? [] : [arg, ...rest];
     const branch = all[0]?.startsWith('rc/') ? all.shift() : undefined;
-    if (!all.length) return show(recent(branch));
+    if (!all.length) return show(recent(branch), !branch);
     if (all.length === 1 && all[0] === '--wait') return wait(branch);
   }
-  console.error(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(3, 15).map((l) => l.slice(5)).join('\n'));
+  console.error(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(3, 16).map((l) => l.slice(5)).join('\n'));
   return 2;
 }
 

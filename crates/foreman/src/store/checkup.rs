@@ -414,7 +414,8 @@ pub(super) fn act(
 }
 
 /// 下一輪再判就可能好的錯：資料檔、讀寫檔出錯、寫入那支停了。其他（工作換了樣子、還有沒談完的話……）收成等你。
-fn passing(e: &StoreError) -> bool {
+/// 看卡住那邊照答案動手（`stall.rs` 的 `act`）也照這個分。
+pub(super) fn passing(e: &StoreError) -> bool {
     matches!(
         e,
         StoreError::Db(_) | StoreError::Io(_) | StoreError::Locked { .. } | StoreError::Closed

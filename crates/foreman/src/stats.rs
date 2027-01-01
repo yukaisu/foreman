@@ -194,6 +194,8 @@ fn press(note: &Note) -> Press {
         | Note::Moved { .. }
         | Note::WorkerLost { .. }
         | Note::QuotaHit { .. }
+        // 看到卡住停掉重做：程式做的。
+        | Note::Stalled { .. }
         | Note::Dropped { .. }
         | Note::Reopened { .. }
         | Note::Retitled { .. }

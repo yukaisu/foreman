@@ -90,6 +90,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::CriteriaChanged { .. } => "criteria_changed",
         Note::Judged { .. } => "judged",
         Note::QuotaHit { .. } => "quota_hit",
+        Note::Stalled { .. } => "stalled",
         Note::RiskSet { .. } => "risk_set",
         Note::PlanLookSet { .. } => "plan_look_set",
         Note::PlanLookCleared { .. } => "plan_look_cleared",
@@ -298,6 +299,10 @@ fn every_history_note_reads_as_a_chinese_line() {
         (
             Note::QuotaHit { step: 0, run: 2 },
             "第 1 格 look 的 AI 撞到額度、先收掉，帳號放開後接著做（不算失敗）",
+        ),
+        (
+            Note::Stalled { step: 0, run: 2 },
+            "第 1 格 look 另一個 AI 看過，判定卡住了：停掉重做",
         ),
         (
             Note::Dropped {
@@ -614,7 +619,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 2 格 extra-check 在編輯器說不改了",
         ),
     ];
-    covers(&samples, note_kind, 59);
+    covers(&samples, note_kind, 60);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -1672,6 +1677,8 @@ fn stall_item(state: State, at: i64) -> StallItem {
         found: None,
         advice: None,
         why: None,
+        action: None,
+        no_fault: false,
         at,
         started_at: None,
         ended_at: None,

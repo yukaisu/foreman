@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { billed, busy, judge, note, slowText } from '../../scripts/batch-local.mjs';
-import { LOOKS, STALE_MIN } from '../../scripts/batch.mjs';
+import { BATCH_SIZE, LOOKS, STALE_MIN } from '../../scripts/batch.mjs';
 
 const script = (name) => fileURLToPath(new URL(`../../scripts/${name}`, import.meta.url));
 const top = mkdtempSync(join(tmpdir(), 'foreman-batch-local-'));
@@ -23,7 +23,7 @@ const QUIET = { io: 1, cpu: 10, mem: 80, shm: 40 };
 const crowded = (what) => ({ BATCH_MEASURED: JSON.stringify({ ...QUIET, ...what }) });
 const nap = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-// 假的 gh。w.ci 是合併前的小檢查最近成功的幾輪（id 從 1000 起，at 是開工時間、min 是幾分鐘、kind 是哪一種，沒給就是讀不出來），w.ciDown 是只有它查不到，w.prTests 是變數 PR_TESTS；w.down 是連不上；w.noMark 是標不上狀態；w.cutAfter 是標完結果後斷一次；w.where 是開關；w.private 是不是私人；w.each 是每天那一個工作跑幾分鐘。
+// 假的 gh。w.ci 是合併前的小檢查最近成功的幾輪（id 從 1000 起，at 是開工時間、min 是幾分鐘、kind 是哪一種，沒給就是讀不出來），w.ciDown 是只有它查不到，w.prTests 是變數 PR_TESTS；w.down 是連不上；w.noMark 是標不上狀態（w.cutOnNoMark 時標不上之後下一次問也斷一次）；w.cutAfter 是標完結果後斷一次；w.where 是開關；w.private 是不是私人；w.each 是每天那一個工作跑幾分鐘。
 const GH = `#!${process.execPath}
 const fs = require('node:fs');
 const file = process.env.FAKE + '/world.json';
@@ -34,7 +34,7 @@ const field = (k) => args.find((a) => a.startsWith(k + '='))?.slice(k.length + 1
 const say = (x) => console.log(JSON.stringify(x));
 if (w.down) { console.error('連不上 api.github.com'); process.exit(1); }
 if (path.includes('/statuses/')) {
-  if (w.noMark) { console.error('HTTP 403'); process.exit(1); }
+  if (w.noMark) { if (w.cutOnNoMark) fs.writeFileSync(file, JSON.stringify({ ...w, cut: true })); console.error('HTTP 403'); process.exit(1); }
   w.links = [...(w.links ?? []), field('target_url') ?? null];
   if (w.cutAfter && field('state') !== 'pending') w.cut = true; // 標完結果，下一次問就斷線
   const commit = w.commits.find((c) => c.oid === path.split('/').at(-1));
@@ -70,7 +70,7 @@ function site(checks = PASS) {
   put(join(repo, '.gitignore'), '/target/\n/.claude/worktrees/\n');
   put(join(repo, 'scripts/checks.sh'), `echo "$PWD $CARGO_BUILD_BUILD_DIR" >> "$FAKE/ran"\n${checks}\n`);
   put(join(repo, 'scripts/web-check.mjs'), 'export async function loadPlaywright() {}\n');
-  for (const f of ['batch.mjs', 'batch-local.mjs']) copyFileSync(script(f), join(repo, 'scripts', f));
+  for (const f of ['batch.mjs', 'batch-local.mjs', 'batch-red.mjs']) copyFileSync(script(f), join(repo, 'scripts', f));
   put(join(bin, 'gh'), GH, 0o755);
   for (const tool of ['cargo', 'jq']) put(join(bin, tool), '#!/bin/sh\n', 0o755);
   put(join(bin, 'systemctl'), '#!/bin/sh\necho "$*" >> "$FAKE/systemctl"\n', 0o755);
@@ -176,23 +176,41 @@ test('舊的那筆在補跑：不拿它下面的舊結果來講', () => {
   }
 });
 
-test('首頁那句「超過一天沒有新結果」：從看到沒測過的改動算起，有新結果重算', () => {
+test('首頁那句「沒跑完」：紅了之後在管的那筆沒跑完、已開修正工作，首頁照樣寫編號；它下面的舊綠不算', () => {
+  const state = { fix: { sha: 'a'.repeat(40), step: 'job', job: 'C9' } };
+  note(state, [commit('a', 'ERROR', 0, '沒跑完：rust (2)'), commit('b', 'SUCCESS', -5)], T0);
+  assert.match(state.alerts.result, /^大檢查沒跑完（.*跑到 aaaaaaaa 第 a 張 這一版時沒跑完，.*原因：rust \(2\)。.*已開修正工作 C9 查原因。$/);
+  // 沒有在管（人手動叫的沒跑完）：照舊只看最近的結果。
+  const bare = {};
+  note(bare, [commit('a', 'ERROR', 0, '沒跑完：rust (2)'), commit('b', 'SUCCESS', -5)], T0);
+  assert.equal(bare.alerts.result, undefined);
+});
+
+test('首頁那句「超過一天沒有新結果」：攢滿件數（或最近一輪紅）才開始算，有新結果重算', () => {
   const state = {};
   const old = commit('a', 'SUCCESS', -72);
+  // 沒測過的 n 筆，新的在前。
+  const piled = (n) => Array.from({ length: n }, (_, i) => commit(String.fromCharCode(0x4e00 + n - i)));
   const see = (commits, hours) => { note(state, commits, T0 + hours * HOUR); return state.alerts.untested; };
-  assert.equal(see([commit('b'), old], 0), undefined); // 三天沒人合、剛合一筆
-  assert.equal(see([commit('b'), old], 24), undefined);
-  const text = see([commit('b'), old], 24.1);
+  // 不滿 BATCH_SIZE 件本來就不跑：放多久都不亮，也不開始計時。
+  assert.equal(see([...piled(BATCH_SIZE - 1), old], 0), undefined);
+  assert.equal(see([...piled(BATCH_SIZE - 1), old], 48), undefined);
+  assert.equal(state.untested, undefined);
+  assert.equal(see([...piled(BATCH_SIZE), old], 50), undefined); // 剛滿：從這一刻算
+  assert.equal(see([...piled(BATCH_SIZE), old], 74), undefined);
+  const text = see([...piled(BATCH_SIZE), old], 74.1);
   assert.match(text, /^大檢查超過一天沒有新結果，.*node scripts\/batch\.mjs status/);
-  assert.equal(see([commit('c'), commit('b'), old], 30), text);
+  assert.equal(see([...piled(BATCH_SIZE + 1), old], 80), text);
   // 有結果的那筆在補跑、或掉出最近 100 筆：時間沒有變晚，不算新結果。
-  assert.equal(see([commit('b'), commit('a', 'PENDING', 31)], 31), text);
-  assert.equal(see([commit('c'), commit('b')], 32), text);
-  assert.equal(see([commit('c'), commit('b', 'ERROR', 33), old], 33), text); // 沒跑完不是結果
-  assert.equal(see([commit('c'), commit('b', 'SUCCESS', 34), old], 34), undefined);
-  assert.equal(see([commit('c'), commit('b', 'SUCCESS', 34), old], 57), undefined);
-  assert.ok(see([commit('c'), commit('b', 'SUCCESS', 34), old], 59));
-  assert.equal(see([commit('c', 'FAILURE', 60), old], 60), undefined);
+  assert.equal(see([...piled(BATCH_SIZE), commit('a', 'PENDING', 81)], 81), text);
+  assert.equal(see(piled(BATCH_SIZE), 82), text);
+  assert.equal(see([...piled(BATCH_SIZE), commit('b', 'ERROR', 83), old], 83), text); // 沒跑完不是結果
+  assert.equal(see([commit('c'), commit('b', 'SUCCESS', 84), old], 84), undefined);
+  // 最近一輪紅的：下一件合進來就該跑，一件就開始算。
+  assert.equal(see([commit('d'), commit('c', 'FAILURE', 85), old], 85), undefined);
+  assert.equal(see([commit('d'), commit('c', 'FAILURE', 85), old], 109), undefined);
+  assert.ok(see([commit('d'), commit('c', 'FAILURE', 85), old], 109.1));
+  assert.equal(see([commit('d', 'FAILURE', 110), old], 110), undefined);
   assert.equal(state.untested, undefined);
 });
 
@@ -228,7 +246,7 @@ test('小檢查變慢：同一類連續 5 輪超過才亮、有一輪回到目�
 
 // 每支測試各有自己的暫存 repo，同時跑不會互相影響。
 describe('起真的那支', { concurrency: 4 }, () => {
-  test('tick：開關在這台、電腦有空、離上一輪滿 4 小時才跑；在專用資料夾跑，編譯放記憶體、跑完刪掉', async () => {
+  test('tick：開關在這台、電腦有空、攢滿 BATCH_SIZE 件或上一輪紅了才跑；在專用資料夾跑，編譯放記憶體、跑完刪掉', async () => {
     const s = site();
     s.world(undefined, { where: undefined });
     let r = await s.run(['tick']);
@@ -251,22 +269,26 @@ describe('起真的那支', { concurrency: 4 }, () => {
     assert.equal(s.marked().description, '在自己的電腦跑：全過');
     assert.equal(s.git('status', '--porcelain'), '');
 
-    s.world();
-    assert.match((await s.run(['tick'])).out, /不到 4 小時/);
+    // 件數跟 full.yml 同一條判斷：最新那筆（真的那筆）往下數到有結果的，不滿不跑、不管隔多久；剛好滿、上一輪紅了就跑。
+    const fake = (n, status) => ({ oid: `${n}`.padStart(40, 'f'), messageHeadline: `第 ${n} 張`, status: status ? { context: { state: status, description: '紅：測試', targetUrl: null, createdAt: new Date(Date.now() - 1000).toISOString() } } : null });
+    const piled = (n, last) => s.world(undefined, { commits: [{ oid: s.oid, messageHeadline: '第一張', status: null }, ...Array.from({ length: n - 1 }, (_, i) => fake(i + 2)), fake(99, last)] });
+    piled(BATCH_SIZE - 1, 'SUCCESS');
+    r = await s.run(['tick']);
+    assert.match(r.out, new RegExp(`不用跑：上一輪之後又合了 ${BATCH_SIZE - 1} 件，滿 ${BATCH_SIZE} 件才跑`));
+    s.patch({ began: 0 }); // 拿掉間隔也一樣：不看時間
+    assert.match((await s.run(['tick'])).out, /不用跑：上一輪之後/);
     assert.equal(s.ran().length, 1);
-    s.patch({ began: Date.now() - 4 * HOUR });
+    piled(BATCH_SIZE, 'SUCCESS');
     await s.run(['tick']);
     assert.equal(s.ran().length, 2);
-    s.world();
-    s.patch({ began: Date.now() + 48 * HOUR }); // 時鐘調過：不能一直等到那個時間
+    piled(1, 'FAILURE');
     await s.run(['tick']);
     assert.equal(s.ran().length, 3);
   });
 
-  test('4 小時的間隔：跑完查不到 GitHub、跑到一半整組被砍、人用 round 跑過，下一次都一樣要等', async () => {
+  test('跑過的那筆不馬上再跑：跑完查不到 GitHub、跑到一半整組被砍（「在跑」還沒過期）、人用 round 跑過', async () => {
     const wait = async (s, how) => {
-      s.world();
-      assert.match((await s.run(['tick'])).out, /不到 4 小時/, how);
+      assert.match((await s.run(['tick'])).out, /不用跑：最新一筆(已經全過|正在跑)/, how);
       assert.equal(s.ran().length, 1, how);
     };
     const cut = site();
@@ -297,8 +319,7 @@ describe('起真的那支', { concurrency: 4 }, () => {
       for (let i = 0; i < 1200 && !existsSync(join(s.dir, 'up')); i += 1) await nap(25);
       process.kill(-child.pid, 'SIGKILL');
     });
-    s.world();
-    assert.match((await s.run(['tick'])).out, /不到 4 小時/);
+    assert.equal(typeof s.saved().began, 'number');
   });
 
   test('沒開始測的不算上一輪：round 碰到已經綠的、資料夾髒，與定時還在 git fetch 時被叫停', async () => {
@@ -448,7 +469,79 @@ describe('起真的那支', { concurrency: 4 }, () => {
     assert.match(r.out, /沒叫到，下次再叫/);
   });
 
-  test('tick：紅的、在跑的不重跑；沒跑完的隔 4 小時再跑', async () => {
+  test('自動跑的那輪紅了：定時在這台再跑同一筆，還紅才交給 batch-fix 開修正工作、只開一次；首頁那句寫編號', async () => {
+    const s = site('mkdir -p target/checks; echo 紅：測試 > target/checks/result.txt; exit 1');
+    s.world();
+    s.put(join(s.home, '.config/foreman/batch-fix'), '#!/bin/sh\necho "$1" >> "$FAKE/fixed"\necho C77\n', 0o755);
+    await s.run(['tick']); // 攢滿了（一筆都沒測過）：跑一輪，紅
+    assert.equal(s.marked().state, 'FAILURE');
+    await s.run(['tick']); // 自動跑的紅了、上面沒有新的：在這台再跑同一筆
+    assert.equal(s.ran().length, 2);
+    assert.ok(!existsSync(join(s.dir, 'fixed')));
+    await s.ticks(2); // 還紅：開工作；下一次不再開
+    assert.equal(s.ran().length, 2);
+    assert.deepEqual(readFileSync(join(s.dir, 'fixed'), 'utf8').trim().split('\n'), [`fix(full): 大檢查在 ${s.oid.slice(0, 8)} 沒過`]);
+    assert.match(s.saved().alerts.result, /^大檢查沒過（合併後把全部測試跑一遍的那一輪）。.*再跑一次還是沒過，已開修正工作 C77 查原因。$/);
+  });
+
+  test('開關在 GitHub：攢滿了、讓它滿的那筆合進來滿 1 小時 GitHub 還沒開始，這台補跑；不到 1 小時、沒滿都不跑', async () => {
+    const s = site();
+    const at = (hours) => new Date(Date.now() - hours * HOUR).toISOString();
+    const world = (n, hours) => writeFileSync(join(s.dir, 'world.json'), JSON.stringify({ where: 'github', commits: [
+      ...Array.from({ length: n }, (_, i) => ({ oid: i ? String(i).repeat(40) : s.oid, messageHeadline: `第 ${i} 張`, committedDate: at(hours), status: null })),
+      { oid: 'f'.repeat(40), messageHeadline: '綠的', committedDate: at(50), status: { context: { state: 'SUCCESS', description: '全過', targetUrl: 'https://x/actions/runs/9', createdAt: at(40) } } },
+    ] }));
+    for (const [n, hours] of [[BATCH_SIZE - 1, 5], [BATCH_SIZE, 0.5]]) {
+      world(n, hours);
+      assert.match((await s.run(['tick'])).out, /開關在 GitHub，這台只看紅綠/, `${n} 件、${hours} 小時`);
+    }
+    assert.deepEqual(s.ran(), []);
+    world(BATCH_SIZE, 1.1);
+    await s.run(['tick']);
+    assert.equal(s.ran().length, 1);
+    assert.equal(s.marked().state, 'SUCCESS');
+  });
+
+  test('tick：最新那筆自動跑的沒跑完：是更早那筆紅的下一輪、已拿它開了工作就不再跑；後來才沒跑完的補跑一次就停，免得一輪接一輪', async () => {
+    const s = site('mkdir -p target/checks; echo 沒跑完：rust > target/checks/result.txt; exit 1');
+    const older = 'e'.repeat(40);
+    const red = { context: { state: 'FAILURE', description: '紅：測試', targetUrl: null, createdAt: new Date(Date.now() - 3 * HOUR).toISOString() } };
+    const broken = { context: { state: 'ERROR', description: '沒跑完：rust', targetUrl: null, createdAt: new Date(Date.now() - 60_000).toISOString() } };
+    s.world(undefined, { commits: [{ oid: s.oid, messageHeadline: '第一張', status: broken }, { oid: older, messageHeadline: '紅的', status: red }] });
+    const fix = { sha: older, step: 'job', job: 'C9', since: 0, first: { state: 'red', description: '紅：測試', url: null } };
+    s.put(join(s.share, 'state.json'), JSON.stringify({ auto: s.oid, fix: { ...fix, second: { oid: s.oid } } }));
+    let outs = await s.ticks(2);
+    assert.deepEqual(s.ran(), [], outs.join('\n'));
+    assert.match(outs[1], /最新一筆沒跑完，紅了那段在管/);
+    // 後來才沒跑完的：補跑沒跑起來（「在跑」標不上）不算補跑過，弄好之後補跑一次就停。
+    s.put(join(s.share, 'state.json'), JSON.stringify({ auto: s.oid, fix }));
+    // 標不上之後看紅綠又連不上 GitHub（turn 丟出去）也一樣不算。
+    const world = JSON.parse(readFileSync(join(s.dir, 'world.json'), 'utf8'));
+    writeFileSync(join(s.dir, 'world.json'), JSON.stringify({ ...world, noMark: true, cutOnNoMark: true }));
+    await s.ticks(2);
+    assert.deepEqual(s.ran(), []);
+    assert.equal(s.saved().retried, undefined);
+    writeFileSync(join(s.dir, 'world.json'), JSON.stringify(world));
+    outs = await s.ticks(3);
+    assert.equal(s.ran().length, 1, outs.join('\n'));
+    assert.match(outs[2], /補跑一次還是沒跑完，不再自動跑/);
+  });
+
+  test('tick：補跑最新那筆沒跑完的，開跑前就記下補跑過：跑到一半整組被砍，狀態檔照樣記著補跑過', async () => {
+    const s = site('echo 起 >> "$FAKE/up"; sleep 60');
+    const older = 'e'.repeat(40);
+    const red = { context: { state: 'FAILURE', description: '紅：測試', targetUrl: null, createdAt: new Date(Date.now() - 3 * HOUR).toISOString() } };
+    const broken = { context: { state: 'ERROR', description: '沒跑完：rust', targetUrl: null, createdAt: new Date(Date.now() - 60_000).toISOString() } };
+    s.world(undefined, { commits: [{ oid: s.oid, messageHeadline: '第一張', status: broken }, { oid: older, messageHeadline: '紅的', status: red }] });
+    s.put(join(s.share, 'state.json'), JSON.stringify({ auto: s.oid, fix: { sha: older, step: 'job', job: 'C9', since: 0, first: { state: 'red', description: '紅：測試', url: null } } }));
+    await s.run(['tick'], {}, async (child) => {
+      for (let i = 0; i < 1200 && !existsSync(join(s.dir, 'up')); i += 1) await nap(25);
+      process.kill(-child.pid, 'SIGKILL');
+    });
+    assert.equal(s.saved().retried, s.oid);
+  });
+
+  test('tick：紅的、在跑的不重跑；沒跑完的再跑', async () => {
     const s = site();
     for (const state of ['FAILURE', 'PENDING', 'SUCCESS']) {
       s.world(state);

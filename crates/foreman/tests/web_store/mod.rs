@@ -757,6 +757,7 @@ impl World {
                 }),
                 advice: done.then(|| "不用動它。".to_string()),
                 why: None,
+                no_fault: false,
                 now,
             };
             assert!(self.h.stall(w).unwrap());

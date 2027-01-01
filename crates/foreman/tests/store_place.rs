@@ -416,6 +416,7 @@ fn state(status: Status) -> String {
         feedback: Vec::new(),
         last_run: 1,
         lost: BTreeMap::new(),
+        stalled: BTreeMap::new(),
         criteria: Default::default(),
         conflicts: BTreeMap::new(),
         looked: String::new(),

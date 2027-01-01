@@ -633,6 +633,7 @@ fn convert(job: &Job, new: &Table, map: &BTreeMap<usize, usize>, how: &How, edge
             .collect(),
         last_run: job.last_run,
         lost: keys(&job.lost),
+        stalled: keys(&job.stalled),
         // 完成條件原樣帶過去：裡面沒有格子序號，換版不改它（新版沒寫檢查格就用不到）。
         criteria: job.criteria.clone(),
         conflicts: keys(&job.conflicts),

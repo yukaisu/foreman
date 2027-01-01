@@ -2878,6 +2878,7 @@ fn show_puts_stall_looks_into_the_history() {
         found: (state == State::Done).then(|| "最後是 flock\n之後沒輸出\u{1b}[2J".to_string()),
         advice: (state == State::Done).then(|| "停掉重做".to_string()),
         why: None,
+        no_fault: false,
         now,
     };
     let make = |p: &Site, looks: bool| {
