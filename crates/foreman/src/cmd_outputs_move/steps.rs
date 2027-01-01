@@ -553,6 +553,8 @@ fn started(
         ));
         return NOT_DONE;
     }
+    // 記錄檔裡原本那筆（搬過去停在核對的）：第一步就被擋下時放回去。
+    let before = journal.find(job).cloned();
     let e = match tally(&dir).and_then(|(files, bytes)| {
         let e = Entry {
             job,
@@ -570,9 +572,15 @@ fn started(
     match finish(ctx, journal, e.clone(), Step::Placed, None) {
         Ok(n) => done(label, &e, n),
         Err(stop) => {
-            // 第一步改資料檔就被擋（正在跑、記的變了）：什麼都沒動，記錄也拿掉，不留一件「搬回停在一半」。
+            // 第一步改資料檔就被擋（正在跑、記的變了）：什麼都沒動，記錄檔也回到原本的樣子，不留一件「搬回停在一半」。
             if matches!(stop, Stop::Running | Stop::Changed(_)) {
-                let _ = journal.remove(job);
+                let undo = match before {
+                    Some(old) => journal.put(old),
+                    None => journal.remove(job),
+                };
+                if let Err(why) = undo {
+                    eprintln!("出錯：{label}：{why}");
+                }
             }
             stop.print(ctx, label, true)
         }

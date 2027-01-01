@@ -538,7 +538,7 @@ pub fn edited(out: &Path, known: &[OutputFile]) -> Vec<String> {
 }
 
 /// 兩個路徑在同一瞬間對調（`renameat2` 帶 `RENAME_EXCHANGE`）：兩邊都要已經在、在同一顆磁碟上。搬產出資料夾用
-/// （`cmd_outputs_move.rs`）：舊位置換成捷徑的那一刻，沒有兩邊都不在的時候。標準函式庫沒有這個動作，
+/// （`cmd_outputs_move/`）：舊位置換成捷徑的那一刻，沒有兩邊都不在的時候。標準函式庫沒有這個動作，
 /// 所以這裡用 libc 寫一段 `unsafe`（另一段在 `inbox/peer.rs`）。不重試：失敗由人再下一次指令。
 pub fn swap(a: &Path, b: &Path) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt as _;

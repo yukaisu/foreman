@@ -351,6 +351,20 @@ fn a_running_job_is_not_moved_back() {
     let o = s.run(&["outputs", "back", &m.job.to_string()]);
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
     back_ok(&s, &m);
+
+    // 搬過去停在核對（記錄檔還留著那筆）時在跑、下搬回：被擋下，原本那筆照樣留著。
+    let s = site("back-running-kept");
+    let m = s.made("停在核對");
+    assert_eq!(s.moved().code, Some(0));
+    s.note(&m, false);
+    let kept = std::fs::read_to_string(s.journal()).unwrap();
+    s.running(m.job);
+    let o = s.run(&["outputs", "back", &m.job.to_string()]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    let now: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(s.journal()).unwrap()).unwrap();
+    let was: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(now, was, "原本那筆要放回去");
 }
 
 /// 搬過去停在還沒對調（還沒動任何資料夾）：`back` 拿掉占位與記錄，舊資料夾沒動，之後照樣搬得了。
@@ -404,6 +418,56 @@ fn someone_elses_folder_at_the_new_spot_is_left_alone() {
         "別人"
     );
     assert_eq!(s.row(m.job), (m.old.to_str().unwrap().into(), None));
+}
+
+/// 編了號的工作：產出資料夾已經在 `lines/C12-舊短名`、之後改了標題，同一層那個同編號的就是它自己，不列；
+/// 同一層另有別的 `C12-…` 資料夾時列成不搬、寫是哪一個。拿掉「同編號就是自己」或「同編號的不搬」任一道都會紅。
+#[test]
+fn a_folder_with_the_same_code_is_itself_or_keeps_it_from_moving() {
+    let s = site("same-code");
+    let m = s.made("新標題");
+    let own = s.lines.join("C12-舊短名");
+    std::fs::rename(&m.old, &own).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&s.db).unwrap();
+        let sql = "INSERT INTO job_codes (job_id, letter, num) VALUES (?1, 'C', 12)";
+        conn.execute(sql, [m.job]).unwrap();
+        let sql = "UPDATE outputs SET dir = ?2 WHERE job_id = ?1";
+        conn.execute(sql, rusqlite::params![m.job, own.to_str().unwrap()])
+            .unwrap();
+    }
+    let o = s.run(&["outputs", "show"]);
+    assert!(o.out.contains("沒有要搬的"), "{}", o.out);
+    assert!(!o.out.contains("同編號"), "{}", o.out);
+
+    let other = s.lines.join("C12-a");
+    std::fs::create_dir_all(&other).unwrap();
+    let o = s.run(&["outputs", "show"]);
+    assert!(o.out.contains("不搬 1 件"), "{}", o.out);
+    let want = format!("同編號的 {}", other.display());
+    assert!(o.out.contains(&want), "{}", o.out);
+}
+
+/// 記錄檔裡停在記下、還沒對調的那件正在跑：列成不搬，`move` 不放占位、不對調。拿掉那道判斷會紅。
+#[test]
+fn a_half_move_not_yet_swapped_waits_while_running() {
+    let s = site("half-running");
+    let m = s.made("停在記下又在跑");
+    s.note(&m, false);
+    s.running(m.job);
+    let o = s.run(&["outputs", "show"]);
+    assert!(
+        o.out.contains("正在跑，跑完再看一次（上次停在"),
+        "{}",
+        o.out
+    );
+    let o = s.run(&["outputs", "move", "--code", "00000000"]);
+    assert_eq!(o.code, Some(0), "沒有要搬的：{}{}", o.out, o.err);
+    assert!(std::fs::symlink_metadata(&m.new).is_err(), "不能放占位");
+    assert!(std::fs::symlink_metadata(&m.old).unwrap().is_dir());
+    s.ended(m.job);
+    assert_eq!(s.moved().code, Some(0));
+    moved_ok(&s, &m);
 }
 
 /// 對調好之後這件剛好開始跑：資料檔不改、停在這一步，舊路徑照樣讀得到、放得進去；跑完再下一次，以現在的檔數為準接完。

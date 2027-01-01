@@ -292,7 +292,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "062_outputs_was",
-        "ca75c995c968bd073fd1c6c08b13109f0985b8e55090db7a8aeeaeb04acb5d69",
+        "b8be224b286d7e05c73ca92ed1849c0b9279eedc151d4996825dc60f0ae7018c",
     ),
 ];
 

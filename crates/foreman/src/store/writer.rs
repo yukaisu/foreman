@@ -806,7 +806,7 @@ impl Handle {
     }
 
     /// 這件工作記的產出資料夾還是 `m.from`、而且沒有還沒結束的執行，才改成 `m.to`、`was` 記 `m.was`；回改了沒。
-    /// 資料夾本身由下指令的一方先對調好（`cmd_outputs_move.rs`），這裡只記。
+    /// 資料夾本身由下指令的一方先對調好（`cmd_outputs_move/`），這裡只記。
     pub fn move_outputs(&self, m: super::OutputsMove) -> Result<super::OutputsMoved, StoreError> {
         self.ask(|reply| Request::OutputsMove(Box::new(m), reply))
     }
