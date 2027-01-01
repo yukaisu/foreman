@@ -527,7 +527,7 @@ describe('起真的那支', { concurrency: 4 }, () => {
     assert.match(outs[2], /補跑一次還是沒跑完，不再自動跑/);
   });
 
-  test('tick：補跑最新那筆沒跑完的，開跑前就記下補跑過：跑到一半整組被砍，下次不再跑', async () => {
+  test('tick：補跑最新那筆沒跑完的，開跑前就記下補跑過：跑到一半整組被砍，狀態檔照樣記著補跑過', async () => {
     const s = site('echo 起 >> "$FAKE/up"; sleep 60');
     const older = 'e'.repeat(40);
     const red = { context: { state: 'FAILURE', description: '紅：測試', targetUrl: null, createdAt: new Date(Date.now() - 3 * HOUR).toISOString() } };
