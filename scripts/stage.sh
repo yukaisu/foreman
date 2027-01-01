@@ -617,6 +617,54 @@ cmd_status() {
 	return "$bad"
 }
 
+# 這台一次只跑一份真瀏覽器檢查（scripts/web-check.mjs 的 takeTurn，鎖檔與 .who 的欄位兩邊一樣；
+# 鎖檔路徑 tests/stage_script_readme.rs 對兩邊）。換版的兩份先由這裡一起拿一次：兩份同時跑、別人等。
+# 拿到就 export FOREMAN_BROWSER_HELD_BY：兩份 node 繼承了握著鎖的代號，web-check 核對這支真的握著就不再排。
+# 開不了鎖檔、沒有 flock、排滿 30 分鐘還沒輪到：印一行、不拿鎖照樣往下，交給兩份各自排（前面卡住時它們會改排備用位置），不讓換版停下。
+BROWSER_LOCK=${FOREMAN_BROWSER_LOCK:-/tmp/foreman-browser.lock}
+BROWSER_WAIT_S=1800
+BROWSER_FD=""
+browser_turn() {
+	local waited=0 rc=0 tmp
+	if ! exec {BROWSER_FD}>>"$BROWSER_LOCK"; then
+		BROWSER_FD=""
+		say "開不了真瀏覽器檢查的鎖檔 $BROWSER_LOCK：這次不替兩份排隊"
+		return 0
+	fi
+	flock -n "$BROWSER_FD" 2>/dev/null || rc=$?
+	while ((rc == 1 && waited < BROWSER_WAIT_S)); do
+		((waited > 0)) || say "前面有一份真瀏覽器檢查在跑，等它跑完再開始（每分鐘說一次）"
+		rc=0
+		flock -w 60 "$BROWSER_FD" || rc=$?
+		waited=$((waited + 60))
+		((rc != 1)) || say "還在等前面那份真瀏覽器檢查（已等 $((waited / 60)) 分鐘）"
+	done
+	if ((rc != 0)); then
+		if ((rc == 1)); then
+			say "排了 $((waited / 60)) 分鐘還沒輪到：不替兩份拿鎖，交給它們各自排"
+		else
+			say "真瀏覽器檢查排隊出錯（flock 結束碼 $rc，找不到 flock 是 127）：這次不替兩份排隊"
+		fi
+		browser_let_go
+		return 0
+	fi
+	((waited == 0)) || say "輪到換版的真瀏覽器檢查（排了 $((waited / 60)) 分鐘）"
+	# 先寫暫存檔再換上去；寫不成不算錯，排隊的人只是少看到幾個字。
+	if tmp=$(mktemp "$BROWSER_LOCK.who.XXXXXX" 2>/dev/null); then
+		printf 'pid=%s\ndir=%s\nwhat=stage.sh promote\nsince=%s\n' "$BASHPID" "$REPO" "$(date +%s)" >"$tmp" &&
+			mv -f "$tmp" "$BROWSER_LOCK.who" || rm -f "$tmp"
+	fi
+	# 要在握著代號的這支 shell 裡（不是子 shell），兩份 web-check 核對的就是它。
+	export FOREMAN_BROWSER_HELD_BY=$BASHPID
+}
+# 兩份都跑完之後放開：之後起的程式（驗 Claude Code、裝、重起）不帶著鎖。沒拿過時什麼都不做。
+browser_let_go() {
+	[[ -n $BROWSER_FD ]] || return 0
+	exec {BROWSER_FD}>&-
+	BROWSER_FD=""
+	unset FOREMAN_BROWSER_HELD_BY
+}
+
 # 等一份真瀏覽器檢查跑完。$1 行程編號、$2 紀錄檔名、$3 是哪一份；過了回 0，沒過印原因、回 1。
 web_passed() {
 	local out=$REPO/target/web-shots-promote/$2 rc=0
@@ -693,6 +741,8 @@ cmd_promote() {
 	rm -rf target/web-shots-promote
 	mkdir -p target/web-shots-promote
 	local fixtures real bad=()
+	# 這台一次只跑一份真瀏覽器檢查（見 browser_turn）：換版的兩份先一起拿一次，同時跑、別人等。
+	browser_turn
 	say "用真瀏覽器檢查新首頁（兩份同時跑，約 2 分鐘）"
 	node scripts/web-check.mjs --out target/web-shots-promote/fixtures >target/web-shots-promote/fixtures.txt 2>target/web-shots-promote/fixtures.err &
 	fixtures=$!
@@ -700,6 +750,7 @@ cmd_promote() {
 	real=$!
 	web_passed "$fixtures" fixtures 假資料那份 || bad+=("假資料那份")
 	web_passed "$real" real 真程式那份 || bad+=("真程式那份")
+	browser_let_go
 	((${#bad[@]} == 0)) || stop "不換：真瀏覽器檢查沒過（${bad[*]}），全部紀錄在 target/web-shots-promote/"
 	# 新版的檢查改過時在這裡先驗：等重起才驗的話，沒過正式服務就停著（12-22 停過 23 分鐘）。
 	# 舊版照常在跑，兩版的結果各記各的。放試跑之前：試跑過了要緊接著裝。

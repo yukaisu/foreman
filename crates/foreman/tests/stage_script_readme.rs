@@ -379,3 +379,37 @@ fn readme_steps_match_promote() {
         );
     }
 }
+
+/// 換版的兩份真瀏覽器檢查由 promote 先一起拿一次瀏覽器的鎖：兩份都拿到 `FOREMAN_BROWSER_HELD_BY`、也真的握著那把鎖
+/// （`web-check.mjs` 核對那支真的握著就不再排）；下一步驗 Claude Code 時鎖已經放開、變數也拿掉了。
+#[test]
+fn promote_takes_the_browser_turn_once_for_both_checks() {
+    let s = Site::new("promote-browser-turn");
+    s.passed(&s.head());
+    s.promote();
+    let state = s.dir.join("state");
+    for which in ["fixtures", "real"] {
+        let got = std::fs::read_to_string(state.join(format!("browser-{which}"))).unwrap();
+        assert!(got.contains("lock=yes"), "{which} 那份沒握著鎖：{got}");
+        assert!(!got.contains("held_by=無"), "{which} 那份沒拿到 FOREMAN_BROWSER_HELD_BY：{got}");
+    }
+    let after = std::fs::read_to_string(state.join("browser-after")).unwrap();
+    assert_eq!(after.trim(), "放開了 held_by=無", "驗 Claude Code 時還握著瀏覽器的鎖");
+}
+
+/// 瀏覽器那把鎖的預設路徑在 `web-check.mjs` 與 `stage.sh` 各寫一份，兩邊要一樣，不然換版拿的鎖擋不住別人。
+#[test]
+fn browser_lock_is_the_same_file_in_web_check_and_stage() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+    let check = std::fs::read_to_string(root.join("web-check.mjs")).unwrap();
+    let script = std::fs::read_to_string(root.join("stage.sh")).unwrap();
+    let lock = "/tmp/foreman-browser.lock";
+    assert!(
+        check.contains(&format!("const BROWSER_LOCK = '{lock}';")),
+        "web-check.mjs 的預設鎖檔不是 {lock}"
+    );
+    assert!(
+        script.contains(&format!("BROWSER_LOCK=${{FOREMAN_BROWSER_LOCK:-{lock}}}")),
+        "stage.sh 的預設鎖檔不是 {lock}"
+    );
+}

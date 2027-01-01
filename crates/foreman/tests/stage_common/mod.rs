@@ -51,6 +51,7 @@ esac
 /// 急修：`PICKED` 是問「都是從主分支挑過來的嗎」的結束碼（沒給是 1，不是）、`KEEPS` 是問「正式版急修過的都有嗎」的（沒給是 0，都有）；1 都印一筆。
 /// 兩份真瀏覽器檢查的替身（帶 `--foreman` 的是真程式那份）。`NODE_BAD`：`fixtures`／`real` 那一份先印一條問題、
 /// 再印 30 張截圖上的同一個字級問題（跟真程式那份一樣每行前面帶截圖名）、結束碼 1；`crash` 兩份都只往 stderr 印錯誤；`cannot` 兩份都回結束碼 2（沒有 playwright）。
+/// 兩份都把拿到的 `FOREMAN_BROWSER_HELD_BY` 與自己有沒有握著瀏覽器那把鎖寫進 `$STATE/browser-<fixtures|real>`。
 pub const NODE: &str = r##"#!/bin/sh
 echo "node $*" >> "$LOG"
 [ -n "$NODE_OPTIONS" ] && echo "node 帶著 NODE_OPTIONS=$NODE_OPTIONS" >> "$LOG"
@@ -81,6 +82,12 @@ case "$1 $2" in
 esac
 which=fixtures
 case " $* " in *" --foreman "*) which=real ;; esac
+# 換版先替兩份拿一次瀏覽器的鎖：記下拿到的變數與這支有沒有握著那把鎖（fdinfo 有 lock: 那行）。
+lock=no
+for fd in /proc/$$/fd/*; do
+  [ "$(readlink -f "$fd")" = "$(readlink -f "$FOREMAN_BROWSER_LOCK")" ] && grep -qs '^lock:' "/proc/$$/fdinfo/${fd##*/}" && lock=yes
+done
+echo "held_by=${FOREMAN_BROWSER_HELD_BY:-無} lock=$lock" > "$STATE/browser-$which"
 case "$NODE_BAD" in
 "$which")
   echo "  按了沒反應：〔核准〕"
@@ -108,7 +115,8 @@ echo "$which 的總數：0 處"
 "##;
 
 /// `NOT_STAGE` 有值時 `stage check` 回 1（資料檔不是測試環境的）；`NO_BACKUP` 有值時 `backup` 回 75。
-/// `CLAUDE_BAD` 有值時 `claude-check` 用那個結束碼結束；它拿到的 PATH 記在 `$STATE/claude-path`。
+/// `CLAUDE_BAD` 有值時 `claude-check` 用那個結束碼結束；它拿到的 PATH 記在 `$STATE/claude-path`，
+/// 瀏覽器那把鎖拿不拿得到（換版的下一步，該已經放開）記在 `$STATE/browser-after`。
 /// `SELF_BAD` 有值時 `selfcheck` 回 1（這一版讀不了那個資料檔）。
 /// 備份帶到的 installed-commit 抄一份到 `$STATE/kept-commit`：看得出備份當下寫的是哪一筆。
 /// `backup` 真的建 `<--to>/<序號>-manual/`，`--keep` 的檔放進 `program/`，照真的那句印（那句對不對在 `tests/cli_backup.rs`）。
@@ -117,6 +125,7 @@ echo "foreman $*" >> "$LOG"
 [ "$1 $2" = "stage check" ] && [ -n "$NOT_STAGE" ] && exit 1
 [ "$1" = selfcheck ] && [ -n "$SELF_BAD" ] && { echo "沒過：資料檔比這一版新"; exit 1; }
 [ "$1" = claude-check ] && echo "$PATH" > "$STATE/claude-path"
+[ "$1" = claude-check ] && { flock -n "$FOREMAN_BROWSER_LOCK" true && echo "放開了 held_by=${FOREMAN_BROWSER_HELD_BY:-無}" || echo 還握著; } > "$STATE/browser-after"
 [ "$1" = claude-check ] && [ -n "$CLAUDE_BAD" ] && { echo "沒過第 7 項"; exit "$CLAUDE_BAD"; }
 [ "$1" = backup ] && [ -n "$NO_BACKUP" ] && { echo "備份沒做成：沒空間了" >&2; exit 75; }
 for a in "$@"; do case "$a" in */installed-commit) cp "$a" "$STATE/kept-commit" ;; esac; done
@@ -452,6 +461,9 @@ impl Site {
             .env("FOREMAN_STAGE_GITLEAKS", self.gitleaks())
             .env("FOREMAN_STAGE_CSWAP", self.cswap())
             .env("FOREMAN_STAGE_BACKUPS", self.backups())
+            // 換版替兩份真瀏覽器檢查拿的鎖：放這次的暫存資料夾，不碰這台真的那把。
+            .env("FOREMAN_BROWSER_LOCK", self.dir.join("browser.lock"))
+            .env_remove("FOREMAN_BROWSER_HELD_BY")
             .env_remove("NO_BACKUP")
             .env_remove("CLAUDE_BAD")
             .env_remove("REBUILT")

@@ -4032,7 +4032,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    應該看到最後一行 `Finished`。
 
-2. 用真的瀏覽器檢查新首頁（字級、對比、按鈕有沒有反應），查的是剛編好的這一份。兩種都要結束碼 0，沒過就停在這一步，舊的照跑（promote 兩種同時跑，約 2 分鐘；要 playwright 與它的 chromium，見〈用假資料看畫面〉）：
+2. 用真的瀏覽器檢查新首頁（字級、對比、按鈕有沒有反應），查的是剛編好的這一份。兩種都要結束碼 0，沒過就停在這一步，舊的照跑（promote 先替兩種拿一次瀏覽器的鎖、兩種同時跑，約 2 分鐘；前面有別人的真瀏覽器檢查在跑就先等它跑完，每分鐘印一行；要 playwright 與它的 chromium，見〈用假資料看畫面〉）：
 
    ```
    node scripts/web-check.mjs --out target/web-shots-promote/fixtures
