@@ -702,17 +702,17 @@ impl World {
 
     /// 另一個 AI 查完這件現在停著的那一次：先記在查、再記查完（判斷「要你決定」），同巡查寫的順序。
     fn checked(&self, job: JobId, found: &str, advice: &str) {
-        use foreman::store::checkup::{CheckupWrite, State};
+        use foreman::store::checkup::{CheckupWrite, To};
         let run = self.run(job);
-        for (state, verdict) in [
-            (State::Running, None),
-            (State::Done, Some(foreman::worker::checkup::Verdict::You)),
+        for (to, verdict) in [
+            (To::Sent, None),
+            (To::Done, Some(foreman::worker::checkup::Verdict::You)),
         ] {
-            let done = state == State::Done;
+            let done = to == To::Done;
             let w = CheckupWrite {
                 job,
                 run,
-                state,
+                to,
                 verdict,
                 found: done.then(|| found.to_string()),
                 advice: done.then(|| advice.to_string()),

@@ -1776,6 +1776,9 @@ fn every_checkup_state_reads_as_its_lines() {
         why: None,
         at: stop,
         started_at: (state == State::Running).then_some(stop + 10 * min),
+        next_at: None,
+        tries: 0,
+        fault: None,
     };
     let lines = |c: Checkup, running: usize, now: i64| -> Vec<String> {
         let shown = shown(&c, running).expect("略過的才不給人看");
@@ -1790,6 +1793,17 @@ fn every_checkup_state_reads_as_its_lines() {
     assert_eq!(due_at(&row(State::Running)), Some(stop + 30 * min));
     assert_eq!(
         lines(row(State::Todo), MOST - 1, now),
+        one("另一個 AI：等著查原因，最晚 49 分後有結果")
+    );
+    // 等著再派（上一次連不上、帶著原因與再派時間）：原因不印，照樣是等著查。
+    let retrying = Checkup {
+        why: Some("連不上 AI 伺服器（連線斷了）".to_string()),
+        next_at: Some(stop + 5 * min),
+        tries: 1,
+        ..row(State::Todo)
+    };
+    assert_eq!(
+        lines(retrying, MOST - 1, now),
         one("另一個 AI：等著查原因，最晚 49 分後有結果")
     );
     assert_eq!(

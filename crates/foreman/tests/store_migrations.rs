@@ -295,8 +295,12 @@ const PINNED: &[(&str, &str)] = &[
         "f6d54ca0f4c4d75ac11afdbef064f9753bc1772d725e7947cdc80cb974189013",
     ),
     (
-        "063_outputs_was",
-        "12caf7f5f6ca0eb5ea937ad36f9ccbc4500d3aa9fdd10edc925e4487838cf2f1",
+        "063_checkup_retry",
+        "886ec091dded9703ca6fe5fb1f75eacdfb4a1a7486f80ed1e13f94ee4c1c2021",
+    ),
+    (
+        "064_outputs_was",
+        "91e2c2cf131e919532e7a3e620412454f6720c789186e7ac5814d145f7734ccb",
     ),
 ];
 
@@ -428,6 +432,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (61, BUILT_V18),
     (62, BUILT_V18),
     (63, BUILT_V18),
+    (64, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1399,6 +1404,11 @@ INSERT INTO code_loans VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '�
 INSERT INTO subprojects VALUES ('p', '後台', 0), ('p', '本體', 2);
 INSERT INTO subproject_rules VALUES ('p', 'scope', 'admin-*', '後台'), ('p', 'project', 'q', '本體');
 UPDATE jobs SET version = version + 1, sub = '後台' WHERE id = 1;
+UPDATE checkups SET why = '連不上 AI 伺服器（連線斷了）', tries = 1, next_at = 5 WHERE job_id = 14;
+INSERT INTO checkups (job_id, run, ran, state, why, at, started_at, tries, fault)
+  VALUES (5, 10, 1, 'gave_up', '查超過 20 分鐘', 3, 3, 1, 'own'),
+  (5, 11, 1, 'gave_up', '停下 30 分鐘還沒派出去', 3, NULL, 0, 'outside'),
+  (5, 12, 1, 'gave_up', '舊版記的', 3, 3, 0, NULL);
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
@@ -1663,7 +1673,7 @@ fn build_sample(db: &Path) -> String {
         h.project_outputs("p", Some("/work/p-outputs")).unwrap();
         h.project_outputs("不分專案", Some("/work/x")).unwrap();
         h.project_outputs("不分專案", None).unwrap();
-        // 產出資料夾搬家（第 63 版起）：記新位置，舊位置記進 was。要搬的工作不能有還沒結束的執行，
+        // 產出資料夾搬家（第 64 版起）：記新位置，舊位置記進 was。要搬的工作不能有還沒結束的執行，
         // 所以用沒開始過的工作 1（工作 2 有在跑的執行，會回 Running）。
         let write = Ledger::OutputDir {
             dir: "/work/out/1".to_string(),
@@ -2156,4 +2166,30 @@ fn checkup_checks_match_the_code() {
         .map(|(v, _)| verdict_code(*v).to_string())
         .collect();
     assert_eq!(listed("verdict"), verdicts);
+}
+
+/// 第 63 版加的「沒查出來是誰的原因」CHECK 也是抄的：正本是 `Fault::ALL`（經 `Fault::code`）。
+/// 程式多一種、資料檔沒跟著加，寫進去會被拒；兩邊要一字不差。
+#[test]
+fn checkup_fault_check_matches_the_code() {
+    use foreman::store::checkup::Fault;
+    let dir = temp_dir("mig-checkup-fault");
+    drop(Writer::open(&dir.join("foreman.db"), clock()).unwrap());
+    let conn = Connection::open(dir.join("foreman.db")).unwrap();
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'checkups'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let start = "fault IN (";
+    let at = sql.find(start).unwrap_or_else(|| panic!("{sql}")) + start.len();
+    let end = at + sql[at..].find(')').unwrap();
+    let listed: Vec<String> = sql[at..end]
+        .split(',')
+        .map(|w| w.trim().trim_matches('\'').to_string())
+        .collect();
+    let codes: Vec<String> = Fault::ALL.iter().map(|f| f.code().to_string()).collect();
+    assert_eq!(listed, codes);
 }
