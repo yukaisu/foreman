@@ -443,6 +443,10 @@ struct Stats {
     handed: u64,
     /// 走進開著的子工作格幾次。
     opens: u64,
+    /// 收下改選幾次。
+    redos: u64,
+    /// 走過合併之後送「改選回到合併之前」幾次（一定被拒）。
+    past_merge: u64,
 }
 
 /// 一串事件：先亂送，再只送該來的事直到停下。每次收下都驗不變量；失敗時印種子與整串事件。
@@ -468,6 +472,16 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
             panic!("種子 {seed}、表 {}：{msg}\n整串事件：{sent:#?}", t.name);
         };
         let stale = matches!((ev.run(), job.status.run()), (Some(got), cur) if Some(got) != cur);
+        // 合併那格走過了：改選不准回到它（含）之前，不論工作停在哪（`decide` 的 `redo`）。
+        let one_way = foreman_core::switch::passed_one_way(job, t)
+            .and_then(|name| t.steps.iter().position(|s| s.id == name));
+        let back_past = match (&ev, one_way) {
+            (Event::Redo { to, .. }, Some(m)) => *to <= m,
+            _ => false,
+        };
+        if back_past {
+            stats.past_merge += 1;
+        }
         let d = match decide(t, job, &ev) {
             Err(r) => {
                 stats.refused += 1;
@@ -481,6 +495,7 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
                 return;
             }
             Ok(_) if stale => bail(format!("編號對不上的 {ev:?} 被收下了")),
+            Ok(_) if back_past => bail(format!("合併走過了還收下 {ev:?}")),
             Ok(d) => d,
         };
         stats.accepted += 1;
@@ -501,7 +516,13 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         let lost = matches!(ev, Event::Lost { .. } | Event::QuotaHit { .. });
         let answered = matches!(ev, Event::Answered { .. });
         let stalled = matches!(ev, Event::Stalled { .. });
-        let rerun = (lost || answered || stalled) && kind(old) == "在跑" && kind(new) == "在跑";
+        // 改選：回到的那一格接著派，在跑的叫停（下面 `want_stop`）。
+        let redo = matches!(ev, Event::Redo { .. });
+        if redo {
+            stats.redos += 1;
+        }
+        let rerun =
+            (lost || answered || stalled || redo) && kind(old) == "在跑" && kind(new) == "在跑";
         // 交還：被停掉的工作也可能直接回到取回那格（該走下一格），其他照表。
         let handed = matches!(ev, Event::HandBack { .. });
         let handed_on = handed && kind(old) == "被停掉" && kind(new) == "該走下一格";
@@ -621,7 +642,7 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
             );
         // 具名的例外：看到卡住換新編號接著跑時也叫停舊的（工人還活著），其他在跑 → 在跑照舊不准叫停。
         let stalled_rerun = stalled && rerun;
-        let want_stop = if (halted && !lost) || stalled_rerun {
+        let want_stop = if (halted && !lost) || stalled_rerun || (redo && kind(old) == "在跑") {
             at(old, "stop")
         } else {
             vec![]
@@ -740,6 +761,18 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
             }
             continue;
         }
+        // 偶爾改選一題，回到隨便一格（多半被拒：在後面的格子、走過合併、狀態不收）。
+        if rng.chance(10) {
+            let to = rng.below(t.steps.len() as u64 + 1) as usize;
+            let note = "改選".to_string();
+            send(
+                Event::Redo { to, note },
+                &mut job,
+                &mut sent,
+                &mut cancel_ok,
+            );
+            continue;
+        }
         let pick = rng.below(100);
         let ev = match pick {
             0..=59 => due(t, &job, &mut rng, true),
@@ -818,6 +851,8 @@ fn ten_thousand_shuffled_series_keep_the_rules_and_stop() {
     assert!(stats.opens > 0, "一次都沒走進開著的子工作格");
     assert!(stats.asked > 0, "一次都沒收下過問了題");
     assert!(stats.handed > 0, "一次都沒收下過交還");
+    assert!(stats.redos > 0, "一次都沒收下過改選");
+    assert!(stats.past_merge > 0, "一次都沒在合併走過後送過改選");
     assert!(
         stats.ends.iter().all(|n| *n > 0),
         "三種結局有一種沒出現：{:?}",

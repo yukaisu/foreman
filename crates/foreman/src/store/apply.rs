@@ -369,6 +369,8 @@ pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Appli
             // 交還同理，只由交還那筆交易自己送（`loan.rs`）：不然沒拿走也能叫 AI 從取回那格走。
             // 拿掉這句 tests/code_loan.rs `hand_back_from_the_general_entry_is_refused` 會紅。
             Event::HandBack { .. } => Err(StoreError::Refused(Refusal::NotNow)),
+            // 改選同理，只由改選那筆交易自己送（`repick`）：不然不經過「能不能改」就能把工作退回去。
+            Event::Redo { .. } => Err(StoreError::Refused(Refusal::NotNow)),
             // 問了題要帶題目、件數對得上：沒題目的話那一格停著等、卻沒有題可答，永遠卡住。
             Event::Asked { count, .. } if !asks_match(act, count) => {
                 Err(StoreError::Refused(Refusal::NotNow))
@@ -1389,7 +1391,8 @@ fn closing_own(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close
         Event::Stalled { found, .. } => close("broken", Some(found), None),
         // 問了題：那次執行結束，工作還在那一格等你（`015_stage_four.sql` 的 `asked`）。
         Event::Asked { .. } => close("asked", None, None),
-        Event::Halt => close("halted", None, None),
+        // 改選叫停在跑的那次（只有在跑時有要收的）：同移出本週。
+        Event::Halt | Event::Redo { .. } => close("halted", None, None),
         // 題答完：問題那次早在交題目時就收尾成 asked 了，這裡沒有要收的。
         Event::Answered { .. }
         | Event::Wake { .. }
@@ -2232,21 +2235,30 @@ fn write_asked(
         let due_at = now.saturating_add(i64::from(hours) * 3_600_000);
         let options = serde_json::to_string(&q.options).map_err(json_error)?;
         let held = picks::held_why(table.as_ref().map(|(t, s)| (t, *s)), q);
+        // 使用者改選過、AI 又一字不差問回同一題：一直等他，不到期照建議蓋掉他改的（`held_why` 存空的，
+        // 不加第八種原因；卡片只看 `undoable`）。拿掉 `tests/store_repick.rs`「改選過的同一題再問」會紅。
+        let repicked: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM questions WHERE job_id = ?1 AND question = ?2 AND was IS NOT NULL)",
+            params![job, q.text],
+            |r| r.get(0),
+        )?;
         tx.execute(
             "INSERT INTO questions (job_id, run, question, default_answer, undoable, due_at, asked_at, options, context, \
-             needs_you, held_why) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             needs_you, held_why, why, redo) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 job,
                 run,
                 q.text,
                 q.default,
-                q.undoable && held.is_none(),
+                q.undoable && held.is_none() && !repicked,
                 due_at,
                 now,
                 options,
                 q.context,
                 q.needs_you,
-                held.map(picks::Held::as_str)
+                held.map(picks::Held::as_str),
+                q.why,
+                q.redo
             ],
         )?;
     }
@@ -2368,6 +2380,7 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
         key: a.key.clone(),
         picked,
         how: a.how.as_str().to_string(),
+        was: None,
     };
     // 不比版本號（帶現在的）：連答兩題時第一題送出就讓版本號加一；題目有沒有變上面已經比過原文。
     let actor = match by {
@@ -2382,25 +2395,7 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
             c
         })
     } else {
-        Ok(Change {
-            state: None,
-            place: row.place,
-            place_since: row.place_since,
-            started: row.started,
-            dropped_reason: None,
-            merged_into: None,
-            title: None,
-            stream: None,
-            brief: None,
-            notes: vec![note],
-            effects: Vec::new(),
-            close: Vec::new(),
-            fingerprint: None,
-            work_type: None,
-            waiting_since: None,
-            grasp: None,
-            seat: Seat::Keep,
-        })
+        Ok(keep_change(&row, note))
     };
     let applied = checked(tx, now, a.job, actor, &row, computed)?;
     if left > 0 {
@@ -2414,6 +2409,233 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
         return Ok(applied);
     }
     go_where(tx, now, (a.job, q.run, a.question), applied)
+}
+
+/// 改選要讀的那一題：照預設答過（`answered_as = 'default'`）或改選過（`was` 有值）的才讀得到。
+struct Repickable {
+    run: u64,
+    text: String,
+    options: Vec<SaidOption>,
+    answer: String,
+    redo: Option<String>,
+    /// AI 原本建議的 key：改選過的是 `was`，還沒改過的就是現在的答案。
+    ai: String,
+}
+
+fn repickable(tx: &Transaction, job: JobId, id: i64) -> Result<Option<Repickable>, StoreError> {
+    let row = tx
+        .query_row(
+            "SELECT run, question, coalesce(options, '[]'), answer, redo, coalesce(was, answer) FROM questions \
+             WHERE id = ?1 AND job_id = ?2 AND answer IS NOT NULL \
+             AND (answered_as = 'default' OR was IS NOT NULL)",
+            params![id, job],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((run, text, options, answer, redo, ai)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(Repickable {
+        run: u64::try_from(run).unwrap_or(0),
+        text,
+        options: options_of(&options)?,
+        answer,
+        redo,
+        ai,
+    }))
+}
+
+/// 改選那題時 `picks::where_to` 要的：工作現在的樣子、問那題那次執行在哪一格。只讀。
+pub(super) fn repick_at(
+    conn: &Connection,
+    row: &Loaded,
+    q_run: u64,
+    job: &Job,
+    table: &Table,
+) -> Result<(picks::Can, bool), StoreError> {
+    let merged: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM prs WHERE job_id = ?1 AND state = 'merged')",
+        [row.id],
+        |r| r.get(0),
+    )?;
+    let q_step: Option<i64> = conn
+        .query_row(
+            "SELECT step FROM runs WHERE job_id = ?1 AND run = ?2",
+            params![row.id, sql_int(q_run)?],
+            |r| r.get(0),
+        )
+        .optional()?;
+    // 沒有那一列（升級補列前的舊工作）當成步驟換過：認不出在哪一格就不給改。
+    let q_step = q_step
+        .and_then(|s| usize::try_from(s).ok())
+        .unwrap_or(GONE_STEP);
+    let left_now: i64 = match job.status {
+        Status::Running { run, .. } => conn.query_row(
+            "SELECT count(*) FROM questions WHERE job_id = ?1 AND run = ?2 AND answer IS NULL",
+            params![row.id, sql_int(run)?],
+            |r| r.get(0),
+        )?,
+        _ => 0,
+    };
+    let now = picks::Now {
+        table,
+        job,
+        place: row.place,
+        started: row.started,
+        merged,
+        left_now,
+    };
+    Ok((picks::where_to(&now, q_step, q_run), merged))
+}
+
+/// 改選一題（網頁〔確定改選〕）：先驗後寫在同一筆交易，任何一步不過整筆不寫。
+/// 驗：題是這件的、照預設答過或改選過、畫面看到的答案跟資料檔一樣（不一樣回畫面過期）、`key` 在選項裡且不同、
+/// `picks::where_to` 說能改（不能改回 `NotNow`，原因只給畫面）。
+/// 寫：答案換成 `key`（`answered_as` 改成 `chosen`、`was` 只在第一次改時寫原本的）、歷史一筆 `QuestionAnswered`（`how` 是 `chosen`，
+/// 帶 `was`），讀「使用者說過什麼」的幾處照現在的條件就收得到。要回到那一格的同一筆送 `Event::Redo`（在跑的叫停）；
+/// 停在合併那關或合併那格沒做完的，照 `apply_in` 的順序收回〔做到好〕／〔合併〕同意（`grant::sent_back`）。
+/// 選到帶去向的：回到那一格或還沒輪到的，同一筆照去向做（做不成整筆退掉，答案也不改）；同一次執行的等那次最後一題答完（`go_where`）。
+fn repick(
+    tx: &Transaction,
+    now: Millis,
+    (job, id): (JobId, i64),
+    key: &str,
+    now_key: &str,
+) -> Result<Applied, StoreError> {
+    let not_now = || StoreError::Refused(Refusal::NotNow);
+    let q = repickable(tx, job, id)?.ok_or_else(not_now)?;
+    let row = load(tx, job)?;
+    if q.answer != now_key {
+        return Err(StoreError::Stale {
+            job,
+            current: row.version,
+            seen: row.version,
+        });
+    }
+    let picked = (q.options.iter())
+        .find(|o| o.key == key)
+        .ok_or_else(not_now)?;
+    if key == q.answer {
+        return Err(not_now());
+    }
+    let text_of = |k: &str| {
+        (q.options.iter())
+            .find(|o| o.key == k)
+            .map_or_else(|| k.to_string(), |o| o.text.clone())
+    };
+    let was_text = text_of(&q.answer);
+    let (table, state) = thaw(tx, &row)?;
+    let (can, _) = repick_at(tx, &row, q.run, &state, &table)?;
+    let changed = tx.execute(
+        "UPDATE questions SET answer = ?2, answered_as = 'chosen', answered_by = 'web', answered_at = ?3, \
+         was = coalesce(was, answer) WHERE id = ?1 AND answer = ?4",
+        params![id, key, now, now_key],
+    )?;
+    if changed != 1 {
+        return Err(not_now());
+    }
+    let note = Note::QuestionAnswered {
+        question: id,
+        text: q.text.clone(),
+        key: key.to_string(),
+        picked: picked.text.clone(),
+        how: "chosen".to_string(),
+        was: Some(was_text.clone()),
+    };
+    let actor = Actor::Web { seen: row.version };
+    let (computed, sent_back) = match &can {
+        picks::Can::Not(_) => return Err(not_now()),
+        picks::Can::Redo(to) => {
+            let redo = q
+                .redo
+                .as_deref()
+                .map(|r| format!("，照這個重做{r}"))
+                .unwrap_or_default();
+            // 歷史的 `was` 寫這次改之前的答案；給 AI 的這句比的是 AI 原本的建議（改第二次以上時兩者不同）。
+            let said = if key == q.ai {
+                format!(
+                    "使用者把「{}」這題改回你原本建議的「{}」（中間改選過「{was_text}」）{redo}。",
+                    q.text, picked.text
+                )
+            } else {
+                format!(
+                    "使用者把「{}」這題改成「{}」（原本照你的建議是「{}」）{redo}。",
+                    q.text,
+                    picked.text,
+                    text_of(&q.ai)
+                )
+            };
+            let event = Event::Redo {
+                to: *to,
+                note: said,
+            };
+            let sent_back = grant::sent_back(tx, &row, &event)?;
+            let computed = walk(tx, &row, &event).map(|w| {
+                let mut c = change_of(&row, w);
+                c.notes.insert(0, note);
+                c.notes
+                    .extend(sent_back.map(|what| grant::granted(what, false)));
+                c
+            });
+            (computed, sent_back)
+        }
+        picks::Can::Keep(_) => (Ok(keep_change(&row, note)), None),
+    };
+    let applied = checked(tx, now, job, actor, &row, computed)?;
+    if let Some(what) = sent_back {
+        grant::take_back(tx, now, job, actor, what)?;
+    }
+    let Some(goes) = picked.goes.clone() else {
+        return Ok(applied);
+    };
+    match can {
+        // 同一次執行：那次最後一題答完 `go_where` 會看到它；做不成的現在就不收（同 `answer`）。
+        picks::Can::Keep(picks::Keep::SameRun) => {
+            if let Some(on) = wait_on(job, goes)? {
+                waits::possible(tx, job, &on)?;
+            }
+            Ok(applied)
+        }
+        _ => go(
+            tx,
+            now,
+            (job, id, false),
+            (goes, &picked.text, "web"),
+            applied,
+        ),
+    }
+}
+
+/// 只記歷史、不動狀態的那種寫入（答一題還有別題沒答、改選只換答案）。
+fn keep_change(row: &Loaded, note: Note) -> Change {
+    Change {
+        state: None,
+        place: row.place,
+        place_since: row.place_since,
+        started: row.started,
+        dropped_reason: None,
+        merged_into: None,
+        title: None,
+        stream: None,
+        brief: None,
+        notes: vec![note],
+        effects: Vec::new(),
+        close: Vec::new(),
+        fingerprint: None,
+        work_type: None,
+        waiting_since: None,
+        grasp: None,
+        seat: Seat::Keep,
+    }
 }
 
 /// 去向是等待的，換成在等什麼；暫停、不做是 `None`。
@@ -2468,9 +2690,28 @@ fn go_where(
     let Some((question, goes, picked, by)) = first else {
         return Ok(applied);
     };
+    go(
+        tx,
+        now,
+        (job, question, question != last),
+        (goes, &picked, &by),
+        applied,
+    )
+}
+
+/// 照一個去向做（暫停、不做、等待）。`lenient` 是早先答的那題：收下之後才變成等不了的交回 AI，不拒收。
+/// 最後一題答完（`go_where`）與改選（`repick`）共用。
+fn go(
+    tx: &Transaction,
+    now: Millis,
+    (job, question, lenient): (JobId, i64, bool),
+    (goes, picked, by): (Goes, &str, &str),
+    applied: Applied,
+) -> Result<Applied, StoreError> {
+    let picked = picked.to_string();
     let row = load(tx, job)?;
     // 記成選那個答案的人做的：最後一題可能是到期由程式照預設答的。
-    let actor = actor_of(By::parse(&by).unwrap_or(By::Program), row.version);
+    let actor = actor_of(By::parse(by).unwrap_or(By::Program), row.version);
     match goes {
         Goes::End => {
             // 先標成送出：放棄會把還在等 10 秒的選擇記成被復原，可是這個就是照它做的。
@@ -2496,7 +2737,7 @@ fn go_where(
     }
     match waits::set(tx, now, job, actor, &on, Some(&picked)) {
         // 早先答的那題收下之後才變成等不了（例如等的那件被放棄）：它改不了了，拒收最後這題會永遠卡著，交回 AI。
-        Err(StoreError::WaitRefused { .. }) if question != last => Ok(applied),
+        Err(StoreError::WaitRefused { .. }) if lenient => Ok(applied),
         other => other,
     }
 }
@@ -2548,6 +2789,12 @@ pub(super) fn question(
                 version: row.version,
             }
         }
+        QuestionWrite::Repick {
+            job,
+            question,
+            key,
+            now_key,
+        } => QuestionDone::Answered(Box::new(repick(&tx, now, (*job, *question), key, now_key)?)),
         QuestionWrite::Due { job, question, now } => {
             let now = *now;
             let Ok((q, row)) = open_now(&tx, *job, *question) else {

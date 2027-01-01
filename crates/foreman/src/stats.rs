@@ -184,6 +184,8 @@ fn press(note: &Note) -> Press {
         | Note::Opened
         // 程式照查到的答案重跑：不是你按的。
         | Note::Recovered { .. }
+        // 改選後回到那一格：你按的那下已由同一筆的 `QuestionAnswered`（`chosen`）算過。
+        | Note::Redone { .. }
         | Note::Entered { .. }
         | Note::Passed { .. }
         | Note::WentBack { .. }
