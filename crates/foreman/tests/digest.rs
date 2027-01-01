@@ -903,10 +903,18 @@ fn presses_on_one_day_gather_into_one_job_until_it_starts() {
     let first = p.now(DAY, "k1", true);
     assert_eq!(first["joined"], Value::Null, "第一則是新開的：{first}");
     let job = id_of(&first);
+    // 加進去的那件換了標題、說明、版本號，要發更新通知，別的分頁才跟得上。拿掉 `writer.rs` 的 `d.joined`，這裡紅。
+    let changes = p.w.h.subscribe().unwrap();
     for key in ["k2", "k3"] {
         let reply = p.now(DAY, key, true);
         assert_eq!((id_of(&reply), &reply["joined"]), (job, &json!(true)));
         assert_eq!(reply["job"]["place"], "later");
+        let version = p.row(job).version;
+        let got: Vec<_> = changes.try_iter().collect();
+        assert!(
+            got.contains(&foreman::store::Changed::Job { job, version }),
+            "{key} 加進去沒發通知：{got:?}"
+        );
     }
     assert_eq!(p.jobs(), 1);
     let (title, purpose, about) = brief_of(&p, job);
