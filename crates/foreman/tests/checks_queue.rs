@@ -358,24 +358,31 @@ fn waited(err: &str) -> u64 {
 fn a_holder_that_only_sleeps_is_called_out() {
     let p = place("idle-sleep");
     let holder = Holder::sleeping(&p.lock);
+    let pid = holder.pid;
     let b = p.spawn("b", idle_quick(p.queue(&["true"])));
     b.says("異常：");
     drop(holder);
     let (code, err) = b.end();
     assert_eq!(code, Some(0), "{err}");
     let line = err.lines().find(|l| l.starts_with("異常：")).unwrap();
-    assert!(
-        line.contains(&format!("程序 {}", holder_pid(&err))),
-        "{err}"
-    );
+    assert!(line.contains(&format!("程序 {pid}，")), "{err}");
     assert!(line.contains("sleep"), "{line}");
 }
 
-/// 「異常：」那行寫的程序編號。
-fn holder_pid(err: &str) -> String {
+/// 最底下那支已經結束、還沒被上一層收掉時（指令讀出來是空的），改寫它的程式名，不寫「看不到」。
+/// `exec sleep 300` 之後不會去收子程序，`sleep 0` 就一直停在結束還沒被收的樣子，每次都一樣。
+#[test]
+fn a_finished_but_unreaped_leaf_is_named_by_its_program() {
+    let p = place("idle-zombie");
+    let holder = Holder::start(&p.lock, "{ sleep 0 & exec sleep 300; }");
+    let b = p.spawn("b", idle_quick(p.queue(&["true"])));
+    b.says("異常：");
+    drop(holder);
+    let (code, err) = b.end();
+    assert_eq!(code, Some(0), "{err}");
     let line = err.lines().find(|l| l.starts_with("異常：")).unwrap();
-    let (_, rest) = line.split_once("程序 ").unwrap();
-    rest.split('，').next().unwrap().to_string()
+    assert!(line.contains("只剩：sleep"), "{line}");
+    assert!(!line.contains("看不到"), "{line}");
 }
 
 /// 握著的一直在吃處理器：排了超過門檻也不印「異常：」。
