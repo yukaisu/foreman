@@ -26,6 +26,46 @@ printf '[%s]\n' "$out"
 exit $code
 "##;
 
+/// 照真的那樣切批的假 gitleaks：在空行切，超過 25,000 個位元組都沒有空行也切；一把沒被切到才找得到。
+/// 好幾行的一把（`BLOCK`…`BLOCK_END`）回 `private-key`。另認三種兩行的（都回 `generic-api-key`）：
+/// - `GAP` 那行、下一行是空的：只有原本的空行照送才報得到。
+/// - `PAIR` 那行、下一行緊接 `PAIR_END`：兩行之間被切開就報不到。
+/// - `JOIN` 那行、下一行是 `JOIN_END`：兩行原本隔著空行，只有空行被拿掉才會相鄰。
+pub const BATCHES: &str = r##"#!/bin/sh
+out=$(awk '
+function hit(rule, a, b) { printf "%s{\"RuleID\":\"%s\",\"StartLine\":%d,\"EndLine\":%d,\"Secret\":\"REDACTED\"}", (n++ ? "," : ""), rule, a, b }
+{ sum += length($0) + 1 }
+/^$/ && gap { hit("generic-api-key", gap, gap) }
+/^$/ || sum > 25000 { from = 0; sum = 0; pair = 0; join = 0 }
+pair && index($0, "FOREMAN-PAIR-END") { hit("generic-api-key", pair, NR) }
+join && index($0, "FOREMAN-JOIN-END") { hit("generic-api-key", join, NR) }
+{ gap = 0; pair = 0; join = 0 }
+index($0, "FOREMAN-GAP") { gap = NR }
+index($0, "FOREMAN-PAIR") && !index($0, "FOREMAN-PAIR-END") { pair = NR }
+index($0, "FOREMAN-JOIN") && !index($0, "FOREMAN-JOIN-END") { join = NR }
+/FOREMAN-DECOYS-BEGIN/ { from = NR }
+/FOREMAN-DECOYS-END/ && from { hit("private-key", from, NR); from = 0 }')
+[ -n "$out" ] || exit 0
+printf '[%s]' "$out"
+exit 42
+"##;
+
+/// `BATCHES` 的三種兩行記號。
+pub const GAP: &str = "FOREMAN-GAP";
+pub const PAIR: &str = "FOREMAN-PAIR";
+pub const PAIR_END: &str = "FOREMAN-PAIR-END";
+pub const JOIN: &str = "FOREMAN-JOIN";
+pub const JOIN_END: &str = "FOREMAN-JOIN-END";
+
+/// 跟 `BATCHES` 一樣，另外每被叫一次就在 `count` 這個檔多寫一行。
+pub fn counted(count: &Path) -> String {
+    BATCHES.replacen(
+        "#!/bin/sh\n",
+        &format!("#!/bin/sh\necho x >> '{}'\n", count.display()),
+        1,
+    )
+}
+
 /// 睡過時限。
 pub const SLEEP: &str = "#!/bin/sh\nexec sleep 30\n";
 /// 結束碼 42、輸出讀不懂。

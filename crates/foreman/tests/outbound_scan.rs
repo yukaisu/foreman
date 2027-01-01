@@ -132,7 +132,7 @@ fn a_broken_scanner_never_pushes() {
 /// 借查金鑰那條路看：假的工具在那個資料夾裡跑，把它在哪、權限多少寫出來。
 #[test]
 fn the_scratch_folder_is_only_yours_and_goes_away() {
-    use foreman::outbound::gitleaks::{Scan, Show, scan};
+    use foreman::outbound::gitleaks::{Blanks, Lines, Show, scan_lines};
     let s = site("ob-scratch");
     let (tool, seen) = (s.dir.join("look"), s.dir.join("seen"));
     exec_file::write(
@@ -142,8 +142,11 @@ fn the_scratch_folder_is_only_yours_and_goes_away() {
             seen.display()
         ),
     );
-    let got = scan(&fake_gitleaks::spec(&tool), b"x\n", 1, Show::Redacted);
-    assert!(matches!(got, Scan::Clean), "{got:?}");
+    let spec = fake_gitleaks::spec(&tool);
+    let got = scan_lines(&spec, "x", &[b"y"], Blanks::Both, Show::Redacted, || {
+        std::time::Duration::from_secs(60)
+    });
+    assert!(matches!(got, Lines::Clean), "{got:?}");
     let seen = std::fs::read_to_string(seen).unwrap();
     let (mode, dir) = seen.trim().split_once(' ').unwrap();
     assert_eq!(mode, "700");
@@ -336,5 +339,175 @@ fn a_moved_mark_does_not_shrink_what_is_scanned() {
         bend(&s.control(1), what);
         assert_passed(push(&s, 4));
         assert_eq!(s.remote_branch(BRANCH), Some(head), "{name}");
+    }
+}
+
+/// 每行 100 個位元組（含換行）、沒有空行的改動。
+fn long_lines(n: usize) -> Vec<String> {
+    (0..n)
+        .map(|i| format!("{i:>6} {}", "x".repeat(92)))
+        .collect()
+}
+
+/// 好幾行的一把，約 4,000 個位元組；`gap` 時中間夾一行空的。
+fn block(gap: bool) -> Vec<String> {
+    let own = "私鑰第幾行".repeat(5);
+    let mut b = vec![fake_gitleaks::BLOCK.to_string()];
+    b.extend((0..50).map(|_| own.clone()));
+    if gap {
+        b.insert(25, String::new());
+    }
+    b.push(fake_gitleaks::BLOCK_END.to_string());
+    b
+}
+
+/// 查這幾行，回查到的每一筆在第幾行（從 1 起算，照訊息的順序）；沒查到回空的，出錯就停。
+fn found_at(s: &Site, spec: &OutboundSpec, lines: &[String]) -> Vec<usize> {
+    let pieces: Vec<outbound::Piece> = (lines.iter().enumerate())
+        .map(|(i, l)| {
+            outbound::Piece::new(l.as_bytes(), format!("src/big.rs 第 {} 行", i + 1), true)
+        })
+        .collect();
+    match outbound::check(spec, &s.remote, &pieces) {
+        outbound::Verdict::Clean => Vec::new(),
+        outbound::Verdict::Hit(found) => found
+            .iter()
+            .map(|f| {
+                let n = f.where_.strip_prefix("src/big.rs 第 ").unwrap();
+                n.strip_suffix(" 行像金鑰")
+                    .or(n.strip_suffix(" 行"))
+                    .unwrap()
+                    .parse()
+                    .unwrap()
+            })
+            .collect(),
+        other => panic!("沒查完：{other:?}"),
+    }
+}
+
+fn cutting(s: &Site, name: &str, text: &str) -> OutboundSpec {
+    let tool = s.dir.join(name);
+    exec_file::write(&tool, text);
+    fake_gitleaks::spec(&tool)
+}
+
+/// 改動很長時 gitleaks 自己會切批（`fake_gitleaks::BATCHES` 照真的切），切到一把好幾行的私鑰就整把漏。
+/// 送去的字由我們切成三遍、切點錯開：私鑰從前面挪到後面、每次挪得比它短，每一次都擋下、指到那把的第一行、只列一次。
+/// 少查拿掉空行那兩遍的任一遍、兩遍切在同一處，這支紅；中間夾一行空的那把，改成空行照送也紅。
+#[test]
+fn a_key_anywhere_in_a_long_change_is_caught() {
+    let s = site("ob-long");
+    let spec = cutting(&s, "batches", fake_gitleaks::BATCHES);
+    // 後面緊接一行很長的（它前面那批很短）、改動裡夾空白行。
+    let after: [Vec<String>; 3] = [
+        Vec::new(),
+        vec!["y".repeat(15_000)],
+        vec!["z".repeat(24_000)],
+    ];
+    for total in [300, 600] {
+        for gap in [false, true] {
+            for tail in &after {
+                for before in (0..=total).step_by(10) {
+                    let mut lines = long_lines(total);
+                    if total == 600 {
+                        // 改動自己也有空白行。
+                        for i in (37..total).step_by(137).rev() {
+                            lines.insert(i, String::new());
+                        }
+                    }
+                    let at = before.min(lines.len());
+                    let key = block(gap);
+                    lines.splice(at..at, key.iter().cloned().chain(tail.iter().cloned()));
+                    let got = found_at(&s, &spec, &lines);
+                    assert_eq!(
+                        got,
+                        [at + 1],
+                        "共 {total} 行、私鑰前面 {at} 行、中間夾空行 {gap}、後面緊接 {} 個位元組",
+                        tail.first().map_or(0, String::len)
+                    );
+                }
+            }
+        }
+    }
+    // 兩把：訊息照行號排（不是照哪一遍先查到）。
+    for first in (0..300).step_by(10) {
+        let mut lines = long_lines(600);
+        let second = first + 150;
+        lines.splice(second..second, block(false));
+        lines.splice(first..first, block(false));
+        let b = block(false).len();
+        assert_eq!(
+            found_at(&s, &spec, &lines),
+            [first + 1, second + b + 1],
+            "第一把前面 {first} 行"
+        );
+    }
+}
+
+/// 短改動只查一遍、原本的空行照送；長改動另有一遍照送：`FOREMAN-GAP` 那行下一行是空的才報得到。
+/// `FOREMAN-PAIR` 兩行緊接、剛好被照送那遍切開時，拿掉空行那兩遍要接得住（只收私鑰會紅）；
+/// `FOREMAN-JOIN` 兩行原本隔著空行，拿掉空行才相鄰，不算（不多擋）。
+#[test]
+fn blank_lines_are_checked_both_ways_in_a_long_change() {
+    use fake_gitleaks::{GAP, JOIN, JOIN_END, PAIR, PAIR_END};
+    let s = site("ob-blanks");
+    let spec = cutting(&s, "batches", fake_gitleaks::BATCHES);
+    let pad = |t: &str| format!("{t:<99}");
+
+    // 不放在切點正上方：切點前插的空行也會讓它報。
+    let mut short = long_lines(10);
+    short.splice(3..3, [pad(&format!("token = {GAP}")), String::new()]);
+    assert_eq!(found_at(&s, &spec, &short), [4], "短改動");
+    let mut long = long_lines(500);
+    long.splice(160..160, [pad(&format!("token = {GAP}")), String::new()]);
+    assert_eq!(found_at(&s, &spec, &long), [161], "長改動");
+
+    // 每行 100 個位元組：照送那遍每 200 行切一刀。切點前後幾行都試。
+    for at in 190..=210 {
+        let mut lines = long_lines(500);
+        lines[at - 1] = pad(&format!("api_key = {PAIR}"));
+        lines[at] = pad(PAIR_END);
+        assert_eq!(found_at(&s, &spec, &lines), [at], "第 {at} 行");
+    }
+
+    let mut lines = long_lines(500);
+    lines.splice(250..250, [pad(JOIN), String::new(), pad(JOIN_END)]);
+    assert_eq!(found_at(&s, &spec, &lines), Vec::<usize>::new());
+}
+
+/// 改動不到 2 萬個位元組時 gitleaks 一口氣讀完、不會切，只叫一次；長的才叫三遍。
+#[test]
+fn a_short_change_is_checked_once() {
+    let s = site("ob-once");
+    let count = s.dir.join("count");
+    let spec = cutting(&s, "counted", &fake_gitleaks::counted(&count));
+    let calls = |lines: &[String]| {
+        let _ = std::fs::remove_file(&count);
+        assert_eq!(found_at(&s, &spec, lines), Vec::<usize>::new());
+        std::fs::read_to_string(&count).unwrap().lines().count()
+    };
+    assert_eq!(calls(&long_lines(190)), 1);
+    assert_eq!(calls(&long_lines(500)), 3);
+}
+
+/// gitleaks 說固定開頭那行像金鑰：對不回去，照舊出錯、不送。
+#[test]
+fn a_hit_on_the_fixed_first_line_is_an_error() {
+    let s = site("ob-head");
+    let hit = r#"[{"RuleID":"x","StartLine":1,"EndLine":1}]"#;
+    let spec = cutting(
+        &s,
+        "first",
+        &format!("#!/bin/sh\ncat > /dev/null\necho '{hit}'\nexit 42\n"),
+    );
+    for n in [5, 500] {
+        let pieces: Vec<outbound::Piece> = (long_lines(n).iter())
+            .map(|l| outbound::Piece::new(l.as_bytes(), "x".to_string(), true))
+            .collect();
+        let v = outbound::check(&spec, &s.remote, &pieces);
+        assert!(
+            matches!(&v, outbound::Verdict::Error { why, .. } if why.contains("對不回去")),
+            "{n} 行：{v:?}"
+        );
     }
 }
