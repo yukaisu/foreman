@@ -465,6 +465,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Ok(r) => r,
         Err(e) => return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT),
     };
+    // 搜尋（`job search`）從這個旁檔知道舊看板在哪；寫不進去只少搜舊看板，不擋啟動，搜的時候會寫沒搜。
+    if let Err(e) = cmd_job::search::write_board_at(&db, opts.board.as_deref()) {
+        say(&format!(
+            "舊看板的位置沒寫進資料檔旁邊（{e}）：foreman job search 這次不會搜舊看板"
+        ));
+    }
     if opts.board.is_none() && is_usual(&db, usual.as_deref()) {
         say(NO_BOARD);
     } else if let Err(e) = writer.handle().number_jobs(opts.board.clone()) {

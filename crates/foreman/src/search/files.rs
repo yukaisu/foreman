@@ -1,7 +1,7 @@
-//! 搜尋要讀的檔：每一步的紀錄（執行資料夾的 `changes.json`、`asks.jsonl`）。
+//! 搜尋要讀的檔：每一步的紀錄（執行資料夾的 `changes.json`、`asks.jsonl`）、產出資料夾第一層、舊看板每條線第一層的 `.md`。
 //!
 //! 只讀。先列出要讀哪些檔（`Listed`），再由四條執行緒讀（`read_all`）；讀不到的、超過大小的都記下來，由呼叫的一方印數目，
-//! 不默默漏掉。
+//! 不默默漏掉。不進子資料夾：產出的子資料夾多半是複製來的原始紀錄，舊看板的是截圖與草稿資料夾。
 
 use super::Doc;
 use crate::read_file;
@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// 照原文讀的檔最多讀多大，超過的不搜、列出數目。2027-01-01 量過舊看板最大的 `.md` 不到 1 MB；
 /// 留五倍，又擋得住誤放進來的大資料檔。真的筆記被它擋到時再放寬。
 pub const PLAIN_MAX: u64 = 5 << 20;
+/// 產出資料夾裡搜哪幾種檔。
+pub const OUTPUT_EXTS: [&str; 3] = ["md", "txt", "csv"];
 /// 幾條執行緒一起讀。2027-01-01 實測約 400 個執行紀錄檔：4 條 1.7 秒，再多條沒有更快（卡在磁碟），
 /// 又不會吃滿一台正在跑工作的機器。換成讀得更快的磁碟、量到多條明顯更快時再調。
 const THREADS: usize = 4;
@@ -38,10 +40,12 @@ impl Form {
         }
     }
 
-    /// 執行資料夾的檔是控制程式自己寫的，本來就不會是捷徑、也不會有第二個名字；是捷徑或硬連結就不讀，當成讀不到
+    /// 執行資料夾的檔是控制程式自己寫的，本來就不會有第二個名字；有硬連結就不讀，當成讀不到
     /// （工作裡的 AI 准下搜尋，擺一個連到別處的名字就能借它讀到不准讀的檔）。
-    fn follows_links(self) -> bool {
-        self == Form::Plain
+    /// 照原文讀的（產出、舊看板）准硬連結：放好產出時會留硬連結。檔是捷徑時哪一種都不跟，
+    /// 舊位置留的捷徑是資料夾，由列資料夾那一步跟（`subdirs`、`first_level`）。
+    fn own_record(self) -> bool {
+        self != Form::Plain
     }
 }
 
@@ -69,26 +73,21 @@ pub struct Listed {
 impl Listed {
     /// 加一個檔：同一個檔列過就跳過，超過大小記進 `too_big`。
     pub fn add(&mut self, path: PathBuf, owner: &str, kind: String, form: Form) {
-        // 不跟捷徑的不換成真正的位置：捷徑指到的檔要照自己的名字列，不能先佔掉它的名額。
-        let real = if form.follows_links() {
-            path.canonicalize().unwrap_or_else(|_| path.clone())
-        } else {
-            path.clone()
+        // 只把上層資料夾換成真正的位置（舊位置的資料夾捷徑與新位置算同一個檔）；檔本身是捷徑時照自己的名字列，
+        // 不能先佔掉它指到那個檔的名額。
+        let real = match (path.parent().map(Path::canonicalize), path.file_name()) {
+            (Some(Ok(dir)), Some(name)) => dir.join(name),
+            _ => path.clone(),
         };
         if !self.seen.insert(real) {
             return;
         }
-        let meta = if form.follows_links() {
-            path.metadata()
-        } else {
-            path.symlink_metadata()
-        };
-        match meta {
+        match path.symlink_metadata() {
             Ok(m) if !m.is_file() => {
                 self.unread
                     .insert(path, "不是一般的檔（捷徑不跟）".to_string());
             }
-            Ok(m) if !form.follows_links() && std::os::unix::fs::MetadataExt::nlink(&m) > 1 => {
+            Ok(m) if form.own_record() && std::os::unix::fs::MetadataExt::nlink(&m) > 1 => {
                 self.unread
                     .insert(path, "有別的名字連到同一個檔（硬連結不讀）".to_string());
             }
@@ -172,6 +171,45 @@ impl Listed {
             }
         }
     }
+
+    /// 一個資料夾第一層的 `.md`、`.txt`、`.csv`（`exts`）。只略過資料夾；檔是捷徑、讀不到的由 `add` 記下來。
+    pub fn first_level(&mut self, dir: &Path, owner: &str, label: &str, exts: &[&str]) {
+        let mut files: Vec<PathBuf> = (self.entries(dir).into_iter())
+            .filter(|e| !e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| exts.iter().any(|e| x == *e)))
+            .collect();
+        files.sort();
+        for p in files {
+            let name = p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            self.add(p, owner, format!("{label} {name}"), Form::Plain);
+        }
+    }
+
+    /// 一個上層底下每個資料夾（`lines/` 這種）：回（資料夾, 名字）。
+    /// 指到資料夾的捷徑也算（舊位置留的捷徑）；斷掉的捷徑不算，其他讀不到的記下來。
+    pub fn subdirs(&mut self, dir: &Path) -> Vec<(PathBuf, String)> {
+        let mut out = Vec::new();
+        for e in self.entries(dir) {
+            let path = e.path();
+            match path.metadata() {
+                Ok(m) if m.is_dir() => {
+                    out.push((path, e.file_name().to_string_lossy().into_owned()));
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    self.unread.insert(path, err.to_string());
+                }
+            }
+        }
+        out.sort();
+        out
+    }
 }
 
 /// `j12-r3` → (12, 3)；不是這種名字的（`j10-prints.json`）回 `None`。
@@ -225,10 +263,10 @@ pub fn read_all(
 /// 讀一個檔、轉成字。
 pub fn read(w: &Want) -> Result<Doc, String> {
     let max = w.form.max();
-    let bytes = if w.form.follows_links() {
-        read_file::read_linked(&w.path, max)
-    } else {
+    let bytes = if w.form.own_record() {
         read_file::read_unlinked(&w.path, max)
+    } else {
+        read_file::read_regular(&w.path, max).map(|(b, _)| b)
     }
     .map_err(|e| e.to_string())?;
     let raw = String::from_utf8_lossy(&bytes);
@@ -289,4 +327,25 @@ fn asks(raw: &str) -> String {
         out.push(s);
     }
     out.join("\n")
+}
+
+/// 舊看板一條線的標題、狀態與 repo（`item.json`）；讀不到回原因。
+pub fn board_item(dir: &Path) -> Result<(String, String, Option<String>), String> {
+    let at = dir.join("item.json");
+    let (bytes, _) =
+        read_file::read_regular(&at, PLAIN_MAX).map_err(|e| format!("item.json 讀不到：{e}"))?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("item.json 讀不懂：{e}"))?;
+    let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    Ok((
+        text("title").unwrap_or_default(),
+        text("state").unwrap_or_default(),
+        text("repo"),
+    ))
+}
+
+/// 產出資料夾名字開頭的編號：`T423-盤點…` → `T423`，`79-plan…` → `79`；看不出來回 `None`。
+pub fn leading_code(name: &str) -> Option<&str> {
+    let head = name.split('-').next()?;
+    let digits = head.strip_prefix(['C', 'T', 'M', 'P']).unwrap_or(head);
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(head)
 }

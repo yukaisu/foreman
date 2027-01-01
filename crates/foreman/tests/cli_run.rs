@@ -83,6 +83,7 @@ fn cmd(home: &Path, args: &[&str]) -> Command {
 
 /// 資料檔在預設位置卻沒給 `--board`：不編號、開場說怎麼補；資料檔在別處的照自己的表編，一個資料夾都不建。
 /// 給了 `--board`：先前開的補上，開著時用指令新開的當場就有號。拿掉 `cmd_run.rs` 看 `is_usual` 那段，第一段會紅。
+/// 搜尋從資料檔旁的 `.board-at` 知道舊看板在哪：給了 `--board` 寫它，沒給就拿掉上次留的（不然會搜到舊的看板）。
 #[test]
 fn jobs_are_numbered_only_when_the_old_board_is_known() {
     let dir = temp_dir("run-board");
@@ -125,12 +126,16 @@ fn jobs_are_numbered_only_when_the_old_board_is_known() {
     for db in [&usual, &other] {
         new_job(&dir, db);
     }
+    let board_at = foreman::cmd_job::search::board_at(&usual);
+    std::fs::write(&board_at, "/上次的看板").unwrap();
     assert!(warned(&go(&usual, &[], true)));
+    assert!(!board_at.exists(), "沒給 --board 要拿掉上次留的");
     assert_eq!(codes(&usual), [None, None, None]);
     assert!(!warned(&go(&other, &[], false)));
     assert_eq!(codes(&other), [Some("C1".to_string())]);
     let at = board.to_str().unwrap();
     assert!(!warned(&go(&usual, &["--board", at], true)));
+    assert_eq!(std::fs::read_to_string(&board_at).unwrap(), at);
     let want = ["C6", "C7", "C8", "C9", "C10"].map(|c| Some(c.to_string()));
     assert_eq!(codes(&usual), want);
     assert!(board.join("C10").is_dir());
