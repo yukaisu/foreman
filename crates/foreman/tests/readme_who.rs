@@ -5,7 +5,7 @@
 //! 邊界：`job criteria --set` 那兩列看第一欄有沒有「核准之後」分鎖了沒；`web pair` 那列有「測試環境」就是測試環境取碼。
 //! `selfcheck` 交的試跑結果不是 `Ask`（另一種要求，`serve_note`、`send_note` 照開工作那欄判），這裡照開工作那欄算；
 //! `backup`、`backup put-back` 不送要求、自己寫檔，指令那頭照開工作那欄判（`cmd_backup.rs`）。
-//! 保護不到：只有網頁送的要求（改去處、併進別件、改標題主線）不在表裡；表下面那幾段說明寫得對不對（靠審查）。
+//! 保護不到：只有網頁送的要求（改去處、併進別件、改標題主線）不在表裡；`prevent` 那幾個編輯器裡的 AI 要附原話（`cli_prevent.rs` 守）；表下面那幾段說明寫得對不對（靠審查）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod web_common;
@@ -95,12 +95,21 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
         "upgrade pick" => r#"{"pick_upgrade":{"upgrade":4,"job":3,"choice":"a","seen":4}}"#,
         "upgrade undo" => r#"{"undo_upgrade":{"upgrade":4,"job":2,"why":"不用","seen":5}}"#,
         "web pair" => r#""web_pair""#,
+        "prevent add" => r#"{"prevent":{"what":{"add":{"seen":[]}},"said":null}}"#,
+        "prevent decide" => {
+            r#"{"prevent":{"what":{"check":{"item":3,"rev":null,"project":null}},"said":null}}"#
+        }
+        "prevent back" => r#"{"prevent":{"what":{"back":{"item":3,"rev":null}},"said":null}}"#,
+        "prevent merge" => r#"{"prevent":{"what":{"merge":{"from":4,"into":3}},"said":null}}"#,
+        "prevent split" => r#"{"prevent":{"what":{"split":{"seen":9}},"said":null}}"#,
+        "prevent again" => r#"{"prevent":{"what":{"again":{"job":12}},"said":null}}"#,
+        "prevent waive" => r#"{"prevent":{"what":{"waive":{"job":12}},"said":null}}"#,
         "selfcheck" | "backup" | "backup put-back" => return Some(None),
         _ => return None,
     }))
 }
 
-const COMMANDS: [&str; 48] = [
+const COMMANDS: [&str; 55] = [
     "job new",
     "job start",
     "job retry",
@@ -149,6 +158,13 @@ const COMMANDS: [&str; 48] = [
     "outputs move",
     "outputs back",
     "access accept",
+    "prevent add",
+    "prevent decide",
+    "prevent back",
+    "prevent merge",
+    "prevent split",
+    "prevent again",
+    "prevent waive",
 ];
 
 fn ask(json: &str) -> Ask {
@@ -238,7 +254,7 @@ fn the_readme_table_matches_the_code() {
 #[test]
 fn the_check_catches_each_mistake() {
     let good = "### 誰下的指令收不收\n\n| 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |\n|---|---|---|---|\n";
-    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`subproject set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup`、`backup put-back`、`board import`、`outputs move`、`outputs back` | 收 | 收 | 不收 |\n";
+    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`subproject set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup`、`backup put-back`、`board import`、`outputs move`、`outputs back`、`prevent add`、`prevent decide`、`prevent back`、`prevent merge`、`prevent split`、`prevent again`、`prevent waive` | 收 | 收 | 不收 |\n";
     let draft = "| `job criteria --set`（草稿） | 收 | 收 | 不收 |\n";
     let only_you = "| `job approve`、`job reject`、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`board undo`、`access accept` | 收 | 不收 | 不收 |\n";
     let look =

@@ -532,6 +532,10 @@ pub fn order_with(
         deadline: None,
         limit_min: None,
         card_wait_ms: None,
+        // 查停下原因不是工作的一格：不問以後怎麼防，也不附規則。
+        prevent: None,
+        must_criteria: Vec::new(),
+        shared_rules: Vec::new(),
     }
 }
 

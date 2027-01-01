@@ -325,6 +325,7 @@ fn existing_result_means_no_second_run() {
         quota: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
+        prevent: None,
         changed: None,
         compared: false,
         again: Vec::new(),

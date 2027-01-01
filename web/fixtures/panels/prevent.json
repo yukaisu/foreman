@@ -1,0 +1,933 @@
+{
+ "format": 4,
+ "scenario": "prevent",
+ "revisions": {},
+ "files": {
+  "1003/證據-r9-1-1-red.log.txt": {
+   "format": 4,
+   "ok": true,
+   "kind": "text",
+   "text": "重畫花了 812 毫秒，上限 400\n",
+   "cut": false
+  }
+ },
+ "reports": {},
+ "digests": {},
+ "standups": {},
+ "jobs": {},
+ "prevents": {
+  "1": {
+   "items": [
+    {
+     "id": 1,
+     "rev": 5,
+     "title": "測試拿秒數判斷，電腦一忙就紅",
+     "make": "check",
+     "scope": "project",
+     "state": "open",
+     "times": 4,
+     "projects": [
+      "foreman"
+     ],
+     "cross": false,
+     "last": 1796781600000,
+     "waiting_since": 1796004000000,
+     "note": "做過之後又發生",
+     "happened": "「重畫時間」那支測試規定要在固定秒數內畫完，GitHub 的機器一慢就紅，程式其實沒壞。",
+     "evidence": [
+      {
+       "say": "PR #562",
+       "url": "https://github.com/example/foreman/pull/562",
+       "job": null,
+       "file": null,
+       "gone": false
+      },
+      {
+       "say": "那次失敗的紀錄",
+       "url": null,
+       "job": null,
+       "file": {
+        "job": 1003,
+        "name": "證據-r9-1-1-red.log.txt"
+       },
+       "gone": false
+      }
+     ],
+     "again": "任何新寫的測試，只要用「幾秒內要做完」來判斷對錯。整批改掉過一次，沒留檢查，12 天後從 12 處變成 49 處。",
+     "proposal": "測試檔裡出現拿秒數比大小的寫法就紅，並指出改用哪個現成的等法。",
+     "seen": [
+      {
+       "id": 1,
+       "at": 1796781600000,
+       "job": {
+        "id": 1003,
+        "code": "C1003"
+       },
+       "from": null,
+       "project": "foreman",
+       "title": "重畫時間的測試在慢機器上誤紅",
+       "happened": "「重畫時間」那支測試規定要在固定秒數內畫完，GitHub 的機器一慢就紅，程式其實沒壞。",
+       "evidence": [
+        {
+         "say": "PR #562",
+         "url": "https://github.com/example/foreman/pull/562",
+         "job": null,
+         "file": null,
+         "gone": false
+        },
+        {
+         "say": "那次失敗的紀錄",
+         "url": null,
+         "job": null,
+         "file": {
+          "job": 1003,
+          "name": "證據-r9-1-1-red.log.txt"
+         },
+         "gone": false
+        }
+       ]
+      },
+      {
+       "id": 2,
+       "at": 1796695200000,
+       "job": {
+        "id": 1001,
+        "code": "C1001"
+       },
+       "from": null,
+       "project": "foreman",
+       "title": "等檢查腳本的測試寫死等 5 秒",
+       "happened": "等檢查腳本跑完的測試寫死等 5 秒，電腦一忙就等不到。",
+       "evidence": [
+        {
+         "say": "「跑檢查」退回 2 次",
+         "url": null,
+         "job": 1001,
+         "file": null,
+         "gone": false
+        }
+       ]
+      },
+      {
+       "id": 3,
+       "at": 1796263200000,
+       "job": null,
+       "from": "C987",
+       "project": "foreman",
+       "title": "砍掉工人的測試限 2 秒內結束",
+       "happened": "砍掉工人的測試規定 2 秒內要結束，機器忙就紅。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      },
+      {
+       "id": 4,
+       "at": 1795744800000,
+       "job": null,
+       "from": "C962",
+       "project": "foreman",
+       "title": "整批改掉 12 處，沒留下檢查",
+       "happened": "整批改掉 12 處拿秒數判斷的測試，沒留下檢查，後來又長回來。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      }
+     ],
+     "decided": null,
+     "back": false
+    },
+    {
+     "id": 2,
+     "rev": 4,
+     "title": "測試時好時壞，隔離之後沒寫哪天要修好",
+     "make": "check",
+     "scope": "project",
+     "state": "open",
+     "times": 3,
+     "projects": [
+      "findmybook",
+      "foreman"
+     ],
+     "cross": false,
+     "last": 1796608800000,
+     "waiting_since": 1796349600000,
+     "note": null,
+     "happened": "隔離了一支偶爾紅的測試，沒寫哪天要修好。",
+     "evidence": [
+      {
+       "say": "那次的紀錄",
+       "url": null,
+       "job": null,
+       "file": null,
+       "gone": false
+      }
+     ],
+     "again": "任何一支測試因為偶爾紅而被移到另一份清單的時候。",
+     "proposal": "隔離的測試一定要寫到期日，過期還在清單上就紅。",
+     "seen": [
+      {
+       "id": 5,
+       "at": 1796608800000,
+       "job": {
+        "id": 1000,
+        "code": "C1000"
+       },
+       "from": null,
+       "project": "findmybook",
+       "title": "又一支隔離了沒寫期限",
+       "happened": "隔離了一支偶爾紅的測試，沒寫哪天要修好。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      },
+      {
+       "id": 6,
+       "at": 1796436000000,
+       "job": {
+        "id": 999,
+        "code": "C999"
+       },
+       "from": null,
+       "project": "foreman",
+       "title": "隔離的測試放了一個月",
+       "happened": "隔離的測試放了一個月，沒有人記得。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      },
+      {
+       "id": 7,
+       "at": 1796349600000,
+       "job": null,
+       "from": "C955",
+       "project": "foreman",
+       "title": "隔離清單越來越長",
+       "happened": "隔離清單從 3 支變成 11 支。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      }
+     ],
+     "decided": null,
+     "back": false
+    },
+    {
+     "id": 3,
+     "rev": 3,
+     "title": "CI 跑不了的測試，沒登記改由誰跑",
+     "make": "check",
+     "scope": "project",
+     "state": "open",
+     "times": 2,
+     "projects": [
+      "foreman"
+     ],
+     "cross": false,
+     "last": 1796695200000,
+     "waiting_since": 1796522400000,
+     "note": null,
+     "happened": "要登入的測試在 CI 直接跳過，沒寫改在哪裡跑。",
+     "evidence": [
+      {
+       "say": "當時的檢查輸出",
+       "url": null,
+       "job": null,
+       "file": null,
+       "gone": true
+      }
+     ],
+     "again": "新寫的測試需要 CI 沒有的東西，直接加一行跳過的時候。",
+     "proposal": "跳過的測試都要登記改在哪裡跑，沒登記就紅。",
+     "seen": [
+      {
+       "id": 8,
+       "at": 1796695200000,
+       "job": {
+        "id": 996,
+        "code": "C996"
+       },
+       "from": null,
+       "project": "foreman",
+       "title": "要登入的測試在 CI 跳過",
+       "happened": "要登入的測試在 CI 直接跳過，沒寫改在哪裡跑。",
+       "evidence": [
+        {
+         "say": "當時的檢查輸出",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": true
+        }
+       ]
+      },
+      {
+       "id": 9,
+       "at": 1796522400000,
+       "job": {
+        "id": 995,
+        "code": "C995"
+       },
+       "from": null,
+       "project": "foreman",
+       "title": "要服務的測試沒人跑",
+       "happened": "要真的服務才跑得了的那幾支，查不到最近一次誰跑過。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      }
+     ],
+     "decided": null,
+     "back": false
+    },
+    {
+     "id": 4,
+     "rev": 3,
+     "title": "升級資料檔之後舊版開不了，換版前沒先講",
+     "make": "rule",
+     "scope": "project",
+     "state": "open",
+     "times": 2,
+     "projects": [
+      "foreman"
+     ],
+     "cross": false,
+     "last": 1796781600000,
+     "waiting_since": 1796436000000,
+     "note": null,
+     "happened": "換版後想退回舊版，才發現資料檔已經升上去、舊版開不了。",
+     "evidence": [
+      {
+       "say": "那次的紀錄",
+       "url": null,
+       "job": null,
+       "file": null,
+       "gone": false
+      }
+     ],
+     "again": "每次改到資料檔結構的工作。",
+     "proposal": "改到資料檔結構時，PR 說明第一段要寫舊版還開不開得了。",
+     "seen": [
+      {
+       "id": 10,
+       "at": 1796781600000,
+       "job": {
+        "id": 1002,
+        "code": "C1002"
+       },
+       "from": null,
+       "project": "foreman",
+       "title": "換版後退不回去",
+       "happened": "換版後想退回舊版，才發現資料檔已經升上去、舊版開不了。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      },
+      {
+       "id": 11,
+       "at": 1796436000000,
+       "job": {
+        "id": 994,
+        "code": "C994"
+       },
+       "from": null,
+       "project": "foreman",
+       "title": "測試環境也遇過一次",
+       "happened": "測試環境換回舊版時開不了資料檔。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      }
+     ],
+     "decided": null,
+     "back": false
+    },
+    {
+     "id": 5,
+     "rev": 2,
+     "title": "量測沒記下當時電腦忙不忙，兩次數字比不起來",
+     "make": "rule",
+     "scope": "all",
+     "state": "open",
+     "times": 1,
+     "projects": [
+      "vfa"
+     ],
+     "cross": false,
+     "last": 1796436000000,
+     "waiting_since": 1796436000000,
+     "note": null,
+     "happened": "兩次量到的數字差三倍，查不出是程式變慢還是電腦在忙。",
+     "evidence": [
+      {
+       "say": "那次的紀錄",
+       "url": null,
+       "job": null,
+       "file": null,
+       "gone": false
+      }
+     ],
+     "again": "每一件要比快慢的量測工作。",
+     "proposal": "量測時把電腦忙不忙一起記下來。",
+     "seen": [
+      {
+       "id": 12,
+       "at": 1796436000000,
+       "job": {
+        "id": 993,
+        "code": "C993"
+       },
+       "from": null,
+       "project": "vfa",
+       "title": "兩次數字差三倍",
+       "happened": "兩次量到的數字差三倍，查不出是程式變慢還是電腦在忙。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      }
+     ],
+     "decided": null,
+     "back": false
+    },
+    {
+     "id": 6,
+     "rev": 2,
+     "title": "自動檢查要怎麼寫才算數，還只有一份草稿",
+     "make": "rule",
+     "scope": "all",
+     "state": "open",
+     "times": 1,
+     "projects": [],
+     "cross": true,
+     "last": 1796781600000,
+     "waiting_since": 1796781600000,
+     "note": null,
+     "happened": "怎樣的檢查才擋得住，只有一份草稿，每件工作各寫各的。",
+     "evidence": [
+      {
+       "say": "那次的紀錄",
+       "url": null,
+       "job": null,
+       "file": null,
+       "gone": false
+      }
+     ],
+     "again": "每次新加一支檢查的時候。",
+     "proposal": "新加檢查時附一個故意寫錯的例子，證明它會紅。",
+     "seen": [
+      {
+       "id": 13,
+       "at": 1796781600000,
+       "job": null,
+       "from": null,
+       "project": null,
+       "title": "檢查通則還是草稿",
+       "happened": "怎樣的檢查才擋得住，只有一份草稿，每件工作各寫各的。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      }
+     ],
+     "decided": null,
+     "back": false
+    },
+    {
+     "id": 7,
+     "rev": 4,
+     "title": "網頁改了格式，說明文件沒跟著改",
+     "make": "check",
+     "scope": "project",
+     "state": "job",
+     "times": 3,
+     "projects": [
+      "foreman"
+     ],
+     "cross": false,
+     "last": 1796522400000,
+     "waiting_since": null,
+     "note": null,
+     "happened": "整包多一欄，格式說明沒寫。",
+     "evidence": [
+      {
+       "say": "那次的紀錄",
+       "url": null,
+       "job": null,
+       "file": null,
+       "gone": false
+      }
+     ],
+     "again": "每次動到整包資料的工作。",
+     "proposal": "比對程式給的欄位與格式說明，少了就紅。",
+     "seen": [
+      {
+       "id": 14,
+       "at": 1796522400000,
+       "job": {
+        "id": 992,
+        "code": "C992"
+       },
+       "from": null,
+       "project": "foreman",
+       "title": "格式說明少一欄",
+       "happened": "整包多一欄，格式說明沒寫。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      },
+      {
+       "id": 15,
+       "at": 1796176800000,
+       "job": {
+        "id": 991,
+        "code": "C991"
+       },
+       "from": null,
+       "project": "foreman",
+       "title": "又少一欄",
+       "happened": "同上，另一欄。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      },
+      {
+       "id": 16,
+       "at": 1796090400000,
+       "job": {
+        "id": 990,
+        "code": "C990"
+       },
+       "from": null,
+       "project": "foreman",
+       "title": "第一次",
+       "happened": "按鈕編號沒寫進說明。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      }
+     ],
+     "decided": {
+      "at": 1796608800000,
+      "by_ai": false,
+      "said": null,
+      "text": null,
+      "rule_at": null,
+      "project": "foreman",
+      "job": {
+       "id": 1006,
+       "code": "C1006"
+      },
+      "proof": null
+     },
+     "back": false
+    },
+    {
+     "id": 8,
+     "rev": 3,
+     "title": "畫面的字小於 14px",
+     "make": "check",
+     "scope": "project",
+     "state": "closed",
+     "times": 2,
+     "projects": [
+      "foreman"
+     ],
+     "cross": false,
+     "last": 1796349600000,
+     "waiting_since": null,
+     "note": null,
+     "happened": "頁尾的字只有 12px。",
+     "evidence": [
+      {
+       "say": "那次的紀錄",
+       "url": null,
+       "job": null,
+       "file": null,
+       "gone": false
+      }
+     ],
+     "again": "每次新加一塊畫面。",
+     "proposal": "量每一塊的字級，小於 14px 就紅。",
+     "seen": [
+      {
+       "id": 17,
+       "at": 1796349600000,
+       "job": {
+        "id": 989,
+        "code": "C989"
+       },
+       "from": null,
+       "project": "foreman",
+       "title": "頁尾 12px",
+       "happened": "頁尾的字只有 12px。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      },
+      {
+       "id": 18,
+       "at": 1796004000000,
+       "job": {
+        "id": 988,
+        "code": "C988"
+       },
+       "from": null,
+       "project": "foreman",
+       "title": "標籤 11px",
+       "happened": "標籤的字只有 11px。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      }
+     ],
+     "decided": {
+      "at": 1796436000000,
+      "by_ai": true,
+      "said": "字太小那個做成檢查",
+      "text": null,
+      "rule_at": null,
+      "project": "foreman",
+      "job": {
+       "id": 998,
+       "code": "C998"
+      },
+      "proof": "故意放一段 12px 的字，檢查有紅。"
+     },
+     "back": false
+    },
+    {
+     "id": 9,
+     "rev": 3,
+     "title": "改到付款頁，沒先問就改了文案",
+     "make": "rule",
+     "scope": "project",
+     "state": "rule",
+     "times": 2,
+     "projects": [
+      "findmybook"
+     ],
+     "cross": false,
+     "last": 1796263200000,
+     "waiting_since": null,
+     "note": null,
+     "happened": "付款頁按鈕的字被改掉，使用者沒看過。",
+     "evidence": [
+      {
+       "say": "那次的紀錄",
+       "url": null,
+       "job": null,
+       "file": null,
+       "gone": false
+      }
+     ],
+     "again": "每次動到付款頁。",
+     "proposal": "付款頁的字先給使用者看過再改。",
+     "seen": [
+      {
+       "id": 19,
+       "at": 1796263200000,
+       "job": {
+        "id": 987,
+        "code": "C987"
+       },
+       "from": null,
+       "project": "findmybook",
+       "title": "改了按鈕的字",
+       "happened": "付款頁按鈕的字被改掉，使用者沒看過。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      },
+      {
+       "id": 20,
+       "at": 1796004000000,
+       "job": {
+        "id": 986,
+        "code": "C986"
+       },
+       "from": null,
+       "project": "findmybook",
+       "title": "改了說明",
+       "happened": "付款說明被改短。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      }
+     ],
+     "decided": {
+      "at": 1796349600000,
+      "by_ai": false,
+      "said": null,
+      "text": "付款頁的字先給使用者看過再改。",
+      "rule_at": "project",
+      "project": "findmybook",
+      "job": {
+       "id": 997,
+       "code": "C997"
+      },
+      "proof": "有這一句"
+     },
+     "back": false
+    },
+    {
+     "id": 10,
+     "rev": 3,
+     "title": "回報裡寫「應該沒問題」，其實沒跑過",
+     "make": "rule",
+     "scope": "all",
+     "state": "rule",
+     "times": 2,
+     "projects": [
+      "foreman"
+     ],
+     "cross": false,
+     "last": 1796176800000,
+     "waiting_since": null,
+     "note": null,
+     "happened": "回報寫測試應該會過，其實沒跑。",
+     "evidence": [
+      {
+       "say": "那次的紀錄",
+       "url": null,
+       "job": null,
+       "file": null,
+       "gone": false
+      }
+     ],
+     "again": "每次交結果的時候。",
+     "proposal": "沒跑過就寫沒跑過。",
+     "seen": [
+      {
+       "id": 21,
+       "at": 1796176800000,
+       "job": {
+        "id": 985,
+        "code": "C985"
+       },
+       "from": null,
+       "project": "foreman",
+       "title": "沒跑測試就說過了",
+       "happened": "回報寫測試應該會過，其實沒跑。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      },
+      {
+       "id": 22,
+       "at": 1796004000000,
+       "job": {
+        "id": 984,
+        "code": "C984"
+       },
+       "from": null,
+       "project": "foreman",
+       "title": "沒打開畫面就說好了",
+       "happened": "畫面沒打開就說做好了。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      }
+     ],
+     "decided": {
+      "at": 1796263200000,
+      "by_ai": false,
+      "said": null,
+      "text": "沒跑過就寫沒跑過。",
+      "rule_at": "all",
+      "project": null,
+      "job": null,
+      "proof": null
+     },
+     "back": true
+    },
+    {
+     "id": 11,
+     "rev": 2,
+     "title": "每次改樣式都要三種瀏覽器各截一張",
+     "make": "rule",
+     "scope": "project",
+     "state": "no",
+     "times": 1,
+     "projects": [],
+     "cross": true,
+     "last": 1796522400000,
+     "waiting_since": null,
+     "note": null,
+     "happened": "有一種瀏覽器沒截圖。",
+     "evidence": [
+      {
+       "say": "那次的紀錄",
+       "url": null,
+       "job": null,
+       "file": null,
+       "gone": false
+      }
+     ],
+     "again": "每次改樣式。",
+     "proposal": "改樣式要三種瀏覽器各截一張。",
+     "seen": [
+      {
+       "id": 23,
+       "at": 1796522400000,
+       "job": null,
+       "from": null,
+       "project": null,
+       "title": "漏了一種瀏覽器",
+       "happened": "有一種瀏覽器沒截圖。",
+       "evidence": [
+        {
+         "say": "那次的紀錄",
+         "url": null,
+         "job": null,
+         "file": null,
+         "gone": false
+        }
+       ]
+      }
+     ],
+     "decided": {
+      "at": 1796695200000,
+      "by_ai": false,
+      "said": null,
+      "text": "只有我一個人用，固定用同一種瀏覽器。",
+      "rule_at": null,
+      "project": null,
+      "job": null,
+      "proof": null
+     },
+     "back": true
+    }
+   ],
+   "owed": [
+    {
+     "job": {
+      "id": 1005,
+      "code": "C1005"
+     },
+     "title": "匯出的欄名寫錯",
+     "project": "findmybook",
+     "dropped": true,
+     "why": "請 AI 補過一次還是少了：以後怎麼防同樣的錯"
+    }
+   ],
+   "projects": [
+    "findmybook",
+    "foreman",
+    "vfa"
+   ],
+   "rule_max": 200
+  }
+ }
+}

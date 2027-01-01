@@ -88,6 +88,9 @@ fn an_order() -> Order {
         deadline: None,
         limit_min: None,
         card_wait_ms: None,
+        prevent: None,
+        must_criteria: Vec::new(),
+        shared_rules: Vec::new(),
         answered: Vec::new(),
         only_checks: None,
     }
@@ -142,6 +145,7 @@ fn a_finish() -> Finish {
         quota: None,
         mockup_files: Vec::new(),
         to_user: Vec::new(),
+        prevent: None,
         changed: None,
         compared: false,
         again: Vec::new(),

@@ -1,7 +1,7 @@
 //! 只有一條寫入的路：`crates/foreman/src/` 裡開「可寫」連線的只有 `store/writer.rs` 兩處——寫入的執行緒那條、
 //! 搬寫入日誌那條（`Mover`：只把寫好的頁抄回主檔、不改資料，所以不會跟寫入那條互相蓋掉）——
 //! 其他地方都用只能讀的方式開；寫入的 SQL 只准出現在 `store/writer.rs`、`store/apply.rs` 與它的子模組 `store/grant.rs`、
-//! `store/leftovers.rs`、`store/digest.rs`、`store/probe.rs`、`store/look.rs`、`store/waits.rs`、`store/pace.rs`、`store/reopen.rs`、`store/codes.rs`、`store/chores.rs`、`store/talks.rs`、`store/conclusion.rs`、`store/sorted.rs`、`store/mainline.rs`、`store/settled.rs`、`store/checkup.rs`、`store/loan.rs`、`store/spoken.rs`、`store/subproject.rs`、`store/stall.rs`、`store/settle_wait.rs`、`store/due.rs`（後二十三者只收前者開好的連線）。另驗只能讀的連線寫不進去。
+//! `store/leftovers.rs`、`store/digest.rs`、`store/probe.rs`、`store/look.rs`、`store/waits.rs`、`store/pace.rs`、`store/reopen.rs`、`store/codes.rs`、`store/chores.rs`、`store/talks.rs`、`store/conclusion.rs`、`store/sorted.rs`、`store/mainline.rs`、`store/settled.rs`、`store/checkup.rs`、`store/prevent.rs`、`store/loan.rs`、`store/spoken.rs`、`store/subproject.rs`、`store/stall.rs`、`store/settle_wait.rs`、`store/due.rs`（後二十四者只收前者開好的連線）。另驗只能讀的連線寫不進去。
 //! `store/read.rs` 的 `copy_to` 在唯讀連線上跑 `VACUUM INTO`：它寫的是另一個新檔（試跑用的副本），不算寫資料檔。
 //!
 //! 另守：會組一件新工作（`NewJob {`）的地方就 `OPENS` 那幾處，每處的主線從哪來都有測試。
@@ -38,6 +38,8 @@ const PACE: &str = "store/pace.rs";
 const LOOK: &str = "store/look.rs";
 /// 已結束的重新開啟：同 `GRANT`，也是 `apply.rs` 的子模組。
 const REOPEN: &str = "store/reopen.rs";
+/// 避免再犯：同 `GRANT`，也是 `apply.rs` 的子模組。
+const PREVENT: &str = "store/prevent.rs";
 /// 給人看的編號：只收寫入那條開好的連線。
 const CODES: &str = "store/codes.rs";
 /// 小事清單：同 `GRANT`，也是 `apply.rs` 的子模組。
@@ -67,10 +69,10 @@ const STALL: &str = "store/stall.rs";
 /// 最後一格交的談定的事去處：只收 `apply_in` 開好的交易，也是 `apply.rs` 的子模組。
 const SETTLE_AT: &str = "store/settle_wait.rs";
 /// 准寫入的檔就這些；加一個檔只改這裡，錯誤訊息跟著變。
-const MAY_WRITE: [&str; 24] = [
+const MAY_WRITE: [&str; 25] = [
     WRITER, APPLY, GRANT, LEFTOVERS, DIGEST, PROBE, LOOK, WAITS, PACE, REOPEN, CODES, CHORES,
-    TALKS, CONCLUSION, SORTED, MAINLINE, SETTLED, CHECKUP, LOAN, SPOKEN, SUBPROJECT, STALL,
-    SETTLE_AT, DUE,
+    TALKS, CONCLUSION, SORTED, MAINLINE, SETTLED, CHECKUP, PREVENT, LOAN, SPOKEN, SUBPROJECT,
+    STALL, SETTLE_AT, DUE,
 ];
 /// 會改資料或結構的 SQL 開頭的字。
 const WRITES: [&str; 7] = [
@@ -79,7 +81,7 @@ const WRITES: [&str; 7] = [
 
 /// 會開工作的地方：檔、有幾處、它的主線對不對由哪支測試守。多一處就在那支補一個情況，再來改這裡；
 /// 沒補的話，主線空白或看不出來時那條路會怎麼樣沒有人看過。
-const OPENS: [(&str, usize, &str); 13] = [
+const OPENS: [(&str, usize, &str); 14] = [
     ("cmd_board/import.rs", 1, "cli_board.rs"),
     ("cmd_claude_check.rs", 1, "用自己的暫存資料檔，沒有主線"),
     ("cmd_job/new.rs", 1, "mainline_ways.rs"),
@@ -90,6 +92,11 @@ const OPENS: [(&str, usize, &str); 13] = [
     ("store/lane.rs", 2, "mainline_ways.rs"),
     ("store/lead_add.rs", 1, "mainline_ways.rs"),
     ("store/leftovers.rs", 1, "mainline_ways.rs"),
+    (
+        "store/prevent.rs",
+        2,
+        "做成檢查與寫成規則：prevent_decide.rs；補答：prevent_owed.rs",
+    ),
     ("store/reopen.rs", 1, "mainline_ways.rs"),
     ("store/writer.rs", 1, "mainline_ways.rs"),
     (

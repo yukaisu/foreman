@@ -32,9 +32,9 @@ use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
     ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, BriefAct, By,
     ChoreDrop, ChoreDropped, Dropped, DueAct, DueSet, EditAct, JobId, LookAct, MainlineDone,
-    MoveAct, OutputsMoved, PickAct, Published, RearrangeAct, SeenWrite, SettleAct, Settled,
-    SettledDone, SettledWrite, StoreError, SubprojectDone, SwitchAct, SwitchBack, TakeBackAct,
-    TookBack, UndoAct,
+    MoveAct, OutputsMoved, PickAct, PreventAct, PreventDone, Published, RearrangeAct, SeenWrite,
+    SettleAct, Settled, SettledDone, SettledWrite, StoreError, SubprojectDone, SwitchAct,
+    SwitchBack, TakeBackAct, TookBack, UndoAct,
 };
 use crate::typed;
 use crate::web::pair::{PairCode, Pairing};
@@ -316,6 +316,15 @@ fn serve_one(
             format!("照做了（第 {} 塊）", b.block),
             wire::line(&Reply::Ok(b)),
         ),
+        Ok(Answer::Prevented(d)) => {
+            let said = match (d.item, d.opened) {
+                (Some(id), Some(job)) => format!("照做了（第 {id} 筆，開了工作 {job}）"),
+                (Some(id), None) => format!("照做了（第 {id} 筆）"),
+                (None, _) if d.added.is_empty() => "照做了".to_string(),
+                (None, _) => format!("照做了（{} 筆）", d.added.len()),
+            };
+            (said, wire::line(&Reply::Ok(d)))
+        }
         Ok(Answer::Talk(job, n)) => (
             format!("照做了（工作 {job} 第 {n} 份）"),
             wire::line(&Reply::Ok(n)),
@@ -510,6 +519,7 @@ enum Answer {
     Settled(Box<Settled>),
     TookBack(TookBack),
     Block(BlockDone),
+    Prevented(PreventDone),
     /// 哪一件、第幾份。
     Talk(JobId, i64),
     /// 哪一件、第幾版結論。
@@ -545,7 +555,8 @@ fn press(
 
 /// 通道的要求轉成寫入的唯一一處。身分一律寫成指令：通道的格式裡沒有「是誰」，由這裡填。
 /// `stage`：這支控制程式的資料檔帶測試環境記號（`cmd_stage::is_stage`）。
-/// `peer`：連進來的是誰（`admitted` 認的）、在哪段對話裡。是編輯器裡的 AI 時，改版那關的核准、退回、選做法要記，改要等誰不能跳過核准，計畫要使用者本人看的標記拿不掉，登記專案不能讓一定要本人按合併的檔變少，從小事清單拿掉要記是它拿的。
+/// `peer`：連進來的是誰（`admitted` 認的）、在哪段對話裡。是編輯器裡的 AI 時，改版那關的核准、退回、選做法要記，改要等誰不能跳過核准，計畫要使用者本人看的標記拿不掉，登記專案不能讓一定要本人按合併的檔變少，從小事清單拿掉要記是它拿的，
+/// 代記「避免再犯」的決定要附使用者的原話。
 #[expect(
     clippy::too_many_lines,
     reason = "通道的每一種要求對到一種寫入，只有這裡能填「是誰」，集中才看得全"
@@ -625,6 +636,15 @@ fn to_store(
                 .map(Answer::TookBack);
         }
         Ask::Block(w) => return h.block(w).map(Answer::Block),
+        Ask::Prevent { what, said } => {
+            let act = PreventAct {
+                what,
+                said,
+                by: By::Cli,
+                editor,
+            };
+            return h.prevent(act).map(Answer::Prevented);
+        }
         Ask::JobTalk { job, note, seen } => {
             let n = h.job_talk(TalkWrite { job, note, seen });
             return n.map(|n| Answer::Talk(job, n));

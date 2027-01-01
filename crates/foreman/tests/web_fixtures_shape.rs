@@ -619,6 +619,8 @@ enum T {
     Obj(&'static [(&'static str, T)]),
     Arr(&'static T),
     Opt(&'static T),
+    /// 有這一欄才查、沒有不算少：少數幾筆才給的欄位。
+    Maybe(&'static T),
     /// 物件，內層不查（後端放的比對值，畫面原樣送回）。
     AnyObj,
     /// 數字，可以有小數（百分比）。
@@ -645,7 +647,7 @@ enum T {
     Detail,
 }
 
-use T::{Any, AnyObj, Arr, Bool, Code, Int, Num, Obj, Opt, Str, Time};
+use T::{Any, AnyObj, Arr, Bool, Code, Int, Maybe, Num, Obj, Opt, Str, Time};
 
 const ID_TITLE: T = Obj(&[("id", Int), ("title", Str)]);
 /// 畫面會印編號的別件工作：多一欄 `code`（`C1004`），還沒編到是 null。
@@ -964,8 +966,13 @@ const NESTED: &[(&str, T)] = &[
     ),
     (
         "snapshot.health",
-        Arr(&Obj(&[("raw", Str), ("since", Time)])),
+        Arr(&Obj(&[
+            ("raw", Str),
+            ("since", Time),
+            ("link", Maybe(&Str)),
+        ])),
     ),
+    ("snapshot.prevent", Obj(&[("open", Int)])),
     ("week.goals", Arr(&Obj(&[("id", Int), ("text", Str)]))),
     ("week.done_before", Arr(&Int)),
     ("week.leftover", Arr(&Int)),
@@ -1361,6 +1368,7 @@ impl Checker<'_> {
                 }
                 return;
             }
+            Maybe(inner) => return self.value(at, v, *inner),
             Any => return,
             _ => {}
         }
@@ -1475,7 +1483,11 @@ impl Checker<'_> {
     }
 
     fn object(&mut self, at: &str, v: &Value, shape: &[(&str, T)]) {
-        let names: Vec<&str> = shape.iter().map(|(n, _)| *n).collect();
+        let there = |n: &str| v.get(n).is_some();
+        let names: Vec<&str> = (shape.iter())
+            .filter(|(n, t)| !matches!(t, Maybe(_)) || there(n))
+            .map(|(n, _)| *n)
+            .collect();
         self.keys(at, v, &names);
         for (n, t) in shape {
             if let Some(x) = v.get(*n) {
@@ -2740,7 +2752,7 @@ fn broken_cases_are_caught() {
 fn only_the_listed_columns_can_be_left_out() {
     let spec = Spec::from_doc(&doc());
     let all: BTreeSet<String> = spec.snapshot.iter().map(|f| f.name.clone()).collect();
-    assert_eq!(spec.optional.len(), 14, "{:?}", spec.optional);
+    assert_eq!(spec.optional.len(), 15, "{:?}", spec.optional);
     assert!(spec.optional.is_subset(&all), "{:?}", spec.optional);
     let partial = fixture("partial");
     let given: BTreeSet<String> = partial["snapshot"]
@@ -2855,7 +2867,7 @@ fn all_objects(t: T, out: &mut Vec<String>) {
                 all_objects(*inner, out);
             }
         }
-        Arr(inner) | Opt(inner) => all_objects(*inner, out),
+        Arr(inner) | Opt(inner) | Maybe(inner) => all_objects(*inner, out),
         _ => {}
     }
 }

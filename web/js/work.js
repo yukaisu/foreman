@@ -7,7 +7,7 @@ import { bindPair, openPair, renderPairOnly } from './topbar.js';
 import { jobView, loadJob, setupViews } from './views.js';
 import { closePop, forgetJob, WAITS } from './work-act.js';
 import { detailOf, findOf, footOf, judge, leftOf, leftOnBoard, modelOf, wrapCountOf } from './work-data.js';
-import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFind, renderFoot, renderNone, renderTop } from './work-view.js';
+import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFind, renderFoot, renderNone, renderPrevent, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
 import { isEntry, renderEntries } from './work-entry.js';
 import { renderNew, wrapForm } from './work-new.js';
@@ -37,6 +37,7 @@ function home(job = null) {
 // from：開著的那件是從搜尋清單打開的（'find'）就照清單順序走〔上一件〕〔下一件〕，其他入口是 null。
 const env = {
   layout: '1', pick: { project: null, turn: null, lead: null }, query: '', find: { open: false, at: null }, from: null, folds: new Set(), fresh: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, small: false, home,
+  prevent: () => `./prevent.html${fake ? `?f=${encodeURIComponent(fake)}` : ''}`,
   // 〔開指揮線〕的輸入框與按鈕：(job, ctx, rs) => 元素；沒接上時那一格是空的。
   wrapForm,
   reopen: (id, draw) => draw(jobOf(id), { up: view.transport === 'up', snapshot: view.snapshot }, env),
@@ -191,12 +192,13 @@ function draw({ enter = false, auto = false } = {}) {
   // 說明開著時，那件的按鈕、題目、授權變了也要重畫；AI 每次輸出都會變的那幾欄不算。
   const inside = job && [job.version, job.buttons, job.held, job.you, job.grants, job.look, job.through, job.children, job.pr];
   const beside = env.other && [env.other, s?.revisions, s?.reports, s?.wrap_up];
-  const looks = JSON.stringify([beside, model, foot, entries, detail, none, inside, found, env.find.at, view.transport, s?.paired, s?.buttons_open, s?.when_met, s?.chores]);
+  const looks = JSON.stringify([beside, model, foot, entries, detail, none, inside, found, env.find.at, view.transport, s?.paired, s?.buttons_open, s?.when_met, s?.chores, s?.prevent]);
   if (auto && looks === last) return;
   last = looks;
   dropStale();
   const refocus = remember();
   document.body.dataset.l = env.layout;
+  renderPrevent(s, env);
   if (model) {
     renderTop(model, env);
     renderBoard(model, env);

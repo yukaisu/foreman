@@ -89,6 +89,7 @@ use super::message::{
 };
 use super::parts;
 use super::polish;
+use super::prevent;
 use super::proof;
 use super::quote;
 use super::settle;
@@ -99,6 +100,7 @@ use crate::engine::program::github::ci_now;
 use crate::guard;
 use crate::guard::prints::{Keeper, Who, joined};
 use crate::run_limited::{self, Ran};
+use crate::store::prevent_rows::Prevented;
 use crate::store::said::Image;
 use crate::store::{JobId, Millis};
 use foreman_core::criteria::{commit_ids, problem, same};
@@ -227,6 +229,8 @@ struct Said {
     mockups: Vec<Image>,
     /// 複製進暫存處的 `foreman-to-user/` 檔名：同上。
     to_user: Vec<String>,
+    /// 以後怎麼防的答案：同上。
+    prevent: Option<Prevented>,
     criteria_version: Option<u32>,
     quote_first_gaps: Vec<String>,
     /// 這次執行自己處理過、沒停下的事（`Finish::again`）；換輪不清。
@@ -1104,6 +1108,8 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
         }
         // 交的完成條件把提交編號寫死了：別件先合進主分支就判不出來。只請 AI 改一次，改完還有照收（編號可能本來就是要講的）。
         let pinned = pinned_ids(&order, &outcome, &crit);
+        // 從「避免再犯」開成的工作，完成條件一定要有的那幾條少了哪幾條。補過還沒有就停下（下面換掉結果）。
+        let missing = missing_must(&order, &outcome, &crit);
         // 使用者說過的話還有哪幾句沒分好。
         let unsorted = match outcome {
             Outcome::Passed { .. } => sort::gaps(&order, &form),
@@ -1118,7 +1124,11 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
         };
         // 這一格要交的文字、短句、示意圖少了哪幾樣（`gave.rs`）。
         let work = order.ai.cwd.as_deref().unwrap_or(dir);
-        let gave = gave::check(&order, &outcome, &form, &crit, work, &retaken);
+        let mut gave = gave::check(&order, &outcome, &form, &crit, work, &retaken);
+        // 討論、量測、寫文件補過還沒答好以後怎麼防：照收結論，結束後在背景補答（`prevent::let_through`）。
+        if prevent::let_through(&order, &mut gave, round2 || session.is_none()) {
+            step(dir, prevent::LET_THROUGH);
+        }
         for note in &gave.notes {
             step(dir, note);
         }
@@ -1130,6 +1140,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 || !quote.is_empty()
                 || !proof.is_empty()
                 || !gave.short.is_empty()
+                || !missing.is_empty()
                 || !pinned.is_empty()
                 || !unsorted.is_empty()
                 || !unsettled.is_empty()
@@ -1158,7 +1169,14 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 lock(&seen).said.again.push(what);
             }
             let heard = lock(&chat).heard_count();
-            let mut text = fix_prompt(&check, &quote, &proof, &gave, &pinned, &problems);
+            let mut text = fix_prompt(
+                &check,
+                &quote,
+                &proof,
+                &gave,
+                (&pinned, &missing),
+                &problems,
+            );
             text.push_str(&sort_prompt(&unsorted, &order));
             text.push_str(&settle::prompt(&unsettled));
             running = match resume(id, &text, None) {
@@ -1195,6 +1213,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 // 防禦，沒有測試守：交條件的格子現在不逐條判，兩種毛病不會一起出現。
                 && proof.is_empty()
                 && gave.short.is_empty()
+                && missing.is_empty()
                 && unsorted.is_empty()
                 && unsettled.is_empty()
                 && problems.is_empty()
@@ -1281,6 +1300,21 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
             },
             other => other,
         };
+        // 一定要有的完成條件還是少：停下等人，不讓它帶著少一條的往下走，做完才發現證明不了擋得住。
+        let outcome = match outcome {
+            Outcome::Passed { .. } if !missing.is_empty() => Outcome::Broken {
+                reason: format!(
+                    "{}完成條件少了一定要有的這條：{}",
+                    if round2 {
+                        "請 AI 補過一次，"
+                    } else {
+                        "AI 沒報對話編號、沒法請它補，"
+                    },
+                    missing.join("；")
+                ),
+            },
+            other => other,
+        };
         // 沒取回的格子摘要跟改前一樣，不多一句（tests/worker_collect.rs 第 11 列守）。
         let ai = match collector {
             Some(_) => format!("{ai}、{}", check.why),
@@ -1299,6 +1333,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
         if gave.short.is_empty() && gave.broken.is_none() {
             said.mockups = gave.mockups;
             said.to_user = gave.to_user;
+            said.prevent = gave.prevent;
         }
         said.criteria_version = order
             .criteria
@@ -1734,7 +1769,7 @@ fn fix_prompt(
     quote: &[String],
     proof: &[proof::Gap],
     gave: &Gave,
-    pinned: &[String],
+    (pinned, missing): (&[String], &[String]),
     problems: &[String],
 ) -> String {
     let mut text = String::new();
@@ -1797,6 +1832,13 @@ fn fix_prompt(
         if gave.no_shots.is_some() {
             text.push_str("還是拍不到就不要拿別的圖頂替，did 第一句再寫一次為什麼拍不到。\n");
         }
+    }
+    if !missing.is_empty() {
+        text.push_str("你交的完成條件少了一定要有的這幾條，要一字不差照抄：\n");
+        for m in missing {
+            text.push_str(&format!("- {m}\n"));
+        }
+        text.push_str("criteria 每一條都重交；全文裡列完成條件的那段也補上，全文整份重交。\n");
     }
     if !pinned.is_empty() {
         text.push_str(&format!(
@@ -1897,13 +1939,26 @@ fn proof_gaps(
 /// AI 交的本來就讀不懂、改動又收不回來時接在原因後面的那幾個字，只給人看。這種不算 `Finish::unreadable`。
 const ALSO_NOT_COLLECTED: &str = "改動也取不回來";
 
+/// 交條件的格子說過時，派工單寫一定要有的（`must_criteria`）少了哪幾條，逐字比。
+fn missing_must(order: &Order, outcome: &Outcome, crit: &CriteriaSaid) -> Vec<String> {
+    if !order.gives_criteria || !matches!(outcome, Outcome::Passed { .. }) {
+        return Vec::new();
+    }
+    let said = crit.criteria.as_deref().unwrap_or_default();
+    (order.must_criteria.iter())
+        .filter(|m| !said.iter().any(|s| same(m, s)))
+        .cloned()
+        .collect()
+}
+
 /// 交條件的格子說過時，哪幾條寫了提交編號（`commit_ids`），一條一句。照抄鎖住那版的不查：那是使用者核准過的字。
+/// 一定要有的那幾條也不查：規則裡的字剛好像提交編號時，叫 AI 改掉它就永遠補不齊。
 fn pinned_ids(order: &Order, outcome: &Outcome, crit: &CriteriaSaid) -> Vec<String> {
     if !order.gives_criteria || !matches!(outcome, Outcome::Passed { .. }) {
         return Vec::new();
     }
     let kept = |item: &str| {
-        let locked = order.criteria.iter().flat_map(|c| &c.items);
+        let locked = (order.criteria.iter().flat_map(|c| &c.items)).chain(&order.must_criteria);
         locked.into_iter().any(|l| same(l, item))
     };
     (crit.criteria.iter().flatten().enumerate())
@@ -2341,6 +2396,12 @@ pub fn prompt_text(order: &Order) -> String {
         ));
         for (k, item) in c.items.iter().enumerate() {
             text.push_str(&format!("{}. {item}\n", k + 1));
+        }
+    }
+    if order.gives_criteria && !order.must_criteria.is_empty() {
+        text.push_str("\n\n完成條件一定要有下面這幾條，一字不差照抄，少了會請你補：\n");
+        for m in &order.must_criteria {
+            text.push_str(&format!("- {m}\n"));
         }
     }
     if order.gives_criteria {
@@ -2908,6 +2969,7 @@ fn deliver(
         form: Some(said.form).filter(|f| *f != FormSaid::default()),
         mockup_files: said.mockups,
         to_user: said.to_user,
+        prevent: said.prevent,
         criteria_said: said.criteria.criteria,
         criteria_check: said.criteria.check,
         criteria_version: said.criteria_version,

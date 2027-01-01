@@ -10,12 +10,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, PressAsk, RESTART, Reply, Request};
+use foreman::store::prevent_rows::{Evidence, SeenNew};
 use foreman::store::sorted::{SortDone, SortLine, Taken};
 use foreman::store::{
-    Applied, BlockWrite, ChoreDropped, DropTrial, Dropped, Edit, Filled, MainlineDone, MainlineSet,
-    Move, NoSubWhy, NoUpgrade, Opening, OutputsMove, OutputsMoved, Publish, PublishOutcome,
-    Published, Rearrange, RearrangeWhat, SettleHow, Settled, Shelf, StoreError, SubMoved, SubRest,
-    SubprojectDone, SubprojectSet, SwitchHow, TableRefusal, TookBack, UpgradeOpening, Words,
+    Added, AddedHow, Applied, BlockWrite, ChoreDropped, DropTrial, Dropped, Edit, Filled,
+    MainlineDone, MainlineSet, Move, NoSubWhy, NoUpgrade, Opening, OutputsMove, OutputsMoved,
+    PreventDone, PreventWrite, Publish, PublishOutcome, Published, Rearrange, RearrangeWhat,
+    RuleAt, SettleHow, Settled, Shelf, StoreError, SubMoved, SubRest, SubprojectDone,
+    SubprojectSet, SwitchHow, TableRefusal, TookBack, UpgradeOpening, Words,
 };
 use foreman::store::{Gone, SettledDone, SettledGo, SettledLine};
 use foreman::web::pair::PairCode;
@@ -339,6 +341,89 @@ fn every_ask() -> Vec<Ask> {
             block: 5,
             note: words("先看圖"),
         }),
+        Ask::Prevent {
+            what: PreventWrite::Check {
+                mainline: None,
+                item: 3,
+                rev: Some(2),
+                project: Some("demo".to_string()),
+            },
+            said: Some(words("做成檢查")),
+        },
+        Ask::Prevent {
+            what: PreventWrite::Rule {
+                mainline: None,
+                item: 3,
+                rev: None,
+                text: "沒跑過就寫沒跑過。".to_string(),
+                at: RuleAt::All,
+            },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::Rule {
+                mainline: None,
+                item: 3,
+                rev: None,
+                text: "付款頁的字先給使用者看過再改。".to_string(),
+                at: RuleAt::Project(None),
+            },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::No {
+                item: 3,
+                rev: None,
+                why: "之後會整批換掉".to_string(),
+            },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::Back { item: 3, rev: None },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::Merge { from: 4, into: 3 },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::Split { seen: 9 },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::Add {
+                seen: vec![SeenNew {
+                    title: "測試拿秒數判斷".to_string(),
+                    happened: "機器一忙就紅".to_string(),
+                    again: "新寫的測試".to_string(),
+                    proposal: "寫了就紅".to_string(),
+                    make: "check".to_string(),
+                    scope: "project".to_string(),
+                    evidence: vec![
+                        Evidence::Link {
+                            url: "https://github.com/a/b/pull/1".to_string(),
+                            say: "PR".to_string(),
+                        },
+                        Evidence::Words {
+                            say: "舊看板的紀錄".to_string(),
+                        },
+                    ],
+                    same_as: None,
+                    project: Some("demo".to_string()),
+                    from: Some("C987".to_string()),
+                    at: Some(5),
+                }],
+            },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::Again { job: 12 },
+            said: None,
+        },
+        Ask::Prevent {
+            what: PreventWrite::Waive { job: 12 },
+            said: None,
+        },
         Ask::AutoStartOff {
             project: "demo".to_string(),
         },
@@ -483,6 +568,7 @@ fn every_ask() -> Vec<Ask> {
             Ask::SetMainline(_) => 39,
             Ask::SetSubproject(_) => 42,
             Ask::Block(_) => 28,
+            Ask::Prevent { .. } => 41,
             Ask::Rearrange { how, .. } => match how {
                 Rearrange::Detach => 29,
                 Rearrange::Wait { .. } => 30,
@@ -707,6 +793,9 @@ fn every_error() -> Vec<StoreError> {
             item: 31,
             detail: "工作 4 已經放棄了".to_string(),
         },
+        StoreError::NoSuchPrevent(3),
+        StoreError::PreventStale(3),
+        StoreError::PreventRefused("規則是空的，要寫一句".to_string()),
         StoreError::ChoreRefused {
             chore: 8,
             why: "不存在".to_string(),
@@ -777,7 +866,7 @@ fn every_error() -> Vec<StoreError> {
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 68];
+    let mut seen = [false; 71];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -852,6 +941,9 @@ fn every_error() -> Vec<StoreError> {
             StoreError::TidyNotSaved(_) => 65,
             StoreError::SpokenRefused { .. } => 66,
             StoreError::DueRefused { .. } => 67,
+            StoreError::NoSuchPrevent(_) => 68,
+            StoreError::PreventStale(_) => 69,
+            StoreError::PreventRefused(_) => 70,
         };
         seen[i] = true;
     }
@@ -1061,6 +1153,16 @@ fn all_lines() -> Vec<String> {
         now: Some("/work/p/lines/C12-新名".to_string()),
     })));
     out.push(text(&Reply::Ok(OutputsMoved::Changed { now: None })));
+    out.push(text(&Reply::Ok(PreventDone {
+        item: Some(3),
+        title: "測試拿秒數判斷".to_string(),
+        opened: Some(15),
+        added: vec![Added {
+            item: 3,
+            title: "測試拿秒數判斷".to_string(),
+            how: AddedHow::Had,
+        }],
+    })));
     out.push(text(&Reply::<()>::Refused(RESTART.to_string())));
     for e in every_error() {
         out.push(text(&Reply::<()>::Err(e)));
@@ -1117,6 +1219,16 @@ const SAMPLES: &str = r#"
 {"format":45,"schema":13,"ask":{"small_drop":{"chore":7,"why":"下週就刪了"}}}
 {"format":45,"schema":13,"ask":{"block":{"split":{"item":31}}}}
 {"format":45,"schema":13,"ask":{"block":{"talk":{"block":5,"note":"先看圖"}}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"check":{"item":3,"rev":2,"project":"demo"}},"said":"做成檢查"}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"rule":{"item":3,"rev":null,"text":"沒跑過就寫沒跑過。","at":"all"}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"rule":{"item":3,"rev":null,"text":"付款頁的字先給使用者看過再改。","at":{"project":null}}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"no":{"item":3,"rev":null,"why":"之後會整批換掉"}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"back":{"item":3,"rev":null}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"merge":{"from":4,"into":3}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"split":{"seen":9}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"add":{"seen":[{"title":"測試拿秒數判斷","happened":"機器一忙就紅","again":"新寫的測試","proposal":"寫了就紅","make":"check","scope":"project","evidence":[{"kind":"link","url":"https://github.com/a/b/pull/1","say":"PR"},{"kind":"words","say":"舊看板的紀錄"}],"same_as":null,"project":"demo","from":"C987","at":5}]}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"again":{"job":12}},"said":null}}}
+{"format":45,"schema":13,"ask":{"prevent":{"what":{"waive":{"job":12}},"said":null}}}
 {"format":45,"schema":13,"ask":{"auto_start_off":{"project":"demo"}}}
 {"format":45,"schema":13,"ask":{"project_outputs":{"project":"demo","dir":"/work/demo-outputs"}}}
 {"format":45,"schema":13,"ask":{"project_outputs":{"project":"不分專案","dir":null}}}
@@ -1156,6 +1268,7 @@ const SAMPLES: &str = r#"
 {"ok":"running"}
 {"ok":{"changed":{"now":"/work/p/lines/C12-新名"}}}
 {"ok":{"changed":{"now":null}}}
+{"ok":{"item":3,"title":"測試拿秒數判斷","opened":15,"added":[{"item":3,"title":"測試拿秒數判斷","how":"had"}]}}
 {"refused":"控制程式的版本跟這支指令不一樣，先重啟控制程式"}
 {"err":{"locked":{"lock_file":"/x/foreman.db.lock"}}}
 {"err":{"too_new":{"file":10,"program":9}}}
@@ -1212,6 +1325,9 @@ const SAMPLES: &str = r#"
 {"err":{"no_such_block":5}}
 {"err":{"leftover_settled":31}}
 {"err":{"bad_leftover":{"item":31,"detail":"工作 4 已經放棄了"}}}
+{"err":{"no_such_prevent":3}}
+{"err":{"prevent_stale":3}}
+{"err":{"prevent_refused":"規則是空的，要寫一句"}}
 {"err":{"chore_refused":{"chore":8,"why":"不存在"}}}
 {"err":{"project_not_ready":{"project":"demo","why":"還沒查過"}}}
 {"err":{"talk_stale":{"job":1,"current":3,"seen":2}}}
@@ -1248,8 +1364,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 56 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 56, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 57 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 57, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

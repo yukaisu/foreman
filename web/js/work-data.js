@@ -383,13 +383,16 @@ export function detailOf(job, { now, tz, stalled = false, left = null, all = nul
 
 // 頁尾：另有幾件不是工作的要處理（改版報告、系統通知），與系統狀況的第一則。剩下的事算在〔收尾〕與卡片上。
 export const SYS_MAX = 40;
+const PREVENT = 'prevent.html';
 export function footOf(view, tz = undefined) {
   const s = view.snapshot;
   const other = objects(s?.revisions).length + objects(s?.reports).filter(isOpenNotice).length;
   // 換新版那則獨立一段，不排進來。
-  const lines = sysLines(view, tz).filter((l) => l.kind !== 'web_version');
+  // 避免再犯放太久的那則也獨立一段：它要連到那一頁，排在別則後面就看不到了。
+  const lines = sysLines(view, tz).filter((l) => l.kind !== 'web_version' && !l.link);
+  const late = objects(s?.health).find((x) => x.link === PREVENT && str(x.raw));
   const [first] = lines;
   const chars = Array.from(first?.text ?? '');
   const why = first && ['health', 'upgrade'].includes(first.kind) ? `${chars.slice(0, SYS_MAX).join('')}${chars.length > SYS_MAX ? '…' : ''}` : '';
-  return { other, sys: first ? { bold: first.bold, text: why, more: lines.length > 1 ? `等 ${lines.length} 則` : '' } : null, fresh: view.versionChanged === true };
+  return { other, sys: first ? { bold: first.bold, text: why, more: lines.length > 1 ? `等 ${lines.length} 則` : '' } : null, late: late ? late.raw : null, fresh: view.versionChanged === true };
 }

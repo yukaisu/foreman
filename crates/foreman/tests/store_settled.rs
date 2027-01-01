@@ -1685,6 +1685,7 @@ impl Desk {
             )]),
             sorted,
             settled,
+            prevent: Some(Box::new(store_common::no_lesson())),
             ..Gave::default()
         };
         let event = store_common::passed(self.w.run(job), None);

@@ -16,6 +16,7 @@
 //!   會寫成「可能比較新」。資料檔裡沒有東西分得出來，兩種都還是會提醒。
 
 use crate::cmd_job::shell_word;
+use crate::store::prevent_rows::ASK_TABLE;
 use crate::store::read::Reader;
 use crate::store::{Millis, StoreError};
 use foreman_core::snapshot::{Frozen, Snapshot, freeze};
@@ -26,8 +27,9 @@ use std::time::{Duration, Instant};
 // `FILES`：`tables/` 底下每個檔的（相對路徑, 內容）。
 include!(concat!(env!("OUT_DIR"), "/table_files.rs"));
 
-/// 不發布的表：查專案那張直接從執行檔拿來開工作（`cmd_project.rs`），發布了反而要多顧一份登記。
-const NOT_FOR_PUBLISH: &str = "project-check";
+/// 不發布的表：查專案、補問以後怎麼防那兩張直接從執行檔拿來開工作（`cmd_project.rs`、`engine/mod.rs` 的 `ask_owed`），
+/// 發布了反而要多顧一份登記。
+const NOT_FOR_PUBLISH: [&str; 2] = ["project-check", ASK_TABLE];
 /// 改版工作自己用的表。
 const UPGRADE: &str = "upgrade";
 
@@ -41,7 +43,7 @@ pub fn names() -> Vec<&'static str> {
         .iter()
         .filter(|(path, _)| !path.contains('/'))
         .filter_map(|(path, _)| path.strip_suffix(".toml"))
-        .filter(|n| *n != NOT_FOR_PUBLISH)
+        .filter(|n| !NOT_FOR_PUBLISH.contains(n))
         .collect();
     names.sort_by_key(|n| (*n != UPGRADE, *n));
     names
@@ -54,7 +56,20 @@ fn file(path: &str) -> Option<&'static str> {
 
 /// 凍結附的那一份；沒有這個名字（`names` 沒列的）回一筆問題。
 pub fn freeze_one(name: &str) -> Result<(Snapshot, Frozen), Vec<Problem>> {
-    let text = file(&format!("{name}.toml")).filter(|_| names().contains(&name));
+    freeze_file(name, names().contains(&name))
+}
+
+/// 凍結補問以後怎麼防那一份：它不發布，`names` 沒列。
+pub fn freeze_ask() -> Result<Snapshot, String> {
+    let all = |problems: Vec<Problem>| {
+        let all: Vec<String> = problems.iter().map(ToString::to_string).collect();
+        all.join("；")
+    };
+    freeze_file(ASK_TABLE, true).map(|(s, _)| s).map_err(all)
+}
+
+fn freeze_file(name: &str, known: bool) -> Result<(Snapshot, Frozen), Vec<Problem>> {
+    let text = file(&format!("{name}.toml")).filter(|_| known);
     let Some(text) = text else {
         return Err(vec![Problem {
             code: ProblemCode::BadValue,

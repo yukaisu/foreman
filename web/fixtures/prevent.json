@@ -1,0 +1,201 @@
+{
+ "format": 4,
+ "scenario": "prevent",
+ "about": "避免再犯：六筆等你決定（最久放了 9 天）、五筆已決定、一件沒補答到；首頁頁尾有那句提醒",
+ "now": 1796781600000,
+ "transport": "up",
+ "snapshot": {
+  "format": 4,
+  "at": 1796781600000,
+  "boot": "b-20261209-0712",
+  "paired": true,
+  "buttons_open": true,
+  "buttons_off_raw": null,
+  "mode": "normal",
+  "last_seen_all_at": 1796731200000,
+  "buttons": {
+   "B01": {
+    "can": true
+   },
+   "B08": {
+    "can": true
+   },
+   "B68": {
+    "can": true
+   },
+   "B69": {
+    "can": true
+   },
+   "B06": {
+    "can": true
+   }
+  },
+  "revisions": [],
+  "web_version": "w-20261209-01",
+  "upgrade_raw": null,
+  "health": [
+   {
+    "raw": "避免再犯有 6 筆等你決定，最久的放了 9 天",
+    "since": 1796004000000,
+    "link": "prevent.html"
+   }
+  ],
+  "when_met": {
+   "on": true,
+   "ignore_pace": false,
+   "held": 0,
+   "pace": null
+  },
+  "new_job": null,
+  "accounts": [],
+  "week": null,
+  "standup": null,
+  "notes": [],
+  "checks": [],
+  "reports": [],
+  "digest": null,
+  "quizzes": [],
+  "courses": [],
+  "standups_past": [],
+  "jobs": [],
+  "prevent": {
+   "open": 6
+  }
+ },
+ "replies": [
+  {
+   "button": "B101",
+   "job": null,
+   "sent": {
+    "format": 4,
+    "button": "B101",
+    "action": "prevent_check",
+    "job": null,
+    "version": null,
+    "check": {
+     "item": 1,
+     "rev": 5
+    },
+    "input": {
+     "project": "foreman"
+    }
+   },
+   "reply": {
+    "format": 4,
+    "ok": true,
+    "job": null
+   }
+  },
+  {
+   "button": "B101",
+   "job": null,
+   "sent": {
+    "format": 4,
+    "button": "B101",
+    "action": "prevent_rule",
+    "job": null,
+    "version": null,
+    "check": {
+     "item": 1,
+     "rev": 5
+    },
+    "input": {
+     "text": "測試檔裡出現拿秒數比大小的寫法就紅，並指出改用哪個現成的等法。",
+     "at": "project",
+     "project": "foreman"
+    }
+   },
+   "reply": {
+    "format": 4,
+    "ok": false,
+    "error": "refused",
+    "reason": "told",
+    "raw": "步驟表 small-fix 還沒發布，開不了工作；什麼都沒改"
+   }
+  },
+  {
+   "button": "B101",
+   "job": null,
+   "sent": {
+    "format": 4,
+    "button": "B101",
+    "action": "prevent_no",
+    "job": null,
+    "version": null,
+    "check": {
+     "item": 1,
+     "rev": 5
+    },
+    "input": {
+     "why": "這幾支之後會整批換掉，不值得另外做檢查。"
+    }
+   },
+   "reply": {
+    "format": 4,
+    "ok": true,
+    "job": null
+   }
+  },
+  {
+   "button": "B101",
+   "job": null,
+   "sent": {
+    "format": 4,
+    "button": "B101",
+    "action": "prevent_back",
+    "job": null,
+    "version": null,
+    "check": {
+     "item": 11,
+     "rev": 2
+    },
+    "input": null
+   },
+   "reply": {
+    "format": 4,
+    "ok": true,
+    "job": null
+   }
+  },
+  {
+   "button": "B102",
+   "job": null,
+   "sent": {
+    "format": 4,
+    "button": "B102",
+    "action": "prevent_again",
+    "job": null,
+    "version": null,
+    "check": {
+     "owed": 1005
+    },
+    "input": null
+   },
+   "reply": {
+    "format": 4,
+    "ok": true,
+    "job": null
+   }
+  },
+  {
+   "button": "B102",
+   "job": null,
+   "sent": {
+    "format": 4,
+    "button": "B102",
+    "action": "prevent_waive",
+    "job": null,
+    "version": null,
+    "check": {
+     "owed": 1005
+    },
+    "input": null
+   },
+   "reply": {
+    "format": 4,
+    "ok": true,
+    "job": null
+   }
+  }
+ ]
+}

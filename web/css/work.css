@@ -33,6 +33,13 @@ h1,h2,h3,p{margin:0}
 /* 頂列：標題、專案、搜尋 */
 .top{display:grid;grid-template-columns:minmax(max-content,1fr) auto minmax(max-content,1fr);gap:0 16px;align-items:center;min-height:68px;padding:8px 24px;border-bottom:1px solid rgba(200,220,240,.09);background:rgba(255,255,255,.012)}
 h1{font-size:18px;font-weight:650;letter-spacing:.04em;white-space:nowrap}
+/* 頁名：現在這頁有底，另一頁是連結；數字是等你決定的幾筆 */
+.names{display:flex;align-items:center;gap:6px;min-width:0}
+.pg{display:flex;align-items:center;gap:9px;min-height:36px;padding:0 11px;border:1px solid transparent;border-radius:8px;font-size:18px;font-weight:650;letter-spacing:.04em;white-space:nowrap;text-decoration:none;color:var(--ink-3)}
+a.pg:first-child{padding-left:0}
+a.pg:hover{color:var(--ink);background:rgba(255,255,255,.05)}
+.pg.on{border-color:var(--edge-3);background:linear-gradient(180deg,#34434F,#2A3743);color:var(--ink)}
+.pg .n{padding:0 7px;border:1px solid var(--gold-line);border-radius:5px;font-size:13px;line-height:19px;letter-spacing:0;background:rgba(226,183,100,.16);color:var(--gold-hi)}
 .scope,.mock,.search{border:1px solid rgba(170,198,224,.2);background:rgba(8,12,17,.55)}
 .scope{position:relative;display:flex;flex-wrap:wrap;gap:2px;min-width:0;padding:3px;border-radius:10px;box-shadow:inset 0 1px 3px rgba(0,0,0,.5)}
 .scope:empty{visibility:hidden}
@@ -337,7 +344,7 @@ dt::before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;
 /* 較窄（VSCode 側邊瀏覽器約 845px）：頂列分兩行、四欄改兩欄兩列、清單每件分兩行 */
 @media (max-width:1399px){
   .top{grid-template-columns:auto minmax(0,1fr);grid-template-areas:"h t" "s s";row-gap:10px;padding-top:14px;padding-bottom:14px}
-  h1{grid-area:h}
+  .names{grid-area:h}
   .tools{grid-area:t}
   .scope{grid-area:s;justify-self:start;max-width:100%}
   .board{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -351,10 +358,11 @@ dt::before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;
   .band-g,.L3 .wlist{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:720px){
-  :is(.top,.bar2,.leadbar,.board,.L2,.bands){padding-left:14px;padding-right:14px}
-  .rowname,.lead{width:100%}
+  /* 兩個頁名佔一整列，搜尋與〔新增工作〕換到下一列 */
   .top{grid-template-columns:minmax(0,1fr);grid-template-areas:"h" "t" "s"}
   .tools{justify-self:stretch}
+  :is(.top,.bar2,.leadbar,.board,.L2,.bands){padding-left:14px;padding-right:14px}
+  .rowname,.lead{width:100%}
   .search{width:100%}
   /* 手機：清單改靠整排（搜尋框加〔新增工作〕）的左右兩邊，不只跟搜尋框一樣寬 */
   .tools{position:relative}

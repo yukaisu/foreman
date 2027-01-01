@@ -95,6 +95,7 @@ fn wrapping_kid(w: &World, lead: JobId) -> JobId {
 fn wrap(w: &World, id: JobId) {
     let said = Some(Said::Gave(Gave {
         leftovers: Some(vec![left("說明頁的截圖要重拍", "you", "照新畫面重拍")]),
+        prevent: Some(Box::new(store_common::no_lesson())),
         ..Gave::default()
     }));
     let act = Act::new(id, passed(w.run(id), None), P);
