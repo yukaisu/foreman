@@ -413,6 +413,15 @@ impl<'a> Snap<'a> {
         Ok((self.walked(r)?).map_or(0, |w| w.turn(&step.id).reviewed()))
     }
 
+    /// 另一個 AI 查這次停下的原因（`Reader::checkup_at_stop`）；`pr` 是 `Side.pr` 的狀態，同網頁那顆〔合併〕的判法。
+    pub fn checkup_at_stop(
+        &self,
+        r: &Readable,
+        pr: Option<&str>,
+    ) -> Result<Option<super::checkup::AtStop>, StoreError> {
+        (self.reader).checkup_at_stop(r.row.id, &r.row.job.status, r.table.as_ref(), pr)
+    }
+
     /// 面板認格子用的步驟表。做完的工作平常不帶（`Readable::table`），這裡另讀：不讀的話，審查全文與那一句在合併之後就不見了。
     /// 讀不出來是 `None`。
     pub fn panel_table(&self, r: &Readable) -> Result<Option<Table>, StoreError> {

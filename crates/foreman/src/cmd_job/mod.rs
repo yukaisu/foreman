@@ -391,6 +391,8 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::ChoreRefused { .. }
         | StoreError::NoMainline { .. }
         | StoreError::MainlineRefused(_)
+        | StoreError::NoSub { .. }
+        | StoreError::SubprojectRefused(_)
         | StoreError::ProjectNotReady { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }

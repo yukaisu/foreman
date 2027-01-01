@@ -221,6 +221,8 @@ pub struct NewCmd {
     pub given: Vec<(String, String)>,
     /// `--stream <主線>`；還沒擋空白（交給開工作那一層的 `Words`）。
     pub stream: Option<String>,
+    /// `--sub <子專案>`：挑的子專案；在不在名單上由開工作那一層查。
+    pub sub: Option<String>,
     /// `--moved-from <舊線代號>`；還沒擋空白（同 `stream`）。
     pub moved_from: Option<String>,
     /// 有給 `--now`：開好直接放本週並開始。
@@ -272,6 +274,7 @@ struct Raw {
     title: Option<String>,
     seen: Option<String>,
     stream: Option<String>,
+    sub: Option<String>,
     reason: Option<String>,
     note: Option<String>,
     moved_from: Option<String>,
@@ -318,13 +321,14 @@ struct Raw {
 pub const SWITCHES: [&str; 4] = ["--now", "--trial", "--no-issue", "--off"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 35] = [
+const FLAGS: [&str; 36] = [
     "--db",
     "--project",
     "--title",
     "--seen",
     "--given",
     "--stream",
+    "--sub",
     "--reason",
     "--note",
     "--note-file",
@@ -375,6 +379,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--title",
             "--given",
             "--stream",
+            "--sub",
             "--moved-from",
             "--now",
             "--trial",
@@ -465,6 +470,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     title: raw.title.ok_or("job new 要給 --title <標題>")?,
                     given,
                     stream: raw.stream,
+                    sub: raw.sub,
                     moved_from: raw.moved_from,
                     now: raw.now.is_some(),
                     after,
@@ -965,6 +971,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--title" => once(&mut raw.title, lossy()).ok_or_else(twice)?,
             "--seen" => once(&mut raw.seen, lossy()).ok_or_else(twice)?,
             "--stream" => once(&mut raw.stream, lossy()).ok_or_else(twice)?,
+            "--sub" => once(&mut raw.sub, lossy()).ok_or_else(twice)?,
             "--reason" => once(&mut raw.reason, lossy()).ok_or_else(twice)?,
             "--note" => once(&mut raw.note, lossy()).ok_or_else(twice)?,
             "--moved-from" => once(&mut raw.moved_from, lossy()).ok_or_else(twice)?,

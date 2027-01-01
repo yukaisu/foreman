@@ -200,6 +200,18 @@ const CODES_IN_SENTENCES: &[(&str, &str, &str, &str)] = &[
         "`merge_doubt` 是",
     ),
     (
+        "failed.checkup.state",
+        "### `you`",
+        "| `failed` |",
+        "`checkup.state` 是",
+    ),
+    (
+        "failed.checkup.verdict",
+        "### `you`",
+        "| `failed` |",
+        "`checkup.verdict` 是",
+    ),
+    (
         "missing_fact.type",
         "### `you`",
         "| `missing_fact` |",
@@ -1007,6 +1019,17 @@ const DETAILS: &[(&str, T)] = &[
             ("skip", Opt(&Code("failed.skip"))),
             ("judged", Opt(&Bool)),
             ("merge_doubt", Opt(&Code("failed.merge_doubt"))),
+            (
+                "checkup",
+                Opt(&Obj(&[
+                    ("state", Code("failed.checkup.state")),
+                    ("verdict", Opt(&Code("failed.checkup.verdict"))),
+                    ("found", Opt(&Str)),
+                    ("advice", Opt(&Str)),
+                    ("why", Opt(&Str)),
+                    ("due_at", Opt(&Time)),
+                ])),
+            ),
         ]),
     ),
     ("unreadable", Obj(&[("raw", Str)])),
