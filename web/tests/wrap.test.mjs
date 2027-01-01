@@ -149,4 +149,5 @@ test('〔做好了〕〔不用做〕之後的那句：最後一件關掉寫那�
   assert.equal(closedText({ what: '跟倉管確認' }, true, { id: 3, place: 'this_week', state: 'waiting' }), '完成：「跟倉管確認」記成做好了');
   assert.equal(closedText({ what: '跟倉管確認' }, false, { id: 3, code: 'C709', place: 'done' }), '完成：「跟倉管確認」記成不用做，工作 C709 沒有剩下的事了，走完了');
   assert.equal(closedText({ what: '甲' }, true, null), '完成：「甲」記成做好了');
+  assert.equal(closedText({ what: '甲' }, false, { id: 3, place: 'done' }, true), '完成：「甲」記成不用做', '按之前那件就結束了（做失敗那種），不算這一下讓它走完');
 });

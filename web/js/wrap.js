@@ -132,10 +132,12 @@ export function buttonsOf({ item, job, same }) {
 // 最後一個有結果的〔拿回來〕〔做好了〕〔不用做〕的 scope：成功之後那件就從清單不見了，那句結果改寫在標題下面。
 let lastTold = null;
 
-// 〔做好了〕〔不用做〕之後寫的那句；job 是回來的那件（剩下它的），已經結束就是最後一件也關掉了。
-export function closedText(item, done, job) {
-  const over = !!job && (['done', 'dropped'].includes(job.place) || job.state === 'finished');
-  const end = over ? `，工作 ${str(job.code) || `#${job.id}`} 沒有剩下的事了，走完了` : '';
+const ended = (job) => !!job && (['done', 'dropped'].includes(job.place) || job.state === 'finished');
+
+// 〔做好了〕〔不用做〕之後寫的那句；job 是回來的那件（剩下它的）。按之前還沒結束、按完結束了，才是最後一件也關掉了；
+// wasOver 是按之前那件就已經結束（做失敗、放棄了，剩事才算進〔收尾〕那種），那時不寫走完了。
+export function closedText(item, done, job, wasOver = false) {
+  const end = !wasOver && ended(job) ? `，工作 ${str(job.code) || `#${job.id}`} 沒有剩下的事了，走完了` : '';
   return `完成：「${shortName(item.what)}」記成${done ? '做好了' : '不用做'}${end}`;
 }
 
@@ -143,8 +145,9 @@ export function closedText(item, done, job) {
 function settleButtons(item, cx, rs) {
   if (!cx.closeable || !item.buttons?.B97) return [];
   const scope = `left:${item.id}`;
+  const wasOver = ended(objects(cx.snapshot?.jobs).find((j) => j.id === item.from?.id));
   const one = (code, label, done) => button(cx, rs, null, code, label, {
-    cls: 'line', list: item.buttons, scope, attrs: { 'data-item': String(item.id) }, okText: (reply) => closedText(item, done, reply.job), onOk: () => { lastTold = scope; },
+    cls: 'line', list: item.buttons, scope, attrs: { 'data-item': String(item.id) }, okText: (reply) => closedText(item, done, reply.job, wasOver), onOk: () => { lastTold = scope; },
   });
   return [one('B97', '做好了', true), one('B98', '不用做', false)].filter(Boolean);
 }
@@ -307,7 +310,7 @@ function resultRow(d, cx, alone) {
 
 function groupBox(g, cx) {
   const t = g.block ? talk(cx, 'B79', '帶我討論', { block: g.block.id, name: g.name }, 'line') : null;
-  const n = [g.results.length ? `${g.results.length} 件結果` : '', g.block ? `${g.block.count} 件剩下的事` : ''].filter(Boolean).join('、');
+  const n = [g.results.length ? `${g.results.length} 件結果` : '', g.items.length ? `${g.items.length} 件剩下的事` : ''].filter(Boolean).join('、');
   const part = (name, rows) => (rows.length ? [h('h5', {}, name), h('ul', { class: 'it' }, rows)] : null);
   return h('section', { class: 'wb wg', 'data-group': g.key, 'data-block': g.block?.id ?? null },
     h('div', { class: 'wh' }, h('h4', {}, g.name), h('span', { class: 'n' }, n), t?.acts),
