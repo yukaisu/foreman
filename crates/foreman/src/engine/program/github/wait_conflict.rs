@@ -127,17 +127,22 @@ pub(super) fn note_handing(control: &Path) -> Result<(), String> {
 /// 記號一次換完：停在 `ai-tree` 退了、`merging` 還在，取回會說不清 AI 那份有沒有主分支的改動；停在 `HEAD` 還沒退，取回會說沒跟上。
 /// `placing` 留到控制程式那份的檔也對齊了才刪，重來才會補做。
 pub(super) fn undo_half(ctx: &Ctx, pr: &PrSaid, mark: Mark) -> Result<(), String> {
-    let control = &ctx.ws.control;
+    undo_handing(&ctx.ws.control, &ctx.ws.ai, &pr.head, mark)
+}
+
+/// `undo_half` 本體，只收兩份資料夾與 PR 那一版：編輯器拿走前整理資料夾（`cmd_job/loan.rs`）也叫它。
+/// 幾個記號一筆換完（#479）在這裡，不拆開。
+pub fn undo_handing(control: &Path, ai: &Path, pr_head: &str, mark: Mark) -> Result<(), String> {
     let now = head(control)?;
     let to = match read_ref(control, REF_HANDING)? {
-        Some(from) if now != pr.head && !is_ancestor(control, &now, &from)? => from,
+        Some(from) if now != pr_head && !is_ancestor(control, &now, &from)? => from,
         _ => now.clone(),
     };
     let left = |name| read_ref(control, name).map(|r| r.is_some());
     if to != now || left(REF_MERGING)? || left(REF_PLACING)? {
         let tree = tree_of(control, &to)?;
         set_ref(control, REF_PLACING, &to)?;
-        put_back(control, &ctx.ws.ai, &tree)?;
+        put_back(control, ai, &tree)?;
         mark("wait-ci:undo-ai")?;
         let moved = format!("{to} {now}");
         let mut sets = vec![

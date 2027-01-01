@@ -31,7 +31,7 @@ use super::message::{Change, Order, read_json_up_to, write_json};
 use super::{FROM_USER, TO_USER};
 use crate::engine::program::workspace::rerun_mark;
 use crate::store::JobId;
-use crate::workspace::{self, REF_AI_TREE, REF_PLACING, Stuck, entry_ref, git::clear_locks};
+use crate::workspace::{self, Stuck, entry_ref, git::clear_locks};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -343,18 +343,8 @@ impl Collector for GitChanged {
         if begun {
             return Ok(());
         }
-        let synced = match workspace::read_ref(&control, REF_AI_TREE)? {
-            Some(t) => t,
-            None => workspace::tree_of(&control, &workspace::head(&control)?)?,
-        };
         // 控制程式換檔換到一半被停：接著換完，那時 AI 那份沒有要留的東西。
-        let placing = workspace::read_ref(&control, REF_PLACING)?.is_some();
-        if order.restore || placing {
-            workspace::put_back(&control, &ai, &synced)?;
-        }
-        if placing {
-            workspace::delete_ref(&control, REF_PLACING)?;
-        }
+        let synced = workspace::finish_placing(&control, &ai, order.restore)?;
         let snap = workspace::snapshot(&control, &ai, &synced)?;
         workspace::set_ref(&control, &name, &snap.tree)
     }

@@ -114,6 +114,8 @@ mod cli_takeover;
 mod cli_walk;
 #[path = "../code_loan.rs"]
 mod code_loan;
+#[path = "../code_loan_cli.rs"]
+mod code_loan_cli;
 #[path = "../conclusion.rs"]
 mod conclusion;
 #[path = "../control_lines.rs"]

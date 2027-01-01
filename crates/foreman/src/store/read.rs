@@ -1432,6 +1432,11 @@ impl Reader {
         Ok(rows)
     }
 
+    /// 這件現在拿不拿得到編輯器改（`store/loan.rs` 的 `can_take`）；拿得了是 `None`。
+    pub fn can_take(&self, job: JobId) -> Result<Option<super::LoanRefusal>, StoreError> {
+        super::apply::loan::can_take(&self.conn, job)
+    }
+
     /// 這件每一次拿到編輯器改的紀錄，照第幾次排（`apply/loan.rs`）：派工前看最近一次交還，派工單列每次交還說的話。
     pub fn loans(&self, job: JobId) -> Result<Vec<super::Loan>, StoreError> {
         super::apply::loan::all(&self.conn, job)

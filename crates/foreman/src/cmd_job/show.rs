@@ -71,6 +71,10 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Ok(next) => next.iter().for_each(|l| say(l)),
         Err(e) => return report(ctx, &e),
     }
+    match super::loan::lent_line(&reader, job) {
+        Ok(line) => line.iter().for_each(|l| say(l)),
+        Err(e) => return report(ctx, &e),
+    }
     if let Some(into) = row.merged_into {
         match merged_line(&reader, into) {
             Ok(line) => say(&line),

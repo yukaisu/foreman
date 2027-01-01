@@ -1164,7 +1164,7 @@ pub(super) fn parse_state(row: &Loaded) -> Result<Job, StoreError> {
 }
 
 /// 讀回凍結的表與存的狀態。只讀。
-fn thaw(tx: &Transaction, row: &Loaded) -> Result<(Table, Job), StoreError> {
+fn thaw(tx: &Connection, row: &Loaded) -> Result<(Table, Job), StoreError> {
     Ok((frozen(tx, &row.fingerprint)?.table, parse_state(row)?))
 }
 

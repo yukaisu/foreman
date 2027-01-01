@@ -10,6 +10,7 @@
 //! 印的字與結束碼由同一段程式決定。之後網頁的後端在控制程式裡面，直接用 `Handle`，不走這裡。
 
 pub mod door;
+pub mod loan;
 pub mod peer;
 pub mod serve;
 pub mod spoken;

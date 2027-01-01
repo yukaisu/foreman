@@ -95,6 +95,7 @@ const TESTS = {
   cli_table: [`${CORE}actions.rs`, `${CORE}table.rs`, `${SRC}cmd_table.rs`, 'examples/tables/', 'tables/code-change.toml', 'tables/small-fix.toml', `${SRC}cli.rs`, `${SRC}exit.rs`],
   cli_walk: [`${CORE}decide.rs`, `${CORE}snapshot.rs`, `${CORE}table.rs`, `${SRC}cmd_job/text.rs`, `${SRC}cmd_table.rs`, `${SRC}cmd_walk.rs`, 'examples/tables/', 'examples/walks/', 'tables/checks/', 'tables/code-change.toml', 'tables/lead.toml', 'tables/prompts/', 'tables/small-fix.toml', 'tables/style/', `${SRC}cli.rs`, `${SRC}exit.rs`],
   code_loan: [`${CORE}decide.rs`, `${SRC}store/apply.rs`, `${SRC}store/grant.rs`, `${SRC}store/loan.rs`, `${SRC}store/waits.rs`, `${SRC}store/writer.rs`],
+  code_loan_cli: [`${SRC}cmd_job/loan.rs`, `${SRC}inbox/loan.rs`, `${SRC}store/loan.rs`, `${SRC}workspace/mod.rs`, `${SRC}engine/program/github/wait_conflict.rs`, `${SRC}worker/collect.rs`, `${SRC}worker/watch.rs`],
   conclusion: [`${CORE}decide.rs`, `${SRC}store/apply.rs`, `${SRC}store/conclusion.rs`, `${SRC}store/settle_wait.rs`, `${SRC}store/settled.rs`, `${SRC}worker/settle.rs`, `${SRC}store/grant.rs`, `${SRC}store/leftovers.rs`, `${SRC}store/read.rs`, `${SRC}store/snap.rs`],
   control_lines: ['scripts/control-lines.sh'],
   core_deps: ['crates/foreman-core/Cargo.toml'],
