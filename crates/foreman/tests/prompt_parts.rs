@@ -2527,3 +2527,27 @@ fn a_goal_changed_while_the_plan_is_being_written() {
         check(&f, "build", 1, (!again).then_some(plan_old));
     }
 }
+
+/// 交方向、計畫、完成條件、看法（討論）的格子叫 AI 先搜以前做過什麼；審查、交接、寫程式的不叫。
+#[test]
+fn writing_steps_are_told_to_search_first() {
+    use foreman::worker::parts::SEARCH_FIRST_TITLE;
+    let with = |gives: &[&str], criteria: bool| {
+        let mut o = worker_common::order("照下面做。", Vec::new());
+        o.gives = gives.iter().map(|g| (*g).to_string()).collect();
+        o.gives_criteria = criteria;
+        prompt_text(&o)
+    };
+    for gives in [&["direction"][..], &["plan"], &["take"]] {
+        let text = with(gives, false);
+        assert!(text.contains(SEARCH_FIRST_TITLE), "{gives:?}：\n{text}");
+        assert!(text.contains("foreman job search --read <位置>"), "{text}");
+    }
+    assert!(with(&[], true).contains(SEARCH_FIRST_TITLE));
+    for gives in [&["review"][..], &["handoff"], &["pr"], &[]] {
+        assert!(
+            !with(gives, false).contains(SEARCH_FIRST_TITLE),
+            "{gives:?}"
+        );
+    }
+}

@@ -188,6 +188,11 @@ pub enum Cmd {
         about: About,
         db: Option<PathBuf>,
     },
+    /// 搜以前做過什麼，或印搜到的一份全文（`search.rs`）。
+    Search {
+        ask: super::search::Ask,
+        db: Option<PathBuf>,
+    },
     /// 看還沒談完的塊；`one` 有值是只看那一塊的每一件。
     Blocks {
         one: Option<i64>,
@@ -313,6 +318,9 @@ struct Raw {
     /// `--no-issue` 給了沒（不接值）。
     no_issue: Option<()>,
     off: Option<()>,
+    /// `--all` 給了沒（不接值）。
+    all: Option<()>,
+    read: Option<String>,
     send_back: Option<String>,
     done: Option<String>,
     drop: Option<String>,
@@ -337,11 +345,12 @@ struct Raw {
 }
 
 /// 不接值的旗標。
-pub const SWITCHES: [&str; 4] = ["--now", "--trial", "--no-issue", "--off"];
+pub const SWITCHES: [&str; 5] = ["--now", "--trial", "--no-issue", "--off", "--all"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 38] = [
+const FLAGS: [&str; 39] = [
     "--db",
+    "--read",
     "--project",
     "--title",
     "--seen",
@@ -425,6 +434,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "said" | "settled" => &["--db", "--file"],
         "press" => &["--db", "--said", "--said-file", "--ticket", "--note"],
         "discuss" => &["--db", "--job"],
+        "search" => &["--db", "--all", "--project", "--read"],
         "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
         "switch-back" | "detach" => &["--db", "--seen", "--why"],
         "attach" => &["--db", "--under", "--seen", "--why"],
@@ -834,6 +844,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 db: raw.db.map(PathBuf::from),
             })
         }
+        "search" => search(raw),
         "list" => {
             if let Some(extra) = raw.positional.first() {
                 let extra = extra.to_string_lossy();
@@ -919,9 +930,40 @@ fn job_talk(raw: Raw) -> Result<Cmd, String> {
     })
 }
 
+/// `job search <詞>… [--all] [--project <專案>]` 或 `job search --read <位置>`，兩種選一種。
+fn search(raw: Raw) -> Result<Cmd, String> {
+    let terms: Vec<String> = (raw.positional.iter())
+        .map(|t| t.to_string_lossy().trim().to_string())
+        .collect();
+    let db = raw.db.map(PathBuf::from);
+    if let Some(place) = raw.read {
+        if !terms.is_empty() || raw.all.is_some() || raw.project.is_some() {
+            return Err("job search --read 只接一個位置，不跟詞、--all、--project 一起給".into());
+        }
+        let ask = super::search::Ask::Read(place.trim().to_string());
+        return Ok(Cmd::Search { ask, db });
+    }
+    if terms.is_empty() {
+        return Err("job search 後面要接至少一個詞，或 --read <位置>".into());
+    }
+    if let Some(t) = terms.iter().find(|t| t.is_empty()) {
+        return Err(format!("job search 的詞不能是空白，收到「{t}」"));
+    }
+    if raw.project.as_deref().is_some_and(|p| p.trim().is_empty()) {
+        return Err("--project 不能是空白".into());
+    }
+    let ask = super::search::Ask::Find {
+        terms,
+        all: raw.all.is_some(),
+        project: raw.project,
+    };
+    Ok(Cmd::Search { ask, db })
+}
+
 /// 第一個參數不是工作編號的指令：後面不接東西，或接的是步驟表、件號、塊號，長得像編號也不換。
-const NOT_JOBS: [&str; 8] = [
+const NOT_JOBS: [&str; 9] = [
     "new",
+    "search",
     "list",
     "settle",
     "take-back",
@@ -979,6 +1021,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
                 "--now" => &mut raw.now,
                 "--trial" => &mut raw.trial,
                 "--no-issue" => &mut raw.no_issue,
+                "--all" => &mut raw.all,
                 _ => &mut raw.off,
             };
             once(slot, ()).ok_or_else(|| format!("{flag} 給了兩次"))?;
@@ -1051,6 +1094,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--after" => raw.after.push(lossy()),
             "--not-after" => raw.not_after.push(lossy()),
             "--under" => once(&mut raw.under, lossy()).ok_or_else(twice)?,
+            "--read" => once(&mut raw.read, lossy()).ok_or_else(twice)?,
             _ => return Err(format!("不認得 {flag}")),
         }
     }
