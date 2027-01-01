@@ -13,7 +13,7 @@ use super::sorted::{Entry, ToLook, still_talking};
 use super::wake::Judged;
 use super::{
     Conclusion, HistoryRow, ItemRow, JobId, Look, Millis, OnlyYou, Read, Readable, ReportRow,
-    RunRow, StoreError, ThroughStop, UpgradeRow, WaitOn,
+    RunRow, StoreError, Sub, SubBoard, ThroughStop, UpgradeRow, WaitOn,
 };
 use foreman_core::decide::{Status, Why};
 use foreman_core::said::{HANDOFF, LOOK_FIRST, MOCKUP, SHOTS, look_no, look_tail};
@@ -435,6 +435,12 @@ pub struct Side {
     pub wait: Option<WaitNow>,
     /// 停在關卡、交過結論的：現在是第幾版、給你看過沒有（`store/conclusion.rs`）。
     pub conclusion: Option<Conclusion>,
+    /// 分到的子專案（挑過的照挑的）；指揮線（做完的也是）、沒登記子專案的專案是 `None`（`store/subproject.rs`）。
+    pub sub: Option<Sub>,
+    /// 改回照標題算會分到的子專案名；給〔改子專案〕的「自動（照標題：X）」，分不到、指揮線是 `None`。
+    pub sub_auto: Option<String>,
+    /// 這件的專案（或它整個歸到的專案）登記了子專案：〔改子專案〕只在這種工作出。
+    pub subs_here: bool,
 }
 
 impl Side {
@@ -906,6 +912,11 @@ impl<'a> Snap<'a> {
             .query_row(sql, [since_day], |r| Ok((r.get(0)?, r.get(1)?)))?)
     }
 
+    /// 登記過子專案的專案與它們的子專案，照登記先後（網頁整包頂層的 `subprojects`）。
+    pub fn subprojects(&self) -> Result<Vec<SubBoard>, StoreError> {
+        super::apply::subproject::board(&self.reader.conn)
+    }
+
     /// 你上次按〔全部看過〕的時間。
     pub fn seen_all_at(&self) -> Result<Option<Millis>, StoreError> {
         let sql = "SELECT seen_all_at FROM web_state WHERE id = 1";
@@ -930,6 +941,20 @@ impl<'a> Snap<'a> {
         }
         for (id, shown) in super::read::shown_shas(&self.reader.conn, ids)? {
             all.entry(id).or_default().shown = shown;
+        }
+        let rows = std::cell::RefCell::new(Vec::new());
+        self.each(
+            &format!("SELECT id, project, title, sub, fingerprint FROM jobs WHERE id {THESE}"),
+            ids,
+            |r| {
+                let row = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
+                rows.borrow_mut().push(row);
+                Ok(())
+            },
+        )?;
+        for (id, p) in super::apply::subproject::placed(&self.reader.conn, rows.into_inner())? {
+            let side = all.entry(id).or_default();
+            (side.sub, side.sub_auto, side.subs_here) = (p.sub, p.auto, p.here);
         }
         // 每句的第一欄都是工作編號。
         let mut put = |sql: &str, f: &dyn Fn(&mut Side, &Row) -> rusqlite::Result<()>| {

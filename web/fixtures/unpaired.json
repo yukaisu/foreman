@@ -12,6 +12,7 @@
     "buttons_open": true,
     "buttons_off_raw": null,
     "mode": "normal",
+    "subprojects": [],
     "last_seen_all_at": 1796731200000,
     "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B68": {"can": true}, "B69": {"can": true}, "B06": {"can": true}},
     "revisions": [],
@@ -52,7 +53,7 @@
     "jobs": [
       {
         "id": 412, "code": null, "version": 7, "changed_at": 1796770800000,
-        "title": "搜尋結果加上庫存", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "搜尋結果加上庫存", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796522400000,
         "place": "this_week", "place_since": 1796608800000, "state": "needs_you",
         "you": {"kind": "approve_plan", "blocks_ai": true, "since": 1796770800000, "asks": "計畫寫好了：庫存從門市系統每小時抓一次，要核准嗎？", "other": null, "more": [], "detail": null},
@@ -67,7 +68,7 @@
       },
       {
         "id": 418, "code": null, "version": 12, "changed_at": 1796780100000,
-        "title": "書目頁的作者連結改成可點", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "title": "書目頁的作者連結改成可點", "project": "findmybook", "sub": null, "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
         "place": "this_week", "place_since": 1796608800000, "state": "working",
         "you": null,
@@ -82,7 +83,7 @@
       },
       {
         "id": 421, "code": null, "version": 2, "changed_at": 1796709600000,
-        "title": "首頁載入時間量一次", "project": "foreman", "stream": "工具與流程", "moved_from": null,
+        "title": "首頁載入時間量一次", "project": "foreman", "sub": null, "stream": "工具與流程", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796608800000,
         "place": "this_week", "place_since": 1796709600000, "state": "not_started",
         "you": null,

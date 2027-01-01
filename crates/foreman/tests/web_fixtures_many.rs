@@ -140,6 +140,8 @@ impl Maker {
         job["id"] = json!(id);
         job["title"] = json!(title);
         job["project"] = json!(project);
+        // 專案換了，範本分到的子專案就不對；這份不演子專案。
+        job["sub"] = Value::Null;
         job["stream"] = json!(stream);
         job["seen_at"] = Value::Null;
         job["merged_in"] = json!([]);
@@ -332,6 +334,8 @@ fn generate() -> String {
     let mut snapshot: Map<String, Value> = normal["snapshot"].as_object().unwrap().clone();
     snapshot.remove("jobs");
     snapshot.insert("revisions".to_string(), json!([]));
+    // 工作的專案是亂挑的，跟 normal 登記的子專案對不起來：這份不演子專案。
+    snapshot.insert("subprojects".to_string(), json!([]));
     // 左欄清單照 normal 抄。工作身上的〔看完了〕（B27）、考題按鈕（B28）指到的那則，所屬工作換成第一件指到它的
     // 複製品（一則只屬於一件）；同一個範本後面幾份拿掉那顆。沒有複製品認領、又有所屬工作的那則拿掉
     // （編號在這份指到別件）；系統通知照抄。每日整理給 null：這份沒有面板假資料，點開也要不到內文。

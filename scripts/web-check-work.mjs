@@ -59,10 +59,10 @@ function expected(s) {
 function layoutFaults() {
   const bad = [];
   const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
-  for (const el of document.querySelectorAll('.ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b), #find :is(.fh b, .fnm, .fst), .entry, .wg :is(h4, h5, .n, .btn), .nt-add .btn, .nt-g > summary :is(b, .n), .nt-g .it .btn, .alert :is(.at, .go), .quota :is(b, .qn, .qs)')) {
+  for (const el of document.querySelectorAll('.ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .sub, .sb-n, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b), #find :is(.fh b, .fnm, .fst), .entry, .wg :is(h4, h5, .n, .btn), .nt-add .btn, .nt-g > summary :is(b, .n), .nt-g .it .btn, .alert :is(.at, .go), .quota :is(b, .qn, .qs)')) {
     if (!el.getClientRects().length) continue;
     const r = el.getBoundingClientRect();
-    const holder = el.closest('.card, .mini, .lrow, .lead, .leadbar, .tray, .band, .grp, .drawer, .foot, #ended, #small, #find, .scope, #entries, .alert') ?? document.body;
+    const holder = el.closest('.card, .mini, .lrow, .lead, .leadbar, .sub, .subbar, .tray, .band, .grp, .drawer, .foot, #ended, #small, #find, .scope, #entries, .alert') ?? document.body;
     const h = holder.getBoundingClientRect();
     if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline') bad.push(`字超出自己的框：${el.className}「${el.textContent.slice(0, 16)}」`);
     if (r.right > h.right + 1 || r.left < h.left - 1) bad.push(`字超出外面的框：${el.className}「${el.textContent.slice(0, 16)}」`);
@@ -2195,6 +2195,86 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
   }
 
   // 原本首頁 12-30 還在用的六樣，新面板各找得到一次。額度用有帳號的 normal；系統提醒另外塞一則。
+  // 子專案那排（normal 的 findmybook 登記了三個）：只在選了一個專案時出，按鈕上的未結束等於點下去的張數，疊加、再點拿掉；
+  // 只看要你處理時不出、按回來是整個專案；整個算進 findmybook 的專案（這裡改一條指揮線的專案來演）底下那條指揮線〔只看底下〕
+  // 之後專案還是 findmybook。手機寬度不寫「已完成」，1200 打開〔小事清單〕照樣寫。最後塞 12 個長名字量版面，截圖 work-subs-*.png。
+  async function subbing(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`子專案（寬 ${width}）：${what}`); };
+    const { snapshot: wrapUp } = await loadFx('wrap-up'); // 借它的小事清單，右下角才有〔小事清單〕可以打開
+    const box = {
+      edit: (s) => {
+        s.chores = wrapUp.chores;
+        s.subprojects[0].covers = ['findmybook-lab'];
+        const lead = s.jobs.find((j) => j.kind === 'umbrella' && j.project === 'findmybook');
+        if (lead) lead.project = 'findmybook-lab';
+        // 底下要有一件沒結束的，說明裡才有〔只看底下〕。
+        const kid = s.jobs.find((j) => j.id === 418);
+        if (lead && kid) kid.parent = { id: lead.id, code: lead.code, title: lead.title };
+        if (box.long) s.subprojects[0].names.push(...Array.from({ length: 12 }, (_, i) => ({ name: `${'很長的子專案名字'.repeat(6)}${i}`, scopes: [] })));
+      },
+    };
+    const p = await openWork(b, width, 'normal', { before: serve(box) });
+    const { page } = p;
+    const count = (sel) => page.locator(sel).count();
+    const cards = async () => {
+      while (await count('.fold-h[aria-expanded="false"]')) await page.locator('.fold-h[aria-expanded="false"]').first().click();
+      return count('#main :is(.card, .mini, .lrow)[data-id]');
+    };
+    const openOf = async (name) => Number((await page.locator(`.subbar .sub:has-text("${name}") .sb-n`).innerText()).match(/未結束 (\d+)/)?.[1]);
+    await ready(page);
+    await changed(page, box);
+    ok(!(await count('.subbar')), '〔全部〕時不該有子專案那排');
+    ok(!(await count('[data-k="project:findmybook-lab"]')), '整個算進 findmybook 的專案不該單獨出現在專案那排');
+    await page.click('[data-k="project:findmybook"]');
+    ok((await count('.subbar .sub')) === 3, `選了 findmybook 該有 3 顆子專案，現在 ${await count('.subbar .sub')}`);
+    const all = await cards();
+    const [back, main] = [await openOf('後台'), await openOf('找書本體')];
+    ok((await openOf('室內定位')) === 0, '沒有工作的子專案也該在、寫未結束 0');
+    await page.click('.subbar .sub:has-text("後台")');
+    ok((await cards()) === back && back > 0, `點了後台該剩 ${back} 張，現在 ${await cards()}`);
+    ok((await page.locator('.subbar .sub:has-text("後台")').getAttribute('aria-pressed')) === 'true', '點了的那顆該按下');
+    await page.click('.subbar .sub:has-text("找書本體")');
+    ok((await cards()) === back + main, `再點找書本體該疊加成 ${back + main} 張，現在 ${await cards()}`);
+    await page.click('.subbar .sub:has-text("後台")');
+    ok((await cards()) === main, `再點一次後台該拿掉、剩 ${main} 張，現在 ${await cards()}`);
+    const d = page.locator('.subbar .sb-d').first();
+    ok((await d.isVisible()) === (width > 720), width > 720 ? '桌機該寫已完成' : '手機不該寫已完成');
+    if (width > 720) {
+      await page.click('#small-btn');
+      ok(await d.isVisible(), '打開〔小事清單〕時已完成照樣該寫');
+      await page.click('#small-btn');
+    }
+    await page.click('#only-need');
+    ok(!(await count('.subbar')), '只看需要你處理時不該有子專案那排');
+    await page.click('#only-need');
+    ok((await count('.subbar .sub[aria-pressed="true"]')) === 0 && (await cards()) === all, '按回專案該是整個專案、沒選任何子專案');
+    const lead = await page.locator('.leadbar .lead[data-id]').first();
+    if (await lead.count()) {
+      await lead.click();
+      await page.click('[data-k="under"]');
+      ok((await page.locator('[data-k="project:findmybook"]').getAttribute('aria-pressed')) === 'true', '整個算進來的專案底下那條指揮線〔只看底下〕後，專案該還是 findmybook');
+      await page.locator('.leadbar .lead[data-id]').first().click();
+      await page.click('[data-k="under"]');
+      ok((await count('.subbar .sub')) === 3, '再按一次該回到 findmybook、子專案那排還在');
+    } else ok(false, '假資料該有一條 findmybook 的指揮線');
+    for (const f of await page.evaluate(layoutFaults)) ok(false, f);
+    await snap(page, { path: join(out, `work-subs-${width}.png`) });
+    box.long = true;
+    await changed(page, box);
+    ok((await count('.subbar .sub')) === 15, `塞了長名字該有 15 顆，現在 ${await count('.subbar .sub')}`);
+    for (const f of await page.evaluate(layoutFaults)) ok(false, `長名字：${f}`);
+    const { hscroll } = await measure(page, MIN_PX);
+    ok(!hscroll, '長名字：不該橫向捲動');
+    await snap(page, { path: join(out, `work-subs-long-${width}.png`) });
+    await page.click('[data-go="2"]');
+    const heads = await page.$$eval('.grp .g-n', (els) => els.map((e) => e.textContent));
+    ok(heads.includes('找書本體') && !heads.includes('findmybook'), `分組清單該照子專案分組，現在 ${heads}`);
+    await snap(page, { path: join(out, `work-subs-list-${width}.png`) });
+    await finish(p, r);
+    return r;
+  }
+
   async function parity(b) {
     const r = { bad: [], consoleErrors: [], n: 0 };
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`原本首頁的六樣：${what}`); };
@@ -2227,6 +2307,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ...[390, 1200].map((w) => ({ name: `新面板每日整理 寬 ${w}`, go: (b) => digesting(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板系統通知 寬 ${w}`, go: (b) => notices(b, w) })),
     { name: '新面板找得到原本首頁的六樣', go: parity },
+    ...[390, 1200].map((w) => ({ name: `新面板子專案 寬 ${w}`, go: (b) => subbing(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板另一個 AI 在查 寬 ${w}`, go: (b) => checking(b, w) })),
     ...[390, 845, 1920].map((w) => ({ name: `新面板搜尋清單 寬 ${w}`, go: (b) => finding(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板新的與看過的 寬 ${w}`, go: (b) => turns(b, w) })),

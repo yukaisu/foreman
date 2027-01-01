@@ -220,12 +220,22 @@ const kidsOf = (job) => {
 //   need：卡片加指揮線裡新的（還沒看過的）需要你處理；seen：看過還沒回的；open 與各專案的件數只算卡片（只有指揮線的專案照樣列，件數 0）
 //   fresh：詳細面板開著時照舊算新的那幾件（Set）
 export function modelOf(snapshot, { now, tz, left = new Map(), fresh = null }) {
+  // 子專案（整包的 `subprojects`）：整個算別的專案的，卡片、指揮線與件數都歸到那個專案。
+  const groups = objects(snapshot?.subprojects).filter((g) => str(g.project));
+  const home = new Map(groups.flatMap((g) => (Array.isArray(g.covers) ? g.covers : []).filter(str).map((c) => [c, g.project])));
+  const projectOf = (job) => str(job.sub?.project) ?? home.get(str(job.project)) ?? str(job.project) ?? '沒寫專案';
+  const subs = {}; // 一般物件：`draw` 拿 JSON.stringify 比對要不要重畫，Map 轉出來是空的
+  const subAt = new Map();
+  for (const g of groups) {
+    subs[g.project] = objects(g.names).filter((n) => str(n.name)).map((n) => ({ id: `${g.project}/${str(n.name)}`, name: str(n.name), open: 0, done: 0 }));
+    for (const s of subs[g.project]) subAt.set(s.id, s);
+  }
   const ctx = { now, tz, stalled: Number.isFinite(snapshot?.stalled_since), all: Number.isFinite(snapshot?.last_seen_all_at) ? snapshot.last_seen_all_at : null, fresh };
   const all = objects(snapshot?.jobs).filter((j) => Number.isFinite(j.id)).map((job) => ({ job, ...judge(job, { ...ctx, left: left.get(job.id) ?? null }) }));
   const leads = new Map(all.filter(({ job, st }) => job.kind === 'umbrella' && st.kind !== 'done').map(({ job, st, turn }) => {
     const since = shownSince(job, st);
     return [job.id, {
-      id: job.id, code: jobCode(job), kind: st.kind, turn, ask: st.ask ?? null, name: nameOf(job), title: str(job.title) ?? '', project: str(job.project) ?? '沒寫專案', stream: str(job.stream) ?? null, st,
+      id: job.id, code: jobCode(job), kind: st.kind, turn, ask: st.ask ?? null, name: nameOf(job), title: str(job.title) ?? '', project: projectOf(job), stream: str(job.stream) ?? null, st,
       age: since === null ? null : ageOf(since, now), kids: kidsOf(job),
     }];
   }));
@@ -243,6 +253,8 @@ export function modelOf(snapshot, { now, tz, left = new Map(), fresh = null }) {
   const ended = [];
   for (const { job, st, turn } of all) {
     if (st.kind === 'done') {
+      // 已完成只算做完的：放棄、併進別件的不算（跟 `foreman subproject list` 同一套）。
+      if (job.place !== 'dropped' && !job.merged_into) { const s = subAt.get(subId(job.sub)); if (s) s.done += 1; }
       // 上面那條指揮線的名字：指揮線也結束了拿不到，改用上一層的標題。
       const lead = leadAbove(job);
       ended.push(endedOf(job, tz, lead === null ? str(job.parent?.title) : leads.get(lead).name));
@@ -256,10 +268,12 @@ export function modelOf(snapshot, { now, tz, left = new Map(), fresh = null }) {
       id: job.id, code: jobCode(job), kind: st.kind, turn, ask: st.ask ?? null, say: st.say, val: st.val, spin: st.spin === true, off: st.off === true, icon: st.icon ?? null,
       moved: st.moved ?? null, halt: st.halt ?? null, left: st.left ?? 0, since, age: since === null ? null : ageOf(since, now),
       name: nameOf(job), type: str(job.card?.type), step: track ? track.names[track.at] : null, through: throughOf(job, tz), column: columnOf(job),
-      lead, leadName: lead === null ? null : leads.get(lead).name, project: str(job.project) ?? '沒寫專案', title: str(job.title) ?? '',
+      lead, leadName: lead === null ? null : leads.get(lead).name, project: projectOf(job), title: str(job.title) ?? '',
+      sub: subAt.has(subId(job.sub)) ? subId(job.sub) : null, subName: str(job.sub?.name),
       priority: job.card?.priority === true,
     });
   }
+  for (const c of cards) if (c.sub) subAt.get(c.sub).open += 1;
   cards.sort(order);
   ended.sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity) || b.id - a.id);
   const count = new Map();
@@ -268,7 +282,7 @@ export function modelOf(snapshot, { now, tz, left = new Map(), fresh = null }) {
   const projects = [...count].map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n || (a.name < b.name ? -1 : 1));
   const lines = [...leads.values()].sort((a, b) => a.id - b.id);
   const both = [...cards, ...lines];
-  return { cards, leads: lines, projects, need: both.filter((c) => c.turn === 'new').length, seen: both.filter((c) => c.turn === 'seen').length, open: cards.length, ended };
+  return { cards, leads: lines, projects, subs, need: both.filter((c) => c.turn === 'new').length, seen: both.filter((c) => c.turn === 'seen').length, open: cards.length, ended };
 }
 
 // 已結束的一列。本週剛做完的，`place_since` 是放進本週的時間，所以看 `changed_at`。
@@ -285,12 +299,25 @@ function endedOf(job, tz, leadName = null) {
   };
 }
 
-// 現在要畫哪幾張。pick：{project: 名字或 null（全部）, turn: 只看新的（new）或看過還沒回的（seen）或 null, lead: 只看這條指揮線底下的（編號或 null）}。
-// 只看新的、看過的優先；只看指揮線底下時不看專案：底下的工作可能在別的專案。
+// 一件工作分到的子專案的代號（`專案/名字`）；沒分到是 null。
+const subId = (sub) => (sub && str(sub.project) && str(sub.name) ? `${str(sub.project)}/${str(sub.name)}` : null);
+
+// 現在要畫哪幾張。pick：{project: 名字或 null（全部）, turn: 只看新的（new）或看過還沒回的（seen）或 null, lead: 只看這條指揮線底下的（編號或 null）,
+// subs: 選了的子專案（`專案/名字` 的 Set，沒有或空的是整個專案）}。
+// 只看新的、看過的優先；只看指揮線底下時不看專案：底下的工作可能在別的專案。〔全部〕不看子專案，殘留的選擇不會讓畫面變空。
 export function visible(cards, pick) {
   if (pick.turn) return cards.filter((c) => c.turn === pick.turn);
   if (pick.lead != null) return cards.filter((c) => c.lead === pick.lead);
-  return cards.filter((c) => pick.project === null || c.project === pick.project);
+  if (pick.project === null) return cards;
+  const subs = pick.subs ?? new Set();
+  return cards.filter((c) => c.project === pick.project && (!subs.size || subs.has(c.sub)));
+}
+
+// 子專案那排要畫的子專案：選了一個專案、沒在只看要你處理或某條指揮線底下、那個專案登記了子專案時才有，其他是 null。
+export function subsShown(model, pick) {
+  if (pick.project === null || pick.turn || pick.lead != null) return null;
+  const list = model.subs?.[pick.project];
+  return list?.length ? list : null;
 }
 
 // 已經算在卡片與指揮線上的「剩下要你決定的事」幾件：〔收尾〕的數字要扣掉，不然會重複算。
@@ -408,10 +435,10 @@ export function quotaOf(accounts, now, tz) {
   });
 }
 
-// 記住上次的樣子：排法與篩選（專案、只看新的或看過還沒回、只看哪條指揮線）。搜尋字、收合、開著哪件都不記。
+// 記住上次的樣子：排法與篩選（專案、選了的子專案、只看新的或看過還沒回、只看哪條指揮線）。搜尋字、收合、開著哪件都不記。
 // store 是 localStorage（或測試用的假的）；讀不到、讀不懂、瀏覽器不准存都當沒存，不合的那欄用預設。
 export const VIEW_KEY = 'foreman.work.view.v1';
-export const viewDefault = () => ({ layout: '1', pick: { project: null, turn: null, lead: null } });
+export const viewDefault = () => ({ layout: '1', pick: { project: null, turn: null, lead: null, subs: new Set() } });
 export function savedView(store, key = VIEW_KEY) {
   const out = viewDefault();
   let got;
@@ -422,11 +449,14 @@ export function savedView(store, key = VIEW_KEY) {
   if (typeof p.project === 'string') out.pick.project = p.project;
   if (['new', 'seen'].includes(p.turn)) out.pick.turn = p.turn;
   if (Number.isSafeInteger(p.lead)) out.pick.lead = p.lead;
+  // 選的子專案存成陣列；名單上已經沒有的由 work.js 的 draw 拿掉。
+  if (Array.isArray(p.subs)) out.pick.subs = new Set(p.subs.filter((x) => typeof x === 'string'));
   return out;
 }
 // 寫進去；跟上次寫的一樣就不寫。回這次寫的字（呼叫端留著下次比），寫不進去回 null（下次再試）。
 export function keepView(store, value, last = null, key = VIEW_KEY) {
-  const text = JSON.stringify({ layout: value.layout, pick: { project: value.pick.project, turn: value.pick.turn, lead: value.pick.lead } });
+  const { project, turn, lead } = value.pick;
+  const text = JSON.stringify({ layout: value.layout, pick: { project, turn, lead, subs: [...(value.pick.subs ?? [])] } });
   if (text === last) return last;
   try { store.setItem(key, text); return text; } catch { return null; }
 }

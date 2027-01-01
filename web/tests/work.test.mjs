@@ -6,7 +6,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { classify, tabCount } from '../js/board.js';
 import { okHere } from '../js/dom.js';
 import { BLOCKED_LABEL, KIND_LABEL } from '../js/text.js';
-import { alertsOf, columnOf, detailOf, effort, FIND_MAX, findOf, hits, judge, keepView, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, noticeCount, QUICK, quotaOf, savedView, statusOf, turnOf, unseen, viewDefault, visible, wrapCountOf } from '../js/work-data.js';
+import { alertsOf, columnOf, detailOf, effort, FIND_MAX, findOf, hits, judge, keepView, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, noticeCount, QUICK, quotaOf, savedView, statusOf, subsShown, turnOf, unseen, viewDefault, visible, wrapCountOf } from '../js/work-data.js';
 import { wrapOf } from '../js/wrap.js';
 
 const tz = 'Asia/Taipei';
@@ -204,6 +204,53 @@ test('篩選：專案；只看新的、看過的時跨專案、蓋過只看指�
   assert.deepEqual(m.projects, [{ name: 'foreman', n: 2 }, { name: 'vfa', n: 2 }]);
 });
 
+// 子專案：編的專案 shop 登記了三個子專案，shop-video 整個算 shop 的「本體」。
+const subsSnap = () => {
+  const sub = (name, picked = false) => ({ project: 'shop', name, picked, auto: name });
+  return {
+    subprojects: [{ project: 'shop', covers: ['shop-video'], rest: 1, names: [{ name: '後台', scopes: ['admin'] }, { name: '本體', scopes: [] }, { name: '定位', scopes: ['beacon-*'] }] }],
+    jobs: [
+      job({ id: 1, project: 'shop', sub: sub('後台') }),
+      job({ id: 2, project: 'shop', sub: sub('本體') }),
+      job({ id: 3, project: 'shop', sub: sub('後台'), place: 'done', state: null }),
+      job({ id: 4, project: 'shop', sub: sub('後台'), place: 'dropped', state: null }),
+      job({ id: 5, project: 'shop-video', sub: sub('本體') }),
+      job({ id: 6, project: 'shop-video', kind: 'umbrella', sub: null }),
+      job({ id: 7, project: 'shop', sub: sub('後台'), place: 'done', state: null, merged_into: { id: 1, title: '甲' } }),
+      job({ id: 8, project: 'foreman', sub: null }),
+    ],
+  };
+};
+
+test('子專案：每個一顆、照登記先後、沒有工作的也在；未結束等於點了之後的張數，已完成不算放棄與併進別件的', () => {
+  const m = modelOf(subsSnap(), { now, tz });
+  assert.deepEqual(m.subs.shop.map((x) => [x.name, x.open, x.done]), [['後台', 1, 1], ['本體', 2, 0], ['定位', 0, 0]]);
+  for (const x of m.subs.shop) assert.equal(visible(m.cards, pick({ project: 'shop', subs: new Set([x.id]) })).length, x.open, x.name);
+  // 整個算進 shop 的：卡片、指揮線、件數都在 shop，上面那排不單獨列 shop-video。
+  assert.deepEqual(m.projects.map((x) => [x.name, x.n]), [['shop', 3], ['foreman', 1]]);
+  assert.equal(m.leads[0].project, 'shop');
+  assert.equal(m.cards.find((c) => c.id === 5).project, 'shop');
+  // 沒登記子專案的專案：卡上沒有子專案、也不出那排。
+  assert.equal(m.cards.find((c) => c.id === 8).sub, null);
+  assert.equal(subsShown(m, pick({ project: 'foreman' })), null);
+  // 名單外的名字（登記改了）不算任何一個。
+  const odd = subsSnap();
+  odd.jobs[0].sub = { project: 'shop', name: '不在名單', picked: true, auto: null };
+  assert.equal(modelOf(odd, { now, tz }).cards.find((c) => c.id === 1).sub, null);
+});
+
+test('子專案篩選：點幾個疊加幾個；沒選是整個專案；〔全部〕、只看要你處理、只看指揮線底下不套、也不出那排', () => {
+  const m = modelOf(subsSnap(), { now, tz });
+  const ids = (p) => visible(m.cards, pick(p)).map((c) => c.id).sort();
+  assert.deepEqual(ids({ project: 'shop', subs: new Set(['shop/後台', 'shop/定位']) }), [1]);
+  assert.deepEqual(ids({ project: 'shop', subs: new Set(['shop/後台', 'shop/本體']) }), [1, 2, 5]);
+  assert.deepEqual(ids({ project: 'shop', subs: new Set() }), [1, 2, 5]);
+  assert.deepEqual(ids({ project: 'shop' }), [1, 2, 5]);
+  assert.deepEqual(ids({ project: null, subs: new Set(['shop/定位']) }), [1, 2, 5, 8]);
+  assert.equal(subsShown(m, pick({ project: 'shop' })).length, 3);
+  for (const p of [{ project: null }, { project: 'shop', turn: 'new' }, { project: 'shop', lead: 6 }]) assert.equal(subsShown(m, pick(p)), null, JSON.stringify(p));
+});
+
 test('指揮線那排出哪幾條：全部、選了專案只列那個專案的、只看新的或看過的時只列那一種', () => {
   const m = model(job({ id: 9, kind: 'umbrella', ai: { running: false } }), job({ id: 8, kind: 'umbrella', project: 'vfa', state: 'needs_you', you: you('all_done') }), job({ id: 7, kind: 'umbrella', state: 'finished' }));
   const ids = (p) => leadsShown(m, pick(p)).map((l) => l.id);
@@ -388,10 +435,15 @@ test('頁尾額度：5 小時在 7 天前、80% 以上才寫重算、停了寫�
 
 test('記住上次的樣子：讀不懂、不合、瀏覽器不准存都照預設；跟上次一樣不重寫', () => {
   const box = (text) => ({ data: new Map(text === undefined ? [] : [['k', text]]), getItem(k) { return this.data.get(k) ?? null; }, setItem(k, v) { this.data.set(k, v); } });
-  const good = { layout: '3', pick: { project: 'findmybook', turn: 'new', lead: 7 } };
+  const good = { layout: '3', pick: { project: 'findmybook', turn: 'new', lead: 7, subs: new Set(['findmybook/後台']) } };
+  // 選了的子專案存成陣列，讀回來是 Set；不是字的丟掉。
+  const stored = { ...good, pick: { ...good.pick, subs: ['findmybook/後台'] } };
+  const odd = { ...good, pick: { ...good.pick, subs: ['findmybook/後台', 3, null] } };
   // [存著的字（undefined 是沒存）, 該讀回的]
   for (const [raw, want] of [
-    [JSON.stringify(good), good],
+    [JSON.stringify(stored), good],
+    [JSON.stringify(odd), good],
+    [JSON.stringify({ ...stored, pick: { ...stored.pick, subs: '後台' } }), { ...good, pick: { ...good.pick, subs: new Set() } }],
     [undefined, viewDefault()],
     ['{壞的', viewDefault()],
     [JSON.stringify({ layout: '9', pick: { project: 3, turn: 'x', lead: '7' } }), viewDefault()],
@@ -406,7 +458,7 @@ test('記住上次的樣子：讀不懂、不合、瀏覽器不准存都照預�
   const set = b.setItem.bind(b);
   b.setItem = (k, v) => { writes += 1; set(k, v); };
   const text = keepView(b, { ...good, query: '甲', folds: new Set(['x']) }, null, 'k');
-  assert.deepEqual(JSON.parse(b.getItem('k')), good, '搜尋字、收合不記');
+  assert.deepEqual(JSON.parse(b.getItem('k')), stored, '搜尋字、收合不記');
   assert.equal(keepView(b, good, text, 'k'), text);
   assert.equal(writes, 1);
 });
@@ -481,14 +533,14 @@ test('設了等待的先看等待，不寫成暫停；條件到了還沒開始�
   assert.equal(detailOf(job({ card: { came_from: { id: 9, title: '丙' } } }), { now, tz }).from.id, 9);
 });
 
-// 面板上對使用者一律叫「指揮線」：程式裡的統籌工作、舊的子專案講法不能漏在畫面的字裡。註解不算。
-test('面板的字不再把指揮線叫成子專案或統籌工作', async () => {
+// 面板上對使用者一律叫「指揮線」：程式裡的統籌工作不能漏在畫面的字裡。子專案是真正的子專案（同一個專案底下的分類），會上畫面。註解不算。
+test('面板的字不再把指揮線叫成統籌工作', async () => {
   const js = new URL('../js/', import.meta.url);
   const files = (await readdir(js)).filter((f) => /^work.*\.js$/.test(f) || f === 'text.js');
   assert.ok(files.length > 5);
   for (const f of files) {
     const code = (await readFile(new URL(f, js), 'utf8')).replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map((l) => l.replace(/(^|\s)\/\/.*$/, ''));
-    code.forEach((l, i) => assert.ok(!/統籌|子專案/.test(l), `${f} 第 ${i + 1} 行：${l.trim()}`));
+    code.forEach((l, i) => assert.ok(!/統籌/.test(l), `${f} 第 ${i + 1} 行：${l.trim()}`));
   }
 });
 

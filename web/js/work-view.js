@@ -3,7 +3,7 @@
 import { fill, h, icon } from './dom.js';
 import { toClipboard } from './wrap.js';
 import { autoArea, choices, priorityButton, renderAct, reopenRow } from './work-act.js';
-import { COLUMN_NAME as COLUMN, COLUMNS, effort, haltText, kidsLine, leadsShown, visible } from './work-data.js';
+import { COLUMN_NAME as COLUMN, COLUMNS, effort, haltText, kidsLine, leadsShown, subsShown, visible } from './work-data.js';
 
 const $ = (id) => document.getElementById(id);
 const TYPE = { feature: ['功能開發', 'feat'], fix: ['修正錯誤', 'fix'], topic: ['討論與選型', 'disc'], measure: ['量測', 'meas'], document: ['文件', 'docu'] };
@@ -105,20 +105,44 @@ function leadsRow(model, env) {
   }));
 }
 
+// 子專案那排：選了一個有登記子專案的專案時才有，一個一顆、照登記先後，沒有工作的也在。點了疊加、再點拿掉。
+// 「已完成」手機上藏起來（work.css 720px 那段），只寫未結束。
+const done = (s) => h('span', { class: 'sb-d' }, sep(), `已完成 ${s.done}`);
+function subsRow(model, env) {
+  const shown = subsShown(model, env.pick);
+  if (!shown) return null;
+  const picked = env.pick.subs ?? new Set();
+  return h('div', { class: 'subbar', role: 'group', 'aria-label': '子專案' }, h('span', { class: 'rowname' }, '子專案'), shown.map((s) => {
+    const on = picked.has(s.id);
+    return h('button', { class: `sub${on ? ' on' : ''}`, type: 'button', 'aria-pressed': String(on), 'data-k': `sub:${s.id}`, on: { click: () => env.on.sub(s.id) } },
+      h('span', { class: 'ttl' }, s.name), h('span', { class: 'sb-n' }, `未結束 ${s.open}`, done(s)));
+  }));
+}
+
+// 分組清單的組：有子專案的專案照子專案分（沒分到的歸專案名那組，選了子專案時不畫），其他一個專案一組，照上面那排的順序。
+function groupsOf(model, cards, env) {
+  const picked = env.pick.subs ?? new Set();
+  return model.projects.flatMap(({ name }) => {
+    const mine = cards.filter((c) => c.project === name);
+    const subs = model.subs?.[name];
+    if (!subs?.length) return [{ key: name, title: name, cards: mine }];
+    const all = env.pick.project === null;
+    const parts = subs.filter((s) => !picked.size || picked.has(s.id)).map((s) => ({ key: s.id, title: all ? `${name}・${s.name}` : s.name, cards: mine.filter((c) => c.sub === s.id), sub: s }));
+    if (!picked.size) parts.push({ key: name, title: name, cards: mine.filter((c) => !c.sub) });
+    return parts;
+  }).map((g) => ({ ...g, meta: [`未結束 ${g.cards.length}`, g.sub ? done(g.sub) : null] }));
+}
+
 export function renderBoard(model, env) {
   const cards = visible(model.cards, env.pick);
-  const leads = leadsRow(model, env);
+  const leads = [subsRow(model, env), leadsRow(model, env)];
   const none = { new: '現在沒有要你處理的工作。', seen: '沒有看過還沒回的工作。' };
-  const empty = cards.length || (env.pick.turn && leads) ? null : h('p', { class: 'empty' }, none[env.pick.turn] ?? '這裡沒有還沒結束的工作。');
+  const empty = cards.length || (env.pick.turn && leads[1]) ? null : h('p', { class: 'empty' }, none[env.pick.turn] ?? '這裡沒有還沒結束的工作。');
   let body;
   if (env.layout === '2') {
-    // 一個專案一組，照上面那排的順序。
-    body = h('div', { class: 'L L2' }, leads, empty, model.projects.map(({ name }) => {
-      const mine = cards.filter((c) => c.project === name);
-      return mine.length ? h('section', { class: 'grp', 'data-project': name },
-        h('header', { class: 'g-h' }, icon('w-down', ''), h('h2', { class: 'g-n' }, name), h('span', { class: 'g-m' }, `未結束 ${mine.length}`)),
-        upper(mine).map((c) => row(c, env)), folds(name, mine, env, row)) : null;
-    }));
+    body = h('div', { class: 'L L2' }, leads, empty, groupsOf(model, cards, env).map((g) => (g.cards.length ? h('section', { class: 'grp', 'data-project': g.key },
+      h('header', { class: 'g-h' }, icon('w-down', ''), h('h2', { class: 'g-n' }, g.title), h('span', { class: 'g-m' }, g.meta)),
+      upper(g.cards).map((c) => row(c, env)), folds(g.key, g.cards, env, row)) : null)));
   } else {
     const one = env.layout === '1';
     const boxes = COLUMNS.map((name, i) => {

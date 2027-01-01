@@ -71,6 +71,7 @@
 | `wrap_up` | 物件 | 合併後剩下的事與剛做完的工作，見「收尾」：`{blocks: [{id, project, name, why, alone, talk, items: [{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note, buttons}]}], dropped: [{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note, buttons}], done: [{job, project, at, merged, left, blocks, touched, buttons}]}`，`talk` 是 `{note, at}`，`from`、`job` 是 `{id, title}`，`items` 的 `buttons` 是 `{B98, B99}` 或 null，`dropped` 的 `buttons` 是 `{B81}`，`done` 的 `touched` 是 `{files, total, said}` 或 null，`done` 的 `buttons` 是 `{B100}`，每格是 `{can, check}`、`check` 是 `{leftover}`（`done` 的是 `{job}`） |
 | `chores` | 陣列 | 小事清單：AI 做完工作時順便發現、還沒做掉的小事，照專案、號碼排，每件 `{id, project, what, from: [{id, code, title}], job, waits}`。`from` 是哪幾件工作發現的；`job` 是現在在哪一件裡一起做 `{id, code, title}`，還沒開成、放回清單的是 null；`waits` 是在等什麼、整句給人看，`job` 有值時是 null。沒有是空陣列 |
 | `new_job` | 物件或 null | 〔新增工作〕（B92）那張表能選什麼：`{projects: [{name, why, line}], types, mainlines}`。`projects` 是登記過的每個專案，`why` 是現在不能開改程式的工作（`feature`、`fix`）的原因、能開是 null；其他類型不受它限制，也可以選「不分專案」。`line` 是主線名單不空、這個專案又沒對到主線時的原因（跟開的時候被拒的同一句），每種類型都選不到，選了掛著登記過主線的指揮線時例外（主線跟著指揮線）；其他是 null。`types` 是開得了的工作類型。`mainlines` 是登記過的主線、照登記的先後：不空時「不分專案」展開成一條主線一項，選了就把那條送進 B92 的 `stream`；空的照舊一項「不分專案」。一種都開不了時整欄是 null，畫面不放入口 |
+| `subprojects` | 陣列 | 登記過子專案的專案，照登記先後，每個 `{project, covers, rest, names: [{name, scopes}]}`：`covers` 是整個算進這個專案的其他專案名（那些專案的工作卡片、指揮線與件數都算進 `project`）；`rest` 是標題都沒對到時怎麼算：0 不算任何一個、1 算那個、2 算那個但用指令開時要自己選；`names` 是子專案，照登記先後，`scopes` 是標題括號裡對到它的字（結尾 `*` 是比開頭）。選了一個專案時，畫面照它畫子專案那排；沒登記過任何子專案是空陣列。每次組整包現讀，不存第二份 |
 | `when_met` | 物件 | 等到條件的工作怎麼開始：`{on, ignore_pace, held, pace}`。`on` 是〔條件到了自己開始〕（B93）、`ignore_pace` 是〔不管每天額度〕（B94），都是開關現在的樣子；`held` 是條件到了、還被擋著的件數；`pace` 是最後一次讀到的 7 天用量 `{account, used, expected, read_at, why}`，還沒讀過是 null。`used`、`expected` 是百分比、讀不到是 null，`expected` 是照天數平均現在該用到多少；`why` 有值代表這次讀不到（讀到的時間比現在晚 5 分鐘以上也算）、寫原因，前面幾格留著上一次的 |
 | `discuss` | 物件 | 〔帶我討論〕〔討論結果〕複製的那句要寫的兩個位置 `{exe, db}`：`exe` 控制程式在哪、`db` 資料檔的完整路徑，就是平常那個位置時是 null（那句不帶 `--db`） |
 | `prevent` | 物件 | 「避免再犯」還有幾筆等你決定：`{open}`，上方那個入口照它寫數字，0 不寫。那一頁的內容另外要（見「避免再犯」） |
@@ -133,6 +134,7 @@
 | `changed_at` | 這件最後一次有變的時間：版本號最後加一、`ai.running` 最後變動、或從 `checking` 列出來給你（查完要你決定、沒查出來、過了最晚），取最晚那個。用來判斷「新的」 | 時間 | 否 | 跟著走 | 有 |
 | `title` | 標題 | 字串 | 否 | 會 | 有 |
 | `project` | 所在的 repo | 字串 | 否 | 會 | 有 |
+| `sub` | 分到的子專案（同一個專案底下長期的分類，見整包的 `subprojects`）：`{project, name, picked, auto}`。`project` 是子專案屬於的專案（整個算別的專案的子專案時是那個專案，卡片歸到那裡）、`name` 子專案名、`picked` 真是人或 AI 挑的、假是照標題算的；`auto` 是改回照標題算會分到的名字，分不到是 null。指揮線（做完的也是）、專案沒登記子專案、標題分不到又沒有「其他都算這個」時整格是 null。登記分法會讓這格變，但不加版本號、不發通知：分法是每次組整包現算的 | 物件 | 可 | 挑的那個變了才會；照標題算的跟著分法變、不加 | 有 |
 | `stream` | 主線名（例如「找書」） | 字串 | 可 | 會 | 有 |
 | `moved_from` | 從哪條舊線搬來（舊編號） | 字串 | 可 | 不會變 | 有 |
 | `kind` | `work` 一般工作、`topic` 討論線、`umbrella` 指揮線（統籌工作：步驟表有開著的子工作格，底下的工作隨時能加） | 代號 | 否 | 不會變；指揮線做完、放棄、或步驟表讀不出來時給 `work`，畫面只在沒結束時看它 | `work`、`umbrella` 有；`topic` 還沒排 |
