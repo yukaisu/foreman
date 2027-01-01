@@ -287,8 +287,12 @@ impl<V: Services> Watcher<V> {
                         || action.said().to_string(),
                         |r| format!("{}（被拒：{r}）", action.said()),
                     );
+                    let judged = match c.look {
+                        Some(look) => format!("判斷：{}", look_word(look)),
+                        None => ended_word(c.state),
+                    };
                     self.current.checked.push(format!(
-                        "看有沒有卡住：工作 {} 第 {} 次執行（{}）→ 照答案：{said}",
+                        "看有沒有卡住：工作 {} 第 {} 次執行（{}）{judged} → 照答案：{said}",
                         k.job,
                         k.run,
                         k.ring.words()

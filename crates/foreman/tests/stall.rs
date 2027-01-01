@@ -393,3 +393,41 @@ fn time_away_does_not_count() {
         vec![(7, 2, Ring::Quiet, last)]
     );
 }
+
+/// 停下等你的原因：沒看成的原因自己帶句號不疊兩個；看不出來又什麼都沒寫，不留一個空的「另一個 AI 看過：」；
+/// 看過 3 次只列真的看完的 3 次，排不到的那列不算。
+#[test]
+fn stop_reasons_read_cleanly() {
+    use foreman::store::stall::{Key, StallCheck, State, stop_reason};
+    let row = |mark: Millis, state: State, look: Option<Look>, why: Option<&str>| StallCheck {
+        key: Key {
+            job: 1,
+            run: 1,
+            ring: Ring::Quiet,
+            mark,
+        },
+        state,
+        look,
+        found: (state == State::Done).then(|| "在寫檔".to_string()),
+        advice: None,
+        why: why.map(str::to_string),
+        at: mark,
+        started_at: None,
+        ended_at: None,
+        action: None,
+        no_fault: false,
+    };
+    let gave_up = row(1, State::GaveUp, None, Some("查的 AI 出錯。"));
+    assert!(stop_reason(&gave_up, &[]).ends_with("沒看成：查的 AI 出錯。"));
+    let mut unsure = row(1, State::Done, Some(Look::Unsure), None);
+    unsure.found = None;
+    assert!(stop_reason(&unsure, &[]).ends_with("（叫它去看的原因：15 分鐘沒有新動作）。"));
+    let fine = |m| row(m, State::Done, Some(Look::Fine), None);
+    let mut lapsed = row(3, State::GaveUp, None, Some("排了 30 分鐘還沒派出去"));
+    lapsed.no_fault = true;
+    let capped = row(5, State::Capped, None, None);
+    let rows = [fine(1), fine(2), lapsed, fine(4), capped.clone()];
+    let got = stop_reason(&capped, &rows);
+    assert_eq!(got.matches("判斷：沒卡住").count(), 3, "{got}");
+    assert!(!got.contains("排了 30 分鐘"), "{got}");
+}

@@ -2346,6 +2346,48 @@ fn stall_checks_match_the_code() {
     assert_eq!(listed("action"), actions);
 }
 
+/// 升到第 76 版時，這一版之前就走到最後的列（看完、沒看成、滿 3 次）記 `before`、不補動手，還沒走到最後的留空。
+/// 拿掉遷移檔補 `before` 那句這裡紅。
+#[test]
+fn old_looked_rows_are_not_acted_on() {
+    let dir = temp_dir("mig-stall-before");
+    let mut conn = Connection::open(dir.join("foreman.db")).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..75]).unwrap();
+    // 第 75 版的樣本有工作 2 第 1 次的一列看完、一列 todo；另補其他幾種。
+    conn.execute_batch(&std::fs::read_to_string(sample_path(75)).unwrap())
+        .unwrap();
+    for (mark, state) in [
+        (1, "gave_up"),
+        (2, "capped"),
+        (3, "running"),
+        (4, "skipped"),
+    ] {
+        conn.execute(
+            "INSERT INTO stall_checks (job_id, run, ring, mark, state, at) VALUES (2, 1, 'quiet', ?1, ?2, 5)",
+            rusqlite::params![mark, state],
+        )
+        .unwrap();
+    }
+    migrate(&mut conn, &MIGRATIONS[..76]).unwrap();
+    let got: Vec<(String, Option<String>)> = conn
+        .prepare("SELECT state, action FROM stall_checks ORDER BY mark")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let old = |s: &str, a: Option<&str>| (s.to_string(), a.map(str::to_string));
+    let want = [
+        old("gave_up", Some("before")),
+        old("capped", Some("before")),
+        old("running", None),
+        old("skipped", None),
+        old("done", Some("before")),
+        old("todo", None),
+    ];
+    assert_eq!(got, want);
+}
+
 /// 查停下原因那張表的 CHECK 是抄的：狀態的正本是 `State::ALL`，判斷的正本是 `Verdict::ALL`（經 `verdict_code` 轉成代號）。
 /// 程式多一種、資料檔沒跟著加，寫進去會被拒；兩邊要一字不差。
 #[test]

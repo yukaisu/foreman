@@ -696,7 +696,7 @@ fn a_quiet_ai_is_looked_at_beside_it() {
 /// 做事那支結束、按了重試：新的一次照樣起得來（看卡住的不算這件的工人），看卡住的被請走、記不用看了、晚到的答案不存。
 /// 起看卡住的時系統回錯：記沒看成、不派第二次、停下等你，按重試後也不擋做事那支下一次起（不記成這件工作「起的時候回錯」）。
 #[test]
-fn the_looker_never_holds_up_the_worker() {
+fn a_failed_looker_stops_the_job_but_never_blocks_the_worker() {
     let mut r = rig("beside");
     let (job, run) = r.handed(AI1);
     let key = quiet_key(job, run, r.t);

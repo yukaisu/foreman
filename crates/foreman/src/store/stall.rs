@@ -572,10 +572,13 @@ fn sentence(text: Option<&str>) -> String {
     }
 }
 
-/// 看的 AI 查到的與建議，一段。
+/// 看的 AI 查到的與建議，一段；兩樣都沒寫是空的。
 fn said(c: &StallCheck) -> String {
     let found = sentence(c.found.as_deref());
     let advice = sentence(c.advice.as_deref());
+    if found.is_empty() && advice.is_empty() {
+        return String::new();
+    }
     let advice = if advice.is_empty() {
         String::new()
     } else {
@@ -589,18 +592,19 @@ pub fn stop_reason(c: &StallCheck, rows: &[StallCheck]) -> String {
     let ring = c.key.ring.words();
     match c.state {
         State::GaveUp => {
-            let why = c.why.as_deref().unwrap_or("沒寫原因");
+            let why = sentence(Some(c.why.as_deref().unwrap_or("沒寫原因")));
             let found = sentence(c.found.as_deref());
             let found = if found.is_empty() {
                 String::new()
             } else {
                 format!("它中途查到：{found}")
             };
-            format!("另一個 AI 去看它有沒有卡住，沒看成：{why}。{found}")
+            format!("另一個 AI 去看它有沒有卡住，沒看成：{why}{found}")
         }
         State::Capped => {
+            // 只列真的看完的：滿 3 次也只數看完的（`stall_round.rs`），排不到的不算。
             let before: Vec<String> = (rows.iter())
-                .filter(|r| r.key != c.key)
+                .filter(|r| r.state == State::Done)
                 .filter_map(before_line)
                 .collect();
             format!(
