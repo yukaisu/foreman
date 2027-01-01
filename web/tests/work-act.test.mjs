@@ -622,7 +622,7 @@ test('清單與改版報告裡，好幾件都有的同一顆按鈕認得出是�
   const draw = (key) => h('div', {}, otherView(key, view, 'Asia/Taipei', env).body('sum'));
   const s = show(structuredClone(fixtures.find(([n]) => n === 'wrap-up')[1]));
   one(draw('wrap'), ['B79', 'B10', 'B98', 'B99']);
-  // 原本首頁那份同一批剩事不畫〔標示完成〕〔標示不處理〕，照舊叫「最近劃掉的」；新面板叫「最近關掉的」。
+  // 原本首頁那份同一批剩事不畫〔標示完成〕〔標示不處理〕，照舊叫「最近移除」；新面板叫「最近關閉」。
   const old = h('div', {}, wrapRows(wrapOf(s), { up: true, snapshot: s, tz: 'Asia/Taipei', sel: null, isOpen: () => true, keep: () => {}, openJob: () => {} }));
   assert.equal(old.querySelectorAll('[data-button="B98"]').length, 0);
   assert.match(old.textContent, /最近移除/);
@@ -650,7 +650,7 @@ test('AI 正在調查停止原因：點開的按鈕跟停下等你時一樣，�
   assert.deepEqual(parts.line.map(codeOf), jobView(471).parts().line.map(codeOf));
 });
 
-// 總表那一列：在做組，寫另一個 AI 在查、預計最晚幾點產生結果；沒有紅色「失敗了」標籤，也不寫多久沒動。
+// 總表那一列：在做組，寫另一個 AI 在查、預計最晚幾點產生結果；沒有紅色「執行失敗」標籤，也不寫多久沒動。
 test('AI 正在調查停止原因：總表那列沒有類別標籤，寫預計最晚幾點產生結果、不寫多久沒動', async () => {
   const { jobRow } = await import('../js/rows.js');
   const fx = structuredClone(fixtures.find(([n]) => n === 'trouble')[1]);
@@ -663,5 +663,5 @@ test('AI 正在調查停止原因：總表那列沒有類別標籤，寫預計�
   assert.match(row.querySelector('.right').textContent, /^預計最晚 \d\d:\d\d 產生結果/);
   // 同一件列給你之後才有紅色標籤。
   const failed = jobRow({ ...jobOf(471), state: 'failed' }, 'you', ctx);
-  assert.equal(failed.querySelector('.kind')?.textContent, '失敗了');
+  assert.equal(failed.querySelector('.kind')?.textContent, '執行失敗');
 });

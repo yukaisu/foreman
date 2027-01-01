@@ -134,7 +134,7 @@ pub const MERGING: &str = "正在合併，目前無法修改";
 pub const WRAPPED: &str = "此工作已收尾，如需修改請另建工作";
 pub const RESUME: &str = "請先恢復工作再修改";
 pub const CHILDREN: &str = "子工作尚未完成，完成後再修改";
-pub const STUCK: &str = "請先處理目前卡住的事項再修改";
+pub const STUCK: &str = "請先處理此工作目前待處理的事項再修改";
 pub const GONE: &str = "步驟已變更，請直接在〔對話〕說明";
 pub const OTHER: &str = "AI 正在等待另一題的回答，請先回答該題再修改";
 

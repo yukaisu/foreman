@@ -15,7 +15,7 @@
 //   每日整理：〔新〕、停在最新那天、換一天、按反應鈕後重畫、自動送一次看過、Esc 焦點回那顆，寬 390 與 1200；截圖 work-digest-*.png
 //   系統通知：件數、未讀與已讀兩頁、〔標示已讀〕後移到已讀、已讀那則檢視全文再返回清單，寬 390 與 1200；截圖 work-notice-*.png
 //   AI 調查停止原因：卡在執行中那區、寫預計最晚幾點產生結果，點開有失敗卡與〔重試〕，寬 390 與 1200；截圖 work-checking-*.png
-//   尚未建立工作的事項：入口件數、照專案分組、記一句、移除、取回後清單跟著變、不分專案不帶專案、展開、焦點回入口、沒配對按不動，寬 390 與 1280；截圖 work-notes-*.png
+//   尚未建立工作的事項：入口件數、照專案分組、記一句、沒寫字不送、移除、取回後清單跟著變、一條都沒有、不分專案不帶專案、展開、焦點回入口、沒配對按不動，寬 390 與 1280；截圖 work-notes-*.png
 //   原本首頁還在用的六樣：每日整理、步驟表更新、系統通知、收尾、系統提醒全文、帳號額度，在新面板各找得到
 //   操作：點開、上下一件、展開、Esc、篩選（含從指揮線的說明只看它底下）、搜尋清單（已結束的、鍵盤、照清單走上下一件、找不到）、已結束、去別頁再按上一頁、頁尾不再連回原本的首頁、重抓後都還在、按住時不重畫、連不上
 import { NEXT_QUESTION_MS } from '../web/js/act.js';
@@ -1567,7 +1567,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const p = await openWork(b, width, 'normal', { before: serve(box) });
     const { page } = p;
     const sent = [];
-    // 後端那側照送出的改清單：記一句加在最前面、劃掉移到最近劃掉的、拿回來移回去。
+    // 後端那側照送出的改清單：記一句加在最前面、移除後移到最近移除、取回後移回去。
     let cur = null;
     box.edit = (s) => { if (!cur) cur = { notes: s.notes, dropped: s.notes_dropped }; s.notes = cur.notes; s.notes_dropped = cur.dropped; };
     await page.route('**/api/press*', async (route) => {
@@ -1610,6 +1610,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     // 秒數只防卡死：等原因那句寫出來
     await page.waitForFunction(() => document.querySelector('.nt-res')?.textContent.includes('請先輸入內容'), null, { timeout: 5_000 }).catch(() => {});
     ok(sent.length === 0 && (await text('.nt-res')).includes('請先輸入內容'), '沒寫字按〔記下〕不該送、要寫原因');
+    await look(page, '沒寫字');
     // 記一句放在 vfa：送 B01，那組攤開、最上面是剛記的。
     await page.fill('[data-draft="note:text"]', '入口的條碼貼紙磨損了');
     await page.selectOption('[data-draft="note:project"]', 'vfa');
@@ -1621,7 +1622,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok((await page.locator(group('vfa')).evaluate((e) => e.open)) && (await firstLine('vfa')) === '入口的條碼貼紙磨損了', '記下後 vfa 那組該攤開、最上面是剛記的');
     ok((await page.inputValue('[data-draft="note:text"]')) === '' && (await text('[data-k="entry:notes"] .n')) === '4', '記下後輸入格該清空、入口該寫 4');
     await look(page, '記下後');
-    // 劃掉：那條從組裡不見，最近劃掉的多一條。
+    // 移除：那條從組裡不見，最近移除多一條。
     const id = sent.length + 60;
     const drop = await press(`${group('vfa')} [data-button="B48"][data-note="${id}"]`);
     ok(drop?.action === 'note_delete' && drop.input.note === id, `劃掉送的不對：${JSON.stringify(drop)}`);
@@ -1646,6 +1647,15 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.click('[data-k="bar:close"]');
     ok((await count('.drawer')) === 0 && (await page.evaluate(() => document.activeElement?.dataset.k)) === 'entry:notes', '關掉後焦點該回〔尚未建立工作的事項〕');
     await finish(p, r);
+
+    // 一條都沒有：清單那格寫沒有事項的那句。
+    const e = await openWork(b, width, 'normal', { before: serve({ edit: (x) => { x.notes = []; x.notes_dropped = []; } }) });
+    await ready(e.page);
+    await e.page.click('[data-k="entry:notes"]');
+    await e.page.locator('.drawer[data-other="notes"]').waitFor({ timeout: 5000 }).catch(() => {});
+    ok((await e.page.locator('.drawer').first().innerText().catch(() => '')).includes('目前沒有尚未建立工作的事項'), '一條都沒有時該寫「目前沒有尚未建立工作的事項」');
+    await look(e.page, '空清單');
+    await finish(e, r);
 
     // 沒配對：輸入格與按鈕都按不動。
     const u = await openWork(b, width, 'unpaired');
@@ -2275,7 +2285,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
-  // 停下後另一個 AI 還在查原因（checking）：卡在執行中那區、轉圈、寫預計最晚幾點產生結果，不算需要你處理；
+  // 停下後另一個 AI 還在查原因（checking）：卡在執行中那區、轉圈、寫預計最晚幾點產生結果，不算需要處理；
   // 點開照樣有失敗卡（「另一個 AI」那列）與〔重試〕（B21）。卡與點開各量一次字級、對比、切字，各截一張 work-checking-*.png。
   async function checking(b, width) {
     const r = { bad: [], consoleErrors: [], n: 0 };
@@ -2301,15 +2311,15 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const card = page.locator(`#main [data-id="${id}"]`);
     const text = (await card.innerText().catch(() => '')).replace(/\s+/g, ' ');
     ok(text.includes('AI 正在調查停止原因') && /預計最晚 \S+ 產生結果/.test(text), `#${id} 的卡該寫調查中與預計最晚幾點產生結果，現在「${text.slice(0, 80)}」`);
-    ok((await card.locator('.runl .spin').count()) === 1 && (await card.locator('.need').count()) === 0, `#${id} 的卡該在轉圈、不寫需要你處理`);
+    ok((await card.locator('.runl .spin').count()) === 1 && (await card.locator('.need').count()) === 0, `#${id} 的卡該在轉圈、不寫需要處理`);
     const cut = await card.evaluate((el) => [...el.querySelectorAll('*')].filter((e) => e.getClientRects().length && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflow !== 'visible').map((e) => e.className));
     ok(!cut.length, `#${id} 的卡有字被切到 ${cut}`);
     await card.scrollIntoViewIfNeeded();
     await look('card');
     await card.click();
-    // 秒數只防卡死：等點開的內容畫出失敗卡「另一個 AI」那列；沒等到由下一句報。
-    await page.waitForFunction(() => document.querySelector('.sb')?.innerText.includes('正在查原因'), null, { timeout: 10_000 }).catch(() => {});
-    ok((await page.locator('.sb').innerText().catch(() => '')).includes('正在查原因'), '點開該有失敗卡「另一個 AI」那列（正在查原因）');
+    // 秒數只防卡死：等點開的內容畫出失敗卡「原因調查」那列；沒等到由下一句報。
+    await page.waitForFunction(() => document.querySelector('.sb')?.innerText.includes('正在調查原因'), null, { timeout: 10_000 }).catch(() => {});
+    ok((await page.locator('.sb').innerText().catch(() => '')).includes('正在調查原因'), '點開該有失敗卡「原因調查」那列（正在調查原因）');
     ok((await page.locator('#drawer [data-button="B21"]').count()) > 0, '點開該有〔重試〕');
     await look('open');
     await finish(p, r);

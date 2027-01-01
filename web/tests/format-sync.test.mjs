@@ -276,12 +276,12 @@ test('計畫分上下半的那一行跟控制程式認的一字不差', async ()
   assert.equal(PLAN_DETAIL, rs.match(/pub const DETAIL: &str = "([^"]+)";/)?.[1]);
 });
 
-test('失敗卡「另一個 AI」的五種狀態與三種判斷跟格式說明 `failed` 那列一樣', () => {
+test('失敗卡「原因調查」的五種狀態與三種判斷跟格式說明 `failed` 那列一樣', () => {
   assert.deepEqual(Object.keys(CHECKUP_STATE), codesIn('| `failed` | `{how', '`checkup.state` 是'));
   assert.deepEqual(Object.keys(CHECKUP_VERDICT), codesIn('| `failed` | `{how', '`checkup.verdict` 是'));
 });
 
-test('摘要「另一個 AI」看卡住的五種狀態、三種原因、三種判斷跟格式說明 `stall` 那列一樣，判斷的字也一樣', () => {
+test('摘要「卡住檢查」的五種狀態、三種原因、三種判斷跟格式說明 `stall` 那列一樣，判斷的字也一樣', () => {
   assert.deepEqual(Object.keys(STALL_STATE), codesIn('| `stall` |', '`stall.state` 是'));
   assert.deepEqual(Object.keys(STALL_RING), codesIn('| `stall` |', '`stall.ring` 是'));
   assert.deepEqual(Object.keys(STALL_LOOK), codesIn('| `stall` |', '`stall.look` 是'));

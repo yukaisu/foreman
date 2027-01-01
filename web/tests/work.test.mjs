@@ -72,8 +72,8 @@ test('每種狀態算成什麼、卡上寫什麼、待辦事項寫什麼', () =>
   assert.equal(st({ state: 'ai_gone' }, { stalled: true }).todo, '等待系統恢復');
 });
 
-// 停下後另一個 AI 還在查原因：卡在執行中那區、會轉圈，接預計最晚幾點產生結果；不出「需要你處理」，也不寫停了幾天。
-test('AI 正在調查停止原因：執行中、轉圈、寫預計最晚幾點產生結果，不算需要你處理', () => {
+// 停下後另一個 AI 還在查原因：卡在執行中那區、會轉圈，接預計最晚幾點產生結果；不出「需要處理」，也不寫停了幾天。
+test('AI 正在調查停止原因：執行中、轉圈、寫預計最晚幾點產生結果，不算需要處理', () => {
   const checkup = (due_at) => you('failed', { since: now - 30 * HOUR, detail: { how: 'not_finished', raw: '逾時', checkup: { state: 'checking', due_at } } });
   const s = st({ state: 'checking', you: checkup(now + HOUR / 4), ai: { running: false, last_output_at: now - 30 * HOUR } }, { now });
   assert.deepEqual([s.kind, s.spin, s.say, s.val, s.todo, s.halt ?? null], ['run', true, 'AI 正在調查停止原因', '預計最晚 10:15 產生結果', '目前不需要處理', null]);

@@ -6213,8 +6213,8 @@ async function checkTryout(browser, srvUrl) {
     });
   }
 
-  // 停下後另一個 AI 還在查原因（checking，兩種寬度）：在做組那列寫在查、預計最晚幾點產生結果，沒有紅色「失敗了」標籤、不寫多久沒動；
-  // 點開照樣有失敗卡（「另一個 AI」那列）與〔重試〕（B21）。
+  // 停下後另一個 AI 還在查原因（checking，兩種寬度）：在做組那列寫在查、預計最晚幾點產生結果，沒有紅色「執行失敗」標籤、不寫多久沒動；
+  // 點開照樣有失敗卡（「原因調查」那列）與〔重試〕（B21）。
   for (const width of WIDTHS) {
     await add(at('trouble'), `另一個 AI 在查 ${width}`, async (page) => {
       await page.setViewportSize({ width, height: HEIGHT });
@@ -6233,7 +6233,7 @@ async function checkTryout(browser, srvUrl) {
       await page.click(`${row} button[data-button="B10"]`);
       if (!(await panelLoaded(page, `job:${id}`))) return [...bad, `#${id} 的面板沒打開`];
       const panel = await page.textContent('#panel');
-      if (!panel.includes('另一個 AI正在查原因')) bad.push(`#${id} 面板沒有失敗卡的「另一個 AI」那列`);
+      if (!panel.includes('原因調查正在調查原因')) bad.push(`#${id} 面板沒有失敗卡的「原因調查」那列`);
       if (!(await appear(page, '#panel .pf button[data-button="B21"]'))) bad.push(`#${id} 面板沒有〔重試〕`);
       await shot(page, `checking-${width}-panel`);
       return bad;

@@ -21,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 /// 一句最多幾個字（照字元算，不是位元組）。一句話用不到這麼長；超過多半是貼錯東西。沒有量過。
 /// 之後帶舊看板那批過來、有整段的原文要放進 `text` 而被擋時再放寬。
 pub const NOTE_MAX: usize = 1_000;
-/// 劃掉之後幾天內拿得回來、「最近移除」列幾天。3 天是代定（使用者沒親口選），照〔收尾〕「最近關掉的」的天數；
+/// 移除之後幾天內取得回來、「最近移除」列幾天。3 天是代定（使用者沒親口選），照〔收尾〕「最近關閉」的天數；
 /// 有人反映按錯過了三天才發現時再放寬。
 pub const RESTORE_DAYS: i64 = 3;
 const DAY: Millis = 86_400_000;
@@ -176,7 +176,7 @@ fn restore(conn: &Connection, now: Millis, note: i64, by: By) -> Result<NoteDone
     Ok(NoteDone::Done(note))
 }
 
-/// 劃掉的時間不早於這一刻才拿得回來、才列在「最近移除」。
+/// 移除的時間不早於這一刻才取得回來、才列在「最近移除」。
 pub fn restore_since(now: Millis) -> Millis {
     now.saturating_sub(RESTORE_DAYS * DAY)
 }
@@ -226,7 +226,7 @@ impl Reader {
         rows(self.conn(), &sql, [])
     }
 
-    /// 三天內劃掉的（還拿得回來的），最近劃掉的在前。
+    /// 三天內移除的（還取得回來的），最近移除的在前。
     pub fn notes_dropped(&self, now: Millis) -> Result<Vec<NoteRow>, StoreError> {
         let sql = format!(
             "{COLUMNS} WHERE n.state = 'dropped' AND n.closed_at >= ?1 ORDER BY n.closed_at DESC, n.id DESC"

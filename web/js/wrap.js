@@ -26,7 +26,7 @@ function needsYou(item, job) {
 
 // 回 null（後端沒給這欄），或：
 //   blocks  有要你的塊 [{id, name, why, count, items: [{item, job, same}]}]，只帶要你的；same 是排在前面、指到同一件工作的那件剩事
-//   idle    現在不用你的 [{item, job}]；dropped 最近劃掉的
+//   idle    現在不用你的 [{item, job}]；dropped 最近移除
 //   done    剛做完的 [{id, code, title, project, at, merged, delivered, left, blocks, where, yours, buttons, touched}]，yours 是剩下的裡面要你的幾件，where 是它們在上面哪幾塊（塊名），
 //           touched 是合進去時動到的把關檔 {files, total, said}（沒有是 null），
 //           blocks 是後端給的塊號，merged 是 you（你按的合併）、auto（自己合的）或 null，buttons 放〔標示已讀〕（B100）
@@ -313,7 +313,7 @@ function toldLine() {
   return told?.phase === 'ok' ? h('p', { class: 'took' }, resultSpan(told)) : null;
 }
 
-// 收起來的「現在不用你的」，裡面接最近關掉的（原本首頁沒傳 closeable，照舊叫「最近劃掉的」）。
+// 收起來的「現在不用你的」，裡面接最近關閉（新面板傳 closeable）或最近移除（原本首頁）。
 function idleFold(w, cx) {
   const { idle, dropped } = w;
   const goneName = cx.closeable ? '最近關閉' : '最近移除';

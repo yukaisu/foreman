@@ -941,8 +941,8 @@ on_fail = { back_to = "implement", max = 2 }
     }
 }
 
-/// 〔還沒開成工作的事〕那三顆（B01 記一句、B48 劃掉與拿回來，`job` 是 null）從網頁送：資料檔記著是網頁按的、
-/// 劃掉寫固定那句原因；整包的 `notes`、`notes_dropped` 跟著變。5 秒內同一句送兩次只多一筆（經防連按那一層）。
+/// 〔尚未建立工作的事項〕那三顆（B01 記下、B48 移除與取回，`job` 是 null）從網頁送：資料檔記著是網頁按的、
+/// 移除寫固定那句原因；整包的 `notes`、`notes_dropped` 跟著變。5 秒內同一句送兩次只多一筆（經防連按那一層）。
 #[test]
 fn notes_are_added_dropped_and_restored_from_the_page() {
     let w = web_store::World::empty("web-press-notes");
