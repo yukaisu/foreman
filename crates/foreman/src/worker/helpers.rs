@@ -88,6 +88,8 @@ pub struct ToolBack {
     pub is_error: bool,
     /// `tool_use_result.status`；沒有是空的。
     pub status: Option<String>,
+    /// `tool_result` 的 `content` 原樣：給工人數「同樣的結果」（`repeat.rs`），這裡不看。
+    pub content: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

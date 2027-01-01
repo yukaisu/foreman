@@ -1,15 +1,19 @@
 //! AI 還在跑、但看起來卡住時派另一個 AI 去看：`Watcher::ring_stalls` 排進去（每輪巡完之後叫），
 //! `Watcher::stall_round` 派與收（巡查第 3.7 步，在查停下原因之後）。查的 AI 本身與什麼時候響（`rings`）在 `worker/stall.rs`。
 //!
-//! 排進去：在跑、已經交給工人的 AI 格子（統籌工作起來看那格、程式格子、紅隊練習不看），`rings` 說該響、這次執行還沒排過
-//! 這一列就寫一列 `todo`。這次執行已經真的看完 `LOOKS_MAX` 次，寫入那層直接記 `capped`。
-//! 同一段安靜每秒都會再響：排過的記在 `Watcher.rung`，不再送寫入；第一次碰到某次執行時從資料檔讀回來填。
+//! 排進去：在跑、已經交給工人的 AI 格子（統籌工作起來看那格、程式格子、紅隊練習不看），`rings`（安靜太久）或
+//! `repeat_rings`（同一個動作同樣的結果滿 `REPEAT_MIN` 次，看工人回報的 `Watcher.repeats`）說該響、這次執行還沒排過
+//! 這一列就寫一列 `todo`；重複那種同時存一行細節（`repeat_detail`），派的時候原樣帶給查的 AI。
+//! 這次執行已經真的看完 `LOOKS_MAX` 次，寫入那層直接記 `capped`。
+//! 同一段安靜、同一種重複每秒都會再響：排過的記在 `Watcher.rung`，不再送寫入；第一次碰到某次執行時從資料檔讀回來填。
 //!
 //! 每筆還沒看完的（`todo`、`running`）照順序看：
 //! 1. 那次執行已經不在跑（做完、被重試、被放棄）→ `skipped`，查的工人還活著就請它收。
 //! 2. `running`：結果檔讀得到 → 收成 `done` 或 `gave_up`；工人不在又沒結果 → `gave_up`；看超過 `limit` → 請它收、`gave_up`。
-//! 3. `todo`：這次執行已經看完 `LOOKS_MAX` 次 → `capped`；這段安靜已經被打斷 → `skipped`；排了 `wait` 還沒派出去 → `gave_up`；
+//! 3. `todo`：這次執行已經看完 `LOOKS_MAX` 次 → `capped`；這段安靜已經被打斷（只有安靜那種看，`interrupted`）→ `skipped`；
+//!    排了 `wait` 還沒派出去 → `gave_up`；
 //!    同一次執行已有一列在看、兩種查的 AI 合起來沒空位、過不了起 AI 前那兩關 → 等（等的時候不整理、不寫資料檔）。
+//!    重複那種本來就一直在動，不看有沒有新動作，只在那次執行結束時（第 1 步）不用看了。
 //! 4. 派：在另一條執行緒整理紀錄，整理好那一輪照樣先走第 3 步（安靜有沒有被打斷），才起工人；準備時先記 `running` 再起。
 //!    第 3 步用巡查開頭讀的那份執行，新動作要到這一輪寫完回報才進資料檔，晚一輪才看得到。
 //!
@@ -18,12 +22,16 @@
 
 use super::checkup_round::Gathering;
 use super::{Flow, UnitStart, Watcher, Who, ms};
+use crate::store::stall::Ring;
 use crate::store::stall::{Key, StallCheck, StallWrite, State};
 use crate::store::{JobId, Millis, Read, RunRow, StoreError};
 use crate::worker::checkup::{self, NotFound, when};
 use crate::worker::message::{Finish, Launch, read_finish, write_order};
+use crate::worker::repeat::Repeat;
 use crate::worker::service::{Services, WorkerCommand};
-use crate::worker::stall::{self as looker, LOOKS_MAX, Live, Look, Why, gather_live, rings};
+use crate::worker::stall::{
+    self as looker, LOOKS_MAX, Live, Look, REPEAT_MIN, Why, gather_live, repeat_rings, rings,
+};
 use crate::workspace;
 use foreman_core::table::Body;
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,7 +117,9 @@ impl<V: Services> Watcher<V> {
         };
         let open: BTreeSet<(JobId, u64)> = runs.iter().map(|r| (r.job, r.run)).collect();
         self.rung.retain(|k, _| open.contains(k));
+        self.repeats.retain(|k, _| open.contains(k));
         // 先照開始時刻算一次（交給工人一定在開始之後，照它算都不響就一定不響）：平常一輪不多讀。
+        // 重複那種已經排過的（記在 `rung`）也不算：不然排過一列之後每秒都要多讀兩次資料檔。
         let lent: Vec<&RunRow> = runs.iter().filter(|r| r.worker.is_some()).collect();
         let early: Vec<Live> = (lent.iter())
             .map(|r| Live {
@@ -119,9 +129,20 @@ impl<V: Services> Watcher<V> {
                 last_output_at: r.last_output_at,
             })
             .collect();
-        let maybe: BTreeSet<(JobId, u64)> = (rings(now, self.back_at, &early).into_iter())
+        let mut maybe: BTreeSet<(JobId, u64)> = (rings(now, self.back_at, &early).into_iter())
             .map(|(job, run, ..)| (job, run))
             .collect();
+        maybe.extend(
+            (self.repeats.iter())
+                .filter(|(k, reps)| {
+                    let rung = self.rung.get(*k);
+                    (reps.iter()).any(|r| {
+                        r.times >= REPEAT_MIN
+                            && !rung.is_some_and(|s| s.contains(&(Ring::Repeat, r.first_at)))
+                    })
+                })
+                .map(|(k, _)| *k),
+        );
         if maybe.is_empty() {
             return;
         }
@@ -147,14 +168,21 @@ impl<V: Services> Watcher<V> {
                 });
             }
         }
-        for (job, run, ring, mark) in rings(now, self.back_at, &live) {
-            let key = Key {
-                job,
-                run,
-                ring,
-                mark,
-            };
-            if self.queue_stall(now, key) == Err(Flow::Closed) {
+        let mut due: Vec<(Key, Option<String>)> = (rings(now, self.back_at, &live).into_iter())
+            .map(|(job, run, ring, mark)| (key_of(job, run, ring, mark), None))
+            .collect();
+        for l in &live {
+            let reps = self
+                .repeats
+                .get(&(l.job, l.run))
+                .map_or(&[][..], Vec::as_slice);
+            for (job, run, ring, mark) in repeat_rings(l.job, l.run, reps) {
+                let detail = reps.iter().find(|r| r.first_at == mark).map(repeat_detail);
+                due.push((key_of(job, run, ring, mark), detail));
+            }
+        }
+        for (key, detail) in due {
+            if self.queue_stall(now, key, detail) == Err(Flow::Closed) {
                 return;
             }
         }
@@ -182,7 +210,7 @@ impl<V: Services> Watcher<V> {
     }
 
     /// 響了：這次執行還沒排過這一列才送寫入。第一次碰到這次執行時從資料檔讀回排過哪些。
-    fn queue_stall(&mut self, now: Millis, key: Key) -> Result<(), Flow> {
+    fn queue_stall(&mut self, now: Millis, key: Key, detail: Option<String>) -> Result<(), Flow> {
         let run = (key.job, key.run);
         if !self.rung.contains_key(&run) {
             match self.reader.stall_checks(key.job, key.run) {
@@ -206,7 +234,7 @@ impl<V: Services> Watcher<V> {
         {
             return Ok(());
         }
-        if !self.put_stall(StallWrite::Queue { key, now })? {
+        if !self.put_stall(StallWrite::Queue { key, now, detail })? {
             return Ok(());
         }
         self.rung
@@ -305,7 +333,7 @@ impl<V: Services> Watcher<V> {
             Some(_) => {}
             None => return Ok(false),
         }
-        if interrupted(last, k.mark) {
+        if interrupted(k.ring, last, k.mark) {
             self.stall_end(now, c, State::Skipped, fail("派之前已經有新動作"))?;
             return Ok(false);
         }
@@ -471,8 +499,13 @@ impl<V: Services> Watcher<V> {
                 return Ok(false);
             }
         };
+        // 重複那種帶存下來的細節（是什麼動作、回來的開頭）：查的 AI 只看得到叫了哪些工具、看不到回來什麼，這行是唯一的地方。
+        let ring = match (k.ring, c.detail.as_deref()) {
+            (Ring::Repeat, Some(detail)) => detail.to_string(),
+            _ => k.ring.words().to_string(),
+        };
         let why = Why {
-            ring: k.ring.words().to_string(),
+            ring,
             since: k.mark,
             handed_at,
             now,
@@ -617,9 +650,35 @@ impl<V: Services> Watcher<V> {
     }
 }
 
-/// 最後一次有動作比這段安靜開始的那一刻新：安靜已經被打斷。
-fn interrupted(last: Option<Millis>, mark: Millis) -> bool {
-    last.is_some_and(|l| l > mark)
+/// 最後一次有動作比這段安靜開始的那一刻新：安靜已經被打斷。重複那種本來就一直在動、第幾回是第一次回來的時刻，
+/// 照這樣判每一列都會被丟掉，所以不判（拿掉這個分支 tests/stall_flow.rs 排了之後一直有動作照樣派那支紅）。
+fn interrupted(ring: Ring, last: Option<Millis>, mark: Millis) -> bool {
+    match ring {
+        Ring::Quiet | Ring::Long => last.is_some_and(|l| l > mark),
+        Ring::Repeat => false,
+    }
+}
+
+fn key_of(job: JobId, run: u64, ring: Ring, mark: Millis) -> Key {
+    Key {
+        job,
+        run,
+        ring,
+        mark,
+    }
+}
+
+/// 重複那一列存的細節，一行白話：出現幾次、最近一次幾點、動作、回來的開頭（兩樣工人已經遮過、截過、接成一行）。
+/// 回來的開頭用「」包起來，後面接的字不會被讀成工具輸出的一部分。改了這行的寫法要重考查的 AI（`stall_exam`），
+/// tests/stall_flow.rs 比對整行。
+fn repeat_detail(r: &Repeat) -> String {
+    format!(
+        "同一個動作、同樣的結果出現了 {} 次，最近一次在 {}。動作：{}。回來的開頭：「{}」",
+        r.times,
+        when(Some(r.last_at)),
+        r.action,
+        r.result
+    )
 }
 
 fn fail(why: &str) -> Result<(Look, String, String), NotFound> {

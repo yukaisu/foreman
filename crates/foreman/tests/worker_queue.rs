@@ -389,6 +389,7 @@ impl Rig {
             account: Some(ME.to_string()),
             quota,
             doing: None,
+            repeats: Vec::new(),
         };
         write_beat(&run_dir(&self.runs, job, self.run(job)), &b).unwrap();
     }

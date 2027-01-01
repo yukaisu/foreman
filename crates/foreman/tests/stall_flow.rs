@@ -1,6 +1,7 @@
 //! AI 還在跑、但看起來卡住時派另一個 AI 去看（`worker/watch/stall_round.rs`，寫入在 `store/stall.rs`）：
 //! 滿 15 分鐘沒動作排一列、做事那支照常跑；有新動作、還沒交給工人、程式格子、紅隊練習不排；同一段安靜每秒重算只寫一次；
-//! 重開不重排、控制程式停著的時間不算；看完 3 次再響記 `capped`；派查的 AI、收答案、各種沒看成；
+//! 重開不重排、控制程式停著的時間不算；看完 3 次再響記 `capped`；同一個動作同樣的結果滿 6 次也排一列（一種一列、帶細節、
+//! 一直有新動作照樣派）；派查的 AI、收答案、各種沒看成；
 //! 查的 AI 跟做事的 AI 同時在，不擋也不收做事那支；兩種查的 AI 合起來同時最多 2 支（兩個方向）；同一次執行一次只看一列。
 //!
 //! 邊界：
@@ -24,6 +25,7 @@ use foreman::store::{Actor, By, Changed, JobId, Millis, ProcId, Project, Read};
 use foreman::worker::message::{
     Beat, FORMAT, Finish, RESULT_FILE, read_order, run_dir, write_beat, write_finish,
 };
+use foreman::worker::repeat::Repeat;
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::stall::{Look, Why};
 use foreman::worker::watch::{Checkups, Config, Stalls, Watcher, stall_dir};
@@ -112,7 +114,8 @@ fn quick_live(
 ) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(into).unwrap();
     std::fs::write(into.join("before.txt"), why.before.join("\n")).unwrap();
-    Ok(vec!["before.txt".to_string()])
+    std::fs::write(into.join("why.txt"), format!("{}\n{}", why.ring, why.since)).unwrap();
+    Ok(vec!["before.txt".to_string(), "why.txt".to_string()])
 }
 
 /// 測試放行之前一直在整理（只有 `a_quiet_ai_is_looked_at_beside_it` 用）。
@@ -145,6 +148,8 @@ struct Rig {
     t: Millis,
     /// 每次執行的回報序號（回報要比上一份新才算數）。
     seq: BTreeMap<(JobId, u64), u64>,
+    /// 每次執行的回報帶的重複（`beat` 每次照這份寫）。
+    reps: BTreeMap<(JobId, u64), Vec<Repeat>>,
 }
 
 fn rig(name: &str) -> Rig {
@@ -198,6 +203,7 @@ fn rig(name: &str) -> Rig {
         watcher,
         t: at(0),
         seq: BTreeMap::new(),
+        reps: BTreeMap::new(),
     }
 }
 
@@ -308,6 +314,7 @@ impl Rig {
             doing: None,
             model: None,
             model_asked: None,
+            repeats: self.reps.get(&(job, run)).cloned().unwrap_or_default(),
         };
         write_beat(&dir, &b).unwrap();
     }
@@ -409,7 +416,11 @@ impl Rig {
     fn put(&self, key: Key, state: State) {
         assert!(
             self.h
-                .stall(StallWrite::Queue { key, now: self.t })
+                .stall(StallWrite::Queue {
+                    key,
+                    now: self.t,
+                    detail: None
+                })
                 .unwrap()
         );
         if state == State::Todo {
@@ -528,7 +539,12 @@ fn a_quiet_stretch_is_written_once() {
     assert_eq!(r.rows(job, run).len(), 1);
     // 真的送了同一列：寫入那層不多一列、不發通知。
     let key = r.rows(job, run)[0].key;
-    assert!(!r.h.stall(StallWrite::Queue { key, now: r.t }).unwrap());
+    let again = StallWrite::Queue {
+        key,
+        now: r.t,
+        detail: None,
+    };
+    assert!(!r.h.stall(again).unwrap());
     let pages = changes
         .try_iter()
         .filter(|c| matches!(c, Changed::Page))
@@ -914,4 +930,147 @@ fn a_looker_quota_hit_stops_the_account() {
     let accounts = Reader::open(&r.db).unwrap().accounts().unwrap();
     let stopped = (accounts.iter()).any(|a| a.account == "a@example.com" && a.stopped.is_some());
     assert!(stopped, "撞額度帳號沒停：{accounts:?}");
+}
+
+/// 一種重複：出現 `times` 次，第一次在 `first`、最近一次在 `last`。
+fn kind(times: u32, first: Millis, last: Millis, action: &str) -> Repeat {
+    Repeat {
+        times,
+        first_at: first,
+        last_at: last,
+        action: action.to_string(),
+        result: "flock: failed to get lock".to_string(),
+    }
+}
+
+fn repeat_key(job: JobId, run: u64, mark: Millis) -> Key {
+    Key {
+        job,
+        run,
+        ring: Ring::Repeat,
+        mark,
+    }
+}
+
+/// 派查的 AI 時帶過去的那句（整行比，改了寫法要重考查的 AI）。
+fn detail_of(times: u32, last: Millis, action: &str) -> String {
+    let clock = format!(
+        "{}:{:02}",
+        foreman::taipei::date_clock(last),
+        last.div_euclid(1_000).rem_euclid(60)
+    );
+    format!(
+        "同一個動作、同樣的結果出現了 {times} 次，最近一次在 {clock}。動作：{action}。回來的開頭：「flock: failed to get lock」"
+    )
+}
+
+/// 同一個動作同樣的結果：5 次不排、滿 6 次排一列（第幾回＝第一次回來的時刻、帶細節），7、8 次不再排；
+/// 另一種之後也滿 6 次（比前一種少）照樣再排一列；控制程式重開後不重排。
+#[test]
+fn six_repeats_queue_one_row_per_kind() {
+    let mut r = rig("repeat");
+    let (job, run) = r.handed(AI1);
+    // 兩支查原因占滿位置：排了的列一直是 todo，只看排不排。
+    let _ = (r.stop_one(), r.stop_one());
+    let (first, lock) = (r.t + SEC, "Bash flock -w 600 /tmp/x.lock make");
+    r.reps
+        .insert((job, run), vec![kind(5, first, r.t + 2 * SEC, lock)]);
+    r.ticks(&[(job, run)], 3, Some(r.t));
+    assert!(r.rows(job, run).is_empty(), "5 次就排了");
+
+    let last = r.t;
+    r.reps.insert((job, run), vec![kind(6, first, last, lock)]);
+    r.ticks(&[(job, run)], 1, Some(r.t));
+    let rows = r.rows(job, run);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (rows[0].key, rows[0].state),
+        (repeat_key(job, run, first), State::Todo)
+    );
+    assert_eq!(
+        rows[0].detail.as_deref(),
+        Some(detail_of(6, last, lock).as_str())
+    );
+
+    for times in [7, 8] {
+        r.reps
+            .insert((job, run), vec![kind(times, first, r.t, lock)]);
+        r.ticks(&[(job, run)], 2, Some(r.t));
+    }
+    assert_eq!(r.rows(job, run).len(), 1, "7、8 次又排了");
+
+    let (second, read) = (r.t, "Read /tmp/shot.png");
+    r.reps.insert(
+        (job, run),
+        vec![kind(8, first, r.t, lock), kind(6, second, r.t, read)],
+    );
+    r.ticks(&[(job, run)], 1, Some(r.t));
+    let keys: Vec<Key> = r.rows(job, run).iter().map(|c| c.key).collect();
+    assert_eq!(
+        keys,
+        [repeat_key(job, run, first), repeat_key(job, run, second)]
+    );
+
+    r.restart();
+    let changes = r.h.subscribe().unwrap();
+    r.ticks(&[(job, run)], 2, Some(r.t));
+    assert_eq!(r.rows(job, run).len(), 2, "重開後重排了");
+    assert_eq!(changes.try_iter().count(), 0, "重開後重寫了");
+}
+
+/// 重複那種排了之後，做事的 AI 一直有新動作照樣派出去、帶著細節，走到看完（拿掉「只有安靜那種看有沒有被打斷」這裡紅）。
+#[test]
+fn a_repeat_row_is_sent_while_the_ai_keeps_moving() {
+    let mut r = rig("repeat-send");
+    let (job, run) = r.handed(AI1);
+    // 第一次回來在 10 秒前；之後每份回報的最後一次有動作都是當下，比第幾回新。
+    let (first, action) = (r.t - 10 * SEC, "Bash cargo test");
+    let last = r.t - 6 * SEC;
+    r.reps
+        .insert((job, run), vec![kind(6, first, last, action)]);
+    let key = repeat_key(job, run, first);
+    let end = Instant::now() + Duration::from_secs(5);
+    while r.rows(job, run).iter().all(|c| c.state != State::Running) {
+        // 秒數只防卡死：等另一條執行緒把紀錄整理完。
+        assert!(
+            Instant::now() < end,
+            "重複那列沒派出去：{:?}",
+            r.rows(job, run)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        r.ticks(&[(job, run)], 1, Some(r.t));
+    }
+    assert_eq!(r.state(key), State::Running);
+    let why = std::fs::read_to_string(stall_dir(&r.runs, &key).join("pack/why.txt")).unwrap();
+    assert_eq!(why, format!("{}\n{first}", detail_of(6, last, action)));
+    r.answer(key, json!({"kind": "passed"}), "判斷：卡住了\n停掉重做");
+    r.tick_after(SEC);
+    assert_eq!(r.state(key), State::Done);
+}
+
+/// 重複那列還沒派出去、那次執行就結束了：記不用看了。15 分鐘那種已經看完 3 次，重複再響記滿 3 次、不派。
+#[test]
+fn a_repeat_row_ends_with_the_run_and_counts_toward_three() {
+    let mut r = rig("repeat-end");
+    let (job, run) = r.handed(AI1);
+    let _ = (r.stop_one(), r.stop_one());
+    let first = r.t + SEC;
+    r.reps
+        .insert((job, run), vec![kind(6, first, first, "Bash ls")]);
+    r.ticks(&[(job, run)], 1, Some(r.t));
+    let key = repeat_key(job, run, first);
+    assert_eq!(r.state(key), State::Todo);
+    let _ = r.retry(job, run);
+    r.tick_after(SEC);
+    assert_eq!(r.state(key), State::Skipped);
+
+    let (job, run) = r.handed(AI1);
+    for mark in 1..=3 {
+        r.put(quiet_key(job, run, mark), State::Done);
+    }
+    let first = r.t + SEC;
+    r.reps
+        .insert((job, run), vec![kind(6, first, first, "Bash ls")]);
+    r.ticks(&[(job, run)], 1, Some(r.t));
+    assert_eq!(r.state(repeat_key(job, run, first)), State::Capped);
 }

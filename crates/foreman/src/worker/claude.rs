@@ -11,7 +11,7 @@
 
 use super::helpers::ToolBack;
 use super::launch::{Launcher, Talk};
-use super::line::Line;
+use super::line::{Call, Line};
 use super::message::{
     AiError, BadForm, CriteriaSaid, FilesSaid, FormSaid, Launch, Note, Order, Outcome, Quota,
     QuotaWindow, SaidCheck, SaidFile, good_rows, head,
@@ -529,6 +529,7 @@ fn tools_done(value: &Value) -> Line {
             id: str_of(b, "tool_use_id").unwrap_or("").to_string(),
             is_error: b.get("is_error").and_then(Value::as_bool) == Some(true),
             status: status.map(str::to_string),
+            content: b.get("content").cloned().unwrap_or(Value::Null),
         })
         .collect();
     if backs.is_empty() {
@@ -538,7 +539,7 @@ fn tools_done(value: &Value) -> Line {
 }
 
 /// 助手那一行：文字段接起來是 AI 說的話；工具呼叫帶的 `description`（Bash 有）當「在做什麼」的備用。
-/// 兩樣都沒有（只有思考、沒說明的工具呼叫）算一般輸出。2026-12-18 用 2.1.352 錄到的長相：
+/// 工具呼叫另外帶出編號、工具名、參數（`calls`，給工人數重複）。三樣都沒有（只有思考）算一般輸出。2026-12-18 用 2.1.352 錄到的長相：
 /// `message.content` 是一串 `{"type":"text","text":…}`、`{"type":"tool_use","input":{"description":…}}`、`{"type":"thinking",…}`。
 fn said(value: &Value) -> Line {
     let blocks = value
@@ -559,12 +560,25 @@ fn said(value: &Value) -> Line {
         .filter_map(|b| b.pointer("/input/description").and_then(Value::as_str))
         .rfind(|d| !d.trim().is_empty())
         .map(str::to_string);
-    if text.is_empty() && doing.is_none() {
+    // 工人數「同一個動作同樣的結果出現幾次」用（`repeat.rs`）；沒有編號的配不到結果，不收。
+    let calls: Vec<Call> = blocks
+        .iter()
+        .filter(|b| kind(b).as_deref() == Some("tool_use"))
+        .filter_map(|b| {
+            Some(Call {
+                id: str_of(b, "id").filter(|i| !i.is_empty())?.to_string(),
+                tool: str_of(b, "name").unwrap_or("").to_string(),
+                input: b.get("input").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    if text.is_empty() && doing.is_none() && calls.is_empty() {
         return Line::Output;
     }
     Line::Said {
         text: text.join("\n\n"),
         doing,
+        calls,
     }
 }
 

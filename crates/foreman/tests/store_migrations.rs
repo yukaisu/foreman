@@ -346,6 +346,10 @@ const PINNED: &[(&str, &str)] = &[
         "075_question_held",
         "c61b124aeed76f25641b03569145affe4d3315c9217aace9c55c893fcda17e5c",
     ),
+    (
+        "076_stall_detail",
+        "334b1a0c726bd1c046be42c6e2f0e17ebd6f94bf03ce13151ef101717f9ba9fd",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -488,6 +492,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (73, BUILT_V18),
     (74, BUILT_V18),
     (75, BUILT_V18),
+    (76, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1831,6 +1836,7 @@ fn build_sample(db: &Path) -> String {
             h.stall(StallWrite::Queue {
                 key: first,
                 now: NOW,
+                detail: None,
             })
             .unwrap();
             h.stall(set(State::Running, None)).unwrap();
@@ -1839,6 +1845,22 @@ fn build_sample(db: &Path) -> String {
             h.stall(StallWrite::Queue {
                 key: again,
                 now: NOW,
+                detail: None,
+            })
+            .unwrap();
+            // 第 76 版起多一欄細節：同一個動作同樣的結果滿 6 次，排了一列還在等派。
+            let repeat = Key {
+                ring: Ring::Repeat,
+                ..key(NOW - 5 * 60_000)
+            };
+            h.stall(StallWrite::Queue {
+                key: repeat,
+                now: NOW,
+                detail: Some(
+                    "同一個動作、同樣的結果出現了 6 次，最近一次在 12-31 10:53:41。\
+                     動作：Bash cargo test。回來的開頭：「test result: FAILED」"
+                        .to_string(),
+                ),
             })
             .unwrap();
         }
