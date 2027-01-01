@@ -709,14 +709,20 @@ fn doubt(tx: &Transaction, job: JobId, by: Option<JobId>) -> Result<Option<Strin
 pub(super) const GAVE_UP: &str = "(state = 'job' AND EXISTS \
      (SELECT 1 FROM jobs WHERE id = leftovers.became_job AND place = 'dropped'))";
 
-/// 收掉一件：做完、劃掉、變成另一件工作。收還沒處理的，與變成的那件工作已經放棄的。
+/// `settle` 收哪些（SQL 條件，表是 `leftovers`）：還沒處理的，與變成的那件工作已經放棄的。
+/// 網頁畫不畫〔做好了〕〔不用做〕（`LeftoverRow::can_settle`）也照這一句，不各寫一份。
+pub(in crate::store) fn settleable() -> String {
+    format!("(state = 'open' OR {GAVE_UP})")
+}
+
+/// 收掉一件：做完、劃掉、變成另一件工作。收哪些見 `settleable`。
 pub(in crate::store) fn settle(
     conn: &mut Connection,
     now: Millis,
     act: &SettleAct,
 ) -> Result<Settled, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let settled = settle_in(&tx, now, act, &format!("(state = 'open' OR {GAVE_UP})"))?;
+    let settled = settle_in(&tx, now, act, &settleable())?;
     tx.commit()?;
     Ok(settled)
 }

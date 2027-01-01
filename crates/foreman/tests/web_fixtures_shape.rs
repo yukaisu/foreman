@@ -600,7 +600,8 @@ impl Spec {
 }
 
 fn is_button_name(s: &str) -> bool {
-    s.len() == 3 && s.starts_with('B') && s[1..].chars().all(|c| c.is_ascii_digit())
+    // B 加至少兩位數：B01～B99 之後接 B100。
+    s.len() >= 3 && s.starts_with('B') && s[1..].chars().all(|c| c.is_ascii_digit())
 }
 
 // ───────────────────────── 寫成句子、只能抄在這裡的形狀 ─────────────────────────
@@ -664,9 +665,14 @@ const LEFTOVER: T = Obj(&[
     ("job", Opt(&ID_TITLE)),
     ("how", Opt(&Str)),
     ("note", Opt(&Str)),
+    ("buttons", Opt(&SETTLE)),
 ]);
 
-/// 劃掉的一件：同上，多〔拿回來〕。
+/// 還收得了的剩事的〔做好了〕〔不用做〕，收不了是 null。
+const SETTLE_ONE: T = Obj(&[("can", Bool), ("check", Obj(&[("leftover", Int)]))]);
+const SETTLE: T = Obj(&[("B98", SETTLE_ONE), ("B99", SETTLE_ONE)]);
+
+/// 關掉的一件：同上，多〔拿回來〕。
 const DROPPED: T = Obj(&[
     ("id", Int),
     ("from", ID_TITLE),
@@ -757,9 +763,18 @@ const NESTED: &[(&str, T)] = &[
                 "done",
                 Arr(&Obj(&[
                     ("job", ID_TITLE),
+                    ("project", Str),
                     ("at", Time),
+                    ("merged", Opt(&Str)),
                     ("left", Int),
                     ("blocks", Arr(&Int)),
+                    (
+                        "buttons",
+                        Obj(&[(
+                            "B100",
+                            Obj(&[("can", Bool), ("check", Obj(&[("job", Int)]))]),
+                        )]),
+                    ),
                 ])),
             ),
         ]),
@@ -2200,10 +2215,10 @@ impl Checker<'_> {
         }
         if reply.get("ok") == Some(&Value::Bool(true)) {
             let same = reply.pointer("/job/id") == sent.get("job");
-            // 〔拿回來〕〔新增工作〕例外：是頁面層，但要回另開的、剩下它的或新開的那件。
+            // 〔拿回來〕〔做好了〕〔不用做〕〔新增工作〕例外：是頁面層，但要回另開的、剩下它的或新開的那件。
             let gives = matches!(
                 item.get("button").and_then(Value::as_str),
-                Some("B81" | "B92")
+                Some("B81" | "B92" | "B98" | "B99")
             );
             if (page_level && null_at(reply, "job") == gives) || (!page_level && !same) {
                 self.push(
@@ -2474,10 +2489,10 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
         ],
         ButtonUnknown => vec![
             b("normal", Some(412), |j| {
-                j["buttons"]["B99"] = json!({"can": true})
+                j["buttons"]["B999"] = json!({"can": true})
             }),
             b("act-replies", None, |f| {
-                f["replies"][0]["sent"]["button"] = json!("B99")
+                f["replies"][0]["sent"]["button"] = json!("B999")
             }),
         ],
         ButtonWhy => vec![

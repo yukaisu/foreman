@@ -6,13 +6,14 @@ import { answerLeft, dueDelay, hasHeld, heldText, nextDue, sysLines } from './te
 import { bindPair, openPair, renderPairOnly } from './topbar.js';
 import { jobView, loadJob, setupViews } from './views.js';
 import { closePop, forgetJob, WAITS } from './work-act.js';
-import { detailOf, findOf, footOf, judge, leftOf, leftOnBoard, modelOf } from './work-data.js';
+import { detailOf, findOf, footOf, judge, leftOf, leftOnBoard, modelOf, wrapCountOf } from './work-data.js';
 import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFind, renderFoot, renderNone, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
+import { isEntry, renderEntries } from './work-entry.js';
 import { renderNew, wrapForm } from './work-new.js';
 import { isEnter } from './rows.js';
 import { renderSmall } from './work-small.js';
-import { openOther, otherView, renderOther, wrapLeft } from './work-other.js';
+import { openOther, otherView, renderOther } from './work-other.js';
 
 const TZ = 'Asia/Taipei';
 // 跟原本的首頁同一組數字：30 秒換一次「已等多久」，2 分鐘補拿一次整包（有些變化沒有寫入、不會通知）。
@@ -67,7 +68,7 @@ const env = {
     // 從搜尋清單打開的，關掉時回搜尋框（清單跟著再出來），不找那張卡：已結束的沒有卡。
     close: () => {
       moved = true;
-      const k = env.from === 'find' ? null : env.other === null ? `job:${env.openId}` : 'other';
+      const k = env.from === 'find' ? null : env.other === null ? `job:${env.openId}` : isEntry(env.other) ? `entry:${env.other}` : 'other';
       leave();
       Object.assign(env, { openId: null, other: null, from: null });
       forgetJob();
@@ -75,7 +76,7 @@ const env = {
       if (k) find(k)?.focus({ preventScroll: true });
       else search.focus({ preventScroll: true });
     },
-    // 不是工作的那幾件：list 是清單，rev:編號、report:編號 是其中一份的內容（每次打開都重抓）。
+    // 不是工作的那幾件：list 是清單，rev:編號、report:編號 是其中一份的內容（每次打開都重抓），wrap 這種是排法那排右邊的入口。
     other: (key) => {
       moved = true;
       const enter = env.openId === null && env.other === null;
@@ -174,9 +175,10 @@ function draw({ enter = false, auto = false } = {}) {
   // 搜尋清單照這包資料重算；選著的那件不在了就選第一列。
   const found = env.find.open ? findOf(model, env.query) : null;
   if (found && !found.rows.some((r) => r.id === env.find.at)) env.find.at = found.rows[0]?.id ?? null;
-  // 已經算在卡片與指揮線上的，頁尾不再算一次。
-  const onCards = leftOnBoard(model);
-  const foot = { ...footOf(view, wrap ? wrap.count - wrap.jobs.size - onCards : 0, TZ), rest: wrapLeft(s) };
+  // 已經算在卡片與指揮線上的剩事，〔收尾〕不再算一次。
+  const wrapN = wrapCountOf(wrap, leftOnBoard(model));
+  const entries = { wrap: { n: wrapN, hot: wrapN > 0 } };
+  const foot = footOf(view, TZ);
   renderNew(view, model, env);
   // 篩選的對象已經不在（那條指揮線結束了、那個專案全結束了）：回到看得到東西的樣子，不停在空的一頁。指揮線結束時專案留著。
   if (model && env.pick.lead !== null && !model.leads.some((l) => l.id === env.pick.lead)) env.pick = { ...env.pick, lead: null };
@@ -189,7 +191,7 @@ function draw({ enter = false, auto = false } = {}) {
   // 說明開著時，那件的按鈕、題目、授權變了也要重畫；AI 每次輸出都會變的那幾欄不算。
   const inside = job && [job.version, job.buttons, job.held, job.you, job.grants, job.look, job.through, job.children, job.pr];
   const beside = env.other && [env.other, s?.revisions, s?.reports, s?.wrap_up];
-  const looks = JSON.stringify([beside, model, foot, detail, none, inside, found, env.find.at, view.transport, s?.paired, s?.buttons_open, s?.when_met, s?.chores]);
+  const looks = JSON.stringify([beside, model, foot, entries, detail, none, inside, found, env.find.at, view.transport, s?.paired, s?.buttons_open, s?.when_met, s?.chores]);
   if (auto && looks === last) return;
   last = looks;
   dropStale();
@@ -201,6 +203,7 @@ function draw({ enter = false, auto = false } = {}) {
     renderFind(found, env);
     renderEnded(model, env);
     renderSmall(s, env);
+    renderEntries(entries, env);
     renderAuto(view, env);
     renderPairOnly(view);
   } else renderNone(none, env);

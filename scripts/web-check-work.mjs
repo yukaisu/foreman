@@ -53,10 +53,10 @@ function expected(s) {
 function layoutFaults() {
   const bad = [];
   const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
-  for (const el of document.querySelectorAll('.ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b), #find :is(.fh b, .fnm, .fst)')) {
+  for (const el of document.querySelectorAll('.ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b), #find :is(.fh b, .fnm, .fst), .entry, .wg :is(h4, h5, .n, .btn)')) {
     if (!el.getClientRects().length) continue;
     const r = el.getBoundingClientRect();
-    const holder = el.closest('.card, .mini, .lrow, .lead, .leadbar, .tray, .band, .grp, .drawer, .foot, #ended, #small, #find, .scope') ?? document.body;
+    const holder = el.closest('.card, .mini, .lrow, .lead, .leadbar, .tray, .band, .grp, .drawer, .foot, #ended, #small, #find, .scope, #entries') ?? document.body;
     const h = holder.getBoundingClientRect();
     if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline') bad.push(`字超出自己的框：${el.className}「${el.textContent.slice(0, 16)}」`);
     if (r.right > h.right + 1 || r.left < h.left - 1) bad.push(`字超出外面的框：${el.className}「${el.textContent.slice(0, 16)}」`);
@@ -1413,9 +1413,17 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       const { hscroll, csp, findings } = await measure(page, MIN_PX);
       if (hscroll) r.bad.push(`${at} ${what}：橫向捲動`);
       for (const c of csp) r.bad.push(`${at} ${what}：安全設定攔截 ${c}`);
-      for (const f of findings.slice(0, 5)) r.bad.push(`${at} ${what}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
+      // 手機寬度的三顆排法只剩圖示、字收成 0（名字在 aria-label），不算字太小。
+      for (const f of findings.filter((x) => !(width < 640 && x.detail === '0px')).slice(0, 5)) r.bad.push(`${at} ${what}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
       const wide = await page.evaluate(() => [...document.querySelectorAll('.drawer, .cards, .sb, .dfoot, .sb .row, .wb, .sb .btn')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className));
       ok(!wide.length, `${what}：字超出框 ${wide}`);
+      // 同一列的按鈕（〔做好了〕〔不用做〕〔帶我討論〕這種）不能疊在一起。
+      const piled = await page.evaluate(() => [...document.querySelectorAll('.drawer .acts, .drawer .wh')].filter((row) => {
+        const rs = [...row.querySelectorAll('button')].filter((x) => x.getClientRects().length).map((x) => x.getBoundingClientRect());
+        return rs.some((p, i) => rs.slice(i + 1).some((q) => p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 1 && q.top < p.bottom - 1));
+      }).length);
+      ok(!piled, `${what}：有 ${piled} 列按鈕疊在一起`);
+      for (const f of await page.evaluate(layoutFaults)) ok(false, `${what}：${f}`);
       await snap(page, { path: join(out, `work-other-${what}-${width}.png`) });
     };
     const start = async (f) => {
@@ -1466,10 +1474,16 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok((await a.page.locator('.drawer').count()) === 0 && (await a.page.locator('#other').count()) === 0, 'Esc 該關掉；沒有要處理的，頁尾那句該不見');
     await finish(a.p, r);
 
+    // 〔收尾〕：排法那排右邊那顆，6＝3 件做完的結果加 3 件來源已經結束的剩事（603 身上那 3 件算在它的卡）。
     const w = await start('wrap-up');
-    await w.page.click('#other');
+    ok((await w.page.locator('#other').count()) === 0, '剩下的事不在頁尾了，頁尾不該有「另有幾件」');
+    ok((await w.text('[data-k="entry:wrap"]')).replace(/\s+/g, '') === '收尾6' && (await w.page.locator('[data-k="entry:wrap"].hot').count()) === 1, `〔收尾〕該寫 6、金色，現在寫「${await w.text('[data-k="entry:wrap"]')}」`);
+    await look(w.page, '收尾入口');
+    await w.page.click('[data-k="entry:wrap"]');
     await w.page.waitForTimeout(400);
-    ok((await w.page.locator('[data-block]').count()) === 6 && (await w.page.locator('[data-done]').count()) === 0, '剩下的事該有 6 塊，不列剛做完');
+    ok((await w.text('.dh')) === '收尾' && (await w.page.locator('.drawer [data-block]').count()) === 6 && (await w.page.locator('.drawer [data-done]').count()) === 3, '收尾該有 6 塊、列出 3 件做完的結果');
+    ok((await w.page.locator('.drawer [data-block="1"] [data-done]').count()) === 1 && (await w.text('.drawer [data-block="1"] .wh')).includes('1 件結果、4 件剩下的事'), '結果該掛在它剩事所在的塊，標題寫幾件結果、幾件剩事');
+    ok((await w.page.locator('.drawer [data-item="1"] [data-button="B98"]').count()) === 1 && (await w.page.locator('.drawer [data-item="2"] [data-button="B98"]').count()) === 0, '還沒變成工作的剩事該有〔做好了〕，變成工作的沒有');
     await w.page.locator('.auto summary').click();
     await look(w.page, '收尾');
     ok(!(await w.text('.auto')).includes('總表'), '這頁沒有總表，不該叫人去總表按');
@@ -1485,9 +1499,29 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await w.page.waitForTimeout(400);
     ok((await w.page.locator('.drawer[data-job]').count()) === 1, '點名字該打開那件的說明');
     await w.page.keyboard.press('Escape');
-    await w.page.click('#other');
-    await w.page.keyboard.press('Escape');
-    ok((await w.page.evaluate(() => document.activeElement?.id)) === 'other', '關掉後焦點該回頁尾那句');
+    await w.page.click('[data-k="entry:wrap"]');
+    await w.page.locator('.drawer [data-item="7"][data-button="B99"]').waitFor();
+    // 〔不用做〕：送出那件的件號，成功後那列不見、收尾最上面寫結果；那塊空了，它的結果改照專案放。
+    w.box.edit = (s) => { for (const b of s.wrap_up.blocks) b.items = b.items.filter((x) => x.id !== 7); s.wrap_up.blocks = s.wrap_up.blocks.filter((b) => b.items.length); };
+    const drop = await w.press('.drawer [data-item="7"][data-button="B99"]');
+    ok(drop?.action === 'leftover_drop' && drop.check.leftover === 7, `不用做送的不對：${JSON.stringify(drop)}`);
+    await changed(w.page, w.box);
+    ok((await w.page.locator('.drawer li[data-item="7"]').count()) === 0 && (await w.text('.drawer .took')).endsWith('記成不用做'), `按完那列該不見、最上面寫記成不用做（602 早就結束了，不寫走完了），現在寫「${await w.text('.drawer .took')}」`);
+    ok((await w.page.locator('.drawer [data-block="4"] [data-done="602"]').count()) === 1, '那塊空了，它的結果該改掛到剩事所在的下一塊');
+    await w.page.evaluate(() => { document.querySelector('.drawer .cards').scrollTop = 0; });
+    await look(w.page, '收尾按完');
+    // 〔看完了〕：送那件工作的編號，成功後那件結果不再列、最上面寫看完了。
+    w.box.edit = (s) => { s.wrap_up.done = s.wrap_up.done.filter((d) => d.job.id !== 601); };
+    const looked = await w.press('.drawer [data-done="601"] [data-button="B100"]');
+    ok(looked?.action === 'result_seen' && looked.check.job === 601 && looked.job === null, `看完了送的不對：${JSON.stringify(looked)}`);
+    await changed(w.page, w.box);
+    ok((await w.page.locator('.drawer [data-done="601"]').count()) === 0 && (await w.text('.drawer .took')).endsWith('看完了，收掉'), `按完那件結果該不見、最上面寫看完了，現在寫「${await w.text('.drawer .took')}」`);
+    await w.page.click('[data-k="bar:big"]');
+    ok(await w.page.locator('.drawer.wide').waitFor({ timeout: 5000 }).then(() => true, () => false), '〔展開〕該變整頁');
+    await look(w.page, '收尾展開');
+    await w.page.click('[data-k="bar:big"]');
+    await w.page.click('[data-k="bar:close"]');
+    ok((await w.page.evaluate(() => document.activeElement?.dataset.k)) === 'entry:wrap', '關掉後焦點該回〔收尾〕');
     await finish(w.p, r);
     // 沒配對：按不動、有地方輸入配對碼。
     const u = await start('unpaired');
@@ -1562,13 +1596,13 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.click('[data-k="small:4:603"]');
     ok((await page.getAttribute('.drawer', 'data-job')) === '603', '點發現的編號該打開那件');
 
-    // 603：剩 3 件要決定的算在它身上，頁尾只算來源已經結束的那 3 件。
-    ok((await text('#main [data-id="603"]')).includes('剩 3 件事要你決定') && (await text('#other')) === '另有 3 件要處理', `卡片該寫剩 3 件、頁尾另有 3 件，現在頁尾寫「${await text('#other')}」`);
+    // 603：剩 3 件要決定的算在它身上，〔收尾〕只算 3 件結果與來源已經結束的那 3 件；頁尾不算剩事。
+    ok((await text('#main [data-id="603"]')).includes('剩 3 件事要你決定') && (await text('[data-k="entry:wrap"] .n')) === '6' && !(await page.locator('#other').count()), `卡片該寫剩 3 件、〔收尾〕6 件、頁尾沒有另有幾件，現在〔收尾〕寫「${await text('[data-k="entry:wrap"]')}」`);
     ok((await text('.now-h')).includes('剩 3 件事要你決定') && (await text('[data-row="todo"]')).includes('決定剩下的 3 件事'), '點開也該寫需要你處理');
     ok((await text('.sb')).includes('還有 11 件剩下的事沒處理，其中 3 件要你決定'), '同一張說明的兩個數字該講得出關係');
     await look(page, '要你決定');
     await page.click('[data-k="left"]');
-    ok((await text('.dh')) === '其他要處理的事' && (await page.locator('[data-block]').count()) === 6, '〔看剩下的事〕該打開那張清單');
+    ok((await text('.dh')) === '收尾' && (await page.locator('.drawer [data-block]').count()) === 6, '〔看剩下的事〕該打開〔收尾〕');
     await page.waitForTimeout(400);
     await page.keyboard.press('Escape');
 
@@ -1758,7 +1792,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ...[390, 1200].map((w) => ({ name: `新面板看得到原因 寬 ${w}`, go: (b) => reasons(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板新增工作有主線 寬 ${w}`, go: (b) => mainlines(b, w) })),
     ...WIDTHS.flatMap((w) => ['normal', 'trouble', 'wrap-up', 'unpaired'].map((f) => ({ name: `新面板 ${f} 每件點開 寬 ${w}`, go: (b) => every(b, f, w) }))),
-    ...WIDTHS.map((w) => ({ name: `新面板其他要處理的事 寬 ${w}`, go: (b) => others(b, w) })),
+    ...[390, ...WIDTHS].map((w) => ({ name: `新面板其他要處理的事 寬 ${w}`, go: (b) => others(b, w) })),
     ...WIDTHS.flatMap((w) => [...['normal', 'trouble', 'many', 'offline'].map((f) => ({ name: `新面板 ${f} 寬 ${w}`, go: (b) => fixture(b, f, w) })), { name: `新面板長字 寬 ${w}`, go: (b) => long(b, w) }, { name: `新面板新增工作 寬 ${w}`, go: (b) => adding(b, w) }]),
   ];
 }

@@ -171,6 +171,8 @@ enum Request {
     KeepUpgrade(Box<KeepAct>, SyncSender<Result<Applied, StoreError>>),
     /// 系統通知標看過（規則在 `apply.rs` 的 `notice_seen`）。
     NoticeSeen(i64, SyncSender<Result<(), StoreError>>),
+    /// 〔收尾〕裡一件做完的結果標看過（規則在 `apply.rs` 的 `result_seen`）。
+    ResultSeen(JobId, By, SyncSender<Result<(), StoreError>>),
     /// 改版工作換過的那件換回去（規則在 `apply.rs` 的 `undo_upgrade`）。
     UndoUpgrade(Box<UndoAct>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作三格程式動作的寫入（規則在 `apply.rs` 的 `upgrade`）。
@@ -671,6 +673,13 @@ impl Handle {
         self.ask(|reply| Request::NoticeSeen(report, reply))
     }
 
+    /// 新面板〔收尾〕裡一件做完的結果按了〔看完了〕：之後不再列。看過的再送一次照樣回 Ok（時間留第一次的）；
+    /// 沒有這件回 `NoSuchJob`，不在結果範圍（還沒交接、換版前就做完、結論還沒收掉）回 `Refused(NotNow)`。
+    /// 成功發整頁的通知（`Changed::Page`）：工作本身沒變，版本號不加。
+    pub fn result_seen(&self, job: JobId, by: By) -> Result<(), StoreError> {
+        self.ask(|reply| Request::ResultSeen(job, by, reply))
+    }
+
     /// 把改版工作換過的那件換回去，AI 在跑就叫停。那件的修改次數對不上回 `Stale`；不能換回回 `UpgradeRefused`。
     /// 成功發那件的通知。
     pub fn undo_upgrade(&self, act: UndoAct) -> Result<Applied, StoreError> {
@@ -1141,6 +1150,10 @@ fn serve(
             // 回報不屬於哪件工作：發整頁的，畫面重抓整包。
             Request::NoticeSeen(report, reply) => {
                 let result = apply::notice_seen(&conn, clock(), report);
+                out.answer(&mut conn, reply, result, |()| vec![Changed::Page]);
+            }
+            Request::ResultSeen(job, by, reply) => {
+                let result = apply::result_seen(&conn, clock(), job, by);
                 out.answer(&mut conn, reply, result, |()| vec![Changed::Page]);
             }
             Request::UndoUpgrade(act, reply) => {
@@ -1658,6 +1671,7 @@ impl Request {
             Request::Due(..) => By::Cli,
             Request::Grant(a, _) => a.actor.by(),
             Request::Settle(a, _) => a.by,
+            Request::ResultSeen(_, by, _) => *by,
             Request::TakeBack(a, _) => a.by,
             Request::Switch(a, _) => a.by,
             Request::SwitchBack(a, _) => a.by,
@@ -1777,6 +1791,7 @@ impl Request {
             | Request::PickUpgrade(..)
             | Request::KeepUpgrade(..)
             | Request::NoticeSeen(..)
+            | Request::ResultSeen(..)
             | Request::UndoUpgrade(..)
             | Request::Upgrade(..)
             | Request::MarkDone(..)

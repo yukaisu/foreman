@@ -516,6 +516,7 @@ fn what_it_listed_waits_until_it_is_closed() {
 }
 
 /// 結論放了 6 天才收掉：從收掉那天起照樣列；從沒看過就放棄的，AI 早先劃掉的不列，放棄時記成不用做的照列。
+/// 做完的結果沒按〔看完了〕就一直列，6 天前交接、沒有看結論那關的也在。
 #[test]
 fn a_late_close_still_shows_for_three_days() {
     let mut w = World::empty("conclusion_late");
@@ -528,7 +529,7 @@ fn a_late_close_still_shows_for_three_days() {
     accept(&w, id);
     drop_it(&w, never);
     let got = home(&w);
-    assert_eq!(got.done, strings(&["放很久的"]), "{got:?}");
+    assert_eq!(got.done, strings(&["放很久的", "沒有這一關的"]), "{got:?}");
     assert_eq!(got.dropped, strings(&["沒人看", "過期"]));
     assert_eq!(got.blocks, [strings(&["要你"]), strings(&["還沒談"])]);
 }

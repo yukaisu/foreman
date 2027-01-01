@@ -159,6 +159,17 @@ fn what_was_not_done_comes_back_once() {
         "新的那件收進清單前，這一批還沒結束"
     );
     assert!(t.ticks(10).is_empty(), "放回來的不會馬上又開");
+    // 放回清單是程式記的做好了：不列進收尾的「最近關掉的」，那裡的〔拿回來〕也不收它。
+    let closed: Vec<Option<String>> = (t.reader().leftovers_closed(0).unwrap().into_iter())
+        .map(|l| l.how)
+        .collect();
+    assert!(
+        closed
+            .iter()
+            .flatten()
+            .all(|how| !how.starts_with("放回小事清單")),
+        "放回清單的列進最近關掉的了：{closed:?}"
+    );
     assert_eq!(
         t.states(),
         "open done open open",
