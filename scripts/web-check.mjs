@@ -5568,7 +5568,7 @@ const NO_ASKS_SAY = 'AI 已停止，未說明原因；請開啟摘要查看進�
 // 停在每種關卡、AI 沒寫那句時列上寫的（格式說明 `asks` 那格；這裡另抄一份，畫面改錯才比得出來）。
 const GATE_SAY = {
   confirm_direction: '方向已完成，等待確認', confirm_start: '修改內容已擬定，等待開始', scope: '超出小修範圍，已停止', ci_files: '修改了 GitHub 自動檢查設定，推送前需確認', mockup: '示意圖已完成，等待檢視', approve_plan: '計畫已完成，等待核准',
-  first_take: 'AI 已回覆，等待檢視', conclusion: '結論寫好了，等你看過才收掉', merge: '已完成，等待決定是否合併',
+  first_take: 'AI 已回覆，等待檢視', conclusion: '結論已完成，等待檢視後確認', merge: '已完成，等待決定是否合併',
 };
 const JUST_STARTED_SAY = '剛開始，AI 還沒回報在做什麼';
 const BLUE = 'rgb(116, 173, 232)';

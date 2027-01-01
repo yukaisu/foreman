@@ -775,7 +775,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.click('#new-open');
     await page.locator('.nw-type', { hasText: '討論與選型' }).click();
     const options = () => page.$$eval('#nw-project option', (els) => els.map((e) => [e.textContent, e.disabled]));
-    const want = [['請選擇', false], ['findmybook', false], ['vfa（選不到）', true], ...lines.map((m) => [`不分專案（${m}）`, false])];
+    const want = [['請選擇', false], ['findmybook', false], ['vfa（無法選擇）', true], ...lines.map((m) => [`不分專案（${m}）`, false])];
     ok(JSON.stringify(await options()) === JSON.stringify(want), `選單的項目不對：${JSON.stringify(await options())}`);
     ok((await page.locator('.nw-whys').innerText()).includes(unmapped('vfa')), '沒對到主線的專案該寫原因');
     ok((await page.locator('dialog.nw .nw-f').count()) === 5, '表單不該多一格');
@@ -992,7 +992,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
         box.answer = () => back(bump(raw(471), { place: 'this_week', state: 'not_started', you: null, buttons: can('B10', 'B33') }));
         await page.locator('.acts [data-button="B38"]').click();
         await at.done(2);
-        ok((await at.text('.dfoot')).includes('完成：回到本週了，再按〔開始〕就從停下的地方接著走'), '按了〔繼續〕該寫接著要按〔開始〕');
+        ok((await at.text('.dfoot')).includes('完成：已移回本週，請按〔開始〕，即可從停止處繼續'), '按了〔繼續〕該寫接著要按〔開始〕');
       });
     }
 
@@ -1227,7 +1227,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       box.paused = { state: 'ready', branch: 'feat/shelf', at: '/repo', fetch: 'git fetch /repo feat/shelf:feat/shelf', on_github: false, unsaved: false };
       // 平常約 10 秒（work-act.js 的 SETTLE_MS）；60 秒只防卡死。
       ok(await page.waitForFunction(() => document.querySelector('#sheet-body')?.textContent.includes('git fetch'), null, { timeout: 60_000 }).then(() => true, () => false), '停好後說明該自己換成抓得回來的樣子');
-      ok(await has('.dfoot', '抓回編輯器改：到〔摘要〕按〔複製給編輯器的 AI〕'), '停好後那句該跟著換');
+      ok(await has('.dfoot', '如需在編輯器中修改程式，請至〔摘要〕按〔複製給編輯器的 AI〕'), '停好後那句該跟著換');
       await look('停好了');
       await page.click('#sheet-body [data-button="B84"]');
       ok(await has('#sheet-body', '已複製，請貼至新對話'), '〔摘要〕那顆該按得到');
@@ -1235,7 +1235,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       // 〔繼續〕：核准過、還沒開始寫程式的那句最長，用它量。
       box.answer = () => ({ format: 4, ok: true, job: { ...raw(443), version: raw(443).version + 1, place: 'this_week', state: 'not_started', approved_waiting_start: true, buttons: { B10: { can: true }, B63: { can: true } } } });
       await page.click('.acts [data-button="B38"]');
-      ok(await has('.dfoot', '完成：回到本週了，再按〔開始實作〕，然後按〔開始〕，就從停下的地方接著走'), '按了〔繼續〕該寫接著要按哪兩顆');
+      ok(await has('.dfoot', '完成：已移回本週，請按〔開始實作〕，再按〔開始〕，即可從停止處繼續'), '按了〔繼續〕該寫接著要按哪兩顆');
       ok(box.sent.at(-1)?.action === 'place_this_week', '〔繼續〕送出的動作不變');
       await look('按了繼續');
     });
@@ -1312,12 +1312,12 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       await see(461);
       await has('.sb', '結論（第 1 版）');
       ok((await text('.sb')).includes('先不換引擎') && !(await close.count()), '沒看過時該看得到結論全文、沒有〔接受結論〕');
-      ok((await text('.dfoot')).includes('在編輯器的對話貼「接手 461」'), `沒看過該寫怎麼看：${await text('.dfoot')}`);
+      ok((await text('.dfoot')).includes('在編輯器的對話貼上「接手 461」'), `沒看過該寫怎麼看：${await text('.dfoot')}`);
       await look('看結論沒看過');
       await keep('還沒看過');
       box.edit = (s) => { const j = s.jobs.find((x) => x.id === 461); j.you.detail.seen = { at: s.at, said: '可以' }; j.buttons.B95 = { can: true, check: j.buttons.B96.check }; };
       await changed(page, box);
-      ok((await text('.dfoot')).includes('AI 記下你說：「可以」') && !(await text('.dfoot')).includes('還不能收掉'), `看過了該寫記下的那句：${await text('.dfoot')}`);
+      ok((await text('.dfoot')).includes('AI 記錄的回覆：「可以」') && !(await text('.dfoot')).includes('尚無法接受結論'), `看過了該寫記下的那句：${await text('.dfoot')}`);
       await look('看結論看過了');
       await keep('看過了');
       box.answer = () => told('測試');
@@ -1828,7 +1828,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok((await num('.needbtn .n')) === N && (await num('#only-seen .n')) === S, `兩顆按鈕該是 ${N}、${S}`);
     ok((await count('#main .card.is-new')) === want.fresh.length && (await count('#main .card.is-new .newb')) === want.fresh.length, '新的卡該亮金框、名稱前寫〔新〕');
     ok((await text(`#main [data-id="${want.seen[0]?.id}"] .seen`))?.includes('已讀未回覆'), '看過的卡該寫已讀未回覆');
-    ok((await text(`#main [data-id="${stall?.id}"]`))?.includes('停了 2 天，沒有進展'), '滿 24 小時沒動靜該寫停了幾天');
+    ok((await text(`#main [data-id="${stall?.id}"]`))?.includes('已 2 天無進展'), '滿 24 小時沒動靜該寫停了幾天');
     await measureAll(page, `新舊 寬 ${width}`, r, { shot: `turns-${width}`, narrow: width < 600 });
     await page.evaluate(() => scrollTo(0, 0));
     await snap(page, { path: join(out, `work-turns-${width}-top.png`) });
