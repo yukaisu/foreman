@@ -28,7 +28,9 @@ use foreman::worker::gate::{Blocked, Why};
 use foreman::worker::message::{
     Beat, FORMAT, Finish, Outcome, Quota, QuotaWindow, run_dir, write_beat, write_finish,
 };
-use foreman::worker::queue::{AI_GAP, ASK_OLD, CHECK_GAP, CROWDED_GAP, Look, kind_of};
+use foreman::worker::queue::{
+    AI_GAP, ASK_OLD, CHECK_GAP, CROWDED_GAP, Look, TICKET_YIELD, kind_of,
+};
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{AiProgram, Config, Watcher};
 use foreman_core::actions::ACTIONS;
@@ -129,7 +131,8 @@ fn rig(name: &str) -> Rig {
     rig_on(name, None)
 }
 
-/// 同上，跑檢查另外看本機檢查的鎖：鎖檔是場地資料夾裡的 `checks.lock`（`Rig::lock`），判卡住照 `rule`。
+/// 同上，跑檢查另外看本機檢查的鎖與號碼牌：鎖檔是場地資料夾裡的 `checks.lock`（`Rig::lock`），牌資料夾是
+/// `tickets`（`Rig::tickets`，一開始沒有，等於 3 張都空著），判卡住照 `rule`。
 fn rig_on(name: &str, rule: Option<Rule>) -> Rig {
     let dir = temp_dir(&format!("queue-{name}"));
     let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
@@ -153,6 +156,7 @@ fn rig_on(name: &str, rule: Option<Rule>) -> Rig {
         pressure: dir.clone(),
         meminfo: dir.join("meminfo"),
         checks_lock: rule.is_some().then(|| dir.join("checks.lock")),
+        tickets: rule.is_some().then(|| dir.join("tickets")),
         checks_rule: rule.unwrap_or_default(),
     });
     let claude = AiProgram::new(config.ai_argv.first().cloned());
@@ -268,6 +272,14 @@ impl Rig {
     /// 本機檢查的鎖檔（`rig_on` 才有人看）。
     fn lock(&self) -> PathBuf {
         self.dir.join("checks.lock")
+    }
+
+    /// 號碼牌資料夾（`rig_on` 才有人看）：設成 `slots` 張、建好 `wait/`。
+    fn tickets(&self, slots: usize) -> PathBuf {
+        let dir = self.dir.join("tickets");
+        std::fs::create_dir_all(dir.join("wait")).unwrap();
+        std::fs::write(dir.join("slots"), slots.to_string()).unwrap();
+        dir
     }
 
     /// 這件現在這一步起了沒。
@@ -1110,6 +1122,8 @@ fn lock_rule(r_dir: &std::path::Path, idle_after: Millis) -> Rule {
         idle_cpu: std::time::Duration::from_secs(1),
         look_every: 0,
         test_lock: r_dir.join("test.lock"),
+        browser_lock: r_dir.join("browser.lock"),
+        tickets: r_dir.join("tickets"),
     }
 }
 
@@ -1218,4 +1232,57 @@ fn a_marked_check_waiting_for_the_lock_goes_first() {
     r.after(SEC);
     assert_eq!(r.ups(&[low, high]), [high]);
     assert!(r.raw(low).contains("排在前面的那件先跑"), "{}", r.raw(low));
+}
+
+/// 這台的號碼牌都有人拿（1 張、另一支程序拿著）：跑檢查不起、首頁寫在等號碼牌；放出來後下一輪就起。
+/// 拿掉 `local_checks` 看號碼牌那段就紅。
+#[test]
+fn a_check_waits_while_every_ticket_is_taken() {
+    let dir = temp_dir("queue-ticket-rule");
+    let mut r = rig_on("ticket-full", Some(lock_rule(&dir, 60 * MIN)));
+    let tickets = r.tickets(1);
+    let check = r.open(&table("c", ""));
+    let holder = lock_common::Holder::sleeping(&tickets.join("slot-0"));
+    r.after(SEC);
+    assert!(!r.up(check), "號碼牌都有人拿還起了跑檢查");
+    assert_eq!(r.why(check), Some(Why::LocalChecks));
+    assert_eq!(r.raw(check), "這台的號碼牌都有人拿，有空出來才起這件");
+    r.pass(3 * SEC);
+    assert!(!r.up(check));
+    drop(holder);
+    r.after(SEC);
+    assert!(r.up(check), "號碼牌放出來之後沒起");
+    assert_eq!(r.blocked(check), None);
+}
+
+/// 有空牌但排隊的人一樣多：先讓他們，讓滿 `TICKET_YIELD` 照起（不會一直起不來）；沒人排就不讓。
+/// 排隊的是這支測試程式自己（排隊檔寫它的程序編號與起始時間）。拿掉讓的上限就一直不起、紅。
+#[test]
+fn a_check_yields_to_the_ticket_queue_for_a_while_only() {
+    let dir = temp_dir("queue-ticket-yield-rule");
+    let mut r = rig_on("ticket-yield", Some(lock_rule(&dir, 60 * MIN)));
+    let tickets = r.tickets(1);
+    let me = std::process::id();
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+    let start = stat[stat.rfind(") ").unwrap() + 2..]
+        .split_whitespace()
+        .nth(19)
+        .unwrap()
+        .to_string();
+    let waiting = tickets.join("wait").join(format!("1-{me}-{start}"));
+    std::fs::write(&waiting, "owner=1\n").unwrap();
+    let check = r.open(&table("c", ""));
+    r.after(SEC);
+    assert!(!r.up(check), "有人在排號碼牌還馬上起了跑檢查");
+    assert_eq!(r.raw(check), "這台的號碼牌都有人拿，有空出來才起這件");
+    r.after(TICKET_YIELD - 2 * SEC);
+    assert!(!r.up(check), "還沒讓滿就起了");
+    r.after(2 * SEC);
+    assert!(r.up(check), "讓滿 {TICKET_YIELD} 毫秒還沒起");
+
+    // 沒人排（排隊檔的起始時間對不上，當成那支已經不在）：空牌一張也馬上起。
+    std::fs::rename(&waiting, tickets.join("wait").join(format!("1-{me}-1"))).unwrap();
+    let next = r.open(&table("c", ""));
+    r.pass(CHECK_GAP + SEC);
+    assert!(r.up(next), "{}", r.raw(next));
 }

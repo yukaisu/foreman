@@ -1,14 +1,15 @@
 // 真瀏覽器檢查這台一次只跑一份（scripts/web-check.mjs 的 takeTurn）：前面有人就排隊、印握著的是誰，放開才開始；
 // 外面已經握著、GitHub 上不排；前面卡住改排備用位置；排隊中被停掉收乾淨；拿到鎖的那支起的背景程式不會把鎖帶走。
 // 不開真的瀏覽器：假的 playwright 在 launch 印一行就丟錯，子程式自己結束。全用「等到某行字出現」判斷，不拿秒數判過不過。
-// 每條用自己的暫存鎖檔（FOREMAN_BROWSER_LOCK），絕不碰 /tmp/foreman-browser.lock。
+// 每條用自己的暫存鎖檔（FOREMAN_BROWSER_LOCK）、號碼牌資料夾（FOREMAN_TICKETS）與號碼牌紀錄檔（FOREMAN_TICKET_LOG），絕不碰 /tmp/foreman-browser.lock、/tmp/foreman-tickets。
+// 號碼牌（scripts/ticket.mjs）：先拿牌再拿截圖鎖；截圖鎖有人握著時先排截圖鎖，不拿著牌空等；外層有牌不再拿。
 // 保護不到：stage.sh promote 替兩份拿鎖、跑完放開（crates/foreman/tests/stage_script_readme.rs 守）；
 // 真的瀏覽器、控制程式會不會另外開這個檔（它們不知道這個檔，沒有測）。
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -43,6 +44,14 @@ async function until(ok, what) {
 let n = 0;
 const freshLock = () => join(root, `l${++n}.lock`);
 const free = (lock) => spawnSync('flock', ['-n', lock, 'true']).status === 0;
+// 一條一份號碼牌資料夾，張數 slots；紀錄寫在裡面的 log。
+const freshTickets = (slots = 3) => {
+  const dir = join(root, `k${++n}`);
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'slots'), `${slots}\n`);
+  return dir;
+};
+const TICKET = new URL('../../scripts/ticket.mjs', import.meta.url).pathname;
 
 // 起一支自成一組的程式（收的時候整組收，不然 flock 底下那支 sleep 還握著鎖）。
 function own(cmd, args, opts = {}) {
@@ -66,8 +75,8 @@ async function hold(lock) {
 
 // 起 `node scripts/web-check.mjs --self-test`，stdout、stderr 都收進 said。
 function check(more) {
-  const env = { ...process.env, FOREMAN_PLAYWRIGHT: pw, HOME: root, FOREMAN_BROWSER_TICK: '1', ...more };
-  for (const k of ['GITHUB_ACTIONS', 'FOREMAN_BROWSER_HELD_BY', 'FOREMAN_BROWSER_STUCK']) if (!(k in more)) delete env[k];
+  const env = { ...process.env, FOREMAN_PLAYWRIGHT: pw, HOME: root, FOREMAN_BROWSER_TICK: '1', FOREMAN_TICKETS: freshTickets(), FOREMAN_TICKET_TICK: '1', FOREMAN_TICKET_LOG: join(root, 'tickets.log'), ...more };
+  for (const k of ['GITHUB_ACTIONS', 'FOREMAN_BROWSER_HELD_BY', 'FOREMAN_BROWSER_STUCK', 'FOREMAN_TICKET_HELD_BY', 'FOREMAN_TICKET_SKIP']) if (!(k in more)) delete env[k];
   const kid = spawn(process.execPath, [CHECK.pathname, '--self-test'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   started.add(kid);
   const c = { kid, said: '', exit: once(kid, 'exit') };
@@ -153,8 +162,8 @@ test('卡住期間備用位置已經有人：第三份要等，備用位置放�
 
 test('外面已經用 flock 包著這支（沒帶環境變數）：認得是自己握著，直接跑', async () => {
   const lock = freshLock();
-  const env = { ...process.env, FOREMAN_BROWSER_LOCK: lock, FOREMAN_PLAYWRIGHT: pw, HOME: root, FOREMAN_BROWSER_TICK: '1' };
-  for (const k of ['GITHUB_ACTIONS', 'FOREMAN_BROWSER_HELD_BY', 'FOREMAN_BROWSER_STUCK']) delete env[k];
+  const env = { ...process.env, FOREMAN_BROWSER_LOCK: lock, FOREMAN_PLAYWRIGHT: pw, HOME: root, FOREMAN_BROWSER_TICK: '1', FOREMAN_TICKETS: freshTickets(), FOREMAN_TICKET_LOG: join(root, 'tickets.log') };
+  for (const k of ['GITHUB_ACTIONS', 'FOREMAN_BROWSER_HELD_BY', 'FOREMAN_BROWSER_STUCK', 'FOREMAN_TICKET_HELD_BY', 'FOREMAN_TICKET_SKIP']) delete env[k];
   // 秒數只防卡死：認不出外面已經握著時，它會排自己兩小時
   const r = spawnSync('flock', [lock, process.execPath, CHECK.pathname, '--self-test'], { env, encoding: 'utf8', timeout: 20_000 });
   assert.match(r.stdout, /launch/, r.stderr);
@@ -218,7 +227,7 @@ test('拿到鎖的那支結束後，它起的背景程式不會把鎖帶走', as
     await takeTurn();
     const s = spawn('sleep', ['600'], { detached: true, stdio: 'ignore' });
     s.unref();
-    console.log(s.pid);`], { env: { ...process.env, FOREMAN_BROWSER_LOCK: lock, GITHUB_ACTIONS: '', FOREMAN_BROWSER_HELD_BY: '' }, encoding: 'utf8' });
+    console.log(s.pid);`], { env: { ...process.env, FOREMAN_BROWSER_LOCK: lock, GITHUB_ACTIONS: '', FOREMAN_BROWSER_HELD_BY: '', FOREMAN_TICKETS: freshTickets(), FOREMAN_TICKET_LOG: join(root, 'tickets.log'), FOREMAN_TICKET_HELD_BY: '', FOREMAN_TICKET_SKIP: '' }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const sleeper = Number(r.stdout.trim());
   try {
@@ -253,4 +262,49 @@ test('瀏覽器檢查的程式不去拿本機檢查那把鎖', () => {
     const bad = code.filter((l) => /foreman-checks\.lock|queue\.sh|FOREMAN_CHECKS_LOCK/.test(l));
     assert.deepEqual(bad, [], f);
   }
+});
+
+// 替一支 sleep 拿一張牌，回那支 sleep（砍掉它牌就放出來）。
+async function ticketHeld(tickets) {
+  const o = own('sleep', ['600']);
+  const r = spawnSync(process.execPath, [TICKET, 'take', '--for', String(o.pid)], { env: { ...process.env, FOREMAN_TICKETS: tickets, FOREMAN_TICKET_LOG: join(tickets, 'log'), GITHUB_ACTIONS: '', FOREMAN_TICKET_HELD_BY: '', FOREMAN_TICKET_SKIP: '' } });
+  assert.equal(r.status, 0, String(r.stderr));
+  return o;
+}
+
+test('號碼牌都有人拿：先排號碼牌，拿到才開瀏覽器', async () => {
+  const tickets = freshTickets(1);
+  const o = await ticketHeld(tickets);
+  const c = check({ FOREMAN_BROWSER_LOCK: freshLock(), FOREMAN_TICKETS: tickets });
+  await c.until('排號碼牌：1/1 張有人拿');
+  assert.ok(!c.said.includes('launch'), '沒拿到牌不能開瀏覽器');
+  stop(o);
+  await c.until('拿到號碼牌');
+  await c.until('launch');
+  await c.exit;
+});
+
+test('截圖鎖有人握著：先排截圖鎖，不拿著牌空等；輪到才拿牌', async () => {
+  const tickets = freshTickets(1);
+  const lock = freshLock();
+  const h = await hold(lock);
+  const c = check({ FOREMAN_BROWSER_LOCK: lock, FOREMAN_TICKETS: tickets, FOREMAN_TICKET_LOG: join(tickets, 'log') });
+  await c.until('截圖檢查排隊');
+  await c.until('排了');
+  assert.ok(!existsSync(join(tickets, 'slot-0.who')), `排截圖鎖時不該拿著牌：${c.said}`);
+  assert.ok(!existsSync(join(tickets, 'wait')) || readdirSync(join(tickets, 'wait')).length === 0, '排截圖鎖時不該排號碼牌');
+  stop(h);
+  await c.until('launch');
+  await c.exit;
+  await until(() => existsSync(join(tickets, 'log')) && /what=web-check/.test(readFileSync(join(tickets, 'log'), 'utf8')), '拿過牌的紀錄');
+});
+
+test('外層已經有牌（FOREMAN_TICKET_HELD_BY 指到牌的主人）：不再拿，直接排截圖鎖', async () => {
+  const tickets = freshTickets(1);
+  const o = await ticketHeld(tickets);
+  const c = check({ FOREMAN_BROWSER_LOCK: freshLock(), FOREMAN_TICKETS: tickets, FOREMAN_TICKET_HELD_BY: String(o.pid) });
+  await c.until('launch');
+  await c.exit;
+  assert.ok(!c.said.includes('排號碼牌'), c.said);
+  stop(o);
 });

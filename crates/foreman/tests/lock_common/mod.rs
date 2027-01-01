@@ -48,8 +48,10 @@ impl Holder {
     }
 
     /// 握著之後只會睡：每秒起一支 `sleep 1`，整串幾乎不用處理器。
+    /// `sleep` 起的時候關掉鎖的代號（`9>&-`）：鎖只在 bash 手上，丟掉時 `wait` 到 bash 結束，鎖就一定放開了。
+    /// 不關的話 `sleep` 也帶著鎖，丟掉後它可能還沒死透，機器忙時下一輪看鎖還是有人握著（「放開之後沒起」誤紅）。
     pub fn sleeping(lock: &Path) -> Holder {
-        Holder::start(lock, "while :; do sleep 1; done")
+        Holder::start(lock, "while :; do sleep 1 9>&-; done")
     }
 
     /// 握著之後一直吃處理器。

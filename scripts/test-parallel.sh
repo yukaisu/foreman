@@ -41,6 +41,8 @@
 #   - 認「外面拿著」是從自己往上一層一層找，所以用 `systemd-run --user` 起這支時看不到外面拿的鎖，不支援那樣包。
 #   - `--list` 平常不排隊（給它自己的測試用），有設 FOREMAN_TEST_LOCK 時才排。
 #   - 編譯不排隊：這套跑到一半時在同一個資料夾改程式重編，前後會跑到兩版程式。等跑完再改。
+# 這把鎖之外還有號碼牌（scripts/ticket.mjs，這台同時最多幾件重活）：一開頭、編譯之前就拿。先後一律是號碼牌 → 這把鎖：
+#   拿著這把鎖的一定已經有牌，不會回頭等牌，兩邊不互等。
 set -euo pipefail
 
 red="$(realpath "$(dirname "$0")/..")/target/checks/red-tests.txt"
@@ -114,6 +116,18 @@ export TEST_PARALLEL_LOCK
 cd "$(dirname "$0")/.."
 # 測試檔直接執行、不經 cargo，吃不到 .cargo/config.toml 的 [env]：補同一個預設值（開發版當成你本人下的指令，見那份檔）。
 export FOREMAN_TEST_AS="${FOREMAN_TEST_AS:-person}"
+# 號碼牌（scripts/ticket.mjs，這台同時最多幾件重活）：開頭就拿，編譯與跑測試都算在這一張裡；外層（checks.sh）已經有就不再拿。
+# 先等整套測試那把鎖空了才排牌（--wait-free），不拿著牌空等前面那套。排滿或出錯照跑，並叫裡面的編譯別再排。
+# `--list` 跟整套測試鎖一樣：有設 FOREMAN_TEST_LOCK 才拿。
+if { [ -z "$list_file" ] || [ -n "${FOREMAN_TEST_LOCK:-}" ]; } && [ -f scripts/ticket.mjs ] && command -v node > /dev/null 2>&1; then
+  # 結束碼：0 這次拿到、3 不用拿（外層已經有這類，環境照舊）、其他是排滿或出錯。
+  node scripts/ticket.mjs take --for "$$" --what test-parallel.sh --wait-free "$TEST_PARALLEL_LOCK" && ticket_rc=0 || ticket_rc=$?
+  case $ticket_rc in
+    0) export FOREMAN_TICKET_HELD_BY=$$ ;;
+    3) ;;
+    *) export FOREMAN_TICKET_SKIP=1 ;;
+  esac
+fi
 # 2、3 核跑 8 個，4 到 7 核跑 6 個，8 核以上跑 16 個，怎麼量的見檔頭。
 cores=$(nproc)
 if [ "$cores" -lt 4 ]; then jobs=8; elif [ "$cores" -lt 8 ]; then jobs=6; else jobs=16; fi

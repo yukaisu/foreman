@@ -625,10 +625,29 @@ BROWSER_LOCK=${FOREMAN_BROWSER_LOCK:-/tmp/foreman-browser.lock}
 # 30 分鐘：前面正常一份最多約 10 分鐘，等滿多半是卡住了，交給兩份 web-check 的卡住判斷；換版常等超過 10 分鐘時先查誰一直握著。
 BROWSER_WAIT_S=1800
 BROWSER_FD=""
+TICKET_OWNER="" # 替兩份截圖拿號碼牌的那支小程式：牌的主人，截圖跑完收掉它、牌就放出來
+TICKET_SET=""   # 這支自己 export 的是哪個號碼牌變數：收尾只拿掉自己設的，外層傳進來的照留
+# 號碼牌（scripts/ticket.mjs，這台同時最多幾件重活）：兩份截圖算一件，先拿牌再拿截圖鎖（先後見 ticket.mjs 檔頭）；
+# 截圖鎖有人握著就先等它空了才排牌，不拿著牌空等。牌的主人是一支盯著這支腳本的 tail：截圖跑完（browser_let_go）收掉它就放牌，
+# 這支中途停掉它也跟著結束，牌不會被留著。拿到就 export，兩份 web-check 認得不再拿；排滿或出錯照跑，也叫它們別排。
+ticket_turn() {
+	tail --pid="$BASHPID" -f /dev/null &
+	TICKET_OWNER=$!
+	disown "$TICKET_OWNER"
+	# 結束碼：0 這次拿到、3 不用拿（外層已經有這類，環境照舊）、其他是排滿或出錯。
+	local rc=0
+	node scripts/ticket.mjs take --for "$TICKET_OWNER" --what "stage.sh promote" --wait-free "$BROWSER_LOCK" || rc=$?
+	case $rc in
+		0) export FOREMAN_TICKET_HELD_BY=$TICKET_OWNER; TICKET_SET=FOREMAN_TICKET_HELD_BY ;;
+		3) ;;
+		*) export FOREMAN_TICKET_SKIP=1; TICKET_SET=FOREMAN_TICKET_SKIP ;;
+	esac
+}
 # 排了幾秒寫成給人看的：不到一分鐘寫秒，不然寫分鐘。
 browser_span() { if (($1 >= 60)); then echo "$(($1 / 60)) 分鐘"; else echo "$1 秒"; fi; }
 browser_turn() {
 	local start=$SECONDS waited=0 rc=0 queued=0 tmp
+	ticket_turn
 	if ! exec {BROWSER_FD}>>"$BROWSER_LOCK"; then
 		BROWSER_FD=""
 		say "開不了真瀏覽器檢查的鎖檔 $BROWSER_LOCK：這次不替兩份排隊"
@@ -663,6 +682,12 @@ browser_turn() {
 }
 # 兩份都跑完之後放開：之後起的程式（驗 Claude Code、裝、重起）不帶著鎖。沒拿過時什麼都不做。
 browser_let_go() {
+	if [[ -n $TICKET_OWNER ]]; then
+		kill "$TICKET_OWNER" 2>/dev/null || true
+		TICKET_OWNER=""
+		[[ -z $TICKET_SET ]] || unset "$TICKET_SET"
+		TICKET_SET=""
+	fi
 	[[ -n $BROWSER_FD ]] || return 0
 	exec {BROWSER_FD}>&-
 	BROWSER_FD=""

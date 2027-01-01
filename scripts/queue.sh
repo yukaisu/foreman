@@ -22,7 +22,9 @@
 # 握著位置卻沒在跑：握著 FOREMAN_QUEUE_IDLE_SEC 秒（600）以上，而且最近這段時間握著的程序往下整串加起來用不到
 # FOREMAN_QUEUE_IDLE_CPU 秒（10）處理器，就印「異常：」。只顯示、不停掉：判錯時砍掉的是別條線正在跑的檢查。
 # 整串裡有程序在等測試那把鎖（FOREMAN_TEST_LOCK，沒設是 /tmp/foreman-full-test.lock，跟 test-parallel.sh 同一套）時
-# 改印「在等測試那把鎖」，不算異常。這幾個數字與鎖檔路徑在 checks_queue.rs 也有一份，tests/checks_queue.rs 比對兩邊一樣。
+# 改印「在等測試那把鎖」，不算異常。在等截圖那把鎖（FOREMAN_BROWSER_LOCK，沒設是 /tmp/foreman-browser.lock，跟 web-check.mjs
+# 同一把）、在排號碼牌（FOREMAN_TICKETS，沒設是 /tmp/foreman-tickets，scripts/ticket.mjs 的 wait/ 裡有它）也一樣。
+# 這幾個數字與鎖檔路徑在 checks_queue.rs 也有一份，tests/checks_queue.rs 比對兩邊一樣。
 # 2026-12-31 量：只剩 `sleep 5` 迴圈的一分鐘用 0.02 秒處理器（10 分鐘約 0.2 秒）；正常跑的見下一行。
 # 同一天量到正常跑的一次完整小檢查（排版、clippy、整套測試、網頁測試、瀏覽器）整串用約 3,270 秒處理器、跑 904 秒，
 # 其中只有 clippy 的那 15 秒也遠超過門檻。
@@ -31,6 +33,8 @@
 
 QUEUE_LOCK=$(realpath -m "${FOREMAN_CHECKS_LOCK:-/tmp/foreman-checks.lock}")
 QUEUE_TEST_LOCK=$(realpath -m "${FOREMAN_TEST_LOCK:-/tmp/foreman-full-test.lock}")
+QUEUE_BROWSER_LOCK=$(realpath -m "${FOREMAN_BROWSER_LOCK:-/tmp/foreman-browser.lock}")
+QUEUE_TICKETS=${FOREMAN_TICKETS:-/tmp/foreman-tickets}
 QUEUE_IDLE_SEC=${FOREMAN_QUEUE_IDLE_SEC:-600}
 QUEUE_IDLE_CPU=${FOREMAN_QUEUE_IDLE_CPU:-10}
 # 每分鐘印一次：夠看出有沒有在動，排一小時也只印 60 行。嫌吵再拉長。
@@ -171,6 +175,17 @@ queue_waiters() {
   awk -v ino="$ino" '$2 == "->" && $7 ~ (":" ino "$") { print $6 }' /proc/locks 2> /dev/null
 }
 
+# 在排號碼牌的程序編號，一行一支（$QUEUE_TICKETS/wait/<毫秒>-<程序編號>-<起始時間>，那支還在、起始時間對得上才算）。
+queue_ticket_waiters() {
+  local f name pid
+  for f in "$QUEUE_TICKETS"/wait/*; do
+    name=${f##*/}
+    [[ "$name" =~ ^[0-9]+-([0-9]+)-([0-9]+)$ ]] || continue
+    pid=${BASH_REMATCH[1]}
+    if [ "$(sed 's/.*) //' "/proc/$pid/stat" 2> /dev/null | cut -d ' ' -f 20)" = "${BASH_REMATCH[2]}" ]; then echo "$pid"; fi
+  done
+}
+
 # 每圈印一次：前面是誰、還有幾條在等；握著太久又沒在跑時加印「異常：」。$1 是排了幾秒。
 queue_look() {
   # 只是印給人看：這裡出錯（程序剛好結束、讀不到）不能讓整支停下。
@@ -189,18 +204,26 @@ queue_look() {
   others=$(queue_waiters "$QUEUE_LOCK" | wc -l)
   if [ "$others" -gt 0 ]; then echo "  另外還有 $others 條在這台等，輪到誰不照先後（foreman 的工作在首頁另外排）" >&2; fi
   [ -n "$pid" ] || return 0
-  # 整串用了多少處理器、最底下是哪幾支、有沒有在等測試那把鎖。
-  local tree tested
+  # 整串用了多少處理器、最底下是哪幾支、有沒有在等測試那把鎖、截圖那把鎖、號碼牌（waiting 記在等哪一種，先對到的算）。
+  local tree tested browsing queued
   tree=$(queue_tree "$pid")
   ticks=$(sed -n 's/^ticks //p' <<< "$tree")
   [ -n "$ticks" ] || return 0
   tested=$(queue_waiters "$QUEUE_TEST_LOCK")
+  browsing=$(queue_waiters "$QUEUE_BROWSER_LOCK")
+  queued=$(queue_ticket_waiters)
   while read -r kind t; do
     case "$kind" in
-      pid) if [ -n "$tested" ] && grep -qxF "$t" <<< "$tested"; then waiting=yes; fi ;;
+      pid)
+        if [ -n "$tested" ] && grep -qxF "$t" <<< "$tested"; then waiting=${waiting:-tests}; fi
+        if [ -n "$browsing" ] && grep -qxF "$t" <<< "$browsing"; then waiting=${waiting:-browser}; fi
+        if [ -n "$queued" ] && grep -qxF "$t" <<< "$queued"; then waiting=${waiting:-ticket}; fi
+        ;;
       leaf)
         if [ "$nleaves" -lt 3 ]; then
-          c=$(tr '\0' ' ' < "/proc/$t/cmdline" 2> /dev/null)
+          c=$(tr '\0' ' ' 2> /dev/null < "/proc/$t/cmdline")
+          # 剛結束、還沒被收掉的那支（迴圈裡每秒一支的 sleep 常碰到）指令讀出來是空的，程式名還在：改寫程式名。
+          [ -n "${c% }" ] || c=$(cat "/proc/$t/comm" 2> /dev/null)
           if [ -n "${c% }" ]; then
             leaves+="${leaves:+、}${c% }"
             nleaves=$((nleaves + 1))
@@ -216,10 +239,11 @@ queue_look() {
     if [ $((now - t)) -ge "$QUEUE_IDLE_SEC" ]; then then=${c#* }; fi
   done
   [ -n "$then" ] || return 0
-  if [ -n "$waiting" ]; then
-    echo "  在跑的那條在等測試那把鎖（大檢查在跑測試），不算卡住" >&2
-    return 0
-  fi
+  case "$waiting" in
+    tests) echo "  在跑的那條在等測試那把鎖（大檢查在跑測試），不算卡住" >&2; return 0 ;;
+    browser) echo "  在跑的那條在等截圖那把鎖（別人在截圖），不算卡住" >&2; return 0 ;;
+    ticket) echo "  在跑的那條在排號碼牌（這台的重活排滿了），不算卡住" >&2; return 0 ;;
+  esac
   tick=$(getconf CLK_TCK 2> /dev/null || echo 100)
   [ $((ticks - then)) -lt $((QUEUE_IDLE_CPU * tick)) ] || return 0
   since=$(queue_field since)

@@ -188,7 +188,7 @@ wanted() {
 }
 
 # 改到這些要看畫面有沒有壞。瀏覽器檢查自己用到的每一支 scripts/*.mjs 也要在裡面，漏了 checks_script 會紅。
-UI='^(web/(js|css|assets|fixtures)/|web/((index|work|prevent)\.html|security-headers\.json)$|scripts/(web-(check|check-work|check-work-real|check-prevent|dev)|job-id)\.mjs$)'
+UI='^(web/(js|css|assets|fixtures)/|web/((index|work|prevent)\.html|security-headers\.json)$|scripts/(web-(check|check-work|check-work-real|check-prevent|dev)|job-id|ticket)\.mjs$)'
 
 # 改到這些，畫面拿到的資料可能不一樣：foreman 叫的那次要接真的控制程式看一遍。
 DATA='^crates/foreman/src/(web/|(card_view|upgrade_view|wrap_view|prevent_view)\.rs$)'
@@ -477,6 +477,17 @@ real_steps() {
 # 免得排隊的時間算進那一格的時限。
 if [ "$list" = no ] && [ "$mode" != full ] && { [ "$mode" != job ] || [ -n "${FOREMAN_CHECKS_HELD_BY:-}" ]; }; then
   queue_take "checks.sh $mode" || exit $? # 排滿上限還沒輪到是 75
+fi
+# 號碼牌（scripts/ticket.mjs）：這台同時最多幾件重活。本機檢查鎖之後才拿（先後見 ticket.mjs 檔頭），大檢查也拿；
+# 這次拿到（0）就 export 自己的程序編號，裡面的編譯、截圖、整套測試認得這張不再拿；不用拿（3，外層已經有、張數 0 這類）環境照舊；
+# 排滿或出錯（其他）照跑，並叫裡面的也別再排。
+if [ "$list" = no ] && { [ "$mode" != job ] || [ -n "${FOREMAN_CHECKS_HELD_BY:-}" ]; }; then
+  node scripts/ticket.mjs take --for "$BASHPID" --what "checks.sh $mode" && ticket_rc=0 || ticket_rc=$?
+  case $ticket_rc in
+    0) export FOREMAN_TICKET_HELD_BY=$BASHPID ;;
+    3) ;;
+    *) export FOREMAN_TICKET_SKIP=1 ;;
+  esac
 fi
 if [ -n "$part" ]; then
   rust_step

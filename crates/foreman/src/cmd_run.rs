@@ -1325,13 +1325,18 @@ fn watcher(
         .map_err(|e| format!("每次執行的資料夾 {} 讀不到：{e}", runs.display()))
 }
 
-/// 看電腦放行從哪看：等硬碟、等處理器的資料夾、記憶體那個檔，與本機檢查的鎖檔（開發版是空的）。
+/// 看電腦放行從哪看：等硬碟、等處理器的資料夾、記憶體那個檔，與本機檢查的鎖檔、號碼牌資料夾（開發版都是空的：
+/// 測試起的開發版不該照這台真的號碼牌決定起不起）。
 fn queue_look(checks_lock: Option<PathBuf>) -> queue::Look {
+    let tickets = checks_lock
+        .is_some()
+        .then(|| PathBuf::from(crate::ticket::DIR));
     queue::Look {
         pressure: pressure_dir(),
         meminfo: meminfo_file(),
         checks_lock,
         checks_rule: Default::default(),
+        tickets,
     }
 }
 

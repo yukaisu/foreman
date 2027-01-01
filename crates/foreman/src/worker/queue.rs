@@ -17,6 +17,10 @@
 //! 別人握著就不起，記在 `lock_waiting`、不放進 `waiting`（忙的時候 `waiting` 是叫 AI 與跑檢查一起排，放進去會讓編號比它大的
 //! AI 步驟全部等它）。鎖空出來時，等鎖的裡面照同一個順序（`before`）先放。開發版沒有鎖檔（`Look::checks_lock` 是空的）整段跳過。
 //!
+//! 鎖空著之後再看號碼牌（`ticket.rs`，這台同時最多幾件重活，AI 下的編譯、測試也拿同一套）：空的不比排隊的人多
+//! （一張都沒空也算）就先讓，讓滿 `TICKET_YIELD` 就照起（起了之後 `checks.sh` 自己進隊伍排）。不讓的話一起來就在
+//! 跑檢查那一步裡排隊，吃掉那一步的時限；一直讓的話人多時永遠起不來。開發版沒有牌資料夾（`Look::tickets` 是空的）也跳過。
+//!
 //! 五個數字與怎麼看要不要調寫在 README〈同時做幾件〉。tests/worker_queue.rs 守。
 
 use super::gate::{Blocked, Why};
@@ -24,6 +28,7 @@ use crate::checks_queue::{self, Doing, Free, Idle, Rule, Seen};
 use crate::load::{self, Load};
 use crate::store::probe::PROBE_PROJECT;
 use crate::store::{JobId, Millis};
+use crate::ticket;
 use foreman_core::table::{Body, RUN_CHECKS};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -42,6 +47,9 @@ pub const MEMORY_LOW: u64 = 30;
 /// 排在前面的多久沒再來問就不算數：讀不回來的工作不會再來問，不能一直擋著後面。平常每輪（約一秒）都會問一次；
 /// 測試環境最慢的一輪是 51.9 秒，不能更短。巡查一輪常態超過一分鐘時加長，不然編號小的會被插隊。
 pub const ASK_OLD: Millis = 60_000;
+/// 有人在排號碼牌時，跑檢查最多讓多久就照起。太短會一起來就在那一步裡排很久（那一步限 30 分鐘）；太長時 foreman 的檢查
+/// 一直排在 AI 下的編譯後面。首頁常寫「號碼牌都有人拿」、跑檢查卻很少真的排到牌時縮短。
+pub const TICKET_YIELD: Millis = 600_000;
 
 /// 正式讀的記憶體那個檔。
 pub const MEMINFO: &str = "/proc/meminfo";
@@ -55,6 +63,8 @@ pub struct Look {
     pub checks_lock: Option<PathBuf>,
     /// 判握著位置的那條是不是卡住的幾個數；正式用 `Rule::default()`。
     pub checks_rule: Rule,
+    /// 號碼牌資料夾（`ticket::DIR`）；空的是不看（開發版、測試沒給）。
+    pub tickets: Option<PathBuf>,
 }
 
 /// 要排的兩種步驟。
@@ -110,6 +120,8 @@ pub struct Queue {
     crowd: Option<(Millis, Option<String>)>,
     /// 在等本機檢查位置的跑檢查：最近一次來問是幾點、標了優先沒。
     lock_waiting: BTreeMap<JobId, (Millis, bool)>,
+    /// 讓排號碼牌的人先的跑檢查：第一次讓是幾點。
+    ticket_since: BTreeMap<JobId, Millis>,
     /// 握著位置的那條有沒有在跑。
     idle: Idle,
 }
@@ -150,13 +162,14 @@ impl Queue {
         if ahead == 0 && last.is_none_or(|at| passed(now, at, gap)) {
             if kind == Kind::Check
                 && let Some(lock) = &from.checks_lock
-                && let Some(blocked) = self.local_checks(job, first, lock, &from.checks_rule, now)
+                && let Some(blocked) = self.local_checks(job, first, lock, from, now)
             {
                 self.waiting.remove(&job);
                 return Some(blocked);
             }
             self.waiting.remove(&job);
             self.lock_waiting.remove(&job);
+            self.ticket_since.remove(&job);
             return None;
         }
         let blocked = blocked(crowd, kind, ahead);
@@ -164,22 +177,39 @@ impl Queue {
         Some(blocked)
     }
 
-    /// 跑檢查輪到了，還要這台沒人握著本機檢查的位置：別人握著回原因、記成在等鎖；鎖空了但等鎖的裡面有排在前面的
-    /// （`before`），讓它先。都沒有回空的。
+    /// 跑檢查輪到了，還要這台沒人握著本機檢查的位置：別人握著回原因、記成在等鎖；號碼牌沒空（見檔頭）回原因；
+    /// 鎖空了但等鎖的裡面有排在前面的（`before`），讓它先。都沒有回空的。
     fn local_checks(
         &mut self,
         job: JobId,
         first: bool,
         lock: &Path,
-        rule: &Rule,
+        from: &Look,
         now: Millis,
     ) -> Option<Blocked> {
+        let rule = &from.checks_rule;
         if checks_queue::try_free(lock) == Free::Held {
             self.lock_waiting.insert(job, (now, first));
             let seen = self.idle.look(lock, rule, now);
             return Some(local_checks(&seen, rule, now));
         }
         self.idle.forget();
+        if let Some(dir) = &from.tickets {
+            // 沒空牌（0 張空也算「不比排隊的多」）就讓；從第一次讓起算，滿 `TICKET_YIELD` 照起，不會一直起不來。
+            let full = ticket::free(dir) <= ticket::waiting(dir).len() && {
+                let since = *self.ticket_since.entry(job).or_insert(now);
+                !passed(now, since, TICKET_YIELD)
+            };
+            if full {
+                self.lock_waiting.insert(job, (now, first));
+                return Some(Blocked {
+                    why: Why::LocalChecks,
+                    until: None,
+                    // 字不帶張數與人數：同一個原因的字每輪變，首頁就每輪重拿。
+                    raw: "這台的號碼牌都有人拿，有空出來才起這件".to_string(),
+                });
+            }
+        }
         let ahead = (self.lock_waiting.iter()).any(|(j, (asked, theirs))| {
             before(job, first, *j, *theirs) && !passed(now, *asked, ASK_OLD)
         });
@@ -200,6 +230,7 @@ impl Queue {
     pub fn started(&mut self, job: JobId, run: u64, kind: Kind, now: Millis, sure: bool) {
         self.waiting.remove(&job);
         self.lock_waiting.remove(&job);
+        self.ticket_since.remove(&job);
         let known = self.running.entry((job, run)).or_insert((kind, now, sure));
         if sure && !known.2 {
             *known = (kind, now, true);
@@ -210,6 +241,7 @@ impl Queue {
     pub fn leave(&mut self, job: JobId) {
         self.waiting.remove(&job);
         self.lock_waiting.remove(&job);
+        self.ticket_since.remove(&job);
     }
 
     /// 每輪結尾：做的只留還沒結束的執行，等的只留還在等起工人的工作（放棄、暫停的就不占位置）。
@@ -217,6 +249,7 @@ impl Queue {
         self.running.retain(|run, _| open(run));
         self.waiting.retain(|job, _| waits(job));
         self.lock_waiting.retain(|job, _| waits(job));
+        self.ticket_since.retain(|job, _| waits(job));
     }
 }
 
@@ -254,7 +287,9 @@ fn local_checks(seen: &Seen, rule: &Rule, now: Millis) -> Blocked {
             let raw = format!("{head}，它握著位置卻 {minutes} 分鐘沒在跑，可能卡住");
             (Why::LocalChecksStuck, raw)
         }
-        Doing::Running | Doing::WaitingTests => (Why::LocalChecks, format!("{head}，跑完就換這件")),
+        Doing::Running | Doing::WaitingTests | Doing::WaitingBrowser | Doing::WaitingTicket => {
+            (Why::LocalChecks, format!("{head}，跑完就換這件"))
+        }
     };
     Blocked {
         why,

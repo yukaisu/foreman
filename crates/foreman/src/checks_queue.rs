@@ -25,6 +25,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const LOCK: &str = "/tmp/foreman-checks.lock";
 /// 測試那把鎖（`scripts/test-parallel.sh`）：握著位置的那條在等它，是大檢查在跑測試，不算卡住。
 pub const TEST_LOCK: &str = "/tmp/foreman-full-test.lock";
+/// 截圖那把鎖（`scripts/web-check.mjs`）：握著位置的那條在等它，是別人在截圖、輪到才開瀏覽器，不算卡住。
+pub const BROWSER_LOCK: &str = "/tmp/foreman-browser.lock";
 /// 握著的那支的程序編號，給腳本認「外面已經握著」。
 pub const HELD_ENV: &str = "FOREMAN_CHECKS_HELD_BY";
 /// 握著的是哪個鎖檔，跟 `HELD_ENV` 一起給：腳本才認得同一把。
@@ -54,6 +56,9 @@ pub struct Rule {
     pub idle_cpu: Duration,
     pub look_every: Millis,
     pub test_lock: PathBuf,
+    pub browser_lock: PathBuf,
+    /// 號碼牌資料夾（`ticket.rs`）：握著位置的那條有人在排號碼牌，是這台的重活排滿了，不算卡住。
+    pub tickets: PathBuf,
 }
 
 impl Default for Rule {
@@ -63,6 +68,8 @@ impl Default for Rule {
             idle_cpu: IDLE_CPU,
             look_every: LOOK_EVERY,
             test_lock: PathBuf::from(TEST_LOCK),
+            browser_lock: PathBuf::from(BROWSER_LOCK),
+            tickets: PathBuf::from(crate::ticket::DIR),
         }
     }
 }
@@ -315,6 +322,10 @@ pub enum Doing {
     Stuck,
     /// 整串裡有程序在等測試那把鎖：大檢查在跑測試，不算卡住。
     WaitingTests,
+    /// 整串裡有程序在等截圖那把鎖：別人在截圖，不算卡住。
+    WaitingBrowser,
+    /// 整串裡有程序在排號碼牌：這台的重活排滿了，不算卡住。
+    WaitingTicket,
 }
 
 /// 首頁要的：誰握著、在做什麼。
@@ -386,6 +397,14 @@ impl Idle {
         let waiting = waiters(&rule.test_lock);
         if tree.pids.iter().any(|p| waiting.contains(p)) {
             return Doing::WaitingTests;
+        }
+        let waiting = waiters(&rule.browser_lock);
+        if tree.pids.iter().any(|p| waiting.contains(p)) {
+            return Doing::WaitingBrowser;
+        }
+        let queued = crate::ticket::waiting(&rule.tickets);
+        if tree.pids.iter().any(|p| queued.contains(p)) {
+            return Doing::WaitingTicket;
         }
         let cpu =
             u64::try_from(rule.idle_cpu.as_millis()).unwrap_or(u64::MAX) * TICKS_PER_SEC / 1000;
