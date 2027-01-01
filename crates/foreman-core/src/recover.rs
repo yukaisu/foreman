@@ -11,6 +11,8 @@
 //! - 不該動的檔變了、一個測試都沒跑到（含全部跳過）、這一格自動重跑過一次、不在本週或沒按過開始：不管查到什麼都等。
 //! - 合併那格只在使用者本人按過〔合併〕的就是現在這一版時才重跑；停在「不過」不重跑：合併前那兩道擋照「按重試退回哪一格」
 //!   判會不會合進去，退回點跨過合併關卡時會判成不會合而放行，程式重跑卻是直接重做合併。
+//! - 停在合併那格、PR 已經合進去了（`Seen.merged`）：改得了也等，退回去改進不了這個 PR。寫在判斷表裡，
+//!   查完照答案動手與還沒查完先不列給你（`may_act`）才看同一份。
 //! - 每格最多自動重跑一次：再停多半不是碰巧，不再讓查的 AI 判第二次。使用者本人按過回答才重算；
 //!   要放寬先看巡查紀錄裡「自動重跑後又停、再跑一次就過」的有幾次。
 //! - `match` 都不寫萬用分支：多一種停下原因、格子種類就編不過，逼人決定那一種要不要自己動手。
@@ -30,6 +32,11 @@ pub enum Answer {
     You,
 }
 
+impl Answer {
+    /// 查的 AI 會回的每一種（`may_act` 逐一代進判斷表）；`tests/recover_rules.rs` 釘著三種都在。
+    pub const ALL: [Answer; 3] = [Answer::Again, Answer::Fixable, Answer::You];
+}
+
 /// 資料檔那層查好的事。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Seen {
@@ -39,6 +46,8 @@ pub struct Seen {
     pub no_tests: bool,
     /// 停在合併那格時：使用者本人按〔合併〕時看到的那一版就是 PR 現在這一版。別的格子不看。
     pub merge_pressed: bool,
+    /// 停在合併那格時：PR 已經合進去了（查原因那段時間有人在 GitHub 上合掉）。退回去改也進不了這個 PR。別的格子不看。
+    pub merged: bool,
     /// 這一格自動重跑過、之後使用者本人沒按過任何回答。
     pub done_once: bool,
     /// 放在本週、而且按過〔開始〕（`place::may_go`）。
@@ -185,6 +194,7 @@ pub fn plan(table: &Table, status: &Status, answer: Answer, seen: &Seen) -> Plan
             Answer::You => Hold::Asked,
             Answer::Fixable if !seen.may_go => Hold::NotThisWeek,
             Answer::Fixable => match fix_to(table, *step, why) {
+                Ok(_) if merge && seen.merged => Hold::AlreadyMerged,
                 Ok(to) => return Plan::Fix { to },
                 Err(NoFix::NoWayBack) => Hold::NoWayBack,
                 Err(NoFix::NoReader) => Hold::NoReader,
@@ -197,6 +207,15 @@ pub fn plan(table: &Table, status: &Status, answer: Answer, seen: &Seen) -> Plan
         }
     };
     Plan::Wait(hold)
+}
+
+/// 還沒查完之前：查的 AI 不管回哪一種，有沒有一種會讓程式自己動手（不是 `Plan::Wait`）。
+/// 停下後先不列給使用者（`foreman` 的 `store/checkup.rs` 的 `hidden_until`）只看這一支：三種都會等你的，
+/// 藏起來只會讓他晚幾分鐘知道。寫成「不是 Wait」：判斷表多一種動手的 `Plan` 時這裡自動算進去。
+pub fn may_act(table: &Table, status: &Status, seen: &Seen) -> bool {
+    Answer::ALL
+        .into_iter()
+        .any(|a| !matches!(plan(table, status, a, seen), Plan::Wait(_)))
 }
 
 /// 改得了卻退不回去的原因，`plan` 依種類對到不同的 `Hold`。
