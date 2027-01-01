@@ -1538,6 +1538,77 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
+  // 討論停在看 AI 的回覆（示意圖「交看法」那張）：一句結論、要你回的題。三種樣子各拍一張：有題還沒選、選了一部分、這次沒有題。
+  // 選項不先點好；〔全部照建議〕只點起來、什麼都不送；〔談完了〕旁原本那句還在，有題時後面多一句。
+  async function opining(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const at = `交看法 寬 ${width}`;
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
+    let empty = false;
+    const sent = [];
+    const p = await openWork(b, width, 'review', {
+      before: async (page) => {
+        page.on('request', (q) => { if (q.url().includes('/api/press') && q.postDataJSON()?.action !== 'job_seen') sent.push(q.postDataJSON()); });
+        // 「這次沒有題」那張：同一件的面板內容拿掉題目。
+        await page.route('**/api/panel?*', async (q) => {
+          if (!empty || new URL(q.request().url()).searchParams.get('job') !== '460') return q.fallback();
+          const res = await q.fetch();
+          const json = await res.json();
+          json.panel.summary.opinion.questions = [];
+          await q.fulfill({ response: res, json });
+        });
+      },
+    });
+    const { page } = p;
+    await ready(page);
+    const text = (sel) => page.locator(sel).first().innerText().catch(() => '');
+    const open = async () => {
+      while (await page.locator('.fold-h[aria-expanded="false"]').count()) await page.locator('.fold-h[aria-expanded="false"]').first().click();
+      await page.locator('#main [data-id="460"]').click();
+      await page.locator('.drawer .opn').waitFor({ timeout: 8000 }).catch(() => {});
+      await page.waitForTimeout(300);
+    };
+    const look = async (what) => {
+      const { hscroll, csp, findings } = await measure(page, MIN_PX);
+      if (hscroll) r.bad.push(`${at} ${what}：橫向捲動`);
+      for (const c of csp) r.bad.push(`${at} ${what}：安全設定攔截 ${c}`);
+      // 手機寬度的三顆排法只剩圖示、字收成 0（名字在 aria-label），不算字太小。
+      for (const f of findings.filter((x) => !(width < 640 && x.detail === '0px')).slice(0, 5)) r.bad.push(`${at} ${what}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
+      const wide = await page.evaluate(() => [...document.querySelectorAll('.drawer, .opn, .opn-q, .opn-f, .opn-o')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className));
+      ok(!wide.length, `${what}：字超出框 ${wide}`);
+      for (const f of await page.evaluate(layoutFaults)) ok(false, `${what}：${f}`);
+      await page.locator('.drawer .opn').scrollIntoViewIfNeeded().catch(() => {});
+      await snap(page, { path: join(out, `work-opinion-${what}-${width}.png`) });
+    };
+
+    await open();
+    ok((await page.locator('.drawer .opn').count()) === 1, '停在看 AI 的回覆、有看法時該畫那一塊');
+    ok((await text('.opn h4')) === '先不換搜尋引擎，在現在的搜尋上補錯字容錯', `一句結論寫的是「${await text('.opn h4')}」`);
+    ok((await text('.opn header p')).includes('有 2 題要你回。沒回不算同意'), '該寫幾題要你回、沒回不算同意');
+    ok((await page.locator('.opn-o[aria-checked="true"]').count()) === 0, '選項不該先點好');
+    ok(await page.locator('[data-k="opn:send"]').isDisabled(), '一題都沒選、框也空時〔送出選的〕該按不動');
+    const note = await text('.drawer');
+    ok(note.includes('這一版的 2 題還沒從這裡送出') && note.includes('要算數先按〔送出選的〕'), '〔談完了〕旁該多一句幾題還沒送出');
+    await look('有題');
+    await page.locator('[data-k="opn:0:yes"]').click();
+    await page.waitForTimeout(200);
+    ok((await text('.opn-f span')) === '選了 1 題，共 2 題' && !(await page.locator('[data-k="opn:send"]').isDisabled()), '選了一題該寫選了 1 題、〔送出選的〕按得動');
+    await look('選了一部分');
+    await page.locator('[data-k="opn:all"]').click();
+    await page.waitForTimeout(700);
+    ok((await page.locator('.opn-o[aria-checked="true"]').count()) === 2 && sent.length === 0, `〔全部照建議〕該只點起來兩題、不送出（送了 ${sent.length} 筆）`);
+    await page.keyboard.press('Escape');
+    if (await page.locator('.drawer').count()) await page.keyboard.press('Escape');
+    empty = true;
+    await open();
+    ok((await text('.opn header p')) === '這次沒有要你決定的。', '沒有題時該寫這次沒有要你決定的');
+    ok((await page.locator('[data-k="opn:send"], [data-k="opn:all"]').count()) === 0, '沒有題時兩顆按鈕不該出現');
+    ok(!(await text('.drawer')).includes('還沒從這裡送出'), '沒有題時〔談完了〕旁不該多那句');
+    await look('沒有題');
+    await finish(p, r);
+    return r;
+  }
+
   // 〔還沒開成工作的事〕：入口件數、按了滑出照專案分組，記一句、劃掉、三天內拿回來，清單跟著變；展開、關掉焦點回入口；沒配對按不動。
   async function noting(b, width) {
     const r = { bad: [], consoleErrors: [], n: 0 };
@@ -2195,6 +2266,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ...WIDTHS.flatMap((w) => ['normal', 'trouble', 'wrap-up', 'unpaired'].map((f) => ({ name: `新面板 ${f} 每件點開 寬 ${w}`, go: (b) => every(b, f, w) }))),
     ...[390, ...WIDTHS].map((w) => ({ name: `新面板其他要處理的事 寬 ${w}`, go: (b) => others(b, w) })),
     ...[390, 1280].map((w) => ({ name: `新面板還沒開成工作的事 寬 ${w}`, go: (b) => noting(b, w) })),
+    ...[390, 1280].map((w) => ({ name: `新面板交看法 寬 ${w}`, go: (b) => opining(b, w) })),
     ...WIDTHS.flatMap((w) => [...['normal', 'trouble', 'many', 'offline'].map((f) => ({ name: `新面板 ${f} 寬 ${w}`, go: (b) => fixture(b, f, w) })), { name: `新面板長字 寬 ${w}`, go: (b) => long(b, w) }, { name: `新面板新增工作 寬 ${w}`, go: (b) => adding(b, w) }]),
   ];
 }
