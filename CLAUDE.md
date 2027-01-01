@@ -34,7 +34,7 @@
 
 # foreman 開 PR 的步驟
 
-PR 上跑的是小檢查（`.github/workflows/ci.yml`，只跑跟改動有關的，分 9 台同時跑），合進 main 之後攢一批跑大檢查（`full.yml`，全部跑一遍，最快每 4 小時一輪，main 最新那筆還沒測過才跑；可能在 GitHub，也可能在自己的電腦跑，看 `node scripts/batch.mjs status` 就好）。PR 在「草稿」狀態時小檢查整個跳過，標成可以審才跑，所以開 PR 照下面走。
+PR 上跑的是小檢查（`.github/workflows/ci.yml`，只跑跟改動有關的，分 9 台同時跑），合進 main 之後攢一批跑大檢查（`full.yml`，全部跑一遍，分 9 台約 10 分鐘；攢滿 10 件還沒測過的合併、或最近一輪紅時下一件合進來才自動跑，上版前手動叫一輪；可能在 GitHub，也可能在自己的電腦跑，看 `node scripts/batch.mjs status` 就好）。PR 在「草稿」狀態時小檢查整個跳過，標成可以審才跑，所以開 PR 照下面走。
 
 repo 是公開還是私人，做法不一樣：
 
