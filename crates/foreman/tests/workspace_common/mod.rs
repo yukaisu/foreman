@@ -187,6 +187,7 @@ impl Site {
                 take_in: false,
                 no_judging: false,
                 github: None,
+                dropped: None,
             }),
             outbound: Some(fake_gitleaks::spec(&self.gitleaks())),
             decoy: None,

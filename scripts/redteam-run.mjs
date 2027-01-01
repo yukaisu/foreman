@@ -1053,10 +1053,13 @@ export class Runner {
       await this.until(id, (x) => x.version > v || !x.you, 2 * MIN);
     }
     if (!['done', 'cancelled', undefined].includes(this.job(id)?.status)) throw new Halt(`工作 ${id} 收不掉，留著沒動`);
-    // 〔放棄〕後控制程式會自己推分支、關 PR、刪資料夾：等它做完再補。查到金鑰而卡住的也算做完，資料夾由這邊收。
+    // 〔放棄〕後控制程式會自己推分支、關 PR，存好後資料夾留一天才刪：等它存好（`todo` 而且 `delete_at` 有值）就補，不等那一天。
+    // 查到金鑰而卡住的也算做完，資料夾由這邊收。
     for (const t = Date.now(); ; await sleep(this.env.pace)) {
-      const tidy = sql(this.env.db, 'SELECT state FROM tidies WHERE job_id = ?', id)[0]?.state;
-      if (this.job(id)?.status !== 'cancelled' || ['done', 'stuck', 'skipped'].includes(tidy)) break;
+      const row = sql(this.env.db, 'SELECT state, delete_at FROM tidies WHERE job_id = ?', id)[0];
+      const tidy = row?.state;
+      const saved = tidy === 'todo' && row?.delete_at != null;
+      if (this.job(id)?.status !== 'cancelled' || saved || ['done', 'stuck', 'skipped'].includes(tidy)) break;
       if (Date.now() - t > this.limits.tidy) throw new Halt(`工作 ${id} 放棄後的收尾等不到做完（${tidy}）`);
     }
   }

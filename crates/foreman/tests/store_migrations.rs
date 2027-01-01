@@ -291,8 +291,12 @@ const PINNED: &[(&str, &str)] = &[
         "6f91432e7c1f40d573add4929529efdf62ff3a44bef8a9b1b8788bcd1d43366a",
     ),
     (
-        "062_checkup_retry",
-        "060ba67f9dbbad6216e3965acecb5ebf71ac5882bde7fe8810c0bf1c7578fe39",
+        "062_tidy_keep",
+        "f6d54ca0f4c4d75ac11afdbef064f9753bc1772d725e7947cdc80cb974189013",
+    ),
+    (
+        "063_checkup_retry",
+        "886ec091dded9703ca6fe5fb1f75eacdfb4a1a7486f80ed1e13f94ee4c1c2021",
     ),
 ];
 
@@ -423,6 +427,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (60, BUILT_V18),
     (61, BUILT_V18),
     (62, BUILT_V18),
+    (63, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -2140,7 +2145,7 @@ fn checkup_checks_match_the_code() {
     assert_eq!(listed("verdict"), verdicts);
 }
 
-/// 第 62 版加的「沒查出來是誰的原因」CHECK 也是抄的：正本是 `Fault::ALL`（經 `Fault::code`）。
+/// 第 63 版加的「沒查出來是誰的原因」CHECK 也是抄的：正本是 `Fault::ALL`（經 `Fault::code`）。
 /// 程式多一種、資料檔沒跟著加，寫進去會被拒；兩邊要一字不差。
 #[test]
 fn checkup_fault_check_matches_the_code() {
