@@ -2949,6 +2949,50 @@ fn show_puts_stall_looks_into_the_history() {
     assert_eq!(whole_history(&p), before);
 }
 
+/// 按過重試的工作：每次執行的看卡住都印，各接在自己那次執行；只有現在在跑那次還沒派出去的才說過了預計時間，
+/// 舊的那次停了就不再等它。拿掉每次執行各讀一次（只讀最後一次）、舊的也接最晚時間都紅。
+#[test]
+fn show_puts_stall_looks_of_every_run() {
+    use foreman::store::stall::{Key, Ring, StallWrite};
+    use foreman::store::{Act, Actor};
+    use foreman_core::decide::Event;
+    use store_common::{NOW, started_walk_job};
+    let p = site("show-stalls-retried");
+    std::fs::create_dir_all(p.db.parent().unwrap()).unwrap();
+    with_writer(&p.db, |h| {
+        let job = h.open_job(started_walk_job("看卡住重試", false)).unwrap();
+        let queue = |run, mark, now| {
+            let key = Key {
+                job,
+                run,
+                ring: Ring::Quiet,
+                mark,
+            };
+            assert!(h.stall(StallWrite::Queue { key, now }).unwrap());
+        };
+        queue(1, NOW - 900_000, NOW + 1);
+        let reason = "AI 出錯".to_string();
+        h.apply(Act::new(job, Event::Broken { run: 1, reason }, Actor::Program))
+            .unwrap();
+        h.apply(Act::new(job, Event::Retry { run: 2 }, Actor::Program))
+            .unwrap();
+        queue(3, NOW - 600_000, NOW + 5);
+    });
+    let old = "第 1 格 plan（執行編號 1）另一個 AI 看有沒有卡住";
+    let new = "第 1 格 plan（執行編號 3）另一個 AI 看有沒有卡住";
+    let got = whole_history(&p);
+    let old_lines = format!(
+        "      某時  看卡住  {old}：15 分 0 秒沒有新動作\n                      還沒派出去\n"
+    );
+    let new_lines = format!(
+        "      某時  看卡住  {new}：10 分 0 秒沒有新動作\n                      還沒派出去，已經過了預計時間，還沒有結果\n"
+    );
+    assert!(
+        got.contains(&old_lines) && got.ends_with(&new_lines),
+        "{got}\n要有：\n{old_lines}\n結尾要是：\n{new_lines}"
+    );
+}
+
 /// 上面的統籌工作勾著〔子線計畫審過就直接做〕：拿掉標記不說「照舊停下等使用者核准」；沒勾時照說。
 #[test]
 fn taking_the_mark_off_under_a_ticked_lead_does_not_promise_a_stop() {
