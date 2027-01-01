@@ -58,7 +58,7 @@ const { jobView, loadJob, setupViews } = await import('../js/views.js');
 const { h } = await import('../js/dom.js');
 const { LISTS } = await import('../js/lists.js');
 const { openOther, otherView } = await import('../js/work-other.js');
-const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, laneNote, NOT_DRAWN, renderAct, reopenRow, sessionText, SETTLE_MS, waitInput, WAITS, WHAT_MAX } = await import('../js/work-act.js');
+const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, laneNote, NOT_DRAWN, priorityButton, renderAct, reopenRow, sessionText, SETTLE_MS, waitInput, WAITS, WHAT_MAX } = await import('../js/work-act.js');
 
 const DAY = 86_400_000;
 const dir = new URL('../fixtures/', import.meta.url);
@@ -115,6 +115,18 @@ test('後端給的每一顆都有地方按；不畫的都在清單上寫了理�
     }
   }
   assert.ok(n > 1000);
+});
+
+test('〔標優先〕／〔取消優先〕照現在標了沒換字，送的 on 是相反；沒給 B97 的（做完、放棄）不畫', async () => {
+  const fx = normal();
+  show(fx);
+  const marked = priorityButton(jobOf(412), jobView(412));
+  const plain = priorityButton(jobOf(416), jobView(416));
+  assert.deepEqual([marked.textContent, plain.textContent], ['取消優先', '標優先']);
+  await press(marked);
+  await press(plain);
+  assert.deepEqual(sent.map((b) => [b.button, b.action, b.job, b.input]), [['B97', 'priority_set', 412, { on: false }], ['B97', 'priority_set', 416, { on: true }]]);
+  assert.equal(priorityButton(jobOf(405), jobView(405)), null);
 });
 
 test('一件最多一顆藍的，每種停下是哪一顆', () => {

@@ -439,6 +439,8 @@ pub enum Go {
     Snooze,
     /// 拿回來；不動版本號。
     Unsnooze,
+    /// 標優先或取消（`input.on`）；不動版本號。
+    Priority,
     Start,
     /// 放棄；`grasp` 為真時一起存懂多少、要懂到多深（新工作那排）；`settle` 為真時，
     /// 變成這件的剩事一起記成不用做（`not_wanted`）。
@@ -940,6 +942,20 @@ pub static ROWS: &[Row] = &[
         only_if_can: false,
         shows: |s| s.state == Some("snoozed"),
         judge: |_| Ok(Go::Unsnooze),
+    },
+    Row {
+        button: "B97",
+        action: "priority_set",
+        check: CheckOf::None,
+        check_fields: NONE,
+        input: &["on"],
+        // 優先是使用者自己的排法，不讓版本號加一（格式說明「版本號」那節）。
+        bumps: false,
+        only_if_can: false,
+        // 做完、放棄的 `judge` 前面統一回已結束；寫入那筆再驗一次（`store/apply.rs` 的 `may_prioritize`）。
+        // 讀不出來的沒有卡片可畫，寫入那筆也讀不回狀態，不列。
+        shows: |s| !s.finished() && s.ok().is_some(),
+        judge: |_| Ok(Go::Priority),
     },
     Row {
         button: "B12",

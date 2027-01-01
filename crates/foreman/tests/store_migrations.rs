@@ -322,6 +322,10 @@ const PINNED: &[(&str, &str)] = &[
         "069_settled_wait",
         "f24e33edfcc95502ea0a56143b94d26a1386a18531d3a4b7d03e533e993cf47f",
     ),
+    (
+        "070_priority",
+        "470c8ea3356df30f348151186b0e05b7be5aa9cad8abed7b7738874cbd90c641",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -458,6 +462,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (67, BUILT_V18),
     (68, BUILT_V18),
     (69, BUILT_V18),
+    (70, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1395,6 +1400,7 @@ INSERT INTO projects VALUES ('p', '/work/p', 'https://github.com/o/p', 'main', '
   '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2, '[\"web/\"]', 1, '/work/p-lessons.md', 'conventional', '[\"bin/\"]', '[\"hooks/\"]', 1);
 INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
 INSERT INTO snoozes VALUES (3, 9, 0, 2);
+INSERT INTO priority VALUES (3, 2);
 INSERT INTO seen VALUES (3, 2);
 INSERT INTO prs VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4,
   '[{\"sha\":\"fed987\",\"title\":\"補抽查用的商品照清單\"}]', 1, 1, 'abc123', 7, 0,
