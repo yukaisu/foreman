@@ -112,13 +112,18 @@ fn ask_numbers_continue_after_restart() {
 }
 
 /// 開發建置的故障：工人回錯、不回，動作都沒做（假 AI 學 Claude Code 的「出錯就擋」與時限）。
+/// 回錯那次的 10 秒只防卡死：工人當場就回，電腦忙時也不會被當成沒回；比工人的 30 秒上限短，壞掉時訊息才寫「沒回」。
+/// 不回那次要證明「等不到就不做」，一定等滿，所以只給 0.5 秒。
 #[test]
 fn faulty_answer_means_not_done() {
-    for (i, (fault, want)) in [(Fault::Error, "回錯"), (Fault::Silent, "沒回")]
-        .into_iter()
-        .enumerate()
+    for (i, (fault, want, wait)) in [
+        (Fault::Error, "回錯", "\nfake: ask-wait 10000"),
+        (Fault::Silent, "沒回", "\nfake: ask-wait 500"),
+    ]
+    .into_iter()
+    .enumerate()
     {
-        let mut o = guarded(&format!("{ALLOWED}\nfake: ask-wait 500"), fake_ai());
+        let mut o = guarded(&format!("{ALLOWED}{wait}"), fake_ai());
         if let Some(g) = &mut o.ai.guard {
             g.fault = Some(fault);
         }

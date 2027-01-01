@@ -1,11 +1,10 @@
 // 新面板的畫法：頂部、三種排法、右側說明、已結束清單。資料怎麼算在 work-data.js，狀態與事件在 work.js。
 // 每個會重畫的按鈕帶 data-k：重畫後靠它把鍵盤焦點還回去。
 import { fill, h, icon } from './dom.js';
-import { autoArea, choices, renderAct, reopenRow } from './work-act.js';
-import { COLUMNS, effort, haltText, hits, kidsLine, leadsShown, visible } from './work-data.js';
+import { autoArea, choices, priorityButton, renderAct, reopenRow } from './work-act.js';
+import { COLUMN_NAME as COLUMN, COLUMNS, effort, haltText, kidsLine, leadsShown, visible } from './work-data.js';
 
 const $ = (id) => document.getElementById(id);
-const COLUMN = { goal: '定目標', answer: '找答案', make: '做出來', result: '看結果' };
 const TYPE = { feature: ['功能開發', 'feat'], fix: ['修正錯誤', 'fix'], topic: ['討論與選型', 'disc'], measure: ['量測', 'meas'], document: ['文件', 'docu'] };
 const ENDED_SHOWN = 30;
 const sep = () => h('i', { class: 'sep' }, '·');
@@ -37,12 +36,18 @@ function state(c) {
 }
 
 function shell(c, base, env, ...children) {
-  const cls = [base, c.kind === 'need' ? `is-${c.turn}` : `is-${c.kind}`, env.openId === c.id ? 'pin' : '', hits(c, env.query) ? 'keep' : ''].filter(Boolean).join(' ');
+  const cls = [base, c.kind === 'need' ? `is-${c.turn}` : `is-${c.kind}`, env.openId === c.id ? 'pin' : ''].filter(Boolean).join(' ');
   return h('button', { class: cls, type: 'button', 'data-id': c.id, 'data-k': `job:${c.id}`, on: { click: () => env.on.open(c.id) } }, ...children);
 }
 // 新的在名稱前加〔新〕。
 const newb = (c) => (c.turn === 'new' ? h('span', { class: 'newb' }, '新') : null);
-const head = (c) => h('span', { class: 'c1' }, h('span', { class: 'ttl' }, newb(c), c.name), h('span', { class: 'id' }, c.code));
+// 標了優先的編號包進白底黑字的框、前面加「優先」（格式說明「`card`」的 `priority`），卡片、清單那列、詳細面板共用。
+// 編號本身照舊是 .id（找卡片編號的都認它），框是外面那層。
+const code = (c) => {
+  const id = h('span', { class: 'id' }, c.code);
+  return c.priority ? h('span', { class: 'urgent' }, icon('w-up', ''), h('span', { class: 'uw' }, '優先'), id) : id;
+};
+const head = (c) => h('span', { class: 'c1' }, h('span', { class: 'ttl' }, newb(c), c.name), code(c));
 function card(c, env) {
   const end = c.through || c.step;
   const foot = c.age || typeOf(c.type) || end;
@@ -57,17 +62,17 @@ function row(c, env) {
   const at = COLUMNS.indexOf(c.column);
   const chain = COLUMNS.map((name, i) => h('span', { class: `stg s${i + 1} ${i < at ? 'past' : i === at ? 'now' : 'next'}` },
     h('span', { class: 'pill' }, h('i', { class: 'dot' }), COLUMN[name], i === at && c.step ? [sep(), c.step] : null), i < 3 ? h('i', { class: 'arr' }) : null));
-  return shell(c, 'lrow', env, h('span', { class: 'id' }, c.code), h('span', { class: 'nmc' }, h('span', { class: 'ttl' }, newb(c), c.name), tag(c.type), through(c)),
+  return shell(c, 'lrow', env, code(c), h('span', { class: 'nmc' }, h('span', { class: 'ttl' }, newb(c), c.name), tag(c.type), through(c)),
     h('span', { class: 'chain' }, chain), h('span', { class: 'stc' }, state(c), c.age ? h('span', { class: `waited d${c.age.level}` }, c.age.text) : null));
 }
 
-// 等待中、暫停：平常收合，收著時不畫裡面的卡（以後再做的可能有上百件）；搜尋有符合的自動打開。
+// 等待中、暫停：平常收合，收著時不畫裡面的卡（以後再做的可能有上百件）。搜尋到的從搜尋清單打開，不在這裡自動打開。
 function folds(where, cards, env, draw) {
   return [['wait', '等待中'], ['paused', '暫停']].map(([kind, name]) => {
     const mine = cards.filter((c) => c.kind === kind);
     if (!mine.length) return null;
     const key = `${env.layout}:${where}:${kind}`;
-    const open = env.folds.has(key) || mine.some((c) => hits(c, env.query));
+    const open = env.folds.has(key);
     return h('div', { class: `fold f-${kind}` },
       h('button', { class: 'fold-h', type: 'button', 'aria-expanded': String(open), 'data-k': `fold:${key}`, on: { click: () => env.on.fold(key) } }, icon('w-right', ''), name, h('span', { class: 'n' }, mine.length)),
       open ? h('div', { class: 'wlist' }, mine.map((c) => draw(c, env))) : null);
@@ -120,7 +125,6 @@ export function renderBoard(model, env) {
     });
     body = h('div', { class: `L L${env.layout}` }, leads, empty, h('div', { class: one ? 'board' : 'bands' }, boxes));
   }
-  document.body.classList.toggle('dim', !!env.query.trim());
   fill($('main'), body);
 }
 
@@ -159,6 +163,41 @@ export function renderFoot(model, foot, env) {
   $('corner').hidden = !model;
   $('corner').setAttribute('aria-expanded', String(env.ended.open));
   if (model) fill($('corner'), '已結束 ', h('span', { class: 'n' }, model.ended.length));
+}
+
+// 搜尋框下面那張清單。found 是 findOf 的結果，null 時收起來；env.find.at 是選著那列的工作編號。
+// 焦點一直留在搜尋框（上下鍵換列、Enter 打開），所以選著那列靠 aria-activedescendant 告訴讀螢幕軟體。
+export function renderFind(found, env) {
+  const box = $('find');
+  const input = $('search');
+  box.hidden = !found;
+  input.setAttribute('aria-expanded', String(!!found));
+  const at = found?.rows.some((r) => r.id === env.find.at) ? env.find.at : null;
+  if (at === null) input.removeAttribute('aria-activedescendant');
+  else input.setAttribute('aria-activedescendant', `find-${at}`);
+  const [fh, list, more] = [box.querySelector('.fh'), $('find-list'), box.querySelector('.fm')];
+  if (!found) return fill(list);
+  // 件數那句放在一直都在的那一格，字變了才換：讀螢幕軟體念的是這格的變化，連按上下鍵不重念。
+  const say = found.rows.length ? `找到 ${found.rows.length + found.more} 件，含已結束的` : `找不到「${found.query}」。已結束的也搜過了；舊看板的工作不在這裡，要到 now 網頁找。`;
+  if (fh.dataset.say !== say) {
+    fill(fh, h('b', {}, say), found.rows.length ? h('span', {}, '點一列就打開') : null);
+    fh.dataset.say = say;
+  }
+  const top = box.scrollTop;
+  const name = (r) => (r.mark ? [r.name.slice(0, r.mark[0]), h('mark', {}, r.name.slice(...r.mark)), r.name.slice(r.mark[1])] : r.name);
+  // 按下時不讓搜尋框失去焦點，由 work.js 在整個清單上擋；這裡放開才打開，點到一半移開就不算。
+  fill(list, found.rows.map((r) => h('div', {
+    class: `fr${r.id === at ? ' on' : ''}`, role: 'option', id: `find-${r.id}`, 'aria-selected': String(r.id === at), 'data-k': `find:${r.id}`,
+    on: { click: () => env.on.open(r.id, { from: 'find' }) },
+  }, h('span', { class: 'id' }, r.code), h('span', { class: 'fnm' }, name(r)), h('span', { class: 'fst' }, r.status))));
+  more.hidden = !found.more;
+  more.textContent = found.more ? `還有 ${found.more} 件沒列出來，多打幾個字縮小範圍` : '';
+  box.scrollTop = top;
+  // 選著那列捲進看得到的地方：只捲清單自己，不用 scrollIntoView（會連整頁一起捲）。上面留標題列的高度。
+  const on = box.querySelector('.fr.on');
+  const head = box.querySelector('.fh').offsetHeight;
+  if (on && on.offsetTop - head < box.scrollTop) box.scrollTop = on.offsetTop - head;
+  else if (on && on.offsetTop + on.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = on.offsetTop + on.offsetHeight - box.clientHeight;
 }
 
 // 第一次就拿不到資料：看板的位置寫原因，不畫空的四欄。
@@ -218,9 +257,9 @@ export function renderDrawer(d, it, nav, env, enter) {
   const need = d.status.kind === 'need';
   const line = (r) => h('div', { class: r.key === 'todo' ? 'do' : null, 'data-row': r.key }, h('dt', {}, r.label), h('dd', {}, r.key === 'todo' && need ? h('strong', {}, r.text) : r.text));
   fill(box, h('aside', { class: `drawer${env.wide ? ' wide' : ''}${enter ? ' enter' : ''}`, role: 'dialog', 'aria-label': d.name, 'data-job': d.id },
-    h('div', { class: 'dbar' }, ib('prev', '上一件', '', () => env.on.open(nav.prev), null, nav.prev === undefined), ib('next', '下一件', '', () => env.on.open(nav.next), null, nav.next === undefined),
+    h('div', { class: 'dbar' }, ib('prev', '上一件', '', () => env.on.open(nav.prev, { keep: true }), null, nav.prev === undefined), ib('next', '下一件', '', () => env.on.open(nav.next, { keep: true }), null, nav.next === undefined),
       ib('big', '展開', ' sp', env.on.wide, env.wide ? '還原' : '展開'), ib('close', '關閉', '', env.on.close)),
-    h('div', { class: 'dh' }, h('h3', {}, d.name), h('span', { class: 'id' }, d.code)),
+    h('div', { class: 'dh' }, h('h3', {}, d.name), code(d), priorityButton(it.job, it.view)),
     h('div', { class: 'brief' }, d.change ? h('p', {}, d.change) : null,
       h('div', { class: 'm' }, d.project ? h('span', {}, d.project) : null, tag(d.type), h('span', { class: `ph2 ${tone(d.column)}` }, icon(`w-${d.column}`, 'ph'), COLUMN[d.column]), d.incomplete ? h('span', {}, '資料不完整') : null,
         d.from ? h('button', { class: 'from', type: 'button', title: d.from.title, 'data-k': 'from', on: { click: () => env.on.open(d.from.id) } }, `從 ${d.from.code} 來`) : null),

@@ -10,6 +10,8 @@
 //! 5. 計數與 5% 提醒：20 次 2 次出、20 次 1 次（剛好 5%）不出、19 次不出、第 8 天前的不算進去。
 //! 6. 剛開好、還沒決定要不要做與本週還沒開始的：整包的 `place_since` 等於 `created_at`、`moved_from` 是 null。
 //!    新面板靠這兩件事分「開好沒人動過」（算新的）與動過、搬來的（照舊收在等待中），後端改了這裡會紅。
+//! 7. 標優先：標、取消、重複標都不讓版本號加一，重新開資料檔還在；沒標去取消回做不了；做完、放棄的從寫入層直接送也不收
+//!    （拿掉 `store/apply.rs` 的 `may_prioritize` 會紅）；放棄後重新開啟接回的那件，標記清掉（拿掉 `store/reopen.rs` 那句會紅）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -18,7 +20,7 @@ use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, Actor, AlertWrite, Edit, EditAct, JobId, MarkAct,
-    Millis, StoreError, Words,
+    Millis, ReopenAct, Reopening, StoreError, Words,
 };
 use foreman::web::data;
 use foreman::web::press;
@@ -410,4 +412,108 @@ fn fresh_jobs_have_place_since_equal_to_created_at() {
         );
         assert!(j["moved_from"].is_null(), "{opening:?}：不是搬來的");
     }
+}
+
+fn prioritized(t: &T, id: JobId) -> bool {
+    Reader::open(&t.db).unwrap().prioritized(id).unwrap()
+}
+
+/// 標優先的寫入：存進資料檔、不動版本號、整包卡片帶 `priority`。
+#[test]
+fn priority_is_kept_in_the_file_and_never_bumps_the_version() {
+    let t = open("marks-priority");
+    let id = at_merge(&t);
+    let v = job(&home(&t, NOW), id)["version"].as_i64().unwrap();
+    let mark = |on| {
+        t.h.mark(MarkAct::Priority {
+            job: id,
+            on,
+            now: NOW,
+        })
+    };
+    assert!(not_now(mark(false)), "沒標去取消回做不了");
+    assert_eq!(mark(true).unwrap(), Some(v));
+    assert_eq!(mark(true).unwrap(), Some(v), "重複標不出錯");
+    assert!(prioritized(&t, id));
+    let one = job(&home(&t, NOW), id);
+    assert_eq!(
+        (one["version"].as_i64(), &one["card"]["priority"]),
+        (Some(v), &json!(true))
+    );
+    assert_eq!(mark(false).unwrap(), Some(v));
+    assert!(!prioritized(&t, id));
+    assert_eq!(job(&home(&t, NOW), id)["card"]["priority"], false);
+    mark(true).unwrap();
+    let T { db, _w, h } = t;
+    drop((_w, h));
+    let reader = Reader::open(&db).unwrap();
+    assert!(
+        reader.prioritized(id).unwrap(),
+        "關掉寫入、重新開資料檔後還在"
+    );
+}
+
+/// 做完的不收：寫入層直接送也擋（拿掉 `may_prioritize` 看狀態那半會紅）。
+#[test]
+fn priority_refuses_done_jobs() {
+    let t = open("marks-priority-done");
+    let one = "format = 4\nname = \"one\"\ntitle = \"一格\"\n\n[[step]]\nid = \"code\"\nkind = \"ai\"\nprompt = \"p/a.md\"\n";
+    let new = foreman::store::NewJob {
+        snapshot: snapshot_of(one, "做一件事"),
+        given: Default::default(),
+        ..started_walk_job("做完的", false)
+    };
+    let id = t.h.open_job(new).unwrap();
+    send(&t.h, id, passed(1, None), Actor::Program).unwrap();
+    let done = matches!(
+        foreman::store::read::Reader::open(&t.db).unwrap().job(id).unwrap().unwrap(),
+        foreman::store::Read::Ok(ref r) if r.row.job.status == foreman_core::decide::Status::Done
+    );
+    assert!(done, "測試要的是一件做完的工作");
+    let got = t.h.mark(MarkAct::Priority {
+        job: id,
+        on: true,
+        now: NOW,
+    });
+    assert!(
+        matches!(got, Err(StoreError::Refused(Refusal::Finished))),
+        "{got:?}"
+    );
+}
+
+/// 放棄的不收；放棄前標了、重新開啟接回的那件不帶回來。
+#[test]
+fn priority_refuses_finished_jobs_and_is_cleared_on_reopen() {
+    let t = open("marks-priority-drop");
+    let id = t.h.open_job(walk_job("還沒決定的", false)).unwrap();
+    let mark = |on| {
+        t.h.mark(MarkAct::Priority {
+            job: id,
+            on,
+            now: NOW,
+        })
+    };
+    mark(true).unwrap();
+    drop_job(&t.h, id, "先不做", Actor::Program).unwrap();
+    assert!(
+        matches!(mark(true), Err(StoreError::Refused(Refusal::Finished))),
+        "放棄的不收"
+    );
+    assert_eq!(
+        job(&home(&t, NOW), id)["card"]["priority"],
+        false,
+        "放棄的不畫優先"
+    );
+    let seen = job(&home(&t, NOW), id)["version"].as_i64().unwrap();
+    let back =
+        t.h.reopen(ReopenAct {
+            job: id,
+            actor: Actor::Web { seen },
+        })
+        .unwrap();
+    assert!(
+        matches!(back, Reopening::Done(ref r) if r.job == id),
+        "{back:?}"
+    );
+    assert!(!prioritized(&t, id), "接回來的那件還標著優先");
 }

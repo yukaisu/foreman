@@ -9,7 +9,8 @@
 //   小事清單：四種寬度各打開量一次，點編號、收起來、資料變了跟著更新、空的、後端沒給；有事要決定的來源那張卡；寬 390 的標題與搜尋；截圖 work-small-*.png
 //   選字：注音選到一半收到新資料，兩個首頁的打字格都不被換掉（瀏覽器的模擬事件，不是真的輸入法）
 //   新的與看過的：連按〔下一件〕走過每一件新的、開著不跳走、關掉才變；看過還沒回篩得出來；停了幾天，寬 390 與 1200；截圖 work-turns-*.png
-//   操作：點開、上下一件、展開、Esc、篩選（含從指揮線的說明只看它底下）、搜尋、已結束、連回原本的首頁、重抓後都還在、按住時不重畫、連不上
+//   搜尋清單：寬 390、845、1920 開著時量字級、對比、切字，不碰標題、搜尋框、〔新增工作〕、不超出畫面；截圖 work-find-*.png
+//   操作：點開、上下一件、展開、Esc、篩選（含從指揮線的說明只看它底下）、搜尋清單（已結束的、鍵盤、照清單走上下一件、找不到）、已結束、連回原本的首頁、重抓後都還在、按住時不重畫、連不上
 import { NEXT_QUESTION_MS } from '../web/js/act.js';
 import { LONGEST_MS } from '../web/js/hold.js';
 import { readFile } from 'node:fs/promises';
@@ -52,10 +53,10 @@ function expected(s) {
 function layoutFaults() {
   const bad = [];
   const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
-  for (const el of document.querySelectorAll('.ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b)')) {
+  for (const el of document.querySelectorAll('.ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b), #find :is(.fh b, .fnm, .fst)')) {
     if (!el.getClientRects().length) continue;
     const r = el.getBoundingClientRect();
-    const holder = el.closest('.card, .mini, .lrow, .lead, .leadbar, .tray, .band, .grp, .drawer, .foot, #ended, #small, .scope') ?? document.body;
+    const holder = el.closest('.card, .mini, .lrow, .lead, .leadbar, .tray, .band, .grp, .drawer, .foot, #ended, #small, #find, .scope') ?? document.body;
     const h = holder.getBoundingClientRect();
     if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline') bad.push(`字超出自己的框：${el.className}「${el.textContent.slice(0, 16)}」`);
     if (r.right > h.right + 1 || r.left < h.left - 1) bad.push(`字超出外面的框：${el.className}「${el.textContent.slice(0, 16)}」`);
@@ -375,21 +376,84 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await changed(page, box);
     await page.click('[data-k="project:null"]');
 
-    // 搜尋：符合的留亮，其餘變淡；收著的自動打開；重抓後字還在。
-    const later = want.open.find((j) => j.place === 'later' || j.place === 'undecided');
-    while (await count('.fold-h[aria-expanded="true"]')) await page.locator('.fold-h[aria-expanded="true"]').first().click();
+    // 搜尋：打字跳出清單（含已結束的），點一列打開；找不到有一句；面板不變暗；重抓後字與清單還在。
+    const rowsOf = () => page.$$eval('#find [role="option"]', (els) => els.map((e) => Number(e.id.slice('find-'.length))));
+    const drawerJob = async () => Number(await page.getAttribute('.drawer', 'data-job'));
+    const tabsOf = (pg) => pg.$$eval('.drawer :is([role="tab"], [data-row])', (els) => els.map((e) => e.id || e.dataset.row).join());
+    const over = want.ended[0];
     await page.keyboard.press('/');
-    await page.keyboard.type(`#${later.id}`);
-    ok((await count('.keep')) === 1 && (await cardOf(later.id).isVisible()), '搜尋編號該只亮那一件，收著的也打開');
-    await page.waitForTimeout(300);
-    ok(Number(await cardOf(merge.id).evaluate((e) => getComputedStyle(e).opacity)) < 0.5, '不符合的該變淡');
+    await page.keyboard.type(`#${over.id}`);
+    ok((await page.isVisible('#find')) && JSON.stringify(await rowsOf()) === `[${over.id}]` && (await text('#find .fst')).startsWith('已結束'), '打已結束那件的編號，清單該只列那件、寫已結束');
+    ok((await page.getAttribute('#search', 'aria-expanded')) === 'true' && (await page.getAttribute('#search', 'aria-activedescendant')) === `find-${over.id}`, '清單開著時搜尋框該標開著、選著第一列');
+    ok(!(await page.$$eval('[data-id]', (els) => els.some((e) => Number(getComputedStyle(e).opacity) < 1))), '有字時面板上的卡不該變淡');
+    await page.click(`#find-${over.id}`);
+    await page.waitForSelector(`.drawer[data-job="${over.id}"]`);
+    ok((await drawerJob()) === over.id && (await page.isHidden('#find')) && (await page.inputValue('#search')) === `#${over.id}`, '點已結束那列：打開那件、清單收起、字留著');
+    const direct = await openWork(b, 1200, `normal&job=${over.id}`);
+    await ready(direct.page);
+    // 分頁是打開後另外抓的：兩邊都等「讀取中」那行不見了再比。
+    const loaded = () => { const d = document.querySelector('.drawer'); return !!d && !d.textContent.includes('讀取中'); };
+    await Promise.all([page.waitForFunction(loaded), direct.page.waitForFunction(loaded)]);
+    ok((await tabsOf(page)) === (await tabsOf(direct.page)), '從清單打開已結束的，分頁與內容列該跟網址帶 ?job= 打開的一樣');
+    await direct.page.close();
+    await page.keyboard.press('Escape');
+    ok((await count('.drawer')) === 0 && (await page.evaluate(() => document.activeElement.id)) === 'search' && (await page.isVisible('#find')), '關掉從清單打開的，焦點回搜尋框、清單再出來');
+
+    // 多列：上下鍵換列、Enter 打開；〔下一件〕照清單順序走，之後從卡片打開的照面板順序。
+    const word = '書目';
+    await page.fill('#search', word);
+    const rows = await rowsOf();
+    const endedIds = new Set(want.ended.map((j) => j.id));
+    ok(rows.length >= 3 && rows.some((id) => endedIds.has(id)) && endedIds.has(rows.at(-1)), `打「${word}」該列三件以上、已結束的排在最後`);
+    await page.keyboard.press('ArrowDown');
+    ok((await page.getAttribute('#search', 'aria-activedescendant')) === `find-${rows[1]}` && (await count('#find .fr.on')) === 1, '下鍵該選第二列');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowUp');
+    ok((await page.getAttribute('#search', 'aria-activedescendant')) === `find-${rows[0]}`, '上鍵到第一列就停');
+    await page.keyboard.press('Enter');
+    ok((await drawerJob()) === rows[0], 'Enter 該打開選著那列');
+    await page.click('[data-k="bar:next"]');
+    ok((await drawerJob()) === rows[1], '從清單打開的，〔下一件〕該走清單第二列');
+    await page.click('[data-k="bar:next"]');
+    ok((await drawerJob()) === rows[2], '再按〔下一件〕該走清單第三列');
+    await page.keyboard.press('Escape');
+    await page.click(`#find-${rows.at(-1)}`);
+    ok((await page.isDisabled('[data-k="bar:next"]')) && (await drawerJob()) === rows.at(-1), '清單最後一列（已結束）的〔下一件〕該按不動');
+    await page.click('[data-k="bar:prev"]');
+    await page.click('[data-k="bar:prev"]');
+    ok((await drawerJob()) === rows.at(-3), '從清單打開已結束的，連按兩次〔上一件〕該照清單倒著走');
+    await page.keyboard.press('Escape');
+    await page.mouse.click(5, 300);
+    ok(await page.isHidden('#find'), '點清單外面該收起來');
+    await page.focus('#search');
+    ok(await page.isVisible('#find'), '回到搜尋框、有字時清單該再出來');
+    await page.keyboard.press('Tab');
+    ok((await page.isHidden('#find')) && (await page.getAttribute('#search', 'aria-expanded')) === 'false', '按 Tab 離開搜尋框，清單該收起來');
+    await unfold();
+    await cardOf(merge.id).click();
+    const board = await page.$$eval('#main [data-id]', (e) => e.map((x) => Number(x.dataset.id)));
+    await page.click('[data-k="bar:next"]');
+    ok((await drawerJob()) === board[board.indexOf(merge.id) + 1], '從卡片打開的，〔下一件〕照舊照面板順序');
+    await page.keyboard.press('Escape');
+
+    // 找不到、重抓後還在、Esc 清掉。
+    await page.click('#search');
+    await page.fill('#search', '對不到任何工作的字');
+    ok((await text('#find')).startsWith('找不到「對不到任何工作的字」') && (await rowsOf()).length === 0, '對不到時清單該寫找不到那句');
+    // 每件的內部編號前面都有 #：打 # 全部對到，只列 20 列、寫還有幾件。
+    await page.fill('#search', '#');
+    const all = snapshot.jobs.length;
+    ok((await rowsOf()).length === 20 && (await text('#find .fm')) === `還有 ${all - 20} 件沒列出來，多打幾個字縮小範圍` && (await text('#find .fh b')) === `找到 ${all} 件，含已結束的`, `對到 ${all} 件時該只列 20 列、寫還有 ${all - 20} 件`);
+    for (let i = 0; i < 19; i++) await page.keyboard.press('ArrowDown');
+    ok(await page.locator('#find .fr.on').evaluate((e) => { const f = e.closest('#find').getBoundingClientRect(); const r = e.getBoundingClientRect(); return r.top >= f.top && r.bottom <= f.bottom + 1; }), '下鍵選到最後一列，清單該捲到看得到它');
+    await page.fill('#search', word);
     box.edit = null;
     await changed(page, box);
-    ok((await page.inputValue('#search')) === `#${later.id}` && (await page.evaluate(() => document.activeElement.id)) === 'search', '重抓後搜尋的字與游標該還在');
+    ok((await page.inputValue('#search')) === word && (await page.evaluate(() => document.activeElement.id)) === 'search' && JSON.stringify(await rowsOf()) === JSON.stringify(rows), '重抓後搜尋的字、游標與清單該還在');
     await page.keyboard.press('Escape');
-    ok((await page.inputValue('#search')) === '' && (await count('.keep')) === 0, 'Esc 該清掉搜尋');
+    ok((await page.inputValue('#search')) === '' && (await page.isHidden('#find')), 'Esc 該清掉搜尋、收起清單');
 
-    // 搜尋後去原本的首頁再按上一頁：搜尋框的字跟畫面要一致。
+    // 搜尋後去原本的首頁再按上一頁：搜尋框的字跟清單要一致。
     await page.fill('#search', `#${merge.id}`);
     ok((await page.getAttribute('#old-home', 'href')) === './index.html?f=normal' && (await page.getAttribute('#old-home', 'target')) === null, '頁尾該連回原本的首頁、不另開分頁');
     await page.click('#old-home');
@@ -397,7 +461,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.goBack();
     await ready(page);
     await page.waitForTimeout(300);
-    ok(((await page.inputValue('#search')) === '') === ((await count('.keep')) === 0), '按上一頁回來，搜尋框有字就該有變淡的，沒字就都亮著');
+    if ((await page.inputValue('#search')) !== '') await page.focus('#search');
+    ok(((await page.inputValue('#search')) === '') === (await page.isHidden('#find')), '按上一頁回來，搜尋框有字就該有清單，沒字就沒有');
     if (await count('.drawer')) await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await unfold();
@@ -1646,8 +1711,46 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
+  // 搜尋清單的版面：開著時量字級、對比、切字，清單不碰標題、搜尋框、〔新增工作〕，也不超出畫面；截圖 work-find-*.png。
+  async function finding(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`搜尋清單 寬 ${width}：${what}`); };
+    // 其中一件改成等外部、原因很長：狀態字再長，名稱欄也不能被擠掉。
+    const why = '等廠商回信確認第二批樣品的包裝尺寸與價格，之後再一起排進下個月的進貨計畫';
+    const box = { edit: (s) => { for (const j of s.jobs) if (j.title.includes('書目') && j.place === 'this_week' && j.state === 'working') { j.card = { ...(j.card ?? {}), wait: { kind: 'outside', what: why } }; break; } } };
+    const p = await openWork(b, width, 'normal', { before: serve(box) });
+    const { page } = p;
+    await ready(page);
+    for (const [what, q] of [['list', '書目'], ['none', '對不到任何工作的字'], ['long', 'x'.repeat(120)]]) {
+      await page.fill('#search', q);
+      await page.mouse.move(0, 0);
+      await page.waitForSelector('#find:not([hidden])');
+      const { hscroll, csp, findings } = await measure(page, MIN_PX);
+      for (const f of [...(hscroll ? ['橫向捲動'] : []), ...csp, ...findings.filter((x) => x.detail !== '0px').slice(0, 5).map((x) => `${x.label} ${x.detail}`), ...await page.evaluate(layoutFaults)]) ok(false, `${what}：${f}`);
+      const hit = await page.evaluate(() => {
+        const f = document.getElementById('find').getBoundingClientRect();
+        const cross = (e) => { const c = e?.getBoundingClientRect(); return c && c.width && f.right > c.left && c.right > f.left && f.bottom > c.top && c.bottom > f.top; };
+        const range = document.createRange();
+        range.selectNodeContents(document.querySelector('h1'));
+        return [...(f.left < 0 || f.right > innerWidth || f.bottom > innerHeight ? ['超出畫面'] : []),
+          ...[['標題', range], ['搜尋框', document.querySelector('.search')], ['〔新增工作〕', document.getElementById('new-open')]].filter(([, e]) => cross(e)).map(([n]) => `碰到${n}`)];
+      });
+      for (const h of hit) ok(false, `${what}：${h}`);
+      if (what === 'list') {
+        ok(await page.$$eval('#find .fst', (els, w) => els.some((e) => e.textContent.includes(w)), why), 'list：該有那件原因很長的等待中');
+        const narrow = await page.$$eval('#find .fnm', (els) => Math.min(...els.map((e) => e.getBoundingClientRect().width)));
+        ok(narrow >= 160, `list：狀態字很長時名稱欄只剩 ${Math.round(narrow)}px`);
+      }
+      r.n++;
+      await snap(page, { path: join(out, `work-find-${what}-${width}.png`) });
+    }
+    await finish(p, r);
+    return r;
+  }
+
   return [
     { name: '新面板的操作', go: walk },
+    ...[390, 845, 1920].map((w) => ({ name: `新面板搜尋清單 寬 ${w}`, go: (b) => finding(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板新的與看過的 寬 ${w}`, go: (b) => turns(b, w) })),
     ...[390, 845, 1200, 1920].map((w) => ({ name: `新面板小事清單 寬 ${w}`, go: (b) => small(b, w) })),
     { name: '選字選到一半收到新資料', go: picking },

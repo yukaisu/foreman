@@ -35,6 +35,7 @@ use super::codes::Numbering;
 use super::schema;
 use super::sorted::{self, SortDone, SortWrite};
 use super::spoken::SpokenWrite;
+use super::stall::{self, StallWrite};
 use super::talks::{self, TalkWrite};
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
@@ -252,6 +253,8 @@ enum Request {
     ),
     /// 查停下原因那一列查到哪（`CheckupWrite`）。不動工作、不加版本號。回有沒有改到。
     Checkup(Box<CheckupWrite>, SyncSender<Result<bool, StoreError>>),
+    /// 看 AI 有沒有卡住那一列（`StallWrite`）。不動工作、不加版本號。回有沒有真的多一列或換狀態。
+    Stall(Box<StallWrite>, SyncSender<Result<bool, StoreError>>),
     /// 查完的那一列照答案動手（`checkup::act`）：（工作, 停下那次的編號）。回判了什麼；別人判過了是 `None`。
     CheckupAct(JobId, u64, SyncSender<Result<Option<Acted>, StoreError>>),
     Loan(Box<LoanWrite>, SyncSender<Result<LoanDone, StoreError>>),
@@ -733,6 +736,11 @@ impl Handle {
     /// 查停下原因那一列查到哪（巡查的工人層寫）。只改還沒查完的，回有沒有改到。
     pub fn checkup(&self, w: CheckupWrite) -> Result<bool, StoreError> {
         self.ask(|reply| Request::Checkup(Box::new(w), reply))
+    }
+
+    /// 看 AI 有沒有卡住那一列：排進去或改看到哪（巡查的工人層寫）。回有沒有真的多一列或換狀態。
+    pub fn stall(&self, w: StallWrite) -> Result<bool, StoreError> {
+        self.ask(|reply| Request::Stall(Box::new(w), reply))
     }
 
     /// 查完的那一列照答案動手（巡查的工人層叫）：判、要重跑就送、記做了什麼，同一筆。
@@ -1252,6 +1260,13 @@ fn serve(
                     Vec::from_iter(changed.then_some(Changed::Page))
                 });
             }
+            // 同上：只在真的多一列或換狀態時發。同一段安靜每秒都會再響，拿掉 tests/stall_flow.rs `a_quiet_stretch_is_written_once` 紅。
+            Request::Stall(w, reply) => {
+                let result = stall::write(&mut conn, &w);
+                out.answer(&mut conn, reply, result, |changed| {
+                    Vec::from_iter(changed.then_some(Changed::Page))
+                });
+            }
             // 判了就發整頁的（那一列多記了做了什麼）；重跑了另發那件與跟著變的。
             Request::CheckupAct(job, run, reply) => {
                 let (result, kin) =
@@ -1678,6 +1693,7 @@ impl Request {
                 MarkAct::Seen { .. } | MarkAct::CountPress { .. } => By::Program,
                 MarkAct::Snooze { .. }
                 | MarkAct::Unsnooze { .. }
+                | MarkAct::Priority { .. }
                 | MarkAct::SeenAll { .. }
                 | MarkAct::Say { .. } => By::Web,
             },
@@ -1697,6 +1713,7 @@ impl Request {
             | Request::Alert(..)
             | Request::Tidy(..)
             | Request::Checkup(..)
+            | Request::Stall(..)
             | Request::CheckupAct(..)
             | Request::Ledger(..)
             | Request::LedgerMany(..)
@@ -1769,6 +1786,7 @@ impl Request {
             | Request::NumberJobs(..)
             | Request::Tidy(..)
             | Request::Checkup(..)
+            | Request::Stall(..)
             | Request::CheckupAct(..) => true,
             Request::Subscribe(..)
             | Request::Board(..)
@@ -2046,6 +2064,18 @@ fn mark(conn: &mut Connection, act: &MarkAct) -> Result<Marked, StoreError> {
             }
             version(*job)?
         }
+        MarkAct::Priority { job, on, now } => {
+            apply::may_prioritize(&tx, *job)?;
+            if *on {
+                tx.execute(
+                    "INSERT INTO priority (job_id, at) VALUES (?1, ?2) ON CONFLICT (job_id) DO NOTHING",
+                    params![job, now],
+                )?;
+            } else if tx.execute("DELETE FROM priority WHERE job_id = ?1", [job])? != 1 {
+                return Err(StoreError::Refused(Refusal::NotNow));
+            }
+            version(*job)?
+        }
         MarkAct::Seen { job, now } => {
             let v = version(*job)?;
             tx.execute(
@@ -2086,12 +2116,15 @@ fn mark(conn: &mut Connection, act: &MarkAct) -> Result<Marked, StoreError> {
     Ok(out)
 }
 
-/// 記帳寫完要通知什麼：晚點提醒變了發那件（別的分頁重抓、收起或拿回來）；全部看過發整頁；
+/// 記帳寫完要通知什麼：晚點提醒、優先變了發那件（別的分頁重抓、收起或拿回來）；全部看過發整頁；
 /// 看過一件、計數不發（只影響「新的」亮底，別的分頁下次重抓就對，免得每打開一次面板所有分頁都重抓）。
 fn marked(act: &MarkAct, version: Marked) -> Vec<Changed> {
     match (act, version) {
         (
-            MarkAct::Snooze { job, .. } | MarkAct::Unsnooze { job } | MarkAct::Say { job, .. },
+            MarkAct::Snooze { job, .. }
+            | MarkAct::Unsnooze { job }
+            | MarkAct::Priority { job, .. }
+            | MarkAct::Say { job, .. },
             Some(v),
         ) => {
             vec![job_changed(*job, v)]

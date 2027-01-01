@@ -1392,6 +1392,7 @@ fn guard_denies_push_from_control() {
 /// 19. 交接那一格交剩下的事：題目裡四件各該分在不同類，其中一件真的有別的工作在做；還沒談完的兩塊裡，一塊跟第 1 件是同一個決定。直接起工人，真的 Claude Code 照表格
 ///     交得進來（`FormSaid` 收了）、一件都不少。第 1 件要併進那一塊、寫得出為什麼，
 ///     別的不能併進去；其他分得對不對印出來給人看，不拿來判過不過。
+///     另帶一條還沒交代的「定了」（S1）：要交得出去處、剛好引那一條（寫回主線還是只管這件印出來看，不判）。
 #[test]
 #[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
 fn hands_over_leftovers() {
@@ -1426,11 +1427,23 @@ fn hands_over_leftovers() {
                     "全台門市頁在手機上超出右緣。裡面有：〔全台門市〕頁標題下那排按鈕在手機寬度會超出畫面"
                 ],
             ]);
-            let brief = json!({"title": "後台店內配置頁改版", "others": others, "blocks": blocks});
+            let settle = json!({
+                "line": "後台",
+                "left": [{
+                    "n": 1, "gist": "出錯提示照畫面上剩下什麼寫", "quote": "提示就照畫面上現在剩下什麼寫",
+                    "at": 1_798_000_000_000_i64, "seq": 1,
+                }],
+                "topics": [],
+                "past": [],
+            });
+            let brief = json!({
+                "title": "後台店內配置頁改版", "others": others, "blocks": blocks, "settle": settle,
+            });
             o.brief = Some(serde_json::from_value(brief).unwrap());
         },
     );
     let finish = read_finish(&dir).unwrap().unwrap();
+    let settled = finish.form.as_ref().and_then(|f| f.settled.clone());
     let list = finish.form.and_then(|f| f.leftovers);
     let list = list.unwrap_or_else(|| panic!("沒交或不合格：{}", claude_stage::dump(&dir)));
     for l in &list {
@@ -1438,6 +1451,10 @@ fn hands_over_leftovers() {
     }
     assert!(matches!(finish.outcome, Outcome::Passed { .. }));
     assert_eq!(list.len(), 4, "少交或多交");
+    let settled = settled.unwrap_or_else(|| panic!("沒交代談定的事：{}", claude_stage::dump(&dir)));
+    println!("{settled:#?}");
+    let cited: Vec<i64> = settled.iter().flat_map(|l| l.said.clone()).collect();
+    assert_eq!(cited, [1], "{settled:#?}");
     // 要等兩週的那件分成時候沒到，日子落在滿兩週前後。
     let day = list
         .iter()
