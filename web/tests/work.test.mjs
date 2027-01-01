@@ -543,5 +543,5 @@ test('AI 在跑的多久沒動靜：剛剛、幾分鐘、幾小時，滿一天�
   assert.deepEqual(show(statusOf(job({ changed_at: null, ai: { running: true } }), { tz, now })), [null, null, true]);
   // 卡片只放字與天數。
   const c = modelOf({ jobs: [job({ changed_at: now - 3 * MIN })] }, { now, tz }).cards[0];
-  assert.deepEqual([c.moved, c.halt], ['3 分鐘前還有動靜', null]);
+  assert.deepEqual([c.moved, c.halt], ['3 分鐘前仍有活動', null]);
 });

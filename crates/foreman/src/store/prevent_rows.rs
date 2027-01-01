@@ -84,15 +84,15 @@ pub fn rule_line(text: &str) -> Result<String, String> {
     let text = text.trim_matches(BLANK);
     let n = text.chars().count();
     if n == 0 {
-        return Err("規則是空的，要寫一句".to_string());
+        return Err("請輸入規則內容".to_string());
     }
     if text.contains([
         '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
     ]) {
-        return Err("規則有換行，只收一行".to_string());
+        return Err("規則須為單行".to_string());
     }
     if n > RULE_MAX {
-        return Err(format!("規則有 {n} 個字，最多 {RULE_MAX} 字"));
+        return Err(format!("規則共 {n} 字，上限 {RULE_MAX} 字"));
     }
     Ok(text.to_string())
 }

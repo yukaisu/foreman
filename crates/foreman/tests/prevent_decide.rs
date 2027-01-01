@@ -437,9 +437,9 @@ fn rule_is_one_short_line() {
     let long = "字".repeat(201);
     for at in [RuleAt::All, RuleAt::Project(None)] {
         for (text, why) in [
-            ("第一行\n第二行", "規則有換行，只收一行"),
-            (" \n ", "規則是空的，要寫一句"),
-            (&long, "規則有 201 個字，最多 200 字"),
+            ("第一行\n第二行", "規則須為單行"),
+            (" \n ", "請輸入規則內容"),
+            (&long, "規則共 201 字，上限 200 字"),
         ] {
             let told = refused(t.rule(id, text, at.clone()));
             assert!(told.contains(why), "{told}");

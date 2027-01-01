@@ -99,11 +99,11 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     const line = page.locator('[data-draft="rule:1"]');
     eq('規則先填好建議', await line.inputValue(), open[0].proposal);
     await line.fill('第一行\n第二行');
-    eq('有換行時寫的', await texts('.ask .bad'), ['規則有換行，只收一行']);
+    eq('有換行時寫的', await texts('.ask .bad'), ['規則須為單行']);
     if (!(await page.locator('[data-button="B101"][data-k$=":rule"]').isDisabled())) r.bad.push(`${name}：規則有換行，〔寫進去〕還按得動`);
     await look('規則有換行', '-rule-bad');
     await line.fill('字'.repeat(201));
-    eq('太長時寫的', await texts('.ask .bad'), ['規則有 201 個字，最多 200 字']);
+    eq('太長時寫的', await texts('.ask .bad'), ['規則共 201 字，上限 200 字']);
     await line.fill(open[0].proposal);
     await look('寫成規則', '-rule');
     // 後端不收：原因寫在按鈕旁邊，打的字還在。

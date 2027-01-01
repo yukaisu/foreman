@@ -432,7 +432,7 @@ fn empty_words_are_sent_back() {
                 said["items"][0]["proposal"] = json!("規則".repeat(101));
                 said
             },
-            "規則有 202 個字，最多 200 字",
+            "規則共 202 字，上限 200 字",
         ),
         ("沒附證據", one("evidence", json!([])), "沒附證據"),
         (

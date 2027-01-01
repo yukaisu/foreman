@@ -510,12 +510,12 @@ test('方向確認頁的「風險」停不停：標了一定停，再看做到�
 
 test('方向確認卡：標「不用管」「抓重點」、後端給了 label_pass 才多一列「計畫」、按鈕多送記號，「風險」那格不再說會停', () => {
   const risk = { value: 'high', will_stop: true };
-  for (const [code, name] of [['gist', '抓重點'], ['skip', '不用管']]) {
+  for (const [code, name] of [['gist', '了解重點'], ['skip', '不需了解']]) {
     const job = { label_pass: code, touches_ui: false };
     const say = planSay(job);
-    assert.ok(say.startsWith(`這件標了「${name}」：按〔方向對，開始寫計畫〕等於同時勾上〔計畫審過就直接做〕`), say);
-    assert.ok(say.includes('除非審計畫的 AI 說要先給你看') && say.endsWith('想先看計畫，先勾下面的〔計畫寫好先停下給我看〕再按。'), say);
-    assert.ok(planSay(job, true).includes('核准過的完成條件有變會先停下。'), '完成條件核准過的要多講一句');
+    assert.ok(say.startsWith(`此工作標示為「${name}」：按〔確認方向，撰寫計畫〕等同於同時啟用〔計畫審查通過後直接執行〕`), say);
+    assert.ok(say.includes('除非審查 AI 要求本人檢視') && say.endsWith('如需先檢視計畫，請先勾選下方〔計畫完成後由我檢視〕再按。'), say);
+    assert.ok(planSay(job, true).includes('已核准的完成條件若有變更，會先停止。'), '完成條件核准過的要多講一句');
     assert.deepEqual(directionOpts(job).input(), { plan_pass: true });
     assert.equal(riskStopShown(job, risk), null, `${name}：停不停寫在「計畫」那列`);
   }
@@ -523,7 +523,7 @@ test('方向確認卡：標「不用管」「抓重點」、後端給了 label_p
   for (const job of [{ label_pass: null }, {}, { label_pass: 'edit' }, { label_pass: 'deep' }]) {
     assert.equal(planSay(job), null);
     assert.equal(directionOpts(job).input, undefined);
-    assert.deepEqual(riskStopShown(job, risk), ['計畫寫好會先停下給你看。']);
+    assert.deepEqual(riskStopShown(job, risk), ['計畫完成後會停止並等待檢視。']);
   }
 });
 

@@ -244,9 +244,9 @@ const handsOver = (job) => job.place === 'paused' && !job.card?.wait;
 // PR 已經合併的也不提：`job takeover` 讀到的是「不會再改，要改請另開一件」，兩邊要講一樣的。
 function fetchNote(job, data) {
   const at = handsOver(job) && job.pr?.state !== 'merged' ? data?.paused_work?.state : null;
-  const press = '請至〔摘要〕按〔複製給編輯器的 AI〕';
-  if (at === 'ready') return `如需在編輯器中修改程式，${press}`;
-  return at === 'stopping' ? `如需在編輯器中修改程式，請等待 AI 停止（約半分鐘）後，${press}` : '';
+  const press = '至〔摘要〕按〔複製給編輯器的 AI〕';
+  if (at === 'ready') return `如需在編輯器中修改程式，請${press}`;
+  return at === 'stopping' ? `如需在編輯器中修改程式，請等待 AI 停止（約半分鐘）後再${press}` : '';
 }
 // 停好了不會有通知：說明開著、手上那份還是「正在停止」時，隔一會兒自己重抓，〔摘要〕才會換成抓回來那行與〔複製給編輯器的 AI〕。
 // 後端按了暫停後 40 秒內都回正在停下（paused_work.rs 的 SETTLING），10 秒是最多晚這麼久；SETTLING 改了、或嫌重抓太密時再調。

@@ -795,7 +795,7 @@ fn every_error() -> Vec<StoreError> {
         },
         StoreError::NoSuchPrevent(3),
         StoreError::PreventStale(3),
-        StoreError::PreventRefused("規則是空的，要寫一句".to_string()),
+        StoreError::PreventRefused("請輸入規則內容".to_string()),
         StoreError::ChoreRefused {
             chore: 8,
             why: "不存在".to_string(),
@@ -1327,7 +1327,7 @@ const SAMPLES: &str = r#"
 {"err":{"bad_leftover":{"item":31,"detail":"工作 4 已經放棄了"}}}
 {"err":{"no_such_prevent":3}}
 {"err":{"prevent_stale":3}}
-{"err":{"prevent_refused":"規則是空的，要寫一句"}}
+{"err":{"prevent_refused":"請輸入規則內容"}}
 {"err":{"chore_refused":{"chore":8,"why":"不存在"}}}
 {"err":{"project_not_ready":{"project":"demo","why":"還沒查過"}}}
 {"err":{"talk_stale":{"job":1,"current":3,"seen":2}}}

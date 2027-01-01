@@ -59,8 +59,8 @@ test('已決定的分三段，每一種寫什麼、連到哪件、牌子寫什�
   assert.match(says(11), /^你的理由：只有我一個人用，固定用同一種瀏覽器。12-0\d$/);
   const going = { ...item(9), state: 'job' };
   assert.deepEqual(badgeOf(going), ['進行中', 'run']);
-  assert.match(decidedOf(going, tz).filter((x) => typeof x === 'string').join(''), /合進去之後 AI 才讀得到/);
-  assert.deepEqual([7, 8, 9, 11].map((id) => badgeOf(item(id))[0]), ['進行中', '擋得住，已結案', '寫好了', '不採用']);
+  assert.match(decidedOf(going, tz).filter((x) => typeof x === 'string').join(''), /合併後 AI 才會讀取/);
+  assert.deepEqual([7, 8, 9, 11].map((id) => badgeOf(item(id))[0]), ['進行中', '已驗證可攔截，已結案', '已寫入', '不採用']);
 });
 
 test('規則那一句：空白、換行、太長各說是哪一樣，字跟後端一樣', async () => {
@@ -70,7 +70,7 @@ test('規則那一句：空白、換行、太長各說是哪一樣，字跟後�
   assert.equal(ruleTrouble('字'.repeat(200)), null);
   assert.equal(ruleTrouble('字'.repeat(201)), '規則共 201 字，上限 200 字');
   const rust = await readFile(new URL('../../crates/foreman/src/store/prevent_rows.rs', import.meta.url), 'utf8');
-  for (const said of ['請輸入規則內容', '規則須為單行', '規則有 {n} 個字，最多 {RULE_MAX} 字']) assert.ok(rust.includes(said), said);
+  for (const said of ['請輸入規則內容', '規則須為單行', '規則共 {n} 字，上限 {RULE_MAX} 字']) assert.ok(rust.includes(said), said);
   assert.match(rust, /RULE_MAX: usize = 200;/);
   assert.equal(page.rule_max, 200);
 });
