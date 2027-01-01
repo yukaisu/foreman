@@ -249,7 +249,6 @@ fn the_plan_step_cannot_drop_the_proof_line() {
     );
 }
 
-/// 四種各一列（沒達到分「沒達到」「看不出來」兩列）：達到才結案，沒達到、那條被拿掉、放棄都回到等你決定並寫原因。
 /// 併進別件的不算證明；打回來的那句寫接手那件的編號，使用者只認得編號。
 #[test]
 fn merged_away_says_the_code_of_the_other_job() {
@@ -264,6 +263,7 @@ fn merged_away_says_the_code_of_the_other_job() {
     assert!(note.contains("併進工作 C903 了"), "{note}");
 }
 
+/// 四種各一列（沒達到分「沒達到」「看不出來」兩列）：達到才結案，沒達到、那條被拿掉、放棄都回到等你決定並寫原因。
 #[test]
 fn closes_only_when_proven() {
     let must = vec!["別的條件".to_string(), CHECK_MUST.to_string()];
