@@ -2,6 +2,8 @@
 // 外面已經握著、GitHub 上不排；前面卡住改排備用位置；排隊中被停掉收乾淨；拿到鎖的那支起的背景程式不會把鎖帶走。
 // 不開真的瀏覽器：假的 playwright 在 launch 印一行就丟錯，子程式自己結束。全用「等到某行字出現」判斷，不拿秒數判過不過。
 // 每條用自己的暫存鎖檔（FOREMAN_BROWSER_LOCK），絕不碰 /tmp/foreman-browser.lock。
+// 保護不到：stage.sh promote 替兩份拿鎖、跑完放開（crates/foreman/tests/stage_script_readme.rs 守）；
+// 真的瀏覽器、控制程式會不會另外開這個檔（它們不知道這個檔，沒有測）。
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -149,6 +151,29 @@ test('卡住期間備用位置已經有人：第三份要等，備用位置放�
   stop(h);
 });
 
+test('外面已經用 flock 包著這支（沒帶環境變數）：認得是自己握著，直接跑', async () => {
+  const lock = freshLock();
+  const env = { ...process.env, FOREMAN_BROWSER_LOCK: lock, FOREMAN_PLAYWRIGHT: pw, HOME: root, FOREMAN_BROWSER_TICK: '1' };
+  for (const k of ['GITHUB_ACTIONS', 'FOREMAN_BROWSER_HELD_BY', 'FOREMAN_BROWSER_STUCK']) delete env[k];
+  const r = spawnSync('flock', [lock, process.execPath, CHECK.pathname, '--self-test'], { env, encoding: 'utf8', timeout: 20_000 });
+  assert.match(r.stdout, /launch/, r.stderr);
+  assert.ok(!r.stderr.includes('排隊'), r.stderr);
+});
+
+test('排隊那支 flock 被外面停掉：照實說是被停掉，照樣跑', async () => {
+  const lock = freshLock();
+  const h = await hold(lock);
+  const c = check({ FOREMAN_BROWSER_LOCK: lock, FOREMAN_BROWSER_TICK: '600' });
+  await c.until('截圖檢查排隊');
+  let waiter = null;
+  await until(() => (waiter = waiterOf(c.kid.pid)), '排隊那支 flock');
+  process.kill(waiter, 'SIGTERM');
+  await c.until('排隊那支 flock 被停掉（SIGTERM）');
+  await c.until('launch');
+  await c.exit;
+  stop(h);
+});
+
 test('GitHub 上不排', async () => {
   const lock = freshLock();
   const h = await hold(lock);
@@ -200,6 +225,20 @@ test('拿到鎖的那支結束後，它起的背景程式不會把鎖帶走', as
     assert.ok(free(lock), '鎖已經放開');
   } finally {
     process.kill(sleeper, 'SIGKILL');
+  }
+});
+
+test('從 bash 繼承來握著鎖的代號，node 起的背景程式也不會帶走（stage.sh promote 那種）', async () => {
+  const lock = freshLock();
+  const js = "import { spawn } from 'node:child_process'; const s = spawn('sleep', ['600'], { detached: true, stdio: 'ignore' }); s.unref(); console.log(s.pid);";
+  // bash 開代號、上鎖、起 node（node 繼承代號），node 起一支脫離的 sleep 後結束；bash 關代號後看鎖放開了沒。
+  const r = spawnSync('bash', ['-c', `exec {fd}>>"$1"; flock "$fd"; "$2" --input-type=module -e "$3"; exec {fd}>&-; flock -n "$1" true && echo 放開了`, 'x', lock, process.execPath, js], { encoding: 'utf8' });
+  const [sleeper, said] = r.stdout.trim().split('\n');
+  try {
+    assert.ok(alive(Number(sleeper)), `背景那支還在：${r.stdout}${r.stderr}`);
+    assert.equal(said, '放開了', r.stderr);
+  } finally {
+    process.kill(Number(sleeper), 'SIGKILL');
   }
 });
 

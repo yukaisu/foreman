@@ -622,10 +622,11 @@ cmd_status() {
 # 拿到就 export FOREMAN_BROWSER_HELD_BY：兩份 node 繼承了握著鎖的代號，web-check 核對這支真的握著就不再排。
 # 開不了鎖檔、沒有 flock、排滿 30 分鐘還沒輪到：印一行、不拿鎖照樣往下，交給兩份各自排（前面卡住時它們會改排備用位置），不讓換版停下。
 BROWSER_LOCK=${FOREMAN_BROWSER_LOCK:-/tmp/foreman-browser.lock}
+# 30 分鐘：前面正常一份最多約 10 分鐘，等滿多半是卡住了，交給兩份 web-check 的卡住判斷；換版常等超過 10 分鐘時先查誰一直握著。
 BROWSER_WAIT_S=1800
 BROWSER_FD=""
 browser_turn() {
-	local waited=0 rc=0 tmp
+	local start=$SECONDS waited=0 rc=0 queued=0 tmp
 	if ! exec {BROWSER_FD}>>"$BROWSER_LOCK"; then
 		BROWSER_FD=""
 		say "開不了真瀏覽器檢查的鎖檔 $BROWSER_LOCK：這次不替兩份排隊"
@@ -633,10 +634,11 @@ browser_turn() {
 	fi
 	flock -n "$BROWSER_FD" 2>/dev/null || rc=$?
 	while ((rc == 1 && waited < BROWSER_WAIT_S)); do
-		((waited > 0)) || say "前面有一份真瀏覽器檢查在跑，等它跑完再開始（每分鐘說一次）"
+		((queued)) || say "前面有一份真瀏覽器檢查在跑，等它跑完再開始（每分鐘說一次）"
+		queued=1
 		rc=0
 		flock -w 60 "$BROWSER_FD" || rc=$?
-		waited=$((waited + 60))
+		waited=$((SECONDS - start))
 		((rc != 1)) || say "還在等前面那份真瀏覽器檢查（已等 $((waited / 60)) 分鐘）"
 	done
 	if ((rc != 0)); then
@@ -648,7 +650,7 @@ browser_turn() {
 		browser_let_go
 		return 0
 	fi
-	((waited == 0)) || say "輪到換版的真瀏覽器檢查（排了 $((waited / 60)) 分鐘）"
+	((!queued)) || say "輪到換版的真瀏覽器檢查（排了 $((waited / 60)) 分鐘）"
 	# 先寫暫存檔再換上去；寫不成不算錯，排隊的人只是少看到幾個字。
 	if tmp=$(mktemp "$BROWSER_LOCK.who.XXXXXX" 2>/dev/null); then
 		printf 'pid=%s\ndir=%s\nwhat=stage.sh promote\nsince=%s\n' "$BASHPID" "$REPO" "$(date +%s)" >"$tmp" &&
