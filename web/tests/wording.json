@@ -1554,6 +1554,7 @@
   {"file":"web/js/text.js","old":"'收集改動'","new":"'收集變更'"},
   {"file":"web/js/text.js","old":"'推上 GitHub'","new":"'推送至 GitHub'"},
   {"file":"web/js/text.js","old":"'等 GitHub 跑自動檢查'","new":"'等待 GitHub 自動檢查'"},
+  {"file":"web/js/text.js","old":"open_pr: '開 PR',","new":"open_pr: '建立 PR',"},
   {"file":"web/js/text.js","old":"'收拾工作資料夾'","new":"'清理工作資料夾'"},
   {"file":"web/js/text.js","old":"`控制程式在做：${}`","new":"`系統執行中：${}`"},
   {"file":"web/js/text.js","old":"'不知道哪一步'","new":"'未知步驟'"},

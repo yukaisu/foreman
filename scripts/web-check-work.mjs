@@ -1525,7 +1525,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const merge = await w.press('.it [data-button="B24"]');
     ok(merge?.job === 611 && merge.button === 'B24', `合併送的不對：${JSON.stringify(merge)}`);
     const took = await w.press('.gl [data-button="B81"]');
-    ok(took?.action === 'leftover_take_back' && took.check.leftover === 17, `拿回來送的不對：${JSON.stringify(took)}`);
+    ok(took?.action === 'leftover_take_back' && took.check.leftover === 17, `取回送的不對：${JSON.stringify(took)}`);
     await w.page.locator('.auto button.crumb').first().click();
     await w.page.waitForTimeout(400);
     ok((await w.page.locator('.drawer[data-job]').count()) === 1, '點名字該打開那件的說明');
@@ -1648,12 +1648,12 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     // 移除：那條從組裡不見，最近移除多一條。
     const id = sent.length + 60;
     const drop = await press(`${group('vfa')} [data-button="B48"][data-note="${id}"]`);
-    ok(drop?.action === 'note_delete' && drop.input.note === id, `劃掉送的不對：${JSON.stringify(drop)}`);
+    ok(drop?.action === 'note_delete' && drop.input.note === id, `移除送的不對：${JSON.stringify(drop)}`);
     ok((await count(`.nt-g:not(.nt-gone) li[data-note="${id}"]`)) === 0 && (await text(`${group('dropped')} summary`)).replace(/\s+/g, '') === '最近移除2項' && (await text('.nt-res')).includes('已移除'), '移除後那條該不見、最近移除變 2 項、最上面寫已移除');
-    // 拿回來：回到 vfa 那組。
+    // 取回：回到 vfa 那組。
     await page.locator(`${group('dropped')} > summary`).click();
     const back = await press(`${group('dropped')} [data-button="B48"][data-note="${id}"]`);
-    ok(back?.action === 'note_restore' && back.input.note === id, `拿回來送的不對：${JSON.stringify(back)}`);
+    ok(back?.action === 'note_restore' && back.input.note === id, `取回送的不對：${JSON.stringify(back)}`);
     ok((await count(`${group('vfa')} li[data-note="${id}"]`)) === 1 && (await text('.nt-res')).includes('已取回'), '取回後該回到 vfa 那組、最上面寫已取回');
     await look(page, '拿回來後');
     // 不分專案：不帶 project。
@@ -1675,6 +1675,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const e = await openWork(b, width, 'normal', { before: serve({ edit: (x) => { x.notes = []; x.notes_dropped = []; } }) });
     await ready(e.page);
     await e.page.click('[data-k="entry:notes"]');
+    // 秒數只防卡死：等清單那格打開；沒等到由下一句報。
     await e.page.locator('.drawer[data-other="notes"]').waitFor({ timeout: 5000 }).catch(() => {});
     ok((await e.page.locator('.drawer').first().innerText().catch(() => '')).includes('目前沒有尚未建立工作的事項'), '一條都沒有時該寫「目前沒有尚未建立工作的事項」');
     await look(e.page, '空清單');
@@ -1820,8 +1821,10 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
         s.when_met = { on: false, ignore_pace: false, held: 1, pace: null };
         // 最後一個畫面：沒有一件需要處理。還沒決定要不要做的新工作也算需要處理，整件拿掉。
         if (box.calm) {
-          for (const j of s.jobs) if (['needs_you', 'failed'].includes(j.state)) Object.assign(j, { state: 'working', you: null });
-          s.jobs = s.jobs.filter((j) => j.place !== 'undecided');
+          // 改成 AI 正在跑：沒有步驟的 working 停滿 10 分鐘會被算成「無法判定等待原因」，又回到需要處理。
+          for (const j of s.jobs) if (['needs_you', 'failed'].includes(j.state)) Object.assign(j, { state: 'working', you: null, ai: { ...j.ai, running: true, blocked: null, retry: null, step: { kind: 'ai', action: null, since: null } } });
+          // 按過開始、要等的都到了卻還沒開始的（`step` 是 `start`），停滿 10 分鐘也算需要處理，整件拿掉。
+          s.jobs = s.jobs.filter((j) => j.place !== 'undecided' && j.ai?.step?.kind !== 'start');
         }
       },
     };
@@ -1859,7 +1862,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
 
     await page.click('#main [data-id="412"]');
     await page.waitForSelector('#wtab-review');
-    await says('核准計畫', '.drawer', ['阻礙', '待辦事項', '後續步驟', '計畫審查全文', '確認事項', '需再按一次〔確定核准？〕才會送出。']);
+    await says('核准計畫', '.drawer', ['阻礙', '待辦事項', '完成後', '計畫審查全文', '確認事項', '需再按一次〔確定核准？〕才會送出。']);
     await look('核准計畫', '.drawer');
     await shut();
 
