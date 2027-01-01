@@ -9,7 +9,7 @@
 //! 6. 原因的字與資料檔的 CHECK 一字不差；結果表格裡題目的每一欄，給 AI 的交題目說明都寫到。
 //!
 //! 保護不到：真的 Claude Code 有沒有照表格填 `needs_you`（`claude_real.rs` 的 `asks_when_ambiguous`，本機跑）；
-//! 卡片上存 0 之後換成「一直等你」那句（`web/js/rows.js`、`views.js`，由網頁測試守）。
+//! 卡片上存 0 之後換成「一直等你」那句（`web/js/rows.js`、`views.js`）沒有測試守：網頁假資料的題都是退得掉。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;

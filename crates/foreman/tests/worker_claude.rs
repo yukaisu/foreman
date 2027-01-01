@@ -1210,7 +1210,7 @@ fn malformed_form_fields_are_not_taken_silently() {
             goes(serde_json::json!({"to": "outside", "what": "等".repeat(61)})),
         ),
         (
-            "去向：到期會自己照做的預設帶了去向",
+            "去向：可能到期自己照做的預設帶了去向",
             question(&|q| q["options"][0]["goes"] = serde_json::json!({"to": "pause"})),
         ),
     ];
