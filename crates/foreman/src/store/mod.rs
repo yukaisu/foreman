@@ -26,6 +26,7 @@ pub mod said;
 pub mod schema;
 pub mod snap;
 pub mod sorted;
+pub mod spoken;
 pub mod talks;
 mod wake;
 pub mod writer;
@@ -1662,13 +1663,16 @@ pub enum Actor {
     Cli { seen: i64 },
     /// 程式自己（工人回報、巡查）：不比版本號，靠事件裡的執行編號擋。
     Program,
+    /// 使用者在編輯器親口說了、那段對話的 AI 替他按的；`id` 是核對過那句話記下的那一列（`spoken` 表）。
+    /// 歷史記成指令（`Cli`）：記成網頁的話，AI 補的退回原因會被當成他在面板說的（`sorted.rs` 的 `pressed`）。
+    Spoken { seen: i64, id: i64 },
 }
 
 impl Actor {
     /// 帶來的版本號；程式送的是 `None`。
     pub fn seen(&self) -> Option<i64> {
         match self {
-            Actor::Web { seen } | Actor::Cli { seen } => Some(*seen),
+            Actor::Web { seen } | Actor::Cli { seen } | Actor::Spoken { seen, .. } => Some(*seen),
             Actor::Program => None,
         }
     }
@@ -1677,7 +1681,7 @@ impl Actor {
     pub fn by(&self) -> By {
         match self {
             Actor::Web { .. } => By::Web,
-            Actor::Cli { .. } => By::Cli,
+            Actor::Cli { .. } | Actor::Spoken { .. } => By::Cli,
             Actor::Program => By::Program,
         }
     }
@@ -2589,6 +2593,11 @@ pub enum StoreError {
         job: JobId,
         pr: i64,
     },
+    /// 替使用者按的這一下不收：他那句話核對不過（`spoken::No`），或寫入那一筆找不到核對過的那一列。這次確定沒寫。
+    SpokenRefused {
+        job: JobId,
+        why: String,
+    },
     /// 停在小修的〔開始〕，核准卻沒帶你看到的是哪一份（指令都帶不了）：請到網頁按。這次確定沒寫。
     StartOnWeb {
         job: JobId,
@@ -2871,6 +2880,7 @@ impl fmt::Display for StoreError {
                 "合併只在網頁收，請到新首頁打開工作 {job} 按〔合併〕（PR #{pr}）。\
                  指令記不下你看到的是哪一版，所以不收；資料檔沒有改"
             ),
+            StoreError::SpokenRefused { job, why } => write!(f, "不替使用者按工作 {job}：{why}"),
             StoreError::StartOnWeb { job } => write!(
                 f,
                 "這一步只在網頁收，請到新首頁打開工作 {job} 按〔開始〕。\

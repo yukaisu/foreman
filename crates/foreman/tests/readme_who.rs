@@ -62,6 +62,9 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
         "small drop" => r#"{"small_drop":{"chore":7,"why":"不用做"}}"#,
         "job talk" => r#"{"block":{"talk":{"block":5,"note":"x"}}}"#,
         "job talk --job" => r#"{"job_talk":{"job":1,"note":"x","seen":0}}"#,
+        "job press" => {
+            r#"{"press":{"job":1,"action":"plan_approve","said":"可以","ticket":null,"note":null}}"#
+        }
         "job conclusion-seen" => r#"{"conclusion_seen":{"job":1,"n":1,"said":"可以"}}"#,
         "job said --file" => {
             r#"{"sorted":{"job":1,"lines":[{"line":1,"quote":"x","kind":"casual","on":null,"gist":null}]}}"#
@@ -97,7 +100,7 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
     }))
 }
 
-const COMMANDS: [&str; 47] = [
+const COMMANDS: [&str; 48] = [
     "job new",
     "job start",
     "job retry",
@@ -124,6 +127,7 @@ const COMMANDS: [&str; 47] = [
     "job edit",
     "job hold-plan --off",
     "job conclusion-seen",
+    "job press",
     "account release",
     "table publish",
     "table drop-trial",
@@ -241,7 +245,8 @@ fn the_check_catches_each_mistake() {
         "| `upgrade pick`、`job approve`、`job reject`（改版工作停在那關時） | 收 | 收 | 不收 |\n";
     let locked = "| `job criteria --set`（核准之後） | 收 | 不收 | 不收 |\n";
     let stage = "| `web pair`（測試環境） | 收 | 收 | 不收 |\n";
-    let ok = format!("{good}{all_open}{draft}{look}{only_you}{locked}{stage}");
+    let press = "| `job press` | 不收 | 收 | 不收 |\n";
+    let ok = format!("{good}{all_open}{draft}{look}{only_you}{locked}{stage}{press}");
     assert_eq!(problems(&ok), Vec::<String>::new());
     // 核准寫成編輯器裡的 AI 也收。
     let wrong = ok.replacen("| 收 | 不收 | 不收 |", "| 收 | 收 | 不收 |", 1);

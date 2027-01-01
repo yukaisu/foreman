@@ -5,6 +5,7 @@
 //! 1. `base` 不在（表裡沒有開分支那格）→ 沒做完：不擋的話會存進主分支。跟推進分支放同一個函式。
 //!    沒切在工作分支上（換不回來時）也停：推進的是 HEAD，會把 AI 的改動存進別條，之後推分支還說過。
 //! 2. 有 `MERGE_HEAD`（合併到一半）→ 也先停：控制程式那份不留合到一半的狀態（等檢查與合併遇到的衝突記在 `refs/foreman/merging`）。
+//!    接著收拾推分支壓成一顆停在一半留下的記號（`push.rs` 的 `settle_squash`）：不收的話下一步會說 AI 那份沒跟上。說不出發生什麼就停。
 //! 3. `ai-head`（AI 那份上次跟哪一顆同步）不是現在這顆：它的上一顆是現在這顆＝上次存好提交、推進分支之前被砍，接著推完；
 //!    不是＝控制程式那份往前走過（例如把主分支併進來）、AI 那份沒跟上 → 沒做完。不擋的話，取回會把別人的改動倒退回去。
 //!    有 `refs/foreman/merging`（等檢查或合併那格遇到文字衝突、交給 AI 解）：HEAD 的第二個上一個提交已經是它＝上次存好、推進之後被砍，
@@ -110,6 +111,13 @@ fn take(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     }
     if git_dir(control).join("MERGE_HEAD").exists() {
         return Ok(broken("控制程式那份合併到一半，先處理完合併再取回"));
+    }
+    // 推分支壓成一顆停在一半、接著被送回去修：先補完或收掉，不然下面會說 AI 那份沒跟上。
+    // 補完時記下的步驟名是推分支的（`push:squash-ai-head`）：做的是推分支那一步，被砍在這裡重來一樣補得完。
+    if let super::super::github::push::Settled::Unclear(why) =
+        super::super::github::push::settle_squash(control, mark)?
+    {
+        return Ok(broken(why));
     }
     let now = head(control)?;
     let Some(ai_head) = read_ref(control, REF_AI_HEAD)? else {

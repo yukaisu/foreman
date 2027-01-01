@@ -9,7 +9,7 @@
 //! 保護不到：`Job` 裡 `Status`、`Why` 每一種沒逐一列（那兩個的長相由資料檔格式的測試釘著，改了資料檔也要升版）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, RESTART, Reply, Request};
+use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, PressAsk, RESTART, Reply, Request};
 use foreman::store::sorted::{SortDone, SortLine, Taken};
 use foreman::store::{
     Applied, BlockWrite, ChoreDropped, DropTrial, Dropped, Edit, Filled, MainlineDone, MainlineSet,
@@ -390,6 +390,20 @@ fn every_ask() -> Vec<Ask> {
             n: 2,
             said: "可以".to_string(),
         },
+        Ask::Press(PressAsk {
+            job: 1,
+            action: "plan_approve".to_string(),
+            said: "可以".to_string(),
+            ticket: Some("1-4-0a1b2c3d".to_string()),
+            note: None,
+        }),
+        Ask::Press(PressAsk {
+            job: 1,
+            action: "plan_return".to_string(),
+            said: "首頁先不要動".to_string(),
+            ticket: None,
+            note: Some("他指的是第 2 節".to_string()),
+        }),
         Ask::SettledTo {
             job: 1,
             lines: vec![
@@ -413,7 +427,7 @@ fn every_ask() -> Vec<Ask> {
         },
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 44];
+    let mut seen = [false; 45];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -468,6 +482,7 @@ fn every_ask() -> Vec<Ask> {
             Ask::SettledTo { .. } => 40,
             Ask::EditBrief { .. } => 36,
             Ask::ConclusionSeen { .. } => 37,
+            Ask::Press(_) => 44,
         };
         seen[i] = true;
     }
@@ -736,11 +751,15 @@ fn every_error() -> Vec<StoreError> {
             job: 3,
             taken_at: 1_798_700_000_000,
         },
+        StoreError::SpokenRefused {
+            job: 1,
+            why: "內容變了，重講一次".to_string(),
+        },
     ]
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 66];
+    let mut seen = [false; 67];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -813,6 +832,7 @@ fn every_error() -> Vec<StoreError> {
             StoreError::NoSub { .. } => 63,
             StoreError::SubprojectRefused(_) => 64,
             StoreError::TidyNotSaved(_) => 65,
+            StoreError::SpokenRefused { .. } => 66,
         };
         seen[i] = true;
     }
@@ -1086,6 +1106,8 @@ const SAMPLES: &str = r#"
 {"format":45,"schema":13,"ask":{"sorted":{"job":1,"lines":[{"line":1,"quote":"我再想想","kind":"talking","on":null,"gist":"沒貨的排哪"},{"line":3,"quote":"沒貨的就排後面吧","kind":"settled","on":2,"gist":null}]}}}
 {"format":45,"schema":13,"ask":{"job_talk":{"job":1,"note":"談定：先做手機版","seen":2}}}
 {"format":45,"schema":13,"ask":{"conclusion_seen":{"job":1,"n":2,"said":"可以"}}}
+{"format":45,"schema":13,"ask":{"press":{"job":1,"action":"plan_approve","said":"可以","ticket":"1-4-0a1b2c3d","note":null}}}
+{"format":45,"schema":13,"ask":{"press":{"job":1,"action":"plan_return","said":"首頁先不要動","ticket":null,"note":"他指的是第 2 節"}}}
 {"format":45,"schema":13,"ask":{"settled_to":{"job":1,"lines":[{"line":1,"said":[1,2],"to":{"main":{"topic":"搜尋結果的庫存","body":"只顯示有或沒有","replace":true}}},{"line":2,"said":[3],"to":{"here":{"why":"只有這次示範用"}}}]}}}
 {"ok":7}
 {"ok":{"version":4,"job":{"status":{"kind":"done"},"facts":{"n":1},"lists":{},"entries":{"0":1},"backs":{},"feedback":[],"last_run":2,"conflicts":{"0":1},"looked":"ab"},"place":"this_week","started":true}}
@@ -1186,6 +1208,7 @@ const SAMPLES: &str = r#"
 {"err":{"no_sub":{"project":"demo","given":"後台","all":[],"why":"none_here"}}}
 {"err":{"subproject_refused":"成圈"}}
 {"err":{"lent":{"job":3,"taken_at":1798700000000}}}
+{"err":{"spoken_refused":{"job":1,"why":"內容變了，重講一次"}}}
 {"err":{"refused":"finished"}}
 {"err":{"refused":"not_now"}}
 {"err":{"refused":{"stale_run":{"current":3,"got":2}}}}
@@ -1203,8 +1226,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 54 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 54, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 55 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 55, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]
