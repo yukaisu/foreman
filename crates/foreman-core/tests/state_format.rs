@@ -18,8 +18,8 @@
 use foreman_core::criteria::{Criteria, Locked};
 use foreman_core::decide::Swap;
 use foreman_core::decide::{
-    ChildSpec, EditorPick, Effect, Feedback, Job, MergeDoubt, Note, ResolvedIn, Skip, Status, Wake,
-    WakeSeen, WakeWhy, Was, Why,
+    ChildSpec, EditorPick, Effect, Feedback, Job, MergeDoubt, Note, RecoverHow, ResolvedIn, Skip,
+    Status, Wake, WakeSeen, WakeWhy, Was, Why,
 };
 use foreman_core::place::Place;
 use foreman_core::table::Value;
@@ -670,6 +670,14 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"retried","step":4,"to":4}"#,
         ),
         (
+            Note::Recovered {
+                step: 4,
+                to: 4,
+                how: RecoverHow::Again,
+            },
+            r#"{"kind":"recovered","step":4,"to":4,"how":"again"}"#,
+        ),
+        (
             Note::FactGiven {
                 step: 1,
                 fact: "m".to_string(),
@@ -1251,7 +1259,8 @@ fn note_index(note: &Note) -> usize {
         Note::TakenToEditor { .. } => 59,
         Note::HandedBack { .. } => 60,
         Note::EditorDropped { .. } => 61,
-        Note::PressedForYou { .. } => 62,
+        Note::Recovered { .. } => 62,
+        Note::PressedForYou { .. } => 63,
     }
 }
 
@@ -1305,7 +1314,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 63, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 64, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

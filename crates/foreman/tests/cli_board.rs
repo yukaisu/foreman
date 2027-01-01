@@ -654,6 +654,7 @@ fn half(s: &Site, rows: &[JobRow], last_is_half: bool) {
                 depth: None,
                 work_type: r.work_type.clone(),
                 came_from: None,
+                sub: None,
             },
         };
         let job = s.with(|w| w.handle().open_job(new).unwrap());

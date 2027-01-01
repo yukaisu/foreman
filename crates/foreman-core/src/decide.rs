@@ -361,6 +361,13 @@ pub enum Event {
     Retry {
         run: u64,
     },
+    /// 查停下原因的 AI 查完，程式照它的判斷動手（`recover::plan` 判、資料檔那層送，只收程式送的）。
+    /// 跟 `Retry` 分開：歷史要記成程式做的，「這一格自動處理過一次」才算得出來；也不清退回次數與衝突次數。
+    /// 停在 AI 格子不過時不收（`recover::ai_failed`）。
+    Recover {
+        run: u64,
+        how: Recover,
+    },
     /// 停在程式格子「沒做完」時，帶一句話退回那一格表裡寫的退回那格（`on_fail.back_to`）重做，不加退回次數。
     /// 歷史記成一般的退回（`Note::Rejected`）。那格沒寫退回到哪、或不是停在沒做完，不收（`NotNow`）。
     SendBack {
@@ -522,6 +529,12 @@ pub enum Note {
     Retried {
         step: usize,
         to: usize,
+    },
+    /// 程式照查停下原因的 AI 的判斷動手（`Event::Recover`）：第 `step` 格停下，從第 `to` 格接著做。
+    Recovered {
+        step: usize,
+        to: usize,
+        how: RecoverHow,
     },
     FactGiven {
         step: usize,
@@ -900,6 +913,20 @@ pub enum Skip {
     CiFiles { seen: bool },
 }
 
+/// 程式照查到的答案怎麼動手（`Event::Recover` 帶的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recover {
+    /// 再跑一次多半會過：重跑停下的那一格。
+    Again,
+}
+
+/// 程式照查到的答案動了哪一種手（`Note::Recovered` 記的，只是種類）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoverHow {
+    Again,
+}
+
 /// 拒絕的原因。拒絕時工作完全不動。
 /// JSON 長相是指令通道格式的一部分（`foreman` 的 `inbox/wire.rs`），改了那邊的格式號要加一。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -987,6 +1014,7 @@ impl Event {
             | Event::Approve { run }
             | Event::Reject { run, .. }
             | Event::Retry { run }
+            | Event::Recover { run, .. }
             | Event::SendBack { run, .. }
             | Event::SkipAfterMerge { run }
             | Event::GiveFact { run, .. }
@@ -1467,6 +1495,14 @@ impl<'a> Walk<'a> {
                 },
                 Event::Retry { .. },
             ) => self.retry_broken(step, reason)?,
+            (
+                S::WaitingYou {
+                    step,
+                    why: why @ (Why::Failed { .. } | Why::Broken { .. }),
+                    ..
+                },
+                Event::Recover { how, .. },
+            ) => self.recover(step, why, how)?,
             (
                 S::WaitingYou {
                     step,
@@ -2332,6 +2368,46 @@ impl<'a> Walk<'a> {
         self.notes.push(Note::Retried { step: s, to });
         self.job.status = Status::Ready { step: to };
         Ok(())
+    }
+
+    /// 程式照查到的答案動手。AI 格子不過不收：跟重跑放在同一個函式，從哪個入口送都擋得住
+    /// （拿掉 `tests/decide_scenarios.rs` 的 `recover_refuses_ai_failed` 會紅）。
+    /// 跟你按的再試差在：不清退回次數與衝突次數（程式不給新的次數，再不過照原規矩停）、歷史記 `Recovered`。
+    /// 工人不見次數照樣清掉，不然連續不見停下的那種一重跑就又停。停下的原因照樣帶給下一次的 AI。
+    fn recover(&mut self, s: usize, why: Why, how: &Recover) -> Result<(), Refusal> {
+        if crate::recover::ai_failed(&self.step(s)?.body, &why) {
+            return Err(Refusal::NotNow);
+        }
+        let (Why::Failed { reason } | Why::Broken { reason, .. }) = why else {
+            return Err(Refusal::NotNow);
+        };
+        match how {
+            Recover::Again => {
+                if !self.job.entries.contains_key(&s) {
+                    return Err(broken(format!("第 {s} 格沒進過，卻停在這一格")));
+                }
+                self.job.lost.remove(&s);
+                self.give_feedback(s, reason, false);
+                self.notes.push(Note::Recovered {
+                    step: s,
+                    to: s,
+                    how: RecoverHow::Again,
+                });
+                // 沒做完：同一次進格換編號重做（同 `retry_broken`）；不過：從這一格重新判（同 `retry_failed` 退回原格）。
+                if matches!(
+                    self.job.status,
+                    Status::WaitingYou {
+                        why: Why::Broken { .. },
+                        ..
+                    }
+                ) {
+                    self.rerun(s)
+                } else {
+                    self.job.status = Status::Ready { step: s };
+                    Ok(())
+                }
+            }
+        }
     }
 
     /// 沒做完的程式格子送回去修：照表退到 `on_fail.back_to`，那句話給退回那格（跟關卡退回一樣算你給的），

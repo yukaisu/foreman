@@ -18,7 +18,7 @@ pub const USAGE: &str = "用法：
   foreman table list                  每張發布過的表：現行版、試用版與各自還沒結束的件數
   foreman table diff <表名> <舊版號> <新版號>
                                       兩版差在哪，與每件用舊版、還沒結束的工作照新版接著走會怎樣、可不可以
-  foreman job new <步驟表.toml 或表名> [--trial] --project <專案> --title <標題> [--stream <主線>]
+  foreman job new <步驟表.toml 或表名> [--trial] --project <專案> --title <標題> [--stream <主線>] [--sub <子專案>]
                   [--moved-from <舊線代號>] [--now] [--given 名字=值]…
                   [--after <編號>]… [--not-before <+30m、+2h、+1d 或 2026-12-10T09:00+08:00>]
                   [--under <統籌工作的編號>]
@@ -33,6 +33,8 @@ pub const USAGE: &str = "用法：
                                       --under 加在一件統籌工作底下（用 lead 表開的那種，要先開始）；專案照常自己寫，主線沒寫就跟著那件
                                       --stream 是掛在哪條主線。登記過主線（foreman mainline set）之後一定要有：沒寫就照專案帶，
                                       看不出來先不開、印出有哪些
+                                      --sub 是分到哪個子專案（foreman subproject set 登記過才有）：沒寫就照標題括號裡的字分，
+                                      分不出來而那個專案要自己選時先不開、印出有哪些；指揮線不收
                                       --purpose、--about 寫進每一格 AI 的題目；會跳過核准計畫的工作要給 --risk-why
                                       --know 是你現在懂多少：none 不太懂、some 懂一些、full 懂；--depth 是要懂到
                                       多深：skip 不用管、gist 抓重點、edit 要能自己改、deep 懂透。都要跟 --now
@@ -145,6 +147,10 @@ pub const USAGE: &str = "用法：
   foreman project check <專案>        在全新的資料夾裡查一次套件裝不裝得起來、測試過不過；查過才開得了會改程式的工作
   foreman project auto-start <專案> --off
                                       程式從剩下的事自動開的小修，改回要等你按〔開始〕（沒動過的本來就要等；不收 --on）
+  foreman project outputs [<專案> <資料夾> | <專案> --none]
+                                      各專案新工作的產出（截圖、報告、示意圖）放哪：設了開在 <資料夾>/lines/<編號>-<短名>/，
+                                      跟舊看板同一處；沒設放 run --outputs 那個資料夾底下。不帶參數列出來，--none 清掉。
+                                      已經開好的產出資料夾不搬；設之前先試寫、試建硬連結，不行不收。工人起的 AI 下這個指令不收
   foreman project list [專案]         每個登記的專案一行；帶名字印那一個查到的每一項：缺什麼、怎麼補、跳過哪些測試
   foreman board show <看板資料夾> [--no-repo <專案名>] [--keep <舊代號,舊代號>]
                                       舊看板上還開著的每一條會搬成什麼、不搬的為什麼；只看，印出這張表的碼。
@@ -152,6 +158,11 @@ pub const USAGE: &str = "用法：
   foreman board import <看板資料夾> --code <碼> [--no-repo <專案名>] [--keep <舊代號,舊代號>]
                                       照看過的那張表搬；碼對不上就不搬、重印。斷在一半再下一次會接著搬。不改舊看板
   foreman board undo [--code <碼>]    搬進來、還沒動過的整批放棄；不帶碼只印會退哪幾件
+  foreman outputs show                舊的產出資料夾會搬到哪（專案設過產出位置的搬進那裡的 lines/，名字改成編號開頭）、
+                                      不搬的為什麼；只看，印出這張清單的碼
+  foreman outputs move --code <碼>    照看過的那張清單搬，舊位置留指到新位置的捷徑；碼對不上就不搬、重印。
+                                      停在一半再下一次會接著做。工人起的 AI 下這個指令不收
+  foreman outputs back <編號>         搬過的那件搬回原處（同一招反過來）。工人起的 AI 下這個指令不收
   foreman account                     每個訂閱帳號一行：5 小時與 7 天各用了幾成、幾點重算、停到幾點
   foreman account release <帳號>      放開撞額度停著的帳號（沒說幾點重算、或額度狀態沒見過的要人放開）；
                                       工人起的 AI 下這個指令不收
@@ -223,6 +234,12 @@ pub const USAGE: &str = "用法：
                                       登記一條主線，沒有就建、有就加。--project 之後沒寫主線的新工作就掛這條，一個專案
                                       只屬於一條；--old 之後寫舊名字或舊代號也算這條。登記第一條之後，看不出主線的
                                       工作就開不了；沒有改名與取消，打錯要拿登記前的備份換回來
+  foreman subproject list [--db <資料檔>]
+                                      每個專案有哪些子專案：各自怎麼分、幾件工作（不算放棄的與指揮線）
+  foreman subproject set <專案> <名字> [--scope <字>]… [--project <另一個專案>]… [--rest | --rest-ask] [--db <資料檔>]
+                                      登記一個子專案，沒有就建、有就加。--scope 是標題括號裡的字（結尾 * 比開頭，例 admin-*），
+                                      --project 是整個別的專案都算這個，--rest 是標題都沒對到的算這個，--rest-ask 同 --rest
+                                      但用指令開工作時要自己選。原本給別的子專案的改過來並印一句；沒有改名與刪除
   foreman small list [--db <資料檔>]   小事清單：AI 做完工作後順便發現、還沒清掉的小事，在哪一批或在等什麼
   foreman small drop <清單的號> --why <為什麼不用做> [--db <資料檔>]
                                       從小事清單拿掉一件；已經開成一批的不收，在那件的〔開始〕說不要
@@ -244,7 +261,7 @@ pub const USAGE: &str = "用法：
   foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|view|merge> …
                                       測試用的假 GitHub：照 gh 的參數演一次，狀態記在 --state 那個檔
   foreman --version
-job、upgrade、project、mainline、board、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、small、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job、upgrade、project、mainline、subproject、board、outputs、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、small、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 /// 總覽：每個第一層指令一句。`USAGE` 多一個第一層指令時這裡也要加，漏了 `tests/cli_help.rs` 會紅。
@@ -255,6 +272,7 @@ const OVERVIEW: &[(&str, &str)] = &[
     ("stats", "每週合併的工作：按了幾次、重做幾次、花多久"),
     ("project", "登記專案的 repo 在哪、查它的測試跑不跑得起來"),
     ("board", "把舊看板上還開著的搬進來"),
+    ("outputs", "把舊的產出資料夾搬到該放的地方、改成編號開頭"),
     ("account", "看每個訂閱帳號用了多少、放開停著的帳號"),
     ("access", "把這台電腦現在的登入鑰匙記成你認得的"),
     ("run", "在前景跑控制程式"),
@@ -263,6 +281,7 @@ const OVERVIEW: &[(&str, &str)] = &[
     ("web", "拿新首頁按鈕的配對碼、或把按鈕關掉"),
     ("stage", "建測試環境用的資料檔、查是不是那種"),
     ("mainline", "登記有哪些主線、哪個專案屬於哪條"),
+    ("subproject", "登記一個專案底下有哪些子專案、怎麼分"),
     ("small", "看 AI 順便發現、還沒清掉的小事，拿掉不用做的"),
     ("selfcheck", "換新版之前，拿資料檔的副本試一遍"),
     ("backup", "備份資料檔、把備份裡的改動放回去"),
@@ -435,9 +454,11 @@ pub fn main(raw: Vec<OsString>) -> u8 {
         ["claude-check", ..] => crate::cmd_claude_check::main(&raw[1..], &usage),
         ["project", ..] => crate::cmd_project::main(&raw[1..], &usage),
         ["board", ..] => crate::cmd_board::main(&raw[1..], &usage),
+        ["outputs", ..] => crate::cmd_outputs_move::main(&raw[1..], &usage),
         ["access", ..] => crate::cmd_access::main(&raw[1..], &usage),
         ["account", ..] => crate::cmd_account::main(&raw[1..], &usage),
         ["mainline", ..] => crate::cmd_mainline::main(&raw[1..], &usage),
+        ["subproject", ..] => crate::cmd_subproject::main(&raw[1..], &usage),
         ["small", ..] => crate::cmd_small::main(&raw[1..], &usage),
         ["stats", ..] => crate::cmd_stats::main(&raw[1..], &usage),
         ["worker", _] => crate::worker::run::main(raw[1].as_ref()),

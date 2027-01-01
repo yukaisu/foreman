@@ -1,6 +1,8 @@
 //! 出錯停下時派查原因的 AI（`store/apply.rs` 的 `write` 排進去、`worker/watch/checkup_round.rs` 派與收）：
-//! 停下排 todo、派查的 AI、收答案存 done；不查的兩類；按重試讓開；逾時、等太久、起不來、各種失敗都放手；
-//! 同時最多 2 件；重開時認得自己起的工人；第 4 步不收在查的工人；寫入發整頁通知、不動工作。
+//! 停下排 todo、派查的 AI、收答案存 done；不查的兩類；按重試讓開；逾時、等太久、各種失敗都放手、各記是誰的原因；
+//! 連不上、撞額度、起工人回錯隔 5 分鐘再派、停下滿 30 分鐘為止；上一次的工人還沒退出不再派；
+//! 查的這一套自己連續 3 次沒查成時網頁頂端提醒；同時最多 2 件；重開時認得自己起的工人；第 4 步不收在查的工人；
+//! 寫入發整頁通知、不動工作。每支結尾（`Rig` 收掉時）都斷言沒查出來的列記了是誰的原因。
 //!
 //! 邊界：
 //! - 假的：系統（`Sys`，起的單位當場加進活著的名單，收掉當場拿掉）、時間（`FakeClock`，寫入與巡查讀同一個值）、
@@ -9,15 +11,17 @@
 //!   停下、重試由測試直接送事件。
 //!
 //! 保護不到：查的 AI 本身怎麼整理紀錄、怎麼讀答案（tests/checkup.rs）；真的經過系統起與收（tests/worker_service.rs）；
-//! 起 AI 前那兩關（額度與帳號、本機保護清單）：這裡關掉額度那關、用假 AI 不查保護清單，沒過就等的那段沒人跑到。
+//! 起 AI 前那兩關（額度與帳號、本機保護清單）：這裡多半關掉額度那關、用假 AI 不查保護清單；只有撞額度那支打開額度那關，
+//! 驗帳號停著時等、恢復後再派。工人怎麼照派工單的 `quota_pause` 收掉 AI、交撞額度由 tests/quota.rs 守，這裡只看派工單開著。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod engine_common;
 mod store_common;
 
-use engine_common::{AI1, FakeClock, at, started};
+pub(crate) use engine_common::AI1;
+use engine_common::{FakeClock, at, started};
 use foreman::engine::program::github::{MERGEABLE, NOT_PRESSED};
-use foreman::store::checkup::{Checkup, State};
+use foreman::store::checkup::{Action, Checkup, Fault, Shown, State};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, By, Changed, JobId, Millis, ProcId, Project, Read};
@@ -26,6 +30,7 @@ use foreman::worker::message::{Finish, read_order, write_finish};
 use foreman::worker::service::{ServiceError, Services, Started, WorkerCommand};
 use foreman::worker::watch::{Checkups, Config, Watcher, check_dir};
 use foreman_core::decide::{Event, Status};
+use foreman_core::recover::Hold;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -35,6 +40,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use store_common::{send, snapshot_of, temp_dir};
+
+const RETRY: Millis = 5 * MIN;
 
 const SEC: Millis = 1_000;
 const MIN: Millis = 60 * SEC;
@@ -96,7 +103,12 @@ impl Services for Sys {
 }
 
 /// 整理紀錄：當場寫一個檔。
-fn quick(_: &Path, _: &Path, _: (JobId, u64), into: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn quick(
+    _: &Path,
+    _: &Path,
+    _: (JobId, u64),
+    into: &Path,
+) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(into).unwrap();
     std::fs::write(into.join("log.txt"), "測試紅了").unwrap();
     Ok(vec!["log.txt".to_string()])
@@ -126,11 +138,12 @@ fn broken(_: &Path, _: &Path, _: (JobId, u64), _: &Path) -> Result<Vec<String>, 
     Err("服務紀錄讀不到".to_string())
 }
 
-struct Rig {
-    db: PathBuf,
+/// `recover_flow.rs` 也用這套（`pub(crate)` 的那幾個）。
+pub(crate) struct Rig {
+    pub(crate) db: PathBuf,
     runs: PathBuf,
     _writer: Writer,
-    h: Handle,
+    pub(crate) h: Handle,
     clock: FakeClock,
     sys: Sys,
     cfg: Config,
@@ -138,7 +151,7 @@ struct Rig {
     t: Millis,
 }
 
-fn rig(name: &str, gather: foreman::worker::watch::Gather) -> Rig {
+pub(crate) fn rig(name: &str, gather: foreman::worker::watch::Gather) -> Rig {
     let dir = temp_dir(&format!("checkup-flow-{name}"));
     let (db, runs) = (dir.join("foreman.db"), dir.join("runs"));
     std::fs::create_dir_all(&runs).unwrap();
@@ -194,6 +207,24 @@ fn watch(h: &Handle, db: &Path, sys: &Sys, cfg: &Config) -> Watcher<Sys> {
     .unwrap()
 }
 
+/// 每支流程測試結尾：沒查出來的列都記了是誰的原因（漏寫的話頁頂提醒會漏算或誤算）。
+impl Drop for Rig {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        let missing: i64 = Connection::open(&self.db)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM checkups WHERE state = 'gave_up' AND fault IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(missing, 0, "有沒查出來的列沒記是誰的原因");
+    }
+}
+
 impl Rig {
     fn tick_after(&mut self, gap: Millis) {
         self.t += gap;
@@ -201,7 +232,7 @@ impl Rig {
         self.watcher.tick(self.t);
     }
 
-    fn tick(&mut self) {
+    pub(crate) fn tick(&mut self) {
         self.tick_after(SEC);
     }
 
@@ -211,7 +242,7 @@ impl Rig {
     }
 
     /// 開一件照 `table` 走、第 0 格在跑的工作。
-    fn open_with(&self, table: &str) -> JobId {
+    pub(crate) fn open_with(&self, table: &str) -> JobId {
         let mut job = started(AI1, "會停下的那件");
         job.snapshot = snapshot_of(table, "做一件事");
         self.h.open_job(job).unwrap()
@@ -229,21 +260,21 @@ impl Rig {
         self.stop_run(job)
     }
 
-    fn status(&self, job: JobId) -> (Status, i64) {
+    pub(crate) fn status(&self, job: JobId) -> (Status, i64) {
         match Reader::open(&self.db).unwrap().job(job).unwrap().unwrap() {
             Read::Ok(r) => (r.row.job.status, r.row.version),
             Read::Unreadable(u) => panic!("{}", u.error),
         }
     }
 
-    fn stop_run(&self, job: JobId) -> u64 {
+    pub(crate) fn stop_run(&self, job: JobId) -> u64 {
         match self.status(job).0 {
             Status::WaitingYou { run, .. } => run,
             other => panic!("應該停下等你，拿到 {other:?}"),
         }
     }
 
-    fn row(&self, job: JobId, run: u64) -> Option<Checkup> {
+    pub(crate) fn row(&self, job: JobId, run: u64) -> Option<Checkup> {
         Reader::open(&self.db).unwrap().checkup(job, run).unwrap()
     }
 
@@ -251,7 +282,7 @@ impl Rig {
         self.row(job, run).expect("沒排進去").state
     }
 
-    fn sql(&self, sql: &str) {
+    pub(crate) fn sql(&self, sql: &str) {
         Connection::open(&self.db)
             .unwrap()
             .execute(sql, [])
@@ -278,7 +309,18 @@ impl Rig {
         self.row(job, run).unwrap()
     }
 
-    fn until_running(&mut self, job: JobId, run: u64) {
+    /// 巡到第一次起查的工人被系統拒絕（記了在查又改回等著、寫了原因）。整理紀錄在另一條執行緒，最多等 5 秒。
+    fn until_refused(&mut self, job: JobId, run: u64) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while self.row(job, run).unwrap().why.is_none() {
+            // 秒數只防卡死：等另一條執行緒把紀錄整理完。
+            assert!(Instant::now() < end, "5 秒還沒起工人");
+            std::thread::sleep(Duration::from_millis(20));
+            self.tick();
+        }
+    }
+
+    pub(crate) fn until_running(&mut self, job: JobId, run: u64) {
         assert_eq!(self.until_left(job, run).state, State::Running);
     }
 
@@ -297,7 +339,7 @@ impl Rig {
     }
 
     /// 查的工人交「查到」：查到的寫「原因」。
-    fn found(&self, job: JobId, run: u64, take: &str) {
+    pub(crate) fn found(&self, job: JobId, run: u64, take: &str) {
         self.answer(job, run, passed(), "原因", Some(take));
     }
 
@@ -318,6 +360,82 @@ impl Rig {
     fn answer_with(&self, job: JobId, f: &Finish) {
         write_finish(&check_dir(&self.runs, job), f).unwrap();
     }
+
+    /// 查的工人交「Claude Code 出錯」：`ai_error` 是 Claude Code 結果裡那幾欄。
+    fn ai_error(&self, job: JobId, run: u64, ai_error: Value) {
+        let f: Finish = serde_json::from_value(json!({
+            "format": foreman::worker::message::FORMAT, "run": run,
+            "outcome": {"kind": "broken", "reason": "AI 出錯"}, "ai_error": ai_error,
+        }))
+        .unwrap();
+        self.answer_with(job, &f);
+    }
+
+    /// 查的工人交「連不上 AI 伺服器」並退出（工人遇到斷線不自己等，`outage_wait_ms = 0`）。
+    fn outage(&self, job: JobId, run: u64) {
+        self.ai_error(job, run, outage());
+        self.sys.w().alive.remove(&self.unit(job));
+    }
+
+    fn fault(&self, job: JobId, run: u64) -> Option<Fault> {
+        self.row(job, run).unwrap().fault
+    }
+
+    /// 網頁頁頂那幾則裡，查停下原因的那則（沒有是 `None`）；`later` 是組資料時比現在晚多久。
+    fn alert(&self, later: Millis) -> Option<String> {
+        let home =
+            foreman::web::data::home(&Reader::open(&self.db).unwrap(), self.t + later).unwrap();
+        let all: Vec<String> = home["health"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["raw"].as_str().unwrap().to_string())
+            .collect();
+        let mine: Vec<&String> = all
+            .iter()
+            .filter(|h| h.contains("查停下原因的 AI"))
+            .collect();
+        assert!(mine.len() <= 1, "{all:?}");
+        mine.first().map(|h| (*h).clone())
+    }
+
+    /// 停一件、派出去、讓它交「Claude Code 起不來」：算查的這一套自己的沒查出來。
+    fn own_failure(&mut self) -> (JobId, u64) {
+        let (job, run) = self.stopped();
+        self.until_running(job, run);
+        self.ai_error(job, run, startup_failure());
+        self.tick();
+        assert_eq!(self.fault(job, run), Some(Fault::Own));
+        (job, run)
+    }
+
+    /// 停一件、派出去、讓它交「查到」。
+    fn checked(&mut self) {
+        let (job, run) = self.stopped();
+        self.until_running(job, run);
+        self.found(job, run, "判斷：碰巧\n重試");
+        self.tick();
+        assert_eq!(self.state(job, run), State::Done);
+    }
+
+    /// 停一件、派出去、工人沒交結果就不在：算外面的原因。
+    fn outside_failure(&mut self) {
+        let (job, run) = self.stopped();
+        self.until_running(job, run);
+        self.sys.w().alive.remove(&self.unit(job));
+        self.tick();
+        assert_eq!(self.fault(job, run), Some(Fault::Outside));
+    }
+}
+
+/// 連線斷了（Claude Code 2.1.358 錄的長相，`AiError::outage` 認得）。
+fn outage() -> Value {
+    json!({"terminal_reason": "api_error", "api_error": "connection_failed"})
+}
+
+/// Claude Code 起不來（例如只准讀檔那組設定在新版壞了）。
+fn startup_failure() -> Value {
+    json!({"startup_failure_reason": "settings_invalid"})
 }
 
 fn passed() -> Value {
@@ -364,10 +482,16 @@ fn a_stop_is_checked_and_the_answer_kept() {
     assert_eq!(row.verdict, Some(Verdict::Again));
     assert_eq!(row.found.as_deref(), Some("紅的是凍住的工人"));
     assert_eq!(row.advice.as_deref(), Some("按〔重試〕"));
-    assert_eq!(r.status(job), before, "查完工作不能動");
+    // 判「碰巧」，但停在 AI 格子不過：程式不重跑，記等你（照答案動手的其他情況在 recover_flow）。
+    assert_eq!(row.action, Some(Action::Wait));
+    assert_eq!(row.action_why.as_deref(), Some(Hold::AiFailed.code()));
+    assert_eq!(r.status(job), before, "AI 格子不過，查完工作不能動");
     let got: Vec<Changed> = changes.try_iter().collect();
     let pages = got.iter().filter(|c| matches!(c, Changed::Page)).count();
-    assert_eq!(pages, 2, "記在查、記查完各一則整頁通知：{got:?}");
+    assert_eq!(
+        pages, 3,
+        "記在查、記查完、記判了什麼各一則整頁通知：{got:?}"
+    );
     assert!(
         !got.iter().any(|c| matches!(c, Changed::Job { .. })),
         "{got:?}"
@@ -417,7 +541,7 @@ fn redteam_and_upgrade_are_not_queued() {
     assert_eq!(r.state(job, run), State::Todo);
 }
 
-const MERGE1: &str = r#"title = "一格合併"
+pub(crate) const MERGE1: &str = r#"title = "一格合併"
 name = "merge1"
 format = 1
 
@@ -490,6 +614,7 @@ fn too_long_and_never_sent_give_up() {
     r.tick_after(20 * MIN);
     assert_eq!(r.state(job, run), State::GaveUp);
     assert!(r.why(job, run).contains("查超過 20 分鐘"));
+    assert_eq!(r.fault(job, run), Some(Fault::Own));
     assert!(!r.up(job), "查太久的工人沒收掉");
 
     let (other, stop) = r.stopped();
@@ -505,6 +630,7 @@ fn too_long_and_never_sent_give_up() {
     r.tick_after(30 * MIN);
     assert_eq!(r.state(other, stop), State::GaveUp);
     assert!(r.why(other, stop).contains("停下 30 分鐘還沒派出去"));
+    assert_eq!(r.fault(other, stop), Some(Fault::Outside));
 }
 
 /// 同時最多 2 件：第 3 件等到前面查完有空位才派。
@@ -522,20 +648,67 @@ fn at_most_two_at_once() {
         State::Todo,
         "第 3 件擠進去了"
     );
+    // `job show` 與失敗卡看得出第 3 件是在排隊（在查的已經滿了），不是單純等著。
+    let (j3, r3) = three[2];
+    let (status, _) = r.status(j3);
+    let reader = Reader::open(&r.db).unwrap();
+    let shown = |status: &Status| {
+        (reader.checkup_at_stop(j3, status, None, None).unwrap()).map(|c| c.shown)
+    };
+    assert_eq!(shown(&status), Some(Shown::Queued));
+    assert!(
+        r.checkup_part(j3)
+            .starts_with("另一個 AI：排隊等著查原因（同時只查 2 件），")
+    );
+    assert_eq!(r.state(j3, r3), State::Todo);
     let (job, run) = three[0];
     r.found(job, run, "判斷：修得了\n退回去");
     r.tick();
     r.until_running(three[2].0, three[2].1);
 }
 
-/// 起工人時系統回錯：同一輪記沒查出來，不留在在查。
+/// 起工人時系統回錯：同一輪改回等著（不留在在查），隔 5 分鐘再起；一直起不來到停下滿 30 分鐘，記沒查出來、算外面的原因。
 #[test]
-fn refused_start_gives_up_in_the_same_round() {
+fn refused_start_is_sent_again() {
     let mut r = rig("refuse", quick);
     let (job, run) = r.stopped();
     r.sys.w().refuse = true;
-    assert_eq!(r.until_left(job, run).state, State::GaveUp);
+    r.until_refused(job, run);
+    let row = r.row(job, run).unwrap();
+    assert_eq!((row.state, row.tries), (State::Todo, 1), "{row:?}");
+    assert_eq!(row.next_at, Some(r.t + RETRY));
     assert!(r.why(job, run).contains("起查的工人時系統回錯"));
+    r.sys.w().refuse = false;
+    // 被拒那次寫的派工單還在，表示還沒開始再派（再派的第一步是同一輪清掉那個資料夾）。
+    let order = check_dir(&r.runs, job).join("order.json");
+    r.tick_after(RETRY - SEC);
+    assert!(order.exists(), "不到 5 分鐘就開始再起");
+    assert_eq!(r.state(job, run), State::Todo, "不到 5 分鐘就再起");
+    r.tick_after(SEC);
+    assert!(!order.exists(), "到了 5 分鐘還沒開始再起");
+    r.until_running(job, run);
+    assert_eq!(r.row(job, run).unwrap().tries, 2);
+
+    let mut r = rig("refuse-cap", quick);
+    let (job, run) = r.stopped();
+    r.sys.w().refuse = true;
+    // 先等到第一次起工人被拒（之後每一列都帶著上一次的錯），再每分鐘巡一次到過了 30 分鐘。
+    r.until_refused(job, run);
+    for _ in 0..40 {
+        r.tick_after(MIN);
+    }
+    let row = r.row(job, run).unwrap();
+    assert_eq!(
+        (row.state, row.fault),
+        (State::GaveUp, Some(Fault::Outside)),
+        "{row:?}"
+    );
+    let why = row.why.unwrap();
+    assert!(
+        why.contains("停下滿 30 分鐘還沒查成；上一次：起查的工人時系統回錯"),
+        "{why}"
+    );
+    assert!(r.sys.w().starts.is_empty());
 }
 
 /// 整理紀錄放在另一條執行緒：故意慢的整理還沒完，巡查照樣轉完兩輪（同步做的話，巡查回來時整理一定已經完了）。
@@ -555,6 +728,7 @@ fn gathering_does_not_hold_the_round() {
     let (job, run) = r.stopped();
     assert_eq!(r.until_left(job, run).state, State::GaveUp);
     assert!(r.why(job, run).contains("服務紀錄讀不到"));
+    assert_eq!(r.fault(job, run), Some(Fault::Own));
     assert!(r.sys.w().starts.is_empty());
 }
 
@@ -563,7 +737,7 @@ fn gathering_does_not_hold_the_round() {
 fn every_failure_gives_up_with_a_reason() {
     // （名字, 結果的種類, 交的判斷，空的是沒交, 原因要有的字）
     let t = "判斷：碰巧\n重試";
-    let cases: [(&str, Value, &str, &str); 6] = [
+    let cases: [(&str, Value, &str, &str); 5] = [
         (
             "failed",
             json!({"kind": "failed", "reason": "看不完"}),
@@ -576,7 +750,6 @@ fn every_failure_gives_up_with_a_reason() {
             t,
             "沒做完：當掉",
         ),
-        ("quota", json!({"kind": "quota_hit"}), t, "撞到額度"),
         ("asking", json!({"kind": "asking"}), t, "它反問了問題"),
         ("unread", passed(), "判斷：大概吧\n重試", "看不懂它的判斷"),
         ("no-take", passed(), "", "沒交判斷"),
@@ -596,6 +769,7 @@ fn every_failure_gives_up_with_a_reason() {
             "{name}：{row:?}"
         );
         assert_eq!(row.found.as_deref(), Some("看了一半"), "{name}");
+        assert_eq!(row.fault, Some(Fault::Own), "{name}");
         assert_eq!(r.status(job), before, "{name}：工作動了");
     }
 
@@ -615,6 +789,8 @@ fn every_failure_gives_up_with_a_reason() {
         why.contains("Claude Code 出錯") && why.contains("529"),
         "{why}"
     );
+    // 沒有 `terminal_reason` 的 529 認不出是斷線：不再派，算它自己的。
+    assert_eq!(r.fault(job, run), Some(Fault::Own));
 
     // 工人沒交結果就不在了；找不到真的跑過的那次。
     let mut r = rig("vanish", quick);
@@ -623,10 +799,12 @@ fn every_failure_gives_up_with_a_reason() {
     r.sys.w().alive.clear();
     r.tick();
     assert!(r.why(job, run).contains("沒交結果就不在了"));
+    assert_eq!(r.fault(job, run), Some(Fault::Outside));
     let (job, run) = r.stopped();
     r.sql("UPDATE checkups SET ran = NULL WHERE state = 'todo'");
     r.tick();
     assert!(r.why(job, run).contains("找不到真的跑過的那次"));
+    assert_eq!(r.fault(job, run), Some(Fault::Outside));
 }
 
 /// 控制程式在每個交界被砍掉重開：排進去還沒派、派了還沒回、答案寫好還沒收。最後都收得到、不派第二次。
@@ -670,6 +848,11 @@ fn a_restart_adopts_only_its_own_worker() {
     r.tick();
     assert_eq!(r.state(job, run), State::Running);
     assert_eq!(r.sys.w().starts.len(), 1, "自己起的又起了一次");
+    assert_eq!(
+        r.row(job, run).unwrap().tries,
+        1,
+        "認回自己起的算成又派了一次"
+    );
     assert!(r.sys.w().stops.is_empty());
 
     // 上一次停下的工人還活著：這一次的排進來時，先請它收。
@@ -684,4 +867,404 @@ fn a_restart_adopts_only_its_own_worker() {
     );
     assert_eq!(r.sys.w().stops, [r.unit(job)], "上一次的工人沒請它收");
     r.until_running(job, next);
+}
+
+/// 查的時候連不上伺服器：改回等著，隔 5 分鐘才派第二次（不到 5 分鐘不派），再派那次逾時從那次起算；
+/// 伺服器回來後查到的照存、派了幾次記對。
+#[test]
+fn outage_is_sent_again_after_the_gap() {
+    let mut r = rig("outage", quick);
+    let (job, run) = r.stopped();
+    r.until_running(job, run);
+    let first = r.row(job, run).unwrap().started_at.unwrap();
+    r.outage(job, run);
+    r.tick();
+    let row = r.row(job, run).unwrap();
+    assert_eq!(
+        (row.state, row.tries, row.fault),
+        (State::Todo, 1, None),
+        "{row:?}"
+    );
+    assert_eq!(row.next_at, Some(r.t + RETRY));
+    assert!(r.why(job, run).contains("連不上 AI 伺服器（連線斷了）"));
+    // 再派的第一步是同一輪清掉查原因的資料夾（上一次的結果檔跟著不見），不靠另一條執行緒整理多快：
+    // 不到 5 分鐘時上一次的結果檔一定還在。
+    let spent = check_dir(&r.runs, job).join("result.json");
+    let due = r.t + RETRY;
+    while r.t + MIN < due {
+        r.tick_after(MIN);
+        assert!(spent.exists(), "不到 5 分鐘就開始再派");
+    }
+    r.tick_after(due - SEC - r.t);
+    assert!(spent.exists(), "不到 5 分鐘就開始再派");
+    assert_eq!(r.state(job, run), State::Todo, "不到 5 分鐘就再派");
+    assert_eq!(r.sys.w().starts.len(), 1);
+    r.tick_after(SEC);
+    assert!(!spent.exists(), "到了 5 分鐘還沒開始再派");
+    r.until_running(job, run);
+    let row = r.row(job, run).unwrap();
+    assert_eq!((row.tries, row.next_at), (2, None));
+    assert!(row.started_at.unwrap() > first, "再派沒換開始查的時間");
+    assert_eq!(r.sys.w().starts.len(), 2);
+    // 從第一次算已經超過 20 分鐘、從這次算還沒：不算查太久。
+    r.tick_after(16 * MIN);
+    assert_eq!(r.state(job, run), State::Running, "再派那次提早被當成逾時");
+    r.found(job, run, "判斷：碰巧\n重試");
+    r.tick();
+    let row = r.row(job, run).unwrap();
+    assert_eq!(
+        (row.state, row.verdict, row.tries),
+        (State::Done, Some(Verdict::Again), 2)
+    );
+}
+
+/// Claude Code 起不來、沒登入也會在結果裡留下錯誤，但等 5 分鐘不會好：只派一次，記沒查出來、算查的這一套自己的。
+#[test]
+fn startup_failure_and_no_login_are_sent_once() {
+    let no_login = json!({"terminal_reason": "api_error", "api_error": "no_credential"});
+    for (name, err) in [("startup", startup_failure()), ("no-login", no_login)] {
+        let mut r = rig(name, quick);
+        let (job, run) = r.stopped();
+        r.until_running(job, run);
+        r.ai_error(job, run, err);
+        r.sys.w().alive.remove(&r.unit(job));
+        r.tick();
+        r.tick_after(RETRY + MIN);
+        let row = r.row(job, run).unwrap();
+        assert_eq!(
+            (row.state, row.fault, row.tries),
+            (State::GaveUp, Some(Fault::Own), 1),
+            "{name}：{row:?}"
+        );
+        assert!(row.why.unwrap().contains("Claude Code 出錯"), "{name}");
+        assert_eq!(r.sys.w().starts.len(), 1, "{name}：派了第二次");
+    }
+}
+
+/// 斷線一直沒好：每 5 分鐘派一次，停下滿 30 分鐘還沒查成就記沒查出來、算外面的原因，原因帶上一次的錯；不再派。
+#[test]
+fn thirty_minutes_is_the_cap() {
+    let mut r = rig("cap", quick);
+    let (job, run) = r.stopped();
+    let end = r.t + 30 * MIN;
+    while r.t < end + 10 * MIN {
+        match r.state(job, run) {
+            State::Running => r.outage(job, run),
+            State::GaveUp => break,
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        r.tick_after(10 * SEC);
+    }
+    let row = r.row(job, run).unwrap();
+    assert_eq!(
+        (row.state, row.fault),
+        (State::GaveUp, Some(Fault::Outside)),
+        "{row:?}"
+    );
+    let why = row.why.unwrap();
+    assert!(
+        why.contains("停下滿 30 分鐘還沒查成；上一次：連不上 AI 伺服器（連線斷了）"),
+        "{why}"
+    );
+    assert!(r.t <= end + MIN, "滿 30 分鐘還在派：{}", (r.t - end) / SEC);
+    let sent = r.sys.w().starts.len();
+    assert!((5..=7).contains(&sent), "30 分鐘內派了 {sent} 次");
+    assert_eq!(row.tries as usize, sent);
+    r.tick_after(RETRY);
+    assert_eq!(r.sys.w().starts.len(), sent, "放手後又派了");
+
+    // 第 29 分鐘派出去的那次照樣查，過了 30 分鐘才交「連不上」：同一輪就放手，不改回等著。
+    // 查多久收掉拉長到 40 分鐘，才有第 31 分鐘還在查的那次。
+    let mut r = rig("cap-late", quick);
+    r.cfg.checkups.as_mut().unwrap().limit = Duration::from_secs(40 * 60);
+    r.restart();
+    let (job, run) = r.stopped();
+    r.until_running(job, run);
+    r.tick_after(31 * MIN);
+    r.outage(job, run);
+    r.tick();
+    let row = r.row(job, run).unwrap();
+    assert_eq!(
+        (row.state, row.fault),
+        (State::GaveUp, Some(Fault::Outside)),
+        "{row:?}"
+    );
+    assert!(
+        row.why
+            .unwrap()
+            .contains("停下滿 30 分鐘還沒查成；上一次：連不上")
+    );
+}
+
+/// 撞額度照平常 AI 格子：派工單開著撞額度開關，交撞額度後帳號記停、那一列改回等著；
+/// 帳號停著時過了 5 分鐘也不派，額度恢復後才派。撞了不算查的這一套自己的。
+#[test]
+fn quota_hit_stops_the_account_and_sends_again() {
+    let mut r = rig("quota", quick);
+    r.cfg.quota_pause = true;
+    r.restart();
+    let (job, run) = r.stopped();
+    r.until_running(job, run);
+    let dir = check_dir(&r.runs, job);
+    assert!(
+        read_order(&dir).unwrap().unwrap().quota_pause,
+        "查的 AI 的派工單沒開撞額度開關"
+    );
+    let resets = r.t + 20 * MIN;
+    let f: Finish = serde_json::from_value(json!({
+        "format": foreman::worker::message::FORMAT, "run": run, "outcome": {"kind": "quota_hit"},
+        "account": "a@example.com",
+        "quota": {"status": "rejected", "resets_at": resets, "raw": "測試：用量上限"},
+    }))
+    .unwrap();
+    r.answer_with(job, &f);
+    r.sys.w().alive.remove(&r.unit(job));
+    r.tick();
+    let row = r.row(job, run).unwrap();
+    assert_eq!((row.state, row.fault), (State::Todo, None), "{row:?}");
+    assert!(r.why(job, run).contains("撞到額度"));
+    let accounts = Reader::open(&r.db).unwrap().accounts().unwrap();
+    let a = accounts
+        .iter()
+        .find(|a| a.account == "a@example.com")
+        .expect("帳號沒記");
+    assert!(a.stopped.is_some(), "撞額度帳號沒停：{a:?}");
+    r.tick_after(RETRY + MIN);
+    r.tick();
+    assert_eq!(r.state(job, run), State::Todo, "帳號停著就派了");
+    assert_eq!(r.sys.w().starts.len(), 1);
+    r.t = resets;
+    r.until_running(job, run);
+    assert_eq!(r.sys.w().starts.len(), 2);
+}
+
+/// 再派前上一次試的工人交完結果還沒退出：不當成還在查，請它收、等它不在才派，同一件不會同時有兩個查的工人。
+#[test]
+fn a_spent_worker_is_waited_for() {
+    let mut r = rig("spent", quick);
+    let (job, run) = r.stopped();
+    r.until_running(job, run);
+    let unit = r.unit(job);
+    r.sys.w().stubborn.insert(unit.clone());
+    r.ai_error(job, run, outage());
+    r.tick();
+    assert_eq!(r.state(job, run), State::Todo);
+    for _ in 0..3 {
+        r.tick_after(RETRY);
+        assert_eq!(r.state(job, run), State::Todo, "把交完結果的工人當成還在查");
+    }
+    assert_eq!(r.sys.w().starts.len(), 1, "上一次的工人還在就派了");
+    assert!(r.sys.w().stops.contains(&unit), "上一次的工人沒請它收");
+    r.sys.w().stubborn.clear();
+    r.sys.w().alive.remove(&unit);
+    r.until_running(job, run);
+    assert_eq!(r.sys.w().starts.len(), 2);
+    assert_eq!(r.row(job, run).unwrap().tries, 2);
+}
+
+/// 查的這一套自己連續 3 次沒查成：頁頂多一則（最近那次是哪件、原因）；中間夾一筆外面原因的照樣響；
+/// 下一次查出來就沒了。只有 2 次自己的、或最早那次滿 7 天：沒有。
+#[test]
+fn three_own_failures_raise_an_alert() {
+    let mut r = rig("alert", quick);
+    let (j1, r1) = r.own_failure();
+    r.own_failure();
+    assert_eq!(r.alert(0), None, "2 次就響了");
+    r.outside_failure();
+    assert_eq!(r.alert(0), None, "外面的原因算進去了");
+    let first = r.row(j1, r1).map(|c| c.at);
+    let (job, _) = r.own_failure();
+    let raw = r.alert(0).expect("連續 3 次沒提醒");
+    assert!(
+        raw.starts_with("查停下原因的 AI 連續 3 次沒查出來"),
+        "{raw}"
+    );
+    assert!(
+        raw.contains(&format!(
+            "最近一次是工作 #{job}「會停下的那件」：Claude Code 出錯"
+        )),
+        "{raw}"
+    );
+    assert!(raw.contains("settings_invalid"), "{raw}");
+    let home = foreman::web::data::home(&Reader::open(&r.db).unwrap(), r.t).unwrap();
+    let since = home["health"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["raw"] == raw)
+        .unwrap()["since"]
+        .clone();
+    assert_eq!(since.as_i64(), first, "since 不是 3 次裡最早那次");
+    // 只讓最早那次剛好滿 7 天（另外兩次還在 7 天內）：就不算。
+    let week = 7 * 24 * 60 * MIN;
+    let just_out = first.unwrap() + week + 1 - r.t;
+    assert!(r.alert(just_out - 2).is_some(), "最早那次還沒滿 7 天就收了");
+    assert_eq!(r.alert(just_out), None, "7 天前的算進去了");
+    r.checked();
+    assert_eq!(r.alert(0), None, "查出來了還在");
+}
+
+/// 斷線一小時、期間停 3 件：每件都等到停下滿 30 分鐘才放手，算外面的原因，頁頂沒有提醒。
+#[test]
+fn an_hour_outage_raises_no_alert() {
+    let mut r = rig("hour", quick);
+    let mut stops = Vec::new();
+    let end = r.t + 60 * MIN;
+    while r.t < end {
+        if stops.len() < 3 && (r.t - at(0)) % (15 * MIN) < 10 * SEC {
+            stops.push(r.stopped());
+        }
+        for &(job, run) in &stops {
+            if r.state(job, run) == State::Running {
+                r.outage(job, run);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        r.tick_after(10 * SEC);
+    }
+    assert_eq!(stops.len(), 3);
+    for (job, run) in stops {
+        let row = r.row(job, run).unwrap();
+        assert_eq!(
+            (row.state, row.fault),
+            (State::GaveUp, Some(Fault::Outside)),
+            "{row:?}"
+        );
+    }
+    assert_eq!(r.alert(0), None);
+}
+
+const BACK2: &str = r#"title = "寫程式再檢查"
+name = "back2"
+format = 1
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "checks"
+kind = "program"
+action = "run-checks"
+on_fail = { back_to = "code", max = 3 }
+"#;
+
+impl Rig {
+    /// `foreman job show` 印的全文（真的執行檔）。
+    fn show(&self, job: JobId) -> String {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .args(["job", "show", &job.to_string(), "--db"])
+            .arg(&self.db)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        text
+    }
+
+    /// `job show` 印的「另一個 AI」那段（從那行起到最後）；沒印是空的。
+    fn checkup_part(&self, job: JobId) -> String {
+        let text = self.show(job);
+        text.find("另一個 AI")
+            .map_or(String::new(), |i| text[i..].to_string())
+    }
+}
+
+/// `job show` 只印現在停著的這一次：等著、正在查、查完都看得到；按重試之後不印舊的，再停下印新的那次。
+#[test]
+fn job_show_prints_only_this_stop() {
+    let mut r = rig("show", quick);
+    let (job, run) = r.stopped();
+    // 真時鐘比假時鐘晚很多，「最晚」已經過了：寫的是過了預計時間那句。
+    assert_eq!(
+        r.checkup_part(job),
+        "另一個 AI：等著查原因，已經過了預計時間，還沒有結果\n"
+    );
+    r.until_running(job, run);
+    assert!(r.checkup_part(job).starts_with("另一個 AI：正在查原因，"));
+    r.answer(
+        job,
+        run,
+        passed(),
+        "紅的是凍住的工人",
+        Some("判斷：碰巧\n按〔重試〕"),
+    );
+    r.tick();
+    assert_eq!(
+        r.checkup_part(job),
+        "另一個 AI 查到（這是它的看法，原本的原因照舊在上面）\n  判斷：再跑一次多半會過\n  查到：紅的是凍住的工人\n  建議：按〔重試〕\n"
+    );
+
+    let again = r.retried(job, run);
+    assert_eq!(r.checkup_part(job), "", "按了重試還印舊的");
+    let next = r.fail(job, again);
+    assert_eq!(r.state(job, next), State::Todo);
+    assert!(r.checkup_part(job).starts_with("另一個 AI：等著查原因，"));
+    // 舊的那列照樣在資料檔。
+    assert_eq!(r.state(job, run), State::Done);
+}
+
+/// 放棄、送回去修之後不印；巡查標了略過的不印；沒查出來照存的原因印。
+#[test]
+fn job_show_leaves_out_dropped_sent_back_and_skipped() {
+    let r = rig("show-gone", quick);
+    let (job, _) = r.stopped();
+    store_common::drop_job(&r.h, job, "不做了", Actor::Program).unwrap();
+    assert_eq!(r.checkup_part(job), "", "放棄了還印");
+
+    let job = r.open_with(BACK2);
+    send(&r.h, job, store_common::passed(1, None), Actor::Program).unwrap();
+    let run = match r.status(job).0 {
+        Status::Running { run, .. } => run,
+        other => panic!("該在跑檢查那格，拿到 {other:?}"),
+    };
+    let reason = "去背_同時十張 時好時壞".to_string();
+    send(&r.h, job, Event::Broken { run, reason }, Actor::Program).unwrap();
+    let stop = r.stop_run(job);
+    assert!(r.checkup_part(job).starts_with("另一個 AI：等著查原因，"));
+    let seen = r.status(job).1;
+    let back = Event::SendBack {
+        run: stop,
+        note: "看一下等待時間".to_string(),
+    };
+    send(&r.h, job, back, Actor::Cli { seen }).unwrap();
+    assert_eq!(r.checkup_part(job), "", "送回去修了還印");
+
+    let (job, run) = r.stopped();
+    r.sql(&format!(
+        "UPDATE checkups SET state = 'skipped', why = '測試' WHERE job_id = {job} AND run = {run}"
+    ));
+    assert_eq!(r.checkup_part(job), "", "略過的還印");
+    r.sql(&format!(
+        "UPDATE checkups SET state = 'gave_up', why = '查超過 20 分鐘', found = '看了測試紀錄', fault = 'own' \
+         WHERE job_id = {job} AND run = {run}"
+    ));
+    assert_eq!(
+        r.checkup_part(job),
+        "另一個 AI 沒查出來：查超過 20 分鐘\n  查到一半寫下的：看了測試紀錄\n"
+    );
+}
+
+/// 只差按〔合併〕的：巡查還沒跑、那一列還是 todo，`job show` 也不印（同網頁那顆〔合併〕的判法）；PR 被關的照印。
+#[test]
+fn job_show_leaves_out_waiting_for_the_merge_press_before_the_round() {
+    let r = rig("show-merge", quick);
+    for (state, shown) in [(MERGEABLE, false), ("closed", true)] {
+        let job = r.open_with(MERGE1);
+        let reason = format!("{NOT_PRESSED}：測試");
+        send(&r.h, job, Event::Broken { run: 1, reason }, Actor::Program).unwrap();
+        r.sql(&format!(
+            "INSERT INTO prs (job_id, number, url, head, state, updated_at) \
+             VALUES ({job}, 1, 'https://github.com/o/p/pull/1', 'abc', '{state}', 0)"
+        ));
+        let run = r.stop_run(job);
+        assert_eq!(r.state(job, run), State::Todo);
+        assert_eq!(!r.checkup_part(job).is_empty(), shown, "{state}");
+    }
 }

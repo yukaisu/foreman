@@ -99,8 +99,10 @@ no	foreman job criteria 3 --set x --why y --seen 1
 no	foreman $X 3
 no	echo 3 | xargs foreman job approve
 no	foreman run --tables t
+no	foreman subproject set x y --scope z
 ok	foreman job show 3
 ok	foreman job list
+ok	foreman subproject list
 ok	foreman job criteria 3
 ok	foreman table check a.toml
 ok	ls crates/foreman src

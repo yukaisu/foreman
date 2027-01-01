@@ -1163,6 +1163,174 @@ fn set_goes_through_the_inbox_while_the_control_program_runs() {
     let o = s.run(&["mainline", "set", "書店線", "--project", "demo"]);
     let want = "登記好了，新的一條：書店線，demo 沒寫主線的新工作都掛這條\n";
     assert_eq!((o.code, o.out.as_str()), (Some(0), want), "{}", o.err);
+    // 設產出放哪也走同一條通道，回原本設的。
+    let home = s.dir.join("demo-outputs");
+    std::fs::create_dir_all(&home).unwrap();
+    let h = home.to_str().unwrap();
+    for was in ["原本沒設", &format!("原本 {h}/lines/")] {
+        let o = s.run(&["project", "outputs", "demo", h]);
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+        assert!(o.out.contains(was), "{}", o.out);
+    }
     let said = std::fs::read_to_string(&log).unwrap();
     assert!(said.contains("登記主線"), "沒有經過控制程式：{said}");
+    assert!(said.contains("設產出放哪"), "沒有經過控制程式：{said}");
+}
+
+/// 各專案的產出放哪：設、列、改、清；認不得的專案名、給成 `lines`、資料夾不在、寫不進去都不收、資料檔不動。
+/// 「不分專案」還沒有工作也認得，開過工作、沒登記 repo 的專案名也認得。拿掉 `try_home` 那列「寫不進去」會紅；
+/// 拿掉認專案名那段「nope」那列會紅。
+#[test]
+fn outputs_are_set_listed_changed_and_cleared() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let s = site("outputs");
+    let alone = s.alone.to_str().unwrap();
+    let o = s.run(&[
+        "project", "set", "first", "--path", alone, "--branch", "trunk",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let o = s.run(&["project", "outputs"]);
+    assert_eq!(o.code, Some(0), "{}", o.err);
+    assert!(o.out.starts_with("還沒有專案設產出放哪"), "{}", o.out);
+    let home = s.dir.join("tooling-outputs");
+    let other = s.dir.join("other-outputs");
+    let locked = s.dir.join("locked");
+    for d in [&home, &other, &locked] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let (h, h2) = (home.to_str().unwrap(), other.to_str().unwrap());
+    let refused = |args: &[&str], code: i32, says: &str| {
+        let o = s.run(args);
+        let text = format!("{}{}", o.out, o.err);
+        assert_eq!(o.code, Some(code), "{args:?}：{text}");
+        assert!(text.contains(says), "{args:?}：{text}");
+        assert_eq!(table(&s.db), Vec::<String>::new(), "{args:?} 寫進了資料檔");
+    };
+    refused(
+        &["project", "outputs", "nope", h],
+        1,
+        "沒有叫 nope 的專案（要登記過或開過工作）。認得的有：first",
+    );
+    let lines = home.join("lines");
+    refused(
+        &["project", "outputs", "first", lines.to_str().unwrap()],
+        2,
+        "要給它的上一層",
+    );
+    let gone = s.dir.join("gone");
+    refused(
+        &["project", "outputs", "first", gone.to_str().unwrap()],
+        2,
+        "讀不到",
+    );
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    refused(
+        &["project", "outputs", "first", locked.to_str().unwrap()],
+        2,
+        "寫不進去",
+    );
+    refused(&["project", "outputs", "first"], 2, "<專案> --none");
+    refused(
+        &["project", "outputs", "first", h, "--none"],
+        2,
+        "不收 --none",
+    );
+    assert!(!lines.exists(), "沒收卻建了 lines/");
+
+    let o = s.run(&["project", "outputs", "first", h]);
+    let want = format!(
+        "記好了：first 之後新工作的產出放在 {h}/lines/（原本沒設，放在控制程式 --outputs 那個資料夾底下）。已經開好的產出資料夾不搬\n"
+    );
+    assert_eq!(
+        (o.code, o.out.as_str()),
+        (Some(0), want.as_str()),
+        "{}",
+        o.err
+    );
+    assert_eq!(table(&s.db), vec![format!("first|{h}")]);
+    // `lines/` 與暫存處留著，試寫的檔刪掉了。
+    for d in [lines, home.join(".foreman-staging")] {
+        let left: Vec<_> = std::fs::read_dir(&d).unwrap().collect();
+        assert!(left.is_empty(), "{} 留了試寫的檔：{left:?}", d.display());
+    }
+
+    // 「不分專案」還沒有任何工作也收；開過工作、沒登記 repo 的專案名也收。
+    let o = s.run(&["project", "outputs", "不分專案", h2]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    {
+        let w = foreman::store::writer::Writer::open(&s.db, store_common::clock()).unwrap();
+        let mut job = store_common::new_job("練習的一件");
+        job.project = "練習".to_string();
+        w.handle().open_job(job).unwrap();
+    }
+    let o = s.run(&["project", "outputs", "練習", h2]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let o = s.run(&["project", "outputs"]);
+    let want = format!(
+        "first  {h}/lines/\n不分專案  {h2}/lines/\n練習  {h2}/lines/\n沒列的專案放在控制程式 --outputs 那個資料夾底下；已經開好的產出資料夾不會跟著改\n"
+    );
+    assert_eq!(
+        (o.code, o.out.as_str()),
+        (Some(0), want.as_str()),
+        "{}",
+        o.err
+    );
+
+    let o = s.run(&["project", "outputs", "first", h2]);
+    assert_eq!(o.code, Some(0), "{}", o.err);
+    assert!(o.out.contains(&format!("（原本 {h}/lines/）")), "{}", o.out);
+    let o = s.run(&["project", "outputs", "first", "--none"]);
+    let want = format!(
+        "記好了：first 之後新工作的產出改回放控制程式 --outputs 那個資料夾底下（原本 {h2}/lines/）。已經開好的產出資料夾不搬\n"
+    );
+    assert_eq!(
+        (o.code, o.out.as_str()),
+        (Some(0), want.as_str()),
+        "{}",
+        o.err
+    );
+    let o = s.run(&["project", "outputs", "first", "--none"]);
+    assert_eq!(o.code, Some(0), "{}", o.err);
+    assert!(o.out.starts_with("本來就沒設：first"), "{}", o.out);
+    assert_eq!(
+        table(&s.db),
+        vec![format!("不分專案|{h2}"), format!("練習|{h2}")]
+    );
+}
+
+/// 工作裡的 AI 設不了產出位置，而且在試寫之前就擋：不替它建 `lines/`。列出來照准（AI 下的那一層由保護規則擋）。
+#[test]
+fn ai_started_by_a_worker_cannot_set_outputs() {
+    let s = site("outputs-ai");
+    let alone = s.alone.to_str().unwrap();
+    let o = s.run(&[
+        "project", "set", "first", "--path", alone, "--branch", "trunk",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let home = s.dir.join("out");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut cmd = s.command(&["project", "outputs", "first", home.to_str().unwrap()]);
+    cmd.env_remove("FOREMAN_TEST_AS").env("FOREMAN_JOB", "3");
+    let o = out(cmd);
+    assert_eq!(o.code, Some(2), "{}", o.out);
+    assert!(
+        o.err
+            .contains("不收：這是工作裡的 AI 下的指令（環境裡有 FOREMAN_JOB）"),
+        "{}",
+        o.err
+    );
+    assert!(!home.join("lines").exists(), "被擋了還建 lines/");
+    assert_eq!(table(&s.db), Vec::<String>::new());
+}
+
+/// `project_outputs` 每一列寫成「專案|資料夾」，照專案排。
+fn table(db: &Path) -> Vec<String> {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT project || '|' || dir FROM project_outputs ORDER BY project")
+        .unwrap();
+    stmt.query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
 }

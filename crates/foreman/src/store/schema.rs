@@ -236,8 +236,32 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/059_output_files.sql"),
     ),
     (
-        "060_spoken",
-        include_str!("../../migrations/060_spoken.sql"),
+        "060_project_outputs",
+        include_str!("../../migrations/060_project_outputs.sql"),
+    ),
+    (
+        "061_subprojects",
+        include_str!("../../migrations/061_subprojects.sql"),
+    ),
+    (
+        "062_tidy_keep",
+        include_str!("../../migrations/062_tidy_keep.sql"),
+    ),
+    (
+        "063_checkup_retry",
+        include_str!("../../migrations/063_checkup_retry.sql"),
+    ),
+    (
+        "064_outputs_was",
+        include_str!("../../migrations/064_outputs_was.sql"),
+    ),
+    (
+        "065_checkup_actions",
+        include_str!("../../migrations/065_checkup_actions.sql"),
+    ),
+    (
+        "066_spoken",
+        include_str!("../../migrations/066_spoken.sql"),
     ),
 ];
 

@@ -78,6 +78,58 @@ pub struct TidyFailing {
     pub next_at: Option<Millis>,
 }
 
+/// 查停下原因的這一套自己連續沒查成（`Snap::checkups_failing`）：最近那次是哪件、原因，連續那幾次裡最早停下的時間。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckupFailing {
+    pub job: JobId,
+    pub title: String,
+    pub why: Option<String>,
+    /// 連續那幾次裡最早那次停下的時間：那幾次不變它就不變，畫面不會每次重抓都當成有變。
+    pub since: Millis,
+}
+
+/// 查的這一套自己連續幾次沒查成才提醒、往回看幾天。12-21～12-29 九天停下 15 次，一天不到兩次：
+/// 3 次大約一兩天內會碰到，不至於一次偶然失敗就響；最早那次滿 7 天就不算，免得一週前兩次加今天一次就響。
+/// 什麼時候放寬：頁頂這則常出現、點進去看是查的 AI 老實說沒查出來而不是壞了，才加到 4 次或縮短天數；
+/// 真的壞了卻一直沒響（停下很少，7 天湊不到 3 次），才拉長天數。
+pub const CHECKUP_FAILING_RUNS: usize = 3;
+pub const CHECKUP_FAILING_DAYS: Millis = 7;
+
+impl TidyFailing {
+    /// 網頁頁頂那則：「放棄的工作 #N「標題」收尾還沒收完（從 HH:MM 起試了 N 次，下次 HH:MM）：<收尾程式那句>」；
+    /// 正在重派那一下括號寫「正在試第 N+1 次」，那則照樣留著，不會先消失又冒出來。句子整句由後端給（`health` 只有原文）。
+    pub fn raw(&self, now: Millis) -> String {
+        let since = self
+            .since
+            .map_or_else(|| "之前".to_string(), |at| crate::taipei::clock(now, at));
+        let next = if self.running {
+            format!("正在試第 {} 次", self.tries + 1)
+        } else {
+            match self.next_at {
+                Some(at) => format!("下次 {}", crate::taipei::clock(now, at)),
+                None => "下次時間不明".to_string(),
+            }
+        };
+        let detail = self.detail.as_deref().unwrap_or("沒寫原因");
+        format!(
+            "放棄的工作 #{}「{}」收尾還沒收完（從 {since} 起試了 {} 次，{next}）：{detail}",
+            self.job, self.title, self.tries
+        )
+    }
+}
+
+impl CheckupFailing {
+    /// 網頁頁頂那則：寫要看是哪一種（不咬定它壞了：它老實說沒查出來也算），接最近一次是哪件、原因原文。
+    pub fn raw(&self) -> String {
+        let why = self.why.as_deref().unwrap_or("沒寫原因");
+        format!(
+            "查停下原因的 AI 連續 {CHECKUP_FAILING_RUNS} 次沒查出來，要看是它自己壞了（例如 Claude Code 換版後只准讀檔那組設定起不來）\
+             還是給它的紀錄不夠；最近一次是工作 #{}「{}」：{why}",
+            self.job, self.title
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnoozeRow {
     pub until: Option<Millis>,
@@ -413,6 +465,15 @@ impl<'a> Snap<'a> {
         Ok((self.walked(r)?).map_or(0, |w| w.turn(&step.id).reviewed()))
     }
 
+    /// 另一個 AI 查這次停下的原因（`Reader::checkup_at_stop`）；`pr` 是 `Side.pr` 的狀態，同網頁那顆〔合併〕的判法。
+    pub fn checkup_at_stop(
+        &self,
+        r: &Readable,
+        pr: Option<&str>,
+    ) -> Result<Option<super::checkup::AtStop>, StoreError> {
+        (self.reader).checkup_at_stop(r.row.id, &r.row.job.status, r.table.as_ref(), pr)
+    }
+
     /// 面板認格子用的步驟表。做完的工作平常不帶（`Readable::table`），這裡另讀：不讀的話，審查全文與那一句在合併之後就不見了。
     /// 讀不出來是 `None`。
     pub fn panel_table(&self, r: &Readable) -> Result<Option<Table>, StoreError> {
@@ -553,6 +614,43 @@ impl<'a> Snap<'a> {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 查停下原因的這一套自己連續 `CHECKUP_FAILING_RUNS` 次沒查成（`CHECKUP_FAILING_DAYS` 天內）：最近那幾列查完的
+    /// 與算它自己的沒查出來（`fault = 'own'`）都是沒查出來才回。外面的原因與第 63 版之前記的（`fault` 是空的）
+    /// 被查詢濾掉：跳過、不打斷連續，所以斷線一小時期間停 3 件不會響。拿掉 `fault` 那個條件或 7 天 tests/checkup_flow.rs 紅。
+    pub fn checkups_failing(&self, now: Millis) -> Result<Option<CheckupFailing>, StoreError> {
+        let from = now.saturating_sub(CHECKUP_FAILING_DAYS * 86_400_000);
+        let mut stmt = self.reader.conn.prepare(
+            "SELECT c.job_id, j.title, c.state = 'gave_up', c.why, c.at \
+             FROM checkups c JOIN jobs j ON j.id = c.job_id \
+             WHERE (c.state = 'done' OR (c.state = 'gave_up' AND c.fault = 'own')) AND c.at >= ?1 \
+             ORDER BY c.at DESC, c.job_id DESC, c.run DESC LIMIT ?2",
+        )?;
+        let limit = i64::try_from(CHECKUP_FAILING_RUNS).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(rusqlite::params![from, limit], |r| {
+            Ok((
+                r.get::<_, JobId>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Millis>(4)?,
+            ))
+        })?;
+        let rows: Vec<_> = rows.collect::<Result<_, _>>()?;
+        if rows.len() < CHECKUP_FAILING_RUNS || rows.iter().any(|(_, _, failed, _, _)| !failed) {
+            return Ok(None);
+        }
+        let since = rows.iter().map(|(.., at)| *at).min().unwrap_or(now);
+        Ok(rows
+            .into_iter()
+            .next()
+            .map(|(job, title, _, why, _)| CheckupFailing {
+                job,
+                title,
+                why,
+                since,
+            }))
     }
 
     /// 還沒談完的塊，每塊帶裡面的每一件。

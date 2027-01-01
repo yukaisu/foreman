@@ -197,5 +197,4 @@ INSERT INTO "code_loans" ("job_id", "n", "talk", "taken_at", "was_going", "dropp
 INSERT INTO "code_loans" ("job_id", "n", "talk", "taken_at", "was_going", "dropping_at", "ended_at", "how", "note", "handed_run") VALUES (2, 2, 'talk-b', 4, 0, 5, NULL, NULL, NULL, NULL);
 INSERT INTO "output_files" ("job_id", "name", "base", "n", "size", "mtime_us", "run", "at") VALUES (2, '回覆草稿-2.md', '回覆草稿.md', 2, 98, 1796774460000000, 1, 1796774400000);
 INSERT INTO "output_files" ("job_id", "name", "base", "n", "size", "mtime_us", "run", "at") VALUES (2, '回覆草稿.md', '回覆草稿.md', 1, 120, 1796774400000000, 1, 1796774400000);
-INSERT INTO "spoken" ("id", "job_id", "action", "said_id", "said", "said_at", "at", "used_at") VALUES (1, 5, 'plan_approve', 'u1', '可以', 3, 4, 4);
-INSERT INTO "spoken" ("id", "job_id", "action", "said_id", "said", "said_at", "at", "used_at") VALUES (2, 5, 'plan_return', 'u2', '首頁先不要動', 5, 6, NULL);
+INSERT INTO "project_outputs" ("project", "dir", "at") VALUES ('p', '/work/p-outputs', 1796774400000);

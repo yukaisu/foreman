@@ -14,8 +14,8 @@
 use foreman_core::criteria::Report;
 use foreman_core::decide::{
     ChildSpec, Decision, Effect, Event, Feedback, Job, MAX_LOST, MERGE_UNSEEN, MergeDoubt,
-    NOT_MERGED, Note, Refusal, Skip, Status, WakeSeen, WakeWhy, Was, Why, can_skip, cancel, decide,
-    merge_doubt, new_job, retry_to, wake_again_after,
+    NOT_MERGED, Note, Recover, RecoverHow, Refusal, Skip, Status, WakeSeen, WakeWhy, Was, Why,
+    can_skip, cancel, decide, merge_doubt, new_job, retry_to, wake_again_after,
 };
 use foreman_core::table::{Body, FileError, Op, Table, Value, parse, parse_with_files};
 use std::cell::RefCell;
@@ -868,6 +868,111 @@ fn s_broken_stops_and_retry_keeps_entry() {
             }
         ]
     );
+}
+
+/// 程式照查到的答案重跑（`Recover`）：沒做完的同一次進格換編號重做；程式格子不過從原格重新判；
+/// 都不清退回次數、記成程式做的（`Recovered`），工人不見次數清掉、停下的原因帶給下一次。
+fn s_recover_reruns_the_same_step() {
+    let mut w = W::of(&format!("{}{}", ai("a"), ai("b")));
+    w.start();
+    w.next();
+    w.lose();
+    w.broke("逾時");
+    let run = w.run();
+    w.ok(Event::Recover {
+        run,
+        how: Recover::Again,
+    });
+    assert_eq!(w.job.status, Status::Running { step: 0, run: 4 });
+    assert_eq!(
+        w.effects,
+        vec![Effect::Run {
+            step: 0,
+            run: 4,
+            entry: 1
+        }],
+        "沒做完：換新編號、entry 不變"
+    );
+    assert_eq!(w.job.lost.get(&0), None, "工人不見次數清掉");
+    assert!(
+        w.job
+            .feedback
+            .iter()
+            .any(|f| f.reason == "逾時" && !f.by_you)
+    );
+    let recovered = Note::Recovered {
+        step: 0,
+        to: 0,
+        how: RecoverHow::Again,
+    };
+    assert_eq!(w.notes[w.notes.len() - 2], recovered, "先記程式重跑");
+
+    // 程式格子不過、退回次數用完：從原格重新判，不退回 `back_to`，次數不清。
+    let p = format!(
+        "{}{}on_fail = {{ back_to = \"a\", max = 1 }}\n",
+        ai("a"),
+        prog("p", &[])
+    );
+    let mut w = W::of(&p);
+    w.start();
+    w.go("a");
+    w.pass();
+    w.go("p");
+    w.fail("紅了");
+    w.go("a");
+    w.pass();
+    w.go("p");
+    w.fail("又紅了");
+    assert!(matches!(w.why(), Why::Failed { .. }));
+    let run = w.run();
+    w.ok(Event::Recover {
+        run,
+        how: Recover::Again,
+    });
+    assert_eq!(
+        w.job.status,
+        Status::Ready { step: 1 },
+        "原格，不是 back_to"
+    );
+    assert_eq!(w.job.backs.get(&1), Some(&1), "退回次數不清");
+    assert!(matches!(
+        w.notes.last(),
+        Some(Note::Recovered { step: 1, to: 1, .. })
+    ));
+    w.go("p");
+    w.fail("第三次");
+    assert!(matches!(w.why(), Why::Failed { .. }), "再不過照原規矩停下");
+}
+
+/// AI 格子判不過時不收 `Recover`：狀態機自己擋，從哪個入口送都一樣。拿掉 `decide.rs` 的 `recover` 開頭那道會紅。
+fn recover_refuses_ai_failed() {
+    let mut w = W::of(&ai("a"));
+    w.start();
+    w.next();
+    w.fail("審程式的 AI 說不行");
+    let run = w.run();
+    let got = w.no(Event::Recover {
+        run,
+        how: Recover::Again,
+    });
+    assert_eq!(got, Refusal::NotNow);
+    // 編號不對、停在關卡也不收。
+    let mut w = reach("等你:沒做完");
+    let run = w.run();
+    assert!(matches!(
+        w.no(Event::Recover {
+            run: run + 1,
+            how: Recover::Again
+        }),
+        Refusal::StaleRun { .. }
+    ));
+    let mut w = reach("等你:關卡");
+    let run = w.run();
+    let got = w.no(Event::Recover {
+        run,
+        how: Recover::Again,
+    });
+    assert_eq!(got, Refusal::NotNow);
 }
 
 /// 停在程式格子沒做完時「送回去修」：退回那格表裡寫的退回那格、帶那句話、不加退回次數，歷史記成一般的退回。
@@ -2192,6 +2297,11 @@ const SCENARIOS: &[(&str, fn())] = &[
         s_broken_stops_and_retry_keeps_entry,
     ),
     ("送回去修：退回表裡寫的那格、不算次數", s_send_back),
+    (
+        "程式照查到的答案重跑：原格、不清退回次數、記成程式做的",
+        s_recover_reruns_the_same_step,
+    ),
+    ("AI 格子不過時程式不重跑", recover_refuses_ai_failed),
     (
         "合併後做不完：按跳過往下走，缺一個條件都不收",
         s_skip_after_merge,
