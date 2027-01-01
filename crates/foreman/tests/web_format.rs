@@ -701,6 +701,17 @@ fn fixtures_show_every_new_row() {
             .any(|j| j["you"]["kind"] == "by_hand" && !j["you"]["detail"]["local_update"].is_null()),
         "trouble.json 要有一件合併後本機沒更新的工作（要你親手做、detail.local_update 有值）"
     );
+    // 失敗卡「另一個 AI」那列：截圖檢查拍正在查、查完、沒查出來三種。
+    for state in ["checking", "found", "not_found"] {
+        assert!(
+            trouble["snapshot"]["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|j| j["you"]["detail"]["checkup"]["state"] == state),
+            "trouble.json 要有一張失敗卡的 detail.checkup.state 是 {state}"
+        );
+    }
     // 被額度擋住那列跟「AI 在」那列結果五格一樣，拿掉哪一邊上面那支都看不出來。
     let blocked = |name: &str| {
         let f = fixture(name);
@@ -764,6 +775,17 @@ fn shared_codes_match_the_program() {
         let known = foreman_core::criteria::Verdict::parse(v).is_some();
         assert!(known, "逐條結果的判定 {v} 程式不認得");
     }
+    // 另一個 AI 查停下原因：給人看的五種照 `Shown::ALL`，判斷三種照 `Verdict::ALL` 經存進資料檔的代號。
+    use foreman::store::checkup::{Shown, verdict_code};
+    let shown: Vec<&str> = Shown::ALL.iter().map(|s| s.code()).collect();
+    assert_eq!(after("`checkup.state` 是", "`checkup.state` 是"), shown);
+    let verdicts: Vec<&str> = (foreman::worker::checkup::Verdict::ALL.iter())
+        .map(|(v, _)| verdict_code(*v))
+        .collect();
+    assert_eq!(
+        after("`checkup.verdict` 是", "`checkup.verdict` 是"),
+        verdicts
+    );
     // 給人看的短句每一句都有地方放：首頁那包的工作、`you`，或面板的摘要。刪掉的測試在摘要叫 `deleted`；
     // 「檢查」那句是 AI 寫的，合併卡改放程式量的（面板 `tests`、`facts`）；「要不要先給你看」帶在停在合併的原因裡（`ThroughStop::LookFirst`），面板不另放。
     let mut places = field_names(&doc, "### 欄位", "| 欄位 |");

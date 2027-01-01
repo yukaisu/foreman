@@ -1691,3 +1691,151 @@ fn what_the_lead_ai_rearranged_is_told_apart_from_yours() {
         assert_eq!(text::note(&n, &steps), want);
     }
 }
+
+/// 另一個 AI 查這次停下的原因：給人看的五種、三種判斷、過了預計時間、多行與控制字元。
+/// `shown`、`due_at` 用真的那兩支算，數字照 `LIMIT`、`WAIT`、`MOST`。
+#[test]
+fn every_checkup_state_reads_as_its_lines() {
+    use foreman::store::checkup::{AtStop, Checkup, MOST, Shown, State, due_at, shown};
+    use foreman::worker::checkup::Verdict;
+    let (min, stop) = (60_000, 1_000_000_000);
+    let row = |state: State| Checkup {
+        job: 3,
+        run: 4,
+        ran: Some(3),
+        state,
+        verdict: None,
+        found: None,
+        advice: None,
+        why: None,
+        at: stop,
+        started_at: (state == State::Running).then_some(stop + 10 * min),
+        action: None,
+        action_why: None,
+    };
+    let lines = |c: Checkup, running: usize, now: i64| -> Vec<String> {
+        let shown = shown(&c, running).expect("略過的才不給人看");
+        let due = due_at(&c);
+        text::checkup_lines(&AtStop { row: c, shown, due }, now)
+    };
+    let one = |s: &str| vec![s.to_string()];
+
+    // 還沒結果的三種：最晚是停下後 30＋20 分、開始查後 20 分；過了換成「已經過了預計時間」。
+    let now = stop + min;
+    assert_eq!(due_at(&row(State::Todo)), Some(stop + 50 * min));
+    assert_eq!(due_at(&row(State::Running)), Some(stop + 30 * min));
+    assert_eq!(
+        lines(row(State::Todo), MOST - 1, now),
+        one("另一個 AI：等著查原因，最晚 49 分後有結果")
+    );
+    assert_eq!(
+        lines(row(State::Todo), MOST, now),
+        one(&format!(
+            "另一個 AI：排隊等著查原因（同時只查 {MOST} 件），最晚 49 分後有結果"
+        ))
+    );
+    assert_eq!(
+        lines(row(State::Running), 1, stop + 12 * min),
+        one("另一個 AI：正在查原因，最晚 18 分後有結果")
+    );
+    assert_eq!(
+        lines(row(State::Running), 1, stop + 30 * min),
+        one("另一個 AI：正在查原因，已經過了預計時間，還沒有結果")
+    );
+    assert_eq!(
+        lines(row(State::Todo), 0, stop + 51 * min),
+        one("另一個 AI：等著查原因，已經過了預計時間，還沒有結果")
+    );
+
+    // 查完：三種判斷各一，判斷讀不出來另寫；查的 AI 寫的字照換行分行、洗掉控制字元與改方向的字、第二行起多縮兩格。
+    let found = |verdict: Option<Verdict>| Checkup {
+        verdict,
+        found: Some("紅的是凍住的工人\n\u{1b}[31m同一支這週也紅過\u{202e}\n\n".to_string()),
+        advice: Some("按〔重試〕".to_string()),
+        ..row(State::Done)
+    };
+    let cases = [
+        (Some(Verdict::Again), "再跑一次多半會過"),
+        (Some(Verdict::Fixable), "做事的 AI 改得了"),
+        (Some(Verdict::You), "要你決定"),
+        (None, "（判斷讀不出來）"),
+    ];
+    assert_eq!(
+        cases.len(),
+        Verdict::ALL.len() + 1,
+        "三種判斷要各有一個樣本"
+    );
+    for (verdict, said) in cases {
+        assert_eq!(
+            lines(found(verdict), 0, now),
+            [
+                "另一個 AI 查到（這是它的看法，原本的原因照舊在上面）".to_string(),
+                format!("  判斷：{said}"),
+                "  查到：紅的是凍住的工人".to_string(),
+                "    [31m同一支這週也紅過".to_string(),
+                "  建議：按〔重試〕".to_string(),
+            ],
+            "{verdict:?}"
+        );
+    }
+    // 沒寫查到、建議的那兩行不印。
+    assert_eq!(
+        lines(
+            Checkup {
+                verdict: Some(Verdict::You),
+                ..row(State::Done)
+            },
+            0,
+            now
+        ),
+        [
+            "另一個 AI 查到（這是它的看法，原本的原因照舊在上面）",
+            "  判斷：要你決定"
+        ]
+    );
+
+    // 沒查出來：原因照存的印；有查到一半寫下的接在下一行；沒寫原因另寫。
+    let gave_up = |why: Option<&str>, found: Option<&str>| Checkup {
+        why: why.map(str::to_string),
+        found: found.map(str::to_string),
+        ..row(State::GaveUp)
+    };
+    assert_eq!(
+        lines(gave_up(Some("查超過 20 分鐘"), None), 0, now),
+        one("另一個 AI 沒查出來：查超過 20 分鐘")
+    );
+    assert_eq!(
+        lines(
+            gave_up(
+                Some("查超過 20 分鐘"),
+                Some("看了測試紀錄\n還沒看到工人那段")
+            ),
+            0,
+            now
+        ),
+        [
+            "另一個 AI 沒查出來：查超過 20 分鐘",
+            "  查到一半寫下的：看了測試紀錄",
+            "    還沒看到工人那段"
+        ]
+    );
+    assert_eq!(
+        lines(gave_up(None, None), 0, now),
+        one("另一個 AI 沒查出來：（沒寫原因）")
+    );
+
+    // 五種狀態給人看的樣子，與略過的不給人看。
+    let all: Vec<Option<Shown>> = State::ALL.iter().map(|s| shown(&row(*s), 0)).collect();
+    assert_eq!(
+        all,
+        [
+            Some(Shown::Waiting),
+            Some(Shown::Checking),
+            Some(Shown::Found),
+            Some(Shown::NotFound),
+            None
+        ]
+    );
+    assert_eq!(due_at(&row(State::Done)), None);
+    assert_eq!(due_at(&row(State::GaveUp)), None);
+}

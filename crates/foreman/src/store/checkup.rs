@@ -10,12 +10,24 @@
 
 use super::apply::{self, Loaded};
 use super::{Act, Actor, Applied, JobId, Millis, StoreError, UPGRADE_TABLE};
+use crate::engine::program::github::needs_merge_press;
 use crate::worker::checkup::Verdict;
 use foreman_core::decide::{Event, Note, Recover, Status, Why};
 use foreman_core::place;
 use foreman_core::recover::{self, Answer, Plan, Seen};
 use foreman_core::table::{Body, MERGE, Table};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use std::time::Duration;
+
+/// 查超過多久就收掉、算沒查出來。查的 AI 考試時每題約 20 秒，20 分鐘是它卡住了。
+/// 什麼時候放寬：巡查紀錄常看到「查超過 20 分鐘」而它寫過的發現看得出還在往下查，才拉長。
+pub const LIMIT: Duration = Duration::from_secs(20 * 60);
+/// 停下多久還沒派出去就放手：還沒派出去多半是額度或帳號停著，再等下去查到的也過時了。
+/// 放手的多半是額度或帳號停著、恢復時已經過了很久，才考慮拉長；拉長前先看停著的那段時間有沒有人已經自己處理掉。
+pub const WAIT: Duration = Duration::from_secs(30 * 60);
+/// 同時最多查幾件：它只讀檔、不編譯，跟寫程式的 AI 用同一份額度，多了會跟它們搶。
+/// 一次停下好幾件、常有人等滿 30 分鐘才放手，而額度看得出還有剩，才加到 3 件。
+pub const MOST: usize = 2;
 
 /// 查到哪（`checkups.state`；資料檔的 CHECK 抄一份，`tests/store_migrations.rs` 拿這裡比）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -499,4 +511,121 @@ pub(super) fn write(conn: &mut Connection, w: &CheckupWrite) -> Result<bool, Sto
     )?;
     tx.commit()?;
     Ok(changed == 1)
+}
+
+/// 現在在查（`running`）的有幾件：給人看「排隊」用，跟巡查的 `most` 比。
+fn running(conn: &Connection) -> Result<usize, StoreError> {
+    let sql = "SELECT count(*) FROM checkups WHERE state = 'running'";
+    let n: i64 = conn.query_row(sql, [], |r| r.get(0))?;
+    Ok(usize::try_from(n).unwrap_or(usize::MAX))
+}
+
+/// 給人看的五種（`job show` 與網頁失敗卡）；代號是網頁格式說明 `failed.checkup.state` 的正本。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// 停下了，還沒派出去（等額度、等別的工人收掉、整理紀錄中都算）。
+    Waiting,
+    /// 還沒派出去，而且在查的已經滿了。
+    Queued,
+    Checking,
+    Found,
+    NotFound,
+}
+
+impl Shown {
+    pub const ALL: [Shown; 5] = [
+        Shown::Waiting,
+        Shown::Queued,
+        Shown::Checking,
+        Shown::Found,
+        Shown::NotFound,
+    ];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Shown::Waiting => "waiting",
+            Shown::Queued => "queued",
+            Shown::Checking => "checking",
+            Shown::Found => "found",
+            Shown::NotFound => "not_found",
+        }
+    }
+}
+
+/// 這次停下的那一列，與給人看的樣子。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtStop {
+    pub row: Checkup,
+    pub shown: Shown,
+    /// 最晚幾點有結果；查完、沒查出來是 `None`。
+    pub due: Option<Millis>,
+}
+
+impl AtStop {
+    /// 網頁失敗卡的 `detail.checkup`（格式說明 `failed.checkup`）：`state` 是給人看的五種，`verdict` 只有查完才有，
+    /// `due_at` 是最晚幾點有結果（查完、沒查出來是 null）。查的 AI 寫的字照原樣給，網頁當純文字放。
+    /// 放在這裡不放 `web/`：網頁後端只接線（`scripts/control-lines.sh` 的上限）。
+    pub fn json(&self) -> serde_json::Value {
+        let row = &self.row;
+        serde_json::json!({
+            "state": self.shown.code(),
+            "verdict": row.verdict.map(verdict_code),
+            "found": row.found, "advice": row.advice, "why": row.why,
+            "due_at": self.due,
+        })
+    }
+}
+
+/// `running` 是現在在查的件數。略過的不給人看（回 `None`）。不帶萬用分支：狀態多一種就編不過，得想它給人看是哪種。
+pub fn shown(c: &Checkup, running: usize) -> Option<Shown> {
+    Some(match c.state {
+        State::Todo if running >= MOST => Shown::Queued,
+        State::Todo => Shown::Waiting,
+        State::Running => Shown::Checking,
+        State::Done => Shown::Found,
+        State::GaveUp => Shown::NotFound,
+        State::Skipped => return None,
+    })
+}
+
+/// 最晚幾點有結果：還沒派出去是停下後排隊上限＋查的上限，在查是開始查後查的上限；查完、沒查出來、略過是 `None`。
+/// 過了這時間巡查會記成沒查出來，所以還沒結果是控制程式沒在跑，或不是用 `foreman run --ai claude` 開的（只有那樣巡查才派人查）。
+pub fn due_at(c: &Checkup) -> Option<Millis> {
+    let ms = |d: Duration| Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX);
+    match c.state {
+        State::Todo => Some(c.at.saturating_add(ms(WAIT)).saturating_add(ms(LIMIT))),
+        State::Running => Some(c.started_at.unwrap_or(c.at).saturating_add(ms(LIMIT))),
+        State::Done | State::GaveUp | State::Skipped => None,
+    }
+}
+
+/// 工作現在停著的這一次的那一列（`job show` 與網頁失敗卡都走這裡，「只印這次停下」只寫這一處）。
+/// 停在沒過或沒做完的（`Why::Failed`、`Why::Broken`）才讀；只差按〔合併〕（同網頁那顆〔合併〕的判法，
+/// 不等巡查標略過）、沒有那一列、略過的都回 `None`。`pr` 是 PR 的狀態。
+pub(super) fn at_stop(
+    conn: &Connection,
+    job: JobId,
+    status: &Status,
+    table: Option<&Table>,
+    pr: Option<&str>,
+) -> Result<Option<AtStop>, StoreError> {
+    let Status::WaitingYou {
+        run,
+        why: Why::Failed { .. } | Why::Broken { .. },
+        ..
+    } = status
+    else {
+        return Ok(None);
+    };
+    if needs_merge_press(status, table, pr) {
+        return Ok(None);
+    }
+    let Some(row) = one(conn, job, *run)? else {
+        return Ok(None);
+    };
+    let Some(shown) = shown(&row, running(conn)?) else {
+        return Ok(None);
+    };
+    let due = due_at(&row);
+    Ok(Some(AtStop { row, shown, due }))
 }

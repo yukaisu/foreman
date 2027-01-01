@@ -1299,6 +1299,69 @@ pub fn value(v: &Value) -> String {
     }
 }
 
+/// 另一個 AI 查到的判斷，白話（網頁那份在 `web/js/text.js` 的 `CHECKUP_VERDICT`，兩邊寫法可以不同）。
+pub fn verdict_text(v: crate::worker::checkup::Verdict) -> &'static str {
+    use crate::worker::checkup::Verdict;
+    match v {
+        Verdict::Again => "再跑一次多半會過",
+        Verdict::Fixable => "做事的 AI 改得了",
+        Verdict::You => "要你決定",
+    }
+}
+
+/// 另一個 AI 查這次停下的原因（`job show` 最後印）。還沒結果的寫還有多久（不寫幾點幾分，同 `later`）；
+/// 查的 AI 寫的字照換行分行、每行洗掉控制字元與改方向的字（`plain`），第二行起多縮兩格。
+pub fn checkup_lines(c: &crate::store::checkup::AtStop, now: Millis) -> Vec<String> {
+    use crate::store::checkup::{MOST, Shown};
+    let row = &c.row;
+    let wait = |what: String| {
+        let when = match c.due {
+            Some(due) if due > now => format!("最晚 {}有結果", later(now, due)),
+            _ => "已經過了預計時間，還沒有結果".to_string(),
+        };
+        vec![format!("另一個 AI：{what}，{when}")]
+    };
+    match c.shown {
+        Shown::Waiting => wait("等著查原因".to_string()),
+        Shown::Queued => wait(format!("排隊等著查原因（同時只查 {MOST} 件）")),
+        Shown::Checking => wait("正在查原因".to_string()),
+        Shown::Found => {
+            let verdict = row.verdict.map_or("（判斷讀不出來）", verdict_text);
+            let mut out = vec![
+                "另一個 AI 查到（這是它的看法，原本的原因照舊在上面）".to_string(),
+                format!("  判斷：{verdict}"),
+            ];
+            out.extend(said_lines("  查到：", row.found.as_deref()));
+            out.extend(said_lines("  建議：", row.advice.as_deref()));
+            out
+        }
+        Shown::NotFound => {
+            let why = row.why.as_deref().filter(|w| !plain(w).is_empty());
+            let mut out = said_lines("另一個 AI 沒查出來：", Some(why.unwrap_or("（沒寫原因）")));
+            out.extend(said_lines("  查到一半寫下的：", row.found.as_deref()));
+            out
+        }
+    }
+}
+
+/// 別人寫的一段字接在 `head` 後面：每行洗過，空行不印，第二行起比 `head` 多縮兩格；沒字回空的。
+fn said_lines(head: &str, text: Option<&str>) -> Vec<String> {
+    let lines: Vec<String> = (text.unwrap_or_default().lines())
+        .map(plain)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let indent = " ".repeat(head.len() - head.trim_start().len() + 2);
+    (lines.iter().enumerate())
+        .map(|(i, l)| {
+            if i == 0 {
+                format!("{head}{l}")
+            } else {
+                format!("{indent}{l}")
+            }
+        })
+        .collect()
+}
+
 /// 放棄後收尾那一行（`job show` 最後印，讀得出來與讀不出來的工作都印）；`skipped`（工作不再是放棄的）不印。
 /// 卡住時那句帶「要留」與自己刪的指令，換行後縮兩格。
 pub fn tidy_line(t: &crate::store::Tidy) -> Option<String> {
