@@ -143,7 +143,7 @@
 | `place_since` | 什麼時候換到這個去處 | 時間 | 否 | 會 | 有 |
 | `state` | 本週的哪一組，見下面「三個分類欄」；不在本週是 null | 代號 | 可 | 看原因，見「版本號」 | 一部分有，見對照表 |
 | `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | `kind`、`blocks_ai`、`other` 一部分有，見對照表；`since`、`unreadable` 的 `detail` 有；`asks` 與 `choose` 的選項有欄位可讀，AI 開始交時就出現 |
-| `waits_for` | 在等什麼：`{jobs: [{id, code, title}], until, leftovers}`，`jobs` 只列還要等的（做完、取消、程式合併了停在收尾的都不用等），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、沒有還沒到的排定時間、`leftovers` 也是 null，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消時這件不在「在等」組，會停下等你（`you.other` 是 `after_cancelled`，見對照表），這裡照樣只列還沒結束的。放著等日期、等別件的（`card.wait`）也填在這裡；等外部、等你通知的這裡是 null，字在 `card.wait`。`leftovers` 平常是 null；程式合併了、停在收尾時是剩下的事還有幾件沒處理（1 以上），沒有交過清單是 -1（這時 `jobs` 是空的、`until` 是 null） | 物件 | 可 | 會 | 有 |
+| `waits_for` | 在等什麼：`{jobs: [{id, code, title}], until, leftovers, settled}`，`jobs` 只列還要等的（做完、取消、程式合併了停在收尾的都不用等），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、沒有還沒到的排定時間、`leftovers` 與 `settled` 也是 null，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消時這件不在「在等」組，會停下等你（`you.other` 是 `after_cancelled`，見對照表），這裡照樣只列還沒結束的。放著等日期、等別件的（`card.wait`）也填在這裡；等外部、等你通知的這裡是 null，字在 `card.wait`。`leftovers` 平常是 null；程式合併了、停在收尾時是剩下的事還有幾件沒處理（1 以上），沒有交過清單是 -1（這時 `jobs` 是空的、`until` 是 null）。`settled` 平常是 null；停在收尾、剩下的事都處理完、談定的事還沒交代去處或還在談時是 `{left, talking, first}`：`left` 談定了還沒交代幾件、`talking` 還在談幾件（沒交過清單的不數，兩個至少一個是 1 以上），`first` 是第一條的白話（沒交代的排前面）；這時 `leftovers` 是 null、`jobs` 是空的、`until` 是 null，畫面歸「需要你處理」，寫差幾件、第一條、在編輯器貼「接手 <編號>」；只剩還在談的另寫你本人在終端機硬要結束的那行指令（`foreman job approve <編號> --seen <version>`） | 物件 | 可 | 會 | 有 |
 | `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry, step}`，`blocked` 是 `{why, until, raw}` 或 null，`retry` 是 `{action, after_you, attempt, since, next_at, give_up_at, raw}` 或 null，`step` 是 `{kind, action, since}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked`、`chat_mode`、`retry`、`step` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
@@ -199,7 +199,7 @@
 |---|---|---|
 | `not_started` | 還沒開始 | 這次進本週後還沒按過〔開始〕，或 `approved_waiting_start` 是 true（已核准、等你按〔開始寫程式〕） |
 | `working` | 在做 | AI 在做，或指揮線在等子工作 |
-| `waiting` | 在等 | 放著等（`card.wait` 有值，不管去處）、等別件做完、等排定的時間，或程式合併了、還有剩下的事沒處理，看 `waits_for`；`waits_for` 是 null 時是要等的都好了、還沒被推下一步，畫面寫「馬上接著走」，新面板停滿 10 分鐘改標「看不出在等什麼」；停在收尾、剩下的事都收了但還有話沒談定的也是 null，新面板照 `ai.step` 的 `wrap_up` 寫在等你談完（見「`ai`」的 `step`；等的那件被取消時，最晚下一輪巡查就停下等你，改看 `you`） |
+| `waiting` | 在等 | 放著等（`card.wait` 有值，不管去處）、等別件做完、等排定的時間，或程式合併了、還有剩下的事沒處理，看 `waits_for`；`waits_for` 是 null 時是要等的都好了、還沒被推下一步，畫面寫「馬上接著走」，新面板停滿 10 分鐘改標「看不出在等什麼」；停在收尾、剩下的事都收了但談定的事還沒交代或還在談的，`waits_for.settled` 有值，畫面歸「需要你處理」；新面板讀到 `settled` 是 null、`ai.step` 又是 `wrap_up` 時（照理不會），寫在等你談完（見「`ai`」的 `step`；等的那件被取消時，最晚下一輪巡查就停下等你，改看 `you`） |
 | `needs_you` | 等你 | 看 `you.kind` |
 | `snoozed` | 晚點提醒 | 原本在等你、使用者按了〔晚點提醒〕；`you` 照樣有值 |
 | `failed` | 等你組裡的失敗了、讀不出來 | 看 `you.kind` 是 `failed` 還是 `unreadable` |

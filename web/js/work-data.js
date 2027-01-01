@@ -96,7 +96,7 @@ function settle(job, { now, stalled }) {
 //   kind：need 需要你處理、run 執行中那區、wait 等待中、paused 暫停、done 已結束
 //   left 這件剩下的事裡要使用者決定的（leftOf 給的那一筆），算在這張卡上的件數也叫 left
 //   say 主要的字、val 接在後面的；todo 說明裡「你要做的」；spin 有沒有轉圈；icon 等待那種的圖示
-//   ask 需要你處理的是哪一種（you.kind，或 decide 要不要做、start 按開始、left 剩下的事）；moved、halt 見 pulse
+//   ask 需要你處理的是哪一種（you.kind，或 decide 要不要做、start 按開始、left 剩下的事、settled 談定的事還差交代或還在談）；moved、halt 見 pulse
 //   all 是整包的 last_seen_all_at、fresh 是詳細面板開著時照舊算新的那幾件：開好沒人動過的，看過就回等待中
 //   odd 是看不出在等什麼（settle），since 是它從什麼時候停住
 //   認得的等法列在前面；都對不上的走 settle，之後多一種等法沒在這裡補，10 分鐘後會被標成看不出在等什麼。
@@ -136,6 +136,12 @@ export function statusOf(job, { tz, stalled = false, left = null, now = null, al
     const jobs = objects(w?.jobs);
     if (jobs.length) return wait('link', '等另一件', jobs.length > 1 ? `${jobCode(jobs[0])} 等 ${jobs.length} 件` : jobCode(jobs[0]));
     if (Number.isFinite(w?.until)) return wait('cal', '等到某日', monthDay(w.until, tz));
+    // 停在收尾、剩事都處理完、談定的事還差交代或還在談：交代在編輯器裡補；只剩還在談的，你本人也能在終端機硬下核准（網頁沒有這顆鍵）。
+    if (w?.settled) {
+      const name = str(job.code) ?? job.id;
+      const hard = w.settled.left > 0 ? '' : `；硬要結束，在終端機下 foreman job approve ${name} --seen ${job.version}`;
+      return { kind: 'need', say: '需要你處理', val: waitsText(w, tz).replace(/。$/, ''), todo: `在編輯器貼「接手 ${name}」${hard}`, ask: 'settled' };
+    }
     if (w?.leftovers > 0 && left) {
       return { kind: 'need', say: '需要你處理', val: `剩 ${left.n} 件事要你決定`, todo: left.n === 1 ? `決定：${left.what}` : `決定剩下的 ${left.n} 件事`, left: left.n, ask: 'left' };
     }

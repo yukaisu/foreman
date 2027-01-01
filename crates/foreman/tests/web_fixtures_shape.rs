@@ -664,6 +664,8 @@ use T::{Any, AnyObj, Arr, Bool, Code, Int, Maybe, Num, Obj, Opt, Str, Time};
 const ID_TITLE: T = Obj(&[("id", Int), ("title", Str)]);
 /// 畫面會印編號的別件工作：多一欄 `code`（`C1004`），還沒編到是 null。
 const NAMED: T = Obj(&[("id", Int), ("code", Opt(&Str)), ("title", Str)]);
+/// 停在收尾、剩事都處理完、還差交代或還在談（`waits_for.settled`）。
+const SETTLED: T = Obj(&[("left", Int), ("talking", Int), ("first", Str)]);
 /// 「收尾」的一件剩下的事。
 const LEFTOVER: T = Obj(&[
     ("id", Int),
@@ -824,6 +826,7 @@ const NESTED: &[(&str, T)] = &[
             ("jobs", Arr(&NAMED)),
             ("until", Opt(&Time)),
             ("leftovers", Opt(&Int)),
+            ("settled", Opt(&SETTLED)),
         ]),
     ),
     (
@@ -2002,7 +2005,25 @@ impl Checker<'_> {
                     "剩下的事是 1 件以上，或 -1（沒有交過清單）",
                 );
             }
-            if no_jobs && until.is_none() && left.is_none() {
+            let settled = w.get("settled").filter(|v| v.is_object());
+            if let Some(st) = settled {
+                let n = |k: &str| st.get(k).and_then(Value::as_i64).unwrap_or(0);
+                let first = st.get("first").and_then(Value::as_str).unwrap_or("");
+                // 面板寫「需要你處理」、兩份副本也照 settled 算，有別的等法混在一起件數就對不上。
+                if (n("left") < 1 && n("talking") < 1)
+                    || first.trim().is_empty()
+                    || left.is_some()
+                    || !no_jobs
+                    || until.is_some()
+                {
+                    self.push(
+                        &format!("{at}.waits_for.settled"),
+                        ProblemKind::WaitsFor,
+                        "還差交代或還在談至少一件、第一條有字，而且沒有剩下的事、沒在等別件或日期",
+                    );
+                }
+            }
+            if no_jobs && until.is_none() && left.is_none() && settled.is_none() {
                 self.push(
                     &format!("{at}.waits_for"),
                     ProblemKind::WaitsFor,
@@ -2545,6 +2566,18 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             b("normal", Some(423), |j| j["waits_for"]["until"] = json!(1)),
             b("normal", Some(434), |j| {
                 j["waits_for"]["leftovers"] = json!(0)
+            }),
+            b("normal", Some(436), |j| {
+                j["waits_for"]["settled"]["left"] = json!(0)
+            }),
+            b("normal", Some(436), |j| {
+                j["waits_for"]["settled"]["first"] = json!(" ")
+            }),
+            b("normal", Some(437), |j| {
+                j["waits_for"]["leftovers"] = json!(2)
+            }),
+            b("normal", Some(437), |j| {
+                j["waits_for"]["until"] = json!(1_900_000_000_000_u64)
             }),
             b("act-replies", None, |f| {
                 let all = f["replies"].as_array_mut().unwrap();
