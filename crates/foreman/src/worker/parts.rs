@@ -15,7 +15,7 @@
 use super::gave::{DESKTOP, DESKTOP_MIN, PHONE};
 use super::message::{
     Answered, ChatLine, EditorTalk, Order, OrderBrief, OrderCard, OrderChanges, OrderGiven,
-    OrderLessons, OrderMockup, OrderRead, SortedItem, ToSort, TookOver,
+    OrderLessons, OrderMockup, OrderRead, Picked, SortedItem, ToSort, TookOver,
 };
 use super::outputs::MOCKUPS;
 use super::prevent;
@@ -39,6 +39,9 @@ pub const ASKING: &str = include_str!("../../../../tables/prompts/asking.md");
 
 /// 答案那段的標題。假 AI 看到它就不再問（`fake_ai.rs`）。
 pub const ANSWERS_TITLE: &str = "## 你問過的題，使用者的答案";
+
+/// 「AI 先替使用者選的」那段的標題。
+pub const PICKS_TITLE: &str = "## AI 先替使用者選的";
 
 /// 你說的話那段的標題。
 pub const CHAT_TITLE: &str = "## 使用者跟你說的話";
@@ -138,6 +141,7 @@ pub fn push(text: &mut String, order: &Order) {
     push_waiting(text, &order.waiting_words, changed);
     push_to_sort(text, &order.to_sort, changed);
     push_answers(text, &order.answers);
+    push_picks(text, &order.picks);
     push_reads(text, &order.reads);
     push_took_over(text, order.took_over);
     push_answered(text, order);
@@ -347,7 +351,7 @@ fn push_answers(text: &mut String, answers: &[Answered]) {
     ));
     for a in answers {
         let how = if a.how == "default" {
-            "使用者沒回，到期照預設"
+            "使用者沒回，先照你的建議做，之後可能改選"
         } else {
             "使用者選的"
         };
@@ -356,6 +360,28 @@ fn push_answers(text: &mut String, answers: &[Answered]) {
             text.push_str(&format!("  背景：{c}\n"));
         }
     }
+}
+
+/// 前面幾格 AI 問了、使用者沒回而照建議做的題，與使用者之後改選的。每個 AI 格子都印（含審的格子）：
+/// 不然審的 AI 會把改選的當成沒照計畫退回。改選的跟已經核准的完成條件衝突時，照現有的「做不到」退回寫計畫。
+fn push_picks(text: &mut String, picks: &[Picked]) {
+    if picks.is_empty() {
+        return;
+    }
+    text.push_str(&format!(
+        "\n\n{PICKS_TITLE}\n前面幾格問了使用者、他沒回，先照 AI 的建議做了；他之後可能改選。現在的答案：\n"
+    ));
+    for p in picks {
+        let how = match &p.was {
+            Some(was) => format!("使用者改選的，原本是「{was}」"),
+            None => "照建議，使用者還沒改".to_string(),
+        };
+        text.push_str(&format!("- {} → {}（{how}）\n", p.text, p.picked));
+    }
+    text.push_str(
+        "使用者改選過的照他選的做，不要再問同一題；跟已經核准的完成條件衝突、做不到時，結果交「不過」寫明哪裡衝突\
+         （實作那一步交「不過」會退回寫計畫）。\n",
+    );
 }
 
 /// 前一個審的 AI 一直不過、換這個接手。它最後列的問題在題目後面「上次被退回的原因」，這裡不再印一次。

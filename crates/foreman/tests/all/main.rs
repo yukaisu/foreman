@@ -318,6 +318,8 @@ mod pace_watch;
 mod panel_together;
 #[path = "../paused_work.rs"]
 mod paused_work;
+#[path = "../picks_flow.rs"]
+mod picks_flow;
 #[path = "../power_loss.rs"]
 mod power_loss;
 #[path = "../pr_issue.rs"]
@@ -484,6 +486,8 @@ mod store_read_each;
 mod store_rearrange;
 #[path = "../store_reopen.rs"]
 mod store_reopen;
+#[path = "../store_repick.rs"]
+mod store_repick;
 #[path = "../store_reserved.rs"]
 mod store_reserved;
 #[path = "../store_runs.rs"]

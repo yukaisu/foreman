@@ -880,9 +880,52 @@ fn answers_are_printed_with_who_picked_them() {
         &[
             "## 你問過的題，使用者的答案\n",
             "- 匯出格式 → CSV（使用者選的）\n  背景：你只說「表格檔」\n",
-            "- 已完成的要不要一起 → 一起匯出（使用者沒回，到期照預設）\n",
+            "- 已完成的要不要一起 → 一起匯出（使用者沒回，先照你的建議做，之後可能改選）\n",
         ],
     );
+}
+
+/// AI 先替使用者選的題印成一段，在這次問過的題那段後面：照建議的、改選過的（寫原本是什麼）各一行，最後一句叫它照改的做。
+/// 沒有就不印（舊派工單一字不差）。
+#[test]
+fn picks_are_printed_after_the_answers() {
+    use foreman::worker::message::{Answered, Picked};
+    let mut o = worker_common::order("照下面做。", Vec::new());
+    assert!(!prompt_text(&o).contains("AI 先替使用者選的"), "沒有不印");
+    o.answers = vec![Answered {
+        text: "匯出格式".to_string(),
+        context: None,
+        key: "csv".to_string(),
+        picked: "CSV".to_string(),
+        how: "chosen".to_string(),
+    }];
+    o.picks = vec![
+        Picked {
+            text: "「暢銷」照哪一個榜算？".to_string(),
+            picked: "全通路週榜".to_string(),
+            was: Some("這家門市近 30 天賣最多的".to_string()),
+        },
+        Picked {
+            text: "排序放第幾個".to_string(),
+            picked: "放第二個".to_string(),
+            was: None,
+        },
+    ];
+    let text = prompt_text(&o);
+    has(
+        &text,
+        &[
+            "## AI 先替使用者選的\n",
+            "- 「暢銷」照哪一個榜算？ → 全通路週榜（使用者改選的，原本是「這家門市近 30 天賣最多的」）\n",
+            "- 排序放第幾個 → 放第二個（照建議，使用者還沒改）\n",
+            "使用者改選過的照他選的做，不要再問同一題",
+        ],
+    );
+    let (answers, picks) = (
+        text.find("## 你問過的題").unwrap(),
+        text.find("## AI 先替使用者選的").unwrap(),
+    );
+    assert!(answers < picks, "{text}");
 }
 
 /// 還沒送到的你說的話印成一段、在答案那段前面；沒有就不印（舊派工單一字不差）。

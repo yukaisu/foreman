@@ -4,9 +4,11 @@
 //! - 到期、答題、畫面都不看這裡：它們看 `undoable` 那一欄，存 0 就自己換成「一直等你」。
 //! - 原因的字同時寫在 `migrations/075_question_held.sql` 的 CHECK，`tests/store_picks.rs` 逐個對回。
 
-use super::said::SaidQuestion;
+use super::StoreError;
+use super::said::{Picked, SaidQuestion};
 use foreman_core::said::HANDOFF;
 use foreman_core::table::{Body, MERGE, Step, Table};
+use rusqlite::Connection;
 
 /// 這題為什麼一直等你、不到期照預設答。判斷的先後見 `held_why`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,4 +207,39 @@ pub fn where_to(now: &Now, q_step: usize, q_run: u64) -> Can {
         return Can::Not(OTHER);
     }
     Can::Redo(q_step)
+}
+
+/// 這件 AI 先替使用者選的題（到期照建議答掉的、之後改選過的），照問的順序，給派工單「AI 先替使用者選的」那段。
+/// 第 `step` 格第 `entry` 次進格問的不列：那幾題在「你問過的題」那段（`Reader::answered_in`）。
+pub(super) fn for_order(
+    conn: &Connection,
+    job: super::JobId,
+    step: usize,
+    entry: u32,
+) -> Result<Vec<Picked>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT q.question, q.options, q.answer, q.was FROM questions q \
+         LEFT JOIN runs r ON r.job_id = q.job_id AND r.run = q.run \
+         WHERE q.job_id = ?1 AND q.answer IS NOT NULL AND (q.answered_as = 'default' OR q.was IS NOT NULL) \
+         AND NOT (coalesce(r.step, -1) = ?2 AND coalesce(r.entry, -1) = ?3) ORDER BY q.id",
+    )?;
+    let step = super::apply::sql_int(step)?;
+    let rows = stmt.query_map(rusqlite::params![job, step, entry], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (text, options, key, was) = row?;
+        out.push(Picked {
+            text,
+            picked: super::read::picked(options.as_deref(), &key),
+            was: was.map(|w| super::read::picked(options.as_deref(), &w)),
+        });
+    }
+    Ok(out)
 }

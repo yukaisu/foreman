@@ -69,6 +69,7 @@ fn an_order() -> Order {
         staging: None,
         quota_pause: false,
         answers: Vec::new(),
+        picks: Vec::new(),
         may_ask: false,
         asking: None,
         chat: Vec::new(),

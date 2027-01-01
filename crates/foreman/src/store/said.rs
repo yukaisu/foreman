@@ -289,6 +289,16 @@ pub struct Answered {
     pub how: String,
 }
 
+/// AI 先替使用者選的一題（到期照建議答掉的，或之後改選過的）：每個 AI 格子的派工單都帶（`worker/parts.rs` 的 `push_picks`）。
+/// `picked` 是現在那個答案的字；`was` 有值是使用者改選過，寫原本 AI 建議的那個字。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Picked {
+    pub text: String,
+    pub picked: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+}
+
 /// 一張示意圖：檔名（不帶資料夾）、內容的 SHA-256、長寬。資料檔 `mockups.images` 與工人的結果檔用同一個長相。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Image {
