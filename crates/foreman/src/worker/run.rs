@@ -1111,7 +1111,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
             _ if !problems.is_empty() => sort::gaps(&order, &form),
             _ => Vec::new(),
         };
-        // 談定的事交代得對不對（`settle.rs`）：只有說過的才查，分類有錯時它自己先不判。
+        // 談定的事交代得對不對（`settle.rs`）：只有說過的才查，分類有錯時它只先判不靠分類的。
         let unsettled = match outcome {
             Outcome::Passed { .. } => settle::gaps(&order, &form),
             _ => Vec::new(),

@@ -2025,12 +2025,10 @@ impl<V: Services> Watcher<V> {
             return Ok(None);
         }
         let later = |e: StoreError| NoOrder::Later(e.to_string());
-        let Some((mut settle, text)) = self.reader.settle_brief(job).map_err(later)? else {
+        let Some((mut settle, text)) = self.reader.settle_brief(job, sorting).map_err(later)?
+        else {
             return Ok(None);
         };
-        if settle.left.is_empty() && !sorting {
-            return Ok(None);
-        }
         if !text.is_empty() {
             match lessons::put_settled(work, &text) {
                 Ok(file) => settle.file = Some(file),

@@ -741,7 +741,8 @@ enum Next {
     /// 還沒走到收尾或統籌那格。
     Early,
     /// 還沒做完交剩下的事那一格（最後一格），那格的 AI 會自己交代（`settle_wait.rs`）；有看結論那一關的表還沒做，不算。
-    AtEnd,
+    /// `here` 是那格正在做（跑著或等你回答）；停在那格（`Halted`，補過還錯）不算，要人去交代，同 `worker/settle.rs` 的 `still_wrong`。
+    AtEnd { here: bool },
     /// 停在收尾、還有幾件剩下的事。
     Leftovers(i64),
     /// 停在收尾、交過清單、還有幾件還在談。
@@ -781,8 +782,10 @@ fn next(conn: &Connection, job: JobId) -> Result<Next, StoreError> {
         Status::WaitingYou {
             why: Why::WrapUp, ..
         } => {}
-        _ if last_ai_ahead(&table, &status) => return Ok(Next::AtEnd),
-        _ => return Ok(Next::Early),
+        _ => {
+            let at_end = last_ai_ahead(&table, &status).map(|here| Next::AtEnd { here });
+            return Ok(at_end.unwrap_or(Next::Early));
+        }
     }
     let open = super::leftovers::open_count(conn, job)?;
     if open > 0 {
@@ -805,17 +808,21 @@ fn next(conn: &Connection, job: JobId) -> Result<Next, StoreError> {
 }
 
 /// 現在這格（含）往後有交剩下的事那一格、而且沒有看結論那一關：那格的 AI 會交代（`worker/watch.rs` 的 `settle_for` 同一個條件）。
-fn last_ai_ahead(table: &Table, status: &Status) -> bool {
-    let from = match status {
-        Status::Pending => 0,
-        Status::Ready { step }
-        | Status::Running { step, .. }
-        | Status::WaitingYou { step, .. }
-        | Status::Halted { step } => *step,
-        _ => return false,
+/// 回 `Some(那格是不是正在做)`；沒有是 `None`。停下（`Halted`）的那格不算：補過還錯才停，要人去交代，
+/// 不能同時說「最後一格的 AI 會交代」（`worker/settle.rs` 的 `still_wrong` 叫人接手）。
+fn last_ai_ahead(table: &Table, status: &Status) -> Option<bool> {
+    let (from, now) = match status {
+        Status::Pending => (0, None),
+        Status::Ready { step } => (*step, None),
+        Status::Running { step, .. } | Status::WaitingYou { step, .. } => (*step, Some(*step)),
+        Status::Halted { step } => (*step + 1, None),
+        _ => return None,
     };
-    let ahead = (table.steps.iter().skip(from)).any(foreman_core::table::Step::gives_leftovers);
-    ahead && !super::conclusion::has_gate(table)
+    if super::conclusion::has_gate(table) {
+        return None;
+    }
+    let at = (table.steps.iter().enumerate().skip(from)).find(|(_, s)| s.gives_leftovers())?;
+    Some(now == Some(at.0))
 }
 
 /// 接在「補完之後」（`after` 為真）或單獨成句的那半句。`Ended`、`NoBlock`、`Early` 由 `then` 自己寫。
@@ -823,7 +830,7 @@ fn tail(next: &Next, name: &str, after: bool) -> String {
     match next {
         Next::Ended => "這件已經結束，補上的照樣記".to_string(),
         Next::NoBlock => "這種工作結束時不擋，補上的照樣記".to_string(),
-        Next::Early | Next::AtEnd => "走到最後才會結束".to_string(),
+        Next::Early | Next::AtEnd { .. } => "走到最後才會結束".to_string(),
         Next::Leftovers(n) if after => format!("剩下的 {n} 件事也處理完才會結束"),
         Next::Leftovers(n) => format!("剩下的 {n} 件事處理完才會結束"),
         Next::Talking(n) => format!("還有 {n} 件還在談，談定或說不要了才會結束"),
@@ -865,8 +872,11 @@ pub(in crate::store) fn then(conn: &Connection, job: JobId) -> Result<String, St
             (Next::Early, _) => {
                 format!("還有 {n} 件談定的事沒交代，走到最後之前要補完，不然結束不了")
             }
-            (Next::AtEnd, _) => format!(
+            (Next::AtEnd { here: false }, _) => format!(
                 "還有 {n} 件談定的事沒交代：還沒走到交剩下的事那格，最後一格的 AI 會交代，沒交代到的再補"
+            ),
+            (Next::AtEnd { here: true }, _) => format!(
+                "還有 {n} 件談定的事沒交代：交剩下的事那格正在做，那格的 AI 會交代，沒交代到的再補"
             ),
             _ => format!(
                 "還有 {n} 件談定的事沒交代，補完之後{}",
@@ -1095,8 +1105,13 @@ impl Reader {
     }
 
     /// 最後一格的 AI 要交代的（派工單的 `settle`），與主線現有主題的全文（放進 `定過的事.md`，沒有主題是空字串）。
-    /// 換到別件的回 `None`：交代過的都跟過去了。
-    pub fn settle_brief(&self, job: JobId) -> Result<Option<(OrderSettle, String)>, StoreError> {
+    /// 換到別件的回 `None`：交代過的都跟過去了。沒有還沒交代的、這一輪也不分類（`sorting` 為假）也回 `None`，
+    /// 先判這個再撈主線那幾份：大多數格子走到這裡就停。
+    pub fn settle_brief(
+        &self,
+        job: JobId,
+        sorting: bool,
+    ) -> Result<Option<(OrderSettle, String)>, StoreError> {
         let conn = self.conn();
         if sorted::moved_to(conn, job)?.is_some() {
             return Ok(None);
@@ -1110,6 +1125,9 @@ impl Reader {
                 quote: e.quote,
                 at: e.said_at,
             });
+        }
+        if left_now.is_empty() && !sorting {
+            return Ok(None);
         }
         let scope = scope_of(conn, job)?;
         let facts = facts_in(conn, &scope)?;

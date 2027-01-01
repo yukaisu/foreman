@@ -34,7 +34,8 @@ const NOT_SORTED: &str = "引到的分類沒有存成，這幾條照舊算還沒
 
 /// 把 AI 交的換成要存的一份、記一列；回記下的行與存不成的行。`sorted` 是這次分類、`kept` 是它每一筆存成 S 幾（`sorted::from_review`）。
 ///
-/// - 引的筆沒存成（隨口、被 `from_review` 略過），或引的 S 這次有一筆改它、那一筆沒存成：整行拿掉。
+/// - 引的筆沒存成（隨口、被 `from_review` 略過），或引到的 S（直接寫的、從筆換過來的都算）這次有一筆改它、
+///   那一筆沒存成：整行拿掉（`unsaved_targets`）。
 ///   那句沒變成「定了」，內容卻會掛在同一行其他條的名下。
 /// - 新分出來的、這次改過內容的 S，記的最後一列取剛寫的；其餘用派工單記的。
 pub(super) fn wait(
@@ -48,16 +49,15 @@ pub(super) fn wait(
     let mut lines = Vec::new();
     let mut seqs: BTreeMap<i64, i64> = BTreeMap::new();
     let mut lost = Vec::new();
+    let unsaved = unsaved_targets(sorted, kept);
     for (i, g) in gave.iter().enumerate() {
         let rows: Option<Vec<i64>> = g.rows.iter().map(|r| kept.get(r).copied()).collect();
-        let unsaved_change = |n: i64| {
-            (sorted.iter().enumerate()).any(|(j, r)| r.change == Some(n) && !kept.contains_key(&j))
-        };
         let mut said: Vec<i64> = g.said.iter().map(|(n, _)| *n).collect();
-        let ok = rows.as_ref().is_some() && !said.iter().any(|n| unsaved_change(*n));
+        let ok = rows.is_some();
         said.extend(rows.unwrap_or_default());
         said.sort_unstable();
         said.dedup();
+        let ok = ok && !said.iter().any(|n| unsaved.contains(n));
         let line = SettledLine {
             line: i + 1,
             said,
@@ -91,6 +91,23 @@ pub(super) fn wait(
         params![job, run, lines, seqs, now, since],
     )?;
     Ok(lost)
+}
+
+/// 這次有一筆要改它、那一筆卻沒存成的 S。改哪一條照 `from_review` 的算法追：寫了 `change` 用它，
+/// 寫了 `from` 就跟著指回去的那一筆（存成了用存成的號，沒存成再往回追）。
+/// 只看 `change` 的話，「第 0 筆新開成還在談、第 1 筆 `from: 0` 改成定了卻沒存成」那條會被當成已經定了，
+/// 寫進主線時 `settle_in` 整份不收；拿掉 `from` 這段 `tests/store_settled.rs` 會紅。
+fn unsaved_targets(sorted: &[Reviewed], kept: &BTreeMap<usize, i64>) -> BTreeSet<i64> {
+    let mut target: Vec<Option<i64>> = Vec::with_capacity(sorted.len());
+    for r in sorted {
+        let via = |f: usize| kept.get(&f).copied().or(target.get(f).copied().flatten());
+        let t = r.change.or(r.from.and_then(via));
+        target.push(t);
+    }
+    (target.iter().enumerate())
+        .filter(|(j, _)| !kept.contains_key(j))
+        .filter_map(|(_, t)| *t)
+        .collect()
 }
 
 fn last_seq(conn: &Connection, job: JobId, n: i64) -> Result<i64, StoreError> {

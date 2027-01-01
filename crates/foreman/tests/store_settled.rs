@@ -1741,3 +1741,121 @@ fn settle_at_end_a_disk_error_is_not_swallowed() {
     let wait = "SELECT count(*) FROM settled_wait WHERE job_id = ?1";
     assert_eq!(d.count_of(wait, job), 0);
 }
+
+impl Desk {
+    /// 他在〔對話〕說一句、AI 讀到了；回那一句（審查的 AI 分類時引的）。
+    fn heard(&self, job: JobId, text: &str) -> Sentence {
+        self.w.you_said(job, text);
+        self.w.all_heard(job);
+        let sql = "SELECT id, at FROM chat WHERE job_id = ?1 ORDER BY id DESC LIMIT 1";
+        let (id, at): (i64, i64) = self
+            .w
+            .sql
+            .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        Sentence {
+            src: format!("chat:{id}#0"),
+            at,
+            text: text.to_string(),
+        }
+    }
+}
+
+/// 分類的一筆。
+fn reviewed(
+    words: Vec<Sentence>,
+    kind: &str,
+    change: Option<i64>,
+    from: Option<usize>,
+) -> Reviewed {
+    Reviewed {
+        words,
+        kind: kind.to_string(),
+        gist: Some("這次分的".to_string()),
+        change,
+        from,
+    }
+}
+
+/// 第 0 筆新開一條還在談、第 1 筆 `from: 0` 把它改成定了卻沒存成：引第 0 筆的那行要拿掉（那條還在談），
+/// 其他行照寫；只看 `change` 的話會把那行當成已經定了，主線整份不收。
+#[test]
+fn settle_at_end_a_chained_unsaved_change_takes_only_its_line() {
+    let mut d = Desk::new("settle-end-chain");
+    let job = d.handing("chain");
+    let s2 = d.say(job, 2, SETTLED);
+    let said = d.heard(job, "沒貨的要不要排後面我再想想");
+    let never = Sentence {
+        src: "chat:99#0".to_string(),
+        at: 5,
+        text: "他沒說過這句".to_string(),
+    };
+    let sorted = vec![
+        reviewed(vec![said], TALKING, None, None),
+        reviewed(vec![never], SETTLED, None, Some(0)),
+    ];
+    let lines = vec![
+        GaveSettled {
+            rows: vec![0],
+            ..gave(&[], to_here())
+        },
+        gave(&[(2, s2)], to_main("Y", "AI 寫的 Y", false)),
+    ];
+    d.hand_in(job, lines, sorted).unwrap();
+    assert_eq!(d.w.reader.settle_refused(job).unwrap(), None);
+    assert_eq!(d.shown(LINE), map(&[("Y", "AI 寫的 Y")]));
+    let text = d.handoff(job);
+    assert!(
+        text.contains("第 1 行（S3）沒寫：引到的分類沒有存成，這幾條照舊算還沒交代"),
+        "{text}"
+    );
+}
+
+/// 這次改了既有一條的內容、同一份又交代它：當下算數，記的最後一列取剛寫的，不當成「他後來改了」跳過。
+#[test]
+fn settle_at_end_changing_a_line_and_telling_it_counts_now() {
+    let mut d = Desk::new("settle-end-changed");
+    let job = d.handing("changed");
+    let s2 = d.say(job, 2, SETTLED);
+    let said = d.heard(job, "字再大一點就好");
+    let sorted = vec![reviewed(vec![said], SETTLED, Some(2), None)];
+    let lines = vec![gave(&[(2, s2)], to_main("Y", "AI 寫的 Y", false))];
+    d.hand_in(job, lines, sorted).unwrap();
+    let sql = "SELECT max(seq) FROM said_sorted WHERE job_id = ?1 AND n = 2";
+    assert!(d.count_of(sql, job) > s2, "這次沒改到 S2，測不到");
+    assert_eq!(d.left(job), Vec::<i64>::new());
+    assert_eq!(d.shown(LINE), map(&[("Y", "AI 寫的 Y")]));
+}
+
+/// 交接那格正在做：說那格的 AI 會交代；停在那格（補過還錯）：要人去補，不說 AI 會交代（停下的原因叫人接手）。
+#[test]
+fn settle_at_end_then_at_the_handoff_step_itself() {
+    let mut d = Desk::new("settle-end-then");
+    let job = d.handing("then");
+    d.say(job, 1, SETTLED);
+    let then = |d: &Desk| d.w.reader.settled_then(job).unwrap();
+    // 停下、還沒開始跑的不能標按過開始（資料檔的規則），跑著的要。
+    let put = |d: &Desk, status: &str, started: bool| {
+        let sql = format!(
+            "UPDATE jobs SET started = ?2, state = json_set(state, '$.status', json('{status}')), \
+             version = version + 1 WHERE id = ?1"
+        );
+        d.w.exec(&sql, params![job, started]);
+    };
+    put(&d, r#"{"kind":"ready","step":0}"#, false);
+    assert!(
+        then(&d).contains("還沒走到交剩下的事那格，最後一格的 AI 會交代"),
+        "{}",
+        then(&d)
+    );
+    put(&d, r#"{"kind":"running","step":0,"run":9}"#, true);
+    assert_eq!(
+        then(&d),
+        "還有 1 件談定的事沒交代：交剩下的事那格正在做，那格的 AI 會交代，沒交代到的再補"
+    );
+    put(&d, r#"{"kind":"halted","step":0}"#, false);
+    assert_eq!(
+        then(&d),
+        "還有 1 件談定的事沒交代，走到最後之前要補完，不然結束不了"
+    );
+}

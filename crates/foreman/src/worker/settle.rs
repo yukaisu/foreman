@@ -4,7 +4,7 @@
 //! 查法照分類（`sort.rs`）：漏了、錯了由 `run.rs` 併進同一輪補正；補過還錯算沒做完、停在那一格，不算不過。
 //!
 //! 刻意這樣，改之前先讀：
-//! - 分類有錯時先不判：分類補好之前，不知道這次分成「定了」的是哪幾筆。
+//! - 分類有錯時只判不靠分類的（寫法、同主題兩行）：分類補好之前，不知道這次分成「定了」的是哪幾筆。
 //! - 要交代的＝還沒交代的每一條，扣掉這次改成不是「定了」的，加上這次分成「定了」的每一條（新開的、改既有一條的）；
 //!   用 `change_row` 串起來的幾筆存成同一條，算同一條。每條剛好交代一次：同一份引兩次 store 會整份不收。
 //! - 引到已經有去處、不在要交代那幾條裡的 S 不收：重寫已交代的是編輯器那條路的事（`job settled`）。
@@ -17,7 +17,7 @@ use super::sort;
 use crate::store::said::GaveSettled;
 use crate::store::{Cover, Millis, OrderSettle, SettledGo, SettledLine, judge_cover, topic_key};
 use foreman_core::said::{CASUAL, SETTLED, sort_name};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// 停下時最多列幾處。
 const SHOWN: usize = 3;
@@ -78,15 +78,17 @@ impl Sorted {
 }
 
 /// 交代得不對的每一處，寫給 AI 照著改；不用交代、都交代好了是空的。
+/// 分類有錯時只回不靠分類也查得出的那幾處（`shape`）：補正只有一輪，能先講的一起講。
 pub fn gaps(order: &Order, form: &FormSaid) -> Vec<String> {
     let Some(settle) = order.brief.as_ref().and_then(|b| b.settle.as_ref()) else {
         return Vec::new();
     };
-    if !sort::gaps(order, form).is_empty() {
-        return Vec::new();
-    }
     if let Some(why) = &form.settled_bad {
         return vec![why.clone()];
+    }
+    let (mut out, misshapen) = shape(form.settled.as_deref().unwrap_or_default());
+    if !sort::gaps(order, form).is_empty() {
+        return out;
     }
     let sorted = Sorted::of(order, form);
     let need = need(settle, &sorted);
@@ -97,11 +99,12 @@ pub fn gaps(order: &Order, form: &FormSaid) -> Vec<String> {
         let all: Vec<String> = need.keys().map(|k| k.name()).collect();
         return vec![format!("沒交 settled：{} 要交代", all.join("、"))];
     };
-    let mut out = Vec::new();
     let mut seen: BTreeMap<Key, usize> = BTreeMap::new();
-    let mut topics: BTreeMap<String, usize> = BTreeMap::new();
     for (k, l) in (1..).zip(lines) {
         let mut bad = |why: String| out.push(format!("settled 第 {k} 行{why}"));
+        if l.said.is_empty() && l.rows.is_empty() {
+            continue;
+        }
         let cited = match cited(l, &sorted, &need) {
             Ok(cited) => cited,
             Err(why) => {
@@ -110,33 +113,21 @@ pub fn gaps(order: &Order, form: &FormSaid) -> Vec<String> {
             }
         };
         for key in &cited {
-            if let Some(before) = seen.insert(*key, k) {
+            // 同一行重複引同一條不算：存的時候會去重（`store/settle_wait.rs` 的 `wait`），說「在第 1 行交代過了」指回自己看不懂。
+            if let Some(before) = seen.insert(*key, k).filter(|before| *before != k) {
                 bad(format!(
                     "：{} 在第 {before} 行交代過了，一條只交代一次",
                     key.name()
                 ));
             }
         }
-        let Ok(to) = l.to() else { continue };
-        // 先借一個編號問寫法：S 編號這時還沒全部換好，是不是空的上面已經查過。
-        if let Some(why) = (SettledLine {
-            line: k,
-            said: vec![0],
-            to: to.clone(),
-        })
-        .trouble()
-        {
-            bad(why);
+        if misshapen.contains(&k) {
             continue;
         }
-        let SettledGo::Main { topic, replace, .. } = &to else {
+        let Ok(SettledGo::Main { topic, replace, .. }) = l.to() else {
             continue;
         };
-        let key = topic_key(topic);
-        if let Some(other) = topics.insert(key.clone(), k) {
-            bad(format!("：跟第 {other} 行是同一個主題，寫成同一行"));
-            continue;
-        }
+        let key = topic_key(&topic);
         let said = cited
             .iter()
             .filter_map(|c| need.get(c))
@@ -144,7 +135,7 @@ pub fn gaps(order: &Order, form: &FormSaid) -> Vec<String> {
             .max()
             .unwrap_or_default();
         let now = settle.topics.iter().find(|t| t.key == key);
-        match judge_cover(*replace, said, now.map(|t| t.at), settle.had(&key)) {
+        match judge_cover(replace, said, now.map(|t| t.at), settle.had(&key)) {
             Some(Cover::NeedsReplace) => bad(format!(
                 "：主線已經有「{topic}」（{}）；要換掉就寫 replace: true，不是同一件事就換個主題",
                 now.map_or("", |t| t.shown.as_str())
@@ -170,6 +161,42 @@ pub fn gaps(order: &Order, form: &FormSaid) -> Vec<String> {
     out
 }
 
+/// 不靠分類查得出的錯：沒寫引哪幾條、去處的寫法（`SettledLine::trouble`）、兩行同一個主題。
+/// 回要講的每一處與寫法錯了的行號（從 1 算；那幾行不再比主線的主題）。
+fn shape(lines: &[SaidSettled]) -> (Vec<String>, BTreeSet<usize>) {
+    let mut out = Vec::new();
+    let mut misshapen = BTreeSet::new();
+    let mut topics: BTreeMap<String, usize> = BTreeMap::new();
+    for (k, l) in (1..).zip(lines) {
+        let mut bad = |why: String| {
+            out.push(format!("settled 第 {k} 行{why}"));
+            misshapen.insert(k);
+        };
+        if l.said.is_empty() && l.rows.is_empty() {
+            bad("：要寫交代的是哪幾條（said 寫 S 編號，這次新分的寫 rows）".to_string());
+        }
+        let Ok(to) = l.to() else { continue };
+        // 先借一個編號問寫法：S 編號這時還沒全部換好，是不是空的上面已經查過。
+        if let Some(why) = (SettledLine {
+            line: k,
+            said: vec![0],
+            to: to.clone(),
+        })
+        .trouble()
+        {
+            bad(why);
+            continue;
+        }
+        let SettledGo::Main { topic, .. } = &to else {
+            continue;
+        };
+        if let Some(other) = topics.insert(topic_key(topic), k) {
+            bad(format!("：跟第 {other} 行是同一個主題，寫成同一行"));
+        }
+    }
+    (out, misshapen)
+}
+
 /// 要交代的每一條與它最晚說的時間（檔頭）。
 fn need(settle: &OrderSettle, sorted: &Sorted) -> BTreeMap<Key, Millis> {
     let mut need = BTreeMap::new();
@@ -193,9 +220,6 @@ fn cited(
     sorted: &Sorted,
     need: &BTreeMap<Key, Millis>,
 ) -> Result<Vec<Key>, String> {
-    if l.said.is_empty() && l.rows.is_empty() {
-        return Err("：要寫交代的是哪幾條（said 寫 S 編號，這次新分的寫 rows）".to_string());
-    }
     let mut out = Vec::new();
     for &n in &l.said {
         let key = Key::Old(n);

@@ -489,6 +489,10 @@ fn settle_at_end_each_settled_one_is_told_exactly_once() {
         ),
         ["settled 第 2 行：S4 在第 1 行交代過了，一條只交代一次"]
     );
+    // 同一行重複引同一條（兩次 S4，或 S4 加改 S4 的那一筆）照收：存的時候會去重，指回同一行看不懂。
+    assert!(settle_says(&o, &new, json!([here(json!([4, 4]), json!([1]))])).is_empty());
+    let change = [json!({"words": [2], "kind": "settled", "change": 4, "gist": "字大一點"})];
+    assert!(settle_says(&o, &change, json!([here(json!([4]), json!([1]))])).is_empty());
     // 沒有還沒交代的、這次也沒分出定了的：不交不算漏。
     let mut none = asked();
     none.brief = serde_json::from_value(json!({"title": "t", "settle": {}})).unwrap();
@@ -540,6 +544,32 @@ fn settle_at_end_topics_are_judged_like_the_store() {
     assert_eq!(
         settle_says(&o, &new, twice),
         ["settled 第 2 行：跟第 1 行是同一個主題，寫成同一行"]
+    );
+}
+
+/// 分類有錯（漏分一句）時，不靠分類也查得出的錯先一起講：補正只有一輪，等分類補好再講就沒機會了。
+#[test]
+fn settle_at_end_shape_errors_come_with_a_sort_error() {
+    let o = settling();
+    let short = [json!({"words": [1, 2], "kind": "casual"})];
+    let all = json!({"said_sorted": short, "settled": [
+        {"said": [4], "topic": "甲", "body": "一"},
+        {"said": [9], "topic": "甲 ", "body": "二"},
+        {"only_here": "x"},
+    ]});
+    let (form, bad) = FormSaid::read(Some(&all));
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(
+        !foreman::worker::sort::gaps(&o, &form).is_empty(),
+        "分類沒錯，測不到"
+    );
+    assert_eq!(
+        foreman::worker::settle::gaps(&o, &form),
+        [
+            "settled 第 2 行：跟第 1 行是同一個主題，寫成同一行",
+            "settled 第 3 行：要寫交代的是哪幾條（said 寫 S 編號，這次新分的寫 rows）",
+        ],
+        "S9 不在要交代的那幾條裡要靠分類判，這時先不講"
     );
 }
 
