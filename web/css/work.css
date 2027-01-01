@@ -138,6 +138,9 @@ main{padding-bottom:calc(var(--footh) + 20px)}
 .c1{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
 :is(.card,.mini) .ttl{font-size:14px}
 .mini .id{color:#C0CBD5}
+/* 標了優先：編號改成白底黑字的小膠囊，跟灰色編號一眼分得開（格式說明 card 的 priority） */
+.id.urgent,.mini .id.urgent{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:6px;background:#F4F6F8;color:#0E141A;font-weight:700}
+.id.urgent .ic{width:11px;height:11px}
 .c2{display:flex;margin-top:3px;font-size:13px}
 .c3{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin-top:9px;padding-top:9px;border-top:1px solid rgba(190,210,230,.09)}
 .m2{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:2px}
@@ -267,6 +270,9 @@ body.dim [data-id]:not(.keep){opacity:.26}
 .ib.sp{margin-left:auto}
 .dh{display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding:18px 18px 13px}
 .dh h3{min-width:0;font-size:20px;font-weight:650;letter-spacing:.01em;overflow-wrap:anywhere}
+/* 編號旁的〔標優先〕／〔取消優先〕：標題吃掉剩下的寬，編號與按鈕靠右並排 */
+.dh:has(.prio) h3{flex:1}
+.dh .prio{flex:none;align-self:center}
 .brief{display:grid;gap:11px;padding:0 18px 18px}
 .brief p{margin-top:-6px;font-size:14px;color:var(--ink-3);overflow-wrap:anywhere}
 .brief .m{display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:13px;color:var(--ink-2)}

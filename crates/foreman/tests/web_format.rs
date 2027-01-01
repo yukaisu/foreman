@@ -472,6 +472,7 @@ fn version_section_and_replies_cover_everything() {
             "ai.running",
             "snooze",
             "seen_at",
+            "card.priority",
             "goal",
             "held",
             "lead_plan",
@@ -481,7 +482,7 @@ fn version_section_and_replies_cover_everything() {
         ],
         "「版本號」那節不讓它加一的那張表"
     );
-    for count in ["不讓它加一的十二個欄位", "前八樣", "最後四樣"] {
+    for count in ["不讓它加一的十三個欄位", "前九樣", "最後四樣"] {
         assert!(version.contains(count), "「版本號」那節要寫「{count}」");
     }
 
