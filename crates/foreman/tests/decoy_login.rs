@@ -226,6 +226,25 @@ fn a_key_like_variable_stops_the_launch() {
     assert!(!why.contains(&value), "原因寫出了值");
 }
 
+/// foreman 自己帶的模型對照（`MODEL_ENV`）不算金鑰：AI 照樣起得來、拿得到它；同時有別的 `ANTHROPIC_` 開頭的照樣停，
+/// 原因只列那一個。`ANTHROPIC_API_KEY` 起 AI 前就拿掉了，所以拿同樣開頭的 `ANTHROPIC_BASE_URL` 驗。
+#[test]
+fn our_model_variable_is_not_a_key() {
+    use foreman::worker::claude::MODEL_ENV;
+    let (name, _) = MODEL_ENV[0];
+    let s = Site::new("model");
+    let got = s.run(&[(name, "claude-opus-5-5")]);
+    assert!(matches!(got, Outcome::Passed { .. }), "{got:?}");
+    assert!(
+        s.work("names.txt").lines().any(|l| l == name),
+        "AI 沒拿到 {name}"
+    );
+    let s = Site::new("model-and-key");
+    let why = s.stopped(&[("ANTHROPIC_BASE_URL", "https://example.invalid")]);
+    assert!(why.contains("變數：ANTHROPIC_BASE_URL。"), "{why}");
+    assert!(!why.contains(name), "{why}");
+}
+
 #[test]
 fn a_linked_decoy_stops_the_launch() {
     for at in ["", "hosts.yml", "config.yml"] {

@@ -108,6 +108,14 @@ pub const HELPER_ENV: [(&str, &str); 4] = [
     ("CLAUDE_CODE_SUBAGENT_EFFORT", "high"),
 ];
 
+/// 步驟表的簡稱對到哪一版，每次起 AI 都放進環境（`cmd_run::claude_config`）。步驟表寫 `opus` 的格子、AI 再派的小幫手寫
+/// `opus` 的都照這裡跑；Claude Code 2.1.358 不設時 `opus` 對到 `claude-opus-5-6`（2027-01-02 帶 `--restricted --safe-mode` 實測）。
+/// `--restricted` 不讀使用者設定檔，使用者在自己設定裡改的對照吃不到，所以這裡自己帶。
+/// 只放 `ANTHROPIC_DEFAULT_<…>_MODEL` 這種指定模型的變數，金鑰不准進來：金鑰檢查（`claude_versions::looks_like_key`）
+/// 只對這裡的名字免掉「`ANTHROPIC_` 開頭」那一條，tests/claude_versions.rs 查名字長相。
+/// 換版改值；Claude Code 預設的 `opus` 就是要的那版時可以拿掉。也算進驗過紀錄的指紋（`cmd_claude_check::check_parts`）。
+pub const MODEL_ENV: [(&str, &str); 1] = [("ANTHROPIC_DEFAULT_OPUS_MODEL", "claude-opus-5-5")];
+
 /// 使用者環境裡會改掉上面那幾樣的設定，起 AI 前拿掉。
 pub const HELPER_ENV_OFF: [&str; 4] = [
     "CLAUDE_CODE_SUBAGENT_MODEL",

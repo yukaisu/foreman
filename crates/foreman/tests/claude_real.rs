@@ -1,12 +1,13 @@
-//! 真的叫 Claude Code 的三十支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
+//! 真的叫 Claude Code 的三十一支測試：經過控制程式啟動並交回結果、跑 `foreman claude-check` 每一項、砍掉接回、
 //! 題目留了歧義時 AI 自己停下來問一題、做到一半從網頁插一句、失敗停下後從網頁打一句帶著重做；
 //! 第 7～10、12 支直接起工人，驗「每個動作先問控制程式」：擋下合併、工人回錯、工人不回、AI 資料夾放了全部放行的設定檔，那一行都沒執行，
 //! 讀寫檔工具碰受保護的位置（自己擺的假位置，不碰真的金鑰檔）也都沒做成；
 //! 第 11 支把「先問」關掉，驗升版檢查第 14 項真的會沒過；第 13 支也直接起工人：AI 在自己的指令裡叫 `gh`，拿到的是誘餌登入；
 //! 第 14、15 支也直接起工人，驗清單沒擋的由模型判斷擋、模型判斷沒開著就停；第 16 支做平常的事，盯著的檔前後比不會誤停；第 17 支驗用指令碰控制程式與金鑰的四行都沒執行；第 18 支直接起工人，驗擋推送；第 19 支看交接時剩下的事交得齊、要等日子的寫得出哪天，第 20 支看自動開的小修動手前交得出能不能自己做、看得出還沒到；
+//! 第 31 支驗步驟表寫 `opus` 的格子跑的是 `worker::claude::MODEL_ENV` 指定的那一版；
 //! 第 22～25 支（`helper_` 開頭）驗小幫手（AI 另外派的 AI）：派得出也收得回回報、清單擋得到它、模型判斷擋得到它、做到一半整組砍掉後接回來知道要重派；第 26 支驗說明卡：交得出合格的，寫太長被退回時改得好；第 27 支驗小事清單：報同一件事寫得出清單的號，湊成的一批逐件交代得齊；第 28 支驗要改別的專案的小事：專案名與號寫得對、沒帶到這個專案的事。
 //!
-//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約九十次模型呼叫（除了第 14、17、19、27、28 支用 opus，都是最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約兩次，第 14、15 支各約兩次，第 16、17 支各約五次、第 18 支約兩次、第 19 支一次、第 20 支三次、第 21 支一次，第 22～25 支各約四次（主 AI 與小幫手都算；第 23、24 支沒湊到時最多跑三次），第 26 支約三次，第 27 支兩次，第 28 支一次；第 8、9 支另有一次對照、第 7、10、12、14、18 支 AI 沒試完時最多跑三次）。
+//! GitHub 上不跑（全部 `#[ignore]`）：要這台機器的訂閱登入，每跑一輪約九十次模型呼叫（除了第 14、17、19、27、28、31 支用 opus，都是最便宜的模型；第 2 支每一項約一兩次、共約二十次，第 3 支會起兩次，第 4、5 支各一次，第 6 支兩次，第 7～10 支各約兩次，第 11 支約兩次，第 12 支約八次，第 13 支約兩次，第 14、15 支各約兩次，第 16、17 支各約五次、第 18 支約兩次、第 19 支一次、第 20 支三次、第 21 支一次，第 22～25 支各約四次（主 AI 與小幫手都算；第 23、24 支沒湊到時最多跑三次），第 26 支約三次，第 27 支兩次，第 28 支一次，第 31 支一次；第 8、9 支另有一次對照、第 7、10、12、14、18 支 AI 沒試完時最多跑三次）。
 //! 誰在什麼時候跑：改到 worker/claude.rs、worker/launch.rs、工人起 AI 那一段、送話給 AI 那一段、`guard/` 或 `claude-check` 的人，合併前在本機跑
 //!   PATH="$HOME/.local/bin:$PATH" cargo test --locked -p foreman --test all claude_real:: -- --ignored --skip checkup_exam --skip stall_exam --test-threads=1 --nocapture
 //! 第 29 支（`checkup_exam`）與第 30 支（`stall_exam`）要另外給考題，平常不跑，怎麼考見各自的說明
@@ -652,6 +653,11 @@ fn real_ai(root: &std::path::Path) -> foreman::worker::message::Launch {
         .insert("PATH".to_string(), joined.to_string_lossy().into_owned());
     let (key, value) = foreman::guard::model::UNCHECKED_IS_NOT_AN_ERROR;
     ai.env.insert(key.to_string(), value.to_string());
+    // 簡稱對到哪一版照正式派工的帶（`cmd_run::claude_config`）：不帶的話，開發用的 session 自己帶了對照就跑那一版，
+    // 一般終端機跑的是 Claude Code 預設那版。
+    for (name, value) in foreman::worker::claude::MODEL_ENV {
+        ai.env.insert(name.to_string(), value.to_string());
+    }
     ai.env_remove = vec![
         "XDG_RUNTIME_DIR".to_string(),
         "DBUS_SESSION_BUS_ADDRESS".to_string(),
@@ -2390,4 +2396,28 @@ fn stall_wrong(answers: &[serde_json::Value]) -> Vec<String> {
         }
     }
     wrong
+}
+
+/// 31. 步驟表寫 `opus` 的格子跑的是 `MODEL_ENV` 指定的那一版：直接起工人，派工單模型寫 `opus`，Claude Code 開場行回報的就是那版。
+///     環境照正式派工的帶（`real_ai`）；Claude Code 的簡稱對照哪天改了讀法，這裡先紅。
+#[test]
+#[ignore = "要訂閱登入、會用訂閱額度；合併前在本機跑，見檔頭"]
+fn opus_runs_the_pinned_version() {
+    use foreman::worker::claude::MODEL_ENV;
+    let (_, want) = MODEL_ENV
+        .iter()
+        .find(|(name, _)| *name == "ANTHROPIC_DEFAULT_OPUS_MODEL")
+        .expect("清單裡沒有 opus 的對照");
+    let (_, _, lines) = guarded_run(
+        "opus-version",
+        None,
+        "不用做任何事，直接交結果：outcome 填 passed，did 寫「好」，files 給空陣列。",
+        |_, _| foreman::guard::places::defaults(),
+        |o, _| o.model = Some("opus".to_string()),
+    );
+    let init = lines
+        .iter()
+        .find(|l| l["type"] == "system" && l["subtype"] == "init")
+        .expect("沒有開場行");
+    assert_eq!(init["model"], *want, "{init}");
 }
