@@ -2890,7 +2890,7 @@ async function checkStall(browser, base, out) {
           if (!row.plain) say('那列不是一塊純文字');
         }
         if (await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) say('有橫向捲動');
-        await page.evaluate(() => [...document.querySelectorAll('#panel .pb .kv .k')].find((k) => k.textContent === '另一個 AI')?.scrollIntoView({ block: 'start' }));
+        await page.evaluate(() => [...document.querySelectorAll('#panel .pb .kv .k')].find((k) => k.textContent === '另一個 AI')?.scrollIntoView({ block: 'center' }));
         await snap(page, { path: join(out, `stall-${name}-${width}.png`) });
       }
       consoleErrors.push(...errs);
@@ -2903,6 +2903,29 @@ async function checkStall(browser, base, out) {
   else if (await page.evaluate(() => [...document.querySelectorAll('#panel .pb .kv .k')].some((k) => k.textContent === '另一個 AI'))) bad.push('看卡住：沒看過的 460 也畫了那列');
   consoleErrors.push(...errs);
   await page.close();
+  // 不在做的（422 在等）：面板資料就算帶了看卡住也不畫，只有正在做的才畫。
+  const waiting = await openPage(browser, 1280, `${base}?f=normal`);
+  let fed = false;
+  await waiting.page.route('**/api/panel?*', async (r) => {
+    const res = await refetch(r);
+    if (!res) return;
+    const json = await res.json();
+    const feed = (o) => {
+      if (!o || typeof o !== 'object') return;
+      if ('stall' in o && 'denied' in o) {
+        o.stall = { state: 'seen', ring: 'quiet', mark: 1, look: 'stuck', found: '塞進來的', advice: null, why: null, at: 2, ended_at: 3, due_at: null, looked: 1, capped: false };
+        fed = true;
+      }
+      Object.values(o).forEach(feed);
+    };
+    feed(json);
+    await r.fulfill({ response: res, json });
+  });
+  if (!(await waitReady(waiting.page)) || !(await openJob(waiting.page, 422))) bad.push('看卡住：422 的面板沒打開');
+  else if (!fed) bad.push('看卡住：422 的面板資料沒塞進看卡住（找不到 stall 欄）');
+  else if (await waiting.page.evaluate(() => [...document.querySelectorAll('#panel .pb .kv .k')].some((k) => k.textContent === '另一個 AI'))) bad.push('看卡住：不在做的 422 也畫了那列');
+  consoleErrors.push(...waiting.consoleErrors);
+  await waiting.page.close();
   return { bad, consoleErrors };
 }
 
