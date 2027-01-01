@@ -31,10 +31,10 @@ use crate::store::talks::TalkWrite;
 use crate::store::writer::{Handle, Writer, beside};
 use crate::store::{
     ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, BriefAct, By,
-    ChoreDrop, ChoreDropped, Dropped, EditAct, JobId, LookAct, MainlineDone, MoveAct, OutputsMoved,
-    PickAct, PreventAct, PreventDone, Published, RearrangeAct, SeenWrite, SettleAct, Settled,
-    SettledDone, SettledWrite, StoreError, SubprojectDone, SwitchAct, SwitchBack, TakeBackAct,
-    TookBack, UndoAct,
+    ChoreDrop, ChoreDropped, Dropped, DueAct, DueSet, EditAct, JobId, LookAct, MainlineDone,
+    MoveAct, OutputsMoved, PickAct, PreventAct, PreventDone, Published, RearrangeAct, SeenWrite,
+    SettleAct, Settled, SettledDone, SettledWrite, StoreError, SubprojectDone, SwitchAct,
+    SwitchBack, TakeBackAct, TookBack, UndoAct,
 };
 use crate::typed;
 use crate::web::pair::{PairCode, Pairing};
@@ -290,6 +290,10 @@ fn serve_one(
             format!("照做了（專案 {project} 的產出位置）"),
             wire::line(&Reply::Ok(was)),
         ),
+        Ok(Answer::Due(job, set)) => (
+            format!("照做了（工作 {job} 的截止日）"),
+            wire::line(&Reply::Ok(set)),
+        ),
         Ok(Answer::Moved(job, moved)) => (
             format!("照做了（工作 {job} 的產出資料夾：{moved:?}）"),
             wire::line(&Reply::Ok(moved)),
@@ -508,6 +512,8 @@ enum Answer {
     Outputs(String, Option<String>),
     /// 改產出資料夾的位置：哪件、改了沒。
     Moved(JobId, OutputsMoved),
+    /// 改截止日：哪件、原本是哪天與現在的版本號。
+    Due(JobId, DueSet),
     Code(PairCode),
     WebOff(usize),
     Settled(Box<Settled>),
@@ -593,6 +599,21 @@ fn to_store(
         Ask::ProjectOutputs { project, dir } => {
             let was = h.project_outputs(&project, dir.as_deref())?;
             return Ok(Answer::Outputs(project, was));
+        }
+        Ask::SetDue {
+            job,
+            due,
+            why,
+            seen,
+        } => {
+            let act = DueAct {
+                job,
+                due,
+                why,
+                seen,
+                editor,
+            };
+            return h.set_due(act).map(|set| Answer::Due(job, set));
         }
         Ask::OutputsMove(m) => {
             let job = m.job;

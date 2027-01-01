@@ -320,6 +320,8 @@ fn the_inbox_has_no_way_to_agree_ahead() {
             "hold_plan",
             // 換目標、說明：不碰任何一種同意，計畫、完成條件、停在哪都不動。
             "edit_brief",
+            // 改截止日：只記哪天要好，不碰任何一種同意，版本號、停在哪都不動。
+            "set_due",
             "pick_upgrade",
             "undo_upgrade",
             "set_criteria",

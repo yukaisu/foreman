@@ -11,7 +11,7 @@ mod store_common;
 mod web_store;
 
 use foreman::store::{AccountWrite, StopAccount, Usage};
-use foreman::store::{Actor, Edit, EditAct, JobId, Millis, Move, Words};
+use foreman::store::{Actor, DueAct, Edit, EditAct, JobId, Millis, Move, Words};
 use foreman::web::data::{self, mockup_dir};
 use foreman::web::source::{Ask, FileKind, Miss};
 use foreman::worker::gate::{Blocked, Gate, NO_AGE_GATE_HEALTH, Why};
@@ -1707,6 +1707,32 @@ fn others_say_if_reviewed() {
     );
 }
 
+/// 卡片的截止日與後面幾件：整包的 `card` 照資料檔給（`card_view.rs`），改了截止日整包跟著變，沒填、沒人等的是 null 與 0。
+/// 哪些等法算進「後面幾件」在 `store_due.rs`。
+#[test]
+fn the_card_carries_the_due_date_and_how_many_wait_behind() {
+    let mut w = World::empty("web-data-due");
+    let on = w.open_with("on", "被等的", FLOW, true, |j| {
+        j.brief.due = Some("2027-01-08".to_string());
+    });
+    let waiter = w.open_with("waiter", "等它的", FLOW, true, |j| j.after = vec![on]);
+    let card = |id| job(&home(&w), id)["card"].clone();
+    assert_eq!(card(on)["due"], json!("2027-01-08"));
+    assert_eq!(card(on)["behind"], json!(1));
+    assert_eq!(card(waiter)["due"], Value::Null);
+    assert_eq!(card(waiter)["behind"], json!(0));
+    let seen = readable(w.reader.job(on).unwrap().unwrap()).row.version;
+    w.h.set_due(DueAct {
+        job: on,
+        due: Some("2027-01-15".to_string()),
+        why: Words::new("晚一週").unwrap(),
+        seen,
+        editor: true,
+    })
+    .unwrap();
+    assert_eq!(card(on)["due"], json!("2027-01-15"));
+}
+
 /// 看板那張卡：舊表的欄是估的、字全空；步驟表有寫的照它放。AI 交了說明的，只有停在那一關時給「目前進度」那幾格，
 /// 按過就收回；讀不出來的工作整張是 null，存壞的那句空著並提醒。
 #[test]
@@ -1732,10 +1758,12 @@ fn the_board_card_follows_the_step_and_drops_old_words() {
             "note",
             "wait",
             "came_from",
+            "due",
         ] {
             want[k] = Value::Null;
         }
         want["priority"] = json!(false);
+        want["behind"] = json!(0);
         assert_eq!(card, want, "{key}");
     }
     assert_eq!(job(&h, w.ids["unreadable"])["card"], Value::Null);

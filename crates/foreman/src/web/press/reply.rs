@@ -85,7 +85,7 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::SaidRefused { .. }
         | StoreError::ChoreRefused { .. } // 小事清單只有指令拿得掉，不會遇到。
         | StoreError::LookRefused { .. } // 只有指令標的回這種。
-        | StoreError::BriefRefused { .. } | StoreError::MainlineRefused(_) | StoreError::SubprojectRefused(_) // 同上。
+        | StoreError::BriefRefused { .. } | StoreError::DueRefused { .. } | StoreError::MainlineRefused(_) | StoreError::SubprojectRefused(_) // 同上。
         // 網頁開工作有兩處：每日整理（專案固定「不分專案」）、〔拿回來〕另開的小修（開不成包成 `BadLeftover`），都不會遇到。
         | StoreError::ProjectNotReady { .. }
         // 網頁〔合併〕〔開始〕〔看過了，推上去〕〔收掉〕一定帶他看到的那一版，不會遇到。

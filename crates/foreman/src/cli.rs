@@ -25,7 +25,7 @@ pub const USAGE: &str = "用法：
                   [--purpose <目標>] [--about <說明>] [--risk-why <風險為什麼這樣標>]
                   [--know <none|some|full>] [--depth <skip|gist|edit|deep>]
                   [--type <feature|fix|topic|measure|document>]
-                  [--issue <GitHub 工作單的號碼或網址> | --no-issue]
+                  [--issue <GitHub 工作單的號碼或網址> | --no-issue] [--due <2027-01-08>]
                                       開一件工作；開出來停著，還沒決定哪週做；帶 --now 直接放本週並開始。
                                       給表名用登記的現行版，加 --trial 用試用版；表發布過之後，給檔案時內容要跟
                                       現行版或試用版一樣
@@ -87,6 +87,9 @@ pub const USAGE: &str = "用法：
                                       要用 --clash-file 附上哪裡對不上。計畫、完成條件不跟著動
   foreman job edit <編號> --stream <主線> [--why <原因> --seen <版本號>]
                                       改掛的主線，單獨下。不帶 --seen 只看改前改後；登記過主線之後只收登記過的名字
+  foreman job edit <編號> --due <2027-01-08 或 無> --why <原因> --seen <版本號>
+                                      改、拿掉（寫「無」）截止日，單獨下、一定要寫。已經過了的日期不收；
+                                      工作本身不算有動靜，版本號不變
   foreman job conclusion-seen <編號> --n <第幾版> --said <使用者的原話>
                                       給編輯器裡的 AI 用的：停在看結論時，記下第幾版結論給使用者看過、他說了什麼。
                                       這不算收掉，也不算核准；結論重寫就要再給他看一次、再記一次

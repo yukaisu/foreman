@@ -659,7 +659,7 @@ fn at_most_two_at_once() {
     assert_eq!(shown(&status), Some(Shown::Queued));
     assert!(
         r.checkup_part(j3)
-            .starts_with("另一個 AI：排隊等著查原因（同時只查 2 件），")
+            .starts_with("另一個 AI：排隊等著查原因（查的 AI 同時最多 2 支），")
     );
     assert_eq!(r.state(j3, r3), State::Todo);
     let (job, run) = three[0];

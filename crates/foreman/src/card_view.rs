@@ -47,6 +47,8 @@ pub fn of(
         "came_from": row.came_from.and_then(|id| named(id, heads)),
         // 做完、放棄的不畫優先：資料檔裡那列留著也不再排電腦。
         "priority": side.priority.is_some() && !finished,
+        "due": side.due,
+        "behind": side.behind,
     });
     for (key, text) in words.each() {
         out[key] = json!(text);

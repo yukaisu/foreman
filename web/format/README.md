@@ -146,7 +146,7 @@
 | `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`，`blocked` 是 `{why, until, raw}` 或 null，`retry` 是 `{action, after_you, attempt, since, next_at, give_up_at, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked`、`chat_mode`、`retry` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
-| `card` | 看板上那張卡：`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, priority}`，`wait` 是 `{kind, what, until, job, set_by, picked, since, met_at, held_by}`、`job` 與 `came_from` 是 `{id, code, title}`，見下面「`card`」；步驟表或狀態讀不回來的工作是 null | 物件 | 可 | 會（`priority` 例外，不讓它加一） | `type`、`column`、`guessed` 有；說明的字與 `incomplete` 有，AI 還沒交過的是 null 與 false；`wait`、`came_from` 有 |
+| `card` | 看板上那張卡：`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, priority, due, behind}`，`wait` 是 `{kind, what, until, job, set_by, picked, since, met_at, held_by}`、`job` 與 `came_from` 是 `{id, code, title}`，見下面「`card`」；步驟表或狀態讀不回來的工作是 null | 物件 | 可 | 會（`priority` 例外，不讓它加一） | `type`、`column`、`guessed` 有；說明的字與 `incomplete` 有，AI 還沒交過的是 null 與 false；`wait`、`came_from`、`due`、`behind` 有 |
 | `pr` | PR：`{number, state, url, others: [{sha, title, seen}], local_only}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`others` 是 PR 裡不是控制程式推的提交（舊的在前），沒有就空陣列；`title` 是外面來的文字，只能當純文字顯示；`seen` 是真代表已經收進來、另一個 AI 審過，其他一律當沒審過（資料檔裡沒記的，後端送假）；畫面在按得到〔合併〕或〔檢查過了就自己合〕的卡上分兩格：沒審過的寫「沒審過」（黃字，附按下去會怎樣），審過的寫「別人推的」（一般字），各數各的，`local_only` 是真代表 GitHub 上沒有這一版完整的檢查結果（沒開機器跑、或專案沒有自動檢查）、靠跑 foreman 那台電腦的結果判過，畫面在按得到〔合併〕的卡上寫明，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
 | `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值（沒勾過 `children_plan` 給 false），其他是 null；`merge` 勾的那一版已經不是 PR 現在那一版（AI 推了新的）時給 false | 物件 | 否 | 會 | 有（沒勾過的那格是 null） |
 | `through` | 〔做到好〕：開著是 `{at, stopped}`，`stopped` 是 `{why, raw}` 或 null，見下面「`through`」；沒開、工作結束了、PR 已經合掉是 null | 物件 | 可 | 會 | 有 |
@@ -327,7 +327,7 @@
 
 ### `card`
 
-`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, priority}`：
+`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, priority, due, behind}`：
 
 - `type` 是哪一種工作：`feature` 功能開發、`fix` 修正錯誤、`topic` 討論與選型、`measure` 量測與實驗、`document` 文件與視覺產出。以前開的工作、步驟表沒寫又沒給的是 null；以前開的換到寫了類型的新步驟表就有。
 - `column` 是看板哪一欄：`goal` 定目標、`answer` 找答案、`make` 做出來、`result` 看結果。做完、放棄的是 null。
@@ -342,6 +342,8 @@
   - 開工時就排了日期或等別件的，平常只寫在 `waits_for`；條件到了卻被擋著時這裡才有值，也按得到〔不再等待〕。
 - `came_from` 是從哪件開出來的 `{id, code, title}`，沒有是 null。
 - `priority` 是真代表你按過〔標優先〕（B97）：大家都在等電腦時它排在沒標的前面，畫面把編號改成白底黑字、前面加「優先」。做完、放棄的一律是 false。
+- `due` 是截止日，台北日期 `YYYY-MM-DD`（例 `"2027-01-08"`），沒填或拿掉了是 null。改截止日不加 `version`、不動 `changed_at`，畫面照整包重畫；剩幾天由畫面照台北今天算。已經結束的工作照樣給，畫面自己決定寫不寫。
+- `behind` 是有幾件工作在等這件做完（整數，沒有是 0）：開工時寫了要等它、還沒開始的，加上放著等另一件（`wait.kind` 是 `job`）等的是它、條件還沒到、還沒結束的；同一件兩種都設只算一次，還沒決定要不要做、以後再做的不算。只看等的那一方，不看這件本身結束了沒：這件做完了，開工時寫了要等它、還沒按開始的照樣算進來，已經結束的工作也可能不是 0，畫面自己決定寫不寫。
 
 ### 例子
 

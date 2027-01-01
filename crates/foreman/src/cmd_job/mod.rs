@@ -13,6 +13,7 @@ pub mod act;
 pub mod args;
 pub mod criteria;
 pub mod discuss;
+pub mod due;
 pub mod edit;
 pub mod leftover;
 pub mod list;
@@ -401,6 +402,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::RearrangeRefused { .. }
         | StoreError::LookRefused { .. }
         | StoreError::BriefRefused { .. }
+        | StoreError::DueRefused { .. }
         | StoreError::LaneRefused(_)
         | StoreError::WaitRefused { .. }
         | StoreError::Lent { .. }

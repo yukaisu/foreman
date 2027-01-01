@@ -66,6 +66,8 @@ pub(super) mod chores;
 pub(super) mod conclusion;
 #[path = "digest.rs"]
 pub(super) mod digest;
+#[path = "due.rs"]
+pub(super) mod due;
 #[path = "grant.rs"]
 pub(super) mod grant;
 #[path = "lane.rs"]

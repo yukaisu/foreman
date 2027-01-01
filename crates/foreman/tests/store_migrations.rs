@@ -31,9 +31,9 @@ use foreman::store::said::{CheckSaid, Gave, Image, Said, SaidOption, SaidQuestio
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, MarkAct, Move, NewChild,
-    NewJob, OpenChildren, Opened, Opening, OutputsMove, OutputsMoved, PaceWrite, PlacedFile,
-    ProcId, Publish, QuestionWrite, Shelf, StoreError, WaitOn, WaitWrite, Words,
+    Act, Actor, Answer, AnswerHow, By, DropTrial, DueAct, Ledger, LedgerAct, MarkAct, Move,
+    NewChild, NewJob, OpenChildren, Opened, Opening, OutputsMove, OutputsMoved, PaceWrite,
+    PlacedFile, ProcId, Publish, QuestionWrite, Shelf, StoreError, WaitOn, WaitWrite, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -327,8 +327,12 @@ const PINNED: &[(&str, &str)] = &[
         "470c8ea3356df30f348151186b0e05b7be5aa9cad8abed7b7738874cbd90c641",
     ),
     (
-        "071_prevent",
-        "51430342b7fbb2758ce4a44dd634b8b0574d30473fdab266280d9acd7f9c4173",
+        "071_dues",
+        "bd85f78512fe8e75c3bc1563e969c8de27dcdedd0c382c007aeec4f5ff53046e",
+    ),
+    (
+        "072_prevent",
+        "4ac7a3624faaeaebb3c04df3e2aca2ec7dee49da6b84340458c40701d3929ae7",
     ),
 ];
 
@@ -468,6 +472,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (69, BUILT_V18),
     (70, BUILT_V18),
     (71, BUILT_V18),
+    (72, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1783,6 +1788,23 @@ fn build_sample(db: &Path) -> String {
             h.stall(StallWrite::Queue {
                 key: again,
                 now: NOW,
+            })
+            .unwrap();
+        }
+        // 截止日（第 71 版起）：工作 1 填了又改，留兩列，最新那列算數。改截止日不加版本號，兩次比的是同一個。
+        let seen = readable(Reader::open(db).unwrap().job(1).unwrap().unwrap())
+            .row
+            .version;
+        for (due, why) in [
+            ("2027-01-08", "1/8 Mac 要到手"),
+            ("2027-01-15", "Mac 晚一週到"),
+        ] {
+            h.set_due(DueAct {
+                job: 1,
+                due: Some(due.to_string()),
+                why: Words::new(why).unwrap(),
+                seen,
+                editor: false,
             })
             .unwrap();
         }

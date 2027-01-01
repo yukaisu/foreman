@@ -2,7 +2,7 @@
 //! 派一個只准讀檔的 AI 去看（`checkup::order_with` 帶 `NOTE`），讀回「卡住了／沒卡住／看不出來」與查到的、建議
 //! （`checkup::answer_with` 帶 `Look::ALL`）。說明在 `stall.md`。
 //!
-//! 什麼時候響（`rings`）也在這裡；排進去在 `worker/watch/stall_round.rs`（派它、收答案之後也放那裡），考試在 `tests/claude_real.rs` 的 `stall_exam`。
+//! 什麼時候響（`rings`）也在這裡；排進去、派它、收答案在 `worker/watch/stall_round.rs`，考試在 `tests/claude_real.rs` 的 `stall_exam`。
 //!
 //! 規矩：
 //! - 整理 AI 格子那幾份、遮字、讀不到寫原因，跟查停下原因的那份（`checkup.rs`）共用，照它的規矩。
@@ -133,7 +133,7 @@ fn steps(text: &str, upto: Option<Millis>) -> String {
 pub const QUIET_MIN: i64 = 15;
 
 /// 同一次執行最多真的看完幾次，再響記 `capped`、不派（起不來、沒看成、不用看了都不算）。使用者 2026-12-31 定：
-/// 看了 3 次還在卡，該由人決定，不是再派一次。
+/// 看了 3 次還在卡，該由人決定，不是再派一次。什麼時候調：記 `capped` 的多、使用者看了覺得第 4 次還看得出新東西時。
 pub const LOOKS_MAX: usize = 3;
 
 /// 一支在跑、已經交給工人的 AI（判訊號用）。

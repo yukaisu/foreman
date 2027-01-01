@@ -68,7 +68,7 @@ mod stall_round;
 
 use checkup_round::Gathering;
 pub use checkup_round::{Checkups, Gather, check_dir};
-pub use stall_round::Stalls;
+pub use stall_round::{GatherLive, Stalls, stall_dir};
 
 use super::collect::base_dir;
 use super::editor::{self, Editor};
@@ -128,7 +128,7 @@ use crate::store::read::Reader;
 use crate::store::risk::{self, Origin};
 use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::snap::AccountRow;
-use crate::store::stall::Ring;
+use crate::store::stall::{Key as StallKey, Ring};
 use crate::store::writer::Handle;
 use crate::store::{
     AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, LoanEnd, Millis, OrderSettle,
@@ -349,8 +349,8 @@ pub struct Config {
     /// 出錯停下時派查原因的 AI（`checkup_round.rs`）。`Config::new` 給空的（假 AI 與只用假系統的舊測試不派）；
     /// `foreman run --ai claude` 開（`cmd_run::watcher`）。
     pub checkups: Option<Checkups>,
-    /// AI 還在跑、但看起來卡住時排一列「看有沒有卡住」（`stall_round.rs`）。`Config::new` 給空的（舊測試把時間往後跳也不多排）；
-    /// 這一版只排、不派，所以正式的控制程式也還沒開，派與收接上時一起開。
+    /// AI 還在跑、但看起來卡住時派另一個 AI 去看（`stall_round.rs`）。`Config::new` 給空的（舊測試把時間往後跳也不多起工人）；
+    /// `foreman run --ai claude` 開（`cmd_run::watcher`）。
     pub stalls: Option<Stalls>,
     /// Claude Code 的登記資料夾（`editor.rs`）：有值時起 AI 前先查「你在編輯器開著要接回的那段對話沒」。
     /// `Config::new` 給空的（假 AI 不登記、測試不讀這台機器真的登記）；Claude Code 模式由 `cmd_run::claude_config` 給。
@@ -551,7 +551,7 @@ pub struct Report {
     pub expired: Vec<Mark>,
     /// 這一輪判工人不見了的執行（不在系統名單上、也沒交結果；認出不是當初那一支的也算）。
     pub gone: Vec<Mark>,
-    /// 這一輪查停下原因、看有沒有卡住走到最後的，一件一句（`checkup_round.rs` 的 `check_end`；看有沒有卡住目前只有排進去時就滿 3 次那種，`stall_round.rs` 的 `queue_stall`）。
+    /// 這一輪查停下原因、看有沒有卡住走到最後的，一件一句（`checkup_round.rs` 的 `check_end`、`stall_round.rs` 的 `stall_note`）。
     pub checked: Vec<String>,
 }
 
@@ -673,6 +673,18 @@ pub struct Watcher<V: Services> {
     /// 每次在跑的執行已經排過哪幾列「看有沒有卡住」（訊號, 第幾回）：同一段安靜每秒都會再響，排過的不再送寫入。
     /// 第一次碰到某次執行時從資料檔讀回來填；執行結束就丟。只有巡查這條執行緒讀寫。
     rung: BTreeMap<(JobId, u64), BTreeSet<(Ring, Millis)>>,
+    /// 正在整理紀錄或整理好、還沒派的「看有沒有卡住」（`stall_round.rs`），同 `gathering`：只有巡查這條執行緒讀寫，不加鎖；
+    /// 重開時是空的，還沒派的照從頭整理。
+    stall_gathering: BTreeMap<StallKey, Gathering>,
+}
+
+/// 起工人的是哪一種（`start_unit`）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Who {
+    /// 這件工作的工人：AI 與背景程式格子、放棄後的收尾、出錯停下後查原因的 AI（那時工作已經停了）。
+    Job,
+    /// 看 AI 有沒有卡住的 AI（`stall_round.rs`）：跟做事的 AI 同時在，不算那件工作的工人。
+    Beside,
 }
 
 /// 起的時候回錯的單位，問得到的名單上一直沒有它、累計滿這麼久之前，同一件工作不起別的名字。
@@ -862,6 +874,7 @@ impl<V: Services> Watcher<V> {
             gathering: BTreeMap::new(),
             back_at: 0,
             rung: BTreeMap::new(),
+            stall_gathering: BTreeMap::new(),
         })
     }
 
@@ -981,7 +994,7 @@ impl<V: Services> Watcher<V> {
             entry,
             now,
         };
-        let started = self.start_unit(now, job, &mine, |me| {
+        let started = self.start_unit(now, (job, Who::Job), &mine, |me| {
             me.prepare_ai(now, &readable, ticket, &seen, &mine)
         });
         match started {
@@ -1003,8 +1016,14 @@ impl<V: Services> Watcher<V> {
         }
     }
 
-    /// 起一個工人（AI 工人、背景程式格子、放棄後的收尾）的唯一一處。不變量：同一件工作同時最多一個工人——
+    /// 起一個工人（AI 工人、背景程式格子、放棄後的收尾、兩種查的 AI）的唯一一處。
+    /// `Job`：同一件工作同時最多一個工人——
     /// 這件工作還有別的單位活著（`job_prefix` 開頭、不是 `unit` 本身）就回 `Busy`，不叫 `prepare`。
+    /// 兩種查的 AI 合起來的空位不在這裡判：它們整理紀錄前就判（`lookers_full`），記在看是在起工人那一刻，
+    /// 同一輪後面那支數得到前面那支，這裡再判一次永遠輪不到。
+    /// `Beside` 跟做事的 AI 同時在，不算那件工作的工人：不看 `job_prefix`、不讀也不寫 `unsure`。
+    /// 寫了會擋住做事那支下一次起（tests/stall_flow.rs 守）；清掉的話，做事那支「上次起的時候回錯」的紀錄會被抹掉，
+    /// 同一件可能同時起兩支（兩者同時成立演不出來，沒有測試守，見 tests/stall_flow.rs 檔頭）。
     /// 檢查一定在 `prepare` 之前：AI 那支的準備會搬資料夾，舊工人活著時不能做。拿掉這個檢查 tests/watch_tick.rs 第 2、6 列
     /// 與 tests/worker_kill.rs 劇本一會紅。`prepare` 回要起的指令，或不起的原因（`NotYet`、`Stopped`）。
     /// 起不來時資料檔什麼都沒記，tick 不會把它當成不見了。同名的已經在也算起了。
@@ -1014,7 +1033,7 @@ impl<V: Services> Watcher<V> {
     fn start_unit(
         &mut self,
         now: Millis,
-        job: JobId,
+        (job, who): (JobId, Who),
         unit: &str,
         prepare: impl FnOnce(&mut Self) -> Result<WorkerCommand, UnitStart>,
     ) -> UnitStart {
@@ -1022,19 +1041,22 @@ impl<V: Services> Watcher<V> {
         let Some(all) = self.alive_now(now) else {
             return UnitStart::NotYet;
         };
-        let alive: Vec<String> = all
-            .iter()
-            .filter(|u| u.starts_with(&prefix) && *u != unit)
-            .cloned()
-            .collect();
-        if !alive.is_empty() {
-            return UnitStart::Busy(alive);
-        }
-        // 累計滿 `UNSURE_FOR` 的在 `alive_now` 就放開了。拿掉這段 tests/watch_tick.rs 第 81～83、89 列會紅。
-        if let Some(u) = self.unsure.get(&job)
-            && u.unit != unit
-        {
-            return UnitStart::NotYet;
+        let of_job = who == Who::Job;
+        if of_job {
+            let alive: Vec<String> = all
+                .iter()
+                .filter(|u| u.starts_with(&prefix) && *u != unit)
+                .cloned()
+                .collect();
+            if !alive.is_empty() {
+                return UnitStart::Busy(alive);
+            }
+            // 累計滿 `UNSURE_FOR` 的在 `alive_now` 就放開了。拿掉這段 tests/watch_tick.rs 第 81～83、89 列會紅。
+            if let Some(u) = self.unsure.get(&job)
+                && u.unit != unit
+            {
+                return UnitStart::NotYet;
+            }
         }
         let cmd = match prepare(self) {
             Ok(cmd) => cmd,
@@ -1044,20 +1066,29 @@ impl<V: Services> Watcher<V> {
             Ok(Started::Started) => self.current.started += 1,
             Ok(Started::AlreadyThere) => {}
             Err(e) => {
-                let unit = unit.to_string();
-                self.unsure.insert(
-                    job,
-                    Unsure {
-                        unit,
-                        gone_for: 0,
-                        listed_at: None,
-                    },
-                );
-                self.error(format!("工作 {job} 這一步還沒開始做，下一輪再試：{e}"));
+                if of_job {
+                    let unit = unit.to_string();
+                    self.unsure.insert(
+                        job,
+                        Unsure {
+                            unit,
+                            gone_for: 0,
+                            listed_at: None,
+                        },
+                    );
+                }
+                let next = if of_job {
+                    "這一步還沒開始做，下一輪再試"
+                } else {
+                    "看有沒有卡住的工人起不來，這一列不看了"
+                };
+                self.error(format!("工作 {job} {next}：{e}"));
                 return UnitStart::Unclear;
             }
         }
-        self.unsure.remove(&job);
+        if of_job {
+            self.unsure.remove(&job);
+        }
         // 自己起的加進這一輪的名單：同一輪再交到同一件工作（換了執行編號）時看得到它，不會起第二個。
         if let Some((_, Ok(set))) = &mut self.alive_now {
             set.insert(unit.to_string());
@@ -3259,34 +3290,22 @@ impl<V: Services> Watcher<V> {
             self.recheck = std::mem::take(&mut self.recheck_again);
         }
         let open: BTreeSet<(JobId, u64)> = runs.iter().map(|r| (r.job, r.run)).collect();
-        // 第 3.5 步：放棄的工作的收尾（`tidy_round`）。回這一輪之後還在收的那幾件的收尾工人，第 4 步不收它們。
-        // 列不出要收尾的（讀資料檔出錯）：分不出哪個收尾工人還在收，這一輪第 4 步整個跳過，下一輪再收沒人管的。
-        let tidying = match &alive {
-            Some(alive) => match self.tidy_round(now, alive) {
-                Ok(t) => Some(t),
-                Err(Flow::Closed) => return,
-                Err(_) => None,
+        // 第 3.5～3.7 步（`beside_rounds`）：回這一輪之後還在做的收尾工人與兩種查的 AI，第 4 步不收它們。
+        let keep = match &alive {
+            Some(alive) => match self.beside_rounds(now, alive, &runs) {
+                Ok(k) => k,
+                Err(_) => return,
             },
             None => None,
         };
-        // 第 3.6 步：出錯停下的查原因（`checkup_round.rs`）。回還在查的工人，第 4 步同樣不收；列不出時同上整個跳過。
-        let checking = match &alive {
-            Some(alive) => match self.checkup_round(now, alive) {
-                Ok(c) => Some(c),
-                Err(Flow::Closed) => return,
-                Err(_) => None,
-            },
-            None => None,
-        };
-        if let (Some(alive), Some(tidying), Some(checking)) = (&alive, tidying, checking) {
+        if let (Some(alive), Some(keep)) = (&alive, keep) {
             // 第 4 步：沒人管的單位。比法是把每一筆還沒結束的執行組成單位名再比，不拆字串。
             // 剛起、還沒記借出的單位不會被誤收：它的執行在它起之前就已經開了那一列。拿掉這段第 20 列會紅。
             // 收尾工人不是任何一次執行：還在收（`running`）的那幾件另外加進來，不然剛起就被收掉（drop_tidy_flow 守）。
             let units: BTreeSet<String> = runs
                 .iter()
                 .map(|r| self.names.unit(r.job, r.run))
-                .chain(tidying)
-                .chain(checking)
+                .chain(keep)
                 .collect();
             for unit in alive {
                 if !units.contains(unit) {
@@ -3312,6 +3331,36 @@ impl<V: Services> Watcher<V> {
         self.queue
             .keep(|run| open.contains(run), |job| waiting.contains(job));
         self.config.gate.publish(self.blocked.clone());
+    }
+
+    /// 第 3.5～3.7 步：放棄的工作的收尾（`tidy_round`）、出錯停下的查原因（`checkup_round.rs`）、
+    /// 看有沒有卡住的派與收（`stall_round.rs`）。回這一輪之後還在做的那幾個工人，第 4 步不收它們（不然剛起就被收掉，
+    /// drop_tidy_flow、checkup_flow、stall_flow 守）。任一步列不出要做的（讀資料檔出錯）：分不出哪個工人還在做，
+    /// 回 `None`，這一輪第 4 步整個跳過，下一輪再收沒人管的。寫入那支停了回 `Err`（這一輪停）。
+    fn beside_rounds(
+        &mut self,
+        now: Millis,
+        alive: &BTreeSet<String>,
+        runs: &[RunRow],
+    ) -> Result<Option<BTreeSet<String>>, Flow> {
+        let mut keep = Some(BTreeSet::new());
+        let mut add = |got: Result<BTreeSet<String>, Flow>| match got {
+            Ok(units) => {
+                if let Some(k) = &mut keep {
+                    k.extend(units);
+                }
+                Ok(())
+            }
+            Err(Flow::Closed) => Err(Flow::Closed),
+            Err(_) => {
+                keep = None;
+                Ok(())
+            }
+        };
+        add(self.tidy_round(now, alive))?;
+        add(self.checkup_round(now, alive))?;
+        add(self.stall_round(now, alive, runs))?;
+        Ok(keep)
     }
 
     /// 放棄的工作的收尾（`tidy.rs` 檔頭；排進收尾在 `store/apply.rs` 的 `write`）。每筆還沒收完的照順序看：
@@ -3470,7 +3519,9 @@ impl<V: Services> Watcher<V> {
                 continue;
             }
             // 這件的 AI 工人還沒停完（`Busy`）：只等，不請它收（巡查叫停那條路會收）；檢查在準備之前，等的時候不會每輪重寫。
-            match self.start_unit(now, t.job, &unit, |me| me.prepare_tidy(now, &t, &dir)) {
+            match self.start_unit(now, (t.job, Who::Job), &unit, |me| {
+                me.prepare_tidy(now, &t, &dir)
+            }) {
                 UnitStart::Started => {
                     running.insert(unit);
                 }
