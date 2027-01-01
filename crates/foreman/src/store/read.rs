@@ -1162,6 +1162,11 @@ impl Reader {
         stall::of_run(&self.conn, job, run)
     }
 
+    /// 還沒看完的「看有沒有卡住」那幾列（`todo`、`running`），照響的先後（巡查每輪走一次）。
+    pub fn open_stall_checks(&self) -> Result<Vec<stall::StallCheck>, StoreError> {
+        stall::open(&self.conn)
+    }
+
     /// 兩種查的 AI（查停下原因、看有沒有卡住）現在記著在看的合計幾支（起查的工人前判空位）。
     pub fn running_lookers(&self) -> Result<usize, StoreError> {
         stall::running_lookers(&self.conn)
@@ -2524,6 +2529,12 @@ impl Reader {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 這件工作標了優先沒（巡查排等電腦的隊伍時問，`worker/queue.rs`）。
+    pub fn prioritized(&self, job: JobId) -> Result<bool, StoreError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM priority WHERE job_id = ?1)";
+        Ok(self.conn.query_row(sql, [job], |r| r.get(0))?)
     }
 
     /// 這件工作你說過、還沒送到 AI 的話，舊的在前（巡查寫 `say/` 檔、組派工單時帶）。

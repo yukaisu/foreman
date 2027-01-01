@@ -2012,6 +2012,9 @@ pub enum MarkAct {
     },
     /// 拿回來：刪掉這件的晚點提醒；沒有的回做不了。
     Unsnooze { job: JobId },
+    /// 標優先（`on` 真）或取消：等電腦時排在沒標的前面（`worker/queue.rs`）。做完、取消、放棄的不收；
+    /// 已經標了再標不動，沒標去取消回做不了。
+    Priority { job: JobId, on: bool, now: Millis },
     /// 看過這件（覆蓋）。
     Seen { job: JobId, now: Millis },
     /// 全部看過。

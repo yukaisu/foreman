@@ -1828,7 +1828,7 @@ fn every_checkup_state_reads_as_its_lines() {
     assert_eq!(
         lines(row(State::Todo), MOST, now),
         one(&format!(
-            "另一個 AI：排隊等著查原因（同時只查 {MOST} 件），最晚 49 分後有結果"
+            "另一個 AI：排隊等著查原因（查的 AI 同時最多 {MOST} 支），最晚 49 分後有結果"
         ))
     );
     assert_eq!(

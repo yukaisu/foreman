@@ -1336,7 +1336,7 @@ pub fn checkup_lines(c: &crate::store::checkup::AtStop, now: Millis) -> Vec<Stri
     };
     match c.shown {
         Shown::Waiting => wait("等著查原因".to_string()),
-        Shown::Queued => wait(format!("排隊等著查原因（同時只查 {MOST} 件）")),
+        Shown::Queued => wait(format!("排隊等著查原因（查的 AI 同時最多 {MOST} 支）")),
         Shown::Checking => wait("正在查原因".to_string()),
         Shown::Found => {
             let verdict = row.verdict.map_or("（判斷讀不出來）", verdict_text);

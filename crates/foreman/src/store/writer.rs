@@ -1693,6 +1693,7 @@ impl Request {
                 MarkAct::Seen { .. } | MarkAct::CountPress { .. } => By::Program,
                 MarkAct::Snooze { .. }
                 | MarkAct::Unsnooze { .. }
+                | MarkAct::Priority { .. }
                 | MarkAct::SeenAll { .. }
                 | MarkAct::Say { .. } => By::Web,
             },
@@ -2063,6 +2064,18 @@ fn mark(conn: &mut Connection, act: &MarkAct) -> Result<Marked, StoreError> {
             }
             version(*job)?
         }
+        MarkAct::Priority { job, on, now } => {
+            apply::may_prioritize(&tx, *job)?;
+            if *on {
+                tx.execute(
+                    "INSERT INTO priority (job_id, at) VALUES (?1, ?2) ON CONFLICT (job_id) DO NOTHING",
+                    params![job, now],
+                )?;
+            } else if tx.execute("DELETE FROM priority WHERE job_id = ?1", [job])? != 1 {
+                return Err(StoreError::Refused(Refusal::NotNow));
+            }
+            version(*job)?
+        }
         MarkAct::Seen { job, now } => {
             let v = version(*job)?;
             tx.execute(
@@ -2103,12 +2116,15 @@ fn mark(conn: &mut Connection, act: &MarkAct) -> Result<Marked, StoreError> {
     Ok(out)
 }
 
-/// 記帳寫完要通知什麼：晚點提醒變了發那件（別的分頁重抓、收起或拿回來）；全部看過發整頁；
+/// 記帳寫完要通知什麼：晚點提醒、優先變了發那件（別的分頁重抓、收起或拿回來）；全部看過發整頁；
 /// 看過一件、計數不發（只影響「新的」亮底，別的分頁下次重抓就對，免得每打開一次面板所有分頁都重抓）。
 fn marked(act: &MarkAct, version: Marked) -> Vec<Changed> {
     match (act, version) {
         (
-            MarkAct::Snooze { job, .. } | MarkAct::Unsnooze { job } | MarkAct::Say { job, .. },
+            MarkAct::Snooze { job, .. }
+            | MarkAct::Unsnooze { job }
+            | MarkAct::Priority { job, .. }
+            | MarkAct::Say { job, .. },
             Some(v),
         ) => {
             vec![job_changed(*job, v)]

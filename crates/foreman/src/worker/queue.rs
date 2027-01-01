@@ -5,7 +5,9 @@
 //! - 不忙：叫 AI 與跑檢查各排各的，隔 `AI_GAP`、`CHECK_GAP` 放一件。跑檢查在等不會擋住叫 AI。
 //! - 忙：兩種合起來，離上一件開始滿 `CROWDED_GAP` 才放一件。
 //! - 別的工作手上都沒有重步驟：直接起，一直忙也不會整個停住。
-//! - 編號小的先。忙的時候兩種一起照編號排：只有一個名額，各排各的話編號小的檢查會一直被編號大的 AI 插到前面。
+//! - 標了優先的先（使用者在面板按〔標優先〕，`Reader::prioritized`），都標或都沒標的編號小的先（`before`）。
+//!   忙的時候兩種一起照這個順序排：只有一個名額，各排各的話編號小的檢查會一直被編號大的 AI 插到前面。
+//!   標了優先的照樣等間隔，只是下一次放行輪到它；已經起了的不讓位。
 //!
 //! 起了的不收回：只有下一步會等，電腦忽忙忽閒時不會起了又收。
 //! 量不到（系統沒開、檔壞了）照不忙的走，寧可多起也不停住。
@@ -13,7 +15,7 @@
 //!
 //! 跑檢查另外還要這台沒人握著本機檢查的位置（`checks_queue.rs`，編輯器裡的 AI 跑 `checks.sh` 也拿同一把）：
 //! 別人握著就不起，記在 `lock_waiting`、不放進 `waiting`（忙的時候 `waiting` 是叫 AI 與跑檢查一起排，放進去會讓編號比它大的
-//! AI 步驟全部等它）。鎖空出來時，等鎖的裡面編號小的先。開發版沒有鎖檔（`Look::checks_lock` 是空的）整段跳過。
+//! AI 步驟全部等它）。鎖空出來時，等鎖的裡面照同一個順序（`before`）先放。開發版沒有鎖檔（`Look::checks_lock` 是空的）整段跳過。
 //!
 //! 鎖空著之後再看號碼牌（`ticket.rs`，這台同時最多幾件重活，AI 下的編譯、測試也拿同一套）：空的不比排隊的人多
 //! （一張都沒空也算）就先讓，讓滿 `TICKET_YIELD` 就照起（起了之後 `checks.sh` 自己進隊伍排）。不讓的話一起來就在
@@ -112,12 +114,12 @@ fn memory_low(file: &Path) -> bool {
 pub struct Queue {
     /// 這支控制程式起的、還沒結束的重步驟：哪一種、幾點起、確定起了沒。
     running: BTreeMap<(JobId, u64), (Kind, Millis, bool)>,
-    /// 在等的工作：哪一種、最近一次來問是幾點。
-    waiting: BTreeMap<JobId, (Kind, Millis)>,
+    /// 在等的工作：哪一種、最近一次來問是幾點、標了優先沒。
+    waiting: BTreeMap<JobId, (Kind, Millis, bool)>,
     /// 這一輪量到的忙不忙（綁這一輪的時間，一輪只量一次）。
     crowd: Option<(Millis, Option<String>)>,
-    /// 在等本機檢查位置的跑檢查：最近一次來問是幾點。
-    lock_waiting: BTreeMap<JobId, Millis>,
+    /// 在等本機檢查位置的跑檢查：最近一次來問是幾點、標了優先沒。
+    lock_waiting: BTreeMap<JobId, (Millis, bool)>,
     /// 讓排號碼牌的人先的跑檢查：第一次讓是幾點。
     ticket_since: BTreeMap<JobId, Millis>,
     /// 握著位置的那條有沒有在跑。
@@ -126,17 +128,27 @@ pub struct Queue {
 
 impl Queue {
     /// 這件的下一步現在能不能起；還不行回原因、記成在等。只在其他關卡都過了之後問，等額度的才不會占著隊伍。
+    /// `first` 是這件標了優先沒；別件的看它們上一次來問時記的，所以剛取消的最慢下一輪才讓回去。
     ///
     /// 不看這件自己的紀錄：巡查一輪的開頭就列還沒結束的執行、接著才收結果，剛做完的那次要到下一輪結尾才清掉，
     /// 看了的話同一件的下一步會被自己剛做完的那步擋一輪。
-    pub fn turn(&mut self, job: JobId, kind: Kind, now: Millis, from: &Look) -> Option<Blocked> {
+    pub fn turn(
+        &mut self,
+        job: JobId,
+        kind: Kind,
+        first: bool,
+        now: Millis,
+        from: &Look,
+    ) -> Option<Blocked> {
         if self.crowd.as_ref().is_none_or(|(at, _)| *at != now) {
             self.crowd = Some((now, look(from)));
         }
         let crowd = self.crowd.as_ref().and_then(|(_, what)| what.as_deref());
         let counts = |k: Kind| crowd.is_some() || k == kind;
-        let ahead = (self.waiting.range(..job))
-            .filter(|(_, (k, asked))| counts(*k) && !passed(now, *asked, ASK_OLD))
+        let ahead = (self.waiting.iter())
+            .filter(|(j, (k, asked, theirs))| {
+                before(job, first, **j, *theirs) && counts(*k) && !passed(now, *asked, ASK_OLD)
+            })
             .count();
         let gap = match (crowd, kind) {
             (Some(_), _) => CROWDED_GAP,
@@ -150,7 +162,7 @@ impl Queue {
         if ahead == 0 && last.is_none_or(|at| passed(now, at, gap)) {
             if kind == Kind::Check
                 && let Some(lock) = &from.checks_lock
-                && let Some(blocked) = self.local_checks(job, lock, from, now)
+                && let Some(blocked) = self.local_checks(job, first, lock, from, now)
             {
                 self.waiting.remove(&job);
                 return Some(blocked);
@@ -161,22 +173,23 @@ impl Queue {
             return None;
         }
         let blocked = blocked(crowd, kind, ahead);
-        self.waiting.insert(job, (kind, now));
+        self.waiting.insert(job, (kind, now, first));
         Some(blocked)
     }
 
     /// 跑檢查輪到了，還要這台沒人握著本機檢查的位置：別人握著回原因、記成在等鎖；號碼牌沒空（見檔頭）回原因；
-    /// 鎖空了但等鎖的裡面有編號更小的，讓它先。都沒有回空的。
+    /// 鎖空了但等鎖的裡面有排在前面的（`before`），讓它先。都沒有回空的。
     fn local_checks(
         &mut self,
         job: JobId,
+        first: bool,
         lock: &Path,
         from: &Look,
         now: Millis,
     ) -> Option<Blocked> {
         let rule = &from.checks_rule;
         if checks_queue::try_free(lock) == Free::Held {
-            self.lock_waiting.insert(job, now);
+            self.lock_waiting.insert(job, (now, first));
             let seen = self.idle.look(lock, rule, now);
             return Some(local_checks(&seen, rule, now));
         }
@@ -188,7 +201,7 @@ impl Queue {
                 !passed(now, since, TICKET_YIELD)
             };
             if full {
-                self.lock_waiting.insert(job, now);
+                self.lock_waiting.insert(job, (now, first));
                 return Some(Blocked {
                     why: Why::LocalChecks,
                     until: None,
@@ -197,14 +210,15 @@ impl Queue {
                 });
             }
         }
-        let before =
-            (self.lock_waiting.range(..job)).any(|(_, asked)| !passed(now, *asked, ASK_OLD));
-        if before {
-            self.lock_waiting.insert(job, now);
+        let ahead = (self.lock_waiting.iter()).any(|(j, (asked, theirs))| {
+            before(job, first, *j, *theirs) && !passed(now, *asked, ASK_OLD)
+        });
+        if ahead {
+            self.lock_waiting.insert(job, (now, first));
             return Some(Blocked {
                 why: Why::LocalChecks,
                 until: None,
-                raw: "這台的檢查剛空出來，等鎖的裡面編號小的那件先跑".to_string(),
+                raw: "這台的檢查剛空出來，等鎖的裡面排在前面的那件先跑".to_string(),
             });
         }
         None
@@ -237,6 +251,12 @@ impl Queue {
         self.lock_waiting.retain(|job, _| waits(job));
         self.ticket_since.retain(|job, _| waits(job));
     }
+}
+
+/// `other` 排不排在 `me` 前面：標了優先的在沒標的前面，一樣的照編號；自己不算。等電腦、等本機檢查位置兩份隊伍共用。
+/// 拿掉看優先的那段 tests/worker_queue.rs 的 `marked_first_goes_before_a_smaller_number` 會紅。
+fn before(me: JobId, me_first: bool, other: JobId, other_first: bool) -> bool {
+    other != me && ((other_first && !me_first) || (other_first == me_first && other < me))
 }
 
 /// 從 `at` 到現在滿 `gap` 了沒；時鐘往回調（`at` 在未來）當成滿了，不會一直等。
