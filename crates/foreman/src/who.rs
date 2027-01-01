@@ -116,7 +116,7 @@ pub fn allowed(kind: Kind, asker: &Asker) -> Result<(), String> {
     }
     if let (Kind::Loan { drop: false }, Asker::Person) = (kind, asker) {
         return Err(format!(
-            "{REFUSED}拿過來、交還只收編輯器分頁裡的 AI；你在終端機只能下 `foreman job hand-back <編號> --drop`（不改了）"
+            "{REFUSED}拿過來、交還只收編輯器分頁裡的 AI；你在終端機只能下 `foreman job drop-code <編號>`（不改了）"
         ));
     }
     let only_you = match kind {

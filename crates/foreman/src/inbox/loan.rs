@@ -92,7 +92,7 @@ fn end_refused(
     Ok(match (unchanged, open.dropping_at) {
         (true, Some(_)) => Some(LoanRefusal::Dropping.to_string()),
         (false, None) if person => Some(
-            "還沒開始還原：先下 `foreman job hand-back <編號> --drop`，它會先開始還原再做完"
+            "還沒開始還原：先下 `foreman job drop-code <編號>`，它會先開始還原再做完"
                 .to_string(),
         ),
         _ => None,
