@@ -83,6 +83,7 @@ impl World {
             pr_title: None,
             keep_running: None,
             only_you: None,
+            merge_behind: false,
         };
         self.w.handle().set_project(project, By::Cli).unwrap();
     }

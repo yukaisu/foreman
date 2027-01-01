@@ -5,8 +5,7 @@
 //! 邊界：
 //! - 假的：系統（`Sys`，起的單位當場加進活著的名單）、時間（`FakeClock`，寫入與巡查讀同一個值）、做事的工人
 //!   （測試自己寫回報檔 `beat.json`，帶最後一次有動作的時刻）、查停下原因的整理紀錄（當場寫一個檔）。
-//! - 真的：資料檔、寫入的執行緒、`Watcher` 本身（起做事的工人走 `start_worker`，交給工人那筆由測試標做完，同巡查領完標的）。
-//!   不經巡查（`Engine`），直接叫 `Watcher::tick`。
+//! - 真的：資料檔、寫入的執行緒、`Watcher` 本身（起做事的工人走 `start_worker`，交給工人那筆由測試標做完，同巡查領完標的）。不經巡查（`Engine`），直接叫 `Watcher::tick`。
 //!
 //! 保護不到：派看卡住的 AI、收答案（這一版還沒有）；統籌工作起來看那格（要整套統籌工作才演得出來，`ai_at_work` 只認 AI 格子）；
 //! 響的時間邊界本身（tests/stall.rs 用純函式測）；「那格已經不在跑」那道（執行列還開著、工作已經換格的那一瞬間演不出來）。
@@ -140,6 +139,7 @@ fn rig(name: &str) -> Rig {
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
     };
     h.set_project(p, By::Program).unwrap();
     Rig {

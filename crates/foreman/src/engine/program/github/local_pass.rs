@@ -223,6 +223,8 @@ pub(super) fn stand_in(
     match v["mergeStateStatus"].as_str().unwrap_or("讀不到") {
         "CLEAN" | "UNSTABLE" | "HAS_HOOKS" => {}
         // 落後或衝突：合併那格自己會併主分支。那格走到這裡時已經併好了，是 GitHub 還沒算完。
+        // 例外：專案登記了落後主分支照合的，合併那格不併主分支就走到這裡。刻意不另外處理 `BEHIND`：它只在 GitHub 設了
+        // 「落後主分支不准合」時出現，登記這個開關的專案都沒設（設了會跟開關打架）；真的碰到時這裡一直等，合併那格到時限停下。
         "BEHIND" | "DIRTY" if ctx.action != MERGE => {}
         "BEHIND" | "DIRTY" | "UNKNOWN" => return step(Step::Wait),
         state => {

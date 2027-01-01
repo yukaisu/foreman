@@ -176,6 +176,39 @@ pub struct SettledView {
     pub topics: Vec<String>,
 }
 
+/// 一條主線定過的事（`mainline settled`）。`listed` 是假的：查的字不在登記的清單裡，`name` 是原字，
+/// 照原字查（舊工作的主線欄可能就寫那個字，寫入時也照原字歸）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainSettled {
+    pub name: String,
+    pub listed: bool,
+    /// 現在算數的，新的在前；`olds` 是換掉過的。
+    pub now: Vec<MainFact>,
+    /// 現在沒有定案、以前有過的主題，每個主題一列（`gone` 挑的那列），新的在前。
+    pub gone: Vec<MainFact>,
+}
+
+/// 交代過、後來不算數的一條（`job said` 存完點名）。`topic` 是原本寫回主線的主題，只管這件的是 `None`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lapsed {
+    pub n: i64,
+    pub topic: Option<String>,
+    pub why: Lapse,
+}
+
+/// 為什麼不算數。印的字由指令那層挑。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lapse {
+    /// 他改了這條。
+    Changed,
+    /// 這條沒動，一起交代的別條（這幾條）被他改了。
+    WithChanged(Vec<i64>),
+    /// 這條沒動，一起交代的別條（這幾條）被重新交代到別處。
+    WithRedone(Vec<i64>),
+    /// 上面都對不到（例如引同一列的是別件的話）：只說現在不算數。
+    Gone,
+}
+
 /// 比主題用的鍵，跟舊看板 `wf` 的 `fact_key` 同規則：去掉 `**`、`~~`、反引號、結尾的括號註記，
 /// 全形英數換半形，合併空白、不分大小寫。少了完整的 NFKC（只換全形英數與全形空白），不為它多加套件。
 pub fn topic_key(topic: &str) -> String {
@@ -499,6 +532,71 @@ fn facts_in(conn: &Connection, scope: &Scope) -> Result<Vec<MainFact>, StoreErro
     }
     out.sort_by_key(|f| std::cmp::Reverse((f.said_at(), f.id)));
     Ok(out)
+}
+
+/// 範圍裡現在沒有定案、以前有過的主題，每個主題一列，新的在前。挑哪列、現在算數的不列，都照 `gone`。
+fn gone_in(conn: &Connection, scope: &Scope) -> Result<Vec<MainFact>, StoreError> {
+    let keys: BTreeSet<String> = rows_in(conn, scope, None)?
+        .into_iter()
+        .map(|(_, k)| k)
+        .collect();
+    let mut out = Vec::new();
+    for key in keys {
+        out.extend(gone(conn, scope, &key)?);
+    }
+    out.sort_by_key(|f| std::cmp::Reverse((f.said_at(), f.id)));
+    Ok(out)
+}
+
+/// 還沒交代的裡，交代過、後來不算數的那幾條；從沒交代過的不列。判法照 `standing` 的兩步：
+/// 先看這條自己被改了沒（`last_seq`），再看一起交代的別條是被他改了還是重新交代（`next_seq`）。
+fn lapsed(conn: &Connection, job: JobId) -> Result<Vec<Lapsed>, StoreError> {
+    let sql =
+        "SELECT seq, settled FROM settled_to WHERE job_id = ?1 AND n = ?2 ORDER BY id DESC LIMIT 1";
+    let mut out = Vec::new();
+    for e in left(conn, job)? {
+        let last: Option<(i64, Option<i64>)> = conn
+            .query_row(sql, params![job, e.n], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((seq, row)) = last else {
+            continue;
+        };
+        let topic = match row {
+            Some(row) => Some(fact(conn, row)?.topic),
+            None => None,
+        };
+        let why = match row {
+            _ if last_seq(conn, job, e.n)? != Some(seq) => Lapse::Changed,
+            Some(row) => with_others(conn, job, e.n, row)?,
+            // 只管這件、這條沒改就一定算數，不會在 `left` 裡；防萬一照「不算數」說。
+            None => Lapse::Gone,
+        };
+        out.push(Lapsed { n: e.n, topic, why });
+    }
+    Ok(out)
+}
+
+/// 這條自己沒動、它寫回的那列卻不算數：看同一列在同一件裡的別條。他改了的先說，再說重新交代的。
+fn with_others(conn: &Connection, job: JobId, n: i64, row: i64) -> Result<Lapse, StoreError> {
+    let (mut changed, mut redone) = (BTreeSet::new(), BTreeSet::new());
+    for c in cites(conn, row)? {
+        if c.job != job || c.n == n {
+            continue;
+        }
+        match next_seq(conn, &c)? {
+            Some(seq) if seq == c.seq => redone.insert(c.n),
+            Some(_) => changed.insert(c.n),
+            None if last_seq(conn, c.job, c.n)? != Some(c.seq) => changed.insert(c.n),
+            None => false,
+        };
+    }
+    Ok(if !changed.is_empty() {
+        Lapse::WithChanged(changed.into_iter().collect())
+    } else if !redone.is_empty() {
+        Lapse::WithRedone(redone.into_iter().collect())
+    } else {
+        Lapse::Gone
+    })
 }
 
 /// 工作換到另一件時，把舊的那件交代過的每一筆照順序抄到新的那件（`sorted.rs` 的 `follow` 叫）。
@@ -946,6 +1044,28 @@ impl Reader {
     pub fn settled_in(&self, mainline: &str) -> Result<Vec<MainFact>, StoreError> {
         let conn = self.conn();
         facts_in(conn, &Scope::Line(mainline::named(conn, mainline)?))
+    }
+
+    /// 用主線的名字（舊名字、舊代號也認）查它定過的事，與現在沒有定案、以前有過的主題（`mainline settled`）。
+    /// 主題跟 `settled_of` 從工作找到同一條主線時列的一樣：都走 `Scope::Line(現在的名字)` 與 `facts_in`。
+    pub fn mainline_settled(&self, said: &str) -> Result<MainSettled, StoreError> {
+        let conn = self.conn();
+        let (name, listed) = match mainline::listed(conn, said)? {
+            Some(name) => (name, true),
+            None => (said.to_string(), false),
+        };
+        let scope = Scope::Line(name.clone());
+        Ok(MainSettled {
+            now: facts_in(conn, &scope)?,
+            gone: gone_in(conn, &scope)?,
+            name,
+            listed,
+        })
+    }
+
+    /// 還沒交代的裡，交代過、後來不算數的那幾條與為什麼（`job said` 存完點名）。
+    pub fn settled_lapsed(&self, job: JobId) -> Result<Vec<Lapsed>, StoreError> {
+        lapsed(self.conn(), job)
     }
 
     /// 還沒交代的：分成「定了」、沒有算數的去處的。

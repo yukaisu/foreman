@@ -3435,6 +3435,7 @@ impl<V: Services> Watcher<V> {
                     pr_title: None,
                     keep_running: None,
                     only_you: None,
+                    merge_behind: false,
                 },
                 ai: places.ai(t.job),
                 control: places.control(t.job),

@@ -54,13 +54,19 @@
 //
 // 要 playwright：先找一般 import 找得到的，再找環境變數 FOREMAN_PLAYWRIGHT（playwright 套件資料夾），
 // 再找家目錄 npm 快取（~/.npm/_npx/*/node_modules/playwright）裡最新一份。
+//
+// 這台一次只跑一份（takeTurn）：不管誰叫（編輯器裡的 AI 單獨截圖、checks.sh 的瀏覽器步驟、大檢查、stage.sh promote），
+// 開瀏覽器之前先拿 /tmp/foreman-browser.lock（FOREMAN_BROWSER_LOCK 可以換，測試用），前面有人就排隊、每分鐘在 stderr 印前面是誰。
+// 不用自己包 scripts/queue.sh。GitHub 上（GITHUB_ACTIONS=true）不排。一份裡面同時開幾個瀏覽器（runTogether）不受這個限制。
+// 兩把鎖的先後：只准先拿本機檢查那把（/tmp/foreman-checks.lock，checks.sh 握著）再拿這把；握著這把的（這支與它起的程式）
+// 不准再去拿本機檢查那把，不然兩邊互等。web/tests/web-check-lock.test.mjs 掃 scripts/web-check*.mjs 守這條。
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { start, fixtureNames, PAIR_BAD, PAIR_CODE, WEB_ROOT } from './web-dev.mjs';
@@ -127,6 +133,8 @@ const SIGNALS = { SIGTERM: 143, SIGINT: 130 };
 // 收拾全用不必等的寫法：瀏覽器那套工具自己也接這兩個訊號，收完就結束，要等的會做到一半。
 // 結束碼一定自己帶：不帶是 0，換版時（stage.sh 的 web_passed）只看結束碼，會當成檢查過了。
 function onSignal(name) {
+  // 還在排隊：那支 flock 一起收掉，不然它之後拿到鎖、又馬上結束，白白佔一下。
+  turn.waiting?.kill('SIGKILL');
   for (const { dir, kids } of leftBehind) {
     for (const kid of kids) kid.kill('SIGKILL');
     // 控制程式起的工人不是它的子程式，砍不到，會多活幾秒；走流程時叫的那幾支指令（開工作、發布步驟表）也沒有 own。
@@ -165,6 +173,200 @@ export function tempHome(prefix) {
     leftBehind.delete(one);
   };
   return { dir: one.dir, own, drop };
+}
+
+// ── 這台一次只跑一份（見檔頭）──
+// 做法沿用 scripts/queue.sh：會擋住等的 flock（作業系統看得到誰在排）、握著的寫 <鎖檔>.who（pid、dir、what、since 一行一欄）、
+// 認握著的看 /proc 的 fdinfo。鎖是這支自己開著的那份檔：flock 子程式鎖的是同一份，它結束後鎖還在這支手上，這支結束時作業系統放開。
+// 這支起的瀏覽器、控制程式不會把鎖帶走：node 自己開的檔帶 close-on-exec，從 stage.sh 繼承來的代號 node 也不往下傳
+// （兩種 web-check-lock.test.mjs 都驗）。
+const BROWSER_LOCK = '/tmp/foreman-browser.lock';
+// 自己排滿 2 小時還沒輪到就不帶鎖照樣開始：寧可跟前面那份重疊，也不讓檢查因為排隊變紅、讓人以為畫面壞了。
+// 2 小時：前面卡住時 30 分鐘就改排備用位置，正常排到第三、四份也等得到；常常排滿才輪到時先查為什麼一直有人握著，不是拉長。
+const GIVE_UP_S = 7200;
+// 正在排隊的那支 flock：被停掉時 onSignal 一起收。
+const turn = { waiting: null };
+
+const nowS = () => Math.floor(Date.now() / 1000);
+const span = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} 小時 ${Math.floor((s % 3600) / 60)} 分鐘` : s >= 60 ? `${Math.floor(s / 60)} 分鐘` : `${s} 秒`);
+
+// 程序 pid 有沒有握著 file（實際路徑）：有開著它、而且系統記它拿到了；還在排隊的不算，不看程式叫什麼名字。
+function holds(pid, file) {
+  let fds;
+  try {
+    fds = readdirSync(`/proc/${pid}/fd`);
+  } catch {
+    return false;
+  }
+  return fds.some((fd) => {
+    try {
+      return readlinkSync(`/proc/${pid}/fd/${fd}`) === file && /^lock:/m.test(readFileSync(`/proc/${pid}/fdinfo/${fd}`, 'utf8'));
+    } catch {
+      return false;
+    }
+  });
+}
+
+// /proc/<pid>/stat 第 3 欄起（第二欄是程式名，裡面可能有空白與括號：從最後一個「) 」之後才切）。讀不到回 null。
+function procStat(pid) {
+  try {
+    const text = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return text.slice(text.lastIndexOf(') ') + 2).split(' ');
+  } catch {
+    return null;
+  }
+}
+
+function readWho(file) {
+  try {
+    const lines = readFileSync(`${file}.who`, 'utf8').split('\n').filter((l) => l.includes('='));
+    return Object.fromEntries(lines.map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+  } catch {
+    return {};
+  }
+}
+
+// 握著的是哪一支：取最上層那支（它的上一層沒握著）。stage.sh 換版時 bash 與它起的兩份 node 都握著，要認成 bash。沒人握著回 null。
+// 不看 /proc/locks 的程序編號：那是拿鎖時起的 flock，早就結束了。
+function holder(file) {
+  const top = (pid) => holds(pid, file) && !holds(procStat(pid)?.[1], file);
+  const { pid } = readWho(file);
+  if (/^\d+$/.test(pid ?? '') && top(pid)) return pid;
+  let procs = [];
+  try {
+    procs = readdirSync('/proc').filter((p) => /^\d+$/.test(p));
+  } catch {}
+  return procs.find(top) ?? null;
+}
+
+// 握了幾秒：.who 寫的正是握著的那支才算得出；對不上回 null。
+function heldFor(pid, file) {
+  const who = readWho(file);
+  // 時鐘往回調過時 since 會在未來：當成剛拿到，不印負的。
+  return pid && who.pid === pid && /^\d+$/.test(who.since ?? '') ? Math.max(0, nowS() - Number(who.since)) : null;
+}
+
+// 一行說明握著的那支：.who 對得上寫它在哪份工作樹、是什麼、握了多久；對不上寫程序編號、資料夾、程序跑了多久。
+function describe(pid, file) {
+  if (!pid) return '看不出是哪一支（可能剛放開）';
+  const held = heldFor(pid, file);
+  if (held !== null) {
+    const who = readWho(file);
+    return `程序 ${pid}（${basename(who.dir ?? '') || '看不到資料夾'} 那份工作樹），${who.what || '看不出在跑什麼'}，握了 ${span(held)}`;
+  }
+  let dir = '';
+  let ran = '';
+  try {
+    dir = readlinkSync(`/proc/${pid}/cwd`);
+    // 第 22 欄：開機後第幾個時脈開始跑，Linux 一秒 100 個。
+    const up = Number(readFileSync('/proc/uptime', 'utf8').split(' ')[0]);
+    const started = Number(procStat(pid)?.[19]) / 100;
+    if (Number.isFinite(up) && Number.isFinite(started)) ran = `，跑了 ${span(Math.max(0, Math.floor(up - started)))}`;
+  } catch {}
+  return `程序 ${pid}（${dir || '看不到資料夾'}）${ran}`;
+}
+
+// 先寫暫存檔再換上去，讀的人不會讀到寫一半的。寫不成不算錯，排隊的人只是少看到幾個字。
+function writeWho(file) {
+  const tmp = `${file}.who.${process.pid}`;
+  const what = ['node', 'scripts/web-check.mjs', ...process.argv.slice(2)].join(' ').replaceAll('\n', ' ');
+  try {
+    writeFileSync(tmp, `pid=${process.pid}\ndir=${process.cwd()}\nwhat=${what}\nsince=${nowS()}\n`);
+    renameSync(tmp, `${file}.who`);
+  } catch {
+    rmSync(tmp, { force: true });
+  }
+}
+
+// 起一支 flock 鎖代號 fd 那份檔。回 0 拿到、1 沒拿到（-n 有人握著，或 -w 等滿），其他數字是 flock 的結束碼；
+// 'missing'：flock 跑不起來；'SIGTERM' 這類：flock 被外面停掉。
+function flock(fd, args) {
+  return new Promise((done) => {
+    const kid = spawn('flock', [...args, '3'], { stdio: ['ignore', 'ignore', 'inherit', fd] });
+    turn.waiting = kid;
+    const end = (code) => {
+      turn.waiting = null;
+      done(code);
+    };
+    kid.once('error', () => end('missing'));
+    kid.once('exit', (code, signal) => end(code ?? signal));
+  });
+}
+
+// 自己或往上哪一層已經握著（外面用 `flock <鎖檔> node scripts/web-check.mjs` 包起來、stage.sh promote 起的兩份）：
+// 不再拿，不然會排自己。stage.sh 那種隔著 & 起的 node 也繼承了代號，這裡就認得；FOREMAN_BROWSER_HELD_BY 是多一道。
+function heldAbove(file) {
+  for (let pid = String(process.pid); pid && pid !== '0'; pid = procStat(pid)?.[1]) if (holds(pid, file)) return true;
+  return false;
+}
+
+// 開鎖檔，回 { fd, file（實際路徑）}；開不了回 null 並印原因。
+function openLock(file) {
+  try {
+    const fd = openSync(file, 'a');
+    return { fd, file: realpathSync(file) };
+  } catch (e) {
+    console.error(`截圖檢查排隊出錯，直接跑：開不了鎖檔 ${file}（${e.code}）`);
+    return null;
+  }
+}
+
+// 輪到這一份才回；拿到的鎖留在這支手上到結束。出錯（開不了鎖檔、沒有 flock）印一行照樣跑，不當掉、不空轉。
+// 前面那份握超過 FOREMAN_BROWSER_STUCK 秒（1800）多半卡住了：改排備用位置 <鎖檔>.over，拿到就跑。看的是前面握了多久、
+// 不是自己等了多久：卡住時後面來的不用各等 30 分鐘，也不會全部一起衝（第二份拿備用位置，第三份照樣等）。
+// 正常一份最多約 10 分鐘，30 分鐘是三倍。FOREMAN_BROWSER_TICK（60）是幾秒印一次前面是誰，只給測試縮短。
+export async function takeTurn() {
+  const env = process.env;
+  if (env.GITHUB_ACTIONS === 'true') return;
+  catchSignals();
+  // 正常一份最多約 10 分鐘，30 分鐘是三倍；正常的一份常跑超過 15 分鐘時跟著放寬，不然會被誤認成卡住。
+  const stuckS = Number(env.FOREMAN_BROWSER_STUCK) || 1800;
+  const tickS = Number(env.FOREMAN_BROWSER_TICK) || 60;
+  let lock = openLock(resolve(env.FOREMAN_BROWSER_LOCK || BROWSER_LOCK));
+  if (!lock) return;
+  // 外面已經握著（stage.sh promote 替兩份先拿）：只認真的握著的那支，寫一個沒握著的編號照樣排。
+  const by = env.FOREMAN_BROWSER_HELD_BY ?? '';
+  if (heldAbove(lock.file) || (/^\d+$/.test(by) && holds(by, lock.file))) {
+    closeSync(lock.fd);
+    return;
+  }
+  const say = (text) => console.error(text);
+  const start = nowS();
+  let over = false;
+  let said = false;
+  for (let code = await flock(lock.fd, ['-n']); code !== 0; ) {
+    if (code !== 1) {
+      const why = code === 'missing' ? '找不到 flock 指令' : typeof code === 'string' ? `排隊那支 flock 被停掉（${code}）` : `flock 結束碼 ${code}`;
+      say(`截圖檢查排隊出錯，直接跑：${why}`);
+      closeSync(lock.fd);
+      return;
+    }
+    const pid = holder(lock.file);
+    const held = over ? null : heldFor(pid, lock.file);
+    if (held !== null && held > stuckS) {
+      say(`前面那份已經握了 ${span(held)}，多半卡住了：${describe(pid, lock.file)}；改排備用位置，拿到就開始（會跟卡住那份同時用處理器）`);
+      closeSync(lock.fd);
+      lock = openLock(`${lock.file}.over`);
+      if (!lock) return;
+      over = true;
+      code = await flock(lock.fd, ['-n']);
+      continue;
+    }
+    const waited = nowS() - start;
+    if (!said) {
+      say(over ? '備用位置也有人在用，輪到就開始' : '截圖檢查排隊：這台一次只跑一份真瀏覽器檢查，前面有一份在跑，輪到就開始');
+      say(`  在跑的：${describe(pid, lock.file)}`);
+      said = true;
+    } else say(`  排了 ${span(waited)}；在跑的：${describe(pid, lock.file)}`);
+    if (waited >= GIVE_UP_S) {
+      say(`排了 ${span(waited)} 還沒輪到，不等了、照樣開始（會跟前面那份同時用處理器）`);
+      closeSync(lock.fd);
+      return;
+    }
+    code = await flock(lock.fd, ['-w', String(Math.min(tickS, GIVE_UP_S - waited))]);
+  }
+  if (said || over) say(`輪到這一份（排了 ${span(nowS() - start)}）`);
+  writeWho(lock.file);
 }
 
 // 子程式還在不在：被砍掉的 exitCode 是 null、signalCode 才有值，兩個都空才是還活著。
@@ -8891,6 +9093,8 @@ async function main() {
   // 打真程式的兩種跑法把暫存資料（資料檔、練習 repo）放記憶體：硬碟很忙時控制程式寫一筆要好幾秒，超過按鈕的
   // 10 秒倒數，〔併進〕〔複製路徑〕那幾步就誤報。這支查的是畫面，不是硬碟快慢。沒有 /dev/shm 的機器照舊。
   if ((arg('--foreman') || arg('--stage-four') || arg('--work-real')) && existsSync('/dev/shm')) process.env.TMPDIR = '/dev/shm';
+  // 這台一次只跑一份（見 takeTurn）：放在找 playwright 之前，等的時候不佔記憶體；參數錯的上面已經結束、不排。
+  await takeTurn();
   const { chromium } = await loadPlaywright();
   let ok;
   if (process.argv.includes('--self-test')) ok = await selfTest(chromium);
