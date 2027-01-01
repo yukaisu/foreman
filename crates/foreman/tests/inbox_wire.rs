@@ -9,7 +9,10 @@
 //! 保護不到：`Job` 裡 `Status`、`Why` 每一種沒逐一列（那兩個的長相由資料檔格式的測試釘著，改了資料檔也要升版）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use foreman::inbox::wire::{self, Ask, FORMAT, LoanAsk, NewAsk, PressAsk, RESTART, Reply, Request};
+use foreman::inbox::wire::{
+    self, Ask, FORMAT, LoanAsk, NewAsk, NoteAsk, PressAsk, RESTART, Reply, Request,
+};
+use foreman::store::notes::{NoteDone, NoteRefusal};
 use foreman::store::prevent_rows::{Evidence, SeenNew};
 use foreman::store::sorted::{SortDone, SortLine, Taken};
 use foreman::store::{
@@ -515,6 +518,11 @@ fn every_ask() -> Vec<Ask> {
             job: 1,
             unchanged: true,
         }),
+        Ask::Note(NoteAsk::Drop {
+            note: 3,
+            why: "已經做掉了".to_string(),
+        }),
+        Ask::Note(NoteAsk::Open { note: 3, job: 12 }),
         Ask::SettledTo {
             job: 1,
             lines: vec![
@@ -538,7 +546,7 @@ fn every_ask() -> Vec<Ask> {
         },
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 50];
+    let mut seen = [false; 52];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -601,6 +609,10 @@ fn every_ask() -> Vec<Ask> {
                 LoanAsk::HandBack { .. } => 47,
                 LoanAsk::DropBegin { .. } => 48,
                 LoanAsk::DropEnd { .. } => 49,
+            },
+            Ask::Note(n) => match n {
+                NoteAsk::Drop { .. } => 50,
+                NoteAsk::Open { .. } => 51,
             },
         };
         seen[i] = true;
@@ -1183,6 +1195,8 @@ fn all_lines() -> Vec<String> {
             how: AddedHow::Had,
         }],
     })));
+    out.push(text(&Reply::Ok(NoteDone::Done(3))));
+    out.push(text(&Reply::Ok(NoteDone::Refused(NoteRefusal::NoSuchJob))));
     out.push(text(&Reply::<()>::Refused(RESTART.to_string())));
     for e in every_error() {
         out.push(text(&Reply::<()>::Err(e)));
@@ -1265,6 +1279,8 @@ const SAMPLES: &str = r#"
 {"format":45,"schema":13,"ask":{"loan":{"hand_back":{"job":1,"note":"按鈕改成「送出」"}}}}
 {"format":45,"schema":13,"ask":{"loan":{"drop_begin":{"job":1}}}}
 {"format":45,"schema":13,"ask":{"loan":{"drop_end":{"job":1,"unchanged":true}}}}
+{"format":45,"schema":13,"ask":{"note":{"drop":{"note":3,"why":"已經做掉了"}}}}
+{"format":45,"schema":13,"ask":{"note":{"open":{"note":3,"job":12}}}}
 {"format":45,"schema":13,"ask":{"settled_to":{"job":1,"lines":[{"line":1,"said":[1,2],"to":{"main":{"topic":"搜尋結果的庫存","body":"只顯示有或沒有","replace":true}}},{"line":2,"said":[3],"to":{"here":{"why":"只有這次示範用"}}}]}}}
 {"ok":7}
 {"ok":{"version":4,"job":{"status":{"kind":"done"},"facts":{"n":1},"lists":{},"entries":{"0":1},"backs":{},"feedback":[],"last_run":2,"conflicts":{"0":1},"looked":"ab"},"place":"this_week","started":true}}
@@ -1293,6 +1309,8 @@ const SAMPLES: &str = r#"
 {"ok":{"changed":{"now":"/work/p/lines/C12-新名"}}}
 {"ok":{"changed":{"now":null}}}
 {"ok":{"item":3,"title":"測試拿秒數判斷","opened":15,"added":[{"item":3,"title":"測試拿秒數判斷","how":"had"}]}}
+{"ok":{"done":3}}
+{"ok":{"refused":"no_such_job"}}
 {"refused":"控制程式的版本跟這支指令不一樣，先重啟控制程式"}
 {"err":{"locked":{"lock_file":"/x/foreman.db.lock"}}}
 {"err":{"too_new":{"file":10,"program":9}}}
@@ -1388,8 +1406,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 58 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 58, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 59 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 59, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! 記下的事（`store/notes.rs`）：記一句收哪些、劃掉與三天內拿回來的規則、兩份清單列哪些。
+//! 記下的事（`store/notes.rs`）：記一句收哪些、劃掉與三天內拿回來的規則、記成開成哪件工作只收還在清單上的、兩份清單列哪些。
 //!
 //! 邊界：真的在暫存資料夾開資料檔、起寫入的執行緒，時鐘由測試撥。網頁怎麼送、回什麼在 `web_press_http.rs`。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -6,7 +6,7 @@
 mod store_common;
 
 use foreman::store::notes::{
-    DROPPED_ON_WEB, NOTE_MAX, NoteDone, NoteRefusal, NoteRow, NoteWrite, RESTORE_DAYS,
+    DROPPED_ON_WEB, NOTE_MAX, NoteDone, NoteRefusal, NoteRow, NoteWrite, OPENED_WHY, RESTORE_DAYS,
 };
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
@@ -14,7 +14,7 @@ use foreman::store::{By, Project};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use store_common::{NOW, temp_dir};
+use store_common::{NOW, new_job, temp_dir};
 
 const DAY: i64 = 86_400_000;
 
@@ -79,6 +79,15 @@ impl World {
             note,
             why: DROPPED_ON_WEB.to_string(),
             by: By::Web,
+        };
+        self.w.handle().note(w).unwrap()
+    }
+
+    fn open_as(&self, note: i64, job: i64) -> NoteDone {
+        let w = NoteWrite::Open {
+            note,
+            job,
+            by: By::Cli,
         };
         self.w.handle().note(w).unwrap()
     }
@@ -198,4 +207,50 @@ fn restore_refuses_after_three_days_and_the_dropped_list_stops_there() {
     assert_eq!(w.dropped(), vec![b], "超過三天的不列");
     assert_eq!(w.restore(a), NoteDone::Refused(NoteRefusal::TooOld));
     assert_eq!(w.restore(b), NoteDone::Done(b));
+}
+
+/// 只有還在清單上的能記成開成工作：劃掉的、開過的、沒有的都不收；工作不在也不收。都什麼都沒寫。
+#[test]
+fn open_only_takes_notes_still_on_the_list_and_a_job_that_exists() {
+    let w = World::new("notes-open");
+    let job = w.w.handle().open_job(new_job("藏書地圖")).unwrap();
+    let a = w.id("藏書地圖在平板橫放時，圖例會蓋到櫃位");
+    let b = w.id("店員版字級太小");
+    let gone = w.id("條碼門檻要重調");
+    assert_eq!(w.drop(gone), NoteDone::Done(gone));
+    assert_eq!(
+        w.open_as(a, job + 100),
+        NoteDone::Refused(NoteRefusal::NoSuchJob)
+    );
+    assert_eq!(w.open_ids(), vec![b, a], "工作不在，那條不該動");
+    assert_eq!(
+        w.open_as(gone, job),
+        NoteDone::Refused(NoteRefusal::NotOpen)
+    );
+    assert_eq!(
+        w.open_as(a + 100, job),
+        NoteDone::Refused(NoteRefusal::NoSuchNote)
+    );
+    assert_eq!(w.open_as(a, job), NoteDone::Done(a));
+    // 開過的再記一次不收：同一條在兩個分頁各按一次，第二次不算。
+    assert_eq!(w.open_as(a, job), NoteDone::Refused(NoteRefusal::NotOpen));
+    assert_eq!(w.open_ids(), vec![b], "開成的不該列在清單上");
+    assert!(
+        !w.dropped().contains(&a),
+        "開成的不是劃掉，不該列在最近劃掉的"
+    );
+    // 開成的拿不回來：拿回來只收劃掉的。
+    assert_eq!(w.restore(a), NoteDone::Refused(NoteRefusal::NotDropped));
+    let conn = rusqlite::Connection::open(&w.db).unwrap();
+    let row: (String, String, String, i64) = conn
+        .query_row(
+            "SELECT state, closed_by, closed_why, job_id FROM notes WHERE id = ?1",
+            [a],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (row.0.as_str(), row.1.as_str(), row.2.as_str(), row.3),
+        ("opened", "cli", OPENED_WHY, job)
+    );
 }

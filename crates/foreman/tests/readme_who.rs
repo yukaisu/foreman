@@ -108,12 +108,14 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
         "prevent split" => r#"{"prevent":{"what":{"split":{"seen":9}},"said":null}}"#,
         "prevent again" => r#"{"prevent":{"what":{"again":{"job":12}},"said":null}}"#,
         "prevent waive" => r#"{"prevent":{"what":{"waive":{"job":12}},"said":null}}"#,
+        "note drop" => r#"{"note":{"drop":{"note":3,"why":"已經做掉了"}}}"#,
+        "note open" => r#"{"note":{"open":{"note":3,"job":12}}}"#,
         "selfcheck" | "backup" | "backup put-back" => return Some(None),
         _ => return None,
     }))
 }
 
-const COMMANDS: [&str; 58] = [
+const COMMANDS: [&str; 60] = [
     "job new",
     "job start",
     "job retry",
@@ -172,6 +174,8 @@ const COMMANDS: [&str; 58] = [
     "prevent split",
     "prevent again",
     "prevent waive",
+    "note drop",
+    "note open",
 ];
 
 fn ask(json: &str) -> Ask {
@@ -261,7 +265,7 @@ fn the_readme_table_matches_the_code() {
 #[test]
 fn the_check_catches_each_mistake() {
     let good = "### 誰下的指令收不收\n\n| 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |\n|---|---|---|---|\n";
-    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`subproject set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup`、`backup put-back`、`board import`、`outputs move`、`outputs back`、`prevent add`、`prevent decide`、`prevent back`、`prevent merge`、`prevent split`、`prevent again`、`prevent waive` | 收 | 收 | 不收 |\n";
+    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`subproject set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup`、`backup put-back`、`board import`、`outputs move`、`outputs back`、`prevent add`、`prevent decide`、`prevent back`、`prevent merge`、`prevent split`、`prevent again`、`prevent waive`、`note drop`、`note open` | 收 | 收 | 不收 |\n";
     let draft = "| `job criteria --set`（草稿） | 收 | 收 | 不收 |\n";
     let only_you = "| `job approve`、`job reject`、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`board undo`、`access accept` | 收 | 不收 | 不收 |\n";
     let look =

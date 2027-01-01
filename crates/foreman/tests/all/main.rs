@@ -88,6 +88,8 @@ mod cli_job_fix;
 mod cli_job_inbox;
 #[path = "../cli_job_lead.rs"]
 mod cli_job_lead;
+#[path = "../cli_note.rs"]
+mod cli_note;
 #[path = "../cli_notify.rs"]
 mod cli_notify;
 #[path = "../cli_prevent.rs"]

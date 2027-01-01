@@ -7,6 +7,7 @@
 
 mod store_common;
 
+use foreman::store::notes::{NoteDone, NoteWrite};
 use foreman::store::read::Reader;
 use foreman::store::writer::Writer;
 use foreman::store::{
@@ -132,6 +133,11 @@ impl World {
 
     fn no_new(&self, new: LaneNew, want: &str) {
         self.refused(|| self.w.handle().open_lane_job(new.clone()), want);
+    }
+
+    fn no_new_from(&self, new: LaneNew, note: i64, want: &str) {
+        let h = self.w.handle();
+        self.refused(|| h.open_lane_job_from(new.clone(), Some(note)), want);
     }
 
     fn no_wrap(&self, job: JobId, title: &str, want: &str) {
@@ -310,6 +316,48 @@ fn sending_the_same_again_gives_back_the_first() {
     let second = w.open(new("fix"));
     w.now.store(NOW + 3 * LANE_SAME_MS, Ordering::SeqCst);
     assert_ne!(w.open(new("fix")), second);
+}
+
+/// 從記下的事開的（〔開成工作〕）：開好同一筆把那條記成開成它、發整頁的通知；那條已經不在清單上整筆不寫、
+/// 不多開一件（同一條在兩個分頁各按一次）；10 分鐘內同樣內容重送回原本那件時，也記到那件。
+#[test]
+fn opening_from_a_note_marks_it_and_a_gone_note_opens_nothing() {
+    let w = World::new("lane-note");
+    let h = w.w.handle();
+    let note = |text: &str| {
+        let add = NoteWrite::Add {
+            text: text.to_string(),
+            project: Some("demo".to_string()),
+            by: By::Web,
+        };
+        match h.note(add).unwrap() {
+            NoteDone::Done(id) => id,
+            other => panic!("記「{text}」該收，回了 {other:?}"),
+        }
+    };
+    let opened_as = |note: i64| {
+        w.count(&format!(
+            "SELECT COALESCE(MAX(job_id), 0) FROM notes WHERE id = {note} AND state = 'opened'"
+        ))
+    };
+    let a = note("書目頁加上封面");
+    let changes = h.subscribe().unwrap();
+    let o = h.open_lane_job_from(new("fix"), Some(a)).unwrap();
+    assert!(o.new);
+    assert_eq!(opened_as(a), o.job);
+    assert!(
+        changes.try_iter().any(|c| c == Changed::Page),
+        "清單少一條要發整頁的通知"
+    );
+    let other = LaneNew {
+        title: "別的標題".to_string(),
+        ..new("fix")
+    };
+    w.no_new_from(other, a, "這一條已經不在清單上了，沒有開");
+    let b = note("書目頁的封面");
+    let again = h.open_lane_job_from(new("fix"), Some(b)).unwrap();
+    assert_eq!((again.job, again.new), (o.job, false));
+    assert_eq!(opened_as(b), o.job, "重送回原本那件也要記到");
 }
 
 /// 開在子專案底下：掛上去、兩件都發通知。結束的、還沒開始的、不是子專案的不收。
