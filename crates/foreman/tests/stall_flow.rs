@@ -496,8 +496,9 @@ fn stall_lookers_take_checkup_places() {
     };
     for _ in 0..10 {
         r.tick_after(SEC);
-        std::thread::sleep(Duration::from_millis(20));
     }
+    // 滿位在整理之前同一輪就判，不用等：查的資料夾沒建。
+    assert!(!foreman::worker::watch::check_dir(&r.runs, stopped).exists());
     assert_eq!(
         checkup(&r),
         foreman::store::checkup::State::Todo,
