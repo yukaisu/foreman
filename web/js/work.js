@@ -6,14 +6,15 @@ import { answerLeft, dueDelay, hasHeld, heldText, nextDue, sysLines } from './te
 import { bindPair, openPair, renderPairOnly } from './topbar.js';
 import { jobView, loadJob, setupViews } from './views.js';
 import { closePop, forgetJob, WAITS } from './work-act.js';
-import { detailOf, findOf, footOf, judge, leftOf, leftOnBoard, modelOf, wrapCountOf } from './work-data.js';
-import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFind, renderFoot, renderNone, renderPrevent, renderTop } from './work-view.js';
+import { alertsOf, detailOf, findOf, judge, keepView, leftOf, leftOnBoard, modelOf, noticeCount, quotaOf, savedView, VIEW_KEY, wrapCountOf } from './work-data.js';
+import { placeThumb, renderAlerts, renderAuto, renderBoard, renderDrawer, renderEnded, renderFind, renderFoot, renderNone, renderPrevent, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
 import { isEntry, renderEntries } from './work-entry.js';
 import { renderNew, wrapForm } from './work-new.js';
 import { isEnter } from './rows.js';
 import { renderSmall } from './work-small.js';
-import { openOther, otherView, renderOther } from './work-other.js';
+import { firstTab, openOther, otherLooks, otherView, renderOther } from './work-other.js';
+import { setupLists } from './lists.js';
 
 const TZ = 'Asia/Taipei';
 // 跟原本的首頁同一組數字：30 秒換一次「已等多久」，2 分鐘補拿一次整包（有些變化沒有寫入、不會通知）。
@@ -25,18 +26,16 @@ const view = { transport: 'down', now: 0, snapshot: null, error: null, versionCh
 const fake = new URLSearchParams(location.search).get('f') === null ? null : scenarioOf(location.search);
 const search = $('search');
 
-// 回原本的首頁；給編號就直接打開那件。開發時的假資料名一起帶。
-function home(job = null) {
-  const q = new URLSearchParams();
-  if (job !== null) q.set('job', job);
-  if (fake) q.set('f', fake);
-  return `./index.html${q.size ? `?${q}` : ''}`;
-}
+// 上次的排法與篩選記在這個瀏覽器（手機、桌機各記各的）；帶假資料時各份分開記，換一份假資料不會互相帶到。
+const viewKey = fake ? `${VIEW_KEY}:${fake}` : VIEW_KEY;
+const store = (() => { try { return localStorage; } catch { return null; } })();
+const first = savedView(store, viewKey);
+let kept = null;
 
 // find：搜尋清單開著沒、選著哪一件（存編號不存第幾列：重抓整包後順序可能變，存位置 Enter 會開到別件）。
 // from：開著的那件是從搜尋清單打開的（'find'）就照清單順序走〔上一件〕〔下一件〕，其他入口是 null。
 const env = {
-  layout: '1', pick: { project: null, turn: null, lead: null }, query: '', find: { open: false, at: null }, from: null, folds: new Set(), fresh: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, small: false, home,
+  ...first, query: '', find: { open: false, at: null }, from: null, folds: new Set(), fresh: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, small: false,
   prevent: () => `./prevent.html${fake ? `?f=${encodeURIComponent(fake)}` : ''}`,
   // 〔開指揮線〕的輸入框與按鈕：(job, ctx, rs) => 元素；沒接上時那一格是空的。
   wrapForm,
@@ -69,7 +68,7 @@ const env = {
     // 從搜尋清單打開的，關掉時回搜尋框（清單跟著再出來），不找那張卡：已結束的沒有卡。
     close: () => {
       moved = true;
-      const k = env.from === 'find' ? null : env.other === null ? `job:${env.openId}` : isEntry(env.other) ? `entry:${env.other}` : 'other';
+      const k = env.from === 'find' ? null : env.other === null ? `job:${env.openId}` : isEntry(env.other) ? `entry:${env.other}` : 'entry:notice';
       leave();
       Object.assign(env, { openId: null, other: null, from: null });
       forgetJob();
@@ -77,15 +76,16 @@ const env = {
       if (k) find(k)?.focus({ preventScroll: true });
       else search.focus({ preventScroll: true });
     },
-    // 不是工作的那幾件：list 是清單，rev:編號、report:編號 是其中一份的內容（每次打開都重抓），wrap 這種是排法那排右邊的入口。
-    other: (key) => {
+    // 不是工作的那幾件：排法那排右邊的入口（wrap、digest、notice），rev:編號、report:編號、seen:編號 是系統通知其中一份的內容（每次打開都重抓）。
+    // tab：打開停在哪一頁，沒給照那一份自己的（每日整理是最新那天）。
+    other: (key, tab = firstTab(key, view)) => {
       moved = true;
       const enter = env.openId === null && env.other === null;
       leave();
       forgetJob();
-      Object.assign(env, { openId: null, other: key, tab: 'sum', from: null });
+      Object.assign(env, { openId: null, other: key, tab, from: null });
       env.ended.open = env.small = false;
-      openOther(key);
+      openOther(key, view);
       draw({ enter });
       $('drawer').querySelector('[data-k="bar:prev"], [data-k="bar:close"]')?.focus({ preventScroll: true });
     },
@@ -113,6 +113,8 @@ const env = {
       draw(); // 〔重新開啟〕只畫在展開的那件
     },
     reload: () => location.reload(),
+    // 連不上那則的〔重新整理〕：原地重抓、手上那包留著（整頁重載在連不上時會連網頁都打不開）。
+    retry: () => catchUp(),
     redraw: () => draw(),
     tab: (key) => { env.tab = key; draw(); find(`tab:${key}`)?.focus({ preventScroll: true }); },
     auto: () => { env.auto = !env.auto; draw(); },
@@ -178,12 +180,16 @@ function draw({ enter = false, auto = false } = {}) {
   if (found && !found.rows.some((r) => r.id === env.find.at)) env.find.at = found.rows[0]?.id ?? null;
   // 已經算在卡片與指揮線上的剩事，〔收尾〕不再算一次。
   const wrapN = wrapCountOf(wrap, leftOnBoard(model));
-  const entries = { wrap: { n: wrapN, hot: wrapN > 0 } };
-  const foot = footOf(view, TZ);
+  const notices = noticeCount(s);
+  const entries = { wrap: { n: wrapN, hot: wrapN > 0 }, digest: { badge: s?.digest?.seen === false ? '新' : null, hot: s?.digest?.seen === false }, notice: { n: notices, hot: false } };
+  const alerts = s ? alertsOf(view, TZ) : [];
+  const foot = { quota: quotaOf(s?.accounts, view.now, TZ), fresh: view.versionChanged === true };
   renderNew(view, model, env);
   // 篩選的對象已經不在（那條指揮線結束了、那個專案全結束了）：回到看得到東西的樣子，不停在空的一頁。指揮線結束時專案留著。
   if (model && env.pick.lead !== null && !model.leads.some((l) => l.id === env.pick.lead)) env.pick = { ...env.pick, lead: null };
   if (model && env.pick.project !== null && !model.projects.some((p) => p.name === env.pick.project)) env.pick = { ...env.pick, project: null };
+  // 清掉已經不在的之後才記：記到不在的專案，下次打開又是空的一頁。
+  kept = keepView(store, env, kept, viewKey);
   const job = env.openId === null ? null : s?.jobs?.find((j) => j?.id === env.openId) ?? null;
   // 開著的那件從整包不見了：關掉，點開時留著算新的也放掉，不然會一直亮成新的。
   if (!job) { env.openId = null; env.fresh.clear(); }
@@ -191,8 +197,8 @@ function draw({ enter = false, auto = false } = {}) {
   const none = s ? null : sysLines(view, TZ)[0];
   // 說明開著時，那件的按鈕、題目、授權變了也要重畫；AI 每次輸出都會變的那幾欄不算。
   const inside = job && [job.version, job.buttons, job.held, job.you, job.grants, job.look, job.through, job.children, job.pr];
-  const beside = env.other && [env.other, s?.revisions, s?.reports, s?.wrap_up];
-  const looks = JSON.stringify([beside, model, foot, entries, detail, none, inside, found, env.find.at, view.transport, s?.paired, s?.buttons_open, s?.when_met, s?.chores, s?.prevent]);
+  const beside = env.other && [env.other, env.tab, s?.revisions, s?.reports, s?.wrap_up, s?.digest, otherLooks(env.other, view)];
+  const looks = JSON.stringify([beside, model, alerts, foot, entries, detail, none, inside, found, env.find.at, view.transport, s?.paired, s?.buttons_open, s?.when_met, s?.chores, s?.prevent]);
   if (auto && looks === last) return;
   last = looks;
   dropStale();
@@ -209,13 +215,15 @@ function draw({ enter = false, auto = false } = {}) {
     renderAuto(view, env);
     renderPairOnly(view);
   } else renderNone(none, env);
+  renderAlerts(alerts, env);
   renderFoot(model, foot, env);
   const content = job && jobView(job.id);
   if (content && !content.tabs.some((t) => t.key === env.tab)) env.tab = 'sum';
-  // 開著的那份按完就不在了：退回清單，那裡寫得出剛才的結果。
+  // 開著的那份按完就不在了：退回〔系統通知〕，那裡寫得出剛才的結果。
   let other = s && env.other ? otherView(env.other, view, TZ, env) : null;
-  if (s && env.other && !other) { env.other = 'list'; env.tab = 'sum'; other = otherView('list', view, TZ, env); }
-  if (other && !other.tabs.some((t) => t.key === env.tab)) env.tab = 'sum';
+  if (s && env.other && !other) { env.other = 'notice'; env.tab = 'sum'; other = otherView('notice', view, TZ, env); }
+  // 分頁不在了（每日整理過了半夜換了一批日期）：回第一頁。
+  if (other && !other.tabs.some((t) => t.key === env.tab)) env.tab = other.tabs[0]?.key ?? 'sum';
   if (other) renderOther(other, env.other, env.tab, view, env, enter);
   else renderDrawer(detail, content && { job, view: content, tab: env.tab, under: model ? model.cards.filter((c) => c.lead === job.id).length : 0 }, job ? around(job.id) : {}, env, enter);
   refocus();
@@ -313,6 +321,8 @@ setupViews({
     show: (tab) => { env.tab = tab; repaint(); },
   },
 });
+// 每日整理的內容與按鈕跟原本首頁同一份（lists.js）；抓回來時開著的是〔每日整理〕才重畫。
+setupLists({ getView: () => view, tz: TZ, reload, catchUp, redraw: repaint, host: { key: () => env.other, redraw: repaint } });
 bindPair({ pair, refresh: async () => { await reload(); repaint(); } });
 // 按鈕列按下去常會換位置：同一串連點的第二下不算。隔開的另一下（兩次確認）不受影響。
 $('drawer').addEventListener('click', (e) => { if (e.target.closest('.dfoot button, .tabs button')) moved = true; });

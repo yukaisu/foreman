@@ -1570,22 +1570,24 @@ export function loadOther(key) {
   const [kind, id] = key.split(':');
   return loadEntry(key, { [kind === 'rev' ? 'revision' : 'report']: Number(id) });
 }
-export function noticeView(id) {
+// 一則系統通知的內容。seen：新面板〔系統通知〕「看過的」那頁點開的，看過的回報都收（掛在工作上的也算），沒有〔看完了〕；
+// 內容另存一份（seen:編號），跟還沒看的那份分開，看完了之後還沒看那份照舊退回清單。
+export function noticeView(id, { seen = false } = {}) {
   const view = deps.getView();
-  const note = objects(view?.snapshot?.reports).find((r) => r.id === id && r.job === null);
-  if (!note || note.seen === true) return null;
-  const key = `report:${id}`;
+  const note = objects(view?.snapshot?.reports).find((r) => r.id === id && (seen ? r.seen === true : r.job === null));
+  if (!note || (!seen && note.seen === true)) return null;
+  const key = `${seen ? 'seen' : 'report'}:${id}`;
   const entry = cache.get(key) ?? { state: 'loading' };
   const rs = rowState(key);
   return {
-    title: str(note.title) ?? `通知 ${id}`,
+    title: str(note.title) ?? `${seen ? '回報' : '通知'} ${id}`,
     tabs: [{ key: 'sum', label: '內容' }],
     body: () => [
       entry.state === 'bad' ? failLine(entry, () => retry(key, { report: id })) : loadingNow(entry) ? hint('讀取中…') : null,
       kv('時間', clock(note.at, deps.tz)),
       str(entry.data?.text) ? doc(entry.data.text) : str(note.gist) ? doc(note.gist) : null,
     ],
-    foot: () => h('div', { class: 'r' }, button(ctxOf(view), rs, null, 'B27', '看完了', { cls: '', list: note.buttons ?? {}, scope: key, action: 'notice_seen' }), whyLine(rs), rs.res),
+    foot: () => (seen ? null : h('div', { class: 'r' }, button(ctxOf(view), rs, null, 'B27', '看完了', { cls: '', list: note.buttons ?? {}, scope: key, action: 'notice_seen' }), whyLine(rs), rs.res)),
   };
 }
 

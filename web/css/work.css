@@ -81,9 +81,9 @@ a.pg:hover{color:var(--ink);background:rgba(255,255,255,.05)}
 #find .fm{padding:10px 16px 12px;border-top:1px solid var(--line);font-size:14px;color:var(--ink-3)}
 kbd{font-family:inherit;font-size:12px;font-weight:600;line-height:1;padding:4px 7px;border:1px solid var(--edge-2);border-radius:5px;color:var(--ink-2)}
 
-/* 第二列：排法切換 */
-.bar2{display:flex;align-items:center;min-height:52px;padding:0 24px;border-bottom:1px solid rgba(200,220,240,.09);background:rgba(255,255,255,.012)}
-.mock{display:flex;gap:2px;padding:2px;border-radius:9px;box-shadow:inset 0 1px 3px rgba(0,0,0,.5)}
+/* 第二列：排法切換、入口、〔自動開始〕；放不下時往下一列排、靠右，不橫向捲動 */
+.bar2{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px 0;min-height:52px;padding:9px 24px;border-bottom:1px solid rgba(200,220,240,.09);background:rgba(255,255,255,.012)}
+.mock{display:flex;gap:2px;margin-right:auto;padding:2px;border-radius:9px;box-shadow:inset 0 1px 3px rgba(0,0,0,.5)}
 .mock button{display:flex;align-items:center;gap:7px;height:28px;padding:0 12px 0 10px;border-radius:6px;font-size:13px;font-weight:550;color:var(--ink-2);white-space:nowrap}
 .mock button:hover{color:var(--ink);background:#1D2832}
 .mock button[aria-pressed="true"]{color:var(--gold-hi);font-weight:650;background:linear-gradient(180deg,rgba(226,183,100,.25),rgba(226,183,100,.15));box-shadow:inset 0 0 0 1px var(--gold-line),0 2px 5px rgba(0,0,0,.35)}
@@ -252,10 +252,27 @@ main{padding-bottom:calc(var(--footh) + 20px)}
 .L3 .fold{grid-column:1/-1}
 
 /* 頁尾：字多時換行，右邊留給〔小事清單〕〔已結束〕 */
-.foot{position:fixed;inset:auto 0 0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;height:auto;min-height:36px;padding:8px 200px 8px 24px;border-top:1px solid rgba(200,220,240,.12);background:rgba(12,17,23,.94);backdrop-filter:blur(14px);font-size:13px;color:var(--ink-2)}
-#counts{text-align:center;overflow-wrap:anywhere}
+.foot{position:fixed;inset:auto 0 0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;height:auto;min-height:36px;padding:8px 200px 8px 24px;border-top:1px solid rgba(200,220,240,.12);background:rgba(12,17,23,.94);backdrop-filter:blur(14px);font-size:13px;color:var(--ink-2)}
+#counts{overflow-wrap:anywhere}
 .foot :is(a,#fresh,#other){color:var(--ink);text-decoration:underline;text-decoration-color:var(--edge-3);text-underline-offset:3px}
-.fn{color:var(--gold);font-weight:600}
+.quota{display:inline-flex;flex-wrap:wrap;gap:2px 28px}
+.quota b{font-weight:650;color:var(--ink)}
+.qa{display:inline-flex;flex-wrap:wrap;gap:0 14px}
+.qn{color:var(--ink)}
+.qs{color:var(--gold-hi);font-weight:600}
+
+/* 最上面的提醒：系統出問題的，一則一塊、全文，問題解決了那塊才不見 */
+#alerts:not(:empty){display:grid;gap:10px;padding:14px 24px 0}
+.alert{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:12px;align-items:start;padding:12px 16px;border:1px solid #C4645C;border-radius:10px;background:#3A1D1E;font-size:14.5px;line-height:1.75;color:#FBE9E7}
+.alert>.ic{width:18px;height:18px;margin-top:4px;color:#FF9C94}
+.alert .at{margin:0;min-width:0;overflow-wrap:anywhere}
+.alert b{font-weight:700;color:#fff}
+.alert a{color:inherit;text-decoration:underline;text-decoration-color:#C4645C;text-underline-offset:3px}
+.alert code{padding:2px 9px;border-radius:5px;background:#160B0C;font:13.5px/1.7 "JetBrains Mono","DejaVu Sans Mono",monospace;color:#fff}
+.alert .ab{display:flex;gap:8px}
+.alert .ab:empty{display:none}
+.alert .go{height:30px;padding:0 11px;border-color:#C4645C;background:none;color:#FBE9E7;white-space:nowrap}
+.alert .go:hover{background:rgba(196,100,92,.18)}
 .corners{position:absolute;right:24px;top:0;height:100%;display:flex;align-items:center;gap:18px}
 .corner{height:100%;padding:0 2px;white-space:nowrap}
 .corner .n{font-variant-numeric:tabular-nums}
@@ -375,12 +392,19 @@ dt::before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;
   .search kbd{display:none}
   .mock button{font-size:0;gap:0;padding:0 14px}
   #entries .entry{padding:0 12px}
+  /* 三顆入口放不進排法那排：自己佔一整列，排法與〔自動開始〕留在上面那列 */
+  .bar2 #entries{order:3;flex:1 0 100%;margin-left:0}
+  .bar2 #entries:not(:empty)+#auto{margin-left:auto}
   .board,.band,.band-g,.L3 .wlist{grid-template-columns:minmax(0,1fr)}
   .lrow{grid-template-areas:"i n n" ". s s"}
   .chain{display:none}
   .stc{justify-content:flex-start}
   .nmc{flex-wrap:wrap}
   .foot{padding:8px 14px 40px}
+  .quota,.qa{display:flex;flex-direction:column}.qa{flex-direction:row}
+  #alerts:not(:empty){padding:12px 14px 0}
+  .alert{grid-template-columns:18px minmax(0,1fr);padding:11px 13px}
+  .alert .ab{grid-column:2}
   .corners{right:14px;top:auto;bottom:0;height:38px}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -580,3 +604,13 @@ button.crumb{text-decoration:underline;text-decoration-color:var(--edge-3);text-
 .mk.changed{color:var(--gold-hi)}
 .mk.added{color:#7FE0B8}
 .mk.removed{text-decoration:line-through}
+
+/* 〔每日整理〕一則一塊：內容與按鈕是原本首頁那份（lists.js 的 card lc），樣子照〔系統通知〕的列 */
+.sb .card.lc{display:grid;grid-template-columns:16px minmax(0,1fr);gap:0 10px;margin-top:10px;padding:12px;border:1px solid rgba(170,198,224,.26);border-radius:9px;background:rgba(40,54,66,.45);box-shadow:none}
+.sb .lc>.ic{margin-top:5px;color:var(--gold)}
+.sb .lc .l1{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px}
+.sb .lc .hd{flex:1 1 240px;min-width:0;font-weight:600}
+.sb .lc .right{color:var(--ink-2)}
+.sb .lc .l2{margin-top:4px;line-height:1.65}
+.sb .lc .tx{overflow-wrap:anywhere}
+.sb .lc .acts{margin-top:8px}

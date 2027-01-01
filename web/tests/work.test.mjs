@@ -6,7 +6,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { classify, tabCount } from '../js/board.js';
 import { okHere } from '../js/dom.js';
 import { BLOCKED_LABEL, KIND_LABEL } from '../js/text.js';
-import { columnOf, detailOf, effort, FIND_MAX, findOf, footOf, hits, judge, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, QUICK, statusOf, SYS_MAX, turnOf, unseen, visible, wrapCountOf } from '../js/work-data.js';
+import { alertsOf, columnOf, detailOf, effort, FIND_MAX, findOf, hits, judge, keepView, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, noticeCount, QUICK, quotaOf, savedView, statusOf, turnOf, unseen, viewDefault, visible, wrapCountOf } from '../js/work-data.js';
 import { wrapOf } from '../js/wrap.js';
 
 const tz = 'Asia/Taipei';
@@ -121,7 +121,7 @@ test('每份假資料：沒結束的每件剛好出現一次（指揮線在那�
     const untouched = [...m.cards, ...m.leads].filter((c) => ['decide', 'start'].includes(c.ask)).length;
     // 剩事不在頁尾了：要你、自己沒有卡、也沒算在來源卡上的算在〔收尾〕（扣掉做完的結果那部分）。
     const inWrap = wrapCountOf(wrap, leftOnBoard(m)) - (wrap?.done.length ?? 0);
-    assert.equal(m.need + m.seen - untouched + footOf({ transport: 'up', now: fx.now, snapshot: s }, tz).other + inWrap, tabCount(classify(s), left), f);
+    assert.equal(m.need + m.seen - untouched + noticeCount(s) + inWrap, tabCount(classify(s), left), f);
     // 兩顆按鈕的件數等於各自篩出來的張數加指揮線那排。
     for (const turn of ['new', 'seen']) assert.equal(visible(m.cards, pick({ turn })).length + leadsShown(m, pick({ turn })).length, turn === 'new' ? m.need : m.seen, `${f} ${turn}`);
     for (const p of m.projects) assert.equal(visible(m.cards, pick({ project: p.name })).length, s.jobs.filter((j) => want.includes(j.id) && j.project === p.name).length, `${f} ${p.name}`);
@@ -343,21 +343,58 @@ test('右側說明：沒有的整列不出現，補了資料照補的寫', () =>
   assert.deepEqual(rowsOf(over), { out: '做好了' });
 });
 
-test('頁尾：系統提醒寫得出原因，按鈕沒開也寫，換新版不會被別的提醒擋住', () => {
+test('最上面的提醒：每則全文不截字，按鈕沒開、連不上也寫，換新版與拿不到資料不放這裡', () => {
   const base = { at: now, buttons_open: false, buttons_off_raw: '沒開', upgrade_raw: null, health: [], jobs: [] };
-  const foot = (o, v = {}) => footOf({ transport: 'up', now, snapshot: { ...base, ...o }, ...v }, tz);
-  assert.deepEqual(foot({ buttons_open: true, buttons_off_raw: null }), { other: 0, sys: null, late: null, fresh: false });
-  // 避免再犯放太久那則自成一段、連到那一頁：排在別則後面也看得到，不算進「等幾則」。
+  const alerts = (o, v = {}) => alertsOf({ transport: 'up', now, snapshot: { ...base, ...o }, ...v }, tz);
+  assert.deepEqual(alerts({ buttons_open: true, buttons_off_raw: null }), []);
+  const long = '備份沒做成，'.repeat(34); // 200 字以上
   const late = { raw: '避免再犯有 6 筆等你決定，最久的放了 9 天', since: now - 9 * 24 * HOUR, link: 'prevent.html' };
-  const both = foot({ buttons_open: true, buttons_off_raw: null, health: [{ raw: '備份沒做成', since: now }, late] });
-  assert.deepEqual([both.late, both.sys.more], [late.raw, '']);
-  assert.match(both.sys.text, /^備份沒做成/);
-  assert.match(foot({}).sys.bold, /按鈕/);
-  const f = foot({ buttons_open: true, buttons_off_raw: null, health: [{ raw: '備份沒做成'.repeat(20), since: now }, { raw: '乙', since: now }] }, { versionChanged: true });
-  assert.equal(f.sys.text, `${'備份沒做成'.repeat(SYS_MAX / 5)}…`);
-  assert.deepEqual([f.sys.bold, f.sys.more, f.fresh], ['系統提醒：', '等 2 則', true]);
-  assert.match(foot({}, { transport: 'down' }).sys.bold, /^連不上，資料停在/);
-  assert.equal(foot({ revisions: [{ id: 1 }], reports: [{ id: 1, job: null, seen: false }, { id: 2, job: null, seen: true }] }).other, 2);
+  const got = alerts({ buttons_open: true, buttons_off_raw: null, health: [{ raw: long, since: now }, late] }, { versionChanged: true });
+  assert.deepEqual(got.map((l) => l.kind), ['health', 'health']);
+  assert.ok(got[0].text.startsWith(long), '原文整段都要在，不截字');
+  assert.deepEqual([got[1].text, got[1].link], [late.raw, 'prevent.html']);
+  assert.match(alerts({})[0].bold, /按鈕/);
+  assert.match(alerts({}, { transport: 'down' })[0].bold, /^連不上，資料停在/);
+  assert.deepEqual(alertsOf({ transport: 'down', now, snapshot: null, error: { kind: 'unreachable' } }, tz), []);
+  assert.equal(noticeCount({ revisions: [{ id: 1 }], reports: [{ id: 1, job: null, seen: false }, { id: 2, job: null, seen: true }] }), 2);
+  assert.equal(noticeCount(null), 0);
+});
+
+test('頁尾額度：5 小時在 7 天前、80% 以上才寫重算、停了寫停到幾點、一小時沒更新才寫多久前讀到', () => {
+  const at = now + 2 * HOUR;
+  const acct = (o = {}) => ({ account: 'me@example.com', stopped: null, usage: [{ span: 'seven_day', used: 67, resets_at: at }, { span: 'five_hour', used: 79, resets_at: at }], read_at: now, ...o });
+  const [a] = quotaOf([acct()], now, tz);
+  assert.deepEqual(a, { name: 'me@example.com', spans: [{ label: '5 小時', used: 79, reset: null }, { label: '7 天', used: 67, reset: null }], stop: null, stale: null });
+  const [b] = quotaOf([acct({ usage: [{ span: 'five_hour', used: 80, resets_at: at }, { span: 'other', used: 1, resets_at: null }] })], now, tz);
+  assert.deepEqual(b.spans.map((u) => [u.label, u.reset]), [['5 小時', '12:00 重算'], ['other', null]]);
+  assert.equal(quotaOf([acct({ stopped: { since: now, until: at, raw: 'x' } })], now, tz)[0].stop, '停到 12:00');
+  assert.equal(quotaOf([acct({ stopped: { since: now, until: null, raw: 'x' } })], now, tz)[0].stop, '停著，等你看');
+  assert.equal(quotaOf([acct({ read_at: now - 59 * 60_000 })], now, tz)[0].stale, null);
+  assert.equal(quotaOf([acct({ read_at: now - 2 * HOUR })], now, tz)[0].stale, '2 小時前讀到');
+  assert.deepEqual(quotaOf([acct({ account: 3 }), null], now, tz), []);
+  assert.deepEqual(quotaOf(undefined, now, tz), []);
+});
+
+test('記住上次的樣子：讀不懂、不合、瀏覽器不准存都照預設；跟上次一樣不重寫', () => {
+  const box = (text) => ({ data: new Map(text === undefined ? [] : [['k', text]]), getItem(k) { return this.data.get(k) ?? null; }, setItem(k, v) { this.data.set(k, v); } });
+  const good = { layout: '3', pick: { project: 'findmybook', turn: 'new', lead: 7 } };
+  assert.deepEqual(savedView(box(JSON.stringify(good)), 'k'), good);
+  assert.deepEqual(savedView(box(), 'k'), viewDefault());
+  assert.deepEqual(savedView(box('{壞的'), 'k'), viewDefault());
+  assert.deepEqual(savedView(box(JSON.stringify({ layout: '9', pick: { project: 3, turn: 'x', lead: '7' } })), 'k'), viewDefault());
+  assert.deepEqual(savedView(box(JSON.stringify({ layout: '2', pick: null })), 'k'), { ...viewDefault(), layout: '2' });
+  const locked = { getItem() { throw new Error('SecurityError'); }, setItem() { throw new Error('QuotaExceeded'); } };
+  assert.deepEqual(savedView(locked, 'k'), viewDefault());
+  assert.deepEqual(savedView(null, 'k'), viewDefault());
+  assert.equal(keepView(locked, { ...good, query: '甲' }, null, 'k'), null);
+  const b = box();
+  let writes = 0;
+  const set = b.setItem.bind(b);
+  b.setItem = (k, v) => { writes += 1; set(k, v); };
+  const text = keepView(b, { ...good, query: '甲', folds: new Set(['x']) }, null, 'k');
+  assert.deepEqual(JSON.parse(b.getItem('k')), good, '搜尋字、收合不記');
+  assert.equal(keepView(b, good, text, 'k'), text);
+  assert.equal(writes, 1);
 });
 
 // 停在收尾、還有事要使用者決定的：算在來源那張卡上，頁尾不再算一次。
@@ -394,7 +431,7 @@ test('收尾那份假資料：603 號卡 3 件，來源已經結束的 3 件不�
   assert.equal(wrap.count - wrap.jobs.size - 3, 3);
   // 〔收尾〕：3 件做完的結果，加上卡上沒算到的 3 件剩事；頁尾不再算剩事。
   assert.equal(wrapCountOf(wrap, leftOnBoard(m)), 6);
-  assert.equal(footOf({ transport: 'up', now, snapshot: s }, tz).other, 0);
+  assert.equal(noticeCount(s), 0);
 });
 
 test('〔收尾〕的數字：變成工作還在走的、跟前一件一起修的不算，放棄了的那件算；扣掉卡上算過的；沒有就是 0', () => {

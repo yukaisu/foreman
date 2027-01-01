@@ -1,7 +1,7 @@
 // 新面板（work.html）的資料：整包首頁資料進、要畫的結構出。純函式，不碰畫面、不讀真的時鐘；時間與時區由呼叫端給。
 // 每件多一包 `card`（類型、在哪一欄、說明各列）時用它；沒有時只寫現有欄位說得出來的，說不出來的不給、畫面就不畫。
 import { isOpenNotice } from './board.js';
-import { blockedLabel, headline, HELD_BY, idleFrom, KIND_LABEL, monthDay, sysLines, throughSince, TRACKS, waited, waitsText, waitText, withCodes } from './text.js';
+import { ago, blockedLabel, headline, HELD_BY, idleFrom, KIND_LABEL, monthDay, resetText, spanLabel, sysLines, throughSince, TRACKS, waited, waitsText, waitText, whenLabel, withCodes } from './text.js';
 
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -381,18 +381,50 @@ export function detailOf(job, { now, tz, stalled = false, left = null, all = nul
   };
 }
 
-// 頁尾：另有幾件不是工作的要處理（改版報告、系統通知），與系統狀況的第一則。剩下的事算在〔收尾〕與卡片上。
-export const SYS_MAX = 40;
-const PREVENT = 'prevent.html';
-export function footOf(view, tz = undefined) {
-  const s = view.snapshot;
-  const other = objects(s?.revisions).length + objects(s?.reports).filter(isOpenNotice).length;
-  // 換新版那則獨立一段，不排進來。
-  // 避免再犯放太久的那則也獨立一段：它要連到那一頁，排在別則後面就看不到了。
-  const lines = sysLines(view, tz).filter((l) => l.kind !== 'web_version' && !l.link);
-  const late = objects(s?.health).find((x) => x.link === PREVENT && str(x.raw));
-  const [first] = lines;
-  const chars = Array.from(first?.text ?? '');
-  const why = first && ['health', 'upgrade'].includes(first.kind) ? `${chars.slice(0, SYS_MAX).join('')}${chars.length > SYS_MAX ? '…' : ''}` : '';
-  return { other, sys: first ? { bold: first.bold, text: why, more: lines.length > 1 ? `等 ${lines.length} 則` : '' } : null, late: late ? late.raw : null, fresh: view.versionChanged === true };
+// 〔另有 N 件要處理〕的件數：步驟表換新版、還沒看的系統通知。剩下的事算在〔收尾〕與卡片上。
+export const noticeCount = (s) => objects(s?.revisions).length + objects(s?.reports).filter(isOpenNotice).length;
+
+// 面板最上面的提醒：系統橫條每一則，原文不截。換新版那則在頁尾（它是按了重新整理就好的事），
+// 拿不到資料那則寫在看板的位置（renderNone），都不放這裡。
+export const alertsOf = (view, tz) => sysLines(view, tz).filter((l) => l.kind !== 'web_version' && l.kind !== 'no_data');
+
+// 頁尾的額度：每個帳號一筆 {name, spans: [{label, used, reset}], stop, stale}；帳號名是登入信箱。
+//   用量照 5 小時、7 天的順序，其他種類照它給的名字放後面；reset 是用到 80% 以上才給的「15:00 重算」。
+//   stop 是停用那句（停到幾點、停著等你看）；stale 是用量滿一小時沒更新時的「2 小時前讀到」。
+export const QUOTA_WARN = 80;
+const SPAN_ORDER = ['five_hour', 'seven_day'];
+export function quotaOf(accounts, now, tz) {
+  return objects(accounts).filter((a) => typeof a.account === 'string').map((a) => {
+    const rank = (u) => (SPAN_ORDER.includes(u.span) ? SPAN_ORDER.indexOf(u.span) : SPAN_ORDER.length);
+    const spans = objects(a.usage).filter((u) => Number.isFinite(u.used)).sort((x, y) => rank(x) - rank(y)).map((u) => ({
+      label: spanLabel(u.span), used: u.used, reset: u.used >= QUOTA_WARN && Number.isFinite(u.resets_at) ? resetText(u.resets_at, now, tz) : null,
+    }));
+    const st = a.stopped && typeof a.stopped === 'object' ? a.stopped : null;
+    const stop = !st ? null : Number.isFinite(st.until) ? `停到 ${whenLabel(st.until, now, tz)}` : '停著，等你看';
+    const stale = Number.isFinite(a.read_at) && Number.isFinite(now) && now - a.read_at >= HOUR ? `${ago(a.read_at, now)}讀到` : null;
+    return { name: a.account, spans, stop, stale };
+  });
+}
+
+// 記住上次的樣子：排法與篩選（專案、只看新的或看過還沒回、只看哪條指揮線）。搜尋字、收合、開著哪件都不記。
+// store 是 localStorage（或測試用的假的）；讀不到、讀不懂、瀏覽器不准存都當沒存，不合的那欄用預設。
+export const VIEW_KEY = 'foreman.work.view.v1';
+export const viewDefault = () => ({ layout: '1', pick: { project: null, turn: null, lead: null } });
+export function savedView(store, key = VIEW_KEY) {
+  const out = viewDefault();
+  let got;
+  try { got = JSON.parse(store?.getItem(key) ?? 'null'); } catch { return out; }
+  if (!got || typeof got !== 'object') return out;
+  if (['1', '2', '3'].includes(got.layout)) out.layout = got.layout;
+  const p = got.pick && typeof got.pick === 'object' ? got.pick : {};
+  if (typeof p.project === 'string') out.pick.project = p.project;
+  if (['new', 'seen'].includes(p.turn)) out.pick.turn = p.turn;
+  if (Number.isSafeInteger(p.lead)) out.pick.lead = p.lead;
+  return out;
+}
+// 寫進去；跟上次寫的一樣就不寫。回這次寫的字（呼叫端留著下次比），寫不進去回 null（下次再試）。
+export function keepView(store, value, last = null, key = VIEW_KEY) {
+  const text = JSON.stringify({ layout: value.layout, pick: { project: value.pick.project, turn: value.pick.turn, lead: value.pick.lead } });
+  if (text === last) return last;
+  try { store.setItem(key, text); return text; } catch { return null; }
 }

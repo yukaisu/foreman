@@ -5,7 +5,7 @@
 import { h, fill, icon } from './dom.js';
 import { isNew, pressable } from './rules.js';
 import { goalCounts, goalShorts } from './week.js';
-import { ago, goalDone, resetLabel, spanLabel, whenLabel, whyText } from './text.js';
+import { ago, goalDone, resetText, spanLabel, whenLabel, whyText } from './text.js';
 import { press, resultFor } from './act.js';
 import { NOT_YET } from './topbar.js';
 import { countOf, listDot, openList, openListKey } from './lists.js';
@@ -123,12 +123,6 @@ function quotaSection(s, now) {
   return h('div', { class: 'sec quota', 'data-sec': 'quota' }, h('span', { class: 'n' }, '額度'), accounts.map((a) => account(a, now)));
 }
 
-// 「13:00 重算」「12/12（六）重算」：時刻後面空一格，全形括號後面不空。
-function resetText(at, now) {
-  const t = resetLabel(at, now, zone);
-  return `${t}${/\d$/.test(t) ? ' ' : ''}重算`;
-}
-
 function account(a, now) {
   const st = a.stopped && typeof a.stopped === 'object' ? a.stopped : null;
   const state = !st ? null : Number.isFinite(st.until) ? `停到 ${whenLabel(st.until, now, zone)}` : '停著，等你看';
@@ -144,7 +138,7 @@ function account(a, now) {
         h('span', { class: 'qk' }, name),
         h('span', { class: `bar${u.used >= 100 ? ' full' : ''}`, role: 'img', 'aria-label': `${name}用了 ${u.used}%` }, fill),
         h('span', { class: 'qv' }, `${u.used}%`),
-        h('span', { class: 'qt' }, Number.isFinite(u.resets_at) ? resetText(u.resets_at, now) : '重算時間沒給'));
+        h('span', { class: 'qt' }, Number.isFinite(u.resets_at) ? resetText(u.resets_at, now, zone) : '重算時間沒給'));
     }),
     Number.isFinite(a.read_at) ? h('div', { class: 'qt' }, `${ago(a.read_at, now)}讀到`) : null);
 }
