@@ -362,6 +362,7 @@ const THESE: &str = "IN (SELECT value FROM json_each(?1))";
 /// - `job_waits` 只算還沒開始的（`pending`）：開始跑了就不再是在等。`waits` 沒結束都算：AI 停下問題目、他選了等另一件的，
 ///   狀態是在跑，但真的在等；條件已經到了（`met_at` 有值）的不算。
 /// - 還沒排進來的（還沒決定、以後再做）不算：數字會變大但不急。暫停的照樣算。
+///
 /// 拿掉任何一條，`tests/store_due.rs` 的「後面幾件」會紅。
 const BEHIND: &str = "SELECT on_id, count(*) FROM (\
      SELECT w.waits_for AS on_id, w.job_id FROM job_waits w JOIN jobs k ON k.id = w.job_id \
