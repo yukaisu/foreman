@@ -658,8 +658,9 @@ impl<'a> Snap<'a> {
         self.reader.blocks(None)
     }
 
-    pub fn leftovers_dropped(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
-        self.reader.leftovers_dropped(since)
+    /// `since` 之後人關掉的剩事（劃掉的、記成做好了的），〔拿回來〕用。
+    pub fn leftovers_closed(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
+        self.reader.leftovers_closed(since)
     }
 
     /// 小事清單上還沒清掉的，與每件在哪一批、或在等什麼。

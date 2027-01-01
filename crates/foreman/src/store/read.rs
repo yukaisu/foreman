@@ -1766,10 +1766,13 @@ impl Reader {
         self.leftover_rows(&format!("l.job_id = ?1 AND {LATEST}"), job)
     }
 
-    /// `since` 之後劃掉的剩事；結論還沒收掉的工作列的先不給。
-    pub fn leftovers_dropped(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
+    /// `since` 之後人關掉的剩事：劃掉的，與人記成做好了的（收進小事清單的是程式記的、拿不回來，不給）。
+    /// 結論還沒收掉的工作列的先不給。
+    pub fn leftovers_closed(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
         let at = conclusion::later("l.settled_at", "s");
-        let only = format!("l.state = 'dropped' AND {at} >= ?1 AND {LATEST}");
+        let only = format!(
+            "(l.state = 'dropped' OR (l.state = 'done' AND l.chore_id IS NULL)) AND {at} >= ?1 AND {LATEST}"
+        );
         self.without_open_conclusions(self.leftover_rows(&only, since)?, &mut BTreeMap::new())
     }
 
@@ -1844,13 +1847,15 @@ impl Reader {
              l.doubt, l.state, l.became_job, m.title, l.how, l.said, l.actor, l.note, \
              l.kind IN ('ai', 'later') AND l.state = 'open' AND l.yours = 0, l.go, l.looks > 0 AND l.go IS NULL, \
              l.job_id, s.title, {}, {}, l.chore_id, \
-             (SELECT {} FROM chores WHERE chores.id = l.chore_id), l.other_project \
+             (SELECT {} FROM chores WHERE chores.id = l.chore_id), l.other_project, \
+             l.id IN (SELECT id FROM leftovers WHERE {}) \
              FROM leftovers l JOIN jobs s ON s.id = l.job_id \
              LEFT JOIN jobs b ON b.id = l.by_job LEFT JOIN jobs m ON m.id = l.became_job \
              WHERE {only} ORDER BY l.job_id, l.run, l.n",
             live_sql(),
             stuck_sql(),
-            chores::OVER
+            chores::OVER,
+            leftovers::settleable()
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let named = |r: &Row, at: usize| -> rusqlite::Result<Option<(JobId, Option<String>)>> {
@@ -1893,6 +1898,7 @@ impl Reader {
                 not_made: not_made.flatten().map(str::to_string),
                 note,
                 looked,
+                can_settle: r.get(27)?,
             })
         })?;
         let mut rows: Vec<super::LeftoverRow> = rows.collect::<Result<_, _>>()?;

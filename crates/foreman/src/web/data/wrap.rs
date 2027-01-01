@@ -1,4 +1,4 @@
-//! 首頁的「收尾」：還沒談完的塊、最近劃掉的、最近做完的工作。欄位見 `web/format/README.md` 的「收尾」。
+//! 首頁的「收尾」：還沒談完的塊、最近關掉的（劃掉、記成做好了的）、最近做完的工作。欄位見 `web/format/README.md` 的「收尾」。
 
 use super::DAY;
 use crate::store::snap::Snap;
@@ -34,10 +34,10 @@ pub fn wrap_up(s: &Snap, now: Millis) -> Result<Value, StoreError> {
             })
         })
         .collect();
-    let dropped: Vec<Value> = (s.leftovers_dropped(since)?.iter())
+    let dropped: Vec<Value> = (s.leftovers_closed(since)?.iter())
         .map(|l| {
             let mut one = item(l);
-            // 〔拿回來〕：真的收不收由寫入那筆判斷，這裡一律畫。
+            // 〔拿回來〕：真的收不收由寫入那筆判斷，這裡一律畫。關掉的不會還收得了，蓋掉 B97、B98 不會漏。
             one["buttons"] = json!({"B81": {"can": true, "check": {"leftover": l.id}}});
             one
         })
@@ -51,11 +51,18 @@ fn named(id: JobId, title: &str) -> Value {
 
 fn item(l: &LeftoverRow) -> Value {
     let became = l.became_job.as_ref();
-    json!({
+    let mut one = json!({
         "id": l.id, "from": named(l.from.0, &l.from.1), "what": l.what, "why": l.why,
         "kind": l.kind, "kind_why": l.kind_why, "advice": l.advice, "state": l.state,
         "you": l.you, "live": l.live,
         "job": became.map(|(id, title)| named(*id, title.as_deref().unwrap_or_default())),
         "how": l.how, "note": l.not_alone.as_ref().or(l.queue.as_ref()).or(l.doubt.as_ref()).or(l.note.as_ref()),
-    })
+        "buttons": null,
+    });
+    // 〔做好了〕〔不用做〕：還收得了的才給，真的收不收由寫入那筆判斷。
+    if l.can_settle {
+        let b = json!({"can": true, "check": {"leftover": l.id}});
+        one["buttons"] = json!({"B97": b, "B98": b});
+    }
+    one
 }

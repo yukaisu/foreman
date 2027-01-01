@@ -825,6 +825,8 @@ pub struct LeftoverRow {
     pub not_made: Option<String>,
     /// 到了日子看過、還沒到，現在換到下一個日子等著（看過幾次、看到什麼寫在 `note`）。
     pub looked: bool,
+    /// 人現在收得了（記成做好了、不用做）：還沒處理，或變成的那件已經放棄。跟寫入那筆同一句條件（`leftovers::settleable`）。
+    pub can_settle: bool,
 }
 
 /// 停在收尾的工作，剩下的事現在怎樣。

@@ -664,9 +664,14 @@ const LEFTOVER: T = Obj(&[
     ("job", Opt(&ID_TITLE)),
     ("how", Opt(&Str)),
     ("note", Opt(&Str)),
+    ("buttons", Opt(&SETTLE)),
 ]);
 
-/// 劃掉的一件：同上，多〔拿回來〕。
+/// 還收得了的剩事的〔做好了〕〔不用做〕，收不了是 null。
+const SETTLE_ONE: T = Obj(&[("can", Bool), ("check", Obj(&[("leftover", Int)]))]);
+const SETTLE: T = Obj(&[("B97", SETTLE_ONE), ("B98", SETTLE_ONE)]);
+
+/// 關掉的一件：同上，多〔拿回來〕。
 const DROPPED: T = Obj(&[
     ("id", Int),
     ("from", ID_TITLE),
@@ -2197,10 +2202,10 @@ impl Checker<'_> {
         }
         if reply.get("ok") == Some(&Value::Bool(true)) {
             let same = reply.pointer("/job/id") == sent.get("job");
-            // 〔拿回來〕〔新增工作〕例外：是頁面層，但要回另開的、剩下它的或新開的那件。
+            // 〔拿回來〕〔做好了〕〔不用做〕〔新增工作〕例外：是頁面層，但要回另開的、剩下它的或新開的那件。
             let gives = matches!(
                 item.get("button").and_then(Value::as_str),
-                Some("B81" | "B92")
+                Some("B81" | "B92" | "B97" | "B98")
             );
             if (page_level && null_at(reply, "job") == gives) || (!page_level && !same) {
                 self.push(

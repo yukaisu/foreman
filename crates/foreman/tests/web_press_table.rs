@@ -2200,3 +2200,75 @@ fn the_conclusion_gate_closes_only_what_was_shown() {
     let plain = w.open("b", "加匯出指令", web_store::FLOW, true);
     assert!(!marked(&w, plain), "沒有這一關的表");
 }
+
+/// 〔做好了〕〔不用做〕：還沒處理的每件都有兩顆，照整包給的送；記成網頁按的、原因是那句。
+/// 收過的再送一次不收；最後一件收掉那件工作同一筆結束；按過的列進「最近關掉的」才拿得回來。
+/// 變成工作、那件還在做的沒有這兩顆，硬送也不收。
+#[test]
+fn closing_a_leftover_from_the_page() {
+    let mut w = World::full("web-press-close");
+    let running = w.ids["confirm_start"];
+    let items = turned_into(&mut w, &[running]);
+    let (became, open) = (items[0], items[1]);
+    let buttons = |item: i64| {
+        let blocks = home(&w)["wrap_up"]["blocks"].clone();
+        let all = blocks.as_array().unwrap().iter();
+        let mut items = all.flat_map(|b| b["items"].as_array().unwrap().clone());
+        items
+            .find(|x| x["id"] == item)
+            .map(|x| x["buttons"].clone())
+    };
+    let send = |button: &str, action: &str, item: i64| {
+        let all = json!({"format": 4, "button": button, "action": action, "job": null,
+            "version": null, "check": {"leftover": item}, "input": null});
+        press::once(&w.db, &w.h, &all, NOW).0
+    };
+    assert_eq!(buttons(became), Some(Value::Null), "變成工作、還在做的不畫");
+    let reply = send("B98", "leftover_drop", became);
+    assert_eq!(reply["error"], "refused", "變成工作、還在做的不收：{reply}");
+    assert_eq!(settled(&w, became).0, "job");
+    let b = buttons(open).unwrap();
+    assert_eq!(b["B97"]["check"]["leftover"], open, "{b}");
+    assert_eq!(b["B98"]["can"], true, "{b}");
+    let reply = send("B97", "leftover_done", open);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let source = w.reader.leftover_source(open).unwrap().unwrap();
+    assert_eq!(reply["job"]["id"], source, "回剩下它的那件：{reply}");
+    let (state, how, by) = settled(&w, open);
+    assert_eq!(
+        (state.as_str(), how.as_deref(), by.as_deref()),
+        ("done", Some("你在網頁按了〔做好了〕"), Some("web"))
+    );
+    let again = send("B98", "leftover_drop", open);
+    assert_eq!(again["error"], "refused", "收過的再送一次不收：{again}");
+    assert_eq!(settled(&w, open).0, "done", "第二次沒有改成不用做");
+    let closed = home(&w)["wrap_up"]["dropped"].clone();
+    let listed = (closed.as_array().unwrap().iter()).find(|x| x["id"] == open);
+    assert_eq!(
+        listed.map(|x| x["buttons"]["B81"]["can"].clone()),
+        Some(json!(true)),
+        "網頁按的做好了要列進最近關掉的：{closed}"
+    );
+}
+
+/// 最後一件用〔不用做〕關掉：那件停在收尾的工作同一筆結束；網頁按的記成 web，不是程式。
+#[test]
+fn the_last_leftover_closed_on_the_page_finishes_the_job() {
+    let mut w = World::full("web-press-close-last");
+    let list = vec![left("手機寬度按鈕太擠", "you", "拉開間距")];
+    let source = w.wrap("source", "收藏頁改版", list);
+    let item = w.reader.leftovers(source).unwrap()[0].id;
+    let all = json!({"format": 4, "button": "B98", "action": "leftover_drop", "job": null,
+        "version": null, "check": {"leftover": item}, "input": null});
+    let reply = press::once(&w.db, &w.h, &all, NOW).0;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let (state, how, by) = settled(&w, item);
+    assert_eq!(
+        (state.as_str(), how.as_deref(), by.as_deref()),
+        ("dropped", Some("你在網頁按了〔不用做〕"), Some("web"))
+    );
+    let Some(foreman::store::Read::Ok(r)) = w.reader.job(source).unwrap() else {
+        panic!("工作 {source} 讀不出來");
+    };
+    assert_eq!(r.row.job.status, Status::Done, "最後一件關掉那件就結束");
+}

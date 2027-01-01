@@ -314,9 +314,12 @@ const CHECK_ITEMS: &[(&str, &str, &str, &str)] = &[
     ("B27", "report_seen", "reports", "report"),
     ("B28", "quiz_", "quizzes", "quiz"),
     ("B81", "leftover_take_back", "wrap_up/dropped", "leftover"),
+    ("B97", "leftover_done", "wrap_up/blocks/*/items", "leftover"),
+    ("B98", "leftover_drop", "wrap_up/blocks/*/items", "leftover"),
 ];
 
 /// 照 `check` 裡的編號到整包那一欄找那一則；不是 `CHECK_ITEMS` 的動作回 `Ok(None)`。
+/// 欄名中間的 `*` 是「每一個」：`wrap_up/blocks/*/items` 是每一塊的 `items` 接起來。
 fn check_item<'a>(
     f: &'a Value,
     button: &str,
@@ -330,11 +333,16 @@ fn check_item<'a>(
         return Ok(None);
     };
     let id = &check[*key];
-    f["snapshot"]
-        .pointer(&format!("/{list}"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    let (outer, inner) = list.split_once("/*/").unwrap_or((list, ""));
+    let all = f["snapshot"]
+        .pointer(&format!("/{outer}"))
+        .and_then(Value::as_array);
+    let rows = all.into_iter().flatten().flat_map(|v| match inner {
+        "" => vec![v],
+        _ => (v.pointer(&format!("/{inner}")).and_then(Value::as_array))
+            .map_or_else(Vec::new, |a| a.iter().collect()),
+    });
+    rows.into_iter()
         .find(|item| item["id"] == *id)
         .map(Some)
         .ok_or_else(|| format!("{action} 的 check.{key} 是 {id}，整包的 {list} 裡找不到那一則"))
@@ -582,11 +590,17 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
             }
             let digest;
             let btn = if page_level {
-                // 〔拿回來〕〔新增工作〕例外：回另開的、剩下它的或新開的那件。
-                let gives_job = ["leftover_take_back", "job_new"].contains(&action);
+                // 〔拿回來〕〔做好了〕〔不用做〕〔新增工作〕例外：回另開的、剩下它的或新開的那件。
+                let gives_job = [
+                    "leftover_take_back",
+                    "leftover_done",
+                    "leftover_drop",
+                    "job_new",
+                ]
+                .contains(&action);
                 if !sent["version"].is_null() || r["reply"]["job"].is_null() == gives_job {
                     wrong.push(format!(
-                        "{at}：頁面層的送出 version 要是 null，回應 job 也是（〔拿回來〕〔新增工作〕要給）"
+                        "{at}：頁面層的送出 version 要是 null，回應 job 也是（〔拿回來〕〔做好了〕〔不用做〕〔新增工作〕要給）"
                     ));
                 }
                 if action.starts_with("upgrade_") {
