@@ -362,8 +362,10 @@ pub(in crate::store) fn open_ask(
     let Some((project, title, stream)) = found else {
         return Ok(None);
     };
-    // 補答接被補答那件自己的主線；那條後來不在了，交給 `write_job` 照專案找。
+    // 補答接被補答那件自己的主線；那條後來不在了，交給 `write_job` 照專案找。子專案帶那件挑過的。
     let stream = super::mainline::inherited(&tx, stream.as_deref())?;
+    let leads = frozen(&tx, &snapshot.fingerprint).is_ok_and(|f| f.table.leads());
+    let sub = super::subproject::inherited(&tx, job, &project, leads)?;
     let new = NewJob {
         project,
         title: format!("補問以後怎麼防：{title}"),
@@ -378,6 +380,7 @@ pub(in crate::store) fn open_ask(
         brief: Brief {
             purpose: Words::new("這件工作結束了，還沒回答以後怎麼防同樣的錯：補上。"),
             came_from: Some(job),
+            sub,
             ..Brief::default()
         },
     };

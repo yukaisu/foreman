@@ -976,6 +976,7 @@ fn open_fix(
         return Ok(Err(format!("小修的步驟表（{SMALL_FIX}）還沒發布")));
     };
     let mut stream = None;
+    let mut parent = 0;
     let mut new = tx.query_row(
         "SELECT l.what, l.why, l.advice, j.id, j.title, j.project, j.stream, \
                 EXISTS (SELECT 1 FROM prs WHERE job_id = j.id) \
@@ -985,6 +986,7 @@ fn open_fix(
             let text = |i: usize| r.get::<_, String>(i);
             let (what, why, advice, from) = (text(0)?, text(1)?, text(2)?, r.get::<_, JobId>(3)?);
             stream = r.get::<_, Option<String>>(6)?;
+            parent = from;
             // 沒有 PR 的（討論、量測、寫文件）沒有合併這回事。
             let when_left = if r.get(7)? { "合併後" } else { "做完後" };
             let mut about = format!(
@@ -1016,6 +1018,8 @@ fn open_fix(
         },
     )?;
     new.stream = mainline::inherited(tx, stream.as_deref())?;
+    let leads = frozen(tx, &new.snapshot.fingerprint).is_ok_and(|f| f.table.leads());
+    new.brief.sub = subproject::inherited(tx, parent, &new.project, leads)?;
     insert_fix(tx, now, &new)
 }
 
