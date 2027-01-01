@@ -2,7 +2,7 @@
 // 假的部分：工作與剩事是這裡手造的最小幾件。守不到：畫上畫面的樣子與真的按下去（web-check 守）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { backText, buttonsOf, doneLine, idleLine, sentence, wrapOf, youLine } from '../js/wrap.js';
+import { backText, buttonsOf, closedText, doneLine, idleLine, sentence, wrapGroupsOf, wrapOf, youLine } from '../js/wrap.js';
 import { fromLeftover } from '../js/board.js';
 
 const TZ = 'Asia/Taipei';
@@ -125,4 +125,28 @@ test('收尾：有話還沒人照做的不直接給〔合併〕，要先打開�
   assert.deepEqual(shown(job), ['看摘要', '合併']);
   assert.deepEqual(shown({ ...job, words: [{ at: 1, text: '先別合' }] }), ['看摘要再合併']);
   assert.deepEqual(shown({ ...job, talking: [{ n: 1, gist: '排序', quote: '我再想想', at: 1 }] }), ['看摘要再合併']);
+});
+
+test('〔收尾〕照塊分組：結果掛到它剩事所在、又有要你的第一塊；掛不上的照專案一組；空的塊不出現', () => {
+  const s = snap([], [block(1, [left({ from: { id: 7 } })]), block(2, [left({ you: false, from: { id: 8 } })])], {
+    done: [
+      { job: { id: 7, title: '甲' }, project: 'shop', at: 1, left: 1, blocks: [1] },
+      { job: { id: 8, title: '乙' }, project: 'shop', at: 1, left: 1, blocks: [2] },
+      { job: { id: 9, title: '丙' }, project: 'foreman', at: 1, left: 0, blocks: [] },
+      { job: { id: 10, title: '丁' }, project: 'shop', at: 1, left: 0, blocks: [] },
+    ],
+  });
+  const g = wrapGroupsOf(wrapOf(s));
+  assert.deepEqual(g.map((x) => [x.key, x.name, x.results.map((d) => d.id), x.items.length]), [
+    ['block:1', '塊 1', [7], 1],
+    ['done:shop', 'shop　剛做完', [8, 10], 0],
+    ['done:foreman', 'foreman　剛做完', [9], 0],
+  ]);
+  assert.deepEqual(wrapGroupsOf(null), []);
+});
+
+test('〔做好了〕〔不用做〕之後的那句：最後一件關掉寫那件走完了', () => {
+  assert.equal(closedText({ what: '跟倉管確認' }, true, { id: 3, place: 'this_week', state: 'waiting' }), '完成：「跟倉管確認」記成做好了');
+  assert.equal(closedText({ what: '跟倉管確認' }, false, { id: 3, code: 'C709', place: 'done' }), '完成：「跟倉管確認」記成不用做，工作 C709 沒有剩下的事了，走完了');
+  assert.equal(closedText({ what: '甲' }, true, null), '完成：「甲」記成做好了');
 });

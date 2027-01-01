@@ -23,6 +23,15 @@ use foreman_core::table::Table;
 use rusqlite::{OptionalExtension, Row};
 use std::collections::BTreeMap;
 
+/// 交接過的一件工作（`Snap::handed_over`）：編號、標題、專案、什麼時候交接完。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandedOver {
+    pub job: JobId,
+    pub title: String,
+    pub project: String,
+    pub at: Millis,
+}
+
 /// 只在 `Reader::one_read` 的閉包裡拿得到；沒有公開的建構法。
 pub struct Snap<'a> {
     reader: &'a Reader,
@@ -668,21 +677,30 @@ impl<'a> Snap<'a> {
         self.reader.chores(now)
     }
 
-    /// `since` 之後交接過了的工作（編號、標題、什麼時候），新的在前。交接說不過的不算；
+    /// `since` 之後交接過了的工作，新的在前。交接說不過的不算；
     /// 結論還沒收掉的、沒收掉就放棄的也不算。
-    pub fn handed_over(&self, since: Millis) -> Result<Vec<(JobId, String, Millis)>, StoreError> {
+    pub fn handed_over(&self, since: Millis) -> Result<Vec<HandedOver>, StoreError> {
         let conn = &self.reader.conn;
         let at = conclusion::later("max(x.at)", "j");
         let mut stmt = conn.prepare(&format!(
-            "SELECT j.id, j.title, {at} FROM leftover_lists x JOIN jobs j ON j.id = x.job_id \
+            "SELECT j.id, j.title, j.project, {at} FROM leftover_lists x JOIN jobs j ON j.id = x.job_id \
              JOIN runs r ON r.job_id = x.job_id AND r.run = x.run \
-             WHERE r.result = 'passed' GROUP BY j.id HAVING {at} >= ?1 ORDER BY 3 DESC, 1 DESC",
+             WHERE r.result = 'passed' GROUP BY j.id HAVING {at} >= ?1 ORDER BY 4 DESC, 1 DESC",
         ))?;
-        let rows = stmt.query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        let mut out: Vec<(JobId, String, Millis)> = Vec::new();
+        let rows = stmt.query_map([since], |r| {
+            Ok(HandedOver {
+                job: r.get(0)?,
+                title: r.get(1)?,
+                project: r.get(2)?,
+                at: r.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
         for row in rows {
             let row = row?;
-            if !conclusion::still_open(conn, row.0)? && !conclusion::never_accepted(conn, row.0)? {
+            if !conclusion::still_open(conn, row.job)?
+                && !conclusion::never_accepted(conn, row.job)?
+            {
                 out.push(row);
             }
         }

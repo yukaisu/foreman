@@ -12,7 +12,8 @@ pub fn wrap_up(s: &Snap, now: Millis) -> Result<Value, StoreError> {
     let since = now - DAYS * DAY;
     let blocks = s.blocks()?;
     let done: Vec<Value> = (s.handed_over(since)?.into_iter())
-        .map(|(job, title, at)| {
+        .map(|d| {
+            let job = d.job;
             // 這件剩下的、還沒有結果的，各在哪一塊。
             let mut left: Vec<i64> = Vec::new();
             for b in &blocks {
@@ -21,7 +22,7 @@ pub fn wrap_up(s: &Snap, now: Millis) -> Result<Value, StoreError> {
             }
             let count = left.len();
             left.dedup();
-            json!({"job": named(job, &title), "at": at, "left": count, "blocks": left})
+            json!({"job": named(job, &d.title), "project": d.project, "at": d.at, "left": count, "blocks": left})
         })
         .collect();
     let blocks: Vec<Value> = (blocks.iter())

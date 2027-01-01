@@ -58,6 +58,7 @@ const { jobView, loadJob, setupViews } = await import('../js/views.js');
 const { h } = await import('../js/dom.js');
 const { LISTS } = await import('../js/lists.js');
 const { openOther, otherView } = await import('../js/work-other.js');
+const { wrapOf, wrapRows } = await import('../js/wrap.js');
 const { autoArea, choices, closePop, codeOf, forgetJob, goLabel, laneNote, NOT_DRAWN, renderAct, reopenRow, sessionText, SETTLE_MS, waitInput, WAITS, WHAT_MAX } = await import('../js/work-act.js');
 
 const DAY = 86_400_000;
@@ -605,7 +606,12 @@ test('清單與改版報告裡，好幾件都有的同一顆按鈕認得出是�
   };
   const draw = (key) => h('div', {}, otherView(key, view, 'Asia/Taipei', env).body('sum'));
   const s = show(structuredClone(fixtures.find(([n]) => n === 'wrap-up')[1]));
-  one(draw('list'), ['B79', 'B10']);
+  one(draw('wrap'), ['B79', 'B10', 'B97', 'B98']);
+  // 原本首頁那份同一批剩事不畫〔做好了〕〔不用做〕，照舊叫「最近劃掉的」；新面板叫「最近關掉的」。
+  const old = h('div', {}, wrapRows(wrapOf(s), { up: true, snapshot: s, tz: 'Asia/Taipei', sel: null, isOpen: () => true, keep: () => {}, openJob: () => {} }));
+  assert.equal(old.querySelectorAll('[data-button="B97"]').length, 0);
+  assert.match(old.textContent, /最近劃掉的/);
+  assert.doesNotMatch(draw('wrap').textContent, /最近劃掉的/);
   s.revisions = [{ id: 9, table: 'demo', title: '小表', from: 1, to: 2 }];
   const on = s.jobs.find((j) => j.buttons?.B24)?.buttons.B24;
   const it = (job, more) => ({ job, title: `工作 ${job}`, state: 'needs_you', verdict: 'move_on', old_cell: '甲', new_cell: '乙', ai: '沒變', ...more });

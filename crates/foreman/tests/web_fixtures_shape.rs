@@ -762,6 +762,7 @@ const NESTED: &[(&str, T)] = &[
                 "done",
                 Arr(&Obj(&[
                     ("job", ID_TITLE),
+                    ("project", Str),
                     ("at", Time),
                     ("left", Int),
                     ("blocks", Arr(&Int)),
