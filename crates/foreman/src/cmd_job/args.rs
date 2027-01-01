@@ -253,6 +253,8 @@ pub struct NewCmd {
     /// `--type`：只會是 `card::WORK_TYPES` 裡的字。
     pub work_type: Option<String>,
     pub issue: IssueSaid,
+    /// `--due <2027-01-08>`：截止日；日期認不認、過了沒由開工作那一層查（`store/due.rs`），不對整件不開。
+    pub due: Option<String>,
 }
 
 /// `job press` 他那句話從哪裡來。
@@ -310,6 +312,7 @@ struct Raw {
     depth: Option<String>,
     work_type: Option<String>,
     issue: Option<String>,
+    due: Option<String>,
     /// `--no-issue` 給了沒（不接值）。
     no_issue: Option<()>,
     off: Option<()>,
@@ -340,7 +343,7 @@ struct Raw {
 pub const SWITCHES: [&str; 4] = ["--now", "--trial", "--no-issue", "--off"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 38] = [
+const FLAGS: [&str; 39] = [
     "--db",
     "--project",
     "--title",
@@ -379,6 +382,7 @@ const FLAGS: [&str; 38] = [
     "--ticket",
     "--n",
     "--under",
+    "--due",
 ];
 
 /// `args` 是 `job` 後面的參數（不含 `job` 本身）。
@@ -415,6 +419,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--type",
             "--issue",
             "--no-issue",
+            "--due",
         ],
         "start" | "approve" | "give" => &["--db", "--seen"],
         "retry" => &["--db", "--seen", "--send-back"],
@@ -436,6 +441,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--about-file",
             "--clash-file",
             "--stream",
+            "--due",
             "--why",
             "--seen",
         ],
@@ -505,6 +511,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     depth: raw.depth,
                     work_type: raw.work_type,
                     issue,
+                    due: raw.due,
                 }),
                 db: raw.db.map(PathBuf::from),
             })
@@ -620,6 +627,12 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         }
         "edit" => {
             let [job] = take(raw.positional, "job edit 後面要接工作編號")?;
+            if let Some(due) = raw.due {
+                let files = [&raw.purpose_file, &raw.about_file, &raw.clash_file];
+                let alone = files.iter().all(|f| f.is_none()) && raw.stream.is_none();
+                let db = raw.db.map(PathBuf::from);
+                return due_edit(&job, &due, alone, raw.seen, raw.why.as_deref(), db);
+            }
             let files = [&raw.purpose_file, &raw.about_file, &raw.clash_file];
             let stream = match raw.stream.as_deref() {
                 // 一起給時一樣改了、一樣被擋，會變成改了一半。
@@ -662,6 +675,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     clash: raw.clash_file.map(PathBuf::from),
                     stream,
                     write,
+                    due: None,
                 },
                 db: raw.db.map(PathBuf::from),
             })
@@ -1033,6 +1047,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--depth" => once(&mut raw.depth, lossy()).ok_or_else(twice)?,
             "--type" => once(&mut raw.work_type, lossy()).ok_or_else(twice)?,
             "--issue" => once(&mut raw.issue, lossy()).ok_or_else(twice)?,
+            "--due" => once(&mut raw.due, lossy()).ok_or_else(twice)?,
             "--send-back" => once(&mut raw.send_back, lossy()).ok_or_else(twice)?,
             "--done" => once(&mut raw.done, lossy()).ok_or_else(twice)?,
             "--drop" => once(&mut raw.drop, lossy()).ok_or_else(twice)?,
@@ -1056,6 +1071,46 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
     }
     Ok(raw)
 }
+
+/// `job edit <編號> --due <日期|無> --why <原因> --seen <版本號>`：改截止日這一種，一定要寫，不做只看。
+fn due_edit(
+    job: &OsString,
+    due: &str,
+    alone: bool,
+    seen_at: Option<String>,
+    why: Option<&str>,
+    db: Option<PathBuf>,
+) -> Result<Cmd, String> {
+    if !alone {
+        return Err(
+            "job edit 的 --due 要單獨下，不跟 --purpose-file、--about-file、--clash-file、--stream 一起給"
+                .to_string(),
+        );
+    }
+    let (Some(n), Some(why)) = (seen_at, why.and_then(Words::new)) else {
+        return Err(
+            "job edit 改截止日要給 --why <他為什麼要改> 與 --seen <你看到的版本號>，不能是空白"
+                .to_string(),
+        );
+    };
+    let day = due.trim();
+    let to = (day != NO_DUE).then(|| day.to_string());
+    Ok(Cmd::Edit {
+        job: job_id(job)?,
+        cmd: EditCmd {
+            purpose: None,
+            about: None,
+            clash: None,
+            stream: None,
+            write: Some((seen(Some(n), "job edit")?, why)),
+            due: Some(to),
+        },
+        db,
+    })
+}
+
+/// `--due` 給這個字是拿掉截止日。
+pub const NO_DUE: &str = "無";
 
 const GRASP_NEEDS_NOW: &str = "--know、--depth 要跟 --now 一起給：沒帶 --now 的工作，在首頁決定要不要做時會再選一次；\
      用 job start 開始的不會再問，要標就帶 --now 開";

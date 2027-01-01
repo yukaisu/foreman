@@ -128,6 +128,17 @@ pub fn stream(s: Option<&str>) -> String {
     }
 }
 
+/// `job show` 的截止日那行：「截止日：2027-01-08（12/31 改：1/8 Mac 要到手）」；開工作時填的寫「（12/31 開工作時填的）」。
+pub fn due_line(due: &crate::store::DueRow) -> String {
+    let day = crate::taipei::month_day(due.at);
+    let when = if due.why == crate::store::AT_OPEN {
+        format!("{day} {}", due.why)
+    } else {
+        format!("{day} 改：{}", plain(&due.why))
+    };
+    format!("截止日：{}（{when}）", due.due)
+}
+
 /// 第二行的子專案那一格；整個專案算別的專案的子專案時寫「那個專案／子專案」。
 pub fn sub(job_project: &str, sub: &crate::store::Sub) -> String {
     if sub.project == job_project {

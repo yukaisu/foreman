@@ -21,10 +21,10 @@ use crate::store::talks::TalkWrite;
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, BriefAct, By, ChoreDrop, ChoreDropped,
-    DropTrial, Dropped, EditAct, JobId, LookAct, MainlineDone, MainlineSet, MoveAct, NewJob,
-    OutputsMove, OutputsMoved, PickAct, Project, Publish, Published, RearrangeAct, SeenWrite,
-    SettleAct, Settled, SettledDone, SettledLine, SettledWrite, StoreError, SubprojectDone,
-    SubprojectSet, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct, Words,
+    DropTrial, Dropped, DueAct, DueSet, EditAct, JobId, LookAct, MainlineDone, MainlineSet,
+    MoveAct, NewJob, OutputsMove, OutputsMoved, PickAct, Project, Publish, Published, RearrangeAct,
+    SeenWrite, SettleAct, Settled, SettledDone, SettledLine, SettledWrite, StoreError,
+    SubprojectDone, SubprojectSet, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct, Words,
 };
 use crate::typed;
 use crate::web::pair::PairCode;
@@ -338,6 +338,21 @@ impl Door {
                 human(seen)?;
                 self.ask(Some(job), ask)
             }
+        }
+    }
+
+    /// 改截止日（`store/due.rs`）。是不是編輯器裡的 AI 下的由這裡認，記進 `dues.who`。
+    pub fn set_due(&self, mut act: DueAct) -> Result<DueSet, StoreError> {
+        let ask = Ask::SetDue {
+            job: act.job,
+            due: act.due.clone(),
+            why: act.why.clone(),
+            seen: act.seen,
+        };
+        act.editor = self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().set_due(act),
+            Door::Daemon { .. } => self.ask(Some(act.job), ask),
         }
     }
 

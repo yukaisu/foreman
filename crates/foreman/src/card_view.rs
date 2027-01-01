@@ -42,6 +42,8 @@ pub fn of(
         "incomplete": words.incomplete,
         "wait": side.wait.as_ref().map(|w| wait(w, heads)),
         "came_from": row.came_from.and_then(|id| named(id, heads)),
+        "due": side.due,
+        "behind": side.behind,
     });
     for (key, text) in words.each() {
         out[key] = json!(text);

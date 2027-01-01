@@ -59,6 +59,7 @@ fn every_ask() -> Vec<Ask> {
             work_type: Some("measure".to_string()),
             came_from: Some(410),
             sub: Some("後台".to_string()),
+            due: None,
         },
         under: Some(20),
     };
@@ -245,6 +246,18 @@ fn every_ask() -> Vec<Ask> {
             why: words("改了主意"),
             seen: 4,
         },
+        Ask::SetDue {
+            job: 21,
+            due: Some("2027-01-08".to_string()),
+            why: words("1/8 Mac 要到手"),
+            seen: 4,
+        },
+        Ask::SetDue {
+            job: 21,
+            due: None,
+            why: words("不趕了"),
+            seen: 5,
+        },
         Ask::PickUpgrade {
             upgrade: 4,
             job: 3,
@@ -425,7 +438,7 @@ fn every_ask() -> Vec<Ask> {
         },
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 45];
+    let mut seen = [false; 46];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -481,6 +494,7 @@ fn every_ask() -> Vec<Ask> {
             Ask::EditBrief { .. } => 36,
             Ask::ConclusionSeen { .. } => 37,
             Ask::Press(_) => 44,
+            Ask::SetDue { .. } => 45,
         };
         seen[i] = true;
     }
@@ -753,11 +767,15 @@ fn every_error() -> Vec<StoreError> {
             job: 1,
             why: "內容變了，重講一次".to_string(),
         },
+        StoreError::DueRefused {
+            job: 3,
+            why: "2027-02-30 這天不存在".to_string(),
+        },
     ]
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 67];
+    let mut seen = [false; 68];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -831,6 +849,7 @@ fn every_error() -> Vec<StoreError> {
             StoreError::SubprojectRefused(_) => 64,
             StoreError::TidyNotSaved(_) => 65,
             StoreError::SpokenRefused { .. } => 66,
+            StoreError::DueRefused { .. } => 67,
         };
         seen[i] = true;
     }

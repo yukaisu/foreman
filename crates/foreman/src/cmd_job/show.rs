@@ -110,6 +110,11 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             .map(|at| format!("從 {} 開始等你", text::ago(now, at))),
     );
     say(&head.join(" · "));
+    match reader.due_of(job) {
+        Ok(Some(due)) => say(&text::due_line(&due)),
+        Ok(None) => {}
+        Err(e) => return report(ctx, &e),
+    }
     if let Err(e) = print_family(ctx, &reader, row) {
         return report(ctx, &e);
     }

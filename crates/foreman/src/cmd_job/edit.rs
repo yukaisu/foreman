@@ -42,9 +42,14 @@ pub struct EditCmd {
     pub stream: Option<Words>,
     /// 要寫才有：（看到第幾版, 為什麼）。
     pub write: Option<(i64, Words)>,
+    /// `--due`：改截止日（`due.rs`），裡面是 `None` 是拿掉；一定跟 `write` 一起給，不跟上面四個一起給。
+    pub due: Option<Option<String>>,
 }
 
 pub fn run(ctx: &Ctx, job: JobId, cmd: &EditCmd) -> u8 {
+    if let (Some(due), Some(write)) = (&cmd.due, &cmd.write) {
+        return super::due::run(ctx, job, due.as_deref(), write);
+    }
     if let Some(to) = &cmd.stream {
         return super::restream::run(ctx, job, to, cmd.write.as_ref());
     }

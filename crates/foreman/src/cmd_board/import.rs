@@ -160,6 +160,7 @@ fn new_job(r: &Row, known: &Known, jobs: &BTreeMap<&str, JobId>) -> Result<NewJo
             came_from: None,
             // 舊看板沒有子專案：照標題現算。
             sub: None,
+            due: None,
         },
     })
 }

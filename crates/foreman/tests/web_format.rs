@@ -216,6 +216,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::Lent { .. } => "Lent",
         StoreError::NoSub { .. } => "NoSub",
         StoreError::SubprojectRefused(_) => "SubprojectRefused",
+        StoreError::DueRefused { .. } => "DueRefused",
     }
 }
 

@@ -272,6 +272,10 @@ pub struct Side {
     pub lead_plan: bool,
     pub snooze: Option<SnoozeRow>,
     pub seen_at: Option<Millis>,
+    /// 截止日（台北日期 `YYYY-MM-DD`），`dues` 最新那列；沒填、拿掉了是 `None`（`store/due.rs`）。
+    pub due: Option<String>,
+    /// 還沒結束、已經排進來的工作裡，有幾件在等這件（`job_waits` 與 `waits` 的等另一件，同一件只算一次；見 `BEHIND`）。
+    pub behind: u32,
     pub output_dir: Option<String>,
     pub questions: Vec<QuestionRow>,
     pub check: Option<CheckRow>,
@@ -351,6 +355,22 @@ pub struct AccountRow {
 
 /// 這句 SQL 只看這幾件工作：`?1` 是編號的 JSON 陣列。
 const THESE: &str = "IN (SELECT value FROM json_each(?1))";
+
+/// 每件有幾件在等它（卡片的「後面 N 件在等它」）。兩種等法：開工作時寫的「要等誰」（`job_waits`），與面板、回答 AI 的題目時
+/// 選的「等另一件」（`waits` 的 `job`）。`UNION` 把同一對去掉重複，同一件兩種都設只算一次。
+/// - 結束沒結束看 `status`，不看去處：做完的工作去處照樣留在本週。
+/// - `job_waits` 只算還沒開始的（`pending`）：開始跑了就不再是在等。`waits` 沒結束都算：AI 停下問題目、他選了等另一件的，
+///   狀態是在跑，但真的在等；條件已經到了（`met_at` 有值）的不算。
+/// - 還沒排進來的（還沒決定、以後再做）不算：數字會變大但不急。暫停的照樣算。
+/// 拿掉任何一條，`tests/store_due.rs` 的「後面幾件」會紅。
+const BEHIND: &str = "SELECT on_id, count(*) FROM (\
+     SELECT w.waits_for AS on_id, w.job_id FROM job_waits w JOIN jobs k ON k.id = w.job_id \
+     WHERE k.status = 'pending' AND k.place IN ('this_week', 'paused') \
+     UNION \
+     SELECT x.on_job, x.job_id FROM waits x JOIN jobs k ON k.id = x.job_id \
+     WHERE x.kind = 'job' AND x.met_at IS NULL AND k.status NOT IN ('done', 'cancelled') \
+     AND k.place IN ('this_week', 'paused')\
+     ) WHERE on_id {THESE} GROUP BY on_id";
 
 impl<'a> Snap<'a> {
     pub(super) fn new(reader: &'a Reader) -> Snap<'a> {
@@ -793,6 +813,20 @@ impl<'a> Snap<'a> {
                 Ok(())
             },
         )?;
+        put(
+            &format!(
+                "SELECT d.job_id, d.due FROM dues d WHERE d.id = \
+                 (SELECT max(id) FROM dues WHERE job_id = d.job_id) AND d.job_id {THESE}"
+            ),
+            &|s, r| {
+                s.due = r.get(1)?;
+                Ok(())
+            },
+        )?;
+        put(&BEHIND.replace("{THESE}", THESE), &|s, r| {
+            s.behind = r.get(1)?;
+            Ok(())
+        })?;
         // 碰過衝突的很少，才逐件問同意還算不算數。
         let hit = std::cell::RefCell::new(Vec::new());
         self.each(

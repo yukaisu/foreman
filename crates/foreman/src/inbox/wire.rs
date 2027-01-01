@@ -98,7 +98,8 @@ use std::collections::BTreeMap;
 /// 52：`StoreError` 多 `TidyNotSaved`（收尾記要刪卻沒帶存好的那句與幾點刪）。
 /// 53：多了改一件工作記的產出資料夾的要求（`OutputsMove`，回 `OutputsMoved`）。
 /// 54：多了替使用者按的要求（`Press`），`StoreError` 多 `SpokenRefused`。
-pub const FORMAT: u32 = 54;
+/// 55：多了改截止日的要求（`SetDue`，回 `DueSet`），開工作的 `Brief` 多 `due`，`StoreError` 多 `DueRefused`。
+pub const FORMAT: u32 = 55;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -230,6 +231,13 @@ pub enum Ask {
         purpose: Option<Words>,
         about: Option<Words>,
         clash: Option<Words>,
+        why: Words,
+        seen: i64,
+    },
+    /// 改截止日（`due` 是 `None` 是拿掉）。不加那件的版本號，`seen` 只確認他看到的是現在那件。
+    SetDue {
+        job: JobId,
+        due: Option<String>,
         why: Words,
         seen: i64,
     },
@@ -368,6 +376,7 @@ impl Ask {
             | Ask::Rearrange { job, .. }
             | Ask::HoldPlan { job, .. }
             | Ask::EditBrief { job, .. }
+            | Ask::SetDue { job, .. }
             | Ask::JobTalk { job, .. }
             | Ask::ConclusionSeen { job, .. }
             | Ask::Sorted { job, .. }
@@ -413,6 +422,7 @@ impl Ask {
                 false => "拿掉計畫要你看",
             },
             Ask::EditBrief { .. } => "改目標、說明",
+            Ask::SetDue { .. } => "改截止日",
             Ask::PickUpgrade { .. } => "改版選做法",
             Ask::UndoUpgrade { .. } => "改版換回",
             Ask::SetCriteria { .. } => "改完成條件",
@@ -451,6 +461,7 @@ impl Ask {
             | Ask::Give { .. }
             | Ask::Edit { .. }
             | Ask::EditBrief { .. }
+            | Ask::SetDue { .. }
             | Ask::PublishTable(_)
             | Ask::DropTrial(_)
             | Ask::SetProject(_)

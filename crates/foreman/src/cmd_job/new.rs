@@ -58,6 +58,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
         depth,
         work_type,
         issue,
+        due,
     } = cmd;
     let table_path = table.as_path();
     let at = super::now();
@@ -176,6 +177,7 @@ pub fn run(ctx: &Ctx, cmd: NewCmd) -> u8 {
             work_type,
             came_from: None,
             sub,
+            due,
         },
     };
     let fingerprint = new.snapshot.fingerprint.clone();
