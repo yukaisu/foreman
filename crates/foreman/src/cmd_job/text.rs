@@ -12,7 +12,7 @@ use crate::store::codes::label;
 use crate::store::denials::DeniedRow;
 use crate::store::helpers::{HelperRow, ROUND};
 use crate::store::snap::AccountRow;
-use crate::store::stall::{Ring, Shown, StallCheck, due_at};
+use crate::store::stall::{self, Ring, Shown, StallCheck, due_at};
 use crate::store::{
     By, Conclusion, JobId, LOOK_EDITOR, LOOK_YOU, LeftoverRow, Mark, Millis, NO_PROJECT, Read,
     Readable, RunRow, StoreError, WrapUp, mainline_fix,
@@ -1626,15 +1626,11 @@ pub fn asides(
 /// 為什麼叫它去看，白話。安靜用這一列自己的時刻算（不用現在的常數：常數以後改了，舊紀錄照樣對）；
 /// 重複那種有存下細節（出現幾次、最近一次幾點、什麼動作、回來的開頭）就用細節，洗過控制字元、接成一行。
 fn ring_text(row: &StallCheck) -> String {
-    let detail = (row.detail.as_deref().unwrap_or_default().lines())
-        .map(plain)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    match row.key.ring {
-        Ring::Quiet => format!("{}沒有新動作", took(row.at.saturating_sub(row.key.mark))),
-        Ring::Repeat if !detail.is_empty() => detail,
-        Ring::Long | Ring::Repeat => row.key.ring.words().to_string(),
+    let detail = stall::said(row.detail.as_deref()).map(|d| d.replace('\n', " "));
+    match (row.key.ring, detail) {
+        (Ring::Quiet, _) => format!("{}沒有新動作", took(row.at.saturating_sub(row.key.mark))),
+        (Ring::Repeat, Some(detail)) => detail,
+        (Ring::Long | Ring::Repeat, _) => row.key.ring.words().to_string(),
     }
 }
 

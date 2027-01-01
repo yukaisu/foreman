@@ -350,7 +350,7 @@ pub fn due_at(c: &StallCheck) -> Option<Millis> {
 }
 
 /// 查的 AI 寫的一段字（為什麼響的細節也是：動作與回來的開頭是做事的 AI 的）：照換行分行、每行洗掉控制字元與改方向的字（整段一起洗會黏成一行），空的那行丟掉；全空是 `None`。
-fn said(text: Option<&str>) -> Option<String> {
+pub(crate) fn said(text: Option<&str>) -> Option<String> {
     let lines: Vec<String> = (text.unwrap_or_default().lines())
         .map(foreman_core::said::plain)
         .filter(|l| !l.is_empty())

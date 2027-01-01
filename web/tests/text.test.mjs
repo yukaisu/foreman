@@ -1111,7 +1111,7 @@ test('摘要「另一個 AI」看卡住：五種狀態的句子、最晚幾點�
   // 重複那種帶了細節就用細節（接成一行、句尾的句號拿掉）；只有空白、或不是重複那種的細節不用。
   const detail = '同一個動作、同樣的結果出現了 6 次，最近一次在 09:34:05。\n動作：Bash make。';
   assert.equal(say({ ...base, state: 'waiting', ring: 'repeat', detail, due_at: NOW + MIN }), '同一個動作、同樣的結果出現了 6 次，最近一次在 09:34:05。 動作：Bash make，09:35 決定派它去看有沒有卡住，還沒派出去，最晚 10:01 會有結果。');
-  assert.equal(say({ ...base, state: 'waiting', ring: 'repeat', detail: ' \n ', due_at: NOW + MIN }).split('，')[0], '一直做同一個動作、得到同樣結果');
+  for (const blank of [' \n ', '。']) assert.equal(say({ ...base, state: 'waiting', ring: 'repeat', detail: blank, due_at: NOW + MIN }).split('，')[0], '一直做同一個動作、得到同樣結果', JSON.stringify(blank));
   assert.equal(say({ ...base, state: 'waiting', detail, due_at: NOW + MIN }).split('，')[0], '09:20 之後沒有新動作');
   // 沒有那一筆、認不得的狀態：不畫那列。
   assert.equal(say(null), null);
