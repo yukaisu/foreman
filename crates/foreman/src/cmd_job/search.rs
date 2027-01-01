@@ -285,7 +285,7 @@ fn tail(
 /// 收集四個來源要搜的：資料檔讀成一份一份，檔案先列出來（`Listed`），讀交給 `files::read_all`。
 fn gather(ctx: &Ctx, project: Option<&str>) -> Pile {
     let mut pile = Pile::default();
-    let mut codes: BTreeMap<String, String> = BTreeMap::new();
+    let mut codes: BTreeMap<String, (String, String)> = BTreeMap::new();
     let jobs = from_db(ctx, project, &mut pile, &mut codes);
     // 印出來的位置要能照抄給 `--read`：`--db` 給相對路徑時先轉成完整路徑。
     let runs =
@@ -297,12 +297,13 @@ fn gather(ctx: &Ctx, project: Option<&str>) -> Pile {
     pile
 }
 
-/// 資料檔那一份。回（內部數字 → （名字, 專案））給後面認執行資料夾與產出資料夾。
+/// 資料檔那一份。回（內部數字 → （名字, 專案））給後面認執行資料夾；`codes` 填（編號 → （名字, 專案）），
+/// 含 `--project` 篩掉的，給產出資料夾認是哪一件、哪個專案。
 fn from_db(
     ctx: &Ctx,
     project: Option<&str>,
     pile: &mut Pile,
-    codes: &mut BTreeMap<String, String>,
+    codes: &mut BTreeMap<String, (String, String)>,
 ) -> BTreeMap<JobId, (String, String)> {
     let mut jobs = BTreeMap::new();
     let reader = match open_reader(&ctx.db) {
@@ -327,7 +328,7 @@ fn from_db(
     for b in &briefs {
         let name = label(b.id, b.code.as_deref());
         if let Some(c) = &b.code {
-            codes.insert(c.clone(), name.clone());
+            codes.insert(c.clone(), (name.clone(), b.project.clone()));
         }
         if project.is_some_and(|p| p != b.project) {
             continue;
@@ -426,14 +427,24 @@ fn kind_name(r: &Row) -> String {
 }
 
 /// 產出：各專案設的產出位置底下 `lines/` 每個資料夾第一層。資料夾名字開頭的編號認是哪一件。
-fn from_outputs(project: Option<&str>, pile: &mut Pile, codes: &BTreeMap<String, String>) {
+/// 幾個專案可以共用同一個產出位置：`--project` 時編號是別的專案的 foreman 工作就不搜；
+/// 認不出的（舊看板的編號、沒有編號）算那個產出位置的專案。
+fn from_outputs(
+    project: Option<&str>,
+    pile: &mut Pile,
+    codes: &BTreeMap<String, (String, String)>,
+) {
     for (p, dir) in std::mem::take(&mut pile.homes) {
         if project.is_some_and(|want| want != p) {
             continue;
         }
         for (sub, name) in pile.listed.subdirs(&Path::new(&dir).join("lines")) {
             let code = files::leading_code(&name).unwrap_or(&name);
-            let who = codes.get(code).cloned().unwrap_or_else(|| code.to_string());
+            let who = match codes.get(code) {
+                Some((_, of)) if project.is_some_and(|want| want != of) => continue,
+                Some((name, _)) => name.clone(),
+                None => code.to_string(),
+            };
             pile.listed.first_level(&sub, &who, "產出", &OUTPUT_EXTS);
         }
     }
@@ -457,22 +468,23 @@ fn from_board(ctx: &Ctx, project: Option<&str>, pile: &mut Pile) {
     }
     for top in [board.clone(), board.join("archive")] {
         for (dir, name) in pile.listed.subdirs(&top) {
-            if files::leading_code(&name) != Some(name.as_str())
-                || name.chars().all(|c| c.is_ascii_digit())
-            {
-                continue;
-            }
-            if !dir.join("item.json").exists() {
+            // 有 `item.json` 的資料夾就是一條線，名字不一定是編號（`P6.1`）；全是數字的不是舊看板的線。
+            if name.chars().all(|c| c.is_ascii_digit()) || !dir.join("item.json").exists() {
                 continue;
             }
             if let Some(p) = project {
                 match files::board_item(&dir) {
                     Ok((_, _, Some(repo))) if repo == p => {}
+                    Ok((_, _, Some(_))) => continue,
                     Ok((_, _, None)) => {
                         pile.board_unknown += 1;
                         continue;
                     }
-                    _ => continue,
+                    // 讀不出是哪個專案：可能漏了，照實記。
+                    Err(why) => {
+                        pile.listed.unread.insert(dir.join("item.json"), why);
+                        continue;
+                    }
                 }
             }
             pile.board_lines += 1;
@@ -496,15 +508,15 @@ fn name_board_owners(pile: &mut Pile, found: &search::Found) {
         let dir = [board.join(&name), board.join("archive").join(&name)]
             .into_iter()
             .find(|d| d.join("item.json").exists());
-        if let Some(Ok((title, state, _))) = dir.as_deref().map(files::board_item) {
-            let state = if state.is_empty() {
-                "舊看板".to_string()
-            } else {
-                format!("舊看板，{state}")
-            };
-            pile.owners
-                .insert(name.clone(), Owner { name, title, state });
-        }
+        let (title, state) = match dir.as_deref().map(files::board_item) {
+            Some(Ok((title, state, _))) if state.is_empty() => (title, "舊看板".to_string()),
+            Some(Ok((title, state, _))) => (title, format!("舊看板，{state}")),
+            // 標題讀不出來照實寫在名字後面；內容照樣搜到了，不算漏。
+            Some(Err(why)) => (String::new(), format!("舊看板，{why}")),
+            None => continue,
+        };
+        pile.owners
+            .insert(name.clone(), Owner { name, title, state });
     }
 }
 

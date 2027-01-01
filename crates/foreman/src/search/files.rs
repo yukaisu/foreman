@@ -40,10 +40,12 @@ impl Form {
         }
     }
 
-    /// 執行資料夾的檔是控制程式自己寫的，本來就不會是捷徑、也不會有第二個名字；是捷徑或硬連結就不讀，當成讀不到
+    /// 執行資料夾的檔是控制程式自己寫的，本來就不會有第二個名字；有硬連結就不讀，當成讀不到
     /// （工作裡的 AI 准下搜尋，擺一個連到別處的名字就能借它讀到不准讀的檔）。
-    fn follows_links(self) -> bool {
-        self == Form::Plain
+    /// 照原文讀的（產出、舊看板）准硬連結：放好產出時會留硬連結。檔是捷徑時哪一種都不跟，
+    /// 舊位置留的捷徑是資料夾，由列資料夾那一步跟（`subdirs`、`first_level`）。
+    fn own_record(self) -> bool {
+        self != Form::Plain
     }
 }
 
@@ -71,26 +73,21 @@ pub struct Listed {
 impl Listed {
     /// 加一個檔：同一個檔列過就跳過，超過大小記進 `too_big`。
     pub fn add(&mut self, path: PathBuf, owner: &str, kind: String, form: Form) {
-        // 不跟捷徑的不換成真正的位置：捷徑指到的檔要照自己的名字列，不能先佔掉它的名額。
-        let real = if form.follows_links() {
-            path.canonicalize().unwrap_or_else(|_| path.clone())
-        } else {
-            path.clone()
+        // 只把上層資料夾換成真正的位置（舊位置的資料夾捷徑與新位置算同一個檔）；檔本身是捷徑時照自己的名字列，
+        // 不能先佔掉它指到那個檔的名額。
+        let real = match (path.parent().map(Path::canonicalize), path.file_name()) {
+            (Some(Ok(dir)), Some(name)) => dir.join(name),
+            _ => path.clone(),
         };
         if !self.seen.insert(real) {
             return;
         }
-        let meta = if form.follows_links() {
-            path.metadata()
-        } else {
-            path.symlink_metadata()
-        };
-        match meta {
+        match path.symlink_metadata() {
             Ok(m) if !m.is_file() => {
                 self.unread
                     .insert(path, "不是一般的檔（捷徑不跟）".to_string());
             }
-            Ok(m) if !form.follows_links() && std::os::unix::fs::MetadataExt::nlink(&m) > 1 => {
+            Ok(m) if form.own_record() && std::os::unix::fs::MetadataExt::nlink(&m) > 1 => {
                 self.unread
                     .insert(path, "有別的名字連到同一個檔（硬連結不讀）".to_string());
             }
@@ -175,7 +172,7 @@ impl Listed {
         }
     }
 
-    /// 一個資料夾第一層的 `.md`、`.txt`、`.csv`（`exts`）。只略過資料夾；其他讀不到的（斷掉的捷徑）由 `add` 記下來。
+    /// 一個資料夾第一層的 `.md`、`.txt`、`.csv`（`exts`）。只略過資料夾；檔是捷徑、讀不到的由 `add` 記下來。
     pub fn first_level(&mut self, dir: &Path, owner: &str, label: &str, exts: &[&str]) {
         let mut files: Vec<PathBuf> = (self.entries(dir).into_iter())
             .filter(|e| !e.file_type().is_ok_and(|t| t.is_dir()))
@@ -266,10 +263,10 @@ pub fn read_all(
 /// 讀一個檔、轉成字。
 pub fn read(w: &Want) -> Result<Doc, String> {
     let max = w.form.max();
-    let bytes = if w.form.follows_links() {
-        read_file::read_linked(&w.path, max)
-    } else {
+    let bytes = if w.form.own_record() {
         read_file::read_unlinked(&w.path, max)
+    } else {
+        read_file::read_regular(&w.path, max).map(|(b, _)| b)
     }
     .map_err(|e| e.to_string())?;
     let raw = String::from_utf8_lossy(&bytes);
@@ -335,8 +332,8 @@ fn asks(raw: &str) -> String {
 /// 舊看板一條線的標題、狀態與 repo（`item.json`）；讀不到回原因。
 pub fn board_item(dir: &Path) -> Result<(String, String, Option<String>), String> {
     let at = dir.join("item.json");
-    let bytes =
-        read_file::read_linked(&at, PLAIN_MAX).map_err(|e| format!("item.json 讀不到：{e}"))?;
+    let (bytes, _) =
+        read_file::read_regular(&at, PLAIN_MAX).map_err(|e| format!("item.json 讀不到：{e}"))?;
     let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("item.json 讀不懂：{e}"))?;
     let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     Ok((

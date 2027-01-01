@@ -1122,6 +1122,9 @@ fn searches_first(order: &Order) -> bool {
 /// 「先搜以前做過什麼」那段的標題；題目有沒有這段由測試拿它找。
 pub const SEARCH_FIRST_TITLE: &str = "## 先搜以前做過什麼";
 
+/// 指令不帶 `--db`：工作裡的 AI 下的 `foreman` 用預設資料檔位置，正式機的控制程式也用預設位置；
+/// 控制程式用別的 `--db` 起來時會搜到預設那份（PR 內文〈Risk〉寫明）。接手、討論那兩份是印給編輯器裡的 AI，
+/// 照當下的 `--db` 換進去（`{foreman}`）；這段是派工題目的固定字，沒有換。
 const SEARCH_FIRST: &str = "\n\n## 先搜以前做過什麼
 動手寫之前，先用 foreman job search 搜以前的工作有沒有做過、談過、定過同一件事：foreman 與舊看板的筆記、計畫、審查、對話、\
 每一步改了哪些檔與下了什麼指令都搜得到，已結束的也算。給兩三個這件工作的關鍵詞（例：foreman job search 產出資料夾 捷徑），\

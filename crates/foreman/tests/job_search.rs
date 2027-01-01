@@ -1,10 +1,11 @@
 //! `foreman job search`：四個來源（資料檔、每一步的紀錄、產出、舊看板）各放一個只出現一次的詞都搜得到；
 //! 已結束的工作與舊看板封存的線也搜；用 foreman 的編號與只在舊看板的編號搜；好幾個詞只中一部分；只有逐輪審查的線；
-//! 刻意不搜的寫明沒搜；讀不到的來源照實寫、結束碼 5；執行資料夾裡的捷徑不跟；`--read` 印全文；整個搜一遍不改任何檔。
+//! 刻意不搜的寫明沒搜；讀不到的來源照實寫、結束碼 5；執行資料夾裡的捷徑不跟；照原文讀的檔是捷徑不讀、資料夾捷徑照跟；
+//! `--project` 照產出資料夾的編號與舊看板的 repo 篩；舊看板名字不是編號、`item.json` 壞了；`--read` 印全文；整個搜一遍不改任何檔。
 //!
 //! 邊界：真的執行檔、資料檔的副本；寫著字的每張表直接寫一列進去，執行資料夾、產出、舊看板是自己建的假檔。
 //! 執行資料夾的位置與檔名是搜尋的來源（README〈搜以前做過什麼〉），改了這裡會紅。
-//! 保護不到：`--db` 給相對路徑時印的位置（測試的指令一律帶完整路徑）；
+//! 保護不到：`--db` 給相對路徑時印的位置（測試的指令一律帶完整路徑）；`foreman run` 寫 `.board-at` 在 `cli_run` 守，這裡手寫那個檔；
 //! 工作裡的 AI 准不准下 `job search` 由 `guard_control` 守。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -65,6 +66,8 @@ fn place(test: &str) -> Place {
     .unwrap();
     std::fs::create_dir_all(board.join("C9002/深處")).unwrap();
     std::fs::write(board.join("C9002/深處/x.md"), "子資料夾裡的孔雀深處\n").unwrap();
+    line(&board.join("C9003"), "C9003", "active", Some("旁邊"));
+    std::fs::write(board.join("C9003/notes.md"), "# 筆記\n雪松旁邊專案\n").unwrap();
     line(
         &board.join("archive/T8001"),
         "T8001",
@@ -154,6 +157,28 @@ fn rows(w: &mut web_store::World, job: foreman::store::JobId) {
         [done],
     );
     store_common::drop_job(&w.h, done, "不做了", foreman::store::Actor::Program).unwrap();
+    let side = w.open_with("c", "旁邊專案那件", web_store::FLOW, false, |j| {
+        j.project = "旁邊".to_string();
+    });
+    w.put(
+        "job_codes",
+        json!({"job_id": side, "letter": "C", "num": 1030}),
+    );
+    // foreman 的產出位置；旁邊專案那件的產出也放在這裡（幾個專案共用一個產出位置）。
+    let home = w.dir.join("產出位置");
+    w.put(
+        "project_outputs",
+        json!({"project": "foreman", "dir": home.to_str().unwrap(), "at": at}),
+    );
+    for (folder, file, word) in [
+        ("C1024-搜尋", "筆記.md", "白楊產出"),
+        ("T7001-舊線", "記錄.txt", "柳樹舊產出"),
+        ("C1030-旁邊", "x.md", "杉木旁邊產出"),
+    ] {
+        let dir = home.join("lines").join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(file), format!("# 產出\n{word}\n")).unwrap();
+    }
     let out = w.output_dir(job);
     std::fs::write(out.join("報告.md"), "# 報告\n產出裡的企鵝報告\n").unwrap();
     std::fs::write(out.join("圖.json"), "{\"x\": \"json 裡的駱駝\"}").unwrap();
@@ -191,8 +216,90 @@ fn every_source_finds_its_own_word() {
     assert!(out.contains("C1025 做完的那件（foreman，放棄）"), "{out}");
     let (_, out) = search(&p, &["松鼠封存"]);
     assert!(out.contains("T8001 舊線 T8001（舊看板，done）"), "{out}");
-    assert!(out.contains("搜了 foreman 2 件、舊看板 3 件"), "{out}");
+    assert!(out.contains("搜了 foreman 3 件、舊看板 4 件"), "{out}");
     assert!(out.contains(search_cmd::NOT_SEARCHED), "{out}");
+}
+
+/// 專案產出位置底下 `lines/` 每個資料夾第一層都搜，名字開頭的編號認是哪一件。幾個專案共用一個產出位置時，
+/// `--project` 不搜編號是別的專案那件的；認不出編號的算那個產出位置的專案。舊看板照 `repo` 篩。
+#[test]
+fn outputs_and_old_lines_follow_their_project() {
+    let p = place("search-homes");
+    let (code, out) = search(&p, &["白楊產出"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("  產出 筆記.md "), "{out}");
+    assert!(out.contains("C1024 搜尋結果加上庫存"), "{out}");
+    let (code, out) = search(&p, &["柳樹舊產出", "--project", "foreman"]);
+    assert_eq!(code, Some(0), "認不出編號的算這個產出位置的專案：\n{out}");
+    assert!(out.contains("T7001"), "{out}");
+    let (code, out) = search(&p, &["杉木旁邊產出"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("C1030 旁邊專案那件"), "{out}");
+    let (code, out) = search(&p, &["杉木旁邊產出", "--project", "foreman"]);
+    assert_eq!(code, Some(1), "別的專案那件的產出不算：\n{out}");
+    let (code, out) = search(&p, &["雪松旁邊專案", "--project", "foreman"]);
+    assert_eq!(code, Some(1), "舊看板 repo 是別的專案：\n{out}");
+    let (code, out) = search(&p, &["雪松旁邊專案", "--project", "旁邊"]);
+    assert_eq!(code, Some(0), "{out}");
+    let (code, out) = search(&p, &["松鼠封存", "--project", "foreman"]);
+    assert_eq!(code, Some(0), "repo 相同的舊線照搜：\n{out}");
+}
+
+/// 舊看板的線名字不一定是編號（`P6.1`）照搜。`item.json` 壞了：內容照搜，名字後面寫讀不懂；
+/// `--project` 時認不出是哪個專案，算讀不到、結束碼 5。
+#[test]
+fn old_lines_with_odd_names_or_broken_items() {
+    let p = place("search-odd-lines");
+    let odd = p.board.join("archive/P6.1");
+    std::fs::create_dir_all(&odd).unwrap();
+    let item = json!({"id": "P6.1", "title": "小數點的線", "state": "done", "repo": "foreman"});
+    std::fs::write(odd.join("item.json"), item.to_string()).unwrap();
+    std::fs::write(odd.join("plan.md"), "# 計畫\n小數點的楓樹\n").unwrap();
+    let bad = p.board.join("C9004");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("item.json"), "不是 JSON").unwrap();
+    std::fs::write(bad.join("notes.md"), "# 筆記\n壞掉的樺樹\n").unwrap();
+    let (code, out) = search(&p, &["小數點的楓樹"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("P6.1 小數點的線（舊看板，done）"), "{out}");
+    let (code, out) = search(&p, &["壞掉的樺樹"]);
+    assert_eq!(code, Some(0), "內容照搜到了，不算漏：\n{out}");
+    assert!(
+        out.contains("C9004") && out.contains("item.json 讀不懂"),
+        "{out}"
+    );
+    let (code, out) = search(&p, &["壞掉的樺樹", "--project", "foreman"]);
+    assert_eq!(code, Some(5), "{out}");
+    assert!(out.contains("C9004/item.json"), "{out}");
+}
+
+/// 照原文讀的檔是捷徑時不跟（擺一個捷徑就能借搜尋讀到看板外的檔），記成讀不到；
+/// 指到資料夾的捷徑照跟（搬家後舊位置留的是資料夾捷徑）。
+#[test]
+fn linked_files_are_not_read_but_linked_folders_are() {
+    let p = place("search-plain-links");
+    let secret = p.d.w.dir.join("看板外.txt");
+    std::fs::write(&secret, "不該被印出來的水獺\n").unwrap();
+    let evil = p.board.join("C9001/evil.md");
+    std::os::unix::fs::symlink(&secret, &evil).unwrap();
+    let (code, out) = search(&p, &["水獺"]);
+    assert_eq!(code, Some(5), "{out}");
+    assert!(!out.contains("不該被印出來"), "{out}");
+    assert!(
+        out.contains("C9001/evil.md：不是一般的檔（捷徑不跟）"),
+        "{out}"
+    );
+    let (code, out) = search(&p, &["--read", evil.to_str().unwrap()]);
+    assert_eq!(code, Some(5), "{out}");
+    assert!(!out.contains("不該被印出來"), "{out}");
+    let moved = p.d.w.dir.join("搬到這裡");
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::write(moved.join("報告.md"), "# 報告\n搬家的榆樹\n").unwrap();
+    let home = p.d.w.dir.join("產出位置/lines");
+    std::os::unix::fs::symlink(&moved, home.join("C1024-舊位置")).unwrap();
+    let (code, out) = search(&p, &["搬家的榆樹"]);
+    assert_eq!(code, Some(5), "上面的捷徑檔還在：\n{out}");
+    assert!(out.contains("  產出 報告.md "), "資料夾捷徑照跟：\n{out}");
 }
 
 mod search_cmd {
