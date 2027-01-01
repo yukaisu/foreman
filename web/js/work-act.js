@@ -20,6 +20,7 @@ export const NOT_DRAWN = new Map([
   ['B44', '每週回顧選去處：在原本的首頁按'],
   ['B71', '改完成條件：在內容裡完成條件旁邊'],
   ['B91', '開指揮線：畫在〔更多〕最後的 data-slot="wrap"'],
+  ['B97', '標優先：畫在詳細面板標題的編號旁（priorityButton）'],
 ]);
 
 // 內容沒讀到（或抓不到）時也按不動的：併回 main、這次照樣審完合併。這裡打開就看得到按鈕，手快會沒看就送出。
@@ -361,6 +362,19 @@ export function renderAct(job, view, tab, env) {
     ui.pop ? h('div', { class: `pop p-${ui.pop}`, role: 'group', 'aria-label': { revise: '要求修改', wait: '暫不處理', more: '更多' }[ui.pop] }, pops[ui.pop]) : null,
     h('div', { class: 'acts' }, main, cut.fields, toggle('revise', '要求修改'), through.map((el) => (codeOf(el) ? dress(el, false) : el)), toggle('wait', '暫不處理'), toggle('more', '更多'),
       h('button', { class: 'go end', type: 'button', 'data-k': 'session', on: { click: () => openSession(job, env) } }, icon('w-term', ''), '到編輯器處理')));
+}
+
+// ---- 詳細面板標題旁的〔標優先〕／〔取消優先〕（B97）----
+// 結果字跟其他按鈕寫在同一處（按鈕列上面）。
+export function priorityButton(job, view) {
+  if (!job?.buttons?.B97 || !view?.ctx) return null;
+  const on = job.card?.priority === true;
+  const el = button(view.ctx, rowState(job.id), job, 'B97', on ? '取消優先' : '標優先', {
+    cls: 'line', input: { on: !on },
+    okText: () => (on ? '完成：取消優先，回到照編號排' : '完成：標成優先，大家在等電腦時它先跑'),
+  });
+  if (el) el.classList.add('prio');
+  return el;
 }
 
 // ---- 已結束清單裡的〔重新開啟〕----

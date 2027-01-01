@@ -381,6 +381,16 @@ impl Rig {
         write_beat(&run_dir(&self.runs, job, self.run(job)), &b).unwrap();
     }
 
+    /// 在面板按〔標優先〕（`on` 真）或〔取消優先〕。
+    fn mark(&self, job: JobId, on: bool) {
+        (self.h.mark(MarkAct::Priority {
+            job,
+            on,
+            now: self.t,
+        }))
+        .unwrap();
+    }
+
     /// 資料檔裡這個帳號的額度，現在讀到的：（段, 用了幾成, 幾點重算）。
     fn usage(&self, account: &str, usage: &[(&str, u32, Millis)]) {
         let usage = (usage.iter())
@@ -776,6 +786,88 @@ fn waiting_for_quota_gives_up_the_place_in_line() {
     assert!(r.raw(check).ends_with("放一件"), "{}", r.raw(check));
 }
 
+/// 電腦忙、兩件在等，編號大的標了優先：下一次放行輪到它，編號小的改寫「前面還有 1 件」；標了的照樣等滿間隔，
+/// 已經在跑的不讓位。拿掉 `before` 裡看優先的那段會紅。
+#[test]
+fn marked_first_goes_before_a_smaller_number() {
+    let mut r = rig("marked");
+    r.cpu("52.00");
+    let running = r.open(&table("a", ""));
+    r.after(SEC);
+    assert!(r.up(running));
+    let (low, high) = (r.open(&table("a", "")), r.open(&table("a", "")));
+    r.mark(high, true);
+    // 第一輪編號小的先問時大的還沒進隊伍；第二輪起才看得到誰排前面。
+    r.pass(2 * SEC);
+    assert!(r.raw(low).ends_with("；前面還有 1 件"), "{}", r.raw(low));
+    assert!(r.raw(high).ends_with("放一件"), "{}", r.raw(high));
+    r.pass(CROWDED_GAP - 3 * SEC);
+    assert!(r.ups(&[low, high]).is_empty(), "標了優先也要等滿 10 分鐘");
+    r.after(SEC);
+    assert_eq!(r.ups(&[low, high]), [high]);
+    assert!(r.up(running), "已經在跑的被停下來讓位");
+    assert_eq!(r.sys.0.borrow().stops, 0);
+}
+
+/// 兩件都標了優先：彼此照編號，編號小的先。
+#[test]
+fn two_marked_go_lowest_first() {
+    let mut r = rig("marked-two");
+    r.cpu("52.00");
+    let running = r.open(&table("a", ""));
+    r.after(SEC);
+    assert!(r.up(running));
+    let (low, high) = (r.open(&table("a", "")), r.open(&table("a", "")));
+    r.mark(low, true);
+    r.mark(high, true);
+    r.pass(CROWDED_GAP);
+    assert_eq!(r.ups(&[low, high]), [low]);
+}
+
+/// 取消優先：最慢下一輪就回到照編號排，取消的那件不會被自己上一輪留的那列擋住。
+#[test]
+fn unmarking_goes_back_to_number_order() {
+    let mut r = rig("unmarked");
+    r.cpu("52.00");
+    let running = r.open(&table("a", ""));
+    r.after(SEC);
+    assert!(r.up(running));
+    let (low, high) = (r.open(&table("a", "")), r.open(&table("a", "")));
+    r.mark(high, true);
+    r.pass(2 * SEC);
+    assert!(r.raw(low).ends_with("；前面還有 1 件"), "{}", r.raw(low));
+    r.mark(high, false);
+    // 取消那一輪：high 看到 low 排在前面，不算自己上一輪留的那列（算進去會寫 2 件）。
+    r.after(SEC);
+    assert!(r.raw(high).ends_with("；前面還有 1 件"), "{}", r.raw(high));
+    r.after(SEC);
+    assert!(r.raw(low).ends_with("放一件"), "{}", r.raw(low));
+    r.pass(CROWDED_GAP);
+    assert_eq!(r.ups(&[low, high]), [low]);
+}
+
+/// 標了優先但卡在額度快用完：不占電腦的隊伍，編號小的跑檢查不寫在等它。
+#[test]
+fn a_marked_job_waiting_for_quota_does_not_hold_the_line() {
+    let mut r = rig("marked-quota");
+    r.cpu("52.00");
+    let running = r.open(&table("a", ""));
+    r.after(SEC);
+    assert!(r.up(running));
+    let (check, ai) = (r.open(&table("c", "")), r.open(&table("a", "")));
+    r.mark(ai, true);
+    r.pass(2 * SEC);
+    assert!(
+        r.raw(check).ends_with("；前面還有 1 件"),
+        "{}",
+        r.raw(check)
+    );
+    r.usage(ME, &[("five_hour", 99, r.t + 60 * MIN)]);
+    r.pass(2 * SEC);
+    assert_eq!(r.why(ai), Some(Why::QuotaNear));
+    assert!(r.raw(check).ends_with("放一件"), "{}", r.raw(check));
+}
+
 /// 沒有能用的 Claude Code、額度快用完、電腦忙三樣同時成立：先寫沒有 Claude Code，不占電腦的隊伍、跑檢查照輪；
 /// 好一樣就換寫下一樣，都好了自己起。
 #[test]
@@ -1103,5 +1195,27 @@ fn two_checks_waiting_for_the_lock_go_lowest_first() {
     drop(holder);
     r.after(SEC);
     assert_eq!(r.ups(&[low, high]), [low]);
-    assert!(r.raw(high).contains("編號小的那件先跑"), "{}", r.raw(high));
+    assert!(
+        r.raw(high).contains("排在前面的那件先跑"),
+        "{}",
+        r.raw(high)
+    );
+}
+
+/// 兩件跑檢查都在等鎖，編號大的標了優先：放開那一輪它先起，小的寫它在等排在前面的那件。
+/// 拿掉 `local_checks` 裡看優先的那段（兩份隊伍共用的 `before`）會紅。
+#[test]
+fn a_marked_check_waiting_for_the_lock_goes_first() {
+    let dir = temp_dir("queue-lock-marked-rule");
+    let mut r = rig_on("lock-marked", Some(lock_rule(&dir, 60 * MIN)));
+    let low = r.open(&table("c", ""));
+    let high = r.open(&table("c", ""));
+    r.mark(high, true);
+    let holder = lock_common::Holder::sleeping(&r.lock());
+    r.after(SEC);
+    assert!(r.ups(&[low, high]).is_empty());
+    drop(holder);
+    r.after(SEC);
+    assert_eq!(r.ups(&[low, high]), [high]);
+    assert!(r.raw(low).contains("排在前面的那件先跑"), "{}", r.raw(low));
 }

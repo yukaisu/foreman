@@ -18,8 +18,9 @@
 //! - 放棄時還在等的，等待一起放回（`waits.rs` 的 `put_back`）；條件已經過了就只回「暫停」，不當場自己開始。
 //! - 接回原本那件的不補主線：空白的照舊空白，這裡不是開新工作。
 //! - 每日整理開的，同一則只留一件（`digest.rs` 的 `elsewhere`、`carry`）。
+//! - 接回的那件放棄前標的優先同一筆清掉：不然一接回就插到別件前面。
 //!
-//! 每道檢查拿掉都有測試會紅：等待的在 `tests/store_waits.rs`，每日整理的在 `tests/digest.rs`，小事湊成一批的在 `tests/leftovers_reopen.rs`，其他在 `tests/store_reopen.rs`。
+//! 每道檢查拿掉都有測試會紅：等待的在 `tests/store_waits.rs`，每日整理的在 `tests/digest.rs`，小事湊成一批的在 `tests/leftovers_reopen.rs`，優先的在 `tests/store_web_marks.rs`，其他在 `tests/store_reopen.rs`。
 
 use super::brief::first_brief;
 use super::leftovers::{GAVE_UP, settle_in};
@@ -242,6 +243,8 @@ fn take_up(
         ],
     )?;
     chores::taken_up(tx, now, row.id, &again)?;
+    // 放棄前標的優先不帶回來：接回來要重按〔開始〕，不該一開始就插到別件前面。
+    tx.execute("DELETE FROM priority WHERE job_id = ?1", [row.id])?;
     let version = row.version + 1;
     let mut notes = vec![Note::Reopened {
         to,

@@ -2,7 +2,7 @@
 //! 系統通知的〔看完了〕（B27 `notice_seen`）、「收尾」裡劃掉的剩事的〔拿回來〕（B81），
 //! 新面板的〔新增工作〕（B92 `job_new`，內容放在 `input`，規則在 `store/lane.rs`），
 //! 新面板的兩個開關〔條件到了自己開始〕〔不管每天額度〕（B93、B94，規則在 `store/pace.rs`），
-//! 「避免再犯」那一頁的六顆（B97、B98，設定與內容在 `prevent_press.rs`、規則在 `store/prevent.rs`），
+//! 「避免再犯」那一頁的六顆（B98、B99，設定與內容在 `prevent_press.rs`、規則在 `store/prevent.rs`），
 //! 與每日整理的反應、看過、〔變成工作〕（B49、B54；是哪一則放在 `input`）。
 //! 格式說明「按鈕放在哪」：這幾顆送出時 `job`、`version` 是 null，改版報告那三顆的「哪一份、第幾版」放在
 //! `check {revision, version}`，通知放在 `check {report}`，剩事放在 `check {leftover}`。

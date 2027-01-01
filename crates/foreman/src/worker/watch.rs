@@ -2974,7 +2974,9 @@ impl<V: Services> Watcher<V> {
             self.queue.leave(t.job);
             return None;
         }
-        self.queue.turn(t.job, kind, now, from)
+        // 讀不到當成沒標：寧可照編號排，不讓這件停住（同上面讀話）。
+        let first = self.reader.prioritized(t.job).unwrap_or(false);
+        self.queue.turn(t.job, kind, first, now, from)
     }
 
     /// 這一步起了，或叫系統起了、它回錯（`sure` 是假）：後面的照它算隔多久。真的起了的 AI 還要記「剛去問額度」：

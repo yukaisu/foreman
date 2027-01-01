@@ -340,7 +340,7 @@ fn check_item<'a>(
         .ok_or_else(|| format!("{action} 的 check.{key} 是 {id}，整包的 {list} 裡找不到那一則"))
 }
 
-/// 「避免再犯」的按鈕（B97、B98）：畫面照那一筆的 `state`、`back` 畫，整包與面板都不列。照同一個條件算能不能按、check 該是什麼。
+/// 「避免再犯」的按鈕（B98、B99）：畫面照那一筆的 `state`、`back` 畫，整包與面板都不列。照同一個條件算能不能按、check 該是什麼。
 fn prevent_button(p: &Value, action: &str, check: &Value) -> Value {
     let find = |list: &str, at: &str, id: &Value| {
         let all = p["prevents"]["1"][list].as_array().unwrap();

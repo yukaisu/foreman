@@ -242,6 +242,7 @@ export function modelOf(snapshot, { now, tz, left = new Map(), fresh = null }) {
       moved: st.moved ?? null, halt: st.halt ?? null, left: st.left ?? 0, since, age: since === null ? null : ageOf(since, now),
       name: nameOf(job), type: str(job.card?.type), step: track ? track.names[track.at] : null, through: throughOf(job, tz), column: columnOf(job),
       lead, leadName: lead === null ? null : leads.get(lead).name, project: str(job.project) ?? '沒寫專案', title: str(job.title) ?? '',
+      priority: job.card?.priority === true,
     });
   }
   cards.sort(order);
@@ -363,6 +364,7 @@ export function detailOf(job, { now, tz, stalled = false, left = null, all = nul
     status: st, turn, left: st.left ?? 0, age: shownSince(job, st) === null ? null : ageOf(shownSince(job, st), now), incomplete: c.incomplete === true,
     rows: rows.filter((r) => r[2]).map(([key, label, text]) => ({ key, label, text })), note: str(c.note),
     from: Number.isFinite(c.came_from?.id) ? { id: c.came_from.id, code: jobCode(c.came_from), title: str(c.came_from.title) } : null,
+    priority: c.priority === true && !ended,
   };
 }
 

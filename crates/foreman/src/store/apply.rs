@@ -4374,6 +4374,17 @@ pub(super) fn may_snooze(tx: &Transaction, job: JobId, on_news: bool) -> Result<
     }
 }
 
+/// 標優先的規則：做完、取消、放棄的不收（不會再排電腦，標了也沒用）。放在寫入那一筆交易裡，從哪個入口送都擋
+/// （拿掉 `tests/store_web_marks.rs` 從寫入層直接送做完那件會紅）。
+pub(super) fn may_prioritize(tx: &Transaction, job: JobId) -> Result<(), StoreError> {
+    let row = load(tx, job)?;
+    let state = parse_state(&row)?;
+    if matches!(state.status, Status::Done | Status::Cancelled) || row.place == Place::Dropped {
+        return Err(StoreError::Refused(Refusal::Finished));
+    }
+    Ok(())
+}
+
 /// 存你說的一句（〔對話〕的〔送出〕），回它的編號。型別與讀的那幾支在 `chat.rs`；寫入照規矩放這裡。空白的不收（表的 CHECK 也擋，這裡先擋成「現在不收」）。
 pub(super) fn write_you(
     conn: &Connection,
