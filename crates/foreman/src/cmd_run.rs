@@ -1184,6 +1184,13 @@ struct Dirs<'a> {
 
 /// 看著工人的那一塊：工人與假 AI 都是這支程式自己（給絕對路徑，系統起的工人拿不到呼叫者的 PATH）。
 /// 派工單是 JSON，AI 的資料夾路徑不是 UTF-8 寫不進去：啟動時就驗。
+/// 出錯停下時查原因、還在跑卻看起來卡住時去看（`worker/watch/` 的 `checkup_round.rs`、`stall_round.rs`），都是另派一個 AI。
+/// 只在 `foreman run --ai claude` 開：升版檢查自己不用查，假 AI 演不出查到的答案。
+fn send_lookers(config: &mut Config, db: &Path) {
+    config.checkups = Some(crate::worker::watch::Checkups::new(db.to_path_buf()));
+    config.stalls = Some(crate::worker::watch::Stalls::new(db.to_path_buf()));
+}
+
 fn watcher(
     db: &Path,
     dirs: &Dirs,
@@ -1264,9 +1271,7 @@ fn watcher(
         );
         // 派工只看這一格，開著時換版也只改它；換上去的一定在同一個 `bin/` 底下（路徑跟這一份一樣是 UTF-8）。
         config.ai_program = slot.cloned();
-        // 出錯停下時派另一個 AI 查原因（`worker/watch/checkup_round.rs`）。只有這裡開：升版檢查自己的停下不用查，
-        // 假 AI 演不出查到的答案。
-        config.checkups = Some(crate::worker::watch::Checkups::new(db.to_path_buf()));
+        send_lookers(&mut config, db);
     }
     // 本機檢查排隊：正式版才排，開發版不讀任何變數、不握（見 `checks_queue.rs` 檔頭）。
     let checks_lock = checks_queue::lock_for(!cfg!(debug_assertions));
@@ -1547,7 +1552,7 @@ pub fn line(round: u64, r: &Report, seen: &mut Seen) -> Option<String> {
         (r.held.len(), "停下等你", "件"),
         (r.timed_out.len(), "做太久", "件"),
         (r.fired.len(), "到時送出", "筆"),
-        (r.checked.len(), "查停下原因", "件"),
+        (r.checked.len(), "查停下原因或卡住", "件"),
     ];
     let hand = r
         .hand

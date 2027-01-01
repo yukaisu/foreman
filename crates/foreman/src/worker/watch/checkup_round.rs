@@ -7,13 +7,13 @@
 //!    工人不在又沒結果 → `gave_up`。
 //! 3. `todo`，查的工人活著（重開前起的）：派工單是這一次的 → 當成 `running`；是上一次停下留下的 → 請它收，等它不在。
 //! 4. `todo`：停下滿 `wait` 還沒派出去 → `gave_up`；找不到真的跑過的那次 → `gave_up`；這件還有別的工人活著、
-//!    已經 `most` 件在查、過不了起 AI 前那兩關（額度與帳號、本機保護清單）→ 等。
+//!    兩種查的 AI 合起來已經有 `LOOKERS_MAX` 支在看、過不了起 AI 前那兩關（額度與帳號、本機保護清單）→ 等。
 //! 5. 派：在另一條執行緒整理紀錄（整理要叫 `journalctl`，同步做會讓巡查停住），整理好才先記 `running`、再起工人。
 //!
 //! 查的 AI 怎麼答、怎麼失敗，工作都不會往下走、不會多送通知：這裡只寫 `checkups` 那一列。
 //! 不重試：查的 AI 任何失敗、整理出錯、起工人回錯都直接 `gave_up`（暫時那兩種的重派由之後的線加）。
 
-use super::{Flow, UnitStart, Watcher, ms};
+use super::{Flow, UnitStart, Watcher, Who, ms};
 use crate::engine::program::github::needs_merge_press;
 use crate::store::checkup::{Checkup, CheckupWrite, State};
 use crate::store::{JobId, Millis, Read, StoreError};
@@ -40,23 +40,19 @@ pub struct Checkups {
     pub limit: Duration,
     /// 停下多久還沒派出去就放手。
     pub wait: Duration,
-    /// 同時最多查幾件。
-    pub most: usize,
     pub gather: Gather,
 }
 
 impl Checkups {
-    /// 正式的數字。查的 AI 考試時每題約 20 秒，20 分鐘是它卡住了；同時查 2 件：它只讀檔、不編譯，
-    /// 跟寫程式的 AI 用同一份額度，多了會跟它們搶。30 分鐘：還沒派出去多半是額度或帳號停著，再等下去查到的也過時了。
-    /// 什麼時候放寬：巡查紀錄常看到「查超過 20 分鐘」而它寫過的發現看得出還在往下查，才拉長 20 分鐘；
-    /// 一次停下好幾件、常有人等滿 30 分鐘才放手，而額度看得出還有剩，才加到 3 件。
+    /// 正式的數字。查的 AI 考試時每題約 20 秒，20 分鐘是它卡住了（同時幾支見 `LOOKERS_MAX`）。
+    /// 30 分鐘：還沒派出去多半是額度或帳號停著，再等下去查到的也過時了。
+    /// 什麼時候放寬：巡查紀錄常看到「查超過 20 分鐘」而它寫過的發現看得出還在往下查，才拉長 20 分鐘。
     /// 30 分鐘：放手的多半是額度或帳號停著、恢復時已經過了很久，才考慮拉長；拉長前先看停著的那段時間有沒有人已經自己處理掉。
     pub fn new(db: PathBuf) -> Checkups {
         Checkups {
             db,
             limit: Duration::from_secs(20 * 60),
             wait: Duration::from_secs(30 * 60),
-            most: 2,
             gather: real_gather,
         }
     }
@@ -112,10 +108,9 @@ impl<V: Services> Watcher<V> {
         };
         let keys: BTreeSet<(JobId, u64)> = open.iter().map(|c| (c.job, c.run)).collect();
         self.gathering.retain(|k, _| keys.contains(k));
-        let mut busy = open.iter().filter(|c| c.state == State::Running).count();
         let mut checking = BTreeSet::new();
         for c in open {
-            if self.checkup_one(now, &cfg, &c, alive, &mut busy)? {
+            if self.checkup_one(now, &cfg, &c, alive)? {
                 checking.insert(self.names.check_unit(c.job));
             }
         }
@@ -129,7 +124,6 @@ impl<V: Services> Watcher<V> {
         cfg: &Checkups,
         c: &Checkup,
         alive: &BTreeSet<String>,
-        busy: &mut usize,
     ) -> Result<bool, Flow> {
         let unit = self.names.check_unit(c.job);
         let up = alive.contains(&unit);
@@ -160,7 +154,6 @@ impl<V: Services> Watcher<V> {
                 return Ok(false);
             }
             self.put_check(running(c, now))?;
-            *busy += 1;
             return Ok(true);
         }
         // 第 4 步。
@@ -177,11 +170,11 @@ impl<V: Services> Watcher<V> {
         };
         let prefix = self.names.job_prefix(c.job);
         let others = alive.iter().any(|u| u.starts_with(&prefix) && *u != unit);
-        if others || *busy >= cfg.most || self.check_blocked(now) {
+        if others || self.lookers_full() || self.check_blocked(now) {
             return Ok(false);
         }
         // 第 5 步。
-        self.start_check(now, cfg, c, ran, &dir, busy)
+        self.start_check(now, cfg, c, ran, &dir)
     }
 
     /// 工作現在是不是還停在這次；只差按〔合併〕的（判法同網頁那顆〔合併〕）算不是。
@@ -279,8 +272,8 @@ impl<V: Services> Watcher<V> {
         Ok(false)
     }
 
-    /// 起 AI 前那兩關（額度與帳號、本機保護清單），條件同平常的 AI 格子；沒過就等。
-    fn check_blocked(&mut self, now: Millis) -> bool {
+    /// 起 AI 前那兩關（額度與帳號、本機保護清單），條件同平常的 AI 格子；沒過就等。看有沒有卡住那支也用。
+    pub(super) fn check_blocked(&mut self, now: Millis) -> bool {
         let gate = if self.config.quota_pause {
             self.gate_check(now)
         } else {
@@ -297,7 +290,6 @@ impl<V: Services> Watcher<V> {
         c: &Checkup,
         ran: u64,
         dir: &Path,
-        busy: &mut usize,
     ) -> Result<bool, Flow> {
         let key = (c.job, c.run);
         let files = match self.gathering.remove(&key) {
@@ -322,13 +314,10 @@ impl<V: Services> Watcher<V> {
             Some(Gathering::Ready(files)) => files,
         };
         let unit = self.names.check_unit(c.job);
-        match self.start_unit(now, c.job, &unit, |me| {
+        match self.start_unit(now, (c.job, Who::Checkup), &unit, |me| {
             me.prepare_check(now, c, &files, dir)
         }) {
-            UnitStart::Started => {
-                *busy += 1;
-                Ok(true)
-            }
+            UnitStart::Started => Ok(true),
             UnitStart::Stopped(_) => Err(Flow::Closed),
             UnitStart::Unclear => self.start_failed(now, c),
             UnitStart::Busy(_) | UnitStart::NotYet => {
