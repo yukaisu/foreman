@@ -69,7 +69,12 @@ pub struct Listed {
 impl Listed {
     /// 加一個檔：同一個檔列過就跳過，超過大小記進 `too_big`。
     pub fn add(&mut self, path: PathBuf, owner: &str, kind: String, form: Form) {
-        let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+        // 不跟捷徑的不換成真正的位置：捷徑指到的檔要照自己的名字列，不能先佔掉它的名額。
+        let real = if form.follows_links() {
+            path.canonicalize().unwrap_or_else(|_| path.clone())
+        } else {
+            path.clone()
+        };
         if !self.seen.insert(real) {
             return;
         }
@@ -139,7 +144,7 @@ impl Listed {
                 Ok(t) if t.is_dir() => {}
                 Ok(_) => {
                     self.unread
-                        .insert(dir, "不是資料夾（捷徑不跟）".to_string());
+                        .insert(dir, "不是資料夾（捷徑或一般的檔，不跟）".to_string());
                     continue;
                 }
                 Err(err) => {
@@ -223,7 +228,7 @@ pub fn read(w: &Want) -> Result<Doc, String> {
     let bytes = if w.form.follows_links() {
         read_file::read_linked(&w.path, max)
     } else {
-        read_file::read_regular(&w.path, max).map(|(b, _)| b)
+        read_file::read_unlinked(&w.path, max)
     }
     .map_err(|e| e.to_string())?;
     let raw = String::from_utf8_lossy(&bytes);

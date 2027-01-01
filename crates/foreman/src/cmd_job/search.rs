@@ -5,7 +5,7 @@
 //! 已結束的都搜。切段、比對、排法在 `crate::search`。不改任何檔；只有資料檔結構是舊的時，
 //! 開資料檔那一步會先替它升級一次（`open_reader`，同 `job show`）。
 //!
-//! 結束碼：0 有找到（`--read` 印出來了）；1 沒找到（`--read` 的位置不在）；2 參數打錯；5 有來源讀不到，照樣印找到的。
+//! 結束碼：0 有找到（`--read` 印出來了）；1 沒找到（`--read` 的位置不在，或那個檔超過大小上限）；2 參數打錯；5 有來源讀不到，照樣印找到的。
 
 use super::text::place as place_text;
 use super::{Ctx, open_reader};
@@ -373,7 +373,12 @@ fn read(ctx: &Ctx, place: &str) -> u8 {
     let Some(doc) = doc else {
         // 找不到可能是來源讀不到（資料檔壞了、那個檔或上層資料夾讀不到、超過上限），照實寫，不說成「範圍裡沒有」。
         let at = Path::new(place);
-        if let Some((p, why)) = (pile.listed.unread.iter()).find(|(p, _)| at.starts_with(p)) {
+        // 有 `..` 的位置搜的結果不會印，本來就不在範圍裡；不拿它比上層（`捷徑/../別的` 不算在捷徑底下）。
+        let climbs = at
+            .components()
+            .any(|c| c == std::path::Component::ParentDir);
+        let unread = (pile.listed.unread.iter()).find(|(p, _)| !climbs && at.starts_with(p));
+        if let Some((p, why)) = unread {
             eprintln!("讀不到 {}：{why}", p.display());
             return UNREAD;
         }

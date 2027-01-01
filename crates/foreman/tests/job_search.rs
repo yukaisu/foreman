@@ -290,6 +290,8 @@ fn links_in_run_folders_are_not_followed() {
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::fs::write(elsewhere.join("asks.jsonl"), "犰狳\n").unwrap();
     std::os::unix::fs::symlink(&elsewhere, run(4)).unwrap();
+    std::fs::create_dir_all(run(5)).unwrap();
+    std::os::unix::fs::symlink(p.run.join("asks.jsonl"), run(5).join("asks.jsonl")).unwrap();
     for word in ["獾", "犰狳"] {
         let (code, out) = search(&p, &[word]);
         assert_eq!(code, Some(5), "{word}：{out}");
@@ -303,12 +305,32 @@ fn links_in_run_folders_are_not_followed() {
         out.contains("捷徑不跟") && out.contains("硬連結不讀"),
         "{out}"
     );
-    assert!(out.contains("不是資料夾（捷徑不跟）"), "{out}");
-    for link in [&soft, &hard] {
+    assert!(out.contains("不是資料夾（捷徑或一般的檔，不跟）"), "{out}");
+    let (code, out) = search(&p, &["刺蝟指令"]);
+    assert_eq!(code, Some(5), "{out}");
+    assert!(
+        out.contains("下了什麼指令（第 1 次執行）"),
+        "別的執行資料夾有捷徑指到它，真的那份照樣搜：\n{out}"
+    );
+    let under = run(4).join("asks.jsonl");
+    for link in [&soft, &hard, &under] {
         let (code, out) = search(&p, &["--read", link.to_str().unwrap()]);
-        assert_eq!(code, Some(5), "{out}");
-        assert!(!out.contains("不該被印出來"), "{out}");
+        assert_eq!(code, Some(5), "{}：{out}", link.display());
+        assert!(
+            !out.contains("不該被印出來") && !out.contains("犰狳"),
+            "{out}"
+        );
     }
+    let around = run(4)
+        .join("..")
+        .join(p.run.file_name().unwrap())
+        .join("asks.jsonl");
+    let (code, out) = search(&p, &["--read", around.to_str().unwrap()]);
+    assert_eq!(
+        code,
+        Some(1),
+        "有 .. 的位置不在範圍裡，不說成捷徑讀不到：{out}"
+    );
 }
 
 /// 超過大小上限的不搜、不改結束碼，另外列一行；照那行的路徑 `--read` 說超過上限，不說「範圍裡沒有」。
