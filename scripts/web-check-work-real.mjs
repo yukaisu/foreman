@@ -74,7 +74,23 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     for (const t of ['topic', 'lead']) await cli('table', 'publish', join(dir, `${t}.toml`), '--why', '走一遍要用');
     const fresh = async (title) => openedJob(await cli('job', 'new', join(dir, 'topic.toml'), '--project', 'shop', '--title', title, '--now'), f.db);
 
-    const opened = await openPage(browser, 845, `${f.url}work.html`);
+    // 頁面讀完〔看過這件〕（B78）的回應、接著重畫完之後，把那件的編號記進 window.__seenDrawn：
+    // 讀回來之後 markSeen 同一輪就換掉手上那件、叫重畫（沒按著東西時當場畫），所以下一個 setTimeout 時已經畫好。
+    const seenDrawn = (page) => page.addInitScript(() => {
+      const real = window.fetch;
+      window.__seenDrawn = [];
+      window.fetch = async (url, init, ...more) => {
+        const res = await real.call(window, url, init, ...more);
+        let sent = null;
+        try { sent = String(url).includes('api/press') ? JSON.parse(init?.body ?? 'null') : null; } catch {}
+        if (sent?.action !== 'job_seen') return res;
+        // source.js 的 call 用 text() 讀。
+        const text = res.text.bind(res);
+        res.text = () => text().then((v) => { setTimeout(() => window.__seenDrawn.push(sent.job), 0); return v; });
+        return res;
+      };
+    });
+    const opened = await openPage(browser, 845, `${f.url}work.html`, { before: seenDrawn });
     page = opened.page;
     page.setDefaultTimeout(10_000);
     const ready = () => page.waitForSelector('body[data-ready="yes"]', { timeout: 20_000 });
@@ -240,7 +256,7 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     // 剛開好、沒人動過的算新的；網頁馬上打開它、記成看過，開著時照舊是新的，關掉才回到等待中。
     // 要等看過記好、讀回來、重畫完才看：太早看的話，點開時不留著算新的也照樣過。
     await until('新開的那件該記成看過', async () => seenBack.some((x) => x.job === parked && x.ok) && Number.isFinite((await jobOf(parked))?.seen_at), HELD_MS);
-    await page.waitForTimeout(500);
+    await until('記成看過讀回來之後該重畫過', () => page.evaluate((id) => window.__seenDrawn.includes(id), parked), HELD_MS);
     ok((await pile(parked)) === 'need' && (await count(`#main [data-id="${parked}"].is-new`)) === 1 && (await needs()) === before + 1, `先放等待中的那件開著時該是新的、件數多 1：${await pile(parked)}、${await needs()}（原本 ${before}）`);
     await close();
     await unfold();

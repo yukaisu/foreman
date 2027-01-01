@@ -1621,7 +1621,9 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     }
     const all = [...want.fresh, ...want.freshLeads].map((j) => String(j.id)).sort();
     ok([...went].sort().join() === all.join(), `連按〔下一件〕該走過每一件新的（${all.length} 件），走了 ${went}`);
-    for (let i = 0; i < 40 && sent.length < all.length; i++) await page.waitForTimeout(50);
+    // 秒數只防卡死：等每一件新的都送出〔看過這件〕（B78）；沒等到就記一條錯。
+    for (const end = Date.now() + 20_000; new Set(sent).size < all.length && Date.now() < end; ) await page.waitForTimeout(50);
+    ok(all.every((id) => sent.includes(Number(id))), `每一件新的都該送出看過，送了 ${sent}`);
     await changed(page, box);
     ok((await num('.needbtn .n')) === N && (await count('#main .is-new')) === N, '詳細面板開著時，看過的件數與位置都不該變');
     // 離開那件有兩條路：關掉，或換到不是工作的面板（頁尾〔另有 N 件要處理〕）；兩種寬度各走一條。

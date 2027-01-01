@@ -373,6 +373,10 @@ test('新的還是看過：沒看過、看過、看過又停、按過全部看�
   assert.equal(turn({ seen_at: now - 2 * HOUR }, { all: now }), 'seen', '兩個取較晚那個');
   assert.equal(turn({ seen_at: now }, { fresh: new Set([1]) }), 'new', '點開時留著的照舊是新的');
   assert.equal(turn({ changed_at: now + HOUR, seen_at: now - HOUR / 2 }), 'seen', '改標題讓 changed_at 變了也不跳回新的');
+  // 走卡片實際用的那條路（judge、modelOf），從什麼時候開始等要拿 you.since，不是 changed_at。
+  const renamed = asked({ changed_at: now, seen_at: now - HOUR / 2 });
+  assert.equal(judge(renamed, { now, tz }).turn, 'seen', 'judge：改標題不跳回新的');
+  assert.equal(model(renamed).cards[0].turn, 'seen', 'modelOf：改標題不跳回新的');
   assert.equal(turnOf(job(), statusOf(job(), { tz }), null, {}), null, '不是需要你處理的');
   assert.equal(unseen(job({ seen_at: now }), null, {}), false, '讀不出從什麼時候等的，有看過就算看過');
 });

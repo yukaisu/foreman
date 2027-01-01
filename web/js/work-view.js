@@ -90,7 +90,7 @@ function leadsRow(model, env) {
   const shown = leadsShown(model, env.pick);
   if (!shown.length) return null;
   return h('div', { class: 'leadbar', role: 'group', 'aria-label': '指揮線' }, h('span', { class: 'rowname' }, '指揮線'), shown.map((l) => {
-    const el = shell(l, 'lead', env, h('span', { class: 'ttl' }, l.name), h('span', { class: 'id' }, l.code), h('span', { class: 'ld-k' }, kidsLine(l.kids)),
+    const el = shell(l, 'lead', env, h('span', { class: 'ttl' }, newb(l), l.name), h('span', { class: 'id' }, l.code), h('span', { class: 'ld-k' }, kidsLine(l.kids)),
       l.st.say === '等底下的工作做完' ? null : h('span', { class: 'ld-s' }, state({ ...l.st, turn: l.turn })), age(l.age));
     if (env.pick.lead === l.id) el.classList.add('on');
     return el;
