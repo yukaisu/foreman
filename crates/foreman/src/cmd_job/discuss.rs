@@ -130,6 +130,12 @@ fn now(reader: &Reader, l: &LeftoverRow) -> Result<String, StoreError> {
     if !row.started {
         return Ok(format!("還沒按〔開始〕，請他在首頁按（工作 {id}）"));
     }
+    // 另一個 AI 在查停下的原因、查完可能由程式自己處理：還沒列給他，不說在等他。
+    if r.you.as_ref().is_some_and(|y| y.checking(super::now())) {
+        return Ok(format!(
+            "另一個 AI 在查停下的原因，查完要他決定才會列給他（工作 {id}）"
+        ));
+    }
     Ok(match r.you.map(|y| y.need.kind()) {
         Some(YouKind::Merge) => format!("修好了，等他在首頁按〔合併〕（工作 {id}）"),
         Some(YouKind::ConfirmStart) => format!("停在〔開始〕，等他在首頁按（工作 {id}）"),

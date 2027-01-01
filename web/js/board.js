@@ -12,7 +12,8 @@ export const KIND_ORDER = [
   'failed', 'unreadable', 'revision', 'merge', 'report', 'by_hand', 'other',
 ];
 
-// `state` 八種各落在哪一組（格式說明 `state` 表的第二份）。`you` 是等你組，`snoozed` 是等你組最下面那行。
+// `state` 九種各落在哪一組（格式說明 `state` 表的第二份）。`you` 是等你組，`snoozed` 是等你組最下面那行。
+// `checking` 是停下後另一個 AI 還在查原因：先放在做組，查完要你決定後端才改成 `failed`。
 export const STATE_GROUP = {
   not_started: 'not_started',
   working: 'working',
@@ -22,6 +23,7 @@ export const STATE_GROUP = {
   failed: 'you',
   finished: 'finished',
   ai_gone: 'working',
+  checking: 'working',
 };
 
 // 等你組以外的組，依狀態分組時由上到下。
@@ -58,6 +60,13 @@ export function slotOf(j) {
   const g = own(STATE_GROUP, j?.state);
   if (g === 'you' && !(j.you && typeof j.you.kind === 'string')) return 'working';
   return g ?? 'working';
+}
+
+// 點開時照等你的畫（失敗卡、〔重試〕這些按鈕）：在等你組、晚點提醒，或另一個 AI 還在查停下的原因。
+// 最後那種分組照舊放在做組，只有點開的畫面跟等你組一樣。
+export function asYou(j) {
+  const slot = slotOf(j);
+  return slot === 'you' || slot === 'snoozed' || j?.state === 'checking';
 }
 
 // 等你組裡的類別：不認得的照 `other` 的位置。

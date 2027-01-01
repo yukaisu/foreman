@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
-import { byStream, classify, KIND_ORDER, matches, placeCounts, revealKeys, tabCount } from '../js/board.js';
+import { asYou, byStream, classify, KIND_ORDER, matches, placeCounts, revealKeys, slotOf, tabCount } from '../js/board.js';
 
 const dir = new URL('../fixtures/', import.meta.url);
 const names = (await readdir(dir)).filter((f) => f.endsWith('.json') && f !== 'index.json').map((f) => f.replace(/\.json$/, ''));
@@ -60,6 +60,21 @@ function job(over = {}) {
 }
 const you = (kind, since = 100, more = {}) => ({ kind, since, asks: null, other: null, more: [], detail: null, blocks_ai: true, ...more });
 const snap = (jobs, revisions = []) => ({ jobs, revisions });
+
+// 停下後另一個 AI 還在查原因（checking）：查完要你決定後端才改成 failed，這之前不算等你；點開照等你的畫失敗卡與按鈕。
+test('AI 正在調查停止原因：放在做組、不進等你組，點開照等你的畫', () => {
+  const checking = job({ id: 1, state: 'checking', you: you('failed') });
+  assert.equal(slotOf(checking), 'working');
+  assert.equal(asYou(checking), true);
+  const c = classify(snap([checking, job({ id: 2, state: 'failed', you: you('failed') })]));
+  assert.deepEqual([c.waiting.map((w) => w.id), c.groups.working.map((j) => j.id)], [[2], [1]]);
+  // 一般在做的、晚點提醒的照舊：前者點開不畫等你的，後者畫。
+  assert.equal(asYou(job({ id: 3 })), false);
+  assert.equal(asYou(job({ id: 4, state: 'snoozed', you: you('merge') })), true);
+  // 假資料裡那件也在做組。
+  const t = classify(fixtures.trouble.snapshot, { flat: true });
+  assert.ok(t.groups.working.some((j) => j.id === 471) && !t.waiting.some((w) => w.id === 471));
+});
 
 test('讀不出來、去處是暫停：照樣進等你組', () => {
   const c = classify(snap([job({ id: 1, place: 'paused', state: 'failed', you: you('unreadable') })]));

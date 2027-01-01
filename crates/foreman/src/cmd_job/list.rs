@@ -40,7 +40,7 @@ pub fn run(ctx: &Ctx) -> u8 {
             Read::Ok(r) => {
                 let row = &r.row;
                 let steps = Steps::new(r.table.as_ref());
-                let status = text::where_at(r, waiting.get(&row.id), &steps);
+                let status = text::where_at(r, waiting.get(&row.id), &steps, now);
                 line(
                     &label(row.id, row.code.as_deref()),
                     text::place(row.place).to_string(),

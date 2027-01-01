@@ -1,7 +1,7 @@
 // 新面板（work.html）的資料：整包首頁資料進、要畫的結構出。純函式，不碰畫面、不讀真的時鐘；時間與時區由呼叫端給。
 // 每件多一包 `card`（類型、在哪一欄、說明各列）時用它；沒有時只寫現有欄位說得出來的，說不出來的不給、畫面就不畫。
 import { isOpenNotice } from './board.js';
-import { ago, blockedLabel, headline, HELD_BY, idleFrom, KIND_LABEL, monthDay, resetText, spanLabel, sysLines, throughSince, TRACKS, waited, waitsText, waitText, whenLabel, withCodes } from './text.js';
+import { ago, blockedLabel, CHECKING_SAY, checkingDue, headline, HELD_BY, idleFrom, KIND_LABEL, monthDay, resetText, spanLabel, sysLines, throughSince, TRACKS, waited, waitsText, waitText, whenLabel, withCodes } from './text.js';
 
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -99,6 +99,8 @@ export function statusOf(job, { tz, stalled = false, left = null, now = null, al
   if (job.place === 'paused') return { kind: 'paused', icon: 'pause', say: '暫停', val: null, todo: '按〔繼續〕即可繼續' };
   if (job.place === 'undecided') return fresh0() ? asks('decide', '是否執行', '決定是否執行') : wait('bell', '等待通知', '尚未決定是否執行', '決定是否執行');
   if (job.place === 'later') return wait('bell', '等待通知', '已延後', '移回本週即可執行');
+  // 停下了、另一個 AI 還在查原因：查完要你決定，後端才改成 failed。放在執行中那區、會轉圈，不寫停了幾天。
+  if (job.state === 'checking') return { kind: 'run', spin: true, say: CHECKING_SAY, val: checkingDue(job, now, tz), todo: NONE };
   // 停在任何一種關卡（按開始、合併都算）等使用者的，一律算需要你處理。
   if (['needs_you', 'failed'].includes(job.state) && you) return need(own(KIND_LABEL, you) ?? KIND_LABEL.other);
   if (job.state === 'not_started') {

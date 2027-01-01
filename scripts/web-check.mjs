@@ -78,7 +78,7 @@ import { preventCheck } from './web-check-prevent.mjs';
 import { walkWork } from './web-check-work-real.mjs';
 import { LOCAL_ONLY, pressable } from '../web/js/rules.js';
 import { CONFIRM_GAP_MS, NEXT_QUESTION_MS, TWICE } from '../web/js/act.js';
-import { stoppedBecause } from '../web/js/text.js';
+import { CHECKING_SAY, stoppedBecause } from '../web/js/text.js';
 import { NEEDS_PANEL } from '../web/js/views.js';
 import { openedJob } from './job-id.mjs';
 
@@ -5832,15 +5832,15 @@ async function checkTryout(browser, srvUrl) {
     return bad;
   });
 
-  // 真的資料（from-store）：停在關卡、AI 沒寫那句的（第 41 件，方向確認）寫那關的固定句，不寫「沒寫原因」；
+  // 真的資料（from-store）：停在關卡、AI 沒寫那句的（第 42 件，方向確認）寫那關的固定句，不寫「沒寫原因」；
   // 總表上每件讀得出來的都有〔⋯〕、點了攤開〔對話〕，讀不出來的沒有（控制程式照格式說明列 B36）。
   await add(at('from-store'), '真資料的關卡句與〔⋯〕', async (page) => {
     const fx = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'from-store.json'), 'utf8')).snapshot;
-    const gate = fx.jobs.find((j) => j.id === 41);
-    if (gate?.you?.kind !== 'confirm_direction' || gate.you.asks !== null) return [`from-store 第 41 件不是沒寫那句的方向確認：${JSON.stringify(gate?.you ?? null)}，重產情境了嗎`];
+    const gate = fx.jobs.find((j) => j.id === 42);
+    if (gate?.you?.kind !== 'confirm_direction' || gate.you.asks !== null) return [`from-store 第 42 件不是沒寫那句的方向確認：${JSON.stringify(gate?.you ?? null)}，重產情境了嗎`];
     const bad = [];
-    const head = await page.textContent('#board [data-job="41"] .l1 .hd').catch(() => null);
-    if (head !== GATE_SAY.confirm_direction) bad.push(`#41 標題寫「${head}」，該是「${GATE_SAY.confirm_direction}」`);
+    const head = await page.textContent('#board [data-job="42"] .l1 .hd').catch(() => null);
+    if (head !== GATE_SAY.confirm_direction) bad.push(`#42 標題寫「${head}」，該是「${GATE_SAY.confirm_direction}」`);
     const rows = await page.$$eval('#board [data-job]', (els) => els.map((e) => ({ id: Number(e.dataset.job), more: !!e.querySelector(':scope > div > .l1 [data-button="B36"]') })));
     const readable = new Set(fx.jobs.filter((j) => j.you?.kind !== 'unreadable').map((j) => j.id));
     const missing = rows.filter((r) => readable.has(r.id) && !r.more).map((r) => r.id);
@@ -5848,17 +5848,17 @@ async function checkTryout(browser, srvUrl) {
     if (!rows.some((r) => r.more)) bad.push('總表一件〔⋯〕都沒有');
     if (missing.length) bad.push(`總表 #${missing.join('、#')} 讀得出來卻沒有〔⋯〕`);
     if (extra.length) bad.push(`總表 #${extra.join('、#')} 無法讀取卻有〔⋯〕`);
-    await page.click('#board [data-job="41"] .l1 [data-button="B36"]').catch(() => bad.push('#41 的〔⋯〕按不到'));
-    if (!(await appear(page, '#board [data-job="41"] button:has-text("對話")', 2000))) bad.push('#41 按〔⋯〕沒攤開〔對話〕');
+    await page.click('#board [data-job="42"] .l1 [data-button="B36"]').catch(() => bad.push('#42 的〔⋯〕按不到'));
+    if (!(await appear(page, '#board [data-job="42"] button:has-text("對話")', 2000))) bad.push('#42 按〔⋯〕沒攤開〔對話〕');
     // 面板「在問什麼」跟列上標題同一句。
-    if (!(await openJob(page, 41))) return [...bad, '#41 的面板沒打開'];
+    if (!(await openJob(page, 42))) return [...bad, '#42 的面板沒打開'];
     // 沒有方向全文的舊工作：照舊看得到四句短句那幾格。
-    const old = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'panels', 'from-store.json'), 'utf8')).jobs?.['41'];
-    if (!old || old.direction !== null) bad.push('from-store 面板第 41 件該是沒有方向全文的，重產情境了嗎');
+    const old = JSON.parse(await readFile(join(WEB_ROOT, 'fixtures', 'panels', 'from-store.json'), 'utf8')).jobs?.['42'];
+    if (!old || old.direction !== null) bad.push('from-store 面板第 42 件該是沒有方向全文的，重產情境了嗎');
     const keys = await page.$$eval('#panel .kv .k', (els) => els.map((e) => e.textContent));
     const gone = ['需求', '預期結果', '不包含', '執行方式'].filter((k) => !keys.includes(k));
-    if (gone.length || keys.includes('方向全文')) bad.push(`#41 沒有方向全文，該照舊畫四句短句；現在的格子是 ${keys.join('、')}`);
-    if (!(await page.textContent('#panel')).includes(`確認事項${GATE_SAY.confirm_direction}`)) bad.push(`#41 面板「確認事項」沒寫「${GATE_SAY.confirm_direction}」`);
+    if (gone.length || keys.includes('方向全文')) bad.push(`#42 沒有方向全文，該照舊畫四句短句；現在的格子是 ${keys.join('、')}`);
+    if (!(await page.textContent('#panel')).includes(`確認事項${GATE_SAY.confirm_direction}`)) bad.push(`#42 面板「確認事項」沒寫「${GATE_SAY.confirm_direction}」`);
     return bad;
   });
 
@@ -6209,6 +6209,33 @@ async function checkTryout(browser, srvUrl) {
       for (const w of ['不該動的檔變了 5 處', '現在找 git 會先找到這支', 'settings.local.json（多出來的）', '另有 2 處', '按〔重試〕（有的格子叫〔放行重跑〕）就是接受現在的樣子']) if (!text.includes(w)) bad.push(`面板少了「${w}」`);
       if ((await wide()) > 0) bad.push(`面板撐出 ${await wide()} 像素`);
       await shot(page, `guard-changed-${width}-panel`);
+      return bad;
+    });
+  }
+
+  // 停下後另一個 AI 還在查原因（checking，兩種寬度）：在做組那列寫在查、預計最晚幾點產生結果，沒有紅色「失敗了」標籤、不寫多久沒動；
+  // 點開照樣有失敗卡（「另一個 AI」那列）與〔重試〕（B21）。
+  for (const width of WIDTHS) {
+    await add(at('trouble'), `另一個 AI 在查 ${width}`, async (page) => {
+      await page.setViewportSize({ width, height: HEIGHT });
+      const id = fxOf.trouble.jobs.find((j) => j.state === 'checking')?.id;
+      if (!id) return ['trouble 找不到另一個 AI 在查的那件，重產情境了嗎'];
+      const bad = [];
+      const row = `#board [data-job="${id}"]`;
+      if ((await page.getAttribute(row, 'data-slot').catch(() => null)) !== 'working') return [`#${id} 不在做組`];
+      const text = await page.textContent(row);
+      if (!text.includes(CHECKING_SAY)) bad.push(`#${id} 列上沒寫「${CHECKING_SAY}」`);
+      if (!/預計最晚 \S+ 產生結果/.test(text)) bad.push(`#${id} 列上沒寫預計最晚幾點產生結果：${text.slice(0, 80)}`);
+      if (await page.locator(`${row} .l1 .kind`).count()) bad.push(`#${id} 列上不該有類別標籤`);
+      if (await page.locator(`${row} [data-ago]`).count()) bad.push(`#${id} 列上不該寫多久沒動`);
+      await page.locator(row).scrollIntoViewIfNeeded();
+      await shot(page, `checking-${width}-row`);
+      await page.click(`${row} button[data-button="B10"]`);
+      if (!(await panelLoaded(page, `job:${id}`))) return [...bad, `#${id} 的面板沒打開`];
+      const panel = await page.textContent('#panel');
+      if (!panel.includes('另一個 AI正在查原因')) bad.push(`#${id} 面板沒有失敗卡的「另一個 AI」那列`);
+      if (!(await appear(page, '#panel .pf button[data-button="B21"]'))) bad.push(`#${id} 面板沒有〔重試〕`);
+      await shot(page, `checking-${width}-panel`);
       return bad;
     });
   }

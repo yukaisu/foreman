@@ -169,7 +169,7 @@ fn one_line(reader: &Reader, now: Millis, id: JobId, ended: bool) -> Result<Stri
         None => return Ok(format!("{id} 不見了")),
         Some(Read::Unreadable(u)) => format!("{id}「{}」讀不出來", u.title),
         Some(Read::Ok(r)) => {
-            let at = text::where_at(&r, None, &Steps::new(r.table.as_ref()));
+            let at = text::where_at(&r, None, &Steps::new(r.table.as_ref()), now);
             let mut line = format!("{id}「{}」：{at}", r.row.title);
             // 還沒開始的才改得了要等誰；不印的話 AI 不知道能拿掉哪一件。
             if not_started(&r.row.job).is_some() && !r.row.waits.is_empty() {

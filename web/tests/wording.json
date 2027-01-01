@@ -1540,5 +1540,7 @@
   {"file":"crates/foreman/src/store/picks.rs","old":"\"開出去的工作還在做，做完再改\"","new":"\"子工作尚未完成，完成後再修改\""},
   {"file":"crates/foreman/src/store/picks.rs","old":"\"先處理卡在上面的那件事再改\"","new":"\"請先處理目前卡住的事項再修改\""},
   {"file":"crates/foreman/src/store/picks.rs","old":"\"步驟換過了，請直接在〔對話〕說\"","new":"\"步驟已變更，請直接在〔對話〕說明\""},
-  {"file":"crates/foreman/src/store/picks.rs","old":"\"AI 正在等你答另一題，先答那題再改\"","new":"\"AI 正在等待另一題的回答，請先回答該題再修改\""}
+  {"file":"crates/foreman/src/store/picks.rs","old":"\"AI 正在等你答另一題，先答那題再改\"","new":"\"AI 正在等待另一題的回答，請先回答該題再修改\""},
+  {"file":"web/js/text.js","old":"'另一個 AI 在查停下的原因'","new":"'AI 正在調查停止原因'"},
+  {"file":"web/js/text.js","old":"`最晚 ${} 有結果`","new":"`預計最晚 ${} 產生結果`"}
 ]

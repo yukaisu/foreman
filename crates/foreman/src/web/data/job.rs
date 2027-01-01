@@ -274,13 +274,24 @@ struct View<'a> {
 
 fn view<'a>(r: &'a Readable, side: &Side, now: Millis) -> View<'a> {
     let ai = ai_of(r, side.open_run.as_ref(), now);
-    let changed_at = r.row.updated_at.max(ai.since.unwrap_or(0));
+    // 藏過、現在列出來了的那一刻也算變過（查完判等你、沒查出來記在查原因那列的 `acted_at`，過了最晚算最晚那刻；都不寫工作那列）。
+    let listed_at = r.you.as_ref().and_then(|y| y.listed_at(now));
+    let changed_at = (r.row.updated_at)
+        .max(ai.since.unwrap_or(0))
+        .max(listed_at.unwrap_or(0));
     let snooze = snooze(side, changed_at, now);
-    let state = sort::state(r, ai.running, !snooze.is_null(), side.parked().is_some());
+    let state = sort::state(
+        r,
+        ai.running,
+        !snooze.is_null(),
+        side.parked().is_some(),
+        now,
+    );
+    // 另一個 AI 在查的期間照樣留著：點開照樣有失敗卡與按鈕。
     let you = r
         .you
         .as_ref()
-        .filter(|_| matches!(state, Some("needs_you" | "snoozed" | "failed")));
+        .filter(|_| matches!(state, Some("needs_you" | "snoozed" | "failed" | "checking")));
     View {
         ai,
         changed_at,
