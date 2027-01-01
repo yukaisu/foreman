@@ -1030,7 +1030,7 @@ export const RETRY_ACTION = {
   wait_ci: ['等自動檢查', '等到結果'],
   merge: ['合併', '合成'],
 };
-// 控制程式自己做的那一格在做哪個動作（`ai.step.action`，也用在重試中的 `ai.retry.action`）→ 卡上那句。
+// 控制程式自己做的那一格在做哪個動作（`ai.step.action`）→ 卡上那句；重試中的卡用 `retryName`，跟說明那句接得上。
 // 格式說明「`ai`」那節 `step` 的 `action` 的第二份（format-sync 測試比代號）；名單外的寫「控制程式在做：<代號>」。
 export const STEP_SAY = {
   upgrade_wait: '等改版前在跑的工作停下',

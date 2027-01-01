@@ -31,7 +31,7 @@
       ]
     },
     "notes": [
-      {"id": 21, "source": "mine", "text": "配對碼要能在手機上輸入", "at": 1796778000000, "stream": null, "guess": null, "buttons": {"B48": {"can": true}}}
+      {"id": 21, "source": "mine", "text": "配對碼要能在手機上輸入", "title": null, "project": null, "at": 1796778000000, "stream": null, "guess": null, "buttons": {"B48": {"can": true}}}
     ],
     "checks": [
       {"id": 21, "kind": "suggestion", "title": "沒配對時按鈕寫清楚原因", "text": "上週有兩次按了沒反應，原因寫在旁邊比較好找。", "since": 1796695200000, "until": null, "actions": [], "buttons": {"B27": {"can": true}, "B54": {"can": true}}}

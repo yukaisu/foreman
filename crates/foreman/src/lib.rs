@@ -49,6 +49,8 @@ pub mod guard;
 pub mod inbox;
 pub mod load;
 pub mod local_repo;
+pub mod note_press;
+pub mod note_view;
 pub mod notify;
 pub mod only_you;
 pub mod outbound;

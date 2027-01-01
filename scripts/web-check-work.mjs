@@ -13,6 +13,7 @@
 //   搬過來的：最上面的提醒寫全文與〔複製〕、頁尾額度、不重新整理也跟著變、重新整理後記得排法與篩選，寬 390 與 1200；截圖 work-moved-*.png
 //   每日整理：〔新〕、停在最新那天、換一天、按反應鈕後重畫、自動送一次看過、Esc 焦點回那顆，寬 390 與 1200；截圖 work-digest-*.png
 //   系統通知：件數、還沒看與看過的兩頁、〔看完了〕後移到看過的、看過那則看全文再回清單，寬 390 與 1200；截圖 work-notice-*.png
+//   還沒開成工作的事：入口件數、照專案分組、記一句、劃掉、拿回來後清單跟著變、不分專案不帶專案、展開、焦點回入口、沒配對按不動，寬 390 與 1280；截圖 work-notes-*.png
 //   原本首頁還在用的六樣：每日整理、步驟表換新版、系統通知、收尾、系統提醒全文、帳號額度，在新面板各找得到
 //   操作：點開、上下一件、展開、Esc、篩選（含從指揮線的說明只看它底下）、搜尋清單（已結束的、鍵盤、照清單走上下一件、找不到）、已結束、去別頁再按上一頁、頁尾不再連回原本的首頁、重抓後都還在、按住時不重畫、連不上
 import { NEXT_QUESTION_MS } from '../web/js/act.js';
@@ -35,14 +36,17 @@ const loadFx = async (name) => JSON.parse(await readFile(join(WEB_ROOT, 'fixture
 // 等底下的工作），從 changed_at 與 ai.step.since 較晚那刻起停滿 10 分鐘（格式說明「`ai`」的 `step`）。
 const ODD_MS = 10 * 60_000;
 function odd(j, now) {
-  if (!['waiting', 'working'].includes(j.state) || j.you || j.card?.wait || !Number.isFinite(now)) return false;
+  if (!Number.isFinite(now) || j.you || j.card?.wait) return false;
+  // 有自己那句的去處與狀態；其他（含不認得的狀態、停在關卡卻沒有 you）往下照停在哪一步判。
+  if (['done', 'dropped', 'paused', 'undecided', 'later'].includes(j.place) || ['not_started', 'snoozed', 'ai_gone', 'finished'].includes(j.state)) return false;
   const w = j.waits_for;
-  if (j.state === 'waiting' && (w?.jobs?.length || Number.isFinite(w?.until) || w?.leftovers)) return false;
   const a = j.ai ?? {};
-  if (j.state === 'working') {
-    if (a.blocked || Number.isFinite(a.retry?.attempt) || a.step?.kind === 'children') return false;
-    if (['ai', 'program'].includes(a.step?.kind) && a.running === true) return false;
-    if (j.kind === 'umbrella' && a.running === false) return false;
+  if (j.state === 'waiting') {
+    if (w?.jobs?.length || Number.isFinite(w?.until) || w?.leftovers || a.step?.kind === 'wrap_up') return false;
+  } else {
+    if (j.kind === 'umbrella' && a.running === false && !a.blocked) return false;
+    if (a.blocked) return false;
+    if (j.state === 'working' && (Number.isFinite(a.retry?.attempt) || a.step?.kind === 'children' || (['ai', 'program'].includes(a.step?.kind) && a.running === true))) return false;
   }
   const times = [j.changed_at, a.step?.since].filter(Number.isFinite);
   return !times.length || now - Math.max(...times) >= ODD_MS;
@@ -76,7 +80,7 @@ function expected(s, now) {
 function layoutFaults() {
   const bad = [];
   const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
-  for (const el of document.querySelectorAll('.ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b), #find :is(.fh b, .fnm, .fst), .entry, .wg :is(h4, h5, .n, .btn), .alert :is(.at, .go), .quota :is(b, .qn, .qs)')) {
+  for (const el of document.querySelectorAll('.ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b), #find :is(.fh b, .fnm, .fst), .entry, .wg :is(h4, h5, .n, .btn), .nt-add .btn, .nt-g > summary :is(b, .n), .nt-g .it .btn, .alert :is(.at, .go), .quota :is(b, .qn, .qs)')) {
     if (!el.getClientRects().length) continue;
     const r = el.getBoundingClientRect();
     const holder = el.closest('.card, .mini, .lrow, .lead, .leadbar, .tray, .band, .grp, .drawer, .foot, #ended, #small, #find, .scope, #entries, .alert') ?? document.body;
@@ -278,7 +282,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const card = { type: 'document', column: 'goal', name: '補好的短名', change: '改完會更快', origin: '起因那句', progress: '進度那句', stuck: '卡住那句', todo: '要做那句\n'.repeat(60), after: '之後那句', note: '備註那句', incomplete: true };
     const { snapshot, now } = await loadFx('normal');
     const want = expected(snapshot, now);
-    const merge = want.need.find((j) => j.you.kind === 'merge');
+    const merge = want.need.find((j) => j.you?.kind === 'merge');
     const lead = snapshot.jobs.find((j) => j.kind === 'umbrella' && snapshot.jobs.some((k) => k.parent?.id === j.id));
     const box = { edit: (s) => { for (const j of s.jobs) j.card = null; } };
     const p = await openWork(b, 1200, 'normal', { before: serve(box) });
@@ -1556,6 +1560,123 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
+  // 〔還沒開成工作的事〕：入口件數、按了滑出照專案分組，記一句、劃掉、三天內拿回來，清單跟著變；展開、關掉焦點回入口；沒配對按不動。
+  async function noting(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const at = `還沒開成工作的事 寬 ${width}`;
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
+    const look = async (page, what) => {
+      await page.mouse.move(0, 0);
+      // 秒數只防卡死：等滑進來、箭頭轉向這些過場做完再量
+      await page.waitForFunction(() => !document.getAnimations().some((x) => x.playState === 'running'), null, { timeout: 5_000 }).catch(() => {});
+      const { hscroll, csp, findings } = await measure(page, MIN_PX);
+      if (hscroll) r.bad.push(`${at} ${what}：橫向捲動`);
+      for (const c of csp) r.bad.push(`${at} ${what}：安全設定攔截 ${c}`);
+      for (const f of findings.filter((x) => !(width < 640 && x.detail === '0px')).slice(0, 5)) r.bad.push(`${at} ${what}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
+      const wide = await page.evaluate(() => [...document.querySelectorAll('.drawer, .cards, .sb, .nt-add, .nt-g, .nt-g li, .nt-g .btn')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className || e.tagName));
+      ok(!wide.length, `${what}：字超出框 ${wide}`);
+      const piled = await page.evaluate(() => [...document.querySelectorAll('.nt-in, .nt-g li')].filter((row) => {
+        const rs = [...row.querySelectorAll('button, input, select')].filter((x) => x.getClientRects().length).map((x) => x.getBoundingClientRect());
+        return rs.some((p, i) => rs.slice(i + 1).some((q) => p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 1 && q.top < p.bottom - 1));
+      }).length);
+      ok(!piled, `${what}：有 ${piled} 列的格子或按鈕疊在一起`);
+      for (const f of await page.evaluate(layoutFaults)) ok(false, `${what}：${f}`);
+      await snap(page, { path: join(out, `work-notes-${what}-${width}.png`) });
+    };
+    const box = {};
+    const p = await openWork(b, width, 'normal', { before: serve(box) });
+    const { page } = p;
+    const sent = [];
+    // 後端那側照送出的改清單：記一句加在最前面、劃掉移到最近劃掉的、拿回來移回去。
+    let cur = null;
+    box.edit = (s) => { if (!cur) cur = { notes: s.notes, dropped: s.notes_dropped }; s.notes = cur.notes; s.notes_dropped = cur.dropped; };
+    await page.route('**/api/press*', async (route) => {
+      const body = route.request().postDataJSON();
+      if (!['B01', 'B48'].includes(body.button)) return route.continue();
+      sent.push(body);
+      const id = body.input?.note;
+      const one = (list) => list.find((n) => n.id === id);
+      if (body.action === 'note_add') cur.notes = [{ id: 60 + sent.length, source: 'mine', text: body.input.text, title: null, project: body.input.project ?? null, at: Date.now(), stream: null, guess: null, buttons: { B48: { can: true } } }, ...cur.notes];
+      if (body.action === 'note_delete') { const n = one(cur.notes); cur.notes = cur.notes.filter((x) => x !== n); cur.dropped = [{ id, text: n.text, title: n.title, project: n.project, at: n.at, dropped_at: Date.now(), buttons: { B48: { can: true } } }, ...cur.dropped]; }
+      if (body.action === 'note_restore') { const n = one(cur.dropped); cur.dropped = cur.dropped.filter((x) => x !== n); cur.notes = [{ id, source: 'mine', text: n.text, title: n.title, project: n.project, at: n.at, stream: null, guess: null, buttons: { B48: { can: true } } }, ...cur.notes]; }
+      await route.fulfill({ json: { format: 4, ok: true, job: null } });
+    });
+    await ready(page);
+    const text = (sel) => page.locator(sel).first().innerText().catch(() => '');
+    const count = (sel) => page.locator(sel).count();
+    // 按一顆、等最上面那句換成這次的結果（整包重抓完才寫得出「完成」）；回送出的那筆。
+    const press = async (sel) => {
+      const n = sent.length;
+      const was = await text('.nt-res');
+      await page.locator(sel).first().click();
+      // 秒數只防卡死：等結果句換成這一次的
+      await page.waitForFunction((old) => { const t = document.querySelector('.nt-res')?.textContent ?? ''; return t !== old && /完成|沒成功|不收/.test(t); }, was, { timeout: 10_000 }).catch(() => {});
+      return sent[n];
+    };
+    const group = (name) => `.nt-g[data-group="${name}"]`;
+    const firstLine = (name) => text(`${group(name)} > ul li .wt b`);
+
+    ok((await text('[data-k="entry:notes"]')).replace(/\s+/g, '') === '還沒開成工作的事3' && (await count('[data-k="entry:notes"].hot')) === 0, `入口該寫 3、不是金色，現在寫「${await text('[data-k="entry:notes"]')}」`);
+    await look(page, '入口');
+    await page.click('[data-k="entry:notes"]');
+    await page.locator('.drawer[data-other="notes"]').waitFor({ timeout: 5000 }).catch(() => {});
+    ok((await text('.dh')) === '還沒開成工作的事', '按了該從右邊滑出〔還沒開成工作的事〕');
+    ok(JSON.stringify(await page.$$eval('.nt-g:not(.nt-gone)', (els) => els.map((e) => [e.dataset.group, e.open]))) === JSON.stringify([['findmybook', true], ['foreman', false], ['vfa', false]]), '該照專案分三組、看全部時攤開第一組');
+    ok((await text(`${group('dropped')} summary`)).replace(/\s+/g, '') === '最近劃掉的1條', '最下面該有「最近劃掉的 1 條」');
+    await look(page, '清單');
+
+    // 沒寫字不送。
+    await page.click('[data-k="note:add"]');
+    // 秒數只防卡死：等原因那句寫出來
+    await page.waitForFunction(() => document.querySelector('.nt-res')?.textContent.includes('先寫一句'), null, { timeout: 5_000 }).catch(() => {});
+    ok(sent.length === 0 && (await text('.nt-res')).includes('先寫一句'), '沒寫字按〔記下〕不該送、要寫原因');
+    // 記一句放在 vfa：送 B01，那組攤開、最上面是剛記的。
+    await page.fill('[data-draft="note:text"]', '入口的條碼貼紙磨損了');
+    await page.selectOption('[data-draft="note:project"]', 'vfa');
+    const add = await press('[data-k="note:add"]');
+    ok(add?.action === 'note_add' && add.job === null && JSON.stringify(add.input) === JSON.stringify({ text: '入口的條碼貼紙磨損了', project: 'vfa' }), `記下送的不對：${JSON.stringify(add)}`);
+    ok((await text('.nt-res')).includes('完成：記下了「入口的條碼貼紙磨損了」（vfa）'), `記下後最上面該寫結果，現在寫「${await text('.nt-res')}」`);
+    // 秒數只防卡死：記下後那組攤開是整包重抓完、再畫一次才有
+    await page.waitForFunction((sel) => document.querySelector(sel)?.open, group('vfa'), { timeout: 5_000 }).catch(() => {});
+    ok((await page.locator(group('vfa')).evaluate((e) => e.open)) && (await firstLine('vfa')) === '入口的條碼貼紙磨損了', '記下後 vfa 那組該攤開、最上面是剛記的');
+    ok((await page.inputValue('[data-draft="note:text"]')) === '' && (await text('[data-k="entry:notes"] .n')) === '4', '記下後輸入格該清空、入口該寫 4');
+    await look(page, '記下後');
+    // 劃掉：那條從組裡不見，最近劃掉的多一條。
+    const id = sent.length + 60;
+    const drop = await press(`${group('vfa')} [data-button="B48"][data-note="${id}"]`);
+    ok(drop?.action === 'note_delete' && drop.input.note === id, `劃掉送的不對：${JSON.stringify(drop)}`);
+    ok((await count(`.nt-g:not(.nt-gone) li[data-note="${id}"]`)) === 0 && (await text(`${group('dropped')} summary`)).replace(/\s+/g, '') === '最近劃掉的2條' && (await text('.nt-res')).includes('劃掉了'), '劃掉後那條該不見、最近劃掉的變 2 條、最上面寫劃掉了');
+    // 拿回來：回到 vfa 那組。
+    await page.locator(`${group('dropped')} > summary`).click();
+    const back = await press(`${group('dropped')} [data-button="B48"][data-note="${id}"]`);
+    ok(back?.action === 'note_restore' && back.input.note === id, `拿回來送的不對：${JSON.stringify(back)}`);
+    ok((await count(`${group('vfa')} li[data-note="${id}"]`)) === 1 && (await text('.nt-res')).includes('拿回來了'), '拿回來後該回到 vfa 那組、最上面寫拿回來了');
+    await look(page, '拿回來後');
+    // 不分專案：不帶 project。
+    await page.fill('[data-draft="note:text"]', '週報格式再想想');
+    await page.selectOption('[data-draft="note:project"]', { label: '不分專案' });
+    const none = await press('[data-k="note:add"]');
+    ok(none?.action === 'note_add' && JSON.stringify(none.input) === JSON.stringify({ text: '週報格式再想想' }), `不分專案不該帶 project：${JSON.stringify(none)}`);
+    ok((await page.locator('.nt-g:not(.nt-gone)').last().getAttribute('data-group')) === '不分專案', '不分專案那組該排最後');
+    // 展開變整頁、關掉焦點回入口。
+    await page.click('[data-k="bar:big"]');
+    ok(await page.locator('.drawer.wide').waitFor({ timeout: 5000 }).then(() => true, () => false), '〔展開〕該變整頁');
+    await look(page, '展開');
+    await page.click('[data-k="bar:big"]');
+    await page.click('[data-k="bar:close"]');
+    ok((await count('.drawer')) === 0 && (await page.evaluate(() => document.activeElement?.dataset.k)) === 'entry:notes', '關掉後焦點該回〔還沒開成工作的事〕');
+    await finish(p, r);
+
+    // 沒配對：輸入格與按鈕都按不動。
+    const u = await openWork(b, width, 'unpaired');
+    await ready(u.page);
+    await u.page.click('[data-k="entry:notes"]');
+    await u.page.locator('.drawer[data-other="notes"]').waitFor({ timeout: 5000 }).catch(() => {});
+    ok((await u.page.locator('[data-k="note:add"]').isDisabled()) && (await u.page.locator('[data-draft="note:text"]').isDisabled()) && (await u.page.locator('.drawer [data-k="to-pair"]').count()) === 1, '沒配對該按不動、有〔輸入配對碼〕');
+    await finish(u, r);
+    return r;
+  }
+
   // 小事清單與「剩下的事要你決定」那張卡；期望值都從 wrap-up.json 讀得到。
   async function small(b, width) {
     const r = { bad: [], consoleErrors: [], n: 0 };
@@ -2095,6 +2216,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ...[390, 1200].map((w) => ({ name: `新面板新增工作有主線 寬 ${w}`, go: (b) => mainlines(b, w) })),
     ...WIDTHS.flatMap((w) => ['normal', 'trouble', 'wrap-up', 'unpaired'].map((f) => ({ name: `新面板 ${f} 每件點開 寬 ${w}`, go: (b) => every(b, f, w) }))),
     ...[390, ...WIDTHS].map((w) => ({ name: `新面板其他要處理的事 寬 ${w}`, go: (b) => others(b, w) })),
+    ...[390, 1280].map((w) => ({ name: `新面板還沒開成工作的事 寬 ${w}`, go: (b) => noting(b, w) })),
     ...WIDTHS.flatMap((w) => [...['normal', 'trouble', 'many', 'offline'].map((f) => ({ name: `新面板 ${f} 寬 ${w}`, go: (b) => fixture(b, f, w) })), { name: `新面板長字 寬 ${w}`, go: (b) => long(b, w) }, { name: `新面板新增工作 寬 ${w}`, go: (b) => adding(b, w) }]),
   ];
 }

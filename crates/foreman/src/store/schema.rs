@@ -304,6 +304,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "077_stall_act",
         include_str!("../../migrations/077_stall_act.sql"),
     ),
+    ("078_notes", include_str!("../../migrations/078_notes.sql")),
 ];
 
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。

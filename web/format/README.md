@@ -25,7 +25,7 @@
 
 - **時間**：一律是 UTC、從 1970 起算的毫秒數（整數），跟 foreman 資料檔一樣。畫面自己換成當地時間、自己算「等了 3 小時」「40 分鐘沒動」。
 - **句子誰組**：後端只給原始值（時間、數字、種類代號、原文）；給人看的句子由畫面組。例外是 AI 寫的句子（它在問什麼、現在在做什麼、原本想做、做出了），後端整句給，畫面原樣顯示。
-- **欄位一定在**：一件工作的每個欄位都一定出現，沒有值就寫 `null`。例外四種：`buttons` 沒列的按鈕就不畫；面板 `facts.only_you` 的 `pressed` 只有真的時候才給；整包有十四欄可以整欄不給，見「一包首頁資料」的「可以整欄不給的」；另有一欄平常不給，見同一節的「平常整欄不給的」。
+- **欄位一定在**：一件工作的每個欄位都一定出現，沒有值就寫 `null`。例外四種：`buttons` 沒列的按鈕就不畫；面板 `facts.only_you` 的 `pressed` 只有真的時候才給；整包有十六欄可以整欄不給，見「一包首頁資料」的「可以整欄不給的」；另有一欄平常不給，見同一節的「平常整欄不給的」。
 - **代號**：種類代號一律小寫英文加底線（`this_week`、`needs_you`）。畫面遇到不認得的代號不當掉：照通用的寫法畫（例如狀態不認得就放進「在做」組，新面板停滿 10 分鐘沒動改標「看不出在等什麼」（見「`ai`」的 `step`）；按鈕原因不認得就寫「現在不能按」加代號）。
 - **純文字**：所有字串都當純文字顯示，不當 HTML。
 
@@ -61,6 +61,7 @@
 | `week` | 物件或 null | 這週，見「週與目標」；還沒有這週的資料是 null |
 | `standup` | 物件或 null | 今天這份早會稿，見「早會稿」；今天還沒寫好是 null |
 | `notes` | 陣列 | 記下的事，每則一筆，見「記下的事」；沒有是空陣列 |
+| `notes_dropped` | 陣列 | 三天內劃掉、還拿得回來的記下的事，每則 `{id, text, title, project, at, dropped_at, buttons}`，見「記下的事」；沒有是空陣列 |
 | `checks` | 陣列 | 檢討建議與記錄期中的試行規則，每筆一項，見「檢討與試行」；沒有是空陣列 |
 | `reports` | 陣列 | 回報，每則一筆，見「回報」；後端給最近 30 天的，加上更早但還沒看的；沒有是空陣列 |
 | `digest` | 物件或 null | 每日整理最新那天的日期與則數，見「每日整理」；還沒有任何一天是 null |
@@ -74,7 +75,7 @@
 | `discuss` | 物件 | 〔帶我討論〕〔討論結果〕複製的那句要寫的兩個位置 `{exe, db}`：`exe` 控制程式在哪、`db` 資料檔的完整路徑，就是平常那個位置時是 null（那句不帶 `--db`） |
 | `prevent` | 物件 | 「避免再犯」還有幾筆等你決定：`{open}`，上方那個入口照它寫數字，0 不寫。那一頁的內容另外要（見「避免再犯」） |
 
-**可以整欄不給的**：`week`、`standup`、`notes`、`checks`、`reports`、`digest`、`quizzes`、`courses`、`standups_past`、`wrap_up`、`chores`、`new_job`、`when_met`、`discuss`、`prevent`。整包沒有那一欄＝那件事後端還沒接上，畫面寫「還沒接上」：左欄那一項不寫數、早會稿那行與頁頂〔記下〕寫「還沒接上」。有那一欄、值是 null 或空陣列＝接上了，真的沒有。還沒接上卻給空值，畫面會寫成「今天的還沒寫好」或 0，使用者會以為真的沒有。`discuss` 沒給時畫面不寫「還沒接上」，〔帶我討論〕〔討論結果〕複製的那句改用 `foreman` 這個名字。`chores` 沒給時也不寫，畫面不放〔小事清單〕。這十五欄與下一段那一欄以外的欄位少了都不合格式。
+**可以整欄不給的**：`week`、`standup`、`notes`、`notes_dropped`、`checks`、`reports`、`digest`、`quizzes`、`courses`、`standups_past`、`wrap_up`、`chores`、`new_job`、`when_met`、`discuss`、`prevent`。整包沒有那一欄＝那件事後端還沒接上，畫面寫「還沒接上」：左欄那一項不寫數、早會稿那行與頁頂〔記下〕寫「還沒接上」。有那一欄、值是 null 或空陣列＝接上了，真的沒有。還沒接上卻給空值，畫面會寫成「今天的還沒寫好」或 0，使用者會以為真的沒有。`discuss` 沒給時畫面不寫「還沒接上」，〔帶我討論〕〔討論結果〕複製的那句改用 `foreman` 這個名字。`chores` 沒給時也不寫，畫面不放〔小事清單〕。這十六欄與下一段那一欄以外的欄位少了都不合格式。
 
 **平常整欄不給的**：`stalled_since`。整包沒有那一欄＝控制程式有在走，畫面什麼都不寫（不是還沒接上）。它超過 2 分鐘沒走完一輪才給，值是上一輪走完的時間、停住期間不變；畫面燈變黃、頁頂寫從幾點起沒動，不給〔收起〕。`transport` 是 `down` 時不看它，只寫連不上。
 
@@ -198,7 +199,7 @@
 |---|---|---|
 | `not_started` | 還沒開始 | 這次進本週後還沒按過〔開始〕，或 `approved_waiting_start` 是 true（已核准、等你按〔開始寫程式〕） |
 | `working` | 在做 | AI 在做，或指揮線在等子工作 |
-| `waiting` | 在等 | 放著等（`card.wait` 有值，不管去處）、等別件做完、等排定的時間，或程式合併了、還有剩下的事沒處理，看 `waits_for`；`waits_for` 是 null 時是要等的都好了、還沒被推下一步，畫面寫「馬上接著走」（等的那件被取消時，最晚下一輪巡查就停下等你，改看 `you`） |
+| `waiting` | 在等 | 放著等（`card.wait` 有值，不管去處）、等別件做完、等排定的時間，或程式合併了、還有剩下的事沒處理，看 `waits_for`；`waits_for` 是 null 時是要等的都好了、還沒被推下一步，或停在收尾、剩下的事都收了但還有話沒談定（兩種照 `ai.step` 分），畫面寫「馬上接著走」，新面板停滿 10 分鐘改標「看不出在等什麼」（見「`ai`」的 `step`；等的那件被取消時，最晚下一輪巡查就停下等你，改看 `you`） |
 | `needs_you` | 等你 | 看 `you.kind` |
 | `snoozed` | 晚點提醒 | 原本在等你、使用者按了〔晚點提醒〕；`you` 照樣有值 |
 | `failed` | 等你組裡的失敗了、讀不出來 | 看 `you.kind` 是 `failed` 還是 `unreadable` |
@@ -276,7 +277,7 @@
 
 `retry` 是控制程式自己做的那一格（推分支、開 PR、等自動檢查、合併）連續回錯、正在重試時卡在哪：`{action, after_you, attempt, since, next_at, give_up_at, raw}`，沒在重試是 null；只錯一次就接回的不給，連續失敗第 2 次起才有。`action` 是哪個動作：`push_branch` 推分支，`open_pr` 開 PR，`wait_ci` 等自動檢查，`merge` 合併（後端存的動作名是 `push-branch` 這種，給畫面時把連字號換成底線）。`after_you` 是這個動作是不是你按過才做的：`pr_merge` 你按過〔合併〕，`pr_merge_agree` 你勾過〔檢查過了就自己合〕，`job_through` 你按過〔做到好〕、現在這一版是它自己過了合併那關的（這一版的〔合併〕你沒按過）；不是你按過才做的（推分支、開 PR、等自動檢查）是 null。`attempt` 是這一串連續失敗到第幾次（從 2 起，GitHub 回「還在跑」就從頭數），`since` 是這一串第一次失敗的時間，`next_at` 是下一次重試的時間，`give_up_at` 是再不行就停下、移到等你的時間，`raw` 是最後一次的錯，原文。重試成功或停下後變回 null，停下的原因寫在那張「沒做完」的卡上。有 `retry` 時 `running` 是 true、`blocked` 是 null。
 
-`step` 是現在停在哪種步驟：`{kind, action, since}`，沒停在下面這幾種時是 null。`kind` 是哪種步驟：`ai` AI 那一格、`program` 控制程式自己做的那一格、`children` 等底下的工作做完、`start` 按過開始、要等的都到了、還沒開始；`action` 是控制程式做哪個動作：`upgrade_wait` 等改版前在跑的工作停下、`upgrade_list` 列出要換版的舊工作、`upgrade_check` 檢查換版的判斷、`upgrade_apply` 把舊工作換到新版、`open_workspace` 開工作資料夾、`open_branch` 開工作分支、`check_words` 查用字、`run_checks` 這台跑檢查、`probe_project` 第一次檢查專案、`collect_changes` 收集改動、`push_branch` 推分支、`open_pr` 開 PR、`wait_ci` 等自動檢查、`merge` 合併、`cleanup` 收拾工作資料夾；後端存的動作名是 `open-workspace` 這種，給畫面時把連字號換成底線，測試用的假動作不列；`kind` 不是 `program` 時是 null。`since` 只有 `start` 有：要等的都到了的那刻（開始時就沒有要等的是 null）；其他種類是 null。在跑、判斷做不做、等底下的工作時照停的那一格給（停在關卡那種格子是 null）；停在關卡等你、停掉、做完、放棄、沒按開始、還在等別件或日期、步驟表讀不回來、這件讀不出來都是 null。不存、每次現算：只在換格子、換狀態時變，那時版本號本來就加一。新面板照它分卡上那句：`ai` 而且 `running` 是 true 寫「AI 執行中」、`program` 而且 `running` 是 true 寫在做哪一步、`children` 寫「等底下的工作做完」；其他（`start`、沒在跑、null 又對不上別的等法、狀態不認得）停不到 10 分鐘寫「馬上接著走」，從 `changed_at` 與 `since` 較晚的那刻算滿 10 分鐘標「看不出在等什麼」、算進需要你處理（控制程式整個停住時不標）。
+`step` 是現在停在哪種步驟：`{kind, action, since}`，沒停在下面這幾種時是 null。`kind` 是哪種步驟：`ai` AI 那一格、`program` 控制程式自己做的那一格、`children` 等底下的工作做完、`start` 按過開始、要等的都到了、還沒開始、`wrap_up` 停在收尾，等你在〔收尾〕那區把剩下的事談完；`action` 是控制程式做哪個動作：`upgrade_wait` 等改版前在跑的工作停下、`upgrade_list` 列出要換版的舊工作、`upgrade_check` 檢查換版的判斷、`upgrade_apply` 把舊工作換到新版、`open_workspace` 開工作資料夾、`open_branch` 開工作分支、`check_words` 查用字、`run_checks` 這台跑檢查、`probe_project` 第一次檢查專案、`collect_changes` 收集改動、`push_branch` 推分支、`open_pr` 開 PR、`wait_ci` 等自動檢查、`merge` 合併、`cleanup` 收拾工作資料夾；後端存的動作名是 `open-workspace` 這種，給畫面時把連字號換成底線，測試用的假動作不列；`kind` 不是 `program` 時是 null。`since` 只有 `start` 有：要等的都到了的那刻（開始時就沒有要等的是 null）；其他種類是 null。在跑、判斷做不做、等底下的工作時照停的那一格給（停在關卡那種格子是 null）；停在收尾的一律 `wrap_up`；停在其他關卡等你、停掉、做完、放棄、沒按開始、還在等別件或日期、步驟表讀不回來、這件讀不出來都是 null。不存、每次現算：只在換格子、換狀態時變，那時版本號本來就加一。新面板照它分卡上那句：`ai` 而且 `running` 是 true 寫「AI 執行中」、`program` 而且 `running` 是 true 寫在做哪一步、`children` 寫「等底下的工作做完」、`wrap_up` 寫收尾還有事沒談定；其他（`start`、沒在跑、null 又對不上別的等法、狀態不認得）停不到 10 分鐘寫「馬上接著走」，從 `changed_at` 與 `since` 較晚的那刻算滿 10 分鐘標「看不出在等什麼」、算進需要你處理（控制程式整個停住時不標）。
 
 ### `snooze`
 
@@ -408,10 +409,16 @@
 | `id` | 整數 | 編號；按鈕送出時放在 `input.note`（〔就照現在這樣〕放在 `input.said`） |
 | `source` | 代號 | 從哪來：`mine` 你按〔記下〕記的、`said` 你說過還沒說定的話、`stream` 主線底下記著還沒開成工作的事 |
 | `text` | 字串 | 那一句（原文） |
+| `title` | 字串或 null | 一句看得懂的；原文本來就是一句（你按〔記下〕記的）是 null，畫面照 `text` 寫 |
+| `project` | 字串或 null | 屬於哪個專案；不分專案是 null |
 | `at` | 時間 | 記下的時間 |
 | `stream` | 字串或 null | 屬於哪條主線；不知道是 null |
 | `guess` | 物件或 null | AI 猜這則要併進哪件 `{id, title}`；沒猜是 null |
 | `buttons` | 物件 | 這則的按鈕（B48、B53），寫法見「按鈕」 |
+
+後端現在只存 `mine` 這種（新面板〔還沒開成工作的事〕與原本首頁頂端〔記下〕記的），還在清單上的才列，新記的在前；每則的 `buttons` 只有 B48，能按的只有〔劃掉〕（`note_delete`），〔變成工作〕〔併進…〕〔以後〕還沒接，按了回不收。
+
+`notes_dropped` 是三天內劃掉、還拿得回來的，最近劃掉的在前：`id`、`text`、`title`、`project`、`at` 同上、`dropped_at` 是劃掉的時間、`buttons` 放〔拿回來〕（B48 `note_restore`）。超過三天的不列，資料檔照樣留著。
 
 ### 檢討與試行
 
@@ -595,7 +602,7 @@
 
 | 按鈕 | 動作 | 退 | 兩次 | 還原與備註 | 版本號 | check | input | 範例 |
 |---|---|---|---|---|---|---|---|---|
-| B01 記下 | `note_add` | 可 | 否 | B48 刪掉 | — | — | `{text}` | 有 |
+| B01 記下 | `note_add` | 可 | 否 | B48 刪掉。`text` 去掉前後空白後不能是空的、最多 1,000 字；`project` 是登記過的專案名，null 或不帶是不分專案；不合回不收 | — | — | `{text, project}` | 有 |
 | B06 改 | `standup_edit` | 可 | 否 | 再改一次 | — | — | `{line, text}` | 有 |
 | B06 不放 | `standup_drop_line` | 可 | 否 | 規格沒寫 | — | — | `{line}` | 有 |
 | B08 全部看過 | `seen_all` | — | 否 | 不動工作；`health` 裡換模型、還原時另存提交的提醒會收掉 | — | — | — | 有 |
@@ -655,7 +662,8 @@
 | B48 變成工作 | `note_to_job` | 可 | 否 | 規格沒寫 | — | — | `{note}` | 有 |
 | B48 併進… | `note_merge_into` | 可 | 否 | 規格沒寫 | — | — | `{note, into}` | 有 |
 | B48 以後 | `note_later` | 可 | 否 | 規格沒寫 | — | — | `{note}` | 有 |
-| B48 刪掉 | `note_delete` | 難 | 否 | — | — | — | `{note}` | 有 |
+| B48 刪掉 | `note_delete` | 可 | 否 | 三天內 B48 拿回來。只收還在清單上的；原因寫「你在網頁按了〔劃掉〕」 | — | — | `{note}` | 有 |
+| B48 拿回來（規格沒編號，格式先編） | `note_restore` | 可 | 否 | 再按〔刪掉〕。只收三天內劃掉的（`notes_dropped` 裡的），放回清單原本的位置（照記下的時間排） | — | — | `{note}` | 等畫面那邊加例子 |
 | B49 反應鈕 | `digest_react` | 規格沒定 | 否 | 規格寫「追加紀錄」；`reaction` 是按的那顆：`now` 現在就想試、`later` 有空再看、`useless` 沒用（三選一）、`fun` 有趣、`known` 早就知道了；`on` 是按完要開還是關，同一顆再按一次送 false。「沒用」與「有趣」不能同時，選了一個會關掉另一個。選上 `now` 會順手把這則變成工作（同 B54），新開的那件放在回應的 `job`，沒新開是 null | — | — | `{item, reaction, on}` | 有 |
 | B49 每日整理看過（規格沒編號） | `digest_seen` | — | 否 | 那天的內容畫出來時畫面自動送，條件同 B78；同一天送成功一次就不再送。替那天的重點各記一筆點開過，黃點消失；不算進按鈕次數 | — | — | `{date}` | 有 |
 | B51 併回 main | `main_merge_agree` | 不可 | 是 | 開跑前撤得掉，規格沒寫用哪顆（《資料欄位清單》有撤銷的動作，這裡送 `on: false`）；開跑後收不回。後端還沒做：做的時候要接 `store/sorted.rs` 的 `still_talking` 與 `unsorted_read`，還有沒談定的、沒有人分過的不收——這條路不走 `gh pr merge`，合併那格的最後一道擋不到它 | 加一 | `{head}` | `{on}` | 有 |
@@ -1086,7 +1094,7 @@ foreman 讀寫資料檔的錯，每一種對到畫面收到什麼：
 | `waiting_you`＋`after_cancelled`（開始前要等的工作被取消） | this_week | needs_you | other | after_cancelled | 是 | 有 | trouble |
 | `running`，被額度、叫 AI 前的檢查或排隊擋住（`ai.blocked` 有值） | this_week | working | — | — | — | 有 | partial |
 | `running`，做事的 AI 已經不在 | this_week | ai_gone | — | — | — | 有 | trouble |
-| `ready`、`running`（AI 在） | this_week | working | — | — | — | 有 | normal |
+| `ready`、`running`（AI 在；新面板照 `ai.step` 分 AI 在做、控制程式在做哪一步） | this_week | working | — | — | — | 有 | normal |
 | `waiting_children`，統籌工作底下至少一件、全部結束了 | this_week | needs_you | all_done | — | 否 | 有 | normal |
 | `waiting_children` | this_week | working | — | — | — | 有 | normal |
 | `pending`，按過開始、還沒輪到（要等的還沒結束、時間還沒到，或已經可以走但還沒被推下一步） | this_week | waiting | — | — | — | 有 | normal |

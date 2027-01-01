@@ -310,7 +310,7 @@ fn retry_of(note: Option<&RetryNote>, side: &Side) -> Value {
 }
 
 /// 現在停在哪種步驟（格式說明「ai」那節的 `step`）：面板靠它分 AI 在做、控制程式自己在做、等底下的工作、
-/// 照理說馬上要開始。狀態與格子都逐種寫、不寫 `_`：多一種時這裡編不過，逼著想清楚面板要怎麼寫。
+/// 照理說馬上要開始、停在收尾等你談完。狀態與格子都逐種寫、不寫 `_`：多一種時這裡編不過，逼著想清楚面板要怎麼寫。
 /// `since` 只有 `start` 有：要等的都到了的那刻（`Side::start_due`）；面板從它與 `changed_at` 較晚的那個算停了多久。
 fn step_of(r: &Readable, side: &Side) -> Value {
     let step = match r.row.job.status {
@@ -324,6 +324,11 @@ fn step_of(r: &Readable, side: &Side) -> Value {
                 |at| json!({"kind": "start", "action": null, "since": Some(at).filter(|a| *a > 0)}),
             );
         }
+        // 停在收尾：剩下的事集中在〔收尾〕那區談，沒有 `you`；清單收完、還有話沒談定時 `waits_for` 也是 null，
+        // 面板要靠這個認出它在等你談完，不然會當成沒人在動。
+        Status::WaitingYou {
+            why: Why::WrapUp, ..
+        } => return json!({"kind": "wrap_up", "action": null, "since": null}),
         Status::WaitingYou { .. } | Status::Halted { .. } | Status::Done | Status::Cancelled => {
             return Value::Null;
         }

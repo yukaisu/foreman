@@ -608,6 +608,7 @@ test('控制程式在做的步驟寫步驟名；重試中寫哪步一直回錯�
   const rows = [
     [{ state: 'waiting' }, 9 * MIN, '馬上接著走'],
     [{ state: 'waiting' }, 11 * MIN, '看不出在等什麼'],
+    [{ state: 'waiting', ai: { running: false, step: { kind: 'wrap_up', action: null, since: null } } }, 99 * HOUR, '收尾還有事沒談定'],
     [{ state: 'waiting', ai: { running: false, step: { kind: 'start', action: null, since: now - 5 * MIN } } }, 30 * MIN, '馬上接著走'],
     [{ state: 'waiting', ai: { running: false, step: { kind: 'start', action: null, since: now - 11 * MIN } } }, 30 * MIN, '看不出在等什麼'],
     [{ ai: { running: null, blocked: null, step: { kind: 'ai', action: null, since: null } } }, 11 * MIN, '看不出在等什麼'],
@@ -622,6 +623,9 @@ test('控制程式在做的步驟寫步驟名；重試中寫哪步一直回錯�
   const odd = stuck({ state: 'waiting' }, 25 * MIN);
   assert.deepEqual([odd.kind, odd.odd, odd.since, odd.todo, odd.ask], ['need', true, now - 25 * MIN, '按〔到編輯器處理〕，把這件交給編輯器裡的 AI 查', 'odd']);
   assert.equal(at({ state: 'waiting', changed_at: null }).val, '看不出在等什麼', '沒有時間可比的也算');
+  assert.match(rowsOf(detailOf(job({ state: 'waiting', changed_at: null }), { now, tz })).stuck, /^已經不知道多久沒往下走。/);
+  const wrap = at({ state: 'waiting', ai: { running: false, step: { kind: 'wrap_up', action: null, since: null } }, changed_at: now - 99 * HOUR });
+  assert.deepEqual([wrap.kind, wrap.todo], ['wait', '到〔收尾〕把還沒談定的事交代完']);
   // 控制程式整個停住時不標，寫等它恢復。
   assert.deepEqual(said(statusOf(job({ state: 'waiting', changed_at: now - 25 * MIN }), { tz, now, stalled: true })), ['run', '等控制程式恢復']);
 });

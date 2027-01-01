@@ -75,6 +75,7 @@ export const haltText = (st) => (st.off ? `停了 ${st.halt} 天` : `停了 ${st
 
 // 照理說馬上要往下走的（要等的都到了、交出去還沒起來、狀態不認得）停多久算看不出在等什麼。
 // 控制程式每秒巡查一輪，機器忙時一輪最慢量過約一分鐘；整個控制程式停住 2 分鐘頁頂就會亮，所以單件停 10 分鐘已經不是正常的慢。
+// 什麼時候改：正常的工作常被誤標（巡查一輪常超過幾分鐘）就調長；要更早發現漏接、而巡查最慢一輪量過遠低於一分鐘時才調短。
 export const ODD_AFTER = 10 * MIN;
 const ODD_TODO = '按〔到編輯器處理〕，把這件交給編輯器裡的 AI 查';
 const isRetry = (job) => job.state === 'working' && Number.isFinite(job.ai?.retry?.attempt);
@@ -138,10 +139,12 @@ export function statusOf(job, { tz, stalled = false, left = null, now = null, al
     }
     if (w?.leftovers > 0) return wait('bell', '等你通知', `剩 ${w.leftovers} 件事沒處理`, `處理剩下的 ${w.leftovers} 件事`);
     if (w?.leftovers === -1) return wait('bell', '等你通知', '看過剩下的事', '看過剩下的事再核准');
+    // 停在收尾、剩下的事都收了、還有話沒談定：在等你到〔收尾〕那區談完。
+    if (job.ai?.step?.kind === 'wrap_up') return wait('bell', '等你通知', '收尾還有事沒談定', '到〔收尾〕把還沒談定的事交代完');
     return settle(job, { now, stalled });
   }
   // 指揮線多半在等底下的做完，後端照樣給 working；AI 真的起來看的那幾分鐘才寫執行中。
-  // 不知道 AI 在不在（null）的照舊寫執行中：等底下做完時後端一定給 false（store/read.rs 的 ai_now）。
+  // 不知道 AI 在不在（null）的不算這種，往下照停在哪一步判：等底下做完時後端一定給 false（store/read.rs 的 ai_now）。
   if (job.kind === 'umbrella' && job.ai?.running === false && !job.ai?.blocked && job.state !== 'ai_gone') return { kind: 'run', say: '等底下的工作做完', val: null, todo: NONE };
   // 等底下的工作做完的指揮線本來就會很久沒動靜，不寫多久沒動。
   const k = kidsOf(job);
@@ -384,7 +387,7 @@ export function detailOf(job, { now, tz, stalled = false, left = null, all = nul
   const reason = [st.say, st.val].filter(Boolean).join('・');
   // 控制程式知道的事（停住、重試、在做哪一步）比卡片上 AI 寫的「卡在哪裡」新，先寫它。
   const live = () => {
-    if (st.odd) return `已經 ${lasted(st.since, now) ?? '不知道多久'}沒往下走。不是在等你、等額度、等電腦、等 GitHub，也不是在等別件工作，照理說幾秒內就會接著走，可能是控制程式漏接了這件。`;
+    if (st.odd) return `已經${lasted(st.since, now) ? ` ${lasted(st.since, now)}` : '不知道多久'}沒往下走。不是在等你、等額度、等電腦、等 GitHub，也不是在等別件工作，照理說幾秒內就會接著走，可能是控制程式漏接了這件。`;
     if (isRetry(job)) return retrySentence(job.ai.retry, now, tz);
     if (isProgram(job)) {
       const at = job.ai.run_started_at;

@@ -4,7 +4,8 @@
 //! 新面板的〔新增工作〕（B92 `job_new`，內容放在 `input`，規則在 `store/lane.rs`），
 //! 新面板的兩個開關〔條件到了自己開始〕〔不管每天額度〕（B93、B94，規則在 `store/pace.rs`），
 //! 「避免再犯」那一頁的六顆（B101、B102，設定與內容在 `prevent_press.rs`、規則在 `store/prevent.rs`），
-//! 與每日整理的反應、看過、〔變成工作〕（B49、B54；是哪一則放在 `input`）。
+//! 每日整理的反應、看過、〔變成工作〕（B49、B54；是哪一則放在 `input`），
+//! 與記下的事的〔記下〕〔劃掉〕〔拿回來〕（B01、B48，內容在 `note_press.rs`、規則在 `store/notes.rs`）。
 //! 格式說明「按鈕放在哪」：這幾顆送出時 `job`、`version` 是 null，改版報告那三顆的「哪一份、第幾版」放在
 //! `check {revision, version}`，通知放在 `check {report}`，剩事放在 `check {leftover}`，結果放在 `check {job}`。
 //!
@@ -24,6 +25,7 @@
 
 use super::reply;
 use crate::cmd_table::say;
+use crate::note_press::{self, Bad as NoteBad};
 use crate::prevent_press::{self, Bad};
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
@@ -142,9 +144,9 @@ const DROPPED_ON_WEB: &str = "你在網頁按了〔不用做〕";
 
 const NO_TOPIC: &str = "討論的步驟表還沒發布";
 
-/// 走這裡的全部：這張小表加上「避免再犯」那幾顆（`prevent_press::ROWS`）。
+/// 走這裡的全部：這張小表加上「避免再犯」那幾顆（`prevent_press::ROWS`）與記下的事那三顆（`note_press::ROWS`）。
 pub fn all_rows() -> impl Iterator<Item = &'static Outer> {
-    OUTER_ROWS.iter().chain(prevent_press::ROWS)
+    (OUTER_ROWS.iter().chain(prevent_press::ROWS)).chain(note_press::ROWS)
 }
 
 /// 這顆、這個動作是不是走這裡。
@@ -308,6 +310,15 @@ pub fn press(
     let check = &all["check"];
     if row.action.starts_with("digest_") {
         return digest_press(db, h, row, &all["input"], now, gate).map(|reply| (reply, None));
+    }
+    if row.action.starts_with("note_") {
+        // 成功不回哪件工作：清單在整包外層，畫面重抓整包。
+        return match note_press::press(h, row.action, &all["input"]) {
+            Ok(_) => Ok((reply::ok(Value::Null), None)),
+            Err(NoteBad::Sent(why)) => Err(reply::refused("failed", why)),
+            Err(NoteBad::Refused(why)) => Err(reply::refused("failed", &why.to_string())),
+            Err(NoteBad::Store(e)) => Err(reply::of_store(&e)),
+        };
     }
     if row.action.starts_with("prevent_") {
         // 成功不回那件工作：這一頁自己重抓。

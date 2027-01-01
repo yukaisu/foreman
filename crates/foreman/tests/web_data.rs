@@ -776,7 +776,6 @@ fn what_is_not_wired_yet_stays_out() {
     for k in [
         "week",
         "standup",
-        "notes",
         "checks",
         "digest",
         "quizzes",
@@ -794,6 +793,11 @@ fn what_is_not_wired_yet_stays_out() {
     }
     let e = World::empty("web-data-no-reports");
     assert_eq!(home(&e)["reports"], serde_json::json!([]));
+    // 記下的事接上了：沒有就是空陣列，頁面層有〔記下〕。
+    for k in ["notes", "notes_dropped"] {
+        assert_eq!(home(&e)[k], serde_json::json!([]), "{k}");
+    }
+    assert_eq!(home(&e)["buttons"]["B01"]["can"], true);
     // 每件的按鈕由按鈕處理表算（逐顆按的在 tests/web_press_table.rs）；這裡只守格式說明規定一定要畫的：
     // 做不下去的有〔放棄〕或〔跳過〕；讀不出來的沒有〔看摘要〕〔⋯〕。
     for j in h["jobs"].as_array().unwrap() {
@@ -2043,7 +2047,7 @@ fn every_place_an_option_can_go_reaches_the_page() {
 }
 
 /// `ai.step`：在跑、判斷做不做、等底下時照停的那一格給種類（控制程式的動作名換成底線）；
-/// 按過開始、要等的都到了的給 `start` 與條件到的那刻；停在關卡、沒按開始、條件還沒到、做完、格子不在都是 null。
+/// 按過開始、要等的都到了的給 `start` 與條件到的那刻；停在收尾給 `wrap_up`；停在其他關卡、沒按開始、條件還沒到、做完、格子不在都是 null。
 #[test]
 fn step_shows_what_kind_of_step() {
     let w = World::full("web-data-step");
@@ -2058,6 +2062,11 @@ fn step_shows_what_kind_of_step() {
         json!({"kind": "ai", "action": null, "since": null})
     );
     assert_eq!(kind(w.ids["lead_going"]), "children");
+    // 停在收尾：面板靠它認出在等你談完，不當成沒人在動。
+    assert_eq!(
+        step(w.ids["wrap_up"]),
+        json!({"kind": "wrap_up", "action": null, "since": null})
+    );
     for key in [
         "approve_plan",
         "merge",

@@ -747,6 +747,18 @@ const NESTED: &[(&str, T)] = &[
         ]),
     ),
     (
+        "snapshot.notes_dropped",
+        Arr(&Obj(&[
+            ("id", Int),
+            ("text", Str),
+            ("title", Opt(&Str)),
+            ("project", Opt(&Str)),
+            ("at", Time),
+            ("dropped_at", Time),
+            ("buttons", T::Buttons),
+        ])),
+    ),
+    (
         "snapshot.chores",
         Arr(&Obj(&[
             ("id", Int),
@@ -2781,7 +2793,7 @@ fn broken_cases_are_caught() {
 fn only_the_listed_columns_can_be_left_out() {
     let spec = Spec::from_doc(&doc());
     let all: BTreeSet<String> = spec.snapshot.iter().map(|f| f.name.clone()).collect();
-    assert_eq!(spec.optional.len(), 15, "{:?}", spec.optional);
+    assert_eq!(spec.optional.len(), 16, "{:?}", spec.optional);
     assert!(spec.optional.is_subset(&all), "{:?}", spec.optional);
     let partial = fixture("partial");
     let given: BTreeSet<String> = partial["snapshot"]
