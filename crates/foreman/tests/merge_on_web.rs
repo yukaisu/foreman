@@ -333,6 +333,7 @@ fn the_inbox_has_no_way_to_agree_ahead() {
             "settle",
             "take_back",
             "block",
+            "prevent",
             "job_talk",
             // 記下結論給他看過了：不算同意，收掉那一下照樣由他在網頁按。
             "conclusion_seen",
@@ -340,6 +341,7 @@ fn the_inbox_has_no_way_to_agree_ahead() {
             // 交代談定的事去了哪裡：只寫主線查得到的紀錄，不碰任何一種同意。
             "settled_to",
             "small_drop",
+            // 避免再犯：做成檢查只是開一件工作，照樣停在〔開始〕等你按；代你記的要附你的原話。
             // 只能把「不用等你按〔開始〕」關掉，不帶開或關：是收回同意，不是先同意。
             "auto_start_off",
             // 設產出放哪：改設定，不是替之後的核准、合併先點頭。

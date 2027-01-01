@@ -660,6 +660,8 @@ fn daemon(s: &Site) -> Daemon {
         .arg(s.dir.join("ledger"))
         .arg("--tables")
         .arg(&s.dir)
+        // 放棄的那件會在背景開補答、自己往下走；這裡要比「什麼都沒寫」，也要比開著關著一樣。
+        .env("FOREMAN_TEST_NO_ASK", "1")
         .stdout(Stdio::from(std::fs::File::create(&out).unwrap()))
         .stderr(Stdio::null());
     let daemon = Daemon(cmd.spawn().unwrap());

@@ -43,6 +43,7 @@ mod walk_common;
 mod worker_common;
 
 use foreman::worker::fake_ai::{RecordEvent, read_record};
+use foreman::worker::message::Order;
 use foreman::worker::run::prompt_text;
 use kill_common::{Tally, kill_run, kill_worker};
 use serde_json::{Value, json};
@@ -182,10 +183,21 @@ fn job_a_walks_the_real_table_to_merge_while_being_poked() {
     );
     // 你退回計畫那句帶給退回點到那一關之間的格子（寫計畫、審計畫：審的人要對照新計畫照改了沒，
     // foreman-core 的 decide.rs 過了那一關才丟）；過了核准計畫，寫程式、審程式、交接的題目都不帶它。
+    // 交接問「以後怎麼防」時會把它列成途中出過的事、要 AI 交代，那一段另外看。
+    let listed: Vec<String> = (w.orders().into_iter())
+        .filter(|o| {
+            o.prevent
+                .iter()
+                .any(|p| p.setbacks.iter().any(|s| s.text.contains(NOTE)))
+        })
+        .map(|o| o.step_name)
+        .collect();
+    assert_eq!(listed, ["handoff"], "只有交接那格要交代你退回計畫那句");
     let leaked: Vec<String> = w
         .orders()
         .into_iter()
         .filter(|o| !["plan", "plan-review"].contains(&o.step_name.as_str()))
+        .map(|o| Order { prevent: None, ..o })
         .filter(|o| prompt_text(o).contains(NOTE))
         .map(|o| format!("{}（第 {} 次）", o.step_name, o.run))
         .collect();

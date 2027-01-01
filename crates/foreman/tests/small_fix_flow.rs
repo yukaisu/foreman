@@ -2237,9 +2237,19 @@ impl Rig {
         assert!(text.contains(&want), "{step} 第 {entry} 次：{text}");
     }
 
-    /// `step` 第 `entry` 次的題目沒有這一段，也沒有這幾句。
+    /// `step` 第 `entry` 次的題目沒有這一段，也沒有這幾句。交接那格問「以後怎麼防」時會列途中出過的事，那一段不算。
     fn not_told(&self, step: &str, entry: u32, said: &[&str]) {
         let text = self.asked(step, entry);
+        // 只拿掉那一段（中間沒有空行），後面的照查。
+        let text = match text.split_once(foreman::worker::prevent::ASK_TITLE) {
+            Some((head, rest)) => {
+                format!(
+                    "{head}{}",
+                    rest.split_once("\n\n").map_or("", |(_, tail)| tail)
+                )
+            }
+            None => text,
+        };
         for s in said.iter().chain([&TALK]) {
             assert!(!text.contains(s), "{step} 第 {entry} 次有「{s}」：{text}");
         }
@@ -2350,6 +2360,12 @@ fn general_words_before_you_approve_the_plan_stop_at_the_plan() {
     for step in ["implement", "code-review", "handoff"] {
         r.not_told(step, 1, &[CHAT, WORDS, NEW, BACK]);
     }
+    // 你退回計畫那句，交接只在「途中出過的事」看到，要它交代以後怎麼防。
+    let asked = r.asked("handoff", 1);
+    let (_, setbacks) = asked
+        .split_once(foreman::worker::prevent::ASK_TITLE)
+        .unwrap();
+    assert!(setbacks.contains(BACK), "{setbacks}");
 }
 
 /// 計畫不是你按的三種（風險低不停、〔計畫審過就直接做〕、〔做到好〕）：程式分不出你看過計畫沒有，核准前說的一路帶到交接。

@@ -22,9 +22,10 @@ use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, BriefAct, By, ChoreDrop, ChoreDropped,
     DropTrial, Dropped, DueAct, DueSet, EditAct, JobId, LookAct, MainlineDone, MainlineSet,
-    MoveAct, NewJob, OutputsMove, OutputsMoved, PickAct, Project, Publish, Published, RearrangeAct,
-    SeenWrite, SettleAct, Settled, SettledDone, SettledLine, SettledWrite, StoreError,
-    SubprojectDone, SubprojectSet, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct, Words,
+    MoveAct, NewJob, OutputsMove, OutputsMoved, PickAct, PreventAct, PreventDone, Project, Publish,
+    Published, RearrangeAct, SeenWrite, SettleAct, Settled, SettledDone, SettledLine, SettledWrite,
+    StoreError, SubprojectDone, SubprojectSet, SwitchAct, SwitchBack, TakeBackAct, TookBack,
+    UndoAct, Words,
 };
 use crate::typed;
 use crate::web::pair::PairCode;
@@ -546,6 +547,19 @@ impl Door {
         self.gate(&ask, None)?;
         match self {
             Door::Own(own) => own.handle().block(w),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 對「避免再犯」做一件事。走通道時一律記成指令；是不是編輯器裡的 AI 由收的一方認。
+    pub fn prevent(&self, act: PreventAct) -> Result<PreventDone, StoreError> {
+        let ask = Ask::Prevent {
+            what: act.what.clone(),
+            said: act.said.clone(),
+        };
+        let editor = self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().prevent(PreventAct { editor, ..act }),
             Door::Daemon { .. } => self.ask(None, ask),
         }
     }

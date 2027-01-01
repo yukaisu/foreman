@@ -549,6 +549,7 @@ fn wrap_up_and_later_can_wait_too() {
     let act = Act {
         said: Some(Said::Gave(Gave {
             leftovers: Some(vec![left]),
+            prevent: Some(Box::new(store_common::no_lesson())),
             ..Gave::default()
         })),
         ..Act::new(job, passed(run, None), Actor::Program)

@@ -285,6 +285,8 @@ fn spawn_run(p: &Place, n: usize) -> Reaped {
         .arg(&p.db)
         .env("HOME", &p.dir)
         .env_remove("XDG_DATA_HOME")
+        // 這支數的是自己開的那幾批，不讓控制程式多開補答（補答由 tests/prevent_owed.rs 驗）。
+        .env("FOREMAN_TEST_NO_ASK", "1")
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err))
         .spawn()

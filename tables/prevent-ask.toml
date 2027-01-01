@@ -1,0 +1,19 @@
+# 補問「以後怎麼防同樣的錯」用的步驟表：工作沒答就結束了（你按了放棄、跳過、核准統籌，或步驟表沒有交接那格），
+# 控制程式在背景另開一件用這份的，答案記到原本那件。
+# 這份編進執行檔，由控制程式自己開；不用發布，也不要發布。
+# 補一輪還不合格就停：那件自己收掉、列進「避免再犯」的「沒補答到」，不會停在「需要你處理」（store/prevent.rs 的 ask_stuck）。
+
+format = 11
+name = "prevent-ask"
+title = "補問以後怎麼防"
+style = "style/writing.md"
+no_changes = true
+
+[[step]]
+id = "answer"
+kind = "ai"
+label = "補答以後怎麼防"
+prompt = "prompts/prevent-ask.md"
+model = "opus"
+# 只讀題目、寫幾段字，正常幾分鐘；30 是留給伺服器慢的時候。沒有量過，常常逾時就調大。
+timeout_min = 30
