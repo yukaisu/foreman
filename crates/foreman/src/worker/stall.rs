@@ -2,7 +2,7 @@
 //! 派一個只准讀檔的 AI 去看（`checkup::order_with` 帶 `NOTE`），讀回「卡住了／沒卡住／看不出來」與查到的、建議
 //! （`checkup::answer_with` 帶 `Look::ALL`）。說明在 `stall.md`。
 //!
-//! 什麼時候響（`rings`）也在這裡；排進去、派它、收答案在 `worker/watch/stall_round.rs`，考試在 `tests/claude_real.rs` 的 `stall_exam`。
+//! 什麼時候響（`rings`、`repeat_rings`）也在這裡；排進去、派它、收答案在 `worker/watch/stall_round.rs`，考試在 `tests/claude_real.rs` 的 `stall_exam`。
 //!
 //! 規矩：
 //! - 整理 AI 格子那幾份、遮字、讀不到寫原因，跟查停下原因的那份（`checkup.rs`）共用，照它的規矩。
@@ -11,6 +11,7 @@
 
 use super::checkup::{Pack, ai_parts, job_text, lines, text_of, when};
 use super::message::{STEPS_FILE, run_dir, step_at};
+use super::repeat::Repeat;
 use crate::store::read::Reader;
 use crate::store::stall::Ring;
 use crate::store::{JobId, Millis};
@@ -132,6 +133,11 @@ fn steps(text: &str, upto: Option<Millis>) -> String {
 /// 照那些紀錄回推一次都不會響。什麼時候調：判成「沒卡住」的同一種累積多了、使用者說要改時。
 pub const QUIET_MIN: i64 = 15;
 
+/// 同一個動作得到同樣結果出現滿幾次就派人去看（怎麼算同一種見 `repeat.rs`）。使用者 2026-12-31 定；
+/// 2026-12-19～12-29 共 214 次 AI 執行最多 4 次，照那些紀錄回推一次都不會響。
+/// 什麼時候調：判成「沒卡住」的這種累積多了、使用者說要改時。
+pub const REPEAT_MIN: u32 = 6;
+
 /// 同一次執行最多真的看完幾次，再響記 `capped`、不派（起不來、沒看成、不用看了都不算）。使用者 2026-12-31 定：
 /// 看了 3 次還在卡，該由人決定，不是再派一次。什麼時候調：記 `capped` 的多、使用者看了覺得第 4 次還看得出新東西時。
 pub const LOOKS_MAX: usize = 3;
@@ -163,5 +169,17 @@ pub fn rings(now: Millis, back_at: Millis, live: &[Live]) -> Vec<(JobId, u64, Ri
                 since,
             ))
         })
+        .collect()
+}
+
+/// 一支在跑的 AI 回報的重複裡，每一種滿 `REPEAT_MIN` 次的各回一筆（工作, 執行, 訊號, 第幾回）。純函式。
+/// 第幾回用那一種第一次回來的時刻：同一種一直不變，所以到 7、8 次、控制程式重開後都還是同一列，只排一次。
+/// 兩種不同的重複在同一毫秒第一次回來（同一行裡平行叫的兩個工具）會撞成同一列，後到的那種不再排：
+/// 同一次執行最多也只看 `LOOKS_MAX` 次，少排一種不影響。
+pub fn repeat_rings(job: JobId, run: u64, repeats: &[Repeat]) -> Vec<(JobId, u64, Ring, Millis)> {
+    repeats
+        .iter()
+        .filter(|r| r.times >= REPEAT_MIN)
+        .map(|r| (job, run, Ring::Repeat, r.first_at))
         .collect()
 }

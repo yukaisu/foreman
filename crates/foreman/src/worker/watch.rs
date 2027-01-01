@@ -90,6 +90,7 @@ use super::parts;
 use super::prevent::{AskedAbout, OrderPrevent};
 use super::queue::{self, Kind, Queue};
 use super::quote::check_quotes;
+use super::repeat::Repeat;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::{read_talks, talks_path};
 use crate::build_sweep;
@@ -673,6 +674,9 @@ pub struct Watcher<V: Services> {
     /// 每次在跑的執行已經排過哪幾列「看有沒有卡住」（訊號, 第幾回）：同一段安靜每秒都會再響，排過的不再送寫入。
     /// 第一次碰到某次執行時從資料檔讀回來填；執行結束就丟。只有巡查這條執行緒讀寫。
     rung: BTreeMap<(JobId, u64), BTreeSet<(Ring, Millis)>>,
+    /// 每次在跑的執行最近一份回報帶的重複（`Beat::repeats`，次數多的在前）：`ring_stalls` 看有沒有哪一種滿門檻。
+    /// 讀到新回報就換；執行結束跟 `rung` 一起丟。重開時是空的，第一輪就把回報當新的讀回來。只有巡查這條執行緒讀寫。
+    repeats: BTreeMap<(JobId, u64), Vec<Repeat>>,
     /// 正在整理紀錄或整理好、還沒派的「看有沒有卡住」（`stall_round.rs`），同 `gathering`：只有巡查這條執行緒讀寫，不加鎖；
     /// 重開時是空的，還沒派的照從頭整理。
     stall_gathering: BTreeMap<StallKey, Gathering>,
@@ -874,6 +878,7 @@ impl<V: Services> Watcher<V> {
             gathering: BTreeMap::new(),
             back_at: 0,
             rung: BTreeMap::new(),
+            repeats: BTreeMap::new(),
             stall_gathering: BTreeMap::new(),
         })
     }
@@ -4044,6 +4049,15 @@ impl<V: Services> Watcher<V> {
                 },
             );
             lease = Some(lease.map_or(until, |l| l.max(until)));
+        }
+        // 新回報帶的重複換掉舊的，巡完之後 `ring_stalls` 看有沒有滿門檻（`stall_round.rs`）。
+        // 拿掉這段 tests/stall_flow.rs 滿 6 次排一列那支紅。
+        if let Some(b) = fresh {
+            if b.repeats.is_empty() {
+                self.repeats.remove(&key);
+            } else {
+                self.repeats.insert(key, b.repeats.clone());
+            }
         }
         // 新回報帶帳號就記：每次都送，已經記過的由寫入那句 SQL 擋成不改（`Ledger::Account`）。
         // 拿掉這段 tests/watch_tick.rs「回報帶帳號」那列會紅。

@@ -20,7 +20,7 @@ use foreman::worker::decoy;
 use foreman::worker::helpers::HELPERS_FILE;
 use foreman::worker::message::{
     AI_SAID_FILE, AiKind, ChatLine, Finish, FormSaid, Order, OrderCard, OrderCriteria, Outcome,
-    SaidCheck, read_finish, read_heard, write_order, write_say,
+    SaidCheck, read_beat, read_finish, read_heard, write_order, write_say,
 };
 use foreman::worker::parts::card_example;
 use foreman::worker::run::now_ms;
@@ -386,17 +386,19 @@ cat > /dev/null
 }
 
 /// 退回那幾分鐘你說的話不送給那個 AI、不算讀過：下一次叫 AI 才帶得到。
-/// 同一輪順便看：工人照常回報；AI 做得比「交完結果最多再等多久」還久也不會被當成上一輪拖著不走而收掉。
+/// 同一輪順便看：工人照常回報、不數那一輪的重複；AI 做得比「交完結果最多再等多久」還久也不會被當成上一輪拖著不走而收掉。
 #[test]
 fn what_you_say_meanwhile_is_left_for_the_next_ai() {
     let fix = form(&json!({"origin": "找不到書。"}));
+    // 改說明卡那一輪除了交結果一律不准，AI 試的每個工具都回同一句：不數進重複。
+    let did = r#"fake: did {"tool":"Bash","input":{"command":"ls"},"result":"不准"}"#;
     // 送話執行緒半秒看一次，做 2 秒一定看得到。
     let mut c = case(
         "say",
         &[
             form(&too_long()),
             format!(
-                "fake: hear\nfake: sh cp RUN/beat.json RUN/before.json\nfake: sh mv SAY/9.json RUN/say/9.json\nfake: work 2000\n{fix}"
+                "fake: hear\nfake: sh cp RUN/beat.json RUN/before.json\nfake: sh mv SAY/9.json RUN/say/9.json\n{did}\n{did}\nfake: work 2000\n{fix}"
             ),
         ],
     );
@@ -424,6 +426,12 @@ fn what_you_say_meanwhile_is_left_for_the_next_ai() {
     assert!(
         seq("beat.json") > seq("before.json"),
         "改說明卡時沒再回報，控制程式會當它卡住"
+    );
+    let beat = read_beat(&c.dir).unwrap().unwrap();
+    assert!(
+        beat.repeats.is_empty(),
+        "改說明卡那一輪數了重複：{:?}",
+        beat.repeats
     );
     assert!(c.dir.join("say/9.json").exists());
     let heard = read_heard(&c.dir).unwrap().unwrap_or_default().heard;

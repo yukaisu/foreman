@@ -584,6 +584,7 @@ impl Rig {
             account: account.map(str::to_string),
             quota: None,
             doing: None,
+            repeats: Vec::new(),
         };
         write_beat(&dir, &b).unwrap();
     }
@@ -3289,6 +3290,7 @@ fn row_74_chat_is_relayed_and_what_the_ai_heard_and_said_is_kept() {
         account: None,
         quota: None,
         doing: Some("改好了，跑一次測試".to_string()),
+        repeats: Vec::new(),
     };
     write_beat(&r.dir(job, 1), &b).unwrap();
     r.tick();

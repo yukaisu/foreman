@@ -358,6 +358,8 @@ mod recover_flow;
 mod redteam_run;
 #[path = "../redteam_table.rs"]
 mod redteam_table;
+#[path = "../repeat.rs"]
+mod repeat;
 #[path = "../report_flow.rs"]
 mod report_flow;
 #[path = "../review_swap.rs"]

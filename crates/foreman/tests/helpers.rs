@@ -299,6 +299,7 @@ fn lines_are_classified() {
             id: "A".into(),
             is_error,
             status: status.map(str::to_string),
+            content: serde_json::Value::Null,
         }])
     };
     assert_eq!(got(&back("A", "completed")), done(false, Some("completed")));
