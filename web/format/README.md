@@ -19,7 +19,7 @@
 | 拿假資料畫畫面 | 假資料 |
 | 改這份格式 | 改這份格式時 |
 
-名詞照 now 新版規格（《版面規格》《資料欄位清單》）：**工作**、**去處**、**狀態**、**等你**、**指揮線**、**討論線**的意思都跟那兩份一樣。按鈕用規格第 9 節的編號 B01～B96 稱呼；B68〔週規劃〕、B69〔週回顧〕與 B70～B96 是格式先編的，規格第 9 節還沒有。
+名詞照 now 新版規格（《版面規格》《資料欄位清單》）：**工作**、**去處**、**狀態**、**等你**、**指揮線**、**討論線**的意思都跟那兩份一樣。按鈕用規格第 9 節的編號 B01～B97 稱呼；B68〔週規劃〕、B69〔週回顧〕與 B70～B97 是格式先編的，規格第 9 節還沒有。
 
 ## 共同寫法
 
@@ -145,7 +145,7 @@
 | `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`，`blocked` 是 `{why, until, raw}` 或 null，`retry` 是 `{action, after_you, attempt, since, next_at, give_up_at, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked`、`chat_mode`、`retry` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
-| `card` | 看板上那張卡：`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, due, behind}`，`wait` 是 `{kind, what, until, job, set_by, picked, since, met_at, held_by}`、`job` 與 `came_from` 是 `{id, code, title}`，見下面「`card`」；步驟表或狀態讀不回來的工作是 null | 物件 | 可 | 會 | `type`、`column`、`guessed` 有；說明的字與 `incomplete` 有，AI 還沒交過的是 null 與 false；`wait`、`came_from`、`due`、`behind` 有 |
+| `card` | 看板上那張卡：`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, priority, due, behind}`，`wait` 是 `{kind, what, until, job, set_by, picked, since, met_at, held_by}`、`job` 與 `came_from` 是 `{id, code, title}`，見下面「`card`」；步驟表或狀態讀不回來的工作是 null | 物件 | 可 | 會（`priority` 例外，不讓它加一） | `type`、`column`、`guessed` 有；說明的字與 `incomplete` 有，AI 還沒交過的是 null 與 false；`wait`、`came_from`、`due`、`behind` 有 |
 | `pr` | PR：`{number, state, url, others: [{sha, title, seen}], local_only}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`others` 是 PR 裡不是控制程式推的提交（舊的在前），沒有就空陣列；`title` 是外面來的文字，只能當純文字顯示；`seen` 是真代表已經收進來、另一個 AI 審過，其他一律當沒審過（資料檔裡沒記的，後端送假）；畫面在按得到〔合併〕或〔檢查過了就自己合〕的卡上分兩格：沒審過的寫「沒審過」（黃字，附按下去會怎樣），審過的寫「別人推的」（一般字），各數各的，`local_only` 是真代表 GitHub 上沒有這一版完整的檢查結果（沒開機器跑、或專案沒有自動檢查）、靠跑 foreman 那台電腦的結果判過，畫面在按得到〔合併〕的卡上寫明，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
 | `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值（沒勾過 `children_plan` 給 false），其他是 null；`merge` 勾的那一版已經不是 PR 現在那一版（AI 推了新的）時給 false | 物件 | 否 | 會 | 有（沒勾過的那格是 null） |
 | `through` | 〔做到好〕：開著是 `{at, stopped}`，`stopped` 是 `{why, raw}` 或 null，見下面「`through`」；沒開、工作結束了、PR 已經合掉是 null | 物件 | 可 | 會 | 有 |
@@ -326,7 +326,7 @@
 
 ### `card`
 
-`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, due, behind}`：
+`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, priority, due, behind}`：
 
 - `type` 是哪一種工作：`feature` 功能開發、`fix` 修正錯誤、`topic` 討論與選型、`measure` 量測與實驗、`document` 文件與視覺產出。以前開的工作、步驟表沒寫又沒給的是 null；以前開的換到寫了類型的新步驟表就有。
 - `column` 是看板哪一欄：`goal` 定目標、`answer` 找答案、`make` 做出來、`result` 看結果。做完、放棄的是 null。
@@ -340,6 +340,7 @@
   - `held_by` 是條件到了卻被什麼擋著：`pace` 7 天用量超過每天進度、`pace_unknown` 讀不到用量、`pace_turn` 剛開始了別件要等下一次讀數、`switch` 自動開始關著。條件還沒到、或馬上就會開始的是 null。
   - 開工時就排了日期或等別件的，平常只寫在 `waits_for`；條件到了卻被擋著時這裡才有值，也按得到〔不再等待〕。
 - `came_from` 是從哪件開出來的 `{id, code, title}`，沒有是 null。
+- `priority` 是真代表你按過〔標優先〕（B97）：大家都在等電腦時它排在沒標的前面，畫面把編號改成白底黑字、前面加「優先」。做完、放棄的一律是 false。
 - `due` 是截止日，台北日期 `YYYY-MM-DD`（例 `"2027-01-08"`），沒填或拿掉了是 null。改截止日不加 `version`、不動 `changed_at`，畫面照整包重畫；剩幾天由畫面照台北今天算。已經結束的工作照樣給，畫面自己決定寫不寫。
 - `behind` 是有幾件工作在等這件做完（整數，沒有是 0）：開工時寫了要等它、還沒開始的，加上放著等另一件（`wait.kind` 是 `job`）等的是它、條件還沒到、還沒結束的；同一件兩種都設只算一次，還沒決定要不要做、以後再做的不算。只看等的那一方，不看這件本身結束了沒：這件做完了，開工時寫了要等它、還沒按開始的照樣算進來，已經結束的工作也可能不是 0，畫面自己決定寫不寫。
 
@@ -515,7 +516,7 @@
 
 **會讓它加一的**：工作的狀態變了（foreman 往下走一格、停下等你、做完）、去處變了、授權變了、AI 問了一題或一題被答掉、完成條件改了（B71，或 AI 重交一版）、標題、主線或類型改了、回顧選的去處（`review_pick`）改了。回顧選的去處算在內，是因為〔收工〕（B45）靠每件的版本號發現別的分頁改過選擇。
 
-**不讓它加一的十二個欄位**：
+**不讓它加一的十三個欄位**：
 
 | 欄位 | 為什麼 |
 |---|---|
@@ -525,6 +526,7 @@
 | `ai.running` | AI 不在了不該讓〔重新開始〕被擋成畫面過期 |
 | `snooze` | 使用者自己的提醒，不影響工作 |
 | `seen_at` | 使用者看過哪些，不影響工作；整包的 `last_seen_all_at` 也一樣 |
+| `card.priority` | 使用者自己的排法，只改等電腦時誰先，不改工作走到哪 |
 | `goal` | 掛到哪個目標不影響工作怎麼走 |
 | `held` | 選了還沒真的送出，工作還沒變；10 秒後送出那一刻（題目被答掉、真的併進）才加一 |
 | `lead_plan` | 看上面那件指揮線勾了沒：勾的是那件，加一的也是那件 |
@@ -534,7 +536,7 @@
 
 `ai.run_started_at` 不在這張表：它只在新一輪開始時變，那時工作的狀態也跟著變，版本號本來就會加一。`ai.blocked` 也不在：它是每次產資料時從帳號與檢查結果現算的，不另外存，版本號不跟著變。
 
-後端要把前八樣存在版本號管不到的地方，改它們不走加版本號的那條寫入。最後四樣每次產資料時現算，不另外存。`state` 也是現算：AI 不在了 `state` 變成 `ai_gone`，但版本號不變。
+後端要把前九樣存在版本號管不到的地方，改它們不走加版本號的那條寫入。最後四樣每次產資料時現算，不另外存。`state` 也是現算：AI 不在了 `state` 變成 `ai_gone`，但版本號不變。
 
 代價：在跑的工作每走一格版本號就加一，剛好那一刻按的人會看到「畫面過期」，重新整理再按。
 
@@ -596,6 +598,7 @@
 | B08 全部看過 | `seen_all` | — | 否 | 不動工作；`health` 裡換模型、還原時另存提交的提醒會收掉 | — | — | — | 有 |
 | B11 晚點提醒 | `snooze_set` | 可 | 否 | 規格沒寫用哪顆（《資料欄位清單》有「拿回來」，見下一列）；`until` 是時間、`on_news` 是 false，或 `until` 是 null、`on_news` 是 true（有新動靜再說）。時間要晚於現在；擋住 AI 的（`you.blocks_ai`）不收有新動靜再說；已經收著的再按是改時間 | 不變（`snooze` 不讓版本號加一） | — | `{until, on_news}` | 有 |
 | B11 旁「拿回來」（規格沒編號） | `snooze_clear` | 規格沒定 | 規格沒定 | 規格沒寫；只在收著時（`state` 是 `snoozed`）有 | 不變（同上） | — | — | 有 |
+| B97 標優先（規格沒編號，格式先編） | `priority_set` | 可 | 否 | 沒做完、沒放棄、讀得出來的工作都有；`on` 是 true 標、false 取消。標了的大家都在等電腦時排在沒標的前面，都標了照編號；照樣等放行的間隔，已經在跑的不讓位。沒標去取消回做不了；做完、放棄的回已結束 | 不變（`card.priority` 不讓版本號加一） | — | `{on}` | 有 |
 | B12 選項 | `question_answer` | 可 | 否 | 10 秒內用 B74 復原，之後難；按了先放進 `held` | 不變（10 秒後真的送出那刻才加一） | `{question, text}` | `{key}` | 有 |
 | B13 再討論 | `question_rediscuss` | 可 | 否 | 規格沒寫用哪顆（《資料欄位清單》有取消的動作，這裡送 `on: false`） | 不變（題目沒被答掉） | `{question}` | `{on}` | 有 |
 | B14 核准 | `plan_approve` | 難 | 是 | — | 加一 | `{plan, review}` | — | 有 |

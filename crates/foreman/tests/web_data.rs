@@ -1762,6 +1762,7 @@ fn the_board_card_follows_the_step_and_drops_old_words() {
         ] {
             want[k] = Value::Null;
         }
+        want["priority"] = json!(false);
         want["behind"] = json!(0);
         assert_eq!(card, want, "{key}");
     }

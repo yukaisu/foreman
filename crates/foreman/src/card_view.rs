@@ -6,6 +6,7 @@ use crate::store::Read;
 use crate::store::snap::{Head, Side, WaitNow};
 use crate::web::data::named;
 use foreman_core::card::{self, Card};
+use foreman_core::decide::Status;
 use foreman_core::place::Place;
 use foreman_core::said::CARD;
 use serde_json::{Value, json};
@@ -35,6 +36,8 @@ pub fn of(
     let approved_since = side.approved.is_some_and(|seq| seq > from.unwrap_or(0));
     let words = written.cloned().unwrap_or_default();
     let words = card::shown(table, &row.job, words, approved_since);
+    let finished =
+        matches!(row.job.status, Status::Done | Status::Cancelled) || row.place == Place::Dropped;
     let mut out = json!({
         "type": kind,
         "column": column.map(|(c, _)| c),
@@ -42,6 +45,8 @@ pub fn of(
         "incomplete": words.incomplete,
         "wait": side.wait.as_ref().map(|w| wait(w, heads)),
         "came_from": row.came_from.and_then(|id| named(id, heads)),
+        // 做完、放棄的不畫優先：資料檔裡那列留著也不再排電腦。
+        "priority": side.priority.is_some() && !finished,
         "due": side.due,
         "behind": side.behind,
     });

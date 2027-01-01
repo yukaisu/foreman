@@ -271,6 +271,8 @@ pub struct Side {
     /// 統籌工作的〔子線計畫審過就直接做〕管得到這件的計畫（`grant.rs` 的 `lead_plan`）：審過就由程式過，除非標了要使用者本人看。
     pub lead_plan: bool,
     pub snooze: Option<SnoozeRow>,
+    /// 標優先的時間；沒標是 `None`。
+    pub priority: Option<Millis>,
     pub seen_at: Option<Millis>,
     /// 截止日（台北日期 `YYYY-MM-DD`），`dues` 最新那列；沒填、拿掉了是 `None`（`store/due.rs`）。
     pub due: Option<String>,
@@ -781,15 +783,17 @@ impl<'a> Snap<'a> {
             &format!(
                 "SELECT j.id, j.risk_why, s.at, o.dir, p.number, p.url, p.state, \
                  z.pressed_at, z.until, z.on_news, p.head, p.approved_head, p.others, \
-                 p.local_only, {} FROM jobs j \
+                 p.local_only, {}, y.at FROM jobs j \
                  LEFT JOIN seen s ON s.job_id = j.id LEFT JOIN outputs o ON o.job_id = j.id \
                  LEFT JOIN prs p ON p.job_id = j.id LEFT JOIN snoozes z ON z.job_id = j.id \
+                 LEFT JOIN priority y ON y.job_id = j.id \
                  WHERE j.id {THESE}",
                 super::read::listed_child("j")
             ),
             &|s, r| {
                 s.risk_why = r.get(1)?;
                 s.listed = r.get(14)?;
+                s.priority = r.get(15)?;
                 s.seen_at = r.get(2)?;
                 s.output_dir = r.get(3)?;
                 if let Some(number) = r.get(4)? {
