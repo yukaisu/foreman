@@ -57,13 +57,14 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::BadLeftover { .. }
         | StoreError::NoSuchPrevent(_) => failed(),
         StoreError::PreventStale(_) => stale(None),
-        // 不能這樣放著等、〔新增工作〕〔升級成子專案〕不收、還有沒談定的不能合、談定的沒交代不能結束：整句就是給使用者看的，畫面照寫。
+        // 不能這樣放著等、〔新增工作〕〔升級成子專案〕不收、還有沒談定的不能合、談定的沒交代不能結束：整句就是給使用者看的，畫面照寫（代按不收只帶原因，`inbox/spoken.rs` 再加開頭）。
         StoreError::WaitRefused { why, .. }
         | StoreError::LaneRefused(why)
         | StoreError::StillTalking(why)
         | StoreError::SettledLeft(why)
-        | StoreError::PreventRefused(why) => refused("told", why),
-        StoreError::NoMainline { .. } | StoreError::Lent { .. } => refused("told", &e.to_string()),
+        | StoreError::PreventRefused(why)
+        | StoreError::SpokenRefused { why, .. } => refused("told", why),
+        StoreError::NoMainline { .. } | StoreError::Lent { .. } | StoreError::NoSub { .. } => refused("told", &e.to_string()),
         // 系統通知已經看過、不是系統通知、沒有這則：這則現在不收〔看完了〕。
         StoreError::ReportRefused { .. } => refused("not_now", &e.to_string()),
         StoreError::Closed | StoreError::Db(_) | StoreError::Io(_) => server(e),
@@ -84,7 +85,7 @@ pub fn of_store(e: &StoreError) -> Value {
         | StoreError::SaidRefused { .. }
         | StoreError::ChoreRefused { .. } // 小事清單只有指令拿得掉，不會遇到。
         | StoreError::LookRefused { .. } // 只有指令標的回這種。
-        | StoreError::BriefRefused { .. } | StoreError::MainlineRefused(_) // 同上。
+        | StoreError::BriefRefused { .. } | StoreError::MainlineRefused(_) | StoreError::SubprojectRefused(_) // 同上。
         // 網頁開工作有兩處：每日整理（專案固定「不分專案」）、〔拿回來〕另開的小修（開不成包成 `BadLeftover`），都不會遇到。
         | StoreError::ProjectNotReady { .. }
         // 網頁〔合併〕〔開始〕〔看過了，推上去〕〔收掉〕一定帶他看到的那一版，不會遇到。
@@ -96,7 +97,7 @@ pub fn of_store(e: &StoreError) -> Value {
         // 網頁的回 `Stale`（畫面重抓，看得到新的那句），不會遇到。
         | StoreError::WordsWaiting { .. }
         | StoreError::Unsorted { .. }
-        | StoreError::NoSuchEffect(_)
+        | StoreError::NoSuchEffect(_) | StoreError::TidyNotSaved(_) // 只有巡查會遇到。
         | StoreError::NoReply { .. }
         | StoreError::Missing(_)
         | StoreError::Inbox(_) => {

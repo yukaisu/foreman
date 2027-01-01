@@ -2603,6 +2603,7 @@ fn only_the_probe_order_says_where_the_guard_folder_is() {
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
     };
     r.h.set_project(project, By::Program).unwrap();
     let job = r.open_new(with_files(TABLE, "查專案"));
@@ -2618,6 +2619,44 @@ fn only_the_probe_order_says_where_the_guard_folder_is() {
     let probe = program_order(&r, job, 2);
     assert_eq!(probe.action, "probe-project");
     assert_eq!(probe.path_prepend, Some(guard));
+}
+
+/// 每次派工都讀當下的專案登記：落後主分支照合中途改了，下一次執行（含按重試）的派工單就帶新的。
+/// 碰到補跑時檢查腳本跟內容不同版、AI 修不了時，退法是先關掉它再按重試，靠的就是這一點。
+#[test]
+fn each_order_carries_the_merge_behind_registered_at_that_time() {
+    const TABLE: &str = include_str!("../../../tables/project-check.toml");
+    let mut r = rig("merge-behind-order");
+    let mut project = Project {
+        name: "foreman".to_string(),
+        path: "/srv/repo".to_string(),
+        remote: None,
+        branch: "main".to_string(),
+        checks: Some("check.sh".to_string()),
+        pick: None,
+        ui_paths: None,
+        lessons: None,
+        pr_title: None,
+        keep_running: None,
+        only_you: None,
+        merge_behind: true,
+    };
+    r.h.set_project_as(project.clone(), By::Cli, true).unwrap();
+    let job = r.open_new(with_files(TABLE, "查專案"));
+    r.tick();
+    let first = program_order(&r, job, 1);
+    assert!(first.workspace.unwrap().project.merge_behind, "登記開著");
+    project.merge_behind = false;
+    r.h.set_project(project, By::Program).unwrap();
+    hand_in_pass(&r, job, 1);
+    r.die(job, 1);
+    r.tick();
+    r.tick();
+    let next = program_order(&r, job, 2);
+    assert!(
+        !next.workspace.unwrap().project.merge_behind,
+        "改了登記，下一次照新的"
+    );
 }
 
 /// 碰程式碼的動作、專案沒登記：停下，原因寫要下的兩道指令，不起程式；登記之後按再試，派工單帶專案與兩份資料夾。
@@ -2648,6 +2687,7 @@ fn row_65_unregistered_project_stops_with_the_command_then_retry_goes_on() {
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
     };
     r.h.set_project(project.clone(), By::Program).unwrap();
     let retry = |r: &Rig| {
@@ -2714,6 +2754,7 @@ fn row_80_a_real_project_never_gets_an_order_where_the_ai_can_merge() {
             pr_title: None,
             keep_running: None,
             only_you: None,
+            merge_behind: false,
         };
         r.h.set_project(project, By::Program).unwrap();
         store_common::mark_checked(&r.db, "foreman");
@@ -2763,6 +2804,7 @@ script = "w.json"
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
     };
     r.h.set_project(project, By::Program).unwrap();
     let job = r.open_new(with_files(CHECKS1, "跑檢查"));
@@ -2809,6 +2851,7 @@ action = "merge"
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
     };
     r.h.set_project(project, By::Program).unwrap();
     let job = r.open_new(with_files(MERGE1, "合併"));
@@ -3133,6 +3176,7 @@ fn row_72_tidy_worker_is_left_alone_only_while_its_tidy_is_running() {
             now: r.t,
             pr_state: None,
             next_at: None,
+            kept: None,
         })
         .unwrap();
     }

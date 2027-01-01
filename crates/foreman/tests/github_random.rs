@@ -15,7 +15,7 @@
 //! - `tables/code-change.toml` 改了格子順序或退回到哪：這裡是照抄的，不會紅，要改表的人記得跟著改；
 //! - 檢查變紅、金鑰、GitHub 斷線、動作做到一半時外面同時在變（外面的事只發生在兩步之間）。
 //!
-//! 抓不抓得到舊錯：2026-12-31 在另外複製的一份把三個修正各自退掉、測試檔用現在的，跑第 121 到 160 種。改了抽籤的順序、
+//! 抓不抓得到舊錯：2027-01-01 在另外複製的一份把三個修正各自退掉、測試檔用現在的，跑第 121 到 160 種。改了抽籤的順序、
 //! 機率或範圍，照下面重做一次，三個裡至少要抓到兩個；路徑都從 `crates/foreman/src/` 算起，`github/` 是 `engine/program/github/`。
 //! - #478 抓到（6 種紅，「使用者從 PR 拿掉的 … 又回到 PR 上」）。直接 revert 會撞到後來的改動，改五處：
 //!   `github/push.rs` 叫 `taken_out` 的 `if` 前面加 `ctx.ws.take_in &&`；`github/merge.rs` 叫 `catch_up` 時別人的提交給 `None`；
@@ -23,7 +23,7 @@
 //!   `github/take_in.rs` 不問 `taken_out`，一律把 `REF_TAKEN` 記成 `at`。
 //!   原本會紅的：`github_others` 的 `what_a_` 開頭兩支。
 //! - #479 抓到（7 種紅，取回一直停在「AI 那份沒跟上」）。`git revert --no-commit e9cf0386`，測試檔換回現在的，`github/merge.rs` 的衝突
-//!   用修正前的寫法，匯入另外留 `changed_paths_all`；`point_head` 裡的 `merging.is_some()` 換成 `false`，換完 `HEAD` 之後、
+//!   用修正前的寫法，匯入另外留 `changed_paths_all`；`workspace/tidy.rs` 的衝突（只有註解）也用修正前的、匯入清單留著 `REF_PLACING`；`point_head` 裡的 `merging.is_some()` 換成 `false`，換完 `HEAD` 之後、
 //!   `mark` 之前補「`to` 不是 `at` 就記 `REF_CARRIED`」（不補會連 #482 一起退掉）；`workspace/merge_tree.rs` 補一個回空清單的 `still_marked`，
 //!   `github_crash.rs` 才編得過。原本會紅的：`github_crash` 的 `sent_back` 開頭那幾支。
 //! - #482 抓到（2 種紅，第 121、160 種，合併一直停在「對不上，先不併主分支」）。`git revert --no-commit f5b7322c`，測試檔換回現在的，
@@ -33,6 +33,7 @@
 //! 花多久（40 種）：
 //! - 20 核的開發機，分 8 份（2026-12-31）：開跑前負載 23 時 37 秒、33 時 61 秒，68 時同時跑兩份各 105 秒；負載約 140 時有一次 547 秒。
 //!   分 4 份、負載 11 時 13.5 秒（2026-12-28）。
+//!   2027-01-01（送回去修不再跳過）：開跑前負載 24 時 33 秒。
 //! - 模擬很忙（2026-12-31，綁兩顆核心、同樣兩顆上另放 10 個空轉的程式）：分 8 份 235 秒，分 4 份 374 秒。
 //! - GitHub（4 核）：分 4 份時 150 與 192 秒。
 //!
@@ -75,8 +76,6 @@ const ONE: &str = "GITHUB_RANDOM_ONE";
 /// 碰到還沒修的錯時改走哪條路。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Instead {
-    /// 不按〔送回去修〕。
-    NotSentBack,
     /// 不按重試，把還沒收進來的從 PR 拿掉。
     TakenOut,
 }
@@ -90,26 +89,17 @@ struct Skip {
     hit: fn(&Site) -> bool,
 }
 
-const SKIPS: &[Skip] = &[
-    Skip {
-        instead: Instead::NotSentBack,
-        what: "推分支把提交壓成一個、還沒做完就送回去修",
-        why: "AI 又改了內容，之後推分支每次都說「壓成一顆做到一半……內容卻不一樣」，或取回每次都說「AI 那份沒跟上」，重試沒有用。改成重來，或留著別人那段",
-        // 看狀態、不看停在哪一步：重來時停在更前面的步驟，這個記號還在，一樣會卡住。
-        hit: |s| read_ref(&s.control(1), REF_SQUASH_FROM).unwrap().is_some(),
+const SKIPS: &[Skip] = &[Skip {
+    instead: Instead::TakenOut,
+    what: "使用者從 PR 拿掉提交之後又有人推，PR 跟控制程式那份分岔，照停下的字重試",
+    why: "合併只寫「看過 PR 上的提交再按重試」、舊步驟表的等檢查只寫「先不往下」，都沒寫要先拿掉新推的那幾個，重試每次都停在同一句。改成從 PR 拿掉",
+    // 只看狀態、不看字：#482 那個錯停下的是同一句，那時兩邊沒有分岔，不能一起跳過。
+    hit: |s| {
+        let pr = seen(&s.remote, &format!("refs/heads/{BRANCH}"));
+        let ours = seen(&s.control(1), "HEAD");
+        !ours.commits.contains(&pr.head) && !pr.commits.contains(&ours.head)
     },
-    Skip {
-        instead: Instead::TakenOut,
-        what: "使用者從 PR 拿掉提交之後又有人推，PR 跟控制程式那份分岔，照停下的字重試",
-        why: "合併只寫「看過 PR 上的提交再按重試」、舊步驟表的等檢查只寫「先不往下」，都沒寫要先拿掉新推的那幾個，重試每次都停在同一句。改成從 PR 拿掉",
-        // 只看狀態、不看字：#482 那個錯停下的是同一句，那時兩邊沒有分岔，不能一起跳過。
-        hit: |s| {
-            let pr = seen(&s.remote, &format!("refs/heads/{BRANCH}"));
-            let ours = seen(&s.control(1), "HEAD");
-            !ours.commits.contains(&pr.head) && !pr.commits.contains(&ours.head)
-        },
-    },
-];
+}];
 /// 每一列碰到幾次。
 type Skipped = [u64; SKIPS.len()];
 
@@ -188,7 +178,7 @@ impl At {
 }
 
 /// 數幾次的那幾件事，照這個順序印。
-const COUNTED: [&str; 9] = [
+const COUNTED: [&str; 10] = [
     "中途被關掉",
     "主分支往前走",
     "別人推提交",
@@ -198,6 +188,7 @@ const COUNTED: [&str; 9] = [
     "從第一次推分支就開始出狀況的組合",
     "第一次推分支時被關掉",
     "第一次開 PR 時被關掉",
+    "壓成一顆做到一半時送回去修",
 ];
 const CUT: usize = 0;
 const MAIN: usize = 1;
@@ -208,6 +199,7 @@ const SWAPPED: usize = 5;
 const EARLY: usize = 6;
 const CUT_PUSH: usize = 7;
 const CUT_OPEN: usize = 8;
+const SENT_BACK_HALF_SQUASHED: usize = 9;
 type Tally = [u64; COUNTED.len()];
 
 /// 別人推的一個提交。只有使用者自己做的事（拿掉、照停下的字貼指令放回去）會改這份紀錄，程式做的不改：改了檢查就跟著錯。
@@ -666,9 +658,9 @@ impl Walk {
     /// 照停下的字做。認的是原因裡的字：改了那些字要同步改這裡；認不出來的一律當「重試」。
     fn obey(&mut self, reason: &str) -> Result<(), String> {
         if reason.contains("從 PR 拿掉了，先不推回去") {
-            // 還沒選過：一半不要、一半要留。送不回去修（跳過清單）就只能留。
+            // 還沒選過：一半不要、一半要留。
             let drop_it = self.rng.chance(50) && !self.dropping;
-            if drop_it && !self.skip(Instead::NotSentBack) {
+            if drop_it {
                 self.dropping = true;
                 let had = seen(&self.s.control(1), "HEAD").commits;
                 for o in &mut self.others {
@@ -692,8 +684,7 @@ impl Walk {
         }
         let at = reason.find("按〔送回去修〕");
         if at.is_some_and(|i| !reason[..i].ends_with("不要")) {
-            self.fix_at_gate =
-                self.send_back() == Some(At::WaitCi) && reason.contains("〔退回去修〕");
+            self.fix_at_gate = self.send_back() == At::WaitCi && reason.contains("〔退回去修〕");
             return Ok(());
         }
         if matches!(self.at, At::WaitCi | At::Merge) && self.skip(Instead::TakenOut) {
@@ -758,19 +749,22 @@ impl Walk {
         }
     }
 
-    /// 按〔送回去修〕；回走到哪，在跳過清單上就不按、改成重來。
+    /// 按〔送回去修〕；回走到哪。
     /// 合併那格按一次只退到等檢查，卡上有使用者說過的話時才直接交給 AI。
-    fn send_back(&mut self) -> Option<At> {
-        if self.skip(Instead::NotSentBack) {
-            return None;
-        }
+    fn send_back(&mut self) -> At {
         self.tally[SENT_BACK] += 1;
+        if read_ref(&self.s.control(1), REF_SQUASH_FROM)
+            .unwrap()
+            .is_some()
+        {
+            self.tally[SENT_BACK_HALF_SQUASHED] += 1;
+        }
         self.at = match self.at {
             At::Merge if self.rng.chance(50) => At::WaitCi,
             _ => At::Ai,
         };
         self.note(format!("使用者按〔送回去修〕，到{}", self.at.name()));
-        Some(self.at)
+        self.at
     }
 
     // ───── 每一步的檢查 ─────

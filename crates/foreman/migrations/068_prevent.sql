@@ -1,4 +1,4 @@
--- 資料檔第 61 版：避免再犯。每件工作結束前交的「以後怎麼防」：一種事一筆（prevent_items）、每次發生（prevent_seen）、
+-- 資料檔第 68 版：避免再犯。每件工作結束前交的「以後怎麼防」：一種事一筆（prevent_items）、每次發生（prevent_seen）、
 -- 哪件答過了（prevent_answers）、哪件結束了還沒答到（prevent_owed）。規則與寫入在 store/prevent.rs。
 -- 不補舊資料：升級前就結束的工作不補問，所以沒有欠答的列。
 -- 舊版程式碰到這一版會拒開（schema.rs 的 refuse_newer）；要退回舊版程式，用升級前的備份。

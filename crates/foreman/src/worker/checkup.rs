@@ -11,8 +11,8 @@
 //! - 答案讀不懂算沒查出來，不猜一個。
 
 use super::message::{
-    AI_SAID_FILE, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, Outcome, RESULT_FILE,
-    STDERR_FILE, run_dir,
+    AI_SAID_FILE, AiError, CollectKind, FORMAT, Finish, Launch, ORDER_FILE, Order, Outcome,
+    RESULT_FILE, STDERR_FILE, run_dir,
 };
 use crate::guard::prints::CHANGED;
 use crate::guard::{ASKS_FILE, AskLine, GuardSpec, Place, WHAT_CHARS, mask, read_asks_each};
@@ -573,6 +573,17 @@ pub struct Found {
 pub struct NotFound {
     pub why: String,
     pub did: Option<String>,
+}
+
+/// 查的 AI 這次失敗是不是等一下多半會好：只認撞額度（巡查派的單開著 `quota_pause` 才有）與連不上伺服器（`AiError::outage`），
+/// 回給人看的一句。Claude Code 起不來、沒登入也會讓 `ai_error` 有值，那兩種等幾分鐘不會好，不能寫成 `ai_error.is_some()`：
+/// 放寬了 tests/checkup_flow.rs 起不來那支紅（會派第二次）。
+pub fn temporary(finish: &Finish) -> Option<String> {
+    if matches!(finish.outcome, Outcome::QuotaHit) {
+        return Some("撞到額度".to_string());
+    }
+    let what = finish.ai_error.as_ref().and_then(AiError::outage)?;
+    Some(format!("連不上 AI 伺服器（{what}）"))
 }
 
 /// 讀查的 AI 交的結果。判斷只收那三種字，其他一律沒查出來。

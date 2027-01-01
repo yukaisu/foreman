@@ -516,6 +516,7 @@ fn tidy_states_match_the_eighteenth_migration() {
             now: i64::try_from(i).unwrap(),
             pr_state: None,
             next_at: None,
+            kept: (s == TidyState::Todo).then(|| ("存好了".to_string(), 99)),
         })
         .unwrap();
         let got = Reader::open(&db).unwrap().tidy(job).unwrap().unwrap();
@@ -538,6 +539,7 @@ fn tidy_states_match_the_eighteenth_migration() {
         now: 9,
         pr_state: Some(PrEnd::Closed),
         next_at: None,
+        kept: None,
     })
     .unwrap();
     let pr: String = conn
@@ -551,4 +553,70 @@ fn tidy_states_match_the_eighteenth_migration() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("CHECK constraint failed"), "{err}");
+}
+
+/// 第 62 版的收尾兩欄（存好的那句、幾點刪）：記 `todo` 一定帶著兩欄同一筆寫、重試那串歸零；沒帶的回 `TidyNotSaved`、什麼都不改。
+/// 記其他狀態不動這兩欄；重新放棄（`apply.rs`）清空。
+#[test]
+fn a_saved_tidy_keeps_its_sentence_and_delete_time_together() {
+    use foreman::store::read::Reader;
+    use foreman::store::{StoreError, TidyState, TidyWrite};
+    let dir = store_common::temp_dir("stage-four-tidy-kept");
+    let db = dir.join("foreman.db");
+    let w = Writer::open(&db, store_common::clock()).unwrap();
+    let h = w.handle();
+    let job = h.open_job(store_common::walk_job("收尾", true)).unwrap();
+    let write = |state: TidyState, now: i64, kept: Option<(String, i64)>| {
+        h.tidy(TidyWrite {
+            job,
+            state,
+            detail: None,
+            now,
+            pr_state: None,
+            next_at: (state == TidyState::Retry).then_some(now + 5),
+            kept,
+        })
+    };
+    let read = || Reader::open(&db).unwrap().tidy(job).unwrap().unwrap();
+    write(TidyState::Retry, 1, None).unwrap();
+    assert_eq!(read().tries, 1);
+    let err = write(TidyState::Todo, 2, None).unwrap_err();
+    assert!(
+        matches!(err, StoreError::TidyNotSaved(j) if j == job),
+        "{err:?}"
+    );
+    let t = read();
+    assert_eq!(
+        (t.state, t.at, t.tries),
+        (TidyState::Retry, 1, 1),
+        "沒帶兩欄的什麼都不改"
+    );
+
+    write(TidyState::Todo, 3, Some(("存好了".to_string(), 99))).unwrap();
+    let t = read();
+    assert_eq!(
+        (
+            t.state,
+            t.saved.as_deref(),
+            t.delete_at,
+            t.tries,
+            t.failing_since,
+            t.next_at
+        ),
+        (TidyState::Todo, Some("存好了"), Some(99), 0, None, None)
+    );
+    for s in [
+        TidyState::Running,
+        TidyState::Retry,
+        TidyState::Stuck,
+        TidyState::Done,
+    ] {
+        write(s, 4, None).unwrap();
+        let t = read();
+        assert_eq!(
+            (t.state, t.saved.as_deref(), t.delete_at),
+            (s, Some("存好了"), Some(99)),
+            "{s:?} 不動兩欄"
+        );
+    }
 }

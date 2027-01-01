@@ -27,7 +27,7 @@ pub use job::{named, seen};
 use crate::paused_work::Asked;
 use crate::prevent_view;
 use crate::store::read::{Reader, mentioned};
-use crate::store::snap::{Head, Side, Snap, TidyFailing};
+use crate::store::snap::{Head, Side, Snap};
 use crate::store::{IGNORE_PACE, JobId, Millis, Read, START_WHEN_MET, StoreError};
 use crate::upgrade_view as upgrade;
 use crate::worker::gate::Gate;
@@ -117,7 +117,11 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
         // 放棄後的收尾連不上、正在重試：一件一則，收好就沒了（不存進提醒表）。
         for t in s.tidies_failing()? {
             let since = t.since.unwrap_or(now);
-            health.push(json!({"raw": tidy_failing_raw(&t, now), "since": since}));
+            health.push(json!({"raw": t.raw(now), "since": since}));
+        }
+        // 查停下原因的這一套自己連續 3 次沒查成（`Snap::checkups_failing`，不存進提醒表）。
+        if let Some(c) = s.checkups_failing(now)? {
+            health.push(json!({"raw": c.raw(), "since": c.since}));
         }
         // 從 7 天前那天零點算起：`since` 一天才換一次，畫面才不會每次重抓都當成「有變」整頁重畫、寫「剛剛開始」。
         let from = crate::taipei::day_start(now - (STALE_DAYS - 1) * DAY);
@@ -186,27 +190,6 @@ fn when_met(s: &Snap, jobs: &[Value]) -> Result<Value, StoreError> {
     }))
 }
 
-/// 收尾還沒收完那則：「放棄的工作 #N「標題」收尾還沒收完（從 HH:MM 起試了 N 次，下次 HH:MM）：<收尾程式那句>」；
-/// 正在重派那一下括號寫「正在試第 N+1 次」，那則照樣留著，不會先消失又冒出來。句子整句由後端給（`health` 只有原文）。
-pub fn tidy_failing_raw(t: &TidyFailing, now: Millis) -> String {
-    let since = t
-        .since
-        .map_or_else(|| "之前".to_string(), |at| crate::taipei::clock(now, at));
-    let next = if t.running {
-        format!("正在試第 {} 次", t.tries + 1)
-    } else {
-        match t.next_at {
-            Some(at) => format!("下次 {}", crate::taipei::clock(now, at)),
-            None => "下次時間不明".to_string(),
-        }
-    };
-    let detail = t.detail.as_deref().unwrap_or("沒寫原因");
-    format!(
-        "放棄的工作 #{}「{}」收尾還沒收完（從 {since} 起試了 {} 次，{next}）：{detail}",
-        t.job, t.title, t.tries
-    )
-}
-
 const DAY: Millis = 86_400_000;
 /// 畫面過期比例看最近幾天（含今天，台北日期）。
 const STALE_DAYS: i64 = 7;
@@ -245,6 +228,7 @@ fn jobs(
         let mut extra = Extra::new(id, &side, &mut bad);
         if let Read::Ok(r) = read {
             extra.swaps = s.swaps_at_stop(r)?;
+            extra.checkup = s.checkup_at_stop(r, side.pr.as_ref().map(|p| p.state.as_str()))?;
         }
         // 做到好停在合併的原因：只有真的停在那裡的才查（一件一次，不是每件都查）。
         let at_merge = {

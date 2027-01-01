@@ -1086,6 +1086,7 @@ fn register(w: &World, job: JobId) {
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
     };
     w.h.set_project(project, By::Cli).unwrap();
     store_common::mark_checked(&w.db, &name);

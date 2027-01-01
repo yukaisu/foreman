@@ -1591,6 +1591,7 @@ fn open_then_check(name: &str, env: &[(&str, &Path)]) -> (PathBuf, String, Strin
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
     };
     writer.handle().set_project(demo, By::Program).unwrap();
     store_common::mark_checked(&db, "demo");

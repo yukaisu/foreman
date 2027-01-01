@@ -166,6 +166,16 @@ pub enum Cmd {
         file: Option<PathBuf>,
         db: Option<PathBuf>,
     },
+    /// 替使用者按（`press.rs`）：沒給 `action` 列能替他按哪幾顆；給了沒給他的話是「看」；給了他的話是送。
+    Press {
+        job: JobId,
+        action: Option<String>,
+        /// 他打的整則：`--said` 的字，或 `--said-file` 的檔（還沒讀）。
+        said: Option<SaidFrom>,
+        ticket: Option<String>,
+        note: Option<String>,
+        db: Option<PathBuf>,
+    },
     /// 這件談定的事各去了哪裡；`file` 有值是照那份檔交代。
     Settled {
         job: JobId,
@@ -221,6 +231,8 @@ pub struct NewCmd {
     pub given: Vec<(String, String)>,
     /// `--stream <主線>`；還沒擋空白（交給開工作那一層的 `Words`）。
     pub stream: Option<String>,
+    /// `--sub <子專案>`：挑的子專案；在不在名單上由開工作那一層查。
+    pub sub: Option<String>,
     /// `--moved-from <舊線代號>`；還沒擋空白（同 `stream`）。
     pub moved_from: Option<String>,
     /// 有給 `--now`：開好直接放本週並開始。
@@ -241,6 +253,13 @@ pub struct NewCmd {
     /// `--type`：只會是 `card::WORK_TYPES` 裡的字。
     pub work_type: Option<String>,
     pub issue: IssueSaid,
+}
+
+/// `job press` 他那句話從哪裡來。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaidFrom {
+    Text(String),
+    File(PathBuf),
 }
 
 /// 開工作時講的對應工作單。
@@ -272,6 +291,7 @@ struct Raw {
     title: Option<String>,
     seen: Option<String>,
     stream: Option<String>,
+    sub: Option<String>,
     reason: Option<String>,
     note: Option<String>,
     moved_from: Option<String>,
@@ -298,11 +318,13 @@ struct Raw {
     drop: Option<String>,
     job: Option<String>,
     said: Option<String>,
+    ticket: Option<String>,
     n: Option<String>,
     /// `--set`、`--note-file`、`--file` 的檔路徑，原樣留著（不一定是 UTF-8）。
     set: Option<OsString>,
     note_file: Option<OsString>,
     file: Option<OsString>,
+    said_file: Option<OsString>,
     purpose_file: Option<OsString>,
     about_file: Option<OsString>,
     clash_file: Option<OsString>,
@@ -318,13 +340,14 @@ struct Raw {
 pub const SWITCHES: [&str; 4] = ["--now", "--trial", "--no-issue", "--off"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 35] = [
+const FLAGS: [&str; 38] = [
     "--db",
     "--project",
     "--title",
     "--seen",
     "--given",
     "--stream",
+    "--sub",
     "--reason",
     "--note",
     "--note-file",
@@ -352,6 +375,8 @@ const FLAGS: [&str; 35] = [
     "--drop",
     "--job",
     "--said",
+    "--said-file",
+    "--ticket",
     "--n",
     "--under",
 ];
@@ -375,6 +400,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
             "--title",
             "--given",
             "--stream",
+            "--sub",
             "--moved-from",
             "--now",
             "--trial",
@@ -397,6 +423,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
         "show" | "takeover" | "list" | "split" | "blocks" => &["--db"],
         "talk" => &["--db", "--note", "--job", "--note-file", "--seen"],
         "said" | "settled" => &["--db", "--file"],
+        "press" => &["--db", "--said", "--said-file", "--ticket", "--note"],
         "discuss" => &["--db", "--job"],
         "switch" => &["--db", "--seen", "--to", "--back-to", "--why"],
         "switch-back" | "detach" => &["--db", "--seen", "--why"],
@@ -465,6 +492,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     title: raw.title.ok_or("job new 要給 --title <標題>")?,
                     given,
                     stream: raw.stream,
+                    sub: raw.sub,
                     moved_from: raw.moved_from,
                     now: raw.now.is_some(),
                     after,
@@ -838,6 +866,31 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                 db: raw.db.map(PathBuf::from),
             })
         }
+        "press" => {
+            let mut rest = raw.positional.into_iter();
+            let job = rest.next().ok_or("job press 後面要接工作編號")?;
+            let action = rest.next().map(|a| a.to_string_lossy().into_owned());
+            if rest.next().is_some() {
+                return Err("job press 只收工作編號與按哪一顆".to_string());
+            }
+            let said = match (raw.said, raw.said_file) {
+                (Some(_), Some(_)) => return Err("--said 與 --said-file 只能給一個".to_string()),
+                (Some(text), None) => Some(SaidFrom::Text(text)),
+                (None, Some(file)) => Some(SaidFrom::File(PathBuf::from(file))),
+                (None, None) => None,
+            };
+            if action.is_none() && (said.is_some() || raw.ticket.is_some() || raw.note.is_some()) {
+                return Err("job press 沒給按哪一顆，不收他的話與票".to_string());
+            }
+            Ok(Cmd::Press {
+                job: job_id(&job)?,
+                action,
+                said,
+                ticket: raw.ticket,
+                note: raw.note,
+                db: raw.db.map(PathBuf::from),
+            })
+        }
         "takeover" => {
             let [job] = take(raw.positional, "job takeover 後面要接工作編號")?;
             Ok(Cmd::Takeover {
@@ -965,6 +1018,7 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--title" => once(&mut raw.title, lossy()).ok_or_else(twice)?,
             "--seen" => once(&mut raw.seen, lossy()).ok_or_else(twice)?,
             "--stream" => once(&mut raw.stream, lossy()).ok_or_else(twice)?,
+            "--sub" => once(&mut raw.sub, lossy()).ok_or_else(twice)?,
             "--reason" => once(&mut raw.reason, lossy()).ok_or_else(twice)?,
             "--note" => once(&mut raw.note, lossy()).ok_or_else(twice)?,
             "--moved-from" => once(&mut raw.moved_from, lossy()).ok_or_else(twice)?,
@@ -984,6 +1038,8 @@ fn read_flags(args: &[OsString]) -> Result<Raw, String> {
             "--drop" => once(&mut raw.drop, lossy()).ok_or_else(twice)?,
             "--job" => once(&mut raw.job, lossy()).ok_or_else(twice)?,
             "--said" => once(&mut raw.said, lossy()).ok_or_else(twice)?,
+            "--ticket" => once(&mut raw.ticket, lossy()).ok_or_else(twice)?,
+            "--said-file" => once(&mut raw.said_file, value.clone()).ok_or_else(twice)?,
             "--n" => once(&mut raw.n, lossy()).ok_or_else(twice)?,
             "--set" => once(&mut raw.set, value.clone()).ok_or_else(twice)?,
             "--file" => once(&mut raw.file, value.clone()).ok_or_else(twice)?,

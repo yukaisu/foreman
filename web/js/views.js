@@ -4,7 +4,7 @@
 import { h, fill, icon, okLink, okSrc } from './dom.js';
 import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
-import { waitingWords, unreadWords, wordsHead, talkingLine, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, conclusionNotes, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, labelPassText, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, onlyHereText, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel } from './text.js';
+import { waitingWords, unreadWords, wordsHead, talkingLine, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, conclusionNotes, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, labelPassText, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, onlyHereText, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel, checkupText, withCodes, withCodesFirstLine } from './text.js';
 import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
 import * as homePanel from './panel.js';
 import { file as getFile, nowMs, panel as getPanel } from './source.js';
@@ -85,6 +85,7 @@ function kv(k, v, empty = null) {
 }
 // 長文（回報、錯誤原文、不是 .md 的檔）：照原文換行，不排版。AI 的回覆、計畫、審查全文與 .md 檔排版，見 md.js。
 const doc = (text) => h('div', { class: 'doc' }, text);
+const maybeDoc = (text) => (text ? doc(text) : null);
 const hint = (text) => h('p', { class: 'hint' }, text);
 // 按鈕下面那幾句：要照著做的話，用正常字色。
 const footNote = (text) => h('p', { class: 'foot-note' }, text);
@@ -277,9 +278,10 @@ function failedRows(job, d, asks, planned, data, ctx) {
   const same = block && d.why_stopped === 'cant_tell' && !criteriaChanged(c);
   return [
     kv('發生什麼', stopText(job, c)),
+    kv('另一個 AI', maybeDoc(checkupText(d.checkup, ctx.now, ctx.tz))),
     kv('AI 在問', asks),
     ...(d.at_merge === true ? [kv('原本想做', planned), ...sourceBlocks(job, data, ctx, 'press')] : [kv('完成條件', block)]),
-    kv('原文', !same && str(d.raw) ? doc(d.raw) : null),
+    kv('原文', !same && str(d.raw) ? doc(withCodesFirstLine(d.raw)) : null),
     kv('PR 草稿', Number.isFinite(d.pr_draft) ? `#${d.pr_draft}` : null),
   ];
 }
@@ -431,7 +433,7 @@ function summaryBody(job, data, ctx) {
       rows.push(...failedRows(job, d, asks, planned, data, ctx));
       break;
     case 'unreadable':
-      rows.push(kv('發生什麼', '這件存的狀態讀不回來，AI 不會再往下做。'), kv('原文', str(d.raw) ? doc(d.raw) : null));
+      rows.push(kv('發生什麼', '這件存的狀態讀不回來，AI 不會再往下做。'), kv('原文', str(d.raw) ? doc(withCodes(d.raw)) : null));
       break;
     case 'confirm_direction':
       rows.push(kv('在問什麼', asks ?? GATE_SAY[kind]), ...directionRows(S, data, none), kv('風險', riskLine(job, data?.risk, data?.criteria?.version > 0)), planRow(job, data?.criteria?.version > 0), lookRow(job));
@@ -607,7 +609,7 @@ function testsBody(job, t, ctx) {
     : '第一次沒過，單獨重跑一次就過了，這一輪照樣算過。同一個測試下次再這樣，就停下來找你。');
   // 工作現在停著（停在檢查那格，或退回次數用完）就寫停下的原因；還在修就寫已退回。不寫第幾次：面板資料沒有退回次數。
   const halted = job.state === 'failed';
-  const stopWhy = halted ? str(job.you?.detail?.raw)?.split('\n')[0] ?? null : null;
+  const stopWhy = halted ? str(withCodesFirstLine(job.you?.detail?.raw))?.split('\n')[0] ?? null : null;
   const redSec = sec('red', `沒過 ${red.length} 個`, 'bad', red, halted
     ? `單獨重跑一次也沒過，已停下等你${stopWhy ? `：${stopWhy}` : '。'}`
     : t.outcome === 'failed' ? '單獨重跑一次也沒過，已退回給 AI 修。' : null);
@@ -1047,9 +1049,9 @@ export function dropNotes(job, ctx) {
     } else if (job.pr?.state === 'merged' && !unmerged) out.push('修改已經合併，放棄不會退回；那件剩事會回到「收尾」，等你決定算做完還是再處理。');
     else out.push('放棄只收掉這次的修改，那件剩事會回到「收尾」，等你決定不做還是換個做法。');
   }
-  if (unmerged) out.push('這件的 PR 還開著的話，放棄會關掉它；認不準是不是這件的就不動，請自己到 GitHub 看。改動留在 GitHub 的分支上。', '交接時列的剩事一起記成不用做，三天內在「收尾」拿得回來。');
+  if (unmerged) out.push('這件的 PR 還開著的話，放棄會關掉它；認不準是不是這件的就不動，請自己到 GitHub 看。資料夾留一天才刪，沒做完的程式碼會先推到 GitHub 的分支。', '交接時列的剩事一起記成不用做，三天內在「收尾」拿得回來。');
   else if (merging || ['draft', 'checking', 'mergeable'].includes(job.pr?.state)) {
-    out.push(`放棄會關掉 PR，改動還留在 GitHub 的分支上。${mergedOutside(job, merging)}`);
+    out.push(`放棄會關掉 PR，資料夾留一天才刪。沒做完的程式碼會先推到 GitHub 的分支。${mergedOutside(job, merging)}`);
   } else if (mergedOutside(job, merging)) out.push(mergedOutside(job, merging));
   if (drop.drops_list === true) out.push('放棄的話，結論列的剩下的事會一起記成不用做。');
   const kids = job.children;

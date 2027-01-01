@@ -9,7 +9,7 @@ mod web_common;
 mod web_store;
 
 use foreman::store::said::SaidLeftover;
-use foreman::store::{Actor, By, Project, Shelf};
+use foreman::store::{Actor, By, Move, Project, SettledGo, SettledLine, SettledWrite, Shelf};
 use foreman_core::decide::{Event, Status, Why};
 use std::path::Path;
 use std::process::Command;
@@ -72,6 +72,10 @@ fn every_kind_of_job_can_be_taken_over() {
             if !c.starts_with(EXE) {
                 continue;
             }
+            // 代按要使用者在前台分頁親口說過，這裡跑不成；收不收、核對哪幾件見 `readme_who.rs`、`spoken_press.rs`。
+            if c.contains(" press ") {
+                continue;
+            }
             let copy = copies.join(format!("{id}-{n}.db"));
             w.exec_copy(&copy);
             let list = w.dir.join("list.txt");
@@ -107,8 +111,8 @@ fn every_kind_of_job_can_be_taken_over() {
                     name = format!("{name} {flag}");
                 }
             }
-            let reads =
-                ["show", "takeover", "blocks"].contains(&sub.as_str()) || name == "job said";
+            let reads = ["show", "takeover", "blocks"].contains(&sub.as_str())
+                || ["job said", "job settled"].contains(&name.as_str());
             assert_eq!(editor_may(&name), (!reads).then_some(true), "{key}：{name}");
             subs.insert(sub);
         }
@@ -124,6 +128,7 @@ fn every_kind_of_job_can_be_taken_over() {
         "edit",
         "conclusion-seen",
         "said",
+        "settled",
     ] {
         assert!(subs.contains(want), "說明裡沒有 job {want}：{subs:?}");
     }
@@ -143,6 +148,7 @@ fn register(w: &World, name: &str) {
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
         pick: None,
     };
     w.h.set_project(p, By::Cli).unwrap();
@@ -1566,7 +1572,7 @@ fn saving_warns_first_when_a_light_label_will_pass_the_plan() {
     };
     let gist = open(&mut w, "gist", "gist");
     let line = of(&w, gist).expect("要提醒");
-    let want = "筆記會影響之後寫的計畫，而計畫在他確認方向之後，審過就直接做，不會停下給他看（除非審計畫的 AI 說要先給他看）";
+    let want = "筆記會影響之後寫的計畫，而計畫在他自己到面板確認方向之後（你替他代按的不算），審過就直接做，不會停下給他看（除非審計畫的 AI 說要先給他看）";
     assert!(line.contains(want), "{line}");
     let deep = open(&mut w, "deep", "deep");
     assert_eq!(of(&w, deep), None, "懂透照停");
@@ -1804,4 +1810,72 @@ fn the_guide_lists_what_is_left_to_settle() {
         how.contains("這件只剩收尾") && !how.contains("沒交代"),
         "{how}"
     );
+}
+
+/// 有「定了」的接手內容多一節「談定的去了哪裡」，排在〈他說過的，分好類〉與〈上次談到哪〉之間：還沒交代的、
+/// 寫回主線的、主線現有的主題與查全文的整行指令（照抄跑得動）。沒有「定了」的不印；併進別件的只寫去處看哪件。
+#[test]
+fn takeover_says_where_settled_went() {
+    let mut w = World::empty("takeover-settled-went");
+    let job = w.open("a", "搜尋結果加上庫存", web_store::FLOW, true);
+    settled_said(&w, job);
+    let (code, all) = takeover(&w.db, &job.to_string());
+    assert_eq!(code, Some(0), "{all}");
+    let at = |t: &str| all.find(&format!("\n## {t}\n")).unwrap_or(usize::MAX);
+    assert!(at("他說過的，分好類") < at("談定的去了哪裡"), "{all}");
+    assert!(at("談定的去了哪裡") < at("上次談到哪"), "{all}");
+    let went = part(&all, "談定的去了哪裡");
+    let db = w.db.display().to_string();
+    for want in [
+        "談定的 1 件還沒交代：\n  S1 庫存只顯示有或沒有（",
+        &format!("交代：{EXE} job --db {db} settled {job} --file <檔>，一行一條："),
+    ] {
+        assert!(went.contains(want), "少了「{want}」：{went}");
+    }
+
+    let lines = vec![SettledLine {
+        line: 1,
+        said: vec![1],
+        to: SettledGo::Main {
+            topic: "搜尋結果的庫存".to_string(),
+            body: "只顯示有或沒有".to_string(),
+            replace: false,
+        },
+    }];
+    w.h.settle_to(SettledWrite { job, lines }).unwrap();
+    let (_, all) = takeover(&w.db, &job.to_string());
+    let went = part(&all, "談定的去了哪裡");
+    assert!(
+        went.contains("寫回主線的：\n  S1 →「搜尋結果的庫存」：只顯示有或沒有\n"),
+        "{went}"
+    );
+    assert!(!went.contains("還沒交代"), "{went}");
+    let full = went
+        .split_once("；全文：")
+        .map(|(_, r)| r.lines().next().unwrap());
+    let full = full.unwrap_or_else(|| panic!("沒有查全文的指令：{went}"));
+    let out = Command::new("sh").args(["-c", full]).output().unwrap();
+    let out = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.starts_with("主線「工具與流程」定過的事，1 個主題：\n搜尋結果的庫存：只顯示有或沒有\n"),
+        "{full}\n{out}"
+    );
+
+    // 只有還在談的：整節不印。
+    let talking = w.open("talking", "門市頁加上地圖", web_store::FLOW, true);
+    let sql = "INSERT INTO said_sorted (job_id, seq, n, kind, gist, quote, src, said_at, at) \
+         VALUES (?1, 1, 1, 'talking', '地圖要不要先做', '地圖我再想想', 'chat:1#1', 1, 1)";
+    w.exec(sql, [talking]);
+    let (_, all) = takeover(&w.db, &talking.to_string());
+    assert!(all.contains("\n## 他說過的，分好類\n"), "{all}");
+    assert!(!all.contains("談定的去了哪裡"), "{all}");
+
+    // 併進別件的：只寫去處看哪件。
+    let gone = w.open_with("gone", "會員頁的生日", web_store::FLOW, false, |_| {});
+    settled_said(&w, gone);
+    w.mv(gone, Move::MergeInto { into: job });
+    let (_, all) = takeover(&w.db, &gone.to_string());
+    let went = part(&all, "談定的去了哪裡");
+    let want = format!("這件已經換成 {job}，去處看那件：{EXE} job --db {db} settled {job}\n");
+    assert_eq!(went, want);
 }

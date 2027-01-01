@@ -40,7 +40,16 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
         "job settle" => r#"{"settle":{"item":31,"how":{"done":{"how":"換好了"}},"said":null}}"#,
         "project auto-start --off" => r#"{"auto_start_off":{"project":"demo"}}"#,
         "project outputs" => r#"{"project_outputs":{"project":"demo","dir":"/work/out"}}"#,
+        "outputs move" => {
+            r#"{"outputs_move":{"job":3,"from":"/work/out/3-a","to":"/work/p/lines/C1-a","was":"/work/out/3-a"}}"#
+        }
+        "outputs back" => {
+            r#"{"outputs_move":{"job":3,"from":"/work/p/lines/C1-a","to":"/work/out/3-a","was":null}}"#
+        }
         "mainline set" => r#"{"set_mainline":{"name":"x","projects":[],"olds":[]}}"#,
+        "subproject set" => {
+            r#"{"set_subproject":{"project":"p","name":"x","scopes":[],"projects":[],"rest":null}}"#
+        }
         "job take-back" => r#"{"take_back":{"item":33,"why":"劃錯了"}}"#,
         "job split" => r#"{"block":{"split":{"item":31}}}"#,
         "job attach" => {
@@ -53,6 +62,9 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
         "small drop" => r#"{"small_drop":{"chore":7,"why":"不用做"}}"#,
         "job talk" => r#"{"block":{"talk":{"block":5,"note":"x"}}}"#,
         "job talk --job" => r#"{"job_talk":{"job":1,"note":"x","seen":0}}"#,
+        "job press" => {
+            r#"{"press":{"job":1,"action":"plan_approve","said":"可以","ticket":null,"note":null}}"#
+        }
         "job conclusion-seen" => r#"{"conclusion_seen":{"job":1,"n":1,"said":"可以"}}"#,
         "job said --file" => {
             r#"{"sorted":{"job":1,"lines":[{"line":1,"quote":"x","kind":"casual","on":null,"gist":null}]}}"#
@@ -97,7 +109,7 @@ fn sample(command: &str) -> Option<Option<&'static str>> {
     }))
 }
 
-const COMMANDS: [&str; 51] = [
+const COMMANDS: [&str; 55] = [
     "job new",
     "job start",
     "job retry",
@@ -108,6 +120,7 @@ const COMMANDS: [&str; 51] = [
     "project auto-start --off",
     "project outputs",
     "mainline set",
+    "subproject set",
     "job settle",
     "job take-back",
     "job split",
@@ -123,6 +136,7 @@ const COMMANDS: [&str; 51] = [
     "job edit",
     "job hold-plan --off",
     "job conclusion-seen",
+    "job press",
     "account release",
     "table publish",
     "table drop-trial",
@@ -141,6 +155,8 @@ const COMMANDS: [&str; 51] = [
     "backup put-back",
     "board import",
     "board undo",
+    "outputs move",
+    "outputs back",
     "access accept",
     "prevent add",
     "prevent decide",
@@ -238,14 +254,15 @@ fn the_readme_table_matches_the_code() {
 #[test]
 fn the_check_catches_each_mistake() {
     let good = "### 誰下的指令收不收\n\n| 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |\n|---|---|---|---|\n";
-    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup`、`backup put-back`、`board import`、`prevent add`、`prevent decide`、`prevent back`、`prevent merge`、`prevent split`、`prevent again`、`prevent waive` | 收 | 收 | 不收 |\n";
+    let all_open = "| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`subproject set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`、`backup`、`backup put-back`、`board import`、`outputs move`、`outputs back`、`prevent add`、`prevent decide`、`prevent back`、`prevent merge`、`prevent split`、`prevent again`、`prevent waive` | 收 | 收 | 不收 |\n";
     let draft = "| `job criteria --set`（草稿） | 收 | 收 | 不收 |\n";
     let only_you = "| `job approve`、`job reject`、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`board undo`、`access accept` | 收 | 不收 | 不收 |\n";
     let look =
         "| `upgrade pick`、`job approve`、`job reject`（改版工作停在那關時） | 收 | 收 | 不收 |\n";
     let locked = "| `job criteria --set`（核准之後） | 收 | 不收 | 不收 |\n";
     let stage = "| `web pair`（測試環境） | 收 | 收 | 不收 |\n";
-    let ok = format!("{good}{all_open}{draft}{look}{only_you}{locked}{stage}");
+    let press = "| `job press` | 不收 | 收 | 不收 |\n";
+    let ok = format!("{good}{all_open}{draft}{look}{only_you}{locked}{stage}{press}");
     assert_eq!(problems(&ok), Vec::<String>::new());
     // 核准寫成編輯器裡的 AI 也收。
     let wrong = ok.replacen("| 收 | 不收 | 不收 |", "| 收 | 收 | 不收 |", 1);

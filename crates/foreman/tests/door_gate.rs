@@ -15,7 +15,7 @@ use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, BlockWrite, By, DropTrial, Edit, EditAct, MainlineSet, Move, MoveAct, PickAct,
     Project, Publish, Rearrange, RearrangeAct, SeenWrite, SettleAct, SettleHow, StoreError,
-    SwitchAct, SwitchBack, SwitchHow, TakeBackAct, UndoAct, Words,
+    SubprojectSet, SwitchAct, SwitchBack, SwitchHow, TakeBackAct, UndoAct, Words,
 };
 use foreman_core::decide::Event;
 use foreman_core::snapshot::Snapshot;
@@ -126,6 +126,20 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
                     name: w("書店線"),
                     projects: Vec::new(),
                     olds: Vec::new(),
+                })
+                .map(drop),
+            ),
+        ),
+        (
+            "set_subproject",
+            false,
+            refused(
+                door.set_subproject(SubprojectSet {
+                    project: w("書店"),
+                    name: w("後台"),
+                    scopes: vec![w("admin")],
+                    projects: Vec::new(),
+                    rest: None,
                 })
                 .map(drop),
             ),
@@ -315,6 +329,7 @@ fn every_write(door: &Door) -> Vec<(&'static str, bool, Option<String>)> {
                 pr_title: None,
                 keep_running: None,
                 only_you: None,
+                merge_behind: false,
             })),
         ),
         (

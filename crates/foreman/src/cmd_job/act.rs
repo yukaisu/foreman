@@ -82,6 +82,7 @@ pub fn start(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
         Err(code) => return code,
     };
     let row = read.row;
+    let name = label(job, row.code.as_deref());
     let steps = Steps::new(read.table.as_ref());
     // 先看是不是已經結束，再看是不是已經開始：做完的工作去處還是本週、按過開始。
     let over = match row.job.status {
@@ -97,7 +98,7 @@ pub fn start(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
     };
     if let Some(over) = over.or(started.then_some(pressed)) {
         say(&format!(
-            "沒有照做：工作 {job} {over}（第 {} 版）",
+            "沒有照做：工作 {name} {over}（第 {} 版）",
             row.version
         ));
         return 1;
@@ -139,7 +140,7 @@ pub fn start(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
                 "要等的還沒好，好了會自己開始".to_string()
             };
             say(&format!(
-                "按過開始了：工作 {job} {how}{what}（第 {} 版）",
+                "按過開始了：工作 {name} {how}{what}（第 {} 版）",
                 applied.version
             ));
             0
@@ -147,7 +148,7 @@ pub fn start(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
         Ok(applied) => {
             let how = if moved { "移到本週，" } else { "" };
             say(&format!(
-                "開始了：工作 {job} {how}現在{}（第 {} 版）",
+                "開始了：工作 {name} {how}現在{}（第 {} 版）",
                 now_at(ctx, job, &applied, &steps),
                 applied.version
             ));
@@ -156,7 +157,7 @@ pub fn start(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
         Err(e) => {
             if moved {
                 say(&format!(
-                    "工作 {job} 移到本週了（第 {seen} 版），但開始沒成功："
+                    "工作 {name} 移到本週了（第 {seen} 版），但開始沒成功："
                 ));
             }
             report(ctx, &e)
@@ -181,6 +182,7 @@ fn gate(ctx: &Ctx, job: JobId, seen: i64, note: Option<&Words>) -> u8 {
         Err(code) => return code,
     };
     let row = &read.row;
+    let name = label(job, row.code.as_deref());
     let steps = Steps::new(read.table.as_ref());
     let (what, event) = match note {
         None => ("核准", Event::Approve { run }),
@@ -221,9 +223,9 @@ fn gate(ctx: &Ctx, job: JobId, seen: i64, note: Option<&Words>) -> u8 {
     let now = now_at(ctx, job, &applied, &steps);
     let line = match note {
         None if applied.job.status == Status::Done => {
-            format!("核准了：工作 {job} 走完了（第 {version} 版）")
+            format!("核准了：工作 {name} 走完了（第 {version} 版）")
         }
-        None => format!("核准了：工作 {job} 現在{now}（第 {version} 版）"),
+        None => format!("核准了：工作 {name} 現在{now}（第 {version} 版）"),
         // 退回只有停在關卡上才收，退到哪從那格關卡在表裡寫的找。
         Some(_) => {
             let at = match row.job.status {
@@ -232,14 +234,14 @@ fn gate(ctx: &Ctx, job: JobId, seen: i64, note: Option<&Words>) -> u8 {
             };
             match (at, at.and_then(|s| back_to(&read, s))) {
                 (Some(at), _) if applied.job.status == Status::Cancelled => format!(
-                    "退回了：{} 沒寫退到哪，工作 {job} 已取消（第 {version} 版）",
+                    "退回了：{} 沒寫退到哪，工作 {name} 已取消（第 {version} 版）",
                     steps.name(at)
                 ),
                 (_, Some(to)) => format!(
-                    "退回了：工作 {job} 退回到{}，現在{now}（第 {version} 版）",
+                    "退回了：工作 {name} 退回到{}，現在{now}（第 {version} 版）",
                     steps.name(to)
                 ),
-                _ => format!("退回了：工作 {job} 現在{now}（第 {version} 版）"),
+                _ => format!("退回了：工作 {name} 現在{now}（第 {version} 版）"),
             }
         }
     };
@@ -302,7 +304,8 @@ fn refused_here(read: &Readable, steps: &Steps, what: &str) -> u8 {
     };
     say(&format!(
         "沒有照做：工作 {} 現在{now}，不收{what}（第 {} 版）",
-        row.id, row.version
+        label(row.id, row.code.as_deref()),
+        row.version
     ));
     1
 }
@@ -318,11 +321,15 @@ fn refused_under(ctx: &Ctx, read: &Readable) -> Option<String> {
         return None;
     };
     let (job, version) = (row.id, row.version);
-    let left = open_reader(&ctx.db).ok()??.children(job, run).ok()?;
+    let name = label(job, row.code.as_deref());
+    let reader = open_reader(&ctx.db).ok()??;
+    let left = reader.children(job, run).ok()?;
     if !left.is_empty() {
-        let ids: Vec<String> = left.iter().map(ToString::to_string).collect();
+        let ids: Vec<String> = (left.iter())
+            .map(|&c| label(c, reader.code(c).ok().flatten().as_deref()))
+            .collect();
         return Some(format!(
-            "沒有照做：工作 {job} 底下還有 {} 件沒結束（{}），都結束才能核准（第 {version} 版）",
+            "沒有照做：工作 {name} 底下還有 {} 件沒結束（{}），都結束才能核准（第 {version} 版）",
             left.len(),
             ids.join("、")
         ));
@@ -332,7 +339,7 @@ fn refused_under(ctx: &Ctx, read: &Readable) -> Option<String> {
     }
     let start = ctx.cmd(&format!("start {job} --seen {version}"));
     Some(format!(
-        "沒有照做：工作 {job} {}，不收核准；先 {start}，再照它印的版本號核准",
+        "沒有照做：工作 {name} {}，不收核准；先 {start}，再照它印的版本號核准",
         not_going(row.place, row.started)
     ))
 }
@@ -376,6 +383,7 @@ pub fn retry(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
         Ok(pair) => pair,
         Err(code) => return code,
     };
+    let name = label(job, read.row.code.as_deref());
     let row = &read.row;
     let steps = Steps::new(read.table.as_ref());
     let door = match Door::open(&ctx.db, super::clock()) {
@@ -396,7 +404,7 @@ pub fn retry(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
         {
             let start = ctx.cmd(&format!("start {job} --seen {}", row.version));
             say(&format!(
-                "沒有照做：工作 {job} {}，再試會叫 AI 馬上重做；先 {start}，再照它印的版本號再試",
+                "沒有照做：工作 {name} {}，再試會叫 AI 馬上重做；先 {start}，再照它印的版本號再試",
                 not_going(row.place, row.started)
             ));
             return 1;
@@ -420,7 +428,7 @@ pub fn retry(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
     let version = applied.version;
     let line = match stays(ctx, job, &applied) {
         _ if from.is_empty() => format!(
-            "再試了：工作 {job} 現在{}（第 {version} 版）",
+            "再試了：工作 {name} 現在{}（第 {version} 版）",
             text::row_status(
                 &applied.job.status,
                 None,
@@ -430,10 +438,10 @@ pub fn retry(ctx: &Ctx, job: JobId, seen: i64) -> u8 {
             )
         ),
         None => format!(
-            "再試了：工作 {job} 從{from} 重做，現在{}（第 {version} 版）",
+            "再試了：工作 {name} 從{from} 重做，現在{}（第 {version} 版）",
             text::status(&applied.job.status, &steps)
         ),
-        Some(rest) => format!("再試了：工作 {job} 會從{from} 重做{rest}"),
+        Some(rest) => format!("再試了：工作 {name} 會從{from} 重做{rest}"),
     };
     say(&line);
     0
@@ -445,6 +453,7 @@ pub fn send_back(ctx: &Ctx, job: JobId, seen: i64, note: &Words) -> u8 {
         Ok(pair) => pair,
         Err(code) => return code,
     };
+    let name = label(job, read.row.code.as_deref());
     let row = &read.row;
     let steps = Steps::new(read.table.as_ref());
     // 收不收由照表算下一步的那段判；先在這裡講清楚為什麼不收，免得只印「不收送回去修」。
@@ -456,7 +465,7 @@ pub fn send_back(ctx: &Ctx, job: JobId, seen: i64, note: &Words) -> u8 {
         } => *step,
         _ => {
             say(&format!(
-                "沒有照做：工作 {job} 現在{}，不是停在程式格子沒做完，不收送回去修（第 {} 版）",
+                "沒有照做：工作 {name} 現在{}，不是停在程式格子沒做完，不收送回去修（第 {} 版）",
                 text::status(&row.job.status, &steps),
                 row.version
             ));
@@ -494,10 +503,10 @@ pub fn send_back(ctx: &Ctx, job: JobId, seen: i64, note: &Words) -> u8 {
     let version = applied.version;
     let line = match stays(ctx, job, &applied) {
         None => format!(
-            "送回去修了：工作 {job} 退到{to}，那句話會帶給 AI，現在{}（第 {version} 版）",
+            "送回去修了：工作 {name} 退到{to}，那句話會帶給 AI，現在{}（第 {version} 版）",
             text::status(&applied.job.status, &steps)
         ),
-        Some(rest) => format!("送回去修了：工作 {job} 會從{to} 重做{rest}"),
+        Some(rest) => format!("送回去修了：工作 {name} 會從{to} 重做{rest}"),
     };
     say(&line);
     0
@@ -542,6 +551,7 @@ pub fn give(ctx: &Ctx, job: JobId, seen: i64, fact: &str, raw: &str) -> u8 {
         Ok(pair) => pair,
         Err(code) => return code,
     };
+    let name = label(job, read.row.code.as_deref());
     let steps = Steps::new(read.table.as_ref());
     let value = new::typed_one(read.table.as_ref(), fact, raw);
     let shown = text::value(&value);
@@ -569,10 +579,10 @@ pub fn give(ctx: &Ctx, job: JobId, seen: i64, fact: &str, raw: &str) -> u8 {
     let version = applied.version;
     let line = match stays(ctx, job, &applied) {
         None => format!(
-            "補上了：工作 {job} 的 {fact} 是 {shown}，現在{}（第 {version} 版）",
+            "補上了：工作 {name} 的 {fact} 是 {shown}，現在{}（第 {version} 版）",
             text::status(&applied.job.status, &steps)
         ),
-        Some(rest) => format!("補上了：工作 {job} 的 {fact} 是 {shown}{rest}"),
+        Some(rest) => format!("補上了：工作 {name} 的 {fact} 是 {shown}{rest}"),
     };
     say(&line);
     0
@@ -601,6 +611,7 @@ pub fn drop(ctx: &Ctx, job: JobId, seen: i64, reason: &str) -> u8 {
         Ok(None) => return no_db(job),
         Err(e) => return report(ctx, &e),
     };
+    let name = label(job, reader.code(job).ok().flatten().as_deref());
     let current = match reader.job(job) {
         Ok(Some(Read::Ok(read))) => read.row.version,
         // 步驟表存壞的也放得掉：只拿版本號，不看表。
@@ -619,7 +630,7 @@ pub fn drop(ctx: &Ctx, job: JobId, seen: i64, reason: &str) -> u8 {
     match send(&door, job, seen, Move::Drop { reason }) {
         Ok(applied) => {
             say(&format!(
-                "放棄了工作 {job}（第 {} 版）：{text}",
+                "放棄了工作 {name}（第 {} 版）：{text}",
                 applied.version
             ));
             0
@@ -663,7 +674,7 @@ pub fn switch(
                 ctx,
                 job,
                 &applied,
-                &format!("換好了：工作 {job} 換到"),
+                &format!("換好了：工作 {} 換到", ctx.name(job)),
                 &how,
             );
             // 換版只加一版；多加的那次是停在收尾由程式自己過，動過了就換不回。後面的格子都被跳過而走完的照樣換得回。
@@ -699,7 +710,7 @@ pub fn switch_back(ctx: &Ctx, job: JobId, seen: i64, why: Words) -> u8 {
                 ctx,
                 job,
                 &applied,
-                &format!("換回去了：工作 {job} 回到"),
+                &format!("換回去了：工作 {} 回到", ctx.name(job)),
                 "",
             );
             0
@@ -732,14 +743,16 @@ pub fn attach(ctx: &Ctx, job: JobId, under: JobId, seen: i64, why: Words) -> u8 
     };
     // 收進去了才讀：沒有那件時由資料檔那層講原因。
     let lead = match read_row(ctx, under) {
-        Ok(read) => read.row.title,
+        Ok(read) => read.row,
         Err(code) => return code,
     };
     let steps = Steps::new(read.table.as_ref());
     say(&format!(
-        "收進去了：工作 {job}「{}」在工作 {under}「{}」底下了，照樣接著做，現在{}（第 {} 版）",
+        "收進去了：工作 {}「{}」在工作 {}「{}」底下了，照樣接著做，現在{}（第 {} 版）",
+        label(job, read.row.code.as_deref()),
         text::plain(&read.row.title),
-        text::plain(&lead),
+        label(under, lead.code.as_deref()),
+        text::plain(&lead.title),
         now_at(ctx, job, &applied, &steps),
         applied.version
     ));
@@ -769,12 +782,10 @@ pub fn detach(ctx: &Ctx, job: JobId, seen: i64, why: Words) -> u8 {
         Err(e) => return report(ctx, &e),
     };
     let steps = Steps::new(read.table.as_ref());
-    let lead = read
-        .row
-        .parent
-        .map_or(String::new(), |(p, _)| p.to_string());
+    let lead = (read.row.parent).map_or(String::new(), |(p, _)| ctx.name(p));
     say(&format!(
-        "拿出來了：工作 {job}「{}」不在工作 {lead} 底下了，接著自己走，現在{}（第 {} 版）",
+        "拿出來了：工作 {}「{}」不在工作 {lead} 底下了，接著自己走，現在{}（第 {} 版）",
+        label(job, read.row.code.as_deref()),
         text::plain(&read.row.title),
         now_at(ctx, job, &applied, &steps),
         applied.version
@@ -784,8 +795,8 @@ pub fn detach(ctx: &Ctx, job: JobId, seen: i64, why: Words) -> u8 {
 
 /// 還沒開始的改要等誰。收不收只由資料檔那層判斷；寫完重讀一次，印現在要等哪幾件。
 pub fn wait(ctx: &Ctx, job: JobId, seen: i64, how: Rearrange, why: Words) -> u8 {
-    let title = match read_row(ctx, job) {
-        Ok(read) => read.row.title,
+    let (title, name) = match read_row(ctx, job) {
+        Ok(read) => (read.row.title, label(job, read.row.code.as_deref())),
         Err(code) => return code,
     };
     let door = match Door::open_existing(&ctx.db, super::clock()) {
@@ -822,7 +833,7 @@ pub fn wait(ctx: &Ctx, job: JobId, seen: i64, how: Rearrange, why: Words) -> u8 
     };
     let rest = stays(ctx, job, &applied).unwrap_or_default();
     say(&format!(
-        "改好了：工作 {job}「{}」{now}（第 {} 版）{rest}",
+        "改好了：工作 {name}「{}」{now}（第 {} 版）{rest}",
         text::plain(&title),
         applied.version
     ));
@@ -831,8 +842,8 @@ pub fn wait(ctx: &Ctx, job: JobId, seen: i64, how: Rearrange, why: Words) -> u8 
 
 /// 標上（`why` 有值）、拿掉「計畫要使用者本人看」。收不收只由資料檔那層判斷。
 pub fn hold_plan(ctx: &Ctx, job: JobId, seen: i64, why: Option<Words>) -> u8 {
-    let title = match read_row(ctx, job) {
-        Ok(read) => read.row.title,
+    let (title, name) = match read_row(ctx, job) {
+        Ok(read) => (read.row.title, label(job, read.row.code.as_deref())),
         Err(code) => return code,
     };
     let door = match Door::open_existing(&ctx.db, super::clock()) {
@@ -855,9 +866,9 @@ pub fn hold_plan(ctx: &Ctx, job: JobId, seen: i64, why: Option<Words>) -> u8 {
     let (late, still) = after_hold(ctx, job);
     if on {
         let what = if late {
-            format!("標好了：工作 {job}「{title}」。{}", text::PLAN_LATE)
+            format!("標好了：工作 {name}「{title}」。{}", text::PLAN_LATE)
         } else {
-            format!("標好了：工作 {job}「{title}」的計畫要使用者本人看過才開始做")
+            format!("標好了：工作 {name}「{title}」的計畫要使用者本人看過才開始做")
         };
         say(&format!("{what}（第 {} 版）", applied.version));
         return 0;
@@ -868,7 +879,7 @@ pub fn hold_plan(ctx: &Ctx, job: JobId, seen: i64, why: Option<Words>) -> u8 {
         None => rest,
     };
     say(&format!(
-        "拿掉了：工作 {job}「{title}」的計畫不再指定要使用者本人看（第 {} 版）{rest}",
+        "拿掉了：工作 {name}「{title}」的計畫不再指定要使用者本人看（第 {} 版）{rest}",
         applied.version
     ));
     0

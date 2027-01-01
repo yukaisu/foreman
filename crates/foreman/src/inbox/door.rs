@@ -15,16 +15,17 @@
 //! 刻意不處理：不重試、不重送（重送 `job new` 會開出第二件；帶版本號的由人重下，寫過了會被擋成舊的）。
 
 use super::serve::sock_path;
-use super::wire::{self, Ask, AskWaiting, LIMIT, NewAsk, Reply, Request, Waiting};
+use super::wire::{self, Ask, AskWaiting, LIMIT, NewAsk, PressAsk, Reply, Request, Waiting};
 use crate::store::sorted::{SortDone, SortLine, SortWrite};
 use crate::store::talks::TalkWrite;
 use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, BriefAct, By, ChoreDrop, ChoreDropped,
     DropTrial, Dropped, EditAct, JobId, LookAct, MainlineDone, MainlineSet, MoveAct, NewJob,
-    PickAct, PreventAct, PreventDone, Project, Publish, Published, RearrangeAct, SeenWrite,
-    SettleAct, Settled, SettledDone, SettledLine, SettledWrite, StoreError, SwitchAct, SwitchBack,
-    TakeBackAct, TookBack, UndoAct, Words,
+    OutputsMove, OutputsMoved, PickAct, PreventAct, PreventDone, Project, Publish, Published,
+    RearrangeAct, SeenWrite, SettleAct, Settled, SettledDone, SettledLine, SettledWrite,
+    StoreError, SubprojectDone, SubprojectSet, SwitchAct, SwitchBack, TakeBackAct, TookBack,
+    UndoAct, Words,
 };
 use crate::typed;
 use crate::web::pair::PairCode;
@@ -199,6 +200,8 @@ impl Door {
             | Event::WakeDone { .. }
             // 跳過合併後的格子只收網頁按的，不走指令通道（`store/apply.rs`）。
             | Event::SkipAfterMerge { .. }
+            // 照查到的答案動手只有巡查會送（`store/checkup.rs` 的 `act`），不走指令通道。
+            | Event::Recover { .. }
             // 交還只由交還那筆交易自己送（`store/loan.rs`），不走指令通道。
             | Event::HandBack { .. }
             | Event::AfterCancelled { .. } => return Err(StoreError::Refused(Refusal::NotNow)),
@@ -389,6 +392,16 @@ impl Door {
         }
     }
 
+    /// 登記一個子專案：沒有就建，有就加。
+    pub fn set_subproject(&self, act: SubprojectSet) -> Result<SubprojectDone, StoreError> {
+        let ask = Ask::SetSubproject(act.clone());
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().set_subproject(act),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
     /// 專案自動開的小修改回要等你按〔開始〕；沒登記過的專案回 `false`。
     pub fn auto_start_off(&self, project: &str) -> Result<bool, StoreError> {
         let ask = Ask::AutoStartOff {
@@ -414,6 +427,16 @@ impl Door {
         self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().project_outputs(project, dir),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 改一件工作記的產出資料夾（`foreman outputs move|back`）；回改了沒。
+    pub fn move_outputs(&self, m: OutputsMove) -> Result<OutputsMoved, StoreError> {
+        let ask = Ask::OutputsMove(m.clone());
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().move_outputs(m),
             Door::Daemon { .. } => self.ask(None, ask),
         }
     }
@@ -584,6 +607,29 @@ impl Door {
         match self {
             Door::Own(own) => own.handle().settle_to(SettledWrite { job, lines }),
             Door::Daemon { .. } => self.ask(Some(job), ask),
+        }
+    }
+
+    /// 替使用者按（`inbox/spoken.rs`）。控制程式開著時交給它，在哪段對話、像不像背景由它從這支程式的環境認；
+    /// 沒開時照自己的環境核對同一套，那時不知道舊看板在哪。回按完第幾版。
+    pub fn press(&self, db: &Path, ask: PressAsk) -> Result<i64, StoreError> {
+        let wire = Ask::Press(ask.clone());
+        self.gate(&wire, None)?;
+        match self {
+            Door::Own(own) => {
+                let talk = typed::my_talk();
+                let config = crate::worker::editor::config_dir(None);
+                let from = super::spoken::From {
+                    talk: talk.as_deref(),
+                    background: typed::env_background(&|name| std::env::var_os(name)),
+                    board: None,
+                    config: config.as_deref(),
+                };
+                let gate = crate::worker::gate::Gate::new(true);
+                let now = crate::cmd_job::now();
+                super::spoken::press(db, &own.handle(), &gate, &from, &ask, now)
+            }
+            Door::Daemon { .. } => self.ask(Some(ask.job), wire),
         }
     }
 

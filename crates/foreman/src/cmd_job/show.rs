@@ -23,6 +23,7 @@ use crate::worker::watch::wake_entry;
 use foreman_core::decide::{Note, Status, Why};
 use foreman_core::needs_you::ask_at;
 use foreman_core::place::Place;
+use foreman_core::said::SETTLED;
 use foreman_core::start::Waited;
 use foreman_core::table::{
     CI_FILES, CONCLUSION, FactSource, OUTSIDE, OVER_SIZE, RUN_CHECKS, Table, Value as Fact,
@@ -89,12 +90,20 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Ok(v) => v,
         Err(e) => return report(ctx, &e),
     };
+    // 沒登記子專案的專案、指揮線，那格整個不出現。
+    let sub = match reader.sub_of(job) {
+        Ok(sub) => sub.map(|s| text::sub(&row.project, &s)),
+        Err(e) => return report(ctx, &e),
+    };
     let mut head = vec![
         format!("專案 {}", row.project),
         text::stream(row.stream.as_deref()),
+    ];
+    head.extend(sub);
+    head.extend([
         format!("步驟表 {name}{version}"),
         format!("開於 {}", text::ago(now, row.created_at)),
-    ];
+    ]);
     head.extend(
         row.waiting_since
             .filter(|_| read.wrap_up.is_none())
@@ -314,6 +323,10 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Ok(None) => {}
         Err(e) => return report(ctx, &e),
     }
+    match settled_brief(ctx, &reader, job, &label(job, row.code.as_deref())) {
+        Ok(line) => line.iter().for_each(|l| say(l)),
+        Err(e) => return report(ctx, &e),
+    }
     let latest = match reader.latest_checks(job) {
         Ok(c) => c,
         Err(e) => return report(ctx, &e),
@@ -356,6 +369,10 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     };
     print_talks(ctx, &reader, row, may_go, (press, &words), now);
     if let Err(e) = print_tidy(&reader, job) {
+        return report(ctx, &e);
+    }
+    // 另一個 AI 查這次停下的原因：只印現在停著的這一次，按了重試、放棄之後就不印。
+    if let Err(e) = print_checkup(&reader, row, table, state, now) {
         return report(ctx, &e);
     }
     let finished = matches!(row.place, Place::Done | Place::Dropped);
@@ -557,10 +574,16 @@ pub fn unreadable_rest(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
     }
     say(&format!("原因：{}", u.error));
     let now = super::now();
+    // 讀不出狀態的照樣分得出子專案：只看專案、標題、挑過的。
+    let sub = match reader.sub_of(u.id) {
+        Ok(sub) => sub.map(|s| format!(" · {}", text::sub(&u.project, &s))),
+        Err(e) => return report(ctx, &e),
+    };
     say(&format!(
-        "專案 {} · {} · 開於 {}",
+        "專案 {} · {}{} · 開於 {}",
         u.project,
         text::stream(u.stream.as_deref()),
+        sub.unwrap_or_default(),
         text::ago(now, u.created_at)
     ));
     if let Some(from) = &u.moved_from {
@@ -608,6 +631,20 @@ fn print_tidy(reader: &Reader, job: JobId) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// 另一個 AI 查這次停下的原因（`Reader::checkup_at_stop`）；不是停在這次、只差按〔合併〕、略過的不印。
+fn print_checkup(
+    reader: &Reader,
+    row: &JobRow,
+    table: Option<&Table>,
+    pr: Option<&str>,
+    now: Millis,
+) -> Result<(), StoreError> {
+    if let Some(c) = reader.checkup_at_stop(row.id, &row.job.status, table, pr)? {
+        text::checkup_lines(&c, now).iter().for_each(|l| say(l));
+    }
+    Ok(())
+}
+
 /// 被併進的那件。
 fn merged_line(reader: &Reader, into: JobId) -> Result<String, StoreError> {
     Ok(format!("併進 → {}", titled(reader, into)?))
@@ -642,8 +679,9 @@ fn print_family(ctx: &Ctx, reader: &Reader, row: &JobRow) -> Result<(), StoreErr
 fn print_under(ctx: &Ctx, reader: &Reader, job: JobId, run: u64) -> Result<(), StoreError> {
     let ids = reader.all_children(job, run)?;
     if ids.is_empty() {
+        let under = label(job, reader.code(job)?.as_deref());
         let add = ctx.cmd(&format!(
-            "new <步驟表> --project <專案> --title \"<標題>\" --under {job} --now"
+            "new <步驟表> --project <專案> --title \"<標題>\" --under {under} --now"
         ));
         say(&format!("底下還沒有工作。要加：{add}"));
         return Ok(());
@@ -909,6 +947,7 @@ fn prevent_lines(reader: &Reader, job: JobId) -> Result<Vec<String>, StoreError>
         let why = answer.none_why.as_deref().map(plain);
         match (answer.how.as_str(), why, answer.with_job) {
             ("with", _, Some(with)) => {
+                let with = label(with, reader.code(with)?.as_deref());
                 lines.push(format!("以後怎麼防：跟工作 {with} 一起答了，看那一件"));
             }
             ("waived", ..) => lines.push("以後怎麼防：使用者說不用補答".to_string()),
@@ -933,7 +972,10 @@ fn prevent_lines(reader: &Reader, job: JobId) -> Result<Vec<String>, StoreError>
         }
     }
     if let Some(owed) = reader.prevent_owed()?.into_iter().find(|o| o.job == job) {
-        let state = match (owed.state.as_str(), owed.with_job, owed.ask_job) {
+        let name = |job: JobId| reader.code(job).map(|code| label(job, code.as_deref()));
+        let with = owed.with_job.map(name).transpose()?;
+        let ask = owed.ask_job.map(name).transpose()?;
+        let state = match (owed.state.as_str(), with, ask) {
             ("with", Some(with), _) => format!("等工作 {with} 一起答"),
             ("running", _, Some(ask)) => format!("背景在補問：工作 {ask}"),
             ("failed", ..) => format!(
@@ -945,4 +987,21 @@ fn prevent_lines(reader: &Reader, job: JobId) -> Result<Vec<String>, StoreError>
         lines.push(format!("以後怎麼防：還沒答到（{state}）"));
     }
     Ok(lines)
+}
+
+/// 談定的事那一行（`settled::brief`）：沒有分成「定了」的不印。全文太長，只放件數與去哪看。
+fn settled_brief(
+    ctx: &Ctx,
+    reader: &Reader,
+    job: i64,
+    name: &str,
+) -> Result<Option<String>, StoreError> {
+    let has = reader.sorted(job)?.iter().any(|e| e.kind == SETTLED);
+    if !has {
+        return Ok(None);
+    }
+    let view = reader.settled_of(job)?;
+    Ok(Some(super::settled::brief(&view, name, |rest| {
+        ctx.cmd(rest)
+    })))
 }

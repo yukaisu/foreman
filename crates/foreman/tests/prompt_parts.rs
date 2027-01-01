@@ -212,6 +212,7 @@ fn brief(purpose: &str, about: &str, why: &str) -> Brief {
         depth: None,
         work_type: None,
         came_from: None,
+        sub: None,
     }
 }
 
@@ -1641,6 +1642,7 @@ fn the_plan_reviewer_is_not_told_which_files_need_the_user_to_merge() {
         pr_title: None,
         keep_running: None,
         only_you: Some(vec!["yours-only/".to_string()]),
+        merge_behind: false,
     };
     r.h.set_project(project, By::Cli).unwrap();
     r.pass(job);

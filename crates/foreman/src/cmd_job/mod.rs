@@ -17,6 +17,7 @@ pub mod edit;
 pub mod leftover;
 pub mod list;
 pub mod new;
+pub mod press;
 pub mod restream;
 pub mod said;
 pub mod settled;
@@ -28,6 +29,7 @@ pub mod text;
 use crate::cmd_table::say;
 use crate::inbox::door;
 use crate::inbox::wire::Waiting;
+use crate::store::codes::{self, label};
 use crate::store::read::{Reader, ai_of};
 use crate::store::writer::{Clock, Writer};
 use crate::store::{JobId, Millis, Readable, Rearrange, RunRow, StoreError};
@@ -44,15 +46,37 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    /// 印給人照抄的一整行指令，有給 `--db` 就帶上。
+    /// 印給人照抄的一整行指令，有給 `--db` 就帶上。工作寫內部數字的換成編號（`with_codes`），兩種打進指令都收。
     pub fn cmd(&self, rest: &str) -> String {
+        let line = self.with_codes(&format!("foreman job {rest}"));
         match &self.db_flag {
-            Some(p) => format!(
-                "foreman job {rest} --db {}",
-                shell_word(&p.to_string_lossy())
-            ),
-            None => format!("foreman job {rest}"),
+            Some(p) => format!("{line} --db {}", shell_word(&p.to_string_lossy())),
+            None => line,
         }
+    }
+
+    /// 這件給人看的編號；還沒編到、資料檔讀不到時是內部的數字。
+    pub fn name(&self, job: JobId) -> String {
+        let code = self.reader().and_then(|r| r.code(job).ok().flatten());
+        label(job, code.as_deref())
+    }
+
+    /// 程式組的句子裡「工作 82」「foreman job show 82」換成編號（`codes::with_codes`）。
+    /// 有要換的才開資料檔，一句只開一次；資料檔不在、開不了就照原樣。
+    pub fn with_codes(&self, text: &str) -> String {
+        let mut reader: Option<Option<Reader>> = None;
+        codes::with_codes(text, |id| {
+            let r = reader.get_or_insert_with(|| self.reader()).as_ref()?;
+            r.code(id).ok().flatten()
+        })
+    }
+
+    /// 只能讀的連線；檔不在、開不了是 `None`。不像 `open_reader` 會替舊的資料檔升級：這裡只拿來挑字。
+    fn reader(&self) -> Option<Reader> {
+        self.db
+            .exists()
+            .then(|| Reader::open(&self.db).ok())
+            .flatten()
     }
 
     /// 同 `cmd`，換成 `foreman project …`。
@@ -141,6 +165,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Block { db, .. }
         | Cmd::JobTalk { db, .. }
         | Cmd::Said { db, .. }
+        | Cmd::Press { db, .. }
         | Cmd::Settled { db, .. }
         | Cmd::Blocks { db, .. }
         | Cmd::Discuss { db, .. }
@@ -221,6 +246,14 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             job, file, seen, ..
         } => talk::save(&ctx, job, &file, seen),
         Cmd::Said { job, file, .. } => said::run(&ctx, job, file.as_deref()),
+        Cmd::Press {
+            job,
+            action,
+            said,
+            ticket,
+            note,
+            ..
+        } => press::run(&ctx, job, action.as_deref(), said, ticket, note),
         Cmd::Settled { job, file, .. } => settled::run(&ctx, job, file.as_deref()),
         Cmd::Blocks { one, .. } => leftover::blocks(&ctx, one),
         Cmd::Discuss { about, .. } => discuss::run(&ctx, about),
@@ -373,6 +406,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::Lent { .. }
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
+        | StoreError::SpokenRefused { .. }
         | StoreError::CiOnWeb { .. }
         | StoreError::ConclusionOnWeb { .. }
         | StoreError::ConclusionRefused { .. }
@@ -394,6 +428,8 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::NoSuchPrevent(_)
         | StoreError::PreventStale(_)
         | StoreError::PreventRefused(_)
+        | StoreError::NoSub { .. }
+        | StoreError::SubprojectRefused(_)
         | StoreError::ProjectNotReady { .. } => 1,
         StoreError::TooNew { .. }
         | StoreError::NotCurrent { .. }
@@ -404,7 +440,9 @@ pub fn code(e: &StoreError) -> u8 {
         // 路徑打錯：跟參數打錯同一類。
         | StoreError::Missing(_)
         // 只有巡查標做完時會遇到（那一筆被繞過程式刪掉），指令碰不到；真的碰到算資料檔出錯。
-        | StoreError::NoSuchEffect(_) => 2,
+        | StoreError::NoSuchEffect(_)
+        // 只有巡查記收尾時會遇到，指令碰不到。
+        | StoreError::TidyNotSaved(_) => 2,
         // 服務檔不重起的結束碼從 `exit.rs` 組，這個 3 要跟它同一份。
         StoreError::Locked { .. } => crate::exit::BUSY,
         // 送給控制程式了、沒等到回覆：不知道寫了沒有，跟「確定沒寫」分開。
@@ -417,11 +455,12 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
     let code = code(e);
     let line = match e {
         StoreError::Stale { job, current, seen } => format!(
-            "沒有照做：工作 {job} 現在是第 {current} 版，你帶的是第 {seen} 版，你看到的已經是舊的；先 {} 再決定",
+            "沒有照做：工作 {} 現在是第 {current} 版，你帶的是第 {seen} 版，你看到的已經是舊的；先 {} 再決定",
+            ctx.name(*job),
             ctx.cmd(&format!("show {job}"))
         ),
         StoreError::ChoreRefused { .. } => format!("沒有拿掉：{e}"),
-        StoreError::NoSuchJob(job) => format!("沒有照做：工作 {job} 不存在"),
+        StoreError::NoSuchJob(job) => format!("沒有照做：工作 {} 不存在", ctx.name(*job)),
         StoreError::Locked { lock_file } => format!(
             "有人在寫這個資料檔，這次沒寫；等它結束再試（鎖檔 {}）",
             lock_file.display()
@@ -465,8 +504,8 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
         // 認出不是該收的人下的（`who`）：那句話本身就講清楚了，照原樣印，不套「控制程式不收」
         // （指令那頭自己擋的時候根本沒連控制程式）。
         StoreError::Inbox(why) if why.starts_with(crate::who::REFUSED) => why.clone(),
-        other if code == 1 => format!("沒有照做：{other}"),
-        other => format!("出錯：{other}"),
+        other if code == 1 => format!("沒有照做：{}", shown(ctx, other)),
+        other => format!("出錯：{}", shown(ctx, other)),
     };
     if code == 1 {
         say(&line);
@@ -474,6 +513,35 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
         eprintln!("{line}");
     }
     code
+}
+
+/// 錯誤那句照印；整句都是程式組的那幾種，裡面的內部數字換成編號（`Ctx::with_codes`）。
+/// 沒列的照印數字：夾著別人寫的字（AI 引的原話、使用者打的主線名、談到哪的摘要、各種「不收」的理由），
+/// 整句換會連那些字一起改掉。新加的錯誤種類預設不換，確定整句都是程式寫的才加進來。
+/// 只列逐句查過的；`RearrangeRefused`、`WaitRefused` 這類帶 `why` 的還沒查過裡面會不會夾別人的字，先照印數字。
+pub fn shown(ctx: &Ctx, e: &StoreError) -> String {
+    let program_only = matches!(
+        e,
+        StoreError::NoSuchJob(_)
+            | StoreError::Stale { .. }
+            | StoreError::NoSwitch { .. }
+            | StoreError::SwitchMoved { .. }
+            | StoreError::LeftoversOpen { .. }
+            | StoreError::TalkStale { .. }
+            | StoreError::TalkTooLong { .. }
+            | StoreError::Lent { .. }
+            | StoreError::MergeOnWeb { .. }
+            | StoreError::StartOnWeb { .. }
+            | StoreError::CiOnWeb { .. }
+            | StoreError::ConclusionOnWeb { .. }
+            | StoreError::WordsWaiting { .. }
+            | StoreError::Unsorted { .. }
+    );
+    if program_only {
+        ctx.with_codes(&e.to_string())
+    } else {
+        e.to_string()
+    }
 }
 
 /// 資料檔還沒建時讀的指令印的話。

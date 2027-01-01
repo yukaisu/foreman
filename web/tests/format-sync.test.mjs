@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { CHECK_KIND, GLOBAL_WHY, KIND_LABEL, NOTE_SOURCE, PR_STATES, REVIEW_PICK, PLAN_DETAIL, RULE_LABEL, STANDUP_PART, TRACKS, WHY } from '../js/text.js';
+import { CHECKUP_STATE, CHECKUP_VERDICT, CHECK_KIND, GLOBAL_WHY, KIND_LABEL, NOTE_SOURCE, PR_STATES, REVIEW_PICK, PLAN_DETAIL, RULE_LABEL, STANDUP_PART, TRACKS, WHY } from '../js/text.js';
 import { KIND_ORDER, PLACES, STATE_GROUP } from '../js/board.js';
 import { LOCAL_ONLY } from '../js/rules.js';
 import { ACTIONS, CHANGED_TEXT, CONFIRM_GAP_MS, REPAIRED_TEXT, TWICE } from '../js/act.js';
@@ -250,6 +250,19 @@ test('誰標的、拿掉會怎樣、由誰放行的代號跟格式說明「### `
   assert.deepEqual(Object.keys(PASSED_BY).sort(), codes('`by` 是由誰放行：', PASSED_BY).sort());
 });
 
+test('回話換成編號的規則：接工作的動詞、數東西的字跟控制程式那份一樣', async () => {
+  const js = await readFile(new URL('../js/text.js', import.meta.url), 'utf8');
+  const rs = await readFile(new URL('../../crates/foreman/src/store/codes.rs', import.meta.url), 'utf8');
+  const words = (text) => [...text.matchAll(/["']([a-z-]+)["']/g)].map((m) => m[1]).sort();
+  const jsVerbs = js.match(/const JOB_VERBS = \[([^\]]+)\]/)?.[1];
+  const rsVerbs = rs.match(/const JOB_VERBS: \[&str; \d+\] = \[([^\]]+)\]/)?.[1];
+  assert.ok(jsVerbs && rsVerbs);
+  assert.deepEqual(words(jsVerbs), words(rsVerbs));
+  const rsCounts = rs.match(/const COUNTS: &str = "([^"]+)";/)?.[1];
+  assert.ok(rsCounts);
+  assert.ok(js.includes(`*[${rsCounts}]`), `text.js 的 JOB_NUMBER 要用「${rsCounts}」`);
+});
+
 test('替你填好的退回原因跟控制程式認的一字不差：那不是你的決定，不能拿來把還在談的改成定了', async () => {
   const js = await readFile(new URL('../js/views.js', import.meta.url), 'utf8');
   const rs = await readFile(new URL('../../crates/foreman/src/store/sorted.rs', import.meta.url), 'utf8');
@@ -261,4 +274,9 @@ test('替你填好的退回原因跟控制程式認的一字不差：那不是�
 test('計畫分上下半的那一行跟控制程式認的一字不差', async () => {
   const rs = await readFile(new URL('../../crates/foreman/src/engine/program/check_words.rs', import.meta.url), 'utf8');
   assert.equal(PLAN_DETAIL, rs.match(/pub const DETAIL: &str = "([^"]+)";/)?.[1]);
+});
+
+test('失敗卡「另一個 AI」的五種狀態與三種判斷跟格式說明 `failed` 那列一樣', () => {
+  assert.deepEqual(Object.keys(CHECKUP_STATE), codesIn('| `failed` | `{how', '`checkup.state` 是'));
+  assert.deepEqual(Object.keys(CHECKUP_VERDICT), codesIn('| `failed` | `{how', '`checkup.verdict` 是'));
 });

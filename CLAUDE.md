@@ -11,7 +11,7 @@
 - 加了測試檔：在 `scripts/long-tests.mjs` 的 `TESTS` 加一列，寫改到哪些程式才跑它（怎麼寫見 README〈加測試檔〉那段）。沒寫的檢查會紅。
 - 不用跑整套，也不用跑 `scripts/checks.sh`：你交出去之後會自動檢查，紅的會退回來給你。專案公開時跑檢查那一格只查排版和語法，測試在 GitHub 跑；兩邊紅的都會退回來。
 - 測試說連不到系統服務（`Failed to connect to bus`、`systemd-run` 失敗）：前面加 `bash scripts/own-systemd.sh` 再跑一次，例如 `bash scripts/own-systemd.sh cargo test --locked -p foreman --test all worker_kill::`。`scripts/checks-leave.txt` 列的那幾支這樣也跑不了，不用管它們。
-- 要畫面截圖：`node scripts/web-check.mjs --out <資料夾>`。
+- 要畫面截圖：`node scripts/web-check.mjs --out <資料夾>`。這台一次只跑一份真瀏覽器檢查：前面有人在跑時它自己排隊、每分鐘印前面是誰，輪到就開始，不用自己包排隊。
 
 ## 改到一半時
 

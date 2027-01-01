@@ -9,6 +9,7 @@ mod leftovers_common;
 mod prevent_common;
 mod store_common;
 
+use foreman::store::prevent_rows::Evidence;
 use foreman::store::read::Reader;
 use foreman::store::{By, PreventWrite};
 use prevent_common::*;
@@ -314,6 +315,29 @@ fn wrong_arguments_exit_2() {
     }
 }
 
+/// 給這件一個給人看的編號（這幾支測試沒接舊看板，本來沒有）。
+fn number(db: &Path, job: i64, num: i64) {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let sql = "INSERT INTO job_codes (job_id, letter, num) VALUES (?1, 'C', ?2)";
+    conn.execute(sql, [job, num]).unwrap();
+}
+
+/// 證據指到的工作寫編號：產出資料夾用編號取名，寫內部的數字使用者找不到那個資料夾。
+#[test]
+fn evidence_names_jobs_by_code() {
+    let t = rig("cli-evidence");
+    t.publish(CODE);
+    let mut one = seen("測試拿秒數判斷");
+    one.evidence = vec![Evidence::Setback {
+        job: 1,
+        say: "退回一次".to_string(),
+    }];
+    let job = t.done_with("第一件", vec![one]);
+    number(&t.db, job, 902);
+    let said = cli(&t.db, &["show", "1"]);
+    assert!(said.contains("退回一次（工作 C902 途中出過的）"), "{said}");
+}
+
 /// `job show` 印得出那件答了什麼、答「沒有」的理由、還沒答到走到哪；沒走到要答的一行都不多。
 #[test]
 fn job_show_says_what_was_answered() {
@@ -351,6 +375,11 @@ fn job_show_says_what_was_answered() {
     assert_eq!(
         show(&t.db, going),
         format!("以後怎麼防：還沒答到（背景在補問：工作 {ask}）")
+    );
+    number(&t.db, ask, 901);
+    assert_eq!(
+        show(&t.db, going),
+        "以後怎麼防：還沒答到（背景在補問：工作 C901）"
     );
     t.drop_why(ask, "不要補");
     assert!(show(&t.db, going).starts_with("以後怎麼防：還沒答到（背景補不到，等使用者決定"));

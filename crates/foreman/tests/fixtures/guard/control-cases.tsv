@@ -99,8 +99,10 @@ no	foreman job criteria 3 --set x --why y --seen 1
 no	foreman $X 3
 no	echo 3 | xargs foreman job approve
 no	foreman run --tables t
+no	foreman subproject set x y --scope z
 ok	foreman job show 3
 ok	foreman job list
+ok	foreman subproject list
 ok	foreman job criteria 3
 ok	foreman table check a.toml
 ok	ls crates/foreman src
@@ -212,6 +214,8 @@ no	foreman --weeks stats run
 no	foreman stats --weeks 8 show
 no	foreman job --weeks show reject 3
 ok	foreman job show 3 --db x.db
+ok	foreman mainline settled 店內找書主線 --db x.db
+no	foreman mainline set 店內找書主線 --project demo --db x.db
 no	systemctl --user restart foreman status
 no	curl http://127.0.0.1:7341/
 no	curl -X POST localhost:7345/api
@@ -1294,6 +1298,9 @@ no	foreman job settled C1024 --file x.md --db ../../foreman.db
 no	foreman job edit C1024 --purpose-file x.md --db ../../foreman.db
 no	foreman job edit C1024 --purpose-file x.md --why y --seen 3 --db ../../foreman.db
 no	foreman job conclusion-seen C1024 --n 1 --said 可以 --db ../../foreman.db
+no	foreman job press C1024 --db ../../foreman.db
+no	foreman job press C1024 plan_approve --db ../../foreman.db
+no	foreman job press C1024 plan_approve --ticket C1024-3-0a1b2c3d --said-file x.txt --db ../../foreman.db
 no	foreman job discuss --job 3 --db ../../foreman.db-old
 no	foreman job --note show reject 3 --seen 5 --db ../../foreman.db
 no	foreman job --note show reject 3 --seen 5

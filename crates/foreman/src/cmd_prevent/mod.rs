@@ -108,7 +108,7 @@ fn write(ctx: &Ctx, what: PreventWrite, said: Option<Words>) -> Result<(), Store
         None => format!("「{}」", done.title),
     };
     let how = match (&what, done.opened) {
-        (_, Some(job)) => format!("開了工作 {job}，做完才算數"),
+        (_, Some(job)) => format!("開了工作 {}，做完才算數", ctx.name(job)),
         (PreventWrite::Rule { .. }, None) => "寫好了，之後派的每一個 AI 都會收到".to_string(),
         (PreventWrite::No { .. }, None) => "不要，理由記下了".to_string(),
         (PreventWrite::Back { .. }, None) => "拿回來了，等使用者重新決定".to_string(),

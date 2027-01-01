@@ -104,6 +104,8 @@ mod cli_selfcheck;
 mod cli_settled;
 #[path = "../cli_stats.rs"]
 mod cli_stats;
+#[path = "../cli_subproject.rs"]
+mod cli_subproject;
 #[path = "../cli_table.rs"]
 mod cli_table;
 #[path = "../cli_takeover.rs"]
@@ -302,6 +304,8 @@ mod outbound_real_gitleaks;
 mod outbound_scan;
 #[path = "../outbound_squash.rs"]
 mod outbound_squash;
+#[path = "../outputs_move.rs"]
+mod outputs_move;
 #[path = "../own_systemd.rs"]
 mod own_systemd;
 #[path = "../pace_watch.rs"]
@@ -346,6 +350,8 @@ mod readme_actions;
 mod readme_guard;
 #[path = "../readme_who.rs"]
 mod readme_who;
+#[path = "../recover_flow.rs"]
+mod recover_flow;
 #[path = "../redteam_run.rs"]
 mod redteam_run;
 #[path = "../redteam_table.rs"]
@@ -382,6 +388,10 @@ mod service_unit;
 mod shipped_tables;
 #[path = "../small_fix_flow.rs"]
 mod small_fix_flow;
+#[path = "../spoken_press.rs"]
+mod spoken_press;
+#[path = "../spoken_rules.rs"]
+mod spoken_rules;
 #[path = "../src_has_no_inline_tests.rs"]
 mod src_has_no_inline_tests;
 #[path = "../stage_five_walk.rs"]
@@ -486,6 +496,8 @@ mod store_web_marks;
 mod store_words;
 #[path = "../stuck_hundred.rs"]
 mod stuck_hundred;
+#[path = "../subproject.rs"]
+mod subproject;
 #[path = "../switch_forty.rs"]
 mod switch_forty;
 #[path = "../table_real.rs"]

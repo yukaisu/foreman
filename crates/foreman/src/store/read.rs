@@ -21,7 +21,7 @@ use super::{
 use crate::web::files::encode;
 use foreman_core::check_run;
 use foreman_core::criteria::Judged;
-use foreman_core::decide::{Job, Note, Status, Why};
+use foreman_core::decide::{Job, Note, RecoverHow, Status, Why};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
 use foreman_core::place::Place;
 use foreman_core::progress::progress;
@@ -55,7 +55,7 @@ pub(super) const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ende
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
      started, stream, dropped_reason, merged_into, parent_run, parent_index, purpose, about, risk_why, \
-     issue, depth, work_type, came_from";
+     issue, depth, work_type, came_from, sub";
 
 const UPGRADE_COLUMNS: &str =
     "job_id, table_name, to_version, preview, summary, at, again_of, skipped";
@@ -618,7 +618,8 @@ impl Reader {
     }
 
     /// 這件工作之前不穩過、還算數的測試（名字, 那次第一次紅的最後幾行），舊的在前；同一個名字不穩幾次就出現幾次。
-    /// 只看本機那幾列。你在檢查那格停下（`stopped`）後按的重試＝看過、放行：只算那筆重試之後進格的執行。
+    /// 只看本機那幾列。你在檢查那格停下（`stopped`）後按的重試＝看過、放行：只算那筆重試之後進格的執行；
+    /// 查停下原因的 AI 判「再跑一次多半會過」、程式重跑同一格（`Recovered`）也一樣算放行。
     /// 斷線、找不到腳本、逾時、工人不見這類停下沒有檢查那一列，重試不算放行；退回次數用完停在「不過」的重試也不算；
     /// `--send-back`（歷史記成退回）不算。被重試的那次＝那筆重試前面同一格最後一次停下時，那一格最後一次進格的執行編號
     /// （停下那筆帶的是停下後新發的編號）。
@@ -661,9 +662,13 @@ impl Reader {
                         last_stop.insert(*step, *run);
                     }
                 }
+                // 程式照查到的答案重跑也算放行：不然一重跑就又是第二次不穩、又停（拿掉 recover_flow 時好時壞那支紅）。
                 Note::Retried { step, to }
-                    if step == to && last_stop.get(step).is_some_and(|run| stopped_row(*run)) =>
-                {
+                | Note::Recovered {
+                    step,
+                    to,
+                    how: RecoverHow::Again,
+                } if step == to && last_stop.get(step).is_some_and(|run| stopped_row(*run)) => {
                     cutoff = Some(h.seq);
                 }
                 _ => {}
@@ -772,6 +777,31 @@ impl Reader {
         super::apply::mainline::list(&self.conn)
     }
 
+    /// 這件工作分到哪個子專案；指揮線、沒登記子專案的專案是 `None`。規則在 `subproject.rs`。
+    pub fn sub_of(&self, job: JobId) -> Result<Option<super::Sub>, StoreError> {
+        super::apply::subproject::of_job(&self.conn, job)
+    }
+
+    /// 這個專案、這個標題（與挑的）開成工作會分到哪個子專案；開之前問，跟寫進去之後 `sub_of` 讀的同一套規則。
+    pub fn sub_for(
+        &self,
+        project: &str,
+        title: &str,
+        picked: Option<&str>,
+    ) -> Result<Option<super::Sub>, StoreError> {
+        super::apply::subproject::sub_for(&self.conn, project, title, picked)
+    }
+
+    /// 一個專案（或它整個歸到的專案）登記過的子專案名，照登記先後；沒登記是空的。
+    pub fn sub_names(&self, project: &str) -> Result<Vec<String>, StoreError> {
+        super::apply::subproject::names(&self.conn, project)
+    }
+
+    /// 每個子專案的規則與幾件（`subproject list`）。
+    pub fn subprojects(&self) -> Result<Vec<super::SubprojectRow>, StoreError> {
+        super::apply::subproject::list(&self.conn)
+    }
+
     /// 全部登記的專案，照名字排。
     pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
         projects_in(&self.conn)
@@ -780,14 +810,14 @@ impl Reader {
     /// 有遠端、有工作合進去過的專案：最晚那次合併的時間、`local_repo` 提醒開著沒有。照名字排。
     pub fn merged_projects(&self) -> Result<Vec<(Project, Millis, bool)>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, p.lessons, p.pr_title, p.keep_running, p.only_you, max(r.updated_at),
+            "SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, p.lessons, p.pr_title, p.keep_running, p.only_you, p.merge_behind, max(r.updated_at),
                EXISTS (SELECT 1 FROM alerts a WHERE a.kind = ?1 AND a.subject = p.name AND a.cleared_at IS NULL)
              FROM projects p JOIN jobs j ON j.project = p.name JOIN prs r ON r.job_id = j.id AND r.state = 'merged'
              WHERE p.remote IS NOT NULL GROUP BY p.name ORDER BY p.name",
         )?;
         let rows = stmt
             .query_map([super::ALERT_LOCAL_REPO], |r| {
-                Ok((project_row(r)?, r.get(11)?, r.get(12)?))
+                Ok((project_row(r)?, r.get(12)?, r.get(13)?))
             })?
             .collect::<Result<_, _>>()?;
         Ok(rows)
@@ -855,6 +885,14 @@ impl Reader {
     pub fn output_dir(&self, job: JobId) -> Result<Option<String>, StoreError> {
         let sql = "SELECT dir FROM outputs WHERE job_id = ?1";
         Ok(self.conn.query_row(sql, [job], |r| r.get(0)).optional()?)
+    }
+
+    /// 每件記過產出資料夾的工作：編號、資料夾、搬之前在哪（`outputs.was`，沒搬過是 `None`），照編號排。
+    pub fn outputs_all(&self) -> Result<Vec<(JobId, String, Option<String>)>, StoreError> {
+        let sql = "SELECT job_id, dir, was FROM outputs ORDER BY job_id";
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// 這件工作產出資料夾裡記過的每一份檔，照檔名排；帶放它的那次執行什麼時候開始（那一列不在是 0）。
@@ -1101,9 +1139,26 @@ impl Reader {
         checkup::one(&self.conn, job, run)
     }
 
+    /// 工作現在停著的這一次的查原因那一列與給人看的樣子（`job show` 與網頁失敗卡）；不是這次停下的、略過的、
+    /// 只差按〔合併〕的回 `None`（`checkup::at_stop`）。`pr` 是 PR 的狀態。
+    pub fn checkup_at_stop(
+        &self,
+        job: JobId,
+        status: &foreman_core::decide::Status,
+        table: Option<&foreman_core::table::Table>,
+        pr: Option<&str>,
+    ) -> Result<Option<checkup::AtStop>, StoreError> {
+        checkup::at_stop(&self.conn, job, status, table, pr)
+    }
+
     /// 還沒查完的查原因那幾列（`todo`、`running`），照停下的先後（巡查的工人層每輪走一次）。
     pub fn open_checkups(&self) -> Result<Vec<checkup::Checkup>, StoreError> {
         checkup::open(&self.conn)
+    }
+
+    /// 查完、還沒照答案判做什麼的那幾列，照停下的先後（巡查每輪接著查原因那步走一次）。
+    pub fn unacted_checkups(&self) -> Result<Vec<checkup::Checkup>, StoreError> {
+        checkup::unacted(&self.conn)
     }
 
     /// 這件工作現在開著〔做到好〕沒。
@@ -2788,6 +2843,7 @@ struct RawRow {
     depth: Option<String>,
     work_type: Option<String>,
     came_from: Option<JobId>,
+    sub: Option<String>,
     code: Option<String>,
 }
 
@@ -2821,6 +2877,7 @@ impl RawRow {
             depth: self.depth,
             work_type: self.work_type,
             came_from: self.came_from,
+            sub: self.sub,
             code: self.code,
             error,
         }
@@ -2858,6 +2915,7 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         depth: r.get(25)?,
         work_type: r.get(26)?,
         came_from: r.get(27)?,
+        sub: r.get(28)?,
         code: None, // 在 `job_codes`，由 `read_one` 補
     })
 }
@@ -2880,7 +2938,7 @@ pub(super) fn waits_of(conn: &Connection, job: JobId) -> Result<Vec<Waited>, Sto
 
 /// `open_tidies`、`tidy` 讀的欄位（`tidy_row` 照這個順序讀）。
 const TIDY_COLUMNS: &str = "t.job_id, t.state, t.detail, t.at, j.place = 'dropped', j.project, j.title, j.created_at, \
-     t.tries, t.failing_since, t.next_at";
+     t.tries, t.failing_since, t.next_at, t.saved, t.delete_at, j.place_since";
 
 fn tidy_row(r: &Row) -> rusqlite::Result<super::Tidy> {
     let state: String = r.get(1)?;
@@ -2903,6 +2961,9 @@ fn tidy_row(r: &Row) -> rusqlite::Result<super::Tidy> {
         tries: r.get(8)?,
         failing_since: r.get(9)?,
         next_at: r.get(10)?,
+        saved: r.get(11)?,
+        delete_at: r.get(12)?,
+        since: r.get(13)?,
     })
 }
 
@@ -2919,7 +2980,7 @@ fn json_cell<T: serde::de::DeserializeOwned>(r: &Row, i: usize) -> rusqlite::Res
 /// 登記的專案；寫入那一層在自己的交易裡也用它。
 pub(super) fn project_in(conn: &Connection, name: &str) -> Result<Option<Project>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title, keep_running, only_you FROM projects WHERE name = ?1",
+        "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title, keep_running, only_you, merge_behind FROM projects WHERE name = ?1",
     )?;
     let mut rows = stmt.query_map([name], project_row)?;
     Ok(rows.next().transpose()?)
@@ -2928,7 +2989,7 @@ pub(super) fn project_in(conn: &Connection, name: &str) -> Result<Option<Project
 /// 全部登記的專案，照名字排；寫入那一層在自己的交易裡也用它。
 pub(super) fn projects_in(conn: &Connection) -> Result<Vec<Project>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title, keep_running, only_you FROM projects ORDER BY name",
+        "SELECT name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title, keep_running, only_you, merge_behind FROM projects ORDER BY name",
     )?;
     let rows = stmt.query_map([], project_row)?.collect::<Result<_, _>>()?;
     Ok(rows)
@@ -2947,6 +3008,7 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
         pr_title: r.get(8)?,
         keep_running: json_cell(r, 9)?,
         only_you: json_cell(r, 10)?,
+        merge_behind: r.get(11)?,
     })
 }
 

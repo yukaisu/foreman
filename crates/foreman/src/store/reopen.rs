@@ -539,6 +539,8 @@ fn open_copy(
             depth: kept.depth.clone(),
             work_type: kept.work_type.clone(),
             came_from: Some(row.id),
+            // 照標題重算；原本挑過的子專案還不跟著走。
+            sub: None,
         },
     };
     // 沒寫過理由、照現在的表會跳過核准計畫的才補：算完才寫，被擋下時什麼都還沒寫。

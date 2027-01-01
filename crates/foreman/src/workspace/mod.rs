@@ -21,7 +21,7 @@
 //! - `refs/foreman/handing`：等檢查那格把衝突交給 AI 之前，這份原本在哪個提交；交到一半被砍，重來照它退回（`wait_conflict.rs`）。
 //! - `refs/foreman/handing-taken`：記 `handing` 時 `taken` 原本是哪一個，退回時一起還原；只有 `handing` 在的時候才看，平常留著沒關係。
 //! - `refs/foreman/collected`：取回那格最後一次過的時候在哪個提交，在它歷史裡的別人的提交都算審過（`github/others.rs`）。
-//!   推分支那格把沒推的壓成一顆時跟著換（`push.rs`）。
+//!   推分支那格把沒推的壓成一顆時跟著換（`push.rs`）；壓到一半被砍、接著送回去修時，取回開始前補完那一步也會換。
 //!   只有會收別人提交的表（`github::takes_in`）記；不會收的表在等檢查那格刪掉它。
 //! - `refs/foreman/taken`：最後一次帶進來的別人的提交是哪一個（直接收的記 PR 那一版），含解衝突、併主分支帶進來的，不分表都記；
 //!   推分支那格靠它認出「收進來又被拿掉」。
@@ -117,6 +117,18 @@ impl Places {
 
     pub fn control(&self, job: JobId) -> PathBuf {
         self.repos.join(format!("j{job}"))
+    }
+
+    /// 放棄的工作存好的檔放哪（`<資料檔名>-dropped/`，同 `repos` 的算法）：資料夾刪了之後還留著，不自動清。
+    pub fn dropped(&self) -> PathBuf {
+        let name = self
+            .work
+            .file_name()
+            .map(|n| n.as_bytes().to_vec())
+            .unwrap_or_default();
+        let mut stem = name.strip_suffix(b"-work").unwrap_or(&name).to_vec();
+        stem.extend_from_slice(b"-dropped");
+        self.work.with_file_name(OsString::from_vec(stem))
     }
 }
 

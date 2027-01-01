@@ -354,12 +354,12 @@ test('面板新加的每一樣至少有一筆：逐條結果四種、檢查、�
 
 test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合併過的不說「只收掉這次的修改」，沒有這顆就不寫', () => {
   const ASK = '放棄要寫一句原因，按兩下才送出。';
-  const PR = '放棄會關掉 PR，改動還留在 GitHub 的分支上。已經在 GitHub 上合掉的，改按〔合併〕。';
+  const PR = '放棄會關掉 PR，資料夾留一天才刪。沒做完的程式碼會先推到 GitHub 的分支。已經在 GitHub 上合掉的，改按〔合併〕。';
   const GONE = '放棄＝這件事不做了，「收尾」裡那件剩事一起記成不用做。';
   const BACK = '放棄只收掉這次的修改，那件剩事會回到「收尾」，等你決定不做還是換個做法。';
   const MERGED = '修改已經合併，放棄不會退回；那件剩事會回到「收尾」，等你決定算做完還是再處理。';
   const KIDS = '還沒做完的子工作會一起放棄，停在收尾的不會。';
-  const OPEN_PR = '放棄會關掉 PR，改動還留在 GitHub 的分支上。';
+  const OPEN_PR = '放棄會關掉 PR，資料夾留一天才刪。沒做完的程式碼會先推到 GitHub 的分支。';
   const can = { can: true };
   const gone = { can: true, settles: true };
   const job = (you, over = {}) => ({ id: 7, you, pr: null, buttons: { B23: can }, ...over });
@@ -385,7 +385,7 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
     [job({ kind: 'child_cancelled' }), [BACK, ASK]],
     [job({ kind: 'failed' }, { pr: { state: 'merged' } }), [MERGED, ASK]],
     // 紀錄寫已合併、GitHub 說沒有：不說已經合併，寫 PR 與剩事會怎樣；問不到的照舊。
-    [job({ kind: 'failed', detail: { merge_doubt: 'not_merged' } }, { pr: { state: 'merged' } }), [BACK, '這件的 PR 還開著的話，放棄會關掉它；認不準是不是這件的就不動，請自己到 GitHub 看。改動留在 GitHub 的分支上。', '交接時列的剩事一起記成不用做，三天內在「收尾」拿得回來。', ASK]],
+    [job({ kind: 'failed', detail: { merge_doubt: 'not_merged' } }, { pr: { state: 'merged' } }), [BACK, '這件的 PR 還開著的話，放棄會關掉它；認不準是不是這件的就不動，請自己到 GitHub 看。資料夾留一天才刪，沒做完的程式碼會先推到 GitHub 的分支。', '交接時列的剩事一起記成不用做，三天內在「收尾」拿得回來。', ASK]],
     [job({ kind: 'failed', detail: { merge_doubt: 'unseen' } }, { pr: { state: 'merged' } }), [MERGED, ASK]],
     // 做到一半的：還沒停下等人，剩事也回到「收尾」；有開著的 PR 才寫會關掉。
     [job(null, { state: 'working' }), [BACK, ASK]],

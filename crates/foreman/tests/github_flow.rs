@@ -608,6 +608,8 @@ impl Rig {
         config.github_poll_ms = Some(10);
         config.github_no_checks_ms = Some(2_000);
         config.outbound = Some(workspace_common::fake_gitleaks::spec(&site.gitleaks()));
+        // 放棄的資料夾不留一天：存好之後下一輪就比過、刪掉，等「收尾做完」的測試才等得到。留一天那段在 `drop_tidy_flow.rs` 測。
+        config.tidy_keep = Duration::ZERO;
         let watcher =
             Watcher::new(h.clone(), Reader::open(db).unwrap(), sys.clone(), config).unwrap();
         Engine::new(

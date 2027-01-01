@@ -29,10 +29,12 @@
 //! - 搬寫入日誌（WAL 檔裡的新頁抄回主檔）：交給旁邊的 `Mover`，滿 1,000 頁才搬，寫入的這條不自己搬
 //!   （搬的時候要等磁碟，在這條做會讓那一輪卡住）。`Mover` 另開一條可寫連線，但只搬頁、不寫資料。
 
-use super::checkup::{self, CheckupWrite};
+use super::Actor;
+use super::checkup::{self, Acted, CheckupWrite};
 use super::codes::Numbering;
 use super::schema;
 use super::sorted::{self, SortDone, SortWrite};
+use super::spoken::SpokenWrite;
 use super::talks::{self, TalkWrite};
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
@@ -43,9 +45,9 @@ use super::{
     OpenChildren, OpenDigest, Opened, Opening, PaceWrite, PickAct, PreventAct, PreventDone,
     Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RearrangeAct,
     ReopenAct, Reopening, SeenWrite, SettleAct, Settled, SettledDone, SettledWrite, StoreError,
-    SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack,
-    UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words,
-    apply, probe,
+    SubprojectDone, SubprojectSet, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState,
+    TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite,
+    WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -138,6 +140,7 @@ enum Request {
     JobTalk(TalkWrite, SyncSender<Result<i64, StoreError>>),
     /// 記下哪一版結論給使用者看過了（規則在 `conclusion.rs`）。
     ConclusionSeen(SeenWrite, SyncSender<Result<i64, StoreError>>),
+    Spoken(SpokenWrite, SyncSender<Result<i64, StoreError>>),
     SortSaid(Box<SortWrite>, SyncSender<Result<SortDone, StoreError>>),
     /// 交代談定的事去了哪裡（規則在 `settled.rs`）。
     SettledTo(
@@ -183,6 +186,8 @@ enum Request {
     MarkDone(EffectId, SyncSender<Result<(), StoreError>>),
     /// 打開發號，參數是舊看板的資料夾（規則在 `codes.rs`）。只有常駐的 `foreman run` 送。
     NumberJobs(Option<PathBuf>, SyncSender<Result<(), StoreError>>),
+    /// 發號用的舊看板資料夾（`number_jobs` 給的）；沒打開發號是 `None`。
+    Board(SyncSender<Result<Option<PathBuf>, StoreError>>),
     Subscribe(Sender<Changed>),
     /// 等到這個要求之前寫的都真的進磁碟（巡查每輪列完要做的事之後送）。
     Flush(SyncSender<Result<(), StoreError>>),
@@ -208,12 +213,22 @@ enum Request {
         Box<MainlineSet>,
         SyncSender<Result<MainlineDone, StoreError>>,
     ),
+    /// 登記子專案（規則在 `subproject.rs`）。不動工作：分法現算，所以不發通知。只有人會做。
+    SetSubproject(
+        Box<SubprojectSet>,
+        SyncSender<Result<SubprojectDone, StoreError>>,
+    ),
     /// 專案自動開的小修改回要等你按〔開始〕；回有沒有這個專案。只有人會做。
     AutoStartOff(String, SyncSender<Result<bool, StoreError>>),
     /// 設、清某個專案的產出放哪（`None` 是清掉）；回原本設的。只有人會做。
     ProjectOutputs(
         Box<(String, Option<String>)>,
         SyncSender<Result<Option<String>, StoreError>>,
+    ),
+    /// 改一件工作記的產出資料夾（搬家、搬回）。只有人會做。
+    OutputsMove(
+        Box<super::OutputsMove>,
+        SyncSender<Result<super::OutputsMoved, StoreError>>,
     ),
     /// 打開網頁按鈕；關掉並讓配過的全部作廢（回作廢幾個）；存一把新鑰匙的指紋（按鈕關著就不存、回 `false`）。
     WebOpen(SyncSender<Result<(), StoreError>>),
@@ -243,6 +258,8 @@ enum Request {
     ),
     /// 查停下原因那一列查到哪（`CheckupWrite`）。不動工作、不加版本號。回有沒有改到。
     Checkup(Box<CheckupWrite>, SyncSender<Result<bool, StoreError>>),
+    /// 查完的那一列照答案動手（`checkup::act`）：（工作, 停下那次的編號）。回判了什麼；別人判過了是 `None`。
+    CheckupAct(JobId, u64, SyncSender<Result<Option<Acted>, StoreError>>),
     Loan(Box<LoanWrite>, SyncSender<Result<LoanDone, StoreError>>),
     Shutdown,
 }
@@ -261,6 +278,8 @@ pub struct Handle {
     tx: Sender<Request>,
     spent: Arc<Spent>,
     stopped: StopReason,
+    /// 替使用者按的那一份複本才有：核對過他那句話記下的那一列（`for_spoken`）。
+    spoken: Option<i64>,
 }
 
 /// 寫入那支因為等磁碟或搬日誌出錯而停下時，停下的原因（所有 `Handle` 共用）。之後的要求只會拿到 `Closed`，
@@ -447,6 +466,7 @@ impl Writer {
             tx: self.tx.clone(),
             spent: Arc::clone(&self.spent),
             stopped: Arc::clone(&self.stopped),
+            spoken: None,
         }
     }
 }
@@ -461,6 +481,27 @@ impl Drop for Writer {
 }
 
 impl Handle {
+    /// 替使用者按這一下用的複本：用它送的按鈕記成 `Actor::Spoken`。用完就丟，別的寫入照舊用原本那支。
+    pub fn for_spoken(&self, id: i64) -> Handle {
+        Handle {
+            spoken: Some(id),
+            ..self.clone()
+        }
+    }
+
+    /// 按鈕送出時記成誰：替使用者按的那份複本是 `Spoken`，其他是網頁。
+    pub fn actor(&self, seen: i64) -> Actor {
+        match self.spoken {
+            Some(id) => Actor::Spoken { seen, id },
+            None => Actor::Web { seen },
+        }
+    }
+
+    /// 記下核對過的那一下，回那一列的編號；按下去那筆寫入才用掉它（`spoken::take`）。不發通知：工作沒有變。
+    pub fn spoken(&self, w: SpokenWrite) -> Result<i64, StoreError> {
+        self.ask(|reply| Request::Spoken(w, reply))
+    }
+
     /// 開一件工作。`Opening::Undecided` 停在「等開始」、去處還沒決定；`Opening::StartNow` 去處本週、
     /// 算按過開始，同一筆寫入裡就開始走。回新工作的編號。
     pub fn open_job(&self, new: NewJob) -> Result<JobId, StoreError> {
@@ -711,6 +752,11 @@ impl Handle {
         self.ask(|reply| Request::Checkup(Box::new(w), reply))
     }
 
+    /// 查完的那一列照答案動手（巡查的工人層叫）：判、要重跑就送、記做了什麼，同一筆。
+    pub fn checkup_act(&self, job: JobId, run: u64) -> Result<Option<Acted>, StoreError> {
+        self.ask(|reply| Request::CheckupAct(job, run, reply))
+    }
+
     /// 拿到編輯器改、交還、開始還原、不改了（`store/loan.rs`）。不收回 `LoanDone::Refused`（帶 `LoanRefusal`），什麼都沒寫。
     pub fn loan(&self, w: LoanWrite) -> Result<LoanDone, StoreError> {
         self.ask(|reply| Request::Loan(Box::new(w), reply))
@@ -790,6 +836,11 @@ impl Handle {
         self.ask(|reply| Request::SetMainline(Box::new(act), reply))
     }
 
+    /// 登記一個子專案：沒有就建，有就加上字、整個專案、「其他都算這個」。
+    pub fn set_subproject(&self, act: SubprojectSet) -> Result<SubprojectDone, StoreError> {
+        self.ask(|reply| Request::SetSubproject(Box::new(act), reply))
+    }
+
     /// 專案自動開的小修改回要等你按〔開始〕；沒登記過的專案回 `false`、什麼都不寫。
     /// 刻意沒有打開的那一支：打開是先同意，指令不能做（`tests/merge_on_web.rs`）；測試直接寫資料檔。
     pub fn auto_start_off(&self, project: &str) -> Result<bool, StoreError> {
@@ -805,6 +856,12 @@ impl Handle {
     ) -> Result<Option<String>, StoreError> {
         let what = (project.to_string(), dir.map(str::to_string));
         self.ask(|reply| Request::ProjectOutputs(Box::new(what), reply))
+    }
+
+    /// 這件工作記的產出資料夾還是 `m.from`、而且沒有還沒結束的執行，才改成 `m.to`、`was` 記 `m.was`；回改了沒。
+    /// 資料夾本身由下指令的一方先對調好（`cmd_outputs_move/`），這裡只記。
+    pub fn move_outputs(&self, m: super::OutputsMove) -> Result<super::OutputsMoved, StoreError> {
+        self.ask(|reply| Request::OutputsMove(Box::new(m), reply))
     }
 
     /// 等到這一刻之前寫的都真的進磁碟；上次等過之後沒寫過就不等。出錯回 `Io`，寫入的執行緒跟著停下。
@@ -826,6 +883,11 @@ impl Handle {
     /// 沒給就只看自己發過的、不碰任何資料夾。編不到不算錯，編號先空著（見 `codes.rs`）。
     pub fn number_jobs(&self, board: Option<PathBuf>) -> Result<(), StoreError> {
         self.ask(|reply| Request::NumberJobs(board, reply))
+    }
+
+    /// 發號用的舊看板資料夾；沒打開發號是 `None`。替使用者按時拿它查別件結束了沒（`inbox/spoken.rs`）。
+    pub fn board(&self) -> Result<Option<PathBuf>, StoreError> {
+        self.ask(Request::Board)
     }
 
     /// 之後每次寫成功都收到一則通知。
@@ -984,6 +1046,10 @@ fn serve(
             Request::ConclusionSeen(w, reply) => {
                 let result = apply::conclusion::write_seen(&mut conn, clock(), &w);
                 out.answer(&mut conn, reply, result, |v| vec![job_changed(w.job, *v)]);
+            }
+            Request::Spoken(w, reply) => {
+                let result = super::spoken::write_spoken(&conn, clock(), &w);
+                out.answer(&mut conn, reply, result, |_| Vec::new());
             }
             // 結束了發那件的通知；沒結束但停在收尾的叫畫面整頁重抓（卡上還差幾件、從沒交代變成還在談都要換）；其他不發。
             Request::SortSaid(w, reply) => {
@@ -1219,6 +1285,22 @@ fn serve(
                     Vec::from_iter(changed.then_some(Changed::Page))
                 });
             }
+            // 判了就發整頁的（那一列多記了做了什麼）；重跑了另發那件與跟著變的。
+            Request::CheckupAct(job, run, reply) => {
+                let (result, kin) =
+                    with_kin(&mut conn, job, |c| checkup::act(c, clock(), job, run));
+                out.answer(&mut conn, reply, result, |acted| {
+                    let Some(a) = acted else {
+                        return Vec::new();
+                    };
+                    let mut told = vec![Changed::Page];
+                    if let Some(applied) = &a.applied {
+                        told.push(job_changed(job, applied.version));
+                        told.extend(kin);
+                    }
+                    told
+                });
+            }
             Request::SetProject(p, reply) => {
                 let (p, _, person) = *p;
                 // 不動工作、不發通知：首頁的內容裡沒有專案登記。
@@ -1236,6 +1318,11 @@ fn serve(
                 };
                 out.answer(&mut conn, reply, result, told);
             }
+            Request::SetSubproject(act, reply) => {
+                // 不動工作：沒挑過的工作照標題現算，畫面重讀就是新的分法。
+                let result = apply::subproject::set(&mut conn, &act);
+                out.answer(&mut conn, reply, result, |_| Vec::new());
+            }
             Request::AutoStartOff(project, reply) => {
                 let sql = "UPDATE projects SET auto_start = 0 WHERE name = ?1";
                 let hit = conn.execute(sql, [project]);
@@ -1248,10 +1335,18 @@ fn serve(
                 let result = set_outputs(&mut conn, clock(), &project, dir.as_deref());
                 out.answer(&mut conn, reply, result, |_| Vec::new());
             }
+            // 不動工作、不發通知：網頁列檔案時才讀 `outputs.dir`，舊位置是捷徑，開著的畫面照樣點得開。
+            Request::OutputsMove(m, reply) => {
+                let result = move_outputs(&mut conn, clock(), &m);
+                out.answer(&mut conn, reply, result, |_| Vec::new());
+            }
             // 真的補號在 `answer` 裡，跟之後每次寫入走同一段。
             Request::NumberJobs(board, reply) => {
                 *out.codes = Some(Numbering::new(board));
                 out.answer(&mut conn, reply, Ok(()), |()| Vec::new());
+            }
+            Request::Board(reply) => {
+                let _ = reply.send(Ok(out.codes.as_ref().and_then(Numbering::board)));
             }
             Request::Subscribe(tx) => subscribers.push(tx),
             Request::Flush(reply) => {
@@ -1594,6 +1689,7 @@ impl Request {
             Request::Block(..)
             | Request::JobTalk(..)
             | Request::ConclusionSeen(..)
+            | Request::Spoken(..)
             | Request::SortSaid(..)
             | Request::SettledTo(..)
             | Request::DropChore(..)
@@ -1601,8 +1697,10 @@ impl Request {
             | Request::WebOff(..)
             | Request::AddKey(..)
             | Request::SetMainline(..)
+            | Request::SetSubproject(..)
             | Request::AutoStartOff(..)
             | Request::ProjectOutputs(..)
+            | Request::OutputsMove(..)
             // 只有使用者開著的編輯器分頁或本人在終端機會下。
             | Request::Loan(..) => By::Cli,
             Request::NoticeSeen(..)
@@ -1634,9 +1732,11 @@ impl Request {
             | Request::Alert(..)
             | Request::Tidy(..)
             | Request::Checkup(..)
+            | Request::CheckupAct(..)
             | Request::Ledger(..)
             | Request::LedgerMany(..)
             | Request::NumberJobs(..)
+            | Request::Board(..)
             | Request::Subscribe(..)
             | Request::Flush(..)
             | Request::FlushSoon
@@ -1666,6 +1766,7 @@ impl Request {
             | Request::Block(..)
             | Request::JobTalk(..)
             | Request::ConclusionSeen(..)
+            | Request::Spoken(..)
             | Request::SortSaid(..)
             | Request::SettledTo(..)
             | Request::Leftover(..)
@@ -1689,8 +1790,10 @@ impl Request {
             | Request::DropTrial(..)
             | Request::SetProject(..)
             | Request::SetMainline(..)
+            | Request::SetSubproject(..)
             | Request::AutoStartOff(..)
             | Request::ProjectOutputs(..)
+            | Request::OutputsMove(..)
             | Request::Loan(..)
             | Request::WebOpen(..)
             | Request::WebOff(..)
@@ -1702,8 +1805,10 @@ impl Request {
             | Request::Question(..)
             | Request::NumberJobs(..)
             | Request::Tidy(..)
-            | Request::Checkup(..) => true,
+            | Request::Checkup(..)
+            | Request::CheckupAct(..) => true,
             Request::Subscribe(..)
+            | Request::Board(..)
             | Request::Flush(..)
             | Request::FlushSoon
             | Request::Shutdown => false,
@@ -1813,8 +1918,8 @@ fn release_one(tx: &Transaction, now: Millis, account: &str) -> Result<bool, Sto
 }
 
 /// 收尾那一列（規則見 `TidyWrite`），一個交易：PR 狀態跟它一起寫。
-/// 次數那三欄：記 `retry` 時次數加一、第一次的時間沒有才記、下次的時間照帶來的；`todo`、`running` 不動
-/// （重派途中頁頂那則照樣留著）；`done`、`stuck`、`skipped` 歸零。拿掉歸零那段 `tests/drop_tidy_flow.rs` 會紅。
+/// 次數那三欄：記 `retry` 時次數加一、第一次的時間沒有才記、下次的時間照帶來的；`running` 不動
+/// （重派途中頁頂那則照樣留著）；`todo`（存好了、等著刪）、`done`、`stuck`、`skipped` 歸零。拿掉歸零那段 `tests/drop_tidy_flow.rs` 會紅。
 /// 回（改了 PR 狀態時那件工作現在的版本號, 頁頂那則要不要重拿：重試那串前後有一邊有次數、而且狀態或次數變了）。
 fn tidy_write(conn: &mut Connection, w: &TidyWrite) -> Result<(Option<i64>, bool), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1850,7 +1955,16 @@ fn tidy_write(conn: &mut Connection, w: &TidyWrite) -> Result<(Option<i64>, bool
                 [w.job],
             )?;
         }
-        TidyState::Todo | TidyState::Running => {}
+        // 存好了、等著刪：那句與幾點刪同一筆寫，重試那串歸零（在等刪不是出錯，頁頂那則不留著）。
+        TidyState::Todo => {
+            let (saved, delete_at) = w.kept.as_ref().ok_or(StoreError::TidyNotSaved(w.job))?;
+            tx.execute(
+                "UPDATE tidies SET saved = ?2, delete_at = ?3, tries = 0, failing_since = NULL, next_at = NULL \
+                 WHERE job_id = ?1",
+                params![w.job, saved, delete_at],
+            )?;
+        }
+        TidyState::Running => {}
     }
     let after = seen(&tx)?;
     let page = before != after
@@ -2593,6 +2707,8 @@ fn write_job(
     check_published(tx, &p.table.name, &f.snapshot.fingerprint, f.listed)?;
     // 開工作一定有主線：寫進 jobs 只有這一處，哪條路都繞不過。拿掉 tests/mainline_ways.rs 會紅。
     let stream = apply::mainline::settle(tx, f.project, f.stream)?;
+    // 挑的子專案要在名單上、指揮線不能有，同樣只有這一處。拿掉 tests/subproject.rs 會紅。
+    let sub = apply::subproject::checked(tx, f.project, f.brief.sub.as_deref(), p.table.leads())?;
     // 標題會進主分支的提交訊息，GitHub 照著關單。`job new` 打的先擋過了；程式自己開的（剩下的事、子工作、舊看板）在這裡改寫。
     // 拿掉這段，tests/leftovers_auto.rs、engine_children.rs、cli_board.rs、pr_issue.rs 各有一支會紅。
     let project = super::read::project_in(tx, f.project)?;
@@ -2624,8 +2740,8 @@ fn write_job(
     tx.execute(
         "INSERT INTO jobs (version, project, title, fingerprint, state, not_before, moved_from, \
          waiting_since, place, place_since, started, created_at, updated_at, stream, \
-         parent_job, parent_step, parent_run, parent_index, purpose, about, risk_why, issue, know, depth, work_type, came_from) \
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+         parent_job, parent_step, parent_run, parent_index, purpose, about, risk_why, issue, know, depth, work_type, came_from, sub) \
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
         params![
             f.project,
             title,
@@ -2649,7 +2765,8 @@ fn write_job(
             f.brief.know,
             f.brief.depth,
             work_type,
-            f.brief.came_from
+            f.brief.came_from,
+            sub
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -3099,11 +3216,42 @@ fn set_outputs(
     Ok(was)
 }
 
+/// 改一件工作記的產出資料夾：同一筆交易裡先看記的還是 `m.from`、沒有還沒結束的執行，才改。
+/// 執行開始與放檔的結果都是這條寫入的執行緒排隊寫的，所以判完到改完之間不會冒出一次新的執行；
+/// 巡查放檔在結果送進來（那次執行結束）之前，所以放到一半也算還沒結束。拿掉執行那道，
+/// tests/outputs_move.rs「正在跑的不搬」那支會紅。
+fn move_outputs(
+    conn: &mut Connection,
+    now: Millis,
+    m: &super::OutputsMove,
+) -> Result<super::OutputsMoved, StoreError> {
+    use super::OutputsMoved;
+    let tx = conn.transaction()?;
+    let sql = "SELECT dir FROM outputs WHERE job_id = ?1";
+    let dir: Option<String> = tx.query_row(sql, [m.job], |r| r.get(0)).optional()?;
+    if dir.as_deref() != Some(m.from.as_str()) {
+        return Ok(OutputsMoved::Changed { now: dir });
+    }
+    let sql = "SELECT count(*) FROM runs WHERE job_id = ?1 AND ended_at IS NULL";
+    let running: i64 = tx.query_row(sql, [m.job], |r| r.get(0))?;
+    if running > 0 {
+        return Ok(OutputsMoved::Running);
+    }
+    tx.execute(
+        "UPDATE outputs SET dir = ?2, was = ?3, at = ?4 WHERE job_id = ?1",
+        params![m.job, m.to, m.was, now],
+    )?;
+    tx.commit()?;
+    Ok(OutputsMoved::Done)
+}
+
 /// 登記專案：同名的整列換掉，記下登記的時間。登記的內容有一欄變了就清掉查過的結果（那是查舊的那份得到的）；
 /// 都沒變就留著，重複登記不用重查；只改了哪些算畫面、教訓檔、PR 標題的格式、換檔時不用等的程式、一定要本人按合併的檔也留著（跟跑不跑得起來無關）。比跟寫在同一句裡（`SET` 右邊讀到的是改之前的值）。
 /// 拿掉 tests/project_check.rs「改了登記就要重查」會紅。
 /// 一定要本人按合併的檔會變少（`only_you::lost`）、又不是本人下的（`person`）就不收、什麼都不寫。查跟寫在同一筆交易：
 /// 分開的話，中間別人剛加的那幾項會被默默蓋掉。拿掉 tests/cli_project.rs 與 tests/inbox_who.rs 會紅。
+/// 落後主分支照合（`merge_behind`）同一套：原本關、這次要開，又不是本人 → 不收。換了 repo 又不是本人就寫成關，
+/// 不然 AI 把專案指到別的 repo，開關會跟著帶過去；本人換位置同時打開照收。拿掉 tests/cli_project.rs 會紅。
 fn set_project(
     conn: &mut Connection,
     now: Millis,
@@ -3115,7 +3263,16 @@ fn set_project(
         crate::cmd_stage::practice_only(p).map_err(StoreError::Inbox)?;
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let lost = only_you::lost(&super::read::projects_in(&tx)?, p);
+    let all = super::read::projects_in(&tx)?;
+    // 打開落後主分支照合是放寬合併的把關（不併主分支就合）：原本關、或還沒登記，這次要打開，只收本人。
+    let was_behind = all.iter().any(|o| o.name == p.name && o.merge_behind);
+    if !person && p.merge_behind && !was_behind {
+        return Err(StoreError::Inbox(format!(
+            "{}打開之後主分支往前走也不重等檢查，只收使用者本人在自己的終端機下（--merge-behind）。",
+            crate::who::REFUSED
+        )));
+    }
+    let lost = only_you::lost(&all, p);
     if !person && !lost.is_empty() {
         return Err(StoreError::Inbox(format!(
             "{}這樣登記之後，改到 {} 就不會等使用者按〔合併〕了。清單改短、換到別的 repo（只用本機的專案換資料夾、接上遠端也算）只收使用者本人：請他在自己的終端機下這個指令。",
@@ -3129,13 +3286,14 @@ fn set_project(
          AND checks IS excluded.checks AND pick IS excluded.pick";
     tx.execute(
         &format!(
-            "INSERT INTO projects (name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title, keep_running, only_you, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+            "INSERT INTO projects (name, path, remote, branch, checks, pick, ui_paths, lessons, pr_title, keep_running, only_you, merge_behind, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
              ON CONFLICT(name) DO UPDATE SET \
                check_state = CASE WHEN {SAME} THEN check_state END, \
                check_found = CASE WHEN {SAME} THEN check_found END, \
                check_at = CASE WHEN {SAME} THEN check_at END, \
                auto_start = CASE WHEN {SAME_REPO} THEN auto_start ELSE 0 END, \
+               merge_behind = CASE WHEN {SAME_REPO} OR ?14 THEN excluded.merge_behind ELSE 0 END, \
                path = excluded.path, remote = excluded.remote, branch = excluded.branch, \
                checks = excluded.checks, pick = excluded.pick, ui_paths = excluded.ui_paths, \
                lessons = excluded.lessons, pr_title = excluded.pr_title, \
@@ -3153,7 +3311,9 @@ fn set_project(
             p.pr_title,
             list_text(&p.keep_running)?,
             list_text(&p.only_you)?,
-            now
+            p.merge_behind,
+            now,
+            person
         ],
     )?;
     tx.commit()?;

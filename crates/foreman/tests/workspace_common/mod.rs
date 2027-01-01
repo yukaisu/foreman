@@ -129,6 +129,7 @@ impl Site {
             pr_title: None,
             keep_running: None,
             only_you: None,
+            merge_behind: false,
         }
     }
 
@@ -187,6 +188,7 @@ impl Site {
                 take_in: false,
                 no_judging: false,
                 github: None,
+                dropped: None,
             }),
             outbound: Some(fake_gitleaks::spec(&self.gitleaks())),
             decoy: None,

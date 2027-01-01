@@ -10,6 +10,7 @@ pub mod branch;
 pub mod ci;
 pub mod cleanup;
 pub mod collect;
+pub mod left;
 pub mod open;
 pub mod rerun_mark;
 pub mod tidy;

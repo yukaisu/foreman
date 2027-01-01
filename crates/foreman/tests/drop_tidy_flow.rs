@@ -97,6 +97,7 @@ impl Services for Sys {
 struct Rig {
     db: PathBuf,
     runs: PathBuf,
+    proc: PathBuf,
     _writer: Writer,
     h: Handle,
     clock: FakeClock,
@@ -113,16 +114,21 @@ fn rig(name: &str) -> Rig {
     let writer = Writer::open(&db, clock.clock()).unwrap();
     let h = writer.handle();
     let sys = Sys::default();
-    let config = Config::new(
+    let mut config = Config::new(
         runs.clone(),
         runs.with_file_name("work"),
         vec!["/opt/foreman".into(), "worker".into()],
         vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
     );
+    // 假的 `/proc`：預設空的（沒有程式在資料夾裡），測試放捷徑扮有程式在用。
+    let proc = dir.join("proc");
+    std::fs::create_dir_all(&proc).unwrap();
+    config.tidy_proc = proc.clone();
     let watcher = Watcher::new(h.clone(), Reader::open(&db).unwrap(), sys.clone(), config).unwrap();
     Rig {
         db,
         runs,
+        proc,
         _writer: writer,
         h,
         clock,
@@ -165,6 +171,7 @@ impl Rig {
             pr_title: None,
             keep_running: None,
             only_you: None,
+            merge_behind: false,
         };
         self.h.set_project(p, By::Program).unwrap();
     }
@@ -290,6 +297,18 @@ impl Rig {
             },
         )
         .unwrap();
+    }
+
+    /// 扮收尾工人交 `todo`（存好了、等著刪）：`saved` 是第一段存好的那句，第二段看到有程式在用時不帶。
+    fn finish_todo(&self, job: JobId, detail: &str, saved: Option<&str>) {
+        self.finish(job, "todo", detail, None);
+        let Some(saved) = saved else { return };
+        let dir = self.dir(job);
+        let mut f = program_message::read_finish(&dir).unwrap().unwrap();
+        if let ProgramOutcome::Passed { facts, .. } = &mut f.outcome {
+            facts.insert(tidy::SAVED.to_string(), Value::Str(saved.to_string()));
+        }
+        program_message::write_finish(&dir, &f).unwrap();
     }
 
     fn result_file(&self, job: JobId) -> PathBuf {
@@ -816,7 +835,10 @@ fn a_linked_folder_is_retried_and_finishes_once_the_link_is_gone() {
             Value::Str(s) => s.clone(),
             other => panic!("{k} 該是字串：{other:?}"),
         };
-        r.finish(job, &text(tidy::STATE), &text(tidy::DETAIL), None);
+        match facts.get(tidy::SAVED) {
+            Some(_) => r.finish_todo(job, &text(tidy::DETAIL), Some(&text(tidy::SAVED))),
+            None => r.finish(job, &text(tidy::STATE), &text(tidy::DETAIL), None),
+        }
         let unit = r.unit(job);
         r.die(&unit);
         r.tick();
@@ -832,6 +854,11 @@ fn a_linked_folder_is_retried_and_finishes_once_the_link_is_gone() {
     std::fs::rename(&away, &ai).unwrap();
     r.tick_after(wait);
     assert_eq!(r.starts().len(), 2, "過了間隔要自己再派");
+    work(&mut r);
+    assert_eq!(r.state(job), TidyState::Todo, "存好了，等一天");
+    assert!(ai.exists());
+    r.tick_after(ms(r.watcher.config().tidy_keep));
+    assert_eq!(r.starts().len(), 3, "滿一天派第二段");
     work(&mut r);
     assert_eq!(r.state(job), TidyState::Done);
     assert!(!ai.exists());
@@ -868,4 +895,227 @@ fn a_dangling_link_left_behind_still_gets_a_tidy_worker() {
     r.drop_it(job);
     r.tick();
     assert_eq!(r.starts().len(), 1);
+}
+
+// ───── 放棄後留一天：存好之後等 `tidy_keep` 才派第二段 ─────
+
+const SAVED: &str = "已關掉 PR #7；還沒推的 2 個提交推到分支 foreman/1217-1（c4d5e6f），要找回就 git fetch origin foreman/1217-1";
+
+/// 放棄、派第一段、工人交回存好了：回這時的時間（`delete_at` 從這一刻起算）。
+fn saved_rig(r: &mut Rig) -> (JobId, Millis) {
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    r.tick();
+    assert_eq!(r.starts().len(), 1);
+    r.finish_todo(job, "", Some(SAVED));
+    let unit = r.unit(job);
+    r.die(&unit);
+    r.tick();
+    (job, r.t)
+}
+
+/// 第一段的派工單帶存好的檔放哪、這次放棄的時間、不刪；工人交回存好了 → 記 `todo`、那句、幾點刪（現在加 `tidy_keep`）。
+/// 差 1 毫秒不派，滿了才派第二段（派工單 `delete` 打開），資料夾一直都在。
+#[test]
+fn saved_work_waits_a_day_to_the_millisecond_then_comes_back_to_delete() {
+    let mut r = rig("keep-day");
+    let keep = ms(r.watcher.config().tidy_keep);
+    assert_eq!(keep, ms(tidy::KEEP), "預設一天");
+    let job = r.open();
+    r.give_folder(job, r.created_at(job));
+    r.drop_it(job);
+    r.tick();
+    let o = r.order(job);
+    let d = o
+        .workspace
+        .unwrap()
+        .dropped
+        .expect("收尾的派工單要帶 dropped");
+    assert!(!d.delete, "第一段不刪");
+    assert_eq!(d.since, r.tidy(job).since);
+    assert_eq!(
+        d.keep,
+        r.places()
+            .dropped()
+            .join(format!("j{job}-{}", r.created_at(job)))
+    );
+    r.finish_todo(job, "", Some(SAVED));
+    let unit = r.unit(job);
+    r.die(&unit);
+    r.tick();
+    let saved_at = r.t;
+    let t = r.tidy(job);
+    assert_eq!(
+        (t.state, t.saved.as_deref(), t.delete_at, t.tries),
+        (TidyState::Todo, Some(SAVED), Some(saved_at + keep), 0)
+    );
+    r.tick_after(keep - 1);
+    assert_eq!(r.starts().len(), 1, "差 1 毫秒不派");
+    assert_eq!(r.state(job), TidyState::Todo);
+    r.tick_after(1);
+    assert_eq!(r.starts().len(), 2, "滿一天派第二段");
+    assert_eq!(r.state(job), TidyState::Running);
+    assert!(r.order(job).workspace.unwrap().dropped.unwrap().delete);
+    assert!(r.places().ai(job).exists(), "派之前資料夾都在");
+}
+
+/// 第二段的工人看到有程式在資料夾裡、交回沒帶存好那句的 `todo`：那句照抄、幾點刪往後 `tidy_retry`。
+#[test]
+fn a_delete_worker_that_saw_programs_running_comes_back_later() {
+    let mut r = rig("keep-busy-worker");
+    let (keep, wait) = (
+        ms(r.watcher.config().tidy_keep),
+        ms(r.watcher.config().tidy_retry),
+    );
+    let (job, _) = saved_rig(&mut r);
+    r.tick_after(keep);
+    assert_eq!(r.starts().len(), 2);
+    r.finish_todo(job, tidy::BUSY, None);
+    let unit = r.unit(job);
+    r.die(&unit);
+    r.tick();
+    let t = r.tidy(job);
+    assert_eq!(
+        (
+            t.state,
+            t.saved.as_deref(),
+            t.delete_at,
+            t.detail.as_deref()
+        ),
+        (
+            TidyState::Todo,
+            Some(SAVED),
+            Some(r.t + wait),
+            Some(tidy::BUSY)
+        )
+    );
+}
+
+/// 到期時有程式待在資料夾裡（看 `/proc`）：不派、幾點刪往後 `tidy_retry` 寫回資料檔，之後幾輪不再看 `/proc`；
+/// 時間到了、程式走了才派。`/proc` 列不出來也當成有程式在用。
+#[test]
+fn programs_in_the_folder_push_the_delete_back_without_scanning_every_tick() {
+    let mut r = rig("keep-busy-proc");
+    let (keep, wait) = (
+        ms(r.watcher.config().tidy_keep),
+        ms(r.watcher.config().tidy_retry),
+    );
+    let (job, _) = saved_rig(&mut r);
+    let pid = r.proc.join("123");
+    std::fs::create_dir_all(&pid).unwrap();
+    std::os::unix::fs::symlink(r.places().ai(job), pid.join("cwd")).unwrap();
+    r.tick_after(keep);
+    assert_eq!(r.starts().len(), 1, "有程式在用不派");
+    let t = r.tidy(job);
+    assert_eq!(
+        (
+            t.state,
+            t.delete_at,
+            t.detail.as_deref(),
+            t.saved.as_deref()
+        ),
+        (
+            TidyState::Todo,
+            Some(r.t + wait),
+            Some(tidy::BUSY),
+            Some(SAVED)
+        )
+    );
+    // 程式走了，但還沒到往後的時間：不派，也就是沒有每輪看 `/proc`。
+    std::fs::remove_dir_all(&pid).unwrap();
+    r.ticks(3);
+    assert_eq!(r.starts().len(), 1);
+    // `/proc` 列不出來：當成有程式在用。
+    let aside = r.proc.with_file_name("proc-aside");
+    std::fs::rename(&r.proc, &aside).unwrap();
+    r.tick_after(wait);
+    assert_eq!(r.starts().len(), 1, "列不出來不派");
+    std::fs::rename(&aside, &r.proc).unwrap();
+    r.tick_after(wait);
+    assert_eq!(r.starts().len(), 2, "程式走了、時間到了才派");
+    assert!(r.order(job).workspace.unwrap().dropped.unwrap().delete);
+}
+
+/// 第二段的工人沒交結果就不在了：記 `retry`，隔 `tidy_retry` 再派的還是第二段，不會退回去又關 PR。
+#[test]
+fn a_delete_worker_that_dies_is_sent_again_as_a_delete() {
+    let mut r = rig("keep-delete-dies");
+    let (keep, wait) = (
+        ms(r.watcher.config().tidy_keep),
+        ms(r.watcher.config().tidy_retry),
+    );
+    let (job, _) = saved_rig(&mut r);
+    r.tick_after(keep);
+    let unit = r.unit(job);
+    r.die(&unit);
+    r.tick();
+    assert_eq!(r.state(job), TidyState::Retry);
+    r.tick_after(wait);
+    assert_eq!(r.starts().len(), 3);
+    let t = r.tidy(job);
+    assert_eq!(
+        (t.state, t.saved.as_deref()),
+        (TidyState::Running, Some(SAVED))
+    );
+    assert!(r.order(job).workspace.unwrap().dropped.unwrap().delete);
+}
+
+/// 等的期間工作不再是放棄的：記 `skipped`、資料夾都在、不派。之後又放棄：從第一段來（存好那句、幾點刪都清掉）。
+#[test]
+fn undropped_while_waiting_is_skipped_and_dropped_again_starts_over() {
+    let mut r = rig("keep-undrop");
+    let keep = ms(r.watcher.config().tidy_keep);
+    let (job, _) = saved_rig(&mut r);
+    undrop(&r.db, job);
+    r.tick();
+    assert_eq!(r.state(job), TidyState::Skipped);
+    assert!(r.places().ai(job).exists());
+    r.tick_after(keep);
+    assert_eq!(r.starts().len(), 1, "不是放棄的不派");
+    // 移出放棄停在第一格，放棄那一筆才讀得回這件（同 `dropping_again_starts_the_count_over`）。
+    Connection::open(&r.db)
+        .unwrap()
+        .execute(
+            "UPDATE jobs SET state = json_set(state, '$.status', json('{\"kind\":\"ready\",\"step\":0}')), \
+             version = version + 1 WHERE id = ?1",
+            [job],
+        )
+        .unwrap();
+    r.drop_it(job);
+    let t = r.tidy(job);
+    assert_eq!(
+        (t.state, t.saved, t.delete_at),
+        (TidyState::Todo, None, None)
+    );
+    r.tick();
+    assert_eq!(r.starts().len(), 2);
+    assert!(
+        !r.order(job).workspace.unwrap().dropped.unwrap().delete,
+        "重新放棄從第一段來"
+    );
+}
+
+/// 等的期間你自己把資料夾刪了：下一輪就記 `done`「資料夾已經不在了」，不用等到期、不派，記下的樣子一起刪。
+#[test]
+fn folders_you_removed_while_waiting_are_done_at_once() {
+    let mut r = rig("keep-removed");
+    let (job, _) = saved_rig(&mut r);
+    let keep = r
+        .places()
+        .dropped()
+        .join(format!("j{job}-{}", r.created_at(job)));
+    let left = tidy::left_file(&keep);
+    std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+    std::fs::write(&left, "{}").unwrap();
+    std::fs::remove_dir_all(r.places().ai(job)).unwrap();
+    std::fs::remove_file(r.places().work.join(format!("j{job}.owner"))).unwrap();
+    r.tick();
+    let t = r.tidy(job);
+    assert_eq!(
+        (t.state, t.detail.as_deref()),
+        (TidyState::Done, Some("資料夾已經不在了"))
+    );
+    assert_eq!(r.starts().len(), 1);
+    assert!(!left.exists(), "記下的樣子一起刪");
 }

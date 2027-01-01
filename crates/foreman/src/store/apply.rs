@@ -92,6 +92,8 @@ pub(super) mod rearrange;
 pub(super) mod reopen;
 #[path = "settled.rs"]
 pub(super) mod settled;
+#[path = "subproject.rs"]
+pub(super) mod subproject;
 #[path = "waits.rs"]
 pub(super) mod waits;
 
@@ -127,11 +129,11 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Loaded {
     pub(super) id: JobId,
     version: i64,
-    fingerprint: String,
+    pub(super) fingerprint: String,
     state: String,
-    place: Place,
+    pub(super) place: Place,
     place_since: Millis,
-    started: bool,
+    pub(super) started: bool,
     title: String,
     stream: Option<String>,
     waiting_since: Option<Millis>,
@@ -213,7 +215,7 @@ pub(super) fn apply(conn: &mut Connection, now: Millis, act: &Act) -> Result<App
     clippy::too_many_lines,
     reason = "一筆寫入裡先擋、再算、再寫附帶的東西，同一筆交易裡的先後不能換"
 )]
-fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreError> {
+pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreError> {
     let mut row = load(tx, act.job)?;
     // 拿到編輯器改、還沒交還：人送的核准、退回、重試、送回、跳過、補資料都不收，不然 AI 會被派出去、兩邊同時改。
     // 改完成條件、留話照收。跟寫入同一筆交易；拿掉 tests/code_loan.rs「拿走期間不動」會紅。
@@ -276,7 +278,14 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
         Err(StoreError::CiOnWeb { job: act.job })
     } else if unseen_start(tx, &row, act)? {
         // 小修的〔開始〕同理：沒帶看到的是哪一份就不收。拿掉 tests/small_fix_flow.rs「指令按〔開始〕」會紅。
-        Err(StoreError::StartOnWeb { job: act.job })
+        // 替使用者按的另回代按不收：請他到網頁按也一樣，但原因要跟名單那一道講的同一句。
+        Err(match act.actor {
+            Actor::Spoken { .. } => StoreError::SpokenRefused {
+                job: act.job,
+                why: super::spoken::NOT_LISTED.to_string(),
+            },
+            _ => StoreError::StartOnWeb { job: act.job },
+        })
     } else if let Some(e) = conclusion::unseen(tx, &row, act)? {
         // 看結論那關：沒帶看到的是哪一份、或那一版還沒給他看過就不收。拿掉 tests/conclusion.rs 會紅。
         Err(e)
@@ -329,8 +338,11 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
             Event::SkipAfterMerge { .. } if act.actor.by() != By::Web => {
                 Err(StoreError::Refused(Refusal::NotNow))
             }
-            // 工人不見了、撞額度、問了題只收巡查（程式）送的。
-            Event::Lost { .. } | Event::QuotaHit { .. } | Event::Asked { .. }
+            // 工人不見了、撞額度、問了題、照查到的答案重跑只收巡查（程式）送的。
+            Event::Lost { .. }
+            | Event::QuotaHit { .. }
+            | Event::Asked { .. }
+            | Event::Recover { .. }
                 if act.actor != Actor::Program =>
             {
                 Err(StoreError::Refused(Refusal::NotNow))
@@ -441,6 +453,11 @@ fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Applied, StoreEr
     }
     if let Some(raw) = &act.changed {
         super::writer::set_alert(tx, ALERT_GUARD_CHANGED, &act.job.to_string(), raw, now)?;
+        // 停下要查原因的那一列記下「不該動的檔變了」：不管查到什麼都等使用者（`checkup::act`）。
+        // 不靠提醒還開著判：提醒能被人按掉。
+        if let Status::WaitingYou { run, .. } = applied.job.status {
+            checkup::hold_tools(tx, act.job, run)?;
+        }
     }
     if let (Some(text), Some((run, _))) = (&act.put_back, closed) {
         let raw = format!(
@@ -521,8 +538,11 @@ fn unseen_start(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, Store
     let Event::Approve { run } = act.event else {
         return Ok(false);
     };
+    // 替使用者按的也不收：小修的〔開始〕還不能代按（`spoken::BUTTONS` 是第一道）。
+    // 拿掉 tests/spoken_press.rs「小修的〔開始〕」會紅。
     if let Some(Check::Texts(seen)) = &act.check
         && (seen.iter()).any(|(kind, sha)| kind == "direction" && sha.is_some())
+        && !matches!(act.actor, Actor::Spoken { .. })
     {
         return Ok(false);
     }
@@ -544,7 +564,7 @@ fn unseen_ci(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, StoreErr
 
 /// 這一下會合進去（`merges_next`）、卻還有沒談定的事：回要回的錯。
 fn talks_left(tx: &Transaction, row: &Loaded, act: &Act) -> Result<Option<StoreError>, StoreError> {
-    if !matches!(act.event, Event::Approve { .. } | Event::Retry { .. }) || !merging(tx, row)? {
+    if !sends_on(&act.event) || !merging(tx, row)? {
         return Ok(None);
     }
     let left = super::sorted::still_talking(tx, act.job)?;
@@ -563,7 +583,7 @@ fn words_left(
     row: &Loaded,
     act: &Act,
 ) -> Result<Option<StoreError>, StoreError> {
-    if !matches!(act.event, Event::Approve { .. } | Event::Retry { .. }) || !merging(tx, row)? {
+    if !sends_on(&act.event) || !merging(tx, row)? {
         return Ok(None);
     }
     let mut left = super::sorted::to_look_at(tx, act.job)?;
@@ -637,6 +657,14 @@ fn returned_at_gate(
     })?;
     let (run, note) = (*run, note.clone());
     Ok(Some((state, Event::Reject { run, note })))
+}
+
+/// 停在合併那格時，這件事會讓它往下走：你按的核准、重試，程式照查到的答案重跑（拿掉 `Recover` 那支 recover_flow 紅）。
+fn sends_on(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Approve { .. } | Event::Retry { .. } | Event::Recover { .. }
+    )
 }
 
 /// 這件現在按核准或重試會不會直接合進去（`merges_next`）。狀態或表讀不回來回 `false`（理由見 `unseen_merge`）。
@@ -1058,7 +1086,7 @@ fn checked(
     })
 }
 
-fn load(conn: &Connection, id: JobId) -> Result<Loaded, StoreError> {
+pub(super) fn load(conn: &Connection, id: JobId) -> Result<Loaded, StoreError> {
     let row = conn
         .query_row(
             "SELECT version, fingerprint, state, place, place_since, started, title, stream, \
@@ -1125,7 +1153,7 @@ fn thaw(tx: &Transaction, row: &Loaded) -> Result<(Table, Job), StoreError> {
 }
 
 /// 讀回一份凍結內容。只讀。
-fn frozen(tx: &Connection, fingerprint: &str) -> Result<Frozen, StoreError> {
+pub(super) fn frozen(tx: &Connection, fingerprint: &str) -> Result<Frozen, StoreError> {
     let body: Option<Vec<u8>> = tx
         .query_row(
             "SELECT body FROM snapshots WHERE fingerprint = ?1",
@@ -1349,6 +1377,7 @@ fn closing_own(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close
         | Event::Next
         | Event::Reject { .. }
         | Event::Retry { .. }
+        | Event::Recover { .. }
         | Event::SendBack { .. }
         | Event::SkipAfterMerge { .. }
         | Event::GiveFact { .. }
@@ -1584,6 +1613,11 @@ fn write(
     actor: Actor,
     mut c: Change,
 ) -> Result<Option<(i64, Place, bool)>, StoreError> {
+    // 替使用者按的：核對過他那句話的那一列要在、沒用過、是這件、剛記的，同一筆用掉、歷史寫原話。
+    // 走到這裡的每一種寫入都經過，之後多一個入口也擋得到。拿掉 tests/spoken_press.rs 會紅。
+    if let Actor::Spoken { id, .. } = actor {
+        c.notes.insert(0, super::spoken::take(tx, now, job, id)?);
+    }
     if c.state
         .as_ref()
         .is_some_and(|j| matches!(j.status, Status::Cancelled))
@@ -1715,13 +1749,14 @@ fn write(
     if (c.state.as_ref()).is_some_and(|j| matches!(j.status, Status::Done)) {
         chores::ended(tx, now, job)?;
     }
-    // 放棄（放棄、併進、關卡退回變取消、上層放棄時子工作跟著取消都走這裡）同一筆排進收尾：巡查下一輪關 PR、推沒推的、
-    // 刪兩份資料夾（`worker/watch.rs` 的 `tidy_round`）。排進收尾跟改去處放在一起，拿掉這句 `store_drop` 紅。
+    // 放棄（放棄、併進、關卡退回變取消、上層放棄時子工作跟著取消都走這裡）同一筆排進收尾：巡查下一輪關 PR、存沒存的，
+    // 留一天才刪兩份資料夾（`worker/watch.rs` 的 `tidy_round`）。排進收尾跟改去處放在一起，拿掉這句 `store_drop` 紅。
+    // 重新放棄的從第一段走起：存好的那句、幾點刪一起清掉。
     if c.place == Place::Dropped && was.is_some_and(|s| s.0 != Place::Dropped.as_str()) {
         tx.execute(
             "INSERT INTO tidies (job_id, state, at) VALUES (?1, 'todo', ?2) \
              ON CONFLICT(job_id) DO UPDATE SET state = 'todo', detail = NULL, at = ?2, \
-             tries = 0, failing_since = NULL, next_at = NULL",
+             tries = 0, failing_since = NULL, next_at = NULL, saved = NULL, delete_at = NULL",
             params![job, now],
         )?;
         leftovers::give_back(tx, job, c.merged_into)?;
@@ -2435,7 +2470,7 @@ fn write_words(tx: &Transaction, job: JobId, runs: &[(u64, bool)]) -> Result<(),
     Ok(())
 }
 
-fn sha256(text: &str) -> String {
+pub(super) fn sha256(text: &str) -> String {
     foreman_core::snapshot::fingerprint(text.as_bytes())
 }
 

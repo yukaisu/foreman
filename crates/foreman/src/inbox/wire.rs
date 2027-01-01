@@ -12,7 +12,7 @@
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、`Brief`、
 //! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、`Project`、`ProjectPick`、
 //! `Published`、`PublishOutcome`、`UpgradeOpening`、`NoUpgrade`、`DropTrial`、`Dropped`、`TableRefusal`、
-//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`、`SortLine`、`SortDone`、`MainlineSet`、`MainlineDone`、`SettledLine`、`SettledDone`、`PreventWrite`、`PreventDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
+//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`、`SortLine`、`SortDone`、`MainlineSet`、`MainlineDone`、`SubprojectSet`、`SubprojectDone`、`SettledLine`、`SettledDone`、`PreventWrite`、`PreventDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
 //! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。下指令的是誰不信要求裡寫的，
@@ -32,7 +32,8 @@ use crate::store::schema;
 use crate::store::sorted::SortLine;
 use crate::store::{
     BlockWrite, Brief, DropTrial, Edit, JobId, MainlineSet, Millis, Move, NewJob, Opening,
-    PreventWrite, Project, Publish, Rearrange, SettleHow, StoreError, SwitchHow, Words,
+    OutputsMove, PreventWrite, Project, Publish, Rearrange, SettleHow, StoreError, SubprojectSet,
+    SwitchHow, Words,
 };
 use crate::who::Kind;
 use foreman_core::snapshot::Snapshot;
@@ -93,8 +94,13 @@ use std::collections::BTreeMap;
 /// 48：`SortDone`、`SettledDone` 多 `done`、`at_wrap_up`（交代完、分類改完讓停在收尾的工作結束），`StoreError` 多 `SettledLeft`。
 /// 49：`StoreError` 多 `Lent`（拿到編輯器改的這段時間不收）。
 /// 50：多了設專案產出放哪的要求（`ProjectOutputs`，回原本設的）。
-/// 51：多了對「避免再犯」做事的要求（`PreventWrite`，回 `PreventDone`），`StoreError` 多 `NoSuchPrevent`、`PreventStale`、`PreventRefused`。
-pub const FORMAT: u32 = 51;
+/// 51：多了登記子專案的要求（回 `SubprojectDone`），開工作的 `Brief` 多 `sub`（挑的子專案），`StoreError` 多 `NoSub`、`SubprojectRefused`。
+/// 52：`StoreError` 多 `TidyNotSaved`（收尾記要刪卻沒帶存好的那句與幾點刪）。
+/// 53：多了改一件工作記的產出資料夾的要求（`OutputsMove`，回 `OutputsMoved`）。
+/// 54：多了替使用者按的要求（`Press`），`StoreError` 多 `SpokenRefused`。
+/// 55：登記專案（`SetProject`）的 `Project` 多 `merge_behind`（落後主分支照合）。
+/// 56：多了對「避免再犯」做事的要求（`PreventWrite`，回 `PreventDone`），`StoreError` 多 `NoSuchPrevent`、`PreventStale`、`PreventRefused`。
+pub const FORMAT: u32 = 56;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -314,8 +320,26 @@ pub enum Ask {
         project: String,
         dir: Option<String>,
     },
+    /// 改一件工作記的產出資料夾（搬家、搬回）：資料夾已經由下指令的一方對調好，這裡只記。
+    /// 比的是記的路徑與有沒有在跑，不比版本號（不動工作本身）。
+    OutputsMove(OutputsMove),
     /// 登記一條主線：不動工作，沒有版本號可比。
     SetMainline(MainlineSet),
+    /// 登記一個子專案：不動工作，沒有版本號可比。
+    SetSubproject(SubprojectSet),
+    /// 使用者在編輯器親口說了，替他按一顆（`job press`）。在哪段對話裡、是不是他開著的分頁不寫在要求裡，
+    /// 由收的一方從連進來那支程式的環境認；版本號也由收的一方讀，核准靠票對得上現在這一版。
+    Press(PressAsk),
+}
+
+/// 替使用者按的那一下：哪件、哪一顆、他打的整則、AI 看過內容時拿到的票（核准才要）、AI 補充的退回原因。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PressAsk {
+    pub job: JobId,
+    pub action: String,
+    pub said: String,
+    pub ticket: Option<String>,
+    pub note: Option<String>,
 }
 
 impl Ask {
@@ -331,7 +355,9 @@ impl Ask {
             | Ask::SetProject(_)
             | Ask::AutoStartOff { .. }
             | Ask::ProjectOutputs { .. }
+            | Ask::OutputsMove(_)
             | Ask::SetMainline(_)
+            | Ask::SetSubproject(_)
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
             | Ask::Block(_)
@@ -355,6 +381,7 @@ impl Ask {
             | Ask::Sorted { job, .. }
             | Ask::SettledTo { job, .. }
             | Ask::UndoUpgrade { job, .. }
+            | Ask::Press(PressAsk { job, .. })
             | Ask::SetCriteria { job, .. } => Some(*job),
             Ask::PickUpgrade { upgrade, .. } => Some(*upgrade),
         }
@@ -422,7 +449,10 @@ impl Ask {
             Ask::SmallDrop { .. } => "拿掉小事清單的一件",
             Ask::AutoStartOff { .. } => "改回要等你按〔開始〕",
             Ask::ProjectOutputs { .. } => "設產出放哪",
+            Ask::OutputsMove(_) => "改產出資料夾的位置",
             Ask::SetMainline(_) => "登記主線",
+            Ask::SetSubproject(_) => "登記子專案",
+            Ask::Press(_) => "替你按",
         }
     }
 
@@ -454,7 +484,9 @@ impl Ask {
             | Ask::Rearrange { .. }
             | Ask::AutoStartOff { .. }
             | Ask::ProjectOutputs { .. }
+            | Ask::OutputsMove(_)
             | Ask::SetMainline(_)
+            | Ask::SetSubproject(_)
             | Ask::WebOff => is(Kind::Open),
             // 標上只會多停一次，誰都能標；拿掉等於替使用者說「不用看」。
             Ask::HoldPlan { on: true, .. } => is(Kind::Open),
@@ -472,6 +504,7 @@ impl Ask {
             | Ask::UndoUpgrade { .. }
             | Ask::WebPair => is(Kind::Authority),
             Ask::WebPairStage => is(Kind::StagePair),
+            Ask::Press(_) => is(Kind::Spoken),
             Ask::SetCriteria { job, .. } => Column::Criteria(*job),
         }
     }
