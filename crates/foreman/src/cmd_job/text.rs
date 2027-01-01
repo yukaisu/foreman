@@ -12,12 +12,14 @@ use crate::store::codes::label;
 use crate::store::denials::DeniedRow;
 use crate::store::helpers::{HelperRow, ROUND};
 use crate::store::snap::AccountRow;
+use crate::store::stall::{self, Ring, Shown, StallCheck, due_at};
 use crate::store::{
     By, Conclusion, JobId, LOOK_EDITOR, LOOK_YOU, LeftoverRow, Mark, Millis, NO_PROJECT, Read,
     Readable, RunRow, StoreError, WrapUp, mainline_fix,
 };
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
+use crate::worker::stall::{LOOKS_MAX, Look};
 use foreman_core::card::type_name;
 use foreman_core::decide::{
     Note, RecoverHow, STUCK_HOURS, Skip, Status, WakeWhy, Why, wake_again_after,
@@ -1601,11 +1603,27 @@ pub const DENIED_SHOWN: usize = 20;
 pub enum Aside {
     Denied(DeniedItem),
     Helper(HelperRow),
+    Stall(StallItem),
 }
 
-/// 擋下與小幫手併成一份，照時間排。一個小幫手只有一項，放在它開始的時間（沒記到開始就放結束）；
-/// 同一時間小幫手先排。
-pub fn asides(denied: Vec<DeniedRow>, helpers: Vec<HelperRow>) -> Vec<(Millis, Aside)> {
+/// 歷史裡一筆「另一個 AI 看有沒有卡住」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StallItem {
+    /// 那次執行在哪一格；讀不到那次執行是 `None`。
+    pub step: Option<usize>,
+    pub row: StallCheck,
+    pub shown: Shown,
+    /// 這列的執行就是工作現在在跑的那次（還沒派出去、正在看的才接最晚幾點有結果）。
+    pub live: bool,
+}
+
+/// 擋下、小幫手、看卡住併成一份，照時間排。一個小幫手只有一項，放在它開始的時間（沒記到開始就放結束）；
+/// 看卡住放在決定派它去看的時刻。同一時間小幫手先、擋下再、看卡住最後。
+pub fn asides(
+    denied: Vec<DeniedRow>,
+    helpers: Vec<HelperRow>,
+    stalls: Vec<StallItem>,
+) -> Vec<(Millis, Aside)> {
     let at = |r: &HelperRow| {
         let h = &r.helper;
         (h.started_at.or(h.end.as_ref().map(|e| e.at))).unwrap_or_default()
@@ -1614,7 +1632,70 @@ pub fn asides(denied: Vec<DeniedRow>, helpers: Vec<HelperRow>) -> Vec<(Millis, A
         .map(|r| (at(&r), Aside::Helper(r)))
         .collect();
     out.extend((denied_items(denied).into_iter()).map(|(at, d)| (at, Aside::Denied(d))));
+    out.extend((stalls.into_iter()).map(|s| (s.row.at, Aside::Stall(s))));
     out.sort_by_key(|(at, _)| *at);
+    out
+}
+
+/// 為什麼叫它去看，白話。安靜用這一列自己的時刻算（不用現在的常數：常數以後改了，舊紀錄照樣對）；
+/// 重複那種有存下細節（出現幾次、最近一次幾點、什麼動作、回來的開頭）就用細節，洗過控制字元、接成一行。
+fn ring_text(row: &StallCheck) -> String {
+    let detail = stall::said(row.detail.as_deref()).map(|d| d.replace('\n', " "));
+    match (row.key.ring, detail) {
+        (Ring::Quiet, _) => format!("{}沒有新動作", took(row.at.saturating_sub(row.key.mark))),
+        (Ring::Repeat, Some(detail)) => detail,
+        (Ring::Long | Ring::Repeat, _) => row.key.ring.words().to_string(),
+    }
+}
+
+/// 判斷的字：直接用 `Look::ALL` 那份，不另寫。
+fn look_text(look: Option<Look>) -> &'static str {
+    (look.and_then(|l| Look::ALL.iter().find(|(x, _)| *x == l)))
+        .map_or("（判斷讀不出來）", |(_, w)| w)
+}
+
+/// 歷史裡一筆看卡住印的幾行：第一行哪一格哪次執行、為什麼叫它去；第二行起看到哪、判斷、查到的、建議。
+/// 字是查的 AI 寫的：照換行分行、每行洗掉控制字元與改方向的字（`plain`），空的那行不印。
+pub fn stall_lines(item: &StallItem, steps: &Steps, now: Millis) -> Vec<String> {
+    let row = &item.row;
+    let first = format!(
+        "{}另一個 AI 看有沒有卡住：{}",
+        run_name(item.step, row.key.run, steps),
+        ring_text(row)
+    );
+    let mut out = vec![first];
+    let wait = |what: &str| {
+        let due = due_at(row).filter(|_| item.live);
+        match due {
+            Some(due) if due > now => format!("{what}，最晚 {}有結果", later(now, due)),
+            Some(_) => format!("{what}，已經過了預計時間，還沒有結果"),
+            None => what.to_string(),
+        }
+    };
+    match item.shown {
+        Shown::Waiting => out.push(wait("還沒派出去")),
+        Shown::Looking => out.push(wait("正在看")),
+        Shown::Seen => {
+            let spent = match (row.started_at, row.ended_at) {
+                (Some(s), Some(e)) => format!("（花 {}）", took(e.saturating_sub(s))),
+                _ => String::new(),
+            };
+            out.push(format!(
+                "看完{spent}，判斷：{}（這是它的看法）",
+                look_text(row.look)
+            ));
+            out.extend(said_lines("查到：", row.found.as_deref()));
+            out.extend(said_lines("建議：", row.advice.as_deref()));
+        }
+        Shown::NotSeen => {
+            let why = row.why.as_deref().filter(|w| !plain(w).is_empty());
+            out.extend(said_lines("沒看成：", Some(why.unwrap_or("（沒寫原因）"))));
+            out.extend(said_lines("看到一半寫下的：", row.found.as_deref()));
+        }
+        Shown::Capped => out.push(format!(
+            "這次執行已經看過 {LOOKS_MAX} 次，又安靜下來也不再派它去看"
+        )),
+    }
     out
 }
 

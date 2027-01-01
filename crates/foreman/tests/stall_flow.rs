@@ -943,6 +943,70 @@ fn a_looker_quota_hit_stops_the_account() {
     assert!(stopped, "撞額度帳號沒停：{accounts:?}");
 }
 
+/// 真的看完一次之後，你看得到：`job show` 的歷史有「看卡住」那筆（判斷、查到的、建議），網頁點開那件的摘要有「另一個 AI」那欄。
+/// 判「沒卡住」：判「卡住了」會停掉換下一次執行重做，網頁那欄只畫現在這次執行，就看不到了。
+#[test]
+fn a_finished_look_shows_in_job_show_and_the_panel() {
+    let mut r = rig("shown");
+    let (job, run) = r.handed(AI1);
+    let key = quiet_key(job, run, r.t);
+    r.quiet(&[(job, run)], 15 * MIN, None);
+    r.until("沒派", |r| r.state(key) == State::Running);
+    r.answer(key, json!({"kind": "passed"}), "判斷：沒卡住\n不用動它");
+    r.tick_after(SEC);
+    assert_eq!(r.state(key), State::Done);
+
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_foreman"))
+        .args([
+            "job",
+            "show",
+            &job.to_string(),
+            "--db",
+            r.db.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{out}{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    for want in [
+        "「看卡住」是另一個 AI 看這一步有沒有卡住",
+        "看卡住  ",
+        "另一個 AI 看有沒有卡住：15 分",
+        "判斷：沒卡住（這是它的看法）",
+        "查到：在等鎖",
+        "建議：不用動它",
+    ] {
+        assert!(out.contains(want), "job show 少了「{want}」：\n{out}");
+    }
+
+    let reader = Reader::open(&r.db).unwrap();
+    let reply =
+        foreman::web::data::panel(&reader, foreman::web::source::Ask::Job(job), r.t).unwrap();
+    let s = &reply["panel"]["stall"];
+    assert_eq!(
+        (
+            &s["state"],
+            &s["look"],
+            &s["found"],
+            &s["advice"],
+            &s["looked"]
+        ),
+        (
+            &json!("seen"),
+            &json!("fine"),
+            &json!("在等鎖"),
+            &json!("不用動它"),
+            &json!(1)
+        ),
+        "{s}"
+    );
+}
+
 /// 一種重複：出現 `times` 次，第一次在 `first`、最近一次在 `last`。
 fn kind(times: u32, first: Millis, last: Millis, action: &str) -> Repeat {
     Repeat {
