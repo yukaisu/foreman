@@ -845,6 +845,8 @@ const NESTED: &[(&str, T)] = &[
                 ])),
             ),
             ("came_from", Opt(&NAMED)),
+            ("due", Opt(&Str)),
+            ("behind", Int),
         ]),
     ),
     (

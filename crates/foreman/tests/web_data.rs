@@ -1732,9 +1732,11 @@ fn the_board_card_follows_the_step_and_drops_old_words() {
             "note",
             "wait",
             "came_from",
+            "due",
         ] {
             want[k] = Value::Null;
         }
+        want["behind"] = json!(0);
         assert_eq!(card, want, "{key}");
     }
     assert_eq!(job(&h, w.ids["unreadable"])["card"], Value::Null);
