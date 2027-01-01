@@ -6,7 +6,7 @@
 
 mod store_common;
 
-use foreman::read_file::{is_odd, read_linked, read_regular};
+use foreman::read_file::{is_odd, read_linked, read_regular, read_unlinked};
 use foreman::worker::editor::{Editor, check, entry_of};
 use std::io::ErrorKind;
 use std::path::Path;
@@ -75,6 +75,18 @@ fn only_a_plain_file_within_the_limit_is_read() {
     assert_eq!(read_linked(&at("link"), 5).unwrap(), b"12345");
     let file = at("to-pipe");
     assert!(is_odd(&soon(move || read_linked(&file, 5)).unwrap_err()));
+}
+
+/// `read_unlinked` 開檔之後才看連結數：有別的名字連到同一個檔就不讀，回「不是一般的檔」那種錯；只有一個名字的照讀。
+#[test]
+fn a_file_with_another_name_is_not_read_by_read_unlinked() {
+    let dir = temp_dir("read-unlinked");
+    let one = dir.join("one");
+    std::fs::write(&one, "12345").unwrap();
+    assert_eq!(read_unlinked(&one, 5).unwrap(), b"12345");
+    std::fs::hard_link(&one, dir.join("two")).unwrap();
+    assert!(is_odd(&read_unlinked(&one, 5).unwrap_err()));
+    assert_eq!(read_regular(&one, 5).unwrap().0, b"12345");
 }
 
 /// 登記資料夾裡混進管道：查對話開沒開不能卡住，照「有登記讀不懂」說出來。

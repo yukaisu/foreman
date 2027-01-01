@@ -276,7 +276,7 @@ fn unreadable_sources_say_so_and_exit_5() {
 /// 執行資料夾裡的紀錄檔是捷徑或硬連結、執行資料夾本身是捷徑時都不讀：搜不到它指的檔，`--read` 也不印，照實寫讀不到。
 #[test]
 fn links_in_run_folders_are_not_followed() {
-    let p = place("search-link");
+    let mut p = place("search-link");
     let secret = p.d.w.dir.join("別的檔.txt");
     std::fs::write(&secret, "不該被印出來的獾\n").unwrap();
     let run = |n: u32| p.run.with_file_name(format!("j{}-r{n}", p.d.job));
@@ -290,6 +290,7 @@ fn links_in_run_folders_are_not_followed() {
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::fs::write(elsewhere.join("asks.jsonl"), "犰狳\n").unwrap();
     std::os::unix::fs::symlink(&elsewhere, run(4)).unwrap();
+    // 捷徑指到第 1 次的真檔：去重寫錯時要捷徑先列到才會紅，靠列資料夾的順序：暫存資料夾在 /dev/shm 時實測會紅，別的檔案系統不一定。
     std::fs::create_dir_all(run(5)).unwrap();
     std::os::unix::fs::symlink(p.run.join("asks.jsonl"), run(5).join("asks.jsonl")).unwrap();
     for word in ["獾", "犰狳"] {
@@ -331,6 +332,19 @@ fn links_in_run_folders_are_not_followed() {
         Some(1),
         "有 .. 的位置不在範圍裡，不說成捷徑讀不到：{out}"
     );
+    // `--db` 帶 `..` 時印出來的位置前段就有 `..`，照那個位置讀照樣比得到讀不到的。
+    std::fs::create_dir_all(p.d.w.dir.join("sub")).unwrap();
+    let name = p.d.db.file_name().unwrap().to_owned();
+    p.d.db = p.d.w.dir.join("sub").join("..").join(name);
+    let runs = PathBuf::from(format!("{}-runs", p.d.db.display()));
+    let job = format!("j{}", p.d.job);
+    for at in [
+        runs.join(format!("{job}-r3")).join("asks.jsonl"),
+        runs.join(format!("{job}-r4")).join("asks.jsonl"),
+    ] {
+        let (code, out) = search(&p, &["--read", at.to_str().unwrap()]);
+        assert_eq!(code, Some(5), "{}：{out}", at.display());
+    }
 }
 
 /// 超過大小上限的不搜、不改結束碼，另外列一行；照那行的路徑 `--read` 說超過上限，不說「範圍裡沒有」。

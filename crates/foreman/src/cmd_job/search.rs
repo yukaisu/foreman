@@ -373,11 +373,16 @@ fn read(ctx: &Ctx, place: &str) -> u8 {
     let Some(doc) = doc else {
         // 找不到可能是來源讀不到（資料檔壞了、那個檔或上層資料夾讀不到、超過上限），照實寫，不說成「範圍裡沒有」。
         let at = Path::new(place);
-        // 有 `..` 的位置搜的結果不會印，本來就不在範圍裡；不拿它比上層（`捷徑/../別的` 不算在捷徑底下）。
-        let climbs = at
-            .components()
-            .any(|c| c == std::path::Component::ParentDir);
-        let unread = (pile.listed.unread.iter()).find(|(p, _)| !climbs && at.starts_with(p));
+        // 讀不到的那個路徑後面剩下的有 `..` 就不算在它底下（`捷徑/../別的`）；路徑前段本來就有 `..`
+        // （`--db ../copy.db` 印出來的位置）照樣比得到。
+        let under = |p: &Path| {
+            at.strip_prefix(p).is_ok_and(|rest| {
+                !rest
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+            })
+        };
+        let unread = (pile.listed.unread.iter()).find(|(p, _)| under(p));
         if let Some((p, why)) = unread {
             eprintln!("讀不到 {}：{why}", p.display());
             return UNREAD;
