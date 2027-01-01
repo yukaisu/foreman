@@ -1,5 +1,5 @@
 //! 看 AI 有沒有卡住的 AI（`worker/stall.rs`）：還在跑的那次整理成一包有哪些檔、裡面有什麼、截在某一刻時後來的事進不進包；
-//! 派工單只准讀檔；答案只收三種判斷；說明改了要重考（指紋）；什麼時候響（`rings`）的邊界；
+//! 派工單只准讀檔；答案只收三種判斷；說明改了要重考（指紋）；什麼時候響（`rings`：安靜太久、每做滿 90 分鐘）的邊界；
 //! 停下等你的原因怎麼組（`store/stall.rs` 的 `stop_reason`）。
 //! 執行紀錄直接寫進暫存的資料檔，執行資料夾的檔自己擺。
 //! 保護不到：AI 看得準不準（`claude_real.rs` 的 `stall_exam`，要有人在本機考）。
@@ -12,7 +12,9 @@ use foreman::store::Millis;
 use foreman::store::stall::Ring;
 use foreman::worker::checkup::{answer_with, order_with};
 use foreman::worker::message::{Finish, Launch, step_at, step_line};
-use foreman::worker::stall::{Live, Look, NOTE, QUIET_MIN, Why, gather_live, look_code, rings};
+use foreman::worker::stall::{
+    LONG_MIN, Live, Look, NOTE, QUIET_MIN, Why, gather_live, long_words, look_code, rings,
+};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -441,4 +443,77 @@ fn stop_reasons_read_cleanly() {
     let got = stop_reason(&capped, &rows);
     assert_eq!(got.matches("判斷：沒卡住").count(), 3, "{got}");
     assert!(!got.contains("排了 30 分鐘"), "{got}");
+}
+
+/// 每做滿 `LONG_MIN` 分鐘響一次，從交給工人那刻算：差一秒不響、剛好滿響第 1 回、滿兩倍響第 2 回；
+/// 一直有動作也照響（它要抓的是一直在動卻沒往前走的），安靜那種同一輪也成立時兩列都回。
+#[test]
+fn long_rings_every_ninety_minutes() {
+    let long = LONG_MIN * MIN;
+    let moving = |now: Millis| live(Some(now - 1_000));
+    assert!(rings(AT + long - 1_000, 0, &[moving(AT + long - 1_000)]).is_empty());
+    assert_eq!(
+        rings(AT + long, 0, &[moving(AT + long)]),
+        vec![(7, 2, Ring::Long, 1)]
+    );
+    assert_eq!(
+        rings(AT + 2 * long, 0, &[moving(AT + 2 * long)]),
+        vec![(7, 2, Ring::Long, 2)]
+    );
+    assert_eq!(
+        rings(AT + long, 0, &[live(None)]),
+        vec![(7, 2, Ring::Quiet, AT), (7, 2, Ring::Long, 1)],
+        "一直沒動作：兩種都響"
+    );
+    assert_eq!(long_words(2), format!("這一格做滿 {} 分鐘", 2 * LONG_MIN));
+    assert_eq!(
+        long_words(1),
+        "這一格做滿 90 分鐘",
+        "跟考查的 AI 的題目同字"
+    );
+}
+
+/// 控制程式停過：做滿幾分鐘照交給工人那刻算，不看回來那一刻；中間錯過的回不補，只回現在這一回。
+#[test]
+fn long_counts_from_handing_even_after_time_away() {
+    let now = AT + 290 * MIN;
+    let back = AT + 100 * MIN;
+    let got = rings(now, back, &[live(Some(now - 1_000))]);
+    assert_eq!(
+        got,
+        vec![(7, 2, Ring::Long, 3)],
+        "從 100 分鐘停到 290 分鐘，只排第 3 回"
+    );
+}
+
+/// 做滿幾分鐘那種有存細節時，停下原因與前幾次那行都寫做滿幾分鐘（不是「這一格做很久了」）。
+#[test]
+fn long_reasons_say_how_long() {
+    use foreman::store::stall::{Key, StallCheck, State, before_line, stop_reason};
+    let row = StallCheck {
+        key: Key {
+            job: 1,
+            run: 1,
+            ring: Ring::Long,
+            mark: 2,
+        },
+        state: State::Done,
+        look: Some(Look::Unsure),
+        found: None,
+        advice: None,
+        why: None,
+        at: AT,
+        started_at: None,
+        ended_at: None,
+        action: None,
+        no_fault: false,
+        detail: Some(long_words(2)),
+    };
+    let got = stop_reason(&row, &[]);
+    assert!(
+        got.contains("（叫它去看的原因：這一格做滿 180 分鐘）"),
+        "{got}"
+    );
+    let line = before_line(&row).unwrap();
+    assert!(line.contains("這一格做滿 180 分鐘"), "{line}");
 }
