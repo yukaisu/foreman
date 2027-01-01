@@ -354,10 +354,14 @@ async function tick() {
         const retried = state.retried;
         if (!again && newest === 'broken') state.retried = what.oid;
         state.auto = what.oid; // 自動跑的：紅了才重跑、開修正工作（batch-red.mjs）
-        await turn(state, now, what);
-        // 真的開始測了才算重跑過、補跑過；沒跑起來（「在跑」標不上、資料夾髒、少工具）下次再試
-        if (state.began !== now) state.retried = retried;
-        else if (again) state.fix.ran = true;
+        // 真的開始測了才算重跑過、補跑過；沒跑起來（「在跑」標不上、資料夾髒、少工具）下次再試。
+        // 放 finally：turn 最後看紅綠時連不上 GitHub 會丟出去，跳過的話沒跑起來的也被記成補跑過。
+        try {
+          await turn(state, now, what);
+        } finally {
+          if (state.began !== now) state.retried = retried;
+          else if (again) state.fix.ran = true;
+        }
       }
     }
     minutes(state);

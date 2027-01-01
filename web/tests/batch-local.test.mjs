@@ -23,7 +23,7 @@ const QUIET = { io: 1, cpu: 10, mem: 80, shm: 40 };
 const crowded = (what) => ({ BATCH_MEASURED: JSON.stringify({ ...QUIET, ...what }) });
 const nap = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-// 假的 gh。w.ci 是合併前的小檢查最近成功的幾輪（id 從 1000 起，at 是開工時間、min 是幾分鐘、kind 是哪一種，沒給就是讀不出來），w.ciDown 是只有它查不到，w.prTests 是變數 PR_TESTS；w.down 是連不上；w.noMark 是標不上狀態；w.cutAfter 是標完結果後斷一次；w.where 是開關；w.private 是不是私人；w.each 是每天那一個工作跑幾分鐘。
+// 假的 gh。w.ci 是合併前的小檢查最近成功的幾輪（id 從 1000 起，at 是開工時間、min 是幾分鐘、kind 是哪一種，沒給就是讀不出來），w.ciDown 是只有它查不到，w.prTests 是變數 PR_TESTS；w.down 是連不上；w.noMark 是標不上狀態（w.cutOnNoMark 時標不上之後下一次問也斷一次）；w.cutAfter 是標完結果後斷一次；w.where 是開關；w.private 是不是私人；w.each 是每天那一個工作跑幾分鐘。
 const GH = `#!${process.execPath}
 const fs = require('node:fs');
 const file = process.env.FAKE + '/world.json';
@@ -34,7 +34,7 @@ const field = (k) => args.find((a) => a.startsWith(k + '='))?.slice(k.length + 1
 const say = (x) => console.log(JSON.stringify(x));
 if (w.down) { console.error('連不上 api.github.com'); process.exit(1); }
 if (path.includes('/statuses/')) {
-  if (w.noMark) { console.error('HTTP 403'); process.exit(1); }
+  if (w.noMark) { if (w.cutOnNoMark) fs.writeFileSync(file, JSON.stringify({ ...w, cut: true })); console.error('HTTP 403'); process.exit(1); }
   w.links = [...(w.links ?? []), field('target_url') ?? null];
   if (w.cutAfter && field('state') !== 'pending') w.cut = true; // 標完結果，下一次問就斷線
   const commit = w.commits.find((c) => c.oid === path.split('/').at(-1));
@@ -515,14 +515,30 @@ describe('起真的那支', { concurrency: 4 }, () => {
     assert.match(outs[1], /最新一筆沒跑完，紅了那段在管/);
     // 後來才沒跑完的：補跑沒跑起來（「在跑」標不上）不算補跑過，弄好之後補跑一次就停。
     s.put(join(s.share, 'state.json'), JSON.stringify({ auto: s.oid, fix }));
+    // 標不上之後看紅綠又連不上 GitHub（turn 丟出去）也一樣不算。
     const world = JSON.parse(readFileSync(join(s.dir, 'world.json'), 'utf8'));
-    writeFileSync(join(s.dir, 'world.json'), JSON.stringify({ ...world, noMark: true }));
+    writeFileSync(join(s.dir, 'world.json'), JSON.stringify({ ...world, noMark: true, cutOnNoMark: true }));
     await s.ticks(2);
     assert.deepEqual(s.ran(), []);
+    assert.equal(s.saved().retried, undefined);
     writeFileSync(join(s.dir, 'world.json'), JSON.stringify(world));
     outs = await s.ticks(3);
     assert.equal(s.ran().length, 1, outs.join('\n'));
     assert.match(outs[2], /補跑一次還是沒跑完，不再自動跑/);
+  });
+
+  test('tick：補跑最新那筆沒跑完的，開跑前就記下補跑過：跑到一半整組被砍，下次不再跑', async () => {
+    const s = site('echo 起 >> "$FAKE/up"; sleep 60');
+    const older = 'e'.repeat(40);
+    const red = { context: { state: 'FAILURE', description: '紅：測試', targetUrl: null, createdAt: new Date(Date.now() - 3 * HOUR).toISOString() } };
+    const broken = { context: { state: 'ERROR', description: '沒跑完：rust', targetUrl: null, createdAt: new Date(Date.now() - 60_000).toISOString() } };
+    s.world(undefined, { commits: [{ oid: s.oid, messageHeadline: '第一張', status: broken }, { oid: older, messageHeadline: '紅的', status: red }] });
+    s.put(join(s.share, 'state.json'), JSON.stringify({ auto: s.oid, fix: { sha: older, step: 'job', job: 'C9', since: 0, first: { state: 'red', description: '紅：測試', url: null } } }));
+    await s.run(['tick'], {}, async (child) => {
+      for (let i = 0; i < 1200 && !existsSync(join(s.dir, 'up')); i += 1) await nap(25);
+      process.kill(-child.pid, 'SIGKILL');
+    });
+    assert.equal(s.saved().retried, s.oid);
   });
 
   test('tick：紅的、在跑的不重跑；沒跑完的再跑', async () => {
