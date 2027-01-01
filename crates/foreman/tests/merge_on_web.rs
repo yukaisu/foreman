@@ -346,6 +346,8 @@ fn the_inbox_has_no_way_to_agree_ahead() {
             "outputs_move",
             // 登記主線與它有哪些專案：不動任何工作，不碰任何一種同意。
             "set_mainline",
+            // 登記子專案怎麼分：不動任何工作，不碰任何一種同意。
+            "set_subproject",
         ],
         "通道收的要求種類變了：先同意類的不准加"
     );

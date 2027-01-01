@@ -488,6 +488,7 @@ fn detail(need: &YouNeed, seen: &Seen, r: &Readable, extra: &Extra) -> Value {
                     MergeDoubt::NotMerged => "not_merged",
                     MergeDoubt::Unseen => "unseen",
                 }),
+                "checkup": extra.checkup.as_ref().map(crate::store::checkup::AtStop::json),
             })
         }
         Waiting::Gate { .. } if need.kind() == YouKind::Conclusion => {

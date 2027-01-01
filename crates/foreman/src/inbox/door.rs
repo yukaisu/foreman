@@ -23,8 +23,8 @@ use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, BriefAct, By, ChoreDrop, ChoreDropped,
     DropTrial, Dropped, EditAct, JobId, LookAct, MainlineDone, MainlineSet, MoveAct, NewJob,
     OutputsMove, OutputsMoved, PickAct, Project, Publish, Published, RearrangeAct, SeenWrite,
-    SettleAct, Settled, SettledDone, SettledLine, SettledWrite, StoreError, SwitchAct, SwitchBack,
-    TakeBackAct, TookBack, UndoAct, Words,
+    SettleAct, Settled, SettledDone, SettledLine, SettledWrite, StoreError, SubprojectDone,
+    SubprojectSet, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct, Words,
 };
 use crate::typed;
 use crate::web::pair::PairCode;
@@ -385,6 +385,16 @@ impl Door {
         self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().set_mainline(act),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 登記一個子專案：沒有就建，有就加。
+    pub fn set_subproject(&self, act: SubprojectSet) -> Result<SubprojectDone, StoreError> {
+        let ask = Ask::SetSubproject(act.clone());
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().set_subproject(act),
             Door::Daemon { .. } => self.ask(None, ask),
         }
     }

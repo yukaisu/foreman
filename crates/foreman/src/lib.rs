@@ -34,6 +34,7 @@ pub mod cmd_service;
 pub mod cmd_small;
 pub mod cmd_stage;
 pub mod cmd_stats;
+pub mod cmd_subproject;
 pub mod cmd_table;
 pub mod cmd_upgrade;
 pub mod cmd_versions;

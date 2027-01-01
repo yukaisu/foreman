@@ -15,7 +15,7 @@
 
 use super::{Flow, UnitStart, Watcher, ms};
 use crate::engine::program::github::needs_merge_press;
-use crate::store::checkup::{Checkup, CheckupWrite, State};
+use crate::store::checkup::{self as checkup_store, Checkup, CheckupWrite, State};
 use crate::store::{JobId, Millis, Read, StoreError};
 use crate::worker::checkup::{self, Found, NotFound, Verdict};
 use crate::worker::message::{Finish, Launch, read_finish, read_order, write_order};
@@ -46,17 +46,13 @@ pub struct Checkups {
 }
 
 impl Checkups {
-    /// 正式的數字。查的 AI 考試時每題約 20 秒，20 分鐘是它卡住了；同時查 2 件：它只讀檔、不編譯，
-    /// 跟寫程式的 AI 用同一份額度，多了會跟它們搶。30 分鐘：還沒派出去多半是額度或帳號停著，再等下去查到的也過時了。
-    /// 什麼時候放寬：巡查紀錄常看到「查超過 20 分鐘」而它寫過的發現看得出還在往下查，才拉長 20 分鐘；
-    /// 一次停下好幾件、常有人等滿 30 分鐘才放手，而額度看得出還有剩，才加到 3 件。
-    /// 30 分鐘：放手的多半是額度或帳號停著、恢復時已經過了很久，才考慮拉長；拉長前先看停著的那段時間有沒有人已經自己處理掉。
+    /// 正式的數字：照 `store/checkup.rs` 的 `LIMIT`、`WAIT`、`MOST`（為什麼是這幾個數字寫在那裡；`job show` 與網頁算「最晚幾點有結果」也用那份）。
     pub fn new(db: PathBuf) -> Checkups {
         Checkups {
             db,
-            limit: Duration::from_secs(20 * 60),
-            wait: Duration::from_secs(30 * 60),
-            most: 2,
+            limit: checkup_store::LIMIT,
+            wait: checkup_store::WAIT,
+            most: checkup_store::MOST,
             gather: real_gather,
         }
     }

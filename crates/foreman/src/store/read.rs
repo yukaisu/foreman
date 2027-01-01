@@ -55,7 +55,7 @@ pub(super) const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ende
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
      started, stream, dropped_reason, merged_into, parent_run, parent_index, purpose, about, risk_why, \
-     issue, depth, work_type, came_from";
+     issue, depth, work_type, came_from, sub";
 
 const UPGRADE_COLUMNS: &str =
     "job_id, table_name, to_version, preview, summary, at, again_of, skipped";
@@ -772,6 +772,31 @@ impl Reader {
         super::apply::mainline::list(&self.conn)
     }
 
+    /// 這件工作分到哪個子專案；指揮線、沒登記子專案的專案是 `None`。規則在 `subproject.rs`。
+    pub fn sub_of(&self, job: JobId) -> Result<Option<super::Sub>, StoreError> {
+        super::apply::subproject::of_job(&self.conn, job)
+    }
+
+    /// 這個專案、這個標題（與挑的）開成工作會分到哪個子專案；開之前問，跟寫進去之後 `sub_of` 讀的同一套規則。
+    pub fn sub_for(
+        &self,
+        project: &str,
+        title: &str,
+        picked: Option<&str>,
+    ) -> Result<Option<super::Sub>, StoreError> {
+        super::apply::subproject::sub_for(&self.conn, project, title, picked)
+    }
+
+    /// 一個專案（或它整個歸到的專案）登記過的子專案名，照登記先後；沒登記是空的。
+    pub fn sub_names(&self, project: &str) -> Result<Vec<String>, StoreError> {
+        super::apply::subproject::names(&self.conn, project)
+    }
+
+    /// 每個子專案的規則與幾件（`subproject list`）。
+    pub fn subprojects(&self) -> Result<Vec<super::SubprojectRow>, StoreError> {
+        super::apply::subproject::list(&self.conn)
+    }
+
     /// 全部登記的專案，照名字排。
     pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
         projects_in(&self.conn)
@@ -1107,6 +1132,18 @@ impl Reader {
     /// 一件工作某次停下的查原因那一列（`job show` 與卡片印查到的、測試看）；沒排過回 `None`。
     pub fn checkup(&self, job: JobId, run: u64) -> Result<Option<checkup::Checkup>, StoreError> {
         checkup::one(&self.conn, job, run)
+    }
+
+    /// 工作現在停著的這一次的查原因那一列與給人看的樣子（`job show` 與網頁失敗卡）；不是這次停下的、略過的、
+    /// 只差按〔合併〕的回 `None`（`checkup::at_stop`）。`pr` 是 PR 的狀態。
+    pub fn checkup_at_stop(
+        &self,
+        job: JobId,
+        status: &foreman_core::decide::Status,
+        table: Option<&foreman_core::table::Table>,
+        pr: Option<&str>,
+    ) -> Result<Option<checkup::AtStop>, StoreError> {
+        checkup::at_stop(&self.conn, job, status, table, pr)
     }
 
     /// 還沒查完的查原因那幾列（`todo`、`running`），照停下的先後（巡查的工人層每輪走一次）。
@@ -2796,6 +2833,7 @@ struct RawRow {
     depth: Option<String>,
     work_type: Option<String>,
     came_from: Option<JobId>,
+    sub: Option<String>,
     code: Option<String>,
 }
 
@@ -2829,6 +2867,7 @@ impl RawRow {
             depth: self.depth,
             work_type: self.work_type,
             came_from: self.came_from,
+            sub: self.sub,
             code: self.code,
             error,
         }
@@ -2866,6 +2905,7 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         depth: r.get(25)?,
         work_type: r.get(26)?,
         came_from: r.get(27)?,
+        sub: r.get(28)?,
         code: None, // 在 `job_codes`，由 `read_one` 補
     })
 }

@@ -287,8 +287,12 @@ const PINNED: &[(&str, &str)] = &[
         "f5bb7c2be6b9ba9c6775caa5c9cda9b1aae808e3627baf7aca1b62b6e9774a5d",
     ),
     (
-        "061_outputs_was",
-        "b4105013b210532f829822f7e4ad8b7331543da0fbef2fba41b4ec5bbcac999d",
+        "061_subprojects",
+        "6f91432e7c1f40d573add4929529efdf62ff3a44bef8a9b1b8788bcd1d43366a",
+    ),
+    (
+        "062_outputs_was",
+        "ca75c995c968bd073fd1c6c08b13109f0985b8e55090db7a8aeeaeb04acb5d69",
     ),
 ];
 
@@ -418,6 +422,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (59, BUILT_V18),
     (60, BUILT_V18),
     (61, BUILT_V18),
+    (62, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1386,6 +1391,9 @@ UPDATE runs SET retry = '{\"format\":1,\"action\":\"merge\",\"attempt\":2,\"sinc
 UPDATE tidies SET state = 'retry', detail = '連不上', tries = 2, failing_since = 1, next_at = 4 WHERE job_id = 6;
 INSERT INTO code_loans VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '按鈕字改短', 4),
   (2, 2, 'talk-b', 4, 0, 5, NULL, NULL, NULL, NULL);
+INSERT INTO subprojects VALUES ('p', '後台', 0), ('p', '本體', 2);
+INSERT INTO subproject_rules VALUES ('p', 'scope', 'admin-*', '後台'), ('p', 'project', 'q', '本體');
+UPDATE jobs SET version = version + 1, sub = '後台' WHERE id = 1;
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
@@ -1650,7 +1658,7 @@ fn build_sample(db: &Path) -> String {
         h.project_outputs("p", Some("/work/p-outputs")).unwrap();
         h.project_outputs("不分專案", Some("/work/x")).unwrap();
         h.project_outputs("不分專案", None).unwrap();
-        // 產出資料夾搬家（第 61 版起）：記新位置，舊位置記進 was。要搬的工作不能有還沒結束的執行，
+        // 產出資料夾搬家（第 62 版起）：記新位置，舊位置記進 was。要搬的工作不能有還沒結束的執行，
         // 所以用沒開始過的工作 1（工作 2 有在跑的執行，會回 Running）。
         let write = Ledger::OutputDir {
             dir: "/work/out/1".to_string(),
