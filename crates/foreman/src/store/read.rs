@@ -2515,6 +2515,12 @@ impl Reader {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// 這件工作標了優先沒（巡查排等電腦的隊伍時問，`worker/queue.rs`）。
+    pub fn prioritized(&self, job: JobId) -> Result<bool, StoreError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM priority WHERE job_id = ?1)";
+        Ok(self.conn.query_row(sql, [job], |r| r.get(0))?)
+    }
+
     /// 這件工作你說過、還沒送到 AI 的話，舊的在前（巡查寫 `say/` 檔、組派工單時帶）。
     pub fn unsent_chat(&self, job: JobId) -> Result<Vec<super::chat::ChatLine>, StoreError> {
         super::chat::unsent(&self.conn, job)
