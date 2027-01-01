@@ -19,7 +19,7 @@ use crate::engine::program::github::{MERGED, needs_merge_press};
 use crate::worker::checkup::Verdict;
 use foreman_core::decide::{Event, Note, Recover, Status, Why};
 use foreman_core::place::{self, Place};
-use foreman_core::recover::{self, Answer, Hold, Plan, Seen};
+use foreman_core::recover::{self, Answer, Plan, Seen};
 use foreman_core::table::{Body, MERGE, Table};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use std::time::Duration;
@@ -480,19 +480,7 @@ fn judge(tx: &Transaction, c: &Checkup) -> Result<Option<Plan>, StoreError> {
         Some(Verdict::You) | None => Answer::You,
     };
     let seen = seen_of(tx, c, row.place, row.started, &table, step)?;
-    let plan = recover::plan(&table, &job.status, answer, &seen);
-    // 停在合併那格、PR 已經合進去了（查原因那段時間有人在 GitHub 上合掉）：退回去改也進不了這個 PR。
-    if matches!(plan, Plan::Fix { .. }) && is_merge(&table, step) {
-        let state: Option<String> = tx
-            .query_row("SELECT state FROM prs WHERE job_id = ?1", [c.job], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        if state.as_deref() == Some(MERGED) {
-            return Ok(Some(Plan::Wait(Hold::AlreadyMerged)));
-        }
-    }
-    Ok(Some(plan))
+    Ok(Some(recover::plan(&table, &job.status, answer, &seen)))
 }
 
 /// 判斷表要的那幾件事，從資料檔查。查完照答案動手（`judge`）與還沒查完先不列給你（`hidden_until`）共用這一份。
@@ -524,6 +512,14 @@ fn seen_of(
             .optional()?
             .is_some(),
     };
+    let merged = is_merge(table, step) && {
+        let state: Option<String> = tx
+            .query_row("SELECT state FROM prs WHERE job_id = ?1", [job], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        state.as_deref() == Some(MERGED)
+    };
     let merge_pressed = is_merge(table, step) && {
         let head: Option<String> = tx
             .query_row("SELECT head FROM prs WHERE job_id = ?1", [job], |r| {
@@ -537,6 +533,7 @@ fn seen_of(
         tools_changed,
         no_tests,
         merge_pressed,
+        merged,
         done_once: done_once(tx, job, step)?,
         may_go: place::may_go(place, started),
     })

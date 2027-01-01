@@ -368,8 +368,13 @@ fn fixable_in_plan() {
         merge_pressed: false,
         ..clear()
     };
+    // 合併那格、PR 已經合進去了：退回去改也進不了這個 PR。
+    let merged = Seen {
+        merged: true,
+        ..clear()
+    };
     // 說明, 停在哪格, 怎麼停, 看到的, 該判成什麼。
-    let cases: [(&str, &str, Why, Seen, Plan); 7] = [
+    let cases: [(&str, &str, Why, Seen, Plan); 8] = [
         ("跑檢查沒做完", "checks", broken(), clear(), code),
         (
             "不在本週先等",
@@ -400,6 +405,13 @@ fn fixable_in_plan() {
             Plan::Wait(Hold::NoReader),
         ),
         ("合併那格沒按過合併", "merge", failed(), unpressed, code),
+        (
+            "合併那格 PR 已經合進去",
+            "merge",
+            failed(),
+            merged,
+            Plan::Wait(Hold::AlreadyMerged),
+        ),
         // 審查 AI 判不過：重跑不收，改得了照退回處退。
         ("審查判不過", "code-review", failed(), clear(), code),
     ];
@@ -503,4 +515,18 @@ fn may_act_each_row() {
     for (name, status, seen, want) in rows {
         assert_eq!(recover::may_act(&t, &status, &seen), want, "{name}");
     }
+}
+
+/// 合併那格：PR 還開著時「改得了」會自己退回去修，所以藏；PR 已經合進去、三種答案都等你，不藏。
+/// 拿掉判斷表裡「PR 已經合進去」那道，第二列紅（查完判等你，卻藏到最晚才列）。
+#[test]
+fn may_act_at_merge_sees_merged() {
+    let t = real();
+    let s = at(&t, "merge", failed());
+    assert!(recover::may_act(&t, &s, &clear()), "PR 還開著");
+    let merged = Seen {
+        merged: true,
+        ..clear()
+    };
+    assert!(!recover::may_act(&t, &s, &merged), "PR 已經合進去");
 }

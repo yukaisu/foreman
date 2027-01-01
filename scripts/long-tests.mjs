@@ -56,7 +56,7 @@ const TESTS = {
   check_words: [`${SRC}engine/program/check_words.rs`, `${SRC}store/apply.rs`, `${SRC}store/read.rs`, `${SRC}store/said.rs`, `${SRC}worker/watch.rs`, 'examples/tables/style/jargon.txt'],
   checkup: [`${SRC}worker/checkup`, `${SRC}guard/prints.rs`, `${SRC}guard/mod.rs`, `${SRC}store/read.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`],
   checkup_flow: [`${SRC}engine/program/github/mod.rs`, `${SRC}store/apply.rs`, `${SRC}store/checkup.rs`, `${SRC}store/read.rs`, `${SRC}store/snap.rs`, `${SRC}store/stall.rs`, `${SRC}store/writer.rs`, `${SRC}web/data/mod.rs`, `${SRC}worker/checkup`, `${SRC}worker/message.rs`, `${SRC}worker/name.rs`, `${SRC}worker/watch`, `${SRC}cmd_job/show.rs`, `${SRC}cmd_job/text.rs`],
-  checkup_hide: [`${CORE}recover.rs`, `${SRC}cmd_job/text.rs`, `${SRC}notify/`, `${SRC}store/checkup.rs`, `${SRC}store/read.rs`, `${SRC}web/data/sort.rs`],
+  checkup_hide: [`${CORE}recover.rs`, `${SRC}cmd_job/text.rs`, `${SRC}notify/`, `${SRC}store/checkup.rs`, `${SRC}store/mod.rs`, `${SRC}store/read.rs`, `${SRC}web/data/job.rs`, `${SRC}web/data/sort.rs`, `${SRC}worker/watch/checkup_round.rs`],
   checks_leftovers: [`${SRC}cmd_program.rs`, `${SRC}engine/program/pen.rs`, `${SRC}engine/program/probe.rs`, `${SRC}engine/program/run_checks.rs`],
   checks_queue: [`${SRC}checks_queue.rs`, 'scripts/checks.sh', 'scripts/queue.sh', 'scripts/test-parallel.sh', 'scripts/ticket.mjs', 'scripts/cargo-ticket', 'scripts/web-check.mjs', `${SRC}ticket.rs`],
   checks_script: [`${CORE}check_report.rs`, `${CORE}check_run.rs`, 'scripts/checks', 'scripts/queue.sh', 'scripts/long-tests.mjs', 'scripts/test-parallel.sh', 'scripts/web-check', 'scripts/web-dev.mjs', 'scripts/job-id.mjs'],

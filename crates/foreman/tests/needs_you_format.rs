@@ -23,7 +23,11 @@ use std::collections::BTreeMap;
 use web_common::{blocks_matches, cell_matches, doc, mapping_rows, table};
 
 /// 對照表寫「有」、但不歸這支函式管的列，各附理由。
-const NOT_MINE: [(&str, &str); 9] = [
+const NOT_MINE: [(&str, &str); 10] = [
+    (
+        "`waiting_you`＋`failed`／`broken`，另一個 AI 還在查、查完可能由程式自己處理、還沒過最晚",
+        "要讀查原因那一列與時間，是讀資料檔那層判的（`store/checkup.rs` 的 `hidden_until`，`checkup_hide.rs` 驗）",
+    ),
     (
         "放著等（`card.wait` 有值，任何還沒結束的狀態）",
         "看的是有沒有 `waits` 那一列，函式只看狀態；web_waits.rs 驗",

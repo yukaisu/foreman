@@ -111,6 +111,7 @@ impl<V: Services> Watcher<V> {
         alive: &BTreeSet<String>,
     ) -> Result<BTreeSet<String>, Flow> {
         let Some(cfg) = self.config.checkups.clone() else {
+            self.nobody_checks(now)?;
             return Ok(BTreeSet::new());
         };
         let open = match self.reader.open_checkups() {
@@ -130,6 +131,29 @@ impl<V: Services> Watcher<V> {
         }
         self.act_round(now)?;
         Ok(checking)
+    }
+
+    /// 這次控制程式不派人查（不是用 `--ai claude` 開的）：還沒查的每一列當場記成沒查出來（外面的原因），
+    /// 不讓它們一直掛著「另一個 AI 在查」。停下後先不列給你（`store/checkup.rs` 的 `hidden_until`）靠這一步收掉，
+    /// 不然那幾件要藏到最晚才列出來，其實沒有人會來查。列不出來只記一筆，下一輪再來。
+    fn nobody_checks(&mut self, now: Millis) -> Result<(), Flow> {
+        let open = match self.reader.open_checkups() {
+            Ok(c) => c,
+            Err(e) => {
+                self.error(format!("列不出要查停下原因的工作：{e}"));
+                return Ok(());
+            }
+        };
+        for c in open {
+            let why = "這次控制程式沒開查原因（不是用 --ai claude 開的），沒有人會來查".to_string();
+            self.check_end(
+                now,
+                &c,
+                To::GaveUp(Fault::Outside),
+                Err(NotFound { why, did: None }),
+            )?;
+        }
+        Ok(())
     }
 
     /// 第 6 步：查完的照答案動手。列不出來、某一件判不成只記一筆，下一輪再來；寫入那支停了回 `Closed`。

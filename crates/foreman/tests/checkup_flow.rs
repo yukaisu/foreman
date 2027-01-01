@@ -1270,3 +1270,35 @@ fn job_show_leaves_out_waiting_for_the_merge_press_before_the_round() {
         assert_eq!(!r.checkup_part(job).is_empty(), shown, "{state}");
     }
 }
+
+/// 這次控制程式不派人查（假 AI、沒帶 `--ai claude`）：巡一輪就把還沒查的那一列記成沒查出來（外面的原因），
+/// 工作照常列給你，不會掛著「另一個 AI 在查」藏到最晚。拿掉 `nobody_checks`，那一列一直是 todo、網頁一直是 checking。
+#[test]
+fn nobody_checks_gives_up_at_once() {
+    let mut r = rig("nobody-checks", quick);
+    r.cfg.checkups = None;
+    r.restart();
+    let (job, run) = r.stopped();
+    let home = |r: &Rig| foreman::web::data::home(&Reader::open(&r.db).unwrap(), r.t).unwrap();
+    let state = |r: &Rig| {
+        let h = home(r);
+        let j = h["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["id"] == job)
+            .cloned()
+            .unwrap();
+        j["state"].as_str().unwrap().to_string()
+    };
+    assert_eq!(state(&r), "checking", "巡之前還沒人收");
+    r.tick();
+    assert_eq!(r.state(job, run), State::GaveUp);
+    assert_eq!(r.fault(job, run), Some(Fault::Outside));
+    assert!(
+        r.why(job, run).contains("--ai claude"),
+        "{}",
+        r.why(job, run)
+    );
+    assert_eq!(state(&r), "failed", "沒人會查，照常列給你");
+}

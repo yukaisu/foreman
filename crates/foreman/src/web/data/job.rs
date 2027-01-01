@@ -274,7 +274,7 @@ struct View<'a> {
 
 fn view<'a>(r: &'a Readable, side: &Side, now: Millis) -> View<'a> {
     let ai = ai_of(r, side.open_run.as_ref(), now);
-    // 過了「先不列給你」的時間、由讀的那層列出來的那一刻也算變過（查完才列的由寫入那層改 `updated_at`）。
+    // 藏過、現在列出來了的那一刻也算變過（查完判等你、沒查出來記在查原因那列的 `acted_at`，過了最晚算最晚那刻；都不寫工作那列）。
     let listed_at = r.you.as_ref().and_then(|y| y.listed_at(now));
     let changed_at = (r.row.updated_at)
         .max(ai.since.unwrap_or(0))
