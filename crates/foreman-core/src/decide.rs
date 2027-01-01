@@ -363,7 +363,7 @@ pub enum Event {
     },
     /// 查停下原因的 AI 查完，程式照它的判斷動手（`recover::plan` 判、資料檔那層送，只收程式送的）。
     /// 跟 `Retry` 分開：歷史要記成程式做的，「這一格自動處理過一次」才算得出來；也不清退回次數與衝突次數。
-    /// 停在 AI 格子不過時不收（`recover::ai_failed`）。
+    /// 重跑：停在 AI 格子不過時不收（`recover::ai_failed`）。退回去修：退到哪一格狀態機自己叫 `recover::fix_to` 算，算不出來不收。
     Recover {
         run: u64,
         how: Recover,
@@ -918,6 +918,8 @@ pub enum Skip {
 pub enum Recover {
     /// 再跑一次多半會過：重跑停下的那一格。
     Again,
+    /// 做事的 AI 改得了：帶著 `note`（查到的原因與建議，資料檔那層組好）退回去修。不帶格子：外面送不了別的格子。
+    Fix { note: String },
 }
 
 /// 程式照查到的答案動了哪一種手（`Note::Recovered` 記的，只是種類）。
@@ -925,6 +927,7 @@ pub enum Recover {
 #[serde(rename_all = "snake_case")]
 pub enum RecoverHow {
     Again,
+    Fix,
 }
 
 /// 拒絕的原因。拒絕時工作完全不動。
@@ -2375,6 +2378,9 @@ impl<'a> Walk<'a> {
     /// 跟你按的再試差在：不清退回次數與衝突次數（程式不給新的次數，再不過照原規矩停）、歷史記 `Recovered`。
     /// 工人不見次數照樣清掉，不然連續不見停下的那種一重跑就又停。停下的原因照樣帶給下一次的 AI。
     fn recover(&mut self, s: usize, why: Why, how: &Recover) -> Result<(), Refusal> {
+        if let Recover::Fix { note } = how {
+            return self.recover_fix(s, &why, note);
+        }
         if crate::recover::ai_failed(&self.step(s)?.body, &why) {
             return Err(Refusal::NotNow);
         }
@@ -2382,6 +2388,7 @@ impl<'a> Walk<'a> {
             return Err(Refusal::NotNow);
         };
         match how {
+            Recover::Fix { .. } => Err(Refusal::NotNow),
             Recover::Again => {
                 if !self.job.entries.contains_key(&s) {
                     return Err(broken(format!("第 {s} 格沒進過，卻停在這一格")));
@@ -2407,6 +2414,35 @@ impl<'a> Walk<'a> {
                     Ok(())
                 }
             }
+        }
+    }
+
+    /// 程式照查到「做事的 AI 改得了」帶著原因退回去修。退到哪一格自己叫 `recover::fix_to`，算不出來（沒人讀得到建議、
+    /// 審查的 AI 沒寫退回處……）不收：跟退回這個動作在同一個函式，從哪個入口送都擋得住。
+    /// 給 AI 的那段話先接原本的停下原因（跟你按〔重試〕時一樣：審查次數用完那次的問題只在這裡），再接查到的；記成不是你給的。
+    /// 退回次數、衝突次數不加也不清（程式不給新的次數，再不過照原規矩停）；退到原格而且停在沒做完時同一次進格換編號重做。
+    fn recover_fix(&mut self, s: usize, why: &Why, note: &str) -> Result<(), Refusal> {
+        let to = crate::recover::fix_to(self.table, s, why).map_err(|_| Refusal::NotNow)?;
+        let (Why::Failed { reason } | Why::Broken { reason, .. }) = why else {
+            return Err(Refusal::NotNow);
+        };
+        if !self.job.entries.contains_key(&s) {
+            return Err(broken(format!("第 {s} 格沒進過，卻停在這一格")));
+        }
+        self.job.lost.remove(&s);
+        // 查到的縮兩格接在停下原因下面：題目裡每條退回原因前面是「- 」，縮排才看得出是同一條的補充。
+        let note: Vec<String> = note.lines().map(|l| format!("  {l}")).collect();
+        self.give_feedback(s, format!("{reason}\n{}", note.join("\n")), false);
+        self.notes.push(Note::Recovered {
+            step: s,
+            to,
+            how: RecoverHow::Fix,
+        });
+        if to == s && matches!(why, Why::Broken { .. }) {
+            self.rerun(s)
+        } else {
+            self.job.status = Status::Ready { step: to };
+            Ok(())
         }
     }
 

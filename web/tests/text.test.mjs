@@ -1067,6 +1067,10 @@ test('失敗卡「另一個 AI」那列：五種狀態、三種判斷、過了�
     assert.equal(say({ ...found, verdict }), `它的看法：${said}（原本的原因照舊在上下兩列）\n查到：紅的是凍住的工人\n同一支這週也紅過\n建議：按〔重試〕`, String(verdict));
   }
   assert.equal(say({ state: 'found', verdict: 'you', found: null, advice: ' ' }), '它的看法：要你決定（原本的原因照舊在上下兩列）');
+  // 程式判成等你時最後接為什麼沒自己動手；沒有（動了手、還沒判）或空白不畫那行。
+  const held = '這一格已經自動處理過一次，你之後還沒處理過';
+  assert.equal(say({ state: 'found', verdict: 'again', found: null, advice: null, held }), `它的看法：再跑一次多半會過（原本的原因照舊在上下兩列）\n程式沒自己動手：${held}`);
+  assert.equal(say({ state: 'found', verdict: 'again', found: null, advice: null, held: ' ' }), '它的看法：再跑一次多半會過（原本的原因照舊在上下兩列）');
   // 沒查出來：原因照存的寫，查到一半寫下的接下一行。
   assert.equal(say({ state: 'not_found', why: '查超過 20 分鐘', found: null }), '沒查出來：查超過 20 分鐘。');
   assert.equal(say({ state: 'not_found', why: '查超過 20 分鐘。', found: '看了測試紀錄' }), '沒查出來：查超過 20 分鐘。\n查到一半寫下的：看了測試紀錄');

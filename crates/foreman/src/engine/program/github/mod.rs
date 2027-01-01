@@ -47,7 +47,7 @@ use crate::github::gh::{Gh, GhOut, Mode, NOT_INSTALLED, NOT_LOGGED_IN};
 use crate::worker::run::now_ms;
 use crate::workspace::git::Git;
 use foreman_core::decide::{Status, Why, retry_to};
-use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
+use foreman_core::needs_you::merge_gate;
 use foreman_core::table::{Body, Table, send_back_to};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -134,11 +134,6 @@ pub fn takes_in(table: &Table) -> bool {
         _ => true,
     };
     m_from <= *w && w < m && (c..*w).any(review) && conflict(*w) && conflict(*m)
-}
-
-/// 合併那一關（`ask = "merge"` 的關卡）是不是在第 `step` 格。
-fn merge_gate(table: &Table, step: usize) -> bool {
-    gate_ask(ask_at(table, step)) == GateAsk::Kind(GateKind::Merge)
 }
 
 /// 核准或重試這一下，會不會不再經過合併那一關就合進去：會的話，你說過、還沒有 AI 照做的要先看過。

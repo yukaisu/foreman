@@ -519,6 +519,15 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             steps.name(*step),
             steps.name(*to)
         ),
+        Note::Recovered {
+            step,
+            to,
+            how: RecoverHow::Fix,
+        } => format!(
+            "{} 查原因的 AI 判「做事的 AI 改得了」，程式帶著查到的原因從{} 重做",
+            steps.name(*step),
+            steps.name(*to)
+        ),
         Note::FactGiven { step, fact } => format!("{} 補上資料 {fact}", steps.name(*step)),
         Note::Finished => "走完了".into(),
         Note::Cancelled => "取消了".into(),
@@ -1364,6 +1373,7 @@ pub fn checkup_lines(c: &crate::store::checkup::AtStop, now: Millis) -> Vec<Stri
             ];
             out.extend(said_lines("  查到：", row.found.as_deref()));
             out.extend(said_lines("  建議：", row.advice.as_deref()));
+            out.extend(row.held().map(|h| format!("  程式沒自己動手：{h}")));
             out
         }
         Shown::NotFound => {

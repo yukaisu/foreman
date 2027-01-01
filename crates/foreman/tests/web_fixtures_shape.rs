@@ -1053,6 +1053,7 @@ const DETAILS: &[(&str, T)] = &[
                     ("advice", Opt(&Str)),
                     ("why", Opt(&Str)),
                     ("due_at", Opt(&Time)),
+                    ("held", Opt(&Str)),
                 ])),
             ),
         ]),
