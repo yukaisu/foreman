@@ -161,23 +161,31 @@ fn content_text(content: &Value) -> String {
     }
 }
 
-/// 會讓一行斷開的字：`\n` 以外，單獨的 `\r`（cargo、npm 的進度列）與 Unicode 的換行也算，接成一行時才不會留下來。
+/// 會讓一行斷開的字：`\n` 以外，Unicode 的換行也算，接成一行時才不會留下來。
 fn breaks_line(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+    matches!(c, '\n' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+}
+
+/// 一行照終端機顯示的樣子：單獨的 `\r`（cargo、npm 的進度列）把游標拉回行首，只剩最後一段看得到；
+/// 行尾的 `\r`（`\r\n` 換行）不算。不這樣做的話進度列的每一格會占掉前幾行，後面的錯誤就看不到了。
+fn shown(line: &str) -> &str {
+    let line = line.trim_end_matches('\r');
+    line.rsplit('\r').next().unwrap_or(line)
 }
 
 /// 前幾行（空行不算）接成一行。
 fn head_lines(text: &str) -> String {
     (text.split(breaks_line))
-        .map(str::trim)
+        .map(|l| shown(l).trim())
         .filter(|l| !l.is_empty())
         .take(SHOWN_LINES)
         .collect::<Vec<_>>()
         .join(" / ")
 }
 
+/// 動作接成一行：指令裡的 `\r` 每一段都是要執行的字，不照終端機的樣子丟掉，當成斷行接起來。
 fn one_line(text: &str) -> String {
-    (text.split(breaks_line))
+    (text.split(|c| breaks_line(c) || c == '\r'))
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()

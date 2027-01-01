@@ -237,11 +237,12 @@ fn long_text_is_cut_and_lines_are_joined() {
     assert_eq!(top.result, "第一行 / 第二行 / 第三行");
 }
 
-/// 單獨的 `\r`（進度列）與 Unicode 的換行也斷行：只照 `\n` 切的話會原樣留在那一行裡。
+/// 回來的內容照終端機顯示的樣子：進度列（單獨的 `\r`）只留最後一段，後面的錯誤才不會被擠出前三行；
+/// `\r\n` 與 Unicode 的換行照常斷行。指令裡的 `\r` 每段都留著、接成一行。
 #[test]
-fn carriage_returns_and_unicode_breaks_are_joined_too() {
+fn progress_bars_keep_the_error_after_them() {
     let mut r = Repeats::default();
-    let result = "編譯 1/3\r編譯 3/3\u{2028}紅了\u{0085}不會出現";
+    let result = "10%\r20%\r30%\r40%\rerror: boom\r\n第二行\u{2028}第三行\u{0085}不會出現";
     for (id, at) in [("a", 1), ("b", 2)] {
         did(
             &mut r,
@@ -254,7 +255,7 @@ fn carriage_returns_and_unicode_breaks_are_joined_too() {
     }
     let top = &r.top(REPORT_KINDS)[0];
     assert_eq!(top.action, "Bash cargo build / echo x");
-    assert_eq!(top.result, "編譯 1/3 / 編譯 3/3 / 紅了");
+    assert_eq!(top.result, "error: boom / 第二行 / 第三行");
 }
 
 #[test]
