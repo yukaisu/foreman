@@ -422,6 +422,38 @@ fn promote_takes_the_browser_turn_once_for_both_checks() {
     );
 }
 
+/// 換版收尾只拿掉自己設的號碼牌變數：外層已經有牌（`take` 結束碼 3）時，外層傳進來的 `FOREMAN_TICKET_HELD_BY`、
+/// `FOREMAN_TICKET_SKIP` 要留到驗 Claude Code 與裝新版，不然 `cargo install` 會再排一次牌；這次排滿或出錯（結束碼 1）
+/// 時自己設的 `FOREMAN_TICKET_SKIP` 照樣拿掉。
+#[test]
+fn promote_keeps_the_outer_ticket_vars_after_the_checks() {
+    type Vars<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(&str, Vars, &str); 3] = [
+        (
+            "held",
+            &[("FOREMAN_TICKET_HELD_BY", "4242"), ("TICKET_RC", "3")],
+            "held=4242 skip=無",
+        ),
+        (
+            "skip",
+            &[("FOREMAN_TICKET_SKIP", "1"), ("TICKET_RC", "3")],
+            "held=無 skip=1",
+        ),
+        ("full", &[("TICKET_RC", "1")], "held=無 skip=無"),
+    ];
+    for (name, vars, want) in cases {
+        let s = Site::new(&format!("promote-ticket-outer-{name}"));
+        s.passed(&s.head());
+        let r = s.run("promote", vars);
+        assert_eq!(r.code, Some(0), "{name}：{}\n{}", r.all, r.log);
+        let after = std::fs::read_to_string(s.dir.join("state/ticket-after")).unwrap();
+        assert!(
+            after.starts_with(want),
+            "{name}：驗 Claude Code 時號碼牌的變數不對，要 {want}：{after}"
+        );
+    }
+}
+
 /// 瀏覽器那把鎖的預設路徑在 `web-check.mjs` 與 `stage.sh` 各寫一份，兩邊要一樣，不然換版拿的鎖擋不住別人。
 #[test]
 fn browser_lock_is_the_same_file_in_web_check_and_stage() {

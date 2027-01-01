@@ -1,7 +1,7 @@
 // 真瀏覽器檢查這台一次只跑一份（scripts/web-check.mjs 的 takeTurn）：前面有人就排隊、印握著的是誰，放開才開始；
 // 外面已經握著、GitHub 上不排；前面卡住改排備用位置；排隊中被停掉收乾淨；拿到鎖的那支起的背景程式不會把鎖帶走。
 // 不開真的瀏覽器：假的 playwright 在 launch 印一行就丟錯，子程式自己結束。全用「等到某行字出現」判斷，不拿秒數判過不過。
-// 每條用自己的暫存鎖檔（FOREMAN_BROWSER_LOCK）與號碼牌資料夾（FOREMAN_TICKETS），絕不碰 /tmp/foreman-browser.lock、/tmp/foreman-tickets。
+// 每條用自己的暫存鎖檔（FOREMAN_BROWSER_LOCK）、號碼牌資料夾（FOREMAN_TICKETS）與號碼牌紀錄檔（FOREMAN_TICKET_LOG），絕不碰 /tmp/foreman-browser.lock、/tmp/foreman-tickets。
 // 號碼牌（scripts/ticket.mjs）：先拿牌再拿截圖鎖；截圖鎖有人握著時先排截圖鎖，不拿著牌空等；外層有牌不再拿。
 // 保護不到：stage.sh promote 替兩份拿鎖、跑完放開（crates/foreman/tests/stage_script_readme.rs 守）；
 // 真的瀏覽器、控制程式會不會另外開這個檔（它們不知道這個檔，沒有測）。
@@ -75,7 +75,7 @@ async function hold(lock) {
 
 // 起 `node scripts/web-check.mjs --self-test`，stdout、stderr 都收進 said。
 function check(more) {
-  const env = { ...process.env, FOREMAN_PLAYWRIGHT: pw, HOME: root, FOREMAN_BROWSER_TICK: '1', FOREMAN_TICKETS: freshTickets(), FOREMAN_TICKET_TICK: '1', ...more };
+  const env = { ...process.env, FOREMAN_PLAYWRIGHT: pw, HOME: root, FOREMAN_BROWSER_TICK: '1', FOREMAN_TICKETS: freshTickets(), FOREMAN_TICKET_TICK: '1', FOREMAN_TICKET_LOG: join(root, 'tickets.log'), ...more };
   for (const k of ['GITHUB_ACTIONS', 'FOREMAN_BROWSER_HELD_BY', 'FOREMAN_BROWSER_STUCK', 'FOREMAN_TICKET_HELD_BY', 'FOREMAN_TICKET_SKIP']) if (!(k in more)) delete env[k];
   const kid = spawn(process.execPath, [CHECK.pathname, '--self-test'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   started.add(kid);
@@ -162,7 +162,7 @@ test('卡住期間備用位置已經有人：第三份要等，備用位置放�
 
 test('外面已經用 flock 包著這支（沒帶環境變數）：認得是自己握著，直接跑', async () => {
   const lock = freshLock();
-  const env = { ...process.env, FOREMAN_BROWSER_LOCK: lock, FOREMAN_PLAYWRIGHT: pw, HOME: root, FOREMAN_BROWSER_TICK: '1', FOREMAN_TICKETS: freshTickets() };
+  const env = { ...process.env, FOREMAN_BROWSER_LOCK: lock, FOREMAN_PLAYWRIGHT: pw, HOME: root, FOREMAN_BROWSER_TICK: '1', FOREMAN_TICKETS: freshTickets(), FOREMAN_TICKET_LOG: join(root, 'tickets.log') };
   for (const k of ['GITHUB_ACTIONS', 'FOREMAN_BROWSER_HELD_BY', 'FOREMAN_BROWSER_STUCK', 'FOREMAN_TICKET_HELD_BY', 'FOREMAN_TICKET_SKIP']) delete env[k];
   // 秒數只防卡死：認不出外面已經握著時，它會排自己兩小時
   const r = spawnSync('flock', [lock, process.execPath, CHECK.pathname, '--self-test'], { env, encoding: 'utf8', timeout: 20_000 });
