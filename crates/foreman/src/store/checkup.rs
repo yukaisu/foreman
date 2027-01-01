@@ -598,11 +598,9 @@ pub(super) fn write(conn: &mut Connection, w: &CheckupWrite) -> Result<bool, Sto
     Ok(changed == 1)
 }
 
-/// 現在在查（`running`）的有幾件：給人看「排隊」用，跟巡查的 `most` 比。
+/// 現在在看的查的 AI 有幾支（兩種合起來，巡查判空位也這樣數）：給人看「排隊」用，跟 `MOST` 比。
 fn running(conn: &Connection) -> Result<usize, StoreError> {
-    let sql = "SELECT count(*) FROM checkups WHERE state = 'running'";
-    let n: i64 = conn.query_row(sql, [], |r| r.get(0))?;
-    Ok(usize::try_from(n).unwrap_or(usize::MAX))
+    super::stall::running_lookers(conn)
 }
 
 /// 給人看的五種（`job show` 與網頁失敗卡）；代號是網頁格式說明 `failed.checkup.state` 的正本。

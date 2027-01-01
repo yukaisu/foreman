@@ -250,7 +250,7 @@ pub struct Report {
     pub writes: (u64, u64),
     /// 等 10 秒的選擇到時送出了的，一筆一句（「網頁：〔併進〕到時送出 工作 12 → 成功（第 8 版）」）。
     pub fired: Vec<String>,
-    /// 查停下原因查完、沒查出來、跳過的，一筆一句；由 `Hand::report_into` 填。
+    /// 查停下原因、看有沒有卡住走到最後的，一筆一句；由 `Hand::report_into` 填。
     pub checked: Vec<String>,
     /// 電腦擠不擠跟上一輪不同種時才有值（只有百分比、原因變了不算）。
     pub crowd: Option<Load>,

@@ -19,7 +19,7 @@
 //! 就改回 `todo`、隔 `retry` 再派；滿了記 `gave_up`、算外面的原因。其他失敗分不出下次會不會一樣，直接 `gave_up`，
 //! 每一種放手都記是誰的原因（`Fault`），頁頂提醒只算查的這一套自己的。
 
-use super::{Flow, UnitStart, Watcher, ms};
+use super::{Flow, UnitStart, Watcher, Who, ms};
 use crate::engine::program::github::needs_merge_press;
 use crate::engine::program::workspace::tidy;
 use crate::store::checkup::{
@@ -371,8 +371,8 @@ impl<V: Services> Watcher<V> {
         self.check_end(now, c, To::Later { next_at }, Err(nf))
     }
 
-    /// 起 AI 前那兩關（額度與帳號、本機保護清單），條件同平常的 AI 格子；沒過就等。
-    fn check_blocked(&mut self, now: Millis) -> bool {
+    /// 起 AI 前那兩關（額度與帳號、本機保護清單），條件同平常的 AI 格子；沒過就等。看有沒有卡住那支也用。
+    pub(super) fn check_blocked(&mut self, now: Millis) -> bool {
         let gate = if self.config.quota_pause {
             self.gate_check(now)
         } else {
@@ -415,7 +415,7 @@ impl<V: Services> Watcher<V> {
             Some(Gathering::Ready(files)) => files,
         };
         let unit = self.names.check_unit(c.job);
-        match self.start_unit(now, c.job, &unit, |me| {
+        match self.start_unit(now, (c.job, Who::Job), &unit, |me| {
             me.prepare_check(now, c, &files, dir)
         }) {
             UnitStart::Started => Ok(true),

@@ -1,5 +1,5 @@
 //! 看 AI 有沒有卡住那一列（`stall_checks`，`migrations/068_stall_checks.sql`）：排進去、寫看到哪、讀回來。
-//! 排進去在 `worker/watch/stall_round.rs`（派查的 AI、收答案之後也放那裡）；什麼時候響、查的 AI 本身在 `worker/stall.rs`。
+//! 排進去、派查的 AI、收答案在 `worker/watch/stall_round.rs`；什麼時候響、查的 AI 本身在 `worker/stall.rs`。
 //!
 //! 規矩：
 //! - 排進去只在那一列還沒有時寫（同一段安靜每秒都會再響，不重寫）；寫入那一刻這次執行已經真的看完
@@ -175,6 +175,17 @@ pub(super) fn of_run(
     let rows = stmt
         .query_map(params![job, to_i64(run)], row)?
         .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
+/// 還沒看完的（`todo`、`running`），照響的先後。
+pub(super) fn open(conn: &Connection) -> Result<Vec<StallCheck>, StoreError> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM stall_checks WHERE state IN ('todo', 'running') \
+         ORDER BY at, job_id, run, ring, mark"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], row)?.collect::<Result<_, _>>()?;
     Ok(rows)
 }
 
