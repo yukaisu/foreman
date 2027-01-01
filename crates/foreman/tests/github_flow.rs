@@ -161,6 +161,10 @@ fn snap_of(text: &str) -> Snapshot {
         "p/a.md" => Ok("照下面做。\n".to_string()),
         // 題目問了「要不要先給你看」，那句才存得進去（`watch.rs` 的 `said_of`）。
         "p/review.md" => Ok("審一次，交 `look_first`。\n".to_string()),
+        // 問的是「有沒有把檢查或權限放鬆」（`said::LOOSENED`）：開著〔做到好〕的不再因為改到哪個檔停。
+        "p/review-loosened.md" => {
+            Ok("審一次，交 `look_first`：有沒有把檢查或權限放鬆。\n".to_string())
+        }
         _ => Err(FileError::Missing),
     };
     freeze(text, &read).unwrap().0
@@ -3036,7 +3040,11 @@ impl Rig {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(kept, r#"{"files":["src/lib.rs"],"total":1}"#, "{what}");
+        assert_eq!(
+            kept,
+            r#"{"files":["src/lib.rs"],"total":1,"watched":["src/lib.rs"],"watched_total":1}"#,
+            "{what}"
+        );
         assert_eq!(self.calls("merged "), 0, "{what}");
         assert!(
             self.reasons(job, "merge").is_empty(),
@@ -3127,6 +3135,96 @@ fn files_only_you_may_merge_wait_for_your_press_whatever_was_agreed() {
                 usize::from(way == "conflict" && !waits),
                 "{what}"
             );
+        }
+    }
+}
+
+/// `reviewed_first` 那份表，審程式的題目問「有沒有把檢查或權限放鬆」。
+fn loosened_first() -> String {
+    let text = reviewed_first("").replace("p/review.md", "p/review-loosened.md");
+    assert!(text.contains("p/review-loosened.md"));
+    text
+}
+
+/// 用問「有沒有放鬆」的題目審過、開著〔做到好〕：改到指定的檔也一路合進去，不停在「可以合併」、合併那格也不擋，合一次；
+/// 合併後還記得動到哪些把關檔（給「剛做完」那行）。舊題目照停在 `files_only_you_may_merge_wait_for_your_press_whatever_was_agreed`。
+#[test]
+fn with_the_new_review_through_merges_your_files_without_a_press() {
+    let mut r = Rig::new("ghf-only-loosened");
+    r.screens_known();
+    let table = snap_of(&loosened_first());
+    r.publish_snap(table.clone());
+    let job = r.open_with(table);
+    r.through(job, true);
+    r.only_you("demo", &["src/"]);
+    r.until_gate(job, "after");
+    assert_eq!(r.calls("merged "), 1);
+    assert!(r.reasons(job, "merge").is_empty(), "停過合併那格");
+    let sql = rusqlite::Connection::open(&r.db).unwrap();
+    let (state, kept): (String, String) = sql
+        .query_row(
+            "SELECT state, only_you FROM prs WHERE job_id = ?1",
+            [job],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(state, "merged");
+    assert!(kept.contains(r#""watched":["src/lib.rs"]"#), "{kept}");
+}
+
+/// 同上，合併那格在等檢查時按〔停〕：〔做到好〕那一版不再蓋得到，檢查綠了也不合，停在合併等你按。
+#[test]
+fn with_the_new_review_stopping_keeps_your_files_from_merging() {
+    let mut r = Rig::new("ghf-only-loosened-stop");
+    r.only_you("demo", &["src/"]);
+    let job = r.open_through(&loosened_first());
+    r.until_merging();
+    r.through(job, false);
+    r.tick_until("合併那格被收掉", |r| {
+        r.sys.behind.borrow().running.is_none()
+    });
+    r.hub_ci(fake::Ci::Green);
+    for _ in 0..30 {
+        r.engine.tick(cmd_job::now()).unwrap();
+        // 秒數證明沒發生：按〔停〕之後檢查綠了，巡查跑幾輪也不會送出合併
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(r.calls("merged "), 0);
+    let (step, why) = r.stopped(job);
+    assert!(
+        step == "merge" && why.contains("你按了〔停〕"),
+        "{step}：{why}"
+    );
+    r.press_and_merge_once(job, "停過");
+}
+
+/// 合併那格直接叫：改到指定的檔、本人沒按過時，派工單的 `through`（〔做到好〕過合併那關的那一版）就是這一版才合；
+/// 沒帶、帶的是別的一版都停。只差 `through` 一欄，拿掉 `merge.rs` 那道的 `covers` 會紅。
+#[test]
+fn the_merge_takes_only_the_version_through_passed() {
+    for (n, (what, through, merges)) in [
+        ("沒帶", None, false),
+        ("別的一版", Some("b".repeat(40)), false),
+        ("就是這一版", Some(String::new()), true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let s = site(&format!("only-through-{n}"));
+        s.coded(1, "pub fn a() { 1; }\n");
+        workspace_common::assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
+        let pr = workspace_common::pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
+        s.hub_set(|st| st.faults.ci_default = fake::Ci::Green);
+        let mut order = s.gh_order(1, 7, "merge", Some(pr.clone()), &[&pr.head]);
+        let gh = order.workspace.as_mut().unwrap().github.as_mut().unwrap();
+        gh.only_you = vec!["src/".to_string()];
+        gh.through = through.map(|t| if t.is_empty() { pr.head.clone() } else { t });
+        let o = s.gh_act(&order);
+        if merges {
+            workspace_common::assert_passed(o);
+        } else {
+            let why = workspace_common::broken(o);
+            assert!(why.contains("指定要自己按的檔"), "{what}：{why}");
         }
     }
 }
@@ -3343,6 +3441,33 @@ fn moving_a_submodule_pointer_counts_as_touching_it() {
     assert_eq!((many.files.len(), many.total), (5, 7), "只列前 5 個");
     assert_eq!(judge(&["docs/"], None), None, "沒改到");
     assert_eq!(judge(&[], None), None, "沒登記");
+}
+
+/// 專案沒登記清單、改到 `.github/` 底下的：等檢查那格照樣記下動到的把關檔（給「剛做完」那行），指定的檔是空的，不會因此停。
+#[test]
+fn touching_ci_is_listed_even_without_a_list() {
+    let s = site("only-watched");
+    s.coded(1, "pub fn a() { 1; }\n");
+    let control = s.control(1);
+    std::fs::create_dir_all(control.join(".github/workflows")).unwrap();
+    std::fs::write(control.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
+    sh_git(&control, &["add", "-A"]);
+    sh_git(&control, &["commit", "-q", "-m", "改檢查設定"]);
+    workspace_common::assert_passed(s.gh_act(&s.gh_order(1, 4, "push-branch", None, &[])));
+    let pr = workspace_common::pr_of(&s.gh_act(&s.gh_order(1, 5, "open-pr", None, &[])));
+    s.hub_set(|st| st.faults.ci_default = fake::Ci::Green);
+    let order = s.gh_order(1, 6, "wait-ci", Some(pr), &[]);
+    let found = workspace_common::pr_of(&s.gh_act(&order))
+        .only_you
+        .expect("沒記下動到的把關檔");
+    assert_eq!(
+        (found.files, found.watched, found.watched_total),
+        (
+            Vec::<String>::new(),
+            vec![".github/workflows/ci.yml".to_string()],
+            1
+        )
+    );
 }
 
 /// `reviewed_first` 那份表，另外交條件、鎖條件（一律被條件跳過，跳過時照樣鎖），推之前先在這台電腦跑檢查，審程式改在開 PR 之後逐條判。

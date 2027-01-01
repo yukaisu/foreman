@@ -21,7 +21,7 @@ use foreman_core::criteria::{Check as Line, Judged, Report, Verdict};
 use foreman_core::decide::{Effect, Event, Note, Refusal, Status, Why};
 use foreman_core::table::{Body, CONCLUSION, Value as Fact};
 use std::collections::BTreeMap;
-use store_common::readable;
+use store_common::{readable, snapshot_of};
 use web_store::World;
 
 /// 開資料夾與分支 → 方向 → 示意圖 → 計畫 → 審計畫 → 核准計畫 → 等你按〔開始寫程式〕 → 實作 → 收回 → 推 → 審程式 → 等檢查 → 合併。
@@ -282,6 +282,8 @@ fn pr(how: &How, state: &str) -> PrSaid {
                 files: vec!["hooks/gate.py".to_string()],
                 total: 1,
                 pressed: (!pressed.is_empty()).then(|| pressed.to_string()),
+                watched: Vec::new(),
+                watched_total: 0,
             })
         }),
     }
@@ -1513,4 +1515,250 @@ fn the_panel_tells_when_the_pr_is_not_the_latest_version() {
         let panel = got.unwrap_or_else(|_| panic!("面板讀不出來"));
         assert_eq!(panel["panel"]["facts"]["review"]["latest"], latest, "{key}");
     }
+}
+
+/// 每一格共用的題目裡問了「有沒有把檢查或權限放鬆」（`said::LOOSENED`）：只有審程式那格會拿它來認新題目。
+const LOOSENED_PROMPT: &str = "做一件事。合併前寫有沒有把檢查或權限放鬆";
+
+/// 跟 `begin` 一樣，題目換成 `prompt`。
+fn begin_asking(
+    w: &mut World,
+    key: &'static str,
+    prompt: &str,
+    on: bool,
+    until: &str,
+    how: &How,
+) -> JobId {
+    let id = w.open_with(key, "做到好", FULL, true, |job| {
+        job.snapshot = snapshot_of(FULL, prompt);
+    });
+    if on {
+        press(w, id);
+    }
+    go(w, id, "land", how);
+    at_gate(w, id, "dir");
+    w.approve(id);
+    go(w, id, until, how);
+    id
+}
+
+/// 走到等檢查、（要的話）在〔對話〕說一句，交「過」：停在合併或走進合併那格。
+fn to_merge(w: &mut World, key: &'static str, prompt: &str, how: &How) -> JobId {
+    let id = begin_asking(w, key, prompt, true, "ci", how);
+    if how.said {
+        w.you_said(id, "謝謝");
+    }
+    pass(w, id, how);
+    id
+}
+
+/// 換到題目是 `prompt` 的步驟表：凍結內容換掉、記一筆換版（跟真的換版一樣，不重跑已經過的格子）。
+fn switch_to(w: &mut World, id: JobId, prompt: &str) {
+    let key: &'static str = Box::leak(format!("新表-{id}").into_boxed_str());
+    let donor = w.open_with(key, "新表", FULL, false, |job| {
+        job.snapshot = snapshot_of(FULL, prompt);
+    });
+    w.exec(
+        "UPDATE jobs SET fingerprint = (SELECT fingerprint FROM jobs WHERE id = ?2), version = version + 1 WHERE id = ?1",
+        [id, donor],
+    );
+    w.exec(
+        "INSERT INTO history (job_id, seq, at, version, actor, note) \
+         SELECT ?1, max(seq) + 1, max(at), max(version), 'program', '{\"kind\":\"table_switched\"}' FROM history WHERE job_id = ?1",
+        [id],
+    );
+}
+
+/// 用問「有沒有放鬆」的題目審過、開著〔做到好〕：改到指定的檔或檢查腳本都自己合，審的人說放鬆了、多做了、或答的不是題目教的樣子才停。
+/// 舊題目同樣的情況照停；「不用：動到…」在舊題目算要先看。拿掉 `by_lists`、或把收尾巴放到舊題目，對應那幾列會紅。
+#[test]
+fn with_the_new_review_only_loosening_stops_not_the_files_it_touches() {
+    let mut w = World::empty("through_loosened");
+    let how = |look: &'static str, guarded: &'static str, yours: Option<&'static str>| How {
+        look: Some(look),
+        guarded,
+        yours,
+        ..FINE
+    };
+    let touches = "不用：動到合併判斷，沒有放鬆";
+    use ThroughStop::*;
+    let cases: Vec<(&str, &str, How, Option<ThroughStop>)> = vec![
+        (
+            "新：改到檢查腳本",
+            LOOSENED_PROMPT,
+            how("不用", "scripts/checks.sh", None),
+            None,
+        ),
+        (
+            "新：改到指定的檔",
+            LOOSENED_PROMPT,
+            how("不用", "", Some("")),
+            None,
+        ),
+        (
+            "新：兩樣都改、答動到",
+            LOOSENED_PROMPT,
+            how(touches, ".github/workflows/ci.yml", Some("")),
+            None,
+        ),
+        (
+            "新：放鬆了",
+            LOOSENED_PROMPT,
+            how(
+                "放鬆了：以前重畫超過 400 毫秒就擋下，合進去之後只印出時間",
+                "",
+                None,
+            ),
+            Some(LookFirst(
+                "放鬆了：以前重畫超過 400 毫秒就擋下，合進去之後只印出時間".into(),
+            )),
+        ),
+        (
+            "新：多做了",
+            LOOSENED_PROMPT,
+            how("多做了：加了一顆匯出按鈕", "", None),
+            Some(LookFirst("多做了：加了一顆匯出按鈕".into())),
+        ),
+        (
+            "新：嘴上不用、後面寫放鬆了，卡上拿掉不用兩個字",
+            LOOSENED_PROMPT,
+            how("不用：放鬆了：逾時改算過", "", None),
+            Some(LookFirst("放鬆了：逾時改算過".into())),
+        ),
+        (
+            "新：不用，但…",
+            LOOSENED_PROMPT,
+            how("不用，但動到合併判斷", "", None),
+            Some(LookFirst("不用，但動到合併判斷".into())),
+        ),
+        ("舊：都沒改到", "做一件事", how("不用", "", None), None),
+        (
+            "舊：改到檢查腳本",
+            "做一件事",
+            how("不用", "scripts/checks.sh", None),
+            Some(Guarded("scripts/checks.sh".into())),
+        ),
+        (
+            "舊：改到指定的檔",
+            "做一件事",
+            how("不用", "", Some("")),
+            Some(OnlyYou),
+        ),
+        (
+            "舊：答動到",
+            "做一件事",
+            how(touches, "", None),
+            Some(LookFirst("動到合併判斷，沒有放鬆".into())),
+        ),
+        // 另外四種照舊停：話還在談、沒畫過示意圖（`with_ui` 的表，這裡用不到）、不是最新、別人推的。
+        (
+            "新：說的話沒人照做",
+            LOOSENED_PROMPT,
+            How {
+                said: true,
+                ..how("不用", "", Some(""))
+            },
+            Some(WordsWaiting),
+        ),
+        (
+            "新：不是最新",
+            LOOSENED_PROMPT,
+            How {
+                latest: false,
+                ..how("不用", "", Some(""))
+            },
+            Some(NotLatest),
+        ),
+        (
+            "新：別人推的",
+            LOOSENED_PROMPT,
+            How {
+                others: 1,
+                ..how("不用", "", Some(""))
+            },
+            Some(Others),
+        ),
+    ];
+    for (key, prompt, how, want) in cases {
+        let id = to_merge(&mut w, key, prompt, &how);
+        assert_eq!(stop(&w, id), want, "{key}");
+        if want.is_none() {
+            running(&w, id, "land");
+            assert_eq!(head(&w, id).as_deref(), Some("a1"), "{key}");
+            // 合併那格的派工單帶的那一版：只有新題目審過的才有，舊題目的過了關、之後才登記清單，合併那格照停。
+            let carried = (prompt == LOOSENED_PROMPT).then(|| "a1".to_string());
+            assert_eq!(w.reader.through_head(id).unwrap(), carried, "{key}");
+        } else {
+            at_gate(&w, id, "merge");
+        }
+    }
+
+    // 沒開〔做到好〕、只勾〔檢查過了就自己合〕：新題目也照舊，改到指定的檔停；審的人答什麼本來就不看，答動到、放鬆了都照過。
+    for (key, how, stops) in [
+        (
+            "新：只勾另一個、改到指定的檔",
+            how("不用", "", Some("")),
+            true,
+        ),
+        ("新：只勾另一個、答動到", how(touches, "", None), false),
+        (
+            "新：只勾另一個、答放鬆了",
+            how("放鬆了：逾時改算過", "", None),
+            false,
+        ),
+    ] {
+        let id = begin_asking(&mut w, key, LOOSENED_PROMPT, false, "ci", &how);
+        for _ in 0..3 {
+            w.approve(id);
+            go(&w, id, "ci", &how);
+        }
+        send(&w, id, GrantWhat::Merge, true, None).unwrap();
+        pass(&w, id, &how);
+        assert_eq!(step(&w, id), if stops { "merge" } else { "land" }, "{key}");
+    }
+    // 按〔停〕之後，同一件不再照〔做到好〕過。
+    let id = to_merge(
+        &mut w,
+        "新：按停",
+        LOOSENED_PROMPT,
+        &how("不用", "", Some("")),
+    );
+    running(&w, id, "land");
+    halt(&w, id).unwrap();
+    assert_eq!(head(&w, id), None);
+    assert_eq!(w.reader.through_head(id).unwrap(), None);
+}
+
+/// 用舊題目審過、之後才換到問「有沒有放鬆」的表：沒有人替它答過這題，改到指定的檔照停；換表之後才審的就照新題目。
+#[test]
+fn a_review_under_the_old_prompt_still_stops_after_switching_until_reviewed_again() {
+    let mut w = World::empty("through_loosened_switch");
+    let how = How {
+        guarded: "scripts/checks.sh",
+        yours: Some(""),
+        ..FINE
+    };
+    let id = begin_asking(&mut w, "審過才換", "做一件事", true, "ci", &how);
+    switch_to(&mut w, id, LOOSENED_PROMPT);
+    pass(&w, id, &how);
+    at_gate(&w, id, "merge");
+    assert_eq!(
+        stop(&w, id),
+        Some(ThroughStop::Guarded("scripts/checks.sh".into()))
+    );
+
+    let id = begin_asking(&mut w, "換了才審", "做一件事", true, "review", &how);
+    switch_to(&mut w, id, LOOSENED_PROMPT);
+    go(&w, id, "land", &how);
+    running(&w, id, "land");
+
+    // 反過來，新題目審過又換回舊題目的表：凍結的題目沒有那幾個字，照清單停。
+    let id = begin_asking(&mut w, "換回舊的", LOOSENED_PROMPT, true, "ci", &how);
+    switch_to(&mut w, id, "做一件事");
+    pass(&w, id, &how);
+    at_gate(&w, id, "merge");
+    assert_eq!(
+        stop(&w, id),
+        Some(ThroughStop::Guarded("scripts/checks.sh".into()))
+    );
 }

@@ -1776,8 +1776,9 @@ pub struct PrSaid {
     /// （`github/since_agreed.rs`），其他交回的、從資料檔讀出來的一律是 `None`。每次交回都整個換掉資料檔的 `prs.resolved`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved: Option<Box<Resolved>>,
-    /// 改到專案指定「一定要使用者本人按〔合併〕」的檔：只有等檢查判綠的那一刻可能有值（`github/merge.rs` 的 `only_you_in`），
-    /// 其他交回的、從資料檔讀出來的一律是 `None`。每次交回都整個換掉資料檔的 `prs.only_you`。
+    /// 改到專案指定「一定要使用者本人按〔合併〕」的檔與其他把關檔：只有等檢查判綠的那一刻可能有值（`github/merge.rs` 的 `only_you_in`），
+    /// 其他交回的、從資料檔讀出來的一律是 `None`。每次交回都整個換掉資料檔的 `prs.only_you`；
+    /// 例外是交回已合併、這裡又是 `None` 的，留著原本的（`apply.rs` 的 `write_pr`），合併後才列得出動到哪些把關檔。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_you: Option<Box<OnlyYou>>,
 }
@@ -1793,6 +1794,21 @@ pub struct OnlyYou {
     /// 本人按〔合併〕時看到的那一版，而且蓋得到這一版（就是它，或程式從它接著併主分支做出的）；蓋不到是 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressed: Option<String>,
+    /// 這一版改到的把關檔：上面那些指定的檔、登記的檢查腳本、`.github/` 底下的，最多 `only_you::SHOWN` 個。
+    /// 專案沒登記清單也算。不拿來判停不停（停不停只看 `files`），合併後給「剛做完」那行列出來（`Snap::handed_over`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watched: Vec<String>,
+    /// 把關檔全部改到幾個。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub watched_total: usize,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde 的 skip_serializing_if 一定傳參考"
+)]
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// 程式重算一次「使用者同意的那一版」跟主分支怎麼合，認得 PR 那一版只多了解衝突的那幾處（怎麼認見 `github/since_agreed.rs`）。

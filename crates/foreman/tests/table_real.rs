@@ -15,7 +15,7 @@ use foreman_core::criteria::Report;
 use foreman_core::decide::{Event, Status, decide, new_job};
 use foreman_core::handbook::marks;
 use foreman_core::needs_you::ask_at;
-use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO};
+use foreman_core::said::{LOOK_FIRST, LOOK_FIRST_NO, LOOSENED};
 use foreman_core::table::{Body, FactSource, Step, Table, Value, parse};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -692,7 +692,7 @@ fn code_review_does_not_ask_to_look_again_at_ci_changes() {
         .and_then(|t| t.split("\n- ").next())
         .expect("審程式那份沒有「要不要先給使用者看」那段");
     for want in [
-        "`.github/` 底下的改動不算進下面四種，不因此寫要先看",
+        "`.github/` 底下的改動不算進下面兩種，不因此寫要先看",
         "內容再變會再停一次",
         "在 `.github/` 以外碰到任何一種，照樣寫",
     ] {
@@ -1143,6 +1143,46 @@ fn every_real_table_wakes_the_way_out_test() {
         missing.is_empty(),
         "scripts/long-tests.mjs 的 always_a_way_out 那一列少了：{missing:?}"
     );
+}
+
+/// 「把檢查或權限放鬆」怎麼算，審計畫、一般的審程式、小修的審程式三份寫同一段（`<!-- 放鬆 -->` 包住），一字不差：
+/// 開著〔做到好〕、用這幾份審過的工作不再因為改到哪個檔停，全靠這段判；一份改了、另兩份沒跟上，同一件事三處判法不一樣。
+/// 程式靠凍結的題目裡有沒有 `LOOSENED` 認新題目（`store/grant.rs` 的 `asked_loosened`），所以每份都要有那幾個字。
+#[test]
+fn the_three_reviews_define_loosened_the_same_way() {
+    let block = |path: &str| {
+        let text = std::fs::read_to_string(root().join(path)).unwrap();
+        let (_, rest) =
+            (text.split_once("<!-- 放鬆 -->\n")).unwrap_or_else(|| panic!("{path} 沒有放鬆那段"));
+        let (body, _) =
+            (rest.split_once("<!-- /放鬆 -->")).unwrap_or_else(|| panic!("{path} 放鬆那段沒收尾"));
+        assert!(body.contains(LOOSENED), "{path} 的定義沒寫「{LOOSENED}」");
+        assert_eq!(text.matches("<!-- 放鬆 -->").count(), 1, "{path} 寫了兩段");
+        body.to_string()
+    };
+    let code = block("tables/prompts/code-review.md");
+    for path in [
+        "tables/prompts/small/code-review.md",
+        "tables/prompts/plan-review.md",
+    ] {
+        assert_eq!(block(path), code, "{path} 跟一般的審程式那段不一樣");
+    }
+    for path in [
+        "tables/prompts/code-review.md",
+        "tables/prompts/small/code-review.md",
+    ] {
+        let text = std::fs::read_to_string(root().join(path)).unwrap();
+        assert!(
+            text.contains("「不用：動到…」")
+                && text.contains("「放鬆了：")
+                && text.contains("「多做了："),
+            "{path} 沒教三種答法"
+        );
+        assert!(
+            text.contains("交件表格上那句只寫了兩個字的答法，照這裡的"),
+            "{path} 沒說交件表格那句照這裡的"
+        );
+    }
 }
 
 /// 審計畫的題目要 AI 答「開工前要不要先給使用者看」：沒有的話 AI 一件都標不上，也沒有別的測試會紅。

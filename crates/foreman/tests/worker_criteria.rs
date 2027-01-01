@@ -615,7 +615,7 @@ fn whether_to_look_first_is_kept_only_from_a_review() {
     }
 }
 
-/// 補正那一輪整張表重交：第一輪說過要先給使用者看的，改口成「不用」也照第一輪的；其他照這一輪交的。
+/// 補正那一輪整張表重交：第一輪說過要先給使用者看的，改口成「不用」（或「不用：動到…」）也照第一輪的；其他照這一輪交的。
 #[test]
 fn a_fix_round_cannot_take_back_look_first() {
     for (first, again, want) in [
@@ -630,6 +630,28 @@ fn a_fix_round_cannot_take_back_look_first() {
         (Some(" 不用 "), Some("不用"), Some("不用")),
         (None, Some("不用"), Some("不用")),
         (None, None, None),
+        // 新題目的「不用：動到…」：這一輪改口成它也算收回，留前面說的放鬆；前面說的是它，
+        // 這一輪說放鬆了就照放鬆，只剩兩個字的「不用」不蓋掉它（那句要寫進合併後的結果）。
+        (
+            Some("放鬆了：逾時改算過"),
+            Some("不用：動到合併判斷"),
+            Some("放鬆了：逾時改算過"),
+        ),
+        (
+            Some("放鬆了：逾時改算過"),
+            Some("不用"),
+            Some("放鬆了：逾時改算過"),
+        ),
+        (
+            Some("不用：動到合併判斷"),
+            Some("放鬆了：逾時改算過"),
+            Some("放鬆了：逾時改算過"),
+        ),
+        (
+            Some("不用：動到合併判斷"),
+            Some("不用"),
+            Some("不用：動到合併判斷"),
+        ),
     ] {
         let read = |said: Option<&str>| {
             FormSaid::read(Some(&serde_json::json!({"summary": {"look_first": said}}))).0

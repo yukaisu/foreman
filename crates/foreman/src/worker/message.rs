@@ -22,7 +22,7 @@ use crate::store::{GoalChanged, JobId, Millis};
 use foreman_core::card::Card;
 use foreman_core::criteria::ByChecks;
 use foreman_core::decide::ChildSpec;
-use foreman_core::said::{CARD, EXPLAIN, LOOK_FIRST_NO, SORTS, TEXT_KINDS};
+use foreman_core::said::{CARD, EXPLAIN, SORTS, TEXT_KINDS, look_no};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -857,15 +857,18 @@ impl Summary {
         keep(&mut self.how, how);
         keep(&mut self.not_doing, not_doing);
         keep(&mut self.review_note, review_note);
-        let no = |s: &String| s.trim() == LOOK_FIRST_NO;
-        let keep_yes = |now: &mut Option<String>, old: Option<String>| {
-            if old.as_ref().is_some_and(|s| !no(s)) && now.as_ref().is_some_and(no) {
+        // `tail`：這一輪的「不用：動到…」也算改口成不用；前一輪的只認剛好兩個字，所以「不用：動到…」不會被「不用」蓋掉，
+        // 「放鬆了…」也不會被「不用：動到…」蓋掉。示意圖那句沒有尾巴的答法。
+        let keep_yes = |now: &mut Option<String>, old: Option<String>, tail: bool| {
+            if old.as_ref().is_some_and(|s| !look_no(s, false))
+                && now.as_ref().is_some_and(|s| look_no(s, tail))
+            {
                 *now = None;
             }
             keep(now, old);
         };
-        keep_yes(&mut self.look_first, look_first);
-        keep_yes(&mut self.mockup_first, mockup_first);
+        keep_yes(&mut self.look_first, look_first, true);
+        keep_yes(&mut self.mockup_first, mockup_first, false);
         keep(&mut self.outcome, outcome);
         keep(&mut self.changes, changes);
         keep(&mut self.checks, checks);
