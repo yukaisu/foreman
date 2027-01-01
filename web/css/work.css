@@ -615,3 +615,33 @@ button.crumb{text-decoration:underline;text-decoration-color:var(--edge-3);text-
 .sb .lc .tx{overflow-wrap:anywhere}
 .sb .lc .acts{margin-top:8px}
 .copybox{position:fixed;top:0;left:0;width:1px;height:1px;opacity:0}
+
+/* 〔還沒開成工作的事〕：最上面記一句，下面照專案一組一框，組頭可收合；最後是最近劃掉的 */
+.nt-add{display:grid;gap:6px;margin-bottom:14px}
+.nt-in{display:flex;flex-wrap:wrap;gap:8px}
+.nt-in>.nw-in{flex:1 1 240px;min-height:40px}
+.nt-go{display:flex;flex:1 0 auto;gap:8px}
+.nt-go select.nw-in{flex:1 1 auto;width:auto;max-width:16em;min-height:40px;padding:6px 10px}
+.nt-go .btn{min-height:40px;padding:0 16px}
+.nt-res:not(:has(:not(:empty))){display:none}
+.nt-none{padding:12px 2px}
+.nt-g{border:1px solid rgba(170,198,224,.26);border-radius:9px;background:rgba(40,54,66,.45)}
+.nt-g+.nt-g{margin-top:10px}
+.nt-g>summary{display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:9px;cursor:pointer;list-style:none}
+.nt-g>summary::-webkit-details-marker{display:none}
+.nt-g>summary>.ic{width:11px;height:11px;color:var(--ink-2);transition:transform .18s var(--ease)}
+.nt-g[open]>summary>.ic{transform:rotate(90deg)}
+.nt-g>summary:hover{background:rgba(170,198,224,.08)}
+.nt-g>summary b{font-size:15px;overflow-wrap:anywhere}
+.nt-g>summary .n{color:var(--ink-3);font-weight:600}
+.sb .nt-g ul.it{margin:0}
+.nt-g .it li{padding:10px 14px}
+.nt-g .wt{flex-basis:160px}
+.nt-g .wt b{font-weight:500}
+.nt-g .wt span{display:block;margin-top:2px;color:var(--ink-3)}
+.nt-more>summary{padding:10px 14px;border-top:1px solid var(--line);cursor:pointer;list-style:none}
+.nt-more>summary::-webkit-details-marker{display:none}
+.nt-more>summary:hover{background:rgba(170,198,224,.08)}
+.nt-more[open] .mo,.nt-more:not([open]) .less{display:none}
+.nt-gone{margin-top:18px}
+@media (prefers-reduced-motion:reduce){.nt-g>summary>.ic{transition:none}}

@@ -182,7 +182,7 @@ function draw({ enter = false, auto = false } = {}) {
   // 已經算在卡片與指揮線上的剩事，〔收尾〕不再算一次。
   const wrapN = wrapCountOf(wrap, leftOnBoard(model));
   const notices = noticeCount(s);
-  const entries = { wrap: { n: wrapN, hot: wrapN > 0 }, digest: { badge: s?.digest?.seen === false ? '新' : null, hot: s?.digest?.seen === false }, notice: { n: notices, hot: false } };
+  const entries = { wrap: { n: wrapN, hot: wrapN > 0 }, digest: { badge: s?.digest?.seen === false ? '新' : null, hot: s?.digest?.seen === false }, notice: { n: notices, hot: false }, notes: { n: Array.isArray(s?.notes) ? s.notes.length : 0, hot: false } };
   const alerts = s ? alertsOf(view, TZ) : [];
   const foot = { quota: quotaOf(s?.accounts, view.now, TZ), fresh: view.versionChanged === true };
   renderNew(view, model, env);
