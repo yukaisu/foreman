@@ -1777,12 +1777,14 @@ impl Reader {
         self.leftover_rows(&format!("l.job_id = ?1 AND {LATEST}"), job)
     }
 
-    /// `since` 之後人關掉的剩事：劃掉的，與人記成做好了的（收進小事清單的是程式記的、拿不回來，不給）。
+    /// `since` 之後人關掉的剩事：劃掉的，與人記成做好了的。程式記成做好了的不給：收進小事清單、
+    /// 小事那批交回來說沒做成而放回清單的（`chore_id` 是空的），都還在清單上、拿不回來。
     /// 結論還沒收掉的工作列的先不給。
     pub fn leftovers_closed(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
         let at = conclusion::later("l.settled_at", "s");
         let only = format!(
-            "(l.state = 'dropped' OR (l.state = 'done' AND l.chore_id IS NULL)) AND {at} >= ?1 AND {LATEST}"
+            "(l.state = 'dropped' OR (l.state = 'done' AND l.chore_id IS NULL AND l.actor IS NOT 'program')) \
+             AND {at} >= ?1 AND {LATEST}"
         );
         self.without_open_conclusions(self.leftover_rows(&only, since)?, &mut BTreeMap::new())
     }
