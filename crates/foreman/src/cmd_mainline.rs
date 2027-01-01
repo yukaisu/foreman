@@ -12,7 +12,6 @@ use crate::inbox::door::Door;
 use crate::store::codes::label;
 use crate::store::sorted::short_quote;
 use crate::store::{MainFact, MainSettled, MainlineSet, OffLine, StoreError, Words};
-use crate::taipei::month_day;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -271,15 +270,17 @@ fn settled_lines(found: &MainSettled) -> Vec<String> {
     out
 }
 
-/// 「12/29，C1090，他說「…」「…」」；沒有引到原話的（舊看板搬來的）只寫日期與哪件。
+/// 「12/29，C1090，他說「…」「…」」；從舊看板抄來的寫「11/16，舊看板 T12，出處：…」（出處照原文，沒寫日期印「日期沒寫」）。
 fn where_said(f: &MainFact) -> String {
-    let job = label(f.job, f.code.as_deref());
-    let at = month_day(f.said_at());
+    let (at, by) = (f.day(), f.by());
+    if let Some(source) = &f.source {
+        return format!("{at}，{by}，出處：{}", plain(source));
+    }
     let quotes: Vec<String> = (f.said.iter())
         .map(|(q, _)| format!("「{}」", short_quote(q)))
         .collect();
     match quotes.is_empty() {
-        true => format!("{at}，{job}"),
-        false => format!("{at}，{job}，他說{}", quotes.concat()),
+        true => format!("{at}，{by}"),
+        false => format!("{at}，{by}，他說{}", quotes.concat()),
     }
 }

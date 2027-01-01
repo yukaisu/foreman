@@ -312,7 +312,7 @@ fn merging_carries_where_the_settled_ones_went() {
     let (ns, f, line) = &view.main[0];
     assert_eq!(
         (ns.as_slice(), f.job, line.as_deref()),
-        (&[3, 4][..], old, Some(LINE))
+        (&[3, 4][..], Some(old), Some(LINE))
     );
     assert_eq!(f.body, "只顯示有或沒有；沒貨的排最後面");
     let here = [

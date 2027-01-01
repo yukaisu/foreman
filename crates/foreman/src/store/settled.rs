@@ -29,6 +29,10 @@
 //!   主線本來空白的那件，補上主線或併進有主線的那件時不問「（換掉舊的）」：那一刻沒有 AI 可以問。
 //!   同主題照他說的時間比，晚說的算數，原有的列在換掉過。
 //!
+//! - 從舊看板抄來的列（`board` 有值、沒有 `job_id`，抄的那一步在 `settled_pull.rs`）沒有人引它，上面兩種不算數的判法對它都是假的：
+//!   範圍照登記的舊代號現查（`rows_in`），他說的時間用抄的時候記下的（`said_at`），舊看板表裡不見了（`gone_at`）算他改口（`recanted`）。
+//!   其餘判法不分兩種，靠抄進來時記好的 `over` 認得。
+//!
 //! 這規則在規劃時拿最小原型隨機跑過幾千組操作，`tests/store_settled.rs` 的隨機那支照同樣的方式比。
 
 use super::{frozen, load, mainline, parse_state};
@@ -132,7 +136,8 @@ pub struct Gone {
     pub job: String,
 }
 
-/// 主線定過的一件。`said` 是引的那幾句（原話, 他說的時間），舊的在前；`job` 是在哪件談定的；
+/// 主線定過的一件。`said` 是引的那幾句（原話, 他說的時間），舊的在前；`job` 是在哪件談定的（從舊看板抄來的是 `None`，
+/// 改記 `board` 舊看板的主線代號與 `source` 出處那格原文）；`on` 是比先後用的時間（`said_at`，沒有是 0）；
 /// `olds` 是同主題換掉過的（沒重寫過的才列），新的在前，它們自己的 `olds` 是空的。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MainFact {
@@ -140,23 +145,51 @@ pub struct MainFact {
     pub topic: String,
     pub body: String,
     pub said: Vec<(String, Millis)>,
-    pub job: JobId,
+    pub job: Option<JobId>,
     pub code: Option<String>,
+    pub board: Option<String>,
+    pub source: Option<String>,
     pub at: Millis,
+    pub on: Millis,
     pub olds: Vec<MainFact>,
 }
 
 impl MainFact {
-    /// 他說的時間：引的那幾句裡最晚的。
+    /// 比先後用的時間（`fact` 照 `said_at` 算好放進 `on`）：抄來的沒有引到話，不能退回寫進來的時間，不然會被當成最新。
     pub fn said_at(&self) -> Millis {
-        self.said.iter().map(|(_, at)| *at).max().unwrap_or(self.at)
+        self.on
+    }
+
+    /// 在哪談定的：foreman 的寫那件（「C1090」）；抄來的寫「舊看板 T12」，從出處開頭「線 <代號>」抓，抓不到寫主線代號。
+    pub fn by(&self) -> String {
+        if let Some(job) = self.job {
+            return label(job, self.code.as_deref());
+        }
+        let from = self.source.as_deref().and_then(line_code);
+        format!("舊看板 {}", from.or(self.board.as_deref()).unwrap_or("?"))
+    }
+
+    /// 哪天：「12/29」；抄來的出處沒寫日期印「日期沒寫」。
+    pub fn day(&self) -> String {
+        match self.on {
+            0 => "日期沒寫".to_string(),
+            on => month_day(on),
+        }
     }
 
     /// 一行看得懂的：「內容（12/29，C1090）」。
     pub fn shown(&self) -> String {
-        let job = label(self.job, self.code.as_deref());
-        format!("{}（{}，{job}）", self.body, month_day(self.said_at()))
+        format!("{}（{}，{}）", self.body, self.day(), self.by())
     }
+}
+
+/// 出處開頭「線 T12，…」的代號；不是這樣開頭的是 `None`。
+fn line_code(source: &str) -> Option<&str> {
+    let rest = source.trim_start().strip_prefix('線')?.trim_start();
+    let end = rest
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(rest.len());
+    (end > 0).then(|| &rest[..end])
 }
 
 /// 一件工作談定的事各去了哪裡（`job settled`）。
@@ -295,7 +328,7 @@ pub fn topic_key(topic: &str) -> String {
 
 /// 比主題的範圍：有主線的照主線，空白的只跟同一件（`home`）比。
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Scope {
+pub(super) enum Scope {
     Line(String),
     Home(JobId),
 }
@@ -337,8 +370,13 @@ fn next_seq(conn: &Connection, c: &Cite) -> Result<Option<i64>, StoreError> {
         .optional()?)
 }
 
-/// 他改口了：引它的某一條在下一次交代之前（沒有下一次的，到現在）多了一列。
+/// 他改口了：引它的某一條在下一次交代之前（沒有下一次的，到現在）多了一列；
+/// 從舊看板抄來的，舊看板表裡已經沒有它也算。
 fn recanted(conn: &Connection, row: i64) -> Result<bool, StoreError> {
+    let sql = "SELECT gone_at IS NOT NULL FROM mainline_settled WHERE id = ?1";
+    if conn.query_row(sql, [row], |r| r.get::<_, bool>(0))? {
+        return Ok(true);
+    }
     for c in cites(conn, row)? {
         let after = match next_seq(conn, &c)? {
             Some(seq) => Some(seq),
@@ -367,10 +405,11 @@ fn stands(conn: &Connection, row: i64) -> Result<bool, StoreError> {
     Ok(!recanted(conn, row)? && !rewritten(conn, row)?)
 }
 
-/// 他說的時間：引的那幾句裡最晚的。
-fn said_at(conn: &Connection, row: i64) -> Result<Millis, StoreError> {
-    let sql = "SELECT coalesce(max(s.said_at), 0) FROM settled_to t \
-         JOIN said_sorted s ON s.job_id = t.job_id AND s.seq = t.seq WHERE t.settled = ?1";
+/// 他說的時間：引的那幾句裡最晚的；沒有引到話的（從舊看板抄來的）用抄的時候記下的，再沒有是 0（排最舊）。
+pub(super) fn said_at(conn: &Connection, row: i64) -> Result<Millis, StoreError> {
+    let sql = "SELECT coalesce((SELECT max(s.said_at) FROM settled_to t \
+         JOIN said_sorted s ON s.job_id = t.job_id AND s.seq = t.seq WHERE t.settled = ?1), \
+         (SELECT said_at FROM mainline_settled WHERE id = ?1), 0)";
     Ok(conn.query_row(sql, [row], |r| r.get(0))?)
 }
 
@@ -422,22 +461,40 @@ fn rows_in(
     scope: &Scope,
     key: Option<&str>,
 ) -> Result<Vec<(i64, String)>, StoreError> {
-    let sql =
-        "SELECT id, job_id, key FROM mainline_settled WHERE ?1 IS NULL OR key = ?1 ORDER BY id";
+    let sql = "SELECT id, job_id, board, key FROM mainline_settled \
+         WHERE ?1 IS NULL OR key = ?1 ORDER BY id";
     let mut stmt = conn.prepare(sql)?;
-    let all = stmt.query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    let all: Vec<(i64, JobId, String)> = all.collect::<Result<_, _>>()?;
+    let all = stmt.query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+    type Row = (i64, Option<JobId>, Option<String>, String);
+    let all: Vec<Row> = all.collect::<Result<_, _>>()?;
     let mut scopes: BTreeMap<JobId, Scope> = BTreeMap::new();
+    let mut boards: BTreeMap<String, Scope> = BTreeMap::new();
     let mut out = Vec::new();
-    for (id, job, key) in all {
-        let here = match scopes.get(&job) {
-            Some(s) => s.clone(),
-            None => scope_of(conn, job)?,
+    for (id, job, board, key) in all {
+        // 從舊看板抄來的沒有工作：照登記的舊代號現查算在哪條，之後改登記也自動對。
+        let here = match (job, board) {
+            (Some(job), _) => {
+                let s = match scopes.get(&job) {
+                    Some(s) => s.clone(),
+                    None => scope_of(conn, job)?,
+                };
+                scopes.insert(job, s.clone());
+                s
+            }
+            (None, Some(code)) => {
+                let s = match boards.get(&code) {
+                    Some(s) => s.clone(),
+                    None => Scope::Line(mainline::named(conn, &code)?),
+                };
+                boards.insert(code, s.clone());
+                s
+            }
+            // 表的檢查條件不允許；資料檔被手改過時跳過那列，不讓整個查詢失敗。
+            (None, None) => continue,
         };
         if &here == scope {
             out.push((id, key));
         }
-        scopes.insert(job, here);
     }
     Ok(out)
 }
@@ -456,18 +513,22 @@ fn past(conn: &Connection, scope: &Scope, key: &str, skip: &[i64]) -> Result<Vec
 /// 這個主題現在算數的那列；沒有是 `None`。照他說的時間由晚到早看，第一列站得住的就是它。
 /// 被他改口的那列換掉過的（`covered`）先拿掉：他說不要了，不代表要回到舊的；
 /// 但只拿掉它一路換掉過的，蓋不掉之後才寫的；工作換主線之後新主線上別件寫的，沒被它換掉過就不受影響。
-fn now(
+pub(super) fn now(
     conn: &Connection,
     scope: &Scope,
     key: &str,
     skip: &[i64],
 ) -> Result<Option<i64>, StoreError> {
     let gone = covered(conn, key, skip)?;
+    let here = past(conn, scope, key, skip)?;
+    let floor = recanted_floor(conn, &here)?;
     let mut rows = Vec::new();
-    for id in past(conn, scope, key, skip)? {
-        if !gone.contains(&id) {
-            rows.push((said_at(conn, id)?, id));
+    for id in here {
+        let at = said_at(conn, id)?;
+        if gone.contains(&id) || (floor.is_some_and(|f| at <= f) && from_board(conn, id)?) {
+            continue;
         }
+        rows.push((at, id));
     }
     rows.sort_unstable_by(|a, b| b.cmp(a));
     for (_, id) in rows {
@@ -476,6 +537,26 @@ fn now(
         }
     }
     Ok(None)
+}
+
+/// 範圍裡被他改口的 foreman 列，他說得最晚的時間；沒有是 `None`。
+/// 從舊看板抄來、比它早的列也不回來（`now`）：抄進來時 foreman 那列已經在、比抄來的晚，抄來的沒辦法記進誰的 `over`，
+/// 不這樣擋，他改口之後比它早的舊看板定案會跑回來；先抄、後寫的那種靠 `over` 就擋得住，兩種順序結果一樣。
+/// 只看範圍裡的：別條主線上他改口的，不動這條抄來的。舊看板拿掉的（`gone_at`）不算，同一條主線裡早的那列照樣算數。
+fn recanted_floor(conn: &Connection, rows: &[i64]) -> Result<Option<Millis>, StoreError> {
+    let mut floor = None;
+    for &id in rows {
+        if !from_board(conn, id)? && recanted(conn, id)? {
+            floor = floor.max(Some(said_at(conn, id)?));
+        }
+    }
+    Ok(floor)
+}
+
+/// 這列是從舊看板抄來的。
+fn from_board(conn: &Connection, row: i64) -> Result<bool, StoreError> {
+    let sql = "SELECT board IS NOT NULL FROM mainline_settled WHERE id = ?1";
+    Ok(conn.query_row(sql, [row], |r| r.get(0))?)
 }
 
 /// 這個主題裡，被他改口的那幾列寫入當下換掉的列，再一路往前追它們換掉的。
@@ -503,11 +584,25 @@ fn covered(conn: &Connection, key: &str, skip: &[i64]) -> Result<BTreeSet<i64>, 
 
 /// 一列的內容；`olds` 留空。
 fn fact(conn: &Connection, row: i64) -> Result<MainFact, StoreError> {
-    let sql = "SELECT job_id, topic, body, at FROM mainline_settled WHERE id = ?1";
-    let (job, topic, body, at): (JobId, String, String, Millis) =
-        conn.query_row(sql, [row], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?;
+    let sql = "SELECT job_id, topic, body, at, board, source FROM mainline_settled WHERE id = ?1";
+    type Row = (
+        Option<JobId>,
+        String,
+        String,
+        Millis,
+        Option<String>,
+        Option<String>,
+    );
+    let (job, topic, body, at, board, source): Row = conn.query_row(sql, [row], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+        ))
+    })?;
     // `follow` 抄過去的那幾筆引的是同一句，只列一次。
     let sql = "SELECT DISTINCT s.quote, s.said_at FROM settled_to t \
          JOIN said_sorted s ON s.job_id = t.job_id AND s.seq = t.seq WHERE t.settled = ?1 ORDER BY s.said_at, s.quote";
@@ -519,8 +614,11 @@ fn fact(conn: &Connection, row: i64) -> Result<MainFact, StoreError> {
         body,
         said: said.collect::<Result<_, _>>()?,
         job,
-        code: code_of(conn, job)?,
+        code: job.map(|j| code_of(conn, j)).transpose()?.flatten(),
+        board,
+        source,
         at,
+        on: said_at(conn, row)?,
         olds: Vec::new(),
     })
 }
@@ -1151,7 +1249,7 @@ fn cover_older(
             }
             (Some(Cover::Older), Some(old)) => {
                 let old = fact(conn, old)?;
-                let by = label(old.job, old.code.as_deref());
+                let by = old.by();
                 return refuse(
                     l.line,
                     format!(
@@ -1180,7 +1278,7 @@ fn topics_left_empty(
     let mut lost = Vec::new();
     for key in touched {
         if let Some(f) = gone(conn, scope, key)? {
-            let job = label(f.job, f.code.as_deref());
+            let job = f.by();
             lost.push(Gone {
                 topic: f.topic,
                 body: f.body,
@@ -1325,7 +1423,9 @@ impl Reader {
         }
         for (row, ns) in main {
             let f = fact(conn, row)?;
-            let line = scope_line(&scope_of(conn, f.job)?);
+            // 這件自己交代的那列一定是 foreman 寫的；資料檔被手改過時跳過，不讓整個查詢失敗。
+            let Some(job) = f.job else { continue };
+            let line = scope_line(&scope_of(conn, job)?);
             view.main.push((ns, f, line));
         }
         view.here = here.into_iter().map(|((_, why), ns)| (ns, why)).collect();

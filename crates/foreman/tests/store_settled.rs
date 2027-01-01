@@ -16,9 +16,9 @@ mod web_store;
 use foreman::store::said::{Gave, GaveSettled, Said};
 use foreman::store::sorted::{Reviewed, Sentence, SortDone, SortLine, SortWrite};
 use foreman::store::{
-    Act, Actor, Applied, By, Changed, Edit, EditAct, JobId, Lapse, Lapsed, MainFact, MainlineSet,
-    Move, SettleAct, SettleHow, SettledDone, SettledGo, SettledLine, SettledWrite, StoreError,
-    Words, WrapUp, topic_key,
+    Act, Actor, Applied, BoardRow, BoardTable, By, Changed, Edit, EditAct, JobId, Lapse, Lapsed,
+    MainFact, MainlineSet, Move, SettleAct, SettleHow, SettledDone, SettledGo, SettledLine,
+    SettledWrite, StoreError, Words, WrapUp, topic_key,
 };
 use foreman::typed::Talk;
 use foreman_core::decide::{Event, Status};
@@ -184,7 +184,7 @@ fn every_settled_one_is_left_or_has_a_place() {
     assert_eq!(d.left(job), Vec::<i64>::new());
     assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]));
     let f = &d.facts(LINE)[0];
-    assert_eq!(f.job, job);
+    assert_eq!(f.job, Some(job));
     let quotes: Vec<&str> = f.said.iter().map(|(q, _)| q.as_str()).collect();
     assert_eq!(
         quotes,
@@ -256,9 +256,16 @@ fn two_rows_for_one_line_and_three_times_on_one_topic() {
         vec![main(&[1], STOCK, "有幾本，五本以上寫很多", true)],
     );
     let f = &d.facts(LINE)[0];
-    assert_eq!((f.job, f.body.as_str()), (third, "有幾本，五本以上寫很多"));
-    let olds: Vec<(JobId, &str)> = f.olds.iter().map(|o| (o.job, o.body.as_str())).collect();
-    assert_eq!(olds, [(new, "只顯示有或沒有"), (old, "顯示有幾本")]);
+    assert_eq!(
+        (f.job, f.body.as_str()),
+        (Some(third), "有幾本，五本以上寫很多")
+    );
+    let olds: Vec<(Option<JobId>, &str)> =
+        f.olds.iter().map(|o| (o.job, o.body.as_str())).collect();
+    assert_eq!(
+        olds,
+        [(Some(new), "只顯示有或沒有"), (Some(old), "顯示有幾本")]
+    );
 }
 
 /// AI 把寫錯的一條改寫成只管這件、換主題、拆成兩條：主線列出現在還算數的，被它蓋掉的舊定案會回來。
@@ -955,11 +962,57 @@ impl Book {
     }
 }
 
-/// 那列引的話裡，他最晚說的時間。
+/// 那列引的話裡，他最晚說的時間；從舊看板抄來的用抄的時候記下的，沒寫日期是 0。
 fn said_at(d: &Desk, row: i64) -> i64 {
-    let sql = "SELECT max(s.said_at) FROM settled_to t JOIN said_sorted s \
-         ON s.job_id = t.job_id AND s.seq = t.seq WHERE t.settled = ?1";
+    let sql = "SELECT coalesce((SELECT max(s.said_at) FROM settled_to t JOIN said_sorted s \
+         ON s.job_id = t.job_id AND s.seq = t.seq WHERE t.settled = ?1), \
+         (SELECT said_at FROM mainline_settled WHERE id = ?1), 0)";
     d.w.sql.query_row(sql, [row], |r| r.get(0)).unwrap()
+}
+
+/// 現在舊看板表裡不見了的抄來的列：（編號, 鍵, 寫入時換掉的那列）。
+fn board_gone(d: &Desk) -> Vec<(i64, String, Option<i64>)> {
+    let sql = "SELECT id, key, over FROM mainline_settled WHERE gone_at IS NOT NULL";
+    let mut stmt = d.w.sql.prepare(sql).unwrap();
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+    rows.unwrap().map(Result::unwrap).collect()
+}
+
+/// 舊看板拿掉的那幾列，與它們寫入時一路換掉的：都不能列成算數的。
+fn board_banned(d: &Desk) -> BTreeSet<i64> {
+    let mut out = BTreeSet::new();
+    for (id, _, mut at) in board_gone(d) {
+        out.insert(id);
+        while let Some(o) = at {
+            if !out.insert(o) {
+                break;
+            }
+            let sql = "SELECT over FROM mainline_settled WHERE id = ?1";
+            at = d.w.sql.query_row(sql, [o], |r| r.get(0)).unwrap();
+        }
+    }
+    out
+}
+
+/// 隨機一步：舊看板那張表放進或拿掉一列（從備好的幾列裡挑），整張抄一次。
+fn random_pull(d: &Desk, r: &mut Rng, code: &str, pool: &mut [(BoardRow, bool)]) {
+    let at = usize::try_from(r.below(pool.len() as u64)).unwrap();
+    pool[at].1 = !pool[at].1;
+    let rows = (pool.iter().filter(|(_, on)| *on)).map(|(row, _)| row.clone());
+    d.pull(vec![board(code, rows.collect())]);
+}
+
+/// 隨機那支每組備的舊看板四列：主題甲或乙，比先後的時間落在他接下來會說的那幾句之間，五分之一沒寫日期。
+fn board_pool(d: &Desk, r: &mut Rng, topics: [&str; 2]) -> Vec<(BoardRow, bool)> {
+    let t0 = d.t.get();
+    (0..4)
+        .map(|i| {
+            let topic = if r.chance(50) { topics[0] } else { topics[1] };
+            let on = t0 + i64::try_from(r.below(14)).unwrap();
+            let day = (!r.chance(20)).then_some(on - DAY + 1);
+            (board_row(topic, &format!("舊看板{i}"), day), false)
+        })
+        .collect()
 }
 
 fn key_of(d: &Desk, row: i64) -> String {
@@ -1043,9 +1096,14 @@ fn random_settle(d: &Desk, r: &mut Rng, book: &mut Book, job: JobId, topics: [&s
     book.cites = Book::read(d);
 }
 
-/// 主線列出的現在算數的：沒被他改口、沒重寫過、沒被改口的那列蓋掉。
+/// 主線列出的現在算數的：沒被他改口、沒重寫過、沒被改口的那列蓋掉；舊看板拿掉的與它一路換掉的也不列。
 fn check_shown(d: &Desk, book: &Book, line: &str, seed: u64) {
+    let banned = board_banned(d);
     for f in d.facts(line) {
+        assert!(
+            !banned.contains(&f.id),
+            "種子 {seed}：舊看板拿掉的、或它換掉過的列成算數的"
+        );
         assert!(
             !book.flag.contains(&f.id),
             "種子 {seed}：他改口的那列列成算數的"
@@ -1078,15 +1136,17 @@ fn check_left(d: &Desk, book: &Book, job: JobId, shown: &BTreeSet<String>, seed:
         }
         if let Some(row) = c.and_then(|c| c.4) {
             let k = key_of(d, row);
-            let why = book.flag.iter().any(|m| *m > row && key_of(d, *m) == k);
+            let why = book.flag.iter().any(|m| *m > row && key_of(d, *m) == k)
+                || (board_gone(d).iter()).any(|(m, mk, _)| *m > row && *mk == k);
             assert!(shown.contains(&k) || why, "種子 {seed}：交代了卻查不到 {k}");
         }
     }
     assert_eq!(d.left(job), want, "種子 {seed}：還沒交代的不一樣");
 }
 
-/// 隨機說話、改分類、交代、把一件併進另一件，每一步拿照規則另外算的答案比：被他改口的那列蓋掉、比它早寫的，
-/// 不能列成現在算數的；都交代了的主題要列得出來，或以前有過他改口的；還沒交代的跟另外算的一樣。
+/// 隨機說話、改分類、交代、把一件併進另一件、舊看板放進或拿掉一列再抄，每一步拿照規則另外算的答案比：
+/// 被他改口的那列蓋掉、比它早寫的（含抄來的），不能列成現在算數的；舊看板拿掉的與它寫入時一路換掉的也不能；
+/// 都交代了的主題要列得出來，或以前有過他改口的、之後抄來又被拿掉的；還沒交代的跟另外算的一樣。
 /// 併進之後只對新的那件說話與交代（換走的那件不收，`Desk::say` 不擋，這裡自己守），條號從新的那件現有的條裡挑，
 /// 才測得到抄過去的條被改口。種子固定，跑 200 組，每組 14 步。
 /// 併進那一步自己算新的那件還沒交代的該是哪幾條（原本的，加上舊的那件的每條加位移），不讀資料庫：`carry` 漏抄、抄錯都會紅。
@@ -1098,7 +1158,16 @@ fn random_steps_never_bring_back_what_he_took_back() {
         let mut r = Rng(seed);
         let line = format!("主線{seed}");
         let (a, b) = (format!("甲{seed}"), format!("乙{seed}"));
+        let code = format!("B{seed}");
+        d.w.put(
+            "mainlines",
+            serde_json::json!({"name": line, "created_at": 1}),
+        );
+        let old =
+            serde_json::json!({"code": code, "label": format!("{code} 主線"), "mainline": line});
+        d.w.put("mainline_olds", old);
         let jobs = [d.job_leak(&line), d.job_leak(&line)];
+        let mut pool = board_pool(&d, &mut r, [&a, &b]);
         let mut book = Book::default();
         let mut merged = false;
         for _ in 0..14 {
@@ -1116,6 +1185,8 @@ fn random_steps_never_bring_back_what_he_took_back() {
                 );
                 merged = true;
                 book.cites = Book::read(&d);
+            } else if r.chance(15) {
+                random_pull(&d, &mut r, &code, &mut pool);
             } else if r.chance(45) {
                 random_say(&d, &mut r, &mut book, job);
             } else {
@@ -1131,6 +1202,301 @@ fn random_steps_never_bring_back_what_he_took_back() {
         }
     }
     assert!(checked > 4_000, "比了 {checked} 次");
+}
+
+// ---- 從舊看板抄來的定案（`settled_pull.rs`；比誰算數照 `settled.rs` 同一套）----
+
+/// 台北一天。
+const DAY: i64 = 86_400_000;
+
+/// 第 `n` 天（從 1970-01-01 起算）台北零點。
+fn taipei_day(n: i64) -> i64 {
+    n * DAY - 8 * 3_600_000
+}
+
+/// 舊看板定案表的一列；出處照 `wf fact` 寫的樣子。
+fn board_row(topic: &str, body: &str, day: Option<i64>) -> BoardRow {
+    BoardRow {
+        topic: topic.to_string(),
+        body: body.to_string(),
+        source: "線 T12，使用者原話「照這樣」".to_string(),
+        day,
+    }
+}
+
+fn board(code: &str, rows: Vec<BoardRow>) -> BoardTable {
+    BoardTable {
+        code: code.to_string(),
+        rows,
+    }
+}
+
+impl Desk {
+    /// 照這幾份抄，要收；回每個代號的（新抄, 回來, 拿掉）。
+    fn pull(&self, tables: Vec<BoardTable>) -> Vec<(usize, usize, usize)> {
+        let done = self.w.h.pull_settled(tables).unwrap();
+        done.per.iter().map(|p| (p.new, p.back, p.gone)).collect()
+    }
+
+    /// 登記主線 `LINE`，這幾個舊代號都算進它。
+    fn olds(&self, codes: &[&str]) {
+        let row = serde_json::json!({"name": LINE, "created_at": 1});
+        self.w.put("mainlines", row);
+        for code in codes {
+            let row = serde_json::json!({"code": code, "label": format!("{code} 主線"), "mainline": LINE});
+            self.w.put("mainline_olds", row);
+        }
+    }
+
+    /// 主線現在算數的那條與換掉過的：（內容, 哪天, 在哪談定的）。
+    fn listed(&self, line: &str) -> Vec<Vec<(String, String, String)>> {
+        let each = |f: &MainFact| (f.body.clone(), f.day(), f.by());
+        (self.facts(line).iter())
+            .map(|f| {
+                std::iter::once(each(f))
+                    .chain(f.olds.iter().map(each))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// 現在算數的那幾條的內容。
+    fn bodies(&self, line: &str) -> Vec<String> {
+        self.facts(line).into_iter().map(|f| f.body).collect()
+    }
+}
+
+fn fact3(body: &str, day: &str, by: &str) -> (String, String, String) {
+    (body.to_string(), day.to_string(), by.to_string())
+}
+
+/// 同主題兩邊都有：晚的算數、早的在換掉過。foreman 那邊是他說的時間，舊看板是那天最後一刻（抄的那天用抄的時間），
+/// 同一天多半算舊看板的；沒寫日期的最舊，印「日期沒寫」。
+#[test]
+fn board_and_ours_on_one_topic_the_later_counts() {
+    // foreman 晚：他在第 20 天說，舊看板寫第 10 天。
+    let mut d = Desk::new("pull-ours-later");
+    d.t.set(20 * DAY);
+    let job = d.job("a", Some("P7"));
+    d.say(job, 1, SETTLED);
+    d.settle(job, vec![main(&[1], STOCK, "foreman 版", false)]);
+    let ours = d.facts("P7")[0].by();
+    assert_eq!(
+        d.pull(vec![board(
+            "P7",
+            vec![board_row(STOCK, "舊看板版", Some(taipei_day(10)))]
+        )]),
+        [(1, 0, 0)]
+    );
+    assert_eq!(
+        d.listed("P7"),
+        [vec![
+            fact3("foreman 版", "1/21", &ours),
+            fact3("舊看板版", "1/11", "舊看板 T12")
+        ]]
+    );
+
+    // 舊看板晚：寫第 30 天。
+    let mut d = Desk::new("pull-board-later");
+    d.t.set(20 * DAY);
+    let job = d.job("a", Some("P7"));
+    d.say(job, 1, SETTLED);
+    d.settle(job, vec![main(&[1], STOCK, "foreman 版", false)]);
+    d.pull(vec![board(
+        "P7",
+        vec![board_row(STOCK, "舊看板版", Some(taipei_day(30)))],
+    )]);
+    assert_eq!(d.bodies("P7"), ["舊看板版"]);
+    assert_eq!(d.facts("P7")[0].olds.len(), 1);
+
+    // 同一天：他在第 20 天早上說，舊看板也寫第 20 天，算舊看板的。
+    let mut d = Desk::new("pull-same-day");
+    d.t.set(20 * DAY);
+    let job = d.job("a", Some("P7"));
+    d.say(job, 1, SETTLED);
+    d.settle(job, vec![main(&[1], STOCK, "foreman 版", false)]);
+    d.pull(vec![board(
+        "P7",
+        vec![board_row(STOCK, "舊看板版", Some(taipei_day(20)))],
+    )]);
+    assert_eq!(d.bodies("P7"), ["舊看板版"], "同一天算舊看板的");
+
+    // 沒寫日期：最舊。
+    let mut d = Desk::new("pull-no-day");
+    let job = d.job("a", Some("P7"));
+    d.say(job, 1, SETTLED);
+    d.settle(job, vec![main(&[1], STOCK, "foreman 版", false)]);
+    d.pull(vec![board("P7", vec![board_row(STOCK, "舊看板版", None)])]);
+    let listed = d.listed("P7");
+    assert_eq!(listed[0][0].0, "foreman 版");
+    assert_eq!(listed[0][1], fact3("舊看板版", "日期沒寫", "舊看板 T12"));
+
+    // 抄的那天就是出處寫的那天：用抄的時間，不是那天最後一刻。出處抓不到「線 <代號>」寫主線代號。
+    let d = Desk::new("pull-today");
+    d.pull(vec![board("P8", vec![board_row("排序", "照書名", None)])]);
+    let at: i64 =
+        d.w.sql
+            .query_row("SELECT at FROM mainline_settled", [], |r| r.get(0))
+            .unwrap();
+    let today = (at + 8 * 3_600_000).div_euclid(DAY) * DAY - 8 * 3_600_000;
+    let mut row = board_row("排序", "照書名", Some(today));
+    row.source = "人手寫的".to_string();
+    d.pull(vec![board("P7", vec![row])]);
+    let sql = "SELECT at, said_at FROM mainline_settled WHERE board = 'P7'";
+    let (at, said): (i64, i64) =
+        d.w.sql
+            .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+    assert_eq!(said, at, "抄的那天用抄的時間");
+    assert_eq!(d.facts("P7")[0].by(), "舊看板 P7");
+}
+
+/// foreman 的 AI 寫到抄來的主題：沒寫「換掉舊的」不收、印出舊看板那條；寫了就收。之後他改口，舊看板那條不回來，
+/// 不管是先抄、後寫（靠 `over`），還是先寫、後抄進一條比它早的（靠 `recanted_floor`）。
+#[test]
+fn ai_writing_a_board_topic_needs_replace_and_a_recant_keeps_it_gone() {
+    let mut d = Desk::new("pull-ai-writes");
+    d.t.set(20 * DAY);
+    d.pull(vec![board(
+        "P7",
+        vec![board_row(STOCK, "舊看板版", Some(taipei_day(10)))],
+    )]);
+    let job = d.job("a", Some("P7"));
+    d.say(job, 1, SETTLED);
+    let why = d.refused(job, vec![main(&[1], STOCK, "foreman 版", false)]);
+    assert!(
+        why.contains("主線「P7」已經有「搜尋結果的庫存」：舊看板版（1/11，舊看板 T12）"),
+        "{why}"
+    );
+    d.settle(job, vec![main(&[1], STOCK, "foreman 版", true)]);
+    assert_eq!(d.bodies("P7"), ["foreman 版"]);
+    d.say(job, 1, DROPPED);
+    assert_eq!(
+        d.bodies("P7"),
+        Vec::<String>::new(),
+        "他改口之後舊看板那條不回來"
+    );
+
+    // 先寫、後抄進一條比它早的：他改口之後照樣不回來；別條主線上的抄來的不受影響。
+    let mut d = Desk::new("pull-after-ours");
+    d.t.set(20 * DAY);
+    let job = d.job("a", Some("P7"));
+    d.say(job, 1, SETTLED);
+    d.settle(job, vec![main(&[1], STOCK, "foreman 版", false)]);
+    d.pull(vec![
+        board(
+            "P7",
+            vec![board_row(STOCK, "舊看板版", Some(taipei_day(10)))],
+        ),
+        board("P8", vec![board_row(STOCK, "別條的", Some(taipei_day(10)))]),
+    ]);
+    assert_eq!(d.bodies("P7"), ["foreman 版"]);
+    d.say(job, 1, DROPPED);
+    assert_eq!(
+        d.bodies("P7"),
+        Vec::<String>::new(),
+        "比它早的舊看板定案不回來"
+    );
+    assert_eq!(d.bodies("P8"), ["別條的"]);
+    let gone = d.w.reader.mainline_settled("P7").unwrap().gone;
+    assert_eq!(gone.len(), 1, "列在現在沒有定案的主題：{gone:?}");
+}
+
+/// 舊看板表裡不見了的標成不算數：更早的不回來，連 foreman 先定、被它蓋過的也不回來；放回來就恢復。
+/// 換掉一條：新的算數、舊的在換掉過；再拿掉新的，舊的不回來。抄兩次第二次什麼都不動。
+#[test]
+fn a_row_gone_from_the_board_does_not_bring_back_the_older() {
+    let mut d = Desk::new("pull-gone");
+    let job = d.job("a", Some("P7"));
+    d.say(job, 1, SETTLED);
+    d.settle(job, vec![main(&[1], STOCK, "foreman 版", false)]);
+    let first = board_row(STOCK, "舊看板版", Some(taipei_day(10)));
+    let table = board("P7", vec![first.clone(), board_row("排序", "照書名", None)]);
+    assert_eq!(d.pull(vec![table.clone()]), [(2, 0, 0)]);
+    assert_eq!(d.pull(vec![table.clone()]), [(0, 0, 0)], "第二次沒有新的");
+    assert_eq!(d.bodies("P7"), ["舊看板版", "照書名"]);
+
+    assert_eq!(
+        d.pull(vec![board("P7", vec![board_row("排序", "照書名", None)])]),
+        [(0, 0, 1)]
+    );
+    assert_eq!(d.bodies("P7"), ["照書名"], "foreman 先定、被它蓋過的不回來");
+    assert_eq!(
+        d.pull(vec![board("P7", vec![board_row("排序", "照書名", None)])]),
+        [(0, 0, 0)]
+    );
+    assert_eq!(d.pull(vec![table.clone()]), [(0, 1, 0)]);
+    assert_eq!(d.bodies("P7"), ["舊看板版", "照書名"], "放回來就恢復");
+
+    // 換掉一條：新的進表、舊的不見。
+    let newer = board_row(STOCK, "舊看板新版", Some(taipei_day(11)));
+    assert_eq!(d.pull(vec![board("P7", vec![newer])]), [(1, 0, 2)]);
+    assert_eq!(
+        d.listed("P7")[0],
+        [
+            fact3("舊看板新版", "1/12", "舊看板 T12"),
+            fact3("舊看板版", "1/11", "舊看板 T12"),
+            fact3("foreman 版", "1/1", &d.facts("P7")[0].olds[1].by()),
+        ]
+    );
+    // 表頭在、資料列刪光：全部不算數。
+    assert_eq!(d.pull(vec![board("P7", vec![])]), [(0, 0, 1)]);
+    assert_eq!(d.bodies("P7"), Vec::<String>::new());
+}
+
+/// 同一條主線兩列抄來的同主題：晚的算數；晚的那列不見，還在表裡的早的那列算數。
+/// 兩個代號登記到同一條主線也一樣。整列一模一樣的只抄一份。
+#[test]
+fn two_board_rows_on_one_topic() {
+    let d = Desk::new("pull-two-rows");
+    let (a, b) = ("需求異動（甲）", "需求異動（乙）");
+    let early = board_row(a, "照甲", Some(taipei_day(10)));
+    let late = board_row(b, "照乙", Some(taipei_day(11)));
+    let table = board("P7", vec![early.clone(), late.clone(), late.clone()]);
+    assert_eq!(d.pull(vec![table]), [(2, 0, 0)], "整列一樣的只抄一份");
+    assert_eq!(d.listed("P7")[0].len(), 2);
+    assert_eq!(d.bodies("P7"), ["照乙"]);
+    d.pull(vec![board("P7", vec![early.clone()])]);
+    assert_eq!(d.bodies("P7"), ["照甲"], "早的那列還在表裡就算數");
+
+    let d = Desk::new("pull-two-codes");
+    d.olds(&["P7", "P8"]);
+    d.pull(vec![
+        board("P7", vec![early.clone()]),
+        board("P8", vec![late.clone()]),
+    ]);
+    assert_eq!(d.bodies(LINE), ["照乙"]);
+    assert_eq!(d.bodies("P8"), ["照乙"], "用舊代號查也查得到");
+    assert_eq!(d.pull(vec![board("P8", vec![])]), [(0, 0, 1)]);
+    assert_eq!(d.bodies(LINE), ["照甲"], "另一個代號那列還算數");
+}
+
+/// 有一處不對整份不收、什麼都沒寫：同一個代號兩份、主題或定案是空的、主題整個在括號裡。
+#[test]
+fn a_bad_pull_keeps_nothing() {
+    let d = Desk::new("pull-refused");
+    let ok = board("P8", vec![board_row(STOCK, "照這樣", None)]);
+    for (bad, want) in [
+        (vec![ok.clone(), ok.clone()], "P8 送了兩份"),
+        (
+            vec![ok.clone(), board("P7", vec![board_row(" ", "x", None)])],
+            "P7 第 1 列的主題或定案是空的",
+        ),
+        (
+            vec![board("P7", vec![board_row("x", "", None)]), ok.clone()],
+            "P7 第 1 列的主題或定案是空的",
+        ),
+        (
+            vec![board("P7", vec![board_row("（暫定）", "x", None)])],
+            "整個在括號裡",
+        ),
+        (vec![board(" ", vec![])], "沒寫主線代號"),
+    ] {
+        let e = d.w.h.pull_settled(bad).unwrap_err();
+        assert!(matches!(e, StoreError::MainlineRefused(_)), "{e}");
+        assert!(e.to_string().contains(want), "{e}");
+        assert_eq!(d.count(), (0, 0), "不收卻寫了：{e}");
+    }
 }
 
 impl Desk {
