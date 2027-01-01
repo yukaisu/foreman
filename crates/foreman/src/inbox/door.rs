@@ -22,9 +22,9 @@ use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, BriefAct, By, ChoreDrop, ChoreDropped,
     DropTrial, Dropped, EditAct, JobId, LookAct, MainlineDone, MainlineSet, MoveAct, NewJob,
-    PickAct, Project, Publish, Published, RearrangeAct, SeenWrite, SettleAct, Settled, SettledDone,
-    SettledLine, SettledWrite, StoreError, SubprojectDone, SubprojectSet, SwitchAct, SwitchBack,
-    TakeBackAct, TookBack, UndoAct, Words,
+    OutputsMove, OutputsMoved, PickAct, Project, Publish, Published, RearrangeAct, SeenWrite,
+    SettleAct, Settled, SettledDone, SettledLine, SettledWrite, StoreError, SubprojectDone,
+    SubprojectSet, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct, Words,
 };
 use crate::typed;
 use crate::web::pair::PairCode;
@@ -424,6 +424,16 @@ impl Door {
         self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().project_outputs(project, dir),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 改一件工作記的產出資料夾（`foreman outputs move|back`）；回改了沒。
+    pub fn move_outputs(&self, m: OutputsMove) -> Result<OutputsMoved, StoreError> {
+        let ask = Ask::OutputsMove(m.clone());
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().move_outputs(m),
             Door::Daemon { .. } => self.ask(None, ask),
         }
     }

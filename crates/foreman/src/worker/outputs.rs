@@ -176,7 +176,7 @@ pub fn make_dir(
 }
 
 /// `home` 第一層叫 `<編號>` 或 `<編號>-…` 的資料夾（捷徑指到資料夾也算），名字排序第一個；`home` 還不在回 `None`。
-fn same_code(home: &Path, code: &str) -> Result<Option<PathBuf>, String> {
+pub fn same_code(home: &Path, code: &str) -> Result<Option<PathBuf>, String> {
     let entries = match std::fs::read_dir(home) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -535,6 +535,34 @@ pub fn edited(out: &Path, known: &[OutputFile]) -> Vec<String> {
     }
     names.sort();
     names
+}
+
+/// 兩個路徑在同一瞬間對調（`renameat2` 帶 `RENAME_EXCHANGE`）：兩邊都要已經在、在同一顆磁碟上。搬產出資料夾用
+/// （`cmd_outputs_move/`）：舊位置換成捷徑的那一刻，沒有兩邊都不在的時候。標準函式庫沒有這個動作，
+/// 所以這裡用 libc 寫一段 `unsafe`（另一段在 `inbox/peer.rs`）。不重試：失敗由人再下一次指令。
+pub fn swap(a: &Path, b: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let c = |p: &Path| {
+        std::ffi::CString::new(p.as_os_str().as_bytes())
+            .map_err(|_| format!("{} 的路徑裡有 NUL 字元", p.display()))
+    };
+    let (ca, cb) = (c(a)?, c(b)?);
+    // SAFETY: 兩個都是這裡剛建、以 NUL 結尾的字串，呼叫期間都活著；`AT_FDCWD` 不是要關的 fd；
+    // 核心只讀這兩個字串，不寫回任何指標。
+    let got = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            ca.as_ptr(),
+            libc::AT_FDCWD,
+            cb.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if got != 0 {
+        let e = std::io::Error::last_os_error();
+        return Err(format!("{} 與 {} 對調不了：{e}", a.display(), b.display()));
+    }
+    Ok(())
 }
 
 /// 第 `n` 版示意圖的位置：`<產出資料夾>/mockups/<n>/`。拼法的正本在網頁那邊（`files::mockup_dir`），放與給用同一支。
