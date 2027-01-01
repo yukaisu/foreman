@@ -4999,29 +4999,35 @@ node scripts/web-idle-cpu.mjs --foreman target/debug/foreman --minutes 10
 
 上面那段的第一個指令印的最後一行應該每一項都是 0，截圖在 `target/web-shots/`；第二個指令應該印三行「自我檢查：」開頭：請求還沒回來時不再攔與關頁都走得完、停時鐘時頁面最早讀到的時間（年份不能是 1970）、五類壞示範各至少 1 處與合格那段 0 處。任一項不是 0 時，上面會逐條列出是哪份、哪個寬度、哪一段字。
 
-只想重跑其中一段：在 repo 根目錄把下面整塊貼一次，之後每次只換最後一行引號裡的段名（段名常有空白，引號要留著）。一段十幾秒到兩分鐘。
+只想重跑其中一段：在 repo 根目錄把下面整塊貼一次，之後每次只換最後一行引號裡的段名（段名常有空白，引號要留著）。一段十幾秒到兩分鐘；它跟整支一樣會排隊，這台一次只跑一份。
 
 ```
 mkdir -p target && cat > target/one.mjs <<'END'
 import { readFile } from 'node:fs/promises';
 import * as wc from '../scripts/web-check.mjs';
 import { workCheck } from '../scripts/web-check-work.mjs';
+import { preventCheck } from '../scripts/web-check-prevent.mjs';
 import { start } from '../scripts/web-dev.mjs';
 const [name, , out] = process.argv.slice(2);
 const { url } = await start({ port: 0 });
+const quick = (await start({ port: 0, delay: 0 })).url;
 const loadFx = async (n) => JSON.parse(await readFile(`web/fixtures/${n}.json`, 'utf8'));
-const all = [...wc.oldFlows({ url, quick: url, loadFx, out }), ...workCheck({ ...wc, base: url, out })];
+const all = [...wc.oldFlows({ url, quick, loadFx, out }), ...workCheck({ ...wc, base: url, out }), ...preventCheck({ ...wc, base: url, out })];
 const one = all.find((f) => f.name === name);
 if (!one) throw new Error(`沒有「${name}」，有：${all.map((f) => f.name).join('、')}`);
+await wc.takeTurn();
 const got = await one.go(await (await wc.loadPlaywright()).chromium.launch());
 console.log(JSON.stringify(got));
+const clean = got.bad.length === 0 && got.consoleErrors.length === 0;
+if (got.n === 0) console.log('一項都沒比到：檢查沒對到畫面上的東西，當成壞了查');
+else if (clean && !wc.allClear({})) console.log('途中連線斷了兩次，有一部分沒查到：再跑一次');
 process.exit(got.n !== 0 && wc.allClear({ bad: got.bad.length, consoleErrors: got.consoleErrors.length }) ? 0 : 1);
 END
 node target/one.mjs '試用後的修正' --out target/one
 ```
 
-最後一行應該是 `{"bad":[],"consoleErrors":[],"n":34}` 這樣、結束碼 0，`bad` 裡有字就是沒過的地方。兩個都是空的、結束碼卻是 1，是途中連線斷過、有一部分沒查到（或一項都沒比到），再跑一次。段名寫錯會列出全部的段名。這樣跑不了的：「兩次確認與連按」「每種回應」「斷線」三段、每份情境（`normal`、`trouble` 這些）、接真的控制程式那種，照舊跑整支。同時跑好幾份時，`--out` 給不同的資料夾。
+最後一行應該是 `{"bad":[],"consoleErrors":[],"n":34}` 這樣、結束碼 0，`bad` 裡有字就是沒過的地方。結束碼是 1、`bad` 卻是空的，下面會多印一行說是哪一種：一項都沒比到的，再跑也一樣，當成壞了查；連線斷過的，再跑一次。段名寫錯會列出全部的段名。這樣跑不了的：「兩次確認與連按」「每種回應」「斷線」三段、每份情境（`normal`、`trouble` 這些）、接真的控制程式那種，照舊跑整支。
 
-瀏覽器檢查在電腦忙時紅在「等不到」的：那一段這次有改到，就當成真的壞、照紅的原因查；沒改到，就這樣單獨跑兩次，兩次都過就不是改壞的，有一次紅就當成真的壞（跟〈換新版之前先試跑〉第 2 步「同一項連紅兩次」同一個標準）。紅的是上面說跑不了單獨的，整支再跑一次，又紅在同一處就當成真的壞。
+瀏覽器檢查在電腦忙時紅在「等不到」的：那一段這次有改到，就當成真的壞、照紅的原因查；沒改到，就這樣單獨再跑一次，過了就不是改壞的，又紅在同一處就當成真的壞（跟〈換新版之前先試跑〉第 2 步「同一項連紅兩次當成真的壞」同一個標準）。紅的是上面說跑不了單獨的，整支再跑一次，判法一樣。
 
 這台電腦一次只跑一份 `web-check.mjs`（不管是你、編輯器裡的 AI、`checks.sh` 的瀏覽器步驟還是換正式版叫的）：前面有一份在跑時，它在開瀏覽器之前先排隊，印「截圖檢查排隊」與前面是哪一支，每分鐘再印一次，輪到印「輪到這一份」就照常開始，不用自己包 `scripts/queue.sh`。開瀏覽器之前它還會先拿一張號碼牌（見〈號碼牌：這台同時最多幾件重活〉），外層已經有牌（`checks.sh`、換正式版）就不再拿。前面那份握超過 30 分鐘（正常最多約 10 分鐘，多半卡住了）時改排一個備用位置、拿到就開始；自己排滿 2 小時也照樣開始，不會因為排隊變成沒過。鎖檔是 `/tmp/foreman-browser.lock`（`FOREMAN_BROWSER_LOCK` 可以換，測試用）；GitHub 上不排。
