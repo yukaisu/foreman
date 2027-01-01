@@ -22,6 +22,8 @@ const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'ob
 const str = (v) => (typeof v === 'string' ? v : '');
 const projectOf = (n) => (str(n.project).trim() ? n.project : null);
 const nameOf = (project) => project ?? NO_PROJECT;
+// 入口寫的件數：跟清單同一套過濾（壞掉的那則不算）。
+export const noteCount = (snapshot) => objects(snapshot?.notes).length;
 export const lineOf = (n) => str(n.title).trim() || str(n.text);
 const quote = (v) => {
   const s = [...v.replace(/\s+/g, ' ').trim()];
@@ -61,6 +63,14 @@ export function noteInput(text, place) {
   return place && place !== NONE ? { text: t, project: place } : { text: t };
 }
 
+// 記下成功之後：那一組攤開（剛記的那句看得到）；輸入格只在還是送出的那句時清空，
+// 送出中接著打的下一句要留著（所以不用 draftKeys：它不看內容、整格清掉）。
+export function afterAdd(sent) {
+  if (!sent) return;
+  folds.set(sent.project ?? NONE, true);
+  if (draft(TEXT).trim() === sent.text) setDraft(TEXT, '');
+}
+
 // 新面板右側那一份（work-other.js 的 otherView 用）。
 export function notesView(view, tz, env) {
   return { title: '還沒開成工作的事', tabs: [{ key: 'sum' }], foot: () => null, body: () => renderNotes({ ...view, tz }, env) };
@@ -91,10 +101,9 @@ function addRow(ctx, env) {
     return sent;
   };
   const send = button(ctx, rs, null, 'B01', '記下', {
-    cls: '', scope: SCOPE, input: read, draftKeys: [TEXT], attrs: { 'data-k': 'note:add' },
+    cls: '', scope: SCOPE, input: read, attrs: { 'data-k': 'note:add' },
     okText: (_r, i) => `完成：記下了「${quote(i.text)}」（${nameOf(i.project ?? null)}）`,
-    // 記下後那一組攤開：剛記的那句看得到。
-    onOk: () => { if (sent) folds.set(sent.project ?? NONE, true); },
+    onOk: () => afterAdd(sent),
   });
   if (!send) return null;
   // 連不上、沒配對、按鈕沒開時〔記下〕掛著原因（title），輸入格跟著停用；送出中不停用，可以接著打下一句。

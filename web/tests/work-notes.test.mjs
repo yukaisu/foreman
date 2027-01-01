@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
-import { noteGroupsOf, noteInput, placesOf } from '../js/work-notes.js';
+import { afterAdd, noteCount, noteGroupsOf, noteInput, placesOf } from '../js/work-notes.js';
+import { draft, setDraft } from '../js/act.js';
 import { ENTRIES } from '../js/work-entry.js';
 import { NO_PROJECT } from '../js/work-new.js';
 
@@ -31,6 +32,8 @@ test('沒有記下的事、整欄沒給都是空的；壞掉的那則不算', ()
   assert.deepEqual(noteGroupsOf({ notes: [] }, { project: null }), []);
   assert.deepEqual(noteGroupsOf({}, { project: null }), []);
   assert.deepEqual(shape(noteGroupsOf({ notes: [null, 3, note(1, '', 1)] }, null)), [[NO_PROJECT, [1], true]]);
+  assert.equal(noteCount({ notes: [null, 3, note(1, '', 1)] }), 1, '入口件數跟清單一樣不算壞掉的');
+  assert.equal(noteCount({}), 0);
 });
 
 test('記一句：沒寫字不送；選不分專案不帶 project，不然後端回專案沒登記', () => {
@@ -55,9 +58,20 @@ test('入口有〔還沒開成工作的事〕；每一份假資料的件數等�
     const s = JSON.parse(await readFile(new URL(f, dir), 'utf8')).snapshot;
     if (!Array.isArray(s?.notes)) continue;
     const groups = noteGroupsOf(s, { project: null });
-    assert.equal(groups.reduce((n, g) => n + g.items.length, 0), s.notes.length, f);
+    assert.equal(groups.reduce((n, g) => n + g.items.length, 0), noteCount(s), f);
+    assert.equal(noteCount(s), s.notes.length, `${f}：假資料裡不該有壞掉的那則`);
     assert.ok(groups.length === 0 || groups.filter((g) => g.open).length === 1, f);
     seen += s.notes.length;
   }
   assert.ok(seen > 0, '假資料裡要有記下的事');
+});
+
+test('記下成功後：輸入格還是送出的那句才清空，送出中接著打的下一句留著', () => {
+  setDraft('note:text', ' 第一句 ');
+  afterAdd({ text: '第一句' });
+  assert.equal(draft('note:text'), '');
+  setDraft('note:text', '第二句打到一半');
+  afterAdd({ text: '第一句' });
+  assert.equal(draft('note:text'), '第二句打到一半');
+  setDraft('note:text', '');
 });
