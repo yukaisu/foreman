@@ -512,10 +512,17 @@ describe('起真的那支', { concurrency: 4 }, () => {
     s.put(join(s.share, 'state.json'), JSON.stringify({ auto: s.oid, fix: { ...fix, second: { oid: s.oid } } }));
     let outs = await s.ticks(2);
     assert.deepEqual(s.ran(), [], outs.join('\n'));
-    assert.match(outs[1], /最新一筆沒跑完，已經有人管/);
+    assert.match(outs[1], /最新一筆沒跑完，紅了那段在管/);
+    // 後來才沒跑完的：補跑沒跑起來（「在跑」標不上）不算補跑過，弄好之後補跑一次就停。
     s.put(join(s.share, 'state.json'), JSON.stringify({ auto: s.oid, fix }));
+    const world = JSON.parse(readFileSync(join(s.dir, 'world.json'), 'utf8'));
+    writeFileSync(join(s.dir, 'world.json'), JSON.stringify({ ...world, noMark: true }));
+    await s.ticks(2);
+    assert.deepEqual(s.ran(), []);
+    writeFileSync(join(s.dir, 'world.json'), JSON.stringify(world));
     outs = await s.ticks(3);
     assert.equal(s.ran().length, 1, outs.join('\n'));
+    assert.match(outs[2], /補跑一次還是沒跑完，不再自動跑/);
   });
 
   test('tick：紅的、在跑的不重跑；沒跑完的再跑', async () => {

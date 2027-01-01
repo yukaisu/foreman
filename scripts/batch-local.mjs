@@ -334,7 +334,9 @@ async function tick() {
       reset(state).note = '開關在 GitHub，這台只看紅綠';
     } else if (!again && newest === 'broken' && local && state.auto === commits[0].oid && handled(state, commits[0].oid)) {
       // 自動跑的沒跑完、已經有人管：照件數判斷的話它一定又要跑，一輪固定會卡住時會每 10 分鐘連環跑。
-      reset(state).note = '最新一筆沒跑完，已經有人管，不再跑';
+      reset(state).note = state.retried === commits[0].oid && !handled({ ...state, retried: undefined }, commits[0].oid)
+        ? '最新一筆補跑一次還是沒跑完，不再自動跑；要再跑用 node scripts/batch-local.mjs round'
+        : '最新一筆沒跑完，紅了那段在管，不再跑';
     } else if (!again && !late && !isDue('push', newest, true, piled)) {
       reset(state).note = `不用跑：${SKIP[newest] ?? `上一輪之後又合了 ${piled.count} 件，滿 ${BATCH_SIZE} 件才跑`}`;
     } else {
@@ -348,10 +350,14 @@ async function tick() {
         }
       } else {
         const what = again ?? commits[0];
-        if (!again && newest === 'broken') state.retried = what.oid; // 沒人管的沒跑完這裡補跑一次，再沒跑完就不再跑（handled）
+        // 沒人管的沒跑完這裡補跑一次，再沒跑完就不再跑（handled）。開跑前就記：跑到一半被砍的那輪也要算，不然一輪固定卡住時會連環跑。
+        const retried = state.retried;
+        if (!again && newest === 'broken') state.retried = what.oid;
         state.auto = what.oid; // 自動跑的：紅了才重跑、開修正工作（batch-red.mjs）
         await turn(state, now, what);
-        if (again && state.began === now) state.fix.ran = true; // 真的開始測了才算重跑過；沒跑起來下次再試
+        // 真的開始測了才算重跑過、補跑過；沒跑起來（「在跑」標不上、資料夾髒、少工具）下次再試
+        if (state.began !== now) state.retried = retried;
+        else if (again) state.fix.ran = true;
       }
     }
     minutes(state);
