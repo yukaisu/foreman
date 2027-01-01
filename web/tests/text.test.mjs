@@ -13,6 +13,7 @@ import {
   answerHeld, answerLeft, answerLine, hasHeld, shownQuestion,
   criteriaChanges, criteriaHead, decided, howRow, howTop, planHalves, returnAsk, criteriaStale, criteriaVerdict, unreviewedText, seenText, othersOf, unseenOf,
   deniedAct, deniedWho,
+  CHECKUP_STATE, CHECKUP_VERDICT, checkupText,
   THROUGH_STOP, agreedLine, settleLabel, talkingLine, wordsHead, throughLine, throughStopText, throughSure, lookLine, lookOff, planTip,
 } from '../js/text.js';
 
@@ -1015,4 +1016,31 @@ test('agreedLine：只勾〔檢查過了就自己合〕、停在合併、有話�
   assert.equal(agreedLine(job({ words: [] }), { only_you: { listed: true, files: [], total: 0 } }), null, '沒改到');
   assert.equal(agreedLine(job({ words: [] }), { only_you: { ...yours.only_you, pressed: true } }), null, '你按過、還算數');
   for (const [name, j] of none.slice(1)) assert.equal(agreedLine(j, yours), null, name);
+});
+
+test('失敗卡「另一個 AI」那列：五種狀態、三種判斷、過了預計時間、認不得的不畫', () => {
+  const say = (c, now = NOW) => checkupText(c, now, TZ);
+  const due = NOW + 49 * MIN; // 12/9 10:49
+  assert.equal(say({ state: 'waiting', due_at: due }), '等著查原因，最晚 12/9 10:49 會有結果。');
+  assert.equal(say({ state: 'queued', due_at: due }), '排隊等著查原因（同時查的已經滿了），最晚 12/9 10:49 會有結果。');
+  assert.equal(say({ state: 'checking', due_at: due }), '正在查原因，最晚 12/9 10:49 會有結果。');
+  // 過了最晚時間（控制程式沒在跑才會）、時間讀不懂：不寫幾點。
+  assert.equal(say({ state: 'checking', due_at: due }, due), '正在查原因，已經過了預計時間，還沒有結果。');
+  assert.equal(say({ state: 'waiting', due_at: null }), '等著查原因，已經過了預計時間，還沒有結果。');
+  // 查完三行：判斷、查到、建議；查的 AI 寫的換行照留（畫面照原樣換行）。
+  const found = { state: 'found', found: '紅的是凍住的工人\n同一支這週也紅過', advice: '按〔重試〕', due_at: null };
+  const pairs = [['again', '再跑一次多半會過'], ['fixable', '做事的 AI 改得了'], ['you', '要你決定'], [null, '（判斷讀不出來）'], ['later', '（判斷讀不出來）']];
+  assert.equal(pairs.length - 2, Object.keys(CHECKUP_VERDICT).length, '三種判斷要各有一個樣本');
+  for (const [verdict, said] of pairs) {
+    assert.equal(say({ ...found, verdict }), `它的看法：${said}（原本的原因照舊在上下兩列）\n查到：紅的是凍住的工人\n同一支這週也紅過\n建議：按〔重試〕`, String(verdict));
+  }
+  assert.equal(say({ state: 'found', verdict: 'you', found: null, advice: ' ' }), '它的看法：要你決定（原本的原因照舊在上下兩列）');
+  // 沒查出來：原因照存的寫，查到一半寫下的接下一行。
+  assert.equal(say({ state: 'not_found', why: '查超過 20 分鐘', found: null }), '沒查出來：查超過 20 分鐘。');
+  assert.equal(say({ state: 'not_found', why: '查超過 20 分鐘。', found: '看了測試紀錄' }), '沒查出來：查超過 20 分鐘。\n查到一半寫下的：看了測試紀錄');
+  assert.equal(say({ state: 'not_found', why: null }), '沒查出來：（沒寫原因）。');
+  assert.equal(say({ state: 'not_found', why: '查超過 20 分鐘。\n ' }), '沒查出來：查超過 20 分鐘。');
+  // 沒有那一筆、認不得的狀態：不畫那列。
+  for (const c of [null, undefined, 'found', {}, { state: 'skipped' }, { state: 'toString' }]) assert.equal(say(c), null, JSON.stringify(c));
+  assert.equal(Object.keys(CHECKUP_STATE).length, 5);
 });

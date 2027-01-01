@@ -226,6 +226,7 @@ fn jobs(
         let mut extra = Extra::new(id, &side, &mut bad);
         if let Read::Ok(r) = read {
             extra.swaps = s.swaps_at_stop(r)?;
+            extra.checkup = s.checkup_at_stop(r, side.pr.as_ref().map(|p| p.state.as_str()))?;
         }
         // 做到好停在合併的原因：只有真的停在那裡的才查（一件一次，不是每件都查）。
         let at_merge = {

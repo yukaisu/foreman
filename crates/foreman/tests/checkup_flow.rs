@@ -20,7 +20,7 @@ mod store_common;
 
 use engine_common::{AI1, FakeClock, at, started};
 use foreman::engine::program::github::{MERGEABLE, NOT_PRESSED};
-use foreman::store::checkup::{Checkup, Fault, State};
+use foreman::store::checkup::{Checkup, Fault, Shown, State};
 use foreman::store::read::Reader;
 use foreman::store::writer::{Handle, Writer};
 use foreman::store::{Actor, By, Changed, JobId, Millis, ProcId, Project, Read};
@@ -634,6 +634,19 @@ fn at_most_two_at_once() {
         State::Todo,
         "第 3 件擠進去了"
     );
+    // `job show` 與失敗卡看得出第 3 件是在排隊（在查的已經滿了），不是單純等著。
+    let (j3, r3) = three[2];
+    let (status, _) = r.status(j3);
+    let reader = Reader::open(&r.db).unwrap();
+    let shown = |status: &Status| {
+        (reader.checkup_at_stop(j3, status, None, None).unwrap()).map(|c| c.shown)
+    };
+    assert_eq!(shown(&status), Some(Shown::Queued));
+    assert!(
+        r.checkup_part(j3)
+            .starts_with("另一個 AI：排隊等著查原因（同時只查 2 件），")
+    );
+    assert_eq!(r.state(j3, r3), State::Todo);
     let (job, run) = three[0];
     r.found(job, run, "判斷：修得了\n退回去");
     r.tick();
@@ -1106,4 +1119,138 @@ fn an_hour_outage_raises_no_alert() {
         );
     }
     assert_eq!(r.alert(0), None);
+}
+
+const BACK2: &str = r#"title = "寫程式再檢查"
+name = "back2"
+format = 1
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "checks"
+kind = "program"
+action = "run-checks"
+on_fail = { back_to = "code", max = 3 }
+"#;
+
+impl Rig {
+    /// `foreman job show` 印的全文（真的執行檔）。
+    fn show(&self, job: JobId) -> String {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_foreman"))
+            .args(["job", "show", &job.to_string(), "--db"])
+            .arg(&self.db)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        text
+    }
+
+    /// `job show` 印的「另一個 AI」那段（從那行起到最後）；沒印是空的。
+    fn checkup_part(&self, job: JobId) -> String {
+        let text = self.show(job);
+        text.find("另一個 AI")
+            .map_or(String::new(), |i| text[i..].to_string())
+    }
+}
+
+/// `job show` 只印現在停著的這一次：等著、正在查、查完都看得到；按重試之後不印舊的，再停下印新的那次。
+#[test]
+fn job_show_prints_only_this_stop() {
+    let mut r = rig("show", quick);
+    let (job, run) = r.stopped();
+    // 真時鐘比假時鐘晚很多，「最晚」已經過了：寫的是過了預計時間那句。
+    assert_eq!(
+        r.checkup_part(job),
+        "另一個 AI：等著查原因，已經過了預計時間，還沒有結果\n"
+    );
+    r.until_running(job, run);
+    assert!(r.checkup_part(job).starts_with("另一個 AI：正在查原因，"));
+    r.answer(
+        job,
+        run,
+        passed(),
+        "紅的是凍住的工人",
+        Some("判斷：碰巧\n按〔重試〕"),
+    );
+    r.tick();
+    assert_eq!(
+        r.checkup_part(job),
+        "另一個 AI 查到（這是它的看法，原本的原因照舊在上面）\n  判斷：再跑一次多半會過\n  查到：紅的是凍住的工人\n  建議：按〔重試〕\n"
+    );
+
+    let again = r.retried(job, run);
+    assert_eq!(r.checkup_part(job), "", "按了重試還印舊的");
+    let next = r.fail(job, again);
+    assert_eq!(r.state(job, next), State::Todo);
+    assert!(r.checkup_part(job).starts_with("另一個 AI：等著查原因，"));
+    // 舊的那列照樣在資料檔。
+    assert_eq!(r.state(job, run), State::Done);
+}
+
+/// 放棄、送回去修之後不印；巡查標了略過的不印；沒查出來照存的原因印。
+#[test]
+fn job_show_leaves_out_dropped_sent_back_and_skipped() {
+    let r = rig("show-gone", quick);
+    let (job, _) = r.stopped();
+    store_common::drop_job(&r.h, job, "不做了", Actor::Program).unwrap();
+    assert_eq!(r.checkup_part(job), "", "放棄了還印");
+
+    let job = r.open_with(BACK2);
+    send(&r.h, job, store_common::passed(1, None), Actor::Program).unwrap();
+    let run = match r.status(job).0 {
+        Status::Running { run, .. } => run,
+        other => panic!("該在跑檢查那格，拿到 {other:?}"),
+    };
+    let reason = "去背_同時十張 時好時壞".to_string();
+    send(&r.h, job, Event::Broken { run, reason }, Actor::Program).unwrap();
+    let stop = r.stop_run(job);
+    assert!(r.checkup_part(job).starts_with("另一個 AI：等著查原因，"));
+    let seen = r.status(job).1;
+    let back = Event::SendBack {
+        run: stop,
+        note: "看一下等待時間".to_string(),
+    };
+    send(&r.h, job, back, Actor::Cli { seen }).unwrap();
+    assert_eq!(r.checkup_part(job), "", "送回去修了還印");
+
+    let (job, run) = r.stopped();
+    r.sql(&format!(
+        "UPDATE checkups SET state = 'skipped', why = '測試' WHERE job_id = {job} AND run = {run}"
+    ));
+    assert_eq!(r.checkup_part(job), "", "略過的還印");
+    r.sql(&format!(
+        "UPDATE checkups SET state = 'gave_up', why = '查超過 20 分鐘', found = '看了測試紀錄', fault = 'own' \
+         WHERE job_id = {job} AND run = {run}"
+    ));
+    assert_eq!(
+        r.checkup_part(job),
+        "另一個 AI 沒查出來：查超過 20 分鐘\n  查到一半寫下的：看了測試紀錄\n"
+    );
+}
+
+/// 只差按〔合併〕的：巡查還沒跑、那一列還是 todo，`job show` 也不印（同網頁那顆〔合併〕的判法）；PR 被關的照印。
+#[test]
+fn job_show_leaves_out_waiting_for_the_merge_press_before_the_round() {
+    let r = rig("show-merge", quick);
+    for (state, shown) in [(MERGEABLE, false), ("closed", true)] {
+        let job = r.open_with(MERGE1);
+        let reason = format!("{NOT_PRESSED}：測試");
+        send(&r.h, job, Event::Broken { run: 1, reason }, Actor::Program).unwrap();
+        r.sql(&format!(
+            "INSERT INTO prs (job_id, number, url, head, state, updated_at) \
+             VALUES ({job}, 1, 'https://github.com/o/p/pull/1', 'abc', '{state}', 0)"
+        ));
+        let run = r.stop_run(job);
+        assert_eq!(r.state(job, run), State::Todo);
+        assert_eq!(!r.checkup_part(job).is_empty(), shown, "{state}");
+    }
 }

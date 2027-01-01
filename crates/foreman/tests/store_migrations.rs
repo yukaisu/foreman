@@ -287,8 +287,12 @@ const PINNED: &[(&str, &str)] = &[
         "f5bb7c2be6b9ba9c6775caa5c9cda9b1aae808e3627baf7aca1b62b6e9774a5d",
     ),
     (
-        "061_checkup_retry",
-        "954be1fac90d628e9e441b660fb848d5d0e2523c4145deaecddcea590f968c9c",
+        "061_subprojects",
+        "6f91432e7c1f40d573add4929529efdf62ff3a44bef8a9b1b8788bcd1d43366a",
+    ),
+    (
+        "062_checkup_retry",
+        "060ba67f9dbbad6216e3965acecb5ebf71ac5882bde7fe8810c0bf1c7578fe39",
     ),
 ];
 
@@ -418,6 +422,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (59, BUILT_V18),
     (60, BUILT_V18),
     (61, BUILT_V18),
+    (62, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1386,6 +1391,9 @@ UPDATE runs SET retry = '{\"format\":1,\"action\":\"merge\",\"attempt\":2,\"sinc
 UPDATE tidies SET state = 'retry', detail = '連不上', tries = 2, failing_since = 1, next_at = 4 WHERE job_id = 6;
 INSERT INTO code_loans VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '按鈕字改短', 4),
   (2, 2, 'talk-b', 4, 0, 5, NULL, NULL, NULL, NULL);
+INSERT INTO subprojects VALUES ('p', '後台', 0), ('p', '本體', 2);
+INSERT INTO subproject_rules VALUES ('p', 'scope', 'admin-*', '後台'), ('p', 'project', 'q', '本體');
+UPDATE jobs SET version = version + 1, sub = '後台' WHERE id = 1;
 UPDATE checkups SET why = '連不上 AI 伺服器（連線斷了）', tries = 1, next_at = 5 WHERE job_id = 14;
 INSERT INTO checkups (job_id, run, ran, state, why, at, started_at, tries, fault)
   VALUES (5, 10, 1, 'gave_up', '查超過 20 分鐘', 3, 3, 1, 'own'),
@@ -2132,7 +2140,7 @@ fn checkup_checks_match_the_code() {
     assert_eq!(listed("verdict"), verdicts);
 }
 
-/// 第 61 版加的「沒查出來是誰的原因」CHECK 也是抄的：正本是 `Fault::ALL`（經 `Fault::code`）。
+/// 第 62 版加的「沒查出來是誰的原因」CHECK 也是抄的：正本是 `Fault::ALL`（經 `Fault::code`）。
 /// 程式多一種、資料檔沒跟著加，寫進去會被拒；兩邊要一字不差。
 #[test]
 fn checkup_fault_check_matches_the_code() {
