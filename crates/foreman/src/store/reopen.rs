@@ -542,8 +542,7 @@ fn open_copy(
             depth: kept.depth.clone(),
             work_type: kept.work_type.clone(),
             came_from: Some(row.id),
-            // 照標題重算；原本挑過的子專案還不跟著走。
-            sub: None,
+            sub: subproject::inherited(tx, row.id, &kept.project, newest.leads())?,
             // 截止日不跟著走：重新開啟的是另一件事，要的話再填。
             due: None,
         },

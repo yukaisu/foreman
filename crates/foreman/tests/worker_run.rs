@@ -358,6 +358,7 @@ fn beat_seq_continues_from_old_beat() {
         account: None,
         quota: None,
         doing: None,
+        repeats: Vec::new(),
     };
     write_beat(&dir, &old).unwrap();
     run_worker(&dir);
@@ -840,4 +841,67 @@ fn ai_words_go_to_the_said_file_and_doing() {
         read_beat(&dir).unwrap().unwrap().doing.as_deref(),
         Some("測試過了")
     );
+}
+
+/// `fake: did` 的每一行（同一個動作、回來的內容）。
+fn fake_did(command: &str, result: &str) -> String {
+    let did =
+        serde_json::json!({ "tool": "Bash", "input": { "command": command }, "result": result });
+    format!("fake: did {did}")
+}
+
+/// 同一個動作得到同樣的結果：工人數進回報檔的 `repeats`，只差數字算同一種；內容不同的不算。
+#[test]
+fn the_same_move_with_the_same_result_is_counted_in_the_beat() {
+    let mut lines: Vec<String> = (0..6)
+        .map(|i| {
+            fake_did(
+                &format!("sleep {i}; cat watch.log"),
+                &format!("10:0{i} 還在跑"),
+            )
+        })
+        .collect();
+    lines.push("fake: work 400".to_string());
+    let dir = prepared("repeat-six", &order(&lines.join("\n"), fake_ai()));
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let beat = read_beat(&dir).unwrap().unwrap();
+    assert_eq!(beat.repeats.len(), 1, "{:?}", beat.repeats);
+    assert_eq!(beat.repeats[0].times, 6);
+    assert_eq!(beat.repeats[0].action, "Bash sleep 0; cat watch.log");
+    assert_eq!(beat.repeats[0].result, "10:00 還在跑");
+
+    // 5 次同樣、1 次回來的內容不同：最多是 5。
+    let mut lines: Vec<String> = (0..5).map(|_| fake_did("cargo test", "1 failed")).collect();
+    lines.push(fake_did("cargo test", "ok"));
+    lines.push("fake: work 400".to_string());
+    let dir = prepared("repeat-five", &order(&lines.join("\n"), fake_ai()));
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let beat = read_beat(&dir).unwrap().unwrap();
+    assert_eq!(
+        beat.repeats.iter().map(|r| r.times).collect::<Vec<_>>(),
+        [5]
+    );
+}
+
+/// 只叫工具、沒說話的那行不寫進 AI 說的話、不改回報的「在做什麼」（照舊是前面說的那一句）。
+#[test]
+fn a_bare_tool_call_is_not_said() {
+    let prompt = format!(
+        "fake: say 先看紀錄\n{}\n{}\nfake: work 400",
+        fake_did("cat watch.log", "還在跑"),
+        fake_did("cat watch.log", "還在跑")
+    );
+    let dir = prepared("repeat-bare", &order(&prompt, fake_ai()));
+    let ran = run_worker(&dir);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let said = read_ai_said(&dir).unwrap();
+    assert_eq!(
+        said.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+        ["先看紀錄"]
+    );
+    let beat = read_beat(&dir).unwrap().unwrap();
+    assert_eq!(beat.doing.as_deref(), Some("先看紀錄"));
+    assert_eq!(beat.repeats[0].times, 2);
 }

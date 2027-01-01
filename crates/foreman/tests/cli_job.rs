@@ -2891,6 +2891,7 @@ fn show_puts_stall_looks_into_the_history() {
             let seen = key(NOW - 900_000);
             assert!(
                 h.stall(StallWrite::Queue {
+                    detail: None,
                     key: seen,
                     now: NOW + 1
                 })
@@ -2901,6 +2902,7 @@ fn show_puts_stall_looks_into_the_history() {
             let skipped = key(NOW - 800_000);
             assert!(
                 h.stall(StallWrite::Queue {
+                    detail: None,
                     key: skipped,
                     now: NOW + 3
                 })
@@ -2910,6 +2912,7 @@ fn show_puts_stall_looks_into_the_history() {
             let waiting = key(NOW - 700_000);
             assert!(
                 h.stall(StallWrite::Queue {
+                    detail: None,
                     key: waiting,
                     now: NOW + 5
                 })
@@ -2968,7 +2971,14 @@ fn show_puts_stall_looks_of_every_run() {
                 ring: Ring::Quiet,
                 mark,
             };
-            assert!(h.stall(StallWrite::Queue { key, now }).unwrap());
+            assert!(
+                h.stall(StallWrite::Queue {
+                    detail: None,
+                    key,
+                    now
+                })
+                .unwrap()
+            );
         };
         queue(1, NOW - 900_000, NOW + 1);
         let reason = "AI 出錯".to_string();

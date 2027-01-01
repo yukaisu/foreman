@@ -292,6 +292,14 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "074_prevent",
         include_str!("../../migrations/074_prevent.sql"),
     ),
+    (
+        "075_question_held",
+        include_str!("../../migrations/075_question_held.sql"),
+    ),
+    (
+        "076_stall_detail",
+        include_str!("../../migrations/076_stall_detail.sql"),
+    ),
 ];
 
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。

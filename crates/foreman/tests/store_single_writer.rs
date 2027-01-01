@@ -4,7 +4,7 @@
 //! `store/leftovers.rs`、`store/digest.rs`、`store/probe.rs`、`store/look.rs`、`store/waits.rs`、`store/pace.rs`、`store/reopen.rs`、`store/codes.rs`、`store/chores.rs`、`store/talks.rs`、`store/conclusion.rs`、`store/sorted.rs`、`store/mainline.rs`、`store/settled.rs`、`store/checkup.rs`、`store/prevent.rs`、`store/loan.rs`、`store/spoken.rs`、`store/subproject.rs`、`store/stall.rs`、`store/settle_wait.rs`、`store/due.rs`（後二十四者只收前者開好的連線）。另驗只能讀的連線寫不進去。
 //! `store/read.rs` 的 `copy_to` 在唯讀連線上跑 `VACUUM INTO`：它寫的是另一個新檔（試跑用的副本），不算寫資料檔。
 //!
-//! 另守：會組一件新工作（`NewJob {`）的地方就 `OPENS` 那幾處，每處的主線從哪來都有測試。
+//! 另守：會組一件新工作（`NewJob {`）的地方就 `OPENS` 那幾處，每處的主線與子專案從哪來都有測試。
 //!
 //! 邊界：掃的是原始碼文字（每個 .rs 一行一行看），第二支拿幾行寫在這裡的樣本驗掃描認得出違規。
 //! 第三支驗的是 SQLite 的唯讀旗標真的擋寫入；`Reader` 用的是不是這個旗標，由第一支的掃描守。
@@ -79,8 +79,8 @@ const WRITES: [&str; 7] = [
     "INSERT", "UPDATE", "DELETE", "REPLACE", "DROP", "CREATE", "ALTER",
 ];
 
-/// 會開工作的地方：檔、有幾處、它的主線對不對由哪支測試守。多一處就在那支補一個情況，再來改這裡；
-/// 沒補的話，主線空白或看不出來時那條路會怎麼樣沒有人看過。
+/// 會開工作的地方：檔、有幾處、它的主線與子專案對不對由哪支測試守。多一處就在那支補一個情況，再來改這裡；
+/// 沒補的話，主線空白或看不出來、從挑過子專案的工作長出來時，那條路會怎麼樣沒有人看過。
 const OPENS: [(&str, usize, &str); 14] = [
     ("cmd_board/import.rs", 1, "cli_board.rs"),
     ("cmd_claude_check.rs", 1, "用自己的暫存資料檔，沒有主線"),
@@ -215,7 +215,7 @@ fn every_way_to_open_a_job_is_listed() {
     want.sort_unstable();
     assert_eq!(
         found, want,
-        "開工作的地方跟 OPENS 不一樣：多的那處先補主線的測試"
+        "開工作的地方跟 OPENS 不一樣：多的那處先補主線與子專案的測試"
     );
 }
 

@@ -6,8 +6,11 @@
 //!   所以 `cmd_job/new.rs` 開之前算的結果只拿來決定開不開，不塞進 `Brief.sub`。
 //! - 挑的名字要在名單上、指揮線不能有，由 `writer.rs` 的 `write_job` 叫 `checked` 守：寫進 `jobs` 只有那一處。
 //!   拿掉 `tests/subproject.rs` 會紅。
-//! - 「標題分不出來要自己選」（`rest = 2`）只在 `cmd_job/new.rs` 擋，不搬進 `checked`：重開、剩下的事、子工作、
-//!   網頁開的都不帶子專案，沒有人能選，搬進來它們會卡住。
+//! - 從別件長出來的（重開、剩下的事、子工作、補答）經 `inherited` 帶原本那件挑過的；沒挑過、名字不在名單上、新的是
+//!   指揮線都不帶，照自己的標題現算。拿掉 `inherited` 或它的名單、統籌判斷，`tests/mainline_ways.rs` 會紅（補答那處是
+//!   `tests/prevent_owed.rs`）。
+//! - 「標題分不出來要自己選」（`rest = 2`）只在 `cmd_job/new.rs` 擋，不搬進 `checked`：從別件長出來的、網頁開的
+//!   都沒有人能選，搬進來它們會卡住。
 //! - 比字跟登記先後無關：完全一樣的優先，再來是結尾 `*` 比開頭、開頭長的優先。
 //! - 一個專案整個算別的專案的子專案時（例如另一個 repo 整個算這個專案的一塊），只能一層：成串、成圈在 `set` 寫之前擋。
 
@@ -155,13 +158,32 @@ pub(in crate::store) fn sub_for(
     Ok(Groups::read(conn)?.of(project, title, picked))
 }
 
+/// 從工作 `from` 長出來的新工作要帶的子專案：`from` 挑過、名字在新工作那個專案（或它歸到的專案）的名單上、
+/// 新工作不是統籌，三樣都成立才帶；其他回 `None`（照標題現算）。名單外的不帶、不報錯，不讓一個舊名字卡住重開或小修。
+pub(in crate::store) fn inherited(
+    conn: &Connection,
+    from: JobId,
+    project: &str,
+    leads: bool,
+) -> Result<Option<String>, StoreError> {
+    if leads {
+        return Ok(None);
+    }
+    let sql = "SELECT sub FROM jobs WHERE id = ?1";
+    let picked: Option<Option<String>> = conn.query_row(sql, [from], |r| r.get(0)).optional()?;
+    let Some(picked) = picked.flatten() else {
+        return Ok(None);
+    };
+    Ok(names(conn, project)?.contains(&picked).then_some(picked))
+}
+
 /// 一個專案（或它歸到的專案）登記過的子專案名；沒登記是空的。
 pub(in crate::store) fn names(conn: &Connection, project: &str) -> Result<Vec<String>, StoreError> {
     Ok(Groups::read(conn)?.names(project))
 }
 
 /// 凍結那份步驟表是不是指揮線的；讀不出來的當一般工作。
-fn leads(conn: &Connection, fingerprint: &str) -> bool {
+pub(in crate::store) fn leads(conn: &Connection, fingerprint: &str) -> bool {
     super::frozen(conn, fingerprint).is_ok_and(|f| f.table.leads())
 }
 

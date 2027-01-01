@@ -302,6 +302,7 @@ fn panel_stall_is_only_the_run_going_now() {
     // 只有不用看了的：不畫。
     assert!(
         w.h.stall(StallWrite::Queue {
+            detail: None,
             key: key(ago(9)),
             now: ago(8)
         })
@@ -315,6 +316,7 @@ fn panel_stall_is_only_the_run_going_now() {
     // 沒看成：字帶換行、Esc、方向字元。
     assert!(
         w.h.stall(StallWrite::Queue {
+            detail: None,
             key: key(ago(7)),
             now: ago(6)
         })
@@ -369,6 +371,7 @@ fn panel_stall_takes_the_latest_and_counts_looks() {
     };
     let queue = |mark, now| {
         let queued = w.h.stall(StallWrite::Queue {
+            detail: None,
             key: key(mark),
             now,
         });

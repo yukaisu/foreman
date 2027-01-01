@@ -739,7 +739,11 @@ impl World {
         };
         assert!(
             self.h
-                .stall(StallWrite::Queue { key, now: ago(20) })
+                .stall(StallWrite::Queue {
+                    detail: None,
+                    key,
+                    now: ago(20)
+                })
                 .unwrap()
         );
         for (state, now) in [(State::Running, ago(19)), (State::Done, ago(17))] {

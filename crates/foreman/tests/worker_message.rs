@@ -113,6 +113,7 @@ fn a_beat() -> Beat {
         account: None,
         quota: None,
         doing: None,
+        repeats: Vec::new(),
     }
 }
 

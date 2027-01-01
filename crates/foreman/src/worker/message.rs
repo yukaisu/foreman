@@ -1259,6 +1259,10 @@ pub struct Beat {
     /// 派工單寫的模型（步驟表那格原樣）；只在有 `model` 時帶，步驟表沒寫就空著。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_asked: Option<String>,
+    /// 同一個動作得到同樣結果、出現 2 次以上的種類，次數多的在前、最多 `repeat::REPORT_KINDS` 種（`repeat.rs` 數的）。
+    /// 控制程式看到某一種滿 `stall::REPEAT_MIN` 次就派人看有沒有卡住。新的選填欄位，舊版控制程式略過它，不加 `FORMAT`。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repeats: Vec<super::repeat::Repeat>,
 }
 
 /// 結果：只寫一次。

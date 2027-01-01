@@ -75,6 +75,7 @@ pub mod prevent;
 pub mod proof;
 pub mod queue;
 pub mod quote;
+pub mod repeat;
 pub mod run;
 pub mod service;
 pub mod settle;

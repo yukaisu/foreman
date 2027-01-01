@@ -6,7 +6,8 @@
 //! `{"type":"result","outcome":{…跟 Outcome 一樣…}}` 是結果行（可以多一欄 `files_said`，跟 `FilesSaid` 一樣；
 //! 也可以多 `criteria`、`criteria_check` 兩欄，跟 `CriteriaSaid` 的兩欄一樣；多 `form` 一欄，跟 `FormSaid` 一樣），
 //! `{"type":"heard","id":"<uuid>"}` 是「讀到了送進去的那一句」（學 Claude Code 加 `--replay-user-messages` 時的回報），
-//! `{"type":"said","text":"…"}` 是 AI 說的一段話；
+//! `{"type":"said","text":"…"}` 是 AI 說的一段話；`{"type":"call","id":"…","tool":"…","input":{…}}` 是叫了一次工具、
+//! `{"type":"back","id":"…","content":…}` 是那次工具回來的內容（假 AI `fake: did` 印，`did_lines`）；
 //! 派工單帶 `guard` 時：`{"type":"hello","ok":true}` 是「會先問」（`ok` 是假的、帶 `why` 是不支援），
 //! `{"type":"ask","id":"…","tool":"…","input":{…}}` 是「要用工具，准不准」（沒有 `tool` 算不認得的詢問；多 `mode` 一欄是
 //! 「模型判斷沒開著，現在是這個模式」，多 `agent` 一欄是「小幫手下的」），`{"type":"denied","id":"…","tool":"…","by":"auto_mode","why":"…"}` 是「放行之後
@@ -21,6 +22,14 @@ use super::message::{BadForm, CriteriaSaid, FilesSaid, FormSaid, Outcome};
 use crate::guard::{Ask, Verdict, deny_text};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+
+/// AI 叫的一次工具：編號（配結果用）、工具名、參數原樣。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub id: String,
+    pub tool: String,
+    pub input: Value,
+}
 
 /// AI 的一行輸出。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,9 +47,15 @@ pub enum Line {
     BadResult(Box<BadForm>),
     /// AI 讀到我們送的一句，帶那句的 uuid（`message::chat_uuid`、`prompt_uuid`）。
     Heard(String),
-    /// AI 說的一段話（不含工具呼叫）；`text` 可以是空的（只有工具呼叫的那種），這時 `doing` 是工具呼叫的說明。
+    /// AI 說的一段話；`text` 可以是空的（只有工具呼叫的那種），這時 `doing` 是工具呼叫的說明。
     /// 工人拿它寫 `ai-said.jsonl` 與回報的「在做什麼」（`run.rs` 的 `note_said`）。
-    Said { text: String, doing: Option<String> },
+    /// `calls` 是同一行裡的工具呼叫，給工人數「同一個動作同樣的結果」（`repeat.rs`）；只有呼叫、沒說話也沒說明時
+    /// `text` 空、`doing` 空，`note_said` 照舊什麼都不寫。
+    Said {
+        text: String,
+        doing: Option<String>,
+        calls: Vec<Call>,
+    },
     /// AI 回了起來後那一行註冊（`Launcher::hello`）：`Ok` 是確認每個動作會先問；`Err` 帶為什麼不算確認。
     Hello(Result<(), String>),
     /// AI 要用一次工具、問准不准；`id` 照原樣放進回答（`Launcher::answer_line`）。
@@ -183,7 +198,32 @@ pub fn classify(line: &str) -> Line {
             Some(text) if !text.trim().is_empty() => Line::Said {
                 text: text.to_string(),
                 doing: None,
+                calls: Vec::new(),
             },
+            _ => Line::Output,
+        },
+        // `fake: did` 演的工具呼叫與結果（`did_lines`）。
+        Some("call") => match value.get("id").and_then(Value::as_str) {
+            Some(id) if !id.is_empty() => Line::Said {
+                text: String::new(),
+                doing: None,
+                calls: vec![Call {
+                    id: id.to_string(),
+                    tool: (value.get("tool").and_then(Value::as_str))
+                        .unwrap_or("")
+                        .to_string(),
+                    input: value.get("input").cloned().unwrap_or(Value::Null),
+                }],
+            },
+            _ => Line::Output,
+        },
+        Some("back") => match value.get("id").and_then(Value::as_str) {
+            Some(id) if !id.is_empty() => Line::ToolDone(vec![ToolBack {
+                id: id.to_string(),
+                is_error: false,
+                status: None,
+                content: value.get("content").cloned().unwrap_or(Value::Null),
+            }]),
             _ => Line::Output,
         },
         _ => Line::Output,
@@ -215,6 +255,23 @@ pub fn heard_line(id: &str) -> String {
 /// AI 說的一段話那一行（不含換行），假 AI `fake: say` 印。
 pub fn said_line(text: &str) -> String {
     json!({ "type": "said", "text": text }).to_string()
+}
+
+/// 假 AI `fake: did` 印的兩行（不含換行）：一行工具呼叫（`call`）、一行它的結果（`back`），用同一個編號配起來。
+/// `did` 是 `{"tool":…,"input":…,"result":…}`，缺的欄位當空的。
+pub fn did_lines(id: &str, did: &Value) -> (String, String) {
+    let call = json!({
+        "type": "call",
+        "id": id,
+        "tool": did.get("tool").cloned().unwrap_or(Value::Null),
+        "input": did.get("input").cloned().unwrap_or(Value::Null),
+    });
+    let back = json!({
+        "type": "back",
+        "id": id,
+        "content": did.get("result").cloned().unwrap_or(Value::Null),
+    });
+    (call.to_string(), back.to_string())
 }
 
 /// 把 `prompt_line` 組的那一行解回題目；不是這種行回 `None`。

@@ -608,7 +608,8 @@ fn hear_reports_each_line_and_answers_late_ones_with_another_result() {
         next(),
         Line::Said {
             text: "先讀 export.py".to_string(),
-            doing: None
+            doing: None,
+            calls: Vec::new(),
         }
     );
     let a = "00000000-0000-4000-8000-000000000005";
@@ -743,4 +744,69 @@ fn settle_at_end_the_fake_fills_what_is_asked_unless_told_not_to() {
     assert_eq!(form.settled, None, "寫了 null 要演沒交");
     let form = form_of(&format!("fake: form {{{sorted}}}"));
     assert_eq!(form.settled, None, "題目沒請它交代");
+}
+
+/// `fake: did`：一行一次，照順序印一行工具呼叫、一行它的結果，編號配得起來；不是 JSON 物件就結束碼 2。
+#[test]
+fn did_prints_a_call_and_its_result() {
+    use foreman::worker::helpers::ToolBack;
+    use foreman::worker::line::Call;
+    let cwd = temp_dir("fake-ai-did");
+    let prompt = "fake: say 先看紀錄\n\
+                  fake: did {\"tool\":\"Bash\",\"input\":{\"command\":\"cat a.log\"},\"result\":\"還在跑\"}\n\
+                  fake: did {\"tool\":\"Read\",\"input\":{\"file_path\":\"b\"},\"result\":[{\"type\":\"text\",\"text\":\"b 的內容\"}]}";
+    let (code, lines, err) = play(&cwd, &[], prompt);
+    assert_eq!(code, Some(0), "{err}");
+    let got: Vec<Line> = lines.iter().map(|l| classify(l)).collect();
+    let call = |id: &str, tool: &str, input: serde_json::Value| Line::Said {
+        text: String::new(),
+        doing: None,
+        calls: vec![Call {
+            id: id.to_string(),
+            tool: tool.to_string(),
+            input,
+        }],
+    };
+    let back = |id: &str, content: serde_json::Value| {
+        Line::ToolDone(vec![ToolBack {
+            id: id.to_string(),
+            is_error: false,
+            status: None,
+            content,
+        }])
+    };
+    // 說的話在前，兩次呼叫照順序、各接著自己的結果，最後是結果行。
+    assert_eq!(
+        got[0],
+        Line::Said {
+            text: "先看紀錄".to_string(),
+            doing: None,
+            calls: Vec::new()
+        }
+    );
+    assert_eq!(
+        got[1],
+        call(
+            "did-0",
+            "Bash",
+            serde_json::json!({ "command": "cat a.log" })
+        )
+    );
+    assert_eq!(got[2], back("did-0", serde_json::json!("還在跑")));
+    assert_eq!(
+        got[3],
+        call("did-1", "Read", serde_json::json!({ "file_path": "b" }))
+    );
+    assert_eq!(
+        got[4],
+        back(
+            "did-1",
+            serde_json::json!([{ "type": "text", "text": "b 的內容" }])
+        )
+    );
+    assert!(matches!(got[5], Line::Result(..)), "{got:?}");
+    for bad in ["fake: did", "fake: did [1]", "fake: did {不是"] {
+        let (code, _, err) = play(&cwd, &[], bad);
+        assert_eq!(code, Some(2), "{bad}：{err}");
+    }
 }

@@ -342,6 +342,14 @@ const PINNED: &[(&str, &str)] = &[
         "074_prevent",
         "337a6d759d9f6cf83bebc8dced89f49b297599c2de7d9ee03f66d2969f2bf92c",
     ),
+    (
+        "075_question_held",
+        "c61b124aeed76f25641b03569145affe4d3315c9217aace9c55c893fcda17e5c",
+    ),
+    (
+        "076_stall_detail",
+        "334b1a0c726bd1c046be42c6e2f0e17ebd6f94bf03ce13151ef101717f9ba9fd",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -483,6 +491,8 @@ const PLACES: &[(usize, &[Place])] = &[
     (72, BUILT_V18),
     (73, BUILT_V18),
     (74, BUILT_V18),
+    (75, BUILT_V18),
+    (76, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1683,7 +1693,7 @@ fn build_sample(db: &Path) -> String {
             recommended,
             goes: None,
         };
-        let ask = |text: &str, context: Option<&str>, undoable| SaidQuestion {
+        let ask = |text: &str, context: Option<&str>, undoable, needs_you| SaidQuestion {
             text: text.to_string(),
             context: context.map(str::to_string),
             options: vec![
@@ -1693,12 +1703,13 @@ fn build_sample(db: &Path) -> String {
             default: "csv".to_string(),
             due_hours: 24,
             undoable,
+            needs_you,
         };
         let asked = Said::Gave(Gave {
             lines: vec![("asks".to_string(), serde_json::json!("匯出前要問兩件事"))],
             questions: vec![
-                ask("匯出成哪種格式？", Some("兩種都做得到"), true),
-                ask("已完成的要不要一起匯出？", None, false),
+                ask("匯出成哪種格式？", Some("兩種都做得到"), true, Some(false)),
+                ask("已完成的要不要一起匯出？", None, false, None),
             ],
             ..Gave::default()
         });
@@ -1825,6 +1836,7 @@ fn build_sample(db: &Path) -> String {
             h.stall(StallWrite::Queue {
                 key: first,
                 now: NOW,
+                detail: None,
             })
             .unwrap();
             h.stall(set(State::Running, None)).unwrap();
@@ -1833,6 +1845,22 @@ fn build_sample(db: &Path) -> String {
             h.stall(StallWrite::Queue {
                 key: again,
                 now: NOW,
+                detail: None,
+            })
+            .unwrap();
+            // 第 76 版起多一欄細節：同一個動作同樣的結果滿 6 次，排了一列還在等派。
+            let repeat = Key {
+                ring: Ring::Repeat,
+                ..key(NOW - 5 * 60_000)
+            };
+            h.stall(StallWrite::Queue {
+                key: repeat,
+                now: NOW,
+                detail: Some(
+                    "同一個動作、同樣的結果出現了 6 次，最近一次在 12-31 10:53:41。\
+                     動作：Bash cargo test。回來的開頭：「test result: FAILED」"
+                        .to_string(),
+                ),
             })
             .unwrap();
         }

@@ -25,10 +25,13 @@ export const thisWeekDone = (s) => jobsAt(s, 'this_week').filter((j) => j.state 
 // 新的在上：照那個時間由晚到早，同時間照編號。
 const newest = (at) => (a, b) => (Number.isFinite(b[at]) ? b[at] : -Infinity) - (Number.isFinite(a[at]) ? a[at] : -Infinity) || a.id - b.id;
 
-let deps = { getView: () => null, tz: 'Asia/Taipei', reload: async () => {}, catchUp: async () => {}, redraw: () => {}, openMenu: null };
+// host：內容抓回來時，畫面開著的是不是那一份（key）、是的話怎麼重畫（redraw）。預設是原本首頁的右側面板；
+// 新面板交自己的（開著哪一份、重畫整頁），不然抓回來不會重畫（同 views.js 的 host）。
+let deps = { getView: () => null, tz: 'Asia/Taipei', reload: async () => {}, catchUp: async () => {}, redraw: () => {}, openMenu: null, host: { key: panelKey, redraw: redrawPanel } };
 export function setupLists(d) {
   deps = { ...deps, ...d };
 }
+const showing = (at) => deps.host.key() === at;
 
 // 每份清單自己的小狀態：上次停在哪個分頁（從一件回來時回到同一頁）、清單最上面那行結果字、〔⋯〕攤開了哪幾件、
 // 是不是從手機〔選單〕打開的（標題前面多一段「選單」）。
@@ -88,7 +91,7 @@ export const LISTS = {
     tabs: (s) => digestDays(s).map((d) => ({ key: d, label: dateLabel(d) })),
     rows: (s, tab) => objs(digestEntry(tab ?? s.digest?.date)?.data ?? {}, 'items'),
     count: (s) => (Number.isInteger(s.digest?.count) ? s.digest.count : 0),
-    body: (env, s, tab) => digestBody(env, s, tab),
+    body: (env, s, tab) => digestBody(env, s, tab, 'list:digest'),
   },
   // 考題：還沒答完、答完的兩頁；狀態不認得的放第一頁、寫代號。
   quiz: {
@@ -438,11 +441,11 @@ async function fetchInto(ck, q, field, panelAt, { redraw = true } = {}) {
   const prev = cache.get(ck);
   if (deps.getView()?.transport !== 'up') {
     cache.set(ck, { state: 'bad', why: '連不上，拿不到這件的內容', data: prev?.data ?? null, down: true });
-    if (redraw && panelKey() === panelAt) redrawPanel();
+    if (redraw && showing(panelAt)) deps.host.redraw();
     return;
   }
   cache.set(ck, { state: 'loading', data: prev?.data ?? null, busy: prev?.busy === true });
-  if (redraw && panelKey() === panelAt) redrawPanel();
+  if (redraw && showing(panelAt)) deps.host.redraw();
   let reply;
   try {
     reply = await getPanel(q);
@@ -453,7 +456,7 @@ async function fetchInto(ck, q, field, panelAt, { redraw = true } = {}) {
   cache.set(ck, data && typeof data === 'object'
     ? { state: 'ok', data }
     : { state: 'bad', why: `拿不到這件的內容：${reply ? (reply.error === 'not_found' ? '後端沒有這份' : str(reply.raw) ?? '回應看不懂') : '連不上'}`, data: prev?.data ?? null, down: !reply });
-  if (panelKey() === panelAt) redrawPanel();
+  if (showing(panelAt)) deps.host.redraw();
 }
 
 // 還沒拿過才拿（畫的時候用）。
@@ -466,14 +469,14 @@ function ensure(ck, q, field, panelAt) {
 async function retry(ck, q, field, panelAt) {
   const prev = cache.get(ck);
   cache.set(ck, { state: 'loading', data: prev?.data ?? null, busy: true });
-  if (panelKey() === panelAt) redrawPanel();
+  if (showing(panelAt)) deps.host.redraw();
   // 重新連上時內容有變就整頁重畫（頁頂的連線燈跟著換），同面板那支。
   if (deps.getView()?.transport !== 'up') await deps.catchUp();
   await fetchInto(ck, q, field, panelAt);
   const now = cache.get(ck);
   if (now?.state === 'bad' && now.down) {
     cache.set(ck, { ...now, why: AGAIN_TEXT });
-    if (panelKey() === panelAt) redrawPanel();
+    if (showing(panelAt)) deps.host.redraw();
   }
 }
 
@@ -541,15 +544,15 @@ function digestDays(s) {
   return days.includes(latest) ? days.slice(0, 7) : [latest, ...days.filter((d) => d !== latest).slice(0, 6)];
 }
 
-function digestBody(env, s, tab) {
+function digestBody(env, s, tab, at) {
   const say = (t) => (str(t) ? h('p', { 'data-note': 'digest' }, t) : null);
   // 找不到放每日整理的資料夾：沒有日期，只有那一句。
   if (!s.digest || typeof s.digest.date !== 'string') return say(s.digest?.note) ?? h('p', { class: 'hint', 'data-empty': 'digest' }, '還沒有每日整理。');
   const date = tab ?? s.digest.date;
   const ck = `digest:${date}`;
-  const entry = ensure(ck, { digest: date }, 'digest_panel', 'list:digest');
+  const entry = ensure(ck, { digest: date }, 'digest_panel', at);
   const items = objs(entry?.data ?? {}, 'items');
-  const again = () => retry(ck, { digest: date }, 'digest_panel', 'list:digest');
+  const again = () => retry(ck, { digest: date }, 'digest_panel', at);
   const note = say(entry?.data?.note);
   // 真的有一則畫出來了才算看過：讀取中、拿不到、那天的檔壞掉都不送（壞掉時送了，檔修好後就不會再送，黃點消不掉）。
   if (entry?.state === 'ok' && entry.data.date === date && items.length) markDigestSeen(date);
@@ -557,16 +560,16 @@ function digestBody(env, s, tab) {
     date === s.digest.date ? say(s.digest.note) : null,
     loadLine(entry, again),
     note,
-    items.length ? items.map((it) => digestRow(env, it, date)) : entry?.state === 'ok' && !note ? h('p', { class: 'hint', 'data-empty': 'digest' }, '這天沒有東西。') : null,
+    items.length ? items.map((it) => digestRow(env, it, date, at)) : entry?.state === 'ok' && !note ? h('p', { class: 'hint', 'data-empty': 'digest' }, '這天沒有東西。') : null,
   ];
 }
 
-function digestRow(env, it, date) {
+function digestRow(env, it, date, at) {
   const scope = `digest:${it.id}`;
   const rs = rowState(scope);
   const list = it.buttons ?? {};
   // 按了成功：重抓那天，反應以後端記的為準。〔變成工作〕沒開成也重抓：「有空再看」可能已經記下了。
-  const refetch = () => fetchInto(`digest:${date}`, { digest: date }, 'digest_panel', 'list:digest');
+  const refetch = () => fetchInto(`digest:${date}`, { digest: date }, 'digest_panel', at);
   const on = (k) => (k === 'fun' || k === 'known' ? it[k] === true : it.reaction === k);
   const reacts = REACTIONS.map(([k, label]) => button(env.ctx, rs, null, 'B49', label, {
     cls: on(k) ? 'rec' : 'ghost', list, scope, action: 'digest_react', key: k, input: { item: it.id, reaction: k, on: !on(k) }, onOk: refetch,
@@ -587,6 +590,21 @@ function digestRow(env, it, date) {
     acts: [reacts, toJob],
   });
 }
+
+// 新面板的〔每日整理〕：同一份畫法，at 是新面板認得的那一份（抓回來時它開著才重畫）。
+// 整包沒有 digest 這一欄是後端還沒接上。
+export function digestSheet(view, tab, at) {
+  const s = view?.snapshot;
+  if (!s) return null;
+  if (!('digest' in s)) return h('p', { class: 'hint' }, '還沒接上');
+  return digestBody(envOf(view, 'digest'), s, tab, at);
+}
+// 打開時重抓最新那天（頁面開著時後端可能又補了幾則），同原本首頁從左欄打開；沒抓過的由畫的時候抓。
+export function digestFresh(date, at) {
+  if (typeof date === 'string' && cache.has(`digest:${date}`)) fetchInto(`digest:${date}`, { digest: date }, 'digest_panel', at, { redraw: false });
+}
+// 那天抓到哪裡了：新面板比「跟上次一樣就不重畫」用。
+export const digestState = (date) => digestEntry(date)?.state ?? null;
 
 // ---- 考題 ----
 

@@ -5,6 +5,7 @@
 //   新增工作：先放等待中、新增並開始；開指揮線；最後登記一條主線，選「不分專案（那條）」開一件
 //   重新開啟：從清單（開始過的，另開一件）、從說明（沒開始過的，接回原本那件）
 //   自動開始：等的那件做完 → 開關關著不動 → 打開後卡在額度 → 打開「不管每天額度」才自己開始
+//   頁尾額度：整包有帳號就每個都寫出來，沒有就不畫
 // 每按一下查三件：說明還留著而且換成新狀態、卡片在對的那一堆、重新整理後一樣。寬 845 走全部；1200、1920 只截圖與查橫向捲動。截圖 work-real-*.png。
 // 規則本身在 crates/foreman/tests/panel_together.rs；各種畫面的樣子在 web-check-work.mjs（假資料）。
 import { execFile } from 'node:child_process';
@@ -17,7 +18,7 @@ const MIN_PX = 12; // 同 web-check-work.mjs
 const HELD_MS = 40_000; // 選了之後等 10 秒才送出，再加 AI 起來一次；機器忙時多留一點
 
 const QUESTION = {
-  text: '現在測，還是等新的定位器？', context: '新的定位器月底到', due_hours: 24, undoable: true, default: 'go',
+  text: '現在測，還是等新的定位器？', context: '新的定位器月底到', due_hours: 24, undoable: true, needs_you: false, default: 'go',
   options: [
     { key: 'go', text: '開始', outcome: '先用舊的測', recommended: true },
     { key: 'later', text: '延後', outcome: '到貨再測', recommended: false, goes: { to: 'outside', what: '定位器到貨' } },
@@ -335,6 +336,13 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     await until('新增「掛主線的」：該打開新的那件', async () => (await text('.drawer h3')) === '掛主線的');
     const lined = Number(await page.getAttribute('.drawer', 'data-job'));
     ok((await jobOf(lined))?.stream === '網頁檢查主線', `選了「${unscoped}」開出來的該掛那條：${(await jobOf(lined))?.stream}`);
+
+    // 頁尾額度：整包有帳號就每個帳號都寫出來，沒有就不畫。額度是 AI 跑完回報的，假的 AI 不報，平常是沒有的那種；
+    // 上面那支假 cswap 只管每天進度，不進帳號資料。
+    await close();
+    const accounts = await page.evaluate(async () => (await (await fetch('api/home', { cache: 'no-store' })).json()).accounts ?? []);
+    const quota = await text('#quota');
+    ok(accounts.length ? accounts.every((a) => quota.includes(a.account)) : (await count('#quota')) === 0, `頁尾額度該照帳號資料畫：帳號 ${accounts.map((a) => a.account).join('、') || '沒有'}，頁尾寫「${quota}」`);
 
     for (const width of [845, 1200, 1920]) {
       await page.setViewportSize({ width, height: 900 });

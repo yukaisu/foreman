@@ -85,6 +85,7 @@ impl T {
             default: "a".to_string(),
             due_hours: 24,
             undoable: true,
+            needs_you: Some(false),
         };
         let said = Said::Gave(Gave {
             questions: vec![q],

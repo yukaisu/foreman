@@ -1660,6 +1660,7 @@ fn asides_mix_denied_and_helpers_by_time() {
 /// 看卡住的一列：第 1 件第 12 次執行在第 0 格，10:00 起安靜、10:15:04 響。
 fn stall_item(state: State, at: i64) -> StallItem {
     let row = StallCheck {
+        detail: None,
         key: Key {
             job: 1,
             run: 12,

@@ -99,9 +99,12 @@ fn check(name: &str, got: &Line, want: &Want) {
                 ..
             },
         ) => t == tool && b.as_deref() == *by && why.starts_with(head),
-        (Want::Said(text, doing), Line::Said { text: t, doing: d }) => {
-            t == text && d.as_deref() == *doing
-        }
+        (
+            Want::Said(text, doing),
+            Line::Said {
+                text: t, doing: d, ..
+            },
+        ) => t == text && d.as_deref() == *doing,
         _ => false,
     };
     assert!(ok, "{name} 判成 {got:?}");
@@ -1045,6 +1048,7 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             default: "csv".to_string(),
             due_hours: 24,
             undoable: true,
+            needs_you: Some(false),
         }],
     };
     let Line::Result(Outcome::Passed { .. }, Some(_), _, form) =
@@ -1101,8 +1105,9 @@ fn malformed_form_fields_are_not_taken_silently() {
     };
     let good = question(&|_| {});
     let goes = |to: Value| question(&move |q| q["options"][1]["goes"] = to.clone());
-    // 剛好 60 字、退不掉的題的預設帶去向，都收。
+    // 剛好 60 字、退不掉的題的預設帶去向、答了要不要使用者動手，都收。`good` 沒寫 needs_you 也收：程式當成要他動手、一直等。
     for ok in [
+        question(&|q| q["needs_you"] = true.into()),
         goes(serde_json::json!({"to": "outside", "what": format!(" {} ", "等".repeat(60))})),
         goes(serde_json::json!({"to": "end"})),
         question(&|q| {
@@ -1208,7 +1213,7 @@ fn malformed_form_fields_are_not_taken_silently() {
             goes(serde_json::json!({"to": "outside", "what": "等".repeat(61)})),
         ),
         (
-            "去向：到期會自己照做的預設帶了去向",
+            "去向：可能到期自己照做的預設帶了去向",
             question(&|q| q["options"][0]["goes"] = serde_json::json!({"to": "pause"})),
         ),
     ];
@@ -2234,4 +2239,54 @@ fn result_denials_without_an_id_are_all_logged() {
         .map(|a| a.what)
         .collect();
     assert_eq!(what, ["one", "two"]);
+}
+
+/// 工人數「同一個動作同樣的結果」用的：工具呼叫拆得出編號、工具名、參數，工具結果拆得出內容（照錄到的兩份樣本）。
+/// 只叫工具、沒說話也沒說明的那行帶著工具呼叫回來（文字與說明照舊是空的）；小幫手的呼叫與結果不算。
+#[test]
+fn tool_calls_and_results_are_taken_apart() {
+    use foreman::worker::line::Call;
+    let Line::Said { calls, .. } = ClaudeCode.classify(&fixture("assistant-tool-use")) else {
+        panic!("工具呼叫那行沒判成 Said");
+    };
+    assert_eq!(
+        calls,
+        [Call {
+            id: "toolu_01Gg8YBmgdokTcMmAQN9TPrC".to_string(),
+            tool: "Bash".to_string(),
+            input: json!({
+                "command": "ls -la a.txt 2>/dev/null; echo \"exit=$?\"",
+                "description": "Check whether a.txt already exists"
+            }),
+        }]
+    );
+    let Line::ToolDone(backs) = ClaudeCode.classify(&fixture("user-tool-result")) else {
+        panic!("工具結果那行沒判成 ToolDone");
+    };
+    assert_eq!(
+        backs[0].content,
+        json!("Structured output provided successfully")
+    );
+    // 只叫工具、沒有說明：以前算一般輸出，現在帶著呼叫回來，文字與說明空的（不寫進 AI 說的話、不改在做什麼）。
+    let mut bare: Value = serde_json::from_str(&fixture("assistant-tool-use")).unwrap();
+    bare["message"]["content"][0]["input"] = json!({ "file_path": "a.txt" });
+    bare["message"]["content"][0]["name"] = json!("Read");
+    match ClaudeCode.classify(&bare.to_string()) {
+        Line::Said { text, doing, calls } => {
+            assert_eq!((text.as_str(), doing), ("", None));
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].tool, "Read");
+        }
+        other => panic!("{other:?}"),
+    }
+    // 小幫手的（帶 parent_tool_use_id）照舊是一般輸出，不數。
+    for name in ["assistant-tool-use", "user-tool-result"] {
+        let mut line: Value = serde_json::from_str(&fixture(name)).unwrap();
+        line["parent_tool_use_id"] = json!("toolu_helper");
+        assert_eq!(
+            ClaudeCode.classify(&line.to_string()),
+            Line::Output,
+            "{name}"
+        );
+    }
 }
