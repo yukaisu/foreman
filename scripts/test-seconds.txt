@@ -1,4 +1,4 @@
-最多 413 筆
+最多 411 筆
 crates/foreman/tests/access_watch.rs	固定睡	std::thread::sleep(Duration::from_secs(1));
 crates/foreman/tests/backup_daily.rs	比時間	assert!(Instant::now() < until, "回來了沒收");
 crates/foreman/tests/backup_daily.rs	比時間	assert!(Instant::now() < until, "提醒沒交");
@@ -230,7 +230,6 @@ crates/foreman/tests/worker_systemd.rs	比時間	while asked.elapsed() < STOP_GR
 crates/foreman/tests/workspace_cleanup.rs	比時間	took < std::time::Duration::from_secs(15),
 crates/foreman/tests/workspace_flow.rs	比時間	began.elapsed() < Duration::from_secs(90),
 scripts/batch-local.mjs	比時間	if (now - state.waiting > TOO_LONG) {
-scripts/batch-local.mjs	比時間	} else if (since >= 0 && since < EVERY) state.note = '還沒跑：離上一輪不到 4 小時';
 scripts/batch.mjs	比時間	if (state.at) out.push(`${min > STALE_MIN ? '⚠ 這台的定時很久沒動靜，去看 systemctl --user status foreman-batch.timer；上次是 ' : '這台的定時：'}${min} 分鐘前，${state.note}`);
 scripts/guard-commands.mjs	比時間	if (Date.now() - started >= seconds * 1000) break;
 scripts/own-systemd.sh	比時間	while [ "$SECONDS" -lt "$until" ] && [ -e "/proc/$manager" ]; do
@@ -275,7 +274,6 @@ scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(200);
 scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(2300);
 scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(250);
 scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(250);
-scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(300);
 scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(300);
 scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(300);
 scripts/web-check-work.mjs	固定睡	await page.waitForTimeout(300);

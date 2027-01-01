@@ -19,6 +19,8 @@
 # bash scripts/checks.sh full    大檢查：每一項都跑，在主分支上跑。
 #   測試、網頁測試、瀏覽器紅了再跑一次（機器忙時偶爾會紅），第二次過就算過，結果寫「第一次紅」；兩次都紅就是真的紅。
 #   排版、clippy、行數不再跑：同樣的內容結果一定一樣。
+#   GitHub 上分 9 台跑（full.yml），每台帶跟 small 一樣的 --no-tests、--part N/M、--browser <哪一種>，最後一行也照 small 的寫法；
+#   --part 時不比對改動、全部測試照樣分份，M 份加起來是全部。在這台跑的大檢查不分份。
 # 三種都能帶：
 #   --no-browser                 不跑真瀏覽器檢查。
 #   --list                       只印會跑哪幾步、哪幾個測試檔，不跑。
@@ -48,7 +50,8 @@ usage() {
   echo "用法：bash scripts/checks.sh small [--base <提交>] [--no-browser] [--no-tests | --part <N/M>] [--list]" >&2
   echo "      bash scripts/checks.sh small [--base <提交>] --browser <real | fake | 'fake N/M'> [--list]" >&2
   echo "      bash scripts/checks.sh near [--no-browser] [--list]" >&2
-  echo "      bash scripts/checks.sh full [--no-browser] [--list]" >&2
+  echo "      bash scripts/checks.sh full [--no-browser] [--no-tests | --part <N/M>] [--list]" >&2
+  echo "      bash scripts/checks.sh full --browser <real | fake | 'fake N/M'> [--list]" >&2
   echo "      bash scripts/checks.sh names" >&2
   exit 2
 }
@@ -98,19 +101,20 @@ while [ $# -gt 0 ]; do
     --no-browser) browser=no; shift ;;
     --no-tests)
       # 只給 GitHub 用：那邊的測試分給別台跑。本機少跑了就沒有人跑。
-      [ "$mode" = small ] && [ "${GITHUB_ACTIONS:-}" = true ] || usage "--no-tests 只有 GitHub 上的 small 用得到"
+      { [ "$mode" = small ] || [ "$mode" = full ]; } && [ "${GITHUB_ACTIONS:-}" = true ] || usage "--no-tests 只有 GitHub 上的 small 與 full 用得到"
       tests=no
       shift
       ;;
     --part)
-      [ "$mode" = small ] || usage "--part 只有 small 用得到"
+      # 大檢查在 GitHub 分 9 台跑（full.yml），每台只跑一份；在這台跑的大檢查不分份。
+      [ "$mode" = small ] || [ "$mode" = full ] || usage "--part 只有 small 與 full 用得到"
       [[ "${2:-}" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
         usage "--part 後面要接像 2/4 這樣的，收到：${2:-}"
       part=$2
       shift 2
       ;;
     --browser)
-      [ "$mode" = small ] || usage "--browser 只有 small 用得到"
+      [ "$mode" = small ] || [ "$mode" = full ] || usage "--browser 只有 small 與 full 用得到"
       [[ "${2:-}" =~ ^(real|fake|fake\ ([1-9])/([1-9]))$ ]] && [ "${BASH_REMATCH[2]:-1}" -le "${BASH_REMATCH[3]:-1}" ] ||
         usage "--browser 後面要接 real、fake，或像 'fake 2/3' 這樣的，收到：${2:-}"
       kind=$2
@@ -325,6 +329,11 @@ if [ "$mode" != full ] && [ "$only" = no ]; then
     : > "$tmp/from"
   fi
   pick_tests
+elif [ "$mode" = full ] && [ -n "$part" ]; then
+  # 大檢查分份：不比對改動，挑測試那支沒拿到 --base 就當成比不出來、全部都跑、照樣分份，M 份加起來是全部。
+  : > "$tmp/changed"
+  : > "$tmp/from"
+  pick_tests
 fi
 
 joined() { awk 'NR > 1 { printf "、" } { printf "%s", $0 }'; }
@@ -498,6 +507,7 @@ else
   step clippy - cargo clippy --workspace --all-targets --locked -- -D warnings
   if [ "$light" = yes ]; then :
   elif [ "$tests" = yes ]; then rust_step
+  elif [ "$mode" = full ]; then left+=("這一台沒跑：Rust 測試（由 rust 那 4 台跑）")
   else left+=("這一台沒跑：Rust 測試（公開的專案由另外幾台跑；私人的要在推之前的本機跑）"); fi
   step 控制程式行數 - bash scripts/control-lines.sh
   if [ "$light" = no ] && [ "$web" = yes ]; then step 網頁測試 same web_tests; fi

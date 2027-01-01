@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { billed, busy, judge, note, slowText } from '../../scripts/batch-local.mjs';
-import { LOOKS, STALE_MIN } from '../../scripts/batch.mjs';
+import { BATCH_SIZE, LOOKS, STALE_MIN } from '../../scripts/batch.mjs';
 
 const script = (name) => fileURLToPath(new URL(`../../scripts/${name}`, import.meta.url));
 const top = mkdtempSync(join(tmpdir(), 'foreman-batch-local-'));
@@ -228,7 +228,7 @@ test('小檢查變慢：同一類連續 5 輪超過才亮、有一輪回到目�
 
 // 每支測試各有自己的暫存 repo，同時跑不會互相影響。
 describe('起真的那支', { concurrency: 4 }, () => {
-  test('tick：開關在這台、電腦有空、離上一輪滿 4 小時才跑；在專用資料夾跑，編譯放記憶體、跑完刪掉', async () => {
+  test('tick：開關在這台、電腦有空、攢滿 BATCH_SIZE 件或上一輪紅了才跑；在專用資料夾跑，編譯放記憶體、跑完刪掉', async () => {
     const s = site();
     s.world(undefined, { where: undefined });
     let r = await s.run(['tick']);
@@ -251,22 +251,26 @@ describe('起真的那支', { concurrency: 4 }, () => {
     assert.equal(s.marked().description, '在自己的電腦跑：全過');
     assert.equal(s.git('status', '--porcelain'), '');
 
-    s.world();
-    assert.match((await s.run(['tick'])).out, /不到 4 小時/);
+    // 件數跟 full.yml 同一條判斷：最新那筆（真的那筆）往下數到有結果的，不滿不跑、不管隔多久；剛好滿、上一輪紅了就跑。
+    const fake = (n, status) => ({ oid: `${n}`.padStart(40, 'f'), messageHeadline: `第 ${n} 張`, status: status ? { context: { state: status, description: '紅：測試', targetUrl: null, createdAt: new Date(Date.now() - 1000).toISOString() } } : null });
+    const piled = (n, last) => s.world(undefined, { commits: [{ oid: s.oid, messageHeadline: '第一張', status: null }, ...Array.from({ length: n - 1 }, (_, i) => fake(i + 2)), fake(99, last)] });
+    piled(BATCH_SIZE - 1, 'SUCCESS');
+    r = await s.run(['tick']);
+    assert.match(r.out, new RegExp(`不用跑：上一輪之後又合了 ${BATCH_SIZE - 1} 件，滿 ${BATCH_SIZE} 件才跑`));
+    s.patch({ began: 0 }); // 拿掉間隔也一樣：不看時間
+    assert.match((await s.run(['tick'])).out, /不用跑：上一輪之後/);
     assert.equal(s.ran().length, 1);
-    s.patch({ began: Date.now() - 4 * HOUR });
+    piled(BATCH_SIZE, 'SUCCESS');
     await s.run(['tick']);
     assert.equal(s.ran().length, 2);
-    s.world();
-    s.patch({ began: Date.now() + 48 * HOUR }); // 時鐘調過：不能一直等到那個時間
+    piled(1, 'FAILURE');
     await s.run(['tick']);
     assert.equal(s.ran().length, 3);
   });
 
-  test('4 小時的間隔：跑完查不到 GitHub、跑到一半整組被砍、人用 round 跑過，下一次都一樣要等', async () => {
+  test('跑過的那筆不馬上再跑：跑完查不到 GitHub、跑到一半整組被砍（「在跑」還沒過期）、人用 round 跑過', async () => {
     const wait = async (s, how) => {
-      s.world();
-      assert.match((await s.run(['tick'])).out, /不到 4 小時/, how);
+      assert.match((await s.run(['tick'])).out, /不用跑：最新一筆(已經全過|正在跑)/, how);
       assert.equal(s.ran().length, 1, how);
     };
     const cut = site();
@@ -297,8 +301,7 @@ describe('起真的那支', { concurrency: 4 }, () => {
       for (let i = 0; i < 1200 && !existsSync(join(s.dir, 'up')); i += 1) await nap(25);
       process.kill(-child.pid, 'SIGKILL');
     });
-    s.world();
-    assert.match((await s.run(['tick'])).out, /不到 4 小時/);
+    assert.equal(typeof s.saved().began, 'number');
   });
 
   test('沒開始測的不算上一輪：round 碰到已經綠的、資料夾髒，與定時還在 git fetch 時被叫停', async () => {
@@ -448,7 +451,7 @@ describe('起真的那支', { concurrency: 4 }, () => {
     assert.match(r.out, /沒叫到，下次再叫/);
   });
 
-  test('tick：紅的、在跑的不重跑；沒跑完的隔 4 小時再跑', async () => {
+  test('tick：紅的、在跑的不重跑；沒跑完的再跑', async () => {
     const s = site();
     for (const state of ['FAILURE', 'PENDING', 'SUCCESS']) {
       s.world(state);

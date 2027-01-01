@@ -17,14 +17,12 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import { cpus as cores, homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BEGAN, ENOUGH, GOALS, HOME, LOGS, LOOKS, REPO, STALE_MIN, STATE, clock, gh, greenRuns, isDue, line, measured, median, recent, report, run, stateOf, timeOf, why } from './batch.mjs';
+import { BATCH_SIZE, BEGAN, ENOUGH, GOALS, HOME, LOGS, LOOKS, REPO, STALE_MIN, STATE, clock, gh, greenRuns, isDue, line, measured, median, pile, recent, report, run, stateOf, timeOf, why } from './batch.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const CONFIG = join(homedir(), '.config/foreman');
 const UNITS = join(homedir(), '.config/systemd/user');
 const HOUR = 3_600_000;
-// 兩輪至少隔 4 小時，跟 full.yml 的定時一樣：攢一批再跑。急的用 round。
-const EVERY = 4 * HOUR;
 // 一直沒空超過 12 小時就叫人。不硬跑：擠的時候跑出來的紅分不出真假。2026-12-23～25 的紀錄裡最久約兩小時。
 const TOO_LONG = 12 * HOUR;
 // 私人 repo 每月免費的分鐘數（GitHub Free）；用到八成叫一次。
@@ -279,7 +277,7 @@ const reset = (state) => {
   unstick(state);
   return Object.assign(state, { waiting: undefined, late: undefined, failed: undefined, stuck: undefined });
 };
-const SKIP = { green: '最新一筆已經全過', red: '最新一筆沒過，等修正合進來', running: '最新一筆正在跑' };
+const SKIP = { green: '最新一筆已經全過', red: '最新一筆沒過，等修正合進來', running: '最新一筆正在跑' }; // 其他（還沒測、沒跑完）是件數不夠
 // 這次看到一半有人下了 off：它清掉的時間不要寫回去，不然 status 與首頁會一直說定時很久沒動靜。
 // 第一次看（還沒有時間可清）就下的，看 off 記的那一刻變了沒。
 const removed = (state) => { const now = load(); return (state.at !== undefined && now.at === undefined) || now.off !== state.off; };
@@ -291,13 +289,13 @@ async function tick() {
     tellFlip(state, commits);
     smallChecks(state, now);
     const newest = stateOf(commits[0]);
-    const since = now - (state.began ?? 0);
+    // 跟 full.yml 合進來自動看的同一條判斷（batch.mjs 的 isDue、pile）：攢滿 BATCH_SIZE 件、或最近一輪是紅的才跑。急的用 round。
+    const piled = pile(commits);
     if (where() !== 'local') {
       reset(state).note = '開關在 GitHub，這台只看紅綠';
-    } else if (!isDue('schedule', newest)) {
-      reset(state).note = `不用跑：${SKIP[newest]}`;
-    } else if (since >= 0 && since < EVERY) state.note = '還沒跑：離上一輪不到 4 小時'; // 小於 0 是時鐘調過，不算
-    else {
+    } else if (!isDue('push', newest, true, piled)) {
+      reset(state).note = `不用跑：${SKIP[newest] ?? `上一輪之後又合了 ${piled.count} 件，滿 ${BATCH_SIZE} 件才跑`}`;
+    } else {
       const no = notNow();
       if (no) {
         state.note = `還沒跑：${no}`;
@@ -327,7 +325,7 @@ async function tick() {
 async function turn(state, now, { oid }) {
   const before = state.began;
   Object.assign(state, { waiting: undefined, late: undefined });
-  // 起檢查之前就記下：跑到一半整台被砍、或跑完查不到 GitHub，下一次都一樣隔 4 小時。還在準備時被砍的不算，下次再試。
+  // 起檢查之前就記下上一輪何時開始（給人看）。還在準備時被砍的不算，下次再試。
   const starting = () => {
     const at = removed(state) ? undefined : now;
     Object.assign(state, { began: now, at: now, note: '在跑一輪' });
@@ -360,7 +358,7 @@ async function turn(state, now, { oid }) {
   }
   tellFlip(state, recent());
 }
-// 人叫的那一輪也算「上一輪」：剛跑完，定時不用馬上再跑，等多久與沒跑起來幾次也重新算。沒開始測的不算。
+// 人叫的那一輪也算「上一輪」：等多久與沒跑起來幾次重新算。沒開始測的不算。
 async function byHand() {
   const now = Date.now();
   const { code, began } = await round(undefined, undefined, () => { const state = load(); unstick(state); save(state); });

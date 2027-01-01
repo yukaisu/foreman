@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 合併前的檢查（scripts/checks.sh small，與 foreman 自己的檢查）要跑哪幾個後端測試檔，由這支照「這次改到哪些檔」挑，
-// 其他留給合併後的大檢查。大檢查不問這支，一律全跑。
+// 其他留給合併後的大檢查。大檢查一律全跑，只有在 GitHub 分份時問這支怎麼分（不給 --base，見下面「沒給 --base」那句）。
 //
 // 每個測試檔都要分類：TESTS 寫改到哪些檔才跑它，掃過全部程式碼的寫進 EVERY_TIME。沒分類的 --problems 會報，檢查會紅。
 // 改到的檔裡有一個符合下面任一條，就跑那個測試檔：
@@ -59,7 +59,7 @@ const TESTS = {
   checks_leftovers: [`${SRC}cmd_program.rs`, `${SRC}engine/program/pen.rs`, `${SRC}engine/program/probe.rs`, `${SRC}engine/program/run_checks.rs`],
   checks_queue: [`${SRC}checks_queue.rs`, 'scripts/checks.sh', 'scripts/queue.sh', 'scripts/test-parallel.sh'],
   checks_script: [`${CORE}check_report.rs`, `${CORE}check_run.rs`, 'scripts/checks', 'scripts/queue.sh', 'scripts/long-tests.mjs', 'scripts/test-parallel.sh', 'scripts/web-check', 'scripts/web-dev.mjs', 'scripts/job-id.mjs'],
-  ci_files: ['.github/workflows/', 'CLAUDE.md', 'README.md', 'scripts/checks.sh'],
+  ci_files: ['.github/workflows/', 'CLAUDE.md', 'README.md', 'scripts/batch.mjs', 'scripts/checks.sh'],
   ci_in_prompt: [`${SRC}engine/program/github/ci_log.rs`, `${SRC}engine/program/github/ci_now.rs`, `${SRC}engine/program/github/left.rs`, `${SRC}engine/program/github/no_machine.rs`, `${SRC}github/fake.rs`, `${SRC}github/gh.rs`, `${SRC}worker/message.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/run.rs`, `${SRC}worker/watch.rs`, 'tables/code-change.toml', 'tables/small-fix.toml'],
   ci_look: [`${SRC}engine/program/workspace/ci.rs`, `${SRC}scratch.rs`],
   claude_check: [`${SRC}claude_`, `${SRC}cmd_claude_check.rs`, `${SRC}guard/helpers.rs`, `${SRC}guard/rules.rs`, `${SRC}worker/claude`, `${SRC}worker/helpers.rs`, `${SRC}worker/launch.rs`],

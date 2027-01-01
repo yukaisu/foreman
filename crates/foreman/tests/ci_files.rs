@@ -1,4 +1,4 @@
-//! 守 GitHub 上三份設定：`.github/workflows/ci.yml`（小檢查，合併前，分 9 台同時跑）、`full.yml`（大檢查，合進 main 之後攢一批跑）、
+//! 守 GitHub 上三份設定：`.github/workflows/ci.yml`（小檢查，合併前，分 9 台同時跑）、`full.yml`（大檢查，合進 main 之後攢一批、分 9 台跑）、
 //! `packages.yml`（在 main 上把外部套件編好存起來，給小檢查拿）。
 //! 最要防的是該跑的沒跑卻顯示綠燈：叫的不是 `scripts/checks.sh`、出錯不算、標成可以審了卻不觸發、跑完沒把結果標回去。
 //! 另一件是寫得到 GitHub 的權杖：只有大檢查有、只能標提交狀態，跑測試的那一步拿不到。
@@ -489,13 +489,14 @@ fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
     &rest[..rest.find(to).expect(to)]
 }
 
-/// 定時或手動才跑，正在跑的不會被停；要不要跑先判斷，判斷壞了照跑；不管怎麼結束都把結果標回去。
+/// 合進 main 或手動才跑，正在跑的不會被停；要不要跑先判斷，判斷壞了照跑；分 9 台跑，不管怎麼結束都由 end 收齊、把結果標回去。
 #[test]
 fn the_full_one_runs_in_batches_and_always_marks_the_commit() {
     let yml = workflow("full.yml");
+    // 合進 main 就看一次（攢滿才真的跑，判斷在 scripts/batch.mjs），不再定時。
     assert_eq!(
         top(&yml, "on"),
-        "on:\n  schedule:\n    - cron: '17 */4 * * *'\n  workflow_dispatch:\n\n"
+        "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n\n"
     );
     has(
         top(&yml, "concurrency"),
@@ -506,10 +507,10 @@ fn the_full_one_runs_in_batches_and_always_marks_the_commit() {
     );
     let jobs = top(&yml, "jobs");
     has(
-        between(jobs, "\n  due:\n", "\n  full:\n"),
+        between(jobs, "\n  due:\n", "\n  basic:\n"),
         &[
-            // 定時的看開關；手動叫的不看，換正式版前要在這裡補跑。
-            "    if: ${{ github.event_name != 'schedule' || vars.BATCH_WHERE != 'local' }}\n",
+            // 合進來自動看的看開關；手動叫的不看，換正式版前要在這裡補跑。
+            "    if: ${{ github.event_name != 'push' || vars.BATCH_WHERE != 'local' }}\n",
             "      run: ${{ steps.due.outputs.run }}\n",
             // 只抓最近一筆的話，急修的 rc 每一次都查不出來、一輪都跑不成。
             "          fetch-depth: 0",
@@ -517,40 +518,120 @@ fn the_full_one_runs_in_batches_and_always_marks_the_commit() {
             "        run: node scripts/batch.mjs due \"$GITHUB_EVENT_NAME\" >> \"$GITHUB_OUTPUT\"",
         ],
     );
-    let full = between(jobs, "\n  full:\n", "");
+    let run_if = "!cancelled() && needs.due.result != 'skipped' && (needs.due.outputs.run == 'yes' || (needs.due.outputs.run != 'no' && !startsWith(github.ref, 'refs/heads/rc/')))";
+    // 三關：每台照舊從零編，跑一部分；先記下是哪一台，紅了、被停也交出結果給 end。
+    for (name, next, command) in [
+        (
+            "basic",
+            "rust",
+            "bash scripts/checks.sh full --no-browser --no-tests\n",
+        ),
+        (
+            "rust",
+            "browser",
+            "bash scripts/checks.sh full --part ${{ matrix.part }}/4\n",
+        ),
+        (
+            "browser",
+            "end",
+            "bash scripts/checks.sh full --browser '${{ matrix.run }}'\n",
+        ),
+    ] {
+        let part = between(jobs, &format!("\n  {name}:\n"), &format!("\n  {next}:\n"));
+        has(
+            part,
+            &[
+                &format!("    if: ${{{{ {run_if} }}}}\n"),
+                "    needs: due\n",
+                "    timeout-minutes: 40",
+                "printf '%s\\n%s\\n' \"$GITHUB_RUN_ATTEMPT\" \"$MACHINE\" > target/checks/who.txt\n",
+                command,
+                "      - name: 結果寫進摘要\n        if: ${{ !cancelled() }}\n",
+                "      - name: 交出結果\n        if: ${{ always() }}\n",
+                "          name: result-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}\n",
+                "            target/checks/who.txt\n            target/checks/result.txt\n",
+            ],
+        );
+        // 記下台名在跑檢查之前：停在檢查裡的那台，end 也認得出是哪台沒跑完。
+        let step = script(part, "大檢查");
+        assert!(step.find("who.txt") < step.find("checks.sh"), "{step}");
+        if name != "basic" {
+            has(part, &["      fail-fast: false"]);
+        }
+    }
+    // end 收齊 9 台才標：needs 要有 due（條件裡要讀它，漏了每次不滿的推送都會標「沒跑完」）；三關紅了、被取消也要收、要標。
+    let end = between(jobs, "\n  end:\n", "");
     has(
-        full,
+        end,
         &[
-            "    needs: due\n",
-            "    if: ${{ !cancelled() && needs.due.result != 'skipped' && (needs.due.outputs.run == 'yes' || (needs.due.outputs.run != 'no' && !startsWith(github.ref, 'refs/heads/rc/'))) }}\n",
-            "          bash scripts/checks.sh full\n",
+            &format!(
+                "    if: ${{{{ {} }}}}\n",
+                run_if.replacen("!cancelled()", "always()", 1)
+            ),
+            "    needs: [due, basic, rust, browser]\n",
+            "          pattern: result-*\n          path: target/checks/all\n",
             "cat target/checks/result.txt",
         ],
     );
-    // 測的就是觸發它的那一筆，不能另外指定。條件只有四個：兩關各一個、寫摘要、標結果；別的步驟自己帶條件，跳過了整關照樣是綠的。
+    // 測的就是觸發它的那一筆，不能另外指定。條件：五關各一個、三關各兩步（寫摘要、交結果）、end 兩步（標結果、寫摘要）。
+    // 別的步驟自己帶條件，跳過了整關照樣是綠的。
     assert!(!jobs.contains(" ref:"), "{jobs}");
-    assert_eq!(jobs.matches(" if:").count(), 4, "{jobs}");
-    has(
-        between(
-            full,
-            "      - name: 結果寫進摘要\n",
-            "      - name: 標綠或紅\n",
-        ),
-        &["        if: ${{ !cancelled() }}\n"],
-    );
-    // 標結果是最後一步，跑到一半被停掉也要標。
+    assert_eq!(jobs.matches(" if:").count(), 5 + 3 * 2 + 2, "{jobs}");
+    // 標結果在收結果之後，收不到也要標。
     assert_eq!(
-        between(full, "      - name: 標綠或紅\n", "").trim_end(),
+        between(
+            end,
+            "      - name: 標綠或紅\n",
+            "      - name: 結果寫進摘要\n"
+        )
+        .trim_end(),
         "      - name: 標綠或紅\n        if: ${{ always() }}\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: node scripts/batch.mjs end"
     );
+    assert!(end.find("收 9 台的結果") < end.find("標綠或紅"), "{end}");
     // 權杖只在判斷與標結果那兩步：跑測試的那些步驟拿不到。
     assert_eq!(yml.matches("github.token").count(), 2, "{yml}");
     assert_eq!(yml.matches("GH_TOKEN").count(), 2, "{yml}");
     assert!(!yml.contains("secrets."), "{yml}");
     has(
-        between(jobs, "      - id: due\n", "\n  full:\n"),
+        between(jobs, "      - id: due\n", "\n  basic:\n"),
         &["          GH_TOKEN: ${{ github.token }}\n"],
     );
+}
+
+/// 大檢查的 9 台跟小檢查分法一樣（只有第一台叫 basic），`scripts/batch.mjs` 的 `MACHINES`（end 照它點名）也是這 9 台、同樣的順序。
+/// 多一台、少一台、改名都要紅：end 會把少的那台當成沒跑完，或點不到新加的那台就標綠。
+#[test]
+fn the_full_one_runs_the_same_machines_as_the_small_one() {
+    let full: Vec<String> = ci_runs(&workflow("full.yml"))
+        .into_iter()
+        .filter(|n| n != "due" && n != "end")
+        .collect();
+    let small: Vec<String> = ci_runs(&workflow("ci.yml"))
+        .into_iter()
+        .map(|n| if n == "test" { "basic".to_string() } else { n })
+        .collect();
+    assert_eq!(full, small, "full.yml 跟 ci.yml 分的台不一樣");
+    let batch = std::fs::read_to_string(repo_file("scripts/batch.mjs")).unwrap();
+    let line = batch
+        .lines()
+        .find(|l| l.starts_with("export const MACHINES = ["))
+        .expect("batch.mjs 要有 MACHINES");
+    let listed: Vec<String> = line
+        .split('\'')
+        .skip(1)
+        .step_by(2)
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(listed, full, "batch.mjs 的 MACHINES 跟 full.yml 不一樣");
+    // 每台寫的台名跟 GitHub 顯示的一樣：end 照 who.txt 認台。
+    let yml = workflow("full.yml");
+    for machine in [
+        "MACHINE: basic ",
+        "MACHINE: rust (${{ matrix.part }}) ",
+        "MACHINE: browser (${{ matrix.run }}) ",
+    ] {
+        assert!(yml.contains(machine), "少了 `{machine}`");
+    }
 }
 
 /// GitHub 上小檢查的每一台（`checks.sh names` 印的）。

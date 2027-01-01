@@ -926,9 +926,9 @@ fn without_tests_everything_else_still_counts() {
     }
 }
 
-/// 本機少跑了測試就沒有人跑，大檢查少跑了就不叫大檢查：都不收，也不留著上一次的「全過」。
+/// 本機少跑了測試就沒有人跑：只有 GitHub 上收（小檢查與大檢查都由別台跑測試），不然不收，也不留著上一次的「全過」。
 #[test]
-fn only_the_small_one_on_github_may_leave_tests_out() {
+fn only_github_may_leave_tests_out() {
     let s = Site::new("no-tests-refused");
     for (args, vars) in [
         (&["small", "--no-tests"][..], &[][..]),
@@ -936,7 +936,7 @@ fn only_the_small_one_on_github_may_leave_tests_out() {
         (&["small", "--no-tests"], &[("GITHUB_ACTIONS", "")]),
         (&["small", "--no-tests"], &[("GITHUB_ACTIONS", "false")]),
         (&["full", "--no-tests"], &[]),
-        (&["full", "--no-tests"], &[ON_GITHUB]),
+        (&["full", "--no-tests", "--list"], &[]),
     ] {
         s.write("target/checks/result.txt", "全過\n");
         let ran = s.run(args, vars);
@@ -996,13 +996,11 @@ const FULL: &[&str] = &[
 #[test]
 fn full_runs_everything_and_any_red_makes_it_red() {
     let s = Site::new("full");
-    // 只改網頁時也一樣：叫測試那支時什麼名單都不帶（`FULL` 那行後面沒有字），也不能分份。
+    // 只改網頁時也一樣：叫測試那支時什麼名單都不帶（`FULL` 那行後面沒有字）。分份見 the_full_one_splits_like_the_small_one。
     s.write("web/js/app.js", "改了\n");
     let ran = s.run(&["full"], &[]);
     assert_eq!(ran.log, FULL);
     assert!(!ran.all.contains("這次算") && !ran.all.contains("留給大檢查"));
-    let part = s.run(&["full", "--part", "1/4"], &[]);
-    assert_eq!((part.code, part.log.len()), (Some(2), 0), "{}", part.all);
     assert_eq!((ran.code, ran.last()), (Some(0), "全過"), "{}", ran.all);
 
     let steps = [
@@ -1605,6 +1603,86 @@ fn the_parts_together_are_the_whole() {
     assert_eq!(ran.log, ["test-parallel --no-doc"], "{}", ran.all);
 }
 
+/// 大檢查在 GitHub 分 9 台（full.yml）：`--part` 不比對改動、全部測試分 4 份，加起來剛好是全部、沒有重複
+/// （拿掉 full 分份時叫挑測試那支的那段，每份都會全跑，這裡會紅）；紅了照大檢查的規矩再跑一次。
+/// `--browser` 只跑那一種、`--no-tests` 只少跑測試；最後一行照小檢查分份時的寫法。
+#[test]
+fn the_full_one_splits_like_the_small_one() {
+    let s = Site::new("full-parts");
+    for i in 0..9 {
+        s.write(&format!("crates/foreman/tests/t{i}.rs"), "");
+    }
+    let rows: String = (0..9)
+        .map(|i| format!("\n  t{i}: ['crates/foreman/src/store/'],"))
+        .collect();
+    s.tables(&format!("{TESTS}{rows}"), EVERY, BUILD);
+    s.commit("多幾支測試");
+    s.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    // 只改網頁：小檢查會把大半留給大檢查，大檢查分份時照樣全部都跑。
+    s.write("web/js/app.js", "改了\n");
+    let first = s.run(&["full", "--part", "1/4", "--list"], &[]);
+    let rest = first
+        .all
+        .lines()
+        .find_map(|l| l.strip_prefix("這裡不跑的後端測試："));
+    let mut every: Vec<&str> = first.picked();
+    every.extend(rest.expect(&first.all).split('、'));
+    every.sort_unstable();
+    assert!(every.len() > 9, "{}", first.all);
+    let mut seen = Vec::new();
+    for part in 1..=4 {
+        let which = format!("{part}/4");
+        let listed = s.run(&["full", "--part", &which, "--list"], &[]);
+        assert!(
+            listed.all.contains(&format!("這是第 {part} 份（共 4 份）")),
+            "{}",
+            listed.all
+        );
+        assert!(listed.all.contains("留給大檢查 0 個"), "{}", listed.all);
+        seen.extend(listed.picked().iter().map(ToString::to_string));
+        let ran = s.run(&["full", "--part", &which], &[]);
+        assert_eq!(ran.log.len(), 1, "只跑測試那一步：{}", ran.all);
+        assert!(ran.log[0].starts_with("test-parallel"), "{:?}", ran.log);
+        let last = format!("第 {part} 份過（共 4 份）");
+        assert_eq!(
+            (ran.code, ran.last()),
+            (Some(0), last.as_str()),
+            "{}",
+            ran.all
+        );
+        let red = s.run(&["full", "--part", &which], &[("BAD", "test-parallel*")]);
+        assert_eq!((red.code, red.last()), (Some(1), "紅：測試"), "{}", red.all);
+        assert_eq!(red.log.len(), 2, "大檢查紅了再跑一次：{:?}", red.log);
+    }
+    seen.sort();
+    assert_eq!(seen, every, "4 份加起來要剛好是全部、沒有重複");
+
+    let ran = s.run(&["full", "--browser", "fake 2/3"], &[]);
+    assert_eq!(ran.log, [format!("{FAKE_DATA} --part 2/3")], "{}", ran.all);
+    assert_eq!(
+        (ran.code, ran.last()),
+        (Some(0), "瀏覽器這一種過（fake 2/3）")
+    );
+    let ran = s.run(&["full", "--browser", "real"], &[]);
+    assert_eq!(ran.log, FULL[6..], "{}", ran.all);
+    assert_eq!((ran.code, ran.last()), (Some(0), "瀏覽器這一種過（real）"));
+    let ran = s.run(&["full", "--browser", "real", "--list"], &[]);
+    assert!(
+        ran.says("會跑：瀏覽器檢查自己有沒有壞、瀏覽器接真的控制程式"),
+        "{}",
+        ran.all
+    );
+    let ran = s.run(&["full", "--no-browser", "--no-tests"], &[ON_GITHUB]);
+    assert_eq!(ran.log, [FULL[0], FULL[1], FULL[3], FULL[4]], "{}", ran.all);
+    assert_eq!((ran.code, ran.last()), (Some(0), "全過"), "{}", ran.all);
+    assert!(
+        ran.result
+            .contains("這一台沒跑：Rust 測試（由 rust 那 4 台跑）\n"),
+        "{}",
+        ran.result
+    );
+}
+
 const PUBLIC: &[(&str, &str)] = &[("GH_PRIVATE", "false"), ("GH_TESTS", "-")];
 
 /// 只查語法時假指令被叫到的：排版、clippy、行數（測試分類那步是真的 node，不記）。
@@ -1918,7 +1996,9 @@ fn bad_arguments_exit_two() {
         &["small", "--part", "1/4", "--browser", "real"],
         &["small", "--browser", "real", "--base", "nope", "--list"],
         &["near", "--browser", "real"],
-        &["full", "--browser", "real"],
+        &["full", "--part", "5/4"],
+        &["full", "--part", "1/4", "--browser", "real"],
+        &["full", "--browser", "real", "--no-browser"],
     ] {
         s.write("target/checks/result.txt", "全過\n");
         let ran = s.run(args, &[]);
