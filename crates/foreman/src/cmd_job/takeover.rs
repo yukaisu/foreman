@@ -531,7 +531,7 @@ fn guide(
     // 有話還沒人照做時，面板上〔合併〕換了名字，按下去那幾句就作廢。`back` 是退回的那顆，兩種卡叫不同名字。
     let merge = |ok: String, back: Option<&str>| {
         if panel.unsorted {
-            return sort_first("〔這幾句看過了，合併〕", &ok);
+            return sort_first("〔已檢視留言並合併〕", &ok);
         }
         if !panel.words {
             return ok;
@@ -666,9 +666,9 @@ fn guide(
                         };
                         let again = match panel.unsorted {
                             true if panel.can("B77") => {
-                                sort_first("〔這幾句看過了，放行重跑〕", again)
+                                sort_first("〔已檢視留言並放行重跑〕", again)
                             }
-                            true => sort_first("〔這幾句看過了，重試〕", again),
+                            true => sort_first("〔已檢視留言並重試〕", again),
                             false => again.to_string(),
                         };
                         buttons = settle_first(again);

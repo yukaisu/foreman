@@ -394,7 +394,7 @@ impl Rig {
             .collect();
         let mine: Vec<&String> = all
             .iter()
-            .filter(|h| h.contains("查停下原因的 AI"))
+            .filter(|h| h.contains("調查停止原因的 AI"))
             .collect();
         assert!(mine.len() <= 1, "{all:?}");
         mine.first().map(|h| (*h).clone())

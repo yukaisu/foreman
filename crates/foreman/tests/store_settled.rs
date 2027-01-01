@@ -1247,7 +1247,7 @@ impl Desk {
         store_common::readable(self.w.reader.job(job).unwrap().unwrap()).wrap_up
     }
 
-    /// 使用者在終端機下核准（收尾、統籌的〔結束這件〕都是核准）。
+    /// 使用者在終端機下核准（收尾、統籌的〔結束工作〕都是核准）。
     fn end(&self, job: JobId) -> Result<Applied, StoreError> {
         let r = store_common::readable(self.w.reader.job(job).unwrap().unwrap());
         let run = r.row.job.status.run().unwrap();
@@ -1331,7 +1331,7 @@ fn hold_code_change_until_settled() {
     holds_until_settled("code-change");
 }
 
-/// 統籌按〔結束這件〕也擋，寫明補完要再按一次；補完不自己結束（統籌本來就要人按），再按就結束。
+/// 統籌按〔結束工作〕也擋，寫明補完要再按一次；補完不自己結束（統籌本來就要人按），再按就結束。
 #[test]
 fn hold_lead_until_settled_then_press_again() {
     let mut d = Desk::new("hold-lead");
@@ -1340,7 +1340,7 @@ fn hold_lead_until_settled_then_press_again() {
     let why = d.held(job);
     assert!(why.contains("再按一次〔結束工作〕"), "{why}");
     let then = d.w.reader.settled_then(job).unwrap();
-    assert!(then.contains("再按一次〔結束這件〕"), "{then}");
+    assert!(then.contains("再按一次〔結束工作〕"), "{then}");
     let done = d.settle(job, vec![here(&[1])]);
     assert_eq!(done.done, None, "統籌不自己結束");
     d.end(job).unwrap();

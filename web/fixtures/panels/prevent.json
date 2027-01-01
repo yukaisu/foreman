@@ -32,7 +32,7 @@
      "cross": false,
      "last": 1796781600000,
      "waiting_since": 1796004000000,
-     "note": "做過之後又發生",
+     "note": "處理後再次發生",
      "happened": "「重畫時間」那支測試規定要在固定秒數內畫完，GitHub 的機器一慢就紅，程式其實沒壞。",
      "evidence": [
       {

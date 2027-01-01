@@ -149,7 +149,7 @@ fn looking_writes_nothing_and_the_printed_line_works() {
     let plan = "怎樣算做完的草稿沒有跟著改，";
     let bare = "停在這一關的那份是照舊目標做的，沒有退回；要重做，請使用者按〔退回重寫〕，寫一句哪裡要改。\n"
         .to_string();
-    let merge = back("示意圖第 2 版、計畫、怎樣算做完第 1 版", "退回去修");
+    let merge = back("示意圖第 2 版、計畫、怎樣算做完第 1 版", "退回修改");
     for (key, want) in [
         (
             "approve_plan",
@@ -157,9 +157,9 @@ fn looking_writes_nothing_and_the_printed_line_works() {
         ),
         (
             "confirm_start",
-            back("「要改什麼」、怎樣算做完的草稿", "改方向") + plan + redo,
+            back("「要改什麼」、怎樣算做完的草稿", "修改方向") + plan + redo,
         ),
-        ("mockup", back("示意圖第 1 版", "送意見")),
+        ("mockup", back("示意圖第 1 版", "送出意見")),
         ("first_take", back("AI 的看法", "退回重做")),
         // 沒有要對的，也就沒有清單可以貼。
         ("upgrade_on", bare),
@@ -169,7 +169,7 @@ fn looking_writes_nothing_and_the_printed_line_works() {
         ("going_pr", chat("舊的目標") + same),
         (
             "merge_other",
-            "這件照舊目標做好了；要改，請他先在〔對話〕說，再按〔送回去修〕。\n".to_string(),
+            "這件照舊目標做好了；要改，請他先在〔對話〕說，再按〔送回修正〕。\n".to_string(),
         ),
         ("merge_outside", over.clone()),
         ("wrap_up", over),
@@ -257,7 +257,7 @@ fn a_step_that_already_has_its_prompt_is_said_to_read_the_old_one() {
         assert_eq!(s.write(job), want);
     }
     let said = s.write(reviewed);
-    assert!(said.contains("請使用者按〔改方向〕"), "{said}");
+    assert!(said.contains("請使用者按〔修改方向〕"), "{said}");
     assert!(said.ends_with("不退回的話，計畫會照新目標寫。\n"), "{said}");
 }
 
@@ -289,7 +289,7 @@ fn a_plan_that_will_not_stop_is_said_before_changing() {
     assert!(quiet(&s.look(job)), "標了還問");
 }
 
-/// 標「抓重點」、方向還沒確認的：改之前先講他按了〔方向對〕之後不會停下；沒帶記號核准過方向的、標「要能自己改」的不講。
+/// 標「抓重點」、方向還沒確認的：改之前先講他按了〔確認方向〕之後不會停下；沒帶記號核准過方向的、標「要能自己改」的不講。
 /// 方向還在寫時拿掉「要你先看」的標記，不說照舊停下。
 #[test]
 fn a_light_label_is_said_before_the_direction_is_confirmed() {
@@ -320,7 +320,7 @@ fn a_light_label_is_said_before_the_direction_is_confirmed() {
     let quiet = |said: &str| !said.contains("問他要不要停");
     let said = s.look(gist);
     let line = said.lines().find(|l| l.contains("問他要不要停"));
-    let want = "- 他按了〔方向對〕之後（你替他代按的不算），這件的計畫審過就直接做，不會停下給他看。問他要不要停；";
+    let want = "- 他按了〔確認方向〕之後（你替他代按的不算），這件的計畫審過就直接做，不會停下給他看。問他要不要停；";
     assert!(line.is_some_and(|l| l.starts_with(want)), "{said}");
     assert!(quiet(&s.look(edit)), "標要能自己改的不講");
     assert!(quiet(&s.look(past)), "沒帶記號核准過方向的不講");

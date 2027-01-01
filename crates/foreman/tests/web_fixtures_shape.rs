@@ -670,7 +670,7 @@ const LEFTOVER: T = Obj(&[
     ("buttons", Opt(&SETTLE)),
 ]);
 
-/// 還收得了的剩事的〔標示完成〕〔不用做〕，收不了是 null。
+/// 還收得了的剩事的〔標示完成〕〔標示不處理〕，收不了是 null。
 const SETTLE_ONE: T = Obj(&[("can", Bool), ("check", Obj(&[("leftover", Int)]))]);
 const SETTLE: T = Obj(&[("B98", SETTLE_ONE), ("B99", SETTLE_ONE)]);
 
@@ -2236,7 +2236,7 @@ impl Checker<'_> {
         }
         if reply.get("ok") == Some(&Value::Bool(true)) {
             let same = reply.pointer("/job/id") == sent.get("job");
-            // 〔取回〕〔標示完成〕〔不用做〕〔新增工作〕例外：是頁面層，但要回另開的、剩下它的或新開的那件。
+            // 〔取回〕〔標示完成〕〔標示不處理〕〔新增工作〕例外：是頁面層，但要回另開的、剩下它的或新開的那件。
             let gives = matches!(
                 item.get("button").and_then(Value::as_str),
                 Some("B81" | "B92" | "B98" | "B99")

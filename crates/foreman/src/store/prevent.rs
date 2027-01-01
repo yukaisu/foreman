@@ -223,7 +223,7 @@ pub(super) fn save(
     let (of, how) = if is_ask(table) {
         let sql = "SELECT job_id FROM prevent_owed WHERE ask_job = ?1";
         let of: Option<JobId> = tx.query_row(sql, [job], |r| r.get(0)).optional()?;
-        // 補答到一半你按了〔不用補〕這類：那件已經不欠了，答案沒有地方放。
+        // 補答到一半你按了〔無需補答〕這類：那件已經不欠了，答案沒有地方放。
         let Some(of) = of else { return Ok(()) };
         (of, "asked")
     } else {

@@ -1,5 +1,5 @@
 // 首頁最上面兩區：「收尾」（合併後要你決定或動手的剩事，照塊）與「最近完成」（交接完、還沒在新面板按〔標示已讀〕的）。欄位見格式說明「收尾」。
-// 新面板的〔收尾〕（wrapPanel）用同一份資料與同一套列，結果照塊併進去；〔標示完成〕〔不用做〕只在新面板畫（cx.closeable）。
+// 新面板的〔收尾〕（wrapPanel）用同一份資料與同一套列，結果照塊併進去；〔標示完成〕〔標示不處理〕只在新面板畫（cx.closeable）。
 // 哪件要你、哪件不用你在 wrapOf（純函式，不碰畫面）；按鈕跟總表共用 rows.js 的 button()，不另寫送出。
 // 〔引導討論〕〔討論結果〕複製一句，貼到新對話就有 AI 照 `foreman job discuss` 印的帶使用者談。不做成一按就開新對話：VSCode 內建瀏覽器會擋掉那種連結、什麼都不說。
 import { fill, h } from './dom.js';
@@ -152,19 +152,19 @@ export function buttonsOf({ item, job, same }) {
   return [['B10', '檢視摘要', 'ghost'], ['B24', '合併', '']];
 }
 
-// 最後一個有結果的〔取回〕〔標示完成〕〔不用做〕〔標示已讀〕的 scope：成功之後那件就從清單不見了，那句結果改寫在標題下面。
+// 最後一個有結果的〔取回〕〔標示完成〕〔標示不處理〕〔標示已讀〕的 scope：成功之後那件就從清單不見了，那句結果改寫在標題下面。
 let lastTold = null;
 
 const ended = (job) => !!job && (['done', 'dropped'].includes(job.place) || job.state === 'finished');
 
-// 〔標示完成〕〔不用做〕之後寫的那句；job 是回來的那件（剩下它的）。按之前還沒結束、按完結束了，才是最後一件也關掉了；
+// 〔標示完成〕〔標示不處理〕之後寫的那句；job 是回來的那件（剩下它的）。按之前還沒結束、按完結束了，才是最後一件也關掉了；
 // wasOver 是按之前那件就已經結束（做失敗、放棄了，剩事才算進〔收尾〕那種），那時不寫走完了。
 export function closedText(item, done, job, wasOver = false) {
   const end = !wasOver && ended(job) ? `，工作 ${str(job.code) || `#${job.id}`} 已無遺留事項，流程已完成` : '';
   return `完成：「${shortName(item.what)}」已標記為${done ? '已完成' : '不處理'}${end}`;
 }
 
-// 〔標示完成〕〔不用做〕：只在新面板（cx.closeable），後端給了這兩顆（還收得了）才畫。rs 是那一列的，scope 照件號分開。
+// 〔標示完成〕〔標示不處理〕：只在新面板（cx.closeable），後端給了這兩顆（還收得了）才畫。rs 是那一列的，scope 照件號分開。
 function settleButtons(item, cx, rs) {
   if (!cx.closeable || !item.buttons?.B98) return [];
   const scope = `left:${item.id}`;
@@ -307,7 +307,7 @@ function doneRow(d, cx) {
     t.raw);
 }
 
-// 剛按完〔取回〕〔標示完成〕〔不用做〕〔標示已讀〕的那句結果。
+// 剛按完〔取回〕〔標示完成〕〔標示不處理〕〔標示已讀〕的那句結果。
 function toldLine() {
   const told = lastTold === null ? null : resultFor(lastTold);
   return told?.phase === 'ok' ? h('p', { class: 'took' }, resultSpan(told)) : null;

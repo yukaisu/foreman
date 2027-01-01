@@ -3173,7 +3173,7 @@ fn with_the_new_review_through_merges_your_files_without_a_press() {
     assert!(kept.contains(r#""watched":["src/lib.rs"]"#), "{kept}");
 }
 
-/// 同上，合併那格在等檢查時按〔停〕：〔做到好〕那一版不再蓋得到，檢查綠了也不合，停在合併等你按。
+/// 同上，合併那格在等檢查時按〔停止〕：〔做到好〕那一版不再蓋得到，檢查綠了也不合，停在合併等你按。
 #[test]
 fn with_the_new_review_stopping_keeps_your_files_from_merging() {
     let mut r = Rig::new("ghf-only-loosened-stop");
@@ -3187,13 +3187,13 @@ fn with_the_new_review_stopping_keeps_your_files_from_merging() {
     r.hub_ci(fake::Ci::Green);
     for _ in 0..30 {
         r.engine.tick(cmd_job::now()).unwrap();
-        // 秒數證明沒發生：按〔停〕之後檢查綠了，巡查跑幾輪也不會送出合併
+        // 秒數證明沒發生：按〔停止〕之後檢查綠了，巡查跑幾輪也不會送出合併
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(r.calls("merged "), 0);
     let (step, why) = r.stopped(job);
     assert!(
-        step == "merge" && why.contains("你按了〔停〕"),
+        step == "merge" && why.contains("已按〔停止〕"),
         "{step}：{why}"
     );
     r.press_and_merge_once(job, "停過");

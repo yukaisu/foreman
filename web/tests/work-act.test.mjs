@@ -619,7 +619,7 @@ test('清單與改版報告裡，好幾件都有的同一顆按鈕認得出是�
   const draw = (key) => h('div', {}, otherView(key, view, 'Asia/Taipei', env).body('sum'));
   const s = show(structuredClone(fixtures.find(([n]) => n === 'wrap-up')[1]));
   one(draw('wrap'), ['B79', 'B10', 'B98', 'B99']);
-  // 原本首頁那份同一批剩事不畫〔做好了〕〔不用做〕，照舊叫「最近劃掉的」；新面板叫「最近關掉的」。
+  // 原本首頁那份同一批剩事不畫〔標示完成〕〔標示不處理〕，照舊叫「最近劃掉的」；新面板叫「最近關掉的」。
   const old = h('div', {}, wrapRows(wrapOf(s), { up: true, snapshot: s, tz: 'Asia/Taipei', sel: null, isOpen: () => true, keep: () => {}, openJob: () => {} }));
   assert.equal(old.querySelectorAll('[data-button="B98"]').length, 0);
   assert.match(old.textContent, /最近移除/);

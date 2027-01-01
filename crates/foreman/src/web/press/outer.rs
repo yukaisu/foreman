@@ -1,6 +1,6 @@
 //! 沒有所屬工作的按鈕：改版報告的〔判定有誤，退回〕（B61）、〔套用新版〕（B62）、拿不準時的做法（B67），
 //! 系統通知的〔標示已讀〕（B27 `notice_seen`）、「收尾」裡關掉的剩事的〔取回〕（B81）、
-//! 還沒處理的剩事的〔標示完成〕〔不用做〕（B98、B99，規則在 `store/leftovers.rs` 的 `settle`）、做完的結果的〔標示已讀〕（B100 `result_seen`），
+//! 還沒處理的剩事的〔標示完成〕〔標示不處理〕（B98、B99，規則在 `store/leftovers.rs` 的 `settle`）、做完的結果的〔標示已讀〕（B100 `result_seen`），
 //! 新面板的〔新增工作〕（B92 `job_new`，內容放在 `input`，規則在 `store/lane.rs`），
 //! 新面板的兩個開關〔條件到了自己開始〕〔不管每天額度〕（B93、B94，規則在 `store/pace.rs`），
 //! 「避免再犯」那一頁的六顆（B101、B102，設定與內容在 `prevent_press.rs`、規則在 `store/prevent.rs`），
@@ -18,7 +18,7 @@
 //!   本身停在先看那關、或一則通知，判斷寫在這裡。
 //! - 〔套用新版〕還有拿不準沒選時不收，跟面板畫成按不動問同一句（`store::read::undecided`）。
 //!   指令 `foreman job approve` 不擋：網頁上不讓你漏選就換，指令照舊（沒選的照舊版走）。
-//! - 〔取回〕〔標示完成〕〔不用做〕沒有版本號可比：能不能拿、收由 `store/leftovers.rs` 的 `take_back`、`settle` 在寫入那筆判斷，重送第二次本來就回不收。
+//! - 〔取回〕〔標示完成〕〔標示不處理〕沒有版本號可比：能不能拿、收由 `store/leftovers.rs` 的 `take_back`、`settle` 在寫入那筆判斷，重送第二次本來就回不收。
 //!   件號不當成防連按的「哪一件」（`revision_of` 只認改版報告）：會跟工作編號撞。
 //! - 選做法、留在舊版不加修改次數，同一個畫面可以連按好幾件；防連按以改版報告編號當「同一件」（`dedupe.rs`）。
 
@@ -260,7 +260,7 @@ fn result_seen_press(h: &Handle, check: &Value) -> Result<(Value, Option<i64>), 
     Ok((reply::ok(Value::Null), None))
 }
 
-/// 〔標示完成〕〔不用做〕（B98、B99）：`check.leftover` 那件剩事記成網頁按的做好了或不用做，回剩下它的那件工作。
+/// 〔標示完成〕〔標示不處理〕（B98、B99）：`check.leftover` 那件剩事記成網頁按的做好了或不用做，回剩下它的那件工作。
 fn settle_press(
     db: &Path,
     h: &Handle,

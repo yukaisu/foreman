@@ -113,13 +113,13 @@ test('剛做完：合進去時動到的把關檔與審程式的 AI 說動到什�
   ]);
 });
 
-test('做完的結果：誰合的照後端給的寫，〔看完了〕原樣帶著；看不懂的合法當沒有合併那步', () => {
+test('做完的結果：誰合的照後端給的寫，〔標示已讀〕原樣帶著；看不懂的合法當沒有合併那步', () => {
   const seen = (id) => ({ B100: { can: true, check: { job: id } } });
   const at0 = Date.UTC(2026, 11, 30, 4);
   const done = [['you', 1], ['auto', 2], [null, 3], ['robot', 4]].map(([merged, id]) => ({ job: { id, title: `工作 ${id}` }, at: at0, merged, left: 0, blocks: [], buttons: id === 4 ? null : seen(id) }));
   const w = wrapOf(snap([], [], { done }));
   assert.deepEqual(w.done.map((d) => resultWhen(d, TZ)), ['12/30 由你合併。', '12/30 自動合併。', '12/30 完成。', '12/30 完成。']);
-  assert.deepEqual(w.done.map((d) => d.buttons?.B100?.check.job ?? null), [1, 2, 3, null], '沒給按鈕的那件不畫〔看完了〕');
+  assert.deepEqual(w.done.map((d) => d.buttons?.B100?.check.job ?? null), [1, 2, 3, null], '沒給按鈕的那件不畫〔標示已讀〕');
   assert.equal(resultWhen({ at: null, merged: 'you' }, TZ), '已完成。', '沒有時間就不寫日子');
 });
 
@@ -178,7 +178,7 @@ test('〔收尾〕照塊分組：結果掛到它剩事所在、又有要你的�
   assert.deepEqual(wrapGroupsOf(null), []);
 });
 
-test('〔標示完成〕〔不用做〕之後的那句：最後一件關掉寫那件走完了', () => {
+test('〔標示完成〕〔標示不處理〕之後的那句：最後一件關掉寫那件走完了', () => {
   assert.equal(closedText({ what: '跟倉管確認' }, true, { id: 3, place: 'this_week', state: 'waiting' }), '完成：「跟倉管確認」已標記為已完成');
   assert.equal(closedText({ what: '跟倉管確認' }, false, { id: 3, code: 'C709', place: 'done' }), '完成：「跟倉管確認」已標記為不處理，工作 C709 已無遺留事項，流程已完成');
   assert.equal(closedText({ what: '甲' }, true, null), '完成：「甲」已標記為已完成');

@@ -311,7 +311,7 @@ fn every_stop_never_merges() {
             again: true,
             ..row("flaky-twice", &[RED, GOOD, RED, GOOD], again, true)
         },
-        row("empty", &["rep 0"], "一個測試都沒跑到", true),
+        row("empty", &["rep 0"], "未執行任何測試", true),
         row("late", &[slow], "時間上限還沒跑完", false),
         row(
             "config",

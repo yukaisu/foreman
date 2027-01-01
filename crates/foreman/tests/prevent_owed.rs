@@ -197,7 +197,7 @@ fn failed_twice_stays_listed() {
     let again = ask(&mut t).expect("沒再問一次");
     t.drop_why(again, "不要補了");
     assert_eq!(state(&t, job).as_deref(), Some("failed"));
-    // 〔不用補〕才離開。
+    // 〔無需補答〕才離開。
     t.act(PreventWrite::Waive { job }).unwrap();
     assert_eq!(
         (t.owed(), t.answer(job).unwrap().how.as_str()),

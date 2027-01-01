@@ -522,7 +522,7 @@ fn a_fix_that_asks_needs_you() {
 }
 
 /// 首頁的收尾：哪幾件要使用者、變成哪件工作、最近劃掉的、剛做完的還剩幾件在哪幾塊；三天後劃掉的收起來，
-/// 做完的沒按〔看完了〕照樣在、按了就不列，沒談完的還在。
+/// 做完的沒按〔標示已讀〕照樣在、按了就不列，沒談完的還在。
 #[test]
 fn home_says_which_ones_need_you() {
     let mut t = t("blocks-home");
@@ -574,7 +574,7 @@ fn home_says_which_ones_need_you() {
         done(w),
         [(clean, 0, "[]".to_string()), (from, 2, "[1]".to_string())]
     );
-    // 沒有 PR 的不寫誰合併的；每件帶〔看完了〕。
+    // 沒有 PR 的不寫誰合併的；每件帶〔標示已讀〕。
     assert_eq!(w["done"][0]["merged"], serde_json::Value::Null);
     assert_eq!(
         w["done"][0]["buttons"],
@@ -601,7 +601,7 @@ fn home_says_which_ones_need_you() {
     );
 }
 
-/// 〔看完了〕只收做完的結果：還沒交接的回現在不收，沒有這件回沒有這件工作；不收的什麼都沒寫。
+/// 〔標示已讀〕只收做完的結果：還沒交接的回現在不收，沒有這件回沒有這件工作；不收的什麼都沒寫。
 #[test]
 fn result_seen_only_takes_results() {
     let t = t("blocks-seen-refused");

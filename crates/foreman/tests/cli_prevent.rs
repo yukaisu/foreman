@@ -259,7 +259,7 @@ fn old_board_lines_come_in_once() {
     long["proposal"] = json!("規則".repeat(120));
     let file = write(&dir, "long.json", &json!([long]));
     let (code, told) = cli_as("person", &db, &["add", "--file", &file]);
-    assert!(code == Some(1) && told.contains("最多 200 字"), "{told}");
+    assert!(code == Some(1) && told.contains("上限 200 字"), "{told}");
 }
 
 /// 第一批三件：送進空的資料檔後三筆都列得出來。

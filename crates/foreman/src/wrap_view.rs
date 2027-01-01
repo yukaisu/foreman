@@ -70,7 +70,7 @@ fn item(l: &LeftoverRow) -> Value {
         "how": l.how, "note": l.not_alone.as_ref().or(l.queue.as_ref()).or(l.doubt.as_ref()).or(l.note.as_ref()),
         "buttons": null,
     });
-    // 〔標示完成〕〔不用做〕：還收得了的才給，真的收不收由寫入那筆判斷。
+    // 〔標示完成〕〔標示不處理〕：還收得了的才給，真的收不收由寫入那筆判斷。
     if l.can_settle {
         let b = json!({"can": true, "check": {"leftover": l.id}});
         one["buttons"] = json!({"B98": b, "B99": b});

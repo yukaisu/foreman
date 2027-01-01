@@ -2215,7 +2215,7 @@ fn the_conclusion_gate_closes_only_what_was_shown() {
     assert!(!marked(&w, plain), "沒有這一關的表");
 }
 
-/// 〔做好了〕〔不用做〕：還沒處理的每件都有兩顆，照整包給的送；記成網頁按的、原因是那句。
+/// 〔標示完成〕〔標示不處理〕：還沒處理的每件都有兩顆，照整包給的送；記成網頁按的、原因是那句。
 /// 收過的再送一次不收；最後一件收掉那件工作同一筆結束；按過的列進「最近關掉的」才拿得回來。
 /// 變成工作、那件還在做的沒有這兩顆，硬送也不收。
 #[test]
@@ -2251,7 +2251,7 @@ fn closing_a_leftover_from_the_page() {
     let (state, how, by) = settled(&w, open);
     assert_eq!(
         (state.as_str(), how.as_deref(), by.as_deref()),
-        ("done", Some("你在網頁按了〔做好了〕"), Some("web"))
+        ("done", Some("你在網頁按了〔標示完成〕"), Some("web"))
     );
     let again = send("B99", "leftover_drop", open);
     assert_eq!(again["error"], "refused", "收過的再送一次不收：{again}");
@@ -2265,7 +2265,7 @@ fn closing_a_leftover_from_the_page() {
     );
 }
 
-/// 最後一件用〔不用做〕關掉：那件停在收尾的工作同一筆結束；網頁按的記成 web，不是程式。
+/// 最後一件用〔標示不處理〕關掉：那件停在收尾的工作同一筆結束；網頁按的記成 web，不是程式。
 #[test]
 fn the_last_leftover_closed_on_the_page_finishes_the_job() {
     let mut w = World::full("web-press-close-last");

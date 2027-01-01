@@ -1733,7 +1733,7 @@ fn with_the_new_review_only_loosening_stops_not_the_files_it_touches() {
         pass(&w, id, &how);
         assert_eq!(step(&w, id), if stops { "merge" } else { "land" }, "{key}");
     }
-    // 按〔停〕之後，同一件不再照〔做到好〕過。
+    // 按〔停止〕之後，同一件不再照〔做到好〕過。
     let id = to_merge(
         &mut w,
         "新：按停",

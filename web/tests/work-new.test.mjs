@@ -72,14 +72,14 @@ test('再打開時，關著才到的沒成功要寫；看過的與成功的不�
 const MAIN = '工具與流程主線';
 const SHOP = '店內找書主線';
 const lined = {
-  projects: [{ name: 'findmybook', why: null, line: null }, { name: 'demo', why: null, line: '專案「demo」還沒對到主線' }],
+  projects: [{ name: 'findmybook', why: null, line: null }, { name: 'demo', why: null, line: '專案「demo」尚未對應主線' }],
   types: ['feature', 'fix', 'topic', 'measure', 'document'],
   mainlines: [MAIN, SHOP],
 };
 const names = (list) => list.map((p) => [p.stream ? `${p.name}（${p.stream}）` : p.name, p.why]);
 
 test('有主線名單時不分專案一條一項；沒對到主線的專案每種類型都選不到、寫原因', () => {
-  const why = '專案「demo」還沒對到主線';
+  const why = '專案「demo」尚未對應主線';
   assert.deepEqual(names(projectsOf(lined, 'topic')), [['findmybook', null], ['demo', why], [`${NO_PROJECT}（${MAIN}）`, null], [`${NO_PROJECT}（${SHOP}）`, null]]);
   assert.deepEqual(names(projectsOf(lined, 'feature')), [['findmybook', null], ['demo', why]]);
   // 名單是空的：跟改之前一樣只有一項不分專案，line 不看。
@@ -91,7 +91,7 @@ test('有主線名單時不分專案一條一項；沒對到主線的專案每�
 test('選的指揮線掛著名單上的主線就選得到沒對到主線的專案；指揮線沒主線、或主線不在名單上的照擋', () => {
   for (const type of ['topic', 'fix']) {
     assert.equal(projectsOf(lined, type, SHOP).find((p) => p.name === 'demo').why, null, type);
-    for (const under of [null, '舊名字']) assert.equal(projectsOf(lined, type, under).find((p) => p.name === 'demo').why, '專案「demo」還沒對到主線', `${type} ${under}`);
+    for (const under of [null, '舊名字']) assert.equal(projectsOf(lined, type, under).find((p) => p.name === 'demo').why, '專案「demo」尚未對應主線', `${type} ${under}`);
   }
   const lane = { id: 11, name: '店內改版', project: 'demo', stream: SHOP };
   const f = withLead(filled({ type: 'topic', project: '' }), lane, lined);

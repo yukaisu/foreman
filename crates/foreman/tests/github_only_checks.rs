@@ -177,7 +177,7 @@ fn an_older_or_unknown_local_result_stops() {
         for part in [
             "完成條件第 2、3 條只差檢查有沒有過，但程式查不到這一版的結果：",
             words,
-            "按〔送回去修〕",
+            "按〔送回修正〕",
             "自己在 GitHub 上合併，再按〔重試〕",
         ] {
             assert!(why.contains(part), "少了「{part}」：{why}");

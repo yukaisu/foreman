@@ -81,7 +81,7 @@ test('放了幾天、最近哪天、沒補答到寫什麼、要不要選專案',
   assert.match(lastOf(item(1), tz), /^最近 12-0\d$/);
   assert.match(lastOf(item(5), tz), /^12-0\d$/);
   assert.equal(owedOf(page.owed[0]).join(''), '匯出的欄名寫錯（C1005，findmybook）放棄後，AI 兩次補答皆不合格。');
-  assert.equal(owedOf({ ...page.owed[0], dropped: false, why: '補答的那件工作被放棄了' })[1], '（C1005，findmybook）結束後，未完成補答：補答的那件工作被放棄了。');
+  assert.equal(owedOf({ ...page.owed[0], dropped: false, why: '補答工作已放棄' })[1], '（C1005，findmybook）結束後，未完成補答：補答工作已放棄。');
   assert.deepEqual([1, 2, 6].map((id) => needsProject(item(id))), [false, true, true]);
 });
 

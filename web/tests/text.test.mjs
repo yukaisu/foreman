@@ -1081,7 +1081,7 @@ test('失敗卡「另一個 AI」那列：五種狀態、三種判斷、過了�
   }
   assert.equal(say({ state: 'found', verdict: 'you', found: null, advice: ' ' }), '調查結果：需由你決定（原始原因仍列於上下兩列）');
   // 程式判成等你時最後接為什麼沒自己動手；沒有（動了手、還沒判）或空白不畫那行。
-  const held = '這一格已經自動處理過一次，你之後還沒處理過';
+  const held = '此步驟已自動處理過一次，之後你尚未處理';
   assert.equal(say({ state: 'found', verdict: 'again', found: null, advice: null, held }), `調查結果：重新執行可能通過（原始原因仍列於上下兩列）\n系統未自動處理：${held}`);
   assert.equal(say({ state: 'found', verdict: 'again', found: null, advice: null, held: ' ' }), '調查結果：重新執行可能通過（原始原因仍列於上下兩列）');
   // 未查出原因：原因照存的寫，調查中途記錄接下一行。

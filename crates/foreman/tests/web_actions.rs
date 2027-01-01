@@ -635,7 +635,7 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
             }
             let digest;
             let btn = if page_level {
-                // 〔取回〕〔標示完成〕〔不用做〕〔新增工作〕例外：回另開的、剩下它的或新開的那件。
+                // 〔取回〕〔標示完成〕〔標示不處理〕〔新增工作〕例外：回另開的、剩下它的或新開的那件。
                 let gives_job = [
                     "leftover_take_back",
                     "leftover_done",
@@ -645,7 +645,7 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
                 .contains(&action);
                 if !sent["version"].is_null() || r["reply"]["job"].is_null() == gives_job {
                     wrong.push(format!(
-                        "{at}：頁面層的送出 version 要是 null，回應 job 也是（〔取回〕〔標示完成〕〔不用做〕〔新增工作〕要給）"
+                        "{at}：頁面層的送出 version 要是 null，回應 job 也是（〔取回〕〔標示完成〕〔標示不處理〕〔新增工作〕要給）"
                     ));
                 }
                 if action.starts_with("upgrade_") {

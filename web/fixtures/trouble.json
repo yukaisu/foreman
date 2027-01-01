@@ -231,7 +231,7 @@
         "title": "書單匯出成 CSV", "project": "findmybook", "stream": "找書", "moved_from": null,
         "kind": "work", "parent": null, "children": null, "created_at": 1796695200000,
         "place": "this_week", "place_since": 1796608800000, "state": "failed",
-        "you": {"kind": "failed", "blocks_ai": true, "since": 1796779800000, "asks": null, "other": null, "more": [], "detail": {"how": "not_finished", "raw": "一個測試都沒跑到（共 0 個）", "pr_draft": null, "send_back_to": "第 3 格 code", "at_merge": false, "why_stopped": "not_finished", "step": "跑檢查", "retry_from": "跑檢查", "count": null, "skip": null, "judged": false, "merge_doubt": null, "checkup": null}},
+        "you": {"kind": "failed", "blocks_ai": true, "since": 1796779800000, "asks": null, "other": null, "more": [], "detail": {"how": "not_finished", "raw": "未執行任何測試（共 0 個）", "pr_draft": null, "send_back_to": "第 3 格 code", "at_merge": false, "why_stopped": "not_finished", "step": "跑檢查", "retry_from": "跑檢查", "count": null, "skip": null, "judged": false, "merge_doubt": null, "checkup": null}},
         "waits_for": null, "ai": {"running": false, "last_output_at": 1796779800000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "retry", "retry": null},
         "snooze": null, "progress": {"track": "work", "at": 3}, "card": null, "pr": null,
         "grants": {"plan": true, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "label_pass": null, "words": [], "talking": [], "held": [],

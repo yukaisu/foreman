@@ -1,6 +1,6 @@
 //! 他說過、還沒談定的事，在談定之前一律不能合併；談定之後也要他再按一次（`store/sorted.rs`）。
 //!
-//! 會合進去的路一條一例：按〔合併〕、停在合併那格重試（網頁與指令）、〔做到好〕、解完衝突照先前的同意、〔檢查過了就自己合〕、
+//! 會合進去的路一條一例：按〔合併〕、停在合併那格重試（網頁與指令）、〔做到好〕、解完衝突照先前的同意、〔檢查通過後自動合併〕、
 //! 正在合的當下。沒有合併那關的步驟表要真的派工才看得到，在 `github_flow.rs`。
 //! 後半是審查的 AI 分的（`from_review`）：交回結果那一筆就擋得到，對不上的略過。交得合不合規矩在 `worker_sort.rs`。
 //! 把哪一處的 `still_talking` 拿掉，那一例就會紅；`just_settled` 拿掉，談定後那幾例會紅。
@@ -166,7 +166,7 @@ fn the_earlier_consent_does_not_carry_over_a_conflict_once_he_wants_to_think() {
     }
 }
 
-/// 解衝突時說了「我再想想」、接著又勾〔檢查過了就自己合〕：收回過的同意又有了一份，解完還是停在合併那關。
+/// 解衝突時說了「我再想想」、接著又勾〔檢查通過後自動合併〕：收回過的同意又有了一份，解完還是停在合併那關。
 #[test]
 fn ticking_while_still_talking_does_not_carry_over_a_conflict() {
     let c = Case::at("talking-conflict-tick", "land");
@@ -194,7 +194,7 @@ fn the_version_the_program_carried_is_taken_back_too() {
     assert_eq!(c.heads(), Vec::<String>::new());
 }
 
-/// 〔檢查過了就自己合〕：還在談的時候勾的不會合，談定時一起收回；談定後才勾的照合，勾完內容又改的再收回。
+/// 〔檢查通過後自動合併〕：還在談的時候勾的不會合，談定時一起收回；談定後才勾的照合，勾完內容又改的再收回。
 #[test]
 fn agreeing_ahead_never_merges_what_is_still_being_talked_about() {
     let c = Case::at("talking-tick", "land");
@@ -415,10 +415,10 @@ fn the_next_review_can_settle_it_with_what_he_said_later() {
         let asked = c.asked();
         assert_eq!(
             asked.contains(&(later.to_string(), optional)),
-            name != "filled",
+            !name.starts_with("filled"),
             "{name}：{asked:?}"
         );
-        if name == "filled" {
+        if name.starts_with("filled") {
             continue;
         }
         let mut row = c.row(&[later], SETTLED, "沒貨的排後面");
