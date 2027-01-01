@@ -1,5 +1,5 @@
 //! 看 AI 有沒有卡住的 AI（`worker/stall.rs`）：還在跑的那次整理成一包有哪些檔、裡面有什麼、截在某一刻時後來的事進不進包；
-//! 派工單只准讀檔；答案只收三種判斷；說明改了要重考（指紋）。
+//! 派工單只准讀檔；答案只收三種判斷；說明改了要重考（指紋）；什麼時候響（`rings`）的邊界。
 //! 執行紀錄直接寫進暫存的資料檔，執行資料夾的檔自己擺。
 //! 保護不到：AI 看得準不準（`claude_real.rs` 的 `stall_exam`，要有人在本機考）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -8,9 +8,10 @@ mod store_common;
 
 use foreman::guard::places;
 use foreman::store::Millis;
+use foreman::store::stall::Ring;
 use foreman::worker::checkup::{answer_with, order_with};
 use foreman::worker::message::{Finish, Launch, step_at, step_line};
-use foreman::worker::stall::{Look, NOTE, Why, gather_live, look_code};
+use foreman::worker::stall::{Live, Look, NOTE, QUIET_MIN, Why, gather_live, look_code, rings};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -333,5 +334,62 @@ fn the_note_is_the_one_examined() {
     assert_eq!(
         sha, "1743d626128e6c5a31a1e58dff93bfb90216a835c79b7fe9c1fdfbbd1ad95307",
         "改了 worker/stall.md 要照 README〈看 AI 有沒有卡住的 AI〉重考，考過再更新這個值"
+    );
+}
+
+/// 第 7 件第 2 次執行，`AT` 交給工人，最後一次有動作在 `last`。
+fn live(last: Option<Millis>) -> Live {
+    Live {
+        job: 7,
+        run: 2,
+        handed_at: AT,
+        last_output_at: last,
+    }
+}
+
+/// 滿 15 分鐘沒有新動作才響：14:59 不響、15:00 響；第幾回是安靜開始的那一刻。
+#[test]
+fn quiet_rings_at_fifteen_minutes() {
+    let quiet = QUIET_MIN * MIN;
+    let last = AT + 3 * MIN;
+    let l = [live(Some(last))];
+    assert!(rings(last + quiet - 1_000, 0, &l).is_empty());
+    assert_eq!(rings(last + quiet, 0, &l), vec![(7, 2, Ring::Quiet, last)]);
+}
+
+/// 有新動作就從新的那一刻重算，第幾回也換成新的：同一段安靜只有一列，打斷後再安靜滿 15 分鐘是另一列。
+#[test]
+fn a_new_move_starts_over() {
+    let quiet = QUIET_MIN * MIN;
+    let now = AT + quiet + 5 * MIN;
+    assert_eq!(rings(now, 0, &[live(None)]), vec![(7, 2, Ring::Quiet, AT)]);
+    let moved = AT + quiet + MIN;
+    assert!(rings(now, 0, &[live(Some(moved))]).is_empty());
+    assert_eq!(
+        rings(moved + quiet, 0, &[live(Some(moved))]),
+        vec![(7, 2, Ring::Quiet, moved)]
+    );
+}
+
+/// 還沒有過動作從交給工人算（排隊的時間不算，還沒交給工人的根本不會進來）。
+#[test]
+fn no_move_yet_counts_from_handing() {
+    let quiet = QUIET_MIN * MIN;
+    assert!(rings(AT + quiet - 1_000, 0, &[live(None)]).is_empty());
+    assert_eq!(rings(AT + quiet, 0, &[live(None)]).len(), 1);
+}
+
+/// 控制程式停著的時間不算：剛回來那一刻之後才開始算 15 分鐘；但第幾回照舊是安靜開始的那一刻，重開後還是同一列。
+#[test]
+fn time_away_does_not_count() {
+    let quiet = QUIET_MIN * MIN;
+    let last = AT + MIN;
+    let back = last + 2 * quiet;
+    let l = [live(Some(last))];
+    assert!(rings(back, back, &l).is_empty());
+    assert!(rings(back + quiet - 1_000, back, &l).is_empty());
+    assert_eq!(
+        rings(back + quiet, back, &l),
+        vec![(7, 2, Ring::Quiet, last)]
     );
 }

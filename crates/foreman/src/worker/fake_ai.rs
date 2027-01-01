@@ -15,7 +15,7 @@
 //! | `fake: files <JSON>` | 結果行一起交的「做了什麼、改了哪些檔」（`FilesSaid` 的長相，例 `{"did":"…","files":[{"path":"a.txt","change":"added"}]}`） | 不交 |
 //! | `fake: criteria <JSON>` | 結果行一起交的完成條件（字串陣列） | 不交 |
 //! | `fake: check <JSON>` | 結果行一起交的逐條結果（`SaidCheck` 的陣列，例 `[{"quote":"…","verdict":"met","evidence":"…"}]`） | 不交 |
-//! | `fake: form <JSON>` | 結果行一起交的文字、短句、示意圖、刪掉的測試、題目（`FormSaid` 的長相，例 `{"texts":[{"kind":"plan","body":"…"}]}`）；內容不合格照樣印，學 AI 交錯。題目要說明卡、這裡沒寫 `summary.card` 時自己補一張合格的，不然每一格都會被請回來改；要演沒交就寫 `"card":{}`。題目有要分類的話、這裡沒寫 `said_sorted` 時，要分的全部填隨口；要演沒交就寫 `"said_sorted":null` | 不交 |
+//! | `fake: form <JSON>` | 結果行一起交的文字、短句、示意圖、刪掉的測試、題目（`FormSaid` 的長相，例 `{"texts":[{"kind":"plan","body":"…"}]}`）；內容不合格照樣印，學 AI 交錯。題目要說明卡、這裡沒寫 `summary.card` 時自己補一張合格的，不然每一格都會被請回來改；要演沒交就寫 `"card":{}`。題目有要分類的話、這裡沒寫 `said_sorted` 時，要分的全部填隨口；要演沒交就寫 `"said_sorted":null`。題目有要交代談定的事、這裡沒寫 `settled` 時，要交代的全部寫成一行只管這件「假 AI 代填」；要演沒交就寫 `"settled":null` | 不交 |
 //! | `fake: exit <結束碼>` | 最後的結束碼 | 0 |
 //! | `fake: linger <毫秒>` | 輸入被關之後再留多久才結束 | 0 |
 //! | `fake: background <毫秒>` | 開始做事時另開一個活這麼久的背景程式（學 AI 自己開的背景工作），不等它、不收它 | 不開 |
@@ -79,6 +79,7 @@ use super::message::{CriteriaSaid, FilesSaid, Outcome, SaidCheck};
 use super::run::now_ms;
 use crate::store::{JobId, Millis};
 use foreman_core::decide::ChildSpec;
+use foreman_core::said::SETTLED;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -676,6 +677,53 @@ fn add_sorted(form: &mut Option<serde_json::Value>, text: &str) {
     }
 }
 
+/// 題目請它交代談定的事、劇本沒寫 `settled` 的：還沒交代的每一條，加上這次分成定了的每一筆，全部交代成只管這件「假 AI 代填」。
+/// 要算的跟 `settle.rs` 一樣：這次改成不是定了的 S 不交代、同一條只交代一次。
+fn add_settled(form: &mut Option<serde_json::Value>, text: &str) {
+    let Some((_, asked)) = text.split_once(super::parts::SETTLE_TITLE) else {
+        return;
+    };
+    let Some((_, left)) = asked.split_once(super::parts::SETTLE_LEFT) else {
+        return;
+    };
+    let left = (left.lines().skip(1)).map_while(|l| l.trim_start().strip_prefix("- S"));
+    let mut said: Vec<i64> = left
+        .filter_map(|l| l.split_once('：')?.0.parse().ok())
+        .collect();
+    let form = form.get_or_insert_with(|| serde_json::json!({}));
+    let Some(form) = form.as_object_mut() else {
+        return;
+    };
+    let mut rows: Vec<usize> = Vec::new();
+    let sorted = form
+        .get("said_sorted")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for (k, row) in (1..).zip(&sorted) {
+        let kind = row.get("kind").and_then(|v| v.as_str()).unwrap_or_default();
+        let change = row.get("change").and_then(serde_json::Value::as_i64);
+        let change_row = row.get("change_row").and_then(serde_json::Value::as_u64);
+        match (change, change_row) {
+            (Some(n), _) if kind == SETTLED => said.push(n),
+            (Some(n), _) => said.retain(|m| *m != n),
+            (None, Some(r)) if kind == SETTLED => rows.push(usize::try_from(r).unwrap_or(0)),
+            (None, None) if kind == SETTLED => rows.push(k),
+            _ => {}
+        }
+    }
+    said.sort_unstable();
+    said.dedup();
+    rows.sort_unstable();
+    rows.dedup();
+    if said.is_empty() && rows.is_empty() {
+        return;
+    }
+    form.entry("settled").or_insert_with(
+        || serde_json::json!([{ "said": said, "rows": rows, "only_here": "假 AI 代填" }]),
+    );
+}
+
 /// 鎖住 `<檔>.lock`，讀 `<檔>.n`（沒有是 0）拿那一段、寫回加一。段用完了一直拿最後一段。
 fn take_turn(path: &Path) -> Result<String, String> {
     if !path.is_absolute() {
@@ -804,6 +852,7 @@ fn parse_lines(text: &str) -> Result<Script, String> {
         add_card(&mut script.form);
     }
     add_sorted(&mut script.form, text);
+    add_settled(&mut script.form, text);
     Ok(script)
 }
 

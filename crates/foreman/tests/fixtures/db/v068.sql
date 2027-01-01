@@ -208,4 +208,5 @@ INSERT INTO "subproject_rules" ("project", "kind", "word", "name") VALUES ('p', 
 INSERT INTO "subproject_rules" ("project", "kind", "word", "name") VALUES ('p', 'scope', 'admin-*', '後台');
 INSERT INTO "spoken" ("id", "job_id", "action", "said_id", "said", "said_at", "at", "used_at") VALUES (1, 5, 'plan_approve', 'u1', '可以', 3, 4, 4);
 INSERT INTO "spoken" ("id", "job_id", "action", "said_id", "said", "said_at", "at", "used_at") VALUES (2, 5, 'plan_return', 'u2', '首頁先不要動', 5, 6, NULL);
-INSERT INTO "priority" ("job_id", "at") VALUES (3, 2);
+INSERT INTO "stall_checks" ("job_id", "run", "ring", "mark", "state", "look", "found", "advice", "why", "at", "started_at", "ended_at") VALUES (2, 1, 'quiet', 1796772000000, 'done', 'stuck', '等鎖的指令一直沒回', '停掉重做', NULL, 1796774400000, 1796774400000, 1796774400000);
+INSERT INTO "stall_checks" ("job_id", "run", "ring", "mark", "state", "look", "found", "advice", "why", "at", "started_at", "ended_at") VALUES (2, 1, 'quiet', 1796773800000, 'todo', NULL, NULL, NULL, NULL, 1796774400000, NULL, NULL);

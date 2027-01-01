@@ -64,9 +64,11 @@
 //! - 已經記了借出、卻沒記過主程序的（這個功能上線前起的工人）一律算對不上，收掉重派一次。
 
 mod checkup_round;
+mod stall_round;
 
 use checkup_round::Gathering;
 pub use checkup_round::{Checkups, Gather, check_dir};
+pub use stall_round::Stalls;
 
 use super::collect::base_dir;
 use super::editor::{self, Editor};
@@ -124,11 +126,12 @@ use crate::store::read::Reader;
 use crate::store::risk::{self, Origin};
 use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::snap::AccountRow;
+use crate::store::stall::Ring;
 use crate::store::writer::Handle;
 use crate::store::{
-    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, LoanEnd, Millis, PlacedFile,
-    PlanStops, PrEnd, PrSaid, ProcId, Project, Read, Readable, RunRow, StoreError, Tidy, TidyState,
-    TidyWrite, is_plan_review, said_before,
+    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, LoanEnd, Millis, OrderSettle,
+    PlacedFile, PlanStops, PrEnd, PrSaid, ProcId, Project, Read, Readable, RunRow, StoreError,
+    Tidy, TidyState, TidyWrite, is_plan_review, said_before,
 };
 use crate::workspace::RefError;
 use crate::workspace::{self, Places};
@@ -152,7 +155,8 @@ use foreman_core::said::{
 };
 use foreman_core::switch::passed_one_way;
 use foreman_core::table::{
-    Body, CARD_ASK, CI_FILES, RUN_CHECKS, Step, Table, Value, WakeSpec, ci_answers, talk_name,
+    Body, CARD_ASK, CI_FILES, CONCLUSION, RUN_CHECKS, Step, Table, Value, WakeSpec, ci_answers,
+    talk_name,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -340,6 +344,9 @@ pub struct Config {
     /// 出錯停下時派查原因的 AI（`checkup_round.rs`）。`Config::new` 給空的（假 AI 與只用假系統的舊測試不派）；
     /// `foreman run --ai claude` 開（`cmd_run::watcher`）。
     pub checkups: Option<Checkups>,
+    /// AI 還在跑、但看起來卡住時排一列「看有沒有卡住」（`stall_round.rs`）。`Config::new` 給空的（舊測試把時間往後跳也不多排）；
+    /// 這一版只排、不派，所以正式的控制程式也還沒開，派與收接上時一起開。
+    pub stalls: Option<Stalls>,
     /// Claude Code 的登記資料夾（`editor.rs`）：有值時起 AI 前先查「你在編輯器開著要接回的那段對話沒」。
     /// `Config::new` 給空的（假 AI 不登記、測試不讀這台機器真的登記）；Claude Code 模式由 `cmd_run::claude_config` 給。
     pub editor_sessions: Option<PathBuf>,
@@ -473,6 +480,7 @@ impl Config {
             tidy_proc: PathBuf::from("/proc"),
             editor_sessions: None,
             checkups: None,
+            stalls: None,
             may_ask: true,
             rules_note: true,
             no_model_rules: false,
@@ -538,7 +546,7 @@ pub struct Report {
     pub expired: Vec<Mark>,
     /// 這一輪判工人不見了的執行（不在系統名單上、也沒交結果；認出不是當初那一支的也算）。
     pub gone: Vec<Mark>,
-    /// 這一輪查完、沒查出來、跳過的查停下原因，一件一句（`checkup_round.rs` 的 `check_end`）。
+    /// 這一輪查停下原因、看有沒有卡住走到最後的，一件一句（`checkup_round.rs` 的 `check_end`；看有沒有卡住目前只有排進去時就滿 3 次那種，`stall_round.rs` 的 `queue_stall`）。
     pub checked: Vec<String>,
 }
 
@@ -655,6 +663,11 @@ pub struct Watcher<V: Services> {
     /// 正在整理紀錄或整理好、還沒派的查原因（`checkup_round.rs`），照（工作, 停下那次）。只有巡查這條執行緒讀寫，不加鎖；
     /// 控制程式重開時是空的，還沒派的照從頭整理。
     gathering: BTreeMap<(JobId, u64), Gathering>,
+    /// 控制程式最近一次回來（剛起來、停過再回來）那一輪的時間：看有沒有卡住時，安靜最早只算到這裡（`stall::rings`）。
+    back_at: Millis,
+    /// 每次在跑的執行已經排過哪幾列「看有沒有卡住」（訊號, 第幾回）：同一段安靜每秒都會再響，排過的不再送寫入。
+    /// 第一次碰到某次執行時從資料檔讀回來填；執行結束就丟。只有巡查這條執行緒讀寫。
+    rung: BTreeMap<(JobId, u64), BTreeSet<(Ring, Millis)>>,
 }
 
 /// 起的時候回錯的單位，問得到的名單上一直沒有它、累計滿這麼久之前，同一件工作不起別的名字。
@@ -842,6 +855,8 @@ impl<V: Services> Watcher<V> {
             queue: Queue::default(),
             chat_kept: BTreeMap::new(),
             gathering: BTreeMap::new(),
+            back_at: 0,
+            rung: BTreeMap::new(),
         })
     }
 
@@ -1043,6 +1058,19 @@ impl<V: Services> Watcher<V> {
             set.insert(unit.to_string());
         }
         UnitStart::Started
+    }
+
+    /// 兩種查的 AI（查停下原因、看有沒有卡住）合起來是不是已經有 `store/checkup.rs` 的 `MOST` 支記著在看。
+    /// 要起查的 AI 的一方整理紀錄之前判（滿位時不整理、不寫資料檔）；記在看是在起工人那一刻，同一輪後面那支數得到前面那支。
+    /// 讀不到當成滿了（少看一次不會出事，多起會搶電腦）。
+    fn lookers_full(&mut self) -> bool {
+        match self.reader.running_lookers() {
+            Ok(n) => n >= crate::store::checkup::MOST,
+            Err(e) => {
+                self.error(format!("數不出幾支查的 AI 在看：{e}"));
+                true
+            }
+        }
     }
 
     /// AI 工人與背景程式格子起之前的準備（`try_start` 的第 5～6 步）：回要起的指令，或不起的原因。
@@ -1628,7 +1656,7 @@ impl<V: Services> Watcher<V> {
         } else {
             None
         };
-        let brief = OrderBrief {
+        let mut brief = OrderBrief {
             ci,
             title: r.row.title.clone(),
             purpose,
@@ -1696,6 +1724,8 @@ impl<V: Services> Watcher<V> {
             } else {
                 None
             },
+            // 要等分類那份（`to_sort`）組好才知道要不要帶，在下面補。
+            settle: None,
         };
         let pr_title = if gives.iter().any(|g| g == PR) {
             let later = |e: StoreError| NoOrder::Later(e.to_string());
@@ -1743,12 +1773,16 @@ impl<V: Services> Watcher<V> {
             (unsent, Vec::new())
         };
         let later = |e: StoreError| NoOrder::Later(e.to_string());
-        // 他說過、還沒分的：審查的 AI 分。每個 AI 格子都先看到分好的那份。
-        let to_sort = if gives.iter().any(|g| g == REVIEW) {
+        // 他說過、還沒分的：審查的 AI 分，交剩下的事那一格（最後一格）再分一次審查之後才說的。
+        // 討論、量測沒有審查那一格，〔對話〕說的話只有這裡分得到，談定了也才交代得到。每個 AI 格子都先看到分好的那份。
+        let to_sort = if gives.iter().any(|g| g == REVIEW || g == LEFTOVERS) {
             self.reader.to_sort(job).map_err(later)?
         } else {
             Vec::new()
         };
+        if wraps {
+            brief.settle = self.settle_for(job, table, !to_sort.is_empty(), &work)?;
+        }
         Ok(Order {
             format: FORMAT,
             job,
@@ -2002,6 +2036,33 @@ impl<V: Services> Watcher<V> {
                 Ok(None)
             }
         }
+    }
+
+    /// 最後一格要交代的談定的事（`OrderBrief::settle`）：有還沒交代的、或有要分的話才帶，主線現有主題的全文放進
+    /// `foreman-from-user/定過的事.md`（要在 `lessons_for` 之後，它會先刪整個資料夾）。放不進去照帶，題目不提那個檔。
+    /// 有看結論那一關的表（討論、量測）先不帶：AI 交的要等按〔收掉〕才算數，還沒做；照舊停在收尾等人在編輯器補。
+    fn settle_for(
+        &mut self,
+        job: JobId,
+        table: &Table,
+        sorting: bool,
+        work: &Path,
+    ) -> Result<Option<OrderSettle>, NoOrder> {
+        if (0..table.steps.len()).any(|i| ask_at(table, i) == Some(CONCLUSION)) {
+            return Ok(None);
+        }
+        let later = |e: StoreError| NoOrder::Later(e.to_string());
+        let Some((mut settle, text)) = self.reader.settle_brief(job, sorting).map_err(later)?
+        else {
+            return Ok(None);
+        };
+        if !text.is_empty() {
+            match lessons::put_settled(work, &text) {
+                Ok(file) => settle.file = Some(file),
+                Err(why) => self.error(format!("定過的事放不進 AI 那份：{why}")),
+            }
+        }
+        Ok(Some(settle))
     }
 
     /// 這一格前後要比的檔：這次派工的保護位置裡挑的，加兩份程式碼裡 git 的設定（`prints::watch_of`）。沒打開是空的。
@@ -3005,6 +3066,8 @@ impl<V: Services> Watcher<V> {
             (self.config.gate).set_lessons(lessons::unreadable(&all), now);
         }
         self.round(now, catch_up);
+        // 看有沒有卡住的排進去（`stall_round.rs`）：排在巡完之後，這一輪剛讀進的回報（最後一次有動作）算得到。
+        self.ring_stalls(now);
         self.lent_now.clear();
         let spent = self.services.spent();
         self.current.sys = (
@@ -3027,6 +3090,7 @@ impl<V: Services> Watcher<V> {
         }
         self.last_seen = Some(now);
         if away {
+            self.back_at = now;
             self.catch_up = true;
             self.recheck = true;
             self.stop_asked.clear();
@@ -5135,7 +5199,10 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
         // 同上：不是第一個 AI 格的，資料檔那層不存。
         out.start_check = form.start_check.clone();
         // 沒分好的整份不留：那幾句還是沒分的，下一次審查再列。
-        out.sorted = super::sort::rows(order, form);
+        let (sorted, place) = super::sort::placed(order, form);
+        out.sorted = sorted;
+        // 談定的事的去處：交代得對才留，引的筆換成存的那份的位置（`settle.rs`）。資料檔那層只存過的。
+        out.settled = super::settle::gave(order, form, &place);
         // 停下來問你：題目照問的順序，「在問什麼」那句不管這一格有沒有要交都留（卡片上要寫它在問什麼）。
         if finish.outcome == Outcome::Asking {
             out.questions = form.questions.clone();
