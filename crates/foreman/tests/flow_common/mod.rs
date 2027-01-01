@@ -365,6 +365,7 @@ pub fn brief(purpose: &str, about: &str, why: &str) -> Brief {
         work_type: None,
         came_from: None,
         sub: None,
+        due: None,
     }
 }
 
