@@ -222,6 +222,8 @@ queue_look() {
       leaf)
         if [ "$nleaves" -lt 3 ]; then
           c=$(tr '\0' ' ' 2> /dev/null < "/proc/$t/cmdline")
+          # 剛結束、還沒被收掉的那支（迴圈裡每秒一支的 sleep 常碰到）指令讀出來是空的，程式名還在：改寫程式名。
+          [ -n "${c% }" ] || c=$(cat "/proc/$t/comm" 2> /dev/null)
           if [ -n "${c% }" ]; then
             leaves+="${leaves:+、}${c% }"
             nleaves=$((nleaves + 1))
