@@ -600,7 +600,8 @@ impl Spec {
 }
 
 fn is_button_name(s: &str) -> bool {
-    s.len() == 3 && s.starts_with('B') && s[1..].chars().all(|c| c.is_ascii_digit())
+    // B 加至少兩位數：B01～B99 之後接 B100。
+    s.len() >= 3 && s.starts_with('B') && s[1..].chars().all(|c| c.is_ascii_digit())
 }
 
 // ───────────────────────── 寫成句子、只能抄在這裡的形狀 ─────────────────────────
@@ -669,7 +670,7 @@ const LEFTOVER: T = Obj(&[
 
 /// 還收得了的剩事的〔做好了〕〔不用做〕，收不了是 null。
 const SETTLE_ONE: T = Obj(&[("can", Bool), ("check", Obj(&[("leftover", Int)]))]);
-const SETTLE: T = Obj(&[("B97", SETTLE_ONE), ("B98", SETTLE_ONE)]);
+const SETTLE: T = Obj(&[("B98", SETTLE_ONE), ("B99", SETTLE_ONE)]);
 
 /// 關掉的一件：同上，多〔拿回來〕。
 const DROPPED: T = Obj(&[
@@ -770,7 +771,7 @@ const NESTED: &[(&str, T)] = &[
                     (
                         "buttons",
                         Obj(&[(
-                            "B99",
+                            "B100",
                             Obj(&[("can", Bool), ("check", Obj(&[("job", Int)]))]),
                         )]),
                     ),
@@ -859,6 +860,7 @@ const NESTED: &[(&str, T)] = &[
                 ])),
             ),
             ("came_from", Opt(&NAMED)),
+            ("priority", Bool),
         ]),
     ),
     (
@@ -2214,7 +2216,7 @@ impl Checker<'_> {
             // 〔拿回來〕〔做好了〕〔不用做〕〔新增工作〕例外：是頁面層，但要回另開的、剩下它的或新開的那件。
             let gives = matches!(
                 item.get("button").and_then(Value::as_str),
-                Some("B81" | "B92" | "B97" | "B98")
+                Some("B81" | "B92" | "B98" | "B99")
             );
             if (page_level && null_at(reply, "job") == gives) || (!page_level && !same) {
                 self.push(

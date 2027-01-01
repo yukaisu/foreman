@@ -212,5 +212,5 @@ INSERT INTO "stall_checks" ("job_id", "run", "ring", "mark", "state", "look", "f
 INSERT INTO "stall_checks" ("job_id", "run", "ring", "mark", "state", "look", "found", "advice", "why", "at", "started_at", "ended_at") VALUES (2, 1, 'quiet', 1796773800000, 'todo', NULL, NULL, NULL, NULL, 1796774400000, NULL, NULL);
 INSERT INTO "settled_wait" ("job_id", "run", "lines", "seqs", "at", "since", "done_at", "refused") VALUES (2, 1, '[]', '{}', 3, 2, 3, NULL);
 INSERT INTO "settled_wait" ("job_id", "run", "lines", "seqs", "at", "since", "done_at", "refused") VALUES (2, 2, '[]', '{}', 5, 4, NULL, NULL);
+INSERT INTO "priority" ("job_id", "at") VALUES (3, 2);
 INSERT INTO "results_seen" ("job_id", "at", "actor") VALUES (5, 4, 'web');
-INSERT INTO "results_start" ("id", "at") VALUES (1, 1);

@@ -86,9 +86,10 @@ export const ACTIONS = {
   B94: ['pace_ignore_set'],
   B95: ['conclusion_accept'],
   B96: ['conclusion_comment'],
-  B97: ['leftover_done'],
-  B98: ['leftover_drop'],
-  B99: ['result_seen'],
+  B97: ['priority_set'],
+  B98: ['leftover_done'],
+  B99: ['leftover_drop'],
+  B100: ['result_seen'],
 };
 
 // 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列、B25 只有勾上、B83 只有〔做到好〕、B76 只有取消勾要兩下：紅色那顆寫〔改成低〕或〔拿掉〕）。

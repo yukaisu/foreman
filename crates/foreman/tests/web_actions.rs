@@ -56,9 +56,13 @@ fn field_set(cell: &str, row: &str) -> Option<BTreeSet<String>> {
 
 /// 格子開頭的按鈕編號（`B11 晚點提醒` → `B11`）。
 fn button_id(cell: &str) -> Option<String> {
-    let id: String = cell.chars().take(3).collect();
-    (id.len() == 3 && id.starts_with('B') && id[1..].chars().all(|c| c.is_ascii_digit()))
-        .then_some(id)
+    let digits: String = cell
+        .strip_prefix('B')?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    // B 加至少兩位數：B01～B99 之後接 B100。
+    (digits.len() >= 2).then(|| format!("B{digits}"))
 }
 
 /// 動作表每一列（不含表頭與分隔列），每列 9 格。
@@ -101,8 +105,8 @@ fn action_rows() -> Vec<Row> {
 /// 一段文字裡提到的按鈕編號。
 fn ids_in(text: &str) -> BTreeSet<String> {
     let chars: Vec<char> = text.chars().collect();
-    (0..chars.len().saturating_sub(2))
-        .filter_map(|i| button_id(&chars[i..i + 3].iter().collect::<String>()))
+    (0..chars.len())
+        .filter_map(|i| button_id(&chars[i..].iter().collect::<String>()))
         .collect()
 }
 
@@ -322,20 +326,20 @@ const CHECK_ITEMS: &[(&str, &str, &str, &str, &str)] = &[
         "/id",
     ),
     (
-        "B97",
+        "B98",
         "leftover_done",
         "wrap_up/blocks/*/items",
         "leftover",
         "/id",
     ),
     (
-        "B98",
+        "B99",
         "leftover_drop",
         "wrap_up/blocks/*/items",
         "leftover",
         "/id",
     ),
-    ("B99", "result_seen", "wrap_up/done", "job", "/job/id"),
+    ("B100", "result_seen", "wrap_up/done", "job", "/job/id"),
 ];
 
 /// 照 `check` 裡的編號到整包那一欄找那一則；不是 `CHECK_ITEMS` 的動作回 `Ok(None)`。

@@ -91,12 +91,12 @@ test('剛做完：剩幾件寫在上面哪一塊；都不用你就說不用你�
 });
 
 test('做完的結果：誰合的照後端給的寫，〔看完了〕原樣帶著；看不懂的合法當沒有合併那步', () => {
-  const seen = (id) => ({ B99: { can: true, check: { job: id } } });
+  const seen = (id) => ({ B100: { can: true, check: { job: id } } });
   const at0 = Date.UTC(2026, 11, 30, 4);
   const done = [['you', 1], ['auto', 2], [null, 3], ['robot', 4]].map(([merged, id]) => ({ job: { id, title: `工作 ${id}` }, at: at0, merged, left: 0, blocks: [], buttons: id === 4 ? null : seen(id) }));
   const w = wrapOf(snap([], [], { done }));
   assert.deepEqual(w.done.map((d) => resultWhen(d, TZ)), ['你 12/30 合併的。', '12/30 自動合併的。', '12/30 做完。', '12/30 做完。']);
-  assert.deepEqual(w.done.map((d) => d.buttons?.B99?.check.job ?? null), [1, 2, 3, null], '沒給按鈕的那件不畫〔看完了〕');
+  assert.deepEqual(w.done.map((d) => d.buttons?.B100?.check.job ?? null), [1, 2, 3, null], '沒給按鈕的那件不畫〔看完了〕');
   assert.equal(resultWhen({ at: null, merged: 'you' }, TZ), '做完了。', '沒有時間就不寫日子');
 });
 

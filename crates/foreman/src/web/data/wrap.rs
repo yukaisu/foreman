@@ -27,7 +27,7 @@ pub fn wrap_up(s: &Snap, now: Millis) -> Result<Value, StoreError> {
             json!({
                 "job": named(job, &d.title), "project": d.project, "at": d.at, "merged": r.merged,
                 "left": count, "blocks": left,
-                "buttons": {"B99": {"can": true, "check": {"job": job}}},
+                "buttons": {"B100": {"can": true, "check": {"job": job}}},
             })
         })
         .collect();
@@ -44,7 +44,7 @@ pub fn wrap_up(s: &Snap, now: Millis) -> Result<Value, StoreError> {
     let dropped: Vec<Value> = (s.leftovers_closed(since)?.iter())
         .map(|l| {
             let mut one = item(l);
-            // 〔拿回來〕：真的收不收由寫入那筆判斷，這裡一律畫。關掉的不會還收得了，蓋掉 B97、B98 不會漏。
+            // 〔拿回來〕：真的收不收由寫入那筆判斷，這裡一律畫。關掉的不會還收得了，蓋掉 B98、B99 不會漏。
             one["buttons"] = json!({"B81": {"can": true, "check": {"leftover": l.id}}});
             one
         })
@@ -69,7 +69,7 @@ fn item(l: &LeftoverRow) -> Value {
     // 〔做好了〕〔不用做〕：還收得了的才給，真的收不收由寫入那筆判斷。
     if l.can_settle {
         let b = json!({"can": true, "check": {"leftover": l.id}});
-        one["buttons"] = json!({"B97": b, "B98": b});
+        one["buttons"] = json!({"B98": b, "B99": b});
     }
     one
 }

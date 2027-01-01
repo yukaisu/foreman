@@ -1735,6 +1735,7 @@ fn the_board_card_follows_the_step_and_drops_old_words() {
         ] {
             want[k] = Value::Null;
         }
+        want["priority"] = json!(false);
         assert_eq!(card, want, "{key}");
     }
     assert_eq!(job(&h, w.ids["unreadable"])["card"], Value::Null);

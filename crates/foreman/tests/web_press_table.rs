@@ -32,12 +32,12 @@ use std::path::{Path, PathBuf};
 use store_common::{NOW, clock};
 use web_store::{DIR_RISK, World, left};
 
-/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77、B82、B83、B85；標 13 的 B12、B13、B74；標 14 的 B37；B90）。B16 要有統籌工作，另在 `a_lead_gets_its_own_tick` 按。
+/// 接上的按鈕（D 節標 8 的，加 B70、B76；標 10 的 B11、B66、B72、B73，與新編的 B77、B82、B83、B85；標 13 的 B12、B13、B74；標 14 的 B37；B90；B97）。B16 要有統籌工作，另在 `a_lead_gets_its_own_tick` 按。
 const MINE: &[&str] = &[
     "B14", "B17", "B18", "B21", "B22", "B23", "B24", "B26", "B31", "B33", "B34", "B38", "B39",
     "B11", "B57", "B58", "B59", "B60", "B63", "B66", "B70", "B72", "B73", "B76", "B77", "B15",
     "B25", "B71", "B12", "B13", "B74", "B37", "B82", "B83", "B85", "B87", "B88", "B89", "B90",
-    "B91", "B95", "B96",
+    "B91", "B95", "B96", "B97",
 ];
 
 /// 每件一定要能按的（件名 → 按鈕）。
@@ -267,6 +267,7 @@ fn input(row: &table::Row, into: JobId, job: &Value, check: &Value) -> Value {
             // 〔做到好〕開著的那件，同一顆是〔停〕。
             // 標了要你本人看的，勾著的按下去是取消勾。
             "on" if row.button == "B76" => json!(job["look"].is_null()),
+            "on" if row.button == "B97" => json!(job["card"]["priority"] != true),
             "on" => json!(job["through"].is_null()),
             "items" => json!(["改過的第一條", "改過的第二條"]),
             "key" => {
@@ -363,6 +364,18 @@ fn written(db: &Path, row: &table::Row, all: &Value, what: &str) {
             )
             .unwrap();
         assert_eq!(n, 1, "{what} 要記一筆在等的");
+        return;
+    }
+    if row.action == "priority_set" {
+        let n: i64 = c
+            .query_row(
+                "SELECT count(*) FROM priority WHERE job_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let on = all["input"]["on"].as_bool().unwrap();
+        assert_eq!(n, i64::from(on), "{what} 標了要有一列、取消要刪掉");
         return;
     }
     if row.action == "question_rediscuss" {
@@ -2225,13 +2238,13 @@ fn closing_a_leftover_from_the_page() {
         press::once(&w.db, &w.h, &all, NOW).0
     };
     assert_eq!(buttons(became), Some(Value::Null), "變成工作、還在做的不畫");
-    let reply = send("B98", "leftover_drop", became);
+    let reply = send("B99", "leftover_drop", became);
     assert_eq!(reply["error"], "refused", "變成工作、還在做的不收：{reply}");
     assert_eq!(settled(&w, became).0, "job");
     let b = buttons(open).unwrap();
-    assert_eq!(b["B97"]["check"]["leftover"], open, "{b}");
-    assert_eq!(b["B98"]["can"], true, "{b}");
-    let reply = send("B97", "leftover_done", open);
+    assert_eq!(b["B98"]["check"]["leftover"], open, "{b}");
+    assert_eq!(b["B99"]["can"], true, "{b}");
+    let reply = send("B98", "leftover_done", open);
     assert_eq!(reply["ok"], true, "{reply}");
     let source = w.reader.leftover_source(open).unwrap().unwrap();
     assert_eq!(reply["job"]["id"], source, "回剩下它的那件：{reply}");
@@ -2240,7 +2253,7 @@ fn closing_a_leftover_from_the_page() {
         (state.as_str(), how.as_deref(), by.as_deref()),
         ("done", Some("你在網頁按了〔做好了〕"), Some("web"))
     );
-    let again = send("B98", "leftover_drop", open);
+    let again = send("B99", "leftover_drop", open);
     assert_eq!(again["error"], "refused", "收過的再送一次不收：{again}");
     assert_eq!(settled(&w, open).0, "done", "第二次沒有改成不用做");
     let closed = home(&w)["wrap_up"]["dropped"].clone();
@@ -2259,7 +2272,7 @@ fn the_last_leftover_closed_on_the_page_finishes_the_job() {
     let list = vec![left("手機寬度按鈕太擠", "you", "拉開間距")];
     let source = w.wrap("source", "收藏頁改版", list);
     let item = w.reader.leftovers(source).unwrap()[0].id;
-    let all = json!({"format": 4, "button": "B98", "action": "leftover_drop", "job": null,
+    let all = json!({"format": 4, "button": "B99", "action": "leftover_drop", "job": null,
         "version": null, "check": {"leftover": item}, "input": null});
     let reply = press::once(&w.db, &w.h, &all, NOW).0;
     assert_eq!(reply["ok"], true, "{reply}");

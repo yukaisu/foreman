@@ -44,7 +44,7 @@ use std::time::Instant;
 use table::{CheckOf, Go, Row, Why};
 
 /// 開、關、再開要算三次的：第三次跟第一次一字不差，成功不記進防連按。
-const TOGGLES: [&str; 3] = ["B49", "B93", "B94"];
+const TOGGLES: [&str; 4] = ["B49", "B93", "B94", "B97"];
 
 /// 收一筆送出（已經過了門）。
 pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
@@ -71,7 +71,7 @@ pub(super) async fn handle(app: &Arc<App>, all: Value) -> Response {
                 let reply = tokio::task::spawn_blocking(move || {
                     let gate = a.source.gate().unwrap_or_else(|| Gate::new(true));
                     let (reply, ok) = once_gated(&a.db, &a.handle, &gate, &sent, now);
-                    // 反應鈕、兩個開關 5 秒內開、關、再開，第三次跟第一次一字不差：成功不記，才會真的做；重送一次結果一樣。
+                    // 反應鈕、幾個開關 5 秒內開、關、再開，第三次跟第一次一字不差：成功不記，才會真的做；重送一次結果一樣。
                     let ok = ok.filter(|_| !TOGGLES.iter().any(|b| sent["button"] == *b));
                     count(&a.handle, &sent, &reply, now);
                     // 在這條執行緒裡交結果：瀏覽器中途斷線時外面那層會被丟掉，寫入照樣生效，記錄也要跟著清。
@@ -114,7 +114,7 @@ pub fn count(h: &Handle, all: &Value, reply: &Value, now: Millis) {
 }
 
 /// 摘要行開頭：「B14 plan_approve 工作 12 第 7 版」；改版報告「B62 upgrade_apply 改版報告 41 第 7 版」、
-/// 系統通知「B27 notice_seen 回報 5」、拿回剩事「B81 leftover_take_back 剩事 7」、看完結果「B99 result_seen 結果 603」、
+/// 系統通知「B27 notice_seen 回報 5」、拿回剩事「B81 leftover_take_back 剩事 7」、看完結果「B100 result_seen 結果 603」、
 /// 新增工作「B92 job_new「標題」」。
 fn label(all: &Value) -> String {
     let s = |k: &str| all[k].as_str().unwrap_or("?").to_string();
@@ -467,6 +467,13 @@ fn press(
         Go::Unsnooze => h
             .mark(MarkAct::Unsnooze { job })
             .map(|v| v.unwrap_or(current)),
+        Go::Priority => {
+            let Some(on) = input["on"].as_bool() else {
+                return Err(reply::refused("failed", "送出的內容沒寫要標還是取消"));
+            };
+            h.mark(MarkAct::Priority { job, on, now })
+                .map(|v| v.unwrap_or(current))
+        }
         Go::Chat { retry } => {
             let text = words(input, "text", "先打一句再送")?;
             let text = text.as_str().to_string();

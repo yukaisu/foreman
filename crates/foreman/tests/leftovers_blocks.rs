@@ -576,7 +576,7 @@ fn home_says_which_ones_need_you() {
     assert_eq!(w["done"][0]["merged"], serde_json::Value::Null);
     assert_eq!(
         w["done"][0]["buttons"],
-        serde_json::json!({"B99": {"can": true, "check": {"job": clean}}})
+        serde_json::json!({"B100": {"can": true, "check": {"job": clean}}})
     );
     t.tick_after(3 * DAY + MINUTE);
     let w = &t.home()["wrap_up"];

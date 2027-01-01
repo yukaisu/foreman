@@ -1,7 +1,7 @@
 // 新面板的畫法：頂部、三種排法、右側說明、已結束清單。資料怎麼算在 work-data.js，狀態與事件在 work.js。
 // 每個會重畫的按鈕帶 data-k：重畫後靠它把鍵盤焦點還回去。
 import { fill, h, icon } from './dom.js';
-import { autoArea, choices, renderAct, reopenRow } from './work-act.js';
+import { autoArea, choices, priorityButton, renderAct, reopenRow } from './work-act.js';
 import { COLUMN_NAME as COLUMN, COLUMNS, effort, haltText, kidsLine, leadsShown, visible } from './work-data.js';
 
 const $ = (id) => document.getElementById(id);
@@ -41,7 +41,13 @@ function shell(c, base, env, ...children) {
 }
 // 新的在名稱前加〔新〕。
 const newb = (c) => (c.turn === 'new' ? h('span', { class: 'newb' }, '新') : null);
-const head = (c) => h('span', { class: 'c1' }, h('span', { class: 'ttl' }, newb(c), c.name), h('span', { class: 'id' }, c.code));
+// 標了優先的編號包進白底黑字的框、前面加「優先」（格式說明「`card`」的 `priority`），卡片、清單那列、詳細面板共用。
+// 編號本身照舊是 .id（找卡片編號的都認它），框是外面那層。
+const code = (c) => {
+  const id = h('span', { class: 'id' }, c.code);
+  return c.priority ? h('span', { class: 'urgent' }, icon('w-up', ''), h('span', { class: 'uw' }, '優先'), id) : id;
+};
+const head = (c) => h('span', { class: 'c1' }, h('span', { class: 'ttl' }, newb(c), c.name), code(c));
 function card(c, env) {
   const end = c.through || c.step;
   const foot = c.age || typeOf(c.type) || end;
@@ -56,7 +62,7 @@ function row(c, env) {
   const at = COLUMNS.indexOf(c.column);
   const chain = COLUMNS.map((name, i) => h('span', { class: `stg s${i + 1} ${i < at ? 'past' : i === at ? 'now' : 'next'}` },
     h('span', { class: 'pill' }, h('i', { class: 'dot' }), COLUMN[name], i === at && c.step ? [sep(), c.step] : null), i < 3 ? h('i', { class: 'arr' }) : null));
-  return shell(c, 'lrow', env, h('span', { class: 'id' }, c.code), h('span', { class: 'nmc' }, h('span', { class: 'ttl' }, newb(c), c.name), tag(c.type), through(c)),
+  return shell(c, 'lrow', env, code(c), h('span', { class: 'nmc' }, h('span', { class: 'ttl' }, newb(c), c.name), tag(c.type), through(c)),
     h('span', { class: 'chain' }, chain), h('span', { class: 'stc' }, state(c), c.age ? h('span', { class: `waited d${c.age.level}` }, c.age.text) : null));
 }
 
@@ -253,7 +259,7 @@ export function renderDrawer(d, it, nav, env, enter) {
   fill(box, h('aside', { class: `drawer${env.wide ? ' wide' : ''}${enter ? ' enter' : ''}`, role: 'dialog', 'aria-label': d.name, 'data-job': d.id },
     h('div', { class: 'dbar' }, ib('prev', '上一件', '', () => env.on.open(nav.prev, { keep: true }), null, nav.prev === undefined), ib('next', '下一件', '', () => env.on.open(nav.next, { keep: true }), null, nav.next === undefined),
       ib('big', '展開', ' sp', env.on.wide, env.wide ? '還原' : '展開'), ib('close', '關閉', '', env.on.close)),
-    h('div', { class: 'dh' }, h('h3', {}, d.name), h('span', { class: 'id' }, d.code)),
+    h('div', { class: 'dh' }, h('h3', {}, d.name), code(d), priorityButton(it.job, it.view)),
     h('div', { class: 'brief' }, d.change ? h('p', {}, d.change) : null,
       h('div', { class: 'm' }, d.project ? h('span', {}, d.project) : null, tag(d.type), h('span', { class: `ph2 ${tone(d.column)}` }, icon(`w-${d.column}`, 'ph'), COLUMN[d.column]), d.incomplete ? h('span', {}, '資料不完整') : null,
         d.from ? h('button', { class: 'from', type: 'button', title: d.from.title, 'data-k': 'from', on: { click: () => env.on.open(d.from.id) } }, `從 ${d.from.code} 來`) : null),

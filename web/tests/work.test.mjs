@@ -286,6 +286,14 @@ test('編好的編號印編號，還沒編到的印內部數字；兩種都找�
   assert.equal(waits.val, 'M7');
 });
 
+test('標了優先的卡片與右側說明帶 priority；做完、放棄的一律不算', () => {
+  const [on, off] = model(job({ id: 27, card: { priority: true } }), job({ id: 28, card: { priority: false } })).cards;
+  assert.deepEqual([on.priority, off.priority], [true, false]);
+  assert.equal(model(job({ card: {} })).cards[0].priority, false);
+  assert.equal(detailOf(job({ card: { priority: true } }), { now, tz }).priority, true);
+  assert.equal(detailOf(job({ place: 'dropped', card: { priority: true } }), { now, tz }).priority, false);
+});
+
 test('需要處理的排最前、等越久越前；七天以上標最重', () => {
   const need = (id, hours) => job({ id, state: 'needs_you', you: you('merge', { since: now - hours * HOUR }) });
   const m = model(job({ id: 1 }), need(5, 2), need(3, 24 * 8), need(4, 24 * 3), job({ id: 6, state: 'needs_you', you: you('merge', { since: null }) }));

@@ -19,7 +19,7 @@
 | 拿假資料畫畫面 | 假資料 |
 | 改這份格式 | 改這份格式時 |
 
-名詞照 now 新版規格（《版面規格》《資料欄位清單》）：**工作**、**去處**、**狀態**、**等你**、**指揮線**、**討論線**的意思都跟那兩份一樣。按鈕用規格第 9 節的編號 B01～B99 稱呼；B68〔週規劃〕、B69〔週回顧〕與 B70～B99 是格式先編的，規格第 9 節還沒有。
+名詞照 now 新版規格（《版面規格》《資料欄位清單》）：**工作**、**去處**、**狀態**、**等你**、**指揮線**、**討論線**的意思都跟那兩份一樣。按鈕用規格第 9 節的編號 B01～B100 稱呼；B68〔週規劃〕、B69〔週回顧〕與 B70～B100 是格式先編的，規格第 9 節還沒有。
 
 ## 共同寫法
 
@@ -67,7 +67,7 @@
 | `quizzes` | 陣列 | 考題，每題一筆，見「考題」；後端給還沒答完的，加上今天答完的；沒有是空陣列 |
 | `courses` | 陣列 | 可以上的課，每門一筆，見「可以上的課」；沒有是空陣列 |
 | `standups_past` | 陣列 | 過去每天的早會稿，每份一筆，見「過去的早會稿」；沒有是空陣列 |
-| `wrap_up` | 物件 | 合併後剩下的事與剛做完的工作，見「收尾」：`{blocks: [{id, project, name, why, alone, talk, items: [{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note, buttons}]}], dropped: [{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note, buttons}], done: [{job, project, at, merged, left, blocks, buttons}]}`，`talk` 是 `{note, at}`，`from`、`job` 是 `{id, title}`，`items` 的 `buttons` 是 `{B97, B98}` 或 null，`dropped` 的 `buttons` 是 `{B81}`，`done` 的 `buttons` 是 `{B99}`，每格是 `{can, check}`、`check` 是 `{leftover}`（`done` 的是 `{job}`） |
+| `wrap_up` | 物件 | 合併後剩下的事與剛做完的工作，見「收尾」：`{blocks: [{id, project, name, why, alone, talk, items: [{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note, buttons}]}], dropped: [{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note, buttons}], done: [{job, project, at, merged, left, blocks, buttons}]}`，`talk` 是 `{note, at}`，`from`、`job` 是 `{id, title}`，`items` 的 `buttons` 是 `{B98, B99}` 或 null，`dropped` 的 `buttons` 是 `{B81}`，`done` 的 `buttons` 是 `{B100}`，每格是 `{can, check}`、`check` 是 `{leftover}`（`done` 的是 `{job}`） |
 | `chores` | 陣列 | 小事清單：AI 做完工作時順便發現、還沒做掉的小事，照專案、號碼排，每件 `{id, project, what, from: [{id, code, title}], job, waits}`。`from` 是哪幾件工作發現的；`job` 是現在在哪一件裡一起做 `{id, code, title}`，還沒開成、放回清單的是 null；`waits` 是在等什麼、整句給人看，`job` 有值時是 null。沒有是空陣列 |
 | `new_job` | 物件或 null | 〔新增工作〕（B92）那張表能選什麼：`{projects: [{name, why, line}], types, mainlines}`。`projects` 是登記過的每個專案，`why` 是現在不能開改程式的工作（`feature`、`fix`）的原因、能開是 null；其他類型不受它限制，也可以選「不分專案」。`line` 是主線名單不空、這個專案又沒對到主線時的原因（跟開的時候被拒的同一句），每種類型都選不到，選了掛著登記過主線的指揮線時例外（主線跟著指揮線）；其他是 null。`types` 是開得了的工作類型。`mainlines` 是登記過的主線、照登記的先後：不空時「不分專案」展開成一條主線一項，選了就把那條送進 B92 的 `stream`；空的照舊一項「不分專案」。一種都開不了時整欄是 null，畫面不放入口 |
 | `when_met` | 物件 | 等到條件的工作怎麼開始：`{on, ignore_pace, held, pace}`。`on` 是〔條件到了自己開始〕（B93）、`ignore_pace` 是〔不管每天額度〕（B94），都是開關現在的樣子；`held` 是條件到了、還被擋著的件數；`pace` 是最後一次讀到的 7 天用量 `{account, used, expected, read_at, why}`，還沒讀過是 null。`used`、`expected` 是百分比、讀不到是 null，`expected` 是照天數平均現在該用到多少；`why` 有值代表這次讀不到（讀到的時間比現在晚 5 分鐘以上也算）、寫原因，前面幾格留著上一次的 |
@@ -106,10 +106,10 @@
 
 - `blocks`：還沒談完的塊（裡面有一件還沒有結果），照塊號。每塊 `{id, project, name, why, alone, talk, items}`：`name` 塊名、`why` 為什麼放一起（一件自己一塊的是 null）、`alone` 是使用者拿出來過、不再收新的、`talk` 是上次談到哪 `{note, at}`（沒談過是 null）、`items` 是裡面每一件，有結果的也在。
 - 結論還沒收掉的工作（步驟表有看結論那一關、還沒走過），它的剩事三欄都不列，收掉之後才出現；記過看過的，`done` 的起算與 `dropped` 的三天從收掉那刻算起。
-- `dropped`：最近三天人關掉的（劃掉的、記成做好了的；收進小事清單的是程式記的，不列），每件跟 `items` 同一個長相、`buttons` 放〔拿回來〕（B81），新舊不分塊。
-- `done`：交接完、還沒按〔看完了〕的工作，新的在前，每件 `{job, project, at, merged, left, blocks, buttons}`：`job` 是 `{id, title}`、`project` 哪個專案、`at` 什麼時候交接完、`merged` 誰讓它合進去（`you` 你按的〔合併〕、`auto` 照你勾的〔檢查過了就自己合〕或〔做到好〕自己合的、沒有合併那步是 null）、`left` 還有幾件沒有結果、`blocks` 在哪幾塊（塊號）、`buttons` 放〔看完了〕（B99）。不再三天自己消失：起點是換上資料檔第 71 版那一刻往前三天，之前交接的一律當看過。
+- `dropped`：最近三天人關掉的（劃掉的、記成做好了的；程式記的（收進或放回小事清單）不列），每件跟 `items` 同一個長相、`buttons` 放〔拿回來〕（B81），新舊不分塊。
+- `done`：交接完、還沒按〔看完了〕的工作，新的在前，每件 `{job, project, at, merged, left, blocks, buttons}`：`job` 是 `{id, title}`、`project` 哪個專案、`at` 什麼時候交接完、`merged` 誰讓它合進去（`you` 你按的〔合併〕、`auto` 照你勾的〔檢查過了就自己合〕或〔做到好〕自己合的、沒有合併那步是 null）、`left` 還有幾件沒有結果、`blocks` 在哪幾塊（塊號）、`buttons` 放〔看完了〕（B100）。不再三天自己消失：起點是換上資料檔第 72 版那一刻往前三天，之前交接的一律當看過。
 
-一件是 `{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note}`：`from` 哪件工作剩下的、`kind` 是 `ai`、`later`、`drop`、`you`，`state` 是 `open`、`done`、`dropped`、`job`，`you` 是真假：要使用者處理（還沒處理、程式也不會自動開；或變成的那件工作停下來等他、放棄了），`live` 是真假：還沒有結果（沒處理；或變成的那件工作還在走、放棄了），`job` 是變成的那件工作 `{id, title}`（沒有是 null；它停在合併、等你，看 `jobs` 那件自己的 `you`），`how` 怎麼收的（還沒收、或變成工作的是 null），`note` 給人看的一句原因（在排隊、為什麼交給你；沒有是 null），`buttons` 是還收得了時（還沒處理、或變成的那件放棄了）的〔做好了〕（B97）〔不用做〕（B98），收不了是 null。
+一件是 `{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note}`：`from` 哪件工作剩下的、`kind` 是 `ai`、`later`、`drop`、`you`，`state` 是 `open`、`done`、`dropped`、`job`，`you` 是真假：要使用者處理（還沒處理、程式也不會自動開；或變成的那件工作停下來等他、放棄了），`live` 是真假：還沒有結果（沒處理；或變成的那件工作還在走、放棄了），`job` 是變成的那件工作 `{id, title}`（沒有是 null；它停在合併、等你，看 `jobs` 那件自己的 `you`），`how` 怎麼收的（還沒收、或變成工作的是 null），`note` 給人看的一句原因（在排隊、為什麼交給你；沒有是 null），`buttons` 是還收得了時（還沒處理、或變成的那件放棄了）的〔做好了〕（B98）〔不用做〕（B99），收不了是 null。
 
 **會改東西的按鈕什麼時候能按**：連得上後端、而且 `paired` 是 true、而且 `buttons_open` 是 true、而且那顆按鈕的 `can` 是 true，四樣都要。前三樣是全域的，後端不逐顆重寫；`buttons_open` 缺了或不是 true 都當關著。
 
@@ -145,7 +145,7 @@
 | `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`，`blocked` 是 `{why, until, raw}` 或 null，`retry` 是 `{action, after_you, attempt, since, next_at, give_up_at, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked`、`chat_mode`、`retry` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
-| `card` | 看板上那張卡：`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from}`，`wait` 是 `{kind, what, until, job, set_by, picked, since, met_at, held_by}`、`job` 與 `came_from` 是 `{id, code, title}`，見下面「`card`」；步驟表或狀態讀不回來的工作是 null | 物件 | 可 | 會 | `type`、`column`、`guessed` 有；說明的字與 `incomplete` 有，AI 還沒交過的是 null 與 false；`wait`、`came_from` 有 |
+| `card` | 看板上那張卡：`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, priority}`，`wait` 是 `{kind, what, until, job, set_by, picked, since, met_at, held_by}`、`job` 與 `came_from` 是 `{id, code, title}`，見下面「`card`」；步驟表或狀態讀不回來的工作是 null | 物件 | 可 | 會（`priority` 例外，不讓它加一） | `type`、`column`、`guessed` 有；說明的字與 `incomplete` 有，AI 還沒交過的是 null 與 false；`wait`、`came_from` 有 |
 | `pr` | PR：`{number, state, url, others: [{sha, title, seen}], local_only}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`others` 是 PR 裡不是控制程式推的提交（舊的在前），沒有就空陣列；`title` 是外面來的文字，只能當純文字顯示；`seen` 是真代表已經收進來、另一個 AI 審過，其他一律當沒審過（資料檔裡沒記的，後端送假）；畫面在按得到〔合併〕或〔檢查過了就自己合〕的卡上分兩格：沒審過的寫「沒審過」（黃字，附按下去會怎樣），審過的寫「別人推的」（一般字），各數各的，`local_only` 是真代表 GitHub 上沒有這一版完整的檢查結果（沒開機器跑、或專案沒有自動檢查）、靠跑 foreman 那台電腦的結果判過，畫面在按得到〔合併〕的卡上寫明，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
 | `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值（沒勾過 `children_plan` 給 false），其他是 null；`merge` 勾的那一版已經不是 PR 現在那一版（AI 推了新的）時給 false | 物件 | 否 | 會 | 有（沒勾過的那格是 null） |
 | `through` | 〔做到好〕：開著是 `{at, stopped}`，`stopped` 是 `{why, raw}` 或 null，見下面「`through`」；沒開、工作結束了、PR 已經合掉是 null | 物件 | 可 | 會 | 有 |
@@ -326,7 +326,7 @@
 
 ### `card`
 
-`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from}`：
+`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, priority}`：
 
 - `type` 是哪一種工作：`feature` 功能開發、`fix` 修正錯誤、`topic` 討論與選型、`measure` 量測與實驗、`document` 文件與視覺產出。以前開的工作、步驟表沒寫又沒給的是 null；以前開的換到寫了類型的新步驟表就有。
 - `column` 是看板哪一欄：`goal` 定目標、`answer` 找答案、`make` 做出來、`result` 看結果。做完、放棄的是 null。
@@ -340,6 +340,7 @@
   - `held_by` 是條件到了卻被什麼擋著：`pace` 7 天用量超過每天進度、`pace_unknown` 讀不到用量、`pace_turn` 剛開始了別件要等下一次讀數、`switch` 自動開始關著。條件還沒到、或馬上就會開始的是 null。
   - 開工時就排了日期或等別件的，平常只寫在 `waits_for`；條件到了卻被擋著時這裡才有值，也按得到〔不再等待〕。
 - `came_from` 是從哪件開出來的 `{id, code, title}`，沒有是 null。
+- `priority` 是真代表你按過〔標優先〕（B97）：大家都在等電腦時它排在沒標的前面，畫面把編號改成白底黑字、前面加「優先」。做完、放棄的一律是 false。
 
 ### 例子
 
@@ -513,7 +514,7 @@
 
 **會讓它加一的**：工作的狀態變了（foreman 往下走一格、停下等你、做完）、去處變了、授權變了、AI 問了一題或一題被答掉、完成條件改了（B71，或 AI 重交一版）、標題、主線或類型改了、回顧選的去處（`review_pick`）改了。回顧選的去處算在內，是因為〔收工〕（B45）靠每件的版本號發現別的分頁改過選擇。
 
-**不讓它加一的十二個欄位**：
+**不讓它加一的十三個欄位**：
 
 | 欄位 | 為什麼 |
 |---|---|
@@ -523,6 +524,7 @@
 | `ai.running` | AI 不在了不該讓〔重新開始〕被擋成畫面過期 |
 | `snooze` | 使用者自己的提醒，不影響工作 |
 | `seen_at` | 使用者看過哪些，不影響工作；整包的 `last_seen_all_at` 也一樣 |
+| `card.priority` | 使用者自己的排法，只改等電腦時誰先，不改工作走到哪 |
 | `goal` | 掛到哪個目標不影響工作怎麼走 |
 | `held` | 選了還沒真的送出，工作還沒變；10 秒後送出那一刻（題目被答掉、真的併進）才加一 |
 | `lead_plan` | 看上面那件指揮線勾了沒：勾的是那件，加一的也是那件 |
@@ -532,7 +534,7 @@
 
 `ai.run_started_at` 不在這張表：它只在新一輪開始時變，那時工作的狀態也跟著變，版本號本來就會加一。`ai.blocked` 也不在：它是每次產資料時從帳號與檢查結果現算的，不另外存，版本號不跟著變。
 
-後端要把前八樣存在版本號管不到的地方，改它們不走加版本號的那條寫入。最後四樣每次產資料時現算，不另外存。`state` 也是現算：AI 不在了 `state` 變成 `ai_gone`，但版本號不變。
+後端要把前九樣存在版本號管不到的地方，改它們不走加版本號的那條寫入。最後四樣每次產資料時現算，不另外存。`state` 也是現算：AI 不在了 `state` 變成 `ai_gone`，但版本號不變。
 
 代價：在跑的工作每走一格版本號就加一，剛好那一刻按的人會看到「畫面過期」，重新整理再按。
 
@@ -562,7 +564,7 @@
 
 不認得的 `why`：寫「現在不能按」加代號。
 
-**按鈕放在哪**：整包的 `buttons` 放頁面層的（B01、B06、B08、B40～B43、B45、B46、B68、B69）；每件工作的 `buttons` 放那件的（B35、B44 這類）；記下的事每則的 `buttons` 放 B48、B53；檢討與試行每筆的 `buttons` 放 B27（檢討建議）、B47、B54；回報每則的 `buttons` 放 B27；考題每題的 `buttons` 放 B28；「收尾」裡關掉的剩事每件（`wrap_up.dropped`）的 `buttons` 放 B81；還收得了的剩事每件（`wrap_up.blocks` 的 `items`）的 `buttons` 放 B97、B98；做完的結果每件（`wrap_up.done`）的 `buttons` 放 B99；每日整理每則（面板裡的 `items`）的 `buttons` 放 B49、B54。記下的事、檢討與試行、系統通知那種回報、每日整理、剩事送出時 `job`、`version` 是 null，跟頁面層一樣；有所屬工作的回報與考題送出時帶那件的 `job`、`version`（動作表版本號寫「加一」），畫面到整包的 `jobs` 找那件，找不到就送 null，後端回畫面過期。
+**按鈕放在哪**：整包的 `buttons` 放頁面層的（B01、B06、B08、B40～B43、B45、B46、B68、B69）；每件工作的 `buttons` 放那件的（B35、B44 這類）；記下的事每則的 `buttons` 放 B48、B53；檢討與試行每筆的 `buttons` 放 B27（檢討建議）、B47、B54；回報每則的 `buttons` 放 B27；考題每題的 `buttons` 放 B28；「收尾」裡關掉的剩事每件（`wrap_up.dropped`）的 `buttons` 放 B81；還收得了的剩事每件（`wrap_up.blocks` 的 `items`）的 `buttons` 放 B98、B99；做完的結果每件（`wrap_up.done`）的 `buttons` 放 B100；每日整理每則（面板裡的 `items`）的 `buttons` 放 B49、B54。記下的事、檢討與試行、系統通知那種回報、每日整理、剩事送出時 `job`、`version` 是 null，跟頁面層一樣；有所屬工作的回報與考題送出時帶那件的 `job`、`version`（動作表版本號寫「加一」），畫面到整包的 `jobs` 找那件，找不到就送 null，後端回畫面過期。
 
 **哪幾件有選去處的 B44**：回顧中本週還沒做完的每件、規劃中 `week.leftover` 的每件，`buttons` 都要有 B44（能不能按照常寫）；其他工作（平常模式的每件、回顧中做完的、規劃中不在 `leftover` 的）都不列 B44。畫面看有沒有 B44 決定要不要畫〔下週繼續〕〔以後〕〔暫停〕〔放棄〕那排，「還有 N 件沒選」也照同一個範圍數。
 
@@ -594,6 +596,7 @@
 | B08 全部看過 | `seen_all` | — | 否 | 不動工作；`health` 裡換模型、還原時另存提交的提醒會收掉 | — | — | — | 有 |
 | B11 晚點提醒 | `snooze_set` | 可 | 否 | 規格沒寫用哪顆（《資料欄位清單》有「拿回來」，見下一列）；`until` 是時間、`on_news` 是 false，或 `until` 是 null、`on_news` 是 true（有新動靜再說）。時間要晚於現在；擋住 AI 的（`you.blocks_ai`）不收有新動靜再說；已經收著的再按是改時間 | 不變（`snooze` 不讓版本號加一） | — | `{until, on_news}` | 有 |
 | B11 旁「拿回來」（規格沒編號） | `snooze_clear` | 規格沒定 | 規格沒定 | 規格沒寫；只在收著時（`state` 是 `snoozed`）有 | 不變（同上） | — | — | 有 |
+| B97 標優先（規格沒編號，格式先編） | `priority_set` | 可 | 否 | 沒做完、沒放棄、讀得出來的工作都有；`on` 是 true 標、false 取消。標了的大家都在等電腦時排在沒標的前面，都標了照編號；照樣等放行的間隔，已經在跑的不讓位。沒標去取消回做不了；做完、放棄的回已結束 | 不變（`card.priority` 不讓版本號加一） | — | `{on}` | 有 |
 | B12 選項 | `question_answer` | 可 | 否 | 10 秒內用 B74 復原，之後難；按了先放進 `held` | 不變（10 秒後真的送出那刻才加一） | `{question, text}` | `{key}` | 有 |
 | B13 再討論 | `question_rediscuss` | 可 | 否 | 規格沒寫用哪顆（《資料欄位清單》有取消的動作，這裡送 `on: false`） | 不變（題目沒被答掉） | `{question}` | `{on}` | 有 |
 | B14 核准 | `plan_approve` | 難 | 是 | — | 加一 | `{plan, review}` | — | 有 |
@@ -695,9 +698,9 @@
 | B94 不管每天額度（規格沒編號，格式先編） | `pace_ignore_set` | 可 | 否 | 頁面層，放在整包的 `buttons`；現在的樣子看 `when_met.ignore_pace`。開著時不看 7 天用量有沒有超過每天進度，5 小時與 7 天的上限照樣擋。再按一次改回來 | — | — | `{on}` | 有 |
 | B95 收掉（規格沒編號，格式先編） | `conclusion_accept` | 不可 | 是 | 停在看結論（`conclusion`）、而且這一版在編輯器裡給你看過才列（`you.detail.seen` 有值）；沒看過整顆不列，硬送回 `not_now`。按了往下走到收尾，沒有剩下的事就直接結束 | 加一 | `{conclusion}` | — | 有 |
 | B96 退回重寫（規格沒編號，格式先編） | `conclusion_comment` | 難 | 否 | 停在看結論時列，看過沒看過都有。AI 照這句整份重寫結論、變下一版，看過的紀錄不算數；不重談、不重量 | 加一 | `{conclusion}` | `{text}` | 有 |
-| B97 做好了（規格沒編號，格式先編） | `leftover_done` | 難 | 否 | 「收尾」裡還收得了的一件剩事（還沒處理，或變成的那件工作放棄了）。記成做好了，原因寫「你在網頁按了〔做好了〕」；是那件工作最後一件沒處理的，停在收尾的那件同一筆結束（不在本週、沒按開始的先留著）。收過的、沒有這件回不收。按錯三天內在「最近關掉的」按〔拿回來〕（B81）。`leftover` 是那件剩事的 `id`。回應的 `job` 是剩下它的那件 | — | `{leftover}` | — | 有 |
-| B98 不用做（規格沒編號，格式先編） | `leftover_drop` | 難 | 否 | 同 B97，記成不用做，原因寫「你在網頁按了〔不用做〕」 | — | `{leftover}` | — | 有 |
-| B99 看完了（規格沒編號，格式先編） | `result_seen` | 難 | 否 | 新面板〔收尾〕裡一件做完的結果。記成看過，之後不再列在 `wrap_up.done`，沒有拿回來的按鈕；已經看過的再送一次照樣成功。沒有這件、不在結果範圍（還沒交接、換上第 71 版那一刻往前三天以前就做完、結論還沒收掉）回不收。`job` 是那件工作的 `id`。回應的 `job` 是 null | — | `{job}` | — | 有 |
+| B98 做好了（規格沒編號，格式先編） | `leftover_done` | 難 | 否 | 「收尾」裡還收得了的一件剩事（還沒處理，或變成的那件工作放棄了）。記成做好了，原因寫「你在網頁按了〔做好了〕」；是那件工作最後一件沒處理的，停在收尾的那件同一筆結束（不在本週、沒按開始的先留著）。收過的、沒有這件回不收。按錯三天內在「最近關掉的」按〔拿回來〕（B81）。`leftover` 是那件剩事的 `id`。回應的 `job` 是剩下它的那件 | — | `{leftover}` | — | 有 |
+| B99 不用做（規格沒編號，格式先編） | `leftover_drop` | 難 | 否 | 同 B98，記成不用做，原因寫「你在網頁按了〔不用做〕」 | — | `{leftover}` | — | 有 |
+| B100 看完了（規格沒編號，格式先編） | `result_seen` | 難 | 否 | 新面板〔收尾〕裡一件做完的結果。記成看過，之後不再列在 `wrap_up.done`，沒有拿回來的按鈕；已經看過的再送一次照樣成功。沒有這件、不在結果範圍（還沒交接、換上第 72 版那一刻往前三天以前就做完、結論還沒收掉）回不收。`job` 是那件工作的 `id`。回應的 `job` 是 null | — | `{job}` | — | 有 |
 
 「版本號」寫「加一」的，都是「版本號」那節會讓它加一的改動之一（狀態、去處、授權、問一題或答掉一題、完成條件、標題、主線或類型、回顧選的去處）；「看情況」的，畫面照回來的 `job` 換掉那列就好，不要自己算。`check` 的值畫面不解讀；B61、B62、B67 的 `revision` 是整包 `revisions` 那份報告的 `id`、`version` 是那份報告面板裡的 `version`（改版那件工作的修改次數）。B71 的 `criteria` 是面板 `criteria.version`（完成條件第幾版），`items` 是改完的整份條件、一條一個字串。B74 用 `input.held` 指哪一筆，不放 `check`：一件工作每個按鈕編號只有一格，兩題同時在等時放不下兩筆。
 
@@ -780,7 +783,7 @@ foreman 內部怎麼做，以控制程式那邊的定案為準；定案跟這張
 
 | 情況 | 回應 | 畫面 |
 |---|---|---|
-| 成功 | `{format, ok: true, job}`；`job` 是這件工作的新樣子，頁面層按鈕是 null（B81 例外：給另開的、或剩下它的那件；B97、B98 給剩下它的那件；每日整理的 B49、B54 真的新開了一件時給那件；讀不回來才是 null） | 按鈕旁寫「完成」，用新的 `job` 換掉那一列；頁面層按鈕、放棄與 B81、B97、B98 重抓整包。同一件有兩筆送出在路上重疊過（含打開面板自動送的 B78），晚到的 `job` 可能是舊的、版本號又一樣，也改重抓整包 |
+| 成功 | `{format, ok: true, job}`；`job` 是這件工作的新樣子，頁面層按鈕是 null（B81 例外：給另開的、或剩下它的那件；B98、B99 給剩下它的那件；每日整理的 B49、B54 真的新開了一件時給那件；讀不回來才是 null） | 按鈕旁寫「完成」，用新的 `job` 換掉那一列；頁面層按鈕、放棄與 B81、B98、B99 重抓整包。同一件有兩筆送出在路上重疊過（含打開面板自動送的 B78），晚到的 `job` 可能是舊的、版本號又一樣，也改重抓整包 |
 | 畫面過期 | `{format, ok: false, error: "stale", current_version}` | 「沒成功：畫面過期，重新整理再按」，並重抓整包。版本號或 `check` 對不上都是這個；`current_version` 是現在的版本號，頁面層按鈕是 null |
 | 沒配對 | `{format, ok: false, error: "not_paired"}` | 「沒成功：這個瀏覽器的配對失效了，在頁頂輸入配對碼後再按」。清掉這次送出時帶的那把鑰匙（存著的已經換成別把就不清），打開頁頂的配對列，會改東西的按鈕全停用；見「配對」那節。清完先重抓一次整包：存著的是別的分頁剛配好的新鑰匙、重抓回來已配對，就不開配對列，那顆改寫「沒成功：這次沒送出，配對剛換過，再按一次」 |
 | 做不了 | `{format, ok: false, error: "refused", reason, raw}` | 「沒成功：」加 `reason` 組的一句；`raw` 是原文，失敗了的時候一起顯示 |

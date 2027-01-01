@@ -28,7 +28,7 @@ function needsYou(item, job) {
 //   blocks  有要你的塊 [{id, name, why, count, items: [{item, job, same}]}]，只帶要你的；same 是排在前面、指到同一件工作的那件剩事
 //   idle    現在不用你的 [{item, job}]；dropped 最近劃掉的
 //   done    剛做完的 [{id, code, title, project, at, merged, delivered, left, blocks, where, yours, buttons}]，yours 是剩下的裡面要你的幾件，where 是它們在上面哪幾塊（塊名），
-//           blocks 是後端給的塊號，merged 是 you（你按的合併）、auto（自己合的）或 null，buttons 放〔看完了〕（B99）
+//           blocks 是後端給的塊號，merged 是 you（你按的合併）、auto（自己合的）或 null，buttons 放〔看完了〕（B100）
 //   count   要你的件數（同一件工作只算一次）；jobs 那幾件的工作編號，總表的等你組不再列
 export function wrapOf(snapshot) {
   const w = snapshot?.wrap_up;
@@ -145,20 +145,20 @@ export function closedText(item, done, job, wasOver = false) {
 
 // 〔做好了〕〔不用做〕：只在新面板（cx.closeable），後端給了這兩顆（還收得了）才畫。rs 是那一列的，scope 照件號分開。
 function settleButtons(item, cx, rs) {
-  if (!cx.closeable || !item.buttons?.B97) return [];
+  if (!cx.closeable || !item.buttons?.B98) return [];
   const scope = `left:${item.id}`;
   const wasOver = ended(objects(cx.snapshot?.jobs).find((j) => j.id === item.from?.id));
   const one = (code, label, done) => button(cx, rs, null, code, label, {
     cls: 'line', list: item.buttons, scope, attrs: { 'data-item': String(item.id) }, okText: (reply) => closedText(item, done, reply.job, wasOver), onOk: () => { lastTold = scope; },
   });
-  return [one('B97', '做好了', true), one('B98', '不用做', false)].filter(Boolean);
+  return [one('B98', '做好了', true), one('B99', '不用做', false)].filter(Boolean);
 }
 
 // 按鈕上的 data-item：清單裡好幾件都有同一顆，重畫後焦點才找得回同一件的，不會跳到第一件。
 function itemRow(x, cx) {
   const { item, job, same } = x;
   const mine = job && !same && job.place !== 'dropped' ? job.id : null;
-  const rs = rowState(mine ?? (cx.closeable && item.buttons?.B97 ? `left:${item.id}` : null));
+  const rs = rowState(mine ?? (cx.closeable && item.buttons?.B98 ? `left:${item.id}` : null));
   const acts = [...buttonsOf(x).map(([code, label, cls]) => button(cx, rs, job, code, label, { cls, attrs: { 'data-item': String(item.id) }, ...(code === 'B10' ? { onClick: () => cx.openJob(job) } : {}) })), ...settleButtons(item, cx, rs)].filter(Boolean);
   return h('li', { class: mine !== null && cx.sel === `job:${mine}` ? 'on' : null, 'data-item': item.id, 'data-job': mine },
     h('div', { class: 'wt' }, h('b', {}, str(item.what)), h('span', {}, youLine(x))),
@@ -314,7 +314,7 @@ function resultRow(d, cx, alone) {
   const t = alone ? talk(cx, 'B80', '討論結果', { job: d.id, name: d.title }, 'line') : null;
   const scope = `seen:${d.id}`;
   const rs = rowState(scope);
-  const seen = d.buttons?.B99 ? button(cx, rs, null, 'B99', '看完了', {
+  const seen = d.buttons?.B100 ? button(cx, rs, null, 'B100', '看完了', {
     cls: 'line', list: d.buttons, scope, attrs: { 'data-item': scope }, okText: () => `完成：「${shortName(d.title)}」看完了，收掉`, onOk: () => { lastTold = scope; },
   }) : null;
   const left = alone && d.left > 0 ? `剩 ${d.left} 件現在不用你。` : '';

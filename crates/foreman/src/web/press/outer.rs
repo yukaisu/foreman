@@ -1,6 +1,6 @@
 //! 沒有所屬工作的按鈕：改版報告的〔判錯了，退回〕（B61）、〔照這樣換〕（B62）、拿不準時的做法（B67），
 //! 系統通知的〔看完了〕（B27 `notice_seen`）、「收尾」裡關掉的剩事的〔拿回來〕（B81）、
-//! 還沒處理的剩事的〔做好了〕〔不用做〕（B97、B98，規則在 `store/leftovers.rs` 的 `settle`）、做完的結果的〔看完了〕（B99 `result_seen`），
+//! 還沒處理的剩事的〔做好了〕〔不用做〕（B98、B99，規則在 `store/leftovers.rs` 的 `settle`）、做完的結果的〔看完了〕（B100 `result_seen`），
 //! 新面板的〔新增工作〕（B92 `job_new`，內容放在 `input`，規則在 `store/lane.rs`），
 //! 新面板的兩個開關〔條件到了自己開始〕〔不管每天額度〕（B93、B94，規則在 `store/pace.rs`），
 //! 與每日整理的反應、看過、〔變成工作〕（B49、B54；是哪一則放在 `input`）。
@@ -76,19 +76,19 @@ pub const OUTER_ROWS: &[Outer] = &[
         input: &[],
     },
     Outer {
-        button: "B97",
+        button: "B98",
         action: "leftover_done",
         check_fields: &["leftover"],
         input: &[],
     },
     Outer {
-        button: "B98",
+        button: "B99",
         action: "leftover_drop",
         check_fields: &["leftover"],
         input: &[],
     },
     Outer {
-        button: "B99",
+        button: "B100",
         action: "result_seen",
         check_fields: &["job"],
         input: &[],
@@ -245,7 +245,7 @@ fn digest_press(
     Err(told(&format!("{why}。請按〔變成工作〕")))
 }
 
-/// 〔看完了〕（B99）：`check.job` 那件做完的結果記成看過；收不收由寫入那筆判（`store/apply.rs` 的 `result_seen`）。
+/// 〔看完了〕（B100）：`check.job` 那件做完的結果記成看過；收不收由寫入那筆判（`store/apply.rs` 的 `result_seen`）。
 fn result_seen_press(h: &Handle, check: &Value) -> Result<(Value, Option<i64>), Value> {
     let Some(job) = check["job"].as_i64() else {
         return Err(reply::refused("failed", "送出的內容沒寫是哪一件做完的結果"));
@@ -255,7 +255,7 @@ fn result_seen_press(h: &Handle, check: &Value) -> Result<(Value, Option<i64>), 
     Ok((reply::ok(Value::Null), None))
 }
 
-/// 〔做好了〕〔不用做〕（B97、B98）：`check.leftover` 那件剩事記成網頁按的做好了或不用做，回剩下它的那件工作。
+/// 〔做好了〕〔不用做〕（B98、B99）：`check.leftover` 那件剩事記成網頁按的做好了或不用做，回剩下它的那件工作。
 fn settle_press(
     db: &Path,
     h: &Handle,

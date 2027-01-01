@@ -41,11 +41,7 @@ pub struct ResultRow {
     pub merged: Option<&'static str>,
 }
 
-/// 換上〔看完了〕那版之前沒有「看過」可記，起點設在換版那一刻往前這麼久（跟原本首頁「剛做完」留的三天一樣）。
-/// `migrations/071_results_start_fill.sql` 寫的是同一個數字。
-pub const RESULTS_BACK: Millis = 3 * 86_400_000;
-
-/// 〔收尾〕的結果從什麼時候起算：升上第 71 版時補的那一列；沒有那一列是新開的資料檔，沒有更早的結果要藏，不設起點。
+/// 〔收尾〕的結果從什麼時候起算：升上第 72 版時補的那一列（換版那一刻往前三天，見 `migrations/072_results_start_fill.sql`）；沒有那一列是新開的資料檔，沒有更早的結果要藏，不設起點。
 pub(crate) fn results_start_in(conn: &rusqlite::Connection) -> Result<Millis, StoreError> {
     let at: Option<Millis> = conn
         .query_row("SELECT at FROM results_start WHERE id = 1", [], |r| {
@@ -349,6 +345,8 @@ pub struct Side {
     /// 統籌工作的〔子線計畫審過就直接做〕管得到這件的計畫（`grant.rs` 的 `lead_plan`）：審過就由程式過，除非標了要使用者本人看。
     pub lead_plan: bool,
     pub snooze: Option<SnoozeRow>,
+    /// 標優先的時間；沒標是 `None`。
+    pub priority: Option<Millis>,
     pub seen_at: Option<Millis>,
     pub output_dir: Option<String>,
     pub questions: Vec<QuestionRow>,
@@ -840,15 +838,17 @@ impl<'a> Snap<'a> {
             &format!(
                 "SELECT j.id, j.risk_why, s.at, o.dir, p.number, p.url, p.state, \
                  z.pressed_at, z.until, z.on_news, p.head, p.approved_head, p.others, \
-                 p.local_only, {} FROM jobs j \
+                 p.local_only, {}, y.at FROM jobs j \
                  LEFT JOIN seen s ON s.job_id = j.id LEFT JOIN outputs o ON o.job_id = j.id \
                  LEFT JOIN prs p ON p.job_id = j.id LEFT JOIN snoozes z ON z.job_id = j.id \
+                 LEFT JOIN priority y ON y.job_id = j.id \
                  WHERE j.id {THESE}",
                 super::read::listed_child("j")
             ),
             &|s, r| {
                 s.risk_why = r.get(1)?;
                 s.listed = r.get(14)?;
+                s.priority = r.get(15)?;
                 s.seen_at = r.get(2)?;
                 s.output_dir = r.get(3)?;
                 if let Some(number) = r.get(4)? {

@@ -276,12 +276,16 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/069_settled_wait.sql"),
     ),
     (
-        "070_results_seen",
-        include_str!("../../migrations/070_results_seen.sql"),
+        "070_priority",
+        include_str!("../../migrations/070_priority.sql"),
     ),
     (
-        "071_results_start_fill",
-        include_str!("../../migrations/071_results_start_fill.sql"),
+        "071_results_seen",
+        include_str!("../../migrations/071_results_seen.sql"),
+    ),
+    (
+        "072_results_start_fill",
+        include_str!("../../migrations/072_results_start_fill.sql"),
     ),
 ];
 
