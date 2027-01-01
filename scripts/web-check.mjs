@@ -2819,7 +2819,7 @@ async function checkLook(browser, base, out) {
   return { bad, consoleErrors };
 }
 
-// 失敗卡「另一個 AI」那列（另一個 AI 查這次停下的原因）：正在查、查完、沒查出來三種，桌機與手機寬各一張。
+// 失敗卡「原因調查」那列（另一個 AI 查這次停下的原因）：正在查、查完、沒查出來三種，桌機與手機寬各一張。
 // 摘要那塊（#panel .pb）要找得到那列與該有的字，不能有橫向捲動；那列捲進畫面再截。
 async function checkCheckup(browser, base, out) {
   const bad = [];
@@ -2845,7 +2845,7 @@ async function checkCheckup(browser, base, out) {
           const v = [...document.querySelectorAll('#panel .pb .kv')].find((r) => r.querySelector('.k')?.textContent === '原因調查')?.querySelector('.v');
           return v ? { text: v.textContent, plain: v.children.length === 1 && v.firstElementChild.matches('.doc') && v.firstElementChild.children.length === 0 } : null;
         });
-        if (row === null) say('摘要沒有「另一個 AI」那列');
+        if (row === null) say('摘要沒有「原因調查」那列');
         else {
           if (!row.text.includes(want)) say(`那列寫的是「${row.text}」，該有「${want}」`);
           if (!row.plain) say('那列不是一塊純文字');
@@ -4522,7 +4522,7 @@ async function checkFixes(browser, srvUrl, doc) {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     return bad;
   });
-  // 還有事沒談定、停在合併（寬 1000、500）：按鈕下面先寫是哪幾件、怎麼解，〔合併〕照留；停下的原因開著〔做到好〕、只勾〔檢查過了就自己合〕各寫在自己那格。
+  // 還有事沒談定、停在合併（寬 1000、500）：按鈕下面先寫是哪幾件、怎麼解，〔合併〕照留；停下的原因開著〔做到好〕、只勾〔檢查通過後自動合併〕各寫在自己那格。
   // 剛談定的只有〔做到好〕那格寫。416 改首頁那包再畫，不改假資料。
   await add(at('normal'), '還沒談定的合併卡', async (page) => {
     const bad = [];

@@ -1,4 +1,4 @@
-//! 記下的事給網頁的長相：整包的 `notes`（還在清單上的）與 `notes_dropped`（三天內劃掉的），見格式說明「記下的事」。
+//! 記下的事給網頁的長相：整包的 `notes`（還在清單上的）與 `notes_dropped`（三天內移除的），見格式說明「記下的事」。
 //! 讀與規則在 `store/notes.rs`，這裡只組 JSON。
 
 use crate::store::notes::NoteRow;
@@ -6,7 +6,7 @@ use crate::store::snap::Snap;
 use crate::store::{Millis, StoreError};
 use serde_json::{Value, json};
 
-/// 還在清單上的，新記的在前。每則都能劃掉（B48）；〔開成工作〕還沒接，AI 也還沒猜要併進哪件（`guess` 一律 null）。
+/// 還在清單上的，新記的在前。每則都能移除（B48）；〔開成工作〕還沒接，AI 也還沒猜要併進哪件（`guess` 一律 null）。
 pub fn open(s: &Snap) -> Result<Vec<Value>, StoreError> {
     Ok(s.notes()?.iter().map(|n| {
         json!({
@@ -16,7 +16,7 @@ pub fn open(s: &Snap) -> Result<Vec<Value>, StoreError> {
     }).collect())
 }
 
-/// 三天內劃掉、還拿得回來的，最近劃掉的在前。
+/// 三天內移除、還能取回的，最近移除的在前。
 pub fn dropped(s: &Snap, now: Millis) -> Result<Vec<Value>, StoreError> {
     Ok(s.notes_dropped(now)?.iter().map(dropped_one).collect())
 }

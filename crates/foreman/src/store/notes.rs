@@ -1,11 +1,11 @@
 //! 記下的事（`notes` 表，`078_notes.sql`）：想到、還沒決定要不要做的一句話。新面板〔尚未建立工作的事項〕列的就是它。
-//! 網頁記一句（B01 `note_add`）、劃掉（B48 `note_delete`）、三天內拿回來（B48 `note_restore`），寫入都在這裡，
+//! 網頁記一句（B01 `note_add`）、移除（B48 `note_delete`）、三天內取回（B48 `note_restore`），寫入都在這裡，
 //! 只收寫入的執行緒開好的連線。
 //!
 //! 刻意這樣，改之前先讀：
 //! - 不掛在哪件工作上，所以不寫 `history`（那張表每列都要有工作）：誰劃掉、誰拿回來記在這張表自己的欄位。
 //! - 不動 `jobs`、不加任何版本號：清單在整包的外層，畫面靠寫入執行緒發的整頁通知重抓。
-//! - 「三天內拿得回來」只在 `restore` 判；「最近劃掉的」列到哪天用同一個 `RESTORE_DAYS`，兩邊不各寫一份。
+//! - 「三天內拿得回來」只在 `restore` 判；「最近移除」列到哪天用同一個 `RESTORE_DAYS`，兩邊不各寫一份。
 //! - 寫入這側不擋「同一句記兩次」：隔久了記同一句是正常的。網頁連按靠 `web/press/dedupe.rs` 擋 5 秒內內容一字不差的。
 //!   所以 5 秒內「劃掉 → 拿回來 → 再劃掉」第三下會回上一次劃掉的成功、其實沒劃；「記一句 → 劃掉 → 再記同一句」
 //!   第二次記也一樣。人手 5 秒內按完三下的機會很小，做到了畫面照實顯示還在，再按一次就好。
@@ -21,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 /// 一句最多幾個字（照字元算，不是位元組）。一句話用不到這麼長；超過多半是貼錯東西。沒有量過。
 /// 之後帶舊看板那批過來、有整段的原文要放進 `text` 而被擋時再放寬。
 pub const NOTE_MAX: usize = 1_000;
-/// 劃掉之後幾天內拿得回來、「最近劃掉的」列幾天。3 天是代定（使用者沒親口選），照〔收尾〕「最近關掉的」的天數；
+/// 劃掉之後幾天內拿得回來、「最近移除」列幾天。3 天是代定（使用者沒親口選），照〔收尾〕「最近關掉的」的天數；
 /// 有人反映按錯過了三天才發現時再放寬。
 pub const RESTORE_DAYS: i64 = 3;
 const DAY: Millis = 86_400_000;
@@ -176,12 +176,12 @@ fn restore(conn: &Connection, now: Millis, note: i64, by: By) -> Result<NoteDone
     Ok(NoteDone::Done(note))
 }
 
-/// 劃掉的時間不早於這一刻才拿得回來、才列在「最近劃掉的」。
+/// 劃掉的時間不早於這一刻才拿得回來、才列在「最近移除」。
 pub fn restore_since(now: Millis) -> Millis {
     now.saturating_sub(RESTORE_DAYS * DAY)
 }
 
-/// 清單上的一條。`dropped_at` 只有「最近劃掉的」那份有。
+/// 清單上的一條。`dropped_at` 只有「最近移除」那份有。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteRow {
     pub id: i64,

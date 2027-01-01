@@ -1539,7 +1539,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
-  // 〔還沒開成工作的事〕：入口件數、按了滑出照專案分組，記一句、劃掉、三天內拿回來，清單跟著變；展開、關掉焦點回入口；沒配對按不動。
+  // 〔尚未建立工作的事項〕：入口件數、按了滑出照專案分組，記一句、移除、三天內取回，清單跟著變；展開、關掉焦點回入口；沒配對按不動。
   async function noting(b, width) {
     const r = { bad: [], consoleErrors: [], n: 0 };
     const at = `尚未建立工作的事項 寬 ${width}`;
@@ -1796,9 +1796,9 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const text = async (sel) => ((await page.locator(sel).count()) ? page.locator(sel).first().innerText() : '');
     const look = async (name, root = null) => {
       await page.mouse.move(0, 0);
-      // 說明滑進來、顏色換完再量：等下一格畫面開始的動畫都跑完。
+      // 說明滑進來、顏色換完再量：等下一格畫面開始、會結束的動畫跑完（轉圈、閃動這類一直循環的不等）。上限只防卡死，沒等到照量。
       await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
-      await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
+      await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getTiming().iterations === Infinity), null, { timeout: 5000 }).catch(() => {});
       const { hscroll } = await measure(page, MIN_PX);
       ok(!hscroll, `${name}：橫向捲動`);
       for (const f of [...await page.evaluate(layoutFaults), ...(root ? await page.evaluate(textFaults, root) : [])]) ok(false, `${name}：${f}`);

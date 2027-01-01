@@ -1239,7 +1239,7 @@ export const CHECKUP_STATE = {
   not_found: '未查出原因',
 };
 export const CHECKUP_VERDICT = { again: '重新執行可能通過', fixable: '執行 AI 可修正', you: '需由你決定' };
-// 失敗卡「另一個 AI」那列的字，帶換行；查完而程式判成等你時，最後一行寫為什麼沒自己動手（`held`，控制程式寫好的一句）（畫面照原樣換行，當純文字放）；沒有那一筆、認不得的狀態回 null（不畫那列）。
+// 失敗卡「原因調查」那列的字，帶換行；查完而程式判成等你時，最後一行寫為什麼沒自己動手（`held`，控制程式寫好的一句）（畫面照原樣換行，當純文字放）；沒有那一筆、認不得的狀態回 null（不畫那列）。
 // 還沒結果的寫最晚幾點；過了還沒結果（控制程式沒在跑、或不是用 --ai claude 開的才會）寫已經過了預計時間。
 export function checkupText(c, now, tz) {
   if (!c || typeof c !== 'object') return null;
@@ -1268,7 +1268,7 @@ export const STALL_STATE = {
 };
 export const STALL_RING = { quiet: '之後無新動作', long: '此步驟執行時間過長', repeat: '重複執行相同動作並得到相同結果' };
 export const STALL_LOOK = { stuck: '已卡住', fine: '未卡住', unsure: '無法判定' };
-// 摘要「另一個 AI」那列的字，帶換行（畫面照原樣換行，當純文字放）；沒有那一筆、認不得的狀態回 null（不畫那列）。
+// 摘要「卡住檢查」那列的字，帶換行（畫面照原樣換行，當純文字放）；沒有那一筆、認不得的狀態回 null（不畫那列）。
 // 時間同一天只寫時:分（一句裡有三個時間，`clock` 每個都帶日期太長）。檢查完成、未完成檢查最後寫本次執行檢查幾次；滿 3 次那行換掉它。
 export function stallText(s, now, tz) {
   if (!s || typeof s !== 'object' || !own(STALL_STATE, s.state)) return null;

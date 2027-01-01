@@ -1,4 +1,4 @@
-// 新面板〔還沒開成工作的事〕怎麼分組、預設攤開哪一組、記一句送什麼。
+// 新面板〔尚未建立工作的事項〕怎麼分組、預設攤開哪一組、記一句送什麼。
 // 守不到：畫上畫面的樣子、按了送出與清單跟著變（web-check-work.mjs 守）、後端收不收（tests/store_notes.rs 守）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

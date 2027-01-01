@@ -1,6 +1,6 @@
-// 新面板〔還沒開成工作的事〕：記下來、還沒開成工作的事照專案分組，當場記一句、劃掉、三天內拿回來。
+// 新面板〔尚未建立工作的事項〕：記下來、還沒開成工作的事照專案分組，當場記一句、移除、三天內取回。
 // 一則長什麼樣照格式說明「記下的事」；規則以後端（store/notes.rs）為準，這裡只擋沒寫字（超過字數由後端回不收）。
-// 按完的結果句都寫在最上面同一格（scope 'notes'）：劃掉、拿回來之後那一列會換到別段，寫在列上就跟著不見。
+// 按完的結果句都寫在最上面同一格（scope 'notes'）：移除、取回之後那一列會換到別段，寫在列上就跟著不見。
 import { h, icon } from './dom.js';
 import { draft, setDraft } from './act.js';
 import { button, draftSelect, isEnter, rowState, tell, whyLine } from './rows.js';
@@ -84,7 +84,7 @@ function renderNotes(view, env) {
   const gone = objects(s.notes_dropped);
   return [
     addRow(ctx, env),
-    groups.length ? groups.map((g) => groupBox(g, ctx, view)) : h('p', { class: 'nt-none' }, '沒有尚未建立工作的事項。如有想法，請在上方輸入。'),
+    groups.length ? groups.map((g) => groupBox(g, ctx, view)) : h('p', { class: 'nt-none' }, '目前沒有尚未建立工作的事項。如有想法，請在上方輸入。'),
     gone.length ? droppedBox(gone, ctx, view) : null,
   ];
 }
@@ -97,7 +97,7 @@ function addRow(ctx, env) {
   let sent = null;
   const read = () => {
     sent = noteInput(draft(TEXT), draft(WHERE) || def);
-    if (!sent) tell(rs, '請先輸入內容，再按記下');
+    if (!sent) tell(rs, '請先輸入內容，再按〔記下〕');
     return sent;
   };
   const send = button(ctx, rs, null, 'B01', '記下', {
@@ -137,7 +137,7 @@ function moreBox(key, rest, ctx, view) {
   return el;
 }
 
-// 一條：一句看得懂的、第二行誰幾號記的，右邊〔劃掉〕。
+// 一條：一句看得懂的、第二行誰幾號記的，右邊〔移除〕。
 function noteRow(n, ctx, view) {
   const rs = rowState();
   const line = lineOf(n);
@@ -150,7 +150,7 @@ function noteRow(n, ctx, view) {
   return h('li', { 'data-note': n.id }, h('div', { class: 'wt' }, h('b', {}, line), who ? h('span', {}, who) : null), whyLine(rs), drop);
 }
 
-// 最近劃掉的：三天內的，每條〔拿回來〕。
+// 最近移除：三天內的，每條〔取回〕。
 function droppedBox(gone, ctx, view) {
   const el = h('details', { class: 'nt-g nt-gone', 'data-group': 'dropped' },
     h('summary', {}, icon('w-right', ''), h('b', {}, '最近移除'), h('span', { class: 'n' }, `${gone.length} 項`)),
