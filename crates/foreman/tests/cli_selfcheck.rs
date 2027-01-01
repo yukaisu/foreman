@@ -199,7 +199,7 @@ fn selfcheck_cases() {
                 name: "少一號的結構，用下一版試",
                 bin: Bin::Next("table"),
                 code: 0,
-                says: &["第 68 版 → 第 69 版", "過了："],
+                says: &["第 69 版 → 第 70 版", "過了："],
                 copy_left: false,
                 file_version_after: Some(current),
             },
@@ -331,10 +331,10 @@ fn selfcheck_cases() {
         ),
         (
             Case {
-                name: "資料檔已經是第 69 版，用正式版試",
+                name: "資料檔已經是第 70 版，用正式版試",
                 bin: Bin::Foreman,
                 code: 1,
-                says: &["只懂到第 68 版", "沒過："],
+                says: &["只懂到第 69 版", "沒過："],
                 copy_left: true,
                 file_version_after: Some(next),
             },

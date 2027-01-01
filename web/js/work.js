@@ -6,10 +6,11 @@ import { answerLeft, dueDelay, hasHeld, heldText, nextDue, sysLines } from './te
 import { bindPair, openPair, renderPairOnly } from './topbar.js';
 import { jobView, loadJob, setupViews } from './views.js';
 import { closePop, forgetJob, WAITS } from './work-act.js';
-import { detailOf, footOf, judge, leftOf, leftOnBoard, modelOf } from './work-data.js';
-import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFoot, renderNone, renderPrevent, renderTop } from './work-view.js';
+import { detailOf, findOf, footOf, judge, leftOf, leftOnBoard, modelOf } from './work-data.js';
+import { placeThumb, renderAuto, renderBoard, renderDrawer, renderEnded, renderFind, renderFoot, renderNone, renderPrevent, renderTop } from './work-view.js';
 import { wrapOf } from './wrap.js';
 import { renderNew, wrapForm } from './work-new.js';
+import { isEnter } from './rows.js';
 import { renderSmall } from './work-small.js';
 import { openOther, otherView, renderOther, wrapLeft } from './work-other.js';
 
@@ -31,15 +32,18 @@ function home(job = null) {
   return `./index.html${q.size ? `?${q}` : ''}`;
 }
 
+// find：搜尋清單開著沒、選著哪一件（存編號不存第幾列：重抓整包後順序可能變，存位置 Enter 會開到別件）。
+// from：開著的那件是從搜尋清單打開的（'find'）就照清單順序走〔上一件〕〔下一件〕，其他入口是 null。
 const env = {
-  layout: '1', pick: { project: null, turn: null, lead: null }, query: '', folds: new Set(), fresh: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, small: false, home,
+  layout: '1', pick: { project: null, turn: null, lead: null }, query: '', find: { open: false, at: null }, from: null, folds: new Set(), fresh: new Set(), openId: null, other: null, wide: false, tab: 'sum', auto: false, ended: { open: false, id: null }, small: false, home,
   prevent: () => `./prevent.html${fake ? `?f=${encodeURIComponent(fake)}` : ''}`,
   // 〔開指揮線〕的輸入框與按鈕：(job, ctx, rs) => 元素；沒接上時那一格是空的。
   wrapForm,
   reopen: (id, draw) => draw(jobOf(id), { up: view.transport === 'up', snapshot: view.snapshot }, env),
   on: {
     // 剛打開時焦點放〔關閉〕；上下一件時留在那顆按鈕上，連按才會一直往下走（到底了那顆按不動，才回〔關閉〕）。
-    open: (id) => {
+    // how.from 是 'find'：從搜尋清單點的；how.keep：〔上一件〕〔下一件〕，照原本的來處走。其他入口都不帶，算不是從清單來的。
+    open: (id, how = {}) => {
       const enter = env.openId === null && env.other === null;
       if (enter) moved = true;
       const job = jobOf(id);
@@ -50,6 +54,8 @@ const env = {
       // 從一件換到另一件：原本那件又停下來過的話，這時才記成看過。
       if (env.openId !== null && env.openId !== id) markSeen(jobOf(env.openId));
       if (env.openId !== id) { env.tab = 'sum'; forgetJob(); }
+      if (!how.keep) env.from = how.from === 'find' ? 'find' : null;
+      env.find.open = false;
       env.openId = id;
       env.other = null;
       env.ended.open = env.small = false;
@@ -59,14 +65,24 @@ const env = {
       markSeen(job);
       if (enter || !$('drawer').contains(document.activeElement)) $('drawer').querySelector('[data-k="bar:close"]')?.focus({ preventScroll: true });
     },
-    close: () => { moved = true; const k = env.other === null ? `job:${env.openId}` : 'other'; leave(); env.openId = null; env.other = null; forgetJob(); draw(); find(k)?.focus({ preventScroll: true }); },
+    // 從搜尋清單打開的，關掉時回搜尋框（清單跟著再出來），不找那張卡：已結束的沒有卡。
+    close: () => {
+      moved = true;
+      const k = env.from === 'find' ? null : env.other === null ? `job:${env.openId}` : 'other';
+      leave();
+      Object.assign(env, { openId: null, other: null, from: null });
+      forgetJob();
+      draw();
+      if (k) find(k)?.focus({ preventScroll: true });
+      else search.focus({ preventScroll: true });
+    },
     // 不是工作的那幾件：list 是清單，rev:編號、report:編號 是其中一份的內容（每次打開都重抓）。
     other: (key) => {
       moved = true;
       const enter = env.openId === null && env.other === null;
       leave();
       forgetJob();
-      Object.assign(env, { openId: null, other: key, tab: 'sum' });
+      Object.assign(env, { openId: null, other: key, tab: 'sum', from: null });
       env.ended.open = env.small = false;
       openOther(key);
       draw({ enter });
@@ -84,6 +100,8 @@ const env = {
       if (!job) return;
       const project = typeof job.project === 'string' && job.project.trim() ? job.project.trim() : '沒寫專案';
       env.pick = { project, turn: null, lead: env.pick.lead === id ? null : id };
+      // 要看的是看板：從搜尋清單打開的也不回搜尋框，不然清單又蓋在看板上。
+      env.from = null;
       env.on.close();
     },
     // 換一件展開時，舊的那件收起來的通知可能後到，不能把新的洗掉。
@@ -98,7 +116,8 @@ const env = {
     tab: (key) => { env.tab = key; draw(); find(`tab:${key}`)?.focus({ preventScroll: true }); },
     auto: () => { env.auto = !env.auto; draw(); },
     focus: (key) => findDraft(key)?.focus(),
-    pair: () => { env.on.close(); openPair(); draw(); scrollTo(0, 0); document.querySelector('#pairbar input')?.focus(); },
+    // 從搜尋清單打開的也不回搜尋框：焦點要去配對碼那格，清單不能又蓋上來。
+    pair: () => { env.from = null; env.on.close(); openPair(); draw(); scrollTo(0, 0); document.querySelector('#pairbar input')?.focus(); },
   },
 };
 // 這一下把說明打開、關掉或換了大小：連點兩下時，第二下會落在剛換上來的東西上（遮罩、下一件、連結、底下的卡），不算數。
@@ -136,21 +155,26 @@ function remember() {
   return () => { if (document.activeElement === document.body || !document.activeElement) back()?.focus({ preventScroll: true }); };
 }
 
-// 上一件、下一件：照畫面上看得到的順序（收合起來的不算）。
+// 上一件、下一件：照畫面上看得到的順序（收合起來的不算）；從搜尋清單打開的照清單順序，已經不在清單裡就從清單第一列開始。
 function around(id) {
-  const ids = [...document.querySelectorAll('#main [data-id]')].map((e) => Number(e.dataset.id));
+  const ids = env.from === 'find' ? (findOf(lastModel, env.query)?.rows ?? []).map((r) => r.id) : [...document.querySelectorAll('#main [data-id]')].map((e) => Number(e.dataset.id));
   const i = ids.indexOf(id);
   return i < 0 ? { next: ids[0] } : { prev: ids[i - 1], next: ids[i + 1] };
 }
 
 // 重畫：算好要畫的那份跟上次一樣就不動畫面（AI 每次有輸出整包都會變，比整包會一直重畫）。
 let last = '';
+let lastModel = null;
 function draw({ enter = false, auto = false } = {}) {
   view.now = viewNow();
   const s = view.snapshot;
   const wrap = wrapOf(s);
   const left = leftOf(wrap);
   const model = s ? modelOf(s, { now: view.now, tz: TZ, left, fresh: env.fresh }) : null;
+  lastModel = model;
+  // 搜尋清單照這包資料重算；選著的那件不在了就選第一列。
+  const found = env.find.open ? findOf(model, env.query) : null;
+  if (found && !found.rows.some((r) => r.id === env.find.at)) env.find.at = found.rows[0]?.id ?? null;
   // 已經算在卡片與指揮線上的，頁尾不再算一次。
   const onCards = leftOnBoard(model);
   const foot = { ...footOf(view, wrap ? wrap.count - wrap.jobs.size - onCards : 0, TZ), rest: wrapLeft(s) };
@@ -166,7 +190,7 @@ function draw({ enter = false, auto = false } = {}) {
   // 說明開著時，那件的按鈕、題目、授權變了也要重畫；AI 每次輸出都會變的那幾欄不算。
   const inside = job && [job.version, job.buttons, job.held, job.you, job.grants, job.look, job.through, job.children, job.pr];
   const beside = env.other && [env.other, s?.revisions, s?.reports, s?.wrap_up];
-  const looks = JSON.stringify([beside, model, foot, detail, none, inside, view.transport, s?.paired, s?.buttons_open, s?.when_met, s?.chores, s?.prevent]);
+  const looks = JSON.stringify([beside, model, foot, detail, none, inside, found, env.find.at, view.transport, s?.paired, s?.buttons_open, s?.when_met, s?.chores, s?.prevent]);
   if (auto && looks === last) return;
   last = looks;
   dropStale();
@@ -176,6 +200,7 @@ function draw({ enter = false, auto = false } = {}) {
   if (model) {
     renderTop(model, env);
     renderBoard(model, env);
+    renderFind(found, env);
     renderEnded(model, env);
     renderSmall(s, env);
     renderAuto(view, env);
@@ -253,8 +278,26 @@ function toggleSmall(open = !env.small) {
   env.ended.open = false;
   draw();
 }
+// 打字就打開搜尋清單、選第一列；清掉字就收起來。
 function setQuery(text) {
   env.query = text;
+  env.find = { open: !!text.trim(), at: null };
+  draw();
+}
+// 上下鍵換列（到頭、到底就停），Enter 打開選著那列；輸入法選字中的不搶。清單收著時按下鍵打開它。
+// Safari 用注音按 Enter 確定候選字時 isComposing 是 false、keyCode 是 229，一起擋（跟原本首頁的 isEnter 同一個判斷）。
+function findKey(e) {
+  if (e.isComposing || e.keyCode === 229 || !['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return;
+  if (!env.find.open) {
+    if (e.key === 'ArrowDown' && env.query.trim()) { e.preventDefault(); env.find.open = true; draw(); }
+    return;
+  }
+  const rows = findOf(lastModel, env.query)?.rows ?? [];
+  if (!rows.length) return;
+  e.preventDefault();
+  const i = Math.max(0, rows.findIndex((r) => r.id === env.find.at));
+  if (isEnter(e)) return env.on.open(rows[i].id, { from: 'find' });
+  env.find.at = rows[Math.min(rows.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))].id;
   draw();
 }
 
@@ -272,6 +315,13 @@ bindPair({ pair, refresh: async () => { await reload(); repaint(); } });
 $('drawer').addEventListener('click', (e) => { if (e.target.closest('.dfoot button, .tabs button')) moved = true; });
 for (const b of document.querySelectorAll('[data-go]')) b.addEventListener('click', () => { env.layout = b.dataset.go; draw(); });
 search.addEventListener('input', () => setQuery(search.value));
+search.addEventListener('keydown', findKey);
+// 回到搜尋框時，有字就把清單再打開。
+search.addEventListener('focus', () => { if (env.query.trim() && !env.find.open) { env.find.open = true; draw(); } });
+// 焦點離開搜尋框（按 Tab、點別處）就收起來。點清單裡面不算：清單上按下時不讓搜尋框失去焦點。
+// 只收清單、不整頁重畫：按下滑鼠時就會失去焦點，這時重畫會把正要點的按鈕或連結換掉，放開時就點不到了。
+search.addEventListener('blur', (e) => { if (env.find.open && !e.relatedTarget?.closest('.finder')) { env.find.open = false; renderFind(null, env); } });
+$('find').addEventListener('mousedown', (e) => e.preventDefault());
 $('scrim').addEventListener('click', env.on.close);
 document.addEventListener('click', (e) => {
   if (e.detail < 2) moved = false;
@@ -283,9 +333,10 @@ $('small-btn').addEventListener('click', () => toggleSmall());
 document.addEventListener('click', (e) => {
   if (!e.target.closest('#ended, #corner')) env.ended.open = false;
   if (!e.target.closest('#small, #small-btn')) env.small = false;
+  if (!e.target.closest('.finder')) env.find.open = false;
 }, true);
 document.addEventListener('click', (e) => {
-  if ((!env.ended.open && !$('ended').hidden) || (!env.small && !$('small').hidden)) draw();
+  if ((!env.ended.open && !$('ended').hidden) || (!env.small && !$('small').hidden) || (!env.find.open && !$('find').hidden)) draw();
   if (!e.target.closest('.dfoot') && closePop()) draw();
   // 按的那顆可能已經被重畫換掉：照按下當時在哪裡算。
   if (env.auto && !e.composedPath().includes($('auto'))) { env.auto = false; draw(); }

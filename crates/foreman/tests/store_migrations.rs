@@ -315,8 +315,12 @@ const PINNED: &[(&str, &str)] = &[
         "dca1a63b4d1fa517d6c47236e9afe806c16f106262204be4ebd7bd5f4c01b5b5",
     ),
     (
-        "068_prevent",
-        "e1cfd9ae7c948a1d6617fd512c4dffce33eff7189b13603084222d539be85e91",
+        "068_stall_checks",
+        "ae996a8b1b9fcef6595d4eae146cf50fb5bb0f41fa3ef8a41d07a3d275e48cfd",
+    ),
+    (
+        "069_prevent",
+        "a73eb31d30283bd295dd78eee815413f19d3552696ebee1f9c6e125bef4522af",
     ),
 ];
 
@@ -453,6 +457,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (66, BUILT_V18),
     (67, BUILT_V18),
     (68, BUILT_V18),
+    (69, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1733,6 +1738,40 @@ fn build_sample(db: &Path) -> String {
             was: Some("/work/out/1".to_string()),
         });
         assert_eq!(moved.unwrap(), OutputsMoved::Done);
+        // 看 AI 有沒有卡住（第 68 版起）：在跑那件響過一次、看完判卡住了，又響一次還在等派。
+        {
+            use foreman::store::stall::{Key, Ring, StallWrite, State};
+            use foreman::worker::stall::Look;
+            let key = |mark| Key {
+                job: 2,
+                run: 1,
+                ring: Ring::Quiet,
+                mark,
+            };
+            let first = key(NOW - 40 * 60_000);
+            let set = |state, look: Option<Look>| StallWrite::Set {
+                key: first,
+                state,
+                look,
+                found: look.map(|_| "等鎖的指令一直沒回".to_string()),
+                advice: look.map(|_| "停掉重做".to_string()),
+                why: None,
+                now: NOW,
+            };
+            h.stall(StallWrite::Queue {
+                key: first,
+                now: NOW,
+            })
+            .unwrap();
+            h.stall(set(State::Running, None)).unwrap();
+            h.stall(set(State::Done, Some(Look::Stuck))).unwrap();
+            let again = key(NOW - 10 * 60_000);
+            h.stall(StallWrite::Queue {
+                key: again,
+                now: NOW,
+            })
+            .unwrap();
+        }
         // 對話（第 20 版起有程式寫）：在跑那件你說一句、AI 讀到了，AI 說了一段、在做什麼記上。
         h.mark(MarkAct::Say {
             job: 2,
@@ -2174,6 +2213,42 @@ fn a_failed_rebuild_of_jobs_leaves_the_file_as_it_was() {
     limit(&conn, pages + 1000);
     migrate(&mut conn, &MIGRATIONS[..45]).unwrap();
     assert_eq!(all(&conn), before);
+}
+
+/// 看 AI 有沒有卡住那張表的 CHECK 是抄的：狀態的正本是 `State::ALL`，訊號的正本是 `Ring::ALL`，
+/// 判斷的正本是 `Look::ALL`（經 `look_code` 轉成代號）。程式多一種、資料檔沒跟著加，寫進去會被拒。
+#[test]
+fn stall_checks_match_the_code() {
+    use foreman::store::stall::{Ring, State};
+    use foreman::worker::stall::{Look, look_code};
+    let dir = temp_dir("mig-stall-checks");
+    drop(Writer::open(&dir.join("foreman.db"), clock()).unwrap());
+    let conn = Connection::open(dir.join("foreman.db")).unwrap();
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'stall_checks'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let listed = |column: &str| -> Vec<String> {
+        let start = format!("{column} IN (");
+        let at = sql.find(&start).unwrap_or_else(|| panic!("{sql}")) + start.len();
+        let end = at + sql[at..].find(')').unwrap();
+        sql[at..end]
+            .split(',')
+            .map(|w| w.trim().trim_matches('\'').to_string())
+            .collect()
+    };
+    let states: Vec<String> = State::ALL.iter().map(|s| s.as_str().to_string()).collect();
+    assert_eq!(listed("state"), states);
+    let rings: Vec<String> = Ring::ALL.iter().map(|r| r.as_str().to_string()).collect();
+    assert_eq!(listed("ring"), rings);
+    let looks: Vec<String> = Look::ALL
+        .iter()
+        .map(|(l, _)| look_code(*l).to_string())
+        .collect();
+    assert_eq!(listed("look"), looks);
 }
 
 /// 查停下原因那張表的 CHECK 是抄的：狀態的正本是 `State::ALL`，判斷的正本是 `Verdict::ALL`（經 `verdict_code` 轉成代號）。
