@@ -115,6 +115,18 @@ impl Site {
             reason: format!("{PRIVATE} 原因"),
         };
         store_common::send(&writer.handle(), job, event, Actor::Program).unwrap();
+        // 查原因那列直接收成沒查出來：不然這件先藏著（另一個 AI 在查），巡查第一輪才收，第一則通知就不一定有它。
+        let w = foreman::store::checkup::CheckupWrite {
+            job,
+            run: 2,
+            to: foreman::store::checkup::To::GaveUp(foreman::store::checkup::Fault::Outside),
+            verdict: None,
+            found: None,
+            advice: None,
+            why: Some("測試裡沒有人查".to_string()),
+            now: 0,
+        };
+        assert!(writer.handle().checkup(w).unwrap(), "停下那次沒排進查原因");
         job
     }
 

@@ -14,6 +14,7 @@ pub fn state(
     ai_running: Option<bool>,
     snoozed: bool,
     parked: bool,
+    now: Millis,
 ) -> Option<&'static str> {
     if parked {
         return Some("waiting");
@@ -26,6 +27,9 @@ pub fn state(
     }
     if let Some(you) = &r.you {
         return Some(match you.need.kind() {
+            // 另一個 AI 還在查這次停下、查完可能由程式自己處理：先放在做組，不算等你、不送通知（`checkup::hidden_until`）。
+            // 排在晚點提醒前面：查的期間本來就不吵你。
+            _ if you.checking(now) => "checking",
             _ if snoozed => "snoozed",
             YouKind::Failed => "failed",
             _ => "needs_you",

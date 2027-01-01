@@ -359,6 +359,10 @@ const PINNED: &[(&str, &str)] = &[
         "078_notes",
         "f2a2ee0ee5bb363734df042dba73e8193b69b3ce251671fa8337d5ac4f337004",
     ),
+    (
+        "079_question_repick",
+        "f42b85f88e94b20e5d11074efd46a6e317786f6d8de8fae41aa16277f33c34c2",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -504,6 +508,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (76, BUILT_V18),
     (77, BUILT_V18),
     (78, BUILT_V18),
+    (79, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1715,6 +1720,8 @@ fn build_sample(db: &Path) -> String {
             due_hours: 24,
             undoable,
             needs_you,
+            why: None,
+            redo: None,
         };
         let asked = Said::Gave(Gave {
             lines: vec![("asks".to_string(), serde_json::json!("匯出前要問兩件事"))],

@@ -231,6 +231,7 @@ fn each_situation_lands_where_it_should() {
         ("failed", "this_week", "failed", "failed", "-"),
         ("broken", "this_week", "failed", "failed", "-"),
         ("send_back", "this_week", "failed", "failed", "-"),
+        ("checking", "this_week", "checking", "failed", "-"),
         ("missing_fact", "this_week", "needs_you", "missing_fact", "-"),
         ("child_cancelled", "this_week", "needs_you", "child_cancelled", "-"),
         ("lead_done", "this_week", "needs_you", "all_done", "-"),

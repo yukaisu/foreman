@@ -50,6 +50,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Approved { .. } => "approved",
         Note::Rejected { .. } => "rejected",
         Note::Retried { .. } => "retried",
+        Note::Redone { .. } => "redone",
         // 重跑與退回去修各寫一句，各要一個樣本。
         Note::Recovered {
             how: RecoverHow::Again,
@@ -600,8 +601,13 @@ fn every_history_note_reads_as_a_chinese_line() {
                 key: "csv".into(),
                 picked: "CSV".into(),
                 how: "default".into(),
+                was: None,
             },
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
+        ),
+        (
+            Note::Redone { step: 1, to: 0 },
+            "第 2 格 extra-check 因為改選，回到第 1 格 look 重做",
         ),
         (
             Note::TakenToEditor { step: 1 },
@@ -619,7 +625,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 2 格 extra-check 在編輯器說不改了",
         ),
     ];
-    covers(&samples, note_kind, 60);
+    covers(&samples, note_kind, 61);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -655,10 +661,24 @@ fn every_history_note_reads_as_a_chinese_line() {
         key: "xlsx".into(),
         picked: "Excel".into(),
         how: "chosen".into(),
+        was: None,
     };
     assert_eq!(
         text::note(&chosen, &steps),
         "「匯出成哪種格式？」你選了 Excel"
+    );
+    // 改選：寫出從哪個改成哪個。
+    let repicked = Note::QuestionAnswered {
+        question: 3,
+        text: "匯出成哪種格式？".into(),
+        key: "xlsx".into(),
+        picked: "Excel".into(),
+        how: "chosen".into(),
+        was: Some("CSV".into()),
+    };
+    assert_eq!(
+        text::note(&repicked, &steps),
+        "改選「匯出成哪種格式？」：從「CSV」改成「Excel」"
     );
     // 關卡退回到「取消這件工作」、移回還沒決定，各有自己的說法。
     let cancel = Note::Rejected {
@@ -1968,6 +1988,7 @@ fn every_checkup_state_reads_as_its_lines() {
         fault: None,
         action: None,
         action_why: None,
+        acted_at: None,
     };
     let lines = |c: Checkup, running: usize, now: i64| -> Vec<String> {
         let shown = shown(&c, running).expect("略過的才不給人看");

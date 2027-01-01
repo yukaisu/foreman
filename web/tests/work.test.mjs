@@ -73,6 +73,17 @@ test('每種狀態算成什麼、卡上寫什麼、你要做的寫什麼', () =>
   assert.equal(st({ state: 'ai_gone' }, { stalled: true }).todo, '等控制程式恢復');
 });
 
+// 停下後另一個 AI 還在查原因：卡在執行中那區、會轉圈，接最晚幾點有結果；不出「需要你處理」，也不寫停了幾天。
+test('另一個 AI 在查停下的原因：執行中、轉圈、寫最晚幾點有結果，不算需要你處理', () => {
+  const checkup = (due_at) => you('failed', { since: now - 30 * HOUR, detail: { how: 'not_finished', raw: '逾時', checkup: { state: 'checking', due_at } } });
+  const s = st({ state: 'checking', you: checkup(now + HOUR / 4), ai: { running: false, last_output_at: now - 30 * HOUR } }, { now });
+  assert.deepEqual([s.kind, s.spin, s.say, s.val, s.todo, s.halt ?? null], ['run', true, '另一個 AI 在查停下的原因', '最晚 10:15 有結果', '目前不需要處理', null]);
+  // 後端沒給最晚幾點：只寫在查。
+  assert.equal(st({ state: 'checking', you: checkup(null) }, { now }).val, null);
+  const m = model(job({ state: 'checking', you: checkup(now + HOUR) }));
+  assert.deepEqual([m.need, m.cards[0].kind], [0, 'run']);
+});
+
 test('沒叫 AI 的十三種原因：六種要人處理，六種會自己好，握著位置可能卡住的請你看原因；為什麼照原文接在後面；不認得的請你去看', () => {
   const todo = { quota: 0, quota_unknown: 0, quota_near: 0, busy: 0, queued: 0, local_checks: 0, local_checks_stuck: 2, no_age_gate: 1, claude_unverified: 1, editor_open: 1, bad_guard: 1, bad_handbook: 1, bad_handbook_part: 1 };
   assert.deepEqual(Object.keys(todo).sort(), Object.keys(BLOCKED_LABEL).sort());

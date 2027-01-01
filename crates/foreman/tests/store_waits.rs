@@ -351,6 +351,8 @@ fn ask(text: &str) -> SaidQuestion {
         due_hours: 24,
         undoable: true,
         needs_you: Some(false),
+        why: None,
+        redo: None,
     }
 }
 
