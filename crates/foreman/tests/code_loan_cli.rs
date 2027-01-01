@@ -706,6 +706,16 @@ fn a_cut_take_a_half_drop_and_a_big_file() {
     assert!(cut.is_err(), "{cut:?}");
     let why = no(rig.take(&a, job));
     assert!(why.contains("drop-code"), "{why}");
+    // 另一個分頁帶 `--move`：換過去了，照實說，但一樣只能把還原做完。
+    let b = rig.editor(TAB_B);
+    let moved = take_code(&ctx, &b, job, true, &stopped, Duration::ZERO, &mut |_| {
+        Ok(())
+    });
+    assert!(
+        matches!(&moved, Err(Fail::Moved(w)) if w.starts_with("換到這個分頁了")),
+        "{moved:?}"
+    );
+    let a = b;
     assert_eq!(
         drop_code(&ctx, &a, job, &mut |_| Ok(())).unwrap(),
         Returned::Dropped { saved: None }

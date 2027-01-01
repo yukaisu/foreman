@@ -61,6 +61,8 @@ const BUSY: &str =
 pub enum Fail {
     /// 不收，什麼都沒動（或照那句說的動了多少）。
     No(String),
+    /// 換分頁換過去了，但正在還原、不能接著改：照印這句（不加「沒有照做」），結束碼同不收。
+    Moved(String),
     /// 另一道在跑、AI 還沒停好：過一陣子再下同一行。
     Later(String),
     Store(StoreError),
@@ -180,6 +182,10 @@ fn fail(ctx: &Ctx, f: Fail) -> u8 {
             say(&format!("沒有照做：{why}"));
             1
         }
+        Fail::Moved(why) => {
+            say(&why);
+            1
+        }
         Fail::Later(why) => {
             eprintln!("{why}");
             crate::exit::BUSY
@@ -280,10 +286,13 @@ pub fn take_code(
 ) -> Result<Taken, Fail> {
     let (n, fresh, dropping) = send(me, LoanAsk::Take { job, switch })?;
     if dropping {
-        return Err(Fail::No(
-            "這件正在還原成拿過來時的樣子（不改了做到一半），只能再下 drop-code 把還原做完"
-                .to_string(),
-        ));
+        let why = "這件正在還原成拿過來時的樣子（不改了做到一半），只能再下 drop-code 把還原做完";
+        // 帶 `--move` 時寫入那邊已經把那列換到這個分頁了：照實說換過來了，不說「沒有照做」。
+        return Err(if switch {
+            Fail::Moved(format!("換到這個分頁了；不過{why}"))
+        } else {
+            Fail::No(why.to_string())
+        });
     }
     mark("loan:taken")?;
     let reader = Reader::open(&ctx.db)?;
