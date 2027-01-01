@@ -1,18 +1,20 @@
-//! 首頁的「收尾」：還沒談完的塊、最近關掉的（劃掉、記成做好了的）、最近做完的工作。欄位見 `web/format/README.md` 的「收尾」。
+//! 首頁的「收尾」：還沒談完的塊、最近關掉的（劃掉、記成做好了的）、做完還沒按〔看完了〕的工作。欄位見 `web/format/README.md` 的「收尾」。
 
 use super::DAY;
 use crate::store::snap::Snap;
 use crate::store::{JobId, LeftoverRow, Millis, StoreError};
 use serde_json::{Value, json};
 
-/// 做完的、劃掉的留在首頁幾天（使用者定的三天）。還沒談完的塊不看這個，一直留著。
+/// 最近關掉的（劃掉、記成做好了）留在首頁幾天（使用者定的三天）。還沒談完的塊、還沒看的結果不看這個，一直留著。
 const DAYS: i64 = 3;
 
 pub fn wrap_up(s: &Snap, now: Millis) -> Result<Value, StoreError> {
     let since = now - DAYS * DAY;
     let blocks = s.blocks()?;
-    let done: Vec<Value> = (s.handed_over(since)?.into_iter())
-        .map(|d| {
+    // 做完的結果沒按〔看完了〕就一直留著（`Snap::results`）；`since` 只剩最近關掉的在用。
+    let done: Vec<Value> = (s.results(now)?.into_iter())
+        .map(|r| {
+            let d = r.done;
             let job = d.job;
             // 這件剩下的、還沒有結果的，各在哪一塊。
             let mut left: Vec<i64> = Vec::new();
@@ -22,7 +24,11 @@ pub fn wrap_up(s: &Snap, now: Millis) -> Result<Value, StoreError> {
             }
             let count = left.len();
             left.dedup();
-            json!({"job": named(job, &d.title), "project": d.project, "at": d.at, "left": count, "blocks": left})
+            json!({
+                "job": named(job, &d.title), "project": d.project, "at": d.at, "merged": r.merged,
+                "left": count, "blocks": left,
+                "buttons": {"B99": {"can": true, "check": {"job": job}}},
+            })
         })
         .collect();
     let blocks: Vec<Value> = (blocks.iter())

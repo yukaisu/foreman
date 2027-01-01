@@ -764,8 +764,16 @@ const NESTED: &[(&str, T)] = &[
                     ("job", ID_TITLE),
                     ("project", Str),
                     ("at", Time),
+                    ("merged", Opt(&Str)),
                     ("left", Int),
                     ("blocks", Arr(&Int)),
+                    (
+                        "buttons",
+                        Obj(&[(
+                            "B99",
+                            Obj(&[("can", Bool), ("check", Obj(&[("job", Int)]))]),
+                        )]),
+                    ),
                 ])),
             ),
         ]),
@@ -2477,10 +2485,10 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
         ],
         ButtonUnknown => vec![
             b("normal", Some(412), |j| {
-                j["buttons"]["B99"] = json!({"can": true})
+                j["buttons"]["B999"] = json!({"can": true})
             }),
             b("act-replies", None, |f| {
-                f["replies"][0]["sent"]["button"] = json!("B99")
+                f["replies"][0]["sent"]["button"] = json!("B999")
             }),
         ],
         ButtonWhy => vec![

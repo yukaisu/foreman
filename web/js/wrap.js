@@ -27,7 +27,8 @@ function needsYou(item, job) {
 // 回 null（後端沒給這欄），或：
 //   blocks  有要你的塊 [{id, name, why, count, items: [{item, job, same}]}]，只帶要你的；same 是排在前面、指到同一件工作的那件剩事
 //   idle    現在不用你的 [{item, job}]；dropped 最近劃掉的
-//   done    剛做完的 [{id, code, title, project, at, delivered, left, blocks, where, yours}]，yours 是剩下的裡面要你的幾件，where 是它們在上面哪幾塊（塊名），blocks 是後端給的塊號
+//   done    剛做完的 [{id, code, title, project, at, merged, delivered, left, blocks, where, yours, buttons}]，yours 是剩下的裡面要你的幾件，where 是它們在上面哪幾塊（塊名），
+//           blocks 是後端給的塊號，merged 是 you（你按的合併）、auto（自己合的）或 null，buttons 放〔看完了〕（B99）
 //   count   要你的件數（同一件工作只算一次）；jobs 那幾件的工作編號，總表的等你組不再列
 export function wrapOf(snapshot) {
   const w = snapshot?.wrap_up;
@@ -64,6 +65,7 @@ export function wrapOf(snapshot) {
     return {
       id: d.job.id, code: str(job?.code) || `#${d.job.id}`, title: str(d.job.title), project: str(d.project), at: d.at, delivered: str(job?.delivered), left: d.left,
       blocks: Array.isArray(d.blocks) ? d.blocks : [], where: where.map((b) => b.name), yours: where.reduce((n, b) => n + from(b), 0),
+      merged: ['you', 'auto'].includes(d.merged) ? d.merged : null, buttons: d.buttons && typeof d.buttons === 'object' ? d.buttons : null,
     };
   });
   return out;
@@ -129,7 +131,7 @@ export function buttonsOf({ item, job, same }) {
   return [['B10', '看摘要', 'ghost'], ['B24', '合併', '']];
 }
 
-// 最後一個有結果的〔拿回來〕〔做好了〕〔不用做〕的 scope：成功之後那件就從清單不見了，那句結果改寫在標題下面。
+// 最後一個有結果的〔拿回來〕〔做好了〕〔不用做〕〔看完了〕的 scope：成功之後那件就從清單不見了，那句結果改寫在標題下面。
 let lastTold = null;
 
 const ended = (job) => !!job && (['done', 'dropped'].includes(job.place) || job.state === 'finished');
@@ -284,7 +286,7 @@ function doneRow(d, cx) {
     t.raw);
 }
 
-// 剛按完〔拿回來〕〔做好了〕〔不用做〕的那句結果。
+// 剛按完〔拿回來〕〔做好了〕〔不用做〕〔看完了〕的那句結果。
 function toldLine() {
   const told = lastTold === null ? null : resultFor(lastTold);
   return told?.phase === 'ok' ? h('p', { class: 'took' }, resultSpan(told)) : null;
@@ -299,13 +301,25 @@ function idleFold(w, cx) {
   return idle.length || gone ? fold('wrap-idle', label, cx, idle.length ? h('ul', {}, idle.map((x) => idleRow(x, cx))) : null, gone) : null;
 }
 
-// 新面板〔收尾〕裡做完的一件：標題、改完有什麼不一樣接「C709，12/30 做完。」；
+// 做完那件的時間：你按〔合併〕的寫「你 12/30 合併的」，照勾的或〔做到好〕自己合的寫「12/30 自動合併的」，沒有合併那步寫「12/30 做完」。
+export function resultWhen(d, tz) {
+  if (!Number.isFinite(d.at)) return '做完了。';
+  const day = monthDay(d.at, tz);
+  return d.merged === 'you' ? `你 ${day} 合併的。` : d.merged === 'auto' ? `${day} 自動合併的。` : `${day} 做完。`;
+}
+
+// 新面板〔收尾〕裡做完的一件：標題、改完有什麼不一樣接「C709，你 12/30 合併的。」，右邊〔看完了〕；
 // 自己一組（剛做完那種）的另有〔討論結果〕，掛在塊裡的用整塊的〔帶我討論〕談。
 function resultRow(d, cx, alone) {
   const t = alone ? talk(cx, 'B80', '討論結果', { job: d.id, name: d.title }, 'line') : null;
-  const when = Number.isFinite(d.at) ? `${monthDay(d.at, cx.tz)} 做完。` : '做完了。';
+  const scope = `seen:${d.id}`;
+  const rs = rowState(scope);
+  const seen = d.buttons?.B99 ? button(cx, rs, null, 'B99', '看完了', {
+    cls: 'line', list: d.buttons, scope, attrs: { 'data-item': scope }, okText: () => `完成：「${shortName(d.title)}」看完了，收掉`, onOk: () => { lastTold = scope; },
+  }) : null;
   const left = alone && d.left > 0 ? `剩 ${d.left} 件現在不用你。` : '';
-  return h('li', { 'data-done': d.id }, h('div', { class: 'wt' }, h('b', {}, d.title), h('span', {}, `${stop(d.delivered)}${d.code}，${when}${left}`)), t?.acts, t?.raw);
+  const acts = t || seen ? h('div', { class: 'acts' }, whyLine(rs), rs.res, t?.acts, seen) : null;
+  return h('li', { 'data-done': d.id }, h('div', { class: 'wt' }, h('b', {}, d.title), h('span', {}, `${stop(d.delivered)}${d.code}，${resultWhen(d, cx.tz)}${left}`)), acts, t?.raw);
 }
 
 function groupBox(g, cx) {

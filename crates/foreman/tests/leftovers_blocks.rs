@@ -519,7 +519,8 @@ fn a_fix_that_asks_needs_you() {
     assert!(!t.one(1).items[0].you);
 }
 
-/// 首頁的收尾：哪幾件要使用者、變成哪件工作、最近劃掉的、剛做完的還剩幾件在哪幾塊；三天後做完的收起來，沒談完的還在。
+/// 首頁的收尾：哪幾件要使用者、變成哪件工作、最近劃掉的、剛做完的還剩幾件在哪幾塊；三天後劃掉的收起來，
+/// 做完的沒按〔看完了〕照樣在、按了就不列，沒談完的還在。
 #[test]
 fn home_says_which_ones_need_you() {
     let mut t = t("blocks-home");
@@ -571,6 +572,12 @@ fn home_says_which_ones_need_you() {
         done(w),
         [(clean, 0, "[]".to_string()), (from, 2, "[1]".to_string())]
     );
+    // 沒有 PR 的不寫誰合併的；每件帶〔看完了〕。
+    assert_eq!(w["done"][0]["merged"], serde_json::Value::Null);
+    assert_eq!(
+        w["done"][0]["buttons"],
+        serde_json::json!({"B99": {"can": true, "check": {"job": clean}}})
+    );
     t.tick_after(3 * DAY + MINUTE);
     let w = &t.home()["wrap_up"];
     assert_eq!(
@@ -579,8 +586,46 @@ fn home_says_which_ones_need_you() {
             w["dropped"].to_string(),
             w["blocks"].as_array().unwrap().len()
         ),
-        (0, "[]".to_string(), 1)
+        (2, "[]".to_string(), 1),
+        "三天後劃掉的收起來，做完的沒按看完了照樣在"
     );
+    t.h.result_seen(clean, By::Web).unwrap();
+    t.h.result_seen(clean, By::Web).unwrap();
+    let w = &t.home()["wrap_up"];
+    assert_eq!(
+        done(w),
+        [(from, 2, "[1]".to_string())],
+        "按了看完了就不列，再按一次照樣成功"
+    );
+}
+
+/// 〔看完了〕只收做完的結果：還沒交接的回現在不收，沒有這件回沒有這件工作；不收的什麼都沒寫。
+#[test]
+fn result_seen_only_takes_results() {
+    let t = t("blocks-seen-refused");
+    let open = t.h.open_job(store_common::new_job("還在做")).unwrap();
+    let before = t.home()["wrap_up"]["done"].clone();
+    assert!(matches!(
+        t.h.result_seen(open, By::Web),
+        Err(StoreError::Refused(foreman_core::decide::Refusal::NotNow))
+    ));
+    assert!(matches!(
+        t.h.result_seen(9999, By::Web),
+        Err(StoreError::NoSuchJob(9999))
+    ));
+    let done = t.wrapped(&[]);
+    t.h.result_seen(done, By::Web).unwrap();
+    assert_eq!(before, serde_json::json!([]));
+    assert_eq!(t.home()["wrap_up"]["done"], serde_json::json!([]));
+    let seen: i64 = rusqlite::Connection::open(&t.db)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM results_seen WHERE actor = 'web'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(seen, 1, "只記了收下的那一件");
 }
 
 /// 真的派工單、題目、收結果：第二件交接的題目列得出第一件的塊，照塊號併得進去；拿出來過的不列。

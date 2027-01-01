@@ -1,11 +1,11 @@
 //! 沒有所屬工作的按鈕：改版報告的〔判錯了，退回〕（B61）、〔照這樣換〕（B62）、拿不準時的做法（B67），
 //! 系統通知的〔看完了〕（B27 `notice_seen`）、「收尾」裡關掉的剩事的〔拿回來〕（B81）、
-//! 還沒處理的剩事的〔做好了〕〔不用做〕（B97、B98，規則在 `store/leftovers.rs` 的 `settle`），
+//! 還沒處理的剩事的〔做好了〕〔不用做〕（B97、B98，規則在 `store/leftovers.rs` 的 `settle`）、做完的結果的〔看完了〕（B99 `result_seen`），
 //! 新面板的〔新增工作〕（B92 `job_new`，內容放在 `input`，規則在 `store/lane.rs`），
 //! 新面板的兩個開關〔條件到了自己開始〕〔不管每天額度〕（B93、B94，規則在 `store/pace.rs`），
 //! 與每日整理的反應、看過、〔變成工作〕（B49、B54；是哪一則放在 `input`）。
 //! 格式說明「按鈕放在哪」：這幾顆送出時 `job`、`version` 是 null，改版報告那三顆的「哪一份、第幾版」放在
-//! `check {revision, version}`，通知放在 `check {report}`，剩事放在 `check {leftover}`。
+//! `check {revision, version}`，通知放在 `check {report}`，剩事放在 `check {leftover}`，結果放在 `check {job}`。
 //!
 //! ```text
 //! 找到這張小表的一列 → 讀那份改版報告 → 修改次數對不上回畫面過期 → 不在先看那關回 not_now
@@ -85,6 +85,12 @@ pub const OUTER_ROWS: &[Outer] = &[
         button: "B98",
         action: "leftover_drop",
         check_fields: &["leftover"],
+        input: &[],
+    },
+    Outer {
+        button: "B99",
+        action: "result_seen",
+        check_fields: &["job"],
         input: &[],
     },
     Outer {
@@ -261,6 +267,14 @@ pub fn press(
             return Err(reply::refused("failed", "送出的內容沒寫是哪一則回報"));
         };
         h.notice_seen(report).map_err(|e| reply::of_store(&e))?;
+        return Ok((reply::ok(Value::Null), None));
+    }
+    if row.action == "result_seen" {
+        let Some(job) = check["job"].as_i64() else {
+            return Err(reply::refused("failed", "送出的內容沒寫是哪一件做完的結果"));
+        };
+        h.result_seen(job, By::Web)
+            .map_err(|e| reply::of_store(&e))?;
         return Ok((reply::ok(Value::Null), None));
     }
     if matches!(row.button, "B93" | "B94") {

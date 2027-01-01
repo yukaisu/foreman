@@ -32,6 +32,62 @@ pub struct HandedOver {
     pub at: Millis,
 }
 
+/// 新面板〔收尾〕裡一件做完的結果（`Snap::results`）：交接過的那件，加上誰讓它合進去的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultRow {
+    pub done: HandedOver,
+    /// `Some("you")` 是你在合併那關按的〔合併〕；`Some("auto")` 是照你勾的〔檢查過了就自己合〕或〔做到好〕自己合的；
+    /// 沒有合併那步（討論、報告，或 PR 沒合）是 `None`。
+    pub merged: Option<&'static str>,
+}
+
+/// 換上〔看完了〕那版之前沒有「看過」可記，起點設在開檔當下往前這麼久（跟原本首頁「剛做完」留的三天一樣）。
+pub const RESULTS_BACK: Millis = 3 * 86_400_000;
+
+/// 〔收尾〕的結果從什麼時候起算：寫入的執行緒第一次開這版資料檔時寫的那一列；還沒寫過（只讀、寫入的還沒開過）照「現在 − 3 天」。
+pub(crate) fn results_start_in(
+    conn: &rusqlite::Connection,
+    now: Millis,
+) -> Result<Millis, StoreError> {
+    let at: Option<Millis> = conn
+        .query_row("SELECT at FROM results_start WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(at.unwrap_or(now - RESULTS_BACK))
+}
+
+/// 交接過、交接時間在 `since` 以後的工作；`only` 有值時只看那一件（〔看完了〕收不收問同一支）。
+/// 結論還沒收掉、沒收掉就放棄的不列（`conclusion::still_open`、`never_accepted`），時間照 `conclusion::later`。
+pub(crate) fn handed_over_in(
+    conn: &rusqlite::Connection,
+    since: Millis,
+    only: Option<JobId>,
+) -> Result<Vec<HandedOver>, StoreError> {
+    let at = conclusion::later("max(x.at)", "j");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT j.id, j.title, j.project, {at} FROM leftover_lists x JOIN jobs j ON j.id = x.job_id \
+         JOIN runs r ON r.job_id = x.job_id AND r.run = x.run \
+         WHERE r.result = 'passed' AND (?2 IS NULL OR j.id = ?2) GROUP BY j.id HAVING {at} >= ?1 ORDER BY 4 DESC, 1 DESC",
+    ))?;
+    let rows = stmt.query_map(rusqlite::params![since, only], |r| {
+        Ok(HandedOver {
+            job: r.get(0)?,
+            title: r.get(1)?,
+            project: r.get(2)?,
+            at: r.get(3)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let row = row?;
+        if !conclusion::still_open(conn, row.job)? && !conclusion::never_accepted(conn, row.job)? {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
 /// 只在 `Reader::one_read` 的閉包裡拿得到；沒有公開的建構法。
 pub struct Snap<'a> {
     reader: &'a Reader,
@@ -680,31 +736,35 @@ impl<'a> Snap<'a> {
     /// `since` 之後交接過了的工作，新的在前。交接說不過的不算；
     /// 結論還沒收掉的、沒收掉就放棄的也不算。
     pub fn handed_over(&self, since: Millis) -> Result<Vec<HandedOver>, StoreError> {
+        handed_over_in(&self.reader.conn, since, None)
+    }
+
+    /// 新面板〔收尾〕的做完的結果：起點（`results_start_in`）以後交接的，扣掉按過〔看完了〕的（`results_seen`）。
+    /// 誰讓它合進去照合併那格的 `Side::merge_by`，跟說明裡「合併是誰同意的」同一支。
+    pub fn results(&self, now: Millis) -> Result<Vec<ResultRow>, StoreError> {
         let conn = &self.reader.conn;
-        let at = conclusion::later("max(x.at)", "j");
-        let mut stmt = conn.prepare(&format!(
-            "SELECT j.id, j.title, j.project, {at} FROM leftover_lists x JOIN jobs j ON j.id = x.job_id \
-             JOIN runs r ON r.job_id = x.job_id AND r.run = x.run \
-             WHERE r.result = 'passed' GROUP BY j.id HAVING {at} >= ?1 ORDER BY 4 DESC, 1 DESC",
-        ))?;
-        let rows = stmt.query_map([since], |r| {
-            Ok(HandedOver {
-                job: r.get(0)?,
-                title: r.get(1)?,
-                project: r.get(2)?,
-                at: r.get(3)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let row = row?;
-            if !conclusion::still_open(conn, row.job)?
-                && !conclusion::never_accepted(conn, row.job)?
-            {
-                out.push(row);
+        let start = results_start_in(conn, now)?;
+        let mut seen = conn.prepare("SELECT 1 FROM results_seen WHERE job_id = ?1")?;
+        let mut left = Vec::new();
+        for d in handed_over_in(conn, start, None)? {
+            if !seen.exists([d.job])? {
+                left.push(d);
             }
         }
-        Ok(out)
+        let ids: Vec<JobId> = left.iter().map(|d| d.job).collect();
+        let sides = self.sides(&ids, now)?;
+        Ok(left
+            .into_iter()
+            .map(|done| {
+                let side = sides.get(&done.job);
+                let merged = side.filter(|s| s.pr.as_ref().is_some_and(|p| p.state == "merged"));
+                let merged = merged.and_then(Side::merge_by).map(|by| match by {
+                    "pr_merge" => "you",
+                    _ => "auto",
+                });
+                ResultRow { done, merged }
+            })
+            .collect())
     }
 
     /// 每個訂閱帳號，照名字排；用量照段名排（5 小時在 7 天前面）。

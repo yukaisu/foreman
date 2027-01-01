@@ -314,6 +314,10 @@ const PINNED: &[(&str, &str)] = &[
         "067_project_merge_behind",
         "dca1a63b4d1fa517d6c47236e9afe806c16f106262204be4ebd7bd5f4c01b5b5",
     ),
+    (
+        "068_results_seen",
+        "ce9c297a93017026a8c6daacac99c45bb800919eec206a5af1724817448ea472",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -448,6 +452,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (65, BUILT_V18),
     (66, BUILT_V18),
     (67, BUILT_V18),
+    (68, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1404,6 +1409,7 @@ INSERT INTO chores VALUES (5, 'p', '提示的錯字', '看的人會看錯', '照
 INSERT INTO chore_batches VALUES (5, 5, 'failed'), (5, 6, 'done');
 INSERT INTO job_talks VALUES (5, 1, '談定：先做手機版', 4);
 INSERT INTO conclusion_seen VALUES (5, 1, '可以', 4);
+INSERT INTO results_seen VALUES (5, 4, 'web');
 INSERT INTO mainlines VALUES ('書店', 2);
 INSERT INTO mainline_projects VALUES ('p', '書店');
 INSERT INTO mainline_olds VALUES ('P1', '書店主線', '書店');
