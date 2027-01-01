@@ -2262,8 +2262,11 @@ fn asked_at(
     let Some(step) = step.and_then(|s| usize::try_from(s).ok()) else {
         return Ok(None);
     };
-    let Ok(frozen) = frozen(tx, fingerprint) else {
-        return Ok(None);
+    // 只有表讀不回來算認不出；資料檔本身出錯照樣往上丟。
+    let frozen = match frozen(tx, fingerprint) {
+        Ok(f) => f,
+        Err(StoreError::NoSuchSnapshot(_) | StoreError::BadSnapshot(_)) => return Ok(None),
+        Err(e) => return Err(e),
     };
     Ok((step < frozen.table.steps.len()).then_some((frozen.table, step)))
 }

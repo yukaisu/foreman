@@ -7,6 +7,9 @@
 //! 4. 讀不到這次執行時照收題目、存成認不出、一直等。
 //! 5. 升級前存的題（新兩欄空的）照舊到期照預設答。
 //! 6. 原因的字與資料檔的 CHECK 一字不差；結果表格裡題目的每一欄，給 AI 的交題目說明都寫到。
+//!
+//! 保護不到：真的 Claude Code 有沒有照表格填 `needs_you`（`claude_real.rs` 的 `asks_when_ambiguous`，本機跑）；
+//! 卡片上存 0 之後換成「一直等你」那句（`web/js/rows.js`、`views.js`，由網頁測試守）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -112,33 +115,19 @@ fn table(work_type: Option<&str>, steps: Vec<Step>) -> Table {
     }
 }
 
+/// 一列判斷：說明、表與第幾格、題目、該判出的原因。
+type Case<'a> = (
+    &'a str,
+    Option<(&'a Table, usize)>,
+    SaidQuestion,
+    Option<Held>,
+);
+
 #[test]
 fn each_reason_in_order() {
     let t = table(None, vec![ai("do", &["plan"])]);
-    let here = Some((&t, 0));
-    // 1. 退不掉：就算答了不用動手也等。
-    assert_eq!(
-        held_why(here, &question(false, Some(false))),
-        Some(Held::Undoable)
-    );
-    assert_eq!(held_why(here, &plain()), None);
-    // 2. 要你動手；沒答當成要。
-    assert_eq!(
-        held_why(here, &question(true, Some(true))),
-        Some(Held::NeedsYou)
-    );
-    assert_eq!(held_why(here, &question(true, None)), Some(Held::Unmarked));
-    // 先後：退不掉排在要動手前面。
-    assert_eq!(
-        held_why(here, &question(false, Some(true))),
-        Some(Held::Undoable)
-    );
-    // 3. 討論的表。
     let topic = table(Some("topic"), vec![ai("talk", &["take"])]);
-    assert_eq!(held_why(Some((&topic, 0)), &plain()), Some(Held::Topic));
     let feature = table(Some("feature"), vec![ai("talk", &["take"])]);
-    assert_eq!(held_why(Some((&feature, 0)), &plain()), None);
-    // 4. 合併之後；合併之前不算。
     let merged = table(
         None,
         vec![
@@ -147,28 +136,83 @@ fn each_reason_in_order() {
             ai("after", &[]),
         ],
     );
-    assert_eq!(
-        held_why(Some((&merged, 2)), &plain()),
-        Some(Held::AfterMerge)
-    );
-    assert_eq!(held_why(Some((&merged, 0)), &plain()), None);
-    // 5. 寫交接或結論；交別的文字不算。
     let closing = table(None, vec![ai("do", &["take"]), ai("conclude", &[HANDOFF])]);
-    assert_eq!(held_why(Some((&closing, 1)), &plain()), Some(Held::Closing));
-    assert_eq!(held_why(Some((&closing, 0)), &plain()), None);
-    // 合併之後的交接算合併之後（排在前面）。
     let both = table(
         None,
         vec![program("merge", MERGE), ai("handoff", &[HANDOFF])],
     );
-    assert_eq!(held_why(Some((&both, 1)), &plain()), Some(Held::AfterMerge));
-    // 讀不到表、格子號超出表：認不出在哪一格，一律等；前兩點照判。
-    assert_eq!(held_why(None, &plain()), Some(Held::Unknown));
-    assert_eq!(held_why(Some((&t, 9)), &plain()), Some(Held::Unknown));
-    assert_eq!(
-        held_why(None, &question(true, Some(true))),
-        Some(Held::NeedsYou)
-    );
+    // (說明, 表與第幾格, 題目, 該判出的原因)
+    let cases: [Case; 16] = [
+        (
+            "1. 退不掉：答了不用動手也等",
+            Some((&t, 0)),
+            question(false, Some(false)),
+            Some(Held::Undoable),
+        ),
+        ("1. 反：退得掉、不用動手", Some((&t, 0)), plain(), None),
+        (
+            "2. 要你動手",
+            Some((&t, 0)),
+            question(true, Some(true)),
+            Some(Held::NeedsYou),
+        ),
+        (
+            "2. 沒答要不要動手當成要",
+            Some((&t, 0)),
+            question(true, None),
+            Some(Held::Unmarked),
+        ),
+        (
+            "先後：退不掉排在要動手前面",
+            Some((&t, 0)),
+            question(false, Some(true)),
+            Some(Held::Undoable),
+        ),
+        ("3. 討論的表", Some((&topic, 0)), plain(), Some(Held::Topic)),
+        ("3. 反：別種表", Some((&feature, 0)), plain(), None),
+        (
+            "4. 合併之後",
+            Some((&merged, 2)),
+            plain(),
+            Some(Held::AfterMerge),
+        ),
+        ("4. 反：合併之前", Some((&merged, 0)), plain(), None),
+        (
+            "5. 寫交接或結論",
+            Some((&closing, 1)),
+            plain(),
+            Some(Held::Closing),
+        ),
+        ("5. 反：交別的文字", Some((&closing, 0)), plain(), None),
+        (
+            "先後：合併之後的交接算合併之後",
+            Some((&both, 1)),
+            plain(),
+            Some(Held::AfterMerge),
+        ),
+        ("讀不到表：一律等", None, plain(), Some(Held::Unknown)),
+        (
+            "格子號超出表：一律等",
+            Some((&t, 9)),
+            plain(),
+            Some(Held::Unknown),
+        ),
+        (
+            "讀不到表時要動手照判",
+            None,
+            question(true, Some(true)),
+            Some(Held::NeedsYou),
+        ),
+        (
+            "讀不到表時退不掉照判",
+            None,
+            question(false, None),
+            Some(Held::Undoable),
+        ),
+    ];
+    for (what, at, q, want) in &cases {
+        assert_eq!(held_why(*at, q), *want, "{what}");
+    }
 }
 
 fn real(name: &str) -> Table {

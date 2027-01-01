@@ -265,7 +265,7 @@ impl SaidQuestion {
             && (self.options.iter()).any(|o| o.key == self.default && o.goes.is_some())
         {
             // 沒人按，工作就自己結束或收進等待。
-            Some("undoable 是 true 時到期會自己照 default 做，default 那個選項不能寫 goes")
+            Some("undoable 是 true 的題可能到期照 default 做，default 那個選項不能寫 goes")
         } else {
             (self.options.iter()).find_map(|o| o.goes.as_ref().and_then(Goes::trouble))
         }

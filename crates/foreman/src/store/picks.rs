@@ -8,7 +8,7 @@ use super::said::SaidQuestion;
 use foreman_core::said::HANDOFF;
 use foreman_core::table::{Body, MERGE, Step, Table};
 
-/// 這題為什麼一直等你、不到期照預設答。照判斷的先後排。
+/// 這題為什麼一直等你、不到期照預設答。判斷的先後見 `held_why`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Held {
     /// AI 自己標退不掉。
@@ -28,7 +28,7 @@ pub enum Held {
 }
 
 impl Held {
-    /// 全部原因，照判斷的先後。
+    /// 全部原因，只是列出來給測試對資料檔的 CHECK；判斷的先後見 `held_why`。
     pub const ALL: [Held; 7] = [
         Held::Undoable,
         Held::NeedsYou,
