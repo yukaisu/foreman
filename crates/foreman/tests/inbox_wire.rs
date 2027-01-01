@@ -13,9 +13,9 @@ use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, RESTART, Reply, Request};
 use foreman::store::sorted::{SortDone, SortLine, Taken};
 use foreman::store::{
     Applied, BlockWrite, ChoreDropped, DropTrial, Dropped, Edit, Filled, MainlineDone, MainlineSet,
-    Move, NoSubWhy, NoUpgrade, Opening, OutputsMove, Publish, PublishOutcome, Published, Rearrange,
-    RearrangeWhat, SettleHow, Settled, Shelf, StoreError, SubMoved, SubRest, SubprojectDone,
-    SubprojectSet, SwitchHow, TableRefusal, TookBack, UpgradeOpening, Words,
+    Move, NoSubWhy, NoUpgrade, Opening, OutputsMove, OutputsMoved, Publish, PublishOutcome,
+    Published, Rearrange, RearrangeWhat, SettleHow, Settled, Shelf, StoreError, SubMoved, SubRest,
+    SubprojectDone, SubprojectSet, SwitchHow, TableRefusal, TookBack, UpgradeOpening, Words,
 };
 use foreman::store::{Gone, SettledDone, SettledGo, SettledLine};
 use foreman::web::pair::PairCode;
@@ -1012,6 +1012,12 @@ fn all_lines() -> Vec<String> {
         ],
         unheard: vec!["demo-qa".to_string()],
     })));
+    out.push(text(&Reply::Ok(OutputsMoved::Done)));
+    out.push(text(&Reply::Ok(OutputsMoved::Running)));
+    out.push(text(&Reply::Ok(OutputsMoved::Changed {
+        now: Some("/work/p/lines/C12-新名".to_string()),
+    })));
+    out.push(text(&Reply::Ok(OutputsMoved::Changed { now: None })));
     out.push(text(&Reply::<()>::Refused(RESTART.to_string())));
     for e in every_error() {
         out.push(text(&Reply::<()>::Err(e)));
@@ -1099,6 +1105,10 @@ const SAMPLES: &str = r#"
 {"ok":{"main":1,"here":1,"line":"店內找書","left":0,"gone":[{"topic":"排序","body":"照書名","job":"C903"}],"done":null,"at_wrap_up":true}}
 {"ok":{"new":true,"moved":[["demo","舊的"]],"unheard":["demo-qa"],"filled":[{"job":3,"code":"C3","version":5}],"skipped":[[4,null]]}}
 {"ok":{"new":false,"moved":[{"scope":{"word":"admin","was":"本體"}},{"rest":{"was":"本體"}},{"project":{"project":"demo-qa","home":"tool","was":"測試"}}],"unheard":["demo-qa"]}}
+{"ok":"done"}
+{"ok":"running"}
+{"ok":{"changed":{"now":"/work/p/lines/C12-新名"}}}
+{"ok":{"changed":{"now":null}}}
 {"refused":"控制程式的版本跟這支指令不一樣，先重啟控制程式"}
 {"err":{"locked":{"lock_file":"/x/foreman.db.lock"}}}
 {"err":{"too_new":{"file":10,"program":9}}}

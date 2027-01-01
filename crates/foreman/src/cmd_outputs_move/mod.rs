@@ -210,6 +210,12 @@ fn look(reader: Option<&Reader>, journal: &Journal) -> Result<Plan, StoreError> 
                     continue;
                 }
             };
+            // 還沒對調的等跑完再動，跟新的一件一樣；對調好之後的接著做，改資料檔那一步會自己擋在跑的。
+            if running.contains(&job) && matches!(half, Step::Noted | Step::Placed) {
+                let why = format!("正在跑，跑完再看一次（上次停在{}）", half.text());
+                plan.stays.push((label, why));
+                continue;
+            }
             plan.rows.push(Row {
                 job,
                 label,
@@ -238,7 +244,9 @@ fn look(reader: Option<&Reader>, journal: &Journal) -> Result<Plan, StoreError> 
             None => from.parent().map(Path::to_path_buf).unwrap_or_default(),
         };
         let to = home.join(outputs::dir_name(job, code.as_deref(), &title));
-        if to == from {
+        // 已經在該放的地方：名字一樣，或是改過標題、同一層那個同編號的就是它自己。
+        let same = code.as_deref().map(|c| outputs::same_code(&home, c));
+        if to == from || matches!(same, Some(Ok(Some(ref p))) if *p == from) {
             continue;
         }
         let why = if running.contains(&job) {
@@ -308,20 +316,23 @@ fn moves(ctx: &Ctx, mut journal: Journal, plan: &Plan, given: Option<&str>) -> u
     }
     let mut done = 0;
     for row in &plan.rows {
-        if let Err(stop) = steps::forward(ctx, &mut journal, row) {
-            let code = stop.print(ctx, &row.label);
-            say(&format!(
-                "這次搬好 {done} 件。處理好再下一次會接著搬：{}",
-                again(ctx, "show")
-            ));
-            return code;
-        }
+        let (files, bytes) = match steps::forward(ctx, &mut journal, row) {
+            Ok(n) => n,
+            Err(stop) => {
+                let code = stop.print(ctx, &row.label, false);
+                say(&format!(
+                    "這次搬好 {done} 件。處理好再下一次會接著搬：{}",
+                    again(ctx, "show")
+                ));
+                return code;
+            }
+        };
         say(&format!(
-            "搬好 {}：{} → {}（{}，跟搬之前一樣）",
+            "搬好 {}：{} → {}（{}，核對過）",
             row.label,
             row.from.display(),
             row.to.display(),
-            amount(row.files, row.bytes)
+            amount(files, bytes)
         ));
         done += 1;
     }

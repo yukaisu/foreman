@@ -293,18 +293,17 @@ fn every_stop_on_the_way_resumes() {
     }
 }
 
-/// 搬回停在對調好、或資料檔改好之後：再下一次搬回接得完。搬過去停在一半時不收搬回。
+/// 搬回先改資料檔再對調：停在資料檔改好（還沒對調）、對調好（還沒刪捷徑）都接得完。停在資料檔改好時，
+/// 資料檔記的舊位置是指到新位置的捷徑，正在跑的照樣放得進去；接著做時以現在的檔數為準。
+/// 把搬回改回先對調、後改資料檔，「recorded」那一輪的樣子判不出來、會紅。
 #[test]
-fn a_stopped_back_resumes_and_a_half_move_cannot_go_back() {
-    for at in ["swapped", "recorded"] {
+fn a_stopped_back_resumes() {
+    for at in ["recorded", "swapped"] {
         let s = site(&format!("back-{at}"));
         let m = s.made("搬回一半");
         assert_eq!(s.moved().code, Some(0));
         s.note(&m, true);
-        std::fs::remove_file(&m.old).unwrap();
-        std::fs::rename(&m.new, &m.old).unwrap();
-        std::os::unix::fs::symlink(&m.new, &m.new).unwrap();
-        if at == "recorded" {
+        {
             let w = s.writer();
             let done = w.handle().move_outputs(OutputsMove {
                 job: m.job,
@@ -314,25 +313,101 @@ fn a_stopped_back_resumes_and_a_half_move_cannot_go_back() {
             });
             assert_eq!(done.unwrap(), OutputsMoved::Done);
         }
+        if at == "recorded" {
+            let at_row = PathBuf::from(s.row(m.job).0);
+            std::fs::write(at_row.join("停下時放的.md"), "放得進去").unwrap();
+        } else {
+            std::fs::remove_file(&m.old).unwrap();
+            std::fs::rename(&m.new, &m.old).unwrap();
+            std::os::unix::fs::symlink(&m.new, &m.new).unwrap();
+        }
         let o = s.run(&["outputs", "show"]);
         assert!(o.out.contains("搬回停在一半"), "{at}：{}", o.out);
         let o = s.run(&["outputs", "back", &m.job.to_string()]);
         assert_eq!(o.code, Some(0), "{at}：{}{}", o.out, o.err);
         back_ok(&s, &m);
         assert!(!s.journal().exists());
+        if at == "recorded" {
+            assert!(o.out.contains("以現在為準"), "{}", o.out);
+            assert!(m.old.join("停下時放的.md").is_file());
+        }
     }
-    let s = site("back-half");
+}
+
+/// 正在跑時下搬回：寫資料檔那一步擋下，資料夾、資料檔、記錄檔都沒動；跑完再下一次搬得回。
+/// 把搬回改成先對調、後改資料檔，擋下時新位置已經變成指向自己的捷徑、紅。
+#[test]
+fn a_running_job_is_not_moved_back() {
+    let s = site("back-running");
+    let m = s.made("跑的時候搬回");
+    assert_eq!(s.moved().code, Some(0));
+    s.running(m.job);
+    let o = s.run(&["outputs", "back", &m.job.to_string()]);
+    assert_eq!(o.code, Some(1), "{}{}", o.out, o.err);
+    assert!(o.out.contains("還沒搬回"), "{}", o.out);
+    moved_ok(&s, &m);
+    assert!(!s.journal().exists(), "擋下時不留記錄");
+    s.ended(m.job);
+    let o = s.run(&["outputs", "back", &m.job.to_string()]);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    back_ok(&s, &m);
+}
+
+/// 搬過去停在還沒對調（還沒動任何資料夾）：`back` 拿掉占位與記錄，舊資料夾沒動，之後照樣搬得了。
+/// 停在對調好、資料檔還沒改的不收搬回，要先搬完。
+#[test]
+fn a_move_not_yet_swapped_can_be_cancelled() {
+    let s = site("cancel");
     let m = s.made("搬過去一半");
     s.note(&m, false);
     std::os::unix::fs::symlink(&m.new, &m.new).unwrap();
     let o = s.run(&["outputs", "back", &m.job.to_string()]);
-    assert_eq!(o.code, Some(1), "{}", o.out);
-    assert!(o.out.contains("正在搬過去"), "{}", o.out);
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(o.out.contains("還沒搬過去"), "{}", o.out);
     assert!(std::fs::symlink_metadata(&m.old).unwrap().is_dir());
+    assert!(std::fs::symlink_metadata(&m.new).is_err(), "占位要拿掉");
+    assert!(!s.journal().exists());
+    assert_eq!(s.moved().code, Some(0));
+    moved_ok(&s, &m);
+
+    let s = site("cancel-late");
+    let m = s.made("對調好了");
+    s.note(&m, false);
+    std::fs::rename(&m.old, &m.new).unwrap();
+    std::os::unix::fs::symlink(&m.new, &m.old).unwrap();
+    let o = s.run(&["outputs", "back", &m.job.to_string()]);
+    assert_eq!(o.code, Some(1), "{}", o.out);
+    assert!(
+        o.out.contains("先下 foreman outputs move 搬完"),
+        "{}",
+        o.out
+    );
+    assert!(s.journal().exists());
 }
 
-/// 對調好之後這件剛好開始跑：資料檔不改、停在這一步，舊路徑照樣讀得到；跑完再下一次接得完。
-/// 拿掉寫資料檔那道「有還沒結束的執行」，這支會紅。
+/// 記下之後、占位之前，新位置被別人放了真的資料夾：看不出停在哪，列成不搬，兩邊都不動。
+/// 拿掉 `stage` 裡「出發處要是指到新位置的捷徑」那半，會把別人的資料夾當成對調好、紅。
+#[test]
+fn someone_elses_folder_at_the_new_spot_is_left_alone() {
+    let s = site("other");
+    let m = s.made("被別人占了");
+    s.note(&m, false);
+    std::fs::create_dir_all(&m.new).unwrap();
+    std::fs::write(m.new.join("別人的.md"), "別人").unwrap();
+    let o = s.run(&["outputs", "show"]);
+    assert!(o.out.contains("看不出停在哪"), "{}", o.out);
+    let o = s.run(&["outputs", "move", "--code", "00000000"]);
+    assert_eq!(o.code, Some(0), "沒有要搬的：{}", o.out);
+    assert!(std::fs::symlink_metadata(&m.old).unwrap().is_dir());
+    assert_eq!(
+        std::fs::read_to_string(m.new.join("別人的.md")).unwrap(),
+        "別人"
+    );
+    assert_eq!(s.row(m.job), (m.old.to_str().unwrap().into(), None));
+}
+
+/// 對調好之後這件剛好開始跑：資料檔不改、停在這一步，舊路徑照樣讀得到、放得進去；跑完再下一次，以現在的檔數為準接完。
+/// 拿掉寫資料檔那道「有還沒結束的執行」，這支會紅；拿掉接著做時重數，會一直停在「檔數不一樣」、紅。
 #[test]
 fn a_running_job_is_not_recorded_until_it_ends() {
     let s = site("running");
@@ -346,10 +421,14 @@ fn a_running_job_is_not_recorded_until_it_ends() {
     assert!(o.out.contains("剛好開始跑了"), "{}", o.out);
     assert_eq!(s.row(m.job), (m.old.to_str().unwrap().into(), None));
     assert!(m.old.join("報告.md").is_file(), "舊路徑要讀得到");
+    std::fs::write(m.old.join("跑的時候放的.md"), "AI 交的").unwrap();
     s.ended(m.job);
     let o = s.moved();
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    assert!(o.out.contains("以現在為準"), "{}", o.out);
+    assert!(o.out.contains("3 個檔"), "{}", o.out);
     moved_ok(&s, &m);
+    assert!(m.new.join("跑的時候放的.md").is_file());
 }
 
 #[test]

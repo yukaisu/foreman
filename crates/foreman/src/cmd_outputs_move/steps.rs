@@ -7,12 +7,19 @@
 //! c. 資料檔改記新路徑、舊路徑記進 `outputs.was`（經 `Door`）；這件剛好有還沒結束的執行就不改，停在這一步。
 //! d. 重數檔數與大小，跟 a 記的比；一樣才從記錄檔拿掉這件，不一樣停下印差別。
 //!
-//! 搬回（`back`）反過來：記下 → 對調（舊位置變回真的資料夾，新位置剩下指向自己的捷徑）→ 資料檔改回、清掉 `was` →
-//! 刪掉新位置那個捷徑、重數。
+//! 搬回（`back`）反過來，但**先改資料檔再對調**：記下 → 資料檔改回舊位置、清掉 `was`（舊位置這時是指到新位置的捷徑，
+//! 正在跑的照樣放得進去）→ 對調（舊位置變回真的資料夾，新位置剩下指向自己的捷徑）→ 刪掉那個捷徑、重數。
+//! 反過來先對調的話，停在兩步之間時資料檔記的新位置是指向自己的捷徑，放檔會失敗。
 //!
 //! 兩個方向對調前後的樣子一樣：對調前資料在出發處、目的地是捷徑；對調後資料在目的地、出發處是捷徑；捷徑一律指向新位置。
 //! 所以停在哪一步只看資料檔記哪裡、兩邊哪個是資料夾（`stage`）：中斷後再下一次照記錄檔接著做，不會當成新的一件重判
 //! （不然停在 a 的那件會因為「新位置已經有東西」被列成不搬）。停在 b 之後舊路徑是捷徑，從舊路徑照樣讀得到、放得進去。
+//!
+//! 接著做停在一半的那件時，先重數一次、以現在為準（數字變了會印出來）：停下的這段時間資料夾一直用得到，
+//! 剛好在跑的那次執行、或你自己，都可能放進或改了檔；不重數的話每次都會停在「檔數不一樣」。
+//! 對調是檔案系統的一個動作，不會搬掉檔；核對防的是同一次指令裡看不到的意外。
+//!
+//! 記錄檔與對調都等寫進磁碟才往下走：斷電後記錄檔一定比資料夾的樣子新，不會出現資料檔改了、對調卻沒留下的情況。
 
 use super::{Row, again, amount};
 use crate::cmd_job::{self, Ctx, open_reader, report};
@@ -92,37 +99,50 @@ impl Journal {
         self.write()
     }
 
-    /// 先寫到旁邊再改名蓋過去：寫到一半被砍，原本那份還在。沒有剩下的就刪掉檔。
+    /// 先寫到旁邊再改名蓋過去：寫到一半被砍，原本那份還在。沒有剩下的就刪掉檔。寫進磁碟（連同所在的資料夾）才回，
+    /// 之後才動資料夾：斷電後記錄檔不會比資料夾的樣子舊。
     fn write(&self) -> Result<(), String> {
+        use std::io::Write as _;
         let fail = |e: std::io::Error| format!("記錄檔 {} 寫不了：{e}", self.path.display());
         if self.moves.is_empty() {
-            return match std::fs::remove_file(&self.path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(fail(e)),
-                _ => Ok(()),
-            };
+            match std::fs::remove_file(&self.path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fail(e)),
+                _ => {}
+            }
+            return sync_parent(&self.path).map_err(fail);
         }
         let text = serde_json::to_vec_pretty(self).map_err(|e| format!("記錄檔組不出來：{e}"))?;
         let mut mid = self.path.as_os_str().to_owned();
         mid.push(".writing");
-        std::fs::write(&mid, text).map_err(fail)?;
-        std::fs::rename(&mid, &self.path).map_err(fail)
+        let mut file = std::fs::File::create(&mid).map_err(fail)?;
+        (file.write_all(&text).and_then(|()| file.sync_all())).map_err(fail)?;
+        std::fs::rename(&mid, &self.path).map_err(fail)?;
+        sync_parent(&self.path).map_err(fail)
     }
 }
 
-/// 停在哪一步（做完那一步、還沒做下一步）。
+/// 等 `path` 所在的資料夾寫進磁碟（改名、刪檔、對調記在資料夾上）。
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    let up = path.parent().filter(|p| !p.as_os_str().is_empty());
+    std::fs::File::open(up.unwrap_or(Path::new(".")))?.sync_all()
+}
+
+/// 停在哪一步（做完那一步、還沒做下一步）。搬過去照 Noted → Placed → Swapped → Recorded 走；
+/// 搬回沒有 Noted，順序是 Placed（一開始就是這樣）→ Recorded（資料檔改回了、還沒對調）→ Swapped（對調好、還沒核對）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     /// 記下了、新位置的占位還沒放。
     Noted,
-    /// 占位放好（搬回時：一開始就是這樣），還沒對調。
+    /// 占位放好，還沒對調；資料檔沒改。
     Placed,
-    /// 對調好，資料檔還沒改。
+    /// 對調好。搬過去時資料檔還沒改；搬回時資料檔已經改回，還沒刪捷徑、還沒核對。
     Swapped,
-    /// 資料檔改好，還沒核對檔數。
+    /// 資料檔改好。搬過去時已經對調、還沒核對；搬回時還沒對調。
     Recorded,
 }
 
 impl Step {
+    /// 搬過去停在這一步時給人看的說法（搬回停在一半只說「搬回停在一半」）。
     pub fn text(self) -> &'static str {
         match self {
             Step::Noted => "記下要搬、還沒放占位",
@@ -138,10 +158,7 @@ impl Step {
 pub fn stage(e: &Entry, recorded: &str) -> Result<Step, String> {
     let (src, dst) = e.ends();
     let recorded = Path::new(recorded);
-    if recorded == dst {
-        return Ok(Step::Recorded);
-    }
-    if recorded != src {
+    if recorded != src && recorded != dst {
         return Err(format!(
             "停在一半，但資料檔記的是 {}，不是 {} 也不是 {}：沒有動，先看過再處理",
             recorded.display(),
@@ -151,19 +168,35 @@ pub fn stage(e: &Entry, recorded: &str) -> Result<Step, String> {
     }
     let real = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
     let to_new = |p: &Path| std::fs::read_link(p).is_ok_and(|t| t == e.new);
-    if real(dst) && to_new(src) {
-        Ok(Step::Swapped)
-    } else if real(src) && to_new(dst) {
-        Ok(Step::Placed)
-    } else if !e.back && real(src) && std::fs::symlink_metadata(dst).is_err() {
-        Ok(Step::Noted)
+    let gone = |p: &Path| std::fs::symlink_metadata(p).is_err();
+    let before = real(src) && to_new(dst);
+    let after = real(dst) && to_new(src);
+    let step = if e.back {
+        // 搬回先改資料檔再對調：資料檔還記出發處時一定還沒對調；捷徑刪掉之後出發處是空的。
+        match (recorded == dst, before, after || (real(dst) && gone(src))) {
+            (false, true, _) => Some(Step::Placed),
+            (true, true, _) => Some(Step::Recorded),
+            (true, false, true) => Some(Step::Swapped),
+            _ => None,
+        }
+    } else if recorded == dst {
+        Some(Step::Recorded)
+    } else if after {
+        Some(Step::Swapped)
+    } else if before {
+        Some(Step::Placed)
+    } else if real(src) && gone(dst) {
+        Some(Step::Noted)
     } else {
-        Err(format!(
+        None
+    };
+    step.ok_or_else(|| {
+        format!(
             "停在一半，但看不出停在哪：{} 與 {} 都不是該有的樣子；沒有動，先看過再處理",
             src.display(),
             dst.display()
-        ))
-    }
+        )
+    })
 }
 
 /// 資料夾底下全部（不跟著捷徑走）：幾個不是資料夾的、一般檔合起來多大。
@@ -197,9 +230,9 @@ pub enum Stop {
     Io(String),
     /// 寫資料檔出錯。
     Store(StoreError),
-    /// 對調好之後，這件剛好開始跑了：資料檔沒改。
+    /// 要改資料檔時，這件剛好開始跑了：資料檔沒改。
     Running,
-    /// 對調好之後，資料檔記的已經不是出發處（`None` 是沒記）。
+    /// 要改資料檔時，資料檔記的已經不是出發處（`None` 是沒記）。
     Changed(Option<String>),
     /// 核對時檔數或大小跟記下時不一樣：（記下時, 現在）。
     Differs((u64, u64), (u64, u64)),
@@ -212,8 +245,13 @@ impl From<String> for Stop {
 }
 
 impl Stop {
-    /// 印一句停在哪、為什麼，回結束碼。
-    pub fn print(&self, ctx: &Ctx, label: &str) -> u8 {
+    /// 印一句停在哪、為什麼，回結束碼。`back`：這次是搬回。
+    pub fn print(&self, ctx: &Ctx, label: &str, back: bool) -> u8 {
+        let rerun = if back {
+            again(ctx, &format!("back {label}"))
+        } else {
+            again(ctx, "show")
+        };
         match self {
             Stop::Io(why) => {
                 eprintln!("出錯：{label} 停在一半：{why}。處理好再下一次會照記錄接著做");
@@ -224,6 +262,12 @@ impl Stop {
                 say(&format!("{label} 停在一半，再下一次會照記錄接著做"));
                 code
             }
+            Stop::Running if back => {
+                say(&format!(
+                    "{label} 還沒搬回：這件剛好開始跑了，資料夾與資料檔都沒動；跑完再下一次：{rerun}"
+                ));
+                NOT_DONE
+            }
             Stop::Running => {
                 say(&format!(
                     "{label} 停在對調好、資料檔還沒改：這件剛好開始跑了。舊路徑是捷徑，照樣讀得到、放得進去；跑完再下一次"
@@ -233,45 +277,102 @@ impl Stop {
             Stop::Changed(now) => {
                 let now = now.as_deref().unwrap_or("沒記");
                 say(&format!(
-                    "{label} 對調好了，但資料檔記的已經變成 {now}，沒有改；先看過再處理"
+                    "{label} 的資料檔記的已經變成 {now}，沒有改；先看過再處理"
                 ));
                 NOT_DONE
             }
             Stop::Differs(before, after) => {
-                say(&format!(
-                    "{label} 的檔數或大小跟搬之前不一樣：搬之前 {}，現在 {}。記錄留著；要搬回：{}",
+                let then = if back { "搬回之前" } else { "搬之前" };
+                let mut line = format!(
+                    "{label} 的檔數或大小跟{then}不一樣：{then} {}，現在 {}。記錄留著；看過沒問題再下一次會以現在為準接著做完：{rerun}",
                     amount(before.0, before.1),
                     amount(after.0, after.1),
-                    again(ctx, &format!("back {label}"))
-                ));
+                );
+                if !back {
+                    line.push_str(&format!(
+                        "；要搬回：{}",
+                        again(ctx, &format!("back {label}"))
+                    ));
+                }
+                say(&line);
                 NOT_DONE
             }
         }
     }
 }
 
-/// 搬過去一件：新的先記下，停在一半的從停的那一步接著做。
-pub fn forward(ctx: &Ctx, journal: &mut Journal, row: &Row) -> Result<(), Stop> {
+/// 搬過去一件：新的先記下，停在一半的從停的那一步接著做。做完回核對過的檔數與大小。
+pub fn forward(ctx: &Ctx, journal: &mut Journal, row: &Row) -> Result<(u64, u64), Stop> {
+    let entry = Entry {
+        job: row.job,
+        back: false,
+        old: row.from.clone(),
+        new: row.to.clone(),
+        files: row.files,
+        bytes: row.bytes,
+    };
     let step = match row.half {
         Some(step) => step,
         None => {
-            journal.put(Entry {
-                job: row.job,
-                back: false,
-                old: row.from.clone(),
-                new: row.to.clone(),
-                files: row.files,
-                bytes: row.bytes,
-            })?;
+            journal.put(entry.clone())?;
             Step::Noted
         }
     };
-    let entry = (journal.find(row.job).cloned()).ok_or_else(|| "記錄檔裡找不到這件".to_string())?;
-    finish(ctx, journal, &entry, step)
+    finish(
+        ctx,
+        journal,
+        entry,
+        step,
+        row.half.map(|_| row.label.as_str()),
+    )
 }
 
-/// 從 `step` 做到完。
-fn finish(ctx: &Ctx, journal: &mut Journal, e: &Entry, mut step: Step) -> Result<(), Stop> {
+/// 從 `step` 做到完，回核對過的檔數與大小。`resumed`：接著做上次停在一半的（給人看的編號），先以現在的檔數為準。
+fn finish(
+    ctx: &Ctx,
+    journal: &mut Journal,
+    mut e: Entry,
+    step: Step,
+    resumed: Option<&str>,
+) -> Result<(u64, u64), Stop> {
+    // 還要寫資料檔的，動資料夾之前先把寫入的路開好：開不了就什麼都不動，不留下一件對調好、資料檔改不了的。
+    let writes = if e.back {
+        step == Step::Placed
+    } else {
+        step != Step::Recorded
+    };
+    let door = (writes.then(|| Door::open_existing(&ctx.db, cmd_job::clock())))
+        .transpose()
+        .map_err(Stop::Store)?;
+    if let Some(label) = resumed {
+        // 舊路徑在每一步都通到真的資料夾（是資料夾、或是指到新位置的捷徑）。
+        let now = tally(&e.old)?;
+        if now != (e.files, e.bytes) {
+            say(&format!(
+                "{label} 上次停下之後資料夾裡的檔變了：那時 {}，現在 {}；以現在為準接著做",
+                amount(e.files, e.bytes),
+                amount(now.0, now.1)
+            ));
+            (e.files, e.bytes) = now;
+            journal.put(e.clone())?;
+        }
+    }
+    if e.back {
+        back_steps(door.as_ref(), &e, step)?;
+    } else {
+        forward_steps(door.as_ref(), &e, step)?;
+    }
+    let (_, dst) = e.ends();
+    let now = tally(dst)?;
+    if now != (e.files, e.bytes) {
+        return Err(Stop::Differs((e.files, e.bytes), now));
+    }
+    journal.remove(e.job)?;
+    Ok(now)
+}
+
+/// 搬過去：占位 → 對調 → 改資料檔。
+fn forward_steps(door: Option<&Door>, e: &Entry, mut step: Step) -> Result<(), Stop> {
     let (src, dst) = e.ends();
     if step == Step::Noted {
         std::os::unix::fs::symlink(&e.new, &e.new)
@@ -279,26 +380,45 @@ fn finish(ctx: &Ctx, journal: &mut Journal, e: &Entry, mut step: Step) -> Result
         step = Step::Placed;
     }
     if step == Step::Placed {
-        outputs::swap(src, dst)?;
+        swap(src, dst)?;
         step = Step::Swapped;
     }
     if step == Step::Swapped {
-        record(ctx, e, src, dst)?;
+        record(door, e, src, dst)?;
     }
-    // 搬回時新位置剩下指向自己的捷徑：只刪這種，別的不碰。
-    if e.back && std::fs::read_link(src).is_ok_and(|t| t == e.new) {
-        std::fs::remove_file(src)
-            .map_err(|err| format!("新位置的捷徑 {} 刪不了：{err}", src.display()))?;
-    }
-    let now = tally(dst)?;
-    if now != (e.files, e.bytes) {
-        return Err(Stop::Differs((e.files, e.bytes), now));
-    }
-    Ok(journal.remove(e.job)?)
+    Ok(())
 }
 
-/// 資料檔改記目的地：搬過去時 `was` 記出發處，搬回時清掉。
-fn record(ctx: &Ctx, e: &Entry, src: &Path, dst: &Path) -> Result<(), Stop> {
+/// 搬回：改資料檔 → 對調 → 刪掉新位置剩下的捷徑。
+fn back_steps(door: Option<&Door>, e: &Entry, mut step: Step) -> Result<(), Stop> {
+    let (src, dst) = e.ends();
+    if step == Step::Placed {
+        record(door, e, src, dst)?;
+        step = Step::Recorded;
+    }
+    if step == Step::Recorded {
+        swap(src, dst)?;
+    }
+    // 新位置剩下指向自己的捷徑：只刪這種，別的不碰。
+    if std::fs::read_link(src).is_ok_and(|t| t == e.new) {
+        std::fs::remove_file(src)
+            .map_err(|err| format!("新位置的捷徑 {} 刪不了：{err}", src.display()))?;
+        sync_parent(src).map_err(|err| format!("{} 寫不進磁碟：{err}", src.display()))?;
+    }
+    Ok(())
+}
+
+/// 對調，等兩邊的資料夾寫進磁碟才回：之後才改資料檔，斷電後不會資料檔改了、對調卻沒留下。
+fn swap(src: &Path, dst: &Path) -> Result<(), String> {
+    outputs::swap(src, dst)?;
+    for p in [src, dst] {
+        sync_parent(p).map_err(|err| format!("{} 寫不進磁碟：{err}", p.display()))?;
+    }
+    Ok(())
+}
+
+/// 資料檔改記目的地：搬過去時 `was` 記出發處，搬回時清掉。`door` 是動資料夾之前就開好的寫入的路。
+fn record(door: Option<&Door>, e: &Entry, src: &Path, dst: &Path) -> Result<(), Stop> {
     let text = |p: &Path| {
         (p.to_str().map(str::to_string))
             .ok_or_else(|| format!("路徑不是 UTF-8，資料檔記不下：{}", p.display()))
@@ -310,7 +430,7 @@ fn record(ctx: &Ctx, e: &Entry, src: &Path, dst: &Path) -> Result<(), Stop> {
         from,
         to,
     };
-    let door = Door::open_existing(&ctx.db, cmd_job::clock()).map_err(Stop::Store)?;
+    let door = door.ok_or_else(|| "寫資料檔的路沒開（程式的錯）".to_string())?;
     match door.move_outputs(m).map_err(Stop::Store)? {
         OutputsMoved::Done => Ok(()),
         OutputsMoved::Running => Err(Stop::Running),
@@ -319,7 +439,7 @@ fn record(ctx: &Ctx, e: &Entry, src: &Path, dst: &Path) -> Result<(), Stop> {
 }
 
 /// `foreman outputs back <編號>`：搬過的那件搬回原處。上次搬回停在一半的接著做；搬過去停在核對（檔數不對）的也收，
-/// 換成搬回。
+/// 換成搬回；搬過去停在還沒對調的（還沒動任何資料夾），拿掉占位與記錄，等於沒搬。
 pub fn back(ctx: &Ctx, mut journal: Journal, given: &str) -> u8 {
     let found = match find(ctx, given) {
         Ok(Some(f)) => f,
@@ -336,56 +456,84 @@ pub fn back(ctx: &Ctx, mut journal: Journal, given: &str) -> u8 {
         label,
         dir,
         was,
-        running,
     } = found;
-    let step = match start(&mut journal, job, &dir, was.as_deref(), running) {
-        Ok(Some(step)) => step,
-        Ok(None) => return started(ctx, &mut journal, job, &label, &dir, was.as_deref()),
+    match start(&journal, job, &dir, was.as_deref()) {
+        Ok(Begin::Resume(e, step)) => {
+            match finish(ctx, &mut journal, e.clone(), step, Some(&label)) {
+                Ok(n) => done(&label, &e, n),
+                Err(stop) => stop.print(ctx, &label, true),
+            }
+        }
+        Ok(Begin::Fresh) => started(ctx, &mut journal, job, &label, &dir, was.as_deref()),
+        Ok(Begin::Cancel(e)) => cancel(&mut journal, &e, &label),
         Err(why) => {
             say(&format!("沒有搬回 {label}：{why}"));
-            return NOT_DONE;
+            NOT_DONE
         }
-    };
-    let Some(e) = journal.find(job).cloned() else {
-        return NOT_DONE;
-    };
-    match finish(ctx, &mut journal, &e, step) {
-        Ok(()) => done(&label, &e),
-        Err(stop) => stop.print(ctx, &label),
     }
 }
 
-/// 記錄檔裡有這件時停在哪一步（`Some`）；沒有、可以從頭搬回是 `None`；不行回原因。
-fn start(
-    journal: &mut Journal,
-    job: JobId,
-    dir: &str,
-    was: Option<&str>,
-    running: bool,
-) -> Result<Option<Step>, String> {
+/// `back` 從哪裡開始。
+enum Begin {
+    /// 記錄檔裡有這件搬回停在一半：從那一步接著做。
+    Resume(Entry, Step),
+    /// 從頭搬回（記錄檔裡有搬過去停在核對的，記下搬回時換掉）。
+    Fresh,
+    /// 搬過去停在還沒對調：拿掉占位與記錄就好。
+    Cancel(Entry),
+}
+
+/// 記錄檔裡有這件時從哪一步接著做；沒有、可以從頭搬回是 `Fresh`；不行回原因。這裡不動記錄檔：
+/// 被擋下時，搬過去停在核對的那筆照樣留著。正在跑的不在這裡擋：搬回第一步就是改資料檔，由那筆交易判
+/// （`store/writer.rs` 的 `move_outputs`），擋下時資料夾還沒動。
+fn start(journal: &Journal, job: JobId, dir: &str, was: Option<&str>) -> Result<Begin, String> {
     if let Some(e) = journal.find(job).cloned() {
         let step = stage(&e, dir)?;
         if e.back {
-            return Ok(Some(step));
+            return Ok(Begin::Resume(e, step));
         }
-        if step != Step::Recorded {
-            return Err(format!(
-                "它正在搬過去、停在{}：先下 foreman outputs move 搬完",
-                step.text()
-            ));
+        match step {
+            Step::Noted | Step::Placed => return Ok(Begin::Cancel(e)),
+            Step::Swapped => {
+                return Err(format!(
+                    "它正在搬過去、停在{}：先下 foreman outputs move 搬完",
+                    step.text()
+                ));
+            }
+            Step::Recorded => {}
         }
-        journal.remove(job)?;
     }
     if was.is_none() {
         return Err("沒搬過，沒有可以搬回的".to_string());
     }
-    if running {
-        return Err("正在跑，跑完再下一次".to_string());
-    }
-    Ok(None)
+    Ok(Begin::Fresh)
 }
 
-/// 從頭搬回：舊位置要是指向現在位置的捷徑、現在位置是資料夾，才記下、對調。
+/// 搬過去停在還沒對調：新位置只有指向自己的占位（或還沒放），刪掉它、拿掉記錄。舊資料夾一直沒動。
+fn cancel(journal: &mut Journal, e: &Entry, label: &str) -> u8 {
+    let undone = (|| -> Result<(), String> {
+        if std::fs::read_link(&e.new).is_ok_and(|t| t == e.new) {
+            std::fs::remove_file(&e.new)
+                .map_err(|err| format!("新位置的占位 {} 刪不了：{err}", e.new.display()))?;
+        }
+        journal.remove(e.job)
+    })();
+    match undone {
+        Ok(()) => {
+            say(&format!(
+                "{label} 還沒搬過去，拿掉了新位置的占位與記錄；{} 沒動",
+                e.old.display()
+            ));
+            OK
+        }
+        Err(why) => {
+            eprintln!("出錯：{label}：{why}");
+            BAD_INPUT
+        }
+    }
+}
+
+/// 從頭搬回：舊位置要是指向現在位置的捷徑、現在位置是資料夾，才記下、接著改資料檔、對調。
 fn started(
     ctx: &Ctx,
     journal: &mut Journal,
@@ -417,31 +565,36 @@ fn started(
         journal.put(e.clone()).map(|()| e)
     }) {
         Ok(e) => e,
-        Err(why) => return Stop::Io(why).print(ctx, label),
+        Err(why) => return Stop::Io(why).print(ctx, label, true),
     };
-    match finish(ctx, journal, &e, Step::Placed) {
-        Ok(()) => done(label, &e),
-        Err(stop) => stop.print(ctx, label),
+    match finish(ctx, journal, e.clone(), Step::Placed, None) {
+        Ok(n) => done(label, &e, n),
+        Err(stop) => {
+            // 第一步改資料檔就被擋（正在跑、記的變了）：什麼都沒動，記錄也拿掉，不留一件「搬回停在一半」。
+            if matches!(stop, Stop::Running | Stop::Changed(_)) {
+                let _ = journal.remove(job);
+            }
+            stop.print(ctx, label, true)
+        }
     }
 }
 
-fn done(label: &str, e: &Entry) -> u8 {
+fn done(label: &str, e: &Entry, (files, bytes): (u64, u64)) -> u8 {
     say(&format!(
-        "搬回 {label}：{} → {}（{}，跟搬回之前一樣）",
+        "搬回 {label}：{} → {}（{}，核對過）",
         e.new.display(),
         e.old.display(),
-        amount(e.files, e.bytes)
+        amount(files, bytes)
     ));
     OK
 }
 
-/// 要搬回的那件：編號、給人看的編號、資料檔記的位置與 `was`、有沒有還沒結束的執行。
+/// 要搬回的那件：編號、給人看的編號、資料檔記的位置與 `was`。
 struct Found {
     job: JobId,
     label: String,
     dir: String,
     was: Option<String>,
-    running: bool,
 }
 
 /// 認 `given`（`C1038` 或內部數字），讀它的產出資料夾；找不到這件或它沒有產出資料夾回 `None`。
@@ -460,13 +613,11 @@ fn find(ctx: &Ctx, given: &str) -> Result<Option<Found>, StoreError> {
     let Some((_, dir, was)) = row else {
         return Ok(None);
     };
-    let running = reader.open_runs()?.iter().any(|r| r.job == job);
     let label = codes::label(job, reader.code(job)?.as_deref());
     Ok(Some(Found {
         job,
         label,
         dir,
         was,
-        running,
     }))
 }
