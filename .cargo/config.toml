@@ -4,3 +4,11 @@
 # 正式版（release）程式碼裡根本沒有這段，設了也沒用。scripts/test-parallel.sh 不經 cargo，自己補同一個預設值。
 [env]
 FOREMAN_TEST_AS = "person"
+
+# 編譯與跑測試前先拿號碼牌（scripts/ticket.mjs）：這台同時最多 N 件重活。只有 AI 與 foreman 下的才排，
+# 終端機、編輯器、GitHub 上直接跑；號碼牌出錯也直接跑（scripts/cargo-ticket）。路徑相對於這個資料夾的上一層（repo 根目錄）。
+[build]
+rustc-wrapper = "scripts/cargo-ticket"
+
+[target.'cfg(all())']
+runner = ["scripts/cargo-ticket", "--run"]

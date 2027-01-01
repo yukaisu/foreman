@@ -1,0 +1,65 @@
+#!/bin/sh
+# cargo 編譯與跑測試前先拿號碼牌（scripts/ticket.mjs）。.cargo/config.toml 把這支設成 cargo 的 rustc-wrapper 與 runner：
+#   scripts/cargo-ticket <rustc…>           cargo 叫 rustc（或 clippy-driver）時，參數前面多這支
+#   scripts/cargo-ticket --run <測試執行檔…>  cargo test／bench 跑測試執行檔時（不用重編、只跑測試的那種在這裡拿）
+# 一個 cargo 只拿一張：牌的主人是上一層那支 cargo，拿到之後它叫的其他 rustc、測試執行檔都認得、直接跑，cargo 結束才放。
+#
+# 只有這些才排：CLAUDECODE（Claude Code 替 AI 下的指令都帶）或 FOREMAN_JOB（foreman 叫起來的 AI）有值、不在 GitHub 上、
+# 外層沒說不排（FOREMAN_TICKET_SKIP）。rustc 只在真的要編（有 --crate-name、不是問版本的 ___）而且不是 cargo run 時排：
+# cargo run 編完會變成一直開著的程式，拿了牌就不放。runner 只在上一層是 cargo 時排（cargo run 是 cargo 把自己換成那支程式）。
+# 不擋：node、flock 找不到、號碼牌出錯、排滿上限都照跑；最後一定 exec 原本的指令，輸出與結束碼都是它的。
+# 牌資料夾與 .who 欄位名在 ticket.mjs、crates/foreman/src/ticket.rs 也有一份，tests/checks_queue.rs 比對三份一樣。
+mode=rustc
+if [ "${1:-}" = --run ]; then
+  mode=run
+  shift
+fi
+dir=${FOREMAN_TICKETS:-/tmp/foreman-tickets}
+
+# 程序 $1 的起始時間（/proc/<pid>/stat 第 22 欄；第二欄程式名可能有空白，從最後一個「) 」之後才切）。
+proc_start() { sed 's/.*) //' "/proc/$1/stat" 2> /dev/null | cut -d ' ' -f 20; }
+
+# 程序 $1 是不是某張牌的 owner（起始時間對得上、拿牌小程式還在）。只是快查：查不到才叫 ticket.mjs 仔細查。
+has_ticket() {
+  case "${1:-}" in '' | *[!0-9]*) return 1 ;; esac
+  for w in "$dir"/slot-*.who; do
+    [ -f "$w" ] || continue
+    grep -qx "owner=$1" "$w" 2> /dev/null || continue
+    s=$(sed -n 's/^owner_start=//p' "$w" 2> /dev/null)
+    h=$(sed -n 's/^holder=//p' "$w" 2> /dev/null)
+    if [ -n "$s" ] && [ "$(proc_start "$1")" = "$s" ] && [ -n "$h" ] && [ -d "/proc/$h" ]; then return 0; fi
+  done
+  return 1
+}
+
+# 上一層 cargo 的子指令：第一個不是選項的字。跳過 +版本、- 開頭的選項，--config、-C、-Z、--color 連值一起跳。
+cargo_sub() {
+  tr '\0' '\n' < "/proc/$PPID/cmdline" 2> /dev/null |
+    awk 'NR == 1 { next } skip { skip = 0; next } /^\+/ { next } /^(--config|-C|-Z|--color)$/ { skip = 1; next } /^-/ { next } { print; exit }'
+}
+
+want=
+sub=
+if [ -n "${CLAUDECODE:-}${FOREMAN_JOB:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ] && [ -z "${FOREMAN_TICKET_SKIP:-}" ]; then
+  if [ "$mode" = run ]; then
+    if [ "$(cat "/proc/$PPID/comm" 2> /dev/null)" = cargo ]; then
+      want=1
+      sub=$(cargo_sub)
+    fi
+  else
+    case " $* " in
+      *" --crate-name ___ "*) ;;
+      *" --crate-name "*)
+        sub=$(cargo_sub)
+        case "$sub" in run | r) ;; *) want=1 ;; esac
+        ;;
+    esac
+  fi
+fi
+if [ -n "$want" ] && ! has_ticket "$PPID" && ! has_ticket "${FOREMAN_TICKET_HELD_BY:-}" &&
+  command -v node > /dev/null 2>&1 && command -v flock > /dev/null 2>&1 && mkdir -p "$dir" 2> /dev/null; then
+  # 同一個 cargo 一開始會同時叫好幾個 rustc：這把小鎖讓它們一個一個問，只有第一個去排隊，拿到後其他的都查得到。
+  # -o：node 不帶著這把小鎖，它起的拿牌小程式也就不會。3700 秒比 ticket.mjs 排滿的上限（30 分鐘）寬，只防卡死。
+  flock -o -w 3700 "$dir/for-$PPID" node "$(dirname "$0")/ticket.mjs" take --for "$PPID" --what "cargo${sub:+ $sub}" < /dev/null >&2 || true
+fi
+exec "$@"
