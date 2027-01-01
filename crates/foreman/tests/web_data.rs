@@ -258,7 +258,7 @@ fn panel_denied_gives_raw_values_and_keeps_the_words() {
 }
 
 /// 另一個 AI 看有沒有卡住：正在做的那件給這次執行最近一次的結果；停下、按重試換了執行、只有不用看了的、沒看過的都是 null。
-/// 查的 AI 寫的字每行洗掉控制字元與改方向的字，換行照留。拿掉只在正在做時讀那道、只讀現在那次執行那道都紅。
+/// 查的 AI 寫的字每行洗掉控制字元與改方向的字，換行照留、空行拿掉。拿掉只在正在做時讀那道、只讀現在那次執行那道都紅。
 #[test]
 fn panel_stall_is_only_the_run_going_now() {
     use foreman::store::stall::{Key, Ring, StallWrite, State};
