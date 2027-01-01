@@ -17,7 +17,8 @@
 //! `start` 算按過開始的工作能不能真的開始（要等的、最早時間）；
 //! `snapshot` 把一份表連同它用到的檔凍結成一份帶指紋的內容、讀回來驗；
 //! `switch` 檢查一件舊工作換到步驟表另一版做不做得到、算出換過去的狀態；
-//! `upgrade` 是改版工作：給 AI 的題目檔、AI 交的判斷過不過。
+//! `upgrade` 是改版工作：給 AI 的題目檔、AI 交的判斷過不過；
+//! `recover` 算查停下原因的 AI 查完之後，程式要不要自己重跑停下的那一格。
 
 pub mod actions;
 pub mod card;
@@ -30,6 +31,7 @@ pub mod needs_you;
 pub mod place;
 pub mod plan_gate;
 pub mod progress;
+pub mod recover;
 pub mod said;
 pub mod snapshot;
 pub mod start;
