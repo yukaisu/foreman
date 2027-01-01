@@ -5,20 +5,24 @@
 //! 1. 工作已經不停在這次（按了重試、放棄、送回去修），或只差使用者按〔合併〕→ `skipped`，查的工人還活著就請它收。
 //! 2. `running`：結果檔讀得到 → 收成 `done` 或 `gave_up`；查的工人活著、超過 `limit` → 請它收、`gave_up`；
 //!    工人不在又沒結果 → `gave_up`。
-//! 3. `todo`，查的工人活著（重開前起的）：派工單是這一次的 → 當成 `running`；是上一次停下留下的 → 請它收，等它不在。
-//! 4. `todo`：停下滿 `wait` 還沒派出去 → `gave_up`；找不到真的跑過的那次 → `gave_up`；這件還有別的工人活著、
-//!    已經 `most` 件在查、過不了起 AI 前那兩關（額度與帳號、本機保護清單）→ 等。
+//! 3. `todo`，查的工人活著（重開前起的）：派工單是這一次的、還沒交結果 → 當成 `running`；派工單是這一次的、
+//!    結果已經交了（上一次試的工人還沒退出）或是上一次停下留下的 → 請它收，等它不在才派。
+//! 4. `todo`：停下滿 `wait` 還沒查成 → `gave_up`；還沒到 `next_at` → 等；找不到真的跑過的那次 → `gave_up`；
+//!    這件還有別的工人活著、已經 `most` 件在查、過不了起 AI 前那兩關（額度與帳號、本機保護清單）→ 等。
 //! 5. 派：在另一條執行緒整理紀錄（整理要叫 `journalctl`，同步做會讓巡查停住），整理好才先記 `running`、再起工人。
 //!
 //! 查的 AI 怎麼答、怎麼失敗，工作都不會往下走、不會多送通知：這裡只寫 `checkups` 那一列。
-//! 不重試：查的 AI 任何失敗、整理出錯、起工人回錯都直接 `gave_up`（暫時那兩種的重派由之後的線加）。
+//! 再派只認三種暫時的失敗：連不上 AI 伺服器、撞額度（`checkup::temporary`）、起工人時系統回錯。停下還沒滿 `wait`
+//! 就改回 `todo`、隔 `retry` 再派；滿了記 `gave_up`、算外面的原因。其他失敗分不出下次會不會一樣，直接 `gave_up`，
+//! 每一種放手都記是誰的原因（`Fault`），頁頂提醒只算查的這一套自己的。
 
 use super::{Flow, UnitStart, Watcher, ms};
 use crate::engine::program::github::needs_merge_press;
-use crate::store::checkup::{self as checkup_store, Checkup, CheckupWrite, State};
+use crate::engine::program::workspace::tidy;
+use crate::store::checkup::{self as checkup_store, Checkup, CheckupWrite, Fault, State, To};
 use crate::store::{JobId, Millis, Read, StoreError};
 use crate::worker::checkup::{self, Found, NotFound, Verdict};
-use crate::worker::message::{Finish, Launch, read_finish, read_order, write_order};
+use crate::worker::message::{Finish, Launch, RESULT_FILE, read_finish, read_order, write_order};
 use crate::worker::service::{Services, WorkerCommand};
 use crate::workspace;
 use foreman_core::decide::Status;
@@ -38,8 +42,10 @@ pub struct Checkups {
     pub db: PathBuf,
     /// 查超過多久就收掉、算沒查出來。
     pub limit: Duration,
-    /// 停下多久還沒派出去就放手。
+    /// 停下多久還沒查成就放手（還沒派出去、或暫時的失敗一直沒好）。
     pub wait: Duration,
+    /// 暫時的失敗（連不上、撞額度、起工人回錯）隔多久再派。
+    pub retry: Duration,
     /// 同時最多查幾件。
     pub most: usize,
     pub gather: Gather,
@@ -47,11 +53,16 @@ pub struct Checkups {
 
 impl Checkups {
     /// 正式的數字：照 `store/checkup.rs` 的 `LIMIT`、`WAIT`、`MOST`（為什麼是這幾個數字寫在那裡；`job show` 與網頁算「最晚幾點有結果」也用那份）。
+    /// 再派隔 5 分鐘：跟放棄後的收尾連不上時一樣（`tidy::RETRY_AFTER`），30 分鐘內最多派 6 次；連不上時 AI 沒對話就交結果，
+    /// 幾乎不花額度，撞額度時帳號停著、起 AI 前那關擋住不會真的派出去。
+    /// 什麼時候放寬：巡查紀錄常看到斷線、撞額度的那幾件派滿 30 分鐘才查成、或一直放手，才拉長間隔或 30 分鐘；
+    /// 縮短間隔前先看斷線多半多久恢復，比 5 分鐘短很多才縮。
     pub fn new(db: PathBuf) -> Checkups {
         Checkups {
             db,
             limit: checkup_store::LIMIT,
             wait: checkup_store::WAIT,
+            retry: tidy::RETRY_AFTER,
             most: checkup_store::MOST,
             gather: real_gather,
         }
@@ -139,7 +150,7 @@ impl<V: Services> Watcher<V> {
                 if up {
                     self.wind_down(now, &unit);
                 }
-                self.check_end(now, c, State::Skipped, gave_up(why))?;
+                self.check_end(now, c, To::Skipped, gave_up(why))?;
                 return Ok(false);
             }
             Here::Unknown => return Ok(up && c.state == State::Running),
@@ -149,26 +160,39 @@ impl<V: Services> Watcher<V> {
             return self.watch_check(now, cfg, c, up, &dir);
         }
         // 第 3 步。拿掉這段 tests/checkup_flow.rs 重開那幾列紅。
+        // 派工單是這一次的、結果已經在：上一次試的工人交完結果還沒退出（再派時同一件同時最多一個查的工人），
+        // 請它收、等它不在。不判這個會把它當成還在查、一直讀到同一份結果；拿掉 `spent` 那支紅。
         if up {
             let ours = matches!(read_order(&dir), Ok(Some(o)) if o.job == c.job && o.run == c.run);
-            if !ours {
-                self.wind_down(now, &unit);
+            let spent = ours && dir.join(RESULT_FILE).exists();
+            if ours && !spent {
+                self.put_check(write_of(c, To::Adopted, now))?;
+                *busy += 1;
+                return Ok(true);
+            }
+            self.wind_down(now, &unit);
+            if !spent || now.saturating_sub(c.at) < ms(cfg.wait) {
                 return Ok(false);
             }
-            self.put_check(running(c, now))?;
-            *busy += 1;
-            return Ok(true);
         }
         // 第 4 步。
         if now.saturating_sub(c.at) >= ms(cfg.wait) {
             self.gathering.remove(&(c.job, c.run));
-            let why = format!("停下 {} 分鐘還沒派出去", cfg.wait.as_secs() / 60);
-            self.check_end(now, c, State::GaveUp, gave_up(why))?;
+            let min = cfg.wait.as_secs() / 60;
+            let why = match &c.why {
+                Some(last) => format!("停下滿 {min} 分鐘還沒查成；上一次：{last}"),
+                None => format!("停下 {min} 分鐘還沒派出去"),
+            };
+            self.check_end(now, c, To::GaveUp(Fault::Outside), gave_up(why))?;
+            return Ok(false);
+        }
+        // 暫時的失敗之後還沒到再派的時間。拿掉這段 tests/checkup_flow.rs 數再派間隔那支紅。
+        if c.next_at.is_some_and(|t| now < t) {
             return Ok(false);
         }
         let Some(ran) = c.ran else {
             let why = "找不到真的跑過的那次".to_string();
-            self.check_end(now, c, State::GaveUp, gave_up(why))?;
+            self.check_end(now, c, To::GaveUp(Fault::Outside), gave_up(why))?;
             return Ok(false);
         };
         let prefix = self.names.job_prefix(c.job);
@@ -226,53 +250,97 @@ impl<V: Services> Watcher<V> {
                     return Err(Flow::Closed);
                 }
                 match checkup::answer(&finish) {
-                    Ok(found) => self.check_end(now, c, State::Done, Ok(found))?,
-                    Err(nf) => self.ai_failed(now, c, Some(&finish), nf)?,
+                    Ok(found) => self.check_end(now, c, To::Done, Ok(found))?,
+                    Err(nf) => self.ai_failed(now, cfg, c, Some(&finish), nf, Fault::Own)?,
                 }
                 return Ok(false);
             }
             Ok(None) => {}
             Err(e) => {
                 let why = format!("查的 AI 交的結果讀不懂：{e}");
-                self.ai_failed(now, c, None, NotFound { why, did: None })?;
+                let nf = NotFound { why, did: None };
+                self.ai_failed(now, cfg, c, None, nf, Fault::Own)?;
                 return Ok(false);
             }
         }
+        // 工人沒交結果就不在：AI 自己壞掉時工人照樣會交結果，走到這裡是工人被外面砍掉（重開機、記憶體不夠）。
         if !up {
             let why = "查的工人沒交結果就不在了".to_string();
-            self.ai_failed(now, c, None, NotFound { why, did: None })?;
+            let nf = NotFound { why, did: None };
+            self.ai_failed(now, cfg, c, None, nf, Fault::Outside)?;
             return Ok(false);
         }
         if now.saturating_sub(c.started_at.unwrap_or(c.at)) >= ms(cfg.limit) {
             self.wind_down(now, &self.names.check_unit(c.job));
             let why = format!("查超過 {} 分鐘", cfg.limit.as_secs() / 60);
-            self.ai_failed(now, c, None, NotFound { why, did: None })?;
+            let nf = NotFound { why, did: None };
+            self.ai_failed(now, cfg, c, None, nf, Fault::Own)?;
             return Ok(false);
         }
         Ok(true)
     }
 
-    /// 查的 AI 失敗（出錯、說沒查完、撞額度、反問、答案讀不懂、逾時、不見）：記沒查出來，它寫過的發現照存。不重派。
+    /// 查的 AI 失敗（出錯、說沒查完、撞額度、反問、答案讀不懂、逾時、不見）。連不上、撞額度（`checkup::temporary`）
+    /// 隔 `retry` 再派（`check_later`）；其他記沒查出來、算 `fault` 的原因，它寫過的發現照存。
     /// Claude Code 自己回報出錯時原值接在原因前面。
     fn ai_failed(
         &mut self,
         now: Millis,
+        cfg: &Checkups,
         c: &Checkup,
         finish: Option<&Finish>,
         mut nf: NotFound,
+        fault: Fault,
     ) -> Result<(), Flow> {
+        if let Some(err) = finish.and_then(checkup::temporary) {
+            return self.check_later(now, cfg, c, err, nf.did);
+        }
         if let Some(err) = finish.and_then(|f| f.ai_error.as_ref()) {
             let raw = serde_json::to_string(err).unwrap_or_default();
             nf.why = format!("Claude Code 出錯（{raw}）：{}", nf.why);
         }
-        self.check_end(now, c, State::GaveUp, Err(nf))
+        self.check_end(now, c, To::GaveUp(fault), Err(nf))
     }
 
-    /// 起工人時系統回錯：同一輪記沒查出來，不留在 `running`（不然下一輪會被當成工人不見了）。不重派。
-    fn start_failed(&mut self, now: Millis, c: &Checkup) -> Result<bool, Flow> {
-        let why = "起查的工人時系統回錯（原文在巡查紀錄）".to_string();
-        self.check_end(now, c, State::GaveUp, Err(NotFound { why, did: None }))?;
+    /// 起工人時系統回錯：同一輪改回等著、隔 `retry` 再派（多半是系統那一刻忙），不留在 `running`
+    /// （不然下一輪會被當成工人不見了）。
+    fn start_failed(&mut self, now: Millis, cfg: &Checkups, c: &Checkup) -> Result<bool, Flow> {
+        let err = "起查的工人時系統回錯（原文在巡查紀錄）".to_string();
+        // `c` 是記在查之前讀的：巡查紀錄那行的派了幾次照剛記的這次算。
+        let sent = Checkup {
+            tries: c.tries + 1,
+            ..c.clone()
+        };
+        self.check_later(now, cfg, &sent, err, None)?;
         Ok(false)
+    }
+
+    /// 暫時的失敗：停下還沒滿 `wait` → 改回等著、`retry` 之後再派，原因寫這次的錯；滿了 → 記沒查出來、算外面的原因，
+    /// 原因帶這次的錯。拿掉 30 分鐘那段 tests/checkup_flow.rs 的上限那支紅。
+    fn check_later(
+        &mut self,
+        now: Millis,
+        cfg: &Checkups,
+        c: &Checkup,
+        err: String,
+        did: Option<String>,
+    ) -> Result<(), Flow> {
+        if now.saturating_sub(c.at) >= ms(cfg.wait) {
+            let min = cfg.wait.as_secs() / 60;
+            let why = format!("停下滿 {min} 分鐘還沒查成；上一次：{err}");
+            return self.check_end(
+                now,
+                c,
+                To::GaveUp(Fault::Outside),
+                Err(NotFound { why, did }),
+            );
+        }
+        let next_at = now + ms(cfg.retry);
+        let nf = NotFound {
+            why: err,
+            did: None,
+        };
+        self.check_end(now, c, To::Later { next_at }, Err(nf))
     }
 
     /// 起 AI 前那兩關（額度與帳號、本機保護清單），條件同平常的 AI 格子；沒過就等。
@@ -306,12 +374,14 @@ impl<V: Services> Watcher<V> {
                 Ok(Ok(files)) => files,
                 Ok(Err(why)) => {
                     let why = format!("紀錄整理不出來：{why}");
-                    self.check_end(now, c, State::GaveUp, Err(NotFound { why, did: None }))?;
+                    let nf = NotFound { why, did: None };
+                    self.check_end(now, c, To::GaveUp(Fault::Own), Err(nf))?;
                     return Ok(false);
                 }
                 Err(_) => {
                     let why = "整理紀錄時當掉了".to_string();
-                    self.check_end(now, c, State::GaveUp, Err(NotFound { why, did: None }))?;
+                    let nf = NotFound { why, did: None };
+                    self.check_end(now, c, To::GaveUp(Fault::Own), Err(nf))?;
                     return Ok(false);
                 }
             },
@@ -326,7 +396,7 @@ impl<V: Services> Watcher<V> {
                 Ok(true)
             }
             UnitStart::Stopped(_) => Err(Flow::Closed),
-            UnitStart::Unclear => self.start_failed(now, c),
+            UnitStart::Unclear => self.start_failed(now, cfg, c),
             UnitStart::Busy(_) | UnitStart::NotYet => {
                 self.gathering.insert(key, Gathering::Ready(files));
                 Ok(false)
@@ -363,9 +433,11 @@ impl<V: Services> Watcher<V> {
             Ok(h) => {
                 self.gathering.insert((c.job, c.run), Gathering::Busy(h));
             }
+            // 開不起執行緒是這台電腦那一刻資源不夠，不是查的這一套壞了。
             Err(e) => {
                 let why = format!("整理紀錄的執行緒開不起來：{e}");
-                self.check_end(now, c, State::GaveUp, Err(NotFound { why, did: None }))?;
+                let nf = NotFound { why, did: None };
+                self.check_end(now, c, To::GaveUp(Fault::Outside), Err(nf))?;
             }
         }
         Ok(false)
@@ -391,7 +463,10 @@ impl<V: Services> Watcher<V> {
                 guard: None,
                 no_model_rules: self.config.no_model_rules,
             };
-            let order = checkup::order((c.job, c.run), pack.clone(), files, places, ai);
+            let mut order = checkup::order((c.job, c.run), pack.clone(), files, places, ai);
+            // 撞額度照平常 AI 格子：工人當場收掉 AI、交撞額度，`take_quota` 停帳號，起 AI 前那關擋到額度恢復，
+            // 這一列隔 `retry` 再派。`order` 本身關著（考試直接用它）。拿掉這行 tests/checkup_flow.rs 撞額度那支紅。
+            order.quota_pause = self.config.quota_pause;
             write_order(dir, &order).map_err(|e| format!("派工單寫不進 {}：{e}", dir.display()))
         });
         if let Err(e) = ready {
@@ -401,7 +476,7 @@ impl<V: Services> Watcher<V> {
             ));
             return Err(UnitStart::NotYet);
         }
-        match self.handle.checkup(running(c, now)) {
+        match self.handle.checkup(write_of(c, To::Sent, now)) {
             Ok(_) => {}
             Err(StoreError::Closed) => {
                 return Err(UnitStart::Stopped(crate::engine::Dispatch::NotYet));
@@ -419,12 +494,12 @@ impl<V: Services> Watcher<V> {
         })
     }
 
-    /// 查到最後（查完、沒查出來、跳過）：寫那一列，真的寫到了才在巡查紀錄記一行。
+    /// 查到最後（查完、沒查出來、跳過）或改回等著再派：寫那一列，真的寫到了才在巡查紀錄記一行（派了幾次、是誰的原因）。
     fn check_end(
         &mut self,
         now: Millis,
         c: &Checkup,
-        state: State,
+        to: To,
         got: Result<Found, NotFound>,
     ) -> Result<(), Flow> {
         let said = match &got {
@@ -444,7 +519,7 @@ impl<V: Services> Watcher<V> {
         let w = CheckupWrite {
             job: c.job,
             run: c.run,
-            state,
+            to,
             verdict,
             found,
             advice,
@@ -455,14 +530,22 @@ impl<V: Services> Watcher<V> {
             let ran = c
                 .ran
                 .map_or_else(|| "找不到".to_string(), |r| format!("第 {r} 次"));
-            let took = c.started_at.map_or_else(String::new, |s| {
-                format!("，查了 {} 秒", now.saturating_sub(s) / 1_000)
-            });
+            // 只有真的在查的那列才印查了幾秒：等著再派的那列，開始查的時間是上一次派出去的。
+            let took = (c.started_at.filter(|_| c.state == State::Running))
+                .map_or_else(String::new, |s| {
+                    format!("，查了 {} 秒", now.saturating_sub(s) / 1_000)
+                });
+            let whose = match to {
+                To::GaveUp(Fault::Own) => "，算查的這一套自己的",
+                To::GaveUp(Fault::Outside) => "，算外面的原因",
+                _ => "",
+            };
             self.current.checked.push(format!(
-                "查停下原因：工作 {} 停在第 {} 次（整理{ran}）→ {}：{said}{took}",
+                "查停下原因：工作 {} 停在第 {} 次（整理{ran}）→ {}：{said}{took}（派了 {} 次{whose}）",
                 c.job,
                 c.run,
-                ended_word(state)
+                ended_word(to),
+                c.tries
             ));
         }
         Ok(())
@@ -488,21 +571,22 @@ fn pack_dir(dir: &Path, run: u64) -> PathBuf {
 }
 
 /// 巡查紀錄那行寫的結局。
-fn ended_word(state: State) -> &'static str {
-    match state {
-        State::Done => "查完",
-        State::GaveUp => "沒查出來",
-        State::Skipped => "跳過",
-        State::Todo | State::Running => "還在查",
+fn ended_word(to: To) -> &'static str {
+    match to {
+        To::Done => "查完",
+        To::GaveUp(_) => "沒查出來",
+        To::Skipped => "跳過",
+        To::Later { .. } => "等一下再派",
+        To::Sent | To::Adopted => "還在查",
     }
 }
 
-/// 記「在查」：開始查的時間由寫入那層填現在。
-fn running(c: &Checkup, now: Millis) -> CheckupWrite {
+/// 記「在查」（派出去、或認回重開前起的）：開始查的時間由寫入那層填現在。
+fn write_of(c: &Checkup, to: To, now: Millis) -> CheckupWrite {
     CheckupWrite {
         job: c.job,
         run: c.run,
-        state: State::Running,
+        to,
         verdict: None,
         found: None,
         advice: None,

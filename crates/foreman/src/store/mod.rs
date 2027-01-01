@@ -2337,6 +2337,9 @@ pub struct TidyWrite {
     /// 記 `retry` 時算好的下次派的時間（記的時間加 `tidy_retry`）；其他狀態不看。
     /// 寫 `retry` 的那幾處都走 `worker/watch.rs` 的 `tidy_write`，由它填，漏填 `tests/drop_tidy_flow.rs` 會紅。
     pub next_at: Option<Millis>,
+    /// 記 `todo` 時一定要帶：（存好之後那句, 幾點可以刪），同一筆寫進 `saved`、`delete_at`（`migrations/062_tidy_keep.sql`）。
+    /// 沒帶就拒寫（`StoreError::TidyNotSaved`）；其他狀態不看、不動這兩欄。
+    pub kept: Option<(String, Millis)>,
 }
 
 /// 收尾那一列，加上工作現在的樣子（`jobs` 表直接存的欄位：狀態讀不出來的工作也組得出收尾的派工單）。
@@ -2357,6 +2360,12 @@ pub struct Tidy {
     pub failing_since: Option<Millis>,
     /// 最後一次記 `retry` 時算的下次派的時間。
     pub next_at: Option<Millis>,
+    /// 存好之後那句（關了哪張 PR、程式存在哪、怎麼拿回來）；還沒存好是空的。
+    pub saved: Option<String>,
+    /// 存好之後幾點可以刪；空的＝還在第一段（關 PR、存），有值＝第二段（比過才刪）。
+    pub delete_at: Option<Millis>,
+    /// 工作這次放棄的時間（`jobs.place_since`）：收尾記下的樣子帶著它，同一件又放棄一次時認得出是新的一次。
+    pub since: Millis,
 }
 
 /// 寫成功之後發給訂閱者的通知：新首頁那一整包的哪裡變了。
@@ -2427,6 +2436,8 @@ pub enum StoreError {
         into: JobId,
         detail: String,
     },
+    /// 收尾記 `todo` 卻沒帶存好的那句與幾點刪（`TidyWrite::kept`）。這次確定沒寫。
+    TidyNotSaved(JobId),
     /// 寫入的執行緒已經結束。
     Closed,
     Db(String),
@@ -2669,6 +2680,10 @@ impl fmt::Display for StoreError {
             StoreError::BadMergeTarget { into, detail } => {
                 write!(f, "不能併進工作 {into}：{detail}")
             }
+            StoreError::TidyNotSaved(job) => write!(
+                f,
+                "工作 {job} 的收尾記成等著刪，卻沒帶存好的那句與幾點刪，這次沒有寫"
+            ),
             StoreError::Closed => write!(f, "寫入資料檔的執行緒已經結束，這次沒有寫"),
             StoreError::Db(detail) => write!(f, "資料檔出錯：{detail}"),
             StoreError::Io(detail) => write!(f, "讀寫檔案出錯：{detail}"),

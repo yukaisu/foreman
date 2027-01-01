@@ -169,6 +169,7 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::NoSuchEffect(_) => "NoSuchEffect",
         StoreError::BadMergeTarget { .. } => "BadMergeTarget",
         StoreError::Closed => "Closed",
+        StoreError::TidyNotSaved(_) => "TidyNotSaved",
         StoreError::Db(_) => "Db",
         StoreError::Io(_) => "Io",
         StoreError::NoReply { .. } => "NoReply",
@@ -252,6 +253,7 @@ fn store_section_names_every_store_error() {
             detail: String::new(),
         },
         StoreError::Closed,
+        StoreError::TidyNotSaved(1),
         StoreError::Db(String::new()),
         StoreError::Io(String::new()),
         StoreError::NoReply { job: None },
@@ -355,7 +357,7 @@ fn store_section_names_every_store_error() {
         StoreError::SubprojectRefused("x".to_string()),
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 54, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 55, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()

@@ -1022,6 +1022,8 @@ test('失敗卡「另一個 AI」那列：五種狀態、三種判斷、過了�
   const say = (c, now = NOW) => checkupText(c, now, TZ);
   const due = NOW + 49 * MIN; // 12/9 10:49
   assert.equal(say({ state: 'waiting', due_at: due }), '等著查原因，最晚 12/9 10:49 會有結果。');
+  // 等著再派時帶著上一次暫時失敗的原因：不印。
+  assert.equal(say({ state: 'waiting', why: '連不上 AI 伺服器（連線斷了）', due_at: due }), '等著查原因，最晚 12/9 10:49 會有結果。');
   assert.equal(say({ state: 'queued', due_at: due }), '排隊等著查原因（同時查的已經滿了），最晚 12/9 10:49 會有結果。');
   assert.equal(say({ state: 'checking', due_at: due }), '正在查原因，最晚 12/9 10:49 會有結果。');
   // 過了最晚時間（控制程式沒在跑才會）、時間讀不懂：不寫幾點。

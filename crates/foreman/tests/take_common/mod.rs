@@ -119,6 +119,8 @@ impl Rig {
         let mut config = Config::new(runs.clone(), site.places.work.clone(), worker, ai);
         config.beat_every = Duration::from_millis(200);
         config.outputs_root = Some(site.dir.join("out"));
+        // 放棄的資料夾不留一天：存好之後下一輪就比過、刪掉，等「收完」的測試才等得到。留一天那段在 `drop_tidy_flow.rs` 測。
+        config.tidy_keep = Duration::ZERO;
         more(&site, &mut config);
         let writer = Writer::open(&db, cmd_job::clock()).unwrap();
         let h = writer.handle();

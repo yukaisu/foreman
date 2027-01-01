@@ -1,12 +1,17 @@
-//! `tidy-dropped`：放棄的工作的收尾。關掉開著的 PR、把還沒推的改動推到 GitHub 上這件工作的分支（之後找得回）、刪兩份資料夾。
+//! `tidy-dropped`：放棄的工作的收尾，分兩段。第一段關掉開著的 PR、把還沒推的改動推到 GitHub 上這件工作的分支（之後找得回）、
+//! 記下兩份資料夾存好那一刻的樣子（`left.rs`），交回 `todo`；資料夾不刪。巡查滿 `KEEP`（一天）後帶 `delete` 再派一次（第二段）：
+//! 資料夾跟記下的一樣才刪，不一樣就停下、資料夾一直留著。派工單沒有 `dropped` 那格（舊的）當成第一段，只存、不刪。
 //! 不是步驟表的動作（放棄的工作在資料檔裡已經是取消，不能再走格子）：不在動作清單上，只有巡查的工人層派得到它
 //! （`worker/watch.rs` 的 `tidy_round`），步驟表寫這個名字照樣報「沒有這個動作」。
 //!
 //! 順序（改之前先讀；每一步都先查再做，被砍掉重來不會做出兩份；每一步之後 `mark`）：
-//! 0. AI 那份（或它的舊份）變成捷徑：什麼都不動、交 `retry`，捷徑拿掉後自己接著收。
+//! 第一段：
+//! 0. AI 那份（或它的舊份）變成捷徑：什麼都不動、交 `retry`，捷徑拿掉後自己接著收（第二段也是）。
 //!    專案的測試在控制程式那份裡跑，可能把它切走：跑到一半被砍的照 `rerun_mark` 還原，還原不了的關完 PR 就卡住；這件自己的分支剛好一條、
 //!    現在這裡又沒有別的提交的，指回去（`back_to_work_branch`，不動資料夾裡的檔）。其他的不動，第 2 步會卡住。
 //!    git 設定照登記的整理回來（`workspace::own_config`）；整理不了、連現在在哪一版都讀不出來的，第 1 步之後就卡住。
+//!    做完、問 GitHub 之前量一次兩份資料夾的樣子寫進 `<keep>.left.json` 的 `first`（同一次放棄已經量過就沿用）：
+//!    斷線那段時間改的不會被當成原本就有的。量不出來的先記著，關完 PR 就卡住；寫不進去的關完 PR 交 `retry`。
 //! 1. 有 PR 就 `gh pr view`，不管資料檔記的是什麼狀態（可能是假的或舊的）：先認是不是這件的（分支名對得上；控制程式那份
 //!    不在、讀不到自己的分支名時照命名規則認，`branch::named_for`），不是的不碰。是的 → 開著就 `gh pr close`（不刪分支、不留言），
 //!    只有讀不到自己的分支名、紀錄又寫已合併的不關（認不準）；已合併、已關掉照實記；
@@ -40,10 +45,23 @@
 //!    gitleaks 逾時 → 再試；其他沒查完（沒給 gitleaks、被換過、讀不懂）→ 卡住。`mark("tidy:pushed")`。
 //!    c. 專案沒有遠端（只登記本機 repo）：不推。控制程式那份的 origin 就是你的 repo，只讀地抓同名分支來比：
 //!    HEAD 是它的祖先或就是它 → 照刪；不是 → 卡住，印要留時自己抓的指令。控制程式不寫你的 repo。
-//! 3. `workspace::remove_copies`：AI 那份、控制程式那份、`.kept-` 舊份、暫存處、歸屬記號（`cleanup:ai`、`cleanup:control`）。
-//! 4. 結果一律交「過」，`facts` 帶 `tidy_state`（`done`／`retry`／`stuck`）、`tidy_detail`（給人看的那句）、
-//!    `tidy_pr`（這次看到 PR 已關掉或已合併才有）。連不上、`gh` 沒登入或沒裝 → `retry`（不附刪除指令：沒推的可能還沒推）；
-//!    再試也一樣的 → `stuck`，附要留的指令與自己刪的指令。
+//! 3. 核對再寫 `left`（`settle_left`）：AI 那份、舊份再看一次有沒有還沒存的，控制程式那份的 HEAD 是不是剛存好的那顆；
+//!    不是就回第 2 步，最多 3 次，還在變交 `retry`。都存了：AI 那份與舊份的內容用剛才那次算的，工作分支用現在的，
+//!    控制程式那份的操作紀錄多出來的只有存的時候寫的才用現在的；其他一律用 `first` 的（存不了的東西途中動過，第二段會比出來停下）。
+//!    沒開過分支的（計畫階段）沒有東西要存，`left` 就是 `first`。
+//! 4. 刪掉 `refs/foreman/tidy-deleting`，交 `todo`，`facts` 帶 `tidy_saved`（東西現在在哪、怎麼拿回來）。第一段沒有刪資料夾的程式。
+//!
+//! 第二段（`delete_if_as_left`）：不關 PR、不抓主分支、不連 GitHub。只整理本機的 git 設定（整理不了就卡住），然後：
+//! 1. 三種資料夾都不在 → 只剩暫存處，清完交 `done`。控制程式那份不在、記的卻是在 → 卡住。
+//! 2. 有 `tidy-deleting`、AI 那份不在、記的是在 → 上次比過、刪到一半被砍，接著刪。其他情況有這個記號，先刪掉再從頭比。
+//! 3. 有程式在兩份裡（讀 `/proc`，列不出來也算）→ 交 `todo`、不帶 `tidy_saved`，巡查往後 5 分鐘。
+//! 4. 重量一次跟 `left` 整份一樣 → 寫 `tidy-deleting` → `workspace::remove_copies`（AI 那份、控制程式那份、`.kept-` 舊份、暫存處、
+//!    歸屬記號，`cleanup:ai`、`cleanup:control`）→ 刪 `.left.json` → `done`「兩份資料夾已刪」。
+//! 5. 不一樣、記下的樣子讀不懂、不見、不是這次放棄的 → `stuck`，原因寫哪一份哪裡不一樣，資料夾都留著，什麼都不存。
+//!
+//! 結果一律交「過」，`facts` 帶 `tidy_state`（`todo`／`done`／`retry`／`stuck`）、`tidy_detail`（給人看的那句）、
+//! `tidy_pr`（這次看到 PR 已關掉或已合併才有）、`tidy_saved`（第一段存好時）。連不上、`gh` 沒登入或沒裝 → `retry`（不附刪除指令：沒推的可能還沒推）；
+//! 再試也一樣的 → `stuck`，附要留的指令與自己刪的指令。
 //!
 //! 之後要做「放棄後復原」的線注意：收完資料夾就不在了，GitHub 上的分支還在；開工作不能指定分支，另開一件是從最新的主分支重做。
 
@@ -52,13 +70,15 @@ use super::super::github::push::{remote_head, taken_out};
 use super::super::github::{
     NoMode, Step, fetch_branch, gh_json, gh_ok, have, is_ancestor, mode_of, short,
 };
-use super::super::message::{OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcome};
+use super::super::message::{OrderDropped, OrderPr, OrderWorkspace, ProgramOrder, ProgramOutcome};
 use super::branch::{PREFIX, named_for};
+use super::left::{self, AI, CONTROL, Content, Froms, Shape, present};
 use super::open::{NoMain, fetch_main, settle};
 use super::{
     CI_DIR, MERGED, PrNow, PrState, ci, merged_own, merged_with, need, origin_url, pr_now,
     rerun_mark,
 };
+use crate::build_sweep;
 use crate::github::gh::Gh;
 use crate::outbound::{self, Ci, Sent};
 use crate::store::{PrEnd, TidyState};
@@ -79,6 +99,16 @@ pub const ACTION: &str = "tidy-dropped";
 pub const STATE: &str = "tidy_state";
 pub const DETAIL: &str = "tidy_detail";
 pub const PR: &str = "tidy_pr";
+/// 第一段存好時交回的那句（東西現在在哪、怎麼拿回來）：巡查記進 `tidies.saved`，從那一刻起算 `KEEP`。
+pub const SAVED: &str = "tidy_saved";
+
+/// 存好之後資料夾留多久才刪（`Config::tidy_keep` 的預設）。一天：使用者 12-30 定的（按錯了找得回來）。
+/// 什麼時候改：使用者說太長佔硬碟、或太短來不及發現時，由他決定。
+pub const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+/// 第二段到期時有程式在資料夾裡跑，交回 `todo` 的那句（巡查往後 5 分鐘再看）。
+pub const BUSY: &str = "有程式在資料夾裡跑，先不刪";
+
+pub use super::left::left_file;
 
 /// 連不上、沒登入隔多久再派（巡查設定 `Config::tidy_retry` 的預設）。5 分鐘：登入、網路恢復後不用等太久，
 /// 一直壞的時候一小時也只打 12 次。之後新首頁有〔重試〕按鈕、或收尾要趕在別的事之前做完時再縮短。
@@ -89,21 +119,21 @@ pub const LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// 存之前的 HEAD（見檔頭第 2a 步）。
 const REF_FROM: &str = "refs/foreman/tidy-from";
+/// 第二段比過了、正在刪（見檔頭第二段第 2 步）。
+const REF_DELETING: &str = "refs/foreman/tidy-deleting";
+/// 第一段第 2、3 步最多來回幾次（資料夾一直在變就交 `retry`）。3 次：剛按放棄時 AI 可能正好寫完最後一筆，
+/// 重存一兩次就停；超過還在變的多半是有程式一直在寫，再試下去只是佔著收尾工人，交給 5 分鐘後那次。
+/// 調大只會讓這種情況多佔一點時間，不影響刪不刪（刪之前第二段照樣整份比過）。
+const SETTLE_ROUNDS: u32 = 3;
 
 /// 控制程式那份還原不了時，為什麼停。
 const UNSURE: &str = "看不出有沒有還沒推的，不推，資料夾先不刪。";
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "收尾照檔頭的步驟走，每一步留記號；前面查到的 PR 決定後面能不能刪"
-)]
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let ws = match need(order) {
         Ok(ws) => ws,
         Err(o) => return Ok(o),
     };
-    let mut said: Vec<String> = Vec::new();
-    let control = &ws.control;
     // 資料夾是捷徑：不關 PR、不存、不刪，過幾分鐘再看。走到 `snapshot` 才回錯會變成卡住、之後沒有東西重派。
     for dir in std::iter::once(ws.ai.clone()).chain(kept_copies(&ws.ai, order.job)?) {
         if let Err(why) = workspace::own_dir(&dir) {
@@ -114,6 +144,20 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
             return Ok(outcome(TidyState::Retry, detail, None));
         }
     }
+    match ws.dropped.as_ref().filter(|d| d.delete) {
+        Some(d) => delete_if_as_left(order, ws, d, mark),
+        None => save(order, ws, mark),
+    }
+}
+
+/// 第一段（見檔頭）：關 PR、存，記下樣子，不刪。
+#[expect(
+    clippy::too_many_lines,
+    reason = "收尾照檔頭的步驟走，每一步留記號；前面查到的 PR 決定後面怎麼存"
+)]
+fn save(order: &ProgramOrder, ws: &OrderWorkspace, mark: Mark) -> Result<ProgramOutcome, String> {
+    let mut said: Vec<String> = Vec::new();
+    let control = &ws.control;
     // 測試動過控制程式那份、又被砍：先清鎖檔、整理 git 設定，再還原。放在問 PR 之前，才讀得到自己的分支名、關得到自己的 PR；
     // 也放在 `opened` 之前：記號全被刪掉時，還原了才看得出開過分支。還原不了的先記著，關完 PR 才停。
     let mut cannot = None;
@@ -141,6 +185,26 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         };
         if cannot.is_none() && opened(control)? {
             back_to_work_branch(ws, order.job)?;
+        }
+    }
+    // 記下開始存之前的樣子（`first`）：問 GitHub 之前量，斷線那段時間改的才不會被當成原本就有的。還原不了的不量，關完 PR 就停。
+    let mut unmeasured = None;
+    let mut unwritable = None;
+    // 控制程式那份讀不出在哪一版的也不量：關完 PR 就會照原本的那句停下（`head` 那道）。
+    // 已經擋下的（含 git 設定整理不了）不下 `git rev-parse`：設定檔被換成管道時 git 會一直等，PR 就關不掉。
+    let readable = || !git_dir(control).is_dir() || head(control).is_ok();
+    if let Some(d) = &ws.dropped
+        && cannot.is_none()
+        && readable()
+    {
+        match left::load(&d.keep) {
+            Ok(Some(f)) if f.since == d.since => {}
+            // 讀不懂的不蓋掉：可能已經存過一半，重量會把途中改的當成原本就有的。
+            Err(why) => unmeasured = Some(why),
+            Ok(_) => match measure(ws, order.job, None) {
+                Ok(first) => unwritable = left::save(&d.keep, d.since, first, None).err(),
+                Err(why) => unmeasured = Some(why),
+            },
         }
     }
     // 第 1 步：PR。紀錄不直接信：有 GitHub 可問就一律問，查到是這件的才填 `pr`。沒有 GitHub 可問、紀錄卻寫已合併的當成沒合併。
@@ -246,6 +310,19 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         said.push(format!("{why}{unseen}"));
         return Ok(stuck(ws, order, said.join("；"), seen_pr));
     }
+    if let Some(why) = unmeasured {
+        said.push(format!(
+            "記不下資料夾現在的樣子（{why}），之後比不出有沒有動過，不存，資料夾先不刪。{unseen}"
+        ));
+        return Ok(stuck(ws, order, said.join("；"), seen_pr));
+    }
+    if let Some(why) = unwritable {
+        let mins = RETRY_AFTER.as_secs() / 60;
+        said.push(format!(
+            "記下的樣子寫不進去（{why}），還沒存，{mins} 分鐘後再試"
+        ));
+        return Ok(outcome(TidyState::Retry, said.join("；"), seen_pr));
+    }
     if git_dir(control).is_dir()
         && let Err(e) = head(control)
     {
@@ -255,44 +332,281 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         ));
         return Ok(stuck(ws, order, said.join("；"), seen_pr));
     }
-    // 第 2 步：分支。
-    if git_dir(control).is_dir() {
-        let kept = if opened(control)? {
-            keep_branch(order, ws, pr.as_ref(), unseen, mark)?
-        } else if lost_base(ws, order.job)? {
-            Kept::Stuck(
-                "控制程式那份裡「從哪一版開的分支」那個記號不見了，看不出有沒有還沒推的，不推，資料夾先不刪。"
-                    .to_string(),
-            )
+    // 第 2、3 步：存，再核對有沒有還沒存的；途中又改過就再存一次。
+    let before = said.len();
+    let mut rounds = 0;
+    loop {
+        said.truncate(before);
+        let opened_now = git_dir(control).is_dir() && opened(control)?;
+        if git_dir(control).is_dir() {
+            let kept = if opened_now {
+                keep_branch(order, ws, pr.as_ref(), unseen, mark)?
+            } else if lost_base(ws, order.job)? {
+                Kept::Stuck(
+                    "控制程式那份裡「從哪一版開的分支」那個記號不見了，看不出有沒有還沒推的，不推，資料夾先不刪。"
+                        .to_string(),
+                )
+            } else {
+                Kept::Fine(Vec::new())
+            };
+            match kept {
+                Kept::Fine(mut more) => said.append(&mut more),
+                Kept::Retry(step) => return Ok(retry(step, seen_pr)),
+                // 前面做過什麼、哪張 PR 沒關也要看得到：卡住之後不會再跑一次。
+                Kept::Stuck(why) => {
+                    said.push(why);
+                    return Ok(stuck(ws, order, said.join("；"), seen_pr));
+                }
+            }
+        } else if std::fs::symlink_metadata(ws.ai.join(".git")).is_ok()
+            || !kept_copies(&ws.ai, order.job)?.is_empty()
+        {
+            // AI 那份是從控制程式那份複製出來的（有 `.git`）：那份不見了，比不出 AI 改了什麼，不能當成沒有。
+            said.push(format!(
+                "控制程式那份（{}）不見了（或這件本來就沒有那份），看不出 AI 的資料夾裡有沒有還沒推的改動，資料夾先不刪。\n要留：有改動的話在 {}",
+                control.display(),
+                quote(ws.ai.as_os_str())
+            ));
+            return Ok(stuck(ws, order, said.join("；"), seen_pr));
+        }
+        let Some(d) = &ws.dropped else { break };
+        let saved_head = if opened_now {
+            Some(head(control)?)
         } else {
-            Kept::Fine(Vec::new())
+            None
         };
-        match kept {
-            Kept::Fine(mut more) => said.append(&mut more),
-            Kept::Retry(step) => return Ok(retry(step, seen_pr)),
-            // 前面做過什麼、哪張 PR 沒關也要看得到：卡住之後不會再跑一次。
-            Kept::Stuck(why) => {
-                said.push(why);
-                return Ok(stuck(ws, order, said.join("；"), seen_pr));
+        match settle_left(ws, order.job, d, saved_head.as_deref())? {
+            Left::Written => break,
+            Left::Again if rounds + 1 < SETTLE_ROUNDS => rounds += 1,
+            Left::Again => {
+                let mins = RETRY_AFTER.as_secs() / 60;
+                said.push(format!("資料夾一直在變，等一下再存（{mins} 分鐘後）"));
+                return Ok(outcome(TidyState::Retry, said.join("；"), seen_pr));
             }
         }
-    } else if std::fs::symlink_metadata(ws.ai.join(".git")).is_ok()
-        || !kept_copies(&ws.ai, order.job)?.is_empty()
-    {
-        // AI 那份是從控制程式那份複製出來的（有 `.git`）：那份不見了，比不出 AI 改了什麼，不能當成沒有。
-        said.push(format!(
-            "控制程式那份（{}）不見了（或這件本來就沒有那份），看不出 AI 的資料夾裡有沒有還沒推的改動，資料夾先不刪。\n要留：有改動的話在 {}",
-            control.display(),
-            quote(ws.ai.as_os_str())
-        ));
-        return Ok(stuck(ws, order, said.join("；"), seen_pr));
     }
-    // 第 3 步：刪。
+    // 第 4 步：上次第二段留下的「正在刪」記號拿掉（這是新的一次放棄），交回存好的那句。這一段不刪資料夾。
+    if git_dir(control).is_dir() {
+        Git::local(control)
+            .args(["update-ref", "-d", REF_DELETING])
+            .run()?;
+    }
+    Ok(saved(said.join("；"), seen_pr))
+}
+
+/// 第一段第 3 步的結果。
+enum Left {
+    /// 都存了，`left` 寫好了。
+    Written,
+    /// 途中又改過：回第 2 步。
+    Again,
+}
+
+/// 量一次整份樣子（`left.rs`）。第一次量（`before` 空的）的起點：AI 那份是上次同步的內容（沒有就 HEAD 的），
+/// 控制程式那份是它自己 HEAD 的，舊份是它自己的 HEAD 那顆（讀不到用起點）；第二段照記下的。
+fn measure(
+    ws: &OrderWorkspace,
+    job: crate::store::JobId,
+    before: Option<&Shape>,
+) -> Result<Shape, String> {
+    let control = &ws.control;
+    let has_control = git_dir(control).is_dir();
+    let (ai, ctl) = if has_control && before.is_none() {
+        let at_head = tree_of(control, &head(control)?)?;
+        let synced = read_ref(control, REF_AI_TREE)?.unwrap_or_else(|| at_head.clone());
+        (Some(synced), Some(at_head))
+    } else {
+        (None, None)
+    };
+    let kept_from = |k: &Path| -> Result<String, String> {
+        let base = match read_ref(control, REF_BASE)? {
+            Some(b) => b,
+            None => head(control)?,
+        };
+        let k0 = kept_head(k)
+            .filter(|k| have(control, k).unwrap_or(false))
+            .unwrap_or(base);
+        tree_of(control, &k0)
+    };
+    let froms = Froms {
+        ai,
+        control: ctl,
+        kept: &kept_from,
+        before,
+    };
+    left::measure(&ws.ai, control, &kept_copies(&ws.ai, job)?, &froms)
+}
+
+/// 第一段第 3 步（見檔頭）：核對都存了才寫 `left`。`saved_head` 是第 2 步做完時控制程式那份的 HEAD（沒開過分支是空的）。
+fn settle_left(
+    ws: &OrderWorkspace,
+    job: crate::store::JobId,
+    d: &OrderDropped,
+    saved_head: Option<&str>,
+) -> Result<Left, String> {
+    let file = left::load(&d.keep)?
+        .filter(|f| f.since == d.since)
+        .ok_or("記下的樣子剛寫過，卻讀不到")?;
+    let mut left = file.first.clone();
+    let Some(saved_head) = saved_head else {
+        // 沒開過分支：沒有東西要存，`left` 就是 `first`（草稿本來就不存，叫 `unsaved` 會永遠說還有沒存的）。
+        left::save(&d.keep, d.since, file.first, Some(left))?;
+        return Ok(Left::Written);
+    };
+    let control = &ws.control;
+    let main = workspace::main_ref(&ws.project.branch);
+    let mut again = false;
+    // `placing` 在時 AI 那份存不了（換檔換到一半），照 `first` 的，途中動過第二段會停下。
+    if present(&ws.ai) && read_ref(control, REF_PLACING)?.is_none() {
+        let (snap, changed, from) = unsaved(control, &ws.ai, &main)?;
+        again |= changed;
+        if let Some(c) = left.copy_mut(AI).filter(|c| c.here) {
+            c.content = Some(Content {
+                tree: snap.tree,
+                from,
+            });
+        }
+    }
+    let base = read_ref(control, REF_BASE)?.ok_or("起點剛校正過卻讀不到")?;
+    for k in kept_copies(&ws.ai, job)? {
+        let p = kept_pending(control, &base, &k)?;
+        again |= p.pending;
+        let name = k
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if let Some(c) = left.copy_mut(&name).filter(|c| c.here) {
+            c.content = Some(Content {
+                tree: p.snap.tree,
+                from: p.from,
+            });
+        }
+    }
+    if head(control)? != saved_head || again {
+        return Ok(Left::Again);
+    }
+    // 控制程式那份：工作分支用現在的（存的時候自己會往前移）；操作紀錄多出來的只有存的時候寫的才用現在的，有別的行留 `first` 的。
+    let now = left::git_look(control)?;
+    if let (Some(c), Some(now)) = (left.copy_mut(CONTROL), now)
+        && let Some(g) = c.git.as_mut()
+    {
+        if let Some(b) = branch(control)?.filter(|b| named_for(b, job)) {
+            let r = format!("refs/heads/{b}");
+            if let Some(at) = now.refs.get(&r) {
+                g.refs.insert(r, at.clone());
+            }
+        }
+        if left::only_tidy_lines(control, g)? {
+            g.log_len = now.log_len;
+            g.log_hash = now.log_hash;
+        }
+    }
+    left::save(&d.keep, d.since, file.first, Some(left))?;
+    Ok(Left::Written)
+}
+
+/// 第二段（見檔頭）：比過才刪。`remove_copies` 在這個檔只有這裡叫，比與刪在同一支裡。
+fn delete_if_as_left(
+    order: &ProgramOrder,
+    ws: &OrderWorkspace,
+    d: &OrderDropped,
+    mark: Mark,
+) -> Result<ProgramOutcome, String> {
+    let control = &ws.control;
+    let has_control = git_dir(control).is_dir();
+    let keep = |why: String| Ok(stuck(ws, order, why, None));
+    // 只動本機：設定被換過的話，下面量的時候 git 會讀到別處。
+    if has_control && let Err(why) = own_config::point_origin(control, None) {
+        return keep(format!("{why}，資料夾先不刪。"));
+    }
+    let file = left_file(&d.keep);
+    let left = match left::load(&d.keep) {
+        Ok(Some(f)) if f.since != d.since => {
+            return keep(
+                "記下的樣子是上一次放棄的，比不出這次之後有沒有動過，資料夾先不刪。".to_string(),
+            );
+        }
+        Ok(Some(f)) => match f.left {
+            Some(l) => l,
+            None => {
+                return keep(
+                    "記下的樣子還沒核對完就到了刪的時候，比不出有沒有動過，資料夾先不刪。"
+                        .to_string(),
+                );
+            }
+        },
+        Ok(None) => {
+            return keep(format!(
+                "記下的樣子（{}）不見了，比不出有沒有動過，資料夾先不刪。",
+                file.display()
+            ));
+        }
+        Err(why) => {
+            return keep(format!(
+                "記下的樣子讀不懂（{why}），比不出有沒有動過，資料夾先不刪。"
+            ));
+        }
+    };
+    let kept = kept_copies(&ws.ai, order.job)?;
+    let (ai_here, control_here) = (present(&ws.ai), present(control));
+    let gone = !ai_here && !control_here && kept.is_empty();
+    if !gone && !control_here && left.here(CONTROL) {
+        return keep(format!(
+            "控制程式那份（{}）不見了，AI 那份或舊份還在，比不出有沒有動過，資料夾先不刪。",
+            control.display()
+        ));
+    }
+    let deleting = has_control && read_ref(control, REF_DELETING)?.is_some();
+    // `remove_copies` 第一件事就是把 AI 那份改名搬開：還在原位＝什麼都還沒刪，要從頭比。
+    let resume = gone || (deleting && !ai_here && left.here(AI));
+    if !resume {
+        if deleting {
+            Git::local(control)
+                .args(["update-ref", "-d", REF_DELETING])
+                .run()?;
+        }
+        let busy = match build_sweep::in_use(Path::new("/proc")) {
+            Ok(used) => [&ws.ai, control]
+                .iter()
+                .any(|dir| build_sweep::has_user(dir, &used)),
+            Err(_) => true,
+        };
+        if busy {
+            return Ok(outcome(TidyState::Todo, BUSY.to_string(), None));
+        }
+        let now = match measure(ws, order.job, Some(&left)) {
+            Ok(now) => now,
+            Err(why) => {
+                return keep(format!(
+                    "量不出資料夾現在的樣子（{why}），比不出有沒有動過，資料夾先不刪。"
+                ));
+            }
+        };
+        if now != left {
+            let diff = left::differ(control, &left, &now);
+            return keep(format!(
+                "放棄之後資料夾裡又有變動，先不刪：{}",
+                diff.join("，")
+            ));
+        }
+        if has_control {
+            let mark_at = left
+                .copy(CONTROL)
+                .and_then(|c| c.content.as_ref())
+                .map_or_else(|| head(control), |c| Ok(c.tree.clone()))?;
+            set_ref(control, REF_DELETING, &mark_at)?;
+        }
+        mark("tidy:deleting")?;
+    }
     let work = ws.ai.parent().ok_or("AI 那份沒有上層資料夾")?;
     let places = Places::beside_work(work);
     workspace::remove_copies(&places, order.job, ws.staging.as_deref(), mark)?;
-    said.push("兩份資料夾已刪".to_string());
-    Ok(outcome(TidyState::Done, said.join("；"), seen_pr))
+    match std::fs::remove_file(&file) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{} 刪不掉：{e}", file.display())),
+    }
+    Ok(outcome(TidyState::Done, "兩份資料夾已刪".to_string(), None))
 }
 
 /// 關 PR 的結果。
@@ -722,6 +1036,12 @@ fn keep_branch(
     match &there {
         // 就是 HEAD、或 HEAD 在它的歷史裡（同事在 PR 上多推過）：控制程式那份的都在上面了。
         Some(t) if *t == now || (have(control, t)? && is_ancestor(control, &now, t)?) => {
+            // 照東西現在在哪寫，不照這次做了什麼：推完還沒回報就被砍，重跑時也寫得出拿法。
+            said.push(if local {
+                format!("程式碼都在你的 repo 的分支 {b} 上")
+            } else {
+                format!("程式碼都在 GitHub 的分支 {b} 上，要找回就 git fetch origin {b}")
+            });
             return Ok(Kept::Fine(said));
         }
         // 它在 HEAD 的歷史裡：照推（只往前推）。
@@ -889,6 +1209,42 @@ fn kept_head(kept: &Path) -> Option<String> {
     (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then_some(sha)
 }
 
+/// 一份舊份現在的內容、量的起點，與有沒有還沒存的（`kept_pending`）。
+struct KeptNow {
+    snap: crate::workspace::Snap,
+    /// 舊份自己的 HEAD 那顆（K0，讀不到用起點）。
+    k0: String,
+    /// K0 的內容：量的起點。
+    from: String,
+    pending: bool,
+}
+
+/// 舊份有沒有還沒存的（見檔頭 2a）。沒改動＝內容跟分支歷史上某一版一樣（取回過、或存過）：只比內容，不看提交訊息——
+/// 第一段重試途中同一份再改過，就對不上、會再存一次。不能只跟 K0 比：取回只把提交存進控制程式那份，
+/// 舊份自己的 HEAD 一直停在它被複製出來那時，取回過的內容跟 K0 也不一樣。存過的 K1 是接上那顆的第二個上一顆，也在歷史裡。
+fn kept_pending(control: &Path, base: &str, kept: &Path) -> Result<KeptNow, String> {
+    let k0 = kept_head(kept)
+        .filter(|k| have(control, k).unwrap_or(false))
+        .unwrap_or_else(|| base.to_string());
+    let from = tree_of(control, &k0)?;
+    let snap = snapshot(control, kept, &from)?;
+    let saved_trees = Git::local(control)
+        .args(["log", "--format=%T"])
+        .arg(format!("{base}..HEAD"))
+        .run()?;
+    let pending = !(snap.tree == from
+        || snap.tree == tree_of(control, base)?
+        || String::from_utf8_lossy(&saved_trees.stdout)
+            .lines()
+            .any(|t| t == snap.tree));
+    Ok(KeptNow {
+        snap,
+        k0,
+        from,
+        pending,
+    })
+}
+
 /// 存一份舊份（見檔頭 2a）。沒改動、已經存過回 `None`；存了回帶不走的檔。
 fn save_kept(
     control: &Path,
@@ -901,33 +1257,10 @@ fn save_kept(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let joined = format!("接上舊份 {name}（分支內容不變）");
-    let subjects = Git::local(control)
-        .args(["log", "--format=%s"])
-        .arg(format!("{base}..HEAD"))
-        .run()?;
-    if String::from_utf8_lossy(&subjects.stdout)
-        .lines()
-        .any(|l| l == joined)
-    {
-        return Ok(None);
-    }
-    let k0 = kept_head(kept)
-        .filter(|k| have(control, k).unwrap_or(false))
-        .unwrap_or_else(|| base.to_string());
-    let from = tree_of(control, &k0)?;
-    let snap = snapshot(control, kept, &from)?;
-    // 沒改動＝內容跟分支歷史上某一版一樣（取回過）。不能只跟 K0 比：取回只把提交存進控制程式那份，
-    // 舊份自己的 HEAD 一直停在它被複製出來那時，取回過的內容跟 K0 也不一樣。
-    let saved_trees = Git::local(control)
-        .args(["log", "--format=%T"])
-        .arg(format!("{base}..HEAD"))
-        .run()?;
-    if snap.tree == from
-        || snap.tree == tree_of(control, base)?
-        || String::from_utf8_lossy(&saved_trees.stdout)
-            .lines()
-            .any(|t| t == snap.tree)
-    {
+    let KeptNow {
+        snap, k0, pending, ..
+    } = kept_pending(control, base, kept)?;
+    if !pending {
         return Ok((!snap.stuck.is_empty()).then(|| {
             snap.stuck
                 .iter()
@@ -958,19 +1291,21 @@ fn save_kept(
 /// 跟上次同步的一樣、分支與主分支（`main`）的歷史裡卻沒有那個內容，也算還沒取回：取回過的提交被弄掉了（分支與 `ai-head` 一起退回去）。
 /// 合到一半的除外：那時同步的是帶衝突記號的內容，本來就不在分支上。
 /// `placing` 在＝控制程式換檔換到一半：那時 AI 那份沒有要留的東西，存起來只是半份內容。
+/// 第三個回的是量的起點（第一段第 3 步記進 `left`）。
 fn unsaved(
     control: &Path,
     ai: &Path,
     main: &str,
-) -> Result<(crate::workspace::Snap, bool), String> {
+) -> Result<(crate::workspace::Snap, bool, String), String> {
     let at_head = tree_of(control, &head(control)?)?;
     if std::fs::symlink_metadata(ai).is_err() {
         return Ok((
             crate::workspace::Snap {
-                tree: at_head,
+                tree: at_head.clone(),
                 stuck: Vec::new(),
             },
             false,
+            at_head,
         ));
     }
     let synced = read_ref(control, REF_AI_TREE)?.unwrap_or_else(|| at_head.clone());
@@ -980,7 +1315,7 @@ fn unsaved(
         && (snap.tree != synced
             || (read_ref(control, REF_MERGING)?.is_none()
                 && !in_history(control, &snap.tree, main)?));
-    Ok((snap, changed))
+    Ok((snap, changed, synced))
 }
 
 /// 工作分支或主分支的歷史裡有沒有哪一版的內容就是 `tree`。
@@ -1004,7 +1339,7 @@ fn save_ai(
         return Ok(None);
     }
     let now = head(control)?;
-    let (snap, changed) = unsaved(control, ai, main)?;
+    let (snap, changed, _) = unsaved(control, ai, main)?;
     if !changed {
         // 沒有東西要存，帶不走的檔照樣列出來（資料夾刪掉之後就沒了）。
         return Ok((!snap.stuck.is_empty()).then(|| {
@@ -1054,7 +1389,7 @@ fn commit(
 /// 分支往前移到 `to`（比對舊值 `old`：被砍重來不會移兩次）。
 fn move_head(control: &Path, to: &str, old: &str) -> Result<(), String> {
     Git::local(control)
-        .args(["update-ref", "-m", "foreman tidy", "HEAD", to, old])
+        .args(["update-ref", "-m", left::TIDY_LOG, "HEAD", to, old])
         .run()
         .map(|_| ())
 }
@@ -1106,6 +1441,12 @@ fn stuck(
     if let Some(s) = &ws.staging {
         paths.push(beside(s.join(format!("j{}-", order.job)).as_os_str(), ""));
     }
+    // 記下的樣子一起刪；存好的程式（`.bundle`）不帶：那是放棄錯了拿回來用的。
+    if let Some(d) = &ws.dropped
+        && present(&left_file(&d.keep))
+    {
+        paths.push(quote(left_file(&d.keep).as_os_str()));
+    }
     // 沒寫怎麼留的，至少說改動可能在哪；舊份一律列出來：下一行就是刪除指令，會連它們一起刪。
     let kept = kept_copies(&ws.ai, order.job).unwrap_or_default();
     let mut why = why;
@@ -1131,6 +1472,15 @@ fn stuck(
 /// 給人貼到終端機的路徑：包單引號，裡面的單引號換成 `'\''`。
 fn quote(p: &std::ffi::OsStr) -> String {
     format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
+}
+
+/// 第一段存好了：交 `todo`，`facts` 多帶 `tidy_saved`（巡查照這個起算幾點刪）。
+fn saved(said: String, pr: Option<PrEnd>) -> ProgramOutcome {
+    let mut o = outcome(TidyState::Todo, String::new(), pr);
+    if let ProgramOutcome::Passed { facts, .. } = &mut o {
+        facts.insert(SAVED.to_string(), Value::Str(said));
+    }
+    o
 }
 
 fn outcome(state: TidyState, detail: String, pr: Option<PrEnd>) -> ProgramOutcome {
