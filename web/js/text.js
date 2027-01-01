@@ -27,7 +27,8 @@ export function withCodes(text) {
   });
 }
 
-// 只換第一行：停下的原文第一行是程式寫的原因，第二行起可能是 AI 寫的（見格式說明 failed 的 raw）。
+// 只換第一行：停下的原文多半是程式寫的原因，第二行起常接 AI 寫的細節（見格式說明 failed 的 raw），只換第一行少改到別人的字。
+// 換不乾淨的：AI 那格判不過時整段都是 AI 交的理由，第一行寫了「工作 <數字>」也會被換；分得出是誰寫的要後端多送欄位，這次不做。
 export function withCodesFirstLine(text) {
   if (typeof text !== 'string') return text;
   const at = text.indexOf('\n');

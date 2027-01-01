@@ -504,6 +504,7 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
 /// 錯誤那句照印；整句都是程式組的那幾種，裡面的內部數字換成編號（`Ctx::with_codes`）。
 /// 沒列的照印數字：夾著別人寫的字（AI 引的原話、使用者打的主線名、談到哪的摘要、各種「不收」的理由），
 /// 整句換會連那些字一起改掉。新加的錯誤種類預設不換，確定整句都是程式寫的才加進來。
+/// 只列逐句查過的；`RearrangeRefused`、`WaitRefused` 這類帶 `why` 的還沒查過裡面會不會夾別人的字，先照印數字。
 pub fn shown(ctx: &Ctx, e: &StoreError) -> String {
     let program_only = matches!(
         e,
