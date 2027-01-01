@@ -43,12 +43,12 @@ use super::{
     Dropped, DueAct, DueSet, EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct,
     LaneNew, LaneOpened, LaneWrap, LaneWrapped, Ledger, LedgerAct, LeftoverDone, LeftoverWrite,
     LoanDone, LoanWrite, LookAct, MainlineDone, MainlineSet, MarkAct, Marked, Millis, MoveAct,
-    NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PaceWrite, PickAct, PreventAct,
-    PreventDone, Project, Publish, PublishOutcome, Published, QuestionDone, QuestionWrite,
-    RearrangeAct, ReopenAct, Reopening, SeenWrite, SettleAct, Settled, SettledDone, SettledWrite,
-    StoreError, SubprojectDone, SubprojectSet, SwitchAct, SwitchBack, TableRefusal, TakeBackAct,
-    TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening,
-    UpgradeWrite, WaitDone, WaitWrite, Words, apply, probe,
+    NewChild, NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PaceWrite, PickAct,
+    PreventAct, PreventDone, Project, Publish, PublishOutcome, Published, QuestionDone,
+    QuestionWrite, RearrangeAct, ReopenAct, Reopening, SeenWrite, SettleAct, Settled, SettledDone,
+    SettledWrite, StoreError, SubprojectDone, SubprojectSet, SwitchAct, SwitchBack, TableRefusal,
+    TakeBackAct, TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone,
+    UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -2864,7 +2864,8 @@ fn write_job(
 ///    不能往下走（不在本週或沒按過開始）回 `NotNow`，什麼都不寫：移出本週不換編號，比編號擋不到。
 /// 2. 這一批已經開過（同一件、同一次執行已有子工作）：只標那筆做完、回 `Already`。
 ///    拿掉這一步，第二次開會撞唯一索引回 `Db`（`tests/engine_children.rs` 的「同一筆開兩次」紅）。
-/// 3. 每件照開工作同一套算（驗凍結、驗給的資料、開始並連走），去處本週、算按過開始，專案、主線取大工作的（主線不認得就看專案）。
+/// 3. 每件照開工作同一套算（驗凍結、驗給的資料、開始並連走），去處本週、算按過開始，專案、主線取大工作的（主線不認得就看專案），
+///    子專案帶大工作挑過的（名字不在名單上、那件是統籌就不帶）。
 ///    第 i 件給的資料不對回 `BadGiven("第 i 件：…")`，會跳過核准計畫回 `NoRiskWhy`，整筆丟掉。
 fn open_children(
     conn: &mut Connection,
@@ -2918,41 +2919,62 @@ fn open_children(
     let stream = apply::mainline::inherited(&tx, stream.as_deref())?;
     let mut ids = Vec::with_capacity(req.children.len());
     for (index, child) in req.children.iter().enumerate() {
-        let nth = |e: StoreError| match e {
-            StoreError::BadGiven(d) => StoreError::BadGiven(format!("第 {} 件：{d}", index + 1)),
-            StoreError::NoRiskWhy { gate, because, .. } => StoreError::NoRiskWhy {
-                gate,
-                because,
-                child: Some(index + 1),
-            },
-            other => other,
+        let parent = Parent {
+            job: req.parent,
+            step,
+            run: req.run,
+            index,
         };
-        let opening = Opening::StartNow;
-        let prepared =
-            prepare_job(now, &child.snapshot, &child.given, None, opening, false).map_err(nth)?;
-        let fields = JobFields {
-            project: &project,
-            title: child.title.as_str(),
-            snapshot: &child.snapshot,
-            not_before: None,
-            moved_from: None,
-            stream: stream.as_ref().map(Words::as_str),
-            parent: Some(Parent {
-                job: req.parent,
-                step,
-                run: req.run,
-                index,
-            }),
-            listed: true,
-            // 子工作是巡查開的。
-            by: By::Program,
-            brief: &Brief::default(),
-        };
-        ids.push(write_job(&tx, now, &fields, &prepared)?);
+        let stream = stream.as_ref().map(Words::as_str);
+        ids.push(open_child(&tx, now, child, parent, &project, stream)?);
     }
     apply::mark_done(&tx, now, req.effect)?;
     tx.commit()?;
     Ok(Opened::Opened(ids))
+}
+
+/// 照清單開第 `parent.index` 件子工作：跟開工作同一套算，專案、主線取大工作的，子專案帶大工作挑過的（統籌的那件不帶）。
+/// 給的資料不對、會跳過核准計畫的錯補上是第幾件。
+fn open_child(
+    tx: &Transaction,
+    now: Millis,
+    child: &NewChild,
+    parent: Parent,
+    project: &str,
+    stream: Option<&str>,
+) -> Result<JobId, StoreError> {
+    let index = parent.index;
+    let nth = |e: StoreError| match e {
+        StoreError::BadGiven(d) => StoreError::BadGiven(format!("第 {} 件：{d}", index + 1)),
+        StoreError::NoRiskWhy { gate, because, .. } => StoreError::NoRiskWhy {
+            gate,
+            because,
+            child: Some(index + 1),
+        },
+        other => other,
+    };
+    let opening = Opening::StartNow;
+    let prepared =
+        prepare_job(now, &child.snapshot, &child.given, None, opening, false).map_err(nth)?;
+    let leads = prepared.table.leads();
+    let brief = Brief {
+        sub: apply::subproject::inherited(tx, parent.job, project, leads)?,
+        ..Brief::default()
+    };
+    let fields = JobFields {
+        project,
+        title: child.title.as_str(),
+        snapshot: &child.snapshot,
+        not_before: None,
+        moved_from: None,
+        stream,
+        parent: Some(parent),
+        listed: true,
+        // 子工作是巡查開的。
+        by: By::Program,
+        brief: &brief,
+    };
+    write_job(tx, now, &fields, &prepared)
 }
 
 /// 表名發布過時，開工作用的這份要等於現行版或試用版（照清單開的子工作只准現行版）；不是就回 `NotPublished`，整筆不寫。
