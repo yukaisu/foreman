@@ -63,6 +63,7 @@ fn site(test: &str) -> Site {
             pr_title: None,
             keep_running: None,
             only_you: None,
+            merge_behind: false,
         };
         w.handle()
             .set_project(project, foreman::store::By::Cli)

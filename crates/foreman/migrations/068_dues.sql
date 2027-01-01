@@ -1,4 +1,4 @@
--- 資料檔第 67 版：工作的截止日（`foreman job new --due`、`foreman job edit --due`，store/due.rs）。
+-- 資料檔第 68 版：工作的截止日（`foreman job new --due`、`foreman job edit --due`，store/due.rs）。
 -- 只增不改：每改一次記一列，現在的截止日是那件 id 最大那列的 due；due 是空的表示拿掉了。
 -- 改前改後、為什麼改（why）、誰改的（who：you 是本人在終端機，editor 是編輯器裡的 AI）都留在這張表，不另寫歷史。
 -- 刻意不動 jobs：改截止日不加那件的版本號、不換 updated_at，「有新動靜再說」的晚點提醒、面板「停了幾天」不受影響。

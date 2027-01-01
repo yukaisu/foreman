@@ -511,6 +511,59 @@ fn a_red_rerun_goes_to_the_ai() {
     );
 }
 
+/// 專案登記了落後主分支照合：不併主分支，補跑的是你同意的那一版本身；沒過之後主分支又動也不多跑一次
+/// （下一輪不併主分支，再跑還是同一份內容），直接交回「不過」。主分支沒動、補跑過了照樣合你同意的那一版。
+/// 拿掉 `Rerun::red` 的「專案沒打開」條件，跑的次數會多兩次。
+#[test]
+fn merge_behind_reruns_this_version_once_and_hands_a_red_back() {
+    each(
+        &[false, true],
+        |red| {
+            let r = moved(&format!("behind-{red}"));
+            no_machine_for(&r.d.site, &r.d.head());
+            r
+        },
+        |red, r| {
+            if *red {
+                r.plan(&[RED]);
+            }
+            let mut order = r.order();
+            order.workspace.as_mut().unwrap().project.merge_behind = true;
+            let main = r.off_main();
+            let mut left = *red;
+            let done = r.act_with(&order, &mut |r, m| {
+                if m == "checks:first" && std::mem::take(&mut left) {
+                    r.main_moves("again");
+                }
+                Ok(())
+            });
+            let done = done.unwrap();
+            let head = r.d.head();
+            assert_eq!(r.d.site.remote_branch(BRANCH).unwrap(), head, "沒推");
+            if !*red {
+                let pr = pr_of(&done.outcome);
+                assert_eq!(
+                    (pr.state.as_str(), pr.carried, &pr.head),
+                    ("merged", false, &head)
+                );
+                assert_eq!((r.ran(), r.d.merges()), (1, 1));
+                assert_eq!(done.checks.unwrap().head, head, "跑的是你同意的那一版");
+                return;
+            }
+            assert_eq!(r.ran(), 2, "只有那一次整套與單獨重跑紅的，沒有再跑一次");
+            let ProgramOutcome::Failed { pr: Some(pr), .. } = &done.outcome else {
+                panic!("{:?}", done.outcome);
+            };
+            assert_eq!(
+                (&pr.head, pr.state.as_str(), pr.carried),
+                (&head, "checking", false)
+            );
+            assert_ne!(r.off_main(), main, "主分支真的動過");
+            assert_eq!(r.d.merges(), 0);
+        },
+    );
+}
+
 /// 沒過之後主分支又動、併的時候衝突：交回衝突，不帶前一版的檢查結果。
 #[test]
 fn a_conflict_after_a_red_rerun_carries_no_result() {

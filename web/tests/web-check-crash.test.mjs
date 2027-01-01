@@ -59,11 +59,12 @@ test('還在開第一件工作時被砍也一樣', async () => {
   assert.deepEqual(await killed('early', 'SIGTERM', { SLOW_JOB: '1' }), { code: 143, left: [] });
 });
 
+// 走 main()，開瀏覽器前會排隊：鎖指到自己的暫存資料夾，真的那把被別人握著時照樣過。
 test('配假資料那種（沒開暫存資料夾）被停掉，結束碼也是那個訊號的', async () => {
   const pw = mkdtempSync(join(root, 'pw'));
   writeFileSync(join(pw, 'index.mjs'), "export const chromium = { launch: () => { console.log('launch'); setInterval(() => {}, 1000); return new Promise(() => {}); } };");
   for (const [sig, want] of [['SIGTERM', 143], ['SIGINT', 130]]) {
-    const c = spawn(process.execPath, [new URL(CHECK).pathname, '--self-test'], { env: { ...process.env, FOREMAN_PLAYWRIGHT: pw }, stdio: ['ignore', 'pipe', 'inherit'] });
+    const c = spawn(process.execPath, [new URL(CHECK).pathname, '--self-test'], { env: { ...process.env, FOREMAN_PLAYWRIGHT: pw, FOREMAN_BROWSER_LOCK: join(root, 'browser.lock') }, stdio: ['ignore', 'pipe', 'inherit'] });
     let said = '';
     c.stdout.on('data', (d) => (said += d));
     await until(() => said.includes('launch'), '假瀏覽器');

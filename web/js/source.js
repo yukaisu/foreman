@@ -2,10 +2,13 @@
 //   {transport: 'up'|'down', now: 毫秒, snapshot: 一包首頁資料或 null, error: null | {kind: 'missing'|'unreachable'|'unreadable', name}}
 //   unreadable：控制程式有回、但讀不到資料檔（503），另帶 raw（它說的原因）。
 // 網頁程式裡只有這支能讀真的時鐘；畫面算「等多久」一律用 viewNow()（整包的時間加上拿到之後過了多久），按鈕倒數用 nowMs()。
+// 每次拿到整包就換一份工作編號的對照（text.js 的 setCodes）。
 // 另有送配對碼（pair）、送按鈕（act）、拿面板內容（panel：一件工作、改版報告、回報全文、某天的每日整理、過去的早會稿）、
 // 拿產出的檔（file）、聽「有變了」（watch）：網址照格式說明。
 // 開發時由 scripts/web-dev.mjs 的假後端照假資料回答；網址帶 ?f=<情境>，真的後端忽略它。
 // 假資料不會因為按了鈕就變，所以按過的結果在這裡疊上去；只在回應帶 X-Fake-Backend: 1（只有假後端會送）時才疊。
+
+import { setCodes } from './text.js';
 
 const DEFAULT = 'normal';
 // 送出等多久沒回當連不上。
@@ -243,6 +246,8 @@ export async function load(search) {
   else if (key && snapshot.paired === false) dropStored(key);
   const now = dev.on && dev.now ? dev.now : snapshot.at;
   base = { now, got: nowMs() };
+  // 後端寫的原因只有內部數字，畫面換成編號用的對照（text.js 的 withCodes）。
+  setCodes(snapshot.jobs);
   return { transport: dev.transport === 'down' ? 'down' : 'up', now, snapshot, error: null };
 }
 

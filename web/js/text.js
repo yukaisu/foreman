@@ -1,9 +1,39 @@
-// 畫面上的句子怎麼組（純函式，不碰畫面、不讀真的時鐘；時間與時區都由呼叫端給）。
+// 畫面上的句子怎麼組（不碰畫面、不讀真的時鐘；時間與時區都由呼叫端給）。
+// 除了工作編號的對照表（setCodes），都是純函式：同樣的輸入一定得到同樣的字。
 
 // 查表只認自己的鍵：後端給了 `constructor` 這類名字時，不會查到物件原型上的函式。
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
 // 時間要是 Date 表示得出的毫秒數（正負 8.64e15 以內）才算，其他當不知道。
 const isTime = (ms) => Number.isFinite(ms) && Math.abs(ms) <= 8.64e15;
+
+// 工作的內部數字 → 給人看的編號（82 → C1038）。後端組的句子（按鈕被拒的原因、停下的原因）寫的是內部數字，
+// 畫面照這份換（withCodes）。source.js 每次收到整包就換一份，用的地方不用自己傳清單；測試用 setCodes([]) 清空。
+let codeOf = new Map();
+export function setCodes(jobs) {
+  const pairs = (Array.isArray(jobs) ? jobs : []).filter((j) => Number.isSafeInteger(j?.id) && typeof j.code === 'string' && j.code);
+  codeOf = new Map(pairs.map((j) => [j.id, j.code]));
+}
+
+// 接工作內部數字的指令動詞，跟後端 `store/codes.rs` 的 JOB_VERBS 同一份；接件號、塊號的（settle、discuss 這類）不換。
+const JOB_VERBS = ['show', 'start', 'approve', 'reject', 'retry', 'give', 'drop', 'switch-back', 'switch', 'criteria', 'said', 'attach', 'detach', 'wait', 'hold-plan', 'edit', 'takeover', 'conclusion-seen'];
+// 「工作 82」「foreman job show 82」；數字後面接英數字、或（可隔空白）接「件個次分秒天」的是在數東西，不換。
+const JOB_NUMBER = new RegExp(`(工作 |foreman job (?:${JOB_VERBS.join('|')}) )(\\d+)(?![\\dA-Za-z]| *[件個次分秒天])`, 'g');
+// 後端組的句子裡寫內部數字的地方換成編號，查不到的照原樣。只給程式組的句子用：使用者與 AI 寫的內文不要拿來過。
+export function withCodes(text) {
+  if (typeof text !== 'string' || !codeOf.size) return text;
+  return text.replace(JOB_NUMBER, (all, lead, n) => {
+    const code = codeOf.get(Number(n));
+    return code ? `${lead}${code}` : all;
+  });
+}
+
+// 只換第一行：停下的原文多半是程式寫的原因，第二行起常接 AI 寫的細節（見格式說明 failed 的 raw），只換第一行少改到別人的字。
+// 換不乾淨的：AI 那格判不過時整段都是 AI 交的理由，第一行寫了「工作 <數字>」也會被換；分得出是誰寫的要後端多送欄位，這次不做。
+export function withCodesFirstLine(text) {
+  if (typeof text !== 'string') return text;
+  const at = text.indexOf('\n');
+  return at < 0 ? withCodes(text) : `${withCodes(text.slice(0, at))}${text.slice(at)}`;
+}
 
 const WEEKDAY = { Sun: '日', Mon: '一', Tue: '二', Wed: '三', Thu: '四', Fri: '五', Sat: '六' };
 
@@ -401,7 +431,7 @@ export function headline(job) {
 export const STOPPED_MAX = 60;
 export function stoppedBecause(job) {
   if (job?.you?.kind !== 'failed') return null;
-  const first = typeof job.you.detail?.raw === 'string' ? job.you.detail.raw.split('\n').map((l) => l.trim()).find(Boolean) : null;
+  const first = typeof job.you.detail?.raw === 'string' ? withCodesFirstLine(job.you.detail.raw).split('\n').map((l) => l.trim()).find(Boolean) : null;
   if (!first) return null;
   // 照一個個字切（表情符號這類兩格的字不切壞）。
   const chars = Array.from(first);
@@ -676,7 +706,8 @@ export function pairText(reply) {
 export function resultText(reply) {
   if (!reply || typeof reply !== 'object' || typeof reply.ok !== 'boolean') return { phase: 'bad', text: '沒成功：後端出錯：回應看不懂' };
   if (reply.ok) return { phase: 'ok', text: '完成' };
-  const raw = typeof reply.raw === 'string' ? reply.raw : '';
+  // 原因 told 的原文夾著使用者的原話、主線名這類別人寫的字，不換編號（見 withCodes）；其他是程式組的句子。
+  const raw = typeof reply.raw !== 'string' ? '' : reply.reason === 'told' ? reply.raw : withCodes(reply.raw);
   switch (reply.error) {
     case 'stale':
       return { phase: 'bad', text: '沒成功：畫面過期，重新整理再按' };

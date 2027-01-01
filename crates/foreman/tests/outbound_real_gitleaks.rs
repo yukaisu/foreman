@@ -8,6 +8,8 @@
 //!    `git config --global core.hooksPath` 底下的 `gitleaks-extra.toml`，讀不到就紅。正本改了這支會紅，照正本整段重抄。
 //! 4. 合併前查別人推的提交：停下的原因不印那串值（標題或檔名裡也寫了同一串時）。
 //! 5. 抄下來的檢查紀錄：好幾行的私鑰不管落在長紀錄的哪裡都整把拿掉。gitleaks 換了切批的方式，這支會紅。
+//! 6. 推送的長改動：好幾行的私鑰（中間夾一行空的也算）不管落在哪裡都擋下；變數名與值隔著空行的照擋，
+//!    「`secret_key =` 後面沒值、隔幾行空的才是一串雜湊」照樣放行。gitleaks 換了切批的方式，這支會紅。
 //!
 //! 誘餌權杖在測試跑的時候才拼出來（原始碼不放一整串，不然 foreman 自己的提交前檢查會擋）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -15,7 +17,7 @@
 mod workspace_common;
 
 use foreman::engine::program::github::ci_log::LogLine;
-use foreman::outbound::OutboundSpec;
+use foreman::outbound::{self, OutboundSpec};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use workspace_common::no_machine::{Desk, RUN, Scene, desk};
@@ -359,5 +361,139 @@ fn a_value_blank_lines_below_its_name_is_taken_out() {
             format!("---- x::a stdout ----\n前一行\napi_key ={gap}{value}\n後一行\nfailures:\n");
         let (said, why) = copied(&mut d, &log);
         assert_eq!(said, CLEANED, "{gap:?}：{why:?}");
+    }
+}
+
+/// 推送那邊查這幾行（每行一筆，`src/big.rs` 的第幾行），回查到的每一筆在第幾行（從 1 起算）；沒查完就停。
+fn pushed(s: &Site, lines: &[String]) -> Vec<usize> {
+    let pieces: Vec<outbound::Piece> = (lines.iter().enumerate())
+        .map(|(i, l)| {
+            outbound::Piece::new(l.as_bytes(), format!("src/big.rs 第 {} 行", i + 1), true)
+        })
+        .collect();
+    match outbound::check(&spec(), &s.remote, &pieces) {
+        outbound::Verdict::Clean => Vec::new(),
+        outbound::Verdict::Hit(found) => found
+            .iter()
+            .map(|f| {
+                let n = f.where_.strip_prefix("src/big.rs 第 ").unwrap();
+                n[..n.find(' ').unwrap()].parse().unwrap()
+            })
+            .collect(),
+        other => panic!("沒查完：{other:?}"),
+    }
+}
+
+/// 一把 4,096 位元的 RSA 私鑰那麼大（約 3,300 個位元組）；`gap` 時像加過密的那種，標頭後面夾一行空的。
+fn pem(gap: bool) -> Vec<String> {
+    let name = "RSA PRIVATE KEY-----";
+    let mut key = vec![format!("-----BEGIN {name}")];
+    key.extend((0..50).map(|i| foreman_core::snapshot::fingerprint(format!("pem {i}").as_bytes())));
+    if gap {
+        key.splice(1..1, ["Proc-Type: 4,ENCRYPTED".to_string(), String::new()]);
+    }
+    key.push(format!("-----END {name}"));
+    key
+}
+
+/// 前面 `before` 個位元組上下的程式碼（`blank` 行一行空的，0 是沒有空行）、`key`、後面 200 行。
+fn change(before: usize, blank: usize, key: &[String]) -> (Vec<String>, usize) {
+    let (mut lines, mut size) = (Vec::new(), 0);
+    while size < before {
+        let i = lines.len();
+        let line = if blank > 0 && i % blank == blank - 1 {
+            String::new()
+        } else {
+            format!("fn line_{i}() {{ let x = {}; }}", i * 7_919 % 1_000_000)
+        };
+        size += line.len() + 1;
+        lines.push(line);
+    }
+    let at = lines.len() + 1;
+    lines.extend(key.iter().cloned());
+    lines.extend((0..200).map(|j| format!("fn tail_{j}() {{}}")));
+    (lines, at)
+}
+
+/// 推送的長改動裡，私鑰從 6 萬挪到 13 萬個位元組、每次挪 1,000：改前 gitleaks 自己切，8.8～9.0 萬、11.6～11.9 萬那幾個位置整把漏掉。
+/// 現在每一次都要擋下、指到那把的第一行。中間夾一行空的私鑰、改動自己有空行時也一樣。
+#[test]
+#[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
+fn a_private_key_anywhere_in_a_long_push_is_caught() {
+    let s = site("real-long-push");
+    let started = std::time::Instant::now();
+    let (lines, _) = change(120_000, 0, &[]);
+    assert_eq!(pushed(&s, &lines), Vec::<usize>::new());
+    eprintln!("12 萬個位元組查一次：{:?}", started.elapsed());
+    for (gap, blank, step) in [
+        (false, 0, 1_000),
+        (true, 0, 3_000),
+        (true, 40, 3_000),
+        (false, 40, 3_000),
+    ] {
+        for before in (60_000..130_000).step_by(step) {
+            let (lines, at) = change(before, blank, &pem(gap));
+            assert_eq!(
+                pushed(&s, &lines),
+                [at],
+                "前面 {before} 個位元組、中間夾空行 {gap}、每 {blank} 行一行空的"
+            );
+        }
+    }
+}
+
+/// 推送這邊的空行兩種送法都查：變數名與值隔著空行的擋下；「名字沒值、隔 5 行空行、另一組名字和值」擋下（拿掉空行就認不出）；
+/// 「`secret_key =` 沒值、隔 7 行空行、一串雜湊」照樣放行（跟改前一樣，不因為拿掉空行就接成一把）；
+/// 「`api_key =` 換行接值」與 YAML「`api_key:` 換行接縮排的值」剛好落在照送那遍的切點上照樣擋下。
+#[test]
+#[ignore = "要真的 gitleaks：FOREMAN_TEST_GITLEAKS=<路徑> … -- --ignored"]
+fn blank_lines_in_a_long_push_neither_hide_nor_invent_keys() {
+    let s = site("real-long-blanks");
+    let value = token().split_off(4);
+    let with = |at: usize, put: &[String]| {
+        let mut lines: Vec<String> = (0..1_200)
+            .map(|i| format!("{i:>6} {}", "x".repeat(92)))
+            .collect();
+        lines.splice(at..at, put.iter().cloned());
+        lines
+    };
+    let blanks = |n: usize| vec![String::new(); n];
+    let split = |name: &str, gap: usize, last: &str| {
+        let mut put = vec![name.to_string()];
+        put.extend(blanks(gap));
+        put.push(last.to_string());
+        put
+    };
+    assert_eq!(
+        pushed(&s, &with(300, &split("api_key =", 1, &value))),
+        [301]
+    );
+    let other = format!("other_token = \"{value}\"");
+    assert_eq!(pushed(&s, &with(300, &split("token =", 5, &other))), [307]);
+    let hash = foreman_core::snapshot::fingerprint(b"a")[..40].to_string();
+    // 先確認這串緊接在下一行時 gitleaks 認得出來（拿掉空行那兩遍接起來就是這樣），這組才有在驗東西。
+    assert_eq!(
+        pushed(&s, &with(300, &split("secret_key =", 0, &hash))),
+        [301]
+    );
+    for at in [300, 700, 1_000] {
+        assert_eq!(
+            pushed(&s, &with(at, &split("secret_key =", 7, &hash))),
+            Vec::<usize>::new(),
+            "第 {at} 行"
+        );
+    }
+    // 每行 100 個位元組（這兩行也補到一樣長，不然切點會挪開）：照送那遍每 200 行切一刀，
+    // 第 800、1,000 行那兩刀在 8 萬、10 萬個位元組，超過 gitleaks 第一塊的約 6.5 萬，它會在那裡切開這兩行。
+    for at in [800, 1_000] {
+        for (name, val) in [
+            ("api_key =", value.clone()),
+            ("api_key:", format!("  {value}")),
+        ] {
+            let mut lines = with(0, &[]);
+            lines[at - 1] = format!("{name:>99}");
+            lines[at] = format!("{val} {}", "w".repeat(98 - val.len()));
+            assert_eq!(pushed(&s, &lines), [at], "{name} 在第 {at} 行");
+        }
     }
 }

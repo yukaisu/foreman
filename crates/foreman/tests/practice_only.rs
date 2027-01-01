@@ -30,6 +30,7 @@ fn project(remote: Option<&str>) -> Project {
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
     }
 }
 
