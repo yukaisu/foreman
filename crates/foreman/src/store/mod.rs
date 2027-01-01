@@ -24,6 +24,7 @@ pub mod read;
 pub mod risk;
 pub mod said;
 pub mod schema;
+pub mod search;
 pub mod snap;
 pub mod sorted;
 pub mod spoken;
