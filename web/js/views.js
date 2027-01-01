@@ -278,7 +278,7 @@ function failedRows(job, d, asks, planned, data, ctx) {
   const same = block && d.why_stopped === 'cant_tell' && !criteriaChanged(c);
   return [
     kv('停止原因', stopText(job, c)),
-    kv('另一個 AI', maybeDoc(checkupText(d.checkup, ctx.now, ctx.tz))),
+    kv('原因調查', maybeDoc(checkupText(d.checkup, ctx.now, ctx.tz))),
     kv('確認事項', asks),
     ...(d.at_merge === true ? [kv('原定目標', planned), ...sourceBlocks(job, data, ctx, 'press')] : [kv('完成條件', block)]),
     kv('原文', !same && str(d.raw) ? doc(withCodesFirstLine(d.raw)) : null),

@@ -56,7 +56,7 @@ test('已決定的分三段，每一種寫什麼、連到哪件、牌子寫什�
   assert.equal(says(8), '工作 C998 已完成。證明：故意放一段 12px 的字，檢查有紅。');
   assert.equal(says(9), '已寫入 findmybook 專案的規則：「付款頁的字先給使用者看過再改。」');
   assert.equal(says(10), '已寫入所有派工附給 AI 的共用規則：「沒跑過就寫沒跑過。」');
-  assert.match(says(11), /^你的理由：只有我一個人用，固定用同一種瀏覽器。12-0\d$/);
+  assert.match(says(11), /^不採用理由：只有我一個人用，固定用同一種瀏覽器。12-0\d$/);
   const going = { ...item(9), state: 'job' };
   assert.deepEqual(badgeOf(going), ['進行中', 'run']);
   assert.match(decidedOf(going, tz).filter((x) => typeof x === 'string').join(''), /合併後 AI 才會讀取/);

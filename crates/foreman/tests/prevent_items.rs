@@ -281,7 +281,7 @@ fn decided_ones_that_happen_again() {
         );
         let note = item.note.as_deref().unwrap_or_default();
         assert_eq!(
-            note == "做過之後又發生",
+            note == "處理後再次發生",
             state == "open",
             "{}：{note}",
             item.title

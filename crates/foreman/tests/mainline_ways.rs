@@ -404,7 +404,7 @@ fn none_opens_when_no_line_can_be_told() {
     for (n, (what, way)) in FROM_ANOTHER.into_iter().chain(BY_PROJECT).enumerate() {
         let got = walk(40 + n, what, way, None, &|t| register(t, "書店線", &[]));
         let why = got.expect_err(what);
-        assert!(why.contains("專案「foreman」還沒對到主線"), "{what}：{why}");
+        assert!(why.contains("專案「foreman」尚未對應主線"), "{what}：{why}");
         assert!(!why.contains("mainline set"), "{what}：{why}");
     }
 }
@@ -423,8 +423,8 @@ fn only_the_commands_say_how_to_fix_what_could_not_open() {
     let page = foreman::web::data::home(&t.reader(), t.now)
         .unwrap()
         .to_string();
-    let why = "專案「foreman」還沒對到主線";
-    for said in ["還沒自動開", "還沒開成一批"] {
+    let why = "專案「foreman」尚未對應主線";
+    for said in ["尚未自動建立", "尚未建立批次"] {
         assert!(page.contains(&format!("{said}：{why}")), "{said}\n{page}");
     }
     assert!(!page.contains("foreman mainline"), "{page}");
@@ -439,19 +439,19 @@ fn only_the_commands_say_how_to_fix_what_could_not_open() {
     };
     let db = t.db.display();
     let fix = format!("{why}，先 foreman mainline set <主線> --project foreman --db {db}");
-    t.shows(left, &[&format!("還沒自動開：{fix}")]);
+    t.shows(left, &[&format!("尚未自動建立：{fix}")]);
     assert_eq!(small().matches(&fix).count(), 3, "{}", small());
     let shown = t.shows(from, &[]);
     assert!(!shown.contains("mainline set"), "{shown}");
 
     // 「不分專案」對不到主線，沒有指令可以補。
-    let none = "還沒開成一批：「不分專案」看不出屬於哪條主線";
+    let none = "尚未建立批次：無法判斷「不分專案」所屬的主線";
     sql(
         &t,
         &format!("UPDATE chores SET project = '不分專案', note = '{none}'"),
     );
     let said = small();
-    assert!(said.contains("看不出屬於哪條主線"), "{said}");
+    assert!(said.contains("無法判斷「不分專案」所屬的主線"), "{said}");
     assert!(!said.contains("mainline set"), "{said}");
 }
 
@@ -472,7 +472,7 @@ fn why_it_was_not_put_off_is_not_the_words_of_the_ai() {
         let lines: Vec<&str> = shown.lines().map(str::trim).collect();
         let at = lines.iter().position(|l| l.starts_with("AI 看過")).unwrap();
         assert_eq!(lines[at], "AI 看過，說不該自己做：還是舊的");
-        let not_made = "沒有另外排一件：專案「foreman」還沒對到主線，先 foreman mainline set <主線> --project foreman --db ";
+        let not_made = "沒有另外排一件：專案「foreman」尚未對應主線，先 foreman mainline set <主線> --project foreman --db ";
         assert_eq!(lines[at + 1], format!("{not_made}{db}"));
     }
     assert_eq!(asked, 2, "來源那件與變成的那件都要印");

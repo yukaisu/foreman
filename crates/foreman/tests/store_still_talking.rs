@@ -255,7 +255,7 @@ fn a_running_merge_is_stopped_whichever_way_he_agreed() {
         let taken = c.talk().taken;
         assert_eq!((taken.agreed, taken.halted), (true, true), "{how}");
         // 這句存進紀錄，談定後照樣印在卡上，所以講的是那時候。
-        let then = "那時還有 1 件沒談定（沒貨的要不要排後面），所以停下；談定後再按";
+        let then = "當時尚有 1 項未定案（沒貨的要不要排後面），因此停止；定案後請再按一次";
         c.halted(then);
         c.refused(Case::by_command);
         c.settle();
@@ -276,7 +276,7 @@ fn changing_what_was_settled_stops_the_merge_he_just_pressed() {
     c.settle();
     c.press().unwrap();
     assert!(c.sort(SETTLED, Some(1), Some("沒貨的不列")).taken.halted);
-    c.halted("談定的內容剛改過");
+    c.halted("定案內容剛修改");
     c.by_command().unwrap();
     assert_eq!(c.heads(), Vec::<String>::new());
 }
@@ -376,7 +376,7 @@ fn what_the_review_sorts_counts_before_the_very_next_step() {
         c.review(true, vec![c.row(&[THINK], kind, gist)]);
         assert_eq!(c.step(), (stops_at.to_string(), !thinks), "{:?}", c.why());
         if thinks && !has_gate {
-            c.halted("那時還有 1 件沒談定（沒貨的要不要排後面），所以停下");
+            c.halted("當時尚有 1 項未定案（沒貨的要不要排後面），因此停止");
         }
     }
 }

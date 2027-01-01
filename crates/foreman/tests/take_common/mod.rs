@@ -284,7 +284,11 @@ impl Rig {
         let row = self.row(job);
         assert_eq!(row["you"]["kind"], "conclusion");
         assert_eq!(row["you"]["detail"]["seen"], Value::Null);
-        assert_eq!(row["buttons"]["B95"], Value::Null, "還沒看過就有〔接受結論〕");
+        assert_eq!(
+            row["buttons"]["B95"],
+            Value::Null,
+            "還沒看過就有〔接受結論〕"
+        );
         let check = row["buttons"]["B96"]["check"].clone();
         let sent = self.press_seen(job, ("B95", "conclusion_accept"), check, Value::Null);
         assert_eq!(sent["ok"], false, "沒看過卻收了：{sent}");

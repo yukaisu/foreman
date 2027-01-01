@@ -585,7 +585,7 @@ fn a_failed_open_leaves_nothing_and_can_be_retried() {
         assert_eq!(reply["error"], "server", "{reply}");
         let raw = reply["raw"].as_str().unwrap();
         assert!(
-            raw.starts_with("反應記下了，但工作沒開成：") && raw.ends_with("請按〔變成工作〕"),
+            raw.starts_with("已記錄反應，但未能建立工作：") && raw.ends_with("請按〔變成工作〕"),
             "{raw}"
         );
         assert_eq!(p.jobs(), 0, "留下半件");
@@ -621,11 +621,11 @@ fn no_mainline_does_not_send_you_to_a_button_that_fails_too() {
         olds: Vec::new(),
     };
     p.w.h.set_mainline(line).unwrap();
-    let why = "專案「foreman」還沒對到主線";
+    let why = "專案「foreman」尚未對應主線";
     let reply = p.now(TODAY, "a", true);
     assert_eq!(
         reply["raw"],
-        json!(format!("反應記下了，但工作沒開成：{why}"))
+        json!(format!("已記錄反應，但未能建立工作：{why}"))
     );
     let reply = p.to_job(TODAY, "a");
     assert_eq!(reply["raw"], json!(why));

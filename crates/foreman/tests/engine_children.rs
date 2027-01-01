@@ -531,7 +531,7 @@ fn children_without_a_mainline_stop_the_parent() {
         say(round, &e.tick(at(round)).unwrap());
     }
     let project = row(&db, job).project;
-    let want = format!("子工作開不成：專案「{project}」還沒對到主線");
+    let want = format!("子工作開不成：專案「{project}」尚未對應主線");
     assert_eq!(broken_reason(&db, job), want);
     assert!(kids(&db, job).is_empty());
 }

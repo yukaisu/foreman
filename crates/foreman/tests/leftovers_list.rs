@@ -475,7 +475,7 @@ fn a_batch_that_cannot_open_says_why_and_recovers() {
     let mut t = bare("list-unpublished");
     t.wrapped(&THREE);
     assert!(t.ticks(6).is_empty());
-    let why = "還沒開成一批：小修的步驟表（small-fix）還沒發布";
+    let why = "尚未建立批次：小修的步驟表（small-fix）尚未發布";
     assert_eq!(t.list()[0].status, why);
     assert_eq!(t.states(), "open open open");
     t.publish(SMALL);

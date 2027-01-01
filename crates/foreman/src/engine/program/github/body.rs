@@ -19,7 +19,7 @@ pub const CLOSING_WORDS: &[&str] = &[
 pub const SEPARATOR: &str = "\n---\n\nAI 寫的說明：\n\n";
 
 /// 本機那次檢查留了關給 GitHub 時多寫的一行（網頁 `web/js/text.js` 的 `LEFT_LINE` 同一句）。
-pub const LEFT_LINE: &str = "這台只查排版和語法；測試在 GitHub 跑";
+pub const LEFT_LINE: &str = "本機僅檢查格式與語法；測試於 GitHub 執行";
 
 /// AI 沒交說明時分隔線後面寫的。
 pub const NO_TEXT: &str = "AI 沒交 PR 說明";

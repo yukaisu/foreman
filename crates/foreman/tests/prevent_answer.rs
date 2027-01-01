@@ -131,7 +131,7 @@ fn no_answer_does_not_pass() {
         };
         let r = t.pass(job, none);
         assert!(
-            matches!(&r, Err(StoreError::Db(why)) if why.contains("以後怎麼防")),
+            matches!(&r, Err(StoreError::Db(why)) if why.contains("預防措施")),
             "{name}：{r:?}"
         );
         assert!(matches!(t.status(job), Status::Running { .. }), "{name}");

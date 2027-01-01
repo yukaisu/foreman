@@ -169,7 +169,7 @@ pub fn list(
         all.join("、")
     };
     if let Some(why) = &view.refused {
-        out.push(format!("最後一格的 AI 交的去處沒存進去：{}", plain(why)));
+        out.push(format!("最後一步的 AI 提交的去處未儲存：{}", plain(why)));
     }
     if !view.left.is_empty() {
         out.push(format!("談定的 {} 件還沒交代：", view.left.len()));

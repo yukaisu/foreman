@@ -147,7 +147,7 @@ fn merging_it_into_one_being_merged_stops_that_one() {
     };
     let into = c.id;
     move_to(&c.w.h, old, Move::MergeInto { into }, Actor::Cli { seen }).unwrap();
-    c.halted("還有 1 件沒談定（沒貨的要不要排後面）");
+    c.halted("尚有 1 項未定案（沒貨的要不要排後面）");
 
     let kinds: Vec<(i64, String)> = c.sorted().into_iter().map(|(n, k, _)| (n, k)).collect();
     let want = [(1, SETTLED), (2, TALKING), (3, SETTLED)];
@@ -191,7 +191,7 @@ fn only_what_was_ever_open_takes_back_his_consent() {
         let version = c.now().row.version;
         merge(&c, old);
         if talked {
-            c.halted("談定的內容剛改過");
+            c.halted("定案內容剛修改");
         } else {
             c.runs("land");
             assert_eq!(c.now().row.version, version);

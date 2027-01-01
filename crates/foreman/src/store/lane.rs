@@ -306,7 +306,7 @@ pub(in crate::store) fn wrap(
         },
     };
     let lane = super::super::writer::insert_job_in(&tx, now, &new)?;
-    let Some(why) = Words::new("開了指揮線，收在它底下") else {
+    let Some(why) = Words::new("已建立指揮線並歸入其下") else {
         return no("原因是空的");
     };
     let attach = RearrangeAct {

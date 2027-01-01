@@ -447,7 +447,7 @@ impl Case {
             Err(StoreError::StillTalking(why)) => {
                 assert!(why.contains("沒貨的要不要排後面（"), "{why}");
                 assert!(
-                    why.contains("還有 1 件沒談定") && why.contains("打「接手 "),
+                    why.contains("尚有 1 項未定案") && why.contains("輸入「接手 "),
                     "{why}"
                 );
             }

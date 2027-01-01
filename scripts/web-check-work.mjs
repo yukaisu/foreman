@@ -754,7 +754,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const at = `新增工作有主線 寬 ${width}`;
     const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
     const lines = ['工具與流程主線', '找書', '個人事務與生活雜項主線'];
-    const unmapped = (name) => `專案「${name}」還沒對到主線`;
+    const unmapped = (name) => `專案「${name}」尚未對應主線`;
     const types = ['feature', 'fix', 'topic', 'measure', 'document'];
     const new_job = { projects: [{ name: 'findmybook', why: null, line: null }, { name: 'vfa', why: null, line: unmapped('vfa') }], types, mainlines: lines };
     const box = { edit: (s) => { s.new_job = new_job; } };

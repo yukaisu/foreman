@@ -2573,7 +2573,7 @@ fn a_follow_up_needs_a_mainline_too() {
             assert_eq!(again_by(&r, up), None);
             assert_eq!(r.jobs(), 2, "說沒開卻多了一件");
             let shown = r.show(up);
-            let want = "專案「foreman」還沒對到主線，沒開補判";
+            let want = "專案「foreman」尚未對應主線，未建立補判";
             assert!(shown.contains(want), "{shown}");
         }
     }

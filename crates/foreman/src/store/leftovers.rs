@@ -360,7 +360,7 @@ pub(super) fn skipped(tx: &Transaction, now: Millis, before: &Loaded) -> Result<
 /// 沒合併就放棄的工作，剩事怎麼收掉的。
 pub(super) const UNMERGED: &str = "這次的修改沒有合併就放棄了";
 /// 結論還沒收掉就放棄的工作，剩事怎麼收掉的。
-pub(super) const UNREAD: &str = "結論還沒收掉就放棄了";
+pub(super) const UNREAD: &str = "結論尚未接受即放棄";
 /// 一批自己沒做成的那件，剩事怎麼收掉的（後面接第幾件）。`job show` 認這幾個字印「沒做成」。
 pub const PUT_BACK: &str = "放回小事清單第";
 
@@ -658,7 +658,7 @@ fn open_one(tx: &Transaction, now: Millis, item: i64) -> Result<LeftoverDone, St
     let job = match made {
         Ok(job) => job,
         Err(e) => {
-            let why = format!("還沒自動開：{e}");
+            let why = format!("尚未自動建立：{e}");
             if note.as_deref() != Some(why.as_str()) {
                 let sql = "UPDATE leftovers SET note = ?1 WHERE id = ?2";
                 tx.execute(sql, params![why, item])?;
@@ -973,7 +973,7 @@ fn open_fix(
     when: When,
 ) -> Result<Result<JobId, String>, StoreError> {
     let Some(snapshot) = current_table(tx, SMALL_FIX)? else {
-        return Ok(Err(format!("小修的步驟表（{SMALL_FIX}）還沒發布")));
+        return Ok(Err(format!("小修的步驟表（{SMALL_FIX}）尚未發布")));
     };
     let mut stream = None;
     let mut new = tx.query_row(

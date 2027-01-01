@@ -85,15 +85,15 @@ fn bad_reports_say_what_is_wrong() {
         ),
         (
             r#"{"format":1,"total":5,"red":[],"skipped":[],"left":[""]}"#,
-            "關名有一個是空白",
+            "檢查名稱有一個為空白",
         ),
         (
             r#"{"format":1,"total":5,"red":[],"skipped":[],"left":["rust\n(1)"]}"#,
-            "關名有換行",
+            "檢查名稱含有換行",
         ),
         (
             r#"{"format":1,"total":5,"red":[],"skipped":[],"left":["test","test"]}"#,
-            "關名 test 寫了兩次",
+            "檢查名稱 test 重複",
         ),
         (
             r#"{"format":1,"total":5,"red":[],"skipped":[],"left":"test"}"#,

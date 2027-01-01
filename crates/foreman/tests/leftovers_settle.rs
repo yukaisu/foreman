@@ -389,7 +389,7 @@ fn taking_back_from_an_ended_job_opens_a_small_fix() {
     let t = T::new("ended");
     let job = t.wrapped(&[("提示\n的錯字", "drop")]);
     assert_eq!(t.status(job), Status::Done);
-    t.no("take-back 1 --why 還沒改", 1, "還沒發布");
+    t.no("take-back 1 --why 還沒改", 1, "尚未發布");
     t.publish();
     let row = || {
         let conn = rusqlite::Connection::open(&t.db).unwrap();
@@ -448,7 +448,7 @@ fn the_last_one_settled_with_facts_left_says_what_is_next() {
     let (code, said) = t.run("settle 1 --done 好了");
     assert_eq!(code, 0, "{said}");
     for want in [
-        "工作 1 沒有剩下的事了，但還不會結束：還有 1 件談定的事沒交代，補完之後就自己結束。",
+        "工作 1 沒有剩下的事了，但還不會結束：尚有 1 項已定案事項未交代，補齊後即自動結束。",
         "settled 1 --file <檔>",
     ] {
         assert!(said.contains(want), "少了「{want}」：{said}");

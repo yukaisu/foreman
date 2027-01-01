@@ -27,10 +27,10 @@ pub struct SettleDoneAtEnd {
 }
 
 /// 跳過的原因，照判的先後。
-const BY_EDITOR: &str = "編輯器那邊先交代了，照那份";
-const CHANGED: &str = "他後來改了其中一條的內容，要照新的再交代";
-const TOPIC_BY_EDITOR: &str = "這件從編輯器寫過這個主題，照那份";
-const NOT_SORTED: &str = "引到的分類、或這次改它的那一筆沒有存成，這幾條照舊算還沒交代";
+const BY_EDITOR: &str = "編輯器端已先交代，以該份為準";
+const CHANGED: &str = "使用者後來修改了其中一條的內容，需依新內容重新交代";
+const TOPIC_BY_EDITOR: &str = "此工作已從編輯器寫過此主題，以該份為準";
+const NOT_SORTED: &str = "引用的分類或本次修改的紀錄未儲存成功，這幾條仍視為尚未交代";
 
 /// 把 AI 交的換成要存的一份、記一列；回記下的行與存不成的行。`sorted` 是這次分類、`kept` 是它每一筆存成 S 幾（`sorted::from_review`）。
 ///
@@ -224,17 +224,17 @@ pub(super) fn section(done: &SettleDoneAtEnd, line: Option<&str>, title: &str) -
             SettledGo::Here { why } => here.push_str(&format!("  - {why}（{}）\n", ns(l))),
         }
     }
-    let mut out = format!("\n\n## 談定的事去了哪裡{title}\n");
+    let mut out = format!("\n\n## 已定案事項的去處{title}\n");
     if let Some(why) = &done.refused {
         out.push_str(&format!(
-            "沒存進去：{why}。這幾條照舊算還沒交代（{}）\n",
+            "未儲存：{why}。這幾條仍視為尚未交代（{}）\n",
             done.written.iter().map(ns).collect::<Vec<_>>().join("、")
         ));
     } else {
         if !main.is_empty() {
             match line {
                 Some(name) => out.push_str(&format!("寫回主線「{name}」：\n{main}")),
-                None => out.push_str(&format!("寫回這件（沒有主線）：\n{main}")),
+                None => out.push_str(&format!("寫回此工作（無主線）：\n{main}")),
             }
         }
         if !here.is_empty() {
@@ -242,7 +242,7 @@ pub(super) fn section(done: &SettleDoneAtEnd, line: Option<&str>, title: &str) -
         }
     }
     for (l, why) in &done.skipped {
-        out.push_str(&format!("第 {} 行（{}）沒寫：{why}\n", l.line, ns(l)));
+        out.push_str(&format!("第 {} 行（{}）未寫入：{why}\n", l.line, ns(l)));
     }
     out
 }

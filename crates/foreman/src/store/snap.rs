@@ -215,7 +215,7 @@ impl TidyFailing {
     pub fn raw(&self, now: Millis) -> String {
         let since = self
             .since
-            .map_or_else(|| "之前".to_string(), |at| crate::taipei::clock(now, at));
+            .map_or_else(|| "先前".to_string(), |at| crate::taipei::clock(now, at));
         let next = if self.running {
             format!("正在進行第 {} 次嘗試", self.tries + 1)
         } else {

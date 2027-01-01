@@ -214,7 +214,7 @@ fn a_new_job_carries_the_mainline_picked() {
     }
     let before = dump(&w.db);
     let said = press_new(&w, topic("選哪個地圖"));
-    let raw = "「不分專案」看不出屬於哪條主線";
+    let raw = "無法判斷「不分專案」所屬的主線";
     let want = json!({"format": 4, "ok": false, "error": "refused", "reason": "told", "raw": raw});
     assert_eq!(said, want);
     assert_eq!(dump(&w.db), before);

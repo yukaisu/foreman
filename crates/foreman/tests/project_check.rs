@@ -215,8 +215,8 @@ fn every_reason_to_refuse_is_named_and_blocks_work() {
             &[],
             &["回報跟結束碼對不上", "結束碼 3", "回報卻沒有紅的"],
         ),
-        ("zero", Some(&zero), &[], &["一個測試都沒跑到"]),
-        ("skip", Some(&skipped), &[], &["1 個全部跳過"]),
+        ("zero", Some(&zero), &[], &["未執行任何測試"]),
+        ("skip", Some(&skipped), &[], &["1 個全部略過"]),
         (
             "kind",
             Some(GOOD),
@@ -681,12 +681,12 @@ fn the_full_run_after_the_kinds_is_judged_the_same_way() {
         (
             "after-zero",
             "0,\"red\":[],\"skipped\":[]",
-            "一個測試都沒跑到（共 0 個），真的工作跑到這裡也會停下。看檢查腳本為什麼跑不到",
+            "未執行任何測試（共 0 個），真的工作跑到這裡也會停下。看檢查腳本為什麼跑不到",
         ),
         (
             "after-skip",
             "1,\"red\":[],\"skipped\":[\"甲\"]",
-            "1 個全部跳過，真的工作跑到這裡也會停下。看檢查腳本為什麼跑不到",
+            "1 個全部略過，真的工作跑到這裡也會停下。看檢查腳本為什麼跑不到",
         ),
     ] {
         let script = format!(

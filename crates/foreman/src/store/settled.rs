@@ -822,7 +822,7 @@ pub(in crate::store) fn holds(
         .collect();
     let next = next(conn, job)?;
     Ok(Some(StoreError::SettledLeft(format!(
-        "不收：還有 {} 件談定的事沒交代（{}）。在編輯器貼「接手 {name}」補完，補完之後{}",
+        "無法結束：尚有 {} 項已定案事項未交代（{}）。請在編輯器貼上「接手 {name}」補齊，補齊後{}",
         left.len(),
         each.join("；"),
         tail(&next, &name, true)
@@ -934,27 +934,27 @@ fn last_ai_ahead(table: &Table, status: &Status) -> Option<LastAi> {
 /// 接在「補完之後」（`after` 為真）或單獨成句的那半句。`Ended`、`NoBlock`、`Early` 由 `then` 自己寫。
 fn tail(next: &Next, name: &str, after: bool) -> String {
     match next {
-        Next::Ended => "這件已經結束，補上的照樣記".to_string(),
-        Next::NoBlock => "這種工作結束時不擋，補上的照樣記".to_string(),
-        Next::Early | Next::AtEnd(_) => "走到最後才會結束".to_string(),
-        Next::Leftovers(n) if after => format!("剩下的 {n} 件事也處理完才會結束"),
-        Next::Leftovers(n) => format!("剩下的 {n} 件事處理完才會結束"),
-        Next::Talking(n) => format!("還有 {n} 件還在談，談定或說不要了才會結束"),
+        Next::Ended => "此工作已結束，補交的內容仍會記錄".to_string(),
+        Next::NoBlock => "此類工作結束時不檢查，補交的內容仍會記錄".to_string(),
+        Next::Early | Next::AtEnd(_) => "執行到最後一步才會結束".to_string(),
+        Next::Leftovers(n) if after => format!("其餘 {n} 項遺留事項也處理完畢後才會結束"),
+        Next::Leftovers(n) => format!("其餘 {n} 項遺留事項處理完畢後才會結束"),
+        Next::Talking(n) => format!("尚有 {n} 項仍在討論，定案或確認不要後才會結束"),
         Next::Lead { busy: true } if after => "底下都結束後再按〔結束工作〕".to_string(),
         Next::Lead { busy: true } => "底下都結束後按〔結束工作〕就結束".to_string(),
         Next::Lead { busy: false } if after => "再按一次〔結束工作〕".to_string(),
         Next::Lead { busy: false } => "按〔結束工作〕就結束".to_string(),
-        Next::NotNow { listed: true } => "拉回本週按開始就結束".to_string(),
+        Next::NotNow { listed: true } => "移回本週並按開始即可結束".to_string(),
         Next::NotNow { listed: false } => {
-            "拉回本週按開始，再由使用者在自己的終端機核准才會結束（沒交過剩下的事清單；網頁在收尾沒有核准的按鈕）"
+            "移回本週並按開始，再由使用者在自己的終端機核准才會結束（未提交遺留事項清單；網頁的收尾階段沒有核准按鈕）"
                 .to_string()
         }
         Next::NoList { version } => format!(
-            "要使用者在自己的終端機下 foreman job approve {name} --seen {version} 才會結束\
-             （沒交過剩下的事清單；網頁在收尾沒有核准的按鈕，編輯器裡的 AI 也下不了）"
+            "需由使用者在自己的終端機執行 foreman job approve {name} --seen {version} 才會結束\
+             （未提交遺留事項清單；網頁的收尾階段沒有核准按鈕，編輯器中的 AI 也無法執行）"
         ),
-        Next::Itself if after => "就自己結束".to_string(),
-        Next::Itself => "會自己結束".to_string(),
+        Next::Itself if after => "即自動結束".to_string(),
+        Next::Itself => "會自動結束".to_string(),
     }
 }
 
@@ -967,28 +967,28 @@ pub(in crate::store) fn then(conn: &Connection, job: JobId) -> Result<String, St
     let name = label(job, code_of(conn, job)?.as_deref());
     let why = super::settle_wait::refused(conn, job)?;
     let why = why.map_or(String::new(), |w| {
-        format!("最後一格的 AI 交的去處沒存進去：{w}。")
+        format!("最後一步的 AI 提交的去處未儲存：{w}。")
     });
     Ok(why
         + &match (&next, n) {
             (_, 0) | (Next::Ended, _) => tail(&next, &name, false),
             (Next::NoBlock, _) => {
-                format!("還有 {n} 件談定的事沒交代；{}", tail(&next, &name, false))
+                format!("尚有 {n} 項已定案事項未交代；{}", tail(&next, &name, false))
             }
             (Next::Early, _) => {
-                format!("還有 {n} 件談定的事沒交代，走到最後之前要補完，不然結束不了")
+                format!("尚有 {n} 項已定案事項未交代，須在執行到最後一步前補齊，否則無法結束")
             }
             (Next::AtEnd(LastAi::Ahead), _) => format!(
-                "還有 {n} 件談定的事沒交代：還沒走到交剩下的事那格，最後一格的 AI 會交代，沒交代到的再補"
+                "尚有 {n} 項已定案事項未交代：尚未執行到提交遺留事項的步驟，最後一步的 AI 會交代，未交代的再補"
             ),
             (Next::AtEnd(LastAi::Running), _) => format!(
-                "還有 {n} 件談定的事沒交代：交剩下的事那格正在做，那格的 AI 會交代，沒交代到的再補"
+                "尚有 {n} 項已定案事項未交代：提交遺留事項的步驟執行中，該步驟的 AI 會交代，未交代的再補"
             ),
             (Next::AtEnd(LastAi::Stopped), _) => format!(
-                "還有 {n} 件談定的事沒交代：交剩下的事那格停下了，再跑那格時 AI 會再交代；不想等就在編輯器貼「接手 {name}」自己補"
+                "尚有 {n} 項已定案事項未交代：提交遺留事項的步驟已停止，重新執行該步驟時 AI 會再交代；如不等待，請在編輯器貼上「接手 {name}」自行補齊"
             ),
             _ => format!(
-                "還有 {n} 件談定的事沒交代，補完之後{}",
+                "尚有 {n} 項已定案事項未交代，補齊後{}",
                 tail(&next, &name, true)
             ),
         })

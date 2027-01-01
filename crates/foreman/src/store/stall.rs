@@ -81,9 +81,9 @@ impl Ring {
     /// 給人看、也帶給查的 AI 的一句白話。
     pub fn words(self) -> &'static str {
         match self {
-            Ring::Quiet => "15 分鐘沒有新動作",
-            Ring::Long => "這一格做很久了",
-            Ring::Repeat => "一直做同一個動作、得到同樣結果",
+            Ring::Quiet => "15 分鐘內沒有新動作",
+            Ring::Long => "此步驟執行時間過長",
+            Ring::Repeat => "重複執行相同動作並得到相同結果",
         }
     }
 }
@@ -136,12 +136,12 @@ fn row(r: &Row) -> rusqlite::Result<StallCheck> {
         rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Integer, e.into())
     })?;
     let ring: String = r.get(2)?;
-    let ring = Ring::parse(&ring).ok_or_else(|| bad(2, format!("訊號 {ring} 讀不懂")))?;
+    let ring = Ring::parse(&ring).ok_or_else(|| bad(2, format!("訊號 {ring} 無法解析")))?;
     let state: String = r.get(4)?;
-    let state = State::parse(&state).ok_or_else(|| bad(4, format!("看的狀態 {state} 讀不懂")))?;
+    let state = State::parse(&state).ok_or_else(|| bad(4, format!("檢視狀態 {state} 無法解析")))?;
     let look: Option<String> = r.get(5)?;
     let look = match look {
-        Some(code) => Some(look_of(&code).ok_or_else(|| bad(5, format!("判斷 {code} 讀不懂")))?),
+        Some(code) => Some(look_of(&code).ok_or_else(|| bad(5, format!("判斷 {code} 無法解析")))?),
         None => None,
     };
     Ok(StallCheck {

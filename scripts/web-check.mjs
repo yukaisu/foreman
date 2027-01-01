@@ -2834,7 +2834,7 @@ async function checkCheckup(browser, base, out) {
         });
         // 查的 AI 寫的字當純文字放：那列裡只有一塊照原樣換行的 .doc、裡面沒有別的標籤。
         const row = await page.evaluate(() => {
-          const v = [...document.querySelectorAll('#panel .pb .kv')].find((r) => r.querySelector('.k')?.textContent === '另一個 AI')?.querySelector('.v');
+          const v = [...document.querySelectorAll('#panel .pb .kv')].find((r) => r.querySelector('.k')?.textContent === '原因調查')?.querySelector('.v');
           return v ? { text: v.textContent, plain: v.children.length === 1 && v.firstElementChild.matches('.doc') && v.firstElementChild.children.length === 0 } : null;
         });
         if (row === null) say('摘要沒有「另一個 AI」那列');
@@ -2843,7 +2843,7 @@ async function checkCheckup(browser, base, out) {
           if (!row.plain) say('那列不是一塊純文字');
         }
         if (await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) say('有橫向捲動');
-        await page.evaluate(() => [...document.querySelectorAll('#panel .pb .kv .k')].find((k) => k.textContent === '另一個 AI')?.scrollIntoView({ block: 'start' }));
+        await page.evaluate(() => [...document.querySelectorAll('#panel .pb .kv .k')].find((k) => k.textContent === '原因調查')?.scrollIntoView({ block: 'start' }));
         await snap(page, { path: join(out, `checkup-${name}-${width}.png`) });
       }
       consoleErrors.push(...errs);
@@ -2853,7 +2853,7 @@ async function checkCheckup(browser, base, out) {
   // 沒有那一筆的失敗卡（465）不畫那列。
   const { page, consoleErrors: errs } = await openPage(browser, 1280, `${base}?f=trouble`);
   if (!(await waitReady(page)) || !(await openJob(page, 465))) bad.push('另一個 AI：465 的面板沒打開');
-  else if (await page.evaluate(() => [...document.querySelectorAll('#panel .pb .kv .k')].some((k) => k.textContent === '另一個 AI'))) bad.push('另一個 AI：沒有那一筆的 465 也畫了那列');
+  else if (await page.evaluate(() => [...document.querySelectorAll('#panel .pb .kv .k')].some((k) => k.textContent === '原因調查'))) bad.push('另一個 AI：沒有那一筆的 465 也畫了那列');
   consoleErrors.push(...errs);
   await page.close();
   return { bad, consoleErrors };
@@ -4448,11 +4448,11 @@ async function checkFixes(browser, srvUrl, doc) {
   await add(at('normal'), '還沒談定的合併卡', async (page) => {
     const bad = [];
     const GISTS = ['沒貨的書要不要排到後面', '字要不要再大一號'];
-    const LEFT = `停下來了：還有 2 件沒談定：${GISTS.join('；')}`;
+    const LEFT = `已停止：尚有 2 項未定案：${GISTS.join('；')}`;
     const CASES = [
       { name: '勾了自己合', talks: true, why: [null, LEFT] },
       { name: '做到好', talks: true, stopped: 'still_talking', why: [LEFT, null] },
-      { name: '剛談定', talks: false, stopped: 'just_settled', why: [`停下來了：剛談定 2 件，程式可能還沒照著改：${GISTS.join('；')}`, null] },
+      { name: '剛談定', talks: false, stopped: 'just_settled', why: [`已停止：剛定案 2 項，程式可能尚未依此修改：${GISTS.join('；')}`, null] },
     ];
     let c = CASES[0];
     await page.route('**/api/home*', async (r) => {
@@ -4478,7 +4478,7 @@ async function checkFixes(browser, srvUrl, doc) {
         const why = [await cell('做到好'), await cell('自己合')];
         if (JSON.stringify(why) !== JSON.stringify(c.why)) no(`停下的原因是 ${JSON.stringify(why)}`);
         const foot = await page.textContent('#panel .pf');
-        const told = foot.includes(`還有 2 件沒談定，先不合：${GISTS[0]}（`) && foot.includes('說你的決定、再按〔退回去修〕；或在編輯器打「接手 ') && foot.includes('談定，再回來按');
+        const told = foot.includes(`尚有 2 項未定案，暫不合併：${GISTS[0]}（`) && foot.includes('說明你的決定，再按〔退回修改〕；或在編輯器輸入「接手 ') && foot.includes('完成定案，再回到此處操作');
         if (told !== c.talks) no(`按鈕下面寫「${foot}」`);
         if (!(await page.$('#panel .pf [data-button="B24"]'))) no('〔合併〕不見了');
         const wide = await page.$eval('#panel .pf', (e) => e.scrollWidth - e.clientWidth);
@@ -4863,7 +4863,7 @@ async function checkFixes(browser, srvUrl, doc) {
         if (left && texts.some((t) => t.startsWith(HERE))) no(`只查了排版和語法，還寫「${HERE}」`);
         if (left) {
           const tests = await page.$$eval('#panel .src .kv', (els) => els.find((e) => e.querySelector('.k')?.textContent === '測試')?.querySelector('.v')?.innerText ?? null);
-          if (tests !== '這台只查排版和語法；測試在 GitHub 跑') no(`「測試」那列是「${tests}」`);
+          if (tests !== '本機僅檢查格式與語法；測試於 GitHub 執行') no(`「測試」那列是「${tests}」`);
         }
         if (how === 'press' && got.first !== '檢查') no(`第一格是「${got.first}」`);
         if (here && got.notes[0] && (got.notes[0].top < got.top || got.notes[0].end > got.end)) no(`不捲動看不到整句：黃字 ${Math.round(got.notes[0].top)}～${Math.round(got.notes[0].end)}，看得到 ${Math.round(got.top)}～${Math.round(got.end)}`);

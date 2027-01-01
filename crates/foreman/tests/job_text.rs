@@ -1928,12 +1928,12 @@ fn every_checkup_state_reads_as_its_lines() {
         [
             head[0],
             head[1],
-            "  程式沒自己動手：這一格已經自動處理過一次，你之後還沒處理過"
+            "  程式沒自己動手：此步驟已自動處理過一次，之後你尚未處理"
         ]
     );
     assert_eq!(
         lines(acted(Action::Wait, Some(REFUSED)), 0, now)[2],
-        "  程式沒自己動手：程式要動手時被拒（多半是你正在處理，或工作已經換了樣子）"
+        "  程式沒自己動手：系統執行時遭拒（可能正由你處理，或工作狀態已變更）"
     );
     assert_eq!(lines(acted(Action::Fix, None), 0, now), head);
 

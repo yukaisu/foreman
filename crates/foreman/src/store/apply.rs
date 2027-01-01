@@ -2162,7 +2162,7 @@ fn handoff_with_settle(
             let line = settled::line_of(tx, job)?;
             Ok(format!(
                 "{body}{}",
-                settle_wait::section(done, line.as_deref(), "（已經寫進去）")
+                settle_wait::section(done, line.as_deref(), "（已寫入）")
             ))
         }
         _ => Ok(body.to_owned()),
@@ -2188,7 +2188,7 @@ fn write_mockups(
     )?;
     if let Some(n) = gave.mockup_n.filter(|n| *n != next) {
         return Err(StoreError::Db(format!(
-            "示意圖放在第 {n} 版的位置，資料檔的下一版是第 {next} 版：不記"
+            "示意圖位於第 {n} 版，資料檔的下一版為第 {next} 版：不予記錄"
         )));
     }
     tx.execute(
@@ -3574,7 +3574,7 @@ fn open_again(tx: &Transaction, now: Millis, job: JobId) -> Result<Option<JobId>
         }
         Err(e @ StoreError::NoMainline { .. }) => {
             tx.execute_batch("ROLLBACK TO open_again; RELEASE open_again")?;
-            note(format!("{e}，沒開補判"))?;
+            note(format!("{e}，未建立補判"))?;
             return Ok(None);
         }
         Err(e) => return Err(e),

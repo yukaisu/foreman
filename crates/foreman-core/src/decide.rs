@@ -2289,7 +2289,7 @@ impl<'a> Walk<'a> {
                 format!("步驟表沒寫衝突時退回哪裡：自己在 GitHub 上解掉推上去後按〔{again}〕")
             }
         };
-        self.broken(s, run, format!("跟主分支衝突，{why}。{reason}"), None)
+        self.broken(s, run, format!("與主分支衝突，{why}。{reason}"), None)
     }
 
     /// 退回 `b` 指的那一格，次數記在這一格名下（`which` 那一份）；還沒到 `max` 才退，回 true。沒寫或用完回 false。
@@ -2391,7 +2391,7 @@ impl<'a> Walk<'a> {
             Recover::Fix { .. } => Err(Refusal::NotNow),
             Recover::Again => {
                 if !self.job.entries.contains_key(&s) {
-                    return Err(broken(format!("第 {s} 格沒進過，卻停在這一格")));
+                    return Err(broken(format!("第 {s} 步未曾進入，卻停在此步")));
                 }
                 self.job.lost.remove(&s);
                 self.give_feedback(s, reason, false);
@@ -2427,7 +2427,7 @@ impl<'a> Walk<'a> {
             return Err(Refusal::NotNow);
         };
         if !self.job.entries.contains_key(&s) {
-            return Err(broken(format!("第 {s} 格沒進過，卻停在這一格")));
+            return Err(broken(format!("第 {s} 步未曾進入，卻停在此步")));
         }
         self.job.lost.remove(&s);
         // 查到的縮兩格接在停下原因下面：題目裡每條退回原因前面是「- 」，縮排才看得出是同一條的補充。

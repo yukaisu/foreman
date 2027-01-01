@@ -69,7 +69,7 @@ export function decidedOf(i, tz) {
   if (i.state === 'job') return ['已建立工作 ', job, '。完成並證明可攔截後才會結案。'];
   if (i.state === 'closed') return ['工作 ', job, ` 已完成。證明：${str(d.proof) ?? '未填寫'}`];
   if (i.state === 'rule') return [d.rule_at === 'all' ? `已寫入所有派工附給 AI 的共用規則：「${text}」` : `已寫入 ${d.project} 專案的規則：「${text}」`, null, ''];
-  return [`你的理由：${text}${/[。！？.!?]$/.test(text) ? '' : '。'}${Number.isFinite(d.at) ? monthDay(d.at, tz) : ''}`, null, ''];
+  return [`不採用理由：${text}${/[。！？.!?]$/.test(text) ? '' : '。'}${Number.isFinite(d.at) ? monthDay(d.at, tz) : ''}`, null, ''];
 }
 
 // 放了幾天；不到一天寫「今天來的」。

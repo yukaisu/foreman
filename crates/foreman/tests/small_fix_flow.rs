@@ -1637,7 +1637,7 @@ fn settle_at_end_a_small_fix_tells_where_at_the_handoff_and_ends() {
     );
     let text = handoff_text(&r, job);
     assert!(
-        text.contains("## 談定的事去了哪裡（已經寫進去）\n寫回這件（沒有主線）：\n  - 匯出的欄名：照舊，不用改（S1）"),
+        text.contains("## 已定案事項的去處（已寫入）\n寫回此工作（無主線）：\n  - 匯出的欄名：照舊，不用改（S1）"),
         "{text}"
     );
     let sha = query(
@@ -1683,7 +1683,7 @@ fn settle_at_end_a_refused_copy_keeps_the_handoff_and_says_why() {
     let text = handoff_text(&r, job);
     assert!(text.starts_with("handoff第 1 次寫的handoff"), "{text}");
     assert!(
-        text.contains(&format!("沒存進去：{why}。這幾條照舊算還沒交代（S1）")),
+        text.contains(&format!("未儲存：{why}。這幾條仍視為尚未交代（S1）")),
         "{text}"
     );
     let body = "SELECT body FROM mainline_settled ORDER BY id";
@@ -1696,7 +1696,7 @@ fn settle_at_end_a_refused_copy_keeps_the_handoff_and_says_why() {
         r.db.to_str().unwrap(),
     ]);
     assert!(
-        out.contains(&format!("最後一格的 AI 交的去處沒存進去：{why}")),
+        out.contains(&format!("最後一步的 AI 提交的去處未儲存：{why}")),
         "{out}"
     );
 }

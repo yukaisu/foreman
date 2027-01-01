@@ -96,7 +96,7 @@ fn green_on_both_sides_is_met() {
     assert_eq!(plain, seen);
     assert_eq!(
         named,
-        format!("{seen}由檢查跑到的指令：`bash scripts/checks.sh small`（GitHub，ci.yml:12）。")
+        format!("{seen}由檢查執行的指令：`bash scripts/checks.sh small`（GitHub，ci.yml:12）。")
     );
 
     // 派工單沒帶要回答的：照過，不交逐條結果。

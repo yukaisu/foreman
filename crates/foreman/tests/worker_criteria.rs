@@ -1165,7 +1165,7 @@ fn a_mark_that_does_not_hold_is_asked_for_once_then_dropped() {
         assert_eq!(c.by_checks.is_some(), kept, "{name}");
         let to_program = c
             .evidence
-            .starts_with("只差檢查有沒有過，由程式去查。其餘部分：看了 a.rs:3。由檢查跑到的指令：");
+            .starts_with("只差檢查有沒有過，由程式去查。其餘部分：看了 a.rs:3。由檢查執行的指令：");
         assert_eq!(to_program, kept, "{name}：{}", c.evidence);
     }
 }

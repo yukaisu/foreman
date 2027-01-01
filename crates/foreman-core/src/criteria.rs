@@ -100,13 +100,13 @@ impl ByChecks {
                 .map(|r| {
                     let place = match r.place {
                         RunPlace::Github => "GitHub",
-                        RunPlace::Local => "這台電腦",
+                        RunPlace::Local => "本機",
                     };
                     let command = r.command.trim_matches(BLANK).trim_matches('`');
                     format!("`{command}`（{place}，{}）", tidy(&r.at))
                 })
                 .collect();
-            text.push_str(&format!("由檢查跑到的指令：{}。", runs.join("、")));
+            text.push_str(&format!("由檢查執行的指令：{}。", runs.join("、")));
         }
         text
     }

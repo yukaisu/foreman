@@ -484,7 +484,7 @@ fn the_form_lists_every_project_and_the_types_that_open() {
     w.mainline("書店", &[]);
     let got = choices().unwrap();
     assert_eq!(got.mainlines, ["工具與流程", "書店"]);
-    let why = Some("專案「raw」還沒對到主線".to_string());
+    let why = Some("專案「raw」尚未對應主線".to_string());
     assert_eq!(lines(&got), [("demo".into(), None), ("raw".into(), why)]);
     assert_eq!(
         got.projects[1].why.as_deref(),
@@ -506,23 +506,23 @@ fn an_unscoped_job_goes_on_the_mainline_picked() {
             title: "沒帶".to_string(),
             ..unscoped(None)
         },
-        "「不分專案」看不出屬於哪條主線",
+        "無法判斷「不分專案」所屬的主線",
     );
     w.no_line(
         LaneNew {
             title: "只有空白".to_string(),
             ..unscoped(Some("  "))
         },
-        "「不分專案」看不出屬於哪條主線",
+        "無法判斷「不分專案」所屬的主線",
     );
-    w.no_line(unscoped(Some("名單外")), "沒有叫「名單外」的主線");
+    w.no_line(unscoped(Some("名單外")), "找不到名為「名單外」的主線");
     let mapped = w.open(new("topic"));
     assert_eq!(w.stream(mapped).as_deref(), Some("工具與流程"));
     let raw = LaneNew {
         project: "raw".to_string(),
         ..new("measure")
     };
-    w.no_line(raw.clone(), "專案「raw」還沒對到主線");
+    w.no_line(raw.clone(), "專案「raw」尚未對應主線");
 
     // 子專案掛著「書店」：底下的跟著它，專案沒對到也開得出來。
     let lane = w.wrap(job, "店內改版").unwrap();

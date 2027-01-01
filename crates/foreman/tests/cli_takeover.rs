@@ -1779,15 +1779,15 @@ fn the_guide_lists_what_is_left_to_settle() {
     for (job, then) in [
         (
             wrap,
-            "補完之後：還有 1 件談定的事沒交代，補完之後就自己結束",
+            "補完之後：尚有 1 項已定案事項未交代，補齊後即自動結束",
         ),
         (
             later,
-            "補完之後：還有 1 件談定的事沒交代，補完之後拉回本週按開始就結束",
+            "補完之後：尚有 1 項已定案事項未交代，補齊後移回本週並按開始即可結束",
         ),
         (
             lead,
-            "補完之後：還有 1 件談定的事沒交代，補完之後再按一次〔結束這件〕",
+            "補完之後：尚有 1 項已定案事項未交代，補齊後再按一次〔結束工作〕",
         ),
     ] {
         let (code, all) = takeover(&w.db, &job.to_string());
@@ -1833,7 +1833,7 @@ fn settle_at_end_the_guide_says_why_the_hand_in_was_not_kept() {
     let how = part(&all, "怎麼帶使用者談");
     assert!(
         how.contains(&format!(
-            "最後一格的 AI 交的去處沒存進去：{why}。還有 1 件談定的事沒交代，補完之後就自己結束"
+            "最後一步的 AI 提交的去處未儲存：{why}。尚有 1 項已定案事項未交代，補齊後即自動結束"
         )),
         "{how}"
     );

@@ -225,7 +225,7 @@ fn the_last_one_settled_without_a_list_says_who_ends_it() {
     assert_eq!(code, Some(0), "{out}");
     for want in [
         "都交代了。",
-        "要使用者在自己的終端機下 foreman job approve C1024 --seen ",
+        "需由使用者在自己的終端機執行 foreman job approve C1024 --seen ",
     ] {
         assert!(out.contains(want), "少了「{want}」：\n{out}");
     }
@@ -245,7 +245,7 @@ fn settle_at_end_a_refused_hand_in_says_why() {
              VALUES (?1, 1, '[]', '{}', 2, 1, 2, ?2)";
         w.exec(sql, rusqlite::params![job, why]);
     });
-    let say = format!("最後一格的 AI 交的去處沒存進去：{why}");
+    let say = format!("最後一步的 AI 提交的去處未儲存：{why}");
     let (code, out) = settled(&d, None, "editor");
     assert_eq!(code, Some(0), "{out}");
     let (at, list) = (out.find(&say), out.find("談定的 3 件還沒交代："));
@@ -254,9 +254,9 @@ fn settle_at_end_a_refused_hand_in_says_why() {
     assert!(show.contains(&format!("{say}。")), "{show}");
     assert_eq!(settled(&d, Some(GOOD), "editor").0, Some(0));
     let (_, out) = settled(&d, None, "editor");
-    assert!(!out.contains("沒存進去"), "補完了還在說：\n{out}");
+    assert!(!out.contains("未儲存"), "補完了還在說：\n{out}");
     let (_, show) = d.run(d.command(&["job", "show", "C1024"], "editor"));
-    assert!(!show.contains("沒存進去"), "{show}");
+    assert!(!show.contains("未儲存"), "{show}");
 }
 
 fn mainline(d: &Desk, name: &str) -> (Option<i32>, String) {

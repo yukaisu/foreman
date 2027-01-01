@@ -233,7 +233,10 @@ fn an_unpublished_flow_waits_and_recovers() {
         assert!(t.ticks(2).is_empty());
         t.shows(
             from,
-            &["還沒自動開：小修的步驟表（small-fix）還沒發布", "還有 1 件"],
+            &[
+                "尚未自動建立：小修的步驟表（small-fix）尚未發布",
+                "還有 1 件",
+            ],
         );
         t.publish(SMALL);
         if restart {
@@ -269,7 +272,7 @@ fn a_project_not_checked_yet_waits() {
     t.wrapped_in("別的專案", &three);
     mark_checked(&t.db, "別的專案");
     assert_eq!(t.ticks(5), [4]);
-    t.shows(from, &["還沒自動開：", "尚未檢查能否執行"]);
+    t.shows(from, &["尚未自動建立：", "尚未檢查能否執行"]);
     mark_checked(&t.db, "foreman");
     assert_eq!(t.tick_after(10 * MINUTE).opened, [5]);
 }
@@ -557,7 +560,7 @@ fn an_unregistered_project_never_opens_a_small_fix() {
         .execute("DELETE FROM projects", [])
         .unwrap();
     assert!(t.ticks(2).is_empty());
-    t.shows(from, &["還沒自動開：專案 foreman 還沒登記"]);
+    t.shows(from, &["尚未自動建立：專案 foreman 還沒登記"]);
     t.h.set_project(project(), By::Cli).unwrap();
     assert_eq!(t.tick_after(10 * MINUTE).opened, [3]);
 }

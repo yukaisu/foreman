@@ -3060,7 +3060,9 @@ fn conclusion_seen_is_recorded_shown_and_never_approves_by_command() {
     let first = o.first().to_string();
     assert!(
         first.starts_with("記好了：工作 ")
-            && first.ends_with(" 的結論第 2 版給使用者看過了。這不算接受結論，請他到面板按〔接受結論〕。"),
+            && first.ends_with(
+                " 的結論第 2 版給使用者看過了。這不算接受結論，請他到面板按〔接受結論〕。"
+            ),
         "{first}"
     );
     let line = show();
@@ -3218,12 +3220,12 @@ fn a_new_job_says_which_mainline_it_took() {
     let all = "\n      現有：書店線、工具線";
     let again = "加 --stream <主線> 再下一次，並告訴使用者選了哪條。";
     let before = store_common::dump(&p.db);
-    let none = format!("沒有開：「不分專案」看不出屬於哪條主線。{again}{all}\n");
+    let none = format!("沒有開：無法判斷「不分專案」所屬的主線。{again}{all}\n");
     assert_eq!(new("不分專案", &[], 1), none);
-    let wrong = format!("沒有開：沒有叫「書點線」的主線。{again}{all}\n");
+    let wrong = format!("沒有開：找不到名為「書點線」的主線。{again}{all}\n");
     assert_eq!(new("書店", &["--stream", "書點線"], 1), wrong);
     let unknown = format!(
-        "沒有開：專案「新店」還沒對到主線。{again}{all}\n      \
+        "沒有開：專案「新店」尚未對應主線。{again}{all}\n      \
          這個專案以後都掛同一條的話，先 foreman mainline set <主線> --project '新店' --db {db}\n"
     );
     assert_eq!(new("新店", &[], 1), unknown);
@@ -3311,8 +3313,7 @@ fn a_new_job_says_which_subproject_it_took() {
         )
     );
     assert!(!show("1").contains("子專案"), "{}", show("1"));
-    let lone =
-        |project: &str| format!("沒有開：「{project}」沒有登記子專案，拿掉 --sub 再下一次\n");
+    let lone = |project: &str| format!("沒有開：「{project}」未登記子專案，拿掉 --sub 再下一次\n");
     assert_eq!(new("shop", "改首頁", &["--sub", "admin"], 1), lone("shop"));
     // 空白的（含全形空白）在碰資料檔之前就擋。
     let before = store_common::dump(&p.db);
@@ -3412,7 +3413,7 @@ fn a_new_job_says_which_subproject_it_took() {
     );
     assert_eq!(new("shop", "改首頁", &[], 1), none);
     let wrong = format!(
-        "沒有開：「shop」沒有叫「nope」的子專案。改 --sub <子專案> 再下一次，並告訴使用者選了哪個。{all}"
+        "沒有開：「shop」沒有名為「nope」的子專案。改 --sub <子專案> 再下一次，並告訴使用者選了哪個。{all}"
     );
     assert_eq!(new("shop", "改首頁", &["--sub", "nope"], 1), wrong);
     // 整個算 shop 的專案，名單看 shop 的。

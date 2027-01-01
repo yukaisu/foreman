@@ -2896,15 +2896,15 @@ impl fmt::Display for StoreError {
                 project,
                 given: None,
                 ..
-            } if project == NO_PROJECT => write!(f, "「{project}」看不出屬於哪條主線"),
+            } if project == NO_PROJECT => write!(f, "無法判斷「{project}」所屬的主線"),
             StoreError::NoMainline {
                 project,
                 given: None,
                 ..
-            } => write!(f, "專案「{project}」還沒對到主線"),
+            } => write!(f, "專案「{project}」尚未對應主線"),
             StoreError::NoMainline {
                 given: Some(said), ..
-            } => write!(f, "沒有叫「{said}」的主線"),
+            } => write!(f, "找不到名為「{said}」的主線"),
             StoreError::MainlineRefused(why) => write!(f, "{why}"),
             StoreError::NoSub {
                 why: NoSubWhy::Lead,
@@ -2914,13 +2914,13 @@ impl fmt::Display for StoreError {
                 project,
                 why: NoSubWhy::NoneHere,
                 ..
-            } => write!(f, "「{project}」沒有登記子專案"),
+            } => write!(f, "「{project}」未登記子專案"),
             StoreError::NoSub {
                 project,
                 given,
                 why: NoSubWhy::NotListed,
                 ..
-            } => write!(f, "「{project}」沒有叫「{given}」的子專案"),
+            } => write!(f, "「{project}」沒有名為「{given}」的子專案"),
             StoreError::SubprojectRefused(why) => write!(f, "{why}"),
             StoreError::BadUnder { under, why } => {
                 write!(f, "不能加在工作 {under} 底下：{why}；這件沒有開")
@@ -2937,7 +2937,7 @@ impl fmt::Display for StoreError {
             }
             StoreError::Lent { job, taken_at } => write!(
                 f,
-                "工作 {job} {} 拿到編輯器改，還沒交還。到編輯器說「交還」或「不改了」；什麼都沒改",
+                "工作 {job} 已於 {} 移至編輯器修改，尚未交還。請在編輯器說「交還」或「不改了」；未做任何變更",
                 crate::taipei::day_clock(*taken_at)
             ),
             StoreError::LookRefused { job, why } => {

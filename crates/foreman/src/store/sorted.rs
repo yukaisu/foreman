@@ -347,7 +347,7 @@ fn add_row(
 fn take_back(tx: &Transaction, now: Millis, job: JobId) -> Result<Taken, StoreError> {
     let why = match still_talking(tx, job)? {
         Some(left) => left.stopped(),
-        None => "談定的內容剛改過，程式可能還沒照著改".to_string(),
+        None => "定案內容剛修改，程式可能尚未依此修改".to_string(),
     };
     grant::withdraw(tx, now, job, &why)
 }
@@ -936,7 +936,7 @@ impl StillTalking {
     pub fn stopped(&self) -> String {
         let gists: Vec<&str> = self.list.iter().map(|e| e.gist.as_str()).collect();
         format!(
-            "那時還有 {} 件沒談定（{}），所以停下；談定後再按",
+            "當時尚有 {} 項未定案（{}），因此停止；定案後請再按一次",
             gists.len(),
             gists.join("；")
         )
@@ -950,7 +950,7 @@ impl StillTalking {
         };
         let all: Vec<String> = self.list.iter().map(each).collect();
         format!(
-            "還有 {} 件沒談定，先不合：{}。在〔對話〕說你的決定、再退回去修；或在編輯器打「接手 {}」談定，再回來按",
+            "尚有 {} 項未定案，暫不合併：{}。請在〔對話〕說明你的決定後退回修改；或在編輯器輸入「接手 {}」完成定案後再按",
             all.len(),
             all.join("；"),
             self.name

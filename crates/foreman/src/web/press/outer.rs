@@ -138,7 +138,7 @@ pub const OUTER_ROWS: &[Outer] = &[
 /// 網頁拿回、關掉剩事時記的原因（畫面沒有地方寫）。
 const TOOK_BACK: &str = "你在網頁按了〔取回〕";
 const DONE_ON_WEB: &str = "你在網頁按了〔標示完成〕";
-const DROPPED_ON_WEB: &str = "你在網頁按了〔不用做〕";
+const DROPPED_ON_WEB: &str = "你在網頁按了〔標示不處理〕";
 
 const NO_TOPIC: &str = "討論的步驟表尚未發布";
 
@@ -239,7 +239,7 @@ fn digest_press(
     if which != "now" || !on || item.researched.is_some() {
         return Ok(reply::ok(Value::Null));
     }
-    let told = |why: &str| reply::server(format!("反應記下了，但工作沒開成：{why}"));
+    let told = |why: &str| reply::server(format!("已記錄反應，但未能建立工作：{why}"));
     let why = match open() {
         Ok(Some(job)) => return Ok(reply::ok(job)),
         Ok(None) => NO_TOPIC.to_string(),
@@ -253,7 +253,7 @@ fn digest_press(
 /// 〔標示已讀〕（B100）：`check.job` 那件做完的結果記成看過；收不收由寫入那筆判（`store/apply.rs` 的 `result_seen`）。
 fn result_seen_press(h: &Handle, check: &Value) -> Result<(Value, Option<i64>), Value> {
     let Some(job) = check["job"].as_i64() else {
-        return Err(reply::refused("failed", "送出的內容沒寫是哪一件做完的結果"));
+        return Err(reply::refused("failed", "送出內容未指定是哪項工作的結果"));
     };
     h.result_seen(job, By::Web)
         .map_err(|e| reply::of_store(&e))?;
@@ -274,7 +274,7 @@ fn settle_press(
     };
     let done = row.action == "leftover_done";
     let words = Words::new(if done { DONE_ON_WEB } else { DROPPED_ON_WEB });
-    let words = words.ok_or_else(|| reply::server("原因是空的"))?;
+    let words = words.ok_or_else(|| reply::server("原因為空"))?;
     let how = match done {
         true => SettleHow::Done { how: words },
         false => SettleHow::Dropped { why: words },
@@ -370,7 +370,7 @@ pub fn press(
         let Some(item) = check["leftover"].as_i64() else {
             return Err(reply::refused("failed", "送出內容缺少遺留事項編號"));
         };
-        let why = Words::new(TOOK_BACK).ok_or_else(|| reply::server("原因是空的"))?;
+        let why = Words::new(TOOK_BACK).ok_or_else(|| reply::server("原因為空"))?;
         let by = By::Web;
         // 先開讀取端再寫：開不了時什麼都還沒動，不會回「沒成功」卻已經拿回來。
         let reader = Reader::open(db).map_err(reply::server)?;

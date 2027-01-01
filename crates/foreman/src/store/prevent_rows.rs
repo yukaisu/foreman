@@ -319,7 +319,7 @@ pub struct AnswerRow {
 }
 
 fn bad_json(e: serde_json::Error) -> StoreError {
-    StoreError::Db(format!("避免再犯存的內容讀不懂：{e}"))
+    StoreError::Db(format!("「避免再犯」儲存的內容無法解析：{e}"))
 }
 
 const CODE: &str = "(SELECT letter || num FROM job_codes c WHERE c.job_id = ";

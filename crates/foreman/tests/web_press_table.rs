@@ -2279,7 +2279,7 @@ fn the_last_leftover_closed_on_the_page_finishes_the_job() {
     let (state, how, by) = settled(&w, item);
     assert_eq!(
         (state.as_str(), how.as_deref(), by.as_deref()),
-        ("dropped", Some("你在網頁按了〔不用做〕"), Some("web"))
+        ("dropped", Some("你在網頁按了〔標示不處理〕"), Some("web"))
     );
     let Some(foreman::store::Read::Ok(r)) = w.reader.job(source).unwrap() else {
         panic!("工作 {source} 讀不出來");

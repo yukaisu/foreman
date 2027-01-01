@@ -469,7 +469,7 @@ fn press(
             .map(|v| v.unwrap_or(current)),
         Go::Priority => {
             let Some(on) = input["on"].as_bool() else {
-                return Err(reply::refused("failed", "送出的內容沒寫要標還是取消"));
+                return Err(reply::refused("failed", "送出內容未指定要標示或取消"));
             };
             h.mark(MarkAct::Priority { job, on, now })
                 .map(|v| v.unwrap_or(current))

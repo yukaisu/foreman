@@ -612,7 +612,7 @@ impl Reader {
         let list = |raw: &str| -> Result<Vec<String>, StoreError> {
             serde_json::from_str(raw).map_err(|e| StoreError::BadState {
                 job,
-                detail: format!("檢查結果的清單讀不懂：{e}"),
+                detail: format!("檢查結果清單無法解析：{e}"),
             })
         };
         Ok(Some((total, list(&red)?, list(&skipped)?, list(&flaky)?)))
@@ -1044,7 +1044,7 @@ impl Reader {
         };
         let bad = |e: serde_json::Error| StoreError::BadState {
             job,
-            detail: format!("完成條件的逐條結果讀不懂：{e}"),
+            detail: format!("完成條件的逐條結果無法解析：{e}"),
         };
         let value: serde_json::Value = serde_json::from_str(&raw).map_err(bad)?;
         if value["said_failed"] == true {
@@ -3099,6 +3099,6 @@ pub(super) fn shown_shas(
 fn names_of(job: JobId, text: &str) -> Result<Vec<String>, StoreError> {
     serde_json::from_str(text).map_err(|e| StoreError::BadState {
         job,
-        detail: format!("檢查結果的清單讀不懂：{e}"),
+        detail: format!("檢查結果清單無法解析：{e}"),
     })
 }

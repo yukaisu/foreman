@@ -560,7 +560,7 @@ fn it_can_be_dropped_before_it_is_closed() {
         let how = |what: &str| (row(&w, id, what).state, row(&w, id, what).how);
         let want = (
             "dropped".to_string(),
-            Some("結論還沒收掉就放棄了".to_string()),
+            Some("結論尚未接受即放棄".to_string()),
         );
         assert_eq!(how("要你"), want, "工作 {id}");
         assert_eq!(

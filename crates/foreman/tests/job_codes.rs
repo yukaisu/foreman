@@ -776,7 +776,7 @@ fn replies_name_jobs_by_code() {
         db_flag: None,
     };
     assert_eq!(shown(&ctx, &StoreError::NoSuchJob(1)), "工作 C1004 不存在");
-    let said = "還有 1 件沒談定，先不合：（「工作 1 做完再合」）".to_string();
+    let said = "尚有 1 項未定案，暫不合併：（「工作 1 做完再合」）".to_string();
     assert_eq!(
         shown(&ctx, &StoreError::StillTalking(said.clone())),
         format!("{said}；資料檔沒有改")
