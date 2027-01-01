@@ -22,7 +22,7 @@ use super::{
 use crate::web::files::encode;
 use foreman_core::check_run;
 use foreman_core::criteria::Judged;
-use foreman_core::decide::{Job, Note, Status, Why};
+use foreman_core::decide::{Job, Note, RecoverHow, Status, Why};
 use foreman_core::needs_you::{OpenQuestion, Waiting, needs_you, waiting_start};
 use foreman_core::place::Place;
 use foreman_core::progress::progress;
@@ -619,7 +619,8 @@ impl Reader {
     }
 
     /// 這件工作之前不穩過、還算數的測試（名字, 那次第一次紅的最後幾行），舊的在前；同一個名字不穩幾次就出現幾次。
-    /// 只看本機那幾列。你在檢查那格停下（`stopped`）後按的重試＝看過、放行：只算那筆重試之後進格的執行。
+    /// 只看本機那幾列。你在檢查那格停下（`stopped`）後按的重試＝看過、放行：只算那筆重試之後進格的執行；
+    /// 查停下原因的 AI 判「再跑一次多半會過」、程式重跑同一格（`Recovered`）也一樣算放行。
     /// 斷線、找不到腳本、逾時、工人不見這類停下沒有檢查那一列，重試不算放行；退回次數用完停在「不過」的重試也不算；
     /// `--send-back`（歷史記成退回）不算。被重試的那次＝那筆重試前面同一格最後一次停下時，那一格最後一次進格的執行編號
     /// （停下那筆帶的是停下後新發的編號）。
@@ -662,9 +663,13 @@ impl Reader {
                         last_stop.insert(*step, *run);
                     }
                 }
+                // 程式照查到的答案重跑也算放行：不然一重跑就又是第二次不穩、又停（拿掉 recover_flow 時好時壞那支紅）。
                 Note::Retried { step, to }
-                    if step == to && last_stop.get(step).is_some_and(|run| stopped_row(*run)) =>
-                {
+                | Note::Recovered {
+                    step,
+                    to,
+                    how: RecoverHow::Again,
+                } if step == to && last_stop.get(step).is_some_and(|run| stopped_row(*run)) => {
                     cutoff = Some(h.seq);
                 }
                 _ => {}
@@ -1160,6 +1165,11 @@ impl Reader {
     /// 兩種查的 AI（查停下原因、看有沒有卡住）現在記著在看的合計幾支（起查的工人前判空位）。
     pub fn running_lookers(&self) -> Result<usize, StoreError> {
         stall::running_lookers(&self.conn)
+    }
+
+    /// 查完、還沒照答案判做什麼的那幾列，照停下的先後（巡查每輪接著查原因那步走一次）。
+    pub fn unacted_checkups(&self) -> Result<Vec<checkup::Checkup>, StoreError> {
+        checkup::unacted(&self.conn)
     }
 
     /// 這件工作現在開著〔做到好〕沒。

@@ -29,7 +29,7 @@
 //! - 搬寫入日誌（WAL 檔裡的新頁抄回主檔）：交給旁邊的 `Mover`，滿 1,000 頁才搬，寫入的這條不自己搬
 //!   （搬的時候要等磁碟，在這條做會讓那一輪卡住）。`Mover` 另開一條可寫連線，但只搬頁、不寫資料。
 
-use super::checkup::{self, CheckupWrite};
+use super::checkup::{self, Acted, CheckupWrite};
 use super::codes::Numbering;
 use super::schema;
 use super::sorted::{self, SortDone, SortWrite};
@@ -250,6 +250,8 @@ enum Request {
     Checkup(Box<CheckupWrite>, SyncSender<Result<bool, StoreError>>),
     /// 看 AI 有沒有卡住那一列（`StallWrite`）。不動工作、不加版本號。回有沒有真的多一列或換狀態。
     Stall(Box<StallWrite>, SyncSender<Result<bool, StoreError>>),
+    /// 查完的那一列照答案動手（`checkup::act`）：（工作, 停下那次的編號）。回判了什麼；別人判過了是 `None`。
+    CheckupAct(JobId, u64, SyncSender<Result<Option<Acted>, StoreError>>),
     Loan(Box<LoanWrite>, SyncSender<Result<LoanDone, StoreError>>),
     Shutdown,
 }
@@ -710,6 +712,11 @@ impl Handle {
     /// 看 AI 有沒有卡住那一列：排進去或改看到哪（巡查的工人層寫）。回有沒有真的多一列或換狀態。
     pub fn stall(&self, w: StallWrite) -> Result<bool, StoreError> {
         self.ask(|reply| Request::Stall(Box::new(w), reply))
+    }
+
+    /// 查完的那一列照答案動手（巡查的工人層叫）：判、要重跑就送、記做了什麼，同一筆。
+    pub fn checkup_act(&self, job: JobId, run: u64) -> Result<Option<Acted>, StoreError> {
+        self.ask(|reply| Request::CheckupAct(job, run, reply))
     }
 
     /// 拿到編輯器改、交還、開始還原、不改了（`store/loan.rs`）。不收回 `LoanDone::Refused`（帶 `LoanRefusal`），什麼都沒寫。
@@ -1222,6 +1229,22 @@ fn serve(
                     Vec::from_iter(changed.then_some(Changed::Page))
                 });
             }
+            // 判了就發整頁的（那一列多記了做了什麼）；重跑了另發那件與跟著變的。
+            Request::CheckupAct(job, run, reply) => {
+                let (result, kin) =
+                    with_kin(&mut conn, job, |c| checkup::act(c, clock(), job, run));
+                out.answer(&mut conn, reply, result, |acted| {
+                    let Some(a) = acted else {
+                        return Vec::new();
+                    };
+                    let mut told = vec![Changed::Page];
+                    if let Some(applied) = &a.applied {
+                        told.push(job_changed(job, applied.version));
+                        told.extend(kin);
+                    }
+                    told
+                });
+            }
             Request::SetProject(p, reply) => {
                 let (p, _, person) = *p;
                 // 不動工作、不發通知：首頁的內容裡沒有專案登記。
@@ -1648,6 +1671,7 @@ impl Request {
             | Request::Tidy(..)
             | Request::Checkup(..)
             | Request::Stall(..)
+            | Request::CheckupAct(..)
             | Request::Ledger(..)
             | Request::LedgerMany(..)
             | Request::NumberJobs(..)
@@ -1717,7 +1741,8 @@ impl Request {
             | Request::NumberJobs(..)
             | Request::Tidy(..)
             | Request::Checkup(..)
-            | Request::Stall(..) => true,
+            | Request::Stall(..)
+            | Request::CheckupAct(..) => true,
             Request::Subscribe(..)
             | Request::Flush(..)
             | Request::FlushSoon

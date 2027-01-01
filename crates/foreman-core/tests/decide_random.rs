@@ -8,7 +8,7 @@
 
 use foreman_core::criteria::Report;
 use foreman_core::decide::{
-    ChildSpec, Effect, Event, Job, Note, Refusal, Status, Why, decide, new_job,
+    ChildSpec, Effect, Event, Job, Note, Recover, Refusal, Status, Why, decide, new_job,
 };
 use foreman_core::table::{Body, FileError, Table, Value, parse, parse_with_files};
 use std::collections::BTreeMap;
@@ -342,6 +342,11 @@ fn due(t: &Table, job: &Job, rng: &mut Rng, you: bool) -> Option<Event> {
                 | Why::WrapUp
                 | Why::ChildCancelled { .. }
                 | Why::AfterCancelled { .. } => Event::Approve { run },
+                // 程式照查到的答案重跑：AI 格子不過時會被拒絕，拒絕也要工作不動。
+                Why::Failed { .. } | Why::Broken { .. } if rng.chance(30) => Event::Recover {
+                    run,
+                    how: Recover::Again,
+                },
                 Why::Failed { .. } | Why::Broken { .. } => Event::Retry { run },
                 Why::MissingFact { fact } => Event::GiveFact {
                     run,

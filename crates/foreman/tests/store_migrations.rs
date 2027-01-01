@@ -303,8 +303,12 @@ const PINNED: &[(&str, &str)] = &[
         "91e2c2cf131e919532e7a3e620412454f6720c789186e7ac5814d145f7734ccb",
     ),
     (
-        "065_stall_checks",
-        "711653cb6ada2fa3cf22ad0528f641dd30d7dec00491886b3b7558b0f0ea8e2b",
+        "065_checkup_actions",
+        "bd0b4bd9008c5c766821dab8177bda43bc5b47b8822f82337b48abff711da7b4",
+    ),
+    (
+        "066_stall_checks",
+        "7af54276271e10e565125488e3e5a1645429d466ad98ccfe90673bad50fbe6a8",
     ),
 ];
 
@@ -438,6 +442,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (63, BUILT_V18),
     (64, BUILT_V18),
     (65, BUILT_V18),
+    (66, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1696,7 +1701,7 @@ fn build_sample(db: &Path) -> String {
             was: Some("/work/out/1".to_string()),
         });
         assert_eq!(moved.unwrap(), OutputsMoved::Done);
-        // 看 AI 有沒有卡住（第 65 版起）：在跑那件響過一次、看完判卡住了，又響一次還在等派。
+        // 看 AI 有沒有卡住（第 66 版起）：在跑那件響過一次、看完判卡住了，又響一次還在等派。
         {
             use foreman::store::stall::{Key, Ring, StallWrite, State};
             use foreman::worker::stall::Look;
@@ -2267,4 +2272,50 @@ fn checkup_fault_check_matches_the_code() {
         .collect();
     let codes: Vec<String> = Fault::ALL.iter().map(|f| f.code().to_string()).collect();
     assert_eq!(listed, codes);
+}
+
+/// 第 65 版加的「做了什麼」CHECK 是抄 `Action::ALL` 的；升到這一版時已經查完的列填 `before`（上線前查完的不補判），
+/// 還沒查完的留空、查完照常判，沒查出來的（第 10～12 次）也留空。拿掉遷移檔那句 UPDATE，這裡紅。
+#[test]
+fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
+    use foreman::store::checkup::Action;
+    let dir = temp_dir("mig-checkup-actions");
+    let path = dir.join("foreman.db");
+    let mut conn = Connection::open(&path).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..64]).unwrap();
+    // 第 64 版的樣本裡那件停下的（工作 14，第 2 次在 todo）另補一列查完的。
+    conn.execute_batch(&std::fs::read_to_string(sample_path(64)).unwrap())
+        .unwrap();
+    conn.execute(
+        "INSERT INTO checkups (job_id, run, ran, state, verdict, at) VALUES (14, 9, 8, 'done', 'again', 5)",
+        [],
+    )
+    .unwrap();
+    migrate(&mut conn, &MIGRATIONS[..65]).unwrap();
+    let got: Vec<(i64, Option<String>)> = conn
+        .prepare("SELECT run, action FROM checkups ORDER BY run")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let before = Some("before".to_string());
+    let want = [(2, None), (9, before), (10, None), (11, None), (12, None)];
+    assert_eq!(got, want);
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'checkups'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let start = "action TEXT CHECK (action IN (";
+    let at = sql.find(start).unwrap_or_else(|| panic!("{sql}")) + start.len();
+    let end = at + sql[at..].find(')').unwrap();
+    let listed: Vec<&str> = sql[at..end]
+        .split(',')
+        .map(|w| w.trim().trim_matches('\''))
+        .collect();
+    let code: Vec<&str> = Action::ALL.iter().map(|a| a.as_str()).collect();
+    assert_eq!(listed, code);
 }
