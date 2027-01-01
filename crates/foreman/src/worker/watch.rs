@@ -89,6 +89,7 @@ use super::queue::{self, Kind, Queue};
 use super::quote::check_quotes;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::{read_talks, talks_path};
+use crate::build_sweep;
 use crate::cmd_stage::practice_only;
 use crate::engine::program::check_words::{NEEDS_MOCKUP, words_in};
 use crate::engine::program::github;
@@ -97,8 +98,8 @@ use crate::engine::program::github::ci_log::{self, OrderCi};
 use crate::engine::program::github::ci_now::CiAsk;
 use crate::engine::program::github::title::{self, SaidTitle};
 use crate::engine::program::message::{
-    self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
-    OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
+    self as program_message, CheckPlace, FlakyBefore, OrderDropped, OrderGithub, OrderPick,
+    OrderPr, OrderScript, OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
 };
 use crate::engine::program::runs_checks;
 use crate::engine::program::workspace::collect::{CHANGED_LINES, OUTSIDE, UI_CHANGED};
@@ -332,6 +333,10 @@ pub struct Config {
     /// 放棄後的收尾連不上、沒登入、工人沒交結果，隔多久再派；收尾一次做超過多久就收掉（`tidy.rs` 的 `RETRY_AFTER`、`LIMIT`）。測試調短。
     pub tidy_retry: Duration,
     pub tidy_limit: Duration,
+    /// 放棄後存好了、資料夾留多久才刪（`tidy.rs` 的 `KEEP`，使用者定的一天）。測試調短。
+    pub tidy_keep: Duration,
+    /// 收尾到期要刪之前，看有沒有程式在資料夾裡跑讀的 `/proc`（`build_sweep::in_use`）。測試換掉。
+    pub tidy_proc: PathBuf,
     /// 出錯停下時派查原因的 AI（`checkup_round.rs`）。`Config::new` 給空的（假 AI 與只用假系統的舊測試不派）；
     /// `foreman run --ai claude` 開（`cmd_run::watcher`）。
     pub checkups: Option<Checkups>,
@@ -464,6 +469,8 @@ impl Config {
             github_no_checks_ms: None,
             tidy_retry: tidy::RETRY_AFTER,
             tidy_limit: tidy::LIMIT,
+            tidy_keep: tidy::KEEP,
+            tidy_proc: PathBuf::from("/proc"),
             editor_sessions: None,
             checkups: None,
             may_ask: true,
@@ -2555,6 +2562,7 @@ impl<V: Services> Watcher<V> {
             github: None,
             take_in: false,
             no_judging: false,
+            dropped: None,
         })
     }
 
@@ -3148,7 +3156,8 @@ impl<V: Services> Watcher<V> {
     /// 4. 收尾工人活著：`running` 而且做超過 `tidy_limit` → 請系統收掉、記 `retry`；其餘等。
     /// 5. `running` 但工人不在、也沒結果（死了、或寫完 `running` 還沒起就被砍）→ 記 `retry`，隔 `tidy_retry` 再派
     ///    （會不會每次都死分不出來，不每秒重打）。`retry` 不到 `tidy_retry` → 等。
-    /// 6. 資料夾、舊份、暫存處都不在，資料檔裡也沒有開著的 PR → 直接記 `done`，不起工人。
+    /// 6. 資料夾、舊份、暫存處都不在，資料檔裡也沒有開著的 PR → 直接記 `done`，不起工人（存好之後你自己刪了資料夾也是這裡）。
+    ///    之後（程式裡寫第 6.5 步）：存好了（`delete_at` 有值）：還沒到 → 等；到了、有程式在兩份裡（或 `/proc` 列不出來）→ 幾點刪往後 `tidy_retry`、寫回資料檔，不派。
     /// 7. 派：先等一次磁碟（對外的事做之前，放棄那一筆要已經在磁碟上；等不到這一輪不派）→ `start_unit`
     ///    （這件的 AI 工人還沒停完就等），準備時清掉收尾資料夾、記 `running`、寫派工單。派工單組不出來 → 記 `retry`。
     ///
@@ -3209,8 +3218,7 @@ impl<V: Services> Watcher<V> {
             if t.state == TidyState::Running {
                 match program_message::read_finish(&dir) {
                     Ok(Some(finish)) => {
-                        let (state, detail, pr) = tidy_result(finish.outcome);
-                        self.tidy_write(t.job, now, state, Some(detail), pr)?;
+                        self.tidy_finished(now, &t, finish.outcome)?;
                         let _ = std::fs::remove_file(dir.join(program_message::RESULT_FILE));
                         continue;
                     }
@@ -3266,12 +3274,19 @@ impl<V: Services> Watcher<V> {
             }
             // 第 6 步。
             if self.nothing_to_tidy(t.job) {
-                let detail = if t.state == TidyState::Retry {
+                let detail = if t.delete_at.is_some() {
+                    "資料夾已經不在了"
+                } else if t.state == TidyState::Retry {
                     "收尾刪完了，最後那次沒交結果；關 PR、推分支那幾句看上一次"
                 } else {
                     "沒有要收的"
                 };
                 self.tidy_write(t.job, now, TidyState::Done, Some(detail.to_string()), None)?;
+                let _ = std::fs::remove_file(tidy::left_file(&self.tidy_keep_path(&t)));
+                continue;
+            }
+            // 第 6.5 步：存好了、還沒到刪的時間，或有程式在裡面跑：先不派。
+            if self.not_yet_deletable(now, &t)? {
                 continue;
             }
             // 第 7 步：對外的事之前先等磁碟（一輪一次）。
@@ -3400,6 +3415,7 @@ impl<V: Services> Watcher<V> {
                 github: None,
                 take_in: false,
                 no_judging: false,
+                dropped: None,
             }
         } else {
             self.workspace_part(t.job, &t.project, &t.title)?
@@ -3431,6 +3447,11 @@ impl<V: Services> Watcher<V> {
                 errors_ms: None,
             });
         }
+        ws.dropped = Some(OrderDropped {
+            keep: self.tidy_keep_path(t),
+            since: t.since,
+            delete: t.delete_at.is_some(),
+        });
         Ok(ProgramOrder {
             format: program_message::FORMAT,
             job: t.job,
@@ -3497,7 +3518,10 @@ impl<V: Services> Watcher<V> {
                 },
             )
         };
-        if starts(&places.work, &format!("j{job}.kept-")) {
+        // `.drop-`：只有 AI 一份時刪到一半被砍，留下改了名的半份。
+        if starts(&places.work, &format!("j{job}.kept-"))
+            || starts(&places.work, &format!("j{job}.drop-"))
+        {
             return false;
         }
         match self.staging_root(job) {
@@ -3510,6 +3534,86 @@ impl<V: Services> Watcher<V> {
             Ok(Some((state, _))) => PrEnd::parse(&state) == Some(PrEnd::Closed),
             Ok(None) => true,
             Err(_) => false,
+        }
+    }
+
+    /// 收尾工人交回結果（第 3 步）：照它記。交回 `todo` 是存好了、等著刪：帶了存好的那句（第一段）就從現在起算 `tidy_keep`；
+    /// 沒帶（第二段看到有程式在資料夾裡）照抄原本那句、幾點刪往後 `tidy_retry`。
+    fn tidy_finished(
+        &mut self,
+        now: Millis,
+        t: &Tidy,
+        outcome: ProgramOutcome,
+    ) -> Result<(), Flow> {
+        let (state, detail, pr, saved) = tidy_result(outcome);
+        if state != TidyState::Todo {
+            return self.tidy_write(t.job, now, state, Some(detail), pr);
+        }
+        let kept = match (saved, &t.saved) {
+            (Some(said), _) => (said, now.saturating_add(ms(self.config.tidy_keep))),
+            (None, Some(said)) => (said.clone(), now.saturating_add(ms(self.config.tidy_retry))),
+            (None, None) => {
+                let why =
+                    "收尾交回等著刪，卻沒有存好的那句，看不出存好了沒，資料夾先不刪".to_string();
+                return self.tidy_write(t.job, now, TidyState::Stuck, Some(why), pr);
+            }
+        };
+        let detail = (!detail.is_empty()).then_some(detail);
+        self.tidy_keep_write(t.job, now, detail, pr, kept)
+    }
+
+    /// 第 6.5 步：回 `true` 是這一輪不派（還沒到刪的時間，或有程式在資料夾裡跑）。後者寫回資料檔，不每秒掃一次 `/proc`。
+    fn not_yet_deletable(&mut self, now: Millis, t: &Tidy) -> Result<bool, Flow> {
+        let Some(at) = t.delete_at else {
+            return Ok(false);
+        };
+        if now < at {
+            return Ok(true);
+        }
+        let places = Places::beside_work(&self.config.work_root);
+        let busy = match build_sweep::in_use(&self.config.tidy_proc) {
+            Ok(used) => [places.ai(t.job), places.control(t.job)]
+                .iter()
+                .any(|d| build_sweep::has_user(d, &used)),
+            Err(_) => true,
+        };
+        if !busy {
+            return Ok(false);
+        }
+        let kept = (
+            t.saved.clone().unwrap_or_default(),
+            now.saturating_add(ms(self.config.tidy_retry)),
+        );
+        self.tidy_keep_write(t.job, now, Some(tidy::BUSY.to_string()), None, kept)?;
+        Ok(true)
+    }
+
+    /// 存好的檔放哪（不帶副檔名，`OrderDropped::keep`）：`<資料檔>-dropped/j<工作>-<建立時間>`。
+    /// 帶建立時間：換回舊備份後編號會重來，不能蓋掉別件的。
+    fn tidy_keep_path(&self, t: &Tidy) -> PathBuf {
+        Places::beside_work(&self.config.work_root)
+            .dropped()
+            .join(format!("j{}-{}", t.job, t.created_at))
+    }
+
+    /// 記 `todo`（存好了、等著刪）：存好的那句與幾點刪同一筆寫。寫入那支停了回 `Closed`；其他錯記一筆、照樣回成功。
+    fn tidy_keep_write(
+        &mut self,
+        job: JobId,
+        now: Millis,
+        detail: Option<String>,
+        pr_state: Option<PrEnd>,
+        kept: (String, Millis),
+    ) -> Result<(), Flow> {
+        let mut row = self.tidy_row(job, now, TidyState::Todo, detail, pr_state);
+        row.kept = Some(kept);
+        match self.handle.tidy(row) {
+            Ok(()) => Ok(()),
+            Err(StoreError::Closed) => Err(Flow::Closed),
+            Err(e) => {
+                self.error(format!("工作 {job}：收尾記不上：{e}"));
+                Ok(())
+            }
         }
     }
 
@@ -3532,6 +3636,7 @@ impl<V: Services> Watcher<V> {
             pr_state,
             next_at: (state == TidyState::Retry)
                 .then(|| now.saturating_add(ms(self.config.tidy_retry))),
+            kept: None,
         }
     }
 
@@ -5062,8 +5167,9 @@ pub fn tidy_dir(run_root: &Path, job: JobId) -> PathBuf {
     run_root.join(format!("j{job}-tidy"))
 }
 
-/// 收尾交回的結果讀成要記的（`tidy.rs` 的三個鍵）。背景程式自己出錯（`Broken`）當卡住、原因照抄。
-fn tidy_result(outcome: ProgramOutcome) -> (TidyState, String, Option<PrEnd>) {
+/// 收尾交回的結果讀成要記的（`tidy.rs` 的四個鍵）：狀態、那句話、PR 結局、存好之後那句（第一段交回 `todo` 時才有）。
+/// 背景程式自己出錯（`Broken`）當卡住、原因照抄。
+fn tidy_result(outcome: ProgramOutcome) -> (TidyState, String, Option<PrEnd>, Option<String>) {
     match outcome {
         ProgramOutcome::Passed { facts, .. } => {
             let text = |k: &str| match facts.get(k) {
@@ -5073,21 +5179,33 @@ fn tidy_result(outcome: ProgramOutcome) -> (TidyState, String, Option<PrEnd>) {
             let state = text(tidy::STATE)
                 .as_deref()
                 .and_then(TidyState::parse)
-                .filter(|s| matches!(s, TidyState::Done | TidyState::Retry | TidyState::Stuck));
+                .filter(|s| {
+                    matches!(
+                        s,
+                        TidyState::Todo | TidyState::Done | TidyState::Retry | TidyState::Stuck
+                    )
+                });
             let pr = text(tidy::PR).as_deref().and_then(PrEnd::parse);
             match state {
-                Some(s) => (s, text(tidy::DETAIL).unwrap_or_default(), pr),
+                Some(s) => (
+                    s,
+                    text(tidy::DETAIL).unwrap_or_default(),
+                    pr,
+                    text(tidy::SAVED),
+                ),
                 None => (
                     TidyState::Stuck,
                     format!("收尾交回的狀態看不懂：{:?}", text(tidy::STATE)),
                     pr,
+                    None,
                 ),
             }
         }
-        ProgramOutcome::Broken { reason, .. } => (TidyState::Stuck, reason, None),
+        ProgramOutcome::Broken { reason, .. } => (TidyState::Stuck, reason, None, None),
         other => (
             TidyState::Stuck,
             format!("收尾交回看不懂的結果：{other:?}"),
+            None,
             None,
         ),
     }

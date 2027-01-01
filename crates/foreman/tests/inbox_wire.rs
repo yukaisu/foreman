@@ -13,9 +13,9 @@ use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, RESTART, Reply, Request};
 use foreman::store::sorted::{SortDone, SortLine, Taken};
 use foreman::store::{
     Applied, BlockWrite, ChoreDropped, DropTrial, Dropped, Edit, Filled, MainlineDone, MainlineSet,
-    Move, NoSubWhy, NoUpgrade, Opening, Publish, PublishOutcome, Published, Rearrange,
-    RearrangeWhat, SettleHow, Settled, Shelf, StoreError, SubMoved, SubRest, SubprojectDone,
-    SubprojectSet, SwitchHow, TableRefusal, TookBack, UpgradeOpening, Words,
+    Move, NoSubWhy, NoUpgrade, Opening, OutputsMove, OutputsMoved, Publish, PublishOutcome,
+    Published, Rearrange, RearrangeWhat, SettleHow, Settled, Shelf, StoreError, SubMoved, SubRest,
+    SubprojectDone, SubprojectSet, SwitchHow, TableRefusal, TookBack, UpgradeOpening, Words,
 };
 use foreman::store::{Gone, SettledDone, SettledGo, SettledLine};
 use foreman::web::pair::PairCode;
@@ -337,6 +337,18 @@ fn every_ask() -> Vec<Ask> {
             project: "不分專案".to_string(),
             dir: None,
         },
+        Ask::OutputsMove(OutputsMove {
+            job: 3,
+            from: "/work/out/3-舊名".to_string(),
+            to: "/work/p/lines/C12-新名".to_string(),
+            was: Some("/work/out/3-舊名".to_string()),
+        }),
+        Ask::OutputsMove(OutputsMove {
+            job: 3,
+            from: "/work/p/lines/C12-新名".to_string(),
+            to: "/work/out/3-舊名".to_string(),
+            was: None,
+        }),
         Ask::SetMainline(MainlineSet {
             name: words("書店"),
             projects: vec![words("demo")],
@@ -401,7 +413,7 @@ fn every_ask() -> Vec<Ask> {
         },
     ];
     // 每種都要在上面：多一種這裡編不過。
-    let mut seen = [false; 43];
+    let mut seen = [false; 44];
     for a in &asks {
         let i = match a {
             Ask::OpenJob(_) => 0,
@@ -440,6 +452,7 @@ fn every_ask() -> Vec<Ask> {
             Ask::TakeBack { .. } => 26,
             Ask::AutoStartOff { .. } => 27,
             Ask::ProjectOutputs { .. } => 41,
+            Ask::OutputsMove(_) => 43,
             Ask::SetMainline(_) => 39,
             Ask::SetSubproject(_) => 42,
             Ask::Block(_) => 28,
@@ -559,6 +572,7 @@ fn every_error() -> Vec<StoreError> {
             detail: "自己".to_string(),
         },
         StoreError::Closed,
+        StoreError::TidyNotSaved(3),
         StoreError::Db("db".to_string()),
         StoreError::Io("io".to_string()),
         StoreError::NoReply { job: Some(1) },
@@ -726,7 +740,7 @@ fn every_error() -> Vec<StoreError> {
     .into_iter()
     .chain(every_refusal().into_iter().map(StoreError::Refused))
     .collect::<Vec<_>>();
-    let mut seen = [false; 65];
+    let mut seen = [false; 66];
     for e in &all {
         let i = match e {
             StoreError::Locked { .. } => 0,
@@ -798,6 +812,7 @@ fn every_error() -> Vec<StoreError> {
             StoreError::Lent { .. } => 62,
             StoreError::NoSub { .. } => 63,
             StoreError::SubprojectRefused(_) => 64,
+            StoreError::TidyNotSaved(_) => 65,
         };
         seen[i] = true;
     }
@@ -1001,6 +1016,12 @@ fn all_lines() -> Vec<String> {
         ],
         unheard: vec!["demo-qa".to_string()],
     })));
+    out.push(text(&Reply::Ok(OutputsMoved::Done)));
+    out.push(text(&Reply::Ok(OutputsMoved::Running)));
+    out.push(text(&Reply::Ok(OutputsMoved::Changed {
+        now: Some("/work/p/lines/C12-新名".to_string()),
+    })));
+    out.push(text(&Reply::Ok(OutputsMoved::Changed { now: None })));
     out.push(text(&Reply::<()>::Refused(RESTART.to_string())));
     for e in every_error() {
         out.push(text(&Reply::<()>::Err(e)));
@@ -1058,6 +1079,8 @@ const SAMPLES: &str = r#"
 {"format":45,"schema":13,"ask":{"auto_start_off":{"project":"demo"}}}
 {"format":45,"schema":13,"ask":{"project_outputs":{"project":"demo","dir":"/work/demo-outputs"}}}
 {"format":45,"schema":13,"ask":{"project_outputs":{"project":"不分專案","dir":null}}}
+{"format":45,"schema":13,"ask":{"outputs_move":{"job":3,"from":"/work/out/3-舊名","to":"/work/p/lines/C12-新名","was":"/work/out/3-舊名"}}}
+{"format":45,"schema":13,"ask":{"outputs_move":{"job":3,"from":"/work/p/lines/C12-新名","to":"/work/out/3-舊名","was":null}}}
 {"format":45,"schema":13,"ask":{"set_mainline":{"name":"書店","projects":["demo"],"olds":[["P1","書店主線"]]}}}
 {"format":45,"schema":13,"ask":{"set_subproject":{"project":"demo","name":"後台","scopes":["admin","admin-*"],"projects":["demo-qa"],"rest":"ask"}}}
 {"format":45,"schema":13,"ask":{"sorted":{"job":1,"lines":[{"line":1,"quote":"我再想想","kind":"talking","on":null,"gist":"沒貨的排哪"},{"line":3,"quote":"沒貨的就排後面吧","kind":"settled","on":2,"gist":null}]}}}
@@ -1086,6 +1109,10 @@ const SAMPLES: &str = r#"
 {"ok":{"main":1,"here":1,"line":"店內找書","left":0,"gone":[{"topic":"排序","body":"照書名","job":"C903"}],"done":null,"at_wrap_up":true}}
 {"ok":{"new":true,"moved":[["demo","舊的"]],"unheard":["demo-qa"],"filled":[{"job":3,"code":"C3","version":5}],"skipped":[[4,null]]}}
 {"ok":{"new":false,"moved":[{"scope":{"word":"admin","was":"本體"}},{"rest":{"was":"本體"}},{"project":{"project":"demo-qa","home":"tool","was":"測試"}}],"unheard":["demo-qa"]}}
+{"ok":"done"}
+{"ok":"running"}
+{"ok":{"changed":{"now":"/work/p/lines/C12-新名"}}}
+{"ok":{"changed":{"now":null}}}
 {"refused":"控制程式的版本跟這支指令不一樣，先重啟控制程式"}
 {"err":{"locked":{"lock_file":"/x/foreman.db.lock"}}}
 {"err":{"too_new":{"file":10,"program":9}}}
@@ -1105,6 +1132,7 @@ const SAMPLES: &str = r#"
 {"err":{"no_such_effect":4}}
 {"err":{"bad_merge_target":{"into":2,"detail":"自己"}}}
 {"err":"closed"}
+{"err":{"tidy_not_saved":3}}
 {"err":{"db":"db"}}
 {"err":{"io":"io"}}
 {"err":{"no_reply":{"job":1}}}
@@ -1175,8 +1203,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 52 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 52, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 54 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 54, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

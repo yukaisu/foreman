@@ -302,6 +302,8 @@ mod outbound_real_gitleaks;
 mod outbound_scan;
 #[path = "../outbound_squash.rs"]
 mod outbound_squash;
+#[path = "../outputs_move.rs"]
+mod outputs_move;
 #[path = "../own_systemd.rs"]
 mod own_systemd;
 #[path = "../pace_watch.rs"]
@@ -338,6 +340,8 @@ mod readme_actions;
 mod readme_guard;
 #[path = "../readme_who.rs"]
 mod readme_who;
+#[path = "../recover_flow.rs"]
+mod recover_flow;
 #[path = "../redteam_run.rs"]
 mod redteam_run;
 #[path = "../redteam_table.rs"]

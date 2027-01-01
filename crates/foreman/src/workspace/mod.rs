@@ -118,6 +118,18 @@ impl Places {
     pub fn control(&self, job: JobId) -> PathBuf {
         self.repos.join(format!("j{job}"))
     }
+
+    /// 放棄的工作存好的檔放哪（`<資料檔名>-dropped/`，同 `repos` 的算法）：資料夾刪了之後還留著，不自動清。
+    pub fn dropped(&self) -> PathBuf {
+        let name = self
+            .work
+            .file_name()
+            .map(|n| n.as_bytes().to_vec())
+            .unwrap_or_default();
+        let mut stem = name.strip_suffix(b"-work").unwrap_or(&name).to_vec();
+        stem.extend_from_slice(b"-dropped");
+        self.work.with_file_name(OsString::from_vec(stem))
+    }
 }
 
 /// 一次進格的 ref 名。

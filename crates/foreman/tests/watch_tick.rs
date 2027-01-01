@@ -3175,6 +3175,7 @@ fn row_72_tidy_worker_is_left_alone_only_while_its_tidy_is_running() {
             now: r.t,
             pr_state: None,
             next_at: None,
+            kept: None,
         })
         .unwrap();
     }

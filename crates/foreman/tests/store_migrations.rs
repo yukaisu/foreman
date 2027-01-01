@@ -32,8 +32,8 @@ use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, MarkAct, Move, NewChild,
-    NewJob, OpenChildren, Opened, Opening, PaceWrite, PlacedFile, ProcId, Publish, QuestionWrite,
-    Shelf, StoreError, WaitOn, WaitWrite, Words,
+    NewJob, OpenChildren, Opened, Opening, OutputsMove, OutputsMoved, PaceWrite, PlacedFile,
+    ProcId, Publish, QuestionWrite, Shelf, StoreError, WaitOn, WaitWrite, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -291,8 +291,24 @@ const PINNED: &[(&str, &str)] = &[
         "6f91432e7c1f40d573add4929529efdf62ff3a44bef8a9b1b8788bcd1d43366a",
     ),
     (
-        "062_project_merge_behind",
-        "98f04e0a23edd191b10a1139d5dbfa1c0ecfcc13df7e9864dd981060c42b8cdf",
+        "062_tidy_keep",
+        "f6d54ca0f4c4d75ac11afdbef064f9753bc1772d725e7947cdc80cb974189013",
+    ),
+    (
+        "063_checkup_retry",
+        "886ec091dded9703ca6fe5fb1f75eacdfb4a1a7486f80ed1e13f94ee4c1c2021",
+    ),
+    (
+        "064_outputs_was",
+        "91e2c2cf131e919532e7a3e620412454f6720c789186e7ac5814d145f7734ccb",
+    ),
+    (
+        "065_checkup_actions",
+        "bd0b4bd9008c5c766821dab8177bda43bc5b47b8822f82337b48abff711da7b4",
+    ),
+    (
+        "066_project_merge_behind",
+        "759d993caf66cf76d3f4b6c3f1fb794962ea8463407eec773cda7e2fc8e03fa4",
     ),
 ];
 
@@ -423,6 +439,10 @@ const PLACES: &[(usize, &[Place])] = &[
     (60, BUILT_V18),
     (61, BUILT_V18),
     (62, BUILT_V18),
+    (63, BUILT_V18),
+    (64, BUILT_V18),
+    (65, BUILT_V18),
+    (66, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -955,11 +975,11 @@ fn registered_projects_stay_and_name_no_file_that_waits_for_you() {
     assert_eq!(p.only_you, None);
 }
 
-/// 第 62 版的 `projects` 多 `merge_behind`：第 61 版登記的專案升上來都還在、原本的欄位照舊，落後主分支照合都是關。
+/// 第 66 版的 `projects` 多 `merge_behind`：第 65 版登記的專案升上來都還在、原本的欄位照舊，落後主分支照合都是關。
 #[test]
 fn registered_projects_stay_and_do_not_merge_behind() {
     let db = temp_dir("mig-merge-behind").join("foreman.db");
-    load_sample_then_upgrade(&db, 61, MIGRATIONS);
+    load_sample_then_upgrade(&db, 65, MIGRATIONS);
     let all = Reader::open(&db).unwrap().projects().unwrap();
     assert!(!all.is_empty(), "樣本裡沒有專案");
     let p = all.iter().find(|p| p.name == "p").unwrap();
@@ -1407,6 +1427,11 @@ INSERT INTO code_loans VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '�
 INSERT INTO subprojects VALUES ('p', '後台', 0), ('p', '本體', 2);
 INSERT INTO subproject_rules VALUES ('p', 'scope', 'admin-*', '後台'), ('p', 'project', 'q', '本體');
 UPDATE jobs SET version = version + 1, sub = '後台' WHERE id = 1;
+UPDATE checkups SET why = '連不上 AI 伺服器（連線斷了）', tries = 1, next_at = 5 WHERE job_id = 14;
+INSERT INTO checkups (job_id, run, ran, state, why, at, started_at, tries, fault)
+  VALUES (5, 10, 1, 'gave_up', '查超過 20 分鐘', 3, 3, 1, 'own'),
+  (5, 11, 1, 'gave_up', '停下 30 分鐘還沒派出去', 3, NULL, 0, 'outside'),
+  (5, 12, 1, 'gave_up', '舊版記的', 3, 3, 0, NULL);
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
@@ -1671,6 +1696,24 @@ fn build_sample(db: &Path) -> String {
         h.project_outputs("p", Some("/work/p-outputs")).unwrap();
         h.project_outputs("不分專案", Some("/work/x")).unwrap();
         h.project_outputs("不分專案", None).unwrap();
+        // 產出資料夾搬家（第 64 版起）：記新位置，舊位置記進 was。要搬的工作不能有還沒結束的執行，
+        // 所以用沒開始過的工作 1（工作 2 有在跑的執行，會回 Running）。
+        let write = Ledger::OutputDir {
+            dir: "/work/out/1".to_string(),
+        };
+        h.ledger(LedgerAct {
+            job: 1,
+            run: 1,
+            write,
+        })
+        .unwrap();
+        let moved = h.move_outputs(OutputsMove {
+            job: 1,
+            from: "/work/out/1".to_string(),
+            to: "/work/p-outputs/lines/C1-搬過來".to_string(),
+            was: Some("/work/out/1".to_string()),
+        });
+        assert_eq!(moved.unwrap(), OutputsMoved::Done);
         // 對話（第 20 版起有程式寫）：在跑那件你說一句、AI 讀到了，AI 說了一段、在做什麼記上。
         h.mark(MarkAct::Say {
             job: 2,
@@ -2146,4 +2189,76 @@ fn checkup_checks_match_the_code() {
         .map(|(v, _)| verdict_code(*v).to_string())
         .collect();
     assert_eq!(listed("verdict"), verdicts);
+}
+
+/// 第 63 版加的「沒查出來是誰的原因」CHECK 也是抄的：正本是 `Fault::ALL`（經 `Fault::code`）。
+/// 程式多一種、資料檔沒跟著加，寫進去會被拒；兩邊要一字不差。
+#[test]
+fn checkup_fault_check_matches_the_code() {
+    use foreman::store::checkup::Fault;
+    let dir = temp_dir("mig-checkup-fault");
+    drop(Writer::open(&dir.join("foreman.db"), clock()).unwrap());
+    let conn = Connection::open(dir.join("foreman.db")).unwrap();
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'checkups'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let start = "fault IN (";
+    let at = sql.find(start).unwrap_or_else(|| panic!("{sql}")) + start.len();
+    let end = at + sql[at..].find(')').unwrap();
+    let listed: Vec<String> = sql[at..end]
+        .split(',')
+        .map(|w| w.trim().trim_matches('\'').to_string())
+        .collect();
+    let codes: Vec<String> = Fault::ALL.iter().map(|f| f.code().to_string()).collect();
+    assert_eq!(listed, codes);
+}
+
+/// 第 65 版加的「做了什麼」CHECK 是抄 `Action::ALL` 的；升到這一版時已經查完的列填 `before`（上線前查完的不補判），
+/// 還沒查完的留空、查完照常判，沒查出來的（第 10～12 次）也留空。拿掉遷移檔那句 UPDATE，這裡紅。
+#[test]
+fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
+    use foreman::store::checkup::Action;
+    let dir = temp_dir("mig-checkup-actions");
+    let path = dir.join("foreman.db");
+    let mut conn = Connection::open(&path).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..64]).unwrap();
+    // 第 64 版的樣本裡那件停下的（工作 14，第 2 次在 todo）另補一列查完的。
+    conn.execute_batch(&std::fs::read_to_string(sample_path(64)).unwrap())
+        .unwrap();
+    conn.execute(
+        "INSERT INTO checkups (job_id, run, ran, state, verdict, at) VALUES (14, 9, 8, 'done', 'again', 5)",
+        [],
+    )
+    .unwrap();
+    migrate(&mut conn, &MIGRATIONS[..65]).unwrap();
+    let got: Vec<(i64, Option<String>)> = conn
+        .prepare("SELECT run, action FROM checkups ORDER BY run")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let before = Some("before".to_string());
+    let want = [(2, None), (9, before), (10, None), (11, None), (12, None)];
+    assert_eq!(got, want);
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'checkups'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let start = "action TEXT CHECK (action IN (";
+    let at = sql.find(start).unwrap_or_else(|| panic!("{sql}")) + start.len();
+    let end = at + sql[at..].find(')').unwrap();
+    let listed: Vec<&str> = sql[at..end]
+        .split(',')
+        .map(|w| w.trim().trim_matches('\''))
+        .collect();
+    let code: Vec<&str> = Action::ALL.iter().map(|a| a.as_str()).collect();
+    assert_eq!(listed, code);
 }
