@@ -1,6 +1,7 @@
 //! 談定的事交代去處、主線查得到（`store/settled.rs`）。
 //!
-//! 每一例都看兩樣：哪幾條還沒交代（`settled_left`）、主線列出什麼（`settled_in`）。他說過的話分好類的那幾列
+//! 每一例都看兩樣：哪幾條還沒交代（`settled_left`）、主線列出什麼（`settled_in`）；用主線名字查的那份（`mainline_settled`）
+//! 與交代過、後來不算數的為什麼（`settled_lapsed`）各有一支。他說過的話分好類的那幾列
 //! 由測試直接寫進 `said_sorted`（怎麼分、引的是不是他的話由 `store_said` 那幾支測），交代走真的寫入執行緒。
 //! 最容易錯的是 AI 重寫自己寫錯的一條、他只收回一條裡的一半、改口之後又談定：除了逐例列舉，
 //! 最後一支隨機操作幾百組，拿一份照規則另外算的答案比。
@@ -15,9 +16,9 @@ mod web_store;
 use foreman::store::said::{Gave, GaveSettled, Said};
 use foreman::store::sorted::{Reviewed, Sentence, SortDone, SortLine, SortWrite};
 use foreman::store::{
-    Act, Actor, Applied, By, Changed, Edit, EditAct, JobId, MainFact, MainlineSet, Move, SettleAct,
-    SettleHow, SettledDone, SettledGo, SettledLine, SettledWrite, StoreError, Words, WrapUp,
-    topic_key,
+    Act, Actor, Applied, By, Changed, Edit, EditAct, JobId, Lapse, Lapsed, MainFact, MainlineSet,
+    Move, SettleAct, SettleHow, SettledDone, SettledGo, SettledLine, SettledWrite, StoreError,
+    Words, WrapUp, topic_key,
 };
 use foreman::typed::Talk;
 use foreman_core::decide::{Event, Status};
@@ -771,6 +772,112 @@ fn old_names_find_the_same_mainline() {
     for name in [LINE, "P9001", "店內找書主線"] {
         assert_eq!(d.shown(name), map(&[(STOCK, "只顯示有或沒有")]), "{name}");
     }
+}
+
+/// 用主線名字查（`mainline_settled`）的「現在沒有定案的主題」：他改口之後列、重新交代之後不列、一直算數的不列；
+/// 現在算數的那幾件跟 `settled_in`、從工作找到同一條主線（`settled_of`）列的一樣。
+#[test]
+fn gone_in_lists_only_topics_without_a_standing_fact() {
+    let mut d = Desk::new("settled-gone-in");
+    let (_, new) = old_and_new(&mut d);
+    d.say(new, 1, SETTLED);
+    d.say(new, 2, SETTLED);
+    d.settle(
+        new,
+        lines(vec![
+            main(&[1], STOCK, "只顯示有或沒有", true),
+            main(&[2], "排序", "照書名", false),
+        ]),
+    );
+    let topics = |f: &[MainFact]| -> Vec<String> { f.iter().map(|f| f.topic.clone()).collect() };
+    let found = d.w.reader.mainline_settled(LINE).unwrap();
+    assert!(found.listed, "一條都沒登記過時什麼名字都算");
+    assert_eq!(found.name, LINE);
+    assert!(found.gone.is_empty(), "都還算數：{:?}", found.gone);
+
+    d.say(new, 1, SETTLED);
+    let found = d.w.reader.mainline_settled(LINE).unwrap();
+    assert_eq!(topics(&found.now), ["排序"]);
+    let gone: Vec<(&str, &str)> = (found.gone.iter())
+        .map(|f| (f.topic.as_str(), f.body.as_str()))
+        .collect();
+    assert_eq!(gone, [(STOCK, "顯示有幾本")], "一直算數的「排序」不列");
+    let view = d.w.reader.settled_of(new).unwrap();
+    assert_eq!(view.topics, topics(&found.now), "從工作找與用名字查一樣");
+    assert_eq!(topics(&d.facts(LINE)), topics(&found.now));
+
+    d.settle(
+        new,
+        vec![main(&[1], STOCK, "有或沒有，沒貨的排後面", false)],
+    );
+    let found = d.w.reader.mainline_settled(LINE).unwrap();
+    assert!(found.gone.is_empty(), "重新交代之後不列：{:?}", found.gone);
+    assert_eq!(topics(&found.now), [STOCK, "排序"]);
+}
+
+/// 交代過、後來不算數的每一條說得出為什麼：他改了這條、改了一起交代的別條、AI 把一起交代的別條重新交代到別處、
+/// 只管這件的被改；兩種同時成立時取前面那種。從沒交代過的不列。
+#[test]
+fn lapsed_says_which_one_changed() {
+    let lapse = |n: i64, topic: Option<&str>, why: Lapse| Lapsed {
+        n,
+        topic: topic.map(str::to_string),
+        why,
+    };
+    // 他改這條、改一起交代的別條；只管這件的被改；從沒交代過的。
+    let mut d = Desk::new("settled-lapsed");
+    let job = d.job("a", Some(LINE));
+    for n in 1..=4 {
+        d.say(job, n, SETTLED);
+    }
+    d.settle(
+        job,
+        lines(vec![
+            main(&[1, 2], STOCK, "只顯示有或沒有", false),
+            here(&[3]),
+        ]),
+    );
+    assert_eq!(d.w.reader.settled_lapsed(job).unwrap(), [], "S4 從沒交代過");
+    d.say(job, 1, SETTLED);
+    d.say(job, 3, SETTLED);
+    assert_eq!(
+        d.w.reader.settled_lapsed(job).unwrap(),
+        [
+            lapse(1, Some(STOCK), Lapse::Changed),
+            lapse(2, Some(STOCK), Lapse::WithChanged(vec![1])),
+            lapse(3, None, Lapse::Changed),
+        ]
+    );
+    assert_eq!(d.left(job), [1, 2, 3, 4]);
+
+    // AI 把一起交代的別條重新交代到別處。
+    let mut d = Desk::new("settled-lapsed-redone");
+    let job = d.job("a", Some(LINE));
+    d.say(job, 1, SETTLED);
+    d.say(job, 2, SETTLED);
+    d.settle(job, vec![main(&[1, 2], STOCK, "只顯示有或沒有", false)]);
+    d.settle(job, vec![here(&[1])]);
+    assert_eq!(
+        d.w.reader.settled_lapsed(job).unwrap(),
+        [lapse(2, Some(STOCK), Lapse::WithRedone(vec![1]))]
+    );
+
+    // 同時成立：S3 被重新交代、S1 被他改了；S1 說他改了這條，S2 說的是 S1 他改了（不是 S3 重新交代）。
+    let mut d = Desk::new("settled-lapsed-both");
+    let job = d.job("a", Some(LINE));
+    for n in 1..=3 {
+        d.say(job, n, SETTLED);
+    }
+    d.settle(job, vec![main(&[1, 2, 3], STOCK, "只顯示有或沒有", false)]);
+    d.settle(job, vec![here(&[3])]);
+    d.say(job, 1, SETTLED);
+    assert_eq!(
+        d.w.reader.settled_lapsed(job).unwrap(),
+        [
+            lapse(1, Some(STOCK), Lapse::Changed),
+            lapse(2, Some(STOCK), Lapse::WithChanged(vec![1])),
+        ]
+    );
 }
 
 /// 背景的寫入執行緒以外沒有別條路：工作結束的時機跟現在一樣，有還沒交代的照樣放棄得掉（這一段還不擋）。

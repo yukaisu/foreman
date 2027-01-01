@@ -6,7 +6,7 @@ import { h, fill, icon, okLink } from './dom.js';
 import { fromLeftover, kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
 import {
-  AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, kidsText, KIND_LABEL, mergeHeld, pickResult, planTip, prText, REVIEW_PICK, snoozeChoices, snoozeText, throughSince, throughStopText, throughSure, TRACKS, UNDECIDED_WHERE, waitsText, whyText,
+  AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, kidsText, KIND_LABEL, mergeHeld, pickResult, planTip, prText, REVIEW_PICK, snoozeChoices, snoozeText, throughSince, throughStopText, throughSure, TRACKS, UNDECIDED_WHERE, waitsText, whyText, withCodes,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
 import { NEED_REASON, confirmLabel, disarm, draft, dropFilled, fillDraft, foldArmed, hint, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
@@ -368,7 +368,7 @@ export function sentence(job, slot, ctx) {
   if (slot === 'you') return title;
   if (job.state === 'ai_gone') return `上次在做：${job.ai?.doing ?? title}`;
   // 被額度或叫 AI 前的檢查擋住：第二行寫原因（後端給的原文，含幾點自己接著做或怎麼補）。
-  if (slot === 'working' && typeof job.ai?.blocked?.raw === 'string') return job.ai.blocked.raw;
+  if (slot === 'working' && typeof job.ai?.blocked?.raw === 'string') return withCodes(job.ai.blocked.raw);
   // 控制程式自己那格一直回錯、正在重試：寫做哪件事卡住、試了幾次、下次幾點（格式說明「### `ai`」的 `retry`）。
   if (slot === 'working' && retryOf(job)) return retrySentence(job.ai.retry, ctx.now, ctx.tz);
   if (slot === 'waiting') return waitsText(job.waits_for, ctx.tz, job.card?.wait);

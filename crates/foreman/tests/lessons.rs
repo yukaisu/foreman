@@ -159,6 +159,7 @@ fn registered(name: &str, file: &Path) -> Project {
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
     }
 }
 

@@ -512,9 +512,11 @@ export function stage(env) {
     const d = new DatabaseSync(db, { readOnly: true });
     let project;
     try {
-      project = d.prepare('SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, p.lessons, p.pr_title, p.keep_running, p.only_you FROM projects p JOIN jobs j ON j.project = p.name WHERE j.id = ?').get(job);
+      project = d.prepare('SELECT p.name, p.path, p.remote, p.branch, p.checks, p.pick, p.ui_paths, p.lessons, p.pr_title, p.keep_running, p.only_you, p.merge_behind FROM projects p JOIN jobs j ON j.project = p.name WHERE j.id = ?').get(job);
       // 資料檔裡存成一段 JSON 文字，派工單裡是陣列。
       for (const k of ['pick', 'ui_paths', 'keep_running', 'only_you']) if (project?.[k]) project[k] = JSON.parse(project[k]);
+      // 資料檔存 0／1，派工單是 true／false：不轉的話每張都會被當成動過手腳。
+      if (project) project.merge_behind = project.merge_behind === 1;
     } finally {
       d.close();
     }

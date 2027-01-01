@@ -23,6 +23,7 @@ use crate::worker::watch::wake_entry;
 use foreman_core::decide::{Note, Status, Why};
 use foreman_core::needs_you::ask_at;
 use foreman_core::place::Place;
+use foreman_core::said::SETTLED;
 use foreman_core::start::Waited;
 use foreman_core::table::{
     CI_FILES, CONCLUSION, FactSource, OUTSIDE, OVER_SIZE, RUN_CHECKS, Table, Value as Fact,
@@ -315,6 +316,10 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
             ctx.cmd(&format!("takeover {job}"))
         )),
         Ok(None) => {}
+        Err(e) => return report(ctx, &e),
+    }
+    match settled_brief(ctx, &reader, job, &label(job, row.code.as_deref())) {
+        Ok(line) => line.iter().for_each(|l| say(l)),
         Err(e) => return report(ctx, &e),
     }
     let latest = match reader.latest_checks(job) {
@@ -669,8 +674,9 @@ fn print_family(ctx: &Ctx, reader: &Reader, row: &JobRow) -> Result<(), StoreErr
 fn print_under(ctx: &Ctx, reader: &Reader, job: JobId, run: u64) -> Result<(), StoreError> {
     let ids = reader.all_children(job, run)?;
     if ids.is_empty() {
+        let under = label(job, reader.code(job)?.as_deref());
         let add = ctx.cmd(&format!(
-            "new <步驟表> --project <專案> --title \"<標題>\" --under {job} --now"
+            "new <步驟表> --project <專案> --title \"<標題>\" --under {under} --now"
         ));
         say(&format!("底下還沒有工作。要加：{add}"));
         return Ok(());
@@ -925,4 +931,21 @@ fn table_version(reader: &Reader, name: &str, fingerprint: &str) -> Result<Strin
         Some(v) => format!(" 表第 {v} 版（現行是第 {current} 版）"),
         None => format!("（沒登記的版本；現行是第 {current} 版）"),
     })
+}
+
+/// 談定的事那一行（`settled::brief`）：沒有分成「定了」的不印。全文太長，只放件數與去哪看。
+fn settled_brief(
+    ctx: &Ctx,
+    reader: &Reader,
+    job: i64,
+    name: &str,
+) -> Result<Option<String>, StoreError> {
+    let has = reader.sorted(job)?.iter().any(|e| e.kind == SETTLED);
+    if !has {
+        return Ok(None);
+    }
+    let view = reader.settled_of(job)?;
+    Ok(Some(super::settled::brief(&view, name, |rest| {
+        ctx.cmd(rest)
+    })))
 }

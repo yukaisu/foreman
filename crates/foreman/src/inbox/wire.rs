@@ -98,7 +98,8 @@ use std::collections::BTreeMap;
 /// 52：`StoreError` 多 `TidyNotSaved`（收尾記要刪卻沒帶存好的那句與幾點刪）。
 /// 53：多了改一件工作記的產出資料夾的要求（`OutputsMove`，回 `OutputsMoved`）。
 /// 54：多了替使用者按的要求（`Press`），`StoreError` 多 `SpokenRefused`。
-pub const FORMAT: u32 = 54;
+/// 55：登記專案（`SetProject`）的 `Project` 多 `merge_behind`（落後主分支照合）。
+pub const FORMAT: u32 = 55;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
