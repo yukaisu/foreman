@@ -195,6 +195,12 @@ export function resetLabel(ms, now, timeZone) {
   return isTime(now) && dayLabel(ms, timeZone) === dayLabel(now, timeZone) ? hourMin(ms, timeZone) : dayLabel(ms, timeZone);
 }
 
+// 「13:00 重算」「12/12（六）重算」：時刻後面空一格，全形括號後面不空。原本首頁左欄與新面板頁尾共用。
+export function resetText(at, now, timeZone) {
+  const t = resetLabel(at, now, timeZone);
+  return `${t}${/\d$/.test(t) ? ' ' : ''}重置`;
+}
+
 // 畫面上跟著時間走的字（元素帶 data-ago 與 data-ago-kind）→ 組句子的函式。main.js 每 30 秒照這張表只換這些字。
 export const AGO = { waited, idle };
 

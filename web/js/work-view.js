@@ -1,6 +1,7 @@
 // 新面板的畫法：頂部、三種排法、右側說明、已結束清單。資料怎麼算在 work-data.js，狀態與事件在 work.js。
 // 每個會重畫的按鈕帶 data-k：重畫後靠它把鍵盤焦點還回去。
 import { fill, h, icon } from './dom.js';
+import { toClipboard } from './wrap.js';
 import { autoArea, choices, priorityButton, renderAct, reopenRow } from './work-act.js';
 import { COLUMN_NAME as COLUMN, COLUMNS, effort, haltText, kidsLine, leadsShown, visible } from './work-data.js';
 
@@ -161,17 +162,50 @@ export function placeThumb() {
   thumb.style.transform = `translate(${on.offsetLeft}px,${on.offsetTop}px)`;
 }
 
+// 頁尾：額度、換新版。foot 是 work.js 的 draw 組好的 {quota, fresh}。
 export function renderFoot(model, foot, env) {
   fill($('counts'),
-    model ? [h('span', { class: 'fn' }, `需要處理 ${model.need}`), sep(), h('span', {}, `未結束 ${model.open}`)] : null,
-    model && foot.other ? [sep(), h('button', { type: 'button', id: 'other', 'data-k': 'other', on: { click: () => env.on.other('list') } }, `其他待處理事項 ${foot.other}`)] : null,
-    model && foot.sys ? [sep(), h('a', { href: env.home(), id: 'sys', 'data-k': 'sys' }, h('b', {}, foot.sys.bold), foot.sys.text, foot.sys.more ? `（${foot.sys.more}）` : null)] : null,
-    model && foot.late ? [sep(), h('a', { href: env.prevent(), id: 'late', 'data-k': 'late' }, h('b', {}, '系統提醒：'), foot.late)] : null,
-    model ? [sep(), h('a', { href: env.home(), id: 'old-home', 'data-k': 'old-home' }, '舊版首頁（每日整理、每週規劃、早會稿、回報等）')] : null,
-    foot.fresh ? [sep(), h('button', { type: 'button', id: 'fresh', 'data-k': 'fresh', on: { click: env.on.reload } }, '網頁已更新，請按此重新整理')] : null);
+    model && foot.quota.length ? quotaLine(foot.quota) : null,
+    foot.fresh ? [model && foot.quota.length ? sep() : null, h('button', { type: 'button', id: 'fresh', 'data-k': 'fresh', on: { click: env.on.reload } }, '網頁已更新，請按此重新整理')] : null);
   $('corner').hidden = !model;
   $('corner').setAttribute('aria-expanded', String(env.ended.open));
   if (model) fill($('corner'), '已結束 ', h('span', { class: 'n' }, model.ended.length));
+}
+
+// 「額度　work@example.com　5 小時用了 11%、7 天用了 67%」，帳號之間空開；停用那句黃色（跟〔等額度〕同色）。
+function quotaLine(quota) {
+  return h('span', { class: 'quota', id: 'quota' }, h('b', {}, '額度'), quota.map((a) => h('span', { class: 'qa', 'data-account': a.name },
+    h('span', { class: 'qn' }, a.name),
+    h('span', {}, a.spans.map((u, i) => [i ? '、' : '', `${u.label}已用 ${u.used}%`, u.reset ? `（${u.reset}）` : ''])),
+    a.stop ? h('span', { class: 'qs' }, a.stop) : null, a.stale ? h('span', {}, a.stale) : null)));
+}
+
+// 面板最上面的提醒：一則一塊、全文。原文裡用反引號包起來的那段畫成程式字；避免再犯那則整句連到那一頁。
+// 系統提醒、換新版沒換成右邊有〔複製〕（複製整則：指令沒有分開的欄位，硬切會切錯）；連不上那則有〔重新整理〕。
+const COPIED_MS = 2_000;
+const copied = new Map(); // 那則的 key → 複製的結果那句，兩秒後拿掉；重畫時照它寫
+export function renderAlerts(lines, env) {
+  fill($('alerts'), lines.map((l) => {
+    const words = l.text.split(/`([^`]+)`/).map((part, i) => (i % 2 ? h('code', {}, part) : part));
+    const body = l.link ? h('a', { href: env.prevent(), 'data-k': `alert-link:${l.kind}` }, words) : words;
+    const said = l.key ? copied.get(l.key) : null;
+    return h('div', { class: 'alert', role: 'status', 'data-sys': l.kind },
+      icon('w-bell', ''),
+      h('p', { class: 'at' }, h('b', {}, l.bold), ' ', body),
+      h('span', { class: 'ab' },
+        l.key && !l.link ? h('button', { class: 'go', type: 'button', 'data-k': `copy:${l.key}`, on: { click: () => copy(l, env) } }, said ?? '複製') : null,
+        l.refresh ? h('button', { class: 'go', type: 'button', 'data-k': `refresh:${l.kind}`, on: { click: env.on.retry } }, '重新整理') : null));
+  }));
+}
+// 複製不了 navigator.clipboard（手機從別台用 http 連進來）時 toClipboard 改用暫時的文字格。
+// 結果那句兩秒後拿掉；同一則兩秒內再按，從這次重算。不是使用者點出來的重畫走 repaint（按住時先不畫）。
+const timers = new Map();
+async function copy(line, env) {
+  const ok = await toClipboard(`${line.bold}${line.text}`);
+  copied.set(line.key, ok ? '已複製' : '無法複製，請手動選取');
+  env.on.repaint();
+  clearTimeout(timers.get(line.key));
+  timers.set(line.key, setTimeout(() => { copied.delete(line.key); timers.delete(line.key); env.on.repaint(); }, COPIED_MS));
 }
 
 // 搜尋框下面那張清單。found 是 findOf 的結果，null 時收起來；env.find.at 是選著那列的工作編號。
@@ -212,6 +246,7 @@ export function renderFind(found, env) {
 // 第一次就拿不到資料：看板的位置寫原因，不畫空的四欄。
 export function renderNone(line, env) {
   fill($('scope'));
+  for (const b of document.querySelectorAll('[data-go]')) b.setAttribute('aria-pressed', String(b.dataset.go === env.layout));
   fill($('main'), h('div', { class: 'none', role: 'status' }, h('p', {}, h('b', {}, line.bold), ` ${line.text}`), h('button', { class: 'go', type: 'button', 'data-k': 'reload', on: { click: env.on.reload } }, '重新整理')));
 }
 

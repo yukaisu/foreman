@@ -92,6 +92,7 @@ use super::polish;
 use super::prevent;
 use super::proof;
 use super::quote;
+use super::repeat::{REPORT_KINDS, Repeats};
 use super::settle;
 use super::sort;
 use super::talks::{read_talks, remember};
@@ -195,6 +196,8 @@ pub(super) struct Seen {
     /// 請 AI 改說明卡的時候：除了交結果一律不准，問的不記進 `asks.jsonl`、說的不記進 `ai-said.jsonl`。
     /// 開了就不關：後面沒有別的 AI，關了晚到的輸出反而會記進去。
     quiet: bool,
+    /// 同一個動作得到同樣結果出現幾次（主 AI 的，小幫手的不數）；回報帶次數最多的幾種。
+    repeats: Repeats,
 }
 
 /// 結果檔照抄、工人自己不判的原值（給 `claude-check` 看，見 `message::Finish`）。
@@ -2526,8 +2529,25 @@ fn read_output(
         }
         match &line {
             Line::Heard(id) => chat::note_heard(to.chat, slot, id),
-            Line::Said { .. } if quiet => {}
-            Line::Said { text, doing } => chat::note_said(&log.dir, seen, text, doing.as_deref()),
+            // 改說明卡那一輪除了交結果一律不准，AI 試的每個工具都回同一句「不准」：數進去會變成重複，跟說的話一樣不記。
+            // 拿掉 tests/card_rounds.rs 改說明卡那輪「回報檔沒有 repeats」那句紅。
+            Line::Said { .. } | Line::ToolDone(_) if quiet => {}
+            Line::Said { text, doing, calls } => {
+                {
+                    let mut seen = lock(seen);
+                    for c in calls {
+                        seen.repeats.call(&c.id, &c.tool, &c.input);
+                    }
+                }
+                chat::note_said(&log.dir, seen, text, doing.as_deref());
+            }
+            Line::ToolDone(backs) => {
+                let at = now_ms();
+                let mut seen = lock(seen);
+                for b in backs {
+                    seen.repeats.back(&b.id, &b.content, at);
+                }
+            }
             Line::Hello(r) => {
                 lock(seen).hello.get_or_insert_with(|| r.clone());
             }
@@ -2869,13 +2889,14 @@ fn beat_loop(dir: &Path, every: Duration, mut seq: u64, from: &BeatFrom, stop: &
         seq += 1;
         let woke = Instant::now();
         // 一次鎖、一起讀：同一句裡鎖兩次，第一把要到整句結束才放，第二次會等自己（卡死）。
-        let (last_output_at, quota, doing, model) = {
+        let (last_output_at, quota, doing, model, repeats) = {
             let seen = lock(from.seen);
             (
                 seen.last_output_at,
                 seen.said.quota.clone(),
                 seen.doing.now.clone(),
                 seen.said.model.clone(),
+                seen.repeats.top(REPORT_KINDS),
             )
         };
         let beat = Beat {
@@ -2889,6 +2910,7 @@ fn beat_loop(dir: &Path, every: Duration, mut seq: u64, from: &BeatFrom, stop: &
             doing,
             model_asked: model.as_ref().and(from.asked).map(str::to_string),
             model,
+            repeats,
         };
         // 寫不進去：這一次跳過、下一次再寫。控制程式看的是回報有沒有在一段時間內變新，偶爾少一次不會誤判。
         let written = write_beat(dir, &beat);

@@ -114,6 +114,8 @@ mod cli_takeover;
 mod cli_walk;
 #[path = "../code_loan.rs"]
 mod code_loan;
+#[path = "../code_loan_cli.rs"]
+mod code_loan_cli;
 #[path = "../conclusion.rs"]
 mod conclusion;
 #[path = "../control_lines.rs"]
@@ -358,6 +360,8 @@ mod recover_flow;
 mod redteam_run;
 #[path = "../redteam_table.rs"]
 mod redteam_table;
+#[path = "../repeat.rs"]
+mod repeat;
 #[path = "../report_flow.rs"]
 mod report_flow;
 #[path = "../review_swap.rs"]

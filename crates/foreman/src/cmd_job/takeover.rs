@@ -7,7 +7,7 @@
 
 use super::discuss::{exe, lines_plain, made};
 use super::show::{finished_table, first_line, unreadable_line, unreadable_rest};
-use super::talk::{self, Panel, SettledGuide};
+use super::talk::{self, LoanNow, Panel, SettledGuide};
 use super::text::{self, Steps, plain};
 use super::{Ctx, no_db, open_reader, report, shell_word};
 use super::{said, settled};
@@ -55,6 +55,7 @@ pub fn run(ctx: &Ctx, job: JobId) -> u8 {
                 Read::Unreadable(u) => Ok(Err(u)),
                 Read::Ok(r) => {
                     panel.settled = settled_guide(&reader, &r)?;
+                    panel.loan = loan_now(&reader, job)?;
                     readable(ctx, &reader, &r, &side.questions, &panel).map(Ok)
                 }
             }
@@ -68,6 +69,25 @@ pub fn run(ctx: &Ctx, job: JobId) -> u8 {
         Ok(Err(u)) => unreadable(ctx, &reader, &u).unwrap_or_else(|e| report(ctx, &e)),
         Err(e) => report(ctx, &e),
     }
+}
+
+/// 這件的程式在不在編輯器手上、拿不拿得走；同分頁比這支指令自己的對話編號。
+fn loan_now(reader: &Reader, job: JobId) -> Result<LoanNow, StoreError> {
+    if let Some(l) = reader
+        .loans(job)?
+        .into_iter()
+        .find(|l| l.ended_at.is_none())
+    {
+        let here = crate::typed::my_talk().as_deref() == Some(l.talk.as_str());
+        return Ok(LoanNow::Lent {
+            taken_at: l.taken_at,
+            here,
+        });
+    }
+    Ok(match reader.can_take(job)? {
+        None => LoanNow::CanTake,
+        Some(_) => LoanNow::No,
+    })
 }
 
 /// 談定的事還差交代時要印的那段：停在收尾、`wrap_up` 是 `Settled`（沒交代的與還在談的都列），
@@ -553,10 +573,16 @@ fn guide(
         let pauses = panel.can("B22");
         // 已經合掉、停在收尾的，拿回去改也是白做：那句「這件不會再改」在最後。
         let fixable = !talk::over(status, table, pr);
-        if pauses && fixable {
-            parts.push("edit-here");
-        } else if row.place == Place::Paused && fixable {
-            parts.push("edit-paused");
+        match &panel.loan {
+            LoanNow::Lent { here: true, .. } => parts.push("lent-here"),
+            LoanNow::Lent { here: false, .. } => parts.push("lent-other"),
+            LoanNow::CanTake => parts.push("edit-code"),
+            LoanNow::No => {
+                parts.push("no-edit");
+                if row.place == Place::Paused && fixable {
+                    parts.push("edit-paused");
+                }
+            }
         }
         if is_lead(table) {
             parts.push("lead");
@@ -691,26 +717,11 @@ fn guide(
             _ => {}
         }
     }
-    // 停在小修的「改太多」「改到不能改的」、卡還在時，〔暫停〕那顆叫〔移交編輯器〕。
-    let pause = match (status, table) {
-        (
-            Status::WaitingYou {
-                step,
-                why: Why::Gate,
-                ..
-            },
-            Some(t),
-        ) if may_go(row.place, row.started)
-            && matches!(
-                gate_ask(ask_at(t, *step)),
-                GateAsk::Kind(GateKind::OverSize | GateKind::Outside)
-            ) =>
-        {
-            "〔移交編輯器〕"
-        }
-        _ => "〔暫停〕",
-    };
     let into = row.merged_into.map_or(String::new(), |id| id.to_string());
+    let taken = match &panel.loan {
+        LoanNow::Lent { taken_at, .. } => crate::taipei::day_clock(*taken_at),
+        _ => String::new(),
+    };
     let mut text = GUIDE
         .split("\n---- ")
         .next()
@@ -746,7 +757,7 @@ fn guide(
         .replace("{fact}", fact)
         .replace("{pass}", plan.map_or("", |(_, pass)| pass))
         .replace("{into}", &into)
-        .replace("{pause}", pause)
+        .replace("{taken}", &taken)
         .replace("{buttons}", &buttons)
         .replace("{done}", done)
         .replace("{n}", &n)

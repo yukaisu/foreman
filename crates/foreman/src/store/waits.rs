@@ -365,7 +365,7 @@ fn bad_target(
 
 /// 停著等你答題：狀態是「在跑」，而且這次執行問的還有沒答的。
 pub(in crate::store) fn asking(
-    tx: &Transaction,
+    tx: &Connection,
     row: &Loaded,
     status: &Status,
 ) -> Result<bool, StoreError> {

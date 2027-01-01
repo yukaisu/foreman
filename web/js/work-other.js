@@ -1,10 +1,12 @@
-// 新面板：不是工作的那幾件（步驟表換新版、系統通知；〔收尾〕那類入口）在右側說明裡看完、按完。
+// 新面板：不是工作的那幾件（排法那排右邊的入口：〔收尾〕〔每日整理〕〔系統通知〕）在右側說明裡看完、按完。
 // 一列一列怎麼寫、按鈕送什麼跟原本的首頁同一份（rows.js、wrap.js、views.js），這裡只管列在哪、開哪一份、外框。
 import { fill, h, icon } from './dom.js';
 import { isOpenNotice } from './board.js';
 import { resultFor } from './act.js';
 import { noticeRow, resultSpan, revisionRow } from './rows.js';
 import { loadOther, noticeView, revisionView } from './views.js';
+import { digestFresh, digestSheet, digestState, LISTS } from './lists.js';
+import { clock, KIND_LABEL } from './text.js';
 import { sheet } from './work-view.js';
 import { isEntry } from './work-entry.js';
 import { wrapOf, wrapPanel } from './wrap.js';
@@ -28,7 +30,8 @@ function wrapView(view, tz, env) {
   return { title: '收尾', tabs: [{ key: 'sum' }], foot: () => null, body: () => wrapPanel(wrapOf(view.snapshot), cx) };
 }
 
-function listView(view, tz, env) {
+// 〔系統通知〕：還沒看（步驟表換新版、系統通知）與看過的（回報看過的，新的在前）兩頁。
+function noticeView0(view, tz, env) {
   const s = view.snapshot;
   const cx = ctxOf(view, tz, env);
   const revs = objects(s.revisions);
@@ -37,26 +40,51 @@ function listView(view, tz, env) {
   for (const [k, name] of now) listed.set(k, name);
   const done = [...listed].filter(([k]) => !now.has(k) && resultFor(k)?.phase === 'ok');
   const part = (key, name, rows) => (rows.length ? h('section', { class: 'oth', 'data-part': key }, h('h4', {}, name), rows) : null);
+  const seen = LISTS.reports.rows(s, 'seen');
   return {
-    title: '其他待處理事項', tabs: [{ key: 'sum' }], foot: () => null,
-    body: () => [
+    title: '系統通知', tabs: [{ key: 'sum', label: `未讀 ${now.size}` }, { key: 'seen', label: '已讀' }], foot: () => null,
+    body: (tab) => (tab === 'seen' ? (seen.length ? h('section', { class: 'oth', 'data-part': 'seen' }, seen.map((r) => seenRow(r, cx, env))) : h('p', {}, '沒有已讀的通知。')) : [
       done.map(([k, name]) => h('p', { class: 'told', 'data-told': k }, `${name}：`, resultSpan(resultFor(k)))),
       part('rev', '步驟表更新', revs.map((r) => revisionRow(r, cx))), part('report', '系統通知', notes.map((n) => noticeRow(n, cx))),
-      now.size ? null : h('p', {}, '已全部處理完畢。'),
-    ],
+      now.size ? null : h('p', {}, '目前沒有系統通知。'),
+    ]),
   };
 }
+// 看過的那一列：跟還沒看的同一種樣子，只留〔看全文〕。
+function seenRow(r, cx, env) {
+  const full = h('button', { class: 'btn ghost sm', type: 'button', 'data-item': `${r.id}-full`, on: { click: () => env.on.other(`seen:${r.id}`) } }, '檢視全文');
+  return h('div', { class: 'row', 'data-report': r.id, 'data-kind': 'seen' },
+    icon('w-check', ''),
+    h('div', {},
+      h('div', { class: 'l1' }, h('span', { class: 'kind' }, KIND_LABEL.report), h('span', { class: 'hd' }, typeof r.title === 'string' && r.title ? r.title : `回報 ${r.id}`), h('span', { class: 'right' }, clock(r.at, cx.tz))),
+      typeof r.gist === 'string' && r.gist ? h('div', { class: 'l2' }, h('span', { class: 'tx' }, r.gist)) : null,
+      h('div', { class: 'acts' }, full)));
+}
 
-// key 是 list、入口（work-entry.js 的 ENTRIES）、rev:編號、report:編號。那一份已經不在（按完了、別處處理掉了）回 null，由呼叫端退回清單。
-const OWN = /^(rev|report):/;
+// 〔每日整理〕：分頁是有整理的日期，內容與按鈕跟原本首頁同一份（lists.js）。
+function digestView(view) {
+  const tabs = LISTS.digest.tabs(view.snapshot);
+  return { title: '每日整理', tabs, foot: () => null, body: (tab) => digestSheet(view, tabs.some((t) => t.key === tab) ? tab : tabs[0]?.key, 'digest') };
+}
+
+// key 是入口（work-entry.js 的 ENTRIES）、rev:編號、report:編號、seen:編號（看過的那則）。那一份已經不在（按完了、別處處理掉了）回 null，由呼叫端退回〔系統通知〕。
+const OWN = /^(rev|report|seen):/;
 export function otherView(key, view, tz, env) {
-  if (key === 'list') return listView(view, tz, env);
+  if (key === 'notice') return noticeView0(view, tz, env);
+  if (key === 'digest') return digestView(view);
   if (isEntry(key)) return wrapView(view, tz, env);
   const [kind, id] = key.split(':');
-  return kind === 'rev' ? revisionView(Number(id)) : noticeView(Number(id));
+  return kind === 'rev' ? revisionView(Number(id)) : noticeView(Number(id), { seen: kind === 'seen' });
 }
-// 只有改版報告、通知要另外讀內容；清單與入口用手上那包。
-export const openOther = (key) => { if (OWN.test(key)) loadOther(key); };
+// 改版報告、通知要另外讀內容；每日整理打開時重抓最新那天。其他用手上那包。
+export function openOther(key, view) {
+  if (OWN.test(key)) loadOther(key);
+  if (key === 'digest') digestFresh(view.snapshot?.digest?.date, 'digest');
+}
+// 打開時停在哪一頁：每日整理停在最新那天（停在上次看的那天的話，〔新〕因為打開而消失，看到的卻是舊的）。
+export const firstTab = (key, view) => (key === 'digest' ? LISTS.digest.tabs(view.snapshot ?? {})[0]?.key ?? 'sum' : 'sum');
+// 開著的那份裡會變的：新面板比「跟上次一樣就不重畫」用。
+export const otherLooks = (key, view) => (key === 'digest' ? digestState(view.snapshot?.digest?.date) : null);
 
 // 外框：改版報告、通知左上是回清單，其他跟一件工作的說明一樣。入口那幾份（〔收尾〕）也用這個外框。
 export function renderOther(it, key, tab, view, env, enter) {
@@ -69,7 +97,7 @@ export function renderOther(it, key, tab, view, env, enter) {
   const unpaired = view.transport === 'up' && view.snapshot.paired !== true;
   if (unpaired) foot.push(h('div', { class: 'r' }, h('button', { class: 'btn sm line', type: 'button', 'data-k': 'to-pair', on: { click: env.on.pair } }, '輸入配對碼')));
   fill(box, h('aside', { class: `drawer other${env.wide ? ' wide' : ''}${enter ? ' enter' : ''}`, role: 'dialog', 'aria-label': it.title, 'data-other': key },
-    h('div', { class: 'dbar' }, OWN.test(key) ? ib('prev', '返回清單', '', () => env.on.other('list'), '返回清單') : null, ib('big', '展開', ' sp', env.on.wide, env.wide ? '還原' : '展開'), ib('close', '關閉', '', env.on.close)),
+    h('div', { class: 'dbar' }, OWN.test(key) ? ib('prev', '返回清單', '', () => env.on.other('notice', key.startsWith('seen:') ? 'seen' : 'sum'), '返回清單') : null, ib('big', '展開', ' sp', env.on.wide, env.wide ? '還原' : '展開'), ib('close', '關閉', '', env.on.close)),
     h('div', { class: 'dh' }, h('h3', {}, it.title)),
     h('div', { class: 'cards' }, sheet(it, tab, env)),
     foot.length ? h('div', { class: 'dfoot' }, foot) : null));

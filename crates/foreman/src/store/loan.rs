@@ -214,6 +214,19 @@ pub fn all(conn: &Connection, job: JobId) -> Result<Vec<Loan>, StoreError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// 拿不拿得走，用讀的連線判（接手說明判要不要教拿過來）；拿得了是 `None`。已經拿走的看的是那一列，不是這張表。
+pub(in crate::store) fn can_take(
+    conn: &Connection,
+    job: JobId,
+) -> Result<Option<LoanRefusal>, StoreError> {
+    if let Some(l) = open(conn, job)? {
+        return Ok(Some(LoanRefusal::TakenByOther {
+            taken_at: l.taken_at,
+        }));
+    }
+    cannot_take(conn, &load(conn, job)?)
+}
+
 /// 拿走期間不動：有沒結束的列就回 `Lent`。跟它保護的寫入放同一筆交易（見檔頭）。
 pub(in crate::store) fn not_lent(tx: &Connection, job: JobId) -> Result<(), StoreError> {
     match open(tx, job)? {
@@ -278,7 +291,7 @@ fn at_step(job: &Job) -> Option<usize> {
 }
 
 /// 不能拿的原因；拿得了是 `None`。上半那張表逐列，`tests/code_loan.rs` 每列一例。
-fn cannot_take(tx: &Transaction, row: &Loaded) -> Result<Option<LoanRefusal>, StoreError> {
+fn cannot_take(tx: &Connection, row: &Loaded) -> Result<Option<LoanRefusal>, StoreError> {
     let (table, job) = thaw(tx, row)?;
     let no_code = (0..table.steps.len()).all(|i| decide::code_step(&table, i).is_none());
     if no_code {

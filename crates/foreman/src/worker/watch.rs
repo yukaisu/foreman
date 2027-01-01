@@ -90,6 +90,7 @@ use super::parts;
 use super::prevent::{AskedAbout, OrderPrevent};
 use super::queue::{self, Kind, Queue};
 use super::quote::check_quotes;
+use super::repeat::Repeat;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::{read_talks, talks_path};
 use crate::build_sweep;
@@ -673,6 +674,9 @@ pub struct Watcher<V: Services> {
     /// 每次在跑的執行已經排過哪幾列「看有沒有卡住」（訊號, 第幾回）：同一段安靜每秒都會再響，排過的不再送寫入。
     /// 第一次碰到某次執行時從資料檔讀回來填；執行結束就丟。只有巡查這條執行緒讀寫。
     rung: BTreeMap<(JobId, u64), BTreeSet<(Ring, Millis)>>,
+    /// 每次在跑的執行最近一份回報帶的重複（`Beat::repeats`，次數多的在前）：`ring_stalls` 看有沒有哪一種滿門檻。
+    /// 讀到新回報就換；執行結束跟 `rung` 一起丟。重開時是空的，第一輪就把回報當新的讀回來。只有巡查這條執行緒讀寫。
+    repeats: BTreeMap<(JobId, u64), Vec<Repeat>>,
     /// 正在整理紀錄或整理好、還沒派的「看有沒有卡住」（`stall_round.rs`），同 `gathering`：只有巡查這條執行緒讀寫，不加鎖；
     /// 重開時是空的，還沒派的照從頭整理。
     stall_gathering: BTreeMap<StallKey, Gathering>,
@@ -874,6 +878,7 @@ impl<V: Services> Watcher<V> {
             gathering: BTreeMap::new(),
             back_at: 0,
             rung: BTreeMap::new(),
+            repeats: BTreeMap::new(),
             stall_gathering: BTreeMap::new(),
         })
     }
@@ -4045,6 +4050,16 @@ impl<V: Services> Watcher<V> {
             );
             lease = Some(lease.map_or(until, |l| l.max(until)));
         }
+        // 新回報帶的重複換掉舊的，巡完之後 `ring_stalls` 看有沒有滿門檻（`stall_round.rs`）。
+        // 拿掉這段 tests/stall_flow.rs 滿 6 次排一列那支紅。
+        // 沒開「看卡住」時不記：執行結束時丟掉的那段在 `ring_stalls` 沒開就提早回之後，記了會一直留到重開。
+        if let Some(b) = fresh.filter(|_| self.config.stalls.is_some()) {
+            if b.repeats.is_empty() {
+                self.repeats.remove(&key);
+            } else {
+                self.repeats.insert(key, b.repeats.clone());
+            }
+        }
         // 新回報帶帳號就記：每次都送，已經記過的由寫入那句 SQL 擋成不改（`Ledger::Account`）。
         // 拿掉這段 tests/watch_tick.rs「回報帶帳號」那列會紅。
         if let Some(account) = fresh.and_then(|b| b.account.as_deref())
@@ -5081,6 +5096,28 @@ struct Seen {
 /// （示意圖被退回重畫）就留著，AI 照意見接著改上一版。開始過＝那次進格的 ref 在（工人還原完、起 AI 之前記的，
 /// 控制程式不刪）：沒動手就死掉的不算，重派那次照樣還原。這三件拿掉任一件，tests/workspace_flow.rs
 /// 「換到別格就從主分支開始」那支會紅。換版後這版表裡沒有的格子也還原（看不出是誰改的）：這一種沒有測試守，靠審查。
+/// 編輯器拿走時（`cmd_job/loan.rs`）問：停在 `step` 這格、下一次派工前會不會先把 AI 那份還原成 `ai-tree`。
+/// 分支開了沒只看起點在不在（拿走前已經把上一次檢查被砍的還原過）。
+pub fn restores_before(
+    reader: &Reader,
+    job: JobId,
+    step: usize,
+    table: &Table,
+    control: &Path,
+) -> Result<bool, String> {
+    let branched = workspace::read_ref(control, workspace::REF_BASE)?.is_some();
+    let t = Ticket {
+        job,
+        step,
+        run: u64::MAX,
+        entry: 0,
+        now: 0,
+    };
+    restore_for(reader, t, table, control, branched).map_err(|e| match e {
+        NoOrder::Later(why) | NoOrder::Stop(why) | NoOrder::Unmerged(_, why) => why,
+    })
+}
+
 fn restore_for(
     reader: &Reader,
     t: Ticket,

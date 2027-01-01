@@ -2,7 +2,7 @@
 //   桌機 1280、手機 390 各走一遍：等你決定（件數、排序、三段內容、每一次）、專案篩選、搜尋（按 / 跳過去、打字只留對得上的）、
 //   三顆按下去（做成檢查、寫成規則打換行時按不動與那句、不要沒寫理由按不動）、已決定、沒有東西時、當證據的檔打得開、
 //   用中文輸入法組字（兩個打字格：組字途中收到新資料也不換掉那一格、組到一半就按送出送的是最後的字）、
-//   首頁的入口與頁尾那句提醒連得過去。每一種樣子都量橫向捲動、字級、對比、切到的字。
+//   首頁的入口與最上面那則提醒連得過去。每一種樣子都量橫向捲動、字級、對比、切到的字。
 //   截圖 prevent-desktop.png、prevent-phone.png，其他幾張在後面加 -rule、-check、-no、-decided、-empty、-home。
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -202,15 +202,16 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     r.consoleErrors.push(...bare.consoleErrors);
     await bare.page.close();
 
-    // 首頁：入口的件數、頁尾那句，兩個都連得過來。
+    // 首頁：入口的件數、最上面那則提醒，兩個都連得過來。
     const front = await openPage(b, width, `${base}?f=prevent`);
     await ready(front.page);
     eq('首頁入口', await front.page.locator('#to-prevent').textContent(), `避免再犯${open.length}`);
-    eq('頁尾那句', await front.page.locator('#late').textContent(), `系統提醒：${home.snapshot.health[0].raw}`);
+    const late = front.page.locator('#alerts [data-sys="health"] a');
+    eq('最上面那則', await late.textContent(), home.snapshot.health[0].raw);
     await snap(front.page, { path: join(out, `prevent-${name}-home.png`) });
-    await front.page.click('#late');
+    await late.click();
     await ready(front.page);
-    eq('點頁尾到這一區', new URL(front.page.url()).pathname, '/prevent.html');
+    eq('點那則提醒到這一區', new URL(front.page.url()).pathname, '/prevent.html');
     r.consoleErrors.push(...front.consoleErrors);
     await front.page.close();
     return r;

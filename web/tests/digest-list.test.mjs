@@ -115,7 +115,7 @@ test('切到還沒看過的別天：送的是那天，不是最新那天', async
   assert.deepEqual(seen(), [latest, before]);
 });
 
-test('上面那行：今天的還沒出只寫在最新那天；那天自己的另寫一行，有寫就不寫「這天沒有東西」', async () => {
+test('上面那行：今天的還沒出只寫在最新那天；那天自己的另寫一行，有寫就不寫「當日沒有內容」', async () => {
   const [latest, before] = ['2026-11-02', '2026-11-01'];
   panels = { [latest]: { items: [item()], note: '另有 3 則掃過但沒選。' }, [before]: { items: [], note: null } };
   show({ date: latest, count: 1, seen: true, note: '今天的還沒出。' });
@@ -124,7 +124,7 @@ test('上面那行：今天的還沒出只寫在最新那天；那天自己的�
   showTab(before);
   await wait();
   assert.doesNotMatch(text(), /還沒出|另有/);
-  assert.match(text(), /這天沒有東西/);
+  assert.match(text(), /當日沒有內容/);
 
   closePanel();
   show({ date: null, count: 0, seen: true, note: '找不到放每日整理的資料夾：/x。' });
@@ -143,7 +143,7 @@ test('那天的檔壞掉時不送看過：檔修好、同一頁再點左欄才�
   show({ date: day, count: 0, seen: true, note: null });
   await open();
   assert.match(text(), /讀不了/);
-  assert.doesNotMatch(text(), /這天沒有東西/);
+  assert.doesNotMatch(text(), /當日沒有內容/);
   assert.deepEqual(seen(), []);
   panels = { [day]: { items: [item()] } };
   view.snapshot.digest = { date: day, count: 1, seen: false, note: null };

@@ -35,7 +35,7 @@ mod take_in;
 pub mod title;
 pub mod trouble;
 pub mod wait_ci;
-mod wait_conflict;
+pub mod wait_conflict;
 
 use super::Mark;
 use super::message::{

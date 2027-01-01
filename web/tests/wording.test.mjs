@@ -60,7 +60,7 @@ const { KIND_LABEL, pickResult, REVIEW_PICK, sysLines, unpickedNote } = await im
 const { resetAct, setupAct } = await import('../js/act.js');
 const { jobView, loadJob, setupViews } = await import('../js/views.js');
 const { renderAct, WAITS } = await import('../js/work-act.js');
-const { detailOf, footOf, modelOf, statusOf } = await import('../js/work-data.js');
+const { alertsOf, detailOf, modelOf, statusOf } = await import('../js/work-data.js');
 const { renderBoard, renderFoot, renderTop, sheet } = await import('../js/work-view.js');
 const { renderNew } = await import('../js/work-new.js');
 
@@ -95,9 +95,10 @@ test('看板用字：四欄、篩選鈕、三種檢視、卡片狀態、頁尾�
   const off = await fixture('offline');
   const view = { transport: 'down', now: off.now, snapshot: off.snapshot, error: { kind: 'unreachable' }, versionChanged: true };
   assert.match(sysLines(view, TZ)[0].bold, /^連線中斷，資料更新至 /);
-  renderFoot(modelOf(off.snapshot, { now: off.now, tz: TZ }), { ...footOf(view, 2, TZ), other: 2 }, env());
+  assert.match(alertsOf(view, TZ)[0].bold, /^連線中斷，資料更新至 /);
+  renderFoot(modelOf(off.snapshot, { now: off.now, tz: TZ }), { quota: [], fresh: true }, env());
   const foot = byId('counts').textContent;
-  for (const say of ['連線中斷，資料更新至 ', '其他待處理事項 2', '舊版首頁（每日整理、', '網頁已更新，請按此重新整理']) assert.ok(foot.includes(say), `頁尾沒有「${say}」：${foot}`);
+  assert.ok(foot.includes('網頁已更新，請按此重新整理'), `頁尾沒有換新版那句：${foot}`);
 });
 
 test('工作說明用字：各列、分頁、按兩次的提示、新增工作的欄位與錯誤句', async () => {
@@ -214,7 +215,7 @@ const OLD_NAMES = [
   '改時間', '拿回來', '本週做', '回本週', '→ 本週', '以後', '併進', '這幾句不用了，合併', '這幾句看過了，合併', '這幾句看過了，放行重跑', '這幾句看過了，重試', '這幾句不用了，放行重跑', '這幾句不用了，重試', '跳過交接，記成剩下的事', '先不清，記成剩下的事', '先不清', '照這樣換', '判錯了，退回',
   '帶我討論', '停', '看每一條', '看講解', '看摘要', '看全文', '看被擋了什麼', '打開', '附 1 題', '跳過這題', '收起子線', '攤開子線', '回到清單', '不會，看答案', '先放等待中', '補模型', '改類型', '做法', '做完看到',
   '檢查過了就自己合', '計畫審過就直接做', '子線計畫審過就直接做', '子線審過就自己合', '計畫寫好先停下給我看', '確定勾上？', '確定改成低？', '確定拿掉？',
-  '收掉', '不用做', '不用補', '不要', '看剩下的事', '原本的首頁', '看摘要再核准', '看摘要再合併', '看方向再確認', '看要改什麼再開始', '看為什麼停', '看改了什麼再推', '看結果再結束', '看示意圖', '看 AI 的回覆',
+  '收掉', '不用做', '不用補', '不要', '看剩下的事', '原本的首頁', '回清單', '看過的', '看摘要再核准', '看摘要再合併', '看方向再確認', '看要改什麼再開始', '看為什麼停', '看改了什麼再推', '看結果再結束', '看示意圖', '看 AI 的回覆',
 ];
 async function filesUnder(dir, ok) {
   const out = [];

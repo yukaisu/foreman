@@ -11,7 +11,11 @@
 //   選字：注音選到一半收到新資料，兩個首頁的打字格都不被換掉（瀏覽器的模擬事件，不是真的輸入法）
 //   新的與看過的：連按〔下一件〕走過每一件新的、開著不跳走、關掉才變；已讀未回覆篩得出來；停了幾天，寬 390 與 1200；截圖 work-turns-*.png
 //   搜尋清單：寬 390、845、1920 開著時量字級、對比、切字，不碰標題、搜尋框、〔新增工作〕、不超出畫面；截圖 work-find-*.png
-//   操作：點開、上下一件、展開、Esc、篩選（含從指揮線的說明只看它底下）、搜尋清單（已結束的、鍵盤、照清單走上下一件、找不到）、已結束、連回原本的首頁、重抓後都還在、按住時不重畫、連不上
+//   搬過來的：最上面的提醒寫全文與〔複製〕、頁尾額度、不重新整理也跟著變、重新整理後記得排法與篩選，寬 390 與 1200；截圖 work-moved-*.png
+//   每日整理：〔新〕、停在最新那天、換一天、按反應鈕後重畫、自動送一次看過、Esc 焦點回那顆，寬 390 與 1200；截圖 work-digest-*.png
+//   系統通知：件數、未讀與已讀兩頁、〔標示已讀〕後移到已讀、已讀那則檢視全文再返回清單，寬 390 與 1200；截圖 work-notice-*.png
+//   原本首頁還在用的六樣：每日整理、步驟表更新、系統通知、收尾、系統提醒全文、帳號額度，在新面板各找得到
+//   操作：點開、上下一件、展開、Esc、篩選（含從指揮線的說明只看它底下）、搜尋清單（已結束的、鍵盤、照清單走上下一件、找不到）、已結束、去別頁再按上一頁、頁尾不再連回原本的首頁、重抓後都還在、按住時不重畫、連不上
 import { NEXT_QUESTION_MS } from '../web/js/act.js';
 import { LONGEST_MS } from '../web/js/hold.js';
 import { readFile } from 'node:fs/promises';
@@ -54,10 +58,10 @@ function expected(s) {
 function layoutFaults() {
   const bad = [];
   const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
-  for (const el of document.querySelectorAll('.ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b), #find :is(.fh b, .fnm, .fst), .entry, .wg :is(h4, h5, .n, .btn)')) {
+  for (const el of document.querySelectorAll('.ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b), #find :is(.fh b, .fnm, .fst), .entry, .wg :is(h4, h5, .n, .btn), .alert :is(.at, .go), .quota :is(b, .qn, .qs)')) {
     if (!el.getClientRects().length) continue;
     const r = el.getBoundingClientRect();
-    const holder = el.closest('.card, .mini, .lrow, .lead, .leadbar, .tray, .band, .grp, .drawer, .foot, #ended, #small, #find, .scope, #entries') ?? document.body;
+    const holder = el.closest('.card, .mini, .lrow, .lead, .leadbar, .tray, .band, .grp, .drawer, .foot, #ended, #small, #find, .scope, #entries, .alert') ?? document.body;
     const h = holder.getBoundingClientRect();
     if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline') bad.push(`字超出自己的框：${el.className}「${el.textContent.slice(0, 16)}」`);
     if (r.right > h.right + 1 || r.left < h.left - 1) bad.push(`字超出外面的框：${el.className}「${el.textContent.slice(0, 16)}」`);
@@ -125,8 +129,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     // 送出去不等於畫好了：電腦忙時頁面晚一點才收到，只等固定的時間會讀到舊畫面。等不到就照讀，由後面比的那句報。
     // 上限只防卡死，平常不到 1 秒；要比 hold.js 按住時的保險短，不然按住時該不該重畫會跟保險補畫的混在一起。
     if (box.homes !== n) await page.waitForFunction((nth) => window.__drawn >= nth, box.homes, { timeout: LONGEST_MS / 2 }).catch(() => {});
-    // 故意斷線時沒有新的一包可等：等頁面自己寫出「連不上」。
-    if (box.down) await page.waitForFunction(() => document.querySelector('#sys')?.textContent.includes('連不上'), null, { timeout: LONGEST_MS / 2 }).catch(() => {});
+    // 故意斷線時沒有新的一包可等：等頁面自己寫出「連線中斷」。
+    if (box.down) await page.waitForFunction(() => document.querySelector('#alerts [data-sys="stale"]')?.textContent.includes('連線中斷'), null, { timeout: LONGEST_MS / 2 }).catch(() => {});
     await page.waitForTimeout(150);
   };
   const finish = async ({ page, consoleErrors }, r) => {
@@ -237,7 +241,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await ready(page);
     box.fresh = true; // 第二包換了版本碼：頁尾三段一起出現，是最長的樣子
     await changed(page, box);
-    if (!(await page.locator('#other').count()) || !(await page.locator('#sys').count()) || !(await page.locator('#fresh').count())) r.bad.push(`長字 寬 ${width}：頁尾該同時有另有幾件、系統狀況、換新版`);
+    if (!(await page.locator('[data-k="entry:notice"] .n').count()) || (await page.locator('#alerts .alert[data-sys="health"]').count()) !== 3 || !(await page.locator('#fresh').count())) r.bad.push(`長字 寬 ${width}：最上面該有三則提醒，〔系統通知〕該有件數，頁尾該有換新版`);
     await measureAll(page, `長字 寬 ${width}`, r, { shot: `long-${width}` });
     await page.click('#corner');
     for (const f of await page.evaluate(layoutFaults)) r.bad.push(`長字 寬 ${width} 開著已結束：${f}`);
@@ -454,10 +458,10 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.keyboard.press('Escape');
     ok((await page.inputValue('#search')) === '' && (await page.isHidden('#find')), 'Esc 該清掉搜尋、收起清單');
 
-    // 搜尋後去原本的首頁再按上一頁：搜尋框的字跟清單要一致。
+    // 搜尋後去別頁再按上一頁：搜尋框的字跟清單要一致。頁尾已經不連回原本的首頁，直接開原本的首頁當那個別頁。
     await page.fill('#search', `#${merge.id}`);
-    ok((await page.getAttribute('#old-home', 'href')) === './index.html?f=normal' && (await page.getAttribute('#old-home', 'target')) === null, '頁尾該連回舊版首頁、不另開分頁');
-    await page.click('#old-home');
+    ok((await count('#old-home')) === 0 && !(await text('#foot'))?.includes('舊版首頁'), '頁尾不該再有舊版首頁的連結');
+    await page.goto(new URL('./index.html?f=normal', page.url()).href);
     await page.waitForSelector('#board');
     await page.goBack();
     await ready(page);
@@ -589,7 +593,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     p.consoleErrors.length = 0;
     box.down = true;
     await changed(page, box);
-    ok((await text('#sys'))?.includes('連線中斷') && (await shown()) === want.open.length, '連不上時卡片該還在、頁尾寫連不上');
+    ok((await text('#alerts [data-sys="stale"]'))?.includes('連線中斷') && (await shown()) === want.open.length, '連不上時卡片該還在、最上面寫連線中斷');
     p.consoleErrors.length = 0; // 故意斷線，瀏覽器自己會印一行
     await finish(p, r);
 
@@ -1405,7 +1409,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
-  // 不是工作的那幾件：頁尾打開清單，步驟表換新版、系統通知、剩下的事都在說明裡看完、按完。
+  // 不是工作的那幾件：排法那排右邊的〔系統通知〕〔收尾〕打開，步驟表更新、系統通知、剩下的事都在說明裡看完、按完。
   async function others(b, width) {
     const r = { bad: [], consoleErrors: [], n: 0 };
     const at = `其他待處理事項 寬 ${width}`;
@@ -1439,8 +1443,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     };
 
     const a = await start('normal');
-    ok((await a.text('#other')) === '其他待處理事項 2', '頁尾該寫另有 2 件');
-    await a.page.click('#other');
+    ok((await a.text('[data-k="entry:notice"] .n')) === '2', '〔系統通知〕該寫 2 件');
+    await a.page.click('[data-k="entry:notice"]');
     await a.page.waitForTimeout(400);
     ok((await a.page.locator('[data-rev]').count()) === 1 && (await a.page.locator('[data-report]').count()) === 1, '清單該有一份改版、一則通知');
     await look(a.page, '清單');
@@ -1458,7 +1462,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     // 那份在別處處理掉了：退回清單，不留空白的說明。
     a.box.edit = (s) => { s.revisions = []; };
     await changed(a.page, a.box);
-    ok((await a.text('.dh')) === '其他待處理事項' && (await a.page.locator('[data-rev]').count()) === 0, '那份不在了該退回清單');
+    ok((await a.text('.dh')) === '系統通知' && (await a.page.locator('[data-rev]').count()) === 0, '那份不在了該退回〔系統通知〕');
     // 系統通知：看全文、按看完了，退回清單寫得出剛才那則做完了。
     await a.page.locator('[data-report] button').first().click();
     // 全文打開才去抓，電腦忙時不只 400 毫秒。上限只防卡死，沒等到由下面那句報。
@@ -1470,14 +1474,15 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const seen = await a.press('.dfoot [data-button="B27"]');
     ok(seen?.action === 'notice_seen' && seen.check.report === 32, `看完了送的不對：${JSON.stringify(seen)}`);
     await changed(a.page, a.box);
-    ok((await a.text('[data-told="report:32"]')).includes('完成') && (await a.text('.sb')).includes('已全部處理完畢'), '按完該退回清單、寫那則完成了');
+    ok((await a.text('[data-told="report:32"]')).includes('完成') && (await a.text('.sb')).includes('目前沒有系統通知。'), '按完該退回清單、寫那則完成了、沒有系統通知');
     await a.page.keyboard.press('Escape');
-    ok((await a.page.locator('.drawer').count()) === 0 && (await a.page.locator('#other').count()) === 0, 'Esc 該關掉；沒有要處理的，頁尾那句該不見');
+    ok((await a.page.locator('.drawer').count()) === 0 && (await a.page.locator('[data-k="entry:notice"] .n').count()) === 0, 'Esc 該關掉；沒有要處理的，〔系統通知〕該沒有數字');
+    ok((await a.page.evaluate(() => document.activeElement?.dataset.k)) === 'entry:notice', '關掉後焦點該回〔系統通知〕');
     await finish(a.p, r);
 
     // 〔收尾〕：排法那排右邊那顆，6＝3 件做完的結果加 3 件來源已經結束的剩事（603 身上那 3 件算在它的卡）。
     const w = await start('wrap-up');
-    ok((await w.page.locator('#other').count()) === 0, '剩下的事不在頁尾了，頁尾不該有「另有幾件」');
+    ok((await w.page.locator('[data-k="entry:notice"] .n').count()) === 0, '剩下的事算在〔收尾〕，〔系統通知〕不該有數字');
     ok((await w.text('[data-k="entry:wrap"]')).replace(/\s+/g, '') === '收尾6' && (await w.page.locator('[data-k="entry:wrap"].hot').count()) === 1, `〔收尾〕該寫 6、金色，現在寫「${await w.text('[data-k="entry:wrap"]')}」`);
     await look(w.page, '收尾入口');
     await w.page.click('[data-k="entry:wrap"]');
@@ -1526,7 +1531,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await finish(w.p, r);
     // 沒配對：按不動、有地方輸入配對碼。
     const u = await start('unpaired');
-    await u.page.click('#other');
+    await u.page.click('[data-k="entry:notice"]');
     await u.page.waitForTimeout(300);
     ok((await u.page.locator('[data-report] [data-button="B27"]').isDisabled()) && (await u.page.locator('.drawer [data-k="to-pair"]').count()) === 1, '沒配對該按不動、有〔輸入配對碼〕');
     await finish(u.p, r);
@@ -1598,7 +1603,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok((await page.getAttribute('.drawer', 'data-job')) === '603', '點發現的編號該打開那件');
 
     // 603：剩 3 件要決定的算在它身上，〔收尾〕只算 3 件結果與來源已經結束的那 3 件；頁尾不算剩事。
-    ok((await text('#main [data-id="603"]')).includes('3 項遺留事項待決定') && (await text('[data-k="entry:wrap"] .n')) === '6' && !(await page.locator('#other').count()), `卡片該寫剩 3 件、〔收尾〕6 件、頁尾沒有另有幾件，現在〔收尾〕寫「${await text('[data-k="entry:wrap"]')}」`);
+    ok((await text('#main [data-id="603"]')).includes('3 項遺留事項待決定') && (await text('[data-k="entry:wrap"] .n')) === '6' && !(await page.locator('[data-k="entry:notice"] .n').count()), `卡片該寫剩 3 件、〔收尾〕6 件、〔系統通知〕沒有數字，現在〔收尾〕寫「${await text('[data-k="entry:wrap"]')}」`);
     ok((await text('.now-h')).includes('3 項遺留事項待決定') && (await text('[data-row="todo"]')).includes('決定 3 項遺留事項'), '點開也該寫需要處理');
     ok((await text('.sb')).includes('尚有 11 項遺留事項待處理，其中 3 項待決定'), '同一張說明的兩個數字該講得出關係');
     await look(page, '要你決定');
@@ -1731,7 +1736,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     box.down = true;
     await changed(page, box);
     await says('連線中斷', '#main', ['目前沒有需要處理的工作。']);
-    await says('連線中斷', '#counts', ['連線中斷，資料更新至', '舊版首頁（每日整理、每週規劃、早會稿、回報等）']);
+    await says('連線中斷', '#alerts', ['連線中斷，資料更新至']);
     await look('連線中斷');
     await finish(p, r);
     return r;
@@ -1844,12 +1849,12 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok(all.every((id) => sent.includes(Number(id))), `每一件新的都該送出看過，送了 ${sent}`);
     await changed(page, box);
     ok((await num('.needbtn .n')) === N && (await count('#main .is-new')) === N, '詳細面板開著時，看過的件數與位置都不該變');
-    // 離開那件有兩條路：關掉，或換到不是工作的面板（頁尾〔另有 N 件要處理〕）；兩種寬度各走一條。
+    // 離開那件有兩條路：關掉，或換到不是工作的面板（排法那排右邊的〔系統通知〕）；兩種寬度各走一條。
     if (width < 600) await page.click('[data-k="bar:close"]');
     else {
-      // 說明開著時頁尾被遮罩蓋住，滑鼠點不到；用鍵盤 Tab 過去還按得到，這裡直接觸發那顆。
-      await page.evaluate(() => document.getElementById('other').click());
-      ok((await count('.drawer[data-job]')) === 0, '按〔另有 N 件要處理〕該換到那份清單');
+      // 說明開著時排法那排被遮罩蓋住，滑鼠點不到；用鍵盤 Tab 過去還按得到，這裡直接觸發那顆。
+      await page.evaluate(() => document.querySelector('[data-k="entry:notice"]').click());
+      ok((await count('.drawer[data-job]')) === 0 && (await count('.drawer[data-other="notice"]')) === 1, '按〔系統通知〕該換到那份清單');
     }
     const back = want.fresh.filter((j) => !want.untouched.includes(j)).length + want.freshLeads.length;
     ok((await num('.needbtn .n')) === 0 && (await num('#only-seen .n')) === S + back, `關掉後新的該是 0、已讀未回覆該是 ${S + back}`);
@@ -1901,8 +1906,286 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
+  // 從原本首頁搬過來的：最上面的提醒寫全文、〔複製〕、頁尾額度、不重新整理也跟著變、重新整理後記得上次的排法與篩選。
+  async function moved(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const at = `搬過來的 寬 ${width}`;
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
+    const trouble = (await loadFx('trouble')).snapshot;
+    const partial = (await loadFx('partial')).snapshot;
+    const box = { edit: (s) => { s.accounts = structuredClone(partial.accounts); } };
+    const p = await openWork(b, width, 'trouble', { before: serve(box) });
+    const { page } = p;
+    const count = (sel) => page.locator(sel).count();
+    const text = async (sel) => ((await count(sel)) ? page.locator(sel).first().innerText() : null);
+    await ready(page);
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await changed(page, box);
+
+    // 提醒：每則一塊，原文整段都在（不比整塊字數，只看原文在不在）；頁尾不再有提醒與件數。
+    const shown = await page.$$eval('#alerts .alert[data-sys="health"] .at', (els) => els.map((e) => e.textContent));
+    ok(shown.length === trouble.health.length && trouble.health.every((x, i) => shown[i]?.includes(x.raw)), `最上面每則提醒該寫全文，現在 ${shown.length} 則`);
+    const foot = await text('#counts');
+    ok(!/系統提醒|需要處理|未結束/.test(foot), `頁尾不該再有提醒、需要處理、未結束，現在「${foot}」`);
+    // 〔複製〕複製整則。
+    await page.locator('#alerts .alert[data-sys="health"] .go').first().click();
+    const clip = await page.evaluate(() => navigator.clipboard.readText()).catch(() => '');
+    ok(clip.includes(trouble.health[0].raw) && (await text('#alerts .alert[data-sys="health"] .go')) === '已複製', `〔複製〕該複製整則、字換成已複製，複製到「${clip.slice(0, 30)}」`);
+
+    // 額度：每個帳號寫信箱（假資料寫的帳號名）、5 小時與 7 天各幾成；停了寫停到幾點。
+    const quota = await text('#quota');
+    ok(!!quota && partial.accounts.every((a) => quota.includes(a.account)) && quota.includes('5 小時已用 100%') && quota.includes('7 天已用 41%') && quota.includes('暫停至'), `頁尾該寫每個帳號的額度，現在「${quota}」`);
+    ok(quota?.includes('重置') && !quota.includes('7 天已用 41%（'), '80% 以上才接重置時間');
+
+    // 不重新整理也跟著變：一次只變一樣（提醒、額度各自守得住「跟上次一樣就不重畫」有沒有算進它）。
+    // 假後端每次從原本那份假資料重套 box.edit，所以前一步的改動要一起帶著。
+    const more = (s) => s.health.push({ raw: '新來的一則提醒', since: s.at });
+    const alerts = () => count('#alerts .alert[data-sys="health"]');
+    box.edit = (s) => { s.accounts = structuredClone(partial.accounts); more(s); };
+    await changed(page, box);
+    ok((await alerts()) === trouble.health.length + 1 && (await text('#quota'))?.includes('7 天已用 41%'), '後端只多一則提醒，不重新整理畫面也該多一塊');
+    box.edit = (s) => { s.accounts = structuredClone(partial.accounts); s.accounts[0].usage[1].used = 42; more(s); };
+    await changed(page, box);
+    ok((await text('#quota'))?.includes('7 天已用 42%') && (await alerts()) === trouble.health.length + 1, '後端只改了額度，不重新整理頁尾也該跟著變');
+    box.edit = (s) => { s.accounts = []; more(s); };
+    await changed(page, box);
+    ok((await count('#quota')) === 0, '沒有帳號資料時不畫額度');
+
+    await measureAll(page, at, r, { shot: `moved-${width}`, narrow: width < 640 });
+
+    // 記住：換排法、選專案、按〔需要處理〕→ 重新整理 → 三樣都還在；清掉瀏覽器存的再重新整理回預設。
+    await page.click('[data-go="3"]');
+    const project = await page.locator('#scope .seg[data-k^="project:"]').nth(1).getAttribute('data-k');
+    await page.click(`[data-k="${project}"]`);
+    await page.reload();
+    await ready(page);
+    ok((await page.getAttribute('[data-go="3"]', 'aria-pressed')) === 'true' && (await page.getAttribute(`[data-k="${project}"]`, 'aria-pressed')) === 'true', '重新整理後該停在上次的排法與專案');
+    await page.click('#only-need');
+    await page.reload();
+    await ready(page);
+    ok((await page.getAttribute('#only-need', 'aria-pressed')) === 'true' && (await page.evaluate(() => document.body.dataset.l)) === '3', '重新整理後該還是只看需要處理');
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+    await ready(page);
+    ok((await page.getAttribute('[data-go="1"]', 'aria-pressed')) === 'true' && (await page.getAttribute('#only-need', 'aria-pressed')) === 'false' && (await page.getAttribute('[data-k="project:null"]', 'aria-pressed')) === 'true', '清掉瀏覽器存的再重新整理該回四欄堆疊、全部');
+    // 存過的專案已經沒有工作：回到〔全部〕，不停在空的一頁。
+    await page.evaluate(() => localStorage.setItem('foreman.work.view.v1:trouble', JSON.stringify({ layout: '2', pick: { project: '不存在的專案', turn: null, lead: null } })));
+    await page.reload();
+    await ready(page);
+    ok((await page.getAttribute('[data-k="project:null"]', 'aria-pressed')) === 'true' && (await page.getAttribute('[data-go="2"]', 'aria-pressed')) === 'true', '存過的專案不在了該回到全部，排法照存的');
+    await finish(p, r);
+    return r;
+  }
+
+  // 右側說明（不是工作的那幾份）量版面再截圖：橫向捲動、字級、對比、切字；截圖 work-<name>-<寬>.png。
+  const lookSide = async (page, r, at, width, name) => {
+    await page.mouse.move(0, 0);
+    // 等滑進來的過場做完再量。上限只防卡死，沒等到照量。
+    await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'), null, { timeout: 5000 }).catch(() => {});
+    const { hscroll, csp, findings } = await measure(page, MIN_PX);
+    if (hscroll) r.bad.push(`${at}：橫向捲動`);
+    for (const c of csp) r.bad.push(`${at}：安全設定攔截 ${c}`);
+    // 手機寬度的三顆排法只剩圖示、字收成 0（名字在 aria-label），不算字太小。
+    for (const f of findings.filter((x) => !(width < 640 && x.detail === '0px')).slice(0, 5)) r.bad.push(`${at}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
+    for (const f of await page.evaluate(layoutFaults)) r.bad.push(`${at}：${f}`);
+    r.n++;
+    await snap(page, { path: join(out, `work-${name}-${width}.png`) });
+  };
+  // 假後端收到的按鈕送出（不含打開一件自動送的〔看過這件〕）；開頁後就記。
+  const pressesOf = (page) => {
+    const sent = [];
+    page.on('request', (q) => {
+      if (q.method() !== 'POST' || !new URL(q.url()).pathname.endsWith('/api/press')) return;
+      const body = q.postDataJSON();
+      if (body?.action !== 'job_seen') sent.push(body);
+    });
+    return sent;
+  };
+
+  // 〔每日整理〕：原本首頁左欄那份搬到排法那排右邊。內容與按鈕照原本首頁的 lists.js 畫，向 /api/panel?digest=<日期> 要，
+  // 按鈕送出的回覆照假資料 normal.json 的 replies（反應鈕、看過）。
+  async function digesting(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const at = `每日整理 寬 ${width}`;
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
+    const { snapshot } = await loadFx('normal');
+    const panels = await loadFx('panels/normal');
+    const date = snapshot.digest.date;
+    const day = panels.digests[date];
+    const prev = day.days.find((d) => d !== date);
+    const item = day.items.find((x) => x.reaction === null && x.buttons?.B49?.can);
+    ok(snapshot.digest.seen === false && !!prev && !!item, `假資料的每日整理該還沒看過、有前一天、有一則沒按過反應的，現在 seen=${snapshot.digest.seen}、前一天 ${prev}、${item?.id}`);
+    // 假資料有幾件「幾秒後送出」，到點頁面會重抓整包、重畫：拿掉，不然按完反應鈕沒重畫也會被那次重畫蓋過去。
+    const still = (s) => { for (const j of s.jobs) j.held = []; };
+    const box = { edit: still };
+    const p = await openWork(b, width, 'normal', { before: serve(box) });
+    const { page } = p;
+    const sent = pressesOf(page);
+    const count = (sel) => page.locator(sel).count();
+    const text = async (sel) => ((await count(sel)) ? page.locator(sel).first().innerText() : null);
+    // 現在的樣子：不等那個元素出現（getAttribute 會等到出現，等的途中頁面自己重畫會把沒重畫的蓋過去）。
+    const attr = (sel, name) => page.evaluate(([x, n]) => document.querySelector(x)?.getAttribute(n) ?? null, [sel, name]);
+    const btn = '[data-k="entry:digest"]';
+    await ready(page);
+
+    ok((await text(`${btn} .n`)) === '新' && (await count(`${btn}.hot`)) === 1, `還沒看過，〔每日整理〕該帶「新」、金色，現在寫「${await text(btn)}」`);
+    // 打開：停在最新那天、至少畫出一則，畫出來就自動送一次看過。
+    const seenSent = page.waitForRequest((q) => q.url().includes('/api/press') && q.postDataJSON()?.action === 'digest_seen', { timeout: 10_000 }).catch(() => null);
+    const dayOf = (d) => page.waitForResponse((res) => res.url().includes(`/api/panel?digest=${d}`), { timeout: 10_000 }).catch(() => null);
+    // 秒數只防卡死：抓回來當下就畫，平常幾十毫秒；上限放寬到 10 秒（電腦忙也夠），仍短於頁面每 30 秒自己重畫一次，沒重畫不會被那次蓋過去。
+    const drawn = (id) => page.waitForSelector(`.drawer [data-row="digest:${id}"]`, { timeout: 10_000 }).catch(() => {});
+    const first = dayOf(date);
+    await page.click(btn);
+    ok(!!(await first), `打開該向後端要 ${date} 那天`);
+    await drawn(day.items[0].id);
+    ok((await text('.dh')) === '每日整理' && (await attr(`[data-k="tab:${date}"]`, 'aria-selected')) === 'true', `打開該停在最新那天 ${date}`);
+    ok((await count('.drawer [data-row^="digest:"]')) === day.items.length && !(await text('.drawer .sb'))?.includes('讀取中…'), `最新那天抓回來該畫出 ${day.items.length} 則、不再寫讀取中，現在 ${await count('.drawer [data-row^="digest:"]')} 則`);
+    const seen = await seenSent;
+    ok(seen?.postDataJSON()?.input?.date === date, `畫出來該送一次看過那天（digest_seen ${date}），送了 ${JSON.stringify(seen?.postDataJSON() ?? null)}`);
+    await lookSide(page, r, at, width, 'digest');
+
+    // 按一個反應鈕：送出後重抓那天、重畫；那顆換成按著，「讀取中…」不能留著。
+    // 手上已經有那天的內容時重抓不寫「讀取中…」（views.js 的 loadingNow），抓回來沒重畫看得出來的是那顆還沒按著。
+    const react = `.drawer [data-item="${item.id}-now"]`;
+    ok((await attr(react, 'aria-pressed')) === 'false', '還沒按的反應鈕該是沒按著');
+    // 送出成功後頁面重抓那天（/api/panel?digest=）；抓回來當下就該重畫。
+    const refetched = page.waitForResponse((res) => res.url().includes('/api/panel?digest='), { timeout: 10_000 }).catch(() => null);
+    await page.click(react);
+    ok(!!(await refetched), '按完反應鈕該重抓那天的內容');
+    // 上限只防卡死，理由同上面的 drawn。
+    await page.waitForFunction((sel) => !document.querySelector('.drawer .sb')?.innerText.includes('讀取中…') && document.querySelector(sel)?.getAttribute('aria-pressed') === 'true', react, { timeout: 10_000 }).catch(() => {});
+    const reacted = sent.filter((x) => x.action === 'digest_react');
+    ok(reacted.length === 1 && reacted[0].input.item === item.id && reacted[0].input.reaction === 'now' && reacted[0].input.on === true, `反應鈕該送一次 digest_react ${item.id} now，送了 ${JSON.stringify(reacted)}`);
+    ok(!(await text('.drawer .sb'))?.includes('讀取中…'), '按完反應鈕重抓回來，「讀取中…」該消失');
+    ok((await attr(react, 'aria-pressed')) === 'true', '按完反應鈕，那顆該是按著');
+
+    // 換到前一天：抓得到那天的內容。
+    const before = dayOf(prev);
+    await page.click(`[data-k="tab:${prev}"]`);
+    const other = panels.digests[prev].items[0].id;
+    ok(!!(await before), `換到 ${prev} 該向後端要那天`);
+    await drawn(other);
+    ok((await attr(`[data-k="tab:${prev}"]`, 'aria-selected')) === 'true' && (await count(`.drawer [data-row="digest:${other}"]`)) === 1 && (await count(`.drawer [data-row="digest:${item.id}"]`)) === 0 && !(await text('.drawer .sb'))?.includes('讀取中…'), `換到 ${prev} 該畫那天的內容、不再寫讀取中`);
+    // 看過是照日期送的：同一天只送一次，換到的那天另送一次（同原本首頁）。
+    const days = sent.filter((x) => x.action === 'digest_seen').map((x) => x.input?.date);
+    ok(days.filter((d) => d === date).length === 1 && days.length === new Set(days).size, `同一天的看過只該送一次，送了 ${days}`);
+
+    // Esc 關掉，焦點回〔每日整理〕。
+    await page.keyboard.press('Escape');
+    ok((await count('.drawer')) === 0 && (await page.evaluate(() => document.activeElement?.dataset.k)) === 'entry:digest', 'Esc 該關掉，焦點回〔每日整理〕');
+    // 送過看過，頁面每次抓整包都把那天疊成看過（source.js 的 applyLists），開著時就重抓、重畫過了：關掉時「新」已經不在。
+    ok((await count(`${btn} .n`)) === 0 && (await count(`${btn}.hot`)) === 0, `送過看過之後「新」該不見，現在寫「${await text(btn)}」`);
+    // 收著時來了沒看過的新一天（沒送過看過的日期，比假資料最新那天新）：每日整理只透過入口那顆算進「跟上次一樣就不重畫」，
+    // 這一步守得住入口那顆有沒有算進去。
+    const next = '2026-12-10';
+    ok(next > date && !(next in panels.digests), `新的一天 ${next} 該比假資料最新那天 ${date} 新、假資料裡沒有`);
+    box.edit = (s) => { still(s); s.digest = { ...s.digest, date: next, seen: false }; };
+    await changed(page, box);
+    ok((await text(`${btn} .n`)) === '新' && (await count(`${btn}.hot`)) === 1, `收著時來了沒看過的 ${next}，〔每日整理〕該重新帶「新」、金色，現在寫「${await text(btn)}」`);
+    await finish(p, r);
+    return r;
+  }
+
+  // 〔系統通知〕：件數是步驟表更新加還沒看的系統通知；看過的那頁列回報裡看過的（新的在前）。
+  async function notices(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const at = `系統通知 寬 ${width}`;
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
+    const { snapshot } = await loadFx('normal');
+    const open = snapshot.reports.filter((x) => x.job === null && x.seen !== true);
+    const n = snapshot.revisions.length + open.length;
+    const seenIds = (reports) => reports.filter((x) => x.seen === true).sort((x, y) => y.at - x.at || x.id - y.id).map((x) => String(x.id));
+    const [note] = open;
+    ok(n > 0 && !!note && seenIds(snapshot.reports).length > 0, `假資料該有還沒看的系統通知與看過的回報，現在 ${n} 件、${seenIds(snapshot.reports)}`);
+    // 假資料有幾件「幾秒後送出」，到點頁面會重抓整包：拿掉，不然電腦忙時那次重抓剛好落在改了 box.edit 之後、按〔看完了〕之前，那則先不見、按不到。
+    const still = (s) => { for (const j of s.jobs) j.held = []; };
+    const box = { edit: still };
+    const p = await openWork(b, width, 'normal', { before: serve(box) });
+    const { page } = p;
+    const sent = pressesOf(page);
+    const count = (sel) => page.locator(sel).count();
+    const text = async (sel) => ((await count(sel)) ? page.locator(sel).first().innerText() : null);
+    const rows = () => page.$$eval('.drawer [data-kind="seen"]', (els) => els.map((e) => e.dataset.report));
+    const btn = '[data-k="entry:notice"]';
+    await ready(page);
+
+    ok((await text(`${btn} .n`)) === String(n) && (await count(`${btn}.hot`)) === 0, `〔系統通知〕該寫 ${n}（改版 ${snapshot.revisions.length} 加還沒看的通知 ${open.length}）、不金色，現在寫「${await text(btn)}」`);
+    await page.click(btn);
+    await page.waitForSelector('.drawer[data-other="notice"]');
+    ok((await text('.dh')) === '系統通知' && (await text('[data-k="tab:sum"]')) === `未讀 ${n}` && (await text('[data-k="tab:seen"]')) === '已讀', '標題該是系統通知，兩頁寫還沒看幾件、看過的');
+    ok((await count(`.drawer [data-report="${note.id}"]`)) === 1 && (await count('.drawer [data-rev]')) === snapshot.revisions.length, '還沒看那頁該列出換新版與那則通知');
+    await lookSide(page, r, at, width, 'notice');
+    await page.click('[data-k="tab:seen"]');
+    ok(JSON.stringify(await rows()) === JSON.stringify(seenIds(snapshot.reports)), `看過的那頁該照新到舊列 ${seenIds(snapshot.reports)}，現在 ${await rows()}`);
+
+    // 〔看完了〕：後端記成看過，那則從還沒看移到看過的。
+    await page.click('[data-k="tab:sum"]');
+    box.edit = (s) => { still(s); s.reports = s.reports.map((x) => (x.id === note.id ? { ...x, seen: true } : x)); };
+    const told = page.waitForRequest((q) => q.url().includes('/api/press') && q.postDataJSON()?.action === 'notice_seen', { timeout: 10_000 }).catch(() => null);
+    const seenBtn = page.locator(`.drawer [data-report="${note.id}"] [data-button="B27"]`);
+    // 按不到時寫出那顆的樣子（停用、字）與最上面的提醒（連不上時按鈕全停用），不在這裡卡死整段。
+    await seenBtn.click({ timeout: 15_000 }).catch(async (e) => ok(false, `按不到〔看完了〕：${String(e?.message ?? e).split('\n')[0]}；那顆 ${await seenBtn.evaluate((el) => `停用=${el.disabled}、寫「${el.textContent}」`).catch(() => '不在')}；最上面「${await text('#alerts')}」`));
+    await told;
+    await changed(page, box);
+    ok(sent.some((x) => x.action === 'notice_seen' && x.check?.report === note.id), `看完了該送 notice_seen ${note.id}，送了 ${JSON.stringify(sent)}`);
+    ok((await count(`.drawer [data-report="${note.id}"]`)) === 0 && (await text(`${btn} .n`)) === String(n - 1), `看完了那則該離開還沒看，〔系統通知〕變 ${n - 1}`);
+    await page.click('[data-k="tab:seen"]');
+    const after = seenIds(snapshot.reports.map((x) => (x.id === note.id ? { ...x, seen: true } : x)));
+    ok(JSON.stringify(await rows()) === JSON.stringify(after), `看完了那則該移到看過的，該是 ${after}，現在 ${await rows()}`);
+
+    // 看過那則〔檢視全文〕，〔返回清單〕回到已讀那頁。
+    const [id] = after;
+    await page.click(`.drawer [data-item="${id}-full"]`);
+    await page.waitForSelector(`.drawer[data-other="seen:${id}"]`, { timeout: 10_000 }).catch(() => {});
+    ok((await count(`.drawer[data-other="seen:${id}"]`)) === 1, `〔檢視全文〕該打開已讀那則 ${id}`);
+    await page.click('[data-k="bar:prev"]');
+    ok((await count('.drawer[data-other="notice"]')) === 1 && (await page.getAttribute('[data-k="tab:seen"]', 'aria-selected')) === 'true', '〔返回清單〕該回到系統通知的已讀那頁');
+
+    // 開著看過那則時它從整包不見了（後端清掉舊回報）：退回系統通知、停在看過的那頁，不跳回還沒看。
+    await page.click(`.drawer [data-item="${id}-full"]`);
+    await page.waitForSelector(`.drawer[data-other="seen:${id}"]`, { timeout: 10_000 }).catch(() => {});
+    box.edit = (s) => { still(s); s.reports = s.reports.filter((x) => String(x.id) !== id).map((x) => (x.id === note.id ? { ...x, seen: true } : x)); };
+    await changed(page, box);
+    ok((await count(`.drawer[data-other="seen:${id}"]`)) === 0 && (await count('.drawer[data-other="notice"]')) === 1 && (await page.getAttribute('[data-k="tab:seen"]', 'aria-selected')) === 'true', `開著的看過那則 ${id} 不見了，該退回系統通知的看過的那頁`);
+    await page.keyboard.press('Escape');
+    ok((await count('.drawer')) === 0 && (await page.evaluate(() => document.activeElement?.dataset.k)) === 'entry:notice', 'Esc 該關掉，焦點回〔系統通知〕');
+    await finish(p, r);
+    return r;
+  }
+
+  // 原本首頁 12-30 還在用的六樣，新面板各找得到一次。額度用有帳號的 normal；系統提醒另外塞一則。
+  async function parity(b) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`原本首頁的六樣：${what}`); };
+    const { snapshot } = await loadFx('normal');
+    const raw = '備份沒做成，跑 `foreman backup --now` 再試一次';
+    const box = { edit: (s) => { s.health = [{ raw, since: s.at }]; } };
+    const p = await openWork(b, 1200, 'normal', { before: serve(box) });
+    const { page } = p;
+    const count = (sel) => page.locator(sel).count();
+    const text = async (sel) => ((await count(sel)) ? page.locator(sel).first().innerText() : null);
+    await ready(page);
+    await changed(page, box);
+    ok((await count('[data-k="entry:digest"]')) === 1, '每日整理：排法那排右邊該有〔每日整理〕');
+    ok((await count('[data-k="entry:wrap"]')) === 1, '收尾與剛做完：排法那排右邊該有〔收尾〕');
+    ok((await count('[data-k="entry:notice"]')) === 1, '系統通知：排法那排右邊該有〔系統通知〕');
+    ok((await text('#alerts [data-sys="health"] .at'))?.includes(raw.replaceAll('`', '')), '系統提醒全文：最上面該寫整則提醒');
+    const quota = await text('#quota');
+    ok(snapshot.accounts.length > 0 && !!quota?.startsWith('額度') && snapshot.accounts.every((a) => quota.includes(a.account)), `帳號額度：頁尾該寫每個帳號的額度，現在「${quota}」`);
+    await page.click('[data-k="entry:notice"]');
+    await page.waitForSelector('.drawer[data-other="notice"]');
+    ok((await count('.drawer [data-rev]')) === snapshot.revisions.length && snapshot.revisions.length > 0, '步驟表更新：〔系統通知〕裡該列出改版報告');
+    ok((await count('.drawer [data-report]')) > 0, '系統通知：〔系統通知〕裡該列出通知');
+    await finish(p, r);
+    return r;
+  }
+
   return [
     { name: '新面板的操作', go: walk },
+    ...[390, 1200].map((w) => ({ name: `新面板搬過來的 寬 ${w}`, go: (b) => moved(b, w) })),
+    ...[390, 1200].map((w) => ({ name: `新面板每日整理 寬 ${w}`, go: (b) => digesting(b, w) })),
+    ...[390, 1200].map((w) => ({ name: `新面板系統通知 寬 ${w}`, go: (b) => notices(b, w) })),
+    { name: '新面板找得到原本首頁的六樣', go: parity },
     ...[390, 845, 1920].map((w) => ({ name: `新面板搜尋清單 寬 ${w}`, go: (b) => finding(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板新的與看過的 寬 ${w}`, go: (b) => turns(b, w) })),
     ...[390, 845, 1200, 1920].map((w) => ({ name: `新面板小事清單 寬 ${w}`, go: (b) => small(b, w) })),
