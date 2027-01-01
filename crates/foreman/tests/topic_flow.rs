@@ -16,7 +16,7 @@ use foreman::cmd_job;
 use foreman::store::MarkAct;
 use foreman_core::place::Place;
 use serde_json::{Value, json};
-use take_common::{Rig, SAVES, SAVES_AGAIN, names, passed, take, wraps};
+use take_common::{Rig, SAVES, SAVES_AGAIN, names, passed, take, without_sorting, wraps};
 
 #[test]
 fn a_discussion_goes_back_and_forth_and_ends_with_a_conclusion() {
@@ -86,7 +86,8 @@ fn a_discussion_goes_back_and_forth_and_ends_with_a_conclusion() {
     rig.until_conclusion(job);
     assert_eq!(rig.panel(job)["summary"]["conclusion"], "結論全文");
     let last = rig.asked("conclude", 1);
-    assert_eq!(last.matches(late).count(), 1, "{last}");
+    // 請它分類那段會再列一次他說的（`without_sorting`），那段不算「交給 AI」。
+    assert_eq!(without_sorting(&last).matches(late).count(), 1, "{last}");
     assert!(!last.contains("已經合併"), "{last}");
     // 中途說過的每一句，寫結論那格再列一次（對話太長被濃縮、換新對話時只剩這裡有）；程式自己寫的退回原因不算他說的。
     assert!(
@@ -111,7 +112,8 @@ fn a_discussion_goes_back_and_forth_and_ends_with_a_conclusion() {
     rig.until_conclusion(job);
     let again = rig.asked("conclude", 2);
     for said in [more, fix] {
-        assert_eq!(again.matches(said).count(), 1, "{said}：{again}");
+        let once = without_sorting(&again).matches(said).count();
+        assert_eq!(once, 1, "{said}：{again}");
     }
     let stale = rig.press_seen(job, ("B95", "conclusion_accept"), old, Value::Null);
     assert_eq!(stale["ok"], false, "{stale}");
@@ -214,4 +216,10 @@ fn retrying_after_a_reply_does_not_point_at_a_missing_section() {
         again.contains("沒有那一段，就是你在這段對話裡讀過了"),
         "{again}"
     );
+}
+
+/// 〔對話〕說的一句，寫結論那格分得到類；分成還在談時授權沒變、照常停在看結論那一關。
+#[test]
+fn settle_at_end_a_discussion_sorts_a_chat_line_when_concluding() {
+    take_common::a_chat_line_is_sorted_at_the_end("topic", "talk");
 }

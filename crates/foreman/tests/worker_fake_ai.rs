@@ -710,3 +710,37 @@ fn turns_take_the_next_part_each_time_and_stay_on_the_last() {
     let (code, _, err) = play(&cwd, &[], &nested);
     assert_eq!(code, Some(2), "段裡又寫 turns：{err}");
 }
+
+/// 題目請它交代談定的事、劇本沒寫 `settled`：還沒交代的、這次分成定了的全部交代成一行只管這件「假 AI 代填」，
+/// 這次改成不是定了的不交代；寫 `"settled":null` 演沒交；題目沒請它交代就不填。
+#[test]
+fn settle_at_end_the_fake_fills_what_is_asked_unless_told_not_to() {
+    use foreman::worker::parts::{SETTLE_LEFT, SETTLE_TITLE};
+    let cwd = temp_dir("fake-ai-settle");
+    let sorted = r#""said_sorted":[{"words":[1],"kind":"settled","gist":"甲"},{"words":[2],"kind":"casual"},{"words":[3],"kind":"talking","gist":"乙","change":5}]"#;
+    let asked = format!(
+        "{SETTLE_TITLE}：放進 settled。\n  {SETTLE_LEFT}\n    - S4：丙（12/20 說的：「丙」）\n    - S5：丁（12/20 說的：「丁」）\n  兩種寫法：\n"
+    );
+    let form_of = |prompt: &str| {
+        let (code, lines, err) = play(&cwd, &[], prompt);
+        assert_eq!(code, Some(0), "{err}");
+        let Line::Result(_, _, _, form) = classify(&lines[0]) else {
+            panic!("{lines:?}");
+        };
+        form
+    };
+    let form = form_of(&format!("fake: form {{{sorted}}}\n{asked}"));
+    let settled = form.settled.expect("沒代填");
+    assert_eq!(settled.len(), 1);
+    assert_eq!(
+        (settled[0].said.as_slice(), settled[0].rows.as_slice()),
+        (&[4][..], &[1][..])
+    );
+    assert_eq!(settled[0].only_here.as_deref(), Some("假 AI 代填"));
+    let form = form_of(&format!(
+        "fake: form {{{sorted},\"settled\":null}}\n{asked}"
+    ));
+    assert_eq!(form.settled, None, "寫了 null 要演沒交");
+    let form = form_of(&format!("fake: form {{{sorted}}}"));
+    assert_eq!(form.settled, None, "題目沒請它交代");
+}

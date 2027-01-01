@@ -799,3 +799,40 @@ fn problems_are_capped() {
     let got = BadForm::new(long, None, CriteriaSaid::default(), FormSaid::default()).problems;
     assert_eq!(got[0], format!("{}…", "長".repeat(500)));
 }
+
+/// 最後一格交代的去處：舊派工單沒有 `settle`、舊結果沒有 `settled` 都照讀成沒有，沒有就不寫進派工單；
+/// 寫錯的（兩種寫法都寫）整份當沒交、原因記著，其他部分照收，不算在讀不懂的那幾欄裡。
+#[test]
+fn settle_at_end_old_orders_and_results_read_without_it() {
+    use foreman::worker::message::{FormSaid, OrderBrief, SaidSettled};
+    use serde_json::json;
+    let old: OrderBrief = serde_json::from_str(r#"{"title":"t"}"#).unwrap();
+    assert_eq!(old.settle, None);
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(!text.contains("settle"), "{text}");
+    let handoff = json!([{"kind": "handoff", "body": "交接"}]);
+    let (form, bad) = FormSaid::read(Some(&json!({ "texts": handoff })));
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!((form.settled, form.settled_bad), (None, None));
+    let both = json!([{"said": [1], "topic": "主題", "body": "內容", "only_here": "這件"}]);
+    let (form, bad) = FormSaid::read(Some(&json!({ "texts": handoff, "settled": both })));
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(form.texts.len(), 1);
+    assert!(
+        form.settled_bad
+            .as_deref()
+            .is_some_and(|w| w.starts_with("settled 第 1 筆")),
+        "{:?}",
+        form.settled_bad
+    );
+    let one = json!([{"said": [1], "rows": [2], "only_here": "這件"}]);
+    let (form, _) = FormSaid::read(Some(&json!({ "settled": one })));
+    let want = SaidSettled {
+        said: vec![1],
+        rows: vec![2],
+        only_here: Some("這件".to_string()),
+        ..SaidSettled::default()
+    };
+    assert_eq!(form.settled, Some(vec![want]));
+    assert_eq!(form.settled_bad, None);
+}

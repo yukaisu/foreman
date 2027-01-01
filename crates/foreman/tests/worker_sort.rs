@@ -438,3 +438,255 @@ fn taking_it_all_back_is_an_empty_list() {
         "{prompts}"
     );
 }
+
+/// 最後一格要交代的：S4 還沒交代（第 25 分說的，最後一列是第 7 列）；主線有「庫存」（第 100 分定的），以前有過「舊主題」。
+fn settling() -> Order {
+    let mut o = asked();
+    let topic = |t: &str| foreman::store::topic_key(t);
+    o.brief = Some(
+        serde_json::from_value(json!({
+            "title": "搜尋結果加上庫存",
+            "settle": {
+                "line": "店內找書",
+                "left": [{"n": 4, "gist": "第 4 條", "quote": "原話", "at": 25, "seq": 7}],
+                "topics": [{"topic": "庫存", "key": topic("庫存"), "at": 100, "shown": "只顯示有或沒有（12/20，C9）"}],
+                "past": [topic("舊主題")],
+            }
+        }))
+        .unwrap(),
+    );
+    o
+}
+
+fn settle_says(order: &Order, sorted: &[Value], settled: Value) -> Vec<String> {
+    let all = json!({ "said_sorted": with_rest(sorted), "settled": settled });
+    let (form, bad) = FormSaid::read(Some(&all));
+    assert!(bad.is_empty(), "{bad:?}");
+    foreman::worker::settle::gaps(order, &form)
+}
+
+/// 還沒交代的、這次分成定了的，每條都要交代、只能一次；沒有要交代的不用交。
+#[test]
+fn settle_at_end_each_settled_one_is_told_exactly_once() {
+    let o = settling();
+    let new = [json!({"words": [2], "kind": "settled", "gist": "字大一點"})];
+    let here =
+        |said: Value, rows: Value| json!({"said": said, "rows": rows, "only_here": "只有這次"});
+    assert_eq!(
+        settle_says(&o, &new, Value::Null),
+        ["沒交 settled：S4、said_sorted 第 1 筆 要交代"]
+    );
+    assert_eq!(
+        settle_says(&o, &new, json!([here(json!([4]), json!([]))])),
+        ["said_sorted 第 1 筆 沒交代"]
+    );
+    assert!(settle_says(&o, &new, json!([here(json!([4]), json!([1]))])).is_empty());
+    assert_eq!(
+        settle_says(
+            &o,
+            &new,
+            json!([here(json!([4]), json!([1])), here(json!([4]), json!([]))])
+        ),
+        ["settled 第 2 行：S4 在第 1 行交代過了，一條只交代一次"]
+    );
+    // 同一行重複引同一條（兩次 S4，或 S4 加改 S4 的那一筆）照收：存的時候會去重，指回同一行看不懂。
+    assert!(settle_says(&o, &new, json!([here(json!([4, 4]), json!([1]))])).is_empty());
+    let change = [json!({"words": [2], "kind": "settled", "change": 4, "gist": "字大一點"})];
+    assert!(settle_says(&o, &change, json!([here(json!([4]), json!([1]))])).is_empty());
+    // 沒有還沒交代的、這次也沒分出定了的：不交不算漏。
+    let mut none = asked();
+    none.brief = serde_json::from_value(json!({"title": "t", "settle": {}})).unwrap();
+    assert!(settle_says(&none, &[], Value::Null).is_empty());
+}
+
+/// 這次改成不是定了的不用交代、引了不收；已經有去處的（不在要交代那幾條裡）也不收。
+#[test]
+fn settle_at_end_what_is_no_longer_settled_is_not_cited() {
+    let o = settling();
+    let back = [json!({"words": [2], "kind": "talking", "change": 4, "gist": "字再想想"})];
+    assert!(settle_says(&o, &back, Value::Null).is_empty());
+    let cite = |n: i64| json!([{"said": [n], "only_here": "只有這次"}]);
+    assert_eq!(
+        settle_says(&o, &back, cite(4)),
+        ["settled 第 1 行：S4 這次改成還在談，不用交代，從這一行拿掉"]
+    );
+    let told = settle_says(&o, &[], cite(2));
+    assert!(told[0].contains("S2 不在要交代的那幾條裡"), "{told:?}");
+}
+
+/// 同主題、換掉、早晚跟 store 同一支判；同一份兩行同主題不收。
+#[test]
+fn settle_at_end_topics_are_judged_like_the_store() {
+    let o = settling();
+    let main = |topic: &str, replace: bool| json!([{"said": [4], "topic": topic, "body": "只顯示有或沒有", "replace": replace}]);
+    let said = settle_says(&o, &[], main("庫存", false));
+    assert!(
+        said[0].contains("主線已經有「庫存」") && said[0].contains("replace: true"),
+        "{said:?}"
+    );
+    let said = settle_says(&o, &[], main("庫存", true));
+    assert!(
+        said[0].contains("比這幾條晚說"),
+        "S4 第 25 分說的，不能換掉第 100 分的：{said:?}"
+    );
+    let said = settle_says(&o, &[], main("新的", true));
+    assert!(said[0].contains("沒有「新的」這個主題"), "{said:?}");
+    assert!(
+        settle_says(&o, &[], main("舊主題", true)).is_empty(),
+        "以前有過就能寫換掉"
+    );
+    assert!(settle_says(&o, &[], main("新的", false)).is_empty());
+    let new = [json!({"words": [2], "kind": "settled", "gist": "字大一點"})];
+    let twice = json!([
+        {"said": [4], "topic": "甲", "body": "一"},
+        {"rows": [1], "topic": "甲 ", "body": "二"},
+    ]);
+    assert_eq!(
+        settle_says(&o, &new, twice),
+        ["settled 第 2 行：跟第 1 行是同一個主題，寫成同一行"]
+    );
+}
+
+/// 分類有錯（漏分一句）時，不靠分類也查得出的錯先一起講：補正只有一輪，等分類補好再講就沒機會了。
+#[test]
+fn settle_at_end_shape_errors_come_with_a_sort_error() {
+    let o = settling();
+    let short = [json!({"words": [1, 2], "kind": "casual"})];
+    let all = json!({"said_sorted": short, "settled": [
+        {"said": [4], "topic": "甲", "body": "一"},
+        {"said": [9], "topic": "甲 ", "body": "二"},
+        {"only_here": "x"},
+    ]});
+    let (form, bad) = FormSaid::read(Some(&all));
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(
+        !foreman::worker::sort::gaps(&o, &form).is_empty(),
+        "分類沒錯，測不到"
+    );
+    assert_eq!(
+        foreman::worker::settle::gaps(&o, &form),
+        [
+            "settled 第 2 行：跟第 1 行是同一個主題，寫成同一行",
+            "settled 第 3 行：要寫交代的是哪幾條（said 寫 S 編號，這次新分的寫 rows）",
+        ],
+        "S9 不在要交代的那幾條裡要靠分類判，這時先不講"
+    );
+    // 分類沒錯時兩種一起講，照行號排：停下時只列前幾處，不因哪一道先查而換掉。
+    let said = settle_says(
+        &o,
+        &[],
+        json!([{"said": [9], "only_here": "x"}, {"only_here": "y"}, {"said": [4], "only_here": "z"}]),
+    );
+    assert!(
+        said[0].starts_with("settled 第 1 行：S9 不在要交代的那幾條裡"),
+        "{said:?}"
+    );
+    assert!(
+        said[1].starts_with("settled 第 2 行：要寫交代的是哪幾條"),
+        "{said:?}"
+    );
+    assert_eq!(said.len(), 2, "{said:?}");
+}
+
+/// 引到不會存成一條的筆（全是〔可以不分〕的）要拿掉；用 change_row 串起來的兩筆算同一條，只能引一次。
+#[test]
+fn settle_at_end_skipped_rows_and_chains() {
+    let o = settling();
+    let skipped = [json!({"words": [3], "kind": "settled", "gist": "謝謝"})];
+    let said = settle_says(
+        &o,
+        &skipped,
+        json!([{"said": [4], "rows": [1], "only_here": "x"}]),
+    );
+    assert!(said[0].contains("第 1 筆沒有存成一條"), "{said:?}");
+    assert!(settle_says(&o, &skipped, json!([{"said": [4], "only_here": "x"}])).is_empty());
+    let chain = [
+        json!({"words": [1], "kind": "talking", "gist": "沒貨的排哪"}),
+        json!({"words": [4], "kind": "settled", "change_row": 1}),
+    ];
+    let twice =
+        json!([{"said": [4], "rows": [1], "only_here": "x"}, {"rows": [2], "only_here": "y"}]);
+    assert_eq!(
+        settle_says(&o, &chain, twice),
+        ["settled 第 2 行：said_sorted 第 1 筆 在第 1 行交代過了，一條只交代一次"]
+    );
+    assert!(
+        settle_says(
+            &o,
+            &chain,
+            json!([{"said": [4], "rows": [2], "only_here": "x"}])
+        )
+        .is_empty()
+    );
+}
+
+/// 補正那一輪重交了分類、沒重交去處：舊的去處不沿用（rows 可能已經指到別筆）；兩樣都沒重交才沿用。
+#[test]
+fn settle_at_end_a_new_sort_needs_a_new_settled() {
+    let o = settling();
+    let read = |v: Value| FormSaid::read(Some(&v)).0;
+    let sorted = with_rest(&[]);
+    let first =
+        || read(json!({"said_sorted": sorted, "settled": [{"said": [4], "only_here": "x"}]}));
+    let mut again = read(json!({"said_sorted": sorted}));
+    keep_last(&mut again, &mut first(), &o, true);
+    assert_eq!(again.settled, None);
+    assert!(foreman::worker::settle::gaps(&o, &again)[0].contains("沒交 settled"));
+    let mut quiet = read(json!({}));
+    keep_last(&mut quiet, &mut first(), &o, false);
+    assert_eq!(quiet.settled, first().settled);
+    let mut both =
+        read(json!({"said_sorted": sorted, "settled": [{"said": [4], "only_here": "y"}]}));
+    keep_last(&mut both, &mut first(), &o, true);
+    assert_eq!(both.settled.unwrap()[0].only_here.as_deref(), Some("y"));
+}
+
+/// 換成存檔用的：引的筆換成存的那份的位置（前面丟掉的筆不算），S 帶派工單記的最後一列。
+#[test]
+fn settle_at_end_rows_follow_the_stored_places() {
+    let o = settling();
+    let list = [
+        json!({"words": [3], "kind": "casual"}),
+        json!({"words": [2], "kind": "settled", "gist": "字大一點"}),
+    ];
+    let all = json!({"said_sorted": with_rest(&list), "settled": [{"said": [4], "rows": [2], "only_here": "x"}]});
+    let form = FormSaid::read(Some(&all)).0;
+    let (_, place) = foreman::worker::sort::placed(&o, &form);
+    let gave = foreman::worker::settle::gave(&o, &form, &place);
+    assert_eq!(gave.len(), 1);
+    assert_eq!(gave[0].said, [(4, 7)]);
+    assert_eq!(gave[0].rows, [0], "第 1 筆當沒交，第 2 筆存成第 0 筆");
+}
+
+/// 真的工人配假 AI：沒交代就請它補一次，補好照收；補過還沒交停在這一格（不算不過），說得出是哪一條。
+#[test]
+fn settle_at_end_the_ai_is_asked_once_more_and_then_the_step_stops() {
+    let sorted = with_rest(&[]);
+    let turn = |settled: Value| {
+        let form = json!({"said_sorted": sorted, "settled": settled});
+        format!("fake: form {form}")
+    };
+    let good = turn(json!([{"said": [4], "only_here": "只有這次"}]));
+    let silent = turn(Value::Null);
+    let (o, again, form) = rounds_of(settling(), "settle-asked", &silent, &good);
+    assert!(matches!(o, Outcome::Passed { .. }), "{o:?}");
+    assert!(
+        again.concat().contains("沒交 settled：S4 要交代"),
+        "{again:?}"
+    );
+    assert_eq!(form.settled.map(|l| l.len()), Some(1));
+    let (o, again, _) = rounds_of(settling(), "settle-fine", &good, &silent);
+    assert!(
+        matches!(o, Outcome::Passed { .. }) && again.is_empty(),
+        "交代齊了不多問：{o:?} {again:?}"
+    );
+    let (o, ..) = rounds_of(settling(), "settle-short", &silent, &silent);
+    let Outcome::Broken { reason } = o else {
+        panic!("{o:?}");
+    };
+    assert!(
+        reason
+            .starts_with("請 AI 補過一次，談定的事交代得還是不對（1 處）：沒交 settled：S4 要交代"),
+        "{reason}"
+    );
+}
