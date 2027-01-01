@@ -140,7 +140,7 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
       await see(id);
       ok((await text('.now-h')).includes(says), `${what}，重新整理後：說明該寫「${says}」，寫的是「${await text('.now-h')}」`);
     };
-    const asked = (id, what) => settled(what, id, 'need', '需要你處理', HELD_MS);
+    const asked = (id, what) => settled(what, id, 'need', '需要處理', HELD_MS);
     const pick = async (id, label) => {
       await see(id);
       await page.locator('.op', { hasText: label }).click();
@@ -160,11 +160,11 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     await until('按〔復原〕：題目該回來', async () => (await count('.op')) === 3 && (await jobOf(main)).held.length === 0);
     await pick(main, '延後');
     await settled('選延後', main, 'wait', '等待外部', HELD_MS);
-    ok((await text('[data-row="stuck"]')).includes('你選了「延後」，等定位器到貨'), `該寫選了延後、在等什麼，寫的是「${await text('[data-row="stuck"]')}」`);
+    ok((await text('[data-row="stuck"]')).includes('已選擇「延後」，等待定位器到貨'), `該寫選了延後、等待事項，寫的是「${await text('[data-row="stuck"]')}」`);
     await shot('845-等待中');
     await tap(btn('B88'));
-    await until('不再等待：AI 該帶著答案做完、停在方向確認', async () => (await jobOf(main))?.you?.kind === 'confirm_direction', HELD_MS);
-    await asked(main, '不再等待');
+    await until('結束等待：AI 該帶著答案做完、停在方向確認', async () => (await jobOf(main))?.you?.kind === 'confirm_direction', HELD_MS);
+    await asked(main, '結束等待');
 
     // ---- 要求修改：退回去重做，又問一次；選不做就結束 ----
     await pop('revise');
@@ -182,12 +182,12 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     await tap(page.locator(`#ended [data-ended="${main}"] [data-button="B90"]`));
     await until('從清單重新開啟：該打開另開的那件', async () => ![null, String(main)].includes(await page.getAttribute('.drawer', 'data-job').catch(() => null)));
     const again = Number(await page.getAttribute('.drawer', 'data-job'));
-    ok((await text('.dfoot')).includes(`從 ${(await jobOf(main)).code} 另開的`) && (await jobOf(again))?.card?.came_from?.id === main, '另開的那件該寫從哪件來');
+    ok((await text('.dfoot')).includes(`由 ${(await jobOf(main)).code} 重新開啟`) && (await jobOf(again))?.card?.came_from?.id === main, '另開的那件該寫從哪件來');
     ok((await jobOf(again))?.state === 'not_started', '另開的那件不該自己開始');
 
     // ---- 暫不處理的五種 ----
     const day = new Date(Date.now() + 40 * 86_400_000).toISOString().slice(0, 10);
-    for (const [kind, value, says] of [['outside', '線上團隊', '等待外部'], ['notice', '主管看過', '等你通知'], ['date', day, '等到某日'], ['job', String(first), '等另一件'], ['pause', null, '暫停']]) {
+    for (const [kind, value, says] of [['outside', '線上團隊', '等待外部'], ['notice', '主管看過', '等待通知'], ['date', day, '指定日期'], ['job', String(first), '前置工作'], ['pause', null, '暫停']]) {
       // 停在答題時按〔暫停〕，那題就沒了：先答完，停在方向確認再試。
       if (kind === 'pause') {
         await pick(ways, '開始');
@@ -203,7 +203,7 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
       } else await tap(page.locator('.pop [data-button="B22"]').first());
       await settled(`暫不處理・${says}`, ways, value ? 'wait' : 'paused', says);
       await tap(btn(value ? 'B88' : 'B38'));
-      if (value) await asked(ways, `${says}之後不再等待`);
+      if (value) await asked(ways, `${says}之後結束等待`);
       else await until('移回本週：該離開暫停', async () => (await jobOf(ways))?.place === 'this_week');
     }
 
@@ -221,7 +221,7 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
       return Number(await page.getAttribute('.drawer', 'data-job'));
     };
     const parked = await add('晚點再說的', 'hold');
-    ok((await jobOf(parked))?.place === 'undecided', `先放等待中的該還沒決定要不要做：${(await jobOf(parked))?.place}`);
+    ok((await jobOf(parked))?.place === 'undecided', `加入等待中的該尚未決定是否執行：${(await jobOf(parked))?.place}`);
     const quick = await add('馬上做的', 'start');
     await asked(quick, '新增並開始');
 
@@ -230,7 +230,7 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     await page.fill(`#wrap-${quick}`, '店內導航');
     await tap(btn('B91'));
     await until('升級成子專案：上面該多一件', async () => !!(await jobOf(quick))?.parent);
-    await settled('升級成子專案', quick, 'need', '需要你處理');
+    await settled('升級成子專案', quick, 'need', '需要處理');
     ok((await text('.subbar')).includes('店內導航'), '子專案那排該有「店內導航」');
 
     // ---- 重新開啟：沒開始過就放棄的，從說明接回原本那件 ----
@@ -251,7 +251,7 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     await page.click('[data-k="way:job"]');
     await page.fill(`[data-draft="wait:job:${parked}"]`, String(first));
     await tap(page.locator('.pop [data-button="B87"]').first());
-    await settled('等另一件', parked, 'wait', '等另一件');
+    await settled('前置工作', parked, 'wait', '前置工作');
     const flip = async (code, want) => {
       await close();
       if (!(await count('.autop'))) await page.click('#auto-btn');
@@ -265,17 +265,17 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     await until('先做的那件：該換成確認方向的按鈕', async () => (await btn('B57').count()) === 1);
     await tap(btn('B57'));
     await until('先做的那件該做完', async () => (await jobOf(first))?.state === 'finished', HELD_MS);
-    const held = (by) => until(`條件到了該被擋著（${by}）`, async () => (await jobOf(parked))?.card?.wait?.held_by === by, HELD_MS);
+    const held = (by) => until(`條件已達成該被擋著（${by}）`, async () => (await jobOf(parked))?.card?.wait?.held_by === by, HELD_MS);
     await held('switch');
     await see(parked);
-    await until('說明該寫自動開始關著', async () => (await text('[data-row="stuck"]')).includes('自動開始關著'));
+    await until('說明該寫自動開始已關閉', async () => (await text('[data-row="stuck"]')).includes('自動開始已關閉'));
     await flip('B93', true);
     await held('pace');
     await see(parked);
-    await until('說明該寫超過每天進度', async () => (await text('[data-row="stuck"]')).includes('用量超過每天進度'));
+    await until('說明該寫超過每日進度', async () => (await text('[data-row="stuck"]')).includes('用量超過每日進度'));
     ok((await jobOf(parked))?.state === 'waiting', '超過每天進度時不該開始');
     await flip('B94', true);
-    await until('不管每天額度：該自己開始', async () => (await jobOf(parked))?.you?.kind === 'choose', HELD_MS);
+    await until('忽略每日額度：該自己開始', async () => (await jobOf(parked))?.you?.kind === 'choose', HELD_MS);
     await see(parked);
     await asked(parked, '自己開始之後');
 

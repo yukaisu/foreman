@@ -17,10 +17,10 @@ let zone = 'Asia/Taipei';
 
 const SECTIONS = [
   ['去處', [
-    { place: 'undecided', name: '還沒決定', short: '未定', ic: 'q' },
-    { place: 'later', name: '以後', short: '以後', ic: 'later' },
+    { place: 'undecided', name: '未決定', short: '未定', ic: 'q' },
+    { place: 'later', name: '延後', short: '延後', ic: 'later' },
     { place: 'paused', name: '暫停', short: '暫停', ic: 'pause' },
-    { place: 'done', name: '做完', short: '做完', ic: 'done' },
+    { place: 'done', name: '已完成', short: '完成', ic: 'done' },
     { place: 'dropped', name: '放棄', short: '放棄', ic: 'drop' },
     { key: 'notes', name: '記下的事', short: '記下', ic: 'note', list: 'notes', at: 'at' },
   ]],

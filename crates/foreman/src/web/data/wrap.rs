@@ -37,7 +37,7 @@ pub fn wrap_up(s: &Snap, now: Millis) -> Result<Value, StoreError> {
     let dropped: Vec<Value> = (s.leftovers_dropped(since)?.iter())
         .map(|l| {
             let mut one = item(l);
-            // 〔拿回來〕：真的收不收由寫入那筆判斷，這裡一律畫。
+            // 〔取回〕：真的收不收由寫入那筆判斷，這裡一律畫。
             one["buttons"] = json!({"B81": {"can": true, "check": {"leftover": l.id}}});
             one
         })

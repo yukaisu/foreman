@@ -368,12 +368,12 @@ fn bad_changes_are_refused_with_the_reason() {
     let same = p.file("same.txt", &two().join("\n"));
     let v = p.version(job);
     let cases = [
-        (same.clone(), " ", "完成條件不收：要附理由"),
-        (same, "沒改", "完成條件不收：跟現在的第 1 版一字不差"),
+        (same.clone(), " ", "完成條件無效：要附理由"),
+        (same, "沒改", "完成條件無效：與目前第 1 版內容相同"),
         (
             p.file("empty.txt", "\n \n"),
             "清空",
-            "完成條件不收：完成條件是空的",
+            "完成條件無效：完成條件為空",
         ),
     ];
     for (file, why, words) in cases {

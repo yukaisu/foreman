@@ -608,7 +608,7 @@ pub enum Ended {
     Applied,
     /// AI 判照舊做完。
     Kept,
-    /// 你在核准前按〔判錯了，退回〕留在舊版。
+    /// 你在核准前按〔判定有誤，退回〕留在舊版。
     KeptByYou,
     /// AI 拿不準、沒選做法，照舊版走。
     Unsure,

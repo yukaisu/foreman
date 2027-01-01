@@ -555,7 +555,7 @@ fn unheard(r: &Rig) -> Vec<String> {
     query(&r.db, sql)
 }
 
-/// 審查的 AI 看得到你的話、但不算收到：審過就停在合併、不自己合、寫得出原因；按〔退回去修〕，寫程式的 AI 拿得到那句。
+/// 審查的 AI 看得到你的話、但不算收到：審過就停在合併、不自己合、寫得出原因；按〔退回修改〕，寫程式的 AI 拿得到那句。
 #[test]
 fn your_words_said_before_the_review_stop_the_merge_and_go_back_to_the_coder() {
     let (mut r, job, stop) = said_while_handing_in("words-stop", false);
@@ -652,7 +652,7 @@ fn site_at(dir: &Path) -> Site {
     }
 }
 
-/// 停在〔開始〕算等你；〔改方向〕帶著意見重寫、再停一次；指令按〔開始〕不收、什麼都沒變。
+/// 停在〔開始〕算等你；〔修改方向〕帶著意見重寫、再停一次；指令按〔開始〕不收、什麼都沒變。
 #[test]
 fn start_is_only_taken_from_the_web() {
     let mut r = rig("start", Some(&[]), ai(|dir, _| write(dir, "a.txt", "1\n")));
@@ -1218,7 +1218,7 @@ fn the_general_table_stops_before_pushing_ci_and_at_the_merge_for_the_check_scri
     }
 }
 
-/// 推上去前看一眼：指令核准不收、帶舊的比對值不收，都沒推；〔退回重改〕帶的話 AI 收得到，改完的新內容再停一次。
+/// 推上去前看一眼：指令核准不收、帶舊的比對值不收，都沒推；〔退回修改〕帶的話 AI 收得到，改完的新內容再停一次。
 #[test]
 fn only_the_web_with_the_latest_content_lets_ci_changes_out() {
     let change = ai(|d, n| {
@@ -1239,7 +1239,7 @@ fn only_the_web_with_the_latest_content_lets_ci_changes_out() {
     assert_eq!(r.rows(job), before);
     let said = r.show(job);
     assert!(
-        said.contains(&format!("新加 {WF}（加 3 行、刪 0 行）")) && said.contains("看過了，推上去"),
+        said.contains(&format!("新加 {WF}（加 3 行、刪 0 行）")) && said.contains("確認並推送"),
         "{said}"
     );
 
@@ -1332,7 +1332,7 @@ fn ci_changed_while_solving_a_conflict_is_shown_again() {
 }
 
 /// 換版前開的一般工作（步驟表沒有那一關）改到 `.github/`：停在推上去那格、沒推，寫得出能按什麼；
-/// 〔放行重跑〕不算看過；〔送回去修〕拿掉之後推得上去；照印的指令換到新版，走到給你看的那張卡。
+/// 〔放行重跑〕不算看過；〔送回修正〕拿掉之後推得上去；照印的指令換到新版，走到給你看的那張卡。
 #[test]
 fn a_job_on_the_old_table_never_pushes_ci_you_have_not_seen() {
     for switch in [false, true] {
@@ -1353,7 +1353,7 @@ fn a_job_on_the_old_table_never_pushes_ci_you_have_not_seen() {
             let guarded = &r.read(job).row.job.facts["guarded"];
             assert_eq!(guarded, &Fact::Str(WF.to_string()));
             assert!(
-                reason.contains(WF) && reason.contains("〔送回去修〕"),
+                reason.contains(WF) && reason.contains("〔送回修正〕"),
                 "{reason}"
             );
             let line = format!("foreman job switch {job} ");
@@ -1391,7 +1391,7 @@ fn a_job_on_the_old_table_never_pushes_ci_you_have_not_seen() {
     }
 }
 
-/// 〔交回 wf〕：移到「暫停」還看得到原因與分支，拉回本週按開始回到同一張卡；〔放棄〕收得掉，`.github/` 那件還是不推。
+/// 〔移交編輯器〕：移到「暫停」還看得到原因與分支，拉回本週按開始回到同一張卡；〔放棄〕收得掉，`.github/` 那件還是不推。
 #[test]
 fn handing_back_keeps_the_card_and_dropping_never_pushes_ci() {
     let mut r = rig("back", Some(&[]), ai(|d, _| write(d, WF, "on: push\n")));
@@ -1647,7 +1647,7 @@ fn ui_shots_never_seen_stop_the_merge_even_with_through() {
     }
 }
 
-/// 畫示意圖那段時間說的話，實作與審程式都拿得到原文：〔對話〕打的（畫圖的 AI 先讀走）、〔送意見〕送的；
+/// 畫示意圖那段時間說的話，實作與審程式都拿得到原文：〔對話〕打的（畫圖的 AI 先讀走）、〔送出意見〕送的；
 /// 示意圖那關他自己按過或〔做到好〕代過都一樣。
 #[test]
 fn ui_shots_words_said_while_drawing_reach_the_coder_and_the_reviewer() {
@@ -1896,7 +1896,7 @@ fn ui_shots_criteria_can_be_changed_at_the_drawing_gate() {
     }
 }
 
-/// 畫示意圖那段時間說的三種話：〔對話〕打的、答畫圖的 AI 問的題、〔送意見〕送的，照時間排；到期照預設的那題不是他說的，不算。
+/// 畫示意圖那段時間說的三種話：〔對話〕打的、答畫圖的 AI 問的題、〔送出意見〕送的，照時間排；到期照預設的那題不是他說的，不算。
 #[test]
 fn ui_shots_everything_said_while_drawing_is_kept_in_order() {
     let question = |text: &str| {
@@ -1997,7 +1997,7 @@ impl Rig {
         self.press(job, "B37", json!({"text": text}));
     }
 
-    /// 勾〔計畫審過就直接做〕。
+    /// 勾〔計畫審查通過後直接執行〕。
     fn pass_plan(&self, job: JobId) {
         let seen = self.read(job).row.version;
         let act = GrantAct {
@@ -2152,7 +2152,7 @@ fn general_words_before_you_approve_the_plan_stop_at_the_plan() {
     }
 }
 
-/// 計畫不是你按的三種（風險低不停、〔計畫審過就直接做〕、〔做到好〕）：程式分不出你看過計畫沒有，核准前說的一路帶到交接。
+/// 計畫不是你按的三種（風險低不停、〔計畫審查通過後直接執行〕、〔做到好〕）：程式分不出你看過計畫沒有，核准前說的一路帶到交接。
 #[test]
 fn general_words_go_all_the_way_when_you_did_not_approve_the_plan() {
     for how in ["low", "plan", "through"] {
@@ -2249,14 +2249,14 @@ fn general_words_reach_the_handoff_of_a_small_fix_too() {
     r.told("handoff", 1, &[WORDS], "「要改什麼」與完成條件");
 }
 
-/// 沒有〔方向對〕那一關的表，從核准計畫之後算起：你自己按、授權代過、風險低跳過都一樣，合併退回時寫的審程式看得到。
+/// 沒有〔確認方向〕那一關的表，從核准計畫之後算起：你自己按、授權代過、風險低跳過都一樣，合併退回時寫的審程式看得到。
 #[test]
 fn general_words_count_from_the_plan_without_a_direction_gate() {
     const BACK: &str = "再加一行說明";
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
     let text = std::fs::read_to_string(dir.join("code-change.toml")).unwrap();
     let text = text.replace("ask = \"confirm_direction\"\n", "");
-    assert!(!text.contains("confirm_direction"), "沒拿掉〔方向對〕");
+    assert!(!text.contains("confirm_direction"), "沒拿掉〔確認方向〕");
     for how in ["press", "plan", "low"] {
         let table = freeze(&text, &|rel| read_under(&dir, rel)).unwrap().0;
         let risk = if how == "low" { "low" } else { "high" };
@@ -2492,7 +2492,7 @@ fn big_shots_reach_an_old_job_only_after_it_moves_to_the_new_table() {
 }
 
 /// 拍不到的畫面：換回號碼較小、沒有拍圖那格的舊版，退到收回改動，走得到合併，寫程式的沒有多叫。README 教的就是這條路；
-/// 開著〔做到好〕的照它寫的先按〔停〕，一樣停在合併。
+/// 開著〔做到好〕的照它寫的先按〔停止〕，一樣停在合併。
 #[test]
 fn big_shots_that_cannot_be_taken_go_on_with_the_older_table() {
     for through in [false, true] {
@@ -2923,7 +2923,7 @@ fn others_commit_a_small_fix_may_not_make_stops_at_the_merge() {
 }
 
 /// 重做途中從 PR 拿掉（路徑有空白也貼得了）：停在推分支、不推回去；只按〔放行重跑〕照樣停。
-/// 不要那段：先〔送回去修〕、再貼、再放行；〔做到好〕開著會自己合，合進去的沒有那段。
+/// 不要那段：先〔送回修正〕、再貼、再放行；〔做到好〕開著會自己合，合進去的沒有那段。
 #[test]
 fn others_commit_taken_out_while_redoing_is_not_pushed_back() {
     for big in [false, true] {
@@ -3298,7 +3298,7 @@ fn others_commit_taken_out_is_still_known_after_a_half_done_conflict() {
     assert!(reason.contains("從 PR 拿掉了"), "{reason}");
 }
 
-/// 同上，換檔失敗的原因還在就按〔放行重跑〕，退回也做到一半；你只拿掉較新的那個、按〔送回去修〕：那個不推回去。
+/// 同上，換檔失敗的原因還在就按〔放行重跑〕，退回也做到一半；你只拿掉較新的那個、按〔送回修正〕：那個不推回去。
 #[test]
 fn others_commit_taken_out_is_still_known_when_undoing_fails_too() {
     use foreman::worker::collect::{Collector, GitChanged};
@@ -3376,7 +3376,7 @@ fn others_commit_put_back_then_taken_out_is_still_known_after_a_half_done_confli
     assert_eq!(broken_at(end).0, "push");
 }
 
-/// 收進來、審過，停在合併卡時才拿掉：照拿掉後的那一版走；再〔退回去修〕也不會把那段推回去。
+/// 收進來、審過，停在合併卡時才拿掉：照拿掉後的那一版走；再〔退回修改〕也不會把那段推回去。
 #[test]
 fn others_commit_taken_out_at_the_merge_card_is_not_pushed_back() {
     for big in [false, true] {
@@ -3421,7 +3421,7 @@ fn others_commit_not_taken_in_stops_when_its_check_is_red() {
         "檢查沒過",
         "小修不能改的檔",
         "先不要合",
-        "不要按〔送回去修〕",
+        "不要按〔送回修正〕",
     ] {
         assert!(reason.contains(want), "少了「{want}」：{reason}");
     }
@@ -3532,7 +3532,7 @@ fn others_commit_taken_out_while_waiting_with_a_conflict_has_a_way_out() {
     });
     let (step, reason) = broken_at(r.stop(job));
     assert_eq!(step, "wait-ci");
-    assert!(reason.contains("按〔送回去修〕"), "{reason}");
+    assert!(reason.contains("按〔送回修正〕"), "{reason}");
     assert!(reason.contains("AI 改完會停在推分支"), "{reason}");
     r.press(job, "B77", json!({"text": "留著"}));
     let (step, reason) = broken_at(r.stop(job));
@@ -3568,7 +3568,7 @@ fn others_commit_rolled_back_while_waiting_with_a_conflict_has_a_way_out() {
         let (step, reason) = broken_at(r.stop(job));
         assert_eq!(step, "wait-ci");
         assert!(reason.contains("退回較早的一版"), "{theirs}：{reason}");
-        assert!(reason.contains("按〔送回去修〕"), "{reason}");
+        assert!(reason.contains("按〔送回修正〕"), "{reason}");
         r.press(job, "B77", json!({"text": "接著做"}));
         r.until_gate(job, "approve-merge");
         press_and_finish(&mut r, job);
@@ -3576,7 +3576,7 @@ fn others_commit_rolled_back_while_waiting_with_a_conflict_has_a_way_out() {
     }
 }
 
-/// 收進來的被拿掉、又推了新的、再加衝突：分支對不上，照收不進來的講，不叫人〔送回去修〕。
+/// 收進來的被拿掉、又推了新的、再加衝突：分支對不上，照收不進來的講，不叫人〔送回修正〕。
 #[test]
 fn others_commit_swapped_while_waiting_with_a_conflict_is_not_taken_in() {
     let mut one = ai(|d, n| write(d, "README.md", &format!("{n}\n")));
@@ -3596,7 +3596,7 @@ fn others_commit_swapped_while_waiting_with_a_conflict_is_not_taken_in() {
     });
     let (step, reason) = broken_at(r.stop(job));
     assert_eq!((step.as_str(), r.merged()), ("wait-ci", 0));
-    assert!(reason.contains("不要按〔送回去修〕"), "{reason}");
+    assert!(reason.contains("不要按〔送回修正〕"), "{reason}");
 }
 
 /// 一個提交改到的檔列不完：兩個 AI 的題目都說沒列完，審的 AI 不會把沒列到的算成這件多做的。
@@ -3797,14 +3797,14 @@ fn taken_out_while_waiting_on_an_old_table(clash: bool) {
         r.press(job, "B24", Value::Null);
         let (step, reason) = broken_at(r.stop(job));
         assert_eq!(step, "merge", "{reason}");
-        assert!(reason.contains("按〔送回去修〕會停在等檢查"), "{reason}");
+        assert!(reason.contains("按〔送回修正〕會停在等檢查"), "{reason}");
         assert!(!reason.contains("回到合併卡"), "{reason}");
         assert!(reason.contains("就直接交給 AI"), "{reason}");
         r.press(job, "B77", json!({"text": "接著做"}));
         let (step, reason) = broken_at(r.stop(job));
         assert_eq!(step, "wait-ci", "{reason}");
         assert!(
-            reason.contains("又被拿掉") && reason.contains("按〔送回去修〕"),
+            reason.contains("又被拿掉") && reason.contains("按〔送回修正〕"),
             "{reason}"
         );
         assert_eq!(r.site.remote_branch(&b), Some(first.borrow().clone()));
@@ -3814,7 +3814,7 @@ fn taken_out_while_waiting_on_an_old_table(clash: bool) {
     let (step, reason) = broken_at(r.stop(job));
     assert_eq!(step, "merge", "{reason}");
     assert!(
-        reason.contains("按〔送回去修〕，回到合併卡再按〔退回去修〕"),
+        reason.contains("按〔送回修正〕，回到合併卡再按〔退回修改〕"),
         "{reason}"
     );
     r.press(job, "B77", json!({"text": "接著做"}));

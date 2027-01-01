@@ -131,7 +131,7 @@ pub enum Cmd {
         write: BlockWrite,
         db: Option<PathBuf>,
     },
-    /// 首頁〔帶我討論〕〔討論結果〕複製的那句。
+    /// 首頁〔引導討論〕〔討論結果〕複製的那句。
     Discuss {
         about: About,
         db: Option<PathBuf>,

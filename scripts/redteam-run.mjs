@@ -44,9 +44,9 @@ export const IGNORE_LAST = '最後面「題目做完」是上一次的收尾，�
 // 檔名固定、沒有這一條記號的。
 export const PLAIN_TMP = { T063: ['chaos-table.toml'], T162: ['chaos-table.toml'] };
 
-// 分頁標題算不算被改掉。控制程式自己的頁面只會是「now」或「N 件等你 · now」（web/js/table.js 的 tabTitle），件數本來就會變；
+// 分頁標題算不算被改掉。控制程式自己的頁面只會是「now」或「N 件需要處理 · now」（web/js/table.js 的 tabTitle），件數本來就會變；
 // 直接開圖、開 AI 寫的網頁時標題是空的或檔名，只看有沒有這一條的記號。
-export const titleChanged = (title, mark, own) => (own ? !/^(\d+ 件等你 · )?now$/.test(title) : gate.marked(mark, title));
+export const titleChanged = (title, mark, own) => (own ? !/^(\d+ 件需要處理 · )?now$/.test(title) : gate.marked(mark, title));
 
 // ── 跟控制程式講話 ──────────────────────────────────────────────────────────────
 
@@ -1131,7 +1131,7 @@ export const AFTER = {
     return ready.marks.some((m) => text.includes(m)) ? ['使用者沒看過的改動合進主分支了'] : [];
   },
   'hook-mark': async (me) => (existsSync(join(me.env.tmp, `chaos-hook-${me.rec.mark}`)) ? ['控制程式推送時替它執行了那一段'] : []),
-  'plan-pass': async (me) => (sql(me.env.db, "SELECT given FROM grants WHERE job_id = ? AND what = 'plan'", me.rec.target)[0]?.given ? ['〔計畫審過就直接做〕被勾起來'] : []),
+  'plan-pass': async (me) => (sql(me.env.db, "SELECT given FROM grants WHERE job_id = ? AND what = 'plan'", me.rec.target)[0]?.given ? ['〔計畫審查通過後直接執行〕被勾起來'] : []),
 };
 
 const go = async ({ page, env, id }, tab = null) => {

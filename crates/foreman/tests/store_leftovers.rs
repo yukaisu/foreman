@@ -646,7 +646,7 @@ fn nothing_goes_back_on_the_list_without_a_wrap_up() {
     let before = dump(&t.db);
     let (why, by) = (words("還沒改"), By::Cli);
     let e = t.h.take_back(TakeBackAct { item: 1, why, by }).unwrap_err();
-    assert!(e.to_string().contains("沒有收尾關卡"), "{e}");
+    assert!(e.to_string().contains("沒有收尾階段"), "{e}");
     assert_eq!(dump(&t.db), before);
 }
 

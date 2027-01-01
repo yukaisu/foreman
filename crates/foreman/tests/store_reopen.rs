@@ -455,7 +455,7 @@ fn those_that_cannot_come_back_say_why() {
     let into = h.open_job(walk_job("留下的", true)).unwrap();
     let merged = h.open_job(walk_job("併掉的", true)).unwrap();
     move_to(&h, merged, Move::MergeInto { into }, Actor::Program).unwrap();
-    w.refused(merged, false, &format!("已經併進 #{into}"));
+    w.refused(merged, false, &format!("已併入 #{into}"));
 
     for opening in [Opening::Undecided, Opening::StartNow] {
         let new = NewJob {
@@ -464,7 +464,11 @@ fn those_that_cannot_come_back_say_why() {
         };
         let lead = h.open_job(new).unwrap();
         w.drop_it(lead);
-        w.refused(lead, false, "統籌工作結束了不能重開");
+        w.refused(
+            lead,
+            false,
+            "統籌工作結束後無法重新開啟，如需繼續請另建工作",
+        );
     }
 
     let upgrade = h.open_job(walk_job("改版", true)).unwrap();
@@ -472,7 +476,7 @@ fn those_that_cannot_come_back_say_why() {
         "INSERT INTO upgrades (job_id, table_name, to_version, at) VALUES ({upgrade}, 'walk', 2, 1)"
     ));
     w.drop_it(upgrade);
-    w.refused(upgrade, false, "它是步驟表改版的工作");
+    w.refused(upgrade, false, "此為步驟表更新工作");
 
     let bad_state = h.open_job(walk_job("狀態壞了", true)).unwrap();
     w.drop_it(bad_state);
@@ -497,9 +501,9 @@ fn a_new_one_that_cannot_be_opened_now_says_what_is_missing() {
     let h = w.h();
     let job = h.open_job(started_walk_job("一件", true)).unwrap();
     w.drop_it(job);
-    w.refused(job, true, "步驟表「walk」現在沒有發布的版本");
+    w.refused(job, true, "所用步驟表「walk」目前沒有已發布的版本");
     w.publish(snapshot_of(WALK_MORE, "做一件事"));
-    w.refused(job, true, "多要 lines，原本那件沒有");
+    w.refused(job, true, "需要 lines，原工作未提供");
     w.publish(snapshot_of(WALK, "做一件事"));
 
     // 登記了、還沒查過跑不跑得起來的專案開不了會碰程式碼的工作。
@@ -704,7 +708,7 @@ fn coming_back_into_a_circle_is_refused() {
     let middle = h.open_job(after(job)).unwrap();
     w.drop_it(job);
     w.wait(last, middle);
-    w.refused(job, true, &format!("工作 {middle} 要等工作 {job} 做完"));
+    w.refused(job, true, &format!("工作 {middle} 等待工作 {job} 完成"));
 }
 
 /// 開好一件「時候沒到」的剩事、變成一件等著的小修。`more` 是同一份清單的另一件（留著來源才不會結束）。
@@ -804,18 +808,18 @@ fn the_leftover_it_came_from_points_back_to_it() {
 fn a_leftover_already_dealt_with_keeps_it_closed() {
     let mut t = t("reopen-taken");
     for (how, want) in [
-        (None, "已經交給工作"),
+        (None, "已交由工作"),
         (
             Some(SettleHow::Done {
                 how: words("順手改了"),
             }),
-            "已經記成做完：順手改了",
+            "已標記為完成：順手改了",
         ),
         (
             Some(SettleHow::Dropped {
                 why: words("店要收了"),
             }),
-            "已經記成不用做：店要收了",
+            "已標記為不處理：店要收了",
         ),
     ] {
         let (_, job, item) = waiting_fix(&mut t, true);
@@ -940,7 +944,7 @@ fn the_leftover_moves_to_the_one_opened_again() {
         move_to(&t.h, again, Move::Start, Actor::Program).unwrap();
         let before = dump(&t.db);
         let got = reopen(&t.h, job, t.row(job).version).unwrap();
-        let want = format!("已經交給工作 {again} 了");
+        let want = format!("已交由工作 {again} 處理");
         assert!(
             matches!(&got, Reopening::Refused(why) if why.contains(&want)),
             "{got:?}"
@@ -1008,7 +1012,7 @@ fn every_leftover_it_was_doing_moves_and_keeps_who_settled_it() {
     settle(&t, item, other);
     let before = dump(&t.db);
     let got = reopen(&t.h, job, t.row(job).version).unwrap();
-    let want = format!("已經交給工作 {other} 了");
+    let want = format!("已交由工作 {other} 處理");
     assert!(
         matches!(&got, Reopening::Refused(why) if why.contains(&want)),
         "{got:?}"

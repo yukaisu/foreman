@@ -32,7 +32,7 @@ pub struct MockupRow {
     pub n: i64,
     pub images: String,
     pub at: Millis,
-    /// 整版的指紋（〔示意圖可以〕比的就是它）。
+    /// 整版的指紋（〔示意圖確認，繼續〕比的就是它）。
     pub sha: String,
 }
 
@@ -45,7 +45,7 @@ pub struct PrRow {
     pub head: String,
     /// 你按〔合併〕時看到的那一版（`prs.approved_head`；按過就不清）。
     pub approved_head: Option<String>,
-    /// 碰過衝突、先前的同意還算數（`store/grant.rs` 的 `agreed`）時，你同意的是哪一版；其他是 `None`。只給〔檢查過了就自己合〕那格用。
+    /// 碰過衝突、先前的同意還算數（`store/grant.rs` 的 `agreed`）時，你同意的是哪一版；其他是 `None`。只給〔檢查通過後自動合併〕那格用。
     pub agreed: Option<String>,
     /// 不是控制程式推的提交，JSON 原文（`prs.others`，`[{sha, title, seen, files, cut}]`，後三個沒有就不寫）。
     pub others: String,
@@ -186,7 +186,7 @@ pub struct MergedRow {
     pub about: Option<String>,
 }
 
-/// 這件在等什麼，與條件到了卻還沒開始是被什麼擋著。給網頁的 `card.wait`、按鈕〔不再等待〕。
+/// 這件在等什麼，與條件到了卻還沒開始是被什麼擋著。給網頁的 `card.wait`、按鈕〔結束等待〕。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitNow {
     pub on: WaitOn,
@@ -211,7 +211,7 @@ pub struct Side {
     pub shots: Option<MockupRow>,
     pub pr: Option<PrRow>,
     pub grants: Vec<GrantRow>,
-    /// 統籌工作的〔子線計畫審過就直接做〕管得到這件的計畫（`grant.rs` 的 `lead_plan`）：審過就由程式過，除非標了要使用者本人看。
+    /// 統籌工作的〔子工作計畫審查通過後直接執行〕管得到這件的計畫（`grant.rs` 的 `lead_plan`）：審過就由程式過，除非標了要使用者本人看。
     pub lead_plan: bool,
     pub snooze: Option<SnoozeRow>,
     pub seen_at: Option<Millis>,
@@ -953,7 +953,7 @@ impl<'a> Snap<'a> {
                 if gate(&c.waits, c.not_before, now) != Gate::Go {
                     continue;
                 }
-                // 沒有要等的了、卻還沒開始：AI 拿掉最後一件要等的（使用者拿掉的當場就開始）。照樣寫出被什麼擋、按得到〔不再等待〕。
+                // 沒有要等的了、卻還沒開始：AI 拿掉最後一件要等的（使用者拿掉的當場就開始）。照樣寫出被什麼擋、按得到〔結束等待〕。
                 let last = self.reader.last_met(c.job)?;
                 side.wait = last
                     .or(Some((WaitOn::Date(now), now)))

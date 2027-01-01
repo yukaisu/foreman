@@ -777,7 +777,7 @@ fn small_fix_checks_the_scope_before_every_push() {
     assert!(pick.is_empty(), "小修每次都全跑");
 }
 
-/// 沒有計畫，所以審程式不管改幾行都跑、逐條對按〔開始〕時鎖住的條件；按〔改方向〕回去重寫，不是取消整件。
+/// 沒有計畫，所以審程式不管改幾行都跑、逐條對按〔開始〕時鎖住的條件；按〔修改方向〕回去重寫，不是取消整件。
 #[test]
 fn small_fix_always_reviews_against_what_was_locked_at_the_start() {
     let t = table_at(SMALL);

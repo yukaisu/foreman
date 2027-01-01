@@ -604,7 +604,7 @@ fn the_total_counts_only_what_the_ai_added_since_you_last_spoke() {
     assert_eq!(w.int(sql), 11);
 }
 
-/// 勾了〔子線計畫審過就直接做〕，看方向照停；只有核准計畫那關由程式過。標了要本人看的照停。
+/// 勾了〔子工作計畫審查通過後直接執行〕，看方向照停；只有核准計畫那關由程式過。標了要本人看的照停。
 #[test]
 fn what_it_adds_still_stops_for_you() {
     let w = world("gates");

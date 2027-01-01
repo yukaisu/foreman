@@ -98,7 +98,7 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
         // 收進來過、後來從 PR 拿掉的：不默默推回去（檔頭第 3 點）。
         if let Some(taken) = taken_out(control, &now, there.as_deref())? {
             return Ok(Step::done(broken(format!(
-                "別人推的提交已經收進來，卻從 PR 拿掉了，先不推回去。不要那段：先按〔送回去修〕寫一句要拿掉什麼，AI 改完會再停在這裡，這時貼下面那行、按〔放行重跑〕。要留：現在就貼下面那行、按〔放行重跑〕。\ngit -C {} push origin {taken}:refs/heads/{b}",
+                "別人推的提交已經收進來，卻從 PR 拿掉了，先不推回去。不要那段：先按〔送回修正〕寫一句要拿掉什麼，AI 改完會再停在這裡，這時貼下面那行、按〔放行重跑〕。要留：現在就貼下面那行、按〔放行重跑〕。\ngit -C {} push origin {taken}:refs/heads/{b}",
                 crate::cmd_job::shell_word(&control.to_string_lossy())
             ))));
         }

@@ -1,9 +1,9 @@
 //! 改版報告經網頁按鈕那條路走完：百件改版那份資料（`upgrade_common`）停在先看那關，
-//! 經網頁後端按鈕那一層（`press::once`，跟 HTTP 收到後同一個函式）選做法（B67）、挑一件〔判錯了，退回〕（B61）、
-//! 〔照這樣換〕（B62）；原本那件換完開的補判都判得出來，不停。全部走到做完後對答案表：
+//! 經網頁後端按鈕那一層（`press::once`，跟 HTTP 收到後同一個函式）選做法（B67）、挑一件〔判定有誤，退回〕（B61）、
+//! 〔套用新版〕（B62）；原本那件換完開的補判都判得出來，不停。全部走到做完後對答案表：
 //! 被退回的那件照舊版走完，選了照舊的那幾件留在舊版，其餘每件跟直接按的那支（`upgrade_hundred.rs`）一樣。
 //!
-//! 另查：還有拿不準沒選時〔照這樣換〕畫成按不動、按了不收；帶舊的修改次數回畫面過期、資料檔沒變；
+//! 另查：還有拿不準沒選時〔套用新版〕畫成按不動、按了不收；帶舊的修改次數回畫面過期、資料檔沒變；
 //! 改版工作不在先看那關時按回「現在的狀態不收」；停在先看那關時整包只有改版報告、沒有那件改版工作。
 //!
 //! 保護不到：防連按與 HTTP 那一層（`web_press_dedupe.rs`、`web_press_http.rs`）；面板與整包的完整格式
@@ -68,7 +68,7 @@ fn keep_old_key(r: &Rig, up: JobId, job: JobId) -> String {
     keep["key"].as_str().unwrap().to_string()
 }
 
-/// 按〔照這樣換〕：照面板的修改次數送，成功。
+/// 按〔套用新版〕：照面板的修改次數送，成功。
 fn apply(r: &Rig, up: JobId) {
     let p = panel(r, up);
     assert_eq!(p["buttons"]["B62"]["can"], true, "{}", p["buttons"]);
@@ -95,7 +95,7 @@ fn a_hundred_old_jobs_go_through_the_revision_report_buttons() {
     );
 
     let count_before = revs[0]["count"].as_i64().unwrap();
-    // 還有拿不準的沒選：〔照這樣換〕畫成按不動，按了不收。
+    // 還有拿不準的沒選：〔套用新版〕畫成按不動，按了不收。
     let p = panel(&x.r, up);
     let v = p["version"].as_i64().unwrap();
     assert_eq!(p["buttons"]["B62"], json!({"can": false, "why": "not_now"}));
@@ -179,7 +179,7 @@ fn a_hundred_old_jobs_go_through_the_revision_report_buttons() {
         ));
     }
     assert!(!said(&x.r).contains("替你選了"), "{}", said(&x.r));
-    // 挑一件 AI 判換新版的〔判錯了，退回〕：留在舊版，不加修改次數。
+    // 挑一件 AI 判換新版的〔判定有誤，退回〕：留在舊版，不加修改次數。
     ok(&press(
         &x.r,
         "B61",
@@ -232,7 +232,7 @@ fn a_hundred_old_jobs_go_through_the_revision_report_buttons() {
         "failed",
     );
 
-    // 按過 Moved 那幾件的 look，再〔照這樣換〕。
+    // 按過 Moved 那幾件的 look，再〔套用新版〕。
     x.move_some();
     apply(&x.r, up);
     // 換的時候改版工作已經不在先看那關：照現在的修改次數按也不收。

@@ -265,10 +265,10 @@ pub(super) fn stopped(number: i64, off: &Off, why: Option<&str>, more: More) -> 
     let (blame, back) = if more == More::NoResult {
         (
             "",
-            "從合併那步退回來、要 AI 改的：按〔送回去修〕，寫上哪裡沒過。不用改的：",
+            "從合併那步退回來、要 AI 改的：按〔送回修正〕，寫上哪裡沒過。不用改的：",
         )
     } else {
-        ("，不是程式寫錯，沒有叫 AI 改", "不用按〔送回去修〕。")
+        ("，不是程式寫錯，沒有叫 AI 改", "不用按〔送回修正〕。")
     };
     let mut text = format!(
         "PR #{number}：GitHub 沒有開機器跑檢查（{cause}）{blame}：{}。\n\

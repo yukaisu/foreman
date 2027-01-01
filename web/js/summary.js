@@ -201,9 +201,9 @@ function reviewRow(env) {
     const r = rowState(null);
     items.push(h('div', { class: 'xi', 'data-item': 'stale-later' }, icon('later'),
       h('div', {},
-        h('div', { class: 'l1' }, h('span', { class: 'hd' }, `以後裡放超過四週的 ${stale} 件`)),
-        h('div', { class: 'l2' }, h('span', { class: 'tx' }, '一樣每件選去處：留在以後、放進本週或放棄。')),
-        h('div', { class: 'acts' }, button(ctx, r, null, 'B10', '看摘要', { always: true, onClick: () => openList('later', { fresh: true }) }), r.res))));
+        h('div', { class: 'l1' }, h('span', { class: 'hd' }, `延後裡放超過四週的 ${stale} 件`)),
+        h('div', { class: 'l2' }, h('span', { class: 'tx' }, '一樣每件選去處：留在延後、放進本週或放棄。')),
+        h('div', { class: 'acts' }, button(ctx, r, null, 'B10', '檢視摘要', { always: true, onClick: () => openList('later', { fresh: true }) }), r.res))));
   }
   return h('div', { class: 'sumrow rv', 'data-sum': 'mode' },
     h('div', { class: 'sh' }, h('b', {}, '回顧中'), sentence(reviewSentence(line, tz), 'hl', env.setOnly ? () => env.setOnly({ kind: 'unpicked' }) : null), h('span', { class: 'btns' }, close)),
@@ -228,7 +228,7 @@ function summaryItem(env) {
 }
 
 // 檢討建議、試行規則一項（回顧中那段與左欄「檢討與試行」清單共用）。inList 為 true 時是清單裡那份：
-// 不畫〔看摘要〕（它就是打開這份清單）、標題不寫種類（清單的段標寫了）、加 data-row="checks:<編號>"。
+// 不畫〔檢視摘要〕（它就是打開這份清單）、標題不寫種類（清單的段標寫了）、加 data-row="checks:<編號>"。
 // onOk(action) 是任何一顆送出成功後再做的事（清單拿來在最上面寫結果字）。
 export function checkItem(env, c, { inList = false, onOk = null } = {}) {
   const { ctx, tz } = env;
@@ -238,7 +238,7 @@ export function checkItem(env, c, { inList = false, onOk = null } = {}) {
   const btns = [];
   const ok = (a) => (onOk ? () => onOk(a) : undefined);
   if (c.kind === 'suggestion') {
-    btns.push(button(ctx, rs, null, 'B27', '看完了', { cls: '', list, scope, action: 'suggestion_seen', input: () => ({ item: c.id }), onOk: ok('suggestion_seen') }));
+    btns.push(button(ctx, rs, null, 'B27', '標示已讀', { cls: '', list, scope, action: 'suggestion_seen', input: () => ({ item: c.id }), onOk: ok('suggestion_seen') }));
     btns.push(button(ctx, rs, null, 'B54', '變成工作', { cls: 'line', list, scope, action: 'suggestion_to_job', key: 'suggestion_to_job', input: () => ({ item: c.id }), onOk: ok('suggestion_to_job') }));
   } else {
     for (const a of Array.isArray(c.actions) ? c.actions : []) {
@@ -246,7 +246,7 @@ export function checkItem(env, c, { inList = false, onOk = null } = {}) {
       btns.push(button(ctx, rs, null, 'B47', RULE_LABEL[a], { cls: a === 'rule_enforce' ? '' : 'line', list, scope, action: a, key: a, input: () => ({ rule: c.id }), onOk: ok(a) }));
     }
   }
-  if (!inList) btns.push(button(ctx, rs, null, 'B10', '看摘要', { always: true, onClick: () => openList('checks', { fresh: true }) }));
+  if (!inList) btns.push(button(ctx, rs, null, 'B10', '檢視摘要', { always: true, onClick: () => openList('checks', { fresh: true }) }));
   const kind = Object.hasOwn(CHECK_KIND, c.kind) ? CHECK_KIND[c.kind] : '檢討與試行';
   return h('div', { class: `xi${inList ? ' card' : ''}`, 'data-check': c.id, 'data-kind': c.kind, 'data-row': inList ? `checks:${c.id}` : null },
     icon('check'),

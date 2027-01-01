@@ -94,7 +94,7 @@ fn a_refused_new_job_says_why_and_writes_nothing() {
     let w = world("web-lane-no");
     let before = dump(&w.db);
     let said = press_new(&w, topic(" "));
-    let want = json!({"format": 4, "ok": false, "error": "refused", "reason": "told", "raw": "要做什麼還沒寫"});
+    let want = json!({"format": 4, "ok": false, "error": "refused", "reason": "told", "raw": "請輸入工作名稱"});
     assert_eq!(said, want);
     for (key, value) in [("start", Value::Null), ("parent", json!("12"))] {
         let mut input = topic("甲");

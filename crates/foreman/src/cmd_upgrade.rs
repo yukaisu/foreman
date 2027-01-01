@@ -687,7 +687,7 @@ fn item_lines(
         Some(id) if o == applied => reader.undone(id)?,
         _ => None,
     };
-    // 核准前你按〔判錯了，退回〕留在舊版的（網頁 B61）：核准時不換，換完記成照舊做完。
+    // 核准前你按〔判定有誤，退回〕留在舊版的（網頁 B61）：核准時不換，換完記成照舊做完。
     let kept_mine = item.kept_by_you;
     if o == listed {
         head.push_str(&format!(" → {}", judged()));

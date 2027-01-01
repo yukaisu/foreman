@@ -186,17 +186,17 @@ pub const ALERT_KINDS: &[&str] = &[
 /// 額度算哪一段（`account_usage.span`）：5 小時、7 天。
 pub const SPANS: &[&str] = &["five_hour", "seven_day"];
 
-/// 使用者現在懂多少（`jobs.know`）：不太懂、懂一些、懂。
+/// 使用者現在懂多少（`jobs.know`）：不熟悉、略有了解、熟悉。
 pub const KNOW: &[&str] = &["none", "some", "full"];
 
 /// `KNOW` 給人看的字，照同一個順序；跟 `web/js/rows.js`、格式說明的那份由 `web_format` 與 `format-sync` 兩支測試對。
-pub const KNOW_NAMES: &[&str] = &["不太懂", "懂一些", "懂"];
+pub const KNOW_NAMES: &[&str] = &["不熟悉", "略有了解", "熟悉"];
 
-/// 使用者要懂到多深（`jobs.depth`）：不用管、抓重點、要能自己改、懂透。
+/// 使用者要懂到多深（`jobs.depth`）：不需了解、了解重點、能自行修改、完整掌握。
 pub const DEPTH: &[&str] = &["skip", "gist", "edit", DEEP];
 
 /// `DEPTH` 給人看的字，照同一個順序；對法同 `KNOW_NAMES`。
-pub const DEPTH_NAMES: &[&str] = &["不用管", "抓重點", "要能自己改", "懂透"];
+pub const DEPTH_NAMES: &[&str] = &["不需了解", "了解重點", "能自行修改", "完整掌握"];
 
 /// 懂透：標了它的工作，審程式過了要附一份講解（`EXPLAIN`）。
 pub const DEEP: &str = "deep";

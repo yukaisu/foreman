@@ -191,7 +191,7 @@ fn giving_step_must_give_a_proper_list() {
                 criteria: Some(vec![]),
                 judged: None,
             },
-            "至少要一條",
+            "請至少輸入一項",
         ),
         (
             "只有空白",
@@ -199,7 +199,7 @@ fn giving_step_must_give_a_proper_list() {
                 criteria: Some(vec!["好".into(), " \u{3000}".into()]),
                 judged: None,
             },
-            "第 2 條只有空白",
+            "第 2 項完成條件為空白",
         ),
         (
             "超過 20 條",
@@ -207,7 +207,7 @@ fn giving_step_must_give_a_proper_list() {
                 criteria: Some((0..21).map(|n| n.to_string()).collect()),
                 judged: None,
             },
-            "最多 20 條",
+            "最多 20 項",
         ),
         (
             "一條超過 500 字",
@@ -215,7 +215,7 @@ fn giving_step_must_give_a_proper_list() {
                 criteria: Some(vec![long]),
                 judged: None,
             },
-            "最多 500 字",
+            "最多 500 個字",
         ),
     ];
     for (what, report, words) in cases {
@@ -235,7 +235,7 @@ fn giving_step_must_give_a_proper_list() {
     w.ok(Event::Start);
     w.go("plan");
     w.pass(newline);
-    assert!(w.broken_reason().contains("第 1 條有換行"));
+    assert!(w.broken_reason().contains("第 1 項完成條件含有換行"));
     // 剛好 20 條、每條 500 字（頭尾空白不算進字數）：收。
     let mut w = W::new(full());
     w.ok(Event::Start);
@@ -743,15 +743,15 @@ fn changing_criteria_is_refused_when_it_makes_no_sense() {
         other => panic!("該不收（{words}）：{other:?}"),
     };
     bad(w.set(vec!["新的".into()], " \u{3000}"), "要附理由");
-    bad(w.set(two(), "沒改"), "一字不差");
+    bad(w.set(two(), "沒改"), "內容相同");
     bad(
         w.set(vec![" 甲做到了 ".into(), "乙也做到了".into()], "只多空白"),
-        "一字不差",
+        "內容相同",
     );
-    bad(w.set(vec![], "清空"), "至少要一條");
+    bad(w.set(vec![], "清空"), "請至少輸入一項");
     bad(
         w.set((0..21).map(|n| n.to_string()).collect(), "太多"),
-        "最多 20 條",
+        "最多 20 項",
     );
     assert_eq!(locked(&w), Some((1, two())), "不收還改了");
     // 還沒鎖：不收，要退回計畫那格改。

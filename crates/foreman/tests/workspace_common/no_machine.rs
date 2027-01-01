@@ -269,8 +269,8 @@ impl Desk {
         assert!(why.contains(&format!("：{names}。")), "{gate}：{why}");
         for (part, want) in [
             ("不是程式寫錯，沒有叫 AI 改", !no_result),
-            ("不用按〔送回去修〕", !no_result),
-            ("要 AI 改的：按〔送回去修〕，寫上哪裡沒過", no_result),
+            ("不用按〔送回修正〕", !no_result),
+            ("要 AI 改的：按〔送回修正〕，寫上哪裡沒過", no_result),
         ] {
             assert_eq!(why.contains(part), want, "{gate}：{part}：{why}");
         }

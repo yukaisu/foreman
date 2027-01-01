@@ -11,7 +11,7 @@
 //! 每種交界從第 1 次砍到乾淨跑一次經過的最後一次。每一輪都查：三件都做完、流水帳每把鑰匙剛好一行、
 //! 要做的事全部標做完。拿掉 `program/mod.rs` 的「先查」那一行，第 2 種交界會紅。
 //!
-//! 另一支 `held_crash`：網頁上按了〔併進〕、先等 10 秒的那一筆（`held`）。三種砍法：按下後、到時前整支砍掉；
+//! 另一支 `held_crash`：網頁上按了〔併入〕、先等 10 秒的那一筆（`held`）。三種砍法：按下後、到時前整支砍掉；
 //! 到時、送出前砍（`Store::held` 被叫、還沒寫）；送出寫進去、巡查還沒收到結果時砍。每種都重開、時鐘跳過 10 秒，
 //! 查那件剛好被併進一次（歷史裡放棄那筆只有一筆）、那筆標 sent。把 `store/apply.rs` 的 `held` 裡送出與標 sent
 //! 拆成兩筆交易，第三種會紅（送出了、沒標，重開後再送一次被拒，標成 refused）。
@@ -179,7 +179,7 @@ fn crash_at_every_boundary_and_resume() {
     println!("  每一輪：3 件工作都走到做完；流水帳 9 行、9 把鑰匙各一行；要做的事全部標做完");
 }
 
-/// 按下〔併進〕記一筆、砍掉（`at_point` 有值時先巡到那個交界才砍），重開巡到送出，查剛好一次。
+/// 按下〔併入〕記一筆、砍掉（`at_point` 有值時先巡到那個交界才砍），重開巡到送出，查剛好一次。
 fn held_scenario(name: &str, at_point: Option<(Point, usize)>) -> Result<(), String> {
     use foreman::store::{HeldWrite, Read};
     let db = temp_dir(name).join("foreman.db");

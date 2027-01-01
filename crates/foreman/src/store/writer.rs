@@ -1397,7 +1397,7 @@ impl Request {
                 AccountWrite::Release { by, .. } => by,
                 AccountWrite::Seen { .. } | AccountWrite::Expire { .. } => By::Program,
             },
-            // 只有人會做：終端機的指令、網頁的配對列、網頁的〔看完了〕。
+            // 只有人會做：終端機的指令、網頁的配對列、網頁的〔標示已讀〕。
             Request::Block(..)
             | Request::DropChore(..)
             | Request::WebOpen(..)

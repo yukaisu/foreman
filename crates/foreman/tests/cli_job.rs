@@ -547,11 +547,11 @@ fn mistyped_commands_exit_2_with_a_reason_and_the_usage() {
     let cases: [(&[&str], &str); 39] = [
         (
             &wrong_depth,
-            "--depth 要寫 skip（不用管）、gist（抓重點）、edit（要能自己改）、deep（懂透）其中一個，收到「all」",
+            "--depth 要寫 skip（不需了解）、gist（了解重點）、edit（能自行修改）、deep（完整掌握）其中一個，收到「all」",
         ),
         (
             &wrong_know,
-            "--know 要寫 none（不太懂）、some（懂一些）、full（懂）其中一個，收到「deep」",
+            "--know 要寫 none（不熟悉）、some（略有了解）、full（熟悉）其中一個，收到「deep」",
         ),
         (&depth_later, needs_now),
         (&know_later, needs_now),
@@ -2643,8 +2643,8 @@ fn show_puts_denied_actions_into_the_history_by_time() {
         o.out
     );
     assert!(lines[1].starts_with("      ") && lines[1].contains("  擋下  第 1 格"));
-    assert!(lines[1].ends_with("想下指令：動作1"), "{}", o.out);
-    assert_eq!(lines[2].trim(), "控制程式的清單擋的（規則 demo-merge）");
+    assert!(lines[1].ends_with("嘗試執行指令：動作1"), "{}", o.out);
+    assert_eq!(lines[2].trim(), "由系統清單拒絕（規則 demo-merge）");
     assert!(
         lines[3].trim_start().starts_with("1  "),
         "同一時間歷史先印：{}",
@@ -2782,8 +2782,8 @@ fn show_puts_helpers_into_the_history() {
         ),
         (
             "擋下",
-            "小幫手想下指令：gh pr merge 4",
-            "控制程式的清單擋的：合併由控制程式做（規則 git-remote-write）",
+            "小幫手嘗試執行指令：gh pr merge 4",
+            "由系統清單拒絕：合併由控制程式做（規則 git-remote-write）",
         ),
         ("小幫手", "第 4 個：查舊的做法", "沒做完：跟著 AI 一起停了"),
     ]
@@ -2813,13 +2813,13 @@ fn show_puts_helpers_into_the_history() {
    2  某時  程式  開始走
    3  某時  程式  第 1 格 plan 開始做（第 1 次進這一格，執行編號 1），模型沒寫
    4  某時  程式  第 1 格 plan 停下等你：沒做完：AI 出錯
-      某時  擋下  第 1 格 plan（執行編號 1）想下指令：gh pr merge 4
-                      控制程式的清單擋的：合併由控制程式做（規則 git-remote-write）
+      某時  擋下  第 1 格 plan（執行編號 1）嘗試執行指令：gh pr merge 4
+                      由系統清單拒絕：合併由控制程式做（規則 git-remote-write）
 ";
     assert_eq!(whole_history(&p), before);
 }
 
-/// 上面的統籌工作勾著〔子線計畫審過就直接做〕：拿掉標記不說「照舊停下等使用者核准」；沒勾時照說。
+/// 上面的統籌工作勾著〔子工作計畫審查通過後直接執行〕：拿掉標記不說「照舊停下等使用者核准」；沒勾時照說。
 #[test]
 fn taking_the_mark_off_under_a_ticked_lead_does_not_promise_a_stop() {
     for ticked in [true, false] {
@@ -2989,7 +2989,7 @@ fn hold_plan_after_the_plan_passed_says_so() {
     assert!(!o.first().contains("照舊停下"), "{}", o.out);
 }
 
-/// 拿掉標記之後，勾著〔計畫審過就直接做〕的計畫審過就會往下做，不能說「照舊停下」；沒勾的才說。
+/// 拿掉標記之後，勾著〔計畫審查通過後直接執行〕的計畫審過就會往下做，不能說「照舊停下」；沒勾的才說。
 #[test]
 fn taking_the_mark_off_with_the_plan_ticked_does_not_promise_a_stop() {
     let text = PLANNED

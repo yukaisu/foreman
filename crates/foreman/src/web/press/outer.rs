@@ -1,5 +1,5 @@
-//! 沒有所屬工作的按鈕：改版報告的〔判錯了，退回〕（B61）、〔照這樣換〕（B62）、拿不準時的做法（B67），
-//! 系統通知的〔看完了〕（B27 `notice_seen`）、「收尾」裡劃掉的剩事的〔拿回來〕（B81），
+//! 沒有所屬工作的按鈕：改版報告的〔判定有誤，退回〕（B61）、〔套用新版〕（B62）、拿不準時的做法（B67），
+//! 系統通知的〔標示已讀〕（B27 `notice_seen`）、「收尾」裡劃掉的剩事的〔取回〕（B81），
 //! 新面板的〔新增工作〕（B92 `job_new`，內容放在 `input`，規則在 `store/lane.rs`），
 //! 新面板的兩個開關〔條件到了自己開始〕〔不管每天額度〕（B93、B94，規則在 `store/pace.rs`），
 //! 與每日整理的反應、看過、〔變成工作〕（B49、B54；是哪一則放在 `input`）。
@@ -14,9 +14,9 @@
 //! 刻意這樣，改之前先讀：
 //! - 不經工作那張按鈕處理表（`table.rs`）：那張表每列都靠「這件工作現在的樣子」判斷，這幾顆的對象是改版工作
 //!   本身停在先看那關、或一則通知，判斷寫在這裡。
-//! - 〔照這樣換〕還有拿不準沒選時不收，跟面板畫成按不動問同一句（`store::read::undecided`）。
+//! - 〔套用新版〕還有拿不準沒選時不收，跟面板畫成按不動問同一句（`store::read::undecided`）。
 //!   指令 `foreman job approve` 不擋：網頁上不讓你漏選就換，指令照舊（沒選的照舊版走）。
-//! - 〔拿回來〕沒有版本號可比：能不能拿由 `store/leftovers.rs` 的 `take_back` 在寫入那筆判斷，重送第二次本來就回不收。
+//! - 〔取回〕沒有版本號可比：能不能拿由 `store/leftovers.rs` 的 `take_back` 在寫入那筆判斷，重送第二次本來就回不收。
 //!   件號不當成防連按的「哪一件」（`revision_of` 只認改版報告）：會跟工作編號撞。
 //! - 選做法、留在舊版不加修改次數，同一個畫面可以連按好幾件；防連按以改版報告編號當「同一件」（`dedupe.rs`）。
 
@@ -113,9 +113,9 @@ pub const OUTER_ROWS: &[Outer] = &[
 ];
 
 /// 網頁拿回剩事時記的原因（畫面沒有地方寫）。
-const TOOK_BACK: &str = "你在網頁按了〔拿回來〕";
+const TOOK_BACK: &str = "你在網頁按了〔取回〕";
 
-const NO_TOPIC: &str = "討論的步驟表還沒發布";
+const NO_TOPIC: &str = "討論的步驟表尚未發布";
 
 /// 這顆、這個動作是不是走這裡。
 pub fn find(button: &str, action: &str) -> Option<&'static Outer> {
@@ -146,7 +146,7 @@ fn digest_press(
     now: Millis,
     gate: &Gate,
 ) -> Result<Value, Value> {
-    let digest = (gate.digest()).ok_or_else(|| reply::server("每日整理還沒接上"))?;
+    let digest = (gate.digest()).ok_or_else(|| reply::server("每日整理尚未支援"))?;
     if row.action == "digest_seen" {
         let date = input["date"].as_str().unwrap_or_default();
         return match digest.seen(date, now) {
@@ -160,7 +160,7 @@ fn digest_press(
     }
     let id = input["item"]
         .as_i64()
-        .ok_or_else(|| reply::server("送出的內容沒寫是哪一則"))?;
+        .ok_or_else(|| reply::server("送出內容缺少項目編號"))?;
     let item = (digest.find(id).map_err(reply::server)?).ok_or_else(|| reply::stale(None))?;
     // 步驟表還沒發布回 `None`。
     let open = || -> Result<Option<Value>, StoreError> {
@@ -202,7 +202,7 @@ fn digest_press(
         };
     }
     let (Some(which), Some(on)) = (input["reaction"].as_str(), input["on"].as_bool()) else {
-        return Err(reply::server("送出的內容沒寫按了哪一顆、要開還是關"));
+        return Err(reply::server("送出內容缺少反應類型或開關"));
     };
     digest
         .react(&item, which, on, now)
@@ -236,14 +236,14 @@ pub fn press(
     }
     if row.action == "notice_seen" {
         let Some(report) = check["report"].as_i64() else {
-            return Err(reply::refused("failed", "送出的內容沒寫是哪一則回報"));
+            return Err(reply::refused("failed", "送出內容缺少回報編號"));
         };
         h.notice_seen(report).map_err(|e| reply::of_store(&e))?;
         return Ok((reply::ok(Value::Null), None));
     }
     if matches!(row.button, "B93" | "B94") {
         let Some(on) = all["input"]["on"].as_bool() else {
-            return Err(reply::refused("failed", "送出的內容沒寫要開還是關"));
+            return Err(reply::refused("failed", "送出內容缺少開啟或關閉"));
         };
         let write = if row.button == "B93" {
             PaceWrite::StartWhenMet(on)
@@ -260,7 +260,7 @@ pub fn press(
         let (true, Some(start)) = (parent.is_null() || parent.is_i64(), start) else {
             return Err(reply::refused(
                 "failed",
-                "送出的內容沒寫要不要馬上開始，或子專案寫的不是編號",
+                "送出內容缺少是否立即開始，或子專案編號格式錯誤",
             ));
         };
         let act = LaneNew {
@@ -278,7 +278,7 @@ pub fn press(
     }
     if row.action == "leftover_take_back" {
         let Some(item) = check["leftover"].as_i64() else {
-            return Err(reply::refused("failed", "送出的內容沒寫是哪一件剩下的事"));
+            return Err(reply::refused("failed", "送出內容缺少遺留事項編號"));
         };
         let why = Words::new(TOOK_BACK).ok_or_else(|| reply::server("原因是空的"))?;
         let by = By::Web;
@@ -291,17 +291,14 @@ pub fn press(
     }
     let (Some(revision), Some(version)) = (check["revision"].as_i64(), check["version"].as_i64())
     else {
-        return Err(reply::refused(
-            "failed",
-            "送出的內容沒寫是哪一份改版報告、第幾版",
-        ));
+        return Err(reply::refused("failed", "送出內容缺少更新報告編號或版本"));
     };
     let reader = Reader::open(db).map_err(reply::server)?;
     let look = match data::revision_for_press(&reader, revision).map_err(|e| reply::server(&e))? {
         None => {
             return Err(reply::refused(
                 "failed",
-                &format!("沒有改版報告 {revision}"),
+                &format!("找不到更新報告 {revision}"),
             ));
         }
         Some(Err(raw)) => return Err(reply::server(raw)),
@@ -319,21 +316,21 @@ pub fn press(
     let Some(run) = look_run else {
         return Err(reply::refused(
             "not_now",
-            "這件現在的狀態不收這個動作：改版報告不在等你看",
+            "此工作目前無法執行這項操作：更新報告並未等待檢視",
         ));
     };
     let input = &all["input"];
     let target = || {
         input["job"]
             .as_i64()
-            .ok_or_else(|| reply::refused("failed", "送出的內容沒寫是哪件舊工作"))
+            .ok_or_else(|| reply::refused("failed", "送出內容缺少工作編號"))
     };
     let written = match row.action {
         "upgrade_apply" => {
             if undecided > 0 {
                 return Err(reply::refused(
                     "not_now",
-                    &format!("還有 {undecided} 件拿不準的沒選做法"),
+                    &format!("尚有 {undecided} 件未選擇處理方式"),
                 ));
             }
             let act = Act::new(
@@ -346,7 +343,7 @@ pub fn press(
         "upgrade_pick" => {
             let job = target()?;
             let Some(choice) = input["choice"].as_str().filter(|c| !c.is_empty()) else {
-                return Err(reply::refused("failed", "送出的內容沒寫選哪個做法"));
+                return Err(reply::refused("failed", "送出內容缺少所選處理方式"));
             };
             h.pick_upgrade(PickAct {
                 upgrade: revision,

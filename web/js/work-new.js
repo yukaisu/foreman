@@ -18,7 +18,7 @@ const SCOPE = 'job_new';
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 const size = (s) => [...s.trim()].length;
-const tooLong = (s, max) => (size(s) > max ? `最多 ${max} 個字，現在 ${size(s)} 個` : null);
+const tooLong = (s, max) => (size(s) > max ? `最多 ${max} 個字，目前 ${size(s)} 個` : null);
 
 export const emptyForm = () => ({ title: '', purpose: '', type: null, project: '', parent: null });
 
@@ -54,11 +54,11 @@ export function prefill(form, choices, lanes, pick) {
 export function readForm(form, choices) {
   const bad = {};
   const project = projectNow(form, choices);
-  const title = form.title.trim() ? tooLong(form.title, TITLE_MAX) : '寫一句要做什麼';
-  const purpose = form.purpose.trim() ? tooLong(form.purpose, PURPOSE_MAX) : '寫一句為什麼，AI 靠它懂你的目的';
+  const title = form.title.trim() ? tooLong(form.title, TITLE_MAX) : '請輸入工作名稱';
+  const purpose = form.purpose.trim() ? tooLong(form.purpose, PURPOSE_MAX) : '請輸入目的，供 AI 判斷方向';
   if (title) bad.title = title;
   if (purpose) bad.purpose = purpose;
-  if (!project) bad.project = '選一個專案';
+  if (!project) bad.project = '請選擇專案';
   if (Object.keys(bad).length) return { bad };
   return { input: { title: form.title.trim(), purpose: form.purpose.trim(), project, type: form.type, parent: form.parent } };
 }
@@ -70,8 +70,8 @@ let bad = {};
 let now = null; // {view, choices, lanes, env}：最近一次重畫拿到的
 let open = null; // 開著的那張：{box, parts, seen, focus}
 let told = null; // 最近一次在開著的表裡畫出來過的結果
-// 打開時已經有的結果，哪些算舊的、不用再寫：成功的，與畫給使用者看過的「沒成功」。
-// 關著的時候才到的「沒成功」要寫出來；送出中的也照寫，結果到了才接得上。
+// 打開時已經有的結果，哪些算舊的、不用再寫：成功的，與畫給使用者看過的「操作失敗」。
+// 關著的時候才到的「操作失敗」要寫出來；送出中的也照寫，結果到了才接得上。
 export const oldResult = (r, shown) => (r?.phase === 'ok' || (r?.phase === 'bad' && r === shown) ? r : null);
 const $ = (id) => document.getElementById(id);
 
@@ -131,7 +131,7 @@ function build() {
   parts.foot = h('div', { class: 'nw-foot' });
   // 送出中整張停用：成功後會清空，這時打的字會不見。
   parts.all = h('fieldset', { class: 'nw-body' },
-    field('title', '要做什麼', parts.title), field('purpose', '為什麼要做', parts.purpose),
+    field('title', '工作名稱', parts.title), field('purpose', '目的', parts.purpose),
     h('div', { class: 'nw-f', role: 'radiogroup', 'aria-labelledby': 'nw-type' }, h('span', { id: 'nw-type' }, '工作類型'), parts.types),
     h('div', { class: 'nw-two' }, field('project', '專案', parts.project), field('parent', '子專案（選填）', parts.parent)), parts.whys);
   const box = h('dialog', { class: 'drawer enter nw', 'aria-labelledby': 'nw-name' },
@@ -172,13 +172,13 @@ function paint() {
     h('input', { type: 'radio', name: 'nw-type', value: key, checked: key === form.type, on: { change: () => change('type', key) } }), h('span', {}, name)))));
   const projects = projectsOf(choices, form.type);
   once('projects', projects, () => {
-    fill(parts.project, h('option', { value: '' }, '選一個'), projects.map((p) => h('option', { value: p.name, disabled: !!p.why }, p.why ? `${p.name}（選不到）` : p.name)));
+    fill(parts.project, h('option', { value: '' }, '請選擇'), projects.map((p) => h('option', { value: p.name, disabled: !!p.why }, p.why ? `${p.name}（無法選擇）` : p.name)));
     fill(parts.whys, projects.filter((p) => p.why).map((p) => h('li', {}, p.why)));
   });
   parts.project.value = projectNow(form, choices);
   // 選好的子專案後來結束了：留著寫明，不默默變成沒選。
-  const gone = form.parent !== null && !lanes.some((l) => l.id === form.parent) ? [{ id: form.parent, name: `${jobCode(view.snapshot?.jobs?.find((j) => j.id === form.parent) ?? { id: form.parent })}（已經結束，換一個）` }] : [];
-  once('lanes', [...lanes.map((l) => [l.id, l.name]), gone], () => fill(parts.parent, h('option', { value: '' }, '不放進子專案'), [...lanes, ...gone].map((l) => h('option', { value: l.id }, l.name))));
+  const gone = form.parent !== null && !lanes.some((l) => l.id === form.parent) ? [{ id: form.parent, name: `${jobCode(view.snapshot?.jobs?.find((j) => j.id === form.parent) ?? { id: form.parent })}（已結束，請重新選擇）` }] : [];
+  once('lanes', [...lanes.map((l) => [l.id, l.name]), gone], () => fill(parts.parent, h('option', { value: '' }, '不指定子專案'), [...lanes, ...gone].map((l) => h('option', { value: l.id }, l.name))));
   parts.parent.value = form.parent ?? '';
   for (const key of FIELDS) {
     fill(parts[`${key}Bad`], bad[key] ?? null);
@@ -217,7 +217,7 @@ function foot(view, env) {
     el.className = `go${pri ? ' pri' : ''}`;
     return el;
   };
-  const both = [send('start', '新增並開始', true, true), send('hold', '先放等待中', false, false)];
+  const both = [send('start', '新增並開始', true, true), send('hold', '加入等待中', false, false)];
   // 一顆送出中，另一顆也不能按：兩顆會各開一件。
   const busy = ['start', 'hold'].some((key) => isPending({ code: 'B92', scope: SCOPE, key }));
   if (busy) for (const el of both) el.disabled = true;
@@ -239,17 +239,17 @@ export function wrapForm(job, ctx, rs) {
   const key = `wrap:${job.id}`;
   const read = () => {
     const title = draft(key).trim();
-    const why = title ? tooLong(title, TITLE_MAX) : '先寫子專案的名字';
+    const why = title ? tooLong(title, TITLE_MAX) : '請輸入子專案名稱';
     if (why) tell(rs, why, key);
     return why ? null : { title };
   };
-  const send = button(ctx, rs, job, 'B91', '升級成子專案', { cls: '', input: read, draftKeys: [key], okText: (_r, i) => `完成：這件放進子專案「${i.title}」了` });
+  const send = button(ctx, rs, job, 'B91', '升級成子專案', { cls: '', input: read, draftKeys: [key], okText: (_r, i) => `完成：已將此工作加入子專案「${i.title}」` });
   if (!send) return null;
   const id = `wrap-${job.id}`;
   const name = h('input', {
     class: 'nw-in', id, type: 'text', autocomplete: 'off', value: draft(key), 'data-draft': key, disabled: send.disabled,
     on: { input: (e) => setDraft(key, e.target.value), keydown: (e) => { if (isEnter(e) && !e.repeat) { e.preventDefault(); send.click(); } } },
   });
-  return h('div', { class: 'nw-wrap' }, h('label', { for: id }, '子專案的名字'), h('div', { class: 'nw-row' }, name, send),
-    h('p', {}, '另開一個子專案，把這件放進去，照樣接著做。之後底下有變化或停太久，會叫 AI 起來看一次，每次幾分鐘。'));
+  return h('div', { class: 'nw-wrap' }, h('label', { for: id }, '子專案名稱'), h('div', { class: 'nw-row' }, name, send),
+    h('p', {}, '建立子專案並加入此工作，工作會繼續執行。日後子工作有變化或停滯過久時，AI 會檢查一次，每次數分鐘。'));
 }

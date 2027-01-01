@@ -3,10 +3,10 @@
 "snapshot": {"format": 4, "at": 1797991200000, "boot": "b-20261223-0901", "paired": true, "buttons_open": true, "buttons_off_raw": null, "mode": "normal", "last_seen_all_at": 1797984000000, "buttons": {"B08": {"can": true}}, "revisions": [], "discuss": {"exe": "/home/me/bin/foreman", "db": null}, "web_version": "w-20261209-01", "upgrade_raw": null, "health": [], "when_met": {"on": true, "ignore_pace": false, "held": 0, "pace": null}, "new_job": null, "accounts": [], "reports": [],
 "chores": [
   {"id": 3, "project": "findmybook", "what": "週報信裡的店名用簡稱", "from": [{"id": 601, "code": null, "title": "每家店各寄一份日報、週報、月報"}], "job": {"id": 615, "code": null, "title": "重新載入失敗時，提示寫對"}, "waits": null},
-  {"id": 4, "project": "findmybook", "what": "收藏頁的空白說明少一句", "from": [{"id": 603, "code": null, "title": "後台的櫃位清單照區域排，能搜尋"}, {"id": 601, "code": null, "title": "每家店各寄一份日報、週報、月報"}], "job": null, "waits": "還差 1 件湊滿三件，或放滿三天（12/25（五））就開成一件工作"},
+  {"id": 4, "project": "findmybook", "what": "收藏頁的空白說明少一句", "from": [{"id": 603, "code": null, "title": "後台的櫃位清單照區域排，能搜尋"}, {"id": 601, "code": null, "title": "每家店各寄一份日報、週報、月報"}], "job": null, "waits": "累積滿三件（尚差 1 件）或放置滿三天（12/25（五））後，將建立一件工作"},
   {"id": 6, "project": "findmybook", "what": "平面圖說明的舊連結打不開", "from": [{"id": 602, "code": null, "title": "找書 App 不用 Beacon 也能帶路到書櫃"}], "job": {"id": 615, "code": null, "title": "重新載入失敗時，提示寫對"}, "waits": null},
-  {"id": 7, "project": "findmybook", "what": "README 補一句怎麼匯出", "from": [{"id": 602, "code": null, "title": "找書 App 不用 Beacon 也能帶路到書櫃"}], "job": null, "waits": "還差 1 件湊滿三件，或放滿三天（12/25（五））就開成一件工作"},
-  {"id": 5, "project": "foreman", "what": "說明文件的步驟編號跳號", "from": [{"id": 601, "code": null, "title": "每家店各寄一份日報、週報、月報"}], "job": null, "waits": "等前一批合併：工作 #615"}
+  {"id": 7, "project": "findmybook", "what": "README 補一句怎麼匯出", "from": [{"id": 602, "code": null, "title": "找書 App 不用 Beacon 也能帶路到書櫃"}], "job": null, "waits": "累積滿三件（尚差 1 件）或放置滿三天（12/25（五））後，將建立一件工作"},
+  {"id": 5, "project": "foreman", "what": "說明文件的步驟編號跳號", "from": [{"id": 601, "code": null, "title": "每家店各寄一份日報、週報、月報"}], "job": null, "waits": "等待前一批合併：工作 #615"}
 ],
 "wrap_up": {"blocks": [
 {"id": 1, "project": "findmybook", "name": "後台店內配置頁", "why": "都在改同一頁，一次談完", "alone": false, "talk": null, "items": [

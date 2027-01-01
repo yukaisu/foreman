@@ -738,7 +738,7 @@ fn a_held_choice_answers_once_and_refuses_a_changed_question() {
             |r| r.get(0),
         )
         .unwrap();
-    assert!(raw.starts_with("〔選項〕沒送出"), "{raw}");
+    assert!(raw.starts_with("〔選項〕未送出"), "{raw}");
     let ended: String = c
         .query_row("SELECT ended FROM held WHERE id = 2", [], |r| r.get(0))
         .unwrap();
@@ -783,6 +783,6 @@ fn a_held_choice_that_cannot_resume_the_ai_leaves_no_answer() {
             |r| r.get(0),
         )
         .unwrap();
-    assert!(!raw.contains("已經答了"), "原因寫錯：{raw}");
+    assert!(!raw.contains("已作答"), "原因寫錯：{raw}");
     assert_eq!(run_effects(&t.db, job), runs, "沒有新的執行");
 }

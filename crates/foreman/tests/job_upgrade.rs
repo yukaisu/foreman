@@ -913,7 +913,7 @@ fn only_an_unsure_job_stops_the_upgrade_even_the_first_time() {
         "{}",
         note.body
     );
-    // 看過：經網頁〔看完了〕（B27，跟 HTTP 收到後同一個函式）記時間；再按一次、沒有這則都不收，資料檔不變。
+    // 看過：經網頁〔標示已讀〕（B27，跟 HTTP 收到後同一個函式）記時間；再按一次、沒有這則都不收，資料檔不變。
     let seen = |id: i64| {
         let all = serde_json::json!({
             "format": 4, "button": "B27", "action": "notice_seen", "job": null, "version": null,
@@ -1606,7 +1606,7 @@ fn picking_a_way_waits_for_approval_can_be_changed_and_refuses_what_it_cannot_do
     // 不收的：說得出原因，資料檔整份不變。
     let before = dump(&r);
     for (upgrade, job, key, want) in [
-        (up, a, "a", "不是拿不準"),
+        (up, a, "a", "無需選擇處理方式"),
         (up, b, "zz", "沒有代號 zz"),
         (up, 9999, "a", "沒有列出這件"),
         (a, b, "a", "不是改版工作"),
@@ -1629,7 +1629,7 @@ fn picking_a_way_waits_for_approval_can_be_changed_and_refuses_what_it_cannot_do
     r.approve(e);
     let before = dump(&r);
     let why = refused_why(pick(&r, up, e, "x", seen));
-    assert!(why.contains("判斷之後動過"), "{why}");
+    assert!(why.contains("判定後已有變更"), "{why}");
     assert_eq!(dump(&r), before);
     pick(&r, up, e, "old", seen).unwrap();
 
@@ -3249,7 +3249,11 @@ fn keeping_one_on_the_old_version_before_approving_is_never_switched() {
     };
     // 不收的：說得出原因，資料檔整份不變。
     let before = dump(&r);
-    for (job, want) in [(c, "不用留"), (e, "用選做法"), (9999, "沒有列出這件")] {
+    for (job, want) in [
+        (c, "無需保留"),
+        (e, "請選擇處理方式"),
+        (9999, "沒有列出這件"),
+    ] {
         let why = refused_why(keep(job, seen));
         assert!(why.contains(want), "留 {job}：{why}");
         assert_eq!(dump(&r), before);
@@ -3260,7 +3264,7 @@ fn keeping_one_on_the_old_version_before_approving_is_never_switched() {
     let got = keep(b, seen).unwrap();
     assert_eq!(got.version, seen);
     assert!(r.items(up)[&b].kept_by_you);
-    assert!(refused_why(keep(b, seen)).contains("已經留在舊版"));
+    assert!(refused_why(keep(b, seen)).contains("此工作已保留舊版"));
     keep(g, seen).unwrap();
     let shown = r.show(up);
     assert!(shown.contains("；你留在舊版，核准時不換"), "{shown}");
@@ -3296,7 +3300,7 @@ fn keeping_one_on_the_old_version_before_approving_is_never_switched() {
     assert_eq!(undecided(&r), 1, "只算 e：g 你留下了");
     pick(&r, up, e, "b", r.row(up).version).unwrap();
     assert_eq!(undecided(&r), 0);
-    assert!(refused_why(pick(&r, up, g, "a", r.row(up).version)).contains("留在舊版"));
+    assert!(refused_why(pick(&r, up, g, "a", r.row(up).version)).contains("此工作已保留舊版"));
     apply_now(&r, up);
     let items = r.items(up);
     for j in [b, g] {

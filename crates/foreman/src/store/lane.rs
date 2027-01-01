@@ -62,15 +62,15 @@ fn no<T>(why: impl Into<String>) -> Result<T, StoreError> {
 /// 必填、不超過 `max` 個字的一段；可以有好幾行。
 fn short(what: &str, raw: &str, max: usize) -> Result<Words, StoreError> {
     let Some(words) = Words::new(raw) else {
-        return no(format!("{what}還沒寫"));
+        return no(format!("請輸入{what}"));
     };
     let n = words.as_str().chars().count();
     if n > max {
-        return no(format!("{what}最多 {max} 個字，現在 {n} 個"));
+        return no(format!("{what}最多 {max} 個字，目前 {n} 個"));
     }
     // 只有標點、看不見的字的，畫面上等於空白。
     if !words.as_str().chars().any(char::is_alphanumeric) {
-        return no(format!("{what}還沒寫"));
+        return no(format!("請輸入{what}"));
     }
     Ok(words)
 }
@@ -79,7 +79,7 @@ fn short(what: &str, raw: &str, max: usize) -> Result<Words, StoreError> {
 fn one_line(what: &str, raw: &str, max: usize) -> Result<Words, StoreError> {
     let words = short(what, raw.trim(), max)?;
     if plain(words.as_str()) != words.as_str() {
-        return no(format!("{what}要寫成一行，也不能有看不見的字"));
+        return no(format!("{what}須為單行，且不可包含不可見字元"));
     }
     Ok(words)
 }
@@ -90,11 +90,11 @@ fn table_for(tx: &Connection, work_type: &str) -> Result<(Snapshot, Frozen), Sto
         TABLES.iter().find(|(code, _)| *code == work_type),
         WORK_TYPES.iter().find(|(code, _)| *code == work_type),
     ) else {
-        return no("沒選是哪一種工作");
+        return no("請選擇工作類型");
     };
     match current(tx, table)? {
         Some(found) => Ok(found),
-        None => no(format!("「{name}」的步驟表還沒發布，現在開不了")),
+        None => no(format!("「{name}」的步驟表尚未發布，目前無法建立")),
     }
 }
 
@@ -114,17 +114,17 @@ pub(in crate::store) fn open_new(
     act: &LaneNew,
 ) -> Result<LaneOpened, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let title = one_line("要做什麼", &act.title, TITLE_MAX)?;
-    let purpose = short("為什麼要做", &act.purpose, PURPOSE_MAX)?;
+    let title = one_line("工作名稱", &act.title, TITLE_MAX)?;
+    let purpose = short("目的", &act.purpose, PURPOSE_MAX)?;
     let (snapshot, frozen) = table_for(&tx, &act.work_type)?;
     if act.project.trim().is_empty() {
-        return no("沒選專案");
+        return no("請選擇專案");
     }
     let named = one_line("專案", &act.project, TITLE_MAX)?;
     let named = named.as_str();
     let project = project_in(&tx, named)?;
     if project.is_none() && probe::opens_workspace(&frozen.table) {
-        return no(format!("專案「{named}」沒有登記，不能開改程式的工作"));
+        return no(format!("專案「{named}」尚未登記，無法建立修改程式的工作"));
     }
     title_is_safe(&title, &frozen.table, project.as_ref())?;
     if let Some(job) = same_as_before(&tx, now, act, named, &title, &purpose)? {
@@ -132,7 +132,7 @@ pub(in crate::store) fn open_new(
             && rearrange::parent_of(&tx, job)?.0 != Some(lane)
         {
             return no(format!(
-                "剛剛開過一樣的工作 {job}，它不在你選的子專案底下，所以沒有另開；真的要再開一件，把標題改一下"
+                "已有剛建立的相同工作 {job}，但不屬於所選子專案，因此未重複建立；如需另建，請修改工作名稱"
             ));
         }
         let version = load(&tx, job)?.version;
@@ -190,7 +190,7 @@ fn title_is_safe(
     let repo = issue::repo_on_github(project);
     match issue::title_closes(title.as_str(), None, repo.as_deref()) {
         Some((said, _)) => no(format!(
-            "標題寫了「{said}」，合併時 GitHub 會關掉那張單，換個寫法"
+            "工作名稱含有「{said}」，合併時 GitHub 會關閉對應的 issue，請修改名稱"
         )),
         None => Ok(()),
     }
@@ -220,15 +220,15 @@ fn same_as_before(
 /// 為什麼加不進這個子專案。
 fn closed_lane(tx: &Transaction, lane: JobId) -> Result<String, StoreError> {
     let row = match load(tx, lane) {
-        Err(StoreError::NoSuchJob(_)) => return Ok("選的子專案不在了，換一個".to_string()),
+        Err(StoreError::NoSuchJob(_)) => return Ok("所選子專案已不存在，請重新選擇".to_string()),
         other => other?,
     };
     let title = &row.title;
     Ok(match parse_state(&row)?.status {
         Status::Done | Status::Cancelled => {
-            format!("子專案「{title}」已經結束了，加不進去，換一個或不選")
+            format!("子專案「{title}」已結束，無法加入，請重新選擇或不指定")
         }
-        _ => format!("「{title}」現在還不能加工作：它還沒開始，或不是子專案"),
+        _ => format!("「{title}」目前無法加入工作：尚未開始，或並非子專案"),
     })
 }
 
@@ -239,9 +239,9 @@ pub(in crate::store) fn wrap(
     act: &LaneWrap,
 ) -> Result<LaneWrapped, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let title = one_line("子專案的名字", &act.title, TITLE_MAX)?;
+    let title = one_line("子專案名稱", &act.title, TITLE_MAX)?;
     let Some((snapshot, _)) = current(&tx, LEAD)? else {
-        return no("子專案的步驟表還沒發布，現在升級不了");
+        return no("子專案的步驟表尚未發布，目前無法升級");
     };
     let row = load(&tx, act.job)?;
     let (project, purpose): (String, Option<String>) = tx.query_row(
@@ -294,16 +294,16 @@ pub(in crate::store) fn wrap(
 /// 收不進去的原因換成畫面上的講法；不在這幾種裡的照原文。
 fn cannot_wrap(tx: &Transaction, row: &Loaded, why: String) -> Result<String, StoreError> {
     if matches!(parse_state(row)?.status, Status::Done | Status::Cancelled) {
-        return Ok("這件已經結束了，不能升級".to_string());
+        return Ok("此工作已結束，無法升級".to_string());
     }
     if let (Some(above), _) = rearrange::parent_of(tx, row.id)? {
         let title = load(tx, above)?.title;
-        return Ok(format!("這件已經在「{title}」底下，不能再升級"));
+        return Ok(format!("此工作已屬於「{title}」，無法再升級"));
     }
     if thaw(tx, row)?.0.leads() {
-        return Ok("這件自己就是子專案".to_string());
+        return Ok("此工作本身即為子專案".to_string());
     }
-    Ok(format!("這件不能升級：{why}"))
+    Ok(format!("無法升級此工作：{why}"))
 }
 
 /// 〔新增工作〕的表能選什麼；一種都開不了回 `None`，畫面不放入口。

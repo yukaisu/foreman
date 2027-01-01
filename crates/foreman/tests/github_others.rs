@@ -1227,7 +1227,7 @@ fn an_old_table_follows_what_was_taken_out_while_waiting() {
     s.on_main("c", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
     let why = broken(s.gh_act(&s.gh_order(1, 10, "wait-ci", Some(now.clone()), &[])));
     assert!(
-        why.contains("又被拿掉") && why.contains("按〔送回去修〕"),
+        why.contains("又被拿掉") && why.contains("按〔送回修正〕"),
         "{why}"
     );
     let why = broken(s.gh_act(&s.gh_order(1, 11, "push-branch", Some(now), &[])));

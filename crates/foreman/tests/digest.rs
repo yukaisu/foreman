@@ -505,7 +505,7 @@ fn an_item_becomes_one_job_under_later() {
     // 不回 `failed`：畫面會寫成「照步驟表算出來做不了」。
     assert_eq!(
         (&reply["error"], &reply["raw"]),
-        (&json!("server"), &json!("討論的步驟表還沒發布"))
+        (&json!("server"), &json!("討論的步驟表尚未發布"))
     );
     p.publish_topic();
     let reply = p.to_job(TODAY, "a");
@@ -697,7 +697,7 @@ fn without_the_folder_nothing_is_wired() {
         p.to_job(TODAY, "a"),
         p.press("B49", "digest_seen", json!({"date": TODAY})),
     ] {
-        assert_eq!(reply["raw"], "每日整理還沒接上", "{reply}");
+        assert_eq!(reply["raw"], "每日整理尚未支援", "{reply}");
     }
     assert_eq!((p.jobs(), p.desk.log().as_str()), (0, ""));
 }
@@ -800,7 +800,7 @@ fn reopening_one_from_the_digest_never_makes_two() {
     assert_ne!(second, first);
     let before = store_common::dump(&p.w.db);
     let got = reopen(first);
-    let want = format!("已經另外開成工作 {second}");
+    let want = format!("該項目已另建為工作 {second}");
     assert!(
         matches!(&got, Reopening::Refused(why) if why.contains(&want)),
         "{got:?}"
@@ -820,7 +820,7 @@ fn reopening_one_from_the_digest_never_makes_two() {
     give_up(third);
     let fourth = id(p.to_job(TODAY, "a"));
     let got = reopen(third);
-    let want = format!("已經另外開成工作 {fourth}");
+    let want = format!("該項目已另建為工作 {fourth}");
     assert!(
         matches!(&got, Reopening::Refused(why) if why.contains(&want)),
         "{got:?}"

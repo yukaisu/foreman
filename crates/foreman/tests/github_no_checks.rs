@@ -355,7 +355,7 @@ fn a_local_result_that_does_not_count_is_not_used() {
                         "{case}：{why}"
                     );
                     assert!(
-                        why.contains("要 AI 改的：按〔送回去修〕，寫上哪裡沒過"),
+                        why.contains("要 AI 改的：按〔送回修正〕，寫上哪裡沒過"),
                         "{why}"
                     );
                     (why, 0)
@@ -422,7 +422,7 @@ fn registering_the_script_leads_somewhere() {
     r.d.local = None;
     let checks = r.d.checks.take();
     let why = broken(r.act("wait-ci"));
-    let back = "登記檢查腳本，再按〔送回去修〕，會從寫程式那步重走、重跑檢查。";
+    let back = "登記檢查腳本，再按〔送回修正〕，會從寫程式那步重走、重跑檢查。";
     assert!(why.ends_with(back), "{why}");
     let why = broken(r.act("merge"));
     let again = "登記檢查腳本，再按〔重試〕（有的格子叫〔放行重跑〕）。";

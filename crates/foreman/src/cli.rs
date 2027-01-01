@@ -32,8 +32,8 @@ pub const USAGE: &str = "用法：
                                       --after、--not-before 是開始前要等的：按過開始後等到了才真的開始
                                       --under 加在一件統籌工作底下（用 lead 表開的那種，要先開始）；專案、主線照常自己寫
                                       --purpose、--about 寫進每一格 AI 的題目；會跳過核准計畫的工作要給 --risk-why
-                                      --know 是你現在懂多少：none 不太懂、some 懂一些、full 懂；--depth 是要懂到
-                                      多深：skip 不用管、gist 抓重點、edit 要能自己改、deep 懂透。都要跟 --now
+                                      --know 是目前熟悉程度：none 不熟悉、some 略有了解、full 熟悉；--depth 是希望
+                                      了解程度：skip 不需了解、gist 了解重點、edit 能自行修改、deep 完整掌握。都要跟 --now
                                       一起給。標 deep 的改程式工作，合併卡會附一份白話講解；不合併的工作
                                       （討論、量測、寫文件）只記下來，不會有講解
                                       --type 是哪一種工作：feature 功能開發、fix 修正錯誤、topic 討論與選型、
@@ -71,7 +71,7 @@ pub const USAGE: &str = "用法：
                                       還沒開始的改要等誰：--after 多等哪件、--not-after 不等哪件，至少給一個，
                                       都可以給好幾次；排成互相等的不收
   foreman job hold-plan <編號> --seen <版本號> --why <原因>
-                                      這件的計畫一定停下等使用者本人看過：〔計畫審過就直接做〕〔做到好〕都過不了，
+                                      這件的計畫一定停下等使用者本人看過：〔計畫審查通過後直接執行〕〔做到好〕都過不了，
                                       風險低的一起改成高。只有四種該標：計畫有拿不準又會整段重做的取捨、
                                       超出目標或碰到說過不做的、會動到退不掉的東西、要改專案登記成一定要本人按合併的檔
   foreman job hold-plan <編號> --seen <版本號> --off
@@ -92,7 +92,7 @@ pub const USAGE: &str = "用法：
                                       記下這一塊談到哪，下次接著談；只留最後一次
   foreman job discuss <塊號> | --job <工作編號>
                                       給 AI 看的：怎麼帶你把那一塊剩下的事（或那件剛做完的工作）談完，接著印內容。
-                                      首頁〔帶我討論〕〔討論結果〕複製的就是這一句
+                                      首頁〔引導討論〕〔討論結果〕複製的就是這一句
   foreman upgrade show <改版工作編號> 看改版工作：AI 對每件舊工作的判斷與理由、換了沒、手動處理的現成指令
   foreman upgrade list                每件改版工作一行：表、換到第幾版、停在哪、各種結果幾件
   foreman upgrade pick <改版工作編號> <工作編號> <代號> --seen <改版工作的版本號>

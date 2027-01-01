@@ -1,4 +1,4 @@
-//! 按了先等 10 秒的選擇（`held`）：網頁上的〔併進…〕與〔復原〕。
+//! 按了先等 10 秒的選擇（`held`）：網頁上的〔併入…〕與〔復原〕。
 //!
 //! 邊界：真的資料檔與寫入的執行緒；巡查那一段直接叫 `held::fire_due`（跟巡查每輪結尾叫的同一個），時間由測試給，
 //! 不真的等 10 秒。砍掉重開剛好一次在 `engine_crash.rs` 的 `held_crash`。
@@ -48,7 +48,7 @@ fn press(job: JobId, version: i64, into: JobId) -> String {
     .to_string()
 }
 
-/// 在 `at` 按〔併進〕：到時是 `at` 加 10 秒。
+/// 在 `at` 按〔併入〕：到時是 `at` 加 10 秒。
 fn hold(t: &T, job: JobId, into: JobId, at: Millis) -> Result<HeldDone, StoreError> {
     let version = version(&t.db, job);
     t.h.held(HeldWrite::Hold {
@@ -126,7 +126,7 @@ fn fires_exactly_once_at_due() {
     assert_eq!(merged_into(&t.db, job), None);
     let r = tick(&t, NOW + 10_000);
     assert_eq!(r.fired.len(), 1, "{r:?}");
-    assert!(r.fired[0].contains("〔併進〕到時送出 工作"), "{r:?}");
+    assert!(r.fired[0].contains("〔併入〕到時送出 工作"), "{r:?}");
     assert_eq!(merged_into(&t.db, job), Some(into));
     assert_eq!(version(&t.db, job), 2);
     let c = Connection::open(&t.db).unwrap();
@@ -191,8 +191,8 @@ fn moved_before_due_is_refused_with_one_alert() {
     let alerts = open_alerts(&t.db);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert!(
-        alerts[0].starts_with("〔併進〕沒送出（「")
-            && alerts[0].contains("」）：這 10 秒內這件被別的按鈕或 AI 動過"),
+        alerts[0].starts_with("〔併入〕未送出（「")
+            && alerts[0].contains("」）：等待的 10 秒內，此工作已被其他操作或 AI 變更"),
         "{alerts:?}"
     );
     // 之後這件又被指令動了：提醒同一筆收掉。
@@ -280,7 +280,7 @@ fn the_same_one_fired_twice_does_nothing_the_second_time() {
                 actor: Actor::Web { seen: 1 },
                 grasp: Grasp::new("some", "gist"),
             }),
-            say: "〔併進〕".to_string(),
+            say: "〔併入〕".to_string(),
         })
     };
     assert!(matches!(fire().unwrap(), HeldDone::Sent(_)));
@@ -290,7 +290,7 @@ fn the_same_one_fired_twice_does_nothing_the_second_time() {
 }
 
 /// 〔選項〕選了、還在等 10 秒就放棄那件：那個選擇一起取消，到時不送、頁頂沒有「沒送出」的提醒。
-/// 〔併進〕那筆自己就是走放棄那條路，照樣標成送出（`fires_exactly_once_at_due` 驗）。
+/// 〔併入〕那筆自己就是走放棄那條路，照樣標成送出（`fires_exactly_once_at_due` 驗）。
 #[test]
 fn giving_up_takes_back_a_choice_still_waiting() {
     let t = open("held-give-up");

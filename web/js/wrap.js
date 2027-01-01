@@ -1,6 +1,6 @@
-// 首頁最上面兩區：「收尾」（合併後要你決定或動手的剩事，照塊）與「剛做完」（最近三天）。欄位見格式說明「收尾」。
+// 首頁最上面兩區：「收尾」（合併後要你決定或動手的剩事，照塊）與「最近完成」（最近三天）。欄位見格式說明「收尾」。
 // 哪件要你、哪件不用你在 wrapOf（純函式，不碰畫面）；按鈕跟總表共用 rows.js 的 button()，不另寫送出。
-// 〔帶我討論〕〔討論結果〕複製一句，貼到新對話就有 AI 照 `foreman job discuss` 印的帶使用者談。不做成一按就開新對話：VSCode 內建瀏覽器會擋掉那種連結、什麼都不說。
+// 〔引導討論〕〔討論結果〕複製一句，貼到新對話就有 AI 照 `foreman job discuss` 印的帶使用者談。不做成一按就開新對話：VSCode 內建瀏覽器會擋掉那種連結、什麼都不說。
 import { fill, h } from './dom.js';
 import { onBoard, slotOf } from './board.js';
 import { resultFor } from './act.js';
@@ -69,33 +69,33 @@ export function wrapOf(snapshot) {
 
 // 要你的一件第二行。
 export function youLine({ item, job, same }) {
-  if (same) return `跟「${str(same.what)}」一起修`;
+  if (same) return `與「${str(same.what)}」一併修正`;
   if (!item.job) return str(item.note) ? stop(item.advice) + open(item.note) : open(item.advice);
-  if (job.place === 'dropped' && job.merged_into) return `併進「${str(job.merged_into.title)}」了。算在那件裡，還是換個做法`;
-  if (job.place === 'dropped') return `你放棄了：${stop(job.dropped_reason) || '沒寫原因。'}要不用做，還是換個做法`;
-  if (job.you.kind === 'confirm_start') return 'AI 寫好要改什麼了';
+  if (job.place === 'dropped' && job.merged_into) return `已併入「${str(job.merged_into.title)}」。請決定納入該工作，或調整做法`;
+  if (job.place === 'dropped') return `已放棄：${stop(job.dropped_reason) || '未說明原因。'}請決定不處理，或調整做法`;
+  if (job.you.kind === 'confirm_start') return 'AI 已擬定修改內容';
   if (job.you.kind !== 'merge') return headline(job);
   const others = unseenOf(job).length;
-  return `修好了，等你合併${others ? `；有 ${others} 個提交沒審過` : ''}`;
+  return `已修正，等待合併${others ? `；有 ${others} 個提交未審查` : ''}`;
 }
 
 // 不用你的一件接在後面的那句。here 是「到哪裡按」的三種寫法：預設是原本首頁的總表，新面板交自己的。
-const BELOW = { pick: '在總表「新工作」選', at: '在下面總表', why: '原因看下面總表' };
+const BELOW = { pick: '請在總表「新工作」選擇', at: '請在下方總表', why: '原因請見下方總表' };
 export function idleLine({ item, job }, tz, here = BELOW) {
-  if (!item.job) return str(item.note) || 'AI 會自己開始';
-  if (job && !onBoard(job) && job.place === 'undecided') return `還沒決定哪週做，${here.pick}`;
-  if (job && !onBoard(job) && Object.hasOwn(REVIEW_PICK, job.place)) return `你移到「${REVIEW_PICK[job.place]}」了，要接著做就拉回本週、再按〔開始〕`;
-  if (job?.you?.kind === 'unreadable') return `這件讀不出來，${here.at}處理`;
+  if (!item.job) return str(item.note) || 'AI 會自動開始';
+  if (job && !onBoard(job) && job.place === 'undecided') return `尚未決定執行週次，${here.pick}`;
+  if (job && !onBoard(job) && Object.hasOwn(REVIEW_PICK, job.place)) return `已移至「${REVIEW_PICK[job.place]}」，如需繼續，請移回本週並按〔開始〕`;
+  if (job?.you?.kind === 'unreadable') return `無法讀取此工作，${here.at}處理`;
   const slot = job ? slotOf(job) : 'working';
-  if (slot === 'not_started') return job.approved_waiting_start === true ? `等你按〔開始寫程式〕，${here.at}按` : `還沒按〔開始〕，${here.at}按`;
-  if (job?.state === 'ai_gone') return `AI 沒在跑，${here.at}按〔重新開始〕`;
+  if (slot === 'not_started') return job.approved_waiting_start === true ? `等待按〔開始實作〕，${here.at}操作` : `尚未按〔開始〕，${here.at}操作`;
+  if (job?.state === 'ai_gone') return `AI 已停止，${here.at}按〔重新開始〕`;
   if (slot === 'working' && job?.ai?.blocked) return `${blockedLabel(job.ai.blocked.why)}，${here.why}`;
-  const say = slot === 'snoozed' ? snoozeText(job.snooze, tz) : slot === 'waiting' ? waitsText(job.waits_for, tz, job.card?.wait) : 'AI 在做';
+  const say = slot === 'snoozed' ? snoozeText(job.snooze, tz) : slot === 'waiting' ? waitsText(job.waits_for, tz, job.card?.wait) : 'AI 執行中';
   return say.replace(/。$/, '');
 }
 
 export function doneLine(d) {
-  const left = !(d.left > 0) ? '' : d.where.length ? `剩 ${d.left} 件，${d.yours < d.left ? '要你的' : ''}在上面${d.where.map((n) => `「${n}」`).join('')}` : `剩 ${d.left} 件現在不用你`;
+  const left = !(d.left > 0) ? '' : d.where.length ? `尚餘 ${d.left} 件，${d.yours < d.left ? '需要處理的' : ''}在上方${d.where.map((n) => `「${n}」`).join('')}` : `尚餘 ${d.left} 件，目前無需處理`;
   return left ? stop(d.delivered) + left : open(d.delivered);
 }
 
@@ -105,9 +105,9 @@ export function buttonsOf({ item, job, same }) {
   if (same || !item.job || job.place === 'dropped') return [];
   const kind = job.you.kind;
   if (kind === 'confirm_start') return [['B10', OPEN_LABEL.confirm_start, '']];
-  if (kind !== 'merge') return [['B10', '看摘要', 'ghost']];
+  if (kind !== 'merge') return [['B10', '檢視摘要', 'ghost']];
   if (!job.buttons?.B24 || objects(job.pr?.others).length || onlyHere(job) || waitingWords(job).length) return [['B10', OPEN_LABEL.merge, '']];
-  return [['B10', '看摘要', 'ghost'], ['B24', '合併', '']];
+  return [['B10', '檢視摘要', 'ghost'], ['B24', '合併', '']];
 }
 
 // 按鈕上的 data-item：清單裡好幾件都有同一顆，重畫後焦點才找得回同一件的，不會跳到第一件。
@@ -127,23 +127,23 @@ function idleRow(x, cx) {
   return h('li', { 'data-item': x.item.id }, open, ` —— ${idleLine(x, cx.tz, cx.here)}`);
 }
 
-// 最後拿回來的是第幾件：成功之後它就不在「最近劃掉的」了，那句結果改寫在「收尾」標題下面。
+// 最後拿回來的是第幾件：成功之後它就不在「最近移除」了，那句結果改寫在「收尾」標題下面。
 let tookBack = null;
 
-// 〔拿回來〕之後寫的那句：放回清單的回原本那件工作，另開的回新的那件，讀不回來是 null。
+// 〔取回〕之後寫的那句：放回清單的回原本那件工作，另開的回新的那件，讀不回來是 null。
 export function backText(from, job) {
-  if (!job) return '完成：拿回來了，看上面的「收尾」';
-  return job.id === from?.id ? '完成：放回「收尾」了' : `完成：另開了一件「${str(job.title)}」，寫好要改什麼會停下等你`;
+  if (!job) return '完成：已取回，請見上方「收尾」';
+  return job.id === from?.id ? '完成：已移回「收尾」' : `完成：已建立新工作「${str(job.title)}」，擬定修改內容後會等待處理`;
 }
 
-// 最近劃掉的一件：右邊〔拿回來〕，處理中、沒成功的原因寫在同一件裡。
+// 最近移除的一件：右邊〔取回〕，處理中、沒成功的原因寫在同一件裡。
 function goneRow(x, cx) {
   const rs = rowState(`back:${x.id}`);
-  const back = button(cx, rs, null, 'B81', '拿回來', {
+  const back = button(cx, rs, null, 'B81', '取回', {
     list: x.buttons ?? {}, scope: `back:${x.id}`, attrs: { 'data-item': String(x.id) }, okText: (reply) => backText(x.from, reply.job), onOk: () => { tookBack = x.id; },
   });
   return h('li', { 'data-item': x.id }, h('div', { class: 'gl' },
-    h('span', { class: 'tx' }, `${str(x.what)} —— ${str(x.how) || '沒寫原因'}`),
+    h('span', { class: 'tx' }, `${str(x.what)} —— ${str(x.how) || '未說明原因'}`),
     h('div', { class: 'acts' }, whyLine(rs), rs.res, back)));
 }
 
@@ -187,7 +187,7 @@ async function toClipboard(text) {
     let ok = false;
     try {
       ok = document.execCommand('copy');
-    } catch { /* 這個瀏覽器沒有這種寫法：照沒成功走 */ }
+    } catch { /* 這個瀏覽器沒有這種寫法：照沒複製到走 */ }
     box.remove();
     back?.focus?.({ preventScroll: true });
     return ok;
@@ -206,7 +206,7 @@ function showCopied(root) {
       fill(el, el.hidden ? null : mine.text);
     } else {
       el.className = `res${mine ? (mine.ok ? ' ok' : ' bad') : ''}`;
-      fill(el, mine ? (mine.ok ? '已複製，貼到新對話' : '瀏覽器不讓複製，自己選起來') : null);
+      fill(el, mine ? (mine.ok ? '已複製，請貼至新對話' : '瀏覽器拒絕複製，請手動選取') : null);
     }
   }
 }
@@ -226,7 +226,7 @@ function talk(cx, code, label, what, cls) {
 }
 
 function blockRow(b, cx, i) {
-  const t = talk(cx, 'B79', '帶我討論', { block: b.id, name: b.name }, i ? 'ghost' : '');
+  const t = talk(cx, 'B79', '引導討論', { block: b.id, name: b.name }, i ? 'ghost' : '');
   return h('div', { class: 'wb', 'data-block': b.id },
     h('div', { class: 'wh' }, h('h4', {}, b.name), h('span', { class: 'n' }, `${b.count} 件`), t.acts),
     t.raw,
@@ -249,21 +249,21 @@ export function wrapRows(w, cx) {
   const head = (title, n) => h('div', { class: 'gh' }, h('h3', {}, title), h('span', { class: 'n' }, n));
   const out = [];
   if (blocks.length || idle.length || dropped.length) {
-    const gone = dropped.length ? [h('p', { class: 'gone' }, '最近劃掉的'), h('ul', {}, dropped.map((x) => goneRow(x, cx)))] : null;
+    const gone = dropped.length ? [h('p', { class: 'gone' }, '最近移除'), h('ul', {}, dropped.map((x) => goneRow(x, cx)))] : null;
     const took = tookBack === null ? null : resultFor(`back:${tookBack}`);
-    const label = idle.length ? `現在不用你的 ${idle.length} 件` : `最近劃掉的 ${dropped.length} 件`;
+    const label = idle.length ? `無需處理 ${idle.length} 件` : `最近移除 ${dropped.length} 件`;
     out.push(h('section', { class: `grp${blocks.length ? ' you' : ''}`, 'aria-label': '收尾', 'data-wrap': 'blocks' },
-      head('收尾', blocks.length ? `${blocks.length} 塊，共 ${w.count} 件要你` : '沒有要你的'),
+      head('收尾', blocks.length ? `${blocks.length} 組，共 ${w.count} 件需要處理` : '目前沒有需要處理的事項'),
       took?.phase === 'ok' ? h('p', { class: 'took' }, resultSpan(took)) : null,
       blocks.map((b, i) => blockRow(b, cx, i)),
       idle.length || gone ? fold('wrap-idle', label, cx, idle.length ? h('ul', {}, idle.map((x) => idleRow(x, cx))) : null, gone) : null));
   }
   if (done.length) {
     const more = done.slice(DONE_SHOWN);
-    out.push(h('section', { class: 'grp', 'aria-label': '剛做完', 'data-wrap': 'done' },
-      head('剛做完', `${done.length} 件`),
+    out.push(h('section', { class: 'grp', 'aria-label': '最近完成', 'data-wrap': 'done' },
+      head('最近完成', `${done.length} 件`),
       done.slice(0, DONE_SHOWN).map((d) => doneRow(d, cx)),
-      more.length ? fold('wrap-done', `還有 ${more.length} 件`, cx, more.map((d) => doneRow(d, cx))) : null));
+      more.length ? fold('wrap-done', `另有 ${more.length} 件`, cx, more.map((d) => doneRow(d, cx))) : null));
   }
   out.forEach(showCopied);
   return out;

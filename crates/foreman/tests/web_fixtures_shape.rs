@@ -8,7 +8,7 @@
 //! 由 `nested_shapes_match_doc` 查說明裡真的有同樣的 `{a, b}` 那一段。
 //!
 //! 左欄清單的 `reports`、`quizzes`、`courses`、`standups_past`、`digest` 與面板的 `digests` 也照說明的表查；
-//! 工作身上的〔看完了〕、考題按鈕要指到同一份裡的那一則（`RuleReport`、`RuleQuiz` 兩條連帶規則）。
+//! 工作身上的〔標示已讀〕、考題按鈕要指到同一份裡的那一則（`RuleReport`、`RuleQuiz` 兩條連帶規則）。
 //!
 //! 保護不到：說明沒明寫的關係（例如等你的哪一類該配哪幾顆按鈕）；說明用句子寫、這裡沒逐條查的幾條：
 //! 可以上的課 `state` 不是 `ok` 時 `done`、`total`、`next`、`due` 要是 null，`missing` 只在 `incomplete`、`why` 只在 `error`，
@@ -647,7 +647,7 @@ const LEFTOVER: T = Obj(&[
     ("note", Opt(&Str)),
 ]);
 
-/// 劃掉的一件：同上，多〔拿回來〕。
+/// 劃掉的一件：同上，多〔取回〕。
 const DROPPED: T = Obj(&[
     ("id", Int),
     ("from", ID_TITLE),
@@ -1231,7 +1231,7 @@ problem_kinds![
     PickButtonStray,
     // 檢討與試行那筆有 B47，`actions` 卻是空的
     RuleNoActions,
-    // 工作身上的〔看完了〕（B27）的 `check.report` 不是同一份 `reports` 裡這件、還沒看的那則
+    // 工作身上的〔標示已讀〕（B27）的 `check.report` 不是同一份 `reports` 裡這件、還沒看的那則
     ReportLink,
     // 工作身上的考題按鈕（B28）的 `check.quiz` 不是同一份 `quizzes` 裡這件、還沒答完的那題
     QuizLink,
@@ -1499,7 +1499,7 @@ impl Checker<'_> {
         self.list_links(at, v);
     }
 
-    /// 左欄清單的連帶規則：工作身上的〔看完了〕、考題按鈕指到的那則，清單裡一定有同一則
+    /// 左欄清單的連帶規則：工作身上的〔標示已讀〕、考題按鈕指到的那則，清單裡一定有同一則
     /// （是這件的、還沒看或還沒答完），列上按了跟清單裡按了是同一件事。
     fn list_links(&mut self, at: &str, v: &Value) {
         const LINKS: &[(&str, &str, &str, ProblemKind)] = &[
@@ -1932,7 +1932,7 @@ impl Checker<'_> {
             .filter_map(|q| q.get("id"))
             .collect();
         let mut waiting: Vec<&Value> = Vec::new();
-        // 兩種會先等 10 秒：B12 選項（復原用 B74）、新工作的〔併進〕（復原用 B66，一件最多一筆）。
+        // 兩種會先等 10 秒：B12 選項（復原用 B74）、新工作的〔併入〕（復原用 B66，一件最多一筆）。
         let mut merges = 0;
         for h in &held {
             let (Some(q), Some(until)) = (h.get("question"), h.get("until")) else {
@@ -1945,17 +1945,17 @@ impl Checker<'_> {
             if pair == (Some("B31"), Some("job_merge_into")) {
                 merges += 1;
                 let why = if !q.is_null() {
-                    "〔併進〕那筆的 question 要是 null"
+                    "〔併入〕那筆的 question 要是 null"
                 } else if !h.pointer("/input/into").is_some_and(Value::is_i64) {
-                    "〔併進〕那筆的 input 要有 into（併進哪件）"
+                    "〔併入〕那筆的 input 要有 into（併進哪件）"
                 } else if job.get("place").and_then(Value::as_str) != Some("undecided") {
-                    "〔併進〕只在去處還沒決定的新工作上等"
+                    "〔併入〕只在去處還沒決定的新工作上等"
                 } else if merges > 1 {
-                    "〔併進〕一件最多一筆"
+                    "〔併入〕一件最多一筆"
                 } else if until.as_u64() <= self.now {
                     "時間已經過了，該送出、不該還在"
                 } else if job.pointer("/buttons/B66").is_none() {
-                    "〔併進〕在等的，buttons 要有 B66 復原"
+                    "〔併入〕在等的，buttons 要有 B66 復原"
                 } else {
                     continue;
                 };
@@ -2138,7 +2138,7 @@ impl Checker<'_> {
         }
         if reply.get("ok") == Some(&Value::Bool(true)) {
             let same = reply.pointer("/job/id") == sent.get("job");
-            // 〔拿回來〕〔新增工作〕例外：是頁面層，但要回另開的、剩下它的或新開的那件。
+            // 〔取回〕〔新增工作〕例外：是頁面層，但要回另開的、剩下它的或新開的那件。
             let gives = matches!(
                 item.get("button").and_then(Value::as_str),
                 Some("B81" | "B92")
@@ -2544,7 +2544,7 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             let first = f["snapshot"]["jobs"][0].clone();
             f["snapshot"]["jobs"].as_array_mut().unwrap().push(first);
         })],
-        // 看回報那件（417）的〔看完了〕：指到不存在的那則；或那則已經看過。
+        // 看回報那件（417）的〔標示已讀〕：指到不存在的那則；或那則已經看過。
         ReportLink => vec![
             b("normal", Some(417), |j| {
                 j["buttons"]["B27"]["check"]["report"] = json!(9999);

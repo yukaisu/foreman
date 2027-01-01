@@ -174,7 +174,7 @@ fn snooze_until_comes_back_and_is_not_new() {
     assert_eq!(held["snooze"]["until"], NOW + 3_600_000);
     assert_eq!(
         held["buttons"]["B11"]["can"], true,
-        "收著的有〔拿回來〕〔改時間〕"
+        "收著的有〔取回〕〔變更時間〕"
     );
     let back = job(&home(&t, NOW + 3_600_000), id);
     assert_eq!(back["snooze"], Value::Null, "時間到了不再收著");
@@ -264,7 +264,7 @@ fn rate_line(t: &T, now: Millis) -> Option<String> {
         .unwrap()
         .iter()
         .filter_map(|h| h["raw"].as_str())
-        .find(|r| r.contains("回畫面過期"))
+        .find(|r| r.contains("因畫面過期而失敗"))
         .map(str::to_string)
 }
 
@@ -274,7 +274,11 @@ fn rate_since(t: &T, now: Millis) -> Option<Value> {
         .as_array()
         .unwrap()
         .iter()
-        .find(|h| h["raw"].as_str().is_some_and(|r| r.contains("回畫面過期")))
+        .find(|h| {
+            h["raw"]
+                .as_str()
+                .is_some_and(|r| r.contains("因畫面過期而失敗"))
+        })
         .map(|h| h["since"].clone())
 }
 
@@ -285,7 +289,9 @@ fn stale_rate_over_five_percent_shows_one_line() {
     count(&t, &today, 20, 2);
     assert_eq!(
         rate_line(&t, NOW).as_deref(),
-        Some("最近 7 天網頁按鈕按了 20 次，2 次（10%）回畫面過期，超過 5%，要回頭看版本號的比法")
+        Some(
+            "最近 7 天的 20 次網頁操作中，2 次（10%）因畫面過期而失敗，超過 5%，需檢查版本比對方式"
+        )
     );
     // 同一天重抓 `since` 不變：不然畫面每次重抓都當成有變、整頁重畫。
     let since = rate_since(&t, NOW).unwrap();

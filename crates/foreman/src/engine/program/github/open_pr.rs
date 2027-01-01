@@ -33,7 +33,7 @@ use serde_json::Value;
 use std::path::Path;
 
 /// 沒有東西可以開 PR 時停下的原因。
-const NOTHING: &str = "這次沒有改到程式碼，不用開 PR。要 AI 改程式：按〔送回去修〕寫一句要改什麼；\
+const NOTHING: &str = "這次沒有改到程式碼，不用開 PR。要 AI 改程式：按〔送回修正〕寫一句要改什麼；\
 只要產出的檔：到產出資料夾拿，再按〔放棄〕收掉";
 
 pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {

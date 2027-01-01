@@ -10,7 +10,7 @@ import { wrapOf, wrapRows } from './wrap.js';
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
 // 原本首頁寫「在下面總表按」的地方，這裡的總表是四欄看板，點那句前面的名字就開。
-const HERE = { pick: '點開來選', at: '點開來', why: '原因點開看' };
+const HERE = { pick: '開啟後選擇', at: '開啟後', why: '開啟後查看原因' };
 const opened = new Set();
 // 列過的那幾件：按完就從資料裡消失，靠它找回結果那句，不讓那一列默默不見。
 const listed = new Map();
@@ -30,18 +30,18 @@ function listView(view, tz, env) {
   const revs = objects(s.revisions);
   const notes = objects(s.reports).filter(isOpenNotice);
   const w = wrapOf(s);
-  const now = new Map([...revs.map((r) => [`rev:${r.id}`, `步驟表「${r.title || r.table}」換新版`]), ...notes.map((n) => [`report:${n.id}`, n.title || `通知 ${n.id}`])]);
+  const now = new Map([...revs.map((r) => [`rev:${r.id}`, `步驟表「${r.title || r.table}」更新`]), ...notes.map((n) => [`report:${n.id}`, n.title || `通知 ${n.id}`])]);
   for (const [k, name] of now) listed.set(k, name);
   const done = [...listed].filter(([k]) => !now.has(k) && resultFor(k)?.phase === 'ok');
   const part = (key, name, rows) => (rows.length ? h('section', { class: 'oth', 'data-part': key }, h('h4', {}, name), rows) : null);
   return {
-    title: '其他要處理的事', tabs: [{ key: 'sum' }], foot: () => null,
+    title: '其他待處理事項', tabs: [{ key: 'sum' }], foot: () => null,
     body: () => {
       const wrap = w ? wrapRows({ ...w, done: [] }, cx) : [];
       return [
         done.map(([k, name]) => h('p', { class: 'told', 'data-told': k }, `${name}：`, resultSpan(resultFor(k)))),
-        part('rev', '步驟表換新版', revs.map((r) => revisionRow(r, cx))), part('report', '系統通知', notes.map((n) => noticeRow(n, cx))), wrap,
-        now.size + wrap.length ? null : h('p', {}, '都處理完了。'),
+        part('rev', '步驟表更新', revs.map((r) => revisionRow(r, cx))), part('report', '系統通知', notes.map((n) => noticeRow(n, cx))), wrap,
+        now.size + wrap.length ? null : h('p', {}, '已全部處理完畢。'),
       ];
     },
   };
@@ -66,7 +66,7 @@ export function renderOther(it, key, tab, view, env, enter) {
   const unpaired = view.transport === 'up' && view.snapshot.paired !== true;
   if (unpaired) foot.push(h('div', { class: 'r' }, h('button', { class: 'btn sm line', type: 'button', 'data-k': 'to-pair', on: { click: env.on.pair } }, '輸入配對碼')));
   fill(box, h('aside', { class: `drawer other${env.wide ? ' wide' : ''}${enter ? ' enter' : ''}`, role: 'dialog', 'aria-label': it.title, 'data-other': key },
-    h('div', { class: 'dbar' }, key === 'list' ? null : ib('prev', '回清單', '', () => env.on.other('list'), '回清單'), ib('big', '展開', ' sp', env.on.wide, env.wide ? '還原' : '展開'), ib('close', '關閉', '', env.on.close)),
+    h('div', { class: 'dbar' }, key === 'list' ? null : ib('prev', '返回清單', '', () => env.on.other('list'), '返回清單'), ib('big', '展開', ' sp', env.on.wide, env.wide ? '還原' : '展開'), ib('close', '關閉', '', env.on.close)),
     h('div', { class: 'dh' }, h('h3', {}, it.title)),
     h('div', { class: 'cards' }, sheet(it, tab, env)),
     foot.length ? h('div', { class: 'dfoot' }, foot) : null));

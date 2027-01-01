@@ -196,7 +196,7 @@ pub fn one(
                 .collect();
             json!({"number": p.number, "state": p.state, "url": p.url, "others": others, "local_only": p.local_only})
         }),
-        // 後兩格只有統籌工作有值；〔子線審過就自己合〕還沒做。
+        // 後兩格只有統籌工作有值；〔子工作審查通過後自動合併〕還沒做。
         "grants": {
             "plan": grant("plan").map(|g| g.given),
             "merge": merge,
@@ -207,7 +207,7 @@ pub fn one(
         "through": through(&seen(read, side, now), stop),
         // 計畫標了要你本人看：誰標的、為什麼、拿掉會怎樣（`store/look.rs`）；沒標是 null。
         "look": side.look,
-        // 上面的統籌工作勾著〔子線計畫審過就直接做〕，而且管得到這件（`grant.rs` 的 `lead_plan`）。
+        // 上面的統籌工作勾著〔子工作計畫審查通過後直接執行〕，而且管得到這件（`grant.rs` 的 `lead_plan`）。
         "lead_plan": side.lead_plan,
         // 你說過、還沒有 AI 照做的話：只有按了就會合進去的卡才有，跟按鈕的 `check.said` 同一份（`Seen::words`）。
         "words": seen(read, side, now).words().iter()
@@ -381,7 +381,7 @@ fn readable(
     };
     let mut buttons = table::buttons(&seen);
     let chat_mode = seen.chat_mode().map(table::ChatMode::code);
-    // 〔看摘要〕〔⋯〕只在畫面上動，格式說明規定照樣列、can 一律 true；讀不出來的打不開面板，兩顆都不給。
+    // 〔檢視摘要〕〔⋯〕只在畫面上動，格式說明規定照樣列、can 一律 true；讀不出來的打不開面板，兩顆都不給。
     buttons["B10"] = json!({"can": true});
     buttons["B36"] = json!({"can": true});
     Live {
@@ -583,7 +583,7 @@ fn at_merge(r: &Readable) -> bool {
     matches!(step.map(|s| &s.body), Some(Body::Program { action, .. }) if action == MERGE)
 }
 
-/// 能〔送回去修〕時退到哪一格（「第 3 格 code」）；跟按鈕處理表 B77 同一個判斷（`Seen::send_back_to`）。
+/// 能〔送回修正〕時退到哪一格（「第 3 格 code」）；跟按鈕處理表 B77 同一個判斷（`Seen::send_back_to`）。
 fn send_back_name(s: &Seen, r: &Readable) -> Option<String> {
     let to = s.send_back_to()?;
     Some(format!(
@@ -593,7 +593,7 @@ fn send_back_name(s: &Seen, r: &Readable) -> Option<String> {
     ))
 }
 
-/// 在等什麼：只有還沒開始走的才算在等（按過〔照樣開始〕的就不等了，等的那幾件可能還沒結束）。
+/// 在等什麼：只有還沒開始走的才算在等（按過〔仍要開始〕的就不等了，等的那幾件可能還沒結束）。
 /// 停在收尾的寫剩下的事還有幾件（沒交過清單是 -1）；都處理完還停著的不在本週或沒按開始，那兩組有自己的字。
 /// 放著等日期、等別件的照那一筆寫；等外部、等通知的字在 `card.wait`，這裡是空的。
 fn waits_for(r: &Readable, side: &Side, heads: &BTreeMap<JobId, Head>, now: Millis) -> Value {

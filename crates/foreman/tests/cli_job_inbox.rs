@@ -31,7 +31,7 @@ use foreman::worker::gate::{Blocked, Gate, Why};
 use foreman::worker::name::Names;
 use foreman::worker::service::{Services, Systemd};
 use foreman_core::decide::{Event, Note, Status};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -1455,14 +1455,15 @@ fn a_real_control_program_tells_the_command_why_the_ai_waits() {
     assert_eq!(said, Vec::<String>::new());
 }
 
-/// 指令印的標籤跟網頁列上的是同一份字。
+/// 指令與網頁認得的原因要一樣多，而且分法相同：網頁上寫成同一個標籤的，指令也是同一個。
+/// 字不比：網頁的介面用字另外定（`web/tests/wording.json`），指令照舊。
 #[test]
-fn the_labels_match_the_web_page() {
+fn the_labels_tell_apart_the_same_reasons_as_the_web_page() {
     let js = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/js/text.js"))
         .unwrap();
     let block = js.split_once("BLOCKED_LABEL = {\n").unwrap().1;
-    let web: Vec<&str> = (block.split_once("};").unwrap().0.lines())
-        .map(str::trim)
+    let web: BTreeMap<&str, &str> = (block.split_once("};").unwrap().0.lines())
+        .map(|l| l.trim().trim_end_matches("',").split_once(": '").unwrap())
         .collect();
     let all = [
         Why::Quota,
@@ -1475,13 +1476,14 @@ fn the_labels_match_the_web_page() {
         Why::EditorOpen,
         Why::BadGuard,
     ];
-    let mut ours: Vec<String> = (all.iter())
-        .map(|w| format!("{}: '{}',", w.code(), w.label()))
-        .collect();
-    let mut web: Vec<String> = web.into_iter().map(String::from).collect();
-    web.sort();
-    ours.sort();
-    assert_eq!(ours, web);
+    let codes: BTreeSet<&str> = all.iter().map(|w| w.code()).collect();
+    assert_eq!(codes, web.keys().copied().collect());
+    for a in &all {
+        for b in &all {
+            let (ours, theirs) = (a.label() == b.label(), web[a.code()] == web[b.code()]);
+            assert_eq!(ours, theirs, "{} 與 {}", a.code(), b.code());
+        }
+    }
 }
 
 /// 拿掉小事清單的一件：控制程式開著時也收，誰拿的照連進來的是誰記；工作裡的 AI 下的不收。

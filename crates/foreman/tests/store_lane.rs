@@ -199,25 +199,25 @@ fn what_cannot_be_opened_says_why() {
         project: p.to_string(),
         ..new(code)
     };
-    w.no_new(title(" \n"), "要做什麼還沒寫");
+    w.no_new(title(" \n"), "請輸入工作名稱");
     let long = "字".repeat(LANE_TITLE_MAX + 1);
-    w.no_new(title(&long), "要做什麼最多 100 個字，現在 101 個");
+    w.no_new(title(&long), "工作名稱最多 100 個字，目前 101 個");
     w.open(title(&long[..LANE_TITLE_MAX * "字".len()]));
     let why = |n| LaneNew {
         purpose: "字".repeat(n),
         ..new("fix")
     };
-    w.no_new(why(0), "為什麼要做還沒寫");
-    let long = "為什麼要做最多 2000 個字，現在 2001 個";
+    w.no_new(why(0), "請輸入目的");
+    let long = "目的最多 2000 個字，目前 2001 個";
     w.no_new(why(LANE_PURPOSE_MAX + 1), long);
-    w.no_new(new("chore"), "沒選是哪一種工作");
-    let closes = "標題寫了「Fix #12」，合併時 GitHub 會關掉那張單，換個寫法";
+    w.no_new(new("chore"), "請選擇工作類型");
+    let closes = "工作名稱含有「Fix #12」，合併時 GitHub 會關閉對應的 issue，請修改名稱";
     w.no_new(title("Fix #12 的封面"), closes);
     w.open(title("接著 #12 做封面"));
-    w.no_new(project(" ", "fix"), "沒選專案");
-    let unknown = "專案「nope」沒有登記，不能開改程式的工作";
+    w.no_new(project(" ", "fix"), "請選擇專案");
+    let unknown = "專案「nope」尚未登記，無法建立修改程式的工作";
     w.no_new(project("nope", "fix"), unknown);
-    w.no_new(project("raw", "feature"), "專案 raw 還沒查過跑不跑得起來");
+    w.no_new(project("raw", "feature"), "專案 raw 尚未檢查能否執行");
     // 不改程式的不受專案限制，標題也不會進提交訊息。
     w.open(project("raw", "measure"));
     w.open(project("不分專案", "document"));
@@ -227,10 +227,10 @@ fn what_cannot_be_opened_says_why() {
     });
 
     let bare = World::bare("lane-no-table");
-    let none = "「討論與選型」的步驟表還沒發布，現在開不了";
+    let none = "「討論與選型」的步驟表尚未發布，目前無法建立";
     bare.no_new(new("topic"), none);
     let job = bare.w.handle().open_job(new_job("一件")).unwrap();
-    bare.no_wrap(job, "改版", "子專案的步驟表還沒發布，現在升級不了");
+    bare.no_wrap(job, "改版", "子專案的步驟表尚未發布，目前無法升級");
 }
 
 /// 斷線後重按不多開；真的要開第二件（改了字、過了 10 分鐘、前一件放棄了）照開。
@@ -294,11 +294,11 @@ fn a_new_one_goes_under_the_lane_you_picked() {
     let changed = |job, version| Changed::Job { job, version };
     assert_eq!(told, [changed(kid, 1), changed(lane, above + 1)]);
 
-    w.no_new(under(999, "二"), "選的子專案不在了，換一個");
-    let not = "「底下的」現在還不能加工作：它還沒開始，或不是子專案";
+    w.no_new(under(999, "二"), "所選子專案已不存在，請重新選擇");
+    let not = "「底下的」目前無法加入工作：尚未開始，或並非子專案";
     w.no_new(under(kid, "二"), not);
     drop_job(&h, lane, "不做了", Actor::Program).unwrap();
-    let ended = "子專案「首頁改版」已經結束了，加不進去，換一個或不選";
+    let ended = "子專案「首頁改版」已結束，無法加入，請重新選擇或不指定";
     w.no_new(under(lane, "二"), ended);
 }
 
@@ -395,15 +395,15 @@ fn what_cannot_be_wrapped_says_why() {
     let w = World::new("lane-no-wrap");
     let h = w.w.handle();
     let job = w.open(new("topic"));
-    w.no_wrap(job, "", "子專案的名字還沒寫");
+    w.no_wrap(job, "", "請輸入子專案名稱");
     let long = "字".repeat(LANE_TITLE_MAX + 1);
-    w.no_wrap(job, &long, "子專案的名字最多 100 個字，現在 101 個");
+    w.no_wrap(job, &long, "子專案名稱最多 100 個字，目前 101 個");
     let lane = w.wrap(job, "首頁改版").unwrap();
-    w.no_wrap(job, "再一層", "這件已經在「首頁改版」底下，不能再升級");
-    w.no_wrap(lane, "再一層", "這件自己就是子專案");
+    w.no_wrap(job, "再一層", "此工作已屬於「首頁改版」，無法再升級");
+    w.no_wrap(lane, "再一層", "此工作本身即為子專案");
     let ended = h.open_job(new_job("結束的")).unwrap();
     drop_job(&h, ended, "不做了", Actor::Program).unwrap();
-    w.no_wrap(ended, "改版", "這件已經結束了，不能升級");
+    w.no_wrap(ended, "改版", "此工作已結束，無法升級");
 }
 
 /// 〔新增工作〕的選項：登記過的專案全列，不能改程式的寫原因；只列步驟表發布了的類型。
@@ -424,7 +424,7 @@ fn the_form_lists_every_project_and_the_types_that_open() {
     let projects: Vec<(&str, Option<&str>)> = (got.projects.iter())
         .map(|p| (p.name.as_str(), p.why.as_deref()))
         .collect();
-    let raw = "專案 raw 還沒查過跑不跑得起來";
+    let raw = "專案 raw 尚未檢查能否執行";
     assert_eq!(projects, [("demo", None), ("raw", Some(raw))]);
 }
 
@@ -441,11 +441,11 @@ fn names_are_one_line_of_visible_words() {
         ..new("topic")
     };
     for bad in ["封面\u{200b}頁", "封面\n頁"] {
-        let why = |what: &str| format!("{what}要寫成一行，也不能有看不見的字");
-        w.no_new(title(bad), &why("要做什麼"));
+        let why = |what: &str| format!("{what}須為單行，且不可包含不可見字元");
+        w.no_new(title(bad), &why("工作名稱"));
         w.no_new(project(bad), &why("專案"));
     }
-    w.no_new(title("\u{200b}"), "要做什麼還沒寫");
+    w.no_new(title("\u{200b}"), "請輸入工作名稱");
     let kept = LaneNew {
         title: "\u{a0}封面 ".to_string(),
         purpose: "第一行\n第二行".to_string(),
@@ -457,7 +457,7 @@ fn names_are_one_line_of_visible_words() {
     assert_eq!(row.purpose.as_deref(), Some("第一行\n第二行"));
     let again = w.w.handle().open_lane_job(kept).unwrap();
     assert_eq!((again.job, again.new), (job, false), "空白不同也是同一件");
-    let name = "子專案的名字要寫成一行，也不能有看不見的字";
+    let name = "子專案名稱須為單行，且不可包含不可見字元";
     w.no_wrap(job, "改\u{200b}版", name);
 }
 
@@ -479,7 +479,7 @@ fn the_same_again_into_another_lane_says_it_is_not_there() {
     };
     let no = |job| {
         format!(
-            "剛剛開過一樣的工作 {job}，它不在你選的子專案底下，所以沒有另開；真的要再開一件，把標題改一下"
+            "已有剛建立的相同工作 {job}，但不屬於所選子專案，因此未重複建立；如需另建，請修改工作名稱"
         )
     };
     let alone = w.open(under(None));

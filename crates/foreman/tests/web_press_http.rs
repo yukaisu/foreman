@@ -1,12 +1,12 @@
 //! 新首頁的按鈕對真的控制程式按：起 `foreman run --ai fake`，用走流程小表（`fixtures/web-flow/`）開工作，
 //! 從網頁後端送按鈕，看工作真的往下走。
 //!
-//! - 方向確認 → 示意圖（送意見重畫一版後，按舊版的〔可以〕回畫面過期）→ 核准計畫（〔退回重寫〕那句進了下一次的題目）
-//!   → 等你按開始 → 合併（測試塞假 PR，〔退回去修〕回到寫程式、沒被取消）。同一份內容同時送兩次只寫一次。
-//! - 兩件標低的對照：一件在方向確認頁勾〔計畫寫好先停下給我看〕，計畫寫好停在核准；另一件跳過核准。
+//! - 方向確認 → 示意圖（送意見重畫一版後，按舊版的〔確認完成〕回畫面過期）→ 核准計畫（〔退回重寫〕那句進了下一次的題目）
+//!   → 等你按開始 → 合併（測試塞假 PR，〔退回修改〕回到寫程式、沒被取消）。同一份內容同時送兩次只寫一次。
+//! - 兩件標低的對照：一件在方向確認頁勾〔計畫完成後由我檢視〕，計畫寫好停在核准；另一件跳過核准。
 //! - 兩件標高的對照：一件在方向確認頁改成低，計畫審過就往下走；另一件照樣停在核准。沒配對的改不了；
 //!   兩個分頁先後按不同的，後到的回畫面過期；同一份改低送兩次只寫一次。
-//! - 沒寫退回到哪一步的關卡：〔改方向〕畫成按不動，直接送也不會取消工作。
+//! - 沒寫退回到哪一步的關卡：〔修改方向〕畫成按不動，直接送也不會取消工作。
 //! - 改版報告上 5 秒內選做法甲、乙、再選甲（經防連按那一層）：資料檔記的是甲。這支在測試裡起網頁後端
 //!   （`Web::start`），改版工作由 `web_store` 直接寫到停在先看那關。
 //!
@@ -284,7 +284,7 @@ fn a_job_walks_from_direction_to_merge_by_web_buttons() {
     let again = s.send(&b);
     assert_eq!(again["error"], "stale", "工作往下走了再送同一份：{again}");
 
-    // 示意圖：送意見 → AI 重畫第 2 版 → 照第 1 版按〔可以〕回畫面過期。
+    // 示意圖：送意見 → AI 重畫第 2 版 → 照第 1 版按〔確認完成〕回畫面過期。
     let v1 = s.wait_kind(id, "mockup");
     let old = v1["buttons"]["B17"]["check"].clone();
     assert_eq!(old["mockup"].as_str().unwrap().split(':').next(), Some("1"));
@@ -296,7 +296,7 @@ fn a_job_walks_from_direction_to_merge_by_web_buttons() {
         j["you"]["kind"] == "mockup" && j["buttons"]["B17"]["check"] != old
     });
     let stale = s.send(&body(&v2, "B17", "mockup_accept", old, Value::Null));
-    assert_eq!(stale["error"], "stale", "照第 1 版按〔可以〕：{stale}");
+    assert_eq!(stale["error"], "stale", "照第 1 版按〔確認完成〕：{stale}");
     assert_eq!(s.job(id)["version"], v2["version"], "被擋的不能寫");
     ok(
         &s.press(id, "B17", "mockup_accept", Value::Null),
@@ -375,7 +375,7 @@ fn a_job_walks_from_direction_to_merge_by_web_buttons() {
     assert_eq!(cancelled, 0, "退回去修不能取消整件");
 }
 
-/// 兩件標低：勾了〔計畫寫好先停下給我看〕的停在核准計畫，沒勾的跳過、停在等你按開始。
+/// 兩件標低：勾了〔計畫完成後由我檢視〕的停在核准計畫，沒勾的跳過、停在等你按開始。
 #[test]
 fn raising_risk_at_the_direction_gate_makes_the_plan_stop() {
     let s = Site::up("web-press-http-risk");
@@ -417,7 +417,7 @@ fn raising_risk_at_the_direction_gate_makes_the_plan_stop() {
     );
 }
 
-/// 先勾〔計畫寫好先停下給我看〕再開〔做到好〕：計畫審過照樣停在核准計畫，卡上那顆還在；拿掉就當場往下走，停到合併才停。
+/// 先勾〔計畫完成後由我檢視〕再開〔做到好〕：計畫審過照樣停在核准計畫，卡上那顆還在；拿掉就當場往下走，停到合併才停。
 /// 沒勾的同一件，開了〔做到好〕計畫審過就往下做。
 #[test]
 fn a_marked_plan_stops_even_going_all_the_way_until_you_untick_it() {
@@ -495,7 +495,7 @@ fn lowering_risk_at_the_direction_gate_skips_the_plan_stop() {
         )
         .unwrap();
     assert_eq!(sets, 1);
-    // 另一個分頁照改低之前的畫面按〔方向對〕：過期，還停在同一關。
+    // 另一個分頁照改低之前的畫面按〔確認方向〕：過期，還停在同一關。
     let check = before["buttons"]["B57"]["check"].clone();
     let old = s.send(&body(&before, "B57", "direction_ok", check, Value::Null));
     assert_eq!(old["error"], "stale", "{old}");
@@ -516,7 +516,7 @@ fn lowering_risk_at_the_direction_gate_skips_the_plan_stop() {
     );
 }
 
-/// 反過來：先按〔方向對〕，照舊畫面送的改低回畫面過期，風險還是高。
+/// 反過來：先按〔確認方向〕，照舊畫面送的改低回畫面過期，風險還是高。
 #[test]
 fn lowering_after_the_direction_was_accepted_is_stale() {
     let s = Site::up("web-press-http-lower-late");
@@ -548,8 +548,8 @@ fn lowering_after_the_direction_was_accepted_is_stale() {
     assert!(risk.contains("high"), "{risk}");
 }
 
-/// 〔做到好〕從網頁按：方向還是問一次，之後示意圖、計畫、〔開始寫程式〕都不停，走到合併；
-/// 帶舊的版本號回畫面過期、不寫；〔停〕之後那欄是空的，按鈕變回〔做到好〕。
+/// 〔做到好〕從網頁按：方向還是問一次，之後示意圖、計畫、〔開始實作〕都不停，走到合併；
+/// 帶舊的版本號回畫面過期、不寫；〔停止〕之後那欄是空的，按鈕變回〔做到好〕。
 #[test]
 fn through_pressed_on_the_page_skips_the_gates_in_between() {
     let s = Site::up("web-press-http-through");
@@ -582,7 +582,7 @@ fn through_pressed_on_the_page_skips_the_gates_in_between() {
     assert!(job["through"]["stopped"]["why"].is_string(), "{job}");
 }
 
-/// 停在沒寫退回到哪一步的關卡：〔改方向〕畫成按不動，直接送回不能按，工作不會被取消。
+/// 停在沒寫退回到哪一步的關卡：〔修改方向〕畫成按不動，直接送回不能按，工作不會被取消。
 #[test]
 fn reject_without_a_place_to_go_back_is_not_offered() {
     let s = Site::up("web-press-http-no-back");
@@ -678,7 +678,7 @@ fn picking_a_b_a_on_a_revision_report_within_five_seconds_ends_on_a() {
     drop(running);
 }
 
-/// 新工作那排〔併進…〕：按下整包 `held` 有一筆在等、版本號不動；按〔復原〕清掉，那件原封不動。
+/// 新工作那排〔併入…〕：按下整包 `held` 有一筆在等、版本號不動；按〔復原〕清掉，那件原封不動。
 /// 到時送出用假時鐘驗（`store_held.rs`、`engine_crash.rs`），這裡不真的等 10 秒。
 #[test]
 fn merge_into_waits_and_undo_takes_it_back() {
@@ -725,7 +725,7 @@ fn merge_into_waits_and_undo_takes_it_back() {
     );
 }
 
-/// 開兩件、把第 1 件〔併進〕第 2 件（跟答題共用等 10 秒與防連按那兩層）；回送出的內容與對應的〔復原〕。
+/// 開兩件、把第 1 件〔併入〕第 2 件（跟答題共用等 10 秒與防連按那兩層）；回送出的內容與對應的〔復原〕。
 fn merge_waiting(s: &Site) -> (Value, Value) {
     for title in ["書單頁加上分享鈕", "書單頁改版"] {
         let out = Command::new(BIN)
@@ -787,7 +787,7 @@ fn choosing_again_after_undo_lost_its_connection_keeps_the_new_choice() {
     assert_eq!(held.as_array().unwrap().len(), 1, "新選的要在等：{held}");
 }
 
-/// 控制程式自己停下（程式格子沒做完）、表裡寫了退回到哪：〔送回去修〕帶的那句進了 AI 下一輪的題目。
+/// 控制程式自己停下（程式格子沒做完）、表裡寫了退回到哪：〔送回修正〕帶的那句進了 AI 下一輪的題目。
 #[test]
 fn send_back_carries_the_note_to_the_next_prompt() {
     let s = Site::up("web-press-http-send-back");

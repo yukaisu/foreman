@@ -66,7 +66,7 @@ pub enum Got {
 /// 圖整張讀進記憶體、不設上限：只有本機的人看，產出是自己的工作做的。
 pub fn read(source: &dyn Source, reader: &Reader, ask: &FileAsk) -> Result<Got, Miss> {
     let (Some(job), Some(name)) = (ask.job, ask.name.as_deref()) else {
-        return Err(Miss::NotFound("沒說要哪件工作的哪個檔".to_string()));
+        return Err(Miss::NotFound("未指定工作或檔案".to_string()));
     };
     if let Some(n) = ask.mockup {
         return image(&source.mockup_image(reader, job, n, name)?);
@@ -81,12 +81,12 @@ pub fn read(source: &dyn Source, reader: &Reader, ask: &FileAsk) -> Result<Got, 
             "kind": "image",
             "url": format!("api/file?job={job}&name={}&raw=1", encode(name)),
         }))),
-        FileKind::Other => Err(Miss::NotFound("這種檔不在網頁上開".to_string())),
+        FileKind::Other => Err(Miss::NotFound("不支援在網頁開啟此類檔案".to_string())),
     }
 }
 
 fn unread(path: &Path, e: &std::io::Error) -> Miss {
-    Miss::Server(format!("讀不到 {}：{e}", path.display()))
+    Miss::Server(format!("無法讀取 {}：{e}", path.display()))
 }
 
 /// 前 `CUT_AT` 個位元組，截在完整的字之後。不是 UTF-8 的地方換成 �，照樣給看。
@@ -125,7 +125,7 @@ fn image(path: &Path) -> Result<Got, Miss> {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
-        _ => return Err(Miss::NotFound("這種圖不在網頁上開".to_string())),
+        _ => return Err(Miss::NotFound("不支援在網頁開啟此類圖片".to_string())),
     };
     std::fs::read(path)
         .map(|body| Got::Image(kind, body))

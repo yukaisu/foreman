@@ -319,7 +319,7 @@ test('要原因的鈕第一下沒反應：原因框沒出來不丟錯，下一�
   const real = it.page.click;
   let dead = 1;
   it.page.click = async (s, o) => (dead-- > 0 ? undefined : real(s, o));
-  await pressUntil({ version: it.read, press: () => pressOnce(it.page, '#b', { reason: '再改', gapMs: GAP + 5 }) }, '〔退回去修〕', { maxMs: 20_000, gapMs: 1 });
+  await pressUntil({ version: it.read, press: () => pressOnce(it.page, '#b', { reason: '再改', gapMs: GAP + 5 }) }, '〔退回修改〕', { maxMs: 20_000, gapMs: 1 });
   assert.deepEqual([it.sent, it.filled], [1, true]);
 });
 

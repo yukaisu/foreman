@@ -14,9 +14,9 @@ export function dayLabel(ms, timeZone) {
   return `${get('month')}/${get('day')}（${WEEKDAY[get('weekday')] ?? '?'}）`;
 }
 
-// 「3 分鐘前」「2 小時前」「4 天前」；from 比 now 晚時當 0 分鐘，不寫負數；不是數字就寫「不知道多久前」。
+// 「3 分鐘前」「2 小時前」「4 天前」；from 比 now 晚時當 0 分鐘，不寫負數；不是數字就寫「時間不明」。
 export function ago(from, now) {
-  if (!Number.isFinite(from) || !Number.isFinite(now)) return '不知道多久前';
+  if (!Number.isFinite(from) || !Number.isFinite(now)) return '時間不明';
   const min = Math.max(0, Math.floor((now - from) / 60000));
   if (min < 60) return `${min} 分鐘前`;
   const hr = Math.floor(min / 60);
@@ -27,44 +27,44 @@ export function ago(from, now) {
 // 停用原因。WHY 是格式說明「按鈕」那節 `why` 表的第二份（format-sync 測試逐項比）；
 // GLOBAL_WHY 是畫面自己判的三種（連不上、沒配對、按鈕沒開），不在格式裡。
 export const WHY = {
-  not_now: '這件現在不收這個動作',
-  finished: '這件已經做完或放棄',
-  in_progress: '這件有別的動作還在做',
-  needs_pick: '還有沒選去處的',
-  checks_running: '檢查還沒跑完',
-  not_wired: '還沒接上',
+  not_now: '此工作目前無法執行這項操作',
+  finished: '此工作已完成或已放棄',
+  in_progress: '此工作有其他操作進行中',
+  needs_pick: '尚有工作未選擇去處',
+  checks_running: '檢查尚未完成',
+  not_wired: '尚未支援',
 };
 export const GLOBAL_WHY = {
-  offline: '連不上，先不能按',
-  unpaired: '還沒配對，先不能按',
-  buttons_off: '網頁按鈕沒開，先不能按',
+  offline: '連線中斷，暫時無法操作',
+  unpaired: '尚未配對，暫時無法操作',
+  buttons_off: '網頁按鈕未啟用，暫時無法操作',
 };
 
-// 連不上、沒配對時頁頂那條補的一句：會改東西的按鈕全停用，只在這裡寫一次，各列不再寫。
-export const LOCKED_TEXT = '會改東西的按鈕先不能按，看東西照常。';
+// 連線中斷、未配對時頁頂那條補的一句：會改東西的按鈕全停用，只在這裡寫一次，各列不再寫。
+export const LOCKED_TEXT = '變更類按鈕暫時停用，仍可檢視內容。';
 
 // 連不上時頁頂那條的最後一句：網頁是控制程式自己送的，分不出「控制程式停了」還是「你這邊的連線斷了」，兩種都寫。
 // 服務名字不是 foreman 時這句照樣寫 foreman（連不上時問不到服務叫什麼）。
-export const DOWN_HINT = '控制程式可能停了，看原因：在終端機下 systemctl --user status foreman；你從別台連進來的話，也可能是那條連線斷了。';
+export const DOWN_HINT = '系統可能已停止，請在終端機執行 systemctl --user status foreman 查看原因；若由其他裝置連線，也可能是該連線中斷。';
 
 // 控制程式有回、但讀不到資料檔：它手上可能還留著完整的內容，一關就沒了，所以不能寫「可能停了」。
 // 原因要寫：資料檔不在、壞了、跟程式的版本對不上都走這裡。
 export function unreadableHint(raw) {
   const why = typeof raw === 'string' && raw ? `（原因：${raw}）` : '';
-  return `控制程式還開著，但讀不到資料檔：先不要關控制程式、也不要換新版，請編輯器裡的 AI 照 README〈備份與還原〉處理。${why}`;
+  return `系統仍在執行，但無法讀取資料檔：請勿關閉或更新系統，並請編輯器中的 AI 依 README〈備份與還原〉處理。${why}`;
 }
 
 // 新工作選好去處之後那句的後半（左欄清單最上面那行、總表那列的結果字都用）。
-export const UNDECIDED_WHERE = { place_this_week: '移到本週', place_later: '移到以後', place_drop: '移到放棄', job_merge_into: '先等 10 秒，到時才併進' };
+export const UNDECIDED_WHERE = { place_this_week: '已移至本週', place_later: '已移至延後', place_drop: '已移至放棄', job_merge_into: '等待 10 秒後併入' };
 
 export function whyText(code) {
-  return own(WHY, code) ?? own(GLOBAL_WHY, code) ?? `現在不能按（${code}）`;
+  return own(WHY, code) ?? own(GLOBAL_WHY, code) ?? `目前無法操作（${code}）`;
 }
 
 // 右上小燈旁的字。連不上時頁頂那條（sysLines 的 stale）開頭用同一個詞，兩處不會各說各的。
 export function connText(up, stalled = false) {
-  if (!up) return '連不上';
-  return stalled ? '控制程式卡住了' : '連線正常';
+  if (!up) return '連線中斷';
+  return stalled ? '系統沒有回應' : '連線正常';
 }
 
 // 系統橫條（頁頂下面，一則一行，由上往下）。每行 {kind, bold, text, refresh}：
@@ -74,24 +74,24 @@ export function sysLines(view, timeZone = 'Asia/Taipei') {
   const { transport, now, snapshot: s, error, versionChanged } = view;
   const unreadable = error?.kind === 'unreadable';
   if (!s) {
-    const why = error?.kind === 'missing' ? `找不到「${error.name}」這份資料。` : unreadable ? unreadableHint(error.raw) : '連不上。';
-    return [{ kind: 'no_data', bold: '拿不到資料。', text: why, refresh: true }];
+    const why = error?.kind === 'missing' ? `找不到資料「${error.name}」。` : unreadable ? unreadableHint(error.raw) : '連線中斷。';
+    return [{ kind: 'no_data', bold: '無法取得資料。', text: why, refresh: true }];
   }
   const lines = [];
   if (transport !== 'up') {
-    const bold = isTime(s.at) ? `${connText(false)}，資料停在 ${clock(s.at, timeZone)}（${ago(s.at, now)}）。` : `${connText(false)}，不知道資料停在幾點。`;
-    lines.push({ kind: 'stale', bold, text: `剛才那段時間按的鈕可能沒送到。${LOCKED_TEXT}${unreadable ? unreadableHint(error.raw) : DOWN_HINT}`, refresh: true });
+    const bold = isTime(s.at) ? `${connText(false)}，資料更新至 ${clock(s.at, timeZone)}（${ago(s.at, now)}）。` : `${connText(false)}，資料更新時間不明。`;
+    lines.push({ kind: 'stale', bold, text: `中斷期間的操作可能未送出。${LOCKED_TEXT}${unreadable ? unreadableHint(error.raw) : DOWN_HINT}`, refresh: true });
   }
   // 連得上、但控制程式從那個時間起沒動。不給 key，所以沒有〔收起〕：還停著時一定看得到。
   if (transport === 'up' && isTime(s.stalled_since)) {
-    lines.push({ kind: 'stalled', bold: `${connText(true, true)}。`, text: `從 ${clock(s.stalled_since, timeZone)} 起沒動（${ago(s.stalled_since, now).replace('前', '前開始')}），工作都停在原地。你按的會先存好，等它恢復才往下做。這時畫面上的「AI 沒在跑」不準，先不要按〔重新開始〕。一直沒恢復，請編輯器裡的 AI 看一下。`, refresh: false });
+    lines.push({ kind: 'stalled', bold: `${connText(true, true)}。`, text: `自 ${clock(s.stalled_since, timeZone)} 起沒有回應（${ago(s.stalled_since, now).replace('前', '前開始')}），所有工作暫停。操作會先保存，待系統恢復後執行。此時「AI 已停止」的狀態不準確，請勿按〔重新開始〕。若持續未恢復，請由編輯器中的 AI 檢查。`, refresh: false });
   }
   if (s.buttons_open !== true) {
-    lines.push({ kind: 'buttons_off', bold: '網頁按鈕沒開。', text: s.buttons_off_raw ?? '', refresh: false });
+    lines.push({ kind: 'buttons_off', bold: '網頁按鈕未啟用。', text: s.buttons_off_raw ?? '', refresh: false });
   }
   // 換新版沒換成、系統提醒：這兩種可以〔收起〕，key 認得是哪一則（種類加原文），收起後新來的另一則照樣攤開。
   if (s.upgrade_raw !== null && s.upgrade_raw !== undefined) {
-    lines.push({ kind: 'upgrade', bold: '換新版沒換成。', text: s.upgrade_raw, refresh: false, key: `upgrade:${s.upgrade_raw}` });
+    lines.push({ kind: 'upgrade', bold: '更新失敗。', text: s.upgrade_raw, refresh: false, key: `upgrade:${s.upgrade_raw}` });
   }
   // 格式外的那筆（不是物件、沒有 raw 原文）略過，不讓整排橫條畫不出來。
   const health = (Array.isArray(s.health) ? s.health : []).filter((x) => typeof x?.raw === 'string');
@@ -99,7 +99,7 @@ export function sysLines(view, timeZone = 'Asia/Taipei') {
     lines.push({ kind: 'health', bold: '系統提醒：', text: `${item.raw}（${ago(item.since, now).replace('前', '前開始')}）`, refresh: false, key: `health:${item.raw}` });
   }
   if (versionChanged) {
-    lines.push({ kind: 'web_version', bold: '網頁換新版了。', text: '重新整理才會用新的。', refresh: true });
+    lines.push({ kind: 'web_version', bold: '網頁已更新。', text: '重新整理後生效。', refresh: true });
   }
   return lines;
 }
@@ -116,10 +116,10 @@ function span(from, now) {
   return `${Math.floor(hr / 24)} 天`;
 }
 
-// 「等了 3 小時」
+// 「已等待 3 小時」
 export function waited(since, now) {
   const s = span(since, now);
-  return s === null ? null : `等了 ${s}`;
+  return s === null ? null : `已等待 ${s}`;
 }
 
 // 「3 分鐘沒動」
@@ -129,19 +129,19 @@ export function idle(at, now) {
 }
 
 // 為什麼現在沒去叫 AI（`ai.blocked.why`）→ 列上的標籤字。格式說明「### `ai`」那段 `why` 的第二份（format-sync 測試比代號）。
-// 額度擋住的會自己接著做，寫〔等額度〕；電腦忙、或前一件剛起，也會自己接著做，寫〔等電腦〕〔等前一件〕；你在編輯器開著那段對話，關掉就接著做，寫〔等你關對話〕；其他是少了東西、要人補，寫〔沒起 AI〕。
+// 額度擋住的會自己接著做，寫〔等待額度〕；電腦忙、或前一件剛起，也會自己接著做，寫〔等待運算資源〕〔等待前一件工作〕；你在編輯器開著那段對話，關掉就接著做，寫〔請先關閉對話〕；其他是少了東西、要人補，寫〔AI 未啟動〕。
 export const BLOCKED_LABEL = {
-  quota: '等額度',
-  quota_unknown: '等額度',
-  quota_near: '等額度',
-  busy: '等電腦',
-  queued: '等前一件',
-  no_age_gate: '沒起 AI',
-  claude_unverified: '沒起 AI',
-  editor_open: '等你關對話',
-  bad_guard: '沒起 AI',
+  quota: '等待額度',
+  quota_unknown: '等待額度',
+  quota_near: '等待額度',
+  busy: '等待運算資源',
+  queued: '等待前一件工作',
+  no_age_gate: 'AI 未啟動',
+  claude_unverified: 'AI 未啟動',
+  editor_open: '請先關閉對話',
+  bad_guard: 'AI 未啟動',
 };
-export const blockedLabel = (why) => own(BLOCKED_LABEL, why) ?? '沒起 AI';
+export const blockedLabel = (why) => own(BLOCKED_LABEL, why) ?? 'AI 未啟動';
 
 // 額度用量那段的名字：five_hour「5 小時」、seven_day「7 天」，其他照原值。
 export const SPAN_LABEL = { five_hour: '5 小時', seven_day: '7 天' };
@@ -186,50 +186,50 @@ export function clock(ms, timeZone) {
 
 // 等你的十六類加 other 的字。格式說明 `you.kind` 表的第二份（format-sync 測試比代號）。
 export const KIND_LABEL = {
-  choose: '選一個',
+  choose: '選擇方案',
   confirm_direction: '方向確認',
-  confirm_start: '等你開始',
+  confirm_start: '等待開始',
   approve_plan: '核准計畫',
-  missing_fact: '補資料',
-  mockup: '看示意圖',
-  first_take: '看 AI 的回覆',
+  missing_fact: '補充資料',
+  mockup: '檢視示意圖',
+  first_take: '檢視 AI 回覆',
   scope: '超出小修範圍',
-  ci_files: '推上去前看一眼',
+  ci_files: '推送前確認',
   child_cancelled: '子工作被取消',
   all_done: '全部結束',
-  failed: '失敗了',
-  unreadable: '讀不出來',
+  failed: '執行失敗',
+  unreadable: '無法讀取',
   revision: '改版報告',
   merge: '合併',
-  report: '看回報',
-  by_hand: '要你親手做',
-  other: '等你處理',
+  report: '檢視回報',
+  by_hand: '需手動處理',
+  other: '待確認',
 };
 
-// `you.other` 認得的兩種，直接寫白話句；不認得的寫「等你處理（代號）」。格式說明 `you.other` 那段的第二份（format-sync 測試比）。
+// `you.other` 認得的兩種，直接寫白話句；不認得的寫「待確認（代號）」。格式說明 `you.other` 那段的第二份（format-sync 測試比）。
 export const OTHER_LABEL = {
-  gate_unknown: 'AI 停在一個要你點頭的地方，但沒說是什麼事',
-  after_cancelled: '這件原本要等的那件被取消了，還要做嗎？',
+  gate_unknown: 'AI 正在等待核准，但未說明事項',
+  after_cancelled: '前置工作已取消，是否仍要執行？',
 };
 // 停著等你看 AI 回覆（first_take）那張卡的字：討論（進度條是討論那種）與量測、寫文件用同一張卡、同兩顆按鈕，只有字不同。
-const TAKE_TOPIC = { says: 'AI 的看法', ok: '談完了', back: '回一句', box: '回 AI 一句', hint: '想問什麼、哪裡不同意？寫了按〔回一句〕', note: '〔談完了〕按兩下才送出；AI 會寫下結論就收掉，要接著談得另開一件。', send: '送出後它接著回你，跟按〔回一句〕一樣' };
-const TAKE_WORK = { says: 'AI 的說明', ok: '可以', back: '退回重做', box: '哪裡要改', hint: '哪裡要改？寫了按〔退回重做〕', note: '〔可以〕按兩下才送出；AI 會寫下結論就收掉，要再改得另開一件。', send: '送出後它照著重做，跟按〔退回重做〕一樣' };
+const TAKE_TOPIC = { says: 'AI 看法', ok: '結束討論', back: '回覆', box: '回覆 AI', hint: '請輸入問題或不同意見，再按〔回覆〕', note: '〔結束討論〕需按兩次確認；AI 會撰寫結論並結束工作，如需繼續討論請另建工作。', send: '送出後 AI 會繼續回覆，與按〔回覆〕相同' };
+const TAKE_WORK = { says: 'AI 說明', ok: '確認完成', back: '退回重做', box: '修改意見', hint: '請說明需修改之處，再按〔退回重做〕', note: '〔確認完成〕需按兩次確認；AI 會撰寫結論並結束工作，如需再修改請另建工作。', send: '送出後 AI 會依此重做，與按〔退回重做〕相同' };
 export const takeWords = (job) => (job?.progress?.track === 'topic' ? TAKE_TOPIC : TAKE_WORK);
 
 // 停在八種關卡、AI 沒寫在問什麼（asks 是 null）時那句：關卡是流程本來就要你點頭的地方，不是出事。
 // 格式說明 `asks` 那格的第二份（format-sync 測試逐句比）。
 export const GATE_SAY = {
-  confirm_direction: '方向寫好了，等你確認',
-  confirm_start: '要改什麼寫好了，等你按開始',
-  mockup: '示意圖畫好了，等你看',
-  approve_plan: '計畫寫好了，等你核准',
-  first_take: 'AI 寫好了，等你看',
-  scope: '超出小修範圍，先停下了',
-  ci_files: '改到 GitHub 自動跑的設定，推上去前等你看',
-  merge: '做完了，等你決定要不要合併',
+  confirm_direction: '方向已完成，等待確認',
+  confirm_start: '修改內容已擬定，等待開始',
+  mockup: '示意圖已完成，等待檢視',
+  approve_plan: '計畫已完成，等待核准',
+  first_take: 'AI 已回覆，等待檢視',
+  scope: '超出小修範圍，已停止',
+  ci_files: '修改了 GitHub 自動檢查設定，推送前需確認',
+  merge: '已完成，等待決定是否合併',
 };
 // 其他等你、沒寫在問什麼（asks 是 null）時那句。格式說明 `asks` 那格的第二份（format-sync 測試比）。
-export const NO_ASKS = 'AI 停下來了，沒寫原因；打開摘要看它做到哪';
+export const NO_ASKS = 'AI 已停止，未說明原因；請開啟摘要查看進度';
 
 // 現在能選的是哪一題：第一題不在 held（選了、還在等 10 秒）的；全部都在等、或沒有題目是 null。
 // 固定取第一題的話，會把這題的選項送給 check 指的另一題。見格式說明「held」。
@@ -239,7 +239,7 @@ export function askedQuestion(job) {
   return listOf(job?.you?.detail?.questions).find((q) => !held.has(q.id)) ?? null;
 }
 
-// 選了某題的選項、還在等 10 秒才送出的那幾筆（見格式說明「held」），照送出時間排；〔併進〕那筆不算。
+// 選了某題的選項、還在等 10 秒才送出的那幾筆（見格式說明「held」），照送出時間排；〔併入〕那筆不算。
 export const answerHeld = (job) => listOf(job?.held).filter((x) => x.action === 'question_answer' && Number.isFinite(x.until)).sort((a, b) => a.until - b.until);
 
 // 那一筆選的是哪題的哪個選項：{pick, question}；題目或選項找不到（整包跟 held 對不上）寫退路字，不寫代號。
@@ -247,16 +247,16 @@ export function answerLine(job, x) {
   const q = listOf(job?.you?.detail?.questions).find((t) => t.id === x?.question);
   const o = listOf(q?.options).find((t) => t.key === x?.input?.key);
   const text = (v, fallback) => (typeof v === 'string' && v.trim() ? v : fallback);
-  return { pick: text(o?.text, '你選的那個'), question: text(q?.text, '你選的那題') };
+  return { pick: text(o?.text, '所選項目'), question: text(q?.text, '所選題目') };
 }
 
-// 倒數字：「8 秒後送出」；時間到了、後端還沒送出時寫「正在送出」。
+// 倒數字：「8 秒後送出」；時間到了、後端還沒送出時寫「送出中」。
 export function answerLeft(until, now) {
   const left = Math.ceil((until - now) / 1000);
-  return left > 0 ? `${left} 秒後送出` : '正在送出';
+  return left > 0 ? `${left} 秒後送出` : '送出中';
 }
 
-// 這件有沒有任何一筆在等 10 秒（題目或〔併進〕都算）：有就要每秒更新倒數字。
+// 這件有沒有任何一筆在等 10 秒（題目或〔併入〕都算）：有就要每秒更新倒數字。
 export const hasHeld = (job) => listOf(job?.held).some((x) => Number.isFinite(x.until));
 
 // 畫面上要寫的那題：現在能選的那題；全部都在等時是最後選的那題（標題才不會退回「沒寫原因」）；沒有題目是 null。
@@ -270,44 +270,44 @@ export function shownQuestion(job) {
 // 對話輸入框裡的提示：有題目沒答時，打的一句先存著，不會叫醒 AI。
 // 〔對話〕輸入框的提示：送出之後會怎樣，照後端算好的 `ai.chat_mode`（格式說明「### `ai`」），畫面不自己猜。
 // 只有 AI 那一格失敗停下（retry、retry_review）送出會重新開始；其他停著的時候只是存著，不承諾之後一定會再叫 AI。
-// 沒在審查時存著的（program、later）寫「審查與拍圖的 AI 除外」，不寫「會改的 AI」：合併在跑時說的，是交給合併後交接的 AI，它也不改檔。
+// 沒在審查時存著的（program、later）寫「審查與截圖的 AI 除外」，不寫「負責修改的 AI」：合併在跑時說的，是交給合併後交接的 AI，它也不改檔。
 // 停在審查或拍改完的畫面那一格的兩種（reviewing、retry_review）在合併之前，照寫交給會改的 AI。
 export const CHAT_MODES = ['live', 'reviewing', 'retry', 'retry_review', 'asked', 'program', 'reply', 'wake', 'later'];
-const NOT_DONE = '還沒有 AI 照做';
-const LATER = '先存著，之後叫 AI 時帶給它，審查與拍圖的 AI 除外；這件之後不一定會再叫 AI';
+const NOT_DONE = '尚未處理';
+const LATER = '訊息會先保存，之後啟動 AI 時提供，審查與截圖的 AI 除外；此工作之後不一定會再啟動 AI';
 // 停在合併那張卡：後端給的是 later，跟停在核准計畫同一個，要看停的是哪一種。
 const atMerge = (job) => job?.you?.kind === 'merge';
 export function chatHint(job) {
   const mode = job?.ai?.chat_mode;
-  // 審查與拍圖的 AI 問的題也算：選了之後是它接著做，它不收這句，不能寫「選了之後帶給它」。
-  if (mode === 'reviewing') return '打字給這件的 AI；現在這一步的 AI 不改檔。先存著，之後交給會改的 AI；到合併還沒人照做，會停下給你看';
+  // 審查與拍圖的 AI 問的題也算：選了之後是它接著做，它不收這句，不能寫「選擇後才會提供」。
+  if (mode === 'reviewing') return '輸入訊息給此工作的 AI；目前步驟的 AI 不修改檔案。訊息會先保存，之後交給負責修改的 AI；到合併時仍未處理，會停止並等待檢視';
   // 題目全選了、還在等 10 秒時後端仍給 asked（題目還沒真的答掉）：先看題目，不然會叫你去選已經選了的題。
-  if (askedQuestion(job)) return '打字給這件的 AI；有題目還沒選，選了之後才會帶給它';
-  if (listOf(job?.you?.detail?.questions).length) return '打字給這件的 AI；等你選的送出後一起帶給它';
-  if (mode === 'asked') return '打字給這件的 AI；有題目還沒選，選了之後才會帶給它';
+  if (askedQuestion(job)) return '輸入訊息給此工作的 AI；尚有題目未選擇，選擇後才會提供';
+  if (listOf(job?.you?.detail?.questions).length) return '輸入訊息給此工作的 AI；選擇送出後一併提供';
+  if (mode === 'asked') return '輸入訊息給此工作的 AI；尚有題目未選擇，選擇後才會提供';
   switch (mode) {
     case 'live':
-      return job?.ai?.blocked ? '打字給這件的 AI；它還沒起來，先存著，它起來時帶給它' : '打字給這件的 AI；它在做，做完手上這步會讀到';
+      return job?.ai?.blocked ? '輸入訊息給此工作的 AI；AI 尚未啟動，訊息會先保存，啟動後提供' : '輸入訊息給此工作的 AI；AI 執行中，完成目前步驟後讀取';
     case 'retry':
-      return '打字給這件的 AI；送出後會重做，帶著這句';
+      return '輸入訊息給此工作的 AI；送出後會重做，並附上此訊息';
     case 'retry_review':
-      return '打字給這件的 AI；送出後會重做這一步；它不改檔，這句先存著，之後交給會改的 AI';
+      return '輸入訊息給此工作的 AI；送出後會重做此步驟；此 AI 不修改檔案，訊息會先保存，之後交給負責修改的 AI';
     case 'reply':
-      return `打字給這件的 AI；${takeWords(job).send}`;
+      return `輸入訊息給此工作的 AI；${takeWords(job).send}`;
     case 'program': {
       const d = job?.you?.detail;
-      // 停在合併那格：〔送回去修〕只會先回去重看檢查，這句先送出（變成「還沒有 AI 照做的話」）才會直接交給寫程式的 AI。PR 已經合掉的不會再交給 AI，不寫。
+      // 停在合併那格：〔送回修正〕只會先回去重看檢查，這句先送出（變成「尚未處理的留言」）才會直接交給寫程式的 AI。PR 已經合掉的不會再交給 AI，不寫。
       const back = typeof d?.send_back_to !== 'string' || (d.at_merge === true && job.pr?.state === 'merged') ? ''
-        : d.at_merge === true ? '。要它照著改，先送出這句，再按〔送回去修〕，會直接交給寫程式的 AI'
-          : '。要它照著改，按〔送回去修〕並寫一句';
-      return `打字給這件的 AI；這一格沒有 AI，${LATER}${back}`;
+        : d.at_merge === true ? '。如需 AI 依此修改，請先送出，再按〔送回修正〕，會直接交給實作 AI'
+          : '。如需 AI 依此修改，請按〔送回修正〕並輸入說明';
+      return `輸入訊息給此工作的 AI；此步驟沒有 AI，${LATER}${back}`;
     }
     // 統籌工作：你說了話，控制程式就會叫一次 AI 起來看。
     case 'wake':
-      return '打字給這件的 AI；先存著，AI 下次起來看這件時會讀到';
+      return '輸入訊息給此工作的 AI；訊息會先保存，AI 下次檢查此工作時讀取';
     default:
-      if (atMerge(job)) return '打字給這件的 AI；先存著。要它照著改，按〔退回去修〕，會一起帶給寫程式的 AI';
-      return `打字給這件的 AI；${LATER}`;
+      if (atMerge(job)) return '輸入訊息給此工作的 AI；訊息會先保存。如需 AI 依此修改，請按〔退回修改〕，會一併交給實作 AI';
+      return `輸入訊息給此工作的 AI；${LATER}`;
   }
 }
 
@@ -315,32 +315,32 @@ export function chatHint(job) {
 export function unreadText(job) {
   switch (job?.ai?.chat_mode) {
     case 'live':
-      return job?.ai?.blocked ? '先存著，它起來時帶給它' : '已送到，它做完手上這步會看到';
+      return job?.ai?.blocked ? '訊息已保存，AI 啟動後提供' : '已送達，AI 完成目前步驟後讀取';
     case 'retry':
-      return '已送到，重做時會帶給它';
+      return '已送達，重做時提供給 AI';
     case 'reviewing':
     case 'retry_review':
-      return '還沒送到：這一步的 AI 不收，之後交給會改的 AI';
+      return '尚未送達：目前步驟的 AI 不接收，之後交給負責修改的 AI';
     case 'asked':
-      return '還沒送到：選了之後才會帶給它';
+      return '尚未送達：選擇後才會提供';
     // 它交了回覆之後才到的那句：等你按哪一顆都會帶。
     case 'reply':
-      return `還沒送到：按〔${takeWords(job).back}〕或〔${takeWords(job).ok}〕時一起帶給它`;
+      return `尚未送達：按〔${takeWords(job).back}〕或〔${takeWords(job).ok}〕時一併提供`;
     case 'wake':
-      return '還沒送到：AI 下次起來看這件時會讀到';
+      return '尚未送達：AI 下次檢查此工作時讀取';
     case 'program':
     case 'later':
-      if (atMerge(job)) return `${NOT_DONE}：要改就按〔退回去修〕，會一起帶給寫程式的 AI`;
-      // 停在合併那格、按下去就會合進去的：那張卡上是〔送回去修〕。
-      if (waitingWords(job).length && typeof job?.you?.detail?.send_back_to === 'string') return `${NOT_DONE}：要改就按〔送回去修〕，會一起帶給寫程式的 AI`;
-      return '還沒送到：之後叫 AI 時帶給它，審查與拍圖的 AI 除外';
+      if (atMerge(job)) return `${NOT_DONE}：如需修改，請按〔退回修改〕，會一併交給實作 AI`;
+      // 停在合併那格、按下去就會合進去的：那張卡上是〔送回修正〕。
+      if (waitingWords(job).length && typeof job?.you?.detail?.send_back_to === 'string') return `${NOT_DONE}：如需修改，請按〔送回修正〕，會一併交給實作 AI`;
+      return '尚未送達：之後啟動 AI 時提供，審查與截圖的 AI 除外';
     default:
-      return ['done', 'dropped'].includes(job?.place) ? '沒送到：這件已經結束' : null;
+      return ['done', 'dropped'].includes(job?.place) ? '未送達：此工作已結束' : null;
   }
 }
 
 // 一列第一行的粗字：等你的寫它在問什麼（各類有例外；七種關卡沒寫時寫那關的固定句），其他寫標題。
-// 補資料寫「要你補一項：」接它問的那句（asks），沒有問句才接資料名（fact）：資料名是步驟表裡的代號（例如 ui），使用者看不懂。
+// 補資料寫「需補充：」接它問的那句（asks），沒有問句才接資料名（fact）：資料名是步驟表裡的代號（例如 ui），使用者看不懂。
 export function headline(job) {
   const y = job?.you;
   const title = typeof job?.title === 'string' ? job.title : `#${job?.id}`;
@@ -348,15 +348,15 @@ export function headline(job) {
   const d = y.detail ?? {};
   switch (y.kind) {
     case 'missing_fact':
-      return `要你補一項：${y.asks ?? d.fact ?? '一項資料'}`;
+      return `需補充：${y.asks ?? d.fact ?? '一項資料'}`;
     case 'child_cancelled':
-      return Number.isFinite(d.count) ? `${d.count} 件子工作被取消了，剩下的要照樣做完嗎？` : '有子工作被取消了，剩下的要照樣做完嗎？';
+      return Number.isFinite(d.count) ? `${d.count} 件子工作已取消，是否繼續其餘子工作？` : '有子工作已取消，是否繼續其餘子工作？';
     case 'all_done':
-      return `底下${Number.isFinite(job.children?.total) ? ` ${job.children.total} 件` : '的工作'}都結束了，要結束「${title}」嗎？`;
+      return `子工作${Number.isFinite(job.children?.total) ? `（${job.children.total} 件）` : ''}皆已結束，是否結束「${title}」？`;
     case 'unreadable':
-      return '這條讀不出來';
+      return '無法讀取此工作';
     case 'by_hand':
-      if (d.local_update) return `合併好了，但你電腦上的 ${d.local_update.repo} repo 沒跟著更新`;
+      if (d.local_update) return `已合併，但本機的 ${d.local_update.repo} repo 未同步更新`;
       break;
     case 'choose': {
       // 一定跟選項同一題；asks 是 AI 另外寫的一句，可能還停在前一題。全部都在等時寫最後選的那題。
@@ -365,15 +365,15 @@ export function headline(job) {
       break;
     }
     case 'other':
-      return own(OTHER_LABEL, y.other) ?? `等你處理（${typeof y.other === 'string' ? y.other : '沒寫種類'}）`;
+      return own(OTHER_LABEL, y.other) ?? `待確認（${typeof y.other === 'string' ? y.other : '未註明種類'}）`;
     default:
-      if (!own(KIND_LABEL, y.kind)) return `等你處理（${y.kind}）`;
+      if (!own(KIND_LABEL, y.kind)) return `待確認（${y.kind}）`;
   }
   return y.asks ?? stoppedBecause(job) ?? own(GATE_SAY, y.kind) ?? NO_ASKS;
 }
 
 // 失敗了、AI 沒寫在問什麼，但 detail.raw 有字：是控制程式自己停下的（檢查時好時壞、逾時這類），
-// 列上寫「停下了：」接原文第一行（最多 60 字），不說 AI 沒寫原因。見格式說明 `asks` 那格。
+// 列上寫「已停止：」接原文第一行（最多 60 字），不說 AI 沒寫原因。見格式說明 `asks` 那格。
 export const STOPPED_MAX = 60;
 export function stoppedBecause(job) {
   if (job?.you?.kind !== 'failed') return null;
@@ -381,19 +381,19 @@ export function stoppedBecause(job) {
   if (!first) return null;
   // 照一個個字切（表情符號這類兩格的字不切壞）。
   const chars = Array.from(first);
-  return `停下了：${chars.length > STOPPED_MAX ? `${chars.slice(0, STOPPED_MAX).join('')}…` : first}`;
+  return `已停止：${chars.length > STOPPED_MAX ? `${chars.slice(0, STOPPED_MAX).join('')}…` : first}`;
 }
 
-// 〔併進〕按了、還在等 10 秒的那一筆（見格式說明「held」）；沒有是 null。
+// 〔併入〕按了、還在等 10 秒的那一筆（見格式說明「held」）；沒有是 null。
 export const mergeHeld = (job) => listOf(job?.held).find((x) => x.action === 'job_merge_into' && Number.isFinite(x.until)) ?? null;
 
-// 那一筆的字：「8 秒後併進「門市頁加上營業時間」」；時間到了、後端還沒送出時寫「正在併進…」。
+// 那一筆的字：「8 秒後併入「門市頁加上營業時間」」；時間到了、後端還沒送出時寫「正在併入…」。
 export function heldText(until, now, into) {
   const left = Math.ceil((until - now) / 1000);
-  return left > 0 ? `${left} 秒後併進「${into}」` : `正在併進「${into}」`;
+  return left > 0 ? `${left} 秒後併入「${into}」` : `正在併入「${into}」`;
 }
 
-// 畫面要在什麼時候自己補抓一次整包：最早那個還沒到的〔併進〕送出時間或晚點提醒時間；都沒有是 null。
+// 畫面要在什麼時候自己補抓一次整包：最早那個還沒到的〔併入〕送出時間或晚點提醒時間；都沒有是 null。
 // 晚點提醒到期沒有寫入，後端不會通知；整包平常 2 分鐘才補抓，不補的話最晚晚 2 分鐘才回到等你區。
 export function nextDue(snapshot, now) {
   let at = null;
@@ -410,54 +410,54 @@ export const dueDelay = (at, now) => Math.min(at - now + DUE_SLACK_MS, 86_400_00
 
 // 使用者設的等待（`card.wait`）寫成一句。條件到了卻還沒開始的，接著寫被什麼擋著。
 export const HELD_BY = {
-  pace: '用量超過每天進度，降下來就自己開始',
-  pace_turn: '剛開始了別件，下一次讀到用量就輪到它',
-  pace_unknown: '讀不到用量，先不自己開始',
-  switch: '自動開始關著，要你按〔不再等待〕',
+  pace: '用量超過每日進度，回落後自動開始',
+  pace_turn: '已有其他工作開始，下次讀取用量後輪到此工作',
+  pace_unknown: '無法讀取用量，暫不自動開始',
+  switch: '自動開始已關閉，請按〔結束等待〕',
 };
 export function waitText(w, timeZone) {
   const what = typeof w.what === 'string' && w.what.trim() ? w.what.trim() : '';
   const base = {
-    outside: `等${what || '外部回覆'}`, notice: `等到${what || '你通知'}`, date: isTime(w.until) ? `等到 ${monthDay(w.until, timeZone)}` : '等到指定的日期',
-    job: `等「${w.job?.title ?? (w.job ? `#${w.job.id}` : '另一件')}」做完`,
-  }[w.kind] ?? '等條件到';
+    outside: `等待${what || '外部回覆'}`, notice: `等到${what || '收到通知'}`, date: isTime(w.until) ? `等到 ${monthDay(w.until, timeZone)}` : '等到指定的日期',
+    job: `等待「${w.job?.title ?? (w.job ? `#${w.job.id}` : '另一件')}」完成`,
+  }[w.kind] ?? '等待條件達成';
   const held = own(HELD_BY, w.held_by);
-  return `${typeof w.picked === 'string' && w.picked ? `你選了「${w.picked}」，` : ''}${base}。${held ? `條件到了，${held}。` : ''}`;
+  return `${typeof w.picked === 'string' && w.picked ? `已選擇「${w.picked}」，` : ''}${base}。${held ? `條件已達成，${held}。` : ''}`;
 }
 
-// 在等什麼：「等「A」做完，等到 12/11 09:00。」；null 是「馬上接著走。」。使用者設了等待的（wait 有值）照那一筆寫。
+// 在等什麼：「等待「A」完成，等到 12/11 09:00。」；null 是「即將繼續。」。使用者設了等待的（wait 有值）照那一筆寫。
 // yours：剩下的事裡要使用者決定的幾件；跟總數不同時一起寫，兩個數字才不會像算錯。
 export function waitsText(w, timeZone, wait = null, yours = 0) {
   if (wait) return waitText(wait, timeZone);
-  if (!w) return '馬上接著走。';
-  if (w.leftovers > 0) return `還有 ${w.leftovers} 件剩下的事沒處理${yours > 0 && yours < w.leftovers ? `，其中 ${yours} 件要你決定` : ''}。`;
-  if (w.leftovers === -1) return '沒有交過剩下的事清單，要你看過再核准。';
+  if (!w) return '即將繼續。';
+  if (w.leftovers > 0) return `尚有 ${w.leftovers} 項遺留事項待處理${yours > 0 && yours < w.leftovers ? `，其中 ${yours} 項待決定` : ''}。`;
+  if (w.leftovers === -1) return '未提交遺留事項清單，請檢視後核准。';
   const parts = [];
   const jobs = (Array.isArray(w.jobs) ? w.jobs : []).filter((j) => j && typeof j === 'object');
-  if (jobs.length) parts.push(`等${jobs.map((j) => `「${typeof j.title === 'string' ? j.title : `#${j.id}`}」`).join('、')}做完`);
+  if (jobs.length) parts.push(`等待${jobs.map((j) => `「${typeof j.title === 'string' ? j.title : `#${j.id}`}」`).join('、')}完成`);
   if (isTime(w.until)) parts.push(`等到 ${clock(w.until, timeZone)}`);
-  return parts.length ? `${parts.join('，')}。` : '馬上接著走。';
+  return parts.length ? `${parts.join('，')}。` : '即將繼續。';
 }
 
-// 「子線做完 1／共 3」
+// 「子工作已完成 1／共 3」
 export function childLine(children) {
   if (!children || !Number.isFinite(children.total)) return null;
-  return `子線做完 ${children.done ?? 0}／共 ${children.total}`;
+  return `子工作已完成 ${children.done ?? 0}／共 ${children.total}`;
 }
 
-// 統籌工作底下的件數（小條旁邊那句）：還有沒結束的「2／5 件結束」，全部結束「做完 3・放棄 1」（是 0 的那半不寫）；一件都沒有是 null。
+// 統籌工作底下的件數（小條旁邊那句）：還有沒結束的「2／5 件結束」，全部結束「已完成 3・已放棄 1」（是 0 的那半不寫）；一件都沒有是 null。
 export function kidsText(children) {
   if (!children || !(children.total > 0)) return null;
   const { done = 0, cancelled = 0, total } = children;
   if (done + cancelled < total) return `${done + cancelled}／${total} 件結束`;
-  return [done ? `做完 ${done}` : null, cancelled ? `放棄 ${cancelled}` : null].filter(Boolean).join('・');
+  return [done ? `已完成 ${done}` : null, cancelled ? `已放棄 ${cancelled}` : null].filter(Boolean).join('・');
 }
 
 // AI 的判斷下面那行時間：什麼時候看的、幾點再看（過了、不在本週、移回本週還沒按開始的，都不會照那時間看，不寫）；
 // 全部結束、但它還沒看到最後一件的，註明這段判斷是舊的。
 export function judgedWhen(job, judged, now, timeZone) {
-  const again = judged.next_at > now && job.place === 'this_week' && job.state !== 'not_started' ? `，${clock(judged.next_at, timeZone)} 再看一次` : '';
-  return `${clock(judged.at, timeZone)} 看的${again}${job.you?.kind === 'all_done' && judged.stale === true ? '（最後一件結束前看的）' : ''}`;
+  const again = judged.next_at > now && job.place === 'this_week' && job.state !== 'not_started' ? `，${clock(judged.next_at, timeZone)} 再次確認` : '';
+  return `${clock(judged.at, timeZone)} 判定${again}${job.you?.kind === 'all_done' && judged.stale === true ? '（於最後一件結束前判定）' : ''}`;
 }
 
 // 進度格兩種：格式說明「`progress`」那節的第二份（format-sync 測試比）。
@@ -473,13 +473,13 @@ export function stoppedText(job) {
   return names && Number.isInteger(p.at) && p.at >= 0 && p.at < names.length ? `停在「${names[p.at]}」` : null;
 }
 
-// PR 五種狀態：字與顏色（等檢查黃、可以合綠、已合併藍、草稿與已關灰）。格式說明欄位表 `pr` 那列的第二份。
+// PR 五種狀態：字與顏色（等待檢查黃、可合併綠、已合併藍、草稿與已關閉灰）。格式說明欄位表 `pr` 那列的第二份。
 export const PR_STATES = {
-  checking: { text: '等檢查', cls: 'y' },
-  mergeable: { text: '可以合', cls: 'g' },
+  checking: { text: '等待檢查', cls: 'y' },
+  mergeable: { text: '可合併', cls: 'g' },
   merged: { text: '已合併', cls: 'm' },
   draft: { text: '草稿', cls: 'x' },
-  closed: { text: '已關', cls: 'x' },
+  closed: { text: '已關閉', cls: 'x' },
 };
 
 // 列上的 PR 號：{text, cls, title}。草稿與已關把狀態字寫出來，其他只寫號碼、狀態放顏色與滑過的說明。
@@ -496,36 +496,36 @@ export function prText(pr) {
 export const othersOf = (job, seen) => listOf(job?.pr?.others).filter((c) => (c.seen === true) === seen);
 export const unseenOf = (job) => othersOf(job, false);
 
-// 「別人推的」那格的一句：收進來審過的有幾個。
-export const seenText = (n) => `PR 裡有 ${n} 個提交不是控制程式推的，已經收進來、跟這件一起審過`;
+// 「外部提交」那格的一句：收進來審過的有幾個。
+export const seenText = (n) => `此 PR 含 ${n} 個外部提交，已納入並完成審查`;
 
-// 「沒審過」那格的兩句：有幾個、按下去會怎樣。how：card 合併卡（審查寫在下面）、press 失敗卡只缺你按〔合併〕、ahead 先勾〔檢查過了就自己合〕。
+// 「未審查」那格的兩句：有幾個、按下去會怎樣。how：card 合併卡（審查寫在下面）、press 失敗卡只缺你按〔合併〕、ahead 先勾〔檢查通過後自動合併〕。
 export function unreviewedText(n, how, go = '合併') {
-  const these = n > 1 ? `這 ${n} 個` : '這個';
-  const review = how === 'card' ? '下面寫的審查' : '程式審查';
-  const when = how === 'ahead' ? '勾了〔檢查過了就自己合〕，合之前會先查' : `按〔${go}〕後會先查`;
+  const these = n > 1 ? `這 ${n} 個提交` : '這個提交';
+  const review = how === 'card' ? '下方的審查' : '程式審查';
+  const when = how === 'ahead' ? '勾選〔檢查通過後自動合併〕後，合併前會先檢查' : `按〔${go}〕後會先檢查`;
   return [
-    `PR 裡有 ${n} 個提交不是控制程式推的，沒審過`,
-    `${review}沒看過${these}，要不要合請先點開看。${when}裡面有沒有金鑰，再看一次 GitHub 的自動檢查；有一樣沒過，或${these}還要收進來重審，就不會直接合，會寫是為什麼。`,
+    `此 PR 含 ${n} 個外部提交，尚未審查`,
+    `${review}未包含${these}，合併前請先檢視內容。${when}是否含有金鑰，並重新確認 GitHub 自動檢查；任一項未通過，或${these}需要重新審查時，不會合併，並會說明原因。`,
   ];
 }
 
-// 晚點提醒放到什麼時候：「已放到 12/9 17:00」或「有新動靜再說」。
+// 晚點提醒放到什麼時候：「已延至 12/9 17:00」或「有新進展時提醒」。
 export function snoozeText(snooze, timeZone) {
-  if (snooze?.on_news === true) return '有新動靜再說';
-  if (isTime(snooze?.until)) return `已放到 ${clock(snooze.until, timeZone)}`;
-  return '晚點提醒';
+  if (snooze?.on_news === true) return '有新進展時提醒';
+  if (isTime(snooze?.until)) return `已延至 ${clock(snooze.until, timeZone)}`;
+  return '稍後提醒';
 }
 
 // ---- 每週功能用的句子 ----
 
 // 回顧選的去處：按鈕上的字（格式說明工作欄位 `review_pick` 那列的第二份，format-sync 測試比代號）。
-export const REVIEW_PICK = { keep: '下週繼續', later: '以後', paused: '暫停', dropped: '放棄' };
+export const REVIEW_PICK = { keep: '下週繼續', later: '延後', paused: '暫停', dropped: '放棄' };
 
 // 選了之後按鈕後面寫的結果字；還沒選是「還沒選去處」。
 export function pickResult(to) {
   if (to === null || to === undefined) return '還沒選去處';
-  const known = { keep: '留在本週', later: '移到「以後」', paused: '移到「暫停」', dropped: '放棄' };
+  const known = { keep: '留在本週', later: '移到「延後」', paused: '移到「暫停」', dropped: '放棄' };
   return own(known, to) ?? `選了 ${to}`;
 }
 
@@ -583,7 +583,7 @@ export function planSentence(line, timeZone) {
 // 規劃中「上週沒選去處」沒選完時那行黃字；都選了回 null。
 export function unpickedNote(line) {
   if (!line || !line.unpicked) return null;
-  const you = line.unpickedYou ? `（其中 ${line.unpickedYou} 件在等你組）` : '';
+  const you = line.unpickedYou ? `（其中 ${line.unpickedYou} 件在「需要處理」組）` : '';
   return `「上週沒選去處」還有 ${line.unpicked} 件沒選，選完才能全部開始。${you}`;
 }
 
@@ -620,57 +620,57 @@ export function leftoverCounts(picked, notPicked) {
 // 做不了五種原因的字。格式說明「### 做不了」表的第二份（format-sync 測試比代號，前四句比原文）；
 // failed 的原因在 raw，自己寫一句接原文。
 export const REFUSED = {
-  not_now: '這件現在的狀態不收這個動作',
-  finished: '這件已經做完或放棄',
-  in_progress: '這件有別的動作還在做',
-  buttons_off: '後端的網頁按鈕沒開',
-  failed: '照步驟表算出來做不了：',
+  not_now: '此工作目前無法執行這項操作',
+  finished: '此工作已完成或已放棄',
+  in_progress: '此工作有其他操作進行中',
+  buttons_off: '網頁按鈕未啟用',
+  failed: '依步驟表無法執行：',
 };
-export const DOWN_TEXT = '沒成功：連不上，這次可能沒送到';
+export const DOWN_TEXT = '操作失敗：連線中斷，可能未送出';
 // 送按鈕收到「沒配對」時那顆旁邊的字。格式說明「送出與回應」表「沒配對」那列的第二份（web-check 從表讀來比）。
-export const UNPAIRED_TEXT = '沒成功：這個瀏覽器的配對失效了，在頁頂輸入配對碼後再按';
+export const UNPAIRED_TEXT = '操作失敗：此瀏覽器的配對已失效，請於頁面上方輸入配對碼後重試';
 
 // 配對沒成功的四種代號 → 配對列上那句。格式說明「### 配對」表的第二份（format-sync 測試比代號與原文）。
 export const PAIR_FAIL = {
-  bad_code: '沒成功：配對碼不對，看你剛才在終端機取的那 8 位數',
-  code_used: '沒成功：這組配對碼已經配過別的瀏覽器，要再配就在終端機再取一次碼',
-  buttons_off: '沒成功：網頁按鈕沒開，先在終端機下 foreman web pair',
-  locked: '沒成功：配對碼猜錯太多次，先不收新的配對；在終端機再取一次碼',
+  bad_code: '操作失敗：配對碼錯誤，請確認終端機顯示的 8 位數字',
+  code_used: '操作失敗：此配對碼已被其他瀏覽器使用，請在終端機重新取得',
+  buttons_off: '操作失敗：網頁按鈕未啟用，請先在終端機執行 foreman web pair',
+  locked: '操作失敗：配對碼錯誤次數過多，已暫停配對；請在終端機重新取得',
 };
 
 // 配對的回應換成 {ok, text}：成功 text 是空字串；格式外的當後端出錯。
 export function pairText(reply) {
-  if (!reply || typeof reply !== 'object' || typeof reply.ok !== 'boolean') return { ok: false, text: '沒成功：後端出錯：回應看不懂' };
-  if (reply.ok) return typeof reply.key === 'string' && reply.key ? { ok: true, text: '' } : { ok: false, text: '沒成功：後端出錯：沒給鑰匙' };
+  if (!reply || typeof reply !== 'object' || typeof reply.ok !== 'boolean') return { ok: false, text: '操作失敗：後端錯誤：回應格式不符' };
+  if (reply.ok) return typeof reply.key === 'string' && reply.key ? { ok: true, text: '' } : { ok: false, text: '操作失敗：後端錯誤：未提供金鑰' };
   const known = own(PAIR_FAIL, reply.error);
   if (known) return { ok: false, text: known };
   const raw = typeof reply.raw === 'string' ? reply.raw : '';
-  return { ok: false, text: `沒成功：後端出錯：${raw || `看不懂的回應（${reply.error}）`}` };
+  return { ok: false, text: `操作失敗：後端錯誤：${raw || `無法識別的回應（${reply.error}）`}` };
 }
 
 // 一個回應換成結果字：{phase: 'ok'|'bad'|'unpaired', text}。格式外的（不是物件、沒有 ok）當後端出錯。
 export function resultText(reply) {
-  if (!reply || typeof reply !== 'object' || typeof reply.ok !== 'boolean') return { phase: 'bad', text: '沒成功：後端出錯：回應看不懂' };
+  if (!reply || typeof reply !== 'object' || typeof reply.ok !== 'boolean') return { phase: 'bad', text: '操作失敗：後端錯誤：回應格式不符' };
   if (reply.ok) return { phase: 'ok', text: '完成' };
   const raw = typeof reply.raw === 'string' ? reply.raw : '';
   switch (reply.error) {
     case 'stale':
-      return { phase: 'bad', text: '沒成功：畫面過期，重新整理再按' };
+      return { phase: 'bad', text: '操作失敗：畫面已過期，請重新整理後再試' };
     case 'not_paired':
       return { phase: 'unpaired', text: UNPAIRED_TEXT };
     case 'refused': {
-      if (reply.reason === 'failed') return { phase: 'bad', text: raw ? `沒成功：${REFUSED.failed}${raw}` : `沒成功：${REFUSED.failed.replace(/：$/, '')}` };
+      if (reply.reason === 'failed') return { phase: 'bad', text: raw ? `操作失敗：${REFUSED.failed}${raw}` : `操作失敗：${REFUSED.failed.replace(/：$/, '')}` };
       // 後端已經把原因寫成一句話的：照原文，前面不加別的。
-      if (reply.reason === 'told' && raw) return { phase: 'bad', text: `沒成功：${raw}` };
+      if (reply.reason === 'told' && raw) return { phase: 'bad', text: `操作失敗：${raw}` };
       const why = own(REFUSED, reply.reason);
-      if (why) return { phase: 'bad', text: `沒成功：${why}` };
+      if (why) return { phase: 'bad', text: `操作失敗：${why}` };
       const code = typeof reply.reason === 'string' ? `（${reply.reason}）` : '';
-      return { phase: 'bad', text: `沒成功：做不了${code}${raw ? `：${raw}` : ''}` };
+      return { phase: 'bad', text: `操作失敗：無法執行${code}${raw ? `：${raw}` : ''}` };
     }
     case 'server':
-      return { phase: 'bad', text: raw ? `沒成功：後端出錯：${raw}` : '沒成功：後端出錯' };
+      return { phase: 'bad', text: raw ? `操作失敗：後端錯誤：${raw}` : '操作失敗：後端錯誤' };
     default:
-      return { phase: 'bad', text: `沒成功：後端出錯：${raw || `看不懂的回應（${reply.error}）`}` };
+      return { phase: 'bad', text: `操作失敗：後端錯誤：${raw || `無法識別的回應（${reply.error}）`}` };
   }
 }
 
@@ -707,8 +707,8 @@ export function doneWeekLabel(start, now, timeZone) {
   return range;
 }
 
-// 〔晚點提醒〕攤開的選項：[{label, until, on_news}]，字後面括號寫換算後的時間。
-// 「今天 18:00」過了就不列；「下週一」是今天之後的第一個週一（週一按是下一週）；onNews 為 true 多一個「有新動靜再說」。
+// 〔稍後提醒〕攤開的選項：[{label, until, on_news}]，字後面括號寫換算後的時間。
+// 「今天 18:00」過了就不列；「下週一」是今天之後的第一個週一（週一按是下一週）；onNews 為 true 多一個「有新進展時提醒」。
 export function snoozeChoices(now, timeZone, onNews = false) {
   const t = partsIn(now, timeZone);
   const out = [];
@@ -719,7 +719,7 @@ export function snoozeChoices(now, timeZone, onNews = false) {
   add('明天 09:00', atLocal(now, timeZone, { y: t.y, m: t.m, d: t.d + 1, h: 9 }));
   const toMonday = (8 - t.wd) % 7 || 7;
   add('下週一 09:00', atLocal(now, timeZone, { y: t.y, m: t.m, d: t.d + toMonday, h: 9 }));
-  if (onNews) out.push({ label: '有新動靜再說', until: null, on_news: true });
+  if (onNews) out.push({ label: '有新進展時提醒', until: null, on_news: true });
   return out;
 }
 
@@ -732,25 +732,25 @@ export function dateLabel(date) {
 }
 
 // 考題到哪一步：還沒答不寫；不認得的代號照寫代號（格式說明「代號」那條）。
-const QUIZ_STATE = { open: null, judging: '答了，在等 AI 判', retry: '沒全對，再答一次', done: '答完了' };
+const QUIZ_STATE = { open: null, judging: '已作答，等待 AI 判定', retry: '未完全正確，請再作答', done: '已完成' };
 export function quizStateText(state) {
   return Object.hasOwn(QUIZ_STATE, state) ? QUIZ_STATE[state] : `狀態：${state}`;
 }
 
-// 答完的那頁每題寫什麼：答完、沒答過也沒有答案的是按了〔跳過這題〕，寫「跳過，沒答」；其他照 quizStateText。
+// 答完的那頁每題寫什麼：答完、沒答過也沒有答案的是按了〔略過此題〕，寫「已略過」；其他照 quizStateText。
 export function quizDoneText(q) {
   const tried = Array.isArray(q?.tries) && q.tries.length > 0;
   const answer = typeof q?.answer === 'string' && q.answer.trim() !== '';
-  if (q?.state === 'done' && !tried && !answer) return '跳過，沒答';
+  if (q?.state === 'done' && !tried && !answer) return '已略過';
   return quizStateText(q?.state);
 }
 
-// 答過的一次：「你答：…」後面接 AI 判的「→ 錯：…」；還沒判（剛送出）寫「→ 等 AI 判」。
-const VERDICT = { right: '對', wrong: '錯', partly: '對一半' };
+// 答過的一次：「作答：…」後面接 AI 判的「→ 錯：…」；還沒判（剛送出）寫「→ 等待 AI 判定」。
+const VERDICT = { right: '對', wrong: '錯', partly: '部分正確' };
 export function tryText(t) {
   const v = t?.verdict;
-  const judged = v === null || v === undefined ? '等 AI 判' : Object.hasOwn(VERDICT, v) ? VERDICT[v] : `判：${v}`;
-  return `你答：${t?.answer ?? ''} → ${judged}${t?.note ? `：${t.note}` : ''}`;
+  const judged = v === null || v === undefined ? '等待 AI 判定' : Object.hasOwn(VERDICT, v) ? VERDICT[v] : `判定：${v}`;
+  return `作答：${t?.answer ?? ''} → ${judged}${t?.note ? `：${t.note}` : ''}`;
 }
 
 // 每日整理一則的反應鈕：時機三選一（現在就想試、有空再看、沒用），另兩顆（有趣、早就知道了）各自開關；照示意圖的順序。
@@ -788,36 +788,36 @@ export const testNames = (v) => (Array.isArray(v) ? v.filter((x) => typeof x ===
 // 跳過比上一次全套多：上一次沒有（第一次跑）不算多。
 export const moreSkipped = (t) => Number.isInteger(t?.skipped_before) && testNames(t.skipped).length > t.skipped_before;
 
-// 結論與顏色 [字, 'ok'|'warn'|'bad']。不寫「全過」：有跳過時說全過會誤導。
+// 結論與顏色 [字, 'ok'|'warn'|'bad']。不寫「全部通過」：有跳過時說全過會誤導，所以沒有紅的只寫「無未通過項目」。
 // 零個測試、全部跳過等於沒檢查到，黃字；停下等你（同一個測試第二次不穩）時沒有紅的也不亮綠。
 export function testsVerdict(t) {
   const red = testNames(t?.red);
   const total = Number.isInteger(t?.total) ? t.total : 0;
-  if (red.length) return [`有 ${red.length} 個沒過`, 'bad'];
-  if (total === 0) return ['一個測試都沒跑到', 'warn'];
-  if (testNames(t.skipped).length >= total) return [`${total} 個全部跳過`, 'warn'];
-  return ['沒有紅的', t.outcome === 'stopped' ? 'warn' : 'ok'];
+  if (red.length) return [`${red.length} 個未通過`, 'bad'];
+  if (total === 0) return ['未執行任何測試', 'warn'];
+  if (testNames(t.skipped).length >= total) return [`${total} 個全部略過`, 'warn'];
+  return ['無未通過項目', t.outcome === 'stopped' ? 'warn' : 'ok'];
 }
 
 // 摘要「檢查」那格多的一行：跳過變多、有不穩、有沒過才有，其他是 null。
 export function testsNote(t) {
   if (!t || typeof t !== 'object') return null;
   const parts = [];
-  if (moreSkipped(t)) parts.push(`跳過比上次多 ${testNames(t.skipped).length - t.skipped_before} 個`);
-  if (testNames(t.flaky).length) parts.push(`有 ${testNames(t.flaky).length} 個不穩`);
-  if (testNames(t.red).length) parts.push(`有 ${testNames(t.red).length} 個沒過`);
-  return parts.length ? `${parts.join('、')}：細節在「檢查結果」分頁` : null;
+  if (moreSkipped(t)) parts.push(`略過較上次增加 ${testNames(t.skipped).length - t.skipped_before} 個`);
+  if (testNames(t.flaky).length) parts.push(`${testNames(t.flaky).length} 個不穩定`);
+  if (testNames(t.red).length) parts.push(`${testNames(t.red).length} 個未通過`);
+  return parts.length ? `${parts.join('、')}：詳見「檢查結果」分頁` : null;
 }
 
 // GitHub 上沒有這一版完整的檢查結果、改看這台電腦的結果，而且這張卡按得到〔合併〕：按之前要先看到。
 export const onlyHere = (job) => !!job?.buttons?.B24 && job.pr?.local_only === true;
-export const ONLY_HERE = 'GitHub 上沒有這一版完整的檢查結果，改看跑 foreman 的那台電腦檢查的結果：沒有紅的。原因和檢查了什麼，寫在 PR 的留言。';
+export const ONLY_HERE = 'GitHub 上沒有此版本的完整檢查結果，改採執行 foreman 的電腦上的檢查結果：無未通過項目。原因與檢查內容請見 PR 留言。';
 
 // ---- 合併前那三塊（誰說的）裡程式量到的幾列。畫成什麼樣在 views.js 的 sourceBlocks ----
 // 每一行是 [字, 要不要黃字]。這裡只收面板的 `facts`、`tests` 與首頁那包：AI 寫的句子不能進來。
 
 // 「測試」：幾個、紅的、跳過、不穩各一行，名字最多列三個。沒有檢查紀錄回空的。
-const nameSome = (xs) => `${xs.slice(0, 3).join('、')}${xs.length > 3 ? `；另外 ${xs.length - 3} 個在「檢查結果」分頁` : ''}`;
+const nameSome = (xs) => `${xs.slice(0, 3).join('、')}${xs.length > 3 ? `；其餘 ${xs.length - 3} 個請見「檢查結果」分頁` : ''}`;
 export function testLines(t) {
   if (!t || typeof t !== 'object') return [];
   const red = testNames(t.red);
@@ -827,39 +827,39 @@ export function testLines(t) {
   const nothing = !red.length && skipped.length >= total;
   const more = moreSkipped(t);
   return [
-    total === 0 ? ['一個測試都沒跑到', true]
-      : nothing ? [`${total} 個全部跳過，等於沒檢查到`, true]
-        : [`${total} 個，${red.length ? `有 ${red.length} 個沒過` : '沒有紅的'}${skipped.length ? '' : '，沒有跳過'}`, red.length > 0],
-    red.length ? [`沒過：${nameSome(red)}`, true] : null,
-    skipped.length && !nothing ? [`跳過 ${skipped.length} 個${more ? `（比上次多 ${skipped.length - t.skipped_before} 個）` : ''}：${nameSome(skipped)}`, more] : null,
-    flaky.length ? [`${flaky.length} 個不穩（第一次沒過，重跑才過）：${nameSome(flaky)}`, true] : null,
+    total === 0 ? ['未執行任何測試', true]
+      : nothing ? [`${total} 個全部略過，等同未檢查`, true]
+        : [`${total} 個，${red.length ? `${red.length} 個未通過` : '無未通過項目'}${skipped.length ? '' : '，無略過項目'}`, red.length > 0],
+    red.length ? [`未通過：${nameSome(red)}`, true] : null,
+    skipped.length && !nothing ? [`略過 ${skipped.length} 個${more ? `（較上次增加 ${skipped.length - t.skipped_before} 個）` : ''}：${nameSome(skipped)}`, more] : null,
+    flaky.length ? [`${flaky.length} 個不穩定（首次未通過，重新執行後通過）：${nameSome(flaky)}`, true] : null,
   ].filter(Boolean);
 }
 
 // 停在合併等你：合併卡，或合併那格沒做完的失敗卡。還在做的不算，程式可能正在改。
 export const stoppedAtMerge = (job) => atMerge(job) || job?.you?.detail?.at_merge === true;
 
-// 「審程式」：審過幾次、最後一次過沒過、之後有沒有再改。還在做、還沒走到審程式的回 null。
-// 「之後 AI 沒有再改」只在停下、確認過 PR 上的是最新那一版（`latest`）、裡面沒有還沒審過的提交時寫：其他時候控制程式不知道。
-// 不寫「程式沒有再改」：控制程式自己把主分支併進來的那一版也走這裡。
+// 「程式審查」：審過幾次、最後一次過沒過、之後有沒有再改。還在做、還沒走到審程式的回 null。
+// 「之後 AI 未再修改」只在停下、確認過 PR 上的是最新那一版（`latest`）、裡面沒有還沒審過的提交時寫：其他時候控制程式不知道。
+// 不寫「程式未再修改」：控制程式自己把主分支併進來的那一版也走這裡。
 export function reviewedLine(job, r) {
   if (!r) return null;
-  if (!(r.times > 0)) return stoppedAtMerge(job) ? ['這次沒有另一個 AI 審過程式', true] : null;
-  if (r.stale) return ['最後一次改完之後，還沒有另一個 AI 審過', true];
-  if (r.last !== 'passed') return [`審過 ${r.times} 次，最後一次沒過`, true];
-  const passed = `審過 ${r.times} 次，最後一次過`;
+  if (!(r.times > 0)) return stoppedAtMerge(job) ? ['本次未經 AI 程式審查', true] : null;
+  if (r.stale) return ['最後一次修改後尚未經 AI 審查', true];
+  if (r.last !== 'passed') return [`已審查 ${r.times} 次，最近一次未通過`, true];
+  const passed = `已審查 ${r.times} 次，最近一次通過`;
   const others = unseenOf(job).length;
-  if (others) return [`${passed}；沒看過上面「沒審過」的${others > 1 ? `那 ${others} 個` : '那個'}提交`, true];
+  if (others) return [`${passed}；未包含上方「未審查」的 ${others} 個提交`, true];
   if (!stoppedAtMerge(job)) return [passed, false];
-  return r.latest === true ? [`${passed}；之後 AI 沒有再改`, false] : [`${passed}；沒確認 PR 上的就是審過的那一版`, true];
+  return r.latest === true ? [`${passed}；之後 AI 未再修改`, false] : [`${passed}；未確認 PR 上的版本即為已審查版本`, true];
 }
 
-// 「退回重做」：退回寫程式那一步幾次、誰退的。一次都沒有寫「沒有」。
+// 「退回紀錄」：退回寫程式那一步幾次、誰退的。一次都沒有寫「無」。
 // 停下後按〔重試〕、或在〔對話〕送一句讓它重做，歷史裡是同一種，分不出來。
-const BACK_BY = { you: '你退回', retry: '你叫它重做' };
+const BACK_BY = { you: '手動退回', retry: '手動要求重做' };
 export function returnedText(list) {
   const rows = listOf(list);
-  if (!rows.length) return '沒有';
+  if (!rows.length) return '無';
   const by = rows.map((x) => `${own(BACK_BY, x.by) ?? `${thenSpace(x.by)}退回`} ${x.n} 次`);
   return `${rows.reduce((sum, x) => sum + x.n, 0)} 次：${by.join('、')}`;
 }
@@ -870,8 +870,8 @@ export const allMet = (c, stale) => listOf(c?.items).length > 0 && c.items.every
 // ---- 完成條件（面板的 criteria，格式說明「面板」那張表的 criteria 列）----
 
 // 每條的狀態字：AI 逐條判的三種，還沒判是 null。
-export const CRITERIA_VERDICT = { met: '達到', not_met: '沒達到', cant_tell: '看不出來' };
-export const criteriaVerdict = (v) => (Object.hasOwn(CRITERIA_VERDICT, v ?? '') ? CRITERIA_VERDICT[v] : '還沒判');
+export const CRITERIA_VERDICT = { met: '符合', not_met: '不符合', cant_tell: '無法判定' };
+export const criteriaVerdict = (v) => (Object.hasOwn(CRITERIA_VERDICT, v ?? '') ? CRITERIA_VERDICT[v] : '尚未判定');
 
 // 標題那句：第 0 版是還沒鎖的草稿；第 1 版是核准時鎖的；之後的是你改的，或計畫重寫後你再核准一次換上的。
 // `replaces` 有值是核准過、計畫重寫後條件變了：這份還沒算數，按下去才換掉原本那版。
@@ -879,13 +879,13 @@ export const criteriaVerdict = (v) => (Object.hasOwn(CRITERIA_VERDICT, v ?? '') 
 export function criteriaHead(c, kind = null) {
   const v = c?.version;
   if (c?.replaces) {
-    const old = `會換掉原本的第 ${c.replaces.version} 版。`;
-    return kind === 'confirm_start' ? `完成條件變了；按〔開始〕${old}` : `計畫重寫後完成條件變了；按〔核准〕${old}`;
+    const old = `後將取代第 ${c.replaces.version} 版。`;
+    return kind === 'confirm_start' ? `完成條件已變更；按〔開始〕${old}` : `計畫重寫後完成條件已變更；按〔核准〕${old}`;
   }
-  if (v === 0 && kind === 'confirm_start') return 'AI 寫的草稿；按〔開始〕時鎖成第 1 版，之後 AI 改不了。';
-  if (v === 0) return 'AI 寫在計畫裡的草稿；按〔核准〕時鎖成第 1 版。';
-  if (v === 1) return '第 1 版，你點頭時鎖住；AI 寫完程式後逐條判。';
-  return `第 ${v} 版，現在照這版算；AI 寫完程式後逐條判。`;
+  if (v === 0 && kind === 'confirm_start') return 'AI 草稿；按〔開始〕後鎖定為第 1 版，AI 無法再修改。';
+  if (v === 0) return '計畫中的 AI 草稿；按〔核准〕後鎖定為第 1 版。';
+  if (v === 1) return '第 1 版，核准後鎖定；開發完成後由 AI 逐項判定。';
+  return `第 ${v} 版，為目前適用版本；開發完成後由 AI 逐項判定。`;
 }
 
 // 核准過、條件又變了時每條的標示：[{text, mark, cls}]，新的那份照原本順序，拿掉的排最後。平常是 null。
@@ -894,8 +894,8 @@ export function criteriaChanges(c) {
   const list = (v) => (Array.isArray(v) ? v : []); // 序號與原文，不是物件，不能用 listOf
   const added = new Set(list(c.replaces.added));
   return [
-    ...listOf(c.items).map((it, i) => ({ text: it?.text ?? '', ...(added.has(i) ? { mark: '新的', cls: 'new' } : { mark: '沒變', cls: 'none' }) })),
-    ...list(c.replaces.gone).map((text) => ({ text, mark: '拿掉', cls: 'gone' })),
+    ...listOf(c.items).map((it, i) => ({ text: it?.text ?? '', ...(added.has(i) ? { mark: '新增', cls: 'new' } : { mark: '未變更', cls: 'none' }) })),
+    ...list(c.replaces.gone).map((text) => ({ text, mark: '已移除', cls: 'gone' })),
   ];
 }
 
@@ -918,7 +918,7 @@ export function planHalves(text) {
   return null;
 }
 
-// 摘要的「怎麼做」分成兩份：AI 替你決定的（拿掉開頭那幾個字）、其餘的做法。沒有的那份是 null。
+// 摘要的「執行方式」分成兩份：AI 替你決定的（拿掉開頭那幾個字）、其餘的做法。沒有的那份是 null。
 // AI 有時會加粗或加條列記號，一樣算：漏認的話，做法只剩一句時這條會從卡片上不見。
 // 句子裡有這幾個字就算。開頭是標準寫法才拿掉那幾個字；別種寫法整句照原文，不猜粗體在哪收，才不會改到內容。
 const MINE = '替你決定的';
@@ -929,74 +929,74 @@ export function decided(how) {
   return { mine: some(all.filter((x) => x.includes(MINE)).map((x) => x.replace(HEAD, '').trim()).filter(Boolean)), rest: some(all.filter((x) => !x.includes(MINE))) };
 }
 
-// 核准卡「做法」那格、〔做法〕那頁開頭。沒有審查全文就不說審過，也不說你不用看。
-export const howRow = (reviewed) => (reviewed ? '另一個 AI 審過，你不用看；想看按上面的〔做法〕。' : '寫給實作的 AI，在上面的〔做法〕。');
-export const howTop = (reviewed) => (reviewed ? '這一半寫給實作的 AI，另一個 AI 審過，你不用看。' : '這一半寫給實作的 AI。');
+// 核准卡「實作方式」那格、〔實作方式〕那頁開頭。沒有審查全文就不說審過，也不說你不用看。
+export const howRow = (reviewed) => (reviewed ? '已由另一個 AI 審查，無需檢視；如需查看，請開啟上方〔實作方式〕。' : '供實作 AI 使用，請見上方〔實作方式〕。');
+export const howTop = (reviewed) => (reviewed ? '此部分供實作 AI 使用，已由另一個 AI 審查，無需檢視。' : '此部分供實作 AI 使用。');
 
 // 〔退回重寫〕輸入框那句。標了要你本人看的一定再停；會自動放行的（風險低、有放行），重寫完不一定再停：完成條件核准過的看有沒有變，沒核准過的不停。
 export function returnAsk(job, data) {
   const auto = !job.look && (data?.risk?.value === 'low' || passedBy(job) !== null);
   const approved = !!data?.criteria?.replaces || data?.criteria?.version > 0;
-  const then = !auto ? '寫好會再停在這裡給你看' : approved ? '寫好後完成條件跟核准過的不同才會再停下，一樣就直接往下做' : '審過就直接往下做，不會再停下給你看';
-  return `計畫哪裡要改？寫一句按〔退回重寫〕，AI 帶著這句重寫，${then}`;
+  const then = !auto ? '完成後會再次等待核准' : approved ? '僅在完成條件與已核准版本不同時才會停止，否則直接執行' : '審查通過後直接執行，不再等待核准';
+  return `請說明計畫需修改之處，再按〔退回重寫〕；AI 將依此重寫，${then}`;
 }
 
 // 最後一次逐條判照的不是現在這一版：說一句，合併頁多說怎麼重判。都一樣或沒判過回 null。
 export function criteriaStale(c, merge) {
   const j = c?.judged_version;
   if (!Number.isFinite(j) || j === c?.version) return null;
-  return merge ? `上次逐條判是照第 ${j} 版；要照新條件重判，按〔退回去修〕。` : `上次逐條判是照第 ${j} 版。`;
+  return merge ? `上次依第 ${j} 版判定；如需依新條件重新判定，請按〔退回修改〕。` : `上次依第 ${j} 版判定。`;
 }
 
 // 控制程式自己那格重試中（`ai.retry`）的動作代號 → [做什麼, 做成了怎麼說]。格式說明「### `ai`」那段 `action` 的第二份
 // （format-sync 測試比代號）。不認得的照原代號寫。
 export const RETRY_ACTION = {
-  push_branch: ['推分支到 GitHub', '推上去'],
-  open_pr: ['開 PR', '開成'],
-  wait_ci: ['等自動檢查', '等到結果'],
-  merge: ['合併', '合成'],
+  push_branch: ['推送分支至 GitHub', '推送完成'],
+  open_pr: ['建立 PR', '建立完成'],
+  wait_ci: ['等待自動檢查', '取得結果'],
+  merge: ['合併', '合併完成'],
 };
-// 這個動作是你按了什麼才跑的（`ai.retry.after_you`）→ [按過／勾過, 按鈕名]。同上那段 `after_you` 的第二份；不認得的當成 null。
+// 這個動作是你按了什麼才跑的（`ai.retry.after_you`）→ [已按／已勾選, 按鈕名]。同上那段 `after_you` 的第二份；不認得的當成 null。
 export const RETRY_AFTER_YOU = {
-  pr_merge: ['按過', '合併'],
-  pr_merge_agree: ['勾過', '檢查過了就自己合'],
-  job_through: ['按過', '做到好'],
+  pr_merge: ['已按', '合併'],
+  pr_merge_agree: ['已勾選', '檢查通過後自動合併'],
+  job_through: ['已按', '做到好'],
 };
-export const retryName = (action) => own(RETRY_ACTION, action)?.[0] ?? String(action ?? '這一步');
+export const retryName = (action) => own(RETRY_ACTION, action)?.[0] ?? String(action ?? '此步驟');
 export const retryBy = (r) => own(RETRY_AFTER_YOU, r?.after_you);
-// 中文接英文字中間空一格：「開 PR 時」「合併時」。
+// 中文接英文字中間空一格：「建立 PR 時」「合併時」。
 const thenSpace = (s) => (/[A-Za-z0-9]$/.test(s) ? `${s} ` : s);
 
-// 列上第二行：你按過的寫「你按過〔合併〕，還沒合成：…」，自己一路走的寫「推分支到 GitHub 時一直回錯：…」。
+// 列上第二行：你按過的寫「已按〔合併〕，尚未合併完成：…」，自己一路走的寫「推送分支至 GitHub 時持續發生錯誤：…」。
 export function retrySentence(r, now, timeZone) {
   const by = retryBy(r);
-  const done = own(RETRY_ACTION, r.action)?.[1] ?? '做成';
-  const head = by ? `你${by[0]}〔${by[1]}〕，還沒${done}` : `${thenSpace(retryName(r.action))}時一直回錯`;
-  return `${head}：已經試了 ${r.attempt} 次，${whenLabel(r.next_at, now, timeZone)} 再試一次。`;
+  const done = own(RETRY_ACTION, r.action)?.[1] ?? '完成';
+  const head = by ? `${by[0]}〔${by[1]}〕，尚未${done}` : `${thenSpace(retryName(r.action))}時持續發生錯誤`;
+  return `${head}：已重試 ${r.attempt} 次，將於 ${whenLabel(r.next_at, now, timeZone)} 再次重試。`;
 }
 
 // 「最晚」那行：停下後卡上照現有規則給按鈕，這裡不寫按鈕名。
-export const retryLast = (r, now, timeZone) => `${whenLabel(r.give_up_at, now, timeZone)} 還不行就停下，移到「等你」。`;
+export const retryLast = (r, now, timeZone) => `至 ${whenLabel(r.give_up_at, now, timeZone)} 仍未成功即停止，並移至「需要處理」。`;
 
 // ---- 〔做到好〕（B83；每件的 through）----
 
 // 停在合併、沒自己合的原因（`through.stopped.why`）→ [沒有原話時的句子, 有原話時接在前面的字]。
 // 格式說明「### `through`」那段 `why` 的第二份（format-sync 測試比代號）。不認得的當 other。
-const WORDS_WAIT = `你在〔對話〕說的話${NOT_DONE}`;
-const WORDS_STOP = `${WORDS_WAIT}，看過再決定要不要合`;
-const WORDS_ABOVE = '停下來了：上面那幾句還沒有 AI 照做';
+const WORDS_WAIT = `〔對話〕中尚有未處理的留言`;
+const WORDS_STOP = `${WORDS_WAIT}，請檢視後決定是否合併`;
+const WORDS_ABOVE = '已停止：上方留言尚未處理';
 export const THROUGH_STOP = {
-  not_latest: ['PR 上的不是最新那一版，按〔合併〕會合進這個舊版。要最新的就按〔退回去修〕，做到好會跟著停；主分支動過、合不成的，先按〔送回去修〕，再按〔退回去修〕'],
-  not_reviewed: ['最後一次改完之後，還沒有另一個 AI 審過'],
-  criteria_changed: ['審過之後你改了完成條件'],
-  old_table: ['這件是照舊的步驟表做的，判斷不了該不該先給你看'],
-  guarded: ['改到自動檢查的設定或檢查腳本', '改到自動檢查的設定或檢查腳本：'],
-  look_first: ['審的 AI 沒說要不要先給你看', '審的人說要先給你看——'],
-  ui_not_seen: ['改到畫面，開工前說不用畫示意圖：先看「改完的畫面」再決定'],
-  others: ['PR 裡有別人推的提交，沒有審過'],
-  only_you: ['改到你指定要自己按合併的檔'],
+  not_latest: ['PR 上並非最新版本，按〔合併〕會合併此舊版本。如需最新版本，請按〔退回修改〕，做到好會一併停止；若因主分支已變更而無法合併，請先按〔送回修正〕，再按〔退回修改〕'],
+  not_reviewed: ['最後一次修改後尚未經 AI 審查'],
+  criteria_changed: ['審查後完成條件已變更'],
+  old_table: ['此工作依舊版步驟表執行，無法判斷是否需要本人檢視'],
+  guarded: ['修改了自動檢查設定或檢查腳本', '修改了自動檢查設定或檢查腳本：'],
+  look_first: ['審查 AI 未說明是否需要本人檢視', '審查 AI 要求本人檢視：'],
+  ui_not_seen: ['修改了畫面，但開始前判定不需示意圖：請先檢視「完成畫面」再決定'],
+  others: ['PR 含外部提交，尚未審查'],
+  only_you: ['修改了指定由本人合併的檔案'],
   words_waiting: [WORDS_STOP],
-  other: ['停在合併，等你按'],
+  other: ['停在合併階段，等待按〔合併〕'],
 };
 export function throughStopText(stopped) {
   const [bare, lead] = own(THROUGH_STOP, stopped?.why) ?? THROUGH_STOP.other;
@@ -1009,72 +1009,72 @@ export const throughSince = (job, timeZone) => (isTime(job?.through?.at) ? `${cl
 
 // 按了就會合進去時，你在〔對話〕說過、還沒有 AI 照做的話（整包的 `words`）；其他時候後端給空的。
 export const waitingWords = (job) => listOf(job?.words);
-// 會合進去的那顆叫什麼：有這種話時前面加「這幾句不用了，」，沒有就照原字。引用按鈕名的句子也用它，兩邊才對得上。
-export const settleLabel = (job, label) => (waitingWords(job).length ? `這幾句不用了，${label}` : label);
+// 會合進去的那顆叫什麼：有這種話時前面加「忽略留言並」，沒有就照原字。引用按鈕名的句子也用它，兩邊才對得上。
+export const settleLabel = (job, label) => (waitingWords(job).length ? `忽略留言並${label}` : label);
 
 // 摘要最上面「做到好」那格：停下的原因、開著，或移出本週了要怎麼接著做、怎麼停。沒開是 null。
 // 還沒人照做的話列在這格上面（`waitingWords`），這裡不再講一次；引用的按鈕名跟卡上的一樣。
 export function throughLine(job, timeZone) {
   const since = throughSince(job, timeZone);
   if (!since) return null;
-  if (job.place !== 'this_week') return '開著，移回本週才接著做；要停先移回本週。';
-  if (!job.through.stopped) return `開著（${since}）`;
+  if (job.place !== 'this_week') return '已開啟，移回本週後繼續；如需停止，請先移回本週。';
+  if (!job.through.stopped) return `已開啟（${since}）`;
   if (waitingWords(job).length) {
     const { why } = job.through.stopped;
     if (why === 'words_waiting') return WORDS_ABOVE;
-    if (why === 'not_latest') return `停下來了：PR 上的不是最新那一版，按〔${settleLabel(job, '合併')}〕會合進這個舊版。要最新的就按〔${atMerge(job) ? '退回去修' : '送回去修'}〕，做到好會跟著停`;
+    if (why === 'not_latest') return `已停止：PR 上並非最新版本，按〔${settleLabel(job, '合併')}〕會合併此舊版本。如需最新版本，請按〔${atMerge(job) ? '退回修改' : '送回修正'}〕，做到好會一併停止`;
   }
-  return `停下來了：${throughStopText(job.through.stopped)}`;
+  return `已停止：${throughStopText(job.through.stopped)}`;
 }
 
-// 摘要最上面「自己合」那格：沒開〔做到好〕、勾了〔檢查過了就自己合〕，卻停在合併卡：還有話沒照做、或改到你指定的檔（你按過〔合併〕、還算數的不是因為它）
+// 摘要最上面「自動合併」那格：沒開〔做到好〕、勾了〔檢查通過後自動合併〕，卻停在合併卡：還有話沒照做、或改到你指定的檔（你按過〔合併〕、還算數的不是因為它）
 // （`facts` 是面板的，還沒抓好時不知道）。其他是 null。
 export function agreedLine(job, facts) {
   if (job.grants?.merge !== true || job.through || !atMerge(job)) return null;
   if (waitingWords(job).length) return WORDS_ABOVE;
   const yours = facts?.only_you;
-  return yours?.total > 0 && !yours.pressed ? `停下來了：${throughStopText({ why: 'only_you' })}` : null;
+  return yours?.total > 0 && !yours.pressed ? `已停止：${throughStopText({ why: 'only_you' })}` : null;
 }
 
 // ---- 計畫標了要你本人看（每件的 look）----
 
 // 誰標的。格式說明「### `look`」那段 `who` 的第二份（format-sync 測試比代號）。
-export const LOOK_WHO = { you: '你標的', editor: '編輯器裡的 AI 標的', review: '審計畫的 AI 標的' };
+export const LOOK_WHO = { you: '由本人標記', editor: '由編輯器中的 AI 標記', review: '由審查計畫的 AI 標記' };
 const ended = (s) => s.trim().replace(/[。.]$/, '');
-// 「要你本人看」那列：[誰標的, 為什麼, 其他每行一句]；沒標是 null。
+// 「指定本人檢視」那列：[誰標的, 為什麼, 其他每行一句]；沒標是 null。
 export function lookLine(look) {
   if (!look) return null;
   const why = typeof look.why === 'string' && look.why.trim() ? `：${ended(look.why)}。` : '。';
-  const review = typeof look.review_why === 'string' && look.review_why.trim() ? `審計畫的 AI 也標了：${ended(look.review_why)}。` : null;
-  return [own(LOOK_WHO, look.who) ?? '有人標的', why, [review, look.late === true ? '這份計畫已經過了，退回重寫時才會停下給你看。' : null].filter(Boolean)];
+  const review = typeof look.review_why === 'string' && look.review_why.trim() ? `審查計畫的 AI 亦已標記：${ended(look.review_why)}。` : null;
+  return [own(LOOK_WHO, look.who) ?? '已標記', why, [review, look.late === true ? '此計畫已通過，退回重寫時才會停止並等待檢視。' : null].filter(Boolean)];
 }
 
 // 計畫會自己過的例外：審計畫的 AI 每一輪都能說要先給你看。
-export const UNLESS_ASKED = '除非審計畫的 AI 說要先給你看';
+export const UNLESS_ASKED = '除非審查 AI 要求本人檢視';
 // 沒標時計畫審過就會自己過，是因為什麼（多一種授權時加在 `PASSED_BY`，「風險」那列與拿掉前那句一起跟著）；沒有是 null。
 // 上面的統籌工作勾的（`lead_plan`）排最後：這件自己有放行時寫自己的。
-const byLead = (job) => `${typeof job.parent?.title === 'string' ? `「${job.parent.title}」` : '上面的統籌工作'}勾了〔子線計畫審過就直接做〕`;
-export const PASSED_BY = { through: () => '開著〔做到好〕', plan: () => '你勾了〔計畫審過就直接做〕', children_plan: byLead };
+const byLead = (job) => `${typeof job.parent?.title === 'string' ? `「${job.parent.title}」` : '上層統籌工作'}已勾選〔子工作計畫審查通過後直接執行〕`;
+export const PASSED_BY = { through: () => '已開啟〔做到好〕', plan: () => '已勾選〔計畫審查通過後直接執行〕', children_plan: byLead };
 export const passedBy = (job) => (job.through ? PASSED_BY.through() : job.grants?.plan === true ? PASSED_BY.plan() : job.lead_plan === true ? byLead(job) : null);
 // 標了的照後端算的 `look.by`：勾著的不一定過得了眼前這份（計畫交了才勾的），不能照勾了哪幾個猜。
-const lookBy = (job) => (own(PASSED_BY, job.look?.by) ?? (() => '先前放行過'))(job);
+const lookBy = (job) => (own(PASSED_BY, job.look?.by) ?? (() => '先前已放行'))(job);
 // 拿掉標記之前先寫會怎樣，照後端算的 `look.off`。格式說明「### `look`」那段 `off` 的第二份；不認得的只寫拿掉標記。
 // `low`（風險一起改成低）的句子要面板的風險，在 views.js 的 lowerSure。
 export const LOOK_OFF = {
   low: null,
-  grant: (job, but) => `${lookBy(job)}：拿掉之後，計畫審過就直接開始做，${UNLESS_ASKED}。${but}`,
-  high: (job) => `只拿掉標記${job.buttons?.B76?.check?.risk === 'high' ? '，風險還是高' : ''}：計畫寫好照舊停下等你核准。`,
-  once: (job, but) => `只拿掉標記：眼前這份計畫審過照舊停下等你核准；退回重寫的那份審過就直接開始做，${UNLESS_ASKED}。${but}`,
-  rule: () => '只拿掉標記：計畫停不停照步驟表的條件，可能不會停下給你看。',
-  go: (job) => `${lookBy(job)}：拿掉之後，這份計畫就算你核准了，會直接開始做。`,
-  stay: () => '只拿掉標記：這份計畫照舊停著等你核准。',
-  later: () => '只拿掉標記：正在做的不受影響，退回重寫時不會因為它停下。',
+  grant: (job, but) => `${lookBy(job)}：移除後，計畫審查通過即直接執行，${UNLESS_ASKED}。${but}`,
+  high: (job) => `僅移除標記${job.buttons?.B76?.check?.risk === 'high' ? '，風險仍為高' : ''}：計畫完成後仍會停止並等待核准。`,
+  once: (job, but) => `僅移除標記：目前的計畫審查通過後仍會等待核准；退回重寫的版本審查通過即直接執行，${UNLESS_ASKED}。${but}`,
+  rule: () => '僅移除標記：計畫是否停止依步驟表條件決定，可能不會等待檢視。',
+  go: (job) => `${lookBy(job)}：移除後，此計畫視為已核准並直接執行。`,
+  stay: () => '僅移除標記：此計畫仍會等待核准。',
+  later: () => '僅移除標記：進行中的工作不受影響，退回重寫時不會因此停止。',
 };
-export const lookOff = (job, but = '') => (own(LOOK_OFF, job.look?.off) ?? (() => '只拿掉標記。'))(job, but);
+export const lookOff = (job, but = '') => (own(LOOK_OFF, job.look?.off) ?? (() => '僅移除標記。'))(job, but);
 // 標了、計畫還沒過：審過一定會停，哪種放行都一樣。
 const willLook = (job) => !!job.look && job.look.late !== true;
 // 「已放行」標籤滑過去那句。勾的時候已經交出來的那份不會自己過（後端只認勾了之後才交的），要寫出來。
-export const planTip = (job) => `你勾過「計畫審過就直接做」：這件的計畫審過就動手，不等你核准。勾的時候已經交出來的那份照舊停下等你核准，退回重寫的那份才會自己過；核准過的完成條件有變會先停下給你看${willLook(job) ? '。這件標了要你本人看，還是會停' : ''}`;
+export const planTip = (job) => `你勾過「計畫審查通過後直接執行」：這件的計畫審過就動手，不等你核准。勾的時候已經交出來的那份照舊停下等你核准，退回重寫的那份才會自己過；核准過的完成條件有變會先停下給你看${willLook(job) ? '。這件標了要你本人看，還是會停' : ''}`;
 
 // 按〔做到好〕第一下之後那句：只寫這件後面還有的關卡（後端給的 `buttons.B83.ahead`）。
 export function throughSure(job) {
@@ -1084,39 +1084,39 @@ export function throughSure(job) {
   const held = willLook(job);
   const changed = has('approve_plan_changed') && !held;
   const asks = [
-    job.state === 'not_started' ? (job.waits_for ? '等到了就開始。' : '會馬上開始。') : '',
-    has('confirm_direction') ? '方向還是會問你一次。' : '',
-    has('confirm_start') ? 'AI 寫好要改什麼，照舊等你看過按〔開始〕。' : '',
-    changed && atPlan ? '完成條件變了，這份計畫還是要你看過按〔核准〕。' : '',
+    job.state === 'not_started' ? (job.waits_for ? '條件達成後開始。' : '將立即開始。') : '',
+    has('confirm_direction') ? '方向仍需確認一次。' : '',
+    has('confirm_start') ? 'AI 擬定修改內容後，仍會等待檢視並按〔開始〕。' : '',
+    changed && atPlan ? '完成條件已變更，此計畫仍需檢視並按〔核准〕。' : '',
   ].join('');
   const passes = [
-    has('mockup') ? '示意圖不再給你看' : null,
+    has('mockup') ? '示意圖不再等待檢視' : null,
     // 停在核准計畫時按下去，眼前這份當場過。
-    !has('approve_plan') || held ? null : atPlan ? '這份計畫就算你核准了' : '計畫審過就往下做',
-    changed && !atPlan ? '計畫審過、完成條件也沒變就往下做，變了會先停下給你看' : null,
+    !has('approve_plan') || held ? null : atPlan ? '此計畫視為已核准' : '計畫審查通過後直接執行',
+    changed && !atPlan ? '計畫審查通過且完成條件未變更時直接執行，若有變更則先停止並等待檢視' : null,
   ].filter(Boolean).join('，');
   const then = has('confirm_direction') || has('confirm_start') || (changed && atPlan) ? '之後' : '';
   // 標了的，後端給的 `ahead` 不一定有核准計畫（步驟表的條件會跳過它），照樣會停。
-  const stops = held ? `${passes ? `${then}${passes}。` : ''}計畫標了要你本人看，還是會停下等你按〔核准〕。之後` : `${then}${passes ? `${passes}；` : ''}`;
-  return `${asks}${stops}檢查過、另一個 AI 審過就合進去。出錯或要先給你看的會停下來找你。`;
+  const stops = held ? `${passes ? `${then}${passes}。` : ''}計畫已指定本人檢視，仍會停止並等待按〔核准〕。之後` : `${then}${passes ? `${passes}；` : ''}`;
+  return `${asks}${stops}通過檢查與 AI 審查後自動合併。發生錯誤或需本人檢視時會停止並通知。`;
 }
 
 // ---- AI 被擋下的動作（面板的 denied）----
 // 終端機的 `foreman job show` 另有一份一樣的對照（cmd_job/text.rs 的 denied_lines），兩邊的測試都照 denied-said.json 比。
 
-const DENIED_ACT = { Bash: '想下指令', Read: '想讀', Write: '想寫', Edit: '想改' };
+const DENIED_ACT = { Bash: '嘗試執行指令', Read: '嘗試讀取', Write: '嘗試寫入', Edit: '嘗試修改' };
 
 // 想做什麼：照工具換字；控制程式不認得的工具名是空字串。
 export function deniedAct(d) {
-  if (!d.tool) return '想做一件控制程式不認得的事';
-  return own(DENIED_ACT, d.tool) ?? `想用 ${d.tool}`;
+  if (!d.tool) return '嘗試執行系統無法識別的操作';
+  return own(DENIED_ACT, d.tool) ?? `嘗試使用 ${d.tool}`;
 }
 
 // 誰擋的。`model-off` 是模型判斷那層沒開著時清單代它擋用的規則名。
 export function deniedWho(d) {
-  if (!d.layer) return '沒記到是誰擋的';
-  if (d.layer === 'list') return d.rule === 'model-off' ? '模型判斷沒開著' : '控制程式的清單擋的';
-  if (d.layer !== 'claude_code') return `${d.layer} 擋的`;
-  if (!d.by) return 'Claude Code 自己擋的';
-  return d.by === 'auto_mode' ? '模型判斷擋的' : `${d.by} 擋的`;
+  if (!d.layer) return '未記錄拒絕來源';
+  if (d.layer === 'list') return d.rule === 'model-off' ? '模型判斷未啟用' : '由系統清單拒絕';
+  if (d.layer !== 'claude_code') return `由 ${d.layer} 拒絕`;
+  if (!d.by) return '由 Claude Code 拒絕';
+  return d.by === 'auto_mode' ? '由模型判斷拒絕' : `由 ${d.by} 拒絕`;
 }

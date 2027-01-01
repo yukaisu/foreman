@@ -161,7 +161,7 @@ pub fn merges_next(status: &Status, table: &Table, pr: Option<&str>) -> bool {
 }
 
 /// 停在合併那格沒做完、按下去就會合進去（`merges_next`）時，前面最近那道合併關卡：（它是第幾格, 它退回到第幾格）。
-/// 你說過的話還沒有 AI 照做時，〔送回去修〕當成在那一關退回，直接到寫程式那格，不先回等檢查。
+/// 你說過的話還沒有 AI 照做時，〔送回修正〕當成在那一關退回，直接到寫程式那格，不先回等檢查。
 /// 本來就送不回去的（合併那格沒寫退回到哪）、那一關沒寫 `reject_to` 的回 `None`，照舊。
 /// 換狀態的（`store/apply.rs`）、寫退到哪一格的（網頁、`job retry --send-back`）都問它，才不會寫錯格。
 pub fn fix_from_merge(status: &Status, table: &Table, pr: Option<&str>) -> Option<(usize, usize)> {

@@ -174,14 +174,16 @@ pub fn not_ready(name: &str, check: &ProjectCheck, table: &Table) -> Option<Stri
     Some(match (&check.state, running) {
         (CheckState::Passed { .. }, _) => return None,
         (_, Some(l)) => format!(
-            "專案 {name} 正在查跑不跑得起來（工作 {}），查完才開得了工作",
+            "專案 {name} 正在檢查能否執行（工作 {}），完成後才能建立工作",
             l.job
         ),
-        (CheckState::Failed { .. }, None) => format!("專案 {name} 查過、還不能開工作"),
+        (CheckState::Failed { .. }, None) => format!("專案 {name} 未通過檢查，目前無法建立工作"),
         (CheckState::Unknown, None) if !check.has_checks => {
-            format!("專案 {name} 沒登記檢查腳本，開不了改程式的工作（討論、量測這類照樣開得了）")
+            format!(
+                "專案 {name} 尚未登記檢查腳本，無法建立修改程式的工作（仍可建立討論、量測等工作）"
+            )
         }
-        (CheckState::Unknown, None) => format!("專案 {name} 還沒查過跑不跑得起來"),
+        (CheckState::Unknown, None) => format!("專案 {name} 尚未檢查能否執行"),
     })
 }
 

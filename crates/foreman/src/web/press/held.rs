@@ -9,10 +9,10 @@
 //! 刻意這樣，改之前先讀：
 //! - 計時在控制程式，不在網頁：關掉網頁、控制程式重開都照樣到時送出，剛好一次（`store/apply.rs` 的 `held`
 //!   先看那筆還沒結束才寫，寫與標 sent 同一筆；`tests/engine_crash.rs` 的 `held_crash` 守）。
-//! - 一個 `slot` 是一件在等的事：〔併進〕是 `merge:<工作>`（一件最多一筆，B66 復原），答題的〔選項〕是
+//! - 一個 `slot` 是一件在等的事：〔併入〕是 `merge:<工作>`（一件最多一筆，B66 復原），答題的〔選項〕是
 //!   `question:<題號>`（一題最多一筆，B74 帶那筆的編號復原：兩題同時在等時，一顆按鈕的比對值放不下兩筆）。
 //!   同一個 `slot` 10 秒內再按，舊的收成 replaced、重算 10 秒。
-//! - 到時怎麼送照 `slot` 種類分：〔併進〕比版本號（送出時帶按下時看到的版本號）——10 秒內本來不該有別的改動，
+//! - 到時怎麼送照 `slot` 種類分：〔併入〕比版本號（送出時帶按下時看到的版本號）——10 秒內本來不該有別的改動，
 //!   有就代表別的分頁或 AI 動過，不照舊的意思做，標 refused、頁頂提醒，使用者看到再自己按。
 //!   〔選項〕照格式不比版本號（連答兩題時第一題送出就會讓版本號加一），只比「還沒答、題目原文沒變」
 //!   （`store/apply.rs` 的 `answer`，跟巡查到期照預設答同一支）。
@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 /// 按下到真的送出等多久。使用者定的（格式說明「`held`」那節有為什麼）。
 pub const WAIT_MS: Millis = 10_000;
 
-/// 〔併進〕在等的那件事：一件工作最多一筆。
+/// 〔併入〕在等的那件事：一件工作最多一筆。
 pub fn merge_slot(job: JobId) -> String {
     format!("merge:{job}")
 }
@@ -65,7 +65,7 @@ pub fn listed(rows: &[HeldRow]) -> Value {
     Value::Array(list)
 }
 
-/// 到時要送的動作與摘要那句開頭（「〔併進〕」）；讀不懂、不認得的 `slot` 回 `None`。
+/// 到時要送的動作與摘要那句開頭（「〔併入〕」）；讀不懂、不認得的 `slot` 回 `None`。
 fn fire_act(row: &HeldRow) -> Option<(FireAct, &'static str)> {
     let press: Value = serde_json::from_str(&row.press).ok()?;
     let job = row.job?;
@@ -88,7 +88,7 @@ fn fire_act(row: &HeldRow) -> Option<(FireAct, &'static str)> {
         },
         grasp: Some(grasp),
     };
-    Some((FireAct::Move(act), "〔併進〕"))
+    Some((FireAct::Move(act), "〔併入〕"))
 }
 
 /// 〔選項〕按下時存的：`input.key` 選哪個、`check.text` 按的時候看到的題目原文。

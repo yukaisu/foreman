@@ -58,7 +58,7 @@ fn three_make_one_batch_that_waits_for_you() {
     assert_eq!(t.status(from), Status::Done);
     t.shows(from, &["在小事清單第 1 件：甲", "在小事清單第 2 件：乙"]);
     let day = foreman::taipei::day(NOW + 3 * DAY);
-    let waits = |n| format!("還差 {n} 件湊滿三件，或放滿三天（{day}）就開成一件工作");
+    let waits = |n| format!("累積滿三件（尚差 {n} 件）或放置滿三天（{day}）後，將建立一件工作");
     assert_eq!(t.list()[0].status, waits(1));
     let other = SaidLeftover {
         other_project: Some("別的".to_string()),
@@ -97,7 +97,7 @@ fn the_page_gets_the_same_list() {
     t.wrapped(&[THREE[0]]);
     t.ticks(1);
     let day = foreman::taipei::day(NOW + 3 * DAY);
-    let waits = format!("還差 2 件湊滿三件，或放滿三天（{day}）就開成一件工作");
+    let waits = format!("累積滿三件（尚差 2 件）或放置滿三天（{day}）後，將建立一件工作");
     assert_eq!(page(&t), [("\"甲\"".into(), vec![1], None, Some(waits))]);
     t.left(vec![
         same("也是甲", "ai", 1),
@@ -112,7 +112,7 @@ fn the_page_gets_the_same_list() {
     t.drop_it(3);
     for (_, _, job, waits) in page(&t) {
         assert_eq!(job, None);
-        assert!(waits.unwrap().starts_with("放回來的"));
+        assert!(waits.unwrap().starts_with("已移回清單"));
     }
 }
 
@@ -140,7 +140,7 @@ fn three_days_or_five_at_most() {
     let seven = ["1", "2", "3", "4", "5", "6", "7"].map(|w| (w, "ai"));
     t.wrapped(&seven);
     assert!(t.ticks(9).is_empty(), "前一批還沒合併");
-    assert_eq!(t.list()[1].status, "等前一批合併：工作 2");
+    assert_eq!(t.list()[1].status, "等待前一批合併：工作 2");
     t.hand_over(2, Vec::new(), &[1], &[]);
     assert_eq!(t.ticks(2), [4]);
     assert_eq!(t.states(), "done batch batch batch batch batch open open");
@@ -227,7 +227,7 @@ fn what_just_came_back_does_not_fill_the_next_batch() {
     assert!(t.ticks(4).is_empty(), "前一批還沒合併");
     t.drop_it(2);
     let day = foreman::taipei::day(t.now + 3 * DAY);
-    let waits = format!("放回來的，放滿三天（{day}）再開");
+    let waits = format!("已移回清單，放置滿三天（{day}）後再建立工作");
     assert_eq!(t.list()[0].status, waits);
     assert_eq!(t.ticks(5), [4]);
     assert_eq!(t.states(), "open open open batch batch batch");
@@ -239,7 +239,7 @@ fn it_waits_until_everything_is_collected() {
     let mut t = t("list-four");
     t.wrapped(&[THREE[0], THREE[1], THREE[2], ("丁", "ai")]);
     assert!(t.ticks(3).is_empty());
-    assert_eq!(t.list()[0].status, "等工作 1 的小事都收進來");
+    assert_eq!(t.list()[0].status, "等待工作 1 的小事收齊");
     assert_eq!(t.ticks(1), [2]);
     assert_eq!(t.states(), "batch batch batch batch");
 }
@@ -410,7 +410,7 @@ fn it_waits_for_jobs_that_are_handing_over() {
     t.busy_in("別的");
     t.left(THREE.map(|(what, kind)| item(what, kind)).to_vec());
     assert!(t.ticks(6).is_empty());
-    assert_eq!(t.list()[0].status, "等工作 1 交接完");
+    assert_eq!(t.list()[0].status, "等待工作 1 交接完成");
     t.give(late, 1, &[("甲的另一種說法", "ai")]);
     assert_eq!(t.ticks(1), [4]);
     assert_eq!(t.states(), "batch batch batch batch");
@@ -476,7 +476,7 @@ fn a_batch_that_cannot_open_says_why_and_recovers() {
     assert_eq!(done, LeftoverDone::NotNow);
 }
 
-/// 收進清單的、放回清單的都不能〔拿回來〕：拿回來會變兩件。
+/// 收進清單的、放回清單的都不能〔取回〕：拿回來會變兩件。
 #[test]
 fn what_is_on_the_list_cannot_be_taken_back() {
     let t = batch("list-back");
@@ -528,7 +528,7 @@ fn the_story_and_the_command_name_every_item() {
     assert!(about.contains(want), "{about}");
     // 指令讀真的時鐘，測試的時間早就過了三天。
     let want = "foreman\n  2 甲　工作 2、工作 3　這一批，工作 4\n  3 乙　工作 2　這一批，工作 4\n  4 丙　工作 3　這一批，工作 4\n\
-         別的\n  1 店名　工作 1　馬上開成一批\n"
+         別的\n  1 店名　工作 1　即將建立工作\n"
     .to_string();
     assert_eq!(list(&t), want);
     let read = Reader::open(&t.db).unwrap();

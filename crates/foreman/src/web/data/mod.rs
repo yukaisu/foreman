@@ -104,7 +104,7 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             health.push(json!({"raw": raw, "since": since}));
         }
         if let Some((raw, since)) = gate.trouble() {
-            let raw = format!("控制程式有一件事一直做不成：{raw}");
+            let raw = format!("系統有一項作業持續失敗：{raw}");
             health.push(json!({"raw": raw, "since": since}));
         }
         if let Some((raw, since)) = backup.filter(|(raw, _)| !raw.is_empty()) {
@@ -187,16 +187,16 @@ pub fn tidy_failing_raw(t: &TidyFailing, now: Millis) -> String {
         .since
         .map_or_else(|| "之前".to_string(), |at| crate::taipei::clock(now, at));
     let next = if t.running {
-        format!("正在試第 {} 次", t.tries + 1)
+        format!("正在進行第 {} 次嘗試", t.tries + 1)
     } else {
         match t.next_at {
             Some(at) => format!("下次 {}", crate::taipei::clock(now, at)),
             None => "下次時間不明".to_string(),
         }
     };
-    let detail = t.detail.as_deref().unwrap_or("沒寫原因");
+    let detail = t.detail.as_deref().unwrap_or("未說明原因");
     format!(
-        "放棄的工作 #{}「{}」收尾還沒收完（從 {since} 起試了 {} 次，{next}）：{detail}",
+        "已放棄的工作 #{}「{}」尚未完成收尾（自 {since} 起已重試 {} 次，{next}）：{detail}",
         t.job, t.title, t.tries
     )
 }
@@ -215,7 +215,7 @@ pub fn stale_rate(total: i64, stale: i64) -> Option<String> {
     }
     let pct = (stale * 100 + total / 2) / total;
     Some(format!(
-        "最近 {STALE_DAYS} 天網頁按鈕按了 {total} 次，{stale} 次（{pct}%）回畫面過期，超過 5%，要回頭看版本號的比法"
+        "最近 {STALE_DAYS} 天的 {total} 次網頁操作中，{stale} 次（{pct}%）因畫面過期而失敗，超過 5%，需檢查版本比對方式"
     ))
 }
 
@@ -344,7 +344,7 @@ pub fn panel_gated(
     Ok((all, paused))
 }
 
-const NOT_WIRED: &str = "這一關還沒接上";
+const NOT_WIRED: &str = "此階段尚未支援";
 
 /// 每日整理的一天：檔在交易外面讀，交易裡只查哪幾則開成了工作。
 fn digest_panel(reader: &Reader, gate: &Gate, date: &str) -> Result<Value, Miss> {

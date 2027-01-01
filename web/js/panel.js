@@ -76,7 +76,7 @@ export function closePanel() {
   el.replaceChildren();
   onChange();
   // 焦點還給打開它的地方，鍵盤使用者不會掉到頁首：左欄清單、從清單點進去的一件還給左欄那一項
-  // （寬 640 以下左欄看不到，還給〔選單〕），其他還給選中那列的〔看摘要〕。
+  // （寬 640 以下左欄看不到，還給〔選單〕），其他還給選中那列的〔檢視摘要〕。
   const [kind, id] = key.split(':');
   if (kind === 'list' || kind === 'menu' || origin) {
     const entry = document.querySelector(`#side [data-entry="${CSS.escape(origin ?? id ?? '')}"]`);
@@ -170,7 +170,7 @@ function draw({ keepScroll = true } = {}) {
   const back = focus ? el.querySelector(focus) : null;
   // 捲動位置上面已經還回去，還焦點不再捲。
   if (back && !back.disabled) back.focus({ preventScroll: true });
-  // 按的那顆送完不見了（例：回報全文按〔看完了〕、考題送出後按鈕收掉）：焦點落在頁面最外層，移到面板標題，
+  // 按的那顆送完不見了（例：回報全文按〔標示已讀〕、考題送出後按鈕收掉）：焦點落在頁面最外層，移到面板標題，
   // 鍵盤使用者不會掉到頁首。清單另有更貼切的去處（最上面那行結果字），它會在這之後再移一次。
   else if (focus && !back && document.activeElement === document.body) document.getElementById('panel-title')?.focus({ preventScroll: true });
   lost = back?.disabled ? focus : null;

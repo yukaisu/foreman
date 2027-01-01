@@ -686,7 +686,7 @@ fn a_control_copy_off_its_branch_or_without_its_starting_point_is_kept() {
     s.hub_pr(1, &b, Some(&head));
     sh_git(&s.control(1), &["update-ref", "-d", "refs/foreman/base"]);
     let why = kept(&s, ask(&s, 10, Some(1), true), UNSEEN, "no-base");
-    assert!(why.contains("再按〔先不清〕"), "{why}");
+    assert!(why.contains("再按〔保留不清理〕"), "{why}");
 }
 
 #[test]

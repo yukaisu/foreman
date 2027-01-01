@@ -147,7 +147,7 @@ fn open_pr_stops_at_once_when_no_code_changed() {
     order.deadline = Some(now_ms() + 60_000 + 300);
     let why = broken(s.gh_act(&order));
     assert!(
-        why.contains("沒有改到程式碼") && why.contains("送回去修") && why.contains("放棄"),
+        why.contains("沒有改到程式碼") && why.contains("送回修正") && why.contains("放棄"),
         "{why}"
     );
     assert!(s.hub_state().prs.is_empty());

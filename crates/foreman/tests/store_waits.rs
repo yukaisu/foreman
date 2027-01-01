@@ -141,7 +141,7 @@ fn applied(d: WaitDone) -> Applied {
     }
 }
 
-/// 四種各設一次、按〔不再等待〕都接著做；還沒開始的從頭、做到一半的重做那一格。
+/// 四種各設一次、按〔結束等待〕都接著做；還沒開始的從頭、做到一半的重做那一格。
 #[test]
 fn all_four_kinds_are_kept_and_clearing_goes_on() {
     let t = T::new("waits_four");
@@ -263,15 +263,15 @@ fn when_the_other_job_is_dropped_it_stops_for_you() {
 fn what_cannot_be_waited_for_says_why() {
     let t = T::new("waits_refused");
     let (a, b, c) = (t.pending(), t.open(AI1), t.pending());
-    t.refused(a, WaitOn::Date(T0), "已經到了");
-    t.refused(a, WaitOn::Job(a), "不能等自己");
+    t.refused(a, WaitOn::Date(T0), "指定日期已過");
+    t.refused(a, WaitOn::Job(a), "不可等待此工作本身");
     t.refused(a, WaitOn::Job(999), "沒有工作 999");
-    t.refused(a, WaitOn::Outside("  ".into()), "要寫在等什麼");
-    t.refused(a, WaitOn::Notice("一\n二".into()), "一行");
+    t.refused(a, WaitOn::Outside("  ".into()), "請輸入等待內容");
+    t.refused(a, WaitOn::Notice("一\n二".into()), "單行");
     t.refused(a, WaitOn::Notice("字".repeat(61)), "最多 60 個字");
     t.set(b, WaitOn::Job(a)).unwrap();
-    t.refused(b, WaitOn::Notice("好了".into()), "已經在等了");
-    t.refused(a, WaitOn::Job(b), "會互相等");
+    t.refused(b, WaitOn::Notice("好了".into()), "已在等待中");
+    t.refused(a, WaitOn::Job(b), "互相等待而無法開始");
     // 混著開工作時寫好的先後：c 排在 b 後面，b 等 a，a 就不能等 c。
     let act = RearrangeAct {
         job: c,
@@ -285,11 +285,11 @@ fn what_cannot_be_waited_for_says_why() {
         editor: false,
     };
     t.w.handle().rearrange(act).unwrap();
-    t.refused(a, WaitOn::Job(c), "會互相等");
+    t.refused(a, WaitOn::Job(c), "互相等待而無法開始");
     let done = t.open(AI1);
     let run = t.status(done).run().unwrap();
     send(&t.w.handle(), done, passed(run, None), Actor::Program).unwrap();
-    t.refused(a, WaitOn::Job(done), "已經做完了");
+    t.refused(a, WaitOn::Job(done), "已完成，無需等待");
 }
 
 /// 等的那件被放棄之後，編輯器裡的 AI 不能改成等一件做完的來繞過使用者；使用者親手拿掉最後一件要等的，同一筆就開始。
@@ -468,10 +468,10 @@ fn a_choice_about_to_be_sent_blocks_the_wait() {
         into: None,
     };
     t.w.handle().held(hold).unwrap();
-    t.refused(job, WaitOn::Notice("好了".into()), "10 秒內會送出");
+    t.refused(job, WaitOn::Notice("好了".into()), "10 秒內送出");
 }
 
-/// 條件到了、額度不准：只記到了的時間（那一天，不是現在），再送一次什麼都沒寫；使用者按〔不再等待〕照樣開始。
+/// 條件到了、額度不准：只記到了的時間（那一天，不是現在），再送一次什麼都沒寫；使用者按〔結束等待〕照樣開始。
 #[test]
 fn held_back_by_the_pace_only_notes_when_it_was_met() {
     let t = T::new("waits_pace");
@@ -496,7 +496,7 @@ fn held_back_by_the_pace_only_notes_when_it_was_met() {
     assert!(matches!(a.job.status, Status::Running { step: 0, .. }));
 }
 
-/// 按過開始、在等日期的（沒有 `waits` 那一列）：到了卻被額度擋著時，〔不再等待〕按得動；還沒到的不收。
+/// 按過開始、在等日期的（沒有 `waits` 那一列）：到了卻被額度擋著時，〔結束等待〕按得動；還沒到的不收。
 #[test]
 fn clearing_starts_one_that_waited_since_it_was_opened() {
     let t = T::new("waits_opened");
@@ -583,7 +583,7 @@ fn a_job_with_children_cannot_wait_for_another() {
     let t = T::new("waits_kids");
     let (job, _, _) = to_children(&t.w.handle(), &t.db, "大工作");
     let other = t.pending();
-    t.refused(job, WaitOn::Job(other), "正在管底下的工作");
+    t.refused(job, WaitOn::Job(other), "正在管理子工作");
     let was = t.status(job);
     t.set(job, WaitOn::Date(T0 + DAY)).unwrap();
     t.clock.set(T0 + DAY);
@@ -735,7 +735,7 @@ fn when_it_cannot_be_done_the_question_stays_and_says_why() {
         seen: t.row(gone).version,
     };
     drop_job(&h, gone, "不做了", actor).unwrap();
-    for (n, (target, want)) in [(gone, "已經放棄了"), (999, "沒有工作 999")]
+    for (n, (target, want)) in [(gone, "已放棄，無法等待"), (999, "沒有工作 999")]
         .into_iter()
         .enumerate()
     {
@@ -1028,7 +1028,7 @@ fn a_wait_put_back_into_a_circle_is_refused() {
     t.set(other, WaitOn::Job(middle)).unwrap();
     let before = dump(&t.db);
     let got = t.reopen(job);
-    let want = format!("它要等工作 {other}，接回來會互相等");
+    let want = format!("此工作需等待工作 {other}，重新開啟會造成互相等待而無法開始");
     assert!(
         matches!(&got, Reopening::Refused(why) if why.contains(&want)),
         "{got:?}"
@@ -1037,7 +1037,7 @@ fn a_wait_put_back_into_a_circle_is_refused() {
 }
 
 /// 等的那件被放棄而停下、一格都沒做過就放棄：接回的是原本那件，按開始之後走得到最後，執行編號不重用。
-/// 開工作時就排好要等的（不是後來設的等待），接回後按開始照現有規則再停一次、等你按〔照樣開始〕。
+/// 開工作時就排好要等的（不是後來設的等待），接回後按開始照現有規則再停一次、等你按〔仍要開始〕。
 #[test]
 fn one_stopped_before_it_began_comes_back_as_itself() {
     let t = T::new("waits_back_stopped");

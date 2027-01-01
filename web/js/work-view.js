@@ -5,7 +5,7 @@ import { autoArea, choices, renderAct, reopenRow } from './work-act.js';
 import { COLUMNS, hits, lanesOf, visible } from './work-data.js';
 
 const $ = (id) => document.getElementById(id);
-const COLUMN = { goal: '定目標', answer: '找答案', make: '做出來', result: '看結果' };
+const COLUMN = { goal: '需求定義', answer: '分析規劃', make: '開發執行', result: '驗收' };
 const TYPE = { feature: ['功能開發', 'feat'], fix: ['修正錯誤', 'fix'], topic: ['討論與選型', 'disc'], measure: ['量測', 'meas'], document: ['文件', 'docu'] };
 const ENDED_SHOWN = 30;
 const sep = () => h('i', { class: 'sep' }, '·');
@@ -20,7 +20,7 @@ function tag(type) {
 const age = (a) => a && h('span', { class: `age d${a.level}` }, icon('w-clock', ''), a.text);
 
 // 按過〔做到好〕的標示；沒按過的不畫。停下來的換圖示、多寫一句，才不會以為它還會自己往下走。
-const THROUGH = { on: ['w-through', '做到好'], stopped: ['w-pause', '做到好，停下來了'] };
+const THROUGH = { on: ['w-through', '做到好'], stopped: ['w-pause', '做到好已停止'] };
 function through(c) {
   const t = THROUGH[c.through];
   return t && h('span', { class: `through ${c.through}` }, icon(t[0], ''), t[1]);
@@ -74,7 +74,7 @@ function columnHead(name, i, cards, cls) {
   const need = cards.filter((c) => c.kind === 'need').length;
   const wait = cards.length - upper(cards).length;
   return h('header', { class: `${cls}${need ? ' has-need' : ''}` }, icon(`w-${name}`, 'ph'), h('span', { class: 'no' }, `0${i + 1}`), h('h2', { class: 'nm' }, COLUMN[name]),
-    h('span', { class: 'cnt' }, h('b', {}, cards.length), need ? [sep(), h('span', { class: 'hs' }, `需要你處理 ${need}`)] : wait ? [sep(), h('span', {}, `等待中 ${wait}`)] : null));
+    h('span', { class: 'cnt' }, h('b', {}, cards.length), need ? [sep(), h('span', { class: 'hs' }, `需要處理 ${need}`)] : wait ? [sep(), h('span', {}, `等待中 ${wait}`)] : null));
 }
 
 function chips(model, env) {
@@ -89,7 +89,7 @@ function chips(model, env) {
 
 export function renderBoard(model, env) {
   const cards = visible(model.cards, env.pick, env.layout);
-  const empty = cards.length ? null : h('p', { class: 'empty' }, env.pick.need ? '現在沒有要你處理的工作。' : '這裡沒有還沒結束的工作。');
+  const empty = cards.length ? null : h('p', { class: 'empty' }, env.pick.need ? '目前沒有需要處理的工作。' : '目前沒有未結束的工作。');
   let body;
   if (env.layout === '2') {
     const all = [...model.lanes, { id: null, name: '未歸屬子專案', done: null }];
@@ -118,7 +118,7 @@ export function renderTop(model, env) {
     return h('button', { class: `seg${on ? ' on' : ''}`, type: 'button', 'aria-pressed': String(on), 'data-k': `project:${key}`, on: { click: () => env.on.project(key) } }, name, h('span', { class: 'n' }, n));
   };
   fill($('scope'), h('span', { class: 'thumb', 'aria-hidden': 'true' }),
-    h('button', { class: 'needbtn', type: 'button', id: 'only-need', 'aria-pressed': String(env.pick.need), 'data-k': 'need', on: { click: env.on.need } }, h('i', { class: 'dot' }), '需要你處理', h('span', { class: 'n' }, model.need)),
+    h('button', { class: 'needbtn', type: 'button', id: 'only-need', 'aria-pressed': String(env.pick.need), 'data-k': 'need', on: { click: env.on.need } }, h('i', { class: 'dot' }), '需要處理', h('span', { class: 'n' }, model.need)),
     seg(null, '全部', model.open), model.projects.map((p) => seg(p.name, p.name, p.n)));
   placeThumb();
   for (const b of document.querySelectorAll('[data-go]')) b.setAttribute('aria-pressed', String(b.dataset.go === env.layout));
@@ -136,11 +136,11 @@ export function placeThumb() {
 
 export function renderFoot(model, foot, env) {
   fill($('counts'),
-    model ? [h('span', { class: 'fn' }, `需要你處理 ${model.need}`), sep(), h('span', {}, `未結束 ${model.open}`)] : null,
-    model && (foot.other || foot.rest) ? [sep(), h('button', { type: 'button', id: 'other', 'data-k': 'other', on: { click: () => env.on.other('list') } }, foot.other ? `另有 ${foot.other} 件要處理` : '合併後剩下的事')] : null,
+    model ? [h('span', { class: 'fn' }, `需要處理 ${model.need}`), sep(), h('span', {}, `未結束 ${model.open}`)] : null,
+    model && (foot.other || foot.rest) ? [sep(), h('button', { type: 'button', id: 'other', 'data-k': 'other', on: { click: () => env.on.other('list') } }, foot.other ? `其他待處理事項 ${foot.other}` : '合併後遺留事項')] : null,
     model && foot.sys ? [sep(), h('a', { href: env.home(), id: 'sys', 'data-k': 'sys' }, h('b', {}, foot.sys.bold), foot.sys.text, foot.sys.more ? `（${foot.sys.more}）` : null)] : null,
-    model ? [sep(), h('a', { href: env.home(), id: 'old-home', 'data-k': 'old-home' }, '原本的首頁（每日整理、每週規劃、早會稿、回報等）')] : null,
-    foot.fresh ? [sep(), h('button', { type: 'button', id: 'fresh', 'data-k': 'fresh', on: { click: env.on.reload } }, '網頁換新版了，按這裡重新整理')] : null);
+    model ? [sep(), h('a', { href: env.home(), id: 'old-home', 'data-k': 'old-home' }, '舊版首頁（每日整理、每週規劃、早會稿、回報等）')] : null,
+    foot.fresh ? [sep(), h('button', { type: 'button', id: 'fresh', 'data-k': 'fresh', on: { click: env.on.reload } }, '網頁已更新，請按此重新整理')] : null);
   $('corner').hidden = !model;
   $('corner').setAttribute('aria-expanded', String(env.ended.open));
   if (model) fill($('corner'), '已結束 ', h('span', { class: 'n' }, model.ended.length));
@@ -178,7 +178,7 @@ export function sheet(view, tab, env) {
     env.on.tab(keys[(keys.indexOf(tab) + step + keys.length) % keys.length]);
   };
   let body;
-  try { body = view.body(tab); } catch (e) { body = h('p', {}, `這一頁畫不出來：${String(e?.message ?? e)}`); }
+  try { body = view.body(tab); } catch (e) { body = h('p', {}, `無法顯示此頁：${String(e?.message ?? e)}`); }
   return h('section', { class: 'sheet' },
     keys.length > 1 ? h('div', { class: 'tabs', role: 'tablist', 'aria-label': '內容分頁', on: { keydown: go } }, view.tabs.map((t) => h('button', { type: 'button', role: 'tab', id: `wtab-${t.key}`, 'aria-selected': String(t.key === tab), 'aria-controls': 'sheet-body', tabindex: t.key === tab ? 0 : -1, 'data-k': `tab:${t.key}`, on: { click: () => env.on.tab(t.key) } }, t.label))) : null,
     h('div', { class: `sb t-${tab}`, id: 'sheet-body', role: keys.length > 1 ? 'tabpanel' : null, 'aria-labelledby': keys.length > 1 ? `wtab-${tab}` : null }, body));
@@ -200,11 +200,11 @@ export function renderDrawer(d, it, nav, env, enter) {
     h('div', { class: 'dh' }, h('h3', {}, d.name), h('span', { class: 'id' }, d.code)),
     h('div', { class: 'brief' }, d.change ? h('p', {}, d.change) : null,
       h('div', { class: 'm' }, d.project ? h('span', {}, d.project) : null, tag(d.type), h('span', { class: `ph2 ${tone(d.column)}` }, icon(`w-${d.column}`, 'ph'), COLUMN[d.column]), d.incomplete ? h('span', {}, '資料不完整') : null,
-        d.from ? h('button', { class: 'from', type: 'button', title: d.from.title, 'data-k': 'from', on: { click: () => env.on.open(d.from.id) } }, `從 ${d.from.code} 來`) : null),
+        d.from ? h('button', { class: 'from', type: 'button', title: d.from.title, 'data-k': 'from', on: { click: () => env.on.open(d.from.id) } }, `來源：${d.from.code}`) : null),
       d.track ? h('div', { class: 'sts' }, d.track.names.map((n, i) => h('span', { class: `${tone(d.track.columns[i])} ${i < d.track.at ? 'past' : i === d.track.at ? 'cur' : ''}` }, n))) : null),
     h('div', { class: 'cards' }, h('section', { class: `story${need ? ' mine' : ''}` },
       h('div', { class: 'now-h' }, state(d.status), age(d.age)), h('dl', {}, d.rows.map(line)),
-      d.left ? h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'left', on: { click: () => env.on.other('list') } }, '看剩下的事')) : null, choices(it.job, env),
+      d.left ? h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'left', on: { click: () => env.on.other('list') } }, '檢視遺留事項')) : null, choices(it.job, env),
       d.note ? h('div', { class: 'memo', 'data-row': 'note' }, h('span', {}, '備註'), h('p', {}, d.note)) : null), sheet(it.view, it.tab, env)),
     renderAct(it.job, it.view, it.tab, env)));
   if (old === String(d.id)) box.querySelector('.cards').scrollTop = top;

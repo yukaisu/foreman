@@ -163,12 +163,12 @@ test('面板摘要的欄位名跟「面板的摘要」表一樣', () => {
   assert.deepEqual(SUMMARY_KEYS, names);
 });
 
-test('懂多少、要懂到多深：送出的代號與畫面上的字跟格式說明那段一樣', () => {
-  const line = doc.split('\n').find((l) => l.startsWith('**懂多少、要懂到多深**'));
-  assert.ok(line, '格式說明找不到「懂多少、要懂到多深」那段');
+test('熟悉程度、希望了解程度：送出的代號與畫面上的字跟格式說明那段一樣', () => {
+  const line = doc.split('\n').find((l) => l.startsWith('**熟悉程度、希望了解程度**'));
+  assert.ok(line, '格式說明找不到「熟悉程度、希望了解程度」那段');
   const read = (lead) => [...line.split(lead)[1].split(/[；。]/)[0].matchAll(/`([a-z]+)` ([^、]+)/g)].map((m) => [m[1], m[2]]);
-  assert.deepEqual(KNOW, read('你現在懂多少：'));
-  assert.deepEqual(DEPTH, read('要懂到多深：'));
+  assert.deepEqual(KNOW, read('目前熟悉程度：'));
+  assert.deepEqual(DEPTH, read('希望了解程度：'));
   // 沒選就送預設：要是代號，不是畫面上的字。
   assert.ok(KNOW.some(([code]) => code === KNOW_DEFAULT), KNOW_DEFAULT);
   assert.ok(DEPTH.some(([code]) => code === DEPTH_DEFAULT), DEPTH_DEFAULT);

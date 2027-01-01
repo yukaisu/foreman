@@ -249,7 +249,7 @@ fn can_wait(
 ) -> Result<WaitOn, StoreError> {
     let refuse = |why: String| Err(StoreError::WaitRefused { job: row.id, why });
     if is_upgrade(tx, row.id)? {
-        return refuse("它是步驟表改版的工作，先後由程式排".to_string());
+        return refuse("此為步驟表更新工作，順序由系統安排".to_string());
     }
     Ok(match on {
         WaitOn::Outside(w) => WaitOn::Outside(match words(w) {
@@ -260,7 +260,7 @@ fn can_wait(
             Ok(w) => w,
             Err(why) => return refuse(why),
         }),
-        WaitOn::Date(at) if *at <= now => return refuse("那一天已經到了，不用等".to_string()),
+        WaitOn::Date(at) if *at <= now => return refuse("指定日期已過，無需等待".to_string()),
         WaitOn::Date(at) => WaitOn::Date(*at),
         WaitOn::Job(id) => {
             if let Some(why) = bad_target(tx, row, status, *id)? {
@@ -284,7 +284,7 @@ fn plan_set(
         return Err(StoreError::Refused(Refusal::Finished));
     }
     if wait_of(tx, row.id)?.is_some() {
-        return refuse("它已經在等了，要改等別的，先按〔不再等待〕".to_string());
+        return refuse("此工作已在等待中，如需變更，請先按〔結束等待〕".to_string());
     }
     let on = can_wait(tx, now, row, &job.status, on)?;
     let (what, until, on_job) = on.parts();
@@ -299,7 +299,7 @@ fn plan_set(
         // 剛選了一個答案、10 秒內會送出：收下的話，那個答案到時照送，等待就沒了。
         let sql = "SELECT EXISTS (SELECT 1 FROM held WHERE job_id = ?1 AND ended IS NULL AND slot LIKE 'question:%')";
         if tx.query_row(sql, [row.id], |r| r.get(0))? {
-            return refuse("你剛選了答案、10 秒內會送出，先按〔復原〕或等它送出".to_string());
+            return refuse("答案將於 10 秒內送出，請先按〔復原〕或等待送出".to_string());
         }
         return Ok((on, unchanged(row, note)));
     }
@@ -318,14 +318,14 @@ fn plan_set(
 fn words(w: &str) -> Result<String, String> {
     let w = w.trim();
     if !w.chars().any(char::is_alphanumeric) {
-        return Err("要寫在等什麼".to_string());
+        return Err("請輸入等待內容".to_string());
     }
     if plain(w) != w {
-        return Err("在等什麼要寫成一行，也不能有看不見的字".to_string());
+        return Err("等待內容須為單行，且不可包含不可見字元".to_string());
     }
     let n = w.chars().count();
     if n > WHAT_MAX {
-        return Err(format!("在等什麼最多 {WHAT_MAX} 個字，現在 {n} 個字"));
+        return Err(format!("等待內容最多 {WHAT_MAX} 個字，目前 {n} 個字"));
     }
     Ok(w.to_string())
 }
@@ -340,20 +340,20 @@ fn bad_target(
     // 那件被放棄時沒辦法停下等使用者、又不丟掉底下的工作。
     if matches!(status, Status::WaitingChildren { .. }) {
         return Ok(Some(
-            "它正在管底下的工作，不能設成等另一件；其他三種可以".to_string(),
+            "此工作正在管理子工作，無法設定前置工作；可使用其他三種等待".to_string(),
         ));
     }
     if on == row.id {
-        return Ok(Some("不能等自己".to_string()));
+        return Ok(Some("不可等待此工作本身".to_string()));
     }
     Ok(match kind_of(tx, on)? {
         None => Some(format!("沒有工作 {on}")),
-        Some(Waited::Done) => Some(format!("工作 {on} 已經做完了，不用等")),
-        Some(Waited::Cancelled) => Some(format!("工作 {on} 已經放棄了，不能等它")),
+        Some(Waited::Done) => Some(format!("工作 {on} 已完成，無需等待")),
+        Some(Waited::Cancelled) => Some(format!("工作 {on} 已放棄，無法等待")),
         Some(Waited::NotYet) => way_to(tx, on, row.id)?.map(|way| {
             let hops: Vec<String> = way.iter().map(Hop::shown).collect();
             format!(
-                "會互相等，永遠不會開始：工作 {} 要等工作 {on} 做完 → {}",
+                "會造成互相等待而無法開始：工作 {} 等待工作 {on} 完成 → {}",
                 row.id,
                 hops.join(" → ")
             )
@@ -371,7 +371,7 @@ fn asking(tx: &Transaction, row: &Loaded, status: &Status) -> Result<bool, Store
     Ok(tx.query_row(sql, params![row.id, super::sql_int(*run)?], |r| r.get(0))?)
 }
 
-/// 使用者按〔不再等待〕，不提交。沒有在等、但條件早就到了被額度或開關擋著的，照他按開始走。
+/// 使用者按〔結束等待〕，不提交。沒有在等、但條件早就到了被額度或開關擋著的，照他按開始走。
 fn clear(tx: &Transaction, now: Millis, job: JobId, actor: Actor) -> Result<Applied, StoreError> {
     let row = load(tx, job)?;
     let over = Note::WaitOver {

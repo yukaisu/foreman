@@ -122,7 +122,7 @@ test('一件最多一顆藍的，每種停下是哪一顆', () => {
   for (const j of fx.snapshot.jobs) assert.ok(pri(foot(j.id)).length <= 1, `#${j.id}`);
   const want = { 412: 'B14', 413: 'B12', 414: 'B17', 416: 'B24', 433: 'B51', 417: 'B27', 435: 'B85', 421: 'B33', 432: 'B63', 442: 'B39', 443: 'B38', 405: 'B90', 470: 'B57', 471: 'B73', 472: 'B22', 473: 'B73' };
   assert.deepEqual(Object.fromEntries(Object.keys(want).map((id) => [id, pri(foot(Number(id))).map(codeOf).join()])), want);
-  // 好幾件要親手做的：每件自己一顆〔做好了〕，沒有整件的那顆。
+  // 好幾件要親手做的：每件自己一顆〔標示完成〕，沒有整件的那顆。
   assert.equal(pri(foot(419)).length, 0);
   assert.ok(codes(foot(419)).includes('B29'));
 });
@@ -132,7 +132,7 @@ test('做到好直接看得到，不收在選單裡', () => {
   assert.ok(codes(foot(414)).includes('B83'));
 });
 
-test('內容還沒讀到或抓不到：核准、合併、示意圖可以、併回 main、這次照樣審完合併都按不下去，讀到了才行', async () => {
+test('內容還沒讀到或抓不到：核准、合併、示意圖可以、併回 main、忽略行數上限都按不下去，讀到了才行', async () => {
   show(normal());
   const all = [[412, 'B14'], [416, 'B24'], [414, 'B17'], [433, 'B51'], [471, 'B73']];
   const off = () => all.map(([id, code]) => foot(id).querySelector(`[data-button="${code}"]`).disabled);
@@ -168,8 +168,8 @@ test('停在對話時才換的版，切回來抓不到內容就按不動', async
 
 test('單選題：確定的字跟著去向，預選建議的，送出只帶選了哪個', async () => {
   const rows = [
-    [undefined, '確定，交回 AI'], [null, '確定，交回 AI'], [{ to: 'pause' }, '確定，收進暫停'], [{ to: 'end' }, '確定，移到已結束'],
-    [{ to: 'outside', what: '設備' }, '確定，收進等待中'], [{ to: 'notice', what: '主管看過' }, '確定，收進等待中'], [{ to: 'date', date: '2027-01-31' }, '確定，收進等待中'], [{ to: 'job', job: 31 }, '確定，收進等待中'],
+    [undefined, '確定，交回 AI'], [null, '確定，交回 AI'], [{ to: 'pause' }, '確定，移至暫停'], [{ to: 'end' }, '確定，移至已結束'],
+    [{ to: 'outside', what: '設備' }, '確定，移至等待中'], [{ to: 'notice', what: '主管看過' }, '確定，移至等待中'], [{ to: 'date', date: '2027-01-31' }, '確定，移至等待中'], [{ to: 'job', job: 31 }, '確定，移至等待中'],
     [{ to: 'brand_new' }, '確定'],
   ];
   for (const [goes, label] of rows) assert.equal(goLabel({ key: 'a', goes }), label);
@@ -184,7 +184,7 @@ test('單選題：確定的字跟著去向，預選建議的，送出只帶選�
   byK(choices(jobOf(413), env), `op:${q.options[1].key}`).click();
   assert.equal(byK(choices(jobOf(413), env), `op:${q.options[1].key}`).attrs['aria-checked'], 'true', '重畫後選到的還在');
   const go = foot(413).querySelector('[data-button="B12"]');
-  assert.equal(go.textContent, '確定，移到已結束');
+  assert.equal(go.textContent, '確定，移至已結束');
   await press(go);
   assert.deepEqual(sent.map((b) => [b.button, b.action, b.job, b.input]), [['B12', 'question_answer', 413, { key: q.options[1].key }]]);
   // 換了一題：上一題選的不帶過來。
@@ -215,9 +215,9 @@ test('暫不處理四種送出的內容，與不收的', () => {
   jobs[2].code = 'C1005';
   job.code = 'C1003';
   for (const text of ['C1004', 'c1004', ' 6 ', '#6']) assert.equal(go('job', text).input?.job, 6, text);
-  assert.equal(go('job', 'C1003').why, '不能等自己');
+  assert.equal(go('job', 'C1003').why, '不可等待此工作本身');
   assert.equal(go('job', 'c9').why, '找不到 C9');
-  assert.equal(go('job', '7').why, 'C1005 已經結束了');
+  assert.equal(go('job', '7').why, 'C1005 已結束');
   const base = { what: null, until: null, job: null };
   assert.deepEqual(go('outside', '  DevOps \n 回覆 '), { input: { ...base, kind: 'outside', what: 'DevOps 回覆' } });
   assert.deepEqual(go('notice', '主管看過'), { input: { ...base, kind: 'notice', what: '主管看過' } });
@@ -228,11 +228,11 @@ test('暫不處理四種送出的內容，與不收的', () => {
   for (const [kind, text] of no) { const r = go(kind, text); assert.ok(r.why && !r.input, `${kind}「${text}」`); }
 });
 
-test('暫不處理的選單：寫了才送，送完收起來，旁邊有不再等待', async () => {
+test('暫不處理的選單：寫了才送，送完收起來，旁邊有結束等待', async () => {
   const fx = normal();
   show(fx);
   const open = popped(421, 'wait');
-  assert.deepEqual(open.querySelectorAll('.mi').map((e) => e.querySelectorAll('.x').length === 0 && e.kids[1].textContent), ['等待外部', '等你通知', '等到某日', '等另一件', '暫停']);
+  assert.deepEqual(open.querySelectorAll('.mi').map((e) => e.querySelectorAll('.x').length === 0 && e.kids[1].textContent), ['等待外部', '等待通知', '指定日期', '前置工作', '暫停']);
   byK(open, 'way:outside').click();
   await press(foot(421).querySelector('[data-button="B87"]'));
   assert.deepEqual(sent, [], '沒寫等誰就送出去了');
@@ -242,11 +242,11 @@ test('暫不處理的選單：寫了才送，送完收起來，旁邊有不再�
   assert.deepEqual(sent.map((b) => [b.action, b.input]), [['wait_set', { kind: 'outside', what: 'DevOps', until: null, job: null }]]);
   const after = foot(421);
   assert.equal(after.querySelector('.pop'), null, '送完選單該收起來');
-  assert.match(after.textContent, /收進等待中，等DevOps/);
+  assert.match(after.textContent, /已移至等待中，等待DevOps/);
   assert.ok(after.querySelectorAll('[data-button="B88"]').length);
-  // 沒有 B22 的（AI 沒停、已合併）沒有暫停那格；等著底下做完的統籌沒有「等另一件」。
+  // 沒有 B22 的（AI 沒停、已合併）沒有暫停那格；等著底下做完的統籌沒有「前置工作」。
   assert.ok(!popped(418, 'wait').textContent.includes('暫停'));
-  assert.ok(!popped(430, 'wait').textContent.includes('等另一件'));
+  assert.ok(!popped(430, 'wait').textContent.includes('前置工作'));
 });
 
 test('暫停成功後那一行有移回本週；核准那種退不回來的沒有復原', async () => {
@@ -269,12 +269,12 @@ test('重新開啟：另開一件就打開那件、寫從哪件來；不收時�
   assert.deepEqual([sent[0].action, sent[0].job, sent[0].input], ['job_reopen', 405, null]);
   assert.deepEqual(opened, [900]);
   assert.ok(s.jobs.some((j) => j.id === 900));
-  const from = (state) => { Object.assign(jobOf(900), { state }); return /從 #405 另開的[^。]*。/.exec(foot(900).textContent)[0]; };
-  assert.equal(from('not_started'), '從 #405 另開的，按〔開始〕才會動。');
-  assert.equal(from('working'), '從 #405 另開的。', '開始之後不能還叫他按〔開始〕');
-  reply = () => ({ format: 4, ok: false, error: 'refused', reason: 'told', raw: '已經併進 #12' });
+  const from = (state) => { Object.assign(jobOf(900), { state }); return /由 #405 重新開啟[^。]*。/.exec(foot(900).textContent)[0]; };
+  assert.equal(from('not_started'), '由 #405 重新開啟，按〔開始〕後執行。');
+  assert.equal(from('working'), '由 #405 重新開啟。', '開始之後不能還叫他按〔開始〕');
+  reply = () => ({ format: 4, ok: false, error: 'refused', reason: 'told', raw: '已併入 #12' });
   await press(reopenRow(jobOf(450), { up: true, snapshot: s }, env).querySelector('[data-button="B90"]'));
-  assert.equal(resultFor(450).text, '沒成功：已經併進 #12');
+  assert.equal(resultFor(450).text, '操作失敗：已併入 #12');
   assert.equal(reopenRow(jobOf(448), { up: true, snapshot: s }, env), null, '後端沒給的不畫');
 });
 
@@ -289,8 +289,8 @@ test('改類型：選了別種才按得動', async () => {
 
 test('升級成子專案：接上的輸入框畫在更多的最後一格；沒接上不留空的更多', () => {
   show(normal());
-  env.wrapForm = () => document.createTextNode('子專案的名字');
-  assert.equal(popped(412, 'more').querySelector('[data-slot="wrap"]').textContent, '子專案的名字');
+  env.wrapForm = () => document.createTextNode('子專案名稱');
+  assert.equal(popped(412, 'more').querySelector('[data-slot="wrap"]').textContent, '子專案名稱');
   env.wrapForm = null;
   const j = jobOf(418);
   j.buttons = { B91: { can: true } };
@@ -299,7 +299,7 @@ test('升級成子專案：接上的輸入框畫在更多的最後一格；沒�
 
 test('沒配對、連不上：按不動、寫原因', () => {
   const fx = normal();
-  for (const [more, up, why] of [[{ paired: false }, 'up', /配對/], [{}, 'down', /連不上/]]) {
+  for (const [more, up, why] of [[{ paired: false }, 'up', /配對/], [{}, 'down', /連線中斷/]]) {
     show(fx, more);
     view.transport = up;
     const f = foot(421);
@@ -309,12 +309,12 @@ test('沒配對、連不上：按不動、寫原因', () => {
   }
 });
 
-test('自動開始的兩個開關：送相反的值；被擋著的件數與讀不到用量才寫', async () => {
+test('自動開始的兩個開關：送相反的值；被擋著的件數與無法讀取用量才寫', async () => {
   const fx = normal();
   const s = show(fx, { buttons: { ...fx.snapshot.buttons, B93: { can: true }, B94: { can: true } } });
   const area = (open = true) => { const root = new El('div'); root.append(...autoArea(view, open, env).filter(Boolean)); return root; };
   assert.equal(area(false).querySelector('[data-button]'), null);
-  assert.ok(!/件條件到了|讀不到用量/.test(area().textContent));
+  assert.ok(!/件條件已達成|無法讀取用量/.test(area().textContent));
   await press(area().querySelector('[data-button="B93"]'));
   await press(area().querySelector('[data-button="B94"]'));
   assert.deepEqual(sent.map((b) => [b.action, b.job, b.input]), [['start_when_met_set', null, { on: false }], ['pace_ignore_set', null, { on: true }]]);
@@ -322,30 +322,30 @@ test('自動開始的兩個開關：送相反的值；被擋著的件數與讀�
   const hold = (ids, by) => { for (const j of s.jobs) j.card = { ...j.card, wait: ids.includes(j.id) ? { kind: 'notice', what: '甲', held_by: by } : null }; };
   s.when_met = { ...s.when_met, held: 3 };
   hold([421, 412], 'pace');
-  assert.match(area().textContent, /有 2 件條件到了、還沒開始：#412、#421。用量超過每天進度，降下來就自己開始。/);
+  assert.match(area().textContent, /2 件工作條件已達成，尚未開始：#412、#421。用量超過每日進度，回落後自動開始。/);
   hold([421], 'pace_turn');
-  assert.match(area().textContent, /有 1 件條件到了、還沒開始：#421。.*下一次讀到用量就輪到它。/);
+  assert.match(area().textContent, /1 件工作條件已達成，尚未開始：#421。.*下次讀取用量後輪到此工作。/);
   hold([421, 412], 'pace_turn');
-  assert.match(area().textContent, /下一次讀到用量就接著輪。/);
+  assert.match(area().textContent, /下次讀取用量後依序開始。/);
   hold([421], 'brand_new');
-  assert.match(area().textContent, /還沒開始：#421。完成$/, '認不得的不寫原因');
+  assert.match(area().textContent, /未開始：#421。完成$/, '認不得的不寫原因');
   hold([], null);
-  assert.ok(!area().textContent.includes('件條件到了'), '一件都沒有就不寫');
+  assert.ok(!area().textContent.includes('件條件已達成'), '一件都沒有就不寫');
   hold([421], 'pace_unknown');
-  assert.match(area().textContent, /還沒開始：#421。讀不到用量，先不自己開始。/);
+  assert.match(area().textContent, /未開始：#421。無法讀取用量，暫不自動開始。/);
   s.when_met.pace = { ...s.when_met.pace, why: 'cswap 沒回' };
-  assert.match(area().textContent, /還沒開始：#421。讀不到用量：cswap 沒回/, '讀不到用量只講一次');
+  assert.match(area().textContent, /未開始：#421。無法讀取用量：cswap 沒回/, '無法讀取用量只講一次');
   s.when_met = null;
   assert.equal(autoArea(view, true, env), null);
 });
 
-test('等什麼、為什麼還沒開始，都寫得出來', () => {
+test('等什麼、為什麼未開始，都寫得出來', () => {
   const day = Date.parse('2027-01-31T00:00:00+08:00');
   const w = (o) => waitText({ kind: 'outside', what: null, until: null, job: null, picked: null, held_by: null, ...o }, 'Asia/Taipei');
-  assert.equal(w({ what: '設備到貨', picked: '延後' }), '你選了「延後」，等設備到貨。');
+  assert.equal(w({ what: '設備到貨', picked: '以後' }), '已選擇「以後」，等待設備到貨。');
   assert.equal(w({ kind: 'notice', what: '主管看過' }), '等到主管看過。');
   assert.match(w({ kind: 'date', until: day }), /1\/31/);
-  assert.equal(w({ kind: 'job', job: { id: 12, title: '乙' } }), '等「乙」做完。');
+  assert.equal(w({ kind: 'job', job: { id: 12, title: '乙' } }), '等待「乙」完成。');
   const four = ['pace', 'pace_turn', 'pace_unknown', 'switch'].map((k) => { assert.ok(HELD_BY[k], k); return w({ what: '甲', held_by: k }); });
   assert.equal(new Set(four).size, 4);
   assert.ok(!/超過/.test(HELD_BY.pace_turn), '只是還沒輪到，不能寫成超過用量');
@@ -357,7 +357,7 @@ test('等很久以後的日期：到時重抓最多排一天後，不會馬上�
 });
 
 test('後端寫好整句原因的照原文，別種照舊有前綴', () => {
-  assert.equal(resultText({ ok: false, error: 'refused', reason: 'told', raw: '已經併進 #12' }).text, '沒成功：已經併進 #12');
+  assert.equal(resultText({ ok: false, error: 'refused', reason: 'told', raw: '已併入 #12' }).text, '操作失敗：已併入 #12');
   assert.notEqual(resultText({ ok: false, error: 'refused', reason: 'failed', raw: '甲' }).text, '沒成功：甲');
 });
 
@@ -379,33 +379,33 @@ test('〔開啟 session〕按下去：暫停的帶得到交接那段；帶不到
   const [long, said] = await go();
   assert.match(long, /接著做這件工作.*foreman 的工作 443，暫停中/);
   assert.ok(long.includes(ready.fetch));
-  assert.match(said, /已複製，貼到編輯器的新對話/);
-  // 設了等待的，條件到了由 foreman 接著做：不叫編輯器接手，也不寫少了什麼。
+  assert.match(said, /已複製，請貼至編輯器的新對話/);
+  // 設了等待的，條件已達成由 foreman 接著做：不叫編輯器接手，也不寫少了什麼。
   jobOf(443).card = { ...jobOf(443).card, wait: { kind: 'notice', what: '主管看過', held_by: null } };
-  assert.deepEqual((await go()).map((t) => (t === short ? t : /已複製[^。]*對話/.exec(t)?.[0])), [short, '已複製，貼到編輯器的新對話']);
+  assert.deepEqual((await go()).map((t) => (t === short ? t : /已複製[^。]*對話/.exec(t)?.[0])), [short, '已複製，請貼至編輯器的新對話']);
 
   await start({ state: 'unknown', why: '這個專案現在沒有登記', at: null });
   let got = await go();
   assert.equal(got[0], short);
-  assert.match(got[1], /已複製怎麼看這件；看不出來怎麼把程式抓回來：這個專案現在沒有登記/);
+  assert.match(got[1], /已複製檢視此工作的指令；無法取得取回程式的方式：這個專案現在沒有登記/);
 
   await start(null);
   got = await go();
   assert.equal(got[0], short);
-  assert.match(got[1], /已複製，貼到編輯器的新對話/, '沒開過分支的本來就沒有這段');
+  assert.match(got[1], /已複製，請貼至編輯器的新對話/, '沒開過分支的本來就沒有這段');
 
   // 剪貼簿寫不進去：交接那段很長，不整段印在按鈕上面。
   await start(ready);
   navigator.clipboard.writeText = async () => { throw new Error('不准'); };
   got = await go();
-  assert.match(got[1], /複製不了：到〔摘要〕把「抓回來」那行自己選起來複製/);
+  assert.match(got[1], /複製失敗：請至〔摘要〕手動選取「取回指令」該行/);
   assert.ok(!got[1].includes('接著做這件工作'));
   navigator.clipboard.writeText = async (t) => { clip = t; };
 
   await start({ state: 'stopping' });
   got = await go();
   assert.equal(got[0], short);
-  assert.match(got[1], /已複製怎麼看這件；AI 正在停下，約半分鐘後再按一次/);
+  assert.match(got[1], /已複製檢視此工作的指令；AI 正在停止，請於約半分鐘後再按一次/);
   await start(ready);
 
   // 抓不到：手上有上次的也不拿來用（可能是舊的）；按的那一下順手重抓，連得上了再按就有。
@@ -414,9 +414,9 @@ test('〔開啟 session〕按下去：暫停的帶得到交接那段；帶不到
   await loadJob(jobOf(443));
   got = await go();
   assert.equal(got[0], short);
-  assert.match(got[1], /接手要用的那段拿不到，重新整理再按/);
+  assert.match(got[1], /無法取得接手內容，請重新整理後再試/);
   globalThis.fetch = up;
-  assert.match((await go())[1], /已複製怎麼看這件；接手要用的那段現在拿得到了，再按一次/, '順手抓到了，不再叫人重新整理');
+  assert.match((await go())[1], /已複製檢視此工作的指令；接手內容已可取得，請再按一次/, '順手抓到了，不再叫人重新整理');
   assert.match((await go())[0], /接著做這件工作/);
 
   // 還在讀。
@@ -425,7 +425,7 @@ test('〔開啟 session〕按下去：暫停的帶得到交接那段；帶不到
   const reading = loadJob(jobOf(443));
   got = await go();
   assert.equal(got[0], short);
-  assert.match(got[1], /接手要用的那段還在讀，等一下再按一次/);
+  assert.match(got[1], /接手內容讀取中，請稍後再按一次/);
   panel(ready);
   free(await globalThis.fetch());
   await reading;
@@ -448,7 +448,7 @@ test('正在停下的說明開著：隔一會兒自己重抓，停好後第一�
   assert.equal(asked, 2, '重畫好幾次也只排一次');
   byK(foot(443), 'session').click();
   await settled();
-  assert.match(foot(443).textContent, /AI 正在停下，約半分鐘後再按一次/);
+  assert.match(foot(443).textContent, /AI 正在停止，請於約半分鐘後再按一次/);
   // 後端很慢：上一次還沒回來就不再送。
   const quick = globalThis.fetch;
   let free;
@@ -461,7 +461,7 @@ test('正在停下的說明開著：隔一會兒自己重抓，停好後第一�
   asked = 2;
   now = { state: 'ready', branch: 'b', at: '/r', fetch: 'git fetch /r b:b', on_github: false, unsaved: false };
   await wait();
-  assert.match(foot(443).textContent, /接手要用的那段現在拿得到了，再按一次/, '不留「正在停下」');
+  assert.match(foot(443).textContent, /接手內容已可取得，請再按一次/, '不留「正在停下」');
   byK(foot(443), 'session').click();
   assert.match(clip, /接著做這件工作/, '停好後第一次按');
   await wait();
@@ -487,9 +487,9 @@ test('按完之後同一件又重抓、剪貼簿寫不進去、計時途中另�
     await load({ state: 'stopping' });
     byK(foot(443), 'session').click();
     await settled();
-    assert.match(foot(443).textContent, /；AI 正在停下/);
+    assert.match(foot(443).textContent, /；AI 正在停止/);
     await load(ready);
-    assert.match(foot(443).textContent, /；接手要用的那段現在拿得到了，再按一次/);
+    assert.match(foot(443).textContent, /；接手內容已可取得，請再按一次/);
     let free;
     globalThis.fetch = () => new Promise((ok) => { free = ok; });
     const again = loadJob(jobOf(443));
@@ -516,10 +516,10 @@ test('停在答題也能暫停：選項上寫明那題不留、留得住的是�
   j.buttons.B87 = { can: true };
   j.buttons.B22 = { can: true };
   const pop = () => popped(413, 'wait').querySelector('.pop').textContent;
-  assert.match(pop(), /暫停這題不留，回來時 AI 從這一步重做/);
-  assert.match(pop(), /要留著這題，選〔等你通知〕。$/);
+  assert.match(pop(), /暫停此題目不保留，恢復後 AI 從此步驟重新執行/);
+  assert.match(pop(), /如需保留此題目，請選〔等待通知〕。$/);
   delete j.buttons.B87;
-  assert.doesNotMatch(pop(), /等你通知/, '沒有那個選項就不叫他選');
+  assert.doesNotMatch(pop(), /等待通知/, '沒有那個選項就不叫他選');
   assert.doesNotMatch(popped(421, 'wait').textContent, /這題/, '不是停在答題的照舊');
 });
 
@@ -542,15 +542,15 @@ test('原本在子專案底下的，重新開啟會去哪說得對；子專案�
   const lane = { id: 9, kind: 'umbrella', place: 'this_week', state: 'working', title: '門市庫存上線' };
   const job = (o) => ({ id: 5, place: 'done', parent: { id: 9 }, buttons: { B90: { can: true } }, ...o });
   const say = (o, l = {}) => laneNote(job(o), { jobs: [{ ...lane, ...l }] });
-  assert.equal(say(), '原本在子專案「門市庫存上線」底下；重新開啟會另開一件，不會放進子專案。');
-  assert.equal(say({ place: 'dropped' }), '原本在子專案「門市庫存上線」底下；重新開啟後如果是另開一件，就不會放進子專案。');
+  assert.equal(say(), '原屬子專案「門市庫存上線」；重新開啟會另建工作，不會加入子專案。');
+  assert.equal(say({ place: 'dropped' }), '原屬子專案「門市庫存上線」；重新開啟後若為另建的工作，不會加入子專案。');
   for (const none of [say({ parent: null }), say({ buttons: {} }), say({}, { state: 'finished' }), say({}, { place: 'dropped' }), say({}, { kind: 'normal' }), laneNote(job(), { jobs: [] })]) assert.equal(none, null);
   // 右側說明與已結束清單都寫。
   const s = show(normal());
   s.jobs.push({ ...lane, id: 9001 });
   jobOf(405).parent = { id: 9001, title: '' };
-  assert.match(foot(405).textContent, /原本在子專案「門市庫存上線」底下/);
-  assert.match(reopenRow(jobOf(405), { up: true, snapshot: s }, env).textContent, /原本在子專案「門市庫存上線」底下/);
+  assert.match(foot(405).textContent, /原屬子專案「門市庫存上線」/);
+  assert.match(reopenRow(jobOf(405), { up: true, snapshot: s }, env).textContent, /原屬子專案「門市庫存上線」/);
 });
 
 // 重畫後照「按鈕編號＋data-item」找回焦點：少了 data-item 或重複，第二件按到一半焦點會跳到第一件，再按就合到別件。

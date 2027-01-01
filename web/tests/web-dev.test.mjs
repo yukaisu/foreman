@@ -164,7 +164,7 @@ test('假後端：沒有例子的按法回「後端出錯：假資料沒準備�
   assert.deepEqual((await call('/api/press?f=normal', { method: 'POST', body: JSON.stringify(sent) })).json, none);
   const page = { format: 4, button: 'B08', action: 'seen_all', job: null, version: null, check: null, input: null };
   assert.deepEqual((await call('/api/press?f=normal', { method: 'POST', body: JSON.stringify(page) })).json, none);
-  assert.deepEqual(resultText(none), { phase: 'bad', text: '沒成功：後端出錯：假資料沒準備這顆的結果' });
+  assert.deepEqual(resultText(none), { phase: 'bad', text: '操作失敗：後端錯誤：假資料沒準備這顆的結果' });
 });
 
 test('假後端配對：碼 00000000 回鑰匙與那份的開機編號；11111111 演用過了、22222222 演猜錯太多次；其他錯碼、沒帶碼回 bad_code；只收 POST', async () => {

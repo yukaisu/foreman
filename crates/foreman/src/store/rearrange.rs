@@ -381,9 +381,9 @@ impl Hop {
     pub(super) fn shown(&self) -> String {
         let Hop { from, to, under } = self;
         if *under {
-            format!("工作 {from} 要等底下的工作 {to} 結束")
+            format!("工作 {from} 等待子工作 {to} 結束")
         } else {
-            format!("工作 {from} 要等工作 {to} 做完")
+            format!("工作 {from} 等待工作 {to} 完成")
         }
     }
 }

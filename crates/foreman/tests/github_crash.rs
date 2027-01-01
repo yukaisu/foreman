@@ -9,7 +9,7 @@
 //! 合併）各砍一次重來，合併仍一次、併主分支的提交只做一個、主分支內容一樣；另砍在換掉控制程式那份之後、重來前主分支再多一個提交，
 //! 最後只推新做的那一個。文字衝突那條（放進 AI 那份前後）等檢查與合併兩格各砍一次，重來交回同一個衝突、AI 那份有記號；
 //! 等檢查那格再加「PR 裡有別人推的提交」：重來時不管還衝不衝突，清單都要列得出它（退回去那段拿掉就會漏，合併卡不會說它沒審過）。
-//! 停下之後不重來、改按〔送回去修〕的（`every_stop` 那幾支）：AI 改完都取回得過，提交記著含有誰的改動，那些檔就都在。
+//! 停下之後不重來、改按〔送回修正〕的（`every_stop` 那幾支）：AI 改完都取回得過，提交記著含有誰的改動，那些檔就都在。
 //! 保護不到：git 或 gh 自己寫到一半的那一刻；巡查那一側被砍（tests/github_flow.rs、run_and_worker_kill.rs）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -648,7 +648,7 @@ fn crash_after_an_earlier_merge_in_and_conflict_lists_only_the_new_commit() {
     }
 }
 
-/// 換檔之前或換到一半被砍，你按〔送回去修〕：下一個 AI 開始前先換完，看得到衝突；解完取回的那一版有主分支的改動。
+/// 換檔之前或換到一半被砍，你按〔送回修正〕：下一個 AI 開始前先換完，看得到衝突；解完取回的那一版有主分支的改動。
 /// 不換完的話，AI 改的是沒有主分支改動的舊內容，取回卻存成併過主分支，主分支的改動就不見了。
 #[test]
 fn crash_while_swapping_files_then_sent_back_still_shows_the_conflict() {
@@ -690,7 +690,7 @@ fn crash_while_swapping_files_then_sent_back_still_shows_the_conflict() {
     }
 }
 
-/// 被砍、重來走到停下（主分支改成刪掉那個檔，AI 解不了），你按〔送回去修〕：停在推分支，別人那個不會悄悄帶上去。
+/// 被砍、重來走到停下（主分支改成刪掉那個檔，AI 解不了），你按〔送回修正〕：停在推分支，別人那個不會悄悄帶上去。
 #[test]
 fn crash_then_stopped_then_sent_back_stops_at_the_push() {
     let (s, pr) = opened("ghc-sent-back");
@@ -837,7 +837,7 @@ fn a_solved_conflict_keeps_files_main_tracks_in_an_ignored_folder() {
     }
 }
 
-/// 停在任何一個小步驟、你按〔送回去修〕：AI 改完都取回得過，記著含有誰的提交，那些檔就都在。
+/// 停在任何一個小步驟、你按〔送回修正〕：AI 改完都取回得過，記著含有誰的提交，那些檔就都在。
 /// 記號分開寫、先換檔後記、少記 `placing`，都會有幾個停法取回不過或弄丟檔。
 fn every_stop(kind: &str, at_least: usize) {
     for restore in [false, true] {
@@ -869,7 +869,7 @@ fn every_stop(kind: &str, at_least: usize) {
                 break;
             };
             let case = format!("{kind} restore={restore} 停在 {at}");
-            // 換檔之前就要記好：這時按〔送回去修〕、再從 PR 拿掉它，推分支那格才認得出來。
+            // 換檔之前就要記好：這時按〔送回修正〕、再從 PR 拿掉它，推分支那格才認得出來。
             if holds(&s, &other, &[], &case) {
                 let taken = read_ref(&s.control(1), REF_TAKEN).unwrap();
                 assert_eq!(taken, Some(other), "{case}：別人的提交進來了卻沒記");
@@ -908,7 +908,7 @@ fn sent_back_after_any_stop_while_merging_main_in_loses_nothing() {
     every_stop("merge-clean", 6);
 }
 
-/// 換版前收到一半就停的：別人的提交已經在控制程式那份裡，AI 那份還是舊的。補換到一半又停、你按〔送回去修〕，別人的檔還在。
+/// 換版前收到一半就停的：別人的提交已經在控制程式那份裡，AI 那份還是舊的。補換到一半又停、你按〔送回修正〕，別人的檔還在。
 #[test]
 fn sent_back_while_the_ai_copy_catches_up_keeps_someone_elses_file() {
     for stop in ["take-in:refs", "take-in:ai"] {
@@ -989,7 +989,7 @@ fn markers_are_found_among_very_many_files() {
     assert_eq!(left, ["src/lib.rs"]);
 }
 
-/// 交到一半的衝突，重來時退回去、退到一半又停、你按〔送回去修〕。
+/// 交到一半的衝突，重來時退回去、退到一半又停、你按〔送回修正〕。
 #[test]
 fn sent_back_after_any_stop_while_undoing_loses_nothing() {
     for others in [false, true] {

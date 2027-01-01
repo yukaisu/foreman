@@ -298,7 +298,7 @@ fn the_package_gets_the_fields_only_the_server_knows() {
         assert_eq!(all["at"], NOW);
         assert_eq!(all["web_version"].as_str().unwrap().len(), 12);
         assert!(all["boot"].as_str().unwrap().starts_with("b-"));
-        // 測試的資料檔不在平常那個位置：〔帶我討論〕複製的那句要指到它，不然新對話讀到的是平常那份。
+        // 測試的資料檔不在平常那個位置：〔引導討論〕複製的那句要指到它，不然新對話讀到的是平常那份。
         let exe = std::env::current_exe().unwrap();
         let db = dir.join("foreman.db");
         assert_eq!(all["discuss"], json!({"exe": exe, "db": db}));
@@ -310,7 +310,7 @@ fn the_package_gets_the_fields_only_the_server_knows() {
     });
 }
 
-/// 〔帶我討論〕那句要的位置：平常那個資料檔不寫，別的給完整路徑；換版後舊程式還在跑，指到現在那一份。
+/// 〔引導討論〕那句要的位置：平常那個資料檔不寫，別的給完整路徑；換版後舊程式還在跑，指到現在那一份。
 #[test]
 fn the_sentence_to_copy_points_at_this_program_and_this_data_file() {
     let here = std::env::current_dir().unwrap();
@@ -575,8 +575,8 @@ fn panels_take_the_first_thing_asked_and_say_what_is_missing() {
         for (q, code, error, raw) in [
             ("job=404", 404, "not_found", "沒有這件"),
             ("job=500", 500, "server", "壞了"),
-            ("", 404, "not_found", "沒說要"),
-            ("job=abc", 404, "not_found", "沒說要"),
+            ("", 404, "not_found", "未指定"),
+            ("job=abc", 404, "not_found", "未指定"),
         ] {
             let res = get(at, &format!("/api/panel?{q}"));
             let all = res.json();
@@ -620,10 +620,10 @@ fn output_files_are_cut_on_a_whole_character_and_images_come_as_bytes() {
         let res = get(at, "/api/file?job=1&mockup=2&name=m.png&raw=1");
         assert_eq!(res.body, b"mock");
         for (q, code, raw) in [
-            ("job=1&name=a.zip", 404, "不在網頁上開"),
-            ("job=1", 404, "沒說要"),
-            ("name=a.md", 404, "沒說要"),
-            ("job=1&name=gone.md", 500, "讀不到"),
+            ("job=1&name=a.zip", 404, "不支援在網頁開啟"),
+            ("job=1", 404, "未指定"),
+            ("name=a.md", 404, "未指定"),
+            ("job=1&name=gone.md", 500, "無法讀取"),
         ] {
             let res = get(at, &format!("/api/file?{q}"));
             assert_eq!(res.code, code, "{q}");

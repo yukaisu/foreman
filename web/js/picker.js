@@ -1,6 +1,6 @@
 // 挑選欄：規劃中右側面板的內容。三個分頁：還沒決定、以後兩種工作，加上記下的事。
-// 工作卡按〔→ 本週〕（B39）放進本週；也可以把卡拖進左邊的總表，放下等於按那張卡的〔→ 本週〕。
-// 記下的事每則照它自己的按鈕清單畫〔變成工作〕〔併進…〕〔以後〕〔刪掉〕（B48），「你說過還沒說定的」多〔就照現在這樣〕（B53）。
+// 工作卡按〔移至本週〕（B39）放進本週；也可以把卡拖進左邊的總表，放下等於按那張卡的〔移至本週〕。
+// 記下的事每則照它自己的按鈕清單畫〔變成工作〕〔併入…〕〔延後〕〔刪掉〕（B48），「你說過還沒說定的」多〔就照現在這樣〕（B53）。
 // 搜尋框打字時跟總表一起濾。外框（表頭、分頁、關閉）在 panel.js。
 import { h, fill, icon } from './dom.js';
 import { matches } from './board.js';
@@ -13,8 +13,8 @@ import { openJobPanel } from './views.js';
 
 const KEY = 'pick';
 const TABS = [
-  { key: 'undecided', name: '還沒決定' },
-  { key: 'later', name: '以後' },
+  { key: 'undecided', name: '未決定' },
+  { key: 'later', name: '延後' },
   { key: 'notes', name: '記下的事' },
 ];
 
@@ -39,7 +39,7 @@ function jobCard(job, tab) {
   const rs = rowState(job.id);
   // data-item：重畫後焦點找回同一張卡的同一顆（面板只認 data-button 會跳到第一張卡、捲回最上面）。
   const item = { 'data-item': String(job.id) };
-  const go = button(ctx, rs, job, 'B39', '→ 本週', { cls: '', attrs: item });
+  const go = button(ctx, rs, job, 'B39', '移至本週', { cls: '', attrs: item });
   // 〔⋯〕：跟左欄清單一樣在卡片下攤開〔對話〕；開關記在 opened，重畫挑選欄後照舊開著。
   const k = String(job.id);
   const more = button(ctx, rs, job, 'B36', null, {
@@ -68,24 +68,24 @@ function jobCard(job, tab) {
   h('div', {},
     h('div', { class: 'hd' }, job.title ?? ''),
     h('div', { class: 'l2' }, h('span', { class: 'tx' }, job.stream ?? job.project ? h('span', { class: 'tag' }, job.stream ?? job.project) : null, `${monthDay(job.created_at, timeZone)} 建立`)),
-    h('div', { class: 'r' }, go, button(ctx, rs, job, 'B10', '看摘要', { attrs: item, onClick: () => openJobPanel(job) }), whyLine(rs), rs.res),
+    h('div', { class: 'r' }, go, button(ctx, rs, job, 'B10', '檢視摘要', { attrs: item, onClick: () => openJobPanel(job) }), whyLine(rs), rs.res),
     area),
   more ?? h('span'));
   return card;
 }
 
-// 〔併進…〕：選項是本週與還沒決定的工作，預選 AI 猜的那件；選了再按〔併進〕送。
+// 〔併入…〕：選項是本週與還沒決定的工作，預選 AI 猜的那件；選了再按〔併入〕送。
 function mergeInto(note, ctx, rs, onOk) {
   const targets = objects(view.snapshot.jobs).filter((j) => Number.isFinite(j.id) && (j.place === 'this_week' || j.place === 'undecided')).sort((a, b) => a.id - b.id);
   const guess = Number.isFinite(note.guess?.id) ? note.guess.id : null;
-  const sel = h('select', { class: 'sel', 'aria-label': '併進哪一件' },
-    h('option', { value: '', selected: guess === null }, '併進哪一件…'),
+  const sel = h('select', { class: 'sel', 'aria-label': '併入哪一件' },
+    h('option', { value: '', selected: guess === null }, '併入哪一件…'),
     targets.map((j) => h('option', { value: String(j.id), selected: guess === j.id }, `#${j.id} ${j.title ?? ''}`)));
-  const go = button(ctx, rs, null, 'B48', '併進', {
+  const go = button(ctx, rs, null, 'B48', '併入', {
     cls: 'line', list: note.buttons ?? {}, scope: `note:${note.id}`, action: 'note_merge_into', key: 'note_merge_into', attrs: { 'data-item': `${note.id}-note_merge_into` },
     input: () => {
       if (sel.value !== '') return { note: note.id, into: Number(sel.value) };
-      fill(rs.res, '先選要併進哪一件');
+      fill(rs.res, '先選要併入哪一件');
       return null;
     },
     onOk,
@@ -106,7 +106,7 @@ export function noteCard(note, { row = null, onOk = null } = {}) {
   const acts = [
     b('B48', '變成工作', 'note_to_job', { note: note.id }, ''),
     mergeInto(note, ctx, rs, ok('note_merge_into')),
-    b('B48', '以後', 'note_later', { note: note.id }),
+    b('B48', '延後', 'note_later', { note: note.id }),
     b('B48', '刪掉', 'note_delete', { note: note.id }),
     note.source === 'said' ? b('B53', '就照現在這樣', 'said_confirm', { said: note.id }) : null,
   ].flat().filter(Boolean);
@@ -127,7 +127,7 @@ function body(tab) {
   const list = itemsOf(tab);
   const empty = currentQuery().trim() ? '沒有符合搜尋的。' : tab === 'notes' ? '沒有記下的事。' : '這裡沒有工作。';
   return [
-    tab === 'notes' ? h('p', { class: 'hint' }, '每則選一個去處：變成工作、併進某件、放到以後或刪掉。') : h('p', { class: 'hint' }, '拉進左邊的總表，或按〔→ 本週〕。'),
+    tab === 'notes' ? h('p', { class: 'hint' }, '每則選一個去處：變成工作、併入某件、放到延後或刪掉。') : h('p', { class: 'hint' }, '拉進左邊的總表，或按〔移至本週〕。'),
     list.length ? list.map((x) => (tab === 'notes' ? noteCard(x) : jobCard(x, tab))) : h('p', { class: 'hint' }, empty),
   ];
 }
@@ -179,7 +179,7 @@ export function setupPicker(v, tz) {
     e.preventDefault();
     const id = dragging;
     dragging = null;
-    // 放下等於按那張卡的〔→ 本週〕；停用的不送（卡上已寫停用原因）。
+    // 放下等於按那張卡的〔移至本週〕；停用的不送（卡上已寫停用原因）。
     const go = document.querySelector(`#panel [data-job="${id}"] [data-button="B39"]`);
     if (go && !go.disabled) go.click();
   });

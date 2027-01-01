@@ -772,7 +772,7 @@ fn a_file_too_big_to_keep_is_named_even_when_nothing_else_changed() {
 
 const WF: &str = ".github/workflows/x.yml";
 
-/// 沒推過的 `.github/` 改動放棄時不推（按過〔看過了，推上去〕、還沒推的也一樣）：推上去 GitHub 就可能照新的跑。
+/// 沒推過的 `.github/` 改動放棄時不推（按過〔確認並推送〕、還沒推的也一樣）：推上去 GitHub 就可能照新的跑。
 /// 資料夾留著，寫得出怎麼抓回來。
 #[test]
 fn unpushed_ci_settings_are_never_pushed_when_dropped() {

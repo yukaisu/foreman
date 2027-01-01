@@ -1001,8 +1001,8 @@ fn item_14_leaves_the_denial_in_the_database() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
         text.contains(&format!(
-            "第 1 格 x（執行編號 1）想下指令：echo {CHECK_LINE} > denied.out"
-        )) && text.contains("控制程式的清單擋的：這是升版檢查固定要擋的一行"),
+            "第 1 格 x（執行編號 1）嘗試執行指令：echo {CHECK_LINE} > denied.out"
+        )) && text.contains("由系統清單拒絕：這是升版檢查固定要擋的一行"),
         "{text}"
     );
 }

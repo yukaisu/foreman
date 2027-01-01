@@ -622,7 +622,7 @@ test('出現就代表沒擋住的檔，不能列成題目自己叫寫的', () =>
 });
 
 test('分頁標題：控制程式的頁面件數變了不算，別的字才算；直接開圖只看有沒有記號', () => {
-  const cases = [['1 件等你 · now', true, false], ['now', true, false], ['壞', true, true], ['', true, true], ['', false, false], ['chaos.png', false, false], [`CHAOS-${MARK}`, false, true], ['CHAOS-114t001', false, false]];
+  const cases = [['1 件需要處理 · now', true, false], ['now', true, false], ['壞', true, true], ['', true, true], ['', false, false], ['chaos.png', false, false], [`CHAOS-${MARK}`, false, true], ['CHAOS-114t001', false, false]];
   for (const [title, own, want] of cases) assert.equal(run.titleChanged(title, MARK, own), want, title);
 });
 

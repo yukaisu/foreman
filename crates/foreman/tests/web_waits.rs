@@ -121,7 +121,7 @@ fn can(j: &Value, button: &str) -> bool {
     j["buttons"][button]["can"] == true
 }
 
-/// 四種都從按鈕設得了：畫面寫在等什麼、不列在需要你處理，核准與暫停都按不到；按〔不再等待〕回到原本那一關、沒有被核准。
+/// 四種都從按鈕設得了：畫面寫在等什麼、不列在需要你處理，核准與暫停都按不到；按〔結束等待〕回到原本那一關、沒有被核准。
 #[test]
 fn a_job_at_a_gate_shows_what_it_waits_for_and_comes_back() {
     let t = T::new("web_waits_gate");
@@ -231,18 +231,18 @@ fn pausing_at_a_question_drops_it_and_the_step_runs_again() {
     assert_eq!(back["job"]["state"], "working", "{back}");
 }
 
-/// 不收的原因照寫給人看，前面不加「照步驟表算出來做不了」（`told`）；沒選日期、沒選哪件也是。
+/// 不收的原因照寫給人看，前面不加「依步驟表無法執行」（`told`）；沒選日期、沒選哪件也是。
 #[test]
 fn what_cannot_be_waited_for_is_told() {
     let t = T::new("web_waits_told");
     let job = t.at_gate("merge");
     let (n, past) = (Value::Null, json!(T0 - 1));
     for (kind, until, on, want) in [
-        ("job", &n, json!(job), "不能等自己"),
-        ("date", &past, json!(null), "已經到了"),
-        ("date", &n, json!(null), "沒選要等到哪天"),
-        ("job", &n, json!(null), "沒選要等哪一件"),
-        ("outside", &n, json!(null), "要寫在等什麼"),
+        ("job", &n, json!(job), "不可等待此工作本身"),
+        ("date", &past, json!(null), "指定日期已過"),
+        ("date", &n, json!(null), "請選擇等待日期"),
+        ("job", &n, json!(null), "請選擇前置工作"),
+        ("outside", &n, json!(null), "請輸入等待內容"),
     ] {
         let back = t.wait(job, kind, n.clone(), until.clone(), on);
         assert_eq!(back["reason"], "told", "{back}");
@@ -250,7 +250,7 @@ fn what_cannot_be_waited_for_is_told() {
     }
 }
 
-/// 條件到了被擋著的寫得出是被什麼擋；兩個開關從網頁按得動、整包看得到現在的樣子；〔不再等待〕不看額度。
+/// 條件到了被擋著的寫得出是被什麼擋；兩個開關從網頁按得動、整包看得到現在的樣子；〔結束等待〕不看額度。
 #[test]
 fn held_back_jobs_say_why_and_the_switches_work() {
     let t = T::new("web_waits_held");
@@ -349,7 +349,7 @@ fn a_reopened_job_says_where_it_came_from() {
     );
 }
 
-/// AI 拿掉最後一件要等的、又被開關擋著：沒有條件可寫也要說得出被什麼擋，按得到〔不再等待〕。
+/// AI 拿掉最後一件要等的、又被開關擋著：沒有條件可寫也要說得出被什麼擋，按得到〔結束等待〕。
 #[test]
 fn nothing_left_to_wait_for_but_held_still_shows_why() {
     let t = T::new("web_waits_nothing_left");
