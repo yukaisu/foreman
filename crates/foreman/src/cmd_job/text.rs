@@ -19,7 +19,9 @@ use crate::store::{
 use crate::taipei;
 use crate::worker::account_switch::AccountSwitch;
 use foreman_core::card::type_name;
-use foreman_core::decide::{Note, STUCK_HOURS, Skip, Status, WakeWhy, Why, wake_again_after};
+use foreman_core::decide::{
+    Note, RecoverHow, STUCK_HOURS, Skip, Status, WakeWhy, Why, wake_again_after,
+};
 use foreman_core::place::Place;
 use foreman_core::said::depth_name;
 use foreman_core::start::Waited;
@@ -123,6 +125,15 @@ pub fn stream(s: Option<&str>) -> String {
     match s {
         Some(s) => format!("主線 {s}"),
         None => "沒有主線".into(),
+    }
+}
+
+/// 第二行的子專案那一格；整個專案算別的專案的子專案時寫「那個專案／子專案」。
+pub fn sub(job_project: &str, sub: &crate::store::Sub) -> String {
+    if sub.project == job_project {
+        format!("子專案 {}", plain(&sub.name))
+    } else {
+        format!("子專案 {}／{}", plain(&sub.project), plain(&sub.name))
     }
 }
 
@@ -481,6 +492,15 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         Note::Retried { step, to } => {
             format!("{} 再試，從{} 重做", steps.name(*step), steps.name(*to))
         }
+        Note::Recovered {
+            step,
+            to,
+            how: RecoverHow::Again,
+        } => format!(
+            "{} 查原因的 AI 判「再跑一次多半會過」，程式自己重跑{}",
+            steps.name(*step),
+            steps.name(*to)
+        ),
         Note::FactGiven { step, fact } => format!("{} 補上資料 {fact}", steps.name(*step)),
         Note::Finished => "走完了".into(),
         Note::Cancelled => "取消了".into(),
@@ -490,6 +510,16 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         } => "改回還沒決定哪週做".into(),
         Note::Moved { to } => format!("移到{}", place(*to)),
         Note::StartPressed => "按了開始".into(),
+        Note::TakenToEditor { step } => format!("{} 拿到編輯器改", steps.name(*step)),
+        Note::HandedBack { step, note } => format!(
+            "{} 從編輯器交還，編輯器的 AI 記的改了什麼：{}",
+            steps.name(*step),
+            plain(note)
+        ),
+        Note::EditorDropped { step } => format!(
+            "{} 在編輯器說不改了，資料夾還原成拿走時的樣子",
+            steps.name(*step)
+        ),
         Note::Dropped {
             reason,
             merged_into: Some(into),
@@ -1278,29 +1308,100 @@ pub fn value(v: &Value) -> String {
     }
 }
 
+/// 另一個 AI 查到的判斷，白話（網頁那份在 `web/js/text.js` 的 `CHECKUP_VERDICT`，兩邊寫法可以不同）。
+pub fn verdict_text(v: crate::worker::checkup::Verdict) -> &'static str {
+    use crate::worker::checkup::Verdict;
+    match v {
+        Verdict::Again => "再跑一次多半會過",
+        Verdict::Fixable => "做事的 AI 改得了",
+        Verdict::You => "要你決定",
+    }
+}
+
+/// 另一個 AI 查這次停下的原因（`job show` 最後印）。還沒結果的寫還有多久（不寫幾點幾分，同 `later`）；
+/// 查的 AI 寫的字照換行分行、每行洗掉控制字元與改方向的字（`plain`），第二行起多縮兩格。
+pub fn checkup_lines(c: &crate::store::checkup::AtStop, now: Millis) -> Vec<String> {
+    use crate::store::checkup::{MOST, Shown};
+    let row = &c.row;
+    let wait = |what: String| {
+        let when = match c.due {
+            Some(due) if due > now => format!("最晚 {}有結果", later(now, due)),
+            _ => "已經過了預計時間，還沒有結果".to_string(),
+        };
+        vec![format!("另一個 AI：{what}，{when}")]
+    };
+    match c.shown {
+        Shown::Waiting => wait("等著查原因".to_string()),
+        Shown::Queued => wait(format!("排隊等著查原因（同時只查 {MOST} 件）")),
+        Shown::Checking => wait("正在查原因".to_string()),
+        Shown::Found => {
+            let verdict = row.verdict.map_or("（判斷讀不出來）", verdict_text);
+            let mut out = vec![
+                "另一個 AI 查到（這是它的看法，原本的原因照舊在上面）".to_string(),
+                format!("  判斷：{verdict}"),
+            ];
+            out.extend(said_lines("  查到：", row.found.as_deref()));
+            out.extend(said_lines("  建議：", row.advice.as_deref()));
+            out
+        }
+        Shown::NotFound => {
+            let why = row.why.as_deref().filter(|w| !plain(w).is_empty());
+            let mut out = said_lines("另一個 AI 沒查出來：", Some(why.unwrap_or("（沒寫原因）")));
+            out.extend(said_lines("  查到一半寫下的：", row.found.as_deref()));
+            out
+        }
+    }
+}
+
+/// 別人寫的一段字接在 `head` 後面：每行洗過，空行不印，第二行起比 `head` 多縮兩格；沒字回空的。
+fn said_lines(head: &str, text: Option<&str>) -> Vec<String> {
+    let lines: Vec<String> = (text.unwrap_or_default().lines())
+        .map(plain)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let indent = " ".repeat(head.len() - head.trim_start().len() + 2);
+    (lines.iter().enumerate())
+        .map(|(i, l)| {
+            if i == 0 {
+                format!("{head}{l}")
+            } else {
+                format!("{indent}{l}")
+            }
+        })
+        .collect()
+}
+
 /// 放棄後收尾那一行（`job show` 最後印，讀得出來與讀不出來的工作都印）；`skipped`（工作不再是放棄的）不印。
+/// 存好了的（`saved`）那句印在最前面（東西在哪、怎麼拿回來），後面接現在的狀態：在等刪的寫留到幾點，有原因用括號接在後面。
 /// 卡住時那句帶「要留」與自己刪的指令，換行後縮兩格。
 pub fn tidy_line(t: &crate::store::Tidy) -> Option<String> {
     use crate::store::TidyState;
-    let detail = t.detail.as_deref().map(|d| d.replace('\n', "\n  "));
-    let line = match t.state {
-        TidyState::Todo => "放棄後收尾：等下一輪收".to_string(),
-        TidyState::Running => "放棄後收尾：正在收".to_string(),
-        TidyState::Retry => format!(
-            "放棄後收尾：{}",
-            detail.unwrap_or_else(|| "等一下再試".to_string())
-        ),
-        TidyState::Done => format!(
-            "放棄後收尾：{}",
-            detail.unwrap_or_else(|| "收完了".to_string())
-        ),
-        TidyState::Stuck => format!(
-            "放棄後收尾卡住：{}",
-            detail.unwrap_or_else(|| "（沒寫原因）".to_string())
-        ),
+    let indent = |s: &str| s.replace('\n', "\n  ");
+    let detail = t.detail.as_deref().map(indent);
+    let now = match t.state {
+        TidyState::Todo => match t.delete_at {
+            Some(at) => {
+                let more = detail.map(|d| format!("（{d}）")).unwrap_or_default();
+                format!("兩份資料夾留到 {}{more}", crate::taipei::day_clock(at))
+            }
+            None => "等下一輪收".to_string(),
+        },
+        TidyState::Running => "正在收".to_string(),
+        TidyState::Retry => detail.unwrap_or_else(|| "等一下再試".to_string()),
+        TidyState::Done => detail.unwrap_or_else(|| "收完了".to_string()),
+        TidyState::Stuck => detail.unwrap_or_else(|| "（沒寫原因）".to_string()),
         TidyState::Skipped => return None,
     };
-    Some(line)
+    let head = if t.state == TidyState::Stuck {
+        "放棄後收尾卡住"
+    } else {
+        "放棄後收尾"
+    };
+    let saved = t.saved.as_deref().filter(|s| !s.is_empty()).map(indent);
+    Some(match saved {
+        Some(saved) => format!("{head}：{saved}；{now}"),
+        None => format!("{head}：{now}"),
+    })
 }
 
 /// 歷史裡一筆擋下印的兩行：哪一格想做什麼；誰擋的、為什麼（沒有原因、沒有規則名就不印那段）。

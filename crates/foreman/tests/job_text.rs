@@ -22,7 +22,7 @@ use foreman::store::{
 };
 use foreman_core::decide::Swap;
 use foreman_core::decide::{
-    EditorPick, Event, Note, Refusal, ResolvedIn, Skip, Status, WakeWhy, Why,
+    EditorPick, Event, Note, RecoverHow, Refusal, ResolvedIn, Skip, Status, WakeWhy, Why,
 };
 use foreman_core::place::Place;
 use foreman_core::table::{Table, parse};
@@ -48,6 +48,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Approved { .. } => "approved",
         Note::Rejected { .. } => "rejected",
         Note::Retried { .. } => "retried",
+        Note::Recovered { .. } => "recovered",
         Note::FactGiven { .. } => "fact_given",
         Note::Finished => "finished",
         Note::Cancelled => "cancelled",
@@ -97,6 +98,9 @@ fn note_kind(n: &Note) -> &'static str {
         Note::WakeResumed { .. } => "wake_resumed",
         Note::WakeDone { .. } => "wake_done",
         Note::WakeFailed { .. } => "wake_failed",
+        Note::TakenToEditor { .. } => "taken_to_editor",
+        Note::HandedBack { .. } => "handed_back",
+        Note::EditorDropped { .. } => "editor_dropped",
     }
 }
 
@@ -234,6 +238,14 @@ fn every_history_note_reads_as_a_chinese_line() {
         (
             Note::Retried { step: 2, to: 0 },
             "第 3 格 final 再試，從第 1 格 look 重做",
+        ),
+        (
+            Note::Recovered {
+                step: 1,
+                to: 1,
+                how: RecoverHow::Again,
+            },
+            "第 2 格 extra-check 查原因的 AI 判「再跑一次多半會過」，程式自己重跑第 2 格 extra-check",
         ),
         (
             Note::FactGiven {
@@ -560,8 +572,23 @@ fn every_history_note_reads_as_a_chinese_line() {
             },
             "「匯出成哪種格式？」沒回，照預設選了 CSV",
         ),
+        (
+            Note::TakenToEditor { step: 1 },
+            "第 2 格 extra-check 拿到編輯器改",
+        ),
+        (
+            Note::HandedBack {
+                step: 1,
+                note: "按鈕字\n改短".into(),
+            },
+            "第 2 格 extra-check 從編輯器交還，編輯器的 AI 記的改了什麼：按鈕字 改短",
+        ),
+        (
+            Note::EditorDropped { step: 1 },
+            "第 2 格 extra-check 在編輯器說不改了",
+        ),
     ];
-    covers(&samples, note_kind, 53);
+    covers(&samples, note_kind, 57);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -1201,6 +1228,9 @@ fn every_tidy_state_reads_as_one_line_or_none() {
         tries: 0,
         failing_since: None,
         next_at: None,
+        saved: None,
+        delete_at: None,
+        since: 1,
     };
     let cases = [
         (TidyState::Todo, None, Some("放棄後收尾：等下一輪收")),
@@ -1663,4 +1693,238 @@ fn what_the_lead_ai_rearranged_is_told_apart_from_yours() {
     ] {
         assert_eq!(text::note(&n, &steps), want);
     }
+}
+
+/// 放棄後存好了（`saved` 有值）：那句印在最前面，後面接現在的狀態——在等刪寫留到幾點（有原因用括號接）、
+/// 第二段再試、刪完、動過停下。
+#[test]
+fn a_saved_tidy_says_where_the_work_is_before_what_happens_next() {
+    use foreman::store::{Tidy, TidyState};
+    const SAVED: &str = "已關掉 PR #7；還沒推的 2 個提交推到分支 foreman/1217-12（c4d5e6f），要找回就 git fetch origin foreman/1217-12";
+    // 2027-01-01 09:10（台北）。
+    const AT: i64 = 1_798_765_800_000;
+    let tidy = |state: TidyState, detail: Option<&str>, delete_at: Option<i64>| Tidy {
+        job: 12,
+        state,
+        detail: detail.map(str::to_string),
+        at: 1,
+        dropped: true,
+        project: "p".to_string(),
+        title: "t".to_string(),
+        created_at: 1,
+        tries: 0,
+        failing_since: None,
+        next_at: None,
+        saved: Some(SAVED.to_string()),
+        delete_at,
+        since: 1,
+    };
+    let cases = [
+        (
+            "在等刪",
+            tidy(TidyState::Todo, None, Some(AT)),
+            format!("放棄後收尾：{SAVED}；兩份資料夾留到 1/1 09:10"),
+        ),
+        (
+            "有程式在用",
+            tidy(
+                TidyState::Todo,
+                Some("有程式在資料夾裡跑，先不刪"),
+                Some(AT),
+            ),
+            format!("放棄後收尾：{SAVED}；兩份資料夾留到 1/1 09:10（有程式在資料夾裡跑，先不刪）"),
+        ),
+        (
+            "第二段再試",
+            tidy(TidyState::Retry, Some("收尾工人沒交結果就不在了"), Some(AT)),
+            format!("放棄後收尾：{SAVED}；收尾工人沒交結果就不在了"),
+        ),
+        (
+            "刪完",
+            tidy(TidyState::Done, Some("兩份資料夾已刪"), Some(AT)),
+            format!("放棄後收尾：{SAVED}；兩份資料夾已刪"),
+        ),
+        (
+            "動過停下",
+            tidy(
+                TidyState::Stuck,
+                Some(
+                    "放棄之後資料夾裡又有變動，先不刪：AI 那份改了 src/main.rs\n確定不要了就自己刪：rm -rf x",
+                ),
+                Some(AT),
+            ),
+            format!(
+                "放棄後收尾卡住：{SAVED}；放棄之後資料夾裡又有變動，先不刪：AI 那份改了 src/main.rs\n  確定不要了就自己刪：rm -rf x"
+            ),
+        ),
+    ];
+    for (case, t, want) in cases {
+        assert_eq!(
+            text::tidy_line(&t).as_deref(),
+            Some(want.as_str()),
+            "{case}"
+        );
+    }
+}
+
+/// 另一個 AI 查這次停下的原因：給人看的五種、三種判斷、過了預計時間、多行與控制字元。
+/// `shown`、`due_at` 用真的那兩支算，數字照 `LIMIT`、`WAIT`、`MOST`。
+#[test]
+fn every_checkup_state_reads_as_its_lines() {
+    use foreman::store::checkup::{AtStop, Checkup, MOST, Shown, State, due_at, shown};
+    use foreman::worker::checkup::Verdict;
+    let (min, stop) = (60_000, 1_000_000_000);
+    let row = |state: State| Checkup {
+        job: 3,
+        run: 4,
+        ran: Some(3),
+        state,
+        verdict: None,
+        found: None,
+        advice: None,
+        why: None,
+        at: stop,
+        started_at: (state == State::Running).then_some(stop + 10 * min),
+        next_at: None,
+        tries: 0,
+        fault: None,
+        action: None,
+        action_why: None,
+    };
+    let lines = |c: Checkup, running: usize, now: i64| -> Vec<String> {
+        let shown = shown(&c, running).expect("略過的才不給人看");
+        let due = due_at(&c);
+        text::checkup_lines(&AtStop { row: c, shown, due }, now)
+    };
+    let one = |s: &str| vec![s.to_string()];
+
+    // 還沒結果的三種：最晚是停下後 30＋20 分、開始查後 20 分；過了換成「已經過了預計時間」。
+    let now = stop + min;
+    assert_eq!(due_at(&row(State::Todo)), Some(stop + 50 * min));
+    assert_eq!(due_at(&row(State::Running)), Some(stop + 30 * min));
+    assert_eq!(
+        lines(row(State::Todo), MOST - 1, now),
+        one("另一個 AI：等著查原因，最晚 49 分後有結果")
+    );
+    // 等著再派（上一次連不上、帶著原因與再派時間）：原因不印，照樣是等著查。
+    let retrying = Checkup {
+        why: Some("連不上 AI 伺服器（連線斷了）".to_string()),
+        next_at: Some(stop + 5 * min),
+        tries: 1,
+        ..row(State::Todo)
+    };
+    assert_eq!(
+        lines(retrying, MOST - 1, now),
+        one("另一個 AI：等著查原因，最晚 49 分後有結果")
+    );
+    assert_eq!(
+        lines(row(State::Todo), MOST, now),
+        one(&format!(
+            "另一個 AI：排隊等著查原因（同時只查 {MOST} 件），最晚 49 分後有結果"
+        ))
+    );
+    assert_eq!(
+        lines(row(State::Running), 1, stop + 12 * min),
+        one("另一個 AI：正在查原因，最晚 18 分後有結果")
+    );
+    assert_eq!(
+        lines(row(State::Running), 1, stop + 30 * min),
+        one("另一個 AI：正在查原因，已經過了預計時間，還沒有結果")
+    );
+    assert_eq!(
+        lines(row(State::Todo), 0, stop + 51 * min),
+        one("另一個 AI：等著查原因，已經過了預計時間，還沒有結果")
+    );
+
+    // 查完：三種判斷各一，判斷讀不出來另寫；查的 AI 寫的字照換行分行、洗掉控制字元與改方向的字、第二行起多縮兩格。
+    let found = |verdict: Option<Verdict>| Checkup {
+        verdict,
+        found: Some("紅的是凍住的工人\n\u{1b}[31m同一支這週也紅過\u{202e}\n\n".to_string()),
+        advice: Some("按〔重試〕".to_string()),
+        ..row(State::Done)
+    };
+    let cases = [
+        (Some(Verdict::Again), "再跑一次多半會過"),
+        (Some(Verdict::Fixable), "做事的 AI 改得了"),
+        (Some(Verdict::You), "要你決定"),
+        (None, "（判斷讀不出來）"),
+    ];
+    assert_eq!(
+        cases.len(),
+        Verdict::ALL.len() + 1,
+        "三種判斷要各有一個樣本"
+    );
+    for (verdict, said) in cases {
+        assert_eq!(
+            lines(found(verdict), 0, now),
+            [
+                "另一個 AI 查到（這是它的看法，原本的原因照舊在上面）".to_string(),
+                format!("  判斷：{said}"),
+                "  查到：紅的是凍住的工人".to_string(),
+                "    [31m同一支這週也紅過".to_string(),
+                "  建議：按〔重試〕".to_string(),
+            ],
+            "{verdict:?}"
+        );
+    }
+    // 沒寫查到、建議的那兩行不印。
+    assert_eq!(
+        lines(
+            Checkup {
+                verdict: Some(Verdict::You),
+                ..row(State::Done)
+            },
+            0,
+            now
+        ),
+        [
+            "另一個 AI 查到（這是它的看法，原本的原因照舊在上面）",
+            "  判斷：要你決定"
+        ]
+    );
+
+    // 沒查出來：原因照存的印；有查到一半寫下的接在下一行；沒寫原因另寫。
+    let gave_up = |why: Option<&str>, found: Option<&str>| Checkup {
+        why: why.map(str::to_string),
+        found: found.map(str::to_string),
+        ..row(State::GaveUp)
+    };
+    assert_eq!(
+        lines(gave_up(Some("查超過 20 分鐘"), None), 0, now),
+        one("另一個 AI 沒查出來：查超過 20 分鐘")
+    );
+    assert_eq!(
+        lines(
+            gave_up(
+                Some("查超過 20 分鐘"),
+                Some("看了測試紀錄\n還沒看到工人那段")
+            ),
+            0,
+            now
+        ),
+        [
+            "另一個 AI 沒查出來：查超過 20 分鐘",
+            "  查到一半寫下的：看了測試紀錄",
+            "    還沒看到工人那段"
+        ]
+    );
+    assert_eq!(
+        lines(gave_up(None, None), 0, now),
+        one("另一個 AI 沒查出來：（沒寫原因）")
+    );
+
+    // 五種狀態給人看的樣子，與略過的不給人看。
+    let all: Vec<Option<Shown>> = State::ALL.iter().map(|s| shown(&row(*s), 0)).collect();
+    assert_eq!(
+        all,
+        [
+            Some(Shown::Waiting),
+            Some(Shown::Checking),
+            Some(Shown::Found),
+            Some(Shown::NotFound),
+            None
+        ]
+    );
+    assert_eq!(due_at(&row(State::Done)), None);
+    assert_eq!(due_at(&row(State::GaveUp)), None);
 }

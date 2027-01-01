@@ -22,9 +22,9 @@ use crate::store::writer::{Clock, Writer};
 use crate::store::{
     AccountWrite, Act, Applied, BlockDone, BlockWrite, BriefAct, By, ChoreDrop, ChoreDropped,
     DropTrial, Dropped, EditAct, JobId, LookAct, MainlineDone, MainlineSet, MoveAct, NewJob,
-    PickAct, Project, Publish, Published, RearrangeAct, SeenWrite, SettleAct, Settled, SettledDone,
-    SettledLine, SettledWrite, StoreError, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
-    Words,
+    OutputsMove, OutputsMoved, PickAct, Project, Publish, Published, RearrangeAct, SeenWrite,
+    SettleAct, Settled, SettledDone, SettledLine, SettledWrite, StoreError, SubprojectDone,
+    SubprojectSet, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct, Words,
 };
 use crate::typed;
 use crate::web::pair::PairCode;
@@ -199,6 +199,10 @@ impl Door {
             | Event::WakeDone { .. }
             // 跳過合併後的格子只收網頁按的，不走指令通道（`store/apply.rs`）。
             | Event::SkipAfterMerge { .. }
+            // 照查到的答案動手只有巡查會送（`store/checkup.rs` 的 `act`），不走指令通道。
+            | Event::Recover { .. }
+            // 交還只由交還那筆交易自己送（`store/loan.rs`），不走指令通道。
+            | Event::HandBack { .. }
             | Event::AfterCancelled { .. } => return Err(StoreError::Refused(Refusal::NotNow)),
         };
         act.editor = self.gate(&ask, only_you)?;
@@ -387,6 +391,16 @@ impl Door {
         }
     }
 
+    /// 登記一個子專案：沒有就建，有就加。
+    pub fn set_subproject(&self, act: SubprojectSet) -> Result<SubprojectDone, StoreError> {
+        let ask = Ask::SetSubproject(act.clone());
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().set_subproject(act),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
     /// 專案自動開的小修改回要等你按〔開始〕；沒登記過的專案回 `false`。
     pub fn auto_start_off(&self, project: &str) -> Result<bool, StoreError> {
         let ask = Ask::AutoStartOff {
@@ -395,6 +409,33 @@ impl Door {
         self.gate(&ask, None)?;
         match self {
             Door::Own(w) => w.handle().auto_start_off(project),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 設、清一個專案的產出放哪（`dir` 是 `None` 清掉）；回原本設的。
+    pub fn project_outputs(
+        &self,
+        project: &str,
+        dir: Option<&str>,
+    ) -> Result<Option<String>, StoreError> {
+        let ask = Ask::ProjectOutputs {
+            project: project.to_string(),
+            dir: dir.map(str::to_string),
+        };
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().project_outputs(project, dir),
+            Door::Daemon { .. } => self.ask(None, ask),
+        }
+    }
+
+    /// 改一件工作記的產出資料夾（`foreman outputs move|back`）；回改了沒。
+    pub fn move_outputs(&self, m: OutputsMove) -> Result<OutputsMoved, StoreError> {
+        let ask = Ask::OutputsMove(m.clone());
+        self.gate(&ask, None)?;
+        match self {
+            Door::Own(w) => w.handle().move_outputs(m),
             Door::Daemon { .. } => self.ask(None, ask),
         }
     }

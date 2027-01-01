@@ -361,6 +361,13 @@ pub enum Event {
     Retry {
         run: u64,
     },
+    /// 查停下原因的 AI 查完，程式照它的判斷動手（`recover::plan` 判、資料檔那層送，只收程式送的）。
+    /// 跟 `Retry` 分開：歷史要記成程式做的，「這一格自動處理過一次」才算得出來；也不清退回次數與衝突次數。
+    /// 停在 AI 格子不過時不收（`recover::ai_failed`）。
+    Recover {
+        run: u64,
+        how: Recover,
+    },
     /// 停在程式格子「沒做完」時，帶一句話退回那一格表裡寫的退回那格（`on_fail.back_to`）重做，不加退回次數。
     /// 歷史記成一般的退回（`Note::Rejected`）。那格沒寫退回到哪、或不是停在沒做完，不收（`NotNow`）。
     SendBack {
@@ -425,6 +432,12 @@ pub enum Event {
         next_bad: Option<String>,
         add: Vec<ChildSpec>,
         may_add: bool,
+    },
+    /// 使用者在編輯器改完程式、交還了：從寫程式那格或取回那格接著走（`hand_back`）。
+    /// `collected` 是最後一次開分支之後取回那格過過沒有，由資料檔那層查好帶進來（這裡只看得到進格次數）。
+    /// 只收資料檔那層交還那筆交易送的（`foreman` 的 `store/loan.rs`），一般入口送的拒絕（同 `Answered`）。
+    HandBack {
+        collected: bool,
     },
 }
 
@@ -516,6 +529,12 @@ pub enum Note {
     Retried {
         step: usize,
         to: usize,
+    },
+    /// 程式照查停下原因的 AI 的判斷動手（`Event::Recover`）：第 `step` 格停下，從第 `to` 格接著做。
+    Recovered {
+        step: usize,
+        to: usize,
+        how: RecoverHow,
     },
     FactGiven {
         step: usize,
@@ -855,6 +874,20 @@ pub enum Note {
         nth: u32,
         reason: String,
     },
+    /// 使用者把停在第 `step` 格的程式拿到編輯器改。資料檔那層記的，`decide` 不發。
+    TakenToEditor {
+        step: usize,
+    },
+    /// 改完交還了；`note` 是編輯器的 AI 寫的改了什麼、為什麼（不是使用者的原話）。資料檔那層記的，`decide` 不發；
+    /// 同一次寫入後面接 `HandBack` 走出來的那幾筆。
+    HandedBack {
+        step: usize,
+        note: String,
+    },
+    /// 不改了：資料夾還原成拿走時的樣子，停在第 `step` 格照拿走前的走法接著走。資料檔那層記的，`decide` 不發。
+    EditorDropped {
+        step: usize,
+    },
 }
 
 /// 一格被跳過的原因。
@@ -872,6 +905,20 @@ pub enum Skip {
     ByYou,
     /// 推上去前看一眼那一關：沒改到 `.github/`（或還沒算過）；`seen` 真的是你看過、內容沒再變。
     CiFiles { seen: bool },
+}
+
+/// 程式照查到的答案怎麼動手（`Event::Recover` 帶的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recover {
+    /// 再跑一次多半會過：重跑停下的那一格。
+    Again,
+}
+
+/// 程式照查到的答案動了哪一種手（`Note::Recovered` 記的，只是種類）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoverHow {
+    Again,
 }
 
 /// 拒絕的原因。拒絕時工作完全不動。
@@ -961,6 +1008,7 @@ impl Event {
             | Event::Approve { run }
             | Event::Reject { run, .. }
             | Event::Retry { run }
+            | Event::Recover { run, .. }
             | Event::SendBack { run, .. }
             | Event::SkipAfterMerge { run }
             | Event::GiveFact { run, .. }
@@ -975,7 +1023,8 @@ impl Event {
             | Event::Halt
             | Event::Wake { .. }
             | Event::AfterCancelled { .. }
-            | Event::SetCriteria { .. } => None,
+            | Event::SetCriteria { .. }
+            | Event::HandBack { .. } => None,
         }
     }
 }
@@ -1160,6 +1209,26 @@ pub fn can_skip(table: &Table, job: &Job) -> bool {
         && crate::switch::passed_one_way(job, table).is_some()
         && (step + 1..table.steps.len()).any(wraps)
         && !(step + 1..table.steps.len()).any(shows_conclusion)
+}
+
+/// 停在第 `s` 格時，前面（含 `s`）最後一格寫程式的格子：標 `keeps_changes`、緊接的下一格是不帶 `when` 的取回。
+/// 沒有這種格子（討論、量測），或它在 `s` 後面（還沒開始寫）是 `None`。交還（`hand_back`）與資料檔那層判能不能拿都問它。
+pub fn code_step(table: &Table, s: usize) -> Option<usize> {
+    let collects = |i: usize| {
+        table.steps.get(i).is_some_and(|st| {
+            st.when.is_empty()
+                && matches!(&st.body, Body::Program { action, .. } if action == crate::table::COLLECT_CHANGES)
+        })
+    };
+    (0..=s).rev().find(|&i| {
+        matches!(
+            table.steps.get(i).map(|st| &st.body),
+            Some(Body::Ai {
+                keeps_changes: true,
+                ..
+            })
+        ) && collects(i + 1)
+    })
 }
 
 /// 走一步時的草稿。中途拒絕就整份丟掉，所以拒絕時工作一定沒動。
@@ -1423,6 +1492,14 @@ impl<'a> Walk<'a> {
             (
                 S::WaitingYou {
                     step,
+                    why: why @ (Why::Failed { .. } | Why::Broken { .. }),
+                    ..
+                },
+                Event::Recover { how, .. },
+            ) => self.recover(step, why, how)?,
+            (
+                S::WaitingYou {
+                    step,
                     why: Why::Broken { .. },
                     ..
                 },
@@ -1458,6 +1535,20 @@ impl<'a> Walk<'a> {
             (S::Halted { step }, Event::Start) => {
                 self.notes.push(Note::Started);
                 self.rerun(step)?;
+            }
+            // 收尾關卡停在合併之後，`hand_back` 的合併過那道也擋得到；這裡先排除，免得它跟關卡核准混在一起。
+            (
+                S::Halted { step } | S::Ready { step } | S::WaitingYou { step, .. },
+                Event::HandBack { collected },
+            ) if !matches!(
+                self.job.status,
+                S::WaitingYou {
+                    why: Why::WrapUp,
+                    ..
+                }
+            ) =>
+            {
+                self.hand_back(step, *collected)?;
             }
             (_, Event::SetCriteria { items, why }) => self.set_criteria(items, why)?,
             (_, Event::Cancel) => {
@@ -2273,6 +2364,46 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
+    /// 程式照查到的答案動手。AI 格子不過不收：跟重跑放在同一個函式，從哪個入口送都擋得住
+    /// （拿掉 `tests/decide_scenarios.rs` 的 `recover_refuses_ai_failed` 會紅）。
+    /// 跟你按的再試差在：不清退回次數與衝突次數（程式不給新的次數，再不過照原規矩停）、歷史記 `Recovered`。
+    /// 工人不見次數照樣清掉，不然連續不見停下的那種一重跑就又停。停下的原因照樣帶給下一次的 AI。
+    fn recover(&mut self, s: usize, why: Why, how: &Recover) -> Result<(), Refusal> {
+        if crate::recover::ai_failed(&self.step(s)?.body, &why) {
+            return Err(Refusal::NotNow);
+        }
+        let (Why::Failed { reason } | Why::Broken { reason, .. }) = why else {
+            return Err(Refusal::NotNow);
+        };
+        match how {
+            Recover::Again => {
+                if !self.job.entries.contains_key(&s) {
+                    return Err(broken(format!("第 {s} 格沒進過，卻停在這一格")));
+                }
+                self.job.lost.remove(&s);
+                self.give_feedback(s, reason, false);
+                self.notes.push(Note::Recovered {
+                    step: s,
+                    to: s,
+                    how: RecoverHow::Again,
+                });
+                // 沒做完：同一次進格換編號重做（同 `retry_broken`）；不過：從這一格重新判（同 `retry_failed` 退回原格）。
+                if matches!(
+                    self.job.status,
+                    Status::WaitingYou {
+                        why: Why::Broken { .. },
+                        ..
+                    }
+                ) {
+                    self.rerun(s)
+                } else {
+                    self.job.status = Status::Ready { step: s };
+                    Ok(())
+                }
+            }
+        }
+    }
+
     /// 沒做完的程式格子送回去修：照表退到 `on_fail.back_to`，那句話給退回那格（跟關卡退回一樣算你給的），
     /// 不加退回次數（你看過才送的，不是這一格又不過一次）。
     fn send_back(&mut self, s: usize, note: &str) -> Result<(), Refusal> {
@@ -2330,6 +2461,34 @@ impl<'a> Walk<'a> {
                 doubt: None,
             },
         )
+    }
+
+    /// 交還：停在第 `s` 格，從寫程式那格（`k`，標 `keeps_changes`、下一格是取回）或取回那格接著走。
+    /// 第一次寫、還沒取回過（`s == k` 而且 `collected` 是否）：同一次進格換編號，AI 把剩下的做完；其他一律從取回那格走。
+    /// `s < k`（還沒開始寫，或計畫退回重寫）與合併過的不收：放行的話交還會跳過核准計畫那關、或改到已經合進去的。
+    /// 資料檔那層拿走時已經擋過一次，這裡是第二道；拿掉 `tests/decide_scenarios.rs` 的交還那組會紅。
+    /// 從接著走的那格到 `s` 的退回次數、工人不見次數重新算（你出手過，同重試）。
+    fn hand_back(&mut self, s: usize, collected: bool) -> Result<(), Refusal> {
+        let Some(k) = code_step(self.table, s) else {
+            return Err(Refusal::NotNow);
+        };
+        if crate::switch::passed_one_way(&self.job, self.table).is_some()
+            || !self.job.entries.contains_key(&k)
+        {
+            return Err(Refusal::NotNow);
+        }
+        let again = s == k && !collected;
+        let to = if again { k } else { k + 1 };
+        for i in to.min(s)..=s.max(to) {
+            self.job.backs.remove(&i);
+            self.job.lost.remove(&i);
+        }
+        if again {
+            self.rerun(k)
+        } else {
+            self.job.status = Status::Ready { step: to };
+            Ok(())
+        }
     }
 
     /// 同一次進格再做一次：entry 不加、只換編號（鑰匙同一把，見檔頭）。沒做完再試、被停掉後開始、工人不見重派共用。

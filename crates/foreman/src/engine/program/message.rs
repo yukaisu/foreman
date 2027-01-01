@@ -141,6 +141,21 @@ pub struct OrderWorkspace {
     /// 跑檢查那格只帶 `repo` 與 `fake`（問專案公不公開，步驟表有等 CI 與合併兩格才帶）；別的動作沒有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<OrderGithub>,
+    /// 放棄的收尾才有（`workspace/tidy.rs`）：存好的放哪、這次放棄的時間、這次是不是第二段（比過才刪）。
+    /// 沒有這一格（舊的派工單）當成第一段，只存、不刪。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<OrderDropped>,
+}
+
+/// 放棄的收尾那一格（巡查組，`worker/watch.rs` 的 `tidy_order`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderDropped {
+    /// 存好的檔放哪，不帶副檔名：`<資料檔>-dropped/j<工作>-<建立時間>`，接 `.bundle` 是存好的程式、接 `.left.json` 是記下的樣子。
+    pub keep: std::path::PathBuf,
+    /// 這次放棄的時間（`jobs.place_since`）：記下的樣子帶著它，同一件又放棄一次時重新量。
+    pub since: crate::store::Millis,
+    /// `true` 是第二段：資料夾跟存好那刻一樣才刪，不關 PR、不連 GitHub。
+    pub delete: bool,
 }
 
 /// GitHub 那四個動作（`engine/program/github/`）與兩種收尾（`engine/program/workspace/` 的 `cleanup`、`tidy`）要知道的。組派工單時從資料檔讀（`watch.rs` 的 `program_order`）。

@@ -76,11 +76,11 @@ use super::helpers::{HELPERS_FILE, HelperLine, read_helpers_each};
 use super::lead;
 use super::lessons;
 use super::message::{
-    AiKind, AnsweredByChecks, Beat, CollectKind, EditorTalk, FORMAT, Finish, Launch, ORDER_FILE,
-    OnlyChecks, Order, OrderBrief, OrderCard, OrderChanges, OrderChangesPr, OrderCriteria,
-    OrderGiven, OrderLessons, OrderMockup, OrderRead, OrderShots, OrderTitle, Outcome, Quota,
-    RESULT_FILE, ReadError, SaidText, TookOver, read_ai_said, read_beat, read_finish, read_heard,
-    read_json, read_order, run_dir, write_json, write_order, write_say,
+    AiKind, AnsweredByChecks, Beat, CollectKind, EditorEdit, EditorTalk, FORMAT, Finish, Launch,
+    ORDER_FILE, OnlyChecks, Order, OrderBrief, OrderCard, OrderChanges, OrderChangesPr,
+    OrderCriteria, OrderGiven, OrderLessons, OrderMockup, OrderRead, OrderShots, OrderTitle,
+    Outcome, Quota, RESULT_FILE, ReadError, SaidText, TookOver, read_ai_said, read_beat,
+    read_finish, read_heard, read_json, read_order, run_dir, write_json, write_order, write_say,
 };
 use super::name::Names;
 use super::outputs;
@@ -89,6 +89,7 @@ use super::queue::{self, Kind, Queue};
 use super::quote::check_quotes;
 use super::service::{Services, Started, WorkerCommand};
 use super::talks::{read_talks, talks_path};
+use crate::build_sweep;
 use crate::cmd_stage::practice_only;
 use crate::engine::program::check_words::{NEEDS_MOCKUP, words_in};
 use crate::engine::program::github;
@@ -97,8 +98,8 @@ use crate::engine::program::github::ci_log::{self, OrderCi};
 use crate::engine::program::github::ci_now::CiAsk;
 use crate::engine::program::github::title::{self, SaidTitle};
 use crate::engine::program::message::{
-    self as program_message, CheckPlace, FlakyBefore, OrderGithub, OrderPick, OrderPr, OrderScript,
-    OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
+    self as program_message, CheckPlace, FlakyBefore, OrderDropped, OrderGithub, OrderPick,
+    OrderPr, OrderScript, OrderWorkspace, ProgramFinish, ProgramOrder, ProgramOutcome,
 };
 use crate::engine::program::runs_checks;
 use crate::engine::program::workspace::collect::{CHANGED_LINES, OUTSIDE, UI_CHANGED};
@@ -125,9 +126,9 @@ use crate::store::said::{CheckSaid, Gave, Handed, Said, checks_words_of};
 use crate::store::snap::AccountRow;
 use crate::store::writer::Handle;
 use crate::store::{
-    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, Millis, PlanStops, PrEnd, PrSaid,
-    ProcId, Project, Read, Readable, StoreError, Tidy, TidyState, TidyWrite, is_plan_review,
-    said_before,
+    AccountWrite, Act, Actor, JobId, JobRow, Ledger, LedgerAct, LoanEnd, Millis, PlacedFile,
+    PlanStops, PrEnd, PrSaid, ProcId, Project, Read, Readable, RunRow, StoreError, Tidy, TidyState,
+    TidyWrite, is_plan_review, said_before,
 };
 use crate::workspace::RefError;
 use crate::workspace::{self, Places};
@@ -332,6 +333,10 @@ pub struct Config {
     /// 放棄後的收尾連不上、沒登入、工人沒交結果，隔多久再派；收尾一次做超過多久就收掉（`tidy.rs` 的 `RETRY_AFTER`、`LIMIT`）。測試調短。
     pub tidy_retry: Duration,
     pub tidy_limit: Duration,
+    /// 放棄後存好了、資料夾留多久才刪（`tidy.rs` 的 `KEEP`，使用者定的一天）。測試調短。
+    pub tidy_keep: Duration,
+    /// 收尾到期要刪之前，看有沒有程式在資料夾裡跑讀的 `/proc`（`build_sweep::in_use`）。測試換掉。
+    pub tidy_proc: PathBuf,
     /// 出錯停下時派查原因的 AI（`checkup_round.rs`）。`Config::new` 給空的（假 AI 與只用假系統的舊測試不派）；
     /// `foreman run --ai claude` 開（`cmd_run::watcher`）。
     pub checkups: Option<Checkups>,
@@ -464,6 +469,8 @@ impl Config {
             github_no_checks_ms: None,
             tidy_retry: tidy::RETRY_AFTER,
             tidy_limit: tidy::LIMIT,
+            tidy_keep: tidy::KEEP,
+            tidy_proc: PathBuf::from("/proc"),
             editor_sessions: None,
             checkups: None,
             may_ask: true,
@@ -1542,7 +1549,7 @@ impl<V: Services> Watcher<V> {
             return Err(NoOrder::Stop(base_gone(&control, &main)));
         }
         let restore = if use_git {
-            self.restore_for(t, table, &control, branched)?
+            restore_for(&self.reader, t, table, &control, branched)?
         } else {
             false
         };
@@ -1631,11 +1638,13 @@ impl<V: Services> Watcher<V> {
             repo_notes: repo_notes(&work).map_err(NoOrder::Stop)?,
             // 會改 AI 的資料夾：走到這裡時確定沒有舊工人活著。原檔讀不到不擋，題目與首頁都會說。
             lessons: self.lessons_for(&r.row.project, gives, &work)?,
+            uploads: self.uploads_for(&r.row.project)?,
             style,
             risk,
             mockup,
             mockup_talk,
             editor_talk,
+            editor_edits: self.editor_edits_for(t, *keeps_changes, gives)?,
             shots,
             changes: if looks {
                 Some(self.changes_for(job, &r.row.project)?)
@@ -1643,11 +1652,8 @@ impl<V: Services> Watcher<V> {
                 None
             },
             // 不收改檔的表：每次進格 `foreman-to-user/` 會先清空，被退回時要從這裡拿上一版接著改。
-            given: if looks || table.no_changes {
-                self.given_for(job)?
-            } else {
-                None
-            },
+            // 其他格子在使用者改過產出時也給，題目點名哪份改過（`given_for`）。
+            given: self.given_for(job, looks || table.no_changes)?,
             checks: if gives.iter().any(|g| g == "review") {
                 (self.reader.latest_checks(job))
                     .map_err(|e| NoOrder::Later(e.to_string()))?
@@ -1962,6 +1968,17 @@ impl<V: Services> Watcher<V> {
         Ok((talk_name(conversation, turn.swaps), took_over))
     }
 
+    /// 專案設了產出位置、底下有 `上傳/` 時回它的路徑（派工單的 `brief.uploads`）；沒設、沒有那個資料夾回 `None`。
+    /// 只看在不在，不讀裡面：檔名不進題目。
+    fn uploads_for(&self, project: &str) -> Result<Option<String>, NoOrder> {
+        let set =
+            (self.reader.project_output(project)).map_err(|e| NoOrder::Later(e.to_string()))?;
+        Ok(set
+            .map(|dir| Path::new(&dir).join(outputs::UPLOADS))
+            .filter(|up| up.is_dir())
+            .and_then(|up| up.to_str().map(str::to_string)))
+    }
+
     /// 把登記的教訓檔抄進 AI 的資料夾（`lessons.rs`）；這一格不給的只刪掉上一格留的那份。
     /// 放不進：要給的這一輪不起、下一輪再試；不給的（多半是沒登記）只記錯、照樣派，不因為這個功能多擋。
     fn lessons_for(
@@ -2124,17 +2141,33 @@ impl<V: Services> Watcher<V> {
         Some(format!("保護位置：程式裡 {own} 處，本機清單 {local}"))
     }
 
-    /// 放這件工作暫存處的上層：記過產出資料夾就用它的上層（之後改了 `--outputs` 也跟著舊工作走，硬連結不會跨磁碟），
-    /// 沒記過用現在設的位置；都沒有回 `None`（不複製、不放）。
+    /// 放這件工作暫存處的上層：記過產出資料夾就用它的上層（之後改了 `--outputs` 或專案的產出位置也跟著舊工作走，
+    /// 硬連結不會跨磁碟），沒記過用現在該開在哪（`outputs_home`）；都沒有回 `None`（不複製、不放）。
+    /// 上層叫 `lines` 時暫存處放再上一層（`outputs::staging_root`）。
     fn staging_root(&self, job: JobId) -> Result<Option<PathBuf>, String> {
         let recorded = self.reader.output_dir(job).map_err(|e| e.to_string())?;
         Ok(match recorded {
             Some(dir) => Path::new(&dir).parent().map(outputs::staging_root),
             None => self
-                .config
-                .outputs_root
+                .outputs_home(job)?
                 .as_deref()
                 .map(outputs::staging_root),
+        })
+    }
+
+    /// 這件工作的產出資料夾還沒開時要開在哪個上層：專案設過產出位置（`foreman project outputs`）是 `<那裡>/lines`，
+    /// 沒設是 `--outputs`；都沒有回 `None`。工人把檔複製進暫存處之後、放之前才改設定的，暫存處與產出資料夾
+    /// 可能不在同一顆磁碟，那一格放不進去、照現成那條路停下寫原因。
+    fn outputs_home(&self, job: JobId) -> Result<Option<PathBuf>, String> {
+        let project = match self.reader.job(job) {
+            Ok(Some(Read::Ok(r))) => r.row.project.clone(),
+            Ok(_) => return Ok(self.config.outputs_root.clone()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let set = (self.reader.project_output(&project)).map_err(|e| e.to_string())?;
+        Ok(match set {
+            Some(dir) => Some(Path::new(&dir).join(outputs::LINES)),
+            None => self.config.outputs_root.clone(),
         })
     }
 
@@ -2216,82 +2249,59 @@ impl<V: Services> Watcher<V> {
         Ok(OrderChanges { main, pr })
     }
 
-    /// 「前面幾格給使用者看的檔」那段要的：記過的產出資料夾；沒記過回 `None`。在不在、有沒有檔由工人看（`run.rs` 的 `before_ai`）。
-    fn given_for(&self, job: JobId) -> Result<Option<OrderGiven>, String> {
-        let dir = self.reader.output_dir(job).map_err(|e| e.to_string())?;
-        Ok(dir.map(|d| OrderGiven {
-            dir: PathBuf::from(d),
-            files: Vec::new(),
-        }))
-    }
-
-    /// 這一格開始前要不要把 AI 那份還原成上次取回的內容（`Order::restore`）。分支開好了（`branched`，`ai_order` 算好的）之後，兩個都成立才還原：
-    /// 上一個在這個資料夾做事的 AI 格子沒標 `keeps_changes`；標了的格子做過的，都已經被後來過了的取回收走
-    /// （沒取回就還原會把改動丟掉；舊表的順序可能是這樣）。上一格在現在這版表裡找不到時不還原：寧可多留，不丟改動。
-    /// 改成一律還原，tests/workspace_flow.rs「實作說不過再進一次」那段會紅；一律不還原，「審查退回實作」那段會紅；
-    /// 第二條（標了的都已取回）只擋得到 `table::check_new` 之前開的舊順序工作：新表開不出「實作後面不緊接取回」，
-    /// 測試造不出這種工作，沒有測試守，靠審查。
-    ///
-    /// 開分支之前沒有要留的改動：上一個真的開始過的 AI 格子不是這一格就還原（還原成主分支的樣子）；是這一格
-    /// （示意圖被退回重畫）就留著，AI 照意見接著改上一版。開始過＝那次進格的 ref 在（工人還原完、起 AI 之前記的）：
-    /// 沒動手就死掉的不算，重派那次照樣還原。這三件拿掉任一件，tests/workspace_flow.rs「換到別格就從主分支開始」那支會紅。
-    /// 換版後這版表裡沒有的格子也還原（看不出是誰改的）：這一種沒有測試守，靠審查。
-    fn restore_for(
+    /// 派工單的 `editor_edits`：標 `keeps_changes` 的、交審查與交接的格子才有，每次交還一筆。
+    /// `this_entry`：交還那一刻這一格這次進格已經開始了（同一次進格的第一個執行編號不大於交還時記的 `handed_run`）。
+    fn editor_edits_for(
         &self,
         t: Ticket,
-        table: &Table,
-        control: &Path,
-        branched: bool,
-    ) -> Result<bool, NoOrder> {
-        let Ticket { job, run, .. } = t;
-        let rows = self.reader.runs(job).map_err(|e| e.to_string())?;
-        let body = |step: usize| table.steps.get(step).map(|s| &s.body);
-        let before: Vec<_> = rows.iter().filter(|r| r.run < run).collect();
-        let mut ai_runs = before.iter().rev().filter(|r| {
-            !matches!(
-                body(r.step),
-                Some(Body::Program { .. } | Body::Gate { .. } | Body::Children { .. })
-            )
-        });
-        if !branched {
-            for r in ai_runs {
-                let Some(step) = table.steps.get(r.step) else {
-                    return Ok(true);
-                };
-                let start = workspace::entry_ref(&step.id, r.entry);
-                if workspace::read_ref_soon(control, &start)?.is_some() {
-                    return Ok(r.step != t.step);
-                }
-            }
-            return Ok(false);
+        keeps_changes: bool,
+        gives: &[String],
+    ) -> Result<Vec<EditorEdit>, NoOrder> {
+        let looks = gives.iter().any(|g| g == REVIEW || g == HANDOFF);
+        if !keeps_changes && !looks {
+            return Ok(Vec::new());
         }
-        let last_ai = ai_runs.next();
-        match last_ai.map(|r| body(r.step)) {
-            Some(Some(Body::Ai {
-                keeps_changes: false,
-                ..
-            })) => {}
-            _ => return Ok(false),
+        let later = |e: StoreError| NoOrder::Later(e.to_string());
+        let loans = self.reader.loans(t.job).map_err(later)?;
+        let handed: Vec<_> = (loans.into_iter())
+            .filter(|l| l.how == Some(LoanEnd::HandedBack))
+            .collect();
+        if handed.is_empty() {
+            return Ok(Vec::new());
         }
-        let collected_after = |at: u64| {
-            before.iter().any(|c| {
-                c.run > at
-                    && c.result.as_deref() == Some("passed")
-                    && matches!(body(c.step), Some(Body::Program { action, .. }) if action == COLLECT_CHANGES)
+        let runs = self.reader.runs(t.job).map_err(later)?;
+        let entry_from = (runs.iter())
+            .filter(|r| r.step == t.step && r.entry == t.entry)
+            .map(|r| r.run)
+            .min()
+            .unwrap_or(t.run);
+        Ok(handed
+            .into_iter()
+            .map(|l| EditorEdit {
+                at: l.ended_at.unwrap_or(l.taken_at),
+                note: l.note.unwrap_or_default(),
+                this_entry: keeps_changes && l.handed_run.is_some_and(|h| h >= entry_from),
             })
+            .collect())
+    }
+
+    /// 「前面幾格給使用者看的檔」那段要的：記過的產出資料夾與使用者改過哪幾份（`outputs::edited`）；沒記過回 `None`。
+    /// `wanted` 是這一格本來就要看前面的檔（看結果的格子、不收改檔的表）；不要的格子只在使用者改過檔時才給，
+    /// 讓重寫的 AI 拿得到他改過的那份。在不在、有沒有檔由工人看（`run.rs` 的 `before_ai`）。
+    fn given_for(&self, job: JobId, wanted: bool) -> Result<Option<OrderGiven>, String> {
+        let Some(dir) = self.reader.output_dir(job).map_err(|e| e.to_string())? else {
+            return Ok(None);
         };
-        Ok(before
-            .iter()
-            .filter(|r| {
-                matches!(
-                    body(r.step),
-                    Some(Body::Ai {
-                        keeps_changes: true,
-                        ..
-                    })
-                )
-            })
-            .all(|r| collected_after(r.run)))
+        let known = self.reader.output_files(job).map_err(|e| e.to_string())?;
+        let edited = outputs::edited(Path::new(&dir), &known);
+        if !wanted && edited.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(OrderGiven {
+            dir: PathBuf::from(dir),
+            files: Vec::new(),
+            edited,
+        }))
     }
 
     /// 背景做的程式格子的派工單。碰程式碼的動作（`NEEDS_WORKSPACE`）要專案登記過：沒登記停下等你，原因寫要下的指令。
@@ -2552,6 +2562,7 @@ impl<V: Services> Watcher<V> {
             github: None,
             take_in: false,
             no_judging: false,
+            dropped: None,
         })
     }
 
@@ -3145,7 +3156,8 @@ impl<V: Services> Watcher<V> {
     /// 4. 收尾工人活著：`running` 而且做超過 `tidy_limit` → 請系統收掉、記 `retry`；其餘等。
     /// 5. `running` 但工人不在、也沒結果（死了、或寫完 `running` 還沒起就被砍）→ 記 `retry`，隔 `tidy_retry` 再派
     ///    （會不會每次都死分不出來，不每秒重打）。`retry` 不到 `tidy_retry` → 等。
-    /// 6. 資料夾、舊份、暫存處都不在，資料檔裡也沒有開著的 PR → 直接記 `done`，不起工人。
+    /// 6. 資料夾、舊份、暫存處都不在，資料檔裡也沒有開著的 PR → 直接記 `done`，不起工人（存好之後你自己刪了資料夾也是這裡）。
+    ///    之後（程式裡寫第 6.5 步）：存好了（`delete_at` 有值）：還沒到 → 等；到了、有程式在兩份裡（或 `/proc` 列不出來）→ 幾點刪往後 `tidy_retry`、寫回資料檔，不派。
     /// 7. 派：先等一次磁碟（對外的事做之前，放棄那一筆要已經在磁碟上；等不到這一輪不派）→ `start_unit`
     ///    （這件的 AI 工人還沒停完就等），準備時清掉收尾資料夾、記 `running`、寫派工單。派工單組不出來 → 記 `retry`。
     ///
@@ -3206,8 +3218,7 @@ impl<V: Services> Watcher<V> {
             if t.state == TidyState::Running {
                 match program_message::read_finish(&dir) {
                     Ok(Some(finish)) => {
-                        let (state, detail, pr) = tidy_result(finish.outcome);
-                        self.tidy_write(t.job, now, state, Some(detail), pr)?;
+                        self.tidy_finished(now, &t, finish.outcome)?;
                         let _ = std::fs::remove_file(dir.join(program_message::RESULT_FILE));
                         continue;
                     }
@@ -3263,12 +3274,19 @@ impl<V: Services> Watcher<V> {
             }
             // 第 6 步。
             if self.nothing_to_tidy(t.job) {
-                let detail = if t.state == TidyState::Retry {
+                let detail = if t.delete_at.is_some() {
+                    "資料夾已經不在了"
+                } else if t.state == TidyState::Retry {
                     "收尾刪完了，最後那次沒交結果；關 PR、推分支那幾句看上一次"
                 } else {
                     "沒有要收的"
                 };
                 self.tidy_write(t.job, now, TidyState::Done, Some(detail.to_string()), None)?;
+                let _ = std::fs::remove_file(tidy::left_file(&self.tidy_keep_path(&t)));
+                continue;
+            }
+            // 第 6.5 步：存好了、還沒到刪的時間，或有程式在裡面跑：先不派。
+            if self.not_yet_deletable(now, &t)? {
                 continue;
             }
             // 第 7 步：對外的事之前先等磁碟（一輪一次）。
@@ -3396,6 +3414,7 @@ impl<V: Services> Watcher<V> {
                 github: None,
                 take_in: false,
                 no_judging: false,
+                dropped: None,
             }
         } else {
             self.workspace_part(t.job, &t.project, &t.title)?
@@ -3427,6 +3446,11 @@ impl<V: Services> Watcher<V> {
                 errors_ms: None,
             });
         }
+        ws.dropped = Some(OrderDropped {
+            keep: self.tidy_keep_path(t),
+            since: t.since,
+            delete: t.delete_at.is_some(),
+        });
         Ok(ProgramOrder {
             format: program_message::FORMAT,
             job: t.job,
@@ -3493,7 +3517,10 @@ impl<V: Services> Watcher<V> {
                 },
             )
         };
-        if starts(&places.work, &format!("j{job}.kept-")) {
+        // `.drop-`：只有 AI 一份時刪到一半被砍，留下改了名的半份。
+        if starts(&places.work, &format!("j{job}.kept-"))
+            || starts(&places.work, &format!("j{job}.drop-"))
+        {
             return false;
         }
         match self.staging_root(job) {
@@ -3506,6 +3533,86 @@ impl<V: Services> Watcher<V> {
             Ok(Some((state, _))) => PrEnd::parse(&state) == Some(PrEnd::Closed),
             Ok(None) => true,
             Err(_) => false,
+        }
+    }
+
+    /// 收尾工人交回結果（第 3 步）：照它記。交回 `todo` 是存好了、等著刪：帶了存好的那句（第一段）就從現在起算 `tidy_keep`；
+    /// 沒帶（第二段看到有程式在資料夾裡）照抄原本那句、幾點刪往後 `tidy_retry`。
+    fn tidy_finished(
+        &mut self,
+        now: Millis,
+        t: &Tidy,
+        outcome: ProgramOutcome,
+    ) -> Result<(), Flow> {
+        let (state, detail, pr, saved) = tidy_result(outcome);
+        if state != TidyState::Todo {
+            return self.tidy_write(t.job, now, state, Some(detail), pr);
+        }
+        let kept = match (saved, &t.saved) {
+            (Some(said), _) => (said, now.saturating_add(ms(self.config.tidy_keep))),
+            (None, Some(said)) => (said.clone(), now.saturating_add(ms(self.config.tidy_retry))),
+            (None, None) => {
+                let why =
+                    "收尾交回等著刪，卻沒有存好的那句，看不出存好了沒，資料夾先不刪".to_string();
+                return self.tidy_write(t.job, now, TidyState::Stuck, Some(why), pr);
+            }
+        };
+        let detail = (!detail.is_empty()).then_some(detail);
+        self.tidy_keep_write(t.job, now, detail, pr, kept)
+    }
+
+    /// 第 6.5 步：回 `true` 是這一輪不派（還沒到刪的時間，或有程式在資料夾裡跑）。後者寫回資料檔，不每秒掃一次 `/proc`。
+    fn not_yet_deletable(&mut self, now: Millis, t: &Tidy) -> Result<bool, Flow> {
+        let Some(at) = t.delete_at else {
+            return Ok(false);
+        };
+        if now < at {
+            return Ok(true);
+        }
+        let places = Places::beside_work(&self.config.work_root);
+        let busy = match build_sweep::in_use(&self.config.tidy_proc) {
+            Ok(used) => [places.ai(t.job), places.control(t.job)]
+                .iter()
+                .any(|d| build_sweep::has_user(d, &used)),
+            Err(_) => true,
+        };
+        if !busy {
+            return Ok(false);
+        }
+        let kept = (
+            t.saved.clone().unwrap_or_default(),
+            now.saturating_add(ms(self.config.tidy_retry)),
+        );
+        self.tidy_keep_write(t.job, now, Some(tidy::BUSY.to_string()), None, kept)?;
+        Ok(true)
+    }
+
+    /// 存好的檔放哪（不帶副檔名，`OrderDropped::keep`）：`<資料檔>-dropped/j<工作>-<建立時間>`。
+    /// 帶建立時間：換回舊備份後編號會重來，不能蓋掉別件的。
+    fn tidy_keep_path(&self, t: &Tidy) -> PathBuf {
+        Places::beside_work(&self.config.work_root)
+            .dropped()
+            .join(format!("j{}-{}", t.job, t.created_at))
+    }
+
+    /// 記 `todo`（存好了、等著刪）：存好的那句與幾點刪同一筆寫。寫入那支停了回 `Closed`；其他錯記一筆、照樣回成功。
+    fn tidy_keep_write(
+        &mut self,
+        job: JobId,
+        now: Millis,
+        detail: Option<String>,
+        pr_state: Option<PrEnd>,
+        kept: (String, Millis),
+    ) -> Result<(), Flow> {
+        let mut row = self.tidy_row(job, now, TidyState::Todo, detail, pr_state);
+        row.kept = Some(kept);
+        match self.handle.tidy(row) {
+            Ok(()) => Ok(()),
+            Err(StoreError::Closed) => Err(Flow::Closed),
+            Err(e) => {
+                self.error(format!("工作 {job}：收尾記不上：{e}"));
+                Ok(())
+            }
         }
     }
 
@@ -3528,6 +3635,7 @@ impl<V: Services> Watcher<V> {
             pr_state,
             next_at: (state == TidyState::Retry)
                 .then(|| now.saturating_add(ms(self.config.tidy_retry))),
+            kept: None,
         }
     }
 
@@ -4019,7 +4127,33 @@ impl<V: Services> Watcher<V> {
         gave: &Gave,
     ) -> Result<Option<i64>, String> {
         let out = self.output_dir(job, run)?;
-        outputs::place_files(staging, &out, to_user)?;
+        let known: Vec<PlacedFile> = (self.reader.output_files(job))
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|k| k.file)
+            .collect();
+        let (files, failed) = match outputs::place_files(staging, &out, to_user, &known) {
+            Ok(files) => (files, None),
+            Err(p) => (p.placed, Some(p.why)),
+        };
+        // 先放檔再記帳：記不上這一輪算放不進去、下一輪重來，`target_for` 認得出上次放好的那份，不多出一份。
+        // 放到一半失敗也先記已放好的：滿 `outputs_give_up` 放棄後暫存處會刪掉，沒記的那幾份下次會被當成使用者改過。
+        if !files.is_empty() {
+            let act = LedgerAct {
+                job,
+                run,
+                write: Ledger::OutputFiles { files },
+            };
+            if let Err(e) = self.handle.ledger(act) {
+                return Err(match failed {
+                    Some(why) => format!("{why}；已放好的檔也記不上：{e}"),
+                    None => format!("放好的檔記不上：{e}"),
+                });
+            }
+        }
+        if let Some(why) = failed {
+            return Err(why);
+        }
         if gave.mockups.is_empty() {
             return Ok(None);
         }
@@ -4031,7 +4165,7 @@ impl<V: Services> Watcher<V> {
         Ok(Some(n))
     }
 
-    /// 這件工作的產出資料夾：記過就用（被刪了照原路徑重建）；沒記過在 `outputs_root` 底下建一個再記帳，以資料檔記的為準。
+    /// 這件工作的產出資料夾：記過就用（被刪了照原路徑重建）；沒記過在 `outputs_home` 底下找或建一個再記帳，以資料檔記的為準。
     fn output_dir(&self, job: JobId, run: u64) -> Result<PathBuf, String> {
         let recorded = self.reader.output_dir(job).map_err(|e| e.to_string())?;
         if let Some(dir) = recorded {
@@ -4040,13 +4174,14 @@ impl<V: Services> Watcher<V> {
                 .map_err(|e| format!("產出資料夾 {} 建不了：{e}", dir.display()))?;
             return Ok(dir);
         }
-        let root = (self.config.outputs_root.as_deref())
-            .ok_or("沒設產出資料夾放哪（foreman run --outputs）")?;
+        let home =
+            (self.outputs_home(job)?).ok_or("沒設產出資料夾放哪（foreman run --outputs）")?;
         let title = match self.reader.job(job) {
             Ok(Some(Read::Ok(r))) => r.row.title.clone(),
             _ => String::new(),
         };
-        let made = outputs::make_dir(root, job, &title)?;
+        let code = self.reader.code(job).map_err(|e| e.to_string())?;
+        let made = outputs::make_dir(&home, job, code.as_deref(), &title)?;
         let text = made
             .to_str()
             .ok_or_else(|| format!("產出資料夾的路徑不是文字：{}", made.display()))?;
@@ -4698,6 +4833,104 @@ struct Seen {
     answered: bool,
 }
 
+/// 這一格開始前要不要把 AI 那份還原成上次取回的內容（`Order::restore`）。收 `Reader`，不是 `Watcher` 的方法：
+/// 拿到編輯器改的「不改了」整理資料夾時也要問同一份。
+///
+/// 最前面一道：使用者在編輯器改完交還（最近一次交還的 `handed_run`）之後，還沒有過了的取回就不還原：他改的只在
+/// AI 那份資料夾裡，還原就沒了（例：審過之後拿去改、交還，取回沒過退回實作）。拿掉這道，tests/workspace_flow.rs
+/// 「交還後取回不過退回實作」那支會紅。
+///
+/// 分支開好了（`branched`，`ai_order` 算好的）之後，先拿掉進格記號不在的 AI 那幾列（還在排隊、沒動過手；
+/// 格子在現在這版表裡找不到的照留，看不出是什麼），剩下的兩個都成立才還原：
+/// 上一個在這個資料夾做事的 AI 格子沒標 `keeps_changes`；標了的格子做過的，都已經被後來過了的取回收走
+/// （沒取回就還原會把改動丟掉；舊表的順序可能是這樣）。上一格在現在這版表裡找不到時不還原：寧可多留，不丟改動。
+/// 兩處都用拿掉之後的：只改前一處，排隊中的實作沒取回過，後一處還是會說不還原。拿掉這一步，tests/workspace_flow.rs
+/// 「審不過、實作排隊中暫停再繼續」那支會紅（審的 AI 留的檔混進下一輪實作）。
+/// 改成一律還原，「實作說不過再進一次」那段會紅；一律不還原，「審查退回實作」那段會紅；
+/// 第二條（標了的都已取回）只擋得到 `table::check_new` 之前開的舊順序工作：新表開不出「實作後面不緊接取回」，
+/// 測試造不出這種工作，沒有測試守，靠審查。
+///
+/// 開分支之前沒有要留的改動：上一個真的開始過的 AI 格子不是這一格就還原（還原成主分支的樣子）；是這一格
+/// （示意圖被退回重畫）就留著，AI 照意見接著改上一版。開始過＝那次進格的 ref 在（工人還原完、起 AI 之前記的，
+/// 控制程式不刪）：沒動手就死掉的不算，重派那次照樣還原。這三件拿掉任一件，tests/workspace_flow.rs
+/// 「換到別格就從主分支開始」那支會紅。換版後這版表裡沒有的格子也還原（看不出是誰改的）：這一種沒有測試守，靠審查。
+fn restore_for(
+    reader: &Reader,
+    t: Ticket,
+    table: &Table,
+    control: &Path,
+    branched: bool,
+) -> Result<bool, NoOrder> {
+    let Ticket { job, run, .. } = t;
+    let rows = reader.runs(job).map_err(|e| e.to_string())?;
+    let body = |step: usize| table.steps.get(step).map(|s| &s.body);
+    let before: Vec<_> = rows.iter().filter(|r| r.run < run).collect();
+    let collected_after = |at: u64| {
+        before.iter().any(|c| {
+            c.run > at
+                && c.result.as_deref() == Some("passed")
+                && matches!(body(c.step), Some(Body::Program { action, .. }) if action == COLLECT_CHANGES)
+        })
+    };
+    let loans = reader.loans(job).map_err(|e| e.to_string())?;
+    let handed_run = (loans.iter().rev())
+        .find(|l| l.how == Some(LoanEnd::HandedBack))
+        .and_then(|l| l.handed_run);
+    // 使用者在編輯器改完交還、還沒取回：那份只有 AI 的資料夾裡有，還原就沒了。
+    if handed_run.is_some_and(|at| !collected_after(at)) {
+        return Ok(false);
+    }
+    let is_ai = |r: &&&RunRow| {
+        !matches!(
+            body(r.step),
+            Some(Body::Program { .. } | Body::Gate { .. } | Body::Children { .. })
+        )
+    };
+    // 那次進格動過手沒有：工人還原完、起 AI 之前記進格的 ref。格子認不出來的回 `None`。
+    let begun = |r: &RunRow| -> Result<Option<bool>, NoOrder> {
+        let Some(step) = table.steps.get(r.step) else {
+            return Ok(None);
+        };
+        let start = workspace::entry_ref(&step.id, r.entry);
+        Ok(Some(workspace::read_ref_soon(control, &start)?.is_some()))
+    };
+    if !branched {
+        for r in before.iter().rev().filter(is_ai) {
+            match begun(r)? {
+                None => return Ok(true),
+                Some(true) => return Ok(r.step != t.step),
+                Some(false) => {}
+            }
+        }
+        return Ok(false);
+    }
+    let mut ai_runs: Vec<&RunRow> = Vec::new();
+    for r in before.iter().filter(is_ai) {
+        if begun(r)? != Some(false) {
+            ai_runs.push(r);
+        }
+    }
+    match ai_runs.last().map(|r| body(r.step)) {
+        Some(Some(Body::Ai {
+            keeps_changes: false,
+            ..
+        })) => {}
+        _ => return Ok(false),
+    }
+    Ok(ai_runs
+        .iter()
+        .filter(|r| {
+            matches!(
+                body(r.step),
+                Some(Body::Ai {
+                    keeps_changes: true,
+                    ..
+                })
+            )
+        })
+        .all(|r| collected_after(r.run)))
+}
+
 /// 要做的是哪件工作、哪一格、哪一次執行、第幾次進格，與派的這一刻。
 #[derive(Clone, Copy)]
 struct Ticket {
@@ -4933,8 +5166,9 @@ pub fn tidy_dir(run_root: &Path, job: JobId) -> PathBuf {
     run_root.join(format!("j{job}-tidy"))
 }
 
-/// 收尾交回的結果讀成要記的（`tidy.rs` 的三個鍵）。背景程式自己出錯（`Broken`）當卡住、原因照抄。
-fn tidy_result(outcome: ProgramOutcome) -> (TidyState, String, Option<PrEnd>) {
+/// 收尾交回的結果讀成要記的（`tidy.rs` 的四個鍵）：狀態、那句話、PR 結局、存好之後那句（第一段交回 `todo` 時才有）。
+/// 背景程式自己出錯（`Broken`）當卡住、原因照抄。
+fn tidy_result(outcome: ProgramOutcome) -> (TidyState, String, Option<PrEnd>, Option<String>) {
     match outcome {
         ProgramOutcome::Passed { facts, .. } => {
             let text = |k: &str| match facts.get(k) {
@@ -4944,21 +5178,33 @@ fn tidy_result(outcome: ProgramOutcome) -> (TidyState, String, Option<PrEnd>) {
             let state = text(tidy::STATE)
                 .as_deref()
                 .and_then(TidyState::parse)
-                .filter(|s| matches!(s, TidyState::Done | TidyState::Retry | TidyState::Stuck));
+                .filter(|s| {
+                    matches!(
+                        s,
+                        TidyState::Todo | TidyState::Done | TidyState::Retry | TidyState::Stuck
+                    )
+                });
             let pr = text(tidy::PR).as_deref().and_then(PrEnd::parse);
             match state {
-                Some(s) => (s, text(tidy::DETAIL).unwrap_or_default(), pr),
+                Some(s) => (
+                    s,
+                    text(tidy::DETAIL).unwrap_or_default(),
+                    pr,
+                    text(tidy::SAVED),
+                ),
                 None => (
                     TidyState::Stuck,
                     format!("收尾交回的狀態看不懂：{:?}", text(tidy::STATE)),
                     pr,
+                    None,
                 ),
             }
         }
-        ProgramOutcome::Broken { reason, .. } => (TidyState::Stuck, reason, None),
+        ProgramOutcome::Broken { reason, .. } => (TidyState::Stuck, reason, None, None),
         other => (
             TidyState::Stuck,
             format!("收尾交回看不懂的結果：{other:?}"),
+            None,
             None,
         ),
     }

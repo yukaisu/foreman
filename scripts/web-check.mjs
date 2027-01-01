@@ -2584,6 +2584,54 @@ async function checkLook(browser, base, out) {
   return { bad, consoleErrors };
 }
 
+// 失敗卡「另一個 AI」那列（另一個 AI 查這次停下的原因）：正在查、查完、沒查出來三種，桌機與手機寬各一張。
+// 摘要那塊（#panel .pb）要找得到那列與該有的字，不能有橫向捲動；那列捲進畫面再截。
+async function checkCheckup(browser, base, out) {
+  const bad = [];
+  const consoleErrors = [];
+  const views = [
+    ['checking', 454, '正在查原因，最晚'],
+    ['found', 463, '它的看法：再跑一次多半會過（原本的原因照舊在上下兩列）\n查到：紅的是 search::two_tabs 的分頁數'],
+    ['not_found', 453, '沒查出來：查超過 20 分鐘。'],
+  ];
+  for (const width of [1280, 390]) {
+    for (const [name, id, want] of views) {
+      const say = (s) => bad.push(`另一個 AI ${name} 寬 ${width}：${s}`);
+      const { page, consoleErrors: errs } = await openPage(browser, width, `${base}?f=trouble`);
+      if (!(await waitReady(page)) || !(await openJob(page, id))) say('面板沒打開');
+      else {
+        // 頁頂的提醒先收起來：trouble 的提醒很長，黏在上面會蓋住那列。
+        await page.evaluate(async () => {
+          for (let e, n = 0; (e = document.querySelector('#sys [data-fold]')) && n < 20; n++) e.click();
+          (await import('/js/main.js')).redraw();
+        });
+        // 查的 AI 寫的字當純文字放：那列裡只有一塊照原樣換行的 .doc、裡面沒有別的標籤。
+        const row = await page.evaluate(() => {
+          const v = [...document.querySelectorAll('#panel .pb .kv')].find((r) => r.querySelector('.k')?.textContent === '另一個 AI')?.querySelector('.v');
+          return v ? { text: v.textContent, plain: v.children.length === 1 && v.firstElementChild.matches('.doc') && v.firstElementChild.children.length === 0 } : null;
+        });
+        if (row === null) say('摘要沒有「另一個 AI」那列');
+        else {
+          if (!row.text.includes(want)) say(`那列寫的是「${row.text}」，該有「${want}」`);
+          if (!row.plain) say('那列不是一塊純文字');
+        }
+        if (await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) say('有橫向捲動');
+        await page.evaluate(() => [...document.querySelectorAll('#panel .pb .kv .k')].find((k) => k.textContent === '另一個 AI')?.scrollIntoView({ block: 'start' }));
+        await snap(page, { path: join(out, `checkup-${name}-${width}.png`) });
+      }
+      consoleErrors.push(...errs);
+      await page.close();
+    }
+  }
+  // 沒有那一筆的失敗卡（465）不畫那列。
+  const { page, consoleErrors: errs } = await openPage(browser, 1280, `${base}?f=trouble`);
+  if (!(await waitReady(page)) || !(await openJob(page, 465))) bad.push('另一個 AI：465 的面板沒打開');
+  else if (await page.evaluate(() => [...document.querySelectorAll('#panel .pb .kv .k')].some((k) => k.textContent === '另一個 AI'))) bad.push('另一個 AI：沒有那一筆的 465 也畫了那列');
+  consoleErrors.push(...errs);
+  await page.close();
+  return { bad, consoleErrors };
+}
+
 // 統籌工作的〔子線計畫審過就直接做〕：框勾著、按一下就送；底下那件的「風險」與拿掉標記前那句，寫得出是哪一件勾的。
 async function checkLead(browser, base, out) {
   const bad = [];
@@ -3681,7 +3729,7 @@ async function checkWaysOut(page, width) {
   await again();
   const doing = await see(458, '6-working', {
     labels: '暫停、放棄', blue: '',
-    notes: ['〔暫停〕：AI 停下來，做到一半的留著，移到左欄「暫停」；之後按〔繼續〕再按〔開始〕，從這一步重新做。', '放棄會關掉 PR，改動還留在 GitHub 的分支上。', ASK],
+    notes: ['〔暫停〕：AI 停下來，做到一半的留著，移到左欄「暫停」；之後按〔繼續〕再按〔開始〕，從這一步重新做。', '放棄會關掉 PR，資料夾留一天才刪。沒做完的程式碼會先推到 GitHub 的分支。', ASK],
   });
   if (doing) {
     await page.click(`${foot} button[data-button="B22"]`);
@@ -7005,6 +7053,7 @@ export function oldFlows({ url, quick, doc, loadFx, out }) {
     { kind: 'press', name: '手滑', go: (b) => checkSlip(b, home) },
     { kind: 'press', name: '做到好', go: (b) => checkThrough(b, home, out) },
     { kind: 'press', name: '要你本人看', go: (b) => checkLook(b, home, out) },
+    { kind: 'press', name: '另一個 AI 查到的', go: (b) => checkCheckup(b, home, out) },
     { kind: 'press', name: '統籌工作的勾', go: (b) => checkLead(b, home, out) },
     { kind: 'press', name: '統籌工作全部結束', go: (b) => checkLeadDone(b, home, out) },
     { kind: 'press', name: '原因框', go: async (b) => checkReason(b, `${home}?f=trouble`, await loadFx('trouble')) },

@@ -6,7 +6,7 @@
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
 //!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）、
 //!   `reopen.rs`（已結束的重新開啟）、`codes.rs`（給人看的編號）、`chores.rs`（小事清單）、
-//!   `waits.rs`（放著等什麼）、`pace.rs`（每天額度與開關）、`mainline.rs`（有哪些主線）十三個檔，後十二個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
+//!   `waits.rs`（放著等什麼）、`pace.rs`（每天額度與開關）、`mainline.rs`（有哪些主線）、`subproject.rs`（有哪些子專案）十四個檔，後十三個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 //! - `wake`：統籌工作底下有哪些還沒給 AI 看過的事、現在能不能叫；只讀，寫入前後都問它。
 
@@ -49,6 +49,7 @@ pub use apply::lead_add::{
 pub use apply::lead_waits::{CHANGE_EACH, CHANGE_FIELDS, CHANGE_KIND};
 /// 剩下的事開成工作用哪張步驟表；正式的檔對不對得上由 `tests/table_real.rs` 查。
 pub use apply::leftovers::{PUT_BACK, SMALL_FIX, skip_kind, unstopped};
+pub use apply::loan::{Loan, LoanDone, LoanEnd, LoanRefusal, LoanWrite};
 /// 「計畫要使用者本人看」的標記。
 pub use apply::look::{
     EDITOR as LOOK_EDITOR, Look, Mark, Off, PlanStops, REVIEW as LOOK_REVIEW, WhichPlan, WillStop,
@@ -175,6 +176,98 @@ pub struct OffLine {
     pub said: Option<String>,
 }
 
+/// 登記一個子專案要給的東西（規則在 `subproject.rs`）。JSON 長相是指令通道格式的一部分（`inbox/wire.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubprojectSet {
+    pub project: Words,
+    pub name: Words,
+    /// 標題括號裡的字；結尾 `*` 的比開頭。原本給別的子專案的改過來。
+    pub scopes: Vec<Words>,
+    /// 整個別的專案都算這個子專案；原本算別的專案的改過來。
+    pub projects: Vec<Words>,
+    /// 標題都沒對到的算不算這個；原本是別的子專案的改過來。`None` 是不動。
+    pub rest: Option<SubRest>,
+}
+
+/// 標題都沒對到的算這個子專案時，用指令開工作要不要自己選。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubRest {
+    /// 直接算這個。
+    Plain,
+    /// 也算這個，但用指令開工作時要自己選（`cmd_job/new.rs` 擋）；程式與網頁開的照算這個。
+    Ask,
+}
+
+/// 登記好之後：是不是新的子專案、哪些從別的子專案改過來、哪些專案名沒登記過也沒有工作用過。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubprojectDone {
+    pub new: bool,
+    pub moved: Vec<SubMoved>,
+    pub unheard: Vec<String>,
+}
+
+/// 登記時從別的子專案改過來的一樣。`was` 是原本的子專案；整個專案改過來時另寫原本屬於哪個專案。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SubMoved {
+    Scope {
+        word: String,
+        was: String,
+    },
+    Rest {
+        was: String,
+    },
+    Project {
+        project: String,
+        home: String,
+        was: String,
+    },
+}
+
+/// 一件工作分到的子專案：`project` 是那個子專案屬於的專案（整個專案算別的專案的子專案時是那個專案）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sub {
+    pub project: String,
+    pub name: String,
+    pub how: SubHow,
+}
+
+/// 怎麼分到的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubHow {
+    /// 人或 AI 挑的，存在工作上。
+    Picked,
+    /// 照標題括號裡的字或整個專案的規則。
+    Rule,
+    /// 都沒對到，算「其他都算這個」那個；`ask` 是用指令開時要自己選。
+    Rest { ask: bool },
+}
+
+/// `subproject list` 的一個子專案：規則與幾件（沒放棄、不是指揮線的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubprojectRow {
+    pub project: String,
+    pub name: String,
+    pub scopes: Vec<String>,
+    pub projects: Vec<String>,
+    pub rest: Option<SubRest>,
+    pub jobs: i64,
+}
+
+/// 挑的子專案為什麼不收（`StoreError::NoSub`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoSubWhy {
+    /// 指揮線沒有子專案。
+    Lead,
+    /// 名單上沒有這個名字。
+    NotListed,
+    /// 那個專案沒登記子專案。
+    NoneHere,
+}
+
 /// 開工作時寫給 AI 看的三句、對應的 GitHub 工作單、使用者懂多少與要懂到多深，都選填。
 /// JSON 長相是指令通道格式的一部分（`inbox/wire.rs`），改了那邊的格式號要加一。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +294,9 @@ pub struct Brief {
     /// 從哪件開出來的；不是就空著。
     #[serde(default)]
     pub came_from: Option<JobId>,
+    /// 人或 AI 挑的子專案；沒挑是空的，照標題現算（`subproject.rs`）。要在名單上，指揮線不收（`writer.rs` 的 `write_job` 擋）。
+    #[serde(default)]
+    pub sub: Option<String>,
 }
 
 /// 開一批子工作：大工作第 `run` 次執行那一格照清單開出來的。子工作的表由送要求的一方讀好、凍結好。
@@ -650,6 +746,27 @@ pub struct ChoreDropped {
     pub chore: i64,
     pub what: String,
     pub from: String,
+}
+
+/// 把一件工作記的產出資料夾從 `from` 改成 `to`（`foreman outputs move|back`，資料夾本身由下指令的一方先對調好）。
+/// `was` 是要記進 `outputs.was` 的舊位置：搬過去時是 `from`，搬回時是 `None`。JSON 長相是指令通道格式的一部分。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutputsMove {
+    pub job: JobId,
+    pub from: String,
+    pub to: String,
+    pub was: Option<String>,
+}
+
+/// 改了沒：改好了；這件有還沒結束的執行（暫存處跟著產出資料夾的上層走，跑到一半換位置會放不進去），沒改；
+/// 資料檔記的已經不是 `from`（`now` 是現在記的，沒記過是 `None`），沒改。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum OutputsMoved {
+    Done,
+    Running,
+    Changed { now: Option<String> },
 }
 
 /// 小事清單的一件（還沒清掉的）。
@@ -1522,6 +1639,8 @@ pub struct Unreadable {
     pub work_type: Option<String>,
     /// 從哪件開出來的。
     pub came_from: Option<JobId>,
+    /// 開工作時挑的子專案；沒挑的是 `None`（照標題現算，見 `store/subproject.rs`）。
+    pub sub: Option<String>,
     /// 給人看的編號；還沒編到是 `None`。存在 `job_codes`，不是 `jobs` 的欄位。
     #[serde(skip)]
     pub code: Option<String>,
@@ -1820,6 +1939,9 @@ pub enum Ledger {
     /// 這件工作的產出資料夾（絕對路徑）：巡查第一次要放產出時建好資料夾才記。一件工作一記就不變（寫入那句 SQL
     /// `ON CONFLICT DO NOTHING`，不靠呼叫的一方先讀）；記過了照樣回成功，呼叫的一方重讀一次、以資料檔的為準。
     OutputDir { dir: String },
+    /// 這次放進產出資料夾最上層的檔（`worker/outputs.rs` 的 `place_files` 回的）。同一個檔名記過的整列換成這次的
+    /// （AI 重交、蓋掉了那份）；沒放到的檔名不動。放好才記：記帳前被砍，下次放時認得出是自己放的（硬連結同一份）。
+    OutputFiles { files: Vec<PlacedFile> },
     /// 這次執行讀到了哪幾句、AI 說的話、在做什麼（`store/apply.rs` 的 `write_run`）。讀到與 AI 說的話在執行結束後也寫
     /// （那是已經發生的事）；在做什麼只寫還沒結束的那一列。
     Chat(chat::RunChat),
@@ -2089,6 +2211,25 @@ pub struct ProcId {
     pub started: u64,
 }
 
+/// 產出資料夾最上層的一份檔（`output_files` 一列，不含是哪次執行）：真的檔名、AI 交的原名、第幾份、放好時量的大小與修改時間。
+/// 硬碟上的大小或修改時間跟這裡記的不一樣，就當成使用者改過（`worker/outputs.rs` 的 `touched`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedFile {
+    pub name: String,
+    pub base: String,
+    pub n: i64,
+    pub size: i64,
+    pub mtime_us: i64,
+}
+
+/// 讀回的 `output_files` 一列，加放它的那次執行與那次執行什麼時候開始（`runs.started_at`；那次執行的列不在是 0）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputFile {
+    pub file: PlacedFile,
+    pub run: u64,
+    pub run_started_at: Millis,
+}
+
 /// 一次記帳：哪件工作的哪一次執行、寫什麼。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerAct {
@@ -2216,6 +2357,9 @@ pub struct TidyWrite {
     /// 記 `retry` 時算好的下次派的時間（記的時間加 `tidy_retry`）；其他狀態不看。
     /// 寫 `retry` 的那幾處都走 `worker/watch.rs` 的 `tidy_write`，由它填，漏填 `tests/drop_tidy_flow.rs` 會紅。
     pub next_at: Option<Millis>,
+    /// 記 `todo` 時一定要帶：（存好之後那句, 幾點可以刪），同一筆寫進 `saved`、`delete_at`（`migrations/062_tidy_keep.sql`）。
+    /// 沒帶就拒寫（`StoreError::TidyNotSaved`）；其他狀態不看、不動這兩欄。
+    pub kept: Option<(String, Millis)>,
 }
 
 /// 收尾那一列，加上工作現在的樣子（`jobs` 表直接存的欄位：狀態讀不出來的工作也組得出收尾的派工單）。
@@ -2236,6 +2380,12 @@ pub struct Tidy {
     pub failing_since: Option<Millis>,
     /// 最後一次記 `retry` 時算的下次派的時間。
     pub next_at: Option<Millis>,
+    /// 存好之後那句（關了哪張 PR、程式存在哪、怎麼拿回來）；還沒存好是空的。
+    pub saved: Option<String>,
+    /// 存好之後幾點可以刪；空的＝還在第一段（關 PR、存），有值＝第二段（比過才刪）。
+    pub delete_at: Option<Millis>,
+    /// 工作這次放棄的時間（`jobs.place_since`）：收尾記下的樣子帶著它，同一件又放棄一次時認得出是新的一次。
+    pub since: Millis,
 }
 
 /// 寫成功之後發給訂閱者的通知：新首頁那一整包的哪裡變了。
@@ -2306,6 +2456,8 @@ pub enum StoreError {
         into: JobId,
         detail: String,
     },
+    /// 收尾記 `todo` 卻沒帶存好的那句與幾點刪（`TidyWrite::kept`）。這次確定沒寫。
+    TidyNotSaved(JobId),
     /// 寫入的執行緒已經結束。
     Closed,
     Db(String),
@@ -2381,6 +2533,12 @@ pub enum StoreError {
         what: RearrangeWhat,
         why: String,
     },
+    /// 這件拿到編輯器改、還沒交還（`store/loan.rs`）：foreman 不派 AI 動它，〔開始〕、核准、退回、重試、換步驟表、設等待都不收。
+    /// `taken_at` 是拿走的時間。這次確定沒寫。
+    Lent {
+        job: JobId,
+        taken_at: Millis,
+    },
     /// 不能這樣放著等（日期已過、互相等、那件已經放棄）。`why` 是原因。這次確定沒寫。
     WaitRefused {
         job: JobId,
@@ -2412,6 +2570,16 @@ pub enum StoreError {
     },
     /// 主線不能這樣登記（撞名）；字串是原因。這次確定沒寫。
     MainlineRefused(String),
+    /// 挑的子專案不收（`why`）：名單外、指揮線、那個專案沒登記子專案。`project` 是子專案屬於的專案，`all` 是它登記過的。
+    /// 標題分不出來時要自己選由 `cmd_job/new.rs` 擋，不走這裡。這次確定沒寫。
+    NoSub {
+        project: String,
+        given: String,
+        all: Vec<String>,
+        why: NoSubWhy,
+    },
+    /// 子專案不能這樣登記（成串、成圈、`*` 不在結尾…）；字串是原因。這次確定沒寫。
+    SubprojectRefused(String),
     /// 停在合併那關、有 PR，核准卻沒帶你看到的是哪一版（指令都帶不了）：請到網頁按。這次確定沒寫。
     MergeOnWeb {
         job: JobId,
@@ -2532,6 +2700,10 @@ impl fmt::Display for StoreError {
             StoreError::BadMergeTarget { into, detail } => {
                 write!(f, "不能併進工作 {into}：{detail}")
             }
+            StoreError::TidyNotSaved(job) => write!(
+                f,
+                "工作 {job} 的收尾記成等著刪，卻沒帶存好的那句與幾點刪，這次沒有寫"
+            ),
             StoreError::Closed => write!(f, "寫入資料檔的執行緒已經結束，這次沒有寫"),
             StoreError::Db(detail) => write!(f, "資料檔出錯：{detail}"),
             StoreError::Io(detail) => write!(f, "讀寫檔案出錯：{detail}"),
@@ -2649,6 +2821,22 @@ impl fmt::Display for StoreError {
                 given: Some(said), ..
             } => write!(f, "沒有叫「{said}」的主線"),
             StoreError::MainlineRefused(why) => write!(f, "{why}"),
+            StoreError::NoSub {
+                why: NoSubWhy::Lead,
+                ..
+            } => write!(f, "指揮線沒有子專案"),
+            StoreError::NoSub {
+                project,
+                why: NoSubWhy::NoneHere,
+                ..
+            } => write!(f, "「{project}」沒有登記子專案"),
+            StoreError::NoSub {
+                project,
+                given,
+                why: NoSubWhy::NotListed,
+                ..
+            } => write!(f, "「{project}」沒有叫「{given}」的子專案"),
+            StoreError::SubprojectRefused(why) => write!(f, "{why}"),
             StoreError::BadUnder { under, why } => {
                 write!(f, "不能加在工作 {under} 底下：{why}；這件沒有開")
             }
@@ -2662,6 +2850,11 @@ impl fmt::Display for StoreError {
             StoreError::WaitRefused { job, why } => {
                 write!(f, "工作 {job} 不能這樣等：{why}；什麼都沒改")
             }
+            StoreError::Lent { job, taken_at } => write!(
+                f,
+                "工作 {job} {} 拿到編輯器改，還沒交還。到編輯器說「交還」或「不改了」；什麼都沒改",
+                crate::taipei::day_clock(*taken_at)
+            ),
             StoreError::LookRefused { job, why } => {
                 write!(f, "工作 {job} 不能這樣標：{why}；什麼都沒改")
             }

@@ -227,6 +227,38 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "057_checkups",
         include_str!("../../migrations/057_checkups.sql"),
     ),
+    (
+        "058_code_loans",
+        include_str!("../../migrations/058_code_loans.sql"),
+    ),
+    (
+        "059_output_files",
+        include_str!("../../migrations/059_output_files.sql"),
+    ),
+    (
+        "060_project_outputs",
+        include_str!("../../migrations/060_project_outputs.sql"),
+    ),
+    (
+        "061_subprojects",
+        include_str!("../../migrations/061_subprojects.sql"),
+    ),
+    (
+        "062_tidy_keep",
+        include_str!("../../migrations/062_tidy_keep.sql"),
+    ),
+    (
+        "063_checkup_retry",
+        include_str!("../../migrations/063_checkup_retry.sql"),
+    ),
+    (
+        "064_outputs_was",
+        include_str!("../../migrations/064_outputs_was.sql"),
+    ),
+    (
+        "065_checkup_actions",
+        include_str!("../../migrations/065_checkup_actions.sql"),
+    ),
 ];
 
 /// 資料檔現在第幾版（SQLite 的 user_version；空檔是 0）。

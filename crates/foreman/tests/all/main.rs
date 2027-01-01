@@ -102,12 +102,16 @@ mod cli_selfcheck;
 mod cli_settled;
 #[path = "../cli_stats.rs"]
 mod cli_stats;
+#[path = "../cli_subproject.rs"]
+mod cli_subproject;
 #[path = "../cli_table.rs"]
 mod cli_table;
 #[path = "../cli_takeover.rs"]
 mod cli_takeover;
 #[path = "../cli_walk.rs"]
 mod cli_walk;
+#[path = "../code_loan.rs"]
+mod code_loan;
 #[path = "../conclusion.rs"]
 mod conclusion;
 #[path = "../control_lines.rs"]
@@ -298,6 +302,8 @@ mod outbound_real_gitleaks;
 mod outbound_scan;
 #[path = "../outbound_squash.rs"]
 mod outbound_squash;
+#[path = "../outputs_move.rs"]
+mod outputs_move;
 #[path = "../own_systemd.rs"]
 mod own_systemd;
 #[path = "../pace_watch.rs"]
@@ -334,6 +340,8 @@ mod readme_actions;
 mod readme_guard;
 #[path = "../readme_who.rs"]
 mod readme_who;
+#[path = "../recover_flow.rs"]
+mod recover_flow;
 #[path = "../redteam_run.rs"]
 mod redteam_run;
 #[path = "../redteam_table.rs"]
@@ -474,6 +482,8 @@ mod store_web_marks;
 mod store_words;
 #[path = "../stuck_hundred.rs"]
 mod stuck_hundred;
+#[path = "../subproject.rs"]
+mod subproject;
 #[path = "../switch_forty.rs"]
 mod switch_forty;
 #[path = "../table_real.rs"]

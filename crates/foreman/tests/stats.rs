@@ -248,6 +248,35 @@ fn what_you_wanted_to_change_is_not_a_press() {
     assert_eq!(presses(&c), (0, 0, 0));
 }
 
+/// 拿到編輯器改、交還、不改了：是你自己想改，跟排到哪週一樣不算要你按；停在不過時交還，那一停就結束了：
+/// 交還那次寫入沒帶進格的話，下一筆會讓工作往前的按（這裡寫成重試）也不算把卡住的救出來。
+#[test]
+fn handing_code_to_the_editor_and_back_is_not_a_press() {
+    let failed = || Why::Failed {
+        reason: "不過".to_string(),
+    };
+    let taken = || Note::TakenToEditor { step: REVIEW };
+    let handed = || Note::HandedBack {
+        step: REVIEW,
+        note: "按鈕字改短".to_string(),
+    };
+    let c = counted(&[
+        ("program", vec![stopped(REVIEW, failed())]),
+        ("web", vec![taken()]),
+        ("web", vec![handed()]),
+        ("web", vec![taken()]),
+        ("web", vec![Note::EditorDropped { step: CHECKS }]),
+    ]);
+    assert_eq!((presses(&c), rescued(&c)), ((0, 0, 0), (0, 0)));
+    let c = counted(&[
+        ("program", vec![stopped(REVIEW, failed())]),
+        ("web", vec![taken()]),
+        ("web", vec![handed()]),
+        ("web", vec![retried(CHECKS)]),
+    ]);
+    assert_eq!(rescued(&c), (0, 0), "交還就離開了不過那一停");
+}
+
 #[test]
 fn answers_count_only_when_someone_chose() {
     let c = counted(&[

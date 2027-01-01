@@ -176,7 +176,20 @@ pub fn push(text: &mut String, order: &Order) {
     if order.explain {
         text.push_str(EXPLAIN_ASK);
     }
+    if let Some(up) = order.brief.as_ref().and_then(|b| b.uploads.as_deref()) {
+        push_uploads(text, up);
+    }
     push_gives(text, order);
+}
+
+/// 使用者放給 AI 看的檔在哪（「上傳」資料夾）。只寫位置、不列檔名：裡面可能有考核表這類私人檔。
+/// 請它被提到時才去看，這是請它照做、不是擋住；寫不進去靠保護位置（產出資料夾只准讀）。
+fn push_uploads(text: &mut String, at: &str) {
+    text.push_str(&format!(
+        "\n\n## 使用者放給你看的檔\n使用者要給你看的檔放在 {at}/。目標、說明或使用者的話提到檔案時才去那裡找，沒提到就不用看。\
+         要開圖片或 PDF，先用 cp 複製到目前所在資料夾最上層的 {FROM_USER}/ 再開。\
+         這些檔的檔名與內容不要寫進 PR、commit、issue 或程式碼。\n"
+    ));
 }
 
 /// 你說過、還沒送到的話（失敗後打一句帶著重做、停著時存的、上一次輸入關了才到的）。
@@ -550,6 +563,7 @@ fn push_goal(text: &mut String, b: &OrderBrief, order: &Order) {
     }
     push_mockup_talk(text, &b.mockup_talk, b.mockup.is_some(), order);
     push_editor_talk(text, b, order);
+    push_editor_edits(text, b, order);
 }
 
 /// 目標改過的那句，指揮線的也用它。接回舊對話的 AI 先前讀過舊的，也靠這句。
@@ -720,6 +734,36 @@ pub fn editor_talk_text(t: &EditorTalk, changed: Option<&GoalChanged>) -> String
     )
 }
 
+/// 使用者在編輯器改過程式再交還（`OrderBrief::editor_edits`）：開頭、每次的說明、這一格拿它怎麼辦。
+/// 說明是編輯器那邊的 AI 寫的，不算他核准：審程式的跟鎖住的完成條件衝突就填看不出來，不能當成過；交接的只要知道有這回事。
+fn push_editor_edits(text: &mut String, b: &OrderBrief, order: &Order) {
+    if b.editor_edits.is_empty() {
+        return;
+    }
+    let gives = |kind: &str| order.gives.iter().any(|g| g == kind);
+    let when: Vec<String> = b.editor_edits.iter().map(|e| day_clock(e.at)).collect();
+    text.push_str(&format!(
+        "使用者 {} 在編輯器改過程式再交還，改了什麼、為什麼如下（那邊的 AI 記的，不是他的原話）。\n",
+        when.join("、")
+    ));
+    for e in &b.editor_edits {
+        text.push_str(&format!("{} 交還時寫的：\n", day_clock(e.at)));
+        for l in e.note.lines() {
+            text.push_str(&format!("  {l}\n"));
+        }
+    }
+    text.push_str("（交還的說明到這裡）\n");
+    if gives(REVIEW) {
+        text.push_str(
+            "照常全部審。跟鎖住的完成條件衝突的那條填看不出來（cant_tell），證據寫是哪一處。\n",
+        );
+    } else if !gives(HANDOFF) {
+        text.push_str(
+            "檔案跟你上次看到的可能不一樣，先重讀；他改的不要改回去，非改不可寫在交的說明裡。\n",
+        );
+    }
+}
+
 /// 編輯器裡談過的筆記，與這一格拿它怎麼辦。AI 可能記錯，所以使用者說過、按過的都排在它前面；清單只列這一格真的有的。
 /// 還在定要做什麼的格子照它寫（`writes_from_talk`），後面的只拿來看懂為什麼：做了計畫沒有的，等於繞過核准。
 fn push_editor_talk(text: &mut String, b: &OrderBrief, order: &Order) {
@@ -846,6 +890,13 @@ fn push_given(text: &mut String, given: Option<&OrderGiven>) {
          完成條件說「放在 {TO_USER}/」的，看這裡。\n",
         g.files.join("、")
     ));
+    if !g.edited.is_empty() {
+        text.push_str(&format!(
+            "使用者改過這幾份：{}。要重寫時從他改過的那份接著改，他改的字照留，退回的意見要你改的才改。\
+             交的檔名照舊，程式會另存一份，不會蓋掉他的。\n",
+            g.edited.join("、")
+        ));
+    }
 }
 
 /// 專案以前踩過的坑（控制程式組派工單時放好 `foreman-from-user/lessons.md`，`lessons.rs`）。

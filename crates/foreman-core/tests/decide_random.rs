@@ -8,7 +8,7 @@
 
 use foreman_core::criteria::Report;
 use foreman_core::decide::{
-    ChildSpec, Effect, Event, Job, Note, Refusal, Status, Why, decide, new_job,
+    ChildSpec, Effect, Event, Job, Note, Recover, Refusal, Status, Why, decide, new_job,
 };
 use foreman_core::table::{Body, FileError, Table, Value, parse, parse_with_files};
 use std::collections::BTreeMap;
@@ -342,6 +342,11 @@ fn due(t: &Table, job: &Job, rng: &mut Rng, you: bool) -> Option<Event> {
                 | Why::WrapUp
                 | Why::ChildCancelled { .. }
                 | Why::AfterCancelled { .. } => Event::Approve { run },
+                // 程式照查到的答案重跑：AI 格子不過時會被拒絕，拒絕也要工作不動。
+                Why::Failed { .. } | Why::Broken { .. } if rng.chance(30) => Event::Recover {
+                    run,
+                    how: Recover::Again,
+                },
                 Why::Failed { .. } | Why::Broken { .. } => Event::Retry { run },
                 Why::MissingFact { fact } => Event::GiveFact {
                     run,
@@ -388,10 +393,14 @@ fn off_run(job: &Job, rng: &mut Rng) -> Event {
     }
 }
 
-/// 不管狀態亂按的核准、退回、再試、跳過（帶現在的編號，沒有就帶 0），加上不管狀態亂送的「要等的被取消」（件數可能是 0）。
+/// 不管狀態亂按的核准、退回、再試、跳過（帶現在的編號，沒有就帶 0），加上不管狀態亂送的「要等的被取消」（件數可能是 0）
+/// 與交還（在編輯器改完程式，取回過沒有亂帶）。
 fn random_you(job: &Job, rng: &mut Rng) -> Event {
     let run = job.status.run().unwrap_or(0);
-    match rng.below(5) {
+    match rng.below(6) {
+        5 => Event::HandBack {
+            collected: rng.chance(50),
+        },
         4 => Event::SkipAfterMerge { run },
         3 => Event::AfterCancelled {
             count: rng.below(3) as u32,
@@ -426,6 +435,8 @@ struct Stats {
     halts: u64,
     lost: u64,
     asked: u64,
+    /// 收下交還幾次。
+    handed: u64,
     /// 走進開著的子工作格幾次。
     opens: u64,
 }
@@ -486,12 +497,36 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         let lost = matches!(ev, Event::Lost { .. } | Event::QuotaHit { .. });
         let answered = matches!(ev, Event::Answered { .. });
         let rerun = (lost || answered) && kind(old) == "在跑" && kind(new) == "在跑";
-        if !allowed.contains(&kind(new)) && !rerun {
+        // 交還：被停掉的工作也可能直接回到取回那格（該走下一格），其他照表。
+        let handed = matches!(ev, Event::HandBack { .. });
+        let handed_on = handed && kind(old) == "被停掉" && kind(new) == "該走下一格";
+        if !allowed.contains(&kind(new)) && !rerun && !handed_on {
             bail(format!(
                 "{} → {} 不在允許的轉移裡（{ev:?}）",
                 kind(old),
                 kind(new)
             ));
+        }
+        // 收下的交還只去兩個地方：寫程式那格（標 keeps_changes，同一次進格接著做）或緊接在它後面的取回那格。
+        if handed {
+            stats.handed += 1;
+            let code = |i: usize| {
+                matches!(
+                    t.steps.get(i).map(|s| &s.body),
+                    Some(Body::Ai {
+                        keeps_changes: true,
+                        ..
+                    })
+                )
+            };
+            let ok = match new {
+                Status::Running { step, .. } => code(*step),
+                Status::Ready { step } => step.checked_sub(1).is_some_and(code),
+                _ => false,
+            };
+            if !ok {
+                bail(format!("交還去了不該去的地方：{old:?} → {new:?}"));
+            }
         }
         // 變成帶編號的狀態，一定剛好發一個新編號、而且就是新狀態的那個；其他時候編號不動。
         let fresh = if new.run().is_some() {
@@ -747,8 +782,8 @@ fn ten_thousand_shuffled_series_keep_the_rules_and_stop() {
         stats.events, stats.accepted, stats.refused
     );
     println!(
-        "最後停在：做完 {} 串、等你 {} 串、取消 {} 串；卡在中間 0 串；中途停下 {} 次、工人不見 {} 次",
-        stats.ends[0], stats.ends[1], stats.ends[2], stats.halts, stats.lost
+        "最後停在：做完 {} 串、等你 {} 串、取消 {} 串；卡在中間 0 串；中途停下 {} 次、工人不見 {} 次、交還 {} 次",
+        stats.ends[0], stats.ends[1], stats.ends[2], stats.halts, stats.lost, stats.handed
     );
     let whys: Vec<String> = WHYS
         .iter()
@@ -762,6 +797,7 @@ fn ten_thousand_shuffled_series_keep_the_rules_and_stop() {
     assert!(stats.lost > 0, "一次都沒送過工人不見");
     assert!(stats.opens > 0, "一次都沒走進開著的子工作格");
     assert!(stats.asked > 0, "一次都沒收下過問了題");
+    assert!(stats.handed > 0, "一次都沒收下過交還");
     assert!(
         stats.ends.iter().all(|n| *n > 0),
         "三種結局有一種沒出現：{:?}",

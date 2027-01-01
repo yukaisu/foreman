@@ -212,6 +212,7 @@ fn brief(purpose: &str, about: &str, why: &str) -> Brief {
         depth: None,
         work_type: None,
         came_from: None,
+        sub: None,
     }
 }
 
@@ -580,6 +581,75 @@ fn the_explanation_is_one_extra_section_and_nothing_else_changes() {
     );
     let list = asked.split("## 這一格要交的").nth(1).unwrap();
     assert!(!list.contains("講解"), "{list}");
+}
+
+/// 使用者在編輯器改過再交還（`editor_edits`）：說明照每次印、標明是那邊的 AI 記的；實作要重讀、不改回去，
+/// 審程式的照常全審、衝突填看不出來，交接只知道有這回事；沒交還過一句都不印。
+#[test]
+fn hand_backs_are_worded_for_each_step() {
+    let edits = serde_json::json!({"title": "t", "editor_edits": [
+        {"at": NOW, "note": "按鈕字改短\n順手修錯字"},
+        {"at": NOW + 60_000, "note": "加一欄"},
+    ]});
+    let head = "在編輯器改過程式再交還，改了什麼、為什麼如下（那邊的 AI 記的，不是他的原話）";
+    let notes = [
+        "交還時寫的：\n  按鈕字改短\n  順手修錯字\n",
+        "交還時寫的：\n  加一欄\n",
+        "（交還的說明到這裡）",
+    ];
+    let reread = "檔案跟你上次看到的可能不一樣，先重讀；他改的不要改回去，非改不可寫在交的說明裡。";
+    let judge = "照常全部審。跟鎖住的完成條件衝突的那條填看不出來（cant_tell），證據寫是哪一處。";
+    for (gives, want) in [
+        ("pr", Some(reread)),
+        ("review", Some(judge)),
+        ("handoff", None),
+    ] {
+        let text = told(gives, edits.clone());
+        has(&text, &[head]);
+        has(&text, &notes);
+        for line in [reread, judge] {
+            assert_eq!(text.contains(line), want == Some(line), "{gives}：{text}");
+        }
+    }
+    let plain = told("pr", serde_json::json!({"title": "t"}));
+    assert!(!plain.contains("交還"), "{plain}");
+}
+
+/// files 那句：同一次進格中間被拿去改再交還（`this_entry`、重試過）才多「也包含使用者在編輯器改的」；
+/// 收過之後退回實作是新的一次進格，開始時的底已經含他改的，照舊那句（加了會被判成沒變、多補正一輪）。
+#[test]
+fn files_count_hand_backs_only_in_the_same_entry() {
+    let said = |this_entry: bool, retried: bool| {
+        let mut o = worker_common::order("照下面做。", Vec::new());
+        let brief = serde_json::json!({"title": "t", "editor_edits": [
+            {"at": NOW, "note": "加一欄", "this_entry": this_entry},
+        ]});
+        o.brief = Some(serde_json::from_value(brief).unwrap());
+        o.gives = vec!["pr".to_string()];
+        o.check_files = true;
+        o.retried = retried;
+        prompt_text(&o)
+    };
+    let theirs = "交結果時 files 要包含前面那幾次改的檔，也包含使用者在編輯器改的。";
+    let before = "交結果時 files 要包含前面那幾次改的檔。";
+    let only = "交結果時 files 只列收到這段題目之後你改的檔。";
+    for (this_entry, retried, want) in [
+        (true, true, theirs),
+        (false, true, before),
+        (false, false, only),
+        (true, false, only),
+    ] {
+        let text = said(this_entry, retried);
+        let got: Vec<&str> = [theirs, before, only]
+            .into_iter()
+            .filter(|l| text.contains(l))
+            .collect();
+        assert_eq!(
+            got,
+            [want],
+            "this_entry={this_entry} retried={retried}：{text}"
+        );
+    }
 }
 
 /// 小修的「要改什麼」在示意圖之前就鎖了，兩邊不同時照哪個看示意圖那關是誰過的：他自己按過的照圖，〔做到好〕代過的照他看過的字。
@@ -1216,17 +1286,31 @@ fn the_changes_and_given_sections_follow_the_order() {
     o.brief.as_mut().unwrap().given = Some(OrderGiven {
         dir: PathBuf::from("/srv/out/1-加搜尋"),
         files: vec![],
+        edited: vec!["回覆草稿.md".to_string()],
     });
     assert!(!prompt_text(&o).contains(GIVEN_TITLE));
     o.brief.as_mut().unwrap().given = Some(OrderGiven {
         dir: PathBuf::from("/srv/out/1-加搜尋"),
         files: vec!["desktop.png".to_string(), "phone.png".to_string()],
+        edited: vec![],
     });
+    let plain = prompt_text(&o);
     has(
-        &prompt_text(&o),
+        &plain,
         &[
             "## 前面幾格給使用者看的檔\n前面的格子放進 foreman-to-user/ 的截圖、報告已經搬走，複製了一份在 foreman-from-user/outputs/：\ndesktop.png、phone.png\n",
         ],
+    );
+    assert!(!plain.contains("使用者改過這幾份"), "{plain}");
+    // 使用者改過的檔：點名哪幾份、叫 AI 從那份接著改。
+    o.brief.as_mut().unwrap().given = Some(OrderGiven {
+        dir: PathBuf::from("/srv/out/1-加搜尋"),
+        files: vec!["回覆草稿.md".to_string(), "回覆草稿-2.md".to_string()],
+        edited: vec!["回覆草稿.md".to_string()],
+    });
+    has(
+        &prompt_text(&o),
+        &["使用者改過這幾份：回覆草稿.md。要重寫時從他改過的那份接著改"],
     );
     // 位置：在「這個 repo 的 CLAUDE.md」前面。
     set(

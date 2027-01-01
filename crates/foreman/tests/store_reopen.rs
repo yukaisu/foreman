@@ -329,6 +329,7 @@ fn one_that_began_is_opened_again_as_a_new_one() {
             depth: Some("deep".to_string()),
             work_type: Some("fix".to_string()),
             came_from: None,
+            sub: None,
         },
         ..started_walk_job(title, false)
     };
@@ -872,6 +873,7 @@ fn coming_back_while_the_cleanup_is_running() {
         now: f.now(),
         pr_state: None,
         next_at: None,
+        kept: None,
     };
     f.h.tidy(running).unwrap();
     let unit = f.sql("SELECT job_id FROM tidies WHERE state = 'running'");
