@@ -1219,6 +1219,9 @@ fn every_tidy_state_reads_as_one_line_or_none() {
         tries: 0,
         failing_since: None,
         next_at: None,
+        saved: None,
+        delete_at: None,
+        since: 1,
     };
     let cases = [
         (TidyState::Todo, None, Some("放棄後收尾：等下一輪收")),
@@ -1680,6 +1683,78 @@ fn what_the_lead_ai_rearranged_is_told_apart_from_yours() {
         ),
     ] {
         assert_eq!(text::note(&n, &steps), want);
+    }
+}
+
+/// 放棄後存好了（`saved` 有值）：那句印在最前面，後面接現在的狀態——在等刪寫留到幾點（有原因用括號接）、
+/// 第二段再試、刪完、動過停下。
+#[test]
+fn a_saved_tidy_says_where_the_work_is_before_what_happens_next() {
+    use foreman::store::{Tidy, TidyState};
+    const SAVED: &str = "已關掉 PR #7；還沒推的 2 個提交推到分支 foreman/1217-12（c4d5e6f），要找回就 git fetch origin foreman/1217-12";
+    // 2027-01-01 09:10（台北）。
+    const AT: i64 = 1_798_765_800_000;
+    let tidy = |state: TidyState, detail: Option<&str>, delete_at: Option<i64>| Tidy {
+        job: 12,
+        state,
+        detail: detail.map(str::to_string),
+        at: 1,
+        dropped: true,
+        project: "p".to_string(),
+        title: "t".to_string(),
+        created_at: 1,
+        tries: 0,
+        failing_since: None,
+        next_at: None,
+        saved: Some(SAVED.to_string()),
+        delete_at,
+        since: 1,
+    };
+    let cases = [
+        (
+            "在等刪",
+            tidy(TidyState::Todo, None, Some(AT)),
+            format!("放棄後收尾：{SAVED}；兩份資料夾留到 1/1 09:10"),
+        ),
+        (
+            "有程式在用",
+            tidy(
+                TidyState::Todo,
+                Some("有程式在資料夾裡跑，先不刪"),
+                Some(AT),
+            ),
+            format!("放棄後收尾：{SAVED}；兩份資料夾留到 1/1 09:10（有程式在資料夾裡跑，先不刪）"),
+        ),
+        (
+            "第二段再試",
+            tidy(TidyState::Retry, Some("收尾工人沒交結果就不在了"), Some(AT)),
+            format!("放棄後收尾：{SAVED}；收尾工人沒交結果就不在了"),
+        ),
+        (
+            "刪完",
+            tidy(TidyState::Done, Some("兩份資料夾已刪"), Some(AT)),
+            format!("放棄後收尾：{SAVED}；兩份資料夾已刪"),
+        ),
+        (
+            "動過停下",
+            tidy(
+                TidyState::Stuck,
+                Some(
+                    "放棄之後資料夾裡又有變動，先不刪：AI 那份改了 src/main.rs\n確定不要了就自己刪：rm -rf x",
+                ),
+                Some(AT),
+            ),
+            format!(
+                "放棄後收尾卡住：{SAVED}；放棄之後資料夾裡又有變動，先不刪：AI 那份改了 src/main.rs\n  確定不要了就自己刪：rm -rf x"
+            ),
+        ),
+    ];
+    for (case, t, want) in cases {
+        assert_eq!(
+            text::tidy_line(&t).as_deref(),
+            Some(want.as_str()),
+            "{case}"
+        );
     }
 }
 

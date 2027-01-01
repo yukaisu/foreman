@@ -290,6 +290,10 @@ const PINNED: &[(&str, &str)] = &[
         "061_subprojects",
         "6f91432e7c1f40d573add4929529efdf62ff3a44bef8a9b1b8788bcd1d43366a",
     ),
+    (
+        "062_tidy_keep",
+        "f6d54ca0f4c4d75ac11afdbef064f9753bc1772d725e7947cdc80cb974189013",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -418,6 +422,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (59, BUILT_V18),
     (60, BUILT_V18),
     (61, BUILT_V18),
+    (62, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
