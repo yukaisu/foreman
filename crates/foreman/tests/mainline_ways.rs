@@ -1,5 +1,6 @@
-//! 每一條會開出工作的路，開出來的有沒有掛對主線：從別件長出來的跟著那件，其他的看專案，看不出來的不開。
-//! 拿掉 `writer.rs` 的 `write_job` 裡叫 `settle` 那行，或哪一條路自己帶主線的那行，這裡會紅。
+//! 每一條會開出工作的路，開出來的有沒有掛對主線與子專案：主線從別件長出來的跟著那件，其他的看專案，看不出來的不開；
+//! 子專案從別件長出來的帶那件挑過的，新的是指揮線就不帶。
+//! 拿掉 `writer.rs` 的 `write_job` 裡叫 `settle` 那行，或哪一條路自己帶主線、帶子專案（`subproject::inherited`）的那行，這裡會紅。
 //!
 //! 邊界：資料檔、寫入的執行緒、巡查是真的；沒有工人，AI 交的由測試直接送（起手在 `leftovers_common`）。主線的名字是編的。
 //! 另外三條路要起執行檔或走完整件改版，跟著那邊的場景：登記專案後的查專案在 `cli_project.rs`，從舊看板搬在 `cli_board.rs`，
@@ -14,14 +15,15 @@ mod store_common;
 use foreman::digest::Brief;
 use foreman::store::said::{Gave, Said, StartCheck};
 use foreman::store::{
-    Act, Actor, By, JobId, LaneNew, LaneWrap, MainlineSet, MarkAct, NewJob, OpenChildren,
-    OpenDigest, Opened, Opening, Publish, ReopenAct, Reopening, StoreError, TakeBackAct,
-    UpgradeOpening,
+    Act, Actor, By, JobId, LaneNew, LaneWrap, MainlineSet, MarkAct, NewChild, NewJob, OpenChildren,
+    OpenDigest, Opened, Opening, Publish, ReopenAct, Reopening, StoreError, SubRest, SubprojectSet,
+    TakeBackAct, UpgradeOpening,
 };
 use foreman_core::decide::{ChildSpec, Event, Note, Status};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::{FileError, Value};
 use leftovers_common::{MINUTE, SMALL, T, bare, due, project, words};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use store_common::{
@@ -76,11 +78,37 @@ fn sql(t: &T, sql: &str) {
     conn.execute_batch(sql).unwrap();
 }
 
-/// 把那件的主線改成這樣，不經過檢查：名單登記之前開的，寫什麼都有。
+thread_local! {
+    /// 這一次走法裡 `says` 改過的那件（上面那件）；`walk` 一開頭清掉，`picks` 靠它找那件。
+    static ABOVE: Cell<Option<JobId>> = const { Cell::new(None) };
+}
+
+/// 把那件的主線改成這樣，不經過檢查：名單登記之前開的，寫什麼都有。順手記下是哪件，給 `picks` 用。
 fn says(t: &T, job: JobId, stream: Option<&str>) {
+    ABOVE.set(Some(job));
     let conn = rusqlite::Connection::open(&t.db).unwrap();
     let sql = "UPDATE jobs SET stream = ?1, version = version + 1 WHERE id = ?2";
     assert_eq!(conn.execute(sql, (stream, job)).unwrap(), 1);
+}
+
+/// 把上面那件挑的子專案改成這樣，不經過檢查（同 `says`）：名單改過之前挑的，寫什麼都有。
+/// 這一次走法沒叫過 `says` 就失敗，不去改上一次資料檔裡同編號的另一件。
+fn picks(t: &T, sub: &str) {
+    let job = ABOVE.get().expect("這條路沒記下上面那件");
+    let conn = rusqlite::Connection::open(&t.db).unwrap();
+    let sql = "UPDATE jobs SET sub = ?1, version = version + 1 WHERE id = ?2";
+    assert_eq!(conn.execute(sql, (sub, job)).unwrap(), 1);
+}
+
+/// 開出來那件存的子專案（挑過的才有）。
+fn sub_of(t: &T, job: JobId) -> Option<String> {
+    let conn = rusqlite::Connection::open(&t.db).unwrap();
+    let sql = "SELECT sub FROM jobs WHERE id = ?1";
+    conn.query_row(sql, [job], |r| r.get(0)).unwrap()
+}
+
+fn stream_of(t: &T, job: JobId) -> Option<String> {
+    t.row(job).stream
 }
 
 fn small(table: &str, title: &str) -> NewJob {
@@ -339,14 +367,16 @@ fn register(t: &T, name: &str, projects: &[&str]) {
     t.h.set_mainline(act).unwrap();
 }
 
-/// 走一次，回開出來那件的主線或沒開的原因；沒開的一件都不能多。
-fn walk(
+/// 走一次，回開出來那件用 `read` 讀到的（主線或子專案）或沒開的原因；沒開的一件都不能多。
+fn walk<R>(
     n: usize,
     what: &str,
     way: Way,
     above: Option<&str>,
     ready: &dyn Fn(&T),
-) -> Result<Option<String>, String> {
+    read: &dyn Fn(&T, JobId) -> R,
+) -> Result<R, String> {
+    ABOVE.set(None);
     let mut t = stage(&format!("{n}"));
     let before = std::cell::Cell::new(0);
     let count = |t: &T| t.reader().jobs().unwrap().len();
@@ -357,7 +387,7 @@ fn walk(
     match got {
         Ok(job) => {
             assert!(count(&t) > before.get(), "{what}：說開好了，卻沒有多一件");
-            Ok(t.row(job).stream)
+            Ok(read(&t, job))
         }
         Err(why) => {
             assert_eq!(count(&t), before.get(), "{what}：說沒開，卻多了一件");
@@ -374,15 +404,15 @@ fn line(name: &str) -> Result<Option<String>, String> {
 fn what_grows_from_another_job_follows_it() {
     for (n, (what, way)) in FROM_ANOTHER.into_iter().enumerate() {
         // 跟著那件，不是看專案。
-        let got = walk(n, what, way, Some("書店線"), &|t| {
+        let ready = |t: &T| {
             register(t, "工具線", &["foreman"]);
             register(t, "書店線", &[]);
-        });
+        };
+        let got = walk(n, what, way, Some("書店線"), &ready, &stream_of);
         assert_eq!(got, line("書店線"), "{what}");
         // 那件寫的不在名單上：當沒寫、看專案，不卡死。
-        let got = walk(n, what, way, Some("很久以前的"), &|t| {
-            register(t, "工具線", &["foreman"]);
-        });
+        let ready = |t: &T| register(t, "工具線", &["foreman"]);
+        let got = walk(n, what, way, Some("很久以前的"), &ready, &stream_of);
         assert_eq!(got, line("工具線"), "{what}");
     }
 }
@@ -390,10 +420,11 @@ fn what_grows_from_another_job_follows_it() {
 #[test]
 fn the_rest_take_the_line_of_their_project() {
     for (n, (what, way)) in BY_PROJECT.into_iter().enumerate() {
-        let got = walk(20 + n, what, way, Some("書店線"), &|t| {
+        let ready = |t: &T| {
             register(t, "工具線", &["foreman"]);
             register(t, "書店線", &[]);
-        });
+        };
+        let got = walk(20 + n, what, way, Some("書店線"), &ready, &stream_of);
         assert_eq!(got, line("工具線"), "{what}");
     }
 }
@@ -402,7 +433,8 @@ fn the_rest_take_the_line_of_their_project() {
 #[test]
 fn none_opens_when_no_line_can_be_told() {
     for (n, (what, way)) in FROM_ANOTHER.into_iter().chain(BY_PROJECT).enumerate() {
-        let got = walk(40 + n, what, way, None, &|t| register(t, "書店線", &[]));
+        let ready = |t: &T| register(t, "書店線", &[]);
+        let got = walk(40 + n, what, way, None, &ready, &stream_of);
         let why = got.expect_err(what);
         assert!(why.contains("專案「foreman」尚未對應主線"), "{what}：{why}");
         assert!(!why.contains("mainline set"), "{what}：{why}");
@@ -482,7 +514,7 @@ fn why_it_was_not_put_off_is_not_the_words_of_the_ai() {
 #[test]
 fn with_no_list_everything_opens_as_before() {
     for (n, (what, way)) in FROM_ANOTHER.into_iter().enumerate() {
-        let got = walk(60 + n, what, way, Some("隨便寫的"), &|_| ());
+        let got = walk(60 + n, what, way, Some("隨便寫的"), &|_| (), &stream_of);
         let want = match what {
             "加在統籌底下" => Ok(None),
             _ => line("隨便寫的"),
@@ -490,7 +522,7 @@ fn with_no_list_everything_opens_as_before() {
         assert_eq!(got, want, "{what}");
     }
     for (n, (what, way)) in BY_PROJECT.into_iter().enumerate() {
-        let got = walk(80 + n, what, way, Some("隨便寫的"), &|_| ());
+        let got = walk(80 + n, what, way, Some("隨便寫的"), &|_| (), &stream_of);
         assert_eq!(got, Ok(None), "{what}");
     }
 }
@@ -509,4 +541,80 @@ fn what_could_not_open_does_once_the_project_has_a_line() {
     let opened = t.tick_after(10 * MINUTE).opened;
     assert_eq!(opened.len(), 1);
     assert_eq!(t.row(opened[0]).stream.as_deref(), Some("書店線"));
+}
+
+/// 專案 foreman 登記子專案 `alpha`、`beta`（標題都沒對到的算 `beta`）。
+fn subprojects(t: &T) {
+    for (name, rest) in [("alpha", None), ("beta", Some(SubRest::Plain))] {
+        let act = SubprojectSet {
+            project: words("foreman"),
+            name: words(name),
+            scopes: Vec::new(),
+            projects: Vec::new(),
+            rest,
+        };
+        t.h.set_subproject(act).unwrap();
+    }
+}
+
+/// 從別件長出來的帶那件挑過的子專案；上面是指揮線（加在統籌底下、統籌的 AI 加的）、新開的是指揮線（升級成子專案）不帶。
+/// 那件沒挑過、挑的不在名單上、專案沒登記子專案，照樣開得出來、存空的（照自己的標題現算）。
+/// 以後 `FROM_ANOTHER` 多一條開法，預設就要帶，忘了帶這裡紅。
+#[test]
+fn a_picked_subproject_follows_what_grows_from_it() {
+    let alpha = || Some("alpha".to_string());
+    for (n, (what, way)) in FROM_ANOTHER.into_iter().enumerate() {
+        let want = match what {
+            "加在統籌底下" | "統籌的 AI 加的" | "升級成子專案" => None,
+            _ => alpha(),
+        };
+        let listed = |picked: Option<&'static str>| {
+            move |t: &T| {
+                register(t, "工具線", &["foreman"]);
+                subprojects(t);
+                if let Some(sub) = picked {
+                    picks(t, sub);
+                }
+            }
+        };
+        let got = walk(100 + n, what, way, None, &listed(Some("alpha")), &sub_of);
+        assert_eq!(got, Ok(want), "{what}：挑過的");
+        let got = walk(110 + n, what, way, None, &listed(None), &sub_of);
+        assert_eq!(got, Ok(None), "{what}：沒挑過的");
+        let got = walk(120 + n, what, way, None, &listed(Some("gone")), &sub_of);
+        assert_eq!(got, Ok(None), "{what}：挑的不在名單上");
+        let unlisted = |t: &T| {
+            register(t, "工具線", &["foreman"]);
+            picks(t, "alpha");
+        };
+        let got = walk(130 + n, what, way, None, &unlisted, &sub_of);
+        assert_eq!(got, Ok(None), "{what}：專案沒登記子專案");
+    }
+}
+
+/// 大工作拆的一批裡有一件用統籌的表：那件不帶、照樣開得出來，同一批其他的照帶。
+#[test]
+fn a_lead_split_from_a_big_one_takes_no_subproject() {
+    let t = stage("lead-split");
+    register(&t, "工具線", &["foreman"]);
+    subprojects(&t);
+    let (parent, run, effect) = to_children(&t.h, &t.db, "大工作");
+    says(&t, parent, None);
+    picks(&t, "alpha");
+    let lead = NewChild {
+        title: words("統籌的子工作"),
+        snapshot: snapshot_of(LEAD, "看"),
+        given: BTreeMap::new(),
+    };
+    let act = OpenChildren {
+        effect,
+        parent,
+        run,
+        children: vec![lead, new_child("一般的子工作")],
+    };
+    let Opened::Opened(kids) = t.h.open_children(act).unwrap() else {
+        panic!("子工作沒開成");
+    };
+    let subs: Vec<_> = kids.iter().map(|id| sub_of(&t, *id)).collect();
+    assert_eq!(subs, [None, Some("alpha".to_string())]);
 }

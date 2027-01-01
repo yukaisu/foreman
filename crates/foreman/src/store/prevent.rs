@@ -362,8 +362,12 @@ pub(in crate::store) fn open_ask(
     let Some((project, title, stream)) = found else {
         return Ok(None);
     };
-    // 補答接被補答那件自己的主線；那條後來不在了，交給 `write_job` 照專案找。
+    // 補答接被補答那件自己的主線；那條後來不在了，交給 `write_job` 照專案找。子專案帶那件挑過的。
     let stream = super::mainline::inherited(&tx, stream.as_deref())?;
+    // 補答的表是剛在記憶體裡凍結的，資料檔可能還沒有這一份：直接解開手上這份看。
+    let leads = snapshot::thaw(&snapshot.fingerprint, snapshot.body.as_bytes())
+        .is_ok_and(|f| f.table.leads());
+    let sub = super::subproject::inherited(&tx, job, &project, leads)?;
     let new = NewJob {
         project,
         title: format!("補問預防措施：{title}"),
@@ -378,6 +382,7 @@ pub(in crate::store) fn open_ask(
         brief: Brief {
             purpose: Words::new("此工作已結束，尚未回答如何預防同樣的錯誤：請補答。"),
             came_from: Some(job),
+            sub,
             ..Brief::default()
         },
     };

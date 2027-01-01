@@ -119,6 +119,39 @@ fn no_mainline_is_listed_not_retried() {
     assert_eq!(t.row(again).stream.as_deref(), Some("甲線"));
 }
 
+/// 補答帶被補答那件挑過的子專案（跟重開、剩下的事同一支 `subproject::inherited`，名單與統籌的判斷在 `mainline_ways.rs` 測）。
+/// 拿掉 `prevent.rs` 的 `open_ask` 帶子專案那行會紅。
+#[test]
+fn the_ask_takes_the_picked_subproject() {
+    let mut t = rig("sub");
+    for (name, rest) in [
+        ("alpha", None),
+        ("beta", Some(foreman::store::SubRest::Plain)),
+    ] {
+        let words = |s: &str| foreman::store::Words::new(s).unwrap();
+        let act = foreman::store::SubprojectSet {
+            project: words("foreman"),
+            name: words(name),
+            scopes: Vec::new(),
+            projects: Vec::new(),
+            rest,
+        };
+        t.h.set_subproject(act).unwrap();
+    }
+    let job = t.open(FLOW, "匯出的欄名寫錯");
+    let conn = rusqlite::Connection::open(&t.db).unwrap();
+    let sql = "UPDATE jobs SET sub = 'alpha', version = version + 1 WHERE id = ?1";
+    assert_eq!(conn.execute(sql, [job]).unwrap(), 1);
+    t.drop_why(job, "改用別的做法");
+    let ask_job = ask(&mut t).expect("沒開補答");
+    let sub: Option<String> = conn
+        .query_row("SELECT sub FROM jobs WHERE id = ?1", [ask_job], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(sub.as_deref(), Some("alpha"));
+}
+
 #[test]
 fn failed_twice_stays_listed() {
     let mut t = rig("failed");
