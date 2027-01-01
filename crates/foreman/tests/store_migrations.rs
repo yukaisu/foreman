@@ -291,8 +291,12 @@ const PINNED: &[(&str, &str)] = &[
         "6f91432e7c1f40d573add4929529efdf62ff3a44bef8a9b1b8788bcd1d43366a",
     ),
     (
-        "062_outputs_was",
-        "b8be224b286d7e05c73ca92ed1849c0b9279eedc151d4996825dc60f0ae7018c",
+        "062_tidy_keep",
+        "f6d54ca0f4c4d75ac11afdbef064f9753bc1772d725e7947cdc80cb974189013",
+    ),
+    (
+        "063_outputs_was",
+        "12caf7f5f6ca0eb5ea937ad36f9ccbc4500d3aa9fdd10edc925e4487838cf2f1",
     ),
 ];
 
@@ -423,6 +427,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (60, BUILT_V18),
     (61, BUILT_V18),
     (62, BUILT_V18),
+    (63, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1658,7 +1663,7 @@ fn build_sample(db: &Path) -> String {
         h.project_outputs("p", Some("/work/p-outputs")).unwrap();
         h.project_outputs("不分專案", Some("/work/x")).unwrap();
         h.project_outputs("不分專案", None).unwrap();
-        // 產出資料夾搬家（第 62 版起）：記新位置，舊位置記進 was。要搬的工作不能有還沒結束的執行，
+        // 產出資料夾搬家（第 63 版起）：記新位置，舊位置記進 was。要搬的工作不能有還沒結束的執行，
         // 所以用沒開始過的工作 1（工作 2 有在跑的執行，會回 Running）。
         let write = Ledger::OutputDir {
             dir: "/work/out/1".to_string(),

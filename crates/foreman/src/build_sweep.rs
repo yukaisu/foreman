@@ -283,7 +283,8 @@ fn builds(copy: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// 每一支程式的工作位置與執行檔（系統給的已經是走到底的路徑）。單一支讀不到（別的帳號、剛結束）跳過，整個列不出來回錯。
-fn in_use(proc: &Path) -> Result<Vec<PathBuf>, String> {
+/// 放棄的收尾到期要刪之前也用它（`worker/watch.rs` 的 `not_yet_deletable`）。
+pub(crate) fn in_use(proc: &Path) -> Result<Vec<PathBuf>, String> {
     let bad = |e| format!("{} 列不出來：{e}", proc.display());
     let mut used = Vec::new();
     for entry in std::fs::read_dir(proc).map_err(bad)? {
@@ -297,7 +298,7 @@ fn in_use(proc: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// 有沒有程式在這一份裡。`-work` 整個可以是捷徑，所以先走到底再比；走不到底的當成有。
-fn has_user(copy: &Path, used: &[PathBuf]) -> bool {
+pub(crate) fn has_user(copy: &Path, used: &[PathBuf]) -> bool {
     match copy.canonicalize() {
         Ok(copy) => used.iter().any(|p| p.starts_with(&copy)),
         Err(e) => e.kind() != ErrorKind::NotFound,
