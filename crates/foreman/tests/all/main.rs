@@ -466,6 +466,8 @@ mod store_lock;
 mod store_look;
 #[path = "../store_migrations.rs"]
 mod store_migrations;
+#[path = "../store_notes.rs"]
+mod store_notes;
 #[path = "../store_open.rs"]
 mod store_open;
 #[path = "../store_pace.rs"]

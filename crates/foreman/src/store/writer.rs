@@ -32,6 +32,7 @@
 use super::Actor;
 use super::checkup::{self, Acted, CheckupWrite};
 use super::codes::Numbering;
+use super::notes::{self, NoteDone, NoteWrite};
 use super::schema;
 use super::sorted::{self, SortDone, SortWrite};
 use super::spoken::SpokenWrite;
@@ -175,6 +176,8 @@ enum Request {
     PickUpgrade(Box<PickAct>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作核准前把一件留在舊版（規則在 `apply.rs` 的 `keep_upgrade`）。
     KeepUpgrade(Box<KeepAct>, SyncSender<Result<Applied, StoreError>>),
+    /// 記下的事：記一句、劃掉、拿回來（規則在 `notes.rs`）。
+    Note(Box<NoteWrite>, SyncSender<Result<NoteDone, StoreError>>),
     /// 系統通知標看過（規則在 `apply.rs` 的 `notice_seen`）。
     NoticeSeen(i64, SyncSender<Result<(), StoreError>>),
     /// 〔收尾〕裡一件做完的結果標看過（規則在 `apply.rs` 的 `result_seen`）。
@@ -687,6 +690,11 @@ impl Handle {
         self.ask(|reply| Request::KeepUpgrade(Box::new(act), reply))
     }
 
+    /// 記下的事記一句、劃掉、拿回來。不收回 `NoteDone::Refused`、什麼都沒寫；成功發整頁的通知（`Changed::Page`）。
+    pub fn note(&self, w: NoteWrite) -> Result<NoteDone, StoreError> {
+        self.ask(|reply| Request::Note(Box::new(w), reply))
+    }
+
     /// 系統通知標看過。沒有這則、有所屬工作、已經看過回 `ReportRefused`。成功發整頁的通知（`Changed::Page`）。
     pub fn notice_seen(&self, report: i64) -> Result<(), StoreError> {
         self.ask(|reply| Request::NoticeSeen(report, reply))
@@ -1186,6 +1194,13 @@ fn serve(
             Request::KeepUpgrade(act, reply) => {
                 let result = apply::keep_upgrade(&mut conn, &act);
                 out.answer(&mut conn, reply, result, job_of(act.upgrade));
+            }
+            // 記下的事不屬於哪件工作：發整頁的，畫面重抓整包；不收的沒寫，不發。
+            Request::Note(w, reply) => {
+                let result = notes::write(&mut conn, clock(), &w);
+                out.answer(&mut conn, reply, result, |done| {
+                    Vec::from_iter(matches!(done, NoteDone::Done(_)).then_some(Changed::Page))
+                });
             }
             // 回報不屬於哪件工作：發整頁的，畫面重抓整包。
             Request::NoticeSeen(report, reply) => {
@@ -1730,6 +1745,7 @@ impl Request {
             Request::Grant(a, _) => a.actor.by(),
             Request::Settle(a, _) => a.by,
             Request::ResultSeen(_, by, _) => *by,
+            Request::Note(w, _) => w.by(),
             Request::TakeBack(a, _) => a.by,
             Request::Prevent(a, _) => a.by,
             Request::Switch(a, _) => a.by,
@@ -1853,6 +1869,7 @@ impl Request {
             | Request::Reopen(..)
             | Request::PickUpgrade(..)
             | Request::KeepUpgrade(..)
+            | Request::Note(..)
             | Request::NoticeSeen(..)
             | Request::ResultSeen(..)
             | Request::UndoUpgrade(..)

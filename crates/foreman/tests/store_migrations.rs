@@ -26,6 +26,7 @@ mod store_common;
 use foreman::store::chat::{AiSaid, Heard, RunChat};
 use foreman::store::denials::Denied;
 use foreman::store::helpers::{HelperEnd, HelperNote};
+use foreman::store::notes::{NoteDone, NoteWrite};
 use foreman::store::read::Reader;
 use foreman::store::said::{CheckSaid, Gave, Image, Said, SaidOption, SaidQuestion};
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
@@ -355,8 +356,12 @@ const PINNED: &[(&str, &str)] = &[
         "990d0e74094928c3dbca01d712ed716332d2eed7bd183d58e83dca8f2d6a57d3",
     ),
     (
-        "078_question_repick",
-        "ebcb216224667ea319ff0b2e8185d92820a7207310cf2439c7c3d139779e5bdf",
+        "078_notes",
+        "f2a2ee0ee5bb363734df042dba73e8193b69b3ce251671fa8337d5ac4f337004",
+    ),
+    (
+        "079_question_repick",
+        "f42b85f88e94b20e5d11074efd46a6e317786f6d8de8fae41aa16277f33c34c2",
     ),
 ];
 
@@ -503,6 +508,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (76, BUILT_V18),
     (77, BUILT_V18),
     (78, BUILT_V18),
+    (79, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1962,6 +1968,29 @@ fn build_sample(db: &Path) -> String {
             read_at: NOW,
         })
         .unwrap();
+        // 記下的事（第 78 版）：記兩句，一句劃掉、一句劃掉又拿回來。
+        let note = |w| match h.note(w).unwrap() {
+            NoteDone::Done(id) => id,
+            NoteDone::Refused(why) => panic!("記下的事不收：{why}"),
+        };
+        let add = |text: &str| NoteWrite::Add {
+            text: text.to_string(),
+            project: None,
+            by: By::Web,
+        };
+        let (kept, gone) = (note(add("匯出也要能選欄位")), note(add("清單字太小")));
+        for id in [kept, gone] {
+            let why = "你在網頁按了〔劃掉〕".to_string();
+            note(NoteWrite::Drop {
+                note: id,
+                why,
+                by: By::Web,
+            });
+        }
+        note(NoteWrite::Restore {
+            note: kept,
+            by: By::Cli,
+        });
         // 實際用的模型（第 22 版起有）：在跑那件記一次。
         let write = Ledger::Model {
             model: "claude-opus-5-6".to_string(),
