@@ -90,6 +90,8 @@ pub(super) mod pace;
 pub(super) mod rearrange;
 #[path = "reopen.rs"]
 pub(super) mod reopen;
+#[path = "settle_wait.rs"]
+pub(super) mod settle_wait;
 #[path = "settled.rs"]
 pub(super) mod settled;
 #[path = "subproject.rs"]
@@ -116,7 +118,9 @@ use foreman_core::decide::{
 };
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
-use foreman_core::said::{CI_FILES, CI_LOG, EXPLAIN, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
+use foreman_core::said::{
+    CI_FILES, CI_LOG, EXPLAIN, HANDOFF, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS,
+};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate, Waited};
 use foreman_core::switch::{self, How};
@@ -1955,10 +1959,7 @@ fn write_failed_judged(
 ///   看收尾寫的結果、不看 AI 交的：交回的東西跟表對不上時，`decide` 會把「過」改判成沒做完。
 /// - 講解（`EXPLAIN`）只有「過」才寫：AI 說過、逐條判定沒全達到的那次在這裡已經算不過。
 /// - 示意圖與改完的畫面只有「過」才寫，不過的那次不佔版號；是哪一種照步驟表那一格的 `gives`，不看 AI 說的。
-#[expect(
-    clippy::too_many_lines,
-    reason = "AI 一起交的每一種東西各寫進哪張表，先後照註解寫的理由排"
-)]
+/// - 各種東西拆成一支一支寫（`write_ci_text`、`settle_at_end`、`write_texts`、`write_mockups`），先後照這裡的註解排。
 fn write_said(
     tx: &Transaction,
     now: Millis,
@@ -2005,34 +2006,89 @@ fn write_said(
         .ok_or_else(|| StoreError::Db(format!("步驟表沒有第 {step} 格")))?;
     let id = at.id.as_str();
     let Some(gave) = gave else {
-        // 種類字不在 `TEXT_KINDS`：AI 交的走不到這裡，卡上「程式算的改動」只會是程式寫的。
-        // 改動內容過了才寫，檢查的紀錄不過才寫。
-        let row = match (said, result) {
-            (Said::CiFiles(body), "passed") => Some((CI_FILES, body)),
-            (Said::CiLog(body), "failed") => Some((CI_LOG, body)),
-            _ => None,
-        };
-        if let Some((kind, body)) = row {
-            tx.execute(
-                "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![job, run, kind, id, entry, body, sha256(body), now],
-            )?;
-        }
-        return Ok(());
+        return write_ci_text(tx, now, (job, run, id, entry), said, result);
     };
     if let ("failed", Some(j)) = (result, &gave.judged) {
         write_failed_judged(tx, job, run, j)?;
     }
     // 不過的也存：他說過的話跟程式改得對不對無關。要在 `pass_by_grant` 之前，這一筆分成還在談的才擋得到緊接著的自動過關。
-    super::sorted::from_review(tx, now, job, &gave.sorted)?;
+    let kept = super::sorted::from_review(tx, now, job, &gave.sorted)?;
     // 不過的也存：合併之後才交接，不過的那次列的剩事一樣是真的。
     if at.gives_leftovers() {
         leftovers::save(tx, now, (job, run), result == "passed", gave)?;
     }
+    let settle = settle_at_end(tx, now, (job, run), (result, gave, &kept), &table)?;
     if result == "passed" && leftovers::first_ai(&table) == usize::try_from(step).ok() {
         leftovers::save_check(tx, job, entry == 1, gave.start_check.as_ref())?;
     }
+    write_texts(
+        tx,
+        now,
+        (job, run, id, entry),
+        (result, gave),
+        (&table, settle.as_ref()),
+    )?;
+    if result == "passed" && !gave.mockups.is_empty() {
+        let kind = if at.gives_shots() { SHOTS } else { MOCKUP };
+        write_mockups(tx, now, (job, run), gave, kind)?;
+    }
+    Ok(())
+}
+
+/// 沒有 AI 交件的收尾：卡上「程式算的改動」與檢查的紀錄。種類字不在 `TEXT_KINDS`：AI 交的走不到這裡，
+/// 卡上「程式算的改動」只會是程式寫的。改動內容過了才寫，檢查的紀錄不過才寫。
+fn write_ci_text(
+    tx: &Transaction,
+    now: Millis,
+    (job, run, id, entry): (JobId, i64, &str, i64),
+    said: &Said,
+    result: &str,
+) -> Result<(), StoreError> {
+    let row = match (said, result) {
+        (Said::CiFiles(body), "passed") => Some((CI_FILES, body)),
+        (Said::CiLog(body), "failed") => Some((CI_LOG, body)),
+        _ => None,
+    };
+    if let Some((kind, body)) = row {
+        tx.execute(
+            "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![job, run, kind, id, entry, body, sha256(body), now],
+        )?;
+    }
+    Ok(())
+}
+
+/// 最後一格交的去處：先記一列；沒有看結論那一關的當場寫進去，交接全文最後接一段寫去了哪裡（`write_texts`）。
+/// 存不進去只記原因、不退整筆（`settle_wait.rs` 檔頭）。沒過、沒交去處回 `None`。
+fn settle_at_end(
+    tx: &Transaction,
+    now: Millis,
+    (job, run): (JobId, i64),
+    (result, gave, kept): (&str, &super::said::Gave, &BTreeMap<usize, i64>),
+    table: &Table,
+) -> Result<Option<settle_wait::SettleDoneAtEnd>, StoreError> {
+    if result != "passed" || gave.settled.is_empty() {
+        return Ok(None);
+    }
+    let lost = settle_wait::wait(tx, now, (job, run), &gave.settled, (&gave.sorted, kept))?;
+    let mut done = if conclusion::has_gate(table) {
+        settle_wait::SettleDoneAtEnd::default()
+    } else {
+        settle_wait::apply(tx, now, job, run)?
+    };
+    done.skipped.extend(lost);
+    Ok(Some(done))
+}
+
+/// AI 交的文字與短句各寫一列。後面有查詞的格子要查這一格：先記「還沒查」，查過才給網頁。
+fn write_texts(
+    tx: &Transaction,
+    now: Millis,
+    (job, run, id, entry): (JobId, i64, &str, i64),
+    (result, gave): (&str, &super::said::Gave),
+    (table, settle): (&Table, Option<&settle_wait::SettleDoneAtEnd>),
+) -> Result<(), StoreError> {
     // 資料檔對這兩種字不寫 CHECK，由這裡擋（`foreman_core::said` 檔頭）。
     let known = |list: &[&str], word: &str| {
         if list.contains(&word) {
@@ -2040,8 +2096,7 @@ fn write_said(
         }
         Err(StoreError::Db(format!("不認得的文字或短句代號 {word}")))
     };
-    // 後面有查詞的格子要查這一格：先記「還沒查」，查過才給網頁。
-    let words = checks_words_of(&table, id).next().map(|_| "waiting");
+    let words = checks_words_of(table, id).next().map(|_| "waiting");
     for (kind, body) in &gave.texts {
         if kind == EXPLAIN {
             // 審不過的不留：退回重改後會再審、再寫一份。
@@ -2051,10 +2106,11 @@ fn write_said(
         } else {
             known(TEXT_KINDS, kind)?;
         }
+        let body = handoff_with_settle(tx, job, (kind, body), (table, settle))?;
         tx.execute(
             "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at, words) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![job, run, kind, id, entry, body, sha256(body), now, words],
+            params![job, run, kind, id, entry, body, sha256(&body), now, words],
         )?;
     }
     for (name, value) in &gave.lines {
@@ -2064,28 +2120,55 @@ fn write_said(
             params![job, run, name, value.to_string(), now, words],
         )?;
     }
-    if result == "passed" && !gave.mockups.is_empty() {
-        // 整版的指紋：每張的指紋照順序接起來再算一次（015 改版檔寫的算法）。
-        let all: String = gave.mockups.iter().map(|m| m.sha.as_str()).collect();
-        let images = serde_json::to_string(&gave.mockups).map_err(json_error)?;
-        // 圖已經放在 mockups/<n>/（巡查先放檔再記帳）：版號對不上就整筆拒絕，不記一版找不到圖的。
-        // 拿掉這個比對 tests/store_apply.rs「示意圖版號不對整筆拒絕」那列會紅。
-        let next: i64 = tx.query_row(
-            "SELECT coalesce(max(n), 0) + 1 FROM mockups WHERE job_id = ?1",
-            [job],
-            |r| r.get(0),
-        )?;
-        let kind = if at.gives_shots() { SHOTS } else { MOCKUP };
-        if let Some(n) = gave.mockup_n.filter(|n| *n != next) {
-            return Err(StoreError::Db(format!(
-                "示意圖放在第 {n} 版的位置，資料檔的下一版是第 {next} 版：不記"
-            )));
+    Ok(())
+}
+
+/// 交接全文最後接「談定的事去了哪裡」：同一筆寫的，全文寫的跟實際一致；記的指紋是接好之後的。
+/// 有看結論那一關的不接（那時還沒寫進去，結論卡自己列）；其他種類的文字照原樣。
+fn handoff_with_settle(
+    tx: &Transaction,
+    job: JobId,
+    (kind, body): (&str, &str),
+    (table, settle): (&Table, Option<&settle_wait::SettleDoneAtEnd>),
+) -> Result<String, StoreError> {
+    match settle {
+        Some(done) if kind == HANDOFF && !conclusion::has_gate(table) => {
+            let line = settled::line_of(tx, job)?;
+            Ok(format!(
+                "{body}{}",
+                settle_wait::section(done, line.as_deref(), "（已經寫進去）")
+            ))
         }
-        tx.execute(
-            "INSERT INTO mockups (job_id, n, run, images, sha, at, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![job, next, run, images, sha256(&all), now, kind],
-        )?;
+        _ => Ok(body.to_owned()),
     }
+}
+
+/// 示意圖或截圖記一版。整版的指紋：每張的指紋照順序接起來再算一次（015 改版檔寫的算法）。
+fn write_mockups(
+    tx: &Transaction,
+    now: Millis,
+    (job, run): (JobId, i64),
+    gave: &super::said::Gave,
+    kind: &str,
+) -> Result<(), StoreError> {
+    let all: String = gave.mockups.iter().map(|m| m.sha.as_str()).collect();
+    let images = serde_json::to_string(&gave.mockups).map_err(json_error)?;
+    // 圖已經放在 mockups/<n>/（巡查先放檔再記帳）：版號對不上就整筆拒絕，不記一版找不到圖的。
+    // 拿掉這個比對 tests/store_apply.rs「示意圖版號不對整筆拒絕」那列會紅。
+    let next: i64 = tx.query_row(
+        "SELECT coalesce(max(n), 0) + 1 FROM mockups WHERE job_id = ?1",
+        [job],
+        |r| r.get(0),
+    )?;
+    if let Some(n) = gave.mockup_n.filter(|n| *n != next) {
+        return Err(StoreError::Db(format!(
+            "示意圖放在第 {n} 版的位置，資料檔的下一版是第 {next} 版：不記"
+        )));
+    }
+    tx.execute(
+        "INSERT INTO mockups (job_id, n, run, images, sha, at, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![job, next, run, images, sha256(&all), now, kind],
+    )?;
     Ok(())
 }
 

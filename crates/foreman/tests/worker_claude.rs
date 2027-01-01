@@ -20,8 +20,8 @@ use foreman::worker::launch::{Launcher, Talk};
 use foreman::worker::line::Line;
 use foreman::worker::message::{
     AiError, AiKind, Change, DeletedTest, FormSaid, Goes, Note, Order, OrderCriteria, Outcome,
-    Quota, QuotaWindow, RESULT_FILE, SaidFile, SaidLeftover, SaidOption, SaidQuestion, SaidSorted,
-    SaidText, StartCheck, Summary, read_finish, write_order,
+    Quota, QuotaWindow, RESULT_FILE, SaidFile, SaidLeftover, SaidOption, SaidQuestion, SaidSettled,
+    SaidSorted, SaidText, StartCheck, Summary, read_finish, write_order,
 };
 use foreman_core::card::{Card, FIELDS};
 use foreman_core::criteria::Verdict;
@@ -948,6 +948,22 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             change_row: Some(1),
         }]),
         said_sorted_bad: None,
+        settled: Some(vec![
+            SaidSettled {
+                said: vec![1],
+                rows: vec![1],
+                topic: text("匯出格式"),
+                body: text("先做 CSV"),
+                replace: true,
+                only_here: None,
+            },
+            SaidSettled {
+                said: vec![3],
+                only_here: text("只有這次示範用"),
+                ..SaidSettled::default()
+            },
+        ]),
+        settled_bad: None,
         questions: vec![SaidQuestion {
             text: "匯出成哪種格式？".to_string(),
             context: text("兩種都做得到"),

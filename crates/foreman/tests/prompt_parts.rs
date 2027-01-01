@@ -2529,3 +2529,45 @@ fn a_goal_changed_while_the_plan_is_being_written() {
         check(&f, "build", 1, (!again).then_some(plan_old));
     }
 }
+
+/// 交剩下的事那格：派工單帶了要交代的，題目接在剩下的事那段最後；沒帶時題目一字不差（拿掉那段就跟沒帶的一樣）。
+#[test]
+fn settle_at_end_the_last_step_is_told_what_to_settle_only_when_asked() {
+    use foreman::worker::parts::{SETTLE_LEFT, SETTLE_TITLE};
+    let mut o = worker_common::order("交接", worker_common::fake_ai());
+    o.gives = vec!["handoff".to_string(), "leftovers".to_string()];
+    let brief = |settle: serde_json::Value| {
+        let mut b = serde_json::json!({"title": "匯出的欄名寫錯"});
+        if !settle.is_null() {
+            b["settle"] = settle;
+        }
+        Some(serde_json::from_value(b).unwrap())
+    };
+    o.brief = brief(serde_json::Value::Null);
+    let plain = prompt_text(&o);
+    assert!(plain.contains("- 剩下的事："), "{plain}");
+    assert!(!plain.contains(SETTLE_TITLE), "{plain}");
+    o.brief = brief(serde_json::json!({
+        "line": "店內找書",
+        "left": [{"n": 4, "gist": "沒貨的排最後", "quote": "沒貨的就排後面吧", "at": 25, "seq": 7}],
+        "topics": [{"topic": "搜尋結果的庫存", "key": "搜尋結果的庫存", "at": 100, "shown": "只顯示有或沒有"}],
+        "past": [],
+    }));
+    let text = prompt_text(&o);
+    has(
+        &text,
+        &[
+            SETTLE_TITLE,
+            SETTLE_LEFT,
+            "    - S4：沒貨的排最後（",
+            "「沒貨的就排後面吧」）",
+            "寫回主線「店內找書」：",
+            "    - 搜尋結果的庫存\n",
+            "\"replace\":true",
+        ],
+    );
+    let from = text.find(SETTLE_TITLE).unwrap();
+    let end = "寫回的內容會列在交接全文最後面給使用者看。\n";
+    let to = from + text[from..].find(end).unwrap() + end.len();
+    assert_eq!(format!("{}{}", &text[..from], &text[to..]), plain);
+}

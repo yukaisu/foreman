@@ -27,6 +27,7 @@ pub mod schema;
 pub mod snap;
 pub mod sorted;
 pub mod spoken;
+pub mod stall;
 pub mod talks;
 mod wake;
 pub mod writer;
@@ -61,10 +62,12 @@ pub use apply::look::{
 /// 專案還沒對到主線時怎麼補。
 pub use apply::mainline::fix as mainline_fix;
 pub use apply::pace::{Held as PaceHeld, IGNORE_PACE, PaceRow, START_WHEN_MET, too_new};
+pub use apply::settle_wait::SettleDoneAtEnd;
 /// 談定的事寫回主線、只管這件。
 pub use apply::settled::{
-    Gone, Lapse, Lapsed, MainFact, MainSettled, SettledDone, SettledGo, SettledLine, SettledView,
-    SettledWrite, topic_key,
+    Cover, Gone, Lapse, Lapsed, MainFact, MainSettled, OrderSettle, SettleFile, SettleLeft,
+    SettleTopic, SettledDone, SettledGo, SettledLine, SettledView, SettledWrite, judge_cover,
+    topic_key,
 };
 pub use apply::waits::{WHAT_MAX as WAIT_WHAT_MAX, WaitRow};
 
