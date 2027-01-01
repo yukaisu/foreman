@@ -379,8 +379,9 @@ fn an_unexplained_half_squash_still_stops() {
         read_ref(&control, "refs/foreman/squash-from").unwrap(),
         Some(old.clone())
     );
-    let got = s.act(1, 8, "collect-changes");
-    assert!(matches!(got, ProgramOutcome::Broken { .. }), "取回 {got:?}");
+    // 字也要對：取回沒收拾的話一樣是沒做完，只是說成「AI 那份沒跟上」。
+    let why = broken(s.act(1, 8, "collect-changes"));
+    assert!(why.contains("AI 那份記的還是舊的"), "取回 {why}");
     assert_eq!(
         read_ref(&control, "refs/foreman/squash-from").unwrap(),
         Some(old)
