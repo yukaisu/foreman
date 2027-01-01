@@ -724,6 +724,8 @@ impl World {
                 "工作 {job} 這次停下沒排進查原因"
             );
         }
+        // 巡查接著照答案判：要你決定 → 等你，失敗卡多一行為什麼沒自己動手。
+        self.h.checkup_act(job, run).unwrap();
     }
 
     pub fn event(&self, job: JobId, event: Event, actor: Actor) {

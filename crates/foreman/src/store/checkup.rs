@@ -11,11 +11,11 @@
 
 use super::apply::{self, Loaded};
 use super::{Act, Actor, Applied, JobId, Millis, StoreError, UPGRADE_TABLE};
-use crate::engine::program::github::needs_merge_press;
+use crate::engine::program::github::{MERGED, needs_merge_press};
 use crate::worker::checkup::Verdict;
 use foreman_core::decide::{Event, Note, Recover, Status, Why};
 use foreman_core::place;
-use foreman_core::recover::{self, Answer, Plan, Seen};
+use foreman_core::recover::{self, Answer, Hold, Plan, Seen};
 use foreman_core::table::{Body, MERGE, Table};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use std::time::Duration;
@@ -114,7 +114,7 @@ fn verdict_of(code: &str) -> Option<Verdict> {
 pub enum Action {
     /// 程式重跑了停下那一格。
     Again,
-    /// 帶著原因退回去修（之後的線才會寫）。
+    /// 程式帶著查到的原因退回去給 AI 改（退到哪一格照 `recover::fix_to`）。
     Fix,
     /// 等使用者，`action_why` 寫原因。
     Wait,
@@ -150,6 +150,16 @@ impl Action {
 
 /// 送出去被拒時 `action_why` 記的代號（不是 `Hold` 的一種：判的時候要重跑，是寫入那一下不收）。
 pub const REFUSED: &str = "refused";
+
+/// 等你的原因代號（`checkups.action_why`）給人看的一句：巡查紀錄、`job show`、網頁失敗卡共用。
+/// 讀不懂的代號照原樣印（不會有，除非資料檔被手改），沒寫的寫「沒寫原因」。
+pub fn held_said(code: Option<&str>) -> String {
+    match code {
+        Some(REFUSED) => "程式要動手時被拒（多半是你正在處理，或工作已經換了樣子）".to_string(),
+        Some(c) => recover::Hold::parse(c).map_or_else(|| c.to_string(), |h| h.said().to_string()),
+        None => "沒寫原因".to_string(),
+    }
+}
 
 /// `hold` 欄記的：這一格跑的時候不該動的檔變了。
 const TOOLS_CHANGED: &str = "tools_changed";
@@ -294,6 +304,13 @@ fn row(r: &Row) -> rusqlite::Result<Checkup> {
     })
 }
 
+impl Checkup {
+    /// 查完、程式判成等你時，為什麼沒自己動手（`held_said`）；程式動了手、還沒判、加這一欄之前查完的是 `None`。
+    pub fn held(&self) -> Option<String> {
+        (self.action == Some(Action::Wait)).then(|| held_said(self.action_why.as_deref()))
+    }
+}
+
 /// 一件工作某次停下的那一列；沒排過回 `None`。
 pub(super) fn one(conn: &Connection, job: JobId, run: u64) -> Result<Option<Checkup>, StoreError> {
     let sql = format!("SELECT {COLUMNS} FROM checkups WHERE job_id = ?1 AND run = ?2");
@@ -365,22 +382,21 @@ pub(super) fn act(
             return refused(conn, now, &c, &e);
         }
     };
-    let (action, why) = match plan {
-        None => (Action::Moved, None),
-        Some(Plan::Wait(hold)) => (Action::Wait, Some(hold.code().to_string())),
-        Some(Plan::Again) => (Action::Again, None),
+    let (action, why, how) = match plan {
+        None => (Action::Moved, None, None),
+        Some(Plan::Wait(hold)) => (Action::Wait, Some(hold.code().to_string()), None),
+        Some(Plan::Again) => (Action::Again, None, Some(Recover::Again)),
+        Some(Plan::Fix { .. }) => match fix_note(&tx, &c)? {
+            Ok(note) => (Action::Fix, None, Some(Recover::Fix { note })),
+            Err(hold) => (Action::Wait, Some(hold.code().to_string()), None),
+        },
     };
     mark(&tx, now, &c, action, why.as_deref())?;
-    let applied = if action == Action::Again {
-        let send = Act::new(
-            job,
-            Event::Recover {
-                run,
-                how: Recover::Again,
-            },
-            Actor::Program,
-        );
-        match apply::apply_in(&tx, now, &send) {
+    let applied = if let Some(how) = how {
+        let send = Act::new(job, Event::Recover { run, how }, Actor::Program);
+        // 拿到編輯器改的期間不動（`loan.rs` 檔頭）：多半已經移到暫停、判成不在本週，這裡寫明再擋一次。
+        let sent = apply::loan::not_lent(&tx, job).and_then(|()| apply::apply_in(&tx, now, &send));
+        match sent {
             Ok(a) => Some(a),
             Err(e) if passing(&e) => return Err(e),
             Err(e) => {
@@ -489,11 +505,7 @@ fn seen(
             .optional()?
             .is_some(),
     };
-    let merge = matches!(
-        table.steps.get(step).map(|s| &s.body),
-        Some(Body::Program { action, .. }) if action == MERGE
-    );
-    let merge_pressed = merge && {
+    let merge_pressed = is_merge(table, step) && {
         let head: Option<String> = tx
             .query_row("SELECT head FROM prs WHERE job_id = ?1", [job], |r| {
                 r.get(0)
@@ -511,17 +523,62 @@ fn seen(
     })
 }
 
-/// 這一格自動重跑過、之後使用者本人沒按過核准、退回（含送回去修）、重試、補資料。
-/// 換版會重編格子序號，換版前的那一筆可能對到別格：只會多等你，不會多重跑，所以不切。
+/// 停在這一格、程式自動處理過（重跑或退回，看停下那格不看退到哪），之後使用者本人沒處理過這次停下：
+/// - 算處理過：任何一格的退回（含〔送回去修〕：合併那格有話沒人照做時會記成合併關卡的退回）、在編輯器改完交還、
+///   停在這一格時按的重試與補資料。
+/// - 不算：核准與合併這類放行。停下那格不會是關卡，放行的是別格；算的話，合併那格自動退回、你按〔合併〕、又停，會一直轉。
+///
+/// 換版會重編格子序號，換版前的那一筆可能對到別格：只會多等你，不會多處理，所以不切。
 fn done_once(tx: &Transaction, job: JobId, step: usize) -> Result<bool, StoreError> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM history r WHERE r.job_id = ?1 AND r.kind = 'recovered' \
            AND json_extract(r.note, '$.step') = ?2 \
            AND NOT EXISTS (SELECT 1 FROM history y WHERE y.job_id = ?1 AND y.seq > r.seq \
-             AND y.actor <> 'program' AND y.kind IN ('approved', 'rejected', 'retried', 'fact_given')))",
+             AND y.actor <> 'program' AND (y.kind IN ('rejected', 'handed_back') \
+               OR (y.kind IN ('retried', 'fact_given') AND json_extract(y.note, '$.step') = ?2))))",
         params![job, to_i64(step)],
         |r| r.get(0),
     )?)
+}
+
+/// 退回去修時給 AI 的那段話（接在原本的停下原因後面，`decide` 接）。停在合併那格而且 PR 已經合進去了
+/// （查原因那段時間有人在 GitHub 上合掉）回 `AlreadyMerged`：退回去改也進不了這個 PR。
+/// 查的 AI 的建議本來是寫給使用者看的，原文照轉、寫明是誰寫的，不算使用者說的。
+fn fix_note(tx: &Transaction, c: &Checkup) -> Result<Result<String, Hold>, StoreError> {
+    let row = apply::load(tx, c.job)?;
+    let job = apply::parse_state(&row)?;
+    let table = apply::frozen(tx, &row.fingerprint)?.table;
+    if let Status::WaitingYou { step, .. } = job.status
+        && is_merge(&table, step)
+    {
+        let state: Option<String> = tx
+            .query_row("SELECT state FROM prs WHERE job_id = ?1", [c.job], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if state.as_deref() == Some(MERGED) {
+            return Ok(Err(Hold::AlreadyMerged));
+        }
+    }
+    let found = c.found.as_deref().unwrap_or("").trim();
+    let stop = if found.is_empty() || found.ends_with(['。', '.', '！', '？']) {
+        ""
+    } else {
+        "。"
+    };
+    let mut note = format!("查原因的 AI 看了這次停下。查到：{found}{stop}");
+    let advice = c.advice.as_deref().unwrap_or("").trim();
+    if !advice.is_empty() {
+        note.push_str(&format!("它的建議（原本寫給使用者看的）：{advice}"));
+    }
+    Ok(Ok(note))
+}
+
+fn is_merge(table: &Table, step: usize) -> bool {
+    matches!(
+        table.steps.get(step).map(|s| &s.body),
+        Some(Body::Program { action, .. }) if action == MERGE
+    )
 }
 
 /// 這次把那一列寫成什麼。
@@ -646,7 +703,8 @@ pub struct AtStop {
 
 impl AtStop {
     /// 網頁失敗卡的 `detail.checkup`（格式說明 `failed.checkup`）：`state` 是給人看的五種，`verdict` 只有查完才有，
-    /// `due_at` 是最晚幾點有結果（查完、沒查出來是 null）。查的 AI 寫的字照原樣給，網頁當純文字放。
+    /// `due_at` 是最晚幾點有結果（查完、沒查出來是 null），`held` 是程式判成等你時沒自己動手的原因（`Checkup::held`）。
+    /// 查的 AI 寫的字照原樣給，網頁當純文字放。
     /// 放在這裡不放 `web/`：網頁後端只接線（`scripts/control-lines.sh` 的上限）。
     pub fn json(&self) -> serde_json::Value {
         let row = &self.row;
@@ -655,6 +713,7 @@ impl AtStop {
             "verdict": row.verdict.map(verdict_code),
             "found": row.found, "advice": row.advice, "why": row.why,
             "due_at": self.due,
+            "held": row.held(),
         })
     }
 }

@@ -9,7 +9,7 @@ use super::read::Reader;
 use super::said::{SaidOption, TextRow, Visit, visit_note};
 use super::{JobRow, OnlyYou, Readable, StoreError};
 use crate::only_you;
-use foreman_core::decide::{Note, Status, Why};
+use foreman_core::decide::{Note, RecoverHow, Status, Why};
 use foreman_core::said::{DEEP, EXPLAIN};
 use foreman_core::table::{Body, Table, Value};
 use rusqlite::OptionalExtension;
@@ -196,6 +196,15 @@ impl Reader {
                 Note::Rejected { to: Some(to), .. } => (ReturnedBy::You, *to),
                 // 重做原格的不算退回：那格自己沒做完。
                 Note::Retried { step, to } if to != step => (ReturnedBy::Retry, *to),
+                // 程式照查原因的 AI 退回：算在停下那格名下，跟照表退回同一種，網頁不用多認一種。
+                Note::Recovered {
+                    step,
+                    to,
+                    how: RecoverHow::Fix,
+                } if to != step => {
+                    let name = table.steps.get(*step).map_or("", |s| s.shown_name());
+                    (ReturnedBy::Step(name.to_string()), *to)
+                }
                 _ => return,
             };
             if !changes_code(table).contains(&to) {

@@ -28,6 +28,11 @@ fn table(body: &str) -> Table {
     let text = format!("format = 1\nname = \"t\"\ntitle = \"示範\"\n{body}");
     parse(&text).unwrap_or_else(|p| panic!("測試裡的表寫錯：{p:#?}\n{text}"))
 }
+/// 格式 4 的表（審查格子要寫 `gives`，那是格式 4 才有的欄位）。
+fn table4(body: &str) -> Table {
+    let text = format!("format = 4\nname = \"t\"\ntitle = \"示範\"\n{body}");
+    parse(&text).unwrap_or_else(|p| panic!("測試裡的表寫錯：{p:#?}\n{text}"))
+}
 fn ai(id: &str) -> String {
     format!("[[step]]\nid = \"{id}\"\nkind = \"ai\"\nprompt = \"{id}.md\"\n")
 }
@@ -973,6 +978,150 @@ fn recover_refuses_ai_failed() {
         how: Recover::Again,
     });
     assert_eq!(got, Refusal::NotNow);
+}
+
+/// 程式帶著查到的原因退回去修（`Recover::Fix`）：退到哪一格狀態機自己算（`recover::fix_to`）；給 AI 的那段話先接原本的
+/// 停下原因再接查到的、記成不是你給的；退回次數不清；做事的 AI 沒做完在原格換編號重做。
+fn s_recover_fix_goes_back() {
+    let note = "查原因的 AI 看了這次停下。查到：漏處理空清單。".to_string();
+    let p = format!(
+        "{}{}on_fail = {{ back_to = \"a\", max = 1 }}\n",
+        ai("a"),
+        prog("p", &[])
+    );
+    let mut w = W::of(&p);
+    w.start();
+    w.go("a");
+    w.pass();
+    w.go("p");
+    w.fail("紅了");
+    w.go("a");
+    w.pass();
+    w.go("p");
+    w.fail("又紅了");
+    let run = w.run();
+    w.ok(Event::Recover {
+        run,
+        how: Recover::Fix { note: note.clone() },
+    });
+    assert_eq!(w.job.status, Status::Ready { step: 0 }, "照表退到 a");
+    assert_eq!(w.job.backs.get(&1), Some(&1), "退回次數不加也不清");
+    assert_eq!(
+        w.notes.last(),
+        Some(&Note::Recovered {
+            step: 1,
+            to: 0,
+            how: RecoverHow::Fix
+        })
+    );
+    let f = w.job.feedback.iter().find(|f| f.from == 1).unwrap();
+    assert_eq!(
+        f.reason,
+        format!("又紅了\n{note}"),
+        "先接停下原因再接查到的"
+    );
+    assert!(!f.by_you, "不算你給的");
+    w.go("a");
+    assert!(
+        w.job.feedback.iter().any(|f| f.from == 1),
+        "退到前面那格時那段話還在，a 的 AI 讀得到"
+    );
+
+    // 做事的 AI 沒做完：原格、同一次進格換編號。
+    let mut w = W::of(&ai("a"));
+    w.start();
+    w.next();
+    w.broke("逾時");
+    let run = w.run();
+    w.ok(Event::Recover {
+        run,
+        how: Recover::Fix { note: note.clone() },
+    });
+    assert!(matches!(w.job.status, Status::Running { step: 0, run: r } if r > run));
+    assert!(matches!(
+        w.effects.as_slice(),
+        [Effect::Run {
+            step: 0,
+            entry: 1,
+            ..
+        }]
+    ));
+
+    // 審查的 AI 不過、有寫退回處：退回做事那格。
+    let review = format!(
+        "{}gives = [\"review\"]\non_fail = {{ back_to = \"a\", max = 1 }}\n",
+        ai("r")
+    );
+    let mut w = W::new(table4(&format!("{}{review}", ai("a"))), &[]);
+    w.start();
+    w.through(&["a"]);
+    w.go("r");
+    w.fail("審查說不行");
+    w.go("a");
+    w.pass();
+    w.go("r");
+    w.fail("審查又說不行");
+    let run = w.run();
+    w.ok(Event::Recover {
+        run,
+        how: Recover::Fix { note },
+    });
+    assert_eq!(w.job.status, Status::Ready { step: 0 });
+}
+
+/// `Recover::Fix` 不收的幾種：狀態機自己叫 `fix_to` 擋，從哪個入口送都一樣。
+/// 審查的 AI 沒寫退回處（原格重做等於換人重判）、程式格子沒寫退回處、停在缺資料與關卡、退回處之間沒有做事的 AI。
+fn recover_fix_refusals() {
+    let fix = |run| Event::Recover {
+        run,
+        how: Recover::Fix {
+            note: "查到".into(),
+        },
+    };
+    let review = format!("{}gives = [\"review\"]\n", ai("r"));
+    let mut w = W::new(table4(&format!("{}{review}", ai("a"))), &[]);
+    w.start();
+    w.through(&["a"]);
+    w.go("r");
+    w.fail("審查說不行");
+    let run = w.run();
+    assert_eq!(w.no(fix(run)), Refusal::NotNow, "審查沒寫退回處");
+    w.retry();
+    w.go("r");
+    w.broke("逾時");
+    let run = w.run();
+    assert_eq!(w.no(fix(run)), Refusal::NotNow, "審查沒做完也一樣");
+
+    let prog_back = "[[step]]\nid = \"p\"\nkind = \"program\"\naction = \"fake-external\"\n";
+    let mut w = W::of(&format!("{}{prog_back}", ai("a")));
+    w.start();
+    w.through(&["a"]);
+    w.go("p");
+    w.broke("逾時");
+    let run = w.run();
+    assert_eq!(w.no(fix(run)), Refusal::NotNow, "程式格子沒寫退回處");
+
+    // 程式格子退回另一個程式格子，中間沒有做事的 AI。
+    let two = format!(
+        "{}{}{}on_fail = {{ back_to = \"p\", max = 1 }}\n",
+        ai("a"),
+        prog("p", &[]),
+        prog("q", &[])
+    );
+    let mut w = W::of(&two);
+    w.start();
+    w.through(&["a", "p"]);
+    w.go("q");
+    w.broke("逾時");
+    let run = w.run();
+    assert_eq!(w.no(fix(run)), Refusal::NotNow, "沒人讀得到建議");
+
+    let mut w = reach("等你:關卡");
+    let run = w.run();
+    assert_eq!(w.no(fix(run)), Refusal::NotNow, "停在關卡");
+    let mut w = reach("等你:缺資料");
+    let run = w.run();
+    assert_eq!(w.no(fix(run)), Refusal::NotNow, "停在缺資料");
 }
 
 /// 停在程式格子沒做完時「送回去修」：退回那格表裡寫的退回那格、帶那句話、不加退回次數，歷史記成一般的退回。
@@ -2302,6 +2451,11 @@ const SCENARIOS: &[(&str, fn())] = &[
         s_recover_reruns_the_same_step,
     ),
     ("AI 格子不過時程式不重跑", recover_refuses_ai_failed),
+    (
+        "程式帶原因退回去修：照表退、先接停下原因、不清次數",
+        s_recover_fix_goes_back,
+    ),
+    ("程式帶原因退回去修不收的幾種", recover_fix_refusals),
     (
         "合併後做不完：按跳過往下走，缺一個條件都不收",
         s_skip_after_merge,

@@ -114,7 +114,7 @@ use crate::engine::program::github::{fix_from_merge, merges_next};
 use foreman_core::card::WORK_TYPES;
 use foreman_core::criteria::{Judged, Report};
 use foreman_core::decide::{
-    self, Decision, EditorPick, Effect, Event, Job, Note, Refusal, Status, Why,
+    self, Decision, EditorPick, Effect, Event, Job, Note, Recover, Refusal, Status, Why,
 };
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
@@ -660,10 +660,16 @@ fn returned_at_gate(
 }
 
 /// 停在合併那格時，這件事會讓它往下走：你按的核准、重試，程式照查到的答案重跑（拿掉 `Recover` 那支 recover_flow 紅）。
+/// 程式帶著原因退回去修不算：退回寫程式那格不會合進去，你說過、還沒人照做的話寫程式的 AI 照常讀得到。
 fn sends_on(event: &Event) -> bool {
     matches!(
         event,
-        Event::Approve { .. } | Event::Retry { .. } | Event::Recover { .. }
+        Event::Approve { .. }
+            | Event::Retry { .. }
+            | Event::Recover {
+                how: Recover::Again,
+                ..
+            }
     )
 }
 

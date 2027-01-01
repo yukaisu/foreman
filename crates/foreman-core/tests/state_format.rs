@@ -678,6 +678,14 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"recovered","step":4,"to":4,"how":"again"}"#,
         ),
         (
+            Note::Recovered {
+                step: 9,
+                to: 7,
+                how: RecoverHow::Fix,
+            },
+            r#"{"kind":"recovered","step":9,"to":7,"how":"fix"}"#,
+        ),
+        (
             Note::FactGiven {
                 step: 1,
                 fact: "m".to_string(),

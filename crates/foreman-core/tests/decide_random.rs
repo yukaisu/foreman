@@ -342,10 +342,14 @@ fn due(t: &Table, job: &Job, rng: &mut Rng, you: bool) -> Option<Event> {
                 | Why::WrapUp
                 | Why::ChildCancelled { .. }
                 | Why::AfterCancelled { .. } => Event::Approve { run },
-                // 程式照查到的答案重跑：AI 格子不過時會被拒絕，拒絕也要工作不動。
+                // 程式照查到的答案重跑或退回去修：AI 格子不過時重跑、沒人讀得到建議時退回會被拒絕，拒絕也要工作不動。
                 Why::Failed { .. } | Why::Broken { .. } if rng.chance(30) => Event::Recover {
                     run,
-                    how: Recover::Again,
+                    how: if rng.chance(50) {
+                        Recover::Again
+                    } else {
+                        Recover::Fix { note: reason() }
+                    },
                 },
                 Why::Failed { .. } | Why::Broken { .. } => Event::Retry { run },
                 Why::MissingFact { fact } => Event::GiveFact {
