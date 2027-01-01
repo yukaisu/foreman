@@ -125,6 +125,7 @@ const NOT_SPOKEN: &[&str] = &[
     "risk_raise",
     "skip_after_merge",
     "snooze_clear",
+    "priority_set",
     "snooze_set",
     "start_anyway",
     "take_accept",

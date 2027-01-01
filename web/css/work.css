@@ -154,9 +154,13 @@ main{padding-bottom:calc(var(--footh) + 20px)}
 .c1{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
 :is(.card,.mini) .ttl{font-size:14px}
 .mini .id{color:#C0CBD5}
-/* 標了優先：編號改成白底黑字的小膠囊，跟灰色編號一眼分得開（格式說明 card 的 priority） */
-.id.urgent,.mini .id.urgent{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:6px;background:#F4F6F8;color:#0E141A;font-weight:700}
-.id.urgent .ic{width:11px;height:11px}
+/* 標了優先：編號包進白底黑字的小膠囊，跟灰色編號一眼分得開（格式說明 card 的 priority） */
+.urgent{display:inline-flex;flex:none;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:6px;background:#F4F6F8;color:#0E141A;font-size:12.5px;font-weight:700;white-space:nowrap}
+.urgent .id,.mini .urgent .id{color:inherit}
+.urgent .ic{width:11px;height:11px}
+/* 分組清單那列的編號格只有 46px：只留白底黑字的編號 */
+.lrow .urgent{justify-self:start;max-width:100%;padding:0 3px}
+.lrow .urgent :is(.ic,.uw){display:none}
 .c2{display:flex;margin-top:3px;font-size:13px}
 .c3{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin-top:9px;padding-top:9px;border-top:1px solid rgba(190,210,230,.09)}
 .m2{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:2px}
@@ -288,6 +292,7 @@ main{padding-bottom:calc(var(--footh) + 20px)}
 /* 編號旁的〔標優先〕／〔取消優先〕：標題吃掉剩下的寬，編號與按鈕靠右並排 */
 .dh:has(.prio) h3{flex:1}
 .dh .prio{flex:none;align-self:center}
+.dh .urgent{align-self:center}
 .brief{display:grid;gap:11px;padding:0 18px 18px}
 .brief p{margin-top:-6px;font-size:14px;color:var(--ink-3);overflow-wrap:anywhere}
 .brief .m{display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:13px;color:var(--ink-2)}
@@ -338,7 +343,8 @@ dt::before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;
   .board{grid-template-columns:repeat(2,minmax(0,1fr))}
   .tray{min-height:190px}
   .lrow{grid-template-columns:46px minmax(0,1fr) auto;grid-template-areas:"i n s" ". c c";row-gap:7px;padding-top:9px;padding-bottom:10px}
-  .lrow .id{grid-area:i}
+  .lrow :is(.id,.urgent){grid-area:i}
+  .lrow .urgent .id{grid-area:auto}
   .nmc{grid-area:n}
   .chain{grid-area:c}
   .stc{grid-area:s}

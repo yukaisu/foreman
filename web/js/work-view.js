@@ -41,8 +41,12 @@ function shell(c, base, env, ...children) {
 }
 // 新的在名稱前加〔新〕。
 const newb = (c) => (c.turn === 'new' ? h('span', { class: 'newb' }, '新') : null);
-// 標了優先的編號改成白底黑字、前面加「優先」（格式說明「`card`」的 `priority`），卡片、清單那列、詳細面板共用。
-const code = (c) => (c.priority ? h('span', { class: 'id urgent' }, icon('w-up', ''), `優先 ${c.code}`) : h('span', { class: 'id' }, c.code));
+// 標了優先的編號包進白底黑字的框、前面加「優先」（格式說明「`card`」的 `priority`），卡片、清單那列、詳細面板共用。
+// 編號本身照舊是 .id（找卡片編號的都認它），框是外面那層。
+const code = (c) => {
+  const id = h('span', { class: 'id' }, c.code);
+  return c.priority ? h('span', { class: 'urgent' }, icon('w-up', ''), h('span', { class: 'uw' }, '優先'), id) : id;
+};
 const head = (c) => h('span', { class: 'c1' }, h('span', { class: 'ttl' }, newb(c), c.name), code(c));
 function card(c, env) {
   const end = c.through || c.step;
