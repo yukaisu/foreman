@@ -51,22 +51,25 @@ const code = (c) => {
   return c.priority ? h('span', { class: 'urgent' }, icon('w-up', ''), h('span', { class: 'uw' }, '優先'), id) : id;
 };
 const head = (c) => h('span', { class: 'c1' }, h('span', { class: 'ttl' }, newb(c), c.name), code(c));
+// 截止日框（剩 3 天以內紅底）與「後面 N 件在等它」；卡片、清單那列共用，小卡只放截止日。
+const due = (c) => c.due && h('span', { class: `due${c.due.soon ? ' soon' : ''}` }, icon('w-cal', ''), c.due.text);
+const behind = (c) => (c.behind ? h('span', { class: 'behind' }, icon('w-link', ''), `後面 ${c.behind} 件在等它`) : null);
 function card(c, env) {
   const end = c.through || c.step;
-  const foot = c.age || typeOf(c.type) || end;
+  const foot = c.due || c.behind || c.age || typeOf(c.type) || end;
   return shell(c, 'card', env, head(c), h('span', { class: 'c2' }, state(c)),
-    foot ? h('span', { class: 'c3' }, age(c.age), tag(c.type), end ? h('span', { class: 'fin' }, through(c), c.step ? h('span', { class: 'step' }, c.step) : null) : null) : null);
+    foot ? h('span', { class: 'c3' }, due(c), behind(c), age(c.age), tag(c.type), end ? h('span', { class: 'fin' }, through(c), c.step ? h('span', { class: 'step' }, c.step) : null) : null) : null);
 }
 function mini(c, env) {
   const t = typeOf(c.type);
-  return shell(c, 'mini', env, head(c), h('span', { class: 'm2' }, state(c), c.through || t ? h('span', { class: 'fin' }, through(c), t ? h('span', { class: `tdot t-${t[1]}`, title: t[0] }, icon(`w-${t[1]}`, '')) : null) : null));
+  return shell(c, 'mini', env, head(c), h('span', { class: 'm2' }, state(c), c.due || c.through || t ? h('span', { class: 'fin' }, due(c), through(c), t ? h('span', { class: `tdot t-${t[1]}`, title: t[0] }, icon(`w-${t[1]}`, '')) : null) : null));
 }
 function row(c, env) {
   const at = COLUMNS.indexOf(c.column);
   const chain = COLUMNS.map((name, i) => h('span', { class: `stg s${i + 1} ${i < at ? 'past' : i === at ? 'now' : 'next'}` },
     h('span', { class: 'pill' }, h('i', { class: 'dot' }), COLUMN[name], i === at && c.step ? [sep(), c.step] : null), i < 3 ? h('i', { class: 'arr' }) : null));
   return shell(c, 'lrow', env, code(c), h('span', { class: 'nmc' }, h('span', { class: 'ttl' }, newb(c), c.name), tag(c.type), through(c)),
-    h('span', { class: 'chain' }, chain), h('span', { class: 'stc' }, state(c), c.age ? h('span', { class: `waited d${c.age.level}` }, c.age.text) : null));
+    h('span', { class: 'chain' }, chain), h('span', { class: 'stc' }, state(c), due(c), behind(c), c.age ? h('span', { class: `waited d${c.age.level}` }, c.age.text) : null));
 }
 
 // 等待中、暫停：平常收合，收著時不畫裡面的卡（以後再做的可能有上百件）。搜尋到的從搜尋清單打開，不在這裡自動打開。
@@ -76,8 +79,10 @@ function folds(where, cards, env, draw) {
     if (!mine.length) return null;
     const key = `${env.layout}:${where}:${kind}`;
     const open = env.folds.has(key);
+    const soon = mine.filter((c) => c.due?.soon).length;
     return h('div', { class: `fold f-${kind}` },
-      h('button', { class: 'fold-h', type: 'button', 'aria-expanded': String(open), 'data-k': `fold:${key}`, on: { click: () => env.on.fold(key) } }, icon('w-right', ''), name, h('span', { class: 'n' }, mine.length)),
+      h('button', { class: 'fold-h', type: 'button', 'aria-expanded': String(open), 'data-k': `fold:${key}`, on: { click: () => env.on.fold(key) } }, icon('w-right', ''), name, h('span', { class: 'n' }, mine.length),
+        soon ? h('span', { class: 'soon-n' }, `・${soon} 件快到期`) : null),
       open ? h('div', { class: 'wlist' }, mine.map((c) => draw(c, env))) : null);
   });
 }
