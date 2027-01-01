@@ -381,7 +381,7 @@ fn a_finished_but_unreaped_leaf_is_named_by_its_program() {
     let (code, err) = b.end();
     assert_eq!(code, Some(0), "{err}");
     let line = err.lines().find(|l| l.starts_with("異常：")).unwrap();
-    assert!(line.contains("只剩：sleep"), "{line}");
+    assert!(line.ends_with("只剩：sleep"), "{line}");
     assert!(!line.contains("看不到"), "{line}");
 }
 
