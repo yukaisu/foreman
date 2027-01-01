@@ -13,7 +13,10 @@ use foreman::worker::gave;
 use foreman::worker::message::{CriteriaSaid, FormSaid, Order, Outcome};
 use foreman::worker::parts::{ASKED_HEAD, OPINION_TITLE};
 use foreman::worker::run::prompt_text;
-use foreman_core::said::{OPINION, OPINION_LINE_MAX, OPINION_OPTIONS, OPINION_QUESTIONS_MAX, TAKE};
+use foreman_core::said::{
+    OPINION, OPINION_LINE_MAX, OPINION_OPTIONS_MAX, OPINION_OPTIONS_MIN, OPINION_QUESTIONS_MAX,
+    TAKE,
+};
 use serde_json::{Value, json};
 use worker_common::order;
 
@@ -54,7 +57,7 @@ fn every_bad_shape_is_sent_back_and_a_good_one_passes() {
         .collect();
     let many = vec![true; 1]
         .into_iter()
-        .chain(vec![false; *OPINION_OPTIONS.end()])
+        .chain(vec![false; OPINION_OPTIONS_MAX])
         .collect::<Vec<_>>();
     let cases = [
         ("沒交", None),
@@ -91,6 +94,18 @@ fn every_bad_shape_is_sent_back_and_a_good_one_passes() {
             Some(json!({"conclusion": "結論", "questions": [question("要嗎？", &many)]})),
         ),
         ("形狀不對", Some(json!({"conclusion": 3}))),
+        (
+            "題目換行",
+            Some(
+                json!({"conclusion": "結論", "questions": [question("要\n嗎？", &[true, false])]}),
+            ),
+        ),
+        (
+            "兩題同字",
+            Some(
+                json!({"conclusion": "結論", "questions": [question("要嗎？", &[true, false]), question(" 要嗎？", &[false, true])]}),
+            ),
+        ),
     ];
     for (name, v) in cases {
         let got = short(v, true);
@@ -100,6 +115,9 @@ fn every_bad_shape_is_sent_back_and_a_good_one_passes() {
     let mut blank = good();
     blank["questions"][0]["options"][1]["outcome"] = json!("");
     assert_eq!(short(Some(blank), true).len(), 1, "選了會怎樣沒寫");
+    let mut wrapped = good();
+    wrapped["questions"][0]["options"][0]["text"] = json!("要\n先做書名");
+    assert_eq!(short(Some(wrapped), true).len(), 1, "選項換行");
 }
 
 /// 量測、寫文件、審查那些格子不交題目也照樣過；舊版控制程式寫的派工單沒有這欄，讀成不要。
@@ -119,6 +137,48 @@ fn only_the_topic_take_step_is_checked_and_old_orders_read_as_no() {
     assert!(prompt_text(&o).contains(OPINION_TITLE));
     o.opinion = false;
     assert!(!prompt_text(&o).contains(OPINION_TITLE));
+}
+
+/// 照真的步驟表逐格問：只有討論交看法那一格要交題、只有討論寫結論那一格帶問過的題；量測、寫文件每一格都不要。
+/// 拿掉 `asks_here`、`hands_asked` 裡「是討論」那個條件，這支紅。
+#[test]
+fn only_the_topic_table_asks_for_questions() {
+    use foreman_core::table::{Body, parse};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tables");
+    let mut seen = Vec::new();
+    for (file, topic) in [("topic.toml", true), ("report.toml", false)] {
+        let table = parse(&std::fs::read_to_string(root.join(file)).unwrap()).unwrap();
+        for step in &table.steps {
+            let Body::Ai { gives, .. } = &step.body else {
+                continue;
+            };
+            let take = gives.iter().any(|g| g == TAKE);
+            let handoff = gives.iter().any(|g| g == foreman_core::said::HANDOFF);
+            assert_eq!(
+                opinion::asks_here(&table, gives),
+                topic && take,
+                "{file} {}",
+                step.id
+            );
+            assert_eq!(
+                opinion::hands_asked(&table, gives),
+                topic && handoff,
+                "{file} {}",
+                step.id
+            );
+            seen.push((file, take, handoff));
+        }
+    }
+    for file in ["topic.toml", "report.toml"] {
+        assert!(
+            seen.contains(&(file, true, false)),
+            "{file} 要有交看法那一格"
+        );
+        assert!(
+            seen.contains(&(file, false, true)),
+            "{file} 要有寫結論那一格"
+        );
+    }
 }
 
 fn row(kind: &str, run: i64, body: &str) -> TextRow {
@@ -172,7 +232,7 @@ fn conclude_prompt_and_schema_say_the_same_numbers() {
     assert!(said(&op["conclusion"]).contains(&format!("{OPINION_LINE_MAX} 字")));
     assert!(said(&op["questions"]).contains(&format!("最多 {OPINION_QUESTIONS_MAX} 題")));
     let options = &op["questions"]["items"]["properties"]["options"];
-    let (low, high) = (OPINION_OPTIONS.start(), OPINION_OPTIONS.end());
+    let (low, high) = (OPINION_OPTIONS_MIN, OPINION_OPTIONS_MAX);
     assert!(said(options).contains(&format!("{low}～{high} 個")));
     assert!(said(&options["items"]["properties"]["recommended"]).contains("剛好一個"));
 }

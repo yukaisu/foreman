@@ -31,9 +31,9 @@ use crate::store::{Elsewhere, GoalChanged, OrderSettle, said_before};
 use crate::taipei::{day_clock, month_day};
 use foreman_core::card::{self, Card};
 use foreman_core::said::{
-    DEEP, HANDOFF, KNOWN, LEFTOVERS, MOCKUP, OPINION_LINE_MAX, OPINION_OPTIONS,
-    OPINION_QUESTIONS_MAX, PLAN, PR, REVIEW, SHOTS, SORTS, TAKE, TALKING, label, plain, reviews,
-    sort_name,
+    DEEP, HANDOFF, KNOWN, LEFTOVERS, MOCKUP, OPINION_LINE_MAX, OPINION_OPTIONS_MAX,
+    OPINION_OPTIONS_MIN, OPINION_QUESTIONS_MAX, PLAN, PR, REVIEW, SHOTS, SORTS, TAKE, TALKING,
+    label, plain, reviews, sort_name,
 };
 
 /// 「什麼時候該問、怎麼問」：手冊兩段的記號（控制程式派工時換成全文，放進派工單的 `asking`）＋交題目的格式。
@@ -119,7 +119,7 @@ pub const OPINION_TITLE: &str = "## 一句結論與要他決定的題";
 
 /// 討論交看法那一格多的一段：另交一句結論與要使用者決定的題（派工單的 `opinion`）。數字跟 `gave.rs` 查的同一份常數。
 pub fn opinion_ask() -> String {
-    let (low, high) = (OPINION_OPTIONS.start(), OPINION_OPTIONS.end());
+    let (low, high) = (OPINION_OPTIONS_MIN, OPINION_OPTIONS_MAX);
     format!(
         "\n\n{OPINION_TITLE}\n\
          看法全文照寫，另外交一份 opinion（不放進 texts）。使用者在面板上先看到的是這一份，再往下才是全文。\n\

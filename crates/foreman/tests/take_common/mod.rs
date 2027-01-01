@@ -398,6 +398,12 @@ pub fn take(body: &str) -> String {
     take_asking(body, &json!([]))
 }
 
+/// 劇本：只交看法全文、不附結論與題。量測、寫文件那一格用這支：那種格子被誤要求交題時，請補一輪還是沒交，流程測試會紅。
+pub fn take_plain(body: &str) -> String {
+    let form = json!({"texts": [{"kind": "take", "body": body}]});
+    format!("fake: form {form}")
+}
+
 /// 劇本：交這一份看法，附這幾題要他決定的（`questions` 的 JSON 陣列）。
 pub fn take_asking(body: &str, questions: &serde_json::Value) -> String {
     let form = json!({"texts": [{"kind": "take", "body": body}], "opinion": {"conclusion": "看法交了", "questions": questions}});

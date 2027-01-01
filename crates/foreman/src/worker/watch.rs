@@ -2023,7 +2023,9 @@ impl<V: Services> Watcher<V> {
             purpose: r.row.purpose.clone(),
             ended,
             under: self.reader.under_ended(of)?,
+            // 討論的結論與題（`opinion`）是給面板畫的 JSON，內容看法全文都有：不印，免得多一段沒講清楚的原始資料。
             texts: (texts.into_iter())
+                .filter(|t| t.kind != foreman_core::said::OPINION)
                 .map(|t| (t.kind, super::chat::cut(&t.body, ASKED_TEXT_CHARS)))
                 .collect(),
         })

@@ -10,7 +10,8 @@ use super::read::Reader;
 use super::said::TextRow;
 use super::{JobId, StoreError};
 use foreman_core::said::{
-    HANDOFF, OPINION, OPINION_LINE_MAX, OPINION_OPTIONS, OPINION_QUESTIONS_MAX, TAKE, plain,
+    HANDOFF, OPINION, OPINION_LINE_MAX, OPINION_OPTIONS_MAX, OPINION_OPTIONS_MIN,
+    OPINION_QUESTIONS_MAX, TAKE, plain,
 };
 use foreman_core::table::Table;
 use serde::{Deserialize, Serialize};
@@ -76,6 +77,14 @@ pub fn problems(opinion: Option<&Opinion>) -> Vec<String> {
             out.push(format!("opinion 的 questions 第 {} 題{why}", i + 1));
         }
     }
+    // 寫結論那一格照題目原文去重複（`asked`），同一版兩題同字會合成一題，其中一題的答案就沒人交代。
+    let texts: Vec<&str> = o.questions.iter().map(|q| q.text.trim()).collect();
+    if let Some(n) = (1..texts.len()).find(|&n| texts[..n].contains(&texts[n])) {
+        out.push(format!(
+            "opinion 的 questions 第 {} 題跟前面某題一字不差（每題要問不同的事）",
+            n + 1
+        ));
+    }
     out
 }
 
@@ -83,13 +92,17 @@ impl OpinionQuestion {
     /// 這一題哪裡不合格（接在「第幾題」後面）；合格回 `None`。
     fn trouble(&self) -> Option<String> {
         let blank = |s: &str| s.trim().is_empty();
-        let (low, high) = (OPINION_OPTIONS.start(), OPINION_OPTIONS.end());
+        let (low, high) = (OPINION_OPTIONS_MIN, OPINION_OPTIONS_MAX);
         let keys: Vec<&str> = self.options.iter().map(|o| o.key.trim()).collect();
         let once = |k: &&str| !k.is_empty() && keys.iter().filter(|other| *other == k).count() == 1;
         let picked = self.options.iter().filter(|o| o.recommended).count();
+        // 送出的那句是「一題一行：題目 → 選的」，題目或選項換行就對不上是哪一題。
+        let one_line = |s: &str| plain(s.trim()) == s.trim();
         if blank(&self.text) {
             Some("的 text 是空的".to_string())
-        } else if !OPINION_OPTIONS.contains(&self.options.len()) {
+        } else if !one_line(&self.text) || !self.options.iter().all(|o| one_line(&o.text)) {
+            Some("的 text 或選項的 text 只能一行（不能換行，也不能有看不見的字）".to_string())
+        } else if !(low..=high).contains(&self.options.len()) {
             Some(format!(
                 "的選項要 {low}～{high} 個（現在 {} 個）",
                 self.options.len()
