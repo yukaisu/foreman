@@ -351,7 +351,7 @@ struct Raw {
 pub const SWITCHES: [&str; 5] = ["--now", "--trial", "--no-issue", "--off", "--all"];
 
 /// 後面接一個值的旗標。
-const FLAGS: [&str; 39] = [
+const FLAGS: [&str; 40] = [
     "--db",
     "--read",
     "--project",
