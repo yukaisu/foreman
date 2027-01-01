@@ -88,6 +88,8 @@ pub(super) mod pace;
 pub(super) mod rearrange;
 #[path = "reopen.rs"]
 pub(super) mod reopen;
+#[path = "settle_wait.rs"]
+pub(super) mod settle_wait;
 #[path = "settled.rs"]
 pub(super) mod settled;
 #[path = "waits.rs"]
@@ -112,7 +114,9 @@ use foreman_core::decide::{
 };
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
-use foreman_core::said::{CI_FILES, CI_LOG, EXPLAIN, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS};
+use foreman_core::said::{
+    CI_FILES, CI_LOG, EXPLAIN, HANDOFF, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS,
+};
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate, Waited};
 use foreman_core::switch::{self, How};
@@ -1988,11 +1992,25 @@ fn write_said(
         write_failed_judged(tx, job, run, j)?;
     }
     // 不過的也存：他說過的話跟程式改得對不對無關。要在 `pass_by_grant` 之前，這一筆分成還在談的才擋得到緊接著的自動過關。
-    super::sorted::from_review(tx, now, job, &gave.sorted)?;
+    let kept = super::sorted::from_review(tx, now, job, &gave.sorted)?;
     // 不過的也存：合併之後才交接，不過的那次列的剩事一樣是真的。
     if at.gives_leftovers() {
         leftovers::save(tx, now, (job, run), result == "passed", gave)?;
     }
+    // 最後一格交的去處：先記一列；沒有看結論那一關的當場寫進去，交接全文最後接一段寫去了哪裡。
+    // 存不進去只記原因、不退整筆（`settle_wait.rs` 檔頭）。
+    let settle = if result == "passed" && !gave.settled.is_empty() {
+        let lost = settle_wait::wait(tx, now, (job, run), &gave.settled, (&gave.sorted, &kept))?;
+        let mut done = if conclusion::has_gate(&table) {
+            settle_wait::SettleDoneAtEnd::default()
+        } else {
+            settle_wait::apply(tx, now, job, run)?
+        };
+        done.skipped.extend(lost);
+        Some(done)
+    } else {
+        None
+    };
     if result == "passed" && leftovers::first_ai(&table) == usize::try_from(step).ok() {
         leftovers::save_check(tx, job, entry == 1, gave.start_check.as_ref())?;
     }
@@ -2014,10 +2032,21 @@ fn write_said(
         } else {
             known(TEXT_KINDS, kind)?;
         }
+        // 交接全文最後接「談定的事去了哪裡」：同一筆寫的，全文寫的跟實際一致；記的指紋是接好之後的。
+        let body = match (&settle, kind.as_str()) {
+            (Some(done), HANDOFF) if !conclusion::has_gate(&table) => {
+                let line = settled::line_of(tx, job)?;
+                format!(
+                    "{body}{}",
+                    settle_wait::section(done, line.as_deref(), "（已經寫進去）")
+                )
+            }
+            _ => body.clone(),
+        };
         tx.execute(
             "INSERT INTO texts (job_id, run, kind, step, entry, body, sha, at, words) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![job, run, kind, id, entry, body, sha256(body), now, words],
+            params![job, run, kind, id, entry, body, sha256(&body), now, words],
         )?;
     }
     for (name, value) in &gave.lines {

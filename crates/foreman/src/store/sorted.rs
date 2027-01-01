@@ -354,14 +354,15 @@ fn take_back(tx: &Transaction, now: Millis, job: JobId) -> Result<Taken, StoreEr
 
 /// 存審查的 AI 分的那份，跟收下結果同一筆交易。對不上的那一筆略過、不報錯（檔頭）；指到它的（`from`）、
 /// 跟它引到同一句的也一起略過：只存一半的話，那句會被當成分過了。略過的句子還是沒分的。
+/// 回每一筆（`list` 的位置）存成第幾條（S 幾）：隨口的、略過的沒有。最後一格的 AI 交代去處時引的是筆，要靠它換成 S 編號（`settle_wait.rs`）。
 pub(super) fn from_review(
     tx: &Transaction,
     now: Millis,
     job: JobId,
     list: &[Reviewed],
-) -> Result<(), StoreError> {
+) -> Result<BTreeMap<usize, i64>, StoreError> {
     if list.is_empty() {
-        return Ok(());
+        return Ok(BTreeMap::new());
     }
     let pool: BTreeMap<String, String> = (pool(tx, job)?.into_iter())
         .map(|s| (s.src, after_start(&s.text).to_string()))
@@ -437,7 +438,7 @@ pub(super) fn from_review(
     if touched {
         take_back(tx, now, job)?;
     }
-    Ok(())
+    Ok(kept)
 }
 
 /// 工作換到另一件（併進別件、日子沒到換一天、重新開啟另開的）：分好的整份帶過去，接在新的那件後面。不帶的話，

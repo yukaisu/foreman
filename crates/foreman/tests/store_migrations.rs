@@ -1429,6 +1429,7 @@ fn build_sample(db: &Path) -> String {
             questions: Vec::new(),
             judged: None,
             sorted: Vec::new(),
+            settled: Vec::new(),
         });
         h.apply(Act {
             said: Some(said),

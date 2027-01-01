@@ -171,6 +171,11 @@ pub(in crate::store) fn still_open(conn: &Connection, job: JobId) -> Result<bool
     Ok(table.is_some_and(|t| gate_ahead(&t, &state.status, CONCLUSION)))
 }
 
+/// 這種步驟表有看結論那一關（討論、量測）。最後一格交的去處，有的等按〔收掉〕才寫（`settle_wait.rs`）。
+pub(in crate::store) fn has_gate(table: &Table) -> bool {
+    (0..table.steps.len()).any(|i| ask_at(table, i) == Some(CONCLUSION))
+}
+
 /// 已經取消、步驟表有這一關的：一定是結論沒收掉就放棄的。
 pub(in crate::store) fn never_accepted(conn: &Connection, job: JobId) -> Result<bool, StoreError> {
     let sql = "SELECT fingerprint FROM jobs WHERE id = ?1 AND status = 'cancelled'";
@@ -178,8 +183,7 @@ pub(in crate::store) fn never_accepted(conn: &Connection, job: JobId) -> Result<
     let Some(fingerprint) = fingerprint else {
         return Ok(false);
     };
-    let has = |t: &Table| (0..t.steps.len()).any(|i| ask_at(t, i) == Some(CONCLUSION));
-    Ok(table_of(conn, &fingerprint)?.is_some_and(|t| has(&t)))
+    Ok(table_of(conn, &fingerprint)?.is_some_and(|t| has_gate(&t)))
 }
 
 /// 這一筆放棄了結論還沒收掉的工作（`notes` 是要寫的歷史，帶放棄前的狀態）。

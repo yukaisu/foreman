@@ -176,6 +176,59 @@ pub struct SettledView {
     pub topics: Vec<String>,
 }
 
+/// 最後一格（交剩下的事那格）的 AI 要交代的，派工單帶（`OrderBrief::settle`，`Reader::settle_brief` 組）。
+/// 主題的全文不放這裡：放進 AI 資料夾的 `foreman-from-user/定過的事.md`，這裡只記行數與指紋。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderSettle {
+    /// 算在哪條主線；空白是 `None`（只跟這件自己比）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    /// 還沒交代的每一條。
+    #[serde(default)]
+    pub left: Vec<SettleLeft>,
+    /// 這條主線現在有定案的主題。
+    #[serde(default)]
+    pub topics: Vec<SettleTopic>,
+    /// 以前有過、現在沒有定案的主題（比過的鍵）：寫「（換掉舊的）」算數，工人照 `judge_cover` 判要用。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub past: Vec<String>,
+    /// `定過的事.md` 幾行、指紋；沒有主題、或放不進去是 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<SettleFile>,
+}
+
+/// 還沒交代的一條。`seq` 是組派工單時那條的最後一列：寫入時比，他之後改了內容就不照 AI 這份寫（`settle_wait.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettleLeft {
+    pub n: i64,
+    pub gist: String,
+    pub quote: String,
+    pub at: Millis,
+    pub seq: i64,
+}
+
+/// 主線現有的一個主題。`shown` 是一行看得懂的（內容、日期、哪件）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettleTopic {
+    pub topic: String,
+    pub key: String,
+    pub at: Millis,
+    pub shown: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettleFile {
+    pub lines: usize,
+    pub sha: String,
+}
+
+impl OrderSettle {
+    /// 這個主題（比過的鍵）有沒有過：現在有定案，或以前有過。
+    pub fn had(&self, key: &str) -> bool {
+        self.topics.iter().any(|t| t.key == key) || self.past.iter().any(|p| p == key)
+    }
+}
+
 /// 比主題用的鍵，跟舊看板 `wf` 的 `fact_key` 同規則：去掉 `**`、`~~`、反引號、結尾的括號註記，
 /// 全形英數換半形，合併空白、不分大小寫。少了完整的 NFKC（只換全形英數與全形空白），不為它多加套件。
 pub fn topic_key(topic: &str) -> String {
@@ -308,6 +361,14 @@ fn scope_line(scope: &Scope) -> Option<String> {
         Scope::Line(name) => Some(name.clone()),
         Scope::Home(_) => None,
     }
+}
+
+/// 這件算在哪條主線；空白是 `None`（交接全文寫「寫回這件」用）。
+pub(in crate::store) fn line_of(
+    conn: &Connection,
+    job: JobId,
+) -> Result<Option<String>, StoreError> {
+    Ok(scope_line(&scope_of(conn, job)?))
 }
 
 fn scope_of(conn: &Connection, job: JobId) -> Result<Scope, StoreError> {
@@ -535,45 +596,57 @@ fn refuse<T>(line: usize, why: String) -> Result<T, StoreError> {
 
 /// 核對並存下一份交代。檢查與寫入都在這一筆交易裡、由這支依序叫（檔頭）：
 /// 先逐行核對、再整份寫進去、再拿新寫的跟其餘的比並記下換掉了哪列，有一處不收就整筆不 commit。
+/// 編輯器那條路（`job settled`）：開交易、核對並寫入（`settle_in`）、推一次停在收尾的，commit。
 pub(in crate::store) fn write_settled(
     conn: &mut Connection,
     now_ms: Millis,
     w: &SettledWrite,
 ) -> Result<SettledDone, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let job = w.job;
-    if sorted::went(&tx, job)?.is_none() {
+    let mut done = settle_in(&tx, now_ms, w.job, &w.lines)?;
+    // 最後一條交代完，停在收尾的就該結束；沒有別的事會再推它。拿掉 tests/store_settled.rs 會紅。
+    // 最後一格那條路（`settle_wait.rs`）不在這裡推：它在 `apply_in` 裡，那裡收下結果後本來就會推。
+    done.done = super::leftovers::pass_if_settled(&tx, now_ms, w.job)?.map(|a| a.version);
+    done.at_wrap_up = still_wrapping(&tx, w.job)?;
+    tx.commit()?;
+    Ok(done)
+}
+
+/// 核對並寫入一份交代，交易由呼叫的開（編輯器那條路 `write_settled`、最後一格那條路 `settle_wait::apply`）。
+/// 工作要在、沒換到別件；有一行不合格回 `SaidRefused`，呼叫的整份退掉。`done`、`at_wrap_up` 留給呼叫的填。
+pub(in crate::store) fn settle_in(
+    conn: &Connection,
+    now_ms: Millis,
+    job: JobId,
+    lines: &[SettledLine],
+) -> Result<SettledDone, StoreError> {
+    if sorted::went(conn, job)?.is_none() {
         return Err(StoreError::NoSuchJob(job));
     }
-    let first = w.lines.first().map_or(1, |l| l.line);
-    if let Some(to) = sorted::moved_to(&tx, job)? {
-        let to = label(to, code_of(&tx, to)?.as_deref());
+    let first = lines.first().map_or(1, |l| l.line);
+    if let Some(to) = sorted::moved_to(conn, job)? {
+        let to = label(to, code_of(conn, to)?.as_deref());
         return refuse(
             first,
             format!("：這件已經換成 {to}，交代過的都跟過去了；還沒交代的在那件交代"),
         );
     }
-    if w.lines.is_empty() {
+    if lines.is_empty() {
         return refuse(1, "：這份是空的，沒有東西可以交代".to_string());
     }
-    let scope = scope_of(&tx, job)?;
-    let touched = check_lines(&tx, job, &w.lines)?;
-    let put = insert_lines(&tx, job, now_ms, &w.lines)?;
-    cover_older(&tx, &scope, &put.new)?;
-    let lost = topics_left_empty(&tx, &scope, &touched)?;
-    let left = left(&tx, job)?.len();
-    // 最後一條交代完，停在收尾的就該結束；沒有別的事會再推它。拿掉 tests/store_settled.rs 會紅。
-    let done = super::leftovers::pass_if_settled(&tx, now_ms, job)?.map(|a| a.version);
-    let at_wrap_up = still_wrapping(&tx, job)?;
-    tx.commit()?;
+    let scope = scope_of(conn, job)?;
+    let touched = check_lines(conn, job, lines)?;
+    let put = insert_lines(conn, job, now_ms, lines)?;
+    cover_older(conn, &scope, &put.new)?;
+    let lost = topics_left_empty(conn, &scope, &touched)?;
     Ok(SettledDone {
         main: put.main,
         here: put.here,
         line: scope_line(&scope),
-        left,
+        left: left(conn, job)?.len(),
         gone: lost,
-        done,
-        at_wrap_up,
+        done: None,
+        at_wrap_up: false,
     })
 }
 
@@ -860,6 +933,28 @@ fn insert_lines<'a>(
     Ok(put)
 }
 
+/// 寫回主線的一行跟那個主題的現況比，哪裡不收（`judge_cover`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cover {
+    /// 已經有定案，沒寫「（換掉舊的）」。
+    NeedsReplace,
+    /// 拿他比較早說的，換掉比較晚說的。
+    Older,
+    /// 寫了「（換掉舊的）」，那個主題卻從來沒有過。
+    NoSuchTopic,
+}
+
+/// 同主題、換掉、早晚三種判斷，store 寫入時（`cover_older`）與工人查 AI 交的（`worker/settle.rs`）共用這一支，不各寫一份。
+/// `said`：這一行引的話裡最晚說的；`old`：那個主題現在算數那列的說的時間；`had`：那個主題有過沒重寫掉的列（`old` 有就算有）。
+pub fn judge_cover(replace: bool, said: Millis, old: Option<Millis>, had: bool) -> Option<Cover> {
+    match old {
+        Some(_) if !replace => Some(Cover::NeedsReplace),
+        Some(o) if said < o => Some(Cover::Older),
+        None if replace && !had => Some(Cover::NoSuchTopic),
+        _ => None,
+    }
+}
+
 /// 拿新寫的每一列跟這份以外的比：同主題已有定案要寫「（換掉舊的）」、不能拿較早說的換較晚說的、
 /// 寫了換掉卻沒有那個主題多半是打錯。收的話把換掉的那列記進 `over`，他之後改口時只讓它失效（`covered`）。
 fn cover_older(
@@ -878,8 +973,21 @@ fn cover_older(
         };
         let key = topic_key(topic);
         let old = now(conn, scope, &key, &skip)?;
-        match old {
-            Some(old) if !replace => {
+        let old_at = old.map(|o| said_at(conn, o)).transpose()?;
+        let had = old.is_some() || !*replace || !past(conn, scope, &key, &skip)?.is_empty();
+        match (
+            judge_cover(*replace, said_at(conn, *row)?, old_at, had),
+            old,
+        ) {
+            (Some(Cover::NoSuchTopic), _) => {
+                return refuse(
+                    l.line,
+                    format!(
+                        "：{place}沒有「{topic}」這個主題，不用寫「（換掉舊的）」；多半是主題打錯"
+                    ),
+                );
+            }
+            (Some(Cover::NeedsReplace), Some(old)) => {
                 let old = fact(conn, old)?;
                 return refuse(
                     l.line,
@@ -891,7 +999,7 @@ fn cover_older(
                     ),
                 );
             }
-            Some(old) if said_at(conn, *row)? < said_at(conn, old)? => {
+            (Some(Cover::Older), Some(old)) => {
                 let old = fact(conn, old)?;
                 let by = label(old.job, old.code.as_deref());
                 return refuse(
@@ -900,14 +1008,6 @@ fn cover_older(
                         "：{place}的「{}」是他後來在 {by} 改的：{}。這幾條改寫成只管這件，理由寫「{by} 後來改過了」",
                         old.topic,
                         old.shown()
-                    ),
-                );
-            }
-            None if *replace && past(conn, scope, &key, &skip)?.is_empty() => {
-                return refuse(
-                    l.line,
-                    format!(
-                        "：{place}沒有「{topic}」這個主題，不用寫「（換掉舊的）」；多半是主題打錯"
                     ),
                 );
             }
@@ -961,6 +1061,56 @@ impl Reader {
     /// 談定的事補完之後會怎樣，整句（`then`）。
     pub fn settled_then(&self, job: JobId) -> Result<String, StoreError> {
         then(self.conn(), job)
+    }
+
+    /// 最後一格的 AI 要交代的（派工單的 `settle`），與主線現有主題的全文（放進 `定過的事.md`，沒有主題是空字串）。
+    /// 換到別件的回 `None`：交代過的都跟過去了。
+    pub fn settle_brief(&self, job: JobId) -> Result<Option<(OrderSettle, String)>, StoreError> {
+        let conn = self.conn();
+        if sorted::moved_to(conn, job)?.is_some() {
+            return Ok(None);
+        }
+        let mut left_now = Vec::new();
+        for e in left(conn, job)? {
+            left_now.push(SettleLeft {
+                n: e.n,
+                gist: gist_of(&e),
+                seq: last_seq(conn, job, e.n)?.unwrap_or_default(),
+                quote: e.quote,
+                at: e.said_at,
+            });
+        }
+        let scope = scope_of(conn, job)?;
+        let facts = facts_in(conn, &scope)?;
+        let topics: Vec<SettleTopic> = (facts.iter())
+            .map(|f| SettleTopic {
+                topic: f.topic.clone(),
+                key: topic_key(&f.topic),
+                at: f.said_at(),
+                shown: f.shown(),
+            })
+            .collect();
+        let keys: BTreeSet<String> = rows_in(conn, &scope, None)?
+            .into_iter()
+            .map(|(_, k)| k)
+            .collect();
+        let mut past_keys = Vec::new();
+        for key in keys {
+            if !topics.iter().any(|t| t.key == key) && !past(conn, &scope, &key, &[])?.is_empty() {
+                past_keys.push(key);
+            }
+        }
+        let text: String = (facts.iter())
+            .map(|f| format!("## {}\n{}\n（{}）\n\n", f.topic, f.body, f.shown()))
+            .collect();
+        let brief = OrderSettle {
+            line: scope_line(&scope),
+            left: left_now,
+            topics,
+            past: past_keys,
+            file: None,
+        };
+        Ok(Some((brief, text)))
     }
 
     /// 一件工作談定的事各去了哪裡。
