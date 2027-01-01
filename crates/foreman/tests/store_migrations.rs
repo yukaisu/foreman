@@ -31,9 +31,9 @@ use foreman::store::said::{CheckSaid, Gave, Image, Said, SaidOption, SaidQuestio
 use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
-    Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, MarkAct, Move, NewChild,
-    NewJob, OpenChildren, Opened, Opening, OutputsMove, OutputsMoved, PaceWrite, PlacedFile,
-    ProcId, Publish, QuestionWrite, Shelf, StoreError, WaitOn, WaitWrite, Words,
+    Act, Actor, Answer, AnswerHow, By, DropTrial, DueAct, Ledger, LedgerAct, MarkAct, Move,
+    NewChild, NewJob, OpenChildren, Opened, Opening, OutputsMove, OutputsMoved, PaceWrite,
+    PlacedFile, ProcId, Publish, QuestionWrite, Shelf, StoreError, WaitOn, WaitWrite, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -327,12 +327,16 @@ const PINNED: &[(&str, &str)] = &[
         "470c8ea3356df30f348151186b0e05b7be5aa9cad8abed7b7738874cbd90c641",
     ),
     (
-        "071_results_seen",
-        "e0c98141042c090af9116ecec670841a4ce78ac4a4242c50e5ce9def79fb1176",
+        "071_dues",
+        "bd85f78512fe8e75c3bc1563e969c8de27dcdedd0c382c007aeec4f5ff53046e",
     ),
     (
-        "072_results_start_fill",
-        "93e001c4b0d33d8216d491b671c459b218ee45ac88dcb121ba49d44536f37672",
+        "072_results_seen",
+        "2e439f3cfbb2f3128cdac82f2aea7c26eea724749921b1a64e5048600083105e",
+    ),
+    (
+        "073_results_start_fill",
+        "4ed026cc1cad561ab6d35b589480d091e62fbae7f2fccfc995e7871148c6e98b",
     ),
 ];
 
@@ -473,6 +477,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (70, BUILT_V18),
     (71, BUILT_V18),
     (72, BUILT_V18),
+    (73, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1245,10 +1250,10 @@ fn every_old_leftover_gets_its_own_block() {
 }
 
 /// 換上〔看完了〕那版時，起點設在換版那一刻往前三天（跟原本首頁「剛做完」留的三天一樣）；
-/// `migrations/072_results_start_fill.sql` 寫的是同一個數字，正式程式只讀它補好的那一列。
+/// `migrations/073_results_start_fill.sql` 寫的是同一個數字，正式程式只讀它補好的那一列。
 const RESULTS_BACK: i64 = 3 * 86_400_000;
 
-/// 第 72 版：〔收尾〕結果的起點補成「工作最後更新的時間 − 3 天」，換版那一刻三天以前做完的當看過；
+/// 第 73 版：〔收尾〕結果的起點補成「工作最後更新的時間 − 3 天」，換版那一刻三天以前做完的當看過；
 /// 之後寫入的執行緒開檔（時鐘往後走了）不動它，不然每次重開，三天前交接、還沒按〔看完了〕的結果就會掉出〔收尾〕。
 /// 新開的資料檔沒有工作，不寫這一列（讀的那側就不設起點）。
 #[test]
@@ -1260,8 +1265,8 @@ fn results_start_is_filled_from_the_last_update_and_left_alone() {
         rows.collect::<Result<_, _>>().unwrap()
     };
     let db = temp_dir("mig-results-start").join("foreman.db");
-    load_sample_then_upgrade(&db, 70, &MIGRATIONS[..71]);
-    assert_eq!(start(&db), [], "第 71 版只建表");
+    load_sample_then_upgrade(&db, 71, &MIGRATIONS[..72]);
+    assert_eq!(start(&db), [], "第 72 版只建表");
     let last: i64 = Connection::open(&db)
         .unwrap()
         .query_row("SELECT max(updated_at) FROM jobs", [], |r| r.get(0))
@@ -1815,6 +1820,23 @@ fn build_sample(db: &Path) -> String {
             h.stall(StallWrite::Queue {
                 key: again,
                 now: NOW,
+            })
+            .unwrap();
+        }
+        // 截止日（第 71 版起）：工作 1 填了又改，留兩列，最新那列算數。改截止日不加版本號，兩次比的是同一個。
+        let seen = readable(Reader::open(db).unwrap().job(1).unwrap().unwrap())
+            .row
+            .version;
+        for (due, why) in [
+            ("2027-01-08", "1/8 Mac 要到手"),
+            ("2027-01-15", "Mac 晚一週到"),
+        ] {
+            h.set_due(DueAct {
+                job: 1,
+                due: Some(due.to_string()),
+                why: Words::new(why).unwrap(),
+                seen,
+                editor: false,
             })
             .unwrap();
         }

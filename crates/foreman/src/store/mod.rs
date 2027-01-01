@@ -6,7 +6,7 @@
 //!   寫入的 SQL 只在它、`apply.rs`（一件事發生時的寫入）、`grant.rs`（授權）、`leftovers.rs`（剩下的事）、
 //!   `digest.rs`（每日整理開成工作）、`probe.rs`（查專案查到的）、`look.rs`（計畫要使用者本人看的標記）、
 //!   `reopen.rs`（已結束的重新開啟）、`codes.rs`（給人看的編號）、`chores.rs`（小事清單）、
-//!   `waits.rs`（放著等什麼）、`pace.rs`（每天額度與開關）、`mainline.rs`（有哪些主線）、`subproject.rs`（有哪些子專案）十四個檔，後十三個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
+//!   `waits.rs`（放著等什麼）、`pace.rs`（每天額度與開關）、`mainline.rs`（有哪些主線）、`subproject.rs`（有哪些子專案）、`due.rs`（截止日）十五個檔，後十四個只用 `writer` 開好的連線（`tests/store_single_writer.rs` 守）。
 //! - 讀走 `read`：用只能讀的方式開，不掛鎖、不會被擋。
 //! - `wake`：統籌工作底下有哪些還沒給 AI 看過的事、現在能不能叫；只讀，寫入前後都問它。
 
@@ -38,6 +38,7 @@ pub use apply::brief::{BriefLook, GoalChanged, MOVED_HEAD, is_ours, said_before}
 pub use apply::chore_home::Elsewhere;
 /// 結論現在是第幾版、給使用者看過沒有。
 pub use apply::conclusion::{Conclusion, SAID_MAX, SeenWrite};
+pub use apply::due::DueRow;
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
 pub use apply::grant::{ThroughStop, is_plan_review, through_stop};
 pub use apply::lane::{
@@ -301,6 +302,9 @@ pub struct Brief {
     /// 人或 AI 挑的子專案；沒挑是空的，照標題現算（`subproject.rs`）。要在名單上，指揮線不收（`writer.rs` 的 `write_job` 擋）。
     #[serde(default)]
     pub sub: Option<String>,
+    /// 截止日（台北日期 `2027-01-08`）；開好的同一筆寫進 `dues`（`store/due.rs`），日期不對整件不開。只有指令帶 `--due` 的會給。
+    #[serde(default)]
+    pub due: Option<String>,
 }
 
 /// 開一批子工作：大工作第 `run` 次執行那一格照清單開出來的。子工作的表由送要求的一方讀好、凍結好。
@@ -562,6 +566,26 @@ pub struct BriefAct {
     pub actor: Actor,
     /// 編輯器裡的 AI 下的（同 `Act::editor`）：只記進歷史，一樣收。
     pub editor: bool,
+}
+
+/// 改截止日（`job edit --due`）；`due` 是 `None` 是拿掉。收不收在 `store/due.rs`，跟寫入同一筆交易。
+/// 不加那件的版本號：`seen` 只用來確認他看到的是現在那件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueAct {
+    pub job: JobId,
+    pub due: Option<String>,
+    pub why: Words,
+    pub seen: i64,
+    /// 編輯器裡的 AI 下的（同 `Act::editor`）：記進 `dues.who`，一樣收。
+    pub editor: bool,
+}
+
+/// 改好截止日：原本是哪天（沒有是 `None`）、那件現在的版本號（改截止日不加它）。JSON 長相是指令通道格式的一部分。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DueSet {
+    pub was: Option<String>,
+    pub version: i64,
 }
 
 /// 授權那幾格裡接上的四格（資料檔 `grants.what` 的字）。
@@ -2571,6 +2595,11 @@ pub enum StoreError {
         job: JobId,
         why: String,
     },
+    /// 截止日不能這樣改（`job edit --due`：日期認不得、已經過了、跟現在一樣）。`why` 是給人看的整句。這次確定沒寫。
+    DueRefused {
+        job: JobId,
+        why: String,
+    },
     /// 新面板的〔新增工作〕〔升級成子專案〕不收；字串是給使用者看的整句原因。這次確定沒寫。
     LaneRefused(String),
     /// 專案登記過、還沒查過跑不跑得起來（或查過沒過）：不開會碰程式碼的工作。`why` 是現在怎樣，怎麼辦由印的一方接（`probe::next_steps`）。
@@ -2882,6 +2911,9 @@ impl fmt::Display for StoreError {
             }
             StoreError::BriefRefused { job, why } => {
                 write!(f, "工作 {job} 的目標和說明不能這樣改：{why}；什麼都沒改")
+            }
+            StoreError::DueRefused { job, why } => {
+                write!(f, "工作 {job} 的截止日不能這樣改：{why}；什麼都沒改")
             }
             StoreError::LaneRefused(why) => write!(f, "{why}"),
             StoreError::MergeOnWeb { job, pr } => write!(

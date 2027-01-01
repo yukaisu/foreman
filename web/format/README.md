@@ -107,7 +107,7 @@
 - `blocks`：還沒談完的塊（裡面有一件還沒有結果），照塊號。每塊 `{id, project, name, why, alone, talk, items}`：`name` 塊名、`why` 為什麼放一起（一件自己一塊的是 null）、`alone` 是使用者拿出來過、不再收新的、`talk` 是上次談到哪 `{note, at}`（沒談過是 null）、`items` 是裡面每一件，有結果的也在。
 - 結論還沒收掉的工作（步驟表有看結論那一關、還沒走過），它的剩事三欄都不列，收掉之後才出現；記過看過的，`done` 的起算與 `dropped` 的三天從收掉那刻算起。
 - `dropped`：最近三天人關掉的（劃掉的、記成做好了的；程式記的（收進或放回小事清單）不列），每件跟 `items` 同一個長相、`buttons` 放〔拿回來〕（B81），新舊不分塊。
-- `done`：交接完、還沒按〔看完了〕的工作，新的在前，每件 `{job, project, at, merged, left, blocks, buttons}`：`job` 是 `{id, title}`、`project` 哪個專案、`at` 什麼時候交接完、`merged` 誰讓它合進去（`you` 你按的〔合併〕、`auto` 照你勾的〔檢查過了就自己合〕或〔做到好〕自己合的、沒有合併那步是 null）、`left` 還有幾件沒有結果、`blocks` 在哪幾塊（塊號）、`buttons` 放〔看完了〕（B100）。不再三天自己消失：起點是換上資料檔第 72 版那一刻往前三天，之前交接的一律當看過。
+- `done`：交接完、還沒按〔看完了〕的工作，新的在前，每件 `{job, project, at, merged, left, blocks, buttons}`：`job` 是 `{id, title}`、`project` 哪個專案、`at` 什麼時候交接完、`merged` 誰讓它合進去（`you` 你按的〔合併〕、`auto` 照你勾的〔檢查過了就自己合〕或〔做到好〕自己合的、沒有合併那步是 null）、`left` 還有幾件沒有結果、`blocks` 在哪幾塊（塊號）、`buttons` 放〔看完了〕（B100）。不再三天自己消失：起點是換上資料檔第 73 版那一刻往前三天，之前交接的一律當看過。
 
 一件是 `{id, from, what, why, kind, kind_why, advice, state, you, live, job, how, note}`：`from` 哪件工作剩下的、`kind` 是 `ai`、`later`、`drop`、`you`，`state` 是 `open`、`done`、`dropped`、`job`，`you` 是真假：要使用者處理（還沒處理、程式也不會自動開；或變成的那件工作停下來等他、放棄了），`live` 是真假：還沒有結果（沒處理；或變成的那件工作還在走、放棄了），`job` 是變成的那件工作 `{id, title}`（沒有是 null；它停在合併、等你，看 `jobs` 那件自己的 `you`），`how` 怎麼收的（還沒收、或變成工作的是 null），`note` 給人看的一句原因（在排隊、為什麼交給你；沒有是 null），`buttons` 是還收得了時（還沒處理、或變成的那件放棄了）的〔做好了〕（B98）〔不用做〕（B99），收不了是 null。
 
@@ -145,7 +145,7 @@
 | `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`，`blocked` 是 `{why, until, raw}` 或 null，`retry` 是 `{action, after_you, attempt, since, next_at, give_up_at, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked`、`chat_mode`、`retry` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
-| `card` | 看板上那張卡：`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, priority}`，`wait` 是 `{kind, what, until, job, set_by, picked, since, met_at, held_by}`、`job` 與 `came_from` 是 `{id, code, title}`，見下面「`card`」；步驟表或狀態讀不回來的工作是 null | 物件 | 可 | 會（`priority` 例外，不讓它加一） | `type`、`column`、`guessed` 有；說明的字與 `incomplete` 有，AI 還沒交過的是 null 與 false；`wait`、`came_from` 有 |
+| `card` | 看板上那張卡：`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, priority, due, behind}`，`wait` 是 `{kind, what, until, job, set_by, picked, since, met_at, held_by}`、`job` 與 `came_from` 是 `{id, code, title}`，見下面「`card`」；步驟表或狀態讀不回來的工作是 null | 物件 | 可 | 會（`priority` 例外，不讓它加一） | `type`、`column`、`guessed` 有；說明的字與 `incomplete` 有，AI 還沒交過的是 null 與 false；`wait`、`came_from`、`due`、`behind` 有 |
 | `pr` | PR：`{number, state, url, others: [{sha, title, seen}], local_only}`，`url` 是 PR 的網址（`https://github.com/` 開頭），`others` 是 PR 裡不是控制程式推的提交（舊的在前），沒有就空陣列；`title` 是外面來的文字，只能當純文字顯示；`seen` 是真代表已經收進來、另一個 AI 審過，其他一律當沒審過（資料檔裡沒記的，後端送假）；畫面在按得到〔合併〕或〔檢查過了就自己合〕的卡上分兩格：沒審過的寫「沒審過」（黃字，附按下去會怎樣），審過的寫「別人推的」（一般字），各數各的，`local_only` 是真代表 GitHub 上沒有這一版完整的檢查結果（沒開機器跑、或專案沒有自動檢查）、靠跑 foreman 那台電腦的結果判過，畫面在按得到〔合併〕的卡上寫明，`state` 是 `checking` 等檢查或等審、`mergeable` 可以合、`merged` 已合併、`draft` 草稿、`closed` 已關 | 物件 | 可 | 會 | 有欄位可讀，開 PR 那件開始寫時就出現 |
 | `grants` | 授權：`{plan, merge, children_plan, children_merge}`，四個真假或 null（null＝還不知道）；後兩個只有指揮線有值（沒勾過 `children_plan` 給 false），其他是 null；`merge` 勾的那一版已經不是 PR 現在那一版（AI 推了新的）時給 false | 物件 | 否 | 會 | 有（沒勾過的那格是 null） |
 | `through` | 〔做到好〕：開著是 `{at, stopped}`，`stopped` 是 `{why, raw}` 或 null，見下面「`through`」；沒開、工作結束了、PR 已經合掉是 null | 物件 | 可 | 會 | 有 |
@@ -326,7 +326,7 @@
 
 ### `card`
 
-`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, priority}`：
+`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, priority, due, behind}`：
 
 - `type` 是哪一種工作：`feature` 功能開發、`fix` 修正錯誤、`topic` 討論與選型、`measure` 量測與實驗、`document` 文件與視覺產出。以前開的工作、步驟表沒寫又沒給的是 null；以前開的換到寫了類型的新步驟表就有。
 - `column` 是看板哪一欄：`goal` 定目標、`answer` 找答案、`make` 做出來、`result` 看結果。做完、放棄的是 null。
@@ -341,6 +341,8 @@
   - 開工時就排了日期或等別件的，平常只寫在 `waits_for`；條件到了卻被擋著時這裡才有值，也按得到〔不再等待〕。
 - `came_from` 是從哪件開出來的 `{id, code, title}`，沒有是 null。
 - `priority` 是真代表你按過〔標優先〕（B97）：大家都在等電腦時它排在沒標的前面，畫面把編號改成白底黑字、前面加「優先」。做完、放棄的一律是 false。
+- `due` 是截止日，台北日期 `YYYY-MM-DD`（例 `"2027-01-08"`），沒填或拿掉了是 null。改截止日不加 `version`、不動 `changed_at`，畫面照整包重畫；剩幾天由畫面照台北今天算。已經結束的工作照樣給，畫面自己決定寫不寫。
+- `behind` 是有幾件工作在等這件做完（整數，沒有是 0）：開工時寫了要等它、還沒開始的，加上放著等另一件（`wait.kind` 是 `job`）等的是它、條件還沒到、還沒結束的；同一件兩種都設只算一次，還沒決定要不要做、以後再做的不算。只看等的那一方，不看這件本身結束了沒：這件做完了，開工時寫了要等它、還沒按開始的照樣算進來，已經結束的工作也可能不是 0，畫面自己決定寫不寫。
 
 ### 例子
 
@@ -700,7 +702,7 @@
 | B96 退回重寫（規格沒編號，格式先編） | `conclusion_comment` | 難 | 否 | 停在看結論時列，看過沒看過都有。AI 照這句整份重寫結論、變下一版，看過的紀錄不算數；不重談、不重量 | 加一 | `{conclusion}` | `{text}` | 有 |
 | B98 做好了（規格沒編號，格式先編） | `leftover_done` | 難 | 否 | 「收尾」裡還收得了的一件剩事（還沒處理，或變成的那件工作放棄了）。記成做好了，原因寫「你在網頁按了〔做好了〕」；是那件工作最後一件沒處理的，停在收尾的那件同一筆結束（不在本週、沒按開始的先留著）。收過的、沒有這件回不收。按錯三天內在「最近關掉的」按〔拿回來〕（B81）。`leftover` 是那件剩事的 `id`。回應的 `job` 是剩下它的那件 | — | `{leftover}` | — | 有 |
 | B99 不用做（規格沒編號，格式先編） | `leftover_drop` | 難 | 否 | 同 B98，記成不用做，原因寫「你在網頁按了〔不用做〕」 | — | `{leftover}` | — | 有 |
-| B100 看完了（規格沒編號，格式先編） | `result_seen` | 難 | 否 | 新面板〔收尾〕裡一件做完的結果。記成看過，之後不再列在 `wrap_up.done`，沒有拿回來的按鈕；已經看過的再送一次照樣成功。沒有這件、不在結果範圍（還沒交接、換上第 72 版那一刻往前三天以前就做完、結論還沒收掉）回不收。`job` 是那件工作的 `id`。回應的 `job` 是 null | — | `{job}` | — | 有 |
+| B100 看完了（規格沒編號，格式先編） | `result_seen` | 難 | 否 | 新面板〔收尾〕裡一件做完的結果。記成看過，之後不再列在 `wrap_up.done`，沒有拿回來的按鈕；已經看過的再送一次照樣成功。沒有這件、不在結果範圍（還沒交接、換上第 73 版那一刻往前三天以前就做完、結論還沒收掉）回不收。`job` 是那件工作的 `id`。回應的 `job` 是 null | — | `{job}` | — | 有 |
 
 「版本號」寫「加一」的，都是「版本號」那節會讓它加一的改動之一（狀態、去處、授權、問一題或答掉一題、完成條件、標題、主線或類型、回顧選的去處）；「看情況」的，畫面照回來的 `job` 換掉那列就好，不要自己算。`check` 的值畫面不解讀；B61、B62、B67 的 `revision` 是整包 `revisions` 那份報告的 `id`、`version` 是那份報告面板裡的 `version`（改版那件工作的修改次數）。B71 的 `criteria` 是面板 `criteria.version`（完成條件第幾版），`items` 是改完的整份條件、一條一個字串。B74 用 `input.held` 指哪一筆，不放 `check`：一件工作每個按鈕編號只有一格，兩題同時在等時放不下兩筆。
 

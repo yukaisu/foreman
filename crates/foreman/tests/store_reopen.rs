@@ -330,6 +330,7 @@ fn one_that_began_is_opened_again_as_a_new_one() {
             work_type: Some("fix".to_string()),
             came_from: None,
             sub: None,
+            due: None,
         },
         ..started_walk_job(title, false)
     };

@@ -595,3 +595,134 @@ fn said_line(said: &str) -> String {
         .unwrap_or_else(|| panic!("沒有照抄的指令：{said}"))
         .to_string()
 }
+
+/// 截止日：填、改、拿掉一定要寫，印得出改前改後、版本號不變，`job show` 多一行；跟別的旗標一起給、少了 `--seen`／`--why`
+/// 是結束碼 2；日期不存在、已經過了、版本號對不上是結束碼 1。每種不收的都什麼都沒寫。工作裡的 AI 下的擋在 `guard_control.rs`。
+#[test]
+fn the_due_date_is_set_changed_and_removed_in_one_step() {
+    let mut w = World::empty("edit-due");
+    let job = w.open("a", "庫存", FLOW, false);
+    let s = Site::new(w);
+    let id = job.to_string();
+    let v = s.version(job).to_string();
+    let before = dump(&s.db);
+    let target = ["--purpose-file", "新 目標.txt"];
+    for (args, says) in [
+        (
+            vec![&*id, "--due", "2099-01-08", target[0], target[1]],
+            "--due 要單獨下",
+        ),
+        (
+            vec![&*id, "--due", "2099-01-08", "--stream", "書店線"],
+            "--due 要單獨下",
+        ),
+        (vec![&*id, "--due", "2099-01-08"], "要給 --why"),
+        (
+            vec![&*id, "--due", "2099-01-08", "--seen", &v],
+            "要給 --why",
+        ),
+        (
+            vec![&*id, "--due", "2099-01-08", "--why", "1/8 要"],
+            "要給 --why",
+        ),
+        (
+            vec![&*id, "--due", "2099-01-08", "--seen", &v, "--why", " "],
+            "不能是空白",
+        ),
+    ] {
+        let (code, said) = s.run(&s.db, "editor", &args);
+        assert_eq!(code, Some(2), "{args:?}：{said}");
+        assert!(said.contains(says), "{args:?}：{said}");
+        assert_eq!(dump(&s.db), before, "{args:?}");
+    }
+    let stale = (s.version(job) + 1).to_string();
+    for (due, seen, says) in [
+        ("2099-02-30", &*v, "2099-02-30 這天不存在"),
+        ("2020-01-08", &*v, "2020-01-08 已經過了，年份打錯了嗎"),
+        ("2099-01-08", &*stale, "你看到的已經是舊的"),
+    ] {
+        let args = [&*id, "--due", due, "--seen", seen, "--why", "1/8 要"];
+        let (code, said) = s.run(&s.db, "editor", &args);
+        assert_eq!(code, Some(1), "{due}：{said}");
+        assert!(said.contains(says), "{due}：{said}");
+        assert_eq!(dump(&s.db), before, "{due}");
+    }
+
+    let set = |due: &str, why: &str| {
+        let args = [&*id, "--due", due, "--seen", &v, "--why", why];
+        let (code, said) = s.run(&s.db, "editor", &args);
+        assert_eq!(code, Some(0), "{due}：{said}");
+        said
+    };
+    let said = set("2099-01-08", "1/8 Mac 要到手");
+    assert!(
+        said.starts_with(&format!(
+            "改好了：工作 {id} 截止日改成 2099-01-08（原本沒有）。"
+        )),
+        "{said}"
+    );
+    assert!(said.contains(&format!("版本號還是第 {v} 版")), "{said}");
+    assert_eq!(s.version(job).to_string(), v, "改截止日不加版本號");
+    let said = set("2099-01-15", "Mac 晚一週");
+    assert!(
+        said.contains("截止日改成 2099-01-15（原本是 2099-01-08）"),
+        "{said}"
+    );
+    let show = |s: &Site| {
+        let o = Command::new(EXE)
+            .args(["job", "show", &id, "--db"])
+            .arg(&s.db)
+            .output()
+            .unwrap();
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let got = show(&s);
+    assert!(got.contains("截止日：2099-01-15（"), "{got}");
+    assert!(got.contains(" 編輯器裡的 AI 改：Mac 晚一週）"), "{got}");
+    let conn = rusqlite::Connection::open(&s.db).unwrap();
+    let who: String = conn
+        .query_row("SELECT who FROM dues ORDER BY id DESC LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(who, "editor", "編輯器裡的 AI 下的記成 editor");
+    // 使用者本人在終端機改的，show 寫使用者。
+    let args = [
+        &*id,
+        "--due",
+        "2099-01-20",
+        "--seen",
+        &v,
+        "--why",
+        "再晚一點",
+    ];
+    let (code, said) = s.run(&s.db, "person", &args);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(show(&s).contains(" 使用者改：再晚一點）"), "{}", show(&s));
+
+    // 跟現在一樣：不收、什麼都沒寫。
+    let before = dump(&s.db);
+    let args = [
+        &*id,
+        "--due",
+        "2099-01-20",
+        "--seen",
+        &v,
+        "--why",
+        "再填一次",
+    ];
+    let (code, said) = s.run(&s.db, "editor", &args);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("截止日本來就是 2099-01-20"), "{said}");
+    assert_eq!(dump(&s.db), before);
+
+    let said = set("無", "不趕了");
+    assert!(
+        said.starts_with(&format!(
+            "改好了：工作 {id} 拿掉截止日（原本是 2099-01-20）。"
+        )),
+        "{said}"
+    );
+    let got = show(&s);
+    assert!(!got.contains("截止日："), "拿掉後不印：{got}");
+}

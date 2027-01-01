@@ -1162,6 +1162,11 @@ impl Reader {
         stall::of_run(&self.conn, job, run)
     }
 
+    /// 還沒看完的「看有沒有卡住」那幾列（`todo`、`running`），照響的先後（巡查每輪走一次）。
+    pub fn open_stall_checks(&self) -> Result<Vec<stall::StallCheck>, StoreError> {
+        stall::open(&self.conn)
+    }
+
     /// 兩種查的 AI（查停下原因、看有沒有卡住）現在記著在看的合計幾支（起查的工人前判空位）。
     pub fn running_lookers(&self) -> Result<usize, StoreError> {
         stall::running_lookers(&self.conn)

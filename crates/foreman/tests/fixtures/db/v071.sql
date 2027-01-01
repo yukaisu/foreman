@@ -213,4 +213,5 @@ INSERT INTO "stall_checks" ("job_id", "run", "ring", "mark", "state", "look", "f
 INSERT INTO "settled_wait" ("job_id", "run", "lines", "seqs", "at", "since", "done_at", "refused") VALUES (2, 1, '[]', '{}', 3, 2, 3, NULL);
 INSERT INTO "settled_wait" ("job_id", "run", "lines", "seqs", "at", "since", "done_at", "refused") VALUES (2, 2, '[]', '{}', 5, 4, NULL, NULL);
 INSERT INTO "priority" ("job_id", "at") VALUES (3, 2);
-INSERT INTO "results_seen" ("job_id", "at", "actor") VALUES (5, 4, 'web');
+INSERT INTO "dues" ("id", "job_id", "due", "at", "why", "who") VALUES (1, 1, '2027-01-08', 1796774400000, '1/8 Mac 要到手', 'you');
+INSERT INTO "dues" ("id", "job_id", "due", "at", "why", "who") VALUES (2, 1, '2027-01-15', 1796774400000, 'Mac 晚一週到', 'you');
