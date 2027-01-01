@@ -92,6 +92,8 @@ pub(super) mod reopen;
 pub(super) mod settle_wait;
 #[path = "settled.rs"]
 pub(super) mod settled;
+#[path = "subproject.rs"]
+pub(super) mod subproject;
 #[path = "waits.rs"]
 pub(super) mod waits;
 

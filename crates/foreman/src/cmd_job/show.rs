@@ -89,12 +89,20 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Ok(v) => v,
         Err(e) => return report(ctx, &e),
     };
+    // 沒登記子專案的專案、指揮線，那格整個不出現。
+    let sub = match reader.sub_of(job) {
+        Ok(sub) => sub.map(|s| text::sub(&row.project, &s)),
+        Err(e) => return report(ctx, &e),
+    };
     let mut head = vec![
         format!("專案 {}", row.project),
         text::stream(row.stream.as_deref()),
+    ];
+    head.extend(sub);
+    head.extend([
         format!("步驟表 {name}{version}"),
         format!("開於 {}", text::ago(now, row.created_at)),
-    ];
+    ]);
     head.extend(
         row.waiting_since
             .filter(|_| read.wrap_up.is_none())
@@ -353,6 +361,10 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
     if let Err(e) = print_tidy(&reader, job) {
         return report(ctx, &e);
     }
+    // 另一個 AI 查這次停下的原因：只印現在停著的這一次，按了重試、放棄之後就不印。
+    if let Err(e) = print_checkup(&reader, row, table, state, now) {
+        return report(ctx, &e);
+    }
     let finished = matches!(row.place, Place::Done | Place::Dropped);
     if !row.started && !finished {
         let start = ctx.cmd(&format!("start {job} --seen {}", row.version));
@@ -552,10 +564,16 @@ pub fn unreadable_rest(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
     }
     say(&format!("原因：{}", u.error));
     let now = super::now();
+    // 讀不出狀態的照樣分得出子專案：只看專案、標題、挑過的。
+    let sub = match reader.sub_of(u.id) {
+        Ok(sub) => sub.map(|s| format!(" · {}", text::sub(&u.project, &s))),
+        Err(e) => return report(ctx, &e),
+    };
     say(&format!(
-        "專案 {} · {} · 開於 {}",
+        "專案 {} · {}{} · 開於 {}",
         u.project,
         text::stream(u.stream.as_deref()),
+        sub.unwrap_or_default(),
         text::ago(now, u.created_at)
     ));
     if let Some(from) = &u.moved_from {
@@ -599,6 +617,20 @@ fn asides(reader: &Reader, job: JobId) -> Result<Vec<(Millis, Aside)>, StoreErro
 fn print_tidy(reader: &Reader, job: JobId) -> Result<(), StoreError> {
     if let Some(line) = reader.tidy(job)?.as_ref().and_then(text::tidy_line) {
         say(&line);
+    }
+    Ok(())
+}
+
+/// 另一個 AI 查這次停下的原因（`Reader::checkup_at_stop`）；不是停在這次、只差按〔合併〕、略過的不印。
+fn print_checkup(
+    reader: &Reader,
+    row: &JobRow,
+    table: Option<&Table>,
+    pr: Option<&str>,
+    now: Millis,
+) -> Result<(), StoreError> {
+    if let Some(c) = reader.checkup_at_stop(row.id, &row.job.status, table, pr)? {
+        text::checkup_lines(&c, now).iter().for_each(|l| say(l));
     }
     Ok(())
 }

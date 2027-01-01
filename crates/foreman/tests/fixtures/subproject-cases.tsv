@@ -1,0 +1,42 @@
+# 子專案分法的案例：一列一個，五欄用 tab 隔開：規則、專案、標題、挑的、預期。空欄寫 -。
+# 規則：用 ; 隔開好幾條，每條是下面其中一種，全部登記在固定的專案 shop 底下：
+#   子專案=scope:字        標題括號裡是這個字就算（結尾 * 是比開頭）
+#   子專案=project:專案    整個那個專案都算這個子專案
+#   子專案=rest            標題都沒對到的算這個
+#   子專案=rest-ask        同 rest，但用指令開工作時要自己選
+# 專案、標題、挑的：開工作時給的；挑的是 - 代表沒挑。
+# 預期：專案/子專案:怎麼分到的（picked 挑的、rule 照規則、rest 其他都算這個、ask 其他都算這個但要自己選）；分不到寫 -。
+# 同一列的規則互不衝突：換順序登記，結果要一樣。
+# 讀這份的：tests/subproject.rs（控制程式）；網頁照同一份規則分時也讀這份，改格式兩邊一起改。
+admin=scope:admin	shop	feat(admin): 改登入頁	-	shop/admin:rule
+admin=scope:admin-*	shop	feat(admin-login): 改登入頁	-	shop/admin:rule
+admin=scope:admin-*	shop	feat(admin): 改登入頁	-	-
+admin=scope:admin-*	shop	feat(ga4-admin): 換追蹤碼	-	-
+admin=scope:admin-*;login=scope:admin-login-*	shop	fix(admin-login-page): 修按鈕	-	shop/login:rule
+admin=scope:admin-*;login=scope:admin-login-*	shop	fix(admin-users): 修名單	-	shop/admin:rule
+admin=scope:admin-*;login=scope:admin-login	shop	fix(admin-login): 修按鈕	-	shop/login:rule
+data=scope:store-data	shop	feat(store-data-admin): 加欄位	-	-
+data=scope:store-data;main=rest	shop	feat(store-data-admin): 加欄位	-	shop/main:rest
+data=scope:store-data;main=rest	shop	feat(store-data): 加欄位	-	shop/data:rule
+admin=scope:admin	shop	feat（admin）：改登入頁	-	shop/admin:rule
+admin=scope:admin	shop	feat(admin)!: 拿掉舊登入	-	shop/admin:rule
+admin=scope:admin;main=rest	shop	feat: 改首頁	-	shop/main:rest
+admin=scope:admin;main=rest	shop	改首頁的字	-	shop/main:rest
+admin=scope:admin	shop	chore(admin): 升套件	-	shop/admin:rule
+speed=scope:x	shop	perf(x): 快一點	-	shop/speed:rule
+admin=scope:admin	shop	feat(admin,data): 兩邊都改	-	-
+both=scope:admin,data;admin=scope:admin	shop	feat(admin,data): 兩邊都改	-	shop/both:rule
+admin=scope:admin;data=scope:data	shop	feat(admin): 改登入頁	data	shop/data:picked
+admin=scope:admin;main=rest	shop	feat: 改首頁	admin	shop/admin:picked
+admin=scope:admin	shop	feat(admin): 改登入頁	nope	shop/admin:rule
+admin=scope:admin;main=rest	shop	feat: 改首頁	nope	shop/main:rest
+prep=project:tools	tools	feat(admin): 改登入頁	-	shop/prep:rule
+admin=scope:admin;prep=project:tools	tools	feat(admin): 改登入頁	-	shop/prep:rule
+admin=scope:admin;prep=project:tools	tools	feat(admin): 改登入頁	admin	shop/admin:picked
+admin=scope:admin;prep=project:tools	shop	feat(admin): 改登入頁	-	shop/admin:rule
+admin=scope:admin;main=rest	other	feat(admin): 改登入頁	-	-
+admin=scope:admin;main=rest	other	feat(admin): 改登入頁	admin	-
+admin=scope:admin	shop	feat(data): 加欄位	-	-
+admin=scope:admin;main=rest-ask	shop	feat: 改首頁	-	shop/main:ask
+admin=scope:admin;main=rest-ask	shop	feat(admin): 改登入頁	-	shop/admin:rule
+admin=scope:admin;main=rest-ask	shop	feat: 改首頁	main	shop/main:picked
