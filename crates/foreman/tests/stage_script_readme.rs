@@ -391,10 +391,17 @@ fn promote_takes_the_browser_turn_once_for_both_checks() {
     for which in ["fixtures", "real"] {
         let got = std::fs::read_to_string(state.join(format!("browser-{which}"))).unwrap();
         assert!(got.contains("lock=yes"), "{which} 那份沒握著鎖：{got}");
-        assert!(!got.contains("held_by=無"), "{which} 那份沒拿到 FOREMAN_BROWSER_HELD_BY：{got}");
+        assert!(
+            !got.contains("held_by=無"),
+            "{which} 那份沒拿到 FOREMAN_BROWSER_HELD_BY：{got}"
+        );
     }
     let after = std::fs::read_to_string(state.join("browser-after")).unwrap();
-    assert_eq!(after.trim(), "放開了 held_by=無", "驗 Claude Code 時還握著瀏覽器的鎖");
+    assert_eq!(
+        after.trim(),
+        "放開了 held_by=無",
+        "驗 Claude Code 時還握著瀏覽器的鎖"
+    );
 }
 
 /// 瀏覽器那把鎖的預設路徑在 `web-check.mjs` 與 `stage.sh` 各寫一份，兩邊要一樣，不然換版拿的鎖擋不住別人。
