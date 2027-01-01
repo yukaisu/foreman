@@ -3043,7 +3043,7 @@ impl Bench {
         Ok(judge_said(finish.as_ref(), changes.as_deref()))
     }
 
-    /// 第 12 項：等那次執行收成 asked（問了題之後工作還在那一格等你答，不會「停下」，所以不能照第 11 項用 `wait_end`）。
+    /// 第 12 項：等那次執行收成 asked（交題目那次執行收成 asked；能當場答的會接著換下一次執行，不會「停下」，所以不能照第 11 項用 `wait_end`）。
     /// 工作先停下（沒問就交了、出錯）時照 `judge_end` 的判法看是不是環境問題，不是才照 `judge_asked` 判。
     fn ask(&mut self, job: JobId, stop: &AtomicBool) -> Result<Item, Halt> {
         // 這一項要 AI 問，派工單才附「什麼時候該問、怎麼問」；等完換回不准（其他項不附，見 `Bench::new`）。

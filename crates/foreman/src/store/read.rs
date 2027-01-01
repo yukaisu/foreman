@@ -2615,21 +2615,26 @@ impl Reader {
         entry: u32,
     ) -> Result<Vec<super::said::Answered>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT q.question, q.context, q.options, q.answer, coalesce(q.answered_as, 'chosen') \
+            // 怎麼答的照列推（字見 `store/mod.rs` 的常數）：改選過 → chosen、沿用 → kept、當場照建議 → auto、其他照 answered_as。
+            "SELECT q.question, q.context, q.options, q.answer, CASE WHEN q.was IS NOT NULL THEN 'chosen' \
+             WHEN q.kept_from IS NOT NULL THEN ?4 WHEN q.auto_at IS NOT NULL THEN ?5 ELSE coalesce(q.answered_as, 'chosen') END \
              FROM questions q JOIN runs r ON r.job_id = q.job_id AND r.run = q.run \
              WHERE q.job_id = ?1 AND r.step = ?2 AND r.entry = ?3 AND q.answer IS NOT NULL \
              ORDER BY q.id",
         )?;
         let step = super::apply::sql_int(step)?;
-        let rows = stmt.query_map(rusqlite::params![job, step, entry], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-            ))
-        })?;
+        let rows = stmt.query_map(
+            rusqlite::params![job, step, entry, super::HOW_KEPT, super::HOW_AUTO],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            },
+        )?;
         let mut out = Vec::new();
         for row in rows {
             let (text, context, options, key, how) = row?;

@@ -1700,7 +1700,8 @@ fn build_sample(db: &Path) -> String {
         })
         .unwrap();
 
-        // 第 15 件：AI 問了兩題（題目表有程式寫之後改走程式）：第一題人選了，第二題按了〔再討論〕、還在等。
+        // 第 15 件：AI 問了三題（題目表有程式寫之後改走程式）：第一題人選了，第二題按了〔再討論〕、還在等，
+        // 第三題只差一個選擇、交出來就照建議答掉（第 80 版起）。
         let job = open(started_walk_job("問了題", true));
         let option = |key: &str, text: &str, outcome: &str, recommended| SaidOption {
             key: key.to_string(),
@@ -1726,14 +1727,15 @@ fn build_sample(db: &Path) -> String {
         let asked = Said::Gave(Gave {
             lines: vec![("asks".to_string(), serde_json::json!("匯出前要問兩件事"))],
             questions: vec![
-                ask("匯出成哪種格式？", Some("兩種都做得到"), true, Some(false)),
+                ask("匯出成哪種格式？", Some("兩種都做得到"), true, Some(true)),
                 ask("已完成的要不要一起匯出？", None, false, None),
+                ask("檔名要不要帶日期？", None, true, Some(false)),
             ],
             ..Gave::default()
         });
         h.apply(Act {
             said: Some(asked),
-            ..Act::new(job, Event::Asked { run: 1, count: 2 }, p)
+            ..Act::new(job, Event::Asked { run: 1, count: 3 }, p)
         })
         .unwrap();
         h.question(QuestionWrite::Answer(Answer {

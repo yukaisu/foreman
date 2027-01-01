@@ -67,7 +67,7 @@ pub struct MergeFacts {
     pub review: Option<Reviewed>,
     /// 退回寫程式那格幾次，照第一次出現的先後。
     pub returned: Vec<(ReturnedBy, u32)>,
-    /// 你沒回、到期照預設做的題：（題目, 選的那個選項的字）。
+    /// 程式照預設答的題（你沒回到期、或交題目當下答掉的）：（題目, 選的那個選項的字）；同一句題目只看最新那列。
     pub defaulted: Vec<(String, String)>,
     pub only_you: OnlyYouShown,
 }
@@ -272,8 +272,10 @@ impl Reader {
 
     fn defaulted(&self, row: &JobRow) -> Result<Vec<(String, String)>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT question, answer, coalesce(options, '[]') FROM questions \
-             WHERE job_id = ?1 AND answered_as = 'default' ORDER BY id",
+            // 同一句題目只看最新那列：AI 重問、都照建議答的只列一次；最新那列是你選的或沿用你的，整題不列。
+            "SELECT question, answer, coalesce(options, '[]') FROM questions q \
+             WHERE job_id = ?1 AND answered_as = 'default' AND NOT EXISTS (SELECT 1 FROM questions n \
+             WHERE n.job_id = q.job_id AND n.question = q.question AND n.id > q.id AND n.answer IS NOT NULL) ORDER BY id",
         )?;
         let rows = stmt
             .query_map([row.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?

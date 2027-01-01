@@ -1,16 +1,16 @@
-//! AI 問的一題能不能到期照預設答：程式照這裡判，不只看 AI 自己標的「退得掉」。
+//! AI 問的一題能不能照預設答（交題目當下或到期）：程式照這裡判，不只看 AI 自己標的「退得掉」。
 //!
 //! - 只判、不寫：`apply.rs` 的 `write_asked` 照判出來的原因存 `questions.held_why`，有原因的 `undoable` 存 0（一直等你）。
 //! - 到期、答題、畫面都不看這裡：它們看 `undoable` 那一欄，存 0 就自己換成「一直等你」。
 //! - 原因的字同時寫在 `migrations/075_question_held.sql` 的 CHECK，`tests/store_picks.rs` 逐個對回。
 
 use super::StoreError;
-use super::said::{Picked, SaidQuestion};
+use super::said::{Picked, SaidOption, SaidQuestion};
 use foreman_core::said::HANDOFF;
 use foreman_core::table::{Body, MERGE, Step, Table};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
-/// 這題為什麼一直等你、不到期照預設答。判斷的先後見 `held_why`。
+/// 這題為什麼一直等你、不照預設答。判斷的先後見 `held_why`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Held {
     /// AI 自己標退不掉。
@@ -55,7 +55,7 @@ impl Held {
     }
 }
 
-/// 這題要不要一直等你：第一個成立的就是原因；都不成立回 `None`，照 AI 標的到期照預設答。
+/// 這題要不要一直等你：第一個成立的就是原因；都不成立回 `None`，再由 `go_on` 判要不要當場答。
 ///
 /// `at` 是這次執行的步驟表與第幾格；讀不到（升級補列前的舊工作、表讀不出來）給 `None`，
 /// 前兩點照判，其他一律 `Unknown`。
@@ -94,6 +94,72 @@ fn is_merge(s: &Step) -> bool {
 /// 交接（改程式的）或結論（討論與量測的）都交 `said::HANDOFF`。
 fn gives_handoff(s: &Step) -> bool {
     matches!(&s.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == HANDOFF))
+}
+
+/// 同一格同一次進格，最多幾次交題目被當場答掉；到了之後這次進格再問的題都停下等你（防 AI 一直問、一直燒額度）。
+/// 一次交好幾題算一次；沿用你之前選的也算。3 是估的，常看到 AI 停在第 4 次、題目又都合理時再放寬。
+pub const AUTO_ROUNDS: i64 = 3;
+
+/// `held_why` 沒原因的題，交題目當下怎麼處理（`go_on` 回的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Go {
+    /// 停下等你：這一步當場答太多次、你上次選的這次對不上，或會替你暫停、等別件、不做。
+    Hold,
+    /// 照你之前選的答：`key` 是這次選項裡同樣字的那個，`from` 是你選過的那一題的 `questions.id`。
+    Kept { key: String, from: i64 },
+    /// 照 AI 的建議（`default`）答。
+    Auto,
+}
+
+/// `held_why` 回 `None` 的題要不要當場答（`apply.rs` 的 `write_asked` 在還沒寫這次任何一列時叫）。先後：
+/// 1. 這件第 `step` 格第 `entry` 次進格、這次執行以外，已經有 `AUTO_ROUNDS` 次執行的題被當場答掉 → `Hold`。
+///    排在沿用前面：AI 一直重問你選過的同一題也要停（拿掉先後 `tests/store_picks.rs`「一直重問同一題第 4 次也停」會紅）。
+/// 2. 這件裡你親手選過（答或改選）、或沿用過的同一題（題目原文一字不差，不比在哪一格）：取最新那列。
+///    你選的那個、或這次同樣字的那個選項帶去向 → `Hold`；這次的選項裡有一字不差的 → `Kept`；沒有 → `Hold`。
+/// 3. 其他 → `Auto`。`SaidQuestion::trouble` 已擋「退得掉的題 `default` 帶去向」，照建議答不會動工作去向。
+pub(super) fn go_on(
+    conn: &Connection,
+    job: super::JobId,
+    run: i64,
+    (step, entry): (i64, i64),
+    q: &SaidQuestion,
+) -> Result<Go, StoreError> {
+    let rounds: i64 = conn.query_row(
+        "SELECT count(DISTINCT q.run) FROM questions q JOIN runs r ON r.job_id = q.job_id AND r.run = q.run \
+         WHERE q.job_id = ?1 AND r.step = ?2 AND r.entry = ?3 AND q.run <> ?4 AND q.auto_at IS NOT NULL",
+        rusqlite::params![job, step, entry, run],
+        |r| r.get(0),
+    )?;
+    if rounds >= AUTO_ROUNDS {
+        return Ok(Go::Hold);
+    }
+    let before: Option<(i64, String, String)> = conn
+        .query_row(
+            "SELECT id, coalesce(options, '[]'), answer FROM questions \
+             WHERE job_id = ?1 AND question = ?2 AND answer IS NOT NULL \
+             AND (answered_by IN ('web', 'cli') OR kept_from IS NOT NULL) ORDER BY id DESC LIMIT 1",
+            rusqlite::params![job, q.text],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((from, options, key)) = before else {
+        return Ok(Go::Auto);
+    };
+    // 選項讀不懂（只有手改資料檔）當成對不上：寧可等你。
+    let old: Vec<SaidOption> = serde_json::from_str(&options).unwrap_or_default();
+    let Some(old) = old.into_iter().find(|o| o.key == key) else {
+        return Ok(Go::Hold);
+    };
+    if old.goes.is_some() {
+        return Ok(Go::Hold);
+    }
+    Ok(match q.options.iter().find(|o| o.text == old.text) {
+        Some(o) if o.goes.is_none() => Go::Kept {
+            key: o.key.clone(),
+            from,
+        },
+        _ => Go::Hold,
+    })
 }
 
 /// 改選時工作要怎麼走（`where_to` 回的）。
@@ -137,6 +203,21 @@ pub const CHILDREN: &str = "開出去的工作還在做，做完再改";
 pub const STUCK: &str = "先處理卡在上面的那件事再改";
 pub const GONE: &str = "步驟換過了，請直接在〔對話〕說";
 pub const OTHER: &str = "AI 正在等你答另一題，先答那題再改";
+pub const NEWER: &str = "這題 AI 後來又問了一次，改最新那筆";
+
+/// 這件裡有同一句題目、較新的一列：較舊那列不能再改（改了也沒人讀），畫面不畫、寫入不收（`apply.rs` 的 `repick_at` 先問這支）。
+pub(super) fn superseded(
+    conn: &Connection,
+    job: super::JobId,
+    id: i64,
+) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM questions q JOIN questions n ON n.job_id = q.job_id AND n.question = q.question \
+         AND n.id > q.id WHERE q.id = ?1 AND q.job_id = ?2)",
+        rusqlite::params![id, job],
+        |r| r.get(0),
+    )?)
+}
 
 /// 照預設答掉（或改選過）的一題，現在改選的話工作怎麼走。畫面（要不要畫〔改選〕、寫什麼原因）與寫入（`apply.rs` 的 `repick`）
 /// 問同一支，由上往下第一個對到的算。`q_step` 是問那題那次執行的格子（`runs.step`；換過步驟表對不到的是 `GONE_STEP` 以後），
@@ -209,8 +290,9 @@ pub fn where_to(now: &Now, q_step: usize, q_run: u64) -> Can {
     Can::Redo(q_step)
 }
 
-/// 這件 AI 先替使用者選的題（到期照建議答掉的、之後改選過的），照問的順序，給派工單「AI 先替使用者選的」那段。
+/// 這件 AI 先替使用者選的題（到期或當場照建議答掉的、沿用使用者之前選的、之後改選過的），照問的順序，給派工單「AI 先替使用者選的」那段。
 /// 第 `step` 格第 `entry` 次進格問的不列：那幾題在「你問過的題」那段（`Reader::answered_in`）。
+/// 同一句題目只列最新那列：AI 後來又問了一次的，之前那列不能再改、答案也以新的為準。
 pub(super) fn for_order(
     conn: &Connection,
     job: super::JobId,
@@ -218,10 +300,13 @@ pub(super) fn for_order(
     entry: u32,
 ) -> Result<Vec<Picked>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT q.question, q.options, q.answer, q.was FROM questions q \
+        "SELECT q.question, q.options, q.answer, q.was, q.kept_from IS NOT NULL AND q.was IS NULL FROM questions q \
          LEFT JOIN runs r ON r.job_id = q.job_id AND r.run = q.run \
-         WHERE q.job_id = ?1 AND q.answer IS NOT NULL AND (q.answered_as = 'default' OR q.was IS NOT NULL) \
-         AND NOT (coalesce(r.step, -1) = ?2 AND coalesce(r.entry, -1) = ?3) ORDER BY q.id",
+         WHERE q.job_id = ?1 AND q.answer IS NOT NULL \
+         AND (q.answered_as = 'default' OR q.was IS NOT NULL OR q.kept_from IS NOT NULL) \
+         AND NOT (coalesce(r.step, -1) = ?2 AND coalesce(r.entry, -1) = ?3) \
+         AND NOT EXISTS (SELECT 1 FROM questions n WHERE n.job_id = q.job_id AND n.question = q.question AND n.id > q.id) \
+         ORDER BY q.id",
     )?;
     let step = super::apply::sql_int(step)?;
     let rows = stmt.query_map(rusqlite::params![job, step, entry], |r| {
@@ -230,15 +315,17 @@ pub(super) fn for_order(
             r.get::<_, Option<String>>(1)?,
             r.get::<_, String>(2)?,
             r.get::<_, Option<String>>(3)?,
+            r.get::<_, bool>(4)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (text, options, key, was) = row?;
+        let (text, options, key, was, kept) = row?;
         out.push(Picked {
             text,
             picked: super::read::picked(options.as_deref(), &key),
             was: was.map(|w| super::read::picked(options.as_deref(), &w)),
+            kept,
         });
     }
     Ok(out)

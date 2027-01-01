@@ -1229,10 +1229,12 @@ fn said_by_you(tx: &Transaction, job: JobId) -> Result<Vec<Along>, StoreError> {
 pub(in crate::store) const ANSWERED: &str = "回答過「";
 pub(in crate::store) const PICKED: &str = "」：選「";
 
-/// 這件問過、你自己選了答案的題，各寫成一句。到期照預設走的不算：那不是你說的。
+/// 這件問過、你自己選了答案的題，各寫成一句。到期或當場照預設走的不算：那不是你說的。
+/// 沿用你之前選的也不算（不是你又說了一次）；沿用之後你又改選（`was` 有值）照收。
 fn answers_of(tx: &Transaction, job: JobId) -> Result<Vec<Along>, StoreError> {
     let sql = "SELECT coalesce(answered_at, asked_at), question, options, answer FROM questions \
-         WHERE job_id = ?1 AND answer IS NOT NULL AND coalesce(answered_as, 'chosen') = 'chosen' ORDER BY id";
+         WHERE job_id = ?1 AND answer IS NOT NULL AND coalesce(answered_as, 'chosen') = 'chosen' \
+         AND (kept_from IS NULL OR was IS NOT NULL) ORDER BY id";
     let mut stmt = tx.prepare(sql)?;
     let rows = stmt.query_map([job], |r| {
         let (at, question) = (r.get(0)?, r.get::<_, String>(1)?);

@@ -2213,8 +2213,13 @@ pub const DUE_MAX_HOURS: u32 = 168;
 /// 收尾成 `asked` 的那次執行交的：題目各寫一列，短句只寫「在問什麼」「做了什麼」兩句。
 /// 文字、示意圖不寫（AI 還沒交完）；刪掉的測試不寫（答完那次再交會列兩次，`read.rs` 逐次執行撈它）。
 /// 兩句不標「還沒查黑話」：查詞那格在這一格後面，等你答題的期間走不到它，標了你就看不到它在問什麼。
-/// 每題先問 `picks::held_why` 要不要一直等你：有原因的 `undoable` 存 0，到期不照預設答（拿掉 `tests/store_picks.rs`
-/// 「要你動手的題期限過了也不替你答」會紅）。讀不到這次執行或步驟表時不擋交題目，認不出在哪一格的一律等。
+/// 三步，順序不能換：
+/// 1. 每題先全部判完、還沒寫任何一列：`picks::held_why` 有原因的一直等你（拿掉 `tests/store_picks.rs`「要你動手的題期限過了也不替你答」會紅）；
+///    沒原因的再問 `picks::go_on`：照建議答、沿用你之前選的、或停下等你。先判完，數「這一步當場答過幾次」時才不會數到這次剛寫的列。
+/// 2. 全部寫完（還沒答）。
+/// 3. 能當場答的逐題走 `answer`（同一支答題入口）：`answer` 數「這次執行還剩幾題沒答」，邊寫邊答會在第一題就把 AI 叫起來、
+///    第二題寫進一個已經換掉的執行（拿掉「先全寫完」`tests/store_picks.rs`「一題當場答一題等你」會紅）。
+/// 讀不到這次執行或步驟表時不擋交題目，認不出在哪一格的一律等。
 fn write_asked(
     tx: &Transaction,
     now: Millis,
@@ -2223,25 +2228,31 @@ fn write_asked(
     gave: &super::said::Gave,
 ) -> Result<(), StoreError> {
     let run = sql_int(run)?;
-    let table = asked_at(tx, (job, fingerprint), run)?;
+    let at = asked_at(tx, (job, fingerprint), run)?;
     for (name, value) in gave.lines.iter().filter(|(n, _)| n == "asks" || n == "did") {
         tx.execute(
             "INSERT INTO lines (job_id, run, name, value, at, words) VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
             params![job, run, name, value.to_string(), now],
         )?;
     }
+    let mut judged = Vec::with_capacity(gave.questions.len());
     for q in &gave.questions {
+        let held = picks::held_why(at.as_ref().map(|(t, s, _)| (t, *s)), q);
+        let go = match (held, &at) {
+            (None, Some((_, step, entry))) => {
+                picks::go_on(tx, job, run, (sql_int(*step)?, *entry), q)?
+            }
+            _ => picks::Go::Hold,
+        };
+        judged.push((held, go));
+    }
+    let mut written = Vec::with_capacity(judged.len());
+    for (q, (held, go)) in gave.questions.iter().zip(judged) {
         let hours = q.due_hours.clamp(DUE_MIN_HOURS, DUE_MAX_HOURS);
         let due_at = now.saturating_add(i64::from(hours) * 3_600_000);
         let options = serde_json::to_string(&q.options).map_err(json_error)?;
-        let held = picks::held_why(table.as_ref().map(|(t, s)| (t, *s)), q);
-        // 使用者改選過、AI 又一字不差問回同一題：一直等他，不到期照建議蓋掉他改的（`held_why` 存空的，
-        // 不加第八種原因；卡片只看 `undoable`）。拿掉 `tests/store_repick.rs`「改選過的同一題再問」會紅。
-        let repicked: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM questions WHERE job_id = ?1 AND question = ?2 AND was IS NOT NULL)",
-            params![job, q.text],
-            |r| r.get(0),
-        )?;
+        // `go_on` 判停下的（問太多次、你上次選的這次對不上或會動工作去向）`held_why` 存空的、`undoable` 存 0：
+        // 不為這幾種加原因（CHECK 寫死七種），卡片只看 `undoable`。
         tx.execute(
             "INSERT INTO questions (job_id, run, question, default_answer, undoable, due_at, asked_at, options, context, \
              needs_you, held_why, why, redo) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
@@ -2250,7 +2261,7 @@ fn write_asked(
                 run,
                 q.text,
                 q.default,
-                q.undoable && held.is_none() && !repicked,
+                q.undoable && held.is_none() && go != picks::Go::Hold,
                 due_at,
                 now,
                 options,
@@ -2261,25 +2272,57 @@ fn write_asked(
                 q.redo
             ],
         )?;
+        written.push((tx.last_insert_rowid(), q, go));
+    }
+    for (id, q, go) in written {
+        let (how, key) = match go {
+            picks::Go::Hold => continue,
+            picks::Go::Auto => (AnswerHow::Auto, q.default.clone()),
+            picks::Go::Kept { key, from } => (AnswerHow::Kept { from }, key),
+        };
+        let a = Answer {
+            job,
+            question: id,
+            key,
+            how,
+            text: None,
+        };
+        match answer(tx, now, &a) {
+            Ok(_) => {}
+            // 被拒（例如選到帶去向的選項）時什麼都沒寫：這題改成一直等你，交題目照收（工人收到拒絕不會重送，整筆失敗題目會丟）。
+            // 只在那一列還沒答時改：答案已經寫進去才出錯的照樣往外丟，不留答了卻沒人叫 AI 的題。
+            Err(StoreError::Refused(_)) if still_open(tx, id)? => {
+                tx.execute("UPDATE questions SET undoable = 0 WHERE id = ?1", [id])?;
+            }
+            Err(e) => return Err(e),
+        }
     }
     Ok(())
 }
 
-/// 交題目那次執行的步驟表與第幾格。沒有那一列 `runs`（升級補列前的舊工作）、表讀不出來或沒有那一格給 `None`：
+fn still_open(tx: &Transaction, id: i64) -> Result<bool, StoreError> {
+    Ok(tx.query_row(
+        "SELECT answer IS NULL FROM questions WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
+/// 交題目那次執行的步驟表、第幾格、第幾次進這一格。沒有那一列 `runs`（升級補列前的舊工作）、表讀不出來或沒有那一格給 `None`：
 /// 交題目照收，由 `held_why` 當成認不出、一直等。
 fn asked_at(
     tx: &Transaction,
     (job, fingerprint): (JobId, &str),
     run: i64,
-) -> Result<Option<(Table, usize)>, StoreError> {
-    let step: Option<i64> = tx
+) -> Result<Option<(Table, usize, i64)>, StoreError> {
+    let at: Option<(i64, i64)> = tx
         .query_row(
-            "SELECT step FROM runs WHERE job_id = ?1 AND run = ?2",
+            "SELECT step, entry FROM runs WHERE job_id = ?1 AND run = ?2",
             params![job, run],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some(step) = step.and_then(|s| usize::try_from(s).ok()) else {
+    let Some((step, entry)) = at.and_then(|(s, e)| Some((usize::try_from(s).ok()?, e))) else {
         return Ok(None);
     };
     // 只有表讀不回來算認不出；資料檔本身出錯照樣往上丟。
@@ -2288,7 +2331,7 @@ fn asked_at(
         Err(StoreError::NoSuchSnapshot(_) | StoreError::BadSnapshot(_)) => return Ok(None),
         Err(e) => return Err(e),
     };
-    Ok((step < frozen.table.steps.len()).then_some((frozen.table, step)))
+    Ok((step < frozen.table.steps.len()).then_some((frozen.table, step, entry)))
 }
 
 /// 資料檔裡的一題（寫答案前讀的那幾欄）。
@@ -2342,7 +2385,7 @@ fn open_now(tx: &Transaction, job: JobId, id: i64) -> Result<(QuestionAt, Loaded
     }
 }
 
-/// 答一題。網頁〔選項〕到時送出、巡查到期照預設、測試直接答都走這裡；先驗後寫在同一筆交易。
+/// 答一題。網頁〔選項〕到時送出、巡查到期照預設、交題目當下程式答（`write_asked`）、測試直接答都走這裡；先驗後寫在同一筆交易。
 /// 驗：還沒答、是這件現在這次執行問的、`key` 在選項裡、（人按的）題目原文沒變。
 /// 寫：答案、怎麼答的、誰、何時；版本號加一、歷史一筆 `QuestionAnswered`。這次執行的題全答完，
 /// 同一筆送 `Event::Answered`（同一格換編號、叫 AI 接著做）——「全答完才叫 AI」只在這裡判，
@@ -2353,16 +2396,34 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
     if a.text.as_ref().is_some_and(|t| *t != q.text) {
         return Err(not_now());
     }
-    let picked = options_of(&q.options)?
-        .iter()
+    let option = options_of(&q.options)?
+        .into_iter()
         .find(|o| o.key == a.key)
-        .map(|o| o.text.clone())
         .ok_or_else(not_now)?;
+    // 程式替你答的（交題目當下照建議、沿用你之前選的）不替你暫停、等別件、不做：選到帶去向的不收，什麼都不寫。
+    // `picks::go_on` 已先排除，這裡是答題本身守住（拿掉 `tests/store_picks.rs`「程式答的不選帶去向的」會紅）。
+    let (auto_at, kept_from) = match a.how {
+        AnswerHow::Auto => (Some(now), None),
+        AnswerHow::Kept { from } => (Some(now), Some(from)),
+        AnswerHow::Chosen(_) | AnswerHow::Default => (None, None),
+    };
+    if auto_at.is_some() && option.goes.is_some() {
+        return Err(not_now());
+    }
+    let picked = option.text;
     let by = a.how.by();
     let changed = tx.execute(
-        "UPDATE questions SET answer = ?2, answered_as = ?3, answered_by = ?4, answered_at = ?5 \
-         WHERE id = ?1 AND answer IS NULL",
-        params![a.question, a.key, a.how.as_str(), by.as_str(), now],
+        "UPDATE questions SET answer = ?2, answered_as = ?3, answered_by = ?4, answered_at = ?5, auto_at = ?6, \
+         kept_from = ?7 WHERE id = ?1 AND answer IS NULL",
+        params![
+            a.question,
+            a.key,
+            a.how.column(),
+            by.as_str(),
+            now,
+            auto_at,
+            kept_from
+        ],
     )?;
     if changed != 1 {
         return Err(not_now());
@@ -2379,7 +2440,7 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
         text: q.text,
         key: a.key.clone(),
         picked,
-        how: a.how.as_str().to_string(),
+        how: a.how.history().to_string(),
         was: None,
     };
     // 不比版本號（帶現在的）：連答兩題時第一題送出就讓版本號加一；題目有沒有變上面已經比過原文。
@@ -2411,7 +2472,7 @@ fn answer(tx: &Transaction, now: Millis, a: &Answer) -> Result<Applied, StoreErr
     go_where(tx, now, (a.job, q.run, a.question), applied)
 }
 
-/// 改選要讀的那一題：照預設答過（`answered_as = 'default'`）或改選過（`was` 有值）的才讀得到。
+/// 改選要讀的那一題：程式答過（到期或當場照預設、沿用你之前選的，`answered_by = 'program'`）或改選過（`was` 有值）的才讀得到。
 struct Repickable {
     run: u64,
     text: String,
@@ -2427,7 +2488,7 @@ fn repickable(tx: &Transaction, job: JobId, id: i64) -> Result<Option<Repickable
         .query_row(
             "SELECT run, question, coalesce(options, '[]'), answer, redo, coalesce(was, answer) FROM questions \
              WHERE id = ?1 AND job_id = ?2 AND answer IS NOT NULL \
-             AND (answered_as = 'default' OR was IS NOT NULL)",
+             AND (answered_by = 'program' OR was IS NOT NULL)",
             params![id, job],
             |r| {
                 Ok((
@@ -2455,10 +2516,11 @@ fn repickable(tx: &Transaction, job: JobId, id: i64) -> Result<Option<Repickable
 }
 
 /// 改選那題時 `picks::where_to` 要的：工作現在的樣子、問那題那次執行在哪一格。只讀。
+/// 同一句題目 AI 後來又問了一次的，較舊那列先擋掉（`picks::superseded`）：改了也沒人讀。
 pub(super) fn repick_at(
     conn: &Connection,
     row: &Loaded,
-    q_run: u64,
+    (q_id, q_run): (i64, u64),
     job: &Job,
     table: &Table,
 ) -> Result<(picks::Can, bool), StoreError> {
@@ -2486,6 +2548,9 @@ pub(super) fn repick_at(
         )?,
         _ => 0,
     };
+    if !merged && picks::superseded(conn, row.id, q_id)? {
+        return Ok((picks::Can::Not(picks::NEWER), merged));
+    }
     let now = picks::Now {
         table,
         job,
@@ -2534,7 +2599,7 @@ fn repick(
     };
     let was_text = text_of(&q.answer);
     let (table, state) = thaw(tx, &row)?;
-    let (can, _) = repick_at(tx, &row, q.run, &state, &table)?;
+    let (can, _) = repick_at(tx, &row, (id, q.run), &state, &table)?;
     let changed = tx.execute(
         "UPDATE questions SET answer = ?2, answered_as = 'chosen', answered_by = 'web', answered_at = ?3, \
          was = coalesce(was, answer) WHERE id = ?1 AND answer = ?4",
@@ -2764,6 +2829,10 @@ pub(super) fn question(
 ) -> Result<QuestionDone, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let done = match w {
+        // 交題目當下由程式答的兩種只由 `write_asked` 送：從這裡送進來的不收，`auto_at` 才只標真的當場答掉的題。
+        QuestionWrite::Answer(a) if matches!(a.how, AnswerHow::Auto | AnswerHow::Kept { .. }) => {
+            return Err(StoreError::Refused(Refusal::NotNow));
+        }
         QuestionWrite::Answer(a) => QuestionDone::Answered(Box::new(answer(&tx, now, a)?)),
         QuestionWrite::Rediscuss { job, question, on } => {
             let (_, row) = open_now(&tx, *job, *question)?;

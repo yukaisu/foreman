@@ -7,20 +7,27 @@
 //! 4. 讀不到這次執行時照收題目、存成認不出、一直等。
 //! 5. 升級前存的題（新兩欄空的）照舊到期照預設答。
 //! 6. 原因的字與資料檔的 CHECK 一字不差；結果表格裡題目的每一欄，給 AI 的交題目說明都寫到。
+//! 7. 交題目當下（`picks::go_on`）：只差一個選擇的題當場照建議答、換下一次執行；一題答一題等時一起帶給 AI；
+//!    同一格同一次進格最多 3 次、退回重進重新數；你選過的同一題照你的字答（沿用）、對不上或帶去向就等；
+//!    程式答的不選帶去向的選項；同一題只有最新那筆能改選、派工單只列它。
 //!
 //! 保護不到：真的 Claude Code 有沒有照表格填 `needs_you`（`claude_real.rs` 的 `asks_when_ambiguous`，本機跑）；
 //! 卡片上存 0 之後換成「一直等你」那句（`web/js/rows.js`、`views.js`）沒有測試守：網頁假資料的題都是退得掉。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
+mod web_store;
 
 use foreman::store::picks::{Held, held_why};
-use foreman::store::said::{Gave, Said, SaidOption, SaidQuestion};
+use foreman::store::said::{Gave, Goes, Said, SaidOption, SaidQuestion};
 use foreman::store::writer::{Handle, Writer};
-use foreman::store::{Act, Actor, JobId, Millis, NewJob, QuestionDone, QuestionWrite};
+use foreman::store::{
+    Act, Actor, Answer, AnswerHow, By, JobId, Millis, NewJob, QuestionDone, QuestionWrite,
+    StoreError,
+};
 use foreman::worker::claude::RESULT_SCHEMA;
 use foreman::worker::parts::ASKING;
-use foreman_core::decide::Event;
+use foreman_core::decide::{Event, Note, Refusal, Status};
 use foreman_core::said::HANDOFF;
 use foreman_core::table::{Body, MERGE, Step, Table, parse};
 use rusqlite::Connection;
@@ -29,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use store_common::{NOW, snapshot_of, started_walk_job, temp_dir};
+use web_store::World;
 
 const HOUR: Millis = 3_600_000;
 
@@ -342,9 +350,8 @@ fn a_question_needing_you_is_never_answered_for_you() {
             (false, Some(false), held(Held::Undoable)),
         ]
     );
-    // 期限過了很久：只差一個選擇的那題照預設答，其他一直等。
+    // 只差一個選擇的那題交出來就照預設答掉（`go_on`）；期限過了很久，其他照樣一直等。
     let late = NOW + 1_000 * HOUR;
-    assert!(matches!(due(&t, job, 1, late), QuestionDone::Answered(_)));
     for q in 2..=4 {
         assert!(
             !matches!(due(&t, job, q, late), QuestionDone::Answered(_)),
@@ -400,7 +407,8 @@ fn no_run_row_keeps_the_question_and_waits() {
 fn questions_saved_before_the_upgrade_still_default() {
     let t = open("picks-old");
     let job = t.h.open_job(started_walk_job("匯出待辦", true)).unwrap();
-    ask_in(&t, job, vec![plain()]);
+    // 先存成一直等、還沒答，再改成升級前的樣子（現在只差一個選擇的題交出來就答掉了）。
+    ask_in(&t, job, vec![question(false, Some(false))]);
     // 升級前存的題：新兩欄都是空的，只看原本的 undoable。
     Connection::open(&t.db)
         .unwrap()
@@ -467,6 +475,14 @@ fn the_asking_prompt_covers_every_question_field() {
         "要不要動手要列成必填"
     );
     assert!(ASKING.contains("跑指令"), "要舉要他動手的例子");
+    // 改得回來又不用他動手的題程式馬上答：不再說交了題目就停下、不回照預設做。
+    assert!(ASKING.contains("馬上照"));
+    for old in ["交了題目這一格就停下等他", "不回就照預設做", "到期照預設做"]
+    {
+        assert!(!ASKING.contains(old), "交題目說明還寫著「{old}」");
+        assert!(!RESULT_SCHEMA.contains(old), "結果表格還寫著「{old}」");
+    }
+    assert!(!RESULT_SCHEMA.contains("不回就照 default 做"));
 }
 
 /// 改選時工作怎麼走（`picks::where_to`）：每種狀態、每種停下原因各走一次，照表由上往下第一個對到的算。
@@ -864,4 +880,396 @@ fn where_to_covers_every_status_and_why() {
     }
     assert_eq!(statuses.len(), 8, "八種狀態要各走一次：{statuses:?}");
     assert_eq!(whys.len(), 7, "七種停下原因要各走一次：{whys:?}");
+}
+
+// ── 交題目當下照建議答（`picks::go_on`、`apply.rs` 的 `write_asked`）────────────────────────────
+
+/// 寫程式（在這裡問）→ 核准（退回寫程式）→ 收尾。
+const AUTO: &str = r#"format = 5
+name = "auto"
+title = "當場答走一遍"
+
+[[step]]
+id = "code"
+kind = "ai"
+prompt = "p/a.md"
+
+[[step]]
+id = "ok"
+kind = "gate"
+title = "核准"
+reject_to = "code"
+
+[[step]]
+id = "wrap"
+kind = "ai"
+prompt = "p/a.md"
+"#;
+
+fn opt(key: &str, text: &str, goes: Option<Goes>) -> SaidOption {
+    SaidOption {
+        key: key.to_string(),
+        text: text.to_string(),
+        outcome: format!("做 {text}"),
+        recommended: key == "a",
+        goes,
+    }
+}
+
+/// 退得掉、不用你動手、建議 a：沒別的理由擋就當場照 a 答。
+fn undoable(text: &str) -> SaidQuestion {
+    SaidQuestion {
+        text: text.to_string(),
+        context: None,
+        options: vec![opt("a", "選 a", None), opt("b", "選 b", None)],
+        default: "a".to_string(),
+        due_hours: 24,
+        undoable: true,
+        needs_you: Some(false),
+        why: None,
+        redo: None,
+    }
+}
+
+/// 要你動手的同一題：一直等你。
+fn needs_you(text: &str) -> SaidQuestion {
+    SaidQuestion {
+        needs_you: Some(true),
+        ..undoable(text)
+    }
+}
+
+fn status_of(w: &World, id: JobId) -> Status {
+    store_common::readable(w.reader.job(id).unwrap().unwrap())
+        .row
+        .job
+        .status
+}
+
+/// 在跑的那次執行交題目，回這次寫的題目編號。
+fn ask_now(w: &World, id: JobId, questions: Vec<SaidQuestion>) -> Vec<i64> {
+    let count = u32::try_from(questions.len()).unwrap();
+    let run = w.run(id);
+    w.h.apply(Act {
+        said: Some(Said::Gave(Gave {
+            questions,
+            ..Gave::default()
+        })),
+        ..Act::new(id, Event::Asked { run, count }, Actor::Program)
+    })
+    .unwrap();
+    let sql = "SELECT id FROM questions WHERE job_id = ?1 AND run = ?2 ORDER BY id";
+    let mut q = w.sql.prepare(sql).unwrap();
+    q.query_map((id, i64::try_from(run).unwrap()), |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn pick(w: &World, id: JobId, question: i64, key: &str) {
+    let text: String = (w.sql)
+        .query_row(
+            "SELECT question FROM questions WHERE id = ?1",
+            [question],
+            |r| r.get(0),
+        )
+        .unwrap();
+    w.h.question(QuestionWrite::Answer(Answer {
+        job: id,
+        question,
+        key: key.to_string(),
+        how: AnswerHow::Chosen(By::Web),
+        text: Some(text),
+    }))
+    .unwrap();
+}
+
+/// 一題在資料檔的樣子：答案、answered_as、answered_by、undoable、auto_at 有沒有值、kept_from。
+type AutoRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    bool,
+    bool,
+    Option<i64>,
+);
+
+fn auto_row(w: &World, q: i64) -> AutoRow {
+    let sql = "SELECT answer, answered_as, answered_by, undoable, auto_at IS NOT NULL, kept_from FROM questions WHERE id = ?1";
+    (w.sql)
+        .query_row(sql, [q], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .unwrap()
+}
+
+fn s(v: &str) -> Option<String> {
+    Some(v.to_string())
+}
+
+fn auto_answered(key: &str) -> AutoRow {
+    (s(key), s("default"), s("program"), true, true, None)
+}
+
+fn kept_as(key: &str, from: i64) -> AutoRow {
+    (s(key), s("chosen"), s("program"), true, true, Some(from))
+}
+
+/// 停下等你的：`held_why` 沒原因的（`go_on` 判的）也存 `undoable = 0`、沒答。
+fn waiting(w: &World, q: i64) -> bool {
+    auto_row(w, q) == (None, None, None, false, false, None)
+}
+
+fn hows(w: &World, id: JobId) -> Vec<String> {
+    (w.reader.history(id).unwrap().into_iter())
+        .filter_map(|h| match h.note {
+            Note::QuestionAnswered { how, .. } => Some(how),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 單題改得回來、不用你動手：交出來的同一筆就答掉，同一格換下一次執行，沒有題在等你。
+#[test]
+fn a_plain_question_is_answered_when_asked() {
+    let mut w = World::empty("auto_plain");
+    let id = w.open("當場答", "搜尋結果標出暢銷榜的書", AUTO, true);
+    let run = w.run(id);
+    let q = ask_now(&w, id, vec![undoable("「暢銷」照哪一個榜算？")])[0];
+    assert_eq!(auto_row(&w, q), auto_answered("a"));
+    assert!(matches!(status_of(&w, id), Status::Running { step: 0, run: r } if r > run));
+    let open: i64 = (w.sql)
+        .query_row(
+            "SELECT count(*) FROM questions WHERE job_id = ?1 AND answer IS NULL",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(open, 0);
+    assert_eq!(hows(&w, id), ["auto"]);
+}
+
+/// 一題當場答、一題等你：先答的不叫 AI；另一題答完才叫，兩題的答案一起帶。
+/// 拿掉 `write_asked`「先全寫完再答」（邊寫邊答）這支會紅：第一題就把 AI 叫起來。
+#[test]
+fn one_answered_one_waiting_reach_the_ai_together() {
+    let mut w = World::empty("auto_mixed");
+    let id = w.open("一答一等", "搜尋結果標出暢銷榜的書", AUTO, true);
+    let run = w.run(id);
+    let qs = ask_now(
+        &w,
+        id,
+        vec![undoable("照哪個榜"), needs_you("後台帳號給哪個")],
+    );
+    assert_eq!(auto_row(&w, qs[0]), auto_answered("a"));
+    assert_eq!(auto_row(&w, qs[1]).0, None);
+    assert!(matches!(status_of(&w, id), Status::Running { run: r, .. } if r == run));
+    pick(&w, id, qs[1], "b");
+    assert!(matches!(status_of(&w, id), Status::Running { run: r, .. } if r > run));
+    let answered: Vec<String> = (w.reader.answered_in(id, 0, 1).unwrap().into_iter())
+        .map(|a| a.how)
+        .collect();
+    assert_eq!(answered, ["auto", "chosen"]);
+}
+
+/// 同一格同一次進格最多當場答 3 次交題目：第 3 次一次交兩題都答、第 4 次起都等；退回重進這一格重新數。
+#[test]
+fn at_most_three_rounds_per_entry() {
+    let mut w = World::empty("auto_rounds");
+    let id = w.open("問太多次", "搜尋結果標出暢銷榜的書", AUTO, true);
+    for text in ["一", "二"] {
+        let q = ask_now(&w, id, vec![undoable(text)])[0];
+        assert_eq!(auto_row(&w, q), auto_answered("a"), "{text}");
+    }
+    let third = ask_now(&w, id, vec![undoable("三"), undoable("四")]);
+    for q in &third {
+        assert_eq!(auto_row(&w, *q), auto_answered("a"));
+    }
+    let fourth = ask_now(&w, id, vec![undoable("五")])[0];
+    assert!(waiting(&w, fourth));
+    pick(&w, id, fourth, "a");
+    let fifth = ask_now(&w, id, vec![undoable("六")])[0];
+    assert!(waiting(&w, fifth), "同一次進格還是停");
+    pick(&w, id, fifth, "a");
+    // 交過 → 核准那關退回 → 第 2 次進寫程式那格：重新數。
+    w.pass(
+        id,
+        foreman_core::criteria::Report::default(),
+        serde_json::json!({}),
+    );
+    let run = w.run(id);
+    let seen = store_common::readable(w.reader.job(id).unwrap().unwrap())
+        .row
+        .version;
+    w.event(
+        id,
+        Event::Reject {
+            run,
+            note: "再改".to_string(),
+        },
+        Actor::Web { seen },
+    );
+    if matches!(status_of(&w, id), Status::Ready { .. }) {
+        w.event(id, Event::Next, Actor::Program);
+    }
+    let again = ask_now(&w, id, vec![undoable("七")])[0];
+    assert_eq!(auto_row(&w, again), auto_answered("a"));
+}
+
+/// 你選過的同一題再問：照你上次選的字答（key 不同照字），記成沿用；一直重問也受 3 次上限管；
+/// 上次是沿用的那列也算你的選擇。拿掉 `go_on` 先判輪數（排到沿用後面）第 4 次那題會紅。
+#[test]
+fn a_question_you_answered_keeps_your_answer() {
+    let mut w = World::empty("auto_kept");
+    let id = w.open("沿用", "搜尋結果標出暢銷榜的書", AUTO, true);
+    let text = "「暢銷」照哪一個榜算？";
+    let first = ask_now(&w, id, vec![needs_you(text)])[0];
+    pick(&w, id, first, "b");
+    // 選項的 key 換了、字一樣：照字。
+    let renamed = SaidQuestion {
+        options: vec![opt("x", "選 a", None), opt("y", "選 b", None)],
+        default: "x".to_string(),
+        ..undoable(text)
+    };
+    let mut from = first;
+    let mut kept = Vec::new();
+    for _ in 0..3 {
+        let q = ask_now(&w, id, vec![renamed.clone()])[0];
+        assert_eq!(auto_row(&w, q), kept_as("y", from));
+        from = q;
+        kept.push(q);
+    }
+    let fourth = ask_now(&w, id, vec![renamed])[0];
+    assert!(waiting(&w, fourth), "一直重問同一題第 4 次也停");
+    assert_eq!(hows(&w, id), ["chosen", "kept", "kept", "kept"]);
+    // 沿用不是你又說了一次：接手看的「你說過的話」只有你親手選的那句。
+    let said = w
+        .reader
+        .all_said(&store_common::readable(w.reader.job(id).unwrap().unwrap()).row)
+        .unwrap();
+    let lines = said.iter().filter(|s| s.text.contains("暢銷")).count();
+    assert_eq!(lines, 1, "{said:?}");
+    // 派工單：同一題只列最新一筆、寫成沿用。
+    let picks = w.reader.picks_for_order(id, 2, 1).unwrap();
+    assert_eq!(picks.len(), 1, "{picks:?}");
+    assert!(picks[0].kept && picks[0].picked == "選 b", "{picks:?}");
+}
+
+/// 你上次選的對不上時等你：這次的選項裡找不到同樣的字、上次選的帶去向、這次同字的帶去向；要你動手的題問過也等。
+#[test]
+fn a_question_you_answered_waits_when_it_does_not_match() {
+    let mut w = World::empty("auto_kept_not");
+    let pause = || Some(Goes::Pause);
+    let cases: [(&'static str, SaidQuestion, bool); 4] = [
+        (
+            "找不到同樣的字",
+            SaidQuestion {
+                options: vec![opt("a", "選 c", None), opt("b", "選 d", None)],
+                ..undoable("題")
+            },
+            false,
+        ),
+        ("上次選的帶去向", undoable("題"), true),
+        (
+            "這次同字的帶去向",
+            SaidQuestion {
+                options: vec![opt("a", "選 a", None), opt("b", "選 b", pause())],
+                ..undoable("題")
+            },
+            false,
+        ),
+        ("要你動手", needs_you("題"), false),
+    ];
+    for (what, again, old_goes) in cases {
+        let id = w.open(what, what, AUTO, true);
+        let first = ask_now(&w, id, vec![needs_you("題")])[0];
+        pick(&w, id, first, "b");
+        if old_goes {
+            let options =
+                serde_json::to_string(&[opt("a", "選 a", None), opt("b", "選 b", pause())])
+                    .unwrap();
+            w.exec(
+                "UPDATE questions SET options = ?1 WHERE id = ?2",
+                (options, first),
+            );
+        }
+        let run = w.run(id);
+        let q = ask_now(&w, id, vec![again])[0];
+        assert_eq!(auto_row(&w, q).0, None, "{what}");
+        assert!(!auto_row(&w, q).3, "{what}：存成一直等");
+        assert!(
+            matches!(status_of(&w, id), Status::Running { run: r, .. } if r == run),
+            "{what}：不替你暫停"
+        );
+    }
+}
+
+/// 程式答的不選帶去向的選項：`answer` 不收、什麼都沒寫，`write_asked` 把那題改成等你、交題目照收；
+/// 從一般入口送「當場答」的兩種也不收。拿掉 `answer` 的去向那道這支會紅（工作會被暫停）。
+#[test]
+fn program_answers_never_move_the_job() {
+    let mut w = World::empty("auto_goes");
+    let id = w.open("去向", "搜尋結果標出暢銷榜的書", AUTO, true);
+    let run = w.run(id);
+    // 正常會被 `SaidQuestion::trouble` 擋下的寫法：直接塞進來試最後一道。
+    let bad = SaidQuestion {
+        options: vec![opt("a", "選 a", Some(Goes::Pause)), opt("b", "選 b", None)],
+        ..undoable("先停著嗎")
+    };
+    let q = ask_now(&w, id, vec![bad])[0];
+    assert!(waiting(&w, q));
+    assert!(matches!(status_of(&w, id), Status::Running { run: r, .. } if r == run));
+    for how in [AnswerHow::Auto, AnswerHow::Kept { from: q }] {
+        let got = w.h.question(QuestionWrite::Answer(Answer {
+            job: id,
+            question: q,
+            key: "b".to_string(),
+            how,
+            text: None,
+        }));
+        assert!(
+            matches!(got, Err(StoreError::Refused(Refusal::NotNow))),
+            "{how:?}：{got:?}"
+        );
+    }
+    assert!(waiting(&w, q));
+}
+
+/// AI 又問一次、都照建議答的同一題：改選只收最新那筆，派工單也只列它。
+#[test]
+fn only_the_latest_copy_of_a_question_can_be_repicked() {
+    let mut w = World::empty("auto_latest");
+    let id = w.open("同一題兩筆", "搜尋結果標出暢銷榜的書", AUTO, true);
+    let old = ask_now(&w, id, vec![undoable("照哪個榜")])[0];
+    let new = ask_now(&w, id, vec![undoable("照哪個榜")])[0];
+    assert_eq!(
+        auto_row(&w, new),
+        auto_answered("a"),
+        "照建議答過的不算你選的，不沿用"
+    );
+    let repick = |q: i64| {
+        w.h.question(QuestionWrite::Repick {
+            job: id,
+            question: q,
+            key: "b".to_string(),
+            now_key: "a".to_string(),
+        })
+    };
+    assert!(matches!(
+        repick(old),
+        Err(StoreError::Refused(Refusal::NotNow))
+    ));
+    assert_eq!(auto_row(&w, old), auto_answered("a"), "較舊那筆沒動");
+    repick(new).unwrap();
+    let picks = w.reader.picks_for_order(id, 2, 1).unwrap();
+    assert_eq!(picks.len(), 1, "{picks:?}");
+    assert_eq!(picks[0].picked, "選 b");
+    assert_eq!(picks[0].was.as_deref(), Some("選 a"));
 }
