@@ -3340,9 +3340,10 @@ fn waiting_words_are_shown_to_a_review_without_counting_as_heard() {
     assert!(next.waiting_words.is_empty(), "{:?}", next.waiting_words);
 }
 
-/// 他說過、還沒分的只請審查那格分，讀過、沒讀過的都列；分好的每一格都帶。
+/// 他說過、還沒分的只請審查那格與交剩下的事那格（最後一格）分，讀過、沒讀過的都列；分好的每一格都帶。
+/// 最後一格那半拿掉 `watch.rs` 的 `LEFTOVERS` 條件就紅：討論、量測沒有審查那一格，〔對話〕說的話會沒人分。
 #[test]
-fn only_a_review_is_asked_to_sort_what_you_said() {
+fn settle_at_end_review_and_last_step_are_asked_to_sort() {
     let table = AI2.replace("format = 1", "format = 4").replacen(
         "id = \"y\"\nkind = \"ai\"\nprompt = \"p/a.md\"",
         "id = \"y\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"review\"]",
@@ -3377,6 +3378,32 @@ fn only_a_review_is_asked_to_sort_what_you_said() {
         let gists: Vec<&str> = order.sorted.iter().map(|s| s.gist.as_str()).collect();
         assert_eq!(gists, ["只顯示有沒有貨"]);
     }
+
+    // 最後一格（交剩下的事）也分：前面沒有審查那一格的表，〔對話〕說的只有這裡分得到。
+    let last = AI2.replace("format = 1", "format = 7").replacen(
+        "id = \"y\"\nkind = \"ai\"\nprompt = \"p/a.md\"",
+        "id = \"y\"\nkind = \"ai\"\nprompt = \"p/a.md\"\ngives = [\"leftovers\"]",
+        1,
+    ) + "\n[[step]]\nid = \"wrap-up\"\nkind = \"gate\"\ntitle = \"收尾\"\nask = \"wrap_up\"\n";
+    let mut r = rig("sort-asked-last");
+    let job = r.open(&last);
+    say_line(&r, job, "示範用十二月那天的資料");
+    r.tick();
+    let first = r.order(job, 1);
+    assert!(
+        first.to_sort.is_empty(),
+        "動手那格不分：{:?}",
+        first.to_sort
+    );
+    r.finish(job, 1, passed());
+    r.die(job, 1);
+    r.tick();
+    r.tick();
+    assert_eq!(r.status(job), Status::Running { step: 1, run: 2 });
+    let wrap = r.order(job, 2);
+    let asked: Vec<&str> = wrap.to_sort.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(asked, ["示範用十二月那天的資料"]);
+    assert!(wrap.code.is_some(), "停下時要寫得出接手哪一件");
 }
 
 /// 審查交的分類收下時存進資料檔，過、不過都存；沒分好的整份不存。

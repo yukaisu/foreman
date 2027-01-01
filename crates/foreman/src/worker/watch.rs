@@ -1736,8 +1736,9 @@ impl<V: Services> Watcher<V> {
             (unsent, Vec::new())
         };
         let later = |e: StoreError| NoOrder::Later(e.to_string());
-        // 他說過、還沒分的：審查的 AI 分。每個 AI 格子都先看到分好的那份。
-        let to_sort = if gives.iter().any(|g| g == REVIEW) {
+        // 他說過、還沒分的：審查的 AI 分，交剩下的事那一格（最後一格）再分一次審查之後才說的。
+        // 討論、量測沒有審查那一格，〔對話〕說的話只有這裡分得到，談定了也才交代得到。每個 AI 格子都先看到分好的那份。
+        let to_sort = if gives.iter().any(|g| g == REVIEW || g == LEFTOVERS) {
             self.reader.to_sort(job).map_err(later)?
         } else {
             Vec::new()

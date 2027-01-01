@@ -1509,6 +1509,67 @@ fn a_leftover_keeps_the_job_waiting_after_the_merge() {
     assert_eq!(r.stop(job), Some(("wrap-up".to_string(), Why::WrapUp)));
 }
 
+/// 授權與 PR 那兩張表這件的每一列，照欄位排成字。
+fn grants_and_prs(db: &Path, job: JobId) -> Vec<String> {
+    let mut out = query(
+        db,
+        &format!(
+            "SELECT what || '|' || given || '|' || coalesce(head, '') || '|' || at FROM grants WHERE job_id = {job} ORDER BY what"
+        ),
+    );
+    out.extend(query(
+        db,
+        &format!("SELECT state || '|' || coalesce(approved_head, '') || '|' || coalesce(carried_head, '') || '|' || coalesce(agreed_head, '') FROM prs WHERE job_id = {job}"),
+    ));
+    out
+}
+
+/// 合併之後交接那格（最後一格）才把〔對話〕的一句分成「還在談」：已經合掉的 PR 與授權都不被動到（`grant::withdraw` 遇到已合併直接回），
+/// 工作照第二段停在收尾等你說定，不自己結束。
+#[test]
+fn settle_at_end_talking_found_at_the_handoff_leaves_the_merged_pr_alone() {
+    let db = Rc::new(RefCell::new(PathBuf::new()));
+    let place = db.clone();
+    let seen: Rc<RefCell<Option<Vec<String>>>> = Rc::default();
+    let at_handoff = seen.clone();
+    let mut plain = ai(|dir, _| write(dir, "a.txt", "1\n"));
+    let mut r = rig("talk-after-merge", Some(&[]), move |o| {
+        let mut a = plain(o);
+        if o.step_name == "handoff" {
+            assert_eq!(o.to_sort.len(), 1, "交接那格沒請它分：{:?}", o.to_sort);
+            at_handoff.replace(Some(grants_and_prs(&place.borrow(), o.job)));
+            a.form["said_sorted"] =
+                json!([{"words": [1], "kind": "talking", "gist": "匯出的欄位之後再談"}]);
+        }
+        a
+    });
+    db.replace(r.db.clone());
+    let job = r.started();
+    r.until_gate(job, "approve-merge");
+    r.press(job, "B24", Value::Null);
+    // 按了〔合併〕、合併那格還沒跑時才說：合併前說的審查那格就分掉了，要演的是合併之後才分出來的。
+    let c = rusqlite::Connection::open(&r.db).unwrap();
+    let sql = "INSERT INTO chat (job_id, who, text, at) VALUES (?1, 'you', ?2, ?3)";
+    c.execute(
+        sql,
+        rusqlite::params![job, "匯出的欄位我之後想好再跟你說", cmd_job::now()],
+    )
+    .unwrap();
+    assert_eq!(r.stop(job), Some(("wrap-up".to_string(), Why::WrapUp)));
+    assert_eq!(r.merged(), 1);
+    let before = seen.borrow().clone().expect("沒走到交接那格");
+    assert_eq!(
+        grants_and_prs(&r.db, job),
+        before,
+        "分成還在談動到了已合併的 PR 或授權"
+    );
+    let kinds = query(
+        &r.db,
+        &format!("SELECT kind FROM said_sorted WHERE job_id = {job}"),
+    );
+    assert_eq!(kinds, ["talking"]);
+}
+
 /// 「怎樣算做完」用了沒人看得懂的詞：你看到之前就退回重寫（全文與短句都乾淨也一樣）。
 #[test]
 fn jargon_in_the_criteria_goes_back_before_you_see_it() {
