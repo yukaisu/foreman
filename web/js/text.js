@@ -1256,3 +1256,40 @@ export function checkupText(c, now, tz) {
   if (!isTime(c.due_at) || (isTime(now) && now >= c.due_at)) return `${head}，已經過了預計時間，還沒有結果。`;
   return `${head}，最晚 ${clock(c.due_at, tz)} 會有結果。`;
 }
+
+// 另一個 AI 看正在做的 AI 有沒有卡住（格式說明「面板的欄位」`stall`）：給人看的五種、三種原因、三種判斷。
+// 原因的白話跟控制程式那份（`Ring::words`）寫法不同：這裡寫幾點之後，終端機寫幾分幾秒，只比代號。
+export const STALL_STATE = {
+  waiting: '決定派它去看有沒有卡住，還沒派出去',
+  looking: '派它去看有沒有卡住，正在看',
+  seen: '派它去看有沒有卡住',
+  not_seen: '派它去看有沒有卡住，沒看成',
+  capped: '又安靜下來也不再派它去看',
+};
+export const STALL_RING = { quiet: '之後沒有新動作', long: '這一格做很久了', repeat: '一直做同一個動作、得到同樣結果' };
+export const STALL_LOOK = { stuck: '卡住了', fine: '沒卡住', unsure: '看不出來' };
+// 摘要「另一個 AI」那列的字，帶換行（畫面照原樣換行，當純文字放）；沒有那一筆、認不得的狀態回 null（不畫那列）。
+// 時間同一天只寫時:分（一句裡有三個時間，`clock` 每個都帶日期太長）。看完、沒看成最後寫這次執行看完幾次；滿 3 次那行換掉它。
+export function stallText(s, now, tz) {
+  if (!s || typeof s !== 'object' || !own(STALL_STATE, s.state)) return null;
+  const at = (ms) => whenLabel(ms, now, tz);
+  const text = (v) => (typeof v === 'string' && v.trim() ? v : null);
+  const looked = Number.isInteger(s.looked) && s.looked > 0 ? s.looked : 0;
+  const capped = s.capped === true ? `這次執行已經看過 ${looked} 次，${STALL_STATE.capped}。` : null;
+  if (s.state === 'capped') return capped;
+  const ring = own(STALL_RING, s.ring);
+  // 重複那種有存下細節（出現幾次、最近一次幾點、什麼動作、回來的開頭）就用細節，接成一行、句尾的句號與空白拿掉；拿完是空的照原本那句。
+  const detail = s.ring === 'repeat' ? text(text(s.detail)?.replace(/\s*\n\s*/g, ' ').replace(/[。\s]+$/u, '').trim()) : null;
+  const why = s.ring === 'quiet' ? `${at(s.mark)} ${ring}` : (detail ?? ring ?? '（原因讀不出來）');
+  const head = `${why}，${at(s.at)} ${STALL_STATE[s.state]}`;
+  const times = capped ?? (looked ? `這次執行已經看過 ${looked} 次。` : null);
+  if (s.state === 'seen') {
+    const look = own(STALL_LOOK, s.look) ?? '（判斷讀不出來）';
+    return [`${head}，${at(s.ended_at)} 看完：${look}。這是它的看法。`, text(s.found) && `查到：${s.found}`, text(s.advice) && `建議：${s.advice}`, times].filter(Boolean).join('\n');
+  }
+  if (s.state === 'not_seen') {
+    return [`${head}：${text(s.why)?.trim().replace(/。$/, '') ?? '（沒寫原因）'}。`, text(s.found) && `看到一半寫下的：${s.found}`, times].filter(Boolean).join('\n');
+  }
+  const due = !isTime(s.due_at) || (isTime(now) && now >= s.due_at) ? '已經過了預計時間，還沒有結果' : `最晚 ${at(s.due_at)} 會有結果`;
+  return [`${head}，${due}。`, capped].filter(Boolean).join('\n');
+}

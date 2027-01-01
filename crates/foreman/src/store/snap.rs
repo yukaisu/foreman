@@ -668,6 +668,16 @@ impl<'a> Snap<'a> {
         self.reader.chat_of(id)
     }
 
+    /// 網頁摘要「另一個 AI」那列（`stall::panel`）：只在工作正在做時讀現在那次執行；其他狀態是 `None`。
+    pub fn stall_panel(&self, r: &Readable) -> Result<Option<serde_json::Value>, StoreError> {
+        let foreman_core::decide::Status::Running { run, .. } = r.row.job.status else {
+            return Ok(None);
+        };
+        Ok(super::stall::panel(
+            &self.reader.stall_checks(r.row.id, run)?,
+        ))
+    }
+
     /// 一件工作裡 AI 共被擋下幾次，與最近 `limit` 筆，新的在前。
     pub fn denials_recent(
         &self,
