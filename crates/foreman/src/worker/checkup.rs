@@ -513,6 +513,7 @@ pub fn order_with(
         staging: None,
         quota_pause: false,
         answers: Vec::new(),
+        picks: Vec::new(),
         may_ask: false,
         chat: Vec::new(),
         waiting_words: Vec::new(),

@@ -253,9 +253,20 @@ pub fn waiting_status(s: &Status, w: &Waiting, steps: &Steps) -> Option<String> 
 
 /// 一件工作停在哪：`job list`、`job show` 第一行、統籌工作底下的清單共用。
 /// `w` 是控制程式說它在等什麼；沒有（沒在等、控制程式沒開）就照狀態寫。
-pub fn where_at(r: &Readable, w: Option<&Waiting>, steps: &Steps) -> String {
+/// 停下了、另一個 AI 還在查、查完可能由程式自己處理的（`You::checking`）不說等你：指揮線的 AI 與使用者看清單時，
+/// 不會把還在查的當成在等他。不寫幾點有結果：`job show` 最後查原因那行寫了。
+pub fn where_at(r: &Readable, w: Option<&Waiting>, steps: &Steps, now: Millis) -> String {
     let row = &r.row;
     let status = &row.job.status;
+    if let (Some(you), Status::WaitingYou { step, why, .. }) = (&r.you, status)
+        && you.checking(now)
+    {
+        return format!(
+            "停在{}，另一個 AI 在查原因，查完要你決定才找你：{}",
+            steps.titled(*step),
+            why_text(why)
+        );
+    }
     w.and_then(|w| waiting_status(status, w, steps))
         .unwrap_or_else(|| row_status(status, r.wrap_up.as_ref(), row.place, row.started, steps))
 }
@@ -511,6 +522,13 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         }
         Note::Retried { step, to } => {
             format!("{} 再試，從{} 重做", steps.name(*step), steps.name(*to))
+        }
+        Note::Redone { step, to } => {
+            format!(
+                "{} 因為改選，回到{} 重做",
+                steps.name(*step),
+                steps.name(*to)
+            )
         }
         Note::Recovered {
             step,
@@ -940,6 +958,13 @@ pub fn note(n: &Note, steps: &Steps) -> String {
                 steps.name(*step)
             )
         }
+        Note::QuestionAnswered {
+            text,
+            picked,
+            how,
+            was: Some(was),
+            ..
+        } if how == "chosen" => format!("改選「{text}」：從「{was}」改成「{picked}」"),
         Note::QuestionAnswered {
             text, picked, how, ..
         } => match how.as_str() {

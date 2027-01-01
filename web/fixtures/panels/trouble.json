@@ -323,6 +323,22 @@
       "risk": null,
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
+    "471": {
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "about": null,
+      "direction": null,
+      "plan": null,
+      "review": null,
+      "explain": null, "facts": {"changed_lines":null,"review":{"times":0,"last":null,"stale":false, "latest": true},"returned":[],"defaulted":[],"only_you":{"listed":false,"files":[],"total":0}},
+      "mockup": null,
+      "shots": null,
+      "outputs": null,
+      "chat": [{"who":"ai","at":1796780400000,"text":"書評頁的評分分布跑到一半，逾時了。","read":true,"settled":false}],
+      "criteria": null,
+      "tests": null,
+      "risk": null,
+      "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
+    },
     "469": {
       "summary": {"want": null, "how": null, "not_doing": null, "review_note": null, "outcome": null, "changes": null, "deleted": [], "take": null, "opinion": null, "conclusion": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null, "scope": null},
       "about": null,

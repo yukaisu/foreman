@@ -6,7 +6,7 @@ import { h, fill, icon, okLink } from './dom.js';
 import { fromLeftover, kindOf, slotOf } from './board.js';
 import { isNew, LOCAL_ONLY, pressable } from './rules.js';
 import {
-  AGO, answerHeld, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, kidsText, KIND_LABEL, mergeHeld, pickResult, planTip, prText, REVIEW_PICK, snoozeChoices, snoozeText, throughSince, throughStopText, throughSure, TRACKS, UNDECIDED_WHERE, waitsText, whyText, withCodes,
+  AGO, answerHeld, CHECKING_SAY, checkingDue, answerLeft, answerLine, askedQuestion, blockedLabel, retryLast, retrySentence, childLine, clock, GLOBAL_WHY, headline, heldText, idleFrom, kidsText, KIND_LABEL, mergeHeld, pickResult, planTip, prText, REVIEW_PICK, snoozeChoices, snoozeText, throughSince, throughStopText, throughSure, TRACKS, UNDECIDED_WHERE, waitsText, whyText, withCodes,
 } from './text.js';
 import { canPick, unpicked } from './week.js';
 import { NEED_REASON, confirmLabel, disarm, draft, dropFilled, fillDraft, foldArmed, hint, isArmed, isPending, needsConfirm, press, reasonKey, resultFor, setDraft } from './act.js';
@@ -367,6 +367,8 @@ export function sentence(job, slot, ctx) {
   if (slot === 'snoozed') return `${title ? `${title}，` : ''}等你（${snoozeText(job.snooze, ctx.tz)}）`;
   if (slot === 'you') return title;
   if (job.state === 'ai_gone') return `上次在做：${job.ai?.doing ?? title}`;
+  // 停下了、另一個 AI 還在查原因（查完要你決定才會移到等你組）。
+  if (job.state === 'checking') return CHECKING_SAY;
   // 被額度或叫 AI 前的檢查擋住：第二行寫原因（後端給的原文，含幾點自己接著做或怎麼補）。
   if (slot === 'working' && typeof job.ai?.blocked?.raw === 'string') return withCodes(job.ai.blocked.raw);
   // 控制程式自己那格一直回錯、正在重試：寫做哪件事卡住、試了幾次、下次幾點（格式說明「### `ai`」的 `retry`）。
@@ -394,6 +396,8 @@ function rightSide(job, slot, ctx, rs) {
     if (blocked && typeof blocked === 'object') bits.push(h('span', { class: 'auth hold', 'data-blocked': blocked.why ?? '' }, blockedLabel(blocked.why)));
     // 重試中：程式一直在動，「幾分鐘沒動」沒有意義，換成〔重試中・第 N 次〕。
     else if (slot === 'working' && retryOf(job)) bits.push(h('span', { class: 'auth retry' }, `重試中・第 ${job.ai.retry.attempt} 次`));
+    // 另一個 AI 在查停下的原因：做事的 AI 本來就停了，「幾分鐘沒動」沒有意義，換成最晚幾點有結果。
+    else if (job.state === 'checking') bits.push(checkingDue(job, ctx.now, ctx.tz));
     else if (slot === 'working') bits.push(agoTag('idle', idleFrom(job.ai), ctx.now));
     if (job.approved_waiting_start === true) bits.push('等你按開始');
   }
@@ -628,6 +632,7 @@ function childRow(job, ctx, root) {
   const slot = slotOf(job);
   const right = [];
   if (job.state === 'ai_gone') right.push(h('span', { class: 'red' }, 'AI 沒在跑'));
+  else if (job.state === 'checking') right.push(checkingDue(job, ctx.now, ctx.tz));
   else if (slot === 'working') right.push(agoTag('idle', idleFrom(job.ai), ctx.now));
   const say = slot === 'finished'
     ? (job.delivered ? `做出了：${job.delivered}` : job.intended ? `原本想做：${job.intended}` : '')

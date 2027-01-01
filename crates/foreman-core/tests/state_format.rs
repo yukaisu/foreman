@@ -1147,11 +1147,30 @@ fn note_cases() -> Vec<(Note, &'static str)> {
                 key: "csv".into(),
                 picked: "CSV".into(),
                 how: "default".into(),
+                was: None,
             },
             concat!(
                 r#"{"kind":"question_answered","question":9,"text":"匯出成哪種格式？","#,
                 r#""key":"csv","picked":"CSV","how":"default"}"#
             ),
+        ),
+        (
+            Note::QuestionAnswered {
+                question: 9,
+                text: "匯出成哪種格式？".into(),
+                key: "json".into(),
+                picked: "JSON".into(),
+                how: "chosen".into(),
+                was: Some("CSV".into()),
+            },
+            concat!(
+                r#"{"kind":"question_answered","question":9,"text":"匯出成哪種格式？","#,
+                r#""key":"json","picked":"JSON","how":"chosen","was":"CSV"}"#
+            ),
+        ),
+        (
+            Note::Redone { step: 7, to: 3 },
+            r#"{"kind":"redone","step":7,"to":3}"#,
         ),
         (
             Note::WakeStarted {
@@ -1294,7 +1313,8 @@ fn note_index(note: &Note) -> usize {
         Note::Recovered { .. } => 62,
         Note::PressedForYou { .. } => 63,
         Note::Stalled { .. } => 64,
-        Note::DigestJoined { .. } => 65,
+        Note::Redone { .. } => 65,
+        Note::DigestJoined { .. } => 66,
     }
 }
 
@@ -1348,7 +1368,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 66, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 67, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

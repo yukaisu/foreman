@@ -360,8 +360,12 @@ const PINNED: &[(&str, &str)] = &[
         "f2a2ee0ee5bb363734df042dba73e8193b69b3ce251671fa8337d5ac4f337004",
     ),
     (
-        "079_digest_gather",
-        "f0ddec63c54dfe4c8b87cf3f29b9cd70edd56489d6c6751d827e9c5f732715e8",
+        "079_question_repick",
+        "f42b85f88e94b20e5d11074efd46a6e317786f6d8de8fae41aa16277f33c34c2",
+    ),
+    (
+        "080_digest_gather",
+        "0090d33093b6cb120ca818501c1f33844ce0352ae1367f577c08fabd35fc1397",
     ),
 ];
 
@@ -509,6 +513,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (77, BUILT_V18),
     (78, BUILT_V18),
     (79, BUILT_V18),
+    (80, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1313,11 +1318,11 @@ fn results_start_is_filled_from_the_last_update_and_left_alone() {
     assert_eq!(start(&empty), [], "新開的資料檔沒有更早的結果要藏");
 }
 
-/// 第 79 版重建每日整理那張表（一件能對到好幾則）：升級前的每一列原樣搬過去、沒有引用、不算攢的，每一則都還查得到開成哪件。
+/// 第 80 版重建每日整理那張表（一件能對到好幾則）：升級前的每一列原樣搬過去、沒有引用、不算攢的，每一則都還查得到開成哪件。
 #[test]
 fn old_digest_rows_survive_the_new_key() {
     let db = temp_dir("mig-digest-gather").join("foreman.db");
-    load_sample_then_upgrade(&db, 78, &MIGRATIONS[..78]);
+    load_sample_then_upgrade(&db, 79, &MIGRATIONS[..79]);
     let mut conn = Connection::open(&db).unwrap();
     conn.execute_batch(
         "INSERT INTO digest_jobs (job_id, date, key, url) VALUES
@@ -1752,6 +1757,8 @@ fn build_sample(db: &Path) -> String {
             due_hours: 24,
             undoable,
             needs_you,
+            why: None,
+            redo: None,
         };
         let asked = Said::Gave(Gave {
             lines: vec![("asks".to_string(), serde_json::json!("匯出前要問兩件事"))],

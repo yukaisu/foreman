@@ -13,6 +13,7 @@
 //   搬過來的：最上面的提醒寫全文與〔複製〕、頁尾額度、不重新整理也跟著變、重新整理後記得排法與篩選，寬 390 與 1200；截圖 work-moved-*.png
 //   每日整理：〔新〕、停在最新那天、換一天、按反應鈕後重畫、自動送一次看過、Esc 焦點回那顆，寬 390 與 1200；截圖 work-digest-*.png
 //   系統通知：件數、還沒看與看過的兩頁、〔看完了〕後移到看過的、看過那則看全文再回清單，寬 390 與 1200；截圖 work-notice-*.png
+//   另一個 AI 在查停下的原因：卡在執行中那區、寫最晚幾點有結果，點開有失敗卡與〔重試〕，寬 390 與 1200；截圖 work-checking-*.png
 //   還沒開成工作的事：入口件數、照專案分組、記一句、劃掉、拿回來後清單跟著變、不分專案不帶專案、展開、焦點回入口、沒配對按不動，寬 390 與 1280；截圖 work-notes-*.png
 //   原本首頁還在用的六樣：每日整理、步驟表換新版、系統通知、收尾、系統提醒全文、帳號額度，在新面板各找得到
 //   操作：點開、上下一件、展開、Esc、篩選（含從指揮線的說明只看它底下）、搜尋清單（已結束的、鍵盤、照清單走上下一件、找不到）、已結束、去別頁再按上一頁、頁尾不再連回原本的首頁、重抓後都還在、按住時不重畫、連不上
@@ -1552,7 +1553,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
         // 「這次沒有題」那張：同一件的面板內容拿掉題目。
         await page.route('**/api/panel?*', async (q) => {
           if (!empty || new URL(q.request().url()).searchParams.get('job') !== '460') return q.fallback();
-          const res = await q.fetch();
+          const res = await refetch(q);
+          if (!res) return;
           const json = await res.json();
           json.panel.summary.opinion.questions = [];
           await q.fulfill({ response: res, json });
@@ -1565,8 +1567,10 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const open = async () => {
       while (await page.locator('.fold-h[aria-expanded="false"]').count()) await page.locator('.fold-h[aria-expanded="false"]').first().click();
       await page.locator('#main [data-id="460"]').click();
+      // 秒數只防卡死：等看法那塊畫出來；沒等到由下面的檢查報
       await page.locator('.drawer .opn').waitFor({ timeout: 8000 }).catch(() => {});
-      await page.waitForTimeout(300);
+      // 秒數只防卡死：等抽屜滑進來的過場做完再量、再拍
+      await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'), null, { timeout: 5000 }).catch(() => {});
     };
     const look = async (what) => {
       const { hscroll, csp, findings } = await measure(page, MIN_PX);
@@ -1591,10 +1595,14 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok(note.includes('這一版的 2 題還沒從這裡送出') && note.includes('要算數先按〔送出選的〕'), '〔談完了〕旁該多一句幾題還沒送出');
     await look('有題');
     await page.locator('[data-k="opn:0:yes"]').click();
-    await page.waitForTimeout(200);
+    // 秒數只防卡死：等底下那句改成選了 1 題；沒等到由下一句報
+    await page.locator('.opn-f span', { hasText: '選了 1 題' }).waitFor({ timeout: 5000 }).catch(() => {});
     ok((await text('.opn-f span')) === '選了 1 題，共 2 題' && !(await page.locator('[data-k="opn:send"]').isDisabled()), '選了一題該寫選了 1 題、〔送出選的〕按得動');
     await look('選了一部分');
     await page.locator('[data-k="opn:all"]').click();
+    // 秒數只防卡死：等兩題都點起來；沒等到由下一句報
+    await page.waitForFunction(() => document.querySelectorAll('.opn-o[aria-checked="true"]').length === 2, null, { timeout: 5000 }).catch(() => {});
+    // 秒數證明沒發生：〔全部照建議〕按完不會送出任何一筆
     await page.waitForTimeout(700);
     ok((await page.locator('.opn-o[aria-checked="true"]').count()) === 2 && sent.length === 0, `〔全部照建議〕該只點起來兩題、不送出（送了 ${sent.length} 筆）`);
     await page.keyboard.press('Escape');
@@ -2223,6 +2231,47 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
+  // 停下後另一個 AI 還在查原因（checking）：卡在執行中那區、轉圈、寫最晚幾點有結果，不算需要你處理；
+  // 點開照樣有失敗卡（「另一個 AI」那列）與〔重試〕（B21）。卡與點開各量一次字級、對比、切字，各截一張 work-checking-*.png。
+  async function checking(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const at = `另一個 AI 在查 寬 ${width}`;
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`${at}：${what}`); };
+    const id = (await loadFx('trouble')).snapshot.jobs.find((j) => j.state === 'checking')?.id;
+    if (!id) return { ...r, bad: [`${at}：trouble 找不到另一個 AI 在查的那件，重產情境了嗎`] };
+    const p = await openWork(b, width, 'trouble');
+    const { page } = p;
+    await ready(page);
+    while (await page.locator('.fold-h[aria-expanded="false"]').count()) await page.locator('.fold-h[aria-expanded="false"]').first().click();
+    const look = async (what) => {
+      await page.mouse.move(0, 0);
+      // 秒數只防卡死：等顏色與位置的過場做完（頁面上沒有還在跑的動畫）再量；沒等到照量，由量到的報。
+      await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'), null, { timeout: 5000 }).catch(() => {});
+      const { hscroll, csp, findings } = await measure(page, MIN_PX);
+      if (hscroll) r.bad.push(`${at} ${what}：橫向捲動`);
+      for (const c of csp) r.bad.push(`${at} ${what}：安全設定攔截 ${c}`);
+      for (const f of findings.filter((x) => !(width < 640 && x.detail === '0px')).slice(0, 5)) r.bad.push(`${at} ${what}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
+      for (const f of await page.evaluate(layoutFaults)) ok(false, `${what}：${f}`);
+      await snap(page, { path: join(out, `work-checking-${what}-${width}.png`) });
+    };
+    const card = page.locator(`#main [data-id="${id}"]`);
+    const text = (await card.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    ok(text.includes('另一個 AI 在查停下的原因') && /最晚 \S+ 有結果/.test(text), `#${id} 的卡該寫在查與最晚幾點有結果，現在「${text.slice(0, 80)}」`);
+    ok((await card.locator('.runl .spin').count()) === 1 && (await card.locator('.need').count()) === 0, `#${id} 的卡該在轉圈、不寫需要你處理`);
+    const cut = await card.evaluate((el) => [...el.querySelectorAll('*')].filter((e) => e.getClientRects().length && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflow !== 'visible').map((e) => e.className));
+    ok(!cut.length, `#${id} 的卡有字被切到 ${cut}`);
+    await card.scrollIntoViewIfNeeded();
+    await look('card');
+    await card.click();
+    // 秒數只防卡死：等點開的內容畫出失敗卡「另一個 AI」那列；沒等到由下一句報。
+    await page.waitForFunction(() => document.querySelector('.sb')?.innerText.includes('正在查原因'), null, { timeout: 10_000 }).catch(() => {});
+    ok((await page.locator('.sb').innerText().catch(() => '')).includes('正在查原因'), '點開該有失敗卡「另一個 AI」那列（正在查原因）');
+    ok((await page.locator('#drawer [data-button="B21"]').count()) > 0, '點開該有〔重試〕');
+    await look('open');
+    await finish(p, r);
+    return r;
+  }
+
   // 原本首頁 12-30 還在用的六樣，新面板各找得到一次。額度用有帳號的 normal；系統提醒另外塞一則。
   async function parity(b) {
     const r = { bad: [], consoleErrors: [], n: 0 };
@@ -2256,6 +2305,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ...[390, 1200].map((w) => ({ name: `新面板每日整理 寬 ${w}`, go: (b) => digesting(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板系統通知 寬 ${w}`, go: (b) => notices(b, w) })),
     { name: '新面板找得到原本首頁的六樣', go: parity },
+    ...[390, 1200].map((w) => ({ name: `新面板另一個 AI 在查 寬 ${w}`, go: (b) => checking(b, w) })),
     ...[390, 845, 1920].map((w) => ({ name: `新面板搜尋清單 寬 ${w}`, go: (b) => finding(b, w) })),
     ...[390, 1200].map((w) => ({ name: `新面板新的與看過的 寬 ${w}`, go: (b) => turns(b, w) })),
     ...[390, 845, 1200, 1920].map((w) => ({ name: `新面板小事清單 寬 ${w}`, go: (b) => small(b, w) })),

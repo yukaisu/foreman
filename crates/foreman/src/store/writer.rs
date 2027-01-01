@@ -1300,7 +1300,9 @@ fn serve(
                 let result = apply::question(&mut conn, clock(), &w);
                 let job = match &*w {
                     QuestionWrite::Answer(a) => a.job,
-                    QuestionWrite::Rediscuss { job, .. } | QuestionWrite::Due { job, .. } => *job,
+                    QuestionWrite::Rediscuss { job, .. }
+                    | QuestionWrite::Due { job, .. }
+                    | QuestionWrite::Repick { job, .. } => *job,
                 };
                 out.answer(&mut conn, reply, result, |done| match done {
                     QuestionDone::Answered(a) => vec![job_changed(job, a.version)],
@@ -1805,7 +1807,7 @@ impl Request {
             },
             Request::Question(w, _) => match &**w {
                 QuestionWrite::Answer(a) => a.how.by(),
-                QuestionWrite::Rediscuss { .. } => By::Web,
+                QuestionWrite::Rediscuss { .. } | QuestionWrite::Repick { .. } => By::Web,
                 QuestionWrite::Due { .. } => By::Program,
             },
             Request::OpenChildren(..)

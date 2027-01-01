@@ -451,6 +451,14 @@ pub enum Event {
     HandBack {
         collected: bool,
     },
+    /// 使用者把到期照預設答掉的一題改選了：回到問那題的第 `to` 格重做，`note` 是給那一格 AI 的一句（程式組的）。
+    /// 在跑的叫停。`to` 不能在現在這一格之後，也不能在走過的合併那格（含）之前：合併過就不准退回合併之前，
+    /// 擋在這裡（`redo`），之後別的入口送也一樣。只收資料檔那層改選那筆交易送的（`foreman` 的 `store/apply.rs`
+    /// 的 `repick`），一般入口送的拒絕（同 `Answered`）。
+    Redo {
+        to: usize,
+        note: String,
+    },
 }
 
 /// 接下來要做的事。動手的一方自己從表讀提示詞、時限，這裡不抄。
@@ -871,6 +879,15 @@ pub enum Note {
         key: String,
         picked: String,
         how: String,
+        /// 改選時原本那個選項的字；第一次答（含到期照預設）沒有。舊紀錄沒有這欄。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        was: Option<String>,
+    },
+    /// 改選了一題，從第 `step` 格回到問那題的第 `to` 格重做（`Event::Redo`）。不是使用者的話：使用者按的那下記在
+    /// 同一筆的 `QuestionAnswered`（`how` 是 `chosen`），這筆只記工作往回走；先前按過的〔合併〕同意也認它收回（`store/grant.rs`）。
+    Redone {
+        step: usize,
+        to: usize,
     },
     /// 統籌工作（停在第 `step` 格）叫 AI 起來看；`run` 是那次執行、`entry` 是第幾次進格。
     WakeStarted {
@@ -1058,7 +1075,8 @@ impl Event {
             | Event::Wake { .. }
             | Event::AfterCancelled { .. }
             | Event::SetCriteria { .. }
-            | Event::HandBack { .. } => None,
+            | Event::HandBack { .. }
+            | Event::Redo { .. } => None,
         }
     }
 }
@@ -1588,6 +1606,20 @@ impl<'a> Walk<'a> {
             {
                 self.hand_back(step, *collected)?;
             }
+            // 改選：在跑的叫停（那次執行由資料檔那層收成 halted），回到問那題的那一格。
+            (S::Running { step, run }, Event::Redo { to, note }) => {
+                self.redo(step, *to, note)?;
+                self.effects.push(Effect::Stop { step, run });
+            }
+            (
+                S::Ready { step }
+                | S::WaitingYou {
+                    step,
+                    why: Why::Gate | Why::Failed { .. } | Why::Broken { .. },
+                    ..
+                },
+                Event::Redo { to, note },
+            ) => self.redo(step, *to, note)?,
             (_, Event::SetCriteria { items, why }) => self.set_criteria(items, why)?,
             (_, Event::Cancel) => {
                 let d = cancel(&self.job)?;
@@ -2384,6 +2416,27 @@ impl<'a> Walk<'a> {
                 self.job.status = Status::Cancelled;
             }
         }
+        Ok(())
+    }
+
+    /// 改選：從第 `s` 格回到第 `to` 格。「合併過就不准退回合併之前」擋在這裡，跟狀態改寫放同一個函式：
+    /// 不管哪個入口送都擋得到（拿掉 `tests/decide_random.rs` 的改選斷言會紅）。
+    /// 從回到的那一格到現在這一格的退回次數（含衝突的）重新算，跟關卡退回一樣。
+    fn redo(&mut self, s: usize, to: usize, note: &str) -> Result<(), Refusal> {
+        if to > s || to >= self.table.steps.len() {
+            return Err(Refusal::NotNow);
+        }
+        if let Some(name) = crate::switch::passed_one_way(&self.job, self.table)
+            && to <= self.index(name)?
+        {
+            return Err(Refusal::NotNow);
+        }
+        self.job.backs.retain(|k, _| !(to..=s).contains(k));
+        self.job.conflicts.retain(|k, _| !(to..=s).contains(k));
+        self.job.lost.remove(&s);
+        self.give_feedback(to, note.to_string(), false);
+        self.notes.push(Note::Redone { step: s, to });
+        self.job.status = Status::Ready { step: to };
         Ok(())
     }
 

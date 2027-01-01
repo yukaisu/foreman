@@ -159,7 +159,7 @@ test('AI 讀過、只是沒人分的話：主要那顆不換成退回去修，�
   assert.deepEqual(merge.read, merge.none);
   assert.deepEqual([merge.read.main, merge.unread.main], ['B24', 'B26']);
   // 停在合併那格的失敗卡：缺你按〔合併〕的，與按〔放行重跑〕就會合的。
-  for (const [name, id, go] of [['trouble', 465, 'B24'], ['from-store', 50, 'B21']]) {
+  for (const [name, id, go] of [['trouble', 465, 'B24'], ['from-store', 51, 'B21']]) {
     const card = pick(name, id);
     assert.deepEqual(card.read, card.none, `${name} #${id}`);
     assert.equal(card.read.filled, '');
@@ -663,4 +663,32 @@ test('討論交看法的題：都不先點好，〔全部照建議〕不送出�
   assert.match(block().textContent, /這次沒有要你決定的/);
   assert.equal(byK(block(), 'opn:send'), null);
   assert.doesNotMatch(foot(460).textContent, /還沒從這裡送出/);
+});
+
+// 停下後另一個 AI 還在查原因（checking）：分組在做組，點開的按鈕照等你的失敗卡給，〔重試〕（B21）照樣按得到。
+test('另一個 AI 在查停下的原因：點開的按鈕跟停下等你時一樣，有〔重試〕', () => {
+  const fx = structuredClone(fixtures.find(([n]) => n === 'trouble')[1]);
+  show(fx);
+  const parts = jobView(471).parts();
+  assert.equal(parts.kind, 'failed');
+  assert.ok(parts.line.map(codeOf).includes('B21'));
+  // 跟同一件已經列給你（failed）時給的一樣。
+  Object.assign(jobOf(471), { state: 'failed', version: jobOf(471).version + 1 });
+  assert.deepEqual(parts.line.map(codeOf), jobView(471).parts().line.map(codeOf));
+});
+
+// 總表那一列：在做組，寫另一個 AI 在查、最晚幾點有結果；沒有紅色「失敗了」標籤，也不寫多久沒動。
+test('另一個 AI 在查停下的原因：總表那列沒有類別標籤，寫最晚幾點有結果、不寫多久沒動', async () => {
+  const { jobRow } = await import('../js/rows.js');
+  const fx = structuredClone(fixtures.find(([n]) => n === 'trouble')[1]);
+  const s = show(fx);
+  const ctx = { up: true, snapshot: s, now: fx.now, tz: 'Asia/Taipei', isOpen: () => false, toggle() {}, keep() {}, children: {}, above: {}, sel: null, openJob() {}, openRev() {}, openReport() {}, reveal: null };
+  const row = jobRow(jobOf(471), 'working', ctx);
+  assert.equal(row.querySelector('.kind'), null);
+  assert.equal(row.querySelector('[data-ago]'), null);
+  assert.equal(row.querySelector('.l2').textContent.includes('另一個 AI 在查停下的原因'), true);
+  assert.match(row.querySelector('.right').textContent, /^最晚 \d\d:\d\d 有結果/);
+  // 同一件列給你之後才有紅色標籤。
+  const failed = jobRow({ ...jobOf(471), state: 'failed' }, 'you', ctx);
+  assert.equal(failed.querySelector('.kind')?.textContent, '失敗了');
 });

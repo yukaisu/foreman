@@ -33,7 +33,9 @@ function state(c) {
   if (c.kind === 'need') return h('span', { class: 'need' }, c.say, sep(), c.val);
   const halt = Number.isFinite(c.halt);
   if (c.kind === 'run' && halt && !c.off) return h('span', { class: 'halt' }, icon('w-pause', ''), haltText(c));
-  if (c.kind === 'run') return h('span', { class: `runl${c.spin ? '' : ' off'}` }, c.spin ? spin() : null, c.say, halt ? h('span', { class: 'moved' }, haltText(c)) : c.spin && c.moved ? h('span', { class: 'moved' }, c.moved) : null);
+  // 轉圈那種接在後面的：AI 多久前有動靜（moved），另一個 AI 在查停下原因的寫最晚幾點有結果（val）。
+  const after = c.spin ? c.moved ?? c.val : null;
+  if (c.kind === 'run') return h('span', { class: `runl${c.spin ? '' : ' off'}` }, c.spin ? spin() : null, c.say, halt ? h('span', { class: 'moved' }, haltText(c)) : after ? h('span', { class: 'moved' }, after) : null);
   return h('span', { class: 'why' }, icon(c.kind === 'done' ? 'w-check' : `w-${c.icon}`, ''), c.say, c.val ? h('span', { class: 'v' }, c.val) : null);
 }
 

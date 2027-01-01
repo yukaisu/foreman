@@ -1277,9 +1277,9 @@ problem_kinds![
     UnknownCode,
     // 不在本週卻有 `state` 或 `you`（讀不出來除外）
     OutsideWeek,
-    // `state` 是等你、晚點提醒、失敗三組之一，`you` 卻是 null；或反過來
+    // `state` 是等你、晚點提醒、失敗、另一個 AI 在查四種之一，`you` 卻是 null；或反過來
     YouVsState,
-    // `state` 是 `failed`，`you.kind` 卻不是 `failed` 或 `unreadable`
+    // `state` 是 `failed`，`you.kind` 卻不是 `failed` 或 `unreadable`；或 `state` 是 `checking`，`you.kind` 不是 `failed`
     FailedKind,
     // 讀不出來的那件：`state` 不是 `failed`、`blocks_ai` 不是 null，或給了要從狀態算的欄位
     Unreadable,
@@ -1760,7 +1760,8 @@ impl Checker<'_> {
                 format!("去處是 {place:?}，state 與 you 要是 null"),
             );
         }
-        let needs = matches!(state, Some("needs_you" | "snoozed" | "failed"));
+        // `checking`（另一個 AI 在查停下的原因）放在做組，`you` 照樣有值，點開照畫失敗卡。
+        let needs = matches!(state, Some("needs_you" | "snoozed" | "failed" | "checking"));
         if needs != you.is_some() {
             self.push(
                 at,
@@ -1776,6 +1777,13 @@ impl Checker<'_> {
                 at,
                 ProblemKind::FailedKind,
                 format!("state 是 failed，you.kind 是 {ykind:?}"),
+            );
+        }
+        if state == Some("checking") && ykind != Some("failed") {
+            self.push(
+                at,
+                ProblemKind::FailedKind,
+                format!("state 是 checking，you.kind 是 {ykind:?}"),
             );
         }
         if unreadable {
@@ -2434,8 +2442,12 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             b("normal", Some(418), |j| j["state"] = json!("needs_you")),
             b("normal", Some(412), |j| j["you"] = Value::Null),
             b("normal", Some(418), |j| j["you"] = report_you()),
+            b("trouble", Some(471), |j| j["you"] = Value::Null),
         ],
-        FailedKind => vec![b("normal", Some(412), |j| j["state"] = json!("failed"))],
+        FailedKind => vec![
+            b("normal", Some(412), |j| j["state"] = json!("failed")),
+            b("normal", Some(412), |j| j["state"] = json!("checking")),
+        ],
         Unreadable => vec![
             b("trouble", Some(450), |j| {
                 j["progress"] = json!({"track": "work", "at": 1});
@@ -2723,11 +2735,11 @@ fn broken_cases(kind: ProblemKind) -> Vec<Broken> {
             b("normal", Some(413), |j| {
                 j["buttons"]["B12"]["check"]["question"] = json!(89);
             }),
-            b("from-store", Some(34), |j| {
+            b("from-store", Some(35), |j| {
                 j["buttons"].as_object_mut().unwrap().remove("B66");
             }),
-            b("from-store", Some(34), |j| j["held"][0]["until"] = json!(1)),
-            b("from-store", Some(34), |j| {
+            b("from-store", Some(35), |j| j["held"][0]["until"] = json!(1)),
+            b("from-store", Some(35), |j| {
                 j["held"][0]["input"] = json!({"know": "some"})
             }),
         ],

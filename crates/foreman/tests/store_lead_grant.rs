@@ -1505,6 +1505,8 @@ fn a_plan_that_will_be_written_again_is_not_the_old_one() {
                     due_hours: 1,
                     undoable: true,
                     needs_you: Some(false),
+                    why: None,
+                    redo: None,
                 };
                 let said = Said::Gave(Gave {
                     questions: vec![question],

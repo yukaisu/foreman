@@ -2,7 +2,7 @@
 // 外框在 panel.js；面板內容打開時才向後端要（source.js 的 panel、file），按鈕跟列上同一套（rows.js 的 button），
 // 句子怎麼組在 text.js。拿不到內容時面板照樣打開，寫原因與〔再試一次〕。
 import { h, fill, icon, okLink, okSrc } from './dom.js';
-import { fromLeftover, kindOf, onBoard, slotOf } from './board.js';
+import { asYou, fromLeftover, kindOf, onBoard, slotOf } from './board.js';
 import { renderMd } from './md.js';
 import { waitingWords, unreadWords, wordsHead, talkingLine, settleLabel, askedQuestion, chatHint, GATE_SAY, shownQuestion, conclusionNotes, takeWords, unreadText, childLine, clock, criteriaChanges, criteriaHead, criteriaStale, criteriaVerdict, decided, howRow, howTop, planHalves, returnAsk, deniedAct, deniedWho, headline, judgedWhen, labelPassText, lookLine, lookOff, passedBy, UNLESS_ASKED, KIND_LABEL, mergeHeld, moreSkipped, prText, resumedText, snoozeText, testNames, onlyHere, onlyHereText, testLines, testsNote, testsVerdict, reviewedLine, returnedText, allMet, stoppedAtMerge, throughLine, agreedLine, othersOf, unseenOf, seenText, unreviewedText, waitsText, whyText, retryBy, retryName, whenLabel, checkupText, stallText, withCodes, withCodesFirstLine } from './text.js';
 import { draft, dropFilled, dropHint, fillDraft, hintFor, markSeen, resultFor, setDraft } from './act.js';
@@ -387,8 +387,8 @@ function summaryBody(job, data, ctx) {
   const S = s && typeof s === 'object' ? s : {};
   const none = data ? 'AI 還沒寫' : null;
   const slot = slotOf(job);
-  const isYou = slot === 'you' || slot === 'snoozed';
-  const kind = isYou ? kindOf(job) : null;
+  // 另一個 AI 還在查停下原因的（checking）分組在做組，點開照樣畫失敗卡。
+  const kind = asYou(job) ? kindOf(job) : null;
   const y = job.you ?? {};
   const d = y.detail ?? {};
   const asks = str(y.asks);
@@ -609,7 +609,8 @@ function testsBody(job, t, ctx) {
     ? '同一個測試這件工作第二次時好時壞，已停下等你。'
     : '第一次沒過，單獨重跑一次就過了，這一輪照樣算過。同一個測試下次再這樣，就停下來找你。');
   // 工作現在停著（停在檢查那格，或退回次數用完）就寫停下的原因；還在修就寫已退回。不寫第幾次：面板資料沒有退回次數。
-  const halted = job.state === 'failed';
+  // 另一個 AI 還在查原因的（checking）也是停著，不寫「已退回給 AI 修」。
+  const halted = job.state === 'failed' || job.state === 'checking';
   const stopWhy = halted ? str(withCodesFirstLine(job.you?.detail?.raw))?.split('\n')[0] ?? null : null;
   const redSec = sec('red', `沒過 ${red.length} 個`, 'bad', red, halted
     ? `單獨重跑一次也沒過，已停下等你${stopWhy ? `：${stopWhy}` : '。'}`
@@ -1097,7 +1098,8 @@ export function footParts(job, ctx, entry = null) {
   const rs = { ...rowState(job.id), job };
   const tip = hintFor(job);
   const slot = slotOf(job);
-  const isYou = slot === 'you' || slot === 'snoozed';
+  // 另一個 AI 還在查停下原因的（checking）分組在做組，按鈕照等你的給（〔重試〕、〔送回去修〕這些）。
+  const isYou = asYou(job);
   const kind = isYou ? kindOf(job) : null;
   const d = job.you?.detail ?? {};
   const line = [];

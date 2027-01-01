@@ -1890,6 +1890,10 @@ impl<V: Services> Watcher<V> {
             staging,
             quota_pause: self.config.quota_pause,
             answers,
+            picks: self
+                .reader
+                .picks_for_order(job, step, entry)
+                .map_err(later)?,
             // 每個 AI 格子都准問（交回指揮線的第 2 題照甲先做：不在步驟表逐格寫）；只有升版檢查關掉（`Config::may_ask`）。
             may_ask: self.config.may_ask && table.name != ASK_TABLE,
             asking: (self.config.may_ask && table.name != ASK_TABLE)
@@ -2087,6 +2091,7 @@ impl<V: Services> Watcher<V> {
             staging: None,
             quota_pause: self.config.quota_pause,
             answers: Vec::new(),
+            picks: Vec::new(),
             may_ask: false,
             asking: None,
             chat,

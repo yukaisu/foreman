@@ -211,7 +211,7 @@ fn readable(
     let table = r.table.as_ref().or(finished.as_ref());
     let steps = Steps::new(table);
     let waiting = super::waiting(&ctx.db, reader, &[r]);
-    let status = text::where_at(r, waiting.get(&job), &steps);
+    let status = text::where_at(r, waiting.get(&job), &steps, super::now());
     let ai = reader.ai(job, super::now())?;
     let running = !waiting.contains_key(&job) && ai.is_some_and(|(a, _)| a.running == Some(true));
 
@@ -474,7 +474,7 @@ fn child(reader: &Reader, id: JobId) -> Result<String, StoreError> {
             format!("{name}  讀不出來 · {}", u.title)
         }
         Some(Read::Ok(r)) => {
-            let at = text::where_at(&r, None, &Steps::new(r.table.as_ref()));
+            let at = text::where_at(&r, None, &Steps::new(r.table.as_ref()), super::now());
             let at = match r.row.place {
                 Place::ThisWeek | Place::Done | Place::Dropped => at,
                 p => format!("{}，{at}", text::place(p)),

@@ -208,6 +208,8 @@ impl Door {
             | Event::Stalled { .. }
             // 交還只由交還那筆交易自己送（`store/loan.rs`），不走指令通道。
             | Event::HandBack { .. }
+            // 改選只由網頁〔確定改選〕那筆交易自己送（`store/apply.rs` 的 `repick`），不走指令通道。
+            | Event::Redo { .. }
             | Event::AfterCancelled { .. } => return Err(StoreError::Refused(Refusal::NotNow)),
         };
         act.editor = self.gate(&ask, only_you)?;

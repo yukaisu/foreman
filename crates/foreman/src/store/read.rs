@@ -2501,7 +2501,23 @@ impl Reader {
                     Waiting::AllDone => all_done,
                     _ => row.waiting_since,
                 };
-                Some(You { need, since })
+                // 停下出錯、另一個 AI 還在查：查完可能由程式自己處理的，藏到查原因那列的「最晚」為止（`checkup::hidden_until`）。
+                let hidden = match &need.waiting {
+                    Waiting::Failed { .. } => checkup::hidden_until(
+                        &self.conn,
+                        id,
+                        &row.job.status,
+                        &table,
+                        row.place,
+                        row.started,
+                    ),
+                    _ => None,
+                };
+                Some(You {
+                    need,
+                    since,
+                    hidden,
+                })
             }
         };
         let progress = progress(&table, &row.job);
@@ -2627,6 +2643,16 @@ impl Reader {
             });
         }
         Ok(out)
+    }
+
+    /// 這件 AI 先替使用者選的題，給第 `step` 格第 `entry` 次進格的派工單（`picks::for_order`）。
+    pub fn picks_for_order(
+        &self,
+        job: JobId,
+        step: usize,
+        entry: u32,
+    ) -> Result<Vec<super::said::Picked>, StoreError> {
+        super::picks::for_order(&self.conn, job, step, entry)
     }
 
     /// 開著、`since` 早於 `before` 的「等 10 秒送不出去」提醒有幾則（有才叫寫入那邊收）。

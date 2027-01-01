@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use foreman_core::decide::{Status, Why};
-use foreman_core::recover::{Answer, Hold, NoFix, Plan, Seen, fix_to, plan};
+use foreman_core::recover::{self, Answer, Hold, NoFix, Plan, Seen, fix_to, plan};
 use foreman_core::table::{Table, parse};
 use std::collections::BTreeSet;
 
@@ -368,8 +368,13 @@ fn fixable_in_plan() {
         merge_pressed: false,
         ..clear()
     };
+    // 合併那格、PR 已經合進去了：退回去改也進不了這個 PR。
+    let merged = Seen {
+        merged: true,
+        ..clear()
+    };
     // 說明, 停在哪格, 怎麼停, 看到的, 該判成什麼。
-    let cases: [(&str, &str, Why, Seen, Plan); 7] = [
+    let cases: [(&str, &str, Why, Seen, Plan); 8] = [
         ("跑檢查沒做完", "checks", broken(), clear(), code),
         (
             "不在本週先等",
@@ -400,6 +405,13 @@ fn fixable_in_plan() {
             Plan::Wait(Hold::NoReader),
         ),
         ("合併那格沒按過合併", "merge", failed(), unpressed, code),
+        (
+            "合併那格 PR 已經合進去",
+            "merge",
+            failed(),
+            merged,
+            Plan::Wait(Hold::AlreadyMerged),
+        ),
         // 審查 AI 判不過：重跑不收，改得了照退回處退。
         ("審查判不過", "code-review", failed(), clear(), code),
     ];
@@ -410,4 +422,111 @@ fn fixable_in_plan() {
             "{name}"
         );
     }
+}
+
+/// 查的 AI 會回的三種都在 `Answer::ALL`：少一種，`may_act` 就漏試那一種，該藏的停下會馬上吵使用者。
+#[test]
+fn answer_all_has_every_answer() {
+    let all = BTreeSet::from(Answer::ALL.map(|a| format!("{a:?}")));
+    let want = BTreeSet::from(["Again", "Fixable", "You"].map(String::from));
+    assert_eq!(all, want);
+    // 多一種答案時這裡編不過，逼人把它加進 `ALL`。
+    for a in Answer::ALL {
+        match a {
+            Answer::Again | Answer::Fixable | Answer::You => {}
+        }
+    }
+}
+
+/// 還沒查完之前先不列給使用者的判法（`may_act`）：三種答案代進判斷表，有一種會讓程式自己動手才回真。
+/// 一定等你的（不該動的檔變了、一個測試都沒跑到、這一格自動處理過、不在本週、不是停在出錯）回假；
+/// 只有「再跑一次」或只有「改得了」會動手的，各自也算（拿掉任一種答案的試法，其中一列紅）。
+#[test]
+fn may_act_each_row() {
+    let t = table();
+    let rows: [(&str, Status, Seen, bool); 11] = [
+        ("程式格子沒做完", at(&t, "prog", broken()), clear(), true),
+        (
+            "程式格子不過：只有再跑一次會動手",
+            at(&t, "prog", failed()),
+            clear(),
+            true,
+        ),
+        (
+            "AI 格子不過：只有改得了會動手",
+            at(&t, "ai", failed()),
+            clear(),
+            true,
+        ),
+        (
+            "合併那格不過、沒寫退回處：三種都等",
+            at(&t, "merge", failed()),
+            clear(),
+            false,
+        ),
+        (
+            "不該動的檔變了",
+            at(&t, "prog", broken()),
+            Seen {
+                tools_changed: true,
+                ..clear()
+            },
+            false,
+        ),
+        (
+            "一個測試都沒跑到",
+            at(&t, "prog", broken()),
+            Seen {
+                no_tests: true,
+                ..clear()
+            },
+            false,
+        ),
+        (
+            "這一格自動處理過一次",
+            at(&t, "prog", broken()),
+            Seen {
+                done_once: true,
+                ..clear()
+            },
+            false,
+        ),
+        (
+            "不在本週或沒按過開始",
+            at(&t, "prog", broken()),
+            Seen {
+                may_go: false,
+                ..clear()
+            },
+            false,
+        ),
+        (
+            "合併那格沒按過現在這一版",
+            at(&t, "merge", broken()),
+            Seen {
+                merge_pressed: false,
+                ..clear()
+            },
+            false,
+        ),
+        ("停在關卡", at(&t, "gate", Why::Gate), clear(), false),
+        ("在跑", Status::Running { step: 0, run: 7 }, clear(), false),
+    ];
+    for (name, status, seen, want) in rows {
+        assert_eq!(recover::may_act(&t, &status, &seen), want, "{name}");
+    }
+}
+
+/// 合併那格：PR 還開著時「改得了」會自己退回去修，所以藏；PR 已經合進去、三種答案都等你，不藏。
+/// 拿掉判斷表裡「PR 已經合進去」那道，第二列紅（查完判等你，卻藏到最晚才列）。
+#[test]
+fn may_act_at_merge_sees_merged() {
+    let t = real();
+    let s = at(&t, "merge", failed());
+    assert!(recover::may_act(&t, &s, &clear()), "PR 還開著");
+    let merged = Seen {
+        merged: true,
+        ..clear()
+    };
+    assert!(!recover::may_act(&t, &s, &merged), "PR 已經合進去");
 }
