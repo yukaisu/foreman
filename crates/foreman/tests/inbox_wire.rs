@@ -269,6 +269,7 @@ fn every_ask() -> Vec<Ask> {
             pr_title: None,
             keep_running: None,
             only_you: None,
+            merge_behind: false,
         }),
         Ask::SetProject(foreman::store::Project {
             name: "demo".to_string(),
@@ -285,6 +286,7 @@ fn every_ask() -> Vec<Ask> {
             pr_title: None,
             keep_running: Some(vec!["bin/".to_string()]),
             only_you: Some(vec!["hooks/".to_string(), "bin/wf*".to_string()]),
+            merge_behind: true,
         }),
         Ask::WebPair,
         Ask::WebPairStage,
@@ -1081,8 +1083,8 @@ const SAMPLES: &str = r#"
 {"format":45,"schema":13,"ask":{"edit_brief":{"job":21,"purpose":"看得到哪家店有貨","about":null,"clash":"計畫第 2 節","why":"改了主意","seen":4}}}
 {"format":45,"schema":13,"ask":{"pick_upgrade":{"upgrade":4,"job":3,"choice":"a","seen":4}}}
 {"format":45,"schema":13,"ask":{"undo_upgrade":{"upgrade":4,"job":2,"why":"不用補看","seen":5}}}
-{"format":45,"schema":13,"ask":{"set_project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":null,"pick":null,"ui_paths":null,"lessons":null,"pr_title":null,"keep_running":null,"only_you":null}}}
-{"format":45,"schema":13,"ask":{"set_project":{"name":"demo","path":"/work/demo","remote":null,"branch":"main","checks":"check.sh","pick":[{"paths":["web/"],"run":["web"]}],"ui_paths":["web/"],"lessons":"/work/lessons.md","pr_title":null,"keep_running":["bin/"],"only_you":["hooks/","bin/wf*"]}}}
+{"format":45,"schema":13,"ask":{"set_project":{"name":"demo","path":"/work/demo","remote":"https://github.com/o/demo","branch":"main","checks":null,"pick":null,"ui_paths":null,"lessons":null,"pr_title":null,"keep_running":null,"only_you":null,"merge_behind":false}}}
+{"format":45,"schema":13,"ask":{"set_project":{"name":"demo","path":"/work/demo","remote":null,"branch":"main","checks":"check.sh","pick":[{"paths":["web/"],"run":["web"]}],"ui_paths":["web/"],"lessons":"/work/lessons.md","pr_title":null,"keep_running":["bin/"],"only_you":["hooks/","bin/wf*"],"merge_behind":true}}}
 {"format":45,"schema":13,"ask":"web_pair"}
 {"format":45,"schema":13,"ask":"web_pair_stage"}
 {"format":45,"schema":13,"ask":"web_off"}
@@ -1224,8 +1226,8 @@ fn every_line_matches_the_frozen_sample_word_for_word() {
         SAMPLES.trim(),
         "改了通道格式：FORMAT 加一，再更新樣本。現在印出來的是：\n{got}"
     );
-    // 樣本是照第 54 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
-    assert_eq!(FORMAT, 54, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
+    // 樣本是照第 55 版寫的：格式號加一後這裡要跟著改，提醒樣本也重抄過。
+    assert_eq!(FORMAT, 55, "FORMAT 改了：樣本要跟著重抄，再改這裡的數字");
 }
 
 #[test]

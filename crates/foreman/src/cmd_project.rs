@@ -107,6 +107,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             let (keep_lessons, keep_pr_title) = (set.lessons.is_none(), set.pr_title.is_none());
             let keep_running = set.keep_running.is_none();
             let keep_only_you = set.only_you.is_none();
+            let behind_said = set.merge_behind;
             let mut project = match check(*set) {
                 Ok(p) => p,
                 Err(all) => {
@@ -165,6 +166,8 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                 }
                 None => false,
             };
+            let behind_before = old.as_ref().is_some_and(|o| o.merge_behind);
+            keep_merge_behind(old.as_ref(), &mut project, behind_said);
             let had = (old.as_ref()).and_then(|o| o.only_you.clone());
             if keep_only_you {
                 project.only_you.clone_from(&had);
@@ -234,7 +237,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             } else {
                 Vec::new()
             };
-            // 哪些檔算畫面、教訓檔、PR 標題的格式、換檔時不用等的程式、等你本人按合併的檔跟跑不跑得起來無關，只改它們不用重查（`set_project` 也不清查過的結果）。
+            // 哪些檔算畫面、教訓檔、PR 標題的格式、換檔時不用等的程式、等你本人按合併的檔、落後主分支照合跟跑不跑得起來無關，只改它們不用重查（`set_project` 也不清查過的結果）。
             let same = old.is_some_and(|old| {
                 let now = project.clone();
                 Project {
@@ -243,6 +246,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
                     pr_title: now.pr_title,
                     keep_running: now.keep_running,
                     only_you: now.only_you,
+                    merge_behind: now.merge_behind,
                     ..old
                 } == project
             });
@@ -280,6 +284,9 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
             }
             if let Some(keep) = &project.keep_running {
                 say(&format!("換檔時不用等的程式：{}", keep.join("、")));
+            }
+            if let Err(code) = say_merge_behind(&ctx, &project.name, behind_before, behind_said) {
+                return code;
             }
             // 印合起來的：同一個 repo 用別的名字登記過的也算（`only_you::list_for`）。
             let all = match open_reader(&ctx.db)
@@ -458,6 +465,8 @@ struct Set {
     keep_running: Option<Option<Vec<String>>>,
     /// 同 `checks`，`--no-only-you` 與 `--only-you`。
     only_you: Option<Option<Vec<String>>>,
+    /// `None`：沒說，沿用上次的；`Some(true)`：`--merge-behind`；`Some(false)`：`--no-merge-behind`。
+    merge_behind: Option<bool>,
 }
 
 struct Parsed {
@@ -479,8 +488,8 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
         let text = arg.to_string_lossy().into_owned();
         match text.as_str() {
             "--local" | "--no-checks" | "--no-pick" | "--no-ui" | "--no-lessons"
-            | "--no-pr-title" | "--no-keep-running" | "--no-only-you" | "--on" | "--off"
-            | "--none" => flags.push((text, None)),
+            | "--no-pr-title" | "--no-keep-running" | "--no-only-you" | "--merge-behind"
+            | "--no-merge-behind" | "--on" | "--off" | "--none" => flags.push((text, None)),
             "--db" | "--path" | "--branch" | "--remote" | "--checks" | "--pick" | "--ui-paths"
             | "--lessons" | "--pr-title" | "--keep-running" | "--only-you" => match it.next() {
                 Some(v) if !v.to_string_lossy().starts_with("--") => {
@@ -645,6 +654,15 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
                     "--only-you 的「{o}」不行：要是相對於 repo 的資料夾（/ 結尾）或檔，可以用 *（不跨資料夾，不能寫 **），不能有 :、. 或 .. 這種段，前後不能有空白"
                 )
             }));
+            let merge_behind = match (has("--merge-behind"), has("--no-merge-behind")) {
+                (true, true) => {
+                    errors.push("--merge-behind 與 --no-merge-behind 只能給一個".to_string());
+                    None
+                }
+                (true, false) => Some(true),
+                (false, true) => Some(false),
+                (false, false) => None,
+            };
             let mut picked = Vec::new();
             for text in &picks {
                 match pick_of(text) {
@@ -680,6 +698,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, Vec<String>> {
                 },
                 keep_running: if no_keep { Some(None) } else { keep.map(Some) },
                 only_you: if no_only { Some(None) } else { only.map(Some) },
+                merge_behind,
             }))
         }
         _ => {
@@ -729,6 +748,42 @@ fn bad_paths<'a>(flag: &str, paths: impl Iterator<Item = &'a String>) -> Vec<Str
 }
 
 /// 自動開的小修要不要等你按〔開始〕，接在專案名後面。
+/// 專案登記了落後主分支照合時，登記完與列表印的那幾個字。
+const BEHIND_ON: &str = "落後主分支照合";
+
+/// 落後主分支照合沒給就沿用，但只跟著同一個 repo（位置與遠端都一樣）：換了 repo 要重新打開，只收本人（`store/writer.rs` 的 `set_project`）。
+fn keep_merge_behind(old: Option<&Project>, project: &mut Project, said: Option<bool>) {
+    if said.is_none()
+        && let Some(o) = old
+        && o.path == project.path
+        && o.remote == project.remote
+    {
+        project.merge_behind = o.merge_behind;
+    }
+}
+
+/// 登記完印落後主分支照合開著沒有。讀寫進去的那份：換了 repo 又不是本人下的，`set_project` 會寫成關，送出的那份看不出來。
+/// 原本開著、現在關了、這次又沒說要關，就是換 repo 被關掉的，說一聲。
+fn say_merge_behind(ctx: &Ctx, name: &str, before: bool, said: Option<bool>) -> Result<(), u8> {
+    let now = match open_reader(&ctx.db).and_then(|r| match r {
+        Some(r) => r.project(name),
+        None => Ok(None),
+    }) {
+        Ok(p) => p.is_some_and(|p| p.merge_behind),
+        Err(e) => return Err(report(ctx, &e)),
+    };
+    if now {
+        say(&format!(
+            "{BEHIND_ON}：主分支往前走、跟這件沒衝突時不併主分支、不重等檢查"
+        ));
+    } else if before && said != Some(false) {
+        say(&format!(
+            "換了 repo，{BEHIND_ON}已關掉：要開請使用者本人在自己的終端機加 --merge-behind 再登記一次"
+        ));
+    }
+    Ok(())
+}
+
 fn auto_text(on: bool) -> &'static str {
     match on {
         true => "自動開的小修不用等你按〔開始〕，做到〔合併〕才等你",
@@ -850,6 +905,7 @@ fn check(set: Set) -> Result<Project, Vec<String>> {
         pr_title: set.pr_title.flatten(),
         keep_running: set.keep_running.flatten(),
         only_you: set.only_you.flatten(),
+        merge_behind: set.merge_behind.unwrap_or(false),
     };
     errors.extend(no_script(&project));
     if !errors.is_empty() {
@@ -956,8 +1012,13 @@ fn list(ctx: &Ctx) -> u8 {
             list if list.is_empty() => String::new(),
             list => format!("，改到就等你本人按〔合併〕 {}", list.join("、")),
         };
+        let behind = if p.merge_behind {
+            format!("，{BEHIND_ON}")
+        } else {
+            String::new()
+        };
         say(&format!(
-            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}{lessons}{pr_title}{keep}{yours}，畫面 {}；{auto}；{}",
+            "{}　repo {}，主分支 {}，遠端 {remote}，檢查腳本 {checks}{pick}{lessons}{pr_title}{keep}{yours}，畫面 {}{behind}；{auto}；{}",
             p.name,
             p.path,
             p.branch,

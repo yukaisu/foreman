@@ -52,6 +52,7 @@ fn project(known: &mut Known, name: &str, ui: Option<Vec<String>>, state: CheckS
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
     };
     let check = ProjectCheck {
         state,

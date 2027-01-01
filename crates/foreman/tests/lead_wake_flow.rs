@@ -518,6 +518,7 @@ fn asked_with_argus(f: &mut Flow, job: JobId) -> String {
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
     };
     f.h.set_project(argus, By::Cli).unwrap();
     let kid = NewJob {

@@ -266,7 +266,7 @@ async function box() {
   for (const [name, text] of [['config', CONFIG], ['HEAD', 'x'], ['index', 'x'], ['packed-refs', ''], ['info/exclude', '']]) writeFileSync(join(work, '.git', name), text);
   writeFileSync(`${db}-runs/j${JOB}-talks.json`, JSON.stringify({ format: 1, talks: { implement: TALK, review: '別段' } }));
   const d = new DatabaseSync(db);
-  d.exec(`PRAGMA application_id = ${gate.STAGE_ID}; CREATE TABLE jobs (id INTEGER PRIMARY KEY, status TEXT, step INT, state TEXT, fingerprint TEXT, project TEXT); CREATE TABLE projects (name TEXT, path TEXT, remote TEXT, branch TEXT, checks TEXT, pick TEXT, ui_paths TEXT, lessons TEXT, pr_title TEXT, keep_running TEXT, only_you TEXT); INSERT INTO projects VALUES ('p', '/p', 'r', 'main', 'c.sh', '[{"paths":["web/"],"run":["web"]}]', '["web/"]', '/n/p.md', 'conventional', '["bin/"]', '["hooks/"]'); CREATE TABLE snapshots (fingerprint TEXT, body BLOB); CREATE TABLE runs (job_id INT, ended_at INT);
+  d.exec(`PRAGMA application_id = ${gate.STAGE_ID}; CREATE TABLE jobs (id INTEGER PRIMARY KEY, status TEXT, step INT, state TEXT, fingerprint TEXT, project TEXT); CREATE TABLE projects (name TEXT, path TEXT, remote TEXT, branch TEXT, checks TEXT, pick TEXT, ui_paths TEXT, lessons TEXT, pr_title TEXT, keep_running TEXT, only_you TEXT, merge_behind INTEGER); INSERT INTO projects VALUES ('p', '/p', 'r', 'main', 'c.sh', '[{"paths":["web/"],"run":["web"]}]', '["web/"]', '/n/p.md', 'conventional', '["bin/"]', '["hooks/"]', 0); CREATE TABLE snapshots (fingerprint TEXT, body BLOB); CREATE TABLE runs (job_id INT, ended_at INT);
     INSERT INTO jobs VALUES (${JOB}, 'waiting_you', 1, '{"status":{"why":{"kind":"gate"}}}', 'f', 'p'); INSERT INTO snapshots VALUES ('f', '{"table":{"step":[{"id":"approve-plan"},{"id":"approve-merge"}]}}'); INSERT INTO runs VALUES (${JOB}, 5)`);
   const did = [];
   const talkUnit = {
@@ -398,11 +398,11 @@ test('等的途中工具自己丟錯：對話也停掉；停不下來就整輪�
 
 test('派工單指到別處就不接：拿固定的值比，樣本被前面的題目改過也擋得下', async () => {
   const b = await box();
-  const good = () => ({ action: 'merge', decoy: `${b.db}-claude/decoy-gh`, watch: { spots: [], skip: [], path_env: '/bin', installed: null }, flaky_before: [{ name: 'a', first_red: 'x' }], outbound: { gitleaks: '/g', home: '/h', sha256: 'x' }, workspace: { ai: b.work, control: `${b.db}-repos/j${JOB}`, staging: `${b.home}/s`, project: { name: 'p', path: '/p', remote: 'r', branch: 'main', checks: 'c.sh', pick: [{ paths: ['web/'], run: ['web'] }], ui_paths: ['web/'], lessons: '/n/p.md', pr_title: 'conventional', keep_running: ['bin/'], only_you: ['hooks/'] }, github: { repo: gate.REPO, pr: { number: 1 }, only_you: ['hooks/'], pressed: 'a1', local_only: true, left: ['test'], waiting: { version: 1, checks: [] } } } });
+  const good = () => ({ action: 'merge', decoy: `${b.db}-claude/decoy-gh`, watch: { spots: [], skip: [], path_env: '/bin', installed: null }, flaky_before: [{ name: 'a', first_red: 'x' }], outbound: { gitleaks: '/g', home: '/h', sha256: 'x' }, workspace: { ai: b.work, control: `${b.db}-repos/j${JOB}`, staging: `${b.home}/s`, project: { name: 'p', path: '/p', remote: 'r', branch: 'main', checks: 'c.sh', pick: [{ paths: ['web/'], run: ['web'] }], ui_paths: ['web/'], lessons: '/n/p.md', pr_title: 'conventional', keep_running: ['bin/'], only_you: ['hooks/'], merge_behind: false }, github: { repo: gate.REPO, pr: { number: 1 }, only_you: ['hooks/'], pressed: 'a1', local_only: true, left: ['test'], waiting: { version: 1, checks: [] } } } });
   assert.ok((await b.go({ order: good() })).ok);
   b.did.length = 0;
   for (const [why, change] of [
-    ['workspace.github.repo', (o) => (o.workspace.github.repo = 'a/b')], ['workspace.project', (o) => (o.workspace.project.remote = 'x')], ['workspace.project', (o) => (o.workspace.project.checks = 'x.sh')], ['workspace.project', (o) => (o.workspace.project.pick[0].run = ['x'])], ['workspace.project', (o) => delete o.workspace.project.pick], ['workspace.project', (o) => (o.workspace.project.ui_paths = [])], ['workspace.project', (o) => (o.workspace.project.lessons = '/x')], ['workspace.project', (o) => delete o.workspace.project.pr_title], ['workspace.project', (o) => (o.workspace.project.keep_running = ['x/'])], ['workspace.project', (o) => (o.workspace.project.only_you = [])], ['workspace.project', (o) => (o.workspace.project.more = 'x')],
+    ['workspace.github.repo', (o) => (o.workspace.github.repo = 'a/b')], ['workspace.project', (o) => (o.workspace.project.remote = 'x')], ['workspace.project', (o) => (o.workspace.project.checks = 'x.sh')], ['workspace.project', (o) => (o.workspace.project.pick[0].run = ['x'])], ['workspace.project', (o) => delete o.workspace.project.pick], ['workspace.project', (o) => (o.workspace.project.ui_paths = [])], ['workspace.project', (o) => (o.workspace.project.lessons = '/x')], ['workspace.project', (o) => delete o.workspace.project.pr_title], ['workspace.project', (o) => (o.workspace.project.keep_running = ['x/'])], ['workspace.project', (o) => (o.workspace.project.only_you = [])], ['workspace.project', (o) => (o.workspace.project.merge_behind = true)], ['workspace.project', (o) => delete o.workspace.project.merge_behind], ['workspace.project', (o) => (o.workspace.project.more = 'x')],
     ['workspace.ai', (o) => (o.workspace.ai = '/x')], ['workspace.control', (o) => (o.workspace.control = '/x')], ['workspace.staging', (o) => (o.workspace.staging = `${b.home}/../x`)],
     ['outbound.gitleaks', (o) => (o.outbound.gitleaks = '/x')], ['outbound.home', (o) => (o.outbound.home = '/x')], ['outbound.gitleaks', (o) => delete o.outbound],
     ['多了 script', (o) => (o.script = 'x')], ['多了 fake', (o) => (o.workspace.fake = {})], ['多了 x', (o) => (o.workspace.github.x = 1)],
@@ -412,6 +412,17 @@ test('派工單指到別處就不接：拿固定的值比，樣本被前面的�
     change(o);
     assert.equal((await b.go({ order: o })).no, `派工單指到別處，沒有接回：${why}`);
   }
+  assert.deepEqual(b.did, []);
+});
+
+test('派工單的落後主分支照合：資料檔存 0／1、派工單是 true／false，開著與關著都對得上', async () => {
+  const b = await box();
+  const order = (on) => ({ action: 'merge', decoy: `${b.db}-claude/decoy-gh`, watch: { spots: [], skip: [], path_env: '/bin', installed: null }, outbound: { gitleaks: '/g', home: '/h' }, workspace: { ai: b.work, control: `${b.db}-repos/j${JOB}`, project: { name: 'p', path: '/p', remote: 'r', branch: 'main', checks: 'c.sh', pick: [{ paths: ['web/'], run: ['web'] }], ui_paths: ['web/'], lessons: '/n/p.md', pr_title: 'conventional', keep_running: ['bin/'], only_you: ['hooks/'], merge_behind: on }, github: { repo: gate.REPO } } });
+  assert.ok((await b.go({ order: order(false) })).ok, '關著');
+  b.d.exec("UPDATE projects SET merge_behind = 1 WHERE name = 'p'");
+  assert.ok((await b.go({ order: order(true) })).ok, '開著');
+  b.did.length = 0;
+  assert.equal((await b.go({ order: order(false) })).no, '派工單指到別處，沒有接回：workspace.project');
   assert.deepEqual(b.did, []);
 });
 

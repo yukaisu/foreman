@@ -639,3 +639,138 @@ fn twenty_five_merge_ins_in_a_row_still_count_as_what_you_pressed() {
     assert_eq!(pushed, 25);
     assert_eq!(merges(&s), 1);
 }
+
+/// 專案登記了落後主分支照合（`project set --merge-behind`）的合併派工單。
+fn behind_order(
+    s: &Site,
+    run: u64,
+    pr: &PrSaid,
+    approved: &[&str],
+) -> foreman::engine::program::message::ProgramOrder {
+    let mut order = s.gh_order(1, run, "merge", Some(pr.clone()), approved);
+    order.workspace.as_mut().unwrap().project.merge_behind = true;
+    order
+}
+
+/// 打開了：主分支往前走、沒衝突、這一版的檢查綠 → 一輪就合你同意的那一版，不做「併進主分支」的提交、不推。
+/// 拿掉合併那格第 7 步打開時的判斷，這支會紅（會多推一個提交、合的是併好的那一版）。
+#[test]
+fn merge_behind_main_moved_without_conflict_is_merged_as_is() {
+    let s = site("cu-behind");
+    let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
+    let pr = opened_pr(&s);
+    let m = s.on_main("news", &[("news.txt", Some("別件的\n".as_bytes()))]);
+    let o = s.gh_act(&behind_order(&s, 6, &pr, &[&h]));
+    let got = pr_of(&o);
+    assert_eq!(got.state, "merged", "{o:?}");
+    assert_eq!(got.head, h, "合的是你同意的那一版");
+    assert!(!got.carried, "不是自己併的");
+    assert_eq!(s.remote_branch(BRANCH).as_deref(), Some(h.as_str()), "沒推");
+    assert_eq!(
+        git(&s.control(1), &["rev-parse", "HEAD"]),
+        h,
+        "控制程式那份沒換"
+    );
+    assert_eq!(
+        s.hub_state().prs[0].merged_head.as_deref(),
+        Some(h.as_str()),
+        "--match-head-commit 帶的是你同意的那一版"
+    );
+    assert_eq!(merges(&s), 1);
+    // GitHub 合的時候自己把兩邊合起來：主分支上兩件的改動都在，上一個是 m。
+    let main = s.remote_branch("main").unwrap();
+    assert_eq!(parents_in_remote(&s, &main), [m]);
+    assert_eq!(file_in(&s, &main, "news.txt").as_deref(), Some("別件的\n"));
+    assert_eq!(
+        file_in(&s, &main, "src/lib.rs").as_deref(),
+        Some("pub fn a() { 1; }\n")
+    );
+}
+
+/// 打開了也一樣：主分支改到同一段 → 照舊把帶記號的內容交給 AI、回報衝突，不推、不合。
+#[test]
+fn merge_behind_a_text_conflict_still_goes_to_the_ai() {
+    let s = site("cu-behind-text");
+    let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
+    let pr = opened_pr(&s);
+    let m = s.on_main("same", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    let o = s.gh_act(&behind_order(&s, 6, &pr, &[&h]));
+    let ProgramOutcome::Conflict { reason, .. } = &o else {
+        panic!("該回報衝突：{o:?}");
+    };
+    assert!(reason.contains("<<<<<<<"), "{reason}");
+    let text = std::fs::read_to_string(s.ai(1).join("src/lib.rs")).unwrap();
+    assert!(text.contains("<<<<<<< "), "{text}");
+    assert_eq!(
+        read_ref(&s.control(1), REF_MERGING).unwrap().as_deref(),
+        Some(m.as_str())
+    );
+    assert_eq!(s.remote_branch(BRANCH).unwrap(), h, "沒推");
+    assert_eq!(merges(&s), 0);
+}
+
+/// 打開了：GitHub 說可以合、本機算卻有衝突 → 照舊交給 AI 解，不直接合。拿掉第 7 步「本機算沒衝突」那道，這支會紅。
+#[test]
+fn merge_behind_a_local_conflict_is_not_merged_even_if_github_says_mergeable() {
+    let s = site("cu-behind-local");
+    let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
+    let pr = opened_pr(&s);
+    s.on_main("same", &[("src/lib.rs", Some(b"pub fn a() { 9; }\n"))]);
+    // 一直說可以合：不然合不進去、重試幾輪之後 GitHub 改口說衝突，就測不到本機那道。
+    s.hub_set(|st| st.faults.say_mergeable = u32::MAX);
+    let mut order = behind_order(&s, 6, &pr, &[&h]);
+    order.deadline = Some(now_ms() + 60_000 + 300);
+    let o = s.gh_act(&order);
+    assert!(
+        matches!(o, ProgramOutcome::Conflict { .. }),
+        "該回報衝突：{o:?}"
+    );
+    assert_eq!(s.remote_branch(BRANCH).unwrap(), h, "沒推");
+    assert_eq!(merges(&s), 0);
+}
+
+/// 打開了：本機算沒衝突、GitHub 卻說衝突 → 兩邊說法不一樣，照舊併主分支、推上去，等那一版的檢查綠了才合。
+#[test]
+fn merge_behind_falls_back_to_merging_main_in_when_github_says_conflict() {
+    let s = site("cu-behind-gh");
+    let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
+    let pr = opened_pr(&s);
+    let m = s.on_main("news", &[("news.txt", Some(b"x\n"))]);
+    s.hub_set(|st| st.faults.say_conflict = 1);
+    let o = s.gh_act(&behind_order(&s, 6, &pr, &[&h]));
+    let got = pr_of(&o);
+    assert_eq!(got.state, "merged", "{o:?}");
+    assert!(got.carried, "合的是自己併的那一版");
+    assert_eq!(parents_in_remote(&s, &got.head), [h, m]);
+    assert_eq!(
+        s.remote_branch(BRANCH).as_deref(),
+        Some(got.head.as_str()),
+        "推過"
+    );
+    assert_eq!(merges(&s), 1);
+}
+
+/// 打開了：不併主分支也照樣看這一版的檢查（第 8 步沒被跳過）：在跑不合、紅了退回等 CI。
+#[test]
+fn merge_behind_still_waits_for_the_checks_of_this_version() {
+    let s = site("cu-behind-ci");
+    let h = coded_with(&s, &[("src/lib.rs", Some(b"pub fn a() { 1; }\n"))]);
+    let pr = opened_pr(&s);
+    let before = s.on_main("news", &[("news.txt", Some(b"x\n"))]);
+    s.hub_set(|st| st.faults.ci_default = FakeCi::Running);
+    let mut order = behind_order(&s, 6, &pr, &[&h]);
+    order.deadline = Some(now_ms() + 60_000 + 300);
+    let why = broken(s.gh_act(&order));
+    assert!(why.contains("還沒有結果"), "{why}");
+    s.hub_set(|st| st.faults.ci_default = FakeCi::Red);
+    let o = s.gh_act(&behind_order(&s, 7, &pr, &[&h]));
+    let why = failed(o.clone());
+    assert!(
+        why.contains("現在這一版") && why.contains("檢查沒過"),
+        "{why}"
+    );
+    assert_eq!(pr_of(&o).head, h);
+    assert_eq!(s.remote_branch(BRANCH).unwrap(), h, "沒推");
+    assert_eq!(s.remote_branch("main").unwrap(), before, "沒合");
+    assert_eq!(merges(&s), 0);
+}

@@ -954,6 +954,10 @@ pub struct Project {
     /// 改到就一定要使用者本人按〔合併〕的檔；`None` 是沒登記，不會有空清單。寫法與怎麼比見 `only_you.rs`。
     #[serde(default)]
     pub only_you: Option<Vec<String>>,
+    /// 主分支往前走、跟這件沒有衝突時照合，不先併主分支、不重等檢查（`engine/program/github/merge.rs` 第 7 步）。
+    /// 預設關；打開只收使用者本人下的，換到別的 repo 不是本人下的就關掉（`store/writer.rs` 的 `set_project`）。
+    #[serde(default)]
+    pub merge_behind: bool,
 }
 
 impl Project {
@@ -961,6 +965,7 @@ impl Project {
     /// 所以一律帶上：少帶 `--local`，只用本機的專案會變成連遠端。
     /// 教訓檔不帶：位置沒變本來就沿用，帶了的話，那份檔剛好不見時整行會被退回。
     /// 一定要本人按合併的檔也不帶：一律沿用，帶了的話，之後加長了、照舊的那行再打一次會變成改短。
+    /// 落後主分支照合也不帶：沒給本來就沿用；帶了的話，關掉之後再貼一次存著的舊指令會被重新打開。
     pub fn set_words(&self) -> Vec<String> {
         let mut words = vec!["set".to_string(), shell_word(&self.name)];
         let mut flag = |name: &str, value: &str| {

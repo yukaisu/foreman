@@ -534,6 +534,7 @@ fn tidy_worker_is_started_only_after_the_drop_is_on_disk() {
             pr_title: None,
             keep_running: None,
             only_you: None,
+            merge_behind: false,
         },
         By::Cli,
     )
