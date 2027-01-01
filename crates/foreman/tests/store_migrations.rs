@@ -346,6 +346,10 @@ const PINNED: &[(&str, &str)] = &[
         "075_question_held",
         "c61b124aeed76f25641b03569145affe4d3315c9217aace9c55c893fcda17e5c",
     ),
+    (
+        "076_stall_act",
+        "996b58471c150337f93716e9213f6fc093f74f7357e02e17ed4b634666180583",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -488,6 +492,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (73, BUILT_V18),
     (74, BUILT_V18),
     (75, BUILT_V18),
+    (76, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1826,6 +1831,7 @@ fn build_sample(db: &Path) -> String {
                 found: look.map(|_| "等鎖的指令一直沒回".to_string()),
                 advice: look.map(|_| "停掉重做".to_string()),
                 why: None,
+                no_fault: false,
                 now: NOW,
             };
             h.stall(StallWrite::Queue {
@@ -2303,10 +2309,10 @@ fn a_failed_rebuild_of_jobs_leaves_the_file_as_it_was() {
 }
 
 /// 看 AI 有沒有卡住那張表的 CHECK 是抄的：狀態的正本是 `State::ALL`，訊號的正本是 `Ring::ALL`，
-/// 判斷的正本是 `Look::ALL`（經 `look_code` 轉成代號）。程式多一種、資料檔沒跟著加，寫進去會被拒。
+/// 判斷的正本是 `Look::ALL`（經 `look_code` 轉成代號），做了什麼的正本是 `Action::ALL`。程式多一種、資料檔沒跟著加，寫進去會被拒。
 #[test]
 fn stall_checks_match_the_code() {
-    use foreman::store::stall::{Ring, State};
+    use foreman::store::stall::{Action, Ring, State};
     use foreman::worker::stall::{Look, look_code};
     let dir = temp_dir("mig-stall-checks");
     drop(Writer::open(&dir.join("foreman.db"), clock()).unwrap());
@@ -2336,6 +2342,8 @@ fn stall_checks_match_the_code() {
         .map(|(l, _)| look_code(*l).to_string())
         .collect();
     assert_eq!(listed("look"), looks);
+    let actions: Vec<String> = Action::ALL.iter().map(|a| a.as_str().to_string()).collect();
+    assert_eq!(listed("action"), actions);
 }
 
 /// 查停下原因那張表的 CHECK 是抄的：狀態的正本是 `State::ALL`，判斷的正本是 `Verdict::ALL`（經 `verdict_code` 轉成代號）。

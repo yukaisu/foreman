@@ -497,10 +497,11 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
         }
         let (old, new) = (&job.status, &d.job.status);
         let allowed = ALLOWED.iter().find(|(k, _)| *k == kind(old)).unwrap().1;
-        // 只為「工人不見了」「撞額度」「題答完」開的例外：重派是在跑 → 在跑。別的事把在跑變成在跑照樣紅。
+        // 只為「工人不見了」「撞額度」「題答完」「看到卡住」開的例外：重派是在跑 → 在跑。別的事把在跑變成在跑照樣紅。
         let lost = matches!(ev, Event::Lost { .. } | Event::QuotaHit { .. });
         let answered = matches!(ev, Event::Answered { .. });
-        let rerun = (lost || answered) && kind(old) == "在跑" && kind(new) == "在跑";
+        let stalled = matches!(ev, Event::Stalled { .. });
+        let rerun = (lost || answered || stalled) && kind(old) == "在跑" && kind(new) == "在跑";
         // 交還：被停掉的工作也可能直接回到取回那格（該走下一格），其他照表。
         let handed = matches!(ev, Event::HandBack { .. });
         let handed_on = handed && kind(old) == "被停掉" && kind(new) == "該走下一格";
@@ -618,7 +619,9 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
                     ..
                 }
             );
-        let want_stop = if halted && !lost {
+        // 具名的例外：看到卡住換新編號接著跑時也叫停舊的（工人還活著），其他在跑 → 在跑照舊不准叫停。
+        let stalled_rerun = stalled && rerun;
+        let want_stop = if (halted && !lost) || stalled_rerun {
             at(old, "stop")
         } else {
             vec![]
@@ -707,6 +710,19 @@ fn series(seed: u64, t: &Table, stats: &mut Stats) {
             && rng.chance(12)
         {
             send(Event::QuotaHit { run }, &mut job, &mut sent, &mut cancel_ok);
+            continue;
+        }
+        // 在跑時偶爾被另一個 AI 判卡住；同一次進格第二次會停下等你，程式格子不收。
+        if let Status::Running { run, .. } = job.status
+            && rng.chance(12)
+        {
+            let found = "x".to_string();
+            send(
+                Event::Stalled { run, found },
+                &mut job,
+                &mut sent,
+                &mut cancel_ok,
+            );
             continue;
         }
         // 在跑時偶爾 AI 問了題，接著答完（中間可能插進別的事，舊編號的答完照樣要被拒）。

@@ -13,19 +13,24 @@
 //! 4. 派：在另一條執行緒整理紀錄，整理好那一輪照樣先走第 3 步（安靜有沒有被打斷），才起工人；準備時先記 `running` 再起。
 //!    第 3 步用巡查開頭讀的那份執行，新動作要到這一輪寫完回報才進資料檔，晚一輪才看得到。
 //!
-//! 看完只存，不打斷做事的 AI、工作不往下走。不重試：查的 AI 任何失敗、整理出錯、起工人回錯都直接 `gave_up`，
-//! 下一段安靜照樣會再排。走到 `done`、`gave_up`、`skipped` 時刪掉它的資料夾（答案已在資料檔）。
+//! 不重試：查的 AI 任何失敗、整理出錯、起工人回錯都直接 `gave_up`，下一段安靜照樣會再排。
+//! 走到 `done`、`gave_up`、`skipped` 時刪掉它的資料夾（答案已在資料檔）。排了 `wait` 沒派出去、查的 AI 自己撞額度的
+//! `gave_up` 記 `no_fault`（額度的事，不是那件工作的事）。
+//!
+//! 5. 照答案動手（`act_on_looked`）：看完（`done`、`gave_up`、`capped`）還沒判的，照響的先後交給 `store/stall.rs` 的 `act`，
+//!    帶做事那支的工人這一輪在不在。卡住了停掉重做、要你看的停下等你，判法與規矩在那裡。
 
 use super::checkup_round::Gathering;
 use super::{Flow, UnitStart, Watcher, Who, ms};
-use crate::store::stall::{Key, StallCheck, StallWrite, State};
+use crate::store::stall::{Acted as StallActed, Key, StallCheck, StallWrite, State, before_line};
 use crate::store::{JobId, Millis, Read, RunRow, StoreError};
-use crate::worker::checkup::{self, NotFound, when};
-use crate::worker::message::{Finish, Launch, read_finish, write_order};
+use crate::worker::checkup::{self, NotFound};
+use crate::worker::message::{Finish, Launch, Outcome, read_finish, write_order};
 use crate::worker::service::{Services, WorkerCommand};
-use crate::worker::stall::{self as looker, LOOKS_MAX, Live, Look, Why, gather_live, rings};
+use crate::worker::stall::{
+    self as looker, LOOKS_MAX, Live, Look, Why, gather_live, look_word, rings,
+};
 use crate::workspace;
-use foreman_core::table::Body;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -173,12 +178,7 @@ impl<V: Services> Watcher<V> {
         let Some(table) = readable.table.as_ref() else {
             return false;
         };
-        readable.row.job.is_running(r.step, r.run)
-            && !table.redteam
-            && matches!(
-                table.steps.get(r.step).map(|s| &s.body),
-                Some(Body::Ai { .. })
-            )
+        readable.row.job.is_running(r.step, r.run) && table.watched(r.step)
     }
 
     /// 響了：這次執行還沒排過這一列才送寫入。第一次碰到這次執行時從資料檔讀回排過哪些。
@@ -263,7 +263,46 @@ impl<V: Services> Watcher<V> {
                 looking.insert(self.stall_unit_of(&c.key));
             }
         }
+        self.act_on_looked(alive)?;
         Ok(looking)
+    }
+
+    /// 第 5 步：看完的照答案動手。列不出來、某一列判不成只記一筆，下一輪再來；寫入那支停了回 `Closed`。
+    fn act_on_looked(&mut self, alive: &BTreeSet<String>) -> Result<(), Flow> {
+        let looked = match self.reader.unacted_stall_checks() {
+            Ok(l) => l,
+            Err(e) => {
+                self.error(format!("列不出看完卡住沒、要照答案動手的：{e}"));
+                return Ok(());
+            }
+        };
+        for c in looked {
+            let k = c.key;
+            let doer_alive = alive.contains(&self.names.unit(k.job, k.run));
+            match self.handle.stall_act(k, doer_alive) {
+                Ok(StallActed::Did {
+                    action, refused, ..
+                }) => {
+                    let said = refused.map_or_else(
+                        || action.said().to_string(),
+                        |r| format!("{}（被拒：{r}）", action.said()),
+                    );
+                    self.current.checked.push(format!(
+                        "看有沒有卡住：工作 {} 第 {} 次執行（{}）→ 照答案：{said}",
+                        k.job,
+                        k.run,
+                        k.ring.words()
+                    ));
+                }
+                Ok(StallActed::Already | StallActed::Later) => {}
+                Err(StoreError::Closed) => return Err(Flow::Closed),
+                Err(e) => self.error(format!(
+                    "工作 {}：照看卡住的答案動手時資料檔出錯，下一輪再判：{e}",
+                    k.job
+                )),
+            }
+        }
+        Ok(())
     }
 
     /// 一筆（檔頭第 1～4 步）。回查的工人是不是還算在看（第 4 步不收它）。
@@ -310,8 +349,9 @@ impl<V: Services> Watcher<V> {
             return Ok(false);
         }
         if now.saturating_sub(c.at) >= ms(cfg.wait) {
+            // 排不到是額度或空位的事，照答案動手時不停下（同上）。
             let why = format!("排了 {} 分鐘還沒派出去", cfg.wait.as_secs() / 60);
-            self.stall_end(now, c, State::GaveUp, fail(&why))?;
+            self.stall_end_as(now, c, State::GaveUp, fail(&why), true)?;
             return Ok(false);
         }
         // 滿位判在整理之前：滿位時不清資料夾、不寫資料檔、不發通知。
@@ -368,6 +408,9 @@ impl<V: Services> Watcher<V> {
                 if self.take_quota(now, (c.key.job, c.key.run), &finish) == Err(true) {
                     return Err(Flow::Closed);
                 }
+                // 看的 AI 自己撞額度：額度的事、不是那件工作的事，照答案動手時不停下。
+                // 拿掉 tests/stall_act_flow.rs `a_looker_out_of_quota_or_never_sent_interrupts_nothing` 紅。
+                let no_fault = matches!(finish.outcome, Outcome::QuotaHit);
                 let got =
                     checkup::answer_with(&finish, &Look::ALL).map_err(|nf| with_error(&finish, nf));
                 let state = if got.is_ok() {
@@ -375,7 +418,7 @@ impl<V: Services> Watcher<V> {
                 } else {
                     State::GaveUp
                 };
-                self.stall_end(now, c, state, got)?;
+                self.stall_end_as(now, c, state, got, no_fault)?;
                 return Ok(false);
             }
             Ok(None) => {}
@@ -536,7 +579,10 @@ impl<V: Services> Watcher<V> {
             ));
             return Err(UnitStart::NotYet);
         }
-        match self.handle.stall(set(k, State::Running, fail(""), now)) {
+        match self
+            .handle
+            .stall(set(k, State::Running, fail(""), false, now))
+        {
             Ok(true) => {}
             // 這一列剛好不是 todo 了（不會發生在同一條執行緒，防著）：不起。
             Ok(false) => return Err(UnitStart::NotYet),
@@ -564,12 +610,24 @@ impl<V: Services> Watcher<V> {
         state: State,
         got: Result<(Look, String, String), NotFound>,
     ) -> Result<(), Flow> {
+        self.stall_end_as(now, c, state, got, false)
+    }
+
+    /// 同 `stall_end`，`no_fault` 寫沒看成是不是額度的事。
+    fn stall_end_as(
+        &mut self,
+        now: Millis,
+        c: &StallCheck,
+        state: State,
+        got: Result<(Look, String, String), NotFound>,
+        no_fault: bool,
+    ) -> Result<(), Flow> {
         self.stall_gathering.remove(&c.key);
         let said = match &got {
             Ok((look, ..)) => format!("判斷：{}", look_word(*look)),
             Err(nf) => nf.why.clone(),
         };
-        if self.put_stall(set(c.key, state, got, now))? {
+        if self.put_stall(set(c.key, state, got, no_fault, now))? {
             self.stall_note(now, &c.key, state, &said, c.started_at);
             if state != State::Capped
                 && let Err(e) = workspace::remove_tree(&stall_dir(&self.config.run_root, &c.key))
@@ -642,6 +700,7 @@ fn set(
     key: Key,
     state: State,
     got: Result<(Look, String, String), NotFound>,
+    no_fault: bool,
     now: Millis,
 ) -> StallWrite {
     let (look, found, advice, why) = match got {
@@ -655,35 +714,9 @@ fn set(
         found,
         advice,
         why,
+        no_fault,
         now,
     }
-}
-
-fn look_word(look: Look) -> &'static str {
-    Look::ALL
-        .iter()
-        .find(|(l, _)| *l == look)
-        .map_or("", |(_, w)| w)
-}
-
-/// 前幾次看過的一列一行（只放看完與沒看成的）：幾點、訊號、判斷或沒看成的原因、查到的。
-fn before_line(c: &StallCheck) -> Option<String> {
-    let (what, found) = match c.state {
-        State::Done => (
-            format!("判斷：{}", c.look.map_or("", look_word)),
-            c.found.clone().unwrap_or_default(),
-        ),
-        State::GaveUp => (
-            format!("沒看成：{}", c.why.clone().unwrap_or_default()),
-            c.found.clone().unwrap_or_default(),
-        ),
-        State::Todo | State::Running | State::Skipped | State::Capped => return None,
-    };
-    Some(format!(
-        "{}　{}　{what}　{found}",
-        when(Some(c.at)),
-        c.key.ring.words()
-    ))
 }
 
 /// 巡查紀錄那行寫的結局。

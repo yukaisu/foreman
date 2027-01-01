@@ -39,6 +39,14 @@ impl Look {
     ];
 }
 
+/// 給人看的判斷字（`Look::ALL` 那一份）。
+pub fn look_word(look: Look) -> &'static str {
+    Look::ALL
+        .iter()
+        .find(|(l, _)| *l == look)
+        .map_or("", |(_, w)| w)
+}
+
 /// 存進資料檔用的代號。
 pub fn look_code(look: Look) -> &'static str {
     match look {

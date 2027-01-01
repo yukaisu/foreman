@@ -37,6 +37,7 @@ fn job(status: Status) -> Job {
         feedback: Vec::new(),
         last_run: 0,
         lost: BTreeMap::new(),
+        stalled: BTreeMap::new(),
         criteria: Default::default(),
         conflicts: BTreeMap::new(),
         looked: String::new(),
@@ -213,6 +214,7 @@ fn a_job_with_every_field_filled() {
         }],
         last_run: 7,
         lost: BTreeMap::from([(2, 2)]),
+        stalled: BTreeMap::from([(2, 3)]),
         criteria: Default::default(),
         conflicts: BTreeMap::from([(2, 1)]),
         looked: "ab".to_string(),
@@ -249,7 +251,7 @@ fn a_job_with_every_field_filled() {
         r#""facts":{"lines":120,"name":"x","ui":true},"#,
         r#""lists":{"1":[{"table":"code-change","title":"子","facts":{"lines":120,"name":"x","ui":true}}]},"#,
         r#""entries":{"0":1,"2":3},"backs":{"2":1},"#,
-        r#""feedback":[{"from":3,"reason":"再改","by_you":true}],"last_run":7,"lost":{"2":2},"conflicts":{"2":1},"looked":"ab","#,
+        r#""feedback":[{"from":3,"reason":"再改","by_you":true}],"last_run":7,"lost":{"2":2},"stalled":{"2":3},"conflicts":{"2":1},"looked":"ab","#,
         r#""wake":{"run":9,"entry":2,"seen":{"ended":[21],"said":4,"all_done":false},"fails":1,"#,
         r#""why":[{"kind":"ended","job":22},{"kind":"said","upto":5},{"kind":"all_done"},{"kind":"stuck","job":23,"run":8}],"#,
         r#""tried":{"ended":[21,22],"said":5,"all_done":true,"stuck":{"23":8}}}}"#
@@ -267,6 +269,17 @@ fn lost_may_be_missing_and_is_left_out_when_empty() {
     assert_eq!(serde_json::to_string(&job).unwrap(), old, "{CHANGED}");
     // 有值的 lost 多一個不認得的寫法照樣拒絕。
     let bad = old.replace(r#""last_run":0}"#, r#""last_run":0,"lost":{"0":"x"}}"#);
+    assert!(serde_json::from_str::<Job>(&bad).is_err(), "{bad}");
+}
+
+#[test]
+fn stalled_may_be_missing_and_is_left_out_when_empty() {
+    // 舊資料沒有 stalled（卡住自動重做過）：讀得進來、讀成空的；空的寫出來也沒有這一欄。
+    let old = format!(r#"{{"status":{{"kind":"ready","step":3}},{EMPTY_TAIL}"#);
+    let job: Job = serde_json::from_str(&old).unwrap();
+    assert!(job.stalled.is_empty());
+    assert_eq!(serde_json::to_string(&job).unwrap(), old, "{CHANGED}");
+    let bad = old.replace(r#""last_run":0}"#, r#""last_run":0,"stalled":{"0":"x"}}"#);
     assert!(serde_json::from_str::<Job>(&bad).is_err(), "{bad}");
 }
 
@@ -716,6 +729,10 @@ fn note_cases() -> Vec<(Note, &'static str)> {
         (
             Note::QuotaHit { step: 1, run: 5 },
             r#"{"kind":"quota_hit","step":1,"run":5}"#,
+        ),
+        (
+            Note::Stalled { step: 1, run: 6 },
+            r#"{"kind":"stalled","step":1,"run":6}"#,
         ),
         (
             Note::Dropped {
@@ -1269,6 +1286,7 @@ fn note_index(note: &Note) -> usize {
         Note::EditorDropped { .. } => 61,
         Note::Recovered { .. } => 62,
         Note::PressedForYou { .. } => 63,
+        Note::Stalled { .. } => 64,
     }
 }
 
@@ -1322,7 +1340,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 64, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 65, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

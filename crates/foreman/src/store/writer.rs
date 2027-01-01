@@ -35,7 +35,7 @@ use super::codes::Numbering;
 use super::schema;
 use super::sorted::{self, SortDone, SortWrite};
 use super::spoken::SpokenWrite;
-use super::stall::{self, StallWrite};
+use super::stall::{self, Acted as StallActed, Key as StallKey, StallWrite};
 use super::talks::{self, TalkWrite};
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
@@ -266,6 +266,8 @@ enum Request {
     Stall(Box<StallWrite>, SyncSender<Result<bool, StoreError>>),
     /// 查完的那一列照答案動手（`checkup::act`）：（工作, 停下那次的編號）。回判了什麼；別人判過了是 `None`。
     CheckupAct(JobId, u64, SyncSender<Result<Option<Acted>, StoreError>>),
+    /// 看完卡住沒的那一列照答案動手（`stall::act`）：（那一列, 做事那支的工人這一輪在不在）。
+    StallAct(StallKey, bool, SyncSender<Result<StallActed, StoreError>>),
     Loan(Box<LoanWrite>, SyncSender<Result<LoanDone, StoreError>>),
     Shutdown,
 }
@@ -779,6 +781,11 @@ impl Handle {
     /// 查完的那一列照答案動手（巡查的工人層叫）：判、要重跑就送、記做了什麼，同一筆。
     pub fn checkup_act(&self, job: JobId, run: u64) -> Result<Option<Acted>, StoreError> {
         self.ask(|reply| Request::CheckupAct(job, run, reply))
+    }
+
+    /// 看完卡住沒的那一列照答案動手（巡查的工人層叫）：判、要重做或停下就送、記做了什麼，同一筆。
+    pub fn stall_act(&self, key: StallKey, doer_alive: bool) -> Result<StallActed, StoreError> {
+        self.ask(|reply| Request::StallAct(key, doer_alive, reply))
     }
 
     /// 拿到編輯器改、交還、開始還原、不改了（`store/loan.rs`）。不收回 `LoanDone::Refused`（帶 `LoanRefusal`），什麼都沒寫。
@@ -1343,6 +1350,22 @@ fn serve(
                     told
                 });
             }
+            // 判了就發整頁的（那一列多記了做了什麼）；送了事件另發那件與跟著變的。
+            Request::StallAct(key, alive, reply) => {
+                let (result, kin) =
+                    with_kin(&mut conn, key.job, |c| stall::act(c, clock(), &key, alive));
+                out.answer(&mut conn, reply, result, |acted| {
+                    let StallActed::Did { applied, .. } = acted else {
+                        return Vec::new();
+                    };
+                    let mut told = vec![Changed::Page];
+                    if let Some(a) = applied {
+                        told.push(job_changed(key.job, a.version));
+                        told.extend(kin);
+                    }
+                    told
+                });
+            }
             Request::SetProject(p, reply) => {
                 let (p, _, person) = *p;
                 // 不動工作、不發通知：首頁的內容裡沒有專案登記。
@@ -1779,6 +1802,7 @@ impl Request {
             | Request::Checkup(..)
             | Request::Stall(..)
             | Request::CheckupAct(..)
+            | Request::StallAct(..)
             | Request::Ledger(..)
             | Request::LedgerMany(..)
             | Request::NumberJobs(..)
@@ -1855,7 +1879,8 @@ impl Request {
             | Request::Tidy(..)
             | Request::Checkup(..)
             | Request::Stall(..)
-            | Request::CheckupAct(..) => true,
+            | Request::CheckupAct(..)
+            | Request::StallAct(..) => true,
             Request::Subscribe(..)
             | Request::Board(..)
             | Request::Flush(..)

@@ -349,6 +349,13 @@ impl Table {
         let open = |s: &Step| matches!(s.body, Body::Children { open: true, .. });
         self.steps.iter().any(open)
     }
+
+    /// 第 `step` 格在跑時有沒有人看它卡住沒：AI 格子、表不是紅隊練習（紅隊停下本身就是要留的證據）。
+    /// 統籌工作起來看那一次不算在跑（狀態是等子工作），不經過這裡。序號超出回 false。
+    /// 派看的 AI（`foreman` 的 `worker/watch/stall_round.rs`）與狀態機收不收「看到卡住」都只問這裡。
+    pub fn watched(&self, step: usize) -> bool {
+        !self.redteam && matches!(self.steps.get(step).map(|s| &s.body), Some(Body::Ai { .. }))
+    }
 }
 
 /// 統籌工作叫 AI 起來看時怎麼叫。
