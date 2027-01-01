@@ -178,6 +178,7 @@ fn rig_on(name: &str, rule: Option<Rule>) -> Rig {
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
     };
     h.set_project(project, By::Program).unwrap();
     let mut r = Rig {

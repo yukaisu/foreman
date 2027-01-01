@@ -326,6 +326,7 @@ fn registered(w: &World) {
         pr_title: None,
         keep_running: None,
         only_you: None,
+        merge_behind: false,
         pick: None,
     };
     w.h.set_project(project, By::Cli).unwrap();

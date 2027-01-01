@@ -1,5 +1,6 @@
 //! `foreman mainline set <名字> [--project <專案>]… [--old <舊看板代號>=<原本的名字>]…`：登記一條主線，沒有就建、有就加。
 //! `foreman mainline list`：每條主線有哪些專案、舊看板代號、幾件工作，最後列主線空白與名單外的工作。只讀。
+//! `foreman mainline settled <主線>`：這條主線現在定過的事（舊名字、舊代號也認），與現在沒有定案、以前有過的主題。只讀。
 //! 規則在 `store/mainline.rs`；這裡只讀參數、印字。
 //! 刻意沒有改名、刪除：名字寫進了每件工作，改名要連工作一起改；打錯了拿登記前的備份換回來。
 
@@ -9,7 +10,9 @@ use crate::cmd_table::say;
 use crate::exit;
 use crate::inbox::door::Door;
 use crate::store::codes::label;
-use crate::store::{MainlineSet, OffLine, StoreError, Words};
+use crate::store::sorted::short_quote;
+use crate::store::{MainFact, MainSettled, MainlineSet, OffLine, StoreError, Words};
+use crate::taipei::month_day;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -17,6 +20,7 @@ use std::path::PathBuf;
 enum Cmd {
     List,
     Set(MainlineSet),
+    Settled(Words),
 }
 
 /// `args` 是 `mainline` 後面的參數。回結束碼。
@@ -37,6 +41,7 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     match cmd {
         Cmd::List => list(&ctx),
         Cmd::Set(act) => set(&ctx, act),
+        Cmd::Settled(name) => settled(&ctx, name.as_str()),
     }
 }
 
@@ -76,6 +81,9 @@ fn parse(args: &[OsString]) -> Result<(Cmd, Option<PathBuf>), String> {
     let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
     let cmd = match rest.as_slice() {
         ["list"] if projects.is_empty() && olds.is_empty() => Cmd::List,
+        ["settled", name] if projects.is_empty() && olds.is_empty() => {
+            Cmd::Settled(word("主線的名字", name)?)
+        }
         ["set", name] => Cmd::Set(MainlineSet {
             name: word("主線的名字", name)?,
             projects,
@@ -83,7 +91,7 @@ fn parse(args: &[OsString]) -> Result<(Cmd, Option<PathBuf>), String> {
         }),
         _ => {
             return Err(
-                "mainline 只收 list 與 set <名字> [--project <專案>]… [--old <舊看板代號>=<原本的名字>]…"
+                "mainline 只收 list、settled <主線> 與 set <名字> [--project <專案>]… [--old <舊看板代號>=<原本的名字>]…"
                     .to_string(),
             );
         }
@@ -200,4 +208,78 @@ fn list(ctx: &Ctx) -> u8 {
         say(&format!("寫的主線不在上面的工作：{}", odd.join("、")));
     }
     exit::OK
+}
+
+fn settled(ctx: &Ctx, said: &str) -> u8 {
+    let read = open_reader(&ctx.db).and_then(|r| r.map(|r| r.mainline_settled(said)).transpose());
+    let found = match read {
+        Ok(found) => found,
+        Err(e) => return cmd_job::report(ctx, &e),
+    };
+    let name = plain(said);
+    let Some(found) = found else {
+        say(&format!("主線「{name}」還沒有定過的事。"));
+        return exit::OK;
+    };
+    if found.now.is_empty() && found.gone.is_empty() {
+        if !found.listed {
+            say(&format!(
+                "沒有「{name}」這條主線：{} 看有哪些",
+                ctx.mainline_cmd("list")
+            ));
+            return exit::NOT_DONE;
+        }
+        say(&format!("主線「{}」還沒有定過的事。", plain(&found.name)));
+        return exit::OK;
+    }
+    settled_lines(&found).iter().for_each(|l| say(l));
+    exit::OK
+}
+
+/// 一條主線定過的事印成幾行：每個主題一段，最後是現在沒有定案的主題。
+fn settled_lines(found: &MainSettled) -> Vec<String> {
+    let mut head = format!("主線「{}」", plain(&found.name));
+    if !found.listed {
+        head.push_str("（不在登記的清單裡）");
+    }
+    let mut out = vec![match found.now.len() {
+        0 => format!("{head}現在沒有定過的事。"),
+        n => format!("{head}定過的事，{n} 個主題："),
+    }];
+    for f in &found.now {
+        out.push(format!("{}：{}", plain(&f.topic), plain(&f.body)));
+        out.push(format!("  {}", where_said(f)));
+        match f.olds.as_slice() {
+            [] => {}
+            [one] => out.push(format!("  換掉過 1 次：{}", plain(&one.shown()))),
+            many => {
+                out.push(format!("  換掉過 {} 次：", many.len()));
+                out.extend(many.iter().map(|o| format!("    {}", plain(&o.shown()))));
+            }
+        }
+    }
+    if !found.gone.is_empty() {
+        out.push("現在沒有定案的主題（以前有過，後來他改口了）：".to_string());
+        for f in &found.gone {
+            out.push(format!(
+                "  {}：以前是 {}",
+                plain(&f.topic),
+                plain(&f.shown())
+            ));
+        }
+    }
+    out
+}
+
+/// 「12/29，C1090，他說「…」「…」」；沒有引到原話的（舊看板搬來的）只寫日期與哪件。
+fn where_said(f: &MainFact) -> String {
+    let job = label(f.job, f.code.as_deref());
+    let at = month_day(f.said_at());
+    let quotes: Vec<String> = (f.said.iter())
+        .map(|(q, _)| format!("「{}」", short_quote(q)))
+        .collect();
+    match quotes.is_empty() {
+        true => format!("{at}，{job}"),
+        false => format!("{at}，{job}，他說{}", quotes.concat()),
+    }
 }

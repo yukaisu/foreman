@@ -1,7 +1,7 @@
 // 新面板（work.html）的資料：整包首頁資料進、要畫的結構出。純函式，不碰畫面、不讀真的時鐘；時間與時區由呼叫端給。
 // 每件多一包 `card`（類型、在哪一欄、說明各列）時用它；沒有時只寫現有欄位說得出來的，說不出來的不給、畫面就不畫。
 import { isOpenNotice } from './board.js';
-import { blockedLabel, headline, HELD_BY, idleFrom, KIND_LABEL, monthDay, sysLines, throughSince, TRACKS, waited, waitsText, waitText } from './text.js';
+import { blockedLabel, headline, HELD_BY, idleFrom, KIND_LABEL, monthDay, sysLines, throughSince, TRACKS, waited, waitsText, waitText, withCodes } from './text.js';
 
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -11,6 +11,7 @@ const HOUR = 3_600_000;
 const DAY = 86_400_000;
 
 export const COLUMNS = ['goal', 'answer', 'make', 'result'];
+export const COLUMN_NAME = { goal: '定目標', answer: '找答案', make: '做出來', result: '看結果' };
 // 工作的五格進度各在哪一欄。後端替舊工作估欄用同一張對照；這份只在那件還沒有 `card` 時用。
 const BY_WORK = ['goal', 'answer', 'make', 'result', 'result'];
 export function columnOf(job) {
@@ -137,7 +138,7 @@ export function statusOf(job, { tz, stalled = false, left = null, now = null, al
     const why = job.ai.blocked.why;
     const say = blockedLabel(why);
     const todo = FIX_BLOCKED.includes(why) ? `要你處理：${say}` : SELF_BLOCKED.includes(why) ? NONE : '看下面的原因';
-    return beat({ kind: 'run', off: true, say, val: str(job.ai.blocked.raw), todo });
+    return beat({ kind: 'run', off: true, say, val: str(withCodes(job.ai.blocked.raw)), todo });
   }
   return beat({ kind: 'run', spin: true, say: 'AI 執行中', val: null, todo: NONE });
 }
@@ -240,7 +241,9 @@ export function modelOf(snapshot, { now, tz, left = new Map(), fresh = null }) {
   const ended = [];
   for (const { job, st, turn } of all) {
     if (st.kind === 'done') {
-      ended.push(endedOf(job, tz));
+      // 上面那條指揮線的名字：指揮線也結束了拿不到，改用上一層的標題。
+      const lead = leadAbove(job);
+      ended.push(endedOf(job, tz, lead === null ? str(job.parent?.title) : leads.get(lead).name));
       continue;
     }
     if (job.kind === 'umbrella') continue;
@@ -266,11 +269,17 @@ export function modelOf(snapshot, { now, tz, left = new Map(), fresh = null }) {
 }
 
 // 已結束的一列。本週剛做完的，`place_since` 是放進本週的時間，所以看 `changed_at`。
-function endedOf(job, tz) {
+//   how：done 做完、dropped 放棄、merged 併進別件；say 是搜尋清單右邊那句（「12/30 做完」「併進「甲」」）。
+function endedOf(job, tz, leadName = null) {
   const at = job.place === 'this_week' ? job.changed_at : job.place_since;
   const into = job.merged_into && typeof job.merged_into === 'object' ? `併進「${str(job.merged_into.title) ?? jobCode(job.merged_into)}」` : null;
   const why = str(job.dropped_reason);
-  return { id: job.id, code: jobCode(job), name: nameOf(job), at: Number.isFinite(at) ? at : null, day: Number.isFinite(at) ? monthDay(at, tz) : '', out: str(job.delivered) ?? into ?? (why ? `放棄：${why}` : '沒有寫結論') };
+  const how = into ? 'merged' : job.place === 'dropped' ? 'dropped' : 'done';
+  const day = Number.isFinite(at) ? monthDay(at, tz) : '';
+  return {
+    id: job.id, code: jobCode(job), name: nameOf(job), title: str(job.title) ?? '', leadName, how, say: how === 'merged' ? into : `${day} ${how === 'dropped' ? '放棄' : '做完'}`.trim(),
+    at: Number.isFinite(at) ? at : null, day, out: str(job.delivered) ?? into ?? (why ? `放棄：${why}` : '沒有寫結論'),
+  };
 }
 
 // 現在要畫哪幾張。pick：{project: 名字或 null（全部）, turn: 只看新的（new）或看過還沒回的（seen）或 null, lead: 只看這條指揮線底下的（編號或 null）}。
@@ -296,10 +305,49 @@ export function kidsLine(kids) {
   return `底下 ${kids.total} 件，做完 ${kids.done} 件${kids.cancelled ? `，放棄 ${kids.cancelled} 件` : ''}`;
 }
 
-// 搜尋：編號（C1004，大小寫都行；內部數字也行，帶不帶 # 都行）、標題、名稱、上面那條指揮線的名字。
+// 搜尋：編號（C1004，大小寫都行；內部數字也行，帶不帶 # 都行）、標題、名稱、上面那條指揮線的名字。卡片、指揮線、已結束那列都收。
 export function hits(card, query) {
   const q = query.trim().toLowerCase();
-  return !!q && [card.code, `#${card.id}`, card.title, card.name, card.leadName ?? ''].some((s) => s.toLowerCase().includes(q));
+  return !!q && [card.code, `#${card.id}`, card.title ?? '', card.name, card.leadName ?? ''].some((s) => s.toLowerCase().includes(q));
+}
+
+// 搜尋框下面那張清單。不看上面選了哪個專案、有沒有按只看需要你處理：一律搜全部，已結束的也搜。
+//   沒字回 null；rows 最多 FIND_MAX 列，每列 {id, code, name, mark, status}；more 是沒列出來的件數。
+//   mark 是名稱裡對到的那段 [起, 迄)（畫底色用），名稱沒對到（對到編號或標題）是 null。
+//   順序：編號完全相同的第一；再來需要你處理與執行中，指揮線在前（它那排在看板上面），卡片照欄由左到右、同欄照看板上的順序；
+//   再來等待中、暫停，一樣照這個順序；最後已結束的，新結束的在前。
+export const FIND_MAX = 20;
+const GROUP = { need: 1, run: 1, wait: 2, paused: 2 };
+export function findOf(model, query) {
+  const q = query.trim().toLowerCase();
+  if (!q || !model) return null;
+  // 轉小寫後長度變了的名稱（İ 這類字母會變兩個字）位置對不上原文，就不畫底色。
+  const spot = (name) => {
+    const low = name.toLowerCase();
+    const at = low.length === name.length ? low.indexOf(q) : -1;
+    return at < 0 ? null : [at, at + q.length];
+  };
+  const same = (c) => c.code.toLowerCase() === q || `#${c.id}` === q || String(c.id) === q.replace(/^#/, '');
+  // 右邊那句：「・」前面是在面板哪裡，後面是狀態，跟卡片上寫的一樣：等待中的多接等什麼（「等到某日 1/4」），
+  // 很久沒動靜的寫停了幾天（haltText；AI 沒在跑的前面接原因）。
+  const live = (c, lead) => {
+    const st = lead ? c.st : c;
+    const halt = Number.isFinite(st.halt) ? (st.off ? `${st.say}，${haltText(st)}` : haltText(st)) : null;
+    const say = c.kind === 'wait' ? [st.say, st.val].filter(Boolean).join(' ') : halt ?? st.say;
+    const where = lead ? '指揮線' : c.kind === 'wait' ? '等待中' : COLUMN_NAME[c.column];
+    return { c, group: GROUP[c.kind] ?? 2, slot: lead ? -1 : COLUMNS.indexOf(c.column), status: !lead && c.kind === 'paused' ? '暫停' : `${where}・${say}` };
+  };
+  const found = [
+    ...model.leads.map((l) => live(l, true)),
+    ...model.cards.map((c) => live(c, false)),
+    ...model.ended.map((e) => ({ c: e, group: 3, slot: 0, status: `已結束・${e.say}` })),
+  ].map((r, i) => ({ ...r, i })).filter((r) => hits(r.c, q));
+  // 同組同欄照上面排好的順序（卡片是看板順序、已結束是新到舊），所以最後比 i。
+  found.sort((a, b) => (same(b.c) - same(a.c)) || a.group - b.group || a.slot - b.slot || a.i - b.i);
+  return {
+    query: query.trim(), more: Math.max(0, found.length - FIND_MAX),
+    rows: found.slice(0, FIND_MAX).map(({ c, status }) => ({ id: c.id, code: c.code, name: c.name, mark: spot(c.name), status })),
+  };
 }
 
 // 右側說明。rows：[{key, label, text}]，沒有字的列不給。

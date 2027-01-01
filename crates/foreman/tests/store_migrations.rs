@@ -310,6 +310,10 @@ const PINNED: &[(&str, &str)] = &[
         "066_spoken",
         "7954605ebd3f027d768c18d4ec8f8d6f77b08ef82f7418a7747eb6c8b393d44b",
     ),
+    (
+        "067_project_merge_behind",
+        "dca1a63b4d1fa517d6c47236e9afe806c16f106262204be4ebd7bd5f4c01b5b5",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -443,6 +447,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (64, BUILT_V18),
     (65, BUILT_V18),
     (66, BUILT_V18),
+    (67, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -975,6 +980,19 @@ fn registered_projects_stay_and_name_no_file_that_waits_for_you() {
     assert_eq!(p.only_you, None);
 }
 
+/// 第 67 版的 `projects` 多 `merge_behind`：第 66 版登記的專案升上來都還在、原本的欄位照舊，落後主分支照合都是關。
+#[test]
+fn registered_projects_stay_and_do_not_merge_behind() {
+    let db = temp_dir("mig-merge-behind").join("foreman.db");
+    load_sample_then_upgrade(&db, 66, MIGRATIONS);
+    let all = Reader::open(&db).unwrap().projects().unwrap();
+    assert!(!all.is_empty(), "樣本裡沒有專案");
+    let p = all.iter().find(|p| p.name == "p").unwrap();
+    assert_eq!(p.path, "/work/p");
+    assert_eq!(p.checks.as_deref(), Some("scripts/check.sh"));
+    assert!(all.iter().all(|p| !p.merge_behind), "{all:?}");
+}
+
 /// 第 43 版的 `prs` 多 `only_you`：第 42 版的 PR 升上來還在、原本的欄位照舊，這一項是空的（停在合併那關的照舊由合併那格擋）。
 #[test]
 fn open_prs_stay_and_name_no_file_that_waits_for_you() {
@@ -1364,7 +1382,7 @@ const FILL_UNWRITTEN: &str = "
 UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令', issue = 412,
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
 INSERT INTO projects VALUES ('p', '/work/p', 'https://github.com/o/p', 'main', 'scripts/check.sh', 1,
-  '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2, '[\"web/\"]', 1, '/work/p-lessons.md', 'conventional', '[\"bin/\"]', '[\"hooks/\"]');
+  '[{\"paths\":[\"web/\"],\"run\":[\"web\"]}]', 'failed', '{\"missing\":[\"測試有 1 個紅的\"]}', 2, '[\"web/\"]', 1, '/work/p-lessons.md', 'conventional', '[\"bin/\"]', '[\"hooks/\"]', 1);
 INSERT INTO grants VALUES (2, 'merge', 1, 'abc123', 'web', 2);
 INSERT INTO snoozes VALUES (3, 9, 0, 2);
 INSERT INTO seen VALUES (3, 2);

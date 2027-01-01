@@ -6,7 +6,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { classify, tabCount } from '../js/board.js';
 import { okHere } from '../js/dom.js';
 import { BLOCKED_LABEL, KIND_LABEL } from '../js/text.js';
-import { columnOf, detailOf, effort, footOf, hits, judge, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, QUICK, statusOf, SYS_MAX, turnOf, unseen, visible, wrapCountOf } from '../js/work-data.js';
+import { columnOf, detailOf, effort, FIND_MAX, findOf, footOf, hits, judge, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, QUICK, statusOf, SYS_MAX, turnOf, unseen, visible, wrapCountOf } from '../js/work-data.js';
 import { wrapOf } from '../js/wrap.js';
 
 const tz = 'Asia/Taipei';
@@ -219,6 +219,59 @@ test('搜尋比編號、標題、名稱、上面那條指揮線的名字；空�
   for (const q of ['10', '#10', 'abc', '後台｜', '後台改版 ']) assert.ok(hits(c, q), q);
   for (const q of ['', '  ', '找不到']) assert.ok(!hits(c, q), q);
   for (const q of ['9', '後台改版']) assert.ok(hits(m.leads[0], q), q);
+});
+
+// 搜尋清單：已結束的也找得到；找不到、超過上限要講；順序照面板由左到右、等待中在後、已結束新的在前。
+const ended = (o) => job({ place: 'done', state: null, ...o });
+test('搜尋清單：編號完全相同的第一，再來沒結束的照欄，等待中、暫停在後，已結束新結束的在前', () => {
+  const m = model(
+    job({ id: 1, title: '搜尋甲', card: { column: 'goal', wait: { kind: 'date', until: now + 96 * HOUR } } }),
+    job({ id: 2, title: '搜尋乙', card: { column: 'make' } }),
+    job({ id: 3, title: '搜尋丙', card: { column: 'result' }, state: 'needs_you', you: you('merge') }),
+    job({ id: 4, title: '搜尋丁', place: 'paused', state: null, card: { column: 'answer' } }),
+    ended({ id: 5, title: '搜尋戊', place_since: now - 30 * HOUR }),
+    ended({ id: 6, title: '搜尋己', place: 'dropped', place_since: now - 200 * HOUR }),
+    job({ id: 7, title: '搜尋庚', kind: 'umbrella' }),
+    job({ id: 8, title: '別的' }),
+  );
+  const f = findOf(m, '搜尋');
+  // 定目標欄的等待中不能排在做出來欄的執行中前面：只照欄排會排錯。
+  assert.deepEqual(f.rows.map((r) => r.id), [7, 2, 3, 1, 4, 5, 6]);
+  assert.deepEqual(f.rows.map((r) => r.status), ['指揮線・AI 執行中', '做出來・AI 執行中', '看結果・需要你處理', '等待中・等到某日 12/13', '暫停', '已結束・12/8 做完', '已結束・12/1 放棄']);
+  assert.deepEqual([f.more, f.query, f.rows[0].mark], [0, '搜尋', [0, 2]]);
+  assert.deepEqual(findOf(m, '#6').rows.map((r) => r.id), [6], '打編號把已結束的那件排第一');
+  assert.deepEqual(findOf(m, '5').rows.map((r) => r.id)[0], 5, '編號完全相同的排在最前');
+});
+
+test('搜尋清單：只對到已結束的、併進別件的、指揮線結束後用上一層的名字；名稱沒對到不畫底色', () => {
+  const m = model(ended({ id: 20, code: 'C709', title: '結果看得到還有幾本', place_since: now }), ended({ id: 21, place: 'dropped', place_since: now, merged_into: { id: 20, title: '甲' } }),
+    ended({ id: 22, title: '丁', parent: { id: 90, title: '門市改版' } }));
+  assert.deepEqual(findOf(m, 'c709').rows.map((r) => [r.code, r.status, r.mark]), [['C709', '已結束・12/9 做完', null]]);
+  assert.equal(findOf(m, '#21').rows[0].status, '已結束・併進「甲」');
+  assert.deepEqual(findOf(m, '門市').rows.map((r) => r.id), [22]);
+  assert.deepEqual(findOf(m, '看得到').rows[0].mark, [2, 5]);
+});
+
+test('搜尋清單：找不到回空的列；空白、沒資料回 null；超過上限只列前面的、寫還有幾件', () => {
+  const m = model(...Array.from({ length: FIND_MAX + 5 }, (_, i) => job({ id: 100 + i, title: `清單 ${i}` })));
+  assert.deepEqual(findOf(m, '找不到的字'), { query: '找不到的字', more: 0, rows: [] });
+  for (const q of ['', '   ']) assert.equal(findOf(m, q), null);
+  assert.equal(findOf(null, '清單'), null);
+  const f = findOf(m, ' 清單 ');
+  assert.deepEqual([f.rows.length, f.more, f.query], [FIND_MAX, 5, '清單']);
+  assert.deepEqual(findOf(model(), '清單'), { query: '清單', more: 0, rows: [] }, '0 件工作也寫找不到');
+});
+
+test('搜尋清單的狀態跟卡片寫的一樣：很久沒動靜的寫停了幾天；轉小寫長度會變的名稱不畫底色', () => {
+  const old = { changed_at: now - 5 * 24 * HOUR, place_since: now - 5 * 24 * HOUR };
+  const m = model(job({ id: 7, title: '停很久', ...old }), job({ id: 8, title: '停很久沒跑', state: 'ai_gone', ...old }), job({ id: 9, title: 'İstanbul x' }));
+  assert.deepEqual(findOf(m, '停很久').rows.map((r) => r.status), ['做出來・停了 5 天，沒有進展', '做出來・AI 沒在跑，停了 5 天']);
+  assert.equal(findOf(m, 'x').rows[0].mark, null);
+});
+
+test('搜尋清單不管上面選了哪個專案：別的專案的、不是需要你處理的都在', () => {
+  const m = model(job({ id: 1, title: '搜尋', project: 'vfa' }), job({ id: 2, title: '搜尋', project: 'findmybook', state: 'needs_you', you: you('merge') }));
+  assert.deepEqual(findOf(m, '搜尋').rows.map((r) => r.id).sort(), [1, 2]);
 });
 
 test('編好的編號印編號，還沒編到的印內部數字；兩種都找得到', () => {
