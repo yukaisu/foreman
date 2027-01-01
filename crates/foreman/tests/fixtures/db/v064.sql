@@ -125,7 +125,8 @@ INSERT INTO "snoozes" ("job_id", "until", "on_news", "pressed_at") VALUES (3, 9,
 INSERT INTO "seen" ("job_id", "at") VALUES (3, 2);
 INSERT INTO "prs" ("job_id", "number", "url", "head", "state", "approved_head", "approved_at", "carried_head", "updated_at", "others", "latest", "local_only", "agreed_head", "agreed_seq", "agreed_chat", "resolved", "agreed_passed", "agreed_hit", "only_you") VALUES (2, 233, 'https://github.com/o/p/pull/233', 'abc123', 'mergeable', 'abc123', 3, 'def456', 4, '[{"sha":"fed987","title":"補抽查用的商品照清單"}]', 1, 1, 'abc123', 7, 0, '{"from":"abc123","at":"abc123","main":"b0b0b0","places":[{"path":"src/a.rs","n":2,"lines":14}]}', 'abc123', 1, '{"files":["hooks/gate.py"],"total":1,"pressed":"abc123"}');
 INSERT INTO "checks" ("job_id", "run", "place", "total", "red", "skipped", "flaky", "at", "head", "full", "script_changed", "first_red", "outcome", "left_to") VALUES (14, 1, 'local', 12, '[]', '["t_skip"]', '["t_flaky","t_flaky"]', 1796774400000, 'abc123', 1, 0, 't_flaky 逾時', 'stopped', '["rust (1)"]');
-INSERT INTO "outputs" ("job_id", "dir", "at") VALUES (2, '/work/out/2', 1796774400000);
+INSERT INTO "outputs" ("job_id", "dir", "at", "was") VALUES (1, '/work/p-outputs/lines/C1-搬過來', 1796774400000, '/work/out/1');
+INSERT INTO "outputs" ("job_id", "dir", "at", "was") VALUES (2, '/work/out/2', 1796774400000, NULL);
 INSERT INTO "accounts" ("account", "stopped_at", "stopped_until", "stopped_raw", "read_at") VALUES ('a@example.com', 2, 9, 'rejected', 2);
 INSERT INTO "account_usage" ("account", "span", "used", "resets_at") VALUES ('a@example.com', 'five_hour', 23, 9);
 INSERT INTO "alerts" ("id", "kind", "subject", "raw", "since", "cleared_at") VALUES (1, 'account', 'a@example.com', 'rejected', 2, 9);
@@ -192,10 +193,10 @@ INSERT INTO "mainline_olds" ("code", "label", "mainline") VALUES ('P1', '書店�
 INSERT INTO "mainline_settled" ("id", "job_id", "topic", "key", "body", "at", "over") VALUES (1, 5, '手機版', '手機版', '先做手機版', 4, NULL);
 INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VALUES (1, 5, 1, 1, 1, NULL, 4);
 INSERT INTO "settled_to" ("id", "job_id", "n", "seq", "settled", "why", "at") VALUES (2, 5, 1, 1, NULL, '只有這件', 5);
-INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at", "next_at", "tries", "fault", "hold", "action", "action_why", "acted_at") VALUES (5, 10, 1, 'gave_up', NULL, NULL, NULL, '查超過 20 分鐘', 3, 3, NULL, 1, 'own', NULL, NULL, NULL, NULL);
-INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at", "next_at", "tries", "fault", "hold", "action", "action_why", "acted_at") VALUES (5, 11, 1, 'gave_up', NULL, NULL, NULL, '停下 30 分鐘還沒派出去', 3, NULL, NULL, 0, 'outside', NULL, NULL, NULL, NULL);
-INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at", "next_at", "tries", "fault", "hold", "action", "action_why", "acted_at") VALUES (5, 12, 1, 'gave_up', NULL, NULL, NULL, '舊版記的', 3, 3, NULL, 0, NULL, NULL, NULL, NULL, NULL);
-INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at", "next_at", "tries", "fault", "hold", "action", "action_why", "acted_at") VALUES (14, 2, 1, 'todo', NULL, NULL, NULL, '連不上 AI 伺服器（連線斷了）', 1796774400000, NULL, 5, 1, NULL, NULL, NULL, NULL, NULL);
+INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at", "next_at", "tries", "fault") VALUES (5, 10, 1, 'gave_up', NULL, NULL, NULL, '查超過 20 分鐘', 3, 3, NULL, 1, 'own');
+INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at", "next_at", "tries", "fault") VALUES (5, 11, 1, 'gave_up', NULL, NULL, NULL, '停下 30 分鐘還沒派出去', 3, NULL, NULL, 0, 'outside');
+INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at", "next_at", "tries", "fault") VALUES (5, 12, 1, 'gave_up', NULL, NULL, NULL, '舊版記的', 3, 3, NULL, 0, NULL);
+INSERT INTO "checkups" ("job_id", "run", "ran", "state", "verdict", "found", "advice", "why", "at", "started_at", "next_at", "tries", "fault") VALUES (14, 2, 1, 'todo', NULL, NULL, NULL, '連不上 AI 伺服器（連線斷了）', 1796774400000, NULL, 5, 1, NULL);
 INSERT INTO "code_loans" ("job_id", "n", "talk", "taken_at", "was_going", "dropping_at", "ended_at", "how", "note", "handed_run") VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '按鈕字改短', 4);
 INSERT INTO "code_loans" ("job_id", "n", "talk", "taken_at", "was_going", "dropping_at", "ended_at", "how", "note", "handed_run") VALUES (2, 2, 'talk-b', 4, 0, 5, NULL, NULL, NULL, NULL);
 INSERT INTO "output_files" ("job_id", "name", "base", "n", "size", "mtime_us", "run", "at") VALUES (2, '回覆草稿-2.md', '回覆草稿.md', 2, 98, 1796774460000000, 1, 1796774400000);

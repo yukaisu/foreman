@@ -8,6 +8,8 @@
 //!    （拿掉 `store/apply.rs` 的 `may_snooze` 裡那個判斷會紅）；沒停著等你的不收；時間不晚於現在的不收。
 //! 4. 全部看過收掉換模型那種頁頂提醒，別種不動。
 //! 5. 計數與 5% 提醒：20 次 2 次出、20 次 1 次（剛好 5%）不出、19 次不出、第 8 天前的不算進去。
+//! 6. 剛開好、還沒決定要不要做與本週還沒開始的：整包的 `place_since` 等於 `created_at`、`moved_from` 是 null。
+//!    新面板靠這兩件事分「開好沒人動過」（算新的）與動過、搬來的（照舊收在等待中），後端改了這裡會紅。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod store_common;
@@ -383,4 +385,29 @@ fn every_press_is_counted_but_seen_is_not() {
         NOW,
     );
     assert_eq!(counted(&t), (3, 1), "打開面板自動送的看過不算人按的");
+}
+
+/// 新面板把「`place_since` 不晚於 `created_at`、`moved_from` 是 null」當成開好沒人動過；兩種還沒開始的開法都要這樣給。
+#[test]
+fn fresh_jobs_have_place_since_equal_to_created_at() {
+    let t = open("marks-fresh");
+    for (opening, place) in [
+        (foreman::store::Opening::Undecided, "undecided"),
+        (foreman::store::Opening::ThisWeek, "this_week"),
+    ] {
+        let id =
+            t.h.open_job(foreman::store::NewJob {
+                opening,
+                ..walk_job("開好還沒動", false)
+            })
+            .unwrap();
+        let j = job(&home(&t, NOW), id);
+        assert_eq!(j["place"], place, "{opening:?}");
+        assert!(j["created_at"].is_i64(), "{opening:?} 該有開工作的時間");
+        assert_eq!(
+            j["place_since"], j["created_at"],
+            "{opening:?}：剛開好的 place_since 要等於 created_at"
+        );
+        assert!(j["moved_from"].is_null(), "{opening:?}：不是搬來的");
+    }
 }

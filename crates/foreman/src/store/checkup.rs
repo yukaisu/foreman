@@ -1,4 +1,4 @@
-//! 查停下原因那一列（`checkups`，`migrations/057_checkups.sql`、`063_checkup_retry.sql`、`064_checkup_actions.sql`）：哪些停下要排、排進去、寫查到的、讀回來。
+//! 查停下原因那一列（`checkups`，`migrations/057_checkups.sql`、`063_checkup_retry.sql`、`065_checkup_actions.sql`）：哪些停下要排、排進去、寫查到的、讀回來。
 //! 派查的 AI、收答案在 `worker/watch/checkup_round.rs`；查的 AI 本身在 `worker/checkup.rs`。
 //!
 //! 規矩：
