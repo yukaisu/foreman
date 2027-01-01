@@ -344,6 +344,7 @@ fn readable(
     section("方向全文", full("direction"));
     section("計畫全文", full("plan"));
     section("AI 的看法全文", full("take"));
+    out.extend(super::press::takeover_lines(ctx, job)?);
     out.push(END.to_string());
     Ok(out)
 }
@@ -460,7 +461,7 @@ fn plan_note(
             }
             WillStop::Unsure => Some("審過之後不一定會停下給他看"),
             WillStop::Stops if label => Some(
-                "在他確認方向之後，審過就直接做，不會停下給他看（除非審計畫的 AI 說要先給他看）",
+                "在他自己到面板確認方向之後（你替他代按的不算），審過就直接做，不會停下給他看（除非審計畫的 AI 說要先給他看）",
             ),
             WillStop::NoGate | WillStop::Past | WillStop::Stops => None,
         })

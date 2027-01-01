@@ -15,7 +15,7 @@
 //! 刻意不處理：不重試、不重送（重送 `job new` 會開出第二件；帶版本號的由人重下，寫過了會被擋成舊的）。
 
 use super::serve::sock_path;
-use super::wire::{self, Ask, AskWaiting, LIMIT, NewAsk, Reply, Request, Waiting};
+use super::wire::{self, Ask, AskWaiting, LIMIT, NewAsk, PressAsk, Reply, Request, Waiting};
 use crate::store::sorted::{SortDone, SortLine, SortWrite};
 use crate::store::talks::TalkWrite;
 use crate::store::writer::{Clock, Writer};
@@ -593,6 +593,29 @@ impl Door {
         match self {
             Door::Own(own) => own.handle().settle_to(SettledWrite { job, lines }),
             Door::Daemon { .. } => self.ask(Some(job), ask),
+        }
+    }
+
+    /// 替使用者按（`inbox/spoken.rs`）。控制程式開著時交給它，在哪段對話、像不像背景由它從這支程式的環境認；
+    /// 沒開時照自己的環境核對同一套，那時不知道舊看板在哪。回按完第幾版。
+    pub fn press(&self, db: &Path, ask: PressAsk) -> Result<i64, StoreError> {
+        let wire = Ask::Press(ask.clone());
+        self.gate(&wire, None)?;
+        match self {
+            Door::Own(own) => {
+                let talk = typed::my_talk();
+                let config = crate::worker::editor::config_dir(None);
+                let from = super::spoken::From {
+                    talk: talk.as_deref(),
+                    background: typed::env_background(&|name| std::env::var_os(name)),
+                    board: None,
+                    config: config.as_deref(),
+                };
+                let gate = crate::worker::gate::Gate::new(true);
+                let now = crate::cmd_job::now();
+                super::spoken::press(db, &own.handle(), &gate, &from, &ask, now)
+            }
+            Door::Daemon { .. } => self.ask(Some(ask.job), wire),
         }
     }
 
