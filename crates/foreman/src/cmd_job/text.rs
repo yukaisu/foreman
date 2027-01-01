@@ -1372,28 +1372,36 @@ fn said_lines(head: &str, text: Option<&str>) -> Vec<String> {
 }
 
 /// 放棄後收尾那一行（`job show` 最後印，讀得出來與讀不出來的工作都印）；`skipped`（工作不再是放棄的）不印。
+/// 存好了的（`saved`）那句印在最前面（東西在哪、怎麼拿回來），後面接現在的狀態：在等刪的寫留到幾點，有原因用括號接在後面。
 /// 卡住時那句帶「要留」與自己刪的指令，換行後縮兩格。
 pub fn tidy_line(t: &crate::store::Tidy) -> Option<String> {
     use crate::store::TidyState;
-    let detail = t.detail.as_deref().map(|d| d.replace('\n', "\n  "));
-    let line = match t.state {
-        TidyState::Todo => "放棄後收尾：等下一輪收".to_string(),
-        TidyState::Running => "放棄後收尾：正在收".to_string(),
-        TidyState::Retry => format!(
-            "放棄後收尾：{}",
-            detail.unwrap_or_else(|| "等一下再試".to_string())
-        ),
-        TidyState::Done => format!(
-            "放棄後收尾：{}",
-            detail.unwrap_or_else(|| "收完了".to_string())
-        ),
-        TidyState::Stuck => format!(
-            "放棄後收尾卡住：{}",
-            detail.unwrap_or_else(|| "（沒寫原因）".to_string())
-        ),
+    let indent = |s: &str| s.replace('\n', "\n  ");
+    let detail = t.detail.as_deref().map(indent);
+    let now = match t.state {
+        TidyState::Todo => match t.delete_at {
+            Some(at) => {
+                let more = detail.map(|d| format!("（{d}）")).unwrap_or_default();
+                format!("兩份資料夾留到 {}{more}", crate::taipei::day_clock(at))
+            }
+            None => "等下一輪收".to_string(),
+        },
+        TidyState::Running => "正在收".to_string(),
+        TidyState::Retry => detail.unwrap_or_else(|| "等一下再試".to_string()),
+        TidyState::Done => detail.unwrap_or_else(|| "收完了".to_string()),
+        TidyState::Stuck => detail.unwrap_or_else(|| "（沒寫原因）".to_string()),
         TidyState::Skipped => return None,
     };
-    Some(line)
+    let head = if t.state == TidyState::Stuck {
+        "放棄後收尾卡住"
+    } else {
+        "放棄後收尾"
+    };
+    let saved = t.saved.as_deref().filter(|s| !s.is_empty()).map(indent);
+    Some(match saved {
+        Some(saved) => format!("{head}：{saved}；{now}"),
+        None => format!("{head}：{now}"),
+    })
 }
 
 /// 歷史裡一筆擋下印的兩行：哪一格想做什麼；誰擋的、為什麼（沒有原因、沒有規則名就不印那段）。

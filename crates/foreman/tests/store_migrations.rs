@@ -291,8 +291,12 @@ const PINNED: &[(&str, &str)] = &[
         "6f91432e7c1f40d573add4929529efdf62ff3a44bef8a9b1b8788bcd1d43366a",
     ),
     (
-        "062_checkup_actions",
-        "0935c72ca17fbb7b550ab9ec84715e407237654aa8b5777315904902ba9822e8",
+        "062_tidy_keep",
+        "f6d54ca0f4c4d75ac11afdbef064f9753bc1772d725e7947cdc80cb974189013",
+    ),
+    (
+        "063_checkup_actions",
+        "56cd96cc437fd01ed565dd1cc4db8dee123f2cca377d329ff6ef2c27daeedbd7",
     ),
 ];
 
@@ -423,6 +427,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (60, BUILT_V18),
     (61, BUILT_V18),
     (62, BUILT_V18),
+    (63, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -2135,7 +2140,7 @@ fn checkup_checks_match_the_code() {
     assert_eq!(listed("verdict"), verdicts);
 }
 
-/// 第 62 版加的「做了什麼」CHECK 是抄 `Action::ALL` 的；升到這一版時已經查完的列填 `before`（上線前查完的不補判），
+/// 第 63 版加的「做了什麼」CHECK 是抄 `Action::ALL` 的；升到這一版時已經查完的列填 `before`（上線前查完的不補判），
 /// 還沒查完的留空、查完照常判。拿掉遷移檔那句 UPDATE，這裡紅。
 #[test]
 fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
@@ -2143,16 +2148,16 @@ fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
     let dir = temp_dir("mig-checkup-actions");
     let path = dir.join("foreman.db");
     let mut conn = Connection::open(&path).unwrap();
-    migrate(&mut conn, &MIGRATIONS[..61]).unwrap();
-    // 第 61 版的樣本裡那件停下的（工作 14，第 2 次在 todo）另補一列查完的。
-    conn.execute_batch(&std::fs::read_to_string(sample_path(61)).unwrap())
+    migrate(&mut conn, &MIGRATIONS[..62]).unwrap();
+    // 第 62 版的樣本裡那件停下的（工作 14，第 2 次在 todo）另補一列查完的。
+    conn.execute_batch(&std::fs::read_to_string(sample_path(62)).unwrap())
         .unwrap();
     conn.execute(
         "INSERT INTO checkups (job_id, run, ran, state, verdict, at) VALUES (14, 9, 8, 'done', 'again', 5)",
         [],
     )
     .unwrap();
-    migrate(&mut conn, &MIGRATIONS[..62]).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..63]).unwrap();
     let got: Vec<(i64, Option<String>)> = conn
         .prepare("SELECT run, action FROM checkups ORDER BY run")
         .unwrap()

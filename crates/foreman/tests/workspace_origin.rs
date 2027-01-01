@@ -8,7 +8,7 @@
 mod workspace_common;
 
 use foreman::engine::program::message::{
-    OrderPr, OrderScript, ProgramOrder, ProgramOutcome, read_finish, write_order,
+    OrderDropped, OrderPr, OrderScript, ProgramOrder, ProgramOutcome, read_finish, write_order,
 };
 use foreman::engine::program::workspace::{rerun_mark, tidy};
 use foreman::github::fake;
@@ -410,9 +410,26 @@ fn cleaning_up_deletes_the_branch_at_the_registered_place() {
     });
 }
 
-/// 放棄收尾不在動作清單上，直接叫。
+/// 放棄收尾不在動作清單上，直接叫。兩段都跑：第一段關 PR、存好（交回 `todo`），
+/// 再用同一張、只把 `delete` 打開跑第二段（一天後巡查派的那張）；第一段沒存好的直接回它。
 fn drop_it(o: &ProgramOrder) -> ProgramOutcome {
-    tidy::run(o, &mut |_| Ok(())).unwrap()
+    let mut o = o.clone();
+    let ws = o.workspace.as_mut().unwrap();
+    let keep = ws.control.parent().unwrap().join("dropped/j1-1");
+    ws.dropped = Some(OrderDropped {
+        keep,
+        since: 1,
+        delete: false,
+    });
+    let first = tidy::run(&o, &mut |_| Ok(())).unwrap();
+    let ProgramOutcome::Passed { facts, .. } = &first else {
+        return first;
+    };
+    if facts.get(tidy::STATE) != Some(&Value::Str("todo".to_string())) {
+        return first;
+    }
+    (o.workspace.as_mut().unwrap().dropped.as_mut().unwrap()).delete = true;
+    tidy::run(&o, &mut |_| Ok(())).unwrap()
 }
 
 #[test]

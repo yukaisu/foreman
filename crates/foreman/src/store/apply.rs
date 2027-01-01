@@ -1728,13 +1728,14 @@ fn write(
     if (c.state.as_ref()).is_some_and(|j| matches!(j.status, Status::Done)) {
         chores::ended(tx, now, job)?;
     }
-    // 放棄（放棄、併進、關卡退回變取消、上層放棄時子工作跟著取消都走這裡）同一筆排進收尾：巡查下一輪關 PR、推沒推的、
-    // 刪兩份資料夾（`worker/watch.rs` 的 `tidy_round`）。排進收尾跟改去處放在一起，拿掉這句 `store_drop` 紅。
+    // 放棄（放棄、併進、關卡退回變取消、上層放棄時子工作跟著取消都走這裡）同一筆排進收尾：巡查下一輪關 PR、存沒存的，
+    // 留一天才刪兩份資料夾（`worker/watch.rs` 的 `tidy_round`）。排進收尾跟改去處放在一起，拿掉這句 `store_drop` 紅。
+    // 重新放棄的從第一段走起：存好的那句、幾點刪一起清掉。
     if c.place == Place::Dropped && was.is_some_and(|s| s.0 != Place::Dropped.as_str()) {
         tx.execute(
             "INSERT INTO tidies (job_id, state, at) VALUES (?1, 'todo', ?2) \
              ON CONFLICT(job_id) DO UPDATE SET state = 'todo', detail = NULL, at = ?2, \
-             tries = 0, failing_since = NULL, next_at = NULL",
+             tries = 0, failing_since = NULL, next_at = NULL, saved = NULL, delete_at = NULL",
             params![job, now],
         )?;
         leftovers::give_back(tx, job, c.merged_into)?;
