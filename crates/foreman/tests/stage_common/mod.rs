@@ -124,7 +124,8 @@ echo "$which 的總數：0 處"
 
 /// `NOT_STAGE` 有值時 `stage check` 回 1（資料檔不是測試環境的）；`NO_BACKUP` 有值時 `backup` 回 75。
 /// `CLAUDE_BAD` 有值時 `claude-check` 用那個結束碼結束；它拿到的 PATH 記在 `$STATE/claude-path`，
-/// 瀏覽器那把鎖拿不拿得到（換版的下一步，該已經放開）記在 `$STATE/browser-after`。
+/// 瀏覽器那把鎖拿不拿得到（換版的下一步，該已經放開）記在 `$STATE/browser-after`；號碼牌的兩個記號與牌的主人
+/// （`$STATE/ticket` 裡 `--for` 那支）還在不在記在 `$STATE/ticket-after`。
 /// `SELF_BAD` 有值時 `selfcheck` 回 1（這一版讀不了那個資料檔）。
 /// 備份帶到的 installed-commit 抄一份到 `$STATE/kept-commit`：看得出備份當下寫的是哪一筆。
 /// `backup` 真的建 `<--to>/<序號>-manual/`，`--keep` 的檔放進 `program/`，照真的那句印（那句對不對在 `tests/cli_backup.rs`）。
@@ -134,6 +135,16 @@ echo "foreman $*" >> "$LOG"
 [ "$1" = selfcheck ] && [ -n "$SELF_BAD" ] && { echo "沒過：資料檔比這一版新"; exit 1; }
 [ "$1" = claude-check ] && echo "$PATH" > "$STATE/claude-path"
 [ "$1" = claude-check ] && { flock -n "$FOREMAN_BROWSER_LOCK" true && echo "放開了 held_by=${FOREMAN_BROWSER_HELD_BY:-無}" || echo 還握著; } > "$STATE/browser-after"
+if [ "$1" = claude-check ]; then
+  o=$(sed -n 's/^--for \([0-9]*\).*/\1/p' "$STATE/ticket" 2> /dev/null)
+  # 牌的主人被 kill 之後還沒被收掉時是 Z（已經結束）；等它結束最多 5 秒，只防卡死。
+  for _ in $(seq 50); do
+    st=$(sed 's/.*) //' "/proc/$o/stat" 2> /dev/null | cut -d ' ' -f 1)
+    case "${st:-Z}" in Z) break ;; esac
+    sleep 0.1
+  done
+  echo "held=${FOREMAN_TICKET_HELD_BY:-無} skip=${FOREMAN_TICKET_SKIP:-無} owner=${st:-Z}" > "$STATE/ticket-after"
+fi
 [ "$1" = claude-check ] && [ -n "$CLAUDE_BAD" ] && { echo "沒過第 7 項"; exit "$CLAUDE_BAD"; }
 [ "$1" = backup ] && [ -n "$NO_BACKUP" ] && { echo "備份沒做成：沒空間了" >&2; exit 75; }
 for a in "$@"; do case "$a" in */installed-commit) cp "$a" "$STATE/kept-commit" ;; esac; done

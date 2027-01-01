@@ -3027,15 +3027,15 @@ fn near_switching_to_small_does_not_wait_for_itself() {
 }
 
 /// 號碼牌（scripts/ticket.mjs）：拿到本機檢查那把鎖之後才拿，替 checks.sh 自己拿（`--for` 是它的程序編號）；
-/// 拿到就 export `FOREMAN_TICKET_HELD_BY`，裡面的編譯看得到；沒拿到（排滿、出錯）照跑並 export `FOREMAN_TICKET_SKIP`，
-/// 裡面的別再各自排。大檢查也拿；只列不跑的不拿。
+/// 拿到（結束碼 0）就 export `FOREMAN_TICKET_HELD_BY`，裡面的編譯看得到；不用拿（3：外層已經有、張數 0 這類）兩個都不設；
+/// 沒拿到（排滿、出錯）照跑並 export `FOREMAN_TICKET_SKIP`，裡面的別再各自排。大檢查也拿；只列不跑的不拿。
 #[test]
 fn takes_a_ticket_after_the_checks_lock() {
     let s = Site::new("ticket");
     let show = s.dir.join("show-ticket");
     let show_s = show.to_str().unwrap();
     let ticket = s.dir.join("calls.log.ticket");
-    for (rc, held) in [("0", true), ("1", false)] {
+    for rc in ["0", "3", "1"] {
         let _ = std::fs::remove_file(&ticket);
         let _ = std::fs::remove_file(&show);
         let ran = s.run(&["small"], &[("TICKET_RC", rc), ("SHOW_TICKET", show_s)]);
@@ -3049,10 +3049,10 @@ fn takes_a_ticket_after_the_checks_lock() {
         );
         let pid = took.split_whitespace().nth(1).unwrap();
         let seen = std::fs::read_to_string(&show).unwrap();
-        let want = if held {
-            format!("held={pid} skip=無")
-        } else {
-            "held=無 skip=1".to_string()
+        let want = match rc {
+            "0" => format!("held={pid} skip=無"),
+            "3" => "held=無 skip=無".to_string(),
+            _ => "held=無 skip=1".to_string(),
         };
         assert!(
             seen.lines().all(|l| l == want),

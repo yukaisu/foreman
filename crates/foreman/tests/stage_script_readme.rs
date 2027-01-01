@@ -381,7 +381,8 @@ fn readme_steps_match_promote() {
 }
 
 /// 換版的兩份真瀏覽器檢查由 promote 先一起拿一次號碼牌、再拿一次瀏覽器的鎖：兩份都拿到 `FOREMAN_BROWSER_HELD_BY` 與
-/// `FOREMAN_TICKET_HELD_BY`、也真的握著那把鎖（`web-check.mjs` 核對那支真的握著就不再排）；下一步驗 Claude Code 時鎖已經放開、變數也拿掉了。
+/// `FOREMAN_TICKET_HELD_BY`、也真的握著那把鎖（`web-check.mjs` 核對那支真的握著就不再排）；下一步驗 Claude Code 時鎖已經放開、
+/// 變數也拿掉了，牌的主人（盯著腳本的那支小程式）也收掉了：牌不會一路握到裝新版、驗 Claude Code。
 #[test]
 fn promote_takes_the_browser_turn_once_for_both_checks() {
     let s = Site::new("promote-browser-turn");
@@ -412,6 +413,12 @@ fn promote_takes_the_browser_turn_once_for_both_checks() {
         after.trim(),
         "放開了 held_by=無",
         "驗 Claude Code 時還握著瀏覽器的鎖"
+    );
+    let after = std::fs::read_to_string(state.join("ticket-after")).unwrap();
+    assert_eq!(
+        after.trim(),
+        "held=無 skip=無 owner=Z",
+        "驗 Claude Code 時號碼牌還握著（owner 不是 Z 是牌的主人還在）"
     );
 }
 

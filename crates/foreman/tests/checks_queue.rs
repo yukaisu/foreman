@@ -683,6 +683,40 @@ fn the_defaults_match_the_script() {
     assert_eq!(Rule::default().tickets, Path::new(ticket::DIR));
 }
 
+/// 排隊檔的寫法三份對得上：起真的 `ticket.mjs take`（唯一一張被另一支握著，它只能排隊），foreman 這份看得到它在排、
+/// 照這份判讓牌與不算卡住。`ticket.mjs` 改了排隊檔的名字而這邊沒跟上，這格就紅。
+#[test]
+fn foreman_sees_a_real_ticket_waiter() {
+    let p = place("ticket-real");
+    std::fs::create_dir_all(&p.tickets).unwrap();
+    std::fs::write(p.tickets.join("slots"), "1\n").unwrap();
+    let _slot = Holder::sleeping(&p.tickets.join("slot-0"));
+    let owner = Holder::sleeping(&p.dir.join("owner.lock"));
+    let mut take = Command::new("node")
+        .arg(repo_file("scripts/ticket.mjs"))
+        .args(["take", "--for", &owner.pid.to_string()])
+        .env("FOREMAN_TICKETS", &p.tickets)
+        .env("FOREMAN_TICKET_LOG", p.dir.join("tickets.log"))
+        .env("FOREMAN_TICKET_MAX_WAIT", "60")
+        .env_remove("GITHUB_ACTIONS")
+        .env_remove("FOREMAN_TICKET_SKIP")
+        .env_remove("FOREMAN_TICKET_HELD_BY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = take.id();
+    until(
+        "foreman 看到真的排隊程式",
+        || ticket::waiting(&p.tickets) == [pid],
+        || format!("{:?}", ticket::waiting(&p.tickets)),
+    );
+    assert_eq!(ticket::free(&p.tickets), 0);
+    let _ = take.kill();
+    let _ = take.wait();
+}
+
 /// 號碼牌三份（`ticket.mjs` 發牌、`cargo-ticket` 快查、`ticket.rs` 首頁看）的資料夾、張數、欄位名一樣；`queue.sh` 看排隊的
 /// 那份資料夾也一樣。改了一邊沒改另一邊，首頁與 cargo 會看錯資料夾、當成沒人拿。
 #[test]

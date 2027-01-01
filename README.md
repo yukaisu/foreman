@@ -136,7 +136,7 @@ AI 在這台電腦上編譯、跑測試、跑完整檢查、截圖之前，要�
 - AI 在這個資料夾裡下的 `cargo build`、`check`、`clippy`、`test`（`.cargo/config.toml` 把 `scripts/cargo-ticket` 設成 cargo 每次編譯、跑測試前都會先經過的那一關）。一個 cargo 只拿一張，真的要編或跑測試時才拿；沒東西要編的、`cargo run`、`cargo fmt` 不拿。
 - `checks.sh`（拿到本機檢查的位置之後）、`test-parallel.sh`、`web-check.mjs`、換正式版時的截圖。它們拿了一張之後，裡面的編譯和截圖不會再另外拿。
 
-不排的：你自己在終端機或編輯器下的（沒有 `CLAUDECODE`，也沒有 foreman 給的 `FOREMAN_JOB`）、GitHub 上的、還沒併進這份設定的舊工作樹、在資料夾外面用 `--manifest-path` 指進來的 cargo。
+不排的 cargo：你自己在終端機或編輯器下的（沒有 `CLAUDECODE`，也沒有 foreman 給的 `FOREMAN_JOB`）、還沒併進這份設定的舊工作樹裡的、在資料夾外面用 `--manifest-path` 指進來的。`checks.sh`、整套測試、截圖不分誰下的都排（大檢查由排程跑時也要排）。GitHub 上一律不排。
 
 排隊時指令輸出會多幾行「排號碼牌：3/3 張有人拿，你排第 1 個…」與拿著的是誰，每分鐘印一次，輪到印「拿到號碼牌」就照常開始。這是在排隊，不是卡住；排隊的時間會算進你自己套的 `timeout`。寧可多跑也不讓工作停住：排滿 30 分鐘、號碼牌程式出錯、找不到 `node` 或 `flock` 時直接跑並印原因；一張牌拿滿 90 分鐘會自己放出來，但不停掉那件工作。
 

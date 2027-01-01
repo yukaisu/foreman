@@ -227,7 +227,7 @@ test('拿到鎖的那支結束後，它起的背景程式不會把鎖帶走', as
     await takeTurn();
     const s = spawn('sleep', ['600'], { detached: true, stdio: 'ignore' });
     s.unref();
-    console.log(s.pid);`], { env: { ...process.env, FOREMAN_BROWSER_LOCK: lock, GITHUB_ACTIONS: '', FOREMAN_BROWSER_HELD_BY: '', FOREMAN_TICKETS: freshTickets(), FOREMAN_TICKET_HELD_BY: '', FOREMAN_TICKET_SKIP: '' }, encoding: 'utf8' });
+    console.log(s.pid);`], { env: { ...process.env, FOREMAN_BROWSER_LOCK: lock, GITHUB_ACTIONS: '', FOREMAN_BROWSER_HELD_BY: '', FOREMAN_TICKETS: freshTickets(), FOREMAN_TICKET_LOG: join(root, 'tickets.log'), FOREMAN_TICKET_HELD_BY: '', FOREMAN_TICKET_SKIP: '' }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const sleeper = Number(r.stdout.trim());
   try {
@@ -267,7 +267,7 @@ test('瀏覽器檢查的程式不去拿本機檢查那把鎖', () => {
 // 替一支 sleep 拿一張牌，回那支 sleep（砍掉它牌就放出來）。
 async function ticketHeld(tickets) {
   const o = own('sleep', ['600']);
-  const r = spawnSync(process.execPath, [TICKET, 'take', '--for', String(o.pid)], { env: { ...process.env, FOREMAN_TICKETS: tickets, GITHUB_ACTIONS: '', FOREMAN_TICKET_HELD_BY: '', FOREMAN_TICKET_SKIP: '' } });
+  const r = spawnSync(process.execPath, [TICKET, 'take', '--for', String(o.pid)], { env: { ...process.env, FOREMAN_TICKETS: tickets, FOREMAN_TICKET_LOG: join(tickets, 'log'), GITHUB_ACTIONS: '', FOREMAN_TICKET_HELD_BY: '', FOREMAN_TICKET_SKIP: '' } });
   assert.equal(r.status, 0, String(r.stderr));
   return o;
 }

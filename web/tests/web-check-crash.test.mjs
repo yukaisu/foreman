@@ -64,7 +64,7 @@ test('配假資料那種（沒開暫存資料夾）被停掉，結束碼也是�
   const pw = mkdtempSync(join(root, 'pw'));
   writeFileSync(join(pw, 'index.mjs'), "export const chromium = { launch: () => { console.log('launch'); setInterval(() => {}, 1000); return new Promise(() => {}); } };");
   for (const [sig, want] of [['SIGTERM', 143], ['SIGINT', 130]]) {
-    const c = spawn(process.execPath, [new URL(CHECK).pathname, '--self-test'], { env: { ...process.env, FOREMAN_PLAYWRIGHT: pw, FOREMAN_BROWSER_LOCK: join(root, 'browser.lock'), FOREMAN_TICKETS: join(root, 'tickets'), FOREMAN_TICKET_HELD_BY: '', FOREMAN_TICKET_SKIP: '' }, stdio: ['ignore', 'pipe', 'inherit'] });
+    const c = spawn(process.execPath, [new URL(CHECK).pathname, '--self-test'], { env: { ...process.env, FOREMAN_PLAYWRIGHT: pw, FOREMAN_BROWSER_LOCK: join(root, 'browser.lock'), FOREMAN_TICKETS: join(root, 'tickets'), FOREMAN_TICKET_LOG: join(root, 'tickets.log'), FOREMAN_TICKET_HELD_BY: '', FOREMAN_TICKET_SKIP: '' }, stdio: ['ignore', 'pipe', 'inherit'] });
     let said = '';
     c.stdout.on('data', (d) => (said += d));
     await until(() => said.includes('launch'), '假瀏覽器');

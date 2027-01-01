@@ -120,11 +120,13 @@ export FOREMAN_TEST_AS="${FOREMAN_TEST_AS:-person}"
 # 先等整套測試那把鎖空了才排牌（--wait-free），不拿著牌空等前面那套。排滿或出錯照跑，並叫裡面的編譯別再排。
 # `--list` 跟整套測試鎖一樣：有設 FOREMAN_TEST_LOCK 才拿。
 if { [ -z "$list_file" ] || [ -n "${FOREMAN_TEST_LOCK:-}" ]; } && [ -f scripts/ticket.mjs ] && command -v node > /dev/null 2>&1; then
-  if node scripts/ticket.mjs take --for "$$" --what test-parallel.sh --wait-free "$TEST_PARALLEL_LOCK"; then
-    export FOREMAN_TICKET_HELD_BY=$$
-  else
-    export FOREMAN_TICKET_SKIP=1
-  fi
+  # 結束碼：0 這次拿到、3 不用拿（外層已經有這類，環境照舊）、其他是排滿或出錯。
+  node scripts/ticket.mjs take --for "$$" --what test-parallel.sh --wait-free "$TEST_PARALLEL_LOCK" && ticket_rc=0 || ticket_rc=$?
+  case $ticket_rc in
+    0) export FOREMAN_TICKET_HELD_BY=$$ ;;
+    3) ;;
+    *) export FOREMAN_TICKET_SKIP=1 ;;
+  esac
 fi
 # 2、3 核跑 8 個，4 到 7 核跑 6 個，8 核以上跑 16 個，怎麼量的見檔頭。
 cores=$(nproc)

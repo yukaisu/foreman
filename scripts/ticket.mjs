@@ -4,7 +4,9 @@
 //   node scripts/ticket.mjs status               現在誰拿著、誰在排、最近出錯的幾筆
 //   node scripts/ticket.mjs set <張數>           改張數（全機一份，下一次拿牌就照新的算）；set 0 是關掉排隊
 //   node scripts/ticket.mjs take --for <程序編號> [--what <做什麼>] [--wait-free <鎖檔>]
-//                                                替那支程序拿一張，拿到（或不用拿）結束碼 0；排滿上限或出錯結束碼 1，呼叫的一方照跑
+//                                                替那支程序拿一張。結束碼 0：這次拿到了（呼叫的一方 export FOREMAN_TICKET_HELD_BY）；
+//                                                3：不用拿（外層已經有、外層說不排、張數 0、GitHub 上、主人已經不在），環境照舊；
+//                                                1：排滿上限或出錯，呼叫的一方照跑（export FOREMAN_TICKET_SKIP 叫裡面的別再排）
 //   node scripts/ticket.mjs run -- <指令…>       自己拿一張再起那個指令，照它的結束碼結束（給別的專案包重活用）
 //
 // 誰會來拿：scripts/cargo-ticket（.cargo/config.toml 設成 cargo 的 rustc-wrapper 與 runner，AI 下的 cargo 一定經過）、
@@ -28,7 +30,7 @@
 //
 // 寧可多跑，也不讓工作停住：排滿 FOREMAN_TICKET_MAX_WAIT 秒（1800）、出例外、找不到 flock，都印原因、結束碼 1，呼叫的一方照跑。
 // 先後（不互等）：本機檢查鎖 → 號碼牌 → 截圖鎖 → 整套測試鎖。後兩把一律在拿到牌之後才拿；--wait-free 先等那把鎖空了才進隊伍，
-// 免得拿著牌空等。
+// 免得拿著牌空等。那把鎖握在主人自己或它往上哪一層手上（外面先拿著再叫進來）時不等：等它空了就是等自己。
 // 紀錄：${XDG_STATE_HOME:-~/.local/state}/foreman/tickets.log（FOREMAN_TICKET_LOG 可以換）一次一行：時間、資料夾、做什麼、
 // 等了幾秒、拿了幾秒、怎麼結束。
 // FOREMAN_TICKET_MAX_WAIT、FOREMAN_TICKET_HOLD、FOREMAN_TICKET_TICK（60，幾秒印一次排第幾）只給測試縮短用。
@@ -41,13 +43,15 @@ import { fileURLToPath } from 'node:url';
 export const DIR = '/tmp/foreman-tickets';
 export const SLOTS_DEFAULT = 3;
 export const WHO_FIELDS = ['owner', 'owner_start', 'holder', 'what', 'dir', 'since'];
-// 每半秒看一次輪到沒：排在第一個的才去試鎖，一張放出來後一秒內就有人接上。
+// 每半秒看一次輪到沒：排在第一個的才去試鎖，一張放出來後一秒內就有人接上。排隊的人常多到十幾個、這裡吃掉可見的處理器時加長。
 const POLL_MS = 500;
 // 張數上限：打錯成 300 時不會去開 300 個鎖檔。這台 20 核，真要超過再改。
 const SLOTS_MAX = 64;
 
 const num = (v, d) => (/^\d+$/.test(v ?? '') ? Number(v) : d);
 const nowS = () => Math.floor(Date.now() / 1000);
+// 排隊檔的名字：<毫秒>-<自己的程序編號>-<起始時間>，照毫秒先來先拿。
+const waitName = () => `${Date.now()}-${process.pid}-${startOf(process.pid)}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const span = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} 小時 ${Math.floor((s % 3600) / 60)} 分鐘` : s >= 60 ? `${Math.floor(s / 60)} 分${s % 60 ? ` ${s % 60} 秒` : '鐘'}` : `${s} 秒`);
 
@@ -93,6 +97,18 @@ function holds(pid, file) {
       return false;
     }
   });
+}
+
+// file 握在 pid 自己或它往上哪一層手上（外面先拿著那把鎖再叫進來）。
+function heldAbove(file, pid) {
+  let real;
+  try {
+    real = realpathSync(file);
+  } catch {
+    return false;
+  }
+  for (let p = String(pid); p && p !== '0'; p = parentOf(p)) if (holds(p, real)) return true;
+  return false;
 }
 
 function readKv(file) {
@@ -217,17 +233,22 @@ function handOver(fd, { file, owner, hold, log, what, where, waited }) {
   const kid = spawn('sh', ['-c', script], {
     detached: true,
     stdio: ['ignore', 'ignore', 'ignore', fd],
-    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOLD: String(hold), OWNER: owner, SINCE: String(nowS()), WHO: `${file}.who`, LOG: log, WHERE: where, WHAT: what, WAITED: String(waited) },
+    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOLD: String(hold), OWNER: owner, SINCE: String(nowS()), WHO: `${file}.who`, LOG: log, WHERE: oneField(where), WHAT: oneField(what), WAITED: String(waited) },
   });
+  // 起不來（找不到 sh、系統不給開程式）時 node 丟的是事件：不接的話整支當掉。起不來的後果由 take 看鎖有沒有被握住判。
+  kid.once('error', () => {});
   kid.unref();
   return kid;
 }
+
+// 紀錄一筆一行、一欄一格：欄位裡的 tab 與換行換成空白（run 用整道指令當「做什麼」，裡面可能有）。
+const oneField = (v) => String(v ?? '').replace(/[\t\r\n]/g, ' ');
 
 function logLine(env, fields) {
   try {
     const log = logFile(env);
     mkdirSync(dirname(log), { recursive: true });
-    appendFileSync(log, `${Object.entries(fields).map(([k, v]) => `${k}=${v}`).join('\t')}\n`);
+    appendFileSync(log, `${Object.entries(fields).map(([k, v]) => `${k}=${oneField(v)}`).join('\t')}\n`);
   } catch {}
 }
 
@@ -272,11 +293,14 @@ export function needed(pid, env = process.env) {
   return slots(dir) !== 0 && !heldBy(dir, String(pid), env);
 }
 
-// 替 forPid 拿一張。回 true：拿到了、已經有、或這次不用排；false：排滿上限或出錯，呼叫的一方照跑（也叫裡面的別再排）。
+// 替 forPid 拿一張。回 true：這次拿到了；null：不用拿（外層已經有、外層說不排、張數 0、GitHub 上、主人已經不在）；
+// false：排滿上限或出錯，呼叫的一方照跑（也叫裡面的別再排）。
 export async function take({ forPid, what = '', waitFree = '', env = process.env, say = (t) => console.error(t) }) {
-  if (env.GITHUB_ACTIONS === 'true' || env.FOREMAN_TICKET_SKIP) return true;
+  if (env.GITHUB_ACTIONS === 'true' || env.FOREMAN_TICKET_SKIP) return null;
   const dir = ticketDir(env);
   const owner = String(forPid);
+  // 排滿 30 分鐘就照跑：最慢的一次完整檢查約 40 分鐘，排滿多半是前面好幾件一起慢；寧可多跑一件，也不讓 AI 的指令停半小時以上。
+  // 紀錄裡「沒拿到照跑」常出現、一分鐘平均又不高時加長。
   const maxWait = num(env.FOREMAN_TICKET_MAX_WAIT, 1800);
   const tick = num(env.FOREMAN_TICKET_TICK, 60) || 60;
   // 寫主人所在的資料夾：rustc 的資料夾常是套件原始碼那層，看不出是哪份工作樹。
@@ -290,30 +314,29 @@ export async function take({ forPid, what = '', waitFree = '', env = process.env
   try {
     mkdirSync(join(dir, 'wait'), { recursive: true });
     const n = slots(dir);
-    if (n === 0) return true;
-    if (heldBy(dir, owner, env)) return true;
+    if (n === 0) return null;
+    if (heldBy(dir, owner, env)) return null;
     ownerStart = startOf(owner);
-    if (ownerStart === null) return true; // 主人已經不在：沒東西要跑
+    if (ownerStart === null) return null; // 主人已經不在：沒東西要跑
     sweep(dir);
     if (readdirSync(dir).includes(`skip-${owner}-${ownerStart}`)) return false;
-    if (waitFree) await untilFree(resolve(waitFree), maxWait, tick, say);
+    if (waitFree && !heldAbove(resolve(waitFree), owner)) await untilFree(resolve(waitFree), maxWait, tick, say);
     try {
       mkdirSync(dirname(logFile(env)), { recursive: true }); // 拿牌小程式結束時往這裡記一行
     } catch {}
     const real = realpathSync(dir);
-    const ms = Date.now();
-    mine = join(real, 'wait', `${ms}-${process.pid}-${startOf(process.pid)}`);
+    mine = join(real, 'wait', waitName());
     writeAtomic(mine, kvText({ owner, what, dir: where }));
     myWaits.add(mine);
     let said = -1;
     for (;;) {
-      if (!alive(owner, ownerStart)) return true; // 排隊時主人結束了（例如被自己的 timeout 砍掉）
+      if (!alive(owner, ownerStart)) return null; // 排隊時主人結束了（例如被自己的 timeout 砍掉）
       const queue = waiters(dir);
       const pos = queue.findIndex((w) => join(real, 'wait', w.name) === mine);
       if (pos === -1) writeAtomic(mine, kvText({ owner, what, dir: where })); // 被誤刪（不該發生）：寫回去，照原本的先後
       if (pos <= 0) {
         const total = slots(dir);
-        if (total === 0) return true;
+        if (total === 0) return null;
         for (let i = 0; i < total; i++) {
           const file = join(real, `slot-${i}`);
           const fd = await tryLock(file);
@@ -321,12 +344,16 @@ export async function take({ forPid, what = '', waitFree = '', env = process.env
           const waited = nowS() - start;
           let kid;
           try {
+            // 拿滿 90 分鐘先放：最慢的完整檢查約 40 分鐘、機器忙時再慢一倍；主人照跑，只是不再佔著牌。
+            // 紀錄裡「拿滿上限」出現在沒卡住的工作上時加長。
             kid = handOver(fd, { file, owner, hold: num(env.FOREMAN_TICKET_HOLD, 5400), log: logFile(env), what, where, waited });
-            writeAtomic(`${file}.who`, kvText({ owner, owner_start: ownerStart, holder: kid.pid, what, dir: where, since: nowS() }));
+            const who = { owner, owner_start: ownerStart, holder: kid.pid, what, dir: where, since: nowS() };
+            writeAtomic(`${file}.who`, kvText(Object.fromEntries(WHO_FIELDS.map((k) => [k, who[k]]))));
           } finally {
             closeSync(fd);
           }
-          // 小程式馬上就結束（沒有 tail --pid、timeout 這類）時鎖跟著放掉：當成出錯照跑，不假裝有牌。
+          // 小程式馬上就結束（沒有 tail --pid、timeout 這類）時鎖跟著放掉：當成出錯照跑，不假裝有牌。等 150 毫秒是給它起來、
+          // 讓一起來就結束的有時間結束；機器很忙時可能還沒結束就看，那時照有牌算，拿牌小程式一結束牌就放出來，不會多佔。
           await sleep(150);
           if (!holds(String(kid.pid), realpathSync(file)) && alive(owner, ownerStart)) throw new Error('拿牌小程式一起來就結束了（沒有 timeout 或 tail --pid？）');
           if (said >= 0) say(`拿到號碼牌（等了 ${span(waited)}），開始`);
@@ -395,7 +422,7 @@ const SIGNALS = { SIGTERM: 143, SIGINT: 130, SIGHUP: 129 };
 async function run(cmd) {
   for (const [name, code] of Object.entries(SIGNALS)) process.on(name, () => process.exit(code));
   const got = await take({ forPid: process.pid, what: cmd.join(' ').slice(0, 80) });
-  const env = { ...process.env, ...(got ? { FOREMAN_TICKET_HELD_BY: String(process.pid) } : { FOREMAN_TICKET_SKIP: '1' }) };
+  const env = { ...process.env, ...(got === true ? { FOREMAN_TICKET_HELD_BY: String(process.pid) } : got === false ? { FOREMAN_TICKET_SKIP: '1' } : {}) };
   const kid = spawn(cmd[0], cmd.slice(1), { stdio: 'inherit', env });
   for (const name of Object.keys(SIGNALS)) {
     process.removeAllListeners(name);
@@ -444,7 +471,8 @@ async function main(argv) {
     }
     if (!/^\d+$/.test(opts.forPid ?? '')) usage('take 要帶 --for <程序編號>');
     for (const [name, code] of Object.entries(SIGNALS)) process.on(name, () => process.exit(code));
-    process.exit((await take(opts)) ? 0 : 1);
+    const got = await take(opts);
+    process.exit(got === true ? 0 : got === null ? 3 : 1);
   }
   usage(cmd ? `看不懂的指令：${cmd}` : '要接指令');
 }

@@ -633,11 +633,14 @@ ticket_turn() {
 	tail --pid="$BASHPID" -f /dev/null &
 	TICKET_OWNER=$!
 	disown "$TICKET_OWNER"
-	if node scripts/ticket.mjs take --for "$TICKET_OWNER" --what "stage.sh promote" --wait-free "$BROWSER_LOCK"; then
-		export FOREMAN_TICKET_HELD_BY=$TICKET_OWNER
-	else
-		export FOREMAN_TICKET_SKIP=1
-	fi
+	# 結束碼：0 這次拿到、3 不用拿（外層已經有這類，環境照舊）、其他是排滿或出錯。
+	local rc=0
+	node scripts/ticket.mjs take --for "$TICKET_OWNER" --what "stage.sh promote" --wait-free "$BROWSER_LOCK" || rc=$?
+	case $rc in
+		0) export FOREMAN_TICKET_HELD_BY=$TICKET_OWNER ;;
+		3) ;;
+		*) export FOREMAN_TICKET_SKIP=1 ;;
+	esac
 }
 # 排了幾秒寫成給人看的：不到一分鐘寫秒，不然寫分鐘。
 browser_span() { if (($1 >= 60)); then echo "$(($1 / 60)) 分鐘"; else echo "$1 秒"; fi; }

@@ -479,13 +479,15 @@ if [ "$list" = no ] && [ "$mode" != full ] && { [ "$mode" != job ] || [ -n "${FO
   queue_take "checks.sh $mode" || exit $? # 排滿上限還沒輪到是 75
 fi
 # 號碼牌（scripts/ticket.mjs）：這台同時最多幾件重活。本機檢查鎖之後才拿（先後見 ticket.mjs 檔頭），大檢查也拿；
-# 拿到就 export 自己的程序編號，裡面的編譯、截圖、整套測試認得這張不再拿。排滿或出錯照跑，並叫裡面的也別再排。
+# 這次拿到（0）就 export 自己的程序編號，裡面的編譯、截圖、整套測試認得這張不再拿；不用拿（3，外層已經有、張數 0 這類）環境照舊；
+# 排滿或出錯（其他）照跑，並叫裡面的也別再排。
 if [ "$list" = no ] && { [ "$mode" != job ] || [ -n "${FOREMAN_CHECKS_HELD_BY:-}" ]; }; then
-  if node scripts/ticket.mjs take --for "$BASHPID" --what "checks.sh $mode"; then
-    export FOREMAN_TICKET_HELD_BY=$BASHPID
-  else
-    export FOREMAN_TICKET_SKIP=1
-  fi
+  node scripts/ticket.mjs take --for "$BASHPID" --what "checks.sh $mode" && ticket_rc=0 || ticket_rc=$?
+  case $ticket_rc in
+    0) export FOREMAN_TICKET_HELD_BY=$BASHPID ;;
+    3) ;;
+    *) export FOREMAN_TICKET_SKIP=1 ;;
+  esac
 fi
 if [ -n "$part" ]; then
   rust_step

@@ -221,7 +221,7 @@ queue_look() {
         ;;
       leaf)
         if [ "$nleaves" -lt 3 ]; then
-          c=$(tr '\0' ' ' < "/proc/$t/cmdline" 2> /dev/null)
+          c=$(tr '\0' ' ' 2> /dev/null < "/proc/$t/cmdline")
           if [ -n "${c% }" ]; then
             leaves+="${leaves:+、}${c% }"
             nleaves=$((nleaves + 1))

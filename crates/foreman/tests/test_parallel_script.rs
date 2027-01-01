@@ -61,6 +61,28 @@ fn scratch(test: &str) -> PathBuf {
     dir
 }
 
+/// 把號碼牌程式也複製進去，牌資料夾開在這支自己的暫存、只有 `slots` 張：回牌資料夾。不複製的話腳本看不到
+/// `scripts/ticket.mjs`，拿牌那段整個不跑（其他測試都這樣，才不碰這台真的號碼牌）。
+fn with_tickets(dir: &Path, slots: usize) -> PathBuf {
+    let ticket = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ticket.mjs");
+    std::fs::copy(ticket, dir.join("scripts/ticket.mjs")).unwrap();
+    let tickets = dir.join("tickets");
+    std::fs::create_dir_all(&tickets).unwrap();
+    std::fs::write(tickets.join("slots"), format!("{slots}\n")).unwrap();
+    tickets
+}
+
+/// 帶上號碼牌的環境：牌資料夾、紀錄檔都在這支的暫存；排滿 `max_wait` 秒照跑。
+fn ticket_env(cmd: &mut Command, dir: &Path, tickets: &Path, max_wait: &str) {
+    cmd.env("FOREMAN_TICKETS", tickets)
+        .env("FOREMAN_TICKET_LOG", dir.join("tickets.log"))
+        .env("FOREMAN_TICKET_MAX_WAIT", max_wait)
+        .env_remove("GITHUB_ACTIONS");
+}
+
+/// `ticket.mjs` 的子指令（不是起控制程式的那個 run）。
+const TICKET_RUN: &str = "run";
+
 /// 起 `program` 的指令，先清掉外面那次整套測試可能帶著的設定。
 fn clean(program: &str) -> Command {
     let mut cmd = Command::new(program);
@@ -767,15 +789,20 @@ fn a_second_run_waits_for_the_first() {
     );
 }
 
-/// 外面已經拿著同一把鎖時不再排：不會自己等自己。
+/// 外面已經拿著同一把鎖時不再排：不會自己等自己。號碼牌那段也走（拿牌前「先等整套測試那把鎖空了」不能等到外面那把）：
+/// 認不出的話會等滿 60 秒才拿牌，印「排號碼牌之前先等」。
 #[test]
 fn a_run_inside_the_lock_does_not_wait_for_itself() {
     for (how, shell) in [("flock-o", FLOCK_O), ("fd-9", FD_NINE)] {
         let dir = scratch(&format!("tp-inside-{how}"));
+        let tickets = with_tickets(&dir, 1);
         let list = write_fakes(&dir, &[fake("a", "exit 0")]);
-        let ran = finish(&dir, queued(&dir, &dir.join("lock"), &list, shell));
+        let mut cmd = queued(&dir, &dir.join("lock"), &list, shell);
+        ticket_env(&mut cmd, &dir, &tickets, "60");
+        let ran = finish(&dir, cmd);
         assert_eq!(ran.code, Some(0), "{how}（124 是卡死）：{}", ran.all);
         assert!(!ran.all.contains("等它"), "{how}：{}", ran.all);
+        assert!(!ran.all.contains("排號碼牌之前先等"), "{how}：{}", ran.all);
     }
 }
 
@@ -1348,7 +1375,7 @@ fn a_bad_time_limit_exits_two() {
 }
 
 /// 號碼牌（scripts/ticket.mjs）：開頭替腳本自己拿一張、帶 `FOREMAN_TICKET_HELD_BY` 往下傳；
-/// 外層已經拿著（`ticket.mjs run -- …` 包起來）就不再拿。牌資料夾是這支自己的暫存，張數 1：
+/// 外層已經拿著（`ticket.mjs run -- …` 包起來）就不再拿，往下傳的照舊是外層的。牌資料夾是這支自己的暫存，張數 1：
 /// 外層有牌卻又去排的話會排滿 5 秒才照跑，印「排滿」。
 #[test]
 fn takes_a_ticket_first_unless_the_outside_has_one() {
@@ -1369,26 +1396,19 @@ fn takes_a_ticket_first_unless_the_outside_has_one() {
         } else {
             "tp-ticket"
         });
-        let ticket = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ticket.mjs");
-        std::fs::copy(ticket, dir.join("scripts/ticket.mjs")).unwrap();
-        let tickets = dir.join("tickets");
-        std::fs::create_dir_all(&tickets).unwrap();
-        std::fs::write(tickets.join("slots"), "1\n").unwrap();
+        let tickets = with_tickets(&dir, 1);
         let list = write_fakes(&dir, &[fake("a", body)]);
         let script = dir.join("scripts/test-parallel.sh");
         let mut cmd = clean(if outside { node } else { "bash" });
         if outside {
             cmd.arg(dir.join("scripts/ticket.mjs"))
-                .args(["run", "--", "bash"]);
+                .args([TICKET_RUN, "--", "bash"]);
         }
         cmd.arg(&script)
             .arg("--list")
             .arg(&list)
-            .env("FOREMAN_TEST_LOCK", dir.join("lock"))
-            .env("FOREMAN_TICKETS", &tickets)
-            .env("FOREMAN_TICKET_LOG", dir.join("tickets.log"))
-            .env("FOREMAN_TICKET_MAX_WAIT", "5")
-            .env_remove("GITHUB_ACTIONS");
+            .env("FOREMAN_TEST_LOCK", dir.join("lock"));
+        ticket_env(&mut cmd, &dir, &tickets, "5");
         let out = cmd.output().unwrap();
         let ran = ran(&dir, out);
         assert_eq!(ran.code, Some(0), "{}", ran.all);
@@ -1396,13 +1416,14 @@ fn takes_a_ticket_first_unless_the_outside_has_one() {
         let held = std::fs::read_to_string(ran.marks().join("held")).unwrap();
         let who = std::fs::read_to_string(ran.marks().join("who")).unwrap();
         let owner = who.lines().find_map(|l| l.strip_prefix("owner=")).unwrap();
-        if outside {
-            // 牌是外層那支 node 的，腳本沒有另外拿（只有一張，拿了就是它的）。
-            assert!(who.contains("what=bash "), "{who}");
-            assert_ne!(owner, held.trim(), "{who}");
+        // 外層有牌時牌是外層那支 node 的，腳本沒有另外拿（只有一張，拿了就是它的），往下傳的照舊是外層那張的主人
+        // （改成腳本自己的話，裡面的 cargo 快查認不出、每個 rustc 都要多問一次）。
+        let what = if outside {
+            "what=bash "
         } else {
-            assert!(who.contains("what=test-parallel.sh"), "{who}");
-            assert_eq!(owner, held.trim(), "往下傳的要是牌的主人：{who}");
-        }
+            "what=test-parallel.sh"
+        };
+        assert!(who.contains(what), "{who}");
+        assert_eq!(owner, held.trim(), "往下傳的要是牌的主人：{who}");
     }
 }

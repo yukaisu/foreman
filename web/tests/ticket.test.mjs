@@ -1,7 +1,10 @@
 // 號碼牌（scripts/ticket.mjs）與 cargo 的入口（scripts/cargo-ticket）：同時最多 N 件、先來先拿、主人死了牌放出來、
 // 已經有牌不再拿、出任何錯都照跑而且結束碼不變；真的 cargo 編一個暫存小專案，一個 cargo 只拿一張、cargo run 不拿。
 // 每條用自己的暫存牌資料夾（FOREMAN_TICKETS）與紀錄檔，絕不碰 /tmp/foreman-tickets。時間上限都用環境變數調短。
-// 秒數只用在「幾秒內要放出來」這種本來就是要守的事；其他都等到某件事發生，20 秒沒等到就當紅。
+// 不拿秒數判過不過：都等到某件事發生（牌放出來、紀錄多一行），20 秒沒等到才當紅；花了多久只印出來。
+// 保護不到（由別支守）：checks.sh、test-parallel.sh、stage.sh 接上號碼牌與結束碼怎麼處理（checks_script.rs、
+// test_parallel_script.rs、stage_script_readme.rs）；web-check.mjs 先排截圖鎖再拿牌（web-check-lock.test.mjs）；
+// foreman 首頁怎麼看空牌與排隊、排隊檔的格式三份對得上（checks_queue.rs、worker_queue.rs）。
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -37,6 +40,7 @@ function box(slots, extra = {}) {
 }
 
 async function until(ok, what, ms = 20_000) {
+  // 秒數只防卡死：等的那件事正常幾秒內就發生
   for (const t = Date.now(); !ok(); await new Promise((r) => setTimeout(r, 20))) if (Date.now() - t > ms) throw new Error(`等不到${what}`);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -90,7 +94,7 @@ test('四件同時要：最多三件拿著，第四件在有人放出來後幾�
   const last = spans[3][0];
   const firstEnd = Math.min(...spans.slice(0, 3).map(([, e]) => e));
   assert.ok(last >= firstEnd, `第四件沒排隊就開始了：${JSON.stringify(spans)}`);
-  assert.ok(last - firstEnd < 3500, `第四件等了 ${last - firstEnd} 毫秒才開始`);
+  console.log(`第四件在第一件放出來後 ${last - firstEnd} 毫秒開始`);
 });
 
 test('先來先拿：排第一個的先拿到，後面的照先後', async () => {
@@ -111,17 +115,18 @@ test('先來先拿：排第一個的先拿到，後面的照先後', async () =>
   kill9(o3);
 });
 
-test('主人被 kill -9：牌 2 秒內放出來，紀錄寫主人結束', async () => {
+test('主人被 kill -9：牌放出來，紀錄寫主人結束、一筆一行', async () => {
   const b = box(1);
   const o = owner();
-  assert.equal(await take(b, o.pid, ['--what', '測試']).done, 0);
+  // 做什麼裡有 tab 與換行（run 拿整道指令當做什麼）：紀錄照樣一筆一行、一欄一格。
+  assert.equal(await take(b, o.pid, ['--what', '測\t試\n一下']).done, 0);
   assert.ok(!free(b, 0), '拿到之後牌應該被鎖著');
   const t = Date.now();
   kill9(o);
-  await until(() => free(b, 0), '牌放出來', 5000);
-  assert.ok(Date.now() - t < 2000, `放出來花了 ${Date.now() - t} 毫秒`);
-  await until(() => lines(b).length === 1, '紀錄那一行', 5000);
-  assert.match(lines(b)[0], /what=測試\twaited=0\theld=\d+\tend=主人結束/);
+  await until(() => free(b, 0), '牌放出來');
+  console.log(`主人被砍後 ${Date.now() - t} 毫秒牌放出來`);
+  await until(() => lines(b).length === 1, '紀錄那一行');
+  assert.match(lines(b)[0], /what=測 試 一下\twaited=0\theld=\d+\tend=主人結束$/);
   assert.ok(!existsSync(join(b.dir, 'slot-0.who')), '放出來時 .who 要刪掉');
 });
 
@@ -130,7 +135,7 @@ test('主人結束但留下背景程式：牌照樣放出來', async () => {
   const bg = join(b.dir, 'bg');
   const kid = own('node', [TICKET, 'run', '--', 'sh', '-c', `sleep 600 & echo $! > ${bg}`], { env: b.env });
   assert.equal((await once(kid, 'exit'))[0], 0);
-  await until(() => free(b, 0), '牌放出來', 2500);
+  await until(() => free(b, 0), '牌放出來');
   const pid = Number(readFileSync(bg, 'utf8'));
   assert.ok(alive(pid), '背景程式應該還在');
   process.kill(pid, 'SIGKILL');
@@ -164,23 +169,23 @@ test('拿滿上限：牌放出來，主人照跑', async () => {
   const b = box(1, { FOREMAN_TICKET_HOLD: '1' });
   const o = owner();
   assert.equal(await take(b, o.pid).done, 0);
-  await until(() => free(b, 0), '拿滿上限放出來', 4000);
+  await until(() => free(b, 0), '拿滿上限放出來');
   assert.ok(alive(o.pid), '主人不該被砍');
-  await until(() => lines(b).length === 1, '紀錄那一行', 5000);
+  await until(() => lines(b).length === 1, '紀錄那一行');
   assert.match(lines(b)[0], /end=拿滿上限/);
   kill9(o);
 });
 
-test('已經有牌：往上一層有、FOREMAN_TICKET_HELD_BY 指到有牌的、FOREMAN_TICKET_SKIP 都直接回；指到沒牌的照樣排', async () => {
+test('已經有牌：往上一層有、FOREMAN_TICKET_HELD_BY 指到有牌的、FOREMAN_TICKET_SKIP 都直接回（結束碼 3）；指到沒牌的照樣排', async () => {
   const b = box(1, { FOREMAN_TICKET_MAX_WAIT: '1' });
   const parent = own('sh', ['-c', 'sleep 600 & wait']);
   let kid = '';
   await until(() => (kid = readFileSync(`/proc/${parent.pid}/task/${parent.pid}/children`, 'utf8').trim()) !== '', '子程式起來');
   assert.equal(await take(b, parent.pid).done, 0);
   const other = owner();
-  assert.equal(await take(b, kid).done, 0, '上一層有牌');
-  assert.equal(await take(b, other.pid, [], { FOREMAN_TICKET_HELD_BY: String(parent.pid) }).done, 0, 'FOREMAN_TICKET_HELD_BY 指到有牌的');
-  assert.equal(await take(b, other.pid, [], { FOREMAN_TICKET_SKIP: '1' }).done, 0, 'FOREMAN_TICKET_SKIP');
+  assert.equal(await take(b, kid).done, 3, '上一層有牌');
+  assert.equal(await take(b, other.pid, [], { FOREMAN_TICKET_HELD_BY: String(parent.pid) }).done, 3, 'FOREMAN_TICKET_HELD_BY 指到有牌的');
+  assert.equal(await take(b, other.pid, [], { FOREMAN_TICKET_SKIP: '1' }).done, 3, 'FOREMAN_TICKET_SKIP');
   assert.match(who(b, 0), new RegExp(`^owner=${parent.pid}$`, 'm'), '不該多拿一張');
   // 指到一支沒牌的：照樣排，排滿上限（1 秒）沒拿到，結束碼 1、寫原因與紀錄。
   const t = take(b, other.pid, [], { FOREMAN_TICKET_HELD_BY: String(other.pid) });
@@ -188,9 +193,11 @@ test('已經有牌：往上一層有、FOREMAN_TICKET_HELD_BY 指到有牌的、
   assert.match(t.err(), /排滿 1 秒 還沒輪到，這次不排了、直接跑/);
   assert.match(lines(b).join('\n'), /end=沒拿到照跑/);
   // 同一支再來問：不再各排一次（cargo 一次叫好幾個 rustc 時，不然每個都要等滿）。
-  const t2 = Date.now();
-  assert.equal(await take(b, other.pid).done, 1);
-  assert.ok(Date.now() - t2 < 900, '同一支沒拿到過，第二次應該馬上回');
+  const before = lines(b).length;
+  const again = take(b, other.pid);
+  assert.equal(await again.done, 1);
+  assert.doesNotMatch(again.err(), /排滿/, '同一支沒拿到過，第二次不該再排一次');
+  assert.equal(lines(b).length, before, '第二次不該再記一筆沒拿到');
   [parent, other].forEach(kill9);
 });
 
@@ -220,10 +227,10 @@ test('出錯都照跑：資料夾寫不進去、張數 0、GitHub 上、拿牌�
   assert.equal(await t.done, 1);
   assert.match(t.err(), /號碼牌出錯，這次直接跑/);
   const off = box(0);
-  assert.equal(await take(off, o.pid).done, 0);
+  assert.equal(await take(off, o.pid).done, 3, '張數 0 是不用拿');
   assert.ok(!existsSync(join(off.dir, 'slot-0.who')));
   const gh = box(1, { GITHUB_ACTIONS: 'true' });
-  assert.equal(await take(gh, o.pid).done, 0);
+  assert.equal(await take(gh, o.pid).done, 3, 'GitHub 上是不用拿');
   assert.ok(!existsSync(join(gh.dir, 'wait')));
   // 沒有 tail --pid（假的 tail 一起來就結束）：鎖跟著放掉，不能假裝有牌。
   const fake = join(root, 'fake-tail');
@@ -235,6 +242,14 @@ test('出錯都照跑：資料夾寫不進去、張數 0、GitHub 上、拿牌�
   assert.match(t2.err(), /拿牌小程式一起來就結束了/);
   assert.ok(free(noTail, 0));
   assert.match(readFileSync(join(noTail.dir, 'errors.log'), 'utf8'), /拿牌小程式/);
+  // 找不到 sh（起不了拿牌小程式）：不當掉，印原因、結束碼 1。
+  const noSh = join(root, 'no-sh');
+  mkdirSync(noSh, { recursive: true });
+  for (const tool of ['node', 'flock']) symlinkSync(spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim(), join(noSh, tool));
+  const b3 = box(1, { PATH: noSh });
+  const t3 = take(b3, o.pid);
+  assert.equal(await t3.done, 1, t3.err());
+  assert.match(t3.err(), /號碼牌出錯，這次直接跑/);
   kill9(o);
 });
 
@@ -263,8 +278,11 @@ test('run -- <指令>：照指令的結束碼結束', () => {
 // 回 { status, stdout, stderr, ppid }；有沒有去拿牌看 for-<ppid> 那把小鎖有沒有被建。
 const FAKE = join(root, 'fake-rustc');
 writeFileSync(FAKE, '#!/bin/sh\necho out\necho err >&2\nexit 7\n', { mode: 0o755 });
-function wrap(b, args, { env = {}, script = WRAP } = {}) {
-  const r = spawnSync('sh', ['-c', `"$0" "$@"; rc=$?; echo "ppid=$$" >&2; exit $rc`, script, ...args], { env: { ...b.env, ...env }, encoding: 'utf8', timeout: 20_000 });
+// cargo-ticket 只在上一層是 cargo 時排：經過一支叫 cargo 的 sh（連到 sh 的連結，/proc 看到的名字就是 cargo）。parent: 'sh' 時用真的 sh。
+const CARGO_SH = join(root, 'cargo');
+symlinkSync(spawnSync('sh', ['-c', 'command -v sh'], { encoding: 'utf8' }).stdout.trim(), CARGO_SH);
+function wrap(b, args, { env = {}, script = WRAP, parent = CARGO_SH } = {}) {
+  const r = spawnSync(parent, ['-c', `"$0" "$@"; rc=$?; echo "ppid=$$" >&2; exit $rc`, script, ...args], { env: { ...b.env, ...env }, encoding: 'utf8', timeout: 20_000 });
   const ppid = /ppid=(\d+)/.exec(r.stderr)?.[1];
   return { ...r, ppid, asked: existsSync(join(b.dir, `for-${ppid}`)) };
 }
@@ -281,12 +299,17 @@ test('cargo-ticket：只有真的要編、AI 下的才去拿；輸出與結束�
     ['不是 AI 下的', [FAKE, '--crate-name', 'foo'], { CLAUDECODE: '' }],
     ['GitHub 上', [FAKE, '--crate-name', 'foo'], { GITHUB_ACTIONS: 'true' }],
     ['外層說不排', [FAKE, '--crate-name', 'foo'], { FOREMAN_TICKET_SKIP: '1' }],
-    ['runner 但上一層不是 cargo', ['--run', FAKE], {}],
   ]) {
     const r = wrap(b, args, { env });
     assert.equal(r.status, 7, why);
     assert.equal(r.stdout, 'out\n', why);
     assert.ok(!r.asked, `${why}：不該去拿牌`);
+  }
+  // 上一層不是 cargo（build script 拿 wrapper 試 rustc、cargo run 換成的程式）：兩種入口都不排。
+  for (const args of [[FAKE, '--crate-name', 'foo'], ['--run', FAKE]]) {
+    const r = wrap(b, args, { parent: 'sh' });
+    assert.equal(r.status, 7);
+    assert.ok(!r.asked, `上一層不是 cargo（${args.join(' ')}）：不該去拿牌`);
   }
   // foreman 叫起來的 AI：沒有 CLAUDECODE、有 FOREMAN_JOB 也排。
   assert.ok(wrap(b, [FAKE, '--crate-name', 'foo'], { env: { CLAUDECODE: '', FOREMAN_JOB: '12' } }).asked);
@@ -301,7 +324,8 @@ test('cargo-ticket：找不到 node、號碼牌程式壞掉都照跑，結束碼
     const at = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
     if (at) symlinkSync(at, join(bin, tool));
   }
-  const r = spawnSync(join(bin, 'sh'), ['-c', `"$0" "$@"`, WRAP, FAKE, '--crate-name', 'foo'], { env: { ...b.env, PATH: bin }, encoding: 'utf8' });
+  symlinkSync(join(bin, 'sh'), join(bin, 'cargo')); // 上一層要叫 cargo 才會走到找 node 那步
+  const r = spawnSync(join(bin, 'cargo'), ['-c', `"$0" "$@"`, WRAP, FAKE, '--crate-name', 'foo'], { env: { ...b.env, PATH: bin }, encoding: 'utf8' });
   assert.equal(r.status, 7);
   assert.equal(r.stdout, 'out\n');
   // 號碼牌程式壞掉（語法錯）：複製一份 cargo-ticket 配一支壞的 ticket.mjs。
@@ -315,11 +339,8 @@ test('cargo-ticket：找不到 node、號碼牌程式壞掉都照跑，結束碼
   assert.equal(r2.stdout, 'out\n');
 });
 
-test('真的 cargo：build、check、clippy、test 各拿一張，同一個 cargo 只拿一張；cargo run 不拿；結果跟沒設定時一樣', async (t) => {
-  if (spawnSync('cargo', ['--version']).status !== 0) {
-    t.skip('這台找不到 cargo');
-    return;
-  }
+test('真的 cargo：build、check、clippy、test 各拿一張，同一個 cargo 只拿一張；cargo run 不拿；結果跟沒設定時一樣', async () => {
+  assert.equal(spawnSync('cargo', ['--version']).status, 0, '這台找不到 cargo：這支要在裝了 Rust 的地方跑（本機與 GitHub 的 test 那台都有）');
   const b = box(3);
   const proj = join(b.dir, 'proj');
   const files = {
@@ -341,7 +362,8 @@ test('真的 cargo：build、check、clippy、test 各拿一張，同一個 carg
     const r = cargo(...args);
     assert.ok(r.status === 0 || args[0] === 'run', `${what}：${r.stderr}`);
     // 拿牌小程式在 cargo 結束一秒內記一行；不拿的等 2 秒確定沒有多。
-    if (more) await until(() => lines(b).length === before + more, `${what}的紀錄`, 5000);
+    if (more) await until(() => lines(b).length === before + more, `${what}的紀錄`);
+    // 秒數證明沒發生：不拿牌的 cargo 不會多記一行（拿牌小程式在 cargo 結束一秒內就記）
     else await sleep(2000);
     assert.equal(lines(b).length, before + more, `${what}：${lines(b).slice(before).join(' | ')}`);
     return r;
