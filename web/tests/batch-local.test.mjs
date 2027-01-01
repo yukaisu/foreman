@@ -176,6 +176,16 @@ test('舊的那筆在補跑：不拿它下面的舊結果來講', () => {
   }
 });
 
+test('首頁那句「沒跑完」：紅了之後在管的那筆沒跑完、已開修正工作，首頁照樣寫編號；它下面的舊綠不算', () => {
+  const state = { fix: { sha: 'a'.repeat(40), step: 'job', job: 'C9' } };
+  note(state, [commit('a', 'ERROR', 0, '沒跑完：rust (2)'), commit('b', 'SUCCESS', -5)], T0);
+  assert.match(state.alerts.result, /^大檢查沒跑完（.*跑到 aaaaaaaa 第 a 張 這一版時沒跑完，.*原因：rust \(2\)。.*已開修正工作 C9 查原因。$/);
+  // 沒有在管（人手動叫的沒跑完）：照舊只看最近的結果。
+  const bare = {};
+  note(bare, [commit('a', 'ERROR', 0, '沒跑完：rust (2)'), commit('b', 'SUCCESS', -5)], T0);
+  assert.equal(bare.alerts.result, undefined);
+});
+
 test('首頁那句「超過一天沒有新結果」：攢滿件數（或最近一輪紅）才開始算，有新結果重算', () => {
   const state = {};
   const old = commit('a', 'SUCCESS', -72);
@@ -471,7 +481,7 @@ describe('起真的那支', { concurrency: 4 }, () => {
     await s.ticks(2); // 還紅：開工作；下一次不再開
     assert.equal(s.ran().length, 2);
     assert.deepEqual(readFileSync(join(s.dir, 'fixed'), 'utf8').trim().split('\n'), [`fix(full): 大檢查在 ${s.oid.slice(0, 8)} 沒過`]);
-    assert.match(s.saved().alerts.result, /^大檢查沒過（合併後把全部測試跑一遍的那一輪）。.*再跑一次還是紅，已開修正工作 C77 查原因。$/);
+    assert.match(s.saved().alerts.result, /^大檢查沒過（合併後把全部測試跑一遍的那一輪）。.*再跑一次還是沒過，已開修正工作 C77 查原因。$/);
   });
 
   test('開關在 GitHub：攢滿了、讓它滿的那筆合進來滿 1 小時 GitHub 還沒開始，這台補跑；不到 1 小時、沒滿都不跑', async () => {
@@ -490,6 +500,18 @@ describe('起真的那支', { concurrency: 4 }, () => {
     await s.run(['tick']);
     assert.equal(s.ran().length, 1);
     assert.equal(s.marked().state, 'SUCCESS');
+  });
+
+  test('tick：最新那筆自動跑的沒跑完、紅了那段已經在管（記的是更早那筆紅的）：不照件數再跑，免得一輪接一輪', async () => {
+    const s = site('mkdir -p target/checks; echo 沒跑完：rust > target/checks/result.txt; exit 1');
+    const older = 'e'.repeat(40);
+    const red = { context: { state: 'FAILURE', description: '紅：測試', targetUrl: null, createdAt: new Date(Date.now() - 3 * HOUR).toISOString() } };
+    const broken = { context: { state: 'ERROR', description: '沒跑完：rust', targetUrl: null, createdAt: new Date(Date.now() - 60_000).toISOString() } };
+    s.world(undefined, { commits: [{ oid: s.oid, messageHeadline: '第一張', status: broken }, { oid: older, messageHeadline: '紅的', status: red }] });
+    s.put(join(s.share, 'state.json'), JSON.stringify({ auto: s.oid, fix: { sha: older, step: 'job', job: 'C9', since: 0, first: { state: 'red', description: '紅：測試', url: null } } }));
+    const outs = await s.ticks(2);
+    assert.deepEqual(s.ran(), [], outs.join('\n'));
+    assert.match(outs[1], /最新一筆沒跑完，交給紅了那段/);
   });
 
   test('tick：紅的、在跑的不重跑；沒跑完的再跑', async () => {

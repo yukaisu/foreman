@@ -105,10 +105,16 @@ export function note(state, commits, now = Date.now()) {
   // 有任何一筆在跑就不換前半：上版步驟會重跑主分支上較舊的一筆，這時拿它下面的舊結果來講會講錯。
   // 後半照紅了之後走到哪（batch-red.mjs 的 fixWords）隨時換：重跑時那一筆就是「在跑」。
   const running = commits.some((c) => stateOf(c, now) === 'running');
-  if (last && !running) {
-    const failed = () => short((last.status.context.description ?? '沒寫是哪一步').replace(/^(在自己的電腦跑：)?(紅：)?/, ''));
+  // 紅了之後在管的那筆（batch-red.mjs 的 fix）是沒跑完的、又比最近的結果新：首頁講它，不然開了修正工作也看不到。
+  const at = state.fix ? commits.findIndex((c) => c.oid === state.fix.sha) : -1;
+  const broken = at >= 0 && stateOf(commits[at], now) === 'broken' && (!last || commits.indexOf(last) > at) ? commits[at] : undefined;
+  const what = (c) => short((c.status.context.description ?? '沒寫是哪一步').replace(/^(在自己的電腦跑：)?(紅：|沒跑完：)?/, ''));
+  const which = (c) => `${c.oid.slice(0, 8)} ${short(c.messageHeadline)}`;
+  if (broken && !running) {
+    state.red = { sha: broken.oid, head: `大檢查沒跑完（合併後把全部測試跑一遍的那一輪）。跑到 ${which(broken)} 這一版時沒跑完，還不知道這幾件改動好不好；原因：${what(broken)}。正式版照常能用，但有結果之前換不了新版。` };
+  } else if (last && !running) {
     state.red = stateOf(last, now) === 'red'
-      ? { sha: last.oid, head: `大檢查沒過（合併後把全部測試跑一遍的那一輪）。跑到 ${last.oid.slice(0, 8)} ${short(last.messageHeadline)} 這一版時沒過，不一定是它弄壞的；沒過的是：${failed()}。正式版照常能用，但修好之前換不了新版。` }
+      ? { sha: last.oid, head: `大檢查沒過（合併後把全部測試跑一遍的那一輪）。跑到 ${which(last)} 這一版時沒過，不一定是它弄壞的；沒過的是：${what(last)}。正式版照常能用，但修好之前換不了新版。` }
       : undefined;
   }
   if (state.red) alerts.result = `${state.red.head}${fixWords(state.fix, state.red.sha)}`;
@@ -323,8 +329,9 @@ async function tick() {
     const late = !local && behind(commits, piled, now);
     if (!local && !late && !again) {
       reset(state).note = '開關在 GitHub，這台只看紅綠';
-    } else if (!again && newest === 'broken' && local && state.fix?.sha === commits[0].oid) {
+    } else if (!again && newest === 'broken' && local && state.fix && state.auto === commits[0].oid) {
       // 自動跑的沒跑完交給 redOnes（重跑一次，還沒跑完就開工作）：照件數判斷的話它一定又要跑，一輪固定會卡住時會每 10 分鐘連環跑。
+      // fix 記的不一定是它：更早那筆紅了在等下一輪、已經開了工作時，它就是那個下一輪，redOnes 照樣接手，這裡也不能再跑。
       reset(state).note = '最新一筆沒跑完，交給紅了那段重跑一次';
     } else if (!again && !late && !isDue('push', newest, true, piled)) {
       reset(state).note = `不用跑：${SKIP[newest] ?? `上一輪之後又合了 ${piled.count} 件，滿 ${BATCH_SIZE} 件才跑`}`;

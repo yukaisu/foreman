@@ -448,7 +448,8 @@ run_tests() {
   narrow
   rust_tests "${less[@]}"
 }
-# 這一台該跑的範圍，寫進呼叫的人的 less：第一次跑與整步重跑都照這組，分份的機器重跑時才不會改跑整套。
+# 這一台該跑的範圍，寫進呼叫的人的 less：分份、整套跑時第一次與整步重跑都照這組，分份的機器重跑時才不會改跑整套。
+# job 只跑有關檔那條（run_tests 開頭）不照這組：整步重跑時改跑整套扣掉不跑的名單，說不出哪個檔紅時寧可多跑。
 narrow() {
   if [ "$mode" = job ]; then less+=(--leave "$leave"); fi
   if [ -s "$tmp/skip" ]; then less+=(--skip "$tmp/skip"); fi

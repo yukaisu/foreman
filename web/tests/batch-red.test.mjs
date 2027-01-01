@@ -77,7 +77,7 @@ test('上面有新合併那輪在跑：等它當下一輪；它綠了不開，�
     assert.ok(about.includes(`${URL(1)}　${URL(2)}`), about);
     assert.match(about, /紀錄：b/);
     assert.match(about, /本機路徑與看板代號不要寫進 PR。$/);
-    assert.equal(red.fixWords(state.fix, A.oid), '再跑一次還是紅，已開修正工作 C9 查原因。');
+    assert.equal(red.fixWords(state.fix, A.oid), '再跑一次還是沒過，已開修正工作 C9 查原因。');
   }
 });
 
@@ -144,8 +144,8 @@ test('重跑一直沒開始：90 分鐘後標回紅、開工作；已經在跑�
   assert.equal(going.marks.at(-1).state, 'pending');
 });
 
-test('重跑那輪結束了卻沒標：上面有新合併就等它那輪（A 標回原樣）；沒有就當沒跑完，下次開工作', () => {
-  const io = fake();
+test('重跑那輪結束了卻沒標：上面有新合併那輪在排隊就等它（A 標回原樣）；沒有就當沒跑完，下次開工作', () => {
+  const io = fake({ pending: ['b'.repeat(40)] });
   const state = {};
   const A = commit('a', 'FAILURE');
   red.fixRed(state, [A], { io, now: at(0) });
@@ -163,6 +163,78 @@ test('重跑那輪結束了卻沒標：上面有新合併就等它那輪（A 標
   assert.deepEqual(alone.marks.at(-1).state, 'error');
   red.fixRed(other, [commit('a', 'ERROR', 11)], { io: alone, now: at(21) });
   assert.equal(alone.opened.length, 1);
+});
+
+test('重跑沒標、上面的新合併沒有會跑的那輪，或已經輪流過一次：當成沒跑完、開工作，不一直重跑', () => {
+  const stuck = commit('a', 'PENDING', 0, 1, '在跑（重跑沒過的那幾台）');
+  // 上面的 B 合進來時 A 還在跑，B 那輪判了不用跑、早就結束：沒有下一輪可等。
+  const none = fake();
+  const state = {};
+  red.fixRed(state, [commit('a', 'FAILURE')], { io: none, now: at(0) });
+  red.fixRed(state, [commit('b'), stuck], { io: none, now: at(11) });
+  assert.equal(none.marks.at(-1).state, 'error');
+  red.fixRed(state, [commit('b'), commit('a', 'ERROR', 11)], { io: none, now: at(21) });
+  assert.equal(none.opened.length, 1);
+  // 有 B 那輪在排隊：第一次改等它；等滿 90 分鐘沒結果又重跑、重跑又沒標：這次就開工作，總共只重跑兩次。
+  const io = fake({ pending: ['b'.repeat(40)] });
+  const other = {};
+  red.fixRed(other, [commit('a', 'FAILURE')], { io, now: at(0) });
+  red.fixRed(other, [commit('b'), stuck], { io, now: at(11) });
+  assert.equal(other.fix.step, 'next');
+  red.fixRed(other, [commit('b'), commit('a', 'FAILURE')], { io, now: at(102) });
+  assert.equal(other.fix.step, 'rerun');
+  red.fixRed(other, [commit('b'), commit('a', 'PENDING', 102, 1, '在跑（重跑沒過的那幾台）')], { io, now: at(113) });
+  assert.equal(io.marks.at(-1).state, 'error');
+  red.fixRed(other, [commit('b'), commit('a', 'ERROR', 113)], { io, now: at(123) });
+  assert.equal(io.calls.filter((c) => c.startsWith('rerun')).length, 2);
+  assert.equal(io.opened.length, 1);
+});
+
+test('A 的「在跑」過期了（這台重跑到一半當機、定時停過）：下面的舊綠不算變回綠', () => {
+  // 這台跑的：標回第一輪的紅、開工作，首頁與叫人這一輪就看得到紅的。
+  const local = { auto: 'a'.repeat(40), fix: { sha: 'a'.repeat(40), step: 'rerun', ran: true, since: at(0), first: { state: 'red', description: '在自己的電腦跑：紅：x', url: null } } };
+  const io = fake();
+  const commits = [commit('a', 'PENDING', 1, null, '開始測：'), commit('g', 'SUCCESS', -600)];
+  red.fixRed(local, commits, { io, local: true, now: at(100) });
+  assert.deepEqual(io.marks, [{ sha: 'a', state: 'failure', description: '在自己的電腦跑：紅：x', url: null }]);
+  assert.equal(commits[0].status.context.state, 'FAILURE');
+  assert.equal(io.opened.length, 1);
+  assert.match(io.opened[0].purpose, /重跑沒有標出結果/);
+  assert.ok(!io.opened[0].about.includes('再跑那一輪'));
+  assert.equal(local.fix.step, 'job');
+  // GitHub 上重跑中：交給 watch 問那一輪，還在跑就重標「在跑」，不清掉、不開工作。
+  const going = fake({ runs: { 1: { event: 'push', status: 'in_progress' } } });
+  const gh = { fix: { sha: 'a'.repeat(40), step: 'rerun', run: 1, since: at(0), marked: at(0), first: { state: 'red', description: '紅：x', url: URL(1) } } };
+  const waiting = [commit('a', 'PENDING', 0, 1, '在跑（重跑沒過的那幾台）'), commit('g', 'SUCCESS', -600)];
+  red.fixRed(gh, waiting, { io: going, now: at(100) });
+  assert.equal(gh.fix.step, 'rerun');
+  assert.equal(going.marks.at(-1).state, 'pending');
+  assert.equal(going.opened.length, 0);
+  // 問不到 GitHub：丟出去（下次再看），fix 照留；這一輪 A 看起來還在跑，不會先說「變回綠的」。
+  const down = { ...fake(), runOf: () => { throw new Error('HTTP 502'); } };
+  const again = [commit('a', 'PENDING', 0, 1, '在跑（重跑沒過的那幾台）'), commit('g', 'SUCCESS', -600)];
+  assert.throws(() => red.fixRed(gh, again, { io: down, now: at(200) }), /502/);
+  assert.equal(gh.fix.step, 'rerun');
+  assert.equal(again[0].status.context.state, 'PENDING');
+  assert.equal(Date.parse(again[0].status.context.createdAt), at(200));
+});
+
+test('第一次看到紅：問有沒有下一輪時丟出去就什麼都不記；A 只是沒跑完、上面那輪件數不夠不會跑，不算下一輪', () => {
+  const down = { ...fake(), pushRuns: () => { throw new Error('HTTP 502'); } };
+  const state = {};
+  assert.throws(() => red.fixRed(state, [commit('b'), commit('a', 'FAILURE')], { io: down, now: at(0) }), /502/);
+  assert.equal(state.fix, undefined);
+  // A 沒跑完、下面是綠：B 那輪從 B 往下只數到 2 件，判成不用跑。直接重跑 A。
+  const io = fake({ pending: ['b'.repeat(40)] });
+  const other = {};
+  red.fixRed(other, [commit('b'), commit('a', 'ERROR', 0, 1, '沒跑完：rust (2)'), commit('g', 'SUCCESS', -60)], { io, now: at(1) });
+  assert.equal(other.fix.step, 'rerun');
+  assert.ok(io.calls.includes('rerun 1'));
+  // A 紅了：B 那輪會跑（最近一輪是紅的），等它。
+  const wait = fake({ pending: ['b'.repeat(40)] });
+  const third = {};
+  red.fixRed(third, [commit('b'), commit('a', 'FAILURE'), commit('g', 'SUCCESS', -60)], { io: wait, now: at(1) });
+  assert.equal(third.fix.step, 'next');
 });
 
 test('等下一輪等滿 90 分鐘沒結果（被擠掉、一直沒跑）：改重跑', () => {
@@ -191,17 +263,26 @@ test('開工作：沒等到回覆下次再開（交給它認同一件）；被�
   red.fixRed(state, [A], { io, now: at(10) });
   assert.equal(red.fixWords(state.fix, A.oid), '開修正工作時沒等到回覆，可能已經開了：先看有沒有「大檢查在 aaaaaaaa 沒過」那件。');
   red.fixRed(state, [A], { io, now: at(20) });
-  assert.equal(red.fixWords(state.fix, A.oid), '再跑一次還是紅，正在開修正工作。');
+  assert.equal(red.fixWords(state.fix, A.oid), '再跑一次還是沒過，正在開修正工作。');
   red.fixRed(state, [A], { io, now: at(30) });
   red.fixRed(state, [A], { io, now: at(40) });
   assert.equal(red.fixWords(state.fix, A.oid), '修正工作一直開不了（鎖住）：請編輯器裡的 AI 照 README〈大檢查〉修。');
   red.fixRed(state, [A], { io, now: at(50) });
-  assert.equal(red.fixWords(state.fix, A.oid), '再跑一次還是紅，已開修正工作 C7，但沒派出 AI，請到看板按開始。');
+  assert.equal(red.fixWords(state.fix, A.oid), '再跑一次還是沒過，已開修正工作 C7，但沒派出 AI，請到看板按開始。');
   // 開好了：同一筆、上面又紅的新一筆，都不再開。
   red.fixRed(state, [A], { io, now: at(60) });
   red.fixRed(state, [commit('b', 'FAILURE', 70, 2), A], { io, now: at(71) });
   assert.equal(io.opened.length, 5);
-  assert.equal(red.fixWords(state.fix, 'b'.repeat(40)), '再跑一次還是紅，已開修正工作 C7，但沒派出 AI，請到看板按開始。');
+  assert.equal(red.fixWords(state.fix, 'b'.repeat(40)), '再跑一次還是沒過，已開修正工作 C7，但沒派出 AI，請到看板按開始。');
+
+  // 沒等到回覆再開時，說明照第一次的「再跑那一輪」寫（上面 B 那輪），不改成 A 自己。
+  const retry = fake({ runs: { 1: { event: 'push' }, 2: { event: 'push' } }, open: (n) => (n === 1 ? { step: 'unsure' } : { step: 'job', job: 'C8' }) });
+  const third = { fix: { sha: 'a'.repeat(40), step: 'next', since: at(0), first: { state: 'red', description: '紅：x', url: URL(1) } } };
+  const B = commit('b', 'FAILURE', 5, 2, '紅：y');
+  red.fixRed(third, [B, A], { io: retry, now: at(10) });
+  red.fixRed(third, [B, A], { io: retry, now: at(20) });
+  assert.deepEqual(retry.opened.map((o) => /再跑那一輪（(.*?)）：(.*)/.exec(o.about)?.slice(1)), [['跑到 bbbbbbbb  第 b 張', '紅：y'], ['跑到 bbbbbbbb  第 b 張', '紅：y']]);
+  assert.ok(retry.opened[1].about.includes(`${URL(1)}　${URL(2)}`));
 
   const refused = fake({ open: () => ({ step: 'failed', why: '看不出主線' }) });
   const other = { fix: { ...state.fix, step: 'rerun', since: at(0), job: undefined, idle: undefined } };
@@ -255,6 +336,11 @@ test('開工作的兩條路：有 batch-fix 交給它（0、5 開好、3 先不�
     assert.deepEqual(red.openFix('fix(full): 大檢查在 aaaaaaaa 沒過', '目標', '說明', fix), want, String(code));
   }
   assert.equal(readFileSync(join(top, 'fix-args'), 'utf8'), 'fix(full): 大檢查在 aaaaaaaa 沒過\n# 目標\n目標\n\n# 說明\n說明\n');
+  // 編號只讀 stdout 的最後一行：叫 wf 時往 stderr 印的警告不能當成編號；什麼都沒印就不算開好。
+  put(fix, `#!/bin/sh\necho C77\necho "warning: x" >&2\n`);
+  assert.deepEqual(red.openFix('t', 'p', 'a', fix), { step: 'job', job: 'C77', idle: false });
+  put(fix, `#!/bin/sh\necho "warning: x" >&2\n`);
+  assert.deepEqual(red.openFix('t', 'p', 'a', fix), { step: 'failed', why: 'batch-fix 沒印編號' });
   const path = process.env.PATH;
   try {
     process.env.PATH = `${bin}:/usr/bin:/bin`;
