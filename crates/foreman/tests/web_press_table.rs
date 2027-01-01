@@ -368,7 +368,11 @@ fn written(db: &Path, row: &table::Row, all: &Value, what: &str) {
     }
     if row.action == "priority_set" {
         let n: i64 = c
-            .query_row("SELECT count(*) FROM priority WHERE job_id = ?1", [id], |r| r.get(0))
+            .query_row(
+                "SELECT count(*) FROM priority WHERE job_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
             .unwrap();
         let on = all["input"]["on"].as_bool().unwrap();
         assert_eq!(n, i64::from(on), "{what} 標了要有一列、取消要刪掉");
