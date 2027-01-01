@@ -2430,7 +2430,9 @@ impl<'a> Walk<'a> {
             return Err(broken(format!("第 {s} 格沒進過，卻停在這一格")));
         }
         self.job.lost.remove(&s);
-        self.give_feedback(s, format!("{reason}\n{note}"), false);
+        // 查到的縮兩格接在停下原因下面：題目裡每條退回原因前面是「- 」，縮排才看得出是同一條的補充。
+        let note: Vec<String> = note.lines().map(|l| format!("  {l}")).collect();
+        self.give_feedback(s, format!("{reason}\n{}", note.join("\n")), false);
         self.notes.push(Note::Recovered {
             step: s,
             to,

@@ -1017,7 +1017,7 @@ fn s_recover_fix_goes_back() {
     let f = w.job.feedback.iter().find(|f| f.from == 1).unwrap();
     assert_eq!(
         f.reason,
-        format!("又紅了\n{note}"),
+        format!("又紅了\n  {note}"),
         "先接停下原因再接查到的"
     );
     assert!(!f.by_you, "不算你給的");

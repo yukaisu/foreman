@@ -352,59 +352,62 @@ fn fix_to_each_row() {
 #[test]
 fn fixable_in_plan() {
     let t = real();
-    let s = |id: &str| at(&t, id, broken());
-    assert_eq!(
-        plan(&t, &s("checks"), Answer::Fixable, &clear()),
-        Plan::Fix {
-            to: idx(&t, "implement")
-        }
-    );
+    let code = Plan::Fix {
+        to: idx(&t, "implement"),
+    };
     let later = Seen {
         may_go: false,
         ..clear()
     };
-    assert_eq!(
-        plan(&t, &s("checks"), Answer::Fixable, &later),
-        Plan::Wait(Hold::NotThisWeek),
-        "不在本週先等"
-    );
     let once = Seen {
         done_once: true,
         ..clear()
     };
-    assert_eq!(
-        plan(&t, &s("checks"), Answer::Fixable, &once),
-        Plan::Wait(Hold::DoneOnce)
-    );
-    assert_eq!(
-        plan(&t, &s("cleanup"), Answer::Fixable, &clear()),
-        Plan::Wait(Hold::NoWayBack)
-    );
-    assert_eq!(
-        plan(&t, &s("p2"), Answer::Fixable, &clear()),
-        Plan::Wait(Hold::NoReader)
-    );
     // 合併那格改得了不看按過〔合併〕沒：退回去改不會合進去。
     let unpressed = Seen {
         merge_pressed: false,
         ..clear()
     };
-    assert_eq!(
-        plan(&t, &at(&t, "merge", failed()), Answer::Fixable, &unpressed),
-        Plan::Fix {
-            to: idx(&t, "implement")
-        }
-    );
-    // 審查 AI 判不過：重跑不收，改得了照退回處退。
-    assert_eq!(
-        plan(
-            &t,
-            &at(&t, "code-review", failed()),
-            Answer::Fixable,
-            &clear()
+    // 說明, 停在哪格, 怎麼停, 看到的, 該判成什麼。
+    let cases: [(&str, &str, Why, Seen, Plan); 7] = [
+        ("跑檢查沒做完", "checks", broken(), clear(), code),
+        (
+            "不在本週先等",
+            "checks",
+            broken(),
+            later,
+            Plan::Wait(Hold::NotThisWeek),
         ),
-        Plan::Fix {
-            to: idx(&t, "implement")
-        }
-    );
+        (
+            "同一格處理過",
+            "checks",
+            broken(),
+            once,
+            Plan::Wait(Hold::DoneOnce),
+        ),
+        (
+            "收尾沒寫退回處",
+            "cleanup",
+            broken(),
+            clear(),
+            Plan::Wait(Hold::NoWayBack),
+        ),
+        (
+            "退回處沒人讀",
+            "p2",
+            broken(),
+            clear(),
+            Plan::Wait(Hold::NoReader),
+        ),
+        ("合併那格沒按過合併", "merge", failed(), unpressed, code),
+        // 審查 AI 判不過：重跑不收，改得了照退回處退。
+        ("審查判不過", "code-review", failed(), clear(), code),
+    ];
+    for (name, id, why, seen, want) in cases {
+        assert_eq!(
+            plan(&t, &at(&t, id, why), Answer::Fixable, &seen),
+            want,
+            "{name}"
+        );
+    }
 }

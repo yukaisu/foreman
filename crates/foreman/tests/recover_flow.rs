@@ -209,7 +209,7 @@ fn each_case_waits_for_its_reason() {
     }
 }
 
-/// 時好時壞停下、程式照答案重跑：之前不穩的不算第二次（跟你按重試一樣從頭數）。
+/// 時好時壞停下、程式照答案重跑：之前不穩的不算第二次（跟你按重試一樣從頭數）；照答案退回去修照舊算。
 #[test]
 fn flaky_counts_again_from_the_rerun() {
     let mut r = rig("recover-flaky", quick);
@@ -223,6 +223,21 @@ fn flaky_counts_again_from_the_rerun() {
     assert_eq!(flaky(&r), 1);
     assert_eq!(did(&r.judged(job, run, AGAIN)).0, Some(Action::Again));
     assert_eq!(flaky(&r), 0, "程式重跑之後從頭數");
+
+    // 時好時壞查到程式真的有問題：退回寫程式那格，不穩的照舊算（跟〔送回去修〕一樣不從頭數）。
+    let mut r = rig("recover-flaky-fix", quick);
+    let job = r.open_with(FIX2);
+    r.pass(job);
+    let run = r.running(job);
+    r.sql(&format!(
+        "INSERT INTO checks (job_id, run, place, total, red, skipped, flaky, at, outcome, full) \
+         VALUES (1, {run}, 'local', 3, '[]', '[]', '[\"worker_systemd\"]', 0, 'stopped', 1)"
+    ));
+    let run = r.broke(job, run, false);
+    assert_eq!(flaky(&r), 1);
+    assert_eq!(did(&r.judged(job, run, FIX)).0, Some(Action::Fix));
+    assert_eq!(r.step(job), 0, "退回寫程式那格");
+    assert_eq!(flaky(&r), 1, "程式退回去修不從頭數");
 }
 
 /// 寫程式（會改程式的 AI 格子）→ 跑檢查（不過退回寫程式）。
@@ -333,7 +348,8 @@ impl Rig {
 }
 
 /// 改得了 → 程式帶著原因退回寫程式那格：那段話先接原本的停下原因、再接查到的與建議，記成不是你給的；歷史記成程式做的；
-/// 合併卡的退回統計多一次、算在停下那格名下。同一格再停、你沒處理過 → 等你；你按過重試之後再停 → 又能自動退回一次。
+/// 合併卡的退回統計多一次、算在停下那格名下。同一格再停、你沒處理過（只在別格按過重試也算沒處理過）→ 等你；
+/// 你在這一格按過重試之後再停 → 又能自動退回一次。
 #[test]
 fn fixable_sends_back_with_what_was_found() {
     let mut r = rig("recover-fix", quick);
@@ -346,7 +362,7 @@ fn fixable_sends_back_with_what_was_found() {
     let f = f.iter().find(|f| f.from == 1).expect("退回的那段話要留著");
     assert_eq!(
         f.reason,
-        "同一個測試第二次不穩：worker_systemd::list_empty\n查原因的 AI 看了這次停下。查到：原因。\
+        "同一個測試第二次不穩：worker_systemd::list_empty\n  查原因的 AI 看了這次停下。查到：原因。\
          它的建議（原本寫給使用者看的）：讓寫程式的 AI 補上空清單的情況"
     );
     assert!(!f.by_you, "不算你說的");
@@ -374,7 +390,10 @@ fn fixable_sends_back_with_what_was_found() {
         "退回統計算在停下那格名下"
     );
 
-    // 同一格再停：自動處理過一次、你還沒處理過 → 等你。
+    // 同一格再停：自動處理過一次、你只在別格按過重試 → 等你（重試只算停在同一格時按的）。
+    let other = r.broke(job, r.running(job), false);
+    assert_eq!(r.step(job), 0);
+    r.press(job, Event::Retry { run: other });
     r.pass(job);
     let second = r.failed(job, "又紅了");
     let code = Hold::DoneOnce.code();
@@ -414,7 +433,8 @@ fn fixable_takes_back_the_merge_tick_unless_through() {
 }
 
 /// 合併那格沒做完、改得了：借合併關卡的退回處到寫程式那格；你說過、還沒人照做的話不擋（寫程式的 AI 讀得到）。
-/// 退回之後你按〔合併〕、又停 → 等你（放行不算處理過）；你按〔送回去修〕之後再停 → 又能自動退回一次。
+/// 退回之後你按〔合併〕、又停 → 等你（放行不算處理過）；你按〔送回去修〕之後再停 → 又能自動退回一次，
+/// 有話沒人照做時那一下記在合併關卡、不在停下那格，也一樣算。
 /// PR 已經合進去了 → 等你、不送。
 #[test]
 fn fixable_at_merge_goes_back_to_code() {
@@ -466,15 +486,45 @@ fn fixable_at_merge_goes_back_to_code() {
         (Some(Action::Wait), Some(code)),
         "中間只按過〔合併〕：等你"
     );
-    let send_back = Event::SendBack {
-        run: again,
+    let send_back = |run: u64| Event::SendBack {
+        run,
         note: "再看一次".to_string(),
     };
-    r.press(job, send_back);
-    // 沒有話沒人照做：照表退到等檢查那格。
-    let third = from(&r, job, 1);
+    let rejected_at = |r: &Rig| -> i64 {
+        rusqlite::Connection::open(&r.db)
+            .unwrap()
+            .query_row(
+                "SELECT json_extract(note, '$.step') FROM history \
+                 WHERE job_id = 1 AND kind = 'rejected' ORDER BY seq DESC LIMIT 1",
+                [],
+                |x| x.get(0),
+            )
+            .unwrap()
+    };
+    // 你說過的話還沒人照做時按〔送回去修〕：記成在合併關卡（第 2 格）退回、不是停下那格，照樣算你處理過。
+    r.sql("INSERT INTO chat (job_id, who, text, at) VALUES (1, 'you', '字再大一點', 0)");
+    r.press(job, send_back(again));
+    assert_eq!(rejected_at(&r), 2, "記在合併關卡");
+    assert_eq!(r.step(job), 0, "直接到寫程式那格");
+    r.sql("UPDATE chat SET settled_at = 1");
+    let third = to_merge(&r, job);
     assert_eq!(
         did(&r.judged(job, third, FIX)),
+        (Some(Action::Fix), None),
+        "在合併關卡退回過：又能自動退回一次"
+    );
+
+    // 沒有話沒人照做：照表退到等檢查那格，記在停下那格。
+    let fourth = to_merge(&r, job);
+    assert_eq!(
+        did(&r.judged(job, fourth, FIX)),
+        (Some(Action::Wait), Some(code))
+    );
+    r.press(job, send_back(fourth));
+    assert_eq!(rejected_at(&r), 3);
+    let fifth = from(&r, job, 1);
+    assert_eq!(
+        did(&r.judged(job, fifth, FIX)),
         (Some(Action::Fix), None),
         "你送回去修過：又能自動退回一次"
     );

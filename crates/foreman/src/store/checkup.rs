@@ -386,10 +386,7 @@ pub(super) fn act(
         None => (Action::Moved, None, None),
         Some(Plan::Wait(hold)) => (Action::Wait, Some(hold.code().to_string()), None),
         Some(Plan::Again) => (Action::Again, None, Some(Recover::Again)),
-        Some(Plan::Fix { .. }) => match fix_note(&tx, &c)? {
-            Ok(note) => (Action::Fix, None, Some(Recover::Fix { note })),
-            Err(hold) => (Action::Wait, Some(hold.code().to_string()), None),
-        },
+        Some(Plan::Fix { .. }) => (Action::Fix, None, Some(Recover::Fix { note: fix_note(&c) })),
     };
     mark(&tx, now, &c, action, why.as_deref())?;
     let applied = if let Some(how) = how {
@@ -474,7 +471,19 @@ fn judge(tx: &Transaction, c: &Checkup) -> Result<Option<Plan>, StoreError> {
         Some(Verdict::You) | None => Answer::You,
     };
     let seen = seen(tx, c, &row, &table, step)?;
-    Ok(Some(recover::plan(&table, &job.status, answer, &seen)))
+    let plan = recover::plan(&table, &job.status, answer, &seen);
+    // 停在合併那格、PR 已經合進去了（查原因那段時間有人在 GitHub 上合掉）：退回去改也進不了這個 PR。
+    if matches!(plan, Plan::Fix { .. }) && is_merge(&table, step) {
+        let state: Option<String> = tx
+            .query_row("SELECT state FROM prs WHERE job_id = ?1", [c.job], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if state.as_deref() == Some(MERGED) {
+            return Ok(Some(Plan::Wait(Hold::AlreadyMerged)));
+        }
+    }
+    Ok(Some(plan))
 }
 
 /// 判斷表要的那幾件事，從資料檔查。
@@ -541,25 +550,9 @@ fn done_once(tx: &Transaction, job: JobId, step: usize) -> Result<bool, StoreErr
     )?)
 }
 
-/// 退回去修時給 AI 的那段話（接在原本的停下原因後面，`decide` 接）。停在合併那格而且 PR 已經合進去了
-/// （查原因那段時間有人在 GitHub 上合掉）回 `AlreadyMerged`：退回去改也進不了這個 PR。
+/// 退回去修時給 AI 的那段話（接在原本的停下原因後面，`decide` 接）。
 /// 查的 AI 的建議本來是寫給使用者看的，原文照轉、寫明是誰寫的，不算使用者說的。
-fn fix_note(tx: &Transaction, c: &Checkup) -> Result<Result<String, Hold>, StoreError> {
-    let row = apply::load(tx, c.job)?;
-    let job = apply::parse_state(&row)?;
-    let table = apply::frozen(tx, &row.fingerprint)?.table;
-    if let Status::WaitingYou { step, .. } = job.status
-        && is_merge(&table, step)
-    {
-        let state: Option<String> = tx
-            .query_row("SELECT state FROM prs WHERE job_id = ?1", [c.job], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        if state.as_deref() == Some(MERGED) {
-            return Ok(Err(Hold::AlreadyMerged));
-        }
-    }
+fn fix_note(c: &Checkup) -> String {
     let found = c.found.as_deref().unwrap_or("").trim();
     let stop = if found.is_empty() || found.ends_with(['。', '.', '！', '？']) {
         ""
@@ -571,7 +564,7 @@ fn fix_note(tx: &Transaction, c: &Checkup) -> Result<Result<String, Hold>, Store
     if !advice.is_empty() {
         note.push_str(&format!("它的建議（原本寫給使用者看的）：{advice}"));
     }
-    Ok(Ok(note))
+    note
 }
 
 fn is_merge(table: &Table, step: usize) -> bool {
