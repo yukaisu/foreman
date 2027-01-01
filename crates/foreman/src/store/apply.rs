@@ -345,11 +345,13 @@ pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Appli
             Event::SkipAfterMerge { .. } if act.actor.by() != By::Web => {
                 Err(StoreError::Refused(Refusal::NotNow))
             }
-            // 工人不見了、撞額度、問了題、照查到的答案重跑只收巡查（程式）送的。
+            // 工人不見了、撞額度、問了題、照查到的答案重跑、看到卡住只收巡查（程式）送的。
+            // 看到卡住那句拿掉 tests/stall_act_flow.rs `stalled_from_web_or_cli_is_refused` 會紅。
             Event::Lost { .. }
             | Event::QuotaHit { .. }
             | Event::Asked { .. }
             | Event::Recover { .. }
+            | Event::Stalled { .. }
                 if act.actor != Actor::Program =>
             {
                 Err(StoreError::Refused(Refusal::NotNow))
@@ -382,6 +384,7 @@ pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Appli
             | Event::Conflicted { run, .. }
             | Event::Lost { run }
             | Event::QuotaHit { run }
+            | Event::Stalled { run, .. }
             | Event::Asked { run, .. }
                 if parse_state(&row).is_ok_and(
                     |j| matches!(j.status, Status::Running { run: r, .. } if r == run),
@@ -1382,6 +1385,8 @@ fn closing_own(old: &Status, event: &Event, d: &Decision) -> Result<Option<Close
         Event::Lost { .. } => close("lost", None, None),
         // 撞額度：不算失敗、不算不見（`015_stage_four.sql` 的 `limited`）。
         Event::QuotaHit { .. } => close("limited", None, None),
+        // 看到卡住：那次被叫停，結果字照沒做完記（CHECK 不另開一個字），原因是看的 AI 查到的。
+        Event::Stalled { found, .. } => close("broken", Some(found), None),
         // 問了題：那次執行結束，工作還在那一格等你（`015_stage_four.sql` 的 `asked`）。
         Event::Asked { .. } => close("asked", None, None),
         Event::Halt => close("halted", None, None),

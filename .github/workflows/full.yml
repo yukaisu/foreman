@@ -1,31 +1,39 @@
 name: 大檢查
 
-# 全部檢查跑一遍，在 main 上跑。合進來的攢成一批、定時跑一次；等不及就手動叫一輪：gh workflow run full.yml。
+# 全部檢查跑一遍，在 main 上跑。合進來的攢成一批才跑：攢滿 scripts/batch.mjs 的 BATCH_SIZE 件還沒測過，或最近一輪是紅的；
+# 上版前由上版的人手動叫一輪：gh workflow run full.yml。
 # 急修的 rc 分支也用它，加 --ref rc/<名字> 手動叫（README〈急修〉）。
+# 分 9 台同時跑，分法跟 ci.yml 一樣：basic 跑排版、語法、行數、網頁測試；rust 那 4 台各跑一份後端測試；browser 那 4 台跑真瀏覽器。
+# 9 台都過才標綠，有一台紅就標紅，少一台、被取消、超時標「沒跑完」（end 那關，scripts/batch.mjs end）。
 # 結果標在測的那一筆提交上（scripts/batch.mjs），全過的才換得上正式版；在跑的可以先裝進測試環境。
-# 定時那一輪可以改在自己的電腦跑（scripts/batch-local.mjs）：開關是這個 repo 的變數 BATCH_WHERE，local 是自己的電腦，沒設或別的值是這裡。
+# 自動跑的那輪可以改在自己的電腦跑（scripts/batch-local.mjs）：開關是這個 repo 的變數 BATCH_WHERE，local 是自己的電腦，沒設或別的值是這裡。
 # 換正式版的那一筆一定要在這裡跑過：gh workflow run full.yml --ref rc/<日期>。
 on:
-  schedule:
-    # 改間隔時，scripts/batch-local.mjs 的 EVERY 一起改。
-    # 每 4 小時看一次，有還沒測過的才跑。不排整點：整點大家一起排，GitHub 常晚開始。
-    # 拿 2026-12 中旬 108 次合併算：一個月約 105 輪、一批平均 3 張。分鐘數不夠時改 */8。
-    - cron: '17 */4 * * *'
+  # 每合進一件就看一次：攢滿 scripts/batch.mjs 的 BATCH_SIZE 件還沒測過才跑，最近一輪紅時下一件就跑。
+  # 不滿的那幾次只跑 due 那步，幾十秒就結束、什麼都不標。
+  push:
+    branches: [main]
+  # 上版前、急修手動叫：不看件數，除了已經在 GitHub 綠的都跑。
   workflow_dispatch:
 
 permissions:
   contents: read # 把程式碼抓下來
   statuses: write # 把綠或紅標在測的那一筆上
 
-# 一次只跑一輪，不停正在跑的。跑的時候又叫了好幾輪，GitHub 只留最後叫的那輪在排隊，前面的顯示 cancelled。
+# 一次只跑一輪，不停正在跑的。跑的時候又叫了好幾輪（又合進好幾件），GitHub 只留最後叫的那輪在排隊，前面的顯示 cancelled；
+# 留下的那輪數件數時已經包含前面那幾件。
 concurrency:
   group: full-${{ github.ref_name }}
   cancel-in-progress: false
 
+env:
+  # 這台機器每次都從零編，留給下次用的增量檔用不到，寫它只是多花時間。
+  CARGO_INCREMENTAL: 0
+
 jobs:
   due:
-    # 開關選了自己的電腦：定時的整輪跳過（跳過不算分鐘）；手動叫的照跑。
-    if: ${{ github.event_name != 'schedule' || vars.BATCH_WHERE != 'local' }}
+    # 開關選了自己的電腦：合進來自動看的整輪跳過（跳過不算分鐘）；手動叫的照跑。
+    if: ${{ github.event_name != 'push' || vars.BATCH_WHERE != 'local' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5 # 平常幾十秒；問 GitHub 那兩次各自最多等 1 分鐘。那邊放寬時跟著放寬
     outputs:
@@ -39,20 +47,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/batch.mjs due "$GITHUB_EVENT_NAME" >> "$GITHUB_OUTPUT"
-  full:
-    needs: due
+  basic:
+    # 排版、測試分類、clippy、行數、網頁測試。後端測試由 rust 那 4 台跑，真瀏覽器由 browser 那 4 台跑。
     # 判斷那關自己壞掉時照跑：多跑一輪，比漏掉好。兩個例外：
     # 被開關跳過時不跑：那時 run 是空的，不等於 no，要另外看。急修的 rc 也不跑：沒查過混了什麼，不能替它標綠。
+    # 三關（basic、rust、browser）都用這一句，end 那關前面換成 always()。
     if: ${{ !cancelled() && needs.due.result != 'skipped' && (needs.due.outputs.run == 'yes' || (needs.due.outputs.run != 'no' && !startsWith(github.ref, 'refs/heads/rc/'))) }}
+    needs: due
     runs-on: ubuntu-24.04
-    # 4 核機器一輪約 9 到 10 分鐘（2026-12-24 量三輪：552、606、594 秒，含裝瀏覽器約 35 秒）。
-    # repo 是私人時機器只有 2 核，估要兩倍；測試與瀏覽器都紅、各再跑一次，再加一倍，約 40 分鐘。
-    # 設 60 是比那更久一定是卡住，也不要吃到預設的 6 小時。2 核上連續十輪都在 20 分鐘以內，才調低。
-    # 調高時，scripts/batch.mjs 的 STALE_MIN 要一起看（它要比這個大）。
-    timeout-minutes: 60
+    # 每台都從零編。2027-01-01 實跑一輪：最慢的 rust (2) 約 9 分鐘，從 due 開始到 end 標完約 10 分鐘。
+    # 紅了那一步自己再跑一次（說不出是哪個檔紅時，照同一份整份重跑），最慢約兩倍。設 40 是比那更久一定是卡住，也不要吃到預設的 6 小時。
+    # 連續 10 輪最慢那台都在 15 分鐘內，可以調到 30；常常因為超時變成「沒跑完」再調高。
+    # 調高時，scripts/batch.mjs 的 STALE_MIN 要一起看（它要比這個加上排隊的時間大）。
+    timeout-minutes: 40
     env:
-      # 這台機器每次都從零編，留給下次用的增量檔用不到，寫它只是多花時間。
-      CARGO_INCREMENTAL: 0
+      MACHINE: basic # 台名，跟 scripts/batch.mjs 的 MACHINES 一樣；end 靠它認是哪一台的結果
     steps:
       # 不另外指定抓哪一筆：抓到的就是觸發這一輪的那筆，查得到的綠紅才對得上版本。
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,13 +73,59 @@ jobs:
           rustup toolchain install
           cargo --version
           cargo fetch --locked
-      # 版本跟開發機用的一樣；換版時先在開發機跑過三種瀏覽器檢查。中文字型：機器沒有的話畫面全是方框，截圖看不出對錯。
-      - name: 裝瀏覽器
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
-          npx -y playwright@1.63.0 install --with-deps chromium
       # 為什麼要這步，見 ci.yml 同名那步。
+      - name: 打開使用者層 systemd
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          for _ in $(seq 1 50); do systemctl --user list-units --no-legend >/dev/null 2>&1 && exit 0; sleep 0.2; done
+          echo "等了 10 秒，systemctl --user 還是問不到" >&2; systemctl --user list-units --no-legend; exit 1
+      # 先記下是哪一台、第幾次跑：end 照它認結果，重跑時取最後一次的。停在這之前的那台 end 收不到，算「沒跑完」。
+      - name: 大檢查
+        run: |
+          echo "這台機器有 $(nproc) 顆核心"
+          mkdir -p target/checks
+          printf '%s\n%s\n' "$GITHUB_RUN_ATTEMPT" "$MACHINE" > target/checks/who.txt
+          bash scripts/checks.sh full --no-browser --no-tests
+      # 紅綠都寫：在那一台的頁面上直接看得到紅在哪一步、哪個測試檔。9 台合起來的寫在 end 那關。
+      - name: 結果寫進摘要
+        if: ${{ !cancelled() }}
+        run: cat target/checks/result.txt >> "$GITHUB_STEP_SUMMARY" || echo "沒跑完，沒有結果：看上面哪一步停下" >> "$GITHUB_STEP_SUMMARY"
+      # 交給 end 收。名字帶第幾次跑：重跑沒過的那幾台時，同名的交不上去；end 照 who.txt 取每台最後一次的。
+      # 紅了、被停也交：沒有 result.txt 就只交 who.txt，end 看到是「沒跑完」。
+      - name: 交出結果
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: |
+            target/checks/who.txt
+            target/checks/result.txt
+          if-no-files-found: ignore
+          retention-days: 7 # 只給 end 與重跑用；重跑最晚在紅了之後幾小時內叫（scripts/batch-red.mjs），7 天夠。要在更久以後重跑才加
+  rust:
+    # 每台跑一份後端測試，4 份加起來是全部（scripts/long-tests.mjs 分的，跟 ci.yml 同一種分法）。
+    if: ${{ !cancelled() && needs.due.result != 'skipped' && (needs.due.outputs.run == 'yes' || (needs.due.outputs.run != 'no' && !startsWith(github.ref, 'refs/heads/rc/'))) }}
+    needs: due
+    strategy:
+      fail-fast: false # 一份紅了，其他份照樣跑完，一輪看到全部問題
+      matrix:
+        part: [1, 2, 3, 4] # 改台數時，下面的 /4 與 scripts/batch.mjs 的 MACHINES 一起改
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40 # 見 basic 那關
+    env:
+      MACHINE: rust (${{ matrix.part }}) # 台名，跟 scripts/batch.mjs 的 MACHINES 一樣；end 靠它認是哪一台的結果
+    steps:
+      # 這幾步為什麼要，見 basic 同名那幾步。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 裝編譯器
+        run: |
+          rustup toolchain install
+          cargo --version
+          cargo fetch --locked
       - name: 打開使用者層 systemd
         run: |
           sudo loginctl enable-linger "$(id -un)"
@@ -81,21 +136,106 @@ jobs:
       - name: 大檢查
         run: |
           echo "這台機器有 $(nproc) 顆核心"
-          bash scripts/checks.sh full
-      # 紅綠都寫：在那一輪的頁面上直接看得到紅在哪一步、哪個測試檔，與測的是哪一筆。
+          mkdir -p target/checks
+          printf '%s\n%s\n' "$GITHUB_RUN_ATTEMPT" "$MACHINE" > target/checks/who.txt
+          bash scripts/checks.sh full --part ${{ matrix.part }}/4
       - name: 結果寫進摘要
         if: ${{ !cancelled() }}
+        run: cat target/checks/result.txt >> "$GITHUB_STEP_SUMMARY" || echo "沒跑完，沒有結果：看上面哪一步停下" >> "$GITHUB_STEP_SUMMARY"
+      - name: 交出結果
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: |
+            target/checks/who.txt
+            target/checks/result.txt
+          if-no-files-found: ignore
+          retention-days: 7
+  browser:
+    # 真瀏覽器檢查，分法跟 ci.yml 一樣：fake 那 3 台用假資料打開每個畫面，real 那台先確認檢查抓得到壞畫面，再接真的控制程式走一遍。
+    if: ${{ !cancelled() && needs.due.result != 'skipped' && (needs.due.outputs.run == 'yes' || (needs.due.outputs.run != 'no' && !startsWith(github.ref, 'refs/heads/rc/'))) }}
+    needs: due
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ['fake 1/3', 'fake 2/3', 'fake 3/3', 'real'] # 改份數時，每一個的分母與 scripts/batch.mjs 的 MACHINES 一起改
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40 # 見 basic 那關
+    env:
+      MACHINE: browser (${{ matrix.run }}) # 台名，跟 scripts/batch.mjs 的 MACHINES 一樣；end 靠它認是哪一台的結果
+    steps:
+      # 這幾步為什麼要，見 basic 同名那幾步。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 裝編譯器
         run: |
-          {
-            echo "測的是 $(git log -1 --format='%H %s')"
-            echo
-            echo '```'
-            cat target/checks/result.txt || echo "沒跑完，沒有結果：看上面哪一步停下"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      # 紅了、超時、中途被停也要標：不然看起來還在跑。權杖只給這步與 due 那步，上面跑測試的拿不到。
+          rustup toolchain install
+          cargo --version
+          cargo fetch --locked
+      # 版本跟開發機用的一樣；換版時先在開發機跑過三種瀏覽器檢查。中文字型：機器沒有的話畫面全是方框，截圖看不出對錯。
+      - name: 裝瀏覽器
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          npx -y playwright@1.63.0 install --with-deps chromium
+      - name: 打開使用者層 systemd
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          for _ in $(seq 1 50); do systemctl --user list-units --no-legend >/dev/null 2>&1 && exit 0; sleep 0.2; done
+          echo "等了 10 秒，systemctl --user 還是問不到" >&2; systemctl --user list-units --no-legend; exit 1
+      - name: 大檢查
+        run: |
+          echo "這台機器有 $(nproc) 顆核心"
+          mkdir -p target/checks
+          printf '%s\n%s\n' "$GITHUB_RUN_ATTEMPT" "$MACHINE" > target/checks/who.txt
+          bash scripts/checks.sh full --browser '${{ matrix.run }}'
+      - name: 結果寫進摘要
+        if: ${{ !cancelled() }}
+        run: cat target/checks/result.txt >> "$GITHUB_STEP_SUMMARY" || echo "沒跑完，沒有結果：看上面哪一步停下" >> "$GITHUB_STEP_SUMMARY"
+      - name: 交出結果
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: |
+            target/checks/who.txt
+            target/checks/result.txt
+          if-no-files-found: ignore
+          retention-days: 7
+  end:
+    # 三關紅了、被取消、超時也要收、也要標：不然那一筆看起來一直在跑。needs 要有 due：條件裡要讀它。
+    if: ${{ always() && needs.due.result != 'skipped' && (needs.due.outputs.run == 'yes' || (needs.due.outputs.run != 'no' && !startsWith(github.ref, 'refs/heads/rc/'))) }}
+    needs: [due, basic, rust, browser]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10 # 平常約 20 秒（下載 9 份結果加標一次）。常常超時才調高
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 一台一個資料夾。重跑時前幾次交的也在，end 自己取最後一次的。下載失敗下面照樣標：收不到的算沒跑完。
+      - name: 收 9 台的結果
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: result-*
+          path: target/checks/all
+      # 權杖只給這步與 due 那步，上面跑測試的拿不到。
       - name: 標綠或紅
         if: ${{ always() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/batch.mjs end
+      # 在那一輪的頁面上直接看得到每一台的結果、紅在哪一台哪一步，與測的是哪一筆。
+      - name: 結果寫進摘要
+        if: ${{ always() }}
+        run: |
+          {
+            echo "測的是 $(git log -1 --format='%H %s')"
+            echo
+            echo '```'
+            cat target/checks/result.txt || echo "沒有合起來的結果：看上面哪一步停下"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

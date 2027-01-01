@@ -1177,6 +1177,11 @@ impl Reader {
         checkup::unacted(&self.conn)
     }
 
+    /// 看 AI 有沒有卡住：看完（看完、沒看成、滿 3 次）還沒照答案動手的，照響的先後。
+    pub fn unacted_stall_checks(&self) -> Result<Vec<stall::StallCheck>, StoreError> {
+        stall::unacted(&self.conn)
+    }
+
     /// 這件工作現在開著〔做到好〕沒。
     pub fn through_on(&self, job: JobId) -> Result<bool, StoreError> {
         grant::through_on(&self.conn, job)

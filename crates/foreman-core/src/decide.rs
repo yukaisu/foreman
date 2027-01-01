@@ -27,6 +27,8 @@
 //! - 撞額度（`QuotaHit`）跟工人不見同一條路重做，但連續不見的次數不加也不歸零：額度用完不是這一格的錯，
 //!   算進去的話一天撞幾次就會停下等你；歸零的話撞額度會蓋掉「工人一直死」的訊號。
 //! - `Job.lost` 舊資料沒有，讀的時候給空的、空的時候不寫出來：「少一個欄位就拒讀」對這一欄不成立。
+//! - 另一個 AI 看過判定卡住（`Stalled`）也是同一次進格換編號重做，但要發 `Effect::Stop`：跟 `Lost` 相反，工人還活著。
+//!   同一次進格只自動重做一次（`Job.stalled` 記那次的 `entry`），第二次停下等你；你按再試重新算，被停掉後按開始不重新算（同 `lost`）。
 //! - 要等的工作被取消（`AfterCancelled`）停在第 0 格等你，這時還沒進過任何一格；核准＝現在就從第 0 格開始，
 //!   其餘還在等的、最早時間沒到的一併不等（不走 `after`，不會跳過第 0 格）。這裡不知道要等誰：
 //!   能不能送由資料檔那層照 `start::gate` 判。
@@ -200,6 +202,10 @@ pub struct Job {
     /// 舊資料沒有這一欄；空的時候不寫出來，所以「少一個欄位就拒讀」對這一欄不成立。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub lost: BTreeMap<usize, u32>,
+    /// 每一格「因為卡住自動重做過」那次的 `entry`（第幾次進格）。存 `entry` 不存次數：退回再進來 `entry` 變了，自然從頭算。
+    /// 舊資料沒有這一欄；空的時候不寫出來（同 `lost`）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stalled: BTreeMap<usize, u32>,
     /// 完成條件：草稿與鎖住的那一版。舊資料沒有這一欄；空的時候不寫出來（同 `lost`）。
     #[serde(default, skip_serializing_if = "Criteria::is_empty")]
     pub criteria: Criteria,
@@ -396,6 +402,12 @@ pub enum Event {
     QuotaHit {
         run: u64,
     },
+    /// 另一個 AI 看過，判定跑這一格的 AI 卡住了（工人還活著）。只收有人看的 AI 格子（`Table::watched`）；
+    /// 只收程式送的由資料檔那層擋。這次進格第一次：叫停、帶著 `found` 重做；第二次：停下等你。跟 `Lost` 不同，要發叫停。
+    Stalled {
+        run: u64,
+        found: String,
+    },
     /// 開始前要等的工作有 `count` 件被取消（由巡查送；資料檔那層照 `start::gate` 再驗一次）。
     AfterCancelled {
         count: u32,
@@ -562,6 +574,11 @@ pub enum Note {
     },
     /// 第 `step` 格帶編號 `run` 的 AI 撞到額度被收掉，同一次進格換編號重做（不計次）。
     QuotaHit {
+        step: usize,
+        run: u64,
+    },
+    /// 另一個 AI 看過，判定第 `step` 格帶編號 `run` 的 AI 卡住了：叫停、同一次進格換編號重做。
+    Stalled {
         step: usize,
         run: u64,
     },
@@ -1023,6 +1040,7 @@ impl Event {
             | Event::GiveFact { run, .. }
             | Event::Lost { run }
             | Event::QuotaHit { run }
+            | Event::Stalled { run, .. }
             | Event::Asked { run, .. }
             | Event::WakeDone { run, .. }
             | Event::Answered { run } => Some(*run),
@@ -1069,6 +1087,7 @@ pub fn new_job(table: &Table, given: BTreeMap<String, Value>) -> Result<Job, Ref
         feedback: Vec::new(),
         last_run: 0,
         lost: BTreeMap::new(),
+        stalled: BTreeMap::new(),
         criteria: Criteria::default(),
         conflicts: BTreeMap::new(),
         looked: String::new(),
@@ -1370,6 +1389,9 @@ impl<'a> Walk<'a> {
             (S::Running { step, run }, Event::QuotaHit { .. }) => {
                 self.notes.push(Note::QuotaHit { step, run });
                 self.rerun(step)?;
+            }
+            (S::Running { step, run }, Event::Stalled { found, .. }) => {
+                self.stalled(step, run, found)?;
             }
             // 問了題：那次執行結束，狀態不變（照樣算在跑），停著等你答。
             (S::Running { step, run }, Event::Asked { count, .. }) => {
@@ -2471,11 +2493,39 @@ impl<'a> Walk<'a> {
         if !self.job.entries.contains_key(&s) {
             return Err(broken(format!("第 {s} 格沒進過，卻停在沒做完")));
         }
-        // 你按再試，工人不見次數、衝突退回次數重新算（衝突次數用完停在這裡的，再試＝再交給 AI 那麼多次）。
+        // 你按再試，工人不見次數、衝突退回次數、卡住自動重做過重新算（衝突次數用完停在這裡的，再試＝再交給 AI 那麼多次）。
         self.job.lost.remove(&s);
         self.job.conflicts.remove(&s);
+        self.job.stalled.remove(&s);
         self.give_feedback(s, reason, false);
         self.notes.push(Note::Retried { step: s, to: s });
+        self.rerun(s)
+    }
+
+    /// 另一個 AI 判定卡住：這次進格還沒因為卡住重做過就叫停、帶著查到的重做，重做過就停下等你。判斷和動作放一起：
+    /// 沒人看的格子（程式格子、紅隊練習）不收，拿掉 `decide_scenarios.rs` 卡住那組會紅。不碰 `lost`、`backs`、`conflicts`。
+    fn stalled(&mut self, s: usize, old_run: u64, found: &str) -> Result<(), Refusal> {
+        if !self.table.watched(s) {
+            return Err(Refusal::NotNow);
+        }
+        let Some(entry) = self.job.entries.get(&s).copied() else {
+            return Err(broken(format!("第 {s} 格沒進過，卻在跑")));
+        };
+        if self.job.stalled.get(&s) == Some(&entry) {
+            let reason = format!("這次進這一格已經因為卡住重做過一次，又被判卡住。{found}");
+            return self.broken(s, old_run, reason, None);
+        }
+        self.job.stalled.insert(s, entry);
+        let reason = format!("上一次做這一步卡住了，被停掉重做。{found}");
+        self.give_feedback(s, reason, false);
+        self.notes.push(Note::Stalled {
+            step: s,
+            run: old_run,
+        });
+        self.effects.push(Effect::Stop {
+            step: s,
+            run: old_run,
+        });
         self.rerun(s)
     }
 

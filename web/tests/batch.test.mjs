@@ -6,7 +6,8 @@
 //
 // 做法：判斷的函式直接叫；子指令起真的那支，複製到暫存 repo（另建一個光禿 repo 當 origin），PATH 前面放假的 gh、cargo、jq。
 // 假的 gh 照 GitHub 原本的格式回，寫進去的狀態記在檔案裡、下一次問得到。
-// 保護不到：GitHub 真的回的格式變了；工作流程設定有沒有照順序叫它（在 crates/foreman/tests/ci_files.rs）；誰定時叫 local（batch-local.test.mjs）；大檢查裡跑哪些（checks_script.rs）。
+// 保護不到：GitHub 真的回的格式變了；工作流程設定有沒有照順序叫它（在 crates/foreman/tests/ci_files.rs）；誰定時叫 local（batch-local.test.mjs）；大檢查裡跑哪些（checks_script.rs）；
+// end 讀的資料夾是測試自己擺的：GitHub 下載下來真的長這樣、重跑一台時 end 拿不拿得到前幾次交的，只在分支上實跑一輪與重跑一台時驗（full.yml）。
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -14,7 +15,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isDue, median, readLog, report, stateOf, verdict } from '../../scripts/batch.mjs';
+import { BATCH_SIZE, MACHINES, combine, isDue, median, pile, readLog, report, stateOf, verdict } from '../../scripts/batch.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../../scripts/batch.mjs', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'foreman-batch-'));
@@ -28,8 +29,9 @@ const commit = (oid, state, more = {}) => ({
   status: state ? { context: { state, description: '說明', targetUrl: 'https://x/runs/1', createdAt: ago(10), ...more } } : null,
 });
 
-test('狀態 × 觸發的事件：定時的只跑不知道好壞的，手動的除了綠的都跑；「在跑」過了 90 分鐘不算', () => {
-  for (const [c, state, schedule, manual] of [
+test('狀態 × 觸發的事件：合進來自動看的只跑不知道好壞又攢滿的，手動的除了綠的都跑；「在跑」過了 90 分鐘不算', () => {
+  const full = { count: BATCH_SIZE, lastRed: false };
+  for (const [c, state, push, manual] of [
     [commit('a', 'SUCCESS'), 'green', false, false],
     [commit('a', 'SUCCESS', { createdAt: ago(9999) }), 'green', false, false],
     [commit('a', 'FAILURE'), 'red', false, true],
@@ -41,9 +43,74 @@ test('狀態 × 觸發的事件：定時的只跑不知道好壞的，手動的�
   ]) {
     const got = stateOf(c, NOW);
     assert.equal(got, state);
-    assert.equal(isDue('schedule', got), schedule, `定時 ${state}`);
+    assert.equal(isDue('push', got, true, full), push, `合進來 ${state}`);
     assert.equal(isDue('workflow_dispatch', got), manual, `手動 ${state}`);
   }
+  // 件數：不滿不跑（拿掉件數判斷這列會紅），剛好滿、最近一輪紅時一件就跑。手動叫的不看件數。
+  for (const [piled, push] of [
+    [{ count: BATCH_SIZE - 1, lastRed: false }, false],
+    [{ count: BATCH_SIZE, lastRed: false }, true],
+    [{ count: 1, lastRed: true }, true],
+    [{}, false],
+  ]) {
+    assert.equal(isDue('push', 'none', true, piled), push, JSON.stringify(piled));
+    assert.equal(isDue('push', 'broken', true, piled), push, JSON.stringify(piled));
+    assert.equal(isDue('push', 'running', true, piled), false, JSON.stringify(piled));
+    assert.equal(isDue('workflow_dispatch', 'none', true, { count: 0 }), true);
+  }
+});
+
+test('件數：從那一筆往下數到有結果或在跑的；沒跑完接著數；重跑中算紅；一筆結果都沒有當成 100 件', () => {
+  const rerun = commit('r', 'PENDING', { description: '在跑（重跑沒過的那幾台）' });
+  for (const [commits, at, want] of [
+    [[commit('3'), commit('2'), commit('1', 'SUCCESS')], 0, { count: 2, lastRed: false }],
+    [[commit('3'), commit('2'), commit('1', 'SUCCESS')], 1, { count: 1, lastRed: false }],
+    [[commit('3'), commit('2', 'ERROR'), commit('1', 'FAILURE')], 0, { count: 2, lastRed: true }],
+    [[commit('3'), commit('2', 'PENDING'), commit('1', 'FAILURE')], 0, { count: 1, lastRed: false }],
+    [[commit('3'), rerun, commit('1', 'SUCCESS')], 0, { count: 1, lastRed: true }],
+    [[commit('3', 'SUCCESS')], 0, { count: 0, lastRed: false }],
+    [[commit('3'), commit('2', 'PENDING', { createdAt: ago(90) })], 0, { count: 100, lastRed: false }],
+    [[commit('3'), commit('2')], 0, { count: 100, lastRed: false }],
+  ]) assert.deepEqual(pile(commits, at, NOW), want, commits.map((c) => c.status?.context.state ?? '-').join(' '));
+});
+
+test('README 寫的「現在 N 件」跟 BATCH_SIZE 一樣', () => {
+  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+  assert.ok(readme.includes(`攢滿 \`BATCH_SIZE\` 件（\`scripts/batch.mjs\`，現在 ${BATCH_SIZE}）`), '改了 BATCH_SIZE，README〈大檢查〉那句一起改');
+});
+
+test('9 台合起來：都過才全過；一台紅就紅、說得出是哪台；少一台或讀不懂是沒跑完；重跑取最後一次，先紅後過寫「重跑才過」', () => {
+  const pass = (machine) => ({ machine, attempt: 1, text: machine.startsWith('rust') ? `測試：過\n第 ${machine[6]} 份過（共 4 份）\n` : machine.startsWith('browser') ? `瀏覽器這一種過（${machine.slice(9, -1)}）\n` : '排版：過\n全過\n' });
+  const all = MACHINES.map(pass);
+  const last = (entries) => combine(entries).trimEnd().split('\n').at(-1);
+  assert.equal(MACHINES.length, 9);
+  assert.equal(last(all), '全過');
+  assert.equal(verdict(combine(all)).state, 'success');
+  assert.match(combine(all), /^basic：全過\nrust \(1\)：第 1 份過（共 4 份）\n/);
+  const red = all.map((e) => (e.machine === 'rust (2)' ? { ...e, text: '測試：紅\n紅：測試（foreman/guard_github）\n' } : e));
+  assert.equal(last(red), '紅：rust (2)：測試（foreman/guard_github）');
+  assert.equal(verdict(combine(red)).state, 'failure');
+  // 少一台、那台沒有結果檔、最後一行讀不懂：都不能標綠。
+  for (const broken of [all.slice(1), all.map((e, i) => (i === 4 ? { ...e, text: null } : e)), all.map((e, i) => (i === 8 ? { ...e, text: '瀏覽器配假資料：過\n' } : e))]) {
+    assert.equal(verdict(combine(broken)).state, 'error', combine(broken));
+    assert.match(last(broken), /^沒跑完：/);
+  }
+  assert.equal(last(all.slice(1)), '沒跑完：basic');
+  // 又紅又少：紅的一定要修，標紅，另寫少了哪台。
+  assert.equal(last(red.slice(1)), '紅：rust (2)：測試（foreman/guard_github）；沒跑完：basic');
+  // 同一台跑兩次取後面那次：先紅後過是綠的、寫出是哪台重跑才過；先過後紅是紅的。
+  const flaky = [...red.filter((e) => e.machine === 'rust (2)'), ...all.map((e) => (e.machine === 'rust (2)' ? { ...e, attempt: 2 } : e))];
+  assert.equal(last(flaky), '全過（rust (2) 重跑才過）');
+  assert.deepEqual(verdict(combine(flaky)), { state: 'success', description: '全過（rust (2) 重跑才過）' });
+  const worse = [...all, { ...red.find((e) => e.machine === 'rust (2)'), attempt: 2 }];
+  assert.equal(verdict(combine(worse)).state, 'failure');
+  // 過了的那行要跟台名對得上：指令接錯、4 台都跑第 1 份時，有幾份根本沒跑。
+  for (const [machine, text] of [['rust (3)', '第 1 份過（共 4 份）\n'], ['rust (3)', '全過\n'], ['rust (3)', '第 3 份過（共 5 份）\n'], ['basic', '第 1 份過（共 4 份）\n'], ['browser (real)', '瀏覽器這一種過（fake 1/3）\n']]) {
+    const wrong = all.map((e) => (e.machine === machine ? { ...e, text } : e));
+    assert.equal(last(wrong), `沒跑完：${machine}`, `${machine} 印 ${text}`);
+  }
+  // 不在名單上的台不算數：它過了也補不了少的那台。
+  assert.equal(verdict(combine([...all.slice(1), { machine: 'test', attempt: 1, text: '全過\n' }])).state, 'error');
 });
 
 test('結果檔：最後一行是「全過」才綠、「紅：」開頭才紅，其他都是沒跑完', () => {
@@ -53,6 +120,11 @@ test('結果檔：最後一行是「全過」才綠、「紅：」開頭才紅�
     ['全過\n測試：過，3 秒\n', 'error', '沒跑完，沒有結果'],
     ['', 'error', '沒跑完，沒有結果'],
     [null, 'error', '沒跑完，沒有結果'],
+    // 只有 end 合出來的兩種新寫法：重跑才過算綠，說得出少了哪台的是沒跑完。一台自己的「第 N 份過」不算整輪過。
+    ['a：全過\n全過（rust (2) 重跑才過）\n', 'success', '全過（rust (2) 重跑才過）'],
+    ['全過（）\n', 'error', '沒跑完，沒有結果'],
+    ['沒跑完：basic\n', 'error', '沒跑完：basic'],
+    ['第 1 份過（共 4 份）\n', 'error', '沒跑完，沒有結果'],
   ]) assert.deepEqual(verdict(text), { state, description }, String(text));
 });
 
@@ -65,8 +137,16 @@ test('印出來的清單與結束碼', () => {
     '之後合進來、還沒有綠的 4 筆（新的在上面；標紅的那輪測到的是它與它下面全部）：',
     '  　　　55555555  第 5 張', '  紅　　44444444  第 4 張', '  　　　33333333  第 3 張', '  　　　22222222  第 2 張',
     '最近跑完的一輪：紅：測試（guard）　https://x/runs/1',
+    `上一輪之後又合了 1 件，滿 ${BATCH_SIZE} 件會自己跑；最近一輪是紅的，下一件合進來就跑`,
     '正式版：aaaaaaaa',
   ].join('\n'));
+  // 急修的 rc 不數件數；最新一筆測過的不印那行。
+  assert.doesNotMatch(report([commit('5'), red], [], NOW, false).text, /又合了/);
+  assert.doesNotMatch(report([red, commit('5')], [], NOW).text, /又合了/);
+  assert.match(report([commit('6'), commit('5'), green], [], NOW).text, /\n上一輪之後又合了 2 件，滿 10 件會自己跑$/);
+  // 已經滿了（GitHub 還沒開始、這台太忙）不能寫成還沒滿；一筆結果都沒有時說不出確切件數。
+  assert.match(report([...Array(12).fill(commit('5')), red], [], NOW).text, /\n上一輪之後又合了 12 件，已滿 10 件，該跑了$/);
+  assert.match(report([commit('5'), commit('6')], [], NOW).text, /\n最近 100 筆都沒有結果，該跑了$/);
   for (const [commits, code, word] of [
     [[red, green], 1, /紅：測試/],
     [[commit('5', 'ERROR'), green], 1, /沒跑完55555555/],
@@ -157,33 +237,63 @@ test('due：該跑就先標「在跑」；查不到、標不上去都照跑', as
   const sha = s.head();
   const vars = { GITHUB_SHA: sha, GITHUB_RUN_ID: '7', GITHUB_SERVER_URL: 'https://gh', GITHUB_REPOSITORY: 'o/r' };
   const went = [`${sha}|pending|在跑`];
+  const below = (n, last) => [...Array.from({ length: n }, (_, i) => commit(String(i + 1))), ...(last ? [last] : [])];
   for (const [event, plan, more, out, marks] of [
-    ['schedule', [[live(sha)]], {}, 'run=yes\n', went],
-    ['schedule', [[live(sha, 'FAILURE')]], {}, 'run=no\n', []],
+    ['push', [[live(sha)]], {}, 'run=yes\n', went],
+    ['push', [[live(sha, 'FAILURE')]], {}, 'run=no\n', []],
+    // 合進來自動看的數件數：上一輪之後（含這一筆）不滿 BATCH_SIZE 件不跑、剛好滿就跑；上一輪紅了一件就跑；上一輪在跑的不跑。
+    ['push', [[live(sha), ...below(BATCH_SIZE - 2, commit('g', 'SUCCESS'))]], {}, 'run=no\n', []],
+    ['push', [[live(sha), ...below(BATCH_SIZE - 1, commit('g', 'SUCCESS'))]], {}, 'run=yes\n', went],
+    ['push', [[live(sha), commit('r', 'FAILURE')]], {}, 'run=yes\n', went],
+    ['push', [[live(sha), commit('r', 'PENDING', { createdAt: new Date(Date.now() - 60_000).toISOString() })]], {}, 'run=no\n', []],
+    // 這一筆不在主分支最近那幾筆裡：數不出來，照跑。
+    ['push', [[commit('o')]], {}, 'run=yes\n', went],
     ['workflow_dispatch', [[live(sha, 'FAILURE')]], {}, 'run=yes\n', went],
     ['workflow_dispatch', [[commit(sha[0], 'SUCCESS', { targetUrl: RUN })].map((c) => ({ ...c, oid: sha }))], {}, 'run=no\n', []],
     // 只在自己的電腦綠過的（沒有連結）：手動叫照跑，換正式版要兩邊都過；定時的不用。
     ['workflow_dispatch', [[live(sha, 'SUCCESS')]], {}, 'run=yes\n', went],
-    ['schedule', [[live(sha, 'SUCCESS')]], {}, 'run=no\n', []],
-    ['schedule', ['down'], {}, 'run=yes\n', went],
-    ['schedule', [[live(sha)]], { NO_MARK: '1' }, 'run=yes\n', []],
+    ['push', [[live(sha, 'SUCCESS')]], {}, 'run=no\n', []],
+    ['push', ['down'], {}, 'run=yes\n', went],
+    ['push', [[live(sha)]], { NO_MARK: '1' }, 'run=yes\n', []],
   ]) {
     const r = await s.run(['due', event], plan, { ...vars, ...more });
     assert.deepEqual([r.code, r.out, r.marks], [0, out, marks], `${event} ${r.err}`);
   }
-  await s.run(['due', 'schedule'], [[live(sha)]], vars);
+  await s.run(['due', 'push'], [[live(sha)]], vars);
   assert.match(s.read('marks')[0], /\|大檢查\|https:\/\/gh\/o\/r\/actions\/runs\/7$/);
 });
 
-test('end：照結果檔標；檔不在標沒跑完；標不上去這一輪就是紅的', async () => {
+test('end：收下載下來的 9 台結果合起來標；收不到標沒跑完；合起來的寫進 result.txt；標不上去這一輪就是紅的', async () => {
   const s = site();
+  const all = join(s.repo, 'target/checks/all');
   const file = join(s.repo, 'target/checks/result.txt');
-  for (const [text, mark] of [[null, 'error|沒跑完，沒有結果'], ['測試：過\n全過\n', 'success|全過'], ['紅：clippy\n', 'failure|紅：clippy']]) {
-    if (text) s.put(file, text);
+  // 一台一個資料夾，名字 GitHub 取的，內容才算數。text 是 null 的只交了 who.txt（檢查沒跑完）。
+  const hand = (machine, attempt, text) => {
+    const at = join(all, `result-${machine.replace(/\W+/g, '-')}-${attempt}`);
+    s.put(join(at, 'who.txt'), `${attempt}\n${machine}\n`);
+    if (text !== null) s.put(join(at, 'result.txt'), text);
+  };
+  const each = (first) => MACHINES.forEach((m, i) => hand(m, 1, i === 0 ? first : m.startsWith('rust') ? `第 ${m[6]} 份過（共 4 份）\n` : m.startsWith('browser') ? `瀏覽器這一種過（${m.slice(9, -1)}）\n` : '全過\n'));
+  for (const [setup, mark] of [
+    [() => {}, 'error|沒跑完：basic、rust (1)、rust (2)、rust (3)、rust (4)、browser (fake 1/3)、browser (fake 2/3)、browser (fake 3/3)、browser (real)'],
+    [() => each('測試：過\n全過\n'), 'success|全過'],
+    [() => each('紅：clippy\n'), 'failure|紅：basic：clippy'],
+    [() => each(null), 'error|沒跑完：basic'],
+    [() => { each('紅：clippy\n'); hand('basic', 2, '全過\n'); }, 'success|全過（basic 重跑才過）'],
+  ]) {
+    rmSync(all, { recursive: true, force: true });
+    setup();
     const r = await s.run(['end'], [[]]);
     assert.deepEqual([r.code, r.marks], [0, [`${s.head()}|${mark}`]], r.err);
+    assert.equal(readFileSync(file, 'utf8').trimEnd().split('\n').at(-1), mark.split('|')[1]);
   }
-  s.put(file, `紅：${'測'.repeat(200)}\n`);
+  // 沒有 who.txt 的說不出是哪台，不算。
+  rmSync(all, { recursive: true, force: true });
+  each('全過\n');
+  rmSync(join(all, 'result-basic-1', 'who.txt'));
+  assert.deepEqual((await s.run(['end'], [[]])).marks, [`${s.head()}|error|沒跑完：basic`]);
+  rmSync(all, { recursive: true, force: true });
+  each(`紅：${'測'.repeat(200)}\n`);
   const long = [...(await s.run(['end'], [[]])).marks[0].split('|')[2]];
   assert.deepEqual([long.length, long.at(-1)], [140, '…']); // GitHub 超過就不收
   const r = await s.run(['end'], [[]], { NO_MARK: '1' });
