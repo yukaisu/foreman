@@ -1705,7 +1705,7 @@ fn stall_lines_cover_every_state() {
         lines(&waiting, late)[1],
         "還沒派出去，已經過了預計時間，還沒有結果"
     );
-    let mut old = waiting.clone();
+    let mut old = waiting;
     old.live = false;
     assert_eq!(lines(&old, now)[1], "還沒派出去");
 
