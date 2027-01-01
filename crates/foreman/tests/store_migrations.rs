@@ -295,8 +295,12 @@ const PINNED: &[(&str, &str)] = &[
         "f6d54ca0f4c4d75ac11afdbef064f9753bc1772d725e7947cdc80cb974189013",
     ),
     (
-        "063_checkup_actions",
-        "56cd96cc437fd01ed565dd1cc4db8dee123f2cca377d329ff6ef2c27daeedbd7",
+        "063_checkup_retry",
+        "886ec091dded9703ca6fe5fb1f75eacdfb4a1a7486f80ed1e13f94ee4c1c2021",
+    ),
+    (
+        "064_checkup_actions",
+        "666afeadf437b827e30637c2f3b01ab79431f7ffa102c8e5b17405c85f3a62cf",
     ),
 ];
 
@@ -428,6 +432,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (61, BUILT_V18),
     (62, BUILT_V18),
     (63, BUILT_V18),
+    (64, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1399,6 +1404,11 @@ INSERT INTO code_loans VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '�
 INSERT INTO subprojects VALUES ('p', '後台', 0), ('p', '本體', 2);
 INSERT INTO subproject_rules VALUES ('p', 'scope', 'admin-*', '後台'), ('p', 'project', 'q', '本體');
 UPDATE jobs SET version = version + 1, sub = '後台' WHERE id = 1;
+UPDATE checkups SET why = '連不上 AI 伺服器（連線斷了）', tries = 1, next_at = 5 WHERE job_id = 14;
+INSERT INTO checkups (job_id, run, ran, state, why, at, started_at, tries, fault)
+  VALUES (5, 10, 1, 'gave_up', '查超過 20 分鐘', 3, 3, 1, 'own'),
+  (5, 11, 1, 'gave_up', '停下 30 分鐘還沒派出去', 3, NULL, 0, 'outside'),
+  (5, 12, 1, 'gave_up', '舊版記的', 3, 3, 0, NULL);
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
@@ -2140,24 +2150,50 @@ fn checkup_checks_match_the_code() {
     assert_eq!(listed("verdict"), verdicts);
 }
 
-/// 第 63 版加的「做了什麼」CHECK 是抄 `Action::ALL` 的；升到這一版時已經查完的列填 `before`（上線前查完的不補判），
-/// 還沒查完的留空、查完照常判。拿掉遷移檔那句 UPDATE，這裡紅。
+/// 第 63 版加的「沒查出來是誰的原因」CHECK 也是抄的：正本是 `Fault::ALL`（經 `Fault::code`）。
+/// 程式多一種、資料檔沒跟著加，寫進去會被拒；兩邊要一字不差。
+#[test]
+fn checkup_fault_check_matches_the_code() {
+    use foreman::store::checkup::Fault;
+    let dir = temp_dir("mig-checkup-fault");
+    drop(Writer::open(&dir.join("foreman.db"), clock()).unwrap());
+    let conn = Connection::open(dir.join("foreman.db")).unwrap();
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'checkups'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let start = "fault IN (";
+    let at = sql.find(start).unwrap_or_else(|| panic!("{sql}")) + start.len();
+    let end = at + sql[at..].find(')').unwrap();
+    let listed: Vec<String> = sql[at..end]
+        .split(',')
+        .map(|w| w.trim().trim_matches('\'').to_string())
+        .collect();
+    let codes: Vec<String> = Fault::ALL.iter().map(|f| f.code().to_string()).collect();
+    assert_eq!(listed, codes);
+}
+
+/// 第 64 版加的「做了什麼」CHECK 是抄 `Action::ALL` 的；升到這一版時已經查完的列填 `before`（上線前查完的不補判），
+/// 還沒查完的留空、查完照常判，沒查出來的（第 10～12 次）也留空。拿掉遷移檔那句 UPDATE，這裡紅。
 #[test]
 fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
     use foreman::store::checkup::Action;
     let dir = temp_dir("mig-checkup-actions");
     let path = dir.join("foreman.db");
     let mut conn = Connection::open(&path).unwrap();
-    migrate(&mut conn, &MIGRATIONS[..62]).unwrap();
-    // 第 62 版的樣本裡那件停下的（工作 14，第 2 次在 todo）另補一列查完的。
-    conn.execute_batch(&std::fs::read_to_string(sample_path(62)).unwrap())
+    migrate(&mut conn, &MIGRATIONS[..63]).unwrap();
+    // 第 63 版的樣本裡那件停下的（工作 14，第 2 次在 todo）另補一列查完的。
+    conn.execute_batch(&std::fs::read_to_string(sample_path(63)).unwrap())
         .unwrap();
     conn.execute(
         "INSERT INTO checkups (job_id, run, ran, state, verdict, at) VALUES (14, 9, 8, 'done', 'again', 5)",
         [],
     )
     .unwrap();
-    migrate(&mut conn, &MIGRATIONS[..63]).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..64]).unwrap();
     let got: Vec<(i64, Option<String>)> = conn
         .prepare("SELECT run, action FROM checkups ORDER BY run")
         .unwrap()
@@ -2165,7 +2201,9 @@ fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(got, vec![(2, None), (9, Some("before".to_string()))]);
+    let before = Some("before".to_string());
+    let want = [(2, None), (9, before), (10, None), (11, None), (12, None)];
+    assert_eq!(got, want);
     let sql: String = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE name = 'checkups'",

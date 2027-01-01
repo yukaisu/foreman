@@ -1,4 +1,4 @@
-//! 查停下原因那一列（`checkups`，`migrations/057_checkups.sql`）：哪些停下要排、排進去、寫查到的、讀回來。
+//! 查停下原因那一列（`checkups`，`migrations/057_checkups.sql`、`063_checkup_retry.sql`）：哪些停下要排、排進去、寫查到的、讀回來。
 //! 派查的 AI、收答案在 `worker/watch/checkup_round.rs`；查的 AI 本身在 `worker/checkup.rs`。
 //!
 //! 規矩：
@@ -7,6 +7,7 @@
 //! - 寫查到的只改還沒查完的那一列（`todo`、`running`）：按了重試之後晚到的答案不存。
 //! - 查完之後照答案動手（`act`）：判、送事件、記做了什麼在同一筆交易；判法是 `foreman_core::recover::plan`。
 //!   送出去被拒（工作換了樣子、你正在處理）整筆丟掉、另記等你，不每輪重送；資料檔暫時出錯的留著下一輪再判。
+//! - 記沒查出來一定帶是誰的原因（`To::GaveUp(Fault)`，沒帶編不過）：頁頂提醒只算查的這一套自己的。
 
 use super::apply::{self, Loaded};
 use super::{Act, Actor, Applied, JobId, Millis, StoreError, UPGRADE_TABLE};
@@ -22,7 +23,7 @@ use std::time::Duration;
 /// 查超過多久就收掉、算沒查出來。查的 AI 考試時每題約 20 秒，20 分鐘是它卡住了。
 /// 什麼時候放寬：巡查紀錄常看到「查超過 20 分鐘」而它寫過的發現看得出還在往下查，才拉長。
 pub const LIMIT: Duration = Duration::from_secs(20 * 60);
-/// 停下多久還沒派出去就放手：還沒派出去多半是額度或帳號停著，再等下去查到的也過時了。
+/// 停下多久還沒查成就放手（還沒派出去、或暫時的失敗一直沒好）：多半是額度或帳號停著、一直連不上，再等下去查到的也過時了。
 /// 放手的多半是額度或帳號停著、恢復時已經過了很久，才考慮拉長；拉長前先看停著的那段時間有沒有人已經自己處理掉。
 pub const WAIT: Duration = Duration::from_secs(30 * 60);
 /// 同時最多查幾件：它只讀檔、不編譯，跟寫程式的 AI 用同一份額度，多了會跟它們搶。
@@ -64,6 +65,31 @@ impl State {
 
     pub fn parse(s: &str) -> Option<State> {
         State::ALL.into_iter().find(|t| t.as_str() == s)
+    }
+}
+
+/// 沒查出來是誰的原因（`checkups.fault`；資料檔的 CHECK 抄一份，`tests/store_migrations.rs` 拿這裡比）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// 查的這一套自己：查的 AI 起來了卻沒交出能用的答案（含 Claude Code 起不來、沒登入、逾時、答非所問、
+    /// 它說沒查出來），或整理紀錄給它看那步出錯。連續 3 次會在網頁頂端提醒（`store/snap.rs` 的 `checkups_failing`）。
+    Own,
+    /// 外面的原因：排不上、斷線或撞額度到停下滿 30 分鐘、找不到要查的那次、工人沒交結果就被砍掉。提醒不算。
+    Outside,
+}
+
+impl Fault {
+    pub const ALL: [Fault; 2] = [Fault::Own, Fault::Outside];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Fault::Own => "own",
+            Fault::Outside => "outside",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Fault> {
+        Fault::ALL.into_iter().find(|f| f.code() == s)
     }
 }
 
@@ -196,16 +222,22 @@ pub struct Checkup {
     pub why: Option<String>,
     /// 停下的時間。
     pub at: Millis,
-    /// 開始查的時間。
+    /// 開始查的時間（再派時換成那一次的）。
     pub started_at: Option<Millis>,
+    /// 暫時的失敗之後，到這個時間才再派；其他時候 `None`。
+    pub next_at: Option<Millis>,
+    /// 派出去幾次。
+    pub tries: u32,
+    /// 沒查出來是誰的原因；只有 `GaveUp` 有，第 63 版之前記的是 `None`。
+    pub fault: Option<Fault>,
     /// 查完之後做了什麼；還沒判是 `None`。
     pub action: Option<Action>,
     /// 等使用者的原因代號（`Hold::code`）或 `REFUSED`。
     pub action_why: Option<String>,
 }
 
-const COLUMNS: &str =
-    "job_id, run, ran, state, verdict, found, advice, why, at, started_at, action, action_why";
+const COLUMNS: &str = "job_id, run, ran, state, verdict, found, advice, why, at, started_at, \
+    next_at, tries, fault, action, action_why";
 
 fn row(r: &Row) -> rusqlite::Result<Checkup> {
     let bad = |i: usize, what: String| {
@@ -223,10 +255,18 @@ fn row(r: &Row) -> rusqlite::Result<Checkup> {
         Some(code) => Some(verdict_of(&code).ok_or_else(|| bad(4, format!("判斷 {code} 讀不懂")))?),
         None => None,
     };
-    let action: Option<String> = r.get(10)?;
+    let fault: Option<String> = r.get(12)?;
+    let fault = match fault {
+        Some(code) => {
+            Some(Fault::parse(&code).ok_or_else(|| bad(12, format!("原因 {code} 讀不懂")))?)
+        }
+        None => None,
+    };
+    let tries: i64 = r.get(11)?;
+    let action: Option<String> = r.get(13)?;
     let action = match action {
         Some(code) => {
-            Some(Action::parse(&code).ok_or_else(|| bad(10, format!("做了什麼 {code} 讀不懂")))?)
+            Some(Action::parse(&code).ok_or_else(|| bad(13, format!("做了什麼 {code} 讀不懂")))?)
         }
         None => None,
     };
@@ -243,8 +283,13 @@ fn row(r: &Row) -> rusqlite::Result<Checkup> {
         why: r.get(7)?,
         at: r.get(8)?,
         started_at: r.get(9)?,
+        next_at: r.get(10)?,
+        tries: u32::try_from(tries).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(11, rusqlite::types::Type::Integer, e.into())
+        })?,
+        fault,
         action,
-        action_why: r.get(11)?,
+        action_why: r.get(14)?,
     })
 }
 
@@ -478,12 +523,41 @@ fn done_once(tx: &Transaction, job: JobId, step: usize) -> Result<bool, StoreErr
     )?)
 }
 
+/// 這次把那一列寫成什麼。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum To {
+    /// 派出去了：派了幾次加一、開始查的時間換成這次（查太久從這次算）。
+    Sent,
+    /// 重開前起的工人還活著、派工單是這一次的：當成在查，派了幾次不加。
+    Adopted,
+    /// 暫時的失敗（連不上、撞額度、起工人回錯）：改回等著，到 `next_at` 才再派。
+    Later {
+        next_at: Millis,
+    },
+    Done,
+    /// 沒查出來，一定帶是誰的原因。
+    GaveUp(Fault),
+    Skipped,
+}
+
+impl To {
+    pub fn state(self) -> State {
+        match self {
+            To::Sent | To::Adopted => State::Running,
+            To::Later { .. } => State::Todo,
+            To::Done => State::Done,
+            To::GaveUp(_) => State::GaveUp,
+            To::Skipped => State::Skipped,
+        }
+    }
+}
+
 /// 寫查到哪（巡查的工人層寫，`worker/watch/checkup_round.rs`）。不動工作、不加版本號。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckupWrite {
     pub job: JobId,
     pub run: u64,
-    pub state: State,
+    pub to: To,
     pub verdict: Option<Verdict>,
     pub found: Option<String>,
     pub advice: Option<String>,
@@ -491,22 +565,32 @@ pub struct CheckupWrite {
     pub now: Millis,
 }
 
-/// 寫那一列：只改還沒查完的（`todo`、`running`），回有沒有改到。記 `running` 時同一句記開始查的時間。
+/// 寫那一列：只改還沒查完的（`todo`、`running`），回有沒有改到。記 `running` 時同一句記開始查的時間；
+/// 派出去那次派了幾次加一；`next_at` 只有 `Later` 有值，其他寫法都清掉；`fault` 只有 `GaveUp` 有值。
 pub(super) fn write(conn: &mut Connection, w: &CheckupWrite) -> Result<bool, StoreError> {
+    let (next_at, fault) = match w.to {
+        To::Later { next_at } => (Some(next_at), None),
+        To::GaveUp(f) => (None, Some(f.code())),
+        To::Sent | To::Adopted | To::Done | To::Skipped => (None, None),
+    };
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let changed = tx.execute(
         "UPDATE checkups SET state = ?3, verdict = ?4, found = ?5, advice = ?6, why = ?7, \
-         started_at = CASE WHEN ?3 = 'running' THEN ?8 ELSE started_at END \
+         started_at = CASE WHEN ?3 = 'running' THEN ?8 ELSE started_at END, \
+         tries = tries + ?9, next_at = ?10, fault = ?11 \
          WHERE job_id = ?1 AND run = ?2 AND state IN ('todo', 'running')",
         params![
             w.job,
             to_i64(w.run),
-            w.state.as_str(),
+            w.to.state().as_str(),
             w.verdict.map(verdict_code),
             w.found,
             w.advice,
             w.why,
-            w.now
+            w.now,
+            i64::from(w.to == To::Sent),
+            next_at,
+            fault
         ],
     )?;
     tx.commit()?;
@@ -523,7 +607,7 @@ fn running(conn: &Connection) -> Result<usize, StoreError> {
 /// 給人看的五種（`job show` 與網頁失敗卡）；代號是網頁格式說明 `failed.checkup.state` 的正本。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shown {
-    /// 停下了，還沒派出去（等額度、等別的工人收掉、整理紀錄中都算）。
+    /// 停下了，還沒派出去、或上一次暫時的失敗正等著再派（等額度、等別的工人收掉、整理紀錄中都算）。
     Waiting,
     /// 還沒派出去，而且在查的已經滿了。
     Queued,
@@ -588,7 +672,7 @@ pub fn shown(c: &Checkup, running: usize) -> Option<Shown> {
     })
 }
 
-/// 最晚幾點有結果：還沒派出去是停下後排隊上限＋查的上限，在查是開始查後查的上限；查完、沒查出來、略過是 `None`。
+/// 最晚幾點有結果：等著查（還沒派出去、或等著再派）是停下後排隊上限＋查的上限（停下滿排隊上限就不再派，所以再派那次也在這之內），在查是開始查後查的上限；查完、沒查出來、略過是 `None`。
 /// 過了這時間巡查會記成沒查出來，所以還沒結果是控制程式沒在跑，或不是用 `foreman run --ai claude` 開的（只有那樣巡查才派人查）。
 pub fn due_at(c: &Checkup) -> Option<Millis> {
     let ms = |d: Duration| Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX);
