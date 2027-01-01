@@ -102,6 +102,7 @@ pub(super) mod subproject;
 pub(super) mod waits;
 
 use super::checkup;
+use super::picks;
 use super::said::{Goes, Said, SaidOption, checks_words_of};
 use super::wake;
 use super::writer::Parent;
@@ -1996,7 +1997,7 @@ fn write_said(
     }
     if result == "asked" {
         return match said {
-            Said::Gave(gave) => write_asked(tx, now, job, run, gave),
+            Said::Gave(gave) => write_asked(tx, now, (job, fingerprint), run, gave),
             Said::Words { .. } | Said::Checks(_) | Said::CiFiles(_) | Said::CiLog(_) => Ok(()),
         };
     }
@@ -2204,14 +2205,17 @@ pub const DUE_MAX_HOURS: u32 = 168;
 /// 收尾成 `asked` 的那次執行交的：題目各寫一列，短句只寫「在問什麼」「做了什麼」兩句。
 /// 文字、示意圖不寫（AI 還沒交完）；刪掉的測試不寫（答完那次再交會列兩次，`read.rs` 逐次執行撈它）。
 /// 兩句不標「還沒查黑話」：查詞那格在這一格後面，等你答題的期間走不到它，標了你就看不到它在問什麼。
+/// 每題先問 `picks::held_why` 要不要一直等你：有原因的 `undoable` 存 0，到期不照預設答（拿掉 `tests/store_picks.rs`
+/// 「要你動手的題期限過了也不替你答」會紅）。讀不到這次執行或步驟表時不擋交題目，認不出在哪一格的一律等。
 fn write_asked(
     tx: &Transaction,
     now: Millis,
-    job: JobId,
+    (job, fingerprint): (JobId, &str),
     run: u64,
     gave: &super::said::Gave,
 ) -> Result<(), StoreError> {
     let run = sql_int(run)?;
+    let table = asked_at(tx, (job, fingerprint), run)?;
     for (name, value) in gave.lines.iter().filter(|(n, _)| n == "asks" || n == "did") {
         tx.execute(
             "INSERT INTO lines (job_id, run, name, value, at, words) VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
@@ -2222,13 +2226,52 @@ fn write_asked(
         let hours = q.due_hours.clamp(DUE_MIN_HOURS, DUE_MAX_HOURS);
         let due_at = now.saturating_add(i64::from(hours) * 3_600_000);
         let options = serde_json::to_string(&q.options).map_err(json_error)?;
+        let held = picks::held_why(table.as_ref().map(|(t, s)| (t, *s)), q);
         tx.execute(
-            "INSERT INTO questions (job_id, run, question, default_answer, undoable, due_at, asked_at, options, context) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![job, run, q.text, q.default, q.undoable, due_at, now, options, q.context],
+            "INSERT INTO questions (job_id, run, question, default_answer, undoable, due_at, asked_at, options, context, \
+             needs_you, held_why) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                job,
+                run,
+                q.text,
+                q.default,
+                q.undoable && held.is_none(),
+                due_at,
+                now,
+                options,
+                q.context,
+                q.needs_you,
+                held.map(picks::Held::as_str)
+            ],
         )?;
     }
     Ok(())
+}
+
+/// 交題目那次執行的步驟表與第幾格。沒有那一列 `runs`（升級補列前的舊工作）、表讀不出來或沒有那一格給 `None`：
+/// 交題目照收，由 `held_why` 當成認不出、一直等。
+fn asked_at(
+    tx: &Transaction,
+    (job, fingerprint): (JobId, &str),
+    run: i64,
+) -> Result<Option<(Table, usize)>, StoreError> {
+    let step: Option<i64> = tx
+        .query_row(
+            "SELECT step FROM runs WHERE job_id = ?1 AND run = ?2",
+            params![job, run],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(step) = step.and_then(|s| usize::try_from(s).ok()) else {
+        return Ok(None);
+    };
+    // 只有表讀不回來算認不出；資料檔本身出錯照樣往上丟。
+    let frozen = match frozen(tx, fingerprint) {
+        Ok(f) => f,
+        Err(StoreError::NoSuchSnapshot(_) | StoreError::BadSnapshot(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok((step < frozen.table.steps.len()).then_some((frozen.table, step)))
 }
 
 /// 資料檔裡的一題（寫答案前讀的那幾欄）。

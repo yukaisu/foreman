@@ -17,7 +17,7 @@ const MIN_PX = 12; // 同 web-check-work.mjs
 const HELD_MS = 40_000; // 選了之後等 10 秒才送出，再加 AI 起來一次；機器忙時多留一點
 
 const QUESTION = {
-  text: '現在測，還是等新的定位器？', context: '新的定位器月底到', due_hours: 24, undoable: true, default: 'go',
+  text: '現在測，還是等新的定位器？', context: '新的定位器月底到', due_hours: 24, undoable: true, needs_you: false, default: 'go',
   options: [
     { key: 'go', text: '開始', outcome: '先用舊的測', recommended: true },
     { key: 'later', text: '延後', outcome: '到貨再測', recommended: false, goes: { to: 'outside', what: '定位器到貨' } },

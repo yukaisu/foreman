@@ -2021,7 +2021,7 @@ fn ui_shots_answer_to_the_photographer_reaches_the_coder_and_the_reviewer() {
             if o.answers.is_empty() {
                 let pick = |key: &str, best: bool| json!({"key": key, "text": key, "outcome": "做成這樣", "recommended": best});
                 let q = json!({"text": "按鈕換到第二行可以嗎？", "options": [pick("可以", true), pick("要同一行", false)],
-                               "default": "可以", "due_hours": 12, "undoable": true});
+                               "default": "可以", "due_hours": 12, "undoable": true, "needs_you": false});
                 return Answer::asking(
                     json!({"summary": {"asks": "要問一件事"}, "questions": [q]}),
                 );
@@ -2101,7 +2101,7 @@ fn ui_shots_everything_said_while_drawing_is_kept_in_order() {
     let question = |text: &str| {
         let one = |key: &str, best: bool| json!({"key": key, "text": key, "outcome": "做成這樣", "recommended": best});
         json!({"text": text, "options": [one("上面", true), one("下面", false)],
-               "default": "上面", "due_hours": 12, "undoable": true})
+               "default": "上面", "due_hours": 12, "undoable": true, "needs_you": false})
     };
     let mut one = drawing(None);
     let mut r = rig("ui-order", Some(&["web/"]), move |o| {
@@ -2264,7 +2264,7 @@ fn general_words_after_the_plan_reach_the_reviewer_and_the_handoff() {
         if o.step_name == "implement" && o.answers.is_empty() {
             let pick = |key: &str, best: bool| json!({"key": key, "text": key, "outcome": "做成這樣", "recommended": best});
             let q = json!({"text": ASK, "options": [pick("2026-12-25", false), pick("12/25", true)],
-                           "default": "12/25", "due_hours": 12, "undoable": true});
+                           "default": "12/25", "due_hours": 12, "undoable": true, "needs_you": false});
             return Answer::asking(json!({"summary": {"asks": "要問一件事"}, "questions": [q]}));
         }
         one(o)

@@ -1045,6 +1045,7 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             default: "csv".to_string(),
             due_hours: 24,
             undoable: true,
+            needs_you: Some(false),
         }],
     };
     let Line::Result(Outcome::Passed { .. }, Some(_), _, form) =
@@ -1101,8 +1102,9 @@ fn malformed_form_fields_are_not_taken_silently() {
     };
     let good = question(&|_| {});
     let goes = |to: Value| question(&move |q| q["options"][1]["goes"] = to.clone());
-    // 剛好 60 字、退不掉的題的預設帶去向，都收。
+    // 剛好 60 字、退不掉的題的預設帶去向、答了要不要使用者動手，都收。`good` 沒寫 needs_you 也收：程式當成要他動手、一直等。
     for ok in [
+        question(&|q| q["needs_you"] = true.into()),
         goes(serde_json::json!({"to": "outside", "what": format!(" {} ", "等".repeat(60))})),
         goes(serde_json::json!({"to": "end"})),
         question(&|q| {
@@ -1208,7 +1210,7 @@ fn malformed_form_fields_are_not_taken_silently() {
             goes(serde_json::json!({"to": "outside", "what": "等".repeat(61)})),
         ),
         (
-            "去向：到期會自己照做的預設帶了去向",
+            "去向：可能到期自己照做的預設帶了去向",
             question(&|q| q["options"][0]["goes"] = serde_json::json!({"to": "pause"})),
         ),
     ];
