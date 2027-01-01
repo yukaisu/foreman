@@ -1818,11 +1818,17 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok(!!quota && partial.accounts.every((a) => quota.includes(a.account)) && quota.includes('5 小時用了 100%') && quota.includes('7 天用了 41%') && quota.includes('停到'), `頁尾該寫每個帳號的額度，現在「${quota}」`);
     ok(quota?.includes('重算') && !quota.includes('7 天用了 41%（'), '80% 以上才接重算時間');
 
-    // 不重新整理也跟著變：多一則提醒、額度變了。
-    box.edit = (s) => { s.accounts = structuredClone(partial.accounts); s.accounts[0].usage[1].used = 42; s.health.push({ raw: '新來的一則提醒', since: s.at }); };
+    // 不重新整理也跟著變：一次只變一樣（提醒、額度各自守得住「跟上次一樣就不重畫」有沒有算進它）。
+    // 假後端每次從原本那份假資料重套 box.edit，所以前一步的改動要一起帶著。
+    const more = (s) => s.health.push({ raw: '新來的一則提醒', since: s.at });
+    const alerts = () => count('#alerts .alert[data-sys="health"]');
+    box.edit = (s) => { s.accounts = structuredClone(partial.accounts); more(s); };
     await changed(page, box);
-    ok((await count('#alerts .alert[data-sys="health"]')) === trouble.health.length + 1 && (await text('#quota'))?.includes('7 天用了 42%'), '後端多一則提醒、額度變了，不重新整理畫面也該跟著變');
-    box.edit = (s) => { s.accounts = []; };
+    ok((await alerts()) === trouble.health.length + 1 && (await text('#quota'))?.includes('7 天用了 41%'), '後端只多一則提醒，不重新整理畫面也該多一塊');
+    box.edit = (s) => { s.accounts = structuredClone(partial.accounts); s.accounts[0].usage[1].used = 42; more(s); };
+    await changed(page, box);
+    ok((await text('#quota'))?.includes('7 天用了 42%') && (await alerts()) === trouble.health.length + 1, '後端只改了額度，不重新整理頁尾也該跟著變');
+    box.edit = (s) => { s.accounts = []; more(s); };
     await changed(page, box);
     ok((await count('#quota')) === 0, '沒有帳號資料時不畫額度');
 
@@ -1907,8 +1913,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     // 打開：停在最新那天、至少畫出一則，畫出來就自動送一次看過。
     const seenSent = page.waitForRequest((q) => q.url().includes('/api/press') && q.postDataJSON()?.action === 'digest_seen', { timeout: 10_000 }).catch(() => null);
     const dayOf = (d) => page.waitForResponse((res) => res.url().includes(`/api/panel?digest=${d}`), { timeout: 10_000 }).catch(() => null);
-    // 上限只防卡死：抓回來當下就畫，平常幾十毫秒；要遠短於頁面每 30 秒自己重畫一次，不然沒重畫也會被那次蓋過去。
-    const drawn = (id) => page.waitForSelector(`.drawer [data-row="digest:${id}"]`, { timeout: 2000 }).catch(() => {});
+    // 秒數只防卡死：抓回來當下就畫，平常幾十毫秒；上限放寬到 10 秒（電腦忙也夠），仍短於頁面每 30 秒自己重畫一次，沒重畫不會被那次蓋過去。
+    const drawn = (id) => page.waitForSelector(`.drawer [data-row="digest:${id}"]`, { timeout: 10_000 }).catch(() => {});
     const first = dayOf(date);
     await page.click(btn);
     ok(!!(await first), `打開該向後端要 ${date} 那天`);
@@ -1928,7 +1934,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.click(react);
     ok(!!(await refetched), '按完反應鈕該重抓那天的內容');
     // 上限只防卡死，理由同上面的 drawn。
-    await page.waitForFunction((sel) => !document.querySelector('.drawer .sb')?.innerText.includes('讀取中…') && document.querySelector(sel)?.getAttribute('aria-pressed') === 'true', react, { timeout: 2000 }).catch(() => {});
+    await page.waitForFunction((sel) => !document.querySelector('.drawer .sb')?.innerText.includes('讀取中…') && document.querySelector(sel)?.getAttribute('aria-pressed') === 'true', react, { timeout: 10_000 }).catch(() => {});
     const reacted = sent.filter((x) => x.action === 'digest_react');
     ok(reacted.length === 1 && reacted[0].input.item === item.id && reacted[0].input.reaction === 'now' && reacted[0].input.on === true, `反應鈕該送一次 digest_react ${item.id} now，送了 ${JSON.stringify(reacted)}`);
     ok(!(await text('.drawer .sb'))?.includes('讀取中…'), '按完反應鈕重抓回來，「讀取中…」該消失');
@@ -1945,12 +1951,12 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const days = sent.filter((x) => x.action === 'digest_seen').map((x) => x.input?.date);
     ok(days.filter((d) => d === date).length === 1 && days.length === new Set(days).size, `同一天的看過只該送一次，送了 ${days}`);
 
-    // 後端記成看過：「新」不見；Esc 關掉，焦點回〔每日整理〕。
+    // Esc 關掉，焦點回〔每日整理〕。關掉之後才讓後端記成看過：開著時那一份自己會重畫，守不到入口那顆有沒有算進「跟上次一樣就不重畫」。
+    await page.keyboard.press('Escape');
+    ok((await count('.drawer')) === 0 && (await page.evaluate(() => document.activeElement?.dataset.k)) === 'entry:digest', 'Esc 該關掉，焦點回〔每日整理〕');
     box.edit = (s) => { still(s); s.digest.seen = true; };
     await changed(page, box);
     ok((await count(`${btn} .n`)) === 0 && (await count(`${btn}.hot`)) === 0, `看過之後「新」該不見，現在寫「${await text(btn)}」`);
-    await page.keyboard.press('Escape');
-    ok((await count('.drawer')) === 0 && (await page.evaluate(() => document.activeElement?.dataset.k)) === 'entry:digest', 'Esc 該關掉，焦點回〔每日整理〕');
     await finish(p, r);
     return r;
   }

@@ -116,6 +116,7 @@ const env = {
     // 連不上那則的〔重新整理〕：原地重抓、手上那包留著（整頁重載在連不上時會連網頁都打不開）。
     retry: () => catchUp(),
     redraw: () => draw(),
+    repaint: () => repaint(),
     tab: (key) => { env.tab = key; draw(); find(`tab:${key}`)?.focus({ preventScroll: true }); },
     auto: () => { env.auto = !env.auto; draw(); },
     focus: (key) => findDraft(key)?.focus(),
@@ -221,7 +222,7 @@ function draw({ enter = false, auto = false } = {}) {
   if (content && !content.tabs.some((t) => t.key === env.tab)) env.tab = 'sum';
   // 開著的那份按完就不在了：退回〔系統通知〕，那裡寫得出剛才的結果。
   let other = s && env.other ? otherView(env.other, view, TZ, env) : null;
-  if (s && env.other && !other) { env.other = 'notice'; env.tab = 'sum'; other = otherView('notice', view, TZ, env); }
+  if (s && env.other && !other) { env.tab = env.other.startsWith('seen:') ? 'seen' : 'sum'; env.other = 'notice'; other = otherView('notice', view, TZ, env); }
   // 分頁不在了（每日整理過了半夜換了一批日期）：回第一頁。
   if (other && !other.tabs.some((t) => t.key === env.tab)) env.tab = other.tabs[0]?.key ?? 'sum';
   if (other) renderOther(other, env.other, env.tab, view, env, enter);

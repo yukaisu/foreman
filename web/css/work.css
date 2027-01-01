@@ -254,7 +254,7 @@ main{padding-bottom:calc(var(--footh) + 20px)}
 /* 頁尾：字多時換行，右邊留給〔小事清單〕〔已結束〕 */
 .foot{position:fixed;inset:auto 0 0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;height:auto;min-height:36px;padding:8px 200px 8px 24px;border-top:1px solid rgba(200,220,240,.12);background:rgba(12,17,23,.94);backdrop-filter:blur(14px);font-size:13px;color:var(--ink-2)}
 #counts{overflow-wrap:anywhere}
-.foot :is(a,#fresh,#other){color:var(--ink);text-decoration:underline;text-decoration-color:var(--edge-3);text-underline-offset:3px}
+.foot :is(a,#fresh){color:var(--ink);text-decoration:underline;text-decoration-color:var(--edge-3);text-underline-offset:3px}
 .quota{display:inline-flex;flex-wrap:wrap;gap:2px 28px}
 .quota b{font-weight:650;color:var(--ink)}
 .qa{display:inline-flex;flex-wrap:wrap;gap:0 14px}
@@ -614,3 +614,4 @@ button.crumb{text-decoration:underline;text-decoration-color:var(--edge-3);text-
 .sb .lc .l2{margin-top:4px;line-height:1.65}
 .sb .lc .tx{overflow-wrap:anywhere}
 .sb .lc .acts{margin-top:8px}
+.copybox{position:fixed;top:0;left:0;width:1px;height:1px;opacity:0}

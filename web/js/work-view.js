@@ -1,6 +1,7 @@
 // 新面板的畫法：頂部、三種排法、右側說明、已結束清單。資料怎麼算在 work-data.js，狀態與事件在 work.js。
 // 每個會重畫的按鈕帶 data-k：重畫後靠它把鍵盤焦點還回去。
 import { fill, h, icon } from './dom.js';
+import { toClipboard } from './wrap.js';
 import { autoArea, choices, priorityButton, renderAct, reopenRow } from './work-act.js';
 import { COLUMN_NAME as COLUMN, COLUMNS, effort, haltText, kidsLine, leadsShown, visible } from './work-data.js';
 
@@ -196,13 +197,15 @@ export function renderAlerts(lines, env) {
         l.refresh ? h('button', { class: 'go', type: 'button', 'data-k': `refresh:${l.kind}`, on: { click: env.on.retry } }, '重新整理') : null));
   }));
 }
+// 複製不了 navigator.clipboard（手機從別台用 http 連進來）時 toClipboard 改用暫時的文字格。
+// 結果那句兩秒後拿掉；同一則兩秒內再按，從這次重算。不是使用者點出來的重畫走 repaint（按住時先不畫）。
+const timers = new Map();
 async function copy(line, env) {
-  const text = `${line.bold}${line.text}`;
-  let ok = false;
-  try { await navigator.clipboard.writeText(text); ok = true; } catch {}
+  const ok = await toClipboard(`${line.bold}${line.text}`);
   copied.set(line.key, ok ? '複製好了' : '複製不了，請自己選取');
-  env.on.redraw();
-  setTimeout(() => { copied.delete(line.key); env.on.redraw(); }, COPIED_MS);
+  env.on.repaint();
+  clearTimeout(timers.get(line.key));
+  timers.set(line.key, setTimeout(() => { copied.delete(line.key); timers.delete(line.key); env.on.repaint(); }, COPIED_MS));
 }
 
 // 搜尋框下面那張清單。found 是 findOf 的結果，null 時收起來；env.find.at 是選著那列的工作編號。

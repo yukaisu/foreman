@@ -378,11 +378,14 @@ test('頁尾額度：5 小時在 7 天前、80% 以上才寫重算、停了寫�
 test('記住上次的樣子：讀不懂、不合、瀏覽器不准存都照預設；跟上次一樣不重寫', () => {
   const box = (text) => ({ data: new Map(text === undefined ? [] : [['k', text]]), getItem(k) { return this.data.get(k) ?? null; }, setItem(k, v) { this.data.set(k, v); } });
   const good = { layout: '3', pick: { project: 'findmybook', turn: 'new', lead: 7 } };
-  assert.deepEqual(savedView(box(JSON.stringify(good)), 'k'), good);
-  assert.deepEqual(savedView(box(), 'k'), viewDefault());
-  assert.deepEqual(savedView(box('{壞的'), 'k'), viewDefault());
-  assert.deepEqual(savedView(box(JSON.stringify({ layout: '9', pick: { project: 3, turn: 'x', lead: '7' } })), 'k'), viewDefault());
-  assert.deepEqual(savedView(box(JSON.stringify({ layout: '2', pick: null })), 'k'), { ...viewDefault(), layout: '2' });
+  // [存著的字（undefined 是沒存）, 該讀回的]
+  for (const [raw, want] of [
+    [JSON.stringify(good), good],
+    [undefined, viewDefault()],
+    ['{壞的', viewDefault()],
+    [JSON.stringify({ layout: '9', pick: { project: 3, turn: 'x', lead: '7' } }), viewDefault()],
+    [JSON.stringify({ layout: '2', pick: null }), { ...viewDefault(), layout: '2' }],
+  ]) assert.deepEqual(savedView(box(raw), 'k'), want, String(raw));
   const locked = { getItem() { throw new Error('SecurityError'); }, setItem() { throw new Error('QuotaExceeded'); } };
   assert.deepEqual(savedView(locked, 'k'), viewDefault());
   assert.deepEqual(savedView(null, 'k'), viewDefault());

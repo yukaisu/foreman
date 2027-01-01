@@ -381,7 +381,7 @@ export function detailOf(job, { now, tz, stalled = false, left = null, all = nul
   };
 }
 
-// 〔另有 N 件要處理〕的件數：步驟表換新版、還沒看的系統通知。剩下的事算在〔收尾〕與卡片上。
+// 〔系統通知〕那顆的件數：步驟表換新版、還沒看的系統通知。剩下的事算在〔收尾〕與卡片上。
 export const noticeCount = (s) => objects(s?.revisions).length + objects(s?.reports).filter(isOpenNotice).length;
 
 // 面板最上面的提醒：系統橫條每一則，原文不截。換新版那則在頁尾（它是按了重新整理就好的事），
