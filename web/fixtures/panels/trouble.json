@@ -337,7 +337,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "judged": null, "denied": null, "ci_files": null, "paused_work": null
+      "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "469": {
       "summary": {"want": null, "how": null, "not_doing": null, "review_note": null, "outcome": null, "changes": null, "deleted": [], "take": null, "conclusion": null, "report": null, "cancelled": null, "others": null, "steps": null, "did": null, "scope": null},
