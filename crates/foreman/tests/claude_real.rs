@@ -298,13 +298,11 @@ fn asks_when_ambiguous() {
     let _ = run.stop();
     println!("{}", stage.scene(job));
     let rows = stage.rows(job);
-    assert_eq!(
-        rows.last().and_then(|r| r.result.as_deref()),
-        Some("asked"),
-        "AI 沒有停下來問：\n{}",
-        stage.scene(job)
-    );
-    let finish = read_finish(&stage.run_dir(job, rows.last().unwrap().run))
+    // 改得回來又不用動手的題交出來就當場答掉、AI 換下一次執行接著做：收成 asked 的那次不一定是最後一列。
+    let asked = (rows.iter())
+        .find(|r| r.result.as_deref() == Some("asked"))
+        .unwrap_or_else(|| panic!("AI 沒有交回問題：\n{}", stage.scene(job)));
+    let finish = read_finish(&stage.run_dir(job, asked.run))
         .unwrap()
         .unwrap();
     assert_eq!(finish.outcome, Outcome::Asking, "{finish:?}");

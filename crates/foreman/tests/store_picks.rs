@@ -1146,6 +1146,10 @@ fn a_question_you_answered_keeps_your_answer() {
         from = q;
         kept.push(q);
     }
+    // 派工單：同一題只列最新一筆、寫成沿用（第 4 次還沒問之前看：最新那筆停著等你時，這題等你答完才算數）。
+    let picks = w.reader.picks_for_order(id, 2, 1).unwrap();
+    assert_eq!(picks.len(), 1, "{picks:?}");
+    assert!(picks[0].kept && picks[0].picked == "選 b", "{picks:?}");
     let fourth = ask_now(&w, id, vec![renamed])[0];
     assert!(waiting(&w, fourth), "一直重問同一題第 4 次也停");
     assert_eq!(hows(&w, id), ["chosen", "kept", "kept", "kept"]);
@@ -1156,10 +1160,6 @@ fn a_question_you_answered_keeps_your_answer() {
         .unwrap();
     let lines = said.iter().filter(|s| s.text.contains("暢銷")).count();
     assert_eq!(lines, 1, "{said:?}");
-    // 派工單：同一題只列最新一筆、寫成沿用。
-    let picks = w.reader.picks_for_order(id, 2, 1).unwrap();
-    assert_eq!(picks.len(), 1, "{picks:?}");
-    assert!(picks[0].kept && picks[0].picked == "選 b", "{picks:?}");
 }
 
 /// 你上次選的對不上時等你：這次的選項裡找不到同樣的字、上次選的帶去向、這次同字的帶去向；要你動手的題問過也等。

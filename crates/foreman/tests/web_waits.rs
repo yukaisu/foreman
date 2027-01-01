@@ -85,7 +85,7 @@ impl T {
             default: "a".to_string(),
             due_hours: 24,
             undoable: true,
-            needs_you: Some(false),
+            needs_you: Some(true),
             why: None,
             redo: None,
         };

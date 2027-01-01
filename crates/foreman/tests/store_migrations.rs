@@ -363,6 +363,10 @@ const PINNED: &[(&str, &str)] = &[
         "079_question_repick",
         "f42b85f88e94b20e5d11074efd46a6e317786f6d8de8fae41aa16277f33c34c2",
     ),
+    (
+        "080_question_auto",
+        "f6d50aa48c872b3e51776f817029c85e8ce3271cc81d3a8e3a36b89dd10672d7",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -509,6 +513,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (77, BUILT_V18),
     (78, BUILT_V18),
     (79, BUILT_V18),
+    (80, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
