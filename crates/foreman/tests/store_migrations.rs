@@ -290,6 +290,10 @@ const PINNED: &[(&str, &str)] = &[
         "061_subprojects",
         "6f91432e7c1f40d573add4929529efdf62ff3a44bef8a9b1b8788bcd1d43366a",
     ),
+    (
+        "062_settled_wait",
+        "f24e33edfcc95502ea0a56143b94d26a1386a18531d3a4b7d03e533e993cf47f",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -418,6 +422,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (59, BUILT_V18),
     (60, BUILT_V18),
     (61, BUILT_V18),
+    (62, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1389,6 +1394,8 @@ INSERT INTO code_loans VALUES (2, 1, 'talk-a', 2, 1, NULL, 3, 'handed_back', '�
 INSERT INTO subprojects VALUES ('p', '後台', 0), ('p', '本體', 2);
 INSERT INTO subproject_rules VALUES ('p', 'scope', 'admin-*', '後台'), ('p', 'project', 'q', '本體');
 UPDATE jobs SET version = version + 1, sub = '後台' WHERE id = 1;
+INSERT INTO settled_wait VALUES (2, 1, '[]', '{}', 3, 2, 3, NULL),
+  (2, 2, '[]', '{}', 5, 4, NULL, NULL);
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
