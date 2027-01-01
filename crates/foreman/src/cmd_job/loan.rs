@@ -51,7 +51,8 @@ const NOTE_MAX: u64 = 64 * 1024;
 const STASH_MAX: u64 = 1024 * 1024;
 
 /// 另一道在跑時的那句（結束碼 3）。
-const BUSY: &str = "這件的程式另一道指令還在處理（也可能是放棄後的收尾），這次什麼都沒動；等它跑完再下同一行";
+const BUSY: &str =
+    "這件的程式另一道指令還在處理（也可能是放棄後的收尾），這次什麼都沒動；等它跑完再下同一行";
 
 /// 指令做不下去的原因，照結束碼分：不收 1、這個人不能下（控制程式那邊回的）照 `report`、有人在寫或還沒停好 3。
 #[derive(Debug)]
@@ -195,12 +196,17 @@ fn send(ctx: &Ctx, ask: LoanAsk) -> Result<(i64, bool), Fail> {
 
 /// 拿到鎖之後重查：那列還開著、是下指令的這個分頁（你本人下的只收不改了，不看分頁）。
 fn still_mine(reader: &Reader, job: JobId, n: Option<i64>) -> Result<Loan, Fail> {
-    let open = reader.loans(job)?.into_iter().find(|l| l.ended_at.is_none());
+    let open = reader
+        .loans(job)?
+        .into_iter()
+        .find(|l| l.ended_at.is_none());
     let Some(open) = open else {
         return Err(Fail::No("這件的程式已經交還或不改了".to_string()));
     };
     if n.is_some_and(|n| n != open.n) {
-        return Err(Fail::No("這件的程式換了一次拿法，再下一次同一行".to_string()));
+        return Err(Fail::No(
+            "這件的程式換了一次拿法，再下一次同一行".to_string(),
+        ));
     }
     let person = matches!(who::me(), Asker::Person);
     if !person && typed::my_talk().as_deref() != Some(open.talk.as_str()) {
@@ -314,7 +320,9 @@ fn worker_alive(db: &Path, job: JobId) -> Result<bool, String> {
     }
     let names = crate::worker::name::Names::new(&runs).map_err(|e| e.to_string())?;
     let sys = crate::worker::service::Systemd::default();
-    let units = sys.alive(&names.job_prefix(job)).map_err(|e| e.to_string())?;
+    let units = sys
+        .alive(&names.job_prefix(job))
+        .map_err(|e| e.to_string())?;
     Ok(!units.is_empty())
 }
 
@@ -349,7 +357,11 @@ fn tidy(
     let (Some(s), Some(t)) = (step, table) else {
         return Ok(());
     };
-    let Some(st) = t.steps.get(s).filter(|st| matches!(st.body, Body::Ai { .. })) else {
+    let Some(st) = t
+        .steps
+        .get(s)
+        .filter(|st| matches!(st.body, Body::Ai { .. }))
+    else {
         return Ok(());
     };
     let entry = r.row.job.entries.get(&s).copied().unwrap_or(1);
@@ -363,7 +375,11 @@ fn tidy(
 
 /// 把整理好的內容記成 `lent/<n>`：一顆接在控制程式那份 HEAD 後面的提交，說明裡記 stash 幾行與帶不走的檔。
 fn note_lent(site: &Site, n: i64) -> Result<(), Fail> {
-    let snap = snapshot(&site.control, &site.ai, &workspace::synced_tree(&site.control)?)?;
+    let snap = snapshot(
+        &site.control,
+        &site.ai,
+        &workspace::synced_tree(&site.control)?,
+    )?;
     let stash = stash_lines(&site.ai).map_or_else(|| "讀不到".to_string(), |k| k.to_string());
     let mut msg = format!("編輯器第 {n} 次拿走時的內容\n\n{STASH_KEY}{stash}\n");
     for s in stuck_set(&snap) {
@@ -486,7 +502,13 @@ pub fn hand_back_code(ctx: &Ctx, job: JobId, note: &str) -> Result<Returned, Fai
         }
     };
     if unchanged {
-        send(ctx, LoanAsk::DropEnd { job, unchanged: true })?;
+        send(
+            ctx,
+            LoanAsk::DropEnd {
+                job,
+                unchanged: true,
+            },
+        )?;
         return Ok(Returned::Unchanged);
     }
     send(
@@ -508,13 +530,22 @@ pub fn drop_code(ctx: &Ctx, job: JobId, mark: Mark) -> Result<Returned, Fail> {
     send(ctx, LoanAsk::DropBegin { job })?;
     mark("loan:drop-begun")?;
     let Some(lent) = read_lent(&site.control, open.n)? else {
-        send(ctx, LoanAsk::DropEnd { job, unchanged: false })?;
+        send(
+            ctx,
+            LoanAsk::DropEnd {
+                job,
+                unchanged: false,
+            },
+        )?;
         return Ok(Returned::Dropped { saved: None });
     };
     let snap = snapshot(&site.control, &site.ai, &lent.tree)?;
     let name = dropped_ref(open.n);
     let last = read_ref(&site.control, &name)?;
-    let last_tree = last.as_deref().map(|c| tree_of(&site.control, c)).transpose()?;
+    let last_tree = last
+        .as_deref()
+        .map(|c| tree_of(&site.control, c))
+        .transpose()?;
     if snap.tree != lent.tree && last_tree.as_deref() != Some(snap.tree.as_str()) {
         let parent = last.as_deref().unwrap_or(&lent.commit);
         let msg = format!("編輯器第 {} 次拿走後不改了，丟掉前另存的內容\n", open.n);
@@ -524,7 +555,13 @@ pub fn drop_code(ctx: &Ctx, job: JobId, mark: Mark) -> Result<Returned, Fail> {
     mark("loan:saved")?;
     put_back(&site.control, &site.ai, &lent.tree)?;
     mark("loan:restored")?;
-    send(ctx, LoanAsk::DropEnd { job, unchanged: false })?;
+    send(
+        ctx,
+        LoanAsk::DropEnd {
+            job,
+            unchanged: false,
+        },
+    )?;
     let saved = read_ref(&site.control, &name)?.map(|_| name);
     Ok(Returned::Dropped { saved })
 }
@@ -568,7 +605,11 @@ pub fn list_code(ctx: &Ctx, job: JobId) -> Result<Vec<String>, Fail> {
 
 fn print_taken(ctx: &Ctx, job: JobId, t: &Taken) {
     let name = ctx.name(job);
-    let head = if t.fresh { "拿過來了" } else { "還在你手上" };
+    let head = if t.fresh {
+        "拿過來了"
+    } else {
+        "還在你手上"
+    };
     say(&format!(
         "{head}：{name} 的程式在 {}（第 {} 次拿）。",
         t.ai.display(),

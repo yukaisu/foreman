@@ -372,7 +372,11 @@ impl LoanAsk {
     pub fn is_drop(&self) -> bool {
         matches!(
             self,
-            LoanAsk::DropBegin { .. } | LoanAsk::DropEnd { unchanged: false, .. }
+            LoanAsk::DropBegin { .. }
+                | LoanAsk::DropEnd {
+                    unchanged: false,
+                    ..
+                }
         )
     }
 }
@@ -572,9 +576,7 @@ impl Ask {
             | Ask::WebPair => is(Kind::Authority),
             Ask::WebPairStage => is(Kind::StagePair),
             Ask::Press(_) => is(Kind::Spoken),
-            Ask::Loan(l) => is(Kind::Loan {
-                drop: l.is_drop(),
-            }),
+            Ask::Loan(l) => is(Kind::Loan { drop: l.is_drop() }),
             Ask::SetCriteria { job, .. } => Column::Criteria(*job),
         }
     }

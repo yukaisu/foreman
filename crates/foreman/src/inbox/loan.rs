@@ -50,7 +50,9 @@ pub fn loan(h: &Handle, db: &Path, from: &From, ask: &LoanAsk) -> Result<LoanRep
         (LoanAsk::Take { job, switch }, Some(talk)) => LoanWrite::Take { job, talk, switch },
         (LoanAsk::HandBack { job, note }, Some(talk)) => LoanWrite::HandBack { job, talk, note },
         (LoanAsk::Take { .. } | LoanAsk::HandBack { .. }, None) => {
-            return Ok(LoanReply::Refused(LoanRefusal::HandBackNeedsTab.to_string()));
+            return Ok(LoanReply::Refused(
+                LoanRefusal::HandBackNeedsTab.to_string(),
+            ));
         }
         (LoanAsk::DropBegin { job }, talk) => LoanWrite::BeginDrop { job, talk },
         (LoanAsk::DropEnd { job, unchanged }, talk) => {
@@ -80,13 +82,18 @@ fn end_refused(
     person: bool,
 ) -> Result<Option<String>, StoreError> {
     let reader = Reader::open(db)?;
-    let Some(open) = reader.loans(job)?.into_iter().find(|l| l.ended_at.is_none()) else {
+    let Some(open) = reader
+        .loans(job)?
+        .into_iter()
+        .find(|l| l.ended_at.is_none())
+    else {
         return Ok(None);
     };
     Ok(match (unchanged, open.dropping_at) {
         (true, Some(_)) => Some(LoanRefusal::Dropping.to_string()),
         (false, None) if person => Some(
-            "還沒開始還原：先下 `foreman job hand-back <編號> --drop`，它會先開始還原再做完".to_string(),
+            "還沒開始還原：先下 `foreman job hand-back <編號> --drop`，它會先開始還原再做完"
+                .to_string(),
         ),
         _ => None,
     })

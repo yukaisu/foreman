@@ -349,7 +349,9 @@ fn serve_one(
         ),
         Ok(Answer::Loan(job, r)) => (
             match &r {
-                wire::LoanReply::Done { n, .. } => format!("照做了（工作 {job} 第 {n} 次拿到編輯器）"),
+                wire::LoanReply::Done { n, .. } => {
+                    format!("照做了（工作 {job} 第 {n} 次拿到編輯器）")
+                }
                 wire::LoanReply::Refused(why) => format!("沒照做（工作 {job}）：{why}"),
             },
             wire::line(&Reply::Ok(r)),
@@ -688,9 +690,7 @@ fn to_store(
         // 在 `serve_one` 就分出去了（`press`）。
         Ask::Press(_) => return Err(StoreError::Inbox("替你按沒有接到這裡".to_string())),
         Ask::Loan(_) => {
-            return Err(StoreError::Inbox(
-                "拿到編輯器改沒有接到這裡".to_string(),
-            ));
+            return Err(StoreError::Inbox("拿到編輯器改沒有接到這裡".to_string()));
         }
         Ask::WebPair => return pairing.issue(h).map(Answer::Code),
         // 指令那一側因為資料檔帶記號而沒查「是不是人」：通道可能被接到別支控制程式（捷徑、換路徑），

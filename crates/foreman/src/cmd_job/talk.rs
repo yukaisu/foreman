@@ -119,6 +119,23 @@ pub struct Panel {
     pub talking: bool,
     /// 談定的事還差交代去處（停在收尾的還在談也算）：接手印的清單與補完會怎樣。`Panel::of` 不填，`takeover.rs` 讀資料檔後填。
     pub settled: Option<SettledGuide>,
+    /// 拿到編輯器改：現在在誰手上、拿不拿得走（`loan.rs`）。`Panel::of` 填「不知道」，`takeover.rs` 讀資料檔後填。
+    pub loan: LoanNow,
+}
+
+/// 接手時這件的程式在不在編輯器手上。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum LoanNow {
+    /// 沒讀、讀不到，或現在拿不走：不教拿過來。
+    #[default]
+    No,
+    /// 拿得走：教怎麼問、怎麼拿。
+    CanTake,
+    /// 已經在編輯器手上；`here` 是不是這段對話拿的。
+    Lent {
+        taken_at: crate::store::Millis,
+        here: bool,
+    },
 }
 
 /// 接手時印在〈怎麼帶使用者談〉的那段：每一條一行，與補完之後會怎樣（`settled.rs` 的 `then`）。
@@ -138,6 +155,7 @@ impl Panel {
             conclusion: (side.conclusion.clone()).filter(|_| at_conclusion(read)),
             talking: !seen.talking().is_empty(),
             settled: None,
+            loan: LoanNow::No,
         }
     }
 

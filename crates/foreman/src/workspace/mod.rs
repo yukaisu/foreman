@@ -886,9 +886,7 @@ pub fn loan_lock(control: &Path) -> Result<Option<std::fs::File>, String> {
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(e)) => {
-            Err(format!("拿不到鎖 {}：{e}", path.display()))
-        }
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("拿不到鎖 {}：{e}", path.display())),
     }
 }
 
