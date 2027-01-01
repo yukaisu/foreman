@@ -173,6 +173,12 @@ pub struct SaidQuestion {
     /// 沒寫不退回（`trouble` 不查它）：寧可多等一題，不因為漏一欄整次重做。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_you: Option<bool>,
+    /// 為什麼建議 `default` 那個，一句；到期照建議做掉之後畫面列在答案下面。沒寫照收。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// 事後改選另一個時要重做哪一段，20 字內；畫面寫「會重做：…」。沒寫照收，畫面只寫會回到哪一步。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redo: Option<String>,
 }
 
 /// 一題的一個選項。
@@ -281,6 +287,16 @@ pub struct Answered {
     pub key: String,
     pub picked: String,
     pub how: String,
+}
+
+/// AI 先替使用者選的一題（到期照建議答掉的，或之後改選過的）：每個 AI 格子的派工單都帶（`worker/parts.rs` 的 `push_picks`）。
+/// `picked` 是現在那個答案的字；`was` 有值是使用者改選過，寫原本 AI 建議的那個字。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Picked {
+    pub text: String,
+    pub picked: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
 }
 
 /// 一張示意圖：檔名（不帶資料夾）、內容的 SHA-256、長寬。資料檔 `mockups.images` 與工人的結果檔用同一個長相。

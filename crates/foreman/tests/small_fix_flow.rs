@@ -2142,7 +2142,14 @@ fn ui_shots_everything_said_while_drawing_is_kept_in_order() {
     for step in ["implement", "code-review"] {
         let text = r.asked(step, 1);
         assert!(text.contains(&want), "{step}：{text}");
-        assert!(!text.contains("說明放哪"), "{step}：{text}");
+        // 照預設答掉的那題不算使用者說的話，只列在「AI 先替使用者選的」那段。
+        let from = text.find(&format!("- {WORDS}\n")).unwrap();
+        let said = &text[from..from + text[from..].find("這些話優先於").unwrap()];
+        assert!(!said.contains("說明放哪"), "{step}：{text}");
+        assert!(
+            text.contains("- 說明放哪？ → 上面（照建議，使用者還沒改）"),
+            "{step}：{text}"
+        );
     }
 }
 

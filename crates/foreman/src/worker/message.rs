@@ -17,7 +17,9 @@ use crate::read_file::{self, RUN_FILE_MAX, is_odd, read_regular};
 pub use crate::store::chat::{AiSaid, ChatLine, Heard};
 use crate::store::prevent_rows::Prevented;
 use crate::store::said::Image;
-pub use crate::store::said::{Answered, Goes, SaidLeftover, SaidOption, SaidQuestion, StartCheck};
+pub use crate::store::said::{
+    Answered, Goes, Picked, SaidLeftover, SaidOption, SaidQuestion, StartCheck,
+};
 pub use crate::store::sorted::{SortedItem, ToSort};
 use crate::store::talks::JobTalk;
 use crate::store::{GoalChanged, JobId, Millis};
@@ -200,6 +202,10 @@ pub struct Order {
     /// 沒問過（舊版控制程式寫的）是空的，那一段不印、派工單一字不差。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<Answered>,
+    /// 這件 AI 先替使用者選的題（到期照建議答掉的、使用者之後改選過的）：題目多一段「AI 先替使用者選的」（`parts.rs`），
+    /// 每個 AI 格子都帶，審的 AI 才不會把改選的當成沒照計畫。這次進格問的在 `answers`，不重複。沒有（舊版控制程式寫的）是空的、不印。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picks: Vec<Picked>,
     /// 准 AI 停下來問你（題目多一段「什麼時候該問、怎麼問」，`parts.rs`）。沒寫（舊版控制程式寫的）不准、不印。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_ask: bool,

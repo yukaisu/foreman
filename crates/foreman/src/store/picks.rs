@@ -4,9 +4,11 @@
 //! - 到期、答題、畫面都不看這裡：它們看 `undoable` 那一欄，存 0 就自己換成「一直等你」。
 //! - 原因的字同時寫在 `migrations/075_question_held.sql` 的 CHECK，`tests/store_picks.rs` 逐個對回。
 
-use super::said::SaidQuestion;
+use super::StoreError;
+use super::said::{Picked, SaidQuestion};
 use foreman_core::said::HANDOFF;
 use foreman_core::table::{Body, MERGE, Step, Table};
+use rusqlite::Connection;
 
 /// 這題為什麼一直等你、不到期照預設答。判斷的先後見 `held_why`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,4 +94,152 @@ fn is_merge(s: &Step) -> bool {
 /// 交接（改程式的）或結論（討論與量測的）都交 `said::HANDOFF`。
 fn gives_handoff(s: &Step) -> bool {
     matches!(&s.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == HANDOFF))
+}
+
+/// 改選時工作要怎麼走（`where_to` 回的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Can {
+    /// 回到第幾格（問那題的那一格）重做：在跑的叫停。
+    Redo(usize),
+    /// 只換答案、不動工作。
+    Keep(Keep),
+    /// 不能改，畫面寫這句原因。
+    Not(&'static str),
+}
+
+/// 只換答案的兩種。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    /// 同一次執行還有別題沒答：這題的答案 AI 還沒拿到，跟另一題一起交給它。
+    SameRun,
+    /// 被退回到問那題之前的格子：走到那一格時派工單會帶。
+    NotYet,
+}
+
+/// 這件工作現在的樣子，`where_to` 要看的那幾樣。
+pub struct Now<'a> {
+    pub table: &'a Table,
+    pub job: &'a foreman_core::decide::Job,
+    pub place: foreman_core::place::Place,
+    pub started: bool,
+    /// PR 已經合併。
+    pub merged: bool,
+    /// 狀態裡現在這次執行（在跑的那次）還有幾題沒答。
+    pub left_now: i64,
+}
+
+pub const MERGED: &str = "此工作已合併，如需修改請另建工作";
+pub const ENDED: &str = "此工作已結束，如需修改請另建工作";
+pub const MERGING: &str = "正在合併，目前無法修改";
+pub const WRAPPED: &str = "此工作已收尾，如需修改請另建工作";
+pub const RESUME: &str = "請先恢復工作再修改";
+pub const CHILDREN: &str = "子工作尚未完成，完成後再修改";
+pub const STUCK: &str = "請先處理目前卡住的事項再修改";
+pub const GONE: &str = "步驟已變更，請直接在〔對話〕說明";
+pub const OTHER: &str = "AI 正在等待另一題的回答，請先回答該題再修改";
+
+/// 照預設答掉（或改選過）的一題，現在改選的話工作怎麼走。畫面（要不要畫〔改選〕、寫什麼原因）與寫入（`apply.rs` 的 `repick`）
+/// 問同一支，由上往下第一個對到的算。`q_step` 是問那題那次執行的格子（`runs.step`；換過步驟表對不到的是 `GONE_STEP` 以後），
+/// `q_run` 是那次執行的編號。合併過不准退回合併之前：這裡擋一次，`decide` 的 `redo` 再擋一次（之後別的入口送也一樣）。
+pub fn where_to(now: &Now, q_step: usize, q_run: u64) -> Can {
+    use foreman_core::decide::{Status as S, Why};
+    let status = &now.job.status;
+    if now.merged {
+        return Can::Not(MERGED);
+    }
+    if matches!(status, S::Done | S::Cancelled)
+        || matches!(
+            now.place,
+            foreman_core::place::Place::Done | foreman_core::place::Place::Dropped
+        )
+    {
+        return Can::Not(ENDED);
+    }
+    if let S::Running { step, .. } = status
+        && now.table.steps.get(*step).is_some_and(is_merge)
+    {
+        return Can::Not(MERGING);
+    }
+    if foreman_core::switch::passed_one_way(now.job, now.table).is_some() {
+        return Can::Not(MERGED);
+    }
+    if matches!(
+        status,
+        S::WaitingYou {
+            why: Why::WrapUp,
+            ..
+        }
+    ) {
+        return Can::Not(WRAPPED);
+    }
+    if matches!(status, S::Pending | S::Halted { .. })
+        || !foreman_core::place::may_go(now.place, now.started)
+    {
+        return Can::Not(RESUME);
+    }
+    if matches!(status, S::WaitingChildren { .. }) {
+        return Can::Not(CHILDREN);
+    }
+    let here = match status {
+        S::Ready { step } => *step,
+        S::Running { step, .. } => *step,
+        S::WaitingYou {
+            step,
+            why: Why::Gate | Why::Failed { .. } | Why::Broken { .. },
+            ..
+        } => *step,
+        _ => return Can::Not(STUCK),
+    };
+    if q_step >= now.table.steps.len() {
+        return Can::Not(GONE);
+    }
+    let running = match status {
+        S::Running { run, .. } => Some(*run),
+        _ => None,
+    };
+    if running == Some(q_run) && now.left_now > 0 {
+        return Can::Keep(Keep::SameRun);
+    }
+    if here < q_step {
+        return Can::Keep(Keep::NotYet);
+    }
+    if running.is_some() && now.left_now > 0 {
+        return Can::Not(OTHER);
+    }
+    Can::Redo(q_step)
+}
+
+/// 這件 AI 先替使用者選的題（到期照建議答掉的、之後改選過的），照問的順序，給派工單「AI 先替使用者選的」那段。
+/// 第 `step` 格第 `entry` 次進格問的不列：那幾題在「你問過的題」那段（`Reader::answered_in`）。
+pub(super) fn for_order(
+    conn: &Connection,
+    job: super::JobId,
+    step: usize,
+    entry: u32,
+) -> Result<Vec<Picked>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT q.question, q.options, q.answer, q.was FROM questions q \
+         LEFT JOIN runs r ON r.job_id = q.job_id AND r.run = q.run \
+         WHERE q.job_id = ?1 AND q.answer IS NOT NULL AND (q.answered_as = 'default' OR q.was IS NOT NULL) \
+         AND NOT (coalesce(r.step, -1) = ?2 AND coalesce(r.entry, -1) = ?3) ORDER BY q.id",
+    )?;
+    let step = super::apply::sql_int(step)?;
+    let rows = stmt.query_map(rusqlite::params![job, step, entry], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (text, options, key, was) = row?;
+        out.push(Picked {
+            text,
+            picked: super::read::picked(options.as_deref(), &key),
+            was: was.map(|w| super::read::picked(options.as_deref(), &w)),
+        });
+    }
+    Ok(out)
 }

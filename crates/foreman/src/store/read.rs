@@ -2629,6 +2629,16 @@ impl Reader {
         Ok(out)
     }
 
+    /// 這件 AI 先替使用者選的題，給第 `step` 格第 `entry` 次進格的派工單（`picks::for_order`）。
+    pub fn picks_for_order(
+        &self,
+        job: JobId,
+        step: usize,
+        entry: u32,
+    ) -> Result<Vec<super::said::Picked>, StoreError> {
+        super::picks::for_order(&self.conn, job, step, entry)
+    }
+
     /// 開著、`since` 早於 `before` 的「等 10 秒送不出去」提醒有幾則（有才叫寫入那邊收）。
     pub fn old_held_alerts(&self, before: Millis) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(

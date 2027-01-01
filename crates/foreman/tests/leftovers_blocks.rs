@@ -491,6 +491,8 @@ fn a_fix_that_asks_needs_you() {
         due_hours: 4,
         undoable: false,
         needs_you: None,
+        why: None,
+        redo: None,
     };
     assert!(!t.one(1).items[0].you);
     let gave = Gave {

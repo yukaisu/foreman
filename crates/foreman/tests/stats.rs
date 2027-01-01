@@ -140,6 +140,7 @@ fn answered(how: &str) -> Note {
         key: "a".to_string(),
         picked: "甲".to_string(),
         how: how.to_string(),
+        was: None,
     }
 }
 

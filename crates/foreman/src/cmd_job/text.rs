@@ -512,6 +512,13 @@ pub fn note(n: &Note, steps: &Steps) -> String {
         Note::Retried { step, to } => {
             format!("{} 再試，從{} 重做", steps.name(*step), steps.name(*to))
         }
+        Note::Redone { step, to } => {
+            format!(
+                "{} 因為改選，回到{} 重做",
+                steps.name(*step),
+                steps.name(*to)
+            )
+        }
         Note::Recovered {
             step,
             to,
@@ -934,6 +941,13 @@ pub fn note(n: &Note, steps: &Steps) -> String {
                 steps.name(*step)
             )
         }
+        Note::QuestionAnswered {
+            text,
+            picked,
+            how,
+            was: Some(was),
+            ..
+        } if how == "chosen" => format!("改選「{text}」：從「{was}」改成「{picked}」"),
         Note::QuestionAnswered {
             text, picked, how, ..
         } => match how.as_str() {

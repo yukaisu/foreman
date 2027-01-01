@@ -312,6 +312,8 @@ fn question_scenario(
             due_hours: 12,
             undoable: true,
             needs_you: Some(false),
+            why: None,
+            redo: None,
         }],
         ..Gave::default()
     });

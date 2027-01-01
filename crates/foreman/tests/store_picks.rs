@@ -48,6 +48,8 @@ fn question(undoable: bool, needs_you: Option<bool>) -> SaidQuestion {
         due_hours: 24,
         undoable,
         needs_you,
+        why: None,
+        redo: None,
     }
 }
 
@@ -465,4 +467,401 @@ fn the_asking_prompt_covers_every_question_field() {
         "要不要動手要列成必填"
     );
     assert!(ASKING.contains("跑指令"), "要舉要他動手的例子");
+}
+
+/// 改選時工作怎麼走（`picks::where_to`）：每種狀態、每種停下原因各走一次，照表由上往下第一個對到的算。
+/// 表：寫計畫（0）、寫程式（1）、合併（2）、合併後（3）；題是寫程式那格第 5 次執行問的。
+#[test]
+fn where_to_covers_every_status_and_why() {
+    use foreman::store::picks::{
+        CHILDREN, Can, ENDED, GONE, Keep, MERGED, MERGING, Now, OTHER, RESUME, STUCK, WRAPPED,
+        where_to,
+    };
+    use foreman_core::decide::{Status as S, Why, new_job};
+    use foreman_core::place::Place;
+    let t = table(
+        None,
+        vec![
+            ai("plan", &[]),
+            ai("code", &[]),
+            program("merge", MERGE),
+            ai("after", &[]),
+        ],
+    );
+    let gone = 10_000;
+    // 說明、狀態、進過合併那格、去處、按過開始、PR 已合併、現在這次執行還有幾題沒答、問那題的格子、該得到的。
+    type Row<'a> = (&'a str, S, bool, Place, bool, bool, i64, usize, Can);
+    let broken = || Why::Broken {
+        reason: "逾時".to_string(),
+        doubt: None,
+    };
+    let rows: Vec<Row> = vec![
+        (
+            "PR 已合併",
+            S::Running { step: 1, run: 6 },
+            false,
+            Place::ThisWeek,
+            true,
+            true,
+            0,
+            1,
+            Can::Not(MERGED),
+        ),
+        (
+            "做完",
+            S::Done,
+            true,
+            Place::Done,
+            true,
+            false,
+            0,
+            1,
+            Can::Not(ENDED),
+        ),
+        (
+            "取消",
+            S::Cancelled,
+            false,
+            Place::Dropped,
+            true,
+            false,
+            0,
+            1,
+            Can::Not(ENDED),
+        ),
+        (
+            "放棄",
+            S::Ready { step: 1 },
+            false,
+            Place::Dropped,
+            true,
+            false,
+            0,
+            1,
+            Can::Not(ENDED),
+        ),
+        (
+            "正在合併",
+            S::Running { step: 2, run: 6 },
+            true,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Not(MERGING),
+        ),
+        (
+            "走過合併",
+            S::Ready { step: 3 },
+            true,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Not(MERGED),
+        ),
+        (
+            "收尾",
+            S::WaitingYou {
+                step: 1,
+                run: 6,
+                why: Why::WrapUp,
+            },
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Not(WRAPPED),
+        ),
+        (
+            "還沒開始",
+            S::Pending,
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Not(RESUME),
+        ),
+        (
+            "被停掉",
+            S::Halted { step: 1 },
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Not(RESUME),
+        ),
+        (
+            "不在本週",
+            S::Ready { step: 1 },
+            false,
+            Place::Later,
+            true,
+            false,
+            0,
+            1,
+            Can::Not(RESUME),
+        ),
+        (
+            "暫停",
+            S::Ready { step: 1 },
+            false,
+            Place::Paused,
+            true,
+            false,
+            0,
+            1,
+            Can::Not(RESUME),
+        ),
+        (
+            "沒按開始",
+            S::Ready { step: 1 },
+            false,
+            Place::ThisWeek,
+            false,
+            false,
+            0,
+            1,
+            Can::Not(RESUME),
+        ),
+        (
+            "等子工作",
+            S::WaitingChildren {
+                step: 1,
+                run: 6,
+                open: false,
+            },
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Not(CHILDREN),
+        ),
+        (
+            "缺資料",
+            S::WaitingYou {
+                step: 1,
+                run: 6,
+                why: Why::MissingFact {
+                    fact: "ui".to_string(),
+                },
+            },
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Not(STUCK),
+        ),
+        (
+            "子工作被取消",
+            S::WaitingYou {
+                step: 1,
+                run: 6,
+                why: Why::ChildCancelled { count: 1 },
+            },
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Not(STUCK),
+        ),
+        (
+            "要等的被取消",
+            S::WaitingYou {
+                step: 1,
+                run: 6,
+                why: Why::AfterCancelled {
+                    count: 1,
+                    was: None,
+                },
+            },
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Not(STUCK),
+        ),
+        (
+            "步驟換過",
+            S::Running { step: 1, run: 6 },
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            gone,
+            Can::Not(GONE),
+        ),
+        (
+            "同一次執行還有題沒答",
+            S::Running { step: 1, run: 5 },
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            1,
+            1,
+            Can::Keep(Keep::SameRun),
+        ),
+        (
+            "被退回計畫",
+            S::Ready { step: 0 },
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Keep(Keep::NotYet),
+        ),
+        (
+            "計畫關卡",
+            S::WaitingYou {
+                step: 0,
+                run: 6,
+                why: Why::Gate,
+            },
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Keep(Keep::NotYet),
+        ),
+        // 實作第 5 次執行問的照預設答掉、第 6 次又問了一題在等你：回去的話第 6 次那題就再也答不了。
+        (
+            "後一次執行在等你答",
+            S::Running { step: 1, run: 6 },
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            1,
+            1,
+            Can::Not(OTHER),
+        ),
+        (
+            "在跑",
+            S::Running { step: 1, run: 6 },
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Redo(1),
+        ),
+        (
+            "該走下一格",
+            S::Ready { step: 2 },
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Redo(1),
+        ),
+        (
+            "停在關卡",
+            S::WaitingYou {
+                step: 3,
+                run: 6,
+                why: Why::Gate,
+            },
+            false,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Redo(1),
+        ),
+        (
+            "合併那格沒做完",
+            S::WaitingYou {
+                step: 2,
+                run: 6,
+                why: broken(),
+            },
+            true,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Redo(1),
+        ),
+        (
+            "合併那格不過",
+            S::WaitingYou {
+                step: 2,
+                run: 6,
+                why: Why::Failed {
+                    reason: "紅".to_string(),
+                },
+            },
+            true,
+            Place::ThisWeek,
+            true,
+            false,
+            0,
+            1,
+            Can::Redo(1),
+        ),
+    ];
+    let mut statuses = BTreeSet::new();
+    let mut whys = BTreeSet::new();
+    for (what, status, entered, place, started, merged, left_now, q_step, want) in rows {
+        let mut job = new_job(&t, BTreeMap::new()).unwrap();
+        statuses.insert(
+            format!("{status:?}")
+                .split([' ', '{'])
+                .next()
+                .unwrap()
+                .to_string(),
+        );
+        if let S::WaitingYou { why, .. } = &status {
+            whys.insert(
+                format!("{why:?}")
+                    .split([' ', '{'])
+                    .next()
+                    .unwrap()
+                    .to_string(),
+            );
+        }
+        job.entries = BTreeMap::from([(0, 1), (1, 1)]);
+        if entered {
+            job.entries.insert(2, 1);
+        }
+        job.status = status;
+        let now = Now {
+            table: &t,
+            job: &job,
+            place,
+            started,
+            merged,
+            left_now,
+        };
+        assert_eq!(where_to(&now, q_step, 5), want, "{what}");
+    }
+    assert_eq!(statuses.len(), 8, "八種狀態要各走一次：{statuses:?}");
+    assert_eq!(whys.len(), 7, "七種停下原因要各走一次：{whys:?}");
 }

@@ -398,6 +398,7 @@ fn what_was_said_before_the_change_is_marked_in_every_part() {
         key: "a".to_string(),
         picked: "總倉".to_string(),
         how: how.to_string(),
+        was: None,
     };
     note(99, sent_back("只查總倉"));
     note(99, sent_back(REPLIED));

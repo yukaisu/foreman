@@ -2193,6 +2193,14 @@ pub enum QuestionWrite {
         question: i64,
         now: Millis,
     },
+    /// 網頁〔確定改選〕：把照預設答掉（或改選過）的一題換成 `key`。`now_key` 是畫面上看到的現在答案，
+    /// 跟資料檔不一樣就回畫面過期（不比版本號：背景工作的版本號一直在加）。能不能改、工作怎麼走照 `picks::where_to`。
+    Repick {
+        job: JobId,
+        question: i64,
+        key: String,
+        now_key: String,
+    },
 }
 
 /// `QuestionWrite` 寫完。

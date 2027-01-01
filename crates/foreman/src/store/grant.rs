@@ -492,6 +492,9 @@ pub(super) fn sent_back(
     );
     let at_gate = match event {
         Event::Reject { run, .. } => stopped_at(tx, row, *run, GateKind::Merge)?,
+        // 改選：停在合併那關、或停在合併那格沒做完時，跟在合併那關退回一樣關（`at_merge_step`）；別的格子不關。
+        Event::Redo { .. } if at_merge_step(tx, row)? => true,
+        Event::Redo { .. } => return Ok(None),
         _ if fix => false,
         _ => return Ok(None),
     };
@@ -500,6 +503,34 @@ pub(super) fn sent_back(
     }
     let asks_again = at_gate || fix;
     Ok((asks_again && merge_on(tx, row.id)?).then_some(GrantWhat::Merge))
+}
+
+/// 停在合併那關（`ask = "merge"` 的關卡），或停在合併那格（`action = "merge"`）而且不是在跑：沒做完、不過次數用完、剛要進那格。
+/// 在跑的時候改選由 `picks::where_to` 擋（正在合併）。讀不出表或狀態當成不是，照其他格子走（不關）。
+fn at_merge_step(tx: &Transaction, row: &Loaded) -> Result<bool, StoreError> {
+    let (table, job) = match thaw(tx, row) {
+        Ok(both) => both,
+        Err(e @ (StoreError::Db(_) | StoreError::Io(_))) => return Err(e),
+        Err(_) => return Ok(false),
+    };
+    let is_merge = |step: usize| {
+        matches!(table.steps.get(step).map(|s| &s.body),
+            Some(Body::Program { action, .. }) if action == foreman_core::table::MERGE)
+    };
+    Ok(match job.status {
+        Status::WaitingYou {
+            step,
+            why: Why::Gate,
+            ..
+        } => gate_ask(ask_at(&table, step)) == GateAsk::Kind(GateKind::Merge),
+        Status::WaitingYou {
+            step,
+            why: Why::Broken { .. } | Why::Failed { .. },
+            ..
+        }
+        | Status::Ready { step } => is_merge(step),
+        _ => false,
+    })
 }
 
 /// 關掉 `sent_back` 說的那一格。做到好連〔檢查通過後自動合併〕一起關（做到好開著時那個勾在畫面上是藏起來的）。
@@ -1314,7 +1345,7 @@ pub(in crate::store) fn pressed_head(
     let head = conn
         .query_row(
             "SELECT approved_head FROM prs WHERE job_id = ?1 AND NOT EXISTS (
-               SELECT 1 FROM history h WHERE h.job_id = prs.job_id AND h.kind = 'rejected'
+               SELECT 1 FROM history h WHERE h.job_id = prs.job_id AND h.kind IN ('rejected', 'redone')
                  AND h.actor <> 'program' AND h.at >= prs.approved_at)",
             [job],
             |r| r.get(0),
