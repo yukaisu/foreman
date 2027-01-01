@@ -1,6 +1,7 @@
 // 新面板的〔新增工作〕（B92）那張表，與〔開指揮線〕（B91）的輸入框。指揮線在程式裡叫統籌工作。
 // 能選什麼照整包的 `new_job`；規則以後端（store/lane.rs）為準，這裡先擋的只有沒填、太長、沒選。
 // 表開著時不整張重建：只更新選項、錯誤與按鈕，打到一半的字與游標才不會不見。關掉再打開字還在，重新整理就沒了。
+// 〔還沒開成工作的事〕的〔開成工作〕也打開這張（openFromNote）：先填好那條的內容，送出時多帶 note，後端開好同一筆把那條記成開成這件。
 import { fill, h, icon } from './dom.js';
 import { draft, isPending, resultFor, setDraft } from './act.js';
 import { button, isEnter, rowState, tell, whyLine } from './rows.js';
@@ -20,8 +21,23 @@ const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'ob
 const size = (s) => [...s.trim()].length;
 const tooLong = (s, max) => (size(s) > max ? `最多 ${max} 個字，現在 ${size(s)} 個` : null);
 
-// stream：選了「不分專案（某條主線）」時那條；under：選的子專案掛的主線。
-export const emptyForm = () => ({ title: '', purpose: '', type: null, project: '', stream: null, parent: null, under: null });
+// stream：選了「不分專案（某條主線）」時那條；under：選的子專案掛的主線；note：從哪一條記下的事開的（{id, line}），一般開的是 null。
+export const emptyForm = () => ({ title: '', purpose: '', type: null, project: '', stream: null, parent: null, under: null, note: null });
+
+// 〔新增工作〕開得了嗎（有開得了的類型）：入口與〔開成工作〕都看這個。
+export const canNew = (snapshot) => typesOf(snapshot?.new_job ?? null).length > 0;
+
+// 從一條記下的事填好的表：要做什麼用看得懂的那句（沒有用全文第一行，超過 TITLE_MAX 截掉），為什麼用全文，專案照那條（不分專案留空給你選）。
+// 類型照原本選的，指揮線不帶。
+export function noteForm(form, n) {
+  const text = typeof n.text === 'string' ? n.text.trim() : '';
+  const line = (typeof n.title === 'string' && n.title.trim()) || text.split('\n')[0].trim();
+  const project = typeof n.project === 'string' && n.project.trim() ? n.project : '';
+  return { ...emptyForm(), type: form.type, title: [...line].slice(0, TITLE_MAX).join(''), purpose: text, project, note: { id: n.id, line } };
+}
+
+// 打開表之前表裡有沒有別的、沒送出的字：有就先問，不直接蓋掉。原本就是從同一條開的不算。
+export const dirty = (form, n) => Boolean(form.title.trim() || form.purpose.trim()) && form.note?.id !== n.id;
 
 export const typesOf = (choices) => TYPES.filter(([k]) => Array.isArray(choices?.types) && choices.types.includes(k));
 
@@ -82,7 +98,8 @@ export function readForm(form, choices) {
   if (purpose) bad.purpose = purpose;
   if (!project) bad.project = '選一個專案';
   if (Object.keys(bad).length) return { bad };
-  return { input: { title: form.title.trim(), purpose: form.purpose.trim(), ...fromKey(project), type: form.type, parent: form.parent } };
+  const note = form.note ? { note: form.note.id } : {};
+  return { input: { title: form.title.trim(), purpose: form.purpose.trim(), ...fromKey(project), type: form.type, parent: form.parent, ...note } };
 }
 
 // ---- 表 ----
@@ -92,6 +109,8 @@ let bad = {};
 let now = null; // {view, choices, leads, env}：最近一次重畫拿到的
 let open = null; // 開著的那張：{box, parts, seen, focus}
 let told = null; // 最近一次在開著的表裡畫出來過的結果
+let asking = null; // 〔開成工作〕遇到表裡有別的字：等你選換不換的那條記下的事
+let unlinked = null; // 原本連的那條記下的事送出前就不在清單上了：那條的那句，表上寫明這張會當一般工作送出
 // 打開時已經有的結果，哪些算舊的、不用再寫：成功的，與畫給使用者看過的「沒成功」。
 // 關著的時候才到的「沒成功」要寫出來；送出中的也照寫，結果到了才接得上。
 export const oldResult = (r, shown) => (r?.phase === 'ok' || (r?.phase === 'bad' && r === shown) ? r : null);
@@ -107,6 +126,20 @@ export function renderNew(view, model, env) {
   if (open) paint();
 }
 
+// 〔開成工作〕：把表換成那條的內容再打開；表裡有別的沒送出的字就照原本的打開，說明那行問你換不換。
+export function openFromNote(n) {
+  if (!now || !typesOf(now.choices).length) return;
+  if (dirty(form, n)) asking = n;
+  else {
+    form = noteForm(form, n);
+    asking = null;
+    unlinked = null;
+    if (open) refill();
+  }
+  if (open) paint();
+  else show();
+}
+
 function show() {
   if (open || !typesOf(now.choices).length) return;
   form = prefill(form, now.choices, now.leads, now.env.pick);
@@ -117,6 +150,7 @@ function show() {
   open.parts.title.focus();
 }
 function hide() {
+  asking = null;
   now.env.on.moved();
   gone();
 }
@@ -152,6 +186,7 @@ function build() {
   parts.parent = h('select', { ...attrs('parent', 'change'), 'aria-describedby': null });
   parts.whys = h('ul', { class: 'nw-whys' });
   parts.foot = h('div', { class: 'nw-foot' });
+  parts.note = h('div', { class: 'nw-note', 'aria-live': 'polite' });
   // 送出中整張停用：成功後會清空，這時打的字會不見。
   parts.all = h('fieldset', { class: 'nw-body' },
     field('title', '要做什麼', parts.title), field('purpose', '為什麼要做', parts.purpose),
@@ -159,7 +194,7 @@ function build() {
     h('div', { class: 'nw-two' }, field('project', '專案', parts.project), field('parent', '放在哪條指揮線底下（選填）', parts.parent)), parts.whys);
   const box = h('dialog', { class: 'drawer enter nw', 'aria-labelledby': 'nw-name' },
     h('header', { class: 'dbar' }, h('h2', { id: 'nw-name' }, '新增工作'), h('button', { class: 'ib sp', type: 'button', 'aria-label': '關閉', on: { click: hide } }, icon('w-close', ''))),
-    parts.all, parts.foot);
+    parts.note, parts.all, parts.foot);
   // 點表外面就關。在表裡按下、拖到外面才放開（選字）的不算。
   const outside = (e) => e.target === box && e.clientX < box.getBoundingClientRect().left;
   let from = false;
@@ -208,8 +243,42 @@ function paint() {
     fill(parts[`${key}Bad`], bad[key] ?? null);
     parts[key].setAttribute('aria-invalid', String(!!bad[key]));
   }
+  noteLine(view);
   foot(view, env);
 }
+
+// 表頭下面那行：從哪一條記下的事開的、〔不連這條〕；或表裡有別的字時問換不換；或原本連的那條已經不在清單上。
+function noteLine(view) {
+  const notes = Array.isArray(view.snapshot?.notes) ? view.snapshot.notes : null;
+  const busy = ['start', 'hold'].some((key) => isPending({ code: 'B92', scope: SCOPE, key }));
+  // 表開著時那條被 AI 處理掉：清掉連結，不然之後每次送出都被退。送出中不清：這一送本來就會讓它離開清單。
+  if (form.note && notes && !busy && !notes.some((n) => n?.id === form.note.id)) {
+    unlinked = form.note.line;
+    form = { ...form, note: null };
+  }
+  if (asking && notes && !notes.some((n) => n?.id === asking.id)) asking = null;
+  const act = (label, key, onClick) => h('button', { class: 'btn sm line', type: 'button', 'data-k': `new:note:${key}`, on: { click: onClick } }, label);
+  const say = (text, ...acts) => [h('p', {}, text), acts.length ? h('div', { class: 'nw-note-acts' }, acts) : null];
+  const line = asking ? say(`表裡還有沒送出的字。要換成「${short(noteForm(form, asking).note.line)}」嗎？`,
+    act('換成這條', 'swap', () => { form = noteForm(form, asking); asking = null; unlinked = null; bad = {}; open.keys = {}; refill(); paint(); }),
+    act('保留原本的', 'keep', () => { asking = null; paint(); }))
+    : form.note ? say(`這張是從記下的事開的：「${short(form.note.line)}」，送出後它會從清單拿掉`,
+      act('不連這條', 'unlink', () => { form = { ...form, note: null }; paint(); }))
+      : unlinked ? say(`原本連的「${short(unlinked)}」已經不在清單上，這張會當一般工作送出`) : null;
+  once('note', [asking?.id ?? null, form.note?.id ?? null, unlinked], () => fill(open.parts.note, line));
+  open.parts.note.hidden = !line;
+}
+
+// 換成別條記下的事之後，把打好的字放回輸入格（平常表開著不重建，字由使用者自己打）。
+function refill() {
+  open.parts.title.value = form.title;
+  open.parts.purpose.value = form.purpose;
+}
+
+const short = (v) => {
+  const s = [...String(v).replace(/\s+/g, ' ').trim()];
+  return s.length > 24 ? `${s.slice(0, 24).join('')}…` : s.join('');
+};
 
 function foot(view, env) {
   const { parts, box } = open;
@@ -234,6 +303,7 @@ function foot(view, env) {
       list: { B92: { can: true } }, scope: SCOPE, key, input: read(start), attrs: { 'data-k': `new:${key}` },
       onOk: (reply) => {
         form = { ...emptyForm(), type: form.type };
+        unlinked = null;
         gone();
         if (Number.isFinite(reply.job?.id)) env.on.open(reply.job.id);
       },

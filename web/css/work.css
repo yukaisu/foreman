@@ -627,13 +627,17 @@ button.crumb{text-decoration:underline;text-decoration-color:var(--edge-3);text-
 .nt-none{padding:12px 2px}
 .nt-g{border:1px solid rgba(170,198,224,.26);border-radius:9px;background:rgba(40,54,66,.45)}
 .nt-g+.nt-g{margin-top:10px}
-.nt-g>summary{display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:9px;cursor:pointer;list-style:none}
-.nt-g>summary::-webkit-details-marker{display:none}
-.nt-g>summary>.ic{width:11px;height:11px;color:var(--ink-2);transition:transform .18s var(--ease)}
-.nt-g[open]>summary>.ic{transform:rotate(90deg)}
-.nt-g>summary:hover{background:rgba(170,198,224,.08)}
-.nt-g>summary b{font-size:15px;overflow-wrap:anywhere}
-.nt-g>summary .n{color:var(--ink-3);font-weight:600}
+.nt-h{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding-right:12px;border-radius:9px}
+.nt-h:hover{background:rgba(170,198,224,.08)}
+.nt-fold{flex:1 1 12em;min-width:0;display:flex;align-items:center;gap:10px;min-height:44px;padding:10px 0 10px 14px;border:0;border-radius:9px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.nt-fold>.ic{flex:none;width:11px;height:11px;color:var(--ink-2);transition:transform .18s var(--ease)}
+.nt-fold[aria-expanded="true"]>.ic{transform:rotate(90deg)}
+.nt-fold:focus-visible{outline:2px solid var(--gold);outline-offset:-2px}
+.nt-fold b{font-size:15px;overflow-wrap:anywhere}
+.nt-fold .n{flex:none;color:var(--ink-3);font-weight:600}
+.nt-h .talk{margin-left:auto;padding:4px 0}
+.nt-body>.raw:not([hidden]){margin:0 14px 10px;user-select:all}
+.nt-acts{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
 .sb .nt-g ul.it{margin:0}
 .nt-g .it li{padding:10px 14px}
 .nt-g .wt{flex-basis:160px}
@@ -644,4 +648,4 @@ button.crumb{text-decoration:underline;text-decoration-color:var(--edge-3);text-
 .nt-more>summary:hover{background:rgba(170,198,224,.08)}
 .nt-more[open] .mo,.nt-more:not([open]) .less{display:none}
 .nt-gone{margin-top:18px}
-@media (prefers-reduced-motion:reduce){.nt-g>summary>.ic{transition:none}}
+@media (prefers-reduced-motion:reduce){.nt-fold>.ic{transition:none}}

@@ -133,7 +133,12 @@ enum Request {
         SyncSender<Result<Option<DigestOpened>, StoreError>>,
     ),
     /// 新面板開一件工作、把一件升級成子專案（規則在 `lane.rs`）。
-    LaneNew(Box<LaneNew>, SyncSender<Result<LaneOpened, StoreError>>),
+    /// 新面板開一件；第二格是從哪一條記下的事開的（〔開成工作〕），一般開的是 `None`。
+    LaneNew(
+        Box<LaneNew>,
+        Option<i64>,
+        SyncSender<Result<LaneOpened, StoreError>>,
+    ),
     LaneWrap(Box<LaneWrap>, SyncSender<Result<LaneWrapped, StoreError>>),
     /// 把處理過的一件拿回來（規則在 `leftovers.rs`）。
     TakeBack(Box<TakeBackAct>, SyncSender<Result<TookBack, StoreError>>),
@@ -586,7 +591,17 @@ impl Handle {
 
     /// 新面板開一件工作；剛開過一樣的回那件、不再開。不收回 `LaneRefused`。新開的發那件與它上面那件的通知。
     pub fn open_lane_job(&self, act: LaneNew) -> Result<LaneOpened, StoreError> {
-        self.ask(|reply| Request::LaneNew(Box::new(act), reply))
+        self.open_lane_job_from(act, None)
+    }
+
+    /// 同上，從記下的事的 `note` 那條開：開好同一筆把那條記成開成這件；那條已經不在清單上回 `LaneRefused`、不開。
+    /// 有 `note` 的另發整頁的通知（清單少一條）。
+    pub fn open_lane_job_from(
+        &self,
+        act: LaneNew,
+        note: Option<i64>,
+    ) -> Result<LaneOpened, StoreError> {
+        self.ask(|reply| Request::LaneNew(Box::new(act), note, reply))
     }
 
     /// 把一件升級成子專案。修改次數對不上回 `Stale`，不收回 `LaneRefused`，都什麼都沒寫。成功發兩件的通知。
@@ -1048,12 +1063,13 @@ fn serve(
                         .collect()
                 });
             }
-            Request::LaneNew(act, reply) => {
-                let result = apply::lane::open_new(&mut conn, clock(), &act);
+            Request::LaneNew(act, note, reply) => {
+                let result = apply::lane::open_new(&mut conn, clock(), &act, note);
                 out.answer(&mut conn, reply, result, |o| {
                     let own = o.new.then(|| job_changed(o.job, o.version));
                     let lead = o.lead.map(|(id, version)| job_changed(id, version));
-                    own.into_iter().chain(lead).collect()
+                    let page = note.map(|_| Changed::Page);
+                    own.into_iter().chain(lead).chain(page).collect()
                 });
             }
             Request::LaneWrap(act, reply) => {
