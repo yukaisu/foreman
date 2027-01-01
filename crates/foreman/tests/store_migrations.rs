@@ -328,7 +328,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "071_dues",
-        "073beee156174c061fc7b26a7afc698f677acfbb4ce48e6434b628e390d42747",
+        "bd85f78512fe8e75c3bc1563e969c8de27dcdedd0c382c007aeec4f5ff53046e",
     ),
 ];
 
@@ -467,6 +467,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (68, BUILT_V18),
     (69, BUILT_V18),
     (70, BUILT_V18),
+    (71, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1777,7 +1778,7 @@ fn build_sample(db: &Path) -> String {
             })
             .unwrap();
         }
-        // 截止日（第 70 版起）：工作 1 填了又改，留兩列，最新那列算數。改截止日不加版本號，兩次比的是同一個。
+        // 截止日（第 71 版起）：工作 1 填了又改，留兩列，最新那列算數。改截止日不加版本號，兩次比的是同一個。
         let seen = readable(Reader::open(db).unwrap().job(1).unwrap().unwrap())
             .row
             .version;
