@@ -28,7 +28,7 @@ const COUNTS: [(&str, usize); 6] = [
     ("dropped", 80),
 ];
 
-/// 本週裡的指揮線件數，與每件底下的子工作件數（都算在本週那 39 件裡）。
+/// 本週裡的指揮線件數，與每件底下的子工作件數（都算在本週那 40 件裡）。
 const UMBRELLAS: usize = 2;
 const CHILDREN_EACH: usize = 3;
 

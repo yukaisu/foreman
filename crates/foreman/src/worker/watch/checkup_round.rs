@@ -145,13 +145,16 @@ impl<V: Services> Watcher<V> {
             }
         };
         for c in open {
-            let why = "這次控制程式沒開查原因（不是用 --ai claude 開的），沒有人會來查".to_string();
-            self.check_end(
-                now,
-                &c,
-                To::GaveUp(Fault::Outside),
-                Err(NotFound { why, did: None }),
-            )?;
+            // 工作已經不停在這次（按了重試、放棄）照正常模式記略過；讀不到的這一輪不動。
+            let (to, why) = match self.still_here(&c) {
+                Here::Yes => (
+                    To::GaveUp(Fault::Outside),
+                    "這次控制程式沒開查原因（不是用 --ai claude 開的），沒有人會來查".to_string(),
+                ),
+                Here::No(why) => (To::Skipped, why),
+                Here::Unknown => continue,
+            };
+            self.check_end(now, &c, to, Err(NotFound { why, did: None }))?;
         }
         Ok(())
     }

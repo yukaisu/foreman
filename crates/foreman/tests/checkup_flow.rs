@@ -1302,3 +1302,15 @@ fn nobody_checks_gives_up_at_once() {
     );
     assert_eq!(state(&r), "failed", "沒人會查，照常列給你");
 }
+
+/// 不派人查、停下後還沒巡就按了重試：那一列照正常模式記略過，不算沒查出來。
+#[test]
+fn nobody_checks_skips_a_retried_stop() {
+    let mut r = rig("nobody-checks-retried", quick);
+    r.cfg.checkups = None;
+    r.restart();
+    let (job, run) = r.stopped();
+    r.retried(job, run);
+    r.tick();
+    assert_eq!(r.state(job, run), State::Skipped);
+}
