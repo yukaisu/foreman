@@ -1511,6 +1511,197 @@ fn a_leftover_keeps_the_job_waiting_after_the_merge() {
     assert_eq!(r.stop(job), Some(("wrap-up".to_string(), Why::WrapUp)));
 }
 
+/// 授權與 PR 那兩張表這件的每一列，照欄位排成字。
+fn grants_and_prs(db: &Path, job: JobId) -> Vec<String> {
+    let mut out = query(
+        db,
+        &format!(
+            "SELECT what || '|' || given || '|' || coalesce(head, '') || '|' || at FROM grants WHERE job_id = {job} ORDER BY what"
+        ),
+    );
+    out.extend(query(
+        db,
+        &format!("SELECT state || '|' || coalesce(approved_head, '') || '|' || coalesce(carried_head, '') || '|' || coalesce(agreed_head, '') FROM prs WHERE job_id = {job}"),
+    ));
+    out
+}
+
+/// 合併之後交接那格（最後一格）才把〔對話〕的一句分成「還在談」：已經合掉的 PR 與授權都不被動到（`grant::withdraw` 遇到已合併直接回），
+/// 工作照第二段停在收尾等你說定，不自己結束。
+#[test]
+fn settle_at_end_talking_found_at_the_handoff_leaves_the_merged_pr_alone() {
+    let db = Rc::new(RefCell::new(PathBuf::new()));
+    let place = db.clone();
+    let seen: Rc<RefCell<Option<Vec<String>>>> = Rc::default();
+    let at_handoff = seen.clone();
+    let mut plain = ai(|dir, _| write(dir, "a.txt", "1\n"));
+    let mut r = rig("talk-after-merge", Some(&[]), move |o| {
+        let mut a = plain(o);
+        if o.step_name == "handoff" {
+            assert_eq!(o.to_sort.len(), 1, "交接那格沒請它分：{:?}", o.to_sort);
+            at_handoff.replace(Some(grants_and_prs(&place.borrow(), o.job)));
+            a.form["said_sorted"] =
+                json!([{"words": [1], "kind": "talking", "gist": "匯出的欄位之後再談"}]);
+        }
+        a
+    });
+    db.replace(r.db.clone());
+    let job = r.started();
+    r.until_gate(job, "approve-merge");
+    r.press(job, "B24", Value::Null);
+    // 按了〔合併〕、合併那格還沒跑時才說：合併前說的審查那格就分掉了，要演的是合併之後才分出來的。
+    let c = rusqlite::Connection::open(&r.db).unwrap();
+    let sql = "INSERT INTO chat (job_id, who, text, at) VALUES (?1, 'you', ?2, ?3)";
+    c.execute(
+        sql,
+        rusqlite::params![job, "匯出的欄位我之後想好再跟你說", cmd_job::now()],
+    )
+    .unwrap();
+    assert_eq!(r.stop(job), Some(("wrap-up".to_string(), Why::WrapUp)));
+    assert_eq!(r.merged(), 1);
+    let before = seen.borrow().clone().expect("沒走到交接那格");
+    assert_eq!(
+        grants_and_prs(&r.db, job),
+        before,
+        "分成還在談動到了已合併的 PR 或授權"
+    );
+    let kinds = query(
+        &r.db,
+        &format!("SELECT kind FROM said_sorted WHERE job_id = {job}"),
+    );
+    assert_eq!(kinds, ["talking"]);
+}
+
+const SAID_LATE: &str = "匯出的欄名照舊，不用改";
+
+/// 按了〔合併〕才在〔對話〕說 `SAID_LATE`，交接那格把它分成「定了」，再照 `hand` 改交的（資料檔、這件）；回（場地, 這件, 停在哪）。
+fn settled_after_merge(
+    name: &str,
+    hand: impl Fn(&mut Value, &Path, JobId) + 'static,
+) -> (Rig, JobId, Option<(String, Why)>) {
+    let db = Rc::new(RefCell::new(PathBuf::new()));
+    let place = db.clone();
+    let mut plain = ai(|dir, _| write(dir, "a.txt", "1\n"));
+    let mut r = rig(name, Some(&[]), move |o| {
+        let mut a = plain(o);
+        if o.step_name == "handoff" {
+            assert_eq!(o.to_sort.len(), 1, "交接那格沒請它分：{:?}", o.to_sort);
+            let settle = o.brief.as_ref().and_then(|b| b.settle.as_ref());
+            assert!(settle.is_some(), "交接那格沒請它交代");
+            a.form["said_sorted"] =
+                json!([{"words": [1], "kind": "settled", "gist": "匯出的欄名照舊"}]);
+            hand(&mut a.form, &place.borrow(), o.job);
+        }
+        a
+    });
+    db.replace(r.db.clone());
+    let job = r.started();
+    r.until_gate(job, "approve-merge");
+    r.press(job, "B24", Value::Null);
+    let c = rusqlite::Connection::open(&r.db).unwrap();
+    let sql = "INSERT INTO chat (job_id, who, text, at) VALUES (?1, 'you', ?2, ?3)";
+    c.execute(sql, rusqlite::params![job, SAID_LATE, cmd_job::now()])
+        .unwrap();
+    let stop = r.stop(job);
+    (r, job, stop)
+}
+
+/// 交接那格交的那一行：新分出來的第 1 筆寫回「匯出的欄名」。
+fn tell_where(form: &mut Value) {
+    form["settled"] = json!([{"rows": [1], "topic": "匯出的欄名", "body": "照舊，不用改"}]);
+}
+
+fn handoff_text(r: &Rig, job: JobId) -> String {
+    let sql = format!(
+        "SELECT body FROM texts WHERE job_id = {job} AND kind = 'handoff' ORDER BY run DESC, entry DESC LIMIT 1"
+    );
+    query(&r.db, &sql).concat()
+}
+
+/// 改程式、小修的交接 AI 交代了：交上來當下就寫進去，交接全文最後列出去了哪裡，收尾不因為這條擋、照常結束。
+#[test]
+fn settle_at_end_a_small_fix_tells_where_at_the_handoff_and_ends() {
+    let (r, job, stop) = settled_after_merge("settle-told", |form, _, _| tell_where(form));
+    assert_eq!(stop, None, "交代了還停著");
+    let view = Reader::open(&r.db).unwrap().settled_of(job).unwrap();
+    assert!(view.left.is_empty(), "{:?}", view.left);
+    let main: Vec<_> = (view.main.iter())
+        .map(|(ns, f, _)| (ns.clone(), f.topic.clone(), f.body.clone()))
+        .collect();
+    assert_eq!(
+        main,
+        [(
+            vec![1],
+            "匯出的欄名".to_string(),
+            "照舊，不用改".to_string()
+        )]
+    );
+    let text = handoff_text(&r, job);
+    assert!(
+        text.contains("## 談定的事去了哪裡（已經寫進去）\n寫回這件（沒有主線）：\n  - 匯出的欄名：照舊，不用改（S1）"),
+        "{text}"
+    );
+    let sha = query(
+        &r.db,
+        &format!("SELECT sha FROM texts WHERE job_id = {job} AND kind = 'handoff'"),
+    );
+    let sum = foreman_core::snapshot::fingerprint(text.as_bytes());
+    assert_eq!(sha, [sum], "指紋要是接好之後的");
+}
+
+/// 交接 AI 分成「定了」卻沒交代（假的工人不補問）：交接照收、全文沒有那段，照第二段停在收尾等人補。
+#[test]
+fn settle_at_end_a_small_fix_that_does_not_tell_waits_at_wrap_up() {
+    let (r, job, stop) = settled_after_merge("settle-silent", |_, _, _| {});
+    assert_eq!(stop, Some(("wrap-up".to_string(), Why::WrapUp)));
+    let view = Reader::open(&r.db).unwrap().settled_of(job).unwrap();
+    assert_eq!(view.left.iter().map(|e| e.n).collect::<Vec<_>>(), [1]);
+    assert_eq!(view.refused, None);
+    let text = handoff_text(&r, job);
+    assert!(text.starts_with("handoff第 1 次寫的handoff"), "{text}");
+    assert!(!text.contains("談定的事去了哪裡"), "{text}");
+}
+
+/// 交件前這件的同一個主題已經有別的內容（演別件先寫了）、AI 沒寫換掉：主線那邊不收，只退掉這份；
+/// 交接全文、合併照收，全文寫「沒存進去」，停在收尾，`job settled` 印得出原因。
+#[test]
+fn settle_at_end_a_refused_copy_keeps_the_handoff_and_says_why() {
+    let (r, job, stop) = settled_after_merge("settle-refused", |form, db, job| {
+        let c = rusqlite::Connection::open(db).unwrap();
+        let topic = "匯出的欄名";
+        let sql = "INSERT INTO mainline_settled (job_id, topic, key, body, at) VALUES (?1, ?2, ?3, ?4, 1)";
+        let key = foreman::store::topic_key(topic);
+        c.execute(sql, rusqlite::params![job, topic, key, "改成英文"])
+            .unwrap();
+        tell_where(form);
+    });
+    assert_eq!(stop, Some(("wrap-up".to_string(), Why::WrapUp)));
+    assert_eq!(r.merged(), 1);
+    let view = Reader::open(&r.db).unwrap().settled_of(job).unwrap();
+    assert_eq!(view.left.iter().map(|e| e.n).collect::<Vec<_>>(), [1]);
+    let why = view.refused.expect("沒記下存不進去的原因");
+    assert!(why.starts_with("第 1 行"), "{why}");
+    let text = handoff_text(&r, job);
+    assert!(text.starts_with("handoff第 1 次寫的handoff"), "{text}");
+    assert!(
+        text.contains(&format!("沒存進去：{why}。這幾條照舊算還沒交代（S1）")),
+        "{text}"
+    );
+    let body = "SELECT body FROM mainline_settled ORDER BY id";
+    assert_eq!(query(&r.db, body), ["改成英文"], "退掉的那份不能留下一半");
+    let out = foreman_says(&[
+        "job",
+        "settled",
+        &job.to_string(),
+        "--db",
+        r.db.to_str().unwrap(),
+    ]);
+    assert!(
+        out.contains(&format!("最後一格的 AI 交的去處沒存進去：{why}")),
+        "{out}"
+    );
+}
+
 /// 「怎樣算做完」用了沒人看得懂的詞：你看到之前就退回重寫（全文與短句都乾淨也一樣）。
 #[test]
 fn jargon_in_the_criteria_goes_back_before_you_see_it() {

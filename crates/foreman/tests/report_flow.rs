@@ -153,3 +153,9 @@ fn a_write_protected_project_can_be_read_and_copied() {
     assert_eq!(rig.panel(job)["denied"]["total"], 1, "該只擋下寫的那一次");
     rig.nothing_touched_the_project(job);
 }
+
+/// 〔對話〕說的一句，寫結論那格分得到類；分成還在談時授權沒變、照常停在看結論那一關。
+#[test]
+fn settle_at_end_a_measurement_sorts_a_chat_line_when_concluding() {
+    take_common::a_chat_line_is_sorted_at_the_end("report", "do");
+}

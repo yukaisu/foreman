@@ -19,14 +19,14 @@ use super::message::{
 };
 use super::outputs::MOCKUPS;
 use super::prevent;
-use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SHOTS_DIR, TO_USER};
+use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SETTLED_FILE, SHOTS_DIR, TO_USER};
 use crate::engine::program::github::ci_log::{LogLine, OrderCi};
 use crate::engine::program::github::ci_now::{Told, told};
 use crate::engine::program::github::title;
 use crate::guard::helpers::AT_ONCE;
 use crate::store::sorted::{GIST_MAX, SHORT_MAX, short_quote};
 use crate::store::talks::writes_from_talk;
-use crate::store::{Elsewhere, GoalChanged, said_before};
+use crate::store::{Elsewhere, GoalChanged, OrderSettle, said_before};
 use crate::taipei::{day_clock, month_day};
 use foreman_core::card::{self, Card};
 use foreman_core::said::{
@@ -54,6 +54,10 @@ pub const TO_SORT_TITLE: &str = "## 使用者說過、還沒分類的話";
 
 /// 不分不算漏的那幾句，印在句子後面。
 pub const MAY_SKIP: &str = "〔可以不分〕";
+
+/// 談定的事要交代去處那段的開頭與「還沒交代的」那一行。假 AI 看到就全部交代成只管這件（`fake_ai.rs`）。
+pub const SETTLE_TITLE: &str = "- 談定的事要交代去處";
+pub const SETTLE_LEFT: &str = "還沒交代的：";
 
 /// 說明卡那段的標題。假 AI 看到它就交一張（`fake_ai.rs`）。
 pub const CARD_TITLE: &str = "## 說明卡";
@@ -993,6 +997,9 @@ fn leftovers_text(brief: Option<&OrderBrief>) -> String {
     let batch = brief.map_or_else(String::new, |b| batch_text(&b.batch));
     let elsewhere = brief.and_then(|b| b.elsewhere.as_ref());
     let elsewhere = elsewhere.map_or_else(String::new, elsewhere_text);
+    let settle = brief
+        .and_then(|b| b.settle.as_ref())
+        .map_or_else(String::new, settle_text);
     format!(
         "- 剩下的事：放進 leftovers，一件一筆，沒有就交空陣列 []。結果填不過時也要交；重做這一格時，把還沒處理的完整再列一次。\n\
          \u{20}\u{20}{kinds}\n\
@@ -1006,7 +1013,56 @@ fn leftovers_text(brief: Option<&OrderBrief>) -> String {
          \u{20}\u{20}跟別件放一起、或併進舊的塊，都要用 block_why 寫一句為什麼，講得出是哪一個決定、或哪一份東西；寫不出來就分開。\n\
          \u{20}\u{20}同專案還沒談完的塊：\n{blocks}\
          \u{20}\u{20}填 ai 的程式會收進小事清單、湊成一批去做。每一件先跟下面清單上的逐件對，修好那件就等於修好這件的是同一件事：照樣填 ai，same_as 寫那件的號，不要填 drop。\n\
-         \u{20}\u{20}同專案小事清單上還沒做的：\n{chores}{elsewhere}{batch}"
+         \u{20}\u{20}同專案小事清單上還沒做的：\n{chores}{elsewhere}{batch}{settle}"
+    )
+}
+
+/// 談定的事要交代去處（`settle.rs` 照這裡寫的查，改一邊要改兩邊）。派工單沒帶 `settle` 時整段不印。
+fn settle_text(settle: &OrderSettle) -> String {
+    let left: String = (settle.left.iter())
+        .map(|l| {
+            format!(
+                "    - S{}：{}（{} 說的：「{}」）\n",
+                l.n,
+                l.gist,
+                month_day(l.at),
+                plain(&l.quote)
+            )
+        })
+        .collect();
+    let left = if left.is_empty() {
+        "    （現在沒有）\n".to_string()
+    } else {
+        left
+    };
+    let line = match &settle.line {
+        Some(name) => format!("主線「{name}」"),
+        None => "這件（沒有主線）".to_string(),
+    };
+    let topics: String = (settle.topics.iter())
+        .map(|t| format!("    - {}\n", t.topic))
+        .collect();
+    let topics = match (&settle.file, topics.is_empty()) {
+        (_, true) => "    （現在沒有）\n".to_string(),
+        (Some(f), false) => format!(
+            "{topics}    每個主題現在寫什麼、哪天誰定的，在 {FROM_USER}/{SETTLED_FILE}（{} 行），要比對時去讀。\n",
+            f.lines
+        ),
+        (None, false) => topics,
+    };
+    format!(
+        "{SETTLE_TITLE}：放進 settled，一行一筆。之後的 AI 才查得到上次定了什麼。\n\
+         \u{20}\u{20}要交代的：下面還沒交代的每一條，加上你這次在 said_sorted 分成定了的每一筆（新開的、改既有一條的都算；\
+         這次改成不是定了的不用交代）。每一條剛好交代一次，一行可以包好幾條。\n\
+         \u{20}\u{20}{SETTLE_LEFT}\n{left}\
+         \u{20}\u{20}兩種寫法：\n\
+         \u{20}\u{20}\u{20}\u{20}寫回{line}：{{\"said\":[1],\"rows\":[2],\"topic\":\"主題\",\"body\":\"定了什麼，一兩句白話\"}}，之後別件工作也要照做的用這種。\n\
+         \u{20}\u{20}\u{20}\u{20}只管這件：{{\"said\":[3],\"only_here\":\"為什麼只跟這件有關\"}}。\n\
+         \u{20}\u{20}said 寫上面的 S 編號；rows 寫你這次交的 said_sorted 第幾筆（從 1 算），新分出來的還沒有 S 編號就用它；\
+         用 change_row 串起來的幾筆算同一條，只寫其中一筆。\n\
+         \u{20}\u{20}現有的主題：\n{topics}\
+         \u{20}\u{20}同一個主題已經有定案、這次是改掉它，加 \"replace\":true；不能拿比較早說的換掉比較晚說的。\
+         同一份裡一個主題只寫一行。寫回的內容會列在交接全文最後面給使用者看。\n"
     )
 }
 

@@ -406,6 +406,72 @@ pub const SAVES: &str =
 pub const SAVES_AGAIN: &str =
     "fake: sh mkdir -p foreman-to-user; echo 重寫的結論 > foreman-to-user/結論.md";
 
+/// 題目拿掉「使用者說過、還沒分類的話」那段：寫結論那格也請它分類，那段會把他說的再列一次，數「交給 AI 幾次」時不算。
+pub fn without_sorting(text: &str) -> String {
+    let title = foreman::worker::parts::TO_SORT_TITLE;
+    let Some((before, rest)) = text.split_once(title) else {
+        return text.to_string();
+    };
+    let (_, after) = rest.split_once("過不過照原本的規矩判。\n").unwrap();
+    format!("{before}{after}")
+}
+
+/// 劇本：交結論（沒有剩下的事），另外把題目列的第一句要分的話分成「還在談」。
+pub fn wraps_talking(gist: &str) -> String {
+    let form = json!({"texts": [{"kind": "handoff", "body": "結論全文"}],
+        "summary": {"delivered": "決定不換"}, "leftovers": [],
+        "said_sorted": [{"words": [1], "kind": "talking", "gist": gist}]});
+    format!("fake: form {form}")
+}
+
+/// 授權與 PR 那幾張表這件工作的每一列，照欄位排成字：比前後有沒有人動過。
+pub fn grants_and_prs(rig: &Rig, job: JobId) -> Vec<String> {
+    let conn = rusqlite::Connection::open(&rig.db).unwrap();
+    let mut out = Vec::new();
+    for sql in [
+        "SELECT what || '|' || given || '|' || coalesce(head, '') || '|' || at FROM grants WHERE job_id = ?1 ORDER BY what",
+        "SELECT coalesce(approved_head, '') || '|' || coalesce(carried_head, '') || '|' || coalesce(agreed_head, '') FROM prs WHERE job_id = ?1",
+    ] {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let rows = stmt.query_map([job], |r| r.get::<_, String>(0)).unwrap();
+        out.extend(rows.map(Result::unwrap));
+    }
+    out
+}
+
+/// 討論、量測走到寫結論那格時，中途在〔對話〕說的一句由那格分類（前面沒有審查那一格）；分成「還在談」時，
+/// 收回合併同意那段（`grant::withdraw`）對沒有合併的表什麼都不寫：授權、PR 那幾張表沒變，照常停在看結論那一關。
+pub fn a_chat_line_is_sorted_at_the_end(table: &str, first: &str) {
+    let mut rig = Rig::new(&format!("{table}-sort-end"));
+    rig.script(first, 1, &[&take("先不要換")]);
+    let gist = "排序下週再談";
+    rig.script("conclude", 1, &[SAVES, &wraps_talking(gist)]);
+    let job = rig.open(table, "demo");
+    rig.until_look(job);
+    let said = "排序那件我下週想清楚再跟你談";
+    let (text, now) = (said.to_string(), cmd_job::now());
+    rig.h
+        .mark(foreman::store::MarkAct::Say { job, text, now })
+        .unwrap();
+    let before = grants_and_prs(&rig, job);
+    let done = rig.press(job, "B19", "take_accept", Value::Null);
+    assert_eq!(done["ok"], true, "{done}");
+    rig.until_conclusion(job);
+    let asked = rig.asked("conclude", 1);
+    let title = foreman::worker::parts::TO_SORT_TITLE;
+    assert!(
+        asked.contains(title) && asked.contains(said),
+        "寫結論那格沒請它分：{asked}"
+    );
+    let kept = rig.reader().sorted(job).unwrap();
+    let kept: Vec<(&str, &str)> = kept
+        .iter()
+        .map(|e| (e.kind.as_str(), e.gist.as_str()))
+        .collect();
+    assert_eq!(kept, [("talking", gist)]);
+    assert_eq!(grants_and_prs(&rig, job), before, "分成還在談動到了授權");
+}
+
 /// 劇本：交結論與這幾件剩下的事（`kind` 都是 AI 做得了）。
 pub fn wraps(left: &[&str]) -> String {
     let left: Vec<Value> = (left.iter())

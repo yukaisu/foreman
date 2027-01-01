@@ -490,6 +490,10 @@ pub struct OrderBrief {
     /// 題目只寫位置、不列檔名（裡面可能有私人檔），請 AI 在被提到檔案時才去看（`parts.rs` 的 `push_uploads`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uploads: Option<String>,
+    /// 最後一格（交剩下的事那格）要交代的談定的事：還沒交代的每一條、主線現有主題（`store::OrderSettle`）。
+    /// 沒有還沒交代的、也沒有要分的話時是空的，派工單一字不差；題目那段見 `parts.rs` 的 `settle_text`，交件查法見 `settle.rs`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settle: Option<crate::store::OrderSettle>,
 }
 
 /// 派工單帶的編輯器筆記（`store/talks.rs`）：第幾份、何時存的、全文。
@@ -703,6 +707,49 @@ pub struct FormSaid {
     pub said_sorted_bad: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<SaidQuestion>,
+    /// 最後一格交代的談定的事去了哪裡，一行一筆；`None` 是沒交或有一筆讀不懂。合不合規矩由 `settle.rs` 查。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<Vec<SaidSettled>>,
+    /// 上面那份第幾筆讀不懂、為什麼（理由同 `said_sorted_bad`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_bad: Option<String>,
+}
+
+/// 最後一格交代的一行：引的已有的條（`said`，S 幾）與這次分類的第幾筆（`rows`，從 1 算），
+/// 寫回主線（`topic`、`body`、`replace`）或只管這件（`only_here` 寫理由），兩種只能一種。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidSettled {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub said: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_here: Option<String>,
+}
+
+impl SaidSettled {
+    /// 寫到哪裡；兩種都寫、都沒寫、寫回主線缺主題或內容的回原因。
+    pub fn to(&self) -> Result<crate::store::SettledGo, &'static str> {
+        use crate::store::SettledGo;
+        match (&self.topic, &self.body, &self.only_here) {
+            (Some(topic), Some(body), None) => Ok(SettledGo::Main {
+                topic: topic.clone(),
+                body: body.clone(),
+                replace: self.replace,
+            }),
+            (None, None, Some(why)) if !self.replace => Ok(SettledGo::Here { why: why.clone() }),
+            (_, _, Some(_)) => {
+                Err("寫回主線（topic、body、replace）跟只管這件（only_here）只能寫一種")
+            }
+            _ => Err("寫回主線要 topic 與 body 都寫；只管這件寫 only_here"),
+        }
+    }
 }
 
 /// 審查的 AI 分的一筆：題目裡的第幾句（可以好幾句）、哪一種（`said::SORTS` 的代號）、白話一句，與改哪一條。
@@ -937,6 +984,19 @@ impl FormSaid {
         });
         let said_sorted_bad =
             (!sort_bad.is_empty()).then(|| super::chat::cut(&sort_bad.join("；"), PROBLEM_CHARS));
+        // 去處照分類的讀法：有一筆讀不懂就整份當沒交、原因記著，由 `settle.rs` 請它補。
+        let mut settle_bad = Vec::new();
+        let settled = get("settled").filter(|v| !v.is_null()).map(|v| {
+            let rows = good_rows::<SaidSettled>("settled", Some(v), &mut settle_bad);
+            for (k, row) in &rows {
+                if let Err(why) = row.to() {
+                    settle_bad.push(format!("settled 第 {k} 筆：{why}"));
+                }
+            }
+            rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>()
+        });
+        let settled_bad = (!settle_bad.is_empty())
+            .then(|| super::chat::cut(&settle_bad.join("；"), PROBLEM_CHARS));
         let said = FormSaid {
             texts,
             summary,
@@ -950,6 +1010,8 @@ impl FormSaid {
             said_sorted: sorted.filter(|_| said_sorted_bad.is_none()),
             said_sorted_bad,
             questions,
+            settled: settled.filter(|_| settled_bad.is_none()),
+            settled_bad,
         };
         (said, bad)
     }

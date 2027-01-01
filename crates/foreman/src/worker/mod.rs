@@ -77,6 +77,7 @@ pub mod queue;
 pub mod quote;
 pub mod run;
 pub mod service;
+pub mod settle;
 pub mod sort;
 pub mod stall;
 pub mod talks;
@@ -95,6 +96,8 @@ pub const GIVEN_DIR: &str = "outputs";
 pub const SHOTS_DIR: &str = "shots";
 /// `FROM_USER` 底下那份專案以前踩過的坑（專案登記過才有，`lessons.rs`）。
 pub const LESSONS_FILE: &str = "lessons.md";
+/// `FROM_USER` 底下那份這條主線現在定過的事的全文（最後一格要交代去處時才有，`lessons.rs` 的 `put_settled`）。
+pub const SETTLED_FILE: &str = "定過的事.md";
 
 /// 工人正常結束：結果寫好了（含「沒做完」），或結果本來就在。
 pub const EXIT_OK: u8 = 0;

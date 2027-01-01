@@ -197,7 +197,7 @@ impl Walk {
 }
 
 /// 這一筆引的句子，照編號、不重複。
-fn words_of<'a>(order: &'a Order, row: &SaidSorted) -> Result<Vec<&'a ToSort>, String> {
+pub(super) fn words_of<'a>(order: &'a Order, row: &SaidSorted) -> Result<Vec<&'a ToSort>, String> {
     let nos: BTreeSet<usize> = row.words.iter().copied().collect();
     let find = |n: usize| {
         (order.to_sort.iter().find(|s| s.no == n))
@@ -208,7 +208,7 @@ fn words_of<'a>(order: &'a Order, row: &SaidSorted) -> Result<Vec<&'a ToSort>, S
 
 /// 全是〔可以不分〕的、又沒說要改哪條：當沒交，不請它補也不存（「謝謝」填隨口就是這種）。
 /// 填還在談的照收：只會多擋。
-fn dropped(words: &[&ToSort], row: &SaidSorted) -> bool {
+pub(super) fn dropped(words: &[&ToSort], row: &SaidSorted) -> bool {
     let alone = row.change.is_none() && row.change_row.is_none();
     alone && row.kind != TALKING && words.iter().all(|w| w.optional)
 }
@@ -221,9 +221,15 @@ fn fills_gist(words: &[&ToSort], row: &SaidSorted) -> bool {
 /// 換成要存的：編號換回是哪一句，`change_row` 換成指到哪一筆，當沒交的拿掉。沒分好的整份不留。
 /// 先照原來的位置記每一筆換到哪，再拿掉當沒交的：順序反了會指錯筆。
 pub fn rows(order: &Order, form: &FormSaid) -> Vec<Reviewed> {
+    placed(order, form).0
+}
+
+/// 同 `rows`，另回 AI 交的每一筆（`said_sorted` 的位置，從 0 算）換成存的第幾筆；當沒交的是 `None`。
+/// 最後一格交代去處時引的是 AI 交的第幾筆，存的時候要換成存的那份的位置（`watch.rs` 的 `said_of`）。
+pub fn placed(order: &Order, form: &FormSaid) -> (Vec<Reviewed>, Vec<Option<usize>>) {
     let said = form.said_sorted.as_deref().unwrap_or_default();
     if order.to_sort.is_empty() || !gaps(order, form).is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let mut out: Vec<Reviewed> = Vec::new();
     let mut place = Vec::new();
@@ -254,13 +260,20 @@ pub fn rows(order: &Order, form: &FormSaid) -> Vec<Reviewed> {
             from,
         });
     }
-    out
+    (out, place)
 }
 
 /// 補正那一輪沒重交、讀不懂、交了空的：用上一輪那份，這一輪讀不懂的原因一起丟掉。有交就整份換掉，不一句一句合：
 /// 一句分成兩筆的只重交一筆時，另一筆會不見。`fixing`：這一輪就是為了分類補的。
 /// 全是〔可以不分〕、又是為分類補的，交空的算收回填錯的。
+/// 最後一格交代的去處（`settled`）一起在這裡合：這一輪有交就整份換掉；這一輪重交了分類卻沒重交去處，不沿用上一輪的
+/// （`rows` 指的是第幾筆，可能已經指到別筆），當成沒交，由 `settle.rs` 算進這一格沒做完。
 pub fn keep_last(form: &mut FormSaid, before: &mut FormSaid, order: &Order, fixing: bool) {
+    let last_settle = (before.settled.take(), before.settled_bad.take());
+    let resorted = form.said_sorted.is_some() || form.said_sorted_bad.is_some();
+    if form.settled.is_none() && form.settled_bad.is_none() && !resorted {
+        (form.settled, form.settled_bad) = last_settle;
+    }
     let last = (before.said_sorted.take(), before.said_sorted_bad.take());
     let empty = form.said_sorted.as_ref().is_some_and(Vec::is_empty);
     let given = form.said_sorted.is_some() && !empty;

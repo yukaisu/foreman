@@ -92,6 +92,7 @@ use super::polish;
 use super::prevent;
 use super::proof;
 use super::quote;
+use super::settle;
 use super::sort;
 use super::talks::{read_talks, remember};
 use super::{EXIT_KILLED, EXIT_OK, EXIT_WRITE_FAILED};
@@ -1116,6 +1117,11 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
             _ if !problems.is_empty() => sort::gaps(&order, &form),
             _ => Vec::new(),
         };
+        // 談定的事交代得對不對（`settle.rs`）：只有說過的才查，分類有錯時它只先判不靠分類的。
+        let unsettled = match outcome {
+            Outcome::Passed { .. } => settle::gaps(&order, &form),
+            _ => Vec::new(),
+        };
         // 這一格要交的文字、短句、示意圖少了哪幾樣（`gave.rs`）。
         let work = order.ai.cwd.as_deref().unwrap_or(dir);
         let mut gave = gave::check(&order, &outcome, &form, &crit, work, &retaken);
@@ -1137,6 +1143,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 || !missing.is_empty()
                 || !pinned.is_empty()
                 || !unsorted.is_empty()
+                || !unsettled.is_empty()
                 || !problems.is_empty())
             && let Some(id) = &session
         {
@@ -1157,6 +1164,10 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 let what = format!("使用者說過的話沒分好，請 AI 補：{}", what.join("；"));
                 lock(&seen).said.again.push(what);
             }
+            if !unsettled.is_empty() {
+                let what = format!("談定的事交代得不對，請 AI 改：{}", unsettled.join("；"));
+                lock(&seen).said.again.push(what);
+            }
             let heard = lock(&chat).heard_count();
             let mut text = fix_prompt(
                 &check,
@@ -1167,6 +1178,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 &problems,
             );
             text.push_str(&sort_prompt(&unsorted, &order));
+            text.push_str(&settle::prompt(&unsettled));
             running = match resume(id, &text, None) {
                 Ok(running) => running,
                 Err(NotResumed::Start(why)) => {
@@ -1203,6 +1215,7 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
                 && gave.short.is_empty()
                 && missing.is_empty()
                 && unsorted.is_empty()
+                && unsettled.is_empty()
                 && problems.is_empty()
                 && problem(crit.criteria.as_deref().unwrap_or_default()).is_none()
             {
@@ -1253,6 +1266,10 @@ fn work(dir: &Path, switches: &mut Option<AccountWatch>) -> u8 {
         let outcome = match outcome {
             Outcome::Passed { .. } if !unsorted.is_empty() => Outcome::Broken {
                 reason: sort::still_short(&unsorted, &order, round2),
+            },
+            // 談定的事交代得不對：同上，停在這一格。
+            Outcome::Passed { .. } if !unsettled.is_empty() => Outcome::Broken {
+                reason: settle::still_wrong(&unsettled, &order, round2),
             },
             other => other,
         };
@@ -1843,11 +1860,17 @@ fn sort_prompt(gaps: &[sort::Gap], order: &Order) -> String {
     }
     let all: String = gaps.iter().map(|g| format!("- {}\n", g.say)).collect();
     // 整欄拿掉會沿用上一次那份（`sort::keep_last`），填錯的就收不回來。
-    let back = if order.to_sort.iter().all(|s| s.optional) {
-        "這幾句都可以不分：要整份收回，said_sorted 交空的清單 []，不要整欄拿掉。\n"
+    let mut back = if order.to_sort.iter().all(|s| s.optional) {
+        "這幾句都可以不分：要整份收回，said_sorted 交空的清單 []，不要整欄拿掉。\n".to_string()
     } else {
-        ""
+        String::new()
     };
+    // 去處的 rows 指的是第幾筆：分類重交了，舊的去處不沿用（`sort::keep_last`）。
+    if order.brief.as_ref().is_some_and(|b| b.settle.is_some()) {
+        back.push_str(
+            "重交 said_sorted 時 settled 也整份重交：rows 指的是第幾筆，沒重交的不沿用。\n",
+        );
+    }
     format!(
         "你交的 said_sorted（使用者說過的話分類）有 {} 處要改：\n{all}\
          照題目「使用者說過、還沒分類的話」那段改好，said_sorted 整份重交：每一筆都要，不是只交這幾句。審查的結果不用重判。\n{back}",

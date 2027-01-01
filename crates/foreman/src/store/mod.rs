@@ -68,10 +68,12 @@ pub use apply::prevent::{
     Added, AddedHow, CHECK_MUST, CHECK_TABLE, PreventAct, PreventDone, PreventWrite, RuleAt,
     rule_must,
 };
+pub use apply::settle_wait::SettleDoneAtEnd;
 /// 談定的事寫回主線、只管這件。
 pub use apply::settled::{
-    Gone, Lapse, Lapsed, MainFact, MainSettled, SettledDone, SettledGo, SettledLine, SettledView,
-    SettledWrite, topic_key,
+    Cover, Gone, Lapse, Lapsed, MainFact, MainSettled, OrderSettle, SettleFile, SettleLeft,
+    SettleTopic, SettledDone, SettledGo, SettledLine, SettledView, SettledWrite, judge_cover,
+    topic_key,
 };
 pub use apply::waits::{WHAT_MAX as WAIT_WHAT_MAX, WaitRow};
 
