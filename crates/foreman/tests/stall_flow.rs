@@ -35,7 +35,7 @@ use store_common::{send, snapshot_of, temp_dir};
 
 const SEC: Millis = 1_000;
 const MIN: Millis = 60 * SEC;
-/// 隔多久巡一次：比「控制程式停過」的門檻（測試設 20 分鐘）短，時間往後跳不會被當成停過。
+/// 隔多久巡一次：比「控制程式停過」的門檻（測試設 20 分鐘）、借出的期限（3 小時）都短，往後跳不會被當成停過或不見。
 const STEP: Millis = 5 * MIN;
 
 #[derive(Default)]
@@ -120,7 +120,6 @@ fn rig(name: &str) -> Rig {
         vec!["/opt/foreman".to_string(), "fake-ai".to_string()],
     );
     cfg.quota_pause = false;
-    // 一次往後跳 `STEP`：停過的門檻比它長、借出的期限更長，做事那支不會因為跳時間被當成不見。
     cfg.away_grace = Duration::from_secs(20 * 60);
     cfg.lease = Duration::from_secs(3 * 60 * 60);
     cfg.stalls = Some(Stalls::default());
@@ -505,16 +504,9 @@ fn stall_lookers_take_checkup_places() {
         "兩支看卡住的在看，查原因還擠進去"
     );
 
-    let set = StallWrite::Set {
-        key: quiet_key(a, arun, 1),
-        state: State::Done,
-        look: Some(Look::Fine),
-        found: None,
-        advice: None,
-        why: None,
-        now: r.t,
-    };
-    assert!(r.h.stall(set).unwrap());
+    r.sql(&format!(
+        "UPDATE stall_checks SET state = 'done', look = 'fine' WHERE job_id = {a} AND run = {arun}"
+    ));
     let end = std::time::Instant::now() + Duration::from_secs(5);
     while checkup(&r) == foreman::store::checkup::State::Todo {
         // 秒數只防卡死：等另一條執行緒把紀錄整理完。
