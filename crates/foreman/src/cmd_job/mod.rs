@@ -28,6 +28,7 @@ pub mod text;
 use crate::cmd_table::say;
 use crate::inbox::door;
 use crate::inbox::wire::Waiting;
+use crate::store::codes::{self, label};
 use crate::store::read::{Reader, ai_of};
 use crate::store::writer::{Clock, Writer};
 use crate::store::{JobId, Millis, Readable, Rearrange, RunRow, StoreError};
@@ -44,15 +45,37 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    /// 印給人照抄的一整行指令，有給 `--db` 就帶上。
+    /// 印給人照抄的一整行指令，有給 `--db` 就帶上。工作寫內部數字的換成編號（`with_codes`），兩種打進指令都收。
     pub fn cmd(&self, rest: &str) -> String {
+        let line = self.with_codes(&format!("foreman job {rest}"));
         match &self.db_flag {
-            Some(p) => format!(
-                "foreman job {rest} --db {}",
-                shell_word(&p.to_string_lossy())
-            ),
-            None => format!("foreman job {rest}"),
+            Some(p) => format!("{line} --db {}", shell_word(&p.to_string_lossy())),
+            None => line,
         }
+    }
+
+    /// 這件給人看的編號；還沒編到、資料檔讀不到時是內部的數字。
+    pub fn name(&self, job: JobId) -> String {
+        let code = self.reader().and_then(|r| r.code(job).ok().flatten());
+        label(job, code.as_deref())
+    }
+
+    /// 程式組的句子裡「工作 82」「foreman job show 82」換成編號（`codes::with_codes`）。
+    /// 有要換的才開資料檔，一句只開一次；資料檔不在、開不了就照原樣。
+    pub fn with_codes(&self, text: &str) -> String {
+        let mut reader: Option<Option<Reader>> = None;
+        codes::with_codes(text, |id| {
+            let r = reader.get_or_insert_with(|| self.reader()).as_ref()?;
+            r.code(id).ok().flatten()
+        })
+    }
+
+    /// 只能讀的連線；檔不在、開不了是 `None`。不像 `open_reader` 會替舊的資料檔升級：這裡只拿來挑字。
+    fn reader(&self) -> Option<Reader> {
+        self.db
+            .exists()
+            .then(|| Reader::open(&self.db).ok())
+            .flatten()
     }
 
     /// 同 `cmd`，換成 `foreman project …`。
@@ -469,6 +492,7 @@ pub fn report(ctx: &Ctx, e: &StoreError) -> u8 {
         other if code == 1 => format!("沒有照做：{other}"),
         other => format!("出錯：{other}"),
     };
+    let line = ctx.with_codes(&line);
     if code == 1 {
         say(&line);
     } else {

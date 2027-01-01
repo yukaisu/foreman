@@ -669,8 +669,9 @@ fn print_family(ctx: &Ctx, reader: &Reader, row: &JobRow) -> Result<(), StoreErr
 fn print_under(ctx: &Ctx, reader: &Reader, job: JobId, run: u64) -> Result<(), StoreError> {
     let ids = reader.all_children(job, run)?;
     if ids.is_empty() {
+        let under = label(job, reader.code(job)?.as_deref());
         let add = ctx.cmd(&format!(
-            "new <步驟表> --project <專案> --title \"<標題>\" --under {job} --now"
+            "new <步驟表> --project <專案> --title \"<標題>\" --under {under} --now"
         ));
         say(&format!("底下還沒有工作。要加：{add}"));
         return Ok(());

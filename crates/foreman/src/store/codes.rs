@@ -68,6 +68,91 @@ pub fn label(id: JobId, code: Option<&str>) -> String {
     code.map_or_else(|| id.to_string(), str::to_string)
 }
 
+/// `foreman job <動詞> <數字>` 裡，數字是工作的那幾個動詞。`take-back`、`settle`、`split` 接的是件號，
+/// `discuss`、`talk`、`blocks` 可能接塊號，不在這裡：換了會指到別的東西。
+const JOB_VERBS: [&str; 18] = [
+    "show",
+    "start",
+    "approve",
+    "reject",
+    "retry",
+    "give",
+    "drop",
+    "switch",
+    "switch-back",
+    "criteria",
+    "said",
+    "attach",
+    "detach",
+    "wait",
+    "hold-plan",
+    "edit",
+    "takeover",
+    "conclusion-seen",
+];
+
+/// 數字後面接這幾個字（中間可以有空白）是在數東西或講時間（「工作 3 件」「等 5 分」），不是哪件工作。
+const COUNTS: &str = "件個次分秒天";
+
+/// 程式自己寫的句子裡「工作 82」與「foreman job show 82」這種寫內部數字的地方，換成給人看的編號（`C1038`）。
+/// `code` 回那件的編號，還沒編到、查不到回 `None`，那一處照原樣留。
+/// 只給程式組的句子用：使用者與 AI 寫的內文裡的「工作 82」可能是別的意思，不要拿來過這支。
+pub fn with_codes(text: &str, mut code: impl FnMut(JobId) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, digits, after)) = next_id(rest) {
+        out.push_str(before);
+        let found = digits.parse().ok().and_then(&mut code);
+        out.push_str(found.as_deref().unwrap_or(digits));
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 下一個要換的數字：（它前面的字, 數字, 它後面的字）。沒有是 `None`。
+fn next_id(text: &str) -> Option<(&str, &str, &str)> {
+    let mut from = 0;
+    loop {
+        let (at, skip) = next_lead(&text[from..])?;
+        let start = from + at + skip;
+        let tail = &text[start..];
+        let len = tail.bytes().take_while(u8::is_ascii_digit).count();
+        let (digits, after) = tail.split_at(len);
+        let counted = after
+            .trim_start_matches(' ')
+            .starts_with(|c| COUNTS.contains(c));
+        let glued = after.starts_with(|c: char| c.is_ascii_alphanumeric());
+        if len > 0 && !counted && !glued {
+            return Some((&text[..start], digits, after));
+        }
+        from = start;
+    }
+}
+
+/// 下一個「工作 」或「foreman job <動詞> 」：（從哪裡開始, 這幾個字多長）。
+fn next_lead(text: &str) -> Option<(usize, usize)> {
+    const WORK: &str = "工作 ";
+    const JOB: &str = "foreman job ";
+    let work = text.find(WORK).map(|at| (at, WORK.len()));
+    let mut from = 0;
+    let job = loop {
+        let Some(at) = text[from..].find(JOB).map(|at| from + at) else {
+            break None;
+        };
+        let verb_at = at + JOB.len();
+        let verb = (JOB_VERBS.iter()).find(|v| text[verb_at..].starts_with(&format!("{v} ")));
+        if let Some(v) = verb {
+            break Some((at, JOB.len() + v.len() + 1));
+        }
+        from = verb_at;
+    };
+    match (work, job) {
+        (Some(w), Some(j)) => Some(if w.0 <= j.0 { w } else { j }),
+        (w, j) => w.or(j),
+    }
+}
+
 /// 這個編號是哪件工作；沒有是 `None`。
 pub(super) fn job_of(conn: &Connection, (letter, num): Code) -> Result<Option<JobId>, StoreError> {
     let sql = "SELECT job_id FROM job_codes WHERE letter = ?1 AND num = ?2";

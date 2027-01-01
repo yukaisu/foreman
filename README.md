@@ -1942,6 +1942,7 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 - 只有開著的控制程式會編。沒開時用指令開的，編號先空著，印內部的數字；控制程式開起來就補上。
 - 舊看板讀不到、或鎖剛好被占住：工作照開、編號空著，之後任何一次寫入再補。原因在系統紀錄裡那行 `工作編號先空著：…`。
 - 指令兩種都收：`foreman job show C1004`、`foreman job show 27`。
+- 程式回的話寫編號：`foreman job` 被擋的原因與叫你照抄的那行（「工作 C1038 現在是第 7 版…先 `foreman job show C1038`」）、做完的那句，網頁上按鈕被擋的原因與停下的原因，都把「工作 82」「`foreman job <動詞> 82`」換成編號。還沒編到的照寫內部數字；數東西的（「工作 3 件」）、接件號或塊號的指令（`settle`、`take-back`、`split`、`discuss`、`talk`、`blocks`）、你與 AI 寫的內文都不換。換的規則在 `store/codes.rs` 的 `with_codes`，網頁那份在 `web/js/text.js` 的 `withCodes`，兩邊的動詞清單要一起改。
 
 既有的表也加了欄位。`jobs` 的 `purpose`（目標）、`about`（說明）、`risk_why`（風險的理由）由 `job new` 寫；`questions` 的選項、背景、再討論、是人選的還是照預設到期由 AI 問題、你答題時寫（見〈AI 問你一題〉）；`jobs` 的 `know` 與 `depth`（你現在懂多少、要懂到多深）由首頁「還沒決定」那排的按鈕、或 `job new --now` 的 `--know`、`--depth` 寫，`depth` 是 `deep` 審程式時多寫一份講解、是 `skip`、`gist` 在方向確認卡上按〔方向對〕時一起勾上〔計畫審過就直接做〕；其餘還沒有程式寫：`runs.doing`（現在在做什麼）；`upgrades.skipped`（讀不回來被跳過的）與 `upgrade_items.kept_by_you`（你單獨留在舊版的）。文字種類、短句、提醒從哪來、額度算哪一段，這幾種字會再長，資料檔不擋，寫之前先問 `foreman-core` 的 `said.rs`。
 
