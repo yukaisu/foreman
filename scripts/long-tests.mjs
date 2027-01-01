@@ -320,7 +320,7 @@ const TESTS = {
   swap_kill: ['crates/foreman/migrations/', `${SRC}cmd_run.rs`, `${SRC}cmd_selfcheck.rs`, `${SRC}cmd_upgrade.rs`, `${SRC}engine/mod.rs`, `${SRC}engine/upgrade`, `${SRC}inbox/`, `${SRC}store/schema.rs`, `${SRC}worker/name.rs`, `${SRC}worker/run.rs`, `${SRC}worker/service.rs`, `${SRC}worker/watch.rs`],
   switch_forty: [`${CORE}switch.rs`, `${SRC}engine/mod.rs`, `${SRC}store/apply.rs`],
   table_versions: [`${CORE}snapshot.rs`, `${CORE}table.rs`, `${SRC}cmd_versions.rs`, `${SRC}engine/mod.rs`, `${SRC}store/read.rs`, `${SRC}store/writer.rs`, 'examples/tables/demo-gates.toml', 'examples/tables/next/demo-gates.toml', `${SRC}cli.rs`],
-  test_parallel_script: ['scripts/test-parallel.sh'],
+  test_parallel_script: ['scripts/test-parallel.sh', 'scripts/ticket.mjs'],
   timer_watch: [`${SRC}cmd_run.rs`, `${SRC}timer_watch.rs`, `${SRC}taipei.rs`],
   topic_flow: [`${SRC}engine/program/workspace/tidy.rs`, `${SRC}store/apply.rs`, `${SRC}store/chat.rs`, `${SRC}store/conclusion.rs`, `${SRC}store/grant.rs`, `${SRC}store/settle_wait.rs`, `${SRC}store/settled.rs`, `${SRC}store/sorted.rs`, `${SRC}web/press/table.rs`, `${SRC}worker/collect.rs`, `${SRC}worker/outputs.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/settle.rs`, `${SRC}worker/talks.rs`, `${SRC}worker/watch.rs`, 'tables/prompts/conclude.md', 'tables/prompts/topic/', 'tables/style/writing.md', 'tables/topic.toml'],
   typed_words: [`${SRC}cmd_job/said.rs`, `${SRC}store/sorted.rs`, `${SRC}typed.rs`],

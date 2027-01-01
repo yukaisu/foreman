@@ -58,8 +58,10 @@
 // 這台一次只跑一份（takeTurn）：不管誰叫（編輯器裡的 AI 單獨截圖、checks.sh 的瀏覽器步驟、大檢查、stage.sh promote），
 // 開瀏覽器之前先拿 /tmp/foreman-browser.lock（FOREMAN_BROWSER_LOCK 可以換，測試用），前面有人就排隊、每分鐘在 stderr 印前面是誰。
 // 不用自己包 scripts/queue.sh。GitHub 上（GITHUB_ACTIONS=true）不排。一份裡面同時開幾個瀏覽器（runTogether）不受這個限制。
-// 兩把鎖的先後：只准先拿本機檢查那把（/tmp/foreman-checks.lock，checks.sh 握著）再拿這把；握著這把的（這支與它起的程式）
+// 鎖的先後：本機檢查那把（/tmp/foreman-checks.lock，checks.sh 握著）→ 號碼牌（scripts/ticket.mjs）→ 這把。握著這把的（這支與它起的程式）
 // 不准再去拿本機檢查那把，不然兩邊互等。web/tests/web-check-lock.test.mjs 掃 scripts/web-check*.mjs 守這條。
+// 號碼牌也是先拿才拿這把：外層（checks.sh、stage.sh promote）已經有牌就直接排這把；單獨跑的先排到這把、放開、拿牌、再排一次，
+// 不拿著牌空等前面那份。
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -334,37 +336,57 @@ export async function takeTurn() {
   const start = nowS();
   let over = false;
   let said = false;
-  for (let code = await flock(lock.fd, ['-n']); code !== 0; ) {
-    if (code !== 1) {
-      const why = code === 'missing' ? '找不到 flock 指令' : typeof code === 'string' ? `排隊那支 flock 被停掉（${code}）` : `flock 結束碼 ${code}`;
-      say(`截圖檢查排隊出錯，直接跑：${why}`);
-      closeSync(lock.fd);
-      return;
+  // 排到截圖鎖（握在 lock.fd 上）回 true；出錯、排滿不等了回 false（不帶鎖照樣跑）。
+  const queue = async () => {
+    for (let code = await flock(lock.fd, ['-n']); code !== 0; ) {
+      if (code !== 1) {
+        const why = code === 'missing' ? '找不到 flock 指令' : typeof code === 'string' ? `排隊那支 flock 被停掉（${code}）` : `flock 結束碼 ${code}`;
+        say(`截圖檢查排隊出錯，直接跑：${why}`);
+        closeSync(lock.fd);
+        return false;
+      }
+      const pid = holder(lock.file);
+      const held = over ? null : heldFor(pid, lock.file);
+      if (held !== null && held > stuckS) {
+        say(`前面那份已經握了 ${span(held)}，多半卡住了：${describe(pid, lock.file)}；改排備用位置，拿到就開始（會跟卡住那份同時用處理器）`);
+        closeSync(lock.fd);
+        lock = openLock(`${lock.file}.over`);
+        if (!lock) return false;
+        over = true;
+        code = await flock(lock.fd, ['-n']);
+        continue;
+      }
+      const waited = nowS() - start;
+      if (!said) {
+        say(over ? '備用位置也有人在用，輪到就開始' : '截圖檢查排隊：這台一次只跑一份真瀏覽器檢查，前面有一份在跑，輪到就開始');
+        say(`  在跑的：${describe(pid, lock.file)}`);
+        said = true;
+      } else say(`  排了 ${span(waited)}；在跑的：${describe(pid, lock.file)}`);
+      if (waited >= GIVE_UP_S) {
+        say(`排了 ${span(waited)} 還沒輪到，不等了、照樣開始（會跟前面那份同時用處理器）`);
+        closeSync(lock.fd);
+        return false;
+      }
+      code = await flock(lock.fd, ['-w', String(Math.min(tickS, GIVE_UP_S - waited))]);
     }
-    const pid = holder(lock.file);
-    const held = over ? null : heldFor(pid, lock.file);
-    if (held !== null && held > stuckS) {
-      say(`前面那份已經握了 ${span(held)}，多半卡住了：${describe(pid, lock.file)}；改排備用位置，拿到就開始（會跟卡住那份同時用處理器）`);
-      closeSync(lock.fd);
-      lock = openLock(`${lock.file}.over`);
-      if (!lock) return;
-      over = true;
-      code = await flock(lock.fd, ['-n']);
-      continue;
-    }
-    const waited = nowS() - start;
-    if (!said) {
-      say(over ? '備用位置也有人在用，輪到就開始' : '截圖檢查排隊：這台一次只跑一份真瀏覽器檢查，前面有一份在跑，輪到就開始');
-      say(`  在跑的：${describe(pid, lock.file)}`);
-      said = true;
-    } else say(`  排了 ${span(waited)}；在跑的：${describe(pid, lock.file)}`);
-    if (waited >= GIVE_UP_S) {
-      say(`排了 ${span(waited)} 還沒輪到，不等了、照樣開始（會跟前面那份同時用處理器）`);
-      closeSync(lock.fd);
-      return;
-    }
-    code = await flock(lock.fd, ['-w', String(Math.min(tickS, GIVE_UP_S - waited))]);
+    return true;
+  };
+  // 號碼牌（scripts/ticket.mjs，這台同時最多幾件重活）：先拿牌再拿截圖鎖（先後見檔頭）。外層已經有牌（checks.sh、stage.sh promote）
+  // 就不用拿。要拿的話先照上面排到截圖鎖、馬上放開、拿牌、再排一次：不拿著牌空等前面那份截圖。號碼牌程式載入不了或出錯都照跑。
+  let ticket = null;
+  try {
+    ticket = await import('./ticket.mjs');
+    if (!ticket.needed(process.pid)) ticket = null;
+  } catch (err) {
+    say(`號碼牌出錯，這次直接跑（${err.message}）`);
+    ticket = null;
   }
+  if (ticket) {
+    if (!(await queue())) return;
+    await flock(lock.fd, ['-u']);
+    await ticket.take({ forPid: process.pid, what: 'web-check' });
+  }
+  if (!(await queue())) return;
   if (said || over) say(`輪到這一份（排了 ${span(nowS() - start)}）`);
   writeWho(lock.file);
 }

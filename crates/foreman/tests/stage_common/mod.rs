@@ -52,7 +52,15 @@ esac
 /// 兩份真瀏覽器檢查的替身（帶 `--foreman` 的是真程式那份）。`NODE_BAD`：`fixtures`／`real` 那一份先印一條問題、
 /// 再印 30 張截圖上的同一個字級問題（跟真程式那份一樣每行前面帶截圖名）、結束碼 1；`crash` 兩份都只往 stderr 印錯誤；`cannot` 兩份都回結束碼 2（沒有 playwright）。
 /// 兩份都把拿到的 `FOREMAN_BROWSER_HELD_BY` 與自己有沒有握著瀏覽器那把鎖寫進 `$STATE/browser-<fixtures|real>`。
+/// 號碼牌（`scripts/ticket.mjs take`）不記進 `$LOG`，寫進 `$STATE/ticket`；`TICKET_RC` 是它的結束碼（沒給是 0，拿到）。
 pub const NODE: &str = r##"#!/bin/sh
+# 換版替兩份截圖拿號碼牌：不記進 $LOG（程序編號每次不同），記進 $STATE/ticket，連同那時截圖鎖有沒有人握著。
+case "$1 $2" in
+"scripts/ticket.mjs take")
+  flock -n "$FOREMAN_BROWSER_LOCK" true && b=free || b=held
+  echo "$3 $4 browser=$b" >> "$STATE/ticket"
+  exit "${TICKET_RC:-0}" ;;
+esac
 echo "node $*" >> "$LOG"
 [ -n "$NODE_OPTIONS" ] && echo "node 帶著 NODE_OPTIONS=$NODE_OPTIONS" >> "$LOG"
 case "$1 $2" in
@@ -87,7 +95,7 @@ lock=no
 for fd in /proc/$$/fd/*; do
   [ "$(readlink -f "$fd")" = "$(readlink -f "$FOREMAN_BROWSER_LOCK")" ] && grep -qs '^lock:' "/proc/$$/fdinfo/${fd##*/}" && lock=yes
 done
-echo "held_by=${FOREMAN_BROWSER_HELD_BY:-無} lock=$lock" > "$STATE/browser-$which"
+echo "held_by=${FOREMAN_BROWSER_HELD_BY:-無} lock=$lock ticket=${FOREMAN_TICKET_HELD_BY:+有}${FOREMAN_TICKET_SKIP:+不排}" > "$STATE/browser-$which"
 case "$NODE_BAD" in
 "$which")
   echo "  按了沒反應：〔核准〕"
@@ -464,6 +472,9 @@ impl Site {
             // 換版替兩份真瀏覽器檢查拿的鎖：放這次的暫存資料夾，不碰這台真的那把。
             .env("FOREMAN_BROWSER_LOCK", self.dir.join("browser.lock"))
             .env_remove("FOREMAN_BROWSER_HELD_BY")
+            .env_remove("FOREMAN_TICKET_HELD_BY")
+            .env_remove("FOREMAN_TICKET_SKIP")
+            .env_remove("TICKET_RC")
             .env_remove("NO_BACKUP")
             .env_remove("CLAUDE_BAD")
             .env_remove("REBUILT")

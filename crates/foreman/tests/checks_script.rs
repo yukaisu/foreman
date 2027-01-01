@@ -81,6 +81,24 @@ case "$*" in ${BAD:-none}) [ "$n" -gt "${TIMES:-99}" ] || exit 1 ;; esac
 exit 0
 "#;
 
+/// 假的 node：挑測試那支用真的；拿號碼牌（`scripts/ticket.mjs take`）不記進 `$LOG`（帶程序編號，每次不同），
+/// 記進 `$LOG.ticket`，連同那時本機檢查那把鎖有沒有人握著；結束碼是 `TICKET_RC`（沒給是 0，拿到）。其他照 `DID`。
+const NODE: &str = r#"#!/bin/sh
+case "$1" in scripts/long-tests.mjs) exec "$REAL_NODE" "$@" ;; esac
+if [ "$1 $2" = "scripts/ticket.mjs take" ]; then
+  flock -n "$FOREMAN_CHECKS_LOCK" true 2> /dev/null && l=free || l=held
+  echo "$3 $4 checks-lock=$l pid=$PPID" >> "$LOG.ticket"
+  exit "${TICKET_RC:-0}"
+fi
+exec did node "$@"
+"#;
+
+/// 假的 cargo：照 `DID`；有設 `SHOW_TICKET` 時另把看到的號碼牌記號寫進那個檔。
+const CARGO: &str = r#"#!/bin/sh
+[ -z "$SHOW_TICKET" ] || echo "held=${FOREMAN_TICKET_HELD_BY:-無} skip=${FOREMAN_TICKET_SKIP:-無}" >> "$SHOW_TICKET"
+exec did cargo "$@"
+"#;
+
 /// 假的 test-parallel.sh。`CASE` 沒設時照 `DID`；有設時演一種紅法：第幾次跑由記錄檔數，紅的檔名寫進名單。
 /// 真的壞的檔叫 `bad`，偶發的叫 `flaky`。
 /// 有設 `$SHOW_CONF` 時把拿到的設定檔位置與裡面有幾個檔記進那個檔，再放一個檔進去。
@@ -190,14 +208,8 @@ impl Site {
         s.write("scripts/control-lines.sh", "exec did control-lines\n");
         std::fs::create_dir_all(s.dir.join("bin")).unwrap();
         exec_file::write(&s.dir.join("bin/did"), DID);
-        exec_file::write(
-            &s.dir.join("bin/cargo"),
-            "#!/bin/sh\nexec did cargo \"$@\"\n",
-        );
-        exec_file::write(
-            &s.dir.join("bin/node"),
-            "#!/bin/sh\ncase \"$1\" in scripts/long-tests.mjs) exec \"$REAL_NODE\" \"$@\" ;; esac\nexec did node \"$@\"\n",
-        );
+        exec_file::write(&s.dir.join("bin/cargo"), CARGO);
+        exec_file::write(&s.dir.join("bin/node"), NODE);
         exec_file::write(&s.dir.join("bin/gh"), GH);
         s.start();
         s
@@ -333,6 +345,10 @@ impl Site {
             .env(checks_queue::LOCK_ENV, self.lock())
             .env_remove(checks_queue::HELD_ENV)
             .env_remove("FOREMAN_QUEUE_MAX_WAIT")
+            .env_remove("FOREMAN_TICKET_HELD_BY")
+            .env_remove("FOREMAN_TICKET_SKIP")
+            .env_remove("SHOW_TICKET")
+            .env_remove("TICKET_RC")
             .envs(vars.iter().copied())
             .output()
             .unwrap();
@@ -3008,4 +3024,45 @@ fn near_switching_to_small_does_not_wait_for_itself() {
         "{}",
         ran.all
     );
+}
+
+/// 號碼牌（scripts/ticket.mjs）：拿到本機檢查那把鎖之後才拿，替 checks.sh 自己拿（`--for` 是它的程序編號）；
+/// 拿到就 export `FOREMAN_TICKET_HELD_BY`，裡面的編譯看得到；沒拿到（排滿、出錯）照跑並 export `FOREMAN_TICKET_SKIP`，
+/// 裡面的別再各自排。大檢查也拿；只列不跑的不拿。
+#[test]
+fn takes_a_ticket_after_the_checks_lock() {
+    let s = Site::new("ticket");
+    let show = s.dir.join("show-ticket");
+    let show_s = show.to_str().unwrap();
+    let ticket = s.dir.join("calls.log.ticket");
+    for (rc, held) in [("0", true), ("1", false)] {
+        let _ = std::fs::remove_file(&ticket);
+        let _ = std::fs::remove_file(&show);
+        let ran = s.run(&["small"], &[("TICKET_RC", rc), ("SHOW_TICKET", show_s)]);
+        assert_eq!(ran.code, Some(0), "{}", ran.all);
+        let took = std::fs::read_to_string(&ticket).unwrap();
+        assert_eq!(took.lines().count(), 1, "{took}");
+        assert!(took.starts_with("--for "), "{took}");
+        assert!(
+            took.contains("checks-lock=held"),
+            "要拿到本機檢查那把鎖之後才拿：{took}"
+        );
+        let pid = took.split_whitespace().nth(1).unwrap();
+        let seen = std::fs::read_to_string(&show).unwrap();
+        let want = if held {
+            format!("held={pid} skip=無")
+        } else {
+            "held=無 skip=1".to_string()
+        };
+        assert!(
+            seen.lines().all(|l| l == want),
+            "裡面的編譯看到的：{seen}（要 {want}）"
+        );
+    }
+    let _ = std::fs::remove_file(&ticket);
+    assert_eq!(s.run(&["full"], &[]).code, Some(0));
+    assert!(ticket.exists(), "大檢查也要拿");
+    let _ = std::fs::remove_file(&ticket);
+    assert_eq!(s.run(&["small", "--list"], &[]).code, Some(0));
+    assert!(!ticket.exists(), "只列不跑的不拿");
 }

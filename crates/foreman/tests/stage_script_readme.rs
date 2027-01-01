@@ -380,8 +380,8 @@ fn readme_steps_match_promote() {
     }
 }
 
-/// 換版的兩份真瀏覽器檢查由 promote 先一起拿一次瀏覽器的鎖：兩份都拿到 `FOREMAN_BROWSER_HELD_BY`、也真的握著那把鎖
-/// （`web-check.mjs` 核對那支真的握著就不再排）；下一步驗 Claude Code 時鎖已經放開、變數也拿掉了。
+/// 換版的兩份真瀏覽器檢查由 promote 先一起拿一次號碼牌、再拿一次瀏覽器的鎖：兩份都拿到 `FOREMAN_BROWSER_HELD_BY` 與
+/// `FOREMAN_TICKET_HELD_BY`、也真的握著那把鎖（`web-check.mjs` 核對那支真的握著就不再排）；下一步驗 Claude Code 時鎖已經放開、變數也拿掉了。
 #[test]
 fn promote_takes_the_browser_turn_once_for_both_checks() {
     let s = Site::new("promote-browser-turn");
@@ -395,7 +395,18 @@ fn promote_takes_the_browser_turn_once_for_both_checks() {
             !got.contains("held_by=無"),
             "{which} 那份沒拿到 FOREMAN_BROWSER_HELD_BY：{got}"
         );
+        assert!(
+            got.contains("ticket=有"),
+            "{which} 那份沒拿到號碼牌的記號：{got}"
+        );
     }
+    // 號碼牌替兩份拿一次，而且在拿瀏覽器的鎖之前（先後見 scripts/ticket.mjs 檔頭）。
+    let ticket = std::fs::read_to_string(state.join("ticket")).unwrap();
+    assert_eq!(ticket.lines().count(), 1, "{ticket}");
+    assert!(
+        ticket.starts_with("--for ") && ticket.trim_end().ends_with("browser=free"),
+        "號碼牌要在拿瀏覽器的鎖之前拿：{ticket}"
+    );
     let after = std::fs::read_to_string(state.join("browser-after")).unwrap();
     assert_eq!(
         after.trim(),

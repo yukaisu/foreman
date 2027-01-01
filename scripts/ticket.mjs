@@ -265,6 +265,13 @@ async function untilFree(file, limit, tick, say) {
   }
 }
 
+// pid 這次要不要自己拿牌：GitHub 上、外層說不排、張數 0、往上已經有牌都不用。讀不到當成要（take 自己會再判、出錯照跑）。
+export function needed(pid, env = process.env) {
+  if (env.GITHUB_ACTIONS === 'true' || env.FOREMAN_TICKET_SKIP) return false;
+  const dir = ticketDir(env);
+  return slots(dir) !== 0 && !heldBy(dir, String(pid), env);
+}
+
 // 替 forPid 拿一張。回 true：拿到了、已經有、或這次不用排；false：排滿上限或出錯，呼叫的一方照跑（也叫裡面的別再排）。
 export async function take({ forPid, what = '', waitFree = '', env = process.env, say = (t) => console.error(t) }) {
   if (env.GITHUB_ACTIONS === 'true' || env.FOREMAN_TICKET_SKIP) return true;

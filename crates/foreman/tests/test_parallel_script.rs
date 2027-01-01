@@ -8,6 +8,7 @@
 //! 分幾台跑（`--elsewhere`、`--no-doc`）：別處會跑的不跑、另外數，不在名單上的照跑；每一份編的都是全部，用同一道指令。
 //! 照名單拿掉幾支測試（`--leave`）、一個檔跑太久就停掉、跑完寫下跑了幾個檔。
 //! 一次一套：同一把鎖被別套拿著就等；外面已經拿著時不等自己；測試起的常駐程式不會把鎖帶走。
+//! 號碼牌：開頭就替自己拿一張、往下傳；外層已經有牌就不再拿。
 //!
 //! 邊界：把 repo 裡那支腳本複製到這支測試自己的暫存資料夾再跑（整套正在跑時，才不會寫到外面那次的
 //! 結果檔與 target/test-logs/），帶 `--list` 給它一份清單，清單上的測試檔是小 sh 腳本。
@@ -65,6 +66,9 @@ fn clean(program: &str) -> Command {
     let mut cmd = Command::new(program);
     cmd.env_remove("FOREMAN_TEST_LOCK")
         .env_remove("FOREMAN_TEST_FILE_MAX")
+        // 外面那次檢查拿著號碼牌時會帶這兩個：不拿掉的話，這裡的腳本會以為已經有牌、或被叫別排。
+        .env_remove("FOREMAN_TICKET_HELD_BY")
+        .env_remove("FOREMAN_TICKET_SKIP")
         .env("FOREMAN_TEST_JOBS", JOBS.to_string());
     cmd
 }
@@ -1340,5 +1344,65 @@ fn a_bad_time_limit_exits_two() {
         // 空的等於沒設。
         let want = if bad.is_empty() { 0 } else { 2 };
         assert_eq!(ran.code, Some(want), "{bad}：{}", ran.all);
+    }
+}
+
+/// 號碼牌（scripts/ticket.mjs）：開頭替腳本自己拿一張、帶 `FOREMAN_TICKET_HELD_BY` 往下傳；
+/// 外層已經拿著（`ticket.mjs run -- …` 包起來）就不再拿。牌資料夾是這支自己的暫存，張數 1：
+/// 外層有牌卻又去排的話會排滿 5 秒才照跑，印「排滿」。
+#[test]
+fn takes_a_ticket_first_unless_the_outside_has_one() {
+    let node = String::from_utf8(
+        Command::new("bash")
+            .args(["-c", "command -v node"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let node = node.trim();
+    assert!(!node.is_empty(), "這台機器找不到 node，要先裝");
+    let body = "echo \"$FOREMAN_TICKET_HELD_BY\" > \"$M/held\"; cat \"$FOREMAN_TICKETS/slot-0.who\" > \"$M/who\"";
+    for outside in [false, true] {
+        let dir = scratch(if outside {
+            "tp-ticket-outside"
+        } else {
+            "tp-ticket"
+        });
+        let ticket = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ticket.mjs");
+        std::fs::copy(ticket, dir.join("scripts/ticket.mjs")).unwrap();
+        let tickets = dir.join("tickets");
+        std::fs::create_dir_all(&tickets).unwrap();
+        std::fs::write(tickets.join("slots"), "1\n").unwrap();
+        let list = write_fakes(&dir, &[fake("a", body)]);
+        let script = dir.join("scripts/test-parallel.sh");
+        let mut cmd = clean(if outside { node } else { "bash" });
+        if outside {
+            cmd.arg(dir.join("scripts/ticket.mjs"))
+                .args(["run", "--", "bash"]);
+        }
+        cmd.arg(&script)
+            .arg("--list")
+            .arg(&list)
+            .env("FOREMAN_TEST_LOCK", dir.join("lock"))
+            .env("FOREMAN_TICKETS", &tickets)
+            .env("FOREMAN_TICKET_LOG", dir.join("tickets.log"))
+            .env("FOREMAN_TICKET_MAX_WAIT", "5")
+            .env_remove("GITHUB_ACTIONS");
+        let out = cmd.output().unwrap();
+        let ran = ran(&dir, out);
+        assert_eq!(ran.code, Some(0), "{}", ran.all);
+        assert!(!ran.all.contains("排滿"), "外層有牌還去排：{}", ran.all);
+        let held = std::fs::read_to_string(ran.marks().join("held")).unwrap();
+        let who = std::fs::read_to_string(ran.marks().join("who")).unwrap();
+        let owner = who.lines().find_map(|l| l.strip_prefix("owner=")).unwrap();
+        if outside {
+            // 牌是外層那支 node 的，腳本沒有另外拿（只有一張，拿了就是它的）。
+            assert!(who.contains("what=bash "), "{who}");
+            assert_ne!(owner, held.trim(), "{who}");
+        } else {
+            assert!(who.contains("what=test-parallel.sh"), "{who}");
+            assert_eq!(owner, held.trim(), "往下傳的要是牌的主人：{who}");
+        }
     }
 }
