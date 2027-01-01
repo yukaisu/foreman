@@ -179,6 +179,7 @@ export function tempHome(prefix) {
   };
   const drop = async () => {
     killInside(one.dir, one.kids);
+    // 先收掉工人之後照理不會再撞；重試只防收掉前最後一筆寫入還沒落地。常常要靠重試才刪得掉，是還有漏收的程式，先查漏收、不加次數。
     await rm(one.dir, { recursive: true, force: true, maxRetries: 5 });
     leftBehind.delete(one);
   };

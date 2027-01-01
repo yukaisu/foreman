@@ -1,4 +1,5 @@
-// 真瀏覽器檢查被中途砍掉時：起的程式與暫存資料夾都收掉、結束碼不是 0（換版時只看結束碼，0 會被當成檢查過了）。不開瀏覽器。
+// 真瀏覽器檢查被中途砍掉時：起的程式與暫存資料夾都收掉、結束碼不是 0（換版時只看結束碼，0 會被當成檢查過了）。
+// 正常走完時 drop 也先收掉資料夾裡還在跑的程式再刪。不開瀏覽器。
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
