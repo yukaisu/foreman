@@ -13,7 +13,8 @@
   <h1>工作面板</h1>
   <nav class="scope" id="scope" aria-label="專案切換"></nav>
   <div class="tools">
-    <label class="search"><svg class="ic" aria-hidden="true"><use href="assets/icons.svg#i-w-search"/></svg><input type="search" id="search" autocomplete="off" placeholder="搜尋編號或名稱" aria-label="搜尋編號或名稱"><kbd>/</kbd></label>
+    <div class="finder"><label class="search"><svg class="ic" aria-hidden="true"><use href="assets/icons.svg#i-w-search"/></svg><input type="search" id="search" autocomplete="off" placeholder="搜尋編號或名稱" aria-label="搜尋編號或名稱" role="combobox" aria-controls="find-list" aria-expanded="false" aria-autocomplete="list"><kbd>/</kbd></label>
+    <div id="find" hidden></div></div>
     <button type="button" id="new-open" hidden><svg class="ic" aria-hidden="true"><use href="assets/icons.svg#i-w-plus"/></svg>新增工作</button>
   </div>
 </header>
