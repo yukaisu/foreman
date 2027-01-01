@@ -25,13 +25,16 @@ pub fn run(ctx: &Ctx, job: JobId, due: Option<&str>, (seen, why): &(i64, Words))
         Err(e) => return report(ctx, &e),
     };
     let name = name_of(ctx, job);
-    let was = set.was.as_deref().unwrap_or("沒有");
-    let line = match due {
-        Some(day) => format!(
-            "改好了：工作 {name} 截止日改成 {day}（原本{}）。",
-            was_text(was)
+    let line = match (due, set.was.as_deref()) {
+        (Some(day), None) => format!("改好了：工作 {name} 截止日改成 {day}（原本沒有）。"),
+        (Some(day), Some(was)) => {
+            format!("改好了：工作 {name} 截止日改成 {day}（原本是 {was}）。")
+        }
+        // 本來就沒有會在資料檔那層擋下，走不到這裡；萬一到了照實寫。
+        (None, was) => format!(
+            "改好了：工作 {name} 拿掉截止日（原本是 {}）。",
+            was.unwrap_or("沒有")
         ),
-        None => format!("改好了：工作 {name} 拿掉截止日（原本是 {was}）。"),
     };
     say(&line);
     say(&format!(
@@ -39,15 +42,6 @@ pub fn run(ctx: &Ctx, job: JobId, due: Option<&str>, (seen, why): &(i64, Words))
         set.version
     ));
     0
-}
-
-/// 「原本沒有」「原本是 2027-01-08」。
-fn was_text(was: &str) -> String {
-    if was == "沒有" {
-        was.to_string()
-    } else {
-        format!("是 {was}")
-    }
 }
 
 /// 給人看的編號；讀不到就用數字，只少印一個字母。

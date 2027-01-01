@@ -15,9 +15,6 @@ use crate::taipei;
 use foreman_core::decide::{Refusal, Status};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-/// 開工作時填的那列寫的原因。
-pub const AT_OPEN: &str = "開工作時填的";
-
 /// 改截止日（`job edit --due`）：一筆交易裡讀那件、查收不收、插一列。回改之前是哪天與那件現在的版本號（沒動過）。
 pub(in crate::store) fn set_due(
     conn: &mut Connection,
@@ -38,7 +35,8 @@ pub(in crate::store) fn set_due(
         });
     }
     let who = if act.editor { EDITOR } else { YOU };
-    let was = put_due(&tx, now, act.job, act.due.as_deref(), act.why.as_str(), who)?;
+    let why = Some(act.why.as_str());
+    let was = put_due(&tx, now, act.job, act.due.as_deref(), why, who)?;
     tx.commit()?;
     Ok(DueSet {
         was,
@@ -46,14 +44,14 @@ pub(in crate::store) fn set_due(
     })
 }
 
-/// 替 `job` 記一列截止日（`None` 是拿掉），回原本是哪天。認不得的日期、早於今天（台北）、跟現在一樣都回 `DueRefused`、
+/// 替 `job` 記一列截止日（`None` 是拿掉），回原本是哪天。`why` 空的是開工作時就填的。認不得的日期、早於今天（台北）、跟現在一樣都回 `DueRefused`、
 /// 什麼都不插。開工作那條（`writer.rs` 的 `write_job`）把它換成 `BadGiven`，字一樣。
 pub(in crate::store) fn put_due(
     conn: &Connection,
     now: Millis,
     job: JobId,
     due: Option<&str>,
-    why: &str,
+    why: Option<&str>,
     who: &str,
 ) -> Result<Option<String>, StoreError> {
     let refuse = |why: String| StoreError::DueRefused { job, why };
@@ -85,7 +83,7 @@ pub(in crate::store) fn current(
 }
 
 /// 日期收不收：要寫成 `2027-01-08`、真的有那天、不早於今天（台北）。不收回給人看的整句。
-pub fn check_day(now: Millis, day: &str) -> Result<(), String> {
+pub(in crate::store) fn check_day(now: Millis, day: &str) -> Result<(), String> {
     let shaped = day.len() == 10
         && day.char_indices().all(|(i, c)| match i {
             4 | 7 => c == '-',
@@ -103,22 +101,33 @@ pub fn check_day(now: Millis, day: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 現在的截止日那列：哪天、什麼時候改的、原話。
+/// 現在的截止日那列：哪天、什麼時候改的、原話（開工作時就填的是 `None`）、是不是編輯器裡的 AI 改的。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueRow {
     pub due: String,
     pub at: Millis,
-    pub why: String,
+    pub why: Option<String>,
+    pub editor: bool,
 }
 
 impl crate::store::read::Reader {
     /// 這件現在的截止日那列（`job show`）；沒填過、最後一次是拿掉的是 `None`。
     pub fn due_of(&self, job: JobId) -> Result<Option<DueRow>, StoreError> {
-        let sql = "SELECT due, at, why FROM dues WHERE job_id = ?1 ORDER BY id DESC LIMIT 1";
-        let row: Option<(Option<String>, Millis, String)> = self
+        let sql = "SELECT due, at, why, who FROM dues WHERE job_id = ?1 ORDER BY id DESC LIMIT 1";
+        let row: Option<(Option<String>, Millis, Option<String>, String)> = self
             .conn()
-            .query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_row(sql, [job], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
             .optional()?;
-        Ok(row.and_then(|(due, at, why)| due.map(|due| DueRow { due, at, why })))
+        Ok(row.and_then(|(due, at, why, who)| {
+            let editor = who == EDITOR;
+            due.map(|due| DueRow {
+                due,
+                at,
+                why,
+                editor,
+            })
+        }))
     }
 }

@@ -128,13 +128,20 @@ pub fn stream(s: Option<&str>) -> String {
     }
 }
 
-/// `job show` 的截止日那行：「截止日：2027-01-08（12/31 改：1/8 Mac 要到手）」；開工作時填的寫「（12/31 開工作時填的）」。
+/// `job show` 的截止日那行：「截止日：2027-01-08（12/31 編輯器裡的 AI 改：1/8 Mac 要到手）」；
+/// 開工作時就填的（原因空著）寫「（12/31 開工作時填的）」，開工作那條分不出是誰，不寫誰。
 pub fn due_line(due: &crate::store::DueRow) -> String {
     let day = crate::taipei::month_day(due.at);
-    let when = if due.why == crate::store::AT_OPEN {
-        format!("{day} {}", due.why)
-    } else {
-        format!("{day} 改：{}", plain(&due.why))
+    let when = match &due.why {
+        None => format!("{day} 開工作時填的"),
+        Some(why) => {
+            let who = if due.editor {
+                "編輯器裡的 AI "
+            } else {
+                "使用者"
+            };
+            format!("{day} {who}改：{}", plain(why))
+        }
     };
     format!("截止日：{}（{when}）", due.due)
 }

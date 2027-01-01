@@ -164,8 +164,8 @@ fn set_change_clear_and_the_job_itself_does_not_move() {
     t.set(job, Some("2027-01-08")).unwrap();
     let row = Reader::open(&t.db).unwrap().due_of(job).unwrap().unwrap();
     assert_eq!(
-        (row.due.as_str(), row.why.as_str()),
-        ("2027-01-08", "1/8 Mac 要到手")
+        (row.due.as_str(), row.why.as_deref(), row.editor),
+        ("2027-01-08", Some("1/8 Mac 要到手"), false)
     );
 }
 
@@ -239,7 +239,11 @@ fn open_with_a_due() {
     let job = t.w.handle().open_job(new).unwrap();
     assert_eq!(t.due(job).as_deref(), Some("2027-01-08"));
     let row = Reader::open(&t.db).unwrap().due_of(job).unwrap().unwrap();
-    assert_eq!(row.why, foreman::store::AT_OPEN);
+    assert_eq!(
+        (row.why, row.editor),
+        (None, false),
+        "開工作時填的：原因空著、記本人"
+    );
     let count = || -> i64 {
         t.conn()
             .query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
@@ -321,7 +325,7 @@ fn behind_counts_only_jobs_really_waiting() {
     assert_eq!(t.behind(a), 0, "沒人等的是 0");
 }
 
-/// 整包的卡片拿到截止日與後面幾件（`card_view.rs`）。
+/// 整包用的 `Side` 拿到截止日與後面幾件；卡片 JSON 照它給，在 `web_data.rs` 驗。
 #[test]
 fn card_carries_due_and_behind() {
     let t = T::new("due-card");

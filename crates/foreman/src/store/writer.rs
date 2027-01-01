@@ -2777,10 +2777,10 @@ fn write_job(
         close: &[],
     };
     apply::record(tx, id, 1, now, f.by, &trail)?;
-    // 截止日另存一張表、同一筆寫：日期不對整件不開。開工作的通道分不出是本人還是編輯器裡的 AI，一律記本人。
+    // 截止日另存一張表、同一筆寫：日期不對整件不開。開工作的通道分不出是本人還是編輯器裡的 AI，一律記本人；
+    // 原因空著，`job show` 認這個寫「開工作時填的」。
     if let Some(day) = f.brief.due.as_deref() {
-        let why = apply::due::AT_OPEN;
-        apply::due::put_due(tx, now, id, Some(day), why, apply::look::YOU).map_err(
+        apply::due::put_due(tx, now, id, Some(day), None, apply::look::YOU).map_err(
             |e| match e {
                 StoreError::DueRefused { why, .. } => StoreError::BadGiven(why),
                 other => other,

@@ -678,14 +678,34 @@ fn the_due_date_is_set_changed_and_removed_in_one_step() {
     };
     let got = show(&s);
     assert!(got.contains("截止日：2099-01-15（"), "{got}");
-    assert!(got.contains(" 改：Mac 晚一週）"), "{got}");
+    assert!(got.contains(" 編輯器裡的 AI 改：Mac 晚一週）"), "{got}");
+    let conn = rusqlite::Connection::open(&s.db).unwrap();
+    let who: String = conn
+        .query_row("SELECT who FROM dues ORDER BY id DESC LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(who, "editor", "編輯器裡的 AI 下的記成 editor");
+    // 使用者本人在終端機改的，show 寫使用者。
+    let args = [
+        &*id,
+        "--due",
+        "2099-01-20",
+        "--seen",
+        &v,
+        "--why",
+        "再晚一點",
+    ];
+    let (code, said) = s.run(&s.db, "person", &args);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(show(&s).contains(" 使用者改：再晚一點）"), "{}", show(&s));
 
     // 跟現在一樣：不收、什麼都沒寫。
     let before = dump(&s.db);
     let args = [
         &*id,
         "--due",
-        "2099-01-15",
+        "2099-01-20",
         "--seen",
         &v,
         "--why",
@@ -693,13 +713,13 @@ fn the_due_date_is_set_changed_and_removed_in_one_step() {
     ];
     let (code, said) = s.run(&s.db, "editor", &args);
     assert_eq!(code, Some(1), "{said}");
-    assert!(said.contains("截止日本來就是 2099-01-15"), "{said}");
+    assert!(said.contains("截止日本來就是 2099-01-20"), "{said}");
     assert_eq!(dump(&s.db), before);
 
     let said = set("無", "不趕了");
     assert!(
         said.starts_with(&format!(
-            "改好了：工作 {id} 拿掉截止日（原本是 2099-01-15）。"
+            "改好了：工作 {id} 拿掉截止日（原本是 2099-01-20）。"
         )),
         "{said}"
     );

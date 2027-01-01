@@ -324,7 +324,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "070_dues",
-        "f06b2f5e84be46288ce88993c97495f3546f4c90f0e26fb6ad2ca2a4d5910b44",
+        "073beee156174c061fc7b26a7afc698f677acfbb4ce48e6434b628e390d42747",
     ),
 ];
 

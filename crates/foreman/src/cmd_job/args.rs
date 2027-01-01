@@ -511,7 +511,7 @@ pub fn parse(args: &[OsString]) -> Result<Cmd, String> {
                     depth: raw.depth,
                     work_type: raw.work_type,
                     issue,
-                    due: raw.due,
+                    due: raw.due.map(|d| d.trim().to_string()),
                 }),
                 db: raw.db.map(PathBuf::from),
             })

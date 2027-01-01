@@ -38,7 +38,7 @@ pub use apply::brief::{BriefLook, GoalChanged, MOVED_HEAD, is_ours, said_before}
 pub use apply::chore_home::Elsewhere;
 /// 結論現在是第幾版、給使用者看過沒有。
 pub use apply::conclusion::{Conclusion, SAID_MAX, SeenWrite};
-pub use apply::due::{AT_OPEN, DueRow, check_day};
+pub use apply::due::DueRow;
 /// 〔做到好〕開著、停在合併那關時照樣停的原因。
 pub use apply::grant::{ThroughStop, is_plan_review, through_stop};
 pub use apply::lane::{
