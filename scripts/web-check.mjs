@@ -4513,7 +4513,7 @@ async function checkFixes(browser, srvUrl, doc) {
         await shot(page, `words-waiting-${width}-chat`);
       }
     }
-    // 開著〔做到好〕、為了別的停下：照寫原因（那幾句列在上面，不再講一次），「自己合」那格不出現。
+    // 開著〔做到好〕、為了別的停下：照寫原因（那幾句列在上面，不再講一次），「自動合併」那格不出現。
     [read, through] = [false, { stopped: { why: 'others', raw: null } }];
     await page.goto(at('normal'));
     if (!(await waitReady(page)) || !(await openJob(page, 416))) return [...bad, '開著做到好：416 的面板沒打開'];
@@ -4529,7 +4529,7 @@ async function checkFixes(browser, srvUrl, doc) {
     const GISTS = ['沒貨的書要不要排到後面', '字要不要再大一號'];
     const LEFT = `已停止：尚有 2 項未定案：${GISTS.join('；')}`;
     const CASES = [
-      { name: '勾了自己合', talks: true, why: [null, LEFT] },
+      { name: '勾了自動合併', talks: true, why: [null, LEFT] },
       { name: '做到好', talks: true, stopped: 'still_talking', why: [LEFT, null] },
       { name: '剛談定', talks: false, stopped: 'just_settled', why: [`已停止：剛定案 2 項，程式可能尚未依此修改：${GISTS.join('；')}`, null] },
     ];
@@ -4554,7 +4554,7 @@ async function checkFixes(browser, srvUrl, doc) {
         const no = (what) => bad.push(`寬 ${width}、${c.name}：${what}`);
         await page.goto(at('normal'));
         if (!(await waitReady(page)) || !(await openJob(page, 416))) return [...bad, `寬 ${width}：416 的面板沒打開`];
-        const why = [await cell('做到好'), await cell('自己合')];
+        const why = [await cell('做到好'), await cell('自動合併')];
         if (JSON.stringify(why) !== JSON.stringify(c.why)) no(`停下的原因是 ${JSON.stringify(why)}`);
         const foot = await page.textContent('#panel .pf');
         const told = foot.includes(`尚有 2 項未定案，暫不合併：${GISTS[0]}（`) && foot.includes('說明你的決定，再按〔退回修改〕；或在編輯器輸入「接手 ') && foot.includes('完成定案，再回到此處操作');
@@ -4584,7 +4584,7 @@ async function checkFixes(browser, srvUrl, doc) {
     const CASES = [
       { name: '做到好停下', on: 'through', y: { listed: true, files: TWO, total: 2 }, first: `修改了 2 個指定由本人合併的檔案：${TWO.join('')}`, why: [WHY, null] },
       { name: '沒開-7個檔', y: { listed: true, files: FIVE, total: 7 }, first: `修改了 7 個指定由本人合併的檔案，先列出 5 個：${FIVE.join('')}`, why: [null, null] },
-      { name: '勾了自己合', on: 'merge', y: { listed: true, files: TWO, total: 2 }, first: `修改了 2 個指定由本人合併的檔案：${TWO.join('')}`, why: [null, WHY] },
+      { name: '勾了自動合併', on: 'merge', y: { listed: true, files: TWO, total: 2 }, first: `修改了 2 個指定由本人合併的檔案：${TWO.join('')}`, why: [null, WHY] },
       { name: '登記了沒改到', y: { listed: true, files: [], total: 0 }, first: null, why: [null, null] },
     ];
     let c = CASES[0];
@@ -4633,7 +4633,7 @@ async function checkFixes(browser, srvUrl, doc) {
       await page.click('#panel input[data-button="B25"]');
       if (!(await appear(page, '#panel button.confirm[data-button="B25"]'))) return [...bad, '458 勾〔檢查通過後自動合併〕沒出確認鈕'];
       const say = await page.$eval('#panel .pf', (e) => e.textContent);
-      const want = `檢查通過後立即合併，不再詢問${listed ? '，修改到指定檔案時除外' : ''}；〔對話〕中有未處理的留言時會先停止`;
+      const want = `檢查通過後立即合併，不再詢問${listed ? '，修改到指定檔案時除外' : ''}；〔對話〕中有未處理的留言、或尚未確認是否定案時會先停止`;
       if (!say.includes(want)) bad.push(`勾選說明（${listed ? '有' : '沒'}登記清單）是「${say}」`);
       if (listed) await shot(page, 'only-you-tick');
     }
@@ -4809,7 +4809,7 @@ async function checkFixes(browser, srvUrl, doc) {
     ];
     const LONG = `匯出的欄位照這個順序：${'書名、作者、出版社、定價、庫存；'.repeat(20)}`.slice(0, 300);
     // 只剩 AI 讀過、沒有人分過談定了沒的（`read`）：按鈕與先後跟平常的合併卡一樣，只換標題與那顆的字。
-    CARDS.push({ ...CARDS[0], how: 'read', read: true, first: '這幾句看過了，合併', go: '退回去修', say: [] });
+    CARDS.push({ ...CARDS[0], how: 'read', read: true, first: '已檢視留言並合併', go: '退回修改', say: [] });
     const LISTS = { two: ['先別合，還要加匯出', '欄位也要'], many: [LONG, ...Array.from({ length: 9 }, (_, i) => `第 ${i + 2} 句：這頁還要再改一個地方`)] };
     let card = null;
     let list = null;
@@ -4854,7 +4854,7 @@ async function checkFixes(browser, srvUrl, doc) {
               fill: document.querySelector('#panel .pf textarea')?.value ?? null,
             };
           });
-          if (got.head !== `你說過、${card.read ? '沒有人看過談定了沒' : '尚未處理'}的（${texts.length} 句）` || JSON.stringify(got.texts) !== JSON.stringify(texts) || !got.top || got.cut) no(`清單是「${got.head}」${got.texts.length} 句、在最上面 ${got.top}、截短 ${got.cut}`);
+          if (got.head !== `${card.read ? '尚未確認是否定案' : '尚未處理'}的留言（${texts.length} 則）` || JSON.stringify(got.texts) !== JSON.stringify(texts) || !got.top || got.cut) no(`清單是「${got.head}」${got.texts.length} 句、在最上面 ${got.top}、截短 ${got.cut}`);
           if (got.labels[0] !== card.first || got.labels[1] !== card.go || got.blue.join('、') !== card.first) no(`按鈕是「${got.labels.join('、')}」、藍的是「${got.blue.join('、')}」`);
           if (!got.seen || !got.list) no(`不捲動看得到第一顆按鈕 ${got.seen}、清單 ${got.list}`);
           for (const t of card.say) if (!got.foot.includes(t)) no(`說明少了「${t}」`);
