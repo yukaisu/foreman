@@ -55,27 +55,42 @@ pub(crate) fn results_start_in(conn: &rusqlite::Connection) -> Result<Millis, St
     Ok(at.unwrap_or(Millis::MIN))
 }
 
+/// `handed_over_in` 要不要連按過〔看完了〕的一起列。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unseen {
+    /// 列〔收尾〕的結果：看過的在查詢裡就排掉，不用每件再查結論。
+    Only,
+    /// 〔看完了〕收不收：看過的也算在範圍裡，再送一次照樣成功。
+    AlsoSeen,
+}
+
 /// 交接過、交接時間在 `since` 以後的工作；`only` 有值時只看那一件（〔看完了〕收不收問同一支）。
 /// 結論還沒收掉、沒收掉就放棄的不列（`conclusion::still_open`、`never_accepted`），時間照 `conclusion::later`。
 pub(crate) fn handed_over_in(
     conn: &rusqlite::Connection,
     since: Millis,
     only: Option<JobId>,
+    unseen: Unseen,
 ) -> Result<Vec<HandedOver>, StoreError> {
     let at = conclusion::later("max(x.at)", "j");
     let mut stmt = conn.prepare(&format!(
         "SELECT j.id, j.title, j.project, {at} FROM leftover_lists x JOIN jobs j ON j.id = x.job_id \
          JOIN runs r ON r.job_id = x.job_id AND r.run = x.run \
-         WHERE r.result = 'passed' AND (?2 IS NULL OR j.id = ?2) GROUP BY j.id HAVING {at} >= ?1 ORDER BY 4 DESC, 1 DESC",
+         WHERE r.result = 'passed' AND (?2 IS NULL OR j.id = ?2) \
+         AND (?3 = 0 OR NOT EXISTS (SELECT 1 FROM results_seen rs WHERE rs.job_id = j.id)) \
+         GROUP BY j.id HAVING {at} >= ?1 ORDER BY 4 DESC, 1 DESC",
     ))?;
-    let rows = stmt.query_map(rusqlite::params![since, only], |r| {
-        Ok(HandedOver {
-            job: r.get(0)?,
-            title: r.get(1)?,
-            project: r.get(2)?,
-            at: r.get(3)?,
-        })
-    })?;
+    let rows = stmt.query_map(
+        rusqlite::params![since, only, unseen == Unseen::Only],
+        |r| {
+            Ok(HandedOver {
+                job: r.get(0)?,
+                title: r.get(1)?,
+                project: r.get(2)?,
+                at: r.get(3)?,
+            })
+        },
+    )?;
     let mut out = Vec::new();
     for row in rows {
         let row = row?;
@@ -731,24 +746,12 @@ impl<'a> Snap<'a> {
         self.reader.chores(now)
     }
 
-    /// `since` 之後交接過了的工作，新的在前。交接說不過的不算；
-    /// 結論還沒收掉的、沒收掉就放棄的也不算。
-    pub fn handed_over(&self, since: Millis) -> Result<Vec<HandedOver>, StoreError> {
-        handed_over_in(&self.reader.conn, since, None)
-    }
-
     /// 新面板〔收尾〕的做完的結果：起點（`results_start_in`）以後交接的，扣掉按過〔看完了〕的（`results_seen`）。
     /// 誰讓它合進去照合併那格的 `Side::merge_by`，跟說明裡「合併是誰同意的」同一支。
     pub fn results(&self, now: Millis) -> Result<Vec<ResultRow>, StoreError> {
         let conn = &self.reader.conn;
         let start = results_start_in(conn)?;
-        let mut seen = conn.prepare("SELECT 1 FROM results_seen WHERE job_id = ?1")?;
-        let mut left = Vec::new();
-        for d in handed_over_in(conn, start, None)? {
-            if !seen.exists([d.job])? {
-                left.push(d);
-            }
-        }
+        let left = handed_over_in(conn, start, None, Unseen::Only)?;
         let ids: Vec<JobId> = left.iter().map(|d| d.job).collect();
         let sides = self.sides(&ids, now)?;
         Ok(left
