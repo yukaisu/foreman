@@ -41,6 +41,9 @@ fn only_what_the_program_can_do_is_taken_with_its_story() {
     assert_eq!(listed.len(), 1);
     let chore = (listed[0].what.as_str(), listed[0].from.as_str());
     assert_eq!(chore, ("提示的顏色", "工作 2"));
+    // 收進小事清單是程式記的做完、拿不回來：不列在「最近關掉的」。
+    let closed = t.reader().leftovers_closed(0).unwrap();
+    assert!(closed.iter().all(|l| l.id != 2), "{closed:?}");
     let row = t.row(3);
     let (title, project) = (row.title.as_str(), row.project.as_str());
     assert_eq!((title, project), ("另一頁的提示 也寫錯", "foreman"));

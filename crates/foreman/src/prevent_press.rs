@@ -8,20 +8,20 @@ use crate::web::press::outer::Outer;
 use serde_json::Value;
 
 /// 這六顆送什麼（抄格式說明動作表那幾列，`tests/web_press_table.rs` 對回正本）。按鈕編號固定三碼、空號不多，
-/// 照 B47 的先例一個號碼對好幾個動作：B98 是對一筆做決定的四個（`check` 帶那一筆的 `{item, rev}`），
-/// B99 是「沒補答到」的兩個（`check` 帶 `{owed}`）。辨認按鍵與防連按都看按鈕加動作。
+/// 照 B47 的先例一個號碼對好幾個動作：B101 是對一筆做決定的四個（`check` 帶那一筆的 `{item, rev}`），
+/// B102 是「沒補答到」的兩個（`check` 帶 `{owed}`）。辨認按鍵與防連按都看按鈕加動作。
 pub const ROWS: &[Outer] = &[
-    row("B98", "prevent_check", &["item", "rev"], &["project"]),
+    row("B101", "prevent_check", &["item", "rev"], &["project"]),
     row(
-        "B98",
+        "B101",
         "prevent_rule",
         &["item", "rev"],
         &["text", "at", "project"],
     ),
-    row("B98", "prevent_no", &["item", "rev"], &["why"]),
-    row("B98", "prevent_back", &["item", "rev"], &[]),
-    row("B99", "prevent_again", &["owed"], &[]),
-    row("B99", "prevent_waive", &["owed"], &[]),
+    row("B101", "prevent_no", &["item", "rev"], &["why"]),
+    row("B101", "prevent_back", &["item", "rev"], &[]),
+    row("B102", "prevent_again", &["owed"], &[]),
+    row("B102", "prevent_waive", &["owed"], &[]),
 ];
 
 const fn row(

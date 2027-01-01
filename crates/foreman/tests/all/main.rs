@@ -222,6 +222,8 @@ mod job_codes;
 mod job_criteria;
 #[path = "../job_outputs.rs"]
 mod job_outputs;
+#[path = "../job_search.rs"]
+mod job_search;
 #[path = "../job_switch.rs"]
 mod job_switch;
 #[path = "../job_text.rs"]

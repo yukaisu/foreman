@@ -145,6 +145,12 @@ pub const USAGE: &str = "用法：
   foreman upgrade undo <改版工作編號> <工作編號> --seen <那件的版本號> --why <原因>
                                       把這次改版換過的那件換回舊版、回到換之前停的那格；AI 在跑就先叫停
   foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
+  foreman job search <詞>… [--all] [--project <專案>]
+                                      搜以前做過什麼：foreman 工作的筆記、計畫、審查、對話、經過、每一步改了哪些檔
+                                      與下了什麼指令，已結束的也搜。給好幾個詞時同一段全部都有才列；
+                                      預設列最相關的 8 段、一件最多 2 段，--all 全列（含只中一部分詞的）。只讀。
+                                      結束碼 0 有找到、1 沒找到、5 有來源讀不到（照樣印找到的）
+  foreman job search --read <位置>    印搜到的那一份全文；位置照 job search 印的抄
   foreman stats [--weeks <幾週>] [--jobs]
                                       每週合併的工作：要你按幾次、AI 重做幾次、開始到合併多久、停下要人救幾件；只看。
                                       預設最近 4 週，--weeks 收 1～52；--jobs 每件再列一行

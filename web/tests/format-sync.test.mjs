@@ -120,13 +120,13 @@ test('只在畫面動的按鈕跟格式說明那段第一句一樣', () => {
   const line = doc.split('\n').find((l) => l.startsWith('**只在畫面上動、不送後端的按鈕**'));
   assert.ok(line, '格式說明找不到「只在畫面上動、不送後端的按鈕」那段');
   const first = line.split('。')[0];
-  assert.deepEqual([...LOCAL_ONLY].sort(), [...first.matchAll(/B\d\d/g)].map((m) => m[0]).sort());
+  assert.deepEqual([...LOCAL_ONLY].sort(), [...first.matchAll(/B\d{2,}/g)].map((m) => m[0]).sort());
 });
 
 // 「每顆按鈕的動作」那張大表：[{code, label, action, twice}]。
 function actionRows() {
   const sec = doc.split('## 每顆按鈕的動作')[1].split('\n## ')[0];
-  const rows = [...sec.matchAll(/^\| (B\d+)([^|]*)\| `([a-z_]+)` \| [^|]+ \| ([^|]+) \|/gm)].map((m) => ({ code: m[1], label: m[2].trim(), action: m[3], twice: m[4].trim() }));
+  const rows = [...sec.matchAll(/^\| (B\d{2,})([^|]*)\| `([a-z_]+)` \| [^|]+ \| ([^|]+) \|/gm)].map((m) => ({ code: m[1], label: m[2].trim(), action: m[3], twice: m[4].trim() }));
   assert.ok(rows.length >= 70, `動作表只讀到 ${rows.length} 列`);
   return rows;
 }

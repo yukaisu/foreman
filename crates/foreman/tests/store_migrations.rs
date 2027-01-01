@@ -331,8 +331,16 @@ const PINNED: &[(&str, &str)] = &[
         "bd85f78512fe8e75c3bc1563e969c8de27dcdedd0c382c007aeec4f5ff53046e",
     ),
     (
-        "072_prevent",
-        "4ac7a3624faaeaebb3c04df3e2aca2ec7dee49da6b84340458c40701d3929ae7",
+        "072_results_seen",
+        "2e439f3cfbb2f3128cdac82f2aea7c26eea724749921b1a64e5048600083105e",
+    ),
+    (
+        "073_results_start_fill",
+        "4ed026cc1cad561ab6d35b589480d091e62fbae7f2fccfc995e7871148c6e98b",
+    ),
+    (
+        "074_prevent",
+        "337a6d759d9f6cf83bebc8dced89f49b297599c2de7d9ee03f66d2969f2bf92c",
     ),
 ];
 
@@ -473,6 +481,8 @@ const PLACES: &[(usize, &[Place])] = &[
     (70, BUILT_V18),
     (71, BUILT_V18),
     (72, BUILT_V18),
+    (73, BUILT_V18),
+    (74, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1244,6 +1254,39 @@ fn every_old_leftover_gets_its_own_block() {
     assert_eq!(count(same), all);
 }
 
+/// 換上〔看完了〕那版時，起點設在換版那一刻往前三天（跟原本首頁「剛做完」留的三天一樣）；
+/// `migrations/073_results_start_fill.sql` 寫的是同一個數字，正式程式只讀它補好的那一列。
+const RESULTS_BACK: i64 = 3 * 86_400_000;
+
+/// 第 73 版：〔收尾〕結果的起點補成「工作最後更新的時間 − 3 天」，換版那一刻三天以前做完的當看過；
+/// 之後寫入的執行緒開檔（時鐘往後走了）不動它，不然每次重開，三天前交接、還沒按〔看完了〕的結果就會掉出〔收尾〕。
+/// 新開的資料檔沒有工作，不寫這一列（讀的那側就不設起點）。
+#[test]
+fn results_start_is_filled_from_the_last_update_and_left_alone() {
+    let start = |db: &Path| -> Vec<(i64, i64)> {
+        let conn = Connection::open(db).unwrap();
+        let mut stmt = conn.prepare("SELECT id, at FROM results_start").unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let db = temp_dir("mig-results-start").join("foreman.db");
+    load_sample_then_upgrade(&db, 71, &MIGRATIONS[..72]);
+    assert_eq!(start(&db), [], "第 72 版只建表");
+    let last: i64 = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT max(updated_at) FROM jobs", [], |r| r.get(0))
+        .unwrap();
+    migrate(&mut Connection::open(&db).unwrap(), MIGRATIONS).unwrap();
+    assert_eq!(start(&db), [(1, last - RESULTS_BACK)]);
+    let later = NOW + 10 * 86_400_000;
+    drop(Writer::open(&db, Box::new(move || later)).unwrap());
+    assert_eq!(start(&db), [(1, last - RESULTS_BACK)], "開檔不該改起點");
+
+    let empty = temp_dir("mig-results-start-empty").join("foreman.db");
+    drop(Writer::open(&empty, clock()).unwrap());
+    assert_eq!(start(&empty), [], "新開的資料檔沒有更早的結果要藏");
+}
+
 /// 第 30 版重建授權那張表：升級前勾的每一格原樣搬過去。
 #[test]
 fn old_grants_survive_the_new_kind() {
@@ -1430,6 +1473,8 @@ INSERT INTO chores VALUES (5, 'p', '提示的錯字', '看的人會看錯', '照
 INSERT INTO chore_batches VALUES (5, 5, 'failed'), (5, 6, 'done');
 INSERT INTO job_talks VALUES (5, 1, '談定：先做手機版', 4);
 INSERT INTO conclusion_seen VALUES (5, 1, '可以', 4);
+INSERT INTO results_seen VALUES (5, 4, 'web');
+INSERT INTO results_start VALUES (1, 1);
 INSERT INTO mainlines VALUES ('書店', 2);
 INSERT INTO mainline_projects VALUES ('p', '書店');
 INSERT INTO mainline_olds VALUES ('P1', '書店主線', '書店');

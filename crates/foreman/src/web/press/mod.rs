@@ -114,7 +114,7 @@ pub fn count(h: &Handle, all: &Value, reply: &Value, now: Millis) {
 }
 
 /// 摘要行開頭：「B14 plan_approve 工作 12 第 7 版」；改版報告「B62 upgrade_apply 改版報告 41 第 7 版」、
-/// 系統通知「B27 notice_seen 回報 5」、拿回剩事「B81 leftover_take_back 剩事 7」、
+/// 系統通知「B27 notice_seen 回報 5」、拿回剩事「B81 leftover_take_back 剩事 7」、看完結果「B100 result_seen 結果 603」、
 /// 新增工作「B92 job_new「標題」」。
 fn label(all: &Value) -> String {
     let s = |k: &str| all[k].as_str().unwrap_or("?").to_string();
@@ -131,6 +131,8 @@ fn label(all: &Value) -> String {
             )
         } else if o.check_fields.contains(&"leftover") {
             format!("{} {} 剩事 {}", o.button, o.action, n(&check["leftover"]))
+        } else if o.action == "result_seen" {
+            format!("{} {} 結果 {}", o.button, o.action, n(&check["job"]))
         } else if o.action.starts_with("digest_") {
             let which = &all["input"];
             let on = which["date"]

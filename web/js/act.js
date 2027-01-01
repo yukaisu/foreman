@@ -87,8 +87,11 @@ export const ACTIONS = {
   B95: ['conclusion_accept'],
   B96: ['conclusion_comment'],
   B97: ['priority_set'],
-  B98: ['prevent_check', 'prevent_rule', 'prevent_no', 'prevent_back'],
-  B99: ['prevent_again', 'prevent_waive'],
+  B98: ['leftover_done'],
+  B99: ['leftover_drop'],
+  B100: ['result_seen'],
+  B101: ['prevent_check', 'prevent_rule', 'prevent_no', 'prevent_back'],
+  B102: ['prevent_again', 'prevent_waive'],
 };
 
 // 要按兩下的：表裡「兩次」是「是」的列。同一顆另有「否」的列時寫「編號 選項字」（B44 只有放棄那列、B25 只有勾上、B83 只有〔做到好〕、B76 只有取消勾要兩下：紅色那顆寫〔改成低〕或〔拿掉〕）。
@@ -133,8 +136,8 @@ export const idOf = (me) => [me.code, me.variant ?? '', scopeOf(me), me.key ?? '
 export const reasonKey = (me) => `reason:${me.code}${me.variant ? `:${me.variant}` : ''}:${me.scope ?? (me.job ? me.job.id : 'page')}`;
 
 // 成功後回來的那件換進去還不夠、要重抓整包的動作：看過的回報、答過的考題記在整包外層的 reports、quizzes，
-// 只換那件工作的話左欄件數與清單停在舊的。放棄、拿回剩事會動到 wrap_up，不重抓的話「收尾」會閃一下「你放棄了…」；跳過合併後的步驟、收掉結論，「收尾」與「剛做完」要多一件。重新開啟可能另開一件，也可能動到「收尾」。
-const OUTER = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_reveal', 'quiz_skip', 'place_drop', 'leftover_take_back', 'skip_after_merge', 'job_reopen', 'conclusion_accept']);
+// 只換那件工作的話左欄件數與清單停在舊的。放棄、拿回剩事、剩事按〔做好了〕〔不用做〕會動到 wrap_up，不重抓的話「收尾」會閃一下「你放棄了…」；跳過合併後的步驟、收掉結論，「收尾」與「剛做完」要多一件。重新開啟可能另開一件，也可能動到「收尾」。
+const OUTER = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_reveal', 'quiz_skip', 'place_drop', 'leftover_take_back', 'leftover_done', 'leftover_drop', 'result_seen', 'skip_after_merge', 'job_reopen', 'conclusion_accept']);
 
 const pending = new Set();
 // 同意的那幾顆：只能同意畫面上看到的那一版。要按兩下的，加上按一下就送的〔示意圖可以〕〔方向對〕〔結束這件〕。

@@ -1,6 +1,6 @@
 //! 讀一個 AI 可能動過手腳的檔：控制程式只有一條巡查，讀檔卡住就全部停住。
 //!
-//! 走這裡的有哪些：用 grep 找 `read_regular` 與 `read_linked`，不在這裡抄一份（抄過，漏了四個檔）。
+//! 走這裡的有哪些：用 grep 找 `read_regular`、`read_unlinked` 與 `read_linked`，不在這裡抄一份（抄過，漏了四個檔）。
 //! 之後巡查要多讀一個 AI 改得到的檔也走這裡，不要直接 `std::fs::read`；
 //! 巡查自己叫 git、工人每一格第一次碰控制程式那份 `.git`，用 `workspace::read_ref_soon`（有時限）。
 
@@ -21,7 +21,22 @@ const ODD: ErrorKind = ErrorKind::InvalidInput;
 /// 讀一個一般的檔：不跟捷徑、不等管道（看完到開檔之間被換掉也不會卡住）。回內容與權限位元。
 /// 超過 `max` 位元組回 `InvalidData`：AI 能把檔換成讀不完的（`/proc` 裡有大小寫 0、內容無底的檔），全讀會吃光記憶體。
 pub fn read_regular(at: &Path, max: u64) -> std::io::Result<(Vec<u8>, u32)> {
-    let (mut file, m) = open_regular(at)?;
+    let (file, m) = open_regular(at)?;
+    Ok((read_open(file, max)?, m.mode() & 0o7777))
+}
+
+/// 同 `read_regular`，另外要求這個檔沒有別的名字（硬連結數 1），有的回 `ODD`。
+/// 開檔之後才看連結數：列檔時看過、列完才被換成硬連結的也擋得住。
+pub fn read_unlinked(at: &Path, max: u64) -> std::io::Result<Vec<u8>> {
+    let (file, m) = open_regular(at)?;
+    if m.nlink() > 1 {
+        return Err(Error::new(ODD, "有別的名字連到同一個檔（硬連結不讀）"));
+    }
+    read_open(file, max)
+}
+
+/// 讀一個開好的檔，超過 `max` 位元組回 `InvalidData`。
+fn read_open(mut file: File, max: u64) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.by_ref().take(max + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
@@ -30,7 +45,7 @@ pub fn read_regular(at: &Path, max: u64) -> std::io::Result<(Vec<u8>, u32)> {
             format!("超過 {} MB", max >> 20),
         ));
     }
-    Ok((bytes, m.mode() & 0o7777))
+    Ok(bytes)
 }
 
 /// 開一個一般的檔，規矩同 `read_regular`。

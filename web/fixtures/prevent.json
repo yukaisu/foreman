@@ -64,11 +64,11 @@
  },
  "replies": [
   {
-   "button": "B98",
+   "button": "B101",
    "job": null,
    "sent": {
     "format": 4,
-    "button": "B98",
+    "button": "B101",
     "action": "prevent_check",
     "job": null,
     "version": null,
@@ -87,11 +87,11 @@
    }
   },
   {
-   "button": "B98",
+   "button": "B101",
    "job": null,
    "sent": {
     "format": 4,
-    "button": "B98",
+    "button": "B101",
     "action": "prevent_rule",
     "job": null,
     "version": null,
@@ -114,11 +114,11 @@
    }
   },
   {
-   "button": "B98",
+   "button": "B101",
    "job": null,
    "sent": {
     "format": 4,
-    "button": "B98",
+    "button": "B101",
     "action": "prevent_no",
     "job": null,
     "version": null,
@@ -137,11 +137,11 @@
    }
   },
   {
-   "button": "B98",
+   "button": "B101",
    "job": null,
    "sent": {
     "format": 4,
-    "button": "B98",
+    "button": "B101",
     "action": "prevent_back",
     "job": null,
     "version": null,
@@ -158,11 +158,11 @@
    }
   },
   {
-   "button": "B99",
+   "button": "B102",
    "job": null,
    "sent": {
     "format": 4,
-    "button": "B99",
+    "button": "B102",
     "action": "prevent_again",
     "job": null,
     "version": null,
@@ -178,11 +178,11 @@
    }
   },
   {
-   "button": "B99",
+   "button": "B102",
    "job": null,
    "sent": {
     "format": 4,
-    "button": "B99",
+    "button": "B102",
     "action": "prevent_waive",
     "job": null,
     "version": null,

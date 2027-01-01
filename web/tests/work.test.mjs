@@ -6,7 +6,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { classify, tabCount } from '../js/board.js';
 import { okHere } from '../js/dom.js';
 import { BLOCKED_LABEL, KIND_LABEL } from '../js/text.js';
-import { columnOf, detailOf, effort, FIND_MAX, findOf, footOf, hits, judge, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, QUICK, statusOf, SYS_MAX, turnOf, unseen, visible } from '../js/work-data.js';
+import { columnOf, detailOf, effort, FIND_MAX, findOf, footOf, hits, judge, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, QUICK, statusOf, SYS_MAX, turnOf, unseen, visible, wrapCountOf } from '../js/work-data.js';
 import { wrapOf } from '../js/wrap.js';
 
 const tz = 'Asia/Taipei';
@@ -119,7 +119,9 @@ test('每份假資料：沒結束的每件剛好出現一次（指揮線在那�
     const left = wrap ? wrap.count - wrap.jobs.size : 0;
     // 原本首頁不算開好沒人動過的（要不要做、按開始），其他一件不能多、不能少。
     const untouched = [...m.cards, ...m.leads].filter((c) => ['decide', 'start'].includes(c.ask)).length;
-    assert.equal(m.need + m.seen - untouched + footOf({ transport: 'up', now: fx.now, snapshot: s }, left, tz).other, tabCount(classify(s), left), f);
+    // 剩事不在頁尾了：要你、自己沒有卡、也沒算在來源卡上的算在〔收尾〕（扣掉做完的結果那部分）。
+    const inWrap = wrapCountOf(wrap, leftOnBoard(m)) - (wrap?.done.length ?? 0);
+    assert.equal(m.need + m.seen - untouched + footOf({ transport: 'up', now: fx.now, snapshot: s }, tz).other + inWrap, tabCount(classify(s), left), f);
     // 兩顆按鈕的件數等於各自篩出來的張數加指揮線那排。
     for (const turn of ['new', 'seen']) assert.equal(visible(m.cards, pick({ turn })).length + leadsShown(m, pick({ turn })).length, turn === 'new' ? m.need : m.seen, `${f} ${turn}`);
     for (const p of m.projects) assert.equal(visible(m.cards, pick({ project: p.name })).length, s.jobs.filter((j) => want.includes(j.id) && j.project === p.name).length, `${f} ${p.name}`);
@@ -343,7 +345,7 @@ test('右側說明：沒有的整列不出現，補了資料照補的寫', () =>
 
 test('頁尾：系統提醒寫得出原因，按鈕沒開也寫，換新版不會被別的提醒擋住', () => {
   const base = { at: now, buttons_open: false, buttons_off_raw: '沒開', upgrade_raw: null, health: [], jobs: [] };
-  const foot = (o, v = {}) => footOf({ transport: 'up', now, snapshot: { ...base, ...o }, ...v }, 0, tz);
+  const foot = (o, v = {}) => footOf({ transport: 'up', now, snapshot: { ...base, ...o }, ...v }, tz);
   assert.deepEqual(foot({ buttons_open: true, buttons_off_raw: null }), { other: 0, sys: null, late: null, fresh: false });
   // 避免再犯放太久那則自成一段、連到那一頁：排在別則後面也看得到，不算進「等幾則」。
   const late = { raw: '避免再犯有 6 筆等你決定，最久的放了 9 天', since: now - 9 * 24 * HOUR, link: 'prevent.html' };
@@ -383,13 +385,31 @@ test('剩下的事有要你決定的，來源那件算需要你處理；全是 A
   assert.deepEqual([d.status.kind, d.left, d.rows.at(-1).text], ['need', 1, '決定：示意圖要不要換']);
 });
 
-test('收尾那份假資料：603 號卡 3 件，來源已經結束的 3 件不出卡、留給頁尾', () => {
+test('收尾那份假資料：603 號卡 3 件，來源已經結束的 3 件不出卡、留給收尾', () => {
   const s = fixtures.find(([f]) => f === 'wrap-up.json')[1].snapshot;
   const wrap = wrapOf(s);
   const m = modelOf(s, { now, tz, left: leftOf(wrap) });
   assert.deepEqual(m.cards.filter((c) => c.left).map((c) => [c.id, c.kind, c.left]), [[603, 'need', 3]]);
   assert.equal(m.cards.find((c) => c.id === 601).kind, 'wait');
   assert.equal(wrap.count - wrap.jobs.size - 3, 3);
+  // 〔收尾〕：3 件做完的結果，加上卡上沒算到的 3 件剩事；頁尾不再算剩事。
+  assert.equal(wrapCountOf(wrap, leftOnBoard(m)), 6);
+  assert.equal(footOf({ transport: 'up', now, snapshot: s }, tz).other, 0);
+});
+
+test('〔收尾〕的數字：變成工作還在走的、跟前一件一起修的不算，放棄了的那件算；扣掉卡上算過的；沒有就是 0', () => {
+  const w = (items, done = []) => ({ blocks: [{ items }], done });
+  const job = (place) => ({ id: 1, place });
+  assert.equal(noCard({ job: null, same: null }), true);
+  assert.equal(noCard({ job: job('dropped'), same: null }), true);
+  assert.equal(noCard({ job: job('this_week'), same: null }), false);
+  assert.equal(noCard({ job: null, same: { id: 1 } }), false);
+  const items = [{ job: null }, { job: job('dropped') }, { job: job('this_week') }, { job: null, same: {} }];
+  assert.equal(wrapCountOf(w(items)), 2);
+  assert.equal(wrapCountOf(w(items), 1), 1, '來源卡上算過的扣掉');
+  assert.equal(wrapCountOf(w(items, [{ id: 7 }]), 5), 1, '扣過頭也不會把結果扣掉');
+  assert.equal(wrapCountOf(w([])), 0);
+  assert.equal(wrapCountOf(null), 0);
 });
 
 test('同站連結只收新面板、避免再犯與原本的首頁', () => {

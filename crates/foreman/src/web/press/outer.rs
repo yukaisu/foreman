@@ -1,11 +1,12 @@
 //! 沒有所屬工作的按鈕：改版報告的〔判錯了，退回〕（B61）、〔照這樣換〕（B62）、拿不準時的做法（B67），
-//! 系統通知的〔看完了〕（B27 `notice_seen`）、「收尾」裡劃掉的剩事的〔拿回來〕（B81），
+//! 系統通知的〔看完了〕（B27 `notice_seen`）、「收尾」裡關掉的剩事的〔拿回來〕（B81）、
+//! 還沒處理的剩事的〔做好了〕〔不用做〕（B98、B99，規則在 `store/leftovers.rs` 的 `settle`）、做完的結果的〔看完了〕（B100 `result_seen`），
 //! 新面板的〔新增工作〕（B92 `job_new`，內容放在 `input`，規則在 `store/lane.rs`），
 //! 新面板的兩個開關〔條件到了自己開始〕〔不管每天額度〕（B93、B94，規則在 `store/pace.rs`），
-//! 「避免再犯」那一頁的六顆（B98、B99，設定與內容在 `prevent_press.rs`、規則在 `store/prevent.rs`），
+//! 「避免再犯」那一頁的六顆（B101、B102，設定與內容在 `prevent_press.rs`、規則在 `store/prevent.rs`），
 //! 與每日整理的反應、看過、〔變成工作〕（B49、B54；是哪一則放在 `input`）。
 //! 格式說明「按鈕放在哪」：這幾顆送出時 `job`、`version` 是 null，改版報告那三顆的「哪一份、第幾版」放在
-//! `check {revision, version}`，通知放在 `check {report}`，剩事放在 `check {leftover}`。
+//! `check {revision, version}`，通知放在 `check {report}`，剩事放在 `check {leftover}`，結果放在 `check {job}`。
 //!
 //! ```text
 //! 找到這張小表的一列 → 讀那份改版報告 → 修改次數對不上回畫面過期 → 不在先看那關回 not_now
@@ -17,7 +18,7 @@
 //!   本身停在先看那關、或一則通知，判斷寫在這裡。
 //! - 〔照這樣換〕還有拿不準沒選時不收，跟面板畫成按不動問同一句（`store::read::undecided`）。
 //!   指令 `foreman job approve` 不擋：網頁上不讓你漏選就換，指令照舊（沒選的照舊版走）。
-//! - 〔拿回來〕沒有版本號可比：能不能拿由 `store/leftovers.rs` 的 `take_back` 在寫入那筆判斷，重送第二次本來就回不收。
+//! - 〔拿回來〕〔做好了〕〔不用做〕沒有版本號可比：能不能拿、收由 `store/leftovers.rs` 的 `take_back`、`settle` 在寫入那筆判斷，重送第二次本來就回不收。
 //!   件號不當成防連按的「哪一件」（`revision_of` 只認改版報告）：會跟工作編號撞。
 //! - 選做法、留在舊版不加修改次數，同一個畫面可以連按好幾件；防連按以改版報告編號當「同一件」（`dedupe.rs`）。
 
@@ -27,8 +28,8 @@ use crate::prevent_press::{self, Bad};
 use crate::store::read::Reader;
 use crate::store::writer::Handle;
 use crate::store::{
-    Act, Actor, By, JobId, KeepAct, LaneNew, Millis, OpenDigest, PaceWrite, PickAct, StoreError,
-    TakeBackAct, Words,
+    Act, Actor, By, JobId, KeepAct, LaneNew, Millis, OpenDigest, PaceWrite, PickAct, SettleAct,
+    SettleHow, StoreError, TakeBackAct, Words,
 };
 use crate::web::data::{self, RevisionNow};
 use crate::worker::gate::Gate;
@@ -77,6 +78,24 @@ pub const OUTER_ROWS: &[Outer] = &[
         input: &[],
     },
     Outer {
+        button: "B98",
+        action: "leftover_done",
+        check_fields: &["leftover"],
+        input: &[],
+    },
+    Outer {
+        button: "B99",
+        action: "leftover_drop",
+        check_fields: &["leftover"],
+        input: &[],
+    },
+    Outer {
+        button: "B100",
+        action: "result_seen",
+        check_fields: &["job"],
+        input: &[],
+    },
+    Outer {
         button: "B49",
         action: "digest_react",
         check_fields: &[],
@@ -116,8 +135,10 @@ pub const OUTER_ROWS: &[Outer] = &[
     },
 ];
 
-/// 網頁拿回剩事時記的原因（畫面沒有地方寫）。
+/// 網頁拿回、關掉剩事時記的原因（畫面沒有地方寫）。
 const TOOK_BACK: &str = "你在網頁按了〔拿回來〕";
+const DONE_ON_WEB: &str = "你在網頁按了〔做好了〕";
+const DROPPED_ON_WEB: &str = "你在網頁按了〔不用做〕";
 
 const NO_TOPIC: &str = "討論的步驟表還沒發布";
 
@@ -229,6 +250,48 @@ fn digest_press(
     Err(told(&format!("{why}。請按〔變成工作〕")))
 }
 
+/// 〔看完了〕（B100）：`check.job` 那件做完的結果記成看過；收不收由寫入那筆判（`store/apply.rs` 的 `result_seen`）。
+fn result_seen_press(h: &Handle, check: &Value) -> Result<(Value, Option<i64>), Value> {
+    let Some(job) = check["job"].as_i64() else {
+        return Err(reply::refused("failed", "送出的內容沒寫是哪一件做完的結果"));
+    };
+    h.result_seen(job, By::Web)
+        .map_err(|e| reply::of_store(&e))?;
+    Ok((reply::ok(Value::Null), None))
+}
+
+/// 〔做好了〕〔不用做〕（B98、B99）：`check.leftover` 那件剩事記成網頁按的做好了或不用做，回剩下它的那件工作。
+fn settle_press(
+    db: &Path,
+    h: &Handle,
+    row: &Outer,
+    check: &Value,
+    now: Millis,
+    gate: &Gate,
+) -> Result<(Value, Option<i64>), Value> {
+    let Some(item) = check["leftover"].as_i64() else {
+        return Err(reply::refused("failed", "送出的內容沒寫是哪一件剩下的事"));
+    };
+    let done = row.action == "leftover_done";
+    let words = Words::new(if done { DONE_ON_WEB } else { DROPPED_ON_WEB });
+    let words = words.ok_or_else(|| reply::server("原因是空的"))?;
+    let how = match done {
+        true => SettleHow::Done { how: words },
+        false => SettleHow::Dropped { why: words },
+    };
+    // 先開讀取端再寫，理由同〔拿回來〕。收過的、沒有這件由寫入那筆回不收。
+    let reader = Reader::open(db).map_err(reply::server)?;
+    let act = SettleAct {
+        item,
+        how,
+        said: None,
+        by: By::Web,
+    };
+    let settled = h.settle(act).map_err(|e| reply::of_store(&e))?;
+    let (job, version) = (settled.job, settled.version);
+    super::back(&reader, job, version, now, gate).map(|(reply, _)| (reply, None))
+}
+
 /// 做一筆。成功回（回應, 改版工作寫完後的修改次數；通知、剩事沒有）。
 #[expect(
     clippy::too_many_lines,
@@ -260,6 +323,9 @@ pub fn press(
         };
         h.notice_seen(report).map_err(|e| reply::of_store(&e))?;
         return Ok((reply::ok(Value::Null), None));
+    }
+    if row.action == "result_seen" {
+        return result_seen_press(h, check);
     }
     if matches!(row.button, "B93" | "B94") {
         let Some(on) = all["input"]["on"].as_bool() else {
@@ -296,6 +362,9 @@ pub fn press(
         let o = h.open_lane_job(act).map_err(|e| reply::of_store(&e))?;
         // 回開好的那件，畫面靠它打開說明。
         return super::back(&reader, o.job, o.version, now, gate).map(|(reply, _)| (reply, None));
+    }
+    if matches!(row.action, "leftover_done" | "leftover_drop") {
+        return settle_press(db, h, row, check, now, gate);
     }
     if row.action == "leftover_take_back" {
         let Some(item) = check["leftover"].as_i64() else {
