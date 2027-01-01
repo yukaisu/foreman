@@ -571,6 +571,21 @@ fn settle_at_end_shape_errors_come_with_a_sort_error() {
         ],
         "S9 不在要交代的那幾條裡要靠分類判，這時先不講"
     );
+    // 分類沒錯時兩種一起講，照行號排：停下時只列前幾處，不因哪一道先查而換掉。
+    let said = settle_says(
+        &o,
+        &[],
+        json!([{"said": [9], "only_here": "x"}, {"only_here": "y"}, {"said": [4], "only_here": "z"}]),
+    );
+    assert!(
+        said[0].starts_with("settled 第 1 行：S9 不在要交代的那幾條裡"),
+        "{said:?}"
+    );
+    assert!(
+        said[1].starts_with("settled 第 2 行：要寫交代的是哪幾條"),
+        "{said:?}"
+    );
+    assert_eq!(said.len(), 2, "{said:?}");
 }
 
 /// 引到不會存成一條的筆（全是〔可以不分〕的）要拿掉；用 change_row 串起來的兩筆算同一條，只能引一次。

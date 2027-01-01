@@ -731,6 +731,16 @@ pub(in crate::store) fn holds(
     ))))
 }
 
+/// 交剩下的事那一格（最後一格）在哪：還沒走到、正在做、停在那格。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LastAi {
+    Ahead,
+    Running,
+    /// 停在那格：補過還錯（`WaitingYou`，原因是沒做完）、人叫停（`Halted`）都是。再跑那格（〔重試〕〔開始〕）AI 會再交代，
+    /// 不想等就接手自己補，同 `worker/settle.rs` 的 `still_wrong`。
+    Stopped,
+}
+
 /// 補完交代之後會怎樣（`then` 的九種，由上往下第一個符合的）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Next {
@@ -741,8 +751,7 @@ enum Next {
     /// 還沒走到收尾或統籌那格。
     Early,
     /// 還沒做完交剩下的事那一格（最後一格），那格的 AI 會自己交代（`settle_wait.rs`）；有看結論那一關的表還沒做，不算。
-    /// `here` 是那格正在做（跑著或等你回答）；停在那格（`Halted`，補過還錯）不算，要人去交代，同 `worker/settle.rs` 的 `still_wrong`。
-    AtEnd { here: bool },
+    AtEnd(LastAi),
     /// 停在收尾、還有幾件剩下的事。
     Leftovers(i64),
     /// 停在收尾、交過清單、還有幾件還在談。
@@ -783,7 +792,7 @@ fn next(conn: &Connection, job: JobId) -> Result<Next, StoreError> {
             why: Why::WrapUp, ..
         } => {}
         _ => {
-            let at_end = last_ai_ahead(&table, &status).map(|here| Next::AtEnd { here });
+            let at_end = last_ai_ahead(&table, &status).map(Next::AtEnd);
             return Ok(at_end.unwrap_or(Next::Early));
         }
     }
@@ -808,21 +817,20 @@ fn next(conn: &Connection, job: JobId) -> Result<Next, StoreError> {
 }
 
 /// 現在這格（含）往後有交剩下的事那一格、而且沒有看結論那一關：那格的 AI 會交代（`worker/watch.rs` 的 `settle_for` 同一個條件）。
-/// 回 `Some(那格是不是正在做)`；沒有是 `None`。停下（`Halted`）的那格不算：補過還錯才停，要人去交代，
-/// 不能同時說「最後一格的 AI 會交代」（`worker/settle.rs` 的 `still_wrong` 叫人接手）。
-fn last_ai_ahead(table: &Table, status: &Status) -> Option<bool> {
-    let (from, now) = match status {
-        Status::Pending => (0, None),
-        Status::Ready { step } => (*step, None),
-        Status::Running { step, .. } | Status::WaitingYou { step, .. } => (*step, Some(*step)),
-        Status::Halted { step } => (*step + 1, None),
+/// 回那格在哪（`LastAi`）；沒有是 `None`。
+fn last_ai_ahead(table: &Table, status: &Status) -> Option<LastAi> {
+    let (from, here) = match status {
+        Status::Pending => (0, LastAi::Ahead),
+        Status::Ready { step } => (*step, LastAi::Ahead),
+        Status::Running { step, .. } => (*step, LastAi::Running),
+        Status::WaitingYou { step, .. } | Status::Halted { step } => (*step, LastAi::Stopped),
         _ => return None,
     };
     if super::conclusion::has_gate(table) {
         return None;
     }
     let at = (table.steps.iter().enumerate().skip(from)).find(|(_, s)| s.gives_leftovers())?;
-    Some(now == Some(at.0))
+    Some(if at.0 == from { here } else { LastAi::Ahead })
 }
 
 /// 接在「補完之後」（`after` 為真）或單獨成句的那半句。`Ended`、`NoBlock`、`Early` 由 `then` 自己寫。
@@ -830,7 +838,7 @@ fn tail(next: &Next, name: &str, after: bool) -> String {
     match next {
         Next::Ended => "這件已經結束，補上的照樣記".to_string(),
         Next::NoBlock => "這種工作結束時不擋，補上的照樣記".to_string(),
-        Next::Early | Next::AtEnd { .. } => "走到最後才會結束".to_string(),
+        Next::Early | Next::AtEnd(_) => "走到最後才會結束".to_string(),
         Next::Leftovers(n) if after => format!("剩下的 {n} 件事也處理完才會結束"),
         Next::Leftovers(n) => format!("剩下的 {n} 件事處理完才會結束"),
         Next::Talking(n) => format!("還有 {n} 件還在談，談定或說不要了才會結束"),
@@ -872,11 +880,14 @@ pub(in crate::store) fn then(conn: &Connection, job: JobId) -> Result<String, St
             (Next::Early, _) => {
                 format!("還有 {n} 件談定的事沒交代，走到最後之前要補完，不然結束不了")
             }
-            (Next::AtEnd { here: false }, _) => format!(
+            (Next::AtEnd(LastAi::Ahead), _) => format!(
                 "還有 {n} 件談定的事沒交代：還沒走到交剩下的事那格，最後一格的 AI 會交代，沒交代到的再補"
             ),
-            (Next::AtEnd { here: true }, _) => format!(
+            (Next::AtEnd(LastAi::Running), _) => format!(
                 "還有 {n} 件談定的事沒交代：交剩下的事那格正在做，那格的 AI 會交代，沒交代到的再補"
+            ),
+            (Next::AtEnd(LastAi::Stopped), _) => format!(
+                "還有 {n} 件談定的事沒交代：交剩下的事那格停下了，再跑那格時 AI 會再交代；不想等就在編輯器貼「接手 {name}」自己補"
             ),
             _ => format!(
                 "還有 {n} 件談定的事沒交代，補完之後{}",

@@ -30,7 +30,7 @@ pub struct SettleDoneAtEnd {
 const BY_EDITOR: &str = "編輯器那邊先交代了，照那份";
 const CHANGED: &str = "他後來改了其中一條的內容，要照新的再交代";
 const TOPIC_BY_EDITOR: &str = "這件從編輯器寫過這個主題，照那份";
-const NOT_SORTED: &str = "引到的分類沒有存成，這幾條照舊算還沒交代";
+const NOT_SORTED: &str = "引到的分類、或這次改它的那一筆沒有存成，這幾條照舊算還沒交代";
 
 /// 把 AI 交的換成要存的一份、記一列；回記下的行與存不成的行。`sorted` 是這次分類、`kept` 是它每一筆存成 S 幾（`sorted::from_review`）。
 ///

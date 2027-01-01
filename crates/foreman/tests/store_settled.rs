@@ -1721,7 +1721,9 @@ fn settle_at_end_an_unsaved_sort_row_takes_its_whole_line() {
     assert_eq!(d.shown(LINE), BTreeMap::new());
     let text = d.handoff(job);
     assert!(
-        text.contains("第 1 行（S2）沒寫：引到的分類沒有存成，這幾條照舊算還沒交代"),
+        text.contains(
+            "第 1 行（S2）沒寫：引到的分類、或這次改它的那一筆沒有存成，這幾條照舊算還沒交代"
+        ),
         "{text}"
     );
 }
@@ -1806,7 +1808,9 @@ fn settle_at_end_a_chained_unsaved_change_takes_only_its_line() {
     assert_eq!(d.shown(LINE), map(&[("Y", "AI 寫的 Y")]));
     let text = d.handoff(job);
     assert!(
-        text.contains("第 1 行（S3）沒寫：引到的分類沒有存成，這幾條照舊算還沒交代"),
+        text.contains(
+            "第 1 行（S3）沒寫：引到的分類、或這次改它的那一筆沒有存成，這幾條照舊算還沒交代"
+        ),
         "{text}"
     );
 }
@@ -1827,7 +1831,8 @@ fn settle_at_end_changing_a_line_and_telling_it_counts_now() {
     assert_eq!(d.shown(LINE), map(&[("Y", "AI 寫的 Y")]));
 }
 
-/// 交接那格正在做：說那格的 AI 會交代；停在那格（補過還錯）：要人去補，不說 AI 會交代（停下的原因叫人接手）。
+/// 交接那格還沒走到、正在做、停在那格，各說各的：補過還錯停下（走真的「沒做完」事件，存成等你）、人叫停，
+/// 都不能說「還沒走到」或「正在做」，要說再跑那格 AI 會再交代、不想等就接手（跟停下原因叫人接手的說法一致）。
 #[test]
 fn settle_at_end_then_at_the_handoff_step_itself() {
     let mut d = Desk::new("settle-end-then");
@@ -1848,14 +1853,23 @@ fn settle_at_end_then_at_the_handoff_step_itself() {
         "{}",
         then(&d)
     );
+    put(&d, r#"{"kind":"halted","step":0}"#, false);
+    let stopped = "還有 1 件談定的事沒交代：交剩下的事那格停下了，再跑那格時 AI 會再交代；不想等就在編輯器貼「接手";
+    assert!(then(&d).starts_with(stopped), "{}", then(&d));
     put(&d, r#"{"kind":"running","step":0,"run":9}"#, true);
     assert_eq!(
         then(&d),
         "還有 1 件談定的事沒交代：交剩下的事那格正在做，那格的 AI 會交代，沒交代到的再補"
     );
-    put(&d, r#"{"kind":"halted","step":0}"#, false);
-    assert_eq!(
-        then(&d),
-        "還有 1 件談定的事沒交代，走到最後之前要補完，不然結束不了"
+    let broken = Event::Broken {
+        run: 9,
+        reason: "請 AI 補過一次，談定的事交代得還是不對".to_string(),
+    };
+    store_common::send(&d.w.h, job, broken, Actor::Program).unwrap();
+    assert!(
+        matches!(d.status(job), Status::WaitingYou { step: 0, .. }),
+        "{:?}",
+        d.status(job)
     );
+    assert!(then(&d).starts_with(stopped), "{}", then(&d));
 }

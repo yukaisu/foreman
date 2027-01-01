@@ -88,7 +88,7 @@ pub fn gaps(order: &Order, form: &FormSaid) -> Vec<String> {
     }
     let (mut out, misshapen) = shape(form.settled.as_deref().unwrap_or_default());
     if !sort::gaps(order, form).is_empty() {
-        return out;
+        return by_line(out);
     }
     let sorted = Sorted::of(order, form);
     let need = need(settle, &sorted);
@@ -101,7 +101,7 @@ pub fn gaps(order: &Order, form: &FormSaid) -> Vec<String> {
     };
     let mut seen: BTreeMap<Key, usize> = BTreeMap::new();
     for (k, l) in (1..).zip(lines) {
-        let mut bad = |why: String| out.push(format!("settled 第 {k} 行{why}"));
+        let mut bad = |why: String| out.push((k, format!("settled 第 {k} 行{why}")));
         if l.said.is_empty() && l.rows.is_empty() {
             continue;
         }
@@ -155,21 +155,28 @@ pub fn gaps(order: &Order, form: &FormSaid) -> Vec<String> {
         .filter(|k| !seen.contains_key(k))
         .map(|k| k.name())
         .collect();
+    let mut out = by_line(out);
     if !missing.is_empty() {
         out.push(format!("{} 沒交代", missing.join("、")));
     }
     out
 }
 
+/// 照行號排（同一行照查到的先後）：停下時只列前幾處（`SHOWN`），排法不跟著哪一道先查而變。
+fn by_line(mut all: Vec<(usize, String)>) -> Vec<String> {
+    all.sort_by_key(|(k, _)| *k);
+    all.into_iter().map(|(_, why)| why).collect()
+}
+
 /// 不靠分類查得出的錯：沒寫引哪幾條、去處的寫法（`SettledLine::trouble`）、兩行同一個主題。
-/// 回要講的每一處與寫法錯了的行號（從 1 算；那幾行不再比主線的主題）。
-fn shape(lines: &[SaidSettled]) -> (Vec<String>, BTreeSet<usize>) {
+/// 回要講的每一處（帶行號）與寫法錯了的行號（從 1 算；那幾行不再比主線的主題）。
+fn shape(lines: &[SaidSettled]) -> (Vec<(usize, String)>, BTreeSet<usize>) {
     let mut out = Vec::new();
     let mut misshapen = BTreeSet::new();
     let mut topics: BTreeMap<String, usize> = BTreeMap::new();
     for (k, l) in (1..).zip(lines) {
         let mut bad = |why: String| {
-            out.push(format!("settled 第 {k} 行{why}"));
+            out.push((k, format!("settled 第 {k} 行{why}")));
             misshapen.insert(k);
         };
         if l.said.is_empty() && l.rows.is_empty() {
