@@ -219,8 +219,6 @@ ok	foreman job search 捷徑 產出資料夾
 ok	foreman job search 捷徑 --all --project demo --db x.db
 ok	foreman job search --read C1031/text/3-plan
 no	foreman job --read x search 捷徑
-no	foreman outputs move --code ab12cd34 --db x.db
-no	foreman project outputs demo /home/u/demo-outputs --db x.db
 no	foreman mainline set 店內找書主線 --project demo --db x.db
 no	systemctl --user restart foreman status
 no	curl http://127.0.0.1:7341/

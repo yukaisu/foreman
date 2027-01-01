@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// 一個檔最多讀多大，超過的不搜、列出數目。
-pub const MAX_BYTES: u64 = 5 << 20;
-/// 幾條執行緒一起讀。
+/// 照原文讀的檔最多讀多大，超過的不搜、列出數目。2027-01-01 量過舊看板最大的 `.md` 不到 1 MB；
+/// 留五倍，又擋得住誤放進來的大資料檔。真的筆記被它擋到時再放寬。
+pub const PLAIN_MAX: u64 = 5 << 20;
+/// 幾條執行緒一起讀。2027-01-01 實測約 400 個執行紀錄檔：4 條 1.7 秒，再多條沒有更快（卡在磁碟），
+/// 又不會吃滿一台正在跑工作的機器。換成讀得更快的磁碟、量到多條明顯更快時再調。
 const THREADS: usize = 4;
 
 /// 檔要怎麼轉成字。
@@ -25,6 +27,22 @@ pub enum Form {
     Changes,
     /// 執行資料夾的動作紀錄：一個動作一行。
     Asks,
+}
+
+impl Form {
+    /// 最多讀多大：執行資料夾的檔跟控制程式收的上限一樣（`RUN_FILE_MAX`），控制程式收得下的搜尋也搜得到。
+    pub fn max(self) -> u64 {
+        match self {
+            Form::Plain => PLAIN_MAX,
+            Form::Changes | Form::Asks => read_file::RUN_FILE_MAX,
+        }
+    }
+
+    /// 執行資料夾的檔是控制程式自己寫的，本來就不會是捷徑；是捷徑就不跟，當成讀不到
+    /// （工作裡的 AI 准下搜尋，跟著捷徑就能借它讀到不准讀的檔）。
+    fn follows_links(self) -> bool {
+        self == Form::Plain
+    }
 }
 
 /// 一個要讀的檔。
@@ -42,8 +60,8 @@ pub struct Listed {
     pub want: Vec<Want>,
     /// 讀不到的：路徑 → 原因。
     pub unread: BTreeMap<PathBuf, String>,
-    /// 超過 `MAX_BYTES` 沒搜的。
-    pub too_big: Vec<PathBuf>,
+    /// 超過大小上限沒搜的：（路徑, 上限）。
+    pub too_big: Vec<(PathBuf, u64)>,
     /// 列過的檔（認得出來的完整路徑），同一個檔從兩個來源列到只算一次。
     seen: std::collections::HashSet<PathBuf>,
 }
@@ -55,8 +73,17 @@ impl Listed {
         if !self.seen.insert(real) {
             return;
         }
-        match path.metadata() {
-            Ok(m) if m.len() > MAX_BYTES => self.too_big.push(path),
+        let meta = if form.follows_links() {
+            path.metadata()
+        } else {
+            path.symlink_metadata()
+        };
+        match meta {
+            Ok(m) if !m.is_file() => {
+                self.unread
+                    .insert(path, "不是一般的檔（捷徑不跟）".to_string());
+            }
+            Ok(m) if m.len() > form.max() => self.too_big.push((path, form.max())),
             Ok(_) => self.want.push(Want {
                 path,
                 owner: owner.to_string(),
@@ -72,7 +99,18 @@ impl Listed {
     /// 資料夾讀不到時記一筆。不在的不算：還沒開過工作、沒搬過東西都是正常的。
     fn entries(&mut self, dir: &Path) -> Vec<std::fs::DirEntry> {
         match std::fs::read_dir(dir) {
-            Ok(it) => it.filter_map(Result::ok).collect(),
+            Ok(it) => {
+                let mut out = Vec::new();
+                for e in it {
+                    match e {
+                        Ok(e) => out.push(e),
+                        Err(e) => {
+                            self.unread.insert(dir.to_path_buf(), e.to_string());
+                        }
+                    }
+                }
+                out
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => {
                 self.unread.insert(dir.to_path_buf(), e.to_string());
@@ -91,10 +129,15 @@ impl Listed {
             let Some(who) = owner(job) else {
                 continue;
             };
-            if !e.file_type().is_ok_and(|t| t.is_dir()) {
-                continue;
-            }
             let dir = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => {}
+                Ok(_) => continue,
+                Err(err) => {
+                    self.unread.insert(dir, err.to_string());
+                    continue;
+                }
+            }
             for (file, kind, form) in [
                 (
                     crate::worker::collect::CHANGES_FILE,
@@ -104,8 +147,13 @@ impl Listed {
                 (crate::guard::ASKS_FILE, "下了什麼指令", Form::Asks),
             ] {
                 let at = dir.join(file);
-                if at.exists() {
-                    self.add(at, &who, format!("{kind}（第 {run} 次執行）"), form);
+                // 只有確定不在的才跳過（那一步沒改檔、沒下指令）；資料夾進不去這類讀不到的要記下來。
+                match at.symlink_metadata() {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        self.unread.insert(at, err.to_string());
+                    }
+                    Ok(_) => self.add(at, &who, format!("{kind}（第 {run} 次執行）"), form),
                 }
             }
         }
@@ -162,7 +210,13 @@ pub fn read_all(
 
 /// 讀一個檔、轉成字。
 pub fn read(w: &Want) -> Result<Doc, String> {
-    let bytes = read_file::read_linked(&w.path, MAX_BYTES).map_err(|e| e.to_string())?;
+    let max = w.form.max();
+    let bytes = if w.form.follows_links() {
+        read_file::read_linked(&w.path, max)
+    } else {
+        read_file::read_regular(&w.path, max).map(|(b, _)| b)
+    }
+    .map_err(|e| e.to_string())?;
     let raw = String::from_utf8_lossy(&bytes);
     let text = match w.form {
         Form::Plain => raw.into_owned(),

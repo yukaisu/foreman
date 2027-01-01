@@ -1,9 +1,11 @@
 //! `foreman job search`：兩個來源（資料檔、每一步的紀錄）各放一個只出現一次的詞都搜得到；
 //! 已結束的工作也搜；用 foreman 的編號搜；好幾個詞只中一部分；還沒搜的產出資料夾寫明沒搜；
-//! 讀不到的來源照實寫、結束碼 5；`--read` 印全文；整個搜一遍不改任何檔。
+//! 讀不到的來源照實寫、結束碼 5；執行資料夾裡的捷徑不跟；`--read` 印全文；整個搜一遍不改任何檔。
 //!
 //! 邊界：真的執行檔、資料檔的副本；寫著字的每張表直接寫一列進去，執行資料夾、產出是自己建的假檔。
-//! 執行資料夾的位置與檔名是搜尋的來源（README〈產出資料夾〉），改了這裡會紅。
+//! 執行資料夾的位置與檔名是搜尋的來源（README〈搜以前做過什麼〉），改了這裡會紅。
+//! 保護不到：超過大小上限的檔（16 MB 的假檔太慢，只靠程式裡的上限）、`--db` 給相對路徑時印的位置；
+//! 工作裡的 AI 准不准下 `job search` 由 `guard_control` 守。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod said_common;
@@ -180,6 +182,10 @@ fn codes_find_their_own_records() {
         out.contains("這件另有"),
         "一件只列 2 段，其他的要說有幾段：\n{out}"
     );
+    assert!(
+        out.contains("先列最相關的 2 段"),
+        "開頭寫的段數要跟實際印的一樣：\n{out}"
+    );
 }
 
 /// 兩個詞：同一段都有的才列；只中一個的只寫件數，--all 才列；一段都沒中的詞寫出來。
@@ -224,22 +230,57 @@ fn project_narrows_what_it_searches() {
     let (code, out) = search(&p, &["紅松計畫", "--project", "別的"]);
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("搜了 foreman 0 件"), "{out}");
+    let (code, out) = search(&p, &["銀杏回報", "--project", "別的"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "沒掛工作的回報不屬於哪個專案，篩了就不列：\n{out}"
+    );
 }
 
-/// 讀不到的照實寫、結束碼 5，找到的照樣印。
+/// 讀不到的照實寫、結束碼 5，找到的照樣印：執行資料夾進不去、資料檔壞了（`--read` 也一樣）。
 #[test]
 fn unreadable_sources_say_so_and_exit_5() {
+    use std::os::unix::fs::PermissionsExt;
     let p = place("search-unread");
     let second = p.run.with_file_name(format!("j{}-r2", p.d.job));
     std::fs::create_dir_all(&second).unwrap();
-    let locked = second.join("asks.jsonl");
-    std::fs::write(&locked, "{}\n").unwrap();
-    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    std::fs::write(second.join("asks.jsonl"), "{\"what\": \"穿山甲\"}\n").unwrap();
+    std::fs::set_permissions(&second, PermissionsExt::from_mode(0o600)).unwrap();
     let (code, out) = search(&p, &["紅松計畫"]);
+    let (hidden, _) = search(&p, &["穿山甲"]);
+    std::fs::set_permissions(&second, PermissionsExt::from_mode(0o700)).unwrap();
     assert_eq!(code, Some(5), "{out}");
     assert!(out.contains("紅松計畫這樣做"), "找到的照樣印：\n{out}");
-    assert!(out.contains("讀不到的檔或資料夾 1 個："), "{out}");
+    assert!(
+        out.contains("讀不到的檔或資料夾 2 個："),
+        "進不去的資料夾裡兩個紀錄檔都算：\n{out}"
+    );
     assert!(out.contains("-r2/asks.jsonl"), "{out}");
+    assert_eq!(hidden, Some(5), "進不去的資料夾不能當成沒找到");
+    std::fs::write(p.d.w.dir.join("copy.db"), "不是資料檔").unwrap();
+    let (code, out) = search(&p, &["--read", "C1024/text/1-plan"]);
+    assert_eq!(code, Some(5), "{out}");
+    assert!(out.contains("讀不到：資料檔"), "{out}");
+}
+
+/// 執行資料夾裡的紀錄檔是捷徑時不跟：搜不到它指的檔，`--read` 也不印，照實寫讀不到。
+#[test]
+fn links_in_run_folders_are_not_followed() {
+    let p = place("search-link");
+    let secret = p.d.w.dir.join("別的檔.txt");
+    std::fs::write(&secret, "不該被印出來的獾\n").unwrap();
+    let second = p.run.with_file_name(format!("j{}-r2", p.d.job));
+    std::fs::create_dir_all(&second).unwrap();
+    let link = second.join("asks.jsonl");
+    std::os::unix::fs::symlink(&secret, &link).unwrap();
+    let (code, out) = search(&p, &["獾"]);
+    assert_eq!(code, Some(5), "{out}");
+    assert!(!out.contains("不該被印出來"), "{out}");
+    assert!(out.contains("捷徑不跟"), "{out}");
+    let (code, out) = search(&p, &["--read", link.to_str().unwrap()]);
+    assert_eq!(code, Some(5), "{out}");
+    assert!(!out.contains("不該被印出來"), "{out}");
 }
 
 /// `--read` 印那一份全文，資料檔的與檔案的都收；範圍外的不收。

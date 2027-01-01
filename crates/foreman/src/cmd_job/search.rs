@@ -2,7 +2,8 @@
 //!
 //! 搜兩個來源：資料檔（每件工作的目標、交的文字、經過、對話、談到哪、說過的話、問的題、剩下的事、被擋下的，
 //! 與小事清單、回報）、每一步的紀錄（執行資料夾的改檔清單與指令）。產出資料夾與舊看板還沒搜，輸出最後寫明。
-//! 已結束的都搜。切段、比對、排法在 `crate::search`。只讀，不搶鎖，不改任何檔。
+//! 已結束的都搜。切段、比對、排法在 `crate::search`。不改任何檔；只有資料檔結構是舊的時，
+//! 開資料檔那一步會先替它升級一次（`open_reader`，同 `job show`）。
 //!
 //! 結束碼：0 有找到（`--read` 印出來了）；1 沒找到（`--read` 的位置不在）；2 參數打錯；5 有來源讀不到，照樣印找到的。
 
@@ -121,11 +122,7 @@ fn head(out: &mut Vec<String>, pile: &Pile, found: &search::Found, terms: &[Stri
             }
         ));
     } else {
-        let shown = if all {
-            full.len().min(found.full.len())
-        } else {
-            found.full.len().min(search::SHOW)
-        };
+        let shown = search::pick(&found.full, &pile.docs, all).0.len();
         let first = if all {
             "全部列出".to_string()
         } else {
@@ -227,11 +224,10 @@ fn tail(
         let names: Vec<String> = big
             .iter()
             .take(5)
-            .map(|p| p.display().to_string())
+            .map(|(p, max)| format!("{}（上限 {} MB）", p.display(), max >> 20))
             .collect();
         out.push(format!(
-            "超過 {} MB 沒搜的 {} 個：{}",
-            files::MAX_BYTES >> 20,
+            "超過大小上限沒搜的 {} 個：{}",
             big.len(),
             names.join("、")
         ));
@@ -245,7 +241,9 @@ fn tail(
 fn gather(ctx: &Ctx, project: Option<&str>) -> Pile {
     let mut pile = Pile::default();
     let jobs = from_db(ctx, project, &mut pile);
-    let runs = crate::cmd_run::runs_dir(&ctx.db);
+    // 印出來的位置要能照抄給 `--read`：`--db` 給相對路徑時先轉成完整路徑。
+    let runs =
+        crate::cmd_run::runs_dir(&std::path::absolute(&ctx.db).unwrap_or_else(|_| ctx.db.clone()));
     pile.listed
         .runs(&runs, |id| jobs.get(&id).map(|j| j.0.clone()));
     pile
@@ -322,6 +320,7 @@ fn row_doc(
             }
             ("小事清單".to_string(), format!("chore/{}", r.key))
         }
+        None if project.is_some() => return None,
         None => (
             "沒掛工作的回報".to_string(),
             format!("{}/{}", r.kind, r.key),
@@ -372,6 +371,18 @@ fn read(ctx: &Ctx, place: &str) -> u8 {
         pile.docs.iter().find(|d| d.place == place).cloned()
     };
     let Some(doc) = doc else {
+        // 找不到可能是來源讀不到（資料檔壞了、那個檔是捷徑），照實寫、回 5，不說成「範圍裡沒有」。
+        if let Some(why) = pile.listed.unread.get(Path::new(place)) {
+            eprintln!("讀不到 {place}：{why}");
+            return UNREAD;
+        }
+        if !pile.broken.is_empty() {
+            for why in &pile.broken {
+                eprintln!("讀不到：{why}");
+            }
+            eprintln!("沒有找到 {place}，可能在讀不到的來源裡");
+            return UNREAD;
+        }
         say(&format!(
             "沒有照做：搜尋的範圍裡沒有 {place}；位置照 foreman job search 印的抄（資料檔的像 C1031/text/3-plan，檔案寫完整路徑）"
         ));
