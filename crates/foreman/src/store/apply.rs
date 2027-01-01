@@ -86,6 +86,8 @@ pub(super) mod look;
 pub(super) mod mainline;
 #[path = "pace.rs"]
 pub(super) mod pace;
+#[path = "prevent.rs"]
+pub(super) mod prevent;
 #[path = "rearrange.rs"]
 pub(super) mod rearrange;
 #[path = "reopen.rs"]
@@ -114,7 +116,7 @@ use crate::engine::program::github::{fix_from_merge, merges_next};
 use foreman_core::card::WORK_TYPES;
 use foreman_core::criteria::{Judged, Report};
 use foreman_core::decide::{
-    self, Decision, EditorPick, Effect, Event, Job, Note, Refusal, Status, Why,
+    self, Decision, EditorPick, Effect, Event, Job, Note, Recover, Refusal, Status, Why,
 };
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
@@ -499,6 +501,10 @@ pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Appli
     }
     // 走到收尾、剩下的事都處理完了就同一筆過。放在存清單（`write_said`）之後：看的是這一筆剛存的那份。
     let applied = leftovers::pass_if_settled(tx, now, act.job)?.unwrap_or(applied);
+    // 補答的那件停下等人：同一筆記成補不到、收掉它。拿掉 tests/prevent_owed.rs「補答兩次都不合格」會紅。
+    if let Some(gone) = prevent::ask_stuck(tx, now, act.job)? {
+        return Ok(gone);
+    }
     // 時候還沒到的換到下一個日子：要在 `write_said` 之後，同下。
     if let Some(gone) = leftovers::look_again(tx, now, act.job)? {
         return Ok(gone);
@@ -660,10 +666,16 @@ fn returned_at_gate(
 }
 
 /// 停在合併那格時，這件事會讓它往下走：你按的核准、重試，程式照查到的答案重跑（拿掉 `Recover` 那支 recover_flow 紅）。
+/// 程式帶著原因退回去修不算：退回寫程式那格不會合進去，你說過、還沒人照做的話寫程式的 AI 照常讀得到。
 fn sends_on(event: &Event) -> bool {
     matches!(
         event,
-        Event::Approve { .. } | Event::Retry { .. } | Event::Recover { .. }
+        Event::Approve { .. }
+            | Event::Retry { .. }
+            | Event::Recover {
+                how: Recover::Again,
+                ..
+            }
     )
 }
 
@@ -1806,6 +1818,13 @@ fn write(
         close: &c.close,
     };
     record(tx, job, version, now, actor.by(), &trail)?;
+    // 工作結束了：記它答過以後怎麼防沒有、結掉從「避免再犯」開成的那一筆。每條會結束的路都經過這裡。
+    // 拿掉 tests/prevent_owed.rs 會紅。
+    if let Some(state) =
+        (c.state.as_ref()).filter(|j| matches!(j.status, Status::Done | Status::Cancelled))
+    {
+        prevent::ended(tx, now, job, state, c.merged_into)?;
+    }
     Ok(Some((version, c.place, c.started)))
 }
 
@@ -2019,6 +2038,9 @@ fn write_said(
     // 不過的也存：合併之後才交接，不過的那次列的剩事一樣是真的。
     if at.gives_leftovers() {
         leftovers::save(tx, now, (job, run), result == "passed", gave)?;
+    }
+    if result == "passed" && prevent::asks_here(&table, at) {
+        prevent::save(tx, now, (job, run), &table, gave.prevent.as_deref())?;
     }
     let settle = settle_at_end(tx, now, (job, run), (result, gave, &kept), &table)?;
     if result == "passed" && leftovers::first_ai(&table) == usize::try_from(step).ok() {

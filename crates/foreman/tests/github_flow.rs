@@ -346,6 +346,7 @@ impl Services for InPlace {
             form: Some(form),
             mockup_files: Vec::new(),
             to_user: Vec::new(),
+            prevent: None,
             compactions: 0,
             quota: None,
             changed: None,

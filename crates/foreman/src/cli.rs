@@ -123,6 +123,21 @@ pub const USAGE: &str = "用法：
                                       首頁〔帶我討論〕〔討論結果〕複製的就是這一句
   foreman job takeover <編號>         給編輯器裡的 AI 看的：接手一件工作要知道的全部（停在哪、怎麼帶你談、你說過的話、
                                       怎樣算做完、方向與計畫全文）。只讀，正在做的 AI 不會停
+  foreman prevent list [--decided]    避免再犯：等你決定的每一筆與沒補答到的，次數多的在前；--decided 看已決定的
+  foreman prevent show <筆號>         一筆的全文：這次發生了什麼與證據、以後哪裡會再犯、建議、每一次在哪裡發生
+  foreman prevent discuss             給 AI 看的：怎麼帶你把整區一次審完，接著印每一筆。首頁〔帶我討論這幾筆〕複製的就是這一句
+  foreman prevent add --file <檔>     把檔裡的每一筆送進來（舊看板的線收線時也走這裡）；同一份送第二次不會多，缺一樣就整份不收
+  foreman prevent decide <筆號> --check [--project <專案>] [--mainline <主線>] | --rule <那一句> --at <project|all> [--project <專案>] [--mainline <主線>] | --no <理由> [--said <使用者的原話>]
+                                      決定一筆：做成檢查（開一件工作）、寫成規則（一行、最多 200 字）、不要。
+                                      編輯器裡的 AI 代你記的一定要附 --said；工作裡的 AI 下的一律不收
+  foreman prevent back <筆號> [--said <使用者的原話>]
+                                      把「不要」或每個專案都用得到的規則拿回來重新決定；還在做的，放棄那件工作就會回來
+  foreman prevent merge <筆號> --into <筆號> [--said <使用者的原話>]
+                                      漏併的併起來；編輯器裡的 AI 要併進已經決定過的那筆，一定要附 --said
+  foreman prevent split <那一次的編號>
+                                      併錯的拆開：那一次自己變成一筆；編號看 show 印的
+  foreman prevent again <工作編號> | waive <工作編號> [--said <使用者的原話>]
+                                      沒補答到的那件：再補答一次，或不用補
   foreman upgrade show <改版工作編號> 看改版工作：AI 對每件舊工作的判斷與理由、換了沒、手動處理的現成指令
   foreman upgrade list                每件改版工作一行：表、換到第幾版、停在哪、各種結果幾件
   foreman upgrade pick <改版工作編號> <工作編號> <代號> --seen <改版工作的版本號>
@@ -131,8 +146,8 @@ pub const USAGE: &str = "用法：
                                       把這次改版換過的那件換回舊版、回到換之前停的那格；AI 在跑就先叫停
   foreman job list                    全部工作一件一行：去處、停在哪、專案、標題、版本號
   foreman job search <詞>… [--all] [--project <專案>]
-                                      搜以前做過什麼：foreman 工作的筆記、計畫、審查、對話、經過、每一步改了哪些檔
-                                      與下了什麼指令，已結束的也搜。給好幾個詞時同一段全部都有才列；
+                                      搜以前做過什麼：foreman 與舊看板的筆記、計畫、審查、對話、經過、每一步改了哪些檔
+                                      與下了什麼指令、產出資料夾第一層，已結束的也搜。給好幾個詞時同一段全部都有才列；
                                       預設列最相關的 8 段、一件最多 2 段，--all 全列（含只中一部分詞的）。只讀。
                                       結束碼 0 有找到、1 沒找到、5 有來源讀不到（照樣印找到的）
   foreman job search --read <位置>    印搜到的那一份全文；位置照 job search 印的抄
@@ -274,7 +289,7 @@ pub const USAGE: &str = "用法：
   foreman fake-gh --state <檔> --remote <光禿 repo> --repo <owner/name> pr <list|create|edit|view|merge> …
                                       測試用的假 GitHub：照 gh 的參數演一次，狀態記在 --state 那個檔
   foreman --version
-job、upgrade、project、mainline、subproject、board、outputs、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、small、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
+job、prevent、upgrade、project、mainline、subproject、board、outputs、account、access 底下的指令、table publish／drop-trial／list／diff、run、web、small、stats、selfcheck 與 backup 都收 --db <資料檔>；沒給用 $XDG_DATA_HOME/foreman/foreman.db，
 沒設 XDG_DATA_HOME 用 ~/.local/share/foreman/foreman.db";
 
 /// 總覽：每個第一層指令一句。`USAGE` 多一個第一層指令時這裡也要加，漏了 `tests/cli_help.rs` 會紅。
@@ -296,6 +311,7 @@ const OVERVIEW: &[(&str, &str)] = &[
     ("mainline", "登記有哪些主線、哪個專案屬於哪條，查定過的事"),
     ("subproject", "登記一個專案底下有哪些子專案、怎麼分"),
     ("small", "看 AI 順便發現、還沒清掉的小事，拿掉不用做的"),
+    ("prevent", "審「避免再犯」：做成檢查、寫成規則或不要"),
     ("selfcheck", "換新版之前，拿資料檔的副本試一遍"),
     ("backup", "備份資料檔、把備份裡的改動放回去"),
     ("claude-check", "查這一版 Claude Code 在這台機器能不能用"),
@@ -456,6 +472,7 @@ pub fn main(raw: Vec<OsString>) -> u8 {
             crate::cmd_versions::main(&raw[1..], &usage)
         }
         ["job", ..] => crate::cmd_job::run(&raw[1..], &usage),
+        ["prevent", ..] => crate::cmd_prevent::main(&raw[1..], &usage),
         ["upgrade", ..] => crate::cmd_upgrade::main(&raw[1..], &usage),
         ["run", ..] => crate::cmd_run::main(&raw[1..], &usage),
         ["service", ..] => crate::cmd_service::main(&raw[1..], &usage),

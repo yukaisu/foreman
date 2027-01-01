@@ -201,6 +201,7 @@ fn an_item_whose_conclusion_is_not_closed_waits() {
     let gave = Gave {
         texts: vec![("handoff".to_string(), "先不換。".to_string())],
         leftovers: Some(vec![joined]),
+        prevent: Some(Box::new(store_common::no_lesson())),
         ..Gave::default()
     };
     let act = Act::new(job, passed(1, None), Actor::Program);
@@ -369,6 +370,7 @@ fn a_finished_job_prints_what_the_handoff_said() {
             "## 做了什麼\n  - 手機\u{1b}[31m沒試".to_string(),
         )],
         leftovers: Some(Vec::new()),
+        prevent: Some(Box::new(store_common::no_lesson())),
         ..Gave::default()
     };
     t.h.apply(Act {

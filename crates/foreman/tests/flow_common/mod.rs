@@ -251,6 +251,10 @@ impl Services for FakeSystem {
             form: Some(form),
             mockup_files: answer.mockups,
             to_user: Vec::new(),
+            prevent: order
+                .prevent
+                .as_ref()
+                .map(|_| super::store_common::no_lesson()),
             compactions: 0,
             quota: None,
             changed: None,

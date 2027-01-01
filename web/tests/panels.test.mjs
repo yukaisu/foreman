@@ -254,15 +254,15 @@ function checkStandup(st, id, where) {
 const dir = new URL('fixtures/panels/', WEB);
 const names = (await readdir(dir)).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort();
 
-test('有面板假資料的是那九份情境，連不上與上千件不放', () => {
-  assert.deepEqual(names, ['act-replies', 'from-store', 'normal', 'partial', 'planning', 'review', 'trouble', 'unpaired', 'wrap-up']);
+test('有面板假資料的是那十份情境，連不上與上千件不放', () => {
+  assert.deepEqual(names, ['act-replies', 'from-store', 'normal', 'partial', 'planning', 'prevent', 'review', 'trouble', 'unpaired', 'wrap-up']);
 });
 
 for (const name of names) {
   test(`${name}：每件有〔看摘要〕的工作都有面板，欄位照格式說明`, async () => {
     const pf = JSON.parse(await readFile(new URL(`${name}.json`, dir), 'utf8'));
     const fx = JSON.parse(await readFile(new URL(`fixtures/${name}.json`, WEB), 'utf8'));
-    keysAre(pf, ['format', 'scenario', 'jobs', 'revisions', 'files', 'reports', 'digests', 'standups'], name);
+    keysAre(pf, ['format', 'scenario', 'jobs', 'revisions', 'files', 'reports', 'digests', 'standups', ...(name === 'prevent' ? ['prevents'] : [])], name);
     assert.equal(pf.format, 4);
     assert.equal(pf.scenario, name);
     const jobs = new Map(fx.snapshot.jobs.map((j) => [String(j.id), j]));
@@ -277,7 +277,9 @@ for (const name of names) {
     for (const [key, reply] of Object.entries(pf.files)) {
       const [id, ...rest] = key.split('/');
       const file = rest.join('/');
-      assert.ok(pf.jobs[id]?.outputs?.files.some((f) => f.name === file), `${name}：讀檔 ${key} 不在那件的產出清單裡`);
+      // 避免再犯的證據檔：那一頁直接指到檔，不經過那件的面板。
+      const proof = (pf.prevents?.['1'].items ?? []).some((i) => i.evidence.some((e) => e.file?.name === file && String(e.file.job) === id));
+      assert.ok(proof || pf.jobs[id]?.outputs?.files.some((f) => f.name === file), `${name}：讀檔 ${key} 不在那件的產出清單裡`);
       assert.equal(reply.ok, true);
       if (reply.kind === 'text') keysAre(reply, ['format', 'ok', 'kind', 'text', 'cut'], key);
       else { keysAre(reply, ['format', 'ok', 'kind', 'url'], key); assert.equal(reply.kind, 'image'); }
@@ -304,6 +306,33 @@ for (const name of names) {
     for (const u of urls) await access(new URL(u, WEB));
   });
 }
+
+// 「### 避免再犯」那節寫在句子裡的幾個 `{…}`：欄位要跟假資料一樣，型別抽看畫面靠它判斷的那幾欄。
+test('避免再犯那一頁的假資料，每一層的欄位照格式說明', async () => {
+  const part = sec.split('### 避免再犯\n')[1].split('\n### ')[0];
+  const shapes = [...part.matchAll(/`\{([a-z_, ]+)\}`/g)].map((m) => m[1].split(', '));
+  const shape = (first) => shapes.find((x) => x[0] === first && x.length > 2);
+  const [page, item, evidence, decided, owed] = ['items', 'id', 'say', 'at', 'job'].map(shape);
+  const seen = shapes.find((x) => x[0] === 'id' && x[1] === 'at');
+  const pf = JSON.parse(await readFile(new URL('prevent.json', dir), 'utf8'));
+  const p = pf.prevents['1'];
+  keysAre(p, page, 'prevent');
+  assert.deepEqual([...new Set(p.items.map((i) => i.state))].sort(), ['closed', 'job', 'no', 'open', 'rule']);
+  for (const i of p.items) {
+    keysAre(i, item, `第 ${i.id} 筆`);
+    assert.equal(i.state === 'open', i.decided === null, `第 ${i.id} 筆：決定過才有 decided`);
+    assert.equal(i.state === 'open', isInt(i.waiting_since), `第 ${i.id} 筆：等你決定才有 waiting_since`);
+    if (i.decided) keysAre(i.decided, decided, `第 ${i.id} 筆 decided`);
+    for (const s of i.seen) {
+      keysAre(s, seen, `第 ${i.id} 筆 seen`);
+      for (const e of s.evidence) {
+        keysAre(e, evidence, `第 ${i.id} 筆 evidence`);
+        assert.ok([e.url, e.job, e.file].filter((x) => x !== null).length <= 1);
+      }
+    }
+  }
+  for (const o of p.owed) keysAre(o, owed, 'owed');
+});
 
 test('面板新加的每一樣至少有一筆：逐條結果四種、檢查、兩種風險、做了什麼、還沒讀到的一句、跳過的工作、被擋下的動作', async () => {
   const all = await Promise.all(names.map(async (n) => JSON.parse(await readFile(new URL(`${n}.json`, dir), 'utf8'))));

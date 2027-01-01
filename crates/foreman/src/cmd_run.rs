@@ -465,6 +465,12 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Ok(r) => r,
         Err(e) => return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT),
     };
+    // 搜尋（`job search`）從這個旁檔知道舊看板在哪；寫不進去只少搜舊看板，不擋啟動，搜的時候會寫沒搜。
+    if let Err(e) = cmd_job::search::write_board_at(&db, opts.board.as_deref()) {
+        say(&format!(
+            "舊看板的位置沒寫進資料檔旁邊（{e}）：foreman job search 這次不會搜舊看板"
+        ));
+    }
     if opts.board.is_none() && is_usual(&db, usual.as_deref()) {
         say(NO_BOARD);
     } else if let Err(e) = writer.handle().number_jobs(opts.board.clone()) {
@@ -567,6 +573,13 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
         Err(e) => return cmd_job::report(&ctx, &e).max(exit::BAD_INPUT),
     };
     let pressure = pressure_dir();
+    let asking = match crate::shipped::freeze_ask() {
+        Ok(table) => table,
+        Err(why) => {
+            eprintln!("這一版附的步驟表 prevent-ask 讀不懂：{why}");
+            return exit::BAD_INPUT;
+        }
+    };
     let mut engine = Engine::new(
         writer.handle(),
         reader,
@@ -576,6 +589,10 @@ pub fn main(args: &[OsString], usage: &str) -> u8 {
     )
     .with_work(work.clone(), runs.clone())
     .with_crowd(move || load::look(&pressure));
+    // 結束了還沒回答以後怎麼防的，在背景補問。拿掉 tests/prevent_owed.rs「foreman run 會自己補問」會紅。
+    if !no_asking() {
+        engine = engine.with_asking(asking);
+    }
     say(&format!(
         "巡查開始：資料檔 {}，每 {}一輪。按 Ctrl-C 做完這一輪就停；再按一次馬上停。",
         db.display(),
@@ -1322,6 +1339,18 @@ fn queue_look(checks_lock: Option<PathBuf>) -> queue::Look {
 #[cfg(debug_assertions)]
 fn test_guard() -> bool {
     std::env::var_os("FOREMAN_TEST_GUARD").is_some()
+}
+
+/// 測試用：不在背景補問。給數「剛好幾件、幾輪」與亂砍的測試（`run_kill`、`swap_kill` 這些），多開的補答會讓它們數不準、
+/// 編號對不上；欠答照記。正式版沒有這個開關：認它的話，設一個環境變數就沒有人補問了。
+#[cfg(debug_assertions)]
+fn no_asking() -> bool {
+    std::env::var_os("FOREMAN_TEST_NO_ASK").is_some()
+}
+
+#[cfg(not(debug_assertions))]
+fn no_asking() -> bool {
+    false
 }
 
 /// 照這台機器算出來、不准 AI 改（登入資料連讀都不准）的位置。

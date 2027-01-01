@@ -202,6 +202,9 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::NoSuchBlock(_) => "NoSuchBlock",
         StoreError::LeftoverSettled(_) => "LeftoverSettled",
         StoreError::BadLeftover { .. } => "BadLeftover",
+        StoreError::NoSuchPrevent(_) => "NoSuchPrevent",
+        StoreError::PreventStale(_) => "PreventStale",
+        StoreError::PreventRefused(_) => "PreventRefused",
         StoreError::ChoreRefused { .. } => "ChoreRefused",
         StoreError::TalkStale { .. } => "TalkStale",
         StoreError::TalkTooLong { .. } => "TalkTooLong",
@@ -324,6 +327,9 @@ fn store_section_names_every_store_error() {
             item: 1,
             detail: String::new(),
         },
+        StoreError::NoSuchPrevent(1),
+        StoreError::PreventStale(1),
+        StoreError::PreventRefused(String::new()),
         StoreError::MergeOnWeb { job: 1, pr: 1 },
         StoreError::StartOnWeb { job: 1 },
         StoreError::CiOnWeb { job: 1 },
@@ -363,7 +369,7 @@ fn store_section_names_every_store_error() {
         StoreError::SubprojectRefused("x".to_string()),
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 56, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 59, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()

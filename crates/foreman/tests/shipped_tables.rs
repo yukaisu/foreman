@@ -120,9 +120,12 @@ fn every_table_in_the_folder_is_built_in_unchanged() {
     }
     // 查專案那張不准發布（README〈接專案〉）。
     assert!(in_folder.remove("project-check"));
+    // 補問以後怎麼防那張由控制程式自己開，也不發布（README〈避免再犯〉）。
+    assert!(in_folder.remove("prevent-ask"));
     let have: BTreeSet<String> = names().iter().map(ToString::to_string).collect();
     assert_eq!(have, in_folder);
     assert!(freeze_one("project-check").is_err());
+    assert!(freeze_one("prevent-ask").is_err());
 
     for name in names() {
         let (snapshot, frozen) = freeze_one(name).unwrap();

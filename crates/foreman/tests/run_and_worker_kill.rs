@@ -235,6 +235,7 @@ fn run_and_workers_killed_twenty_times_each() {
     }
     let began = Instant::now();
     let mut stage = Stage::new("both");
+    stage.no_asking();
     stage.adopt_wait = true;
     let mut rng = Rng(seed.max(1));
     // 挑哪個工人另一串亂數：名單長短每次不同，不讓它打亂工作長度、順序與間隔。

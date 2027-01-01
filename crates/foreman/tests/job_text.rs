@@ -48,7 +48,15 @@ fn note_kind(n: &Note) -> &'static str {
         Note::Approved { .. } => "approved",
         Note::Rejected { .. } => "rejected",
         Note::Retried { .. } => "retried",
-        Note::Recovered { .. } => "recovered",
+        // 重跑與退回去修各寫一句，各要一個樣本。
+        Note::Recovered {
+            how: RecoverHow::Again,
+            ..
+        } => "recovered",
+        Note::Recovered {
+            how: RecoverHow::Fix,
+            ..
+        } => "recovered_fix",
         Note::FactGiven { .. } => "fact_given",
         Note::Finished => "finished",
         Note::Cancelled => "cancelled",
@@ -247,6 +255,14 @@ fn every_history_note_reads_as_a_chinese_line() {
                 how: RecoverHow::Again,
             },
             "第 2 格 extra-check 查原因的 AI 判「再跑一次多半會過」，程式自己重跑第 2 格 extra-check",
+        ),
+        (
+            Note::Recovered {
+                step: 2,
+                to: 0,
+                how: RecoverHow::Fix,
+            },
+            "第 3 格 final 查原因的 AI 判「做事的 AI 改得了」，程式帶著查到的原因從第 1 格 look 重做",
         ),
         (
             Note::FactGiven {
@@ -596,7 +612,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 2 格 extra-check 在編輯器說不改了",
         ),
     ];
-    covers(&samples, note_kind, 58);
+    covers(&samples, note_kind, 59);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(
@@ -1890,6 +1906,33 @@ fn every_checkup_state_reads_as_its_lines() {
             "  判斷：要你決定"
         ]
     );
+
+    // 程式判成等你：最後一行寫為什麼沒自己動手（代號轉成中文、送出去被拒另一句）；程式動了手的不印。
+    use foreman::store::checkup::{Action, REFUSED};
+    use foreman_core::recover::Hold;
+    let acted = |action: Action, why: Option<&str>| Checkup {
+        verdict: Some(Verdict::Again),
+        action: Some(action),
+        action_why: why.map(str::to_string),
+        ..row(State::Done)
+    };
+    let head = [
+        "另一個 AI 查到（這是它的看法，原本的原因照舊在上面）",
+        "  判斷：再跑一次多半會過",
+    ];
+    assert_eq!(
+        lines(acted(Action::Wait, Some(Hold::DoneOnce.code())), 0, now),
+        [
+            head[0],
+            head[1],
+            "  程式沒自己動手：這一格已經自動處理過一次，你之後還沒處理過"
+        ]
+    );
+    assert_eq!(
+        lines(acted(Action::Wait, Some(REFUSED)), 0, now)[2],
+        "  程式沒自己動手：程式要動手時被拒（多半是你正在處理，或工作已經換了樣子）"
+    );
+    assert_eq!(lines(acted(Action::Fix, None), 0, now), head);
 
     // 沒查出來：原因照存的印；有查到一半寫下的接在下一行；沒寫原因另寫。
     let gave_up = |why: Option<&str>, found: Option<&str>| Checkup {

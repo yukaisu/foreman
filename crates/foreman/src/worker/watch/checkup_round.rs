@@ -23,7 +23,7 @@ use super::{Flow, UnitStart, Watcher, Who, ms};
 use crate::engine::program::github::needs_merge_press;
 use crate::engine::program::workspace::tidy;
 use crate::store::checkup::{
-    self as checkup_store, Acted, Action, Checkup, CheckupWrite, Fault, State, To,
+    self as checkup_store, Acted, Action, Checkup, CheckupWrite, Fault, State, To, held_said,
 };
 use crate::store::{JobId, Millis, Read, StoreError};
 use crate::worker::checkup::{self, Found, NotFound, Verdict};
@@ -602,15 +602,13 @@ fn acted_line(now: Millis, c: &Checkup, a: &Acted) -> String {
             .find(|(w, _)| *w == v)
             .map_or("", |(_, word)| word)
     });
-    let did = match a.action {
-        Action::Again => "程式自己重跑停下那一格".to_string(),
-        Action::Moved => "工作已經不停在這次，不動".to_string(),
-        Action::Wait | Action::Fix | Action::Before => {
-            let why = a.why.as_deref().unwrap_or("");
-            match &a.refused {
-                Some(text) => format!("等你（送出去被拒：{text}）"),
-                None => format!("等你（{why}）"),
-            }
+    let did = match (&a.refused, a.action) {
+        (Some(text), _) => format!("等你（送出去被拒：{text}）"),
+        (None, Action::Again) => "程式自己重跑停下那一格".to_string(),
+        (None, Action::Fix) => "程式帶著查到的原因退回去給 AI 改".to_string(),
+        (None, Action::Moved) => "工作已經不停在這次，不動".to_string(),
+        (None, Action::Wait | Action::Before) => {
+            format!("等你（{}）", held_said(a.why.as_deref()))
         }
     };
     format!(

@@ -843,6 +843,7 @@ fn drive(scale: &Scale) {
     } else {
         "swap-thousand"
     });
+    stage.no_asking();
     // 控制程式從資料夾裡換得掉的那一份起；一開始是正式版的複本。
     std::fs::create_dir_all(stage.dir.join("bin")).unwrap();
     stage.bin = stage.dir.join("bin/foreman");
@@ -1259,7 +1260,7 @@ fn slow_disk(stage: &mut Stage) -> Option<PathBuf> {
         String::from_utf8_lossy(&out.stderr)
     );
     let mark = stage.dir.join("slowsync.mark");
-    stage.run_env = vec![
+    stage.run_env.extend([
         ("LD_PRELOAD".to_string(), lib.into_os_string()),
         ("SLOWSYNC_MIN".to_string(), lo.to_string().into()),
         ("SLOWSYNC_MAX".to_string(), hi.to_string().into()),
@@ -1272,7 +1273,7 @@ fn slow_disk(stage: &mut Stage) -> Option<PathBuf> {
             SLOW_DISK_BURST.to_string().into(),
         ),
         ("SLOWSYNC_MARK".to_string(), mark.clone().into_os_string()),
-    ];
+    ]);
     println!(
         "  磁碟慢：每 {SLOW_DISK_PERIOD} 秒裡有 {SLOW_DISK_BURST} 秒，控制程式每次等磁碟多等 {lo}～{hi} 毫秒"
     );

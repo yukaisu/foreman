@@ -61,7 +61,7 @@ use crate::store::{
     Resolved, StoreError, WhichPlan, WillStop, chat, grant_head_current, read::listed_child,
     snap::Side,
 };
-use foreman_core::decide::{Event, Job, Note, Refusal, Status, Why, replaces_locked};
+use foreman_core::decide::{Event, Job, Note, Recover, Refusal, Status, Why, replaces_locked};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask, merge_ahead};
 use foreman_core::place::Place;
 use foreman_core::said::{LOOK_FIRST, LOOSENED, look_no, look_tail};
@@ -475,21 +475,30 @@ pub(in crate::store) fn withdraw(
 ///
 /// - 做到好開著：只有在合併那關退回才關。別種關卡的退回、合併那格出錯時的〔送回去修〕不關：後者是程式卡住，不是他不滿意。
 ///   你說過的話還沒有 AI 照做時例外：那一下當成在合併那關退回（`apply.rs` 的 `returned_at_gate`），所以會關。
-/// - 沒開、勾著〔檢查過了就自己合〕：合併那關的退回、哪一格的〔送回去修〕都關。
+/// - 沒開、勾著〔檢查過了就自己合〕：合併那關的退回、哪一格的〔送回去修〕都關；程式照查到的原因退回去修（`Recover::Fix`）
+///   跟〔送回去修〕同一組，做到好開著時也不關。
 pub(super) fn sent_back(
     tx: &Transaction,
     row: &Loaded,
     event: &Event,
 ) -> Result<Option<GrantWhat>, StoreError> {
+    let fix = matches!(
+        event,
+        Event::SendBack { .. }
+            | Event::Recover {
+                how: Recover::Fix { .. },
+                ..
+            }
+    );
     let at_gate = match event {
         Event::Reject { run, .. } => stopped_at(tx, row, *run, GateKind::Merge)?,
-        Event::SendBack { .. } => false,
+        _ if fix => false,
         _ => return Ok(None),
     };
     if through_on(tx, row.id)? {
         return Ok(at_gate.then_some(GrantWhat::Through));
     }
-    let asks_again = at_gate || matches!(event, Event::SendBack { .. });
+    let asks_again = at_gate || fix;
     Ok((asks_again && merge_on(tx, row.id)?).then_some(GrantWhat::Merge))
 }
 

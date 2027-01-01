@@ -153,6 +153,7 @@ pub struct PanelAsk {
     report: Option<i64>,
     digest: Option<String>,
     standup: Option<i64>,
+    prevent: Option<String>,
 }
 
 impl PanelAsk {
@@ -163,5 +164,6 @@ impl PanelAsk {
             .or(self.report.map(Ask::Report))
             .or(self.digest.map(Ask::Digest))
             .or(self.standup.map(Ask::Standup))
+            .or(self.prevent.map(|_| Ask::Prevent))
     }
 }

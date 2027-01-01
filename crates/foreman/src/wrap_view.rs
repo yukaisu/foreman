@@ -1,12 +1,13 @@
 //! 首頁的「收尾」：還沒談完的塊、最近關掉的（劃掉、記成做好了的）、做完還沒按〔看完了〕的工作。欄位見 `web/format/README.md` 的「收尾」。
+//! 只組資料、不碰連線，放在網頁後端外面（`web/data/mod.rs` 接上）。
 
-use super::DAY;
 use crate::store::snap::Snap;
 use crate::store::{JobId, LeftoverRow, Millis, StoreError};
 use serde_json::{Value, json};
 
 /// 最近關掉的（劃掉、記成做好了）留在首頁幾天（使用者定的三天）。還沒談完的塊、還沒看的結果不看這個，一直留著。
 const DAYS: i64 = 3;
+const DAY: Millis = 86_400_000;
 
 pub fn wrap_up(s: &Snap, now: Millis) -> Result<Value, StoreError> {
     let since = now - DAYS * DAY;

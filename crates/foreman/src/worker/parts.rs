@@ -4,7 +4,8 @@
 //! 自動檢查沒過而退回來時的紀錄（`push_ci`）不在 `push` 裡：`run.rs` 在這些段落之後、「上次被退回的原因」前面另外接。
 //! 使用者說過的話分好類的現況排在全部的前面，每個 AI 格子都有；審查的格子另有一段請它把還沒分的逐句分（規矩由 `sort.rs` 查，改一邊要改兩邊）。
 //! 只把派工單裡的東西排成文字，不讀檔；讀檔與算的在控制程式組派工單時（`watch.rs` 的 `order`）。
-//! 再來是這一步最多做幾分鐘（派工單的 `limit_min`）、「不歸你做的事」（派工單的 `rules_note`，舊版控制程式寫的派工單讀成要印）。
+//! 再來是這一步最多做幾分鐘（派工單的 `limit_min`）、「不歸你做的事」（派工單的 `rules_note`，舊版控制程式寫的派工單讀成要印），
+//! 接著是每個專案都要照做的規則（使用者在「避免再犯」決定的）；最後面是以後怎麼防那一題（`prevent.rs`，交剩下的事的格子與補答才有）。
 //! 派工單沒有的段不印。例外是「做到一半收到使用者的話時」那段：派工單有「這件工作」、這一格又不是審查就印，所以舊版控制程式寫的派工單
 //! 組出來的題目會多這一段與「不歸你做的事」，其他跟以前一字不差。
 //!
@@ -17,6 +18,7 @@ use super::message::{
     OrderLessons, OrderMockup, OrderRead, SortedItem, ToSort, TookOver,
 };
 use super::outputs::MOCKUPS;
+use super::prevent;
 use super::{CHANGES_FILE, FROM_USER, GIVEN_DIR, LESSONS_FILE, SETTLED_FILE, SHOTS_DIR, TO_USER};
 use crate::engine::program::github::ci_log::{LogLine, OrderCi};
 use crate::engine::program::github::ci_now::{Told, told};
@@ -119,6 +121,7 @@ pub fn push(text: &mut String, order: &Order) {
     if order.rules_note {
         text.push_str(RULES_NOTE);
     }
+    prevent::push_rules(text, &order.shared_rules);
     if let Some(b) = &order.brief {
         push_goal(text, b, order);
     }
@@ -173,6 +176,9 @@ pub fn push(text: &mut String, order: &Order) {
     if order.check_first {
         text.push_str(CHECK_FIRST);
     }
+    if searches_first(order) {
+        text.push_str(SEARCH_FIRST);
+    }
     let batch = order.brief.as_ref().is_some_and(|b| !b.batch.is_empty());
     if batch && order.gives.iter().any(|g| g == "direction") {
         text.push_str(BATCH);
@@ -184,6 +190,9 @@ pub fn push(text: &mut String, order: &Order) {
         push_uploads(text, up);
     }
     push_gives(text, order);
+    if let Some(ask) = &order.prevent {
+        prevent::push(text, ask);
+    }
 }
 
 /// 使用者放給 AI 看的檔在哪（「上傳」資料夾）。只寫位置、不列檔名：裡面可能有考核表這類私人檔。
@@ -1108,6 +1117,29 @@ const CHECK_FIRST: &str = "\n\n## 先看這件是不是真的能自己做
 有下面任何一種就填 false：其實不用改程式、要使用者決定、做錯了退不掉、比小修大（改超過 150 行，或要改 .github/、專案登記的檢查腳本）。拿不準也填 false。
 填 false 時，短句「你要的」（want）和「要改什麼」全文的第一句都先寫這個原因，其他照寫；這一格的 outcome 照樣填 passed。
 上面的說明寫了「時候沒到」的，先查它在等的事發生了沒。還沒發生：go 填 false，why 寫你看到什麼，look_on 寫下次哪一天再看；這件會先收起來，那天再看一次。不是在等事情的不要填 look_on。
+";
+
+/// 要交方向、計畫、完成條件或看法（討論）的格子：先搜以前做過什麼，再寫。
+/// 只准讀檔的（查停下原因的 AI，`guard.read_only`）下不了指令，不叫它搜。
+fn searches_first(order: &Order) -> bool {
+    let may_run = !(order.ai.guard.as_ref()).is_some_and(|g| g.read_only);
+    may_run
+        && (order.gives_criteria
+            || (order.gives.iter()).any(|g| ["direction", PLAN, TAKE].contains(&g.as_str())))
+}
+
+/// 「先搜以前做過什麼」那段的標題；題目有沒有這段由測試拿它找。
+pub const SEARCH_FIRST_TITLE: &str = "## 先搜以前做過什麼";
+
+/// 指令不帶 `--db`：工作裡的 AI 下的 `foreman` 用預設資料檔位置，正式機的控制程式也用預設位置；
+/// 控制程式用別的 `--db` 起來時會搜到預設那份（PR 內文〈Risk〉寫明）。接手、討論那兩份是印給編輯器裡的 AI，
+/// 照當下的 `--db` 換進去（`{foreman}`）；這段是派工題目的固定字，沒有換。
+const SEARCH_FIRST: &str = "\n\n## 先搜以前做過什麼
+動手寫之前，先用 foreman job search 搜以前的工作有沒有做過、談過、定過同一件事：foreman 與舊看板的筆記、計畫、審查、對話、\
+每一步改了哪些檔與下了什麼指令都搜得到，已結束的也算。給兩三個這件工作的關鍵詞（例：foreman job search 產出資料夾 捷徑），\
+同一段全部都有的才列；沒找到就換詞再搜一次。看到相關的段，照它印的位置用 foreman job search --read <位置> 讀全文。\
+用上了的，寫出是哪一件（編號）、用了什麼；跟以前定過的不一樣時，寫出哪裡不一樣、為什麼。\
+搜到的使用者原話與本機路徑不要寫進 PR、commit 或程式碼。
 ";
 
 /// 題目裡的例子，也是假 AI 交的那張；要過得了 `card::check`（tests/prompt_parts.rs 守）。

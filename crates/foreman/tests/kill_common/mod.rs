@@ -101,6 +101,13 @@ impl Stage {
         }
     }
 
+    /// 不讓控制程式在背景補問以後怎麼防：亂砍的測試數的是自己開的那幾件，也要等到一個工人都不剩。
+    /// 照正式步驟表走的那兩支（`stage_four_walk`、`stage_five_walk`）不叫這個，補問照開。
+    pub fn no_asking(&mut self) {
+        self.run_env
+            .push(("FOREMAN_TEST_NO_ASK".to_string(), "1".into()));
+    }
+
     /// 起下一支 `foreman run`，等它印出開場兩行（訊號接好了、真的在巡）。
     pub fn start_run(&mut self) {
         assert!(self.current.is_none());
