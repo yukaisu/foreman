@@ -270,7 +270,7 @@ fn settle_press(
     gate: &Gate,
 ) -> Result<(Value, Option<i64>), Value> {
     let Some(item) = check["leftover"].as_i64() else {
-        return Err(reply::refused("failed", "送出的內容沒寫是哪一件剩下的事"));
+        return Err(reply::refused("failed", "送出內容缺少遺留事項編號"));
     };
     let done = row.action == "leftover_done";
     let words = Words::new(if done { DONE_ON_WEB } else { DROPPED_ON_WEB });
@@ -346,7 +346,7 @@ pub fn press(
         let (true, Some(start)) = (parent.is_null() || parent.is_i64(), start) else {
             return Err(reply::refused(
                 "failed",
-                "送出的內容沒寫要不要馬上開始，或指揮線寫的不是編號",
+                "送出內容缺少是否立即開始，或指揮線編號格式錯誤",
             ));
         };
         let act = LaneNew {

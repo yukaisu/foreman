@@ -1078,12 +1078,12 @@ fn three_own_failures_raise_an_alert() {
     let (job, _) = r.own_failure();
     let raw = r.alert(0).expect("連續 3 次沒提醒");
     assert!(
-        raw.starts_with("查停下原因的 AI 連續 3 次沒查出來"),
+        raw.starts_with("調查停止原因的 AI 已連續 3 次未查出原因"),
         "{raw}"
     );
     assert!(
         raw.contains(&format!(
-            "最近一次是工作 #{job}「會停下的那件」：Claude Code 出錯"
+            "最近一次為工作 #{job}「會停下的那件」：Claude Code 出錯"
         )),
         "{raw}"
     );

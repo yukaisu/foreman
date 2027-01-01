@@ -177,16 +177,16 @@ impl TidyFailing {
             .since
             .map_or_else(|| "之前".to_string(), |at| crate::taipei::clock(now, at));
         let next = if self.running {
-            format!("正在試第 {} 次", self.tries + 1)
+            format!("正在進行第 {} 次嘗試", self.tries + 1)
         } else {
             match self.next_at {
                 Some(at) => format!("下次 {}", crate::taipei::clock(now, at)),
                 None => "下次時間不明".to_string(),
             }
         };
-        let detail = self.detail.as_deref().unwrap_or("沒寫原因");
+        let detail = self.detail.as_deref().unwrap_or("未說明原因");
         format!(
-            "放棄的工作 #{}「{}」收尾還沒收完（從 {since} 起試了 {} 次，{next}）：{detail}",
+            "已放棄的工作 #{}「{}」尚未完成收尾（自 {since} 起已重試 {} 次，{next}）：{detail}",
             self.job, self.title, self.tries
         )
     }
@@ -195,10 +195,10 @@ impl TidyFailing {
 impl CheckupFailing {
     /// 網頁頁頂那則：寫要看是哪一種（不咬定它壞了：它老實說沒查出來也算），接最近一次是哪件、原因原文。
     pub fn raw(&self) -> String {
-        let why = self.why.as_deref().unwrap_or("沒寫原因");
+        let why = self.why.as_deref().unwrap_or("未說明原因");
         format!(
-            "查停下原因的 AI 連續 {CHECKUP_FAILING_RUNS} 次沒查出來，要看是它自己壞了（例如 Claude Code 換版後只准讀檔那組設定起不來）\
-             還是給它的紀錄不夠；最近一次是工作 #{}「{}」：{why}",
+            "調查停止原因的 AI 已連續 {CHECKUP_FAILING_RUNS} 次未查出原因，請確認是該 AI 本身故障（例如 Claude Code 更新後唯讀設定無法啟動）\
+             還是提供的紀錄不足；最近一次為工作 #{}「{}」：{why}",
             self.job, self.title
         )
     }

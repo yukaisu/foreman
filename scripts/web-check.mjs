@@ -2818,7 +2818,7 @@ async function checkCheckup(browser, base, out) {
   const consoleErrors = [];
   const views = [
     ['checking', 454, '正在查原因，最晚'],
-    ['found', 463, '它的看法：再跑一次多半會過（原本的原因照舊在上下兩列）\n查到：紅的是 search::two_tabs 的分頁數'],
+    ['found', 463, '調查結果：重新執行可能通過（原始原因仍列於上下兩列）\n發現：紅的是 search::two_tabs 的分頁數'],
     ['not_found', 453, '沒查出來：查超過 20 分鐘。'],
   ];
   for (const width of [1280, 390]) {
@@ -3956,7 +3956,7 @@ async function checkWaysOut(page, width) {
   await again();
   const doing = await see(458, '6-working', {
     labels: '暫停、放棄', blue: '',
-    notes: ['〔暫停〕：AI 停下來，做到一半的留著，移到左欄「暫停」；之後按〔繼續〕再按〔開始〕，從這一步重新做。', '放棄會關掉 PR，資料夾留一天才刪。沒做完的程式碼會先推到 GitHub 的分支。', ASK],
+    notes: ['〔暫停〕：停止 AI 並保留目前進度，移至「暫停」；之後按〔繼續〕再按〔開始〕，即可從此步驟重新執行。', '放棄會關閉 PR，工作資料夾保留一天後刪除。未完成的程式碼會先推送至 GitHub 分支。', ASK],
   });
   if (doing) {
     await page.click(`${foot} button[data-button="B22"]`);
@@ -7225,7 +7225,7 @@ export const SECS = {
   'trouble': 19,
   '版面不跑位': 18,
   'review': 17,
-  '新面板其他要處理的事 寬 845': 15,
+  '新面板其他待處理事項 寬 845': 15,
 };
 const secsOf = (task) => SECS[task.name] ?? 6;
 
@@ -8788,8 +8788,8 @@ async function walkStageFour(browser, exe, out) {
 
     // Y3：新工作那排按〔排入本週〕，放進本週後在總表按〔開始〕。
     if (!(await page.$('#board [data-line="new"] .exp'))) await page.click('#board [data-line="new"] button[data-button="B30"]').catch(() => {});
-    // 要懂到多深選「要能自己改」：預設的「抓重點」按〔確認方向〕會一起勾上〔計畫審查通過後直接執行〕、不停在核准計畫，這段要走核准計畫那頁。
-    await page.selectOption(`select[data-draft="depth:${a}"]`, 'edit').catch(() => bad.push('整關驗收：新工作那排選不到「要懂到多深」'));
+    // 希望了解程度選「要能自己改」：預設的「抓重點」按〔確認方向〕會一起勾上〔計畫審查通過後直接執行〕、不停在核准計畫，這段要走核准計畫那頁。
+    await page.selectOption(`select[data-draft="depth:${a}"]`, 'edit').catch(() => bad.push('整關驗收：新工作那排選不到「希望了解程度」'));
     const thisWeek = await press(`#board [data-job="${a}"][data-slot="new"] button[data-button="B31"]:has-text("排入本週")`, '新工作那排的〔排入本週〕');
     const inWeek = thisWeek && (await until(a, '放進本週', (j) => j.place === 'this_week'));
     const started = inWeek && (await press(`#board [data-job="${a}"] button[data-button="B33"]`, '總表上的〔開始〕')) && (await until(a, '按了〔開始〕往下走', (j) => j.you?.kind === 'confirm_direction' || j.state === 'working'));

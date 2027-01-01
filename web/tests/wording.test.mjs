@@ -82,7 +82,7 @@ test('看板用字：四欄、篩選鈕、三種檢視、卡片狀態、頁尾�
   const html = await read('web/work.html');
   assert.deepEqual([...html.matchAll(/data-go="\d"[^>]*>.*<\/svg>([^<]+)<\/button>/g)].map((m) => m[1]), ['看板', '清單', '階段分區']);
   assert.match(html, /aria-label="檢視模式"/);
-  renderBoard({ ...model, cards: [] }, env({ pick: { project: null, lanes: new Set(), need: true } }));
+  renderBoard({ ...model, cards: [], leads: [] }, env({ pick: { project: null, lanes: new Set(), turn: 'new' } }));
   assert.equal(byId('main').querySelector('.empty').textContent, '目前沒有需要處理的工作。');
 
   const gone = statusOf({ id: 1, place: 'this_week', state: 'ai_gone', you: null, ai: {} }, { tz: TZ });
@@ -124,7 +124,7 @@ test('工作說明用字：各列、分頁、按兩次的提示、新增工作�
   renderNew(view, lanes, env({ on }));
   byId('new-open').onclick();
   const form = byId('new-work').kids.at(-1);
-  assert.deepEqual(form.all.filter((e) => e.tag === 'label' && e.attrs.for).map((e) => e.textContent), ['工作名稱', '目的', '專案', '子專案（選填）']);
+  assert.deepEqual(form.all.filter((e) => e.tag === 'label' && e.attrs.for).map((e) => e.textContent), ['工作名稱', '目的', '專案', '指揮線（選填）']);
   const buttons = form.querySelectorAll('[data-button]');
   assert.deepEqual(buttons.map((e) => e.textContent), ['新增並開始', '加入等待中']);
   buttons[1].click();

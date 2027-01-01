@@ -85,7 +85,7 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     await page.keyboard.type('c1001');
     eq('搜工作編號', await texts('.list .times b'), ['4']);
     await page.fill('#search', '完全沒有這個字');
-    eq('搜不到', await texts('.nothing h2'), ['沒有對得上的']);
+    eq('搜不到', await texts('.nothing h2'), ['沒有符合條件的項目']);
     await page.fill('#search', '');
     eq('清掉搜尋', (await texts('.list .ttl')).length, open.length);
 
@@ -100,8 +100,8 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     eq('規則先填好建議', await line.inputValue(), open[0].proposal);
     await line.fill('第一行\n第二行');
     eq('有換行時寫的', await texts('.ask .bad'), ['規則須為單行']);
-    if (!(await page.locator('[data-button="B101"][data-k$=":rule"]').isDisabled())) r.bad.push(`${name}：規則有換行，〔寫進去〕還按得動`);
-    await look('規則有換行', '-rule-bad');
+    if (!(await page.locator('[data-button="B101"][data-k$=":rule"]').isDisabled())) r.bad.push(`${name}：規則含換行，〔寫進去〕還按得動`);
+    await look('規則含換行', '-rule-bad');
     await line.fill('字'.repeat(201));
     eq('太長時寫的', await texts('.ask .bad'), ['規則共 201 字，上限 200 字']);
     await line.fill(open[0].proposal);
@@ -196,7 +196,7 @@ export function preventCheck({ openPage, measure, snap, base, out }) {
     } });
     await ready(bare.page);
     const shown = await bare.page.$$eval('.nothing', (els) => els.map((e) => e.textContent));
-    eq('沒有東西時', shown, ['現在沒有等你決定的下一件工作結束時，有值得防的事會出現在這裡。決定過的在「已決定」。']);
+    eq('沒有東西時', shown, ['目前沒有待決定的項目工作結束時若有值得預防的事項，會顯示於此。已決定的項目請見「已決定」。']);
     if (await bare.page.locator('#count').isVisible()) r.bad.push(`${name}：0 筆時入口還寫數字`);
     await snap(bare.page, { path: join(out, `prevent-${name}-empty.png`) });
     r.consoleErrors.push(...bare.consoleErrors);
