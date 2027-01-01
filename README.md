@@ -619,6 +619,7 @@ foreman job new report --type measure --project shop --title "量搜尋一次要
 應該看到 `開好了：工作 …`。AI 做完會停下，首頁「等你」出現〔看 AI 的回覆〕。
 
 - 專案沒登記也開得了。登記過的，題目會寫它在你電腦上哪裡；沒登記的，把要看的路徑寫進 `--about`。不屬於哪個專案的，`--project` 寫 `不分專案`；登記過主線的，另外要用 `--stream` 寫掛哪條。
+- 專案登記過子專案的（見〈專案〉），照標題括號裡的字分；分不出來而那個專案要自己選時不開，加 `--sub <子專案>` 再下一次。
 - `--about` 寫的在那件的摘要看得到，叫「交代」。
 
 **停下等你時**：在卡上寫一句按〔回一句〕（或〔退回重做〕），跟在〔對話〕打一句送出一樣，AI 接著同一段對話做，幾次都可以。不想談了按〔暫停〕或〔放棄〕。按〔談完了〕（或〔可以〕）之後 AI 寫結論，寫好再停一次。
@@ -1006,7 +1007,7 @@ foreman board undo
 
 | 指令 | 你本人 | 編輯器裡的 AI | 工作裡的 AI |
 |---|---|---|---|
-| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
+| `job new`、`job start`、`job retry`、`job retry --send-back`、`job give`、`project set`、`project check`、`job settle`、`job take-back`、`job split`、`job talk`、`job talk --job`、`job said --file`、`job settled --file`、`small drop`、`job attach`、`job detach`、`job wait`、`job hold-plan`、`job conclusion-seen`、`job edit`、`project auto-start --off`、`project outputs`、`mainline set`、`subproject set`、`account release`、`table publish`、`table drop-trial`、`web off`、`selfcheck`（把結果交給開著的控制程式）、`backup`、`backup put-back`、`board import` | 收 | 收 | 不收 |
 | `job criteria --set`（核准計畫之前，改的是草稿，核准時鎖成那一份） | 收 | 收 | 不收 |
 | `upgrade pick`、`job approve`、`job reject`（改版工作停在「先看 AI 怎麼判」那關時） | 收 | 收 | 不收 |
 | `job approve`（其他工作；合併那關到網頁按，見下）、`job reject`（其他工作）、`job drop`、`job switch`、`job switch-back`、`job hold-plan --off`、`upgrade undo`、`web pair`、`access accept`、`board undo`（不帶碼只是看，編輯器裡的 AI 也收） | 收 | 不收 | 不收 |
@@ -1473,6 +1474,22 @@ foreman mainline set 書店主線 --project demo
 - `foreman mainline list` 列出每條有哪些專案、幾件工作，還有沒寫主線的工作。
 - 一件工作掛錯了，用 `foreman job edit <編號> --stream <主線>` 改（見〈目標與風險的理由〉）。登記過之後不能改成空的、也不能改成沒登記過的名字：打錯時印現有哪幾條，不叫你登記新的。
 
+子專案是同一個專案底下長期存在的分類，例如一個網站的後台、前台、會員，拿來分清楚每件工作是哪一塊。沒登記子專案的專案什麼都不變；登記了，開工作時大多照標題括號裡的字自動分：
+
+```
+foreman subproject set demo 後台 --scope admin --scope 'admin-*'
+foreman subproject set demo 前台 --rest
+```
+
+應該印出 `登記好了，新的子專案：demo／後台` 與 `登記好了，新的子專案：demo／前台`。之後 `feat(admin-login): …` 分到後台，括號沒對到的、沒括號的分到前台。
+
+- `--scope` 是標題括號裡的字：完全一樣的優先，結尾 `*` 的比開頭（`admin-*` 對得到 `admin-login`，對不到 `admin`、`ga4-admin`），開頭相同時長的優先，跟登記先後無關。比字分大小寫；全形括號也認。
+- `--rest` 是標題都沒對到的算這個，一個專案只有一個。改成 `--rest-ask`：用指令開工作時分不出來就不開、印有哪些，要加 `--sub <子專案>` 自己選；程式自己開的、網頁開的照算這個。
+- `--project <另一個專案>` 是整個那個專案都算這個子專案（例如另一個 repo 其實是這個專案的一塊）。只能一層：那個專案自己不能再有子專案、不能再涵蓋別的專案。
+- 同一個字、`--rest`、`--project` 原本給別的子專案的，改過來並印一句；沒有改名與刪除。
+- 只有挑過的（`job new --sub`）存在工作上，其他照標題現算：分法改了，舊工作跟著變，查不到它以前分在哪。指揮線沒有子專案，帶 `--sub` 不收。
+- `foreman subproject list` 列出每個子專案怎麼分、幾件工作（不算放棄的與指揮線）。開好工作的那句與 `foreman job show` 第二行會多一格「子專案 後台」；整個專案算別的專案的寫「子專案 那個專案／子專案」。
+
 登記之後，你電腦上那一份就不准 AI 改（見〈叫真的 Claude Code〉的受保護的位置）；改程式的工作本來就在另一份複本上做，不受影響。資料夾之後搬走、原處改成捷徑的，要重新登記，不然直接寫新位置的擋不到。
 
 沒給的照 repo 讀：主分支看 `origin/HEAD`（讀不到就要你加 `--branch main`），遠端看 `origin` 的網址（沒有 `origin` 就只用本機）；有 `origin` 但不想用它時加 `--local`。路徑要是 repo 最上層、主分支要在，有錯一次全部印出來、結束碼 2。再下一次同名的就是改登記。`foreman project list` 每個專案印一行，加上查過沒有。
@@ -1896,6 +1913,8 @@ AI 畫的示意圖、拍的截圖、寫的報告，放進每件工作自己的�
 第 59 版加 `output_files`：產出資料夾最上層每一份放好的檔一列（真的檔名、AI 交的原名、第幾份、放好時的大小與修改時間、哪次執行放的），巡查放好檔之後記（`Ledger::OutputFiles`），同一個檔名被 AI 重交、蓋掉時整列換成新的。看得出你改過沒有，見〈產出資料夾〉。舊資料不補：這一版之前放好的檔一律當成不是程式放的、不蓋。要退的做法同第 50 版。
 
 第 60 版加 `project_outputs`：各專案的產出放哪（專案名、資料夾、設的時間），`foreman project outputs` 寫。不綁 `projects`：「不分專案」沒有登記 repo 也能設。沒有列的專案照舊放 `--outputs`。要退的做法同第 50 版。
+
+第 61 版加兩張表：`subprojects`（每個專案有哪些子專案、哪個是「其他都算這個」）、`subproject_rules`（標題括號裡的字、整個別的專案各算哪個子專案），寫它們的只有 `store/subproject.rs`（指令 `foreman subproject set`，見〈專案〉）；`jobs` 加 `sub`（挑過的子專案，空的照標題現算）。升上來時是空的：沒登記子專案，開工作什麼都不變。要退的做法同第 50 版。
 
 **工作的編號**：`C` 改程式、`T` 討論、`M` 量測（含程式自己開的查專案、步驟表改版）、`P` 寫文件與統籌工作。給了就不變，改種類也不變；只有一種情況會換：從舊看板搬來、又整批退回去的，同一條再搬一次時，原號給新搬的那件。
 

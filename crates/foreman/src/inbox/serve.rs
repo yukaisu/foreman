@@ -33,7 +33,7 @@ use crate::store::{
     ALERT_UPGRADE, AccountWrite, Act, Actor, AlertWrite, Applied, BlockDone, BriefAct, By,
     ChoreDrop, ChoreDropped, Dropped, EditAct, JobId, LookAct, MainlineDone, MoveAct, PickAct,
     Published, RearrangeAct, SeenWrite, SettleAct, Settled, SettledDone, SettledWrite, StoreError,
-    SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
+    SubprojectDone, SwitchAct, SwitchBack, TakeBackAct, TookBack, UndoAct,
 };
 use crate::typed;
 use crate::web::pair::{PairCode, Pairing};
@@ -268,6 +268,9 @@ fn serve_one(
         Ok(Answer::Mainline(name, done)) => {
             (format!("照做了（{name}）"), wire::line(&Reply::Ok(done)))
         }
+        Ok(Answer::Subproject(name, done)) => {
+            (format!("照做了（{name}）"), wire::line(&Reply::Ok(done)))
+        }
         Ok(Answer::Found(hit)) => (
             if hit {
                 "照做了"
@@ -474,6 +477,8 @@ enum Answer {
     Project(String),
     /// 登記好的主線名。
     Mainline(String, MainlineDone),
+    /// 登記好的子專案：專案／名字。
+    Subproject(String, SubprojectDone),
     /// 有沒有這個專案。
     Found(bool),
     /// 設產出位置：哪個專案、原本設的。
@@ -532,6 +537,10 @@ fn to_store(
         Ask::SetMainline(act) => {
             let name = act.name.as_str().to_string();
             return h.set_mainline(act).map(|d| Answer::Mainline(name, d));
+        }
+        Ask::SetSubproject(act) => {
+            let name = format!("{}／{}", act.project.as_str(), act.name.as_str());
+            return h.set_subproject(act).map(|d| Answer::Subproject(name, d));
         }
         Ask::AutoStartOff { project } => return h.auto_start_off(&project).map(Answer::Found),
         Ask::ProjectOutputs { project, dir } => {
