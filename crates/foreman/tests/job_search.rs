@@ -250,6 +250,22 @@ fn outputs_and_old_lines_follow_their_project() {
     assert_eq!(code, Some(1), "編號是 repo 寫別的專案的舊線：\n{out}");
     let (code, out) = search(&p, &["鷺鷥旁邊舊產出"]);
     assert_eq!(code, Some(0), "{out}");
+    // 編號是 repo 相同的舊線（只在 archive/）照搜；只在 archive/、repo 寫別的專案的不搜。
+    let home = p.d.w.dir.join("產出位置/lines");
+    let same = home.join("T8001-封存同專案");
+    std::fs::create_dir_all(&same).unwrap();
+    std::fs::write(same.join("x.md"), "# 產出\n封存同專案的鵜鶘\n").unwrap();
+    let (code, out) = search(&p, &["封存同專案的鵜鶘", "--project", "foreman"]);
+    assert_eq!(code, Some(0), "repo 相同的舊線，它的產出照搜：\n{out}");
+    let side = p.board.join("archive/T8002");
+    std::fs::create_dir_all(&side).unwrap();
+    let item = json!({"id": "T8002", "title": "封存的旁邊線", "state": "done", "repo": "旁邊"});
+    std::fs::write(side.join("item.json"), item.to_string()).unwrap();
+    let other = home.join("T8002-封存旁邊");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("x.md"), "# 產出\n封存旁邊的鸕鶿\n").unwrap();
+    let (code, out) = search(&p, &["封存旁邊的鸕鶿", "--project", "foreman"]);
+    assert_eq!(code, Some(1), "archive/ 裡 repo 寫別的專案的舊線：\n{out}");
 }
 
 /// 舊看板的線名字不一定是編號（`X6.1`）照搜。`item.json` 壞了：內容照搜，名字後面寫讀不懂；
@@ -456,7 +472,13 @@ fn unreadable_sources_say_so_and_exit_5() {
     let (code, out) = search(&p, &["紅松計畫"]);
     assert_eq!(code, Some(5), "{out}");
     assert!(out.contains("讀不到：舊看板：不知道在哪"), "{out}");
-    assert!(!out.contains("舊看板 3 件"), "{out}");
+    assert!(!out.contains("舊看板 4 件"), "{out}");
+    let (code, out) = search(&p, &["柳樹舊產出", "--project", "foreman"]);
+    assert_eq!(code, Some(5), "{out}");
+    assert!(
+        out.contains("  產出 記錄.txt "),
+        "舊看板不知道在哪，認不出編號的產出照算這個專案：\n{out}"
+    );
     let (code, out) = search(&p, &["--read", "C1024/text/9-plan"]);
     assert_eq!(
         code,
