@@ -1072,6 +1072,13 @@ fn note_cases() -> Vec<(Note, &'static str)> {
             r#"{"kind":"by_editor","step":4}"#,
         ),
         (
+            Note::PressedForYou {
+                said: "可以".to_string(),
+                said_at: 1_700_000_000_000,
+            },
+            r#"{"kind":"pressed_for_you","said":"可以","said_at":1700000000000}"#,
+        ),
+        (
             Note::EditorPicked {
                 step: 4,
                 picks: vec![EditorPick {
@@ -1253,6 +1260,7 @@ fn note_index(note: &Note) -> usize {
         Note::HandedBack { .. } => 60,
         Note::EditorDropped { .. } => 61,
         Note::Recovered { .. } => 62,
+        Note::PressedForYou { .. } => 63,
     }
 }
 
@@ -1306,7 +1314,7 @@ fn every_note_and_effect_has_a_pinned_form() {
         .collect();
     let effect_kinds: std::collections::BTreeSet<usize> =
         effects.iter().map(|(e, _)| effect_index(e)).collect();
-    assert_eq!(kinds.len(), 63, "表裡缺了某種歷史");
+    assert_eq!(kinds.len(), 64, "表裡缺了某種歷史");
     assert_eq!(skips.len(), 5, "表裡缺了某種跳過原因");
     assert_eq!(effect_kinds.len(), 3, "表裡缺了某種要做的事");
     println!(

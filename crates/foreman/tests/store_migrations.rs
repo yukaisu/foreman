@@ -306,6 +306,10 @@ const PINNED: &[(&str, &str)] = &[
         "065_checkup_actions",
         "bd0b4bd9008c5c766821dab8177bda43bc5b47b8822f82337b48abff711da7b4",
     ),
+    (
+        "066_spoken",
+        "7954605ebd3f027d768c18d4ec8f8d6f77b08ef82f7418a7747eb6c8b393d44b",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -438,6 +442,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (63, BUILT_V18),
     (64, BUILT_V18),
     (65, BUILT_V18),
+    (66, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1386,6 +1391,7 @@ INSERT INTO mainline_projects VALUES ('p', '書店');
 INSERT INTO mainline_olds VALUES ('P1', '書店主線', '書店');
 INSERT INTO said_sorted VALUES (5, 1, 1, 'talking', '手機版要不要先做', '我再想想', 'chat:1#0', 3, 4);
 INSERT INTO mainline_settled VALUES (1, 5, '手機版', '手機版', '先做手機版', 4, NULL);
+INSERT INTO spoken VALUES (1, 5, 'plan_approve', 'u1', '可以', 3, 4, 4), (2, 5, 'plan_return', 'u2', '首頁先不要動', 5, 6, NULL);
 INSERT INTO settled_to VALUES (1, 5, 1, 1, 1, NULL, 4), (2, 5, 1, 1, NULL, '只有這件', 5);
 INSERT INTO leftovers (job_id, run, n, what, why, kind, kind_why, advice, drop_as, by_job, doubt, state, became_job, how, said, actor, at, settled_at, yours, note, go, wait_job, look_on, looks, block_id, chore_id, same_as, other_project)
   VALUES (5, 1, 1, '示意圖要不要換成新的', '還是舊版面', 'you', '要選', '換', NULL, NULL, NULL, 'done', NULL, '換好了', '換', 'cli', 3, 4, 1, NULL, NULL, NULL, NULL, 0, 5, 5, 6, 'q'),

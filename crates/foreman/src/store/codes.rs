@@ -176,6 +176,10 @@ pub(super) struct Numbering {
 }
 
 impl Numbering {
+    pub(super) fn board(&self) -> Option<PathBuf> {
+        self.board.clone()
+    }
+
     pub(super) fn new(board: Option<PathBuf>) -> Numbering {
         Numbering {
             restore: board.is_some(),

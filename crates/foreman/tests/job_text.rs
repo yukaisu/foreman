@@ -90,6 +90,7 @@ fn note_kind(n: &Note) -> &'static str {
         Note::AutoStarted { .. } => "auto_started",
         Note::ByEditor { .. } => "by_editor",
         Note::EditorPicked { .. } => "editor_picked",
+        Note::PressedForYou { .. } => "pressed_for_you",
         Note::CriteriaDraftEdited { .. } => "criteria_draft_edited",
         Note::Asked { .. } => "asked",
         Note::Answered { .. } => "answered",
@@ -533,6 +534,13 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 2 格 extra-check 由編輯器裡的 AI 代按",
         ),
         (
+            Note::PressedForYou {
+                said: "可以".to_string(),
+                said_at: 0,
+            },
+            "由編輯器裡的 AI 代按，你 1/1 08:00 說「可以」",
+        ),
+        (
             Note::EditorPicked {
                 step: 1,
                 picks: vec![EditorPick {
@@ -588,7 +596,7 @@ fn every_history_note_reads_as_a_chinese_line() {
             "第 2 格 extra-check 在編輯器說不改了",
         ),
     ];
-    covers(&samples, note_kind, 57);
+    covers(&samples, note_kind, 58);
     for (n, want) in &samples {
         let got = text::note(n, &steps);
         assert!(

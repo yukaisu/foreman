@@ -73,6 +73,9 @@ pub enum Kind {
     /// 核准、退回：改版工作停在「先看 AI 怎麼判」那關時（`look`）等同開工作那欄（編輯器裡的 AI 替使用者看），
     /// 其他一律等同核准那欄。
     Gate { look: bool },
+    /// 替你按（`job press`）：只收編輯器裡的 AI，收了之後控制程式再核對你那句話（`store/spoken.rs`）。
+    /// 你本人直接在面板按就好，不用經過這道。
+    Spoken,
 }
 
 /// 讀程式資訊的兩個根目錄：正式是 `/proc`、`/sys`，開發版可換成假的（測試認人那段本身用）。
@@ -103,8 +106,14 @@ pub fn me() -> Asker {
 
 /// 收或不收；不收回給人看的一句話（`REFUSED` 開頭）。
 pub fn allowed(kind: Kind, asker: &Asker) -> Result<(), String> {
+    if let (Kind::Spoken, Asker::Person) = (kind, asker) {
+        return Err(format!(
+            "{REFUSED}這道是給編輯器裡的 AI 替你按的；你本人請直接在面板按"
+        ));
+    }
     let only_you = match kind {
         Kind::Authority | Kind::Criteria { locked: true } | Kind::Gate { look: false } => true,
+        Kind::Spoken => false,
         Kind::Open
         | Kind::StagePair
         | Kind::Criteria { locked: false }

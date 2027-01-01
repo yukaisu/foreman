@@ -28,7 +28,8 @@
 //!   說明＝工作標題＋「壓成一顆」＋原本每顆說明的第二行起（含「併進主分支」）。作者照你的 repo 設的姓名信箱（`Cmd::signed_as`，跟取回存的一樣）。
 //! - 順序：記 `refs/foreman/squash-from`＝舊 HEAD → 分支換到 S（比對舊值）→ `ai-head` 原本是舊 HEAD 就換成 S
 //!   （內容相同，`ai-tree` 不動；不換的話下次取回會說控制程式那份往前走過），`collected` 同樣換 → 刪 `squash-from`，每步之間 `mark`。
-//!   重來時：`squash-from` 在、HEAD 還是它 → 從頭做；HEAD 已經換了（內容跟它一樣）→ 補 `ai-head` 與 `collected`、刪記號。
+//!   中途停下留著 `squash-from`，推分支與取回開始前都先收拾（`settle_squash`），三種情況：分支還沒換 → 刪記號、照常壓；
+//!   分支換了 → 補 `ai-head` 與 `collected`（補過、之後又往上存了的只差刪記號）、刪記號；說不出發生什麼 → 停下。
 //! - 放棄收尾不壓（`workspace/tidy.rs`）：它把 AI 的舊份接成第二個上一個，這裡的規則會把它當成主分支的提交。
 
 use super::super::Mark;
@@ -194,10 +195,6 @@ pub(super) fn work_branch(control: &Path) -> Result<Option<String>, String> {
 pub const REF_SQUASH_FROM: &str = "refs/foreman/squash-from";
 
 /// 還沒推的自己的提交壓成一顆（見檔頭）；回壓完（或不用壓）的 HEAD。`there` 是遠端同名分支那顆（控制程式那份有的才給），`repo` 是使用者的 repo。
-#[expect(
-    clippy::too_many_lines,
-    reason = "先分出哪些提交能壓、哪些不能動，再壓成一顆；兩段看的是同一份清單"
-)]
 pub fn squash_unpushed(
     control: &Path,
     repo: &Path,
@@ -206,20 +203,12 @@ pub fn squash_unpushed(
     main: &str,
     mark: Mark,
 ) -> Result<String, String> {
-    let now = head(control)?;
-    // 上次分支已經換到 S、後面幾步之前被砍：補完。S 的內容一定跟舊 HEAD 一樣，不一樣就是別的東西動過，停下。
-    if let Some(from) = read_ref(control, REF_SQUASH_FROM)?
-        && from != now
-    {
-        if tree_of(control, &from)? != tree_of(control, &now)? {
-            return Err(format!(
-                "壓成一顆做到一半（{REF_SQUASH_FROM}={}），分支現在那顆內容卻不一樣，先不推",
-                short(&from)
-            ));
-        }
-        finish(control, &from, &now, mark)?;
-        return Ok(now);
+    match settle_squash(control, mark)? {
+        Settled::Finished => return head(control),
+        Settled::Unclear(why) => return Err(why),
+        Settled::Clear => {}
     }
+    let now = head(control)?;
     let base = read_ref(control, REF_BASE)?;
     let mut not = vec![format!("refs/remotes/origin/{main}")];
     not.extend(base.clone());
@@ -312,6 +301,48 @@ pub fn squash_unpushed(
     mark("push:squashed")?;
     finish(control, &now, &squashed, mark)?;
     Ok(squashed)
+}
+
+/// 收拾的結果。被砍與 git 出錯走 `Err`，跟其他步驟一樣處理（被砍由控制程式重派，git 出錯停成沒做完）；
+/// 說不出發生什麼才是 `Unclear`，由呼叫的那格停在那句說明。
+pub(crate) enum Settled {
+    /// 沒有記號，或收掉了：照常壓。
+    Clear,
+    /// 剛補完：分支已經是壓出來那顆。
+    Finished,
+    /// 說不出發生什麼：停下，附原因。
+    Unclear(String),
+}
+
+/// 上次壓成一顆停在一半留下的 `squash-from`：補完或收掉（回什麼見 `Settled`）。
+/// 推分支壓之前叫；取回開始前也叫：停在一半之後按〔送回去修〕，先到的是取回，那時不收，取回會說 AI 那份沒跟上、
+/// 推分支會說內容不一樣，每次重試都一樣。
+/// - 分支還沒換（舊 HEAD 在現在的歷史裡，含就是它；之後取回可能又往上存了）→ 什麼都沒動到，刪記號。先判這條：
+///   換版前卡住、之後改回原內容的，不會被當成已經壓完。
+/// - 分支換到 S 了（內容跟舊 HEAD 一樣）→ 補 `ai-head`、`collected`、刪記號。
+/// - 分支換過、之後又往上存了，`ai-head` 也不是舊 HEAD 了（補完那步做了、只差刪記號）→ 刪記號。
+/// - 其他（分支換了、`ai-head` 還是舊 HEAD、內容又不一樣）→ 說不出發生什麼，停下。
+pub(crate) fn settle_squash(control: &Path, mark: Mark) -> Result<Settled, String> {
+    let Some(from) = read_ref(control, REF_SQUASH_FROM)? else {
+        return Ok(Settled::Clear);
+    };
+    let now = head(control)?;
+    if is_ancestor(control, &from, &now)? {
+        delete_ref(control, REF_SQUASH_FROM)?;
+        return Ok(Settled::Clear);
+    }
+    if tree_of(control, &from)? == tree_of(control, &now)? {
+        finish(control, &from, &now, mark)?;
+        return Ok(Settled::Finished);
+    }
+    if read_ref(control, REF_AI_HEAD)?.as_deref() != Some(from.as_str()) {
+        delete_ref(control, REF_SQUASH_FROM)?;
+        return Ok(Settled::Clear);
+    }
+    Ok(Settled::Unclear(format!(
+        "壓成一顆做到一半（{REF_SQUASH_FROM}={}），分支換過了、AI 那份記的還是舊的，內容卻不一樣，先不推。看過控制程式那份的分支再決定，或按〔放棄〕另開一件",
+        short(&from)
+    )))
 }
 
 /// 分支已經換到 `to`：`ai-head`、`collected` 原本是 `from` 就換成 `to`，再刪記號。內容一樣，審過的範圍沒有變大；
