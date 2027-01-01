@@ -156,7 +156,10 @@ fn moved_ok(s: &Site, m: &Made) {
     assert_eq!(std::fs::read_link(&m.old).unwrap(), m.new);
     assert!(m.old.join("mockups/1/a.png").is_file(), "從舊路徑讀不到");
     assert!(m.new.join("報告.md").is_file());
-    let want = (m.new.to_str().unwrap().into(), m.old.to_str().map(Into::into));
+    let want = (
+        m.new.to_str().unwrap().into(),
+        m.old.to_str().map(Into::into),
+    );
     assert_eq!(s.row(m.job), want);
 }
 
@@ -176,16 +179,26 @@ fn show_moves_with_the_code_and_back_puts_it_back() {
     let o = s.run(&["outputs", "show"]);
     assert_eq!(o.code, Some(0), "{}", o.err);
     assert!(o.out.contains("會搬 2 件"), "{}", o.out);
-    assert!(o.out.contains(&format!("到 {}", a.new.display())), "{}", o.out);
+    assert!(
+        o.out.contains(&format!("到 {}", a.new.display())),
+        "{}",
+        o.out
+    );
     assert!(o.out.contains("2 個檔"), "{}", o.out);
-    assert!(!a.new.to_string_lossy().contains(['(', ':']), "名字不能有括號冒號");
+    assert!(
+        !a.new.to_string_lossy().contains(['(', ':']),
+        "名字不能有括號冒號"
+    );
 
     let o = s.run(&["outputs", "move"]);
     assert_eq!(o.code, Some(1), "沒帶碼要不搬：{}", o.out);
     let o = s.run(&["outputs", "move", "--code", "00000000"]);
     assert_eq!(o.code, Some(1), "{}", o.out);
     assert!(o.out.contains("對不上"), "{}", o.out);
-    assert!(std::fs::symlink_metadata(&a.old).unwrap().is_dir(), "碼不對還搬了");
+    assert!(
+        std::fs::symlink_metadata(&a.old).unwrap().is_dir(),
+        "碼不對還搬了"
+    );
 
     let o = s.moved();
     assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
@@ -348,6 +361,9 @@ fn ai_started_by_a_worker_cannot_move() {
     cmd.env_remove("FOREMAN_TEST_AS").env("FOREMAN_JOB", "3");
     let o = cmd.output().unwrap();
     assert_eq!(o.status.code(), Some(2));
-    assert!(std::fs::symlink_metadata(&m.old).unwrap().is_dir(), "被擋了還搬");
+    assert!(
+        std::fs::symlink_metadata(&m.old).unwrap().is_dir(),
+        "被擋了還搬"
+    );
     assert!(!s.journal().exists());
 }

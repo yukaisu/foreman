@@ -13,9 +13,9 @@ use foreman::inbox::wire::{self, Ask, FORMAT, NewAsk, RESTART, Reply, Request};
 use foreman::store::sorted::{SortDone, SortLine, Taken};
 use foreman::store::{
     Applied, BlockWrite, ChoreDropped, DropTrial, Dropped, Edit, Filled, MainlineDone, MainlineSet,
-    Move, NoUpgrade, Opening, OutputsMove, Publish, PublishOutcome, Published, Rearrange, RearrangeWhat,
-    SettleHow, Settled, Shelf, StoreError, SwitchHow, TableRefusal, TookBack, UpgradeOpening,
-    Words,
+    Move, NoUpgrade, Opening, OutputsMove, Publish, PublishOutcome, Published, Rearrange,
+    RearrangeWhat, SettleHow, Settled, Shelf, StoreError, SwitchHow, TableRefusal, TookBack,
+    UpgradeOpening, Words,
 };
 use foreman::store::{Gone, SettledDone, SettledGo, SettledLine};
 use foreman::web::pair::PairCode;

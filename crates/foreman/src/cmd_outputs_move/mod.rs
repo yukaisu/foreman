@@ -144,7 +144,9 @@ fn parse(args: &[OsString]) -> Result<(Sub, Option<PathBuf>), String> {
         if !seen.insert(text.clone()) {
             return Err(format!("{text} 給了兩次"));
         }
-        let value = it.next().filter(|v| !v.starts_with("--") && !v.trim().is_empty());
+        let value = it
+            .next()
+            .filter(|v| !v.starts_with("--") && !v.trim().is_empty());
         let value = value.ok_or(format!("{text} 後面要接一個值"))?;
         if text == "--db" {
             db = Some(PathBuf::from(value));
@@ -293,7 +295,9 @@ fn moves(ctx: &Ctx, mut journal: Journal, plan: &Plan, given: Option<&str>) -> u
             return OK;
         }
         say(match given {
-            Some(_) => "沒有搬：這串碼跟現在的清單對不上（看過之後又變了，或是抄錯），上面是現在的清單。",
+            Some(_) => {
+                "沒有搬：這串碼跟現在的清單對不上（看過之後又變了，或是抄錯），上面是現在的清單。"
+            }
             None => "沒有搬：先看過上面這張清單，再帶它的碼下一次。",
         });
         return NOT_DONE;

@@ -32,8 +32,8 @@ use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, MarkAct, Move, NewChild,
-    NewJob, OpenChildren, Opened, Opening, OutputsMove, OutputsMoved, PaceWrite, PlacedFile, ProcId, Publish, QuestionWrite,
-    Shelf, StoreError, WaitOn, WaitWrite, Words,
+    NewJob, OpenChildren, Opened, Opening, OutputsMove, OutputsMoved, PaceWrite, PlacedFile,
+    ProcId, Publish, QuestionWrite, Shelf, StoreError, WaitOn, WaitWrite, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -288,7 +288,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "061_outputs_was",
-        "0",
+        "b4105013b210532f829822f7e4ad8b7331543da0fbef2fba41b4ec5bbcac999d",
     ),
 ];
 
@@ -1650,12 +1650,22 @@ fn build_sample(db: &Path) -> String {
         h.project_outputs("p", Some("/work/p-outputs")).unwrap();
         h.project_outputs("不分專案", Some("/work/x")).unwrap();
         h.project_outputs("不分專案", None).unwrap();
-        // 產出資料夾搬家（第 61 版起）：記新位置，舊位置記進 was。
+        // 產出資料夾搬家（第 61 版起）：記新位置，舊位置記進 was。要搬的工作不能有還沒結束的執行，
+        // 所以用沒開始過的工作 1（工作 2 有在跑的執行，會回 Running）。
+        let write = Ledger::OutputDir {
+            dir: "/work/out/1".to_string(),
+        };
+        h.ledger(LedgerAct {
+            job: 1,
+            run: 1,
+            write,
+        })
+        .unwrap();
         let moved = h.move_outputs(OutputsMove {
-            job: 2,
-            from: "/work/out/2".to_string(),
-            to: "/work/p-outputs/lines/C2-搬過來".to_string(),
-            was: Some("/work/out/2".to_string()),
+            job: 1,
+            from: "/work/out/1".to_string(),
+            to: "/work/p-outputs/lines/C1-搬過來".to_string(),
+            was: Some("/work/out/1".to_string()),
         });
         assert_eq!(moved.unwrap(), OutputsMoved::Done);
         // 對話（第 20 版起有程式寫）：在跑那件你說一句、AI 讀到了，AI 說了一段、在做什麼記上。

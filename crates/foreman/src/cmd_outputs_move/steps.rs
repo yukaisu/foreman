@@ -14,7 +14,7 @@
 //! 所以停在哪一步只看資料檔記哪裡、兩邊哪個是資料夾（`stage`）：中斷後再下一次照記錄檔接著做，不會當成新的一件重判
 //! （不然停在 a 的那件會因為「新位置已經有東西」被列成不搬）。停在 b 之後舊路徑是捷徑，從舊路徑照樣讀得到、放得進去。
 
-use super::{Row, amount, again};
+use super::{Row, again, amount};
 use crate::cmd_job::{self, Ctx, open_reader, report};
 use crate::cmd_table::say;
 use crate::exit::{BAD_INPUT, NOT_DONE, OK};
@@ -171,7 +171,8 @@ pub fn tally(dir: &Path) -> Result<(u64, u64), String> {
     let (mut files, mut bytes) = (0, 0);
     let mut todo = vec![dir.to_path_buf()];
     while let Some(at) = todo.pop() {
-        let entries = std::fs::read_dir(&at).map_err(|e| format!("{} 讀不了：{e}", at.display()))?;
+        let entries =
+            std::fs::read_dir(&at).map_err(|e| format!("{} 讀不了：{e}", at.display()))?;
         for entry in entries {
             let entry = entry.map_err(|e| format!("{} 讀不了：{e}", at.display()))?;
             let path = entry.path();
@@ -323,7 +324,9 @@ pub fn back(ctx: &Ctx, mut journal: Journal, given: &str) -> u8 {
     let found = match find(ctx, given) {
         Ok(Some(f)) => f,
         Ok(None) => {
-            say(&format!("沒有照做：找不到 {given} 這件，或它還沒有產出資料夾"));
+            say(&format!(
+                "沒有照做：找不到 {given} 這件，或它還沒有產出資料夾"
+            ));
             return NOT_DONE;
         }
         Err(e) => return report(ctx, &e),

@@ -294,14 +294,14 @@ mod only_outbound_sends;
 mod only_you;
 #[path = "../outbound_other_paths.rs"]
 mod outbound_other_paths;
-#[path = "../outputs_move.rs"]
-mod outputs_move;
 #[path = "../outbound_real_gitleaks.rs"]
 mod outbound_real_gitleaks;
 #[path = "../outbound_scan.rs"]
 mod outbound_scan;
 #[path = "../outbound_squash.rs"]
 mod outbound_squash;
+#[path = "../outputs_move.rs"]
+mod outputs_move;
 #[path = "../own_systemd.rs"]
 mod own_systemd;
 #[path = "../pace_watch.rs"]
