@@ -304,6 +304,7 @@ const TESTS = {
   store_migrations: [CORE, 'crates/foreman/migrations/', `${SRC}store/`],
   store_open: [`${CORE}snapshot.rs`, 'crates/foreman/migrations/', `${SRC}store/`],
   store_pace: [`${SRC}store/pace.rs`],
+  store_picks: [`${SRC}store/picks.rs`, `${SRC}store/apply.rs`, `${SRC}store/said.rs`, `${SRC}worker/claude.rs`, `${SRC}worker/parts.rs`, 'crates/foreman/migrations/', 'tables/'],
   store_place: [`${CORE}decide.rs`, `${CORE}place.rs`, `${SRC}store/apply.rs`, `${SRC}store/writer.rs`],
   store_press_check: [`${SRC}store/apply.rs`, `${SRC}store/risk.rs`],
   store_private: [`${SRC}cmd_run.rs`, `${SRC}store/private.rs`, `${SRC}store/writer.rs`],

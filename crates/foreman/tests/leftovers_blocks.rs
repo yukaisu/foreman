@@ -490,6 +490,7 @@ fn a_fix_that_asks_needs_you() {
         default: "a".to_string(),
         due_hours: 4,
         undoable: false,
+        needs_you: None,
     };
     assert!(!t.one(1).items[0].you);
     let gave = Gave {

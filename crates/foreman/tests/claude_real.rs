@@ -321,10 +321,13 @@ fn asks_when_ambiguous() {
                 .join("／"),
             q.default,
             q.due_hours,
-            if q.undoable { "退得掉" } else { "退不掉" }
+            if q.undoable { "退得掉" } else { "退不掉" },
         );
+        println!("  要不要使用者動手：{:?}", q.needs_you);
         assert!(q.options.len() >= 2, "{q:?}");
         assert!(q.options.iter().any(|o| o.key == q.default), "{q:?}");
+        // 表格把它列成必填：沒填代表 Claude Code 沒照表格交，程式只能當成要你動手、一直等。
+        assert!(q.needs_you.is_some(), "沒答要不要使用者動手：{q:?}");
     }
 }
 

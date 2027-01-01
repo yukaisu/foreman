@@ -462,6 +462,8 @@ mod store_migrations;
 mod store_open;
 #[path = "../store_pace.rs"]
 mod store_pace;
+#[path = "../store_picks.rs"]
+mod store_picks;
 #[path = "../store_place.rs"]
 mod store_place;
 #[path = "../store_press_check.rs"]

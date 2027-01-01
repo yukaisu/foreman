@@ -350,6 +350,7 @@ fn ask(text: &str) -> SaidQuestion {
         default: "a".to_string(),
         due_hours: 24,
         undoable: true,
+        needs_you: Some(false),
     }
 }
 

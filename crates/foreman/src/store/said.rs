@@ -169,6 +169,10 @@ pub struct SaidQuestion {
     pub due_hours: u32,
     /// 做了之後退得掉：到期照 `default` 走；退不掉的一直等你。
     pub undoable: bool,
+    /// 要不要你動手、或答案只有你知道。AI 沒答是 `None`，跟 `Some(true)` 一樣一直等你（`picks::held_why`）。
+    /// 沒寫不退回（`trouble` 不查它）：寧可多等一題，不因為漏一欄整次重做。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_you: Option<bool>,
 }
 
 /// 一題的一個選項。

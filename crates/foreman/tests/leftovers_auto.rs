@@ -106,6 +106,7 @@ fn at_most_three_run_and_whatever_stops_frees_a_slot() {
                 default: "a".to_string(),
                 due_hours: 168,
                 undoable: false,
+                needs_you: None,
             };
             let gave = Gave {
                 lines: vec![("asks".to_string(), serde_json::json!("要問你"))],
