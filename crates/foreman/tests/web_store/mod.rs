@@ -1731,6 +1731,21 @@ impl World {
             P,
         );
 
+        // 剛停下、另一個 AI 還在排隊查：查完可能由程式自己重跑，先放在做組、不算等你（`checking`）。
+        // 上面幾件停得早，過了「最晚」還沒結果，照常列給你。
+        self.at(8);
+        let id = self.open("checking", "書單頁的封面改用小圖", FLOW, true);
+        let run = self.run(id);
+        self.at(5);
+        self.event(
+            id,
+            Event::Broken {
+                run,
+                reason: "逾時：這一格跑了 60 分鐘沒交回".to_string(),
+            },
+            P,
+        );
+
         self.at(1_200);
         let id = self.open("missing_fact", "結帳頁加發票欄", NEEDS_UI, true);
         self.at(220);
