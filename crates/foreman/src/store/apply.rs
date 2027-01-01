@@ -267,7 +267,7 @@ pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Appli
         row.held = true;
         row.state.clone_from(state);
     }
-    // 按〔方向對〕時照標籤替他勾〔計畫審過就直接做〕：走過方向那關就判不出來，要在算下一步之前。不收的整筆不寫。
+    // 按〔確認方向〕時照標籤替他勾〔計畫審查通過後直接執行〕：走過方向那關就判不出來，要在算下一步之前。不收的整筆不寫。
     // 拿掉判斷 tests/store_look.rs `a_light_label_passes_the_plan_after_direction_ok_on_the_card` 會紅。
     let (ticked, tick_refused) = match grant::tick_by_label(tx, now, &row, act) {
         Ok(note) => (note, None),

@@ -1227,7 +1227,7 @@ impl Reader {
         super::apply::look::plan_will_stop(&self.conn, r.row.id, &frozen, &r.row.job, which)
     }
 
-    /// 方向還沒確認、按〔方向對〕時會照標籤替使用者勾上〔計畫審過就直接做〕的：回標籤（`look.rs` 的 `label_ahead`）。
+    /// 方向還沒確認、按〔確認方向〕時會照標籤替使用者勾上〔計畫審查通過後直接執行〕的：回標籤（`look.rs` 的 `label_ahead`）。
     /// 步驟表讀不出來是 `None`。
     pub fn label_ahead(&self, r: &Readable) -> Result<Option<&'static str>, StoreError> {
         if r.table.is_none() {

@@ -390,6 +390,8 @@ fn the_next_review_can_settle_it_with_what_he_said_later() {
         ("short", "就排後面吧", true),
         ("why", "沒貨的一律排在後面", true),
         ("filled", AS_SAID, true),
+        // 改用正式用語之前代填的那句，已存下來的舊紀錄照樣不列。
+        ("filled-before", "照我在對話說的改", true),
     ] {
         let c = Case::new(&format!("talking-later-{name}"));
         // 說「再想想」之前的短句不列：拿來改會把更晚的話蓋掉。

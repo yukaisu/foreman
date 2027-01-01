@@ -1301,13 +1301,13 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       ok((await main()) === 'true,false', '框關掉後〔核准〕該變回主要那顆');
     });
 
-    // 看結論：沒看過寫怎麼看、沒有〔收掉〕；AI 記下看過之後（版本號不變）自己多出來，按兩下才送。
+    // 看結論：沒看過寫怎麼看、沒有〔接受結論〕；AI 記下看過之後（版本號不變）自己多出來，按兩下才送。
     await open('review', async ({ page, see, text, has, look }) => {
       const keep = (what) => snap(page, { path: join(out, `conclusion-${what}-${width}.png`) });
       const close = page.locator('.dfoot [data-button="B95"]');
       await see(461);
       await has('.sb', '結論（第 1 版）');
-      ok((await text('.sb')).includes('先不換引擎') && !(await close.count()), '沒看過時該看得到結論全文、沒有〔收掉〕');
+      ok((await text('.sb')).includes('先不換引擎') && !(await close.count()), '沒看過時該看得到結論全文、沒有〔接受結論〕');
       ok((await text('.dfoot')).includes('在編輯器的對話貼「接手 461」'), `沒看過該寫怎麼看：${await text('.dfoot')}`);
       await look('看結論沒看過');
       await keep('還沒看過');
@@ -1318,12 +1318,12 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       await keep('看過了');
       box.answer = () => told('測試');
       await close.click();
-      ok(!box.sent.length && (await close.innerText()) === '確定收掉？', '第一下只該變成確認');
+      ok(!box.sent.length && (await close.innerText()) === '確定接受結論？', '第一下只該變成確認');
       // 離第一下太近的不算第二下：把頁面的時鐘撥過去，不真的等。
       await setClock(page, (await page.evaluate(() => Date.now())) + 1000);
       await close.click();
       await has('.dfoot', '測試');
-      ok(box.sent.length === 1 && box.sent[0].action === 'conclusion_accept' && box.sent[0].check.conclusion === '9c1f27aa', `〔收掉〕送的不對：${JSON.stringify(box.sent)}`);
+      ok(box.sent.length === 1 && box.sent[0].action === 'conclusion_accept' && box.sent[0].check.conclusion === '9c1f27aa', `〔接受結論〕送的不對：${JSON.stringify(box.sent)}`);
     }, { clock: true });
 
     // 自動開始：擋著的是哪幾件、為什麼。

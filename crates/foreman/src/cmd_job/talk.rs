@@ -273,10 +273,10 @@ pub fn heed(reader: &Reader, r: &Readable, panel: &Panel) -> Result<Heed, StoreE
             false => matches!(why, Why::Broken { .. }) && send_back_to(table, *step).is_some(),
         };
         let press = if sends {
-            Some("再按〔送回去修〕")
+            Some("再按〔送回修正〕")
         } else if retry_meets_merge_gate(table, *step, why) {
             Some(
-                "按〔重試〕（有的時候那顆叫〔放行重跑〕，看卡上寫哪個），再停到合併那關時按〔退回去修〕",
+                "按〔重試〕（有的時候那顆叫〔放行重跑〕，看卡上寫哪個），再停到合併那關時按〔退回修改〕",
             )
         } else {
             None

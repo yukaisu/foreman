@@ -940,10 +940,10 @@ fn tail(next: &Next, name: &str, after: bool) -> String {
         Next::Leftovers(n) if after => format!("剩下的 {n} 件事也處理完才會結束"),
         Next::Leftovers(n) => format!("剩下的 {n} 件事處理完才會結束"),
         Next::Talking(n) => format!("還有 {n} 件還在談，談定或說不要了才會結束"),
-        Next::Lead { busy: true } if after => "底下都結束後再按〔結束這件〕".to_string(),
-        Next::Lead { busy: true } => "底下都結束後按〔結束這件〕就結束".to_string(),
-        Next::Lead { busy: false } if after => "再按一次〔結束這件〕".to_string(),
-        Next::Lead { busy: false } => "按〔結束這件〕就結束".to_string(),
+        Next::Lead { busy: true } if after => "底下都結束後再按〔結束工作〕".to_string(),
+        Next::Lead { busy: true } => "底下都結束後按〔結束工作〕就結束".to_string(),
+        Next::Lead { busy: false } if after => "再按一次〔結束工作〕".to_string(),
+        Next::Lead { busy: false } => "按〔結束工作〕就結束".to_string(),
         Next::NotNow { listed: true } => "拉回本週按開始就結束".to_string(),
         Next::NotNow { listed: false } => {
             "拉回本週按開始，再由使用者在自己的終端機核准才會結束（沒交過剩下的事清單；網頁在收尾沒有核准的按鈕）"

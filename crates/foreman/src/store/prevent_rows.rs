@@ -467,7 +467,7 @@ fn short(text: &str) -> String {
     line.chars().take(MAX).chain("……".chars()).collect()
 }
 
-/// 這份表的討論是「回一句」接著談（表標了討論的進度段）：畫面上也照這個分〔回一句〕與〔退回重做〕。
+/// 這份表的討論是「回一句」接著談（表標了討論的進度段）：畫面上也照這個分〔回覆〕與〔退回重做〕。
 fn talks(table: &Table) -> bool {
     let mut all = table.steps.iter().filter_map(|s| s.progress.as_deref());
     all.any(|p| PROGRESS_TOPIC.contains(&p))

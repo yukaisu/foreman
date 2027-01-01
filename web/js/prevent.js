@@ -72,7 +72,7 @@ function projectPick(i, label) {
   const id = `at-${i.id}`;
   return h('div', { class: 'fld-row' }, h('label', { for: id }, label),
     h('select', { class: 'sel', id, 'data-k': id, on: { change: (e) => { project.set(i.id, e.target.value); draw(); } } },
-      h('option', { value: '', selected: !now }, '選一個'), (page.projects ?? []).map((p) => h('option', { value: p, selected: p === now }, p))));
+      h('option', { value: '', selected: !now }, '請選擇'), (page.projects ?? []).map((p) => h('option', { value: p, selected: p === now }, p))));
 }
 const projectOf = (i) => (needsProject(i) ? project.get(i.id) || null : i.projects[0]);
 
@@ -105,9 +105,9 @@ function choose(i) {
   const where = projectOf(i);
   if (how === 'check') {
     return h('div', { class: 'ask' },
-      h('p', {}, `會直接開一件工作：「做成檢查：${i.title}」${where ? `，專案 ${where}` : ''}。做完並證明擋得住，這一筆才結案。`),
-      projectPick(i, '做在哪個專案'),
-      h('div', { class: 'acts' }, button('B101', '確定，開這件工作', { pri: true, scope, key: 'check', action: 'prevent_check', check, off: !where, input: { project: where }, onOk: decided(i, '開了工作，在「已決定」寫「還在做」。') }), cancel));
+      h('p', {}, `將直接建立工作：「做成檢查：${i.title}」${where ? `，專案 ${where}` : ''}。工作完成並證明可攔截後，此項才會結案。`),
+      projectPick(i, '執行專案'),
+      h('div', { class: 'acts' }, button('B101', '確定，建立工作', { pri: true, scope, key: 'check', action: 'prevent_check', check, off: !where, input: { project: where }, onOk: decided(i, '已建立工作，「已決定」中標示為「進行中」。') }), cancel));
   }
   if (how === 'rule') {
     const key = `rule:${i.id}`;
@@ -116,25 +116,25 @@ function choose(i) {
     const one = (value, label) => h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'rule-at', value, checked: at.rule === value, 'data-k': `at:${value}`, on: { change: () => { at.rule = value; draw(); } } }), h('span', {}, label));
     const needs = at.rule === 'project' && !where;
     return h('div', { class: 'ask' },
-      h('label', { class: 'ask-h', for: key }, '要寫的那一句（可以改）'), text,
+      h('label', { class: 'ask-h', for: key }, '規則內容（可修改）'), text,
       h('p', { class: 'bad', id: `${key}-why`, 'aria-live': 'polite' }, bad),
-      h('p', { class: 'ask-h' }, '寫到哪裡'),
-      h('div', { role: 'radiogroup', 'aria-label': '寫到哪裡' },
-        one('project', needsProject(i) ? '只有一個專案用得到：寫進那個專案的規則' : `只有 ${i.projects[0]} 用得到：寫進 ${i.projects[0]} 專案的規則`),
-        one('all', '每個專案都用得到：寫進每次派 AI 都附上的那份')),
-      at.rule === 'project' ? projectPick(i, '哪個專案') : null,
-      h('div', { class: 'acts' }, button('B101', '寫進去', { key: 'rule', action: 'prevent_rule',
+      h('p', { class: 'ask-h' }, '寫入位置'),
+      h('div', { role: 'radiogroup', 'aria-label': '寫入位置' },
+        one('project', needsProject(i) ? '僅適用單一專案：寫入該專案的規則' : `僅適用 ${i.projects[0]}：寫入 ${i.projects[0]} 專案的規則`),
+        one('all', '適用所有專案：寫入每次派工時附給 AI 的共用規則')),
+      at.rule === 'project' ? projectPick(i, '專案') : null,
+      h('div', { class: 'acts' }, button('B101', '寫入', { key: 'rule', action: 'prevent_rule',
         pri: true, scope, check, off: !!bad || needs, draftKeys: [key],
         input: () => ({ text: draft(key), at: at.rule, project: at.rule === 'project' ? where : null }),
-        onOk: () => { started.delete(key); decided(i, at.rule === 'all' ? '寫好了，之後派的每一個 AI 都會收到。' : '開了一件小修把那一句加進去，合進去之後才算寫好。')(); },
+        onOk: () => { started.delete(key); decided(i, at.rule === 'all' ? '已寫入，之後派出的每個 AI 都會收到。' : '已建立小修工作加入此規則，合併後才算完成。')(); },
       }), cancel));
   }
   if (how === 'no') {
     const key = `no:${i.id}`;
     const text = typed(key, 3);
     return h('div', { class: 'ask' },
-      h('label', { class: 'ask-h', for: key }, '為什麼不要（一定要寫，之後查得到）'), text,
-      h('div', { class: 'acts' }, button('B101', '不要，留下理由', { pri: true, scope, key: 'no', action: 'prevent_no', check, off: !/[\p{L}\p{N}]/u.test(draft(key)), draftKeys: [key], input: () => ({ why: draft(key) }), onOk: decided(i, '理由留在「已決定」，之後查得到。') }), cancel));
+      h('label', { class: 'ask-h', for: key }, '不採用的理由（必填，日後可查詢）'), text,
+      h('div', { class: 'acts' }, button('B101', '不採用，記錄理由', { pri: true, scope, key: 'no', action: 'prevent_no', check, off: !/[\p{L}\p{N}]/u.test(draft(key)), draftKeys: [key], input: () => ({ why: draft(key) }), onOk: decided(i, '理由已記錄於「已決定」，日後可查詢。') }), cancel));
   }
   return null;
 }
@@ -148,9 +148,9 @@ async function openFile(f, say, from) {
     return;
   }
   const got = await file(f.job, f.name).catch(() => null);
-  const text = got?.ok === true && typeof got.text === 'string' ? got.text : `打不開這個檔：${got?.raw ?? '連不上'}`;
+  const text = got?.ok === true && typeof got.text === 'string' ? got.text : `無法開啟此檔案：${got?.raw ?? '連線中斷'}`;
   const close = h('button', { class: 'go', type: 'button', on: { click: () => win.close() } }, '關閉');
-  const win = h('dialog', { class: 'reader', 'aria-label': say }, h('header', {}, h('b', {}, say), close), h('pre', { tabindex: 0 }, text), got?.cut ? h('p', {}, '檔太長，只放前面這一段。') : null);
+  const win = h('dialog', { class: 'reader', 'aria-label': say }, h('header', {}, h('b', {}, say), close), h('pre', { tabindex: 0 }, text), got?.cut ? h('p', {}, '檔案過長，僅顯示開頭部分。') : null);
   win.addEventListener('close', () => { win.remove(); if (from?.isConnected) from.focus(); });
   win.addEventListener('click', (e) => { if (e.target === win) win.close(); });
   document.body.append(win);
@@ -162,14 +162,14 @@ function evidence(list, key) {
     if (e.url) return h('a', { href: e.url }, e.say);
     if (Number.isFinite(e.job)) return h('a', { href: here(e.job), 'data-k': `ev:${key}:${n}` }, e.say);
     if (e.file) return h('button', { class: 'link', type: 'button', 'data-k': `ev:${key}:${n}`, on: { click: (ev) => openFile(e.file, e.say, ev.currentTarget) } }, e.say);
-    return h('span', {}, e.gone ? `${e.say}（檔不在了）` : e.say);
+    return h('span', {}, e.gone ? `${e.say}（檔案已不存在）` : e.say);
   };
   const all = Array.isArray(list) ? list : [];
   return all.length ? [' 證據：', all.map((e, n) => [n ? '、' : null, one(e, n)])] : null;
 }
 
 const makeTag = (i) => h('span', { class: `mk mk-${i.make}` }, `建議：${MAKE[i.make]}`);
-const seenIn = (s) => (s.job ? jobLink(s.job) : h('span', {}, s.from ? `舊看板 ${s.from}` : '直接送進來的'));
+const seenIn = (s) => (s.job ? jobLink(s.job) : h('span', {}, s.from ? `舊看板 ${s.from}` : '直接提交'));
 
 function detail(i) {
   const scope = `prevent:${i.id}`;
@@ -182,17 +182,17 @@ function detail(i) {
     h('div', { class: 'body' },
       phone.matches ? null : h('header', {}, h('h2', {}, i.title), h('p', { class: 'meta' }, makeTag(i), h('span', {}, `第 ${i.times} 次`), h('span', {}, placesOf(i).join('、')), h('span', {}, waitedDays(i.waiting_since, view.now)))),
       i.note ? h('p', { class: 'note' }, i.note) : null,
-      part('這次發生了什麼', i.happened, evidence(i.evidence, `i${i.id}`)),
-      part('以後哪裡會再犯', i.again),
+      part('本次發生經過', i.happened, evidence(i.evidence, `i${i.id}`)),
+      part('可能再次發生之處', i.again),
       part(`建議：${MAKE[i.make]}`, i.proposal),
-      h('section', {}, h('h3', {}, `每一次在哪裡發生（${i.times} 次）`), h('ul', { class: 'seen' }, rows))),
-    h('footer', {}, h('div', { class: 'three' }, choice('check', '做成檢查'), choice('rule', '寫成規則'), choice('no', '不要')), choose(i), result(scope)));
+      h('section', {}, h('h3', {}, `歷次發生位置（${i.times} 次）`), h('ul', { class: 'seen' }, rows))),
+    h('footer', {}, h('div', { class: 'three' }, choice('check', '做成檢查'), choice('rule', '寫成規則'), choice('no', '不採用')), choose(i), result(scope)));
 }
 
 const times = (i) => h('span', { class: `times${i.times > 2 ? ' many' : ''}` }, h('b', {}, i.times), '次');
 
 function openList(p, now) {
-  if (!p.items.length) return h('div', { class: 'nothing' }, h('h2', {}, p.all ? '沒有對得上的' : '現在沒有等你決定的'), h('p', {}, p.all ? '換個字，或清掉搜尋與專案篩選。' : '下一件工作結束時，有值得防的事會出現在這裡。決定過的在「已決定」。'));
+  if (!p.items.length) return h('div', { class: 'nothing' }, h('h2', {}, p.all ? '沒有符合條件的項目' : '目前沒有待決定的項目'), h('p', {}, p.all ? '請更換關鍵字，或清除搜尋與專案篩選。' : '工作結束時若有值得預防的事項，會顯示於此。已決定的項目請見「已決定」。'));
   const row = (i) => {
     const on = now?.id === i.id;
     return h('li', { class: on ? 'on' : null },
@@ -200,22 +200,22 @@ function openList(p, now) {
         times(i), h('span', { class: 'txt' }, h('span', { class: 'ttl' }, i.title), h('span', { class: 'meta' }, makeTag(i), h('span', {}, placesOf(i).join('、')), h('span', {}, lastOf(i, TZ))))),
       on && phone.matches ? detail(i) : null);
   };
-  return [h('div', { class: 'left' }, h('section', { class: 'panel list' }, h('h2', {}, '次數多的排前面'), h('ul', {}, p.items.map(row))), owedBox(p.owed)),
+  return [h('div', { class: 'left' }, h('section', { class: 'panel list' }, h('h2', {}, '依發生次數排序'), h('ul', {}, p.items.map(row))), owedBox(p.owed)),
     now && !phone.matches ? h('div', { class: 'panel right' }, detail(now)) : null];
 }
 
 function owedBox(owed) {
   if (!owed.length) return null;
-  return h('section', { class: 'panel owed' }, h('h2', {}, `沒補答到 ${owed.length}`), h('ul', {}, owed.map((o) => {
+  return h('section', { class: 'panel owed' }, h('h2', {}, `未補答 ${owed.length}`), h('ul', {}, owed.map((o) => {
     const [title, rest] = owedOf(o);
     const scope = `owed:${o.job.id}`;
     return h('li', { 'data-owed': o.job.id }, h('p', {}, h('b', {}, title), rest),
-      h('div', { class: 'acts' }, button('B102', '再補答一次', { scope, key: 'again', action: 'prevent_again', check: { owed: o.job.id } }), button('B102', '不用補', { scope, key: 'waive', action: 'prevent_waive', check: { owed: o.job.id } })), result(scope));
+      h('div', { class: 'acts' }, button('B102', '要求重新補答', { scope, key: 'again', action: 'prevent_again', check: { owed: o.job.id } }), button('B102', '無需補答', { scope, key: 'waive', action: 'prevent_waive', check: { owed: o.job.id } })), result(scope));
   })));
 }
 
 function decidedList(p) {
-  if (!p.items.length) return h('div', { class: 'nothing' }, h('h2', {}, p.all ? '沒有對得上的' : '還沒有決定過的'), h('p', {}, p.all ? '換個字，或清掉搜尋與專案篩選。' : '你決定過的會分三段放在這裡，理由與證明都查得到。'));
+  if (!p.items.length) return h('div', { class: 'nothing' }, h('h2', {}, p.all ? '沒有符合條件的項目' : '尚無已決定的項目'), h('p', {}, p.all ? '請更換關鍵字，或清除搜尋與專案篩選。' : '已決定的項目會分三區列於此，可查詢理由與證明。'));
   const row = (i) => {
     const [before, job, after] = decidedOf(i, TZ);
     const [word, tone] = badgeOf(i);
@@ -223,9 +223,9 @@ function decidedList(p) {
     const d = i.decided ?? {};
     return h('li', { 'data-item': i.id }, times(i),
       h('div', { class: 'txt' }, h('span', { class: 'ttl' }, i.title), h('p', {}, before, job ? jobLink(job) : null, after),
-        d.by_ai ? h('p', { class: 'by' }, h('span', { class: 'mk' }, 'AI 代你記的'), d.said ? ` 你說：「${d.said}」` : null) : null,
-        i.state === 'job' ? h('p', {}, '放棄那件工作就會回來。') : null,
-        i.back ? h('div', { class: 'acts' }, button('B101', '拿回來', { scope, key: 'back', action: 'prevent_back', check: { item: i.id, rev: i.rev }, onOk: () => { said = { id: i.id, text: '拿回來了，在「等你決定」。' }; } })) : null, result(scope)),
+        d.by_ai ? h('p', { class: 'by' }, h('span', { class: 'mk' }, 'AI 代為記錄'), d.said ? ` 你說：「${d.said}」` : null) : null,
+        i.state === 'job' ? h('p', {}, '放棄該工作後，此項會回到待決定。') : null,
+        i.back ? h('div', { class: 'acts' }, button('B101', '取回', { scope, key: 'back', action: 'prevent_back', check: { item: i.id, rev: i.rev }, onOk: () => { said = { id: i.id, text: '已取回，請見「待決定」。' }; } })) : null, result(scope)),
       h('span', { class: `badge b-${tone}` }, word));
   };
   return h('div', { class: 'groups' }, groupsOf(p.items).map((g) => h('section', { class: 'panel', 'data-group': g.key }, h('h2', {}, `${g.name} ${g.items.length}`), h('ul', {}, g.items.map(row)))));
@@ -250,24 +250,24 @@ function top(p) {
 function lines() {
   const out = [];
   if (view.snapshot && view.transport !== 'up') for (const l of sysLines(view, TZ).slice(0, 1)) out.push(h('p', { class: 'warn', role: 'status' }, h('b', {}, l.bold), l.text));
-  if (view.snapshot && view.snapshot.buttons_open !== true) out.push(h('p', { class: 'warn' }, h('b', {}, '網頁按鈕沒開。'), view.snapshot.buttons_off_raw ?? LOCKED_TEXT));
-  if (view.versionChanged) out.push(h('p', { class: 'warn' }, '網頁換新版了。', plain('fresh', '重新整理', () => location.reload())));
+  if (view.snapshot && view.snapshot.buttons_open !== true) out.push(h('p', { class: 'warn' }, h('b', {}, '網頁按鈕未開啟。'), view.snapshot.buttons_off_raw ?? LOCKED_TEXT));
+  if (view.versionChanged) out.push(h('p', { class: 'warn' }, '網頁已更新。', plain('fresh', '重新整理', () => location.reload())));
   return out;
 }
 
 function bodyOf() {
   if (!page) {
-    const why = missed ?? sysLines(view, TZ)[0]?.text ?? '連不上。';
-    return h('div', { class: 'nothing' }, h('h2', {}, '拿不到資料'), h('p', {}, why), plain('reload', '重新整理', () => location.reload()));
+    const why = missed ?? sysLines(view, TZ)[0]?.text ?? '連線中斷。';
+    return h('div', { class: 'nothing' }, h('h2', {}, '無法取得資料'), h('p', {}, why), plain('reload', '重新整理', () => location.reload()));
   }
   const p = pageOf(page, pick);
   if (openId && !p.items.some((i) => i.id === openId)) { openId = null; how = null; }
   const now = openId === false ? null : p.items.find((i) => i.id === openId) ?? p.items[0] ?? null;
-  const tabs = h('div', { class: 'tabs2', role: 'group', 'aria-label': '等你決定或已決定' }, TABS.map(([key, name]) => h('button', { class: `ptab${pick.tab === key ? ' on' : ''}`, type: 'button', 'aria-pressed': String(pick.tab === key), 'data-k': `tab:${key}`, on: { click: () => { pick.tab = key; how = null; said = null; draw(); } } }, h('span', { class: 'ptab-n' }, name), h('span', { class: 'ptab-m' }, p.count[key]))));
-  const talk = pick.tab === 'open' && p.count.open ? h('button', { class: 'go pri', type: 'button', id: 'talk', 'data-k': 'talk', on: { click: () => copy(p.count.open) } }, `帶我討論這 ${p.count.open} 筆`) : null;
+  const tabs = h('div', { class: 'tabs2', role: 'group', 'aria-label': '待決定或已決定' }, TABS.map(([key, name]) => h('button', { class: `ptab${pick.tab === key ? ' on' : ''}`, type: 'button', 'aria-pressed': String(pick.tab === key), 'data-k': `tab:${key}`, on: { click: () => { pick.tab = key; how = null; said = null; draw(); } } }, h('span', { class: 'ptab-n' }, name), h('span', { class: 'ptab-m' }, p.count[key]))));
+  const talk = pick.tab === 'open' && p.count.open ? h('button', { class: 'go pri', type: 'button', id: 'talk', 'data-k': 'talk', on: { click: () => copy(p.count.open) } }, `引導討論這 ${p.count.open} 筆`) : null;
   return [
-    h('div', { class: 'intro' }, h('p', {}, '每件工作結束前交來的「以後怎麼防」。你決定了才會離開這裡，不會自己過期。'), talk),
-    copied ? h('p', { class: `copied${copied.ok ? '' : ' bad'}`, role: 'status' }, copied.ok ? '已複製，貼到新對話' : ['瀏覽器不讓複製，自己選起來：', h('code', {}, copied.text)]) : null,
+    h('div', { class: 'intro' }, h('p', {}, '每件工作結束前提交的預防建議。經你決定後才會移出，不會自動過期。'), talk),
+    copied ? h('p', { class: `copied${copied.ok ? '' : ' bad'}`, role: 'status' }, copied.ok ? '已複製，請貼至新對話' : ['瀏覽器拒絕複製，請手動選取：', h('code', {}, copied.text)]) : null,
     tabs,
     said ? h('p', { class: 'said', role: 'status' }, said.text) : null,
     h('div', { class: `area ${pick.tab}` }, pick.tab === 'open' ? openList(p, now) : decidedList(p), pick.tab === 'open' && !p.items.length ? owedBox(p.owed) : null),
@@ -359,7 +359,7 @@ addEventListener('keydown', (e) => {
 try {
   await catchUp();
 } catch (e) {
-  fill($('main'), h('div', { class: 'nothing' }, h('h2', {}, '畫面出錯'), h('p', {}, String(e?.message ?? e))));
+  fill($('main'), h('div', { class: 'nothing' }, h('h2', {}, '畫面發生錯誤'), h('p', {}, String(e?.message ?? e))));
 }
 watch(catchUp);
 setInterval(redraw, TICK_MS);

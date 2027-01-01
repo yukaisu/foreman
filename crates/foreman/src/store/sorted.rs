@@ -15,7 +15,7 @@
 //!
 //! 還有「還在談」的就不能合併。會合進去的路都問 `still_talking`，少一處就漏一條（`tests/store_still_talking.rs` 一條一例）：
 //! - 按〔合併〕、重試（網頁與指令）：`apply.rs` 的 `talks_left`。
-//! - 〔做到好〕、解完衝突照先前的同意：`grant.rs` 的 `through_stop`；〔檢查過了就自己合〕：同檔的 `merge_agreed`。
+//! - 〔做到好〕、解完衝突照先前的同意：`grant.rs` 的 `through_stop`；〔檢查通過後自動合併〕：同檔的 `merge_agreed`。
 //! - 不經過合併那關的（表裡沒有那關、重開後重派、排隊中的）：`worker/watch.rs` 組合併那格的派工單時。
 //! - 正在合的：寫進還在談的同一筆叫停（`grant::withdraw`）。
 //!
@@ -125,7 +125,7 @@ pub struct SortDone {
 /// 先前答應的合併收回了什麼（`grant::withdraw`）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Taken {
-    /// 他按過〔合併〕、勾過〔檢查過了就自己合〕，或〔做到好〕自己過了合併那關。
+    /// 他按過〔合併〕、勾過〔檢查通過後自動合併〕，或〔做到好〕自己過了合併那關。
     pub agreed: bool,
     /// 正在合，叫停了。
     pub halted: bool,
@@ -890,7 +890,10 @@ fn used_src(conn: &Connection, job: JobId) -> Result<BTreeSet<String>, StoreErro
 
 /// 畫面替他填好的退回原因（`web/js/views.js` 的 `AS_SAID`，`format-sync.test.mjs` 比兩邊一樣）：
 /// 不是他的決定，不能拿來把還在談的改成定了。
-pub const AS_SAID: &str = "照我在對話說的改";
+pub const AS_SAID: &str = "請依對話中的留言修改";
+
+/// 改用正式用語之前畫面填的那句：已經存下來的舊紀錄照樣認得，不當成他的決定。
+const AS_SAID_BEFORE: &str = "照我在對話說的改";
 
 /// 請審查的 AI 分哪幾句：他在〔對話〕說過、還沒分的全部（讀過、沒讀過都列），加上比其中最早那句或最早的「還在談」更晚的
 /// 〔可以不分〕的那幾種（`ToSort::optional`）。沒有要分的、也沒有還在談的是空的。
@@ -900,7 +903,7 @@ fn to_sort(conn: &Connection, job: JobId) -> Result<Vec<ToSort>, StoreError> {
     let open = (open.iter().filter(|e| e.kind == TALKING)).map(|e| e.said_at);
     let open = open.min();
     let mut pressed = left(pressed(conn, job)?, &used_src(conn, job)?);
-    pressed.retain(|l| l.said.text != AS_SAID);
+    pressed.retain(|l| l.said.text != AS_SAID && l.said.text != AS_SAID_BEFORE);
     pressed.iter_mut().for_each(|l| l.listed = false);
     all.append(&mut pressed);
     all.sort_by_key(|l| l.said.at);
@@ -982,7 +985,7 @@ pub(super) fn still_talking(
 }
 
 /// 剛談定、程式可能還沒照著改的那幾件：曾經是還在談、現在不是，而且談定（最後一次改它）之後，
-/// 他沒按過〔合併〕、沒勾過〔檢查過了就自己合〕，寫現在這份計畫的 AI 也沒讀到之後存的筆記。
+/// 他沒按過〔合併〕、沒勾過〔檢查通過後自動合併〕，寫現在這份計畫的 AI 也沒讀到之後存的筆記。
 /// 改程式那格不算：它的題目只叫它照計畫做，再改幾輪都不會補上談定的內容。同一毫秒當成沒看過，寧可多停。
 pub(super) fn just_settled(conn: &Connection, job: JobId) -> Result<Vec<Entry>, StoreError> {
     let mut list = entries(conn, job)?;

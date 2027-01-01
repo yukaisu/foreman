@@ -156,7 +156,7 @@ function build() {
   parts.all = h('fieldset', { class: 'nw-body' },
     field('title', '工作名稱', parts.title), field('purpose', '目的', parts.purpose),
     h('div', { class: 'nw-f', role: 'radiogroup', 'aria-labelledby': 'nw-type' }, h('span', { id: 'nw-type' }, '工作類型'), parts.types),
-    h('div', { class: 'nw-two' }, field('project', '專案', parts.project), field('parent', '放在哪條指揮線底下（選填）', parts.parent)), parts.whys);
+    h('div', { class: 'nw-two' }, field('project', '專案', parts.project), field('parent', '指揮線（選填）', parts.parent)), parts.whys);
   const box = h('dialog', { class: 'drawer enter nw', 'aria-labelledby': 'nw-name' },
     h('header', { class: 'dbar' }, h('h2', { id: 'nw-name' }, '新增工作'), h('button', { class: 'ib sp', type: 'button', 'aria-label': '關閉', on: { click: hide } }, icon('w-close', ''))),
     parts.all, parts.foot);
@@ -195,14 +195,14 @@ function paint() {
     h('input', { type: 'radio', name: 'nw-type', value: key, checked: key === form.type, on: { change: () => change('type', key) } }), h('span', {}, name)))));
   const projects = projectsOf(choices, form.type, form.under);
   once('projects', projects, () => {
-    const label = (p) => `${p.stream ? `${p.name}（${p.stream}）` : p.name}${p.why ? '（選不到）' : ''}`;
+    const label = (p) => `${p.stream ? `${p.name}（${p.stream}）` : p.name}${p.why ? '（無法選擇）' : ''}`;
     fill(parts.project, h('option', { value: '' }, '請選擇'), projects.map((p) => h('option', { value: keyOf(p), disabled: !!p.why }, label(p))));
     fill(parts.whys, projects.filter((p) => p.why).map((p) => h('li', {}, p.why)));
   });
   parts.project.value = projectNow(form, choices);
   // 選好的指揮線後來結束了：留著寫明，不默默變成沒選。
-  const gone = form.parent !== null && !leads.some((l) => l.id === form.parent) ? [{ id: form.parent, name: `${jobCode(view.snapshot?.jobs?.find((j) => j.id === form.parent) ?? { id: form.parent })}（已經結束，換一條）` }] : [];
-  once('leads', [...leads.map((l) => [l.id, l.name]), gone], () => fill(parts.parent, h('option', { value: '' }, '不放'), [...leads, ...gone].map((l) => h('option', { value: l.id }, l.name))));
+  const gone = form.parent !== null && !leads.some((l) => l.id === form.parent) ? [{ id: form.parent, name: `${jobCode(view.snapshot?.jobs?.find((j) => j.id === form.parent) ?? { id: form.parent })}（已結束，請重新選擇）` }] : [];
+  once('leads', [...leads.map((l) => [l.id, l.name]), gone], () => fill(parts.parent, h('option', { value: '' }, '不指定指揮線'), [...leads, ...gone].map((l) => h('option', { value: l.id }, l.name))));
   parts.parent.value = form.parent ?? '';
   for (const key of FIELDS) {
     fill(parts[`${key}Bad`], bad[key] ?? null);
@@ -263,17 +263,17 @@ export function wrapForm(job, ctx, rs) {
   const key = `wrap:${job.id}`;
   const read = () => {
     const title = draft(key).trim();
-    const why = title ? tooLong(title, TITLE_MAX) : '先寫指揮線的名字';
+    const why = title ? tooLong(title, TITLE_MAX) : '請輸入指揮線名稱';
     if (why) tell(rs, why, key);
     return why ? null : { title };
   };
-  const send = button(ctx, rs, job, 'B91', '開指揮線', { cls: '', input: read, draftKeys: [key], okText: (_r, i) => `完成：開了指揮線「${i.title}」，這件放在它底下了` });
+  const send = button(ctx, rs, job, 'B91', '開指揮線', { cls: '', input: read, draftKeys: [key], okText: (_r, i) => `完成：已建立指揮線「${i.title}」，並將此工作加入其中` });
   if (!send) return null;
   const id = `wrap-${job.id}`;
   const name = h('input', {
     class: 'nw-in', id, type: 'text', autocomplete: 'off', value: draft(key), 'data-draft': key, disabled: send.disabled,
     on: { input: (e) => setDraft(key, e.target.value), keydown: (e) => { if (isEnter(e) && !e.repeat) { e.preventDefault(); send.click(); } } },
   });
-  return h('div', { class: 'nw-wrap' }, h('label', { for: id }, '指揮線的名字'), h('div', { class: 'nw-row' }, name, send),
-    h('p', {}, '另開一條指揮線，把這件放在它底下，照樣接著做。之後底下有變化或停太久，會叫 AI 起來看一次，每次幾分鐘。'));
+  return h('div', { class: 'nw-wrap' }, h('label', { for: id }, '指揮線名稱'), h('div', { class: 'nw-row' }, name, send),
+    h('p', {}, '建立指揮線並將此工作加入其中，工作會繼續執行。日後子工作有變化或停滯過久時，AI 會檢查一次，每次數分鐘。'));
 }

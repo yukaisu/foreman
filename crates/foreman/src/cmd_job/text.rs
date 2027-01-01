@@ -858,7 +858,7 @@ pub fn note(n: &Note, steps: &Steps) -> String {
             label: Some(label),
             ..
         } => format!(
-            "按〔方向對〕時一起勾了{}（標籤是「{}」）",
+            "按〔確認方向〕時一起勾了{}（標籤是「{}」）",
             grant_name(what),
             depth_name(label).unwrap_or(label)
         ),

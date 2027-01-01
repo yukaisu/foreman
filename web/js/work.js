@@ -99,7 +99,7 @@ const env = {
     lead: (id) => {
       const job = jobOf(id);
       if (!job) return;
-      const project = typeof job.project === 'string' && job.project.trim() ? job.project.trim() : '沒寫專案';
+      const project = typeof job.project === 'string' && job.project.trim() ? job.project.trim() : '未指定專案';
       env.pick = { project, turn: null, lead: env.pick.lead === id ? null : id };
       // 要看的是看板：從搜尋清單打開的也不回搜尋框，不然清單又蓋在看板上。
       env.from = null;

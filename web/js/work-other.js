@@ -16,7 +16,7 @@ const opened = new Set();
 // 列過的那幾件：按完就從資料裡消失，靠它找回結果那句，不讓那一列默默不見。
 const listed = new Map();
 
-// 列與按鈕共用的那包（rows.js、wrap.js 讀的 cx）。closeable：只有新面板的〔收尾〕畫〔做好了〕〔不用做〕、叫「最近關掉的」。
+// 列與按鈕共用的那包（rows.js、wrap.js 讀的 cx）。closeable：只有新面板的〔收尾〕畫〔標示完成〕〔不用做〕、叫「最近關掉的」。
 const ctxOf = (view, tz, env, extra = {}) => ({
   up: view.transport === 'up', snapshot: view.snapshot, now: view.now, tz, sel: null, here: HERE, isOpen: (k) => opened.has(k), keep: (k, on) => { on ? opened.add(k) : opened.delete(k); },
   openJob: (job) => env.on.open(job.id), openRev: (rev) => env.on.other(`rev:${rev.id}`), openReport: (id) => env.on.other(`report:${id}`), ...extra,

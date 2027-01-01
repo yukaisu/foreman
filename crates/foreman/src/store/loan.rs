@@ -175,7 +175,7 @@ impl std::fmt::Display for LoanRefusal {
             ),
             LoanRefusal::Merging => write!(f, "正在合併、合併到一半停住或已經合併，不能拿去改"),
             LoanRefusal::Asking => write!(f, "AI 問了你題目還沒答，先答題"),
-            LoanRefusal::Waiting => write!(f, "這件放著在等，先按〔不再等待〕"),
+            LoanRefusal::Waiting => write!(f, "這件放著在等，先按〔結束等待〕"),
         }
     }
 }

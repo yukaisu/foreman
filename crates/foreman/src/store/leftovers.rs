@@ -710,7 +710,7 @@ pub(super) const GAVE_UP: &str = "(state = 'job' AND EXISTS \
      (SELECT 1 FROM jobs WHERE id = leftovers.became_job AND place = 'dropped'))";
 
 /// `settle` 收哪些（SQL 條件，表是 `leftovers`）：還沒處理的，與變成的那件工作已經放棄的。
-/// 網頁畫不畫〔做好了〕〔不用做〕（`LeftoverRow::can_settle`）也照這一句，不各寫一份。
+/// 網頁畫不畫〔標示完成〕〔不用做〕（`LeftoverRow::can_settle`）也照這一句，不各寫一份。
 pub(in crate::store) fn settleable() -> String {
     format!("(state = 'open' OR {GAVE_UP})")
 }

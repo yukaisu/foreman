@@ -166,8 +166,8 @@ export const BLOCKED_LABEL = {
   quota_near: '等待額度',
   busy: '等待運算資源',
   queued: '等待前一件工作',
-  local_checks: '等這台的檢查',
-  local_checks_stuck: '等這台的檢查',
+  local_checks: '等待本機檢查',
+  local_checks_stuck: '等待本機檢查',
   no_age_gate: 'AI 未啟動',
   claude_unverified: 'AI 未啟動',
   editor_open: '請先關閉對話',
@@ -378,7 +378,7 @@ export function unreadText(job) {
       return '尚未送達：選擇後才會提供';
     // 它交了回覆之後才到的那句：等你按哪一顆都會帶。
     case 'reply':
-      if (job.you?.kind === 'conclusion') return '還沒送到：按〔退回重寫〕時一起帶給它；直接按〔收掉〕就不會有 AI 讀到';
+      if (job.you?.kind === 'conclusion') return '尚未送出：按〔退回重寫〕時會一併送給 AI；直接按〔接受結論〕則不會有 AI 讀取';
       return `尚未送達：按〔${takeWords(job).back}〕或〔${takeWords(job).ok}〕時一併提供`;
     case 'wake':
       return '尚未送達：AI 下次檢查此工作時讀取';
@@ -1112,7 +1112,7 @@ export const resumedText = (job) => `已移回本週，請按${job?.approved_wai
 export function throughLine(job, timeZone) {
   const since = throughSince(job, timeZone);
   if (!since) return null;
-  if (job.place === 'paused') return '開著，按〔繼續〕再按〔開始〕才接著做；要停先按〔繼續〕。';
+  if (job.place === 'paused') return '已開啟，按〔繼續〕並按〔開始〕後繼續；如需停止，請先按〔繼續〕。';
   if (job.place !== 'this_week') return '已開啟，移回本週後繼續；如需停止，請先移回本週。';
   if (!job.through.stopped) return `已開啟（${since}）`;
   if (waitingWords(job).length && job.through.stopped.why !== 'still_talking') {
@@ -1129,7 +1129,7 @@ export function throughLine(job, timeZone) {
 export function agreedLine(job, facts) {
   if (job.grants?.merge !== true || job.through || !atMerge(job)) return null;
   const talks = listOf(job.talking).map((t) => t.gist);
-  if (talks.length) return `停下來了：${throughStopText({ why: 'still_talking', raw: talks.join('\n') })}`;
+  if (talks.length) return `已停止：${throughStopText({ why: 'still_talking', raw: talks.join('\n') })}`;
   if (waitingWords(job).length) return unreadWords(job).length ? WORDS_ABOVE : UNSORTED_ABOVE;
   const yours = facts?.only_you;
   return yours?.total > 0 && !yours.pressed ? `已停止：${throughStopText({ why: 'only_you' })}` : null;
@@ -1152,7 +1152,7 @@ export function lookLine(look) {
 export const UNLESS_ASKED = '除非審查 AI 要求本人檢視';
 // 方向確認卡「計畫」那列（`label_pass` 有值才有）：標了「不用管」「抓重點」，按〔確認方向〕等於一起勾上〔計畫審查通過後直接執行〕。
 // `name` 是標籤的字、`button` 是那顆的字、`but` 是完成條件核准過時多的那句（沒有是空字串）。
-export const labelPassText = (name, button, but) => `這件標了「${name}」：按〔${button}〕等於同時勾上〔計畫審查通過後直接執行〕，計畫由另一個 AI 審過後就直接寫程式，不停下給你看，${UNLESS_ASKED}。${but}想先看計畫，先勾下面的〔計畫完成後由我檢視〕再按。`;
+export const labelPassText = (name, button, but) => `此工作標示為「${name}」：按〔${button}〕等同於同時啟用〔計畫審查通過後直接執行〕，計畫經另一個 AI 審查後即直接實作，不等待檢視，${UNLESS_ASKED}。${but}如需先檢視計畫，請先勾選下方〔計畫完成後由我檢視〕再按。`;
 // 沒標時計畫審過就會自己過，是因為什麼（多一種授權時加在 `PASSED_BY`，「風險」那列與拿掉前那句一起跟著）；沒有是 null。
 // 上面的統籌工作勾的（`lead_plan`）排最後：這件自己有放行時寫自己的。
 const byLead = (job) => `${typeof job.parent?.title === 'string' ? `「${job.parent.title}」` : '上層指揮線'}已勾選〔子工作計畫審查通過後直接執行〕`;
@@ -1226,13 +1226,13 @@ export function deniedWho(d) {
 // 另一個 AI 查這次停下的原因（格式說明 `failed.checkup`）：給人看的五種開頭那句、三種判斷的白話。
 // 排隊那句不寫同時查幾件：那個數字只放控制程式那一份。
 export const CHECKUP_STATE = {
-  waiting: '等著查原因',
-  queued: '排隊等著查原因（同時查的已經滿了）',
-  checking: '正在查原因',
-  found: '它的看法',
-  not_found: '沒查出來',
+  waiting: '等待調查原因',
+  queued: '排隊等待調查原因（同時調查數已滿）',
+  checking: '正在調查原因',
+  found: '調查結果',
+  not_found: '未查出原因',
 };
-export const CHECKUP_VERDICT = { again: '再跑一次多半會過', fixable: '做事的 AI 改得了', you: '要你決定' };
+export const CHECKUP_VERDICT = { again: '重新執行可能通過', fixable: '執行 AI 可修正', you: '需由你決定' };
 // 失敗卡「另一個 AI」那列的字，帶換行；查完而程式判成等你時，最後一行寫為什麼沒自己動手（`held`，控制程式寫好的一句）（畫面照原樣換行，當純文字放）；沒有那一筆、認不得的狀態回 null（不畫那列）。
 // 還沒結果的寫最晚幾點；過了還沒結果（控制程式沒在跑、或不是用 --ai claude 開的才會）寫已經過了預計時間。
 export function checkupText(c, now, tz) {
@@ -1241,12 +1241,12 @@ export function checkupText(c, now, tz) {
   if (!head) return null;
   const text = (v) => (typeof v === 'string' && v.trim() ? v : null);
   if (c.state === 'found') {
-    const verdict = own(CHECKUP_VERDICT, c.verdict) ?? '（判斷讀不出來）';
-    return [`${head}：${verdict}（原本的原因照舊在上下兩列）`, text(c.found) && `查到：${c.found}`, text(c.advice) && `建議：${c.advice}`, text(c.held) && `程式沒自己動手：${c.held}`].filter(Boolean).join('\n');
+    const verdict = own(CHECKUP_VERDICT, c.verdict) ?? '（無法讀取判斷）';
+    return [`${head}：${verdict}（原始原因仍列於上下兩列）`, text(c.found) && `發現：${c.found}`, text(c.advice) && `建議：${c.advice}`, text(c.held) && `系統未自動處理：${c.held}`].filter(Boolean).join('\n');
   }
   if (c.state === 'not_found') {
-    return [`${head}：${text(c.why)?.trim().replace(/。$/, '') ?? '（沒寫原因）'}。`, text(c.found) && `查到一半寫下的：${c.found}`].filter(Boolean).join('\n');
+    return [`${head}：${text(c.why)?.trim().replace(/。$/, '') ?? '（未說明原因）'}。`, text(c.found) && `調查中途記錄：${c.found}`].filter(Boolean).join('\n');
   }
-  if (!isTime(c.due_at) || (isTime(now) && now >= c.due_at)) return `${head}，已經過了預計時間，還沒有結果。`;
-  return `${head}，最晚 ${clock(c.due_at, tz)} 會有結果。`;
+  if (!isTime(c.due_at) || (isTime(now) && now >= c.due_at)) return `${head}，已超過預計時間，尚無結果。`;
+  return `${head}，預計最晚 ${clock(c.due_at, tz)} 產生結果。`;
 }

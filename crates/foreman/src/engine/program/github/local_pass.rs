@@ -59,7 +59,7 @@ impl Gap {
         if let Gap::NotRun(names) = self {
             return Step::done(broken(format!(
                 "PR #{number}：{NOT_RUN}：{}。\n{why}到 PR 頁的 Checks 看這幾台為什麼沒跑（被跳過、一直排隊），處理好按 Re-run jobs，看到開始跑了再{AGAIN}。\
-                 要在這台電腦重跑檢查：按〔送回去修〕，會從寫程式那步重走。",
+                 要在這台電腦重跑檢查：按〔送回修正〕，會從寫程式那步重走。",
                 names.join("、")
             )));
         }

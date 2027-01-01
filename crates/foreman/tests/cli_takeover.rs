@@ -154,7 +154,7 @@ fn register(w: &World, name: &str) {
     w.h.set_project(p, By::Cli).unwrap();
 }
 
-/// 停在看結論的：整份結論與列了、劃掉了哪些剩下的事排在最前面，照印的那行記下看過之後，才叫他按〔收掉〕。
+/// 停在看結論的：整份結論與列了、劃掉了哪些剩下的事排在最前面，照印的那行記下看過之後，才叫他按〔接受結論〕。
 /// 移到「暫停」的照印結論，不教怎麼記；看 AI 回覆那關先講之後會再停一次。
 #[test]
 fn the_conclusion_is_shown_before_it_is_closed() {
@@ -257,7 +257,7 @@ fn the_conclusion_is_shown_before_it_is_closed() {
     assert!(out.status.success(), "{out:?}");
     let guide = how(&takeover(&copy, &job.to_string()).1);
     assert!(
-        guide.contains("記的是「可以，就這樣」：請他在面板按〔收掉〕"),
+        guide.contains("記的是「可以，就這樣」：請他在面板按〔接受結論〕"),
         "{guide}"
     );
     let kept = "SELECT said FROM conclusion_seen WHERE job_id = ?1 AND run = \
@@ -809,7 +809,7 @@ const BUTTONS: &[(&str, &str, &str, &str)] = &[
     ("〔核准〕", "views.js", "b('B14', '核准'", "B14"),
     ("〔退回重寫〕", "views.js", "b('B70', '退回重寫'", "B70"),
     ("〔退回重寫〕", "text.js", "back: '退回重寫'", "B96"),
-    ("〔收掉〕", "text.js", "ok: '收掉'", "B95"),
+    ("〔接受結論〕", "text.js", "ok: '接受結論'", "B95"),
     ("〔繼續〕", "views.js", "b('B38', '繼續'", "B38"),
     (
         "〔示意圖可以，往下做〕",
@@ -970,7 +970,7 @@ fn every_button_the_guide_names_can_be_pressed_now() {
         "〔重試〕",
         "〔改完成條件〕",
         "〔退回重寫〕",
-        "〔收掉〕",
+        "〔接受結論〕",
     ] {
         assert!(pressed.contains(want), "沒有一件叫他按{want}：{pressed:?}");
     }

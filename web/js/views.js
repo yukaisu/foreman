@@ -664,7 +664,7 @@ function riskLine(job, risk, locked) {
   return h('div', { class: 'risk' }, h('div', {}, h('b', {}, level), after), say ? h('div', {}, say, bold ? h('b', {}, bold) : null, rest) : null);
 }
 
-// 按〔方向對〕會照標籤一起勾上〔計畫審過就直接做〕的，標籤的字（後端給 `label_pass`）；其他是 null。
+// 按〔確認方向〕會照標籤一起勾上〔計畫審查通過後直接執行〕的，標籤的字（後端給 `label_pass`）；其他是 null。
 // 只認前兩種（不用管、抓重點）：後端給了別的也不畫、不送。
 const labelName = (job) => DEPTH.slice(0, 2).find(([code]) => code === job.label_pass)?.[1] ?? null;
 // 方向確認卡「風險」那格的停不停：照標籤會一起勾上的不寫，寫在下面「計畫」那列。
@@ -676,7 +676,7 @@ export function planSay(job, locked = false) {
 }
 // 緊接在「風險」下面，正常黑字。
 const planRow = (job, locked) => kv('計畫', planSay(job, locked));
-// 〔方向對…〕（B57）的選項：卡上畫了「計畫」那列才多送記號，後端照它同一筆勾上〔計畫審過就直接做〕。
+// 〔方向對…〕（B57）的選項：卡上畫了「計畫」那列才多送記號，後端照它同一筆勾上〔計畫審查通過後直接執行〕。
 export const directionOpts = (job) => ({ cls: '', ...(labelName(job) ? { input: () => ({ plan_pass: true }) } : {}) });
 
 // PR 裡不是控制程式推的提交，每個一行（點了到 GitHub 看那一個）。沒審過的一句黃字、再一句按下去會怎樣；收進來審過的只說有幾個。
@@ -932,7 +932,7 @@ export function sendBackFromOthers(to, again = '放行重跑', through = null, u
 }
 
 // 〔檢查通過後自動合併〕：兩處面板同一格。`listed`：專案登記了要你自己按〔合併〕的檔；面板還沒抓好時不知道，照沒登記寫。
-const mergeAhead = (job, ctx, rs, listed, opts) => checkbox(ctx, rs, job, 'B25', '檢查通過後自動合併', job.grants?.merge, { ...opts, sure: `檢查一過就合，不會再停下來問你${listed ? '，修改到指定檔案時除外' : ''}；你在〔對話〕說的話還沒有 AI 照做、或沒有人看過談定了沒時會先停下。` });
+const mergeAhead = (job, ctx, rs, listed, opts) => checkbox(ctx, rs, job, 'B25', '檢查通過後自動合併', job.grants?.merge, { ...opts, sure: `檢查通過後立即合併，不再詢問${listed ? '，修改到指定檔案時除外' : ''}；〔對話〕中有未處理的留言、或尚未確認是否定案時會先停止。` });
 
 // 〔合併〕的提醒：合併卡、停在合併那格只缺你按的失敗卡共用。
 const mergeNote = (job) => `需再按一次〔確定${settleLabel(job, '合併')}？〕才會送出；合併後無法復原。`;
@@ -1048,11 +1048,11 @@ export function dropNotes(job, ctx) {
     } else if (job.pr?.state === 'merged' && !unmerged) out.push('修改已合併，放棄不會還原；對應的遺留事項會回到「收尾」，待決定標記為完成或再次處理。');
     else out.push('放棄僅結束本次修改，對應的遺留事項會回到「收尾」，待決定不處理或調整做法。');
   }
-  if (unmerged) out.push('這件的 PR 還開著的話，放棄會關掉它；認不準是不是這件的就不動，請自己到 GitHub 看。資料夾留一天才刪，沒做完的程式碼會先推到 GitHub 的分支。', '交接時列出的遺留事項會一併標記為不處理，三天內可在「收尾」取回。');
+  if (unmerged) out.push('若此工作的 PR 仍開啟，放棄會將其關閉；無法確認歸屬時不會變更，請自行至 GitHub 確認。工作資料夾保留一天後刪除，未完成的程式碼會先推送至 GitHub 分支。', '交接時列出的遺留事項會一併標記為不處理，三天內可在「收尾」取回。');
   else if (merging || ['draft', 'checking', 'mergeable'].includes(job.pr?.state)) {
-    out.push(`放棄會關掉 PR，資料夾留一天才刪。沒做完的程式碼會先推到 GitHub 的分支。${mergedOutside(job, merging)}`);
+    out.push(`放棄會關閉 PR，工作資料夾保留一天後刪除。未完成的程式碼會先推送至 GitHub 分支。${mergedOutside(job, merging)}`);
   } else if (mergedOutside(job, merging)) out.push(mergedOutside(job, merging));
-  if (drop.drops_list === true) out.push('放棄的話，結論列的剩下的事會一起記成不用做。');
+  if (drop.drops_list === true) out.push('放棄時，結論所列的遺留事項會一併標記為不處理。');
   const kids = job.children;
   if (kids && kids.done + kids.cancelled < kids.total) out.push('未完成的子工作會一併放棄，處於收尾階段者除外。');
   out.push('放棄需填寫原因，並按兩次確認。');

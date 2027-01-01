@@ -898,7 +898,7 @@ pub fn conclusion_seen(ctx: &Ctx, job: JobId, n: i64, said: String) -> u8 {
     }
     let name = label(job, row.code.as_deref());
     say(&format!(
-        "記好了：工作 {name} 的結論第 {n} 版給使用者看過了。這不算收掉，請他到面板按〔收掉〕。"
+        "記好了：工作 {name} 的結論第 {n} 版給使用者看過了。這不算接受結論，請他到面板按〔接受結論〕。"
     ));
     0
 }
@@ -925,7 +925,7 @@ fn after_hold(ctx: &Ctx, job: JobId) -> (bool, Option<&'static str>) {
             && !reader.plan_agreed(job, table)?
             && (!reader.lead_plan(job, &reader.frozen(&r.row.fingerprint)?)?
                 || reader.stops_for_old_goal(&r)?)
-            // 標「不用管」「抓重點」、方向還沒確認的：按〔方向對〕時可能一起勾上，不能說照舊停下。
+            // 標「不用管」「抓重點」、方向還沒確認的：按〔確認方向〕時可能一起勾上，不能說照舊停下。
             && reader.label_ahead(&r)?.is_none();
         Ok((late, still.then_some("風險還是高，")))
     };

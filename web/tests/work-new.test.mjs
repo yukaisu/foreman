@@ -107,7 +107,7 @@ test('選項的值拆得回專案與主線；送出時帶那條，一般專案�
   assert.deepEqual([readForm(picked, lined).input].map((i) => [i.project, i.stream]), [[NO_PROJECT, SHOP]]);
   assert.deepEqual([readForm(filled({ type: 'topic' }), lined).input].map((i) => [i.project, i.stream]), [['findmybook', null]]);
   // 不分專案沒帶主線、帶名單外的：算還沒選。
-  for (const stream of [null, '名單外']) assert.deepEqual(readForm(filled({ type: 'topic', project: NO_PROJECT, stream }), lined).bad, { project: '選一個專案' });
+  for (const stream of [null, '名單外']) assert.deepEqual(readForm(filled({ type: 'topic', project: NO_PROJECT, stream }), lined).bad, { project: '請選擇專案' });
 });
 
 test('選不分專案的指揮線帶它那條主線；換到一般專案的指揮線時主線清掉', () => {

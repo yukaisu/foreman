@@ -36,7 +36,7 @@ pub struct HandedOver {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultRow {
     pub done: HandedOver,
-    /// `Some("you")` 是你在合併那關按的〔合併〕；`Some("auto")` 是照你勾的〔檢查過了就自己合〕或〔做到好〕自己合的；
+    /// `Some("you")` 是你在合併那關按的〔合併〕；`Some("auto")` 是照你勾的〔檢查通過後自動合併〕或〔做到好〕自己合的；
     /// 沒有合併那步（討論、報告，或 PR 沒合）是 `None`。
     pub merged: Option<&'static str>,
 }
@@ -51,16 +51,16 @@ pub(crate) fn results_start_in(conn: &rusqlite::Connection) -> Result<Millis, St
     Ok(at.unwrap_or(Millis::MIN))
 }
 
-/// `handed_over_in` 要不要連按過〔看完了〕的一起列。
+/// `handed_over_in` 要不要連按過〔標示已讀〕的一起列。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unseen {
     /// 列〔收尾〕的結果：看過的在查詢裡就排掉，不用每件再查結論。
     Only,
-    /// 〔看完了〕收不收：看過的也算在範圍裡，再送一次照樣成功。
+    /// 〔標示已讀〕收不收：看過的也算在範圍裡，再送一次照樣成功。
     AlsoSeen,
 }
 
-/// 交接過、交接時間在 `since` 以後的工作；`only` 有值時只看那一件（〔看完了〕收不收問同一支）。
+/// 交接過、交接時間在 `since` 以後的工作；`only` 有值時只看那一件（〔標示已讀〕收不收問同一支）。
 /// 結論還沒收掉、沒收掉就放棄的不列（`conclusion::still_open`、`never_accepted`），時間照 `conclusion::later`。
 pub(crate) fn handed_over_in(
     conn: &rusqlite::Connection,
@@ -382,7 +382,7 @@ pub struct Side {
     pub held: Vec<HeldRow>,
     /// 計畫標成要使用者本人看：誰標的、拿掉會怎樣（`store/look.rs`）；沒標、步驟表讀不出來是 `None`。
     pub look: Option<Look>,
-    /// 停在方向確認、按〔方向對〕會照標籤一起勾上〔計畫審過就直接做〕的：標籤（`skip`、`gist`，`look.rs` 的 `label_pass`）。
+    /// 停在方向確認、按〔確認方向〕會照標籤一起勾上〔計畫審查通過後直接執行〕的：標籤（`skip`、`gist`，`look.rs` 的 `label_pass`）。
     /// 卡上照它畫那行字、按下去多送記號。其他是 `None`。
     pub label_pass: Option<&'static str>,
     /// 合併之前要你看過的話，照編號：還沒有 AI 照做的（`store/chat.rs` 的 `UNSENT`），與 AI 讀過、沒有人分過的
@@ -770,7 +770,7 @@ impl<'a> Snap<'a> {
         self.reader.blocks(None)
     }
 
-    /// `since` 之後人關掉的剩事（劃掉的、記成做好了的），〔拿回來〕用。
+    /// `since` 之後人關掉的剩事（劃掉的、記成做好了的），〔取回〕用。
     pub fn leftovers_closed(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
         self.reader.leftovers_closed(since)
     }
@@ -780,7 +780,7 @@ impl<'a> Snap<'a> {
         self.reader.chores(now)
     }
 
-    /// 新面板〔收尾〕的做完的結果：起點（`results_start_in`）以後交接的，扣掉按過〔看完了〕的（`results_seen`）。
+    /// 新面板〔收尾〕的做完的結果：起點（`results_start_in`）以後交接的，扣掉按過〔標示已讀〕的（`results_seen`）。
     /// 誰讓它合進去照合併那格的 `Side::merge_by`，跟說明裡「合併是誰同意的」同一支。
     pub fn results(&self, now: Millis) -> Result<Vec<ResultRow>, StoreError> {
         let conn = &self.reader.conn;

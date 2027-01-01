@@ -212,7 +212,7 @@ fn describe(step: &Step) -> String {
                 Some(OUTSIDE) => "不能往下走也不能退回，只能移出本週或放棄".to_string(),
                 Some(CI_FILES) => format!("沒改到 .github/ 或看過的內容沒變就不停，退回 → {back}"),
                 Some(CONCLUSION) => {
-                    format!("這一版給你看過、在網頁按〔收掉〕才過，退回 → {back}")
+                    format!("這一版給你看過、在網頁按〔接受結論〕才過，退回 → {back}")
                 }
                 _ => format!("退回 → {back}"),
             });

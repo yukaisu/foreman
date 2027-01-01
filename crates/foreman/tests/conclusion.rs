@@ -77,7 +77,7 @@ fn sha(w: &World, id: JobId) -> String {
     text.sha.clone()
 }
 
-/// 網頁按〔收掉〕：帶他看到的那一份。
+/// 網頁按〔接受結論〕：帶他看到的那一份。
 fn close(w: &World, id: JobId, sha: &str) -> Result<(), StoreError> {
     let act = Act {
         check: Some(Check::Texts(vec![("handoff".into(), Some(sha.into()))])),

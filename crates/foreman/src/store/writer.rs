@@ -609,7 +609,7 @@ impl Handle {
         self.ask(|reply| Request::JobTalk(w, reply))
     }
 
-    /// 記下第幾版結論給使用者看過了；不收回 `ConclusionRefused`。成功發那件的通知（版本號沒變）：網頁這時才多出〔收掉〕。
+    /// 記下第幾版結論給使用者看過了；不收回 `ConclusionRefused`。成功發那件的通知（版本號沒變）：網頁這時才多出〔接受結論〕。
     pub fn conclusion_seen(&self, w: SeenWrite) -> Result<(), StoreError> {
         self.ask(|reply| Request::ConclusionSeen(w, reply))
             .map(|_| ())
@@ -690,7 +690,7 @@ impl Handle {
         self.ask(|reply| Request::NoticeSeen(report, reply))
     }
 
-    /// 新面板〔收尾〕裡一件做完的結果按了〔看完了〕：之後不再列。看過的再送一次照樣回 Ok（時間留第一次的）；
+    /// 新面板〔收尾〕裡一件做完的結果按了〔標示已讀〕：之後不再列。看過的再送一次照樣回 Ok（時間留第一次的）；
     /// 沒有這件回 `NoSuchJob`，不在結果範圍（還沒交接、換版前就做完、結論還沒收掉）回 `Refused(NotNow)`。
     /// 成功發整頁的通知（`Changed::Page`）：工作本身沒變，版本號不加。
     pub fn result_seen(&self, job: JobId, by: By) -> Result<(), StoreError> {

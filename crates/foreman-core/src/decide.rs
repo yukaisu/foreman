@@ -780,7 +780,7 @@ pub enum Note {
     Granted {
         what: String,
         on: bool,
-        /// 按〔方向對〕時照標籤一起勾上的才有：`skip`、`gist`（`foreman` 的 `store/grant.rs` 的 `tick_by_label`）。
+        /// 按〔確認方向〕時照標籤一起勾上的才有：`skip`、`gist`（`foreman` 的 `store/grant.rs` 的 `tick_by_label`）。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },

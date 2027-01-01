@@ -3060,7 +3060,7 @@ fn conclusion_seen_is_recorded_shown_and_never_approves_by_command() {
     let first = o.first().to_string();
     assert!(
         first.starts_with("記好了：工作 ")
-            && first.ends_with(" 的結論第 2 版給使用者看過了。這不算收掉，請他到面板按〔收掉〕。"),
+            && first.ends_with(" 的結論第 2 版給使用者看過了。這不算接受結論，請他到面板按〔接受結論〕。"),
         "{first}"
     );
     let line = show();
@@ -3075,7 +3075,7 @@ fn conclusion_seen_is_recorded_shown_and_never_approves_by_command() {
         (
             "person",
             1,
-            "沒有照做：看結論這一關只在網頁按〔收掉〕才收。",
+            "沒有照做：看結論這一關只在網頁按〔接受結論〕才收。",
         ),
         ("editor", 2, "編輯器裡的 AI 下的指令"),
         ("job", 2, "工作裡的 AI 下的指令"),

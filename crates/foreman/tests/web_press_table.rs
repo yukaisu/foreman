@@ -143,7 +143,7 @@ const MUST_NOT: &[(&str, &str, &str)] = &[
     // 改到畫面或自動檢查設定的不收核准：不畫往下走的那顆。
     ("outside", "B73", "absent"),
     ("ci_files", "B22", "absent"),
-    // 這一版還沒給你看過：整顆〔收掉〕不列。看結論那關也不借別關的。
+    // 這一版還沒給你看過：整顆〔接受結論〕不列。看結論那關也不借別關的。
     ("conclusion", "B95", "absent"),
     ("first_take", "B95", "absent"),
     ("first_take", "B96", "absent"),
@@ -2148,8 +2148,8 @@ prompt = "p/a.md"
     assert_eq!(page()["state"], "working");
 }
 
-/// 看結論那一關：沒看過時硬送〔收掉〕不收；看過了整包寫第幾版、記下的那句，〔收掉〕走到下一格。
-/// 〔退回重寫〕之後重寫中、暫停中都不列〔收掉〕，〔放棄〕照樣標 `drops_list`；第一次寫結論、沒有這一關的表不標。
+/// 看結論那一關：沒看過時硬送〔接受結論〕不收；看過了整包寫第幾版、記下的那句，〔接受結論〕走到下一格。
+/// 〔退回重寫〕之後重寫中、暫停中都不列〔接受結論〕，〔放棄〕照樣標 `drops_list`；第一次寫結論、沒有這一關的表不標。
 #[test]
 fn the_conclusion_gate_closes_only_what_was_shown() {
     let mut w = World::empty("web-press-conclusion");
@@ -2174,7 +2174,7 @@ fn the_conclusion_gate_closes_only_what_was_shown() {
     assert_eq!(job["you"]["detail"], json!({"n": 1, "seen": null}));
     let early = press(&w, id, "B95", "conclusion_accept", Value::Null);
     assert_eq!(early["reason"], "not_now", "{early}");
-    // 記完一定要通知網頁這件變了（版本號不動），不然〔收掉〕要等下次重抓才出現。
+    // 記完一定要通知網頁這件變了（版本號不動），不然〔接受結論〕要等下次重抓才出現。
     let told = w.h.subscribe().unwrap();
     let see = |n| {
         let said = "可以".to_string();

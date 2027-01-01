@@ -231,8 +231,8 @@ export function laneNote(job, snapshot) {
   if (!job.buttons?.B90 || !Number.isFinite(job.parent?.id)) return null;
   const lane = objects(snapshot?.jobs).find((j) => j.id === job.parent.id);
   if (lane?.kind !== 'umbrella' || ['done', 'dropped'].includes(lane.place) || lane.state === 'finished') return null;
-  const again = job.place === 'dropped' ? '重新開啟後如果是另開一件，就不會放在它底下' : '重新開啟會另開一件，不會放在它底下';
-  return `原本在指揮線「${lane.card?.name || lane.title || jobCode(lane)}」底下；${again}。`;
+  const again = job.place === 'dropped' ? '重新開啟後若為另建的工作，不會加入此指揮線' : '重新開啟會另建工作，不會加入此指揮線';
+  return `原屬指揮線「${lane.card?.name || lane.title || jobCode(lane)}」；${again}。`;
 }
 
 let copied = null; // {id, text, more, alone}；more 是暫停的另外要講的那句，照現在的內容重寫，見 copiedText
@@ -244,9 +244,9 @@ const handsOver = (job) => job.place === 'paused' && !job.card?.wait;
 // PR 已經合併的也不提：`job takeover` 讀到的是「不會再改，要改請另開一件」，兩邊要講一樣的。
 function fetchNote(job, data) {
   const at = handsOver(job) && job.pr?.state !== 'merged' ? data?.paused_work?.state : null;
-  const press = '到〔摘要〕按〔複製給編輯器的 AI〕';
-  if (at === 'ready') return `要把程式抓回編輯器改：${press}`;
-  return at === 'stopping' ? `要把程式抓回編輯器改：等 AI 停好（約半分鐘），再${press}` : '';
+  const press = '請至〔摘要〕按〔複製給編輯器的 AI〕';
+  if (at === 'ready') return `如需在編輯器中修改程式，${press}`;
+  return at === 'stopping' ? `如需在編輯器中修改程式，請等待 AI 停止（約半分鐘）後，${press}` : '';
 }
 // 停好了不會有通知：說明開著、手上那份還是「正在停止」時，隔一會兒自己重抓，〔摘要〕才會換成抓回來那行與〔複製給編輯器的 AI〕。
 // 後端按了暫停後 40 秒內都回正在停下（paused_work.rs 的 SETTLING），10 秒是最多晚這麼久；SETTLING 改了、或嫌重抓太密時再調。
@@ -269,7 +269,7 @@ async function openSession(job, env) {
   const text = sessionText(job);
   try {
     await navigator.clipboard.writeText(text);
-    copied = { id: job.id, text: '已複製，貼到編輯器的對話' };
+    copied = { id: job.id, text: '已複製，請貼至編輯器的對話' };
   } catch {
     copied = { id: job.id, text: `複製失敗，請手動選取：${text}`, alone: true };
   }
@@ -371,7 +371,7 @@ export function priorityButton(job, view) {
   const on = job.card?.priority === true;
   const el = button(view.ctx, rowState(job.id), job, 'B97', on ? '取消優先' : '標優先', {
     cls: 'line', input: { on: !on },
-    okText: () => (on ? '完成：取消優先，回到照編號排' : '完成：標成優先，大家在等電腦時它先跑'),
+    okText: () => (on ? '完成：已取消優先，恢復依編號排序' : '完成：已設為優先，等待執行資源時優先執行'),
   });
   if (el) el.classList.add('prio');
   return el;

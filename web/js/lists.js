@@ -56,7 +56,7 @@ export const LISTS = {
     hint: '剛開、還沒選去處的工作。選好就離開這份清單。',
   },
   later: { ...PLACE_LIST('later', '延後', 'later', 'place_since'), draw: (env, items) => items.map((j) => laterRow(env, j)), find: ['title', 'intended'] },
-  paused: { ...PLACE_LIST('paused', '暫停', 'pause', 'place_since'), draw: (env, items) => items.map((j) => pausedRow(env, j)), foot: '按〔繼續〕放回本週「還沒開始」，再按〔開始〕從停下那一步接著做。' },
+  paused: { ...PLACE_LIST('paused', '暫停', 'pause', 'place_since'), draw: (env, items) => items.map((j) => pausedRow(env, j)), foot: '按〔繼續〕放回本週「未開始」，再按〔開始〕從停下那一步接著做。' },
   // 做完：最上面「本週（還沒收工）」那段是本週已做完的，下面照週分段是去處「做完」的；件數兩段一起算。
   done: {
     ...PLACE_LIST('done', '已完成', 'done', 'place_since'),

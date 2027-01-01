@@ -13,8 +13,8 @@
 //! - 拿掉會怎樣（`Off`）先算給畫面看，按下去走的是同一組判斷：方向確認那關問 `lowers`，停在核准計畫問 `grant::plan_would_pass`。
 //!   兩邊各寫一套的話，畫面會說「會開始做」、實際卻沒開始。
 //!
-//! - 標「不用管」「抓重點」的（`by_label`），使用者在方向確認卡上看到「計畫審過就直接做」那行字、按了〔方向對〕，
-//!   同一筆替他勾上〔計畫審過就直接做〕（`grant.rs` 的 `tick_by_label`）。畫面、寫入、題目、編輯器的提醒都問這裡的
+//! - 標「不用管」「抓重點」的（`by_label`），使用者在方向確認卡上看到「計畫審過就直接做」那行字、按了〔確認方向〕，
+//!   同一筆替他勾上〔計畫審查通過後直接執行〕（`grant.rs` 的 `tick_by_label`）。畫面、寫入、題目、編輯器的提醒都問這裡的
 //!   `label_ahead`、`label_pass`，各寫一套的話卡上說不停、實際卻停。標上就算數的話等於開工作的 AI 替他放行，所以要等他按。
 //!
 //! 拿掉檢查會紅的測試多半在 `tests/store_look.rs`；`keep_high` 在 `tests/job_upgrade.rs`，指令那層在 `tests/cli_job.rs`。
@@ -143,7 +143,7 @@ pub(in crate::store) fn look_of(
     {
         Off::High
     } else {
-        // 標「不用管」「抓重點」、方向還沒確認的也在這裡：按〔方向對〕時可能替他勾上，不能寫照舊會停。
+        // 標「不用管」「抓重點」、方向還沒確認的也在這裡：按〔確認方向〕時可能替他勾上，不能寫照舊會停。
         // 那一關的條件不成立、或現在還算不出來：不能寫照舊會停。
         Off::Rule
     };
@@ -393,15 +393,15 @@ pub(super) fn with_risk(job: &Job, to: &str) -> Job {
 pub struct PlanStops {
     /// 使用者開著〔做到好〕。
     pub through: bool,
-    /// 開著〔計畫審過就直接做〕或〔做到好〕，而且表裡有審計畫的格子。
+    /// 開著〔計畫審查通過後直接執行〕或〔做到好〕，而且表裡有審計畫的格子。
     pub agreed: bool,
-    /// 上面的統籌工作勾著〔子線計畫審過就直接做〕，管得到這件。
+    /// 上面的統籌工作勾著〔子工作計畫審查通過後直接執行〕，管得到這件。
     pub lead: bool,
     /// 標了「計畫要使用者本人看」：哪一種授權都過不了，一定停。
     pub marked: bool,
     /// 審計畫的 AI 會被問「要不要先給使用者看」：它說要，本來不停的也會停。
     pub review_may_hold: bool,
-    /// 標了「不用管」「抓重點」、按〔方向對〕時會替使用者勾上〔計畫審過就直接做〕的（`by_label`）：`skip`、`gist`。
+    /// 標了「不用管」「抓重點」、按〔確認方向〕時會替使用者勾上〔計畫審查通過後直接執行〕的（`by_label`）：`skip`、`gist`。
     pub label: Option<&'static str>,
 }
 
@@ -421,12 +421,12 @@ impl PlanStops {
         })
     }
 
-    /// 有一種授權會代使用者過核准計畫那一關（不看標記）。不算標籤：按過沒帶記號的〔方向對〕之後，標籤已經不會勾上。
+    /// 有一種授權會代使用者過核准計畫那一關（不看標記）。不算標籤：按過沒帶記號的〔確認方向〕之後，標籤已經不會勾上。
     fn agreed_by_any(self) -> bool {
         self.through || self.agreed || self.lead
     }
 
-    /// 說得出不會停、或還不知道停不停；本來就會停、沒有那一關的是假的。標籤算進來：只給寫方向的題目用，那時還沒按〔方向對〕。
+    /// 說得出不會停、或還不知道停不停；本來就會停、沒有那一關的是假的。標籤算進來：只給寫方向的題目用，那時還沒按〔確認方向〕。
     pub fn passes(&self, gate: &PlanGate) -> bool {
         match gate {
             PlanGate::NoPlan | PlanGate::NoGate => false,
@@ -437,7 +437,7 @@ impl PlanStops {
     }
 }
 
-/// 問的是哪一份計畫。計畫交了才勾〔計畫審過就直接做〕的，兩份答案相反。
+/// 問的是哪一份計畫。計畫交了才勾〔計畫審查通過後直接執行〕的，兩份答案相反。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WhichPlan {
     /// 眼前這份；還沒寫的，就是正要寫的那份。
@@ -503,8 +503,8 @@ pub(in crate::store) fn plan_will_stop(
     })
 }
 
-/// 照標籤會替使用者勾〔計畫審過就直接做〕的那兩種：`jobs.depth` 是「不用管」「抓重點」、審計畫的每一格都問過
-/// 「要不要先給使用者看」（跟統籌工作的勾一樣嚴，`every_review_asks`）、他沒取消過這件的〔計畫審過就直接做〕。
+/// 照標籤會替使用者勾〔計畫審查通過後直接執行〕的那兩種：`jobs.depth` 是「不用管」「抓重點」、審計畫的每一格都問過
+/// 「要不要先給使用者看」（跟統籌工作的勾一樣嚴，`every_review_asks`）、他沒取消過這件的〔計畫審查通過後直接執行〕。
 /// 跟停在哪一關無關；三個都成立才回 `skip`／`gist`。
 pub(in crate::store) fn by_label(
     conn: &Connection,
@@ -541,7 +541,7 @@ pub(in crate::store) fn before_direction(table: &Table, state: &Job) -> bool {
     }
 }
 
-/// 方向還沒確認、按〔方向對〕時會照標籤替他勾上的：回標籤。標了要使用者本人看、本來就不停、沒有那一關的都是 `None`。
+/// 方向還沒確認、按〔確認方向〕時會照標籤替他勾上的：回標籤。標了要使用者本人看、本來就不停、沒有那一關的都是 `None`。
 pub(in crate::store) fn label_ahead(
     conn: &Connection,
     job: JobId,

@@ -1,4 +1,4 @@
-//! 首頁的「收尾」：還沒談完的塊、最近關掉的（劃掉、記成做好了的）、做完還沒按〔看完了〕的工作。欄位見 `web/format/README.md` 的「收尾」。
+//! 首頁的「收尾」：還沒談完的塊、最近關掉的（劃掉、記成做好了的）、做完還沒按〔標示已讀〕的工作。欄位見 `web/format/README.md` 的「收尾」。
 //! 只組資料、不碰連線，放在網頁後端外面（`web/data/mod.rs` 接上）。
 
 use crate::store::snap::Snap;
@@ -12,7 +12,7 @@ const DAY: Millis = 86_400_000;
 pub fn wrap_up(s: &Snap, now: Millis) -> Result<Value, StoreError> {
     let since = now - DAYS * DAY;
     let blocks = s.blocks()?;
-    // 做完的結果沒按〔看完了〕就一直留著（`Snap::results`）；`since` 只剩最近關掉的在用。
+    // 做完的結果沒按〔標示已讀〕就一直留著（`Snap::results`）；`since` 只剩最近關掉的在用。
     let done: Vec<Value> = (s.results(now)?.into_iter())
         .map(|r| {
             let d = r.done;
@@ -67,7 +67,7 @@ fn item(l: &LeftoverRow) -> Value {
         "how": l.how, "note": l.not_alone.as_ref().or(l.queue.as_ref()).or(l.doubt.as_ref()).or(l.note.as_ref()),
         "buttons": null,
     });
-    // 〔做好了〕〔不用做〕：還收得了的才給，真的收不收由寫入那筆判斷。
+    // 〔標示完成〕〔不用做〕：還收得了的才給，真的收不收由寫入那筆判斷。
     if l.can_settle {
         let b = json!({"can": true, "check": {"leftover": l.id}});
         one["buttons"] = json!({"B98": b, "B99": b});

@@ -11,7 +11,7 @@ const HOUR = 3_600_000;
 const DAY = 86_400_000;
 
 export const COLUMNS = ['goal', 'answer', 'make', 'result'];
-export const COLUMN_NAME = { goal: '定目標', answer: '找答案', make: '做出來', result: '看結果' };
+export const COLUMN_NAME = { goal: '需求定義', answer: '分析規劃', make: '開發執行', result: '驗收' };
 // 工作的五格進度各在哪一欄。後端替舊工作估欄用同一張對照；這份只在那件還沒有 `card` 時用。
 const BY_WORK = ['goal', 'answer', 'make', 'result', 'result'];
 export function columnOf(job) {
@@ -57,7 +57,7 @@ export const turnOf = (job, st, since, opts) => (st.kind !== 'need' ? null : uns
 
 // 看過還沒回的卡片寫「按一下就好」的幾種（合併、按開始、全部結束要你收尾）；其他、不認得的都寫「要花時間想」。
 export const QUICK = ['merge', 'confirm_start', 'all_done', 'start'];
-export const effort = (ask) => (QUICK.includes(ask) ? '按一下就好' : '要花時間想');
+export const effort = (ask) => (QUICK.includes(ask) ? '可快速處理' : '需花時間評估');
 
 // AI 在跑的多久沒動靜：取 AI 最後輸出、這輪開始、工作狀態變的時間最晚那個。
 //   不到 24 小時給 moved（「12 分鐘前還有動靜」），滿 24 小時給 halt（停了幾天）；沒給 now 或三個時間都沒有就都不給。
@@ -69,11 +69,11 @@ function pulse(job, now) {
   if (!Number.isFinite(now) || !times.length) return {};
   const gap = Math.max(0, now - Math.max(...times));
   if (gap >= DAY) return { halt: Math.floor(gap / DAY) };
-  if (gap < MIN) return { moved: '剛剛還有動靜' };
-  return { moved: gap < HOUR ? `${Math.floor(gap / MIN)} 分鐘前還有動靜` : `${Math.floor(gap / HOUR)} 小時前還有動靜` };
+  if (gap < MIN) return { moved: '剛剛仍有活動' };
+  return { moved: gap < HOUR ? `${Math.floor(gap / MIN)} 分鐘前仍有活動` : `${Math.floor(gap / HOUR)} 小時前仍有活動` };
 }
 // 停了幾天那句：沒在跑的（等額度、AI 沒在跑）原因照寫，後面接天數；其他整句換掉。
-export const haltText = (st) => (st.off ? `停了 ${st.halt} 天` : `停了 ${st.halt} 天，沒有進展`);
+export const haltText = (st) => (st.off ? `已持續 ${st.halt} 天` : `已 ${st.halt} 天無進展`);
 
 // 這件現在算什麼、卡上寫什麼、要使用者做什麼。由上往下第一個符合的。
 //   kind：need 需要你處理、run 執行中那區、wait 等待中、paused 暫停、done 已結束
@@ -96,8 +96,8 @@ export function statusOf(job, { tz, stalled = false, left = null, now = null, al
     const [icon, say, val] = own(WAIT_SAY, w.kind)?.(w, tz) ?? ['bell', '等待中', null];
     return wait(icon, say, val, w.kind === 'outside' || w.kind === 'notice' ? '條件達成後按〔結束等待〕' : NONE);
   }
-  if (job.place === 'paused') return { kind: 'paused', icon: 'pause', say: '暫停', val: null, todo: '想繼續就按〔繼續〕' };
-  if (job.place === 'undecided') return fresh0() ? asks('decide', '要不要做', '決定是否執行') : wait('bell', '等待通知', '尚未決定是否執行', '決定是否執行');
+  if (job.place === 'paused') return { kind: 'paused', icon: 'pause', say: '暫停', val: null, todo: '按〔繼續〕即可繼續' };
+  if (job.place === 'undecided') return fresh0() ? asks('decide', '是否執行', '決定是否執行') : wait('bell', '等待通知', '尚未決定是否執行', '決定是否執行');
   if (job.place === 'later') return wait('bell', '等待通知', '已延後', '移回本週即可執行');
   // 停在任何一種關卡（按開始、合併都算）等使用者的，一律算需要你處理。
   if (['needs_you', 'failed'].includes(job.state) && you) return need(own(KIND_LABEL, you) ?? KIND_LABEL.other);
@@ -124,7 +124,7 @@ export function statusOf(job, { tz, stalled = false, left = null, now = null, al
   }
   // 指揮線多半在等底下的做完，後端照樣給 working；AI 真的起來看的那幾分鐘才寫執行中。
   // 不知道 AI 在不在（null）的照舊寫執行中：等底下做完時後端一定給 false（store/read.rs 的 ai_now）。
-  if (job.kind === 'umbrella' && job.ai?.running === false && !job.ai?.blocked && job.state !== 'ai_gone') return { kind: 'run', say: '等底下的工作做完', val: null, todo: NONE };
+  if (job.kind === 'umbrella' && job.ai?.running === false && !job.ai?.blocked && job.state !== 'ai_gone') return { kind: 'run', say: '等待子工作完成', val: null, todo: NONE };
   // 等底下的工作做完的指揮線本來就會很久沒動靜，不寫多久沒動。
   const k = kidsOf(job);
   const beat = (st) => {
@@ -302,8 +302,8 @@ export function leadsShown(model, pick) {
 
 // 指揮線底下幾件那句：「底下 4 件，做完 1 件」，有放棄的再接「，放棄 1 件」；一件都沒有另外講。
 export function kidsLine(kids) {
-  if (!kids.total) return '底下還沒有工作';
-  return `底下 ${kids.total} 件，做完 ${kids.done} 件${kids.cancelled ? `，放棄 ${kids.cancelled} 件` : ''}`;
+  if (!kids.total) return '尚無子工作';
+  return `子工作 ${kids.total} 件，已完成 ${kids.done} 件${kids.cancelled ? `，已放棄 ${kids.cancelled} 件` : ''}`;
 }
 
 // 搜尋：編號（C1004，大小寫都行；內部數字也行，帶不帶 # 都行）、標題、名稱、上面那條指揮線的名字。卡片、指揮線、已結束那列都收。

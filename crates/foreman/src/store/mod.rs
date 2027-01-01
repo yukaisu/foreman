@@ -1901,7 +1901,7 @@ pub struct Act {
     /// 編輯器裡的 AI 下的（指令那兩頭照 `who` 認出來填，不看送的一方自己說的）。核准、退回只准它在改版工作停在
     /// 「先看 AI 怎麼判」那關時下（`apply.rs` 的 `for_you_at_look`）。
     pub editor: bool,
-    /// 網頁〔方向對〕帶的：卡上畫了「計畫審過就直接做」那行字，按下去同一筆照標籤勾上〔計畫審過就直接做〕
+    /// 網頁〔確認方向〕帶的：卡上畫了「計畫審過就直接做」那行字，按下去同一筆照標籤勾上〔計畫審查通過後直接執行〕
     /// （`grant.rs` 的 `tick_by_label`）。不該勾時整筆不收。只有網頁帶。
     pub plan_pass: bool,
 }
@@ -2951,7 +2951,7 @@ impl fmt::Display for StoreError {
             ),
             StoreError::ConclusionOnWeb { job } => write!(
                 f,
-                "看結論這一關只在網頁按〔收掉〕才收。請到新首頁打開工作 {job}；\
+                "看結論這一關只在網頁按〔接受結論〕才收。請到新首頁打開工作 {job}；\
                  指令記不下你看到的是哪一版，資料檔沒有改"
             ),
             StoreError::ConclusionRefused { why, .. } => write!(f, "{why}"),

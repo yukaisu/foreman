@@ -32,7 +32,7 @@ test('要你的照塊列；AI 在做、時候沒到、稍後提醒、移到暫�
   const w = wrapOf(snap(jobs, [block(5, [...mine, ...rest, gone])]));
   assert.deepEqual(what(w.blocks[0].items), ['要你', '等合併']);
   assert.deepEqual([w.count, w.blocks[0].count, [...w.jobs]], [2, 2, [11]]);
-  assert.deepEqual(w.idle.map((x) => idleLine(x, TZ)), ['AI 執行中', '等到 1/15 09:00', '有新進展時提醒', '你移到「暫停」了，要接著做就按〔繼續〕、再按〔開始〕', '你移到「以後」了，要接著做就拉回本週、再按〔開始〕', 'AI 會自動開始', '在排隊']);
+  assert.deepEqual(w.idle.map((x) => idleLine(x, TZ)), ['AI 執行中', '等到 1/15 09:00', '有新進展時提醒', '已移至「暫停」，如需繼續，請按〔繼續〕並按〔開始〕', '已移至「延後」，如需繼續，請移回本週並按〔開始〕', 'AI 會自動開始', '在排隊']);
 });
 
 test('沒有人在做的不寫「AI 執行中」：拉回本週還沒按開始、未決定哪週做、無法讀取', () => {
@@ -95,9 +95,9 @@ test('做完的結果：誰合的照後端給的寫，〔看完了〕原樣帶�
   const at0 = Date.UTC(2026, 11, 30, 4);
   const done = [['you', 1], ['auto', 2], [null, 3], ['robot', 4]].map(([merged, id]) => ({ job: { id, title: `工作 ${id}` }, at: at0, merged, left: 0, blocks: [], buttons: id === 4 ? null : seen(id) }));
   const w = wrapOf(snap([], [], { done }));
-  assert.deepEqual(w.done.map((d) => resultWhen(d, TZ)), ['你 12/30 合併的。', '12/30 自動合併的。', '12/30 做完。', '12/30 做完。']);
+  assert.deepEqual(w.done.map((d) => resultWhen(d, TZ)), ['12/30 由你合併。', '12/30 自動合併。', '12/30 完成。', '12/30 完成。']);
   assert.deepEqual(w.done.map((d) => d.buttons?.B100?.check.job ?? null), [1, 2, 3, null], '沒給按鈕的那件不畫〔看完了〕');
-  assert.equal(resultWhen({ at: null, merged: 'you' }, TZ), '做完了。', '沒有時間就不寫日子');
+  assert.equal(resultWhen({ at: null, merged: 'you' }, TZ), '已完成。', '沒有時間就不寫日子');
 });
 
 test('複製的那句：帶塊號與兩個位置，路徑有空白、單引號也跑得動；資料檔在平常那裡不寫，後端沒給就用 foreman', () => {
@@ -149,15 +149,15 @@ test('〔收尾〕照塊分組：結果掛到它剩事所在、又有要你的�
   const g = wrapGroupsOf(wrapOf(s));
   assert.deepEqual(g.map((x) => [x.key, x.name, x.results.map((d) => d.id), x.items.length]), [
     ['block:1', '塊 1', [7], 1],
-    ['done:shop', 'shop　剛做完', [8, 10], 0],
-    ['done:foreman', 'foreman　剛做完', [9], 0],
+    ['done:shop', 'shop　最近完成', [8, 10], 0],
+    ['done:foreman', 'foreman　最近完成', [9], 0],
   ]);
   assert.deepEqual(wrapGroupsOf(null), []);
 });
 
 test('〔標示完成〕〔不用做〕之後的那句：最後一件關掉寫那件走完了', () => {
-  assert.equal(closedText({ what: '跟倉管確認' }, true, { id: 3, place: 'this_week', state: 'waiting' }), '完成：「跟倉管確認」記成做好了');
-  assert.equal(closedText({ what: '跟倉管確認' }, false, { id: 3, code: 'C709', place: 'done' }), '完成：「跟倉管確認」記成不用做，工作 C709 沒有剩下的事了，走完了');
-  assert.equal(closedText({ what: '甲' }, true, null), '完成：「甲」記成做好了');
-  assert.equal(closedText({ what: '甲' }, false, { id: 3, place: 'done' }, true), '完成：「甲」記成不用做', '按之前那件就結束了（做失敗那種），不算這一下讓它走完');
+  assert.equal(closedText({ what: '跟倉管確認' }, true, { id: 3, place: 'this_week', state: 'waiting' }), '完成：「跟倉管確認」已標記為已完成');
+  assert.equal(closedText({ what: '跟倉管確認' }, false, { id: 3, code: 'C709', place: 'done' }), '完成：「跟倉管確認」已標記為不處理，工作 C709 已無遺留事項，流程已完成');
+  assert.equal(closedText({ what: '甲' }, true, null), '完成：「甲」已標記為已完成');
+  assert.equal(closedText({ what: '甲' }, false, { id: 3, place: 'done' }, true), '完成：「甲」已標記為不處理', '按之前那件就結束了（做失敗那種），不算這一下讓它走完');
 });

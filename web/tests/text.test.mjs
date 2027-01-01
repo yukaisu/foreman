@@ -353,12 +353,12 @@ test('工作編號：後端寫的內部數字換成編號，數東西的、查�
     assert.equal(withCodes('工作 9 與工作 820、工作 3。'), '工作 9 與工作 820、工作 T419。');
     assert.equal(withCodes('foreman job settle 82、foreman job switch-back 82 --seen 3'), 'foreman job settle 82、foreman job switch-back C1038 --seen 3');
     // 按鈕被拒、停下的原因都走這支。
-    assert.deepEqual(resultText({ ok: false, error: 'refused', reason: 'weird', raw: '工作 82 底下還有 1 件沒結束' }), { phase: 'bad', text: '沒成功：做不了（weird）：工作 C1038 底下還有 1 件沒結束' });
-    assert.equal(stoppedBecause({ you: { kind: 'failed', detail: { raw: '等工作 3 做完等太久' } } }), '停下了：等工作 T419 做完等太久');
+    assert.deepEqual(resultText({ ok: false, error: 'refused', reason: 'weird', raw: '工作 82 底下還有 1 件沒結束' }), { phase: 'bad', text: '操作失敗：無法執行（weird）：工作 C1038 底下還有 1 件沒結束' });
+    assert.equal(stoppedBecause({ you: { kind: 'failed', detail: { raw: '等工作 3 做完等太久' } } }), '已停止：等工作 T419 做完等太久');
     // 多位數不會只比中前幾位：820 查不到就整個照留，不會變成 C10380。
     assert.equal(withCodes('工作 820 件、工作 820'), '工作 820 件、工作 820');
     // 別人寫的字不換：told 的原文夾著使用者原話；停下原文第二行起是 AI 寫的。
-    assert.deepEqual(resultText({ ok: false, error: 'refused', reason: 'told', raw: '還有 1 件沒談定：（「工作 82 做完再合」）' }), { phase: 'bad', text: '沒成功：還有 1 件沒談定：（「工作 82 做完再合」）' });
+    assert.deepEqual(resultText({ ok: false, error: 'refused', reason: 'told', raw: '還有 1 件沒談定：（「工作 82 做完再合」）' }), { phase: 'bad', text: '操作失敗：還有 1 件沒談定：（「工作 82 做完再合」）' });
     assert.equal(withCodesFirstLine('等工作 82 做完\nAI 說：工作 82 要先看'), '等工作 C1038 做完\nAI 說：工作 82 要先看');
     assert.equal(throughStopText({ why: 'look_first', raw: '工作 82 要先給你看' }), `${THROUGH_STOP.look_first[1]}工作 82 要先給你看`);
   } finally {
@@ -517,8 +517,8 @@ test('檢視 AI 回覆：討論跟量測、寫文件的字不同，對話提示�
 // 後面有看結論那一關的才寫「再停下」：照舊流程走的寫了卻不會停，等於騙人。
 test('看 AI 的回覆：後面還要不要看結論，按鈕旁邊那句寫的不一樣', () => {
   const j = (track, shows) => ({ progress: { track, at: 1 }, you: { kind: 'first_take', detail: { shows_conclusion: shows } } });
-  assert.equal(takeWords(j('topic', false)).note, '〔談完了〕按兩下才送出；AI 會寫下結論就收掉，要接著談得另開一件。');
-  assert.equal(takeWords(j('topic', true)).note, '〔談完了〕按兩下才送出；AI 會寫下結論，再停下等你看過才收掉。');
+  assert.equal(takeWords(j('topic', false)).note, '〔結束討論〕需按兩次確認；AI 會撰寫結論並結束工作，如需繼續討論請另建工作。');
+  assert.equal(takeWords(j('topic', true)).note, '〔結束討論〕需按兩次確認；AI 會撰寫結論，經檢視後才結束工作。');
   assert.match(takeWords(j('work', true)).note, /^〔可以〕.*再停下等你看過才收掉。$/);
 });
 
@@ -526,12 +526,12 @@ test('看結論：沒看過寫怎麼看，看過了寫 AI 記下的那句；你�
   const job = (seen) => ({ id: 1024, code: 'C1024', you: { kind: 'conclusion', detail: { n: 2, seen } }, ai: { chat_mode: 'reply' }, buttons: seen ? { B95: { can: true } } : {} });
   const seen = { at: Date.parse('2026-12-29T14:40:00Z'), said: '可以' };
   assert.equal(takeWords(job(null)).says, '結論（第 2 版）');
-  assert.match(chatHint(job(null)), /整份重寫、變下一版；要收掉請按〔收掉〕/);
+  assert.match(chatHint(job(null)), /整份重寫、變下一版；要收掉請按〔接受結論〕/);
   const tz = 'Asia/Taipei';
-  assert.deepEqual(conclusionNotes(job(null), [], tz), ['還不能收掉：在編輯器的對話貼「接手 C1024」，AI 會把這份結論給你看；你說可以之後，這裡才有〔收掉〕。']);
+  assert.deepEqual(conclusionNotes(job(null), [], tz), ['還不能收掉：在編輯器的對話貼「接手 C1024」，AI 會把這份結論給你看；你說可以之後，這裡才有〔接受結論〕。']);
   assert.match(conclusionNotes({ ...job(null), code: null }, [], tz)[0], /「接手 1024」/);
-  assert.deepEqual(conclusionNotes(job(seen), null, tz), ['這一版在編輯器裡給你看過（12/29 22:40，AI 記下你說：「可以」）。〔收掉〕按兩下才送出，要接著談得另開一件。']);
-  const late = '還沒送到：按〔退回重寫〕時一起帶給它；直接按〔收掉〕就不會有 AI 讀到';
+  assert.deepEqual(conclusionNotes(job(seen), null, tz), ['這一版在編輯器裡給你看過（12/29 22:40，AI 記下你說：「可以」）。〔接受結論〕按兩下才送出，要接著談得另開一件。']);
+  const late = '還沒送到：按〔退回重寫〕時一起帶給它；直接按〔接受結論〕就不會有 AI 讀到';
   assert.equal(unreadText(job(seen)), late);
   const said = (over) => conclusionNotes(job(seen), [{ who: 'you', read: false, settled: false, ...over }], tz).includes(late);
   assert.deepEqual([said({}), said({ read: true }), said({ settled: true }), said({ who: 'ai' })], [true, false, false, false]);
@@ -1033,12 +1033,12 @@ test('AI 讀過、沒有人分過的話：標題、按鈕與停下的原因換�
   const [unread, read] = [{ at: NOW, text: '先別合', read: false }, { at: NOW, text: '我再想想', read: true }];
   const job = (...words) => ({ place: 'this_week', you: { kind: 'merge' }, grants: { merge: true }, through: null, words });
   const shown = (j) => { const [title, note] = wordsHead(j); return [title, ...j.words.map(note), settleLabel(j, '合併'), agreedLine(j)]; };
-  assert.deepEqual(shown(job(unread)), ['你說過、還沒有 AI 照做的（1 句）', null, '這幾句不用了，合併', '停下來了：上面那幾句還沒有 AI 照做']);
-  assert.deepEqual(shown(job(read)), ['你說過、沒有人看過談定了沒的（1 句）', null, '這幾句看過了，合併', '停下來了：上面那幾句沒有人看過談定了沒']);
-  assert.deepEqual(shown(job(unread, read)), ['你說過、還沒處理好的（2 句）', null, '（AI 讀過，沒有人看過談定了沒）', '這幾句不用了，合併', '停下來了：上面那幾句還沒有 AI 照做']);
+  assert.deepEqual(shown(job(unread)), ['尚未處理的留言（1 則）', null, '忽略留言並合併', '已停止：上方留言尚未處理']);
+  assert.deepEqual(shown(job(read)), ['尚未確認是否定案的留言（1 則）', null, '已檢視留言並合併', '已停止：上方留言尚未確認是否定案']);
+  assert.deepEqual(shown(job(unread, read)), ['待處理的留言（2 則）', null, '（AI 已讀，尚未確認是否定案）', '忽略留言並合併', '已停止：上方留言尚未處理']);
   assert.equal(settleLabel(job(), '合併'), '合併');
   const through = { at: NOW, stopped: { why: 'unsorted', raw: null } };
-  assert.equal(throughLine({ ...job(read), through }, TZ), '停下來了：上面那幾句沒有人看過談定了沒');
+  assert.equal(throughLine({ ...job(read), through }, TZ), '已停止：上方留言尚未確認是否定案');
 });
 
 test('agreedLine：只勾〔檢查過了就自己合〕、停在合併、有話沒照做或改到指定的檔才寫為什麼停', () => {
@@ -1064,14 +1064,14 @@ test('agreedLine：只勾〔檢查過了就自己合〕、停在合併、有話�
 test('失敗卡「另一個 AI」那列：五種狀態、三種判斷、過了預計時間、認不得的不畫', () => {
   const say = (c, now = NOW) => checkupText(c, now, TZ);
   const due = NOW + 49 * MIN; // 12/9 10:49
-  assert.equal(say({ state: 'waiting', due_at: due }), '等著查原因，最晚 12/9 10:49 會有結果。');
+  assert.equal(say({ state: 'waiting', due_at: due }), '等待調查原因，預計最晚 12/9 10:49 產生結果。');
   // 等著再派時帶著上一次暫時失敗的原因：不印。
-  assert.equal(say({ state: 'waiting', why: '連不上 AI 伺服器（連線斷了）', due_at: due }), '等著查原因，最晚 12/9 10:49 會有結果。');
-  assert.equal(say({ state: 'queued', due_at: due }), '排隊等著查原因（同時查的已經滿了），最晚 12/9 10:49 會有結果。');
-  assert.equal(say({ state: 'checking', due_at: due }), '正在查原因，最晚 12/9 10:49 會有結果。');
+  assert.equal(say({ state: 'waiting', why: '連不上 AI 伺服器（連線斷了）', due_at: due }), '等待調查原因，預計最晚 12/9 10:49 產生結果。');
+  assert.equal(say({ state: 'queued', due_at: due }), '排隊等待調查原因（同時調查數已滿），預計最晚 12/9 10:49 產生結果。');
+  assert.equal(say({ state: 'checking', due_at: due }), '正在調查原因，預計最晚 12/9 10:49 產生結果。');
   // 過了最晚時間（控制程式沒在跑才會）、時間讀不懂：不寫幾點。
-  assert.equal(say({ state: 'checking', due_at: due }, due), '正在查原因，已經過了預計時間，還沒有結果。');
-  assert.equal(say({ state: 'waiting', due_at: null }), '等著查原因，已經過了預計時間，還沒有結果。');
+  assert.equal(say({ state: 'checking', due_at: due }, due), '正在調查原因，已超過預計時間，尚無結果。');
+  assert.equal(say({ state: 'waiting', due_at: null }), '等待調查原因，已超過預計時間，尚無結果。');
   // 查完三行：判斷、查到、建議；查的 AI 寫的換行照留（畫面照原樣換行）。
   const found = { state: 'found', found: '紅的是凍住的工人\n同一支這週也紅過', advice: '按〔重試〕', due_at: null };
   const pairs = [['again', '再跑一次多半會過'], ['fixable', '做事的 AI 改得了'], ['you', '要你決定'], [null, '（判斷讀不出來）'], ['later', '（判斷讀不出來）']];

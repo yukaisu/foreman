@@ -162,15 +162,15 @@ test('AI 讀過、只是沒人分的話：主要那顆不換成退回去修，�
     const card = pick(name, id);
     assert.deepEqual(card.read, card.none, `${name} #${id}`);
     assert.equal(card.read.filled, '');
-    assert.equal(card.unread.filled, '照我在對話說的改');
+    assert.equal(card.unread.filled, '請依對話中的留言修改');
     assert.equal(card.unread.line[0], 'B77');
     assert.ok(card.read.line.includes(go) && card.unread.main === 'B77', `${name} #${id}`);
   }
 });
 
 // 看結論：〔退回重寫〕與它的輸入框在〔要求修改〕，按鈕旁邊那幾句直接看得到。沒看過的沒有主要那顆。
-test('看結論：看過了主要那顆是〔收掉〕，沒看過整顆沒有；你說了、AI 沒讀到的話寫在旁邊', async () => {
-  const LATE = '直接按〔收掉〕就不會有 AI 讀到';
+test('看結論：看過了主要那顆是〔接受結論〕，沒看過整顆沒有；你說了、AI 沒讀到的話寫在旁邊', async () => {
+  const LATE = '直接按〔接受結論〕就不會有 AI 讀到';
   show(structuredClone(fixtures.find(([n]) => n === 'review')[1]));
   const chat = (read) => { globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ format: 4, ok: true, panel: { chat: [{ who: 'you', at: 1, text: '還有嗎', read, settled: false }] } }) }); };
   const above = (id) => { closePop(); return foot(id).textContent; };
@@ -344,7 +344,7 @@ test('左欄「暫停」清單那顆也叫〔繼續〕，按了寫在清單最�
   assert.equal(row().textContent, '繼續');
   reply = () => ({ format: 4, ok: true, job: Object.assign(jobOf(443), { place: 'this_week', state: 'not_started' }) });
   await press(row());
-  assert.equal(left[0][1], '回到本週了，再按〔開始〕就從停下的地方接著走');
+  assert.equal(left[0][1], '已移回本週，請按〔開始〕，即可從停止處繼續');
   assert.equal(resultFor(443).text, `完成：${left[0][1]}`);
 });
 
@@ -597,8 +597,8 @@ test('原本在指揮線底下的，重新開啟會去哪說得對；指揮線�
   const lane = { id: 9, kind: 'umbrella', place: 'this_week', state: 'working', title: '門市庫存上線' };
   const job = (o) => ({ id: 5, place: 'done', parent: { id: 9 }, buttons: { B90: { can: true } }, ...o });
   const say = (o, l = {}) => laneNote(job(o), { jobs: [{ ...lane, ...l }] });
-  assert.equal(say(), '原本在指揮線「門市庫存上線」底下；重新開啟會另開一件，不會放在它底下。');
-  assert.equal(say({ place: 'dropped' }), '原本在指揮線「門市庫存上線」底下；重新開啟後如果是另開一件，就不會放在它底下。');
+  assert.equal(say(), '原屬指揮線「門市庫存上線」；重新開啟會另建工作，不會加入此指揮線。');
+  assert.equal(say({ place: 'dropped' }), '原屬指揮線「門市庫存上線」；重新開啟後若為另建的工作，不會加入此指揮線。');
   for (const none of [say({ parent: null }), say({ buttons: {} }), say({}, { state: 'finished' }), say({}, { place: 'dropped' }), say({}, { kind: 'normal' }), laneNote(job(), { jobs: [] })]) assert.equal(none, null);
   // 右側說明與已結束清單都寫。
   const s = show(normal());

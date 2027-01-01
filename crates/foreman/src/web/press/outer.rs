@@ -250,7 +250,7 @@ fn digest_press(
     Err(told(&format!("{why}。請按〔變成工作〕")))
 }
 
-/// 〔看完了〕（B100）：`check.job` 那件做完的結果記成看過；收不收由寫入那筆判（`store/apply.rs` 的 `result_seen`）。
+/// 〔標示已讀〕（B100）：`check.job` 那件做完的結果記成看過；收不收由寫入那筆判（`store/apply.rs` 的 `result_seen`）。
 fn result_seen_press(h: &Handle, check: &Value) -> Result<(Value, Option<i64>), Value> {
     let Some(job) = check["job"].as_i64() else {
         return Err(reply::refused("failed", "送出的內容沒寫是哪一件做完的結果"));
@@ -260,7 +260,7 @@ fn result_seen_press(h: &Handle, check: &Value) -> Result<(Value, Option<i64>), 
     Ok((reply::ok(Value::Null), None))
 }
 
-/// 〔做好了〕〔不用做〕（B98、B99）：`check.leftover` 那件剩事記成網頁按的做好了或不用做，回剩下它的那件工作。
+/// 〔標示完成〕〔不用做〕（B98、B99）：`check.leftover` 那件剩事記成網頁按的做好了或不用做，回剩下它的那件工作。
 fn settle_press(
     db: &Path,
     h: &Handle,
@@ -279,7 +279,7 @@ fn settle_press(
         true => SettleHow::Done { how: words },
         false => SettleHow::Dropped { why: words },
     };
-    // 先開讀取端再寫，理由同〔拿回來〕。收過的、沒有這件由寫入那筆回不收。
+    // 先開讀取端再寫，理由同〔取回〕。收過的、沒有這件由寫入那筆回不收。
     let reader = Reader::open(db).map_err(reply::server)?;
     let act = SettleAct {
         item,

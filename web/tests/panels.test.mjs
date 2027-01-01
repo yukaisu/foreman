@@ -354,12 +354,12 @@ test('面板新加的每一樣至少有一筆：逐條結果四種、檢查、�
 
 test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合併過的不說「只收掉這次的修改」，沒有這顆就不寫', () => {
   const ASK = '放棄需填寫原因，並按兩次確認。';
-  const PR = '放棄會關掉 PR，資料夾留一天才刪。沒做完的程式碼會先推到 GitHub 的分支。已經在 GitHub 上合掉的，改按〔合併〕。';
+  const PR = '放棄會關閉 PR，工作資料夾保留一天後刪除。未完成的程式碼會先推送至 GitHub 分支。若已在 GitHub 上合併，請改按〔合併〕。';
   const GONE = '放棄表示不再執行，「收尾」中對應的遺留事項會一併標記為不處理。';
   const BACK = '放棄僅結束本次修改，對應的遺留事項會回到「收尾」，待決定不處理或調整做法。';
   const MERGED = '修改已合併，放棄不會還原；對應的遺留事項會回到「收尾」，待決定標記為完成或再次處理。';
   const KIDS = '未完成的子工作會一併放棄，處於收尾階段者除外。';
-  const OPEN_PR = '放棄會關掉 PR，資料夾留一天才刪。沒做完的程式碼會先推到 GitHub 的分支。';
+  const OPEN_PR = '放棄會關閉 PR，工作資料夾保留一天後刪除。未完成的程式碼會先推送至 GitHub 分支。';
   const can = { can: true };
   const gone = { can: true, settles: true };
   const job = (you, over = {}) => ({ id: 7, you, pr: null, buttons: { B23: can }, ...over });
@@ -375,7 +375,7 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
     [job({ kind: 'choose' }, settled), [GONE, ASK]],
     [job({ kind: 'first_take' }, settled), [GONE, ASK]],
     // 結論還沒收掉：它列的剩事跟著收掉，要先說。
-    [job({ kind: 'conclusion' }, { buttons: { B23: { ...gone, drops_list: true } } }), [GONE, '放棄的話，結論列的剩下的事會一起記成不用做。', ASK]],
+    [job({ kind: 'conclusion' }, { buttons: { B23: { ...gone, drops_list: true } } }), [GONE, '放棄時，結論所列的遺留事項會一併標記為不處理。', ASK]],
     [job(null, settled), [GONE, ASK]],
     [job({ kind: 'other', other: 'after_cancelled' }, settled), [`${GONE}如需繼續，請按〔仍要開始〕。`, ASK]],
     [job({ kind: 'other', other: 'gate_unknown' }), [BACK, ASK]],
@@ -385,7 +385,7 @@ test('〔放棄〕旁邊寫的：從剩事來的寫那件剩事會去哪，合�
     [job({ kind: 'child_cancelled' }), [BACK, ASK]],
     [job({ kind: 'failed' }, { pr: { state: 'merged' } }), [MERGED, ASK]],
     // 紀錄寫已合併、GitHub 說沒有：不說已經合併，寫 PR 與剩事會怎樣；問不到的照舊。
-    [job({ kind: 'failed', detail: { merge_doubt: 'not_merged' } }, { pr: { state: 'merged' } }), [BACK, '這件的 PR 還開著的話，放棄會關掉它；認不準是不是這件的就不動，請自己到 GitHub 看。資料夾留一天才刪，沒做完的程式碼會先推到 GitHub 的分支。', '交接時列出的遺留事項會一併標記為不處理，三天內可在「收尾」取回。', ASK]],
+    [job({ kind: 'failed', detail: { merge_doubt: 'not_merged' } }, { pr: { state: 'merged' } }), [BACK, '若此工作的 PR 仍開啟，放棄會將其關閉；無法確認歸屬時不會變更，請自行至 GitHub 確認。工作資料夾保留一天後刪除，未完成的程式碼會先推送至 GitHub 分支。', '交接時列出的遺留事項會一併標記為不處理，三天內可在「收尾」取回。', ASK]],
     [job({ kind: 'failed', detail: { merge_doubt: 'unseen' } }, { pr: { state: 'merged' } }), [MERGED, ASK]],
     // 做到一半的：還沒停下等人，剩事也回到「收尾」；有開著的 PR 才寫會關掉。
     [job(null, { state: 'working' }), [BACK, ASK]],
