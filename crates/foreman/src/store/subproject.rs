@@ -183,7 +183,7 @@ pub(in crate::store) fn names(conn: &Connection, project: &str) -> Result<Vec<St
 }
 
 /// 凍結那份步驟表是不是指揮線的；讀不出來的當一般工作。
-fn leads(conn: &Connection, fingerprint: &str) -> bool {
+pub(in crate::store) fn leads(conn: &Connection, fingerprint: &str) -> bool {
     super::frozen(conn, fingerprint).is_ok_and(|f| f.table.leads())
 }
 

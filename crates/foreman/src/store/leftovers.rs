@@ -1018,7 +1018,7 @@ fn open_fix(
         },
     )?;
     new.stream = mainline::inherited(tx, stream.as_deref())?;
-    let leads = frozen(tx, &new.snapshot.fingerprint).is_ok_and(|f| f.table.leads());
+    let leads = subproject::leads(tx, &new.snapshot.fingerprint);
     new.brief.sub = subproject::inherited(tx, parent, &new.project, leads)?;
     insert_fix(tx, now, &new)
 }
