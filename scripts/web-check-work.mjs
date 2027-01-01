@@ -1951,12 +1951,18 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const days = sent.filter((x) => x.action === 'digest_seen').map((x) => x.input?.date);
     ok(days.filter((d) => d === date).length === 1 && days.length === new Set(days).size, `同一天的看過只該送一次，送了 ${days}`);
 
-    // Esc 關掉，焦點回〔每日整理〕。關掉之後才讓後端記成看過：開著時那一份自己會重畫，守不到入口那顆有沒有算進「跟上次一樣就不重畫」。
+    // Esc 關掉，焦點回〔每日整理〕。
     await page.keyboard.press('Escape');
     ok((await count('.drawer')) === 0 && (await page.evaluate(() => document.activeElement?.dataset.k)) === 'entry:digest', 'Esc 該關掉，焦點回〔每日整理〕');
-    box.edit = (s) => { still(s); s.digest.seen = true; };
+    // 送過看過，頁面每次抓整包都把那天疊成看過（source.js 的 applyLists），開著時就重抓、重畫過了：關掉時「新」已經不在。
+    ok((await count(`${btn} .n`)) === 0 && (await count(`${btn}.hot`)) === 0, `送過看過之後「新」該不見，現在寫「${await text(btn)}」`);
+    // 收著時來了沒看過的新一天（沒送過看過的日期，比假資料最新那天新）：每日整理只透過入口那顆算進「跟上次一樣就不重畫」，
+    // 這一步守得住入口那顆有沒有算進去。
+    const next = '2026-12-10';
+    ok(next > date && !(next in panels.digests), `新的一天 ${next} 該比假資料最新那天 ${date} 新、假資料裡沒有`);
+    box.edit = (s) => { still(s); s.digest = { ...s.digest, date: next, seen: false }; };
     await changed(page, box);
-    ok((await count(`${btn} .n`)) === 0 && (await count(`${btn}.hot`)) === 0, `看過之後「新」該不見，現在寫「${await text(btn)}」`);
+    ok((await text(`${btn} .n`)) === '新' && (await count(`${btn}.hot`)) === 1, `收著時來了沒看過的 ${next}，〔每日整理〕該重新帶「新」、金色，現在寫「${await text(btn)}」`);
     await finish(p, r);
     return r;
   }
@@ -1972,7 +1978,9 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const seenIds = (reports) => reports.filter((x) => x.seen === true).sort((x, y) => y.at - x.at || x.id - y.id).map((x) => String(x.id));
     const [note] = open;
     ok(n > 0 && !!note && seenIds(snapshot.reports).length > 0, `假資料該有還沒看的系統通知與看過的回報，現在 ${n} 件、${seenIds(snapshot.reports)}`);
-    const box = {};
+    // 假資料有幾件「幾秒後送出」，到點頁面會重抓整包：拿掉，不然電腦忙時那次重抓剛好落在改了 box.edit 之後、按〔看完了〕之前，那則先不見、按不到。
+    const still = (s) => { for (const j of s.jobs) j.held = []; };
+    const box = { edit: still };
     const p = await openWork(b, width, 'normal', { before: serve(box) });
     const { page } = p;
     const sent = pressesOf(page);
@@ -1993,7 +2001,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
 
     // 〔看完了〕：後端記成看過，那則從還沒看移到看過的。
     await page.click('[data-k="tab:sum"]');
-    box.edit = (s) => { s.reports = s.reports.map((x) => (x.id === note.id ? { ...x, seen: true } : x)); };
+    box.edit = (s) => { still(s); s.reports = s.reports.map((x) => (x.id === note.id ? { ...x, seen: true } : x)); };
     const told = page.waitForRequest((q) => q.url().includes('/api/press') && q.postDataJSON()?.action === 'notice_seen', { timeout: 10_000 }).catch(() => null);
     const seenBtn = page.locator(`.drawer [data-report="${note.id}"] [data-button="B27"]`);
     // 按不到時寫出那顆的樣子（停用、字）與最上面的提醒（連不上時按鈕全停用），不在這裡卡死整段。
@@ -2013,6 +2021,13 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok((await count(`.drawer[data-other="seen:${id}"]`)) === 1, `〔看全文〕該打開看過那則 ${id}`);
     await page.click('[data-k="bar:prev"]');
     ok((await count('.drawer[data-other="notice"]')) === 1 && (await page.getAttribute('[data-k="tab:seen"]', 'aria-selected')) === 'true', '〔回清單〕該回到系統通知的看過的那頁');
+
+    // 開著看過那則時它從整包不見了（後端清掉舊回報）：退回系統通知、停在看過的那頁，不跳回還沒看。
+    await page.click(`.drawer [data-item="${id}-full"]`);
+    await page.waitForSelector(`.drawer[data-other="seen:${id}"]`, { timeout: 10_000 }).catch(() => {});
+    box.edit = (s) => { still(s); s.reports = s.reports.filter((x) => String(x.id) !== id).map((x) => (x.id === note.id ? { ...x, seen: true } : x)); };
+    await changed(page, box);
+    ok((await count(`.drawer[data-other="seen:${id}"]`)) === 0 && (await count('.drawer[data-other="notice"]')) === 1 && (await page.getAttribute('[data-k="tab:seen"]', 'aria-selected')) === 'true', `開著的看過那則 ${id} 不見了，該退回系統通知的看過的那頁`);
     await page.keyboard.press('Escape');
     ok((await count('.drawer')) === 0 && (await page.evaluate(() => document.activeElement?.dataset.k)) === 'entry:notice', 'Esc 該關掉，焦點回〔系統通知〕');
     await finish(p, r);
