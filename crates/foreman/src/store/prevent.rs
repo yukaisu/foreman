@@ -608,7 +608,11 @@ fn settle_became(
     for (id, must, rule_at) in all {
         let proven = match (&state.status, into) {
             (Status::Done, _) => proof_of(tx, job, state, &must)?,
-            (_, Some(into)) => Err(format!("併進工作 {into} 了，那件不一定做這個")),
+            (_, Some(into)) => {
+                let code = crate::store::codes::code_of(tx, into)?;
+                let into = crate::store::codes::label(into, code.as_deref());
+                Err(format!("併進工作 {into} 了，那件不一定做這個"))
+            }
             _ => {
                 let sql = "SELECT dropped_reason FROM jobs WHERE id = ?1";
                 let why: Option<String> = tx.query_row(sql, [job], |r| r.get(0))?;
@@ -892,7 +896,11 @@ fn failed(tx: &Transaction, job: JobId) -> Result<String, StoreError> {
          WHERE o.job_id = ?1 AND o.state = 'failed'";
     match tx.query_row(sql, [job], |r| r.get(0)).optional()? {
         Some(title) => Ok(title),
-        None => no(format!("工作 {job} 現在不在「沒補答到」裡")),
+        None => {
+            let code = crate::store::codes::code_of(tx, job)?;
+            let name = crate::store::codes::label(job, code.as_deref());
+            no(format!("工作 {name} 現在不在「沒補答到」裡"))
+        }
     }
 }
 
