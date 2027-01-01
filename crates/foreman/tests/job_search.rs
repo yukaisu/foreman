@@ -4,7 +4,7 @@
 //!
 //! 邊界：真的執行檔、資料檔的副本；寫著字的每張表直接寫一列進去，執行資料夾、產出是自己建的假檔。
 //! 執行資料夾的位置與檔名是搜尋的來源（README〈搜以前做過什麼〉），改了這裡會紅。
-//! 保護不到：超過大小上限的檔（16 MB 的假檔太慢，只靠程式裡的上限）、`--db` 給相對路徑時印的位置；
+//! 保護不到：`--db` 給相對路徑時印的位置（測試的指令一律帶完整路徑）；
 //! 工作裡的 AI 准不准下 `job search` 由 `guard_control` 守。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -258,29 +258,73 @@ fn unreadable_sources_say_so_and_exit_5() {
     );
     assert!(out.contains("-r2/asks.jsonl"), "{out}");
     assert_eq!(hidden, Some(5), "進不去的資料夾不能當成沒找到");
+    let inside = second.join("asks.jsonl");
+    std::fs::set_permissions(&second, PermissionsExt::from_mode(0o600)).unwrap();
+    let (code, out) = search(&p, &["--read", inside.to_str().unwrap()]);
+    std::fs::set_permissions(&second, PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(
+        code,
+        Some(5),
+        "上層資料夾進不去，--read 裡面的檔也照實寫：{out}"
+    );
     std::fs::write(p.d.w.dir.join("copy.db"), "不是資料檔").unwrap();
     let (code, out) = search(&p, &["--read", "C1024/text/1-plan"]);
     assert_eq!(code, Some(5), "{out}");
     assert!(out.contains("讀不到：資料檔"), "{out}");
 }
 
-/// 執行資料夾裡的紀錄檔是捷徑時不跟：搜不到它指的檔，`--read` 也不印，照實寫讀不到。
+/// 執行資料夾裡的紀錄檔是捷徑或硬連結、執行資料夾本身是捷徑時都不讀：搜不到它指的檔，`--read` 也不印，照實寫讀不到。
 #[test]
 fn links_in_run_folders_are_not_followed() {
     let p = place("search-link");
     let secret = p.d.w.dir.join("別的檔.txt");
     std::fs::write(&secret, "不該被印出來的獾\n").unwrap();
-    let second = p.run.with_file_name(format!("j{}-r2", p.d.job));
-    std::fs::create_dir_all(&second).unwrap();
-    let link = second.join("asks.jsonl");
-    std::os::unix::fs::symlink(&secret, &link).unwrap();
-    let (code, out) = search(&p, &["獾"]);
-    assert_eq!(code, Some(5), "{out}");
-    assert!(!out.contains("不該被印出來"), "{out}");
-    assert!(out.contains("捷徑不跟"), "{out}");
-    let (code, out) = search(&p, &["--read", link.to_str().unwrap()]);
-    assert_eq!(code, Some(5), "{out}");
-    assert!(!out.contains("不該被印出來"), "{out}");
+    let run = |n: u32| p.run.with_file_name(format!("j{}-r{n}", p.d.job));
+    std::fs::create_dir_all(run(2)).unwrap();
+    std::fs::create_dir_all(run(3)).unwrap();
+    let soft = run(2).join("asks.jsonl");
+    let hard = run(3).join("asks.jsonl");
+    std::os::unix::fs::symlink(&secret, &soft).unwrap();
+    std::fs::hard_link(&secret, &hard).unwrap();
+    let elsewhere = p.d.w.dir.join("別的資料夾");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("asks.jsonl"), "犰狳\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, run(4)).unwrap();
+    for word in ["獾", "犰狳"] {
+        let (code, out) = search(&p, &[word]);
+        assert_eq!(code, Some(5), "{word}：{out}");
+        assert!(
+            !out.contains("不該被印出來") && !out.contains("    犰狳"),
+            "{out}"
+        );
+    }
+    let (_, out) = search(&p, &["獾"]);
+    assert!(
+        out.contains("捷徑不跟") && out.contains("硬連結不讀"),
+        "{out}"
+    );
+    assert!(out.contains("不是資料夾（捷徑不跟）"), "{out}");
+    for link in [&soft, &hard] {
+        let (code, out) = search(&p, &["--read", link.to_str().unwrap()]);
+        assert_eq!(code, Some(5), "{out}");
+        assert!(!out.contains("不該被印出來"), "{out}");
+    }
+}
+
+/// 超過大小上限的不搜、不改結束碼，另外列一行；照那行的路徑 `--read` 說超過上限，不說「範圍裡沒有」。
+#[test]
+fn files_over_the_limit_are_listed_not_searched() {
+    let p = place("search-big");
+    let big = p.run.join("asks.jsonl");
+    let file = std::fs::OpenOptions::new().append(true).open(&big).unwrap();
+    file.set_len(foreman::read_file::RUN_FILE_MAX + 10).unwrap();
+    let (code, out) = search(&p, &["紅松計畫"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("超過大小上限沒搜的 1 個："), "{out}");
+    assert!(out.contains("（上限 16 MB）"), "{out}");
+    let (code, out) = search(&p, &["--read", big.to_str().unwrap()]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("超過大小上限 16 MB"), "{out}");
 }
 
 /// `--read` 印那一份全文，資料檔的與檔案的都收；範圍外的不收。

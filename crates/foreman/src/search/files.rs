@@ -38,8 +38,8 @@ impl Form {
         }
     }
 
-    /// 執行資料夾的檔是控制程式自己寫的，本來就不會是捷徑；是捷徑就不跟，當成讀不到
-    /// （工作裡的 AI 准下搜尋，跟著捷徑就能借它讀到不准讀的檔）。
+    /// 執行資料夾的檔是控制程式自己寫的，本來就不會是捷徑、也不會有第二個名字；是捷徑或硬連結就不讀，當成讀不到
+    /// （工作裡的 AI 准下搜尋，擺一個連到別處的名字就能借它讀到不准讀的檔）。
     fn follows_links(self) -> bool {
         self == Form::Plain
     }
@@ -82,6 +82,10 @@ impl Listed {
             Ok(m) if !m.is_file() => {
                 self.unread
                     .insert(path, "不是一般的檔（捷徑不跟）".to_string());
+            }
+            Ok(m) if !form.follows_links() && std::os::unix::fs::MetadataExt::nlink(&m) > 1 => {
+                self.unread
+                    .insert(path, "有別的名字連到同一個檔（硬連結不讀）".to_string());
             }
             Ok(m) if m.len() > form.max() => self.too_big.push((path, form.max())),
             Ok(_) => self.want.push(Want {
@@ -130,9 +134,14 @@ impl Listed {
                 continue;
             };
             let dir = e.path();
+            // 名字像執行資料夾、卻不是資料夾（捷徑、一般的檔）：控制程式不會這樣建，記下來不跟。
             match e.file_type() {
                 Ok(t) if t.is_dir() => {}
-                Ok(_) => continue,
+                Ok(_) => {
+                    self.unread
+                        .insert(dir, "不是資料夾（捷徑不跟）".to_string());
+                    continue;
+                }
                 Err(err) => {
                     self.unread.insert(dir, err.to_string());
                     continue;

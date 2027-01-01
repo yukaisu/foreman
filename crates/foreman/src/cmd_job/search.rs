@@ -371,10 +371,18 @@ fn read(ctx: &Ctx, place: &str) -> u8 {
         pile.docs.iter().find(|d| d.place == place).cloned()
     };
     let Some(doc) = doc else {
-        // 找不到可能是來源讀不到（資料檔壞了、那個檔是捷徑），照實寫、回 5，不說成「範圍裡沒有」。
-        if let Some(why) = pile.listed.unread.get(Path::new(place)) {
-            eprintln!("讀不到 {place}：{why}");
+        // 找不到可能是來源讀不到（資料檔壞了、那個檔或上層資料夾讀不到、超過上限），照實寫，不說成「範圍裡沒有」。
+        let at = Path::new(place);
+        if let Some((p, why)) = (pile.listed.unread.iter()).find(|(p, _)| at.starts_with(p)) {
+            eprintln!("讀不到 {}：{why}", p.display());
             return UNREAD;
+        }
+        if let Some((_, max)) = (pile.listed.too_big.iter()).find(|(p, _)| p == at) {
+            say(&format!(
+                "沒有照做：{place} 超過大小上限 {} MB，沒搜也不印",
+                max >> 20
+            ));
+            return 1;
         }
         if !pile.broken.is_empty() {
             for why in &pile.broken {
