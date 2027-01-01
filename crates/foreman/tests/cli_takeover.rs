@@ -1805,3 +1805,30 @@ fn the_guide_lists_what_is_left_to_settle() {
         "{how}"
     );
 }
+
+/// 最後一格的 AI 交的去處沒存進去：接手時帶使用者補交代那段先寫原因，補的人才知道 AI 交了為什麼還在這裡。
+#[test]
+fn settle_at_end_the_guide_says_why_the_hand_in_was_not_kept() {
+    let mut w = World::empty("takeover-settle-refused");
+    let job = w.wrap(
+        "wrap",
+        "搜尋結果加上庫存",
+        vec![left("示意圖要不要換", "you", "重畫")],
+    );
+    settled_said(&w, job);
+    let sql = "UPDATE leftovers SET state = 'dropped', how = '不用了', actor = 'cli', settled_at = 1 WHERE job_id = ?1";
+    w.exec(sql, [job]);
+    let why = "第 1 行：主線「工具與流程」已經有「搜尋結果的庫存」";
+    let sql = "INSERT INTO settled_wait (job_id, run, lines, seqs, at, since, done_at, refused) \
+         VALUES (?1, 1, '[]', '{}', 2, 1, 2, ?2)";
+    w.exec(sql, rusqlite::params![job, why]);
+    let (code, all) = takeover(&w.db, &job.to_string());
+    assert_eq!(code, Some(0), "{all}");
+    let how = part(&all, "怎麼帶使用者談");
+    assert!(
+        how.contains(&format!(
+            "最後一格的 AI 交的去處沒存進去：{why}。還有 1 件談定的事沒交代，補完之後就自己結束"
+        )),
+        "{how}"
+    );
+}

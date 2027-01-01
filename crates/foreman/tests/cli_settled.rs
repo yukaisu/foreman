@@ -231,3 +231,27 @@ fn the_last_one_settled_without_a_list_says_who_ends_it() {
         "沒交過清單的不會自己結束：\n{out}"
     );
 }
+
+/// 最後一格的 AI 交的去處沒存進去：`job settled` 列還沒交代的之前、`job show` 接下來會怎樣那句前面都印原因；補完就不印。
+#[test]
+fn settle_at_end_a_refused_hand_in_says_why() {
+    let why = "第 1 行：主線「工具與流程」已經有「搜尋結果的庫存」";
+    let d = Desk::new("settled-cli-refused", |w, job| {
+        said(w, job);
+        let sql = "INSERT INTO settled_wait (job_id, run, lines, seqs, at, since, done_at, refused) \
+             VALUES (?1, 1, '[]', '{}', 2, 1, 2, ?2)";
+        w.exec(sql, rusqlite::params![job, why]);
+    });
+    let say = format!("最後一格的 AI 交的去處沒存進去：{why}");
+    let (code, out) = settled(&d, None, "editor");
+    assert_eq!(code, Some(0), "{out}");
+    let (at, list) = (out.find(&say), out.find("談定的 3 件還沒交代："));
+    assert!(at.is_some() && at < list, "原因要排在清單前面：\n{out}");
+    let (_, show) = d.run(d.command(&["job", "show", "C1024"], "editor"));
+    assert!(show.contains(&format!("{say}。")), "{show}");
+    assert_eq!(settled(&d, Some(GOOD), "editor").0, Some(0));
+    let (_, out) = settled(&d, None, "editor");
+    assert!(!out.contains("沒存進去"), "補完了還在說：\n{out}");
+    let (_, show) = d.run(d.command(&["job", "show", "C1024"], "editor"));
+    assert!(!show.contains("沒存進去"), "{show}");
+}

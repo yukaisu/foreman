@@ -612,3 +612,36 @@ fn settle_at_end_rows_follow_the_stored_places() {
     assert_eq!(gave[0].said, [(4, 7)]);
     assert_eq!(gave[0].rows, [0], "第 1 筆當沒交，第 2 筆存成第 0 筆");
 }
+
+/// 真的工人配假 AI：沒交代就請它補一次，補好照收；補過還沒交停在這一格（不算不過），說得出是哪一條。
+#[test]
+fn settle_at_end_the_ai_is_asked_once_more_and_then_the_step_stops() {
+    let sorted = with_rest(&[]);
+    let turn = |settled: Value| {
+        let form = json!({"said_sorted": sorted, "settled": settled});
+        format!("fake: form {form}")
+    };
+    let good = turn(json!([{"said": [4], "only_here": "只有這次"}]));
+    let silent = turn(Value::Null);
+    let (o, again, form) = rounds_of(settling(), "settle-asked", &silent, &good);
+    assert!(matches!(o, Outcome::Passed { .. }), "{o:?}");
+    assert!(
+        again.concat().contains("沒交 settled：S4 要交代"),
+        "{again:?}"
+    );
+    assert_eq!(form.settled.map(|l| l.len()), Some(1));
+    let (o, again, _) = rounds_of(settling(), "settle-fine", &good, &silent);
+    assert!(
+        matches!(o, Outcome::Passed { .. }) && again.is_empty(),
+        "交代齊了不多問：{o:?} {again:?}"
+    );
+    let (o, ..) = rounds_of(settling(), "settle-short", &silent, &silent);
+    let Outcome::Broken { reason } = o else {
+        panic!("{o:?}");
+    };
+    assert!(
+        reason
+            .starts_with("請 AI 補過一次，談定的事交代得還是不對（1 處）：沒交 settled：S4 要交代"),
+        "{reason}"
+    );
+}

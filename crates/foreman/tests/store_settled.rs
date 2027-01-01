@@ -12,9 +12,10 @@
 mod store_common;
 mod web_store;
 
-use foreman::store::sorted::{SortDone, SortLine, SortWrite};
+use foreman::store::said::{Gave, GaveSettled, Said};
+use foreman::store::sorted::{Reviewed, Sentence, SortDone, SortLine, SortWrite};
 use foreman::store::{
-    Actor, Applied, By, Changed, Edit, EditAct, JobId, MainFact, MainlineSet, Move, SettleAct,
+    Act, Actor, Applied, By, Changed, Edit, EditAct, JobId, MainFact, MainlineSet, Move, SettleAct,
     SettleHow, SettledDone, SettledGo, SettledLine, SettledWrite, StoreError, Words, WrapUp,
     topic_key,
 };
@@ -1532,4 +1533,211 @@ fn hold_every_program_approve_asks_wrap_up_first() {
         found, known,
         "新加的自動核准先問 `wrap_up`，再加進這份名單與 `conclusion.rs` 檔頭的清單"
     );
+}
+
+/// 最後一格（交接）交剩下的事、寫交接全文，跟改程式、小修的交接格一樣，沒有看結論那一關。
+const HAND_FLOW: &str = r#"format = 7
+name = "hand-flow"
+title = "交接到收尾"
+
+[[step]]
+id = "handoff"
+kind = "ai"
+prompt = "p/a.md"
+gives = ["handoff", "leftovers"]
+
+[[step]]
+id = "wrap-up"
+kind = "gate"
+title = "收尾"
+ask = "wrap_up"
+"#;
+
+impl Desk {
+    /// 開一件掛在主線 `LINE`、正在交接那格的工作。
+    fn handing(&mut self, key: &'static str) -> JobId {
+        self.w
+            .open_with(key, "匯出的欄名寫錯", HAND_FLOW, true, |j| {
+                j.stream = Words::new(LINE);
+            })
+    }
+
+    /// 交接那格交「過」：全文、一件剩下的事、這份分類與去處。
+    fn hand_in(
+        &self,
+        job: JobId,
+        settled: Vec<GaveSettled>,
+        sorted: Vec<Reviewed>,
+    ) -> Result<(), StoreError> {
+        let gave = Gave {
+            texts: vec![("handoff".to_string(), "交接全文".to_string())],
+            leftovers: Some(vec![web_store::left(
+                "匯出的檔要打開看",
+                "you",
+                "打開看一眼",
+            )]),
+            sorted,
+            settled,
+            ..Gave::default()
+        };
+        let event = store_common::passed(self.w.run(job), None);
+        let act = Act {
+            said: Some(Said::Gave(gave)),
+            ..Act::new(job, event, Actor::Program)
+        };
+        self.w.h.apply(act).map(|_| ())
+    }
+
+    fn handoff(&self, job: JobId) -> String {
+        let sql = "SELECT group_concat(body) FROM texts WHERE job_id = ?1 AND kind = 'handoff'";
+        let body: Option<String> = self.w.sql.query_row(sql, [job], |r| r.get(0)).unwrap();
+        body.unwrap_or_default()
+    }
+
+    fn count_of(&self, sql: &str, job: JobId) -> i64 {
+        self.w.sql.query_row(sql, [job], |r| r.get(0)).unwrap()
+    }
+}
+
+/// AI 交的一行：引的 S 與組派工單時那條的最後一列。
+fn gave(said: &[(i64, i64)], to: SettledGo) -> GaveSettled {
+    GaveSettled {
+        said: said.to_vec(),
+        rows: Vec::new(),
+        to,
+    }
+}
+
+fn to_main(topic: &str, body: &str, replace: bool) -> SettledGo {
+    SettledGo::Main {
+        topic: topic.to_string(),
+        body: body.to_string(),
+        replace,
+    }
+}
+
+fn to_here() -> SettledGo {
+    SettledGo::Here {
+        why: "只有這次示範用".to_string(),
+    }
+}
+
+/// 這一格開始之後，編輯器那邊交代過的條、他改過內容的條、這件從編輯器寫過的主題：AI 那份碰到的整行跳過，
+/// 其餘行照寫；跳過那幾行引的條照舊算還沒交代，交接全文逐行寫為什麼沒寫。
+#[test]
+fn settle_at_end_what_the_editor_did_first_wins() {
+    let mut d = Desk::new("settle-end-editor");
+    let job = d.handing("editor");
+    let seq: Vec<i64> = (1..=6).map(|n| d.say(job, n, SETTLED)).collect();
+    d.w.at(2_990);
+    d.settle(job, vec![here(&[1])]);
+    d.say(job, 3, SETTLED);
+    d.settle(job, vec![main(&[5], "X", "編輯器寫的 X", false)]);
+    let lines = vec![
+        gave(&[(1, seq[0]), (2, seq[1])], to_here()),
+        gave(&[(3, seq[2])], to_main("Y", "AI 寫的 Y", false)),
+        gave(&[(6, seq[5])], to_main("X", "AI 寫的 X", true)),
+        gave(&[(4, seq[3])], to_main("Z", "AI 寫的 Z", false)),
+    ];
+    d.hand_in(job, lines, Vec::new()).unwrap();
+    assert_eq!(d.left(job), [2, 3, 6]);
+    assert_eq!(
+        d.shown(LINE),
+        map(&[("X", "編輯器寫的 X"), ("Z", "AI 寫的 Z")])
+    );
+    let text = d.handoff(job);
+    for want in [
+        "交接全文\n\n## 談定的事去了哪裡（已經寫進去）\n寫回主線「店內找書」：\n  - Z：AI 寫的 Z（S4）\n",
+        "第 1 行（S1、S2）沒寫：編輯器那邊先交代了，照那份\n",
+        "第 2 行（S3）沒寫：他後來改了其中一條的內容，要照新的再交代\n",
+        "第 3 行（S6）沒寫：這件從編輯器寫過這個主題，照那份\n",
+    ] {
+        assert!(text.contains(want), "少了「{want}」：\n{text}");
+    }
+    assert_eq!(d.w.reader.settle_refused(job).unwrap(), None);
+}
+
+/// 主線那邊不收（別件先寫了同一個主題、AI 沒寫換掉）：這份一行都不留，交接、剩下的事照收，
+/// 記下原因給 `job settled`、接手印；交接全文寫「沒存進去」。
+#[test]
+fn settle_at_end_a_refused_copy_keeps_the_rest_of_the_hand_in() {
+    let mut d = Desk::new("settle-end-refused");
+    let (_, _) = old_and_new(&mut d);
+    let job = d.handing("refused");
+    let s1 = d.say(job, 1, SETTLED);
+    let s2 = d.say(job, 2, SETTLED);
+    let before = d.count();
+    let lines = vec![
+        gave(&[(1, s1)], to_here()),
+        gave(&[(2, s2)], to_main(STOCK, "只顯示有或沒有", false)),
+    ];
+    d.hand_in(job, lines, Vec::new()).unwrap();
+    assert_eq!(d.count(), before, "不收的那份留下了一部分");
+    assert_eq!(d.left(job), [1, 2]);
+    let why = d.w.reader.settle_refused(job).unwrap().expect("沒記原因");
+    assert!(why.starts_with("第 2 行"), "{why}");
+    let left = "SELECT count(*) FROM leftovers WHERE job_id = ?1";
+    assert_eq!(d.count_of(left, job), 1, "剩下的事沒收下");
+    let text = d.handoff(job);
+    assert!(
+        text.contains(&format!("沒存進去：{why}。這幾條照舊算還沒交代（S1、S2）")),
+        "{text}"
+    );
+    // 補完（都交代了）就不再印原因。
+    d.settle(
+        job,
+        vec![here(&[1]), main(&[2], STOCK, "只顯示有或沒有", true)],
+    );
+    assert_eq!(d.w.reader.settle_refused(job).unwrap(), None);
+}
+
+/// 引的分類沒存成（引的話不是他說的，`from_review` 略過）：那一整行拿掉、引的 S 照舊算還沒交代，其他行照寫。
+#[test]
+fn settle_at_end_an_unsaved_sort_row_takes_its_whole_line() {
+    let mut d = Desk::new("settle-end-unsaved");
+    let job = d.handing("unsaved");
+    let s2 = d.say(job, 2, SETTLED);
+    let s3 = d.say(job, 3, SETTLED);
+    let never = Reviewed {
+        words: vec![Sentence {
+            src: "chat:99#1".to_string(),
+            at: 5,
+            text: "他沒說過這句".to_string(),
+        }],
+        kind: SETTLED.to_string(),
+        gist: Some("沒說過的".to_string()),
+        change: None,
+        from: None,
+    };
+    let lines = vec![
+        GaveSettled {
+            rows: vec![0],
+            ..gave(&[(2, s2)], to_main("Y", "AI 寫的 Y", false))
+        },
+        gave(&[(3, s3)], to_here()),
+    ];
+    d.hand_in(job, lines, vec![never]).unwrap();
+    assert_eq!(d.left(job), [2]);
+    assert_eq!(d.shown(LINE), BTreeMap::new());
+    let text = d.handoff(job);
+    assert!(
+        text.contains("第 1 行（S2）沒寫：引到的分類沒有存成，這幾條照舊算還沒交代"),
+        "{text}"
+    );
+}
+
+/// 資料檔本身出錯（不是主線不收）：照樣往外丟，整筆交件退掉，不被只退這份的那層吞掉。
+#[test]
+fn settle_at_end_a_disk_error_is_not_swallowed() {
+    let mut d = Desk::new("settle-end-disk");
+    let job = d.handing("disk");
+    let s1 = d.say(job, 1, SETTLED);
+    let boom = "CREATE TRIGGER boom BEFORE INSERT ON settled_to BEGIN SELECT RAISE(ABORT, '寫不進去'); END";
+    d.w.exec(boom, []);
+    let e = d.hand_in(job, vec![gave(&[(1, s1)], to_here())], Vec::new());
+    let e = e.unwrap_err();
+    assert!(!matches!(e, StoreError::SaidRefused { .. }), "{e}");
+    assert_eq!(d.handoff(job), "", "出錯了交接卻收下了");
+    let wait = "SELECT count(*) FROM settled_wait WHERE job_id = ?1";
+    assert_eq!(d.count_of(wait, job), 0);
 }
