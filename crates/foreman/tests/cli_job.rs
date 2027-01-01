@@ -2972,8 +2972,12 @@ fn show_puts_stall_looks_of_every_run() {
         };
         queue(1, NOW - 900_000, NOW + 1);
         let reason = "AI 出錯".to_string();
-        h.apply(Act::new(job, Event::Broken { run: 1, reason }, Actor::Program))
-            .unwrap();
+        h.apply(Act::new(
+            job,
+            Event::Broken { run: 1, reason },
+            Actor::Program,
+        ))
+        .unwrap();
         h.apply(Act::new(job, Event::Retry { run: 2 }, Actor::Program))
             .unwrap();
         queue(3, NOW - 600_000, NOW + 5);
