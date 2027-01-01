@@ -5361,7 +5361,8 @@ async function checkFixes(browser, srvUrl, doc) {
       if (String(got.btns) !== String(want.btns)) bad.push(`按鈕是 [${got.btns}]`);
       if (got.box !== want.box) bad.push(`輸入框提示是「${got.box}」`);
       // 第二句由 dropNotes 寫：從剩事來的那件也靠它說剩事會一起記成不用做（各種卡寫什麼由 panels.test 守）。
-      for (const note of [want.note, '放棄要寫一句原因，按兩下才送出。']) if (!got.notes.includes(note)) bad.push(`下面沒寫「${note}」，有 [${got.notes}]`);
+      // 討論的這一版有題時，第一句後面接「這一版的 N 題還沒從這裡送出…」（work-opinion.js 的 opinionNote），所以比開頭。
+      for (const note of [want.note, '放棄要寫一句原因，按兩下才送出。']) if (!got.notes.some((n) => n.startsWith(note))) bad.push(`下面沒寫「${note}」，有 [${got.notes}]`);
       return bad;
     });
   }

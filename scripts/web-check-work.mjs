@@ -1602,7 +1602,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     await page.locator('[data-k="opn:all"]').click();
     // 秒數只防卡死：等兩題都點起來；沒等到由下一句報
     await page.waitForFunction(() => document.querySelectorAll('.opn-o[aria-checked="true"]').length === 2, null, { timeout: 5000 }).catch(() => {});
-    // 秒數證明沒發生：〔全部照建議〕按完不會送出任何一筆
+    // 秒數證明沒發生：〔全部照建議〕按完不會送出任何一筆。700 毫秒：真的送出時，本機假後端的 request 事件幾十毫秒內就到，留十倍以上餘裕
     await page.waitForTimeout(700);
     ok((await page.locator('.opn-o[aria-checked="true"]').count()) === 2 && sent.length === 0, `〔全部照建議〕該只點起來兩題、不送出（送了 ${sent.length} 筆）`);
     await page.keyboard.press('Escape');

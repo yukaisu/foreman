@@ -12,6 +12,10 @@ const chosen = new Map();
 const keyOf = (job) => `${job.id}:${job.buttons?.B20?.check ?? job.buttons?.B19?.check ?? ''}`;
 const picksOf = (job) => chosen.get(keyOf(job)) ?? {};
 
+// 送成功之後跟〔回一句〕一樣：對話最後接一則「你：…」、切到對話分頁，看得到自己回了什麼。
+// 由 views.js 填（它 import 這支，這裡反過來 import 會繞一圈）；沒填時只清掉點選。
+export const afterSend = { said: null };
+
 // 這一版的題（形狀不對的題不列）。
 export function opinionQuestions(opinion) {
   return objects(opinion?.questions).filter((q) => typeof q.text === 'string' && objects(q.options).length >= 2);
@@ -51,16 +55,26 @@ export function opinionBlock(job, view, env) {
   const picks = picksOf(job);
   const done = list.filter((_, i) => picks[i] !== undefined).length;
   const typed = () => draft(`take:${job.id}`);
+  let sent = '';
   const send = button(view.ctx, { ...rowState(job.id), job }, job, 'B20', '送出選的', {
     cls: done === list.length ? 'pri' : '',
-    input: () => (done || typed().trim() ? { text: opinionReply(list, picksOf(job), typed()) } : null),
+    input: () => {
+      sent = done || typed().trim() ? opinionReply(list, picksOf(job), typed()) : '';
+      return sent ? { text: sent } : null;
+    },
     draftKeys: [`take:${job.id}`],
-    onOk: () => chosen.delete(keyOf(job)),
+    onOk: (reply) => {
+      chosen.delete(keyOf(job));
+      if (sent) afterSend.said?.(job, sent, reply);
+    },
     attrs: { 'data-k': 'opn:send' },
   });
   if (send) {
     send.className = `go${done === list.length ? ' pri' : ''}`;
     if (!done && !typed().trim()) send.disabled = true;
+    // 面板還在重抓（這件換了一版）時先按不動，跟〔回一句〕同一條規矩（views.js 的 NEEDS_PANEL）：
+    // 畫的還是上一版的題，按下去會拿新一版全文的比對值送出舊題的答案。
+    if (view.state !== 'ok') send.disabled = true;
   }
   const all = h('button', {
     class: 'go', type: 'button', 'data-k': 'opn:all',

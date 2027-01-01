@@ -15,7 +15,7 @@ import {
 import { quizArea, quizOf } from './quiz.js';
 import { pickerBack } from './picker.js';
 import { pausedReady, pausedRows, pausedText } from './paused.js';
-import { opinionNote } from './work-opinion.js';
+import { afterSend, opinionNote } from './work-opinion.js';
 
 // 面板摘要的十五個欄位：格式說明「面板的摘要」表的第二份（format-sync 測試比）。
 export const SUMMARY_KEYS = ['want', 'how', 'not_doing', 'review_note', 'outcome', 'changes', 'deleted', 'take', 'opinion', 'conclusion', 'report', 'cancelled', 'others', 'steps', 'did', 'scope'];
@@ -869,6 +869,12 @@ function pushMine(key, text, reply) {
   entry.data.chat.push({ who: 'you', at: deps.getView()?.now ?? null, text, read: false });
   if (Number.isFinite(reply?.job?.version)) entry.version = reply.job.version;
 }
+
+// 〔送出選的〕（work-opinion.js）送完跟〔回一句〕一樣接在對話最後、切到對話分頁。
+afterSend.said = (job, text, reply) => {
+  pushMine(`job:${job.id}`, text, reply);
+  showTab('chat');
+};
 
 // 寫一段話的格子（送意見、提意見、改方向、對話）：字存在 act.js，重畫照填回。
 function textBox(key, label, placeholder) {

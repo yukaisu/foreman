@@ -656,6 +656,7 @@ test('討論交看法的題：都不先點好，〔全部照建議〕不送出�
   setDraft('take:460', '另外想問價錢');
   await press(byK(block(), 'opn:send'));
   assert.deepEqual(sent.map((b) => [b.button, b.input.text]), [['B20', '回你問的題：\n打錯字也找得到，要不要做？ → 先不做\n用說的找書，要不要做？ → 先不做\n\n另外想問價錢']]);
+  assert.equal(jobView(460).data.chat.at(-1)?.text, sent[0].input.text, '跟〔回一句〕一樣，送出的那句接在對話最後');
   assert.equal(opinionReply([q('甲？', 'yes'), q('乙？', 'no')], { 0: 'yes' }), '回你問的題：\n甲？ → 要\n乙？ → 沒回（不算同意）');
   panel({ conclusion: '不用換', questions: [] });
   jobOf(460).version += 1;
@@ -663,6 +664,16 @@ test('討論交看法的題：都不先點好，〔全部照建議〕不送出�
   assert.match(block().textContent, /這次沒有要你決定的/);
   assert.equal(byK(block(), 'opn:send'), null);
   assert.doesNotMatch(foot(460).textContent, /還沒從這裡送出/);
+  // 換了一版、面板還在重抓：畫的還是上一版的題，〔送出選的〕跟〔談完了〕一樣先按不動。
+  panel({ conclusion: '舊的', questions: [q('舊題？', 'yes')] });
+  jobOf(460).version += 1;
+  await loadJob(jobOf(460));
+  globalThis.fetch = () => new Promise(() => {});
+  jobOf(460).version += 1;
+  loadJob(jobOf(460));
+  byK(block(), 'opn:0:yes').click();
+  assert.equal(jobView(460).state, 'loading');
+  assert.equal(byK(block(), 'opn:send').disabled, true, '重抓中按不動');
 });
 
 // 停下後另一個 AI 還在查原因（checking）：分組在做組，點開的按鈕照等你的失敗卡給，〔重試〕（B21）照樣按得到。
