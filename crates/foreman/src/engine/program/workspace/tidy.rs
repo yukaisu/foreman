@@ -149,11 +149,13 @@ pub fn run(order: &ProgramOrder, mark: Mark) -> Result<ProgramOutcome, String> {
     let _loan = if git_dir(&ws.control).is_dir() {
         match workspace::loan_lock(&ws.control) {
             Ok(Some(lock)) => Some(lock),
-            Ok(None) | Err(_) => {
+            held => {
                 let mins = RETRY_AFTER.as_secs() / 60;
-                let detail = format!(
-                    "這件的程式還在編輯器手上的指令處理中，什麼都沒動；{mins} 分鐘內自己接著收"
-                );
+                let why = match held {
+                    Err(e) => e,
+                    _ => "這件的程式還在編輯器手上的指令處理中".to_string(),
+                };
+                let detail = format!("{why}，什麼都沒動；{mins} 分鐘內自己接著收");
                 return Ok(outcome(TidyState::Retry, detail, None));
             }
         }

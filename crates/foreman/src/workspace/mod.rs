@@ -869,9 +869,28 @@ pub fn safe_to_drop(
     }
 }
 
-/// 拿這件的檔案鎖（`LOAN_LOCK`），不等：拿到回 `Some`（丟掉就放開），別人拿著回 `None`。
+/// 拿這件的檔案鎖（`LOAN_LOCK`），幾乎不等：拿到回 `Some`（丟掉就放開），別人拿著回 `None`。
 /// 控制程式那份的 `.git` 不在回錯：還沒開資料夾，沒有東西要鎖。鎖檔不在就建。
+///
+/// 拿不到時隔 `LOAN_LOCK_PAUSE` 再試，共 `LOAN_LOCK_TRIES` 次：同一支程式裡別的執行緒正在起子程式時，子程式在換成新程式之前
+/// 帶著這個鎖檔的一份複本，放開之後鎖還會被握住一下（收尾測試一起跑時一檔紅六支就是這樣）。真的有另一道在跑時它會握好幾秒以上，
+/// 多等這一秒分得出兩者。
 pub fn loan_lock(control: &Path) -> Result<Option<std::fs::File>, String> {
+    for _ in 1..LOAN_LOCK_TRIES {
+        if let Some(f) = loan_lock_once(control)? {
+            return Ok(Some(f));
+        }
+        std::thread::sleep(LOAN_LOCK_PAUSE);
+    }
+    loan_lock_once(control)
+}
+
+/// 拿不到鎖時最多試幾次、隔多久（見 `loan_lock`）：合起來一秒，遠長於起子程式那一瞬間，也短到指令不會看起來卡住。
+/// 什麼時候改：起子程式的那一瞬間在很忙的機器上還是超過一秒、測試又紅時拉長。
+const LOAN_LOCK_TRIES: u32 = 20;
+const LOAN_LOCK_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+fn loan_lock_once(control: &Path) -> Result<Option<std::fs::File>, String> {
     let dir = git_dir(control);
     if !dir.is_dir() {
         return Err(format!("控制程式那份 {} 還沒有 .git", control.display()));

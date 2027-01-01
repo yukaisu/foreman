@@ -11,7 +11,7 @@
 //! - `lent`、`dropped` 的提交接在控制程式那份的 HEAD（或上一份）後面：不拿 AI 那份的 HEAD（foreman 的 AI 自己提交過的那顆
 //!   控制程式那份沒有），也不做沒有上一顆的提交（每天的備份會把整個專案多包一份）。
 //! - AI 那份不可信：不在裡面下 git。stash 用過幾次直接讀 `.git/logs/refs/stash` 數行數，上面幾層不是真的資料夾就算讀不到。
-//! - 沒改到就交還是這裡比的（內容跟 `lent` 一樣、帶不走的檔清單也一樣），控制程式不再比一次；比錯的後果見計畫〈風險〉：
+//! - 沒改到就交還是這裡比的（內容跟 `lent` 一樣、帶不走的檔清單也一樣），控制程式不再比一次；比錯的後果：
 //!   改過的檔留在 AI 那份、沒進分支，下一格照樣取回、檢查、審程式。
 
 use super::{Ctx, report};
@@ -45,9 +45,11 @@ use std::time::{Duration, Instant};
 pub const WAIT_STOP: Duration = Duration::from_secs(60);
 
 /// 交還時改了什麼的說明檔最多讀多大；跟 `job talk` 的說明檔同一個量級。
+/// 什麼時候放開：交還說明常被這個上限擋下時（要寫的是給下一個 AI 看的摘要，不是整份改動）。
 const NOTE_MAX: u64 = 64 * 1024;
 
 /// stash 紀錄檔最多讀多大：一行一次，1 MiB 夠記上萬次。超過算讀不到，不比。
+/// 什麼時候放開：真的有資料夾 stash 過上萬次、交還因此不查 stash 時。
 const STASH_MAX: u64 = 1024 * 1024;
 
 /// 另一道在跑時的那句（結束碼 3）。
@@ -206,9 +208,15 @@ fn lock(site: &Site) -> Result<std::fs::File, Fail> {
     workspace::loan_lock(&site.control)?.ok_or_else(|| Fail::Later(BUSY.to_string()))
 }
 
-fn send(me: &Caller, ask: LoanAsk) -> Result<(i64, bool), Fail> {
+/// 送出去；回第幾次拿、是不是新開的、是不是正在還原。
+fn send(me: &Caller, ask: LoanAsk) -> Result<(i64, bool, bool), Fail> {
     match (me.send)(ask)? {
-        LoanReply::Done { n, fresh, .. } => Ok((n, fresh)),
+        LoanReply::Done {
+            n,
+            fresh,
+            dropping_at,
+            ..
+        } => Ok((n, fresh, dropping_at.is_some())),
         LoanReply::Refused(why) => Err(Fail::No(why)),
     }
 }
@@ -270,7 +278,13 @@ pub fn take_code(
     wait: Duration,
     mark: Mark,
 ) -> Result<Taken, Fail> {
-    let (n, fresh) = send(me, LoanAsk::Take { job, switch })?;
+    let (n, fresh, dropping) = send(me, LoanAsk::Take { job, switch })?;
+    if dropping {
+        return Err(Fail::No(
+            "這件正在還原成拿過來時的樣子（不改了做到一半），只能再下 drop-code 把還原做完"
+                .to_string(),
+        ));
+    }
     mark("loan:taken")?;
     let reader = Reader::open(&ctx.db)?;
     let site = site(ctx, &reader, job)?;
@@ -279,6 +293,8 @@ pub fn take_code(
     let (step, step_name) = at_step(&reader, job)?;
     if read_ref(&site.control, &lent_ref(n))?.is_none() {
         wait_stopped(&reader, job, alive, wait)?;
+        // 等的這段時間裡可能被放棄或換了分頁：再查一次，不然會整理一件已經結束的工作、還說拿到了。
+        still_mine(me, &reader, job, Some(n))?;
         tidy(&reader, job, step, &site, mark)?;
         mark("loan:tidied")?;
         note_lent(&site, n)?;

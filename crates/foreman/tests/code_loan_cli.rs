@@ -672,3 +672,54 @@ fn a_moved_tab_locks_out_the_old_one() {
         Returned::HandedBack
     );
 }
+
+/// 剛拿到就被砍、再下同一行接得上；不改了開始還原後被砍，同一個分頁再下拿過來不收、只能把還原做完；
+/// 只加一個存不下來的大檔：`--list` 另列「找不回」，交還算改到（不是放手）。
+#[test]
+fn a_cut_take_a_half_drop_and_a_big_file() {
+    let (rig, job) = Rig::at_gate("loan-cli-big");
+    let a = rig.editor(TAB_A);
+    let ctx = rig.ctx();
+    let cut = take_code(&ctx, &a, job, false, &stopped, Duration::ZERO, &mut |m| {
+        if m == "loan:taken" {
+            Err("學被砍".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(cut.is_err(), "{cut:?}");
+    let t = rig.take(&a, job).unwrap();
+    assert!(!t.fresh, "被砍後再下是同一次拿");
+    assert!(
+        read_ref(&rig.control(job), &format!("{REF_LENT}/{}", t.n))
+            .unwrap()
+            .is_some()
+    );
+
+    let cut = drop_code(&ctx, &a, job, &mut |m| {
+        if m == "loan:drop-begun" {
+            Err("學被砍".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(cut.is_err(), "{cut:?}");
+    let why = no(rig.take(&a, job));
+    assert!(why.contains("drop-code"), "{why}");
+    assert_eq!(
+        drop_code(&ctx, &a, job, &mut |_| Ok(())).unwrap(),
+        Returned::Dropped { saved: None }
+    );
+
+    let t = rig.take(&a, job).unwrap();
+    assert_eq!(t.n, 2);
+    let big = std::fs::File::create(rig.site.ai(job).join("big.bin")).unwrap();
+    big.set_len(51 * 1024 * 1024).unwrap();
+    let listed = list_code(&ctx, &a, job).unwrap();
+    assert!(listed.iter().any(|l| l.contains("找不回")), "{listed:?}");
+    assert!(listed.iter().any(|l| l.contains("big.bin")), "{listed:?}");
+    assert_eq!(
+        hand_back_code(&ctx, &a, job, "加了大檔").unwrap(),
+        Returned::HandedBack
+    );
+}
