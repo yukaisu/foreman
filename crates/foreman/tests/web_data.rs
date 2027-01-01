@@ -2047,7 +2047,7 @@ fn every_place_an_option_can_go_reaches_the_page() {
 }
 
 /// `ai.step`：在跑、判斷做不做、等底下時照停的那一格給種類（控制程式的動作名換成底線）；
-/// 按過開始、要等的都到了的給 `start` 與條件到的那刻；停在收尾給 `wrap_up`；停在其他關卡、沒按開始、條件還沒到、做完、格子不在都是 null。
+/// 按過開始、要等的都到了的給 `start` 與條件到的那刻；停在收尾、還有剩事給 `wrap_up`（剩事都處理完是 null）；停在其他關卡、沒按開始、條件還沒到、做完、格子不在都是 null。
 #[test]
 fn step_shows_what_kind_of_step() {
     let w = World::full("web-data-step");
@@ -2062,11 +2062,16 @@ fn step_shows_what_kind_of_step() {
         json!({"kind": "ai", "action": null, "since": null})
     );
     assert_eq!(kind(w.ids["lead_going"]), "children");
-    // 停在收尾：面板靠它認出在等你談完，不當成沒人在動。
+    // 停在收尾、還有剩事：面板靠它認出在等你談完，不當成沒人在動。剩事都刪光還停著的是漏接，給 null。
     assert_eq!(
         step(w.ids["wrap_up"]),
         json!({"kind": "wrap_up", "action": null, "since": null})
     );
+    w.exec(
+        "DELETE FROM leftovers WHERE job_id = ?1",
+        rusqlite::params![w.ids["wrap_up"]],
+    );
+    assert_eq!(step(w.ids["wrap_up"]), Value::Null, "剩事都處理完");
     for key in [
         "approve_plan",
         "merge",
