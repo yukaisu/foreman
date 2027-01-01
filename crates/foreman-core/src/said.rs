@@ -97,8 +97,9 @@ pub const LOOK_FIRST_NO: &str = "不用";
 pub const LOOSENED: &str = "把檢查或權限放鬆";
 
 /// 算不算答了「不用」。剛好 `LOOK_FIRST_NO` 是。`with_tail` 時，`不用：`（全形冒號）開頭、後面有字，
-/// 而且那段不是以「放鬆了」「多做了」開頭的也是：新題目叫審的人動到管權限的程式、沒有放鬆時這樣寫。
-/// 「不用：放鬆了…」自相矛盾，當成要停；「不用，但…」「不用停」都不是。
+/// 而且那段哪裡都沒寫「放鬆了」「多做了」的也是：新題目叫審的人動到管權限的程式、沒有放鬆時這樣寫。
+/// 尾巴裡寫了那兩種（「不用：放鬆了…」「不用：動到…；但放鬆了…」）自相矛盾，當成要停；
+/// 只找這兩個完整的寫法，不找「放鬆」兩個字：「沒有放鬆」是題目教的正常答法。「不用，但…」「不用停」都不是。
 /// 只有用新題目審過、開著〔做到好〕的才收尾巴（`store/grant.rs`）；其他地方照舊只認剛好兩個字。
 pub fn look_no(text: &str, with_tail: bool) -> bool {
     let text = text.trim();
@@ -111,7 +112,8 @@ pub fn look_no(text: &str, with_tail: bool) -> bool {
     let Some(tail) = look_tail(text) else {
         return false;
     };
-    !tail.is_empty() && !tail.starts_with("放鬆了") && !tail.starts_with("多做了")
+    let said = tail.trim_start_matches('：').trim();
+    !said.is_empty() && !tail.contains("放鬆了") && !tail.contains("多做了")
 }
 
 /// `不用：` 後面那段（去掉頭尾空白）；不是這樣開頭的回 `None`。給人看時拿掉前面兩個字用。

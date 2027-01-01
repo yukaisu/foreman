@@ -765,7 +765,7 @@ fn the_other_tick_alone_never_stands_in_for_your_press_on_your_files() {
 }
 
 /// 本人按過〔合併〕、程式接著併主分支做出的那一版再走到這一關：不用再按。等檢查算完之後才按〔停〕的，那一下不算了，再開也停。
-/// 存的內容讀不懂當成要停。
+/// 存的內容讀不懂當成要停；存的只有其他把關檔、沒有指定的檔不停。
 #[test]
 fn your_press_counts_until_you_take_it_back_and_an_unreadable_record_stops() {
     let mut w = World::empty("through_yours");
@@ -823,6 +823,23 @@ fn your_press_counts_until_you_take_it_back_and_an_unreadable_record_stops() {
     // 同一件清掉那一欄就會過：擋的只有這一條。
     w.exec("UPDATE prs SET only_you = NULL WHERE job_id = ?1", [id]);
     send(&w, id, GrantWhat::Merge, false, None).unwrap();
+    send(&w, id, GrantWhat::Merge, true, None).unwrap();
+    running(&w, id, "land");
+
+    // 存的只有其他把關檔（檢查腳本、`.github/`）、沒有指定的檔：只勾〔檢查過了就自己合〕也不停，那幾個檔只給合併後列出來。
+    let id = begin(&mut w, "只動到把關檔", FULL, false, "ci", &FINE);
+    for _ in 0..3 {
+        w.approve(id);
+        go(&w, id, "ci", &FINE);
+    }
+    pass(&w, id, &FINE);
+    at_gate(&w, id, "merge");
+    let watched =
+        r#"{"files":[],"total":0,"watched":[".github/workflows/ci.yml"],"watched_total":1}"#;
+    w.exec(
+        &format!("UPDATE prs SET only_you = '{watched}' WHERE job_id = ?1"),
+        [id],
+    );
     send(&w, id, GrantWhat::Merge, true, None).unwrap();
     running(&w, id, "land");
 }
