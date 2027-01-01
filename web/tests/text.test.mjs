@@ -764,6 +764,14 @@ test('nextDue：最早那個還沒到的併進或晚點提醒時間；過去的�
   assert.equal(nextDue(null, NOW), null);
 });
 
+// 另一個 AI 查停下原因的最晚時間到了還沒結果，後端就改成 failed 列給你；畫面要照那刻自己重拿。
+test('nextDue：另一個 AI 在查停下原因的，最晚幾點算進去；已經是 failed 的不算', () => {
+  const at = (state, due_at) => ({ state, held: [], snooze: null, you: { kind: 'failed', detail: { checkup: { state: 'checking', due_at } } } });
+  assert.equal(nextDue({ jobs: [at('checking', NOW + 5000), { held: [{ until: NOW + 9000 }] }] }, NOW), NOW + 5000);
+  assert.equal(nextDue({ jobs: [at('failed', NOW + 5000)] }, NOW), null);
+  assert.equal(nextDue({ jobs: [at('checking', NOW - 1), at('checking', null)] }, NOW), null);
+});
+
 test('完成條件：狀態字、版號那句、逐條結果照舊版時那一句', () => {
   assert.deepEqual(['met', 'not_met', 'cant_tell', null, 'odd'].map(criteriaVerdict), ['達到', '沒達到', '看不出來', '還沒判', '還沒判']);
   assert.equal(criteriaHead({ version: 0 }), 'AI 寫在計畫裡的草稿；按〔核准〕時鎖成第 1 版。');

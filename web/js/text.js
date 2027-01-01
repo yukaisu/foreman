@@ -453,12 +453,22 @@ export function heldText(until, now, into) {
   return left > 0 ? `${left} 秒後併進「${into}」` : `正在併進「${into}」`;
 }
 
-// 畫面要在什麼時候自己補抓一次整包：最早那個還沒到的〔併進〕送出時間或晚點提醒時間；都沒有是 null。
+// 另一個 AI 在查停下原因（state 是 checking）那件的字：新面板的卡與原本首頁在做組那一列共用。
+export const CHECKING_SAY = '另一個 AI 在查停下的原因';
+// 「最晚 18:14 有結果」（不是今天的前面接日期）；後端沒給最晚幾點回 null，不畫。
+export function checkingDue(job, now, tz) {
+  const due = job.you?.detail?.checkup?.due_at;
+  return Number.isFinite(due) ? `最晚 ${whenLabel(due, now, tz)} 有結果` : null;
+}
+
+// 畫面要在什麼時候自己補抓一次整包：最早那個還沒到的〔併進〕送出時間、晚點提醒時間，或另一個 AI 查停下原因的最晚時間；都沒有是 null。
 // 晚點提醒到期沒有寫入，後端不會通知；整包平常 2 分鐘才補抓，不補的話最晚晚 2 分鐘才回到等你區。
 export function nextDue(snapshot, now) {
   let at = null;
   for (const j of listOf(snapshot?.jobs)) {
-    const times = [...listOf(j.held).map((x) => x.until), j.snooze?.until, j.card?.wait?.until];
+    // 另一個 AI 在查停下原因的（checking）：到了最晚幾點還沒結果，後端會改成 failed 列給你。
+    const checking = j.state === 'checking' ? j.you?.detail?.checkup?.due_at : null;
+    const times = [...listOf(j.held).map((x) => x.until), j.snooze?.until, j.card?.wait?.until, checking];
     for (const t of times) if (Number.isFinite(t) && t > now && (at === null || t < at)) at = t;
   }
   return at;

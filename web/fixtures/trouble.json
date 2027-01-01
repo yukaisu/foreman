@@ -1,7 +1,7 @@
 {
   "format": 4,
   "scenario": "trouble",
-  "about": "出問題：讀不出來、失敗兩種、AI 沒在跑、還沒有畫面位置的一種等你（關卡沒標種類）、方向確認、補資料、子工作被取消、合併後本機沒更新，加一件 PR 還在檢查、兩件停在跑檢查那格（一個測試都沒跑到、同一個測試第二次不穩），一件做到一半盯著的檔被改了（三處都是最長的字），加上換版沒換成與兩筆系統提醒",
+  "about": "出問題：讀不出來、失敗兩種、AI 沒在跑、還沒有畫面位置的一種等你（關卡沒標種類）、方向確認、補資料、子工作被取消、合併後本機沒更新，加一件 PR 還在檢查、兩件停在跑檢查那格（一個測試都沒跑到、同一個測試第二次不穩），一件做到一半盯著的檔被改了（三處都是最長的字），一件剛停下、另一個 AI 還在查原因（放在做組），加上換版沒換成與兩筆系統提醒",
   "now": 1796781600000,
   "transport": "up",
   "snapshot": {
@@ -343,6 +343,21 @@
         "through": null, "look": null, "lead_plan": false, "label_pass": null, "words": [], "talking": [], "held": [], "intended": null, "delivered": null, "dropped_reason": null, "seen_at": null, "touches_ui": null,
         "approved_waiting_start": false, "merged_into": null, "merged_in": [], "goal": null, "review_pick": null,
         "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B37": {"can": true}, "B21": {"can": true}, "B22": {"can": true}, "B23": {"can": true}, "B71": {"can": true, "check": {"criteria": 2}}}
+      },
+      {
+        "id": 471, "code": null, "version": 4, "changed_at": 1796781000000,
+        "title": "書評頁加上評分分布", "project": "findmybook", "stream": "找書", "moved_from": null,
+        "kind": "work", "parent": null, "children": null, "created_at": 1796436000000,
+        "place": "this_week", "place_since": 1796608800000, "state": "checking",
+        "you": {"kind": "failed", "blocks_ai": true, "since": 1796781000000, "asks": null, "other": null, "more": [], "detail": {"how": "not_finished", "raw": "逾時：這一格跑了 60 分鐘沒交回", "pr_draft": null, "send_back_to": null, "at_merge": false, "why_stopped": "not_finished", "step": "實作", "retry_from": "實作", "count": null, "skip": null, "judged": false, "merge_doubt": null, "checkup": {"state": "checking", "verdict": null, "found": null, "advice": null, "why": null, "due_at": 1796782620000, "held": null}}},
+        "waits_for": null, "ai": {"running": false, "last_output_at": 1796781000000, "run_started_at": null, "doing": null, "blocked": null, "chat_mode": "retry", "retry": null},
+        "snooze": null, "progress": {"track": "work", "at": 2}, "card": null, "pr": null,
+        "grants": {"plan": false, "merge": false, "children_plan": null, "children_merge": null}, "through": null, "look": null, "lead_plan": false, "label_pass": null, "words": [], "talking": [], "held": [],
+        "intended": null, "delivered": null,
+        "dropped_reason": null, "seen_at": null,
+        "touches_ui": null, "approved_waiting_start": false, "merged_into": null, "merged_in": [],
+        "goal": null, "review_pick": null,
+        "buttons": {"B10": {"can": true}, "B11": {"can": true}, "B36": {"can": true}, "B21": {"can": true}, "B22": {"can": true}, "B23": {"can": true}}
       }
     ]
   },
