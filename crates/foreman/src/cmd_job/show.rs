@@ -1,6 +1,6 @@
 //! `foreman job show <編號>`：看一件工作放在哪、停在哪、每一步的經過，最後是 AI 用過的對話與帳號。只讀，不搶鎖。
 
-use super::text::{self, Aside, DeniedItem, Steps};
+use super::text::{self, Aside, DeniedItem, StallItem, Steps};
 use super::{Ctx, no_db, open_reader, report, shell_word};
 use crate::cmd_run::runs_dir;
 use crate::cmd_table::say;
@@ -12,6 +12,7 @@ use crate::store::codes::label;
 use crate::store::read::Reader;
 use crate::store::risk::{self, Origin};
 use crate::store::sorted::ToLook;
+use crate::store::stall;
 use crate::store::{
     HistoryRow, JobId, JobRow, Millis, Read, StoreError, UPGRADE_TABLE, Unreadable,
 };
@@ -348,12 +349,16 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Ok(c) => c,
         Err(e) => return report(ctx, &e),
     };
-    let asides = match asides(&reader, job) {
-        Ok(a) => a,
-        Err(e) => return report(ctx, &e),
-    };
     let runs = match reader.runs(job) {
         Ok(r) => r,
+        Err(e) => return report(ctx, &e),
+    };
+    let now_run = match row.job.status {
+        Status::Running { run, .. } => Some(run),
+        _ => None,
+    };
+    let asides = match asides(&reader, job, &runs, now_run) {
+        Ok(a) => a,
         Err(e) => return report(ctx, &e),
     };
     print_history(
@@ -596,7 +601,8 @@ pub fn unreadable_rest(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
     }
     match reader.history(u.id) {
         Ok(history) => {
-            let asides = match asides(reader, u.id) {
+            // 讀不出狀態也讀不出步驟表：不讀每次執行，沒有看卡住那種紀錄。
+            let asides = match asides(reader, u.id, &[], None) {
                 Ok(a) => a,
                 Err(e) => return report(ctx, &e),
             };
@@ -623,9 +629,32 @@ pub fn unreadable_rest(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
     1
 }
 
-/// 插進歷史的：AI 被擋下的動作與派過的小幫手。
-fn asides(reader: &Reader, job: JobId) -> Result<Vec<(Millis, Aside)>, StoreError> {
-    Ok(text::asides(reader.denials(job)?, reader.helpers(job)?))
+/// 插進歷史的：AI 被擋下的動作、派過的小幫手、另一個 AI 看有沒有卡住（`runs` 每次執行各讀一次；不用看了的不印）。
+/// `now_run` 是工作現在在跑的那次執行，其他狀態 `None`。
+fn asides(
+    reader: &Reader,
+    job: JobId,
+    runs: &[RunRow],
+    now_run: Option<u64>,
+) -> Result<Vec<(Millis, Aside)>, StoreError> {
+    let mut stalls = Vec::new();
+    for r in runs {
+        for row in reader.stall_checks(job, r.run)? {
+            if let Some(shown) = stall::shown(&row) {
+                stalls.push(StallItem {
+                    step: Some(r.step),
+                    live: now_run == Some(r.run),
+                    row,
+                    shown,
+                });
+            }
+        }
+    }
+    Ok(text::asides(
+        reader.denials(job)?,
+        reader.helpers(job)?,
+        stalls,
+    ))
 }
 
 /// 放棄後收尾那一行（`text::tidy_line`）；沒排進過收尾不印。
@@ -869,6 +898,9 @@ fn print_history(
     if asides.iter().any(|(_, a)| matches!(a, Aside::Helper(_))) {
         about.push_str("；「小幫手」是 AI 另外叫來幫忙的 AI");
     }
+    if asides.iter().any(|(_, a)| matches!(a, Aside::Stall(_))) {
+        about.push_str("；「看卡住」是另一個 AI 看這一步有沒有卡住");
+    }
     say(&format!("歷史（誰按的：指令／網頁／程式{about}）："));
     let two = |at: Millis, who: &str, [first, second]: [String; 2]| {
         say(&format!(
@@ -881,6 +913,18 @@ fn print_history(
     let print_aside = |at: Millis, item: &Aside, steps: &Steps| match item {
         Aside::Helper(row) => two(at, "小幫手", text::helper_lines(row, steps, now)),
         Aside::Denied(DeniedItem::One(row)) => two(at, "擋下", text::denied_lines(row, steps)),
+        Aside::Stall(item) => {
+            let lines = text::stall_lines(item, steps, now);
+            let mut lines = lines.iter();
+            if let Some(first) = lines.next() {
+                say(&format!(
+                    "{:>4}  {}  看卡住  {first}",
+                    "",
+                    text::ago(now, at)
+                ));
+            }
+            lines.for_each(|l| say(&format!("{:22}{l}", "")));
+        }
         Aside::Denied(DeniedItem::More { run, left }) => {
             let asks = run_dir(&runs_dir(&ctx.db), job, *run).join(ASKS_FILE);
             say(&format!(

@@ -281,3 +281,62 @@ pub(super) fn write(conn: &mut Connection, w: &StallWrite) -> Result<bool, Store
     tx.commit()?;
     Ok(changed == 1)
 }
+
+/// 給人看的五種（`job show` 歷史、網頁摘要；代號是網頁格式說明那份的正本）。`skipped` 不給人看。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// 響了、還沒派出去（排隊等空位也算：對看的人沒有差別）。
+    Waiting,
+    /// 查的 AI 在看。
+    Looking,
+    /// 看完。
+    Seen,
+    /// 沒看成，`why` 寫原因。
+    NotSeen,
+    /// 這次執行已經看完 `LOOKS_MAX` 次，不再派。
+    Capped,
+}
+
+impl Shown {
+    pub const ALL: [Shown; 5] = [
+        Shown::Waiting,
+        Shown::Looking,
+        Shown::Seen,
+        Shown::NotSeen,
+        Shown::Capped,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Shown::Waiting => "waiting",
+            Shown::Looking => "looking",
+            Shown::Seen => "seen",
+            Shown::NotSeen => "not_seen",
+            Shown::Capped => "capped",
+        }
+    }
+}
+
+/// 這一列給人看的樣子；不用看了（`skipped`）是 `None`。不帶萬用分支：狀態多一種就編不過。
+pub fn shown(c: &StallCheck) -> Option<Shown> {
+    match c.state {
+        State::Todo => Some(Shown::Waiting),
+        State::Running => Some(Shown::Looking),
+        State::Done => Some(Shown::Seen),
+        State::GaveUp => Some(Shown::NotSeen),
+        State::Capped => Some(Shown::Capped),
+        State::Skipped => None,
+    }
+}
+
+/// 最晚幾點有結果：還沒派出去是響的時刻＋最多等多久派出去＋最多看多久，在看是開始看的時刻＋最多看多久；
+/// 其他是 `None`。上限跟巡查用同一份（`store/checkup.rs` 的 `WAIT`、`LIMIT`，`worker/watch/stall_round.rs` 的 `Stalls::new`）。
+pub fn due_at(c: &StallCheck) -> Option<Millis> {
+    use super::checkup::{LIMIT, WAIT};
+    let ms = |d: std::time::Duration| i64::try_from(d.as_millis()).unwrap_or(i64::MAX);
+    match c.state {
+        State::Todo => Some(c.at.saturating_add(ms(WAIT)).saturating_add(ms(LIMIT))),
+        State::Running => Some(c.started_at.unwrap_or(c.at).saturating_add(ms(LIMIT))),
+        State::Done | State::GaveUp | State::Skipped | State::Capped => None,
+    }
+}

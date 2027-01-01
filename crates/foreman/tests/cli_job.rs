@@ -2858,6 +2858,97 @@ fn show_puts_helpers_into_the_history() {
     assert_eq!(whole_history(&p), before);
 }
 
+/// 另一個 AI 看過有沒有卡住的工作整段比對：開頭那句多一種說明、照決定派它去看的時刻插進歷史、第二行起縮排；
+/// 這次執行還在跑、還沒派出去的過了最晚時間照實寫。不用看了的那列不印；沒有任何一列的跟加這一段之前一字不差。
+#[test]
+fn show_puts_stall_looks_into_the_history() {
+    use foreman::store::stall::{Key, Ring, StallWrite, State};
+    use foreman::worker::stall::Look;
+    use store_common::{NOW, started_walk_job};
+    let key = |mark: i64| Key {
+        job: 1,
+        run: 1,
+        ring: Ring::Quiet,
+        mark,
+    };
+    let set = |key, state, now| StallWrite::Set {
+        key,
+        state,
+        look: (state == State::Done).then_some(Look::Stuck),
+        found: (state == State::Done).then(|| "最後是 flock\n之後沒輸出\u{1b}[2J".to_string()),
+        advice: (state == State::Done).then(|| "停掉重做".to_string()),
+        why: None,
+        now,
+    };
+    let make = |p: &Site, looks: bool| {
+        std::fs::create_dir_all(p.db.parent().unwrap()).unwrap();
+        with_writer(&p.db, |h| {
+            h.open_job(started_walk_job("看卡住", false)).unwrap();
+            if !looks {
+                return;
+            }
+            // 看完一次（花 2 分 13 秒）、一段不用看了、一段還沒派出去。
+            let seen = key(NOW - 900_000);
+            assert!(
+                h.stall(StallWrite::Queue {
+                    key: seen,
+                    now: NOW + 1
+                })
+                .unwrap()
+            );
+            assert!(h.stall(set(seen, State::Running, NOW + 2)).unwrap());
+            assert!(h.stall(set(seen, State::Done, NOW + 133_002)).unwrap());
+            let skipped = key(NOW - 800_000);
+            assert!(
+                h.stall(StallWrite::Queue {
+                    key: skipped,
+                    now: NOW + 3
+                })
+                .unwrap()
+            );
+            assert!(h.stall(set(skipped, State::Skipped, NOW + 4)).unwrap());
+            let waiting = key(NOW - 700_000);
+            assert!(
+                h.stall(StallWrite::Queue {
+                    key: waiting,
+                    now: NOW + 5
+                })
+                .unwrap()
+            );
+        });
+    };
+    let p = site("show-stalls");
+    make(&p, true);
+    let place = "第 1 格 plan（執行編號 1）另一個 AI 看有沒有卡住";
+    let want = format!(
+        "\
+歷史（誰按的：指令／網頁／程式；「看卡住」是另一個 AI 看這一步有沒有卡住）：
+   1  某時  程式  開了
+   2  某時  程式  開始走
+   3  某時  程式  第 1 格 plan 開始做（第 1 次進這一格，執行編號 1）
+      某時  看卡住  {place}：15 分 0 秒沒有新動作
+                      看完（花 2 分 13 秒），判斷：卡住了（這是它的看法）
+                      查到：最後是 flock
+                        之後沒輸出 [2J
+                      建議：停掉重做
+      某時  看卡住  {place}：11 分 40 秒沒有新動作
+                      還沒派出去，已經過了預計時間，還沒有結果
+"
+    );
+    assert_eq!(whole_history(&p), want);
+
+    let p = site("show-no-stalls");
+    make(&p, false);
+    // 這一段是加看卡住之前的程式印的原文，不要照新的輸出改。
+    let before = "\
+歷史（誰按的：指令／網頁／程式）：
+   1  某時  程式  開了
+   2  某時  程式  開始走
+   3  某時  程式  第 1 格 plan 開始做（第 1 次進這一格，執行編號 1）
+";
+    assert_eq!(whole_history(&p), before);
+}
+
 /// 上面的統籌工作勾著〔子線計畫審過就直接做〕：拿掉標記不說「照舊停下等使用者核准」；沒勾時照說。
 #[test]
 fn taking_the_mark_off_under_a_ticked_lead_does_not_promise_a_stop() {
