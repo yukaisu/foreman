@@ -35,6 +35,18 @@ pub(in crate::store) fn named(conn: &Connection, said: &str) -> Result<String, S
     Ok(known(conn, said)?.unwrap_or_else(|| said.to_string()))
 }
 
+/// 查的時候給的名字在不在登記的清單裡：在的回現在的名字（舊名字、舊代號也認），一條都沒登記過時回原字，
+/// 名單外是 `None`。跟 `named` 分開：`named` 遇到名單外照原字回，分不出打錯與舊工作寫的名單外名字。
+pub(in crate::store) fn listed(
+    conn: &Connection,
+    said: &str,
+) -> Result<Option<String>, StoreError> {
+    if none_yet(conn)? {
+        return Ok(Some(said.to_string()));
+    }
+    known(conn, said)
+}
+
 /// 這個舊名字或舊代號現在算哪條。
 fn old(conn: &Connection, said: &str) -> Result<Option<String>, StoreError> {
     let sql = "SELECT mainline FROM mainline_olds WHERE label = ?1 OR code = ?1";
