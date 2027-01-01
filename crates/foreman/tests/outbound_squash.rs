@@ -1,6 +1,6 @@
 //! 推之前把還沒推的提交壓成一顆（`github/push.rs` 的 `squash_unpushed`）：AI 第一輪寫進誘餌、第二輪刪掉，
 //! 推上去的分支歷史裡每一顆都找不到它；衝突解完那顆帶的主分支那個照樣是壓出來那顆的上一個；
-//! 壓完下一輪取回照常（`ai-head` 跟著換）；在每個小步驟之間被砍、重來結果一樣。
+//! 壓完下一輪取回照常（`ai-head` 跟著換）；在每個小步驟之間被砍、重來結果一樣，改按〔送回去修〕也照常推得上去。
 //! 衝突解完那顆（兩個上一個，走 `--remerge-diff`）裡 AI 寫的誘餌照樣查到；合併那格自己併、還沒推上去的那顆不被壓掉
 //! （合併那格靠它的編號認版本）。
 //!
@@ -230,4 +230,159 @@ fn squashing_crashed_anywhere_ends_the_same() {
         k += 1;
     }
     assert!(k > 3, "壓成一顆該經過好幾個 mark，只有 {k}");
+}
+
+/// 壓成一顆每個小步驟之間被砍，接著不重來、按〔送回去修〕：AI 又改了內容、取回、推分支都要過，
+/// 推上去的是新內容、記號收乾淨，誘餌照樣不在遠端歷史裡。不數顆數：被砍在推完之後那一點，遠端本來就會多一顆。
+#[test]
+fn squashing_crashed_anywhere_then_sent_back_still_pushes() {
+    let mut k = 1;
+    loop {
+        let s = site(&format!("sq-back-{k}"));
+        wrote_then_removed(&s);
+        set_ref(&s.control(1), REF_COLLECTED, &rev(&s, "HEAD")).unwrap();
+        let seen = Cell::new(0);
+        let r = act_with(&s.gh_order(1, 6, "push-branch", None, &[]), &mut |_| {
+            seen.set(seen.get() + 1);
+            if seen.get() == k {
+                Err("被砍了".to_string())
+            } else {
+                Ok(())
+            }
+        });
+        let hit = seen.get() >= k;
+        if !hit {
+            assert_passed(r.unwrap());
+            break;
+        }
+        assert!(r.is_err(), "第 {k} 個 mark 回錯卻沒停：{r:?}");
+        // 送回去修：AI 又改一次。
+        std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 7; }\n").unwrap();
+        let got = s.act(1, 7, "collect-changes");
+        assert!(
+            matches!(got, ProgramOutcome::Passed { .. }),
+            "第 {k} 個：取回 {got:?}"
+        );
+        let got = s.gh_act(&s.gh_order(1, 8, "push-branch", None, &[]));
+        assert!(
+            matches!(got, ProgramOutcome::Passed { .. }),
+            "第 {k} 個：推分支 {got:?}"
+        );
+        let control = s.control(1);
+        let pushed = s.remote_branch(BRANCH).unwrap();
+        assert_eq!(rev(&s, "HEAD"), pushed, "第 {k} 個");
+        let file = sh_git(&s.remote, &["show", &format!("{pushed}:src/lib.rs")]);
+        assert_eq!(file, "pub fn a() { 7; }\n", "第 {k} 個");
+        let log = sh_git(&s.remote, &["log", "-p", BRANCH, "--not", "main"]);
+        assert!(!log.contains(MARK), "第 {k} 個：誘餌在推上去的歷史裡");
+        assert_eq!(
+            read_ref(&control, REF_AI_HEAD).unwrap().as_deref(),
+            Some(pushed.as_str()),
+            "第 {k} 個"
+        );
+        assert_eq!(
+            read_ref(&control, "refs/foreman/squash-from").unwrap(),
+            None,
+            "第 {k} 個"
+        );
+        k += 1;
+    }
+    assert!(k > 3, "壓成一顆該經過好幾個 mark，只有 {k}");
+}
+
+/// 換版前就卡住的工作：補完 `ai-head` 之後、刪記號之前被砍，舊版的取回不收拾，已經在壓出來那顆上又存了一顆。
+/// 換新版之後推分支要認得出補過了（`ai-head` 已經不是舊 HEAD）、刪記號照常推。
+#[test]
+fn a_job_stuck_before_the_upgrade_after_the_ai_head_was_fixed_still_pushes() {
+    let s = site("sq-old-stuck");
+    wrote_then_removed(&s);
+    let control = s.control(1);
+    let old = rev(&s, "HEAD");
+    // 停在 push:squash-ai-head：分支與 ai-head 都換到 S，記號還在。
+    let r = act_with(&s.gh_order(1, 6, "push-branch", None, &[]), &mut |m| {
+        if m == "push:squash-ai-head" {
+            Err("被砍了".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(
+        read_ref(&control, "refs/foreman/squash-from").unwrap(),
+        Some(old.clone())
+    );
+    // 舊版取回：不看記號，照常在 S 上存一顆。
+    sh_git(&control, &["update-ref", "-d", "refs/foreman/squash-from"]);
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 7; }\n").unwrap();
+    assert_passed(s.act(1, 7, "collect-changes"));
+    set_ref(&control, "refs/foreman/squash-from", &old).unwrap();
+    assert_passed(s.gh_act(&s.gh_order(1, 8, "push-branch", None, &[])));
+    let pushed = s.remote_branch(BRANCH).unwrap();
+    assert_eq!(rev(&s, "HEAD"), pushed);
+    assert_eq!(
+        read_ref(&control, "refs/foreman/squash-from").unwrap(),
+        None
+    );
+    let log = sh_git(&s.remote, &["log", "-p", BRANCH, "--not", "main"]);
+    assert!(!log.contains(MARK), "誘餌在推上去的歷史裡");
+}
+
+/// 停在 `push:squashed` 之後送回去修，取回收拾到一半又被砍：要回錯（正式環境被砍不寫結果、控制程式重派），不能變成那句說明。
+#[test]
+fn cut_while_collect_finishes_the_squash_is_retried_not_stopped() {
+    let s = site("sq-cut-collect");
+    wrote_then_removed(&s);
+    let r = act_with(&s.gh_order(1, 6, "push-branch", None, &[]), &mut |m| {
+        if m == "push:squashed" {
+            Err("被砍了".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(r.is_err(), "{r:?}");
+    std::fs::write(s.ai(1).join("src/lib.rs"), "pub fn a() { 7; }\n").unwrap();
+    let got = act_with(&s.order(1, 7, "collect-changes"), &mut |m| {
+        if m == "push:squash-ai-head" {
+            Err("被砍了".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(got.is_err(), "被砍在取回的收拾裡卻回了結果：{got:?}");
+}
+
+/// 分支換到 S 之後被別的東西換成內容不同的一顆、`ai-head` 還是舊 HEAD：說不出發生什麼，推分支與取回都停下，記號留著。
+#[test]
+fn an_unexplained_half_squash_still_stops() {
+    let s = site("sq-unclear");
+    wrote_then_removed(&s);
+    let control = s.control(1);
+    let old = rev(&s, "HEAD");
+    let r = act_with(&s.gh_order(1, 6, "push-branch", None, &[]), &mut |m| {
+        if m == "push:squashed" {
+            Err("被砍了".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(r.is_err(), "{r:?}");
+    // 別的東西在 S 上動了分支（內容不同），ai-head 還是舊 HEAD。
+    std::fs::write(control.join("src/lib.rs"), "pub fn a() { 9; }\n").unwrap();
+    sh_git(&control, &["commit", "-qam", "someone else"]);
+    let got = act_with(&s.gh_order(1, 7, "push-branch", None, &[]), &mut |_| Ok(()));
+    assert!(
+        got.as_ref()
+            .is_err_and(|e| e.contains("AI 那份記的還是舊的")),
+        "推分支 {got:?}"
+    );
+    assert_eq!(
+        read_ref(&control, "refs/foreman/squash-from").unwrap(),
+        Some(old.clone())
+    );
+    let got = s.act(1, 8, "collect-changes");
+    assert!(matches!(got, ProgramOutcome::Broken { .. }), "取回 {got:?}");
+    assert_eq!(
+        read_ref(&control, "refs/foreman/squash-from").unwrap(),
+        Some(old)
+    );
 }

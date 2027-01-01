@@ -75,8 +75,6 @@ const ONE: &str = "GITHUB_RANDOM_ONE";
 /// 碰到還沒修的錯時改走哪條路。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Instead {
-    /// 不按〔送回去修〕。
-    NotSentBack,
     /// 不按重試，把還沒收進來的從 PR 拿掉。
     TakenOut,
 }
@@ -90,26 +88,17 @@ struct Skip {
     hit: fn(&Site) -> bool,
 }
 
-const SKIPS: &[Skip] = &[
-    Skip {
-        instead: Instead::NotSentBack,
-        what: "推分支把提交壓成一個、還沒做完就送回去修",
-        why: "AI 又改了內容，之後推分支每次都說「壓成一顆做到一半……內容卻不一樣」，或取回每次都說「AI 那份沒跟上」，重試沒有用。改成重來，或留著別人那段",
-        // 看狀態、不看停在哪一步：重來時停在更前面的步驟，這個記號還在，一樣會卡住。
-        hit: |s| read_ref(&s.control(1), REF_SQUASH_FROM).unwrap().is_some(),
+const SKIPS: &[Skip] = &[Skip {
+    instead: Instead::TakenOut,
+    what: "使用者從 PR 拿掉提交之後又有人推，PR 跟控制程式那份分岔，照停下的字重試",
+    why: "合併只寫「看過 PR 上的提交再按重試」、舊步驟表的等檢查只寫「先不往下」，都沒寫要先拿掉新推的那幾個，重試每次都停在同一句。改成從 PR 拿掉",
+    // 只看狀態、不看字：#482 那個錯停下的是同一句，那時兩邊沒有分岔，不能一起跳過。
+    hit: |s| {
+        let pr = seen(&s.remote, &format!("refs/heads/{BRANCH}"));
+        let ours = seen(&s.control(1), "HEAD");
+        !ours.commits.contains(&pr.head) && !pr.commits.contains(&ours.head)
     },
-    Skip {
-        instead: Instead::TakenOut,
-        what: "使用者從 PR 拿掉提交之後又有人推，PR 跟控制程式那份分岔，照停下的字重試",
-        why: "合併只寫「看過 PR 上的提交再按重試」、舊步驟表的等檢查只寫「先不往下」，都沒寫要先拿掉新推的那幾個，重試每次都停在同一句。改成從 PR 拿掉",
-        // 只看狀態、不看字：#482 那個錯停下的是同一句，那時兩邊沒有分岔，不能一起跳過。
-        hit: |s| {
-            let pr = seen(&s.remote, &format!("refs/heads/{BRANCH}"));
-            let ours = seen(&s.control(1), "HEAD");
-            !ours.commits.contains(&pr.head) && !pr.commits.contains(&ours.head)
-        },
-    },
-];
+}];
 /// 每一列碰到幾次。
 type Skipped = [u64; SKIPS.len()];
 
@@ -188,7 +177,7 @@ impl At {
 }
 
 /// 數幾次的那幾件事，照這個順序印。
-const COUNTED: [&str; 9] = [
+const COUNTED: [&str; 10] = [
     "中途被關掉",
     "主分支往前走",
     "別人推提交",
@@ -198,6 +187,7 @@ const COUNTED: [&str; 9] = [
     "從第一次推分支就開始出狀況的組合",
     "第一次推分支時被關掉",
     "第一次開 PR 時被關掉",
+    "壓成一顆做到一半時送回去修",
 ];
 const CUT: usize = 0;
 const MAIN: usize = 1;
@@ -208,6 +198,7 @@ const SWAPPED: usize = 5;
 const EARLY: usize = 6;
 const CUT_PUSH: usize = 7;
 const CUT_OPEN: usize = 8;
+const SENT_BACK_HALF_SQUASHED: usize = 9;
 type Tally = [u64; COUNTED.len()];
 
 /// 別人推的一個提交。只有使用者自己做的事（拿掉、照停下的字貼指令放回去）會改這份紀錄，程式做的不改：改了檢查就跟著錯。
@@ -666,9 +657,9 @@ impl Walk {
     /// 照停下的字做。認的是原因裡的字：改了那些字要同步改這裡；認不出來的一律當「重試」。
     fn obey(&mut self, reason: &str) -> Result<(), String> {
         if reason.contains("從 PR 拿掉了，先不推回去") {
-            // 還沒選過：一半不要、一半要留。送不回去修（跳過清單）就只能留。
+            // 還沒選過：一半不要、一半要留。
             let drop_it = self.rng.chance(50) && !self.dropping;
-            if drop_it && !self.skip(Instead::NotSentBack) {
+            if drop_it {
                 self.dropping = true;
                 let had = seen(&self.s.control(1), "HEAD").commits;
                 for o in &mut self.others {
@@ -692,8 +683,7 @@ impl Walk {
         }
         let at = reason.find("按〔送回去修〕");
         if at.is_some_and(|i| !reason[..i].ends_with("不要")) {
-            self.fix_at_gate =
-                self.send_back() == Some(At::WaitCi) && reason.contains("〔退回去修〕");
+            self.fix_at_gate = self.send_back() == At::WaitCi && reason.contains("〔退回去修〕");
             return Ok(());
         }
         if matches!(self.at, At::WaitCi | At::Merge) && self.skip(Instead::TakenOut) {
@@ -758,19 +748,22 @@ impl Walk {
         }
     }
 
-    /// 按〔送回去修〕；回走到哪，在跳過清單上就不按、改成重來。
+    /// 按〔送回去修〕；回走到哪。
     /// 合併那格按一次只退到等檢查，卡上有使用者說過的話時才直接交給 AI。
-    fn send_back(&mut self) -> Option<At> {
-        if self.skip(Instead::NotSentBack) {
-            return None;
-        }
+    fn send_back(&mut self) -> At {
         self.tally[SENT_BACK] += 1;
+        if read_ref(&self.s.control(1), REF_SQUASH_FROM)
+            .unwrap()
+            .is_some()
+        {
+            self.tally[SENT_BACK_HALF_SQUASHED] += 1;
+        }
         self.at = match self.at {
             At::Merge if self.rng.chance(50) => At::WaitCi,
             _ => At::Ai,
         };
         self.note(format!("使用者按〔送回去修〕，到{}", self.at.name()));
-        Some(self.at)
+        self.at
     }
 
     // ───── 每一步的檢查 ─────
