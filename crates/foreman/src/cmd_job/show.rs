@@ -89,12 +89,20 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
         Ok(v) => v,
         Err(e) => return report(ctx, &e),
     };
+    // 沒登記子專案的專案、指揮線，那格整個不出現。
+    let sub = match reader.sub_of(job) {
+        Ok(sub) => sub.map(|s| text::sub(&row.project, &s)),
+        Err(e) => return report(ctx, &e),
+    };
     let mut head = vec![
         format!("專案 {}", row.project),
         text::stream(row.stream.as_deref()),
+    ];
+    head.extend(sub);
+    head.extend([
         format!("步驟表 {name}{version}"),
         format!("開於 {}", text::ago(now, row.created_at)),
-    ];
+    ]);
     head.extend(
         row.waiting_since
             .filter(|_| read.wrap_up.is_none())
@@ -556,10 +564,16 @@ pub fn unreadable_rest(ctx: &Ctx, reader: &Reader, u: &Unreadable) -> u8 {
     }
     say(&format!("原因：{}", u.error));
     let now = super::now();
+    // 讀不出狀態的照樣分得出子專案：只看專案、標題、挑過的。
+    let sub = match reader.sub_of(u.id) {
+        Ok(sub) => sub.map(|s| format!(" · {}", text::sub(&u.project, &s))),
+        Err(e) => return report(ctx, &e),
+    };
     say(&format!(
-        "專案 {} · {} · 開於 {}",
+        "專案 {} · {}{} · 開於 {}",
         u.project,
         text::stream(u.stream.as_deref()),
+        sub.unwrap_or_default(),
         text::ago(now, u.created_at)
     ));
     if let Some(from) = &u.moved_from {

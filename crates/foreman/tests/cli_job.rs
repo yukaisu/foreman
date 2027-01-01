@@ -3243,3 +3243,178 @@ fn a_mainline_is_not_registered_by_mistake_or_by_a_job() {
     assert_ne!(o.code, Some(0), "工作裡的 AI 登記得了：{}", o.out);
     assert_eq!(store_common::dump(&p.db), before, "不收卻寫了");
 }
+
+/// 登記子專案之後，開好那句與 `job show` 第二行多子專案那格，分得出怎麼分到的；指揮線兩處都不印。
+/// 分不出來而那個專案要自己選、挑的不在名單上、指揮線挑了、專案沒登記子專案卻挑了，都不開、資料檔沒變。
+#[test]
+fn a_new_job_says_which_subproject_it_took() {
+    let p = site("subproject");
+    let db = p.db.display().to_string();
+    let start = |n: i32| format!("。要它動：foreman job start {n} --seen 1 --db {db}");
+    let table = demo();
+    let new = |project: &str, title: &str, more: &[&str], code: i32| {
+        let mut args = vec!["job", "new", table.to_str().unwrap(), "--title", title];
+        args.extend(["--given", "extra=false", "--project", project]);
+        let o = p.run(&[&args, more].concat());
+        assert_eq!(o.code, Some(code), "{title} {more:?}：{}{}", o.out, o.err);
+        o.out
+    };
+    let show = |job: &str| {
+        let o = p.run(&["job", "show", job]);
+        assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+        o.out.lines().nth(1).unwrap_or("").to_string()
+    };
+
+    // 還沒登記子專案：開好那句與 job show 跟沒有這功能時一樣。
+    let out = new("shop", "改首頁", &[], 0);
+    assert_eq!(
+        out.lines().next().unwrap(),
+        format!(
+            "開好了：工作 1「改首頁」，還沒決定哪週做、還沒開始（第 1 版）{}",
+            start(1)
+        )
+    );
+    assert!(!show("1").contains("子專案"), "{}", show("1"));
+    let lone =
+        |project: &str| format!("沒有開：「{project}」沒有登記子專案，拿掉 --sub 再下一次\n");
+    assert_eq!(new("shop", "改首頁", &["--sub", "admin"], 1), lone("shop"));
+    // 空白的（含全形空白）在碰資料檔之前就擋。
+    let before = store_common::dump(&p.db);
+    for blank in ["", "　", "  "] {
+        let mut args = vec!["job", "new", table.to_str().unwrap(), "--title", "改首頁"];
+        args.extend([
+            "--given",
+            "extra=false",
+            "--project",
+            "shop",
+            "--sub",
+            blank,
+        ]);
+        let o = p.run(&args);
+        assert_eq!(
+            (o.code, o.err.trim()),
+            (Some(2), "子專案（--sub）不能是空白"),
+            "{blank:?}：{}",
+            o.out
+        );
+    }
+    assert_eq!(store_common::dump(&p.db), before, "空白的 --sub 寫了資料檔");
+
+    let set = |args: &[&str]| {
+        let o = p.run(&[&["subproject", "set"], args].concat());
+        assert_eq!(o.code, Some(0), "{args:?}：{}{}", o.out, o.err);
+    };
+    set(&["shop", "admin", "--scope", "admin-*"]);
+    set(&["shop", "main", "--rest"]);
+    set(&["shop", "prep", "--project", "tools"]);
+
+    let head = |n: i32, title: &str, sub: &str| {
+        format!(
+            "開好了：工作 {n}「{title}」，{sub}，還沒決定哪週做、還沒開始（第 1 版）{}",
+            start(n)
+        )
+    };
+    for (n, project, title, more, sub) in [
+        (
+            2,
+            "shop",
+            "feat(admin-login): 改登入",
+            &[][..],
+            "子專案 admin（照標題分的）",
+        ),
+        (3, "shop", "改首頁", &[], "子專案 main（其他都算這個）"),
+        (
+            4,
+            "shop",
+            "改首頁",
+            &["--sub", " admin "],
+            "子專案 admin（你選的）",
+        ),
+        (5, "tools", "換工具", &[], "子專案 shop／prep（照專案分的）"),
+    ] {
+        let out = new(project, title, more, 0);
+        let first = out.lines().next().unwrap();
+        assert_eq!(first, head(n, title, sub), "{out}");
+    }
+    assert!(show("1").contains(" · 子專案 main · "), "{}", show("1"));
+    assert!(show("2").contains(" · 子專案 admin · "), "{}", show("2"));
+    assert!(
+        show("5").contains(" · 子專案 shop／prep · "),
+        "{}",
+        show("5")
+    );
+    // 只有挑的存起來；照標題、照專案、其他都算這個的不存，分法改了跟著變。
+    let conn = rusqlite::Connection::open(&p.db).unwrap();
+    let stored = |id: i64| -> Option<String> {
+        let sql = "SELECT sub FROM jobs WHERE id = ?1";
+        conn.query_row(sql, [id], |r| r.get(0)).unwrap()
+    };
+    let all_stored: Vec<Option<String>> = (1..=5).map(stored).collect();
+    assert_eq!(
+        all_stored,
+        [None, None, None, Some("admin".to_string()), None]
+    );
+    set(&["shop", "prep", "--scope", "admin-*"]);
+    assert!(show("2").contains(" · 子專案 prep · "), "{}", show("2"));
+    // 別的專案沒登記子專案：開好那句照舊。
+    let out = new("other", "改首頁", &[], 0);
+    assert_eq!(
+        out.lines().next().unwrap(),
+        format!(
+            "開好了：工作 6「改首頁」，還沒決定哪週做、還沒開始（第 1 版）{}",
+            start(6)
+        )
+    );
+
+    let before = store_common::dump(&p.db);
+    set(&["shop", "main", "--rest-ask"]);
+    let after_set = store_common::dump(&p.db);
+    assert_ne!(before, after_set);
+    let all = "\n      現有：admin、main、prep\n";
+    let none = format!(
+        "沒有開：「shop」這件分不出是哪個子專案。加 --sub <子專案> 再下一次，並告訴使用者選了哪個。{all}"
+    );
+    assert_eq!(new("shop", "改首頁", &[], 1), none);
+    let wrong = format!(
+        "沒有開：「shop」沒有叫「nope」的子專案。改 --sub <子專案> 再下一次，並告訴使用者選了哪個。{all}"
+    );
+    assert_eq!(new("shop", "改首頁", &["--sub", "nope"], 1), wrong);
+    // 整個算 shop 的專案，名單看 shop 的。
+    assert_eq!(new("tools", "換工具", &["--sub", "nope"], 1), wrong);
+    assert_eq!(
+        new("other", "改首頁", &["--sub", "admin"], 1),
+        lone("other")
+    );
+
+    let lead = p.dir.join("lead.toml");
+    let text = "format = 12\nname = \"lead\"\ntitle = \"統籌\"\n\n[[step]]\nid = \"run\"\nkind = \"children\"\nopen = true\n";
+    std::fs::write(&lead, text).unwrap();
+    let lead_new = |more: &[&str], code: i32| {
+        let args = [
+            "job",
+            "new",
+            lead.to_str().unwrap(),
+            "--project",
+            "shop",
+            "--title",
+            "統籌",
+        ];
+        let o = p.run(&[&args[..], more].concat());
+        assert_eq!(o.code, Some(code), "{more:?}：{}{}", o.out, o.err);
+        o.out
+    };
+    assert_eq!(
+        lead_new(&["--sub", "admin"], 1),
+        "沒有開：指揮線沒有子專案，拿掉 --sub 再下一次\n"
+    );
+    assert_eq!(
+        store_common::dump(&p.db),
+        after_set,
+        "說沒有開，資料檔卻變了"
+    );
+    // 指揮線不問要不要自己選，開好那句與 job show 都不印子專案。
+    let out = lead_new(&[], 0);
+    assert!(out.starts_with("開好了：工作 7「統籌」"), "{out}");
+    assert!(!out.lines().next().unwrap().contains("子專案"), "{out}");
+    assert!(!show("7").contains("子專案"), "{}", show("7"));
+}

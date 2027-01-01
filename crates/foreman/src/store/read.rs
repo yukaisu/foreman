@@ -55,7 +55,7 @@ pub(super) const RUN_COLUMNS: &str = "job_id, run, step, entry, started_at, ende
 const JOB_COLUMNS: &str = "id, version, project, title, fingerprint, state, not_before, \
      waiting_since, parent_job, parent_step, moved_from, created_at, updated_at, place, place_since, \
      started, stream, dropped_reason, merged_into, parent_run, parent_index, purpose, about, risk_why, \
-     issue, depth, work_type, came_from";
+     issue, depth, work_type, came_from, sub";
 
 const UPGRADE_COLUMNS: &str =
     "job_id, table_name, to_version, preview, summary, at, again_of, skipped";
@@ -775,6 +775,31 @@ impl Reader {
     /// 全部登記過的主線，與主線空白、寫的不是現在名字的工作。
     pub fn mainlines(&self) -> Result<(Vec<super::MainlineRow>, Vec<super::OffLine>), StoreError> {
         super::apply::mainline::list(&self.conn)
+    }
+
+    /// 這件工作分到哪個子專案；指揮線、沒登記子專案的專案是 `None`。規則在 `subproject.rs`。
+    pub fn sub_of(&self, job: JobId) -> Result<Option<super::Sub>, StoreError> {
+        super::apply::subproject::of_job(&self.conn, job)
+    }
+
+    /// 這個專案、這個標題（與挑的）開成工作會分到哪個子專案；開之前問，跟寫進去之後 `sub_of` 讀的同一套規則。
+    pub fn sub_for(
+        &self,
+        project: &str,
+        title: &str,
+        picked: Option<&str>,
+    ) -> Result<Option<super::Sub>, StoreError> {
+        super::apply::subproject::sub_for(&self.conn, project, title, picked)
+    }
+
+    /// 一個專案（或它整個歸到的專案）登記過的子專案名，照登記先後；沒登記是空的。
+    pub fn sub_names(&self, project: &str) -> Result<Vec<String>, StoreError> {
+        super::apply::subproject::names(&self.conn, project)
+    }
+
+    /// 每個子專案的規則與幾件（`subproject list`）。
+    pub fn subprojects(&self) -> Result<Vec<super::SubprojectRow>, StoreError> {
+        super::apply::subproject::list(&self.conn)
     }
 
     /// 全部登記的專案，照名字排。
@@ -2810,6 +2835,7 @@ struct RawRow {
     depth: Option<String>,
     work_type: Option<String>,
     came_from: Option<JobId>,
+    sub: Option<String>,
     code: Option<String>,
 }
 
@@ -2843,6 +2869,7 @@ impl RawRow {
             depth: self.depth,
             work_type: self.work_type,
             came_from: self.came_from,
+            sub: self.sub,
             code: self.code,
             error,
         }
@@ -2880,6 +2907,7 @@ fn raw_row(r: &Row) -> rusqlite::Result<RawRow> {
         depth: r.get(25)?,
         work_type: r.get(26)?,
         came_from: r.get(27)?,
+        sub: r.get(28)?,
         code: None, // 在 `job_codes`，由 `read_one` 補
     })
 }

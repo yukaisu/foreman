@@ -212,6 +212,8 @@ fn store_error_name(e: &StoreError) -> &'static str {
         StoreError::SettledLeft(_) => "SettledLeft",
         StoreError::Unsorted { .. } => "Unsorted",
         StoreError::Lent { .. } => "Lent",
+        StoreError::NoSub { .. } => "NoSub",
+        StoreError::SubprojectRefused(_) => "SubprojectRefused",
     }
 }
 
@@ -344,9 +346,16 @@ fn store_section_names_every_store_error() {
             job: 1,
             taken_at: 0,
         },
+        StoreError::NoSub {
+            project: "p".to_string(),
+            given: "s".to_string(),
+            all: Vec::new(),
+            why: foreman::store::NoSubWhy::NotListed,
+        },
+        StoreError::SubprojectRefused("x".to_string()),
     ];
     let names: BTreeSet<&str> = all.iter().map(store_error_name).collect();
-    assert_eq!(names.len(), 52, "資料檔每種錯要各一件");
+    assert_eq!(names.len(), 54, "資料檔每種錯要各一件");
     let store = section(&doc(), "### 資料檔出錯時");
     let missing: Vec<&&str> = names
         .iter()

@@ -42,9 +42,10 @@ use super::{
     LookAct, MainlineDone, MainlineSet, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade,
     OpenChildren, OpenDigest, Opened, Opening, PaceWrite, PickAct, Project, Publish,
     PublishOutcome, Published, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct, Reopening,
-    SeenWrite, SettleAct, Settled, SettledDone, SettledWrite, StoreError, SwitchAct, SwitchBack,
-    TableRefusal, TakeBackAct, TidyState, TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone,
-    UpgradeOpening, UpgradeWrite, WaitDone, WaitWrite, Words, apply, probe,
+    SeenWrite, SettleAct, Settled, SettledDone, SettledWrite, StoreError, SubprojectDone,
+    SubprojectSet, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite,
+    TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, WaitDone,
+    WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -200,6 +201,11 @@ enum Request {
     SetMainline(
         Box<MainlineSet>,
         SyncSender<Result<MainlineDone, StoreError>>,
+    ),
+    /// 登記子專案（規則在 `subproject.rs`）。不動工作：分法現算，所以不發通知。只有人會做。
+    SetSubproject(
+        Box<SubprojectSet>,
+        SyncSender<Result<SubprojectDone, StoreError>>,
     ),
     /// 專案自動開的小修改回要等你按〔開始〕；回有沒有這個專案。只有人會做。
     AutoStartOff(String, SyncSender<Result<bool, StoreError>>),
@@ -779,6 +785,11 @@ impl Handle {
         self.ask(|reply| Request::SetMainline(Box::new(act), reply))
     }
 
+    /// 登記一個子專案：沒有就建，有就加上字、整個專案、「其他都算這個」。
+    pub fn set_subproject(&self, act: SubprojectSet) -> Result<SubprojectDone, StoreError> {
+        self.ask(|reply| Request::SetSubproject(Box::new(act), reply))
+    }
+
     /// 專案自動開的小修改回要等你按〔開始〕；沒登記過的專案回 `false`、什麼都不寫。
     /// 刻意沒有打開的那一支：打開是先同意，指令不能做（`tests/merge_on_web.rs`）；測試直接寫資料檔。
     pub fn auto_start_off(&self, project: &str) -> Result<bool, StoreError> {
@@ -1225,6 +1236,11 @@ fn serve(
                 };
                 out.answer(&mut conn, reply, result, told);
             }
+            Request::SetSubproject(act, reply) => {
+                // 不動工作：沒挑過的工作照標題現算，畫面重讀就是新的分法。
+                let result = apply::subproject::set(&mut conn, &act);
+                out.answer(&mut conn, reply, result, |_| Vec::new());
+            }
             Request::AutoStartOff(project, reply) => {
                 let sql = "UPDATE projects SET auto_start = 0 WHERE name = ?1";
                 let hit = conn.execute(sql, [project]);
@@ -1589,6 +1605,7 @@ impl Request {
             | Request::WebOff(..)
             | Request::AddKey(..)
             | Request::SetMainline(..)
+            | Request::SetSubproject(..)
             | Request::AutoStartOff(..)
             | Request::ProjectOutputs(..)
             // 只有使用者開著的編輯器分頁或本人在終端機會下。
@@ -1675,6 +1692,7 @@ impl Request {
             | Request::DropTrial(..)
             | Request::SetProject(..)
             | Request::SetMainline(..)
+            | Request::SetSubproject(..)
             | Request::AutoStartOff(..)
             | Request::ProjectOutputs(..)
             | Request::Loan(..)
@@ -2580,6 +2598,8 @@ fn write_job(
     check_published(tx, &p.table.name, &f.snapshot.fingerprint, f.listed)?;
     // 開工作一定有主線：寫進 jobs 只有這一處，哪條路都繞不過。拿掉 tests/mainline_ways.rs 會紅。
     let stream = apply::mainline::settle(tx, f.project, f.stream)?;
+    // 挑的子專案要在名單上、指揮線不能有，同樣只有這一處。拿掉 tests/subproject.rs 會紅。
+    let sub = apply::subproject::checked(tx, f.project, f.brief.sub.as_deref(), p.table.leads())?;
     // 標題會進主分支的提交訊息，GitHub 照著關單。`job new` 打的先擋過了；程式自己開的（剩下的事、子工作、舊看板）在這裡改寫。
     // 拿掉這段，tests/leftovers_auto.rs、engine_children.rs、cli_board.rs、pr_issue.rs 各有一支會紅。
     let project = super::read::project_in(tx, f.project)?;
@@ -2611,8 +2631,8 @@ fn write_job(
     tx.execute(
         "INSERT INTO jobs (version, project, title, fingerprint, state, not_before, moved_from, \
          waiting_since, place, place_since, started, created_at, updated_at, stream, \
-         parent_job, parent_step, parent_run, parent_index, purpose, about, risk_why, issue, know, depth, work_type, came_from) \
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+         parent_job, parent_step, parent_run, parent_index, purpose, about, risk_why, issue, know, depth, work_type, came_from, sub) \
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
         params![
             f.project,
             title,
@@ -2636,7 +2656,8 @@ fn write_job(
             f.brief.know,
             f.brief.depth,
             work_type,
-            f.brief.came_from
+            f.brief.came_from,
+            sub
         ],
     )?;
     let id = tx.last_insert_rowid();

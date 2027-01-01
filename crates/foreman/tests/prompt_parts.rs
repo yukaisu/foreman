@@ -212,6 +212,7 @@ fn brief(purpose: &str, about: &str, why: &str) -> Brief {
         depth: None,
         work_type: None,
         came_from: None,
+        sub: None,
     }
 }
 
