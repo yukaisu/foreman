@@ -155,6 +155,7 @@ test('外面已經用 flock 包著這支（沒帶環境變數）：認得是自�
   const lock = freshLock();
   const env = { ...process.env, FOREMAN_BROWSER_LOCK: lock, FOREMAN_PLAYWRIGHT: pw, HOME: root, FOREMAN_BROWSER_TICK: '1' };
   for (const k of ['GITHUB_ACTIONS', 'FOREMAN_BROWSER_HELD_BY', 'FOREMAN_BROWSER_STUCK']) delete env[k];
+  // 秒數只防卡死：認不出外面已經握著時，它會排自己兩小時
   const r = spawnSync('flock', [lock, process.execPath, CHECK.pathname, '--self-test'], { env, encoding: 'utf8', timeout: 20_000 });
   assert.match(r.stdout, /launch/, r.stderr);
   assert.ok(!r.stderr.includes('排隊'), r.stderr);
