@@ -278,3 +278,32 @@ fn concluding_gets_every_question_asked_in_any_version() {
     );
     assert!(last.contains("他沒回的不算同意"), "{last}");
 }
+
+/// 看法的格式兩輪都不合格（兩個選項都標建議，請補那輪照樣交一樣的）：不照收，停在沒做完那張卡，
+/// 原因寫得出請補過、缺的是看法的哪一題哪裡，〔重試〕從這一格重來。拿掉 `gave::check` 查看法那段，這支紅。
+#[test]
+fn a_bad_opinion_twice_stops_and_says_what_is_missing() {
+    let both = json!([{"text": "甲要不要做？", "options": [
+        {"key": "yes", "text": "要", "outcome": "開一件", "recommended": true},
+        {"key": "no", "text": "先不做", "outcome": "記下來", "recommended": true},
+    ]}]);
+    let mut rig = Rig::new("topic-bad-opinion");
+    rig.script("talk", 1, &[&take_common::take_asking("看法", &both)]);
+    let job = rig.open("topic", "demo");
+    rig.until_it_stops(job);
+    let you = &rig.row(job)["you"];
+    assert_eq!(you["kind"], "failed", "{you}");
+    let raw = you["detail"]["raw"].as_str().unwrap_or_default();
+    assert!(
+        raw.starts_with("請 AI 補過一次還是少了：")
+            && raw.contains(
+                "opinion 的 questions 第 1 題的 recommended 要剛好一個是 true（現在 2 個）"
+            ),
+        "{you}"
+    );
+    assert_eq!(you["detail"]["retry_from"], "想一想、回你", "{you}");
+    assert!(
+        rig.panel(job)["summary"]["opinion"].is_null(),
+        "不合格的看法被存起來給面板畫"
+    );
+}
