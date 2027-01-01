@@ -383,6 +383,14 @@ fn job_show_says_what_was_answered() {
     );
     t.drop_why(ask, "不要補");
     assert!(show(&t.db, going).starts_with("以後怎麼防：還沒答到（背景補不到，等使用者決定"));
+    // 不在「沒補答到」裡的不收，回話寫編號。
+    let refused = t.act(PreventWrite::Waive { job: ask }).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("工作 C901 現在不在「沒補答到」裡"),
+        "{refused}"
+    );
     t.act(PreventWrite::Waive { job: going }).unwrap();
     assert_eq!(show(&t.db, going), "以後怎麼防：使用者說不用補答");
 }
