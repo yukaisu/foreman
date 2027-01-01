@@ -156,6 +156,9 @@ pub fn list(view: &SettledView, name: &str, cmd: impl Fn(&str) -> String) -> Vec
         let all: Vec<String> = ns.iter().map(|n| format!("S{n}")).collect();
         all.join("、")
     };
+    if let Some(why) = &view.refused {
+        out.push(format!("最後一格的 AI 交的去處沒存進去：{}", plain(why)));
+    }
     if !view.left.is_empty() {
         out.push(format!("談定的 {} 件還沒交代：", view.left.len()));
         for e in &view.left {

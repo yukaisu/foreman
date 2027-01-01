@@ -53,6 +53,10 @@ pub const TO_SORT_TITLE: &str = "## 使用者說過、還沒分類的話";
 /// 不分不算漏的那幾句，印在句子後面。
 pub const MAY_SKIP: &str = "〔可以不分〕";
 
+/// 談定的事要交代去處那段的開頭與「還沒交代的」那一行。假 AI 看到就全部交代成只管這件（`fake_ai.rs`）。
+pub const SETTLE_TITLE: &str = "- 談定的事要交代去處";
+pub const SETTLE_LEFT: &str = "還沒交代的：";
+
 /// 說明卡那段的標題。假 AI 看到它就交一張（`fake_ai.rs`）。
 pub const CARD_TITLE: &str = "## 說明卡";
 
@@ -1041,10 +1045,10 @@ fn settle_text(settle: &OrderSettle) -> String {
         (None, false) => topics,
     };
     format!(
-        "- 談定的事要交代去處：放進 settled，一行一筆。之後的 AI 才查得到上次定了什麼。\n\
+        "{SETTLE_TITLE}：放進 settled，一行一筆。之後的 AI 才查得到上次定了什麼。\n\
          \u{20}\u{20}要交代的：下面還沒交代的每一條，加上你這次在 said_sorted 分成定了的每一筆（新開的、改既有一條的都算；\
          這次改成不是定了的不用交代）。每一條剛好交代一次，一行可以包好幾條。\n\
-         \u{20}\u{20}還沒交代的：\n{left}\
+         \u{20}\u{20}{SETTLE_LEFT}\n{left}\
          \u{20}\u{20}兩種寫法：\n\
          \u{20}\u{20}\u{20}\u{20}寫回{line}：{{\"said\":[1],\"rows\":[2],\"topic\":\"主題\",\"body\":\"定了什麼，一兩句白話\"}}，之後別件工作也要照做的用這種。\n\
          \u{20}\u{20}\u{20}\u{20}只管這件：{{\"said\":[3],\"only_here\":\"為什麼只跟這件有關\"}}。\n\

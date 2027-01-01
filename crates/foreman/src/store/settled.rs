@@ -174,6 +174,8 @@ pub struct SettledView {
     pub line: Option<String>,
     /// 這條主線（主線空白時是這件自己）現在有定案的主題。
     pub topics: Vec<String>,
+    /// 最後一格的 AI 交的去處沒存進去的原因；補完了、沒有這種事是 `None`（`settle_wait::refused`）。
+    pub refused: Option<String>,
 }
 
 /// 最後一格（交剩下的事那格）的 AI 要交代的，派工單帶（`OrderBrief::settle`，`Reader::settle_brief` 組）。
@@ -738,6 +740,8 @@ enum Next {
     NoBlock,
     /// 還沒走到收尾或統籌那格。
     Early,
+    /// 還沒做完交剩下的事那一格（最後一格），那格的 AI 會自己交代（`settle_wait.rs`）；有看結論那一關的表還沒做，不算。
+    AtEnd,
     /// 停在收尾、還有幾件剩下的事。
     Leftovers(i64),
     /// 停在收尾、交過清單、還有幾件還在談。
@@ -758,7 +762,8 @@ fn next(conn: &Connection, job: JobId) -> Result<Next, StoreError> {
     if matches!(status, Status::Done | Status::Cancelled) || row.place == place::Place::Dropped {
         return Ok(Next::Ended);
     }
-    if !blocks(&frozen(conn, &row.fingerprint)?.table) {
+    let table = frozen(conn, &row.fingerprint)?.table;
+    if !blocks(&table) {
         return Ok(Next::NoBlock);
     }
     match status {
@@ -776,6 +781,7 @@ fn next(conn: &Connection, job: JobId) -> Result<Next, StoreError> {
         Status::WaitingYou {
             why: Why::WrapUp, ..
         } => {}
+        _ if last_ai_ahead(&table, &status) => return Ok(Next::AtEnd),
         _ => return Ok(Next::Early),
     }
     let open = super::leftovers::open_count(conn, job)?;
@@ -798,12 +804,26 @@ fn next(conn: &Connection, job: JobId) -> Result<Next, StoreError> {
     })
 }
 
+/// 現在這格（含）往後有交剩下的事那一格、而且沒有看結論那一關：那格的 AI 會交代（`worker/watch.rs` 的 `settle_for` 同一個條件）。
+fn last_ai_ahead(table: &Table, status: &Status) -> bool {
+    let from = match status {
+        Status::Pending => 0,
+        Status::Ready { step }
+        | Status::Running { step, .. }
+        | Status::WaitingYou { step, .. }
+        | Status::Halted { step } => *step,
+        _ => return false,
+    };
+    let ahead = (table.steps.iter().skip(from)).any(foreman_core::table::Step::gives_leftovers);
+    ahead && !super::conclusion::has_gate(table)
+}
+
 /// 接在「補完之後」（`after` 為真）或單獨成句的那半句。`Ended`、`NoBlock`、`Early` 由 `then` 自己寫。
 fn tail(next: &Next, name: &str, after: bool) -> String {
     match next {
         Next::Ended => "這件已經結束，補上的照樣記".to_string(),
         Next::NoBlock => "這種工作結束時不擋，補上的照樣記".to_string(),
-        Next::Early => "走到最後才會結束".to_string(),
+        Next::Early | Next::AtEnd => "走到最後才會結束".to_string(),
         Next::Leftovers(n) if after => format!("剩下的 {n} 件事也處理完才會結束"),
         Next::Leftovers(n) => format!("剩下的 {n} 件事處理完才會結束"),
         Next::Talking(n) => format!("還有 {n} 件還在談，談定或說不要了才會結束"),
@@ -827,21 +847,32 @@ fn tail(next: &Next, name: &str, after: bool) -> String {
 
 /// 談定的事補完之後會怎樣，整句：被擋時、`job settled` 存完、`job show`、接手、剩事的回話都印這一句。
 /// 還有沒交代的，前面先寫「還有 N 件談定的事沒交代，補完之後」。
+/// 最後一格的 AI 交的去處沒存進去、還沒補完時，前面先寫原因（`settle_wait::refused`），免得補的人不知道為什麼 AI 交了還在這裡。
 pub(in crate::store) fn then(conn: &Connection, job: JobId) -> Result<String, StoreError> {
     let n = left(conn, job)?.len();
     let next = next(conn, job)?;
     let name = label(job, code_of(conn, job)?.as_deref());
-    Ok(match (&next, n) {
-        (_, 0) | (Next::Ended, _) => tail(&next, &name, false),
-        (Next::NoBlock, _) => format!("還有 {n} 件談定的事沒交代；{}", tail(&next, &name, false)),
-        (Next::Early, _) => {
-            format!("還有 {n} 件談定的事沒交代，走到最後之前要補完，不然結束不了")
-        }
-        _ => format!(
-            "還有 {n} 件談定的事沒交代，補完之後{}",
-            tail(&next, &name, true)
-        ),
-    })
+    let why = super::settle_wait::refused(conn, job)?;
+    let why = why.map_or(String::new(), |w| {
+        format!("最後一格的 AI 交的去處沒存進去：{w}。")
+    });
+    Ok(why
+        + &match (&next, n) {
+            (_, 0) | (Next::Ended, _) => tail(&next, &name, false),
+            (Next::NoBlock, _) => {
+                format!("還有 {n} 件談定的事沒交代；{}", tail(&next, &name, false))
+            }
+            (Next::Early, _) => {
+                format!("還有 {n} 件談定的事沒交代，走到最後之前要補完，不然結束不了")
+            }
+            (Next::AtEnd, _) => format!(
+                "還有 {n} 件談定的事沒交代：還沒走到交剩下的事那格，最後一格的 AI 會交代，沒交代到的再補"
+            ),
+            _ => format!(
+                "還有 {n} 件談定的事沒交代，補完之後{}",
+                tail(&next, &name, true)
+            ),
+        })
 }
 
 /// 逐行核對：引的每條要是這件現在「定了」的、一份裡不重複、同主題寫成同一行。
@@ -1123,6 +1154,7 @@ impl Reader {
             here: Vec::new(),
             line: None,
             topics: Vec::new(),
+            refused: None,
         };
         if let Some(to) = sorted::moved_to(conn, job)? {
             view.moved = Some(label(to, code_of(conn, to)?.as_deref()));
@@ -1152,6 +1184,7 @@ impl Reader {
         view.line = scope_line(&scope);
         let facts = facts_in(conn, &scope)?;
         view.topics = facts.into_iter().map(|f| f.topic).collect();
+        view.refused = super::settle_wait::refused(conn, job)?;
         Ok(view)
     }
 }
