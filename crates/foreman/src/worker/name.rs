@@ -42,6 +42,16 @@ impl Names {
         format!("{}j{job}-rcheck.service", self.all_prefix())
     }
 
+    /// 看 AI 有沒有卡住的工人（`worker/watch/stall_round.rs`）：`foreman-<8 字>-stall-j<工作>-r<執行>-<訊號>-<第幾回>.service`，
+    /// 一列一個名字，舊的還沒收完不會撞名。刻意不在 `job_prefix` 底下：它跟做事的 AI 同時在跑，掛在底下的話
+    /// 做事那支重試、換下一格時會先請它收，它自己也會因為「這件還有工人」起不來（tests/stall_flow.rs 守）。
+    pub fn stall_unit(&self, job: JobId, run: u64, ring: &str, mark: i64) -> String {
+        format!(
+            "{}stall-j{job}-r{run}-{ring}-{mark}.service",
+            self.all_prefix()
+        )
+    }
+
     /// 一件工作所有執行共同的開頭。含到 `-r`：工作 1 的開頭才對不到工作 12 的名字
     /// （拿掉 `-r` 的話 tests/worker_name.rs 工作 1 對 12 那列會紅）。
     pub fn job_prefix(&self, job: JobId) -> String {
