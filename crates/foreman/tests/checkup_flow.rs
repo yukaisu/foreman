@@ -148,7 +148,7 @@ pub(crate) struct Rig {
     sys: Sys,
     cfg: Config,
     watcher: Watcher<Sys>,
-    t: Millis,
+    pub(crate) t: Millis,
 }
 
 pub(crate) fn rig(name: &str, gather: foreman::worker::watch::Gather) -> Rig {
@@ -227,7 +227,7 @@ impl Drop for Rig {
 }
 
 impl Rig {
-    fn tick_after(&mut self, gap: Millis) {
+    pub(crate) fn tick_after(&mut self, gap: Millis) {
         self.t += gap;
         self.clock.set(self.t);
         self.watcher.tick(self.t);

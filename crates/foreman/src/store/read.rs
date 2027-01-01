@@ -2501,7 +2501,23 @@ impl Reader {
                     Waiting::AllDone => all_done,
                     _ => row.waiting_since,
                 };
-                Some(You { need, since })
+                // 停下出錯、另一個 AI 還在查：查完可能由程式自己處理的，藏到查原因那列的「最晚」為止（`checkup::hidden_until`）。
+                let hidden = match &need.waiting {
+                    Waiting::Failed { .. } => checkup::hidden_until(
+                        &self.conn,
+                        id,
+                        &row.job.status,
+                        &table,
+                        row.place,
+                        row.started,
+                    ),
+                    _ => None,
+                };
+                Some(You {
+                    need,
+                    since,
+                    hidden,
+                })
             }
         };
         let progress = progress(&table, &row.job);

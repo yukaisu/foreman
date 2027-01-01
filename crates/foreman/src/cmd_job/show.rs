@@ -64,7 +64,7 @@ pub fn run(ctx: &Ctx, job: i64) -> u8 {
 
     // 按過開始、還在等開始的，是在等要等的（下面那行印在等什麼）。
     let waiting = super::waiting(&ctx.db, &reader, &[&read]);
-    let status = text::where_at(&read, waiting.get(&job), &steps);
+    let status = text::where_at(&read, waiting.get(&job), &steps, now);
     say(&first_line(row, &status));
     // 談定的事還差交代：補完之後會怎樣、怎麼交代。
     match super::settled::after(ctx, &reader, job, read.wrap_up.as_ref()) {
@@ -715,7 +715,12 @@ fn print_under(ctx: &Ctx, reader: &Reader, job: JobId, run: u64) -> Result<(), S
         say(&match kid {
             Read::Ok(r) => {
                 let row = &r.row;
-                let at = text::where_at(r, waiting.get(&row.id), &Steps::new(r.table.as_ref()));
+                let at = text::where_at(
+                    r,
+                    waiting.get(&row.id),
+                    &Steps::new(r.table.as_ref()),
+                    super::now(),
+                );
                 // 被擱著的要跟正在走的分得出來；本週與已經結束的不加。
                 let at = match row.place {
                     Place::ThisWeek | Place::Done | Place::Dropped => at,

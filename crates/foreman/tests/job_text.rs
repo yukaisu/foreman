@@ -1819,6 +1819,7 @@ fn every_checkup_state_reads_as_its_lines() {
         fault: None,
         action: None,
         action_why: None,
+        acted_at: None,
     };
     let lines = |c: Checkup, running: usize, now: i64| -> Vec<String> {
         let shown = shown(&c, running).expect("略過的才不給人看");

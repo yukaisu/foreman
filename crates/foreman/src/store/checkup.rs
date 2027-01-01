@@ -8,13 +8,17 @@
 //! - 查完之後照答案動手（`act`）：判、送事件、記做了什麼在同一筆交易；判法是 `foreman_core::recover::plan`。
 //!   送出去被拒（工作換了樣子、你正在處理）整筆丟掉、另記等你，不每輪重送；資料檔暫時出錯的留著下一輪再判。
 //! - 記沒查出來一定帶是誰的原因（`To::GaveUp(Fault)`，沒帶編不過）：頁頂提醒只算查的這一套自己的。
+//! - 還沒查完、查完有機會由程式自己處理的停下，先不列給使用者（`hidden_until`）：讀工作那層照它把那件放在做組、
+//!   不算等你、不送通知。查完判等你、沒查出來的那一刻記在 `acted_at`（後者由 `write` 記），讀的那層拿它算
+//!   「列出來那刻」（`Hidden::listed_at`），畫面照它把那件當成新的；不寫工作那列（`jobs` 每次寫入都要加版本號，
+//!   加了會讓你正要按的按鈕被當成舊的）。本來就馬上列給你的沒有這一刻：查完不算新動靜，按過「有新動靜再說」的不會被叫回來。
 
-use super::apply::{self, Loaded};
+use super::apply;
 use super::{Act, Actor, Applied, JobId, Millis, StoreError, UPGRADE_TABLE};
 use crate::engine::program::github::{MERGED, needs_merge_press};
 use crate::worker::checkup::Verdict;
 use foreman_core::decide::{Event, Note, Recover, Status, Why};
-use foreman_core::place;
+use foreman_core::place::{self, Place};
 use foreman_core::recover::{self, Answer, Hold, Plan, Seen};
 use foreman_core::table::{Body, MERGE, Table};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -245,10 +249,13 @@ pub struct Checkup {
     pub action: Option<Action>,
     /// 等使用者的原因代號（`Hold::code`）或 `REFUSED`。
     pub action_why: Option<String>,
+    /// 程式判了做什麼的時間；沒查出來的是記成沒查出來的時間（第 65 版之後、這一版之前記的沒有）。
+    /// 兩種都是「這次停下列給你」的那一刻（`Hidden::listed_at`）。
+    pub acted_at: Option<Millis>,
 }
 
 const COLUMNS: &str = "job_id, run, ran, state, verdict, found, advice, why, at, started_at, \
-    next_at, tries, fault, action, action_why";
+    next_at, tries, fault, action, action_why, acted_at";
 
 fn row(r: &Row) -> rusqlite::Result<Checkup> {
     let bad = |i: usize, what: String| {
@@ -301,6 +308,7 @@ fn row(r: &Row) -> rusqlite::Result<Checkup> {
         fault,
         action,
         action_why: r.get(14)?,
+        acted_at: r.get(15)?,
     })
 }
 
@@ -471,7 +479,7 @@ fn judge(tx: &Transaction, c: &Checkup) -> Result<Option<Plan>, StoreError> {
         Some(Verdict::Fixable) => Answer::Fixable,
         Some(Verdict::You) | None => Answer::You,
     };
-    let seen = seen(tx, c, &row, &table, step)?;
+    let seen = seen_of(tx, c, row.place, row.started, &table, step)?;
     let plan = recover::plan(&table, &job.status, answer, &seen);
     // 停在合併那格、PR 已經合進去了（查原因那段時間有人在 GitHub 上合掉）：退回去改也進不了這個 PR。
     if matches!(plan, Plan::Fix { .. }) && is_merge(&table, step) {
@@ -487,11 +495,12 @@ fn judge(tx: &Transaction, c: &Checkup) -> Result<Option<Plan>, StoreError> {
     Ok(Some(plan))
 }
 
-/// 判斷表要的那幾件事，從資料檔查。
-fn seen(
-    tx: &Transaction,
+/// 判斷表要的那幾件事，從資料檔查。查完照答案動手（`judge`）與還沒查完先不列給你（`hidden_until`）共用這一份。
+fn seen_of(
+    tx: &Connection,
     c: &Checkup,
-    row: &Loaded,
+    place: Place,
+    started: bool,
     table: &Table,
     step: usize,
 ) -> Result<Seen, StoreError> {
@@ -529,7 +538,7 @@ fn seen(
         no_tests,
         merge_pressed,
         done_once: done_once(tx, job, step)?,
-        may_go: place::may_go(row.place, row.started),
+        may_go: place::may_go(place, started),
     })
 }
 
@@ -539,7 +548,7 @@ fn seen(
 /// - 不算：核准與合併這類放行。停下那格不會是關卡，放行的是別格；算的話，合併那格自動退回、你按〔合併〕、又停，會一直轉。
 ///
 /// 換版會重編格子序號，換版前的那一筆可能對到別格：只會多等你，不會多處理，所以不切。
-fn done_once(tx: &Transaction, job: JobId, step: usize) -> Result<bool, StoreError> {
+fn done_once(tx: &Connection, job: JobId, step: usize) -> Result<bool, StoreError> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM history r WHERE r.job_id = ?1 AND r.kind = 'recovered' \
            AND json_extract(r.note, '$.step') = ?2 \
@@ -618,6 +627,7 @@ pub struct CheckupWrite {
 }
 
 /// 寫那一列：只改還沒查完的（`todo`、`running`），回有沒有改到。記 `running` 時同一句記開始查的時間；
+/// 記沒查出來時同一句把那一刻記進 `acted_at`（列給你的那一刻，`Hidden::listed_at` 讀）；
 /// 派出去那次派了幾次加一；`next_at` 只有 `Later` 有值，其他寫法都清掉；`fault` 只有 `GaveUp` 有值。
 pub(super) fn write(conn: &mut Connection, w: &CheckupWrite) -> Result<bool, StoreError> {
     let (next_at, fault) = match w.to {
@@ -629,7 +639,8 @@ pub(super) fn write(conn: &mut Connection, w: &CheckupWrite) -> Result<bool, Sto
     let changed = tx.execute(
         "UPDATE checkups SET state = ?3, verdict = ?4, found = ?5, advice = ?6, why = ?7, \
          started_at = CASE WHEN ?3 = 'running' THEN ?8 ELSE started_at END, \
-         tries = tries + ?9, next_at = ?10, fault = ?11 \
+         tries = tries + ?9, next_at = ?10, fault = ?11, \
+         acted_at = CASE WHEN ?3 = 'gave_up' THEN ?8 ELSE acted_at END \
          WHERE job_id = ?1 AND run = ?2 AND state IN ('todo', 'running')",
         params![
             w.job,
@@ -727,11 +738,105 @@ pub fn shown(c: &Checkup, running: usize) -> Option<Shown> {
 /// 最晚幾點有結果：等著查（還沒派出去、或等著再派）是停下後排隊上限＋查的上限（停下滿排隊上限就不再派，所以再派那次也在這之內），在查是開始查後查的上限；查完、沒查出來、略過是 `None`。
 /// 過了這時間巡查會記成沒查出來，所以還沒結果是控制程式沒在跑，或不是用 `foreman run --ai claude` 開的（只有那樣巡查才派人查）。
 pub fn due_at(c: &Checkup) -> Option<Millis> {
-    let ms = |d: Duration| Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX);
     match c.state {
-        State::Todo => Some(c.at.saturating_add(ms(WAIT)).saturating_add(ms(LIMIT))),
+        State::Todo => Some(todo_due(c.at)),
         State::Running => Some(c.started_at.unwrap_or(c.at).saturating_add(ms(LIMIT))),
         State::Done | State::GaveUp | State::Skipped => None,
+    }
+}
+
+fn ms(d: Duration) -> Millis {
+    Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX)
+}
+
+/// 停在 `at` 的那一列還沒派出去時，最晚幾點有結果：排隊上限＋查的上限（`due_at` 與 `hidden_until` 共用）。
+fn todo_due(at: Millis) -> Millis {
+    at.saturating_add(ms(WAIT)).saturating_add(ms(LIMIT))
+}
+
+/// 這次停下「先不列給你」：藏到幾點、藏到哪一刻結束（`hidden_until` 回，放進 `You.hidden`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hidden {
+    /// 最晚藏到這個時間（查原因那列的「最晚幾點有結果」）。
+    pub until: Millis,
+    /// 查完判等你、沒查出來的那一刻（`Checkup::acted_at`）；還沒結果是 `None`。
+    pub ended: Option<Millis>,
+}
+
+impl Hidden {
+    /// 現在還在藏：還沒結果、也還沒過最晚。
+    pub fn checking(&self, now: Millis) -> bool {
+        self.ended.is_none() && now < self.until
+    }
+
+    /// 這次停下列出來的那一刻（畫面判「新的」要看）；還在藏是 `None`。結果晚於最晚的，算最晚那刻：
+    /// 那時讀的那層已經列出來過，看過之後再收成沒查出來不會又亮一次。
+    pub fn listed_at(&self, now: Millis) -> Option<Millis> {
+        (!self.checking(now)).then(|| self.ended.map_or(self.until, |e| e.min(self.until)))
+    }
+}
+
+/// 這次停下要不要先不列給使用者；不藏回 `None`。只看資料不看時間：跟現在比由呼叫的那層做
+/// （`Hidden::checking`），`job list` 與網頁才不會一個說藏一個說不藏。三件都成立才藏：
+/// 1. 這次停下有查原因那一列（`at_stop`：停在沒過或沒做完、不是只差按〔合併〕、沒略過）；
+/// 2. 那一列還沒有結果（還沒派出去、在查、查完程式還沒照答案判），或結果是「列給你」（判等你、沒查出來；
+///    這兩種照樣回，讓讀的那層算列出來那刻）；程式動了手、判的時候工作已經不停在這次的不藏；
+/// 3. 查的 AI 不管回哪一種，有一種會讓程式自己動手（`recover::may_act`）：三種都等你的，藏了只是晚幾分鐘知道。
+///
+/// 讀壞一律當不藏：寧可多吵一次，也不能因此讓那件工作讀不出來、或把該找你的藏起來。
+pub(super) fn hidden_until(
+    conn: &Connection,
+    job: JobId,
+    status: &Status,
+    table: &Table,
+    place: Place,
+    started: bool,
+) -> Option<Hidden> {
+    hidden(conn, job, status, table, place, started)
+        .ok()
+        .flatten()
+}
+
+fn hidden(
+    conn: &Connection,
+    job: JobId,
+    status: &Status,
+    table: &Table,
+    place: Place,
+    started: bool,
+) -> Result<Option<Hidden>, StoreError> {
+    let Status::WaitingYou { step, .. } = status else {
+        return Ok(None);
+    };
+    let pr: Option<String> = conn
+        .query_row("SELECT state FROM prs WHERE job_id = ?1", [job], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(at) = at_stop(conn, job, status, Some(table), pr.as_deref())? else {
+        return Ok(None);
+    };
+    let c = &at.row;
+    let ended = match (c.state, c.action) {
+        (State::Todo | State::Running, _) | (State::Done, None) => None,
+        // 第 65 版之後、這一版之前放手的沒記時間：當成最晚那刻列出來。
+        (State::Done, Some(Action::Wait)) | (State::GaveUp, _) => {
+            Some(c.acted_at.unwrap_or(Millis::MAX))
+        }
+        (State::Done, Some(Action::Again | Action::Fix | Action::Moved | Action::Before))
+        | (State::Skipped, _) => return Ok(None),
+    };
+    let seen = seen_of(conn, c, place, started, table, *step)?;
+    let until = hide_due(c);
+    Ok(recover::may_act(table, status, &seen).then_some(Hidden { until, ended }))
+}
+
+/// 藏到幾點：還沒派出去（含等著再派）是 `due_at` 那個上限；派出去過的是最後一次開始查後查的上限
+/// （查完、程式還沒判也一樣：正常同一輪就判掉，寫不進資料檔時下一輪再判）。
+fn hide_due(c: &Checkup) -> Millis {
+    match (c.state, c.started_at) {
+        (State::Todo, _) | (_, None) => todo_due(c.at),
+        (_, Some(s)) => s.saturating_add(ms(LIMIT)),
     }
 }
 

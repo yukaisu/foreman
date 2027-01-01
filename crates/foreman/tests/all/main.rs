@@ -52,6 +52,8 @@ mod checks_script;
 mod checkup;
 #[path = "../checkup_flow.rs"]
 mod checkup_flow;
+#[path = "../checkup_hide.rs"]
+mod checkup_hide;
 #[path = "../ci_files.rs"]
 mod ci_files;
 #[path = "../ci_in_prompt.rs"]

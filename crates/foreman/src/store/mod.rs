@@ -1644,6 +1644,21 @@ pub struct You {
     pub need: YouNeed,
     /// 停下等你：轉進等你那次寫入的時間；選一個：這次執行最早那題被問的時間。
     pub since: Option<Millis>,
+    /// 另一個 AI 在查這次停下、查完可能由程式自己處理：先不列給你，藏到幾點、藏到哪一刻結束（`checkup::hidden_until`）。
+    /// 只有停下出錯（`Waiting::Failed`）才可能有值；本來就馬上列給你的是 `None`。
+    pub hidden: Option<checkup::Hidden>,
+}
+
+impl You {
+    /// 現在還在「先不列給你」的期間：網頁把它放在做組（`checking`）、通知不算、`job list` 不說等你，都問這一支。
+    pub fn checking(&self, now: Millis) -> bool {
+        self.hidden.is_some_and(|h| h.checking(now))
+    }
+
+    /// 藏過、現在列出來了的那一刻（畫面判「新的」要看）；沒藏過、還在藏是 `None`。
+    pub fn listed_at(&self, now: Millis) -> Option<Millis> {
+        self.hidden.and_then(|h| h.listed_at(now))
+    }
 }
 
 /// 讀不出來的一件工作：直接存在 `jobs` 表上的欄位照原樣給（欄位名就是表的欄位名），加上錯誤。

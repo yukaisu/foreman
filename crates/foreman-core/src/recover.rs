@@ -30,6 +30,11 @@ pub enum Answer {
     You,
 }
 
+impl Answer {
+    /// 查的 AI 會回的每一種（`may_act` 逐一代進判斷表）；`tests/recover_rules.rs` 釘著三種都在。
+    pub const ALL: [Answer; 3] = [Answer::Again, Answer::Fixable, Answer::You];
+}
+
 /// 資料檔那層查好的事。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Seen {
@@ -197,6 +202,15 @@ pub fn plan(table: &Table, status: &Status, answer: Answer, seen: &Seen) -> Plan
         }
     };
     Plan::Wait(hold)
+}
+
+/// 還沒查完之前：查的 AI 不管回哪一種，有沒有一種會讓程式自己動手（不是 `Plan::Wait`）。
+/// 停下後先不列給使用者（`foreman` 的 `store/checkup.rs` 的 `hidden_until`）只看這一支：三種都會等你的，
+/// 藏起來只會讓他晚幾分鐘知道。寫成「不是 Wait」：判斷表多一種動手的 `Plan` 時這裡自動算進去。
+pub fn may_act(table: &Table, status: &Status, seen: &Seen) -> bool {
+    Answer::ALL
+        .into_iter()
+        .any(|a| !matches!(plan(table, status, a, seen), Plan::Wait(_)))
 }
 
 /// 改得了卻退不回去的原因，`plan` 依種類對到不同的 `Hold`。
