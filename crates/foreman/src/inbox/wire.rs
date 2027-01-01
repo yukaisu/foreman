@@ -97,7 +97,8 @@ use std::collections::BTreeMap;
 /// 51：多了登記子專案的要求（回 `SubprojectDone`），開工作的 `Brief` 多 `sub`（挑的子專案），`StoreError` 多 `NoSub`、`SubprojectRefused`。
 /// 52：`StoreError` 多 `TidyNotSaved`（收尾記要刪卻沒帶存好的那句與幾點刪）。
 /// 53：多了改一件工作記的產出資料夾的要求（`OutputsMove`，回 `OutputsMoved`）。
-pub const FORMAT: u32 = 53;
+/// 54：多了替使用者按的要求（`Press`），`StoreError` 多 `SpokenRefused`。
+pub const FORMAT: u32 = 54;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -319,6 +320,19 @@ pub enum Ask {
     SetMainline(MainlineSet),
     /// 登記一個子專案：不動工作，沒有版本號可比。
     SetSubproject(SubprojectSet),
+    /// 使用者在編輯器親口說了，替他按一顆（`job press`）。在哪段對話裡、是不是他開著的分頁不寫在要求裡，
+    /// 由收的一方從連進來那支程式的環境認；版本號也由收的一方讀，核准靠票對得上現在這一版。
+    Press(PressAsk),
+}
+
+/// 替使用者按的那一下：哪件、哪一顆、他打的整則、AI 看過內容時拿到的票（核准才要）、AI 補充的退回原因。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PressAsk {
+    pub job: JobId,
+    pub action: String,
+    pub said: String,
+    pub ticket: Option<String>,
+    pub note: Option<String>,
 }
 
 impl Ask {
@@ -359,6 +373,7 @@ impl Ask {
             | Ask::Sorted { job, .. }
             | Ask::SettledTo { job, .. }
             | Ask::UndoUpgrade { job, .. }
+            | Ask::Press(PressAsk { job, .. })
             | Ask::SetCriteria { job, .. } => Some(*job),
             Ask::PickUpgrade { upgrade, .. } => Some(*upgrade),
         }
@@ -420,6 +435,7 @@ impl Ask {
             Ask::OutputsMove(_) => "改產出資料夾的位置",
             Ask::SetMainline(_) => "登記主線",
             Ask::SetSubproject(_) => "登記子專案",
+            Ask::Press(_) => "替你按",
         }
     }
 
@@ -470,6 +486,7 @@ impl Ask {
             | Ask::UndoUpgrade { .. }
             | Ask::WebPair => is(Kind::Authority),
             Ask::WebPairStage => is(Kind::StagePair),
+            Ask::Press(_) => is(Kind::Spoken),
             Ask::SetCriteria { job, .. } => Column::Criteria(*job),
         }
     }

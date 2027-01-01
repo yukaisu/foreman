@@ -1,7 +1,7 @@
 //! 只有一條寫入的路：`crates/foreman/src/` 裡開「可寫」連線的只有 `store/writer.rs` 兩處——寫入的執行緒那條、
 //! 搬寫入日誌那條（`Mover`：只把寫好的頁抄回主檔、不改資料，所以不會跟寫入那條互相蓋掉）——
 //! 其他地方都用只能讀的方式開；寫入的 SQL 只准出現在 `store/writer.rs`、`store/apply.rs` 與它的子模組 `store/grant.rs`、
-//! `store/leftovers.rs`、`store/digest.rs`、`store/probe.rs`、`store/look.rs`、`store/waits.rs`、`store/pace.rs`、`store/reopen.rs`、`store/codes.rs`、`store/chores.rs`、`store/talks.rs`、`store/conclusion.rs`、`store/sorted.rs`、`store/mainline.rs`、`store/settled.rs`、`store/checkup.rs`、`store/loan.rs`、`store/subproject.rs`、`store/stall.rs`（後二十者只收前者開好的連線）。另驗只能讀的連線寫不進去。
+//! `store/leftovers.rs`、`store/digest.rs`、`store/probe.rs`、`store/look.rs`、`store/waits.rs`、`store/pace.rs`、`store/reopen.rs`、`store/codes.rs`、`store/chores.rs`、`store/talks.rs`、`store/conclusion.rs`、`store/sorted.rs`、`store/mainline.rs`、`store/settled.rs`、`store/checkup.rs`、`store/loan.rs`、`store/spoken.rs`、`store/subproject.rs`、`store/stall.rs`（後二十一者只收前者開好的連線）。另驗只能讀的連線寫不進去。
 //! `store/read.rs` 的 `copy_to` 在唯讀連線上跑 `VACUUM INTO`：它寫的是另一個新檔（試跑用的副本），不算寫資料檔。
 //!
 //! 另守：會組一件新工作（`NewJob {`）的地方就 `OPENS` 那幾處，每處的主線從哪來都有測試。
@@ -57,14 +57,16 @@ const SETTLED: &str = "store/settled.rs";
 const CHECKUP: &str = "store/checkup.rs";
 /// 拿到編輯器改：只收寫入那條開好的交易。
 const LOAN: &str = "store/loan.rs";
+/// 核對過的使用者那句話：記下由寫入的執行緒交它那條連線，用掉由 `apply.rs` 的 `write` 交它同一筆交易。
+const SPOKEN: &str = "store/spoken.rs";
 /// 有哪些子專案：同 `GRANT`，也是 `apply.rs` 的子模組。
 const SUBPROJECT: &str = "store/subproject.rs";
 /// 看 AI 有沒有卡住那一列：寫入的執行緒交它那條連線。
 const STALL: &str = "store/stall.rs";
 /// 准寫入的檔就這些；加一個檔只改這裡，錯誤訊息跟著變。
-const MAY_WRITE: [&str; 21] = [
+const MAY_WRITE: [&str; 22] = [
     WRITER, APPLY, GRANT, LEFTOVERS, DIGEST, PROBE, LOOK, WAITS, PACE, REOPEN, CODES, CHORES,
-    TALKS, CONCLUSION, SORTED, MAINLINE, SETTLED, CHECKUP, LOAN, SUBPROJECT, STALL,
+    TALKS, CONCLUSION, SORTED, MAINLINE, SETTLED, CHECKUP, LOAN, SPOKEN, SUBPROJECT, STALL,
 ];
 /// 會改資料或結構的 SQL 開頭的字。
 const WRITES: [&str; 7] = [

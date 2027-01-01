@@ -202,6 +202,20 @@ pub fn board(dir: &Path) -> Result<Board, String> {
     Ok(out)
 }
 
+/// 舊看板有沒有這條線、而且還沒結束。沒有 `item.json` 的資料夾是發號時佔的位子，不是一條線；搬進 `archive/` 的已經結束。
+/// 讀不出來的（整個看板或那一條）當成還沒結束：問的一方拿它決定要不要多問使用者一次。
+pub fn still_open(board: &Path, id: &str) -> bool {
+    if std::fs::read_dir(board).is_err() {
+        return true;
+    }
+    let at = board.join(id).join("item.json");
+    let gone = [ErrorKind::NotFound, ErrorKind::NotADirectory];
+    match at.symlink_metadata() {
+        Err(e) => !gone.contains(&e.kind()),
+        Ok(_) => line(&at, id).map_or(true, |l| !l.is_done()),
+    }
+}
+
 fn line(at: &Path, name: &str) -> Result<Line, String> {
     let bytes = read_file::read_linked(at, MAX).map_err(|e| format!("item.json 讀不到：{e}"))?;
     let bad = |e: serde_json::Error| format!("item.json 讀不懂：{e}");

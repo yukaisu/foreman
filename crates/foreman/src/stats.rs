@@ -225,6 +225,8 @@ fn press(note: &Note) -> Press {
         | Note::WrapUpPassed { .. }
         | Note::AutoStarted { .. }
         | Note::ByEditor { .. }
+        // 他親口說了、AI 替他按的：同一筆的核准或退回照算他按的（`count` 不跳過它）。
+        | Note::PressedForYou { .. }
         | Note::EditorPicked { .. }
         | Note::CriteriaDraftEdited { .. }
         | Note::Asked { .. }

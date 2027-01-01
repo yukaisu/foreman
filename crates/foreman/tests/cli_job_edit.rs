@@ -320,7 +320,7 @@ fn a_light_label_is_said_before_the_direction_is_confirmed() {
     let quiet = |said: &str| !said.contains("問他要不要停");
     let said = s.look(gist);
     let line = said.lines().find(|l| l.contains("問他要不要停"));
-    let want = "- 他按了〔方向對〕之後，這件的計畫審過就直接做，不會停下給他看。問他要不要停；";
+    let want = "- 他按了〔方向對〕之後（你替他代按的不算），這件的計畫審過就直接做，不會停下給他看。問他要不要停；";
     assert!(line.is_some_and(|l| l.starts_with(want)), "{said}");
     assert!(quiet(&s.look(edit)), "標要能自己改的不講");
     assert!(quiet(&s.look(past)), "沒帶記號核准過方向的不講");

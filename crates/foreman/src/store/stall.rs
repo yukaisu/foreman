@@ -1,4 +1,4 @@
-//! 看 AI 有沒有卡住那一列（`stall_checks`，`migrations/066_stall_checks.sql`）：排進去、寫看到哪、讀回來。
+//! 看 AI 有沒有卡住那一列（`stall_checks`，`migrations/067_stall_checks.sql`）：排進去、寫看到哪、讀回來。
 //! 排進去在 `worker/watch/stall_round.rs`（派查的 AI、收答案之後也放那裡）；什麼時候響、查的 AI 本身在 `worker/stall.rs`。
 //!
 //! 規矩：
