@@ -32,6 +32,7 @@
 //! | 長的一份切成幾遍、切點錯開查（`gitleaks::scan_lines`，`scan` 不對外，別處只能走這支） | `tests/outbound_scan.rs` 長改動私鑰那支；`tests/github_red_log.rs` 切批那段 |
 //! | 推送另有一遍空行照送（「名字沒值、隔幾行空的才是另一組名字和值」） | `tests/outbound_scan.rs` 的 `FOREMAN-GAP` 那組 |
 //! | 拿掉空行那兩遍，原本中間隔著空行的兩行不算一把（私鑰除外） | `tests/outbound_scan.rs` 的 `FOREMAN-JOIN` 那組 |
+//! | 空行照送那遍全收（報回的範圍中間有空行也收） | `tests/outbound_scan.rs` 的 `FOREMAN-SPAN` 那組 |
 //! | 拿掉空行那兩遍不只收私鑰（跨兩行的「`api_key =` 換行接值」被照送那遍切開時接得住） | `tests/outbound_scan.rs` 的 `FOREMAN-PAIR` 那組 |
 //! | 送上 GitHub 只能經過這裡 | `tests/only_outbound_sends.rs` |
 //!
