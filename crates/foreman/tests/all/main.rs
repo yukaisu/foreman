@@ -302,6 +302,8 @@ mod outbound_real_gitleaks;
 mod outbound_scan;
 #[path = "../outbound_squash.rs"]
 mod outbound_squash;
+#[path = "../outputs_move.rs"]
+mod outputs_move;
 #[path = "../own_systemd.rs"]
 mod own_systemd;
 #[path = "../pace_watch.rs"]

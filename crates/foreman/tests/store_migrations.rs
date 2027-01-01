@@ -32,8 +32,8 @@ use foreman::store::schema::{MIGRATIONS, latest, migrate, version};
 use foreman::store::writer::Writer;
 use foreman::store::{
     Act, Actor, Answer, AnswerHow, By, DropTrial, Ledger, LedgerAct, MarkAct, Move, NewChild,
-    NewJob, OpenChildren, Opened, Opening, PaceWrite, PlacedFile, ProcId, Publish, QuestionWrite,
-    Shelf, StoreError, WaitOn, WaitWrite, Words,
+    NewJob, OpenChildren, Opened, Opening, OutputsMove, OutputsMoved, PaceWrite, PlacedFile,
+    ProcId, Publish, QuestionWrite, Shelf, StoreError, WaitOn, WaitWrite, Words,
 };
 use foreman_core::decide::{Effect, Event, Status};
 use foreman_core::snapshot::fingerprint;
@@ -299,8 +299,12 @@ const PINNED: &[(&str, &str)] = &[
         "886ec091dded9703ca6fe5fb1f75eacdfb4a1a7486f80ed1e13f94ee4c1c2021",
     ),
     (
-        "064_stall_checks",
-        "ba4760dd2f329a04a9a37f8372689012fd8c3852fe68e00e474122c7546d2ffc",
+        "064_outputs_was",
+        "91e2c2cf131e919532e7a3e620412454f6720c789186e7ac5814d145f7734ccb",
+    ),
+    (
+        "065_stall_checks",
+        "fb1a9c5397210cf1995c2136568cc28ac9bb3fe221543205ccc5c1d5e3d01a60",
     ),
 ];
 
@@ -433,6 +437,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (62, BUILT_V18),
     (63, BUILT_V18),
     (64, BUILT_V18),
+    (65, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1673,7 +1678,25 @@ fn build_sample(db: &Path) -> String {
         h.project_outputs("p", Some("/work/p-outputs")).unwrap();
         h.project_outputs("不分專案", Some("/work/x")).unwrap();
         h.project_outputs("不分專案", None).unwrap();
-        // 看 AI 有沒有卡住（第 61 版起）：在跑那件響過一次、看完判卡住了，又響一次還在等派。
+        // 產出資料夾搬家（第 64 版起）：記新位置，舊位置記進 was。要搬的工作不能有還沒結束的執行，
+        // 所以用沒開始過的工作 1（工作 2 有在跑的執行，會回 Running）。
+        let write = Ledger::OutputDir {
+            dir: "/work/out/1".to_string(),
+        };
+        h.ledger(LedgerAct {
+            job: 1,
+            run: 1,
+            write,
+        })
+        .unwrap();
+        let moved = h.move_outputs(OutputsMove {
+            job: 1,
+            from: "/work/out/1".to_string(),
+            to: "/work/p-outputs/lines/C1-搬過來".to_string(),
+            was: Some("/work/out/1".to_string()),
+        });
+        assert_eq!(moved.unwrap(), OutputsMoved::Done);
+        // 看 AI 有沒有卡住（第 65 版起）：在跑那件響過一次、看完判卡住了，又響一次還在等派。
         {
             use foreman::store::stall::{Key, Ring, StallWrite, State};
             use foreman::worker::stall::Look;
