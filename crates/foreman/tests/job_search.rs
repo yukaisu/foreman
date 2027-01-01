@@ -243,16 +243,23 @@ fn outputs_and_old_lines_follow_their_project() {
     assert_eq!(code, Some(0), "{out}");
     let (code, out) = search(&p, &["松鼠封存", "--project", "foreman"]);
     assert_eq!(code, Some(0), "repo 相同的舊線照搜：\n{out}");
+    let old = p.d.w.dir.join("產出位置/lines/C9003-旁邊舊");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("x.md"), "# 產出\n鷺鷥旁邊舊產出\n").unwrap();
+    let (code, out) = search(&p, &["鷺鷥旁邊舊產出", "--project", "foreman"]);
+    assert_eq!(code, Some(1), "編號是 repo 寫別的專案的舊線：\n{out}");
+    let (code, out) = search(&p, &["鷺鷥旁邊舊產出"]);
+    assert_eq!(code, Some(0), "{out}");
 }
 
-/// 舊看板的線名字不一定是編號（`P6.1`）照搜。`item.json` 壞了：內容照搜，名字後面寫讀不懂；
+/// 舊看板的線名字不一定是編號（`X6.1`）照搜。`item.json` 壞了：內容照搜，名字後面寫讀不懂；
 /// `--project` 時認不出是哪個專案，算讀不到、結束碼 5。
 #[test]
 fn old_lines_with_odd_names_or_broken_items() {
     let p = place("search-odd-lines");
-    let odd = p.board.join("archive/P6.1");
+    let odd = p.board.join("archive/X6.1");
     std::fs::create_dir_all(&odd).unwrap();
-    let item = json!({"id": "P6.1", "title": "小數點的線", "state": "done", "repo": "foreman"});
+    let item = json!({"id": "X6.1", "title": "小數點的線", "state": "done", "repo": "foreman"});
     std::fs::write(odd.join("item.json"), item.to_string()).unwrap();
     std::fs::write(odd.join("plan.md"), "# 計畫\n小數點的楓樹\n").unwrap();
     let bad = p.board.join("C9004");
@@ -261,7 +268,7 @@ fn old_lines_with_odd_names_or_broken_items() {
     std::fs::write(bad.join("notes.md"), "# 筆記\n壞掉的樺樹\n").unwrap();
     let (code, out) = search(&p, &["小數點的楓樹"]);
     assert_eq!(code, Some(0), "{out}");
-    assert!(out.contains("P6.1 小數點的線（舊看板，done）"), "{out}");
+    assert!(out.contains("X6.1 小數點的線（舊看板，done）"), "{out}");
     let (code, out) = search(&p, &["壞掉的樺樹"]);
     assert_eq!(code, Some(0), "內容照搜到了，不算漏：\n{out}");
     assert!(

@@ -292,8 +292,8 @@ fn gather(ctx: &Ctx, project: Option<&str>) -> Pile {
         crate::cmd_run::runs_dir(&std::path::absolute(&ctx.db).unwrap_or_else(|_| ctx.db.clone()));
     pile.listed
         .runs(&runs, |id| jobs.get(&id).map(|j| j.0.clone()));
-    from_outputs(project, &mut pile, &codes);
     from_board(ctx, project, &mut pile);
+    from_outputs(project, &mut pile, &codes);
     pile
 }
 
@@ -427,8 +427,8 @@ fn kind_name(r: &Row) -> String {
 }
 
 /// 產出：各專案設的產出位置底下 `lines/` 每個資料夾第一層。資料夾名字開頭的編號認是哪一件。
-/// 幾個專案可以共用同一個產出位置：`--project` 時編號是別的專案的 foreman 工作就不搜；
-/// 認不出的（舊看板的編號、沒有編號）算那個產出位置的專案。
+/// 幾個專案可以共用同一個產出位置：`--project` 時編號是別的專案的 foreman 工作、或 `repo` 寫別的專案的舊看板線就不搜；
+/// 認不出的（沒有編號、舊看板線沒寫 repo）算那個產出位置的專案。要在 `from_board` 之後跑（用它找到的看板位置）。
 fn from_outputs(
     project: Option<&str>,
     pile: &mut Pile,
@@ -443,11 +443,27 @@ fn from_outputs(
             let who = match codes.get(code) {
                 Some((_, of)) if project.is_some_and(|want| want != of) => continue,
                 Some((name, _)) => name.clone(),
+                None if project.is_some_and(|want| old_line_of_other(pile, code, want)) => {
+                    continue;
+                }
                 None => code.to_string(),
             };
             pile.listed.first_level(&sub, &who, "產出", &OUTPUT_EXTS);
         }
     }
+}
+
+/// 舊看板有這個編號的線、它的 `repo` 寫的不是 `want`。沒有這條線、沒寫 repo、讀不到都回 false（照產出位置的專案算）。
+fn old_line_of_other(pile: &Pile, code: &str, want: &str) -> bool {
+    let Some(board) = &pile.board else {
+        return false;
+    };
+    [board.join(code), board.join("archive").join(code)]
+        .iter()
+        .find(|d| d.join("item.json").exists())
+        .and_then(|d| files::board_item(d).ok())
+        .and_then(|(_, _, repo)| repo)
+        .is_some_and(|repo| repo != want)
 }
 
 /// 舊看板：`<看板>/<編號>/` 與 `archive/<編號>/` 第一層的 `.md`。不知道在哪就記一筆讀不到。
@@ -468,7 +484,7 @@ fn from_board(ctx: &Ctx, project: Option<&str>, pile: &mut Pile) {
     }
     for top in [board.clone(), board.join("archive")] {
         for (dir, name) in pile.listed.subdirs(&top) {
-            // 有 `item.json` 的資料夾就是一條線，名字不一定是編號（`P6.1`）；全是數字的不是舊看板的線。
+            // 有 `item.json` 的資料夾就是一條線，名字不一定是編號（`X6.1`）；全是數字的不是舊看板的線。
             if name.chars().all(|c| c.is_ascii_digit()) || !dir.join("item.json").exists() {
                 continue;
             }
