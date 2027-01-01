@@ -12,10 +12,10 @@
 //! - 「AI 有沒有改到原檔」不做前後比對：使用者在 AI 做事時補一條，那一格會被誤停。只擋寫（`place`）。
 
 use super::message::OrderLessons;
-use super::{FROM_USER, LESSONS_FILE};
+use super::{FROM_USER, LESSONS_FILE, SETTLED_FILE};
 use crate::guard::{Place, PlaceKind};
 use crate::read_file::{self, RUN_FILE_MAX};
-use crate::store::Project;
+use crate::store::{Project, SettleFile};
 use crate::workspace::remove_tree;
 use foreman_core::said::REVIEW;
 use foreman_core::snapshot::fingerprint;
@@ -85,6 +85,30 @@ fn put(work: &Path, text: Option<&String>) -> Result<(), String> {
     std::fs::File::create_new(&at)
         .and_then(|mut f| f.write_all(text.as_bytes()))
         .map_err(|e| format!("寫不進 {}：{e}", at.display()))
+}
+
+/// 最後一格要交代去處時，把這條主線現在定過的事的全文放進 `foreman-from-user/定過的事.md`（`watch.rs` 的 `order`），
+/// 題目只寫它在哪、只列主題。要在 `give` 之後叫：`give` 會先刪整個資料夾，這裡不刪，不然剛放的教訓檔會不見。
+/// 回行數與指紋記進派工單；放不進去回原因，題目就不提這個檔（主題照列）。
+pub fn put_settled(work: &Path, text: &str) -> Result<SettleFile, String> {
+    let write = || -> Result<(), String> {
+        crate::workspace::own_dir(work)?;
+        let dir = work.join(FROM_USER);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("建不了 {}：{e}", dir.display()))?;
+        let at = dir.join(SETTLED_FILE);
+        remove_tree(&at)?;
+        std::fs::File::create_new(&at)
+            .and_then(|mut f| f.write_all(text.as_bytes()))
+            .map_err(|e| format!("寫不進 {}：{e}", at.display()))
+    };
+    write().or_else(|_| {
+        top_writable(work);
+        write()
+    })?;
+    Ok(SettleFile {
+        lines: text.lines().count(),
+        sha: fingerprint(text.as_bytes()),
+    })
 }
 
 /// 補不了就算了，由接著刪的那一次回錯。本身是捷徑的不動：權限會改到別處去。
