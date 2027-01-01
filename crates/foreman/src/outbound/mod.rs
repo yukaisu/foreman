@@ -29,6 +29,11 @@
 //! | 在 PR 留言前查（`github/local_pass.rs`） | `tests/github_local_pass.rs` 誘餌那支 |
 //! | 合併前查別人直接推上 PR 的提交（`github/merge.rs` 叫 `keys_in`，只查金鑰） | `tests/github_others.rs` 誘餌那幾列；原因不印那串值另有 `tests/outbound_real_gitleaks.rs` |
 //! | 使用者沒看過的 `.github/` 改動不推（`push` 的 `Ci`） | `tests/github_actions.rs` 沒看過那幾列 |
+//! | 長的一份切成幾遍、切點錯開查（`gitleaks::scan_lines`，`scan` 不對外，別處只能走這支） | `tests/outbound_scan.rs` 長改動私鑰那支；`tests/github_red_log.rs` 切批那段 |
+//! | 推送另有一遍空行照送（「名字沒值、隔幾行空的才是另一組名字和值」） | `tests/outbound_scan.rs` 的 `FOREMAN-GAP` 那組 |
+//! | 拿掉空行那兩遍，原本中間隔著空行的兩行不算一把（私鑰除外） | `tests/outbound_scan.rs` 的 `FOREMAN-JOIN` 那組 |
+//! | 空行照送那遍全收（報回的範圍中間有空行也收） | `tests/outbound_scan.rs` 的 `FOREMAN-SPAN` 那組 |
+//! | 拿掉空行那兩遍不只收私鑰（跨兩行的「`api_key =` 換行接值」被照送那遍切開時接得住） | `tests/outbound_scan.rs` 的 `FOREMAN-PAIR` 那組 |
 //! | 送上 GitHub 只能經過這裡 | `tests/only_outbound_sends.rs` |
 //!
 //! 之後要加任何會把文字送上 GitHub 的動作（開 issue、`gh api`），一律在這個模組加一個入口、先 `check` 再送；
@@ -36,7 +41,7 @@
 //!
 //! 擋不住（README「推上 GitHub 前查什麼」）：AI 把金鑰拆開、編碼、塞進圖片或壓縮檔這類副檔名的二進位檔；AI 自己寫程式在控制程式重啟前換掉 gitleaks
 //! （直接下指令蓋掉的由 `guard/` 擋）；
-//! 比對完指紋到執行之間被換掉。
+//! 比對完指紋到執行之間被換掉；長改動裡超過 5,000 個位元組的一把、單獨一行超過 2 萬個位元組裡的金鑰（見 `gitleaks::batches`）。
 
 pub mod diff;
 pub mod gitleaks;
@@ -48,10 +53,11 @@ use crate::engine::program::workspace::open::{NoMain, fetch_main};
 use crate::github::gh::{Gh, GhOut};
 use crate::workspace::git::Git;
 use crate::workspace::{lossy, main_ref};
-use gitleaks::{RawHit, Scan, Secret, Show};
+use gitleaks::{Blanks, LineHit, Lines, Secret, Show};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// 查的設定：每張程式派工單都帶（`ProgramOrder::outbound`）。沒有 → 推送、開 PR、放棄收尾都不送。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,8 +137,8 @@ pub enum Verdict {
     },
 }
 
-/// 送去 gitleaks 的第一行（見 `check`）。
-const HEAD_LINE: &[u8] = b"foreman outbound scan\n";
+/// 送去 gitleaks 的第一行（見 `scan_keys`）。
+const HEAD: &str = "foreman outbound scan";
 
 /// `scan_keys` 的一筆：`pieces` 的第幾筆到第幾筆、哪一種、那串值（`Show::Secret` 才有）。
 struct Key {
@@ -141,35 +147,26 @@ struct Key {
     secret: Option<Secret>,
 }
 
-/// 只查金鑰的那一段：回像金鑰的那幾筆；沒查完回 `Verdict::Error`。
+/// 只查金鑰的那一段：回像金鑰的那幾筆（照行排、同一筆只列一次）；沒查完回 `Verdict::Error`。
 fn scan_keys(spec: &OutboundSpec, pieces: &[Piece], show: Show) -> Result<Vec<Key>, Verdict> {
     // 第一行固定放一句純文字：gitleaks 從標準輸入讀時看開頭幾個字判斷是不是二進位檔，第一行以 `MZ`、`%PDF` 這類開頭
     // 就整份跳過、回乾淨（12-21 實測 8.30.1）；第一行是工作標題或提交說明，碰到這種標題整件工作都會查不到。
-    let mut text = HEAD_LINE.to_vec();
-    for p in pieces {
-        text.extend_from_slice(&p.text);
-        text.push(b'\n');
-    }
-    match gitleaks::scan(spec, &text, pieces.len() + 1, show) {
-        Scan::Clean => Ok(Vec::new()),
-        Scan::Hits(hits) => hits
+    // 長的一份切成三遍、切點錯開（`gitleaks::scan_lines`）：gitleaks 自己切會把好幾行的私鑰切成兩半、整把漏掉。
+    let lines: Vec<&[u8]> = pieces.iter().map(|p| p.text.as_slice()).collect();
+    let each = spec
+        .timeout_ms
+        .map_or(gitleaks::LIMIT, Duration::from_millis);
+    match gitleaks::scan_lines(spec, HEAD, &lines, Blanks::Both, show, || each) {
+        Lines::Clean => Ok(Vec::new()),
+        Lines::Hits(hits) => Ok(hits
             .into_iter()
-            .map(|hit| {
-                let RawHit { first, last, .. } = hit;
-                // 第 1 行是固定那句，第 2 行起才是 `pieces`。
-                let at = first.checked_sub(2).filter(|i| *i < pieces.len());
-                let at = at.ok_or_else(|| Verdict::Error {
-                    why: format!("gitleaks 說固定開頭那行（第 {first} 行）像金鑰，對不回去"),
-                    timeout: false,
-                })?;
-                Ok(Key {
-                    at: at..=last - 2,
-                    kind: format!("像金鑰（{}）", gitleaks::say_rule(&hit.rule)),
-                    secret: hit.secret,
-                })
+            .map(|LineHit { at, rule, secret }| Key {
+                at,
+                kind: format!("像金鑰（{}）", gitleaks::say_rule(&rule)),
+                secret,
             })
-            .collect(),
-        Scan::Error { why, timeout } => Err(Verdict::Error { why, timeout }),
+            .collect()),
+        Lines::Error { why, timeout } => Err(Verdict::Error { why, timeout }),
     }
 }
 

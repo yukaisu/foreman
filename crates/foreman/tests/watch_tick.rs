@@ -4800,8 +4800,8 @@ fn row_99_stopping_a_worker_that_is_gone_does_not_use_up_every_round() {
     exec_file::write(
         &dir.join("systemctl"),
         &format!(
-            "#!/bin/sh\ncd '{}' || exit 9\ncase \"$2\" in\nstop) exec sleep 60;;\nkill) : > killed;;\n\
-             list-units) [ -e killed ] || echo '{orphan} loaded active running x';;\nesac\n",
+            "#!/bin/sh\ncd '{}' || exit 9\ncase \"$2\" in\nstop) echo \"$4\" >> stopped; exec sleep 60;;\n\
+             kill) : > killed;;\nlist-units) [ -e killed ] || echo '{orphan} loaded active running x';;\nesac\n",
             dir.display()
         ),
     );
@@ -4809,13 +4809,27 @@ fn row_99_stopping_a_worker_that_is_gone_does_not_use_up_every_round() {
         .with_limit(std::time::Duration::from_millis(400));
     let reader = Reader::open(&r.db).unwrap();
     let mut w = Watcher::new(r.h.clone(), reader, systemd, config(&r.runs)).unwrap();
+    // 每一輪看假指令有沒有被叫去請停，不是每一輪都看叫停回不回 Done：電腦忙時名單問不到，那一輪回 NotYet 是對的，
+    // 但那時名單已經用滿這一輪的時限（`Systemd::call` 同一輪共用一份時限），請停也叫不出去，所以已經不在的那個照樣一次都不會被請。
+    let asked = |unit: &str| {
+        std::fs::read_to_string(dir.join("stopped"))
+            .unwrap_or_default()
+            .lines()
+            .any(|l| l == unit)
+    };
+    let gone_unit = r.unit(gone, 1);
     for _ in 0..12 {
         r.t += 10 * SEC;
         r.clock.set(r.t);
         assert_eq!(w.start_worker(r.t, waiting, 0, 1, 1), Dispatch::NotYet);
-        assert_eq!(w.stop_worker(r.t, gone, 1), Dispatch::Done);
+        let answer = w.stop_worker(r.t, gone, 1);
         w.tick(r.t);
+        assert!(!asked(&gone_unit), "名單上已經沒有它，還是去請它停");
         if dir.join("killed").exists() {
+            // 沒人管的那個先請過才砍：證明上面那條真的記得到請停（參數位置變了它會永遠過）。
+            assert!(asked(&orphan), "沒人管的那個沒記到請停");
+            // 砍得到表示這一輪問到了名單，叫停用的是同一份，名單上沒有它就該算完成。
+            assert_eq!(answer, Dispatch::Done, "名單上已經沒有它，叫停卻沒算完成");
             return;
         }
     }

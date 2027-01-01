@@ -18,7 +18,7 @@ use super::no_machine::Known;
 use super::wait_ci::{name, place, word};
 use super::{Ctx, MARGIN, ms, short};
 use crate::github::gh::{NOT_INSTALLED, NOT_LOGGED_IN};
-use crate::outbound::gitleaks::{Scan, Show, scan};
+use crate::outbound::gitleaks::{Blanks, Lines, Show, scan_lines};
 use crate::store::PrSaid;
 use crate::worker::message::{ReadError, read_json, write_json};
 use crate::worker::run::now_ms;
@@ -63,12 +63,6 @@ const BIGGEST: usize = 20 << 20;
 const TRIES: u32 = 3;
 /// 查金鑰一遍最多跑多久（正常 0.3 秒）。常寫「查金鑰沒查完」而原因是跑太久時再放寬。
 const SCAN: Duration = Duration::from_secs(30);
-/// 查金鑰時每隔最多幾個位元組切一批（見 `batches`）。gitleaks 讀進一塊之後，會再往後最多讀 25,000 個位元組找空行，
-/// 找到就在那裡切；一批大於這個數字，切點就不歸我們管。第二遍的一批可能比第一遍的大，所以留四分之一。
-/// 換 gitleaks 版本時跑 `tests/outbound_real_gitleaks.rs`：私鑰漏出來就是它切的方式變了，再照新的改。
-const BATCH: usize = 20_000;
-/// 兩遍的切點至少隔幾個位元組：比一把 4,096 位元的私鑰（約 3,300）大。再大的話，最後一批併進前一批會超過 25,000。
-const APART: usize = 5_000;
 
 /// 這一版沒過的檢查。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -438,77 +432,33 @@ fn clean_line(line: &str) -> String {
     out
 }
 
-/// 查金鑰的兩遍各從哪幾行開始切新的一批。gitleaks 一批一批查，跨在兩批中間的金鑰會漏掉；它在空行切，
-/// 所以 `drop_keys` 在這幾行前面放一行空的、不送紀錄自己的空行，切點就都是這裡定的。
-/// 第二遍切在第一遍每一批的正中間；太短的那批（紀錄結尾、後面緊接很長的一行）切了會離第一遍的切點太近，就不切。
-/// 這樣 5,000 個位元組以內的一把頂多被其中一遍切到；旁邊有超過 2,500 個位元組的一行時不保證。
-fn batches(lines: &[String]) -> [Vec<usize>; 2] {
-    let size = |i: usize| lines[i].len() + 1;
-    let (mut first, mut sum) = (vec![0], 0);
-    for i in 0..lines.len() {
-        if sum > 0 && sum + size(i) > BATCH {
-            first.push(i);
-            sum = 0;
-        }
-        sum += size(i);
-    }
-    let ends = first.iter().skip(1).copied().chain([lines.len()]);
-    let middle = |(from, to): (&usize, usize)| {
-        let all = (*from..to).map(size).sum::<usize>();
-        let mut before = 0;
-        let cut = (*from..to).find(|i| {
-            before += size(*i);
-            before - size(*i) / 2 >= all / 2
-        })?;
-        (before - size(cut) >= APART).then_some(cut)
-    };
-    let second = first.iter().zip(ends).filter_map(middle).collect();
-    [first, second]
-}
-
 /// 像金鑰的整行拿掉（好幾行的一把整把拿掉）。沒查完回原因，一行都不附。
+/// 切成兩遍、切點錯開查，紀錄自己的空行不送（`scan_lines` 的 `Blanks::Drop`）：變數名與值中間隔幾行空的也照樣查得到。
 fn drop_keys(ctx: &Ctx, lines: Vec<String>) -> Result<Vec<String>, String> {
     let no = |why: &str| Err(format!("查金鑰沒查完（{why}），怕附到金鑰，整份不附"));
     let Some(spec) = ctx.outbound else {
         return no("啟動時沒給 --gitleaks");
     };
-    let mut spec = spec.clone();
     let limit = spec.timeout_ms.map_or(SCAN, Duration::from_millis);
+    let each = || left(ctx).min(SCAN).min(limit);
+    let refs: Vec<&[u8]> = lines.iter().map(String::as_bytes).collect();
     let mut key = vec![false; lines.len()];
-    for starts in batches(&lines) {
-        let most = left(ctx).min(SCAN).min(limit);
-        spec.timeout_ms = Some(u64::try_from(most.as_millis()).unwrap_or(0));
-        // 最前面補一行固定的字：內容以 `MZ` 這類開頭時 gitleaks 當成執行檔、整份跳過。
-        let mut text = "GitHub 檢查的紀錄".to_string();
-        // 送去的每一行是 `lines` 的第幾行；自己加的那幾行是 `None`。
-        let mut from = vec![None];
-        let mut starts = starts.into_iter().peekable();
-        for (i, line) in lines.iter().enumerate() {
-            if starts.next_if_eq(&i).is_some() {
-                text.push('\n');
-                from.push(None);
+    // 最前面那行固定的字：內容以 `MZ` 這類開頭時 gitleaks 當成執行檔、整份跳過。
+    match scan_lines(
+        spec,
+        "GitHub 檢查的紀錄",
+        &refs,
+        Blanks::Drop,
+        Show::Redacted,
+        each,
+    ) {
+        Lines::Clean => {}
+        Lines::Error { why, .. } => return no(&words(&why)),
+        // 中間的空行沒有送去，也一起拿掉。
+        Lines::Hits(hits) => {
+            for h in hits {
+                key[h.at].fill(true);
             }
-            // 紀錄自己的空行不送：gitleaks 會在那裡切；變數名與值中間隔幾行空的也照樣查得到。
-            if !line.trim().is_empty() {
-                text.push('\n');
-                text.push_str(line);
-                from.push(Some(i));
-            }
-        }
-        // 最後要有換行：沒有的話，剛好在結尾的好幾行私鑰 gitleaks（8.30.1）只報第一行。
-        text.push('\n');
-        let hits = match scan(&spec, text.as_bytes(), from.len(), Show::Redacted) {
-            Scan::Clean => continue,
-            Scan::Error { why, .. } => return no(&words(&why)),
-            Scan::Hits(hits) => hits,
-        };
-        for h in hits {
-            let Some(first) = from[h.first - 1] else {
-                return no("行號對不回去");
-            };
-            // 中間的空行沒有送去，也一起拿掉。
-            let last = from[h.first - 1..h.last].iter().flatten().last();
-            key[first..=*last.unwrap_or(&first)].fill(true);
         }
     }
     let mut out = Vec::with_capacity(lines.len());

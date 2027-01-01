@@ -463,14 +463,6 @@ fn a_long_first_check_leaves_room_for_the_others() {
     }
 }
 
-/// 照真的那樣切批的假 gitleaks：在空行切，超過 25,000 個位元組都沒有空行也切；一把沒被切到才找得到。
-const BATCHES: &str = r##"#!/bin/sh
-out=$(awk '{ sum += length($0) + 1 } /^$/ || sum > 25000 { from = 0; sum = 0 } /FOREMAN-DECOYS-BEGIN/ { from = NR } /FOREMAN-DECOYS-END/ && from { printf "%s{\"RuleID\":\"private-key\",\"StartLine\":%d,\"EndLine\":%d,\"Secret\":\"REDACTED\"}", (n++ ? "," : ""), from, NR; from = 0 }')
-[ -n "$out" ] || exit 0
-printf '[%s]' "$out"
-exit 42
-"##;
-
 /// 先挑再查、沒查完照附、行號差一行、好幾行的只拿第一行，都會紅。
 #[test]
 fn a_line_that_looks_like_a_key_never_leaves() {
@@ -511,7 +503,7 @@ fn a_line_that_looks_like_a_key_never_leaves() {
     // gitleaks 一批一批查、在空行切：不管這把落在哪裡、自己中間有沒有空行，都整把拿掉。
     // 少查任一遍、兩遍切在一樣或太近的地方、一批太大、紀錄自己的空行照送，都會紅。
     let cutting = d.site.dir.join("batches");
-    write_exec(&cutting, BATCHES);
+    write_exec(&cutting, fake_gitleaks::BATCHES);
     let own = "私鑰第幾行".repeat(5);
     let own = format!("{own}\n").repeat(25);
     let block = format!("{BLOCK}\n{own}\n{own}{BLOCK_END}");
