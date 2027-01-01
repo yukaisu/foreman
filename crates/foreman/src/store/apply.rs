@@ -122,7 +122,7 @@ use foreman_core::decide::{
 use foreman_core::needs_you::{GateAsk, GateKind, OpenQuestion, ask_at, gate_ask, needs_you};
 use foreman_core::place::{self, Place};
 use foreman_core::said::{
-    CI_FILES, CI_LOG, EXPLAIN, HANDOFF, LINE_NAMES, MOCKUP, SHOTS, TAKE, TEXT_KINDS,
+    CI_FILES, CI_LOG, EXPLAIN, HANDOFF, LINE_NAMES, MOCKUP, OPINION, SHOTS, TAKE, TEXT_KINDS,
 };
 use foreman_core::snapshot::{self, Frozen, Snapshot};
 use foreman_core::start::{self, Gate, Waited};
@@ -2129,8 +2129,8 @@ fn write_texts(
     };
     let words = checks_words_of(table, id).next().map(|_| "waiting");
     for (kind, body) in &gave.texts {
-        if kind == EXPLAIN {
-            // 審不過的不留：退回重改後會再審、再寫一份。
+        if kind == EXPLAIN || kind == OPINION {
+            // 審不過的不留：退回重改後會再審、再寫一份。看法的題目同樣只有「過」才算交了。
             if result != "passed" {
                 continue;
             }

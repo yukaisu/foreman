@@ -123,6 +123,7 @@ use crate::store::codes::label;
 use crate::store::denials::Denied;
 use crate::store::facts::explains;
 use crate::store::helpers::{self as helper_rows, HelperEnd, HelperNote};
+use crate::store::opinion;
 use crate::store::prevent_rows::{ASK_TABLE, Prevented, how_ended};
 use crate::store::probe::{PROBE_PROJECT, next_steps, not_ready};
 use crate::store::read::Reader;
@@ -153,8 +154,8 @@ use foreman_core::decide::{Event, MergeDoubt, Refusal};
 use foreman_core::needs_you::{GateAsk, GateKind, ask_at, gate_ask};
 use foreman_core::plan_gate::{PlanGate, plan_gate};
 use foreman_core::said::{
-    CARD, EXPLAIN, HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, PLAN, PR, REVIEW, SHOTS,
-    TAKE, TEXT_KINDS, depth_name, lines_for, reviews,
+    CARD, EXPLAIN, HANDOFF, LEFTOVERS, LOOK_FIRST, MOCKUP, MOCKUP_FIRST, OPINION, PLAN, PR, REVIEW,
+    SHOTS, TAKE, TEXT_KINDS, depth_name, lines_for, reviews,
 };
 use foreman_core::switch::passed_one_way;
 use foreman_core::table::{
@@ -1906,6 +1907,13 @@ impl<V: Services> Watcher<V> {
             check_first: (self.reader.checks_first(job, table, step))
                 .map_err(|e| NoOrder::Later(e.to_string()))?,
             explain: explains(&r.row, table, step),
+            opinion: opinion::asks_here(table, gives),
+            // 每一版問過的題都給寫結論的 AI：早幾版問過、後來沒再列的也要有人交代回了沒有。
+            asked: if opinion::hands_asked(table, gives) {
+                opinion::asked(&self.reader.opinions(job).map_err(later)?)
+            } else {
+                Vec::new()
+            },
             helpers: *helpers,
             watch,
             pr_title,
@@ -2089,6 +2097,8 @@ impl<V: Services> Watcher<V> {
             rules_note: self.config.rules_note,
             check_first: false,
             explain: false,
+            opinion: false,
+            asked: Vec::new(),
             helpers: 0,
             watch,
             pr_title: None,
@@ -5373,6 +5383,14 @@ fn said_of(finish: &Finish, order: &Order) -> Gave {
             .filter(|t| order.gives.contains(&t.kind) || (order.explain && t.kind == EXPLAIN))
             .map(|t| (t.kind.clone(), t.body.clone()))
             .collect();
+        // 一句結論與題目：這一格要交才存（形狀查過了，`gave.rs`）；說不過的不存，同講解。
+        if order.opinion
+            && matches!(finish.outcome, Outcome::Passed { .. })
+            && let Some(o) = &form.opinion
+        {
+            out.texts
+                .push((OPINION.to_string(), serde_json::json!(o).to_string()));
+        }
         out.lines = (form.summary.lines().into_iter())
             .filter(|(name, _)| order.lines.contains(name) || kept.contains(&name.as_str()))
             .collect();

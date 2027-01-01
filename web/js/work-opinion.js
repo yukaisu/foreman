@@ -1,0 +1,73 @@
+// 討論停在「看 AI 的回覆」時，全文上面那一塊：一句結論、要你決定的題（最多 3 題）、〔送出選的〕〔全部照建議〕。
+// 選項都不先點好：沒回不算同意。〔全部照建議〕只替你點起來，按〔送出選的〕才送；送出走〔回一句〕（B20），
+// 選的答案組成一句話，〔回一句〕框裡打的字接在後面。資料是面板的 summary.opinion（格式說明「面板的摘要」）。
+import { h } from './dom.js';
+import { draft } from './act.js';
+import { button, rowState } from './rows.js';
+
+const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
+
+// 「工作:這一版看法的指紋」→ {題號: 選項代號}。重抓面板不清掉；換了新一版看法（指紋不同）就是另一份。
+const chosen = new Map();
+const keyOf = (job) => `${job.id}:${job.buttons?.B20?.check ?? job.buttons?.B19?.check ?? ''}`;
+const picksOf = (job) => chosen.get(keyOf(job)) ?? {};
+
+// 這一版的題（形狀不對的題不列）。
+export function opinionQuestions(opinion) {
+  return objects(opinion?.questions).filter((q) => typeof q.text === 'string' && objects(q.options).length >= 2);
+}
+
+// 送出的那句：每題一行「題目 → 選的字」，沒選的寫沒回；框裡有打字接在最後。
+export function opinionReply(questions, picks, typed = '') {
+  const lines = questions.map((q, i) => {
+    const o = objects(q.options).find((x) => x.key === picks[i]);
+    return `${q.text} → ${o ? o.text : '沒回（不算同意）'}`;
+  });
+  const said = String(typed ?? '').trim();
+  return ['回你問的題：', ...lines, ...(said ? ['', said] : [])].join('\n');
+}
+
+// 〔談完了〕旁原本那句後面接的：這一版有題就接，點了沒送的也算沒送（〔談完了〕不帶任何字）。
+export function opinionNote(opinion) {
+  const n = opinionQuestions(opinion).length;
+  return n ? `這一版的 ${n} 題還沒從這裡送出：按〔談完了〕不會送出你點的，結論只照你說過的寫，沒說的會列成要你決定的事；要算數先按〔送出選的〕。` : '';
+}
+
+function option(job, i, o, on, env) {
+  return h('button', {
+    class: `op opn-o${on ? ' on' : ''}`, type: 'button', role: 'radio', 'aria-checked': String(on), 'data-k': `opn:${i}:${o.key}`,
+    on: { click: () => { chosen.set(keyOf(job), { ...picksOf(job), [i]: o.key }); env.on.redraw(); } },
+  }, h('i', {}), h('b', {}, String(o.text ?? ''), o.recommended === true ? h('em', {}, '建議') : null), h('span', {}, String(o.outcome ?? '')));
+}
+
+// view 是 views.js 的 jobView（ctx、面板資料）。不是停在看 AI 的回覆、沒有這一塊的資料（量測、舊的討論）不畫。
+export function opinionBlock(job, view, env) {
+  const opinion = view?.data?.summary?.opinion;
+  if (job?.you?.kind !== 'first_take' || !opinion || typeof opinion.conclusion !== 'string') return null;
+  const list = opinionQuestions(opinion);
+  const head = h('header', {}, h('h4', {}, opinion.conclusion),
+    h('p', {}, list.length ? `有 ${list.length} 題要你回。沒回不算同意，會一直等你。` : '這次沒有要你決定的。'));
+  if (!list.length) return h('section', { class: 'opn', 'data-row': 'opinion' }, head);
+  const picks = picksOf(job);
+  const done = list.filter((_, i) => picks[i] !== undefined).length;
+  const typed = () => draft(`take:${job.id}`);
+  const send = button(view.ctx, { ...rowState(job.id), job }, job, 'B20', '送出選的', {
+    cls: done === list.length ? 'pri' : '',
+    input: () => (done || typed().trim() ? { text: opinionReply(list, picksOf(job), typed()) } : null),
+    draftKeys: [`take:${job.id}`],
+    onOk: () => chosen.delete(keyOf(job)),
+    attrs: { 'data-k': 'opn:send' },
+  });
+  if (send) {
+    send.className = `go${done === list.length ? ' pri' : ''}`;
+    if (!done && !typed().trim()) send.disabled = true;
+  }
+  const all = h('button', {
+    class: 'go', type: 'button', 'data-k': 'opn:all',
+    on: { click: () => { chosen.set(keyOf(job), Object.fromEntries(list.map((q, i) => [i, objects(q.options).find((o) => o.recommended === true)?.key]).filter(([, k]) => k !== undefined))); env.on.redraw(); } },
+  }, '全部照建議');
+  return h('section', { class: 'opn', 'data-row': 'opinion' }, head,
+    list.map((q, i) => h('div', { class: 'opn-q' }, h('h5', {}, q.text),
+      h('div', { class: 'ops', role: 'radiogroup', 'aria-label': q.text }, objects(q.options).map((o) => option(job, i, o, picks[i] === o.key, env))))),
+    h('div', { class: 'opn-f' }, send, all, h('span', {}, `選了 ${done} 題，共 ${list.length} 題`)));
+}

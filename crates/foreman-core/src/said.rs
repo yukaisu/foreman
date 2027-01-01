@@ -20,6 +20,19 @@ pub const CI_LOG: &str = "ci_log";
 /// 不放進 `TEXT_KINDS`，理由同 `CI_FILES`：放進去步驟表就能叫別格交它。要不要交由程式決定（派工單的 `explain`）。
 pub const EXPLAIN: &str = "explain";
 
+/// 討論的 AI 交看法時一起交的一句結論與要使用者決定的題（JSON，`foreman` 的 `store/opinion.rs`），跟文字放同一張表（`texts.kind`）。
+/// 不放進 `TEXT_KINDS`，理由同 `EXPLAIN`：要不要交由程式決定（派工單的 `opinion`），不靠步驟表的 `gives`。
+pub const OPINION: &str = "opinion";
+
+/// 一句結論最多幾個字（去掉頭尾空白後算）。交件表格的說明寫同一個數，`worker_claude` 對。
+pub const OPINION_LINE_MAX: usize = 60;
+
+/// 一版看法最多問幾題。
+pub const OPINION_QUESTIONS_MAX: usize = 3;
+
+/// 一題幾個選項（含頭尾）。
+pub const OPINION_OPTIONS: std::ops::RangeInclusive<usize> = 2..=4;
+
 /// 示意圖不是文字（交的是圖檔），步驟表 `gives` 寫這個字。
 pub const MOCKUP: &str = "mockup";
 

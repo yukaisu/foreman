@@ -393,9 +393,14 @@ pub fn names(dir: &Path) -> Vec<String> {
     v
 }
 
-/// 劇本：交這一份看法。
+/// 劇本：交這一份看法（討論要的一句結論照交，沒有要他決定的題；量測、寫文件沒要，多交的不存）。
 pub fn take(body: &str) -> String {
-    let form = json!({"texts": [{"kind": "take", "body": body}]});
+    take_asking(body, &json!([]))
+}
+
+/// 劇本：交這一份看法，附這幾題要他決定的（`questions` 的 JSON 陣列）。
+pub fn take_asking(body: &str, questions: &serde_json::Value) -> String {
+    let form = json!({"texts": [{"kind": "take", "body": body}], "opinion": {"conclusion": "看法交了", "questions": questions}});
     format!("fake: form {form}")
 }
 

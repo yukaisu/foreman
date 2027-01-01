@@ -20,6 +20,7 @@ pub mod denials;
 pub mod facts;
 pub mod helpers;
 pub mod notes;
+pub mod opinion;
 pub mod picks;
 pub mod prevent_rows;
 pub mod private;

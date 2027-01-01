@@ -3,7 +3,7 @@
   "scenario": "review",
   "jobs": {
     "400": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -19,7 +19,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "405": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": {"text":"# 書目頁圖片延遲載入\n\n書目頁的圖片捲到才載入。\n","sha":"40540540"},
@@ -35,7 +35,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "406": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": {"text":"# 價格頁加上歷史低價\n\n價格頁多一行一年內最低價。\n","sha":"40640601"},
@@ -51,7 +51,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "407": {
-      "summary": {"want":"量顯卡解碼和 CPU 差多少。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"量顯卡解碼和 CPU 差多少。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -67,7 +67,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "418": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": {"text":"# 書目頁的作者連結改成可點\n\n作者名字改成連結，點了到作者頁；兩個作者各自一個連結。\n","sha":"b81c2e04"},
@@ -83,7 +83,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "421": {
-      "summary": {"want":"量一次首頁從打開到看得到書卡要多久，當之後改版的基準。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"量一次首頁從打開到看得到書卡要多久，當之後改版的基準。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -99,7 +99,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "460": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":"先不換搜尋引擎。\n\n- 現在的搜尋 p95 是 120 毫秒，夠快。\n- 換新引擎的好處主要是錯字容錯（打錯一個字也找得到）。\n- 代價是要搬兩百萬筆資料、多養一台機器。\n\n建議：先在現在的搜尋上補錯字容錯，量一次效果再決定。","conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":"先不換搜尋引擎。\n\n- 現在的搜尋 p95 是 120 毫秒，夠快。\n- 換新引擎的好處主要是錯字容錯（打錯一個字也找得到）。\n- 代價是要搬兩百萬筆資料、多養一台機器。\n\n建議：先在現在的搜尋上補錯字容錯，量一次效果再決定。", "opinion": {"conclusion": "先不換搜尋引擎，在現在的搜尋上補錯字容錯", "questions": [{"text": "錯字容錯要不要先做？", "options": [{"key": "yes", "text": "要，先做書名", "outcome": "開一件工作，做好先在一家門市試。", "recommended": true}, {"key": "no", "text": "先不做", "outcome": "記下來，之後有人反應再翻出來。", "recommended": false}]}, {"text": "新引擎要不要先量一次？", "options": [{"key": "yes", "text": "要", "outcome": "借一台機器搬一萬筆資料試，約兩天。", "recommended": false}, {"key": "no", "text": "先不量", "outcome": "記下原因：現在的速度夠快。", "recommended": true}]}]},"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": "決定下一季做不做。舊的討論在 /home/me/notes/搜尋/。",
       "direction": null,
       "plan": null,
@@ -115,7 +115,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "461": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":"慢的是排序那段，先不換引擎。\n\n- 量了三次，排序佔 7 成時間；換引擎只會快 1 成。\n- 換引擎要重建整份索引，要停機半天。\n\n**接著要做的**\n\n- 把排序改成先取前 200 本再排（AI 自己開工）。\n- 索引要不要搬到新機器（等你決定）。","report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":"慢的是排序那段，先不換引擎。\n\n- 量了三次，排序佔 7 成時間；換引擎只會快 1 成。\n- 換引擎要重建整份索引，要停機半天。\n\n**接著要做的**\n\n- 把排序改成先取前 200 本再排（AI 自己開工）。\n- 索引要不要搬到新機器（等你決定）。","report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": "決定下一季做不做。舊的討論在 /home/me/notes/搜尋/。",
       "direction": null,
       "plan": null,
@@ -131,7 +131,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "462": {
-      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":"首頁先不放暢銷榜，放「店員推薦」就好。\n\n- 看了上個月的點擊，暢銷榜那區只有 2% 的人點。","report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":"首頁先不放暢銷榜，放「店員推薦」就好。\n\n- 看了上個月的點擊，暢銷榜那區只有 2% 的人點。","report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": "決定下一季做不做。舊的討論在 /home/me/notes/搜尋/。",
       "direction": null,
       "plan": null,
@@ -147,7 +147,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "480": {
-      "summary": {"want":"看板換成新版首頁，底下子線一條一條做。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"看板換成新版首頁，底下子線一條一條做。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -163,7 +163,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "481": {
-      "summary": {"want":"首頁改成新版的版面。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"首頁改成新版的版面。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -179,7 +179,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "482": {
-      "summary": {"want":"早會稿照專案分段，不要照時間排。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"早會稿照專案分段，不要照時間排。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -195,7 +195,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "490": {
-      "summary": {"want":"後台可以把報表匯出成試算表。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"後台可以把報表匯出成試算表。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -211,7 +211,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "491": {
-      "summary": {"want":"過期的優惠碼從資料表清掉。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"過期的優惠碼從資料表清掉。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,
@@ -227,7 +227,7 @@
       "judged": null, "denied": null, "ci_files": null, "stall": null, "paused_work": null
     },
     "492": {
-      "summary": {"want":"影像辨識改用 GPU 版，速度快一倍。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
+      "summary": {"want":"影像辨識改用 GPU 版，速度快一倍。","how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null, "opinion": null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
       "about": null,
       "direction": null,
       "plan": null,

@@ -300,6 +300,8 @@ mod only_one_place_starts_workers;
 mod only_outbound_sends;
 #[path = "../only_you.rs"]
 mod only_you;
+#[path = "../opinion.rs"]
+mod opinion;
 #[path = "../outbound_other_paths.rs"]
 mod outbound_other_paths;
 #[path = "../outbound_real_gitleaks.rs"]

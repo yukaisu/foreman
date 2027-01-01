@@ -79,6 +79,8 @@ fn an_order() -> Order {
         rules_note: true,
         check_first: false,
         explain: false,
+        opinion: false,
+        asked: Vec::new(),
         helpers: 0,
         watch: None,
         pr_title: None,
