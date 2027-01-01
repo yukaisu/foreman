@@ -363,6 +363,10 @@ const PINNED: &[(&str, &str)] = &[
         "079_question_repick",
         "f42b85f88e94b20e5d11074efd46a6e317786f6d8de8fae41aa16277f33c34c2",
     ),
+    (
+        "080_stall_misses",
+        "d9248ebf1cc169a46f8c6621eeaea6738e36889a4765c7a5e6b0a5757c524092",
+    ),
 ];
 
 /// 一件工作的（編號, 去處, 按過開始）。
@@ -509,6 +513,7 @@ const PLACES: &[(usize, &[Place])] = &[
     (77, BUILT_V18),
     (78, BUILT_V18),
     (79, BUILT_V18),
+    (80, BUILT_V18),
 ];
 
 /// 第 3～6 版的 `build_sample` 造的九件的（編號, 去處, 按過開始）。
@@ -1472,6 +1477,8 @@ fn a_newer_file_is_refused_and_left_alone() {
 /// 換版與改版三張表（`job_switches`、`upgrades`、`upgrade_items`）早就有程式寫，但走一遍要發布新版、判斷、換過去，
 /// 那條路由 `job_switch`、`job_upgrade` 兩支測試走；這裡只要每張表有一列，直接塞。
 /// 剩下的事三張表同樣直接塞，走程式的由 `store_leftovers` 走。
+/// 可能漏抓（`stall_misses`）也直接塞：走程式要多開一件做了 15 分鐘的 AI 格子再放棄，會動到上面每一版的件數與去處；
+/// 走程式的由 `stall_talk` 走。
 const FILL_UNWRITTEN: &str = "
 UPDATE jobs SET version = version + 1, purpose = '待辦清單能帶走', about = '加一個匯出指令', issue = 412,
   risk_why = '只加一個指令、不動既有的', know = 'none', depth = 'deep' WHERE id = 1;
@@ -1544,6 +1551,7 @@ INSERT INTO checkups (job_id, run, ran, state, why, at, started_at, tries, fault
   (5, 12, 1, 'gave_up', '舊版記的', 3, 3, 0, NULL);
 INSERT INTO settled_wait VALUES (2, 1, '[]', '{}', 3, 2, 3, NULL),
   (2, 2, '[]', '{}', 5, 4, NULL, NULL);
+INSERT INTO stall_misses VALUES (6, 1, 5, 'cancelled', 1200000, 300000);
 ";
 
 /// 七種狀態（存得下來的六種加被停掉）各一件，外加一件不在本週、存著的「該走下一格」、一件暫停的、
