@@ -1,6 +1,6 @@
 //! 看 AI 有沒有卡住的 AI 看完之後，巡查照答案動手（`store/stall.rs` 的 `act`）：判卡住就叫停、同一格換一次執行重做，
 //! 同一次進格第二次就停下等你；看不出來、沒看成、看過 3 次又響停下等你；判沒卡住、看的 AI 沒派出去或自己撞額度、
-//! 看的時候它又動了都不打斷；工作已經不在那次執行記「已經往下走」，每一列只動手一次。
+//! 看的時候它又動了都不打斷（重複同一動作那種照樣動手）；工作已經不在那次執行記「已經往下走」，每一列只動手一次。
 //!
 //! 邊界：用 `stall_flow.rs` 的 `Rig`（假的系統、時間、做事與看的工人；真的資料檔、寫入、`Watcher`）。
 //! 狀態機收不收、第幾次停的每一格在 `foreman-core/tests/decide_scenarios.rs`，這裡只演資料檔那層判得對、送得到、記得下。
@@ -11,7 +11,7 @@
 use crate::stall_flow::{AI1, MIN, Rig, SEC, quiet_key, rig};
 use foreman::engine::Dispatch;
 use foreman::store::read::Reader;
-use foreman::store::stall::{Action, StallCheck, State};
+use foreman::store::stall::{Action, Key, Ring, StallCheck, State};
 use foreman::store::{Actor, JobId, Read, StoreError};
 use foreman::worker::message::{read_order, run_dir};
 use foreman_core::decide::{Event, Refusal, Status, Why};
@@ -219,6 +219,30 @@ fn a_changed_run_is_left_alone() {
         r.status(done),
         Status::WaitingYou { why: Why::Failed { ref reason }, .. } if reason == "交了結果"
     ));
+}
+
+/// 一直重複同一動作那種：響的時候它本來就一直在動，看的時候又動了也照答案動手；判卡住就停掉重做，只重做一次。
+/// 把它歸進「安靜」那種、照又動了判（`store/stall.rs` 的 `judge`），這裡會記成不打斷而紅。
+#[test]
+fn a_repeat_ring_acts_even_while_it_keeps_moving() {
+    let mut r = rig("act-repeat");
+    let (job, run) = r.handed(AI1);
+    let key = Key {
+        job,
+        run,
+        ring: Ring::Repeat,
+        mark: 1,
+    };
+    r.looking(key);
+    r.ticks(&[(job, run)], 1, Some(r.t));
+    r.answer(key, json!({"kind": "passed"}), STUCK);
+    r.tick_after(SEC);
+    let c = r.rows(job, run).into_iter().find(|c| c.key == key).unwrap();
+    assert_eq!(c.action, Some(Action::Again));
+    let (_, new) = r.running(job);
+    assert_ne!(new, run, "沒換一次執行");
+    r.ticks(&[], 2, None);
+    assert_eq!(r.running(job).1, new, "同一列重做了兩次");
 }
 
 /// 同一次執行已經看完 3 次又響：停下等你，原因附前 3 次。

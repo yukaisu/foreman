@@ -497,8 +497,9 @@ fn judge(tx: &Transaction, c: &StallCheck, doer_alive: bool) -> Result<Option<Pl
     if !doer_alive {
         return Ok(None);
     }
-    // 看的這段時間又動了：判斷時它還安靜，現在已經不是那個狀況。只有「安靜」這種訊號的 `mark` 是時刻；
-    // 另外兩種響的時候它本來就在動，不做這道判斷（加它們的改動要改再自己改）。
+    // 看的這段時間又動了：判斷時它還安靜，現在已經不是那個狀況。重複同一動作那種響的時候它本來就一直在動，
+    // 照這樣判每一列都會被當成又動了、永遠不重做，所以不判（tests/stall_act_flow.rs 的
+    // a_repeat_ring_acts_even_while_it_keeps_moving 守著）。滿 90 分鐘那種還沒有地方會排。
     match k.ring {
         Ring::Quiet => {
             let last: Option<Millis> = tx.query_row(
@@ -597,7 +598,11 @@ fn said(c: &StallCheck) -> String {
 
 /// 停下等你時的原因（看不出來、沒看成、看過 3 次又響）。`rows` 是這次執行所有的列（看過 3 次那種列前幾次用）。
 pub fn stop_reason(c: &StallCheck, rows: &[StallCheck]) -> String {
-    let ring = c.key.ring.words();
+    // 重複那種寫存下來的細節（是什麼動作、回來的開頭），你不用自己翻紀錄找重複了什麼。
+    let ring = match (c.key.ring, c.detail.as_deref()) {
+        (Ring::Repeat, Some(detail)) => detail,
+        _ => c.key.ring.words(),
+    };
     match c.state {
         State::GaveUp => {
             let why = sentence(Some(c.why.as_deref().unwrap_or("沒寫原因")));

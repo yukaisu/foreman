@@ -424,6 +424,15 @@ fn stop_reasons_read_cleanly() {
     let mut unsure = row(1, State::Done, Some(Look::Unsure), None);
     unsure.found = None;
     assert!(stop_reason(&unsure, &[]).ends_with("（叫它去看的原因：15 分鐘沒有新動作）。"));
+    let mut repeat = unsure;
+    repeat.key.ring = Ring::Repeat;
+    repeat.detail = Some("同一個動作、同樣的結果出現了 6 次。動作：Bash cargo test".to_string());
+    assert!(
+        stop_reason(&repeat, &[]).contains(
+            "（叫它去看的原因：同一個動作、同樣的結果出現了 6 次。動作：Bash cargo test）"
+        ),
+        "重複那種沒寫重複了什麼"
+    );
     let fine = |m| row(m, State::Done, Some(Look::Fine), None);
     let mut lapsed = row(3, State::GaveUp, None, Some("排了 30 分鐘還沒派出去"));
     lapsed.no_fault = true;
