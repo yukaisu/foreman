@@ -182,7 +182,7 @@ const TESTS = {
   helpers: [`${SRC}guard/helpers.rs`, `${SRC}worker/claude.rs`, `${SRC}worker/helpers.rs`, `${SRC}worker/line.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/run.rs`, 'tables/code-change.toml', 'tables/lead.toml', 'tables/project-check.toml', 'tables/redteam.toml', 'tables/report.toml', 'tables/small-fix.toml', 'tables/topic.toml', 'tables/upgrade.toml'],
   inbox_who: [`${SRC}inbox/`, `${SRC}who.rs`, `${SRC}worker/editor.rs`, 'examples/tables/demo-gates.toml'],
   inbox_wire: [`${CORE}decide.rs`, `${CORE}place.rs`, `${CORE}snapshot.rs`, `${CORE}table.rs`, `${SRC}inbox/wire.rs`, `${SRC}store/mod.rs`, `${SRC}web/pair.rs`],
-  job_codes: [`${SRC}cmd_board/mod.rs`, `${SRC}cmd_job/args.rs`, `${SRC}cmd_job/list.rs`, `${SRC}cmd_job/mod.rs`, `${SRC}store/codes.rs`, `${SRC}store/writer.rs`],
+  job_codes: [`${SRC}cmd_board/mod.rs`, `${SRC}cmd_job/act.rs`, `${SRC}cmd_job/args.rs`, `${SRC}cmd_job/list.rs`, `${SRC}cmd_job/mod.rs`, `${SRC}store/codes.rs`, `${SRC}store/writer.rs`],
   job_criteria: [`${CORE}criteria.rs`, `${SRC}cmd_job/act.rs`, `${SRC}cmd_job/criteria.rs`, `${SRC}cmd_job/show.rs`, `${SRC}inbox/door.rs`, `${SRC}inbox/serve.rs`, `${SRC}store/apply.rs`, `${SRC}store/mod.rs`],
   job_outputs: [`${SRC}store/read.rs`, `${SRC}store/writer.rs`, `${SRC}web/data/files.rs`, `${SRC}worker/gave.rs`, `${SRC}worker/outputs.rs`, `${SRC}worker/parts.rs`, `${SRC}worker/run.rs`, `${SRC}worker/watch.rs`],
   job_switch: [`${CORE}switch.rs`, `${SRC}cmd_job/act.rs`, `${SRC}cmd_job/show.rs`, `${SRC}cmd_job/text.rs`, `${SRC}cmd_versions.rs`, `${SRC}store/apply.rs`, 'examples/tables/demo-gates.toml', 'examples/tables/next-mockup/demo-gates.toml', `${SRC}cli.rs`],

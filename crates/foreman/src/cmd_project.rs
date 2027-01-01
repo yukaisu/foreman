@@ -1035,13 +1035,16 @@ fn list_one(ctx: &Ctx, name: &str) -> u8 {
     }
     let running = match &check.last {
         Some(l) if l.now == ProbeNow::Running => {
-            lines.push(format!("正在查：工作 {}（控制程式開著才會查）", l.job));
+            lines.push(format!(
+                "正在查：工作 {}（控制程式開著才會查）",
+                ctx.name(l.job)
+            ));
             true
         }
         Some(l) if l.now == ProbeNow::Stopped => {
             lines.push(format!(
                 "最近一次沒查成：工作 {} 停著，原因看 {}",
-                l.job,
+                ctx.name(l.job),
                 ctx.cmd(&format!("show {}", l.job))
             ));
             false

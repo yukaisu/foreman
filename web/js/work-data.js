@@ -1,7 +1,7 @@
 // 新面板（work.html）的資料：整包首頁資料進、要畫的結構出。純函式，不碰畫面、不讀真的時鐘；時間與時區由呼叫端給。
 // 每件多一包 `card`（類型、在哪一欄、說明各列）時用它；沒有時只寫現有欄位說得出來的，說不出來的不給、畫面就不畫。
 import { isOpenNotice } from './board.js';
-import { blockedLabel, headline, HELD_BY, idleFrom, KIND_LABEL, monthDay, sysLines, throughSince, TRACKS, waited, waitsText, waitText } from './text.js';
+import { blockedLabel, headline, HELD_BY, idleFrom, KIND_LABEL, monthDay, sysLines, throughSince, TRACKS, waited, waitsText, waitText, withCodes } from './text.js';
 
 const own = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -137,7 +137,7 @@ export function statusOf(job, { tz, stalled = false, left = null, now = null, al
     const why = job.ai.blocked.why;
     const say = blockedLabel(why);
     const todo = FIX_BLOCKED.includes(why) ? `要你處理：${say}` : SELF_BLOCKED.includes(why) ? NONE : '看下面的原因';
-    return beat({ kind: 'run', off: true, say, val: str(job.ai.blocked.raw), todo });
+    return beat({ kind: 'run', off: true, say, val: str(withCodes(job.ai.blocked.raw)), todo });
   }
   return beat({ kind: 'run', spin: true, say: 'AI 執行中', val: null, todo: NONE });
 }
