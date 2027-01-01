@@ -15,7 +15,7 @@
 //! - `tables/code-change.toml` 改了格子順序或退回到哪：這裡是照抄的，不會紅，要改表的人記得跟著改；
 //! - 檢查變紅、金鑰、GitHub 斷線、動作做到一半時外面同時在變（外面的事只發生在兩步之間）。
 //!
-//! 抓不抓得到舊錯：2026-12-31 在另外複製的一份把三個修正各自退掉、測試檔用現在的，跑第 121 到 160 種。改了抽籤的順序、
+//! 抓不抓得到舊錯：2027-01-01 在另外複製的一份把三個修正各自退掉、測試檔用現在的，跑第 121 到 160 種。改了抽籤的順序、
 //! 機率或範圍，照下面重做一次，三個裡至少要抓到兩個；路徑都從 `crates/foreman/src/` 算起，`github/` 是 `engine/program/github/`。
 //! - #478 抓到（6 種紅，「使用者從 PR 拿掉的 … 又回到 PR 上」）。直接 revert 會撞到後來的改動，改五處：
 //!   `github/push.rs` 叫 `taken_out` 的 `if` 前面加 `ctx.ws.take_in &&`；`github/merge.rs` 叫 `catch_up` 時別人的提交給 `None`；
@@ -23,7 +23,7 @@
 //!   `github/take_in.rs` 不問 `taken_out`，一律把 `REF_TAKEN` 記成 `at`。
 //!   原本會紅的：`github_others` 的 `what_a_` 開頭兩支。
 //! - #479 抓到（7 種紅，取回一直停在「AI 那份沒跟上」）。`git revert --no-commit e9cf0386`，測試檔換回現在的，`github/merge.rs` 的衝突
-//!   用修正前的寫法，匯入另外留 `changed_paths_all`；`point_head` 裡的 `merging.is_some()` 換成 `false`，換完 `HEAD` 之後、
+//!   用修正前的寫法，匯入另外留 `changed_paths_all`；`workspace/tidy.rs` 的衝突（只有註解）也用修正前的、匯入清單留著 `REF_PLACING`；`point_head` 裡的 `merging.is_some()` 換成 `false`，換完 `HEAD` 之後、
 //!   `mark` 之前補「`to` 不是 `at` 就記 `REF_CARRIED`」（不補會連 #482 一起退掉）；`workspace/merge_tree.rs` 補一個回空清單的 `still_marked`，
 //!   `github_crash.rs` 才編得過。原本會紅的：`github_crash` 的 `sent_back` 開頭那幾支。
 //! - #482 抓到（2 種紅，第 121、160 種，合併一直停在「對不上，先不併主分支」）。`git revert --no-commit f5b7322c`，測試檔換回現在的，
@@ -33,6 +33,7 @@
 //! 花多久（40 種）：
 //! - 20 核的開發機，分 8 份（2026-12-31）：開跑前負載 23 時 37 秒、33 時 61 秒，68 時同時跑兩份各 105 秒；負載約 140 時有一次 547 秒。
 //!   分 4 份、負載 11 時 13.5 秒（2026-12-28）。
+//!   2027-01-01（送回去修不再跳過）：開跑前負載 24 時 33 秒。
 //! - 模擬很忙（2026-12-31，綁兩顆核心、同樣兩顆上另放 10 個空轉的程式）：分 8 份 235 秒，分 4 份 374 秒。
 //! - GitHub（4 核）：分 4 份時 150 與 192 秒。
 //!
