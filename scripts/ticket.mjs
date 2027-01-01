@@ -244,6 +244,13 @@ function handOver(fd, { file, owner, hold, log, what, where, waited }) {
 // 紀錄一筆一行、一欄一格：欄位裡的 tab 與換行換成空白（run 用整道指令當「做什麼」，裡面可能有）。
 const oneField = (v) => String(v ?? '').replace(/[\t\r\n]/g, ' ');
 
+// 紀錄的時間用這台的當地時間、寫成「2027-01-01 15:55:32」，跟拿牌小程式那行（date "+%F %T"）同一種，同一份紀錄才比得起來。
+function localStamp() {
+  const d = new Date();
+  const two = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+}
+
 function logLine(env, fields) {
   try {
     const log = logFile(env);
@@ -363,7 +370,7 @@ export async function take({ forPid, what = '', waitFree = '', env = process.env
       const waited = nowS() - start;
       if (waited >= maxWait) {
         say(`排號碼牌排滿 ${span(maxWait)} 還沒輪到，這次不排了、直接跑（會跟拿著牌的幾件同時用處理器）`);
-        logLine(env, { at: new Date().toISOString(), dir: where, what, waited, held: 0, end: '沒拿到照跑' });
+        logLine(env, { at: localStamp(), dir: where, what, waited, held: 0, end: '沒拿到照跑' });
         writeFileSync(join(real, `skip-${owner}-${ownerStart}`), '');
         return false;
       }

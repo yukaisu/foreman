@@ -14,6 +14,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// 紀錄每一行開頭的時間：當地時間「2027-01-01 15:55:32」，兩種寫紀錄的地方同一種格式。
+const STAMP = /^at=\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\t/;
 const root = mkdtempSync(join(tmpdir(), 'foreman-ticket-'));
 const TICKET = fileURLToPath(new URL('../../scripts/ticket.mjs', import.meta.url));
 const WRAP = fileURLToPath(new URL('../../scripts/cargo-ticket', import.meta.url));
@@ -127,6 +129,7 @@ test('主人被 kill -9：牌放出來，紀錄寫主人結束、一筆一行', 
   console.log(`主人被砍後 ${Date.now() - t} 毫秒牌放出來`);
   await until(() => lines(b).length === 1, '紀錄那一行');
   assert.match(lines(b)[0], /what=測 試 一下\twaited=0\theld=\d+\tend=主人結束$/);
+  assert.match(lines(b)[0], STAMP, '拿牌小程式那行的時間格式');
   assert.ok(!existsSync(join(b.dir, 'slot-0.who')), '放出來時 .who 要刪掉');
 });
 
@@ -191,7 +194,9 @@ test('已經有牌：往上一層有、FOREMAN_TICKET_HELD_BY 指到有牌的、
   const t = take(b, other.pid, [], { FOREMAN_TICKET_HELD_BY: String(other.pid) });
   assert.equal(await t.done, 1);
   assert.match(t.err(), /排滿 1 秒 還沒輪到，這次不排了、直接跑/);
-  assert.match(lines(b).join('\n'), /end=沒拿到照跑/);
+  const missed = lines(b).find((l) => l.includes('end=沒拿到照跑'));
+  assert.ok(missed, lines(b).join('\n'));
+  assert.match(missed, STAMP, '沒拿到那行的時間要跟拿牌小程式那行同一種格式');
   // 同一支再來問：不再各排一次（cargo 一次叫好幾個 rustc 時，不然每個都要等滿）。
   const before = lines(b).length;
   const again = take(b, other.pid);
