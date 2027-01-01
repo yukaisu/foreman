@@ -1101,6 +1101,18 @@ impl Reader {
         checkup::one(&self.conn, job, run)
     }
 
+    /// 工作現在停著的這一次的查原因那一列與給人看的樣子（`job show` 與網頁失敗卡）；不是這次停下的、略過的、
+    /// 只差按〔合併〕的回 `None`（`checkup::at_stop`）。`pr` 是 PR 的狀態。
+    pub fn checkup_at_stop(
+        &self,
+        job: JobId,
+        status: &foreman_core::decide::Status,
+        table: Option<&foreman_core::table::Table>,
+        pr: Option<&str>,
+    ) -> Result<Option<checkup::AtStop>, StoreError> {
+        checkup::at_stop(&self.conn, job, status, table, pr)
+    }
+
     /// 還沒查完的查原因那幾列（`todo`、`running`），照停下的先後（巡查的工人層每輪走一次）。
     pub fn open_checkups(&self) -> Result<Vec<checkup::Checkup>, StoreError> {
         checkup::open(&self.conn)
