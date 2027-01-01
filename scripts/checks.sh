@@ -445,20 +445,26 @@ run_tests() {
     return
   fi
   local less=()
+  narrow
+  rust_tests "${less[@]}"
+}
+# 這一台該跑的範圍，寫進呼叫的人的 less：第一次跑與整步重跑都照這組，分份的機器重跑時才不會改跑整套。
+narrow() {
   if [ "$mode" = job ]; then less+=(--leave "$leave"); fi
   if [ -s "$tmp/skip" ]; then less+=(--skip "$tmp/skip"); fi
   if [ -s "$tmp/elsewhere" ]; then less+=(--elsewhere "$tmp/elsewhere"); fi
   if [ -n "$part" ] && [ "${part%/*}" != 1 ]; then less+=(--no-doc); fi
-  rust_tests "${less[@]}"
 }
-# 說得出是哪幾個檔紅，才只重跑那幾個；編譯失敗、文件範例沒過這種說不出檔名的，整步重跑，不能拿空名單當成過。
+# 說得出是哪幾個檔紅，才只重跑那幾個；編譯失敗、文件範例沒過這種說不出檔名的，整步照第一次的範圍重跑，不能拿空名單當成過。
 rerun_tests() {
   if [ -s "$red" ] && ! grep -qx '\*' "$red"; then
     mv "$red" "$again"
     rust_tests --only "$again"
   else
     rm -f "$red"
-    rust_tests
+    local less=()
+    narrow
+    rust_tests "${less[@]}"
   fi
 }
 web_tests() { "${inside[@]}" node --test web/tests/*.test.mjs; }

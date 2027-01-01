@@ -29,7 +29,8 @@ const RESULT = join(REPO, 'target/checks/result.txt');
 const ALL = join(REPO, 'target/checks/all');
 // full.yml 分的 9 台，台名照 GitHub 上顯示的。改 full.yml 的關名或份數時一起改，不一樣的話 tests/ci_files.rs 會紅。
 export const MACHINES = ['basic', 'rust (1)', 'rust (2)', 'rust (3)', 'rust (4)', 'browser (fake 1/3)', 'browser (fake 2/3)', 'browser (fake 3/3)', 'browser (real)'];
-// 攢滿幾件還沒測過的合併才自動跑。2026-12-30 估的，調只改這裡（文件寫「BATCH_SIZE 件」）。
+// 攢滿幾件還沒測過的合併才自動跑。2026-12-30 估的，調只改這裡（文件寫「BATCH_SIZE 件」，README 寫的「現在 N」有測試比對）。
+// 壞掉常常到上版那輪才發現、而且一輪裡混了好幾件分不出是誰，就調小；PR 的檢查常常因為大檢查佔著機器要排隊（排進去到開始超過 2 分鐘），就調大。
 export const BATCH_SIZE = 10;
 // 自動跑的那輪紅了、重跑沒過的那幾台時，那一筆標的「在跑」說明用這個開頭（batch-local.mjs 標）：數件數時它算紅，下一件合進來照樣跑。
 export const RERUN = '在跑（重跑';
@@ -104,8 +105,14 @@ export function verdict(text) {
   return { state: 'error', description: last.startsWith('沒跑完：') ? last : '沒跑完，沒有結果' };
 }
 
-// 一台自己的最後一行算過：不分份的「全過」、後端測試的「第 N 份過（共 M 份）」、瀏覽器的「瀏覽器這一種過（…）」（scripts/checks.sh）。
-const PASSED = /^(全過|第 \d+ 份過（共 \d+ 份）|瀏覽器這一種過（.+）)$/;
+// 一台過了時最後一行該寫什麼（scripts/checks.sh），由台名推：basic 是「全過」、rust (N) 是「第 N 份過（共 M 份）」、browser (X) 是「瀏覽器這一種過（X）」。
+// 要跟台名對得上才算過：指令接錯（例如 4 台都帶 --part 1/4）時，有幾份根本沒跑，不能合成全過。
+function passLine(machine, machines) {
+  const rust = /^rust \((\d+)\)$/.exec(machine);
+  if (rust) return `第 ${rust[1]} 份過（共 ${machines.filter((m) => m.startsWith('rust (')).length} 份）`;
+  const browser = /^browser \((.+)\)$/.exec(machine);
+  return browser ? `瀏覽器這一種過（${browser[1]}）` : '全過';
+}
 // 9 台的結果 → 合起來的 result.txt。entries 每筆 { machine, attempt, text }，text 是那台的 result.txt（沒有就是 null）。
 // 每台取最後一次跑的；9 台都過才「全過」，更早一次紅、最後一次過的寫「重跑才過」；有一台紅就紅（少的另外寫）；只少不紅是沒跑完。
 export function combine(entries, machines = MACHINES) {
@@ -116,7 +123,7 @@ export function combine(entries, machines = MACHINES) {
     const last = lastLine(mine.at(-1)?.text);
     out.push(`${machine}：${last || '沒有結果'}`);
     if (last.startsWith('紅：')) reds.push(`${machine}：${last.slice(2)}`);
-    else if (!PASSED.test(last)) missing.push(machine);
+    else if (last !== passLine(machine, machines)) missing.push(machine);
     else if (mine.slice(0, -1).some((e) => lastLine(e.text).startsWith('紅：'))) flaky.push(machine);
   }
   const lacks = missing.length ? `沒跑完：${missing.join('、')}` : '';
@@ -139,10 +146,11 @@ function gather(dir = ALL) {
 const cut = (text) => { const chars = [...text]; return chars.length > 140 ? `${chars.slice(0, 139).join('')}…` : text; }; // GitHub 的說明欄最多 140 字
 const result = () => verdict(existsSync(RESULT) ? readFileSync(RESULT, 'utf8') : null);
 
-// id 是 GitHub 那一輪的編號，有才帶連結。
-function mark(sha, { state, description }, id = process.env.GITHUB_RUN_ID) {
+// id 是 GitHub 那一輪的編號，有才帶連結。url 是在 GitHub 外面標時（batch-red.mjs）直接給的完整連結。
+export function mark(sha, { state, description }, id = process.env.GITHUB_RUN_ID, url = undefined) {
   const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repo } = process.env;
-  const link = id ? ['-f', `target_url=${server}/${repo}/actions/runs/${id}`] : [];
+  const to = url ?? (id ? `${server}/${repo}/actions/runs/${id}` : undefined);
+  const link = to ? ['-f', `target_url=${to}`] : [];
   gh(`repos/{owner}/{repo}/statuses/${sha}`, '-f', `state=${state}`, '-f', `context=${NAME}`, '-f', `description=${cut(description)}`, ...link);
 }
 
@@ -166,7 +174,10 @@ export function report(commits, installed = [], now = Date.now(), main = true) {
   if (last) out.push(`最近跑完的一輪：${last.status.context.description}${last.status.context.targetUrl ? `　${last.status.context.targetUrl}` : ''}`);
   if (running) out.push(`正在跑：${line(running)}　${running.status.context.targetUrl ?? '（在本機跑）'}`);
   const { count, lastRed } = pile(commits, 0, now);
-  if (main && count) out.push(`上一輪之後又合了 ${count} 件，滿 ${BATCH_SIZE} 件會自己跑${lastRed ? '；最近一輪是紅的，下一件合進來就跑' : ''}`);
+  if (main && count) {
+    const piled = count >= 100 ? `最近 ${count} 筆都沒有結果，該跑了` : count >= BATCH_SIZE ? `上一輪之後又合了 ${count} 件，已滿 ${BATCH_SIZE} 件，該跑了` : `上一輪之後又合了 ${count} 件，滿 ${BATCH_SIZE} 件會自己跑`;
+    out.push(`${piled}${lastRed && count < BATCH_SIZE ? '；最近一輪是紅的，下一件合進來就跑' : ''}`);
+  }
   out.push(...installed.map(([which, sha]) => `${which}：${sha.slice(0, 8)}`));
   return { text: out.join('\n'), code: running ? 3 : last && state(last) !== 'green' ? 1 : 0 };
 }

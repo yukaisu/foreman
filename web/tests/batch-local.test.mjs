@@ -70,7 +70,7 @@ function site(checks = PASS) {
   put(join(repo, '.gitignore'), '/target/\n/.claude/worktrees/\n');
   put(join(repo, 'scripts/checks.sh'), `echo "$PWD $CARGO_BUILD_BUILD_DIR" >> "$FAKE/ran"\n${checks}\n`);
   put(join(repo, 'scripts/web-check.mjs'), 'export async function loadPlaywright() {}\n');
-  for (const f of ['batch.mjs', 'batch-local.mjs']) copyFileSync(script(f), join(repo, 'scripts', f));
+  for (const f of ['batch.mjs', 'batch-local.mjs', 'batch-red.mjs']) copyFileSync(script(f), join(repo, 'scripts', f));
   put(join(bin, 'gh'), GH, 0o755);
   for (const tool of ['cargo', 'jq']) put(join(bin, tool), '#!/bin/sh\n', 0o755);
   put(join(bin, 'systemctl'), '#!/bin/sh\necho "$*" >> "$FAKE/systemctl"\n', 0o755);
@@ -176,23 +176,31 @@ test('舊的那筆在補跑：不拿它下面的舊結果來講', () => {
   }
 });
 
-test('首頁那句「超過一天沒有新結果」：從看到沒測過的改動算起，有新結果重算', () => {
+test('首頁那句「超過一天沒有新結果」：攢滿件數（或最近一輪紅）才開始算，有新結果重算', () => {
   const state = {};
   const old = commit('a', 'SUCCESS', -72);
+  // 沒測過的 n 筆，新的在前。
+  const piled = (n) => Array.from({ length: n }, (_, i) => commit(String.fromCharCode(0x4e00 + n - i)));
   const see = (commits, hours) => { note(state, commits, T0 + hours * HOUR); return state.alerts.untested; };
-  assert.equal(see([commit('b'), old], 0), undefined); // 三天沒人合、剛合一筆
-  assert.equal(see([commit('b'), old], 24), undefined);
-  const text = see([commit('b'), old], 24.1);
+  // 不滿 BATCH_SIZE 件本來就不跑：放多久都不亮，也不開始計時。
+  assert.equal(see([...piled(BATCH_SIZE - 1), old], 0), undefined);
+  assert.equal(see([...piled(BATCH_SIZE - 1), old], 48), undefined);
+  assert.equal(state.untested, undefined);
+  assert.equal(see([...piled(BATCH_SIZE), old], 50), undefined); // 剛滿：從這一刻算
+  assert.equal(see([...piled(BATCH_SIZE), old], 74), undefined);
+  const text = see([...piled(BATCH_SIZE), old], 74.1);
   assert.match(text, /^大檢查超過一天沒有新結果，.*node scripts\/batch\.mjs status/);
-  assert.equal(see([commit('c'), commit('b'), old], 30), text);
+  assert.equal(see([...piled(BATCH_SIZE + 1), old], 80), text);
   // 有結果的那筆在補跑、或掉出最近 100 筆：時間沒有變晚，不算新結果。
-  assert.equal(see([commit('b'), commit('a', 'PENDING', 31)], 31), text);
-  assert.equal(see([commit('c'), commit('b')], 32), text);
-  assert.equal(see([commit('c'), commit('b', 'ERROR', 33), old], 33), text); // 沒跑完不是結果
-  assert.equal(see([commit('c'), commit('b', 'SUCCESS', 34), old], 34), undefined);
-  assert.equal(see([commit('c'), commit('b', 'SUCCESS', 34), old], 57), undefined);
-  assert.ok(see([commit('c'), commit('b', 'SUCCESS', 34), old], 59));
-  assert.equal(see([commit('c', 'FAILURE', 60), old], 60), undefined);
+  assert.equal(see([...piled(BATCH_SIZE), commit('a', 'PENDING', 81)], 81), text);
+  assert.equal(see(piled(BATCH_SIZE), 82), text);
+  assert.equal(see([...piled(BATCH_SIZE), commit('b', 'ERROR', 83), old], 83), text); // 沒跑完不是結果
+  assert.equal(see([commit('c'), commit('b', 'SUCCESS', 84), old], 84), undefined);
+  // 最近一輪紅的：下一件合進來就該跑，一件就開始算。
+  assert.equal(see([commit('d'), commit('c', 'FAILURE', 85), old], 85), undefined);
+  assert.equal(see([commit('d'), commit('c', 'FAILURE', 85), old], 109), undefined);
+  assert.ok(see([commit('d'), commit('c', 'FAILURE', 85), old], 109.1));
+  assert.equal(see([commit('d', 'FAILURE', 110), old], 110), undefined);
   assert.equal(state.untested, undefined);
 });
 
@@ -449,6 +457,39 @@ describe('起真的那支', { concurrency: 4 }, () => {
     // 兩句走不同的管線，先後不固定。
     assert.match(r.out, /batch-tell 跑不起來：.*EACCES/);
     assert.match(r.out, /沒叫到，下次再叫/);
+  });
+
+  test('自動跑的那輪紅了：定時在這台再跑同一筆，還紅才交給 batch-fix 開修正工作、只開一次；首頁那句寫編號', async () => {
+    const s = site('mkdir -p target/checks; echo 紅：測試 > target/checks/result.txt; exit 1');
+    s.world();
+    s.put(join(s.home, '.config/foreman/batch-fix'), '#!/bin/sh\necho "$1" >> "$FAKE/fixed"\necho C77\n', 0o755);
+    await s.run(['tick']); // 攢滿了（一筆都沒測過）：跑一輪，紅
+    assert.equal(s.marked().state, 'FAILURE');
+    await s.run(['tick']); // 自動跑的紅了、上面沒有新的：在這台再跑同一筆
+    assert.equal(s.ran().length, 2);
+    assert.ok(!existsSync(join(s.dir, 'fixed')));
+    await s.ticks(2); // 還紅：開工作；下一次不再開
+    assert.equal(s.ran().length, 2);
+    assert.deepEqual(readFileSync(join(s.dir, 'fixed'), 'utf8').trim().split('\n'), [`fix(full): 大檢查在 ${s.oid.slice(0, 8)} 沒過`]);
+    assert.match(s.saved().alerts.result, /^大檢查沒過（合併後把全部測試跑一遍的那一輪）。.*再跑一次還是紅，已開修正工作 C77 查原因。$/);
+  });
+
+  test('開關在 GitHub：攢滿了、讓它滿的那筆合進來滿 1 小時 GitHub 還沒開始，這台補跑；不到 1 小時、沒滿都不跑', async () => {
+    const s = site();
+    const at = (hours) => new Date(Date.now() - hours * HOUR).toISOString();
+    const world = (n, hours) => writeFileSync(join(s.dir, 'world.json'), JSON.stringify({ where: 'github', commits: [
+      ...Array.from({ length: n }, (_, i) => ({ oid: i ? String(i).repeat(40) : s.oid, messageHeadline: `第 ${i} 張`, committedDate: at(hours), status: null })),
+      { oid: 'f'.repeat(40), messageHeadline: '綠的', committedDate: at(50), status: { context: { state: 'SUCCESS', description: '全過', targetUrl: 'https://x/actions/runs/9', createdAt: at(40) } } },
+    ] }));
+    for (const [n, hours] of [[BATCH_SIZE - 1, 5], [BATCH_SIZE, 0.5]]) {
+      world(n, hours);
+      assert.match((await s.run(['tick'])).out, /開關在 GitHub，這台只看紅綠/, `${n} 件、${hours} 小時`);
+    }
+    assert.deepEqual(s.ran(), []);
+    world(BATCH_SIZE, 1.1);
+    await s.run(['tick']);
+    assert.equal(s.ran().length, 1);
+    assert.equal(s.marked().state, 'SUCCESS');
   });
 
   test('tick：紅的、在跑的不重跑；沒跑完的再跑', async () => {

@@ -17,6 +17,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import { cpus as cores, homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fixRed, fixWords } from './batch-red.mjs';
 import { BATCH_SIZE, BEGAN, ENOUGH, GOALS, HOME, LOGS, LOOKS, REPO, STALE_MIN, STATE, clock, gh, greenRuns, isDue, line, measured, median, pile, recent, report, run, stateOf, timeOf, why } from './batch.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -35,7 +36,8 @@ const MAX_FAILED = 3;
 const FETCH_MS = 120_000;
 // 連續這麼多次定時沒做完（約 1 小時）首頁才寫。2026-12-24 起約 200 次定時沒有一次沒做完；常常寫了又自己好，再加。
 const MAX_ERRORS = 6;
-// 主分支有沒測過的改動、這麼久都沒有新結果，首頁就寫。GitHub 的定時實際隔 5～10 小時才跑一次，太短多半會自己好。
+// 攢滿 BATCH_SIZE 件（或最近一輪是紅的）該跑了、這麼久都沒有新結果，首頁就寫；不滿時本來就不跑，不算。
+// 一輪最慢約 1 小時，加上這台太忙時最多等 12 小時（TOO_LONG）；常常亮了又自己好，再加。
 const NO_RESULT = 24 * HOUR;
 // 首頁那幾句：`alerts` 的鍵只有這些，控制程式照同一份名單讀（batch_watch.rs 的 KEYS 多一個 quiet）。
 // 句子裡不放一直在變的次數、百分比：字一變，使用者收起的那行會又冒出來。`slow` 的分鐘數是亮起那一刻量的，收掉之前不換。
@@ -100,14 +102,19 @@ export function note(state, commits, now = Date.now()) {
   const alerts = alertsOf(state);
   const done = (c) => ['green', 'red'].includes(stateOf(c, now));
   const last = commits.find(done);
-  // 有任何一筆在跑就不動：上版步驟會重跑主分支上較舊的一筆，這時拿它下面的舊結果來講會講錯。
-  if (last && !commits.some((c) => stateOf(c, now) === 'running')) {
+  // 有任何一筆在跑就不換前半：上版步驟會重跑主分支上較舊的一筆，這時拿它下面的舊結果來講會講錯。
+  // 後半照紅了之後走到哪（batch-red.mjs 的 fixWords）隨時換：重跑時那一筆就是「在跑」。
+  const running = commits.some((c) => stateOf(c, now) === 'running');
+  if (last && !running) {
     const failed = () => short((last.status.context.description ?? '沒寫是哪一步').replace(/^(在自己的電腦跑：)?(紅：)?/, ''));
-    alerts.result = stateOf(last, now) === 'red'
-      ? `大檢查沒過（全部測試每隔幾小時跑一遍的那一輪）。跑到 ${last.oid.slice(0, 8)} ${short(last.messageHeadline)} 這一版時沒過，不一定是它弄壞的；沒過的是：${failed()}。正式版照常能用，但修好之前換不了新版。請編輯器裡的 AI 照 README〈大檢查〉修。`
+    state.red = stateOf(last, now) === 'red'
+      ? { sha: last.oid, head: `大檢查沒過（合併後把全部測試跑一遍的那一輪）。跑到 ${last.oid.slice(0, 8)} ${short(last.messageHeadline)} 這一版時沒過，不一定是它弄壞的；沒過的是：${failed()}。正式版照常能用，但修好之前換不了新版。` }
       : undefined;
   }
-  if (done(commits[0])) {
+  if (state.red) alerts.result = `${state.red.head}${fixWords(state.fix, state.red.sha)}`;
+  else if (!running) alerts.result = undefined;
+  const { count, lastRed } = pile(commits, 0, now);
+  if (done(commits[0]) || (count < BATCH_SIZE && !lastRed)) {
     state.untested = alerts.untested = undefined;
     return;
   }
@@ -278,6 +285,24 @@ const reset = (state) => {
   return Object.assign(state, { waiting: undefined, late: undefined, failed: undefined, stuck: undefined });
 };
 const SKIP = { green: '最新一筆已經全過', red: '最新一筆沒過，等修正合進來', running: '最新一筆正在跑' }; // 其他（還沒測、沒跑完）是件數不夠
+// 開關在 GitHub、這台替它補跑的門檻：讓件數滿了的那一筆合進來這麼久，GitHub 那輪還沒開始（GitHub 故障或排隊）。
+// GitHub 平常幾十秒內開始；常常補跑了 GitHub 才開始、白跑一輪，再加。
+const GITHUB_LATE = HOUR;
+// 開關在 GitHub 時，這台要不要補跑：最新那筆還沒測（GitHub 從沒開始）、件數已滿，而且讓它滿的那一筆合進來超過 GITHUB_LATE。
+// 開始了沒跑完（broken）的不補：交給 redOnes 先在 GitHub 重跑一次。
+export function behind(commits, { count, lastRed }, now = Date.now()) {
+  if (stateOf(commits[0], now) !== 'none' || !(count >= BATCH_SIZE || lastRed)) return false;
+  const filled = commits[Math.max(0, Math.min(count, commits.length) - (count >= BATCH_SIZE ? BATCH_SIZE : 1))];
+  const when = Date.parse(filled?.committedDate ?? '');
+  return now - when > GITHUB_LATE;
+}
+// 自動跑的那輪紅了：看下一輪、重跑、開修正工作（batch-red.mjs）。查不到只印一行、下次再看，不算「定時沒做完」。
+function redOnes(state, commits, local) {
+  try {
+    const said = fixRed(state, commits, { local });
+    if (said) console.log(said);
+  } catch (e) { console.error(`這次沒看紅了要不要重跑、開工作，下次再看：${why(e)}`); }
+}
 // 這次看到一半有人下了 off：它清掉的時間不要寫回去，不然 status 與首頁會一直說定時很久沒動靜。
 // 第一次看（還沒有時間可清）就下的，看 off 記的那一刻變了沒。
 const removed = (state) => { const now = load(); return (state.at !== undefined && now.at === undefined) || now.off !== state.off; };
@@ -285,15 +310,23 @@ async function tick() {
   const state = load();
   const now = Date.now();
   try {
-    let commits = recent();
+    const commits = recent();
+    const local = where() === 'local';
+    redOnes(state, commits, local);
     tellFlip(state, commits);
     smallChecks(state, now);
     const newest = stateOf(commits[0]);
     // 跟 full.yml 合進來自動看的同一條判斷（batch.mjs 的 isDue、pile）：攢滿 BATCH_SIZE 件、或最近一輪是紅的才跑。急的用 round。
     const piled = pile(commits);
-    if (where() !== 'local') {
+    // 這台跑的那輪紅了、要在這台再跑同一筆（開關在 GitHub 時補跑的那種也是）。
+    const again = state.fix?.step === 'rerun' && state.fix.ran === false ? commits.find((c) => c.oid === state.fix.sha) : undefined;
+    const late = !local && behind(commits, piled, now);
+    if (!local && !late && !again) {
       reset(state).note = '開關在 GitHub，這台只看紅綠';
-    } else if (!isDue('push', newest, true, piled)) {
+    } else if (!again && newest === 'broken' && local && state.fix?.sha === commits[0].oid) {
+      // 自動跑的沒跑完交給 redOnes（重跑一次，還沒跑完就開工作）：照件數判斷的話它一定又要跑，一輪固定會卡住時會每 10 分鐘連環跑。
+      reset(state).note = '最新一筆沒跑完，交給紅了那段重跑一次';
+    } else if (!again && !late && !isDue('push', newest, true, piled)) {
       reset(state).note = `不用跑：${SKIP[newest] ?? `上一輪之後又合了 ${piled.count} 件，滿 ${BATCH_SIZE} 件才跑`}`;
     } else {
       const no = notNow();
@@ -304,7 +337,12 @@ async function tick() {
           if (!alertsOf(state).stuck) alertsOf(state).late ??= '大檢查等了 12 小時，這台電腦一直太忙、還沒跑。要現在跑，請編輯器裡的 AI 在 foreman 資料夾跑 node scripts/batch-local.mjs round。';
           if (!state.late) state.late = tell(`大檢查等了 12 小時還沒跑：${no}。要現在跑：在 ${REPO} 跑 node scripts/batch-local.mjs round`);
         }
-      } else await turn(state, now, commits[0]);
+      } else {
+        const what = again ?? commits[0];
+        state.auto = what.oid; // 自動跑的：紅了才重跑、開修正工作（batch-red.mjs）
+        await turn(state, now, what);
+        if (again && state.began === now) state.fix.ran = true; // 真的開始測了才算重跑過；沒跑起來下次再試
+      }
     }
     minutes(state);
     state.errors = state.error = alertsOf(state).offline = undefined;
@@ -362,7 +400,7 @@ async function turn(state, now, { oid }) {
 async function byHand() {
   const now = Date.now();
   const { code, began } = await round(undefined, undefined, () => { const state = load(); unstick(state); save(state); });
-  if (began) save({ ...reset(load()), began: now });
+  if (began) save({ ...reset(load()), began: now, auto: undefined }); // 人叫的紅了不重跑、不開工作
   return code;
 }
 

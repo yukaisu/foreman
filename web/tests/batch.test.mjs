@@ -6,7 +6,8 @@
 //
 // 做法：判斷的函式直接叫；子指令起真的那支，複製到暫存 repo（另建一個光禿 repo 當 origin），PATH 前面放假的 gh、cargo、jq。
 // 假的 gh 照 GitHub 原本的格式回，寫進去的狀態記在檔案裡、下一次問得到。
-// 保護不到：GitHub 真的回的格式變了；工作流程設定有沒有照順序叫它（在 crates/foreman/tests/ci_files.rs）；誰定時叫 local（batch-local.test.mjs）；大檢查裡跑哪些（checks_script.rs）。
+// 保護不到：GitHub 真的回的格式變了；工作流程設定有沒有照順序叫它（在 crates/foreman/tests/ci_files.rs）；誰定時叫 local（batch-local.test.mjs）；大檢查裡跑哪些（checks_script.rs）；
+// end 讀的資料夾是測試自己擺的：GitHub 下載下來真的長這樣、重跑一台時 end 拿不拿得到前幾次交的，只在分支上實跑一輪與重跑一台時驗（full.yml）。
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -73,6 +74,11 @@ test('件數：從那一筆往下數到有結果或在跑的；沒跑完接著�
   ]) assert.deepEqual(pile(commits, at, NOW), want, commits.map((c) => c.status?.context.state ?? '-').join(' '));
 });
 
+test('README 寫的「現在 N 件」跟 BATCH_SIZE 一樣', () => {
+  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+  assert.ok(readme.includes(`攢滿 \`BATCH_SIZE\` 件（\`scripts/batch.mjs\`，現在 ${BATCH_SIZE}）`), '改了 BATCH_SIZE，README〈大檢查〉那句一起改');
+});
+
 test('9 台合起來：都過才全過；一台紅就紅、說得出是哪台；少一台或讀不懂是沒跑完；重跑取最後一次，先紅後過寫「重跑才過」', () => {
   const pass = (machine) => ({ machine, attempt: 1, text: machine.startsWith('rust') ? `測試：過\n第 ${machine[6]} 份過（共 4 份）\n` : machine.startsWith('browser') ? `瀏覽器這一種過（${machine.slice(9, -1)}）\n` : '排版：過\n全過\n' });
   const all = MACHINES.map(pass);
@@ -98,6 +104,11 @@ test('9 台合起來：都過才全過；一台紅就紅、說得出是哪台；
   assert.deepEqual(verdict(combine(flaky)), { state: 'success', description: '全過（rust (2) 重跑才過）' });
   const worse = [...all, { ...red.find((e) => e.machine === 'rust (2)'), attempt: 2 }];
   assert.equal(verdict(combine(worse)).state, 'failure');
+  // 過了的那行要跟台名對得上：指令接錯、4 台都跑第 1 份時，有幾份根本沒跑。
+  for (const [machine, text] of [['rust (3)', '第 1 份過（共 4 份）\n'], ['rust (3)', '全過\n'], ['rust (3)', '第 3 份過（共 5 份）\n'], ['basic', '第 1 份過（共 4 份）\n'], ['browser (real)', '瀏覽器這一種過（fake 1/3）\n']]) {
+    const wrong = all.map((e) => (e.machine === machine ? { ...e, text } : e));
+    assert.equal(last(wrong), `沒跑完：${machine}`, `${machine} 印 ${text}`);
+  }
   // 不在名單上的台不算數：它過了也補不了少的那台。
   assert.equal(verdict(combine([...all.slice(1), { machine: 'test', attempt: 1, text: '全過\n' }])).state, 'error');
 });
@@ -133,6 +144,9 @@ test('印出來的清單與結束碼', () => {
   assert.doesNotMatch(report([commit('5'), red], [], NOW, false).text, /又合了/);
   assert.doesNotMatch(report([red, commit('5')], [], NOW).text, /又合了/);
   assert.match(report([commit('6'), commit('5'), green], [], NOW).text, /\n上一輪之後又合了 2 件，滿 10 件會自己跑$/);
+  // 已經滿了（GitHub 還沒開始、這台太忙）不能寫成還沒滿；一筆結果都沒有時說不出確切件數。
+  assert.match(report([...Array(12).fill(commit('5')), red], [], NOW).text, /\n上一輪之後又合了 12 件，已滿 10 件，該跑了$/);
+  assert.match(report([commit('5'), commit('6')], [], NOW).text, /\n最近 100 筆都沒有結果，該跑了$/);
   for (const [commits, code, word] of [
     [[red, green], 1, /紅：測試/],
     [[commit('5', 'ERROR'), green], 1, /沒跑完55555555/],

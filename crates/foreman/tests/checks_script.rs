@@ -1653,6 +1653,10 @@ fn the_full_one_splits_like_the_small_one() {
         let red = s.run(&["full", "--part", &which], &[("BAD", "test-parallel*")]);
         assert_eq!((red.code, red.last()), (Some(1), "紅：測試"), "{}", red.all);
         assert_eq!(red.log.len(), 2, "大檢查紅了再跑一次：{:?}", red.log);
+        assert_eq!(
+            red.log[1], ran.log[0],
+            "說不出哪個檔紅時，照同一份重跑、不改跑整套"
+        );
     }
     seen.sort();
     assert_eq!(seen, every, "4 份加起來要剛好是全部、沒有重複");
