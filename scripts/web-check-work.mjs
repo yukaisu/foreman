@@ -8,6 +8,7 @@
 //   看得到原因：送出途中關掉表、到編輯器處理、答題時暫停、按住時結果回來、另開的說明、改條件時的主要那顆、自動開始擋著哪幾件，寬 390 與 1200 各走一遍；截圖 work-why-*.png
 //   小事清單：四種寬度各打開量一次，點編號、收起來、資料變了跟著更新、空的、後端沒給；有事要決定的來源那張卡；寬 390 的標題與搜尋；截圖 work-small-*.png
 //   選字：注音選到一半收到新資料，兩個首頁的打字格都不被換掉（瀏覽器的模擬事件，不是真的輸入法）
+//   新的與看過的：連按〔下一件〕走過每一件新的、開著不跳走、關掉才變；看過還沒回篩得出來；停了幾天，寬 390 與 1200；截圖 work-turns-*.png
 //   操作：點開、上下一件、展開、Esc、篩選（含從指揮線的說明只看它底下）、搜尋、已結束、連回原本的首頁、重抓後都還在、按住時不重畫、連不上
 import { NEXT_QUESTION_MS } from '../web/js/act.js';
 import { LONGEST_MS } from '../web/js/hold.js';
@@ -30,17 +31,28 @@ function expected(s) {
   const unreadable = (j) => j.state === 'failed' && j.you?.kind === 'unreadable';
   const need = (j) => unreadable(j) || (['needs_you', 'failed'].includes(j.state) && !!j.you);
   const over = (j) => !unreadable(j) && (['done', 'dropped'].includes(j.place) || j.state === 'finished');
-  // 指揮線不出卡，在自己那排；need 只算卡片，needLeads 是那排裡停下等你的。
+  // 新的：停下等你、還沒看過這一輪的（看過＝這件的 seen_at 與整包的 last_seen_all_at 較晚那個晚於開始等你的時間）；
+  // 開好沒人動過（沒搬來、去處沒換過）、也還沒看過的也算。看過還沒回：停下等你、看過了的。
+  const marks = (j) => [j.seen_at, s.last_seen_all_at].filter(Number.isFinite);
+  const unseen = (j, since) => !marks(j).length || (Number.isFinite(since) && Math.max(...marks(j)) < since);
+  const untouched = (j) => !j.card?.wait && j.moved_from === null && j.place_since <= j.created_at && unseen(j, j.created_at)
+    && (j.place === 'undecided' || (j.place === 'this_week' && j.state === 'not_started' && j.approved_waiting_start !== true));
+  const fresh = (j) => untouched(j) || (need(j) && unseen(j, Number.isFinite(j.you?.since) ? j.you.since : j.changed_at));
+  const seen = (j) => need(j) && !fresh(j);
+  // 指揮線不出卡，在自己那排；need、fresh、seen 只算卡片，needLeads、freshLeads、seenLeads 是那排裡的。
   const open = s.jobs.filter((j) => !over(j) && j.kind !== 'umbrella');
   const leads = s.jobs.filter((j) => !over(j) && j.kind === 'umbrella');
-  return { open, leads, need: open.filter(need), needLeads: leads.filter(need), ended: s.jobs.filter(over) };
+  return {
+    open, leads, need: open.filter(need), needLeads: leads.filter(need), fresh: open.filter(fresh), freshLeads: leads.filter(fresh), seen: open.filter(seen), seenLeads: leads.filter(seen),
+    untouched: open.filter(untouched), ended: s.jobs.filter(over),
+  };
 }
 
 // 切到的字、疊到〔已結束〕的頁尾、被頁尾蓋住的最後一張卡、壓到頁尾的已結束清單。
 function layoutFaults() {
   const bad = [];
   const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
-  for (const el of document.querySelectorAll('.ttl, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b)')) {
+  for (const el of document.querySelectorAll('.ttl, .newb, .moved, .seen, .halt, .hs2, .ld-k, .ld-s, .rowname, .g-n, .need, .why, .age, .tag, .through, .step, .pill, .id, .seg, .needbtn, .fold-h, .cnt, .dh h3, .sts span, dd, #counts, .en, #small :is(h3, .way, b)')) {
     if (!el.getClientRects().length) continue;
     const r = el.getBoundingClientRect();
     const holder = el.closest('.card, .mini, .lrow, .lead, .leadbar, .tray, .band, .grp, .drawer, .foot, #ended, #small, .scope') ?? document.body;
@@ -134,7 +146,8 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
   };
 
   // 一頁三種排法各量一次；each(排法) 是那種排法另外要對的。
-  async function measureAll(page, where, r, { shot = null, each = async () => {} } = {}) {
+  // narrow：手機寬度，排法按鈕只剩圖示（字藏起來，量到 0px），不算字太小。
+  async function measureAll(page, where, r, { shot = null, each = async () => {}, narrow = false } = {}) {
     for (const l of LAYOUTS) {
       await page.click(`[data-go="${l}"]`);
       while (await page.locator('.fold-h[aria-expanded="false"]').count()) await page.locator('.fold-h[aria-expanded="false"]').first().click();
@@ -144,7 +157,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       const { hscroll, csp, findings } = await measure(page, MIN_PX);
       if (hscroll) r.bad.push(`${at}：橫向捲動`);
       for (const c of csp) r.bad.push(`${at}：安全設定攔截 ${c}`);
-      for (const f of findings.slice(0, 5)) r.bad.push(`${at}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
+      for (const f of findings.filter((x) => !narrow || x.detail !== '0px').slice(0, 5)) r.bad.push(`${at}：${f.type === 'small' ? '字太小' : '對比不夠'} ${f.label} ${f.detail}`);
       for (const f of await page.evaluate(layoutFaults)) r.bad.push(`${at}：${f}`);
       await each(l, at);
       r.n++;
@@ -188,9 +201,9 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
         }
       },
     });
-    const counts = await page.evaluate(() => [document.querySelector('.needbtn .n').textContent, document.querySelector('.seg .n').textContent, document.querySelector('#corner .n').textContent].map(Number));
-    const due = [want.need.length + want.needLeads.length, want.open.length, want.ended.length];
-    if (counts.join() !== due.join()) r.bad.push(`${where}：需要處理（含指揮線）、未結束、已結束該是 ${due}，現在 ${counts}`);
+    const counts = await page.evaluate(() => ['.needbtn .n', '#only-seen .n', '.seg[data-k="project:null"] .n', '#corner .n'].map((sel) => Number(document.querySelector(sel).textContent)));
+    const due = [want.fresh.length + want.freshLeads.length, want.seen.length + want.seenLeads.length, want.open.length, want.ended.length];
+    if (counts.join() !== due.join()) r.bad.push(`${where}：需要處理（新的，含指揮線）、看過還沒回（含指揮線）、未結束、已結束該是 ${due}，現在 ${counts}`);
     if (name === 'many' && width === 1200) {
       const ms = await page.evaluate(() => Math.min(...Array.from({ length: 5 }, () => { const t = performance.now(); document.querySelector('[data-go="1"]').click(); void document.body.offsetHeight; return performance.now() - t; })));
       r.drawn = Math.round(ms); // 只印出來，不算對錯：電腦忙時會慢好幾倍，不代表改壞了。一般電腦約 45 毫秒
@@ -289,7 +302,12 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     const shown = async () => { await unfold(); return count('#main [data-id]:not(.lead)'); };
     const kidsOf = (id) => want.open.filter((j) => j.parent?.id === id);
     await page.click('#only-need');
-    ok((await shown()) === want.need.length, '只看需要你處理的件數');
+    ok((await shown()) === want.fresh.length, '只看需要你處理（新的）的件數');
+    await page.click('#only-seen');
+    ok((await shown()) === want.seen.length && (await count('#only-need[aria-pressed="true"]')) === 0, '按看過還沒回：只列看過的、需要你處理不再按著');
+    await page.click('#only-seen');
+    ok((await shown()) === want.open.length, '再按一次看過還沒回該回到全部');
+    await page.click('#only-need');
     await page.click('#only-need');
     ok((await shown()) === want.open.length, '再按一次該回到全部');
     await page.click('[data-k="project:findmybook"]');
@@ -308,10 +326,10 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     ok((await shown()) === want.open.filter((j) => j.project === lead.project).length && (await count('.lead.on')) === 0, '再按一次該回到它那個專案');
     await onlyUnder(lead.id);
     await page.click('#only-need');
-    ok((await shown()) === want.need.length && (await count('.lead.on')) === 0, '按需要你處理時該蓋過只看指揮線底下');
+    ok((await shown()) === want.fresh.length && (await count('.lead.on')) === 0, '按需要你處理時該蓋過只看指揮線底下');
     // 只看需要你處理時，停下等你的指揮線還在那排；底下沒有沒結束的、又沒在篩，不出只看底下的按鈕。
-    const asks = want.needLeads.find((j) => !kidsOf(j.id).length);
-    ok(!!asks && (await count(`.leadbar .lead[data-id="${asks.id}"].is-need`)) === 1, '只看需要你處理時，停下等你的指揮線該還在那排');
+    const asks = want.freshLeads.find((j) => !kidsOf(j.id).length);
+    ok(!!asks && (await count(`.leadbar .lead[data-id="${asks.id}"].is-new`)) === 1, '只看需要你處理時，停下等你的指揮線該還在那排');
     if (asks) {
       await page.click(`.lead[data-id="${asks.id}"]`);
       ok((await count('[data-k="under"]')) === 0, '底下沒有沒結束的、又沒在篩，不該有只看底下的按鈕');
@@ -761,7 +779,7 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
       try { await go(at, p); } catch (e) { r.bad.push(`按鈕：走到一半停下：${String(e?.message ?? e).split('\n').slice(0, 3).join(' ')}`); }
       await finish(p, r);
     };
-    const [N, E] = [want.need.length + want.needLeads.length, want.ended.length];
+    const [N, E] = [want.fresh.length + want.freshLeads.length, want.ended.length];
 
     // 選一個：字跟著去向、資料更新後選到的還在、送出後倒數與〔復原〕、選「不做」就移到已結束、從兩個地方重新開啟。
     const goes = (s) => { const j = s.jobs.find((x) => x.id === 413); j.held = []; const q = j.you.detail.questions[0]; q.options = [{ ...q.options[0], text: '延後', goes: { to: 'outside', what: '設備到貨' } }, { ...q.options[1], text: '開始' }, { key: 'c', text: '不做', outcome: '維持現狀', recommended: false, goes: { to: 'end' } }]; j.you.detail.questions = [q]; };
@@ -1544,8 +1562,91 @@ export function workCheck({ openPage, setClock, measure, snap, refetch, base, ou
     return r;
   }
 
+  // 新的、看過還沒回、停了幾天：按著〔需要你處理〕點開一件連按〔下一件〕，走過每一件新的；開著時記成看過也不跳走，
+  // 關掉才移到看過還沒回、件數才變；開好沒人動過的看過就回到等待中。三種排法都量切字、截圖 work-turns-*.png。
+  // 後端記看過（B78）在這裡演：收到就記下那件，下一包帶著 seen_at。
+  async function turns(b, width) {
+    const r = { bad: [], consoleErrors: [], n: 0 };
+    const ok = (yes, what) => { r.n++; if (!yes) r.bad.push(`新舊（寬 ${width}）：${what}`); };
+    const { snapshot, now } = await loadFx('normal');
+    const want = expected(snapshot);
+    const DAY = 86_400_000;
+    const stall = want.open.find((j) => j.state === 'working' && j.ai?.running === true && !j.ai?.retry && !j.ai?.blocked);
+    const marked = new Map();
+    const box = {
+      edit: (s) => {
+        for (const j of s.jobs) {
+          if (marked.has(j.id)) j.seen_at = marked.get(j.id);
+          if (j.id === stall?.id) Object.assign(j, { changed_at: now - 2 * DAY - 60_000, ai: { ...j.ai, last_output_at: now - 2 * DAY - 60_000, run_started_at: null } });
+        }
+      },
+    };
+    const sent = [];
+    const p = await openWork(b, width, 'normal', {
+      before: async (page) => {
+        await serve(box)(page);
+        await page.route('**/api/press*', async (route) => {
+          const body = route.request().postDataJSON();
+          if (body?.action !== 'job_seen') return route.fallback();
+          sent.push(body.job);
+          marked.set(body.job, now);
+          await route.fulfill({ json: { format: 4, ok: true, job: null } });
+        });
+      },
+    });
+    const { page } = p;
+    await ready(page);
+    const count = (sel) => page.locator(sel).count();
+    const text = async (sel) => ((await count(sel)) ? page.locator(sel).first().innerText() : null);
+    const num = async (sel) => Number(await text(sel));
+    const N = want.fresh.length + want.freshLeads.length;
+    const S = want.seen.length + want.seenLeads.length;
+    ok(N > 2 && S > 0 && want.untouched.length > 0 && !!stall, `假資料該有好幾件新的、看過的、開好沒人動過的、在跑的，現在 ${N}、${S}、${want.untouched.length}、${stall?.id}`);
+    ok((await num('.needbtn .n')) === N && (await num('#only-seen .n')) === S, `兩顆按鈕該是 ${N}、${S}`);
+    ok((await count('#main .card.is-new')) === want.fresh.length && (await count('#main .card.is-new .newb')) === want.fresh.length, '新的卡該亮金框、名稱前寫〔新〕');
+    ok((await text(`#main [data-id="${want.seen[0]?.id}"] .seen`))?.includes('看過還沒回'), '看過的卡該寫看過還沒回');
+    ok((await text(`#main [data-id="${stall?.id}"]`))?.includes('停了 2 天，沒有進展'), '滿 24 小時沒動靜該寫停了幾天');
+    await measureAll(page, `新舊 寬 ${width}`, r, { shot: `turns-${width}`, narrow: width < 600 });
+    await page.evaluate(() => scrollTo(0, 0));
+    await snap(page, { path: join(out, `work-turns-${width}-top.png`) });
+
+    // 按著〔需要你處理〕點開第一件，一路按〔下一件〕。
+    await page.click('#only-need');
+    const first = await page.locator('#main [data-id]').first().getAttribute('data-id');
+    await page.locator('#main [data-id]').first().click();
+    const went = [first];
+    for (let i = 0; i < 40 && (await count('[data-k="bar:next"]:not([disabled])')); i++) {
+      await page.click('[data-k="bar:next"]');
+      went.push(await page.getAttribute('.drawer', 'data-job'));
+    }
+    const all = [...want.fresh, ...want.freshLeads].map((j) => String(j.id)).sort();
+    ok([...went].sort().join() === all.join(), `連按〔下一件〕該走過每一件新的（${all.length} 件），走了 ${went}`);
+    for (let i = 0; i < 40 && sent.length < all.length; i++) await page.waitForTimeout(50);
+    await changed(page, box);
+    ok((await num('.needbtn .n')) === N && (await count('#main .is-new')) === N, '詳細面板開著時，看過的件數與位置都不該變');
+    // 離開那件有兩條路：關掉，或換到不是工作的面板（頁尾〔另有 N 件要處理〕）；兩種寬度各走一條。
+    if (width < 600) await page.click('[data-k="bar:close"]');
+    else {
+      // 說明開著時頁尾被遮罩蓋住，滑鼠點不到；用鍵盤 Tab 過去還按得到，這裡直接觸發那顆。
+      await page.evaluate(() => document.getElementById('other').click());
+      ok((await count('.drawer[data-job]')) === 0, '按〔另有 N 件要處理〕該換到那份清單');
+    }
+    const back = want.fresh.filter((j) => !want.untouched.includes(j)).length + want.freshLeads.length;
+    ok((await num('.needbtn .n')) === 0 && (await num('#only-seen .n')) === S + back, `關掉後新的該是 0、看過還沒回該是 ${S + back}`);
+    ok((await text('#main .empty')) === '現在沒有要你處理的工作。', '新的都看過了，該寫沒有要你處理的');
+    if (width >= 600) await page.click('[data-k="bar:close"]');
+    await page.click('#only-seen');
+    ok((await count('#main .card.is-seen')) === S - want.seenLeads.length + want.fresh.filter((j) => !want.untouched.includes(j)).length, '看過還沒回該列出每張看過的卡');
+    await page.click('#only-seen');
+    while (await count('.fold-h[aria-expanded="false"]')) await page.locator('.fold-h[aria-expanded="false"]').first().click();
+    for (const j of want.untouched) ok((await count(`#main .f-wait [data-id="${j.id}"]`)) === 1, `開好沒人動過的 #${j.id} 看過後該回到等待中`);
+    await finish(p, r);
+    return r;
+  }
+
   return [
     { name: '新面板的操作', go: walk },
+    ...[390, 1200].map((w) => ({ name: `新面板新的與看過的 寬 ${w}`, go: (b) => turns(b, w) })),
     ...[390, 845, 1200, 1920].map((w) => ({ name: `新面板小事清單 寬 ${w}`, go: (b) => small(b, w) })),
     { name: '選字選到一半收到新資料', go: picking },
     { name: '新面板的按鈕', go: presses },

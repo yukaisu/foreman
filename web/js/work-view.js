@@ -2,7 +2,7 @@
 // 每個會重畫的按鈕帶 data-k：重畫後靠它把鍵盤焦點還回去。
 import { fill, h, icon } from './dom.js';
 import { autoArea, choices, renderAct, reopenRow } from './work-act.js';
-import { COLUMNS, hits, kidsLine, leadsShown, visible } from './work-data.js';
+import { COLUMNS, effort, haltText, hits, kidsLine, leadsShown, visible } from './work-data.js';
 
 const $ = (id) => document.getElementById(id);
 const COLUMN = { goal: '定目標', answer: '找答案', make: '做出來', result: '看結果' };
@@ -26,18 +26,23 @@ function through(c) {
   return t && h('span', { class: `through ${c.through}` }, icon(t[0], ''), t[1]);
 }
 
-// 狀態那句：需要處理、執行中、等待中各一種樣子；卡片、清單、說明共用。
+// 狀態那句：新的、看過還沒回、執行中、停了幾天、等待中各一種樣子；卡片、清單、說明共用（c 要帶 turn）。
 function state(c) {
+  if (c.kind === 'need' && c.turn === 'seen') return h('span', { class: 'seen' }, '看過還沒回', sep(), c.val, sep(), effort(c.ask));
   if (c.kind === 'need') return h('span', { class: 'need' }, c.say, sep(), c.val);
-  if (c.kind === 'run') return h('span', { class: `runl${c.spin ? '' : ' off'}` }, c.spin ? spin() : null, c.say);
+  const halt = Number.isFinite(c.halt);
+  if (c.kind === 'run' && halt && !c.off) return h('span', { class: 'halt' }, icon('w-pause', ''), haltText(c));
+  if (c.kind === 'run') return h('span', { class: `runl${c.spin ? '' : ' off'}` }, c.spin ? spin() : null, c.say, halt ? h('span', { class: 'moved' }, haltText(c)) : c.spin && c.moved ? h('span', { class: 'moved' }, c.moved) : null);
   return h('span', { class: 'why' }, icon(c.kind === 'done' ? 'w-check' : `w-${c.icon}`, ''), c.say, c.val ? h('span', { class: 'v' }, c.val) : null);
 }
 
 function shell(c, base, env, ...children) {
-  const cls = [base, `is-${c.kind}`, env.openId === c.id ? 'pin' : '', hits(c, env.query) ? 'keep' : ''].filter(Boolean).join(' ');
+  const cls = [base, c.kind === 'need' ? `is-${c.turn}` : `is-${c.kind}`, env.openId === c.id ? 'pin' : '', hits(c, env.query) ? 'keep' : ''].filter(Boolean).join(' ');
   return h('button', { class: cls, type: 'button', 'data-id': c.id, 'data-k': `job:${c.id}`, on: { click: () => env.on.open(c.id) } }, ...children);
 }
-const head = (c) => h('span', { class: 'c1' }, h('span', { class: 'ttl' }, c.name), h('span', { class: 'id' }, c.code));
+// 新的在名稱前加〔新〕。
+const newb = (c) => (c.turn === 'new' ? h('span', { class: 'newb' }, '新') : null);
+const head = (c) => h('span', { class: 'c1' }, h('span', { class: 'ttl' }, newb(c), c.name), h('span', { class: 'id' }, c.code));
 function card(c, env) {
   const end = c.through || c.step;
   const foot = c.age || typeOf(c.type) || end;
@@ -52,7 +57,7 @@ function row(c, env) {
   const at = COLUMNS.indexOf(c.column);
   const chain = COLUMNS.map((name, i) => h('span', { class: `stg s${i + 1} ${i < at ? 'past' : i === at ? 'now' : 'next'}` },
     h('span', { class: 'pill' }, h('i', { class: 'dot' }), COLUMN[name], i === at && c.step ? [sep(), c.step] : null), i < 3 ? h('i', { class: 'arr' }) : null));
-  return shell(c, 'lrow', env, h('span', { class: 'id' }, c.code), h('span', { class: 'nmc' }, h('span', { class: 'ttl' }, c.name), tag(c.type), through(c)),
+  return shell(c, 'lrow', env, h('span', { class: 'id' }, c.code), h('span', { class: 'nmc' }, h('span', { class: 'ttl' }, newb(c), c.name), tag(c.type), through(c)),
     h('span', { class: 'chain' }, chain), h('span', { class: 'stc' }, state(c), c.age ? h('span', { class: `waited d${c.age.level}` }, c.age.text) : null));
 }
 
@@ -71,10 +76,12 @@ function folds(where, cards, env, draw) {
 const upper = (cards) => cards.filter((c) => c.kind === 'need' || c.kind === 'run');
 
 function columnHead(name, i, cards, cls) {
-  const need = cards.filter((c) => c.kind === 'need').length;
+  const need = cards.filter((c) => c.turn === 'new').length;
+  const seen = cards.filter((c) => c.turn === 'seen').length;
   const wait = cards.length - upper(cards).length;
+  const yours = [need ? [sep(), h('span', { class: 'hs' }, `需要你處理 ${need}`)] : null, seen ? [sep(), h('span', { class: 'hs2' }, `看過還沒回 ${seen}`)] : null];
   return h('header', { class: `${cls}${need ? ' has-need' : ''}` }, icon(`w-${name}`, 'ph'), h('span', { class: 'no' }, `0${i + 1}`), h('h2', { class: 'nm' }, COLUMN[name]),
-    h('span', { class: 'cnt' }, h('b', {}, cards.length), need ? [sep(), h('span', { class: 'hs' }, `需要你處理 ${need}`)] : wait ? [sep(), h('span', {}, `等待中 ${wait}`)] : null));
+    h('span', { class: 'cnt' }, h('b', {}, cards.length), need || seen ? yours : wait ? [sep(), h('span', {}, `等待中 ${wait}`)] : null));
 }
 
 // 指揮線那排：一條一格，點了打開它的說明（上一件、下一件與焦點還原跟卡片同一套）。一條都沒有時整排不畫。
@@ -84,7 +91,7 @@ function leadsRow(model, env) {
   if (!shown.length) return null;
   return h('div', { class: 'leadbar', role: 'group', 'aria-label': '指揮線' }, h('span', { class: 'rowname' }, '指揮線'), shown.map((l) => {
     const el = shell(l, 'lead', env, h('span', { class: 'ttl' }, l.name), h('span', { class: 'id' }, l.code), h('span', { class: 'ld-k' }, kidsLine(l.kids)),
-      l.st.say === '等底下的工作做完' ? null : h('span', { class: 'ld-s' }, state(l.st)), age(l.age));
+      l.st.say === '等底下的工作做完' ? null : h('span', { class: 'ld-s' }, state({ ...l.st, turn: l.turn })), age(l.age));
     if (env.pick.lead === l.id) el.classList.add('on');
     return el;
   }));
@@ -93,7 +100,8 @@ function leadsRow(model, env) {
 export function renderBoard(model, env) {
   const cards = visible(model.cards, env.pick);
   const leads = leadsRow(model, env);
-  const empty = cards.length || (env.pick.need && leads) ? null : h('p', { class: 'empty' }, env.pick.need ? '現在沒有要你處理的工作。' : '這裡沒有還沒結束的工作。');
+  const none = { new: '現在沒有要你處理的工作。', seen: '沒有看過還沒回的工作。' };
+  const empty = cards.length || (env.pick.turn && leads) ? null : h('p', { class: 'empty' }, none[env.pick.turn] ?? '這裡沒有還沒結束的工作。');
   let body;
   if (env.layout === '2') {
     // 一個專案一組，照上面那排的順序。
@@ -118,11 +126,14 @@ export function renderBoard(model, env) {
 
 export function renderTop(model, env) {
   const seg = (key, name, n) => {
-    const on = !env.pick.need && env.pick.project === key;
+    const on = !env.pick.turn && env.pick.project === key;
     return h('button', { class: `seg${on ? ' on' : ''}`, type: 'button', 'aria-pressed': String(on), 'data-k': `project:${key}`, on: { click: () => env.on.project(key) } }, name, h('span', { class: 'n' }, n));
   };
   fill($('scope'), h('span', { class: 'thumb', 'aria-hidden': 'true' }),
-    h('button', { class: 'needbtn', type: 'button', id: 'only-need', 'aria-pressed': String(env.pick.need), 'data-k': 'need', on: { click: env.on.need } }, h('i', { class: 'dot' }), '需要你處理', h('span', { class: 'n' }, model.need)),
+    h('button', { class: 'needbtn', type: 'button', id: 'only-need', 'aria-pressed': String(env.pick.turn === 'new'), 'data-k': 'need', on: { click: () => env.on.turn('new') } }, h('i', { class: 'dot' }), '需要你處理', h('span', { class: 'n' }, model.need)),
+    // 0 件時照樣在，位置才不會跳。
+    h('button', { class: `seg seenbtn${env.pick.turn === 'seen' ? ' on' : ''}`, type: 'button', id: 'only-seen', 'aria-pressed': String(env.pick.turn === 'seen'), 'data-k': 'seen', on: { click: () => env.on.turn('seen') } }, '看過還沒回', h('span', { class: 'n' }, model.seen)),
+    h('i', { class: 'vr', 'aria-hidden': 'true' }),
     seg(null, '全部', model.open), model.projects.map((p) => seg(p.name, p.name, p.n)));
   placeThumb();
   for (const b of document.querySelectorAll('[data-go]')) b.setAttribute('aria-pressed', String(b.dataset.go === env.layout));
@@ -215,7 +226,7 @@ export function renderDrawer(d, it, nav, env, enter) {
         d.from ? h('button', { class: 'from', type: 'button', title: d.from.title, 'data-k': 'from', on: { click: () => env.on.open(d.from.id) } }, `從 ${d.from.code} 來`) : null),
       d.track ? h('div', { class: 'sts' }, d.track.names.map((n, i) => h('span', { class: `${tone(d.track.columns[i])} ${i < d.track.at ? 'past' : i === d.track.at ? 'cur' : ''}` }, n))) : null),
     h('div', { class: 'cards' }, h('section', { class: `story${need ? ' mine' : ''}` },
-      h('div', { class: 'now-h' }, state(d.status), age(d.age)), h('dl', {}, d.rows.map(line)),
+      h('div', { class: 'now-h' }, state({ ...d.status, turn: d.turn }), age(d.age)), h('dl', {}, d.rows.map(line)),
       d.left ? h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'left', on: { click: () => env.on.other('list') } }, '看剩下的事')) : null, underBtn(it, env), choices(it.job, env),
       d.note ? h('div', { class: 'memo', 'data-row': 'note' }, h('span', {}, '備註'), h('p', {}, d.note)) : null), sheet(it.view, it.tab, env)),
     renderAct(it.job, it.view, it.tab, env)));

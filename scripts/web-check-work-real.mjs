@@ -118,14 +118,24 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
       for (const c of m.csp) ok(false, `${name}：安全設定攔截：${c}`);
       await snap(page, { path: join(out, `work-real-${name}.png`) });
     };
-    // 這件現在在哪一堆：need、run、wait、paused，或 ended。
+    // 這件現在在哪一堆：need（新的 is-new、看過還沒回 is-seen 都算）、run、wait、paused，或 ended。
     const pile = (id) => page.evaluate((i) => {
       const el = document.querySelector(`#main [data-id="${i}"]`);
-      return el ? [...el.classList].find((c) => c.startsWith('is-'))?.slice(3) : 'ended';
+      const is = el ? [...el.classList].find((c) => c.startsWith('is-'))?.slice(3) : 'ended';
+      return ['new', 'seen'].includes(is) ? 'need' : is;
     }, id);
+    // 真的控制程式回了哪幾件的〔看過這件〕（B78）。
+    const seenBack = [];
+    page.on('response', async (res) => {
+      const q = res.request();
+      if (q.method() !== 'POST' || !new URL(res.url()).pathname.endsWith('/api/press') || q.postDataJSON()?.action !== 'job_seen') return;
+      seenBack.push({ job: q.postDataJSON().job, ok: (await res.json().catch(() => null))?.ok === true });
+    });
     // 按完之後：說明留著、狀態那句換了、卡片在對的那一堆；重新整理再看一次。
+    // says 是字串或 RegExp（停下等你的，沒看過寫需要你處理、這一輪看過了寫看過還沒回）。
     const settled = async (what, id, where, says, ms) => {
-      if (!(await until(`${what}：說明該寫「${says}」`, async () => (await page.getAttribute('.drawer', 'data-job').catch(() => null)) === String(id) && (await text('.now-h')).includes(says), ms))) throw new Error(`${what}之後走不下去`);
+      const has = (t) => (typeof says === 'string' ? t.includes(says) : says.test(t));
+      if (!(await until(`${what}：說明該寫「${says}」`, async () => (await page.getAttribute('.drawer', 'data-job').catch(() => null)) === String(id) && has(await text('.now-h')), ms))) throw new Error(`${what}之後走不下去`);
       for (const after of ['', '，重新整理後']) {
         if (after) { await page.reload({ waitUntil: 'load' }); await ready(); }
         await unfold();
@@ -138,9 +148,10 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
         return;
       }
       await see(id);
-      ok((await text('.now-h')).includes(says), `${what}，重新整理後：說明該寫「${says}」，寫的是「${await text('.now-h')}」`);
+      ok(has(await text('.now-h')), `${what}，重新整理後：說明該寫「${says}」，寫的是「${await text('.now-h')}」`);
     };
-    const asked = (id, what) => settled(what, id, 'need', '需要你處理', HELD_MS);
+    // 同一輪 AI 再問一次（答題時設了等待、之後不再等待）不會變回新的，說明寫看過還沒回。
+    const asked = (id, what) => settled(what, id, 'need', /需要你處理|看過還沒回/, HELD_MS);
     const pick = async (id, label) => {
       await see(id);
       await page.locator('.op', { hasText: label }).click();
@@ -220,8 +231,20 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
       await until(`新增「${title}」：該打開新的那件`, async () => (await text('.drawer h3')) === title);
       return Number(await page.getAttribute('.drawer', 'data-job'));
     };
+    const needs = async () => Number(await text('.needbtn .n'));
+    // 開著的那件（剛重新開啟的）關掉才算看過，先關再數。
+    await close();
+    const before = await needs();
     const parked = await add('晚點再說的', 'hold');
     ok((await jobOf(parked))?.place === 'undecided', `先放等待中的該還沒決定要不要做：${(await jobOf(parked))?.place}`);
+    // 剛開好、沒人動過的算新的；網頁馬上打開它、記成看過，開著時照舊是新的，關掉才回到等待中。
+    // 要等看過記好、讀回來、重畫完才看：太早看的話，點開時不留著算新的也照樣過。
+    await until('新開的那件該記成看過', async () => seenBack.some((x) => x.job === parked && x.ok) && Number.isFinite((await jobOf(parked))?.seen_at), HELD_MS);
+    await page.waitForTimeout(500);
+    ok((await pile(parked)) === 'need' && (await count(`#main [data-id="${parked}"].is-new`)) === 1 && (await needs()) === before + 1, `先放等待中的那件開著時該是新的、件數多 1：${await pile(parked)}、${await needs()}（原本 ${before}）`);
+    await close();
+    await unfold();
+    ok((await pile(parked)) === 'wait' && (await needs()) === before, `關掉後該回到等待中、件數回到 ${before}：${await pile(parked)}、${await needs()}`);
     const quick = await add('馬上做的', 'start');
     await asked(quick, '新增並開始');
 
@@ -230,7 +253,7 @@ export async function walkWork(browser, { bin, out, startForeman, openButtons, o
     await page.fill(`#wrap-${quick}`, '店內導航');
     await tap(btn('B91'));
     await until('開指揮線：上面該多一件', async () => !!(await jobOf(quick))?.parent);
-    await settled('開指揮線', quick, 'need', '需要你處理');
+    await settled('開指揮線', quick, 'need', /需要你處理|看過還沒回/);
     ok((await text('.leadbar')).includes('店內導航'), '指揮線那排該有「店內導航」');
 
     // ---- 重新開啟：沒開始過就放棄的，從說明接回原本那件 ----
