@@ -940,3 +940,124 @@ on_fail = { back_to = "implement", max = 2 }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// 〔還沒開成工作的事〕那三顆（B01 記一句、B48 劃掉與拿回來，`job` 是 null）從網頁送：資料檔記著是網頁按的、
+/// 劃掉寫固定那句原因；整包的 `notes`、`notes_dropped` 跟著變。5 秒內同一句送兩次只多一筆（經防連按那一層）。
+#[test]
+fn notes_are_added_dropped_and_restored_from_the_page() {
+    let w = web_store::World::empty("web-press-notes");
+    let project = foreman::store::Project {
+        name: "shop".to_string(),
+        path: "/work/shop".to_string(),
+        remote: None,
+        branch: "main".to_string(),
+        checks: None,
+        ui_paths: None,
+        lessons: None,
+        pick: None,
+        pr_title: None,
+        keep_running: None,
+        only_you: None,
+        merge_behind: false,
+    };
+    w.h.set_project(project, foreman::store::By::Cli).unwrap();
+    let sha: String = Sha256::digest(KEY.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    w.sql
+        .execute("INSERT INTO pair_keys (sha, at) VALUES (?1, 1)", [sha])
+        .unwrap();
+    w.sql
+        .execute("INSERT INTO web_state VALUES (1, 1, 1, NULL)", [])
+        .unwrap();
+    let (listener, at) = foreman::web::bind(0).unwrap();
+    let setup = foreman::web::Setup {
+        db: w.db.clone(),
+        source: Box::new(foreman::web::source::Live {
+            gate: foreman::worker::gate::Gate::new(true),
+            places: None,
+        }),
+        pairing: std::sync::Arc::new(foreman::web::pair::Pairing::new(Ok(foreman::web::url(at)))),
+        clock: || store_common::NOW,
+    };
+    let running = foreman::web::Web::start(listener, w.writer(), setup).unwrap();
+    let send = |button: &str, action: &str, input: Value| {
+        let body = json!({"format": 4, "button": button, "action": action, "job": null,
+            "version": null, "check": null, "input": input});
+        post(at, "/api/press", Some(KEY), &body).json()
+    };
+    let count = || -> i64 {
+        w.sql
+            .query_row("SELECT count(*) FROM notes", [], |r| r.get(0))
+            .unwrap()
+    };
+    ok(
+        &send(
+            "B01",
+            "note_add",
+            json!({"text": "入口的條碼貼紙磨損了", "project": "shop"}),
+        ),
+        "記一句",
+    );
+    ok(
+        &send(
+            "B01",
+            "note_add",
+            json!({"text": "入口的條碼貼紙磨損了", "project": "shop"}),
+        ),
+        "5 秒內再送同一句",
+    );
+    assert_eq!(count(), 1, "5 秒內同一句只該記一筆");
+    let refused = send(
+        "B01",
+        "note_add",
+        json!({"text": "一句", "project": "nope"}),
+    );
+    assert_eq!(
+        (&refused["ok"], &refused["reason"]),
+        (&json!(false), &json!("failed")),
+        "{refused}"
+    );
+    assert_eq!(refused["raw"], "foreman 未登記此專案，未記錄");
+    let page = home(at, Some(KEY));
+    let id = page["notes"][0]["id"].as_i64().unwrap();
+    assert_eq!(
+        (
+            &page["notes"][0]["text"],
+            &page["notes"][0]["project"],
+            &page["buttons"]["B01"]["can"]
+        ),
+        (&json!("入口的條碼貼紙磨損了"), &json!("shop"), &json!(true))
+    );
+    ok(&send("B48", "note_delete", json!({"note": id})), "劃掉");
+    let (state, actor, by, why): (String, String, String, String) = w
+        .sql
+        .query_row(
+            "SELECT state, actor, closed_by, closed_why FROM notes WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (state.as_str(), actor.as_str(), by.as_str(), why.as_str()),
+        (
+            "dropped",
+            "web",
+            "web",
+            foreman::store::notes::DROPPED_ON_WEB
+        )
+    );
+    let page = home(at, Some(KEY));
+    assert_eq!(page["notes"], json!([]));
+    assert_eq!(page["notes_dropped"][0]["id"], id);
+    ok(&send("B48", "note_restore", json!({"note": id})), "拿回來");
+    let page = home(at, Some(KEY));
+    assert_eq!(
+        (&page["notes"][0]["id"], &page["notes_dropped"]),
+        (&json!(id), &json!([]))
+    );
+    let gone = send("B48", "note_delete", json!({"note": id + 100}));
+    assert_eq!(gone["raw"], "找不到此項目", "{gone}");
+    drop(running);
+}

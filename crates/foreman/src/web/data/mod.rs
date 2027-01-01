@@ -151,8 +151,8 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "at": now,
             "mode": "normal",
             "last_seen_all_at": s.seen_all_at()?,
-            // 頁面層只接了〔全部看過〕（`web/press/mod.rs`）。
-            "buttons": {"B08": {"can": true}, "B93": {"can": true}, "B94": {"can": true}},
+            // 頁面層接了〔記下〕（`note_press.rs`）、〔全部看過〕（`web/press/mod.rs`）與兩個開關。
+            "buttons": {"B01": {"can": true}, "B08": {"can": true}, "B93": {"can": true}, "B94": {"can": true}},
             "revisions": revisions,
             "jobs": jobs,
             "reports": upgrade::reports(s, now)?,
@@ -161,6 +161,8 @@ pub fn home_gated(reader: &Reader, now: Millis, gate: &Gate) -> Result<Value, St
             "accounts": accounts,
             "wrap_up": crate::wrap_view::wrap_up(s, now)?,
             "chores": chores::chores(s, now)?,
+            "notes": crate::note_view::open(s)?,
+            "notes_dropped": crate::note_view::dropped(s, now)?,
             "new_job": s.new_job()?,
             "when_met": when_met,
             "prevent": prevent_view::count(s)?,

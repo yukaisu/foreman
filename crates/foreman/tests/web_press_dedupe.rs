@@ -369,3 +369,27 @@ fn seeing_the_job_does_not_disturb_other_buttons() {
     d.finish(approve, &json!({"ok": true}), Some(Some(4)), T + 20);
     assert!(matches!(d.enter(key("B14", 1, 3), T + 30), Enter::Again(_)));
 }
+
+/// 頁頂〔記下〕這種 `job` 是 null 的：同一句 5 秒內再送回上次的結果，換一句照常處理。
+#[test]
+fn the_same_note_within_five_seconds_gets_the_same_reply() {
+    let d = Dedupe::new();
+    let note = |text: &str| {
+        Key::of(
+            &json!({"format": 4, "button": "B01", "action": "note_add", "job": null, "version": null, "check": null, "input": {"text": text}}),
+        )
+    };
+    let reply = done(&d, note("條碼門檻要重調"), T, None);
+    match d.enter(note("條碼門檻要重調"), T + 4_900) {
+        Enter::Again(r) => assert_eq!(r, reply),
+        _ => panic!("4.9 秒內同一句要回上次的結果"),
+    }
+    assert!(
+        goes(&d, note("條碼門檻要再調"), T + 4_900),
+        "換一句照常處理"
+    );
+    assert!(
+        goes(&d, note("條碼門檻要重調"), T + 5_100),
+        "5.1 秒後照常處理"
+    );
+}

@@ -7698,7 +7698,8 @@ async function walkShared(browser, bin, out, bad) {
     const text = (sel) => page.textContent(sel);
     if ((await text('#conn-text')) !== '連線正常') bad.push(`連線燈寫「${await text('#conn-text')}」`);
     if (!(await text('#sys')).includes('網頁按鈕未啟用。 請在自己的終端機執行 foreman web pair')) bad.push(`按鈕沒開那行寫「${await text('#sys')}」`);
-    if ((await text('#cap-res')) !== '尚未支援') bad.push(`〔記下〕旁邊寫「${await text('#cap-res')}」`);
+    // 記下的事接上了：按鈕沒開時〔記下〕按不動，不再寫「尚未支援」。
+    if (!(await page.locator('#cap-btn').isDisabled()) || (await text('#cap-res')) === '尚未支援') bad.push(`按鈕沒開時〔記下〕該按不動、不寫尚未支援，現在旁邊寫「${await text('#cap-res')}」`);
     await look('real-closed');
     // 有寫入就自己重拿：在外面用指令開一件，不碰網頁。
     await page.waitForTimeout(500);
@@ -8681,10 +8682,10 @@ async function mergeShots(page, out) {
 // 乙類 25 件（新首頁試用時假資料造成的，分類結果在 P894 的新首頁試用資料夾）：每件一行，寫怎麼驗、驗到什麼。
 // 在這支演得到的填 walk 裡量到的結果；別支已經按過的寫哪一支；第 6、7 關不接的查「寫著還沒接上、按了不送」；Y21、Y24 不適用。
 const Y_CHECKS = {
-  Y1: ['第 6 關', '〔記下〕旁邊寫「尚未支援」、按不動'],
+  Y1: ['這支', '〔記下〕接上了：記一句，旁邊寫完成'],
   Y2: ['第 6 關', '左欄〔週規劃〕寫「尚未支援」'],
   Y3: ['這支', '沒按開始的工作按〔開始〕，下一次重拿就在跑'],
-  Y4: ['第 6 關', '左欄〔記下的事〕寫「尚未支援」'],
+  Y4: ['這支', '左欄〔記下的事〕列得出剛記的那句'],
   Y5: ['第 7 關', '左欄〔檢討與試行〕寫「尚未支援」'],
   Y6: ['walkUpgrade', '改版報告選做法、關掉再開還亮著、〔套用新版〕'],
   Y7: ['第 6 關', '去處那排只在週規劃裡，週規劃不接'],
@@ -9004,9 +9005,12 @@ async function walkStageFour(browser, exe, out) {
     const merged = calls.filter((c) => c.startsWith('merged')).length;
     if (merged !== 2) bad.push(`整關驗收：兩件該各合併 1 次，假 GitHub 記了 ${merged} 次：${calls}`);
     // 第 6、7 關不接的：逐件點開，寫著還沒接上、按了不送出。
-    const capRes = await page.textContent('#cap-res').catch(() => '');
-    const capOff = await page.evaluate(() => document.querySelector('#cap-text')?.disabled === true && document.querySelector('#cap-btn')?.disabled === true);
-    ys.Y1 = capRes === '尚未支援' && capOff ? '過：〔記下〕旁邊寫尚未支援，輸入格與按鈕都停用' : `沒過：〔記下〕旁邊寫「${capRes}」、${capOff ? '' : '沒有'}停用`;
+    // 〔記下〕與左欄〔記下的事〕接上了：記一句，旁邊寫完成，左欄點開列得出那句。
+    const NOTE = '真的控制程式上記一句';
+    const typed = await page.fill('#cap-text', NOTE).then(() => page.click('#cap-btn')).then(() => true, () => false);
+    // 秒數只防卡死：等送出的那句回來、旁邊寫完成
+    const capOk = typed && (await page.waitForFunction(() => document.querySelector('#cap-res')?.classList.contains('ok'), null, { timeout: 10_000 }).then(() => true, () => false));
+    ys.Y1 = capOk ? '過：〔記下〕記一句，旁邊寫完成' : `沒過：〔記下〕${typed ? `按了旁邊寫「${await page.textContent('#cap-res').catch(() => '')}」` : '輸入格或按鈕按不動'}`;
     // 左欄一項：整包沒有那一欄時按了在左欄最下面寫「<名字>：還沒接上」；有那一欄但列不出時面板寫還沒接上。
     const sideSays = async (key, name) => {
       const sel = `#side [data-entry="${key}"]`;
@@ -9020,7 +9024,13 @@ async function walkStageFour(browser, exe, out) {
       const off = await page.$eval(`#side [data-entry="${key}"]`, (e) => e.disabled).catch(() => null);
       return off === true ? `過：左欄〔${name}〕停用、按了不送出` : `沒過：左欄〔${name}〕${off === null ? '找不到' : '按得下去'}`;
     };
-    ys.Y4 = await sideSays('notes', '記下的事');
+    if (await page.$('#side [data-entry="notes"]')) {
+      await page.click('#side [data-entry="notes"]');
+      // 秒數只防卡死：等面板列出剛記的那句
+      const listed = await page.waitForFunction((t) => document.querySelector('#panel')?.textContent.includes(t), NOTE, { timeout: 5000 }).then(() => true, () => false);
+      await page.keyboard.press('Escape').catch(() => {});
+      ys.Y4 = listed ? '過：點左欄〔記下的事〕列得出剛記的那句' : '沒過：點左欄〔記下的事〕沒列出剛記的那句';
+    } else ys.Y4 = '沒過：左欄沒有〔記下的事〕';
     ys.Y5 = await sideSays('checks', '檢討與試行');
     ys.Y11 = await sideSays('digest', '每日整理');
     ys.Y17 = ys.Y11;

@@ -33,7 +33,7 @@
       ]
     },
     "notes": [
-      {"id": 51, "source": "mine", "text": "書目頁的出版社也要能點", "at": 1796736600000, "stream": "找書", "guess": {"id": 418, "title": "書目頁的作者連結改成可點"}, "buttons": {"B48": {"can": true}}}
+      {"id": 51, "source": "mine", "text": "書目頁的出版社也要能點", "title": null, "project": "findmybook", "at": 1796736600000, "stream": "找書", "guess": {"id": 418, "title": "書目頁的作者連結改成可點"}, "buttons": {"B48": {"can": true}}}
     ],
     "checks": [
       {"id": 61, "kind": "suggestion", "title": "核准計畫平均等了 1.5 天", "text": "上週 3 件計畫都等超過一天才核准，AI 在那段時間停著。建議週一、週三早上各看一次等你組。", "since": 1796605200000, "until": null, "actions": [], "buttons": {"B27": {"can": true}}},

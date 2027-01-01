@@ -1,4 +1,4 @@
-// 新面板：不是工作的那幾件（排法那排右邊的入口：〔收尾〕〔每日整理〕〔系統通知〕）在右側說明裡看完、按完。
+// 新面板：不是工作的那幾件（排法那排右邊的入口：〔收尾〕〔每日整理〕〔系統通知〕〔還沒開成工作的事〕）在右側說明裡看完、按完。
 // 一列一列怎麼寫、按鈕送什麼跟原本的首頁同一份（rows.js、wrap.js、views.js），這裡只管列在哪、開哪一份、外框。
 import { fill, h, icon } from './dom.js';
 import { isOpenNotice } from './board.js';
@@ -9,6 +9,7 @@ import { digestFresh, digestSheet, digestState, LISTS } from './lists.js';
 import { clock, KIND_LABEL } from './text.js';
 import { sheet } from './work-view.js';
 import { isEntry } from './work-entry.js';
+import { notesView } from './work-notes.js';
 import { wrapOf, wrapPanel } from './wrap.js';
 
 const objects = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -72,6 +73,7 @@ const OWN = /^(rev|report|seen):/;
 export function otherView(key, view, tz, env) {
   if (key === 'notice') return noticeView0(view, tz, env);
   if (key === 'digest') return digestView(view);
+  if (key === 'notes') return notesView(view, tz, env);
   if (isEntry(key)) return wrapView(view, tz, env);
   const [kind, id] = key.split(':');
   return kind === 'rev' ? revisionView(Number(id)) : noticeView(Number(id), { seen: kind === 'seen' });
@@ -83,8 +85,12 @@ export function openOther(key, view) {
 }
 // 打開時停在哪一頁：每日整理停在最新那天（停在上次看的那天的話，〔新〕因為打開而消失，看到的卻是舊的）。
 export const firstTab = (key, view) => (key === 'digest' ? LISTS.digest.tabs(view.snapshot ?? {})[0]?.key ?? 'sum' : 'sum');
-// 開著的那份裡會變的：新面板比「跟上次一樣就不重畫」用。
-export const otherLooks = (key, view) => (key === 'digest' ? digestState(view.snapshot?.digest?.date) : null);
+// 開著的那份裡會變的：新面板比「跟上次一樣就不重畫」用。記下的事在整包外層，沒列進去的話記了一句清單不動。
+export function otherLooks(key, view) {
+  if (key === 'digest') return digestState(view.snapshot?.digest?.date);
+  if (key === 'notes') return [view.snapshot?.notes, view.snapshot?.notes_dropped, view.snapshot?.new_job];
+  return null;
+}
 
 // 外框：改版報告、通知左上是回清單，其他跟一件工作的說明一樣。入口那幾份（〔收尾〕）也用這個外框。
 export function renderOther(it, key, tab, view, env, enter) {

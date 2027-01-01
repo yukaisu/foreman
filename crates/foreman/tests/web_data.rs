@@ -776,7 +776,6 @@ fn what_is_not_wired_yet_stays_out() {
     for k in [
         "week",
         "standup",
-        "notes",
         "checks",
         "digest",
         "quizzes",
@@ -794,6 +793,11 @@ fn what_is_not_wired_yet_stays_out() {
     }
     let e = World::empty("web-data-no-reports");
     assert_eq!(home(&e)["reports"], serde_json::json!([]));
+    // 記下的事接上了：沒有就是空陣列，頁面層有〔記下〕。
+    for k in ["notes", "notes_dropped"] {
+        assert_eq!(home(&e)[k], serde_json::json!([]), "{k}");
+    }
+    assert_eq!(home(&e)["buttons"]["B01"]["can"], true);
     // 每件的按鈕由按鈕處理表算（逐顆按的在 tests/web_press_table.rs）；這裡只守格式說明規定一定要畫的：
     // 做不下去的有〔放棄〕或〔跳過〕；讀不出來的沒有〔檢視摘要〕〔⋯〕。
     for j in h["jobs"].as_array().unwrap() {

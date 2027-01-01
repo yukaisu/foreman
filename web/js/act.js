@@ -45,7 +45,7 @@ export const ACTIONS = {
   B45: ['week_review_close'],
   B46: ['week_summary_edit'],
   B47: ['rule_enforce', 'rule_observe_more', 'rule_retire', 'rule_ack', 'rule_keep', 'rule_reenforce', 'rule_fix_line'],
-  B48: ['note_to_job', 'note_merge_into', 'note_later', 'note_delete'],
+  B48: ['note_to_job', 'note_merge_into', 'note_later', 'note_delete', 'note_restore'],
   B49: ['digest_react', 'digest_seen'],
   B51: ['main_merge_agree'],
   B52: ['auto_main_merge'],
@@ -136,8 +136,8 @@ export const idOf = (me) => [me.code, me.variant ?? '', scopeOf(me), me.key ?? '
 export const reasonKey = (me) => `reason:${me.code}${me.variant ? `:${me.variant}` : ''}:${me.scope ?? (me.job ? me.job.id : 'page')}`;
 
 // 成功後回來的那件換進去還不夠、要重抓整包的動作：看過的回報、答過的考題記在整包外層的 reports、quizzes，
-// 只換那件工作的話左欄件數與清單停在舊的。放棄、拿回剩事、剩事按〔標示完成〕〔標示不處理〕會動到 wrap_up，不重抓的話「收尾」會閃一下「已放棄…」；跳過合併後的步驟、收掉結論，「收尾」與「剛做完」要多一件。重新開啟可能另開一件，也可能動到「收尾」。
-const OUTER = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_reveal', 'quiz_skip', 'place_drop', 'leftover_take_back', 'leftover_done', 'leftover_drop', 'result_seen', 'skip_after_merge', 'job_reopen', 'conclusion_accept']);
+// 只換那件工作的話左欄件數與清單停在舊的。放棄、拿回剩事、剩事按〔標示完成〕〔標示不處理〕會動到 wrap_up，不重抓的話「收尾」會閃一下「已放棄…」；跳過合併後的步驟、收掉結論，「收尾」與「剛做完」要多一件。重新開啟可能另開一件，也可能動到「收尾」。記下的事記一句、移除、取回動的是整包外層的 notes、notes_dropped。
+const OUTER = new Set(['report_seen', 'notice_seen', 'quiz_answer', 'quiz_reveal', 'quiz_skip', 'place_drop', 'leftover_take_back', 'leftover_done', 'leftover_drop', 'result_seen', 'skip_after_merge', 'job_reopen', 'conclusion_accept', 'note_add', 'note_delete', 'note_restore']);
 
 const pending = new Set();
 // 同意的那幾顆：只能同意畫面上看到的那一版。要按兩下的，加上按一下就送的〔示意圖確認，繼續〕〔確認方向〕〔結束工作〕。
