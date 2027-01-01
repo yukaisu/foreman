@@ -753,6 +753,35 @@ fn fixtures_show_every_new_row() {
     );
 }
 
+/// 「`ai`」那節 `step.action` 列的代號跟控制程式的動作名單（`actions::ACTIONS`，測試用的 `fake-` 不算）一樣：
+/// 多一個動作沒補進說明就紅；面板的名稱表再由 `format-sync.test.mjs` 對這一行，動作多了面板一定跟著補。
+#[test]
+fn step_actions_match_the_program() {
+    let doc = doc();
+    let lines: Vec<&str> = doc
+        .lines()
+        .filter(|l| l.starts_with("`step` 是現在停在哪種步驟"))
+        .collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "要剛好一行以「`step` 是現在停在哪種步驟」開頭"
+    );
+    let listed: BTreeSet<String> = codes_after(lines[0], "`action` 是控制程式做哪個動作：")
+        .into_iter()
+        .collect();
+    let program: BTreeSet<String> = foreman_core::actions::ACTIONS
+        .iter()
+        .map(|a| a.name)
+        .filter(|n| !n.starts_with("fake-"))
+        .map(|n| n.replace('-', "_"))
+        .collect();
+    assert_eq!(
+        listed, program,
+        "格式說明 step.action 的代號跟動作名單不一樣"
+    );
+}
+
 /// 說明裡寫的代號跟程式共用的那一份（`said.rs`、逐條結果的判定）一樣：多一個、少一個都紅。
 #[test]
 fn shared_codes_match_the_program() {

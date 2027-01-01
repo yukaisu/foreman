@@ -26,7 +26,7 @@
 - **時間**：一律是 UTC、從 1970 起算的毫秒數（整數），跟 foreman 資料檔一樣。畫面自己換成當地時間、自己算「等了 3 小時」「40 分鐘沒動」。
 - **句子誰組**：後端只給原始值（時間、數字、種類代號、原文）；給人看的句子由畫面組。例外是 AI 寫的句子（它在問什麼、現在在做什麼、原本想做、做出了），後端整句給，畫面原樣顯示。
 - **欄位一定在**：一件工作的每個欄位都一定出現，沒有值就寫 `null`。例外四種：`buttons` 沒列的按鈕就不畫；面板 `facts.only_you` 的 `pressed` 只有真的時候才給；整包有十六欄可以整欄不給，見「一包首頁資料」的「可以整欄不給的」；另有一欄平常不給，見同一節的「平常整欄不給的」。
-- **代號**：種類代號一律小寫英文加底線（`this_week`、`needs_you`）。畫面遇到不認得的代號不當掉：照通用的寫法畫（例如狀態不認得就放進「在做」組、按鈕原因不認得就寫「現在不能按」加代號）。
+- **代號**：種類代號一律小寫英文加底線（`this_week`、`needs_you`）。畫面遇到不認得的代號不當掉：照通用的寫法畫（例如狀態不認得就放進「在做」組，新面板停滿 10 分鐘沒動改標「看不出在等什麼」（見「`ai`」的 `step`）；按鈕原因不認得就寫「現在不能按」加代號）。
 - **純文字**：所有字串都當純文字顯示，不當 HTML。
 
 ## 一包首頁資料
@@ -146,7 +146,7 @@
 | `state` | 本週的哪一組，見下面「三個分類欄」；不在本週是 null | 代號 | 可 | 看原因，見「版本號」 | 一部分有，見對照表 |
 | `you` | 等你的事，見下面「`you`」；沒在等你是 null | 物件 | 可 | 會 | `kind`、`blocks_ai`、`other` 一部分有，見對照表；`since`、`unreadable` 的 `detail` 有；`asks` 與 `choose` 的選項有欄位可讀，AI 開始交時就出現 |
 | `waits_for` | 在等什麼：`{jobs: [{id, code, title}], until, leftovers}`，`jobs` 只列還要等的（做完、取消、程式合併了停在收尾的都不用等），`until` 是還沒到的排定時間或 null；`jobs` 都結束了、沒有還沒到的排定時間、`leftovers` 也是 null，就整個是 null（不給空的 `jobs` 加已經過了的時間）。等的那件被取消時這件不在「在等」組，會停下等你（`you.other` 是 `after_cancelled`，見對照表），這裡照樣只列還沒結束的。放著等日期、等別件的（`card.wait`）也填在這裡；等外部、等你通知的這裡是 null，字在 `card.wait`。`leftovers` 平常是 null；程式合併了、停在收尾時是剩下的事還有幾件沒處理（1 以上），沒有交過清單是 -1（這時 `jobs` 是空的、`until` 是 null） | 物件 | 可 | 會 | 有 |
-| `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`，`blocked` 是 `{why, until, raw}` 或 null，`retry` 是 `{action, after_you, attempt, since, next_at, give_up_at, raw}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked`、`chat_mode`、`retry` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
+| `ai` | 背景 AI：`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry, step}`，`blocked` 是 `{why, until, raw}` 或 null，`retry` 是 `{action, after_you, attempt, since, next_at, give_up_at, raw}` 或 null，`step` 是 `{kind, action, since}` 或 null，見下面「`ai`」 | 物件 | 否 | 不會 | `running`、`last_output_at`、`run_started_at`、`doing`、`blocked`、`chat_mode`、`retry`、`step` 有（`blocked` 的 `claude_unverified` 還沒有程式給） |
 | `snooze` | 晚點提醒：`{until, on_news}`；沒按過、時間到了、或選「有新動靜再說」之後這件變過（`changed_at` 晚於按下那一刻），都是 null | 物件 | 可 | 不會 | 有 |
 | `progress` | 進度格：`{track, at}`，見下面「`progress`」 | 物件 | 可 | 會 | 有（格式 2 的步驟表有格子標了進度段才有；其他是 null） |
 | `card` | 看板上那張卡：`{type, column, guessed, name, change, origin, progress, stuck, todo, after, note, incomplete, wait, came_from, priority, due, behind}`，`wait` 是 `{kind, what, until, job, set_by, picked, since, met_at, held_by}`、`job` 與 `came_from` 是 `{id, code, title}`，見下面「`card`」；步驟表或狀態讀不回來的工作是 null | 物件 | 可 | 會（`priority` 例外，不讓它加一） | `type`、`column`、`guessed` 有；說明的字與 `incomplete` 有，AI 還沒交過的是 null 與 false；`wait`、`came_from`、`due`、`behind` 有 |
@@ -177,7 +177,7 @@
 |---|---|
 | `changed_at` | 資料檔裡這件現在的更新時間 |
 | `grants` | 四個都給 null |
-| `ai` | `{running: null, last_output_at: null, run_started_at: null, doing: null, blocked: null, chat_mode: null, retry: null}` |
+| `ai` | `{running: null, last_output_at: null, run_started_at: null, doing: null, blocked: null, chat_mode: null, retry: null, step: null}` |
 | `buttons` | `{}`（一顆都不畫） |
 | `merged_in`、`held`、`words`、`talking` | `[]` |
 
@@ -201,7 +201,7 @@
 |---|---|---|
 | `not_started` | 還沒開始 | 這次進本週後還沒按過〔開始〕，或 `approved_waiting_start` 是 true（已核准、等你按〔開始寫程式〕） |
 | `working` | 在做 | AI 在做，或指揮線在等子工作 |
-| `waiting` | 在等 | 放著等（`card.wait` 有值，不管去處）、等別件做完、等排定的時間，或程式合併了、還有剩下的事沒處理，看 `waits_for`；`waits_for` 是 null 時是要等的都好了、還沒被推下一步，畫面寫「馬上接著走」（等的那件被取消時，最晚下一輪巡查就停下等你，改看 `you`） |
+| `waiting` | 在等 | 放著等（`card.wait` 有值，不管去處）、等別件做完、等排定的時間，或程式合併了、還有剩下的事沒處理，看 `waits_for`；`waits_for` 是 null 時是要等的都好了、還沒被推下一步，畫面寫「馬上接著走」，新面板停滿 10 分鐘改標「看不出在等什麼」；停在收尾、剩下的事都收了但還有話沒談定的也是 null，新面板照 `ai.step` 的 `wrap_up` 寫在等你談完（見「`ai`」的 `step`；等的那件被取消時，最晚下一輪巡查就停下等你，改看 `you`） |
 | `needs_you` | 等你 | 看 `you.kind` |
 | `snoozed` | 晚點提醒 | 原本在等你、使用者按了〔晚點提醒〕；`you` 照樣有值 |
 | `failed` | 等你組裡的失敗了、讀不出來 | 看 `you.kind` 是 `failed` 還是 `unreadable` |
@@ -272,13 +272,15 @@
 
 ### `ai`
 
-`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI），還在排隊、沒開始跑（`blocked` 有值）時是 null；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間（這件所有執行裡最晚的那次，重新開始後新一輪還沒輸出時是上一輪的）；`run_started_at` 是這一輪什麼時候開始（還沒結束那次執行的開始時間，沒有在跑的執行是 null）；畫面拿這兩個取比較晚的那個算「40 分鐘沒動」，剛按〔開始寫程式〕或〔重新開始〕時寫「0 分鐘沒動」，不會拿上一輪的時間寫成「8 小時沒動」；`doing` 是一句現在在做什麼（AI 最後一段話的第一行，超過 80 字截掉加「…」；還沒說過話時是它最後一個指令的說明；不另外叫模型整理），null 時畫面寫「剛開始，AI 還沒回報在做什麼」（AI 沒在跑的那列寫「上次在做：」接標題）。
+`{running, last_output_at, run_started_at, doing, blocked, chat_mode, retry, step}`：`running` 是 true＝做事的 AI 程式還在、false＝不在（停著等你、還沒開始、做完，或該在卻不在＝`ai_gone`）、null＝不知道（後端還沒查到，或這件讀不出來）。在跑的是程式格子時 `running` 是 true（控制程式自己在做，不看 AI），還在排隊、沒開始跑（`blocked` 有值）時是 null；AI 格子看工人：借出去、期限還沒到是 true，期限過了或確認不在是 false，還沒派出去是 null；`last_output_at` 是背景 AI 最後一次有輸出的時間（這件所有執行裡最晚的那次，重新開始後新一輪還沒輸出時是上一輪的）；`run_started_at` 是這一輪什麼時候開始（還沒結束那次執行的開始時間，沒有在跑的執行是 null）；畫面拿這兩個取比較晚的那個算「40 分鐘沒動」，剛按〔開始寫程式〕或〔重新開始〕時寫「0 分鐘沒動」，不會拿上一輪的時間寫成「8 小時沒動」；`doing` 是一句現在在做什麼（AI 最後一段話的第一行，超過 80 字截掉加「…」；還沒說過話時是它最後一個指令的說明；不另外叫模型整理），null 時畫面寫「剛開始，AI 還沒回報在做什麼」（AI 沒在跑的那列寫「上次在做：」接標題）。
 
 `blocked` 是為什麼現在沒去叫 AI、或跑檢查那格還沒開始跑：`{why, until, raw}`，沒被擋住是 null。`why` 是 `quota` 額度用完、帳號停著，`quota_unknown` 有帳號停著、但讀不到現在登入的是哪個帳號（寧可晚跑），`no_age_gate` 控制程式啟動時沒設「新版套件滿 7 天才准裝」那道保護（`--ai-path-prepend`），`claude_unverified` 手上沒有驗過、能用的 Claude Code（原因與怎麼修在頁頂的系統提醒，好了自己接著做），`editor_open` 你開著這一格要接回的那段對話（打 /exit 或關掉那個視窗就接著做），`bad_guard` 本機保護清單讀不懂（原文寫哪個檔哪裡不對，修好就接著做），`bad_handbook` 手冊裡「什麼時候該問」那兩段讀不到、每個 AI 都不起，`bad_handbook_part` 只有這一格要用的手冊段落讀不到、別件照跑（這兩種原文寫哪個資料夾、哪一段，修好就接著做），`quota_near` 現在登入的帳號額度快用完、先等重算或換到別的帳號，`busy` 電腦忙、還沒輪到這件，`queued` 電腦不忙、但前一件剛開始不久，`local_checks` 這台有別的本機檢查握著位置（編輯器裡的 AI 或別件工作在跑檢查），跑完就換這件，`local_checks_stuck` 同上、但握著位置的那條這一陣子幾乎沒用處理器、可能卡住（畫面標籤一樣，卡片寫看下面的原因，原文寫是哪一條、幾點開始）。`busy`、`queued` 跑檢查、新專案第一次檢查那兩種程式格子也會有，`local_checks` 兩種只有那兩種格子有，其他只有叫 AI 的格子有；`until` 是最快幾點會再試（時間或 null，null＝不知道），`raw` 是原文。這時工作照樣是在做、`running` 是 null 或 false，畫面不要當成 AI 不見了（見對照表）。
 
 `chat_mode` 是你在〔對話〕送一句（B37）會怎樣，由後端照步驟表算好，畫面照它寫輸入框的提示與你那句下面那行，不自己猜。值：`live` AI 那一格在跑或馬上要起（送給它，做完手上這步讀到，被擋住時先存著、它起來時帶給它）、`reviewing` 審查或拍改完的畫面那一格在跑、馬上要起，或它問的題還沒答（這兩格的 AI 不改檔、不收，存著，之後交給會改的 AI）、`retry` AI 那一格失敗停下（送出＝帶著這句重做，版本號加一，審查、拍圖說不過的是退回前面那格重做）、`retry_review` 審查那一格逾時或出錯、拍圖那一格少了圖停下（送出＝重做這一格，版本號加一，這句照樣存著，之後交給會改的 AI）、`asked` 審查與拍圖以外的 AI 有題目沒答（存著，選了之後帶給它）、`program` 程式自己跑的格子在跑或停下（這一格沒有 AI，存著，之後叫審查與拍圖以外的 AI 時帶，停下而且表裡寫了退回到哪時提示多一句「要它照著改，按〔送回去修〕並寫一句」，停在合併那格的改寫「先送出這句，再按〔送回去修〕，會直接交給寫程式的 AI」、PR 已經合掉的不寫）、`reply` 停著等你看 AI 的回覆或看結論、在本週也按過開始（送出＝按〔回一句〕、〔退回重做〕或〔退回重寫〕：這句交給 AI，它接著同一段對話做，版本號加一，它交了回覆之後才到、還沒帶到的那句，按哪一顆都會帶，看結論時只有〔退回重寫〕會帶）、`wake` 指揮線在管著底下的、步驟表寫了要叫 AI 起來看、在本週也按過開始（存著，控制程式接著叫一次 AI 起來看，那次讀到）、`later` 其他還沒結束的（別的關卡、照清單等子工作、不會叫 AI 的指揮線、還沒開始、收著、暫停：存著，之後叫審查與拍圖以外的 AI 時帶，這件之後不一定會再叫 AI，停在合併那張卡時畫面改寫「要它照著改，按〔退回去修〕」）；做完、放棄、讀不出來是 null。
 
 `retry` 是控制程式自己做的那一格（推分支、開 PR、等自動檢查、合併）連續回錯、正在重試時卡在哪：`{action, after_you, attempt, since, next_at, give_up_at, raw}`，沒在重試是 null；只錯一次就接回的不給，連續失敗第 2 次起才有。`action` 是哪個動作：`push_branch` 推分支，`open_pr` 開 PR，`wait_ci` 等自動檢查，`merge` 合併（後端存的動作名是 `push-branch` 這種，給畫面時把連字號換成底線）。`after_you` 是這個動作是不是你按過才做的：`pr_merge` 你按過〔合併〕，`pr_merge_agree` 你勾過〔檢查過了就自己合〕，`job_through` 你按過〔做到好〕、現在這一版是它自己過了合併那關的（這一版的〔合併〕你沒按過）；不是你按過才做的（推分支、開 PR、等自動檢查）是 null。`attempt` 是這一串連續失敗到第幾次（從 2 起，GitHub 回「還在跑」就從頭數），`since` 是這一串第一次失敗的時間，`next_at` 是下一次重試的時間，`give_up_at` 是再不行就停下、移到等你的時間，`raw` 是最後一次的錯，原文。重試成功或停下後變回 null，停下的原因寫在那張「沒做完」的卡上。有 `retry` 時 `running` 是 true、`blocked` 是 null。
+
+`step` 是現在停在哪種步驟：`{kind, action, since}`，沒停在下面這幾種時是 null。`kind` 是哪種步驟：`ai` AI 那一格、`program` 控制程式自己做的那一格、`children` 等底下的工作做完、`start` 按過開始、要等的都到了、還沒開始、`wrap_up` 停在收尾，等你在〔收尾〕那區把剩下的事談完；`action` 是控制程式做哪個動作：`upgrade_wait` 等改版前在跑的工作停下、`upgrade_list` 列出要換版的舊工作、`upgrade_check` 檢查換版的判斷、`upgrade_apply` 把舊工作換到新版、`open_workspace` 開工作資料夾、`open_branch` 開工作分支、`check_words` 查用字、`run_checks` 這台跑檢查、`probe_project` 第一次檢查專案、`collect_changes` 收集改動、`push_branch` 推分支、`open_pr` 開 PR、`wait_ci` 等自動檢查、`merge` 合併、`cleanup` 收拾工作資料夾；後端存的動作名是 `open-workspace` 這種，給畫面時把連字號換成底線，測試用的假動作不列；`kind` 不是 `program` 時是 null。`since` 只有 `start` 有：要等的都到了的那刻（開始時就沒有要等的是 null）；其他種類是 null。在跑、判斷做不做、等底下的工作時照停的那一格給（停在關卡那種格子是 null）；停在收尾、還有剩事或話沒談定的是 `wrap_up`（剩事都處理完、等程式往下走的是 null）；停在其他關卡等你、停掉、做完、放棄、沒按開始、還在等別件或日期、步驟表讀不回來、這件讀不出來都是 null。不存、每次現算：只在換格子、換狀態時變，那時版本號本來就加一。新面板照它分卡上那句：`ai` 而且 `running` 是 true 寫「AI 執行中」、`program` 而且 `running` 是 true 寫在做哪一步、`children` 寫「等底下的工作做完」、`wrap_up` 寫收尾還有事沒談定；其他（`start`、沒在跑、null 又對不上別的等法、狀態不認得）停不到 10 分鐘寫「馬上接著走」，從 `changed_at` 與 `since` 較晚的那刻算滿 10 分鐘標「看不出在等什麼」、算進需要你處理（控制程式整個停住時不標）。
 
 ### `snooze`
 

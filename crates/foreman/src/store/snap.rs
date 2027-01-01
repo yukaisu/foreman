@@ -433,6 +433,8 @@ pub struct Side {
     /// 已經結束、而且是能重新開啟的那種（`store/reopen.rs` 的 `offered`）。
     pub reopen: bool,
     pub wait: Option<WaitNow>,
+    /// 按過開始、要等的都到了、還在等開始的：條件到的那刻（`start_due_at`）。面板從這刻起算它停了多久；其他是 `None`。
+    pub start_due: Option<Millis>,
     /// 停在關卡、交過結論的：現在是第幾版、給你看過沒有（`store/conclusion.rs`）。
     pub conclusion: Option<Conclusion>,
     /// 分到的子專案（挑過的照挑的）；指揮線（做完的也是）、沒登記子專案的專案是 `None`（`store/subproject.rs`）。
@@ -1365,15 +1367,17 @@ impl<'a> Snap<'a> {
                 held_by: held.filter(|_| w.met_at.is_some()),
             });
         }
+        // 按過開始、條件都到了卻還沒開始的：記下條件到的那刻（面板照它判停了多久）。
         // 開工時就寫好要等什麼的沒有那一列；條件到了又被擋著時才有得說，平常由 `waits_for` 寫。
-        if held.is_some() {
-            for c in self.reader.start_candidates()? {
-                let Some(side) = all.get_mut(&c.job) else {
-                    continue;
-                };
-                if gate(&c.waits, c.not_before, now) != Gate::Go {
-                    continue;
-                }
+        for c in self.reader.start_candidates()? {
+            let Some(side) = all.get_mut(&c.job) else {
+                continue;
+            };
+            if gate(&c.waits, c.not_before, now) != Gate::Go {
+                continue;
+            }
+            side.start_due = Some(self.reader.start_due_at(c.job)?);
+            if held.is_some() {
                 // 沒有要等的了、卻還沒開始：AI 拿掉最後一件要等的（使用者拿掉的當場就開始）。照樣寫出被什麼擋、按得到〔不再等待〕。
                 let last = self.reader.last_met(c.job)?;
                 side.wait = last
