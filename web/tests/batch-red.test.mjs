@@ -65,7 +65,7 @@ test('上面有新合併那輪在跑：等它當下一輪；它綠了不開，�
     assert.match(red.fixRed(state, [commit('b'), A], { io, now: at(1) }), /等上面那一輪/);
     assert.equal(state.fix.step, 'next');
     assert.ok(!io.calls.includes('rerun 1'));
-    assert.equal(red.fixWords(state.fix, A.oid), '等下一輪的結果，還是紅就自動開修正工作。');
+    assert.equal(red.fixWords(state.fix, A.oid), '等下一輪的結果，還是沒過就自動開修正工作。');
     red.fixRed(state, [commit('b', 'PENDING', 2, 2), A], { io, now: at(3) });
     for (let i = 0; i < 3; i += 1) red.fixRed(state, [commit('b', next, 12, 2), A], { io, now: at(13 + i * 10) });
     assert.equal(io.opened.length, opens, next);

@@ -124,9 +124,9 @@ export function fixWords(fix, sha) {
   if (!mine) return ask;
   const stuck = (fix.tries ?? 0) >= TRIES;
   switch (fix.step) {
-    case 'next': return '等下一輪的結果，還是紅就自動開修正工作。';
-    case 'again': return stuck ? `重跑叫不起來（${fix.why}）：${ask}` : '正在重跑沒過的那幾台，還是紅就自動開修正工作。';
-    case 'rerun': return '正在重跑沒過的那幾台，還是紅就自動開修正工作。';
+    case 'next': return '等下一輪的結果，還是沒過就自動開修正工作。';
+    case 'again': return stuck ? `重跑叫不起來（${fix.why}）：${ask}` : '正在重跑沒過的那幾台，還是沒過就自動開修正工作。';
+    case 'rerun': return '正在重跑沒過的那幾台，還是沒過就自動開修正工作。';
     case 'job': return fix.idle ? `再跑一次還是沒過，已開修正工作 ${fix.job}，但沒派出 AI，請到看板按開始。` : `再跑一次還是沒過，已開修正工作 ${fix.job} 查原因。`;
     case 'unsure': return `開修正工作時沒等到回覆，可能已經開了：先看有沒有「大檢查在 ${fix.sha.slice(0, 8)} 沒過」那件。`;
     case 'locked': return stuck ? `修正工作一直開不了（${fix.why}）：${ask}` : '再跑一次還是沒過，正在開修正工作。';

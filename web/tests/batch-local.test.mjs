@@ -502,16 +502,20 @@ describe('起真的那支', { concurrency: 4 }, () => {
     assert.equal(s.marked().state, 'SUCCESS');
   });
 
-  test('tick：最新那筆自動跑的沒跑完、紅了那段已經在管（記的是更早那筆紅的）：不照件數再跑，免得一輪接一輪', async () => {
+  test('tick：最新那筆自動跑的沒跑完：是更早那筆紅的下一輪、已拿它開了工作就不再跑；後來才沒跑完的補跑一次就停，免得一輪接一輪', async () => {
     const s = site('mkdir -p target/checks; echo 沒跑完：rust > target/checks/result.txt; exit 1');
     const older = 'e'.repeat(40);
     const red = { context: { state: 'FAILURE', description: '紅：測試', targetUrl: null, createdAt: new Date(Date.now() - 3 * HOUR).toISOString() } };
     const broken = { context: { state: 'ERROR', description: '沒跑完：rust', targetUrl: null, createdAt: new Date(Date.now() - 60_000).toISOString() } };
     s.world(undefined, { commits: [{ oid: s.oid, messageHeadline: '第一張', status: broken }, { oid: older, messageHeadline: '紅的', status: red }] });
-    s.put(join(s.share, 'state.json'), JSON.stringify({ auto: s.oid, fix: { sha: older, step: 'job', job: 'C9', since: 0, first: { state: 'red', description: '紅：測試', url: null } } }));
-    const outs = await s.ticks(2);
+    const fix = { sha: older, step: 'job', job: 'C9', since: 0, first: { state: 'red', description: '紅：測試', url: null } };
+    s.put(join(s.share, 'state.json'), JSON.stringify({ auto: s.oid, fix: { ...fix, second: { oid: s.oid } } }));
+    let outs = await s.ticks(2);
     assert.deepEqual(s.ran(), [], outs.join('\n'));
-    assert.match(outs[1], /最新一筆沒跑完，交給紅了那段/);
+    assert.match(outs[1], /最新一筆沒跑完，已經有人管/);
+    s.put(join(s.share, 'state.json'), JSON.stringify({ auto: s.oid, fix }));
+    outs = await s.ticks(3);
+    assert.equal(s.ran().length, 1, outs.join('\n'));
   });
 
   test('tick：紅的、在跑的不重跑；沒跑完的再跑', async () => {

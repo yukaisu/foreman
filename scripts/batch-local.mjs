@@ -283,6 +283,9 @@ function smallChecks(state, now) {
   } catch (e) { console.error(`這次沒看成合併前的小檢查花多久，下次再看：${why(e)}`); }
 }
 
+// 最新那筆自動跑的沒跑完，有沒有人管：紅了那段在管它（fix 記的就是它，或它是更早那筆紅的「下一輪」、已經拿它開了工作），
+// 或這裡已經補跑過它一次。都不是（更早那筆的工作早就開了，它是後來才沒跑完的）就照件數再跑一次。
+const handled = (state, oid) => state.fix?.sha === oid || state.fix?.second?.oid === oid || state.retried === oid;
 // 首頁「等太久」「起不來」兩句：真的開始測了、或不用這台跑了才收。
 const unstick = (state) => Object.assign(alertsOf(state), { late: undefined, stuck: undefined });
 // 等多久、沒跑起來幾次、叫過沒：不用這台跑時全部重算，留著的話下一次該叫的不叫、不該叫的亂叫。
@@ -329,10 +332,9 @@ async function tick() {
     const late = !local && behind(commits, piled, now);
     if (!local && !late && !again) {
       reset(state).note = '開關在 GitHub，這台只看紅綠';
-    } else if (!again && newest === 'broken' && local && state.fix && state.auto === commits[0].oid) {
-      // 自動跑的沒跑完交給 redOnes（重跑一次，還沒跑完就開工作）：照件數判斷的話它一定又要跑，一輪固定會卡住時會每 10 分鐘連環跑。
-      // fix 記的不一定是它：更早那筆紅了在等下一輪、已經開了工作時，它就是那個下一輪，redOnes 照樣接手，這裡也不能再跑。
-      reset(state).note = '最新一筆沒跑完，交給紅了那段重跑一次';
+    } else if (!again && newest === 'broken' && local && state.auto === commits[0].oid && handled(state, commits[0].oid)) {
+      // 自動跑的沒跑完、已經有人管：照件數判斷的話它一定又要跑，一輪固定會卡住時會每 10 分鐘連環跑。
+      reset(state).note = '最新一筆沒跑完，已經有人管，不再跑';
     } else if (!again && !late && !isDue('push', newest, true, piled)) {
       reset(state).note = `不用跑：${SKIP[newest] ?? `上一輪之後又合了 ${piled.count} 件，滿 ${BATCH_SIZE} 件才跑`}`;
     } else {
@@ -346,6 +348,7 @@ async function tick() {
         }
       } else {
         const what = again ?? commits[0];
+        if (!again && newest === 'broken') state.retried = what.oid; // 沒人管的沒跑完這裡補跑一次，再沒跑完就不再跑（handled）
         state.auto = what.oid; // 自動跑的：紅了才重跑、開修正工作（batch-red.mjs）
         await turn(state, now, what);
         if (again && state.began === now) state.fix.ran = true; // 真的開始測了才算重跑過；沒跑起來下次再試
