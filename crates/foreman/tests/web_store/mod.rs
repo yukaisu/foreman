@@ -751,9 +751,11 @@ impl World {
             children: None,
             report: Report::default(),
         };
+        // 交剩下的事那格也要答以後怎麼防，沒答資料檔不收。
         let gave = Gave {
             texts: vec![(kind.to_string(), body.to_string())],
             leftovers: Some(list),
+            prevent: Some(Box::new(super::store_common::no_lesson())),
             ..Gave::default()
         };
         let act = Act {
@@ -1135,6 +1137,7 @@ impl World {
         let id = self.open_with(key, title, WRAP_FLOW, true, edit);
         let said = Some(Said::Gave(Gave {
             leftovers: Some(list),
+            prevent: Some(Box::new(super::store_common::no_lesson())),
             ..Gave::default()
         }));
         let event = passed(self.run(id), None);
@@ -1168,6 +1171,7 @@ impl World {
             if key.starts_with("cleanup_") && key != "cleanup_unmerged_bare" {
                 let said = Some(Said::Gave(Gave {
                     leftovers: Some(vec![left("說明頁的截圖要重拍", "you", "照新畫面重拍")]),
+                    prevent: Some(Box::new(super::store_common::no_lesson())),
                     ..Gave::default()
                 }));
                 let event = passed(self.run(id), None);

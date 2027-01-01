@@ -370,6 +370,7 @@ impl T {
             leftovers: Some(list),
             chores_done: chores_done.to_vec(),
             chores_skipped: chores_skipped.to_vec(),
+            prevent: Some(Box::new(super::store_common::no_lesson())),
             ..Gave::default()
         };
         let act = Act::new(job, passed(run, None), Actor::Program);
@@ -416,6 +417,7 @@ impl T {
     pub fn gave(&self, job: JobId, run: u64, list: impl IntoIterator<Item = SaidLeftover>) {
         let gave = Gave {
             leftovers: Some(list.into_iter().collect()),
+            prevent: Some(Box::new(super::store_common::no_lesson())),
             ..Gave::default()
         };
         let act = Act::new(job, passed(run, None), Actor::Program);

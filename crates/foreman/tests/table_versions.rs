@@ -466,6 +466,13 @@ impl Store for Racing {
     fn wait(&self, w: foreman::store::WaitWrite) -> Result<foreman::store::WaitDone, StoreError> {
         self.inner.wait(w)
     }
+    fn open_ask(
+        &self,
+        job: foreman::store::JobId,
+        table: foreman_core::snapshot::Snapshot,
+    ) -> Result<Option<foreman::store::JobId>, StoreError> {
+        self.inner.open_ask(job, table)
+    }
     fn leftover(
         &self,
         w: foreman::store::LeftoverWrite,

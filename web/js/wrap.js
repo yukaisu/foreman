@@ -218,7 +218,7 @@ export function sentence(what, at) {
 }
 
 // 放進剪貼簿：先用現在的寫法，被拒（分頁在別的框裡、沒給權限）改用暫時的文字格。都不行回 false。
-async function toClipboard(text) {
+export async function toClipboard(text) {
   try {
     await navigator.clipboard.writeText(text);
     return true;

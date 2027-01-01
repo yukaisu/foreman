@@ -471,6 +471,21 @@ impl<'a> Snap<'a> {
         self.reader.runs(id)
     }
 
+    /// 「避免再犯」每一筆（一種事一筆），決定過的也在。
+    pub fn prevent_items(&self) -> Result<Vec<super::prevent_rows::ItemRow>, StoreError> {
+        self.reader.prevent_items()
+    }
+
+    /// 結束了、補答也沒補到的工作（「沒補答到」那框）。
+    pub fn prevent_failed(&self) -> Result<Vec<super::prevent_rows::OwedRow>, StoreError> {
+        self.reader.prevent_failed()
+    }
+
+    /// 等使用者決定的有幾筆、最久那筆從什麼時候開始等。
+    pub fn prevent_waiting(&self) -> Result<(i64, Option<Millis>), StoreError> {
+        self.reader.prevent_waiting()
+    }
+
     /// 一件工作剩下的事，處理過的也在。
     pub fn leftovers(&self, id: JobId) -> Result<Vec<super::LeftoverRow>, StoreError> {
         self.reader.leftovers(id)

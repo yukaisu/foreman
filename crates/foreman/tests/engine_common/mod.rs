@@ -408,6 +408,16 @@ pub struct DyingStore {
 }
 
 impl Store for DyingStore {
+    fn open_ask(
+        &self,
+        job: JobId,
+        table: foreman_core::snapshot::Snapshot,
+    ) -> Result<Option<JobId>, StoreError> {
+        if self.crash.borrow().dead {
+            return Err(died());
+        }
+        self.inner.open_ask(job, table)
+    }
     fn apply(&self, act: Act) -> Result<Applied, StoreError> {
         if self.crash.borrow().dead {
             return Err(died());

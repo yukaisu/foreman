@@ -12,7 +12,7 @@
 //! `Ask` 與回覆用到的任何型別（`StoreError`、`Applied`、`Move`、`Edit`、`Shelf`、`Opening`、`Words`、`Brief`、
 //! `Job`、`Refusal`、`ThawError`、`Problem`、`ProblemCode`、`Snapshot`、`Value`、`Place`、`Publish`、`Project`、`ProjectPick`、
 //! `Published`、`PublishOutcome`、`UpgradeOpening`、`NoUpgrade`、`DropTrial`、`Dropped`、`TableRefusal`、
-//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`、`SortLine`、`SortDone`、`MainlineSet`、`MainlineDone`、`SubprojectSet`、`SubprojectDone`、`SettledLine`、`SettledDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
+//! `SwitchHow`、`PairCode`、`SettleHow`、`Settled`、`TookBack`、`BlockWrite`、`BlockDone`、`ChoreDropped`、`SortLine`、`SortDone`、`MainlineSet`、`MainlineDone`、`SubprojectSet`、`SubprojectDone`、`SettledLine`、`SettledDone`、`PreventWrite`、`PreventDone`）JSON 長相一改，`FORMAT` 就要加一；忘了加時 `tests/inbox_wire.rs` 的逐字樣本會紅。
 //!
 //! `Ask` 只有人會做的事；「AI 交結果」「工人不見了」這類只有程式自己該送的事，格式裡根本沒有。
 //! 也沒有「是誰」這一欄：收的一方一律記成指令（`serve::to_store`）。下指令的是誰不信要求裡寫的，
@@ -32,8 +32,8 @@ use crate::store::schema;
 use crate::store::sorted::SortLine;
 use crate::store::{
     BlockWrite, Brief, DropTrial, Edit, JobId, MainlineSet, Millis, Move, NewJob, Opening,
-    OutputsMove, Project, Publish, Rearrange, SettleHow, StoreError, SubprojectSet, SwitchHow,
-    Words,
+    OutputsMove, PreventWrite, Project, Publish, Rearrange, SettleHow, StoreError, SubprojectSet,
+    SwitchHow, Words,
 };
 use crate::who::Kind;
 use foreman_core::snapshot::Snapshot;
@@ -100,7 +100,8 @@ use std::collections::BTreeMap;
 /// 54：多了替使用者按的要求（`Press`），`StoreError` 多 `SpokenRefused`。
 /// 55：登記專案（`SetProject`）的 `Project` 多 `merge_behind`（落後主分支照合）。
 /// 56：多了改截止日的要求（`SetDue`，回 `DueSet`），開工作的 `Brief` 多 `due`，`StoreError` 多 `DueRefused`。
-pub const FORMAT: u32 = 56;
+/// 57：多了對「避免再犯」做事的要求（`PreventWrite`，回 `PreventDone`），`StoreError` 多 `NoSuchPrevent`、`PreventStale`、`PreventRefused`。
+pub const FORMAT: u32 = 57;
 
 /// 一行要求或回覆最多幾個位元組（不含換行）。現在的步驟表連提示詞只有幾 KB。
 /// 什麼時候放開：真的有表連提示詞接近這個大小（開工作時指令會印「要求超過 16 MiB」）。
@@ -286,6 +287,11 @@ pub enum Ask {
         why: Words,
     },
     Block(BlockWrite),
+    /// 「避免再犯」：決定、併與拆、從檔案送進來、補不到的再補或不補。`said` 是使用者的原話，編輯器裡的 AI 代記決定時一定要有。
+    Prevent {
+        what: PreventWrite,
+        said: Option<Words>,
+    },
     /// 存一件工作在編輯器裡談到哪。`seen` 是看過第幾份，不是工作的版本號。
     JobTalk {
         job: JobId,
@@ -363,6 +369,7 @@ impl Ask {
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
             | Ask::Block(_)
+            | Ask::Prevent { .. }
             | Ask::SmallDrop { .. }
             | Ask::ReleaseAccount { .. } => None,
             Ask::Move { job, .. }
@@ -436,6 +443,15 @@ impl Ask {
             Ask::TakeBack { .. } => "拿回剩下的事",
             Ask::Block(BlockWrite::Split { .. }) => "拿出剩下的事",
             Ask::Block(BlockWrite::Talk { .. }) => "記下談到哪",
+            Ask::Prevent { what, .. } => match what {
+                PreventWrite::Check { .. }
+                | PreventWrite::Rule { .. }
+                | PreventWrite::No { .. }
+                | PreventWrite::Back { .. } => "決定避免再犯",
+                PreventWrite::Merge { .. } | PreventWrite::Split { .. } => "整理避免再犯",
+                PreventWrite::Add { .. } => "送進避免再犯",
+                PreventWrite::Again { .. } | PreventWrite::Waive { .. } => "處理沒補答到的",
+            },
             Ask::JobTalk { .. } => "記下這件談到哪",
             Ask::ConclusionSeen { .. } => "記下結論給你看過了",
             Ask::Sorted { .. } => "分類使用者的話",
@@ -470,6 +486,7 @@ impl Ask {
             | Ask::Settle { .. }
             | Ask::TakeBack { .. }
             | Ask::Block(_)
+            | Ask::Prevent { .. }
             | Ask::JobTalk { .. }
             | Ask::ConclusionSeen { .. }
             | Ask::Sorted { .. }

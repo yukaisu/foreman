@@ -22,6 +22,7 @@ pub enum Ask {
     Report(i64),
     Digest(String),
     Standup(i64),
+    Prevent,
 }
 
 /// 拿不到：沒有那一份，或讀的時候出錯。字是給人看的原文。

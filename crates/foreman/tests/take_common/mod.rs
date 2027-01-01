@@ -22,7 +22,7 @@ use foreman_core::decide::{Status, Why};
 use foreman_core::snapshot::{Snapshot, freeze};
 use foreman_core::table::FileError;
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -37,6 +37,8 @@ type Scripts = Rc<RefCell<BTreeMap<(String, u32), String>>>;
 pub struct Scripted {
     inner: Systemd,
     scripts: Scripts,
+    /// 工人直接起、等它做完，不經系統服務：起背景服務不是那支測試要驗的，省掉就到處跑得動。
+    direct: Rc<Cell<bool>>,
 }
 
 impl Services for Scripted {
@@ -49,6 +51,15 @@ impl Services for Scripted {
             order.prompt = format!("{}\n{script}\n", order.prompt);
             write_order(&dir, &order).unwrap();
         }
+        if self.direct.get() {
+            // 環境的工作記號照 `worker_common::start_worker` 拿掉：測試由工作裡的 AI 跑時會有，留著工人會拒絕。
+            let mut worker = std::process::Command::new(&cmd.argv[0]);
+            worker.args(&cmd.argv[1..]).envs(cmd.env.iter().cloned());
+            worker.env_remove("FOREMAN_JOB").env_remove("FOREMAN_RUN");
+            let done = worker.output().map_err(|e| ServiceError(e.to_string()))?;
+            assert!(done.status.success(), "工人：{done:?}");
+            return Ok(Started::Started);
+        }
         self.inner.start(unit, cmd)
     }
     fn stop(&self, unit: &str) -> Result<(), ServiceError> {
@@ -58,9 +69,15 @@ impl Services for Scripted {
         self.inner.kill(unit)
     }
     fn alive(&self, prefix: &str) -> Result<Vec<String>, ServiceError> {
+        if self.direct.get() {
+            return Ok(Vec::new());
+        }
         self.inner.alive(prefix)
     }
     fn procs(&self, prefix: &str) -> Result<BTreeMap<String, ProcId>, ServiceError> {
+        if self.direct.get() {
+            return Ok(BTreeMap::new());
+        }
         self.inner.procs(prefix)
     }
 }
@@ -93,6 +110,13 @@ impl Rig {
     /// 專案 `demo` 登記過、沒查過跑不跑得起來。
     pub fn new(name: &str) -> Rig {
         Rig::with(name, |_, _| {})
+    }
+
+    /// 同上，工人不經系統服務（`Scripted::direct`）。
+    pub fn direct(name: &str) -> Rig {
+        let rig = Rig::new(name);
+        rig.sys.direct.set(true);
+        rig
     }
 
     /// 同上，巡查的設定另外改。
@@ -128,6 +152,7 @@ impl Rig {
         let sys = Scripted {
             inner: Systemd::default(),
             scripts: Rc::default(),
+            direct: Rc::default(),
         };
         let reader = || Reader::open(&db).unwrap();
         let watcher = Watcher::new(h.clone(), reader(), sys.clone(), config).unwrap();

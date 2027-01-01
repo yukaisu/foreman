@@ -1392,7 +1392,7 @@ fn table_rows_match_the_format_doc() {
 #[test]
 fn outer_rows_match_the_format_doc() {
     let doc = readme_rows();
-    for o in press::outer::OUTER_ROWS {
+    for o in press::outer::all_rows() {
         let key = (o.button.to_string(), o.action.to_string());
         let Some((check, input, bumps)) = doc.get(&key) else {
             panic!("格式說明動作表沒有 {} {}", o.button, o.action);

@@ -16,7 +16,7 @@
 mod web_common;
 
 use foreman_core::said::{DEPTH, KNOW};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use web_common::{SCENARIOS, doc, fixture, repo, section};
 
@@ -372,6 +372,27 @@ fn check_item<'a>(
         .ok_or_else(|| format!("{action} 的 check.{key} 是 {id}，整包的 {list} 裡找不到那一則"))
 }
 
+/// 「避免再犯」的按鈕（B101、B102）：畫面照那一筆的 `state`、`back` 畫，整包與面板都不列。照同一個條件算能不能按、check 該是什麼。
+fn prevent_button(p: &Value, action: &str, check: &Value) -> Value {
+    let find = |list: &str, at: &str, id: &Value| {
+        let all = p["prevents"]["1"][list].as_array().unwrap();
+        all.iter()
+            .find(|i| i.pointer(at) == Some(id))
+            .cloned()
+            .unwrap_or_default()
+    };
+    if matches!(action, "prevent_again" | "prevent_waive") {
+        let owed = find("owed", "/job/id", &check["owed"]);
+        return json!({"can": owed.is_object(), "check": {"owed": owed["job"]["id"]}});
+    }
+    let item = find("items", "/id", &check["item"]);
+    let can = match action {
+        "prevent_back" => item["back"] == true,
+        _ => item["state"] == "open",
+    };
+    json!({"can": can, "check": {"item": item["id"], "rev": item["rev"]}})
+}
+
 /// 每日整理的按鈕（B49、`digest_` 開頭的 B54）在面板假資料 `digests` 某天的 `items` 裡，照 `input.item` 找。
 fn digest_item(p: &Value, input: &Value) -> Result<Value, String> {
     p["digests"]
@@ -645,6 +666,9 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
                     let date = sent["input"]["date"].as_str().unwrap_or_default();
                     digest = panel["digests"][date]["items"][0].clone();
                     &digest["buttons"][button]
+                } else if action.starts_with("prevent_") {
+                    digest = prevent_button(&panel, action, &sent["check"]);
+                    &digest
                 } else if action.starts_with("digest_") {
                     match digest_item(&panel, &sent["input"]) {
                         Ok(item) => digest = item,

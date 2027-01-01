@@ -616,7 +616,8 @@ fn the_files_actor_check_matches_the_programs_list() {
             "job_switches",
             "leftovers",
             "grants",
-            "results_seen"
+            "results_seen",
+            "prevent_items"
         ]
     );
     let roles_sql = &tables
