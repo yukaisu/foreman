@@ -815,6 +815,16 @@ impl<'a> Snap<'a> {
         self.reader.leftovers_closed(since)
     }
 
+    /// 記下的事還在清單上的（規則在 `store/notes.rs`）。
+    pub fn notes(&self) -> Result<Vec<super::notes::NoteRow>, StoreError> {
+        self.reader.notes()
+    }
+
+    /// 記下的事三天內劃掉、還拿得回來的。
+    pub fn notes_dropped(&self, now: Millis) -> Result<Vec<super::notes::NoteRow>, StoreError> {
+        self.reader.notes_dropped(now)
+    }
+
     /// 小事清單上還沒清掉的，與每件在哪一批、或在等什麼。
     pub fn chores(&self, now: Millis) -> Result<Vec<super::ChoreRow>, StoreError> {
         self.reader.chores(now)
