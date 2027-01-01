@@ -1049,6 +1049,8 @@ fn every_form_field_is_read_and_reaches_the_result_file() {
             due_hours: 24,
             undoable: true,
             needs_you: Some(false),
+            why: text("店員每天看的就是這個數字"),
+            redo: text("抓榜單那段"),
         }],
     };
     let Line::Result(Outcome::Passed { .. }, Some(_), _, form) =

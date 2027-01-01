@@ -85,6 +85,8 @@ fn ask(text: &str, due_hours: u32, undoable: bool) -> SaidQuestion {
         undoable,
         // 這個檔測的是「退得掉的到期照預設」那條路，一律答不用動手；要動手、沒答的在 store_picks.rs。
         needs_you: Some(false),
+        why: None,
+        redo: None,
     }
 }
 
@@ -307,6 +309,7 @@ fn ai_is_called_again_only_after_every_question_is_answered() {
                 key: "csv".to_string(),
                 picked: "CSV".to_string(),
                 how: "chosen".to_string(),
+                was: None,
             },
             Note::Answered { step: 0, run: 1 },
             Note::Entered {
@@ -477,6 +480,7 @@ fn due_answers_undoable_once_and_leaves_the_others() {
         key: "csv".to_string(),
         picked: "CSV".to_string(),
         how: "default".to_string(),
+        was: None,
     }));
     // 退不掉的過了期限很久還在等，AI 沒被叫起。
     t.set(NOW + 1_000 * HOUR);

@@ -173,6 +173,12 @@ pub struct SaidQuestion {
     /// 沒寫不退回（`trouble` 不查它）：寧可多等一題，不因為漏一欄整次重做。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_you: Option<bool>,
+    /// 為什麼建議 `default` 那個，一句；到期照建議做掉之後畫面列在答案下面。沒寫照收。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// 事後改選另一個時要重做哪一段，20 字內；畫面寫「會重做：…」。沒寫照收，畫面只寫會回到哪一步。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redo: Option<String>,
 }
 
 /// 一題的一個選項。

@@ -93,3 +93,116 @@ fn is_merge(s: &Step) -> bool {
 fn gives_handoff(s: &Step) -> bool {
     matches!(&s.body, Body::Ai { gives, .. } if gives.iter().any(|g| g == HANDOFF))
 }
+
+/// 改選時工作要怎麼走（`where_to` 回的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Can {
+    /// 回到第幾格（問那題的那一格）重做：在跑的叫停。
+    Redo(usize),
+    /// 只換答案、不動工作。
+    Keep(Keep),
+    /// 不能改，畫面寫這句原因。
+    Not(&'static str),
+}
+
+/// 只換答案的兩種。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    /// 同一次執行還有別題沒答：這題的答案 AI 還沒拿到，跟另一題一起交給它。
+    SameRun,
+    /// 被退回到問那題之前的格子：走到那一格時派工單會帶。
+    NotYet,
+}
+
+/// 這件工作現在的樣子，`where_to` 要看的那幾樣。
+pub struct Now<'a> {
+    pub table: &'a Table,
+    pub job: &'a foreman_core::decide::Job,
+    pub place: foreman_core::place::Place,
+    pub started: bool,
+    /// PR 已經合併。
+    pub merged: bool,
+    /// 狀態裡現在這次執行（在跑的那次）還有幾題沒答。
+    pub left_now: i64,
+}
+
+pub const MERGED: &str = "這件已經合併了，要改請另開一件";
+pub const ENDED: &str = "這件已經結束了，要改請另開一件";
+pub const MERGING: &str = "正在合併，這時候改不了";
+pub const WRAPPED: &str = "這件已經收尾了，要改請另開一件";
+pub const RESUME: &str = "先恢復再改";
+pub const CHILDREN: &str = "開出去的工作還在做，做完再改";
+pub const STUCK: &str = "先處理卡在上面的那件事再改";
+pub const GONE: &str = "步驟換過了，請直接在〔對話〕說";
+pub const OTHER: &str = "AI 正在等你答另一題，先答那題再改";
+
+/// 照預設答掉（或改選過）的一題，現在改選的話工作怎麼走。畫面（要不要畫〔改選〕、寫什麼原因）與寫入（`apply.rs` 的 `repick`）
+/// 問同一支，由上往下第一個對到的算。`q_step` 是問那題那次執行的格子（`runs.step`；換過步驟表對不到的是 `GONE_STEP` 以後），
+/// `q_run` 是那次執行的編號。合併過不准退回合併之前：這裡擋一次，`decide` 的 `redo` 再擋一次（之後別的入口送也一樣）。
+pub fn where_to(now: &Now, q_step: usize, q_run: u64) -> Can {
+    use foreman_core::decide::{Status as S, Why};
+    let status = &now.job.status;
+    if now.merged {
+        return Can::Not(MERGED);
+    }
+    if matches!(status, S::Done | S::Cancelled)
+        || matches!(
+            now.place,
+            foreman_core::place::Place::Done | foreman_core::place::Place::Dropped
+        )
+    {
+        return Can::Not(ENDED);
+    }
+    if let S::Running { step, .. } = status
+        && now.table.steps.get(*step).is_some_and(is_merge)
+    {
+        return Can::Not(MERGING);
+    }
+    if foreman_core::switch::passed_one_way(now.job, now.table).is_some() {
+        return Can::Not(MERGED);
+    }
+    if matches!(
+        status,
+        S::WaitingYou {
+            why: Why::WrapUp,
+            ..
+        }
+    ) {
+        return Can::Not(WRAPPED);
+    }
+    if matches!(status, S::Pending | S::Halted { .. })
+        || !foreman_core::place::may_go(now.place, now.started)
+    {
+        return Can::Not(RESUME);
+    }
+    if matches!(status, S::WaitingChildren { .. }) {
+        return Can::Not(CHILDREN);
+    }
+    let here = match status {
+        S::Ready { step } => *step,
+        S::Running { step, .. } => *step,
+        S::WaitingYou {
+            step,
+            why: Why::Gate | Why::Failed { .. } | Why::Broken { .. },
+            ..
+        } => *step,
+        _ => return Can::Not(STUCK),
+    };
+    if q_step >= now.table.steps.len() {
+        return Can::Not(GONE);
+    }
+    let running = match status {
+        S::Running { run, .. } => Some(*run),
+        _ => None,
+    };
+    if running == Some(q_run) && now.left_now > 0 {
+        return Can::Keep(Keep::SameRun);
+    }
+    if here < q_step {
+        return Can::Keep(Keep::NotYet);
+    }
+    if running.is_some() && now.left_now > 0 {
+        return Can::Not(OTHER);
+    }
+    Can::Redo(q_step)
+}
