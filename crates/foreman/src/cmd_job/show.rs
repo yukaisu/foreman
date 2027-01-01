@@ -902,29 +902,24 @@ fn print_history(
         about.push_str("；「看卡住」是另一個 AI 看這一步有沒有卡住");
     }
     say(&format!("歷史（誰按的：指令／網頁／程式{about}）："));
-    let two = |at: Millis, who: &str, [first, second]: [String; 2]| {
-        say(&format!(
-            "{:>4}  {}  {who}  {first}",
-            "",
-            text::ago(now, at)
-        ));
-        say(&format!("{:22}{second}", ""));
+    // 第一行接時間與是哪種紀錄，第二行起縮排對齊（三種紀錄共用這份版面）。
+    let lines_of = |at: Millis, who: &str, lines: &[String]| {
+        let mut lines = lines.iter();
+        if let Some(first) = lines.next() {
+            say(&format!(
+                "{:>4}  {}  {who}  {first}",
+                "",
+                text::ago(now, at)
+            ));
+        }
+        lines.for_each(|l| say(&format!("{:22}{l}", "")));
     };
     let print_aside = |at: Millis, item: &Aside, steps: &Steps| match item {
-        Aside::Helper(row) => two(at, "小幫手", text::helper_lines(row, steps, now)),
-        Aside::Denied(DeniedItem::One(row)) => two(at, "擋下", text::denied_lines(row, steps)),
-        Aside::Stall(item) => {
-            let lines = text::stall_lines(item, steps, now);
-            let mut lines = lines.iter();
-            if let Some(first) = lines.next() {
-                say(&format!(
-                    "{:>4}  {}  看卡住  {first}",
-                    "",
-                    text::ago(now, at)
-                ));
-            }
-            lines.for_each(|l| say(&format!("{:22}{l}", "")));
+        Aside::Helper(row) => lines_of(at, "小幫手", &text::helper_lines(row, steps, now)),
+        Aside::Denied(DeniedItem::One(row)) => {
+            lines_of(at, "擋下", &text::denied_lines(row, steps))
         }
+        Aside::Stall(item) => lines_of(at, "看卡住", &text::stall_lines(item, steps, now)),
         Aside::Denied(DeniedItem::More { run, left }) => {
             let asks = run_dir(&runs_dir(&ctx.db), job, *run).join(ASKS_FILE);
             say(&format!(
