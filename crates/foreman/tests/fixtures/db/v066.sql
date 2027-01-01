@@ -206,5 +206,5 @@ INSERT INTO "subprojects" ("project", "name", "rest") VALUES ('p', '後台', 0);
 INSERT INTO "subprojects" ("project", "name", "rest") VALUES ('p', '本體', 2);
 INSERT INTO "subproject_rules" ("project", "kind", "word", "name") VALUES ('p', 'project', 'q', '本體');
 INSERT INTO "subproject_rules" ("project", "kind", "word", "name") VALUES ('p', 'scope', 'admin-*', '後台');
-INSERT INTO "settled_wait" ("job_id", "run", "lines", "seqs", "at", "since", "done_at", "refused") VALUES (2, 1, '[]', '{}', 3, 2, 3, NULL);
-INSERT INTO "settled_wait" ("job_id", "run", "lines", "seqs", "at", "since", "done_at", "refused") VALUES (2, 2, '[]', '{}', 5, 4, NULL, NULL);
+INSERT INTO "spoken" ("id", "job_id", "action", "said_id", "said", "said_at", "at", "used_at") VALUES (1, 5, 'plan_approve', 'u1', '可以', 3, 4, 4);
+INSERT INTO "spoken" ("id", "job_id", "action", "said_id", "said", "said_at", "at", "used_at") VALUES (2, 5, 'plan_return', 'u2', '首頁先不要動', 5, 6, NULL);

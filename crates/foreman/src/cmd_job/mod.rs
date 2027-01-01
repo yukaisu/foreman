@@ -17,6 +17,7 @@ pub mod edit;
 pub mod leftover;
 pub mod list;
 pub mod new;
+pub mod press;
 pub mod restream;
 pub mod said;
 pub mod settled;
@@ -141,6 +142,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Block { db, .. }
         | Cmd::JobTalk { db, .. }
         | Cmd::Said { db, .. }
+        | Cmd::Press { db, .. }
         | Cmd::Settled { db, .. }
         | Cmd::Blocks { db, .. }
         | Cmd::Discuss { db, .. }
@@ -221,6 +223,14 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
             job, file, seen, ..
         } => talk::save(&ctx, job, &file, seen),
         Cmd::Said { job, file, .. } => said::run(&ctx, job, file.as_deref()),
+        Cmd::Press {
+            job,
+            action,
+            said,
+            ticket,
+            note,
+            ..
+        } => press::run(&ctx, job, action.as_deref(), said, ticket, note),
         Cmd::Settled { job, file, .. } => settled::run(&ctx, job, file.as_deref()),
         Cmd::Blocks { one, .. } => leftover::blocks(&ctx, one),
         Cmd::Discuss { about, .. } => discuss::run(&ctx, about),
@@ -373,6 +383,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::Lent { .. }
         | StoreError::MergeOnWeb { .. }
         | StoreError::StartOnWeb { .. }
+        | StoreError::SpokenRefused { .. }
         | StoreError::CiOnWeb { .. }
         | StoreError::ConclusionOnWeb { .. }
         | StoreError::ConclusionRefused { .. }

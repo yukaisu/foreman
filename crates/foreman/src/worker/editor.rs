@@ -13,6 +13,7 @@
 
 use crate::read_file::{RUN_FILE_MAX, read_regular, text};
 use serde_json::Value;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// 程式起的 Claude Code 的 `entrypoint`；這種不算「你開著」（就是控制程式自己或別的程式）。
@@ -31,12 +32,18 @@ pub enum Editor {
 
 /// Claude Code 的設定資料夾：AI 環境或這支程式的 `CLAUDE_CONFIG_DIR`，沒設是 `~/.claude`。找不到家目錄回空的。
 pub fn config_dir(ai_env: Option<&str>) -> Option<PathBuf> {
-    match ai_env
-        .map(str::to_string)
-        .or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok())
-    {
+    config_dir_in(&|name| match (name, ai_env) {
+        ("CLAUDE_CONFIG_DIR", Some(dir)) => Some(OsString::from(dir)),
+        _ => std::env::var_os(name),
+    })
+}
+
+/// 照 `env` 給的環境認設定資料夾：`CLAUDE_CONFIG_DIR` 有設（不是空字串）照它，不然是 `HOME` 底下的 `.claude`；
+/// 兩個都沒有回空的。別支程式的環境（走通道連進來的那支）也用這條，規則只寫這一份。
+pub fn config_dir_in(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    match env("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
-        _ => Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude")),
+        _ => Some(PathBuf::from(env("HOME")?).join(".claude")),
     }
 }
 
@@ -99,6 +106,25 @@ fn one(path: &Path, session: &str) -> Result<Option<u32>, String> {
         return Ok(None);
     }
     Ok((proc_start(pid).as_deref() == Some(start)).then_some(pid))
+}
+
+/// 這段對話是不是使用者開著的分頁：登記寫 `interactive`、程序還活著。同一段另有活著的背景登記時不算。
+/// 讀不到、讀不懂的都不算（跟 `check` 相反：那裡是照常起 AI，這裡是替使用者按，寧可不收）。
+pub fn is_tab(sessions: &Path, session: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(sessions) else {
+        return false;
+    };
+    let kinds = entries.flatten().filter_map(|e| {
+        let path = e.path();
+        let json = path.extension().and_then(|x| x.to_str()) == Some("json");
+        if !json || !matches!(one(&path, session), Ok(Some(_))) {
+            return None;
+        }
+        let v: Value = serde_json::from_slice(&read_regular(&path, RUN_FILE_MAX).ok()?.0).ok()?;
+        Some(v["kind"] == "interactive")
+    });
+    let kinds: Vec<bool> = kinds.collect();
+    !kinds.is_empty() && kinds.iter().all(|tab| *tab)
 }
 
 /// 登記資料夾裡 `session` 這段對話那一筆的 `entrypoint`（不管程序還在不在）；沒有、或讀不懂回空的。

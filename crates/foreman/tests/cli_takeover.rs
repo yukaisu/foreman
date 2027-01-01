@@ -72,6 +72,10 @@ fn every_kind_of_job_can_be_taken_over() {
             if !c.starts_with(EXE) {
                 continue;
             }
+            // 代按要使用者在前台分頁親口說過，這裡跑不成；收不收、核對哪幾件見 `readme_who.rs`、`spoken_press.rs`。
+            if c.contains(" press ") {
+                continue;
+            }
             let copy = copies.join(format!("{id}-{n}.db"));
             w.exec_copy(&copy);
             let list = w.dir.join("list.txt");
@@ -1566,7 +1570,7 @@ fn saving_warns_first_when_a_light_label_will_pass_the_plan() {
     };
     let gist = open(&mut w, "gist", "gist");
     let line = of(&w, gist).expect("要提醒");
-    let want = "筆記會影響之後寫的計畫，而計畫在他確認方向之後，審過就直接做，不會停下給他看（除非審計畫的 AI 說要先給他看）";
+    let want = "筆記會影響之後寫的計畫，而計畫在他自己到面板確認方向之後（你替他代按的不算），審過就直接做，不會停下給他看（除非審計畫的 AI 說要先給他看）";
     assert!(line.contains(want), "{line}");
     let deep = open(&mut w, "deep", "deep");
     assert_eq!(of(&w, deep), None, "懂透照停");

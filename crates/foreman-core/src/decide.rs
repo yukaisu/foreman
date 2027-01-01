@@ -810,6 +810,12 @@ pub enum Note {
     ByEditor {
         step: usize,
     },
+    /// 這次是使用者在編輯器親口說了、那段對話的 AI 替他按的；`said` 是他打的整則，`said_at` 是他按下送出的時間（毫秒）。
+    /// 同一次寫入後面接核准或退回那幾筆。資料檔那層記的，`decide` 不發。
+    PressedForYou {
+        said: String,
+        said_at: i64,
+    },
     /// 核准第 `step` 格改版那關時，拿不準的件裡由編輯器裡的 AI 代選的（核准的是誰不管）；同一次寫入後面接 `Approved`。
     /// 資料檔那層記的，`decide` 不發。
     EditorPicked {

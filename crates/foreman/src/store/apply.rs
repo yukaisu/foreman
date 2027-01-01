@@ -280,7 +280,14 @@ pub(super) fn apply_in(tx: &Transaction, now: Millis, act: &Act) -> Result<Appli
         Err(StoreError::CiOnWeb { job: act.job })
     } else if unseen_start(tx, &row, act)? {
         // 小修的〔開始〕同理：沒帶看到的是哪一份就不收。拿掉 tests/small_fix_flow.rs「指令按〔開始〕」會紅。
-        Err(StoreError::StartOnWeb { job: act.job })
+        // 替使用者按的另回代按不收：請他到網頁按也一樣，但原因要跟名單那一道講的同一句。
+        Err(match act.actor {
+            Actor::Spoken { .. } => StoreError::SpokenRefused {
+                job: act.job,
+                why: super::spoken::NOT_LISTED.to_string(),
+            },
+            _ => StoreError::StartOnWeb { job: act.job },
+        })
     } else if let Some(e) = conclusion::unseen(tx, &row, act)? {
         // 看結論那關：沒帶看到的是哪一份、或那一版還沒給他看過就不收。拿掉 tests/conclusion.rs 會紅。
         Err(e)
@@ -529,8 +536,11 @@ fn unseen_start(tx: &Transaction, row: &Loaded, act: &Act) -> Result<bool, Store
     let Event::Approve { run } = act.event else {
         return Ok(false);
     };
+    // 替使用者按的也不收：小修的〔開始〕還不能代按（`spoken::BUTTONS` 是第一道）。
+    // 拿掉 tests/spoken_press.rs「小修的〔開始〕」會紅。
     if let Some(Check::Texts(seen)) = &act.check
         && (seen.iter()).any(|(kind, sha)| kind == "direction" && sha.is_some())
+        && !matches!(act.actor, Actor::Spoken { .. })
     {
         return Ok(false);
     }
@@ -1601,6 +1611,11 @@ fn write(
     actor: Actor,
     mut c: Change,
 ) -> Result<Option<(i64, Place, bool)>, StoreError> {
+    // 替使用者按的：核對過他那句話的那一列要在、沒用過、是這件、剛記的，同一筆用掉、歷史寫原話。
+    // 走到這裡的每一種寫入都經過，之後多一個入口也擋得到。拿掉 tests/spoken_press.rs 會紅。
+    if let Actor::Spoken { id, .. } = actor {
+        c.notes.insert(0, super::spoken::take(tx, now, job, id)?);
+    }
     if c.state
         .as_ref()
         .is_some_and(|j| matches!(j.status, Status::Cancelled))
@@ -2522,7 +2537,7 @@ fn write_words(tx: &Transaction, job: JobId, runs: &[(u64, bool)]) -> Result<(),
     Ok(())
 }
 
-fn sha256(text: &str) -> String {
+pub(super) fn sha256(text: &str) -> String {
     foreman_core::snapshot::fingerprint(text.as_bytes())
 }
 
