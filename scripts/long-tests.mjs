@@ -547,6 +547,7 @@ const READS_ANYWAY = {
   'store_press_check tables': '只是共用場景模組 web_store 裡給別支測試的常數與改版表，這支沒有叫到',
   'store_private examples/tables/demo-gates.toml': '只是給控制程式一張起得來的步驟表，斷言的是檔案權限',
   'store_reopen tables': '只從那個資料夾讀 code-change.toml 與它指到的提示詞，表已經認領，提示詞內容不影響重開',
+  'store_picks examples/tables/next/demo-gates.toml': '只是共用場景模組 web_store 裡給別支測試的常數與改版表，這支沒有叫到',
   'store_repick examples/tables/next/demo-gates.toml': '只是共用場景模組 web_store 裡給別支測試的常數與改版表，這支沒有叫到',
   'store_repick tables/upgrade.toml': '只是共用場景模組 web_store 裡給別支測試的常數與改版表，這支沒有叫到',
   'store_repick tables': '只是共用場景模組 web_store 裡給別支測試的常數與改版表，這支沒有叫到',
