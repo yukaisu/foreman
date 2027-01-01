@@ -157,12 +157,25 @@ export function judge(job, { now = null, tz, stalled = false, left = null, all =
   return { st, since, turn: turnOf(job, st, since, { all, fresh }) };
 }
 
+// 這件要你的剩事自己沒有卡：沒變成工作、或變成的那件放棄了；跟前一件一起修的（same）不算。
+// 卡片那側（leftOf）與〔收尾〕的數字（wrapCountOf）都照這一句，同一件不會兩邊各算一次。
+export const noCard = ({ job, same }) => !same && (!job || job.place === 'dropped');
+
+// 〔收尾〕的數字：做完的結果，加上要你、自己沒有卡、也沒算在來源那件卡上的剩事。
+// onCards 是卡片與指揮線上已經算的（leftOnBoard）：來源還停在收尾時那張卡寫「剩 N 件事要你決定」。
+export function wrapCountOf(w, onCards = 0) {
+  if (!w) return 0;
+  const loose = w.blocks.flatMap((b) => b.items).filter(noCard).length;
+  return w.done.length + Math.max(0, loose - onCards);
+}
+
 // 剩下的事裡要使用者決定的，各是哪件工作剩的：wrapOf 的結果 → Map(那件的編號 → {n, what})，what 是第一件的內容。
-// 已經變成工作、還在走的不算：那件工作自己有一張卡。
+// 已經變成工作、還在走的不算：那件工作自己有一張卡（判斷跟〔收尾〕的數字同一句 noCard）。
 export function leftOf(wrap) {
   const out = new Map();
-  for (const { item, job, same } of (wrap?.blocks ?? []).flatMap((b) => b.items)) {
-    if (same || (job && job.place !== 'dropped')) continue;
+  for (const x of (wrap?.blocks ?? []).flatMap((b) => b.items)) {
+    if (!noCard(x)) continue;
+    const { item } = x;
     const id = item.from?.id;
     out.set(id, { n: (out.get(id)?.n ?? 0) + 1, what: out.get(id)?.what ?? str(item.what) ?? '剩下的事' });
   }
@@ -278,7 +291,7 @@ export function visible(cards, pick) {
   return cards.filter((c) => pick.project === null || c.project === pick.project);
 }
 
-// 已經算在卡片與指揮線上的「剩下要你決定的事」幾件：頁尾「另有 N 件要處理」要扣掉，不然會重複算。
+// 已經算在卡片與指揮線上的「剩下要你決定的事」幾件：〔收尾〕的數字要扣掉，不然會重複算。
 export const leftOnBoard = (model) => [...(model?.cards ?? []), ...(model?.leads ?? []).map((l) => l.st)].reduce((n, c) => n + (c.left ?? 0), 0);
 
 // 指揮線那排現在出哪幾條：只看新的、看過還沒回時是那一種的；選了專案是那個專案的；〔全部〕是全部。
@@ -368,12 +381,11 @@ export function detailOf(job, { now, tz, stalled = false, left = null, all = nul
   };
 }
 
-// 頁尾：另有幾件不是工作的要處理（改版報告、系統通知、收尾剩下的事），與系統狀況的第一則。
-// wrapLeft 是收尾那區「要你、但不是工作」的件數，已經算在卡片上的（leftOf）扣掉，由呼叫端算好給。
+// 頁尾：另有幾件不是工作的要處理（改版報告、系統通知），與系統狀況的第一則。剩下的事算在〔收尾〕與卡片上。
 export const SYS_MAX = 40;
-export function footOf(view, wrapLeft = 0, tz = undefined) {
+export function footOf(view, tz = undefined) {
   const s = view.snapshot;
-  const other = objects(s?.revisions).length + objects(s?.reports).filter(isOpenNotice).length + wrapLeft;
+  const other = objects(s?.revisions).length + objects(s?.reports).filter(isOpenNotice).length;
   // 換新版那則獨立一段，不排進來。
   const lines = sysLines(view, tz).filter((l) => l.kind !== 'web_version');
   const [first] = lines;

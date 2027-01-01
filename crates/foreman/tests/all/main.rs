@@ -220,6 +220,8 @@ mod job_codes;
 mod job_criteria;
 #[path = "../job_outputs.rs"]
 mod job_outputs;
+#[path = "../job_search.rs"]
+mod job_search;
 #[path = "../job_switch.rs"]
 mod job_switch;
 #[path = "../job_text.rs"]
@@ -416,6 +418,8 @@ mod store_children_schema;
 mod store_denials;
 #[path = "../store_drop.rs"]
 mod store_drop;
+#[path = "../store_due.rs"]
+mod store_due;
 #[path = "../store_edit.rs"]
 mod store_edit;
 #[path = "../store_effects.rs"]

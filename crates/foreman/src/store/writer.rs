@@ -40,15 +40,15 @@ use super::talks::{self, TalkWrite};
 use super::{
     ALERT_ACCOUNT, ALERT_MODEL, ALERT_PUT_BACK, AccountWrite, Act, AlertWrite, Applied, BlockDone,
     BlockWrite, Brief, BriefAct, By, Changed, ChoreDrop, ChoreDropped, DigestOpened, DropTrial,
-    Dropped, EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct, LaneNew, LaneOpened,
-    LaneWrap, LaneWrapped, Ledger, LedgerAct, LeftoverDone, LeftoverWrite, LoanDone, LoanWrite,
-    LookAct, MainlineDone, MainlineSet, MarkAct, Marked, Millis, MoveAct, NewJob, NoUpgrade,
-    OpenChildren, OpenDigest, Opened, Opening, PaceWrite, PickAct, Project, Publish,
-    PublishOutcome, Published, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct, Reopening,
-    SeenWrite, SettleAct, Settled, SettledDone, SettledWrite, StoreError, SubprojectDone,
-    SubprojectSet, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState, TidyWrite,
-    TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite, WaitDone,
-    WaitWrite, Words, apply, probe,
+    Dropped, DueAct, DueSet, EditAct, EffectId, GrantAct, HeldDone, HeldWrite, JobId, KeepAct,
+    LaneNew, LaneOpened, LaneWrap, LaneWrapped, Ledger, LedgerAct, LeftoverDone, LeftoverWrite,
+    LoanDone, LoanWrite, LookAct, MainlineDone, MainlineSet, MarkAct, Marked, Millis, MoveAct,
+    NewJob, NoUpgrade, OpenChildren, OpenDigest, Opened, Opening, PaceWrite, PickAct, Project,
+    Publish, PublishOutcome, Published, QuestionDone, QuestionWrite, RearrangeAct, ReopenAct,
+    Reopening, SeenWrite, SettleAct, Settled, SettledDone, SettledWrite, StoreError,
+    SubprojectDone, SubprojectSet, SwitchAct, SwitchBack, TableRefusal, TakeBackAct, TidyState,
+    TidyWrite, TookBack, UPGRADE_TABLE, UndoAct, UpgradeDone, UpgradeOpening, UpgradeWrite,
+    WaitDone, WaitWrite, Words, apply, probe,
 };
 use crate::engine::program::github::issue;
 use crate::only_you;
@@ -121,6 +121,7 @@ enum Request {
     /// 標上、拿掉「計畫要使用者本人看」（規則在 `look.rs`）。
     Look(Box<LookAct>, SyncSender<Result<Applied, StoreError>>),
     Brief(Box<BriefAct>, SyncSender<Result<Applied, StoreError>>),
+    Due(Box<DueAct>, SyncSender<Result<DueSet, StoreError>>),
     /// 勾或取消勾授權（規則與照授權過關在 `grant.rs`）。
     Grant(Box<GrantAct>, SyncSender<Result<Applied, StoreError>>),
     /// 收掉一件剩下的事（規則在 `leftovers.rs`）。
@@ -170,6 +171,8 @@ enum Request {
     KeepUpgrade(Box<KeepAct>, SyncSender<Result<Applied, StoreError>>),
     /// 系統通知標看過（規則在 `apply.rs` 的 `notice_seen`）。
     NoticeSeen(i64, SyncSender<Result<(), StoreError>>),
+    /// 〔收尾〕裡一件做完的結果標看過（規則在 `apply.rs` 的 `result_seen`）。
+    ResultSeen(JobId, By, SyncSender<Result<(), StoreError>>),
     /// 改版工作換過的那件換回去（規則在 `apply.rs` 的 `undo_upgrade`）。
     UndoUpgrade(Box<UndoAct>, SyncSender<Result<Applied, StoreError>>),
     /// 改版工作三格程式動作的寫入（規則在 `apply.rs` 的 `upgrade`）。
@@ -546,6 +549,12 @@ impl Handle {
         self.ask(|reply| Request::Brief(Box::new(act), reply))
     }
 
+    /// 改截止日（`store/due.rs`）。帶他看到的版本號，對不上回 `Stale`；結束了回 `Refused(Finished)`；日期不收回 `DueRefused`。
+    /// 不加版本號；成功發那件的通知（版本號照舊），網頁照樣重拿整包。被拒絕時什麼都沒寫、不發通知。
+    pub fn set_due(&self, act: DueAct) -> Result<DueSet, StoreError> {
+        self.ask(|reply| Request::Due(Box::new(act), reply))
+    }
+
     /// 勾或取消勾一格授權；停在那格授權管的關卡、照勾過得了的，同一筆過關。不收回 `Refused`，比對值對不上回 `Stale`；
     /// 被拒絕時什麼都沒寫、不發通知。
     pub fn grant(&self, act: GrantAct) -> Result<Applied, StoreError> {
@@ -662,6 +671,13 @@ impl Handle {
     /// 系統通知標看過。沒有這則、有所屬工作、已經看過回 `ReportRefused`。成功發整頁的通知（`Changed::Page`）。
     pub fn notice_seen(&self, report: i64) -> Result<(), StoreError> {
         self.ask(|reply| Request::NoticeSeen(report, reply))
+    }
+
+    /// 新面板〔收尾〕裡一件做完的結果按了〔看完了〕：之後不再列。看過的再送一次照樣回 Ok（時間留第一次的）；
+    /// 沒有這件回 `NoSuchJob`，不在結果範圍（還沒交接、換版前就做完、結論還沒收掉）回 `Refused(NotNow)`。
+    /// 成功發整頁的通知（`Changed::Page`）：工作本身沒變，版本號不加。
+    pub fn result_seen(&self, job: JobId, by: By) -> Result<(), StoreError> {
+        self.ask(|reply| Request::ResultSeen(job, by, reply))
     }
 
     /// 把改版工作換過的那件換回去，AI 在跑就叫停。那件的修改次數對不上回 `Stale`；不能換回回 `UpgradeRefused`。
@@ -967,6 +983,13 @@ fn serve(
                 let result = apply::brief::write_brief(&mut conn, clock(), &act);
                 out.answer(&mut conn, reply, result, job_of(act.job));
             }
+            Request::Due(act, reply) => {
+                let result = apply::due::set_due(&mut conn, clock(), &act);
+                let job = act.job;
+                out.answer(&mut conn, reply, result, |d| {
+                    vec![job_changed(job, d.version)]
+                });
+            }
             Request::Look(act, reply) => {
                 let (result, kin) = with_kin(&mut conn, act.job, |c| {
                     apply::look::write_look(c, clock(), &act)
@@ -1127,6 +1150,10 @@ fn serve(
             // 回報不屬於哪件工作：發整頁的，畫面重抓整包。
             Request::NoticeSeen(report, reply) => {
                 let result = apply::notice_seen(&conn, clock(), report);
+                out.answer(&mut conn, reply, result, |()| vec![Changed::Page]);
+            }
+            Request::ResultSeen(job, by, reply) => {
+                let result = apply::result_seen(&conn, clock(), job, by);
                 out.answer(&mut conn, reply, result, |()| vec![Changed::Page]);
             }
             Request::UndoUpgrade(act, reply) => {
@@ -1641,8 +1668,10 @@ impl Request {
             Request::Edit(a, _) => a.actor.by(),
             Request::Look(a, _) => a.actor.by(),
             Request::Brief(a, _) => a.actor.by(),
+            Request::Due(..) => By::Cli,
             Request::Grant(a, _) => a.actor.by(),
             Request::Settle(a, _) => a.by,
+            Request::ResultSeen(_, by, _) => *by,
             Request::TakeBack(a, _) => a.by,
             Request::Switch(a, _) => a.by,
             Request::SwitchBack(a, _) => a.by,
@@ -1738,6 +1767,7 @@ impl Request {
             | Request::Edit(..)
             | Request::Look(..)
             | Request::Brief(..)
+            | Request::Due(..)
             | Request::Grant(..)
             | Request::Settle(..)
             | Request::OpenDigest(..)
@@ -1761,6 +1791,7 @@ impl Request {
             | Request::PickUpgrade(..)
             | Request::KeepUpgrade(..)
             | Request::NoticeSeen(..)
+            | Request::ResultSeen(..)
             | Request::UndoUpgrade(..)
             | Request::Upgrade(..)
             | Request::MarkDone(..)
@@ -2777,6 +2808,16 @@ fn write_job(
         close: &[],
     };
     apply::record(tx, id, 1, now, f.by, &trail)?;
+    // 截止日另存一張表、同一筆寫：日期不對整件不開。開工作的通道分不出是本人還是編輯器裡的 AI，一律記本人；
+    // 原因空著，`job show` 認這個寫「開工作時填的」。
+    if let Some(day) = f.brief.due.as_deref() {
+        apply::due::put_due(tx, now, id, Some(day), None, apply::look::YOU).map_err(
+            |e| match e {
+                StoreError::DueRefused { why, .. } => StoreError::BadGiven(why),
+                other => other,
+            },
+        )?;
+    }
     Ok(id)
 }
 

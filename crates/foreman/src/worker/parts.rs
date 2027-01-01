@@ -517,7 +517,8 @@ pub fn push_ci(text: &mut String, order: &Order) {
     }
 }
 
-fn thousands(n: usize) -> String {
+/// 數字加千分位：2708 → 2,708。
+pub fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {

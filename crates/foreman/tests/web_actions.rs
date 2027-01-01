@@ -56,9 +56,13 @@ fn field_set(cell: &str, row: &str) -> Option<BTreeSet<String>> {
 
 /// 格子開頭的按鈕編號（`B11 晚點提醒` → `B11`）。
 fn button_id(cell: &str) -> Option<String> {
-    let id: String = cell.chars().take(3).collect();
-    (id.len() == 3 && id.starts_with('B') && id[1..].chars().all(|c| c.is_ascii_digit()))
-        .then_some(id)
+    let digits: String = cell
+        .strip_prefix('B')?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    // B 加至少兩位數：B01～B99 之後接 B100。
+    (digits.len() >= 2).then(|| format!("B{digits}"))
 }
 
 /// 動作表每一列（不含表頭與分隔列），每列 9 格。
@@ -83,7 +87,7 @@ fn action_rows() -> Vec<Row> {
             assert_eq!(c.len(), 9, "動作表這一列不是 9 格：{line}");
             Row {
                 button: button_id(&c[0])
-                    .unwrap_or_else(|| panic!("動作表「按鈕」欄要用 B 加兩位數開頭：{line}")),
+                    .unwrap_or_else(|| panic!("動作表「按鈕」欄要用 B 加至少兩位數開頭：{line}")),
                 label: c[0].clone(),
                 action: c[1].trim_matches('`').to_string(),
                 retreat: c[2].clone(),
@@ -101,8 +105,8 @@ fn action_rows() -> Vec<Row> {
 /// 一段文字裡提到的按鈕編號。
 fn ids_in(text: &str) -> BTreeSet<String> {
     let chars: Vec<char> = text.chars().collect();
-    (0..chars.len().saturating_sub(2))
-        .filter_map(|i| button_id(&chars[i..i + 3].iter().collect::<String>()))
+    (0..chars.len())
+        .filter_map(|i| button_id(&chars[i..].iter().collect::<String>()))
         .collect()
 }
 
@@ -306,36 +310,64 @@ fn panels(name: &str) -> Value {
         .map_or(Value::Null, |t| serde_json::from_str(&t).unwrap())
 }
 
-/// 列在整包某一欄、用 `check` 裡的編號認那一則的：（按鈕、動作名、整包的哪一欄、`check` 裡的欄名）。
+/// 列在整包某一欄、用 `check` 裡的編號認那一則的：（按鈕、動作名、整包的哪一欄、`check` 裡的欄名、那一則的編號在哪）。
 /// 系統通知那種回報沒有所屬工作，是頁面層送出；有所屬工作的回報與考題送出帶那件，
 /// 那件身上沒有這顆時（例如已經做完的工作附的考題）也到這裡找。
-const CHECK_ITEMS: &[(&str, &str, &str, &str)] = &[
-    ("B27", "notice_seen", "reports", "report"),
-    ("B27", "report_seen", "reports", "report"),
-    ("B28", "quiz_", "quizzes", "quiz"),
-    ("B81", "leftover_take_back", "wrap_up/dropped", "leftover"),
+/// 做完的結果（`wrap_up.done`）沒有自己的編號，認的是那件工作的 `job.id`。
+const CHECK_ITEMS: &[(&str, &str, &str, &str, &str)] = &[
+    ("B27", "notice_seen", "reports", "report", "/id"),
+    ("B27", "report_seen", "reports", "report", "/id"),
+    ("B28", "quiz_", "quizzes", "quiz", "/id"),
+    (
+        "B81",
+        "leftover_take_back",
+        "wrap_up/dropped",
+        "leftover",
+        "/id",
+    ),
+    (
+        "B98",
+        "leftover_done",
+        "wrap_up/blocks/*/items",
+        "leftover",
+        "/id",
+    ),
+    (
+        "B99",
+        "leftover_drop",
+        "wrap_up/blocks/*/items",
+        "leftover",
+        "/id",
+    ),
+    ("B100", "result_seen", "wrap_up/done", "job", "/job/id"),
 ];
 
 /// 照 `check` 裡的編號到整包那一欄找那一則；不是 `CHECK_ITEMS` 的動作回 `Ok(None)`。
+/// 欄名中間的 `*` 是「每一個」：`wrap_up/blocks/*/items` 是每一塊的 `items` 接起來。
 fn check_item<'a>(
     f: &'a Value,
     button: &str,
     action: &str,
     check: &Value,
 ) -> Result<Option<&'a Value>, String> {
-    let Some((_, _, list, key)) = CHECK_ITEMS
+    let Some((_, _, list, key, id_at)) = CHECK_ITEMS
         .iter()
-        .find(|(b, p, _, _)| *b == button && action.starts_with(p))
+        .find(|(b, p, _, _, _)| *b == button && action.starts_with(p))
     else {
         return Ok(None);
     };
     let id = &check[*key];
-    f["snapshot"]
-        .pointer(&format!("/{list}"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find(|item| item["id"] == *id)
+    let (outer, inner) = list.split_once("/*/").unwrap_or((list, ""));
+    let all = f["snapshot"]
+        .pointer(&format!("/{outer}"))
+        .and_then(Value::as_array);
+    let rows = all.into_iter().flatten().flat_map(|v| match inner {
+        "" => vec![v],
+        _ => (v.pointer(&format!("/{inner}")).and_then(Value::as_array))
+            .map_or_else(Vec::new, |a| a.iter().collect()),
+    });
+    rows.into_iter()
+        .find(|item| item.pointer(id_at) == Some(id))
         .map(Some)
         .ok_or_else(|| format!("{action} 的 check.{key} 是 {id}，整包的 {list} 裡找不到那一則"))
 }
@@ -582,11 +614,17 @@ fn every_reply_example_matches_the_table_and_its_fixture() {
             }
             let digest;
             let btn = if page_level {
-                // 〔拿回來〕〔新增工作〕例外：回另開的、剩下它的或新開的那件。
-                let gives_job = ["leftover_take_back", "job_new"].contains(&action);
+                // 〔拿回來〕〔做好了〕〔不用做〕〔新增工作〕例外：回另開的、剩下它的或新開的那件。
+                let gives_job = [
+                    "leftover_take_back",
+                    "leftover_done",
+                    "leftover_drop",
+                    "job_new",
+                ]
+                .contains(&action);
                 if !sent["version"].is_null() || r["reply"]["job"].is_null() == gives_job {
                     wrong.push(format!(
-                        "{at}：頁面層的送出 version 要是 null，回應 job 也是（〔拿回來〕〔新增工作〕要給）"
+                        "{at}：頁面層的送出 version 要是 null，回應 job 也是（〔拿回來〕〔做好了〕〔不用做〕〔新增工作〕要給）"
                     ));
                 }
                 if action.starts_with("upgrade_") {

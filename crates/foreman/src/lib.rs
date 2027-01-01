@@ -56,6 +56,7 @@ pub mod paused_work;
 pub mod read_file;
 pub mod run_limited;
 mod scratch;
+pub mod search;
 pub mod shipped;
 pub mod stats;
 pub mod store;

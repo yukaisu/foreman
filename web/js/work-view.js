@@ -156,7 +156,7 @@ export function placeThumb() {
 export function renderFoot(model, foot, env) {
   fill($('counts'),
     model ? [h('span', { class: 'fn' }, `需要你處理 ${model.need}`), sep(), h('span', {}, `未結束 ${model.open}`)] : null,
-    model && (foot.other || foot.rest) ? [sep(), h('button', { type: 'button', id: 'other', 'data-k': 'other', on: { click: () => env.on.other('list') } }, foot.other ? `另有 ${foot.other} 件要處理` : '合併後剩下的事')] : null,
+    model && foot.other ? [sep(), h('button', { type: 'button', id: 'other', 'data-k': 'other', on: { click: () => env.on.other('list') } }, `另有 ${foot.other} 件要處理`)] : null,
     model && foot.sys ? [sep(), h('a', { href: env.home(), id: 'sys', 'data-k': 'sys' }, h('b', {}, foot.sys.bold), foot.sys.text, foot.sys.more ? `（${foot.sys.more}）` : null)] : null,
     model ? [sep(), h('a', { href: env.home(), id: 'old-home', 'data-k': 'old-home' }, '原本的首頁（每日整理、每週規劃、早會稿、回報等）')] : null,
     foot.fresh ? [sep(), h('button', { type: 'button', id: 'fresh', 'data-k': 'fresh', on: { click: env.on.reload } }, '網頁換新版了，按這裡重新整理')] : null);
@@ -266,7 +266,7 @@ export function renderDrawer(d, it, nav, env, enter) {
       d.track ? h('div', { class: 'sts' }, d.track.names.map((n, i) => h('span', { class: `${tone(d.track.columns[i])} ${i < d.track.at ? 'past' : i === d.track.at ? 'cur' : ''}` }, n))) : null),
     h('div', { class: 'cards' }, h('section', { class: `story${need ? ' mine' : ''}` },
       h('div', { class: 'now-h' }, state({ ...d.status, turn: d.turn }), age(d.age)), h('dl', {}, d.rows.map(line)),
-      d.left ? h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'left', on: { click: () => env.on.other('list') } }, '看剩下的事')) : null, underBtn(it, env), choices(it.job, env),
+      d.left ? h('div', { class: 'left' }, h('button', { class: 'go', type: 'button', 'data-k': 'left', on: { click: () => env.on.other('wrap') } }, '看剩下的事')) : null, underBtn(it, env), choices(it.job, env),
       d.note ? h('div', { class: 'memo', 'data-row': 'note' }, h('span', {}, '備註'), h('p', {}, d.note)) : null), sheet(it.view, it.tab, env)),
     renderAct(it.job, it.view, it.tab, env)));
   if (old === String(d.id)) box.querySelector('.cards').scrollTop = top;

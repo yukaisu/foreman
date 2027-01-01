@@ -13,6 +13,7 @@ pub mod act;
 pub mod args;
 pub mod criteria;
 pub mod discuss;
+pub mod due;
 pub mod edit;
 pub mod leftover;
 pub mod list;
@@ -20,6 +21,7 @@ pub mod new;
 pub mod press;
 pub mod restream;
 pub mod said;
+pub mod search;
 pub mod settled;
 pub mod show;
 pub mod takeover;
@@ -168,6 +170,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         | Cmd::Press { db, .. }
         | Cmd::Settled { db, .. }
         | Cmd::Blocks { db, .. }
+        | Cmd::Search { db, .. }
         | Cmd::Discuss { db, .. }
         | Cmd::Criteria { db, .. } => db.clone(),
     };
@@ -256,6 +259,7 @@ pub fn run(args: &[OsString], usage: &str) -> u8 {
         } => press::run(&ctx, job, action.as_deref(), said, ticket, note),
         Cmd::Settled { job, file, .. } => settled::run(&ctx, job, file.as_deref()),
         Cmd::Blocks { one, .. } => leftover::blocks(&ctx, one),
+        Cmd::Search { ask, .. } => search::run(&ctx, &ask),
         Cmd::Discuss { about, .. } => discuss::run(&ctx, about),
         Cmd::Criteria { job, set: None, .. } => criteria::show(&ctx, job),
         Cmd::Criteria {
@@ -401,6 +405,7 @@ pub fn code(e: &StoreError) -> u8 {
         | StoreError::RearrangeRefused { .. }
         | StoreError::LookRefused { .. }
         | StoreError::BriefRefused { .. }
+        | StoreError::DueRefused { .. }
         | StoreError::LaneRefused(_)
         | StoreError::WaitRefused { .. }
         | StoreError::Lent { .. }

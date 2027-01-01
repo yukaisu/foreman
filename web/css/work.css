@@ -366,6 +366,7 @@ dt::before{content:"";position:absolute;left:18px;top:18px;width:9px;height:9px;
   .fst{grid-area:s;max-width:none;text-align:left}
   .search kbd{display:none}
   .mock button{font-size:0;gap:0;padding:0 14px}
+  #entries .entry{padding:0 12px}
   .board,.band,.band-g,.L3 .wlist{grid-template-columns:minmax(0,1fr)}
   .lrow{grid-template-areas:"i n n" ". s s"}
   .chain{display:none}
@@ -497,6 +498,14 @@ input[type="checkbox"]{width:16px;height:16px;flex:none;margin:0;accent-color:va
 #ended .r{padding:0 10px 12px}
 
 /* 自動開始的兩個開關 */
+/* 排法那排右邊的入口（〔收尾〕）；有要你處理的件數時金色 */
+#entries{display:flex;gap:8px;margin-left:auto}
+#entries:empty{display:none}
+#entries .entry{height:34px}
+.entry .n{min-width:20px;padding:0 6px;border-radius:10px;background:rgba(170,198,224,.16);font-variant-numeric:tabular-nums;text-align:center}
+.entry.hot{border-color:var(--gold-line);color:var(--gold-hi)}
+.entry.hot .n{background:#D49F4B;color:var(--gold-ink);font-weight:700}
+#entries:not(:empty)+#auto{margin-left:10px}
 #auto{position:relative;margin-left:auto}
 #auto>.go{height:34px}
 .autop{position:absolute;right:0;top:calc(100% + 8px);z-index:6;display:grid;gap:4px;width:min(380px,calc(100vw - 32px));padding:10px}
@@ -538,6 +547,20 @@ input[type="checkbox"]{width:16px;height:16px;flex:none;margin:0;accent-color:va
 .wt b{display:block}
 .raw{font-family:ui-monospace,Menlo,Consolas,monospace}
 .wb .raw:not([hidden]){display:block;margin-top:8px;user-select:all}
+/* 〔收尾〕一組：標題列、做完的結果、剩下的事 */
+.wg{margin-top:0;padding:0;overflow:hidden}
+.wg+.wg{margin-top:14px}
+.wg>.wh{padding:12px 14px;border-bottom:1px solid var(--line)}
+.wg>.wh .n{color:var(--ink-3);font-size:14px;font-weight:600}
+.wg>:is(.raw,.why){margin:10px 14px 0}
+.wg h5{margin:0;padding:14px 14px 0;font-size:14px;font-weight:650;color:var(--gold)}
+.wg h5+ul.it{margin-top:2px}
+.wg ul.it li{padding:10px 14px}
+.wg ul.it li:first-child{border-top:0}
+.wg h5~h5{margin-top:4px;border-top:1px solid var(--line)}
+.wg .wt span{display:block;color:var(--ink-3)}
+.it li>.raw{flex-basis:100%}
+.took{margin-bottom:12px}
 .auto{margin-top:12px}
 .auto summary{cursor:pointer}
 .auto ul{margin-top:8px}

@@ -66,6 +66,8 @@ pub(super) mod chores;
 pub(super) mod conclusion;
 #[path = "digest.rs"]
 pub(super) mod digest;
+#[path = "due.rs"]
+pub(super) mod due;
 #[path = "grant.rs"]
 pub(super) mod grant;
 #[path = "lane.rs"]
@@ -3976,6 +3978,35 @@ pub(super) fn notice_seen(conn: &Connection, now: Millis, report: i64) -> Result
             Ok(())
         }
     }
+}
+
+/// 〔收尾〕裡一件做完的結果標看過（`Handle::result_seen`）：那件要在 `Snap::results` 的範圍（起點以後交接、結論收掉了），
+/// 範圍用同一支 `handed_over_in` 判，不在 SQL 另寫一份。已經看過照樣回 Ok。
+pub(super) fn result_seen(
+    conn: &Connection,
+    now: Millis,
+    job: JobId,
+    by: By,
+) -> Result<(), StoreError> {
+    let start = super::snap::results_start_in(conn)?;
+    let seen_too = super::snap::Unseen::AlsoSeen;
+    if super::snap::handed_over_in(conn, start, Some(job), seen_too)?.is_empty() {
+        let there: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE id = ?1)",
+            [job],
+            |r| r.get(0),
+        )?;
+        return Err(if there {
+            StoreError::Refused(Refusal::NotNow)
+        } else {
+            StoreError::NoSuchJob(job)
+        });
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO results_seen (job_id, at, actor) VALUES (?1, ?2, ?3)",
+        params![job, now, by.as_str()],
+    )?;
+    Ok(())
 }
 
 /// 把改版工作換過的一件換回去：照那件改版紀錄記的換版那一筆（不是最後一次換版），回到換之前停的那一格、

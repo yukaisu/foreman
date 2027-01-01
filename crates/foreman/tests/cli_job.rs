@@ -972,6 +972,39 @@ fn new_with_a_stream_shows_it_and_a_blank_stream_creates_nothing() {
     );
 }
 
+/// 開工作帶截止日：show 印得出那行；日期不存在回 1、整件不開。
+#[test]
+fn new_with_a_due_shows_it_and_a_bad_day_opens_nothing() {
+    let p = site("due");
+    let open = |due: &str| {
+        p.run(&[
+            "job",
+            "new",
+            demo().to_str().unwrap(),
+            "--project",
+            "foreman",
+            "--title",
+            "換新電腦",
+            "--given",
+            "extra=false",
+            "--due",
+            due,
+        ])
+    };
+    let o = open("2099-01-08");
+    assert_eq!(o.code, Some(0), "{}{}", o.out, o.err);
+    let o = p.run(&["job", "show", "1"]);
+    assert!(o.out.contains("截止日：2099-01-08（"), "{}", o.out);
+    assert!(o.out.contains(" 開工作時填的）"), "{}", o.out);
+
+    let bad = open("2099-02-30");
+    assert_eq!(bad.code, Some(1), "{}{}", bad.out, bad.err);
+    let said = format!("{}{}", bad.out, bad.err);
+    assert!(said.contains("2099-02-30 這天不存在"), "{said}");
+    let o = p.run(&["job", "show", "2"]);
+    assert_ne!(o.code, Some(0), "日期不對卻開了第 2 件：{}", o.out);
+}
+
 /// `job drop`：成功印原因、show 第一行看得到；舊版本號、已放棄回 1，原因空白回 2，都什麼都不寫。
 #[test]
 fn drop_needs_a_reason_and_the_seen_version() {

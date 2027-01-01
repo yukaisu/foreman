@@ -23,6 +23,80 @@ use foreman_core::table::Table;
 use rusqlite::{OptionalExtension, Row};
 use std::collections::BTreeMap;
 
+/// 交接過的一件工作（`Snap::handed_over`）：編號、標題、專案、什麼時候交接完。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandedOver {
+    pub job: JobId,
+    pub title: String,
+    pub project: String,
+    pub at: Millis,
+}
+
+/// 新面板〔收尾〕裡一件做完的結果（`Snap::results`）：交接過的那件，加上誰讓它合進去的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultRow {
+    pub done: HandedOver,
+    /// `Some("you")` 是你在合併那關按的〔合併〕；`Some("auto")` 是照你勾的〔檢查過了就自己合〕或〔做到好〕自己合的；
+    /// 沒有合併那步（討論、報告，或 PR 沒合）是 `None`。
+    pub merged: Option<&'static str>,
+}
+
+/// 〔收尾〕的結果從什麼時候起算：升上第 73 版時補的那一列（換版那一刻往前三天，見 `migrations/073_results_start_fill.sql`）；沒有那一列是新開的資料檔，沒有更早的結果要藏，不設起點。
+pub(crate) fn results_start_in(conn: &rusqlite::Connection) -> Result<Millis, StoreError> {
+    let at: Option<Millis> = conn
+        .query_row("SELECT at FROM results_start WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(at.unwrap_or(Millis::MIN))
+}
+
+/// `handed_over_in` 要不要連按過〔看完了〕的一起列。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unseen {
+    /// 列〔收尾〕的結果：看過的在查詢裡就排掉，不用每件再查結論。
+    Only,
+    /// 〔看完了〕收不收：看過的也算在範圍裡，再送一次照樣成功。
+    AlsoSeen,
+}
+
+/// 交接過、交接時間在 `since` 以後的工作；`only` 有值時只看那一件（〔看完了〕收不收問同一支）。
+/// 結論還沒收掉、沒收掉就放棄的不列（`conclusion::still_open`、`never_accepted`），時間照 `conclusion::later`。
+pub(crate) fn handed_over_in(
+    conn: &rusqlite::Connection,
+    since: Millis,
+    only: Option<JobId>,
+    unseen: Unseen,
+) -> Result<Vec<HandedOver>, StoreError> {
+    let at = conclusion::later("max(x.at)", "j");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT j.id, j.title, j.project, {at} FROM leftover_lists x JOIN jobs j ON j.id = x.job_id \
+         JOIN runs r ON r.job_id = x.job_id AND r.run = x.run \
+         WHERE r.result = 'passed' AND (?2 IS NULL OR j.id = ?2) \
+         AND (?3 = 0 OR NOT EXISTS (SELECT 1 FROM results_seen rs WHERE rs.job_id = j.id)) \
+         GROUP BY j.id HAVING {at} >= ?1 ORDER BY 4 DESC, 1 DESC",
+    ))?;
+    let rows = stmt.query_map(
+        rusqlite::params![since, only, unseen == Unseen::Only],
+        |r| {
+            Ok(HandedOver {
+                job: r.get(0)?,
+                title: r.get(1)?,
+                project: r.get(2)?,
+                at: r.get(3)?,
+            })
+        },
+    )?;
+    let mut out = Vec::new();
+    for row in rows {
+        let row = row?;
+        if !conclusion::still_open(conn, row.job)? && !conclusion::never_accepted(conn, row.job)? {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
 /// 只在 `Reader::one_read` 的閉包裡拿得到；沒有公開的建構法。
 pub struct Snap<'a> {
     reader: &'a Reader,
@@ -274,6 +348,10 @@ pub struct Side {
     /// 標優先的時間；沒標是 `None`。
     pub priority: Option<Millis>,
     pub seen_at: Option<Millis>,
+    /// 截止日（台北日期 `YYYY-MM-DD`），`dues` 最新那列；沒填、拿掉了是 `None`（`store/due.rs`）。
+    pub due: Option<String>,
+    /// 還沒結束、已經排進來的工作裡，有幾件在等這件（`job_waits` 與 `waits` 的等另一件，同一件只算一次；見 `BEHIND`）。
+    pub behind: u32,
     pub output_dir: Option<String>,
     pub questions: Vec<QuestionRow>,
     pub check: Option<CheckRow>,
@@ -353,6 +431,23 @@ pub struct AccountRow {
 
 /// 這句 SQL 只看這幾件工作：`?1` 是編號的 JSON 陣列。
 const THESE: &str = "IN (SELECT value FROM json_each(?1))";
+
+/// 每件有幾件在等它（卡片的「後面 N 件在等它」）。兩種等法：開工作時寫的「要等誰」（`job_waits`），與面板、回答 AI 的題目時
+/// 選的「等另一件」（`waits` 的 `job`）。`UNION` 把同一對去掉重複，同一件兩種都設只算一次。
+/// - 結束沒結束看 `status`，不看去處：做完的工作去處照樣留在本週。
+/// - `job_waits` 只算還沒開始的（`pending`）：開始跑了就不再是在等。`waits` 沒結束都算：AI 停下問題目、他選了等另一件的，
+///   狀態是在跑，但真的在等；條件已經到了（`met_at` 有值）的不算。
+/// - 還沒排進來的（還沒決定、以後再做）不算：數字會變大但不急。暫停的照樣算。
+///
+/// 拿掉任何一條，`tests/store_due.rs` 的「後面幾件」會紅。
+const BEHIND: &str = "SELECT on_id, count(*) FROM (\
+     SELECT w.waits_for AS on_id, w.job_id FROM job_waits w JOIN jobs k ON k.id = w.job_id \
+     WHERE k.status = 'pending' AND k.place IN ('this_week', 'paused') \
+     UNION \
+     SELECT x.on_job, x.job_id FROM waits x JOIN jobs k ON k.id = x.job_id \
+     WHERE x.kind = 'job' AND x.met_at IS NULL AND k.status NOT IN ('done', 'cancelled') \
+     AND k.place IN ('this_week', 'paused')\
+     ) WHERE on_id {THESE} GROUP BY on_id";
 
 impl<'a> Snap<'a> {
     pub(super) fn new(reader: &'a Reader) -> Snap<'a> {
@@ -660,8 +755,9 @@ impl<'a> Snap<'a> {
         self.reader.blocks(None)
     }
 
-    pub fn leftovers_dropped(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
-        self.reader.leftovers_dropped(since)
+    /// `since` 之後人關掉的剩事（劃掉的、記成做好了的），〔拿回來〕用。
+    pub fn leftovers_closed(&self, since: Millis) -> Result<Vec<super::LeftoverRow>, StoreError> {
+        self.reader.leftovers_closed(since)
     }
 
     /// 小事清單上還沒清掉的，與每件在哪一批、或在等什麼。
@@ -669,25 +765,26 @@ impl<'a> Snap<'a> {
         self.reader.chores(now)
     }
 
-    /// `since` 之後交接過了的工作（編號、標題、什麼時候），新的在前。交接說不過的不算；
-    /// 結論還沒收掉的、沒收掉就放棄的也不算。
-    pub fn handed_over(&self, since: Millis) -> Result<Vec<(JobId, String, Millis)>, StoreError> {
+    /// 新面板〔收尾〕的做完的結果：起點（`results_start_in`）以後交接的，扣掉按過〔看完了〕的（`results_seen`）。
+    /// 誰讓它合進去照合併那格的 `Side::merge_by`，跟說明裡「合併是誰同意的」同一支。
+    pub fn results(&self, now: Millis) -> Result<Vec<ResultRow>, StoreError> {
         let conn = &self.reader.conn;
-        let at = conclusion::later("max(x.at)", "j");
-        let mut stmt = conn.prepare(&format!(
-            "SELECT j.id, j.title, {at} FROM leftover_lists x JOIN jobs j ON j.id = x.job_id \
-             JOIN runs r ON r.job_id = x.job_id AND r.run = x.run \
-             WHERE r.result = 'passed' GROUP BY j.id HAVING {at} >= ?1 ORDER BY 3 DESC, 1 DESC",
-        ))?;
-        let rows = stmt.query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        let mut out: Vec<(JobId, String, Millis)> = Vec::new();
-        for row in rows {
-            let row = row?;
-            if !conclusion::still_open(conn, row.0)? && !conclusion::never_accepted(conn, row.0)? {
-                out.push(row);
-            }
-        }
-        Ok(out)
+        let start = results_start_in(conn)?;
+        let left = handed_over_in(conn, start, None, Unseen::Only)?;
+        let ids: Vec<JobId> = left.iter().map(|d| d.job).collect();
+        let sides = self.sides(&ids, now)?;
+        Ok(left
+            .into_iter()
+            .map(|done| {
+                let side = sides.get(&done.job);
+                let merged = side.filter(|s| s.pr.as_ref().is_some_and(|p| p.state == "merged"));
+                let merged = merged.and_then(Side::merge_by).map(|by| match by {
+                    "pr_merge" => "you",
+                    _ => "auto",
+                });
+                ResultRow { done, merged }
+            })
+            .collect())
     }
 
     /// 每個訂閱帳號，照名字排；用量照段名排（5 小時在 7 天前面）。
@@ -797,6 +894,20 @@ impl<'a> Snap<'a> {
                 Ok(())
             },
         )?;
+        put(
+            &format!(
+                "SELECT d.job_id, d.due FROM dues d WHERE d.id = \
+                 (SELECT max(id) FROM dues WHERE job_id = d.job_id) AND d.job_id {THESE}"
+            ),
+            &|s, r| {
+                s.due = r.get(1)?;
+                Ok(())
+            },
+        )?;
+        put(&BEHIND.replace("{THESE}", THESE), &|s, r| {
+            s.behind = r.get(1)?;
+            Ok(())
+        })?;
         // 碰過衝突的很少，才逐件問同意還算不算數。
         let hit = std::cell::RefCell::new(Vec::new());
         self.each(

@@ -1,0 +1,419 @@
+//! `foreman job search`：兩個來源（資料檔、每一步的紀錄）各放一個只出現一次的詞都搜得到；
+//! 已結束的工作也搜；用 foreman 的編號搜；好幾個詞只中一部分；還沒搜的產出資料夾寫明沒搜；
+//! 讀不到的來源照實寫、結束碼 5；執行資料夾裡的捷徑不跟；`--read` 印全文；整個搜一遍不改任何檔。
+//!
+//! 邊界：真的執行檔、資料檔的副本；寫著字的每張表直接寫一列進去，執行資料夾、產出是自己建的假檔。
+//! 執行資料夾的位置與檔名是搜尋的來源（README〈搜以前做過什麼〉），改了這裡會紅。
+//! 保護不到：`--db` 給相對路徑時印的位置（測試的指令一律帶完整路徑）；
+//! 工作裡的 AI 准不准下 `job search` 由 `guard_control` 守。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod said_common;
+mod store_common;
+mod web_store;
+
+use said_common::Desk;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// 每張寫著字的表各一個只出現在那裡的詞：（詞, 印出來要有的種類）。
+const DB_WORDS: &[(&str, &str)] = &[
+    ("藍鯨目標", "標題、目標與說明"),
+    ("紅松計畫", "計畫（第 1 次執行）"),
+    ("黃鸝怎麼做", "怎麼做（第 1 次執行）"),
+    ("白鷺退回", "經過"),
+    ("灰熊對話", "對話（使用者說的）"),
+    ("青蛙談到", "談到哪"),
+    ("紫藤說過", "說過的話"),
+    ("黑貓問題", "問的題"),
+    ("橘子剩事", "剩下的事"),
+    ("棕櫚小事", "小事清單（foreman）"),
+    ("銀杏回報", "回報"),
+    ("金魚擋下", "被擋下的（第 1 次執行）"),
+];
+
+struct Place {
+    d: Desk,
+    /// 這件第一次執行的資料夾。
+    run: PathBuf,
+}
+
+fn place(test: &str) -> Place {
+    let d = Desk::new(test, rows);
+    // 每一步的紀錄。
+    let run = d.w.dir.join(format!("copy.db-runs/j{}-r1", d.job));
+    std::fs::create_dir_all(&run).unwrap();
+    let changes = json!({"format": 1, "files": [{"path": "src/海豚改檔.rs", "change": "modified"}], "skipped": []});
+    std::fs::write(run.join("changes.json"), changes.to_string()).unwrap();
+    let ask = json!({"n": 1, "tool": "Bash", "what": "grep 刺蝟指令 src", "verdict": "pass"});
+    std::fs::write(run.join("asks.jsonl"), format!("{ask}\n")).unwrap();
+    Place { d, run }
+}
+
+/// 每張表寫一列有自己那個詞的；另開一件已經做完的 C1025。
+fn rows(w: &mut web_store::World, job: foreman::store::JobId) {
+    let at: i64 = 1_798_000_000_000;
+    let sha = "0".repeat(64);
+    w.exec(
+        "UPDATE jobs SET version = version + 1, purpose = '藍鯨目標' WHERE id = ?1",
+        [job],
+    );
+    let puts = [
+        (
+            "texts",
+            json!({"job_id": job, "run": 1, "kind": "plan", "step": "plan", "entry": 1, "body": "# 計畫\n\n## 做法\n紅松計畫這樣做\n\n## 風險\n別的", "sha": sha, "at": at}),
+        ),
+        (
+            "lines",
+            json!({"job_id": job, "run": 1, "name": "how", "value": "\"黃鸝怎麼做\"", "at": at}),
+        ),
+        (
+            "history",
+            json!({"job_id": job, "seq": 900, "at": at, "version": 1, "actor": "web", "note": "{\"kind\":\"rejected\",\"note\":\"第一行\\n白鷺退回\"}"}),
+        ),
+        (
+            "chat",
+            json!({"job_id": job, "who": "you", "text": "灰熊對話", "at": at}),
+        ),
+        (
+            "job_talks",
+            json!({"job_id": job, "n": 1, "note": "青蛙談到", "at": at}),
+        ),
+        (
+            "said_sorted",
+            json!({"job_id": job, "seq": 1, "n": 1, "kind": "settled", "gist": "紫藤說過", "quote": "原話", "src": "chat:1#0", "said_at": at, "at": at}),
+        ),
+        (
+            "questions",
+            json!({"job_id": job, "run": 1, "question": "黑貓問題", "default_answer": "好", "undoable": 1, "asked_at": at}),
+        ),
+        (
+            "leftovers",
+            json!({"job_id": job, "run": 1, "n": 1, "what": "橘子剩事", "why": "", "kind": "ai", "kind_why": "", "advice": "", "state": "open", "at": at}),
+        ),
+        (
+            "chores",
+            json!({"project": "foreman", "what": "棕櫚小事", "why": "", "advice": "", "at": at, "since": at, "state": "open"}),
+        ),
+        (
+            "reports",
+            json!({"job_id": null, "title": "銀杏回報", "body": "內文", "at": at}),
+        ),
+        (
+            "denials",
+            json!({"job_id": job, "run": 1, "n": 1, "at": at, "tool": "Bash", "what": "金魚擋下", "layer": "guard"}),
+        ),
+    ];
+    for (table, row) in puts {
+        w.put(table, row);
+    }
+    let done = w.open("b", "做完的那件", web_store::FLOW, false);
+    w.put(
+        "job_codes",
+        json!({"job_id": done, "letter": "C", "num": 1025}),
+    );
+    w.exec(
+        "UPDATE jobs SET version = version + 1, purpose = '已結束的河馬做完' WHERE id = ?1",
+        [done],
+    );
+    store_common::drop_job(&w.h, done, "不做了", foreman::store::Actor::Program).unwrap();
+    let out = w.output_dir(job);
+    std::fs::write(out.join("報告.md"), "# 報告\n產出裡的企鵝報告\n").unwrap();
+}
+
+fn search(p: &Place, args: &[&str]) -> (Option<i32>, String) {
+    let mut all = vec!["job", "search"];
+    all.extend(args);
+    p.d.run(p.d.command(&all, "editor"))
+}
+
+/// 每種來源各一個詞，都搜得到、印得出是哪一種；已結束的也搜到。
+#[test]
+fn every_source_finds_its_own_word() {
+    let p = place("search-sources");
+    let mut words: Vec<(&str, &str)> = DB_WORDS.to_vec();
+    words.extend([
+        ("海豚改檔", "改了哪些檔（第 1 次執行）"),
+        ("刺蝟指令", "下了什麼指令（第 1 次執行）"),
+        ("河馬做完", "標題、目標與說明"),
+    ]);
+    for (word, kind) in words {
+        let (code, out) = search(&p, &[word]);
+        assert_eq!(code, Some(0), "{word}：\n{out}");
+        assert!(
+            out.contains(&format!("  {kind} ")),
+            "{word} 少了「{kind}」：\n{out}"
+        );
+        assert!(out.contains(&format!("「{word}」出現在 1 件")), "{out}");
+    }
+    let (_, out) = search(&p, &["河馬做完"]);
+    assert!(out.contains("C1025 做完的那件（foreman，放棄）"), "{out}");
+    assert!(out.contains("搜了 foreman 2 件，"), "{out}");
+    assert!(out.contains(search_cmd::NOT_SEARCHED), "{out}");
+}
+
+mod search_cmd {
+    pub use foreman::cmd_job::search::NOT_SEARCHED;
+}
+
+/// 還沒搜的（產出資料夾）搜不到，輸出最後一行前寫明沒搜哪些。
+#[test]
+fn skipped_kinds_are_not_searched_and_said() {
+    let p = place("search-skipped");
+    let (code, out) = search(&p, &["企鵝報告"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("沒有找到"), "{out}");
+    assert!(out.contains("沒搜的：產出資料夾、舊看板"), "{out}");
+}
+
+/// 用編號搜：打 C1024 不會被換成內部數字，列出那件自己的紀錄。
+#[test]
+fn codes_find_their_own_records() {
+    let p = place("search-codes");
+    let (code, out) = search(&p, &["C1024"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("「C1024」出現在 1 件"), "{out}");
+    assert!(
+        out.contains("C1024 搜尋結果加上庫存（foreman，本週）"),
+        "{out}"
+    );
+    assert!(
+        out.contains("這件另有"),
+        "一件只列 2 段，其他的要說有幾段：\n{out}"
+    );
+    assert!(
+        out.contains("先列最相關的 2 段"),
+        "開頭寫的段數要跟實際印的一樣：\n{out}"
+    );
+}
+
+/// 兩個詞：同一段都有的才列；只中一個的只寫件數，--all 才列；一段都沒中的詞寫出來。
+#[test]
+fn several_words_need_the_same_section() {
+    let p = place("search-words");
+    let (code, out) = search(&p, &["紅松計畫", "做法"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("「紅松計畫」「做法」在同一段都有的 1 件"),
+        "{out}"
+    );
+    assert!(
+        out.contains("計畫（第 1 次執行） 第 3–5 行"),
+        "照標題切段：\n{out}"
+    );
+    let (code, out) = search(&p, &["紅松計畫", "風險"]);
+    assert_eq!(code, Some(1), "同一份、不同段的兩個詞不算：\n{out}");
+    let (code, out) = search(&p, &["紅松計畫", "灰熊對話"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("只中一部分詞的另有 1 件，加 --all 才列"),
+        "{out}"
+    );
+    let (code, out) = search(&p, &["紅松計畫", "灰熊對話", "--all"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("紅松計畫這樣做") && out.contains("灰熊對話"),
+        "{out}"
+    );
+    let (code, out) = search(&p, &["紅松計畫", "沒有這個詞"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("一段都沒中的詞：「沒有這個詞」"), "{out}");
+}
+
+/// `--project`：別的專案的不搜，每一步的紀錄也跟著篩。
+#[test]
+fn project_narrows_what_it_searches() {
+    let p = place("search-project");
+    let (code, out) = search(&p, &["刺蝟指令", "--project", "別的"]);
+    assert_eq!(code, Some(1), "{out}");
+    let (code, out) = search(&p, &["紅松計畫", "--project", "別的"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("搜了 foreman 0 件"), "{out}");
+    let (code, out) = search(&p, &["銀杏回報", "--project", "別的"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "沒掛工作的回報不屬於哪個專案，篩了就不列：\n{out}"
+    );
+}
+
+/// 讀不到的照實寫、結束碼 5，找到的照樣印：執行資料夾進不去、資料檔壞了（`--read` 也一樣）。
+#[test]
+fn unreadable_sources_say_so_and_exit_5() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = place("search-unread");
+    let second = p.run.with_file_name(format!("j{}-r2", p.d.job));
+    std::fs::create_dir_all(&second).unwrap();
+    std::fs::write(second.join("asks.jsonl"), "{\"what\": \"穿山甲\"}\n").unwrap();
+    std::fs::set_permissions(&second, PermissionsExt::from_mode(0o600)).unwrap();
+    let (code, out) = search(&p, &["紅松計畫"]);
+    let (hidden, _) = search(&p, &["穿山甲"]);
+    std::fs::set_permissions(&second, PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(code, Some(5), "{out}");
+    assert!(out.contains("紅松計畫這樣做"), "找到的照樣印：\n{out}");
+    assert!(
+        out.contains("讀不到的檔或資料夾 2 個："),
+        "進不去的資料夾裡兩個紀錄檔都算：\n{out}"
+    );
+    assert!(out.contains("-r2/asks.jsonl"), "{out}");
+    assert_eq!(hidden, Some(5), "進不去的資料夾不能當成沒找到");
+    let inside = second.join("asks.jsonl");
+    std::fs::set_permissions(&second, PermissionsExt::from_mode(0o600)).unwrap();
+    let (code, out) = search(&p, &["--read", inside.to_str().unwrap()]);
+    std::fs::set_permissions(&second, PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(
+        code,
+        Some(5),
+        "上層資料夾進不去，--read 裡面的檔也照實寫：{out}"
+    );
+    std::fs::write(p.d.w.dir.join("copy.db"), "不是資料檔").unwrap();
+    let (code, out) = search(&p, &["--read", "C1024/text/1-plan"]);
+    assert_eq!(code, Some(5), "{out}");
+    assert!(out.contains("讀不到：資料檔"), "{out}");
+}
+
+/// 執行資料夾裡的紀錄檔是捷徑或硬連結、執行資料夾本身是捷徑時都不讀：搜不到它指的檔，`--read` 也不印，照實寫讀不到。
+#[test]
+fn links_in_run_folders_are_not_followed() {
+    let mut p = place("search-link");
+    let secret = p.d.w.dir.join("別的檔.txt");
+    std::fs::write(&secret, "不該被印出來的獾\n").unwrap();
+    let run = |n: u32| p.run.with_file_name(format!("j{}-r{n}", p.d.job));
+    std::fs::create_dir_all(run(2)).unwrap();
+    std::fs::create_dir_all(run(3)).unwrap();
+    let soft = run(2).join("asks.jsonl");
+    let hard = run(3).join("asks.jsonl");
+    std::os::unix::fs::symlink(&secret, &soft).unwrap();
+    std::fs::hard_link(&secret, &hard).unwrap();
+    let elsewhere = p.d.w.dir.join("別的資料夾");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("asks.jsonl"), "犰狳\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, run(4)).unwrap();
+    // 捷徑指到第 1 次的真檔：去重寫錯時要捷徑先列到才會紅，靠列資料夾的順序：暫存資料夾在 /dev/shm 時實測會紅，別的檔案系統不一定。
+    std::fs::create_dir_all(run(5)).unwrap();
+    std::os::unix::fs::symlink(p.run.join("asks.jsonl"), run(5).join("asks.jsonl")).unwrap();
+    for word in ["獾", "犰狳"] {
+        let (code, out) = search(&p, &[word]);
+        assert_eq!(code, Some(5), "{word}：{out}");
+        assert!(
+            !out.contains("不該被印出來") && !out.contains("    犰狳"),
+            "{out}"
+        );
+    }
+    let (_, out) = search(&p, &["獾"]);
+    assert!(
+        out.contains("捷徑不跟") && out.contains("硬連結不讀"),
+        "{out}"
+    );
+    assert!(out.contains("不是資料夾（捷徑或一般的檔，不跟）"), "{out}");
+    let (code, out) = search(&p, &["刺蝟指令"]);
+    assert_eq!(code, Some(5), "{out}");
+    assert!(
+        out.contains("下了什麼指令（第 1 次執行）"),
+        "別的執行資料夾有捷徑指到它，真的那份照樣搜：\n{out}"
+    );
+    let under = run(4).join("asks.jsonl");
+    for link in [&soft, &hard, &under] {
+        let (code, out) = search(&p, &["--read", link.to_str().unwrap()]);
+        assert_eq!(code, Some(5), "{}：{out}", link.display());
+        assert!(
+            !out.contains("不該被印出來") && !out.contains("犰狳"),
+            "{out}"
+        );
+    }
+    let around = run(4)
+        .join("..")
+        .join(p.run.file_name().unwrap())
+        .join("asks.jsonl");
+    let (code, out) = search(&p, &["--read", around.to_str().unwrap()]);
+    assert_eq!(
+        code,
+        Some(1),
+        "有 .. 的位置不在範圍裡，不說成捷徑讀不到：{out}"
+    );
+    // `--db` 帶 `..` 時印出來的位置前段就有 `..`，照那個位置讀照樣比得到讀不到的。
+    std::fs::create_dir_all(p.d.w.dir.join("sub")).unwrap();
+    let name = p.d.db.file_name().unwrap().to_owned();
+    p.d.db = p.d.w.dir.join("sub").join("..").join(name);
+    let runs = PathBuf::from(format!("{}-runs", p.d.db.display()));
+    let job = format!("j{}", p.d.job);
+    for at in [
+        runs.join(format!("{job}-r3")).join("asks.jsonl"),
+        runs.join(format!("{job}-r4")).join("asks.jsonl"),
+    ] {
+        let (code, out) = search(&p, &["--read", at.to_str().unwrap()]);
+        assert_eq!(code, Some(5), "{}：{out}", at.display());
+    }
+}
+
+/// 超過大小上限的不搜、不改結束碼，另外列一行；照那行的路徑 `--read` 說超過上限，不說「範圍裡沒有」。
+#[test]
+fn files_over_the_limit_are_listed_not_searched() {
+    let p = place("search-big");
+    let big = p.run.join("asks.jsonl");
+    let file = std::fs::OpenOptions::new().append(true).open(&big).unwrap();
+    file.set_len(foreman::read_file::RUN_FILE_MAX + 10).unwrap();
+    let (code, out) = search(&p, &["紅松計畫"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("超過大小上限沒搜的 1 個："), "{out}");
+    assert!(out.contains("（上限 16 MB）"), "{out}");
+    let (code, out) = search(&p, &["--read", big.to_str().unwrap()]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("超過大小上限 16 MB"), "{out}");
+}
+
+/// `--read` 印那一份全文，資料檔的與檔案的都收；範圍外的不收。
+#[test]
+fn read_prints_the_whole_record() {
+    let p = place("search-read");
+    let (code, out) = search(&p, &["--read", "C1024/text/1-plan"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.starts_with("C1024 搜尋結果加上庫存：計畫（第 1 次執行）"),
+        "{out}"
+    );
+    assert!(out.contains("    4  紅松計畫這樣做"), "{out}");
+    assert!(out.contains("    6  ## 風險"), "{out}");
+    let changes = p.run.join("changes.json");
+    let (code, out) = search(&p, &["--read", changes.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("    1  modified src/海豚改檔.rs"), "{out}");
+    for bad in ["C1024/text/9-plan", "/etc/passwd"] {
+        let (code, out) = search(&p, &["--read", bad]);
+        assert_eq!(code, Some(1), "{bad}：{out}");
+        assert!(out.contains("搜尋的範圍裡沒有"), "{out}");
+    }
+    let (code, out) = search(&p, &["--read", "C1024/text/1-plan", "紅松"]);
+    assert_eq!(code, Some(2), "{out}");
+}
+
+/// 搜一遍、讀全文都不改任何檔：資料夾裡每個檔的內容與修改時間都跟之前一樣。
+#[test]
+fn searching_changes_nothing() {
+    let p = place("search-readonly");
+    let before = snapshot(&p.d.w.dir);
+    search(&p, &["紅松計畫", "海豚改檔", "--all"]);
+    search(&p, &["--read", "C1024/text/1-plan"]);
+    assert_eq!(snapshot(&p.d.w.dir), before);
+}
+
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let path = e.unwrap().path();
+            let m = path.symlink_metadata().unwrap();
+            if m.is_dir() {
+                stack.push(path);
+            } else if m.is_file() {
+                out.insert(
+                    path.clone(),
+                    (std::fs::read(&path).unwrap(), m.modified().unwrap()),
+                );
+            }
+        }
+    }
+    out
+}

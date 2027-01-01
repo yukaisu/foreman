@@ -29,6 +29,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ("cli_project.rs", 1, "資料夾權限"),
     ("cli_run.rs", 3, "資料夾權限"),
     ("job_outputs.rs", 8, "資料夾權限、讀不了的資料檔"),
+    (
+        "job_search.rs",
+        4,
+        "資料夾權限：進不去的執行資料夾，看搜尋有沒有照實寫，看完放回",
+    ),
     ("lessons.rs", 1, "資料夾權限"),
     ("service_unit.rs", 1, "資料夾權限"),
     ("workspace_cleanup.rs", 1, "資料夾權限"),
@@ -126,5 +131,5 @@ fn only_exec_file_writes_files_to_run() {
 #[test]
 fn allowed_list_is_what_was_reviewed() {
     let total: usize = ALLOWED.iter().map(|(_, n, _)| n).sum();
-    assert_eq!((ALLOWED.len(), total), (25, 45));
+    assert_eq!((ALLOWED.len(), total), (26, 49));
 }
