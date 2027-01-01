@@ -1771,6 +1771,29 @@ fn stall_lines_cover_every_state() {
         let want = format!("{place}另一個 AI 看有沒有卡住：{}", ring.words());
         assert_eq!(lines(&other, now)[0], want);
     }
+
+    // 重複那種存了細節就用細節：動作與回來的開頭是做事的 AI 的，洗過控制字元、接成一行。
+    // 只有空白的細節照 `Ring::words`；安靜那種就算帶了細節也照算安靜多久。
+    let mut repeat = stall_item(State::Todo, now);
+    repeat.row.key.ring = Ring::Repeat;
+    repeat.row.detail = Some(
+        "同一個動作、同樣的結果出現了 6 次，最近一次在 10:15:00。\n動作：Bash make\u{1b}[2J。回來的開頭：「flock: failed」"
+            .to_string(),
+    );
+    assert_eq!(
+        lines(&repeat, now)[0],
+        format!(
+            "{place}另一個 AI 看有沒有卡住：同一個動作、同樣的結果出現了 6 次，最近一次在 10:15:00。 動作：Bash make [2J。回來的開頭：「flock: failed」"
+        )
+    );
+    repeat.row.detail = Some(" \n ".to_string());
+    assert_eq!(
+        lines(&repeat, now)[0],
+        format!("{place}另一個 AI 看有沒有卡住：{}", Ring::Repeat.words())
+    );
+    let mut quiet = stall_item(State::Todo, now);
+    quiet.row.detail = Some("不該印".to_string());
+    assert_eq!(lines(&quiet, now)[0], first);
 }
 
 #[test]

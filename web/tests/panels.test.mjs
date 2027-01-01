@@ -184,11 +184,11 @@ function checkPanel(p, where) {
   }
   if (p.stall) {
     const s = p.stall;
-    keysAre(s, ['state', 'ring', 'mark', 'look', 'found', 'advice', 'why', 'at', 'ended_at', 'due_at', 'looked', 'capped'], `${where}.stall`);
+    keysAre(s, ['state', 'ring', 'mark', 'look', 'found', 'advice', 'why', 'detail', 'at', 'ended_at', 'due_at', 'looked', 'capped'], `${where}.stall`);
     assert.ok(STALL_STATES.includes(s.state) && isInt(s.looked) && typeof s.capped === 'boolean', `${where}.stall`);
     assert.ok(s.state === 'capped' || (STALL_RINGS.includes(s.ring) && isInt(s.mark) && isInt(s.at)), `${where}.stall 的原因與時間`);
     assert.ok(s.look === null || STALL_LOOKS.includes(s.look), `${where}.stall 的判斷 ${s.look}`);
-    assert.ok([s.found, s.advice, s.why].every((v) => v === null || isStr(v)) && [s.ended_at, s.due_at].every((v) => v === null || isInt(v)), `${where}.stall 的型別`);
+    assert.ok([s.found, s.advice, s.why, s.detail].every((v) => v === null || isStr(v)) && [s.ended_at, s.due_at].every((v) => v === null || isInt(v)), `${where}.stall 的型別`);
   }
   if (p.ci_files) {
     const c = p.ci_files;

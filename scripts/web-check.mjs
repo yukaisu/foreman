@@ -2867,7 +2867,8 @@ async function checkStall(browser, base, out) {
   const views = [
     ['looking', 'normal', 418, '派它去看有沒有卡住，正在看，最晚'],
     ['seen', 'trouble', 458, '看完：卡住了。這是它的看法。\n查到：最後一個動作是 Bash「flock'],
-    ['not_seen', 'trouble', 461, '沒看成：看超過 20 分鐘。\n看到一半寫下的：它在等 <b>git push</b> 的回應\n這次執行已經看過 1 次。'],
+    // 461 是一直重複同一動作那種：開頭寫存下的細節，不寫「一直做同一個動作」那句。
+    ['not_seen', 'trouble', 461, '最近一次在 09:24:40。動作：Bash git push origin HEAD。回來的開頭：「Connection timed out」，09:25 派它去看有沒有卡住，沒看成：看超過 20 分鐘。\n看到一半寫下的：它在等 <b>git push</b> 的回應\n這次執行已經看過 1 次。'],
   ];
   const rowOf = () => {
     const v = [...document.querySelectorAll('#panel .pb .kv')].find((r) => r.querySelector('.k')?.textContent === '另一個 AI')?.querySelector('.v');

@@ -1084,7 +1084,7 @@ test('失敗卡「另一個 AI」那列：五種狀態、三種判斷、過了�
 test('摘要「另一個 AI」看卡住：五種狀態的句子、最晚幾點、滿 3 次換掉最後一行、空的欄位不印、認不得的狀態不畫', () => {
   const say = (s, now = NOW) => stallText(s, now, TZ);
   // 09:20 起沒動作、09:35 派它去看（假資料的現在是 12/9 10:00）。
-  const base = { ring: 'quiet', mark: NOW - 40 * MIN, at: NOW - 25 * MIN, look: null, found: null, advice: null, why: null, ended_at: null, due_at: null, looked: 0, capped: false };
+  const base = { ring: 'quiet', mark: NOW - 40 * MIN, at: NOW - 25 * MIN, look: null, found: null, advice: null, why: null, detail: null, ended_at: null, due_at: null, looked: 0, capped: false };
   assert.equal(say({ ...base, state: 'waiting', due_at: NOW + 25 * MIN }), '09:20 之後沒有新動作，09:35 決定派它去看有沒有卡住，還沒派出去，最晚 10:25 會有結果。');
   assert.equal(say({ ...base, state: 'looking', due_at: NOW + 15 * MIN }), '09:20 之後沒有新動作，09:35 派它去看有沒有卡住，正在看，最晚 10:15 會有結果。');
   // 過了最晚時間（控制程式沒在跑才會）、時間讀不懂：不寫幾點。
@@ -1108,6 +1108,11 @@ test('摘要「另一個 AI」看卡住：五種狀態的句子、最晚幾點�
   assert.equal(say({ ...base, state: 'capped', ring: null, mark: null, at: null, looked: 3, capped: true }), '這次執行已經看過 3 次，又安靜下來也不再派它去看。');
   // 另外兩種原因不寫幾點。
   assert.equal(say({ ...base, state: 'waiting', ring: 'repeat', due_at: NOW + MIN }).split('，')[0], '一直做同一個動作、得到同樣結果');
+  // 重複那種帶了細節就用細節（接成一行、句尾的句號拿掉）；只有空白、或不是重複那種的細節不用。
+  const detail = '同一個動作、同樣的結果出現了 6 次，最近一次在 09:34:05。\n動作：Bash make。';
+  assert.equal(say({ ...base, state: 'waiting', ring: 'repeat', detail, due_at: NOW + MIN }), '同一個動作、同樣的結果出現了 6 次，最近一次在 09:34:05。 動作：Bash make，09:35 決定派它去看有沒有卡住，還沒派出去，最晚 10:01 會有結果。');
+  assert.equal(say({ ...base, state: 'waiting', ring: 'repeat', detail: ' \n ', due_at: NOW + MIN }).split('，')[0], '一直做同一個動作、得到同樣結果');
+  assert.equal(say({ ...base, state: 'waiting', detail, due_at: NOW + MIN }).split('，')[0], '09:20 之後沒有新動作');
   // 沒有那一筆、認不得的狀態：不畫那列。
   assert.equal(say(null), null);
   assert.equal(say({ ...base, state: 'skipped' }), null);

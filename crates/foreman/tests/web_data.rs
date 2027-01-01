@@ -269,7 +269,7 @@ fn panel_stall_is_only_the_run_going_now() {
         panel(&w, id)["stall"],
         json!({
             "state": "seen", "ring": "quiet", "mark": ago(35), "look": "fine",
-            "found": "它在一個一個讀分享頁的樣板，\n每個檔都很大，讀得慢但有在往前。", "advice": "不用動它。", "why": null,
+            "found": "它在一個一個讀分享頁的樣板，\n每個檔都很大，讀得慢但有在往前。", "advice": "不用動它。", "why": null, "detail": null,
             "at": ago(20), "ended_at": ago(17), "due_at": null, "looked": 1, "capped": false,
         })
     );
@@ -351,6 +351,27 @@ fn panel_stall_is_only_the_run_going_now() {
             &json!("看超過 20 分鐘"),
             &json!(0),
             &json!(ago(1))
+        )
+    );
+    // 一直重複同一動作那種：帶響的細節，動作與回來的開頭是做事的 AI 的，一樣每行洗過。
+    let repeat = Key {
+        ring: Ring::Repeat,
+        ..key(ago(5))
+    };
+    let detail = "同一個動作出現了 6 次\n動作：Bash make\u{1b}[2J".to_string();
+    let queued = w.h.stall(StallWrite::Queue {
+        detail: Some(detail),
+        key: repeat,
+        now: ago(5),
+    });
+    assert!(queued.unwrap());
+    let s = panel(&w, id)["stall"].clone();
+    assert_eq!(
+        (&s["state"], &s["ring"], &s["detail"]),
+        (
+            &json!("waiting"),
+            &json!("repeat"),
+            &json!("同一個動作出現了 6 次\n動作：Bash make [2J")
         )
     );
 }

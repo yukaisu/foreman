@@ -161,7 +161,7 @@
       "criteria": null,
       "tests": null,
       "risk": null,
-      "judged": null, "denied": null, "ci_files": null, "stall": {"ring": "quiet", "look": "stuck", "found": "最後一個動作是 Bash「flock -w 14400 /tmp/foreman-checks.lock …」，之後 15 分鐘沒有輸出。\n鎖被另一件工作拿著。", "advice": "停掉重做，給它的任務說明附上「不要無限期等檢查鎖」。", "why": null, "ended_at": 1796780233000, "due_at": null, "looked": 1, "capped": false, "state": "seen", "mark": 1796779200000, "at": 1796780100000}, "paused_work": null
+      "judged": null, "denied": null, "ci_files": null, "stall": {"ring": "quiet", "look": "stuck", "found": "最後一個動作是 Bash「flock -w 14400 /tmp/foreman-checks.lock …」，之後 15 分鐘沒有輸出。\n鎖被另一件工作拿著。", "advice": "停掉重做，給它的任務說明附上「不要無限期等檢查鎖」。", "why": null, "detail": null, "ended_at": 1796780233000, "due_at": null, "looked": 1, "capped": false, "state": "seen", "mark": 1796779200000, "at": 1796780100000}, "paused_work": null
     },
     "459": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":["到電腦上的 findmybook 資料夾，看 web/src/style.css 的改動：要留就存成新版本，不要就丟掉。","回來按〔做好了〕，系統再更新一次。"],"did":null,"scope":null},
@@ -209,7 +209,7 @@
       "criteria": null,
       "tests": null,
       "risk": {"value": "high", "why": "會用到正式帳號，寫錯會停掉門市的庫存。", "first": "high", "plan_shown": false, "will_stop": true, "by_you": false},
-      "judged": null, "denied": null, "ci_files": null, "stall": {"ring": "quiet", "look": null, "found": "它在等 <b>git push</b> 的回應", "advice": null, "why": "看超過 20 分鐘", "ended_at": 1796780700000, "due_at": null, "looked": 1, "capped": false, "state": "not_seen", "mark": 1796778600000, "at": 1796779500000}, "paused_work": null
+      "judged": null, "denied": null, "ci_files": null, "stall": {"ring": "repeat", "look": null, "found": "它在等 <b>git push</b> 的回應", "advice": null, "why": "看超過 20 分鐘", "detail": "同一個動作、同樣的結果出現了 6 次，最近一次在 09:24:40。動作：Bash git push origin HEAD。回來的開頭：「Connection timed out」", "ended_at": 1796780700000, "due_at": null, "looked": 1, "capped": false, "state": "not_seen", "mark": 1796778600000, "at": 1796779500000}, "paused_work": null
     },
     "462": {
       "summary": {"want":null,"how":null,"not_doing":null,"review_note":null,"outcome":null,"changes":null,"deleted":[],"take":null,"conclusion":null,"report":null,"cancelled":null,"others":null,"steps":null,"did":null,"scope":null},
