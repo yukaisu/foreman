@@ -4049,7 +4049,7 @@ FOREMAN_STAGE_BACKUPS=/mnt/omo12t/ivan/foreman-backups scripts/stage.sh promote
 
    應該看到最後一行 `Finished`。
 
-2. 用真的瀏覽器檢查新首頁（字級、對比、按鈕有沒有反應），查的是剛編好的這一份。兩種都要結束碼 0，沒過就停在這一步，舊的照跑（promote 兩種同時跑，約 2 分鐘；要 playwright 與它的 chromium，見〈用假資料看畫面〉）：
+2. 用真的瀏覽器檢查新首頁（字級、對比、按鈕有沒有反應），查的是剛編好的這一份。兩種都要結束碼 0，沒過就停在這一步，舊的照跑（promote 先替兩種拿一次瀏覽器的鎖、兩種同時跑，約 2 分鐘；前面有別人的真瀏覽器檢查在跑就先等它跑完，每分鐘印一行；要 playwright 與它的 chromium，見〈用假資料看畫面〉）：
 
    ```
    node scripts/web-check.mjs --out target/web-shots-promote/fixtures
@@ -4808,3 +4808,5 @@ node scripts/web-idle-cpu.mjs --foreman target/debug/foreman --minutes 10
 ```
 
 上面那段的第一個指令印的最後一行應該每一項都是 0，截圖在 `target/web-shots/`；第二個指令應該印三行「自我檢查：」開頭：請求還沒回來時不再攔與關頁都走得完、停時鐘時頁面最早讀到的時間（年份不能是 1970）、五類壞示範各至少 1 處與合格那段 0 處。任一項不是 0 時，上面會逐條列出是哪份、哪個寬度、哪一段字。
+
+這台電腦一次只跑一份 `web-check.mjs`（不管是你、編輯器裡的 AI、`checks.sh` 的瀏覽器步驟還是換正式版叫的）：前面有一份在跑時，它在開瀏覽器之前先排隊，印「截圖檢查排隊」與前面是哪一支，每分鐘再印一次，輪到印「輪到這一份」就照常開始，不用自己包 `scripts/queue.sh`。前面那份握超過 30 分鐘（正常最多約 10 分鐘，多半卡住了）時改排一個備用位置、拿到就開始；自己排滿 2 小時也照樣開始，不會因為排隊變成沒過。鎖檔是 `/tmp/foreman-browser.lock`（`FOREMAN_BROWSER_LOCK` 可以換，測試用）；GitHub 上不排。
