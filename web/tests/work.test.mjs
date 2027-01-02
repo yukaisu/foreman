@@ -6,7 +6,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { classify, tabCount } from '../js/board.js';
 import { okHere } from '../js/dom.js';
 import { BLOCKED_LABEL, KIND_LABEL } from '../js/text.js';
-import { alertsOf, columnOf, detailOf, effort, FIND_MAX, findOf, hits, judge, keepView, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, noticeCount, QUICK, quotaOf, savedView, statusOf, turnOf, unseen, viewDefault, visible, wrapCountOf } from '../js/work-data.js';
+import { alertsOf, columnOf, detailOf, dueOf, effort, FIND_MAX, findOf, hits, judge, keepView, kidsLine, leadsShown, leftOf, leftOnBoard, modelOf, noCard, noticeCount, QUICK, quotaOf, savedView, statusOf, turnOf, unseen, viewDefault, visible, wrapCountOf } from '../js/work-data.js';
 import { wrapOf } from '../js/wrap.js';
 
 const tz = 'Asia/Taipei';
@@ -662,4 +662,41 @@ test('右側說明：無法判定等待原因寫為什麼算異常、你要做�
   assert.equal(prog.stuck, `等待 GitHub 自動檢查，${hm} 開始，已進行 12 分鐘`);
   const retry = rowsOf(detailOf(job({ ai: { running: true, blocked: null, retry: { action: 'push_branch', attempt: 3, next_at: now + 5 * MIN, after_you: null }, step: { kind: 'program', action: 'push_branch', since: null } } }), { now, tz }));
   assert.match(retry.stuck, /^推送分支至 GitHub 時持續發生錯誤：已重試 3 次，將於 .* 再次重試。$/);
+});
+
+test('截止日照台北日期算：剩 3 天以內、今天、過了才算快到期；不存在的日期與格式不對的不畫', () => {
+  const of = (due) => dueOf(due, now, tz); // now 是台北 2026-12-09 10:00
+  assert.deepEqual(['2026-12-13', '2026-12-12', '2026-12-10', '2026-12-09', '2026-12-07'].map((d) => [of(d).days, of(d).soon, of(d).text]), [
+    [4, false, '剩 4 天（12/13）'], [3, true, '剩 3 天（12/12）'], [1, true, '剩 1 天（12/10）'], [0, true, '今天到期（12/9）'], [-2, true, '過了 2 天（12/7）'],
+  ]);
+  // 台北晚上 11:59 與過了午夜 00:01（UTC 還是同一天）差一天。
+  const at = (h, m) => dueOf('2026-12-12', Date.UTC(2026, 11, 9, h, m), tz).days;
+  assert.deepEqual([at(15, 59), at(16, 1)], [3, 2]);
+  for (const bad of ['2026-02-30', '2026-12-00', '2026-12-32', '2026-13-01', '2026-00-10', '2026/12/10', '', null, undefined, 20261210]) assert.equal(of(bad), null, String(bad));
+});
+
+test('同一組裡截止日近的在前、過了的最前、沒寫的在後；組與組的先後不變', () => {
+  const need = (id, due, o = {}) => job({ id, state: 'needs_you', you: you('merge', { since: now - id * HOUR }), card: { due }, ...o });
+  const seen = (id, due) => need(id, due, { seen_at: now });
+  const other = (id, due) => job({ id, card: { due } });
+  const m = model(
+    other(1, null), other(2, '2026-12-30'), other(3, '2026-12-10'),
+    seen(4, null), seen(5, '2026-12-20'), seen(6, '2026-12-01'),
+    need(7, null), need(8, '2026-12-11'), need(9, null),
+  );
+  assert.deepEqual(m.cards.map((c) => [c.turn, c.id]), [
+    ['new', 8], ['new', 9], ['new', 7],
+    ['seen', 6], ['seen', 5], ['seen', 4],
+    [null, 3], [null, 2], [null, 1],
+  ]);
+});
+
+test('後面幾件在等它：不是正整數的當 0；說明的截止日列三種寫法，兩樣都沒有、結束的工作不寫', () => {
+  assert.deepEqual([2, 0, -1, 1.5, '2', null, undefined].map((behind) => model(job({ card: { behind } })).cards[0].behind), [2, 0, 0, 0, 0, 0, 0]);
+  const row = (card, o = {}) => rowsOf(detail({ card, ...o })).due;
+  assert.equal(row({ due: '2026-12-17', behind: 2 }), '剩 8 天（12/17）・後面 2 件在等它');
+  assert.equal(row({ due: '2026-12-17', behind: 0 }), '剩 8 天（12/17）');
+  assert.equal(row({ due: null, behind: 1 }), '沒填・後面 1 件在等它');
+  assert.equal(row({ due: null, behind: 0 }), undefined);
+  assert.equal(row({ due: '2026-12-17', behind: 2 }, { place: 'done', state: null }), undefined);
 });

@@ -751,7 +751,7 @@ export function resultText(reply) {
 // ---- 晚點提醒的選項 ----
 
 // 某個時區裡的年月日時分與星期幾（拿 Intl 算，不靠瀏覽器時區）。
-function partsIn(ms, timeZone) {
+export function partsIn(ms, timeZone) {
   const p = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23' }).formatToParts(new Date(ms));
   const get = (t) => p.find((x) => x.type === t)?.value;
   return { y: +get('year'), m: +get('month'), d: +get('day'), h: +get('hour'), min: +get('minute'), wd: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday')) };
