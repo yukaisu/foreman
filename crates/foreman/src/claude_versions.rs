@@ -770,14 +770,18 @@ pub fn discard(staged: &Staged) {
     }
 }
 
-/// 環境變數名看起來是金鑰：含 `API_KEY`、`TOKEN`、`SECRET`，或以 `ANTHROPIC_` 開頭。
+/// 環境變數名看起來是金鑰：含 `API_KEY`、`TOKEN`、`SECRET`，或以 `ANTHROPIC_` 開頭（foreman 自己帶的模型對照
+/// `worker::claude::MODEL_ENV` 除外，只免這一條）。
 /// 規則只寫在這裡；`claude-check` 第 1 項、工人每次起 AI 前（`worker/decoy.rs`）與測試都叫它。
 pub fn looks_like_key(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
+    let ours = crate::worker::claude::MODEL_ENV
+        .iter()
+        .any(|(n, _)| *n == upper);
     ["API_KEY", "TOKEN", "SECRET"]
         .iter()
         .any(|w| upper.contains(w))
-        || upper.starts_with("ANTHROPIC_")
+        || (upper.starts_with("ANTHROPIC_") && !ours)
 }
 
 /// 報告檔名用的時間：世界標準時間到秒 `20261214T073000Z`（不另外加套件算時區；到秒是同一分鐘重跑不會蓋掉前一份）。

@@ -28,7 +28,7 @@ use foreman_core::table::{FileError, Value as Fact};
 use rusqlite::params;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use web_store::{FLOW, World};
+use web_store::{FLOW, TOPIC_SEEN, World};
 
 struct Desk {
     w: World,
@@ -1952,8 +1952,18 @@ fn hold_then_says_what_happens_next() {
     let plain = d.open_snap("plain", store_common::snapshot_of(PLAIN_GATE, ""));
     d.say(plain, 1, SETTLED);
     assert!(then(&d, plain).ends_with("這種工作結束時不擋，補上的照樣記"));
-    // 3. 還沒走到收尾。
-    let early = d.open_real("early", "topic");
+    // 3. 還沒走到收尾。討論現在也由寫結論的 AI 交代（`AtEnd`），`Early` 只剩沒有交剩下的事那格的表：統籌還沒開始時。
+    let topic = d.open_real("topic3", "topic");
+    d.say(topic, 1, SETTLED);
+    assert_eq!(
+        then(&d, topic),
+        "還有 1 件談定的事沒交代：還沒走到交剩下的事那格，最後一格的 AI 會交代，沒交代到的再補"
+    );
+    let early = d.open_real("early", "lead");
+    // 開出來就停在開著的子工作格（`Lead`）：改回還沒開始。
+    let sql = "UPDATE jobs SET started = 0, state = json_set(state, '$.status', json('{\"kind\":\"pending\"}')), \
+               version = version + 1 WHERE id = ?1";
+    d.w.exec(sql, [early]);
     d.say(early, 1, SETTLED);
     assert_eq!(
         then(&d, early),
@@ -2385,4 +2395,351 @@ fn settle_at_end_then_at_the_handoff_step_itself() {
         d.status(job)
     );
     assert!(then(&d).starts_with(stopped), "{}", then(&d));
+}
+
+impl Desk {
+    /// 開一件掛在主線 `LINE` 的討論，走到寫結論那格（正在跑）。
+    fn concluding(&mut self, key: &'static str) -> JobId {
+        let job = self
+            .w
+            .open_with(key, "搜尋要不要換引擎", TOPIC_SEEN, true, |j| {
+                j.stream = Words::new(LINE);
+            });
+        self.w.give(job, "take", "先不要換", Vec::new());
+        self.w.approve(job);
+        job
+    }
+
+    /// 寫結論那格交「過」：結論全文、`rest` 件剩下的事、這份去處；之後停在看結論。
+    fn conclude(&self, job: JobId, settled: Vec<GaveSettled>, rest: usize) {
+        self.w.conclude(job, "先不換引擎。", settled, rest);
+    }
+
+    /// 最新一版結論全文（看結論那一關卡片顯示的那份）。
+    fn conclusion(&self, job: JobId) -> String {
+        let shown = self.w.reader.texts_shown(&[job]).unwrap();
+        let text = shown[&job].iter().find(|t| t.kind == "handoff").unwrap();
+        text.body.clone()
+    }
+
+    /// 給他看過、網頁按〔收掉〕（帶他看到的那一份）。
+    fn close(&self, job: JobId) {
+        self.w.close_conclusion(job);
+    }
+
+    /// 網頁按〔退回重寫〕。
+    fn rewrite(&self, job: JobId) {
+        let seen = store_common::readable(self.w.reader.job(job).unwrap().unwrap())
+            .row
+            .version;
+        let reject = Event::Reject {
+            run: self.w.run(job),
+            note: "漏了為什麼".to_string(),
+        };
+        self.w.event(job, reject, Actor::Web { seen });
+    }
+
+    /// 停在哪一格（做完是「完」）。
+    fn step_of(&self, job: JobId) -> String {
+        let r = store_common::readable(self.w.reader.job(job).unwrap().unwrap());
+        match r.row.job.status {
+            Status::Running { step, .. } | Status::WaitingYou { step, .. } => {
+                r.table.unwrap().steps[step].id.clone()
+            }
+            Status::Done => "完".to_string(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// 這次執行記的那列寫了沒（`settled_wait.done_at` 不是空的），一列一個，照 run。
+    fn waits_done(&self, job: JobId) -> Vec<bool> {
+        let sql = "SELECT done_at IS NOT NULL FROM settled_wait WHERE job_id = ?1 ORDER BY run";
+        let mut stmt = self.w.sql.prepare(sql).unwrap();
+        let rows = stmt.query_map([job], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+}
+
+/// 討論寫結論的 AI 交兩行（一行寫回主線、一行只管這件）：結論全文最後列出來、標「按〔收掉〕才算數」；
+/// 收掉之前主線沒有、照舊算還沒交代，網頁按〔收掉〕那一筆才寫進去。拿掉 `apply_in` 收掉時那道，收掉後主線是空的。
+#[test]
+fn settle_at_close_the_conclusion_lists_it_and_closing_writes_it() {
+    let mut d = Desk::new("close-writes");
+    let job = d.concluding("writes");
+    let s1 = d.say(job, 1, SETTLED);
+    let s2 = d.say(job, 2, SETTLED);
+    let lines = vec![
+        gave(&[(1, s1)], to_main(STOCK, "只顯示有或沒有", false)),
+        gave(&[(2, s2)], to_here()),
+    ];
+    d.conclude(job, lines, 1);
+    assert_eq!(d.step_of(job), "see");
+    assert_eq!(d.left(job), [1, 2], "還沒按〔收掉〕就算交代了");
+    assert_eq!(d.shown(LINE), map(&[]), "還沒按〔收掉〕就寫進主線");
+    let text = d.conclusion(job);
+    assert!(
+        text.ends_with(
+            "## 談定的事去了哪裡（你按〔收掉〕才算數）\n寫回主線「店內找書」：\n  - 搜尋結果的庫存：只顯示有或沒有（S1）\n只管這件：\n  - 只有這次示範用（S2）\n"
+        ),
+        "{text}"
+    );
+    d.close(job);
+    assert_eq!(d.step_of(job), "wrap-up", "有一件剩下的事，該停在收尾");
+    assert_eq!(d.left(job), Vec::<i64>::new());
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]));
+    assert_eq!(
+        d.conclusion(job),
+        text,
+        "結論全文是他看過的那份，不該跟著改"
+    );
+}
+
+/// 收掉時剩下的事已經處理完（這次沒有剩下的事）：寫進主線與結束同一下。
+/// 寫入放到 `pass_if_settled` 之後的話，收尾先被判成還有沒交代的，停在收尾。
+#[test]
+fn settle_at_close_with_nothing_left_it_ends_in_the_same_press() {
+    let mut d = Desk::new("close-ends");
+    let job = d.concluding("ends");
+    let s1 = d.say(job, 1, SETTLED);
+    d.conclude(job, vec![gave(&[(1, s1)], to_here())], 0);
+    d.close(job);
+    assert_eq!(d.step_of(job), "完");
+    assert_eq!(d.left(job), Vec::<i64>::new());
+}
+
+/// 退回重寫：只有新的那版交的在收掉時寫進去，舊的那列永遠不寫。
+#[test]
+fn settle_at_close_a_rewritten_conclusion_only_counts_the_new_one() {
+    let mut d = Desk::new("close-rewrite");
+    let job = d.concluding("rewrite");
+    let s1 = d.say(job, 1, SETTLED);
+    d.conclude(
+        job,
+        vec![gave(&[(1, s1)], to_main("甲", "第一版寫的", false))],
+        1,
+    );
+    d.rewrite(job);
+    assert_eq!(d.step_of(job), "conclude");
+    d.conclude(
+        job,
+        vec![gave(&[(1, s1)], to_main("乙", "第二版寫的", false))],
+        1,
+    );
+    d.close(job);
+    assert_eq!(d.shown(LINE), map(&[("乙", "第二版寫的")]));
+    assert_eq!(d.waits_done(job), [false, true], "第一版那列被寫了");
+}
+
+/// 沒收掉就放棄：什麼都不寫。
+#[test]
+fn settle_at_close_dropping_before_closing_writes_nothing() {
+    let mut d = Desk::new("close-drop");
+    let job = d.concluding("drop");
+    let s1 = d.say(job, 1, SETTLED);
+    d.conclude(
+        job,
+        vec![gave(&[(1, s1)], to_main(STOCK, "只顯示有或沒有", false))],
+        1,
+    );
+    d.w.mv(
+        job,
+        Move::Drop {
+            reason: Words::new("不做了").unwrap(),
+        },
+    );
+    assert_eq!(d.shown(LINE), map(&[]));
+    assert_eq!(d.waits_done(job), [false]);
+}
+
+/// 收掉前在編輯器交代了 S1（AI 那份 S1 跟 S2 同一行）：那一行不寫、編輯器那份還在，另一行照寫；
+/// 問進度先說 AI 那段有幾條沒寫進去。拿掉 `missed_at_close` 這句就紅。
+#[test]
+fn settle_at_close_what_the_editor_told_first_wins_line_by_line() {
+    let mut d = Desk::new("close-editor");
+    let job = d.concluding("editor");
+    let seq: Vec<i64> = (1..=3).map(|n| d.say(job, n, SETTLED)).collect();
+    let lines = vec![
+        gave(
+            &[(1, seq[0]), (2, seq[1])],
+            to_main("甲", "AI 寫的甲", false),
+        ),
+        gave(&[(3, seq[2])], to_main(STOCK, "只顯示有或沒有", false)),
+    ];
+    d.conclude(job, lines, 1);
+    d.w.at(2_990);
+    d.settle(job, vec![here(&[1])]);
+    d.close(job);
+    assert_eq!(d.left(job), [2]);
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]));
+    let view = d.w.reader.settled_of(job).unwrap();
+    assert_eq!(view.here.len(), 1, "編輯器那份不見了：{:?}", view.here);
+    let then = d.w.reader.settled_then(job).unwrap();
+    assert!(
+        then.starts_with(
+            "結論最後那段是按〔收掉〕前 AI 交的，有 1 條沒寫進去（S2），以這裡列的為準。"
+        ),
+        "{then}"
+    );
+}
+
+/// 收掉前他改了 S1 的內容（AI 那份 S1 跟 S2 同一行）：那一行不寫、S1、S2 照舊算還沒交代，另一行照寫。
+/// 拿掉 `skip_why` 的「他後來改了」那道，S1、S2 會照舊內容寫進去。
+#[test]
+fn settle_at_close_a_line_he_changed_is_not_written() {
+    let mut d = Desk::new("close-changed");
+    let job = d.concluding("changed");
+    let seq: Vec<i64> = (1..=3).map(|n| d.say(job, n, SETTLED)).collect();
+    let lines = vec![
+        gave(
+            &[(1, seq[0]), (2, seq[1])],
+            to_main("甲", "AI 寫的甲", false),
+        ),
+        gave(&[(3, seq[2])], to_main(STOCK, "只顯示有或沒有", false)),
+    ];
+    d.conclude(job, lines, 1);
+    d.say(job, 1, SETTLED);
+    d.close(job);
+    assert_eq!(d.left(job), [1, 2]);
+    assert_eq!(d.shown(LINE), map(&[(STOCK, "只顯示有或沒有")]));
+}
+
+/// 收掉前主線同一個主題被別件寫成別的：收掉照收、結論與剩下的事都在，去處那份整份不存、記原因；
+/// 問進度先印原因，不再印「有幾條沒寫進去」。
+#[test]
+fn settle_at_close_a_refused_copy_still_closes() {
+    let mut d = Desk::new("close-refused");
+    let job = d.concluding("refused");
+    let s1 = d.say(job, 1, SETTLED);
+    let s2 = d.say(job, 2, SETTLED);
+    let lines = vec![
+        gave(&[(1, s1)], to_here()),
+        gave(&[(2, s2)], to_main(STOCK, "只顯示有或沒有", false)),
+    ];
+    d.conclude(job, lines, 1);
+    let text = d.conclusion(job);
+    d.w.at(2_990);
+    let _ = old_and_new(&mut d);
+    d.close(job);
+    assert_eq!(d.step_of(job), "wrap-up");
+    assert_eq!(d.left(job), [1, 2]);
+    assert_eq!(d.conclusion(job), text);
+    let left = "SELECT count(*) FROM leftovers WHERE job_id = ?1";
+    assert_eq!(d.count_of(left, job), 1, "剩下的事沒收下");
+    let why = d.w.reader.settle_refused(job).unwrap().expect("沒記原因");
+    assert!(why.starts_with("第 2 行"), "{why}");
+    let then = d.w.reader.settled_then(job).unwrap();
+    assert!(
+        then.starts_with(&format!("最後一格的 AI 交的去處沒存進去：{why}。")),
+        "{then}"
+    );
+    assert!(!then.contains("結論最後那段是"), "{then}");
+}
+
+/// 停在看結論那一關：問進度說「按〔收掉〕就寫進去」，件數照結論那段交到的數；沒交到去處的說「結論沒寫到去處」。
+#[test]
+fn settle_at_close_then_at_the_gate_says_closing_writes_it() {
+    let mut d = Desk::new("close-then");
+    let job = d.concluding("then");
+    let s1 = d.say(job, 1, SETTLED);
+    d.say(job, 2, SETTLED);
+    d.conclude(job, vec![gave(&[(1, s1)], to_here())], 1);
+    assert_eq!(
+        d.w.reader.settled_then(job).unwrap(),
+        "還有 2 件談定的事沒交代：結論最後那段寫了其中 1 件的去處，按〔收掉〕就寫進去；沒寫到、寫不進去的再補"
+    );
+    let none = d.concluding("none");
+    d.say(none, 1, SETTLED);
+    d.conclude(none, Vec::new(), 1);
+    let then = d.w.reader.settled_then(none).unwrap();
+    assert!(
+        then.starts_with("還有 1 件談定的事沒交代：結論沒寫到去處，按〔收掉〕之後在編輯器貼「接手"),
+        "{then}"
+    );
+    assert!(then.ends_with("或按〔退回重寫〕讓 AI 再交代"), "{then}");
+}
+
+/// 第一版交了去處、退回重寫後第二版沒交：停在看結論時說「結論沒寫到去處」，不拿舊版的講成「按〔收掉〕就寫進去」。
+#[test]
+fn settle_at_close_an_old_version_is_not_taken_for_the_new() {
+    let mut d = Desk::new("close-old");
+    let job = d.concluding("old");
+    let s1 = d.say(job, 1, SETTLED);
+    d.conclude(job, vec![gave(&[(1, s1)], to_here())], 1);
+    d.rewrite(job);
+    d.conclude(job, Vec::new(), 1);
+    let then = d.w.reader.settled_then(job).unwrap();
+    assert!(then.contains("結論沒寫到去處"), "{then}");
+    assert_eq!(
+        d.w.reader.settle_at_close(job).unwrap(),
+        Some(Default::default())
+    );
+}
+
+/// 正在寫結論：說「那格的 AI 會交代」（討論也由最後一格的 AI 交代了）。
+#[test]
+fn settle_at_close_while_concluding_the_ai_will_tell() {
+    let mut d = Desk::new("close-running");
+    let job = d.concluding("running");
+    d.say(job, 1, SETTLED);
+    assert_eq!(
+        d.w.reader.settled_then(job).unwrap(),
+        "還有 1 件談定的事沒交代：交剩下的事那格正在做，那格的 AI 會交代，沒交代到的再補"
+    );
+}
+
+/// AI 一行寫 S1、S2，停在看結論時編輯器先交代了 S1：不說 S2「按〔收掉〕就寫進去」，說那一行收掉時不寫。
+/// `at_close` 不照 `skip_why` 判的話會把 S2 算成收掉會寫。
+#[test]
+fn settle_at_close_a_line_the_editor_touched_is_not_promised() {
+    let mut d = Desk::new("close-promise");
+    let job = d.concluding("promise");
+    let s1 = d.say(job, 1, SETTLED);
+    let s2 = d.say(job, 2, SETTLED);
+    d.conclude(job, vec![gave(&[(1, s1), (2, s2)], to_here())], 1);
+    d.w.at(2_990);
+    d.settle(job, vec![here(&[1])]);
+    let close = d.w.reader.settle_at_close(job).unwrap().unwrap();
+    assert_eq!((close.write, close.skip), (Vec::new(), vec![2]));
+    assert_eq!(
+        d.w.reader.settled_then(job).unwrap(),
+        "還有 1 件談定的事沒交代：結論裡 S2 那一行編輯器先動過，收掉時不寫，照編輯器那份、沒交代的再補"
+    );
+}
+
+/// 寫結論途中（那格開始之後、交件之前）編輯器先交代了 S1：結論全文那段 S1 那行標「沒寫」，不列在寫回主線下面。
+#[test]
+fn settle_at_close_the_editor_before_the_hand_in_shows_as_not_written() {
+    let mut d = Desk::new("close-before");
+    let job = d.concluding("before");
+    let s1 = d.say(job, 1, SETTLED);
+    let s2 = d.say(job, 2, SETTLED);
+    d.w.at(2_990);
+    d.settle(job, vec![here(&[1])]);
+    let lines = vec![
+        gave(&[(1, s1)], to_main("甲", "AI 寫的甲", false)),
+        gave(&[(2, s2)], to_main(STOCK, "只顯示有或沒有", false)),
+    ];
+    d.conclude(job, lines, 1);
+    let text = d.conclusion(job);
+    assert!(
+        text.ends_with(
+            "寫回主線「店內找書」：\n  - 搜尋結果的庫存：只顯示有或沒有（S2）\n第 1 行（S1）沒寫：編輯器那邊先交代了，照那份\n"
+        ),
+        "{text}"
+    );
+}
+
+/// 收掉那一下寫進去的條，之後他改了內容又變成沒交代：照舊要補，但不說成「收掉時沒寫進去」。
+#[test]
+fn settle_at_close_written_then_changed_is_not_called_skipped() {
+    let mut d = Desk::new("close-written-changed");
+    let job = d.concluding("written");
+    let s1 = d.say(job, 1, SETTLED);
+    d.conclude(job, vec![gave(&[(1, s1)], to_here())], 1);
+    d.close(job);
+    assert_eq!(d.left(job), Vec::<i64>::new());
+    d.say(job, 1, SETTLED);
+    assert_eq!(d.left(job), [1]);
+    let then = d.w.reader.settled_then(job).unwrap();
+    assert!(!then.contains("沒寫進去"), "{then}");
 }

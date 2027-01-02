@@ -67,7 +67,13 @@ pub fn after(
         return Ok(None);
     }
     let then = plain(&reader.settled_then(job)?);
+    // 停在看結論那一關、結論那段蓋住全部還沒交代的：按〔收掉〕就寫進去，不叫人先補（先補的話 AI 那一行整行跳過）。
+    let closes_all = match reader.settle_at_close(job)? {
+        Some(c) => (reader.settled_left(job)?.iter()).all(|e| c.write.contains(&e.n)),
+        None => false,
+    };
     Ok(Some(match left {
+        _ if closes_all => format!("{then}。"),
         0 => format!("{then}。"),
         _ => {
             let name = super::said::name(ctx, job);
@@ -171,11 +177,28 @@ pub fn list(
     if let Some(why) = &view.refused {
         out.push(format!("最後一格的 AI 交的去處沒存進去：{}", plain(why)));
     }
+    if let Some(missed) = &view.missed {
+        out.push(plain(missed));
+    }
+    // 停在看結論那一關：結論那段交了去處的條，按〔收掉〕就寫進去，不用先補（`settle_wait::at_close`）。
+    let close = view.at_close.as_ref();
+    let writes = |n: i64| close.is_some_and(|c| c.write.contains(&n));
     if !view.left.is_empty() {
         out.push(format!("談定的 {} 件還沒交代：", view.left.len()));
         for e in &view.left {
             let (at, quote) = (day_clock(e.said_at), short_quote(&e.quote));
-            out.push(format!("  S{} {}（{at}「{quote}」）", e.n, plain(&e.gist)));
+            let mark = if writes(e.n) {
+                "：結論那段有寫，按〔收掉〕就寫進去"
+            } else if close.is_some_and(|c| c.skip.contains(&e.n)) {
+                "：結論那段那一行收掉時不寫（編輯器先動過）"
+            } else {
+                ""
+            };
+            out.push(format!(
+                "  S{} {}（{at}「{quote}」）{mark}",
+                e.n,
+                plain(&e.gist)
+            ));
         }
     }
     if !view.main.is_empty() {
@@ -210,9 +233,15 @@ pub fn list(
         )),
         (false, None) => out.push(format!("{line}現在有的主題：{}", view.topics.join("、"))),
     }
-    if !view.left.is_empty() {
+    let owed = (view.left.iter()).filter(|e| !writes(e.n)).count();
+    if owed > 0 {
+        let only = if close.is_none_or(|c| c.write.is_empty()) {
+            ""
+        } else {
+            "（標「按〔收掉〕就寫進去」的不用）"
+        };
         out.push(format!(
-            "交代：{}，{HOW}",
+            "交代{only}：{}，{HOW}",
             cmd(&format!("settled {name} --file <檔>"))
         ));
     }
