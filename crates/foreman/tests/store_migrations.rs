@@ -385,7 +385,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "085_own_off_backfill",
-        "8d649a4e73ffabb412eee07f54ffa73e4d34d162d49cf04c0cad3459c4bfc772",
+        "311aa534349e62ca56fa0dc54d1f8eaf0b84d7d1034e9084d29b442ac70b3c3b",
     ),
 ];
 
@@ -2693,8 +2693,9 @@ fn checkup_actions_match_the_code_and_old_done_rows_are_skipped() {
 
 /// 第 84 版把 foreman、claude-config 標成自己的工具（別的專案不標）；第 85 版替這兩個專案裡還沒結束、
 /// 以前收回過合併同意（merge 或 through 那格 given = 0）的工作補「不要自己合」，兩格都有取晚的；
-/// 做完的、同意還在的、別的專案的都不補。只在合併那關退回過、沒勾過任何格的從歷史補：有 PR、退回的那格
-/// 不比通過過的最後一格前面（第 2 件補；第 8 件退回在前面、之後走得更遠不補；第 12 件沒有 PR 不補）。
+/// 做完的、同意還在的、別的專案的都不補。只在合併那關退回或改選過、沒勾過任何格的從歷史補：有 PR、
+/// 退回的那格不比通過過的最後一格前面，或退回之後換過步驟表（第 2 件退回、第 13 件改選、第 7 件退回後換表都補；
+/// 第 8 件退回在前面、之後走得更遠不補；第 12 件沒有 PR、第 5 件做完、第 15 件別的專案不補）。
 /// 拿掉 085 的任一條件這支紅。
 #[test]
 fn own_tools_are_marked_and_old_take_backs_stay_off() {
@@ -2718,9 +2719,20 @@ fn own_tools_are_marked_and_old_take_backs_stay_off() {
            (2, 5, 11, 1, 'web', '{\"kind\":\"rejected\",\"step\":9,\"to\":5,\"note\":\"再改\"}'),
            (8, 8, 10, 4, 'web', '{\"kind\":\"rejected\",\"step\":3,\"to\":2,\"note\":\"換方向\"}'),
            (8, 9, 12, 4, 'program', '{\"kind\":\"passed\",\"step\":7,\"run\":5}'),
-           (12, 4, 10, 1, 'web', '{\"kind\":\"rejected\",\"step\":9,\"to\":5,\"note\":\"再改\"}');
+           (12, 4, 10, 1, 'web', '{\"kind\":\"rejected\",\"step\":9,\"to\":5,\"note\":\"再改\"}'),
+           (13, 4, 10, 1, 'program', '{\"kind\":\"passed\",\"step\":5,\"run\":2}'),
+           (13, 5, 13, 1, 'web', '{\"kind\":\"redone\",\"step\":9,\"to\":5}'),
+           (7, 6, 14, 1, 'web', '{\"kind\":\"rejected\",\"step\":9,\"to\":5,\"note\":\"再改\"}'),
+           (7, 7, 15, 1, 'cli', '{\"kind\":\"table_switched\",\"from\":\"a\",\"to\":\"b\",\"how\":\"ask\",\"step\":6,\"why\":\"換表\"}'),
+           (7, 8, 16, 1, 'program', '{\"kind\":\"passed\",\"step\":10,\"run\":6}'),
+           (5, 12, 10, 4, 'web', '{\"kind\":\"rejected\",\"step\":9,\"to\":5,\"note\":\"再改\"}'),
+           (15, 7, 10, 4, 'web', '{\"kind\":\"rejected\",\"step\":9,\"to\":5,\"note\":\"再改\"}');
          CREATE TEMP TABLE r AS SELECT * FROM prs WHERE job_id = 2;
          UPDATE r SET job_id = 8, number = 234; INSERT INTO prs SELECT * FROM r;
+         UPDATE r SET job_id = 13, number = 235; INSERT INTO prs SELECT * FROM r;
+         UPDATE r SET job_id = 7, number = 236; INSERT INTO prs SELECT * FROM r;
+         UPDATE r SET job_id = 5, number = 237; INSERT INTO prs SELECT * FROM r;
+         UPDATE r SET job_id = 15, number = 238; INSERT INTO prs SELECT * FROM r;
          DROP TABLE r;",
     )
     .unwrap();
@@ -2744,7 +2756,7 @@ fn own_tools_are_marked_and_old_take_backs_stay_off() {
         .unwrap();
     assert_eq!(
         off,
-        [(2, 11), (3, 7), (9, 8)],
+        [(2, 11), (3, 7), (7, 14), (9, 8), (13, 13)],
         "只補還沒結束、收回過、算自己的工具的那幾件"
     );
 }
