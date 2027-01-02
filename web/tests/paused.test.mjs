@@ -1,5 +1,5 @@
 // 暫停的卡上那幾列與〔複製給編輯器的 AI〕那段（paused.js，純函式）。
-// 守不到：列畫上畫面、按了真的複製到（web-check 的 checkPausedCopy 守）；抓回來那行真的抓得到（crates/foreman/tests/paused_work.rs 守）。
+// 守不到：列畫上畫面、按了真的複製到（web-check-work 的「新面板暫停的卡」守）；抓回來那行真的抓得到（crates/foreman/tests/paused_work.rs 守）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { pausedReady, pausedRows, pausedText } from '../js/paused.js';
