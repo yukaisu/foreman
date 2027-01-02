@@ -1,5 +1,5 @@
-// 長文排版的解析（md.js 的 parseMd）：只認標題、條列、編號、表格、程式碼五種，其他照原字當段落；行內（pieces）只認反引號與粗體。
-// 守不到：畫出來的元素（node 測試沒有 DOM；真瀏覽器檢查 web-check 查面板裡 0 個連結、圖片、程式元素與表格寬）。
+// 長文排版的解析（md.js 的 parseMd）：只認標題、條列、編號、表格、程式碼五種，其他照原字當段落；行內（pieces）只認反引號與粗體，反引號裡的字在產出清單上標成 file；另測 views.js 的 fileLinks（哪些檔算可點）。
+// 守不到：畫出來的元素（node 測試沒有 DOM；真瀏覽器檢查 web-check 查面板裡 0 個連結、圖片、程式元素與表格寬）；點了會不會切分頁、打開那個檔也由 web-check 守。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cells, parseMd, pieces } from '../js/md.js';
